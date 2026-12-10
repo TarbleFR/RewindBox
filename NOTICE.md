@@ -354,7 +354,7 @@ packages/dolphin_internal_bridge/ and related native helper code.
 
 ---
 
-WIIMMS SZS TOOLS (WSTRT) — MARIO KART WII WIIMMFI PATCH DATA
+WIIMMS SZS TOOLS (WSTRT) — MARIO KART WII WIIMMFI PATCH DATA (EARLIER BUILDS ONLY)
 
 Copyright Dirk Clemens (Wiimm) and contributors.
 
@@ -362,12 +362,11 @@ Source (SZS 2.42a):
 https://github.com/Wiimm/wiimms-szs-tools/tree/246fdb38d7c2fb3054b8f8528e11dc8f17691750
 
 GPL-2.0-or-later ("either version 2 of the License, or (at your option) any
-later version"). packages/dolphin_internal_bridge/core/NeoStationWiimmfiPatch.inc
-contains data derived from project/src/lib-staticr.c: the server URL table,
-the original main.dol layout and section SHA-1 values, the second NAS host and
-patcher field addresses, and Wiimm's per-region Wiimmfi update code. RewindBox
-applies them in memory to the player's own Mario Kart Wii image at an online
-launch; it redistributes no game data and no update sent by the Wiimmfi server.
+later version"). Earlier RewindBox builds carrying Dolphin Wiimmfi ABI 8
+included `packages/dolphin_internal_bridge/core/NeoStationWiimmfiPatch.inc`
+with data derived from `project/src/lib-staticr.c`. Wiimmfi integration and
+this file were removed from DolphiniOS on 10 December 2026; credit is retained
+for the earlier builds that embedded it.
 
 ---
 

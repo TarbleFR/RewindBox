@@ -130,7 +130,14 @@ def check_wiimmfi_declarations(root: Path, pubspec_lock_sha256: str, declaration
     if set(updates) != {DOLPHIN_PODSPEC, LIBRETRO_PODSPEC}:
         raise SystemExit("Wiimmfi/playlist declaration review scope changed")
     for name, update in updates.items():
-        if update.get("before") != declarations.get(name) or update.get("after") != sha256(read_input(root, root / name)):
+        if update.get("before") != declarations.get(name):
+            raise SystemExit(f"Wiimmfi/playlist source/license declaration changed since review: {name}")
+        current = sha256(read_input(root, root / name))
+        if name == DOLPHIN_PODSPEC and current == update.get("before"):
+            # Wiimmfi retired: dolphin_internal_bridge.podspec returns to the exact
+            # reviewed RetroAchievements session declaration (no DOLWiimmfi.h, no Network).
+            continue
+        if update.get("after") != current:
             raise SystemExit(f"Wiimmfi/playlist source/license declaration changed since review: {name}")
         declarations[name] = update["after"]
 

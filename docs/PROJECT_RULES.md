@@ -175,8 +175,8 @@ records its then-current Core and next work; the dated documents above are backg
   support through the actual app bridge or a working online race.
 - Retro Rewind assets are not bundled or rehosted. Official-CDN download needs
   the recorded written permission; otherwise preserve player import. Wiimmfi
-  uses a player-patched image. See the
-  [Dolphin online audit](dolphin-retro-rewind-online-audit-2026-10-20.md).
+  integration was removed from DolphiniOS on 10 December 2026 (historical
+  [Dolphin online audit](dolphin-retro-rewind-online-audit-2026-10-20.md)).
 - NeoSwap remains bounded by actual free system memory and its admission policy;
   it is not extra physical RAM. Prepared, assigned, donated and footprint
   counters are distinct. Do not migrate already-published FILE objects or

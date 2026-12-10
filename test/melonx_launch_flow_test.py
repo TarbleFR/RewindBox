@@ -242,7 +242,7 @@ class GameLaunchManager {static final instance=GameLaunchManager._();factory Gam
 class FrontendMediaGate {static final instance=FrontendMediaGate();int owners=0;Future<void> hold(Object o)async{owners++;}Future<void> get quiet async{}void release(Object o){owners--;}}
 class GameSessionManager {static bool pending=false;static void beginLaunchPending(){pending=true;}static void clearLaunchPending(){pending=false;}}
 class LaunchDispatch {
- static Future<GameLaunchResult> _launchGameImpl(BuildContext c,SystemModel s,GameModel g,{bool? dolphinWiimmfi})async=>GameLaunchResult.failure('disabled','engine disabled');
+ static Future<GameLaunchResult> _launchGameImpl(BuildContext c,SystemModel s,GameModel g)async=>GameLaunchResult.failure('disabled','engine disabled');
 ''' + dispatch + '\n}\n'
 tests = tests.replace('void main() {', declarations + '\nvoid main() {', 1)
 with tempfile.TemporaryDirectory(prefix='.melonx-launch-', dir=ROOT) as temporary:

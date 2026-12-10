@@ -8,7 +8,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_localization/flutter_localization.dart';
 
 import '../l10n/dolphin_import_locale.dart';
-import '../l10n/wiimmfi_locale.dart';
 
 import 'package:path/path.dart' as path;
 import 'package:path_provider/path_provider.dart';
@@ -18,7 +17,6 @@ import 'retro_achievements_session_service.dart';
 import 'logger_service.dart';
 import 'diagnostics_directory.dart';
 import 'dolphin_system_files.dart';
-import 'wiimmfi/wiimmfi_service.dart';
 import 'local_dev_vpn_route_service.dart';
 import 'pairing_file_service.dart';
 import 'storage/storage_import_activity.dart';
@@ -423,10 +421,6 @@ class DolphinInternalV2Service {
     }
   }
 
-  /// Shared exclusion for Wii identity/settings mutations and game launches.
-  static Future<T> withSystemMutation<T>(Future<T> Function() action) =>
-      _withSystemImport(action);
-
   /// Visible in Files > On My iPhone > NeoStation > Dolphin. These are
   /// import folders, not the live NAND; copying here cannot alter a running game.
   static Future<Directory> sharedSystemDirectory(String folderName) async {
@@ -533,12 +527,10 @@ class DolphinInternalV2Service {
     required String folderName,
     required String gamePath,
     String? gameTitle,
-    bool? wiimmfi,
   }) => _launchSession(
     folderName: folderName,
     gamePath: gamePath,
     gameTitle: gameTitle,
-    wiimmfi: wiimmfi,
   );
 
   /// Boots the user's installed NAND title with the same JIT and session
@@ -556,7 +548,6 @@ class DolphinInternalV2Service {
     String? gamePath,
     String? gameTitle,
     bool wiiSystemMenu = false,
-    bool? wiimmfi,
   }) async {
     if (_systemImportBusy || _launchInProgress) {
       throw const DolphinSystemFilesException('busy');
@@ -567,17 +558,11 @@ class DolphinInternalV2Service {
         throw const DolphinSystemFilesException('busy');
       }
       await ensureLayout();
-      final plan = !wiiSystemMenu && folderName.toLowerCase() == 'wii'
-          ? await WiimmfiService.launchPlan(gamePath!, requested: wiimmfi)
-          : (online: false, notice: null, patch: false);
       return await _launch(
         folderName: folderName,
         gamePath: gamePath,
         gameTitle: gameTitle,
         wiiSystemMenu: wiiSystemMenu,
-        wiimmfi: plan.online,
-        wiimmfiNotice: plan.notice,
-        wiimmfiPatch: plan.online && plan.patch,
       );
     } catch (_) {
       rethrow;
@@ -591,9 +576,6 @@ class DolphinInternalV2Service {
     String? gamePath,
     String? gameTitle,
     required bool wiiSystemMenu,
-    bool wiimmfi = false,
-    String? wiimmfiNotice,
-    bool wiimmfiPatch = false,
   }) async {
     final system = _normalizeSystem(folderName);
     await ensureLayout();
@@ -725,38 +707,9 @@ class DolphinInternalV2Service {
         {
           'system': system,
           'bootKind': wiiSystemMenu ? 'wiiSystemMenu' : 'game',
-          'wiimmfi': wiimmfi,
-          'wiimmfiNotice': ?wiimmfiNotice,
-          // RewindBox's Wiimmfi patch, applied by the Core to a virtual disc.
-          if (wiimmfi && wiimmfiPatch) 'wiimmfiPatch': true,
-          'menuLabels': {
-            ...DolphinImportLocale.labelsFor(FlutterLocalization.instance.currentLocale),
-            // In-session Wiimmfi line: observed game steps online, or why the
-            // Wii network is refused when an offline game asks for it.
-            for (final key in [
-              'wiimmfiMenuHelp',
-              'wiimmfiSlow',
-              'wiimmfiStageDns',
-              'wiimmfiStageAuth',
-              'wiimmfiStageProfile',
-              'wiimmfiStageMatch',
-              'wiimmfiStagePlayers',
-              'wiimmfiStageSettings',
-              'wiimmfiStageIdle',
-              'wiimmfiStagePatch',
-            ])
-              key: WiimmfiLocale.labels(FlutterLocalization.instance.currentLocale)[key]!,
-            if (system == 'wii' && !wiimmfi)
-              'wiimmfiOfflineReason': WiimmfiLocale.labels(
-                FlutterLocalization.instance.currentLocale,
-              )[switch (wiimmfiNotice) {
-                'undeclaredCopy' => 'wiimmfiOfflineCopy',
-                'notDeclared' => 'wiimmfiOfflineNotDeclared',
-                'servicesOff' => 'wiimmfiOfflineServicesOff',
-                // The Wii Menu and an explicit offline launch.
-                _ => 'wiimmfiOfflineChosen',
-              }]!,
-          },
+          'menuLabels': DolphinImportLocale.labelsFor(
+            FlutterLocalization.instance.currentLocale,
+          ),
           if (!wiiSystemMenu) 'gamePath': normalizedGame,
           'gameTitle': gameTitle?.trim().isNotEmpty == true
               ? gameTitle!.trim()

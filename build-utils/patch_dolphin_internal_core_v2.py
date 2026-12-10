@@ -107,14 +107,6 @@ void DOLSetAchievementNotifications(bool enabled);
 std::atomic<int> g_boot_language{-1};
 // Runtime-only capture budget. Never persist this cap to the user's GFX.ini.
 std::optional<int> g_capture_previous_scale;
-bool g_wiimmfi_session = false;
-std::atomic<bool> g_wiimmfi_network_allowed{false};
-std::atomic<bool> g_wiimmfi_boot_interrupted{false};
-std::string g_wiimmfi_previous_nand_root;
-// RewindBox's Wiimmfi patch (NeoStationWiimmfiPatch.inc): requested for the
-// next online launch; diagnostic 13 keeps what that launch did with it.
-std::atomic<bool> g_wiimmfi_patch_requested{false};
-std::atomic<int32_t> g_wiimmfi_patch_state{0};
 
 void Log(const std::string& stage, const std::string& message)
 {
@@ -173,10 +165,6 @@ void ResetSessionFlags()
   g_metal_scale = 1.0;
   g_boot_language = -1;
   g_capture_previous_scale.reset();
-  g_wiimmfi_session = false;
-  g_wiimmfi_network_allowed = false;
-  g_wiimmfi_boot_interrupted = false;
-  g_wiimmfi_patch_requested = false;
 }
 
 void ShutdownRuntime(const char* reason)
@@ -198,11 +186,6 @@ void ShutdownRuntime(const char* reason)
     Log("cleanup.core_join.complete", "Emulation thread joined; surface can be detached after cleanup.");
     ApplyConsolePreferences();
     Config::Save();
-    if (!g_wiimmfi_previous_nand_root.empty())
-    {
-      g_wiimmfi_network_allowed = false;
-      File::SetUserPath(D_WIIROOT_IDX, std::exchange(g_wiimmfi_previous_nand_root, {}));
-    }
     // UICommon/config/input backends belong to the process, like the upstream
     // frontend. Their callbacks and Core::System singletons survive a game.
     // Destroying them between Wii and GC can leave cross-queue notifications and
@@ -344,8 +327,6 @@ bool RunExecutableProbe()
 #endif
 }
 } // namespace
-
-// NEOSTATION_WIIMMFI_HELPERS
 
 // NEOSTATION_ACHIEVEMENT_SESSION
 
@@ -633,30 +614,13 @@ static int32_t DOLLaunch(const char* game_path, const char* expected_system,
     std::unique_ptr<BootParameters> boot = wii_menu ?
         std::make_unique<BootParameters>(BootParameters::NANDTitle{0x0000000100000002ULL}) :
         BootParameters::GenerateFromFile(path);
-    // An image registered for RewindBox's Wiimmfi patch boots patched or not at all.
-    if (boot && !wii_menu && !DOLWiimmfiPrepareBoot(*boot)) boot.reset();
     if (boot) booted = BootManager::BootCore(Core::System::GetInstance(), std::move(boot), wsi);
   });
   if (!booted || !WaitForCoreToLeaveStarting(std::chrono::seconds(120)))
   {
-    const bool interrupted = g_wiimmfi_session && g_wiimmfi_boot_interrupted.load();
-    const bool nand_refused = g_wiimmfi_session && neostation_dolphin_wiimmfi_diagnostic(-1) < 0;
-    const bool patch_refused = g_wiimmfi_session && g_wiimmfi_patch_state.load() < 0;
-    Log(interrupted ? "wiimmfi.interrupted" : "core.boot_failed",
-        interrupted ? "Online launch interrupted before guest execution."
-                    : "BootManager did not start the selected image.");
-    ShutdownRuntime(interrupted ? "wiimmfi_interrupted" : "boot_failed");
-    return interrupted ? 0x8 : nand_refused ? 0x10 : patch_refused ? 0x20 : 0;
-  }
-  if (g_wiimmfi_session && g_wiimmfi_boot_interrupted.load())
-  {
-    ShutdownRuntime("wiimmfi_interrupted");
-    return 0x8;
-  }
-  if (g_wiimmfi_session && neostation_dolphin_wiimmfi_diagnostic(-1) != 3)
-  {
-    ShutdownRuntime("wiimmfi_identity_not_loaded");
-    return 0x10;
+    Log("core.boot_failed", "BootManager did not start the selected image.");
+    ShutdownRuntime("boot_failed");
+    return 0;
   }
   int32_t flags = 0;
   if (Core::IsRunning(Core::System::GetInstance()) &&
@@ -679,22 +643,9 @@ static int32_t DOLLaunch(const char* game_path, const char* expected_system,
   {
     g_boot_language = system_name == "wii" ? static_cast<int>(Config::Get(Config::SYSCONF_LANGUAGE)) : Config::Get(Config::MAIN_GC_LANGUAGE);
     g_running = true;
-    __block bool interrupted = false;
     DOLHostQueueRunSync(^{
-      // The main-thread notification can arrive while this host block waits.
-      // Keep the guest paused; only the runtime queue performs shutdown/join.
-      if (g_wiimmfi_session && g_wiimmfi_boot_interrupted.load())
-      {
-        interrupted = true;
-        return;
-      }
       Core::SetState(Core::System::GetInstance(), Core::State::Running);
     });
-    if (interrupted)
-    {
-      ShutdownRuntime("wiimmfi_interrupted");
-      return 0x8;
-    }
     flags |= 0x4;
     Log("game.submitted", "Validated game submitted to the embedded core.");
     Log("launch.authorized", "JITARM64 and Metal validated while paused; CPU execution now released.");
@@ -961,7 +912,7 @@ char* neostation_dolphin_cheats_snapshot(void)
 extern "C" __attribute__((visibility("default")))
 int32_t neostation_dolphin_set_cheats_enabled(int32_t enabled)
 {
-  if (!g_running || g_wiimmfi_session) return 0;
+  if (!g_running) return 0;
   const bool requested = enabled != 0;
   __block bool identified = false;
   DOLHostQueueRunSync(^{
@@ -1006,7 +957,7 @@ int32_t neostation_dolphin_set_cheats_enabled(int32_t enabled)
 extern "C" __attribute__((visibility("default")))
 int32_t neostation_dolphin_set_cheat_enabled(const char* type, int32_t index, int32_t enabled)
 {
-  if (!g_running || g_wiimmfi_session || !type || index < 0) return 0;
+  if (!g_running || !type || index < 0) return 0;
   __block bool success = false;
   const bool requested = enabled != 0;
   const std::string kind(type);
@@ -1066,7 +1017,7 @@ int32_t neostation_dolphin_set_cheat_enabled(const char* type, int32_t index, in
 extern "C" __attribute__((visibility("default")))
 char* neostation_dolphin_download_gecko_codes(void)
 {
-  if (!g_running || g_wiimmfi_session) return nullptr;
+  if (!g_running) return nullptr;
 
   __block std::string download_id;
   DOLHostQueueRunSync(^{
@@ -1222,10 +1173,6 @@ int32_t neostation_dolphin_menu_apply(const char* request_json)
   NSData* data = [[NSString stringWithUTF8String:request_json] dataUsingEncoding:NSUTF8StringEncoding];
   NSDictionary* request = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
   if (![request isKindOfClass:NSDictionary.class]) return 0;
-  if (g_wiimmfi_session &&
-      !([request[@"kind"] isEqual:@"binding"] && [request[@"wii"] boolValue] &&
-        [request[@"slot"] intValue] == 0 &&
-        [@[@"Shake/X", @"Shake/Y", @"Shake/Z"] containsObject:request[@"id"]])) return 0;
   __block bool success = false;
   DOLHostQueueRunSync(^{
     if ([request[@"kind"] isEqual:@"capture"])
@@ -1495,9 +1442,6 @@ int32_t neostation_dolphin_stop(const char* log_path)
 '''
 
 
-BRIDGE_SOURCE = BRIDGE_SOURCE.replace('// NEOSTATION_WIIMMFI_HELPERS',
-    (Path(__file__).resolve().parents[1] / 'packages/dolphin_internal_bridge/core/NeoStationWiimmfiPatch.inc').read_text() +
-    (Path(__file__).resolve().parents[1] / 'packages/dolphin_internal_bridge/core/NeoStationWiimmfi.inc').read_text())
 BRIDGE_SOURCE = BRIDGE_SOURCE.replace('// NEOSTATION_ACHIEVEMENT_SESSION',
     (Path(__file__).resolve().parents[1] / 'packages/dolphin_internal_bridge/core/NeoStationAchievementSession.inc').read_text())
 
@@ -1790,23 +1734,6 @@ def main() -> None:
     patch_cheat_ini_resolution(root)
     patch_achievement_session_storage(root)
     patch_achievement_presentation(root)
-    from dolphin_wiimmfi import patch_nand_importer
-    patch_nand_importer(root)
-    from dolphin_wiimmfi import patch_wfc_offline_gate
-    patch_wfc_offline_gate(root)
-    from dolphin_wiimmfi import patch_online_memory_and_identity
-    patch_online_memory_and_identity(root)
-    from dolphin_wiimmfi import patch_wfc_session_diagnostics
-    patch_wfc_session_diagnostics(root)
-    boot_manager = root / 'Source/Core/Core/BootManager.cpp'
-    if 'neostation_dolphin_wiimmfi_boot_policy' not in boot_manager.read_text():
-        replace_once(boot_manager, 'namespace BootManager\n{',
-                     '#ifdef IPHONEOS\nextern "C" void neostation_dolphin_wiimmfi_boot_policy();\n#endif\n\nnamespace BootManager\n{',
-                     'Wiimmfi boot policy declaration')
-        replace_once(boot_manager,
-                     '  if (!StartUp.SetPathsAndGameMetadata(system, *boot))\n    return false;',
-                     '  if (!StartUp.SetPathsAndGameMetadata(system, *boot))\n    return false;\n\n#ifdef IPHONEOS\n  neostation_dolphin_wiimmfi_boot_policy();\n#endif',
-                     'Wiimmfi per-session settings after game INIs')
     bridge.write_text(BRIDGE_SOURCE, encoding='utf-8')
     updated = memory.read_text()
     required = ('brk #0x69', '"mov x0, %0\\n"', '"mov x1, %1\\n"', 'if (rx_ptr == MAP_FAILED)')

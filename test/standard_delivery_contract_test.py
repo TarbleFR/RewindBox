@@ -500,7 +500,10 @@ class Components(unittest.TestCase):
             producer = sd.native_producer(kind, spec)
             if producer:
                 self.assertEqual(origin['workflow'], producer.WORKFLOW)
-                self.assertEqual(tuple(spec['inputs']), producer.INPUTS)
+                expected_inputs = ((producer.INPUTS, producer.HISTORICAL_INPUTS)
+                                   if kind == 'dolphin' and manifest['status'] == 'frozen'
+                                   else (producer.INPUTS,))
+                self.assertIn(tuple(spec['inputs']), expected_inputs)
                 self.assertEqual(REPO.tree_of(origin['source']), origin['tree'])
                 if kind == 'dolphin':
                     workflow = sd.load_yaml_subset(REPO.show(origin['source'], producer.WORKFLOW).decode())
