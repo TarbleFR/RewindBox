@@ -85755,7 +85755,7 @@ index 8171927..ceb4bce 100644
  
  	protected:
 diff --git a/rpcs3/Emu/RSX/Common/texture_cache.cpp b/rpcs3/Emu/RSX/Common/texture_cache.cpp
-index 6b30665..9f0f19c 100644
+index 6b30665..29e7c37 100644
 --- a/rpcs3/Emu/RSX/Common/texture_cache.cpp
 +++ b/rpcs3/Emu/RSX/Common/texture_cache.cpp
 @@ -9,7 +9,23 @@
@@ -85782,7 +85782,7 @@ index 6b30665..9f0f19c 100644
  #define XXH_INLINE_ALL
  #pragma clang diagnostic push
  #pragma clang diagnostic ignored "-Wold-style-cast"
-@@ -33,6 +49,459 @@ namespace
+@@ -33,6 +49,468 @@ namespace
  	// once when the core is loaded and reuse it without changing hash results.
  	const ios_xxh3_seeded_secret g_ios_xxh3_seeded_secret;
  }
@@ -85802,6 +85802,10 @@ index 6b30665..9f0f19c 100644
 +
 +		if (length >= 4096 && rpcs3::ios::get_experimental_policy().texture_hash_hybrid)
 +		{
++			if (rpcs3::ios::texture_hash_aes128_supported()) [[likely]]
++			{
++				return rpcs3::ios::texture_hash_aes128(src, length);
++			}
 +			return rpcs3::ios::texture_hash_hybrid(src, length,
 +				g_ios_xxh3_seeded_secret.bytes, sizeof(g_ios_xxh3_seeded_secret.bytes), rpcs3::fnv_seed);
 +		}
@@ -85877,6 +85881,11 @@ index 6b30665..9f0f19c 100644
 +			{
 +				if (rpcs3::ios::get_experimental_policy().texture_hash_hybrid)
 +				{
++					if (rpcs3::ios::texture_hash_aes128_supported()) [[likely]]
++					{
++						return rpcs3::ios::texture_hash_aes128_cancellable(vm::g_sudo_addr + start, length,
++							cancellation, out, processed);
++					}
 +					return texture_hash_hybrid_cancellable(vm::g_sudo_addr + start, length,
 +						g_ios_xxh3_seeded_secret.bytes, sizeof(g_ios_xxh3_seeded_secret.bytes),
 +						rpcs3::fnv_seed, cancellation, out, processed);
@@ -86242,7 +86251,7 @@ index 6b30665..9f0f19c 100644
  #endif
  
  namespace rsx
-@@ -64,6 +533,10 @@ namespace rsx
+@@ -64,6 +542,10 @@ namespace rsx
  		{
  			mem_hash = 0;
  		}
@@ -86253,7 +86262,7 @@ index 6b30665..9f0f19c 100644
  	}
  
  	void buffered_section::invalidate_range()
-@@ -102,7 +575,15 @@ namespace rsx
+@@ -102,7 +584,15 @@ namespace rsx
  		}
  		else if (new_prot != utils::protection::rw)
  		{
@@ -86269,7 +86278,7 @@ index 6b30665..9f0f19c 100644
  		}
  
  		protection = new_prot;
-@@ -165,6 +646,9 @@ namespace rsx
+@@ -165,6 +655,9 @@ namespace rsx
  		protection = utils::protection::rw;
  		confirmed_range.invalidate();
  		locked = false;
@@ -86279,7 +86288,7 @@ index 6b30665..9f0f19c 100644
  	}
  
  	const address_range32& buffered_section::get_bounds(section_bounds bounds) const
-@@ -189,27 +673,8 @@ namespace rsx
+@@ -189,27 +682,8 @@ namespace rsx
  		auto src = get_ptr<const char>(hash_range.start);
  
  #ifdef RPCS3_IOS
@@ -86309,7 +86318,7 @@ index 6b30665..9f0f19c 100644
  #else
  		const auto cycles = hash_length / 8;
  		auto rem = hash_length % 8;
-@@ -230,12 +695,14 @@ namespace rsx
+@@ -230,12 +704,14 @@ namespace rsx
  			{
  				hash = rpcs3::hash64(hash, *reinterpret_cast<const u32*>(src));
  				src += 4;
@@ -86324,7 +86333,7 @@ index 6b30665..9f0f19c 100644
  			}
  
  			while (rem--)
-@@ -259,6 +726,30 @@ namespace rsx
+@@ -259,6 +735,30 @@ namespace rsx
  		return (protection_strat == section_protection_strategy::lock);
  	}
  
@@ -86355,7 +86364,7 @@ index 6b30665..9f0f19c 100644
  	bool buffered_section::sync() const
  	{
  		if (protection_strat == section_protection_strategy::lock || !locked)
-@@ -266,7 +757,102 @@ namespace rsx
+@@ -266,7 +766,76 @@ namespace rsx
  			return true;
  		}
  
@@ -86402,46 +86411,20 @@ index 6b30665..9f0f19c 100644
 +			}
 +		}
 +
-+		// REWINDBOX_TEX_EPOCH_FILTER_955: lightweight intra-epoch range-hash deduplication
-+		// for aliased/shared guest ranges >= 4 KiB (even when speculative prehash worker is off).
-+		// Scoped RSX writes (was_bypass == true) never consult or publish cached hashes.
-+		const bool dedup_eligible = epoch && !was_bypass &&
-+			range.length() >= rpcs3::ios::tex_epoch_filter955::dedup_min_bytes &&
-+			rpcs3::ios::tex_epoch_filter955::enabled.load(std::memory_order_relaxed);
-+		if (!prehashed && dedup_eligible)
-+		{
-+			if (rpcs3::ios::tex_epoch_filter955::global_dedup().lookup(range.start, range.length(), epoch, hash))
-+			{
-+				prehashed = true;
-+				rpcs3::ios::tex_epoch_filter955::dedup_hits.fetch_add(1, std::memory_order_relaxed);
-+			}
-+			else
-+			{
-+				rpcs3::ios::tex_epoch_filter955::dedup_misses.fetch_add(1, std::memory_order_relaxed);
-+			}
-+		}
-+
++		// REWINDBOX_TEX_EPOCH_FILTER_964: global_dedup() recorded 0/2.21M hits on IPA 909 while
++		// executing seq_cst DMB ISH + CAS + 40 KiB table accesses on every hash (same section
++		// already short-circuits via validated_epoch == epoch above). Bypass it cleanly.
 +		prehash_bypass = false;
 +
 +		if (!prehashed)
 +		{
-+			const auto dedup_tok = dedup_eligible
-+				? rpcs3::ios::tex_epoch_filter955::global_dedup().begin_hash()
-+				: rpcs3::ios::tex_epoch_filter955::intra_epoch_cache::hash_token{};
 +			hash = fast_hash_internal();
-+			if (rpcs3::ios::texture_validation::current_epoch() == epoch)
++			if (share_hash && rpcs3::ios::texture_validation::current_epoch() == epoch)
 +			{
-+				if (share_hash)
-+				{
-+					// Another section of the same range, or the worker, can reuse
-+					// these bytes in this epoch. Scoped writes always keep their own
-+					// hash, even if another overlapping section was revalidated first.
-+					rpcs3::ios::texture_prehash::publish(range.start, range.length(), epoch, hash);
-+				}
-+				if (dedup_eligible && dedup_tok.valid())
-+				{
-+					rpcs3::ios::tex_epoch_filter955::global_dedup().publish(range.start, range.length(), epoch, hash, dedup_tok);
-+				}
++				// Another section of the same range, or the worker, can reuse
++				// these bytes in this epoch. Scoped writes always keep their own
++				// hash, even if another overlapping section was revalidated first.
++				rpcs3::ios::texture_prehash::publish(range.start, range.length(), epoch, hash);
 +			}
 +		}
 +
@@ -86459,7 +86442,7 @@ index 6b30665..9f0f19c 100644
  
  	namespace blit_engine_helpers
 diff --git a/rpcs3/Emu/RSX/Common/texture_cache.h b/rpcs3/Emu/RSX/Common/texture_cache.h
-index 0fa80b2..93deb48 100644
+index 0fa80b2..e5836b0 100644
 --- a/rpcs3/Emu/RSX/Common/texture_cache.h
 +++ b/rpcs3/Emu/RSX/Common/texture_cache.h
 @@ -12,6 +12,18 @@
@@ -86556,7 +86539,7 @@ index 0fa80b2..93deb48 100644
  		std::vector<image_view_type> m_uncached_subresources;
  		predictor_type m_predictor;
  
-@@ -787,6 +830,38 @@ namespace rsx
+@@ -787,6 +830,36 @@ namespace rsx
  			return true;
  		}
  
@@ -86587,15 +86570,13 @@ index 0fa80b2..93deb48 100644
 +			m_sampler_validation.invalidate(range.start, range.valid() ? u64{range.end} - range.start + 1 : 0);
 +			// REWINDBOX_TEXTURE_LOOKUP_MEMO_660: the memo entries over `range` go with the slot bindings.
 +			m_lookup_memo.invalidate(range.start, range.valid() ? u64{range.end} - range.start + 1 : 0);
-+			// REWINDBOX_TEX_EPOCH_FILTER_955: invalidate intra-epoch range-hash cache on scoped RSX writes.
-+			rpcs3::ios::tex_epoch_filter955::global_dedup().invalidate_range(range.start, range.valid() ? u64{range.end} - range.start + 1 : 0);
 +		}
 +#endif
 +
  		/**
  		 * Section invalidation
  		 */
-@@ -795,6 +870,22 @@ namespace rsx
+@@ -795,6 +868,22 @@ namespace rsx
  		void flush_set(commandbuffer_type& cmd, thrashed_set& data, std::function<void()> on_data_transfer_completed, Args&&... extras)
  		{
  			AUDIT(!data.flushed);
@@ -86618,7 +86599,7 @@ index 0fa80b2..93deb48 100644
  
  			if (data.sections_to_flush.size() > 1)
  			{
-@@ -821,6 +912,17 @@ namespace rsx
+@@ -821,6 +910,17 @@ namespace rsx
  				}
  			}
  
@@ -86636,7 +86617,7 @@ index 0fa80b2..93deb48 100644
  			if (!sections_to_transfer.empty())
  			{
  				// Batch all hard faults together
-@@ -1145,9 +1247,29 @@ namespace rsx
+@@ -1145,9 +1245,29 @@ namespace rsx
  
  			AUDIT(cause.valid());
  			AUDIT(fault_range_in.valid());
@@ -86666,7 +86647,7 @@ index 0fa80b2..93deb48 100644
  
  			thrashed_set result = {};
  			result.cause = cause;
-@@ -1237,6 +1359,22 @@ namespace rsx
+@@ -1237,6 +1357,22 @@ namespace rsx
  			// Decide which sections to flush, unprotect, and exclude
  			update_cache_tag();
  
@@ -86689,7 +86670,7 @@ index 0fa80b2..93deb48 100644
  			for (auto &obj : trampled_set.sections)
  			{
  				auto &tex = *obj;
-@@ -1281,9 +1419,49 @@ namespace rsx
+@@ -1281,9 +1417,49 @@ namespace rsx
  						{
  							tex.set_dirty(true);
  						}
@@ -86739,7 +86720,7 @@ index 0fa80b2..93deb48 100644
  					else
  					{
  						result.sections_to_flush.push_back(&tex);
-@@ -1644,6 +1822,11 @@ namespace rsx
+@@ -1644,6 +1820,11 @@ namespace rsx
  
  					lock.upgrade();
  
@@ -86751,7 +86732,7 @@ index 0fa80b2..93deb48 100644
  					cache->invalidate_range_impl_base(cmd, rsx_range, invalidation_cause::read, {}, std::forward<Args>(extras)...);
  
  					cached_src = cache->upload_image_from_cpu(cmd, rsx_range, image_width, image_height, 1, 1, src.pitch, gcm_format, texture_upload_context::blit_engine_src,
-@@ -1734,6 +1917,11 @@ namespace rsx
+@@ -1734,6 +1915,11 @@ namespace rsx
  				{
  					// NOTE: Write flag set to remove all other overlapping regions (e.g shader_read or blit_src)
  					// NOTE: This step can potentially invalidate the newly created src image as well.
@@ -86763,7 +86744,7 @@ index 0fa80b2..93deb48 100644
  					cache->invalidate_range_impl_base(cmd, rsx_range, invalidation_cause::cause_is_write | invalidation_cause::cause_uses_strict_data_bounds, {}, std::forward<Args>(extras)...);
  
  					bool force_dma_load = false;
-@@ -1840,6 +2028,9 @@ namespace rsx
+@@ -1840,6 +2026,9 @@ namespace rsx
  
  	public:
  
@@ -86773,7 +86754,7 @@ index 0fa80b2..93deb48 100644
  		texture_cache() : m_storage(this), m_predictor(this)
  		{
  #ifdef RPCS3_IOS
-@@ -1860,6 +2051,30 @@ namespace rsx
+@@ -1860,6 +2049,30 @@ namespace rsx
  
  		virtual void on_frame_end()
  		{
@@ -86804,7 +86785,7 @@ index 0fa80b2..93deb48 100644
  			// Must manually release each cached entry
  			for (auto& entry : m_temporary_subresource_cache)
  			{
-@@ -1871,7 +2086,7 @@ namespace rsx
+@@ -1871,7 +2084,7 @@ namespace rsx
  			reset_frame_statistics();
  		}
  
@@ -86813,7 +86794,7 @@ index 0fa80b2..93deb48 100644
  		rsx::simple_array<section_storage_type*> find_texture_from_range(const address_range32 &test_range, u32 required_pitch = 0, u32 context_mask = 0xFF)
  		{
  			rsx::simple_array<section_storage_type*> results;
-@@ -1887,7 +2102,7 @@ namespace rsx
+@@ -1887,7 +2100,7 @@ namespace rsx
  						continue;
  					}
  
@@ -86822,7 +86803,7 @@ index 0fa80b2..93deb48 100644
  					{
  						continue;
  					}
-@@ -1903,6 +2118,29 @@ namespace rsx
+@@ -1903,6 +2116,29 @@ namespace rsx
  		section_storage_type *find_texture_from_dimensions(u32 rsx_address, u32 format, u16 width = 0, u16 height = 0, u16 depth = 0, u16 mipmaps = 0)
  		{
  			auto &block = m_storage.block_for(rsx_address);
@@ -86852,7 +86833,7 @@ index 0fa80b2..93deb48 100644
  			for (auto &tex : block)
  			{
  				if constexpr (check_unlocked)
-@@ -2048,6 +2286,9 @@ namespace rsx
+@@ -2048,6 +2284,9 @@ namespace rsx
  				return;
  
  			std::lock_guard lock(m_cache_mutex);
@@ -86862,7 +86843,7 @@ index 0fa80b2..93deb48 100644
  			invalidate_range_impl_base(cmd, rsx_range, invalidation_cause::committed_as_fbo, {}, std::forward<Args>(extras)...);
  		}
  
-@@ -2321,6 +2562,202 @@ namespace rsx
+@@ -2321,6 +2560,202 @@ namespace rsx
  			return evicted_set.violation_handled;
  		}
  
@@ -87065,7 +87046,7 @@ index 0fa80b2..93deb48 100644
  		// Expands a _3d_unwrap descriptor into the explicit slice list used by _3d_gather.
  		static void expand_3d_unwrap_sections(rsx::simple_array<copy_region_descriptor>& sections, const deferred_subresource& desc, u8 level)
  		{
-@@ -2397,6 +2834,16 @@ namespace rsx
+@@ -2397,6 +2832,16 @@ namespace rsx
  					if (desc.op == deferred_request_command::copy_image_dynamic)
  						update_image_contents(cmd, It->second.second, desc);
  
@@ -87082,7 +87063,7 @@ index 0fa80b2..93deb48 100644
  					return It->second.second;
  				}
  			}
-@@ -2522,7 +2969,7 @@ namespace rsx
+@@ -2522,7 +2967,7 @@ namespace rsx
  				// Most mesh textures are stored as compressed to make the most of the limited memory
  				if (auto cached_texture = find_texture_from_dimensions(attr.address, attr.gcm_format, attr.width, attr.height, attr.depth))
  				{
@@ -87091,7 +87072,7 @@ index 0fa80b2..93deb48 100644
  					{
  						cached_texture->get_view(remap),
  						cached_texture->get_context(),
-@@ -2531,6 +2978,10 @@ namespace rsx
+@@ -2531,6 +2976,10 @@ namespace rsx
  						cached_texture->get_image_type(),
  						cached_texture->get_section_base()
  					};
@@ -87102,7 +87083,7 @@ index 0fa80b2..93deb48 100644
  				}
  
  				return {};
-@@ -2563,7 +3014,7 @@ namespace rsx
+@@ -2563,7 +3012,7 @@ namespace rsx
  
  			auto fast_fbo_check = [&]() -> sampled_image_descriptor
  			{
@@ -87111,7 +87092,7 @@ index 0fa80b2..93deb48 100644
  
  				if (!last.is_clipped) //<- A non-clipped hit fully contains the requested box. We're good to go with the framebuffer processing.
  				{
-@@ -2609,12 +3060,121 @@ namespace rsx
+@@ -2609,12 +3058,121 @@ namespace rsx
  
  			// Check shader_read storage. In a given scene, reads from local memory far outnumber reads from the surface cache
  			const u32 lookup_mask = rsx::texture_upload_context::shader_read | rsx::texture_upload_context::blit_engine_dst | rsx::texture_upload_context::blit_engine_src;
@@ -87235,7 +87216,7 @@ index 0fa80b2..93deb48 100644
  				{
  #ifdef TEXTURE_CACHE_DEBUG
  					if (!memory_range.inside(cached_texture->get_confirmed_range()))
-@@ -2632,10 +3192,15 @@ namespace rsx
+@@ -2632,10 +3190,15 @@ namespace rsx
  						rsx_log.warning("A texture was found in cache for address 0x%x, but swizzle flag does not match", attr.address);
  						cached_texture->unprotect();
  						cached_texture->set_dirty(true);
@@ -87252,7 +87233,7 @@ index 0fa80b2..93deb48 100644
  					{
  						cached_texture->get_view(remap),
  						cached_texture->get_context(),
-@@ -2644,15 +3209,23 @@ namespace rsx
+@@ -2644,15 +3207,23 @@ namespace rsx
  						cached_texture->get_image_type(),
  						cached_texture->get_section_base()
  					};
@@ -87278,7 +87259,7 @@ index 0fa80b2..93deb48 100644
  				});
  			}
  
-@@ -2875,6 +3448,58 @@ namespace rsx
+@@ -2875,6 +3446,58 @@ namespace rsx
  			return {};
  		}
  
@@ -87337,7 +87318,7 @@ index 0fa80b2..93deb48 100644
  		template <typename surface_store_type, typename RsxTextureType>
  		bool test_if_descriptor_expired(commandbuffer_type& cmd, surface_store_type& surface_cache, sampled_image_descriptor* descriptor, const RsxTextureType& tex)
  		{
-@@ -3068,6 +3693,18 @@ namespace rsx
+@@ -3068,6 +3691,18 @@ namespace rsx
  		template <typename RsxTextureType, typename surface_store_type, typename ...Args>
  		sampled_image_descriptor upload_texture(commandbuffer_type& cmd, const RsxTextureType& tex, surface_store_type& m_rtts, Args&&... extras)
  		{
@@ -87356,7 +87337,7 @@ index 0fa80b2..93deb48 100644
  			m_texture_upload_calls_this_frame++;
  
  			image_section_attributes_t attributes{};
-@@ -3095,8 +3732,6 @@ namespace rsx
+@@ -3095,8 +3730,6 @@ namespace rsx
  				{
  				case rsx::texture_dimension_extended::texture_dimension_3d:
  				case rsx::texture_dimension_extended::texture_dimension_cubemap:
@@ -87365,7 +87346,7 @@ index 0fa80b2..93deb48 100644
  				case rsx::texture_dimension_extended::texture_dimension_2d:
  					scale.height /= attributes.height;
  					[[ fallthrough ]];
-@@ -3169,6 +3804,16 @@ namespace rsx
+@@ -3169,6 +3802,16 @@ namespace rsx
  				return {};
  			}
  
@@ -87382,7 +87363,7 @@ index 0fa80b2..93deb48 100644
  			if (options.is_compressed_format)
  			{
  				// Compressed textures cannot be 1D in some APIs
-@@ -3176,7 +3821,16 @@ namespace rsx
+@@ -3176,7 +3819,16 @@ namespace rsx
  			}
  
  			const auto lookup_range = utils::address_range32::start_length(attributes.address, attributes.pitch * required_surface_height);
@@ -87399,7 +87380,7 @@ index 0fa80b2..93deb48 100644
  
  			auto result = fast_texture_search(cmd, attributes, scale, tex.decoded_remap(),
  				options, lookup_range, extended_dimension, m_rtts,
-@@ -3326,13 +3980,18 @@ namespace rsx
+@@ -3326,13 +3978,18 @@ namespace rsx
  
  			// Invalidate
  			const address_range32 tex_range = address_range32::start_length(attributes.address, tex_size);
@@ -87419,7 +87400,7 @@ index 0fa80b2..93deb48 100644
  			{
  				uploaded->get_view(tex.decoded_remap()),
  				texture_upload_context::shader_read,
-@@ -3341,8 +4000,148 @@ namespace rsx
+@@ -3341,8 +3998,148 @@ namespace rsx
  				extended_dimension,
  				attributes.address
  			};
@@ -87568,7 +87549,7 @@ index 0fa80b2..93deb48 100644
  		// FIXME: This function is way too large and needs an urgent refactor.
  		template <typename surface_store_type, typename blitter_type, typename ...Args>
  		blit_op_result upload_scaled_image(const rsx::blit_src_info& src_info, const rsx::blit_dst_info& dst_info, bool interpolate, commandbuffer_type& cmd, surface_store_type& m_rtts, blitter_type& blitter, Args&&... extras)
-@@ -3628,6 +4427,15 @@ namespace rsx
+@@ -3628,6 +4425,15 @@ namespace rsx
  
  			if (!cached_dest && !dst_is_render_target)
  			{
@@ -87584,7 +87565,7 @@ index 0fa80b2..93deb48 100644
  				blit_engine_internals::create_blit_dst(
  					this,
  					cmd,
-@@ -3724,6 +4532,26 @@ namespace rsx
+@@ -3724,6 +4530,26 @@ namespace rsx
  
  				if (!dest_section || !dest_section->is_locked())
  				{
@@ -109666,7 +109647,7 @@ index ab811eb..de501e3 100644
  			}
  			default:
 diff --git a/rpcs3/Emu/RSX/NV47/HW/nv406e.cpp b/rpcs3/Emu/RSX/NV47/HW/nv406e.cpp
-index 3eaebb1..95ef263 100644
+index 3eaebb1..7a18d61 100644
 --- a/rpcs3/Emu/RSX/NV47/HW/nv406e.cpp
 +++ b/rpcs3/Emu/RSX/NV47/HW/nv406e.cpp
 @@ -4,6 +4,18 @@
@@ -109688,7 +109669,7 @@ index 3eaebb1..95ef263 100644
  #include "context_accessors.define.h"
  
  namespace rsx
-@@ -28,11 +40,37 @@ namespace rsx
+@@ -28,11 +40,42 @@ namespace rsx
  			// Syncronization point, may be associated with memory changes without actually changing addresses
  			RSX(ctx)->m_graphics_state |= rsx::pipeline_state::fragment_program_needs_rehash;
  
@@ -109722,14 +109703,19 @@ index 3eaebb1..95ef263 100644
 +				const bool ios_is_flip_sema = (addr == RSX(ctx)->label_addr + 0x10 && arg == 0);
 +				if (rpcs3::ios::tex_epoch_filter955::global_tracker().should_advance_on_acquire(addr, arg, ios_is_flip_sema))
 +				{
++					const u32 ios_put_before_epoch = RSX(ctx)->fifo_ctrl ? RSX(ctx)->fifo_ctrl->ios_sample_put_for_epoch() : 0u;
 +					rpcs3::ios::texture_validation::advance_epoch(rpcs3::ios::texture_validation::epoch_source::acquire);
 +					rpcs3::ios::tex_epoch_filter955::global_tracker().on_epoch_started();
++					if (RSX(ctx)->fifo_ctrl)
++					{
++						RSX(ctx)->fifo_ctrl->ios_absorb_put_epoch(ios_put_before_epoch);
++					}
 +				}
 +#endif
  				// Flip semaphore doesnt need wake-up delay
  				if (addr != RSX(ctx)->label_addr + 0x10)
  				{
-@@ -42,59 +80,137 @@ namespace rsx
+@@ -42,59 +85,142 @@ namespace rsx
  
  				return;
  			}
@@ -109873,8 +109859,13 @@ index 3eaebb1..95ef263 100644
  
 +#ifdef RPCS3_IOS
 +			// CELL559_TEXTURE_EPOCH: the producer released the semaphore after its writes.
++			const u32 ios_put_before_epoch = RSX(ctx)->fifo_ctrl ? RSX(ctx)->fifo_ctrl->ios_sample_put_for_epoch() : 0u;
 +			rpcs3::ios::texture_validation::advance_epoch(rpcs3::ios::texture_validation::epoch_source::acquire);
 +			rpcs3::ios::tex_epoch_filter955::global_tracker().on_epoch_started();
++			if (RSX(ctx)->fifo_ctrl)
++			{
++				RSX(ctx)->fifo_ctrl->ios_absorb_put_epoch(ios_put_before_epoch);
++			}
 +#endif
 +			const u64 waited = get_system_time() - wait_started;
 +#ifdef RPCS3_IOS
@@ -109893,7 +109884,7 @@ index 3eaebb1..95ef263 100644
  		}
  
  		void semaphore_release(context* ctx, u32 reg, u32 arg)
-@@ -133,6 +249,14 @@ namespace rsx
+@@ -133,6 +259,14 @@ namespace rsx
  				arg = 1;
  			}
  
@@ -111574,7 +111565,7 @@ index 7e5ea54..8002970 100644
  
  void VertexProgramDecompiler::SetDSTVec(const std::string& code)
 diff --git a/rpcs3/Emu/RSX/RSXFIFO.cpp b/rpcs3/Emu/RSX/RSXFIFO.cpp
-index a36ce52..2596c37 100644
+index a36ce52..828401b 100644
 --- a/rpcs3/Emu/RSX/RSXFIFO.cpp
 +++ b/rpcs3/Emu/RSX/RSXFIFO.cpp
 @@ -1,4 +1,5 @@
@@ -111583,7 +111574,7 @@ index a36ce52..2596c37 100644
  
  #include "Emu/System.h"
  #include "RSXFIFO.h"
-@@ -11,10 +12,20 @@
+@@ -11,10 +12,21 @@
  
  #ifdef RPCS3_IOS
  #include "ios/RPCS3IOSExperimentalPolicy.h"
@@ -111591,6 +111582,7 @@ index a36ce52..2596c37 100644
 +#include "ios/IOSThermalPolicy931.h" // REWINDBOX_THERMAL_POLICY_931
 +#include "ios/IOSEventWait931.h"
 +#include "ios/IOSTextureValidationProfile.h"
++#include "ios/IOSTexturePrehash.h"
 +#include "ios/IOSRsxIdlePark.h"
 +#include "ios/IOSLightLoad941.h" // REWINDBOX_LIGHT_LOAD_941
 +#include "ios/IOSFifoRecovery955.h" // REWINDBOX_FIFO_RECOVERY_955
@@ -111604,7 +111596,7 @@ index a36ce52..2596c37 100644
  #include <thread>
  
  using spu_rdata_t = std::byte[128];
-@@ -36,6 +47,8 @@ namespace rsx
+@@ -36,6 +48,8 @@ namespace rsx
  			m_cache_line_count = policy.fifo_cache_bytes / 128;
  			m_deferred_get_publishing = policy.deferred_get_publishing;
  			m_fifo_idle_wfe = policy.fifo_idle_wfe;
@@ -111613,7 +111605,7 @@ index a36ce52..2596c37 100644
  #endif
  		}
  
-@@ -65,12 +78,124 @@ namespace rsx
+@@ -65,12 +79,124 @@ namespace rsx
  
  		void FIFO_control::idle_wait()
  		{
@@ -111739,7 +111731,7 @@ index a36ce52..2596c37 100644
  				std::this_thread::yield();
  			}
  		}
-@@ -107,6 +232,46 @@ namespace rsx
+@@ -107,6 +233,50 @@ namespace rsx
  		template <bool Full>
  		inline u32 FIFO_control::read_put() const
  		{
@@ -111775,8 +111767,12 @@ index a36ce52..2596c37 100644
 +					validation::put_horizon_policy::enabled.load(std::memory_order_relaxed) &&
 +					(g_cfg.core.rsx_fifo_accuracy == rsx_fifo_mode::fast || g_cfg.core.rsx_fifo_accuracy == rsx_fifo_mode::atomic)))
 +				{
-+					validation::advance_epoch(validation::epoch_source::put);
-+					rpcs3::ios::tex_epoch_filter955::global_tracker().on_epoch_started();
++					const bool ios_prehash_on = rpcs3::ios::texture_prehash::enabled.load(std::memory_order_relaxed);
++					if (rpcs3::ios::tex_epoch_filter955::global_tracker().should_advance_on_put_generic(ios_prehash_on))
++					{
++						validation::advance_epoch(validation::epoch_source::put);
++						rpcs3::ios::tex_epoch_filter955::global_tracker().on_epoch_started();
++					}
 +					m_epoch_horizon.started(validation::validation_epoch.load(std::memory_order_relaxed));
 +				}
 +			}
@@ -111786,7 +111782,7 @@ index a36ce52..2596c37 100644
  			if constexpr (!Full)
  			{
  				return m_ctrl->put & ~3;
-@@ -120,7 +285,18 @@ namespace rsx
+@@ -120,7 +290,51 @@ namespace rsx
  
  				return m_ctrl->put.and_fetch(~3);
  			}
@@ -111800,12 +111796,45 @@ index a36ce52..2596c37 100644
 +			{
 +				read_put<false>();
 +			}
++		}
++
++		u32 FIFO_control::ios_sample_put_for_epoch() const noexcept
++		{
++			return m_ctrl ? (m_ctrl->put & ~3u) : 0u;
++		}
++
++		void FIFO_control::ios_absorb_put_epoch(u32 put_before_epoch) const noexcept
++		{
++			namespace validation = rpcs3::ios::texture_validation;
++			const u64 epoch_now = validation::validation_epoch.load(std::memory_order_relaxed);
++			if (!validation::put_horizon_policy::enabled.load(std::memory_order_relaxed) ||
++				(g_cfg.core.rsx_fifo_accuracy != rsx_fifo_mode::fast && g_cfg.core.rsx_fifo_accuracy != rsx_fifo_mode::atomic))
++			{
++				m_epoch_horizon.started(epoch_now);
++				return;
++			}
++			const u32 ios_ret_addr = m_thread ? m_thread->ios_fifo_ret_addr() : RSX_CALL_STACK_EMPTY;
++			const u32 ios_ring_get = (ios_ret_addr != RSX_CALL_STACK_EMPTY && ios_ret_addr >= 4)
++				? (ios_ret_addr - 4) : m_internal_get;
++			if (put_before_epoch >= ios_ring_get)
++			{
++				m_epoch_horizon.horizon = put_before_epoch;
++				m_epoch_horizon.get = ios_ring_get;
++				m_epoch_horizon.seen = put_before_epoch;
++				m_epoch_horizon.epoch = epoch_now;
++				m_epoch_horizon.armed = true;
++				m_epoch_horizon.deferred = false;
++			}
++			else if (!m_epoch_horizon.deferred)
++			{
++				m_epoch_horizon.started(epoch_now);
++			}
  		}
 +#endif
  
  		std::pair<bool, u32> FIFO_control::fetch_u32_refill(u32 addr)
  		{
-@@ -167,6 +343,30 @@ namespace rsx
+@@ -167,6 +381,30 @@ namespace rsx
  					m_cache_size = put - m_cache_addr;
  				}
  
@@ -111836,7 +111865,7 @@ index a36ce52..2596c37 100644
  				// Atomic FIFO debug options
  				const bool force_cache_fill = g_cfg.core.rsx_fifo_accuracy == rsx_fifo_mode::atomic_ordered;
  				const bool strict_fetch_ordering = g_cfg.core.rsx_fifo_accuracy >= rsx_fifo_mode::atomic_ordered;
-@@ -178,15 +378,11 @@ namespace rsx
+@@ -178,15 +416,11 @@ namespace rsx
  				u32 bytes_read = 0;
  				const auto next_cache_line = [&](u32 current)
  				{
@@ -111857,7 +111886,7 @@ index a36ce52..2596c37 100644
  				};
  
  				// Find the next set bit after every iteration
-@@ -252,6 +448,14 @@ namespace rsx
+@@ -252,6 +486,14 @@ namespace rsx
  						i = (i + m_cache_line_count - 1) % m_cache_line_count;
  					}
  				}
@@ -111872,7 +111901,7 @@ index a36ce52..2596c37 100644
  			}
  
  			const auto ret = read_from_ptr_unsafe<be_t<u32>>(+m_cache[0], addr - m_cache_addr);
-@@ -262,6 +466,15 @@ namespace rsx
+@@ -262,6 +504,15 @@ namespace rsx
  		{
  			invalidate_cache();
  
@@ -111888,7 +111917,7 @@ index a36ce52..2596c37 100644
  			if (spin_cmd && m_ctrl->get == get)
  			{
  				m_memwatch_addr = get;
-@@ -394,7 +607,10 @@ namespace rsx
+@@ -394,7 +645,10 @@ namespace rsx
  			if (m_remaining_commands)
  			{
  				// Previous block aborted to wait for PUT pointer
@@ -111900,7 +111929,7 @@ index a36ce52..2596c37 100644
  				return;
  			}
  
-@@ -451,6 +667,47 @@ namespace rsx
+@@ -451,6 +705,41 @@ namespace rsx
  				}
  			}
  
@@ -111920,27 +111949,21 @@ index a36ce52..2596c37 100644
 +
 +				if (patched && rpcs3::ios::texture_validation::put_horizon_policy::enabled.load(std::memory_order_relaxed))
 +				{
-+					// REWINDBOX_TEX_EPOCH_FILTER_955: coalesce back-to-back patched jumps when zero
-+					// texture validations or sampler bindings occurred since the last epoch start,
-+					// while always keeping m_epoch_horizon synchronized.
-+					if (rpcs3::ios::tex_epoch_filter955::global_tracker().should_advance_on_put_patched(m_internal_get))
++					// REWINDBOX_TEX_EPOCH_FILTER_955 / REWINDBOX_PUT_HORIZON_ABSORB_964:
++					// Sample PUT before starting/coalescing the epoch so commands already visible in
++					// the linear ring segment do not immediately trigger a redundant raw PUT epoch.
++					const u32 ios_put_before_epoch = ios_sample_put_for_epoch();
++					const bool ios_prehash_on = rpcs3::ios::texture_prehash::enabled.load(std::memory_order_relaxed);
++					if (rpcs3::ios::tex_epoch_filter955::global_tracker().should_advance_on_put_patched(m_internal_get, ios_prehash_on))
 +					{
 +						rpcs3::ios::texture_validation::advance_epoch(rpcs3::ios::texture_validation::epoch_source::put);
 +						rpcs3::ios::tex_epoch_filter955::global_tracker().on_epoch_started();
 +						rpcs3::ios::texture_validation::put_patched.fetch_add(1, std::memory_order_relaxed);
-+						m_epoch_horizon.started(rpcs3::ios::texture_validation::validation_epoch.load(std::memory_order_relaxed));
 +						// REWINDBOX_TEXVAL_CENSUS_943 (ios/IOSTextureValidationProfile.h): this put epoch is a patched jump.
 +						rpcs3::ios::texture_validation::last_epoch_source.store(static_cast<std::uint8_t>(rpcs3::ios::texture_validation::census_patched),
 +							std::memory_order_relaxed);
 +					}
-+					if (m_epoch_horizon.armed && m_epoch_horizon.deferred &&
-+						m_internal_get >= m_epoch_horizon.get && m_epoch_horizon.seen >= m_internal_get &&
-+						(g_cfg.core.rsx_fifo_accuracy == rsx_fifo_mode::fast || g_cfg.core.rsx_fifo_accuracy == rsx_fifo_mode::atomic))
-+					{
-+						m_epoch_horizon.horizon = m_epoch_horizon.seen;
-+						m_epoch_horizon.get = m_internal_get;
-+						m_epoch_horizon.deferred = false;
-+					}
++					ios_absorb_put_epoch(ios_put_before_epoch);
 +				}
 +			}
 +#endif
@@ -111948,7 +111971,7 @@ index a36ce52..2596c37 100644
  			if (m_cmd & RSX_METHOD_NON_METHOD_CMD_MASK) [[unlikely]]
  			{
  				if ((m_cmd & RSX_METHOD_OLD_JUMP_CMD_MASK) == RSX_METHOD_OLD_JUMP_CMD ||
-@@ -499,6 +756,14 @@ namespace rsx
+@@ -499,6 +788,14 @@ namespace rsx
  					{
  						data.reg = FIFO_ERROR;
  					}
@@ -111963,7 +111986,7 @@ index a36ce52..2596c37 100644
  					else
  					{
  						data.reg = FIFO_EMPTY;
-@@ -704,10 +969,24 @@ namespace rsx
+@@ -704,10 +1001,24 @@ namespace rsx
  			{
  			case FIFO::FIFO_NOP:
  			{
@@ -111988,7 +112011,7 @@ index a36ce52..2596c37 100644
  				}
  
  				fifo_ctrl->sync_get_force();
-@@ -722,10 +1001,25 @@ namespace rsx
+@@ -722,10 +1033,25 @@ namespace rsx
  					performance_counters.FIFO_idle_timestamp = get_system_time();
  					performance_counters.state = FIFO::state::empty;
  					fifo_ctrl->reset_idle_wait();
@@ -112014,7 +112037,7 @@ index a36ce52..2596c37 100644
  				}
  
  				return;
-@@ -757,6 +1051,9 @@ namespace rsx
+@@ -757,6 +1083,9 @@ namespace rsx
  					{
  						performance_counters.FIFO_idle_timestamp = get_system_time();
  						sync_point_request.release(true);
@@ -112024,7 +112047,7 @@ index a36ce52..2596c37 100644
  					}
  
  					performance_counters.state = FIFO::state::spinning;
-@@ -805,6 +1102,9 @@ namespace rsx
+@@ -805,6 +1134,9 @@ namespace rsx
  						// Check for missing step flags, in case the user is single-stepping in the debugger
  						if ((cmd0 & RSX_METHOD_CALL_CMD_MASK) == RSX_METHOD_CALL_CMD && cpu_flag::dbg_step - state)
  						{
@@ -112034,7 +112057,7 @@ index a36ce52..2596c37 100644
  							fifo_ctrl->set_get(cmd0 & RSX_METHOD_CALL_OFFSET_MASK);
  							last_known_code_start = ctrl->get;
  							fifo_ret_addr += 4;
-@@ -826,6 +1126,9 @@ namespace rsx
+@@ -826,6 +1158,9 @@ namespace rsx
  			state != FIFO::state::running)
  		{
  			performance_counters.state = FIFO::state::running;
@@ -112044,7 +112067,7 @@ index a36ce52..2596c37 100644
  
  			// Hack: Delay FIFO wake-up according to setting
  			// NOTE: The typical spin setup is a NOP followed by a jump-to-self
-@@ -946,7 +1249,8 @@ namespace rsx
+@@ -946,7 +1281,8 @@ namespace rsx
  			{
  				method(m_ctx, reg, value);
  
@@ -112055,7 +112078,7 @@ index a36ce52..2596c37 100644
  					m_ctx->register_state->decode(reg, m_ctx->register_state->latch);
  					break;
 diff --git a/rpcs3/Emu/RSX/RSXFIFO.h b/rpcs3/Emu/RSX/RSXFIFO.h
-index 25916b1..4ff4d7e 100644
+index 25916b1..3bd0383 100644
 --- a/rpcs3/Emu/RSX/RSXFIFO.h
 +++ b/rpcs3/Emu/RSX/RSXFIFO.h
 @@ -3,6 +3,9 @@
@@ -112095,7 +112118,7 @@ index 25916b1..4ff4d7e 100644
  			mutable u32 m_get_sync_counter = 0;
  			mutable u32 m_published_get = umax;
  			u32 m_idle_spins = 0;
-@@ -178,6 +194,24 @@ namespace rsx
+@@ -178,6 +194,28 @@ namespace rsx
  			void sync_get() const;
  			void sync_get_force() const;
  			void reset_idle_wait() { m_idle_spins = 0; }
@@ -112116,6 +112139,10 @@ index 25916b1..4ff4d7e 100644
 +				sync_get_force();
 +			}
 +			void ios_check_chained_call_horizon(u32 next_ring_addr);
++			// REWINDBOX_PUT_HORIZON_ABSORB_964: sample PUT before starting an acquire/put_patched epoch
++			// and absorb that already-visible linear ring segment into m_epoch_horizon afterward.
++			u32 ios_sample_put_for_epoch() const noexcept;
++			void ios_absorb_put_epoch(u32 put_before_epoch) const noexcept;
 +#endif
  			void idle_wait();
  			std::span<const u32> get_current_arg_ptr(u32 length_in_words) const;
@@ -112302,7 +112329,7 @@ index 0de96bb..0388725 100644
  
  	template<typename T>
 diff --git a/rpcs3/Emu/RSX/RSXThread.cpp b/rpcs3/Emu/RSX/RSXThread.cpp
-index dff27c6..3847470 100644
+index dff27c6..b504ce8 100644
 --- a/rpcs3/Emu/RSX/RSXThread.cpp
 +++ b/rpcs3/Emu/RSX/RSXThread.cpp
 @@ -1,3 +1,4 @@
@@ -112455,17 +112482,21 @@ index dff27c6..3847470 100644
  
  		// TODO: Proper context management in the driver
  		s_ctx.rsxthr = this;
-@@ -933,7 +908,33 @@ namespace rsx
+@@ -933,7 +908,37 @@ namespace rsx
  			else
  			{
  				// NOTE: eval_sources list is reversed with newest query first
 +#ifdef RPCS3_IOS
-+				// REWINDBOX_ZCULL_COND_PREVIOUS_624 (ios/IOSZcullLabelPage.h): with the ZCULL
-+				// on-demand lever, a query still on the GPU whose report already shows the object
-+				// visible lets the draws go now instead of waiting for the GPU.
++				// REWINDBOX_ZCULL_COND_PREVIOUS_624 (ios/IOSZcullLabelPage.h): a query still on the GPU
++				// whose report already shows the object visible (value != 0) lets the draws go now instead
++				// of stalling the RSX thread for the GPU; a report holding 0 still waits so hidden flares/
++				// coronas never bleed through. Safe independently of zcull_on_demand (no page locks, no
++				// reservation locks, no lpar_reports shift); still honours explicit zcull_on_demand=Disabled.
 +				namespace cond_previous = rpcs3::ios::zcull_cond_previous;
 +				const bool ios_ready = zcull_ctrl->check_occlusion_query_status(cond_render_ctrl.eval_sources.front());
-+				const auto ios_decision = cond_previous::decide(rpcs3::ios::get_experimental_policy().zcull_on_demand, ios_ready,
++				const bool ios_cond_prev_on = rpcs3::ios::get_experimental_policy().zcull_on_demand ||
++					g_cfg.ios_experimental.zcull_on_demand.get() != ios_experimental_mode::disabled;
++				const auto ios_decision = cond_previous::decide(ios_cond_prev_on, ios_ready,
 +					vm::get_super_ptr<CellGcmReportData>(cond_render_ctrl.eval_address)->value,
 +					// REWINDBOX_ZCULL_COND_NO_WAIT_627: only for a draw the depth test can hide.
 +					rpcs3::ios::get_experimental_policy().zcull_cond_no_wait && rsx::method_registers.depth_test_enabled() &&
@@ -112489,7 +112520,7 @@ index dff27c6..3847470 100644
  				ensure(!cond_render_ctrl.eval_pending());
  			}
  		}
-@@ -992,6 +993,11 @@ namespace rsx
+@@ -992,6 +997,11 @@ namespace rsx
  
  	void thread::cpu_task()
  	{
@@ -112501,7 +112532,7 @@ index dff27c6..3847470 100644
  		while (Emu.IsReady())
  		{
  			Emu.WaitReady();
-@@ -1051,6 +1057,12 @@ namespace rsx
+@@ -1051,6 +1061,12 @@ namespace rsx
  		{
  			sys_rsx_context_attribute(0x55555555, 0xFED, 1, get_guest_system_time(post_event_time), 0, 0);
  		}
@@ -112514,7 +112545,7 @@ index dff27c6..3847470 100644
  	}
  
  	namespace nv4097
-@@ -1101,6 +1113,14 @@ namespace rsx
+@@ -1101,6 +1117,14 @@ namespace rsx
  
  		const u64 event_flags = unsent_gcm_events.exchange(0);
  
@@ -112529,7 +112560,7 @@ index dff27c6..3847470 100644
  		if (Emu.IsStarting())
  		{
  			Emu.CallFromMainThread([]
-@@ -1252,13 +1272,40 @@ namespace rsx
+@@ -1252,13 +1276,40 @@ namespace rsx
  			manager->stop_audio();
  		}
  
@@ -112570,7 +112601,7 @@ index dff27c6..3847470 100644
  				if (!rsx_thread_running)
  				{
  					return;
-@@ -1278,6 +1325,16 @@ namespace rsx
+@@ -1278,6 +1329,16 @@ namespace rsx
  			// If something is going on in the backend that requires an update, set the interrupt bit explicitly.
  			if ((m_cycles_counter++ & 63) == 0 || m_eng_interrupt_mask)
  			{
@@ -112587,7 +112618,7 @@ index dff27c6..3847470 100644
  				// Execute backend-local tasks first
  				do_local_task(performance_counters.state);
  
-@@ -1288,6 +1345,33 @@ namespace rsx
+@@ -1288,6 +1349,33 @@ namespace rsx
  				{
  					m_host_dma_ctrl->update();
  				}
@@ -112621,7 +112652,7 @@ index dff27c6..3847470 100644
  			}
  
  			// Execute FIFO queue
-@@ -1382,6 +1466,9 @@ namespace rsx
+@@ -1382,6 +1470,9 @@ namespace rsx
  				{
  					vm::_ptr<atomic_be_t<u64>>(dma_address + ::offset32(&RsxDmaControl::put))->release(get_put);
  					fifo_ctrl->set_get(static_cast<u32>(get_put));
@@ -112631,7 +112662,7 @@ index dff27c6..3847470 100644
  					fifo_ctrl->abort();
  					fifo_ret_addr = RSX_CALL_STACK_EMPTY;
  					last_known_code_start = static_cast<u32>(get_put);
-@@ -1841,7 +1928,8 @@ namespace rsx
+@@ -1841,7 +1932,8 @@ namespace rsx
  		{
  			if (layout.zeta_address == m_depth_surface_info.address &&
  				layout.depth_format == m_depth_surface_info.depth_format &&
@@ -112641,7 +112672,7 @@ index dff27c6..3847470 100644
  			{
  				// Same target is reused
  				return;
-@@ -1905,6 +1993,7 @@ namespace rsx
+@@ -1905,6 +1997,7 @@ namespace rsx
  
  		auto evaluate_color_buffer_state = [&]() -> bool
  		{
@@ -112649,7 +112680,7 @@ index dff27c6..3847470 100644
  			const auto mrt_buffers = rsx::utility::get_rtt_indexes(m_framebuffer_layout.target);
  			bool any_found = false;
  
-@@ -2164,9 +2253,29 @@ namespace rsx
+@@ -2164,9 +2257,29 @@ namespace rsx
  
  		const auto [program_offset, program_location] = method_registers.shader_program_address();
  		const auto prev_textures_reference_mask = current_fp_metadata.referenced_textures_mask;
@@ -112679,7 +112710,7 @@ index dff27c6..3847470 100644
  
  		current_fragment_program.data = (static_cast<u8*>(data_ptr) + current_fp_metadata.program_start_offset);
  		current_fragment_program.offset = program_offset + current_fp_metadata.program_start_offset;
-@@ -2367,6 +2476,11 @@ namespace rsx
+@@ -2367,6 +2480,11 @@ namespace rsx
  			{
  				// Emulation required
  				current_fragment_program.ctrl |= RSX_SHADER_CONTROL_ALPHA_TO_COVERAGE;
@@ -112691,7 +112722,7 @@ index dff27c6..3847470 100644
  			}
  		}
  
-@@ -2534,11 +2648,20 @@ namespace rsx
+@@ -2534,11 +2652,20 @@ namespace rsx
  				{
  					m_graphics_state |= rsx::zeta_address_is_cyclic;
  
@@ -112712,7 +112743,7 @@ index dff27c6..3847470 100644
  				}
  			}
  			else if (!backend_config.supports_hw_renormalization /* &&
-@@ -2708,6 +2831,12 @@ namespace rsx
+@@ -2708,6 +2835,12 @@ namespace rsx
  			}
  		}
  
@@ -112725,7 +112756,7 @@ index dff27c6..3847470 100644
  		if (info.emu_flip)
  		{
  			performance_counters.sampled_frames++;
-@@ -2718,6 +2847,37 @@ namespace rsx
+@@ -2718,6 +2851,37 @@ namespace rsx
  			}
  		}
  
@@ -112763,7 +112794,7 @@ index dff27c6..3847470 100644
  		last_host_flip_timestamp = get_system_time();
  	}
  
-@@ -2964,6 +3124,18 @@ namespace rsx
+@@ -2964,6 +3128,18 @@ namespace rsx
  
  		const u64 current_time = get_system_time();
  
@@ -112782,7 +112813,7 @@ index dff27c6..3847470 100644
  		if (recovered_fifo_cmds_history.size() == 20u)
  		{
  			const auto cmd_info = recovered_fifo_cmds_history.front();
-@@ -2979,6 +3151,7 @@ namespace rsx
+@@ -2979,6 +3155,7 @@ namespace rsx
  			// Erase the last command from history, keep the size of the queue the same
  			recovered_fifo_cmds_history.pop();
  		}
@@ -112790,7 +112821,7 @@ index dff27c6..3847470 100644
  
  		if (kill_itself)
  		{
-@@ -2987,9 +3160,24 @@ namespace rsx
+@@ -2987,9 +3164,24 @@ namespace rsx
  		}
  
  		// Error. Should reset the queue
@@ -112815,7 +112846,7 @@ index dff27c6..3847470 100644
  		fifo_ctrl->abort();
  
  		if (std::exchange(in_begin_end, false) && !rsx::method_registers.current_draw_clause.empty())
-@@ -2998,6 +3186,12 @@ namespace rsx
+@@ -2998,6 +3190,12 @@ namespace rsx
  			rsx::thread::end();
  		}
  
@@ -112828,7 +112859,7 @@ index dff27c6..3847470 100644
  		recovered_fifo_cmds_history.push({fifo_ctrl->last_cmd(), current_time});
  	}
  
-@@ -3135,6 +3329,14 @@ namespace rsx
+@@ -3135,6 +3333,14 @@ namespace rsx
  		}
  	}
  
@@ -112843,7 +112874,7 @@ index dff27c6..3847470 100644
  	flags32_t thread::read_barrier(u32 memory_address, u32 memory_range, bool unconditional)
  	{
  		flags32_t zcull_flags = (unconditional)? reports::sync_none : reports::sync_defer_copy;
-@@ -3219,7 +3421,7 @@ namespace rsx
+@@ -3219,7 +3425,7 @@ namespace rsx
  
  							if (ea < (rsx::constants::local_mem_base >> 20))
  							{
@@ -112852,7 +112883,7 @@ index dff27c6..3847470 100644
  							}
  						}
  
-@@ -3351,6 +3553,47 @@ namespace rsx
+@@ -3351,6 +3557,47 @@ namespace rsx
  
  	u32 thread::get_load()
  	{
@@ -112900,7 +112931,7 @@ index dff27c6..3847470 100644
  		// Average load over around 30 frames
  		if (!performance_counters.last_update_timestamp || performance_counters.sampled_frames > 30)
  		{
-@@ -3367,67 +3610,90 @@ namespace rsx
+@@ -3367,67 +3614,90 @@ namespace rsx
  			performance_counters.sampled_frames = 0;
  			performance_counters.last_update_timestamp = timestamp;
  		}
@@ -113028,7 +113059,7 @@ index dff27c6..3847470 100644
  		if (zcull_ctrl->has_pending())
  		{
  			// NOTE: This is a workaround for buggy games.
-@@ -3481,9 +3747,61 @@ namespace rsx
+@@ -3481,9 +3751,61 @@ namespace rsx
  			thread_ctrl::wait_for(30'000);
  		}
  
@@ -113090,7 +113121,7 @@ index dff27c6..3847470 100644
  	}
  
  	f64 thread::get_cached_display_refresh_rate()
-@@ -3538,6 +3856,9 @@ namespace rsx
+@@ -3538,6 +3860,9 @@ namespace rsx
  			async_flip_requested |= flip_request::emu_requested;
  
  			m_eng_interrupt_mask |= rsx::display_interrupt;
@@ -113100,7 +113131,7 @@ index dff27c6..3847470 100644
  
  			if (state & cpu_flag::exit)
  			{
-@@ -3645,6 +3966,16 @@ namespace rsx
+@@ -3645,6 +3970,16 @@ namespace rsx
  		flip_status = CELL_GCM_DISPLAY_FLIP_STATUS_DONE;
  		m_queued_flip.in_progress = false;
  
@@ -113118,7 +113149,7 @@ index dff27c6..3847470 100644
  		{
  			if (!isHLE)
 diff --git a/rpcs3/Emu/RSX/RSXThread.h b/rpcs3/Emu/RSX/RSXThread.h
-index fefbfb9..d38ca71 100644
+index fefbfb9..90f8589 100644
 --- a/rpcs3/Emu/RSX/RSXThread.h
 +++ b/rpcs3/Emu/RSX/RSXThread.h
 @@ -4,6 +4,9 @@
@@ -113201,17 +113232,18 @@ index fefbfb9..d38ca71 100644
  
  	u32 get_address(u32 offset, u32 location, u32 size_to_check = 0, std::source_location src_loc = std::source_location::current());
  
-@@ -126,6 +183,9 @@ namespace rsx
+@@ -126,6 +183,10 @@ namespace rsx
  		atomic_t<bool> rsx_thread_running{ false };
  		std::vector<std::pair<u32, u32>> dump_callstack_list() const override;
  		void dump_misc(std::string& ret, std::any& custom_data) const override;
 +#ifdef RPCS3_IOS
 +		u32 ios_fifo_ret_addr() const noexcept { return fifo_ret_addr; } // REWINDBOX_PUT_HORIZON_FLOW_954
++		const framebuffer_layout& ios_framebuffer_layout() const noexcept { return m_framebuffer_layout; } // REWINDBOX_CLEAN_COLOR_FEEDBACK_964
 +#endif
  
  	protected:
  		FIFO::flattening_helper m_flattener;
-@@ -308,6 +368,9 @@ namespace rsx
+@@ -308,6 +369,9 @@ namespace rsx
  		vm::ptr<void(u32)> queue_handler = vm::null;
  		atomic_t<u64> vblank_count{0};
  		bool capture_current_frame = false;
@@ -113221,7 +113253,7 @@ index fefbfb9..d38ca71 100644
  
  		u64 vblank_at_flip = umax;
  		u64 flip_notification_count = 0;
-@@ -319,6 +382,9 @@ namespace rsx
+@@ -319,6 +383,9 @@ namespace rsx
  		bool in_begin_end = false;
  
  		std::queue<desync_fifo_cmd_info> recovered_fifo_cmds_history;
@@ -113231,7 +113263,7 @@ index fefbfb9..d38ca71 100644
  		std::deque<frame_time_t> frame_times;
  		u32 prevent_preempt_increase_tickets = 0;
  		u64 preempt_fail_old_preempt_count = 0;
-@@ -386,6 +452,11 @@ namespace rsx
+@@ -386,6 +453,11 @@ namespace rsx
  		void sync();
  		flags32_t read_barrier(u32 memory_address, u32 memory_range, bool unconditional);
  		virtual void write_barrier(u32 /*memory_address*/, u32 /*memory_range*/) {}
@@ -113243,7 +113275,7 @@ index fefbfb9..d38ca71 100644
  		virtual void sync_hint(FIFO::interrupt_hint hint, reports::sync_hint_payload_t payload);
  		virtual bool release_GCM_label(u32 /*type*/, u32 /*address*/, u32 /*value*/) { return false; }
  
-@@ -471,6 +542,15 @@ namespace rsx
+@@ -471,6 +543,15 @@ namespace rsx
  		{
  			return !!cpu_thread::get_current<rsx::thread>();
  		}
@@ -114802,7 +114834,7 @@ index 4925d88..c554bc1 100644
  		m_wake_event++;
  		m_wake_event.notify_one();
 diff --git a/rpcs3/Emu/RSX/VK/VKDraw.cpp b/rpcs3/Emu/RSX/VK/VKDraw.cpp
-index 77927e2..c927cd9 100644
+index 77927e2..8b23bc7 100644
 --- a/rpcs3/Emu/RSX/VK/VKDraw.cpp
 +++ b/rpcs3/Emu/RSX/VK/VKDraw.cpp
 @@ -7,8 +7,20 @@
@@ -114846,7 +114878,7 @@ index 77927e2..c927cd9 100644
  			// This was used in a cyclic ref before, but is missing a barrier
  			// No need for a full stall, use a custom barrier instead
  			VkPipelineStageFlags src_stage;
-@@ -120,13 +145,155 @@ namespace vk
+@@ -120,13 +145,161 @@ namespace vk
  	}
  }
  
@@ -114929,41 +114961,47 @@ index 77927e2..c927cd9 100644
 +		}
 +	}
 +
-+	// REWINDBOX_DIRECT_COLOR_FEEDBACK_963: a draw that can write color and samples a bound color target (the views
-+	// snapshot_color_feedback copied: color aspect, one sample, the image of a bound target of one sample per pixel)
-+	// reads the target itself. The snapshot ended the render pass to copy the whole surface, about 55 full-screen copies
-+	// per frame in GTA V (December 2026 capture of Core 957: 4310 copies, 3832 Mpix in 5 s), and the draw sampled the
-+	// copy. The same pass end now comes first, through the target's cyclic barrier (render_target::texture_barrier: an
-+	// attachment-write to shader-read barrier, feedback layout), and the draw samples the target in the next render pass.
-+	// On the Apple TBDR a texture read returns what the last store left in memory: in the tile being shaded, the surface
-+	// as it was before the draw, as in the copy; in a tile the GPU has already stored during this pass, or flushed by a
-+	// partial render, what this draw wrote there. An offset or filtered read that crosses such a tile edge sees this
-+	// draw's own output, as an immediate-mode GPU does for pixels already shaded. The barrier arms the cyclic tracker:
-+	// the next draw while the target stays bound ends this pass first (the fall-out barrier, post_texture_barrier, as
-+	// does a color clear), so no later draw's write reaches these reads, which the copy guaranteed by itself. When that
-+	// next draw does not sample the target, whatever it writes, that is one pass end more than the copy needed (same
-+	// traffic as the copy when the target is the pass's only attachment, more when depth or other targets are
-+	// attached); a following feedback draw needs that pass end anyway. Counted in TEXCACHE621 feedback_barriers and
-+	// post_barriers; FEEDBACK610 snapshot_* stay at 0.
-+	void rewindbox_direct_color_feedback_963(vk::command_buffer& cmd, vk::surface_cache& rtts, vk::image_view* view)
++	// REWINDBOX_CLEAN_COLOR_FEEDBACK_964: Core 963's direct color feedback (sampling an active writable color
++	// attachment directly) produced visible 32x32 screen-space TBDR tile-boundary grid artifacts on A18 Pro
++	// (GTA V BLES01807 IPA 909: skin/blur offset reads crossing tiles already stored by the same pass).
++	// Restore snapshot_color_feedback() for writable single-sampled bound color targets while eliminating
++	// Core 962's redundant overhead:
++	// 1) per-surface MRT write-reachability check (read-only MRTs skip the snapshot copy completely);
++	// 2) skip insert_texture_barrier() & validate_image_layout_for_read_access() when snapshotting so the
++	//    color target stays in COLOR_ATTACHMENT_OPTIMAL (no GENERAL DCC loss, no spurious post_texture_barrier);
++	// 3) reuse the same snapshot within a draw when the same bound color target is bound to multiple slots.
++	vk::render_target* rewindbox_find_writable_bound_color_rtt_964(vk::surface_cache& rtts, vk::image* img)
 +	{
-+		if (view->info.subresourceRange.aspectMask != VK_IMAGE_ASPECT_COLOR_BIT || view->image()->samples() != 1)
++		if (!img || img->samples() != 1)
 +		{
-+			return;
++			return nullptr;
 +		}
 +
 +		for (const auto& [address, surface] : rtts.m_bound_render_targets)
 +		{
-+			if (!surface || surface != view->image() || surface->spp != 1)
++			if (!surface || surface != img || surface->spp != 1)
 +			{
 +				continue;
 +			}
 +
-+			surface->read_barrier(cmd);
-+			surface->texture_barrier(cmd);
-+			return;
++			return surface->rewindbox_color_surface_read_only_964() ? nullptr : surface;
 +		}
++
++		return nullptr;
 +	}
++
++	struct scoped_ios_fragment_texture_load_964
++	{
++		vk::texture_cache& cache;
++		explicit scoped_ios_fragment_texture_load_964(vk::texture_cache& c) noexcept : cache(c)
++		{
++			cache.set_ios_fragment_texture_load(true);
++		}
++		~scoped_ios_fragment_texture_load_964() noexcept
++		{
++			cache.set_ios_fragment_texture_load(false);
++		}
++	};
 +}
 +#endif
 +
@@ -115003,7 +115041,7 @@ index 77927e2..c927cd9 100644
  }
  
  void VKGSRender::close_render_pass()
-@@ -172,14 +339,14 @@ void VKGSRender::update_draw_state()
+@@ -172,14 +345,14 @@ void VKGSRender::update_draw_state()
  	{
  		const float actual_line_width =
  			m_device->get_wide_lines_support() ? rsx::method_registers.line_width() * resolution_scaling_config.scale_factor() : 1.f;
@@ -115020,7 +115058,7 @@ index 77927e2..c927cd9 100644
  	}
  
  	if (rsx::method_registers.stencil_test_enabled())
-@@ -187,15 +354,15 @@ void VKGSRender::update_draw_state()
+@@ -187,15 +360,15 @@ void VKGSRender::update_draw_state()
  		const bool two_sided_stencil = rsx::method_registers.two_sided_stencil_test_enabled();
  		VkStencilFaceFlags face_flag = (two_sided_stencil) ? VK_STENCIL_FACE_FRONT_BIT : VK_STENCIL_FRONT_AND_BACK;
  
@@ -115042,7 +115080,7 @@ index 77927e2..c927cd9 100644
  		}
  	}
  
-@@ -226,12 +393,12 @@ void VKGSRender::update_draw_state()
+@@ -226,12 +399,12 @@ void VKGSRender::update_draw_state()
  			polygon_offset_bias *= 0.5f;
  		}
  
@@ -115057,7 +115095,7 @@ index 77927e2..c927cd9 100644
  	}
  
  	if (m_device->get_depth_bounds_support())
-@@ -256,7 +423,7 @@ void VKGSRender::update_draw_state()
+@@ -256,7 +429,7 @@ void VKGSRender::update_draw_state()
  			bounds_max = std::clamp(bounds_max, 0.f, 1.f);
  		}
  
@@ -115066,7 +115104,7 @@ index 77927e2..c927cd9 100644
  	}
  
  	bind_viewport();
-@@ -270,9 +437,47 @@ void VKGSRender::load_texture_env()
+@@ -270,9 +443,47 @@ void VKGSRender::load_texture_env()
  {
  	// Load textures
  	bool check_for_cyclic_refs = false;
@@ -115075,8 +115113,7 @@ index 77927e2..c927cd9 100644
 +	auto record_sampler_change = [&](const vk::sampler_shader_state& before, const auto& descriptor,
 +		u32 previous_address, u32 slot, bool vertex,
 +		rpcs3::ios::renderer_causality::Kind kind = rpcs3::ios::renderer_causality::Kind::sampler_refresh)
- 	{
--		if (!m_texture_cache.test_if_descriptor_expired(*m_current_command_buffer, m_rtts, descriptor, tex))
++	{
 +		namespace cause = rpcs3::ios::renderer_causality;
 +		const auto after = vertex ? vk::sampler_shader_state::capture_vertex(descriptor)
 +			: vk::sampler_shader_state::capture_fragment(descriptor);
@@ -115096,7 +115133,8 @@ index 77927e2..c927cd9 100644
 +	};
 +#endif
 +	auto check_surface_cache_sampler_valid = [&](auto descriptor, const auto& tex, bool fragment_sampler, [[maybe_unused]] u32 slot)
-+	{
+ 	{
+-		if (!m_texture_cache.test_if_descriptor_expired(*m_current_command_buffer, m_rtts, descriptor, tex))
 +		const bool was_cyclic = descriptor->is_cyclic_reference;
 +		const bool expired = m_texture_cache.test_if_descriptor_expired(*m_current_command_buffer, m_rtts, descriptor, tex);
 +		if (fragment_sampler && descriptor->format_class != RSX_FORMAT_CLASS_COLOR &&
@@ -115116,7 +115154,7 @@ index 77927e2..c927cd9 100644
  		{
  			check_for_cyclic_refs |= descriptor->is_cyclic_reference;
  			return true;
-@@ -289,13 +494,18 @@ void VKGSRender::load_texture_env()
+@@ -289,13 +500,22 @@ void VKGSRender::load_texture_env()
  	};
  
  	std::lock_guard lock(m_sampler_mutex);
@@ -115130,17 +115168,21 @@ index 77927e2..c927cd9 100644
 +#endif
  
 -	for (u32 textures_ref = current_fp_metadata.referenced_textures_mask, i = 0; textures_ref; textures_ref >>= 1, ++i)
-+	for (u32 textures_ref = current_fp_metadata.referenced_textures_mask; textures_ref; textures_ref &= textures_ref - 1)
  	{
 -		if (!(textures_ref & 1))
 -		{
 -			continue;
 -		}
++#ifdef RPCS3_IOS
++	scoped_ios_fragment_texture_load_964 fragment_load_guard(m_texture_cache);
++#endif
++	for (u32 textures_ref = current_fp_metadata.referenced_textures_mask; textures_ref; textures_ref &= textures_ref - 1)
++	{
 +		const auto i = std::countr_zero(textures_ref);
  
  		if (!fs_sampler_state[i])
  		{
-@@ -304,17 +514,24 @@ void VKGSRender::load_texture_env()
+@@ -304,17 +524,24 @@ void VKGSRender::load_texture_env()
  
  		auto sampler_state = static_cast<vk::texture_cache::sampled_image_descriptor*>(fs_sampler_state[i].get());
  		const auto& tex = rsx::method_registers.fragment_textures[i];
@@ -115167,7 +115209,7 @@ index 77927e2..c927cd9 100644
  
  		if (!tex.enabled())
  		{
-@@ -322,9 +539,32 @@ void VKGSRender::load_texture_env()
+@@ -322,9 +549,32 @@ void VKGSRender::load_texture_env()
  			continue;
  		}
  
@@ -115200,7 +115242,7 @@ index 77927e2..c927cd9 100644
  			continue;
  		}
  
-@@ -333,16 +573,29 @@ void VKGSRender::load_texture_env()
+@@ -333,16 +583,29 @@ void VKGSRender::load_texture_env()
  			check_for_cyclic_refs |= true;
  		}
  
@@ -115232,7 +115274,7 @@ index 77927e2..c927cd9 100644
  				// Nothing to change, use cached sampler
  				continue;
  			}
-@@ -383,6 +636,19 @@ void VKGSRender::load_texture_env()
+@@ -383,6 +646,19 @@ void VKGSRender::load_texture_env()
  			}
  		}
  
@@ -115252,9 +115294,11 @@ index 77927e2..c927cd9 100644
  		VkFilter mag_filter;
  		vk::minification_filter min_filter;
  		f32 min_lod = 0.f, max_lod = 0.f;
-@@ -523,12 +789,9 @@ void VKGSRender::load_texture_env()
+@@ -522,13 +798,11 @@ void VKGSRender::load_texture_env()
+ 			min_filter.filter, mag_filter, min_filter.mipmap_mode,
  			border_color, compare_enabled, depth_compare_mode);
  	}
++	}
  
 -	for (u32 textures_ref = current_vp_metadata.referenced_textures_mask, i = 0; textures_ref; textures_ref >>= 1, ++i)
 +	for (u32 textures_ref = current_vp_metadata.referenced_textures_mask; textures_ref; textures_ref &= textures_ref - 1)
@@ -115267,7 +115311,7 @@ index 77927e2..c927cd9 100644
  
  		if (!vs_sampler_state[i])
  		{
-@@ -537,17 +800,24 @@ void VKGSRender::load_texture_env()
+@@ -537,17 +811,24 @@ void VKGSRender::load_texture_env()
  
  		auto sampler_state = static_cast<vk::texture_cache::sampled_image_descriptor*>(vs_sampler_state[i].get());
  		const auto& tex = rsx::method_registers.vertex_textures[i];
@@ -115294,7 +115338,7 @@ index 77927e2..c927cd9 100644
  
  		if (!rsx::method_registers.vertex_textures[i].enabled())
  		{
-@@ -555,9 +825,32 @@ void VKGSRender::load_texture_env()
+@@ -555,9 +836,32 @@ void VKGSRender::load_texture_env()
  			continue;
  		}
  
@@ -115327,7 +115371,7 @@ index 77927e2..c927cd9 100644
  			continue;
  		}
  
-@@ -568,10 +861,13 @@ void VKGSRender::load_texture_env()
+@@ -568,10 +872,13 @@ void VKGSRender::load_texture_env()
  
  		if (!is_sampler_dirty)
  		{
@@ -115342,7 +115386,7 @@ index 77927e2..c927cd9 100644
  			}
  
  			if (vs_sampler_handles[i])
-@@ -644,18 +940,119 @@ void VKGSRender::load_texture_env()
+@@ -644,18 +951,120 @@ void VKGSRender::load_texture_env()
  	}
  }
  
@@ -115351,8 +115395,7 @@ index 77927e2..c927cd9 100644
 +// REWINDBOX_TEMP_COPY_OPT_954: if this draw cannot write any active color attachment pixel (exact
 +// RSX write-reachability check), sampling a bound color target cannot create a write-after-read or
 +// read-after-write hazard; skip snapshot_color_feedback() at its call sites (keeping snapshot_color_feedback
-+// itself byte-identical to the delivered Core 610 color-feedback reuse harness input). Since Core 963 those call
-+// sites end the render pass instead of copying (REWINDBOX_DIRECT_COLOR_FEEDBACK_963); such a draw skips that too.
++// itself byte-identical to the delivered Core 610 color-feedback reuse harness input).
 +static bool rewindbox_color_draw_read_only_954()
  {
 -	bool out_of_memory = false;
@@ -115456,6 +115499,8 @@ index 77927e2..c927cd9 100644
 +#ifdef RPCS3_IOS
 +	feedback_census_draw census_draw;
 +	const bool ios_color_ro = rewindbox_color_draw_read_only_954();
++	std::array<std::pair<const vk::image*, vk::viewable_image*>, 4> ios_draw_snapshots{};
++	u32 ios_draw_snapshot_count = 0;
 +#else
 +	constexpr bool ios_color_ro = false;
 +#endif
@@ -115467,24 +115512,90 @@ index 77927e2..c927cd9 100644
  		if (m_fs_binding_table->ftex_location[i] == umax)
  		{
  			// Corrupt shader table
-@@ -682,6 +1079,25 @@ bool VKGSRender::bind_texture_env()
+@@ -664,6 +1073,11 @@ bool VKGSRender::bind_texture_env()
+ 
+ 		vk::image_view* view = nullptr;
+ 		auto sampler_state = static_cast<vk::texture_cache::sampled_image_descriptor*>(fs_sampler_state[i].get());
++#ifdef RPCS3_IOS
++		vk::image_view* census_before = nullptr;
++		bool ios_did_snapshot = false;
++		bool ios_reused_snapshot = false;
++#endif
+ 
+ 		if (rsx::method_registers.fragment_textures[i].enabled() &&
+ 			sampler_state->validate())
+@@ -675,13 +1089,79 @@ bool VKGSRender::bind_texture_env()
+ 				{
+ 					out_of_memory = true;
+ 				}
++#ifdef RPCS3_IOS
++				census_before = view;
++#endif
+ 			}
+ 			else
+ 			{
++#ifdef RPCS3_IOS
++				census_before = view;
++				if (!ios_color_ro &&
++					vk::get_driver_vendor() == vk::driver_vendor::MVK &&
++					view->info.subresourceRange.aspectMask == VK_IMAGE_ASPECT_COLOR_BIT &&
++					view->image()->samples() == 1)
++				{
++					if (auto* bound_rtt = rewindbox_find_writable_bound_color_rtt_964(m_rtts, view->image()))
++					{
++						vk::viewable_image* reused_img = nullptr;
++						for (u32 s = 0; s < ios_draw_snapshot_count; ++s)
++						{
++							if (ios_draw_snapshots[s].first == bound_rtt)
++							{
++								reused_img = ios_draw_snapshots[s].second;
++								break;
++							}
++						}
++
++						if (reused_img)
++						{
++							const auto remap = rsx::method_registers.fragment_textures[i].decoded_remap();
++							view = reused_img->get_view(remap)->as(view->format());
++							ios_did_snapshot = true;
++							ios_reused_snapshot = true;
++						}
++						else if (!(view = snapshot_color_feedback(i, view)))
++						{
++							out_of_memory = true;
++						}
++						else if (view != census_before)
++						{
++							ios_did_snapshot = true;
++							if (ios_draw_snapshot_count < ios_draw_snapshots.size())
++							{
++								ios_draw_snapshots[ios_draw_snapshot_count++] = { bound_rtt, static_cast<vk::viewable_image*>(view->image()) };
++							}
++						}
++					}
++				}
++				if (!ios_did_snapshot && view)
++				{
++					const auto layout_before = view->image()->current_layout;
++					validate_image_layout_for_read_access(*m_current_command_buffer, view, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, sampler_state);
++					if (sampler_state->is_cyclic_reference && view->image()->current_layout != layout_before)
++					{
++						invalidate_render_pass();
++					}
++				}
++#else
+ 				validate_image_layout_for_read_access(*m_current_command_buffer, view, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, sampler_state);
++#endif
  			}
  		}
  
-+#ifdef RPCS3_IOS
-+		vk::image_view* const census_before = view;
-+		if (view && !ios_color_ro)
-+		{
-+			rewindbox_direct_color_feedback_963(*m_current_command_buffer, m_rtts, view); // REWINDBOX_DIRECT_COLOR_FEEDBACK_963
-+		}
-+#else
++#ifndef RPCS3_IOS
 +		if (view && !ios_color_ro && !(view = snapshot_color_feedback(i, view)))
 +		{
 +			out_of_memory = true;
 +		}
-+#endif
-+#ifdef RPCS3_IOS
-+		if (census_before && view)
++#else
++		if (census_before && view && !ios_reused_snapshot)
 +		{
 +			census_draw.observe(census_before, view, sampler_state->is_cyclic_reference);
 +		}
@@ -115493,7 +115604,7 @@ index 77927e2..c927cd9 100644
  		if (view) [[likely]]
  		{
  			m_program->bind_uniform({ *view, *fs_sampler_handles[i] },
-@@ -727,13 +1143,9 @@ bool VKGSRender::bind_texture_env()
+@@ -727,13 +1207,9 @@ bool VKGSRender::bind_texture_env()
  		}
  	}
  
@@ -115509,7 +115620,7 @@ index 77927e2..c927cd9 100644
  
  		if (m_vs_binding_table->vtex_location[i] == umax)
  		{
-@@ -902,10 +1314,15 @@ bool VKGSRender::bind_interpreter_texture_env()
+@@ -902,10 +1378,17 @@ bool VKGSRender::bind_interpreter_texture_env()
  		return image->get_view(decoded_remap, base->info.subresourceRange.aspectMask);
  	};
  
@@ -115517,6 +115628,8 @@ index 77927e2..c927cd9 100644
 +#ifdef RPCS3_IOS
 +	feedback_census_draw census_draw;
 +	const bool ios_color_ro = rewindbox_color_draw_read_only_954();
++	std::array<std::pair<const vk::image*, vk::viewable_image*>, 4> ios_draw_snapshots{};
++	u32 ios_draw_snapshot_count = 0;
 +#else
 +	constexpr bool ios_color_ro = false;
 +#endif
@@ -115528,34 +115641,84 @@ index 77927e2..c927cd9 100644
  
  		vk::image_view* view = nullptr;
  		auto sampler_state = static_cast<vk::texture_cache::sampled_image_descriptor*>(fs_sampler_state[i].get());
-@@ -961,6 +1378,26 @@ bool VKGSRender::bind_interpreter_texture_env()
- 			validate_image_layout_for_read_access(*m_current_command_buffer, view, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, sampler_state);
+@@ -956,11 +1439,76 @@ bool VKGSRender::bind_interpreter_texture_env()
+ 			}
  		}
  
 +#ifdef RPCS3_IOS
 +		vk::image_view* const census_before = view;
-+		if (!ios_color_ro)
++		bool ios_did_snapshot = false;
++		bool ios_reused_snapshot = false;
++		if (!ios_color_ro &&
++			vk::get_driver_vendor() == vk::driver_vendor::MVK &&
++			view->info.subresourceRange.aspectMask == VK_IMAGE_ASPECT_COLOR_BIT &&
++			view->image()->samples() == 1)
 +		{
-+			rewindbox_direct_color_feedback_963(*m_current_command_buffer, m_rtts, view); // REWINDBOX_DIRECT_COLOR_FEEDBACK_963
++			if (auto* bound_rtt = rewindbox_find_writable_bound_color_rtt_964(m_rtts, view->image()))
++			{
++				vk::viewable_image* reused_img = nullptr;
++				for (u32 s = 0; s < ios_draw_snapshot_count; ++s)
++				{
++					if (ios_draw_snapshots[s].first == bound_rtt)
++					{
++						reused_img = ios_draw_snapshots[s].second;
++						break;
++					}
++				}
++
++				if (reused_img)
++				{
++					view = reused_img->get_view(tex.decoded_remap())->as(view->format());
++					ios_did_snapshot = true;
++					ios_reused_snapshot = true;
++				}
++				else if (!(view = snapshot_color_feedback(i, view)))
++				{
++					out_of_memory = true;
++					continue;
++				}
++				else if (view != census_before)
++				{
++					ios_did_snapshot = true;
++					if (ios_draw_snapshot_count < ios_draw_snapshots.size())
++					{
++						ios_draw_snapshots[ios_draw_snapshot_count++] = { bound_rtt, static_cast<vk::viewable_image*>(view->image()) };
++					}
++				}
++			}
++		}
++
++		if (primary_view == view && !ios_did_snapshot)
++		{
++			const auto layout_before = view->image()->current_layout;
++			validate_image_layout_for_read_access(*m_current_command_buffer, view, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, sampler_state);
++			if (sampler_state->is_cyclic_reference && view->image()->current_layout != layout_before)
++			{
++				invalidate_render_pass();
++			}
++		}
++
++		if (census_before && view && !ios_reused_snapshot)
++		{
++			census_draw.observe(census_before, view, sampler_state->is_cyclic_reference);
 +		}
 +#else
+ 		if (primary_view == view)
+ 		{
+ 			validate_image_layout_for_read_access(*m_current_command_buffer, view, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, sampler_state);
+ 		}
+ 
 +		if (!ios_color_ro && !(view = snapshot_color_feedback(i, view)))
 +		{
 +			out_of_memory = true;
 +			continue;
 +		}
 +#endif
-+#ifdef RPCS3_IOS
-+		if (census_before && view)
-+		{
-+			census_draw.observe(census_before, view, sampler_state->is_cyclic_reference);
-+		}
-+#endif
 +
  		const int offsets[] = { 0, 16, 48, 32 };
  		auto& sampled_image_info = texture_env[offsets[static_cast<u32>(sampler_state->image_type)] + i];
  		sampled_image_info = { *view, *fs_sampler_handles[i] };
-@@ -1088,28 +1525,23 @@ void VKGSRender::emit_geometry(u32 sub_index)
+@@ -1088,28 +1636,23 @@ void VKGSRender::emit_geometry(u32 sub_index)
  	}
  
  	bool reload_state = (!m_current_draw.subdraw_id++);
@@ -115593,7 +115756,7 @@ index 77927e2..c927cd9 100644
  		// Subpass inter-draw dependency for input attachment reads. Preserves open renderpasses.
  		for (u32 i = 0; i < current_fragment_program.mrt_buffers_count; ++i)
  		{
-@@ -1234,6 +1666,9 @@ void VKGSRender::emit_geometry(u32 sub_index)
+@@ -1234,6 +1777,9 @@ void VKGSRender::emit_geometry(u32 sub_index)
  	}
  
  	m_frame_stats.draw_exec_time += m_profiler.duration();
@@ -115603,7 +115766,7 @@ index 77927e2..c927cd9 100644
  }
  
  void VKGSRender::begin()
-@@ -1288,19 +1723,50 @@ void VKGSRender::end()
+@@ -1288,19 +1834,50 @@ void VKGSRender::end()
  		m_current_frame->flags &= ~frame_context_state::dirty;
  	}
  
@@ -115654,7 +115817,7 @@ index 77927e2..c927cd9 100644
  		rsx::thread::end();
  		return;
  	}
-@@ -1310,20 +1776,38 @@ void VKGSRender::end()
+@@ -1310,20 +1887,38 @@ void VKGSRender::end()
  	m_frame_stats.setup_time += m_profiler.duration();
  
  	// Apply write memory barriers
@@ -115699,7 +115862,7 @@ index 77927e2..c927cd9 100644
  		}
  	}
  
-@@ -1335,7 +1819,10 @@ void VKGSRender::end()
+@@ -1335,7 +1930,10 @@ void VKGSRender::end()
  		}
  	}
  
@@ -115711,7 +115874,7 @@ index 77927e2..c927cd9 100644
  
  	m_frame_stats.setup_time += m_profiler.duration();
  
-@@ -1374,6 +1861,11 @@ void VKGSRender::end()
+@@ -1374,6 +1972,11 @@ void VKGSRender::end()
  
  	m_texture_cache.release_uncached_temporary_subresources();
  	m_frame_stats.textures_upload_time += m_profiler.duration();
@@ -115723,7 +115886,7 @@ index 77927e2..c927cd9 100644
  
  	u32 sub_index = 0;               // RSX subdraw ID
  	m_current_draw.subdraw_id = 0;   // Host subdraw ID. Invalid RSX subdraws do not increment this value
-@@ -1404,6 +1896,10 @@ void VKGSRender::end()
+@@ -1404,6 +2007,10 @@ void VKGSRender::end()
  	}
  
  	m_rtts.on_write(m_framebuffer_layout.color_write_enabled, m_framebuffer_layout.zeta_write_enabled);
@@ -119843,7 +120006,7 @@ index 7b9494c..eeed685 100644
 +#endif
 +}
 diff --git a/rpcs3/Emu/RSX/VK/VKRenderTargets.cpp b/rpcs3/Emu/RSX/VK/VKRenderTargets.cpp
-index 4762f5e..89c9cfd 100644
+index 4762f5e..f368220 100644
 --- a/rpcs3/Emu/RSX/VK/VKRenderTargets.cpp
 +++ b/rpcs3/Emu/RSX/VK/VKRenderTargets.cpp
 @@ -6,6 +6,8 @@
@@ -119855,7 +120018,7 @@ index 4762f5e..89c9cfd 100644
  
  namespace vk
  {
-@@ -859,22 +861,253 @@ namespace vk
+@@ -859,22 +861,322 @@ namespace vk
  		return (scaled_w == width()) && (scaled_h == height());
  	}
  
@@ -120048,6 +120211,73 @@ index 4762f5e..89c9cfd 100644
 +		}
 +	}
 +
++	// REWINDBOX_CLEAN_COLOR_FEEDBACK_964: exact per-surface MRT write-reachability check for a bound color target.
++	// Unlike the draw-wide check (which flags all MRTs writable if any single MRT has color writes enabled), this
++	// verifies whether any active writable MRT slot addresses or overlaps this specific surface.
++	bool render_target::rewindbox_color_surface_read_only_964() const
++	{
++		if (is_depth_surface())
++		{
++			return false;
++		}
++
++		if (rewindbox_attachment_read_only_954(false))
++		{
++			return true;
++		}
++
++		const auto* render = rsx::get_current_renderer();
++		const auto& regs = rsx::method_registers;
++		const auto target = regs.surface_color_target();
++		const auto& fbl = render->ios_framebuffer_layout();
++		if (fbl.target != target)
++		{
++			return false;
++		}
++
++		const auto draw_buffers = rsx::utility::get_rtt_indexes(target);
++		const auto self_range = get_memory_range();
++
++		for (u32 i = 0; i < draw_buffers.size(); ++i)
++		{
++			if (!regs.color_write_enabled(static_cast<int>(i)))
++			{
++				continue;
++			}
++
++			const u8 real_index = draw_buffers[i];
++			const u32 slot_addr = fbl.color_addresses[real_index];
++			if (!slot_addr)
++			{
++				continue;
++			}
++
++			if (slot_addr == base_addr)
++			{
++				return false;
++			}
++
++			if (!self_range.valid())
++			{
++				return false;
++			}
++
++			const u64 slot_span = u64{fbl.actual_color_pitch[real_index]} * fbl.height * std::max<u32>(fbl.aa_factors[1], 1u);
++			if (slot_span == 0)
++			{
++				return false;
++			}
++
++			const u64 slot_end = u64{slot_addr} + slot_span - 1u;
++			if (u64{slot_addr} <= self_range.end && slot_end >= self_range.start)
++			{
++				return false;
++			}
++		}
++
++		return true;
++	}
++
 +#endif
 +
  	void render_target::texture_barrier(vk::command_buffer& cmd)
@@ -120058,7 +120288,9 @@ index 4762f5e..89c9cfd 100644
 +		const bool rewindbox_test_off_read_only = is_depth_surface() && rsx::method_registers.depth_write_enabled() &&
 +			rewindbox_depth_test_off_zeta_unwritten();
 +		bool depth_unwritten = false;
-+		const bool fully_read_only = rewindbox_attachment_read_only_954(is_depth_surface(), is_depth_surface() ? &depth_unwritten : nullptr);
++		const bool fully_read_only = is_depth_surface()
++			? rewindbox_attachment_read_only_954(true, &depth_unwritten)
++			: rewindbox_color_surface_read_only_964();
 +		// REWINDBOX_STENCIL_ONLY_WRITE_962: a draw that writes only stencil and samples none counts as read-only; it skips
 +		// the barrier only inside an armed chain with no stencil read since its last barrier, and a draw that samples
 +		// stencil written in the open render pass never skips it.
@@ -120111,7 +120343,7 @@ index 4762f5e..89c9cfd 100644
  
  		if (is_framebuffer_read_only)
  		{
-@@ -882,15 +1115,34 @@ namespace vk
+@@ -882,15 +1184,36 @@ namespace vk
  		}
  	}
  
@@ -120127,7 +120359,9 @@ index 4762f5e..89c9cfd 100644
 +		const bool rewindbox_test_off_read_only = is_depth_surface() && rsx::method_registers.depth_write_enabled() &&
 +			rewindbox_depth_test_off_zeta_unwritten();
 +		bool depth_unwritten = false;
-+		const bool fully_read_only = rewindbox_attachment_read_only_954(is_depth_surface(), is_depth_surface() ? &depth_unwritten : nullptr);
++		const bool fully_read_only = is_depth_surface()
++			? rewindbox_attachment_read_only_954(true, &depth_unwritten)
++			: rewindbox_color_surface_read_only_964();
 +		// REWINDBOX_STENCIL_ONLY_WRITE_962: a draw that writes only stencil overwrites nothing the chain read when no draw
 +		// of the chain sampled stencil (memory_barrier counts this draw's own reads first).
 +		const bool is_framebuffer_read_only = fully_read_only || rewindbox_stencil_chain_962(depth_unwritten);
@@ -120151,7 +120385,7 @@ index 4762f5e..89c9cfd 100644
  			return;
  		}
  
-@@ -910,12 +1162,37 @@ namespace vk
+@@ -910,12 +1233,37 @@ namespace vk
  			dst_stage = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
  			src_access = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
  			dst_access = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
@@ -120189,7 +120423,7 @@ index 4762f5e..89c9cfd 100644
  	}
  
  	void render_target::reset_surface_counters()
-@@ -975,13 +1252,27 @@ namespace vk
+@@ -975,13 +1323,27 @@ namespace vk
  		{
  			if (current_layout == VK_IMAGE_LAYOUT_GENERAL || current_layout == VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT)
  			{
@@ -120220,7 +120454,7 @@ index 4762f5e..89c9cfd 100644
  			}
  			else
 diff --git a/rpcs3/Emu/RSX/VK/VKRenderTargets.h b/rpcs3/Emu/RSX/VK/VKRenderTargets.h
-index 3ee5010..de5becc 100644
+index 3ee5010..e2be84f 100644
 --- a/rpcs3/Emu/RSX/VK/VKRenderTargets.h
 +++ b/rpcs3/Emu/RSX/VK/VKRenderTargets.h
 @@ -26,11 +26,19 @@ namespace vk
@@ -120311,7 +120545,7 @@ index 3ee5010..de5becc 100644
  	public:
  		u64 frame_tag = 0;              // frame id when invalidated, 0 if not invalid
  		u64 last_rw_access_tag = 0;     // timestamp when this object was last used
-@@ -125,10 +179,20 @@ namespace vk
+@@ -125,10 +179,22 @@ namespace vk
  
  		// Synchronization
  		void texture_barrier(vk::command_buffer& cmd);
@@ -120329,11 +120563,13 @@ index 3ee5010..de5becc 100644
 +		// REWINDBOX_STENCIL_ONLY_WRITE_962
 +		bool rewindbox_stencil_only_write_962() const;
 +		void rewindbox_on_draw_end_962(bool will_draw);
++		// REWINDBOX_CLEAN_COLOR_FEEDBACK_964: per-surface MRT write-reachability for color attachments.
++		bool rewindbox_color_surface_read_only_964() const;
 +#endif
  	};
  
  	static inline vk::render_target* as_rtt(vk::image* t)
-@@ -365,12 +429,30 @@ namespace vk
+@@ -365,12 +431,30 @@ namespace vk
  			return ds;
  		}
  
@@ -120364,7 +120600,7 @@ index 3ee5010..de5becc 100644
  			if (!sink)
  			{
  				const auto [new_w, new_h] = rsx::apply_resolution_scale<true>(
-@@ -392,6 +474,12 @@ namespace vk
+@@ -392,6 +476,12 @@ namespace vk
  					VMM_ALLOCATION_POOL_SURFACE_CACHE,
  					ref->format_class());
  
@@ -120377,7 +120613,7 @@ index 3ee5010..de5becc 100644
  				sink->add_ref();
  
  				sink->sample_layout = ref->sample_layout;
-@@ -401,7 +489,11 @@ namespace vk
+@@ -401,7 +491,11 @@ namespace vk
  				sink->format_info = ref->format_info;
  				sink->memory_usage_flags = rsx::surface_usage_flags::storage;
  				sink->state_flags = rsx::surface_state_flags::erase_bkgnd;
@@ -120658,7 +120894,7 @@ index c9bbf4e..2bc13d6 100644
  			}
  
 diff --git a/rpcs3/Emu/RSX/VK/VKTextureCache.cpp b/rpcs3/Emu/RSX/VK/VKTextureCache.cpp
-index c165762..5627e58 100644
+index c165762..75a08e0 100644
 --- a/rpcs3/Emu/RSX/VK/VKTextureCache.cpp
 +++ b/rpcs3/Emu/RSX/VK/VKTextureCache.cpp
 @@ -6,8 +6,12 @@
@@ -120779,7 +121015,11 @@ index c165762..5627e58 100644
 +		const auto transfer_regions = [&]<bool use_inline_inputs>()
  		{
 -			if (!section.src)
--			{
++			using source_set = std::conditional_t<use_inline_inputs,
++				rsx::simple_array<source_image_type>, std::unordered_set<source_image_type>>;
++			source_set processed_input_images;
++			const auto first_use = [&](source_image_type source)
+ 			{
 -				continue;
 -			}
 -
@@ -120787,11 +121027,7 @@ index c165762..5627e58 100644
 -				!formats_are_bitcast_compatible(dst, section.src);
 -
 -			if (!processed_input_images.contains(section.src))
-+			using source_set = std::conditional_t<use_inline_inputs,
-+				rsx::simple_array<source_image_type>, std::unordered_set<source_image_type>>;
-+			source_set processed_input_images;
-+			const auto first_use = [&](source_image_type source)
- 			{
+-			{
 -				// Avoid inserting unnecessary barrier GENERAL->TRANSFER_SRC->GENERAL in active render targets
 -				const auto preferred_layout = (section.src->current_layout != VK_IMAGE_LAYOUT_GENERAL) ?
 -					VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL;
@@ -120855,15 +121091,15 @@ index c165762..5627e58 100644
 -				const u16 convert_x = u16(src_x * src_bpp) / dst_bpp;
 +					section.src->push_layout(cmd, preferred_layout);
 +				}
-+
+ 
+-				if (convert_w == section.dst_w && src_h == section.dst_h &&
+-					transform == rsx::surface_transform::identity)
 +				auto src_image = section.src;
 +				auto src_x = section.src_x;
 +				auto src_y = section.src_y;
 +				auto src_w = section.src_w;
 +				auto src_h = section.src_h;
- 
--				if (convert_w == section.dst_w && src_h == section.dst_h &&
--					transform == rsx::surface_transform::identity)
++
 +				rsx::flags32_t transform = section.xform;
 +				if (section.xform == rsx::surface_transform::coordinate_transform)
  				{
@@ -121227,7 +121463,15 @@ index c165762..5627e58 100644
  	vk::image_view* texture_cache::generate_cubemap_from_images(vk::command_buffer& cmd, const deferred_subresource& desc)
  	{
  		const auto& sections_to_copy = desc.sections_to_copy;
-@@ -816,8 +1005,11 @@ namespace vk
+@@ -809,6 +998,7 @@ namespace vk
+ 		VkImageSubresourceRange dst_range = { dst_aspect, 0, mip_count, 0, 6 };
+ 		vk::change_image_layout(cmd, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, dst_range);
+ 
++		bool need_post_init_barrier = true;
+ 		if (desc.force_bg_load)
+ 		{
+ 			// The memory load covers the whole image, no need to clear it first
+@@ -816,8 +1006,15 @@ namespace vk
  		}
  		else if (!(dst_aspect & VK_IMAGE_ASPECT_DEPTH_BIT))
  		{
@@ -121238,10 +121482,46 @@ index c165762..5627e58 100644
 +				VkClearColorValue clear = {};
 +				vkCmdClearColorImage(cmd, image->value, image->current_layout, &clear, 1, &dst_range);
 +			}
++			else
++			{
++				need_post_init_barrier = false;
++			}
  		}
  		else
  		{
-@@ -865,8 +1057,11 @@ namespace vk
+@@ -825,13 +1022,16 @@ namespace vk
+ 			vkCmdClearDepthStencilImage(cmd, image->value, image->current_layout, &clear, 1, &dst_range);
+ 		}
+ 
+-		vk::insert_image_memory_barrier(
+-			cmd,
+-			image->handle(),
+-			image->current_layout, image->current_layout,
+-			VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+-			VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+-			dst_range);
++		if (need_post_init_barrier)
++		{
++			vk::insert_image_memory_barrier(
++				cmd,
++				image->handle(),
++				image->current_layout, image->current_layout,
++				VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
++				VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
++				dst_range);
++		}
+ 
+ 		copy_transfer_regions_impl(cmd, image, sections_to_copy);
+ 
+@@ -858,6 +1058,7 @@ namespace vk
+ 		VkImageSubresourceRange dst_range = { dst_aspect, 0, mip_count, 0, 1 };
+ 		vk::change_image_layout(cmd, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, dst_range);
+ 
++		bool need_post_init_barrier = true;
+ 		if (desc.force_bg_load)
+ 		{
+ 			// The memory load covers the whole image, no need to clear it first
+@@ -865,8 +1066,15 @@ namespace vk
  		}
  		else if (!(dst_aspect & VK_IMAGE_ASPECT_DEPTH_BIT))
  		{
@@ -121252,10 +121532,44 @@ index c165762..5627e58 100644
 +				VkClearColorValue clear = {};
 +				vkCmdClearColorImage(cmd, image->value, image->current_layout, &clear, 1, &dst_range);
 +			}
++			else
++			{
++				need_post_init_barrier = false;
++			}
  		}
  		else
  		{
-@@ -911,7 +1106,8 @@ namespace vk
+@@ -874,13 +1082,16 @@ namespace vk
+ 			vkCmdClearDepthStencilImage(cmd, image->value, image->current_layout, &clear, 1, &dst_range);
+ 		}
+ 
+-		vk::insert_image_memory_barrier(
+-			cmd,
+-			image->handle(),
+-			image->current_layout, image->current_layout,
+-			VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+-			VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+-			dst_range);
++		if (need_post_init_barrier)
++		{
++			vk::insert_image_memory_barrier(
++				cmd,
++				image->handle(),
++				image->current_layout, image->current_layout,
++				VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
++				VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
++				dst_range);
++		}
+ 
+ 		copy_transfer_regions_impl(cmd, image, sections_to_copy);
+ 
+@@ -906,12 +1117,14 @@ namespace vk
+ 		VkImageSubresourceRange dst_range = { dst_aspect, 0, 1, 0, 1 };
+ 		vk::change_image_layout(cmd, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, dst_range);
+ 
++		bool need_post_init_barrier = true;
+ 		if (desc.force_bg_load)
+ 		{
  			// The memory load covers the whole image, no need to clear it first
  			initialize_subresource_from_memory(cmd, image, desc, rsx::texture_dimension_extended::texture_dimension_2d);
  		}
@@ -121265,7 +121579,36 @@ index c165762..5627e58 100644
  		{
  			if (!(dst_aspect & VK_IMAGE_ASPECT_DEPTH_BIT))
  			{
-@@ -957,6 +1153,26 @@ namespace vk
+@@ -924,14 +1137,21 @@ namespace vk
+ 				vkCmdClearDepthStencilImage(cmd, image->value, image->current_layout, &clear, 1, &dst_range);
+ 			}
+ 		}
++		else
++		{
++			need_post_init_barrier = false;
++		}
+ 
+-		vk::insert_image_memory_barrier(
+-			cmd,
+-			image->handle(),
+-			image->current_layout, image->current_layout,
+-			VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+-			VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+-			dst_range);
++		if (need_post_init_barrier)
++		{
++			vk::insert_image_memory_barrier(
++				cmd,
++				image->handle(),
++				image->current_layout, image->current_layout,
++				VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
++				VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
++				dst_range);
++		}
+ 
+ 		copy_transfer_regions_impl(cmd, image, sections_to_copy);
+ 
+@@ -957,6 +1177,26 @@ namespace vk
  		VkImageAspectFlags dst_aspect = vk::get_aspect_flags(result->info.format);
  		VkImageSubresourceRange dst_range = { dst_aspect, 0, mipmaps, 0, 1 };
  		vk::change_image_layout(cmd, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, dst_range);
@@ -121292,7 +121635,7 @@ index c165762..5627e58 100644
  
  		if (desc.force_bg_load)
  		{
-@@ -965,8 +1181,13 @@ namespace vk
+@@ -965,8 +1205,13 @@ namespace vk
  		}
  		else if (!(dst_aspect & VK_IMAGE_ASPECT_DEPTH_BIT))
  		{
@@ -121308,7 +121651,7 @@ index c165762..5627e58 100644
  		}
  		else
  		{
-@@ -1146,7 +1367,7 @@ namespace vk
+@@ -1146,7 +1391,7 @@ namespace vk
  				}
  			}
  
@@ -121317,7 +121660,7 @@ index c165762..5627e58 100644
  			{
  				image = found.release();
  			}
-@@ -1184,7 +1405,7 @@ namespace vk
+@@ -1184,7 +1429,7 @@ namespace vk
  		region.set_swizzled(swizzled);
  		region.set_dirty(false);
  
@@ -121326,7 +121669,7 @@ index c165762..5627e58 100644
  
  		// Its not necessary to lock blit dst textures as they are just reused as necessary
  		switch (context)
-@@ -1368,6 +1589,9 @@ namespace vk
+@@ -1368,6 +1613,9 @@ namespace vk
  		auto image = static_cast<vk::viewable_image*>(section.get_raw_texture());
  
  		ensure(image);
@@ -121336,7 +121679,31 @@ index c165762..5627e58 100644
  		image->set_native_component_layout(mapping);
  
  		section.set_view_flags(expected_flags);
-@@ -1464,9 +1688,9 @@ namespace vk
+@@ -1375,6 +1623,23 @@ namespace vk
+ 
+ 	void texture_cache::insert_texture_barrier(vk::command_buffer& cmd, vk::image* tex, bool strong_ordering)
+ 	{
++#ifdef RPCS3_IOS
++		// REWINDBOX_CLEAN_COLOR_FEEDBACK_964: on iOS/MoltenVK, writable single-sampled color targets sampled by
++		// fragment shaders are snapshotted via snapshot_color_feedback() into a separate temporary copy during
++		// bind_texture_env(). Skipping the cyclic texture barrier here keeps the color attachment in
++		// COLOR_ATTACHMENT_OPTIMAL (preserving Apple TBDR lossless compression) and prevents arming
++		// m_cyclic_ref_tracker for a spurious post_texture_barrier() pass break on the following draw.
++		if (m_ios_fragment_texture_load &&
++			vk::get_driver_vendor() == vk::driver_vendor::MVK)
++		{
++			auto* rtt = vk::as_rtt(tex);
++			if (!rtt->is_depth_surface() && rtt->samples() == 1 && rtt->spp == 1 &&
++				!rtt->rewindbox_color_surface_read_only_964())
++			{
++				return;
++			}
++		}
++#endif
+ 		if (!strong_ordering && tex->current_layout == VK_IMAGE_LAYOUT_GENERAL)
+ 		{
+ 			// A previous barrier already exists, do nothing
+@@ -1464,9 +1729,9 @@ namespace vk
  				}
  			}
  
@@ -121349,7 +121716,7 @@ index c165762..5627e58 100644
  
  			if (async_sema)
  			{
-@@ -1474,13 +1698,23 @@ namespace vk
+@@ -1474,13 +1739,23 @@ namespace vk
  				submit_info2.queue_signal(*async_sema);
  				async_scheduler->flush(submit_info2, VK_TRUE);
  
@@ -121375,7 +121742,7 @@ index c165762..5627e58 100644
  			cmd.begin();
  		}
  		else
-@@ -1506,11 +1740,17 @@ namespace vk
+@@ -1506,11 +1781,17 @@ namespace vk
  		m_formats_support = device.get_formats_support();
  		m_submit_queue = submit_queue;
  		m_texture_upload_heap = &upload_heap;
@@ -121393,7 +121760,7 @@ index c165762..5627e58 100644
  	}
  
  	bool texture_cache::is_depth_texture(u32 rsx_address, u32 rsx_size)
-@@ -1575,14 +1815,27 @@ namespace vk
+@@ -1575,14 +1856,27 @@ namespace vk
  		}
  
  		// Nuke temporary resources. They will still be visible to the GPU.
@@ -121425,7 +121792,7 @@ index c165762..5627e58 100644
  
  		any_released |= !m_temporary_subresource_cache.empty();
  		for (auto& e : m_temporary_subresource_cache)
-@@ -1592,6 +1845,14 @@ namespace vk
+@@ -1592,6 +1886,14 @@ namespace vk
  		}
  		m_temporary_subresource_cache.clear();
  
@@ -121440,7 +121807,7 @@ index c165762..5627e58 100644
  		return any_released;
  	}
  
-@@ -1604,20 +1865,42 @@ namespace vk
+@@ -1604,20 +1906,42 @@ namespace vk
  			purge_unreleased_sections();
  		}
  
@@ -121491,7 +121858,7 @@ index c165762..5627e58 100644
  		baseclass::on_frame_end();
  		reset_frame_statistics();
  	}
-@@ -1708,6 +1991,7 @@ namespace vk
+@@ -1708,6 +2032,7 @@ namespace vk
  
  	u32 texture_cache::get_unreleased_textures_count() const
  	{
@@ -121499,7 +121866,7 @@ index c165762..5627e58 100644
  		return baseclass::get_unreleased_textures_count() + ::size32(m_cached_images);
  	}
  
-@@ -1757,4 +2041,36 @@ namespace vk
+@@ -1757,4 +2082,36 @@ namespace vk
  
  		return false;
  	}
@@ -121537,7 +121904,7 @@ index c165762..5627e58 100644
 +#endif
  }
 diff --git a/rpcs3/Emu/RSX/VK/VKTextureCache.h b/rpcs3/Emu/RSX/VK/VKTextureCache.h
-index b0ee059..bf9857c 100644
+index b0ee059..45a22ef 100644
 --- a/rpcs3/Emu/RSX/VK/VKTextureCache.h
 +++ b/rpcs3/Emu/RSX/VK/VKTextureCache.h
 @@ -49,6 +49,16 @@ namespace vk
@@ -121610,7 +121977,7 @@ index b0ee059..bf9857c 100644
  			rsx_pitch = pitch;
  		}
  
-@@ -463,7 +485,7 @@ namespace vk
+@@ -463,20 +485,26 @@ namespace vk
  		const u32 max_cached_image_pool_size = 256;
  		std::deque<cached_image_t> m_cached_images;
  		atomic_t<u64> m_cached_memory_size = { 0 };
@@ -121619,7 +121986,13 @@ index b0ee059..bf9857c 100644
  
  		// Blocks some operations when exiting
  		atomic_t<bool> m_cache_is_exiting = false;
-@@ -473,10 +495,12 @@ namespace vk
++#ifdef RPCS3_IOS
++		// REWINDBOX_CLEAN_COLOR_FEEDBACK_964: true while load_texture_env() loads fragment samplers (RSX thread only).
++		bool m_ios_fragment_texture_load = false;
++#endif
+ 
+ 		void clear();
+ 
  		VkComponentMapping apply_component_mapping_flags(u32 gcm_format, rsx::component_order flags, const rsx::texture_channel_remap_t& remap_vector) const;
  
  		void copy_transfer_regions_impl(vk::command_buffer& cmd, vk::image* dst, const rsx::simple_array<copy_region_descriptor>& sections_to_transfer) const;
@@ -121633,18 +122006,19 @@ index b0ee059..bf9857c 100644
  
  	protected:
  		vk::image_view* create_temporary_subresource_view_impl(
-@@ -522,6 +546,10 @@ namespace vk
+@@ -522,6 +550,11 @@ namespace vk
  	public:
  		using baseclass::texture_cache;
  
 +#ifdef RPCS3_IOS
 +		vk::image_view* create_temporary_subresource(vk::command_buffer& cmd, deferred_subresource& desc);
++		void set_ios_fragment_texture_load(bool active) noexcept { m_ios_fragment_texture_load = active; }
 +#endif
 +
  		void initialize(vk::render_device& device, VkQueue submit_queue, vk::data_heap& upload_heap);
  
  		void destroy() override;
-@@ -548,5 +576,11 @@ namespace vk
+@@ -548,5 +581,11 @@ namespace vk
  		u64 get_temporary_memory_in_use() const;
  
  		bool is_overallocated() const;
@@ -130888,13 +131262,14 @@ index 0000000..411b7ea
 +} // namespace energy931
 diff --git a/rpcs3/ios/IOSEventWait931.h b/rpcs3/ios/IOSEventWait931.h
 new file mode 100644
-index 0000000..2c42fb1
+index 0000000..5b665cf
 --- /dev/null
 +++ b/rpcs3/ios/IOSEventWait931.h
-@@ -0,0 +1,497 @@
+@@ -0,0 +1,521 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#pragma once
 +
++#include <algorithm> // REWINDBOX_WFE_VERDICT_964
 +#include <atomic>   // REWINDBOX_WFE_SLEEP_940
 +#include <cstddef>
 +#include <cstdint>
@@ -131252,11 +131627,14 @@ index 0000000..2c42fb1
 +namespace probe939
 +{
 +inline constexpr std::uint32_t turns = 256;
-+inline constexpr std::uint64_t budget_ns = 2'000'000; // per sequence: 6 ms at most, once, on the report thread
++inline constexpr std::uint32_t min_turns = 32; // REWINDBOX_WFE_VERDICT_964: resist single boot OS preemption
++inline constexpr std::uint64_t budget_ns = 2'000'000; // per sequence: 2 ms target once min_turns reached
++inline constexpr std::uint64_t hard_budget_ns = 10'000'000; // hard cap per sequence if WFE stalls
 +
 +struct sequence_result
 +{
 +	std::uint64_t turns = 0, total_ns = 0, longest_ns = 0, under_100ns = 0;
++	std::uint64_t median_ns = 0, p95_ns = 0; // REWINDBOX_WFE_VERDICT_964
 +};
 +
 +struct alignas(128) private_line
@@ -131280,6 +131658,7 @@ index 0000000..2c42fb1
 +#if defined(__aarch64__)
 +	const void* const word = &watched.word[0];
 +	const std::uint64_t start = counter_now();
++	std::uint64_t samples[turns]{};
 +
 +	// The first turn is not counted: it may consume an event left by what ran before.
 +	for (std::uint32_t turn = 0; turn <= turns; turn++)
@@ -131306,16 +131685,29 @@ index 0000000..2c42fb1
 +		if (turn)
 +		{
 +			const std::uint64_t ns = ticks_to_ns(end - begin, hz);
++			if (out.turns < turns)
++			{
++				samples[out.turns] = ns;
++			}
 +			out.turns++;
 +			out.total_ns += ns;
 +			out.longest_ns = ns > out.longest_ns ? ns : out.longest_ns;
 +			out.under_100ns += ns < 100 ? 1 : 0;
 +		}
 +
-+		if (ticks_to_ns(end - start, hz) >= budget_ns)
++		const std::uint64_t elapsed_ns = ticks_to_ns(end - start, hz);
++		if (elapsed_ns >= hard_budget_ns || (out.turns >= min_turns && elapsed_ns >= budget_ns))
 +		{
 +			break;
 +		}
++	}
++
++	if (out.turns)
++	{
++		const std::size_t n = static_cast<std::size_t>(out.turns < turns ? out.turns : turns);
++		std::sort(samples, samples + n);
++		out.median_ns = samples[n / 2];
++		out.p95_ns = samples[(n * 95) / 100];
 +	}
 +
 +	// Nothing stays armed after the test.
@@ -131334,12 +131726,18 @@ index 0000000..2c42fb1
 +	sequence_result sequence[4];
 +};
 +
-+// REWINDBOX_WFE_SLEEP_940: the production sequence rests the core if its WFEs last between 100 ns and 20 us on average
-+// and never a millisecond (no event stream would make a WFE wait for an unrelated interrupt).
++// REWINDBOX_WFE_SLEEP_940 / REWINDBOX_WFE_VERDICT_964: the production sequence rests the core if its typical
++// (median) WFE lasts between 100 ns and 20 us, at least 95% of turns finish promptly (< 200 us, immune to rare
++// OS scheduler preemptions during boot shader warmup), and fewer than 25% return in < 100 ns.
 +constexpr int wfe_verdict_of(const sequence_result& r) noexcept
 +{
-+	const std::uint64_t mean = r.turns ? r.total_ns / r.turns : 0;
-+	return r.turns && mean >= 100 && mean <= 20'000 && r.longest_ns < 1'000'000 ? 1 : 2;
++	if (!r.turns)
++	{
++		return 2;
++	}
++	const std::uint64_t typical = r.median_ns ? r.median_ns : (r.total_ns / r.turns);
++	const std::uint64_t tail = r.p95_ns ? r.p95_ns : r.longest_ns;
++	return typical >= 100 && typical <= 20'000 && tail < 200'000 && r.under_100ns * 4 < r.turns ? 1 : 2;
 +}
 +
 +// Report thread only (one caller, once per window).
@@ -144802,10 +145200,10 @@ index 0000000..b0964fd
 +}
 diff --git a/rpcs3/ios/IOSTextureEpochFilter955.h b/rpcs3/ios/IOSTextureEpochFilter955.h
 new file mode 100644
-index 0000000..cc87b7c
+index 0000000..bbfa5bd
 --- /dev/null
 +++ b/rpcs3/ios/IOSTextureEpochFilter955.h
-@@ -0,0 +1,460 @@
+@@ -0,0 +1,473 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#pragma once
 +
@@ -145160,13 +145558,11 @@ index 0000000..cc87b7c
 +		}
 +
 +		// Every epoch advance (PUT, put_patched, flush, invalidate, frame_end, waited acquire)
-+		// expires all self-releases immediately (BLOCKER-4) and clears the per-epoch dedup bloom
-+		// & live bitmask so they never saturate across epochs (IMPORTANT-1).
++		// expires all self-releases immediately (BLOCKER-4).
 +		void on_epoch_started() noexcept
 +		{
 +			m_epoch_gen.fetch_add(1, std::memory_order_release);
 +			m_validations_in_epoch.store(0u, std::memory_order_relaxed);
-+			global_dedup().reset_if_nonempty();
 +		}
 +
 +		void note_validation() noexcept
@@ -145248,12 +145644,27 @@ index 0000000..cc87b7c
 +			return true;
 +		}
 +
-+		bool should_advance_on_put_patched(std::uint32_t /*addr*/) noexcept
++		bool should_advance_on_put_patched(std::uint32_t /*addr*/, bool prehash_active = false) noexcept
 +		{
-+			if (!enabled.load(std::memory_order_relaxed)) return true;
++			if (!enabled.load(std::memory_order_relaxed) || prehash_active) return true;
 +			if (m_validations_in_epoch.load(std::memory_order_relaxed) == 0u)
 +			{
++				// Still expire prior GPU self-releases across the guest patch point.
++				m_epoch_gen.fetch_add(1, std::memory_order_release);
 +				put_patched_elided.fetch_add(1, std::memory_order_relaxed);
++				return false;
++			}
++			return true;
++		}
++
++		// REWINDBOX_TEX_EPOCH_COALESCE_964: raw PUT coalescing when zero sections, samplers, or
++		// memo entries were stamped in the current epoch (and prehash worker is off).
++		bool should_advance_on_put_generic(bool prehash_active = false) noexcept
++		{
++			if (!enabled.load(std::memory_order_relaxed) || prehash_active) return true;
++			if (m_validations_in_epoch.load(std::memory_order_relaxed) == 0u)
++			{
++				m_epoch_gen.fetch_add(1, std::memory_order_release);
 +				return false;
 +			}
 +			return true;
@@ -145267,11 +145678,12 @@ index 0000000..cc87b7c
 +	}
 +} // namespace rpcs3::ios::tex_epoch_filter955
 diff --git a/rpcs3/ios/IOSTextureHash.cpp b/rpcs3/ios/IOSTextureHash.cpp
-index 4d7a339..4119c3b 100644
+index 4d7a339..2435327 100644
 --- a/rpcs3/ios/IOSTextureHash.cpp
 +++ b/rpcs3/ios/IOSTextureHash.cpp
-@@ -1,19 +1,692 @@
+@@ -1,19 +1,883 @@
  #include "IOSTextureHash.h"
++#include "IOSCryptoA64.h"
 +#include "Utilities/JITMemoryProfile.h"
 +#include "util/tsc.hpp"
 +#include <algorithm>
@@ -145964,10 +146376,200 @@ index 4d7a339..4119c3b 100644
 +	if (!cancellation.current()) return false;
 +	hash = result;
 +	return true;
++}
++
++#ifdef REWINDBOX_CRYPTO_A64
++namespace
++{
++// Eight distinct non-zero 128-bit IVs for the 8 parallel 16-byte AES lanes
++// (128 bytes = 1 Apple Silicon cache line per iteration).
++alignas(64) constexpr std::uint8_t k_aes_hash_iv[8][16] = {
++	{ 0x24, 0x3F, 0x6A, 0x88, 0x85, 0xA3, 0x08, 0xD3, 0x13, 0x19, 0x8A, 0x2E, 0x03, 0x70, 0x73, 0x44 },
++	{ 0xA4, 0x09, 0x38, 0x22, 0x29, 0x9F, 0x31, 0xD0, 0x08, 0x2E, 0xFA, 0x98, 0xEC, 0x4E, 0x6C, 0x89 },
++	{ 0x45, 0x28, 0x21, 0xE6, 0x38, 0xD0, 0x13, 0x77, 0xBE, 0x54, 0x66, 0xCF, 0x34, 0xE9, 0x0C, 0x6C },
++	{ 0xC0, 0xAC, 0x29, 0xB7, 0xC9, 0x7C, 0x50, 0xDD, 0x3F, 0x84, 0xD5, 0xB5, 0xB5, 0x47, 0x09, 0x17 },
++	{ 0x92, 0x16, 0xD5, 0xD9, 0x89, 0x79, 0xFB, 0x1B, 0xD1, 0x31, 0x0B, 0xA6, 0x98, 0xDF, 0xB5, 0xAC },
++	{ 0x2F, 0xFD, 0x72, 0xDB, 0xD0, 0x1A, 0xDF, 0xB7, 0xB8, 0xE1, 0xAF, 0xED, 0x6A, 0x26, 0x7E, 0x96 },
++	{ 0xBA, 0x7C, 0x90, 0x45, 0xF1, 0x2C, 0x7F, 0x99, 0x24, 0xA1, 0x99, 0x47, 0xB3, 0x91, 0x6C, 0xF7 },
++	{ 0x08, 0x01, 0xF2, 0xE2, 0x85, 0x8E, 0xFC, 0x16, 0x63, 0x69, 0x20, 0xD8, 0x71, 0x57, 0x4E, 0x69 },
++};
++
++REWINDBOX_TARGET_AES [[gnu::noinline]]
++void aes128_process_blocks(uint8x16_t* XXH_RESTRICT lanes, const std::uint8_t* XXH_RESTRICT cur, std::size_t blocks) noexcept
++{
++	uint8x16_t s0 = lanes[0], s1 = lanes[1], s2 = lanes[2], s3 = lanes[3];
++	uint8x16_t s4 = lanes[4], s5 = lanes[5], s6 = lanes[6], s7 = lanes[7];
++
++	for (std::size_t b = 0; b < blocks; ++b, cur += 128)
++	{
++		__builtin_prefetch(cur + 512, 0, 3);
++		s0 = vaesmcq_u8(vaeseq_u8(s0, vld1q_u8(cur +   0)));
++		s1 = vaesmcq_u8(vaeseq_u8(s1, vld1q_u8(cur +  16)));
++		s2 = vaesmcq_u8(vaeseq_u8(s2, vld1q_u8(cur +  32)));
++		s3 = vaesmcq_u8(vaeseq_u8(s3, vld1q_u8(cur +  48)));
++		s4 = vaesmcq_u8(vaeseq_u8(s4, vld1q_u8(cur +  64)));
++		s5 = vaesmcq_u8(vaeseq_u8(s5, vld1q_u8(cur +  80)));
++		s6 = vaesmcq_u8(vaeseq_u8(s6, vld1q_u8(cur +  96)));
++		s7 = vaesmcq_u8(vaeseq_u8(s7, vld1q_u8(cur + 112)));
++	}
++
++	lanes[0] = s0; lanes[1] = s1; lanes[2] = s2; lanes[3] = s3;
++	lanes[4] = s4; lanes[5] = s5; lanes[6] = s6; lanes[7] = s7;
++}
++
++REWINDBOX_TARGET_AES [[gnu::noinline]]
++std::uint64_t aes128_finalize_tail(uint8x16_t* XXH_RESTRICT lanes, const std::uint8_t* XXH_RESTRICT input, std::size_t size) noexcept
++{
++	uint8x16_t s0 = lanes[0], s1 = lanes[1], s2 = lanes[2], s3 = lanes[3];
++	uint8x16_t s4 = lanes[4], s5 = lanes[5], s6 = lanes[6], s7 = lanes[7];
++
++	const std::size_t rem = size & 127u;
++	const std::uint8_t* tail = input + (size & ~std::size_t{127});
++	if (rem >= 16)  s0 = vaesmcq_u8(vaeseq_u8(s0, vld1q_u8(tail +  0)));
++	if (rem >= 32)  s1 = vaesmcq_u8(vaeseq_u8(s1, vld1q_u8(tail + 16)));
++	if (rem >= 48)  s2 = vaesmcq_u8(vaeseq_u8(s2, vld1q_u8(tail + 32)));
++	if (rem >= 64)  s3 = vaesmcq_u8(vaeseq_u8(s3, vld1q_u8(tail + 48)));
++	if (rem >= 80)  s4 = vaesmcq_u8(vaeseq_u8(s4, vld1q_u8(tail + 64)));
++	if (rem >= 96)  s5 = vaesmcq_u8(vaeseq_u8(s5, vld1q_u8(tail + 80)));
++	if (rem >= 112) s6 = vaesmcq_u8(vaeseq_u8(s6, vld1q_u8(tail + 96)));
++	if ((rem & 15u) != 0 && size >= 16)
++	{
++		s7 = vaesmcq_u8(vaeseq_u8(s7, vld1q_u8(input + size - 16)));
++	}
++
++	s0 = vaesmcq_u8(vaeseq_u8(s0, s1));
++	s2 = vaesmcq_u8(vaeseq_u8(s2, s3));
++	s4 = vaesmcq_u8(vaeseq_u8(s4, s5));
++	s6 = vaesmcq_u8(vaeseq_u8(s6, s7));
++	s0 = vaesmcq_u8(vaeseq_u8(s0, s2));
++	s4 = vaesmcq_u8(vaeseq_u8(s4, s6));
++	uint8x16_t acc = vaesmcq_u8(vaeseq_u8(s0, s4));
++
++	alignas(16) const std::uint64_t len_words[2] = {
++		static_cast<std::uint64_t>(size),
++		static_cast<std::uint64_t>(size) ^ 0x9E3779B97F4A7C15ull
++	};
++	acc = vaesmcq_u8(vaeseq_u8(acc, vreinterpretq_u8_u64(vld1q_u64(len_words))));
++	acc = vaesmcq_u8(vaeseq_u8(acc, vld1q_u8(k_aes_hash_iv[0])));
++	acc = vaesmcq_u8(vaeseq_u8(acc, vld1q_u8(k_aes_hash_iv[1])));
++	const uint64x2_t out = vreinterpretq_u64_u8(acc);
++	return vgetq_lane_u64(out, 0) ^ vgetq_lane_u64(out, 1);
++}
++
++REWINDBOX_TARGET_AES [[gnu::noinline]]
++std::uint64_t hash_aes128_full(const void* XXH_RESTRICT src, std::size_t size) noexcept
++{
++	const auto* input = static_cast<const std::uint8_t*>(src);
++	const std::size_t blocks = size >> 7;
++	uint8x16_t s0 = vld1q_u8(k_aes_hash_iv[0]);
++	uint8x16_t s1 = vld1q_u8(k_aes_hash_iv[1]);
++	uint8x16_t s2 = vld1q_u8(k_aes_hash_iv[2]);
++	uint8x16_t s3 = vld1q_u8(k_aes_hash_iv[3]);
++	uint8x16_t s4 = vld1q_u8(k_aes_hash_iv[4]);
++	uint8x16_t s5 = vld1q_u8(k_aes_hash_iv[5]);
++	uint8x16_t s6 = vld1q_u8(k_aes_hash_iv[6]);
++	uint8x16_t s7 = vld1q_u8(k_aes_hash_iv[7]);
++
++	const std::uint8_t* cur = input;
++	for (std::size_t b = 0; b < blocks; ++b, cur += 128)
++	{
++		__builtin_prefetch(cur + 512, 0, 3);
++		s0 = vaesmcq_u8(vaeseq_u8(s0, vld1q_u8(cur +   0)));
++		s1 = vaesmcq_u8(vaeseq_u8(s1, vld1q_u8(cur +  16)));
++		s2 = vaesmcq_u8(vaeseq_u8(s2, vld1q_u8(cur +  32)));
++		s3 = vaesmcq_u8(vaeseq_u8(s3, vld1q_u8(cur +  48)));
++		s4 = vaesmcq_u8(vaeseq_u8(s4, vld1q_u8(cur +  64)));
++		s5 = vaesmcq_u8(vaeseq_u8(s5, vld1q_u8(cur +  80)));
++		s6 = vaesmcq_u8(vaeseq_u8(s6, vld1q_u8(cur +  96)));
++		s7 = vaesmcq_u8(vaeseq_u8(s7, vld1q_u8(cur + 112)));
++	}
++
++	uint8x16_t lanes[8] = { s0, s1, s2, s3, s4, s5, s6, s7 };
++	return aes128_finalize_tail(lanes, input, size);
++}
++}
++#endif
++
++bool texture_hash_aes128_supported() noexcept
++{
++#ifdef REWINDBOX_CRYPTO_A64
++	return rpcs3::ios::crypto_a64::aes();
++#else
++	return false;
++#endif
++}
++
++std::uint64_t texture_hash_aes128(const void* src, std::size_t size) noexcept
++{
++#ifdef REWINDBOX_CRYPTO_A64
++	const auto start = utils::get_tsc();
++	const std::uint64_t result = hash_aes128_full(src, size);
++	record_telemetry(size, utils::get_tsc() - start);
++	return result;
++#else
++	(void)src;
++	(void)size;
++	return 0;
++#endif
++}
++
++bool texture_hash_aes128_cancellable(const void* src, std::size_t size,
++	const texture_hash_cancellation& cancellation, std::uint64_t& hash,
++	std::size_t& processed) noexcept
++{
++	processed = 0;
++#ifdef REWINDBOX_CRYPTO_A64
++	if (!cancellation.current()) return false;
++	const auto start = utils::get_tsc();
++	struct measurement
++	{
++		std::uint64_t start;
++		const std::size_t& bytes;
++		~measurement() noexcept
++		{
++			if (bytes)
++			{
++				jit_memory::texture_hash_bytes.fetch_add(bytes, std::memory_order_relaxed);
++				jit_memory::texture_hash_ticks.fetch_add(utils::get_tsc() - start, std::memory_order_relaxed);
++			}
++		}
++	} measure{start, processed};
++
++	const auto* input = static_cast<const std::uint8_t*>(src);
++	const std::size_t blocks = size >> 7;
++	uint8x16_t lanes[8];
++	for (std::size_t i = 0; i < 8; ++i)
++	{
++		lanes[i] = vld1q_u8(k_aes_hash_iv[i]);
++	}
++
++	// Poll cancellation every 64 KiB (512 x 128 B cache-line blocks), matching XXH3 path.
++	for (std::size_t block = 0; block < blocks;)
++	{
++		if (!cancellation.current()) return false;
++		const std::size_t chunk = std::min<std::size_t>(512, blocks - block);
++		aes128_process_blocks(lanes, input + (block << 7), chunk);
++		block += chunk;
++		processed = block << 7;
++	}
++
++	if (!cancellation.current()) return false;
++	const std::uint64_t result = aes128_finalize_tail(lanes, input, size);
++	processed = size;
++	if (!cancellation.current()) return false;
++	hash = result;
++	return true;
++#else
++	(void)src;
++	(void)size;
++	(void)cancellation;
++	(void)hash;
++	return false;
++#endif
  }
  }
 diff --git a/rpcs3/ios/IOSTextureHash.h b/rpcs3/ios/IOSTextureHash.h
-index ccb4aae..c25fd6f 100644
+index ccb4aae..3468e74 100644
 --- a/rpcs3/ios/IOSTextureHash.h
 +++ b/rpcs3/ios/IOSTextureHash.h
 @@ -1,5 +1,6 @@
@@ -145977,7 +146579,7 @@ index ccb4aae..c25fd6f 100644
  #include <cstddef>
  #include <cstdint>
  
-@@ -7,6 +8,34 @@ namespace rpcs3::ios
+@@ -7,6 +8,44 @@ namespace rpcs3::ios
  {
  // Same seeded XXH3 result as the regular implementation. Callers select this
  // only for large inputs; short hashes retain the existing eight-NEON-lane path.
@@ -146009,6 +146611,16 @@ index ccb4aae..c25fd6f 100644
 +// publishes a partial fingerprint. Completed hashes are bit-identical.
 +bool texture_hash_hybrid_cancellable(const void* src, std::size_t size,
 +	const void* secret, std::size_t secret_size, std::uint64_t seed,
++	const texture_hash_cancellation& cancellation, std::uint64_t& hash,
++	std::size_t& processed) noexcept;
++
++// REWINDBOX_TEXTURE_HASH_AES_964: 8-lane ARMv8 hardware AES (AESE+AESMC)
++// content hash for iOS texture cache validation (buffered_section::mem_hash).
++// Internal change-detection fingerprint only (distinct from XXH3); reads every
++// byte and keeps the cancellable worker path bit-identical.
++bool texture_hash_aes128_supported() noexcept;
++std::uint64_t texture_hash_aes128(const void* src, std::size_t size) noexcept;
++bool texture_hash_aes128_cancellable(const void* src, std::size_t size,
 +	const texture_hash_cancellation& cancellation, std::uint64_t& hash,
 +	std::size_t& processed) noexcept;
  }
@@ -147761,10 +148373,10 @@ index 0000000..7ea9eae
 +}
 diff --git a/rpcs3/ios/IOSThermalGovernor955.h b/rpcs3/ios/IOSThermalGovernor955.h
 new file mode 100644
-index 0000000..019126d
+index 0000000..fd1e46c
 --- /dev/null
 +++ b/rpcs3/ios/IOSThermalGovernor955.h
-@@ -0,0 +1,368 @@
+@@ -0,0 +1,376 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#pragma once
 +
@@ -147945,12 +148557,20 @@ index 0000000..019126d
 +			}
 +
 +			// Compute desired SPU E-core confinement tier from measured hybrid-cluster saturation + thermal state.
-+			// Core 956: reserve Tier 3 (all SPUs on E-cores) strictly for serious/critical thermal states to avoid
-+			// IPA 879 W38 single-core P-clock spikes in Nominal/Fair; proactive steering caps at Tier 2 (5/6 SPUs E).
++			// Core 956 + REWINDBOX_THERMAL_GOVERNOR_964:
++			// IPA 909 (Core 963, GTA V BLES01807 on A18 Pro) showed Tier 3 (all 6 SPUs in QOS_CLASS_UTILITY)
++			// under thermal_state == 2 (serious) triggered XNU's UTILITY thermal duty-cycler, starving all
++			// 6 SPUs to 1.53 cores while leaving 74% of P-cores idle and crashing framerate -53% (11.9 -> 5.56 FPS)
++			// at identical energy/frame (141.8 vs 142.0 mJ/frame). Cap serious at max_proactive_tier (Tier 2:
++			// 5/6 SPUs E-core, 1 SPU P-core capable) and reserve Tier 3 strictly for critical (thermal_state >= 3).
 +			std::uint32_t target = 0u;
-+			if (thermal_state >= 2)
++			if (thermal_state >= 3)
 +			{
 +				target = 3u;
++			}
++			else if (thermal_state >= 2)
++			{
++				target = max_proactive_tier;
 +			}
 +			else if (thermal_state >= 1 && spu_cores >= tier1_spu_cores)
 +			{
@@ -148135,10 +148755,10 @@ index 0000000..019126d
 +} // namespace rpcs3::ios::thermal_governor955
 diff --git a/rpcs3/ios/IOSThermalPolicy931.h b/rpcs3/ios/IOSThermalPolicy931.h
 new file mode 100644
-index 0000000..b303023
+index 0000000..9fcf39a
 --- /dev/null
 +++ b/rpcs3/ios/IOSThermalPolicy931.h
-@@ -0,0 +1,357 @@
+@@ -0,0 +1,369 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#pragma once
 +
@@ -148203,10 +148823,17 @@ index 0000000..b303023
 +	}
 +
 +	const std::uint8_t mode = setting.load(std::memory_order_relaxed);
++	const int verdict = event_wait::wfe_verdict.load(std::memory_order_relaxed);
++	// REWINDBOX_WFE_VERDICT_964: if the self-test proved WFE does not rest the core (verdict == 2),
++	// never steer callers into once32/once64's 1 ns hint() fallback loop (which burned 17M no-op
++	// calls + per-iteration get_tsc() per 5 s in IPA 909 W108-W112).
++	if (verdict == 2) [[unlikely]]
++	{
++		return false;
++	}
 +	if (mode == 0) [[likely]]
 +	{
-+		return event_wait::wfe_verdict.load(std::memory_order_relaxed) == 1
-+			|| state.load(std::memory_order_relaxed) >= automatic_from;
++		return verdict == 1 || state.load(std::memory_order_relaxed) >= automatic_from;
 +	}
 +
 +	return mode == 1 ? true : mode == 2 ? false : state.load(std::memory_order_relaxed) >= automatic_from;
@@ -148366,13 +148993,18 @@ index 0000000..b303023
 +	{
 +		return forced ? "on" : "off";
 +	}
++	const int verdict = event_wait::wfe_verdict.load(std::memory_order_relaxed);
++	if (verdict == 2)
++	{
++		return "off";
++	}
 +	if (mode == 1 || mode == 2)
 +	{
 +		return mode == 1 ? "on" : "off";
 +	}
-+	// REWINDBOX_EVENT_WAITS_ALWAYS_945: under Automatic (mode == 0), once the WFE
-+	// self-test succeeds, event_waits() is active in every thermal state.
-+	if (event_wait::wfe_verdict.load(std::memory_order_relaxed) == 1)
++	// REWINDBOX_EVENT_WAITS_ALWAYS_945 / REWINDBOX_WFE_VERDICT_964: under Automatic (mode == 0),
++	// once the WFE self-test succeeds, event_waits() is active in every thermal state.
++	if (verdict == 1)
 +	{
 +		return "on";
 +	}
@@ -151204,21 +151836,24 @@ index 0000000..17e617c
 +}
 diff --git a/rpcs3/ios/IOSZcullPolicy953.h b/rpcs3/ios/IOSZcullPolicy953.h
 new file mode 100644
-index 0000000..ca76721
+index 0000000..a90f82b
 --- /dev/null
 +++ b/rpcs3/ios/IOSZcullPolicy953.h
-@@ -0,0 +1,18 @@
+@@ -0,0 +1,21 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#pragma once
 +
 +#include <cstdint>
 +
-+// REWINDBOX_ZCULL_CRITICAL_AGE_953 & REWINDBOX_ZCULL_BATCH_HINT_953 (re-tuned Core 954 from Build 877 W25):
++// REWINDBOX_ZCULL_CRITICAL_AGE_953 & REWINDBOX_ZCULL_BATCH_HINT_953 (re-tuned Core 964 from GTA V IPA 909):
 +// Strictly EDGE-safe ZCULL pacing policy (zero modification to lpar_reports guest address or
 +// 4 KiB alignment, preserving Sony EDGE Geometry on GTA V BLES01807 and all EDGE titles).
++// Raising critical_age_delay_us from 200 us to 1000 us lets IOSZcullEdgeFlush954 submit at the
++// next natural render-pass boundary (~50-400 us) without splitting open TBDR passes, while still
++// flushing 2x earlier than upstream RPCS3 (2000 us) if a long pass stays open.
 +namespace rpcs3::ios::zcull_policy_953
 +{
-+	inline constexpr std::uint64_t critical_age_delay_us = 200ull;
++	inline constexpr std::uint64_t critical_age_delay_us = 1000ull;
 +	inline constexpr std::uint64_t poll_tick_us = 100ull;
 +
 +	constexpr bool should_critical_age_hint(std::uint64_t elapsed_us) noexcept
@@ -170191,7 +170826,7 @@ index 0000000..24c072d
 + if args.sanitize:cmd[1:1]=['-fsanitize=address,undefined','-fno-omit-frame-pointer']
 + subprocess.run(cmd,check=True);subprocess.run([str(t/'test'),*(['benchmark'] if args.benchmark else []),*args.test_argument],check=True)
 diff --git a/rpcs3/ios/tests/run-ppu-far-jump-tests.py b/rpcs3/ios/tests/run-ppu-far-jump-tests.py
-new file mode 100755
+new file mode 100644
 index 0000000..e3a3516
 --- /dev/null
 +++ b/rpcs3/ios/tests/run-ppu-far-jump-tests.py
