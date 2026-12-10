@@ -1,0 +1,527 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 5c717e135..5b1663415 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -5595,7 +5595,102 @@ static uint64_t rb_ios_headroom(void) {
+     if (bytes) atomic_store_explicit(&saw_positive, 1, memory_order_relaxed);
+     return rb_spec_headroom(bytes, app || atomic_load_explicit(&saw_positive, memory_order_relaxed));
+ }
++static int rb_lowva_guard_on(void) {
++    static _Atomic int flag = -1;
++    int v = atomic_load_explicit(&flag, memory_order_relaxed);
++    if (v < 0) {
++        const char *e = getenv("S2A_RB_LOWVA_GUARD");
++        v = !(e && !strcmp(e, "0"));
++        atomic_store_explicit(&flag, v, memory_order_relaxed);
++    }
++    return v;
++}
++static const s2a_lowva_api *rb_lowva_api(void) {
++    static dispatch_once_t once;
++    static const s2a_lowva_api *api;
++    dispatch_once(&once, ^{
++        const s2a_lowva_api *(*get)(void) = (const s2a_lowva_api *(*)(void))dlsym(RTLD_DEFAULT, "s2a_lowva");
++        const s2a_lowva_api *lv = get ? get() : NULL;
++        if (lv && lv->size >= sizeof(s2a_lowva_api) && lv->version == S2A_LOWVA_VERSION && lv->snapshot) api = lv;
++    });
++    return api;
++}
++// RewindBox (patch 0392): iOS low-VA headroom guard. Segment 14 (IPA 908, Fire
++// Emblem 04007EF01F8AE000) crashed ~103 s in with 5.2 GB physical RAM free while
++// low-VA collapsed 998 -> 383 MB right after startup archive preopen (64 keys)
++// and drained to 55 MB / 44 MB largest under ongoing archive/prewarm activity.
++// Refresh=1 forces a live snapshot before opening any new MTLBinaryArchive (which
++// on iOS never returns low-VA on release); refresh=0 uses a 250 ms cached sample.
++static int rb_lowva_read(int refresh, uint64_t *holes_out, uint64_t *largest_out, uint64_t *reserve_out) {
++    if (!rb_lowva_guard_on()) return 0;
++    const s2a_lowva_api *api = rb_lowva_api();
++    if (!api) return 0;
++    static os_unfair_lock mu = OS_UNFAIR_LOCK_INIT;
++    static uint64_t cached_ns, cached_h, cached_b, cached_r;
++    uint64_t now = bp_now();
++    if (!refresh) {
++        os_unfair_lock_lock(&mu);
++        uint64_t ts = cached_ns, h = cached_h, b = cached_b, r = cached_r;
++        os_unfair_lock_unlock(&mu);
++        if (ts && now >= ts && now - ts < 250000000ull) {
++            *holes_out = h; *largest_out = b; *reserve_out = r;
++            return 1;
++        }
++    }
++    uint64_t h = 0, b = 0, r = 0, u = 0, tr = 0;
++    api->snapshot(&h, &b, &r, &u, &tr);
++    if (r < (256ull << 20)) r = (256ull << 20);
++    os_unfair_lock_lock(&mu);
++    cached_ns = now; cached_h = h; cached_b = b; cached_r = r;
++    os_unfair_lock_unlock(&mu);
++    *holes_out = h; *largest_out = b; *reserve_out = r;
++    return 1;
++}
+ #endif
++static int rb_lowva_constrained(int refresh) {
++#if TARGET_OS_IPHONE
++    uint64_t h = 0, b = 0, r = 0;
++    if (!rb_lowva_read(refresh, &h, &b, &r)) return 0;
++    return h < (1536ull << 20) || b < (768ull << 20);
++#else
++    (void)refresh;
++    return 0;
++#endif
++}
++static int rb_lowva_preopen_ok(int refresh) {
++#if TARGET_OS_IPHONE
++    uint64_t h = 0, b = 0, r = 0;
++    if (!rb_lowva_read(refresh, &h, &b, &r)) return 1;
++    return h >= r + (384ull << 20) && b >= (320ull << 20);
++#else
++    (void)refresh;
++    return 1;
++#endif
++}
++static int rb_lowva_archive_ok(int submit) {
++#if TARGET_OS_IPHONE
++    uint64_t h = 0, b = 0, r = 0;
++    if (!rb_lowva_read(1, &h, &b, &r)) return 1;
++    if (submit) {
++        uint64_t r_sub = r > (512ull << 20) ? (512ull << 20) : r;
++        return h >= r_sub + (64ull << 20) && b >= (128ull << 20);
++    }
++    return h >= r + (256ull << 20) && b >= (256ull << 20);
++#else
++    (void)submit;
++    return 1;
++#endif
++}
++static int rb_lowva_spec_ok(int refresh) {
++#if TARGET_OS_IPHONE
++    uint64_t h = 0, b = 0, r = 0;
++    if (!rb_lowva_read(refresh, &h, &b, &r)) return 1;
++    return h >= r + (192ull << 20) && b >= (256ull << 20);
++#else
++    (void)refresh;
++    return 1;
++#endif
++}
+ 
+ #include "rb_memory_governor.inc"
+ // RewindBox (patch 0071): memory pressure for this patch's reuse pools (shared textures below, snapshot storage with fb_prepare, the finalized-texture ring): a warning or critical
+@@ -7606,7 +7701,7 @@ static int rb_spec_level(void) {
+         if (rb_gov_on() && !rb_gov_quota(RB_GOV_PREFETCH) && (!strict || av < (1000ull << 20) || av == UINT64_MAX) && why != RB_SPEC_HOT) why = RB_SPEC_LOW_MEMORY;
+         // A large OS process allowance can coexist with an exhausted Metal
+         // budget. Neither speculative rows nor Fair startup leases may grow it.
+-        if (why != RB_SPEC_HOT && (!rb_metal_working_room() || now < atomic_load(&g_spec_pressure_until)))
++        if (why != RB_SPEC_HOT && (!rb_metal_working_room() || !rb_lowva_spec_ok(0) || now < atomic_load(&g_spec_pressure_until)))
+             why = RB_SPEC_LOW_MEMORY;
+         if (why == RB_SPEC_HOT) atomic_store_explicit(&g_spec_last_hot, now, memory_order_relaxed);
+         why = rb_spec_recovery(why, now, atomic_load_explicit(&g_spec_last_hot, memory_order_relaxed));
+@@ -12878,8 +12973,10 @@ static int rb_archive_enabled(void) {
+ }
+ static int rb_archive_mode(void) {
+ #if TARGET_OS_IOS
+-    if (rb_archive_enabled())
++    if (rb_archive_enabled()) {
++        if (!rb_lowva_spec_ok(0)) return RB_ARCHIVE_PAUSE;
+         return rb_archive_write_mode(1, rb_cached_thermal(), rb_ios_headroom());
++    }
+ #endif
+     return RB_ARCHIVE_LEGACY;
+ }
+@@ -12908,6 +13005,9 @@ static int rb_archive_preopen_on(void) {
+ #define RB_PAR_PREOPEN_ROOM() (rb_ios_headroom() > (1024ull << 20))
+ #define RB_PAR_PREOPEN_TIGHT_ROOM() (rb_ios_headroom() > (640ull << 20))
+ #endif
++#define RB_PAR_PREOPEN_LOWVA_OK() rb_lowva_preopen_ok(1)
++#define RB_PAR_ARCHIVE_LOWVA_OK(submit) rb_lowva_archive_ok(submit)
++#define RB_PAR_STARTUP_LIMIT(n) (rb_lowva_constrained(1) ? ((NSUInteger)(n) < 16u ? (NSUInteger)(n) : (NSUInteger)16u) : (NSUInteger)(n))
+ #ifndef RB_ECORE_SHADERS_DEFINED
+ #define RB_ECORE_SHADERS_DEFINED 1
+ // RewindBox (patch 0391): default off (opt-in via S2A_RB_ECORE_SHADERS=1).
+@@ -14005,6 +14105,7 @@ static inline void *rb_prog_get_fast(const prog_t *cp) {
+     }
+     return (__bridge void *)prog_get(cp);
+ }
++static void rb_kick_cold_submission_shaders(const prog_t *cp, unsigned cur_stage);
+ static __unsafe_unretained NvProg *prog_get(const prog_t *cp) {   // Called only on the submit thread
+     if (cp==&g_rb_first_pair_prog) {
+         cp=rb_first_materialize_pair();
+@@ -14022,6 +14123,7 @@ static __unsafe_unretained NvProg *prog_get(const prog_t *cp) {   // Called only
+     if (have) { rb_prog_cache_put(p, have, pgen0); return have; }
+     shmap_load_metadata();
+     NvProg *o = [NvProg new];
++    int rb_burst_done = 0;
+     for (unsigned i = 0; i < p->nstage; i++) {
+         // Key = sha256(first 0x880 bytes of the control section + code area): many of Mario's shaders share a control section but differ in code (dm/gfx/tools/shader_split.py). It was computed at SetShaders (hle_nvn.c): by now the game may have freed the control section
+         uint8_t md[8]; prog_key(p, i, md);
+@@ -14060,6 +14162,18 @@ static __unsafe_unretained NvProg *prog_get(const prog_t *cp) {   // Called only
+             if (nh) nsq = nvn2_hsq_count((const void *)(uintptr_t)p->sd[i].data, ncode);   // the network's output domain (nvn_tensor.inc)
+         }
+         t_refl_only = nh > 0;
++        if (!rb_burst_done && st >= 0 && !t_refl_only) {
++            int dz = stage_depth_moded(st) && atomic_load(&g_depth_zero);
++            NSString *pc = [k stringByAppendingString:@"_b"];
++            NSString *idn = shader_identity(pc, st, 0, dz);
++            os_unfair_lock_lock(&g_shader_lock);
++            BOOL cold = g_shcache[idn] == nil && g_shader_flights[idn] == nil;
++            os_unfair_lock_unlock(&g_shader_lock);
++            if (cold) {
++                rb_burst_done = 1;
++                rb_kick_cold_submission_shaders(p, i);
++            }
++        }
+         NvShader *sh = st >= 0 ? shader_get([k stringByAppendingString:@"_b"], st) : nil;
+         t_refl_only = 0;
+         if (sh) o->sh[st] = sh; else MLOG("【红】 shader %s (%s) failed to load: build the shaders with dm/gfx/tools/dmsh_build.py first", k.UTF8String, stage.UTF8String);
+@@ -17799,6 +17913,9 @@ static shq_t g_shpre, g_shurg;   // the prefetch at ProgramSetShaders (utility Q
+ static NSMutableSet<NSString *> *g_shpre_seen;
+ static os_unfair_lock g_shpre_mu = OS_UNFAIR_LOCK_INIT;
+ static _Atomic int g_shpre_stopping;
++static _Atomic int g_rb_burst_live;
++static _Atomic unsigned g_rb_burst_rr;
++static NSMutableSet<NSString *> *g_rb_burst_queued; // protected by g_shpre_mu
+ int nvn_be_stopping(void) { return atomic_load(&g_shpre_stopping); }   // RewindBox (patch 0069): dsh_miss.inc's start pass stops at a session stop (dm_shader_retranslate_kept)
+ #define RB_OBSERVED_IDLE() do { if (atomic_load(&rb_tier_cold_active) || atomic_load(&g_warm_running)) rb_spec_wake(&g_spec_gate); } while (0)
+ #include "rb_observed_pool.h"
+@@ -18090,7 +18207,7 @@ static void rb_prepare_bound(NSArray<NSData *> *stages, unsigned nstage, int dz)
+     BOOL promote = rb_promoted_on();
+     BOOL observedLive = rb_observed_workers_on() &&
+         atomic_load_explicit(&g_wp_phase, memory_order_relaxed) != WARM_FRONT &&
+-        rb_cached_thermal() <= 1 && rb_metal_working_room();
++        rb_cached_thermal() <= 1 && rb_metal_working_room() && rb_lowva_spec_ok(0);
+     for (NSData *snapshot in stages) {
+         const uint8_t *ctl = snapshot.bytes;
+         const uint8_t *shader = ctl + snapshot.length - nvn2_code_len(ctl);
+@@ -18616,7 +18733,7 @@ static long warm_pick_row(_Atomic long *next, long n, int w, int *lease, BOOL re
+             // Registration has a fast path before rb_spec_take. Keep the
+             // same memory test here. A real draw retains its dedicated lane.
+             if (rb_working_set_on()) rb_gov_sample(0);
+-            registered = rb_spec_registered_worker(thermal, w) && rb_metal_working_room() && bp_now() >= atomic_load(&g_spec_pressure_until);
++            registered = rb_spec_registered_worker(thermal, w) && rb_metal_working_room() && rb_lowva_spec_ok(0) && bp_now() >= atomic_load(&g_spec_pressure_until);
+         }
+         os_unfair_lock_lock(&g_wu_lock);
+         _Atomic(uint8_t) *c = g_wu_claim;
+@@ -18636,7 +18753,8 @@ static long warm_pick_row(_Atomic long *next, long n, int w, int *lease, BOOL re
+         }
+         BOOL yieldToRegistration = specYield && i < 0 && ((w != 0 && g_wu_q.count) || observedBusy);
+         BOOL fairUrgentBusy = background && rb_warm_fair_floor && rb_cached_thermal() >= 1 &&
+-            (atomic_load_explicit(&g_rb_fair_session_busy, memory_order_acquire) || rb_disk_observed_busy());
++            (atomic_load_explicit(&g_rb_fair_session_busy, memory_order_acquire) || rb_disk_observed_busy() ||
++             atomic_load_explicit(&g_rb_burst_live, memory_order_relaxed) > 0);
+         BOOL defer = (!capacity && !startupPrimary && g_wu_q.count) || yieldToRegistration || fairUrgentBusy;
+         int drained = required ? i < 0 && (!atomic_load(&g_wu_required_remaining) || atomic_load(next) >= n)
+                                : i < 0 && !g_wu_q.count && (atomic_load(next) >= n || (c && !atomic_load(&g_wu_remaining)));
+@@ -18797,6 +18915,7 @@ static void warm_task(WarmTask *t) {
+ }
+ static int rb_ios_prewarm_headroom_ok(void) {
+ #if TARGET_OS_IPHONE
++    if (!rb_lowva_spec_ok(0)) return 0;
+     uint64_t room = rb_ios_headroom();
+     return room == UINT64_MAX || room >= (384ull << 20);
+ #else
+@@ -23471,6 +23590,188 @@ static void rb_look_idle_bind(void) {
+     else g_look_idle_run = 0;
+     g_look_idle_sig = sig1;   // the scan's own starts do not re-arm the gate
+ }
++// RewindBox (patch 0392): when prog_get is about to block the submit thread on
++// a cold MSL compilation (e.g. Zelda Segment 14 f=1006: 240 serial compiles in
++// 61.2 s; f=1010: 85 serial compiles in 24.0 s), overlap compilation of remaining
++// stages in the current program and upcoming cold OP_BIND_PROGRAMs in the active
++// submission across g_shurg's UserInitiated lanes (up to hardware concurrency).
++static int rb_cold_burst_on(void) {
++    static _Atomic int flag = -1;
++    int v = atomic_load_explicit(&flag, memory_order_relaxed);
++    if (v < 0) {
++        const char *e = getenv("S2A_RB_COLD_BURST");
++        v = !(e && !strcmp(e, "0"));
++        atomic_store_explicit(&flag, v, memory_order_relaxed);
++    }
++    return v;
++}
++static int rb_addr_mapped_try(uint64_t a, uint64_t len) {
++    a = nvn_ga2ca(a);
++    if (pthread_mutex_trylock(&g_mu)) return 0;
++    int i = pool_find(a, len);
++    pthread_mutex_unlock(&g_mu);
++    return i >= 0;
++}
++static int rb_cold_stage_guess(const uint8_t *ctl) {
++    unsigned w = ctl[0x56];
++    return w == 0 ? 0 : w == 1 ? 1 : w == 2 ? 2 : w == 5 ? 5 : w == 6 ? 3 : w == 7 ? 4 : -1;
++}
++static int rb_burst_kick_stage(NSString *k, int st, int dz, int cap) {
++    if (!k || st < 0 || st > 5) return 0;
++    const int depth = stage_depth_moded(st) && dz;
++    NSString *pc = [k stringByAppendingString:@"_b"];
++    NSString *idn = shader_identity(pc, st, 0, depth);
++    os_unfair_lock_lock(&g_shader_lock);
++    BOOL ready = g_shcache[idn] != nil || g_shader_flights[idn] != nil;
++    os_unfair_lock_unlock(&g_shader_lock);
++    if (ready) return 0;
++    os_unfair_lock_lock(&g_shpre_mu);
++    if (atomic_load(&g_shpre_stopping) ||
++        atomic_load_explicit(&g_rb_burst_live, memory_order_relaxed) >= cap ||
++        [g_rb_burst_queued containsObject:idn] ||
++        [g_rb_observed_shaders containsObject:idn] ||
++        [g_rb_shurg_queued containsObject:idn] ||
++        [g_rb_shahead_claimed containsObject:idn]) {
++        os_unfair_lock_unlock(&g_shpre_mu);
++        return 0;
++    }
++    if (!g_rb_burst_queued) g_rb_burst_queued = [NSMutableSet set];
++    [g_rb_burst_queued addObject:idn];
++    shq_init(&g_shurg, "dm.nvn.sh-urg", s2a_qos(S2A_QOS_SHADER_URGENT));
++    int lanes = g_shurg.n;
++    unsigned slot = lanes > 0 ? (atomic_fetch_add_explicit(&g_rb_burst_rr, 1, memory_order_relaxed) % (unsigned)lanes) : 0;
++    dispatch_queue_t q = lanes > 0 ? g_shurg.q[slot] : nil;
++    if (!q) {
++        [g_rb_burst_queued removeObject:idn];
++        os_unfair_lock_unlock(&g_shpre_mu);
++        return 0;
++    }
++    atomic_fetch_add_explicit(&g_rb_burst_live, 1, memory_order_relaxed);
++    dispatch_block_t task = dispatch_block_create_with_qos_class(
++        DISPATCH_BLOCK_ENFORCE_QOS_CLASS, QOS_CLASS_USER_INITIATED, 0, ^{ @autoreleasepool {
++            if (!atomic_load(&g_shpre_stopping) && shader_loadable(pc)) {
++                (void)shader_load_depth(pc, st, 0, depth, NULL, NULL);
++            }
++            os_unfair_lock_lock(&g_shpre_mu);
++            [g_rb_burst_queued removeObject:idn];
++            int rem = atomic_fetch_sub_explicit(&g_rb_burst_live, 1, memory_order_relaxed) - 1;
++            os_unfair_lock_unlock(&g_shpre_mu);
++            if (rem <= 0) RB_OBSERVED_IDLE();
++        }});
++    dispatch_async(q, task);
++#if !__has_feature(objc_arc)
++    Block_release(task);
++#endif
++    os_unfair_lock_unlock(&g_shpre_mu);
++    return 1;
++}
++static void rb_kick_cold_submission_shaders(const prog_t *cp, unsigned cur_stage) {
++    if (!rb_cold_burst_on() || !shpre_on() || !cp || atomic_load(&g_shpre_stopping)) return;
++    int th = rb_cached_thermal();
++    if (th > 2 || !rb_ios_prewarm_headroom_ok() || !rb_metal_working_room()) return;
++    const int lanes = shq_width();
++    const int cap = th <= 1 ? (lanes * 2) : 2;
++    if (atomic_load_explicit(&g_rb_burst_live, memory_order_relaxed) >= cap) return;
++    const int dz = atomic_load(&g_depth_zero);
++    int kicked = 0;
++    // Step A: overlap remaining stages of the current cold program (e.g. FS while VS builds).
++    for (unsigned j = cur_stage + 1; j < cp->nstage && j < 6; ++j) {
++        if (atomic_load_explicit(&g_rb_burst_live, memory_order_relaxed) >= cap) break;
++        uint8_t md[8];
++        if (!prog_key(cp, j, md)) continue;
++        char hx[17];
++        for (int b = 0; b < 8; ++b) snprintf(hx + 2 * b, 3, "%02x", md[b]);
++        NSString *sk = @(hx);
++        NSString *sn = shmap_stage(sk);
++        int st = sn ? stage_of(sn) : -1;
++        if (st < 0 && nvn2_on() && cp->sd[j].control) {
++            uint8_t ctl[NVN2_CTL_COPY];
++            uint32_t nctl = 0, ncode = 0;
++            if (rb_read_stage_header(&cp->sd[j], ctl, &nctl, &ncode)) st = rb_cold_stage_guess(ctl);
++        }
++        if (st < 0 || st == 5) continue;
++        if (rb_burst_kick_stage(sk, st, dz, cap)) ++kicked;
++    }
++    // Step B: bounded scan of upcoming cold OP_BIND_PROGRAMs in the active submission.
++    if (g_look || g_fz_checking || g_defer_replaying || g_rc_skip) return;
++    const uint8_t *start = g_exec_next;
++    if (!start && g_exec_cur) {
++        op_hdr ch; memcpy(&ch, g_exec_cur, sizeof ch);
++        if (!rec_bad(ch)) start = g_exec_cur + ch.size;
++    }
++    if (!start || g_ret_n < 0 || g_ret_n > (int)(sizeof(g_ret) / sizeof(*g_ret))) return;
++    fz_cursor cur = {.p = start, .ret_n = g_ret_n};
++    memcpy(cur.ret, g_ret, sizeof(*g_ret) * (size_t)g_ret_n);
++    const int max_ops = th <= 1 ? 512 : 128;
++    const int max_kicks = th <= 1 ? cap : 2;
++    const uint64_t deadline = bp_now() + (th <= 1 ? 300000ull : 150000ull);
++    const uint8_t *q; op_hdr h; const void *a;
++    int ops = 0;
++    while (kicked < max_kicks && ops++ < max_ops &&
++           atomic_load_explicit(&g_rb_burst_live, memory_order_relaxed) < cap &&
++           fz_next_until(&cur, &q, &h, &a, deadline)) {
++        if (h.op == OP_RENDER_COND) break;
++        if (h.op != OP_BIND_PROGRAM || h.size != 8 + sizeof(p_bind_program_id)) continue;
++        const p_bind_program_id *bid = (const p_bind_program_id *)a;
++        if (!bid->prog || !bid->serial || bid->serial == cp->serial) continue;
++        if (rb_look_program(bid->serial)) continue;
++        p_bind_program bpt;
++        const p_bind_program *bp = bind_program_rec(a, h.size, &bpt);
++        prog_t prog_copy;
++        const prog_t *sp = NULL;
++        if (bp->prog && rb_first_read(bp->prog, &prog_copy, sizeof prog_copy) &&
++            prog_copy.magic == MAGIC('P', 'R', 'O', 'G') &&
++            prog_copy.serial == bid->serial && prog_copy.nstage <= 6) {
++            sp = &prog_copy;
++        } else if (bp->snap.magic == MAGIC('P', 'R', 'O', 'G') &&
++                   bp->snap.serial == bid->serial && bp->snap.nstage <= 6) {
++            sp = &bp->snap;
++        }
++        if (!sp || !sp->nstage) continue;
++        for (unsigned j = 0; j < sp->nstage && kicked < max_kicks; ++j) {
++            if (atomic_load_explicit(&g_rb_burst_live, memory_order_relaxed) >= cap) break;
++            @autoreleasepool {
++                uint8_t md[8];
++                int st = -1, have_md = 0, safe_compute = 0;
++                if (bp->kok & (1u << j)) {
++                    memcpy(md, bp->keys[j], 8);
++                    have_md = 1;
++                    if (bp->stage_of[j] < 5) st = (int)bp->stage_of[j];
++                } else if (nvn2_on()) {
++                    uint8_t ctl[NVN2_CTL_COPY];
++                    uint32_t nctl = 0, ncode = 0;
++                    if (rb_read_stage_header(&sp->sd[j], ctl, &nctl, &ncode) &&
++                        ncode <= (1u << 20) && rb_addr_mapped_try(sp->sd[j].data, ncode)) {
++                        NSData *snap = rb_stage_snapshot(&sp->sd[j], ctl, nctl, ncode);
++                        const uint8_t *bytes = snap.bytes;
++                        if (bytes) {
++                            int g = rb_cold_stage_guess(ctl);
++                            if (g >= 0 && !(g == 5 && nvn2_hmma_count(bytes + nctl, ncode))) {
++                                nvn2_key(bytes, bytes + nctl, md);
++                                st = g;
++                                have_md = 1;
++                                safe_compute = (g == 5);
++                            }
++                        }
++                    }
++                }
++                if (have_md) {
++                    char hx[17];
++                    for (int b = 0; b < 8; ++b) snprintf(hx + 2 * b, 3, "%02x", md[b]);
++                    NSString *sk = @(hx);
++                    NSString *sn = shmap_stage(sk);
++                    if (sn) {
++                        int mapped = stage_of(sn);
++                        if (mapped >= 0) st = mapped;
++                    }
++                    if (st >= 0 && (st != 5 || safe_compute)) {
++                        if (rb_burst_kick_stage(sk, st, dz, cap)) ++kicked;
++                    }
++                }
++            }
++        }
++    }
++}
+ static void rb_look_before_load(const prog_t *p) {   // bind_stages, at a bind the replay reached (not the lookahead's, a redraw's, a deferred draw's or a probe's: those run under a draw, g_exec_next set)
+     if (p && p->serial && p->nstage && !g_look && !g_exec_next && g_exec_cur && (rb_async_pso() || rb_observed_workers_on()))
+         rb_async_probe(g_exec_cur,p->serial);
+diff --git a/graphics/nvn/gfx/nvn/pso_archive.h b/graphics/nvn/gfx/nvn/pso_archive.h
+index 249b43988..8a86c20b0 100644
+--- a/graphics/nvn/gfx/nvn/pso_archive.h
++++ b/graphics/nvn/gfx/nvn/pso_archive.h
+@@ -49,6 +49,15 @@
+ #ifndef RB_PAR_PREOPEN_TIGHT_ROOM
+ #define RB_PAR_PREOPEN_TIGHT_ROOM() 1
+ #endif
++#ifndef RB_PAR_PREOPEN_LOWVA_OK
++#define RB_PAR_PREOPEN_LOWVA_OK() 1
++#endif
++#ifndef RB_PAR_ARCHIVE_LOWVA_OK
++#define RB_PAR_ARCHIVE_LOWVA_OK(submit) ((void)(submit), 1)
++#endif
++#ifndef RB_PAR_STARTUP_LIMIT
++#define RB_PAR_STARTUP_LIMIT(n) (n)
++#endif
+ #ifndef RB_ECORE_SHADERS_DEFINED
+ #define RB_ECORE_SHADERS_DEFINED 1
+ static inline int rb_ecore_shaders_on(void) { return 0; }
+@@ -438,6 +447,7 @@ static id<MTLBinaryArchive> par_bundle_for(NSString *key) {   // the package's f
+     NSString *k = [@"b/" stringByAppendingString:key];
+     id<MTLBinaryArchive> a = rb_archive_lookup(k);
+     if (!a) {
++        if (!RB_PAR_ARCHIVE_LOWVA_OK(RB_PAR_SUBMIT_THREAD())) { pthread_mutex_unlock(&g_par_mu); return nil; }
+         MTLBinaryArchiveDescriptor *d = [MTLBinaryArchiveDescriptor new]; d.url = [NSURL fileURLWithPath:[g_par_bdir stringByAppendingFormat:@"/%@.metalarchive", key]];
+         a = [g_dev newBinaryArchiveWithDescriptor:d error:nil];
+         if (a) retired = rb_archive_store(k, a); else [g_par_bhave removeObject:key];
+@@ -455,10 +465,14 @@ static id<MTLBinaryArchive> par_archive_for(NSString *key) {
+     NSString *bf = a ? nil : g_par_bmap[key];
+     if (bf) {   // in a batch file: one open archive per file, shared by its keys
+         NSString *fk = [@"f/" stringByAppendingString:bf]; a = rb_archive_lookup(fk);
+-        if (!a) { MTLBinaryArchiveDescriptor *d = [MTLBinaryArchiveDescriptor new]; d.url = [NSURL fileURLWithPath:[g_par_dir stringByAppendingPathComponent:bf]];
+-                  a = [g_dev newBinaryArchiveWithDescriptor:d error:nil]; if (a) retired = rb_archive_store(fk, a); }
++        if (!a) {
++            if (!RB_PAR_ARCHIVE_LOWVA_OK(RB_PAR_SUBMIT_THREAD())) { pthread_mutex_unlock(&g_par_mu); return nil; }
++            MTLBinaryArchiveDescriptor *d = [MTLBinaryArchiveDescriptor new]; d.url = [NSURL fileURLWithPath:[g_par_dir stringByAppendingPathComponent:bf]];
++            a = [g_dev newBinaryArchiveWithDescriptor:d error:nil]; if (a) retired = rb_archive_store(fk, a);
++        }
+         if (a) { if (!rb_heap_on()) rb_archive_store(key, a); } else { [g_par_bmap removeObjectForKey:key]; [g_par_have removeObject:key]; }
+     } else if (!a && [g_par_have containsObject:key]) {
++        if (!RB_PAR_ARCHIVE_LOWVA_OK(RB_PAR_SUBMIT_THREAD())) { pthread_mutex_unlock(&g_par_mu); return nil; }
+         MTLBinaryArchiveDescriptor *d = [MTLBinaryArchiveDescriptor new]; d.url = [NSURL fileURLWithPath:par_file(key)];
+         NSError *e = nil; a = [g_dev newBinaryArchiveWithDescriptor:d error:&e];
+         if (a) retired = rb_archive_store(key, a);
+@@ -481,6 +495,7 @@ static id<MTLBinaryArchive> par_legacy_for(NSString *key) {
+         NSString *cache = [@"legacy/" stringByAppendingString:file];
+         archive = rb_archive_lookup(cache);
+         if (!archive) {
++            if (!RB_PAR_ARCHIVE_LOWVA_OK(RB_PAR_SUBMIT_THREAD())) { pthread_mutex_unlock(&g_par_mu); return nil; }
+             MTLBinaryArchiveDescriptor *desc = [MTLBinaryArchiveDescriptor new];
+             desc.url = [NSURL fileURLWithPath:[g_par_legacy_dir stringByAppendingPathComponent:file]];
+             archive = [g_dev newBinaryArchiveWithDescriptor:desc error:nil];
+@@ -512,7 +527,7 @@ static BOOL par_archive_add_desc(id<MTLBinaryArchive> a, id desc, NSError **e) {
+ }
+ static void par_write(NSString *key, id desc) {
+     pthread_mutex_lock(&g_par_mu); BOOL have = [g_par_have containsObject:key]; pthread_mutex_unlock(&g_par_mu);
+-    if (have) return;
++    if (have || !RB_PAR_ARCHIVE_LOWVA_OK(0)) return;
+     NSError *e = nil; BOOL ok;
+     NSString *path = par_file(key), *temp = [path stringByAppendingString:@".tmp"];
+     pthread_mutex_lock(&g_par_wmu); int lk = par_ga_lock();   // 跨进程串行（见 par_ga_lock）
+@@ -631,7 +646,7 @@ static NSUInteger par_write_batch_try(NSArray<NSArray *> *items, RBArchiveSerial
+     pthread_mutex_lock(&g_par_wmu); int lk = par_ga_lock();
+     int lease = 0;
+     uint64_t closing = atomic_load(&g_par_close_until);
+-    if (!par_admit_write(closing, RB_PAR_WRITE_MODE(), &lease)) {
++    if (!RB_PAR_ARCHIVE_LOWVA_OK(0) || !par_admit_write(closing, RB_PAR_WRITE_MODE(), &lease)) {
+         par_ga_unlock(lk); pthread_mutex_unlock(&g_par_wmu);
+         return 0;
+     }
+diff --git a/graphics/nvn/gfx/nvn/rb_archive_preopen.inc b/graphics/nvn/gfx/nvn/rb_archive_preopen.inc
+index f49f86524..fb6e2872b 100644
+--- a/graphics/nvn/gfx/nvn/rb_archive_preopen.inc
++++ b/graphics/nvn/gfx/nvn/rb_archive_preopen.inc
+@@ -64,6 +64,9 @@ static id<MTLBinaryArchive> rb_archive_fetch(NSString *key, enum rb_archive_sour
+     // and forcing a cold 30-200 ms MTLCompilerService compile + duplicate batch write.
+     if (submit) atomic_fetch_add_explicit(&rb_cold_submit, 1, memory_order_relaxed);
+     pthread_mutex_unlock(&g_par_mu);
++    // RewindBox (patch 0392): refuse new MTLBinaryArchive mappings when iOS low-VA
++    // headroom is tight, preserving on-disk index mappings without exhausting low-VA.
++    if (!RB_PAR_ARCHIVE_LOWVA_OK(submit)) return nil;
+     MTLBinaryArchiveDescriptor *desc = [MTLBinaryArchiveDescriptor new];
+     desc.url = [NSURL fileURLWithPath:path];
+     id<MTLBinaryArchive> opened = [g_dev newBinaryArchiveWithDescriptor:desc error:nil];
+@@ -111,9 +114,10 @@ static void rb_archive_preopen_start(void) {
+         }
+         if (seeds.count < RB_STARTUP_KEYS) RB_PAR_SEED_RECIPES(seeds);
+         NSArray *keys = seeds.array;
++        NSUInteger limit = RB_PAR_STARTUP_LIMIT(RB_STARTUP_KEYS);
+         NSUInteger count = 0;
+         for (id key in keys) {
+-            if (++count > RB_STARTUP_KEYS || !RB_PAR_PREOPEN_ROOM() || nvn_be_stopping()) break;
++            if (++count > limit || !RB_PAR_PREOPEN_ROOM() || !RB_PAR_PREOPEN_LOWVA_OK() || nvn_be_stopping()) break;
+             if (!rb_archive_key(key)) continue;
+             for (enum rb_archive_source src = RB_BUNDLE; src <= RB_LEGACY; ++src)
+                 if (rb_archive_fetch(key, src, NO)) { atomic_fetch_add(&rb_preopened, 1); break; }
+diff --git a/graphics/nvn/gfx/nvn/rb_registration.inc b/graphics/nvn/gfx/nvn/rb_registration.inc
+index 2bb66d63b..a9e9e6320 100644
+--- a/graphics/nvn/gfx/nvn/rb_registration.inc
++++ b/graphics/nvn/gfx/nvn/rb_registration.inc
+@@ -96,7 +96,7 @@ static void rb_register_shader(const NVNshaderData *sd, int depth) {
+     uint8_t control[NVN2_CTL_COPY];
+     uint32_t nctl, ncode;
+     if (!rb_read_stage_header(sd, control, &nctl, &ncode) || !rb_addr_mapped(sd->data, ncode)) return;
+-    if (atomic_load(&g_shpre_stopping)) return;
++    if (atomic_load(&g_shpre_stopping) || !rb_lowva_spec_ok(0)) return;
+     const int ecore = rb_ecore_shaders_on();
+     const size_t bytes = (size_t)nctl + ncode, limit = 8u << 20;
+     // The identity comes first: it tells a stage the lane has already served.
+@@ -159,7 +159,7 @@ static void rb_register_shader(const NVNshaderData *sd, int depth) {
+         // Settled: the stage is loaded, or it is one this lane never builds.
+         // A failed translation or build is tried again at the next registration.
+         BOOL settled = NO;
+-        const BOOL allow_spec = !ecore || (rb_cached_thermal() <= 1 && rb_ios_prewarm_headroom_ok() && rb_metal_working_room());
++        const BOOL allow_spec = rb_lowva_spec_ok(0) && (!ecore || (rb_cached_thermal() <= 1 && rb_ios_prewarm_headroom_ok() && rb_metal_working_room()));
+         if (!nvn_be_stopping() && allow_spec) {
+             const uint8_t *ctl = snapshot.bytes, *code = ctl+nctl;
+             shmap_load_metadata();
