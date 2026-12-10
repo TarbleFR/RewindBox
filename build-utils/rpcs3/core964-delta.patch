@@ -116361,7 +116361,7 @@ index 0000000..bbfa5bd
 +	}
 +} // namespace rpcs3::ios::tex_epoch_filter955
 diff --git a/rpcs3/ios/IOSTextureHash.cpp b/rpcs3/ios/IOSTextureHash.cpp
-index 18eebb8..2435327 100644
+index 18eebb8..28c9d12 100644
 --- a/rpcs3/ios/IOSTextureHash.cpp
 +++ b/rpcs3/ios/IOSTextureHash.cpp
 @@ -1,12 +1,25 @@
@@ -116420,9 +116420,7 @@ index 18eebb8..2435327 100644
 +constexpr std::uint32_t k_telemetry_exit_sentinel = 0x80000000u;
 +
 +struct telemetry_batch
- {
--#if defined(__clang__)
--#pragma clang loop unroll_count(4)
++{
 +	std::uint64_t bytes = 0;
 +	std::uint64_t ticks = 0;
 +	// bit 31 = !exit_registered sentinel, bits 0..30 = pending count (< k_telemetry_flush_batch).
@@ -116435,17 +116433,13 @@ index 18eebb8..2435327 100644
 +
 +#if defined(__GNUC__) || defined(__clang__)
 +[[gnu::noinline, gnu::cold]]
- #endif
--	for (std::size_t stripe = 0; stripe < stripe_count; ++stripe)
++#endif
 +void flush_telemetry_batch(telemetry_batch& b) noexcept
 +{
 +	if (!(b.pending & ~k_telemetry_exit_sentinel))
- 	{
--		const auto* data = input + stripe * XXH_STRIPE_LEN;
--		XXH_PREFETCH(data + XXH_PREFETCH_DIST);
--		XXH3_accumulate_512_neon(acc, data, secret + stripe * XXH_SECRET_CONSUME_RATE);
++	{
 +		return;
- 	}
++	}
 +	jit_memory::texture_hash_bytes.fetch_add(b.bytes, std::memory_order_relaxed);
 +	jit_memory::texture_hash_ticks.fetch_add(b.ticks, std::memory_order_relaxed);
 +	b.bytes = 0;
@@ -116457,18 +116451,21 @@ index 18eebb8..2435327 100644
 +[[gnu::noinline, gnu::cold]]
 +#endif
 +void register_telemetry_exit_flush() noexcept
-+{
+ {
+-#if defined(__clang__)
+-#pragma clang loop unroll_count(4)
 +	struct thread_flusher
 +	{
 +		~thread_flusher() noexcept { flush_telemetry_batch(tls_telemetry); }
 +	};
 +	static thread_local thread_flusher flusher;
 +	(void)&flusher;
- }
++}
 +
 +#if defined(__GNUC__) || defined(__clang__)
 +[[gnu::noinline, gnu::cold]]
-+#endif
+ #endif
+-	for (std::size_t stripe = 0; stripe < stripe_count; ++stripe)
 +void on_telemetry_batch_full(telemetry_batch& b) noexcept
 +{
 +	if (b.pending & k_telemetry_exit_sentinel) [[unlikely]]
@@ -116488,10 +116485,13 @@ index 18eebb8..2435327 100644
 +	b.bytes += bytes;
 +	b.ticks += ticks;
 +	if (++b.pending >= k_telemetry_flush_batch) [[unlikely]]
-+	{
+ 	{
+-		const auto* data = input + stripe * XXH_STRIPE_LEN;
+-		XXH_PREFETCH(data + XXH_PREFETCH_DIST);
+-		XXH3_accumulate_512_neon(acc, data, secret + stripe * XXH_SECRET_CONSUME_RATE);
 +		on_telemetry_batch_full(b);
-+	}
-+}
+ 	}
+ }
 +
 +#if (defined(__aarch64__) || defined(__arm64__)) && defined(__ARM_NEON)
 +struct secret_cache
@@ -117089,7 +117089,7 @@ index 18eebb8..2435327 100644
  			src, size, secret, [&] { return cancellation.current(); }, hash, processed);
  #else
  		return hash_long_cancellable<XXH3_accumulate, XXH3_scrambleAcc>(
-@@ -140,4 +690,194 @@ bool texture_hash_hybrid_cancellable(const void* src, std::size_t size,
+@@ -140,4 +690,200 @@ bool texture_hash_hybrid_cancellable(const void* src, std::size_t size,
  	hash = result;
  	return true;
  }
@@ -117110,7 +117110,7 @@ index 18eebb8..2435327 100644
 +	{ 0x08, 0x01, 0xF2, 0xE2, 0x85, 0x8E, 0xFC, 0x16, 0x63, 0x69, 0x20, 0xD8, 0x71, 0x57, 0x4E, 0x69 },
 +};
 +
-+REWINDBOX_TARGET_AES [[gnu::noinline]]
++REWINDBOX_TARGET_AES __attribute__((noinline))
 +void aes128_process_blocks(uint8x16_t* XXH_RESTRICT lanes, const std::uint8_t* XXH_RESTRICT cur, std::size_t blocks) noexcept
 +{
 +	uint8x16_t s0 = lanes[0], s1 = lanes[1], s2 = lanes[2], s3 = lanes[3];
@@ -117133,7 +117133,7 @@ index 18eebb8..2435327 100644
 +	lanes[4] = s4; lanes[5] = s5; lanes[6] = s6; lanes[7] = s7;
 +}
 +
-+REWINDBOX_TARGET_AES [[gnu::noinline]]
++REWINDBOX_TARGET_AES __attribute__((noinline))
 +std::uint64_t aes128_finalize_tail(uint8x16_t* XXH_RESTRICT lanes, const std::uint8_t* XXH_RESTRICT input, std::size_t size) noexcept
 +{
 +	uint8x16_t s0 = lanes[0], s1 = lanes[1], s2 = lanes[2], s3 = lanes[3];
@@ -117151,6 +117151,12 @@ index 18eebb8..2435327 100644
 +	if ((rem & 15u) != 0 && size >= 16)
 +	{
 +		s7 = vaesmcq_u8(vaeseq_u8(s7, vld1q_u8(input + size - 16)));
++	}
++	else if (size > 0 && size < 16)
++	{
++		alignas(16) std::uint8_t pad[16]{};
++		std::memcpy(pad, input, size);
++		s7 = vaesmcq_u8(vaeseq_u8(s7, vld1q_u8(pad)));
 +	}
 +
 +	s0 = vaesmcq_u8(vaeseq_u8(s0, s1));
@@ -117172,7 +117178,7 @@ index 18eebb8..2435327 100644
 +	return vgetq_lane_u64(out, 0) ^ vgetq_lane_u64(out, 1);
 +}
 +
-+REWINDBOX_TARGET_AES [[gnu::noinline]]
++REWINDBOX_TARGET_AES __attribute__((noinline))
 +std::uint64_t hash_aes128_full(const void* XXH_RESTRICT src, std::size_t size) noexcept
 +{
 +	const auto* input = static_cast<const std::uint8_t*>(src);
