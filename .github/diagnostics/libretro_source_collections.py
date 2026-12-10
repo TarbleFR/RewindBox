@@ -949,6 +949,27 @@ COLLECTIONS = {
                       name='LibretroCores-70b9a709a23c8f690513fae92c154985be573805', bytes=56900433,
                       sha256='18d4cf5d861c2656aefb2c250592c8430c6de92eba3226664c522b35108e8c77',
                       cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
+    # Beetle PSX HW & SW lot 28 (post-907 cross-axis audit, native/beetle-psx at 0507d37fb,
+    # patch 10db3e95) + Azahar lot 18 (70b9a709a, preserved byte-identical):
+    # L11 aligns can_borrow_ring in rhi/rhi_lib_vulkan.c with renderer_scanout_dims_reusable (L7
+    # interaction fix: preserves direct scanout_ring borrowing and avoids a ~112-128 MiB RedirectSlot +
+    # 224-256 MiB/frame vkCmdCopyImage after display height shrinks within 2x area); L12 skips dead
+    # binding (0, 0) and renderer_hd_texture_uniforms on flat & feedback primitives whose SPIR-V modules
+    # declare no binding 4 / push constants; L13 adds zero-RAM-cost Scratchpad (0x1f800000..0x1f8003ff &
+    # KSEG0 0x9f800000..0x9f8003ff) inline fast paths in rec_store/swc2/load/lwc2_ram_inline (with &
+    # without PGXP, bitmap offset RAM_SIZE >> 5), keeps PGXP Scratchpad ops untagged in lightrec_rw,
+    # honors op_flag_no_invalidate ($sp/$gp) in rec_store_ram_inline, reuses r1=(tmp>>7)<<2 on PGXP
+    # store hot path, routes OP_LHU in rec_load_ram_guarded to rec_load_ram_inline, and fixes the
+    # ram_limit opcode test in rec_load_ram_guarded; 0 warnings in modified files (outside upstream
+    # -Winitializer-overrides) across both cores; compared member by member with 16340694145, only
+    # mednafen_psx_hw_libretro (487761d5..., 14 451 296 B, +0/-0 undefined symbols),
+    # mednafen_psx_libretro (6ff7fc65..., 9 806 680 B, +0/-0 undefined symbols), identity.json and
+    # Libretro-Licenses/LIBRETRO_CORES.txt differ: azahar_libretro (806cc3ad..., lot 18),
+    # desmume_libretro (d466d7e5...) and all 241 other files (243/247) are byte for byte identical.
+    16359364349: dict(run=48457859588, source='0507d37fb00d511672cc1d7688efdf502112d345',
+                      name='LibretroCores-0507d37fb00d511672cc1d7688efdf502112d345', bytes=56903088,
+                      sha256='54aefbe5c454f5ad56ba51692842922884d1a869f3ab56918deee5ca557426c0',
+                      cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw')),
 }
 
 
