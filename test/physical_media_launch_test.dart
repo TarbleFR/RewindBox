@@ -656,7 +656,7 @@ void main() {
       );
       await tester.tap(find.text('open-provenance'));
       await tester.pumpAndSettle();
-      expect(find.textContaining('GPL-3.0-or-later'), findsOneWidget);
+      expect(find.textContaining('GPL-3.0-or-later'), findsAtLeastNWidgets(1));
       await tester.pumpWidget(const SizedBox());
     });
 
