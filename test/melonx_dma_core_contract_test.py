@@ -217,6 +217,11 @@ from adapt_exact_descriptor_epoch_uniform_persist_workers_and_queries import BAS
 from adapt_demand_compile_relief_pool_hysteresis_and_bindless_sync import BASELINE as P906_LOT39  # noqa: E402
 from adapt_unblock_replay_cache_persist_uniform_pools_and_barrier_fastpath import BASELINE as P907_LOT40  # noqa: E402
 from adapt_replay_warmup_promote_pool_churn_and_streaming_written_bypass import BASELINE as P908_LOT41  # noqa: E402
+from adapt_unified_demote_unmap_inline_spirv_prepo_and_flat_hashtable import (  # noqa: E402
+    BASELINE as P908_LOT42,
+    HORIZON_POSTIMAGES as P908_LOT42_HORIZON_POSTIMAGES,
+    NEW_UPSTREAM_HORIZON as P908_LOT42_NEW_UPSTREAM,
+)
 from adapt_array_delta_invalidated import BASELINE as C697_ARRAY_DELTA_INVALIDATED  # noqa: E402
 from adapt_pipeline_cache_background import BASELINE as C697_PIPELINE_CACHE_BACKGROUND  # noqa: E402
 from adapt_sync_wait_attribution import BASELINE as C699_SYNC_WAIT_ATTRIBUTION  # noqa: E402
@@ -715,7 +720,15 @@ CHANGES = (set(ARRAY_NAMES) | set(DMA_NAMES) | set(HOST_NAMES) | set(QUEUE_NAMES
            # stop 100%-timeout SkippableDrawWait task.Wait(1) sleep stalls (D18), align descriptor
            # trim severePressure to <=3% / <768 MiB and pace active _slotPeak decay to every 4s/2s
            # (B13), and lazy WrittenSetCache.Data + adaptive streaming Uniform bypass (D17).
-           set(P908_LOT41))
+           set(P908_LOT41) |
+           # Lot 42 (adapt_unified_demote_unmap_inline_spirv_prepo_and_flat_hashtable):
+           # Safe GPU CopyBuffer fallback in Buffer.DemoteFromHostUnified() on unmapped/non-contiguous
+           # guest VA + immediate demotion when _unmappedUnified != 0 (A1, fixes SSBU match-end crash
+           # & quarantine), inline pre-compiled SPIR-V vkCreateShaderModule + ShaderCollection
+           # OfferRecordedVariants ordering + HostCodePool maxArraysPerBucket=32 (C18/B14), flat
+           # int[]/Entry[] chaining in PartitionHashTable<T> eliminating Gen2 List<Entry> churn
+           # (B15/C19), and HorizonStatic/PrepoService PlayReport thread & 625 KiB stderr trim (D19).
+           set(P908_LOT42))
 # Receipts of the delivered Core that were current proofs and declare a changed file: each is rerun.
 CORE87 = 'historical-b99e754d/historical-1f12796c/historical-ae78b4be/historical-ada4058/historical-1630/historical-827f/historical-e714/historical-core87/'
 RERUN = {'bindless-array-delta-checks.json', 'fragmented-reads-checks.json', 'performance-diagnostics-checks.json',
@@ -1117,7 +1130,7 @@ if not args.helpers_only:
     # IExecutable.cs, KipExecutable.cs, NroExecutable.cs, FileSystemExtensions.cs and ProcessLoader.cs
     # (adapt_lifecycle_pause_ram_stability_and_unified_retention) (210);
     # BufferedQuery.cs and CounterQueue.cs (adapt_query_prereset_tbdr_flush_pooled_hostcode_and_parallel_codetable) (212).
-    check(set(frozen["productionChanges"]) == CHANGES and len(CHANGES) == 212 and
+    check(set(frozen["productionChanges"]) == CHANGES and len(CHANGES) == 214 and
           set(frozen["productionAdditions"]) == {C768_ONLINE_ADDITION, C770_RUNTIME_YIELD_ADDITION, 'src/Ryujinx.Horizon/EmbeddedDeliveryCache.cs', 'src/Ryujinx.HLE/EmbeddedCheatReport.cs',
               'src/Ryujinx.Library/EmbeddedNsz.cs', 'src/Ryujinx.Graphics.Gpu/EmbeddedShaderMetadataReader.cs'}, "Unexpected production scope")
     check(set(frozen['addedPreparationInputs']) == {'build-utils/melonx/adapt_hogwarts_dma_copies.py',
@@ -1548,7 +1561,12 @@ if not args.helpers_only:
                                                      # Axis D18 zero-sleep SkippableDrawWait, Axis B13 <=3%/<768 MiB
                                                      # severePressure & paced active _slotPeak decay, Axis D17 lazy
                                                      # WrittenSetCache.Data & adaptive streaming Uniform Set 0 bypass).
-                                                     'build-utils/melonx/adapt_replay_warmup_promote_pool_churn_and_streaming_written_bypass.py'} and
+                                                     'build-utils/melonx/adapt_replay_warmup_promote_pool_churn_and_streaming_written_bypass.py',
+                                                     # Lot 42 (Axis A1 safe unified buffer demotion on unmapped VA,
+                                                     # Axis C18/B14 inline pre-compiled SPIR-V + HostCodePool=32,
+                                                     # Axis B15/C19 flat-chained PartitionHashTable<T>, Axis D19
+                                                     # HorizonStatic/PrepoService PlayReport stderr/thread trim).
+                                                     'build-utils/melonx/adapt_unified_demote_unmap_inline_spirv_prepo_and_flat_hashtable.py'} and
           set(frozen['changedPreparationInputs']) == {'build-utils/melonx/prepare_embedded.py', 'build-utils/melonx/adapt_bindless_array_deltas.py',
                                                        # Core 654: the collector's gcEvent lines.
                                                        'native/melonx/EmbeddedPerformanceDiagnostics.cs',
@@ -1604,6 +1622,8 @@ if not args.helpers_only:
         *P902_LOT30_NEW_UPSTREAM,
         # Lot 33: IExecutable.cs, KipExecutable.cs, NroExecutable.cs and FileSystemExtensions.cs (adapt_lifecycle_pause_ram_stability_and_unified_retention).
         *P903_LOT33_NEW_UPSTREAM,
+        # Lot 42: HorizonStatic.cs and PrepoService.cs (adapt_unified_demote_unmap_inline_spirv_prepo_and_flat_hashtable).
+        *P908_LOT42_NEW_UPSTREAM,
     }, 'Unexpected upstream members joining the prepared source')
     # The prepared members that differ from the delivered source are exactly the reviewed changes.
     baseline = {**frozen['baselinePreparedMembers'], **frozen['baselineUnadaptedMembers']}
@@ -1740,7 +1760,8 @@ if not args.helpers_only:
     # adapt_demand_compile_relief_pool_hysteresis_and_bindless_sync joins them (366); all ten files are members already (288).
     # adapt_unblock_replay_cache_persist_uniform_pools_and_barrier_fastpath joins them (367); all six files are members already (288).
     # adapt_replay_warmup_promote_pool_churn_and_streaming_written_bypass joins them (368); all five files are members already (288).
-    check(len(frozen['preparationInputs']) == 368 and len(frozen['preparedMembers']) == 288, 'Wrong final composition')
+    # adapt_unified_demote_unmap_inline_spirv_prepo_and_flat_hashtable joins them (369); HorizonStatic.cs and PrepoService.cs join the prepared members (290).
+    check(len(frozen['preparationInputs']) == 369 and len(frozen['preparedMembers']) == 290, 'Wrong final composition')
     for gate in frozen['gates']:
         check(gate['arguments'] == ARGS, 'Gate does not compile final source: ' + gate['name'])
         check(bool(gate['assertions']) and bool(gate['requiredPostimages']) and gate['assertions'].get('physicalDeviceTested', False) is False and
@@ -1784,12 +1805,12 @@ if not args.helpers_only:
     # snapshot by theirs. After IPA 895: the two Ryujinx.Audio files of adapt_audio_output_reuse are bound by the same
     # gate, whose production Ryujinx.Audio compiles their final source; likewise the Ryujinx.Horizon decoder of
     # adapt_native_opus, which its production HLE closure compiles (Ryujinx.Library.csproj stays bound by runtime-yield).
-    check(set(C733_HOST_THREAD_CLASS) | set(P895_AUDIO_OUTPUT_REUSE) | {P895_NATIVE_OPUS_DECODER, P899_LOT21_NSO, P899_LOT21_IFILE, P900_LOT24_MSM} | set(P903_LOT33_HLE_POSTIMAGES) ==
+    check(set(C733_HOST_THREAD_CLASS) | set(P895_AUDIO_OUTPUT_REUSE) | {P895_NATIVE_OPUS_DECODER, P899_LOT21_NSO, P899_LOT21_IFILE, P900_LOT24_MSM} | set(P903_LOT33_HLE_POSTIMAGES) | set(P908_LOT42_HORIZON_POSTIMAGES) ==
           set(gate['host-thread-class']['requiredPostimages']) and
           gate['host-thread-class']['assertions'].get('productionHleBuilt') is True and
           set(gate['diagnostics-snapshot-reuse']['requiredPostimages']) == {JOURNAL_FILE, 'src/Ryujinx.Library/EmbeddedRuntime.cs'},
           'The Core 733 changes are not bound by their gates')
-    OUTSIDE_GPU |= set(C733_HOST_THREAD_CLASS) | set(P895_AUDIO_OUTPUT_REUSE) | {P895_NATIVE_OPUS_DECODER, P899_LOT21_NSO, P899_LOT21_IFILE, P900_LOT24_MSM} | set(P903_LOT33_HLE_POSTIMAGES)
+    OUTSIDE_GPU |= set(C733_HOST_THREAD_CLASS) | set(P895_AUDIO_OUTPUT_REUSE) | {P895_NATIVE_OPUS_DECODER, P899_LOT21_NSO, P899_LOT21_IFILE, P900_LOT24_MSM} | set(P903_LOT33_HLE_POSTIMAGES) | set(P908_LOT42_HORIZON_POSTIMAGES)
     # Core 737: NpadManager.cs (Ryujinx.Input) is bound by its gate, which builds the production Ryujinx.Input from the final
     # preparation.
     check(set(C737_NPAD_CONFIG_SNAPSHOT) == set(gate['npad-config-snapshot']['requiredPostimages']) and
