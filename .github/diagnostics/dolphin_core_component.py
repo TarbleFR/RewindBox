@@ -21,6 +21,20 @@ IMAGE = 'Frameworks/DolphinCore.framework/DolphinCore'
 INPUTS = ('build-utils/patch_dolphin_internal_core_v2.py', 'packages/dolphin_internal_bridge/core/')
 HISTORICAL_INPUTS = ('build-utils/patch_dolphin_internal_core_v2.py', 'build-utils/dolphin_wiimmfi.py',
                      'packages/dolphin_internal_bridge/core/')
+NETPLAY_EXPORTS = frozenset({
+    '_neostation_dolphin_netplay_abi',
+    '_neostation_dolphin_netplay_version',
+    '_neostation_dolphin_netplay_set_library_roots',
+    '_neostation_dolphin_netplay_list_local_games',
+    '_neostation_dolphin_netplay_index_list',
+    '_neostation_dolphin_netplay_decrypt_session_id',
+    '_neostation_dolphin_netplay_host',
+    '_neostation_dolphin_netplay_join',
+    '_neostation_dolphin_netplay_state',
+    '_neostation_dolphin_netplay_command',
+    '_neostation_dolphin_netplay_commit_boot',
+    '_neostation_dolphin_netplay_leave',
+})
 
 
 def input_bytes(source=None):
@@ -76,8 +90,10 @@ def verify(directory, compiled, spec):
     tree = subprocess.check_output(['git', 'rev-parse', source + '^{tree}'], cwd=ROOT, text=True).strip()
     expected = {p: retained.sha(raw) for p, raw in input_bytes(source).items()}
     current = {p: retained.sha(raw) for p, raw in input_bytes().items()}
+    expects_netplay = 'packages/dolphin_internal_bridge/core/NeoStationNetPlay.inc' in expected
     retained.require(tree == compiled['execution']['tree'] and identity['host_commit'] == source and
                      identity['source_revision'] == spec['upstreamRevision'] and 'wiimmfi_abi' not in identity and
+                     (not expects_netplay or identity.get('netplay_abi') == 1) and
                      identity['architectures'] == ['arm64'] and identity['achievement_presenter'] == 1 and
                      identity['use_retro_achievements'] is True and identity['source_inputs'] == expected == current,
                      'Dolphin compiled inputs, ABI or effective checkout differ')
@@ -89,6 +105,7 @@ def verify(directory, compiled, spec):
                      image['architecture'] == 'arm64' and image['platform'] == 2 and image['fileType'] == 6 and
                      image['id'] == '@rpath/DolphinCore.framework/DolphinCore' and
                      DOLPHIN_EXPORTS <= defined and
+                     (not expects_netplay or NETPLAY_EXPORTS <= defined) and
                      not any(symbol.startswith('_neostation_dolphin_wiimmfi_') for symbol in defined),
                      'Invalid Dolphin binary identity or exports')
     postimages = member_hashes(directory / 'patched-source')

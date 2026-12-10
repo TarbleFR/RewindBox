@@ -69,7 +69,7 @@ physical memory or circumvent Apple's resource enforcement.
 | Component | Authors / upstream | License / redistribution note |
 | --- | --- | --- |
 | **Embedded Libretro cores** | Libretro/RetroArch and the individual emulator authors in [the core inventory](../assets/legal/libretro/LIBRETRO_CORES.md) | All 35 Libretro cores in Build 530 keep their own license; public 0.0.8 / Build 480 contained 34. Mesen is the optional additional NES engine, licensed under GPLv3. |
-| **Dolphin / DolphiniOS** | Dolphin Emulator contributors; OatmealDome and DolphiniOS contributors | Most original Dolphin code is GPL-2.0-or-later. The exact fork states the aggregate repository is GPLv3-compatible; per-file SPDX and `LICENSES/` remain authoritative. |
+| **Dolphin / DolphiniOS** | Dolphin Emulator contributors; OatmealDome and DolphiniOS contributors | Most original Dolphin code is GPL-2.0-or-later (including upstream NetPlay and its bundled ENet MIT transport). The exact fork states the aggregate repository is GPLv3-compatible; per-file SPDX and `LICENSES/` remain authoritative. |
 | **Wiimms SZS Tools (wstrt), Mario Kart Wii Wiimmfi patch data** (earlier builds only) | Dirk Clemens (Wiimm) and contributors; Wiimm/wiimms-szs-tools `246fdb38d7c2fb3054b8f8528e11dc8f17691750` (SZS 2.42a) | GPL-2.0-or-later. Used in earlier builds carrying Dolphin Wiimmfi ABI 8 (`NeoStationWiimmfiPatch.inc`, derived from `project/src/lib-staticr.c`). Wiimmfi integration and its patcher were removed from DolphiniOS on 10 December 2026; credit kept for the earlier builds that embedded it. |
 | **RPCS3 / XITRIX iOS fork** | RPCS3 contributors; XITRIX; upstream work credited by XITRIX including ARMSX3 and the iOS JIT community | The pinned XITRIX/rpcs3 source contains the RPCS3 GPL-2.0-only `LICENSE`. No relicensing by RewindBox is claimed. Preserve file-specific notices and third-party licenses. |
 | **ARMSX2 / PCSX2** | ARMSX2 team and contributors; PCSX2 contributors | ARMSX2 distributes GPLv3 material and derives from PCSX2. Preserve the exact upstream notices and per-component licenses. |
@@ -140,6 +140,7 @@ software** merely because RewindBox interoperates with them:
 - **Nintendo Europe** — https://www.nintendo.com/eu/ — Nintendo's own French
   PDF manuals of DS games, when scraping in French (§ 26).
 - **RetroAchievements** — https://retroachievements.org/
+- **Dolphin NetPlay Traversal & Lobby Index** — `stun.dolphin-emu.org` / https://lobby.dolphin-emu.org/ — optional third-party NAT traversal and public room directory operated by the Dolphin Emulator project for NetPlay rooms.
 - **LocalDevVPN** — user-installed external application when that route is used.
 
 Their own terms, licenses, privacy policies and service rules apply.

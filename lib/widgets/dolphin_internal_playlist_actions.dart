@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 
 import '../l10n/console_manager_locale.dart';
 import '../l10n/dolphin_import_locale.dart';
+import '../l10n/dolphin_netplay_locale.dart';
 import '../l10n/libretro_locale.dart';
 import '../l10n/texture_catalog_locale.dart';
 import '../providers/sqlite_config_provider.dart';
@@ -16,6 +17,8 @@ import '../services/embedded_engine_policy.dart';
 import '../services/home_music_service.dart';
 import '../services/texture_catalog_service.dart';
 import '../services/logger_service.dart';
+import 'dolphin_netplay_icon.dart';
+import 'dolphin_netplay_sheet.dart';
 import 'playlist_import_button.dart';
 
 /// An action inside the existing media tab pill, never a positioned overlay.
@@ -162,8 +165,24 @@ class _DolphinInternalPlaylistActionsState
     }
   }
 
+  Future<void> _openNetPlay() async {
+    _interaction(true);
+    try {
+      await DolphinNetPlaySheet.open(
+        context,
+        systemFolder: widget.systemFolder,
+      );
+    } finally {
+      if (mounted) _interaction(false);
+    }
+  }
+
   Future<void> _selected(String action) async {
     if (_busy) return;
+    if (action == 'netplay') {
+      await _openNetPlay();
+      return;
+    }
     if (action == 'textures') {
       await _openTextures();
       return;
@@ -298,6 +317,20 @@ class _DolphinInternalPlaylistActionsState
       onSelected: _selected,
       items: (context) => [
         PopupMenuItem(value: 'games', child: Text(_text('games'))),
+        PopupMenuItem(
+          key: const ValueKey('dolphin-netplay'),
+          value: 'netplay',
+          child: Row(
+            children: [
+              DolphinNetPlayIcon(
+                size: 20,
+                color: Theme.of(context).colorScheme.onSurface,
+              ),
+              const SizedBox(width: 10),
+              Text(DolphinNetPlayLocale.text(context, 'title')),
+            ],
+          ),
+        ),
         const PopupMenuDivider(),
         if (!_isGameCube) ...[
           PopupMenuItem(

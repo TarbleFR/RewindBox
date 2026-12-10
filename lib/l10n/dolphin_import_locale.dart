@@ -2,6 +2,7 @@ import 'package:flutter/widgets.dart';
 
 import 'dolphin_display_locale.dart';
 import 'dolphin_extended_locale.dart';
+import 'dolphin_netplay_locale.dart';
 import 'dolphin_shake_locale.dart';
 import 'touch_layout_locale.dart';
 
@@ -1900,6 +1901,8 @@ abstract final class DolphinImportLocale {
       ...DolphinDisplayLocale.labels(key),
       // Build 484: Touch controls page of the in-game menu.
       ...TouchLayoutLocale.prefixedLabels(key),
+      // Dolphin Netplay in-game menu & sheet labels.
+      ...DolphinNetPlayLocale.prefixedLabels(key),
       '__locale': key,
     };
   }

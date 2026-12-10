@@ -14,6 +14,7 @@ on:
       - 'test/dolphin_cheat_catalog_test.py'
       - 'test/dolphin_memory_permissions_test.py'
       - 'test/dolphin_metal_shutdown_test.py'
+      - 'test/dolphin_netplay_contract_test.py'
       - 'test/dolphin_process_lifecycle_test.py'
       - 'test/achievement_translation_native_test.py'
   workflow_dispatch:
@@ -59,6 +60,7 @@ jobs:
           python3 test/dolphin_cheat_manager_test.py
           python3 test/dolphin_https_resource_test.py
           python3 test/dolphin_memory_permissions_test.py
+          python3 test/dolphin_netplay_contract_test.py
           python3 test/dolphin_process_lifecycle_test.py
 
       - name: Prepare native toolchain
@@ -125,7 +127,7 @@ jobs:
 
           nm -gU "$CORE" > build/dolphin-core-diagnostics/exports.txt
           ! grep -q " _neostation_dolphin_wiimmfi_" build/dolphin-core-diagnostics/exports.txt
-          for symbol in             _neostation_dolphin_initialize             _neostation_dolphin_launch             _neostation_dolphin_menu_snapshot             _neostation_dolphin_cheats_snapshot             _neostation_dolphin_set_cheats_enabled             _neostation_dolphin_set_cheat_enabled             _neostation_dolphin_download_gecko_codes             _neostation_dolphin_set_achievement_presenter; do
+          for symbol in             _neostation_dolphin_initialize             _neostation_dolphin_launch             _neostation_dolphin_menu_snapshot             _neostation_dolphin_cheats_snapshot             _neostation_dolphin_set_cheats_enabled             _neostation_dolphin_set_cheat_enabled             _neostation_dolphin_download_gecko_codes             _neostation_dolphin_set_achievement_presenter             _neostation_dolphin_netplay_abi             _neostation_dolphin_netplay_version             _neostation_dolphin_netplay_set_library_roots             _neostation_dolphin_netplay_list_local_games             _neostation_dolphin_netplay_index_list             _neostation_dolphin_netplay_decrypt_session_id             _neostation_dolphin_netplay_host             _neostation_dolphin_netplay_join             _neostation_dolphin_netplay_state             _neostation_dolphin_netplay_command             _neostation_dolphin_netplay_commit_boot             _neostation_dolphin_netplay_leave; do
             grep -q " $symbol$" build/dolphin-core-diagnostics/exports.txt
           done
 
@@ -155,6 +157,7 @@ jobs:
               'cheat_catalogues': ['Gecko/WiiRD', 'Action Replay/local INI'],
               'device_runtime_tested': False,
               'achievement_presenter': 1,
+              'netplay_abi': 1,
               'use_retro_achievements': True,
               'source_inputs': {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in [
                   Path('build-utils/patch_dolphin_internal_core_v2.py'),

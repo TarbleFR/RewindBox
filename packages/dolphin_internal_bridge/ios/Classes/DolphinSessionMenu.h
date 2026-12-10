@@ -29,6 +29,10 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, copy, nullable) dispatch_block_t openTouchEditor;
 @property(nonatomic, copy, nullable) BOOL (^readTouchHideWithController)(void);
 @property(nonatomic, copy, nullable) void (^setTouchHideWithController)(BOOL hide);
+// Netplay page (open lobby / public parties and toggle the floating multiplayer button).
+@property(nonatomic, copy, nullable) dispatch_block_t openNetPlay;
+@property(nonatomic, copy, nullable) BOOL (^readNetPlayButtonHidden)(void);
+@property(nonatomic, copy, nullable) void (^setNetPlayButtonHidden)(BOOL hidden);
 - (void)refreshRecordingStatus;
 @end
 NS_ASSUME_NONNULL_END
