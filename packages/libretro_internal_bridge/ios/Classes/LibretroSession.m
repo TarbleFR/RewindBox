@@ -22,6 +22,9 @@
 #import "LibretroJit.h"
 #import "LibretroJitArena.h"
 #import "LibretroMetalPresenter.h"
+#import "LibretroNetplayEngine.h"
+#import "LibretroNetplayMenu.h"
+#import "LibretroNetplayProtocol.h"
 #import "LibretroOrientation.h"
 #import "LibretroOrientationPolicy.h"
 #import "LibretroOrientationSelection.h"
@@ -51,6 +54,7 @@
 #include <os/proc.h>
 #include <pthread.h>
 #include <stdatomic.h>
+#include <unistd.h>
 
 static const NSInteger kStateSlots = 5;
 /// Quick save / quick load (frontend actions): slot 0, "<content>.state".
@@ -191,7 +195,10 @@ static NSString *LibretroThreadPlace(mach_port_t thread) {
 @implementation LibretroResolutionPageState
 @end
 
-@interface LibretroSession () <LibretroCoreHostDelegate, LibretroGameViewLayoutSource, LibretroFrontendMenuHost>
+@interface LibretroSession () <LibretroCoreHostDelegate,
+                               LibretroGameViewLayoutSource,
+                               LibretroFrontendMenuHost,
+                               LibretroNetplayCoreAdapter>
 /// Beetle PSX HW: replacement files it lists in its folder, counted when its
 /// renderer is up and again once it has run (noteTextureReplacement); -1 before.
 @property(atomic) NSInteger beetleListedReplacements;
@@ -260,6 +267,10 @@ static NSString *LibretroThreadPlace(mach_port_t thread) {
   NSUInteger _metalFXResumeToken;
   BOOL _touchControls;
   BOOL _touchDiagnostics;
+  BOOL _netplayButtonHidden;
+  LibretroNetplayEngine *_netplay;
+  LibretroNetplayMenu *_netplayMenu;
+  uint32_t _contentCRC;
   // Performance overlay: frames run and the time they took (emulation
   // thread), read twice a second by performanceLines (main thread).
   BOOL _performanceOverlay;
@@ -394,6 +405,14 @@ static NSString *LibretroThreadPlace(mach_port_t thread) {
         [defaults objectForKey:@"libretro.touchControls"] != nil ? [defaults boolForKey:@"libretro.touchControls"] : YES;
     _touchDiagnostics = [defaults boolForKey:@"libretro.touchDiagnostics"];
     _performanceOverlay = [defaults boolForKey:@"libretro.performanceOverlay"];
+    if (configuration.hasNetplayButtonHiddenPreference) {
+      _netplayButtonHidden = configuration.netplayButtonHidden;
+      [defaults setBool:_netplayButtonHidden forKey:@"libretro.netplayButtonHidden"];
+    } else {
+      _netplayButtonHidden = [defaults boolForKey:@"libretro.netplayButtonHidden"];
+    }
+    _netplay = [LibretroNetplayEngine new];
+    _netplay.coreAdapter = self;
     _resolutionRules = [[LibretroResolutionRules alloc] initWithDictionary:configuration.resolutionRules];
   }
   return self;
@@ -649,6 +668,27 @@ static NSString *LibretroThreadPlace(mach_port_t thread) {
     [weakSelf togglePerformanceOverlay];
   };
   [self setPerformanceOverlay:_performanceOverlay];
+  _controller.netplayAccessibilityLabel = [self text:@"netplay"];
+  _controller.netplayButtonHidden = _netplayButtonHidden;
+  _controller.netplayActive = NO;
+  _controller.netplayHandler = ^{
+    [weakSelf openNetplaySheet];
+  };
+  _netplay.statusChangedHandler = ^(LibretroNetplayStatus *status) {
+    LibretroSession *session = weakSelf;
+    if (session == nil || session->_closing) return;
+    BOOL active = (status.state == LibretroNetplayStateConnecting ||
+                   status.state == LibretroNetplayStateHosting ||
+                   status.state == LibretroNetplayStateConnected);
+    session->_controller.netplayActive = active;
+    [session->_netplayMenu refreshVisiblePage];
+  };
+  _netplay.noticeHandler = ^(NSString *rawNotice) {
+    LibretroSession *session = weakSelf;
+    if (session == nil || session->_closing) return;
+    NSString *formatted = [[session ensureNetplayMenu] formatEngineNotice:rawNotice];
+    if (formatted.length > 0) [session showStatus:formatted];
+  };
   _controller.menuHandler = ^{
     [weakSelf openMenu];
   };
@@ -756,6 +796,7 @@ static NSString *LibretroThreadPlace(mach_port_t thread) {
   _controller = nil;
   _menu = nil;
   _frontendMenu = nil;
+  _netplayMenu = nil;
   _editingControls = NO;
   _input.actionHandler = nil;
   // A core that stopped by itself skipped stopWithCompletion: the Metal
@@ -799,6 +840,7 @@ static NSString *LibretroThreadPlace(mach_port_t thread) {
   _controller = nil;
   _menu = nil;
   _frontendMenu = nil;
+  _netplayMenu = nil;
   _editingControls = NO;
   _input.actionHandler = nil;
   [self detachExternalDisplayFrom:controller];
@@ -1565,6 +1607,23 @@ static BOOL LibretroExtendedControllerConnected(void) {
         @"hardcoreActive": @NO, @"errorCode": [_achievementSession[@"enabled"] boolValue] ? @"RA_UNSUPPORTED" : @""});
   }
   _loaded = YES;
+  // Compute ROM CRC32 (capped at 64 MiB so large optical discs don't delay
+  // startup) and start Netplay automatically if requested from Flutter.
+  NSString *crcPath = _host.loadedContentPath.length > 0 ? _host.loadedContentPath : configuration.contentPath;
+  _contentCRC = LibretroNetplayComputeFileCRC32(crcPath.fileSystemRepresentation, 64u * 1024u * 1024u);
+  if (configuration.netplayConfig.count > 0) {
+    LibretroNetplayConfig *np = [LibretroNetplayConfig configFromDictionary:configuration.netplayConfig];
+    if (np.role != LibretroNetplayRoleInactive) {
+      np.coreId = configuration.coreId ?: @"";
+      np.coreName = _host.libraryName ?: @"";
+      np.coreVersion = _host.libraryVersion ?: @"";
+      np.gameName = configuration.gameTitle ?: @"";
+      np.contentCRC = _contentCRC;
+      [_journal note:[NSString stringWithFormat:@"netplay: auto-starting role=%ld host=%@:%u relay=%d",
+                                                (long)np.role, np.hostAddress ?: @"", (unsigned)np.port, np.useRelay]];
+      [_netplay startWithConfig:np];
+    }
+  }
   // Stored slang activation runs on the main queue and refuses an unloaded
   // session. Publish readiness before scheduling it, after all load work.
   if (shadersAvailable) [self applyStoredShader];
@@ -1582,7 +1641,9 @@ static BOOL LibretroExtendedControllerConnected(void) {
       [_condition lock];
       while ((_menuPaused || _backgroundPaused) && !_stopRequested && !_coreStopRequested && _commands.count == 0) {
         [_achievements idle];
-        [_condition waitUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.5]];
+        BOOL netplayActive = [_netplay isActive];
+        if (netplayActive) [_netplay pollWhilePaused];
+        [_condition waitUntilDate:[NSDate dateWithTimeIntervalSinceNow:netplayActive ? 0.05 : 0.5]];
       }
       NSArray<dispatch_block_t> *commands = [_commands copy];
       [_commands removeAllObjects];
@@ -1596,14 +1657,25 @@ static BOOL LibretroExtendedControllerConnected(void) {
         lastStartupFrame = 0;
         continue;
       }
+      BOOL netplayActive = [_netplay isActive];
+      if (netplayActive) {
+        LibretroInputSnapshot localSnap;
+        [_input snapshot:&localSnap frame:_host.frameSerial];
+        if (![_netplay preFrameWithLocalInput:&localSnap]) {
+          usleep(2000);
+          next = mach_absolute_time();
+          continue;
+        }
+      }
       uint64_t frameStart = mach_absolute_time();
       [self runOneFrame];
+      if (netplayActive) [_netplay postFrame];
       atomic_fetch_add(&_perfBusyTicks, mach_absolute_time() - frameStart);
       atomic_fetch_add(&_perfFrames, 1);
       if (_ppssppViewsReleased && !_ppssppMemorySettled) [self notePPSSPPMemory];
       if (!_startupConfirmed) [self countStartupFrame:&lastStartupFrame];
       double fps = _host.avInfo.timing.fps > 1.0 ? _host.avInfo.timing.fps : 60.0;
-      bool fast = atomic_load(&_fastForward);
+      bool fast = atomic_load(&_fastForward) && !netplayActive;
       double seconds = 1.0 / (fps * (fast ? 3.0 : 1.0));
       uint64_t period = (uint64_t)(seconds * 1e9 * timebase.denom / timebase.numer);
       next += period;
@@ -1668,6 +1740,7 @@ static BOOL LibretroExtendedControllerConnected(void) {
 /// destroyed VkDevice when a 3DS game was closed.
 - (void)unloadCore {
   [_journal note:@"teardown: started"];
+  [_netplay stop];
   dispatch_block_t cancelShader = nil;
   @synchronized(self) {
     // A compilation ending after normal teardown must never create another
@@ -1813,6 +1886,7 @@ static BOOL LibretroExtendedControllerConnected(void) {
            width:(unsigned)width
           height:(unsigned)height
            pitch:(size_t)pitch {
+  if (_netplay.isReplaying) return;
   if (data == RETRO_HW_FRAME_BUFFER_VALID) {
     _hwFrameValid = YES;
     _hwWidth = width;
@@ -1843,12 +1917,68 @@ static BOOL LibretroExtendedControllerConnected(void) {
 }
 
 - (void)coreHost:(LibretroCoreHost *)host audioFrames:(const int16_t *)frames count:(size_t)count {
-  if (atomic_load(&_fastForward)) return;
+  if (atomic_load(&_fastForward) || _netplay.isReplaying) return;
   [_audio pushFrames:frames count:count];
 }
 
 - (void)coreHost:(LibretroCoreHost *)host fillInput:(LibretroInputSnapshot *)snapshot {
+  if ([_netplay isActive]) {
+    [_netplay fillInputSnapshot:snapshot];
+    return;
+  }
   [_input snapshot:snapshot frame:host.frameSerial];
+}
+
+#pragma mark - LibretroNetplayCoreAdapter (emulation thread)
+
+- (nullable NSData *)netplaySerializeState {
+  return [_host serializeState:nil];
+}
+
+- (BOOL)netplayUnserializeState:(NSData *)state {
+  return [_host unserializeState:state error:nil];
+}
+
+- (nullable NSData *)netplayReadSaveRAM {
+  size_t size = 0;
+  void *ptr = [_host memoryDataForIdentifier:RETRO_MEMORY_SAVE_RAM size:&size];
+  if (ptr == NULL || size == 0) return nil;
+  return [NSData dataWithBytes:ptr length:size];
+}
+
+- (void)netplayWriteSaveRAM:(NSData *)sram {
+  if (sram.length == 0) return;
+  size_t size = 0;
+  void *ptr = [_host memoryDataForIdentifier:RETRO_MEMORY_SAVE_RAM size:&size];
+  if (ptr == NULL || size == 0) return;
+  memcpy(ptr, sram.bytes, MIN(sram.length, size));
+}
+
+- (void)netplayRunReplayFrame {
+  if (_gl != nil) {
+    dispatch_semaphore_wait(_glFrameSemaphore, DISPATCH_TIME_FOREVER);
+    [_gl makeCurrent];
+    [_host runFrame];
+    dispatch_semaphore_signal(_glFrameSemaphore);
+  } else if (_vulkan != nil) {
+    [_vulkan beginFrame];
+    [_host runFrame];
+    [_vulkan endFrameWithWidth:_hwWidth height:_hwHeight valid:NO];
+  } else {
+    [_host runFrame];
+  }
+}
+
+- (void)netplayResetContent {
+  [_host resetContent];
+}
+
+- (NSString *)netplayCoreName {
+  return _host.libraryName ?: @"";
+}
+
+- (NSString *)netplayCoreVersion {
+  return _host.libraryVersion ?: @"";
 }
 
 - (BOOL)coreHost:(LibretroCoreHost *)host prepareHardwareRender:(struct retro_hw_render_callback *)callback {
@@ -3812,6 +3942,65 @@ static BOOL LibretroMetalFXMustPause(NSProcessInfo *info) {
 
 #pragma mark - Menu (main thread)
 
+- (LibretroNetplayMenu *)ensureNetplayMenu {
+  if (_netplayMenu == nil) {
+    __weak LibretroSession *weakSelf = self;
+    _netplayMenu = [[LibretroNetplayMenu alloc]
+         initWithEngine:_netplay
+                 coreId:_configuration.coreId ?: @""
+               coreName:_host.libraryName ?: @""
+            coreVersion:_host.libraryVersion ?: @""
+               gameName:_configuration.gameTitle ?: @""
+             contentCRC:_contentCRC
+                   text:^NSString *(NSString *key) {
+                     return [weakSelf text:key];
+                   }
+        buttonHiddenState:^BOOL {
+          LibretroSession *session = weakSelf;
+          return session != nil ? session->_netplayButtonHidden : NO;
+        }
+          setButtonHidden:^(BOOL hidden) {
+            [weakSelf setNetplayButtonHidden:hidden];
+          }
+               showStatus:^(NSString *message) {
+                 [weakSelf showStatus:message];
+               }];
+  }
+  return _netplayMenu;
+}
+
+- (void)setNetplayButtonHidden:(BOOL)hidden {
+  _netplayButtonHidden = hidden;
+  _controller.netplayButtonHidden = hidden;
+  [NSUserDefaults.standardUserDefaults setBool:hidden forKey:@"libretro.netplayButtonHidden"];
+  [_journal note:[NSString stringWithFormat:@"netplay: HUD button %@", hidden ? @"hidden" : @"visible"]];
+}
+
+- (void)openNetplaySheet {
+  if (_menu != nil || !_loaded || _controller == nil || _editingControls || _menuPausePending || _closing) return;
+  if (_controller.presentedViewController != nil) return;
+  if (_fastForwardHeld) {
+    _fastForwardHeld = NO;
+    [self setFastForward:NO];
+  }
+  [_controller.overlay releaseAllTouches];
+  [self setMenuPaused:YES];
+  [_input reset];
+  __weak LibretroSession *weakSelf = self;
+  LibretroMenuPage *netplayRoot = [[self ensureNetplayMenu] rootPage];
+  netplayRoot.closeTitle = [self text:@"resume"];
+  netplayRoot.closeHandler = ^{
+    [weakSelf closeMenu];
+  };
+  LibretroMenuNavigationController *navigation =
+      [[LibretroMenuNavigationController alloc] initWithRootViewController:netplayRoot];
+  navigation.modalPresentationStyle = UIModalPresentationOverFullScreen;
+  navigation.modalInPresentation = YES;
+  navigation.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+  _menu = navigation;
+  [_controller presentViewController:navigation animated:YES completion:nil];
+}
+
 - (void)openMenu {
   if (_menu != nil || !_loaded || _controller == nil || _editingControls || _menuPausePending) return;
   if (_controller.presentedViewController != nil) return;
@@ -3907,6 +4096,7 @@ static BOOL LibretroMetalFXMustPause(NSProcessInfo *info) {
                                [session enqueue:^{
                                  [host resetContent];
                                  [achievements resetGame];
+                                 [session->_netplay notifyContentReset];
                                }];
                                [session closeMenu];
                              }];
@@ -3926,6 +4116,37 @@ static BOOL LibretroMetalFXMustPause(NSProcessInfo *info) {
   load.enabled = !_host.hardcoreRestrictionsEnabled;
   if (!load.enabled) load.detail = [self achievementNotice:@"hardcoreBlocked"];
   [sections addObject:[LibretroMenuSection sectionWithTitle:nil rows:@[ save, load ]]];
+
+  LibretroNetplayStatus *npStatus = [_netplay statusSnapshot];
+  LibretroMenuRow *netplayRow = [LibretroMenuRow
+      rowWithTitle:[self text:@"netplay"]
+            action:^(LibretroMenuPage *page) {
+              LibretroSession *session = weakSelf;
+              if (session != nil) [page push:[[session ensureNetplayMenu] rootPage]];
+            }];
+  netplayRow.disclosure = YES;
+  netplayRow.identifier = @"libretro-menu-netplay";
+  if (npStatus.state == LibretroNetplayStateHosting) {
+    netplayRow.detail = [self text:@"netplayStatusHosting"];
+  } else if (npStatus.state == LibretroNetplayStateConnected) {
+    netplayRow.detail = npStatus.pingMs >= 0
+                            ? [NSString stringWithFormat:@"%@ · %ld ms", [self text:@"netplayStatusConnected"],
+                                                         (long)npStatus.pingMs]
+                            : [self text:@"netplayStatusConnected"];
+  } else if (npStatus.state == LibretroNetplayStateConnecting) {
+    netplayRow.detail = [self text:@"netplayStatusConnecting"];
+  }
+  LibretroMenuRow *netplayButtonRow = [LibretroMenuRow
+      toggleWithTitle:[self text:@"netplayButton"]
+                   on:!_netplayButtonHidden
+               toggle:^(__unused LibretroMenuPage *page, BOOL on) {
+                 [weakSelf setNetplayButtonHidden:!on];
+               }];
+  netplayButtonRow.identifier = @"libretro-netplay-button-toggle";
+  LibretroMenuSection *netplaySection =
+      [LibretroMenuSection sectionWithTitle:nil rows:@[ netplayRow, netplayButtonRow ]];
+  netplaySection.footer = [self text:@"netplayButtonFooter"];
+  [sections addObject:netplaySection];
 
   if (_diskCount > 1) {
     LibretroMenuRow *disc = [LibretroMenuRow rowWithTitle:[self text:@"changeDisc"]

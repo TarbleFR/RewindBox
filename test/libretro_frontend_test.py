@@ -39,6 +39,8 @@ PORTABLE_FRONTEND = (
     'LibretroTouchTracker.m',
     'LibretroSkinCompatibility.m',
     'LibretroOrientationSelection.m',
+    'LibretroNetplayProtocol.c',
+    'LibretroNetplayEngine.m',
 )
 FRAMEWORKS = ('Foundation', 'CoreGraphics')
 LINK_MARKER = '// LINK:'
@@ -54,8 +56,19 @@ def extra_link_flags(test):
 
 def build(test, output):
     frameworks = [argument for name in FRAMEWORKS for argument in ('-framework', name)]
+    c_sources = [CLASSES / name for name in PORTABLE_FRONTEND if name.endswith('.c')]
+    m_sources = [CLASSES / name for name in PORTABLE_FRONTEND if not name.endswith('.c')]
+    c_objects = []
+    for source in c_sources:
+        obj = output.parent / f'{output.name}_{source.stem}.o'
+        c_cmd = ['clang', '-O1', '-Wall', '-Werror', '-I', str(CLASSES), '-I', str(LIBRETRO),
+                 '-c', str(source), '-o', str(obj)]
+        print('+', ' '.join(c_cmd), flush=True)
+        if subprocess.run(c_cmd).returncode != 0:
+            return False
+        c_objects.append(str(obj))
     command = ['clang', '-fobjc-arc', '-O1', '-Wall', '-Werror', '-I', str(CLASSES), '-I', str(LIBRETRO),
-               *(str(CLASSES / name) for name in PORTABLE_FRONTEND), str(test),
+               *(str(source) for source in m_sources), *c_objects, str(test),
                *frameworks, '-lz', *extra_link_flags(test), '-o', str(output)]
     print('+', ' '.join(command), flush=True)
     return subprocess.run(command).returncode == 0

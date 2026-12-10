@@ -41,6 +41,7 @@ static LibretroRect LibretroRectFromCGRect(CGRect rect) {
   NSString *_cacheDirectory;
   LibretroMetalView *_metalView;
   UIButton *_menuButton;
+  UIButton *_netplayButton;
   UIButton *_performanceButton;
   UILabel *_statusLabel;
   UIActivityIndicatorView *_spinner;
@@ -100,6 +101,7 @@ static LibretroRect LibretroRectFromCGRect(CGRect rect) {
     // Replaced by the translated labels before the view loads (LibretroSession).
     _menuAccessibilityLabel = @"";
     _performanceAccessibilityLabel = @"";
+    _netplayAccessibilityLabel = @"";
     // Replaced by the session's language before the view appears (LibretroSession).
     _uiLocale = @"en";
     _allowedOrientations = UIInterfaceOrientationMaskAllButUpsideDown;
@@ -171,6 +173,20 @@ static LibretroRect LibretroRectFromCGRect(CGRect rect) {
   [_menuButton addTarget:self action:@selector(menuPressed) forControlEvents:UIControlEventTouchUpInside];
   [root addSubview:_menuButton];
 
+  // Beside the menu button (LibretroChromeLayout): quick Multiplayer/Netplay
+  // sheet using RewindBox's linked-controllers icon; green while active.
+  _netplayButton = [UIButton buttonWithType:UIButtonTypeSystem];
+  UIImage *netplayIcon = [LibretroGameViewController netplayButtonIcon];
+  [_netplayButton setImage:netplayIcon forState:UIControlStateNormal];
+  _netplayButton.imageView.contentMode = UIViewContentModeScaleAspectFit;
+  _netplayButton.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.35];
+  _netplayButton.layer.cornerRadius = 20;
+  _netplayButton.accessibilityIdentifier = @"libretro-netplay-button";
+  _netplayButton.accessibilityLabel = _netplayAccessibilityLabel;
+  [_netplayButton addTarget:self action:@selector(netplayPressed) forControlEvents:UIControlEventTouchUpInside];
+  [root addSubview:_netplayButton];
+  [self updateNetplayButton];
+
   // Beside the menu button (LibretroChromeLayout): the performance overlay
   // in one tap, green while it shows.
   _performanceButton = [UIButton buttonWithType:UIButtonTypeSystem];
@@ -225,6 +241,47 @@ static LibretroRect LibretroRectFromCGRect(CGRect rect) {
 - (void)setPerformanceAccessibilityLabel:(NSString *)performanceAccessibilityLabel {
   _performanceAccessibilityLabel = [performanceAccessibilityLabel copy];
   _performanceButton.accessibilityLabel = _performanceAccessibilityLabel;
+}
+
+- (void)setNetplayAccessibilityLabel:(NSString *)netplayAccessibilityLabel {
+  _netplayAccessibilityLabel = [netplayAccessibilityLabel copy];
+  _netplayButton.accessibilityLabel = _netplayAccessibilityLabel;
+}
+
+- (void)setNetplayButtonHidden:(BOOL)netplayButtonHidden {
+  _netplayButtonHidden = netplayButtonHidden;
+  if (self.isViewLoaded) [self layoutChrome];
+}
+
+- (void)setNetplayActive:(BOOL)netplayActive {
+  _netplayActive = netplayActive;
+  if (self.isViewLoaded) [self updateNetplayButton];
+}
+
++ (UIImage *)netplayButtonIcon {
+  NSBundle *podBundle = [NSBundle bundleForClass:[LibretroGameViewController class]];
+  NSURL *bundleURL = [podBundle URLForResource:@"LibretroNetplayAssets" withExtension:@"bundle"];
+  NSBundle *assetsBundle = bundleURL != nil ? [NSBundle bundleWithURL:bundleURL] : podBundle;
+  UIImage *icon = [UIImage imageNamed:@"netplay_multiplayer" inBundle:assetsBundle compatibleWithTraitCollection:nil];
+  if (icon == nil) {
+    NSURL *mainURL = [NSBundle.mainBundle URLForResource:@"LibretroNetplayAssets" withExtension:@"bundle"];
+    if (mainURL != nil) {
+      icon = [UIImage imageNamed:@"netplay_multiplayer"
+                        inBundle:[NSBundle bundleWithURL:mainURL]
+       compatibleWithTraitCollection:nil];
+    }
+  }
+  if (icon != nil) {
+    return [icon imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+  }
+  return [UIImage systemImageNamed:@"gamecontroller.fill"];
+}
+
+- (void)updateNetplayButton {
+  BOOL active = self.netplayActive;
+  _netplayButton.tintColor = active ? UIColor.systemGreenColor : [UIColor colorWithWhite:1.0 alpha:0.85];
+  _netplayButton.accessibilityTraits =
+      active ? (UIAccessibilityTraitButton | UIAccessibilityTraitSelected) : UIAccessibilityTraitButton;
 }
 
 - (void)applicationWillResignActive {
@@ -546,6 +603,8 @@ static LibretroRect LibretroRectFromCGRect(CGRect rect) {
   CGRect bounds = self.view.bounds;
   BOOL hidden = _editing || (_hasMenuItem && !_controlsHidden);
   _menuButton.hidden = hidden;
+  BOOL netplayHidden = _editing || _netplayButtonHidden;
+  _netplayButton.hidden = netplayHidden;
   // The performance button stays while the skin draws its own menu control:
   // it then takes our menu button's place.
   _performanceButton.hidden = _editing;
@@ -557,12 +616,24 @@ static LibretroRect LibretroRectFromCGRect(CGRect rect) {
                                                              safeInsets:safeInsets
                                                         controlsVisible:!_controlsHidden];
     if (!hidden) _menuButton.frame = LibretroCGRectFromRect(frame);
+    LibretroRect netplay = LibretroRectMake(0, 0, 0, 0);
+    if (!netplayHidden) {
+      netplay = [LibretroChromeLayout netplayButtonFrameForLayout:_layout
+                                                         viewSize:viewSize
+                                                       safeInsets:safeInsets
+                                                  controlsVisible:!_controlsHidden
+                                                        menuFrame:frame
+                                                      menuVisible:!hidden];
+      _netplayButton.frame = LibretroCGRectFromRect(netplay);
+    }
     LibretroRect performance = [LibretroChromeLayout performanceButtonFrameForLayout:_layout
                                                                             viewSize:viewSize
                                                                           safeInsets:safeInsets
                                                                      controlsVisible:!_controlsHidden
                                                                            menuFrame:frame
-                                                                         menuVisible:!hidden];
+                                                                         menuVisible:!hidden
+                                                                        netplayFrame:netplay
+                                                                      netplayVisible:!netplayHidden];
     _performanceButton.frame = LibretroCGRectFromRect(performance);
   }
   _spinner.center = CGPointMake(CGRectGetMidX(bounds), CGRectGetMidY(bounds));
@@ -621,7 +692,7 @@ static LibretroRect LibretroRectFromCGRect(CGRect rect) {
   UIEdgeInsets insets = self.view.safeAreaInsets;
   CGRect frame = _performanceOverlay.frame;
   frame.origin = CGPointMake(insets.left + 8, insets.top + 8);
-  UIButton *buttons[] = {_menuButton, _performanceButton};
+  UIButton *buttons[] = {_menuButton, _netplayButton, _performanceButton};
   for (int pass = 0; pass < 2; pass++) {
     for (size_t index = 0; index < sizeof(buttons) / sizeof(buttons[0]); index++) {
       UIButton *button = buttons[index];
@@ -677,6 +748,7 @@ static LibretroRect LibretroRectFromCGRect(CGRect rect) {
   self.activeHandler = nil;
   self.performanceLinesProvider = nil;
   self.performanceHandler = nil;
+  self.netplayHandler = nil;
   [_displayLink invalidate];
   _displayLink = nil;
   [_overlay releaseAllTouches];
@@ -736,6 +808,13 @@ static LibretroRect LibretroRectFromCGRect(CGRect rect) {
 - (void)performancePressed {
   if (self.presentedViewController != nil || _editing) return;
   void (^handler)(void) = self.performanceHandler;
+  if (handler != nil) handler();
+}
+
+- (void)netplayPressed {
+  if (self.presentedViewController != nil || _editing) return;
+  [_overlay releaseAllTouches];
+  void (^handler)(void) = self.netplayHandler;
   if (handler != nil) handler();
 }
 
@@ -1006,7 +1085,7 @@ static LibretroRect LibretroRectFromCGRect(CGRect rect) {
   } else {
     // Below the menu and performance buttons while they are in the top row
     // (not when they moved down beside a touch screen).
-    UIButton *buttons[] = {_menuButton, _performanceButton};
+    UIButton *buttons[] = {_menuButton, _netplayButton, _performanceButton};
     for (size_t index = 0; index < sizeof(buttons) / sizeof(buttons[0]); index++) {
       UIButton *button = buttons[index];
       if (button != nil && !button.hidden && CGRectGetMinY(button.frame) <= insets.top + 10) {

@@ -1327,6 +1327,8 @@ class _SystemGamesListState extends State<SystemGamesList> {
     onInteractionChanged: _libretroInteraction,
     onLibraryChanged: _refreshLibretroLibrary,
     libraryFolders: _libretroLibraryFolders,
+    gamesProvider: () => _games,
+    selectedGameProvider: () => _selectedGame,
   );
 
   Widget _buildEmbeddedLibretroImportAction() =>
@@ -1336,6 +1338,8 @@ class _SystemGamesListState extends State<SystemGamesList> {
         onInteractionChanged: _libretroInteraction,
         onLibraryChanged: _refreshLibretroLibrary,
         libraryFolders: _libretroLibraryFolders,
+        gamesProvider: () => _games,
+        selectedGameProvider: () => _selectedGame,
       );
   // LIBRETRO_INTERNAL_END: import_action_builder
 

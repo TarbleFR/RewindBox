@@ -75,6 +75,13 @@ NS_ASSUME_NONNULL_BEGIN
 /// Internal resolution rules (Dart `LibretroResolution.nativeRules()`, see
 /// LibretroResolutionRules); empty: the core's resolution is not offered.
 @property(nonatomic, copy) NSDictionary *resolutionRules;
+/// Optional RetroArch-compatible Netplay configuration (host/client/spectator)
+/// passed by Flutter when launching directly into or creating a room.
+@property(nonatomic, copy, nullable) NSDictionary *netplayConfig;
+/// Initial visibility of the in-game Netplay shortcut button beside the menu
+/// button (synced with NSUserDefaults `libretro.netplayButtonHidden`).
+@property(nonatomic, assign) BOOL hasNetplayButtonHiddenPreference;
+@property(nonatomic, assign) BOOL netplayButtonHidden;
 @end
 
 /// One embedded game: core host on its own emulation thread, presentation,

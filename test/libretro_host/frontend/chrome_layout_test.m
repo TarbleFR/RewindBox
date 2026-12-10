@@ -523,6 +523,63 @@ static void TestRules(void) {
                                                           menuVisible:YES];
   CHECK(Same(performance, LibretroRectMake(346 - 8 - 44, 6, 44, 40)), @"performance: hidden controls are ignored %@",
         Describe(performance));
+
+  // Netplay button: beside the menu button (right in landscape when centred,
+  // left in portrait top-right) and never overlapping the menu or performance
+  // buttons.
+  LibretroRect landscapeNetplay = [LibretroChromeLayout netplayButtonFrameForLayout:nil
+                                                                           viewSize:wide
+                                                                         safeInsets:notch
+                                                                    controlsVisible:YES
+                                                                          menuFrame:centre
+                                                                        menuVisible:YES];
+  CHECK(Same(landscapeNetplay, LibretroRectMake(378 + 44 + 8, 6, 44, 40)),
+        @"landscape netplay: immediately right of centred menu button %@", Describe(landscapeNetplay));
+  LibretroRect landscapePerf = [LibretroChromeLayout performanceButtonFrameForLayout:nil
+                                                                            viewSize:wide
+                                                                          safeInsets:notch
+                                                                     controlsVisible:YES
+                                                                           menuFrame:centre
+                                                                         menuVisible:YES
+                                                                        netplayFrame:landscapeNetplay
+                                                                      netplayVisible:YES];
+  CHECK(Same(landscapePerf, LibretroRectMake(378 - 8 - 44, 6, 44, 40)) &&
+            !Near(landscapePerf, landscapeNetplay, LibretroMenuButtonClearance),
+        @"landscape with netplay visible: performance stays left of menu, no overlap %@", Describe(landscapePerf));
+
+  LibretroRect portraitNetplay = [LibretroChromeLayout netplayButtonFrameForLayout:nil
+                                                                          viewSize:view
+                                                                        safeInsets:none
+                                                                   controlsVisible:YES
+                                                                         menuFrame:preferred
+                                                                       menuVisible:YES];
+  CHECK(Same(portraitNetplay, LibretroRectMake(346 - 8 - 44, 6, 44, 40)),
+        @"portrait netplay: immediately left of top-right menu button %@", Describe(portraitNetplay));
+  LibretroRect portraitPerf = [LibretroChromeLayout performanceButtonFrameForLayout:nil
+                                                                           viewSize:view
+                                                                         safeInsets:none
+                                                                    controlsVisible:YES
+                                                                          menuFrame:preferred
+                                                                        menuVisible:YES
+                                                                       netplayFrame:portraitNetplay
+                                                                     netplayVisible:YES];
+  CHECK(Same(portraitPerf, LibretroRectMake(portraitNetplay.x - 8 - 44, 6, 44, 40)) &&
+            !Near(portraitPerf, portraitNetplay, LibretroMenuButtonClearance) &&
+            !Near(portraitPerf, preferred, LibretroMenuButtonClearance),
+        @"portrait with netplay visible: performance shifts left of netplay without overlap %@",
+        Describe(portraitPerf));
+
+  LibretroRect portraitPerfHiddenNetplay = [LibretroChromeLayout performanceButtonFrameForLayout:nil
+                                                                                        viewSize:view
+                                                                                      safeInsets:none
+                                                                                 controlsVisible:YES
+                                                                                       menuFrame:preferred
+                                                                                     menuVisible:YES
+                                                                                    netplayFrame:portraitNetplay
+                                                                                  netplayVisible:NO];
+  CHECK(Same(portraitPerfHiddenNetplay, LibretroRectMake(346 - 8 - 44, 6, 44, 40)),
+        @"portrait with netplay hidden: performance keeps its original slot beside menu %@",
+        Describe(portraitPerfHiddenNetplay));
 }
 
 static void TestControlsEditor(NSString *work) {

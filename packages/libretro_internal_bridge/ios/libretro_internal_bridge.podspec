@@ -24,7 +24,10 @@ The playlist settings can query each core's compiled name and version.
                        'ThirdParty/libchdr/deps/zstd-1.5.7/zstddeclib.c'
   s.public_header_files = 'Classes/LibretroInternalBridgePlugin.h'
   s.preserve_paths   = 'ThirdParty/**/*'
-  s.resource_bundles = { 'NeoStationCheats' => ['Resources/Cheats/*'] }
+  s.resource_bundles = {
+    'NeoStationCheats' => ['Resources/Cheats/*'],
+    'LibretroNetplayAssets' => ['Resources/Netplay/*'],
+  }
   s.dependency 'Flutter'
   s.dependency 'achievement_translation'
   s.dependency 'retro_achievements_session'

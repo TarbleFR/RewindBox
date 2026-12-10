@@ -7,8 +7,10 @@ import 'package:flutter/material.dart';
 import '../l10n/libretro_locale.dart';
 import '../l10n/texture_catalog_locale.dart';
 import '../services/texture_catalog_service.dart';
+import '../models/game_model.dart';
 import '../models/system_model.dart';
 import '../screens/libretro/libretro_library_actions.dart';
+import '../screens/libretro/libretro_netplay_screen.dart';
 import '../screens/libretro/libretro_skin_manager_screen.dart';
 import '../services/libretro_core_catalog.dart';
 import '../services/libretro_internal_service.dart';
@@ -31,6 +33,9 @@ class LibretroInternalPlaylistActions extends StatefulWidget {
     this.embedded = false,
     this.copyRetroArch,
     this.open3dsImport,
+    this.gamesProvider,
+    this.selectedGameProvider,
+    this.openNetplay,
   });
 
   /// System of the playlist. A copy named after an alias folder during a
@@ -61,6 +66,15 @@ class LibretroInternalPlaylistActions extends StatefulWidget {
   /// [openLibretro3dsImport] by default.
   final Future<void> Function(BuildContext context)? open3dsImport;
 
+  /// Games currently loaded in the playlist, passed to [LibretroNetplayScreen].
+  final List<GameModel> Function()? gamesProvider;
+
+  /// Currently selected game in the playlist (default for Netplay host tab).
+  final GameModel? Function()? selectedGameProvider;
+
+  /// Opens the Netplay hub (tests); pushes [LibretroNetplayScreen] by default.
+  final Future<void> Function(BuildContext context)? openNetplay;
+
   @override
   State<LibretroInternalPlaylistActions> createState() =>
       _LibretroInternalPlaylistActionsState();
@@ -88,6 +102,29 @@ class _LibretroInternalPlaylistActionsState
       await Navigator.of(context).push(
         MaterialPageRoute<void>(
           builder: (_) => LibretroSkinManagerScreen(console: console),
+        ),
+      );
+    } finally {
+      if (mounted) _interaction(false);
+    }
+  }
+
+  Future<void> _openNetplay() async {
+    if (_console == null) return;
+    _interaction(true);
+    try {
+      final override = widget.openNetplay;
+      if (override != null) {
+        await override(context);
+        return;
+      }
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => LibretroNetplayScreen(
+            system: widget.system,
+            games: widget.gamesProvider?.call() ?? const <GameModel>[],
+            initialGame: widget.selectedGameProvider?.call(),
+          ),
         ),
       );
     } finally {
@@ -124,6 +161,10 @@ class _LibretroInternalPlaylistActionsState
 
   Future<void> _selected(String action) async {
     if (_busy) return;
+    if (action == 'netplay') {
+      await _openNetplay();
+      return;
+    }
     if (action == 'textures') {
       await _openTextures();
       return;
@@ -210,6 +251,26 @@ class _LibretroInternalPlaylistActionsState
         if (_console == _console3ds)
           PopupMenuItem(value: 'system3ds', child: Text(_t('import3dsSystem'))),
         PopupMenuItem(value: 'retroarch', child: Text(_t('importRetroArch'))),
+        if (_console != null)
+          PopupMenuItem(
+            value: 'netplay',
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Image.asset(
+                  LibretroNetplayScreen.iconAsset,
+                  width: 24,
+                  height: 12,
+                  color: Theme.of(context).colorScheme.onSurface,
+                  fit: BoxFit.contain,
+                  errorBuilder: (_, _, _) =>
+                      const Icon(Icons.sports_esports_rounded, size: 18),
+                ),
+                const SizedBox(width: 10),
+                Flexible(child: Text(_t('netplay'))),
+              ],
+            ),
+          ),
         if (_console != null)
           PopupMenuItem(value: 'skins', child: Text(_t('skins'))),
         if (TextureCatalogService.supports(widget.systemFolder))

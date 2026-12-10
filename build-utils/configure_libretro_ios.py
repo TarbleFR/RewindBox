@@ -79,6 +79,30 @@ def check_host_entitlements() -> list[str]:
     return sorted(REQUIRED_RUNTIME_ENTITLEMENTS)
 
 
+def configure_netplay_ats() -> None:
+    """Allow HTTP only for RetroArch's public Netplay lobby (lobby.libretro.com).
+
+    RetroArch's official lobby server serves HTTP port 80 only (no HTTPS
+    endpoint). Keep ATS strict globally and preserve existing policies such as
+    NSAllowsLocalNetworking.
+    """
+    info_path = RUNNER / 'Info.plist'
+    if not info_path.is_file():
+        raise SystemExit(f'Missing {info_path}')
+    info = plistlib.loads(info_path.read_bytes())
+    ats = info.setdefault('NSAppTransportSecurity', {})
+    if not isinstance(ats, dict):
+        raise SystemExit('Runner Info.plist NSAppTransportSecurity is not a dictionary')
+    domains = ats.setdefault('NSExceptionDomains', {})
+    if not isinstance(domains, dict):
+        raise SystemExit('Runner Info.plist NSExceptionDomains is not a dictionary')
+    domains['lobby.libretro.com'] = {
+        'NSExceptionAllowsInsecureHTTPLoads': True,
+        'NSIncludesSubdomains': False,
+    }
+    info_path.write_bytes(plistlib.dumps(info, sort_keys=False))
+
+
 def configure_helper_files() -> None:
     HELPER.mkdir(parents=True, exist_ok=True)
     for name in HELPER_FILES:
@@ -308,6 +332,7 @@ def main(argv=None) -> int:
     if not STIK.is_file():
         raise SystemExit(f'StikJIT device framework missing: {STIK}')
     entitlements = check_host_entitlements()
+    configure_netplay_ats()
     configure_helper_files()
     configure_podfile()
     configure_xcode_project()
