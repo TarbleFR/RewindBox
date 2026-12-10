@@ -3,7 +3,6 @@ import 'package:material_symbols_icons/symbols.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
 import 'package:flutter_localization/flutter_localization.dart';
 import 'package:neostation/l10n/app_locale.dart';
-import '../../../widgets/glass/glass_surface.dart';
 
 class AccountContent extends StatelessWidget {
   final bool isContentFocused;
@@ -164,38 +163,26 @@ class AccountContent extends StatelessWidget {
   Widget _buildLogoutButton(BuildContext context, ThemeData theme) {
     final selected = isContentFocused && selectedContentIndex == 0;
     return Container(
+      padding: EdgeInsets.all(4.r),
       decoration: BoxDecoration(
+        color: selected ? theme.colorScheme.onSurface : Colors.transparent,
         borderRadius: BorderRadius.circular(8.r),
-        border: Border.all(
-          color: selected ? theme.colorScheme.primary : Colors.transparent,
-          width: 2.r,
-        ),
       ),
       child: IconButton(
         onPressed: onLogout,
         icon: Icon(
           Symbols.logout_rounded,
           size: 20.r,
-          color: theme.colorScheme.error,
+          color: selected ? theme.colorScheme.surface : theme.colorScheme.error,
         ),
         tooltip: AppLocale.disconnectAccount.getString(context),
       ),
     );
   }
 
-  /// Bubble fill from the theme's glass tokens (these helpers receive the
-  /// ThemeData rather than a BuildContext).
-  Color _bubbleFill(ThemeData theme) {
-    final glass =
-        theme.extension<LiquidGlassTheme>() ?? LiquidGlassTheme.standard;
-    return glass
-        .surfaceColor(theme)
-        .withValues(alpha: glass.fillAlpha(theme, GlassRole.bubble));
-  }
-
   BoxDecoration _cardDecoration(ThemeData theme) {
     return BoxDecoration(
-      color: _bubbleFill(theme),
+      color: theme.cardColor.withValues(alpha: 0.25),
       borderRadius: BorderRadius.circular(12.r),
       border: Border.all(
         color: theme.colorScheme.primary.withValues(alpha: 0.15),
@@ -247,7 +234,7 @@ class AccountContent extends StatelessWidget {
     return Container(
       padding: EdgeInsets.all(12.r),
       decoration: BoxDecoration(
-        color: _bubbleFill(theme),
+        color: theme.cardColor.withValues(alpha: 0.25),
         borderRadius: BorderRadius.circular(12.r),
         border: Border.all(
           color: theme.colorScheme.primary.withValues(alpha: 0.15),

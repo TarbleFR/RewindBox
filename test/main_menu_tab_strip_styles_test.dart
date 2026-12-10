@@ -141,9 +141,19 @@ void main() {
     await tester.binding.setSurfaceSize(const Size(844, 390));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     final blurLayer = find.byKey(const ValueKey('main-menu-capsule-blur'));
-    await pump(tester, const InterfaceStyleSettings(), labels: false);
+    await pump(
+      tester,
+      InterfaceStyleSettings.presetFor(InterfaceStyle.liquidGlass),
+      labels: false,
+    );
     expect(blurLayer, findsOneWidget);
-    await pump(tester, const InterfaceStyleSettings(blur: 0), labels: false);
+    await pump(
+      tester,
+      InterfaceStyleSettings.presetFor(
+        InterfaceStyle.liquidGlass,
+      ).copyWith(blur: 0),
+      labels: false,
+    );
     expect(blurLayer, findsNothing);
     await pump(
       tester,
@@ -153,7 +163,11 @@ void main() {
     expect(blurLayer, findsNothing);
     await pump(
       tester,
-      const InterfaceStyleSettings(tabBarStyle: TabBarStyle.classic),
+      const InterfaceStyleSettings(
+        style: InterfaceStyle.liquidGlass,
+        tabBarStyle: TabBarStyle.classic,
+        blur: 0.5,
+      ),
       labels: false,
     );
     expect(blurLayer, findsNothing, reason: 'the classic bar is a flat strip');
@@ -241,7 +255,11 @@ void main() {
   testWidgets('LB/RB glyphs follow their own switch', (tester) async {
     await tester.binding.setSurfaceSize(const Size(844, 390));
     addTearDown(() => tester.binding.setSurfaceSize(null));
-    await pump(tester, const InterfaceStyleSettings(), labels: false);
+    await pump(
+      tester,
+      const InterfaceStyleSettings(showTabBumpers: false),
+      labels: false,
+    );
     expect(find.byType(BumperGlyph), findsNothing);
     await pump(
       tester,

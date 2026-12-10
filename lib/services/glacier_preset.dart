@@ -88,48 +88,17 @@ abstract final class GlacierPreset {
       savedThemeName != 'system' ||
       savedSystemArt.isNotEmpty;
 
-  /// Called once before [ThemeProvider.create]: a new installation starts
-  /// on Glacier (the classic look is remembered as the previous one); an
-  /// update keeps everything. Returns whether Glacier was applied.
+  /// Called once before [ThemeProvider.create]: keeps the restored classic
+  /// RewindBox HUD on both new installations and updates. Glacier remains
+  /// available as a one-tap preset in Settings › Themes ([apply]).
   static Future<bool> applyDefaultForNewInstall(ConfigModel config) async {
     try {
       final prefs = await SharedPreferences.getInstance();
       if (prefs.containsKey(decisionKey)) return false;
-      final hasStyle = prefs.containsKey(
-        ThemeProvider.interfaceStylePreferenceKey,
-      );
-      final savedTheme = await ConfigRepository.getThemeName();
-      final savedArt = await ConfigRepository.getActiveTheme();
-      if (isExistingInstall(
-        config: config,
-        hasInterfaceStyle: hasStyle,
-        savedThemeName: savedTheme,
-        savedSystemArt: savedArt,
-      )) {
-        await prefs.setString(decisionKey, 'kept');
-        return false;
-      }
-      await prefs.setString(
-        previousKey,
-        jsonEncode(
-          GlacierPreviousLook(
-            themeName: savedTheme,
-            interfaceStyle: InterfaceStyleSettings.defaults.encode(),
-            systemArt: savedArt,
-          ).toJson(),
-        ),
-      );
-      await prefs.setString(
-        ThemeProvider.interfaceStylePreferenceKey,
-        interfaceSettings().encode(),
-      );
-      await ConfigRepository.updateThemeName(themeName);
-      // Installed by NeoAssetsProvider.init before it is published.
-      await ConfigRepository.updateActiveTheme(BundledSystemArt.folder);
-      await prefs.setString(decisionKey, 'applied');
-      return true;
+      await prefs.setString(decisionKey, 'kept');
+      return false;
     } catch (e) {
-      _log.e('Glacier default look not applied: $e');
+      _log.e('Glacier default decision not recorded: $e');
       return false;
     }
   }

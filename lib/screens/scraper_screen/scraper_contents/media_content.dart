@@ -8,7 +8,7 @@ import '../../settings_screen/new_settings_options/settings_title.dart';
 
 import 'package:neostation/widgets/custom_toggle_switch.dart';
 import 'package:neostation/utils/adaptive_scroll.dart';
-import '../../../widgets/glass/glass_surface.dart';
+import '../../settings_screen/new_settings_options/widgets/setting_row.dart';
 
 class MediaContent extends StatefulWidget {
   final bool isContentFocused;
@@ -143,71 +143,27 @@ class MediaContentState extends State<MediaContent> {
             final isFocused =
                 widget.isContentFocused && widget.selectedContentIndex == index;
 
-            return Container(
+            return Padding(
               key: _itemKeys[index],
-              padding: EdgeInsets.only(
-                left: 12.r,
-                right: 12.r,
-                top: 6.r,
-                bottom: 6.r,
-              ),
-              decoration: BoxDecoration(
-                color: LiquidGlassTheme.of(
-                  context,
-                ).fill(context, GlassRole.bubble),
-                borderRadius: BorderRadius.circular(8.r),
-                border: Border.all(
-                  color: isFocused
-                      ? theme.colorScheme.primary
-                      : Colors.transparent,
-                  width: 2,
+              padding: EdgeInsets.only(bottom: 8.r),
+              child: SettingRow(
+                focused: isFocused,
+                title: _title(key, context),
+                subtitle: _description(key, context),
+                onTap: () => selectItem(index),
+                trailing: CustomToggleSwitch(
+                  value: isChecked,
+                  onChanged: (value) {
+                    final types = List<String>.from(widget.enabledTypes);
+                    if (value) {
+                      if (!types.contains(key)) types.add(key);
+                    } else {
+                      types.remove(key);
+                    }
+                    widget.onEnabledTypesChanged(types);
+                  },
+                  activeColor: theme.colorScheme.primary,
                 ),
-              ),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          _title(key, context),
-                          style: theme.textTheme.bodyLarge?.copyWith(
-                            fontSize: 12.r,
-                            fontWeight: FontWeight.w500,
-                            color: isFocused
-                                ? theme.colorScheme.primary
-                                : theme.colorScheme.onSurface,
-                          ),
-                        ),
-                        SizedBox(height: 4.r),
-                        Text(
-                          _description(key, context),
-                          style: theme.textTheme.bodyMedium?.copyWith(
-                            fontSize: 9.r,
-                            color: theme.colorScheme.onSurface.withValues(
-                              alpha: 0.6,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  CustomToggleSwitch(
-                    value: isChecked,
-                    onChanged: (value) {
-                      final types = List<String>.from(widget.enabledTypes);
-                      if (value) {
-                        types.add(key);
-                      } else {
-                        types.remove(key);
-                      }
-                      widget.onEnabledTypesChanged(types);
-                    },
-                    activeColor: theme.colorScheme.primary,
-                  ),
-                ],
               ),
             );
           }),

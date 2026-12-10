@@ -59,9 +59,13 @@ abstract class _AmbientMusicRowState<T extends _AmbientMusicRow>
 
   String text(String key) => AmbientMusicLocale.text(context, key);
 
+  Color get rowInk => widget.focused
+      ? Theme.of(context).colorScheme.surface
+      : Theme.of(context).colorScheme.onSurface;
+
   TextStyle? get muted => Theme.of(context).textTheme.bodyMedium?.copyWith(
     fontSize: 9.r,
-    color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.6),
+    color: rowInk.withValues(alpha: widget.focused ? 0.72 : 0.6),
   );
 }
 
@@ -182,7 +186,10 @@ class _AmbientMusicVolumeRowState
                 divisions: 19,
                 label: label,
                 semanticFormatterCallback: (_) => label,
-                activeColor: theme.colorScheme.primary,
+                activeColor: widget.focused
+                    ? theme.colorScheme.surface
+                    : theme.colorScheme.primary,
+                inactiveColor: rowInk.withValues(alpha: 0.25),
                 onChanged: (value) =>
                     unawaited(service.setVolume(value, persist: false)),
                 onChangeEnd: (value) => unawaited(service.setVolume(value)),

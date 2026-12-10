@@ -37,17 +37,19 @@ void main() {
       expect(composed.bottomSheetTheme.backgroundColor, isNotNull);
       expect(composed.cardTheme.elevation, 0);
       expect(composed.inputDecorationTheme.filled, isTrue);
-      // The dialog surface is translucent, never fully opaque.
+      // The dialog surface stays inside its readable matte/translucent range.
       final alpha = composed.dialogTheme.backgroundColor!.a;
-      expect(alpha, inInclusiveRange(0.5, 0.95), reason: entry.key);
+      expect(alpha, inInclusiveRange(0.5, 0.97), reason: entry.key);
     }
   });
 
   test(
-    'the default settings reproduce the historical ChromeSurface values',
+    'the Liquid Glass preset reproduces the historical ChromeSurface values',
     () {
       final dark = palettes['dark']!;
-      final glass = const LiquidGlassTheme();
+      final glass = LiquidGlassTheme(
+        settings: InterfaceStyleSettings.presetFor(InterfaceStyle.liquidGlass),
+      );
       expect(glass.fillAlpha(dark, GlassRole.panel), closeTo(0.48, 1e-9));
       expect(glass.fillAlpha(dark, GlassRole.rail), closeTo(0.52, 1e-9));
       expect(glass.fillAlpha(dark, GlassRole.modal), closeTo(0.60, 1e-9));
@@ -124,7 +126,12 @@ void main() {
         isFalse,
       );
       expect(
-        const LiquidGlassTheme(blurBudget: 0.5).blurScale,
+        LiquidGlassTheme(
+          settings: InterfaceStyleSettings.presetFor(
+            InterfaceStyle.liquidGlass,
+          ),
+          blurBudget: 0.5,
+        ).blurScale,
         closeTo(0.5, 1e-9),
       );
     },
@@ -164,7 +171,12 @@ void main() {
         0,
       );
       expect(
-        const LiquidGlassTheme(depthBudget: 0.5).depthScale,
+        LiquidGlassTheme(
+          settings: InterfaceStyleSettings.presetFor(
+            InterfaceStyle.liquidGlass,
+          ),
+          depthBudget: 0.5,
+        ).depthScale,
         closeTo(0.5, 1e-9),
       );
       // Density ordering holds without ScreenUtil: compare the unscaled design.

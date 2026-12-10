@@ -5,9 +5,11 @@ import 'package:flutter/material.dart';
 
 import 'package:neostation/services/game_box/game_box_art_fit.dart';
 import 'package:neostation/services/game_box/game_box_profile.dart';
+import 'package:neostation/services/physical_media/physical_media_resolver.dart';
 import 'package:neostation/widgets/game_box/game_box_geometry.dart';
 import 'package:neostation/widgets/game_box/game_box_spine_design.dart';
 import 'package:neostation/widgets/game_box/game_box_surfaces.dart';
+import 'package:neostation/widgets/physical_media/physical_media_widget.dart';
 
 /// Images and texts shown on a box.
 ///
@@ -49,9 +51,14 @@ class GameBoxArt {
     this.spineAspect,
     this.spineFit = GameBoxSpineFit.trimFold,
     this.gameLogo,
+    this.physicalMedia,
   });
 
   final String title;
+
+  /// The game's resolved original physical medium (cartridge, game card, CD,
+  /// DVD, GameCube mini-DVD, Dreamcast GD-ROM, PSP UMD, Blu-ray, etc.).
+  final PhysicalMediaIdentity? physicalMedia;
 
   /// The game's own logo (the scraped "wheel"), printed on a spine drawn
   /// from its platform's template when that template takes it (§ 27).
@@ -140,6 +147,7 @@ class GameBoxArt {
     ImageProvider? front,
     Rect? backWindow,
     Rect? frontWindow,
+    PhysicalMediaIdentity? physicalMedia,
   }) =>
       GameBoxArt(
         title: title,
@@ -169,6 +177,7 @@ class GameBoxArt {
         spineAspect: spineAspect,
         spineFit: spineFit,
         gameLogo: gameLogo,
+        physicalMedia: physicalMedia ?? this.physicalMedia,
       );
 
   /// Proportions of the part of the front image that is the front.
@@ -466,13 +475,18 @@ class GameBoxScene extends StatelessWidget {
         final ridged = _plasticCase && !_clear && f.face.id.endsWith('.right') && f.face.width > 6;
         return _plasticEdge(ridged: ridged, mm: mm);
       case BoxSurface.interior:
+        final media = _resolvedPhysicalMedia;
         return CustomPaint(
           painter: GameBoxInteriorPainter(
             kind: _profile.caseKind,
             color: _profile.resolvedInteriorColor,
-            hub: _profile.disc != null,
-            teeth: _profile.disc != null && !(_profile.disc!.shell),
-            cardSlot: _profile.support == GameBoxSupportKind.card,
+            hub: media != null ? media.mediumKind.isOpticalOrUmd : _profile.disc != null,
+            teeth: media != null
+                ? media.mediumKind.isOpticalDisc
+                : (_profile.disc != null && !(_profile.disc!.shell)),
+            cardSlot: media != null
+                ? media.mediumKind == PhysicalMediumKind.gameCard
+                : _profile.support == GameBoxSupportKind.card,
           ),
         );
       case BoxSurface.lidInner:
@@ -776,7 +790,52 @@ class GameBoxScene extends StatelessWidget {
 
   // Support -------------------------------------------------------------------
 
+  /// Resolved original physical medium for this box. Uses the game-specific
+  /// identity from [art] or [model] when available, and otherwise derives the
+  /// platform's authentic default physical medium from [PhysicalMediaCatalog]
+  /// so generic placeholder supports are always replaced inside game boxes.
+  PhysicalMediaIdentity? get _resolvedPhysicalMedia {
+    if (_profile.support == GameBoxSupportKind.none) return null;
+    final explicit = art.physicalMedia ?? model.physicalMedia;
+    if (explicit != null) return explicit;
+    if (!PhysicalMediaCatalog.hasProfile(_profile.id)) return null;
+    final consoleProfile = PhysicalMediaCatalog.profileFor(_profile.id);
+    if (consoleProfile.defaultMedium == PhysicalMediumKind.digital) return null;
+    final policy = PhysicalMediaSourceRegistry.policyOf(
+      PhysicalMediaSourceId.proceduralGeneric,
+    );
+    return PhysicalMediaIdentity(
+      consoleProfile: consoleProfile,
+      consoleDisplayName: consoleProfile.displayName,
+      mediumKind: consoleProfile.defaultMedium,
+      mediumShape: consoleProfile.mediumShape,
+      isDigitalOnly: false,
+      editionLabel: consoleProfile.defaultMedium.shortBadge,
+      provenance: PhysicalMediaProvenance(
+        sourceId: PhysicalMediaSourceId.proceduralGeneric,
+        matchedBy: PhysicalMediaMatchBasis.platformDefault,
+        attribution: policy.attributionLine,
+        licenseSummary: policy.licenseSummary,
+        isGenericFallback: true,
+      ),
+    );
+  }
+
   Widget _supportFront() {
+    if (_profile.support == GameBoxSupportKind.none) {
+      return const SizedBox.shrink();
+    }
+    final media = _resolvedPhysicalMedia;
+    if (media != null) {
+      return PhysicalMediaWidget(
+        identity: media,
+        title: art.title,
+        artOverride: art.support,
+        useIdentityArt: false,
+        showShadow: false,
+        fillSurface: true,
+      );
+    }
     switch (_profile.support) {
       case GameBoxSupportKind.disc:
       case GameBoxSupportKind.miniDisc:
@@ -802,6 +861,69 @@ class GameBoxScene extends StatelessWidget {
   /// The back of the support, drawn (docs/game-box-3d.md § 30): no scan of
   /// it exists.
   Widget _supportBack(ProjectedFace f) {
+    if (_profile.support == GameBoxSupportKind.none) {
+      return const SizedBox.shrink();
+    }
+    final media = _resolvedPhysicalMedia;
+    if (media != null) {
+      final shape = media.mediumShape;
+      if (media.mediumKind.isOpticalOrUmd) {
+        final m = f.matrix.storage;
+        final isUmd = media.mediumKind == PhysicalMediumKind.umd;
+        return GameBoxDiscDataFace(
+          style: GameBoxDiscStyle(
+            id: shape.shapeId,
+            diameter: shape.widthMm,
+            hole: isUmd ? 11 : 15,
+            shell: isUmd,
+          ),
+          black: media.consoleProfile.id == 'ps1',
+          dataSurfaceColor: shape.dataSurfaceColor,
+          dualRingGdRom: shape.dualRingGdRom,
+          sheenAngle: -math.atan2(m[1], m[0]),
+        );
+      }
+      if (media.mediumKind.isCartridgeOrCard) {
+        final style = _profile.cartridge ??
+            GameBoxCartridgeStyle(
+              id: media.mediumKind == PhysicalMediumKind.huCard
+                  ? 'hucard'
+                  : (media.mediumKind == PhysicalMediumKind.gameCard
+                        ? 'ds'
+                        : media.consoleProfile.id),
+              width: shape.widthMm,
+              height: shape.heightMm,
+              thickness: shape.thicknessMm,
+              bodyColor: shape.bodyColor,
+              cornerRadius: shape.cornerRadiusMm,
+              cutCorner: shape.cutCorner,
+            );
+        return GameBoxCartridgeBack(
+          style: style,
+          bodyColorOverride: shape.bodyColor,
+          cutCornerOverride: shape.cutCorner,
+          rightLockTab: shape.rightLockTab,
+          topArch: shape.topArch,
+          isCardOverride: media.mediumKind == PhysicalMediumKind.gameCard,
+          isHuCardOverride: media.mediumKind == PhysicalMediumKind.huCard,
+        );
+      }
+      if (media.mediumKind == PhysicalMediumKind.floppyDisk) {
+        return const GameBoxMediaBack(kind: GameBoxSupportKind.floppy);
+      }
+      if (media.mediumKind == PhysicalMediumKind.cassette) {
+        return const GameBoxMediaBack(kind: GameBoxSupportKind.cassette);
+      }
+      return DecoratedBox(
+        decoration: BoxDecoration(
+          color: shape.bodyColor,
+          border: Border.all(
+            color: shape.accentColor.withValues(alpha: 0.45),
+            width: 1,
+          ),
+        ),
+      );
+    }
     switch (_profile.support) {
       case GameBoxSupportKind.disc:
       case GameBoxSupportKind.miniDisc:
@@ -828,9 +950,19 @@ class GameBoxScene extends StatelessWidget {
     }
   }
 
-  /// The rim of a disc (black on the first PlayStation), a UMD's shell, a
-  /// cartridge's plastic.
+  /// The rim of a disc (black on the first PlayStation, cobalt blue on PS2 CD),
+  /// a UMD's translucent shell, or a cartridge/card's authentic plastic.
   Color get _supportEdgeColor {
+    final media = _resolvedPhysicalMedia;
+    if (media != null) {
+      if (media.mediumKind == PhysicalMediumKind.umd) {
+        return const Color(0xFFDCE2EC);
+      }
+      if (media.mediumKind.isOpticalDisc) {
+        return media.mediumShape.dataSurfaceColor;
+      }
+      return media.mediumShape.bodyColor;
+    }
     final disc = _profile.disc;
     if (disc != null) {
       if (disc.shell) return const Color(0xFF2A2A30);

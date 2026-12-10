@@ -4,6 +4,7 @@ import 'dart:ui' show Offset, Rect, Size;
 import 'package:flutter/widgets.dart' show Matrix4;
 
 import 'package:neostation/services/game_box/game_box_profile.dart';
+import 'package:neostation/services/physical_media/physical_media_resolver.dart';
 
 /// A small 3D vector (millimetres or logical pixels).
 ///
@@ -476,7 +477,12 @@ class GameBoxBooklet {
 
 /// The model of one retail box: body, opening panel and support.
 class GameBoxModel {
-  GameBoxModel(this.profile, {this.booklet, this.cornerSegments = 8});
+  GameBoxModel(
+    this.profile, {
+    this.booklet,
+    this.cornerSegments = 8,
+    this.physicalMedia,
+  });
 
   final GameBoxProfile profile;
 
@@ -486,6 +492,12 @@ class GameBoxModel {
 
   /// The manual lying in the box, when the game has one.
   final GameBoxBooklet? booklet;
+
+  /// Resolved original physical medium of this game (cartridge, game card,
+  /// CD, DVD, GameCube mini-DVD, Dreamcast GD-ROM, PSP UMD, Blu-ray, etc.).
+  /// When provided, its exact physical dimensions and outline replace the
+  /// generic profile fallback inside the box.
+  final PhysicalMediaIdentity? physicalMedia;
 
   double get width => profile.width;
   double get height => profile.height;
@@ -828,6 +840,13 @@ class GameBoxModel {
 
   /// Size of the support face (mm) and whether it is round.
   (double, double, double, bool)? get supportSize {
+    if (profile.support == GameBoxSupportKind.none) return null;
+    final media = physicalMedia;
+    if (media != null) {
+      final s = media.mediumShape;
+      final round = media.mediumKind.isOpticalDisc;
+      return (s.widthMm, s.heightMm, s.thicknessMm, round);
+    }
     final cart = profile.cartridge;
     final disc = profile.disc;
     switch (profile.support) {
@@ -854,11 +873,16 @@ class GameBoxModel {
 
   /// Whether the support comes out of the box (cartridges) or stays in its
   /// slot (discs).
-  bool get supportLifts => switch (profile.support) {
-        GameBoxSupportKind.disc || GameBoxSupportKind.miniDisc || GameBoxSupportKind.umd => false,
-        GameBoxSupportKind.none => false,
-        _ => true,
-      };
+  bool get supportLifts {
+    if (profile.support == GameBoxSupportKind.none) return false;
+    final media = physicalMedia;
+    if (media != null) return !media.mediumKind.isOpticalOrUmd;
+    return switch (profile.support) {
+      GameBoxSupportKind.disc || GameBoxSupportKind.miniDisc || GameBoxSupportKind.umd => false,
+      GameBoxSupportKind.none => false,
+      _ => true,
+    };
+  }
 
   /// The support's size once fitted in the box: never larger than the box
   /// (wrong data, tiny jewel cases).
@@ -880,6 +904,12 @@ class GameBoxModel {
     final size = _fittedSupportSize;
     if (size == null || size.$4) return 0;
     final (sw, sh, _, _) = size;
+    final media = physicalMedia;
+    if (media != null) {
+      final s = media.mediumShape;
+      final radius = s.widthMm <= 0 ? 3.0 : s.cornerRadiusMm * sw / s.widthMm;
+      return radius.clamp(0.0, math.min(sw, sh) / 2).toDouble();
+    }
     final c = profile.cartridge;
     final radius = switch (profile.support) {
       GameBoxSupportKind.umd => 6.0,
@@ -918,9 +948,10 @@ class GameBoxModel {
     if (round) {
       sides.arc(Offset.zero, sw / 2, 0, 2 * math.pi, cornerSegments >= 8 ? 48 : 16, prefix: 'rim');
     } else {
-      final cut = (profile.cartridge?.cutCorner ?? false) && profile.support == GameBoxSupportKind.cartridge
-          ? math.max(r, sw * 0.12)
-          : 0.0;
+      final hasCutCorner = physicalMedia != null
+          ? physicalMedia!.mediumShape.cutCorner
+          : (profile.cartridge?.cutCorner ?? false) && profile.support == GameBoxSupportKind.cartridge;
+      final cut = hasCutCorner ? math.max(r, sw * 0.12) : 0.0;
       sides.roundedRect(sw, sh, r, cut: cut, segments: cornerSegments);
     }
     faces.addAll(sides.faces);

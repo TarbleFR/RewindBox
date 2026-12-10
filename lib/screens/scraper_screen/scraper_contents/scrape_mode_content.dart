@@ -7,7 +7,7 @@ import 'package:neostation/services/game_box/game_box_preferences.dart';
 import '../../settings_screen/new_settings_options/settings_title.dart';
 import 'package:neostation/widgets/custom_radio_button.dart';
 import 'package:neostation/widgets/custom_toggle_switch.dart';
-import '../../../widgets/glass/glass_surface.dart';
+import '../../settings_screen/new_settings_options/widgets/setting_row.dart';
 
 /// What the scraper's Start does (docs/game-box-3d.md § 18): the three
 /// modes, then whether the box faces still missing are also looked for on
@@ -115,48 +115,18 @@ class ScrapeModeContentState extends State<ScrapeModeContent> {
             );
           }),
           SizedBox(height: 4.r),
-          Container(
-            padding: EdgeInsets.symmetric(horizontal: 12.r, vertical: 6.r),
-            decoration: BoxDecoration(
-              color: LiquidGlassTheme.of(context).fill(context, GlassRole.bubble),
-              borderRadius: BorderRadius.circular(8.r),
-              border: Border.all(
-                color: toggleFocused ? theme.colorScheme.primary : Colors.transparent,
-                width: 2,
-              ),
+          SettingRow(
+            focused: toggleFocused,
+            title: GameBoxLocale.text(context, GameBoxLocale.scrapeExtraSources),
+            subtitle: GameBoxLocale.text(
+              context,
+              GameBoxLocale.scrapeExtraSourcesDesc,
             ),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        GameBoxLocale.text(context, GameBoxLocale.scrapeExtraSources),
-                        style: theme.textTheme.bodyLarge?.copyWith(
-                          fontSize: 12.r,
-                          fontWeight: FontWeight.w500,
-                          color: toggleFocused ? theme.colorScheme.primary : theme.colorScheme.onSurface,
-                        ),
-                      ),
-                      SizedBox(height: 4.r),
-                      Text(
-                        GameBoxLocale.text(context, GameBoxLocale.scrapeExtraSourcesDesc),
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          fontSize: 9.r,
-                          color: theme.colorScheme.onSurface.withValues(alpha: 0.6),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                CustomToggleSwitch(
-                  value: _extraSources,
-                  onChanged: _setExtraSources,
-                  activeColor: theme.colorScheme.primary,
-                ),
-              ],
+            onTap: () => _setExtraSources(!_extraSources),
+            trailing: CustomToggleSwitch(
+              value: _extraSources,
+              onChanged: _setExtraSources,
+              activeColor: theme.colorScheme.primary,
             ),
           ),
         ],

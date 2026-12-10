@@ -72,9 +72,13 @@ abstract class _ExternalDisplayRowState<T extends _ExternalDisplayRow>
 
   String text(String key) => ExternalDisplayLocale.text(context, key);
 
+  Color get rowInk => widget.focused
+      ? Theme.of(context).colorScheme.surface
+      : Theme.of(context).colorScheme.onSurface;
+
   TextStyle? get muted => Theme.of(context).textTheme.bodyMedium?.copyWith(
     fontSize: 9.r,
-    color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.6),
+    color: rowInk.withValues(alpha: widget.focused ? 0.72 : 0.6),
   );
 
   TextStyle? get warning => Theme.of(context).textTheme.bodyMedium?.copyWith(
@@ -92,7 +96,7 @@ abstract class _ExternalDisplayRowState<T extends _ExternalDisplayRow>
   TextStyle? get technical => Theme.of(context).textTheme.bodySmall?.copyWith(
     fontSize: 8.r,
     fontFamily: 'monospace',
-    color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.45),
+    color: rowInk.withValues(alpha: widget.focused ? 0.6 : 0.45),
   );
 
   Widget technicalLine(String code) => Text(

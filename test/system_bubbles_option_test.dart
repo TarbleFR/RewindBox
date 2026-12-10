@@ -15,7 +15,7 @@ import 'package:neostation/screens/systems_screen/my_systems_section/my_systems_
 import 'package:neostation/screens/systems_screen/my_systems_section/system_card.dart';
 import 'package:neostation/services/sfx_service.dart';
 import 'package:neostation/themes/liquid_glass_theme.dart';
-import 'package:neostation/widgets/neo_glass_bubble.dart';
+import 'package:neostation/widgets/neo_glass.dart';
 
 void main() {
   for (final bubbles in [true, false]) {
@@ -68,7 +68,15 @@ void main() {
               Positioned.fill(
                 child: IgnorePointer(
                   child: bubbles
-                      ? const NeoGlassBubble(child: SizedBox.expand())
+                      ? DecoratedBox(
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(
+                              color: Colors.amber,
+                              width: 2,
+                            ),
+                          ),
+                        )
                       : const SystemSelectionMarker(),
                 ),
               ),
@@ -133,14 +141,14 @@ void main() {
 
       final cardBubbles = find.descendant(
         of: find.byType(SystemCard),
-        matching: find.byType(NeoGlassBubble),
+        matching: find.byType(NeoGlassRim),
       );
       if (bubbles) {
         expect(cardBubbles, findsNWidgets(2));
         expect(find.byType(SystemSelectionMarker), findsNothing);
       } else {
         expect(cardBubbles, findsNothing);
-        expect(find.byType(NeoGlassBubble), findsNothing);
+        expect(find.byType(NeoGlassRim), findsNothing);
         // The discreet marker sits under the focused card, off the artwork
         // and off the console name.
         final marker = tester.getRect(

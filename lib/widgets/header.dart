@@ -20,7 +20,6 @@ import 'package:neostation/widgets/header_battery.dart';
 
 import 'header_layout.dart';
 
-import 'package:neostation/widgets/liquid_battery.dart';
 import 'package:neostation/widgets/liquid_motion_clock.dart';
 import 'package:neostation/l10n/liquid_motion_locale.dart';
 import 'package:ui_refresh_rate/ui_refresh_rate.dart';
@@ -223,7 +222,21 @@ class HeaderState extends State<Header> with WidgetsBindingObserver {
   }
 
   /// Resolves the appropriate Material Symbols battery icon based on charge
-  /// level and charging state.
+  /// level and charging state (matching upstream NeoStation).
+  IconData _getBatteryIconData(int level, bool charging) {
+    if (level == -1 || charging) {
+      return Symbols.battery_android_frame_bolt;
+    }
+
+    if (level >= 90) return Symbols.battery_android_frame_full;
+    if (level >= 75) return Symbols.battery_android_frame_6;
+    if (level >= 60) return Symbols.battery_android_frame_5;
+    if (level >= 45) return Symbols.battery_android_frame_4;
+    if (level >= 30) return Symbols.battery_android_frame_3;
+    if (level >= 15) return Symbols.battery_android_frame_2;
+    return Symbols.battery_android_frame_1;
+  }
+
   Color _getBatteryColor(dynamic customColors, int? level) {
     if (level == null || level == -1) {
       return customColors.batteryPower;
@@ -265,15 +278,14 @@ class HeaderState extends State<Header> with WidgetsBindingObserver {
     final row = Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        SizedBox(width: 6.r),
+        SizedBox(width: 8.r),
         if (battery.controller)
           Icon(Symbols.sports_esports, color: color, size: 16.r)
         else
-          LiquidBattery(
-            percent: battery.percent!,
-            charging: battery.charging,
-            width: 24.r,
-            height: 13.r,
+          Icon(
+            _getBatteryIconData(battery.percent ?? -1, battery.charging),
+            color: color,
+            size: 16.r,
           ),
         if (battery.controller && battery.charging)
           Icon(Symbols.bolt, color: color, size: 12.r),
@@ -316,6 +328,7 @@ class HeaderState extends State<Header> with WidgetsBindingObserver {
         child: ExcludeSemantics(child: row),
       ),
     );
+    final deviceColor = _getBatteryColor(customColors, _batteryLevel);
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -332,17 +345,21 @@ class HeaderState extends State<Header> with WidgetsBindingObserver {
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  SizedBox(width: 6.r),
-                  LiquidBattery(
-                    percent: _batteryLevel,
-                    charging: _deviceCharging,
-                    width: 24.r,
-                    height: 13.r,
+                  SizedBox(width: 8.r),
+                  Icon(
+                    _getBatteryIconData(_batteryLevel, _deviceCharging),
+                    color: deviceColor,
+                    size: 16.r,
                   ),
                   SizedBox(width: 4.r),
                   Text(
                     '$_batteryLevel%',
-                    style: TextStyle(color: color, fontSize: 12.r),
+                    style: TextStyle(
+                      color: deviceColor,
+                      fontSize: 12.r,
+                      fontWeight: FontWeight.w500,
+                      letterSpacing: 0.3.r,
+                    ),
                   ),
                 ],
               ),
@@ -420,7 +437,7 @@ class HeaderState extends State<Header> with WidgetsBindingObserver {
                     ).extension<CornerRadii>()?.radiusExternal ??
                     BorderRadius.circular(14),
                 padding: EdgeInsets.symmetric(
-                  horizontal: 6.r,
+                  horizontal: 10.r,
                   vertical: 4.r,
                 ),
                 boxShadow: [
@@ -439,8 +456,14 @@ class HeaderState extends State<Header> with WidgetsBindingObserver {
                   children: [
                     if (status.showNotifications) const NotificationBell(),
                     if (status.showClock && status.showNotifications)
-                      SizedBox(width: 8.r),
-                    if (status.showClock)
+                      SizedBox(width: 10.r),
+                    if (status.showClock) ...[
+                      Icon(
+                        Symbols.schedule,
+                        color: Theme.of(context).colorScheme.onSurface,
+                        size: 14.r,
+                      ),
+                      SizedBox(width: 4.r),
                       Text(
                         key: const ValueKey('header-clock'),
                         formatClockTime(
@@ -454,6 +477,7 @@ class HeaderState extends State<Header> with WidgetsBindingObserver {
                           letterSpacing: 0.3.r,
                         ),
                       ),
+                    ],
                     if (!_isTelevision)
                       ValueListenableBuilder<List<NeoPlayControllerBattery>>(
                         valueListenable:

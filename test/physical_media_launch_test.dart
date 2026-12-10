@@ -15,14 +15,17 @@ import 'package:neostation/providers/sqlite_config_provider.dart';
 import 'package:neostation/screens/game_screen/game_details_card/tabs/game_details_box2d_tab.dart';
 import 'package:neostation/screens/game_screen/my_games_grid.dart';
 import 'package:neostation/services/game_box/game_box_media.dart';
+import 'package:neostation/services/game_box/game_box_profile.dart';
 import 'package:neostation/services/game_launch_manager.dart';
 import 'package:neostation/services/physical_media/physical_media_database.dart';
 import 'package:neostation/services/physical_media/physical_media_resolver.dart';
 import 'package:neostation/services/sfx_service.dart';
 import 'package:neostation/themes/dark_theme.dart';
+import 'package:neostation/widgets/game_box/game_box_geometry.dart';
 import 'package:neostation/widgets/game_box/game_box_library.dart';
+import 'package:neostation/widgets/game_box/game_box_scene.dart';
+import 'package:neostation/widgets/game_box/game_box_surfaces.dart';
 import 'package:neostation/widgets/game_launch_dialog.dart';
-import 'package:neostation/widgets/physical_media/console_launch_stage.dart';
 import 'package:neostation/widgets/physical_media/physical_media_provenance_sheet.dart';
 import 'package:neostation/widgets/physical_media/physical_media_widget.dart';
 import 'package:path/path.dart' as p;
@@ -443,147 +446,179 @@ void main() {
     });
   });
 
-  group('Widgets & real launch path verification', () {
-    testWidgets('renders cartridge (N64), disc (GameCube), UMD (PSP), and missing console (Switch 2) animations', (tester) async {
-      final cases = [
-        (
-          _game(rom: 'mario64.z64', name: 'Super Mario 64', systemId: 'n64'),
-          _system('n64', 'Nintendo 64'),
-          'n64_topCartridgeSlot',
-        ),
-        (
-          _game(rom: 'melee [GALE01].rvz', name: 'Super Smash Bros. Melee', systemId: 'gc'),
-          _system('gc', 'Nintendo GameCube'),
-          'gc_topDiscLid',
-        ),
-        (
-          _game(rom: 'crisis [ULES-01044].cso', name: 'Crisis Core', systemId: 'psp'),
-          _system('psp', 'PlayStation Portable'),
-          'psp_umdRearDoor',
-        ),
-        (
-          _game(rom: 'mkw.nsp', name: 'Mario Kart World', systemId: 'switch2'),
-          _system('switch2', 'Nintendo Switch 2'),
-          'switch2_topCardSlot',
-        ),
-      ];
-
-      for (final (game, sys, keySuffix) in cases) {
-        await tester.pumpWidget(
-          wrap(
-            GameLaunchDialog(
-              game: game,
-              system: sys,
-              fileProvider: fp,
-              onGameClosed: () {},
-            ),
-          ),
-        );
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 350));
-        expect(
-          find.byKey(ValueKey('console_launch_stage_$keySuffix')),
-          findsOneWidget,
-          reason: keySuffix,
-        );
-        expect(find.byType(PhysicalMediaWidget), findsOneWidget);
-        expect(find.text(game.name), findsAtLeastNWidgets(1));
-        await tester.pumpWidget(const SizedBox());
-        await tester.pump();
-      }
-    });
-
-    testWidgets('uses short transition when Reduce Motion is enabled', (tester) async {
-      final gc = PhysicalMediaResolver.resolve(
-        game: _game(rom: 'windwaker [GZLP01].rvz', name: 'Wind Waker', systemId: 'gc'),
-        systemId: 'gc',
+  group('Widgets & 3D game box physical media integration', () {
+    testWidgets('restored classic GameLaunchDialog omits v910 launch animations and shows title', (tester) async {
+      final game = _game(
+        rom: 'mario64.z64',
+        name: 'Super Mario 64',
+        systemId: 'n64',
       );
-      expect(
-        gc.consoleProfile.totalDurationMs(reducedMotion: true, isDigitalOnly: false),
-        lessThan(400),
-      );
-      expect(
-        gc.consoleProfile.totalDurationMs(reducedMotion: false, isDigitalOnly: false),
-        greaterThan(700),
-      );
-
+      final sys = _system('n64', 'Nintendo 64');
       await tester.pumpWidget(
         wrap(
-          ConsoleLaunchStage(
-            identity: gc,
-            gameTitle: 'The Legend of Zelda: The Wind Waker',
-            statusText: '',
-            forceReducedMotion: true,
+          GameLaunchDialog(
+            game: game,
+            system: sys,
+            fileProvider: fp,
+            onGameClosed: () {},
           ),
-          disableAnimations: true,
         ),
       );
       await tester.pump();
-      await tester.pump(const Duration(milliseconds: 260));
-      expect(find.byType(PhysicalMediaWidget), findsOneWidget);
+      expect(find.byType(PhysicalMediaWidget), findsNothing);
+      expect(find.text('Super Mario 64'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
     });
 
-    testWidgets('shows launch error clearly and returns to library cleanly', (tester) async {
-      var closedCount = 0;
-      final navKey = GlobalKey<NavigatorState>();
-      await tester.pumpWidget(
-        MediaQuery(
-          data: const MediaQueryData(size: Size(1280, 720)),
-          child: ScreenUtilInit(
-            designSize: const Size(640, 360),
-            builder: (context, _) => MaterialApp(
-              navigatorKey: navKey,
-              locale: const Locale('fr'),
-              theme: darkTheme,
-              localizationsDelegates:
-                  FlutterLocalization.instance.localizationsDelegates,
-              supportedLocales: FlutterLocalization.instance.supportedLocales,
-              home: Scaffold(
-                body: Center(
-                  child: ElevatedButton(
-                    onPressed: () {
-                      navKey.currentState!.push(
-                        DialogRoute<void>(
-                          context: navKey.currentContext!,
-                          barrierDismissible: false,
-                          builder: (_) => GameLaunchDialog(
-                            game: _game(
-                              rom: 'broken.iso',
-                              name: 'Broken Title',
-                              systemId: 'ps3',
-                              titleId: 'BLES00932',
-                            ),
-                            system: _system('ps3', 'PlayStation 3'),
-                            fileProvider: fp,
-                            onGameClosed: () => closedCount++,
-                            initialErrorMessage: 'Firmware PS3 manquant',
-                            initialErrorDetails: 'PS3UPDAT.PUP introuvable',
-                          ),
-                        ),
-                      );
-                    },
-                    child: const Text('launch-broken'),
-                  ),
-                ),
+    testWidgets('3D GameBoxScene replaces generic supports with authentic physical media across consoles & editions', (tester) async {
+      final cases = [
+        (
+          'n64',
+          _game(rom: 'mario64.z64', name: 'Super Mario 64', systemId: 'n64'),
+          PhysicalMediumKind.cartridge,
+          false,
+        ),
+        (
+          'gc',
+          _game(rom: 'melee [GALE01].rvz', name: 'Super Smash Bros. Melee', systemId: 'gc'),
+          PhysicalMediumKind.miniDvd,
+          true,
+        ),
+        (
+          'dc',
+          _game(rom: 'sa2.gdi', name: 'Sonic Adventure 2', systemId: 'dc'),
+          PhysicalMediumKind.gdRom,
+          true,
+        ),
+        (
+          'psp',
+          _game(rom: 'crisis [ULES-01044].cso', name: 'Crisis Core', systemId: 'psp'),
+          PhysicalMediumKind.umd,
+          false,
+        ),
+        (
+          'ps2',
+          _game(
+            rom: 'Ridge Racer V (USA) [SLUS-20002].bin',
+            name: 'Ridge Racer V',
+            systemId: 'ps2',
+            titleId: 'SLUS-20002',
+          ),
+          PhysicalMediumKind.cd,
+          true,
+        ),
+        (
+          '3ds',
+          _game(rom: 'mk7.3ds', name: 'Mario Kart 7', systemId: '3ds'),
+          PhysicalMediumKind.gameCard,
+          false,
+        ),
+      ];
+
+      for (final (sysId, game, expectedKind, expectedRound) in cases) {
+        final identity = PhysicalMediaResolver.resolve(
+          game: game,
+          systemId: sysId,
+          fileProvider: fp,
+        );
+        expect(identity.mediumKind, expectedKind, reason: sysId);
+
+        final profile = GameBoxProfile.forSystem(sysId);
+        final model = GameBoxModel(profile, physicalMedia: identity);
+        final size = model.supportSize!;
+        expect(size.$4, expectedRound, reason: '$sysId round flag');
+        if (expectedKind == PhysicalMediumKind.miniDvd) {
+          expect(size.$1, closeTo(80.0, 0.5), reason: 'GameCube 80 mm mini-DVD');
+        } else if (expectedKind == PhysicalMediumKind.umd) {
+          expect(size.$1, closeTo(65.0, 0.5), reason: 'PSP UMD shell');
+        }
+
+        final open = BoxOpening(
+          lid: 1,
+          support: profile.caseKind == GameBoxCaseKind.cardboard ? 1 : 0,
+        );
+        final target = BoxProjector(
+          model: model,
+          viewport: const Size(400, 400),
+          pose: BoxPose.rest,
+          opening: open,
+        ).supportTakeTarget()!;
+        final heldFront = open.copyWith(
+          supportTake: 1,
+          supportTakeTarget: target,
+        );
+
+        await tester.pumpWidget(
+          wrap(
+            SizedBox(
+              width: 400,
+              height: 400,
+              child: GameBoxScene(
+                model: model,
+                art: GameBoxArt(title: game.name, physicalMedia: identity),
+                opening: heldFront,
               ),
             ),
           ),
-        ),
-      );
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('launch-broken'));
-      await tester.pumpAndSettle();
+        );
+        await tester.pump();
+        final mediaWidget = tester.widget<PhysicalMediaWidget>(
+          find.byType(PhysicalMediaWidget),
+        );
+        expect(mediaWidget.fillSurface, isTrue, reason: sysId);
+        expect(mediaWidget.identity.mediumKind, expectedKind, reason: sysId);
 
-      expect(find.text('Firmware PS3 manquant'), findsOneWidget);
-      expect(find.text('PS3UPDAT.PUP introuvable'), findsOneWidget);
-      final backBtn = find.byKey(const ValueKey('console_launch_back_to_library'));
-      expect(backBtn, findsOneWidget);
-
-      await tester.tap(backBtn);
-      await tester.pump(const Duration(seconds: 2));
-      await tester.pumpAndSettle();
-      expect(closedCount, 1);
-      expect(find.text('launch-broken'), findsOneWidget);
+        // Flip 180 degrees to verify authentic data-side / back-shell rendering.
+        final heldBack = heldFront.copyWith(
+          supportSpin: BoxM3.rotationY(3.141592653589793),
+        );
+        await tester.pumpWidget(
+          wrap(
+            SizedBox(
+              width: 400,
+              height: 400,
+              child: GameBoxScene(
+                model: model,
+                art: GameBoxArt(title: game.name, physicalMedia: identity),
+                opening: heldBack,
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        if (expectedKind.isOpticalOrUmd) {
+          final discBack = tester.widget<GameBoxDiscDataFace>(
+            find.byType(GameBoxDiscDataFace),
+          );
+          expect(
+            discBack.dataSurfaceColor,
+            identity.mediumShape.dataSurfaceColor,
+            reason: '$sysId authentic data side color',
+          );
+          expect(
+            discBack.dualRingGdRom,
+            expectedKind == PhysicalMediumKind.gdRom,
+            reason: '$sysId GD-ROM dual ring',
+          );
+        } else {
+          final cartBack = tester.widget<GameBoxCartridgeBack>(
+            find.byType(GameBoxCartridgeBack),
+          );
+          expect(
+            cartBack.bodyColorOverride,
+            identity.mediumShape.bodyColor,
+            reason: '$sysId authentic shell color',
+          );
+          expect(
+            cartBack.rightLockTab,
+            sysId == '3ds',
+            reason: '$sysId 3DS lock tab',
+          );
+        }
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump();
+      }
     });
 
     testWidgets('library Support style displays physical media & provenance sheet without breaking config', (tester) async {

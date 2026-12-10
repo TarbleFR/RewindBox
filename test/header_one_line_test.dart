@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:battery_plus_platform_interface/battery_plus_platform_interface.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:material_symbols_icons/symbols.dart';
 import 'package:flutter_localization/flutter_localization.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -15,6 +16,7 @@ import 'package:neostation/services/sfx_service.dart';
 import 'package:neostation/themes/app_themes.dart';
 import 'package:neostation/themes/liquid_glass_theme.dart';
 import 'package:neostation/widgets/header.dart';
+import 'package:neostation/widgets/liquid_battery.dart';
 import 'package:neostation/widgets/notification_bell.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -139,7 +141,11 @@ void main() {
   }
 
   for (final (name, settings) in [
-    ('Liquid Glass defaults', InterfaceStyleSettings.defaults),
+    ('Restored classic defaults', InterfaceStyleSettings.defaults),
+    (
+      'Liquid Glass preset',
+      InterfaceStyleSettings.presetFor(InterfaceStyle.liquidGlass),
+    ),
     (
       'classic bar, large icons and labels',
       const InterfaceStyleSettings(
@@ -219,13 +225,22 @@ void main() {
     await finish(tester);
   }, variant: ios);
 
-  testWidgets('the status pill shows only the elements the user keeps', (
+  testWidgets('the status pill uses NeoStation battery icon and respects toggles', (
     tester,
   ) async {
     await pumpHeader(tester, InterfaceStyleSettings.defaults);
     expect(find.byKey(const ValueKey('header-clock')), findsOneWidget);
     expect(find.byType(NotificationBell), findsOneWidget);
     expect(find.byKey(const ValueKey('header-device-battery')), findsOneWidget);
+    // Restored upstream NeoStation Material Symbols battery icon (55% => frame_4).
+    expect(find.byType(LiquidBattery), findsNothing);
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('header-device-battery')),
+        matching: find.byIcon(Symbols.battery_android_frame_4),
+      ),
+      findsOneWidget,
+    );
     final full = tester.getSize(find.byKey(const ValueKey('header-status')));
     await finish(tester);
 

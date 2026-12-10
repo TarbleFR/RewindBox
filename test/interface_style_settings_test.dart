@@ -6,26 +6,22 @@ import 'package:neostation/themes/interface_style.dart';
 void main() {
   const defaults = InterfaceStyleSettings.defaults;
 
-  test('every slider defaults to the designed midpoint', () {
-    for (final value in [
-      defaults.tabEffectIntensity,
-      defaults.glassIntensity,
-      defaults.transparency,
-      defaults.blur,
-      defaults.contrast,
-      defaults.cornerRadius,
-      defaults.depth,
-    ]) {
-      expect(value, 0.5);
-    }
-    expect(defaults.style, InterfaceStyle.liquidGlass);
-    expect(defaults.tabBarStyle, TabBarStyle.floating);
-    expect(defaults.tabIndicator, TabIndicatorStyle.lens);
+  test('defaults match the restored classic RewindBox / NeoStation HUD', () {
+    expect(defaults.tabEffectIntensity, 0.5);
+    expect(defaults.glassIntensity, 0.35);
+    expect(defaults.transparency, 0.3);
+    expect(defaults.blur, 0.0);
+    expect(defaults.contrast, 0.55);
+    expect(defaults.cornerRadius, 0.5);
+    expect(defaults.depth, 0.3);
+    expect(defaults.style, InterfaceStyle.neoStation);
+    expect(defaults.tabBarStyle, TabBarStyle.classic);
+    expect(defaults.tabIndicator, TabIndicatorStyle.solid);
     expect(defaults.tabLabels, TabLabelMode.hidden);
     expect(defaults.motion, MotionLevel.full);
-    // Status pill complete, theme accent, ring focus, no LB/RB glyphs, and
-    // floating side-menu bubbles (no panel) unless the user asks.
-    expect(defaults.showTabBumpers, isFalse);
+    // Restored classic HUD: LB/RB glyphs visible, full status pill, theme
+    // accent, ring focus, floating side-menu bubbles and system bubbles on.
+    expect(defaults.showTabBumpers, isTrue);
     expect(defaults.showClock, isTrue);
     expect(defaults.showNotifications, isTrue);
     expect(defaults.showDeviceBattery, isTrue);
@@ -33,7 +29,6 @@ void main() {
     expect(defaults.accent, AccentColor.theme);
     expect(defaults.focusIndicator, FocusIndicatorStyle.ring);
     expect(defaults.showSideMenuPanel, isFalse);
-    // The main menu keeps its Liquid Glass system bubbles unless turned off.
     expect(defaults.showSystemBubbles, isTrue);
   });
 
@@ -95,11 +90,11 @@ void main() {
         ).depth,
         1.0,
       );
-      expect(partial.style, InterfaceStyle.liquidGlass);
+      expect(partial.style, InterfaceStyle.neoStation);
       expect(partial.tabBarStyle, TabBarStyle.compact);
-      expect(partial.blur, 0.5);
+      expect(partial.blur, 0.0);
       expect(partial.depth, 1.0, reason: 'out-of-range numbers are clamped');
-      expect(partial.contrast, 0.5, reason: 'NaN keeps the default');
+      expect(partial.contrast, 0.55, reason: 'NaN keeps the default');
       // A version-1 preference (no new fields) and wrongly typed flags keep
       // the new defaults.
       final v1 = InterfaceStyleSettings.fromJson({
@@ -116,6 +111,25 @@ void main() {
       expect(v1.showSideMenuPanel, isFalse);
       // Saved before the option existed: the bubbles stay on.
       expect(v1.showSystemBubbles, isTrue);
+      // An untouched v2 Liquid Glass default migrates HUD fields to v3 while
+      // keeping personal status/accent/bubble toggles intact.
+      final migrated = InterfaceStyleSettings.fromJson({
+        'v': 2,
+        'style': 'liquidGlass',
+        'tabBarStyle': 'floating',
+        'tabIndicator': 'lens',
+        'showTabBumpers': false,
+        'showClock': false,
+        'accent': 'violet',
+        'showSystemBubbles': false,
+      });
+      expect(migrated.style, InterfaceStyle.neoStation);
+      expect(migrated.tabBarStyle, TabBarStyle.classic);
+      expect(migrated.tabIndicator, TabIndicatorStyle.solid);
+      expect(migrated.showTabBumpers, isTrue);
+      expect(migrated.showClock, isFalse);
+      expect(migrated.accent, AccentColor.violet);
+      expect(migrated.showSystemBubbles, isFalse);
     },
   );
 
@@ -127,7 +141,7 @@ void main() {
     ).normalized();
     expect(wild.transparency, 1);
     expect(wild.blur, 0);
-    expect(wild.depth, 0.5);
+    expect(wild.depth, defaults.depth);
   });
 
   test('a general style sets its surfaces, bar and motion, keeps the rest', () {
@@ -155,16 +169,16 @@ void main() {
     expect(minimal.blur, 0);
     expect(minimal.motion, MotionLevel.reduced);
     final classic = InterfaceStyleSettings.presetFor(InterfaceStyle.classic);
-    expect(classic.transparency, lessThan(defaults.transparency));
-    expect(classic.blur, lessThan(defaults.blur));
-    expect(classic.tabBarStyle, TabBarStyle.classic);
-    expect(classic.tabIndicator, TabIndicatorStyle.pill);
     final glass = InterfaceStyleSettings.presetFor(
       InterfaceStyle.liquidGlass,
       keep: classic,
     );
-    expect(glass.transparency, defaults.transparency);
-    expect(glass.blur, defaults.blur);
+    expect(classic.transparency, lessThan(glass.transparency));
+    expect(classic.blur, lessThan(glass.blur));
+    expect(classic.tabBarStyle, TabBarStyle.classic);
+    expect(classic.tabIndicator, TabIndicatorStyle.pill);
+    expect(glass.transparency, 0.5);
+    expect(glass.blur, 0.5);
     expect(glass.tabBarStyle, TabBarStyle.floating);
     expect(glass.tabIndicator, TabIndicatorStyle.lens);
 

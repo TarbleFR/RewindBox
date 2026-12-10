@@ -83,9 +83,12 @@ class _EmbeddedEnginesSettingRowState extends State<EmbeddedEnginesSettingRow> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     String text(String key) => ConsoleManagerLocale.text(context, key);
+    final rowInk = widget.focused
+        ? theme.colorScheme.surface
+        : theme.colorScheme.onSurface;
     final muted = theme.textTheme.bodyMedium?.copyWith(
       fontSize: 9.r,
-      color: theme.colorScheme.onSurface.withValues(alpha: 0.6),
+      color: rowInk.withValues(alpha: widget.focused ? 0.72 : 0.6),
     );
     final on = policy.useEmbedded;
     return SettingRow(

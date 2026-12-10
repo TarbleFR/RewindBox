@@ -8,7 +8,6 @@ import 'package:neostation/repositories/scraper_repository.dart';
 import 'package:neostation/widgets/custom_notification.dart';
 import 'package:neostation/services/logger_service.dart';
 import '../../settings_screen/new_settings_options/settings_title.dart';
-import '../../../widgets/glass/glass_surface.dart';
 
 class SystemsContent extends StatefulWidget {
   final bool isContentFocused;
@@ -405,13 +404,15 @@ class SystemsContentState extends State<SystemsContent> {
       child: Container(
         padding: EdgeInsets.all(4.r),
         decoration: BoxDecoration(
-          color: isEnabled
-              ? theme.cardColor.withValues(alpha: 0.6)
-              : theme.cardColor.withValues(alpha: 0.3),
+          color: isFocused
+              ? theme.colorScheme.onSurface
+              : (isEnabled
+                    ? theme.cardColor.withValues(alpha: 0.6)
+                    : theme.cardColor.withValues(alpha: 0.3)),
           borderRadius: BorderRadius.circular(8.r),
           border: Border.all(
             color: isFocused
-                ? theme.colorScheme.secondary
+                ? Colors.transparent
                 : isEnabled
                 ? Colors.greenAccent
                 : theme.colorScheme.outline.withValues(alpha: 0.1),
@@ -427,13 +428,15 @@ class SystemsContentState extends State<SystemsContent> {
               height: 24.r,
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
-                color: isEnabled
+                color: isFocused
+                    ? theme.colorScheme.surface.withValues(alpha: 0.15)
+                    : isEnabled
                     ? Colors.greenAccent.withValues(alpha: 0.25)
-                    : LiquidGlassTheme.of(
-                        context,
-                      ).fill(context, GlassRole.bubble),
+                    : theme.cardColor.withValues(alpha: 0.25),
                 border: Border.all(
-                  color: isEnabled
+                  color: isFocused
+                      ? theme.colorScheme.surface.withValues(alpha: 0.6)
+                      : isEnabled
                       ? Colors.greenAccent
                       : theme.colorScheme.outline.withValues(alpha: 0.4),
                   width: 1.5.r,
@@ -442,7 +445,9 @@ class SystemsContentState extends State<SystemsContent> {
               child: Center(
                 child: Icon(
                   isEnabled ? Symbols.check_rounded : Symbols.add_rounded,
-                  color: isEnabled
+                  color: isFocused
+                      ? theme.colorScheme.surface
+                      : isEnabled
                       ? Colors.greenAccent
                       : theme.colorScheme.onSurface.withValues(alpha: 0.5),
                   size: 14.r,
@@ -455,9 +460,11 @@ class SystemsContentState extends State<SystemsContent> {
             Text(
               system['name'].toString(),
               style: TextStyle(
-                color: theme.colorScheme.onSurface.withValues(
-                  alpha: isEnabled ? 0.9 : 0.5,
-                ),
+                color: isFocused
+                    ? theme.colorScheme.surface
+                    : theme.colorScheme.onSurface.withValues(
+                        alpha: isEnabled ? 0.9 : 0.5,
+                      ),
                 fontSize: 9.r,
                 fontWeight: isEnabled ? FontWeight.w600 : FontWeight.normal,
               ),

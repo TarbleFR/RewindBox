@@ -533,16 +533,31 @@ class _UmdShellPainter extends CustomPainter {
 /// screen); a mirror band and the clear hub surround the hole. A UMD shows
 /// it through its shell.
 class GameBoxDiscDataFace extends StatelessWidget {
-  const GameBoxDiscDataFace({super.key, required this.style, this.black = false, this.sheenAngle = 0});
+  const GameBoxDiscDataFace({
+    super.key,
+    required this.style,
+    this.black = false,
+    this.sheenAngle = 0,
+    this.dataSurfaceColor,
+    this.dualRingGdRom = false,
+  });
 
   final GameBoxDiscStyle style;
   final bool black;
   final double sheenAngle;
+  final Color? dataSurfaceColor;
+  final bool dualRingGdRom;
 
   @override
   Widget build(BuildContext context) {
     Widget disc = CustomPaint(
-      painter: _DiscDataPainter(holeFraction: style.hole / style.diameter, black: black, sheenAngle: sheenAngle),
+      painter: _DiscDataPainter(
+        holeFraction: style.hole / style.diameter,
+        black: black,
+        sheenAngle: sheenAngle,
+        dataSurfaceColor: dataSurfaceColor,
+        dualRingGdRom: dualRingGdRom,
+      ),
       child: const SizedBox.expand(),
     );
     if (style.shell) {
@@ -556,11 +571,19 @@ class GameBoxDiscDataFace extends StatelessWidget {
 }
 
 class _DiscDataPainter extends CustomPainter {
-  _DiscDataPainter({required this.holeFraction, required this.black, required this.sheenAngle});
+  _DiscDataPainter({
+    required this.holeFraction,
+    required this.black,
+    required this.sheenAngle,
+    this.dataSurfaceColor,
+    this.dualRingGdRom = false,
+  });
 
   final double holeFraction;
   final bool black;
   final double sheenAngle;
+  final Color? dataSurfaceColor;
+  final bool dualRingGdRom;
 
   static const _bands = [
     Color(0x00FFFFFF), Color(0x55FF5E7A), Color(0x55FFC94D), Color(0x5543D6A8), Color(0x553FA2FF), Color(0x55A66BFF),
@@ -574,6 +597,20 @@ class _DiscDataPainter extends CustomPainter {
     final r = size.shortestSide / 2;
     if (r <= 0) return;
     final rect = Rect.fromCircle(center: c, radius: r);
+    final surface = dataSurfaceColor;
+    final darkSurface = black || (surface != null && surface.computeLuminance() < 0.08);
+    final List<Color> gradientColors;
+    if (surface != null) {
+      gradientColors = [
+        Color.lerp(surface, Colors.white, darkSurface ? 0.14 : 0.22)!,
+        surface,
+        Color.lerp(surface, Colors.black, darkSurface ? 0.30 : 0.18)!,
+      ];
+    } else if (black) {
+      gradientColors = const [Color(0xFF2B2B33), Color(0xFF17171C), Color(0xFF0E0E12)];
+    } else {
+      gradientColors = const [Color(0xFFE4E8EE), Color(0xFFC6CCD4), Color(0xFFAEB5BF)];
+    }
     canvas.save();
     canvas.clipPath(Path()
       ..fillType = PathFillType.evenOdd
@@ -585,17 +622,34 @@ class _DiscDataPainter extends CustomPainter {
       r,
       Paint()
         ..shader = RadialGradient(
-          colors: black
-              ? const [Color(0xFF2B2B33), Color(0xFF17171C), Color(0xFF0E0E12)]
-              : const [Color(0xFFE4E8EE), Color(0xFFC6CCD4), Color(0xFFAEB5BF)],
+          colors: gradientColors,
           stops: const [0.35, 0.7, 1],
         ).createShader(rect),
     );
     // The rainbow of the tracks, turned with the light, fainter on black.
     final rainbow = Paint()
       ..shader = SweepGradient(colors: _bands, transform: GradientRotation(sheenAngle)).createShader(rect);
-    if (black) rainbow.color = const Color(0x99000000);
+    if (darkSurface) rainbow.color = const Color(0x99000000);
     canvas.drawCircle(c, r * 0.985, rainbow);
+    if (dualRingGdRom) {
+      // Signature Sega Dreamcast GD-ROM dual-density separation ring.
+      canvas.drawCircle(
+        c,
+        r * 0.52,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = math.max(1.0, r * 0.025)
+          ..color = const Color(0x55FFFFFF),
+      );
+      canvas.drawCircle(
+        c,
+        r * 0.50,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = math.max(0.6, r * 0.012)
+          ..color = const Color(0x33000000),
+      );
+    }
     // Outer edge, mirror band and clear hub.
     canvas.drawCircle(
       c,
@@ -603,9 +657,15 @@ class _DiscDataPainter extends CustomPainter {
       Paint()
         ..style = PaintingStyle.stroke
         ..strokeWidth = math.max(0.6, r * 0.016)
-        ..color = black ? const Color(0xFF3A3A44) : const Color(0xFF9EA6B1),
+        ..color = darkSurface
+            ? const Color(0xFF3A3A44)
+            : (surface != null ? Color.lerp(surface, Colors.black, 0.20)! : const Color(0xFF9EA6B1)),
     );
-    canvas.drawCircle(c, r * 0.39, Paint()..color = black ? const Color(0xFF34343C) : const Color(0xFFF1F3F6));
+    canvas.drawCircle(
+      c,
+      r * 0.39,
+      Paint()..color = darkSurface ? const Color(0xFF34343C) : const Color(0xFFF1F3F6),
+    );
     canvas.drawCircle(c, r * 0.31, Paint()..color = const Color(0xB3D3D8DE));
     canvas.drawCircle(
       c,
@@ -620,7 +680,11 @@ class _DiscDataPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_DiscDataPainter old) =>
-      old.holeFraction != holeFraction || old.black != black || old.sheenAngle != sheenAngle;
+      old.holeFraction != holeFraction ||
+      old.black != black ||
+      old.sheenAngle != sheenAngle ||
+      old.dataSurfaceColor != dataSurfaceColor ||
+      old.dualRingGdRom != dualRingGdRom;
 }
 
 /// The back of a cartridge or card (docs/game-box-3d.md § 30), drawn: no scan
@@ -628,18 +692,58 @@ class _DiscDataPainter extends CustomPainter {
 /// from behind (the Game Boy's cut corner on the left), a recessed panel, a
 /// screw, and the contacts where that family shows them; never a label.
 class GameBoxCartridgeBack extends StatelessWidget {
-  const GameBoxCartridgeBack({super.key, required this.style});
+  const GameBoxCartridgeBack({
+    super.key,
+    required this.style,
+    this.bodyColorOverride,
+    this.cutCornerOverride,
+    this.rightLockTab = false,
+    this.topArch = false,
+    this.isCardOverride,
+    this.isHuCardOverride,
+  });
 
   final GameBoxCartridgeStyle style;
+  final Color? bodyColorOverride;
+  final bool? cutCornerOverride;
+  final bool rightLockTab;
+  final bool topArch;
+  final bool? isCardOverride;
+  final bool? isHuCardOverride;
 
   @override
-  Widget build(BuildContext context) =>
-      CustomPaint(painter: _CartridgeBackPainter(style), child: const SizedBox.expand());
+  Widget build(BuildContext context) => CustomPaint(
+        painter: _CartridgeBackPainter(
+          style,
+          bodyColorOverride: bodyColorOverride,
+          cutCornerOverride: cutCornerOverride,
+          rightLockTab: rightLockTab,
+          topArch: topArch,
+          isCardOverride: isCardOverride,
+          isHuCardOverride: isHuCardOverride,
+        ),
+        child: const SizedBox.expand(),
+      );
 }
 
 class _CartridgeBackPainter extends CustomPainter {
-  _CartridgeBackPainter(this.style);
+  _CartridgeBackPainter(
+    this.style, {
+    this.bodyColorOverride,
+    this.cutCornerOverride,
+    this.rightLockTab = false,
+    this.topArch = false,
+    this.isCardOverride,
+    this.isHuCardOverride,
+  });
+
   final GameBoxCartridgeStyle style;
+  final Color? bodyColorOverride;
+  final bool? cutCornerOverride;
+  final bool rightLockTab;
+  final bool topArch;
+  final bool? isCardOverride;
+  final bool? isHuCardOverride;
 
   static const _cards = {'ds', '3ds', 'switch', 'switch2', 'vita'};
   static const _bareContacts = {'gb', 'gba', 'gg', 'lynx'};
@@ -647,51 +751,81 @@ class _CartridgeBackPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final rect = Offset.zero & size;
-    final radius = Radius.circular(size.width * style.cornerRadius / style.width);
+    final bodyColor = bodyColorOverride ?? style.bodyColor;
+    final cutCorner = cutCornerOverride ?? style.cutCorner;
+    final radius = Radius.circular(
+      style.width <= 0 ? size.width * 0.04 : size.width * style.cornerRadius / style.width,
+    );
     final body = Path();
-    if (style.cutCorner) {
-      // Seen from behind, the cut corner is at the bottom left.
+    if (cutCorner) {
+      // Seen from behind, the cut corner sits on the left edge.
       final cut = size.width * 0.12;
       body
-        ..moveTo(rect.left + radius.x, rect.top)
+        ..moveTo(rect.left + cut, rect.top)
         ..lineTo(rect.right - radius.x, rect.top)
         ..quadraticBezierTo(rect.right, rect.top, rect.right, rect.top + radius.y)
         ..lineTo(rect.right, rect.bottom - radius.y)
         ..quadraticBezierTo(rect.right, rect.bottom, rect.right - radius.x, rect.bottom)
-        ..lineTo(rect.left + cut, rect.bottom)
-        ..lineTo(rect.left, rect.bottom - cut)
-        ..lineTo(rect.left, rect.top + radius.y)
-        ..quadraticBezierTo(rect.left, rect.top, rect.left + radius.x, rect.top)
+        ..lineTo(rect.left + radius.x, rect.bottom)
+        ..quadraticBezierTo(rect.left, rect.bottom, rect.left, rect.bottom - radius.y)
+        ..lineTo(rect.left, rect.top + cut)
+        ..close();
+    } else if (rightLockTab) {
+      // Nintendo 3DS asymmetrical tab seen from behind (top-left protrusion).
+      final tabW = size.width * 0.11;
+      final tabH = size.height * 0.13;
+      body
+        ..moveTo(radius.x * 0.6, 0)
+        ..lineTo(size.width - radius.x, 0)
+        ..quadraticBezierTo(size.width, 0, size.width, radius.y)
+        ..lineTo(size.width, size.height - radius.y)
+        ..quadraticBezierTo(size.width, size.height, size.width - radius.x, size.height)
+        ..lineTo(tabW + radius.x, size.height)
+        ..quadraticBezierTo(tabW, size.height, tabW, size.height - radius.y)
+        ..lineTo(tabW, tabH)
+        ..lineTo(0, tabH)
+        ..lineTo(0, radius.y * 0.6)
+        ..quadraticBezierTo(0, 0, radius.x * 0.6, 0)
+        ..close();
+    } else if (topArch) {
+      final archY = size.height * 0.14;
+      body
+        ..moveTo(0, archY)
+        ..quadraticBezierTo(size.width / 2, -size.height * 0.04, size.width, archY)
+        ..lineTo(size.width, size.height - radius.y)
+        ..quadraticBezierTo(size.width, size.height, size.width - radius.x, size.height)
+        ..lineTo(radius.x, size.height)
+        ..quadraticBezierTo(0, size.height, 0, size.height - radius.y)
         ..close();
     } else {
       body.addRRect(RRect.fromRectAndRadius(rect, radius));
     }
-    final shell = _shade(style.bodyColor, 0.92);
+    final shell = _shade(bodyColor, 0.92);
     canvas.drawPath(body, Paint()..color = shell);
     canvas.drawPath(
       body,
       Paint()
         ..style = PaintingStyle.stroke
         ..strokeWidth = math.max(0.8, size.width * 0.008)
-        ..color = _shade(style.bodyColor, 0.68),
+        ..color = _shade(bodyColor, 0.68),
     );
-    final card = _cards.contains(style.id);
-    final hucard = style.id == 'hucard';
+    final card = isCardOverride ?? _cards.contains(style.id);
+    final hucard = isHuCardOverride ?? style.id == 'hucard';
     // A recessed panel moulded in the shell.
     final panel = Rect.fromLTRB(
-      size.width * 0.12,
+      size.width * (rightLockTab ? 0.18 : 0.12),
       size.height * (card ? 0.30 : 0.10),
       size.width * 0.88,
       size.height * (card ? 0.88 : 0.70),
     );
     final panelRadius = Radius.circular(size.width * 0.03);
-    canvas.drawRRect(RRect.fromRectAndRadius(panel, panelRadius), Paint()..color = _shade(style.bodyColor, 0.86));
+    canvas.drawRRect(RRect.fromRectAndRadius(panel, panelRadius), Paint()..color = _shade(bodyColor, 0.86));
     canvas.drawRRect(
       RRect.fromRectAndRadius(panel, panelRadius),
       Paint()
         ..style = PaintingStyle.stroke
         ..strokeWidth = math.max(0.6, size.width * 0.006)
-        ..color = _shade(style.bodyColor, 0.74),
+        ..color = _shade(bodyColor, 0.74),
     );
     final gold = Paint()..color = const Color(0xFFD2B04C);
     if (card || hucard) {
@@ -699,7 +833,8 @@ class _CartridgeBackPainter extends CustomPainter {
       final count = hucard ? 20 : 10;
       final top = hucard ? size.height * 0.86 : size.height * 0.06;
       final height = size.height * (hucard ? 0.09 : 0.16);
-      final left = size.width * 0.14, span = size.width * 0.72;
+      final left = size.width * (rightLockTab ? 0.18 : 0.14);
+      final span = size.width * (rightLockTab ? 0.68 : 0.72);
       final step = span / count;
       for (var i = 0; i < count; i++) {
         canvas.drawRRect(
@@ -716,16 +851,16 @@ class _CartridgeBackPainter extends CustomPainter {
     // handhelds, a dark slot hides them on the home consoles.
     final screw = Offset(size.width / 2, size.height * 0.78);
     final sr = size.width * 0.035;
-    canvas.drawCircle(screw, sr, Paint()..color = _shade(style.bodyColor, 0.6));
+    canvas.drawCircle(screw, sr, Paint()..color = _shade(bodyColor, 0.6));
     canvas.drawLine(
       screw - Offset(sr * 0.6, 0),
       screw + Offset(sr * 0.6, 0),
       Paint()
         ..strokeWidth = math.max(0.6, sr * 0.3)
-        ..color = _shade(style.bodyColor, 0.4),
+        ..color = _shade(bodyColor, 0.4),
     );
     final slot = Rect.fromLTRB(size.width * 0.1, size.height * 0.88, size.width * 0.9, size.height * 0.985);
-    canvas.drawRect(slot, Paint()..color = _shade(style.bodyColor, 0.35));
+    canvas.drawRect(slot, Paint()..color = _shade(bodyColor, 0.35));
     if (_bareContacts.contains(style.id)) {
       const count = 16;
       final step = slot.width / count;
@@ -739,7 +874,14 @@ class _CartridgeBackPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_CartridgeBackPainter old) => old.style != style;
+  bool shouldRepaint(_CartridgeBackPainter old) =>
+      old.style != style ||
+      old.bodyColorOverride != bodyColorOverride ||
+      old.cutCornerOverride != cutCornerOverride ||
+      old.rightLockTab != rightLockTab ||
+      old.topArch != topArch ||
+      old.isCardOverride != isCardOverride ||
+      old.isHuCardOverride != isHuCardOverride;
 }
 
 /// The back of a floppy disk or a cassette (§ 30), drawn and plain: the

@@ -1259,10 +1259,16 @@ class _SystemCardGridViewState extends State<SystemCardGridView> {
                 height: selHeight - 2.r,
                 child: IgnorePointer(
                   child: LiquidGlassTheme.of(context).settings.showSystemBubbles
-                      ? NeoGlassBubble(
-                          selected: true,
-                          radius: SystemCardCorners.bubble(context),
-                          child: const SizedBox.expand(),
+                      ? DecoratedBox(
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(
+                              SystemCardCorners.bubble(context),
+                            ),
+                            border: Border.all(
+                              color: Theme.of(context).colorScheme.secondary,
+                              width: 2.r,
+                            ),
+                          ),
                         )
                       : const SystemSelectionMarker(),
                 ),

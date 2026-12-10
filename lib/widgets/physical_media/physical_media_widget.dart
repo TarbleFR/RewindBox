@@ -22,6 +22,9 @@ class PhysicalMediaWidget extends StatelessWidget {
     this.compact = false,
     this.spinTurns = 0.0,
     this.showShadow = true,
+    this.artOverride,
+    this.useIdentityArt = true,
+    this.fillSurface = false,
   });
 
   final PhysicalMediaIdentity identity;
@@ -31,7 +34,22 @@ class PhysicalMediaWidget extends StatelessWidget {
   final double spinTurns;
   final bool showShadow;
 
+  /// Optional pre-decoded, validated image provider (used inside 3D game boxes
+  /// so the box's media checker and decode budgets stay authoritative).
+  final ImageProvider? artOverride;
+
+  /// Whether to load [PhysicalMediaIdentity.supportImagePath] when
+  /// [artOverride] is null.
+  final bool useIdentityArt;
+
+  /// When true, fills the caller's exact surface bounds without an extra
+  /// [AspectRatio] wrapper or secondary mini-disc scale reduction (the 3D
+  /// [GameBoxModel] face already carries the exact millimeter size).
+  final bool fillSurface;
+
   ImageProvider? _artProvider() {
+    if (artOverride != null) return artOverride;
+    if (!useIdentityArt) return null;
     final path = identity.supportImagePath;
     if (path == null || path.isEmpty) return null;
     final base = FileImage(File(path));
@@ -58,6 +76,7 @@ class PhysicalMediaWidget extends StatelessWidget {
           art: art,
           compact: compact,
           spinTurns: spinTurns,
+          fillSurface: fillSurface,
         ),
       PhysicalMediumKind.umd => _UmdShellView(
           identity: identity,
@@ -96,23 +115,29 @@ class PhysicalMediaWidget extends StatelessWidget {
         ),
     };
 
+    final body = showShadow
+        ? DecoratedBox(
+            decoration: BoxDecoration(
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: compact ? 0.22 : 0.34),
+                  blurRadius: compact ? 4 : 12,
+                  offset: Offset(0, compact ? 2 : 5),
+                ),
+              ],
+            ),
+            child: content,
+          )
+        : content;
+
+    if (fillSurface) {
+      return RepaintBoundary(child: body);
+    }
+
     return RepaintBoundary(
       child: AspectRatio(
         aspectRatio: identity.mediumShape.aspectRatio,
-        child: showShadow
-            ? DecoratedBox(
-                decoration: BoxDecoration(
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: compact ? 0.22 : 0.34),
-                      blurRadius: compact ? 4 : 12,
-                      offset: Offset(0, compact ? 2 : 5),
-                    ),
-                  ],
-                ),
-                child: content,
-              )
-            : content,
+        child: body,
       ),
     );
   }
@@ -657,6 +682,7 @@ class _OpticalDiscView extends StatelessWidget {
     required this.art,
     required this.compact,
     required this.spinTurns,
+    this.fillSurface = false,
   });
 
   final PhysicalMediaIdentity identity;
@@ -664,10 +690,13 @@ class _OpticalDiscView extends StatelessWidget {
   final ImageProvider? art;
   final bool compact;
   final double spinTurns;
+  final bool fillSurface;
 
   @override
   Widget build(BuildContext context) {
-    final scale = identity.mediumShape.discDiameterRatio.clamp(0.62, 1.0);
+    final scale = fillSurface
+        ? 1.0
+        : identity.mediumShape.discDiameterRatio.clamp(0.62, 1.0);
     return Center(
       child: FractionallySizedBox(
         widthFactor: scale,
