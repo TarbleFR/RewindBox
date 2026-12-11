@@ -1,5 +1,5 @@
 diff --git a/GLideN64/src/BufferCopy/ColorBufferToRDRAM.cpp b/GLideN64/src/BufferCopy/ColorBufferToRDRAM.cpp
-index 66c8f62..7b2c505 100644
+index 66c8f62..c012b49 100644
 --- a/GLideN64/src/BufferCopy/ColorBufferToRDRAM.cpp
 +++ b/GLideN64/src/BufferCopy/ColorBufferToRDRAM.cpp
 @@ -1,5 +1,8 @@
@@ -11,7 +11,16 @@ index 66c8f62..7b2c505 100644
  
  #include "ColorBufferToRDRAM.h"
  #include "WriteToRDRAM.h"
-@@ -184,6 +187,159 @@ u32 ColorBufferToRDRAM::_RGBAtoRGBA32(u32 _c, u32 x, u32 y) {
+@@ -112,6 +115,8 @@ bool ColorBufferToRDRAM::_prepareCopy(u32& _startAddress)
+ 		blitParams.readBuffer = readBuffer;
+ 		blitParams.drawBuffer = pBuffer->getColorFbFbo();
+ 		blitParams.mask = blitMask::COLOR_BUFFER;
++		gfxContext.bindFramebuffer(bufferTarget::DRAW_FRAMEBUFFER, pBuffer->getColorFbFbo());
++		gfxContext.invalidateFramebuffer(bufferTarget::DRAW_FRAMEBUFFER, bufferAttachment::COLOR_ATTACHMENT0);
+ 		wnd.getDrawer().blitOrCopyTexturedRect(blitParams);
+ 
+ 		gfxContext.bindFramebuffer(bufferTarget::READ_FRAMEBUFFER, pBuffer->getColorFbFbo());
+@@ -184,6 +189,159 @@ u32 ColorBufferToRDRAM::_RGBAtoRGBA32(u32 _c, u32 x, u32 y) {
  	return (c.r << 24) | (c.g << 16) | (c.b << 8) | c.a;
  }
  
@@ -171,7 +180,7 @@ index 66c8f62..7b2c505 100644
  void ColorBufferToRDRAM::_copy(u32 _startAddress, u32 _endAddress, bool _sync)
  {
  	const u32 stride = m_pCurFrameBuffer->m_width << m_pCurFrameBuffer->m_size >> 1;
-@@ -206,10 +362,16 @@ void ColorBufferToRDRAM::_copy(u32 _startAddress, u32 _endAddress, bool _sync)
+@@ -206,10 +364,16 @@ void ColorBufferToRDRAM::_copy(u32 _startAddress, u32 _endAddress, bool _sync)
  	if (pPixels == nullptr)
  		return;
  
@@ -189,7 +198,7 @@ index 66c8f62..7b2c505 100644
  	} else if (m_pCurFrameBuffer->m_size == G_IM_SIZ_16b) {
  		u32 *ptr_src = (u32*)pPixels;
  		u16 *ptr_dst = (u16*)(RDRAM + _startAddress);
-@@ -217,8 +379,15 @@ void ColorBufferToRDRAM::_copy(u32 _startAddress, u32 _endAddress, bool _sync)
+@@ -217,8 +381,15 @@ void ColorBufferToRDRAM::_copy(u32 _startAddress, u32 _endAddress, bool _sync)
  		if (gDP.m_subscreen) {
  			copyWhiteToRDRAM(m_pCurFrameBuffer);
  			gDP.m_subscreen = false;
@@ -232,10 +241,10 @@ index 05a62e5..0a78163 100644
  	return crc;
  }
 diff --git a/GLideN64/src/Combiner.cpp b/GLideN64/src/Combiner.cpp
-index 7cadc5e..ef60ec6 100644
+index 7cadc5e..55dd8cc 100644
 --- a/GLideN64/src/Combiner.cpp
 +++ b/GLideN64/src/Combiner.cpp
-@@ -1,12 +1,16 @@
+@@ -1,13 +1,19 @@
  #include <fstream>
  #include <functional>
  #include <cstring>
@@ -250,9 +259,12 @@ index 7cadc5e..ef60ec6 100644
 +#include "gSP.h"
 +#include "Textures.h"
  #include "Config.h"
++#include "DisplayWindow.h"
++#include "FrameBuffer.h"
  #include "PluginAPI.h"
  #include "RSP.h"
-@@ -288,12 +292,108 @@ void CombinerInfo::update()
+ #include "Graphics/Context.h"
+@@ -288,12 +294,173 @@ void CombinerInfo::update()
  //	}
  }
  
@@ -266,11 +278,76 @@ index 7cadc5e..ef60ec6 100644
 +		config.video.multisampling != 0 ||
 +		config.texture.bilinearMode != BILINEAR_STANDARD ||
 +		config.texture.enableHalosRemoval != 0 ||
-+		gDP.otherMode.cycleType >= G_CYC_COPY ||
++		gDP.otherMode.cycleType > G_CYC_COPY ||
 +		g_debugger.isDebugMode())
 +		return false;
 +
 +	TextureCache & cache = textureCache();
++	if (gDP.otherMode.cycleType == G_CYC_COPY) {
++		const gDPTile * pTile = gSP.textureTile[0];
++		const CachedTexture * pTexture = cache.current[0];
++		if (pTile == nullptr || pTexture == nullptr)
++			return false;
++		if (pTexture->frameBufferTexture != CachedTexture::fbNone ||
++			pTile->frameBufferAddress != 0u ||
++			!pTexture->isNormalCacheTex ||
++			pTexture->max_level != 0 ||
++			pTexture->mipmapAtlasWidth != 0 ||
++			pTexture->mipmapAtlasHeight != 0 ||
++			pTexture->offsetS != 0.0f ||
++			pTexture->offsetT != 0.0f)
++			return false;
++
++		const f32 texSizeS = pTexture->width * pTexture->hdRatioS;
++		const f32 texSizeT = pTexture->height * pTexture->hdRatioT;
++		if (texSizeS <= 0.0f || texSizeT <= 0.0f)
++			return false;
++		if (pTexture->bHDTexture && (texSizeS != floorf(texSizeS) || texSizeT != floorf(texSizeT)))
++			return false;
++
++		if (pTile->textureMode == TEXTUREMODE_BGIMAGE) {
++			if (dwnd().getDrawer().getDrawingState() != DrawingState::ScreenSpaceTriangle ||
++				gSP.bgImage.imageX != 0.0f ||
++				gSP.bgImage.width != pTexture->width ||
++				pTexture->width >= 1024u)
++				return false;
++			const FrameBuffer * fb = frameBufferList().getCurrent();
++			const f32 curScale = fb != nullptr ? fb->m_scale : std::max(dwnd().getScaleX(), 1.0f);
++			return (0.5f / std::max(curScale, 1.0f)) > 0.001f;
++		}
++
++		if (pTile->textureMode != TEXTUREMODE_NORMAL)
++			return false;
++
++		const f32 texWrapS = f32(1 << pTile->masks) * pTexture->hdRatioS;
++		const f32 texWrapT = f32(1 << pTile->maskt) * pTexture->hdRatioT;
++		const bool wrapTOk = (pTile->maskt == 0) || (texWrapT == texSizeT);
++		if (!wrapTOk)
++			return false;
++
++		if (pTile->masks != 0 && texWrapS == texSizeS)
++			return true;
++
++		if (pTile->masks == 0 &&
++			dwnd().getDrawer().getDrawingState() == DrawingState::TexRect &&
++			!gDP.lastTexRectInfo.flip &&
++			gDP.lastTexRectInfo.dsdx > 0.0f)
++		{
++			const bool isNativeRes = config.frameBufferEmulation.nativeResFactor == 1 && config.video.multisampling == 0;
++			f32 texCoordOffS = 0.0f;
++			if (!isNativeRes && config.frameBufferEmulation.nativeResFactor != 0)
++				texCoordOffS = (-0.5f / static_cast<f32>(config.frameBufferEmulation.nativeResFactor)) * gDP.lastTexRectInfo.dsdx;
++			const f32 shiftS = calcShiftScaleS(*pTile);
++			const f32 sMin = (gDP.lastTexRectInfo.s0 + texCoordOffS) * shiftS - pTile->fuls;
++			const f32 sMax = (gDP.lastTexRectInfo.s1 + texCoordOffS) * shiftS - pTile->fuls;
++			const FrameBuffer * fb = frameBufferList().getCurrent();
++			const f32 curScale = fb != nullptr ? fb->m_scale : std::max(dwnd().getScaleX(), 1.0f);
++			const f32 halfStep = (0.5f / std::max(curScale, 1.0f)) * gDP.lastTexRectInfo.dsdx * shiftS;
++			return sMin >= 0.0f && sMax < 1024.0f && (sMax - halfStep + 0.0002f) < f32(pTexture->width);
++		}
++		return false;
++	}
++
 +	const bool zeldaMonoTile0FB = (config.generalEmulation.hacks & hack_ZeldaMonochrome) != 0 &&
 +		cache.current[0] != nullptr &&
 +		cache.current[0]->frameBufferTexture != CachedTexture::fbNone;
@@ -364,7 +441,7 @@ index 7cadc5e..ef60ec6 100644
  	}
  	auto iter = m_combiners.find(key);
  	if (iter != m_combiners.end()) {
-@@ -308,6 +408,22 @@ void CombinerInfo::setCombine(u64 _mux )
+@@ -308,6 +475,22 @@ void CombinerInfo::setCombine(u64 _mux )
  
  void CombinerInfo::updateParameters()
  {
@@ -388,24 +465,39 @@ index 7cadc5e..ef60ec6 100644
  }
  
 diff --git a/GLideN64/src/CombinerKey.cpp b/GLideN64/src/CombinerKey.cpp
-index 9115832..dd0c66e 100644
+index 9115832..cae3bf7 100644
 --- a/GLideN64/src/CombinerKey.cpp
 +++ b/GLideN64/src/CombinerKey.cpp
-@@ -16,15 +16,20 @@ CombinerKey::CombinerKey(u64 _mux, bool _setModeBits)
+@@ -1,5 +1,6 @@
+ #include "Combiner.h"
+ #include "CombinerKey.h"
++#include "Config.h"
+ 
+ 
+ /*---------------CombinerKey-------------*/
+@@ -15,16 +16,25 @@ CombinerKey::CombinerKey(u64 _mux, bool _setModeBits)
+ 	// [1 - 2] cycle type
  	// [3 - 3] bi_lerp1
  	// [4 - 4] bi_lerp0
- 	// [5 - 5] is HWL supported
+-	// [5 - 5] is HWL supported
++	// [5 - 5] is HWL supported (when enableHWLighting != 0), OR usesNoiseDither (when enableHWLighting == 0 && enableDitheringPattern == 0)
 +	// [6 - 6] uses alpha discard (alphaCompare threshold/dither or cvgXAlpha)
 +	// [7 - 7] uses fast-tex specialized shader (set post-texture-update in CombinerInfo)
  	u32 flags = CombinerInfo::get().isRectMode() ? 1U : 0U;
  	const u32 cycleType = gDP.otherMode.cycleType;
  	const u32 bilerp = (gDP.otherMode.h >> 10) & 3;
- 	const u32 isHWLSupported = static_cast<u32>(GBI.isHWLSupported());
+-	const u32 isHWLSupported = static_cast<u32>(GBI.isHWLSupported());
++	u32 bit5 = static_cast<u32>(GBI.isHWLSupported());
++	if (config.generalEmulation.enableHWLighting == 0 && config.generalEmulation.enableDitheringPattern == 0) {
++		bit5 = (cycleType <= G_CYC_2CYCLE &&
++			(gDP.otherMode.colorDither == 2U || gDP.otherMode.alphaDither == 2U)) ? 1U : 0U;
++	}
 +	const u32 usesAlphaDiscard = (cycleType < G_CYC_FILL &&
 +		(((gDP.otherMode.alphaCompare & G_AC_THRESHOLD) != 0) || (gDP.otherMode.cvgXAlpha != 0))) ? 1U : 0U;
  	flags |= (cycleType << 1);
  	flags |= (bilerp << 3);
- 	flags |= (isHWLSupported << 5);
+-	flags |= (isHWLSupported << 5);
++	flags |= (bit5 << 5);
 +	flags |= (usesAlphaDiscard << 6);
  
 -	m_key.muxs0 |= (flags << 24);
@@ -413,10 +505,17 @@ index 9115832..dd0c66e 100644
  }
  
  CombinerKey::CombinerKey(const CombinerKey & _other)
-@@ -72,6 +77,30 @@ bool CombinerKey::isHWLSupported() const
+@@ -72,6 +82,37 @@ bool CombinerKey::isHWLSupported() const
  	return ((m_key.muxs0 >> 29) & 1) != 0;
  }
  
++bool CombinerKey::usesNoiseDither() const
++{
++	if (config.generalEmulation.enableDitheringPattern != 0 || config.generalEmulation.enableHWLighting != 0)
++		return true;
++	return ((m_key.muxs0 >> 29) & 1U) != 0;
++}
++
 +bool CombinerKey::usesAlphaDiscard() const
 +{
 +	return ((m_key.muxs0 >> 30) & 1U) != 0;
@@ -445,13 +544,15 @@ index 9115832..dd0c66e 100644
  {
  	_is.read(reinterpret_cast<char*>(&m_key.mux), sizeof(m_key.mux));
 diff --git a/GLideN64/src/CombinerKey.h b/GLideN64/src/CombinerKey.h
-index c50af5e..ef04a39 100644
+index c50af5e..80f6209 100644
 --- a/GLideN64/src/CombinerKey.h
 +++ b/GLideN64/src/CombinerKey.h
-@@ -20,6 +20,14 @@ public:
+@@ -20,6 +20,16 @@ public:
  
  	bool isHWLSupported() const;
  
++	bool usesNoiseDither() const;
++
 +	bool usesAlphaDiscard() const;
 +
 +	bool usesFastTex() const;
@@ -915,7 +1016,7 @@ index c817af3..6ff0598 100644
  	++m_buffersSwapCount;
  }
 diff --git a/GLideN64/src/FrameBuffer.cpp b/GLideN64/src/FrameBuffer.cpp
-index 68cf2bf..1d2d64e 100644
+index 68cf2bf..dbad86e 100644
 --- a/GLideN64/src/FrameBuffer.cpp
 +++ b/GLideN64/src/FrameBuffer.cpp
 @@ -2,6 +2,9 @@
@@ -928,16 +1029,40 @@ index 68cf2bf..1d2d64e 100644
  #include "FrameBuffer.h"
  #include "DepthBuffer.h"
  #include "N64.h"
-@@ -271,15 +274,18 @@ bool FrameBuffer::isValid(bool _forceCheck) const
+@@ -271,15 +274,41 @@ bool FrameBuffer::isValid(bool _forceCheck) const
  		const u32 ci_width_in_dwords = m_width >> (3 - m_size);
  		const u32 start = (m_startAddress >> 2) + static_cast<u32>(m_clearParams.uly) * ci_width_in_dwords;
  		const u32 * dst = pData + start;
 +		const u32 threshold = (m_endAddress - m_startAddress) / 400; // threshold level 1% of dwords
  		u32 wrongPixels = 0;
++#if defined(__aarch64__)
++		const uint32x4_t vmask = vdupq_n_u32(0xFFFEFFFEu);
++		const uint32x4_t vtest = vdupq_n_u32(testColor);
++		const uint32x4_t vones = vdupq_n_u32(1u);
++#endif
  		for (s32 y = m_clearParams.uly; y < lry; ++y) {
- 			for (s32 x = m_clearParams.ulx; x < m_clearParams.lrx; ++x) {
+-			for (s32 x = m_clearParams.ulx; x < m_clearParams.lrx; ++x) {
 -				if ((dst[x] & 0xFFFEFFFE) != testColor)
 -					++wrongPixels;
++			s32 x = m_clearParams.ulx;
++#if defined(__aarch64__)
++			for (; x + 16 <= m_clearParams.lrx; x += 16) {
++				uint32x4_t c0 = vceqq_u32(vandq_u32(vld1q_u32(dst + x), vmask), vtest);
++				uint32x4_t c1 = vceqq_u32(vandq_u32(vld1q_u32(dst + x + 4), vmask), vtest);
++				uint32x4_t c2 = vceqq_u32(vandq_u32(vld1q_u32(dst + x + 8), vmask), vtest);
++				uint32x4_t c3 = vceqq_u32(vandq_u32(vld1q_u32(dst + x + 12), vmask), vtest);
++				uint32x4_t allEq = vandq_u32(vandq_u32(c0, c1), vandq_u32(c2, c3));
++				if (vminvq_u32(allEq) == 0) {
++					uint32x4_t diff = vaddq_u32(
++						vaddq_u32(vbicq_u32(vones, c0), vbicq_u32(vones, c1)),
++						vaddq_u32(vbicq_u32(vones, c2), vbicq_u32(vones, c3)));
++					wrongPixels += vaddvq_u32(diff);
++					if (wrongPixels >= threshold)
++						return false;
++				}
++			}
++#endif
++			for (; x < m_clearParams.lrx; ++x) {
 +				if ((dst[x] & 0xFFFEFFFE) != testColor) {
 +					if (++wrongPixels >= threshold)
 +						return false;
@@ -950,7 +1075,7 @@ index 68cf2bf..1d2d64e 100644
  	} else if (m_fingerprint) {
  			//check if our fingerprint is still there
  			u32 start = m_startAddress >> 2;
-@@ -291,13 +297,36 @@ bool FrameBuffer::isValid(bool _forceCheck) const
+@@ -291,13 +320,36 @@ bool FrameBuffer::isValid(bool _forceCheck) const
  		const u32 * const pCopy = reinterpret_cast<const u32* >(m_RdramCopy.data());
  		const u32 size = static_cast<u32>(m_RdramCopy.size());
  		const u32 size_dwords = size >> 2;
@@ -992,7 +1117,7 @@ index 68cf2bf..1d2d64e 100644
  	}
  	return true; // No data to decide
  }
-@@ -1295,7 +1324,7 @@ bool FrameBufferList::RdpUpdate::update(RdpUpdateResult & _result)
+@@ -1295,7 +1347,7 @@ bool FrameBufferList::RdpUpdate::update(RdpUpdateResult & _result)
  
  s32 FrameBufferList::OverscanBuffer::getHOffset() const
  {
@@ -1001,7 +1126,7 @@ index 68cf2bf..1d2d64e 100644
  		return 0;
  
  	return m_hOffset;
-@@ -1303,7 +1332,7 @@ s32 FrameBufferList::OverscanBuffer::getHOffset() const
+@@ -1303,7 +1355,7 @@ s32 FrameBufferList::OverscanBuffer::getHOffset() const
  
  s32 FrameBufferList::OverscanBuffer::getVOffset() const
  {
@@ -1010,7 +1135,7 @@ index 68cf2bf..1d2d64e 100644
  		return 0;
  
  	return m_vOffset;
-@@ -1311,23 +1340,60 @@ s32 FrameBufferList::OverscanBuffer::getVOffset() const
+@@ -1311,23 +1363,60 @@ s32 FrameBufferList::OverscanBuffer::getVOffset() const
  
  f32 FrameBufferList::OverscanBuffer::getScaleX() const
  {
@@ -1074,7 +1199,7 @@ index 68cf2bf..1d2d64e 100644
  		m_FBO = gfxContext.createFramebuffer();
  
  	DisplayWindow & wnd = dwnd();
-@@ -1343,6 +1409,7 @@ void FrameBufferList::OverscanBuffer::destroy()
+@@ -1343,6 +1432,7 @@ void FrameBufferList::OverscanBuffer::destroy()
  {
  	gfxContext.deleteFramebuffer(m_FBO);
  	m_FBO = graphics::ObjectHandle::null;
@@ -1082,7 +1207,7 @@ index 68cf2bf..1d2d64e 100644
  	textureCache().removeFrameBufferTexture(m_pTexture);
  	m_pTexture = nullptr;
  	textureCache().removeFrameBufferTexture(m_pDepthTexture);
-@@ -1355,7 +1422,7 @@ void FrameBufferList::OverscanBuffer::destroy()
+@@ -1355,7 +1445,7 @@ void FrameBufferList::OverscanBuffer::destroy()
  
  void FrameBufferList::OverscanBuffer::setInputBuffer(const FrameBuffer *  _pBuffer)
  {
@@ -1091,7 +1216,7 @@ index 68cf2bf..1d2d64e 100644
  		return;
  	}
  
-@@ -1399,7 +1466,7 @@ void FrameBufferList::OverscanBuffer::setInputBuffer(const FrameBuffer *  _pBuff
+@@ -1399,7 +1489,7 @@ void FrameBufferList::OverscanBuffer::setInputBuffer(const FrameBuffer *  _pBuff
  
  void FrameBufferList::OverscanBuffer::activate()
  {
@@ -1100,7 +1225,7 @@ index 68cf2bf..1d2d64e 100644
  		gfxContext.bindFramebuffer(bufferTarget::DRAW_FRAMEBUFFER, ObjectHandle::defaultFramebuffer);
  		return;
  	}
-@@ -1409,7 +1476,7 @@ void FrameBufferList::OverscanBuffer::activate()
+@@ -1409,7 +1499,7 @@ void FrameBufferList::OverscanBuffer::activate()
  
  void FrameBufferList::OverscanBuffer::draw(u32 _fullHeight, bool _PAL)
  {
@@ -1109,7 +1234,7 @@ index 68cf2bf..1d2d64e 100644
  		return;
  
  	DisplayWindow & wnd = dwnd();
-@@ -1488,6 +1555,7 @@ void FrameBufferList::renderBuffer()
+@@ -1488,6 +1578,7 @@ void FrameBufferList::renderBuffer()
  	if (pBuffer == nullptr)
  		return;
  	pBuffer->m_isMainBuffer = true;
@@ -1117,7 +1242,7 @@ index 68cf2bf..1d2d64e 100644
  	m_overscan.setInputBuffer(pBuffer);
  
  	DisplayWindow & wnd = dwnd();
-@@ -1548,9 +1616,23 @@ void FrameBufferList::renderBuffer()
+@@ -1548,9 +1639,23 @@ void FrameBufferList::renderBuffer()
  		srcY1 = srcY0 + srcHeight;
  	}
  	PostProcessor & postProcessor = PostProcessor::get();
@@ -1143,7 +1268,7 @@ index 68cf2bf..1d2d64e 100644
  
  	const f32 viScaleX = _FIXED2FLOAT(_SHIFTR(*REG.VI_X_SCALE, 0, 12), 10);
  	const f32 srcScaleX = pFilteredBuffer->m_scale;
-@@ -1623,21 +1705,25 @@ void FrameBufferList::renderBuffer()
+@@ -1623,21 +1728,25 @@ void FrameBufferList::renderBuffer()
  		blitParams.combiner = downscale ? CombinerInfo::get().getTexrectColorAndDepthDownscaleCopyProgram() :
  			CombinerInfo::get().getTexrectColorAndDepthUpscaleCopyProgram();
  	}
@@ -1226,6 +1351,88 @@ index 372b242..a09b86d 100644
  		}
  
  		return pixelDataAlloc;
+diff --git a/GLideN64/src/Graphics/CombinerProgram.cpp b/GLideN64/src/Graphics/CombinerProgram.cpp
+index be59bc7..bc94e85 100644
+--- a/GLideN64/src/Graphics/CombinerProgram.cpp
++++ b/GLideN64/src/Graphics/CombinerProgram.cpp
+@@ -22,6 +22,7 @@ namespace graphics {
+ 		vecOptions.push_back(config.generalEmulation.enableLegacyBlending);
+ 		vecOptions.push_back(config.generalEmulation.enableFragmentDepthWrite);
+ 		vecOptions.push_back(config.generalEmulation.enableInaccurateTextureCoordinates);
++		vecOptions.push_back(config.graphics2D.enableTexCoordBounds != 0 ? 1 : 0);
+ 		u32 optionsSet = 0;
+ 		for (u32 i = 0; i < vecOptions.size(); ++i)
+ 			optionsSet |= vecOptions[i] << i;
+diff --git a/GLideN64/src/Graphics/Context.cpp b/GLideN64/src/Graphics/Context.cpp
+index 9d268e9..6276f05 100644
+--- a/GLideN64/src/Graphics/Context.cpp
++++ b/GLideN64/src/Graphics/Context.cpp
+@@ -117,6 +117,11 @@ void Context::clearColorBuffer(f32 _red, f32 _green, f32 _blue, f32 _alpha)
+ 	m_impl->clearColorBuffer(_red, _green, _blue, _alpha);
+ }
+ 
++void Context::clearColorBufferScissored(f32 _red, f32 _green, f32 _blue, f32 _alpha)
++{
++	m_impl->clearColorBufferScissored(_red, _green, _blue, _alpha);
++}
++
+ void Context::clearDepthBuffer()
+ {
+ 	m_impl->clearDepthBuffer();
+@@ -214,6 +219,11 @@ void Context::bindFramebuffer(BufferTargetParam _target, ObjectHandle _name)
+ 	m_impl->bindFramebuffer(_target, _name);
+ }
+ 
++void Context::invalidateFramebuffer(BufferTargetParam _target, BufferAttachmentParam _attachment)
++{
++	m_impl->invalidateFramebuffer(_target, _attachment);
++}
++
+ ObjectHandle Context::createRenderbuffer()
+ {
+ 	return m_impl->createRenderbuffer();
+diff --git a/GLideN64/src/Graphics/Context.h b/GLideN64/src/Graphics/Context.h
+index 2041bac..65db38e 100644
+--- a/GLideN64/src/Graphics/Context.h
++++ b/GLideN64/src/Graphics/Context.h
+@@ -82,6 +82,8 @@ namespace graphics {
+ 
+ 		void clearColorBuffer(f32 _red, f32 _green, f32 _blue, f32 _alpha);
+ 
++		void clearColorBufferScissored(f32 _red, f32 _green, f32 _blue, f32 _alpha);
++
+ 		void clearDepthBuffer();
+ 
+ 		void setPolygonOffset(f32 _factor, f32 _units);
+@@ -178,6 +180,8 @@ namespace graphics {
+ 
+ 		void bindFramebuffer(BufferTargetParam _target, ObjectHandle _name);
+ 
++		void invalidateFramebuffer(BufferTargetParam _target, BufferAttachmentParam _attachment);
++
+ 		ObjectHandle createRenderbuffer();
+ 
+ 		struct InitRenderbufferParams {
+diff --git a/GLideN64/src/Graphics/ContextImpl.h b/GLideN64/src/Graphics/ContextImpl.h
+index fa60608..8b16438 100644
+--- a/GLideN64/src/Graphics/ContextImpl.h
++++ b/GLideN64/src/Graphics/ContextImpl.h
+@@ -25,6 +25,7 @@ namespace graphics {
+ 		virtual void setBlendingSeparate(BlendParam _sfactorcolor, BlendParam _dfactorcolor, BlendParam _sfactoralpha, BlendParam _dfactoralpha) = 0;
+ 		virtual void setBlendColor(f32 _red, f32 _green, f32 _blue, f32 _alpha) = 0;
+ 		virtual void clearColorBuffer(f32 _red, f32 _green, f32 _blue, f32 _alpha) = 0;
++		virtual void clearColorBufferScissored(f32 _red, f32 _green, f32 _blue, f32 _alpha) = 0;
+ 		virtual void clearDepthBuffer() = 0;
+ 		virtual void setPolygonOffset(f32 _factor, f32 _units) = 0;
+ 		virtual ObjectHandle createTexture(Parameter _target) = 0;
+@@ -44,6 +45,7 @@ namespace graphics {
+ 		virtual ObjectHandle createFramebuffer() = 0;
+ 		virtual void deleteFramebuffer(ObjectHandle _name) = 0;
+ 		virtual void bindFramebuffer(BufferTargetParam _target, ObjectHandle _name) = 0;
++		virtual void invalidateFramebuffer(BufferTargetParam _target, BufferAttachmentParam _attachment) = 0;
+ 		virtual void addFrameBufferRenderTarget(const Context::FrameBufferRenderTarget & _params) = 0;
+ 		virtual ObjectHandle createRenderbuffer() = 0;
+ 		virtual void initRenderbuffer(const Context::InitRenderbufferParams & _params) = 0;
 diff --git a/GLideN64/src/Graphics/OpenGLContext/GLFunctions.cpp b/GLideN64/src/Graphics/OpenGLContext/GLFunctions.cpp
 index 7102eea..1dbcd8d 100644
 --- a/GLideN64/src/Graphics/OpenGLContext/GLFunctions.cpp
@@ -1240,29 +1447,137 @@ index 7102eea..1dbcd8d 100644
  	ASSIGN_PROC_ADR(PFNGLFENCESYNCPROC, FenceSync);
  	ASSIGN_PROC_ADR(PFNGLCLIENTWAITSYNCPROC, ClientWaitSync);
 diff --git a/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramBuilder.cpp b/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramBuilder.cpp
-index f0552f9..a9d80ba 100644
+index f0552f9..1d2d2cb 100644
 --- a/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramBuilder.cpp
 +++ b/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramBuilder.cpp
-@@ -13,6 +13,7 @@ namespace glsl {
+@@ -13,6 +13,10 @@ namespace glsl {
  
  u32 CombinerProgramBuilder::s_cycleType = G_CYC_1CYCLE;
  TextureConvert CombinerProgramBuilder::s_textureConvert;
 +bool CombinerProgramBuilder::s_fastTex = false;
++bool CombinerProgramBuilder::s_useLod = false;
++bool CombinerProgramBuilder::s_useNoiseDither = true;
++bool CombinerProgramBuilder::s_useCvg = true;
  
  /*---------------_compileCombiner-------------*/
  
-@@ -265,7 +266,9 @@ CombinerInputs CombinerProgramBuilder::compileCombiner(const CombinerKey & _key,
- 	else if (combinedAlphaABD(combine))
- 		_writeSignExtendAlphaABD(ssShader);
+@@ -243,6 +247,60 @@ bool combinedAlphaABD(const gDPCombine & _combine) {
+ 	return false;
+ }
+ 
++static
++bool _isUnitBoundedInput(u32 _param, bool _bilerp0, bool _bilerp1, bool _allowTexUnit, bool _combinedUnit, bool _combinedAlphaUnit)
++{
++	switch (_param) {
++	case G_GCI_ONE:
++	case G_GCI_ZERO:
++	case G_GCI_HALF:
++	case G_GCI_PRIMITIVE:
++	case G_GCI_PRIMITIVE_ALPHA:
++	case G_GCI_SHADE:
++	case G_GCI_SHADE_ALPHA:
++	case G_GCI_ENVIRONMENT:
++	case G_GCI_ENV_ALPHA:
++	case G_GCI_CENTER:
++	case G_GCI_SCALE:
++	case G_GCI_PRIM_LOD_FRAC:
++		return true;
++	case G_GCI_TEXEL0:
++	case G_GCI_TEXEL0_ALPHA:
++		return _allowTexUnit && _bilerp0;
++	case G_GCI_TEXEL1:
++	case G_GCI_TEXEL1_ALPHA:
++		return _allowTexUnit && _bilerp1;
++	case G_GCI_COMBINED:
++		return _combinedUnit;
++	case G_GCI_COMBINED_ALPHA:
++		return _combinedAlphaUnit;
++	default:
++		return false;
++	}
++}
++
++static
++bool _isStageUnitBounded(const CombinerStage & _stage, bool _bilerp0, bool _bilerp1, bool _allowTexUnit, bool _combinedUnit, bool _combinedAlphaUnit)
++{
++	auto isUnit = [=](u32 p) {
++		return _isUnitBoundedInput(p, _bilerp0, _bilerp1, _allowTexUnit, _combinedUnit, _combinedAlphaUnit);
++	};
++	if (_stage.numOps == 1) {
++		const CombinerOp & op0 = _stage.op[0];
++		if (op0.op == LOAD)
++			return isUnit(op0.param1);
++		if (op0.op == INTER)
++			return isUnit(op0.param1) && isUnit(op0.param2) && isUnit(op0.param3);
++	} else if (_stage.numOps == 2 && _stage.op[1].op == MUL && isUnit(_stage.op[1].param1)) {
++		const CombinerOp & op0 = _stage.op[0];
++		if (op0.op == LOAD)
++			return isUnit(op0.param1);
++		if (op0.op == INTER)
++			return isUnit(op0.param1) && isUnit(op0.param2) && isUnit(op0.param3);
++	}
++	return false;
++}
++
+ CombinerInputs CombinerProgramBuilder::compileCombiner(const CombinerKey & _key, Combiner & _color, Combiner & _alpha, std::string & _strShader)
+ {
+ 	gDPCombine combine;
+@@ -257,24 +315,40 @@ CombinerInputs CombinerProgramBuilder::compileCombiner(const CombinerKey & _key,
+ 		_correctFirstStageParams2Cyc(_alpha.stage[0]);
+ 		_correctFirstStageParams2Cyc(_color.stage[0]);
+ 	}
++
++	const bool allowTexUnit = (config.texture.enableHalosRemoval == 0) && (config.generalEmulation.enableHWLighting == 0);
++	const bool bilerp0Unit = (CombinerProgramBuilder::s_cycleType == G_CYC_COPY) || CombinerProgramBuilder::s_textureConvert.getBilerp0();
++	const bool bilerp1Unit = CombinerProgramBuilder::s_textureConvert.getBilerp1();
++
+ 	ssShader << "  alpha1 = ";
+ 	CombinerInputs inputs = _compileCombiner(_alpha.stage[0], AlphaInput, ssShader);
++	const bool alpha1Unit = _isStageUnitBounded(_alpha.stage[0], bilerp0Unit, bilerp1Unit, allowTexUnit, false, false);
+ 	// Simulate N64 color sign-extend.
+-	if (combinedAlphaC(combine))
+-		_writeSignExtendAlphaC(ssShader);
+-	else if (combinedAlphaABD(combine))
+-		_writeSignExtendAlphaABD(ssShader);
++	if (!alpha1Unit) {
++		if (combinedAlphaC(combine))
++			_writeSignExtendAlphaC(ssShader);
++		else if (combinedAlphaABD(combine))
++			_writeSignExtendAlphaABD(ssShader);
++	}
++
++	const bool bAlphaDiscard = _key.usesAlphaDiscard();
  
 -	if (CombinerProgramBuilder::s_cycleType < G_CYC_FILL)
-+	const bool bAlphaDiscard = _key.usesAlphaDiscard();
-+
 +	if (CombinerProgramBuilder::s_cycleType < G_CYC_FILL && bAlphaDiscard)
  		_writeAlphaTest(ssShader);
  
  	ssShader << "  color1 = ";
-@@ -287,7 +290,8 @@ CombinerInputs CombinerProgramBuilder::compileCombiner(const CombinerKey & _key,
+ 	inputs += _compileCombiner(_color.stage[0], ColorInput, ssShader);
++	const bool color1Unit = _isStageUnitBounded(_color.stage[0], bilerp0Unit, bilerp1Unit, allowTexUnit, false, false);
+ 	// Simulate N64 color sign-extend.
+-	if (combinedColorC(combine))
+-		_writeSignExtendColorC(ssShader);
+-	else if (combinedColorABD(combine))
+-		_writeSignExtendColorABD(ssShader);
++	if (!color1Unit) {
++		if (combinedColorC(combine))
++			_writeSignExtendColorC(ssShader);
++		else if (combinedColorABD(combine))
++			_writeSignExtendColorABD(ssShader);
++	}
++
++	bool finalColorUnit = color1Unit;
++	bool finalAlphaUnit = alpha1Unit;
+ 
+ 	if (CombinerProgramBuilder::s_cycleType == G_CYC_2CYCLE) {
+ 
+@@ -283,16 +357,19 @@ CombinerInputs CombinerProgramBuilder::compileCombiner(const CombinerKey & _key,
+ 			ssShader << "  alpha2 = ";
+ 			_correctSecondStageParams(_alpha.stage[1]);
+ 			inputs += _compileCombiner(_alpha.stage[1], AlphaInput, ssShader);
++			finalAlphaUnit = _isStageUnitBounded(_alpha.stage[1], bilerp0Unit, bilerp1Unit, allowTexUnit, color1Unit, alpha1Unit);
+ 		}
  		else
  			ssShader << "  alpha2 = alpha1;" << std::endl;
  
@@ -1272,7 +1587,13 @@ index f0552f9..a9d80ba 100644
  
  		if (_color.numStages == 2) {
  			ssShader << "  color2 = ";
-@@ -300,7 +304,7 @@ CombinerInputs CombinerProgramBuilder::compileCombiner(const CombinerKey & _key,
+ 			_correctSecondStageParams(_color.stage[1]);
+ 			inputs += _compileCombiner(_color.stage[1], ColorInput, ssShader);
++			finalColorUnit = _isStageUnitBounded(_color.stage[1], bilerp0Unit, bilerp1Unit, allowTexUnit, color1Unit, alpha1Unit);
+ 		}
+ 		else
+ 			ssShader << "  color2 = color1;" << std::endl;
+@@ -300,22 +377,29 @@ CombinerInputs CombinerProgramBuilder::compileCombiner(const CombinerKey & _key,
  		ssShader << "  lowp vec4 cmbRes = vec4(color2, alpha2);" << std::endl;
  	}
  	else {
@@ -1281,35 +1602,115 @@ index f0552f9..a9d80ba 100644
  			ssShader << "  if (uCvgXAlpha != 0 && alpha1 < 0.125) discard;" << std::endl;
  		ssShader << "  lowp vec4 cmbRes = vec4(color1, alpha1);" << std::endl;
  	}
-@@ -314,7 +318,8 @@ CombinerInputs CombinerProgramBuilder::compileCombiner(const CombinerKey & _key,
+ 
+ 	// Simulate N64 color clamp.
+-	if (needClampColor())
++	if (finalColorUnit && finalAlphaUnit)
++		ssShader << "  lowp vec4 clampedColor = cmbRes;" << std::endl;
++	else if (needClampColor())
+ 		_writeClamp(ssShader);
+ 	else
+ 		ssShader << "  lowp vec4 clampedColor = clamp(cmbRes, 0.0, 1.0);" << std::endl;
+ 
  	if (CombinerProgramBuilder::s_cycleType <= G_CYC_2CYCLE) {
- 		_writeCallDither(ssShader);
+-		_writeCallDither(ssShader);
++		if (CombinerProgramBuilder::s_useNoiseDither)
++			_writeCallDither(ssShader);
  
 -		ssShader << "if (uCvgXAlpha != 0) cvg *= clampedColor.a;" << std::endl;
+-		ssShader << "if (uAlphaCvgSel != 0) clampedColor.a = cvg; " << std::endl;
 +		if (bAlphaDiscard)
 +			ssShader << "if (uCvgXAlpha != 0) cvg *= clampedColor.a;" << std::endl;
- 		ssShader << "if (uAlphaCvgSel != 0) clampedColor.a = cvg; " << std::endl;
++		if (CombinerProgramBuilder::s_useCvg)
++			ssShader << "if (uAlphaCvgSel != 0) clampedColor.a = cvg; " << std::endl;
++		else
++			ssShader << "if (uAlphaCvgSel != 0) clampedColor.a = 1.0; " << std::endl;
  	}
  
-@@ -354,6 +359,17 @@ graphics::CombinerProgram * CombinerProgramBuilder::buildCombinerProgram(Combine
+ 
+@@ -348,12 +432,33 @@ graphics::CombinerProgram * CombinerProgramBuilder::buildCombinerProgram(Combine
+ {
+ 	CombinerProgramBuilder::s_cycleType = _key.getCycleType();
+ 	CombinerProgramBuilder::s_textureConvert.setMode(_key.getBilerp());
++	CombinerProgramBuilder::s_useNoiseDither = (CombinerProgramBuilder::s_cycleType <= G_CYC_2CYCLE) && _key.usesNoiseDither();
++	CombinerProgramBuilder::s_useCvg = m_useCoverage ||
++		(CombinerProgramBuilder::s_cycleType <= G_CYC_2CYCLE &&
++			(_key.usesAlphaDiscard() || config.generalEmulation.enableLegacyBlending == 0));
+ 
+ 	std::string strCombiner;
+ 	CombinerInputs combinerInputs(compileCombiner(_key, _color, _alpha, strCombiner));
  
  	const bool bUseLod = combinerInputs.usesLOD();
++	CombinerProgramBuilder::s_useLod = bUseLod;
  	const bool bUseTextures = combinerInputs.usesTexture();
++	const bool bCopyMode = CombinerProgramBuilder::s_cycleType == G_CYC_COPY;
 +	CombinerProgramBuilder::s_fastTex = _key.usesFastTex() &&
 +		!m_isGLES2 &&
 +		config.generalEmulation.enableInaccurateTextureCoordinates == 0 &&
 +		config.video.multisampling == 0 &&
 +		config.texture.bilinearMode == BILINEAR_STANDARD &&
 +		config.texture.enableHalosRemoval == 0 &&
-+		CombinerProgramBuilder::s_cycleType < G_CYC_COPY &&
++		CombinerProgramBuilder::s_cycleType <= G_CYC_COPY &&
 +		bUseTextures &&
 +		!bUseLod &&
-+		(!combinerInputs.usesTile(0) || CombinerProgramBuilder::s_textureConvert.getBilerp0()) &&
-+		(!combinerInputs.usesTile(1) || CombinerProgramBuilder::s_textureConvert.getBilerp1());
++		(bCopyMode ||
++			((!combinerInputs.usesTile(0) || CombinerProgramBuilder::s_textureConvert.getBilerp0()) &&
++			 (!combinerInputs.usesTile(1) || CombinerProgramBuilder::s_textureConvert.getBilerp1())));
++	const bool bUseNoise = combinerInputs.usesNoise() ||
++		(CombinerProgramBuilder::s_cycleType < G_CYC_FILL && _key.usesAlphaDiscard()) ||
++		(!m_isGLES2 && CombinerProgramBuilder::s_useNoiseDither);
  	const bool bIsRect = _key.isRectKey();
  	const bool bUseHWLight = !bIsRect && // Rects not use lighting
  							 isHWLightingAllowed() &&
-@@ -525,6 +541,7 @@ CombinerProgramBuilder::CombinerProgramBuilder(const opengl::GLInfo & _glinfo, o
+@@ -373,9 +478,10 @@ graphics::CombinerProgram * CombinerProgramBuilder::buildCombinerProgram(Combine
+ 		if (CombinerProgramBuilder::s_cycleType == G_CYC_2CYCLE && config.generalEmulation.enableLegacyBlending == 0)
+ 			ssShader << "uniform lowp ivec4 uBlendMux2;" << std::endl << "uniform lowp int uForceBlendCycle2;" << std::endl;
+ 
+-		if (CombinerProgramBuilder::s_cycleType <= G_CYC_2CYCLE)
++		if (CombinerProgramBuilder::s_useNoiseDither)
+ 			_writeFragmentHeaderDither(ssShader);
+-		_writeFragmentHeaderNoise(ssShader);
++		if (bUseNoise)
++			_writeFragmentHeaderNoise(ssShader);
+ 		_writeFragmentHeaderWriteDepth(ssShader);
+ 		_writeFragmentHeaderDepthCompare(ssShader);
+ 		_writeFragmentHeaderReadMSTex(ssShader);
+@@ -392,9 +498,10 @@ graphics::CombinerProgram * CombinerProgramBuilder::buildCombinerProgram(Combine
+ 		if (CombinerProgramBuilder::s_cycleType == G_CYC_2CYCLE && config.generalEmulation.enableLegacyBlending == 0)
+ 			ssShader << "uniform lowp ivec4 uBlendMux2;" << std::endl << "uniform lowp int uForceBlendCycle2;" << std::endl;
+ 
+-		if (CombinerProgramBuilder::s_cycleType <= G_CYC_2CYCLE)
++		if (CombinerProgramBuilder::s_useNoiseDither)
+ 			_writeFragmentHeaderDither(ssShader);
+-		_writeFragmentHeaderNoise(ssShader);
++		if (bUseNoise)
++			_writeFragmentHeaderNoise(ssShader);
+ 		_writeFragmentHeaderWriteDepth(ssShader);
+ 		_writeFragmentHeaderDepthCompare(ssShader);
+ 	}
+@@ -414,7 +521,7 @@ graphics::CombinerProgram * CombinerProgramBuilder::buildCombinerProgram(Combine
+ 
+ 	if (CombinerProgramBuilder::s_cycleType <= G_CYC_2CYCLE && m_useCoverage)
+ 		_writeShaderCoverage(ssShader);
+-	else
++	else if (CombinerProgramBuilder::s_useCvg)
+ 		ssShader << "cvg = 1.0; \n" << std::endl;
+ 
+ 
+@@ -477,9 +584,10 @@ graphics::CombinerProgram * CombinerProgramBuilder::buildCombinerProgram(Combine
+ 		}
+ 	}
+ 
+-	_writeShaderNoise(ssShader);
++	if (bUseNoise)
++		_writeShaderNoise(ssShader);
+ 
+-	if (CombinerProgramBuilder::s_cycleType <= G_CYC_2CYCLE)
++	if (CombinerProgramBuilder::s_useNoiseDither)
+ 		_writeShaderDither(ssShader);
+ 
+ 	_writeShaderWriteDepth(ssShader);
+@@ -525,6 +633,7 @@ CombinerProgramBuilder::CombinerProgramBuilder(const opengl::GLInfo & _glinfo, o
  : m_uniformFactory(std::move(_uniformFactory))
  , m_useProgram(_useProgram)
  , m_useCoverage(_glinfo.coverage && config.generalEmulation.enableCoverage != 0)
@@ -1318,18 +1719,21 @@ index f0552f9..a9d80ba 100644
  }
  
 diff --git a/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramBuilder.h b/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramBuilder.h
-index a981f68..ccd2018 100644
+index a981f68..dee57ee 100644
 --- a/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramBuilder.h
 +++ b/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramBuilder.h
-@@ -66,6 +66,7 @@ public:
+@@ -66,6 +66,10 @@ public:
  
  	static u32 s_cycleType;
  	static TextureConvert s_textureConvert;
 +	static bool s_fastTex;
++	static bool s_useLod;
++	static bool s_useNoiseDither;
++	static bool s_useCvg;
  
  protected:
  	virtual const ShaderPart * getVertexShaderTexturedRect() const = 0;
-@@ -131,6 +132,7 @@ private:
+@@ -131,6 +135,7 @@ private:
  	std::unique_ptr<CombinerProgramUniformFactory> m_uniformFactory;
  	opengl::CachedUseProgram * m_useProgram;
  	bool m_useCoverage = false;
@@ -1338,10 +1742,172 @@ index a981f68..ccd2018 100644
  
  }
 diff --git a/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramBuilderAccurate.cpp b/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramBuilderAccurate.cpp
-index 2f9d117..5bb1fb7 100644
+index 2f9d117..d4af88b 100644
 --- a/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramBuilderAccurate.cpp
 +++ b/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramBuilderAccurate.cpp
-@@ -132,7 +132,7 @@ class ShaderFragmentGlobalVariablesTex : public ShaderPart
+@@ -11,13 +11,22 @@ class VertexShaderTexturedTriangle : public ShaderPart
+ public:
+ 	VertexShaderTexturedTriangle(const opengl::GLInfo & _glinfo)
+ 	{
++		const bool useCoverage = _glinfo.coverage && config.generalEmulation.enableCoverage != 0;
++		const bool useNoPerspVar = !_glinfo.isGLESX || _glinfo.noPerspective;
++		const bool useHWLight = config.generalEmulation.enableHWLighting != 0;
+ 		m_part =
+ 			"IN highp vec4 aPosition;							\n"
+ 			"IN lowp vec4 aColor;								\n"
+ 			"IN highp vec2 aTexCoord;							\n"
+-			"IN lowp float aNumLights;							\n"
++		;
++		if (useHWLight)
++			m_part += "IN lowp float aNumLights;				\n";
++		m_part +=
+ 			"IN highp vec4 aModify;								\n"
+-			"IN highp vec2 aBaryCoords;							\n"
++		;
++		if (useCoverage)
++			m_part += "IN highp vec2 aBaryCoords;				\n";
++		m_part +=
+ 			"													\n"
+ 			"uniform int uTexturePersp;							\n"
+ 			"uniform lowp int uTextureFilterMode;				\n"
+@@ -34,14 +43,16 @@ public:
+ 			"uniform lowp ivec2 uCacheFrameBuffer;				\n"
+ 			"OUT highp vec2 vTexCoord;							\n"
+ 			"OUT mediump vec2 vLodTexCoord;						\n"
+-			"OUT lowp float vNumLights;							\n"
++		;
++		if (useHWLight)
++			m_part += "OUT lowp float vNumLights;				\n";
++		m_part +=
+ 			"OUT lowp vec4 vShadeColor;							\n"
+-			"OUT highp vec4 vBaryCoords;						\n"
+ 		;
+-		if (!_glinfo.isGLESX || _glinfo.noPerspective)
++		if (useCoverage)
++			m_part += "OUT highp vec4 vBaryCoords;				\n";
++		if (useNoPerspVar)
+ 			m_part += "noperspective OUT lowp vec4 vShadeColorNoperspective;\n";
+-		else
+-			m_part += "OUT lowp vec4 vShadeColorNoperspective;				\n";
+ 		m_part +=
+ 			"void main()													\n"
+ 			"{																\n"
+@@ -52,7 +63,10 @@ public:
+ 			"  if (uTexturePersp == 0 && aModify[2] == 0.0) texCoord *= 0.5;\n"
+ 			"  vTexCoord = texCoord;										\n"
+ 			"  vLodTexCoord = texCoord;										\n"
+-			"  vNumLights = aNumLights;										\n"
++		;
++		if (useHWLight)
++			m_part += "  vNumLights = aNumLights;							\n";
++		m_part +=
+ 			"  if ((aModify[0]) != 0.0) {									\n"
+ 			"    gl_Position.xy *= gl_Position.w;							\n"
+ 			"  }															\n"
+@@ -63,8 +77,12 @@ public:
+ 			"  }															\n"
+ 			"  if ((aModify[1]) != 0.0)										\n"
+ 			"    gl_Position.z *= gl_Position.w;							\n"
+-			"  if ((aModify[3]) != 0.0)										\n"
+-			"    vNumLights = 0.0;											\n"
++		;
++		if (useHWLight)
++			m_part +=
++				"  if ((aModify[3]) != 0.0)									\n"
++				"    vNumLights = 0.0;										\n";
++		m_part +=
+ 			"  if (uFogUsage > 0) {											\n"
+ 			"    lowp float fp;												\n"
+ 			"    if (aPosition.z < -aPosition.w && aModify[1] == 0.0)		\n"
+@@ -77,9 +95,11 @@ public:
+ 			"    else														\n"
+ 			"      vShadeColor.rgb = vec3(fp);								\n"
+ 			"  }															\n"
+-			"  vBaryCoords = vec4(aBaryCoords, 1.0 - aBaryCoords.x - aBaryCoords.y, 0.5);	\n"
+-			"  vShadeColorNoperspective = vShadeColor;							\n"
+-			;
++		;
++		if (useCoverage)
++			m_part += "  vBaryCoords = vec4(aBaryCoords, 1.0 - aBaryCoords.x - aBaryCoords.y, 0.5);	\n";
++		if (useNoPerspVar)
++			m_part += "  vShadeColorNoperspective = vShadeColor;			\n";
+ 	}
+ };
+ 
+@@ -88,42 +108,56 @@ class VertexShaderTexturedRect : public ShaderPart
+ public:
+ 	VertexShaderTexturedRect(const opengl::GLInfo & _glinfo)
+ 	{
++		const bool useCoverage = _glinfo.coverage && config.generalEmulation.enableCoverage != 0;
++		const bool useNoPerspVar = !_glinfo.isGLESX || _glinfo.noPerspective;
+ 		m_part =
+ 			"IN highp vec4 aRectPosition;						\n"
+ 			"IN highp vec2 aTexCoord0;							\n"
+-			"IN highp vec2 aBaryCoords;							\n"
++		;
++		if (useCoverage)
++			m_part += "IN highp vec2 aBaryCoords;				\n";
++		m_part +=
+ 			"													\n"
+ 			"OUT highp vec2 vTexCoord;							\n"
+ 			"OUT lowp vec4 vShadeColor;							\n"
+-			"OUT highp vec4 vBaryCoords;						\n"
+-			;
+-		if (!_glinfo.isGLESX || _glinfo.noPerspective)
++		;
++		if (useCoverage)
++			m_part += "OUT highp vec4 vBaryCoords;				\n";
++		if (useNoPerspVar)
+ 			m_part += "noperspective OUT lowp vec4 vShadeColorNoperspective;\n";
+-		else
+-			m_part += "OUT lowp vec4 vShadeColorNoperspective;				\n";
+ 		m_part +=
+ 			"uniform lowp vec4 uRectColor;						\n"
+ 			"void main()										\n"
+ 			"{													\n"
+ 			"  gl_Position = aRectPosition;						\n"
+ 			"  vShadeColor = uRectColor;						\n"
+-			"  vShadeColorNoperspective = uRectColor;			\n"
++		;
++		if (useNoPerspVar)
++			m_part += "  vShadeColorNoperspective = uRectColor;	\n";
++		m_part +=
+ 			"  vTexCoord = aTexCoord0;							\n"
+-			"  vBaryCoords = vec4(aBaryCoords, vec2(1.0) - aBaryCoords);	\n"
+-			;
++		;
++		if (useCoverage)
++			m_part += "  vBaryCoords = vec4(aBaryCoords, vec2(1.0) - aBaryCoords);	\n";
+ 	}
+ };
+ 
+ class ShaderFragmentCorrectTexCoords : public ShaderPart {
+ public:
+ 	ShaderFragmentCorrectTexCoords() {
+-		m_part +=
+-			" highp vec2 mTexCoord = vTexCoord + vec2(0.0001);						\n"
+-			" mTexCoord += uTexCoordOffset;											\n"
+-			" if (uUseTexCoordBounds != 0)											\n"
+-			" mTexCoord = clamp(mTexCoord, uTexCoordBounds.xy, uTexCoordBounds.zw);	\n"
+-			"																		\n"
+-			;
++		if (config.graphics2D.enableTexCoordBounds != 0) {
++			m_part +=
++				" highp vec2 mTexCoord = vTexCoord + vec2(0.0001);						\n"
++				" mTexCoord += uTexCoordOffset;											\n"
++				" if (uUseTexCoordBounds != 0)											\n"
++				" mTexCoord = clamp(mTexCoord, uTexCoordBounds.xy, uTexCoordBounds.zw);	\n"
++				"																		\n"
++				;
++		} else {
++			m_part +=
++				" highp vec2 mTexCoord = vTexCoord + vec2(0.0001) + uTexCoordOffset;	\n"
++				;
++		}
+ 	}
+ };
+ 
+@@ -132,7 +166,7 @@ class ShaderFragmentGlobalVariablesTex : public ShaderPart
  public:
  	ShaderFragmentGlobalVariablesTex(const opengl::GLInfo & _glinfo)
  	{
@@ -1350,7 +1916,7 @@ index 2f9d117..5bb1fb7 100644
  			"uniform sampler2D uTex0;		\n"
  			"uniform sampler2D uTex1;		\n"
  			"uniform lowp vec4 uFogColor;	\n"
-@@ -145,8 +145,6 @@ public:
+@@ -145,8 +179,6 @@ public:
  			"uniform lowp float uK4;		\n"
  			"uniform lowp float uK5;		\n"
  			"uniform lowp int uAlphaCompareMode;	\n"
@@ -1359,7 +1925,7 @@ index 2f9d117..5bb1fb7 100644
  			"uniform lowp int uEnableAlphaTest;		\n"
  			"uniform lowp int uCvgXAlpha;			\n"
  			"uniform lowp int uAlphaCvgSel;			\n"
-@@ -154,43 +152,51 @@ public:
+@@ -154,43 +186,54 @@ public:
  			"uniform lowp int uDepthSource;			\n"
  			"uniform highp float uPrimDepth;		\n"
  			"uniform mediump vec2 uScreenScale;		\n"
@@ -1373,7 +1939,10 @@ index 2f9d117..5bb1fb7 100644
 +			"uniform lowp int uScreenSpaceTriangle;	\n"
 +			"uniform lowp int uCvgDest;				\n"
 +			"uniform lowp int uBlendAlphaMode;		\n"
-+			"lowp float cvg;		\n"
++			;
++
++		const std::string fastOnly =
++			"uniform highp vec2 uTexInvBaseSize[2];	\n"
 +			;
 +
 +		const std::string accurateOnly =
@@ -1424,7 +1993,7 @@ index 2f9d117..5bb1fb7 100644
  				"uniform sampler2D uDepthTex;		\n"
  				"uniform lowp int uAlphaDitherMode;	\n"
  				"uniform lowp int uColorDitherMode;	\n"
-@@ -198,18 +204,18 @@ public:
+@@ -198,18 +241,18 @@ public:
  				"uniform mediump vec2 uDepthScale;	\n"
  				;
  			if (config.frameBufferEmulation.N64DepthCompare != Config::dcDisable) {
@@ -1446,23 +2015,27 @@ index 2f9d117..5bb1fb7 100644
  				"uniform lowp ivec2 uMSTexEnabled;	\n"
  				"uniform lowp sampler2DMS uMSTex0;	\n"
  				"uniform lowp sampler2DMS uMSTex1;	\n"
-@@ -217,11 +223,11 @@ public:
+@@ -217,41 +260,40 @@ public:
  		}
  
  		if (!_glinfo.isGLESX || _glinfo.noPerspective)
 -			m_part += "noperspective IN lowp vec4 vShadeColorNoperspective;	\n";
-+			commonSuffix += "noperspective IN lowp vec4 vShadeColorNoperspective;	\n";
- 		else
+-		else
 -			m_part += "IN lowp vec4 vShadeColorNoperspective;				\n";
-+			commonSuffix += "IN lowp vec4 vShadeColorNoperspective;				\n";
++			commonSuffix += "noperspective IN lowp vec4 vShadeColorNoperspective;	\n";
  
 -		m_part +=
 +		commonSuffix +=
  			"IN lowp vec4 vShadeColor;		\n"
  			"IN highp vec2 vTexCoord;		\n"
- 			"IN mediump vec2 vLodTexCoord;	\n"
-@@ -230,28 +236,28 @@ public:
+-			"IN mediump vec2 vLodTexCoord;	\n"
+-			"IN lowp float vNumLights;		\n"
+-			"IN highp vec4 vBaryCoords;		\n"
  		;
++		if (config.generalEmulation.enableHWLighting != 0)
++			commonSuffix += "IN lowp float vNumLights;		\n";
++		if (_glinfo.coverage && config.generalEmulation.enableCoverage != 0)
++			commonSuffix += "IN highp vec4 vBaryCoords;		\n";
  
  		if (_glinfo.dual_source_blending) {
 -			m_part +=
@@ -1494,7 +2067,7 @@ index 2f9d117..5bb1fb7 100644
  				"OUT lowp vec4 fragColor;								\n"  // MAIN FRAGMENT SHADER OUTPUT
  				"lowp vec4 fragColor1;									\n"  // DUMMY
  				"#define LAST_FRAG_COLOR vec4(0.0)						\n"  // DUMMY
-@@ -260,17 +266,28 @@ public:
+@@ -260,17 +302,32 @@ public:
  		}
  
  		if (config.frameBufferEmulation.N64DepthCompare == Config::dcFast && _glinfo.n64DepthWithFbFetch) {
@@ -1512,12 +2085,16 @@ index 2f9d117..5bb1fb7 100644
  			;
 +
 +		m_part = commonPrefix + accurateOnly + commonSuffix;
-+		m_fastPart = commonPrefix + commonSuffix;
++		m_fastPart = commonPrefix + fastOnly + commonSuffix;
  	}
 +
 +	void write(std::stringstream & shader) const override
 +	{
 +		shader << (CombinerProgramBuilder::s_fastTex ? m_fastPart : m_part);
++		if (CombinerProgramBuilder::s_useLod)
++			shader << "IN mediump vec2 vLodTexCoord;\n";
++		if (CombinerProgramBuilder::s_useCvg)
++			shader << "lowp float cvg;\n";
 +	}
 +
 +private:
@@ -1525,7 +2102,7 @@ index 2f9d117..5bb1fb7 100644
  };
  
  class ShaderFragmentHeaderTextureEngine : public ShaderPart
-@@ -278,14 +295,25 @@ class ShaderFragmentHeaderTextureEngine : public ShaderPart
+@@ -278,14 +335,25 @@ class ShaderFragmentHeaderTextureEngine : public ShaderPart
  public:
  	ShaderFragmentHeaderTextureEngine(const opengl::GLInfo & _glinfo)
  	{
@@ -1555,7 +2132,7 @@ index 2f9d117..5bb1fb7 100644
  };
  
  class ShaderFragmentHeaderReadMSTex : public ShaderPart
-@@ -319,6 +347,10 @@ public:
+@@ -319,6 +387,10 @@ public:
  
  	void write(std::stringstream & shader) const override
  	{
@@ -1566,7 +2143,43 @@ index 2f9d117..5bb1fb7 100644
  		std::string shaderPart;
  		if (!m_glinfo.isGLES2) {
  
-@@ -574,6 +606,12 @@ public:
+@@ -518,6 +590,12 @@ public:
+ 			;
+ 		}
+ 	}
++
++	void write(std::stringstream & shader) const override
++	{
++		if (!CombinerProgramBuilder::s_fastTex)
++			shader << m_part;
++	}
+ };
+ 
+ class ShaderFragmentReadTexCopyMode : public ShaderPart
+@@ -544,8 +622,22 @@ public:
+ 					"  READ_TEX(readtex0, uTex0, tcData0, uFbMonochrome[0], uFbFixedAlpha[0])			\n"
+ 					;
+ 			}
++			m_fastPart =
++				"  highp vec2 tc0 = mTexCoord * uShiftScale[0] - uTexOffset[0];										\n"
++				"  tc0 -= 2048.0 * floor((tc0 + 1024.0) * 0.00048828125);											\n"
++				"  highp vec2 uv0 = (floor(tc0 * uHDRatio[0]) + vec2(0.5)) * uTexInvSize[0];						\n"
++				"  lowp vec4 readtex0 = textureLod(uTex0, uv0, 0.0);												\n"
++				;
+ 		}
+ 	}
++
++	void write(std::stringstream & shader) const override
++	{
++		shader << (CombinerProgramBuilder::s_fastTex ? m_fastPart : m_part);
++	}
++
++private:
++	std::string m_fastPart;
+ };
+ 
+ class ShaderFragmentReadTex0 : public ShaderPart
+@@ -574,6 +666,16 @@ public:
  			if (!CombinerProgramBuilder::s_textureConvert.getBilerp0()) {
  				shaderPart = "  lowp vec4 readtex0;																			\n"
  							 "  YUVCONVERT_TEX0(readtex0, uTex0, tcData0, uTextureFormat[0])								\n";
@@ -1574,12 +2187,16 @@ index 2f9d117..5bb1fb7 100644
 +				shaderPart =
 +					"  highp vec2 tc0 = mTexCoord * uShiftScale[0] - uTexOffset[0];										\n"
 +					"  tc0 -= 2048.0 * floor((tc0 + 1024.0) * 0.00048828125);											\n"
-+					"  highp vec2 uv0 = (uTextureFilterMode == 0 ? (floor(tc0 * uHDRatio[0]) + vec2(0.5)) : ((tc0 + vec2(0.5)) * uHDRatio[0])) * uTexInvSize[0];\n"
++					"  highp vec2 uv0;																					\n"
++					"  if (uTextureFilterMode == 0)																		\n"
++					"    uv0 = (floor(tc0 * uHDRatio[0]) + vec2(0.5)) * uTexInvSize[0];									\n"
++					"  else																								\n"
++					"    uv0 = (tc0 + vec2(0.5)) * uTexInvBaseSize[0];													\n"
 +					"  lowp vec4 readtex0 = textureLod(uTex0, uv0, 0.0);												\n";
  			} else {
  				if (config.video.multisampling > 0) {
  					shaderPart =
-@@ -623,6 +661,12 @@ public:
+@@ -623,6 +725,16 @@ public:
  				shaderPart =
  					"  lowp vec4 readtex1;																							\n"
  					"    YUVCONVERT_TEX1(readtex1, uTex1, tcData1, uTextureFormat[1], readtex0)					\n";
@@ -1587,12 +2204,16 @@ index 2f9d117..5bb1fb7 100644
 +				shaderPart =
 +					"  highp vec2 tc1 = mTexCoord * uShiftScale[1] - uTexOffset[1];										\n"
 +					"  tc1 -= 2048.0 * floor((tc1 + 1024.0) * 0.00048828125);											\n"
-+					"  highp vec2 uv1 = (uTextureFilterMode == 0 ? (floor(tc1 * uHDRatio[1]) + vec2(0.5)) : ((tc1 + vec2(0.5)) * uHDRatio[1])) * uTexInvSize[1];\n"
++					"  highp vec2 uv1;																					\n"
++					"  if (uTextureFilterMode == 0)																		\n"
++					"    uv1 = (floor(tc1 * uHDRatio[1]) + vec2(0.5)) * uTexInvSize[1];									\n"
++					"  else																								\n"
++					"    uv1 = (tc1 + vec2(0.5)) * uTexInvBaseSize[1];													\n"
 +					"  lowp vec4 readtex1 = textureLod(uTex1, uv1, 0.0);												\n";
  			} else {
  				if (config.video.multisampling > 0) {
  					shaderPart =
-@@ -917,6 +961,8 @@ public:
+@@ -917,6 +1029,8 @@ public:
  
  	void write(std::stringstream & shader) const override
  	{
@@ -1601,7 +2222,18 @@ index 2f9d117..5bb1fb7 100644
  		std::string shaderPart;
  
  		if (m_glinfo.isGLES2) {
-@@ -1114,38 +1160,50 @@ public:
+@@ -1109,43 +1223,61 @@ public:
+ 			}
+ 		}
+ 	}
++
++	void write(std::stringstream & shader) const override
++	{
++		if (!CombinerProgramBuilder::s_fastTex)
++			shader << m_part;
++	}
+ };
+ 
  class ShaderTextureEngine : public ShaderPart
  {
  public:
@@ -1679,7 +2311,7 @@ index 2f9d117..5bb1fb7 100644
  			"  tcData[1] = vec2(tcData[0].s, tcData[3].t); \n"
  			"  tcData[2] = vec2(tcData[3].s, tcData[0].t); \n"
  			"  tcData[4] = tileCoord - intPart; \n"
-@@ -1153,39 +1211,69 @@ public:
+@@ -1153,39 +1285,69 @@ public:
  
  			"void textureEngine1(in highp vec2 texCoord, out highp vec2 tcData[5]) \n"
  			"{  \n"
@@ -1763,10 +2395,195 @@ index 2f9d117..5bb1fb7 100644
  };
  
 diff --git a/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramBuilderCommon.cpp b/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramBuilderCommon.cpp
-index a4c52ed..7f09f58 100644
+index a4c52ed..78c2619 100644
 --- a/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramBuilderCommon.cpp
 +++ b/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramBuilderCommon.cpp
-@@ -834,7 +834,7 @@ public:
+@@ -65,12 +65,21 @@ class VertexShaderTriangle : public ShaderPart
+ public:
+ 	VertexShaderTriangle(const opengl::GLInfo & _glinfo)
+ 	{
++		const bool useCoverage = _glinfo.coverage && config.generalEmulation.enableCoverage != 0;
++		const bool useNoPerspVar = !_glinfo.isGLESX || _glinfo.noPerspective;
++		const bool useHWLight = config.generalEmulation.enableHWLighting != 0;
+ 		m_part =
+ 			"IN highp vec4 aPosition;										\n"
+ 			"IN lowp vec4 aColor;											\n"
+-			"IN lowp float aNumLights;										\n"
++		;
++		if (useHWLight)
++			m_part += "IN lowp float aNumLights;							\n";
++		m_part +=
+ 			"IN highp vec4 aModify;											\n"
+-			"IN highp vec2 aBaryCoords;										\n"
++		;
++		if (useCoverage)
++			m_part += "IN highp vec2 aBaryCoords;							\n";
++		m_part +=
+ 			"																\n"
+ 			"uniform lowp int uFogUsage;									\n"
+ 			"uniform mediump vec2 uFogScale;								\n"
+@@ -80,21 +89,26 @@ public:
+ 			"uniform mediump vec2 uAdjustTrans;								\n"
+ 			"uniform mediump vec2 uAdjustScale;								\n"
+ 			"																\n"
+-			"OUT lowp float vNumLights;										\n"
++		;
++		if (useHWLight)
++			m_part += "OUT lowp float vNumLights;							\n";
++		m_part +=
+ 			"OUT lowp vec4 vShadeColor;										\n"
+-			"OUT highp vec4 vBaryCoords;									\n"
+ 		;
+-		if (!_glinfo.isGLESX || _glinfo.noPerspective)
++		if (useCoverage)
++			m_part += "OUT highp vec4 vBaryCoords;							\n";
++		if (useNoPerspVar)
+ 			m_part += "noperspective OUT lowp vec4 vShadeColorNoperspective;\n";
+-		else
+-			m_part += "OUT lowp vec4 vShadeColorNoperspective;				\n";
+ 		m_part +=
+ 			"																\n"
+ 			"void main()													\n"
+ 			"{																\n"
+ 			"  gl_Position = aPosition;										\n"
+ 			"  vShadeColor = aColor;										\n"
+-			"  vNumLights = aNumLights;										\n"
++		;
++		if (useHWLight)
++			m_part += "  vNumLights = aNumLights;							\n";
++		m_part +=
+ 			"  if ((aModify[0]) != 0.0) {									\n"
+ 			"    gl_Position.xy *= gl_Position.w;							\n"
+ 			"  }															\n"
+@@ -105,8 +119,12 @@ public:
+ 			"  }															\n"
+ 			"  if ((aModify[1]) != 0.0) 									\n"
+ 			"    gl_Position.z *= gl_Position.w;							\n"
+-			"  if ((aModify[3]) != 0.0)										\n"
+-			"    vNumLights = 0.0;											\n"
++		;
++		if (useHWLight)
++			m_part +=
++				"  if ((aModify[3]) != 0.0)									\n"
++				"    vNumLights = 0.0;										\n";
++		m_part +=
+ 			"  if (uFogUsage > 0) {											\n"
+ 			"    lowp float fp;												\n"
+ 			"    if (aPosition.z < -aPosition.w && aModify[1] == 0.0)		\n"
+@@ -119,9 +137,11 @@ public:
+ 			"    else														\n"
+ 			"      vShadeColor.rgb = vec3(fp);								\n"
+ 			"  }															\n"
+-			"  vBaryCoords = vec4(aBaryCoords, 1.0 - aBaryCoords.x - aBaryCoords.y, 0.5); \n"
+-			"  vShadeColorNoperspective = vShadeColor;							\n"
+-			;
++		;
++		if (useCoverage)
++			m_part += "  vBaryCoords = vec4(aBaryCoords, 1.0 - aBaryCoords.x - aBaryCoords.y, 0.5); \n";
++		if (useNoPerspVar)
++			m_part += "  vShadeColorNoperspective = vShadeColor;			\n";
+ 	}
+ };
+ 
+@@ -130,26 +150,32 @@ class VertexShaderRect : public ShaderPart
+ public:
+ 	VertexShaderRect(const opengl::GLInfo & _glinfo)
+ 	{
++		const bool useCoverage = _glinfo.coverage && config.generalEmulation.enableCoverage != 0;
++		const bool useNoPerspVar = !_glinfo.isGLESX || _glinfo.noPerspective;
+ 		m_part =
+ 			"IN highp vec4 aRectPosition;						\n"
+-			"IN highp vec2 aBaryCoords;							\n"
++		;
++		if (useCoverage)
++			m_part += "IN highp vec2 aBaryCoords;				\n";
++		m_part +=
+ 			"													\n"
+ 			"OUT lowp vec4 vShadeColor;							\n"
+-			"OUT highp vec4 vBaryCoords; \n"
+-			;
+-		if (!_glinfo.isGLESX || _glinfo.noPerspective)
++		;
++		if (useCoverage)
++			m_part += "OUT highp vec4 vBaryCoords;				\n";
++		if (useNoPerspVar)
+ 			m_part += "noperspective OUT lowp vec4 vShadeColorNoperspective;\n";
+-		else
+-			m_part += "OUT lowp vec4 vShadeColorNoperspective;				\n";
+ 		m_part +=
+ 			"uniform lowp vec4 uRectColor;						\n"
+ 			"void main()										\n"
+ 			"{													\n"
+ 			"  gl_Position = aRectPosition;						\n"
+ 			"  vShadeColor = uRectColor;						\n"
+-			"  vShadeColorNoperspective = uRectColor;			\n"
+-			"  vBaryCoords = vec4(aBaryCoords, vec2(1.0) - aBaryCoords);\n"
+-			;
++		;
++		if (useNoPerspVar)
++			m_part += "  vShadeColorNoperspective = uRectColor;	\n";
++		if (useCoverage)
++			m_part += "  vBaryCoords = vec4(aBaryCoords, vec2(1.0) - aBaryCoords);\n";
+ 	}
+ };
+ 
+@@ -621,9 +647,7 @@ public:
+ 			"uniform lowp int uScreenSpaceTriangle;	\n"
+ 			"uniform lowp int uCvgDest; \n"
+ 			"uniform lowp int uBlendAlphaMode; \n"
+-			"lowp float cvg; \n"
+ 		;
+-
+ 		if (config.generalEmulation.enableLegacyBlending != 0) {
+ 			m_part +=
+ 				"uniform lowp int uFogUsage;		\n"
+@@ -656,14 +680,14 @@ public:
+ 
+ 		if (!_glinfo.isGLESX || _glinfo.noPerspective)
+ 			m_part += "noperspective IN lowp vec4 vShadeColorNoperspective;	\n";
+-		else
+-			m_part += "IN lowp vec4 vShadeColorNoperspective;				\n";
+ 
+ 		m_part +=
+ 			"IN lowp vec4 vShadeColor;	\n"
+-			"IN lowp float vNumLights;	\n"
+-			"IN highp vec4 vBaryCoords; \n"
+ 		;
++		if (config.generalEmulation.enableHWLighting != 0)
++			m_part += "IN lowp float vNumLights;	\n";
++		if (_glinfo.coverage && config.generalEmulation.enableCoverage != 0)
++			m_part += "IN highp vec4 vBaryCoords; \n";
+ 
+ 		if (_glinfo.dual_source_blending) {
+ 			m_part +=
+@@ -707,6 +731,13 @@ public:
+ 				;
+ 		}
+ 	}
++
++	void write(std::stringstream & shader) const override
++	{
++		shader << m_part;
++		if (CombinerProgramBuilder::s_useCvg)
++			shader << "lowp float cvg;\n";
++	}
+ };
+ 
+ class ShaderFragmentHeaderNoise : public ShaderPart
+@@ -825,7 +856,11 @@ public:
+ 			"  lowp float alpha1;				\n"
+ 			"  lowp vec3 color1, input_color;	\n"
+ 		;
+-		if (config.generalEmulation.enableClipping != 0)
++		if (_glinfo.isGLESX && !_glinfo.noPerspective)
++			m_part +=
++			"  lowp vec4 shadeColor = vShadeColor;	\n"
++			;
++		else if (config.generalEmulation.enableClipping != 0)
+ 			m_part +=
+ 			"  lowp vec4 shadeColor = vShadeColorNoperspective;	\n"
+ 			;
+@@ -834,7 +869,7 @@ public:
  			"  lowp vec4 shadeColor = uScreenSpaceTriangle == 0 ? vShadeColor : vShadeColorNoperspective;	\n"
  			;
  
@@ -1775,7 +2592,20 @@ index a4c52ed..7f09f58 100644
  		// m_part += "#define WRAP(x, low, high) (x) - ((high)-(low)) * floor(((x)-(low))/((high)-(low)))  \n"; // Perhaps more compatible?
  		// m_part += "#define WRAP(x, low, high) (x) + ((high)-(low)) * (1.0-step(low,x)) - ((high)-(low)) * step(high,x) \n"; // Step based version. Only wraps correctly if input is in the range [low-(high-low), high + (high-low)). Similar to old code.
  	}
-@@ -869,7 +869,7 @@ public:
+@@ -860,7 +895,11 @@ public:
+ 			"  lowp float alpha1, alpha2;				\n"
+ 			"  lowp vec3 color1, color2, input_color;	\n"
+ 		;
+-		if (config.generalEmulation.enableClipping != 0)
++		if (_glinfo.isGLESX && !_glinfo.noPerspective)
++			m_part +=
++			"  lowp vec4 shadeColor = vShadeColor;	\n"
++			;
++		else if (config.generalEmulation.enableClipping != 0)
+ 			m_part +=
+ 			"  lowp vec4 shadeColor = vShadeColorNoperspective;	\n"
+ 			;
+@@ -869,7 +908,7 @@ public:
  			"  lowp vec4 shadeColor = uScreenSpaceTriangle == 0 ? vShadeColor : vShadeColorNoperspective;	\n"
  			;
  
@@ -1784,24 +2614,234 @@ index a4c52ed..7f09f58 100644
  		// m_part += "#define WRAP(x, low, high) (x) - ((high)-(low)) * floor(((x)-(low))/((high)-(low)))  \n"; // Perhaps more compatible?
  		// m_part += "#define WRAP(x, low, high) (x) + (2.0) * (1.0-step(low,x)) - (2.0) * step(high,x) \n"; // Step based version. Only wraps correctly if input is in the range [low-(high-low), high + (high-low)). Similar to old code.
  	}
+diff --git a/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramBuilderFast.cpp b/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramBuilderFast.cpp
+index bb8eaf1..c534a8c 100644
+--- a/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramBuilderFast.cpp
++++ b/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramBuilderFast.cpp
+@@ -11,13 +11,22 @@ class VertexShaderTexturedTriangleFast : public ShaderPart
+ public:
+ 	VertexShaderTexturedTriangleFast(const opengl::GLInfo & _glinfo)
+ 	{
++		const bool useCoverage = _glinfo.coverage && config.generalEmulation.enableCoverage != 0;
++		const bool useNoPerspVar = !_glinfo.isGLESX || _glinfo.noPerspective;
++		const bool useHWLight = config.generalEmulation.enableHWLighting != 0;
+ 		m_part =
+ 			"IN highp vec4 aPosition;							\n"
+ 			"IN lowp vec4 aColor;								\n"
+ 			"IN highp vec2 aTexCoord;							\n"
+-			"IN lowp float aNumLights;							\n"
++		;
++		if (useHWLight)
++			m_part += "IN lowp float aNumLights;				\n";
++		m_part +=
+ 			"IN highp vec4 aModify;								\n"
+-			"IN highp vec2 aBaryCoords;							\n"
++		;
++		if (useCoverage)
++			m_part += "IN highp vec2 aBaryCoords;				\n";
++		m_part +=
+ 			"													\n"
+ 			"uniform int uTexturePersp;							\n"
+ 			"uniform lowp int uTextureFilterMode;				\n"
+@@ -39,14 +48,16 @@ public:
+ 			"OUT highp vec2 vTexCoord0;							\n"
+ 			"OUT highp vec2 vTexCoord1;							\n"
+ 			"OUT mediump vec2 vLodTexCoord;						\n"
+-			"OUT lowp float vNumLights;							\n"
++		;
++		if (useHWLight)
++			m_part += "OUT lowp float vNumLights;				\n";
++		m_part +=
+ 			"OUT lowp vec4 vShadeColor;							\n"
+-			"OUT highp vec4 vBaryCoords;						\n"
+ 		;
+-		if (!_glinfo.isGLESX || _glinfo.noPerspective)
++		if (useCoverage)
++			m_part += "OUT highp vec4 vBaryCoords;				\n";
++		if (useNoPerspVar)
+ 			m_part += "noperspective OUT lowp vec4 vShadeColorNoperspective;\n";
+-		else
+-			m_part += "OUT lowp vec4 vShadeColorNoperspective;				\n";
+ 		m_part +=
+ 			"mediump vec2 calcTexCoord(in vec2 texCoord, in int idx)		\n"
+ 			"{																\n"
+@@ -68,7 +79,10 @@ public:
+ 			"  vTexCoord0 = calcTexCoord(texCoord, 0);						\n"
+ 			"  vTexCoord1 = calcTexCoord(texCoord, 1);						\n"
+ 			"  vLodTexCoord = texCoord;										\n"
+-			"  vNumLights = aNumLights;										\n"
++		;
++		if (useHWLight)
++			m_part += "  vNumLights = aNumLights;							\n";
++		m_part +=
+ 			"  if ((aModify[0]) != 0.0) {									\n"
+ 			"    gl_Position.xy *= gl_Position.w;							\n"
+ 			"  }															\n"
+@@ -79,8 +93,12 @@ public:
+ 			"  }															\n"
+ 			"  if ((aModify[1]) != 0.0)										\n"
+ 			"    gl_Position.z *= gl_Position.w;							\n"
+-			"  if ((aModify[3]) != 0.0)										\n"
+-			"    vNumLights = 0.0;											\n"
++		;
++		if (useHWLight)
++			m_part +=
++				"  if ((aModify[3]) != 0.0)									\n"
++				"    vNumLights = 0.0;										\n";
++		m_part +=
+ 			"  if (uFogUsage > 0) {											\n"
+ 			"    lowp float fp;												\n"
+ 			"    if (aPosition.z < -aPosition.w && aModify[1] == 0.0)		\n"
+@@ -93,9 +111,11 @@ public:
+ 			"    else														\n"
+ 			"      vShadeColor.rgb = vec3(fp);								\n"
+ 			"  }															\n"
+-			"  vBaryCoords = vec4(aBaryCoords, 1.0 - aBaryCoords.x - aBaryCoords.y, 0.5);	\n"
+-			"  vShadeColorNoperspective = vShadeColor;							\n"
+-			;
++		;
++		if (useCoverage)
++			m_part += "  vBaryCoords = vec4(aBaryCoords, 1.0 - aBaryCoords.x - aBaryCoords.y, 0.5);	\n";
++		if (useNoPerspVar)
++			m_part += "  vShadeColorNoperspective = vShadeColor;			\n";
+ 	}
+ };
+ 
+@@ -104,32 +124,40 @@ class VertexShaderTexturedRectFast : public ShaderPart
+ public:
+ 	VertexShaderTexturedRectFast(const opengl::GLInfo & _glinfo)
+ 	{
++		const bool useCoverage = _glinfo.coverage && config.generalEmulation.enableCoverage != 0;
++		const bool useNoPerspVar = !_glinfo.isGLESX || _glinfo.noPerspective;
+ 		m_part =
+ 			"IN highp vec4 aRectPosition;						\n"
+ 			"IN highp vec2 aTexCoord0;							\n"
+ 			"IN highp vec2 aTexCoord1;							\n"
+-			"IN highp vec2 aBaryCoords;							\n"
++		;
++		if (useCoverage)
++			m_part += "IN highp vec2 aBaryCoords;				\n";
++		m_part +=
+ 			"													\n"
+ 			"OUT highp vec2 vTexCoord0;							\n"
+ 			"OUT highp vec2 vTexCoord1;							\n"
+ 			"OUT lowp vec4 vShadeColor;							\n"
+-			"OUT highp vec4 vBaryCoords;						\n"
+-			;
+-		if (!_glinfo.isGLESX || _glinfo.noPerspective)
++		;
++		if (useCoverage)
++			m_part += "OUT highp vec4 vBaryCoords;				\n";
++		if (useNoPerspVar)
+ 			m_part += "noperspective OUT lowp vec4 vShadeColorNoperspective;\n";
+-		else
+-			m_part += "OUT lowp vec4 vShadeColorNoperspective;				\n";
+ 		m_part +=
+ 			"uniform lowp vec4 uRectColor;						\n"
+ 			"void main()										\n"
+ 			"{													\n"
+ 			"  gl_Position = aRectPosition;						\n"
+ 			"  vShadeColor = uRectColor;						\n"
+-			"  vShadeColorNoperspective = uRectColor;			\n"
++		;
++		if (useNoPerspVar)
++			m_part += "  vShadeColorNoperspective = uRectColor;	\n";
++		m_part +=
+ 			"  vTexCoord0 = aTexCoord0;							\n"
+ 			"  vTexCoord1 = aTexCoord1;							\n"
+-			"  vBaryCoords = vec4(aBaryCoords, vec2(1.0) - aBaryCoords);	\n"
+-			;
++		;
++		if (useCoverage)
++			m_part += "  vBaryCoords = vec4(aBaryCoords, vec2(1.0) - aBaryCoords);	\n";
+ 	}
+ };
+ 
+@@ -177,7 +205,6 @@ public:
+ 			"highp vec2 texCoord1;					\n"
+ 			"uniform lowp int uCvgDest;				\n"
+ 			"uniform lowp int uBlendAlphaMode;		\n"
+-			"lowp float cvg;		\n"
+ 			;
+ 
+ 		if (config.generalEmulation.enableLegacyBlending != 0) {
+@@ -220,17 +247,16 @@ public:
+ 
+ 		if (!_glinfo.isGLESX || _glinfo.noPerspective)
+ 			m_part += "noperspective IN lowp vec4 vShadeColorNoperspective;	\n";
+-		else
+-			m_part += "IN lowp vec4 vShadeColorNoperspective;				\n";
+ 
+ 		m_part +=
+ 			"IN lowp vec4 vShadeColor;		\n"
+ 			"IN highp vec2 vTexCoord0;		\n"
+ 			"IN highp vec2 vTexCoord1;		\n"
+-			"IN mediump vec2 vLodTexCoord;	\n"
+-			"IN lowp float vNumLights;		\n"
+-			"IN highp vec4 vBaryCoords;		\n"
+ 		;
++		if (config.generalEmulation.enableHWLighting != 0)
++			m_part += "IN lowp float vNumLights;		\n";
++		if (_glinfo.coverage && config.generalEmulation.enableCoverage != 0)
++			m_part += "IN highp vec4 vBaryCoords;		\n";
+ 
+ 		if (_glinfo.dual_source_blending) {
+ 			m_part +=
+@@ -269,6 +295,15 @@ public:
+ 				;
+ 		}
+ 	}
++
++	void write(std::stringstream & shader) const override
++	{
++		shader << m_part;
++		if (CombinerProgramBuilder::s_useLod)
++			shader << "IN mediump vec2 vLodTexCoord;\n";
++		if (CombinerProgramBuilder::s_useCvg)
++			shader << "lowp float cvg;\n";
++	}
+ };
+ 
+ class ShaderFragmentHeaderClampWrapMirror : public ShaderPart
+diff --git a/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramImpl.h b/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramImpl.h
+index 219861e..18d9e5a 100644
+--- a/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramImpl.h
++++ b/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramImpl.h
+@@ -16,6 +16,7 @@ namespace glsl {
+ 	public:
+ 		virtual ~UniformGroup() {}
+ 		virtual void update(bool _force) = 0;
++		virtual bool isActive() const { return true; }
+ 	};
+ 
+ 	typedef std::vector< std::unique_ptr<UniformGroup> > UniformGroups;
 diff --git a/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramUniformFactory.cpp b/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramUniformFactory.cpp
-index 2961447..28e6c79 100644
+index 2961447..e46c9f3 100644
 --- a/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramUniformFactory.cpp
 +++ b/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramUniformFactory.cpp
-@@ -30,12 +30,24 @@ void CombinerProgramUniformFactory::buildUniforms(GLuint _program,
+@@ -1,5 +1,6 @@
+ #include "glsl_CombinerProgramUniformFactory.h"
+ 
++#include <algorithm>
+ #include <Config.h>
+ #include <Graphics/Parameters.h>
+ #include <Graphics/Context.h>
+@@ -30,12 +31,26 @@ void CombinerProgramUniformFactory::buildUniforms(GLuint _program,
  	}
  
  	if (_inputs.usesTexture()) {
++		const bool bCopyMode = _key.getCycleType() == G_CYC_COPY;
 +		const bool bFastTex = _key.usesFastTex() &&
 +			!m_glInfo.isGLES2 &&
 +			config.generalEmulation.enableInaccurateTextureCoordinates == 0 &&
 +			config.video.multisampling == 0 &&
 +			config.texture.bilinearMode == BILINEAR_STANDARD &&
 +			config.texture.enableHalosRemoval == 0 &&
-+			_key.getCycleType() < G_CYC_COPY &&
++			_key.getCycleType() <= G_CYC_COPY &&
 +			!_inputs.usesLOD() &&
-+			(!_inputs.usesTile(0) || ((_key.getBilerp() & 2U) != 0)) &&
-+			(!_inputs.usesTile(1) || ((_key.getBilerp() & 1U) != 0));
++			(bCopyMode ||
++				((!_inputs.usesTile(0) || ((_key.getBilerp() & 2U) != 0)) &&
++				 (!_inputs.usesTile(1) || ((_key.getBilerp() & 1U) != 0))));
 +
  		_addTextures(_program, _uniforms);
  
@@ -1814,7 +2854,7 @@ index 2961447..28e6c79 100644
  
  		if (_inputs.usesLOD()) {
  			_addMipmap(_program, _uniforms);
-@@ -53,7 +65,7 @@ void CombinerProgramUniformFactory::buildUniforms(GLuint _program,
+@@ -53,7 +68,7 @@ void CombinerProgramUniformFactory::buildUniforms(GLuint _program,
  		if (!_key.isRectKey())
  			_addTextureParams(_program, _uniforms, _inputs.usesTile(0), _inputs.usesTile(1));
  
@@ -1823,6 +2863,18 @@ index 2961447..28e6c79 100644
  	}
  
  	_addFog(_program, _uniforms);
+@@ -103,6 +118,11 @@ void CombinerProgramUniformFactory::buildUniforms(GLuint _program,
+ 
+ 	if (_inputs.usesHwLighting())
+ 		_addLights(_program, _uniforms);
++
++	_uniforms.erase(
++		std::remove_if(_uniforms.begin(), _uniforms.end(),
++			[](const std::unique_ptr<UniformGroup> & _group) { return !_group->isActive(); }),
++		_uniforms.end());
+ }
+ 
+ }
 diff --git a/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramUniformFactory.h b/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramUniformFactory.h
 index 9257451..064f07a 100644
 --- a/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramUniformFactory.h
@@ -1837,7 +2889,7 @@ index 9257451..064f07a 100644
  	virtual void _addFog(GLuint _program, UniformGroups &_uniforms) const = 0;
  
 diff --git a/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramUniformFactoryAccurate.cpp b/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramUniformFactoryAccurate.cpp
-index 462e703..f34c8f6 100644
+index 462e703..b9e3115 100644
 --- a/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramUniformFactoryAccurate.cpp
 +++ b/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramUniformFactoryAccurate.cpp
 @@ -1,4 +1,5 @@
@@ -1846,7 +2898,82 @@ index 462e703..f34c8f6 100644
  #include <Config.h>
  #include <FrameBuffer.h>
  #include <Textures.h>
-@@ -197,52 +198,91 @@ private:
+@@ -21,6 +22,12 @@ public:
+ 
+ 	void update(bool _force) override {
+ 		const bool isNativeRes = config.frameBufferEmulation.nativeResFactor == 1 && config.video.multisampling == 0;
++		const float vertexOffset = isNativeRes ? 0.5f : 0.0f;
++		if (uTexCoordOffset.loc < 0 && uUseTexCoordBounds.loc < 0 && uTexCoordBounds.loc < 0) {
++			uVertexOffset.set(vertexOffset, vertexOffset, _force);
++			gDP.m_texCoordBounds.valid = false;
++			return;
++		}
+ 		const bool isTexRect = dwnd().getDrawer().getDrawingState() == DrawingState::TexRect;
+ 		const bool useTexCoordBounds = gDP.m_texCoordBounds.valid && !isNativeRes;
+ 		/* At rasterization stage, the N64 places samples on the top left of the fragment while OpenGL		*/
+@@ -29,7 +36,6 @@ public:
+ 		/* In higher resolutions, there	are more samples than the game intends, so shifting is not very		*/
+ 		/* effective. Still, an heuristic is applied to render texture rectangles as correctly as possible  */
+ 		/* in higher resolutions too. See issue #2324 for details. 											*/
+-		const float vertexOffset = isNativeRes ? 0.5f : 0.0f;
+ 		float texCoordOffset[2] = { 0.0f, 0.0f };
+ 		if (isTexRect && !isNativeRes) {
+ 			float scale[2] = { 0.0f, 0.0f };
+@@ -118,6 +124,8 @@ public:
+ 		uNoAtlasTex.set(bNoAtlasTex ? 1 : 0, _force);
+ 	}
+ 
++	bool isActive() const override { return uMinLod.loc >= 0 || uMaxTile.loc >= 0 || uEnableLod.loc >= 0 || uNoAtlasTex.loc >= 0 || uTextureDetail.loc >= 0; }
++
+ private:
+ 	fUniform uMinLod;
+ 	iUniform uMaxTile;
+@@ -154,6 +162,8 @@ public:
+ 		}
+ 	}
+ 
++	bool isActive() const override { return uTextureSize[0].loc >= 0 || uTextureSize[1].loc >= 0; }
++
+ private:
+ 	fv2Uniform uTextureSize[2];
+ 	bool m_useT0;
+@@ -173,21 +183,25 @@ public:
+ 
+ 	void update(bool _force) override
+ 	{
+-		int nFB[2] = { 0, 0 };
+-		TextureCache & cache = textureCache();
+-		for (u32 t = 0; t < 2; ++t) {
+-			if (!m_useTile[t])
+-				continue;
+-			CachedTexture *_pTexture = cache.current[t];
+-			if (_pTexture != nullptr) {
+-				nFB[t] = _pTexture->frameBufferTexture;
++		if (uCacheFrameBuffer.loc >= 0) {
++			int nFB[2] = { 0, 0 };
++			TextureCache & cache = textureCache();
++			for (u32 t = 0; t < 2; ++t) {
++				if (!m_useTile[t])
++					continue;
++				CachedTexture *_pTexture = cache.current[t];
++				if (_pTexture != nullptr) {
++					nFB[t] = _pTexture->frameBufferTexture;
++				}
+ 			}
+-		}
+ 
+-		uCacheFrameBuffer.set(nFB[0], nFB[1], _force);
++			uCacheFrameBuffer.set(nFB[0], nFB[1], _force);
++		}
+ 		uTexScale.set(gSP.texture.scales, gSP.texture.scalet, _force);
+ 	}
+ 
++	bool isActive() const override { return uTexScale.loc >= 0 || uCacheFrameBuffer.loc >= 0; }
++
+ private:
+ 	bool m_useTile[2];
+ 	fv2Uniform uTexScale;
+@@ -197,52 +211,111 @@ private:
  class UTextureEngine : public UniformGroup
  {
  public:
@@ -1879,7 +3006,10 @@ index 462e703..f34c8f6 100644
 -		LocateUniform(uCacheOffset[0]);
 -		LocateUniform(uCacheOffset[1]);
 -		LocateUniform(uBilinearOffset);
-+		if (!m_fastTex) {
++		if (m_fastTex) {
++			LocateUniform(uTexInvBaseSize[0]);
++			LocateUniform(uTexInvBaseSize[1]);
++		} else {
 +			LocateUniform(uTexWrap[0]);
 +			LocateUniform(uTexWrap[1]);
 +			LocateUniform(uTexInvWrap[0]);
@@ -1905,7 +3035,8 @@ index 462e703..f34c8f6 100644
 +		TextureCache & cache = textureCache();
 +
 +		if (m_fastTex) {
-+			const bool bLinear = gDP.otherMode.textureFilter != G_TF_POINT;
++			const bool isCopy = (gDP.otherMode.cycleType == G_CYC_COPY);
++			const bool bLinear = !isCopy && (gDP.otherMode.textureFilter != G_TF_POINT);
 +			for (u32 t = 0; t < 2; ++t) {
 +				if (!m_useTile[t])
 +					continue;
@@ -1917,18 +3048,34 @@ index 462e703..f34c8f6 100644
 +				const f32 sizeS = pTexture->width * pTexture->hdRatioS;
 +				const f32 sizeT = pTexture->height * pTexture->hdRatioT;
 +				uTexInvSize[t].set(sizeS > 0.0f ? (1.0f / sizeS) : 0.0f, sizeT > 0.0f ? (1.0f / sizeT) : 0.0f, _force);
-+				uShiftScale[t].set(calcShiftScaleS(*pTile), calcShiftScaleT(*pTile), _force);
-+				uTexOffset[t].set(pTile->fuls, pTile->fult, _force);
++				uTexInvBaseSize[t].set(pTexture->width > 0 ? (1.0f / static_cast<f32>(pTexture->width)) : 0.0f,
++					pTexture->height > 0 ? (1.0f / static_cast<f32>(pTexture->height)) : 0.0f, _force);
 +				uHDRatio[t].set(pTexture->hdRatioS, pTexture->hdRatioT, _force);
 +
-+				const bool clampS = (pTile->masks == 0) ||
-+					(pTile->clamps != 0 && pTile->lrs >= pTile->uls &&
-+					(f32(pTile->lrs - pTile->uls + 1u) * pTexture->hdRatioS - 1.0f) < (f32(1 << pTile->masks) * pTexture->hdRatioS));
-+				const bool clampT = (pTile->maskt == 0) ||
-+					(pTile->clampt != 0 && pTile->lrt >= pTile->ult &&
-+					(f32(pTile->lrt - pTile->ult + 1u) * pTexture->hdRatioT - 1.0f) < (f32(1 << pTile->maskt) * pTexture->hdRatioT));
-+				const u8 wrapSCode = clampS ? 1u : (pTile->mirrors ? 3u : 2u);
-+				const u8 wrapTCode = clampT ? 1u : (pTile->mirrort ? 3u : 2u);
++				u8 wrapSCode;
++				u8 wrapTCode;
++				if (pTile->textureMode == TEXTUREMODE_BGIMAGE) {
++					uShiftScale[t].set(1.0f, 1.0f, _force);
++					uTexOffset[t].set(0.0f, 0.0f, _force);
++					wrapSCode = 1u;
++					wrapTCode = 2u;
++				} else {
++					uShiftScale[t].set(calcShiftScaleS(*pTile), calcShiftScaleT(*pTile), _force);
++					uTexOffset[t].set(pTile->fuls, pTile->fult, _force);
++					if (isCopy) {
++						wrapSCode = (pTile->masks == 0) ? 1u : (pTile->mirrors ? 3u : 2u);
++						wrapTCode = (pTile->maskt == 0) ? 2u : (pTile->mirrort ? 3u : 2u);
++					} else {
++						const bool clampS = (pTile->masks == 0) ||
++							(pTile->clamps != 0 && pTile->lrs >= pTile->uls &&
++							(f32(pTile->lrs - pTile->uls + 1u) * pTexture->hdRatioS - 1.0f) < (f32(1 << pTile->masks) * pTexture->hdRatioS));
++						const bool clampT = (pTile->maskt == 0) ||
++							(pTile->clampt != 0 && pTile->lrt >= pTile->ult &&
++							(f32(pTile->lrt - pTile->ult + 1u) * pTexture->hdRatioT - 1.0f) < (f32(1 << pTile->maskt) * pTexture->hdRatioT));
++						wrapSCode = clampS ? 1u : (pTile->mirrors ? 3u : 2u);
++						wrapTCode = clampT ? 1u : (pTile->mirrort ? 3u : 2u);
++					}
++				}
 +				cache.syncHardwareTexParams(t, bLinear, wrapSCode, wrapTCode);
 +			}
 +			return;
@@ -1958,7 +3105,7 @@ index 462e703..f34c8f6 100644
  		for (u32 t = 0; t < 2; ++t) {
  			if (!m_useTile[t])
  				continue;
-@@ -255,7 +295,6 @@ public:
+@@ -255,7 +328,6 @@ public:
  			aTexSize[t][0] = pTexture->width * pTexture->hdRatioS;
  			aTexSize[t][1] = pTexture->height * pTexture->hdRatioT;
  
@@ -1966,7 +3113,7 @@ index 462e703..f34c8f6 100644
  			if (pTile->textureMode != TEXTUREMODE_BGIMAGE && pTile->textureMode != TEXTUREMODE_FRAMEBUFFER_BG) {
  				float fuls = pTile->fuls;
  				float fult = pTile->fult;
-@@ -314,28 +353,36 @@ public:
+@@ -314,28 +386,37 @@ public:
  				aTexMirrorEn[t][1] = f32(pTile->maskt == 0 ? 0 : pTile->mirrort);
  			}
  
@@ -2001,10 +3148,11 @@ index 462e703..f34c8f6 100644
  	fv2Uniform uTexMirrorEn[2];
  	fv2Uniform uTexSize[2];
 +	fv2Uniform uTexInvSize[2];
++	fv2Uniform uTexInvBaseSize[2];
  	fv2Uniform uShiftScale[2];
  	fv2Uniform uTexOffset[2];
  	fv2Uniform uHDRatio[2];
-@@ -372,9 +419,9 @@ void CombinerProgramUniformFactoryAccurate::_addTextureParams(GLuint _program, U
+@@ -372,9 +453,9 @@ void CombinerProgramUniformFactoryAccurate::_addTextureParams(GLuint _program, U
  	_uniforms.emplace_back(new UTextureParams(_program, _usesTile0, _usesTile1));
  }
  
@@ -2029,6 +3177,250 @@ index a074147..0452ebc 100644
  };
  
  }
+diff --git a/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramUniformFactoryCommon.cpp b/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramUniformFactoryCommon.cpp
+index d9cb8f3..ac93b43 100644
+--- a/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramUniformFactoryCommon.cpp
++++ b/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramUniformFactoryCommon.cpp
+@@ -27,6 +27,8 @@ public:
+ 		uNoiseSeed.set(static_cast<f32>(counter & 0xff), _force);
+ 	}
+ 
++	bool isActive() const override { return uNoiseSeed.loc >= 0; }
++
+ private:
+ 	fUniform uNoiseSeed;
+ };
+@@ -43,6 +45,8 @@ public:
+ 		uDepthTex.set(int(graphics::textureIndices::DepthTex), _force);
+ 	}
+ 
++	bool isActive() const override { return uDepthTex.loc >= 0; }
++
+ private:
+ 	iUniform uDepthTex;
+ };
+@@ -59,6 +63,8 @@ public:
+ 		uZlutImage.set(int(graphics::textureIndices::ZLUTTex), _force);
+ 	}
+ 
++	bool isActive() const override { return uZlutImage.loc >= 0; }
++
+ private:
+ 	iUniform uZlutImage;
+ };
+@@ -77,6 +83,8 @@ public:
+ 		uTex1.set(1, _force);
+ 	}
+ 
++	bool isActive() const override { return uTex0.loc >= 0 || uTex1.loc >= 0; }
++
+ private:
+ 	iUniform uTex0;
+ 	iUniform uTex1;
+@@ -98,6 +106,8 @@ public:
+ 		uMSAASamples.set(config.video.multisampling, _force);
+ 	}
+ 
++	bool isActive() const override { return uMSTex0.loc >= 0 || uMSTex1.loc >= 0 || uMSAASamples.loc >= 0; }
++
+ private:
+ 	iUniform uMSTex0;
+ 	iUniform uMSTex1;
+@@ -117,6 +127,8 @@ public:
+ 			(dwnd().getDrawer().getDrawingState() == DrawingState::ScreenSpaceTriangle) ? 1 : 0, _force);
+ 	}
+ 
++	bool isActive() const override { return uScreenSpaceTriangle.loc >= 0; }
++
+ private:
+ 	iUniform uScreenSpaceTriangle;
+ };
+@@ -204,6 +216,8 @@ public:
+ 		uFogScale.set(gSP.fog.multiplierf, gSP.fog.offsetf, _force);
+ 	}
+ 
++	bool isActive() const override { return uFogUsage.loc >= 0 || uFogScale.loc >= 0; }
++
+ private:
+ 	iUniform uFogUsage;
+ 	fv2Uniform uFogScale;
+@@ -229,6 +243,8 @@ public:
+ 		uForceBlendCycle1.set(forceBlend1, _force);
+ 	}
+ 
++	bool isActive() const override { return uBlendMux1.loc >= 0 || uForceBlendCycle1.loc >= 0; }
++
+ private:
+ 	i4Uniform uBlendMux1;
+ 	iUniform uForceBlendCycle1;
+@@ -292,6 +308,8 @@ public:
+ 
+ 	}
+ 
++	bool isActive() const override { return uBlendMux1.loc >= 0 || uBlendMux2.loc >= 0 || uForceBlendCycle1.loc >= 0 || uForceBlendCycle2.loc >= 0; }
++
+ private:
+ 	i4Uniform uBlendMux1;
+ 	i4Uniform uBlendMux2;
+@@ -315,6 +333,8 @@ public:
+ 		else
+ 			uBlendAlphaMode.set(gDP.otherMode.forceBlender, _force);
+ 	}
++	bool isActive() const override { return uCvgDest.loc >= 0 || uBlendAlphaMode.loc >= 0; }
++
+ private:
+ 	iUniform uCvgDest;
+ 	iUniform uBlendAlphaMode;
+@@ -344,6 +364,8 @@ public:
+ 		}
+ 	}
+ 
++	bool isActive() const override { return uAlphaCompareMode.loc >= 0 || uAlphaDitherMode.loc >= 0 || uColorDitherMode.loc >= 0; }
++
+ private:
+ 	iUniform uAlphaCompareMode;
+ 	iUniform uAlphaDitherMode;
+@@ -371,6 +393,8 @@ public:
+ 			uScreenScale.set(pBuffer->m_scale, pBuffer->m_scale, _force);
+ 	}
+ 
++	bool isActive() const override { return uScreenScale.loc >= 0; }
++
+ private:
+ 	fv2Uniform uScreenScale;
+ };
+@@ -388,6 +412,8 @@ public:
+ 		uTexturePersp.set(texturePersp, _force);
+ 	}
+ 
++	bool isActive() const override { return uTexturePersp.loc >= 0; }
++
+ private:
+ 	iUniform uTexturePersp;
+ };
+@@ -412,6 +438,8 @@ public:
+ 			uConvertParams.set(gDP.convert.k0, gDP.convert.k1, gDP.convert.k2, gDP.convert.k3, _force);
+ 	}
+ 
++	bool isActive() const override { return uTextureFilterMode.loc >= 0 || uTextureFormat.loc >= 0 || uTextureConvert.loc >= 0 || uConvertParams.loc >= 0; }
++
+ private:
+ 	iUniform uTextureFilterMode;
+ 	iv2Uniform uTextureFormat;
+@@ -455,6 +483,8 @@ public:
+ 		uCvgXAlpha.set(gDP.otherMode.cvgXAlpha, _force);
+ 	}
+ 
++	bool isActive() const override { return uEnableAlphaTest.loc >= 0 || uAlphaCvgSel.loc >= 0 || uCvgXAlpha.loc >= 0 || uAlphaTestValue.loc >= 0; }
++
+ private:
+ 	iUniform uEnableAlphaTest;
+ 	iUniform uAlphaCvgSel;
+@@ -492,6 +522,8 @@ public:
+ 		uAdjustScale.set(adjustScale[0], adjustScale[1], _force);
+ 	}
+ 
++	bool isActive() const override { return uVTrans.loc >= 0 || uVScale.loc >= 0 || uAdjustTrans.loc >= 0 || uAdjustScale.loc >= 0; }
++
+ private:
+ 	fv2Uniform uVTrans;
+ 	fv2Uniform uVScale;
+@@ -514,6 +546,8 @@ public:
+ 			uDepthScale.set(gSP.viewport.vscale[2], gSP.viewport.vtrans[2], _force);
+ 	}
+ 
++	bool isActive() const override { return uDepthScale.loc >= 0; }
++
+ private:
+ 	fv2Uniform uDepthScale;
+ };
+@@ -555,6 +589,8 @@ public:
+ 		}
+ 	}
+ 
++	bool isActive() const override { return uEnableDepth.loc >= 0 || uEnableDepthCompare.loc >= 0 || uEnableDepthUpdate.loc >= 0 || uDepthMode.loc >= 0 || uDepthSource.loc >= 0 || uPrimDepth.loc >= 0 || uDeltaZ.loc >= 0; }
++
+ private:
+ 	iUniform uEnableDepth;
+ 	iUniform uEnableDepthCompare;
+@@ -580,6 +616,8 @@ public:
+ 			uPrimDepth.set(gDP.primDepth.z, _force);
+ 	}
+ 
++	bool isActive() const override { return uDepthSource.loc >= 0 || uPrimDepth.loc >= 0; }
++
+ private:
+ 	iUniform uDepthSource;
+ 	fUniform uPrimDepth;
+@@ -607,6 +645,8 @@ public:
+ 		uRenderTarget.set(renderTarget, _force);
+ 	}
+ 
++	bool isActive() const override { return uRenderTarget.loc >= 0; }
++
+ private:
+ 	iUniform uRenderTarget;
+ };
+@@ -636,6 +676,8 @@ public:
+ 		uClampMode.set(clampMode, _force);
+ 	}
+ 
++	bool isActive() const override { return uClampMode.loc >= 0; }
++
+ private:
+ 	iUniform uClampMode;
+ };
+@@ -653,6 +695,8 @@ public:
+ 		uPolygonOffset.set(offset, _force);
+ 	}
+ 
++	bool isActive() const override { return uPolygonOffset.loc >= 0; }
++
+ private:
+ 	fUniform uPolygonOffset;
+ };
+@@ -671,6 +715,8 @@ public:
+ 		uScreenCoordsScale.set(2.0f*scaleX, -2.0f*scaleY, _force);
+ 	}
+ 
++	bool isActive() const override { return uScreenCoordsScale.loc >= 0; }
++
+ private:
+ 	fv2Uniform uScreenCoordsScale;
+ };
+@@ -703,6 +749,8 @@ public:
+ 		uK5.set(_FIXED2FLOATCOLOR(gDP.convert.k5, 8 ), _force);
+ 	}
+ 
++	bool isActive() const override { return uFogColor.loc >= 0 || uCenterColor.loc >= 0 || uScaleColor.loc >= 0 || uBlendColor.loc >= 0 || uEnvColor.loc >= 0 || uPrimColor.loc >= 0 || uPrimLod.loc >= 0 || uK4.loc >= 0 || uK5.loc >= 0; }
++
+ private:
+ 	fv4Uniform uFogColor;
+ 	fv4Uniform uCenterColor;
+@@ -727,6 +775,8 @@ public:
+ 		uRectColor.set(&gDP.rectColor.r, _force);
+ 	}
+ 
++	bool isActive() const override { return uRectColor.loc >= 0; }
++
+ private:
+ 	fv4Uniform uRectColor;
+ };
+@@ -753,6 +803,14 @@ public:
+ 		}
+ 	}
+ 
++	bool isActive() const override {
++		for (s32 i = 0; i < 8; ++i) {
++			if (uLightDirection[i].loc >= 0 || uLightColor[i].loc >= 0)
++				return true;
++		}
++		return false;
++	}
++
+ private:
+ 	fv3Uniform uLightDirection[8];
+ 	fv3Uniform uLightColor[8];
 diff --git a/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramUniformFactoryFast.cpp b/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramUniformFactoryFast.cpp
 index c27d7fb..be529ee 100644
 --- a/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramUniformFactoryFast.cpp
@@ -2056,7 +3448,7 @@ index 8abf845..582e8a3 100644
  
  }
 diff --git a/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_ShaderStorage.cpp b/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_ShaderStorage.cpp
-index d60050d..b3b7288 100644
+index d60050d..e7acb02 100644
 --- a/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_ShaderStorage.cpp
 +++ b/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_ShaderStorage.cpp
 @@ -246,7 +246,7 @@ bool ShaderStorage::_loadFromCombinerKeys(graphics::Combiners & _combiners)
@@ -2068,8 +3460,17 @@ index d60050d..b3b7288 100644
  		return false;
  
  	const bool useGlobalHWLSuport = version == 4;
+@@ -269,7 +269,7 @@ bool ShaderStorage::_loadFromCombinerKeys(graphics::Combiners & _combiners)
+ 	for (u32 i = 0; i < szCombiners; ++i) {
+ 		fin >> std::hex >> mux;
+ 		CombinerKey key(mux, false);
+-		if (!useGlobalHWLSuport)
++		if (!useGlobalHWLSuport && config.generalEmulation.enableHWLighting != 0)
+ 			GBI.setHWLSupported(key.isHWLSupported());
+ 		graphics::CombinerProgram * pCombiner = Combiner_Compile(key);
+ 		pCombiner->update(true);
 diff --git a/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_ShaderStorage.h b/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_ShaderStorage.h
-index 56bd845..14e58c6 100644
+index 56bd845..6ddd5e4 100644
 --- a/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_ShaderStorage.h
 +++ b/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_ShaderStorage.h
 @@ -20,8 +20,8 @@ namespace glsl {
@@ -2078,8 +3479,8 @@ index 56bd845..14e58c6 100644
  
 -		const u32 m_formatVersion = 0x3BU;
 -		const u32 m_keysFormatVersion = 0x05;
-+		const u32 m_formatVersion = 0x3DU;
-+		const u32 m_keysFormatVersion = 0x06;
++		const u32 m_formatVersion = 0x3EU;
++		const u32 m_keysFormatVersion = 0x07;
  		const opengl::GLInfo & m_glinfo;
  		opengl::CachedUseProgram * m_useProgram;
  	};
@@ -2163,6 +3564,154 @@ index ffbcde6..184e7e9 100644
  };
  
  class DummyBlitFramebuffers: public BlitFramebuffers
+diff --git a/GLideN64/src/Graphics/OpenGLContext/opengl_CachedFunctions.cpp b/GLideN64/src/Graphics/OpenGLContext/opengl_CachedFunctions.cpp
+index e539e90..fdcddc4 100644
+--- a/GLideN64/src/Graphics/OpenGLContext/opengl_CachedFunctions.cpp
++++ b/GLideN64/src/Graphics/OpenGLContext/opengl_CachedFunctions.cpp
+@@ -94,8 +94,32 @@ u32 CachedEnable::get()
+ /*---------------CachedBindFramebuffer-------------*/
+ 
+ void CachedBindFramebuffer::bind(graphics::Parameter _target, graphics::ObjectHandle _name) {
+-	if (update(_target, _name))
+-		glBindFramebuffer(GLenum(_target), GLuint(_name));
++	const GLenum target = GLenum(_target);
++#ifdef CACHED_USE_CACHE2
++	if (target == GL_DRAW_FRAMEBUFFER) {
++		if (m_drawFbo == _name)
++			return;
++		m_drawFbo = _name;
++	} else if (target == GL_READ_FRAMEBUFFER) {
++		if (m_readFbo == _name)
++			return;
++		m_readFbo = _name;
++	} else if (target == GL_FRAMEBUFFER) {
++		if (m_drawFbo == _name && m_readFbo == _name)
++			return;
++		m_drawFbo = _name;
++		m_readFbo = _name;
++	}
++#else
++	(void)target;
++#endif
++	glBindFramebuffer(GLenum(_target), GLuint(_name));
++}
++
++void CachedBindFramebuffer::reset()
++{
++	m_drawFbo.reset();
++	m_readFbo.reset();
+ }
+ 
+ /*---------------CachedBindRenderbuffer-------------*/
+@@ -114,12 +138,59 @@ void CachedBindBuffer::bind(graphics::Parameter _target, graphics::ObjectHandle
+ 
+ /*---------------CachedBindTexture-------------*/
+ 
+-void CachedBindTexture::bind(Parameter _tmuIndex, Parameter _target, ObjectHandle _name)
++CachedBindTexture::CachedBindTexture()
+ {
+-	if (update(_tmuIndex, _name)) {
+-		glActiveTexture(GL_TEXTURE0 + GLuint(_tmuIndex));
++	reset();
++}
++
++void CachedBindTexture::reset()
++{
++	m_activeTmu.reset();
++	for (auto & slot : m_slots) {
++		slot.target.reset();
++		slot.name.reset();
++	}
++}
++
++void CachedBindTexture::resetTexture(ObjectHandle _name)
++{
++	for (auto & slot : m_slots) {
++		if (slot.name == _name) {
++			slot.target.reset();
++			slot.name.reset();
++		}
++	}
++}
++
++void CachedBindTexture::bind(Parameter _tmuIndex, Parameter _target, ObjectHandle _name, bool _ensureActive)
++{
++	const u32 tmu = u32(_tmuIndex);
++#ifdef CACHED_USE_CACHE2
++	if (tmu < kMaxCachedTmus) {
++		Slot & slot = m_slots[tmu];
++		const bool alreadyBound = (slot.target == _target && slot.name == _name);
++		if (alreadyBound) {
++			if (_ensureActive && m_activeTmu != _tmuIndex) {
++				glActiveTexture(GL_TEXTURE0 + GLuint(_tmuIndex));
++				m_activeTmu = _tmuIndex;
++			}
++			return;
++		}
++		if (m_activeTmu != _tmuIndex) {
++			glActiveTexture(GL_TEXTURE0 + GLuint(_tmuIndex));
++			m_activeTmu = _tmuIndex;
++		}
+ 		glBindTexture(GLenum(_target), GLuint(_name));
++		slot.target = _target;
++		slot.name = _name;
++		return;
++	}
++#endif
++	if (m_activeTmu != _tmuIndex) {
++		glActiveTexture(GL_TEXTURE0 + GLuint(_tmuIndex));
++		m_activeTmu = _tmuIndex;
+ 	}
++	glBindTexture(GLenum(_target), GLuint(_name));
+ }
+ 
+ /*---------------CachedCullFace-------------*/
+diff --git a/GLideN64/src/Graphics/OpenGLContext/opengl_CachedFunctions.h b/GLideN64/src/Graphics/OpenGLContext/opengl_CachedFunctions.h
+index 12e1aa9..25b95e0 100644
+--- a/GLideN64/src/Graphics/OpenGLContext/opengl_CachedFunctions.h
++++ b/GLideN64/src/Graphics/OpenGLContext/opengl_CachedFunctions.h
+@@ -110,10 +110,15 @@ namespace opengl {
+ 	};
+ 
+ 
+-	class CachedBindFramebuffer : public Cached2<graphics::Parameter, graphics::ObjectHandle>
++	class CachedBindFramebuffer
+ 	{
+ 	public:
+ 		void bind(graphics::Parameter _target, graphics::ObjectHandle _name);
++		void reset();
++
++	private:
++		graphics::ObjectHandle m_drawFbo;
++		graphics::ObjectHandle m_readFbo;
+ 	};
+ 
+ 	class CachedBindRenderbuffer : public Cached2<graphics::Parameter, graphics::ObjectHandle>
+@@ -128,10 +133,22 @@ namespace opengl {
+ 		void bind(graphics::Parameter _target, graphics::ObjectHandle _name);
+ 	};
+ 
+-	class CachedBindTexture : public Cached2<graphics::Parameter, graphics::ObjectHandle>
++	class CachedBindTexture
+ 	{
+ 	public:
+-		void bind(graphics::Parameter _tmuIndex, graphics::Parameter _target, graphics::ObjectHandle _name);
++		CachedBindTexture();
++		void bind(graphics::Parameter _tmuIndex, graphics::Parameter _target, graphics::ObjectHandle _name, bool _ensureActive = true);
++		void reset();
++		void resetTexture(graphics::ObjectHandle _name);
++
++	private:
++		static constexpr u32 kMaxCachedTmus = 32;
++		struct Slot {
++			graphics::Parameter target;
++			graphics::ObjectHandle name;
++		};
++		graphics::Parameter m_activeTmu;
++		std::array<Slot, kMaxCachedTmus> m_slots;
+ 	};
+ 
+ 	class CachedCullFace : public Cached1<graphics::Parameter>
 diff --git a/GLideN64/src/Graphics/OpenGLContext/opengl_ColorBufferReaderWithPixelBuffer.cpp b/GLideN64/src/Graphics/OpenGLContext/opengl_ColorBufferReaderWithPixelBuffer.cpp
 index ac825de..1363ce5 100644
 --- a/GLideN64/src/Graphics/OpenGLContext/opengl_ColorBufferReaderWithPixelBuffer.cpp
@@ -2279,21 +3828,147 @@ index f2508cd..16abe0d 100644
  	u32 m_curIndex;
  };
  
+diff --git a/GLideN64/src/Graphics/OpenGLContext/opengl_ContextImpl.cpp b/GLideN64/src/Graphics/OpenGLContext/opengl_ContextImpl.cpp
+index 0d80351..a2d76b1 100644
+--- a/GLideN64/src/Graphics/OpenGLContext/opengl_ContextImpl.cpp
++++ b/GLideN64/src/Graphics/OpenGLContext/opengl_ContextImpl.cpp
+@@ -200,6 +200,25 @@ void ContextImpl::clearColorBuffer(f32 _red, f32 _green, f32 _blue, f32 _alpha)
+ 	enableScissor->enable(true);
+ }
+ 
++void ContextImpl::clearColorBufferScissored(f32 _red, f32 _green, f32 _blue, f32 _alpha)
++{
++	CachedEnable * enableScissor = m_cachedFunctions->getCachedEnable(graphics::enable::SCISSOR_TEST);
++	enableScissor->enable(true);
++
++	if (m_glInfo.isGLES2) {
++		m_cachedFunctions->getCachedClearColor()->setClearColor(_red, _green, _blue, _alpha);
++		glClear(GL_COLOR_BUFFER_BIT);
++	} else {
++#if defined(OS_ANDROID)
++		m_cachedFunctions->getCachedClearColor()->setClearColor(_red, _green, _blue, _alpha);
++		glClear(GL_COLOR_BUFFER_BIT);
++#else
++		GLfloat values[4] = {_red, _green, _blue, _alpha};
++		glClearBufferfv(GL_COLOR, 0, values);
++#endif // OS_ANDROID
++	}
++}
++
+ void ContextImpl::clearDepthBuffer()
+ {
+ 	CachedEnable * enableScissor = m_cachedFunctions->getCachedEnable(graphics::enable::SCISSOR_TEST);
+@@ -230,6 +249,7 @@ void ContextImpl::deleteTexture(graphics::ObjectHandle _name)
+ 	glDeleteTextures(1, &glName);
+ 	m_init2DTexture->reset(_name);
+ 
++	m_cachedFunctions->getCachedBindTexture()->resetTexture(_name);
+ 	m_cachedFunctions->getTexParams()->erase(u32(_name));
+ }
+ 
+@@ -249,7 +269,7 @@ void ContextImpl::setTextureParameters(const graphics::Context::TexParameters &
+ }
+ 
+ void ContextImpl::bindTexture(const graphics::Context::BindTextureParameters & _params) {
+-	m_cachedFunctions->getCachedBindTexture()->bind(_params.textureUnitIndex, _params.target, _params.texture);
++	m_cachedFunctions->getCachedBindTexture()->bind(_params.textureUnitIndex, _params.target, _params.texture, false);
+ }
+ 
+ void ContextImpl::setTextureUnpackAlignment(s32 _param)
+@@ -344,6 +364,14 @@ void ContextImpl::bindFramebuffer(graphics::BufferTargetParam _target, graphics:
+ 	m_cachedFunctions->getCachedBindFramebuffer()->bind(_target, _name);
+ }
+ 
++void ContextImpl::invalidateFramebuffer(graphics::BufferTargetParam _target, graphics::BufferAttachmentParam _attachment)
++{
++	if (!m_glInfo.isGLES2 && ptrInvalidateFramebuffer != nullptr) {
++		const GLenum attachment = GLenum(_attachment);
++		glInvalidateFramebuffer(GLenum(_target), 1, &attachment);
++	}
++}
++
+ graphics::ObjectHandle ContextImpl::createRenderbuffer()
+ {
+ 	return m_createRenderbuffer->createRenderbuffer();
+diff --git a/GLideN64/src/Graphics/OpenGLContext/opengl_ContextImpl.h b/GLideN64/src/Graphics/OpenGLContext/opengl_ContextImpl.h
+index b4be891..fda2b9c 100644
+--- a/GLideN64/src/Graphics/OpenGLContext/opengl_ContextImpl.h
++++ b/GLideN64/src/Graphics/OpenGLContext/opengl_ContextImpl.h
+@@ -50,6 +50,8 @@ namespace opengl {
+ 
+ 		void clearColorBuffer(f32 _red, f32 _green, f32 _blue, f32 _alpha) override;
+ 
++		void clearColorBufferScissored(f32 _red, f32 _green, f32 _blue, f32 _alpha) override;
++
+ 		void clearDepthBuffer() override;
+ 
+ 		void setPolygonOffset(f32 _factor, f32 _units) override;
+@@ -92,6 +94,8 @@ namespace opengl {
+ 
+ 		void bindFramebuffer(graphics::BufferTargetParam _target, graphics::ObjectHandle _name) override;
+ 
++		void invalidateFramebuffer(graphics::BufferTargetParam _target, graphics::BufferAttachmentParam _attachment) override;
++
+ 		graphics::ObjectHandle createRenderbuffer() override;
+ 
+ 		void initRenderbuffer(const graphics::Context::InitRenderbufferParams & _params) override;
 diff --git a/GLideN64/src/Graphics/OpenGLContext/opengl_TextureManipulationObjectFactory.cpp b/GLideN64/src/Graphics/OpenGLContext/opengl_TextureManipulationObjectFactory.cpp
-index 7ca2b49..88a59b5 100644
+index 7ca2b49..e344901 100644
 --- a/GLideN64/src/Graphics/OpenGLContext/opengl_TextureManipulationObjectFactory.cpp
 +++ b/GLideN64/src/Graphics/OpenGLContext/opengl_TextureManipulationObjectFactory.cpp
-@@ -268,43 +268,66 @@ namespace opengl {
+@@ -268,43 +268,83 @@ namespace opengl {
  
  		void setTextureParameters(const graphics::Context::TexParameters & _parameters) override
  		{
 -			TextureParams::const_iterator iter = m_texparams->find(u32(_parameters.handle));
-+			const u32 handle = u32(_parameters.handle);
- 			m_bind->bind(_parameters.textureUnitIndex, _parameters.target, _parameters.handle);
- 
+-			m_bind->bind(_parameters.textureUnitIndex, _parameters.target, _parameters.handle);
+-
 -			const bool iterValid = iter != m_texparams->end();
++			const u32 handle = u32(_parameters.handle);
 +			TextureParams::iterator iter = m_texparams->find(handle);
 +			texture_params * cached = (iter != m_texparams->end()) ? &iter->second : nullptr;
+ 			const GLenum target(_parameters.target);
+-			if (_parameters.magFilter.isValid() && !(iterValid && iter->second.magFilter == GLint(_parameters.magFilter))) {
+-				glTexParameteri(target, GL_TEXTURE_MAG_FILTER, GLint(_parameters.magFilter));
+-				(*m_texparams)[u32(_parameters.handle)].magFilter = GLint(_parameters.magFilter);
++
++			const bool needMag = _parameters.magFilter.isValid() && !(cached != nullptr && cached->magFilter == GLint(_parameters.magFilter));
++			const bool needMin = _parameters.minFilter.isValid() && !(cached != nullptr && cached->minFilter == GLint(_parameters.minFilter));
++			bool needWrapS = false;
++			bool needWrapT = false;
++			GLint wrapSVal = 0;
++			GLint wrapTVal = 0;
++#if !defined(EMSCRIPTEN)
++			if (m_supportMipmapLevel) {
++				if (_parameters.wrapS.isValid() && !(cached != nullptr && cached->wrapS == GLint(_parameters.wrapS))) {
++					needWrapS = true;
++					wrapSVal = GLint(_parameters.wrapS);
++				}
++				if (_parameters.wrapT.isValid() && !(cached != nullptr && cached->wrapT == GLint(_parameters.wrapT))) {
++					needWrapT = true;
++					wrapTVal = GLint(_parameters.wrapT);
++				}
++			} else
++#endif // !EMSCRIPTEN
++			if (target == GL_TEXTURE_2D) {
++				const GLint clampWrap = GLint(graphics::textureParameters::WRAP_CLAMP_TO_EDGE);
++				if (!(cached != nullptr && cached->wrapS == clampWrap)) {
++					needWrapS = true;
++					wrapSVal = clampWrap;
++				}
++				if (!(cached != nullptr && cached->wrapT == clampWrap)) {
++					needWrapT = true;
++					wrapTVal = clampWrap;
++				}
++			}
++			const bool needMaxLevel = m_supportMipmapLevel && _parameters.maxMipmapLevel.isValid() && !(cached != nullptr && cached->maxMipmapLevel == GLint(_parameters.maxMipmapLevel));
++			const bool needAniso = _parameters.maxAnisotropy.isValid() && !(cached != nullptr && cached->maxAnisotropy == GLfloat(_parameters.maxAnisotropy));
++
++			const bool needWrite = needMag || needMin || needWrapS || needWrapT || needMaxLevel || needAniso;
++			m_bind->bind(_parameters.textureUnitIndex, _parameters.target, _parameters.handle, needWrite);
++			if (!needWrite)
++				return;
++
 +			auto getCached = [&]() -> texture_params & {
 +				if (cached == nullptr) {
 +					auto res = m_texparams->emplace(handle, texture_params{ 0, 0, 0, 0, -1, -1.0f });
@@ -2302,11 +3977,7 @@ index 7ca2b49..88a59b5 100644
 +				return *cached;
 +			};
 +
- 			const GLenum target(_parameters.target);
--			if (_parameters.magFilter.isValid() && !(iterValid && iter->second.magFilter == GLint(_parameters.magFilter))) {
--				glTexParameteri(target, GL_TEXTURE_MAG_FILTER, GLint(_parameters.magFilter));
--				(*m_texparams)[u32(_parameters.handle)].magFilter = GLint(_parameters.magFilter);
-+			if (_parameters.magFilter.isValid() && !(cached != nullptr && cached->magFilter == GLint(_parameters.magFilter))) {
++			if (needMag) {
 +				const GLint val = GLint(_parameters.magFilter);
 +				glTexParameteri(target, GL_TEXTURE_MAG_FILTER, val);
 +				getCached().magFilter = val;
@@ -2314,7 +3985,7 @@ index 7ca2b49..88a59b5 100644
 -			if (_parameters.minFilter.isValid() && !(iterValid && iter->second.minFilter == GLint(_parameters.minFilter))) {
 -				glTexParameteri(target, GL_TEXTURE_MIN_FILTER, GLint(_parameters.minFilter));
 -				(*m_texparams)[u32(_parameters.handle)].minFilter = GLint(_parameters.minFilter);
-+			if (_parameters.minFilter.isValid() && !(cached != nullptr && cached->minFilter == GLint(_parameters.minFilter))) {
++			if (needMin) {
 +				const GLint val = GLint(_parameters.minFilter);
 +				glTexParameteri(target, GL_TEXTURE_MIN_FILTER, val);
 +				getCached().minFilter = val;
@@ -2324,36 +3995,16 @@ index 7ca2b49..88a59b5 100644
 -			if (_parameters.wrapS.isValid() && !(iterValid && iter->second.wrapS == GLint(_parameters.wrapS))) {
 -				glTexParameteri(target, GL_TEXTURE_WRAP_S, GLint(_parameters.wrapS));
 -				(*m_texparams)[u32(_parameters.handle)].wrapS = GLint(_parameters.wrapS);
--			}
++			if (needWrapS) {
++				glTexParameteri(target, GL_TEXTURE_WRAP_S, wrapSVal);
++				getCached().wrapS = wrapSVal;
+ 			}
 -			if (_parameters.wrapT.isValid() && !(iterValid && iter->second.wrapT == GLint(_parameters.wrapT))) {
 -				glTexParameteri(target, GL_TEXTURE_WRAP_T, GLint(_parameters.wrapT));
 -				(*m_texparams)[u32(_parameters.handle)].wrapT = GLint(_parameters.wrapT);
-+
-+#if !defined(EMSCRIPTEN)
-+			if (m_supportMipmapLevel) {
-+				if (_parameters.wrapS.isValid() && !(cached != nullptr && cached->wrapS == GLint(_parameters.wrapS))) {
-+					const GLint val = GLint(_parameters.wrapS);
-+					glTexParameteri(target, GL_TEXTURE_WRAP_S, val);
-+					getCached().wrapS = val;
-+				}
-+				if (_parameters.wrapT.isValid() && !(cached != nullptr && cached->wrapT == GLint(_parameters.wrapT))) {
-+					const GLint val = GLint(_parameters.wrapT);
-+					glTexParameteri(target, GL_TEXTURE_WRAP_T, val);
-+					getCached().wrapT = val;
-+				}
-+			} else
-+#endif // !EMSCRIPTEN
-+			if (target == GL_TEXTURE_2D) {
-+				// GLES2 & Emscripten only support NPOT textures with GL_CLAMP_TO_EDGE
-+				const GLint clampWrap = GLint(graphics::textureParameters::WRAP_CLAMP_TO_EDGE);
-+				if (!(cached != nullptr && cached->wrapS == clampWrap)) {
-+					glTexParameteri(target, GL_TEXTURE_WRAP_S, clampWrap);
-+					getCached().wrapS = clampWrap;
-+				}
-+				if (!(cached != nullptr && cached->wrapT == clampWrap)) {
-+					glTexParameteri(target, GL_TEXTURE_WRAP_T, clampWrap);
-+					getCached().wrapT = clampWrap;
-+				}
++			if (needWrapT) {
++				glTexParameteri(target, GL_TEXTURE_WRAP_T, wrapTVal);
++				getCached().wrapT = wrapTVal;
  			}
 -#else // !IOS && !EMSCRIPTEN
 -			// HACK: Emscripten & IOS only support NPOT textures for GL_CLAMP_TO_EDGE
@@ -2365,7 +4016,7 @@ index 7ca2b49..88a59b5 100644
 -			if (m_supportMipmapLevel && _parameters.maxMipmapLevel.isValid() && !(iterValid && iter->second.maxMipmapLevel == GLint(_parameters.maxMipmapLevel))) {
 -				glTexParameteri(target, GL_TEXTURE_MAX_LEVEL, GLint(_parameters.maxMipmapLevel));
 -				(*m_texparams)[u32(_parameters.handle)].maxMipmapLevel = GLint(_parameters.maxMipmapLevel);
-+			if (m_supportMipmapLevel && _parameters.maxMipmapLevel.isValid() && !(cached != nullptr && cached->maxMipmapLevel == GLint(_parameters.maxMipmapLevel))) {
++			if (needMaxLevel) {
 +				const GLint val = GLint(_parameters.maxMipmapLevel);
 +				glTexParameteri(target, GL_TEXTURE_MAX_LEVEL, val);
 +				getCached().maxMipmapLevel = val;
@@ -2373,7 +4024,7 @@ index 7ca2b49..88a59b5 100644
 -			if (_parameters.maxAnisotropy.isValid() && !(iterValid && iter->second.maxAnisotropy == GLfloat(_parameters.maxAnisotropy))) {
 -				glTexParameterf(target, GL_TEXTURE_MAX_ANISOTROPY_EXT, GLfloat(_parameters.maxAnisotropy));
 -				(*m_texparams)[u32(_parameters.handle)].maxAnisotropy = GLfloat(_parameters.maxAnisotropy);
-+			if (_parameters.maxAnisotropy.isValid() && !(cached != nullptr && cached->maxAnisotropy == GLfloat(_parameters.maxAnisotropy))) {
++			if (needAniso) {
 +				const GLfloat val = GLfloat(_parameters.maxAnisotropy);
 +				glTexParameterf(target, GL_TEXTURE_MAX_ANISOTROPY_EXT, val);
 +				getCached().maxAnisotropy = val;
@@ -2458,6 +4109,34 @@ index 547cb83..1cfa0d3 100644
  		bool m_useCoverage = false;
  	};
  
+diff --git a/GLideN64/src/GraphicsDrawer.cpp b/GLideN64/src/GraphicsDrawer.cpp
+index a2fb0af..08160ae 100644
+--- a/GLideN64/src/GraphicsDrawer.cpp
++++ b/GLideN64/src/GraphicsDrawer.cpp
+@@ -1451,13 +1451,16 @@ void GraphicsDrawer::drawTexturedRect(const TexturedRectParams & _params)
+ 	}
+ 
+ 	if (gDP.otherMode.cycleType == G_CYC_COPY && cache.current[0]->frameBufferTexture != CachedTexture::fbMultiSample) {
+-		Context::TexParameters texParams;
+-		texParams.handle = cache.current[0]->name;
+-		texParams.target = textureTarget::TEXTURE_2D;
+-		texParams.textureUnitIndex = textureIndices::Tex[0];
+-		texParams.minFilter = textureParameters::FILTER_NEAREST;
+-		texParams.magFilter = textureParameters::FILTER_NEAREST;
+-		gfxContext.setTextureParameters(texParams);
++		if (cache.current[0]->hwFilterState != 1u) {
++			Context::TexParameters texParams;
++			texParams.handle = cache.current[0]->name;
++			texParams.target = textureTarget::TEXTURE_2D;
++			texParams.textureUnitIndex = textureIndices::Tex[0];
++			texParams.minFilter = textureParameters::FILTER_NEAREST;
++			texParams.magFilter = textureParameters::FILTER_NEAREST;
++			gfxContext.setTextureParameters(texParams);
++			cache.current[0]->hwFilterState = 1u;
++		}
+ 	}
+ 
+ 	m_rect[0].s0 = texST[0].s0;
 diff --git a/GLideN64/src/PostProcessor.cpp b/GLideN64/src/PostProcessor.cpp
 index d625d76..4c36195 100644
 --- a/GLideN64/src/PostProcessor.cpp
@@ -2497,7 +4176,7 @@ index 2f344f7..ea036cf 100644
  
  private:
 diff --git a/GLideN64/src/SoftwareRender.cpp b/GLideN64/src/SoftwareRender.cpp
-index ae6ada6..5e3d833 100644
+index ae6ada6..b29701f 100644
 --- a/GLideN64/src/SoftwareRender.cpp
 +++ b/GLideN64/src/SoftwareRender.cpp
 @@ -1,4 +1,5 @@
@@ -2653,7 +4332,20 @@ index ae6ada6..5e3d833 100644
  
  	//Current depth buffer can be null if we are loading from a save state
  	const bool needResterise = (depthBufferList().getCurrent() != nullptr &&
-@@ -388,17 +384,45 @@ f32 renderAndDrawTriangles(const SPVertex *_pVertices,
+@@ -384,33 +380,79 @@ f32 renderAndDrawTriangles(const SPVertex *_pVertices,
+ 		Rasterize(vdraw, 3, dzdx);
+ 	};
+ 
++	const bool canUseIndexedFastPath = (_pElements != nullptr) &&
++		(config.generalEmulation.enableCoverage == 0) &&
++		(config.frameBufferEmulation.N64DepthCompare != Config::dcCompatible) &&
++		(_numElements <= ELEMBUFF_SIZE);
++	bool useIndexedFastPath = canUseIndexedFastPath;
++	u16 elemFast[ELEMBUFF_SIZE];
++	u32 elemFastCount = 0;
++	u16 elemFastMax = 0;
++
+ 	for (u32 i = 0; i < _numElements; i += 3) {
  		u32 orbits = 0;
  		u32 modify = 0;
  		const SPVertex* vsrc[3];
@@ -2704,18 +4396,49 @@ index ae6ada6..5e3d833 100644
  				// Culled
  				_statistics.drawnTris--;
  				_statistics.culledTris++;
-@@ -409,8 +433,8 @@ f32 renderAndDrawTriangles(const SPVertex *_pVertices,
- 			for (u32 k = 0; k < 3; ++k) {
- 				vResult.push_back(*vsrc[k]);
- 				SPVertex& v = vResult.back();
+ 				continue;
+ 			}
+ 
+-			// Copy vertices to result
+-			for (u32 k = 0; k < 3; ++k) {
+-				vResult.push_back(*vsrc[k]);
+-				SPVertex& v = vResult.back();
 -				v.bc0 = (k % 3 == 0) ? 1.0f : 0.0f;
 -				v.bc1 = (k % 3 == 1) ? 1.0f : 0.0f;
-+				v.bc0 = (k == 0) ? 1.0f : 0.0f;
-+				v.bc1 = (k == 1) ? 1.0f : 0.0f;
++			if (useIndexedFastPath) {
++				elemFast[elemFastCount++] = elemIdx[0];
++				elemFast[elemFastCount++] = elemIdx[1];
++				elemFast[elemFastCount++] = elemIdx[2];
++				if (elemIdx[0] > elemFastMax) elemFastMax = elemIdx[0];
++				if (elemIdx[1] > elemFastMax) elemFastMax = elemIdx[1];
++				if (elemIdx[2] > elemFastMax) elemFastMax = elemIdx[2];
++			} else {
++				// Copy vertices to result
++				for (u32 k = 0; k < 3; ++k) {
++					vResult.push_back(*vsrc[k]);
++					SPVertex& v = vResult.back();
++					v.bc0 = (k == 0) ? 1.0f : 0.0f;
++					v.bc1 = (k == 1) ? 1.0f : 0.0f;
++				}
  			}
  
  			if (needResterise)
-@@ -426,8 +450,8 @@ f32 renderAndDrawTriangles(const SPVertex *_pVertices,
+@@ -421,13 +463,23 @@ f32 renderAndDrawTriangles(const SPVertex *_pVertices,
+ 			}
+ 		} else {
+ 			assert(modify == 0);
++			if (useIndexedFastPath) {
++				useIndexedFastPath = false;
++				for (u32 k = 0; k < elemFastCount; ++k) {
++					vResult.push_back(_pVertices[elemFast[k]]);
++					SPVertex& v = vResult.back();
++					const u32 corner = k % 3;
++					v.bc0 = (corner == 0) ? 1.0f : 0.0f;
++					v.bc1 = (corner == 1) ? 1.0f : 0.0f;
++				}
++			}
+ 			// No screen space coordinates, so use clipping in homogeneous space.
+ 			SPVertex vCopy[3];
  			for (u32 k = 0; k < 3; ++k) {
  				SPVertex& v = vCopy[k];
  				v = *vsrc[k];
@@ -2726,7 +4449,7 @@ index ae6ada6..5e3d833 100644
  			}
  			auto prevNumVtx = vResult.size();
  			clipInHomogeneousSpace(vCopy, vResult);
-@@ -438,10 +462,16 @@ f32 renderAndDrawTriangles(const SPVertex *_pVertices,
+@@ -438,10 +490,16 @@ f32 renderAndDrawTriangles(const SPVertex *_pVertices,
  				continue;
  			}
  
@@ -2745,7 +4468,7 @@ index ae6ada6..5e3d833 100644
  				vResult.resize(prevNumVtx);
  				_statistics.drawnTris--;
  				_statistics.culledTris++;
-@@ -450,10 +480,10 @@ f32 renderAndDrawTriangles(const SPVertex *_pVertices,
+@@ -450,15 +508,28 @@ f32 renderAndDrawTriangles(const SPVertex *_pVertices,
  
  			if (needResterise) {
  				for (size_t l = 0; l < numVertex; l += 3)
@@ -2759,11 +4482,47 @@ index ae6ada6..5e3d833 100644
  			}
  		}
  	}
+ 
+-	if (!vResult.empty()) {
++	if (useIndexedFastPath) {
++		if (elemFastCount > 0) {
++			graphics::Context::DrawTriangleParameters triParams;
++			triParams.mode = graphics::drawmode::TRIANGLES;
++			triParams.flatColors = _flatColors;
++			triParams.combiner = currentCombiner();
++			triParams.elementsType = graphics::datatype::UNSIGNED_SHORT;
++			triParams.verticesCount = static_cast<u32>(elemFastMax) + 1u;
++			triParams.elementsCount = elemFastCount;
++			triParams.vertices = _pVertices;
++			triParams.elements = elemFast;
++			gfxContext.drawTriangles(triParams);
++		}
++	} else if (!vResult.empty()) {
+ 		vResult[0].HWLight = _pVertices[0].HWLight;
+ 		graphics::Context::DrawTriangleParameters triParams;
+ 		triParams.mode = graphics::drawmode::TRIANGLES;
 diff --git a/GLideN64/src/Textures.cpp b/GLideN64/src/Textures.cpp
-index abfdaa3..0e7a897 100644
+index abfdaa3..2c3ca4f 100644
 --- a/GLideN64/src/Textures.cpp
 +++ b/GLideN64/src/Textures.cpp
-@@ -1919,6 +1919,43 @@ void TextureCache::activateTexture(u32 _t, CachedTexture *_pTexture)
+@@ -734,6 +734,16 @@ void TextureCache::init()
+ 	params.data = dummyTexture;
+ 	gfxContext.init2DTexture(params);
+ 
++	{
++		Context::TexParameters dummyParams;
++		dummyParams.handle = m_pDummy->name;
++		dummyParams.target = textureTarget::TEXTURE_2D;
++		dummyParams.textureUnitIndex = textureIndices::Tex[0];
++		dummyParams.minFilter = textureParameters::FILTER_NEAREST;
++		dummyParams.magFilter = textureParameters::FILTER_NEAREST;
++		gfxContext.setTextureParameters(dummyParams);
++	}
++
+ 	activateDummy( 0 );
+ 	activateDummy(1);
+ 	current[0] = current[1] = nullptr;
+@@ -1919,6 +1929,57 @@ void TextureCache::activateTexture(u32 _t, CachedTexture *_pTexture)
  				_pTexture->mirrorS ? textureParameters::WRAP_MIRRORED_REPEAT : textureParameters::WRAP_REPEAT;
  			params.wrapT = _pTexture->clampT ? textureParameters::WRAP_CLAMP_TO_EDGE :
  				_pTexture->mirrorT ? textureParameters::WRAP_MIRRORED_REPEAT : textureParameters::WRAP_REPEAT;
@@ -2777,23 +4536,37 @@ index abfdaa3..0e7a897 100644
 +				config.video.multisampling == 0 &&
 +				config.texture.bilinearMode == BILINEAR_STANDARD &&
 +				config.texture.enableHalosRemoval == 0 &&
-+				gDP.otherMode.cycleType < G_CYC_COPY &&
++				gDP.otherMode.cycleType <= G_CYC_COPY &&
 +				gSP.textureTile[_t] != nullptr &&
-+				gSP.textureTile[_t]->textureMode == TEXTUREMODE_NORMAL &&
++				(gSP.textureTile[_t]->textureMode == TEXTUREMODE_NORMAL ||
++					(gDP.otherMode.cycleType == G_CYC_COPY && gSP.textureTile[_t]->textureMode == TEXTUREMODE_BGIMAGE)) &&
 +				currentCombiner() != nullptr &&
 +				!currentCombiner()->usesLOD())
 +			{
-+				const bool bLinear = (gDP.otherMode.textureFilter != G_TF_POINT);
++				const bool isCopy = (gDP.otherMode.cycleType == G_CYC_COPY);
++				const bool bLinear = !isCopy && (gDP.otherMode.textureFilter != G_TF_POINT);
 +				const TextureParam filter = bLinear ? textureParameters::FILTER_LINEAR : textureParameters::FILTER_NEAREST;
 +				params.minFilter = filter;
 +				params.magFilter = filter;
 +				const gDPTile * pTile = gSP.textureTile[_t];
-+				const bool clampS = (pTile->masks == 0) ||
-+					(pTile->clamps != 0 && pTile->lrs >= pTile->uls && (pTile->lrs - pTile->uls + 1u) <= (1u << pTile->masks));
-+				const bool clampT = (pTile->maskt == 0) ||
-+					(pTile->clampt != 0 && pTile->lrt >= pTile->ult && (pTile->lrt - pTile->ult + 1u) <= (1u << pTile->maskt));
-+				const u8 wrapSCode = clampS ? 1u : (pTile->mirrors ? 3u : 2u);
-+				const u8 wrapTCode = clampT ? 1u : (pTile->mirrort ? 3u : 2u);
++				u8 wrapSCode;
++				u8 wrapTCode;
++				if (isCopy) {
++					if (pTile->textureMode == TEXTUREMODE_BGIMAGE) {
++						wrapSCode = 1u;
++						wrapTCode = 2u;
++					} else {
++						wrapSCode = (pTile->masks == 0) ? 1u : (pTile->mirrors ? 3u : 2u);
++						wrapTCode = (pTile->maskt == 0) ? 2u : (pTile->mirrort ? 3u : 2u);
++					}
++				} else {
++					const bool clampS = (pTile->masks == 0) ||
++						(pTile->clamps != 0 && pTile->lrs >= pTile->uls && (pTile->lrs - pTile->uls + 1u) <= (1u << pTile->masks));
++					const bool clampT = (pTile->maskt == 0) ||
++						(pTile->clampt != 0 && pTile->lrt >= pTile->ult && (pTile->lrt - pTile->ult + 1u) <= (1u << pTile->maskt));
++					wrapSCode = clampS ? 1u : (pTile->mirrors ? 3u : 2u);
++					wrapTCode = clampT ? 1u : (pTile->mirrort ? 3u : 2u);
++				}
 +				params.wrapS = (wrapSCode == 1u) ? textureParameters::WRAP_CLAMP_TO_EDGE :
 +					(wrapSCode == 3u) ? textureParameters::WRAP_MIRRORED_REPEAT : textureParameters::WRAP_REPEAT;
 +				params.wrapT = (wrapTCode == 1u) ? textureParameters::WRAP_CLAMP_TO_EDGE :
@@ -2807,12 +4580,13 @@ index abfdaa3..0e7a897 100644
  		}
  
  		if (config.texture.anisotropy != 0) {
-@@ -1938,6 +1975,40 @@ void TextureCache::activateTexture(u32 _t, CachedTexture *_pTexture)
+@@ -1938,17 +1999,49 @@ void TextureCache::activateTexture(u32 _t, CachedTexture *_pTexture)
  	current[_t] = _pTexture;
  }
  
+-void TextureCache::activateDummy(u32 _t)
 +void TextureCache::syncHardwareTexParams(u32 _t, bool _linear, u8 _wrapSCode, u8 _wrapTCode)
-+{
+ {
 +	if (_t >= 2)
 +		return;
 +	CachedTexture * pTexture = current[_t];
@@ -2822,10 +4596,13 @@ index abfdaa3..0e7a897 100644
 +	if (pTexture->hwFilterState == wantFilter && pTexture->hwWrapS == _wrapSCode && pTexture->hwWrapT == _wrapTCode)
 +		return;
 +
-+	Context::TexParameters params;
+ 	Context::TexParameters params;
+-	params.handle = m_pDummy->name;
 +	params.handle = pTexture->name;
-+	params.target = textureTarget::TEXTURE_2D;
-+	params.textureUnitIndex = textureIndices::Tex[_t];
+ 	params.target = textureTarget::TEXTURE_2D;
+ 	params.textureUnitIndex = textureIndices::Tex[_t];
+-	params.minFilter = textureParameters::FILTER_NEAREST;
+-	params.magFilter = textureParameters::FILTER_NEAREST;
 +	if (pTexture->hwFilterState != wantFilter) {
 +		const TextureParam filter = _linear ? textureParameters::FILTER_LINEAR : textureParameters::FILTER_NEAREST;
 +		params.minFilter = filter;
@@ -2842,13 +4619,30 @@ index abfdaa3..0e7a897 100644
 +			(_wrapTCode == 3u) ? textureParameters::WRAP_MIRRORED_REPEAT : textureParameters::WRAP_REPEAT;
 +		pTexture->hwWrapT = _wrapTCode;
 +	}
-+	gfxContext.setTextureParameters(params);
+ 	gfxContext.setTextureParameters(params);
+ }
+ 
++void TextureCache::activateDummy(u32 _t)
++{
++	Context::BindTextureParameters params;
++	params.texture = m_pDummy->name;
++	params.target = textureTarget::TEXTURE_2D;
++	params.textureUnitIndex = textureIndices::Tex[_t];
++	gfxContext.bindTexture(params);
 +}
 +
- void TextureCache::activateDummy(u32 _t)
+ void TextureCache::activateMSDummy(u32 _t)
  {
  	Context::TexParameters params;
-@@ -2171,6 +2242,7 @@ void TextureCache::update(u32 _t)
+@@ -2029,6 +2122,7 @@ void TextureCache::_updateBackground()
+ 
+ 	pCurrent->offsetS = 0.0f;
+ 	pCurrent->offsetT = 0.0f;
++	pCurrent->isNormalCacheTex = true;
+ 
+ 	_loadBackground(pCurrent);
+ 	activateTexture(0, pCurrent);
+@@ -2171,6 +2265,7 @@ void TextureCache::update(u32 _t)
  	pCurrent->line = pTile->line;
  	pCurrent->tMem = pTile->tmem;
  	pCurrent->frameBufferTexture = CachedTexture::fbNone;
@@ -2879,6 +4673,116 @@ index 9a2b8ab..7b4ea0a 100644
  	void activateDummy(u32 _t);
  	void activateMSDummy(u32 _t);
  	void update(u32 _t);
+diff --git a/GLideN64/src/gDP.cpp b/GLideN64/src/gDP.cpp
+index adf9d4a..a5cdb74 100644
+--- a/GLideN64/src/gDP.cpp
++++ b/GLideN64/src/gDP.cpp
+@@ -10,6 +10,7 @@
+ #include "gSP.h"
+ #include "Types.h"
+ #include "DebugDump.h"
++#include "Debugger.h"
+ #include "convert.h"
+ #include "CRC.h"
+ #include "FrameBuffer.h"
+@@ -829,6 +830,7 @@ void gDPFillRectangle( s32 ulx, s32 uly, s32 lrx, s32 lry )
+ 	}
+ 
+ 	if (depthBuffer != dbCleared) {
++		bool clearedByHardware = false;
+ 		if (gDP.otherMode.cycleType == G_CYC_FILL) {
+ 			f32 fillColor[4];
+ 			gDPGetFillColor(fillColor);
+@@ -836,10 +838,62 @@ void gDPFillRectangle( s32 ulx, s32 uly, s32 lrx, s32 lry )
+ 			gDP.rectColor.g = fillColor[1];
+ 			gDP.rectColor.b = fillColor[2];
+ 			gDP.rectColor.a = fillColor[3];
++
++			FrameBuffer * pCurrent = (config.frameBufferEmulation.enable != 0) ? frameBufferList().getCurrent() : nullptr;
++			if (depthBuffer == dbNone &&
++				pCurrent != nullptr &&
++				!pCurrent->m_isDepthBuffer &&
++				!pCurrent->m_cfb &&
++				pCurrent->m_pTexture != nullptr &&
++				pCurrent->m_originX == 0 &&
++				pCurrent->m_originY == 0 &&
++				gDP.colorImage.address != gDP.depthImageAddress &&
++				config.frameBufferEmulation.N64DepthCompare == Config::dcDisable &&
++				(config.generalEmulation.enableFragmentDepthWrite == 0 || !isCurrentColorImageDepthImage()) &&
++				(config.generalEmulation.hacks & hack_RE2) == 0 &&
++				!dwnd().isAdjustScreen() &&
++				!g_debugger.isCaptureMode())
++			{
++				const f32 interX0 = std::max(f32(ulx), gDP.scissor.ulx);
++				const f32 interY0 = std::max(f32(uly), gDP.scissor.uly);
++				const f32 interX1 = std::min(f32(lrx), gDP.scissor.lrx);
++				const f32 interY1 = std::min(f32(lry), gDP.scissor.lry);
++				const f32 scale = pCurrent->m_scale;
++				const f32 texW = f32(pCurrent->m_pTexture->width);
++				const f32 texH = f32(pCurrent->m_pTexture->height);
++				if (interX0 <= 0.0f && interY0 <= 0.0f &&
++					interX1 * scale >= texW && interY1 * scale >= texH)
++				{
++					drawer.flush();
++					gfxContext.bindFramebuffer(graphics::bufferTarget::DRAW_FRAMEBUFFER, pCurrent->m_FBO);
++					gfxContext.clearColorBuffer(fillColor[0], fillColor[1], fillColor[2], fillColor[3]);
++					clearedByHardware = true;
++				} else if (config.frameBufferEmulation.nativeResFactor != 1 &&
++					scale == floorf(scale) &&
++					interX0 >= 0.0f && interY0 >= 0.0f &&
++					interX1 > interX0 && interY1 > interY0 &&
++					gDP.scissor.ulx == floorf(gDP.scissor.ulx) &&
++					gDP.scissor.uly == floorf(gDP.scissor.uly) &&
++					gDP.scissor.lrx == floorf(gDP.scissor.lrx) &&
++					gDP.scissor.lry == floorf(gDP.scissor.lry))
++				{
++					drawer.flush();
++					gfxContext.bindFramebuffer(graphics::bufferTarget::DRAW_FRAMEBUFFER, pCurrent->m_FBO);
++					const s32 sx = static_cast<s32>(interX0 * scale);
++					const s32 sy = static_cast<s32>(interY0 * scale);
++					const s32 sw = static_cast<s32>((interX1 - interX0) * scale);
++					const s32 sh = static_cast<s32>((interY1 - interY0) * scale);
++					gfxContext.setScissor(sx, sy, sw, sh);
++					gfxContext.clearColorBufferScissored(fillColor[0], fillColor[1], fillColor[2], fillColor[3]);
++					gDP.changed |= CHANGED_SCISSOR;
++					clearedByHardware = true;
++				}
++			}
+ 		} else {
+ 			gDP.rectColor = gDPInfo::Color();
+ 		}
+-		drawer.drawRect(ulx, uly, lrx, lry);
++		if (!clearedByHardware)
++			drawer.drawRect(ulx, uly, lrx, lry);
+ 	}
+ 
+ 	if (gDP.otherMode.cycleType == G_CYC_FILL)
+@@ -936,6 +990,12 @@ void gDPTextureRectangle(f32 ulx, f32 uly, f32 lrx, f32 lry, s32 tile, s16 s, s1
+ 		flip, false, true, frameBufferList().getCurrent());
+ 	if (config.graphics2D.enableNativeResTexrects == 0 && config.graphics2D.correctTexrectCoords != Config::tcDisable)
+ 		drawer.correctTexturedRectParams(params);
++	{
++		const f32 offX = params.flip ? ((params.lry - params.uly) * params.dsdx) : ((params.lrx - params.ulx) * params.dsdx);
++		gDP.lastTexRectInfo.s0 = _FIXED2FLOAT(params.s, 5);
++		gDP.lastTexRectInfo.s1 = gDP.lastTexRectInfo.s0 + offX;
++		gDP.lastTexRectInfo.flip = params.flip;
++	}
+ 	drawer.drawTexturedRect(params);
+ 
+ 	gSP.textureTile[0] = textureTileOrg[0];
+diff --git a/GLideN64/src/gDP.h b/GLideN64/src/gDP.h
+index e118b64..2481caf 100644
+--- a/GLideN64/src/gDP.h
++++ b/GLideN64/src/gDP.h
+@@ -127,6 +127,8 @@ struct gDPTexrectInfo
+ 	f32 ulx, lrx, uly, lry;
+ 	s16 s, t;
+ 	f32 dsdx, dtdy;
++	f32 s0, s1;
++	bool flip;
+ };
+ 
+ struct texCoordBounds {
 diff --git a/GLideN64/src/uCodes/F5Rogue.cpp b/GLideN64/src/uCodes/F5Rogue.cpp
 index 3648c05..2f23ed8 100644
 --- a/GLideN64/src/uCodes/F5Rogue.cpp
@@ -3015,7 +4919,7 @@ index 15a490f..2c571e5 100644
  
  #ifdef __APPLE__
 diff --git a/libretro-common/glsm/glsm.c b/libretro-common/glsm/glsm.c
-index b3e8c60..339c411 100644
+index b3e8c60..9a4afa6 100644
 --- a/libretro-common/glsm/glsm.c
 +++ b/libretro-common/glsm/glsm.c
 @@ -51,8 +51,9 @@ PFNGLCOPYIMAGESUBDATAPROC m_glCopyImageSubData;
@@ -3277,24 +5181,29 @@ index b3e8c60..339c411 100644
     } else {
        bindFBO(target);
        glFramebufferTexture2D(target, attachment, textarget, texture, level);
-@@ -1091,13 +1126,14 @@ void rglDeleteTextures(GLsizei n, const GLuint *textures)
+@@ -1091,13 +1126,16 @@ void rglDeleteTextures(GLsizei n, const GLuint *textures)
  #ifdef GLSM_DEBUG
     log_cb(RETRO_LOG_INFO, "glDeleteTextures.\n");
  #endif
 -   int i, p;
-+   int i;
++   int i, t;
 +   GLuint p;
     for (i = 0; i < n; ++i) {
-       if (textures[i] == gl_state.bind_textures.ids[active_texture]) {
-          gl_state.bind_textures.ids[active_texture] = 0;
-          gl_state.bind_textures.target[active_texture] = GL_TEXTURE_2D;
+-      if (textures[i] == gl_state.bind_textures.ids[active_texture]) {
+-         gl_state.bind_textures.ids[active_texture] = 0;
+-         gl_state.bind_textures.target[active_texture] = GL_TEXTURE_2D;
++      for (t = 0; t < glsm_max_textures; ++t) {
++         if (textures[i] == gl_state.bind_textures.ids[t]) {
++            gl_state.bind_textures.ids[t] = 0;
++            gl_state.bind_textures.target[t] = GL_TEXTURE_2D;
++         }
        }
 -      for (p = 0; p < MAX_FRAMEBUFFERS; ++p) {
 +      for (p = 0; p <= max_framebuffer_id && p < MAX_FRAMEBUFFERS; ++p) {
           if (framebuffers[p] != NULL) {
              if (framebuffers[p]->color_attachment == textures[i])
                 framebuffers[p]->color_attachment = 0;
-@@ -1219,22 +1255,28 @@ void rglFramebufferRenderbuffer(GLenum target, GLenum attachment,
+@@ -1219,22 +1257,28 @@ void rglFramebufferRenderbuffer(GLenum target, GLenum attachment,
     else if (target == GL_READ_FRAMEBUFFER)
        type = 1;
  #endif
@@ -3329,7 +5238,7 @@ index b3e8c60..339c411 100644
     } else {
        bindFBO(target);
        glFramebufferRenderbuffer(target, attachment, renderbuffertarget, renderbuffer);
-@@ -1666,9 +1708,8 @@ GLuint rglCreateProgram(void)
+@@ -1666,9 +1710,8 @@ GLuint rglCreateProgram(void)
     log_cb(RETRO_LOG_INFO, "glCreateProgram.\n");
  #endif
     GLuint temp = glCreateProgram();
@@ -3341,7 +5250,7 @@ index b3e8c60..339c411 100644
     return temp;
  }
  
-@@ -1763,7 +1804,6 @@ void rglEnableVertexAttribArray(GLuint index)
+@@ -1763,7 +1806,6 @@ void rglEnableVertexAttribArray(GLuint index)
  #ifdef GLSM_DEBUG
     log_cb(RETRO_LOG_INFO, "glEnableVertexAttribArray.\n");
  #endif
@@ -3349,7 +5258,7 @@ index b3e8c60..339c411 100644
     gl_state.vertex_attrib_pointer.enabled[index] = 1;
     glEnableVertexAttribArray(index);
  }
-@@ -1893,6 +1933,10 @@ void rglDeleteProgram(GLuint program)
+@@ -1893,6 +1935,10 @@ void rglDeleteProgram(GLuint program)
  #ifdef GLSM_DEBUG
     log_cb(RETRO_LOG_INFO, "glDeleteProgram.\n");
  #endif
@@ -3360,7 +5269,7 @@ index b3e8c60..339c411 100644
     if (!resetting_context)
        glDeleteProgram(program);
  }
-@@ -1965,9 +2009,13 @@ void rglUniform1f(GLint location, GLfloat v0)
+@@ -1965,9 +2011,13 @@ void rglUniform1f(GLint location, GLfloat v0)
  #ifdef GLSM_DEBUG
     log_cb(RETRO_LOG_INFO, "glUniform1f.\n");
  #endif
@@ -3376,7 +5285,7 @@ index b3e8c60..339c411 100644
     }
  }
  
-@@ -1982,10 +2030,19 @@ void rglUniform1fv(GLint location,  GLsizei count,  const GLfloat *value)
+@@ -1982,10 +2032,19 @@ void rglUniform1fv(GLint location,  GLsizei count,  const GLfloat *value)
  #ifdef GLSM_DEBUG
     log_cb(RETRO_LOG_INFO, "glUniform1fv.\n");
  #endif
@@ -3399,7 +5308,7 @@ index b3e8c60..339c411 100644
  }
  
  /*
-@@ -1999,10 +2056,19 @@ void rglUniform1iv(GLint location,  GLsizei count,  const GLint *value)
+@@ -1999,10 +2058,19 @@ void rglUniform1iv(GLint location,  GLsizei count,  const GLint *value)
  #ifdef GLSM_DEBUG
     log_cb(RETRO_LOG_INFO, "glUniform1iv.\n");
  #endif
@@ -3422,7 +5331,7 @@ index b3e8c60..339c411 100644
  }
  
  void rglClearBufferfv( 	GLenum buffer,
-@@ -2013,7 +2079,7 @@ void rglClearBufferfv( 	GLenum buffer,
+@@ -2013,7 +2081,7 @@ void rglClearBufferfv( 	GLenum buffer,
     log_cb(RETRO_LOG_INFO, "glClearBufferfv.\n");
  #endif
     bindFBO(GL_FRAMEBUFFER);
@@ -3431,7 +5340,7 @@ index b3e8c60..339c411 100644
     glClearBufferfv(buffer, drawBuffer, value);
  #endif
  }
-@@ -2039,7 +2105,7 @@ const GLubyte* rglGetStringi(GLenum name, GLuint index)
+@@ -2039,7 +2107,7 @@ const GLubyte* rglGetStringi(GLenum name, GLuint index)
  #ifdef GLSM_DEBUG
     log_cb(RETRO_LOG_INFO, "glGetString.\n");
  #endif
@@ -3440,7 +5349,7 @@ index b3e8c60..339c411 100644
     return glGetStringi(name, index);
  #else
     return NULL;
-@@ -2054,7 +2120,7 @@ void rglClearBufferfi( 	GLenum buffer,
+@@ -2054,7 +2122,7 @@ void rglClearBufferfi( 	GLenum buffer,
  #ifdef GLSM_DEBUG
     log_cb(RETRO_LOG_INFO, "glClearBufferfi.\n");
  #endif
@@ -3449,7 +5358,7 @@ index b3e8c60..339c411 100644
     glClearBufferfi(buffer, drawBuffer, depth, stencil);
  #endif
  }
-@@ -2074,7 +2140,7 @@ void rglRenderbufferStorageMultisample( 	GLenum target,
+@@ -2074,7 +2142,7 @@ void rglRenderbufferStorageMultisample( 	GLenum target,
  #ifdef GLSM_DEBUG
     log_cb(RETRO_LOG_INFO, "glRenderbufferStorageMultisample.\n");
  #endif
@@ -3458,7 +5367,7 @@ index b3e8c60..339c411 100644
     glRenderbufferStorageMultisample(target, samples, internalformat, width, height);
  #endif
  }
-@@ -2090,9 +2156,13 @@ void rglUniform1i(GLint location, GLint v0)
+@@ -2090,9 +2158,13 @@ void rglUniform1i(GLint location, GLint v0)
  #ifdef GLSM_DEBUG
     log_cb(RETRO_LOG_INFO, "glUniform1i.\n");
  #endif
@@ -3474,7 +5383,7 @@ index b3e8c60..339c411 100644
     }
  }
  
-@@ -2107,10 +2177,14 @@ void rglUniform2f(GLint location, GLfloat v0, GLfloat v1)
+@@ -2107,10 +2179,14 @@ void rglUniform2f(GLint location, GLfloat v0, GLfloat v1)
  #ifdef GLSM_DEBUG
     log_cb(RETRO_LOG_INFO, "glUniform2f.\n");
  #endif
@@ -3492,7 +5401,7 @@ index b3e8c60..339c411 100644
     }
  }
  
-@@ -2125,10 +2199,14 @@ void rglUniform2i(GLint location, GLint v0, GLint v1)
+@@ -2125,10 +2201,14 @@ void rglUniform2i(GLint location, GLint v0, GLint v1)
  #ifdef GLSM_DEBUG
     log_cb(RETRO_LOG_INFO, "glUniform2i.\n");
  #endif
@@ -3510,7 +5419,7 @@ index b3e8c60..339c411 100644
     }
  }
  
-@@ -2143,11 +2221,20 @@ void rglUniform2fv(GLint location, GLsizei count, const GLfloat *value)
+@@ -2143,11 +2223,20 @@ void rglUniform2fv(GLint location, GLsizei count, const GLfloat *value)
  #ifdef GLSM_DEBUG
     log_cb(RETRO_LOG_INFO, "glUniform2fv.\n");
  #endif
@@ -3535,7 +5444,7 @@ index b3e8c60..339c411 100644
  }
  
  /*
-@@ -2161,11 +2248,15 @@ void rglUniform3f(GLint location, GLfloat v0, GLfloat v1, GLfloat v2)
+@@ -2161,11 +2250,15 @@ void rglUniform3f(GLint location, GLfloat v0, GLfloat v1, GLfloat v2)
  #ifdef GLSM_DEBUG
     log_cb(RETRO_LOG_INFO, "glUniform3f.\n");
  #endif
@@ -3555,7 +5464,7 @@ index b3e8c60..339c411 100644
     }
  }
  
-@@ -2180,12 +2271,21 @@ void rglUniform3fv(GLint location, GLsizei count, const GLfloat *value)
+@@ -2180,12 +2273,21 @@ void rglUniform3fv(GLint location, GLsizei count, const GLfloat *value)
  #ifdef GLSM_DEBUG
     log_cb(RETRO_LOG_INFO, "glUniform3fv.\n");
  #endif
@@ -3582,7 +5491,7 @@ index b3e8c60..339c411 100644
  }
  
  /*
-@@ -2199,12 +2299,16 @@ void rglUniform4i(GLint location, GLint v0, GLint v1, GLint v2, GLint v3)
+@@ -2199,12 +2301,16 @@ void rglUniform4i(GLint location, GLint v0, GLint v1, GLint v2, GLint v3)
  #ifdef GLSM_DEBUG
     log_cb(RETRO_LOG_INFO, "glUniform4i.\n");
  #endif
@@ -3604,7 +5513,7 @@ index b3e8c60..339c411 100644
     }
  }
  
-@@ -2219,12 +2323,16 @@ void rglUniform4f(GLint location, GLfloat v0, GLfloat v1, GLfloat v2, GLfloat v3
+@@ -2219,12 +2325,16 @@ void rglUniform4f(GLint location, GLfloat v0, GLfloat v1, GLfloat v2, GLfloat v3
  #ifdef GLSM_DEBUG
     log_cb(RETRO_LOG_INFO, "glUniform4f.\n");
  #endif
@@ -3626,7 +5535,7 @@ index b3e8c60..339c411 100644
     }
  }
  
-@@ -2239,13 +2347,22 @@ void rglUniform4fv(GLint location, GLsizei count, const GLfloat *value)
+@@ -2239,13 +2349,22 @@ void rglUniform4fv(GLint location, GLsizei count, const GLfloat *value)
  #ifdef GLSM_DEBUG
     log_cb(RETRO_LOG_INFO, "glUniform4fv.\n");
  #endif
@@ -3655,7 +5564,7 @@ index b3e8c60..339c411 100644
  }
  
  /*
-@@ -2258,7 +2375,6 @@ void rglPolygonOffset(GLfloat factor, GLfloat units)
+@@ -2258,7 +2377,6 @@ void rglPolygonOffset(GLfloat factor, GLfloat units)
  #ifdef GLSM_DEBUG
     log_cb(RETRO_LOG_INFO, "glPolygonOffset.\n");
  #endif
@@ -3663,7 +5572,7 @@ index b3e8c60..339c411 100644
     glPolygonOffset(factor, units);
     gl_state.polygonoffset.used   = true;
     gl_state.polygonoffset.factor = factor;
-@@ -2279,8 +2395,12 @@ void rglGenFramebuffers(GLsizei n, GLuint *ids)
+@@ -2279,8 +2397,12 @@ void rglGenFramebuffers(GLsizei n, GLuint *ids)
     glGenFramebuffers(n, ids);
     int i;
     for (i = 0; i < n; ++i) {
@@ -3677,7 +5586,7 @@ index b3e8c60..339c411 100644
     }
  }
  
-@@ -2322,7 +2442,8 @@ void rglDrawBuffers(GLsizei n, const GLenum *bufs)
+@@ -2322,7 +2444,8 @@ void rglDrawBuffers(GLsizei n, const GLenum *bufs)
     log_cb(RETRO_LOG_INFO, "glDrawBuffers.\n");
  #endif
  #ifndef HAVE_OPENGLES2
@@ -3687,7 +5596,7 @@ index b3e8c60..339c411 100644
        if (framebuffers[gl_state.framebuf[0].desired_location]->draw_buf_set == 0)
        {
           bindFBO(GL_DRAW_FRAMEBUFFER);
-@@ -2559,7 +2680,7 @@ GLboolean rglUnmapBuffer( 	GLenum target)
+@@ -2559,7 +2682,7 @@ GLboolean rglUnmapBuffer( 	GLenum target)
  #ifdef GLSM_DEBUG
     log_cb(RETRO_LOG_INFO, "glUnmapBuffer.\n");
  #endif
@@ -3696,7 +5605,7 @@ index b3e8c60..339c411 100644
     return glUnmapBufferOES(target);
  #else
     return glUnmapBuffer(target);
-@@ -2676,8 +2797,13 @@ void rglBlitFramebuffer(
+@@ -2676,8 +2799,13 @@ void rglBlitFramebuffer(
  #ifndef HAVE_OPENGLES2
     GLuint src_attachment;
     GLuint dst_attachment;
@@ -3712,7 +5621,7 @@ index b3e8c60..339c411 100644
     const bool sameSize = dstX1 - dstX0 == srcX1 - srcX0 && dstY1 - dstY0 == srcY1 - srcY0;
     if (sameSize && copy_image_support && good_pointer && good_target) {
        if (mask == GL_COLOR_BUFFER_BIT) {
-@@ -2714,6 +2840,7 @@ void rglBindVertexArray(GLuint array)
+@@ -2714,6 +2842,7 @@ void rglBindVertexArray(GLuint array)
  #if defined(HAVE_OPENGL) || defined(HAVE_OPENGLES) && defined(HAVE_OPENGLES3)
     bindFBO(GL_FRAMEBUFFER);
     gl_state.bindvertex.array = array;
@@ -3720,7 +5629,7 @@ index b3e8c60..339c411 100644
     glBindVertexArray(array);
  #endif
  }
-@@ -2786,6 +2913,30 @@ void rglDeleteSync(GLsync sync)
+@@ -2786,6 +2915,30 @@ void rglDeleteSync(GLsync sync)
  #endif
  }
  
@@ -3751,7 +5660,7 @@ index b3e8c60..339c411 100644
  /*
   *
   * Core in:
-@@ -3055,14 +3206,19 @@ static void glsm_state_setup(void)
+@@ -3055,14 +3208,19 @@ static void glsm_state_setup(void)
  
     glBindFramebuffer(GL_FRAMEBUFFER, default_framebuffer);
     GLint params;
@@ -3779,7 +5688,7 @@ index b3e8c60..339c411 100644
  
     gl_state.cullface.mode               = GL_BACK;
     gl_state.frontface.mode              = GL_CCW;
-@@ -3101,6 +3257,7 @@ static void glsm_state_bind(void)
+@@ -3101,6 +3259,7 @@ static void glsm_state_bind(void)
     if (gl_state.bindvertex.array != 0) {
        glBindVertexArray(gl_state.bindvertex.array);
        gl_state.array_buffer = 0;
