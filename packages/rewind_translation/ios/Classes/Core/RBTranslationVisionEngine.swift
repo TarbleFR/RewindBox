@@ -15,11 +15,17 @@ public struct RBTranslationVisionEngine: Sendable {
         public let elapsedMs: Double
     }
 
+    private static let nonLatinGameCodes: Set<String> = ["ja", "zh-Hans", "zh-Hant", "ko", "ru", "ar", "uk", "th", "hi", "he"]
+    private static let defaultAutoPriorityCodes: [String] = [
+        "en", "ja", "zh-Hans", "zh-Hant", "ko", "fr", "de", "es", "it", "pt", "ru",
+    ]
+
     public init() {}
 
     /// Dynamically queries the recognition languages supported by Apple Vision on this iOS device/version.
     public static func supportedRecognitionLanguages(accurate: Bool = true) -> [String] {
         let request = VNRecognizeTextRequest()
+        request.revision = VNRecognizeTextRequestRevision3
         request.recognitionLevel = accurate ? .accurate : .fast
         if let languages = try? request.supportedRecognitionLanguages(), !languages.isEmpty {
             return languages
@@ -33,7 +39,9 @@ public struct RBTranslationVisionEngine: Sendable {
         screens: [RBTranslationScreenRegion],
         preferredSourceLanguage: String,
         useFastRecognition: Bool,
-        verticallyFlipped: Bool = false
+        verticallyFlipped: Bool = false,
+        targetLanguage: String = "fr",
+        installedSourceLanguages: Set<String> = []
     ) -> OCRResult {
         let start = CFAbsoluteTimeGetCurrent()
         let activeScreens = screens.isEmpty ? [.fullScreen] : screens
@@ -53,7 +61,9 @@ public struct RBTranslationVisionEngine: Sendable {
                 handler: handler,
                 screen: screen,
                 preferredSourceLanguage: preferredSourceLanguage,
-                useFastRecognition: useFastRecognition
+                useFastRecognition: useFastRecognition,
+                targetLanguage: targetLanguage,
+                installedSourceLanguages: installedSourceLanguages
             )
             allLines.append(contentsOf: lines)
         }
@@ -61,7 +71,9 @@ public struct RBTranslationVisionEngine: Sendable {
         let elapsedMs = (CFAbsoluteTimeGetCurrent() - start) * 1000.0
         let detected = Self.detectDominantLanguage(
             from: allLines,
-            preferredSourceLanguage: preferredSourceLanguage
+            preferredSourceLanguage: preferredSourceLanguage,
+            targetLanguage: targetLanguage,
+            installedSourceLanguages: installedSourceLanguages
         )
         return OCRResult(lines: allLines, detectedLanguage: detected, elapsedMs: elapsedMs)
     }
@@ -72,7 +84,9 @@ public struct RBTranslationVisionEngine: Sendable {
         screens: [RBTranslationScreenRegion],
         preferredSourceLanguage: String,
         useFastRecognition: Bool,
-        verticallyFlipped: Bool = false
+        verticallyFlipped: Bool = false,
+        targetLanguage: String = "fr",
+        installedSourceLanguages: Set<String> = []
     ) -> OCRResult {
         let start = CFAbsoluteTimeGetCurrent()
         let activeScreens = screens.isEmpty ? [.fullScreen] : screens
@@ -92,7 +106,9 @@ public struct RBTranslationVisionEngine: Sendable {
                 handler: handler,
                 screen: screen,
                 preferredSourceLanguage: preferredSourceLanguage,
-                useFastRecognition: useFastRecognition
+                useFastRecognition: useFastRecognition,
+                targetLanguage: targetLanguage,
+                installedSourceLanguages: installedSourceLanguages
             )
             allLines.append(contentsOf: lines)
         }
@@ -100,7 +116,9 @@ public struct RBTranslationVisionEngine: Sendable {
         let elapsedMs = (CFAbsoluteTimeGetCurrent() - start) * 1000.0
         let detected = Self.detectDominantLanguage(
             from: allLines,
-            preferredSourceLanguage: preferredSourceLanguage
+            preferredSourceLanguage: preferredSourceLanguage,
+            targetLanguage: targetLanguage,
+            installedSourceLanguages: installedSourceLanguages
         )
         return OCRResult(lines: allLines, detectedLanguage: detected, elapsedMs: elapsedMs)
     }
@@ -109,12 +127,15 @@ public struct RBTranslationVisionEngine: Sendable {
         handler: VNImageRequestHandler,
         screen: RBTranslationScreenRegion,
         preferredSourceLanguage: String,
-        useFastRecognition: Bool
+        useFastRecognition: Bool,
+        targetLanguage: String,
+        installedSourceLanguages: Set<String>
     ) -> [RBRecognizedLine] {
         let request = VNRecognizeTextRequest()
+        request.revision = VNRecognizeTextRequestRevision3
         request.recognitionLevel = useFastRecognition ? .fast : .accurate
         request.usesLanguageCorrection = !useFastRecognition
-        request.minimumTextHeight = 0.014
+        request.minimumTextHeight = 0.008
 
         // Map top-left screen crop rect into Apple Vision's bottom-left regionOfInterest.
         let src = screen.sourceRect
@@ -128,7 +149,9 @@ public struct RBTranslationVisionEngine: Sendable {
 
         configureRecognitionLanguages(
             on: request,
-            preferredSourceLanguage: preferredSourceLanguage
+            preferredSourceLanguage: preferredSourceLanguage,
+            targetLanguage: targetLanguage,
+            installedSourceLanguages: installedSourceLanguages
         )
 
         do {
@@ -166,30 +189,64 @@ public struct RBTranslationVisionEngine: Sendable {
 
     private func configureRecognitionLanguages(
         on request: VNRecognizeTextRequest,
-        preferredSourceLanguage: String
+        preferredSourceLanguage: String,
+        targetLanguage: String,
+        installedSourceLanguages: Set<String>
     ) {
         let normalized = RBTranslationSettings.normalizeLanguageCode(preferredSourceLanguage, allowAuto: true)
-        if normalized == "auto" {
-            request.automaticallyDetectsLanguage = true
-            return
-        }
-
         guard let supported = try? request.supportedRecognitionLanguages(), !supported.isEmpty else {
             request.automaticallyDetectsLanguage = true
             return
         }
 
-        let targetLower = normalized.lowercased()
-        let primary = targetLower.split(separator: "-").first.map(String.init) ?? targetLower
-
-        var matched = supported.filter { $0.lowercased() == targetLower }
-        if matched.isEmpty {
-            matched = supported.filter {
+        func resolveVisionLocales(for code: String) -> [String] {
+            let lower = code.lowercased()
+            let primary = lower.split(separator: "-").first.map(String.init) ?? lower
+            let exact = supported.filter { $0.lowercased() == lower }
+            if !exact.isEmpty { return exact }
+            return supported.filter {
                 $0.lowercased().hasPrefix(primary + "-") || $0.lowercased() == primary
             }
         }
 
+        if normalized == "auto" {
+            // Focus Vision on installed source languages first (preventing false Chinese/Indonesian/German
+            // hallucinations on 8x8 retro Latin pixel fonts when only English/Japanese models are installed).
+            var prioritizedCodes: [String] = []
+            if !installedSourceLanguages.isEmpty {
+                for code in Self.defaultAutoPriorityCodes where installedSourceLanguages.contains(code) {
+                    prioritizedCodes.append(code)
+                }
+                for code in installedSourceLanguages.sorted() where !prioritizedCodes.contains(code) {
+                    prioritizedCodes.append(code)
+                }
+            } else {
+                prioritizedCodes = Self.defaultAutoPriorityCodes
+            }
+
+            var visionLocales: [String] = []
+            for code in prioritizedCodes {
+                for loc in resolveVisionLocales(for: code) where !visionLocales.contains(loc) {
+                    visionLocales.append(loc)
+                }
+            }
+
+            if !visionLocales.isEmpty {
+                request.recognitionLanguages = visionLocales
+                // When only Latin models are installed in auto mode, disabling Vision's unbounded
+                // cross-script auto-detector eliminates Chinese glyph hallucinations on pixel digits.
+                let hasInstalledNonLatin = !installedSourceLanguages.isDisjoint(with: Self.nonLatinGameCodes)
+                let disableWildcardAuto = !installedSourceLanguages.isEmpty && !hasInstalledNonLatin
+                request.automaticallyDetectsLanguage = !disableWildcardAuto
+            } else {
+                request.automaticallyDetectsLanguage = true
+            }
+            return
+        }
+
+        var matched = resolveVisionLocales(for: normalized)
         if !matched.isEmpty {
+            let primary = normalized.lowercased().split(separator: "-").first.map(String.init) ?? normalized.lowercased()
             // Keep English as secondary fallback for HUD words/numerals inside Japanese/Chinese/Korean games.
             if primary != "en", let en = supported.first(where: { $0.lowercased().hasPrefix("en") }) {
                 matched.append(en)
@@ -202,22 +259,46 @@ public struct RBTranslationVisionEngine: Sendable {
     }
 
     /// Identifies the dominant language of recognized lines using script cues + Apple `NLLanguageRecognizer`.
+    /// Backward-compatible overload preserving existing call sites and tests.
     public static func detectDominantLanguage(
         from lines: [RBRecognizedLine],
         preferredSourceLanguage: String
+    ) -> String? {
+        detectDominantLanguage(
+            from: lines,
+            preferredSourceLanguage: preferredSourceLanguage,
+            targetLanguage: nil,
+            installedSourceLanguages: []
+        )
+    }
+
+    /// Identifies the dominant language from meaningful game text while strongly favoring installed
+    /// offline source languages over noisy false-positive hypotheses (e.g. Indonesian on retro OCR noise).
+    public static func detectDominantLanguage(
+        from lines: [RBRecognizedLine],
+        preferredSourceLanguage: String,
+        targetLanguage: String?,
+        installedSourceLanguages: Set<String>
     ) -> String? {
         let normalizedPref = RBTranslationSettings.normalizeLanguageCode(preferredSourceLanguage, allowAuto: true)
         if normalizedPref != "auto" {
             return normalizedPref
         }
 
-        let combined = lines.map(\.text).joined(separator: " ")
+        // Filter out HUD counters/noisy fragments before language identification so score digits
+        // never poison dialogue language detection.
+        let meaningfulLines = lines.filter { RBTranslationTextGrouper.isMeaningfulGameText($0.text) }
+        let sourceLines = meaningfulLines.isEmpty ? lines : meaningfulLines
+        let combined = sourceLines.map(\.text).joined(separator: " ")
         guard !combined.isEmpty else { return nil }
 
-        // Fast deterministic script cues for short Japanese/Korean RPG lines where statistical NLP can hesitate.
+        // 1. Deterministic non-Latin script detection.
         var kanaCount = 0
         var hangulCount = 0
         var hanCount = 0
+        var cyrillicCount = 0
+        var arabicCount = 0
+        var latinCount = 0
         for scalar in combined.unicodeScalars {
             switch scalar.value {
             case 0x3040...0x309F, 0x30A0...0x30FF:
@@ -226,25 +307,77 @@ public struct RBTranslationVisionEngine: Sendable {
                 hangulCount += 1
             case 0x4E00...0x9FFF, 0x3400...0x4DBF:
                 hanCount += 1
+            case 0x0400...0x04FF:
+                cyrillicCount += 1
+            case 0x0600...0x06FF:
+                arabicCount += 1
+            case 0x0041...0x005A, 0x0061...0x007A, 0x00C0...0x024F:
+                latinCount += 1
             default:
                 break
             }
         }
         if kanaCount >= 2 { return "ja" }
         if hangulCount >= 2 { return "ko" }
+        if hanCount >= 2 && kanaCount == 0 && latinCount < hanCount * 3 { return "zh-Hans" }
+        if cyrillicCount >= 3 && cyrillicCount > latinCount { return "ru" }
+        if arabicCount >= 2 && arabicCount > latinCount { return "ar" }
 
+        let targetNorm = targetLanguage.map { RBTranslationSettings.normalizeLanguageCode($0, allowAuto: false) }
+
+        // 2. Statistical identification via Apple NaturalLanguage, preferring installed offline models.
         let recognizer = NLLanguageRecognizer()
         recognizer.processString(combined)
-        if let dominant = recognizer.dominantLanguage, dominant != .undetermined {
-            switch dominant {
-            case .simplifiedChinese: return "zh-Hans"
-            case .traditionalChinese: return "zh-Hant"
-            default:
-                return RBTranslationSettings.normalizeLanguageCode(dominant.rawValue, allowAuto: false)
+
+        let hypotheses = recognizer.languageHypotheses(withMaximum: 5)
+            .sorted { $0.value > $1.value }
+            .compactMap { (lang, prob) -> (code: String, prob: Double)? in
+                guard lang != .undetermined else { return nil }
+                let code: String
+                switch lang {
+                case .simplifiedChinese: code = "zh-Hans"
+                case .traditionalChinese: code = "zh-Hant"
+                default:
+                    code = RBTranslationSettings.normalizeLanguageCode(lang.rawValue, allowAuto: false)
+                }
+                return (code, prob)
+            }
+
+        if !installedSourceLanguages.isEmpty {
+            // If the text is clearly already in the target language with very high confidence
+            // and no installed foreign language competes, keep target language.
+            if let top = hypotheses.first, top.code == targetNorm, top.prob >= 0.88 {
+                return top.code
+            }
+            // Prefer the highest-probability installed source language matching this script.
+            if let installedMatch = hypotheses.first(where: {
+                installedSourceLanguages.contains($0.code)
+                    && $0.code != targetNorm
+                    && $0.prob >= 0.08
+                    && (latinCount == 0 || !Self.nonLatinGameCodes.contains($0.code))
+            }) {
+                return installedMatch.code
+            }
+            // Short Latin game labels ("START", "PRESS B", "NEW GAME") where NLLanguageRecognizer
+            // hesitates or guesses a non-installed language (e.g. Indonesian on pixel fonts):
+            // fall back cleanly to an installed Latin source language (preferring English).
+            if latinCount >= 2 {
+                if installedSourceLanguages.contains("en") && targetNorm != "en" {
+                    return "en"
+                }
+                if let anyInstalledLatin = Self.defaultAutoPriorityCodes.first(where: {
+                    installedSourceLanguages.contains($0) && !Self.nonLatinGameCodes.contains($0) && $0 != targetNorm
+                }) {
+                    return anyInstalledLatin
+                }
             }
         }
 
+        if let top = hypotheses.first {
+            return top.code
+        }
         if hanCount >= 2 { return "zh-Hans" }
+        if latinCount >= 2 && targetNorm != "en" { return "en" }
         return nil
     }
 

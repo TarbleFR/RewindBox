@@ -2377,8 +2377,21 @@ static UIView* RPCS3AchievementSurface(UIViewController* owner) {
   if (controller.translationSession != nil) {
     NSString* trGameId = self.activeTitleId.length ? self.activeTitleId : menu.gameTitle;
     NSString* trLocale = menu.localeIdentifier;
+    __weak Rpcs3SessionMenu* weakTrMenu = menu;
     menu.makeTranslationSettings = ^UIViewController* {
-      return [weakController.translationSession makeSettingsViewControllerWithOnDismiss:nil];
+      return [weakController.translationSession
+          makeSettingsViewControllerWithOnDismiss:nil
+                                 onCloseAndResume:^{
+                                   RPCS3GameViewController* owner = weakController;
+                                   Rpcs3SessionMenu* m = weakTrMenu;
+                                   if (owner.presentedViewController) {
+                                     [owner dismissViewControllerAnimated:YES completion:^{
+                                       if (m.menuDismissed) m.menuDismissed();
+                                     }];
+                                   } else if (m.menuDismissed) {
+                                     m.menuDismissed();
+                                   }
+                                 }];
     };
     menu.readTranslationSummary = ^NSString* {
       return RBTranslationMenuSummary(trGameId, trLocale);

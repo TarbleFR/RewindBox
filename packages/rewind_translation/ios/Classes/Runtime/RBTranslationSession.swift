@@ -1,7 +1,17 @@
 import Foundation
 import Metal
 import os
+import QuartzCore
 import UIKit
+
+/// Structured outcome emitted by `RBTranslationPipelineWorker` so the UI layer can update blocks
+/// AND show discreet non-interactive feedback (e.g. missing offline model or empty manual scan).
+public enum RBTranslationPipelineNotice: Sendable, Equatable {
+    case none
+    case noTextDetected
+    case alreadyInTargetLanguage
+    case modelNotInstalled(source: String, target: String)
+}
 
 /// Serialized off-main pipeline actor executing visual change detection, Vision OCR,
 /// dialogue grouping, two-level caching, Apple Translation batching, and temporal stabilization.
@@ -20,7 +30,9 @@ public actor RBTranslationPipelineWorker {
     private var pendingFrame: RBTranslationCapturedFrame?
     private var isProcessing: Bool = false
     private var currentSettings: RBTranslationSettings
-    private var resultHandler: (@Sendable ([RBTranslatedTextBlock], RBTranslationSettings) -> Void)?
+    private var installedSourceLanguages: Set<String> = []
+    private var installedLanguagesTarget: String?
+    private var resultHandler: (@Sendable ([RBTranslatedTextBlock], RBTranslationSettings, RBTranslationPipelineNotice, Bool) -> Void)?
     private var consecutiveUnchangedPasses: Int = 0
 
     public init(
@@ -38,9 +50,14 @@ public actor RBTranslationPipelineWorker {
     }
 
     public func setResultHandler(
-        _ handler: (@Sendable ([RBTranslatedTextBlock], RBTranslationSettings) -> Void)?
+        _ handler: (@Sendable ([RBTranslatedTextBlock], RBTranslationSettings, RBTranslationPipelineNotice, Bool) -> Void)?
     ) {
         resultHandler = handler
+    }
+
+    public func updateInstalledSourceLanguages(_ installed: Set<String>, forTarget targetLanguage: String) {
+        installedSourceLanguages = installed
+        installedLanguagesTarget = RBTranslationSettings.normalizeLanguageCode(targetLanguage, allowAuto: false)
     }
 
     public func updateSettings(_ settings: RBTranslationSettings) {
@@ -49,6 +66,7 @@ public actor RBTranslationPipelineWorker {
             || currentSettings.enabled != settings.enabled
         currentSettings = settings
         if languageChanged {
+            installedLanguagesTarget = nil
             changeDetector.reset()
             stabilizer.reset()
             lastActiveROIs = []
@@ -75,6 +93,10 @@ public actor RBTranslationPipelineWorker {
             if pendingFrame != nil {
                 metrics.recordFrameDroppedQueue()
             }
+            // Preserve a forced manual trigger if a subsequent passive frame arrives before it runs.
+            if let existing = pendingFrame, existing.forceRefresh, !frame.forceRefresh {
+                return
+            }
             pendingFrame = frame
             return
         }
@@ -86,10 +108,18 @@ public actor RBTranslationPipelineWorker {
 
     /// Directly executes a single synchronous pipeline pass (also used by XCTests).
     public func processSingleFrame(_ frame: RBTranslationCapturedFrame) async -> [RBTranslatedTextBlock]? {
+        let outcome = await processSingleFrameDetailed(frame)
+        return outcome?.blocks
+    }
+
+    private func processSingleFrameDetailed(
+        _ frame: RBTranslationCapturedFrame
+    ) async -> (blocks: [RBTranslatedTextBlock], notice: RBTranslationPipelineNotice)? {
         let settings = currentSettings
         guard settings.enabled else { return nil }
 
-        // 1. Visual change detection — skip Vision OCR when pixels have not meaningfully changed.
+        // 1. Visual change detection — skip Vision OCR when pixels have not meaningfully changed,
+        //    and detect scene cuts / black fade screens so stale subtitles clear immediately.
         let signature: RBTranslationChangeDetector.Signature?
         switch frame.payload {
         case let .pixelBuffer(pb):
@@ -98,23 +128,39 @@ public actor RBTranslationPipelineWorker {
             signature = changeDetector.signature(from: img)
         }
 
+        var clearImmediatelyOnEmpty = frame.forceRefresh
         if let signature {
-            let changed = changeDetector.evaluateAndCommit(
+            let eval = changeDetector.evaluateDetailedAndCommit(
                 signature: signature,
                 activeNormalizedROIs: lastActiveROIs,
                 force: frame.forceRefresh
             )
-            if !changed {
+            if !eval.changed {
                 consecutiveUnchangedPasses = min(consecutiveUnchangedPasses + 1, 20)
                 metrics.recordFrameSkippedUnchanged()
                 return nil
             }
+            if eval.isUniformDark {
+                lastActiveROIs = []
+                let cleared = stabilizer.update(with: [], clearImmediatelyOnEmpty: true)
+                return (cleared, frame.forceRefresh ? .noTextDetected : .none)
+            }
+            if eval.majorSceneCut {
+                clearImmediatelyOnEmpty = true
+            }
         }
         consecutiveUnchangedPasses = 0
 
-        // 2. Apple Vision OCR (adapts to .fast automatically under serious/critical thermal state).
+        // 2. Apple Vision OCR — always use .accurate on manual triggers; adapt to .fast under
+        //    serious/critical thermal state during continuous mode.
         let thermalState = ProcessInfo.processInfo.thermalState
-        let useFastOCR = (thermalState == .serious || thermalState == .critical)
+        let useFastOCR = !frame.forceRefresh && (thermalState == .serious || thermalState == .critical)
+        let targetLang = RBTranslationSettings.normalizeLanguageCode(settings.targetLanguage, allowAuto: false)
+        if installedLanguagesTarget != targetLang {
+            installedSourceLanguages = await translator.installedSourceLanguages(forTarget: targetLang)
+            installedLanguagesTarget = targetLang
+        }
+
         let ocrResult: RBTranslationVisionEngine.OCRResult
         switch frame.payload {
         case let .pixelBuffer(pb):
@@ -123,7 +169,9 @@ public actor RBTranslationPipelineWorker {
                 screens: frame.screens,
                 preferredSourceLanguage: settings.sourceLanguage,
                 useFastRecognition: useFastOCR,
-                verticallyFlipped: frame.verticallyFlipped
+                verticallyFlipped: frame.verticallyFlipped,
+                targetLanguage: targetLang,
+                installedSourceLanguages: installedSourceLanguages
             )
         case let .cgImage(img):
             ocrResult = visionEngine.recognize(
@@ -131,7 +179,9 @@ public actor RBTranslationPipelineWorker {
                 screens: frame.screens,
                 preferredSourceLanguage: settings.sourceLanguage,
                 useFastRecognition: useFastOCR,
-                verticallyFlipped: frame.verticallyFlipped
+                verticallyFlipped: frame.verticallyFlipped,
+                targetLanguage: targetLang,
+                installedSourceLanguages: installedSourceLanguages
             )
         }
 
@@ -139,7 +189,7 @@ public actor RBTranslationPipelineWorker {
         let grouped = RBTranslationTextGrouper.group(lines: ocrResult.lines)
         guard !grouped.isEmpty else {
             lastActiveROIs = []
-            let stabilized = stabilizer.update(with: [], clearImmediatelyOnEmpty: frame.forceRefresh)
+            let stabilized = stabilizer.update(with: [], clearImmediatelyOnEmpty: clearImmediatelyOnEmpty)
             let totalMs = (ProcessInfo.processInfo.systemUptime - frame.capturedAtUptime) * 1000.0
             metrics.recordPipelinePass(
                 ocrMs: ocrResult.elapsedMs,
@@ -148,16 +198,31 @@ public actor RBTranslationPipelineWorker {
                 hits: 0,
                 misses: 0
             )
-            return stabilized
+            return (stabilized, frame.forceRefresh ? .noTextDetected : .none)
         }
 
         lastActiveROIs = grouped.map(\.overlayNormalizedBox)
 
         let resolvedSource = ocrResult.detectedLanguage
-            ?? (settings.sourceLanguage == "auto" ? nil : settings.sourceLanguage)
-        let cacheSourceKey = resolvedSource ?? "auto"
-        let targetLang = settings.targetLanguage
+            ?? (settings.sourceLanguage == "auto" ? nil : RBTranslationSettings.normalizeLanguageCode(settings.sourceLanguage, allowAuto: false))
         let targetIsRTL = RBTranslationLocale.isRightToLeft(language: targetLang)
+
+        // If the recognized text is already in the user's target language, never plaster identical
+        // opaque boxes over original game graphics.
+        if let resolvedSource, resolvedSource == targetLang {
+            let stabilized = stabilizer.update(with: [], clearImmediatelyOnEmpty: clearImmediatelyOnEmpty)
+            let totalMs = (ProcessInfo.processInfo.systemUptime - frame.capturedAtUptime) * 1000.0
+            metrics.recordPipelinePass(
+                ocrMs: ocrResult.elapsedMs,
+                translationMs: nil,
+                endToEndMs: totalMs,
+                hits: 0,
+                misses: 0
+            )
+            return (stabilized, frame.forceRefresh ? .alreadyInTargetLanguage : .none)
+        }
+
+        let cacheSourceKey = resolvedSource ?? "auto"
 
         // 4. Two-level cache lookup (in-memory LRU + SQLite).
         var cachedTexts: [String: String] = [:]
@@ -179,9 +244,12 @@ public actor RBTranslationPipelineWorker {
             }
         }
 
-        // 5. Batched Apple Translation for cache misses only.
+        // 5. Batched Apple Translation for cache misses only (strictly .installed pairs — never pops up
+        //    system download prompts in mid-game).
         var freshlyTranslated: [String: String] = [:]
         var translationElapsedMs: Double?
+        var notice: RBTranslationPipelineNotice = .none
+
         if !uncachedItems.isEmpty {
             let trStart = CFAbsoluteTimeGetCurrent()
             do {
@@ -201,13 +269,15 @@ public actor RBTranslationPipelineWorker {
                         )
                     }
                 }
+            } catch let RBTranslationEngineError.modelNotInstalled(missingSrc, missingDst) {
+                translationElapsedMs = (CFAbsoluteTimeGetCurrent() - trStart) * 1000.0
+                notice = .modelNotInstalled(source: missingSrc, target: missingDst)
             } catch {
-                // Keep any cached blocks visible; do not flash raw untranslated text over the game.
                 translationElapsedMs = (CFAbsoluteTimeGetCurrent() - trStart) * 1000.0
             }
         }
 
-        // 6. Assemble translated blocks and run temporal stabilization.
+        // 6. Assemble translated blocks (filtering out unchanged echoes) and run temporal stabilization.
         var translatedBlocks: [RBTranslatedTextBlock] = []
         translatedBlocks.reserveCapacity(grouped.count)
 
@@ -221,6 +291,10 @@ public actor RBTranslationPipelineWorker {
                 translatedText = fresh
                 fromCache = false
             } else {
+                continue
+            }
+            // Do not cover proper names / HUD acronyms when translation returned identical text.
+            if RBTranslationTextGrouper.isEffectivelyUntranslated(source: block.text, translated: translatedText) {
                 continue
             }
             translatedBlocks.append(
@@ -239,7 +313,10 @@ public actor RBTranslationPipelineWorker {
             )
         }
 
-        let stabilized = stabilizer.update(with: translatedBlocks, clearImmediatelyOnEmpty: false)
+        let stabilized = stabilizer.update(
+            with: translatedBlocks,
+            clearImmediatelyOnEmpty: clearImmediatelyOnEmpty
+        )
         let e2eMs = (ProcessInfo.processInfo.systemUptime - frame.capturedAtUptime) * 1000.0
         metrics.recordPipelinePass(
             ocrMs: ocrResult.elapsedMs,
@@ -248,15 +325,19 @@ public actor RBTranslationPipelineWorker {
             hits: hits,
             misses: misses
         )
-        return stabilized
+
+        if stabilized.isEmpty && notice == .none && frame.forceRefresh {
+            notice = .alreadyInTargetLanguage
+        }
+        return (stabilized, notice)
     }
 
     private func drainLoop(startingWith first: RBTranslationCapturedFrame) async {
         var current: RBTranslationCapturedFrame? = first
         while let frame = current {
-            if let blocks = await processSingleFrame(frame) {
+            if let outcome = await processSingleFrameDetailed(frame) {
                 let settingsSnapshot = currentSettings
-                resultHandler?(blocks, settingsSnapshot)
+                resultHandler?(outcome.blocks, settingsSnapshot, outcome.notice, frame.forceRefresh)
             }
             current = pendingFrame
             pendingFrame = nil
@@ -291,9 +372,14 @@ private final class RBTranslationAtomicGate: Sendable {
     func requestManualTrigger() {
         state.withLock { s in
             guard s.enabled, !s.invalidated else { return }
+            s.paused = false
             s.pendingManualTrigger = true
             s.nextAllowedUptime = 0
         }
+    }
+
+    func hasPendingManualTrigger() -> Bool {
+        state.withLock { $0.pendingManualTrigger }
     }
 
     func invalidate() {
@@ -332,6 +418,19 @@ private final class RBTranslationAtomicGate: Sendable {
     }
 }
 
+/// Weak holder tracking `CAMetalLayer.framebufferOnly` overrides so disabling or invalidating
+/// translation restores the exact original value with zero residual overhead.
+@MainActor
+private final class RBTrackedMetalLayer {
+    weak var layer: CAMetalLayer?
+    let originalFramebufferOnly: Bool
+
+    init(layer: CAMetalLayer, originalFramebufferOnly: Bool) {
+        self.layer = layer
+        self.originalFramebufferOnly = originalFramebufferOnly
+    }
+}
+
 /// Central universal real-time translation session shared by every RewindBox engine bridge.
 @objc(RBTranslationSwiftSession)
 public final class RBTranslationSwiftSession: NSObject, @unchecked Sendable {
@@ -340,8 +439,9 @@ public final class RBTranslationSwiftSession: NSObject, @unchecked Sendable {
     private let gameTitle: String?
     private let uiLocale: String
     private let store: RBTranslationSettingsStore
+    private let translator: any RBTextTranslating
     private let metrics: RBTranslationMetricsJournal
-    private let metalCapture = RBTranslationMetalCapture(maxDimension: 960)
+    private let metalCapture = RBTranslationMetalCapture(minDimension: 768, maxDimension: 1024)
     private let gate = RBTranslationAtomicGate()
     private let worker: RBTranslationPipelineWorker
 
@@ -357,6 +457,11 @@ public final class RBTranslationSwiftSession: NSObject, @unchecked Sendable {
     @MainActor private var isInvalidated: Bool = false
     @MainActor private var receivedDirectMetalFrames: Bool = false
     @MainActor private var observers: [NSObjectProtocol] = []
+    @MainActor private var trackedMetalLayers: [RBTrackedMetalLayer] = []
+    @MainActor private var lastModelNoticeKey: String?
+    @MainActor private var lastModelNoticeUptime: TimeInterval = 0
+    @MainActor private var manualFallbackWork: DispatchWorkItem?
+    @MainActor private var manualRetryWork: DispatchWorkItem?
 
     @MainActor
     public init(
@@ -381,6 +486,7 @@ public final class RBTranslationSwiftSession: NSObject, @unchecked Sendable {
         self.gameTitle = gameTitle
         self.uiLocale = resolvedLocale
         self.store = store
+        self.translator = translator
         self.metrics = metricsJournal
         self.overlayContainer = overlayContainer
         self.renderViewProvider = renderViewProvider
@@ -396,9 +502,14 @@ public final class RBTranslationSwiftSession: NSObject, @unchecked Sendable {
 
         installLifecycleObservers()
         Task { [weak self, worker] in
-            await worker.setResultHandler { [weak self] blocks, snapshotSettings in
+            await worker.setResultHandler { [weak self] blocks, snapshotSettings, notice, wasManual in
                 Task { @MainActor [weak self] in
-                    self?.applyPipelineResult(blocks: blocks, settings: snapshotSettings)
+                    self?.applyPipelineResult(
+                        blocks: blocks,
+                        settings: snapshotSettings,
+                        notice: notice,
+                        wasManual: wasManual
+                    )
                 }
             }
         }
@@ -525,6 +636,14 @@ public final class RBTranslationSwiftSession: NSObject, @unchecked Sendable {
     @objc public func triggerManualTranslation() {
         Task { @MainActor [weak self] in
             guard let self, !self.isInvalidated else { return }
+            self.manualFallbackWork?.cancel()
+            self.manualFallbackWork = nil
+            self.manualRetryWork?.cancel()
+            self.manualRetryWork = nil
+
+            // Unpause proactively so immediate translation runs cleanly even if the menu
+            // dismissal animation callback arrives a moment later.
+            self.isPaused = false
             if !self.settings.enabled {
                 self.settings.enabled = true
                 if let gameId = self.gameId {
@@ -533,11 +652,36 @@ public final class RBTranslationSwiftSession: NSObject, @unchecked Sendable {
                     self.store.saveGlobalDefaults(self.settings)
                 }
                 self.applySettingsOnMain(self.settings)
+            } else {
+                self.ensureOverlayInstalled()
+                self.updateGateAndScheduler()
             }
+
+            self.overlayView?.alpha = 1.0
+            self.overlayView?.showStatusBanner(
+                RBTranslationLocale.string("status_scanning", locale: self.uiLocale),
+                duration: 2.2
+            )
             self.gate.requestManualTrigger()
-            // If this engine uses isolated renderView capture rather than Metal push, capture right away.
+
+            // For engines using isolated renderView capture (or as fallback if a static Metal game
+            // hasn't presented a fresh drawable yet), capture right after menu dismissal settles.
             if !self.receivedDirectMetalFrames {
-                self.captureRenderViewIfNeeded(forceRefresh: true)
+                let firstPass = DispatchWorkItem { [weak self] in
+                    guard let self, !self.isInvalidated, self.settings.enabled, !self.receivedDirectMetalFrames else { return }
+                    self.captureRenderViewIfNeeded(forceRefresh: true)
+                }
+                self.manualFallbackWork = firstPass
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: firstPass)
+            } else if self.renderViewProvider != nil {
+                // If a Metal-push engine is on a completely static screen and no drawable arrives within 420 ms,
+                // fall back gracefully to capturing its isolated renderView.
+                let fallback = DispatchWorkItem { [weak self] in
+                    guard let self, !self.isInvalidated, self.settings.enabled, self.gate.hasPendingManualTrigger() else { return }
+                    self.captureRenderViewIfNeeded(forceRefresh: true)
+                }
+                self.manualFallbackWork = fallback
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.42, execute: fallback)
             }
         }
     }
@@ -545,11 +689,21 @@ public final class RBTranslationSwiftSession: NSObject, @unchecked Sendable {
     @MainActor
     @objc(makeSettingsViewControllerWithOnDismiss:)
     public func makeSettingsViewController(onDismiss: (() -> Void)?) -> UIViewController {
+        makeSettingsViewController(onDismiss: onDismiss, onCloseAndResume: nil)
+    }
+
+    @MainActor
+    @objc(makeSettingsViewControllerWithOnDismiss:onCloseAndResume:)
+    public func makeSettingsViewController(
+        onDismiss: (() -> Void)?,
+        onCloseAndResume: (() -> Void)?
+    ) -> UIViewController {
         RBTranslationMenuViewController(
             gameId: gameId,
             gameTitle: gameTitle,
             locale: uiLocale,
             store: store,
+            translator: translator,
             metricsProvider: { [metrics] in metrics.snapshot() },
             onSettingsChanged: { [weak self] updated in
                 self?.applySettingsOnMain(updated)
@@ -560,14 +714,25 @@ public final class RBTranslationSwiftSession: NSObject, @unchecked Sendable {
             onClearCacheRequested: {
                 Task { await RBTranslationCache.shared.clearAll() }
             },
-            onDismiss: onDismiss
+            onDismiss: onDismiss,
+            onCloseAndResume: onCloseAndResume
         )
     }
 
     @MainActor
     @objc(presentSettingsFromViewController:onDismiss:)
     public func presentSettings(from presenter: UIViewController, onDismiss: (() -> Void)?) {
-        let menu = makeSettingsViewController(onDismiss: onDismiss)
+        presentSettings(from: presenter, onDismiss: onDismiss, onCloseAndResume: nil)
+    }
+
+    @MainActor
+    @objc(presentSettingsFromViewController:onDismiss:onCloseAndResume:)
+    public func presentSettings(
+        from presenter: UIViewController,
+        onDismiss: (() -> Void)?,
+        onCloseAndResume: (() -> Void)?
+    ) {
+        let menu = makeSettingsViewController(onDismiss: onDismiss, onCloseAndResume: onCloseAndResume)
         if let nav = presenter.navigationController {
             nav.pushViewController(menu, animated: true)
             return
@@ -590,8 +755,13 @@ public final class RBTranslationSwiftSession: NSObject, @unchecked Sendable {
         Task { @MainActor [weak self] in
             guard let self else { return }
             self.isInvalidated = true
+            self.manualFallbackWork?.cancel()
+            self.manualFallbackWork = nil
+            self.manualRetryWork?.cancel()
+            self.manualRetryWork = nil
             self.pollTimer?.invalidate()
             self.pollTimer = nil
+            self.restoreTrackedMetalLayers()
             self.overlayView?.clear()
             self.overlayView?.removeFromSuperview()
             self.overlayView = nil
@@ -666,11 +836,17 @@ public final class RBTranslationSwiftSession: NSObject, @unchecked Sendable {
     private func applySettingsOnMain(_ updated: RBTranslationSettings) {
         guard !isInvalidated else { return }
         settings = updated.clamped()
+        lastModelNoticeKey = nil
 
         if !settings.enabled {
             // Zero overhead invariant: release all GPU, timer, and overlay resources when disabled.
+            manualFallbackWork?.cancel()
+            manualFallbackWork = nil
+            manualRetryWork?.cancel()
+            manualRetryWork = nil
             pollTimer?.invalidate()
             pollTimer = nil
+            restoreTrackedMetalLayers()
             metalCapture.releaseResources()
             overlayView?.clear()
             overlayView?.removeFromSuperview()
@@ -679,8 +855,10 @@ public final class RBTranslationSwiftSession: NSObject, @unchecked Sendable {
             quickButton = nil
             RBTranslationAppleEngine.shared.teardownIfIdle()
         } else {
+            ensureRenderViewReadableIfNeeded()
             ensureOverlayInstalled()
             overlayView?.apply(settings: settings)
+            overlayView?.alpha = isPaused ? 0.0 : 1.0
             updateQuickButtonVisibility()
         }
 
@@ -688,7 +866,41 @@ public final class RBTranslationSwiftSession: NSObject, @unchecked Sendable {
             await worker.updateSettings(settings)
         }
         updateGateAndScheduler()
-        refreshOfflineMetricsFlag()
+        refreshInstalledLanguagesAndOfflineFlag()
+    }
+
+    /// Ensures engines that capture via `renderViewProvider` (`drawHierarchy`) have `framebufferOnly = false`
+    /// on their `CAMetalLayer` ONLY while translation is enabled, restoring original state on disable.
+    @MainActor
+    private func ensureRenderViewReadableIfNeeded() {
+        guard settings.enabled, !receivedDirectMetalFrames, let root = renderViewProvider?() else {
+            return
+        }
+        var candidates: [UIView] = [root]
+        for child in root.subviews {
+            candidates.append(child)
+            candidates.append(contentsOf: child.subviews)
+        }
+        for view in candidates {
+            guard let metalLayer = view.layer as? CAMetalLayer else { continue }
+            if metalLayer.framebufferOnly {
+                let alreadyTracked = trackedMetalLayers.contains { $0.layer === metalLayer }
+                if !alreadyTracked {
+                    trackedMetalLayers.append(
+                        RBTrackedMetalLayer(layer: metalLayer, originalFramebufferOnly: true)
+                    )
+                }
+                metalLayer.framebufferOnly = false
+            }
+        }
+    }
+
+    @MainActor
+    private func restoreTrackedMetalLayers() {
+        for tracked in trackedMetalLayers {
+            tracked.layer?.framebufferOnly = tracked.originalFramebufferOnly
+        }
+        trackedMetalLayers.removeAll()
     }
 
     @MainActor
@@ -726,8 +938,11 @@ public final class RBTranslationSwiftSession: NSObject, @unchecked Sendable {
     @MainActor
     private func layoutOverlayAndQuickButton() {
         guard let container = overlayContainer else { return }
-        overlayView?.frame = container.bounds
-        overlayView?.setNeedsLayout()
+        if let overlay = overlayView {
+            overlay.frame = container.bounds
+            overlay.setNeedsLayout()
+            container.bringSubviewToFront(overlay)
+        }
 
         if let button = quickButton {
             button.sizeToFit()
@@ -818,12 +1033,13 @@ public final class RBTranslationSwiftSession: NSObject, @unchecked Sendable {
     @MainActor
     private func captureRenderViewIfNeeded(forceRefresh: Bool) {
         guard settings.enabled, !isPaused, !isInvalidated else { return }
+        ensureRenderViewReadableIfNeeded()
         guard let renderView = renderViewProvider?() else { return }
         let screens = screenDescriptorsProvider?() ?? [.fullScreen]
         guard let frame = RBTranslationMetalCapture.captureIsolatedRenderView(
             renderView,
             screens: screens,
-            maxDimension: 960,
+            maxDimension: 1024,
             forceRefresh: forceRefresh
         ) else {
             return
@@ -834,10 +1050,49 @@ public final class RBTranslationSwiftSession: NSObject, @unchecked Sendable {
     }
 
     @MainActor
-    private func applyPipelineResult(blocks: [RBTranslatedTextBlock], settings snapshotSettings: RBTranslationSettings) {
+    private func applyPipelineResult(
+        blocks: [RBTranslatedTextBlock],
+        settings snapshotSettings: RBTranslationSettings,
+        notice: RBTranslationPipelineNotice,
+        wasManual: Bool
+    ) {
         guard !isInvalidated, self.settings.enabled else { return }
         ensureOverlayInstalled()
+        overlayView?.alpha = isPaused ? 0.0 : 1.0
         overlayView?.update(blocks: blocks, settings: snapshotSettings)
+
+        switch notice {
+        case .none:
+            if !blocks.isEmpty {
+                overlayView?.hideStatusBanner(animated: true)
+            }
+        case .noTextDetected:
+            if wasManual {
+                overlayView?.showStatusBanner(
+                    RBTranslationLocale.string("status_no_text", locale: uiLocale),
+                    duration: 2.5
+                )
+            }
+        case .alreadyInTargetLanguage:
+            if wasManual {
+                overlayView?.showStatusBanner(
+                    RBTranslationLocale.string("status_same_language", locale: uiLocale),
+                    duration: 2.5
+                )
+            }
+        case let .modelNotInstalled(missingSrc, missingDst):
+            let noticeKey = "\(missingSrc)->\(missingDst)"
+            let now = ProcessInfo.processInfo.systemUptime
+            if wasManual || lastModelNoticeKey != noticeKey || (now - lastModelNoticeUptime) >= 30.0 {
+                lastModelNoticeKey = noticeKey
+                lastModelNoticeUptime = now
+                let srcTag = RBTranslationLocale.shortLanguageTag(missingSrc, uiLocale: uiLocale)
+                let dstTag = RBTranslationLocale.shortLanguageTag(missingDst, uiLocale: uiLocale)
+                let template = RBTranslationLocale.string("status_model_required", locale: uiLocale)
+                let formatted = String(format: template, srcTag, dstTag)
+                overlayView?.showStatusBanner(formatted, duration: 4.5)
+            }
+        }
 
         // Dynamically adjust adaptive cadence according to thermal pressure and screen stability.
         Task { [weak self, worker] in
@@ -860,21 +1115,31 @@ public final class RBTranslationSwiftSession: NSObject, @unchecked Sendable {
     }
 
     @MainActor
-    private func refreshOfflineMetricsFlag() {
+    private func refreshInstalledLanguagesAndOfflineFlag() {
         let src = settings.sourceLanguage
         let dst = settings.targetLanguage
         let enabled = settings.enabled
         let continuous = settings.continuousMode
-        Task { [metrics] in
-            let status = await RBTranslationAppleEngine.shared.checkAvailability(
-                sourceLanguage: src,
-                targetLanguage: dst
-            )
+        let activeTranslator = translator
+        Task { [metrics, worker] in
+            let installedSources = await activeTranslator.installedSourceLanguages(forTarget: dst)
+            await worker.updateInstalledSourceLanguages(installedSources, forTarget: dst)
+
+            let offlineReady: Bool
+            if src == "auto" {
+                offlineReady = !installedSources.isEmpty
+            } else {
+                let status = await activeTranslator.checkAvailability(
+                    sourceLanguage: src,
+                    targetLanguage: dst
+                )
+                offlineReady = (status == .installed)
+            }
             metrics.updateMode(
                 enabled: enabled,
                 continuousMode: continuous,
                 cadenceMs: metrics.snapshot().cadenceIntervalMs,
-                offlineReady: status == .installed
+                offlineReady: offlineReady
             )
         }
     }

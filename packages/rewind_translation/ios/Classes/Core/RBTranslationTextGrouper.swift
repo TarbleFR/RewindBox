@@ -13,16 +13,16 @@ public enum RBTranslationTextGrouper {
         public let maxBlocksPerScreen: Int
 
         public static let `default` = Options(
-            minimumConfidence: 0.30,
-            maxVerticalGapFactor: 1.35,
+            minimumConfidence: 0.25,
+            maxVerticalGapFactor: 1.40,
             maxHeightRatio: 1.85,
             minHorizontalOverlapOrMargin: 0.04,
             maxBlocksPerScreen: 14
         )
 
         public init(
-            minimumConfidence: Float = 0.30,
-            maxVerticalGapFactor: CGFloat = 1.35,
+            minimumConfidence: Float = 0.25,
+            maxVerticalGapFactor: CGFloat = 1.40,
             maxHeightRatio: CGFloat = 1.85,
             minHorizontalOverlapOrMargin: CGFloat = 0.04,
             maxBlocksPerScreen: Int = 14
@@ -53,33 +53,60 @@ public enum RBTranslationTextGrouper {
         return CGRect(x: x, y: y, width: w, height: h)
     }
 
-    /// Filters non-translatable noise (pure punctuation, lone digits/HUD counters, tiny speckles).
+    /// Filters non-translatable noise (pure punctuation, lone digits/HUD counters, or a single
+    /// hallucinated CJK glyph glued to score digits such as `"泰98869888"`).
     public static func isMeaningfulGameText(_ raw: String) -> Bool {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
 
         var letterCount = 0
         var cjkCount = 0
+        var digitCount = 0
         for scalar in trimmed.unicodeScalars {
             if isCJKScalar(scalar) {
                 cjkCount += 1
                 letterCount += 1
             } else if CharacterSet.letters.contains(scalar) {
                 letterCount += 1
+            } else if CharacterSet.decimalDigits.contains(scalar) {
+                digitCount += 1
             }
         }
-        // Single CJK/Kana/Hangul character can carry a full word (e.g. "はい", "剣", "次").
-        if cjkCount >= 1 { return true }
-        // For Latin/Cyrillic/etc., require at least 2 letters so isolated HUD icons/buttons ("A", "X", "99") aren't mangled.
+
+        // Genuine CJK words/sentences (2+ CJK chars, or 1 standalone CJK word without a string of score digits).
+        if cjkCount >= 2 { return true }
+        if cjkCount == 1 {
+            return digitCount <= 1
+        }
+        // Reject HUD score/HP counters where digits dominate a tiny 1-2 letter prefix (e.g. "SP 020/020").
+        if digitCount >= 3 && letterCount <= 2 {
+            return false
+        }
+        // For Latin/Cyrillic/etc., require at least 2 letters so isolated button icons ("A", "X", "99") aren't mangled.
         return letterCount >= 2
+    }
+
+    /// Returns true when the translated text is effectively unchanged from the original OCR text
+    /// (ignoring case, whitespace, and leading/trailing punctuation), so identical proper names or
+    /// HUD acronyms aren't covered by redundant dark boxes.
+    public static func isEffectivelyUntranslated(source: String, translated: String) -> Bool {
+        func canonical(_ s: String) -> String {
+            let trimmed = RBTranslationCache.normalizeTextForKey(s)
+                .trimmingCharacters(in: .punctuationCharacters.union(.whitespacesAndNewlines))
+            return trimmed.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+        }
+        let a = canonical(source)
+        let b = canonical(translated)
+        guard !a.isEmpty, !b.isEmpty else { return true }
+        return a == b
     }
 
     /// Groups recognized lines per screen into ordered `RBGroupedTextBlock`s.
     public static func group(lines: [RBRecognizedLine], options: Options = .default) -> [RBGroupedTextBlock] {
         let filtered = lines.filter { line in
             line.confidence >= options.minimumConfidence
-                && line.screenNormalizedBox.width >= 0.012
-                && line.screenNormalizedBox.height >= 0.010
+                && line.screenNormalizedBox.width >= 0.010
+                && line.screenNormalizedBox.height >= 0.008
                 && isMeaningfulGameText(line.text)
         }
         guard !filtered.isEmpty else { return [] }

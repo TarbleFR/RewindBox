@@ -4268,7 +4268,10 @@ static BOOL LibretroMetalFXMustPause(NSProcessInfo *info) {
               LibretroSession *session = weakSelf;
               if (session == nil || session->_translationSession == nil) return;
               UIViewController *vc = [session->_translationSession
-                  makeSettingsViewControllerWithOnDismiss:nil];
+                  makeSettingsViewControllerWithOnDismiss:nil
+                                         onCloseAndResume:^{
+                                           [weakSelf closeMenu];
+                                         }];
               [page.navigationController pushViewController:vc animated:YES];
             }];
   translationRow.disclosure = YES;

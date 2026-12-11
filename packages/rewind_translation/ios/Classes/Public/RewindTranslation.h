@@ -61,9 +61,20 @@ NS_ASSUME_NONNULL_BEGIN
 /// Creates the native RewindBox "Traduction automatique" settings view controller for this game.
 - (UIViewController *)makeSettingsViewControllerWithOnDismiss:(nullable dispatch_block_t)onDismiss;
 
+/// Creates the settings view controller with an explicit engine close-menu-and-resume callback
+/// invoked when the user taps "Traduire l'écran maintenant" so the parent engine menu closes
+/// cleanly and emulation resumes before capturing the game screen.
+- (UIViewController *)makeSettingsViewControllerWithOnDismiss:(nullable dispatch_block_t)onDismiss
+                                             onCloseAndResume:(nullable dispatch_block_t)onCloseAndResume;
+
 /// Presents the settings menu modally from `presenter` inside a dark RewindBox navigation sheet.
 - (void)presentSettingsFromViewController:(UIViewController *)presenter
                                 onDismiss:(nullable dispatch_block_t)onDismiss;
+
+/// Presents the settings menu modally with an explicit close-and-resume callback.
+- (void)presentSettingsFromViewController:(UIViewController *)presenter
+                                onDismiss:(nullable dispatch_block_t)onDismiss
+                         onCloseAndResume:(nullable dispatch_block_t)onCloseAndResume;
 
 /// Detaches overlay, cancels in-flight work, flushes numeric metrics, and frees transient buffers.
 - (void)invalidate;
