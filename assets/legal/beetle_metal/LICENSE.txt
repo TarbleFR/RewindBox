@@ -51,6 +51,9 @@ Third-Party Components & Licenses
 8. Optional user-imported Core ML upscaling models (e.g. Fast-SRGAN MIT,
    Real-ESRGAN BSD-3-Clause) remain governed by their respective upstream licenses
    and are not embedded inside BeetleMetalCore.framework.
+9. rcheevos v12.5.0 (RetroAchievements client, hosted inside the iOS bridge
+   packages/beetle_metal_internal_bridge/ios/ThirdParty/rcheevos) — MIT License
+   Copyright (C) 2018-2026 RetroAchievements contributors.
 
 Apple System Frameworks Only
 ----------------------------

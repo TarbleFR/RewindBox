@@ -15,10 +15,15 @@
 //   - Offline Upscale Studio endpoints (MetalFX Spatial + Core ML .mlmodel/.mlmodelc/.mlpackage)
 
 #import "BeetleMetalInternalBridgePlugin.h"
+#import "BeetleMetalAchievements.h"
 #import "BeetleMetalCoreABI.h"
 #import "BeetleMetalJitArena.h"
 #import "BeetleMetalJitSession.h"
+#import "BeetleMetalSkinOverlay.h"
 #import "BeetleMetalUpscaleStudio.h"
+
+#import <achievement_translation/RBAchievementTranslation.h>
+#import <retro_achievements_session/RBRASession.h>
 
 #import <AVFoundation/AVFoundation.h>
 #import <CoreHaptics/CoreHaptics.h>
@@ -527,15 +532,22 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
 @interface RBBeetleMetalSessionViewController : UIViewController <UIAdaptivePresentationControllerDelegate>
 @property(nonatomic, assign) const NeoBeetleMetalAPI* api;
 @property(nonatomic, assign) NeoBeetleMetalInstance* instance;
+@property(nonatomic, copy) NSString* romPath;
 @property(nonatomic, copy) NSString* statesDir;
 @property(nonatomic, copy) NSString* cheatsDir;
+@property(nonatomic, copy, nullable) NSString* skinsDir;
+@property(nonatomic, copy, nullable) NSString* frontendDir;
+@property(nonatomic, copy, nullable) NSString* gameKey;
 @property(nonatomic, copy) NSString* gameStem;
+@property(nonatomic, copy, nullable) NSString* raGameHash;
+@property(nonatomic, strong, nullable) NSDictionary* achievementConfiguration;
 @property(nonatomic, assign) NeoBeetleMetalGraphicsConfig graphicsConfig;
 @property(nonatomic, copy, nullable) void (^onGraphicsConfigChanged)(NSDictionary<NSString*, id>* payload);
 @property(nonatomic, copy) void (^onSessionEnded)(void);
 - (void)applyLiveGraphicsConfig:(NeoBeetleMetalGraphicsConfig)cfg;
 - (void)applyLiveGraphicsConfig:(NeoBeetleMetalGraphicsConfig)cfg persist:(BOOL)persist resolutionExplicit:(BOOL)resExplicit;
 - (void)loadAndApplyCheats;
+- (void)startAchievementsIfConfigured;
 - (void)openQuickMenu;
 - (void)closeQuickMenuAndResume;
 - (void)reloadMenuData;
@@ -545,6 +557,8 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
 @implementation RBBeetleMetalSessionViewController {
     UIView* _renderView;
     RBBeetleMetalOverlayView* _overlay;
+    BeetleMetalSkinOverlay* _skinOverlay;
+    BeetleMetalAchievements* _achievements;
     UIButton* _menuButton;
     UILabel* _hudLabel;
     UILabel* _toastLabel;
@@ -553,6 +567,7 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
     __weak RBBeetleMetalMenuViewController* _menuVC;
     BOOL _menuOpen;
     BOOL _closing;
+    BOOL _hasEnabledCheats;
     BOOL _menuChordHeld;
     BOOL _menuNavUpHeld;
     BOOL _menuNavDownHeld;
@@ -560,7 +575,7 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
     BOOL _menuNavBackHeld;
     uint32_t _touchButtons;
     uint32_t _padButtons;
-    float _touchLx, _touchLy;
+    float _touchLx, _touchLy, _touchRx, _touchRy;
     float _padLx, _padLy, _padRx, _padRy;
     CHHapticEngine* _hapticEngine;
     NSMutableArray<NSMutableDictionary<NSString*, id>*>* _cheats;
@@ -599,6 +614,45 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
         if (s) { s->_touchLx = x; s->_touchLy = y; [s pushInput]; }
     };
     [self.view addSubview:_overlay];
+
+    // Custom PlayStation controller skin (.deltaskin / .manicskin) from shared RewindBox Skins library
+    BeetleMetalSkinOverlay* skin = [[BeetleMetalSkinOverlay alloc] initWithSkinsDir:self.skinsDir
+                                                                        frontendDir:self.frontendDir
+                                                                            gameKey:self.gameKey];
+    if (skin.hasSkin) {
+        _skinOverlay = skin;
+        _skinOverlay.frame = self.view.bounds;
+        _skinOverlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        _skinOverlay.onButtonMaskChanged = ^(uint32_t mask) {
+            __typeof__(self) s = weakSelf;
+            if (s) { s->_touchButtons = mask; [s pushInput]; }
+        };
+        _skinOverlay.onLeftStickChanged = ^(float x, float y) {
+            __typeof__(self) s = weakSelf;
+            if (s) { s->_touchLx = x; s->_touchLy = y; [s pushInput]; }
+        };
+        _skinOverlay.onRightStickChanged = ^(float x, float y) {
+            __typeof__(self) s = weakSelf;
+            if (s) { s->_touchRx = x; s->_touchRy = y; [s pushInput]; }
+        };
+        _skinOverlay.onMenuAction = ^{
+            __typeof__(self) s = weakSelf;
+            if (s) [s openQuickMenu];
+        };
+        _skinOverlay.onQuickSaveAction = ^{
+            __typeof__(self) s = weakSelf;
+            if (s) [s performQuickSaveSlot1];
+        };
+        _skinOverlay.onQuickLoadAction = ^{
+            __typeof__(self) s = weakSelf;
+            if (s) [s performQuickLoadSlot1];
+        };
+        _skinOverlay.onLayoutChanged = ^{
+            __typeof__(self) s = weakSelf;
+            if (s) [s applyOverlayLayout];
+        };
+        [self.view addSubview:_skinOverlay];
+    }
 
     // Live Performance HUD (strictly distinguishes Native FPS, Presented FPS, Dup, Interp)
     _hudLabel = [[UILabel alloc] initWithFrame:CGRectZero];
@@ -659,14 +713,107 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
                                                 repeats:YES];
 }
 
+- (void)applyOverlayLayout {
+    const BOOL padsConnected = (GCController.controllers.count > 0);
+    if (_skinOverlay) {
+        _skinOverlay.controlsHidden = padsConnected;
+    }
+    const BOOL skinActive = (_skinOverlay != nil && _skinOverlay.layoutActive);
+    _overlay.controlsHidden = (padsConnected || skinActive);
+    _menuButton.hidden = (skinActive && _skinOverlay.hasMenuControl);
+    if (_renderView) {
+        const CGRect targetFrame =
+            (skinActive && !CGRectIsNull(_skinOverlay.screenFrame) &&
+             _skinOverlay.screenFrame.size.width >= 16.0 &&
+             _skinOverlay.screenFrame.size.height >= 16.0)
+                ? _skinOverlay.screenFrame
+                : self.view.bounds;
+        if (!CGRectEqualToRect(_renderView.frame, targetFrame)) {
+            _renderView.autoresizingMask = skinActive
+                ? UIViewAutoresizingNone
+                : (UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight);
+            _renderView.frame = targetFrame;
+            if (self.api && self.instance) {
+                const CGFloat scale = UIScreen.mainScreen.scale;
+                self.api->resize_surface(self.instance,
+                                         (uint32_t)std::max<CGFloat>(1.0, std::round(targetFrame.size.width * scale)),
+                                         (uint32_t)std::max<CGFloat>(1.0, std::round(targetFrame.size.height * scale)));
+            }
+        }
+    }
+}
+
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
+    [self applyOverlayLayout];
     const UIEdgeInsets safe = self.view.safeAreaInsets;
     _hudLabel.frame = CGRectMake(safe.left + 64, safe.top + 14,
                                  std::max<CGFloat>(160.0, self.view.bounds.size.width - safe.left - safe.right - 76),
                                  32);
     _toastLabel.frame = CGRectMake((self.view.bounds.size.width - 260) * 0.5,
                                    safe.top + 56, 260, 32);
+}
+
+- (NSString*)statePathForSlot:(int)slot {
+    NSString* suffix = (slot <= 1) ? @".state" : [NSString stringWithFormat:@".state%d", slot];
+    return [self.statesDir stringByAppendingPathComponent:[self.gameStem stringByAppendingString:suffix]];
+}
+
+- (void)performQuickSaveSlot1 {
+    if (!self.api || !self.instance) return;
+    NSString* p = [self statePathForSlot:1];
+    const int rc = self.api->save_state_file(self.instance, p.fileSystemRepresentation);
+    [self showToast:(rc == 0 ? @"Sauvegarde Slot 1 enregistrée" : @"Échec sauvegarde Slot 1")];
+}
+
+- (void)performQuickLoadSlot1 {
+    if (!self.api || !self.instance) return;
+    if (_achievements && _achievements.hardcoreRestrictionsActive) {
+        [self showToast:@"Chargement bloqué (Mode Hardcore RA)"];
+        return;
+    }
+    NSString* p = [self statePathForSlot:1];
+    const int rc = self.api->load_state_file(self.instance, p.fileSystemRepresentation);
+    [self showToast:(rc == 0 ? @"Sauvegarde Slot 1 chargée" : @"Aucune sauvegarde Slot 1")];
+}
+
+- (void)startAchievementsIfConfigured {
+    NSDictionary* cfg = self.achievementConfiguration;
+    if (!cfg || !self.api || !self.instance || _closing) return;
+
+    __weak __typeof__(self) weakSelf = self;
+    RBRASetStatusPresenter(cfg, ^(NSString* key, NSString* title, NSString* message, NSTimeInterval duration) {
+        (void)key;
+        __typeof__(self) owner = weakSelf;
+        if (!owner || owner->_closing || owner.achievementConfiguration != cfg) return;
+        RBAchievementPresent(owner, 0, title, message, @"", duration, 3, ^UIView* {
+            __typeof__(self) s = weakSelf;
+            return s ? s.view : nil;
+        }, ^BOOL {
+            __typeof__(self) s = weakSelf;
+            return s != nil && !s->_closing && s.achievementConfiguration == cfg;
+        });
+    });
+
+    _achievements = [[BeetleMetalAchievements alloc] initWithConfiguration:cfg
+                                                                       api:self.api
+                                                                  instance:self.instance
+                                                                   romPath:(self.romPath ?: @"")
+                                                               preHashHint:self.raGameHash];
+    _achievements.unlocked = ^(NSUInteger achievementID, NSString* title, NSString* description, NSUInteger points) {
+        __typeof__(self) owner = weakSelf;
+        if (!owner || owner->_closing || owner.achievementConfiguration != cfg) return;
+        RBAchievementPresent(owner, (NSInteger)achievementID, title, description,
+                             RBRAPointsText(cfg, points), 4.0, 1, ^UIView* {
+            __typeof__(self) s = weakSelf;
+            return s ? s.view : nil;
+        }, ^BOOL {
+            __typeof__(self) s = weakSelf;
+            return s != nil && !s->_closing && s.achievementConfiguration == cfg &&
+                   [cfg[@"notifications"] boolValue];
+        });
+    };
+    [_achievements startWithCheatsEnabled:_hasEnabledCheats];
 }
 
 - (void)showToast:(NSString*)text {
@@ -733,6 +880,7 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
 
 - (void)loadAndApplyCheats {
     _cheats = [NSMutableArray array];
+    _hasEnabledCheats = NO;
     NSString* path = [self cheatsFilePath];
     if (path.length == 0) return;
     NSData* data = [NSData dataWithContentsOfFile:path];
@@ -743,10 +891,12 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
             NSString* code = [item[@"code"] isKindOfClass:NSString.class] ? item[@"code"] : @"";
             if (code.length == 0) continue;
             NSString* name = [item[@"name"] isKindOfClass:NSString.class] ? item[@"name"] : code;
+            const BOOL enabled = [item[@"enabled"] boolValue];
+            if (enabled) _hasEnabledCheats = YES;
             [_cheats addObject:[@{
                 @"name" : name,
                 @"code" : code,
-                @"enabled" : @([item[@"enabled"] boolValue]),
+                @"enabled" : @(enabled),
             } mutableCopy]];
         }
     }
@@ -808,7 +958,7 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
 
 - (void)controllersChanged {
     NSArray<GCController*>* pads = GCController.controllers;
-    _overlay.controlsHidden = (pads.count > 0);
+    [self applyOverlayLayout];
     __weak __typeof__(self) weakSelf = self;
     for (GCController* ctrl in pads) {
         GCExtendedGamepad* gp = ctrl.extendedGamepad;
@@ -900,7 +1050,9 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
     const uint32_t mask = _touchButtons | _padButtons;
     const float lx = (std::fabs(_padLx) > 0.05f) ? _padLx : _touchLx;
     const float ly = (std::fabs(_padLy) > 0.05f) ? _padLy : _touchLy;
-    self.api->set_pad_state(self.instance, 0, mask, lx, ly, _padRx, _padRy);
+    const float rx = (std::fabs(_padRx) > 0.05f) ? _padRx : _touchRx;
+    const float ry = (std::fabs(_padRy) > 0.05f) ? _padRy : _touchRy;
+    self.api->set_pad_state(self.instance, 0, mask, lx, ly, rx, ry);
 }
 
 - (void)refreshHud {
@@ -948,24 +1100,28 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
         }],
     ];
 
-    auto statePathForSlot = ^NSString*(RBBeetleMetalSessionViewController* s, int slot) {
-        NSString* suffix = (slot <= 1) ? @".state" : [NSString stringWithFormat:@".state%d", slot];
-        return [s.statesDir stringByAppendingPathComponent:[s.gameStem stringByAppendingString:suffix]];
-    };
-
+    const BOOL hardcoreBlocked = (_achievements != nil && _achievements.hardcoreRestrictionsActive);
     NSArray* stateRows = @[
         [RBBeetleMetalMenuRow rowWithTitle:@"Sauvegarde rapide (Slot 1)" detail:nil destructive:NO handler:^{
             __typeof__(self) s = weakSelf;
             if (!s || !s.api || !s.instance) return;
-            NSString* p = statePathForSlot(s, 1);
+            NSString* p = [s statePathForSlot:1];
             const int rc = s.api->save_state_file(s.instance, p.fileSystemRepresentation);
             [s closeQuickMenuAndResume];
             [s showToast:(rc == 0 ? @"Sauvegarde Slot 1 enregistrée" : @"Échec sauvegarde Slot 1")];
         }],
-        [RBBeetleMetalMenuRow rowWithTitle:@"Charger sauvegarde (Slot 1)" detail:nil destructive:NO handler:^{
+        [RBBeetleMetalMenuRow rowWithTitle:@"Charger sauvegarde (Slot 1)"
+                                    detail:(hardcoreBlocked ? @"Bloqué (Hardcore)" : nil)
+                               destructive:NO
+                                   handler:^{
             __typeof__(self) s = weakSelf;
             if (!s || !s.api || !s.instance) return;
-            NSString* p = statePathForSlot(s, 1);
+            if (s->_achievements && s->_achievements.hardcoreRestrictionsActive) {
+                [s closeQuickMenuAndResume];
+                [s showToast:@"Chargement bloqué (Mode Hardcore RA)"];
+                return;
+            }
+            NSString* p = [s statePathForSlot:1];
             const int rc = s.api->load_state_file(s.instance, p.fileSystemRepresentation);
             [s closeQuickMenuAndResume];
             [s showToast:(rc == 0 ? @"Sauvegarde Slot 1 chargée" : @"Aucune sauvegarde Slot 1")];
@@ -973,15 +1129,23 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
         [RBBeetleMetalMenuRow rowWithTitle:@"Sauvegarde rapide (Slot 2)" detail:nil destructive:NO handler:^{
             __typeof__(self) s = weakSelf;
             if (!s || !s.api || !s.instance) return;
-            NSString* p = statePathForSlot(s, 2);
+            NSString* p = [s statePathForSlot:2];
             const int rc = s.api->save_state_file(s.instance, p.fileSystemRepresentation);
             [s closeQuickMenuAndResume];
             [s showToast:(rc == 0 ? @"Sauvegarde Slot 2 enregistrée" : @"Échec sauvegarde Slot 2")];
         }],
-        [RBBeetleMetalMenuRow rowWithTitle:@"Charger sauvegarde (Slot 2)" detail:nil destructive:NO handler:^{
+        [RBBeetleMetalMenuRow rowWithTitle:@"Charger sauvegarde (Slot 2)"
+                                    detail:(hardcoreBlocked ? @"Bloqué (Hardcore)" : nil)
+                               destructive:NO
+                                   handler:^{
             __typeof__(self) s = weakSelf;
             if (!s || !s.api || !s.instance) return;
-            NSString* p = statePathForSlot(s, 2);
+            if (s->_achievements && s->_achievements.hardcoreRestrictionsActive) {
+                [s closeQuickMenuAndResume];
+                [s showToast:@"Chargement bloqué (Mode Hardcore RA)"];
+                return;
+            }
+            NSString* p = [s statePathForSlot:2];
             const int rc = s.api->load_state_file(s.instance, p.fileSystemRepresentation);
             [s closeQuickMenuAndResume];
             [s showToast:(rc == 0 ? @"Sauvegarde Slot 2 chargée" : @"Aucune sauvegarde Slot 2")];
@@ -1085,6 +1249,14 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
             }]];
         }
     }
+    [sysRows addObject:[RBBeetleMetalMenuRow rowWithTitle:@"RetroAchievements"
+                                                   detail:(_achievements ? _achievements.statusSummary : @"Désactivé")
+                                              destructive:NO
+                                                  handler:^{}]];
+    [sysRows addObject:[RBBeetleMetalMenuRow rowWithTitle:@"Skin manette"
+                                                   detail:(_skinOverlay.activeSkinName ?: @"Par défaut")
+                                              destructive:NO
+                                                  handler:^{}]];
     [sysRows addObject:[RBBeetleMetalMenuRow rowWithTitle:@"Recharger textures HD" detail:nil destructive:NO handler:^{
         __typeof__(self) s = weakSelf;
         if (!s || !s.api || !s.instance) return;
@@ -1096,6 +1268,7 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
         __typeof__(self) s = weakSelf;
         if (!s || !s.api || !s.instance) return;
         s.api->reset(s.instance);
+        [s->_achievements notifyReset];
         [s closeQuickMenuAndResume];
     }]];
 
@@ -1115,13 +1288,19 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
             BOOL enabled = [entry[@"enabled"] boolValue];
             [cheatRows addObject:[RBBeetleMetalMenuRow
                 rowWithTitle:title
-                      detail:(enabled ? @"Activé" : @"Désactivé")
+                      detail:(enabled ? @"Activé" : (hardcoreBlocked ? @"Bloqué (Hardcore)" : @"Désactivé"))
                  destructive:NO
                      handler:^{
                 __typeof__(self) s = weakSelf;
                 if (!s || i >= s->_cheats.count) return;
                 NSMutableDictionary<NSString*, id>* item = s->_cheats[i];
-                item[@"enabled"] = @(![item[@"enabled"] boolValue]);
+                const BOOL nextEnabled = ![item[@"enabled"] boolValue];
+                if (nextEnabled && s->_achievements && s->_achievements.hardcoreRestrictionsActive) {
+                    [s closeQuickMenuAndResume];
+                    [s showToast:@"Codes bloqués (Mode Hardcore RA)"];
+                    return;
+                }
+                item[@"enabled"] = @(nextEnabled);
                 [s saveAndApplyCheats];
                 [s reloadMenuData];
             }]];
@@ -1144,9 +1323,12 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
     _menuOpen = YES;
     _menuNavUpHeld = _menuNavDownHeld = _menuNavConfirmHeld = _menuNavBackHeld = NO;
     [_overlay releaseAllTouches];
+    [_skinOverlay releaseAllInputs];
     _padButtons = 0;
     _padLx = _padLy = _padRx = _padRy = 0.0f;
+    _touchLx = _touchLy = _touchRx = _touchRy = 0.0f;
     [self pushInput];
+    [_achievements setPaused:YES];
     if (self.api && self.instance) self.api->set_paused(self.instance, 1);
 
     RBBeetleMetalMenuViewController* menu = [[RBBeetleMetalMenuViewController alloc] init];
@@ -1176,6 +1358,7 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
         __typeof__(self) s = weakSelf;
         if (s && !s->_closing && s.api && s.instance) {
             s.api->set_paused(s.instance, 0);
+            [s->_achievements setPaused:NO];
         }
     };
     if (nav && nav.presentingViewController) {
@@ -1191,6 +1374,7 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
     _menuVC = nil;
     if (!_closing && self.api && self.instance) {
         self.api->set_paused(self.instance, 0);
+        [_achievements setPaused:NO];
     }
 }
 
@@ -1203,6 +1387,16 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
     [[NSNotificationCenter defaultCenter] removeObserver:self];
     [self clearControllerHandlers];
     [_overlay releaseAllTouches];
+    [_skinOverlay releaseAllInputs];
+    [BeetleMetalSkinOverlay clearImageCache];
+
+    // Stop RetroAchievements synchronously BEFORE unload_game() so rcheevos never reads freed RAM.
+    NSDictionary* raConfig = self.achievementConfiguration;
+    self.achievementConfiguration = nil;
+    if (raConfig) RBRASetStatusPresenter(raConfig, nil);
+    [_achievements shutdown];
+    _achievements = nil;
+    if (raConfig) RBRAEndSession(raConfig);
 
     if (self.api && self.instance) {
         self.api->set_rumble_callback(self.instance, nullptr, nullptr);
@@ -1345,12 +1539,15 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
     }
 
     if ([method isEqualToString:@"launch"]) {
+        NSDictionary* raConfig = RBRATakeLaunchConfiguration(args, @"beetle_metal");
         if (self.activeSession) {
+            if (raConfig) RBRAEndSession(raConfig);
             result(@{@"success" : @NO, @"code" : @"SESSION_ACTIVE", @"message" : @"Une session PS1 Metal est déjà active."});
             return;
         }
         NSString* loadErr = nil;
         if (!BeetleMetalLoadCore(&loadErr)) {
+            if (raConfig) RBRAEndSession(raConfig);
             result(@{@"success" : @NO, @"code" : @"CORE_LOAD_FAILED", @"message" : loadErr ?: @"Failed to load BeetleMetalCore."});
             return;
         }
@@ -1369,6 +1566,7 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
 
         NeoBeetleMetalInstance* inst = gBmCoreAPI->create();
         if (!inst) {
+            if (raConfig) RBRAEndSession(raConfig);
             result(@{@"success" : @NO, @"code" : @"CREATE_FAILED", @"message" : @"Failed to allocate BeetleMetalCore instance."});
             return;
         }
@@ -1380,6 +1578,10 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
         NSString* savesDir   = args[@"savesDir"] ?: @"";
         NSString* statesDir  = args[@"statesDir"] ?: @"";
         NSString* cheatsDir  = args[@"cheatsDir"] ?: @"";
+        NSString* skinsDir   = [args[@"skinsDir"] isKindOfClass:NSString.class] ? args[@"skinsDir"] : nil;
+        NSString* frontendDir= [args[@"frontendDir"] isKindOfClass:NSString.class] ? args[@"frontendDir"] : nil;
+        NSString* gameKey    = [args[@"gameKey"] isKindOfClass:NSString.class] ? args[@"gameKey"] : nil;
+        NSString* raGameHash = [args[@"raGameHash"] isKindOfClass:NSString.class] ? args[@"raGameHash"] : nil;
         NSString* cacheDir   = args[@"cacheDir"] ?: @"";
         NSString* logPath    = args[@"logPath"] ?: @"";
         baseCfg.enable_jit = ([args[@"enableJit"] isKindOfClass:NSNumber.class] ? [args[@"enableJit"] boolValue] : YES) ? 1 : 0;
@@ -1389,9 +1591,15 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
         vc.modalPresentationStyle = UIModalPresentationFullScreen;
         vc.api = gBmCoreAPI;
         vc.instance = inst;
+        vc.romPath = romPath;
         vc.statesDir = statesDir;
         vc.cheatsDir = cheatsDir;
+        vc.skinsDir = skinsDir;
+        vc.frontendDir = frontendDir;
+        vc.gameKey = gameKey;
         vc.gameStem = romPath.lastPathComponent.stringByDeletingPathExtension;
+        vc.raGameHash = raGameHash;
+        vc.achievementConfiguration = raConfig;
         vc.graphicsConfig = baseCfg.graphics;
 
         __weak __typeof__(self) weakSelf = self;
@@ -1408,6 +1616,7 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
 
         UIViewController* presenter = [self topPresenter];
         if (!presenter) {
+            if (raConfig) RBRAEndSession(raConfig);
             gBmCoreAPI->destroy(inst);
             result(@{@"success" : @NO, @"code" : @"NO_PRESENTER", @"message" : @"No active iOS view controller."});
             return;
@@ -1431,6 +1640,7 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
                 return;
             }
             [vc loadAndApplyCheats];
+            [vc startAchievementsIfConfigured];
             NeoBeetleMetalMetrics metrics{};
             gBmCoreAPI->get_metrics(inst, &metrics);
             const char* ver = gBmCoreAPI->core_version();

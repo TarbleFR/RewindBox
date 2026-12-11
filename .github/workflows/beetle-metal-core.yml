@@ -126,11 +126,21 @@ jobs:
           extern NSObject * const FlutterMethodNotImplemented;
           EOF
           CLASSES="packages/beetle_metal_internal_bridge/ios/Classes"
+          RCHEEVOS="packages/beetle_metal_internal_bridge/ios/ThirdParty/rcheevos"
+          ln -sfn "$PWD/packages/retro_achievements_session/ios/Classes/Public" "$STUB/retro_achievements_session"
+          ln -sfn "$PWD/packages/achievement_translation/ios/Classes/Public" "$STUB/achievement_translation"
           xcrun clang -fobjc-arc -fblocks -fsyntax-only -x objective-c \
             -isysroot "$SDK" -target arm64-apple-ios18.0 -I "$CLASSES" \
             "$CLASSES/BeetleMetalJitArena.m" "$CLASSES/BeetleMetalJitSession.m"
+          xcrun clang -fsyntax-only -DRC_CLIENT_SUPPORTS_HASH=1 \
+            -isysroot "$SDK" -target arm64-apple-ios18.0 \
+            -I "$RCHEEVOS/include" -I "$RCHEEVOS/src" \
+            "$RCHEEVOS"/src/rcheevos/*.c "$RCHEEVOS"/src/rapi/*.c "$RCHEEVOS"/src/rhash/*.c "$RCHEEVOS"/src/*.c
           xcrun clang++ -std=c++20 -fobjc-arc -fblocks -fsyntax-only -x objective-c++ \
+            -DRC_CLIENT_SUPPORTS_HASH=1 \
             -isysroot "$SDK" -target arm64-apple-ios18.0 -I "$STUB" -I "$CLASSES" \
+            -I "$RCHEEVOS/include" -I "$RCHEEVOS/src" \
+            "$CLASSES/BeetleMetalAchievements.mm" "$CLASSES/BeetleMetalSkinOverlay.mm" \
             "$CLASSES/BeetleMetalUpscaleStudio.mm" "$CLASSES/BeetleMetalInternalBridgePlugin.mm"
       - uses: TarbleFR/RewindBox/.github/actions/upload-protected-artifact@3bd75a37a4056eb9324987c76f32b002a89d58cb
         with:

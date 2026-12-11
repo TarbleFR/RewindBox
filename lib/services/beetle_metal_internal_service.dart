@@ -15,6 +15,8 @@ import 'libretro_internal_service.dart';
 import 'local_dev_vpn_route_service.dart';
 import 'logger_service.dart';
 import 'pairing_file_service.dart';
+import 'retro_achievements_session_service.dart';
+import 'retroachievements_hash_service.dart';
 
 /// PlayStation 1 emulation engine choice during Metal-native coexistence.
 /// Never falls back silently between engines without explicit user choice.
@@ -418,7 +420,6 @@ class BeetleMetalLaunchOutcome {
   final bool success;
   final bool jitActive;
   final int resolutionScaleX100;
-  final bool resolutionExplicit;
   final String coreVersion;
   final String? errorCode;
   final String? errorMessage;
@@ -763,9 +764,29 @@ abstract final class BeetleMetalInternalService {
     final savesDir = await LibretroInternalService.savesDirectory();
     final statesDir = await statesDirectory();
     final cheatsDir = await LibretroInternalService.cheatsDirectory();
+    final skinsDir = await LibretroInternalService.skinsDirectory();
+    final frontendDir = await LibretroInternalService.frontendDirectory();
     final cacheDir = await cacheDirectory();
     final logFile = await liveDebugLogFile();
     final identity = await _readBundledIdentity();
+
+    final raLaunch = await RetroAchievementsSessionService.shared.prepareLaunch(
+      engine: 'beetle_metal',
+      system: 'ps1',
+      core: 'beetle_metal',
+      language: locale.toLanguageTag(),
+      contentPath: romPath,
+    );
+    String? raGameHash;
+    if (raLaunch['enabled'] == true) {
+      try {
+        raGameHash = await RetroAchievementsHashService.generateHashForGame(
+          game,
+        ).timeout(const Duration(milliseconds: 2500), onTimeout: () => null);
+      } catch (e) {
+        _log.w('[BeetleMetal] RA pre-hash skipped ($e); native rcheevos will identify file.');
+      }
+    }
 
     final jitPrepared = await _tryPrepareJit();
 
@@ -783,11 +804,16 @@ abstract final class BeetleMetalInternalService {
 
     try {
       final res = await BeetleMetalInternalBridge.launch(<String, Object?>{
+        ...raLaunch,
+        if (raGameHash != null && raGameHash.isNotEmpty) 'raGameHash': raGameHash,
         'romPath': p.normalize(romPath),
         'systemDir': sysDir.path,
         'savesDir': savesDir.path,
         'statesDir': statesDir.path,
         'cheatsDir': cheatsDir.path,
+        'skinsDir': skinsDir.path,
+        'frontendDir': frontendDir.path,
+        'gameKey': gameKey,
         'cacheDir': cacheDir.path,
         'logPath': logFile.path,
         'enableJit': jitPrepared,
@@ -811,6 +837,7 @@ abstract final class BeetleMetalInternalService {
         );
       }
 
+      await RetroAchievementsSessionService.shared.finishLaunch(raLaunch);
       if (jitPrepared) {
         await BeetleMetalInternalBridge.releaseJit();
       }
@@ -823,6 +850,7 @@ abstract final class BeetleMetalInternalService {
         technicalDetails: 'BeetleMetal ($code): $msg',
       );
     } catch (e) {
+      await RetroAchievementsSessionService.shared.finishLaunch(raLaunch);
       if (jitPrepared) {
         await BeetleMetalInternalBridge.releaseJit();
       }
