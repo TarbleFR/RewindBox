@@ -908,6 +908,15 @@ DSU_REBIND_NEW = '''                    if (BindingOverlaps(ref info, bindingOff
                         s.Updater.SignalDirty(DirtyFlags.Storage);
                     }'''
 
+DSU_COPYFROM_OLD = '''            Array.Copy(other._bufferTextureVersions, _bufferTextureVersions, _bufferTextureVersions.Length);
+            Array.Copy(other._bufferImageVersions, _bufferImageVersions, _bufferImageVersions.Length);
+            _lastBufferViewGlobalVersion = -1;'''
+
+DSU_COPYFROM_NEW = '''            Array.Copy(other._bufferTextureVersions, _bufferTextureVersions, _bufferTextureVersions.Length);
+            Array.Copy(other._bufferImageVersions, _bufferImageVersions, _bufferImageVersions.Length);
+            _lastBufferTextureGlobalVersion = -1;
+            _lastBufferImageGlobalVersion = -1;'''
+
 DSU_SETPROGRAM_OLD = '''            // RewindBox (adapt_same_program_descriptors, adapt_lazy_dedup_templates_4way_persist_vb_elision_and_readahead):
             // check ReferenceEquals before layout prefix comparison; the same program always shares layout & push-descriptor mode.
             if (ReferenceEquals(program, _program))
@@ -2535,6 +2544,7 @@ PATCHES = {
         (DSU_FIELDS_OLD, DSU_FIELDS_NEW, 'DescriptorSetUpdater split bufferview versions & dirty masks'),
         (DSU_INVAL_OLD, DSU_INVAL_NEW, 'DescriptorSetUpdater dirty-bit helpers & InvalidateBoundDescriptorSets'),
         (DSU_REBIND_OLD, DSU_REBIND_NEW, 'DescriptorSetUpdater Rebind per-binding dirty marks'),
+        (DSU_COPYFROM_OLD, DSU_COPYFROM_NEW, 'DescriptorSetUpdater CopyFrom split bufferview versions'),
         (DSU_SETPROGRAM_OLD, DSU_SETPROGRAM_NEW, 'DescriptorSetUpdater SetProgram synced-set preservation'),
         (DSU_SETIMAGE_OLD, DSU_SETIMAGE_NEW, 'DescriptorSetUpdater SetImage stage-only & dirty mark'),
         (DSU_SETSTORAGE_OLD, DSU_SETSTORAGE_NEW, 'DescriptorSetUpdater SetStorageBuffers dirty marks'),
