@@ -99,7 +99,9 @@ class DiagnosticsDirectory {
         if (entity is! File) continue;
         final name = path.basename(entity.path), lower = path.basename(entity.path).toLowerCase();
         if (!(lower.endsWith('_debug.txt') || lower.endsWith('-debug.txt') || lower.startsWith('diagnostic-') ||
-            RegExp(r'^(rpcs3|armsx2|melonx|dolphin|neoswap|neoplay|libretro|controller)[^/]*\.(log|jsonl)(\.[a-z0-9]+)?$').hasMatch(lower))) continue;
+            RegExp(r'^(rpcs3|armsx2|melonx|dolphin|neoswap|neoplay|libretro|controller)[^/]*\.(log|jsonl)(\.[a-z0-9]+)?$').hasMatch(lower))) {
+          continue;
+        }
         legacy.add({'pathFromDocuments': path.relative(entity.path, from: documents.path),
           'system': categoryForFile(name), 'present': true, 'retainedInPlace': true});
       }
