@@ -9,26 +9,21 @@
 
 #include <array>
 #include <chrono>
+#include <memory>
 #include <string>
 
 #include "common/common_types.h"
 #include "common/math_util.h"
+#include "common/vector_math.h"
 #include "video_core/pica/regs_external.h"
 #include "video_core/renderer_base.h"
-#include "video_core/renderer_metal/mtl_instance.h"
-#include "video_core/renderer_metal/mtl_live_debug.h"
-#include "video_core/renderer_metal/mtl_rasterizer.h"
-#include "video_core/renderer_metal/mtl_render_manager.h"
-#include "video_core/renderer_metal/mtl_scheduler.h"
-#include "video_core/renderer_metal/mtl_stream_buffer.h"
-
-#ifdef __OBJC__
-#import <Metal/Metal.h>
-#import <QuartzCore/CAMetalLayer.h>
-#endif
 
 namespace Core {
 class System;
+}
+
+namespace Frontend {
+class EmuWindow;
 }
 
 namespace Memory {
@@ -42,6 +37,27 @@ class PicaCore;
 namespace Layout {
 struct FramebufferLayout;
 }
+
+namespace Metal {
+
+// Pure C++ factory entrypoint called by VideoCore::CreateRenderer (zero ObjC++ ODR exposure).
+std::unique_ptr<VideoCore::RendererBase> CreateRendererMetal(
+    Core::System& system, Pica::PicaCore& pica, Frontend::EmuWindow& window,
+    Frontend::EmuWindow* secondary_window);
+
+} // namespace Metal
+
+#ifdef __OBJC__
+
+#include "video_core/renderer_metal/mtl_instance.h"
+#include "video_core/renderer_metal/mtl_live_debug.h"
+#include "video_core/renderer_metal/mtl_rasterizer.h"
+#include "video_core/renderer_metal/mtl_render_manager.h"
+#include "video_core/renderer_metal/mtl_scheduler.h"
+#include "video_core/renderer_metal/mtl_stream_buffer.h"
+
+#import <Metal/Metal.h>
+#import <QuartzCore/CAMetalLayer.h>
 
 namespace Metal {
 
@@ -152,3 +168,5 @@ private:
 };
 
 } // namespace Metal
+
+#endif // __OBJC__

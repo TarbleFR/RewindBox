@@ -93,7 +93,7 @@ cmake -S "$SRC_DIR" -B "$IOS_BUILD" -G Ninja \
     "${CCACHE_ARGS[@]}"
 
 echo "[azahar-metal] Compiling AzaharMetalCore.framework..."
-cmake --build "$IOS_BUILD" --target AzaharMetalCore -j "$(sysctl -n hw.ncpu)"
+cmake --build "$IOS_BUILD" --target AzaharMetalCore -j "$(sysctl -n hw.ncpu)" -- -k 0
 
 if [ "${AZAHAR_METAL_CCACHE:-0}" = "1" ] && command -v ccache >/dev/null 2>&1; then
     ccache --show-stats || true
