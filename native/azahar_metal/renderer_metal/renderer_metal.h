@@ -107,7 +107,9 @@ public:
     void SwapBuffers() override;
     void TryPresent(int timeout_ms, bool is_secondary) override {}
 
-    void ConfigureLiveDebug(const std::string& log_path, u32 scale, bool jit_active);
+    void ConfigureLiveDebug(const std::string& log_path, u32 scale, bool jit_active,
+                            bool fastinterp_active, bool shader_jit_active, bool is_new_3ds,
+                            bool shaders_accurate_mul);
     void SetShaderCacheDirectory(const std::string& dir);
     void SetMemorylessDepthEnabled(bool enabled);
     void SetBicubicPresentation(bool enabled) noexcept { use_bicubic_present = enabled; }
@@ -140,13 +142,13 @@ private:
                           const Common::Rectangle<u32>& bottom_screen);
 #endif
 
+    Core::System& system;
     Memory::MemorySystem& memory;
     Pica::PicaCore& pica;
 
     Instance instance;
     Scheduler scheduler;
     RenderManager renderpass_cache;
-    StreamBuffer vertex_buffer;
     RasterizerMetal rasterizer;
     LiveDebugLogger live_debug;
 

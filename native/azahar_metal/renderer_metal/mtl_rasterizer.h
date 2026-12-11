@@ -9,6 +9,7 @@
 #include <string>
 
 #include "video_core/rasterizer_accelerated.h"
+#include "video_core/shader/generator/shader_uniforms.h"
 #include "video_core/renderer_metal/mtl_common.h"
 #include "video_core/renderer_metal/mtl_pipeline_cache.h"
 #include "video_core/renderer_metal/mtl_stream_buffer.h"
@@ -76,10 +77,9 @@ private:
     void SyncDrawState();
     void SyncAndUploadLUTs();
     void SyncAndUploadLUTsLF();
-    void SyncTextureUnits(const Framebuffer* framebuffer);
+    void SyncTextureUnits(const Framebuffer* framebuffer, u8 used_tex_mask);
     void UploadUniforms(bool accelerate_draw);
     bool Draw(bool accelerate, bool is_indexed);
-    bool AccelerateDrawBatchInternal(bool is_indexed);
     void SetupVertexArray();
     void SetupFixedAttribs();
     bool SetupVertexShader();
@@ -116,12 +116,29 @@ private:
     u32 lut_rg_offset{0};
     u32 lut_rgba_offset{0};
     MetalVSUniformData metal_vs_data{};
+    Pica::Shader::Generator::VSPicaUniformData cached_vs_pica{};
+    bool vs_data_uploaded{false};
+    bool fs_data_uploaded{false};
+    bool vs_pica_uploaded{false};
     bool async_shaders{true};
 
 #ifdef __OBJC__
     std::array<id<MTLTexture>, 7> bound_textures{};
     std::array<id<MTLSamplerState>, 3> bound_samplers{};
     id<MTLTexture> bound_shadow_rw{nil};
+
+    // Per-encoder binding cache to eliminate redundant Metal encoder calls
+    id<MTLRenderCommandEncoder> last_bind_encoder{nil};
+    u64 last_bind_pass_gen{0};
+    u32 bound_vs_pica_off{0xFFFFFFFFu};
+    u32 bound_vs_data_off{0xFFFFFFFFu};
+    u32 bound_fs_data_off{0xFFFFFFFFu};
+    u32 bound_lut_lf_off{0xFFFFFFFFu};
+    u32 bound_lut_rg_off{0xFFFFFFFFu};
+    u32 bound_lut_rgba_off{0xFFFFFFFFu};
+    std::array<id<MTLTexture>, 7> bound_enc_textures{};
+    std::array<id<MTLSamplerState>, 3> bound_enc_samplers{};
+    id<MTLTexture> bound_enc_shadow_rw{nil};
 #endif
 };
 

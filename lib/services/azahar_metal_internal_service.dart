@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/game_model.dart';
 import '../models/system_model.dart';
 import 'libretro_3ds_language.dart';
+import 'libretro_core_option_store.dart';
 import 'libretro_internal_service.dart';
 import 'local_dev_vpn_route_service.dart';
 import 'logger_service.dart';
@@ -24,6 +25,9 @@ enum N3dsEngineBackend {
 }
 
 /// Persisted user configuration for the standalone Apple Metal 3DS engine.
+/// Shares canonical Nintendo 3DS system/CPU/fidelity options (`citra_*`) with
+/// `Documents/Libretro/Config/Azahar.json` so migrating from Azahar Libretro
+/// preserves console model, resolution, language, region, JIT, and shader precision.
 class AzaharMetalSettings {
   const AzaharMetalSettings({
     required this.backend,
@@ -35,6 +39,14 @@ class AzaharMetalSettings {
     required this.layoutMode,
     required this.swapScreens,
     required this.showHud,
+    this.shadersAccurateMul = true,
+    this.useCpuJit = true,
+    this.useShaderJit = true,
+    this.useFastInterp = true,
+    this.customTextures = true,
+    this.regionValue = -1,
+    this.languageValue,
+    this.cpuClockPct = 100,
   });
 
   final N3dsEngineBackend backend;
@@ -46,6 +58,14 @@ class AzaharMetalSettings {
   final int layoutMode;
   final bool swapScreens;
   final bool showHud;
+  final bool shadersAccurateMul;
+  final bool useCpuJit;
+  final bool useShaderJit;
+  final bool useFastInterp;
+  final bool customTextures;
+  final int regionValue;
+  final String? languageValue;
+  final int cpuClockPct;
 
   static const AzaharMetalSettings defaults = AzaharMetalSettings(
     backend: N3dsEngineBackend.metalNative,
@@ -53,10 +73,18 @@ class AzaharMetalSettings {
     asyncShaders: true,
     memorylessDepth: true,
     bicubicPresent: false,
-    isNew3ds: true,
+    isNew3ds: false,
     layoutMode: 0,
     swapScreens: false,
     showHud: true,
+    shadersAccurateMul: true,
+    useCpuJit: true,
+    useShaderJit: true,
+    useFastInterp: true,
+    customTextures: true,
+    regionValue: -1,
+    languageValue: null,
+    cpuClockPct: 100,
   );
 }
 
@@ -65,6 +93,8 @@ class AzaharMetalLaunchOutcome {
     required this.jitActive,
     required this.resolutionScale,
     required this.coreVersion,
+    this.cpuMode = '',
+    this.shaderJitActive = false,
   }) : success = true,
        errorCode = null,
        errorMessage = null,
@@ -77,12 +107,16 @@ class AzaharMetalLaunchOutcome {
   }) : success = false,
        jitActive = false,
        resolutionScale = 1,
-       coreVersion = '';
+       coreVersion = '',
+       cpuMode = '',
+       shaderJitActive = false;
 
   final bool success;
   final bool jitActive;
   final int resolutionScale;
   final String coreVersion;
+  final String cpuMode;
+  final bool shaderJitActive;
   final String? errorCode;
   final String? errorMessage;
   final String? technicalDetails;
@@ -103,9 +137,68 @@ abstract final class AzaharMetalInternalService {
   static const String _prefLayout = 'n3ds_metal_layout_mode_v1';
   static const String _prefSwap = 'n3ds_metal_swap_screens_v1';
   static const String _prefHud = 'n3ds_metal_show_hud_v1';
+  static const String _prefAccurateMul = 'n3ds_metal_shaders_accurate_mul_v1';
 
   static const int _jitArenaBytes = 128 * 1024 * 1024;
   static final _log = LoggerService.instance;
+
+  static bool _parseEnabled(String? raw, {required bool fallback}) {
+    if (raw == null) return fallback;
+    final v = raw.trim().toLowerCase();
+    if (v == 'enabled' || v == 'true' || v == '1' || v == 'on') return true;
+    if (v == 'disabled' || v == 'false' || v == '0' || v == 'off') return false;
+    return fallback;
+  }
+
+  static int _parseRegionValue(String? raw) {
+    if (raw == null) return -1;
+    switch (raw.trim().toLowerCase()) {
+      case 'japan':
+        return 0;
+      case 'usa':
+        return 1;
+      case 'europe':
+        return 2;
+      case 'australia':
+        return 3;
+      case 'china':
+        return 4;
+      case 'korea':
+        return 5;
+      case 'taiwan':
+        return 6;
+      case 'auto':
+      default:
+        return -1;
+    }
+  }
+
+  static bool _parseIsNew3ds(String? raw, {required bool fallback}) {
+    if (raw == null) return fallback;
+    final v = raw.trim().toLowerCase();
+    if (v == 'new 3ds' || v == 'enabled' || v == 'true' || v == '1') return true;
+    if (v == 'old 3ds' || v == 'disabled' || v == 'false' || v == '0') return false;
+    return fallback;
+  }
+
+  static int? _parseResolutionFactor(String? raw) {
+    if (raw == null) return null;
+    final match = RegExp(r'\d+').firstMatch(raw.trim());
+    if (match == null) return null;
+    final parsed = int.tryParse(match.group(0)!);
+    if (parsed == null || parsed <= 0) return null;
+    return parsed.clamp(1, 10);
+  }
+
+  static Future<Map<String, String>> _readLegacyAzaharOptions() async {
+    try {
+      return await LibretroCoreOptionStore().read(
+        LibretroCoreOptionStore.azaharLibraryName,
+      );
+    } catch (_) {
+      return const <String, String>{};
+    }
+  }
 
   static Stream<Map<String, dynamic>> get sessionEvents =>
       AzaharMetalInternalBridge.sessionEvents;
@@ -126,21 +219,70 @@ abstract final class AzaharMetalInternalService {
   static Future<AzaharMetalSettings> loadSettings() async {
     try {
       final prefs = await SharedPreferences.getInstance();
+      final legacy = await _readLegacyAzaharOptions();
       final rawBackend = prefs.getString(_prefBackend);
       final backend = rawBackend == 'libretro'
           ? N3dsEngineBackend.libretro
           : N3dsEngineBackend.metalNative;
-      final rawScale = prefs.getInt(_prefScale) ?? AzaharMetalSettings.defaults.resolutionScale;
+
+      // Preserve user's previously chosen Citra/Azahar resolution if no Metal-specific
+      // scale was explicitly saved yet (default 10x otherwise, never silently lowered).
+      final migratedScale = _parseResolutionFactor(legacy['citra_resolution_factor']);
+      final rawScale =
+          prefs.getInt(_prefScale) ??
+          migratedScale ??
+          AzaharMetalSettings.defaults.resolutionScale;
+
+      // Console model strictly follows `citra_is_new_3ds` in Config/Azahar.json
+      // (default Old 3DS = 2 cores, identical to citra_libretro when unset).
+      final isNew3ds = _parseIsNew3ds(
+        legacy['citra_is_new_3ds'],
+        fallback: prefs.getBool(_prefNew3ds) ?? false,
+      );
+
+      // Preserve `citra_shaders_accurate_mul` (enabled by default in citra_libretro).
+      final legacyAccurateMul = _parseEnabled(
+        legacy['citra_shaders_accurate_mul'],
+        fallback: true,
+      );
+      final shadersAccurateMul = prefs.getBool(_prefAccurateMul) ?? legacyAccurateMul;
+
+      final legacyAsync = _parseEnabled(
+        legacy['citra_async_shader_compilation'],
+        fallback: true,
+      );
+      final asyncShaders = prefs.getBool(_prefAsyncShaders) ?? legacyAsync;
+
+      final useCpuJit = _parseEnabled(legacy['citra_use_cpu_jit'], fallback: true);
+      final useShaderJit = _parseEnabled(legacy['citra_use_shader_jit'], fallback: true);
+      final useFastInterp = _parseEnabled(legacy['citra_use_fastinterp'], fallback: true);
+      final customTextures = _parseEnabled(legacy['citra_custom_textures'], fallback: true);
+      final regionValue = _parseRegionValue(legacy['citra_region_value']);
+      final storedLang = legacy['citra_language_value']?.trim();
+      final languageValue = (storedLang != null && storedLang.isNotEmpty) ? storedLang : null;
+      final parsedClock = int.tryParse(legacy['citra_cpu_clock_percentage']?.trim() ?? '');
+      final cpuClockPct = (parsedClock != null && parsedClock >= 5 && parsedClock <= 400)
+          ? parsedClock
+          : 100;
+
       return AzaharMetalSettings(
         backend: backend,
         resolutionScale: rawScale.clamp(1, 10),
-        asyncShaders: prefs.getBool(_prefAsyncShaders) ?? true,
+        asyncShaders: asyncShaders,
         memorylessDepth: prefs.getBool(_prefMemoryless) ?? true,
         bicubicPresent: prefs.getBool(_prefBicubic) ?? false,
-        isNew3ds: prefs.getBool(_prefNew3ds) ?? true,
+        isNew3ds: isNew3ds,
         layoutMode: (prefs.getInt(_prefLayout) ?? 0).clamp(0, 4),
         swapScreens: prefs.getBool(_prefSwap) ?? false,
         showHud: prefs.getBool(_prefHud) ?? true,
+        shadersAccurateMul: shadersAccurateMul,
+        useCpuJit: useCpuJit,
+        useShaderJit: useShaderJit,
+        useFastInterp: useFastInterp,
+        customTextures: customTextures,
+        regionValue: regionValue,
+        languageValue: languageValue,
+        cpuClockPct: cpuClockPct,
       );
     } catch (_) {
       return AzaharMetalSettings.defaults;
@@ -178,6 +320,11 @@ abstract final class AzaharMetalInternalService {
   static Future<void> setShowHud(bool value) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_prefHud, value);
+  }
+
+  static Future<void> setShadersAccurateMul(bool value) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_prefAccurateMul, value);
   }
 
   /// True when the native Metal 3DS engine is selected by the user AND
@@ -234,9 +381,8 @@ abstract final class AzaharMetalInternalService {
     return File(p.join(dir.path, 'session.log'));
   }
 
-  static int _languageCodeFromLocale(Locale locale) {
-    final key = Libretro3dsLanguage.forAppLocale(locale).toLowerCase();
-    switch (key) {
+  static int _languageCodeFromName(String name) {
+    switch (name.trim().toLowerCase()) {
       case 'japanese':
         return 0;
       case 'english':
@@ -264,6 +410,15 @@ abstract final class AzaharMetalInternalService {
       default:
         return 1;
     }
+  }
+
+  static int _resolveLanguageCode(AzaharMetalSettings settings, Locale locale) {
+    // Matches Libretro3dsSystemScreen contract: explicit `citra_language_value` wins;
+    // otherwise follow app locale. Core applies language when region is Auto (-1).
+    if (settings.languageValue != null) {
+      return _languageCodeFromName(settings.languageValue!);
+    }
+    return _languageCodeFromName(Libretro3dsLanguage.forAppLocale(locale));
   }
 
   static Future<bool> _tryPrepareJit() async {
@@ -316,7 +471,9 @@ abstract final class AzaharMetalInternalService {
     final statesDir = await statesDirectory();
     final logFile = await liveDebugLogFile();
 
-    final jitPrepared = await _tryPrepareJit();
+    final jitPrepared = (settings.useCpuJit || settings.useShaderJit)
+        ? await _tryPrepareJit()
+        : false;
     try {
       final res = await AzaharMetalInternalBridge.launch(<String, Object?>{
         'romPath': p.normalize(romPath),
@@ -328,23 +485,40 @@ abstract final class AzaharMetalInternalService {
         'layoutMode': settings.layoutMode,
         'swapScreens': settings.swapScreens,
         'isNew3ds': settings.isNew3ds,
+        'useCpuJit': settings.useCpuJit,
+        'useShaderJit': settings.useShaderJit,
+        'useFastInterp': settings.useFastInterp,
+        'shadersAccurateMul': settings.shadersAccurateMul,
+        'customTextures': settings.customTextures,
+        'regionValue': settings.regionValue,
+        'cpuClockPct': settings.cpuClockPct,
         'asyncShaders': settings.asyncShaders,
         'memorylessDepth': settings.memorylessDepth,
         'bicubicPresent': settings.bicubicPresent,
         'frameLimitPct': 100,
-        'language': _languageCodeFromLocale(locale),
+        'language': _resolveLanguageCode(settings, locale),
         'showHud': settings.showHud,
       });
 
       if (res['success'] == true) {
         final jitActive = res['jitActive'] == true;
+        final shaderJitActive = res['shaderJitActive'] == true;
+        final cpuMode = res['cpuMode']?.toString() ?? (jitActive ? 'dynarmic' : 'fastinterp');
+        final jitBlocks = (res['jitCpuBlocks'] as num?)?.toInt() ?? 0;
         final scale = (res['resolutionScale'] as num?)?.toInt() ?? settings.resolutionScale;
         final ver = res['coreVersion']?.toString() ?? 'Azahar-Metal';
-        _log.i('[AzaharMetal] Session running: $ver scale=${scale}x jit=$jitActive');
+        _log.i(
+          '[AzaharMetal] Session running: $ver scale=${scale}x cpu=$cpuMode '
+          'jit=$jitActive shaderJit=$shaderJitActive blocks=$jitBlocks '
+          'model=${settings.isNew3ds ? 'N3DS' : 'O3DS'} '
+          'accurateMul=${settings.shadersAccurateMul}',
+        );
         return AzaharMetalLaunchOutcome.ok(
           jitActive: jitActive,
           resolutionScale: scale,
           coreVersion: ver,
+          cpuMode: cpuMode,
+          shaderJitActive: shaderJitActive,
         );
       }
 

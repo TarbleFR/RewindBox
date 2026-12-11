@@ -51,6 +51,7 @@ public:
     u32 CurrentWidth() const noexcept { return current_width; }
     u32 CurrentHeight() const noexcept { return current_height; }
     bool IsShadowPass() const noexcept { return current_shadow_pass; }
+    u64 PassGeneration() const noexcept { return pass_generation; }
 
 #ifdef __OBJC__
     id<MTLRenderCommandEncoder> ActiveEncoder() const noexcept { return active_encoder; }
@@ -86,6 +87,7 @@ private:
     u32 current_height{1};
     bool current_shadow_pass{false};
     u32 pass_draws{0};
+    u64 pass_generation{0};
 };
 
 } // namespace Metal

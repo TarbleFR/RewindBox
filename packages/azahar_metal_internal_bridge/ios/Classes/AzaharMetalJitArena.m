@@ -304,9 +304,8 @@ void azahar_metal_jit_arena_release(void) {
 #if defined(__APPLE__)
         az_release_views();
 #endif
+        memset(&gAzMetalStats, 0, sizeof gAzMetalStats);
         gAzMetalStats.state = AZAHAR_METAL_JIT_ARENA_OFF;
-        gAzMetalStats.used = 0;
-        gAzMetalStats.installed = 0;
     }
     pthread_mutex_unlock(&gAzMetalLock);
 }

@@ -28,8 +28,6 @@ struct ScreenRectVertex {
     Common::Vec2f tex_coord;
 };
 
-constexpr u64 PRESENT_VERTEX_BUFFER_SIZE = sizeof(ScreenRectVertex) * 4096;
-
 constexpr std::array<f32, 16> MakeOrthographicMatrix(u32 width, u32 height) {
     const f32 w = static_cast<f32>(std::max<u32>(1u, width));
     const f32 h = static_cast<f32>(std::max<u32>(1u, height));
@@ -55,9 +53,8 @@ CAMetalLayer* ResolveLayerFromWindow(const Frontend::EmuWindow& win) {
 
 RendererMetal::RendererMetal(Core::System& system_, Pica::PicaCore& pica_,
                              Frontend::EmuWindow& window, Frontend::EmuWindow* secondary_window_)
-    : RendererBase{system_, window, secondary_window_}, memory{system_.Memory()}, pica{pica_},
-      instance{window}, scheduler{instance}, renderpass_cache{instance, scheduler},
-      vertex_buffer{instance, scheduler, PRESENT_VERTEX_BUFFER_SIZE, BufferType::Stream},
+    : RendererBase{system_, window, secondary_window_}, system{system_}, memory{system_.Memory()},
+      pica{pica_}, instance{window}, scheduler{instance}, renderpass_cache{instance, scheduler},
       rasterizer{memory, pica_, system_.CustomTexManager(), *this, window, instance, scheduler,
                  renderpass_cache},
       last_swap_time{std::chrono::steady_clock::now()} {
@@ -87,9 +84,11 @@ RendererMetal::~RendererMetal() {
     }
 }
 
-void RendererMetal::ConfigureLiveDebug(const std::string& log_path, u32 scale, bool jit_active) {
-    live_debug.Open(log_path, scale, jit_active, instance.GetDeviceName(),
-                    instance.GetGPUFamilyName());
+void RendererMetal::ConfigureLiveDebug(const std::string& log_path, u32 scale, bool jit_active,
+                                       bool fastinterp_active, bool shader_jit_active,
+                                       bool is_new_3ds, bool shaders_accurate_mul) {
+    live_debug.Open(log_path, scale, jit_active, fastinterp_active, shader_jit_active, is_new_3ds,
+                    shaders_accurate_mul, instance.GetDeviceName(), instance.GetGPUFamilyName());
 }
 
 void RendererMetal::SetShaderCacheDirectory(const std::string& dir) {
@@ -262,24 +261,49 @@ void RendererMetal::LoadFBToScreenInfo(const Pica::FramebufferConfig& framebuffe
         const u32 w = screen_info.texture.width;
         const u32 h = screen_info.texture.height;
         std::vector<u8> rgba(static_cast<std::size_t>(w) * h * 4u, 255u);
-        for (u32 y = 0; y < h; ++y) {
-            for (u32 x = 0; x < w; ++x) {
-                const u8* px = src_ptr + (static_cast<std::size_t>(y) * pixel_stride + x) * bpp;
-                const auto c = Pica::Texture::LookupTexture(
-                    px, 0, 0,
-                    Pica::Texture::TextureInfo{
-                        .physical_address = addr,
-                        .width = w,
-                        .height = h,
-                        .stride = framebuffer.stride,
-                        .format = static_cast<Pica::TexturingRegs::TextureFormat>(
-                            framebuffer.color_format.Value()),
-                    });
-                u8* dst = &rgba[(static_cast<std::size_t>(y) * w + x) * 4u];
-                dst[0] = c.r();
-                dst[1] = c.g();
-                dst[2] = c.b();
-                dst[3] = 255u;
+        const auto fmt = framebuffer.color_format.Value();
+        if (fmt == Pica::PixelFormat::RGBA8) {
+            for (u32 y = 0; y < h; ++y) {
+                const u8* row_src = src_ptr + static_cast<std::size_t>(y) * pixel_stride * 4u;
+                u8* row_dst = &rgba[static_cast<std::size_t>(y) * w * 4u];
+                for (u32 x = 0; x < w; ++x) {
+                    row_dst[x * 4 + 0] = row_src[x * 4 + 3];
+                    row_dst[x * 4 + 1] = row_src[x * 4 + 2];
+                    row_dst[x * 4 + 2] = row_src[x * 4 + 1];
+                    row_dst[x * 4 + 3] = 255u;
+                }
+            }
+        } else if (fmt == Pica::PixelFormat::RGB8) {
+            for (u32 y = 0; y < h; ++y) {
+                const u8* row_src = src_ptr + static_cast<std::size_t>(y) * pixel_stride * 3u;
+                u8* row_dst = &rgba[static_cast<std::size_t>(y) * w * 4u];
+                for (u32 x = 0; x < w; ++x) {
+                    row_dst[x * 4 + 0] = row_src[x * 3 + 2];
+                    row_dst[x * 4 + 1] = row_src[x * 3 + 1];
+                    row_dst[x * 4 + 2] = row_src[x * 3 + 0];
+                    row_dst[x * 4 + 3] = 255u;
+                }
+            }
+        } else {
+            for (u32 y = 0; y < h; ++y) {
+                for (u32 x = 0; x < w; ++x) {
+                    const u8* px =
+                        src_ptr + (static_cast<std::size_t>(y) * pixel_stride + x) * bpp;
+                    const auto c = Pica::Texture::LookupTexture(
+                        px, 0, 0,
+                        Pica::Texture::TextureInfo{
+                            .physical_address = addr,
+                            .width = w,
+                            .height = h,
+                            .stride = framebuffer.stride,
+                            .format = static_cast<Pica::TexturingRegs::TextureFormat>(fmt),
+                        });
+                    u8* dst = &rgba[(static_cast<std::size_t>(y) * w + x) * 4u];
+                    dst[0] = c.r();
+                    dst[1] = c.g();
+                    dst[2] = c.b();
+                    dst[3] = 255u;
+                }
             }
         }
         [screen_info.texture.texture replaceRegion:MTLRegionMake2D(0, 0, w, h)
@@ -498,7 +522,9 @@ void RendererMetal::RenderToLayer(void* layer_ptr, const Layout::FramebufferLayo
 }
 
 void RendererMetal::LimitFramesAheadOfGpu() {
-    scheduler.LimitFramesInFlight(2);
+    // Allow up to 3 command buffers in flight so mid-frame major-pass flushes
+    // (Pass 1 + Pass 2/Present) keep ~1.5-2 frames overlapped without stalling mid-frame.
+    scheduler.LimitFramesInFlight(3);
 }
 
 void RendererMetal::SwapBuffers() {
@@ -529,7 +555,7 @@ void RendererMetal::SwapBuffers() {
     const double cpu_ms =
         std::chrono::duration<double, std::milli>(swap_end - swap_start).count();
     instance.Metrics().guest_frames.fetch_add(1, std::memory_order_relaxed);
-    live_debug.RecordGuestFrame(frame_ms, cpu_ms, instance.Metrics());
+    live_debug.RecordGuestFrame(frame_ms, cpu_ms, instance.Metrics(), system);
 }
 
 std::unique_ptr<VideoCore::RendererBase> CreateRendererMetal(

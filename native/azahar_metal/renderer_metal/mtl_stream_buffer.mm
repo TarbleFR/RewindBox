@@ -76,6 +76,11 @@ void StreamBuffer::ReserveWatches(std::vector<Watch>& watches, std::size_t grow_
     watches.resize(watches.size() + grow_size);
 }
 
+bool StreamBuffer::WillWrap(u32 size, u64 alignment) const noexcept {
+    const u64 aligned_off = (alignment > 0) ? Common::AlignUp<u64>(offset, alignment) : offset;
+    return aligned_off + size > stream_buffer_size;
+}
+
 std::tuple<u8*, u32, bool> StreamBuffer::Map(u32 size, u64 alignment) {
     ASSERT(size <= stream_buffer_size);
     mapped_size = size;
@@ -123,17 +128,20 @@ void StreamBuffer::WaitPendingOperations(u64 requested_upper_bound) {
     if (!invalidation_mark) {
         return;
     }
+    u64 max_tick = 0;
     while (requested_upper_bound > wait_bound && wait_cursor < *invalidation_mark) {
         const auto& watch = previous_watches[wait_cursor];
         wait_bound = watch.upper_bound;
         ++wait_cursor;
-        if (watch.tick == 0) {
-            continue;
+        if (watch.tick > max_tick) {
+            max_tick = watch.tick;
         }
-        if (watch.tick >= scheduler.CurrentTick()) {
+    }
+    if (max_tick != 0) {
+        if (max_tick >= scheduler.CurrentTick()) {
             scheduler.Flush();
         }
-        scheduler.Wait(watch.tick);
+        scheduler.Wait(max_tick);
     }
 }
 

@@ -18,6 +18,10 @@ struct GeneratedFragmentMSL {
     bool writes_depth{false};
     bool uses_framebuffer_fetch{false};
     bool is_shadow_rendering{false};
+    bool alpha_test_never{false};
+    /// Bitmask of texture units actually referenced by this shader:
+    /// bit 0 = tex0, bit 1 = tex1, bit 2 = tex2, bit 3 = proctex(tex3), bit 4 = custom normal.
+    u8 used_tex_mask{0x07};
 };
 
 GeneratedFragmentMSL GenerateFragmentShaderMSL(const Pica::Shader::FSConfig& config,

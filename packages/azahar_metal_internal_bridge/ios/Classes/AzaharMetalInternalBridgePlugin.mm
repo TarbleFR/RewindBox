@@ -512,7 +512,9 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
     NeoAzaharMetalStats st{};
     st.size = sizeof(NeoAzaharMetalStats);
     if (_api->get_stats(&st)) {
-        const char* mode = (st.flags & 1u) ? "JIT" : "FI";
+        const char* mode = (st.flags & NEO_N3DS_STAT_DYNARMIC_ACTIVE)
+                               ? "JIT"
+                               : ((st.flags & NEO_N3DS_STAT_FASTINTERP_ACTIVE) ? "FI" : "INT");
         _hudLabel.text = [NSString stringWithFormat:@"%.1f FPS (%u%%) %ux GPU:%.1fms %s",
                                                     st.native_fps,
                                                     static_cast<unsigned>(st.emu_speed_pct),
@@ -841,18 +843,27 @@ static void CoreEventTrampoline(void* context, uint64_t tx, const char* name, co
             return;
         }
 
-        // Install prepared W^X JIT arena into AzaharMetalCore when ready
+        // Install prepared W^X JIT arena into AzaharMetalCore when ready and user enabled JIT.
+        const BOOL wantCpuJit = (args[@"useCpuJit"] == nil || [args[@"useCpuJit"] boolValue]);
+        const BOOL wantShaderJit =
+            (args[@"useShaderJit"] == nil || [args[@"useShaderJit"] boolValue]);
+        const BOOL wantFastInterp =
+            (args[@"useFastInterp"] == nil || [args[@"useFastInterp"] boolValue]);
         BOOL jitInstalled = NO;
-        if (azahar_metal_jit_arena_ready()) {
+        if ((wantCpuJit || wantShaderJit) && azahar_metal_jit_arena_ready()) {
             if (gCoreAPI->install_jit(azahar_metal_jit_arena_interface()) == 0) {
                 azahar_metal_jit_arena_note_installed();
                 jitInstalled = YES;
             }
+        } else {
+            // Ensure no stale external JIT allocator remains attached from a previous session.
+            gCoreAPI->install_jit(nullptr);
         }
 
         char errBuf[512] = {0};
         void* rvPtr = gCoreAPI->create_render_view(errBuf, sizeof(errBuf));
         if (!rvPtr) {
+            gCoreAPI->install_jit(nullptr);
             result(@{
                 @"success" : @NO,
                 @"code" : @"RENDER_VIEW_FAILED",
@@ -882,10 +893,11 @@ static void CoreEventTrampoline(void* context, uint64_t tx, const char* name, co
             static_cast<uint32_t>(std::clamp<int>([args[@"resolutionScale"] intValue] ?: 10, 1, 10));
         cfg.layout_mode = static_cast<uint32_t>([args[@"layoutMode"] intValue]);
         cfg.swap_screens = [args[@"swapScreens"] boolValue] ? 1 : 0;
-        cfg.is_new_3ds = (args[@"isNew3ds"] == nil || [args[@"isNew3ds"] boolValue]) ? 1 : 0;
-        cfg.use_cpu_jit = jitInstalled ? 1 : 0;
-        cfg.use_shader_jit = jitInstalled ? 1 : 0;
-        cfg.use_fastinterp = 1;
+        // Preserve user's exact console model (Old 3DS = 2 cores default matching citra_libretro).
+        cfg.is_new_3ds = (args[@"isNew3ds"] != nil && [args[@"isNew3ds"] boolValue]) ? 1 : 0;
+        cfg.use_cpu_jit = (jitInstalled && wantCpuJit) ? 1 : 0;
+        cfg.use_shader_jit = (jitInstalled && wantShaderJit) ? 1 : 0;
+        cfg.use_fastinterp = wantFastInterp ? 1 : 0;
         cfg.async_shaders =
             (args[@"asyncShaders"] == nil || [args[@"asyncShaders"] boolValue]) ? 1 : 0;
         cfg.memoryless_depth =
@@ -896,6 +908,13 @@ static void CoreEventTrampoline(void* context, uint64_t tx, const char* name, co
         cfg.language = args[@"language"] ? [args[@"language"] intValue] : -1;
         cfg.event = &CoreEventTrampoline;
         cfg.context = (__bridge void*)self;
+        cfg.region_value = args[@"regionValue"] ? [args[@"regionValue"] intValue] : -1;
+        cfg.cpu_clock_pct = static_cast<uint32_t>(
+            args[@"cpuClockPct"] ? std::clamp<int>([args[@"cpuClockPct"] intValue], 5, 400) : 100);
+        cfg.shaders_accurate_mul =
+            (args[@"shadersAccurateMul"] == nil || [args[@"shadersAccurateMul"] boolValue]) ? 1 : 0;
+        cfg.custom_textures =
+            (args[@"customTextures"] == nil || [args[@"customTextures"] boolValue]) ? 1 : 0;
 
         RBAzaharMetalSessionViewController* vc =
             [[RBAzaharMetalSessionViewController alloc] initWithCoreAPI:gCoreAPI
@@ -953,6 +972,30 @@ static void CoreEventTrampoline(void* context, uint64_t tx, const char* name, co
                                                   ? ([NSString stringWithUTF8String:bootErr]
                                                          ?: @"AzaharMetalCore boot failed")
                                                   : nil;
+                                          // Query effective CPU/JIT state verified by the Core after Load()
+                                          // instead of trusting host jitInstalled!
+                                          NeoAzaharMetalStats bootStats{};
+                                          bootStats.size = sizeof(NeoAzaharMetalStats);
+                                          const BOOL haveStats =
+                                              (rc == 0 && gCoreAPI->get_stats &&
+                                               gCoreAPI->get_stats(&bootStats) != 0);
+                                          const BOOL realJitActive =
+                                              haveStats &&
+                                              ((bootStats.flags & NEO_N3DS_STAT_DYNARMIC_ACTIVE) != 0);
+                                          const BOOL realFastInterp =
+                                              haveStats &&
+                                              ((bootStats.flags & NEO_N3DS_STAT_FASTINTERP_ACTIVE) != 0);
+                                          const BOOL realShaderJit =
+                                              haveStats &&
+                                              ((bootStats.flags & NEO_N3DS_STAT_SHADER_JIT_ACTIVE) != 0);
+                                          NSString* cpuModeStr =
+                                              realJitActive ? @"dynarmic"
+                                                            : (realFastInterp ? @"fastinterp"
+                                                                              : @"interpreter");
+                                          if (rc != 0) {
+                                              char shutErr[128] = {0};
+                                              gCoreAPI->shutdown(2000, shutErr, sizeof(shutErr));
+                                          }
                                           NSString* verStr =
                                               [NSString stringWithUTF8String:gCoreAPI->engine_version]
                                                   ?: @"Azahar-Metal";
@@ -961,6 +1004,7 @@ static void CoreEventTrampoline(void* context, uint64_t tx, const char* name, co
                                                   [vc dismissViewControllerAnimated:YES
                                                                          completion:nil];
                                                   gCoreAPI->release_render_view();
+                                                  azahar_metal_jit_arena_release();
                                                   self->_activeVC = nil;
                                                   result(@{
                                                       @"success" : @NO,
@@ -971,7 +1015,10 @@ static void CoreEventTrampoline(void* context, uint64_t tx, const char* name, co
                                               }
                                               result(@{
                                                   @"success" : @YES,
-                                                  @"jitActive" : @(jitInstalled),
+                                                  @"jitActive" : @(realJitActive),
+                                                  @"shaderJitActive" : @(realShaderJit),
+                                                  @"cpuMode" : cpuModeStr,
+                                                  @"jitCpuBlocks" : @(bootStats.jit_cpu_blocks),
                                                   @"resolutionScale" : @(bootCfg.resolution_scale),
                                                   @"coreVersion" : verStr
                                               });
