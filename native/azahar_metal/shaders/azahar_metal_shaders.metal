@@ -134,13 +134,13 @@ kernel void metal_d24s8_to_rgba8_comp(
     uint2 sc = uint2(info.src_offset + int2(gid));
     uint2 dc = uint2(info.dst_offset + int2(gid));
     float d = clamp(depth_tex.read(sc), 0.0f, 1.0f);
-    uint depth_val = uint(double(d) * 4294967295.0);
+    uint d24 = uint(round(d * 16777215.0f));
     uint stencil_val = stencil_tex.read(sc).x & 0xFFu;
     uint4 comps = uint4(
         stencil_val,
-        (depth_val >> 24u) & 0xFFu,
-        (depth_val >> 16u) & 0xFFu,
-        (depth_val >> 8u) & 0xFFu);
+        (d24 >> 16u) & 0xFFu,
+        (d24 >> 8u) & 0xFFu,
+        d24 & 0xFFu);
     dst_color.write(float4(comps) / 255.0f, dc);
 }
 
@@ -418,13 +418,24 @@ struct GuestTrivialVertexIn {
 struct GuestStageOut {
     float4 position [[position]];
     float clip_distance [[clip_distance]][2];
-    float4 primary_color;
-    float2 texcoord0;
-    float2 texcoord1;
-    float2 texcoord2;
-    float texcoord0_w;
-    float4 normquat;
-    float3 view;
+    float4 primary_color [[user(locn0)]];
+    float2 texcoord0 [[user(locn1)]];
+    float2 texcoord1 [[user(locn2)]];
+    float2 texcoord2 [[user(locn3)]];
+    float texcoord0_w [[user(locn4)]];
+    float4 normquat [[user(locn5)]];
+    float3 view [[user(locn6)]];
+};
+
+struct GuestStageIn {
+    float4 position [[position]];
+    float4 primary_color [[user(locn0)]];
+    float2 texcoord0 [[user(locn1)]];
+    float2 texcoord1 [[user(locn2)]];
+    float2 texcoord2 [[user(locn3)]];
+    float texcoord0_w [[user(locn4)]];
+    float4 normquat [[user(locn5)]];
+    float3 view [[user(locn6)]];
 };
 
 static inline float4 SanitizePicaVertex(float4 vtx_pos) {
@@ -518,7 +529,7 @@ struct MetalFSUniformData {
 // Lightweight precompiled fallback shader used only during the few milliseconds
 // while a specialized MSL fragment shader compiles asynchronously on a worker thread.
 fragment float4 guest_fs_fallback_main(
-    GuestStageOut in [[stage_in]],
+    GuestStageIn in [[stage_in]],
     constant MetalFSUniformData& fs [[buffer(2)]],
     texture2d<float> tex0 [[texture(0)]],
     sampler smp0 [[sampler(0)]]) {
