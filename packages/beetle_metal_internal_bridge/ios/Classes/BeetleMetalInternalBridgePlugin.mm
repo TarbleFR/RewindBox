@@ -24,6 +24,7 @@
 #import <CoreHaptics/CoreHaptics.h>
 #import <GameController/GameController.h>
 #import <Metal/Metal.h>
+#import <MetalFX/MetalFX.h>
 #import <QuartzCore/CAMetalLayer.h>
 #import <UIKit/UIKit.h>
 
@@ -787,22 +788,16 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
             return;
         }
 
-        NeoBeetleMetalLaunchConfig cfg{};
-        cfg.struct_size = sizeof(cfg);
+        NeoBeetleMetalLaunchConfig baseCfg{};
+        baseCfg.struct_size = sizeof(baseCfg);
         NSString* romPath    = args[@"romPath"] ?: @"";
         NSString* systemDir  = args[@"systemDir"] ?: @"";
         NSString* savesDir   = args[@"savesDir"] ?: @"";
         NSString* statesDir  = args[@"statesDir"] ?: @"";
         NSString* cacheDir   = args[@"cacheDir"] ?: @"";
         NSString* logPath    = args[@"logPath"] ?: @"";
-        cfg.rom_path   = romPath.fileSystemRepresentation;
-        cfg.system_dir = systemDir.fileSystemRepresentation;
-        cfg.saves_dir  = savesDir.fileSystemRepresentation;
-        cfg.states_dir = statesDir.fileSystemRepresentation;
-        cfg.cache_dir  = cacheDir.fileSystemRepresentation;
-        cfg.log_path   = logPath.fileSystemRepresentation;
-        cfg.enable_jit = ([args[@"enableJit"] isKindOfClass:NSNumber.class] ? [args[@"enableJit"] boolValue] : YES) ? 1 : 0;
-        cfg.graphics   = ParseGraphicsConfig([args[@"graphics"] isKindOfClass:NSDictionary.class] ? args[@"graphics"] : args);
+        baseCfg.enable_jit = ([args[@"enableJit"] isKindOfClass:NSNumber.class] ? [args[@"enableJit"] boolValue] : YES) ? 1 : 0;
+        baseCfg.graphics   = ParseGraphicsConfig([args[@"graphics"] isKindOfClass:NSDictionary.class] ? args[@"graphics"] : args);
 
         RBBeetleMetalSessionViewController* vc = [[RBBeetleMetalSessionViewController alloc] init];
         vc.modalPresentationStyle = UIModalPresentationFullScreen;
@@ -810,7 +805,7 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
         vc.instance = inst;
         vc.statesDir = statesDir;
         vc.gameStem = romPath.lastPathComponent.stringByDeletingPathExtension;
-        vc.graphicsConfig = cfg.graphics;
+        vc.graphicsConfig = baseCfg.graphics;
 
         __weak typeof(self) weakSelf = self;
         vc.onSessionEnded = ^{
@@ -829,6 +824,13 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
 
         self.activeSession = vc;
         [presenter presentViewController:vc animated:YES completion:^{
+            NeoBeetleMetalLaunchConfig cfg = baseCfg;
+            cfg.rom_path   = romPath.fileSystemRepresentation;
+            cfg.system_dir = systemDir.fileSystemRepresentation;
+            cfg.saves_dir  = savesDir.fileSystemRepresentation;
+            cfg.states_dir = statesDir.fileSystemRepresentation;
+            cfg.cache_dir  = cacheDir.fileSystemRepresentation;
+            cfg.log_path   = logPath.fileSystemRepresentation;
             char errBuf[512] = {0};
             const int rc = gBmCoreAPI->load_game(inst, &cfg, errBuf, sizeof(errBuf));
             if (rc != 0) {

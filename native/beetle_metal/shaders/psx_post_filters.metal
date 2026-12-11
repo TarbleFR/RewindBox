@@ -50,10 +50,6 @@ static inline half3 srgb_to_linear(half3 c) {
     return pow(max(c, half3(0.0h)), half3(2.2h));
 }
 
-static inline half3 linear_to_srgb(half3 c) {
-    return pow(max(c, half3(0.0h)), half3(1.0h / 2.2h));
-}
-
 // ============================================================================
 // 1. AMD FidelityFX FSR 1 (MIT Algorithm) — EASU + RCAS
 // ============================================================================
