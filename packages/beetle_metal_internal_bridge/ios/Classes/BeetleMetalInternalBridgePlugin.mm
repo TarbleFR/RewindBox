@@ -179,6 +179,7 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
 @property(nonatomic, copy) void (^onButtonMaskChanged)(uint32_t mask);
 @property(nonatomic, copy) void (^onLeftStickChanged)(float x, float y);
 @property(nonatomic, assign) BOOL controlsHidden;
+- (void)releaseAllTouches;
 @end
 
 @implementation RBBeetleMetalOverlayView {
@@ -531,6 +532,9 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
 @property(nonatomic, assign) NeoBeetleMetalGraphicsConfig graphicsConfig;
 @property(nonatomic, copy) void (^onSessionEnded)(void);
 - (void)applyLiveGraphicsConfig:(NeoBeetleMetalGraphicsConfig)cfg;
+- (void)openQuickMenu;
+- (void)closeQuickMenuAndResume;
+- (void)reloadMenuData;
 - (void)stopAndDismiss;
 @end
 

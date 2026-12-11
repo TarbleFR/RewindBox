@@ -436,7 +436,6 @@ static NSError *BmJitError(NSInteger code, NSString *msg) {
 
         session = [[BeetleMetalJitSession alloc] initWithError:&err];
         if (!session) { finish(@"BM_JIT_SOCKET", err.localizedDescription ?: @"Cannot create JIT socket."); return; }
-        session.requiresCoreHandshake = universal;
         [session startAcceptLoop];
         if (![session launchHelperWithPairingData:pairingData error:&err]) {
             finish(@"BM_JIT_HELPER_START", err.localizedDescription ?: @"Cannot start JIT helper.");

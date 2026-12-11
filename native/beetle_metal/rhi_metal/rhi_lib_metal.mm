@@ -599,8 +599,15 @@ static MTLPixelFormat ActiveSurfaceFormat() {
 
 static void CalcScaledSize(uint32_t vramW, uint32_t vramH, uint32_t& outW, uint32_t& outH) {
     const uint32_t scale = std::clamp(gMtl.cfg.resolution_scale_x100, 100u, 1600u);
-    outW = std::clamp((vramW * scale + 50u) / 100u, 1u, kMaxTexDim);
-    outH = std::clamp((vramH * scale + 50u) / 100u, 1u, kMaxTexDim);
+    uint64_t tw = std::max<uint64_t>(1u, (uint64_t(vramW) * scale + 50u) / 100u);
+    uint64_t th = std::max<uint64_t>(1u, (uint64_t(vramH) * scale + 50u) / 100u);
+    const uint64_t maxEdge = std::max(tw, th);
+    if (maxEdge > kMaxTexDim) {
+        tw = std::max<uint64_t>(1u, (tw * kMaxTexDim) / maxEdge);
+        th = std::max<uint64_t>(1u, (th * kMaxTexDim) / maxEdge);
+    }
+    outW = static_cast<uint32_t>(tw);
+    outH = static_cast<uint32_t>(th);
 }
 
 static bool AllocateSurfaceTextures(MetalVramSurface& s) {
@@ -2047,13 +2054,18 @@ void rhi_metal_finalize_frame(const void* fb, unsigned width, unsigned height, u
         dispSurfIdx = FindSurfaceOverlappingRect(gMtl.dispVramX, gMtl.dispVramY, dispW, dispH);
     }
 
-    uint32_t outW = dispW, outH = dispH;
+    uint32_t intW = dispW, intH = dispH;
     if (!gMtl.disp24bpp && dispSurfIdx >= 0) {
-        CalcScaledSize(dispW, dispH, outW, outH);
+        CalcScaledSize(dispW, dispH, intW, intH);
     }
-    // Cap scanout compose target safely at 4K/8K while internal render stays up to 16x!
-    outW = std::clamp(outW, 1u, 4096u);
-    outH = std::clamp(outH, 1u, 4096u);
+    // Keep internal render surface at full 1x..16x (up to 10240px); cap scanout compose
+    // target proportionally at 4096 max edge to preserve exact aspect ratio & save bandwidth.
+    uint32_t outW = intW, outH = intH;
+    const uint32_t maxScanEdge = std::max(outW, outH);
+    if (maxScanEdge > 4096u) {
+        outW = std::max(1u, static_cast<uint32_t>((uint64_t(outW) * 4096u) / maxScanEdge));
+        outH = std::max(1u, static_cast<uint32_t>((uint64_t(outH) * 4096u) / maxScanEdge));
+    }
 
     const MTLPixelFormat scanFmt = (gMtl.cfg.hdr_enabled != 0) ? MTLPixelFormatRGBA16Float : MTLPixelFormatBGRA8Unorm;
     if (!gMtl.scanoutTex || gMtl.scanoutW != outW || gMtl.scanoutH != outH || gMtl.scanoutFmt != scanFmt) {
@@ -2148,7 +2160,7 @@ void rhi_metal_finalize_frame(const void* fb, unsigned width, unsigned height, u
     }
 #endif
 
-    UpdateMetricsAndLog(pStats, outW, outH, pIn.isDuplicateFrame);
+    UpdateMetricsAndLog(pStats, intW, intH, pIn.isDuplicateFrame);
 }
 
 // ============================================================================
