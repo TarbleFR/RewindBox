@@ -1,5 +1,6 @@
 #import <neo_cheat_catalog/NeoUnifiedCheatList.h>
 #import "Rpcs3SessionMenu.h"
+#import <rewind_translation/RewindTranslation.h>
 #import "RPCS3InGameLocalization.h"
 #import "RPCS3UnifiedCheatLabels.h"
 #import "RPCS3UnifiedCheats.h"
@@ -208,12 +209,15 @@ static void RPCS3MenuOnMain(dispatch_block_t block) {
 }
 
 - (NSArray<NSString*>*)rootKeys {
+  NSMutableArray<NSString*>* keys = [NSMutableArray arrayWithArray:@[
+    @"graphicsMenu", @"systemMenu", @"controlsMenu", @"touchControls", @"cheatsMenu",
+  ]];
+  if (self.makeTranslationSettings) [keys addObject:@"translationMenu"];
+  [keys addObjectsFromArray:@[@"createState", @"loadState"]];
   // REWINDBOX_INCIDENT_REPORT_621: "Report a problem" before resume and quit.
-  if (self.shareReport)
-    return @[@"graphicsMenu", @"systemMenu", @"controlsMenu", @"touchControls", @"cheatsMenu",
-             @"createState", @"loadState", @"reportProblem", @"resumeGame", @"quitGame"];
-  return @[@"graphicsMenu", @"systemMenu", @"controlsMenu", @"touchControls", @"cheatsMenu",
-           @"createState", @"loadState", @"resumeGame", @"quitGame"];
+  if (self.shareReport) [keys addObject:@"reportProblem"];
+  [keys addObjectsFromArray:@[@"resumeGame", @"quitGame"]];
+  return keys;
 }
 
 - (NSString*)touchText:(NSString*)key {
@@ -241,6 +245,8 @@ static void RPCS3MenuOnMain(dispatch_block_t block) {
   child.readAccuracy = self.readAccuracy;
   child.shareReport = self.shareReport;
   child.menuDismissed = self.menuDismissed;
+  child.makeTranslationSettings = self.makeTranslationSettings;
+  child.readTranslationSummary = self.readTranslationSummary;
   child.returnPage = self;
   return child;
 }
@@ -461,10 +467,16 @@ static void RPCS3MenuOnMain(dispatch_block_t block) {
 
   if (self.page == RPCS3MenuRoot) {
     NSString* key = self.rootKeys[row];
-    cell.textLabel.text = [key isEqual:@"touchControls"] ? [self touchText:key] : [self text:key];
     if ([key isEqual:@"touchControls"]) {
+      cell.textLabel.text = [self touchText:key];
       cell.detailTextLabel.text = [self touchText:@"touchControlsDetail"];
       cell.accessibilityIdentifier = @"rpcs3.menu.touchControls";
+    } else if ([key isEqual:@"translationMenu"]) {
+      cell.textLabel.text = RBTranslationMenuTitle(self.localeIdentifier);
+      cell.detailTextLabel.text = self.readTranslationSummary ? self.readTranslationSummary() : nil;
+      cell.accessibilityIdentifier = @"rpcs3.menu.autoTranslation";
+    } else {
+      cell.textLabel.text = [self text:key];
     }
     if ([key isEqual:@"reportProblem"]) {
       cell.detailTextLabel.text = [self text:@"reportProblemDetail"];
@@ -476,6 +488,7 @@ static void RPCS3MenuOnMain(dispatch_block_t block) {
       @"controlsMenu": @"gamecontroller",
       @"touchControls": @"hand.tap",
       @"cheatsMenu": @"bolt.shield",
+      @"translationMenu": @"translate",
       @"createState": @"square.and.arrow.down",
       @"loadState": @"square.and.arrow.up",
       @"reportProblem": @"exclamationmark.bubble",
@@ -698,6 +711,9 @@ static void RPCS3MenuOnMain(dispatch_block_t block) {
                                            animated:YES];
     } else if ([key isEqual:@"cheatsMenu"]) {
       [self.navigationController pushViewController:[self directCheats] animated:YES];
+    } else if ([key isEqual:@"translationMenu"]) {
+      UIViewController* vc = self.makeTranslationSettings ? self.makeTranslationSettings() : nil;
+      if (vc) [self.navigationController pushViewController:vc animated:YES];
     } else if ([key isEqual:@"createState"]) {
       Rpcs3SessionMenu* child = [self child:RPCS3MenuSaveStates title:[self text:key]];
       [self.navigationController pushViewController:child animated:YES];

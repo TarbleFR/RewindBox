@@ -47,6 +47,7 @@ The standalone RPCS3 SwiftUI application is not embedded.
   # and launch snapshot, shared unlock/status toasts. Both require iOS 18.0,
   # which is already the application's floor.
   s.dependency 'achievement_translation'
+  s.dependency 'rewind_translation'
   s.dependency 'retro_achievements_session'
   s.platform = :ios, '18.0'
   s.ios.deployment_target = '18.0'

@@ -1,4 +1,5 @@
 import 'package:achievement_translation/achievement_translation.dart';
+import 'package:rewind_translation/rewind_translation.dart';
 import '../services/startup_timeline.dart';
 import 'dart:async';
 /* DOLPHIN_ISOLATION_BEGIN: provider_import */

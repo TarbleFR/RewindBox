@@ -1,0 +1,105 @@
+@preconcurrency import Flutter
+import Foundation
+import UIKit
+
+/// Flutter MethodChannel bridge for centralized `RewindTranslation` preferences,
+/// language availability queries, model preparation (`prepareTranslation()`),
+/// locale mirroring, and cache clearing.
+@objc(RewindTranslationPlugin)
+public final class RewindTranslationPlugin: NSObject, FlutterPlugin {
+    public static func register(with registrar: any FlutterPluginRegistrar) {
+        let channel = FlutterMethodChannel(
+            name: "rewindbox/rewind_translation",
+            binaryMessenger: registrar.messenger()
+        )
+        let instance = RewindTranslationPlugin()
+        registrar.addMethodCallDelegate(instance, channel: channel)
+    }
+
+    public func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
+        let args = (call.arguments as? [String: Any]) ?? [:]
+        switch call.method {
+        case "setAppLocale":
+            let locale = args["locale"] as? String
+            RBTranslationSettingsStore.shared.setAppLocale(locale)
+            result(nil)
+
+        case "getSettings":
+            let gameId = args["gameId"] as? String
+            let store = RBTranslationSettingsStore.shared
+            let settings = store.settings(forGameId: gameId)
+            let isOverride = store.hasOverride(forGameId: gameId)
+            result(settings.toDictionary(isPerGameOverride: isOverride))
+
+        case "saveSettings":
+            let gameId = args["gameId"] as? String
+            guard let raw = args["settings"] as? [String: Any] else {
+                result(false)
+                return
+            }
+            let parsed = RBTranslationSettings.fromDictionary(raw)
+            if let gameId, !gameId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                RBTranslationSettingsStore.shared.saveSettings(parsed, forGameId: gameId)
+            } else {
+                RBTranslationSettingsStore.shared.saveGlobalDefaults(parsed)
+            }
+            result(true)
+
+        case "resetGameSettings":
+            let gameId = args["gameId"] as? String
+            RBTranslationSettingsStore.shared.clearOverride(forGameId: gameId)
+            result(true)
+
+        case "checkLanguageAvailability":
+            let source = args["sourceLanguage"] as? String
+            let target = (args["targetLanguage"] as? String) ?? "fr"
+            nonisolated(unsafe) let reply = result
+            Task {
+                let state = await RBTranslationAppleEngine.shared.checkAvailability(
+                    sourceLanguage: source,
+                    targetLanguage: target
+                )
+                await MainActor.run {
+                    reply(state.rawValue)
+                }
+            }
+
+        case "prepareLanguageModel":
+            let source = (args["sourceLanguage"] as? String) ?? "en"
+            let target = (args["targetLanguage"] as? String) ?? "fr"
+            nonisolated(unsafe) let reply = result
+            Task { @MainActor in
+                do {
+                    try await RBTranslationAppleEngine.shared.prepareLanguagePair(
+                        sourceLanguage: source,
+                        targetLanguage: target
+                    )
+                    reply(true)
+                } catch {
+                    reply(false)
+                }
+            }
+
+        case "supportedLanguages":
+            nonisolated(unsafe) let reply = result
+            Task {
+                let codes = await RBTranslationAppleEngine.shared.supportedLanguageCodes()
+                await MainActor.run {
+                    reply(codes)
+                }
+            }
+
+        case "clearCache":
+            nonisolated(unsafe) let reply = result
+            Task {
+                await RBTranslationCache.shared.clearAll()
+                await MainActor.run {
+                    reply(nil)
+                }
+            }
+
+        default:
+            result(FlutterMethodNotImplemented)
+        }
+    }
+}

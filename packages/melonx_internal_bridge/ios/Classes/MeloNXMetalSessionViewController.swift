@@ -2,6 +2,9 @@ import UIKit
 import Metal
 import QuartzCore
 import SwiftUI
+#if canImport(rewind_translation)
+import rewind_translation
+#endif
 
 private final class MeloNXObservedMetalLayer: CAMetalLayer {
     private let observationLock = NSLock()
@@ -10,6 +13,7 @@ private final class MeloNXObservedMetalLayer: CAMetalLayer {
     private var lastAcquired: CFTimeInterval = 0
     private var pacing = MeloNXPerfJournal.Presentation()
     var firstPresentation: (() -> Void)?
+    var translationFrameTap: ((MTLTexture) -> Void)?
     var frameCount: UInt64 { observationLock.lock(); defer { observationLock.unlock() }; return presentedFrames }
     // Gaps between presentations and between drawable requests for the
     // performance journal; the longest gap and wait and both lists reset on
@@ -44,8 +48,10 @@ private final class MeloNXObservedMetalLayer: CAMetalLayer {
         lastAcquired = requested
         observationLock.unlock()
         MeloNXLiveCapture.shared.noteAcquire(time:requested, waitMs:waitMs)
+        let tex = drawable.texture
         drawable.addPresentedHandler { [weak self] value in
             guard let self, value.presentedTime > 0 else { return }
+            self.translationFrameTap?(tex)
             self.observationLock.lock()
             self.presentedFrames += 1
             let first = self.presentedFrames == 1
@@ -130,6 +136,9 @@ final class MeloNXMetalSessionViewController: UIViewController {
     private var skinSession: MeloNXSkinSession?
     private var surfaceFill: [NSLayoutConstraint] = []
     private var perf: MeloNXPerfJournal?
+    #if canImport(rewind_translation)
+    private var translationSession: RBTranslationSwiftSession?
+    #endif
     private let diagnosticContext = MeloNXStdioCapture.sessionContext
     var presentedFrameCount: UInt64 { surface.metalLayer.frameCount }
 
@@ -196,6 +205,23 @@ final class MeloNXMetalSessionViewController: UIViewController {
             graph.heightAnchor.constraint(equalToConstant:MeloNXMemoryGraph.barSize.height)
         ])
         updateMemoryGraph()
+        #if canImport(rewind_translation)
+        let gameName = game.deletingPathExtension().lastPathComponent
+        let trSession = RBTranslationSwiftSession(
+            engineId: "melonx",
+            gameId: titleID ?? gameName,
+            gameTitle: gameName,
+            locale: MeloNXStrings.locale,
+            overlayContainer: view,
+            renderViewProvider: nil,
+            screenDescriptorsProvider: nil
+        )
+        translationSession = trSession
+        surface.metalLayer.translationFrameTap = { [weak trSession] texture in
+            guard let trSession, trSession.wantsFrameNow() else { return }
+            trSession.submitMetalTexture(texture, verticallyFlipped: false, screens: nil)
+        }
+        #endif
         for (name, reason, pause) in [(UIApplication.willResignActiveNotification,"application",true),
                                       (UIApplication.didBecomeActiveNotification,"application",false),
                                       (UIApplication.didEnterBackgroundNotification,"background",true),
@@ -369,6 +395,9 @@ final class MeloNXMetalSessionViewController: UIViewController {
         super.viewDidLayoutSubviews()
         skinSession?.layout()
         applyPresentTarget()
+        #if canImport(rewind_translation)
+        translationSession?.setNeedsLayoutUpdate()
+        #endif
     }
     // Standalone MeloNX sends its screen's maximum rate on every layout.
     private func applyPresentTarget() {
@@ -386,6 +415,9 @@ final class MeloNXMetalSessionViewController: UIViewController {
         lastAppliedPaused = paused
         perf?.setPaused(!pauseReasons.isEmpty)
         MeloNXLiveCapture.shared.setPaused(!pauseReasons.isEmpty)
+        #if canImport(rewind_translation)
+        translationSession?.setPaused(paused)
+        #endif
         if changed { surface.metalLayer.restartPacing() }
         router?.suspend(paused)
         if let skinSession, !paused {
@@ -442,6 +474,19 @@ final class MeloNXMetalSessionViewController: UIViewController {
         menu.addAction(UIAlertAction(title:MeloNXText("Memory status"),style:.default) { [weak self] _ in self?.showMemoryStatus() })
         menu.addAction(UIAlertAction(title:MeloNXText("Live capture") + ": " + (MeloNXLiveCapture.preferred.isEmpty ? MeloNXText("Off") : MeloNXLiveCapture.preferred),style:.default) { [weak self] _ in self?.showLiveCapture() })
         menu.addAction(UIAlertAction(title:MeloNXText("Emulation priority") + ": " + MeloNXText(Self.priorityNames[Int(MeloNXEmulationPriority.applied ?? 0)]),style:.default) { [weak self] _ in self?.showPriority() })
+        #if canImport(rewind_translation)
+        if let trSession = translationSession {
+            let gameIdKey = titleID ?? game.deletingPathExtension().lastPathComponent
+            let trTitle = RBTranslationBridgeFacade.menuTitle(locale: MeloNXStrings.locale)
+            let trSummary = RBTranslationBridgeFacade.menuSummary(gameId: gameIdKey, locale: MeloNXStrings.locale)
+            menu.addAction(UIAlertAction(title: "\(trTitle): \(trSummary)", style: .default) { [weak self, weak trSession] _ in
+                guard let self, let trSession else { return }
+                trSession.presentSettings(from: self) { [weak self] in
+                    self?.setPause("menu", enabled: false)
+                }
+            })
+        }
+        #endif
         if ready {
             menu.addAction(UIAlertAction(title:MeloNXText("Screen format"),style:.default) { [weak self] _ in self?.showFormats() })
         }
@@ -553,6 +598,11 @@ final class MeloNXMetalSessionViewController: UIViewController {
     }
     func requestClose() {
         guard !closing else { return }; closing = true
+        #if canImport(rewind_translation)
+        surface.metalLayer.translationFrameTap = nil
+        translationSession?.invalidate()
+        translationSession = nil
+        #endif
         // A guest thread waiting for text would hold the stop: answer it first.
         router?.close(); MeloNXTextInput.shared.detach(self); host.requestStop(); updateMemoryGraph()
         spinner.startAnimating(); menuButton.isEnabled = false
@@ -562,10 +612,21 @@ final class MeloNXMetalSessionViewController: UIViewController {
         super.viewDidDisappear(animated)
         visible = false; updateMemoryGraph()
         if isBeingDismissed || presentingViewController == nil { closing = true }
-        if isBeingDismissed || presentingViewController == nil { router?.close(); MeloNXTextInput.shared.detach(self); host.requestStop() }
+        if isBeingDismissed || presentingViewController == nil {
+            #if canImport(rewind_translation)
+            surface.metalLayer.translationFrameTap = nil
+            translationSession?.invalidate()
+            translationSession = nil
+            #endif
+            router?.close(); MeloNXTextInput.shared.detach(self); host.requestStop()
+        }
     }
     deinit {
         perf?.stop()
+        #if canImport(rewind_translation)
+        surface.metalLayer.translationFrameTap = nil
+        translationSession?.invalidate()
+        #endif
         MeloNXLiveCapture.shared.stop(owner:ObjectIdentifier(self))
         memoryGraph?.setSampling(false)
         observers.forEach { NotificationCenter.default.removeObserver($0) }

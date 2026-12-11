@@ -33,6 +33,9 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, copy, nullable) dispatch_block_t openNetPlay;
 @property(nonatomic, copy, nullable) BOOL (^readNetPlayButtonHidden)(void);
 @property(nonatomic, copy, nullable) void (^setNetPlayButtonHidden)(BOOL hidden);
+// Universal real-time game translation (RewindTranslation).
+@property(nonatomic, copy, nullable) UIViewController* _Nullable (^makeTranslationSettings)(void);
+@property(nonatomic, copy, nullable) NSString* _Nullable (^readTranslationSummary)(void);
 - (void)refreshRecordingStatus;
 @end
 NS_ASSUME_NONNULL_END

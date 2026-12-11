@@ -41,6 +41,9 @@ typedef NSDictionary<NSString*, NSString*>* _Nullable (^Rpcs3SessionReadAccuracy
 // the visible page; idempotent), and the "Report a problem" row (shown when set).
 @property(nonatomic, copy, nullable) dispatch_block_t menuDismissed;
 @property(nonatomic, copy, nullable) void (^shareReport)(UIViewController* presenter);
+// Universal real-time game translation (RewindTranslation).
+@property(nonatomic, copy, nullable) UIViewController* _Nullable (^makeTranslationSettings)(void);
+@property(nonatomic, copy, nullable) NSString* _Nullable (^readTranslationSummary)(void);
 @end
 
 NS_ASSUME_NONNULL_END

@@ -1,0 +1,111 @@
+name: RewindTranslation - Xcode 16 Swift 6 & Flutter
+on:
+  push:
+    branches: [Claude]
+    paths:
+      - packages/rewind_translation/**
+      - test/rewind_translation*
+      - lib/services/diagnostics_directory.dart
+      - .github/workflows/rewind-translation.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: rewind-translation-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  swift:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: '16.4'
+      - name: Verify universal module & 7-engine integration contracts
+        run: |
+          python3 test/rewind_translation_contract_test.py
+          python3 -B test/s2arm_session_menu_test.py
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.2'
+          channel: stable
+          cache: true
+      - name: Fetch real Flutter iOS headers for plugin compile target
+        run: flutter precache --ios
+      - name: Generate isolated iOS framework and XCTest targets
+        run: |
+          command -v xcodegen || brew install xcodegen
+          xcodegen generate --spec packages/rewind_translation/ci/project.yml --project packages/rewind_translation/ci
+      - name: Compile with Xcode 16.4 & Swift 6 strict concurrency, then run XCTest on iOS 18 Simulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcrun swift --version
+          DEVICE=$(xcrun simctl list devices available -j | python3 -c 'import sys,json; d=json.load(sys.stdin); print(next(v["udid"] for k,vs in d["devices"].items() if "iOS-18" in k for v in vs if "iPhone" in v["name"]))')
+          xcodebuild -project packages/rewind_translation/ci/RewindTranslation.xcodeproj \
+            -scheme RewindTranslation -destination "platform=iOS Simulator,id=$DEVICE,arch=$(uname -m)" \
+            -parallel-testing-enabled NO -resultBundlePath build/RewindTranslation.xcresult \
+            test CODE_SIGNING_ALLOWED=NO 2>&1 | tee rewind-translation-xcodebuild.log
+      - name: Syntax-check engine bridges against RewindTranslation.h (iPhoneOS SDK)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 test/rpcs3_host_bridge_ios_syntax_test.py
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          STAGE=$(mktemp -d)
+          mkdir -p "$STAGE/include/rewind_translation" "$STAGE/include/neo_touch_layout" "$STAGE/include/neo_cheat_catalog" "$STAGE/include/external_display"
+          cp packages/rewind_translation/ios/Classes/Public/RewindTranslation.h "$STAGE/include/rewind_translation/"
+          cp packages/neo_touch_layout/ios/Classes/*.h "$STAGE/include/neo_touch_layout/" 2>/dev/null || true
+          cp packages/neo_touch_layout/ios/Classes/Public/*.h "$STAGE/include/neo_touch_layout/" 2>/dev/null || true
+          cp packages/neo_cheat_catalog/ios/Classes/*.h "$STAGE/include/neo_cheat_catalog/" 2>/dev/null || true
+          cp packages/neo_cheat_catalog/ios/Classes/Public/*.h "$STAGE/include/neo_cheat_catalog/" 2>/dev/null || true
+          cp packages/external_display/ios/Classes/*.h "$STAGE/include/external_display/" 2>/dev/null || true
+          xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=18.0 -isysroot "$SDK" -fmodules -fobjc-arc -Wall -Werror -fsyntax-only -x objective-c \
+            -Ipackages/s2arm_engine_bridge/ios/Classes -I"$STAGE/include" \
+            packages/s2arm_engine_bridge/ios/Classes/S2ArmSessionMenu.m
+          xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=18.0 -isysroot "$SDK" -fmodules -fobjc-arc -Wall -Werror -fsyntax-only -x objective-c \
+            -Ipackages/s2arm_engine_bridge/ios/Classes \
+            packages/s2arm_engine_bridge/ios/Classes/S2ArmSessionMenu.m
+          xcrun --sdk iphoneos clang++ -std=c++20 -fobjc-arc -fblocks -fsyntax-only -x objective-c++ \
+            -isysroot "$SDK" -target arm64-apple-ios18.0 \
+            -Ipackages/xenia_internal_bridge/ios/Classes -I"$STAGE/include" \
+            packages/xenia_internal_bridge/ios/Classes/XeniaSessionMenu.mm
+          echo "PASS: engine bridge headers & RewindTranslation.h syntax checks succeeded"
+      - uses: TarbleFR/RewindBox/.github/actions/upload-protected-artifact@3bd75a37a4056eb9324987c76f32b002a89d58cb
+        if: always()
+        with:
+          name: rewind-translation-xcode16-${{ github.sha }}
+          path: |
+            rewind-translation-xcodebuild.log
+            build/RewindTranslation.xcresult
+          retention-days: 14
+  flutter:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.2'
+          channel: stable
+          cache: true
+      - run: flutter pub get --enforce-lockfile
+      - name: Analyze changed Dart sources
+        run: >-
+          flutter analyze packages/rewind_translation/lib
+          lib/services/diagnostics_directory.dart
+          lib/main.dart
+          lib/providers/sqlite_config_provider.dart
+          test/rewind_translation_test.dart
+      - name: Run Dart translation and diagnostics unit tests
+        run: >-
+          flutter test test/rewind_translation_test.dart
+          test/diagnostics_directory_test.dart

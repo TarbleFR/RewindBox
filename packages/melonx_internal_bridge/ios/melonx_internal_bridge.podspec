@@ -10,6 +10,7 @@ Pod::Spec.new do |s|
   s.private_header_files = 'Classes/MeloNXSessionABI.h'
   s.dependency 'Flutter'
   s.dependency 'neo_touch_layout'
+  s.dependency 'rewind_translation'
   s.platform = :ios, '18.0'
   s.swift_version = '5.0'
   s.frameworks = 'Foundation', 'UIKit', 'Metal', 'QuartzCore', 'SwiftUI', 'GameController', 'CoreMotion', 'UniformTypeIdentifiers', 'AVFoundation', 'Security'

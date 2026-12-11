@@ -1,0 +1,19 @@
+name: rewind_translation
+resolution: workspace
+description: Universal on-device real-time game text translation using Apple Vision and Apple Translation.
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: '>=3.9.2'
+  flutter: '>=3.35.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+flutter:
+  plugin:
+    platforms:
+      ios:
+        pluginClass: RewindTranslationPlugin

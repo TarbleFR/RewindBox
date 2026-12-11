@@ -35,6 +35,7 @@ BRIDGE = ROOT / 'packages/libretro_internal_bridge/ios'
 # Pods the bridge depends on: name -> folder of its podspec.
 DEPENDENCY_PODS = {
     'achievement_translation': ROOT / 'packages/achievement_translation/ios',
+    'rewind_translation': ROOT / 'packages/rewind_translation/ios',
     'retro_achievements_session': ROOT / 'packages/retro_achievements_session/ios',
     'external_display': ROOT / 'packages/external_display/ios',
     'neo_shader_kit': ROOT / 'packages/neo_shader_kit/ios',
@@ -111,6 +112,8 @@ def achievement_boundary_units(sources):
     units = []
     if any('<achievement_translation/' in text for text in contents):
         units.append(ROOT / 'test/achievement_translation_test_boundary.m')
+    if any('<rewind_translation/' in text for text in contents):
+        units.append(ROOT / 'test/rewind_translation_test_boundary.m')
     if any('<retro_achievements_session/' in text for text in contents):
         units.append(ROOT / 'test/retro_achievements_session_test_boundary.m')
     return units

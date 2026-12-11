@@ -6,6 +6,7 @@
 #import "Armsx2JitBridgePlugin.h"
 #import "ARMSX2CoreABI.h"
 #import "Armsx2SessionMenu.h"
+#import <rewind_translation/RewindTranslation.h>
 #include "NeoCheatStore.h"
 #include "NeoUnifiedNativeImport.h"
 #import "ARMSX2InGameLocalization.h"
@@ -117,6 +118,7 @@ static UIViewController* ARMSX2RootViewController(void) {
 @property(nonatomic, assign) uint32_t saveStateMask;
 @property(nonatomic, assign) BOOL closing;
 @property(nonatomic, copy) NSString* uiLocale;
+@property(nonatomic, strong, nullable) RBTranslationSessionHandle* translationSession;
 - (void)updateRuntimeMenuWithUpscale:(float)upscale
                               aspect:(uint32_t)aspect
                               cheats:(BOOL)cheats
@@ -250,6 +252,7 @@ static UIViewController* ARMSX2RootViewController(void) {
 
 - (void)viewDidLayoutSubviews {
   [super viewDidLayoutSubviews];
+  [self.translationSession setNeedsLayoutUpdate];
   // While the coordinator shows the core view on the TV, that view is not a
   // subview of this controller and keeps the bounds, scale and transform the
   // coordinator gave it: only the iPhone layout sizes it. The touch controls
@@ -715,6 +718,8 @@ static UIViewController* ARMSX2RootViewController(void) {
   // before the presentation is dismissed and before the Core releases it.
   [self detachExternalDisplayFromController:controller];
   if (controller) {
+    [controller.translationSession invalidate];
+    controller.translationSession = nil;
     controller.menuHandler = nil;
     [controller resetInput];
   }
@@ -1285,6 +1290,18 @@ static UIViewController* ARMSX2RootViewController(void) {
       Armsx2SessionMenu* menu = [Armsx2SessionMenu new];
       menu.gameTitle = controller.title.length ? controller.title : @"ARMSX2";
       menu.localeIdentifier = controller.uiLocale;
+      [controller.translationSession setPaused:YES];
+      if (controller.translationSession != nil) {
+        NSString* trGameId = controller.touchGameKey.length ? controller.touchGameKey : menu.gameTitle;
+        NSString* trLocale = controller.uiLocale;
+        __weak Armsx2GameViewController* weakTrOwner = controller;
+        menu.makeTranslationSettings = ^UIViewController* {
+          return [weakTrOwner.translationSession makeSettingsViewControllerWithOnDismiss:nil];
+        };
+        menu.readTranslationSummary = ^NSString* {
+          return RBTranslationMenuSummary(trGameId, trLocale);
+        };
+      }
       if (self.activeBootKind == NEO_ARMSX2_BOOT_DISC && self.activeGamePath.length && self.activeDataDirectory.length) {
         __weak Armsx2InternalBridgePlugin* weakBridge = self;
         __weak Armsx2GameViewController* weakOwner = controller;
@@ -1403,6 +1420,7 @@ static UIViewController* ARMSX2RootViewController(void) {
           bridge.menuOpening = NO;
           if (bridge.gameController != owner || bridge.stopInProgress) return;
           owner.controlsView.userInteractionEnabled = YES;
+          [owner.translationSession setPaused:NO];
           dispatch_async(bridge->_runtimeQueue, ^{
             if (bridge.api && bridge.gameController == owner && !bridge.stopInProgress)
               bridge.api->set_paused(0);
@@ -1523,6 +1541,18 @@ static UIViewController* ARMSX2RootViewController(void) {
       };
       [controller loadViewIfNeeded];
       if (!controller.coreView) { controller = nil; return; }
+      __weak Armsx2GameViewController* weakTrController = controller;
+      controller.translationSession = [RBTranslationSessionHandle
+          attachWithEngineId:@"armsx2"
+                      gameId:controller.touchGameKey.length ? controller.touchGameKey : controller.title
+                   gameTitle:controller.title
+                      locale:controller.uiLocale
+            overlayContainer:controller.view
+          renderViewProvider:^UIView* {
+            Armsx2GameViewController* strongOwner = weakTrController;
+            return strongOwner.coreView;
+          }
+          screenDescriptorsProvider:nil];
       // A skin chosen for the console or game decides the orientations: the
       // application mask is set BEFORE the presentation, so a phone held
       // sideways opens upright for a portrait-only skin. Without a skin

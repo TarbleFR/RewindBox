@@ -13,6 +13,7 @@
 #import "XeniaCoreABI.h"
 #import "XeniaJitBridgePlugin.h"
 #import "XeniaSessionMenu.h"
+#import <rewind_translation/RewindTranslation.h>
 #import "XeniaTouchControls.h"
 #include <cmath>
 
@@ -206,6 +207,7 @@ static void XeniaEventCallback(void* /*context*/, uint64_t transaction,
 @property(nonatomic, copy) NSString* overlayLevel;
 @property(nonatomic, assign) BOOL menuOpen;
 @property(nonatomic, readonly) BOOL editingTouchControls;
+@property(nonatomic, strong, nullable) RBTranslationSessionHandle* translationSession;
 /// The Core's rumble of player 1 ("left,right", 0..65535): played on the pad.
 - (void)playVibration:(NSString*)speeds;
 @end
@@ -299,6 +301,18 @@ static XeniaPadState XeniaMergePads(const XeniaPadState& a, const XeniaPadState&
   _touch.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
   _touch.gameKey = self.touchGameKey;
   [self.view addSubview:_touch];
+  __weak RBXeniaSessionController* weakTrSelf = self;
+  self.translationSession = [RBTranslationSessionHandle
+      attachWithEngineId:@"xenia"
+                  gameId:self.touchGameKey.length ? self.touchGameKey : self.gameTitle
+               gameTitle:self.gameTitle
+                  locale:self.locale
+        overlayContainer:self.view
+      renderViewProvider:^UIView* {
+        RBXeniaSessionController* strongOwner = weakTrSelf;
+        return strongOwner.renderView;
+      }
+      screenDescriptorsProvider:nil];
   // Above the controls (it takes no touch), top centre, clear of the Menu button.
   _overlay = [[RBXeniaPerformanceOverlay alloc] initWithTexts:self.texts locale:self.locale];
   _overlay.translatesAutoresizingMaskIntoConstraints = NO;
@@ -340,7 +354,13 @@ static XeniaPadState XeniaMergePads(const XeniaPadState& a, const XeniaPadState&
   [self applyOverlayLevel:self.overlayLevel];
 }
 
+- (void)viewDidLayoutSubviews {
+  [super viewDidLayoutSubviews];
+  [self.translationSession setNeedsLayoutUpdate];
+}
+
 - (void)dealloc {
+  [self.translationSession invalidate];
   [NSNotificationCenter.defaultCenter removeObserver:self];
   [_monitor invalidate];
 }
@@ -571,6 +591,7 @@ static XeniaPadState XeniaMergePads(const XeniaPadState& a, const XeniaPadState&
   [self updateTouchVisibility];
   [self sendNeutralPad];
   [self.owner setUserPaused:YES];
+  [self.translationSession setPaused:YES];
   NSMutableDictionary<NSString*, NSString*>* texts = [self.texts mutableCopy] ?: [NSMutableDictionary dictionary];
   texts[@"touchControls"] = NeoTouchLayoutText(@"editTouchControls", self.locale);
   RBXeniaSessionMenu* menu = [[RBXeniaSessionMenu alloc] initWithTitle:self.gameTitle
@@ -589,7 +610,17 @@ static XeniaPadState XeniaMergePads(const XeniaPadState& a, const XeniaPadState&
   self.menuOpen = NO;
   [_overlay resetSamples];
   [self updateTouchVisibility];
+  [self.translationSession setPaused:NO];
   [self.owner setUserPaused:NO];
+}
+
+- (nullable UIViewController*)sessionMenuMakeTranslationSettings {
+  return [self.translationSession makeSettingsViewControllerWithOnDismiss:nil];
+}
+
+- (nullable NSString*)sessionMenuTranslationSummary {
+  NSString* key = self.touchGameKey.length ? self.touchGameKey : self.gameTitle;
+  return RBTranslationMenuSummary(key, self.locale);
 }
 
 - (void)sessionMenuEditTouchControls {
@@ -1056,6 +1087,8 @@ static XeniaPadState XeniaMergePads(const XeniaPadState& a, const XeniaPadState&
     [NSURLCache.sharedURLCache removeAllCachedResponses];
     malloc_zone_pressure_relief(NULL, 0);
     dispatch_async(dispatch_get_main_queue(), ^{
+      [controller.translationSession invalidate];
+      controller.translationSession = nil;
       void (^finish)(void) = ^{
         if (clean == 0) {
           self->_quarantined = YES;

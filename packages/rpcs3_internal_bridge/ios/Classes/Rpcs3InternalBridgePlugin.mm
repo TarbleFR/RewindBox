@@ -24,6 +24,7 @@
 #include "NeoSwapUsagePolicy.h"
 #import "RPCS3InGameLocalization.h"
 #import "Rpcs3SessionMenu.h"
+#import <rewind_translation/RewindTranslation.h>
 #import "RPCS3UnifiedCheats.h"
 // NEOSTATION_RPCS3_RETROACHIEVEMENTS_V1: central RetroAchievements session,
 // shared toasts and the PS3 rcheevos client (optional Core hooks via dlsym).
@@ -267,6 +268,7 @@ static UIViewController* RPCS3RootViewController(void) {
 @property(nonatomic, strong) UIButton* performanceButton;
 @property(nonatomic, assign) BOOL showingPerformance;
 @property(nonatomic, copy) NSString* uiLocale;
+@property(nonatomic, strong, nullable) RBTranslationSessionHandle* translationSession;
 @end
 
 @implementation RPCS3GameViewController
@@ -385,6 +387,7 @@ static CGRect RPCS3ToCG(const rpcs3_overlay::Rect& r) { return CGRectMake(r.x, r
 }
 - (void)viewDidLayoutSubviews {
   [super viewDidLayoutSubviews];
+  [self.translationSession setNeedsLayoutUpdate];
   [self.inputController layoutControlsInBounds:self.view.bounds safeAreaInsets:self.view.safeAreaInsets];
   [self layoutOverlayButtons];
   // The virtual pad is installed after loadView; preserve the independent
@@ -2363,12 +2366,24 @@ static UIView* RPCS3AchievementSurface(UIViewController* owner) {
     // the same dismissal asks nothing.
     const BOOL wasOpen = bridge.hostMenuOpen;
     bridge.hostMenuOpen = NO;
+    [weakController.translationSession setPaused:NO];
     [bridge publishHostState];
     if (wasOpen) [bridge requestEnabledCaptures];
   };
   menu.shareReport = ^(UIViewController* presenter) {
     [weakSelf presentIncidentReportFrom:presenter];
   };
+  [controller.translationSession setPaused:YES];
+  if (controller.translationSession != nil) {
+    NSString* trGameId = self.activeTitleId.length ? self.activeTitleId : menu.gameTitle;
+    NSString* trLocale = menu.localeIdentifier;
+    menu.makeTranslationSettings = ^UIViewController* {
+      return [weakController.translationSession makeSettingsViewControllerWithOnDismiss:nil];
+    };
+    menu.readTranslationSummary = ^NSString* {
+      return RBTranslationMenuSummary(trGameId, trLocale);
+    };
+  }
   self.hostMenuOpen = YES;
   [self publishHostState];
 
@@ -2575,6 +2590,18 @@ static UIView* RPCS3AchievementSurface(UIViewController* owner) {
       controller.menuHandler = ^{ [weakSelf showGameMenu]; };
       controller.performanceToggleHandler = ^(BOOL visible) { [weakSelf setPerformanceSamplingEnabled:visible]; };
       [controller loadViewIfNeeded];
+      __weak RPCS3GameViewController* weakTrController = controller;
+      controller.translationSession = [RBTranslationSessionHandle
+          attachWithEngineId:@"rpcs3"
+                      gameId:titleId.length ? titleId : @"RPCS3"
+                   gameTitle:titleId.length ? titleId : @"RPCS3"
+                      locale:controller.uiLocale
+            overlayContainer:controller.view
+          renderViewProvider:^UIView* {
+            RPCS3GameViewController* strongOwner = weakTrController;
+            return strongOwner.metalView;
+          }
+          screenDescriptorsProvider:nil];
       controller.inputController = [[RPCS3GameInputController alloc] initWithHostView:controller.view api:&self->_api
                                                                                 locale:controller.uiLocale];
       // Build 484: the per-game touch layout key is the PS3 title ID.
@@ -2599,6 +2626,8 @@ static UIView* RPCS3AchievementSurface(UIViewController* owner) {
       // No game was submitted to the Core. Release the just-presented view
       // directly so a later user launch is not rejected as already running.
       [controller.inputController stop];
+      [controller.translationSession invalidate];
+      controller.translationSession = nil;
       [controller dismissViewControllerAnimated:NO completion:nil];
       self.gameController = nil;
       self.activeTitleId = nil;
@@ -2794,6 +2823,8 @@ static UIView* RPCS3AchievementSurface(UIViewController* owner) {
     dispatch_async(dispatch_get_main_queue(), ^{
       RPCS3GameViewController* controller = self.gameController;
       [controller.inputController stop];
+      [controller.translationSession invalidate];
+      controller.translationSession = nil;
       controller.performanceToggleHandler = nil;
       self.gameController = nil;
       [controller dismissViewControllerAnimated:NO completion:nil];

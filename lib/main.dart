@@ -1,4 +1,5 @@
 import 'package:achievement_translation/achievement_translation.dart';
+import 'package:rewind_translation/rewind_translation.dart';
 import 'services/retro_achievements_session_service.dart';
 import 'package:neostation/widgets/rewind_startup.dart';
 import 'package:neostation/providers/menu_app_provider.dart';
@@ -573,6 +574,7 @@ void main() async {
     initLanguageCode: initLang.isNotEmpty ? initLang : 'en',
   );
   await AchievementTranslationClient.shared.setLanguage(initLang.isNotEmpty ? initLang : 'en');
+  await RewindTranslationClient.shared.setAppLocale(initLang.isNotEmpty ? initLang : 'en');
   // Where the saved in-game sign-in was found at each read (Keychain, the
   // private copy, or none): codes only, into the app log.
   RetroAchievementsNativeClient.diagnostics = log.i;
@@ -952,6 +954,7 @@ Future<void> subDisplay() async {
     initLanguageCode: initLang.isNotEmpty ? initLang : 'en',
   );
   await AchievementTranslationClient.shared.setLanguage(initLang.isNotEmpty ? initLang : 'en');
+  await RewindTranslationClient.shared.setAppLocale(initLang.isNotEmpty ? initLang : 'en');
 
   runApp(SecondaryScreen(initialThemeName: initThemeName));
 }
