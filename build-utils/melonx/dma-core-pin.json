@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "1c1fe317724f8541f899a14a0ee583c858bb6052",
-  "run": 48807469539,
-  "job": 150061616295,
+  "source": "addd10707983cfff8843958fb978c494a2dda392",
+  "run": 48831495613,
+  "job": 150146818604,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 16535154622,
-  "name": "MeloNX-engine-1c1fe317724f8541f899a14a0ee583c858bb6052",
-  "bytes": 102588678,
-  "sha256": "4628fafa3ac50def32b2a71e4af08689420f1919411fec52f443d2762771578d",
-  "expiresAt": "2027-03-11T14:54:29Z",
+  "artifact": 16551335189,
+  "name": "MeloNX-engine-addd10707983cfff8843958fb978c494a2dda392",
+  "bytes": 102642347,
+  "sha256": "86d6df216553bba9ff038e8009623a2bf8de25f437b7dbf5cae749bac54fb2cc",
+  "expiresAt": "2027-03-11T17:01:09Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "3e6e736b579145b00c32980d6fecd9d0861a3b906490e21f99d10f09ef96ea06",
-      "bytes": 39984400
+      "sha256": "7b74e8530fe14c7dc9b9cc4cbaec90a74aab4c5a480bafe1af1a93c3649d76c1",
+      "bytes": 40033704
     },
     "iossimulator-arm64": {
-      "sha256": "17af59f6084defa0f4b9499214fbfe675f9f97d413ed55171f8878977b611c5f",
-      "bytes": 40296872
+      "sha256": "630e1ac35879c6925ab8821c3790aaeb95e11ab908d475d0e977e639ae1360ff",
+      "bytes": 40363080
     }
   },
   "identities": {
-    "ios-arm64": "60515f5ab117b07bdca85d0645c305d9a9fb9cff5587afc5f03fc9df0d77dcc7",
-    "iossimulator-arm64": "fb0de15e2c0732f92098964d95cbb431e278dfe16408aed8209764d9b7c0d0a0"
+    "ios-arm64": "71d3cd45cdf82aae8b0055e43ec4d2051225f98915ed607f6cdf9353f0527e34",
+    "iossimulator-arm64": "c00f5fc0b5df6d48ab1e3a7a564fb6b242af7a1df319af8beac71bc39442fb2d"
   },
-  "contractSha256": "4a7460c5d080c6bb338f19f9b8c5c5c16ce115787a6da1c4a6b0ffb8ba4ed068",
-  "resultSha256": "0b5ca13b6d3a49a77e4f047fb3835d7c0f59419e27c43466209c4580547e865b",
-  "packagedFingerprint": "e9d7272a38395b50c5c0776f104cb1c2bf22798dea8b80002c5f3e402321baaf",
+  "contractSha256": "8fb312cee95163d37fd497573dd0317bec86d927f45a4b231f5ff34ec0a54b5b",
+  "resultSha256": "f504291e4ed4dfab8b02d86dcbe9f35a8e5175b33b18b5c91550b8423666b065",
+  "packagedFingerprint": "c6bb85a3ddf6e790fb1e3479f24331ba520de1a98117c223ea22036a10d9924d",
   "replaces": {
-    "source": "d6a06d70538d3448ec157ce2f19f0c2040fb023f",
-    "run": 48781671376,
-    "artifact": 16520633632,
-    "packagedFingerprint": "a065436c05c0bedb0038f81d8f0ef5ce2b5ead59a327d3ca22835116f1518684",
-    "reason": "Lot 47 (verified build-smoke on 1c1fe3177, replacing Lot 46 d6a06d705 / IPA 913): adapt_nan_scrub_r11g11b10_isnan_ftz_set2_compact_and_hotpaths (11 files already in productionChanges & preparedMembers, ORDER=237, 609 contract checks): (Axis V1 P0 Cour de metamorphose visual defect - strictly Hogwarts Legacy only via SpirvNanScrub.Enabled, 0% impact on SSBU) SpirvGenerator.cs, Instructions.cs, InstEmitAluHelper.cs, InstEmitFloatComparison.cs & DiskCacheHostStorage.cs: fix SpirvNanScrub.Scrub (9 SPIR-V ops vs 11) to clamp NaN -> 0 and |x| > 16384.0f (0x46800000u, exact in FP32/FP16/R11G11B10F with 3x additive headroom below R11G11B10F B max 64512.0f) for FragmentOutputColor, non-FP32 ImageStore and PackHalf2x16 while preserving finite FP32 values on explicit R32*/R32G32*/R32G32B32A32Float ImageStore (+/-Inf -> +/-64512.0f); add fast-math-immune integer-bit SpirvNanScrub.EmitIsNanFP32 in GenerateIsNan (!FP64); re-enable targeted .FTZ denormal flush only on Hogwarts FP32 zero-comparisons (Fcmp/Fset/Fsetp against +/-0.0f/RZ); bump NanScrubCodeGenVersionStep 0x0001_0000 -> 0x0002_0000 (UnscrubbedCodeGenVersion unchanged); (Axis D32 CPU descriptors & correctness) DescriptorSetUpdater.cs & ShaderCollection.cs: fix SetImage(int, Auto<DisposableImageView>) missing MarkImageDirty + bufferImage clear, relax ta.Length != count in TryUpdateAndBindSet2ArrayCompact (CopyImageInfosTo clamps/pads), fix double BypassRemaining decrement and enable Set 0 zero-copy/stackalloc streaming fast path for mirrored UBO shaders with zero committed persistent Uniform entries (HasPersistentUniformEntries); (Axis D33 pipeline & BufferSetData hot paths) PipelineBase.cs, BufferHolder.cs, MultiFenceHolder.cs & BufferUsageBitmap.cs: convert remaining graphics-only SignalStateChange() calls + stage-specific SetProgram dirtying, track per-binding max vertex attribute end & used mask in SetVertexAttribs to elide CreatePipeline() on MoltenVK dynamic non-zero non-truncated stride changes, skip redundant BufferHolder.SetData WaitForFences when isRented && !needsFlush, and pre-filter MultiFenceHolder.WaitForFencesImpl by ReadCbMask. Checked: _reverse round-trip parity (11 files), ORDER (237), contract checks (609), build-smoke NativeAOT ios-arm64 + iossimulator-arm64 + ABI + 2 ARM64 simulator sessions (run 48807469539), and melonx_dma_core_component.py authentication. Not yet delivered in a new IPA or measured on physical iPhone."
+    "source": "1c1fe317724f8541f899a14a0ee583c858bb6052",
+    "run": 48807469539,
+    "artifact": 16535154622,
+    "packagedFingerprint": "e9d7272a38395b50c5c0776f104cb1c2bf22798dea8b80002c5f3e402321baaf",
+    "reason": "Lot 48 (verified build-smoke on addd10707, replacing Lot 47 1c1fe3177 / IPA 914): adapt_epoch_single_barrier_layout_ids_vb_delta_and_trim_hotpaths (9 files already in productionChanges & preparedMembers, ORDER=238, 609 contract checks; preserves Lot 47's verified Cour de metamorphose visual fix and NanScrubCodeGenVersionStep=0x0002_0000 untouched so Hogwarts shader/Metal caches stay 100% valid with zero forced recompilation): (Axis D34 CPU descriptors & persistent epoch hot paths) Auto.cs, BufferHolder.cs, PipelineLayoutCache.cs, PipelineLayoutCacheEntry.cs, ShaderCollection.cs & DescriptorSetUpdater.cs: replace per-entry Thread.MemoryBarrier() + 3x Volatile.Read in DescriptorResourceEpoch.IsUnchanged (up to 63 full ARM64 barriers/lookup) with plain loads guarded by RingMargin=64 and one trailing Thread.MemoryBarrier() + Volatile.Read(ref ring.Epoch); devirtualize Auto<T>.GetMirrorable and Auto<T>.Get(cbs, offset, size, write) via compile-time typeof(T) + BufferHolder.HasPendingData/HasPendingOrActiveMirrors; intern per-set layout compatibility IDs in PipelineLayoutCache with inline _compatId0..3 in PipelineLayoutCacheEntry.CompatibleThroughSet (4 int compares vs virtual ResourceDescriptorCollection.Equals); inline GetNewDescriptorSetCollection fast path; replace serial FNV-1a HashDescriptorData with a 4-lane unrolled ILP ulong mixer + SplitMix64 finalizer; allocate DescriptorSetUpdater.FeedbackLoopHazards only when isMainPipeline && _gd.IsAmdRdna3 with guarded ClearUsage (eliminates ~598k dead TextureView _hazardUses cache touches/5 s on Apple Silicon), add inline ConvertStageFast(ShaderStage), use TryFastShaderReadNoHazard in InsertBindingBarriers/SetImage, and widen Set 0 streaming stackalloc 36 -> 48 UBOs; (Axis D35 submit/render-target/VB/IB hot paths) VertexBufferUpdater.cs, PipelineBase.cs & ThreadedPipeline.cs: remove redundant SignalAttachmentChange() on identical-target active/inactive SetRenderTargets reuse paths (eliminates spurious mid-pass AttachmentAutoFlush submits), early-return in PipelineBase.SetIndexBuffer when _indexBuffer.Matches(...), dirty only _boundVertexBuffersMask | 1UL in SignalCommandBufferChange with VertexBufferUpdater.InvalidateIfSubmissionChanged(Cbs) (preserving inline HelperShader restore elision) and inline BindVertexBuffer without per-bind GetSubmissionCount, early-return false in UpdateFeedbackLoop when !Gd.IsAmdRdna3, and add GPU.MainThread-only BufferDeletionEpoch-validated delta caches for SetVertexBuffers and SetIndexBuffer in ThreadedPipeline; (Axis D36 descriptor idle-layout trim band) PipelineLayoutCache.cs: raise DescriptorSetTrimPolicy.PressureDevicePercent 10 -> 14 to match iOS's observed 11-14% memoryWarning band (retiring departed-zone idle layouts at 25 s vs 40 s while keeping active-layout severePressure strictly <= 3% device RAM or < 768 MiB headroom). Checked: _reverse round-trip parity (9 files), ORDER (238), contract checks (609), build-smoke NativeAOT ios-arm64 + iossimulator-arm64 + ABI + 2 ARM64 simulator sessions (run 48831495613), and melonx_dma_core_component.py authentication. Not yet delivered in a new IPA or measured on physical iPhone."
   }
 }
