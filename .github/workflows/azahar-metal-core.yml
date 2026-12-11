@@ -107,7 +107,9 @@ jobs:
         with:
           path: ${{ runner.temp }}/azahar-metal-ccache
           key: ${{ steps.ccache.outputs.prefix }}${{ steps.source.outputs.revision }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: ${{ steps.ccache.outputs.prefix }}
+          restore-keys: |
+            ${{ steps.ccache.outputs.prefix }}
+            azahar-metal-ccache-v1-
       - name: Compile and verify AzaharMetalCore.framework
         run: bash build-utils/azahar_metal/build_core.sh
       - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
