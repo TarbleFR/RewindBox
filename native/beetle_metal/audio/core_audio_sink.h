@@ -24,8 +24,9 @@ public:
     void SetVolume(float volume);
     void ClearBuffer();
 
-private:
     struct Impl;
+
+private:
     Impl* impl_ = nullptr;
 };
 

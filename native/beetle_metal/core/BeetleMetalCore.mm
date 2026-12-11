@@ -490,6 +490,7 @@ static int ApiInstallJit(const NeoBeetleMetalJitV1* jit) {
     gLibretroJitAdapter.version = REWINDBOX_LIBRETRO_JIT_VERSION;
     gLibretroJitAdapter.structBytes = sizeof(RewindBoxLibretroJitV1);
     gLibretroJitAdapter.pageBytes = jit->page_bytes;
+    gLibretroJitAdapter.capacity = jit->available();
     gLibretroJitAdapter.available = &JitAdapterAvailable;
     gLibretroJitAdapter.allocate = &JitAdapterAllocate;
     gLibretroJitAdapter.flush = &JitAdapterFlush;
