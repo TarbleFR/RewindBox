@@ -96,7 +96,11 @@ class IdentityEngines(unittest.TestCase):
             {'LibretroJITHelper.appex': {'bundleSuffix': '.libretrojithelper',
                                          'principalClass': 'LibretroJITRequestHandler',
                                          'marker': 'NeoStationLibretroJITHelper'}},
-            ())})
+            ()),
+            # Native Apple Metal Nintendo 3DS engine (AzaharMetalCore.framework); reuses LibretroJITHelper.appex.
+            'AzaharMetal-native-identity.json': (
+            {},
+            ('Frameworks/AzaharMetalCore.framework/AzaharMetalCore',))})
         helper = plistlib.loads((ROOT / 'native/xenia_internal_helper/Info.plist').read_bytes())
         contract = validator.XENIA_EXTENSIONS['XeniaJITHelper.appex']
         self.assertEqual(helper['NSExtension']['NSExtensionPrincipalClass'], contract['principalClass'])

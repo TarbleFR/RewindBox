@@ -79,8 +79,13 @@ LIBRETRO_JIT_EXTENSIONS = {
         'marker': 'NeoStationLibretroJITHelper',
     },
 }
+# Native Apple Metal Nintendo 3DS engine (AzaharMetalCore.framework, Azahar 2127.0-rc5).
+# Reuses LibretroJITHelper.appex (no additional extension); ships Frameworks/AzaharMetalCore.framework/AzaharMetalCore.
+AZAHAR_METAL_IDENTITY = 'AzaharMetal-native-identity.json'
+AZAHAR_METAL_IMAGES = ('Frameworks/AzaharMetalCore.framework/AzaharMetalCore',)
 IDENTITY_ENGINES = {XENIA_IDENTITY: (XENIA_EXTENSIONS, XENIA_IMAGES), S2ARM_IDENTITY: (S2ARM_EXTENSIONS, S2ARM_IMAGES),
-                    LIBRETRO_JIT_IDENTITY: (LIBRETRO_JIT_EXTENSIONS, ())}
+                    LIBRETRO_JIT_IDENTITY: (LIBRETRO_JIT_EXTENSIONS, ()),
+                    AZAHAR_METAL_IDENTITY: ({}, AZAHAR_METAL_IMAGES)}
 PACKET_TUNNEL_EXTENSION_POINT = 'com.apple.networkextension.packet-tunnel'
 SHARE_EXTENSION_POINT = 'com.apple.share-services'
 DONOR_EXTENSION_POINT = 'com.apple.ar.viewer'

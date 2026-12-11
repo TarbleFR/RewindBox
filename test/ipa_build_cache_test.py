@@ -213,7 +213,11 @@ class Recipe(unittest.TestCase):
         # 10 December 2026: removed the optional Nextendo server defines from the application job (the two
         # NEXTENDO_* secrets in its environment and the ten-line NEXTENDO_DEFINES block in 'Prepare emulator build
         # definitions' introduced by 1f53f7013); nothing else differs from the 7 December 2026 workflow (453ad5de...).
-        self.assertEqual(hashlib.sha256(reduced.encode()).hexdigest(), 'b64f7535373a76e00f052232e2fc1f1ec01fa1cf0860dac7ec1d696dfaeb6df4')
+        # 11 December 2026: wired the pinned native Apple Metal Nintendo 3DS engine (AzaharMetalCore.framework, gated
+        # by steps.engines.outputs.azahar_metal == 'true': download-engine, verify-engine, embed-engine + notices) and
+        # added 'AzaharMetal-native-identity.json': [] to ENGINE_HELPERS in the version step; a manifest without
+        # components.azahar_metal runs none of those steps and validates byte for byte as before (b64f7535...).
+        self.assertEqual(hashlib.sha256(reduced.encode()).hexdigest(), 'a80c27db42378e6cc858c0a63e96338cb10332ba74549f28aa10ec1823d7d677')
         self.assertLess(workflow.index(names[3]), workflow.index('    - name: Compile Release device binary'))
         self.assertLess(workflow.index('neostation-fast-xcodebuild.log"\n', workflow.index('    - name: Compile Release device binary')),
                         workflow.index(names[4]))
