@@ -1008,6 +1008,29 @@ COLLECTIONS = {
                       name='LibretroCores-bb04fcdc0b2305d54fa77194048d56a95510e4dd', bytes=56618993,
                       sha256='67d211d9d079332ce0b106832b4a30922437a62757bef4cd05355fdee419fe38',
                       cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw', 'mupen64plus_next', 'ppsspp')),
+    # Mupen64Plus-Next deep optimization C1+C2 (Axes 1-4 from IPA 910/911 Super Smash Bros. PAL 1920x1440 captures,
+    # native/mupen64plus-next at b50c0c4b8, patch 9cbb5708, 31 files) + all 5 other source-built cores preserved
+    # byte-identical to 16459159825 (azahar 806cc3ad..., desmume d466d7e5..., mednafen_psx 0cd5cd95...,
+    # mednafen_psx_hw 65b6e630..., ppsspp 66995927...): dynamic zero-crop OverscanBuffer bypass, fused
+    # GammaCorrectionShader in FrameBufferList::renderBuffer() when FXAA/copyDepthToMainDepthBuffer are off (drops
+    # 13.3 MiB FBO + full-screen pass), ARM64 NEON + early-out FrameBuffer::isValid() scan, non-blocking per-PBO
+    # GLsync fences in ColorBufferReaderWithPixelBuffer, contiguous memcpy in ColorBufferReader, ARM64 NEON
+    # ColorBufferToRDRAM RGBA16/RGBA32 fast paths, one-shot release glGetError() check, TBDR glInvalidateFramebuffer
+    # depth/stencil before swap, GLES3 BufferedDrawer (VAO + right-sized streaming VBO/EBO with wrap orphaning & u16
+    # index rebasing), glsm.c compact lazy uniform cache + 4096-slot FBO table (reduces Mach-O __DATA vmsize from
+    # 138 346 496 B / 131.94 MiB to 53 493 760 B / 51.02 MiB = -80.92 MiB BSS, eliminates 128 000-slot scans per
+    # rglDeleteTextures, fixes count>1 array uniform caching and 4 HAVE_OPENGLES3 typos), batched XXH3
+    # CRC_CalculatePalette, zero-alloc SoftwareRender, ALU encodeDepth14(__builtin_clz) + pair-unrolled
+    # DepthBufferRender, ARM64 new_dynarec B.cond (+/-1 MiB) block linking + inline FRINTI+FCVTZS cvt_w/l_s/d, and
+    # u32 audio halfword swap; 0 compiler errors and 0 new warnings in modified files; mupen64plus_next_libretro
+    # (2baadf93..., 5 984 576 B, arm64, iOS 14.0.0, 26/26 exports incl. _rewindbox_libretro_jit_install, +4/-0
+    # undefined symbols strictly standard OpenGLES3 _glClearBufferfi/_glClearBufferfv/_glRenderbufferStorageMultisample/
+    # _glUnmapBuffer); compared member by member with 16459159825, 248/251 files are byte for byte identical (only
+    # mupen64plus_next_libretro, identity.json and Libretro-Licenses/LIBRETRO_CORES.txt differ).
+    16460594543: dict(run=48658589200, source='b50c0c4b8af31f7cf255c04e9d869c501613d3c3',
+                      name='LibretroCores-b50c0c4b8af31f7cf255c04e9d869c501613d3c3', bytes=56625051,
+                      sha256='22b56e6972ead214c23c11d87e7db160e36ff0752f14ff05623ced720fc246c3',
+                      cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw', 'mupen64plus_next', 'ppsspp')),
 }
 
 
