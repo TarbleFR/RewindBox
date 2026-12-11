@@ -287,12 +287,19 @@ static NSError *AzMetalJitError(NSInteger code, NSString *msg) {
     return ok;
 }
 
+- (BOOL)isClosed {
+    [_condition lock];
+    BOOL v = _closed;
+    [_condition unlock];
+    return v;
+}
+
 - (BOOL)waitUntilConnected:(NSTimeInterval)timeout {
     [self waitForPredicate:^BOOL {
         return self->_connected || self->_finished || self->_closed;
     }
                    timeout:timeout];
-    return self.connected && !self.closed;
+    return self.connected && ![self isClosed];
 }
 
 - (BOOL)waitUntilAttached:(NSTimeInterval)timeout {
@@ -300,7 +307,7 @@ static NSError *AzMetalJitError(NSInteger code, NSString *msg) {
         return self->_attached || self->_finished || self->_closed;
     }
                    timeout:timeout];
-    return (self.attached && !self.closed && !self.finished) ||
+    return (self.attached && ![self isClosed] && !self.finished) ||
            (!self.requiresCoreHandshake && self.connected && self.finished && self.success);
 }
 

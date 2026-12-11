@@ -157,6 +157,7 @@ jobs:
           @interface FlutterError : NSObject
           + (instancetype)errorWithCode:(NSString *)code message:(NSString * _Nullable)message details:(id _Nullable)details;
           @end
+          extern NSObject * const FlutterMethodNotImplemented;
           EOF
           CLASSES="packages/azahar_metal_internal_bridge/ios/Classes"
           xcrun clang -fobjc-arc -fblocks -fsyntax-only -x objective-c \
