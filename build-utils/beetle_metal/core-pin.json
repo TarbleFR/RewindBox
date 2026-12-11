@@ -1,0 +1,43 @@
+{
+  "status": "verified",
+  "source": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
+  "release": "beetle-psx-10e4b0c6-lot30",
+  "run": 48854699714,
+  "job": 150229183796,
+  "attempt": 1,
+  "workflow": ".github/workflows/beetle-metal-core.yml",
+  "artifact": 16560700080,
+  "name": "BeetleMetalCore-c5b68adc3b3e496f979d35008bf65eafbf1e706b",
+  "bytes": 1505162,
+  "sha256": "e3e580787519cc67f0091d66ea177750f01a28faf6e077ef8f0c5f69b8827f4d",
+  "expiresAt": "2026-12-25T19:10:02Z",
+  "image": "Frameworks/BeetleMetalCore.framework/BeetleMetalCore",
+  "binaries": {
+    "ios-arm64": {
+      "sha256": "a8ffad4496c254c9122cc2e67a6746462cf963fc708175f91b9201f6882a3a77",
+      "bytes": 8864136
+    }
+  },
+  "metallib": {
+    "sha256": "6549b6eec8ca899aeeaefc480d936784302afa9d575da0e37796f2ba077b79b8",
+    "bytes": 131772
+  },
+  "packagedFingerprint": "e035cc873aa1911a13842f419e564c5f3ef98346df9bb001b076e8a081875665",
+  "minimumOS": "18.0.0",
+  "sdk": "26.5.0",
+  "dependencies": [
+    "/System/Library/Frameworks/AudioToolbox.framework/AudioToolbox",
+    "/System/Library/Frameworks/AVFoundation.framework/AVFoundation",
+    "/System/Library/Frameworks/CoreAudio.framework/CoreAudio",
+    "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation",
+    "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics",
+    "/System/Library/Frameworks/Foundation.framework/Foundation",
+    "/System/Library/Frameworks/Metal.framework/Metal",
+    "/System/Library/Frameworks/QuartzCore.framework/QuartzCore",
+    "/System/Library/Frameworks/UIKit.framework/UIKit",
+    "/usr/lib/libc++.1.dylib",
+    "/usr/lib/libSystem.B.dylib",
+    "/System/Library/Frameworks/AVFAudio.framework/AVFAudio",
+    "/usr/lib/libobjc.A.dylib"
+  ]
+}

@@ -83,9 +83,14 @@ LIBRETRO_JIT_EXTENSIONS = {
 # Reuses LibretroJITHelper.appex (no additional extension); ships Frameworks/AzaharMetalCore.framework/AzaharMetalCore.
 AZAHAR_METAL_IDENTITY = 'AzaharMetal-native-identity.json'
 AZAHAR_METAL_IMAGES = ('Frameworks/AzaharMetalCore.framework/AzaharMetalCore',)
+# Native Apple Metal 3.0 PlayStation 1 engine (BeetleMetalCore.framework, Beetle PSX 10e4b0c6 + Lot 30).
+# Reuses LibretroJITHelper.appex (no additional extension); ships Frameworks/BeetleMetalCore.framework/BeetleMetalCore.
+BEETLE_METAL_IDENTITY = 'BeetleMetal-native-identity.json'
+BEETLE_METAL_IMAGES = ('Frameworks/BeetleMetalCore.framework/BeetleMetalCore',)
 IDENTITY_ENGINES = {XENIA_IDENTITY: (XENIA_EXTENSIONS, XENIA_IMAGES), S2ARM_IDENTITY: (S2ARM_EXTENSIONS, S2ARM_IMAGES),
                     LIBRETRO_JIT_IDENTITY: (LIBRETRO_JIT_EXTENSIONS, ()),
-                    AZAHAR_METAL_IDENTITY: ({}, AZAHAR_METAL_IMAGES)}
+                    AZAHAR_METAL_IDENTITY: ({}, AZAHAR_METAL_IMAGES),
+                    BEETLE_METAL_IDENTITY: ({}, BEETLE_METAL_IMAGES)}
 PACKET_TUNNEL_EXTENSION_POINT = 'com.apple.networkextension.packet-tunnel'
 SHARE_EXTENSION_POINT = 'com.apple.share-services'
 DONOR_EXTENSION_POINT = 'com.apple.ar.viewer'

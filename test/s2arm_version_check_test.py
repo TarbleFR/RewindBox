@@ -45,6 +45,8 @@ ENTRY = ", 'S2Arm-native-identity.json': ['S2ArmJITHelper.appex']"
 LIBRETRO_ENTRY = ", 'Libretro-JIT-helper-identity.json': ['LibretroJITHelper.appex']"
 # Added the same way on 11 December 2026 (the pinned native Metal 3DS engine); also removed for the comparison.
 AZAHAR_METAL_ENTRY = ", 'AzaharMetal-native-identity.json': []"
+# Added the same way on 11 December 2026 (the pinned native Metal 3.0 PS1 engine); also removed for the comparison.
+BEETLE_METAL_ENTRY = ", 'BeetleMetal-native-identity.json': []"
 STEP = 'Verify final signed legal bundle and application and extension versions'
 OPEN, CLOSE = "python3 - <<'PYVERSION'\n", '\nPYVERSION\n'
 APP = 'Payload/NeoStation.app/'
@@ -71,10 +73,12 @@ def pre_change_text():
 
 
 def stripped_script(script):
-    """The step without the S2Arm, libretro JIT helper and Azahar Metal entries of its ENGINE_HELPERS table."""
-    if script.count(ENTRY) != 1 or script.count(LIBRETRO_ENTRY) != 1 or script.count(AZAHAR_METAL_ENTRY) != 1:
-        raise AssertionError('the step does not carry the S2Arm, libretro and Azahar Metal entries exactly once')
-    return script.replace(ENTRY, '').replace(LIBRETRO_ENTRY, '').replace(AZAHAR_METAL_ENTRY, '')
+    """The step without the S2Arm, libretro JIT helper, Azahar Metal and Beetle Metal entries of its ENGINE_HELPERS table."""
+    if (script.count(ENTRY) != 1 or script.count(LIBRETRO_ENTRY) != 1 or
+            script.count(AZAHAR_METAL_ENTRY) != 1 or script.count(BEETLE_METAL_ENTRY) != 1):
+        raise AssertionError('the step does not carry the S2Arm, libretro, Azahar Metal and Beetle Metal entries exactly once')
+    return (script.replace(ENTRY, '').replace(LIBRETRO_ENTRY, '')
+                  .replace(AZAHAR_METAL_ENTRY, '').replace(BEETLE_METAL_ENTRY, ''))
 
 
 def bundle(version=BUILD, marketing=VERSION, identifier='com.neogamelab.neostation'):
