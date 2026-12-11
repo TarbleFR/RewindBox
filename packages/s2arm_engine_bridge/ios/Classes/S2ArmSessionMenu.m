@@ -364,10 +364,23 @@ static UIView *FindView(UIView *view, NSString *identifier) {
   if (!self.translationSession) return;
   [self.translationSession setPaused:YES];
   __weak S2ArmSessionMenu *weakSelf = self;
-  UIViewController *settingsVC = [self.translationSession makeSettingsViewControllerWithOnDismiss:^{
-    [weakSelf.translationSession setPaused:NO];
-  }];
+  __block __weak UINavigationController *weakNav = nil;
+  UIViewController *settingsVC = [self.translationSession
+      makeSettingsViewControllerWithOnDismiss:^{
+        [weakSelf.translationSession setPaused:NO];
+      }
+      onCloseAndResume:^{
+        UINavigationController *navToDismiss = weakNav;
+        if (navToDismiss != nil) {
+          [navToDismiss dismissViewControllerAnimated:YES completion:^{
+            [weakSelf.translationSession setPaused:NO];
+          }];
+        } else {
+          [weakSelf.translationSession setPaused:NO];
+        }
+      }];
   UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:settingsVC];
+  weakNav = nav;
   nav.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
   nav.modalPresentationStyle = UIModalPresentationPageSheet;
   [self present:nav];

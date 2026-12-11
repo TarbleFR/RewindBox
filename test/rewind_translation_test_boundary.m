@@ -60,10 +60,25 @@
     return [[UIViewController alloc] init];
 }
 
+- (UIViewController *)makeSettingsViewControllerWithOnDismiss:(nullable dispatch_block_t)onDismiss
+                                             onCloseAndResume:(nullable dispatch_block_t)onCloseAndResume {
+    (void)onDismiss;
+    (void)onCloseAndResume;
+    return [[UIViewController alloc] init];
+}
+
 - (void)presentSettingsFromViewController:(UIViewController *)presenter
                                 onDismiss:(nullable dispatch_block_t)onDismiss {
     (void)presenter;
     (void)onDismiss;
+}
+
+- (void)presentSettingsFromViewController:(UIViewController *)presenter
+                                onDismiss:(nullable dispatch_block_t)onDismiss
+                         onCloseAndResume:(nullable dispatch_block_t)onCloseAndResume {
+    (void)presenter;
+    (void)onDismiss;
+    (void)onCloseAndResume;
 }
 
 - (void)invalidate {}

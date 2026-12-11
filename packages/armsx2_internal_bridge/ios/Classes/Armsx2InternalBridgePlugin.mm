@@ -1295,8 +1295,14 @@ static UIViewController* ARMSX2RootViewController(void) {
         NSString* trGameId = controller.touchGameKey.length ? controller.touchGameKey : menu.gameTitle;
         NSString* trLocale = controller.uiLocale;
         __weak Armsx2GameViewController* weakTrOwner = controller;
+        __weak Armsx2SessionMenu* weakTrMenu = menu;
         menu.makeTranslationSettings = ^UIViewController* {
-          return [weakTrOwner.translationSession makeSettingsViewControllerWithOnDismiss:nil];
+          return [weakTrOwner.translationSession
+              makeSettingsViewControllerWithOnDismiss:nil
+                                     onCloseAndResume:^{
+                                       Armsx2SessionMenu* m = weakTrMenu;
+                                       if (m.resumeGame) m.resumeGame();
+                                     }];
         };
         menu.readTranslationSummary = ^NSString* {
           return RBTranslationMenuSummary(trGameId, trLocale);

@@ -2260,8 +2260,14 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
         NSString* trGameId = owner.touchGameKey.length ? owner.touchGameKey : strongSelf.activeGameTitle;
         NSString* trLocale = strongSelf.menuLabels[@"__locale"];
         __weak DOLDolphinViewController* weakTrOwner = owner;
+        __weak DolphinSessionMenu* weakTrMenu = menu;
         menu.makeTranslationSettings = ^UIViewController* {
-          return [weakTrOwner.translationSession makeSettingsViewControllerWithOnDismiss:nil];
+          return [weakTrOwner.translationSession
+              makeSettingsViewControllerWithOnDismiss:nil
+                                     onCloseAndResume:^{
+                                       DolphinSessionMenu* m = weakTrMenu;
+                                       if (m.resumeGame) m.resumeGame();
+                                     }];
         };
         menu.readTranslationSummary = ^NSString* {
           return RBTranslationMenuSummary(trGameId, trLocale);

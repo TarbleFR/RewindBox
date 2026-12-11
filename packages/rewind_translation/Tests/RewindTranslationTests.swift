@@ -492,4 +492,260 @@ final class RewindTranslationTests: XCTestCase {
         XCTAssertLessThan(sampled.bottom, 50, "Bottom rows must stay at bottom (no Y-flip)")
         capture.releaseResources()
     }
+
+    func testMetalCaptureRetroUpscaleZeroAlphaXRGB8888AndVerticallyFlipped() async {
+        // 1. Retro 256x224 SNES frame must upscale 3x to 768x672 so 8px fonts reach Vision's sweet spot.
+        let retroDims = RBTranslationMetalCapture.targetDimensions(
+            sourceWidth: 256,
+            sourceHeight: 224,
+            minDimension: 768,
+            maxDimension: 1024
+        )
+        XCTAssertEqual(retroDims.width, 768)
+        XCTAssertEqual(retroDims.height, 672)
+
+        // 2. Active crop extracts top-left 256x224 from a 512x448 upload texture cleanly.
+        let halfRegion = RBTranslationScreenRegion(
+            screenIndex: 0,
+            sourceRect: CGRect(x: 0, y: 0, width: 0.5, height: 0.5),
+            outputRect: CGRect(x: 0, y: 0, width: 1, height: 1),
+            rotationSteps: 0
+        )
+        let cropped = RBTranslationMetalCapture.computeActiveCrop(for: [halfRegion])
+        XCTAssertEqual(cropped.crop, CGRect(x: 0, y: 0, width: 0.5, height: 0.5))
+        XCTAssertEqual(cropped.remappedScreens.first?.sourceRect, CGRect(x: 0, y: 0, width: 1, height: 1))
+
+        guard let device = MTLCreateSystemDefaultDevice() else { return }
+
+        // 3. Zero-alpha BGRA8Unorm (Libretro RETRO_PIXEL_FORMAT_XRGB8888) + verticallyFlipped=true
+        //    must output opaque alpha=255 and flip bottom-bright to top-bright.
+        let desc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .bgra8Unorm,
+            width: 64,
+            height: 64,
+            mipmapped: false
+        )
+        desc.usage = [.shaderRead]
+        guard let xrgbTexture = device.makeTexture(descriptor: desc) else { return }
+
+        var pixels = [UInt8](repeating: 0, count: 64 * 64 * 4)
+        // Bottom half bright white with alpha = 0 (XRGB8888 + OpenGL flipped).
+        for y in 32..<64 {
+            for x in 0..<64 {
+                let offset = (y * 64 + x) * 4
+                pixels[offset] = 255     // B
+                pixels[offset + 1] = 255 // G
+                pixels[offset + 2] = 255 // R
+                pixels[offset + 3] = 0   // A = 0!
+            }
+        }
+        xrgbTexture.replace(
+            region: MTLRegionMake2D(0, 0, 64, 64),
+            mipmapLevel: 0,
+            withBytes: pixels,
+            bytesPerRow: 64 * 4
+        )
+
+        let capture = RBTranslationMetalCapture(minDimension: 256, maxDimension: 512)
+        let result: (topLuma: UInt8, topAlpha: UInt8, bottomLuma: UInt8, flippedOut: Bool) =
+            await withCheckedContinuation { continuation in
+                capture.captureAsync(
+                    texture: xrgbTexture,
+                    screens: [.fullScreen],
+                    verticallyFlipped: true,
+                    forceRefresh: true
+                ) { frame in
+                    var topLuma: UInt8 = 0
+                    var topAlpha: UInt8 = 0
+                    var bottomLuma: UInt8 = 255
+                    if case let .pixelBuffer(pb) = frame.payload {
+                        CVPixelBufferLockBaseAddress(pb, .readOnly)
+                        defer { CVPixelBufferUnlockBaseAddress(pb, .readOnly) }
+                        if let base = CVPixelBufferGetBaseAddress(pb) {
+                            let bpr = CVPixelBufferGetBytesPerRow(pb)
+                            let h = CVPixelBufferGetHeight(pb)
+                            let ptr = base.assumingMemoryBound(to: UInt8.self)
+                            topLuma = ptr[4 * bpr + 4 * 4]
+                            topAlpha = ptr[4 * bpr + 4 * 4 + 3]
+                            bottomLuma = ptr[(h - 5) * bpr + 4 * 4]
+                        }
+                    }
+                    continuation.resume(returning: (topLuma, topAlpha, bottomLuma, frame.verticallyFlipped))
+                }
+            }
+
+        XCTAssertEqual(result.topAlpha, 255, "Shader must force opaque alpha=255 for XRGB8888 textures")
+        XCTAssertGreaterThan(result.topLuma, 200, "Flipped GL texture must be upright in output buffer")
+        XCTAssertLessThan(result.bottomLuma, 50)
+        XCTAssertFalse(result.flippedOut, "Captured buffer must report verticallyFlipped=false after shader flip")
+
+        // 4. Low-resolution 256x224 retro dialogue texture upscaled via Metal shader -> Apple Vision OCR.
+        let retroSize = CGSize(width: 256, height: 224)
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = 1.0
+        fmt.opaque = true
+        let retroImg = UIGraphicsImageRenderer(size: retroSize, format: fmt).image { ctx in
+            UIColor.black.setFill()
+            ctx.fill(CGRect(origin: .zero, size: retroSize))
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: UIFont.monospacedSystemFont(ofSize: 12, weight: .bold),
+                .foregroundColor: UIColor.white,
+            ]
+            ("Please create a name" as NSString).draw(at: CGPoint(x: 20, y: 150), withAttributes: attrs)
+            ("for yourself." as NSString).draw(at: CGPoint(x: 20, y: 168), withAttributes: attrs)
+        }
+        if let cg = retroImg.cgImage {
+            var bgra = [UInt8](repeating: 0, count: 256 * 224 * 4)
+            let cs = CGColorSpaceCreateDeviceRGB()
+            let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+            if let ctx = CGContext(
+                data: &bgra,
+                width: 256,
+                height: 224,
+                bitsPerComponent: 8,
+                bytesPerRow: 256 * 4,
+                space: cs,
+                bitmapInfo: bitmapInfo
+            ) {
+                ctx.draw(cg, in: CGRect(x: 0, y: 0, width: 256, height: 224))
+                // Zero out alpha bytes to simulate RETRO_PIXEL_FORMAT_XRGB8888.
+                for i in stride(from: 3, to: bgra.count, by: 4) { bgra[i] = 0 }
+                let retroDesc = MTLTextureDescriptor.texture2DDescriptor(
+                    pixelFormat: .bgra8Unorm,
+                    width: 256,
+                    height: 224,
+                    mipmapped: false
+                )
+                retroDesc.usage = [.shaderRead]
+                if let retroTex = device.makeTexture(descriptor: retroDesc) {
+                    retroTex.replace(
+                        region: MTLRegionMake2D(0, 0, 256, 224),
+                        mipmapLevel: 0,
+                        withBytes: bgra,
+                        bytesPerRow: 256 * 4
+                    )
+                    let upscaleCapture = RBTranslationMetalCapture(minDimension: 768, maxDimension: 1024)
+                    let capturedFrame: RBTranslationCapturedFrame = await withCheckedContinuation { cont in
+                        upscaleCapture.captureAsync(
+                            texture: retroTex,
+                            screens: [.fullScreen],
+                            verticallyFlipped: false,
+                            forceRefresh: true
+                        ) { cont.resume(returning: $0) }
+                    }
+                    if case let .pixelBuffer(pb) = capturedFrame.payload {
+                        XCTAssertEqual(CVPixelBufferGetWidth(pb), 768)
+                        XCTAssertEqual(CVPixelBufferGetHeight(pb), 672)
+                        let ocr = RBTranslationVisionEngine().recognize(
+                            pixelBuffer: pb,
+                            screens: capturedFrame.screens,
+                            preferredSourceLanguage: "auto",
+                            useFastRecognition: false,
+                            verticallyFlipped: false,
+                            targetLanguage: "fr",
+                            installedSourceLanguages: ["en"]
+                        )
+                        let joined = ocr.lines.map(\.text).joined(separator: " ").lowercased()
+                        XCTAssertTrue(joined.contains("create") || joined.contains("name"), "Retro 256x224 OCR got: \(joined)")
+                        XCTAssertEqual(ocr.detectedLanguage, "en")
+                    }
+                    upscaleCapture.releaseResources()
+                }
+            }
+        }
+        capture.releaseResources()
+    }
+
+    func testHUDNoiseFilteringAndInstalledLanguagePreferenceAndSceneCut() {
+        // Single hallucinated CJK glyph glued to HUD score digits must be rejected.
+        XCTAssertFalse(RBTranslationTextGrouper.isMeaningfulGameText("泰98869888"))
+        XCTAssertFalse(RBTranslationTextGrouper.isMeaningfulGameText("导98869888"))
+        XCTAssertFalse(RBTranslationTextGrouper.isMeaningfulGameText("SP 020/020"))
+        XCTAssertTrue(RBTranslationTextGrouper.isMeaningfulGameText("剣"))
+        XCTAssertTrue(RBTranslationTextGrouper.isMeaningfulGameText("Please create a name for yourself."))
+
+        // Identical untranslated proper nouns must be filtered out from overlay bubbles.
+        XCTAssertTrue(RBTranslationTextGrouper.isEffectivelyUntranslated(source: "FILLMORE", translated: "Fillmore"))
+        XCTAssertFalse(RBTranslationTextGrouper.isEffectivelyUntranslated(source: "Press B Button", translated: "Appuyez sur B"))
+
+        // Auto-detection must favor installed "en" over noisy Indonesian/German guesses on retro pixel text.
+        let noisyLines = [
+            RBRecognizedLine(
+                text: "泰98869888",
+                confidence: 0.6,
+                screenNormalizedBox: CGRect(x: 0.7, y: 0.02, width: 0.2, height: 0.05),
+                screenIndex: 0,
+                screenOutputRect: CGRect(x: 0, y: 0, width: 1, height: 1)
+            ),
+            RBRecognizedLine(
+                text: "Pleassurseite a name",
+                confidence: 0.7,
+                screenNormalizedBox: CGRect(x: 0.1, y: 0.75, width: 0.6, height: 0.08),
+                screenIndex: 0,
+                screenOutputRect: CGRect(x: 0, y: 0, width: 1, height: 1)
+            ),
+        ]
+        let detected = RBTranslationVisionEngine.detectDominantLanguage(
+            from: noisyLines,
+            preferredSourceLanguage: "auto",
+            targetLanguage: "fr",
+            installedSourceLanguages: ["en"]
+        )
+        XCTAssertEqual(detected, "en")
+
+        // Uniform dark frame and large luma transitions must signal scene cut so stale subtitles clear immediately.
+        var detector = RBTranslationChangeDetector()
+        let brightSig = RBTranslationChangeDetector.Signature(
+            grid: [UInt8](repeating: 200, count: 256),
+            gridWidth: 16,
+            gridHeight: 16
+        )
+        let darkSig = RBTranslationChangeDetector.Signature(
+            grid: [UInt8](repeating: 4, count: 256),
+            gridWidth: 16,
+            gridHeight: 16
+        )
+        _ = detector.evaluateDetailedAndCommit(signature: brightSig)
+        let darkEval = detector.evaluateDetailedAndCommit(signature: darkSig)
+        XCTAssertTrue(darkEval.isUniformDark)
+        XCTAssertTrue(darkEval.majorSceneCut)
+    }
+
+    @MainActor
+    func testImmediateTranslateCallsCloseAndResumeAndUnpausesSession() async {
+        let store = RBTranslationSettingsStore(fileURL: makeTempURL("manual_resume.json"))
+        let container = UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        let session = RBTranslationSwiftSession(
+            engineId: "libretro",
+            gameId: "ACTRAISER",
+            gameTitle: "ActRaiser",
+            locale: "fr",
+            overlayContainer: container,
+            renderViewProvider: nil,
+            screenDescriptorsProvider: nil,
+            store: store,
+            translator: MockGameTranslator()
+        )
+        session.setPaused(true)
+        try? await Task.sleep(for: .milliseconds(50))
+
+        var closeAndResumeCalled = false
+        guard let menuVC = session.makeSettingsViewController(
+            onDismiss: nil,
+            onCloseAndResume: {
+                closeAndResumeCalled = true
+                session.setPaused(false)
+            }
+        ) as? RBTranslationMenuViewController else {
+            XCTFail("Expected RBTranslationMenuViewController")
+            return
+        }
+
+        menuVC.triggerImmediateTranslationAndClose()
+        XCTAssertTrue(closeAndResumeCalled, "Tapping Translate Now must invoke engine onCloseAndResume")
+
+        try? await Task.sleep(for: .milliseconds(120))
+        XCTAssertTrue(session.wantsFrameNow(), "Session must be unpaused and armed for immediate capture")
+        session.invalidate()
+    }
 }

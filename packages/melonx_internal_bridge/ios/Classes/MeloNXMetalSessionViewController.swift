@@ -213,7 +213,7 @@ final class MeloNXMetalSessionViewController: UIViewController {
             gameTitle: gameName,
             locale: MeloNXStrings.locale,
             overlayContainer: view,
-            renderViewProvider: nil,
+            renderViewProvider: { [weak self] in self?.surface },
             screenDescriptorsProvider: nil
         )
         translationSession = trSession
@@ -481,9 +481,13 @@ final class MeloNXMetalSessionViewController: UIViewController {
             let trSummary = RBTranslationBridgeFacade.menuSummary(gameId: gameIdKey, locale: MeloNXStrings.locale)
             menu.addAction(UIAlertAction(title: "\(trTitle): \(trSummary)", style: .default) { [weak self, weak trSession] _ in
                 guard let self, let trSession else { return }
-                trSession.presentSettings(from: self) { [weak self] in
+                trSession.presentSettings(from: self, onDismiss: { [weak self] in
                     self?.setPause("menu", enabled: false)
-                }
+                }, onCloseAndResume: { [weak self] in
+                    self?.dismiss(animated: true) { [weak self] in
+                        self?.setPause("menu", enabled: false)
+                    }
+                })
             })
         }
         #endif

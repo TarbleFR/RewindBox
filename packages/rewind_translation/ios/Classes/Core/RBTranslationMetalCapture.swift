@@ -2,7 +2,6 @@ import CoreGraphics
 import CoreVideo
 import Foundation
 import Metal
-import MetalPerformanceShaders
 import UIKit
 
 /// Wrapper allowing a retained `CVPixelBuffer` or `CGImage` frame to cross concurrency boundaries safely.
@@ -48,49 +47,170 @@ public struct RBTranslationCapturedFrame: @unchecked Sendable {
     }
 }
 
-/// Non-blocking Apple UMA Metal texture downscaler writing directly into a reusable
-/// IOSurface-backed BGRA8 `CVPixelBuffer` via `CVMetalTextureCache` and `MPSImageBilinearScale`.
+private struct RBTranslationShaderUniforms {
+    var cropOriginX: Float
+    var cropOriginY: Float
+    var cropSizeW: Float
+    var cropSizeH: Float
+    var flipped: UInt32
+    var pad: UInt32
+}
+
+/// Non-blocking Apple UMA Metal texture capture pipeline writing directly into a reusable
+/// IOSurface-backed opaque BGRA8 `CVPixelBuffer` via a lightweight inline Metal render pass.
 ///
-/// Key performance properties:
-/// - Allocated lazily ONLY when translation is enabled; `releaseResources()` frees all GPU state immediately.
-/// - Zero GPU-to-CPU copy on Apple Unified Memory (IOSurface shared between GPU destination texture and Vision).
-/// - Uses a dedicated utility `MTLCommandQueue` and `addCompletedHandler` — NEVER blocks the game's render thread.
-/// - Preserves exact top-left `(0, 0)` orientation across any source Metal texture format (BGRA8, RGBA8, 10-bit, FP16).
+/// Key properties:
+/// - Supports EVERY Metal pixel format used by RewindBox cores: `B5G6R5Unorm` (DeSmuME/SNES/GBA/MD/PS1),
+///   `BGR5A1Unorm`, `BGRA8Unorm` (including `RETRO_PIXEL_FORMAT_XRGB8888` with alpha = 0),
+///   `BGRA8Unorm_srgb`, `RGBA8Unorm`, `RGB10A2Unorm`, `BGR10A2Unorm`, and `RGBA16Float`.
+/// - Forces `alpha = 1.0h` so zero-alpha XRGB8888 frames never appear transparent/black to Vision OCR.
+/// - Crops tightly to the active screen union (eliminating unused upload-texture padding) and
+///   cleanly upscales low-resolution retro consoles (e.g. 256×224 SNES → 768×672) so 8×8 pixel fonts
+///   reach Apple Vision's optimal glyph-height sweet spot, while capping HD consoles at `maxDimension`.
+/// - Resolves `verticallyFlipped` (OpenGL cores) directly in shader UV so the captured `CVPixelBuffer`
+///   is always upright with exact top-left `(0, 0)` orientation.
+/// - Zero GPU allocations when translation is disabled; `releaseResources()` frees all state immediately.
 public final class RBTranslationMetalCapture: @unchecked Sendable {
+    private static let shaderSource = """
+    #include <metal_stdlib>
+    using namespace metal;
+
+    struct RBTranslationVertexOut {
+        float4 position [[position]];
+        float2 uv;
+    };
+
+    struct RBTranslationUniforms {
+        float2 cropOrigin;
+        float2 cropSize;
+        uint flipped;
+        uint pad;
+    };
+
+    vertex RBTranslationVertexOut rb_translation_vs(uint vid [[vertex_id]]) {
+        float2 pos[3] = { float2(-1.0, -1.0), float2(3.0, -1.0), float2(-1.0, 3.0) };
+        float2 uv[3]  = { float2(0.0, 1.0),   float2(2.0, 1.0),  float2(0.0, -1.0) };
+        RBTranslationVertexOut out;
+        out.position = float4(pos[vid], 0.0, 1.0);
+        out.uv = uv[vid];
+        return out;
+    }
+
+    fragment half4 rb_translation_fs(
+        RBTranslationVertexOut in [[stage_in]],
+        texture2d<half> src [[texture(0)]],
+        sampler samp [[sampler(0)]],
+        constant RBTranslationUniforms &u [[buffer(0)]]
+    ) {
+        float2 st = clamp(in.uv, 0.0, 1.0);
+        float uCoord = u.cropOrigin.x + st.x * u.cropSize.x;
+        float vCoord = (u.flipped != 0u)
+            ? (u.cropOrigin.y + (1.0 - st.y) * u.cropSize.y)
+            : (u.cropOrigin.y + st.y * u.cropSize.y);
+        half4 color = src.sample(samp, float2(uCoord, vCoord));
+        return half4(color.rgb, half(1.0));
+    }
+    """
+
     private let lock = NSLock()
+    private let minDimension: Int
     private let maxDimension: Int
     private var device: (any MTLDevice)?
     private var commandQueue: (any MTLCommandQueue)?
+    private var pipelineState: (any MTLRenderPipelineState)?
+    private var linearSampler: (any MTLSamplerState)?
     private var textureCache: CVMetalTextureCache?
-    private var scaler: MPSImageBilinearScale?
     private var reusableBuffer: CVPixelBuffer?
     private var reusableMetalTexture: CVMetalTexture?
     private var reusableWidth: Int = 0
     private var reusableHeight: Int = 0
     private var gpuBlitInFlight: Bool = false
 
-    public init(maxDimension: Int = 960) {
-        self.maxDimension = max(256, maxDimension)
+    public init(minDimension: Int = 768, maxDimension: Int = 1024) {
+        let clampedMax = max(256, maxDimension)
+        self.maxDimension = clampedMax
+        self.minDimension = min(clampedMax, max(0, minDimension))
     }
 
-    /// Computes downscaled even dimensions capped at `maxDimension` while preserving aspect ratio.
+    /// Computes even dimensions capped at `maxDimension` while preserving aspect ratio
+    /// (backward-compatible helper without minimum upscale).
     public static func targetDimensions(sourceWidth: Int, sourceHeight: Int, maxDimension: Int) -> (width: Int, height: Int) {
+        targetDimensions(
+            sourceWidth: sourceWidth,
+            sourceHeight: sourceHeight,
+            minDimension: 0,
+            maxDimension: maxDimension
+        )
+    }
+
+    /// Computes optimal OCR even dimensions: upscales low-resolution retro frames (up to 4×) so
+    /// 8×8 pixel fonts become crisp ~24px glyphs for Apple Vision, and downscales HD frames to `maxDimension`.
+    public static func targetDimensions(
+        sourceWidth: Int,
+        sourceHeight: Int,
+        minDimension: Int,
+        maxDimension: Int
+    ) -> (width: Int, height: Int) {
         guard sourceWidth > 0, sourceHeight > 0 else { return (0, 0) }
         let longest = max(sourceWidth, sourceHeight)
-        if longest <= maxDimension {
-            return (max(2, sourceWidth & ~1), max(2, sourceHeight & ~1))
+        if longest > maxDimension {
+            let scale = Double(maxDimension) / Double(longest)
+            let w = max(2, Int((Double(sourceWidth) * scale).rounded()) & ~1)
+            let h = max(2, Int((Double(sourceHeight) * scale).rounded()) & ~1)
+            return (w, h)
         }
-        let scale = Double(maxDimension) / Double(longest)
-        let w = max(2, Int((Double(sourceWidth) * scale).rounded()) & ~1)
-        let h = max(2, Int((Double(sourceHeight) * scale).rounded()) & ~1)
-        return (w, h)
+        if minDimension > 0 && longest < minDimension {
+            let desired = Double(minDimension) / Double(longest)
+            let maxAllowed = min(4.0, Double(maxDimension) / Double(longest))
+            let scale = min(desired, maxAllowed)
+            let w = max(2, Int((Double(sourceWidth) * scale).rounded()) & ~1)
+            let h = max(2, Int((Double(sourceHeight) * scale).rounded()) & ~1)
+            return (w, h)
+        }
+        return (max(2, sourceWidth & ~1), max(2, sourceHeight & ~1))
     }
 
-    /// Releases command queue, Metal texture cache, scaler, and IOSurface pixel buffer immediately.
+    /// Computes the union crop of active screen regions inside `[0, 1] × [0, 1]` and remaps
+    /// each screen's `sourceRect` relative to that crop.
+    public static func computeActiveCrop(
+        for screens: [RBTranslationScreenRegion]
+    ) -> (crop: CGRect, remappedScreens: [RBTranslationScreenRegion]) {
+        let active = screens.isEmpty ? [.fullScreen] : screens
+        let unit = CGRect(x: 0, y: 0, width: 1, height: 1)
+        var unionRect = CGRect.null
+        for screen in active {
+            let clamped = screen.sourceRect.intersection(unit)
+            if !clamped.isNull && clamped.width > 0.001 && clamped.height > 0.001 {
+                unionRect = unionRect.isNull ? clamped : unionRect.union(clamped)
+            }
+        }
+        guard !unionRect.isNull, unionRect.width > 0.001, unionRect.height > 0.001 else {
+            return (unit, active)
+        }
+
+        let remapped = active.map { screen -> RBTranslationScreenRegion in
+            let s = screen.sourceRect.intersection(unit)
+            guard !s.isNull, s.width > 0.001, s.height > 0.001 else { return screen }
+            let rx = min(max((s.minX - unionRect.minX) / unionRect.width, 0.0), 1.0)
+            let ry = min(max((s.minY - unionRect.minY) / unionRect.height, 0.0), 1.0)
+            let rw = min(max(s.width / unionRect.width, 0.01), 1.0 - rx)
+            let rh = min(max(s.height / unionRect.height, 0.01), 1.0 - ry)
+            return RBTranslationScreenRegion(
+                screenIndex: screen.screenIndex,
+                sourceRect: CGRect(x: rx, y: ry, width: rw, height: rh),
+                outputRect: screen.outputRect,
+                rotationSteps: screen.rotationSteps
+            )
+        }
+        return (unionRect, remapped)
+    }
+
+    /// Releases command queue, render pipeline, Metal texture cache, and IOSurface pixel buffer immediately.
     public func releaseResources() {
         lock.withLock {
             commandQueue = nil
-            scaler = nil
+            pipelineState = nil
+            linearSampler = nil
             reusableMetalTexture = nil
             reusableBuffer = nil
             textureCache = nil
@@ -101,8 +221,8 @@ public final class RBTranslationMetalCapture: @unchecked Sendable {
         }
     }
 
-    /// Schedules an asynchronous GPU downscale of `texture` into the unified-memory IOSurface `CVPixelBuffer`.
-    /// Returns immediately without waiting for GPU execution. Drops if a previous GPU blit is still in flight.
+    /// Schedules an asynchronous GPU format-convert/crop/scale of `texture` into the unified-memory
+    /// IOSurface BGRA8 `CVPixelBuffer` (always upright, always opaque `alpha = 1`).
     public func captureAsync(
         texture: any MTLTexture,
         screens: [RBTranslationScreenRegion],
@@ -115,27 +235,33 @@ public final class RBTranslationMetalCapture: @unchecked Sendable {
         guard srcW >= 16, srcH >= 16 else { return }
         guard texture.usage.contains(.shaderRead) else { return }
 
+        let (cropRect, remappedScreens) = Self.computeActiveCrop(for: screens)
+        let effW = max(16, Int((Double(srcW) * Double(cropRect.width)).rounded()))
+        let effH = max(16, Int((Double(srcH) * Double(cropRect.height)).rounded()))
+
         let (dstW, dstH) = Self.targetDimensions(
-            sourceWidth: srcW,
-            sourceHeight: srcH,
+            sourceWidth: effW,
+            sourceHeight: effH,
+            minDimension: minDimension,
             maxDimension: maxDimension
         )
         guard dstW >= 16, dstH >= 16 else { return }
 
         let prepared: (
             queue: any MTLCommandQueue,
-            scaler: MPSImageBilinearScale,
+            pipeline: any MTLRenderPipelineState,
+            sampler: any MTLSamplerState,
             dstTexture: any MTLTexture,
             buffer: CVPixelBuffer
         )? = lock.withLock {
             guard !gpuBlitInFlight else { return nil }
             let texDevice = texture.device
-            guard MPSSupportsMTLDevice(texDevice) else { return nil }
 
             if device == nil || device?.registryID != texDevice.registryID {
                 device = texDevice
                 commandQueue = texDevice.makeCommandQueue()
-                scaler = MPSImageBilinearScale(device: texDevice)
+                pipelineState = Self.makePipelineState(device: texDevice)
+                linearSampler = Self.makeLinearSampler(device: texDevice)
                 reusableMetalTexture = nil
                 reusableBuffer = nil
                 reusableWidth = 0
@@ -146,7 +272,8 @@ public final class RBTranslationMetalCapture: @unchecked Sendable {
             }
 
             guard let queue = commandQueue,
-                  let activeScaler = scaler,
+                  let pipeline = pipelineState,
+                  let sampler = linearSampler,
                   let cache = textureCache
             else {
                 return nil
@@ -158,12 +285,16 @@ public final class RBTranslationMetalCapture: @unchecked Sendable {
                 guard let newBuffer = Self.makeIOSurfacePixelBuffer(width: dstW, height: dstH) else {
                     return nil
                 }
+                let usage = MTLTextureUsage.renderTarget.rawValue | MTLTextureUsage.shaderRead.rawValue
+                let textureAttributes: [CFString: Any] = [
+                    kCVMetalTextureUsage: NSNumber(value: usage),
+                ]
                 var cvMetalTex: CVMetalTexture?
                 let status = CVMetalTextureCacheCreateTextureFromImage(
                     kCFAllocatorDefault,
                     cache,
                     newBuffer,
-                    nil,
+                    textureAttributes as CFDictionary,
                     .bgra8Unorm,
                     dstW,
                     dstH,
@@ -186,7 +317,7 @@ public final class RBTranslationMetalCapture: @unchecked Sendable {
                 return nil
             }
             gpuBlitInFlight = true
-            return (queue, activeScaler, dstTexture, buffer)
+            return (queue, pipeline, sampler, dstTexture, buffer)
         }
 
         guard let prepared else { return }
@@ -195,27 +326,47 @@ public final class RBTranslationMetalCapture: @unchecked Sendable {
             return
         }
 
-        var transform = MPSScaleTransform(
-            scaleX: Double(dstW) / Double(srcW),
-            scaleY: Double(dstH) / Double(srcH),
-            translateX: 0.0,
-            translateY: 0.0
-        )
-        withUnsafePointer(to: &transform) { ptr in
-            prepared.scaler.scaleTransform = ptr
-            prepared.scaler.encode(
-                commandBuffer: commandBuffer,
-                sourceTexture: texture,
-                destinationTexture: prepared.dstTexture
-            )
-            prepared.scaler.scaleTransform = nil
+        let passDescriptor = MTLRenderPassDescriptor()
+        passDescriptor.colorAttachments[0].texture = prepared.dstTexture
+        passDescriptor.colorAttachments[0].loadAction = .dontCare
+        passDescriptor.colorAttachments[0].storeAction = .store
+
+        guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: passDescriptor) else {
+            lock.withLock { gpuBlitInFlight = false }
+            return
         }
 
+        encoder.setViewport(
+            MTLViewport(
+                originX: 0,
+                originY: 0,
+                width: Double(dstW),
+                height: Double(dstH),
+                znear: 0,
+                zfar: 1
+            )
+        )
+        encoder.setRenderPipelineState(prepared.pipeline)
+        encoder.setFragmentTexture(texture, index: 0)
+        encoder.setFragmentSamplerState(prepared.sampler, index: 0)
+        var uniforms = RBTranslationShaderUniforms(
+            cropOriginX: Float(cropRect.origin.x),
+            cropOriginY: Float(cropRect.origin.y),
+            cropSizeW: Float(cropRect.size.width),
+            cropSizeH: Float(cropRect.size.height),
+            flipped: verticallyFlipped ? 1 : 0,
+            pad: 0
+        )
+        encoder.setFragmentBytes(&uniforms, length: MemoryLayout<RBTranslationShaderUniforms>.stride, index: 0)
+        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        encoder.endEncoding()
+
         let capturedAt = ProcessInfo.processInfo.systemUptime
+        // Vertical flip and active crop are already baked upright into the BGRA8 IOSurface buffer.
         let frame = RBTranslationCapturedFrame(
             pixelBuffer: prepared.buffer,
-            screens: screens,
-            verticallyFlipped: verticallyFlipped,
+            screens: remappedScreens,
+            verticallyFlipped: false,
             capturedAtUptime: capturedAt,
             forceRefresh: forceRefresh
         )
@@ -228,6 +379,30 @@ public final class RBTranslationMetalCapture: @unchecked Sendable {
             completion(frame)
         }
         commandBuffer.commit()
+    }
+
+    private static func makePipelineState(device: any MTLDevice) -> (any MTLRenderPipelineState)? {
+        guard let library = try? device.makeLibrary(source: shaderSource, options: nil),
+              let vs = library.makeFunction(name: "rb_translation_vs"),
+              let fs = library.makeFunction(name: "rb_translation_fs")
+        else {
+            return nil
+        }
+        let desc = MTLRenderPipelineDescriptor()
+        desc.vertexFunction = vs
+        desc.fragmentFunction = fs
+        desc.colorAttachments[0].pixelFormat = .bgra8Unorm
+        return try? device.makeRenderPipelineState(descriptor: desc)
+    }
+
+    private static func makeLinearSampler(device: any MTLDevice) -> (any MTLSamplerState)? {
+        let desc = MTLSamplerDescriptor()
+        desc.minFilter = .linear
+        desc.magFilter = .linear
+        desc.mipFilter = .notMipmapped
+        desc.sAddressMode = .clampToEdge
+        desc.tAddressMode = .clampToEdge
+        return device.makeSamplerState(descriptor: desc)
     }
 
     public static func makeIOSurfacePixelBuffer(width: Int, height: Int) -> CVPixelBuffer? {
@@ -255,7 +430,7 @@ public final class RBTranslationMetalCapture: @unchecked Sendable {
     public static func captureIsolatedRenderView(
         _ renderView: UIView,
         screens: [RBTranslationScreenRegion],
-        maxDimension: Int = 960,
+        maxDimension: Int = 1024,
         forceRefresh: Bool = false
     ) -> RBTranslationCapturedFrame? {
         let bounds = renderView.bounds
@@ -268,9 +443,10 @@ public final class RBTranslationMetalCapture: @unchecked Sendable {
         }
 
         let longestPoints = max(bounds.width, bounds.height)
-        let targetScale = min(1.0, CGFloat(maxDimension) / longestPoints)
+        let nativeScale = max(1.0, renderView.contentScaleFactor)
+        let targetScale = min(nativeScale, max(1.0, CGFloat(maxDimension) / longestPoints))
         let format = UIGraphicsImageRendererFormat()
-        format.scale = max(0.25, targetScale)
+        format.scale = max(0.5, targetScale)
         format.opaque = true
         format.preferredRange = .standard
 

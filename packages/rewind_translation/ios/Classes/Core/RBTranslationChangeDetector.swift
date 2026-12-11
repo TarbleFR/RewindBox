@@ -2,7 +2,7 @@ import CoreGraphics
 import CoreVideo
 import Foundation
 
-/// Lightweight visual change detector sampling an 16x16 luma signature grid across the captured frame
+/// Lightweight visual change detector sampling a 16x16 luma signature grid across the captured frame
 /// (and specifically across active text regions of interest) to skip redundant Vision OCR passes
 /// whenever the on-screen dialogue/menu has not meaningfully changed.
 public struct RBTranslationChangeDetector: Sendable {
@@ -16,6 +16,22 @@ public struct RBTranslationChangeDetector: Sendable {
             self.gridWidth = gridWidth
             self.gridHeight = gridHeight
         }
+
+        /// True when the entire sampled frame is uniformly dark (e.g. black transition / fade / loading screen).
+        public var isUniformDark: Bool {
+            guard !grid.isEmpty else { return false }
+            var maxLuma: UInt8 = 0
+            for v in grid where v > maxLuma {
+                maxLuma = v
+            }
+            return maxLuma <= 14
+        }
+    }
+
+    public struct Evaluation: Sendable, Equatable {
+        public let changed: Bool
+        public let majorSceneCut: Bool
+        public let isUniformDark: Bool
     }
 
     public let gridWidth: Int
@@ -24,9 +40,11 @@ public struct RBTranslationChangeDetector: Sendable {
     public let fullFrameThreshold: Double
     /// Mean absolute luma difference inside previously active text regions required to re-OCR.
     public let roiThreshold: Double
-    /// Maximum fraction of changed cells required to trigger even on localized text boxes (e.g. blinking cursor vs new line).
+    /// Per-cell delta threshold required to trigger on localized text boxes.
     public let localizedCellDeltaThreshold: UInt8
     public let minLocalizedChangedCells: Int
+    /// Mean absolute luma jump considered a scene cut (clears stale subtitles immediately on empty OCR).
+    public let sceneCutThreshold: Double
 
     private var lastSignature: Signature?
 
@@ -36,7 +54,8 @@ public struct RBTranslationChangeDetector: Sendable {
         fullFrameThreshold: Double = 3.2,
         roiThreshold: Double = 2.4,
         localizedCellDeltaThreshold: UInt8 = 10,
-        minLocalizedChangedCells: Int = 4
+        minLocalizedChangedCells: Int = 4,
+        sceneCutThreshold: Double = 18.0
     ) {
         self.gridWidth = max(4, gridWidth)
         self.gridHeight = max(4, gridHeight)
@@ -44,6 +63,7 @@ public struct RBTranslationChangeDetector: Sendable {
         self.roiThreshold = roiThreshold
         self.localizedCellDeltaThreshold = localizedCellDeltaThreshold
         self.minLocalizedChangedCells = max(1, minLocalizedChangedCells)
+        self.sceneCutThreshold = sceneCutThreshold
     }
 
     public mutating func reset() {
@@ -57,16 +77,37 @@ public struct RBTranslationChangeDetector: Sendable {
         activeNormalizedROIs: [CGRect] = [],
         force: Bool = false
     ) -> Bool {
+        evaluateDetailedAndCommit(
+            signature: signature,
+            activeNormalizedROIs: activeNormalizedROIs,
+            force: force
+        ).changed
+    }
+
+    /// Evaluates visual delta plus scene-cut / black-transition flags so the overlay drops stale
+    /// bubbles immediately when a title screen or dialogue box disappears.
+    public mutating func evaluateDetailedAndCommit(
+        signature: Signature,
+        activeNormalizedROIs: [CGRect] = [],
+        force: Bool = false
+    ) -> Evaluation {
+        let dark = signature.isUniformDark
         defer { lastSignature = signature }
-        if force { return true }
+
         guard let previous = lastSignature,
               previous.grid.count == signature.grid.count,
               previous.gridWidth == signature.gridWidth,
               previous.gridHeight == signature.gridHeight
         else {
-            return true
+            return Evaluation(changed: true, majorSceneCut: dark, isUniformDark: dark)
         }
-        return Self.hasMeaningfulChange(
+
+        let meanDiff = Self.meanAbsoluteDiff(previous: previous, current: signature)
+        let sceneCut = dark || meanDiff >= sceneCutThreshold
+        if force {
+            return Evaluation(changed: true, majorSceneCut: sceneCut, isUniformDark: dark)
+        }
+        let changed = Self.hasMeaningfulChange(
             previous: previous,
             current: signature,
             activeNormalizedROIs: activeNormalizedROIs,
@@ -75,6 +116,17 @@ public struct RBTranslationChangeDetector: Sendable {
             localizedCellDeltaThreshold: localizedCellDeltaThreshold,
             minLocalizedChangedCells: minLocalizedChangedCells
         )
+        return Evaluation(changed: changed, majorSceneCut: sceneCut, isUniformDark: dark)
+    }
+
+    public static func meanAbsoluteDiff(previous: Signature, current: Signature) -> Double {
+        let count = min(previous.grid.count, current.grid.count)
+        guard count > 0 else { return 0 }
+        var total = 0
+        for index in 0..<count {
+            total += abs(Int(current.grid[index]) - Int(previous.grid[index]))
+        }
+        return Double(total) / Double(count)
     }
 
     public static func hasMeaningfulChange(

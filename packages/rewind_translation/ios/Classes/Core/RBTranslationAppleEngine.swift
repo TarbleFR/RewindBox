@@ -3,12 +3,30 @@ import SwiftUI
 import Translation
 import UIKit
 
-public enum RBTranslationEngineError: Error, Sendable, Equatable {
+public enum RBTranslationEngineError: Error, LocalizedError, Sendable, Equatable {
     case unsupportedLanguagePair
+    case modelNotInstalled(source: String, target: String)
     case hostUnavailable
     case sessionCancelled
     case mismatchedResponse
     case translationFailed(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .unsupportedLanguagePair:
+            return "Language pair is not supported by iOS Translation."
+        case let .modelNotInstalled(source, target):
+            return "Offline translation model required (\(source.uppercased()) → \(target.uppercased()))."
+        case .hostUnavailable:
+            return "On-device Apple Translation host is temporarily unavailable."
+        case .sessionCancelled:
+            return "Translation request was cancelled."
+        case .mismatchedResponse:
+            return "Translation response identifiers did not match the request."
+        case let .translationFailed(message):
+            return message
+        }
+    }
 }
 
 /// Abstract translation provider so real Apple Translation and deterministic XCTest doubles share one contract.
@@ -30,15 +48,55 @@ public protocol RBTextTranslating: Sendable {
     ) async throws
 
     func supportedLanguageCodes() async -> [String]
+
+    /// Returns source language codes whose offline Apple Translation model is already `.installed`
+    /// for translating into `targetLanguage` (never triggers system download prompts).
+    func installedSourceLanguages(forTarget targetLanguage: String) async -> Set<String>
 }
 
-/// Non-key overlay window hosting the invisible 1x1 SwiftUI `.translationTask` bridge.
-/// Created lazily ONLY when translation is actually enabled or a user requests model preparation,
-/// and never intercepts touches except when Apple presents a system language-pack download sheet.
+public extension RBTextTranslating {
+    func installedSourceLanguages(forTarget targetLanguage: String) async -> Set<String> {
+        let targetNorm = RBTranslationSettings.normalizeLanguageCode(targetLanguage, allowAuto: false)
+        let candidates = ["en", "ja", "zh-Hans", "zh-Hant", "ko", "fr", "de", "es", "it", "pt", "ru", "ar"]
+        var installed = Set<String>()
+        for code in candidates where code != targetNorm {
+            let status = await checkAvailability(sourceLanguage: code, targetLanguage: targetNorm)
+            if status == .installed {
+                installed.insert(code)
+            }
+        }
+        return installed
+    }
+}
+
+/// Non-key overlay window hosting the invisible SwiftUI `.translationTask` bridge.
+///
+/// Touch safety invariants:
+/// - During live gameplay translation (`.installed` pairs only), `allowsInteractivePresentation` is
+///   STRICTLY `false` and `isUserInteractionEnabled` is `false`: this window NEVER intercepts any
+///   touch, NEVER becomes key, and NEVER freezes the game or in-game menu.
+/// - `allowsInteractivePresentation` is turned on ONLY while the user explicitly taps
+///   "Télécharger / Préparer le modèle" inside the settings menu, and is unconditionally reset
+///   to `false` in `defer` when preparation finishes or is cancelled.
 @MainActor
 private final class RBTranslationHostWindow: UIWindow {
+    var allowsInteractivePresentation: Bool = false {
+        didSet {
+            isUserInteractionEnabled = allowsInteractivePresentation
+            windowLevel = allowsInteractivePresentation ? (.alert + 1) : (.normal - 1)
+        }
+    }
+
+    override var canBecomeKey: Bool {
+        allowsInteractivePresentation && rootViewController?.presentedViewController != nil
+    }
+
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        guard rootViewController?.presentedViewController != nil else { return nil }
+        guard allowsInteractivePresentation,
+              rootViewController?.presentedViewController != nil
+        else {
+            return nil
+        }
         return super.hitTest(point, with: event)
     }
 }
@@ -92,12 +150,14 @@ final class RBTranslationOnceBox<T: Sendable>: @unchecked Sendable {
 /// - `TranslationSession`, `TranslationSession.Request`, `TranslationSession.Response`
 /// - `translations(from:)`, `prepareTranslation()`, `LanguageAvailability`, `.translationTask()`
 ///
-/// Architecture highlights:
-/// - Maintains a warm persistent `.translationTask(configuration)` per active `(source, target)` pair
-///   so gameplay dialogue batches reuse the session with minimal latency and zero view churn.
-/// - `TranslationSession` never escapes its `.translationTask` closure (100% Swift 6 concurrency-safe).
-/// - Strict `clientIdentifier` matching maps every response back to its original OCR block ID.
-/// - Zero window / SwiftUI allocations when translation is disabled.
+/// Gameplay safety invariants:
+/// - Live gameplay `translateBatch(...)` ONLY runs when `LanguageAvailability.status(from:to:) == .installed`.
+///   It NEVER invokes `.translationTask` on `.supported` (uninstalled) or `nil` (unspecified) source
+///   languages, making unexpected mid-game Apple "Téléchargements requis" popups impossible.
+/// - Explicit user-triggered `prepareLanguagePair(...)` (from the settings menu) is the ONLY path
+///   that intentionally triggers Apple's on-device language pack download UI.
+/// - On any timeout or session failure, the warm `.translationTask` stream is reset cleanly so
+///   subsequent gameplay frames never stall behind a wedged task.
 @MainActor
 public final class RBTranslationAppleEngine: ObservableObject, RBTextTranslating {
     public static let shared = RBTranslationAppleEngine()
@@ -127,9 +187,14 @@ public final class RBTranslationAppleEngine: ObservableObject, RBTextTranslating
     private var activeStream: AsyncStream<WorkCommand>?
     private var inFlightTasks: [String: Task<[String: String], any Error>] = [:]
     private let batchTimeout: Duration
+    private let prepareTimeout: Duration
 
-    public init(batchTimeout: Duration = .seconds(25)) {
+    public init(
+        batchTimeout: Duration = .seconds(6),
+        prepareTimeout: Duration = .seconds(180)
+    ) {
         self.batchTimeout = batchTimeout
+        self.prepareTimeout = prepareTimeout
     }
 
     /// Pure testable helper validating `TranslationSession.Response` `clientIdentifier` alignment.
@@ -218,22 +283,45 @@ public final class RBTranslationAppleEngine: ObservableObject, RBTextTranslating
         guard status != .unsupported else {
             throw RBTranslationEngineError.unsupportedLanguagePair
         }
+        if status == .installed {
+            return
+        }
 
         ensureHostAttached()
+        guard let window = hostWindow else {
+            throw RBTranslationEngineError.hostUnavailable
+        }
+        // Only enable interactive modal presentation during explicit user-triggered model download.
+        window.allowsInteractivePresentation = true
+        defer {
+            if let presented = window.rootViewController?.presentedViewController {
+                presented.dismiss(animated: false)
+            }
+            window.allowsInteractivePresentation = false
+        }
+
+        // Always start a fresh `.translationTask` for explicit model preparation so iOS reliably
+        // presents the system language-pack download sheet.
+        resetWarmSession()
         ensureWarmSession(sourceLanguage: src, targetLanguage: dst)
         guard let continuation = streamContinuation else {
             throw RBTranslationEngineError.hostUnavailable
         }
 
-        let timeoutDuration = batchTimeout
-        try await withCheckedThrowingContinuation { (reply: CheckedContinuation<Void, any Error>) in
-            let box = RBTranslationOnceBox<Void>(reply)
-            let timeoutTask = Task {
-                do { try await Task.sleep(for: timeoutDuration) } catch { return }
-                box.resume(throwing: RBTranslationEngineError.hostUnavailable)
+        let timeoutDuration = prepareTimeout
+        do {
+            try await withCheckedThrowingContinuation { (reply: CheckedContinuation<Void, any Error>) in
+                let box = RBTranslationOnceBox<Void>(reply)
+                let timeoutTask = Task {
+                    do { try await Task.sleep(for: timeoutDuration) } catch { return }
+                    box.resume(throwing: RBTranslationEngineError.hostUnavailable)
+                }
+                box.setOnComplete { timeoutTask.cancel() }
+                continuation.yield(.prepare(id: UUID(), reply: box))
             }
-            box.setOnComplete { timeoutTask.cancel() }
-            continuation.yield(.prepare(id: UUID(), reply: box))
+        } catch {
+            resetWarmSession()
+            throw error
         }
     }
 
@@ -278,10 +366,11 @@ public final class RBTranslationAppleEngine: ObservableObject, RBTextTranslating
 
     /// Tears down the warm `.translationTask` session and releases the invisible host window when idle.
     public func teardownIfIdle() {
-        streamContinuation?.finish()
-        streamContinuation = nil
-        activeStream = nil
-        activeSession = nil
+        resetWarmSession()
+        if let presented = hostWindow?.rootViewController?.presentedViewController {
+            presented.dismiss(animated: false)
+        }
+        hostWindow?.allowsInteractivePresentation = false
         hostWindow?.isHidden = true
         hostWindow?.rootViewController = nil
         hostWindow = nil
@@ -292,39 +381,66 @@ public final class RBTranslationAppleEngine: ObservableObject, RBTextTranslating
         return activeStream
     }
 
+    private func resetWarmSession() {
+        streamContinuation?.finish()
+        streamContinuation = nil
+        activeStream = nil
+        activeSession = nil
+    }
+
     private func executeBatch(
         items: [(id: String, text: String)],
         sourceLanguage: String?,
         targetLanguage: String
     ) async throws -> [String: String] {
-        if let sourceLanguage {
-            let availability = await checkAvailability(
-                sourceLanguage: sourceLanguage,
-                targetLanguage: targetLanguage
-            )
-            if availability == .unsupported {
-                throw RBTranslationEngineError.unsupportedLanguagePair
-            }
+        // Strict anti-popup gameplay invariant:
+        // NEVER invoke `.translationTask` with `source == nil` or an uninstalled `.supported` pair
+        // during live gameplay, because Apple's `Translation` framework would pop up a fullscreen
+        // "Téléchargements requis" modal over the running game and interrupt/block user input.
+        guard let concreteSource = sourceLanguage, !concreteSource.isEmpty else {
+            throw RBTranslationEngineError.unsupportedLanguagePair
+        }
+
+        let availability = await checkAvailability(
+            sourceLanguage: concreteSource,
+            targetLanguage: targetLanguage
+        )
+        switch availability {
+        case .installed:
+            break
+        case .supported:
+            throw RBTranslationEngineError.modelNotInstalled(source: concreteSource, target: targetLanguage)
+        case .unsupported, .unknown:
+            throw RBTranslationEngineError.unsupportedLanguagePair
         }
 
         ensureHostAttached()
-        guard hostWindow != nil else {
+        guard let window = hostWindow else {
             throw RBTranslationEngineError.hostUnavailable
         }
-        ensureWarmSession(sourceLanguage: sourceLanguage, targetLanguage: targetLanguage)
+        window.allowsInteractivePresentation = false
+
+        ensureWarmSession(sourceLanguage: concreteSource, targetLanguage: targetLanguage)
         guard let continuation = streamContinuation else {
             throw RBTranslationEngineError.hostUnavailable
         }
 
         let timeoutDuration = batchTimeout
-        return try await withCheckedThrowingContinuation { (reply: CheckedContinuation<[String: String], any Error>) in
-            let box = RBTranslationOnceBox<[String: String]>(reply)
-            let timeoutTask = Task {
-                do { try await Task.sleep(for: timeoutDuration) } catch { return }
-                box.resume(throwing: RBTranslationEngineError.hostUnavailable)
+        do {
+            return try await withCheckedThrowingContinuation { (reply: CheckedContinuation<[String: String], any Error>) in
+                let box = RBTranslationOnceBox<[String: String]>(reply)
+                let timeoutTask = Task {
+                    do { try await Task.sleep(for: timeoutDuration) } catch { return }
+                    box.resume(throwing: RBTranslationEngineError.hostUnavailable)
+                }
+                box.setOnComplete { timeoutTask.cancel() }
+                continuation.yield(.translate(id: UUID(), items: items, reply: box))
             }
-            box.setOnComplete { timeoutTask.cancel() }
-            continuation.yield(.translate(id: UUID(), items: items, reply: box))
+        } catch {
+            // Reset the warm `.translationTask` immediately so a cancelled/timed-out stream
+            // never wedges subsequent frames.
+            resetWarmSession()
+            throw error
         }
     }
 
@@ -343,6 +459,7 @@ public final class RBTranslationAppleEngine: ObservableObject, RBTextTranslating
             return
         }
 
+        hostWindow?.allowsInteractivePresentation = false
         hostWindow?.isHidden = true
         hostWindow?.rootViewController = nil
         hostWindow = nil
@@ -350,7 +467,8 @@ public final class RBTranslationAppleEngine: ObservableObject, RBTextTranslating
         let host = UIHostingController(rootView: RBTranslationSwiftUIHost(engine: self))
         host.view.backgroundColor = .clear
         let window = RBTranslationHostWindow(windowScene: scene)
-        window.windowLevel = .normal + 1
+        window.frame = scene.coordinateSpace.bounds
+        window.allowsInteractivePresentation = false
         window.backgroundColor = .clear
         window.rootViewController = host
         window.isHidden = false
@@ -393,7 +511,6 @@ private struct RBTranslationSwiftUIHost: View {
                 Color.clear
             }
         }
-        .frame(width: 1, height: 1)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }

@@ -23,17 +23,21 @@ public final class RBTranslationMenuViewController: UITableViewController {
     private let onManualTranslateRequested: () -> Void
     private let onClearCacheRequested: () -> Void
     private let onDismiss: (() -> Void)?
+    private let onCloseAndResume: (() -> Void)?
 
     private var settings: RBTranslationSettings
     private var saveForThisGameOnly: Bool
     private var supportedLanguages: [String] = RBTranslationLocale.preferredLanguageCodes
     private var modelStatus: RBTranslationAvailabilityState = .unknown
+    private var quickPairStatuses: [String: RBTranslationAvailabilityState] = [:]
     private var isCheckingModel: Bool = false
     private var isPreparingModel: Bool = false
+    private var preparingSourceCode: String?
     private var statusBanner: String?
+    private var didInvokeCloseAndResume: Bool = false
 
     private static let accentColor = UIColor(red: 0.49, green: 0.36, blue: 1.0, alpha: 1.0)
-    private static let quickPreloadSources = ["ja", "en", "zh-Hans", "ko"]
+    private static let quickPreloadSources = ["en", "ja", "zh-Hans", "ko"]
 
     public init(
         gameId: String?,
@@ -45,7 +49,8 @@ public final class RBTranslationMenuViewController: UITableViewController {
         onSettingsChanged: @escaping (RBTranslationSettings) -> Void,
         onManualTranslateRequested: @escaping () -> Void,
         onClearCacheRequested: @escaping () -> Void,
-        onDismiss: (() -> Void)? = nil
+        onDismiss: (() -> Void)? = nil,
+        onCloseAndResume: (() -> Void)? = nil
     ) {
         self.gameId = RBTranslationSettingsStore.canonicalGameKey(gameId)
         self.gameTitle = gameTitle
@@ -57,6 +62,7 @@ public final class RBTranslationMenuViewController: UITableViewController {
         self.onManualTranslateRequested = onManualTranslateRequested
         self.onClearCacheRequested = onClearCacheRequested
         self.onDismiss = onDismiss
+        self.onCloseAndResume = onCloseAndResume
         self.settings = store.settings(forGameId: gameId)
         self.saveForThisGameOnly = store.hasOverride(forGameId: gameId) || (self.gameId != nil)
         super.init(style: .insetGrouped)
@@ -90,17 +96,50 @@ public final class RBTranslationMenuViewController: UITableViewController {
 
     public override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
-        if isBeingDismissed || navigationController?.isBeingDismissed == true {
+        if !didInvokeCloseAndResume && (isBeingDismissed || navigationController?.isBeingDismissed == true) {
             onDismiss?()
         }
     }
 
     @objc private func handleDone() {
-        dismiss(animated: true)
+        if let onCloseAndResume {
+            didInvokeCloseAndResume = true
+            onCloseAndResume()
+        } else {
+            dismiss(animated: true)
+        }
+    }
+
+    /// Triggers immediate on-demand translation while cleanly closing the parent engine menu
+    /// via `onCloseAndResume` so emulation, touch controls, and the translation session all resume.
+    public func triggerImmediateTranslationAndClose() {
+        if !settings.enabled {
+            settings.enabled = true
+            persistAndNotify()
+        }
+        if let onCloseAndResume {
+            didInvokeCloseAndResume = true
+            onCloseAndResume()
+            // Schedule immediately after the engine close-menu callback so unpause + capture are guaranteed.
+            DispatchQueue.main.async { [onManualTranslateRequested] in
+                onManualTranslateRequested()
+            }
+        } else {
+            didInvokeCloseAndResume = true
+            dismiss(animated: true) { [onDismiss, onManualTranslateRequested] in
+                onDismiss?()
+                onManualTranslateRequested()
+            }
+        }
     }
 
     private func t(_ key: String) -> String {
         RBTranslationLocale.string(key, locale: uiLocale)
+    }
+
+    private func activeQuickPreloadSources() -> [String] {
+        let targetNorm = RBTranslationSettings.normalizeLanguageCode(settings.targetLanguage, allowAuto: false)
+        return Self.quickPreloadSources.filter { $0 != targetNorm }
     }
 
     private func persistAndNotify() {
@@ -123,6 +162,8 @@ public final class RBTranslationMenuViewController: UITableViewController {
 
         let source = settings.sourceLanguage
         let target = settings.targetLanguage
+        let quickSources = activeQuickPreloadSources()
+
         Task { [weak self] in
             guard let self else { return }
             let languages = await self.translator.supportedLanguageCodes()
@@ -130,8 +171,18 @@ public final class RBTranslationMenuViewController: UITableViewController {
                 sourceLanguage: source,
                 targetLanguage: target
             )
+            var statuses: [String: RBTranslationAvailabilityState] = [:]
+            if source == "auto" {
+                for code in quickSources {
+                    statuses[code] = await self.translator.checkAvailability(
+                        sourceLanguage: code,
+                        targetLanguage: target
+                    )
+                }
+            }
             self.supportedLanguages = languages.isEmpty ? RBTranslationLocale.preferredLanguageCodes : languages
             self.modelStatus = availability
+            self.quickPairStatuses = statuses
             self.isCheckingModel = false
             self.tableView.reloadSections(IndexSet(integer: Section.models.rawValue), with: .none)
         }
@@ -140,6 +191,7 @@ public final class RBTranslationMenuViewController: UITableViewController {
     private func preparePair(source: String, target: String) {
         guard !isPreparingModel else { return }
         isPreparingModel = true
+        preparingSourceCode = source
         statusBanner = nil
         tableView.reloadSections(IndexSet(integer: Section.models.rawValue), with: .none)
 
@@ -147,11 +199,15 @@ public final class RBTranslationMenuViewController: UITableViewController {
             guard let self else { return }
             do {
                 try await self.translator.prepareLanguagePair(sourceLanguage: source, targetLanguage: target)
+                self.statusBanner = nil
             } catch {
                 self.statusBanner = error.localizedDescription
             }
             self.isPreparingModel = false
+            self.preparingSourceCode = nil
             self.refreshLanguageCatalogAndStatus()
+            // Re-notify the active session so its installed-language cache updates immediately.
+            self.onSettingsChanged(self.settings)
         }
     }
 
@@ -177,7 +233,7 @@ public final class RBTranslationMenuViewController: UITableViewController {
         guard let sec = Section(rawValue: section) else { return nil }
         switch sec {
         case .models:
-            return statusBanner
+            return statusBanner ?? t("model_offline_hint")
         case .scope:
             var lines: [String] = []
             if let gameTitle, !gameTitle.isEmpty {
@@ -215,7 +271,7 @@ public final class RBTranslationMenuViewController: UITableViewController {
         case .display:
             return 4
         case .models:
-            return settings.sourceLanguage == "auto" ? 1 + Self.quickPreloadSources.count : 2
+            return settings.sourceLanguage == "auto" ? 1 + activeQuickPreloadSources().count : 2
         case .scope:
             let hasGame = gameId != nil
             return hasGame ? 3 : 1
@@ -339,8 +395,14 @@ public final class RBTranslationMenuViewController: UITableViewController {
                     cell.detailTextLabel?.text = t("model_checking")
                     cell.detailTextLabel?.textColor = .secondaryLabel
                 } else if settings.sourceLanguage == "auto" {
-                    cell.detailTextLabel?.text = t("model_auto_hint")
-                    cell.detailTextLabel?.textColor = .secondaryLabel
+                    let installedCount = quickPairStatuses.values.filter { $0 == .installed }.count
+                    if installedCount > 0 {
+                        cell.detailTextLabel?.text = "\(installedCount) \(t("model_installed_short"))"
+                        cell.detailTextLabel?.textColor = .systemGreen
+                    } else {
+                        cell.detailTextLabel?.text = t("model_downloadable")
+                        cell.detailTextLabel?.textColor = .systemOrange
+                    }
                 } else {
                     switch modelStatus {
                     case .installed:
@@ -359,26 +421,54 @@ public final class RBTranslationMenuViewController: UITableViewController {
                 }
                 return cell
             } else if settings.sourceLanguage == "auto" {
-                let srcCode = Self.quickPreloadSources[indexPath.row - 1]
-                let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
+                let sources = activeQuickPreloadSources()
+                let srcCode = sources[indexPath.row - 1]
+                let cell = UITableViewCell(style: .value1, reuseIdentifier: nil)
                 styleCell(cell)
                 let srcName = RBTranslationLocale.localizedLanguageName(for: srcCode, uiLocale: uiLocale)
                 let dstName = RBTranslationLocale.localizedLanguageName(for: settings.targetLanguage, uiLocale: uiLocale)
-                cell.textLabel?.text = isPreparingModel
-                    ? t("model_preparing")
-                    : "\(t("model_prepare_pair_prefix")) \(srcName) → \(dstName)"
-                cell.textLabel?.textColor = isPreparingModel ? .secondaryLabel : Self.accentColor
-                cell.imageView?.image = UIImage(systemName: "arrow.down.circle")
-                cell.imageView?.tintColor = Self.accentColor
+                let pairState = quickPairStatuses[srcCode] ?? .unknown
+                let isThisPreparing = isPreparingModel && preparingSourceCode == srcCode
+
+                cell.textLabel?.text = "\(srcName) → \(dstName)"
+                if isThisPreparing {
+                    cell.detailTextLabel?.text = t("model_preparing")
+                    cell.detailTextLabel?.textColor = .secondaryLabel
+                    cell.imageView?.image = UIImage(systemName: "arrow.down.circle")
+                    cell.imageView?.tintColor = .secondaryLabel
+                    cell.selectionStyle = .none
+                } else if pairState == .installed {
+                    cell.detailTextLabel?.text = t("model_installed_short")
+                    cell.detailTextLabel?.textColor = .systemGreen
+                    cell.imageView?.image = UIImage(systemName: "checkmark.circle.fill")
+                    cell.imageView?.tintColor = .systemGreen
+                    cell.selectionStyle = .none
+                } else if pairState == .unsupported {
+                    cell.detailTextLabel?.text = t("model_unsupported")
+                    cell.detailTextLabel?.textColor = .systemRed
+                    cell.imageView?.image = UIImage(systemName: "xmark.circle")
+                    cell.imageView?.tintColor = .systemRed
+                    cell.selectionStyle = .none
+                } else {
+                    cell.detailTextLabel?.text = isCheckingModel ? t("model_checking") : t("model_download_action")
+                    cell.detailTextLabel?.textColor = isCheckingModel ? .secondaryLabel : Self.accentColor
+                    cell.textLabel?.textColor = isPreparingModel ? .secondaryLabel : .white
+                    cell.imageView?.image = UIImage(systemName: "arrow.down.circle")
+                    cell.imageView?.tintColor = isPreparingModel ? .secondaryLabel : Self.accentColor
+                    cell.selectionStyle = isPreparingModel ? .none : .default
+                }
                 return cell
             } else {
                 let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
                 styleCell(cell)
-                cell.textLabel?.text = isPreparingModel ? t("model_preparing") : t("model_prepare")
-                let enabled = !isPreparingModel && modelStatus != .unsupported
-                cell.textLabel?.textColor = enabled ? Self.accentColor : .secondaryLabel
-                cell.imageView?.image = UIImage(systemName: "arrow.down.circle")
-                cell.imageView?.tintColor = enabled ? Self.accentColor : .secondaryLabel
+                let installed = (modelStatus == .installed)
+                let enabled = !isPreparingModel && !installed && modelStatus != .unsupported
+                cell.textLabel?.text = isPreparingModel
+                    ? t("model_preparing")
+                    : (installed ? t("model_installed") : t("model_prepare"))
+                cell.textLabel?.textColor = installed ? .systemGreen : (enabled ? Self.accentColor : .secondaryLabel)
+                cell.imageView?.image = UIImage(systemName: installed ? "checkmark.circle.fill" : "arrow.down.circle")
+                cell.imageView?.tintColor = installed ? .systemGreen : (enabled ? Self.accentColor : .secondaryLabel)
                 cell.selectionStyle = enabled ? .default : .none
                 return cell
             }
@@ -455,13 +545,7 @@ public final class RBTranslationMenuViewController: UITableViewController {
                 persistAndNotify()
                 tableView.reloadSections(IndexSet(integer: Section.mode.rawValue), with: .automatic)
             } else if indexPath.row == 2 {
-                if !settings.enabled {
-                    settings.enabled = true
-                    persistAndNotify()
-                }
-                dismiss(animated: true) { [onManualTranslateRequested] in
-                    onManualTranslateRequested()
-                }
+                triggerImmediateTranslationAndClose()
             }
 
         case .display:
@@ -478,9 +562,13 @@ public final class RBTranslationMenuViewController: UITableViewController {
         case .models:
             guard indexPath.row >= 1, !isPreparingModel else { return }
             if settings.sourceLanguage == "auto" {
-                let srcCode = Self.quickPreloadSources[indexPath.row - 1]
+                let sources = activeQuickPreloadSources()
+                guard indexPath.row - 1 < sources.count else { return }
+                let srcCode = sources[indexPath.row - 1]
+                let pairState = quickPairStatuses[srcCode] ?? .unknown
+                guard pairState != .installed && pairState != .unsupported else { return }
                 preparePair(source: srcCode, target: settings.targetLanguage)
-            } else if modelStatus != .unsupported {
+            } else if modelStatus != .installed && modelStatus != .unsupported {
                 preparePair(source: settings.sourceLanguage, target: settings.targetLanguage)
             }
 

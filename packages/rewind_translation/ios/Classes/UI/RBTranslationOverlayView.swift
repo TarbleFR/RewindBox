@@ -14,6 +14,8 @@ public final class RBTranslationOverlayView: UIView {
     private var settings: RBTranslationSettings = .defaultSettings
     private var bubbleViewsByID: [String: RBTranslationBubbleView] = [:]
     private let subtitleContainer = RBTranslationBubbleView()
+    private let statusBannerView = RBTranslationStatusBannerView()
+    private var statusBannerDismissWork: DispatchWorkItem?
 
     public override init(frame: CGRect) {
         super.init(frame: frame)
@@ -35,6 +37,10 @@ public final class RBTranslationOverlayView: UIView {
         subtitleContainer.isHidden = true
         subtitleContainer.alpha = 0
         addSubview(subtitleContainer)
+
+        statusBannerView.isHidden = true
+        statusBannerView.alpha = 0
+        addSubview(statusBannerView)
     }
 
     public override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
@@ -68,12 +74,84 @@ public final class RBTranslationOverlayView: UIView {
         bubbleViewsByID.removeAll()
         subtitleContainer.isHidden = true
         subtitleContainer.alpha = 0
+        hideStatusBanner(animated: false)
+    }
+
+    /// Displays a discreet non-interactive status pill near the top safe area (e.g. scanning,
+    /// no text detected, or missing offline model) that never intercepts touches and auto-dismisses.
+    public func showStatusBanner(_ message: String, duration: TimeInterval = 3.0) {
+        statusBannerDismissWork?.cancel()
+        statusBannerDismissWork = nil
+
+        statusBannerView.configure(text: message)
+        statusBannerView.isHidden = false
+        bringSubviewToFront(statusBannerView)
+        layoutStatusBanner()
+
+        let animated = !UIAccessibility.isReduceMotionEnabled
+        if animated && statusBannerView.alpha < 0.99 {
+            UIView.animate(withDuration: 0.16) {
+                self.statusBannerView.alpha = 1
+            }
+        } else {
+            statusBannerView.alpha = 1
+        }
+
+        if duration > 0 {
+            let work = DispatchWorkItem { [weak self] in
+                self?.hideStatusBanner(animated: !UIAccessibility.isReduceMotionEnabled)
+            }
+            statusBannerDismissWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: work)
+        }
+    }
+
+    public func hideStatusBanner(animated: Bool = true) {
+        statusBannerDismissWork?.cancel()
+        statusBannerDismissWork = nil
+        guard !statusBannerView.isHidden else { return }
+        if animated {
+            UIView.animate(withDuration: 0.18, animations: {
+                self.statusBannerView.alpha = 0
+            }, completion: { _ in
+                if self.statusBannerView.alpha <= 0.01 {
+                    self.statusBannerView.isHidden = true
+                }
+            })
+        } else {
+            statusBannerView.alpha = 0
+            statusBannerView.isHidden = true
+        }
+    }
+
+    /// Visible status banner text (also used by XCTests).
+    public var currentStatusBannerText: String? {
+        statusBannerView.isHidden ? nil : statusBannerView.currentText
     }
 
     public override func layoutSubviews() {
         super.layoutSubviews()
-        guard !blocks.isEmpty else { return }
-        layoutRenderedViews()
+        if !blocks.isEmpty {
+            layoutRenderedViews()
+        }
+        if !statusBannerView.isHidden {
+            layoutStatusBanner()
+        }
+    }
+
+    private func layoutStatusBanner() {
+        guard bounds.width > 40, bounds.height > 40 else { return }
+        let horizontalMargin = max(16.0, safeAreaInsets.left, safeAreaInsets.right)
+        let maxWidth = max(120.0, min(420.0, bounds.width - horizontalMargin * 2.0))
+        let fitted = statusBannerView.fittingSize(forMaxWidth: maxWidth)
+        let x = bounds.midX - fitted.width * 0.5
+        let y = max(safeAreaInsets.top + 10.0, 12.0)
+        statusBannerView.frame = CGRect(
+            x: min(max(x, horizontalMargin), max(horizontalMargin, bounds.maxX - horizontalMargin - fitted.width)),
+            y: y,
+            width: fitted.width,
+            height: fitted.height
+        ).integral
     }
 
     /// Pure geometry helper computing the pixel frame for a translated overlay block inside `containerBounds`,
@@ -483,5 +561,61 @@ public final class RBTranslationQuickTriggerButton: UIButton {
 
     @objc private func handleTap() {
         tapHandler?()
+    }
+}
+
+/// Discreet non-interactive pill displayed briefly for manual translation status or missing offline packs.
+@MainActor
+private final class RBTranslationStatusBannerView: UIView {
+    private let label = UILabel()
+    private(set) var currentText: String = ""
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        backgroundColor = UIColor(red: 0.08, green: 0.08, blue: 0.12, alpha: 0.90)
+        layer.cornerCurve = .continuous
+        layer.cornerRadius = 15.0
+        layer.borderWidth = 0.75
+        layer.borderColor = UIColor(red: 0.49, green: 0.36, blue: 1.0, alpha: 0.55).cgColor
+        clipsToBounds = true
+
+        label.numberOfLines = 2
+        label.textAlignment = .center
+        label.font = UIFont.systemFont(ofSize: 13, weight: .semibold)
+        label.textColor = .white
+        addSubview(label)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        nil
+    }
+
+    func configure(text: String) {
+        currentText = text
+        label.text = text
+        setNeedsLayout()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        label.frame = bounds.insetBy(dx: 14.0, dy: 6.0)
+    }
+
+    func fittingSize(forMaxWidth maxWidth: CGFloat) -> CGSize {
+        let textWidth = max(60.0, maxWidth - 28.0)
+        let measured = (currentText as NSString).boundingRect(
+            with: CGSize(width: textWidth, height: 60.0),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: [.font: label.font as Any],
+            context: nil
+        )
+        let w = min(maxWidth, ceil(measured.width) + 28.0)
+        let h = max(30.0, ceil(measured.height) + 12.0)
+        return CGSize(width: w, height: h)
     }
 }

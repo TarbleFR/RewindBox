@@ -97,12 +97,25 @@ static NSArray<NSArray<NSNumber *> *> *RBPackScreenDescriptors(
 }
 
 - (UIViewController *)makeSettingsViewControllerWithOnDismiss:(nullable dispatch_block_t)onDismiss {
-    return [self.impl makeSettingsViewControllerWithOnDismiss:onDismiss];
+    return [self.impl makeSettingsViewControllerWithOnDismiss:onDismiss onCloseAndResume:nil];
+}
+
+- (UIViewController *)makeSettingsViewControllerWithOnDismiss:(nullable dispatch_block_t)onDismiss
+                                             onCloseAndResume:(nullable dispatch_block_t)onCloseAndResume {
+    return [self.impl makeSettingsViewControllerWithOnDismiss:onDismiss onCloseAndResume:onCloseAndResume];
 }
 
 - (void)presentSettingsFromViewController:(UIViewController *)presenter
                                 onDismiss:(nullable dispatch_block_t)onDismiss {
-    [self.impl presentSettingsFromViewController:presenter onDismiss:onDismiss];
+    [self.impl presentSettingsFromViewController:presenter onDismiss:onDismiss onCloseAndResume:nil];
+}
+
+- (void)presentSettingsFromViewController:(UIViewController *)presenter
+                                onDismiss:(nullable dispatch_block_t)onDismiss
+                         onCloseAndResume:(nullable dispatch_block_t)onCloseAndResume {
+    [self.impl presentSettingsFromViewController:presenter
+                                       onDismiss:onDismiss
+                                onCloseAndResume:onCloseAndResume];
 }
 
 - (void)invalidate {

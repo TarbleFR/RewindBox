@@ -60,20 +60,24 @@ class RewindTranslationContractTest(unittest.TestCase):
                 'RBTranslationSessionHandle',
                 'RBTranslationMenuTitle',
                 'rawFrameTap',
+                'onCloseAndResume',
             ),
             'packages/melonx_internal_bridge/ios/Classes/MeloNXMetalSessionViewController.swift': (
                 'RBTranslationSwiftSession',
                 'RBTranslationBridgeFacade.menuTitle',
                 'translationFrameTap',
+                'onCloseAndResume',
             ),
             'packages/s2arm_engine_bridge/ios/Classes/S2ArmSessionMenu.m': (
                 'RBTranslationSessionHandle',
                 'RBTranslationMenuTitle',
                 'showTranslationSettings',
+                'onCloseAndResume',
             ),
             'packages/dolphin_internal_bridge/ios/Classes/DolphinInternalBridgePlugin.mm': (
                 'RBTranslationSessionHandle',
                 'makeTranslationSettings',
+                'onCloseAndResume',
             ),
             'packages/dolphin_internal_bridge/ios/Classes/DolphinSessionMenu.mm': (
                 'RBTranslationMenuTitle',
@@ -82,6 +86,7 @@ class RewindTranslationContractTest(unittest.TestCase):
             'packages/rpcs3_internal_bridge/ios/Classes/Rpcs3InternalBridgePlugin.mm': (
                 'RBTranslationSessionHandle',
                 'makeTranslationSettings',
+                'onCloseAndResume',
             ),
             'packages/rpcs3_internal_bridge/ios/Classes/Rpcs3SessionMenu.mm': (
                 'RBTranslationMenuTitle',
@@ -90,6 +95,7 @@ class RewindTranslationContractTest(unittest.TestCase):
             'packages/armsx2_internal_bridge/ios/Classes/Armsx2InternalBridgePlugin.mm': (
                 'RBTranslationSessionHandle',
                 'makeTranslationSettings',
+                'onCloseAndResume',
             ),
             'packages/armsx2_internal_bridge/ios/Classes/Armsx2SessionMenu.mm': (
                 'RBTranslationMenuTitle',
@@ -98,6 +104,7 @@ class RewindTranslationContractTest(unittest.TestCase):
             'packages/xenia_internal_bridge/ios/Classes/XeniaInternalBridgePlugin.mm': (
                 'RBTranslationSessionHandle',
                 'sessionMenuMakeTranslationSettings',
+                'onCloseAndResume',
             ),
             'packages/xenia_internal_bridge/ios/Classes/XeniaSessionMenu.mm': (
                 'RBTranslationMenuTitle',
@@ -123,6 +130,8 @@ class RewindTranslationContractTest(unittest.TestCase):
             'LanguageAvailability',
             '.translationTask(',
             'clientIdentifier',
+            'modelNotInstalled',
+            'allowsInteractivePresentation',
         ):
             self.assertIn(symbol, apple)
 
