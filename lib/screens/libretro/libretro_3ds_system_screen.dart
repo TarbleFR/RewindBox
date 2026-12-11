@@ -1789,7 +1789,7 @@ class _AzaharMetalEngineCardState extends State<_AzaharMetalEngineCard> {
                   ),
                   DropdownButton<int>(
                     value: _settings.resolutionScale,
-                    items: const [1, 2, 3, 4, 5, 6, 8, 10]
+                    items: const [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
                         .map((s) => DropdownMenuItem<int>(value: s, child: Text('$s×')))
                         .toList(),
                     onChanged: (v) async {
@@ -1799,6 +1799,16 @@ class _AzaharMetalEngineCardState extends State<_AzaharMetalEngineCard> {
                     },
                   ),
                 ],
+              ),
+              SwitchListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Multiplication shader précise (fidélité PICA)'),
+                value: _settings.shadersAccurateMul,
+                onChanged: (v) async {
+                  await AzaharMetalInternalService.setShadersAccurateMul(v);
+                  await _load();
+                },
               ),
               SwitchListTile(
                 dense: true,
@@ -1829,6 +1839,10 @@ class _AzaharMetalEngineCardState extends State<_AzaharMetalEngineCard> {
                   await AzaharMetalInternalService.setShowHud(v);
                   await _load();
                 },
+              ),
+              Text(
+                'Modèle (${_settings.isNew3ds ? 'New 3DS' : 'Old 3DS'}), région, langue et Fast Interpreter sont repris automatiquement depuis la section Système 3DS (Config/Azahar.json).',
+                style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
               ),
             ],
           ],

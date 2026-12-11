@@ -39,6 +39,9 @@ public:
     /// Returns (cpu_ptr, byte_offset, wrapped_or_invalidated).
     std::tuple<u8*, u32, bool> Map(u32 size, u64 alignment);
 
+    /// Returns true if mapping `size` bytes with `alignment` would wrap the ring buffer.
+    bool WillWrap(u32 size, u64 alignment) const noexcept;
+
     /// Advances the ring cursor by `size` bytes.
     void Commit(u32 size);
 

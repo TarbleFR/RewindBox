@@ -502,6 +502,12 @@ void Surface::EnsureMaterialized() {
         handles[Type::Scaled].Create(GetScaledWidth(), GetScaledHeight(), levels, texture_type,
                                      format, 1, usage, MTLStorageModePrivate);
         is_memoryless = false;
+        if (!has_pending_clear) {
+            VideoCore::ClearValue init_clear{};
+            init_clear.depth = 1.0f;
+            init_clear.stencil = 0;
+            SetPendingClear(init_clear);
+        }
     }
     FlushPendingClearIfAny();
 }
@@ -562,15 +568,16 @@ id<MTLTexture> Surface::CopyImageView() noexcept {
 }
 
 void Surface::BlitScale(const VideoCore::TextureBlit& blit, bool up_scale) {
-    id<MTLTexture> src = handles[up_scale ? Type::Base : Type::Scaled].Texture();
-    id<MTLTexture> dst = handles[up_scale ? Type::Scaled : Type::Base].Texture();
+    if (is_memoryless) {
+        EnsureMaterialized();
+    }
+    Handle& src_handle = handles[up_scale ? Type::Base : Type::Scaled];
+    Handle& dst_handle = handles[up_scale ? Type::Scaled : Type::Base];
+    id<MTLTexture> src = src_handle.Texture();
+    id<MTLTexture> dst = dst_handle.Texture();
     if (!src || !dst) return;
     if (IsDepthFormat(src.pixelFormat)) {
-        // Use BlitHelper depth/stencil path when scaling depth buffers
-        const Type saved = current;
-        current = up_scale ? Type::Base : Type::Scaled;
-        // Temporarily swap handles? Simpler: delegate to BlitDepthStencil only if distinct.
-        current = saved;
+        runtime.blit_helper.BlitDepthStencilRaw(src, src_handle.StencilView(), dst, blit);
     } else {
         runtime.blit_helper.BlitColorTexture(src, blit.src_level, blit.src_layer, dst,
                                              blit.dst_level, blit.dst_layer, blit, true, 0);

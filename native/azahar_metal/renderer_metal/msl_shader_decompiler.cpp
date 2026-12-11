@@ -365,12 +365,14 @@ private:
             case OpCode::Id::ADD:
                 SetDest(swizzle, dest_reg, fmt::format("({} + {})", src1, src2), 4, 4);
                 break;
-            case OpCode::Id::MUL:
+            case OpCode::Id::MUL: {
+                const bool same_op = (src1 == src2) || (src1 == ("-" + src2)) || (("-" + src1) == src2);
                 SetDest(swizzle, dest_reg,
-                        sanitize_mul ? fmt::format("pica_mul({}, {})", src1, src2)
-                                     : fmt::format("({} * {})", src1, src2),
+                        (sanitize_mul && !same_op) ? fmt::format("pica_mul({}, {})", src1, src2)
+                                                   : fmt::format("({} * {})", src1, src2),
                         4, 4);
                 break;
+            }
             case OpCode::Id::FLR:
                 SetDest(swizzle, dest_reg, fmt::format("floor({})", src1), 4, 4);
                 break;
@@ -385,19 +387,23 @@ private:
             case OpCode::Id::DPH:
             case OpCode::Id::DPHI: {
                 const auto op = instr.opcode.Value().EffectiveOpCode();
+                const bool same_op = (src1 == src2) || (src1 == ("-" + src2)) || (("-" + src1) == src2);
                 std::string dot;
                 if (op == OpCode::Id::DP3) {
-                    dot = sanitize_mul
+                    dot = (sanitize_mul && !same_op)
                               ? fmt::format("dot(pica_mul(({}).xyz, ({}).xyz), float3(1.0f))",
                                             src1, src2)
                               : fmt::format("dot(({}).xyz, ({}).xyz)", src1, src2);
+                } else if (op == OpCode::Id::DPH || op == OpCode::Id::DPHI) {
+                    // w component is constant 1.0f so 1.0f * src2.w can never produce 0 * inf!
+                    dot = (sanitize_mul && !same_op)
+                              ? fmt::format("(dot(pica_mul(({}).xyz, ({}).xyz), float3(1.0f)) + ({}).w)",
+                                            src1, src2, src2)
+                              : fmt::format("(dot(({}).xyz, ({}).xyz) + ({}).w)", src1, src2, src2);
                 } else {
-                    const std::string s1 =
-                        (op == OpCode::Id::DPH || op == OpCode::Id::DPHI)
-                            ? fmt::format("float4(({}).xyz, 1.0f)", src1)
-                            : src1;
-                    dot = sanitize_mul ? fmt::format("dot(pica_mul({}, {}), float4(1.0f))", s1, src2)
-                                       : fmt::format("dot({}, {})", s1, src2);
+                    dot = (sanitize_mul && !same_op)
+                              ? fmt::format("dot(pica_mul({}, {}), float4(1.0f))", src1, src2)
+                              : fmt::format("dot({}, {})", src1, src2);
                 }
                 SetDest(swizzle, dest_reg, dot, 4, 1);
                 break;
@@ -483,9 +489,10 @@ private:
                                   is_inverted * instr.mad.address_register_index),
                 GetSelectorSrc3(swizzle), swizzle.negate_src3);
             const std::string dest_reg = GetDestRegister(instr.mad.dest.Value());
+            const bool same_op = (src1 == src2) || (src1 == ("-" + src2)) || (("-" + src1) == src2);
             const std::string expr =
-                sanitize_mul ? fmt::format("(pica_mul({}, {}) + {})", src1, src2, src3)
-                             : fmt::format("fma({}, {}, {})", src1, src2, src3);
+                (sanitize_mul && !same_op) ? fmt::format("(pica_mul({}, {}) + {})", src1, src2, src3)
+                                           : fmt::format("fma({}, {}, {})", src1, src2, src3);
             SetDest(swizzle, dest_reg, expr, 4, 4);
             break;
         }

@@ -81,18 +81,34 @@ typedef struct NeoAzaharMetalConfig {
   uint8_t async_shaders;      /* 1 = background MSL/PSO compilation with zero-stutter fallback */
   uint8_t memoryless_depth;   /* 1 = MTLStorageModeMemoryless transient depth/stencil on Apple GPU */
   uint8_t bicubic_present;    /* 1 = bicubic presentation filter */
-  uint8_t is_new_3ds;         /* 1 = New 3DS mode */
+  uint8_t is_new_3ds;         /* 1 = New 3DS mode (4 cores), 0 = Old 3DS (2 cores) */
   uint8_t swap_screens;       /* 1 = swap top/bottom */
   NeoAzaharMetalEventFn event;
   void* context;
+  /* Extended preserved 3DS settings (present when size >= sizeof(NeoAzaharMetalConfig)) */
+  int32_t region_value;       /* -1 = Auto, 0=JPN, 1=USA, 2=EUR, 3=AUS, 4=CHN, 5=KOR, 6=TWN */
+  uint32_t cpu_clock_pct;     /* 100 = native 3DS clock (5..400, 0 -> 100) */
+  uint8_t shaders_accurate_mul;/* 1 = accurate PICA mul (default), 0 = fast */
+  uint8_t custom_textures;    /* 1 = load custom textures */
+  uint8_t pad_ext[2];
 } NeoAzaharMetalConfig;
 
 /* Real measured hardware & emulation telemetry for HUD and LiveDebug comparison. */
+enum NeoAzaharMetalStatFlags {
+  NEO_N3DS_STAT_DYNARMIC_ACTIVE      = 1u << 0, /* Dynarmic CPU JIT verified allocated & active */
+  NEO_N3DS_STAT_MEMORYLESS_DEPTH     = 1u << 1, /* MTLStorageModeMemoryless depth active */
+  NEO_N3DS_STAT_FASTINTERP_ACTIVE    = 1u << 2, /* FastInterp ARM64 CPU active */
+  NEO_N3DS_STAT_SHADER_JIT_ACTIVE    = 1u << 3, /* PICA ARM64 Shader JIT active */
+  NEO_N3DS_STAT_DYNARMIC_FLUSHED     = 1u << 4, /* Dynarmic icache flush observed (blocks emitted) */
+  NEO_N3DS_STAT_NEW_3DS              = 1u << 5, /* New 3DS 4-core model active */
+  NEO_N3DS_STAT_SHADERS_ACCURATE_MUL = 1u << 6, /* shaders_accurate_mul enabled */
+};
+
 typedef struct NeoAzaharMetalStats {
   uint32_t size; /* sizeof(NeoAzaharMetalStats) */
   uint32_t resolution_scale;
-  double native_fps;
-  double emu_speed_pct;
+  double native_fps;          /* Core native game FPS (GSP frame submissions / s) */
+  double emu_speed_pct;       /* Core real emulation speed % (emulated time / walltime * 100) */
   double frame_p50_ms;
   double frame_p95_ms;
   double frame_p99_ms;
@@ -100,7 +116,7 @@ typedef struct NeoAzaharMetalStats {
   double gpu_ms;
   double ram_mb;
   int32_t thermal_state;
-  uint32_t flags; /* bit 0 = jit_active, bit 1 = memoryless_depth */
+  uint32_t flags;             /* NeoAzaharMetalStatFlags bitmask */
   uint64_t guest_frames;
   uint64_t presented_frames;
   uint64_t render_passes;
@@ -109,6 +125,13 @@ typedef struct NeoAzaharMetalStats {
   uint64_t pso_hits;
   uint64_t pso_compiles;
   uint64_t binary_archive_hits;
+  /* Extended real core & JIT counters (present when size >= sizeof(NeoAzaharMetalStats)) */
+  double system_fps;          /* Core 3DS LCD VBlank rate (Hz) */
+  double presented_fps;       /* Actual CAMetalLayer presented FPS */
+  uint64_t duplicate_frames;
+  uint64_t jit_cpu_blocks;    /* Live Dynarmic allocations inside W^X arena */
+  uint64_t jit_cpu_flushes;   /* Instruction-cache flushes on Dynarmic code */
+  uint64_t jit_shader_blocks; /* Live PICA shader JIT allocations inside W^X arena */
 } NeoAzaharMetalStats;
 
 typedef struct NeoAzaharMetalAPI {

@@ -13,9 +13,12 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <iterator>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -96,43 +99,314 @@
 namespace {
 
 // ============================================================================
-// Dual-Mapped W^X JIT Allocator Adapter (oaknut::ExternalCodeAllocator)
+// Dual-Mapped W^X JIT 2-Region Coalescing Sub-Allocator (oaknut::ExternalCodeAllocator)
+// Mirrors src/citra_libretro/rewindbox_jit.cpp:
+//  - Reserves the full host dual-mapped arena once at install_jit()
+//  - Partitions into g_cpu (16 KiB aligned, Dynarmic caches) and g_shader (256 B aligned, PICA)
+//  - Properly coalesces and recycles blocks in Release() across process switches, Core_Reset(),
+//    and multi-session relaunches, while tracking live/total allocations and icache flushes.
 // ============================================================================
 
-NeoAzaharMetalJitV1 g_host_jit{};
-std::atomic<bool> g_jit_installed{false};
+namespace MetalJitAllocator {
 
-std::uint32_t* HostJitAllocate(std::size_t size, std::uint32_t** wptr) {
-    if (!g_jit_installed.load(std::memory_order_acquire) || !g_host_jit.allocate) {
+constexpr std::size_t kMiB = std::size_t{1} << 20;
+constexpr std::size_t kSmallAlign = 256;
+constexpr std::size_t kMinCapacity = 16 * kMiB;
+
+struct Region {
+    std::map<std::size_t, std::size_t> free; // offset -> length (coalesced)
+
+    void Reset(std::size_t begin, std::size_t end) {
+        free.clear();
+        if (end > begin) {
+            free.emplace(begin, end - begin);
+        }
+    }
+};
+
+struct Plan {
+    bool cpu_jit{false};
+    bool shader_jit{false};
+    std::size_t app_code_cache{0};
+    std::size_t idle_code_cache{0};
+    std::size_t shader_bytes{0};
+};
+
+std::mutex g_mutex;
+NeoAzaharMetalJitV1 g_abi{};
+std::uintptr_t g_rx{0};
+std::uintptr_t g_rw{0};
+std::size_t g_capacity{0};
+std::size_t g_live{0};
+std::size_t g_shader_region_start{0};
+std::size_t g_shader_region_bytes{0};
+bool g_installed{false};
+Region g_cpu;
+Region g_shader;
+
+std::atomic<uint64_t> g_cpu_blocks_live{0};
+std::atomic<uint64_t> g_cpu_blocks_total{0};
+std::atomic<uint64_t> g_cpu_bytes_total{0};
+std::atomic<uint64_t> g_cpu_flushes{0};
+std::atomic<uint64_t> g_shader_blocks_live{0};
+std::atomic<uint64_t> g_shader_blocks_total{0};
+std::atomic<uint64_t> g_shader_flushes{0};
+std::atomic<uint64_t> g_alloc_failures{0};
+
+std::size_t AlignUp(std::size_t value, std::size_t align) {
+    return (value + align - 1) / align * align;
+}
+
+std::size_t AlignFor(std::size_t size) {
+    return size >= kMiB ? static_cast<std::size_t>(g_abi.page_bytes) : kSmallAlign;
+}
+
+Region& RegionFor(std::size_t size) {
+    return size >= kMiB ? g_cpu : g_shader;
+}
+
+std::uint32_t* Allocate(std::size_t size, std::uint32_t** wptr) {
+    std::lock_guard lock{g_mutex};
+    if (!g_installed || size == 0) {
+        g_alloc_failures.fetch_add(1, std::memory_order_relaxed);
         return nullptr;
     }
+    const bool is_cpu = (size >= kMiB);
+    const std::size_t align = AlignFor(size);
+    const std::size_t want = AlignUp(size, align);
+    Region& region = RegionFor(size);
+    for (auto it = region.free.begin(); it != region.free.end(); ++it) {
+        const auto [offset, length] = *it;
+        const std::size_t start = AlignUp(offset, align);
+        if (start + want > offset + length) {
+            continue;
+        }
+        region.free.erase(it);
+        if (start > offset) {
+            region.free.emplace(offset, start - offset);
+        }
+        if (offset + length > start + want) {
+            region.free.emplace(start + want, offset + length - start - want);
+        }
+        ++g_live;
+        if (is_cpu) {
+            g_cpu_blocks_live.fetch_add(1, std::memory_order_relaxed);
+            g_cpu_blocks_total.fetch_add(1, std::memory_order_relaxed);
+            g_cpu_bytes_total.fetch_add(want, std::memory_order_relaxed);
+        } else {
+            g_shader_blocks_live.fetch_add(1, std::memory_order_relaxed);
+            g_shader_blocks_total.fetch_add(1, std::memory_order_relaxed);
+        }
+        if (wptr) {
+            *wptr = reinterpret_cast<std::uint32_t*>(g_rw + start);
+        }
+        return reinterpret_cast<std::uint32_t*>(g_rx + start);
+    }
+    g_alloc_failures.fetch_add(1, std::memory_order_relaxed);
+    LOG_WARNING(Frontend, "[rb-jit] arena full: {} bytes requested (region={})", size,
+                is_cpu ? "cpu" : "shader");
+    return nullptr;
+}
+
+void Release(std::uint32_t* xptr, std::size_t size) {
+    std::lock_guard lock{g_mutex};
+    if (!g_installed || !xptr || size == 0) {
+        return;
+    }
+    const std::uintptr_t addr = reinterpret_cast<std::uintptr_t>(xptr);
+    if (addr < g_rx || addr >= g_rx + g_capacity) {
+        return;
+    }
+    const bool is_cpu = (size >= kMiB);
+    std::size_t start = addr - g_rx;
+    std::size_t length = AlignUp(size, AlignFor(size));
+    Region& region = RegionFor(size);
+    auto next = region.free.lower_bound(start);
+    if (next != region.free.begin()) {
+        const auto prev = std::prev(next);
+        if (prev->first + prev->second == start) {
+            start = prev->first;
+            length += prev->second;
+            region.free.erase(prev);
+        }
+    }
+    if (next != region.free.end() && start + length == next->first) {
+        length += next->second;
+        region.free.erase(next);
+    }
+    region.free.emplace(start, length);
+    if (g_live > 0) --g_live;
+    if (is_cpu) {
+        uint64_t cur = g_cpu_blocks_live.load(std::memory_order_relaxed);
+        if (cur > 0) g_cpu_blocks_live.fetch_sub(1, std::memory_order_relaxed);
+    } else {
+        uint64_t cur = g_shader_blocks_live.load(std::memory_order_relaxed);
+        if (cur > 0) g_shader_blocks_live.fetch_sub(1, std::memory_order_relaxed);
+    }
+}
+
+void Flush(std::uint32_t* xptr, std::size_t size) {
+    if (!xptr || size == 0) return;
+    void (*flush_fn)(uint64_t, uint64_t) = nullptr;
+    bool in_shader_region = false;
+    {
+        std::lock_guard lock{g_mutex};
+        if (!g_installed || !g_abi.flush) return;
+        flush_fn = g_abi.flush;
+        const std::uintptr_t addr = reinterpret_cast<std::uintptr_t>(xptr);
+        in_shader_region = (addr >= g_rx + g_shader_region_start);
+    }
+    flush_fn(static_cast<uint64_t>(reinterpret_cast<std::uintptr_t>(xptr)),
+             static_cast<uint64_t>(size));
+    if (in_shader_region) {
+        g_shader_flushes.fetch_add(1, std::memory_order_relaxed);
+    } else {
+        g_cpu_flushes.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
+constexpr oaknut::ExternalCodeAllocator kAllocator = {
+    &Allocate,
+    &Release,
+    &Flush,
+};
+
+void ResetCountersLocked() {
+    g_cpu_blocks_live.store(0, std::memory_order_relaxed);
+    g_cpu_blocks_total.store(0, std::memory_order_relaxed);
+    g_cpu_bytes_total.store(0, std::memory_order_relaxed);
+    g_cpu_flushes.store(0, std::memory_order_relaxed);
+    g_shader_blocks_live.store(0, std::memory_order_relaxed);
+    g_shader_blocks_total.store(0, std::memory_order_relaxed);
+    g_shader_flushes.store(0, std::memory_order_relaxed);
+    g_alloc_failures.store(0, std::memory_order_relaxed);
+}
+
+int Install(const NeoAzaharMetalJitV1* abi) {
+    std::lock_guard lock{g_mutex};
+    if (g_live != 0) {
+        return -7; // Live code blocks still reference the active arena
+    }
+    oaknut::g_external_code_allocator = nullptr;
+    g_installed = false;
+    g_abi = {};
+    g_rx = 0;
+    g_rw = 0;
+    g_capacity = 0;
+    g_shader_region_start = 0;
+    g_shader_region_bytes = 0;
+    g_cpu.Reset(0, 0);
+    g_shader.Reset(0, 0);
+    ResetCountersLocked();
+
+    if (abi == nullptr) {
+        return 0;
+    }
+    if (abi->version != 1u) return -2;
+    if (abi->struct_bytes < sizeof(NeoAzaharMetalJitV1)) return -3;
+    const uint64_t page = abi->page_bytes;
+    if (page < 4096 || page > kMiB || (page & (page - 1)) != 0) return -4;
+    if (abi->capacity < kMinCapacity || abi->capacity % page != 0 || abi->capacity > 1024 * kMiB) {
+        return -5;
+    }
+    if (!abi->allocate || !abi->flush) return -1;
+
     uint64_t rx = 0;
     uint64_t rw = 0;
-    if (g_host_jit.allocate(static_cast<uint64_t>(size), &rx, &rw) != 0 || rx == 0 || rw == 0) {
-        return nullptr;
+    if (abi->allocate(abi->capacity, &rx, &rw) != 0 || rx == 0 || rw == 0 || rx == rw ||
+        rx % page != 0 || rw % page != 0) {
+        return -6;
     }
-    if (wptr) {
-        *wptr = reinterpret_cast<std::uint32_t*>(static_cast<uintptr_t>(rw));
-    }
-    return reinterpret_cast<std::uint32_t*>(static_cast<uintptr_t>(rx));
+
+    g_abi = *abi;
+    g_rx = static_cast<std::uintptr_t>(rx);
+    g_rw = static_cast<std::uintptr_t>(rw);
+    g_capacity = static_cast<std::size_t>(abi->capacity);
+    g_shader_region_start = g_capacity;
+    g_shader_region_bytes = 0;
+    g_cpu.Reset(0, g_capacity);
+    g_shader.Reset(g_capacity, g_capacity);
+    g_installed = true;
+    oaknut::g_external_code_allocator = &kAllocator;
+    return 0;
 }
 
-void HostJitRelease(std::uint32_t*, std::size_t) {
-    // Host arena is released atomically at session teardown.
-}
-
-void HostJitFlush(std::uint32_t* xptr, std::size_t size) {
-    if (g_jit_installed.load(std::memory_order_acquire) && g_host_jit.flush && xptr && size > 0) {
-        g_host_jit.flush(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(xptr)),
-                         static_cast<uint64_t>(size));
+Plan MakePlan(bool want_cpu_jit, bool want_shader_jit, unsigned num_cores) {
+    std::lock_guard lock{g_mutex};
+    Plan plan{};
+    if (!g_installed || g_live != 0 || num_cores == 0) {
+        return plan;
     }
+    ResetCountersLocked();
+    constexpr std::size_t idle = 2 * kMiB;
+    constexpr std::size_t slack = 8 * kMiB;
+    std::size_t shader = want_shader_jit ? std::min(16 * kMiB, (g_capacity / 4 / kMiB) * kMiB) : 0;
+    const auto app_for = [&](std::size_t shader_bytes) -> std::size_t {
+        const std::size_t fixed = shader_bytes + num_cores * idle + slack;
+        if (!want_cpu_jit || g_capacity <= fixed) {
+            return 0;
+        }
+        return std::min(32 * kMiB, ((g_capacity - fixed) / num_cores / kMiB) * kMiB);
+    };
+    std::size_t app = app_for(shader);
+    if (want_cpu_jit && app < 8 * kMiB && shader != 0 && app_for(0) >= 8 * kMiB) {
+        shader = 0; // CPU JIT takes priority over Shader JIT under tight arena capacity
+        app = app_for(0);
+    }
+    plan.cpu_jit = (app >= 8 * kMiB);
+    plan.app_code_cache = plan.cpu_jit ? app : 0;
+    plan.idle_code_cache = plan.cpu_jit ? idle : 0;
+    plan.shader_jit = (shader != 0);
+    plan.shader_bytes = shader;
+    g_shader_region_start = g_capacity - shader;
+    g_shader_region_bytes = shader;
+    g_cpu.Reset(0, g_shader_region_start);
+    g_shader.Reset(g_shader_region_start, g_capacity);
+    return plan;
 }
 
-const oaknut::ExternalCodeAllocator g_oaknut_allocator = {
-    &HostJitAllocate,
-    &HostJitRelease,
-    &HostJitFlush,
-};
+void Shutdown() {
+    std::lock_guard lock{g_mutex};
+    if (g_live != 0) {
+        LOG_ERROR(Frontend, "[rb-jit] {} code blocks still alive at AzaharMetal shutdown", g_live);
+        return;
+    }
+    oaknut::g_external_code_allocator = nullptr;
+    g_installed = false;
+    g_abi = {};
+    g_rx = 0;
+    g_rw = 0;
+    g_capacity = 0;
+    g_shader_region_start = 0;
+    g_shader_region_bytes = 0;
+    g_cpu.Reset(0, 0);
+    g_shader.Reset(0, 0);
+}
+
+bool IsInstalled() {
+    std::lock_guard lock{g_mutex};
+    return g_installed;
+}
+
+std::size_t CapacityBytes() {
+    std::lock_guard lock{g_mutex};
+    return g_capacity;
+}
+
+std::size_t LiveBlocks() {
+    std::lock_guard lock{g_mutex};
+    return g_live;
+}
+
+uint64_t CpuBlocksAllocated() { return g_cpu_blocks_total.load(std::memory_order_relaxed); }
+uint64_t CpuBlocksLive() { return g_cpu_blocks_live.load(std::memory_order_relaxed); }
+uint64_t CpuBytesAllocated() { return g_cpu_bytes_total.load(std::memory_order_relaxed); }
+uint64_t CpuFlushes() { return g_cpu_flushes.load(std::memory_order_relaxed); }
+uint64_t ShaderBlocksAllocated() { return g_shader_blocks_total.load(std::memory_order_relaxed); }
+uint64_t ShaderFlushes() { return g_shader_flushes.load(std::memory_order_relaxed); }
+uint64_t AllocFailures() { return g_alloc_failures.load(std::memory_order_relaxed); }
+
+} // namespace MetalJitAllocator
 
 // ============================================================================
 // Lock-Free Input State & Azahar Input Factories
@@ -414,7 +688,11 @@ struct CoreSession {
     void* event_ctx{nullptr};
     std::string states_dir;
     uint32_t active_scale{1};
-    bool active_jit{false};
+    std::atomic<bool> dynarmic_active{false};
+    std::atomic<bool> fastinterp_active{false};
+    std::atomic<bool> shader_jit_active{false};
+    std::atomic<bool> is_new_3ds{false};
+    std::atomic<bool> shaders_accurate_mul{true};
 
     void EmitEvent(const char* name, const char* detail = "") const {
         if (event_cb) {
@@ -510,21 +788,14 @@ void Core_Resize(uint32_t width, uint32_t height, uint8_t is_portrait) {
 }
 
 int Core_InstallJit(const NeoAzaharMetalJitV1* jit) {
-    if (!jit || jit->version != 1u || jit->struct_bytes < sizeof(NeoAzaharMetalJitV1) ||
-        !jit->allocate || !jit->flush || jit->capacity < (16ULL * 1024ULL * 1024ULL)) {
-        g_jit_installed.store(false, std::memory_order_release);
-        oaknut::g_external_code_allocator = nullptr;
-        return -1;
-    }
-    g_host_jit = *jit;
-    g_jit_installed.store(true, std::memory_order_release);
-    oaknut::g_external_code_allocator = &g_oaknut_allocator;
-    return 0;
+    return MetalJitAllocator::Install(jit);
 }
 
 int Core_Boot(const char* rom_path, const NeoAzaharMetalConfig* cfg, char* error,
               size_t capacity) {
-    if (!rom_path || rom_path[0] == '\0' || !cfg || cfg->size < sizeof(NeoAzaharMetalConfig)) {
+    const size_t min_cfg_size =
+        offsetof(NeoAzaharMetalConfig, context) + sizeof(cfg->context);
+    if (!rom_path || rom_path[0] == '\0' || !cfg || cfg->size < min_cfg_size) {
         WriteError(error, capacity, "invalid boot arguments");
         return -1;
     }
@@ -546,6 +817,9 @@ int Core_Boot(const char* rom_path, const NeoAzaharMetalConfig* cfg, char* error
     g_session.stop_requested.store(false, std::memory_order_release);
     g_session.paused.store(false, std::memory_order_release);
     g_session.first_frame_sent.store(false, std::memory_order_release);
+    g_session.dynarmic_active.store(false, std::memory_order_release);
+    g_session.fastinterp_active.store(false, std::memory_order_release);
+    g_session.shader_jit_active.store(false, std::memory_order_release);
 
     // Ensure shared 3DS user root (sdmc/nand/sysdata/cheats/load) matches RewindBox's canonical 3DS path
     if (cfg->user_dir && cfg->user_dir[0] != '\0') {
@@ -557,73 +831,69 @@ int Core_Boot(const char* rom_path, const NeoAzaharMetalConfig* cfg, char* error
     }
 
     const std::string log_str = cfg->log_path ? cfg->log_path : "";
-    auto append_boot_log = [&](const std::string& line) {
+    auto append_log = [&](const char* tag, const std::string& line) {
         if (log_str.empty()) return;
         if (FILE* f = std::fopen(log_str.c_str(), "a")) {
-            std::fprintf(f, "[rb-metal-boot] %s\n", line.c_str());
+            std::fprintf(f, "[%s] %s\n", tag, line.c_str());
             std::fflush(f);
             std::fclose(f);
         }
     };
+    auto append_boot_log = [&](const std::string& line) { append_log("rb-metal-boot", line); };
 
-    // Configure Azahar settings strictly for Native Metal + CoreAudio + JIT/FastInterp
-    const bool jit_ok = g_jit_installed.load(std::memory_order_acquire) && (cfg->use_cpu_jit != 0);
+    const bool has_ext = (cfg->size >= sizeof(NeoAzaharMetalConfig));
+    const int32_t region_value = has_ext ? cfg->region_value : -1;
+    const uint32_t cpu_clock_pct =
+        (has_ext && cfg->cpu_clock_pct >= 5 && cfg->cpu_clock_pct <= 400) ? cfg->cpu_clock_pct
+                                                                          : 100u;
+    const bool shaders_accurate_mul = has_ext ? (cfg->shaders_accurate_mul != 0) : true;
+    const bool custom_textures = has_ext ? (cfg->custom_textures != 0) : true;
+
     const bool is_new_3ds = (cfg->is_new_3ds != 0);
     const uint32_t num_cores = is_new_3ds ? 4u : 2u;
-    g_session.active_jit = jit_ok;
+    const bool want_cpu_jit = (cfg->use_cpu_jit != 0);
+    const bool want_shader_jit = (cfg->use_shader_jit != 0);
+    const bool want_fastinterp = (cfg->use_fastinterp != 0);
+
     g_session.active_scale = std::clamp<uint32_t>(cfg->resolution_scale, 1u, 10u);
+    g_session.is_new_3ds.store(is_new_3ds, std::memory_order_release);
+    g_session.shaders_accurate_mul.store(shaders_accurate_mul, std::memory_order_release);
 
     // Partition host dual-mapped W^X JIT arena across all emulated ARM11 cores + shader JIT
-    // (mirrors RewindBoxJit::MakePlan so 4 New3DS cores never overflow a 128 MiB arena).
-    bool enable_cpu_jit = false;
-    bool enable_shader_jit = false;
-    std::size_t app_code_cache = 0;
-    std::size_t idle_code_cache = 0;
-    if (jit_ok && g_host_jit.capacity > 0) {
-        constexpr std::size_t kMiB = 1024ULL * 1024ULL;
-        constexpr std::size_t kIdle = 2 * kMiB;
-        constexpr std::size_t kSlack = 8 * kMiB;
-        const std::size_t cap = static_cast<std::size_t>(g_host_jit.capacity);
-        const bool want_shader = (cfg->use_shader_jit != 0);
-        std::size_t shader_bytes = want_shader ? std::min<std::size_t>(16 * kMiB, (cap / 4 / kMiB) * kMiB) : 0;
-        auto app_for = [&](std::size_t sb) -> std::size_t {
-            const std::size_t fixed = sb + num_cores * kIdle + kSlack;
-            if (cap <= fixed) return 0;
-            return std::min<std::size_t>(32 * kMiB, ((cap - fixed) / num_cores / kMiB) * kMiB);
-        };
-        app_code_cache = app_for(shader_bytes);
-        if (app_code_cache < 8 * kMiB && shader_bytes != 0 && app_for(0) >= 8 * kMiB) {
-            shader_bytes = 0;
-            app_code_cache = app_for(0);
-        }
-        enable_cpu_jit = (app_code_cache >= 4 * kMiB);
-        enable_shader_jit = enable_cpu_jit && (shader_bytes >= 4 * kMiB);
-        idle_code_cache = enable_cpu_jit ? kIdle : 0;
-    }
-    g_session.active_jit = enable_cpu_jit;
+    // via our 2-region coalescing sub-allocator (exact RewindBoxJit::MakePlan contract).
+    const MetalJitAllocator::Plan plan =
+        MetalJitAllocator::MakePlan(want_cpu_jit, want_shader_jit, num_cores);
 
     Settings::values.graphics_api.SetValue(Settings::GraphicsAPI::Metal);
     Settings::values.use_hw_shader.SetValue(true);
-    Settings::values.shaders_accurate_mul.SetValue(false);
-    Settings::values.use_shader_jit.SetValue(enable_shader_jit);
-    Settings::values.use_cpu_jit.SetValue(enable_cpu_jit);
-    Settings::values.use_fastinterp.SetValue(!enable_cpu_jit && cfg->use_fastinterp != 0);
-    Settings::values.dynarmic_code_cache_size = app_code_cache;
-    Settings::values.dynarmic_idle_code_cache_size = idle_code_cache;
+    Settings::values.shaders_accurate_mul.SetValue(shaders_accurate_mul);
+    Settings::values.use_shader_jit.SetValue(plan.shader_jit);
+    Settings::values.use_cpu_jit.SetValue(plan.cpu_jit);
+    Settings::values.use_fastinterp.SetValue(!plan.cpu_jit && want_fastinterp);
+    Settings::values.dynarmic_code_cache_size = plan.app_code_cache;
+    Settings::values.dynarmic_idle_code_cache_size = plan.idle_code_cache;
+    Settings::values.cpu_clock_percentage.SetValue(static_cast<s32>(cpu_clock_pct));
     Settings::values.resolution_factor.SetValue(static_cast<u32>(g_session.active_scale));
     Settings::values.async_shader_compilation.SetValue(cfg->async_shaders != 0);
     Settings::values.async_presentation.SetValue(false);
     Settings::values.use_vsync.SetValue(false);
     Settings::values.is_new_3ds.SetValue(is_new_3ds);
+    Settings::values.region_value.SetValue(static_cast<s32>(region_value));
     Settings::values.frame_limit.SetValue(
         cfg->frame_limit_pct > 0 ? static_cast<double>(cfg->frame_limit_pct) : 0.0);
     Settings::values.output_type.SetValue(AudioCore::SinkType::CoreAudio);
     Settings::values.enable_audio_stretching.SetValue(true);
     Settings::values.filter_mode.SetValue(true);
     Settings::values.use_disk_shader_cache.SetValue(true);
-    Settings::values.custom_textures.SetValue(true);
+    Settings::values.custom_textures.SetValue(custom_textures);
     Settings::values.preload_textures.SetValue(false);
     Settings::values.swap_screen.SetValue(cfg->swap_screens != 0);
+    Settings::values.render_3d.SetValue(Settings::StereoRenderOption::Off);
+    Settings::values.factor_3d.SetValue(0);
+    Settings::values.mono_render_option.SetValue(Settings::MonoRenderOption::LeftEye);
+    // RewindBox parity with citra_libretro: in 2D mono LeftEye mode, activate multi-list
+    // RightEyeDisabler so unused stereoscopic right-eye draws/transfers are skipped cleanly.
+    Settings::values.disable_right_eye_render.SetValue(true);
 
     ConfigureInputProfile();
 
@@ -648,11 +918,17 @@ int Core_Boot(const char* rom_path, const NeoAzaharMetalConfig* cfg, char* error
     const bool bicubic = cfg->bicubic_present != 0;
     const int32_t lang = cfg->language;
 
-    append_boot_log("starting load scale=" + std::to_string(g_session.active_scale) + "x jit=" +
-                    (enable_cpu_jit ? "dynarmic" : "fastinterp") +
-                    " shader_jit=" + (enable_shader_jit ? "1" : "0") +
-                    " app_cache_mb=" + std::to_string(app_code_cache / (1024ULL * 1024ULL)) +
-                    " idle_cache_mb=" + std::to_string(idle_code_cache / (1024ULL * 1024ULL)) +
+    append_boot_log("engine=azahar_metal starting load scale=" +
+                    std::to_string(g_session.active_scale) + "x model=" +
+                    (is_new_3ds ? "N3DS(4c)" : "O3DS(2c)") + " region=" +
+                    std::to_string(region_value) + " accurate_mul=" +
+                    (shaders_accurate_mul ? "1" : "0") + " cpu_clock=" +
+                    std::to_string(cpu_clock_pct) + "% arena_mb=" +
+                    std::to_string(MetalJitAllocator::CapacityBytes() / (1024ULL * 1024ULL)) +
+                    " app_cache_mb=" + std::to_string(plan.app_code_cache / (1024ULL * 1024ULL)) +
+                    " idle_cache_mb=" +
+                    std::to_string(plan.idle_code_cache / (1024ULL * 1024ULL)) +
+                    " shader_mb=" + std::to_string(plan.shader_bytes / (1024ULL * 1024ULL)) +
                     " layer=" + std::to_string(w) + "x" + std::to_string(h));
 
     Core::System::ResultStatus load_res = Core::System::ResultStatus::ErrorUnknown;
@@ -662,12 +938,16 @@ int Core_Boot(const char* rom_path, const NeoAzaharMetalConfig* cfg, char* error
         const std::string msg = std::string("Core::System::Load exception: ") + e.what();
         append_boot_log(msg);
         WriteError(error, capacity, msg);
+        system.Shutdown();
         g_session.main_window.reset();
+        MetalJitAllocator::Shutdown();
         return -5;
     } catch (...) {
         append_boot_log("Core::System::Load unknown exception");
         WriteError(error, capacity, "Core::System::Load unknown exception");
+        system.Shutdown();
         g_session.main_window.reset();
+        MetalJitAllocator::Shutdown();
         return -5;
     }
     if (load_res != Core::System::ResultStatus::Success) {
@@ -675,11 +955,44 @@ int Core_Boot(const char* rom_path, const NeoAzaharMetalConfig* cfg, char* error
                                 std::to_string(static_cast<uint32_t>(load_res));
         append_boot_log(msg);
         WriteError(error, capacity, msg);
+        system.Shutdown();
         g_session.main_window.reset();
+        MetalJitAllocator::Shutdown();
         return -4;
     }
 
-    if (lang >= 0 && lang <= 11) {
+    // Verify REAL Dynarmic / FastInterp / Shader JIT state after Core::System::Load() created CPUs
+    const uint64_t cpu_blocks_after_load = MetalJitAllocator::CpuBlocksAllocated();
+    const uint64_t cpu_bytes_after_load = MetalJitAllocator::CpuBytesAllocated();
+    const uint64_t cpu_flushes_after_load = MetalJitAllocator::CpuFlushes();
+    const uint64_t shader_blocks_after_load = MetalJitAllocator::ShaderBlocksAllocated();
+    const uint64_t alloc_failures = MetalJitAllocator::AllocFailures();
+    const bool dynarmic_verified = plan.cpu_jit && Settings::values.use_cpu_jit.GetValue() &&
+                                   system.GetNumCores() == num_cores && cpu_blocks_after_load > 0;
+    const bool fastinterp_verified =
+        !dynarmic_verified && Settings::values.use_fastinterp.GetValue();
+    const bool shader_jit_verified =
+        plan.shader_jit && Settings::values.use_shader_jit.GetValue() && plan.shader_bytes > 0;
+
+    g_session.dynarmic_active.store(dynarmic_verified, std::memory_order_release);
+    g_session.fastinterp_active.store(fastinterp_verified, std::memory_order_release);
+    g_session.shader_jit_active.store(shader_jit_verified, std::memory_order_release);
+
+    append_log("rb-jit",
+               std::string("engine=azahar_metal installed=") +
+                   (MetalJitAllocator::IsInstalled() ? "1" : "0") +
+                   " cpu=" + (dynarmic_verified ? "dynarmic"
+                                                : (fastinterp_verified ? "fastinterp" : "dyncom")) +
+                   " shader=" + (shader_jit_verified ? "jit" : "interpreter") +
+                   " cores=" + std::to_string(system.GetNumCores()) +
+                   " cpu_blocks=" + std::to_string(cpu_blocks_after_load) +
+                   " cpu_bytes_mb=" + std::to_string(cpu_bytes_after_load / (1024ULL * 1024ULL)) +
+                   " cpu_flushes=" + std::to_string(cpu_flushes_after_load) +
+                   " shader_blocks=" + std::to_string(shader_blocks_after_load) +
+                   " alloc_fail=" + std::to_string(alloc_failures));
+
+    // Apply system language only when region is Auto (-1), matching Libretro3dsSystemScreen contract
+    if (region_value == -1 && lang >= 0 && lang <= 11) {
         if (auto cfg_mod = Service::CFG::GetModule(system)) {
             cfg_mod->SetSystemLanguage(static_cast<Service::CFG::SystemLanguage>(lang));
         }
@@ -691,7 +1004,9 @@ int Core_Boot(const char* rom_path, const NeoAzaharMetalConfig* cfg, char* error
         }
         renderer->SetMemorylessDepthEnabled(memless);
         renderer->SetBicubicPresentation(bicubic);
-        renderer->ConfigureLiveDebug(log_str, g_session.active_scale, enable_cpu_jit);
+        renderer->ConfigureLiveDebug(log_str, g_session.active_scale, dynarmic_verified,
+                                     fastinterp_verified, shader_jit_verified, is_new_3ds,
+                                     shaders_accurate_mul);
     }
     append_boot_log("system.Load succeeded; spawning AzaharMetal.Emu");
 
@@ -727,7 +1042,14 @@ int Core_Boot(const char* rom_path, const NeoAzaharMetalConfig* cfg, char* error
                 if (!g_session.first_frame_sent.load(std::memory_order_relaxed)) {
                     if (system.GPU().Renderer().GetCurrentFrame() > 0) {
                         if (!g_session.first_frame_sent.exchange(true, std::memory_order_acq_rel)) {
-                            log_emu("firstFrame rendered");
+                            log_emu("firstFrame rendered cpu_blocks=" +
+                                    std::to_string(MetalJitAllocator::CpuBlocksLive()) +
+                                    " cpu_flushes=" +
+                                    std::to_string(MetalJitAllocator::CpuFlushes()) +
+                                    " shader_blocks=" +
+                                    std::to_string(MetalJitAllocator::ShaderBlocksAllocated()) +
+                                    " shader_flushes=" +
+                                    std::to_string(MetalJitAllocator::ShaderFlushes()));
                             g_session.EmitEvent("firstFrame", "metal-native");
                         }
                     }
@@ -789,10 +1111,17 @@ int Core_Shutdown(uint32_t, char*, size_t) {
     if (g_session.emu_thread.joinable()) {
         g_session.emu_thread.join();
     }
+    if (Core::System::GetInstance().IsPoweredOn()) {
+        Core::System::GetInstance().Shutdown();
+    }
     g_session.main_window.reset();
     g_session.secondary_window.reset();
-    g_jit_installed.store(false, std::memory_order_release);
-    oaknut::g_external_code_allocator = nullptr;
+    g_session.dynarmic_active.store(false, std::memory_order_release);
+    g_session.fastinterp_active.store(false, std::memory_order_release);
+    g_session.shader_jit_active.store(false, std::memory_order_release);
+    // All ARM_Dynarmic and JitShader oaknut::CodeBlock instances are now destroyed;
+    // release the 2-region allocator cleanly so the host can unmap & re-prepare the arena.
+    MetalJitAllocator::Shutdown();
     return 0;
 }
 
@@ -909,15 +1238,63 @@ void Core_HandleMemoryWarning(void) {
 }
 
 int Core_GetStats(NeoAzaharMetalStats* out) {
-    if (!out || out->size < sizeof(NeoAzaharMetalStats)) {
+    const size_t min_stats_size =
+        offsetof(NeoAzaharMetalStats, binary_archive_hits) + sizeof(out->binary_archive_hits);
+    if (!out || out->size < min_stats_size) {
         return 0;
     }
+    const bool dyn_active = g_session.dynarmic_active.load(std::memory_order_acquire);
+    const bool fi_active = g_session.fastinterp_active.load(std::memory_order_acquire);
+    const bool sh_active = g_session.shader_jit_active.load(std::memory_order_acquire);
+    const bool n3ds = g_session.is_new_3ds.load(std::memory_order_acquire);
+    const bool acc_mul = g_session.shaders_accurate_mul.load(std::memory_order_acquire);
+    const uint64_t cpu_blocks = MetalJitAllocator::CpuBlocksLive();
+    const uint64_t cpu_flushes = MetalJitAllocator::CpuFlushes();
+    const uint64_t shader_blocks = MetalJitAllocator::ShaderBlocksAllocated();
+
+    uint32_t flags = 0;
+    if (dyn_active) flags |= NEO_N3DS_STAT_DYNARMIC_ACTIVE;
+    if (fi_active) flags |= NEO_N3DS_STAT_FASTINTERP_ACTIVE;
+    if (sh_active) flags |= NEO_N3DS_STAT_SHADER_JIT_ACTIVE;
+    if (dyn_active && cpu_flushes > 0) flags |= NEO_N3DS_STAT_DYNARMIC_FLUSHED;
+    if (n3ds) flags |= NEO_N3DS_STAT_NEW_3DS;
+    if (acc_mul) flags |= NEO_N3DS_STAT_SHADERS_ACCURATE_MUL;
+
     auto* renderer = g_session.ActiveMetalRenderer();
     if (!renderer) {
-        return 0;
+        out->resolution_scale = g_session.active_scale;
+        out->native_fps = 0.0;
+        out->emu_speed_pct = 0.0;
+        out->frame_p50_ms = 0.0;
+        out->frame_p95_ms = 0.0;
+        out->frame_p99_ms = 0.0;
+        out->cpu_ms = 0.0;
+        out->gpu_ms = 0.0;
+        out->ram_mb = 0.0;
+        out->thermal_state = 0;
+        out->flags = flags;
+        out->guest_frames = 0;
+        out->presented_frames = 0;
+        out->render_passes = 0;
+        out->draw_calls = 0;
+        out->sync_waits = 0;
+        out->pso_hits = 0;
+        out->pso_compiles = 0;
+        out->binary_archive_hits = 0;
+        if (out->size >= sizeof(NeoAzaharMetalStats)) {
+            out->system_fps = 0.0;
+            out->presented_fps = 0.0;
+            out->duplicate_frames = 0;
+            out->jit_cpu_blocks = cpu_blocks;
+            out->jit_cpu_flushes = cpu_flushes;
+            out->jit_shader_blocks = shader_blocks;
+        }
+        return g_session.running.load(std::memory_order_acquire) ? 1 : 0;
     }
+
     const auto snap = renderer->LatestPerfSnapshot();
-    out->resolution_scale = snap.resolution_scale;
+    if (snap.memoryless_depth) flags |= NEO_N3DS_STAT_MEMORYLESS_DEPTH;
+    out->resolution_scale = snap.resolution_scale ? snap.resolution_scale : g_session.active_scale;
     out->native_fps = snap.native_fps;
     out->emu_speed_pct = snap.emu_speed_pct;
     out->frame_p50_ms = snap.frame_p50_ms;
@@ -927,7 +1304,7 @@ int Core_GetStats(NeoAzaharMetalStats* out) {
     out->gpu_ms = snap.gpu_ms;
     out->ram_mb = snap.ram_mb;
     out->thermal_state = snap.thermal_state;
-    out->flags = (snap.jit_active ? 1u : 0u) | (snap.memoryless_depth ? 2u : 0u);
+    out->flags = flags;
     out->guest_frames = snap.guest_frames;
     out->presented_frames = snap.presented_frames;
     out->render_passes = snap.render_passes;
@@ -936,6 +1313,14 @@ int Core_GetStats(NeoAzaharMetalStats* out) {
     out->pso_hits = snap.pso_hits;
     out->pso_compiles = snap.pso_compiles;
     out->binary_archive_hits = snap.binary_archive_hits;
+    if (out->size >= sizeof(NeoAzaharMetalStats)) {
+        out->system_fps = snap.system_fps;
+        out->presented_fps = snap.presented_fps;
+        out->duplicate_frames = snap.duplicate_frames;
+        out->jit_cpu_blocks = cpu_blocks;
+        out->jit_cpu_flushes = cpu_flushes;
+        out->jit_shader_blocks = shader_blocks;
+    }
     return 1;
 }
 

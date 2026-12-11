@@ -49,6 +49,8 @@ public:
     void BlitColorTexture(id<MTLTexture> src_tex, u32 src_level, u32 src_layer,
                           id<MTLTexture> dst_tex, u32 dst_level, u32 dst_layer,
                           const VideoCore::TextureBlit& blit, bool linear, u32 box_flags = 0);
+    bool BlitDepthStencilRaw(id<MTLTexture> src_tex, id<MTLTexture> src_stencil,
+                             id<MTLTexture> dst_tex, const VideoCore::TextureBlit& blit);
 #endif
 
 private:

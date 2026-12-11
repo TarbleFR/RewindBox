@@ -39,6 +39,46 @@ u64 HashBytes(const void* data, std::size_t size, u64 seed = 1469598103934665603
     return h;
 }
 
+void CanonicalizePipelineState(StaticPipelineInfo& st) noexcept {
+    if (st.is_shadow_rendering) {
+        st.blending = BlendingState{};
+        return;
+    }
+    using BF = Pica::FramebufferRegs::BlendFactor;
+    using BE = Pica::FramebufferRegs::BlendEquation;
+    using LO = Pica::FramebufferRegs::LogicOp;
+
+    if (st.blending.blend_enable == 0 && st.blending.logic_op == LO::NoOp) {
+        st.blending.color_write_mask = 0;
+    }
+    if (st.blending.color_write_mask == 0) {
+        st.blending.blend_enable = 0;
+    } else if (st.blending.blend_enable != 0) {
+        // Collapse hardware no-op blends (Add(One, Zero) on both RGB & Alpha) into opaque
+        // blendingEnabled=NO so Apple Silicon TBDR HSR stays enabled on opaque draws!
+        const bool rgb_noop =
+            st.blending.rgb_blend_emulation == 0 &&
+            st.blending.color_blend_eq == BE::Add &&
+            st.blending.src_color_blend_factor == BF::One &&
+            st.blending.dst_color_blend_factor == BF::Zero;
+        const bool alpha_noop =
+            st.blending.alpha_blend_emulation == 0 &&
+            st.blending.alpha_blend_eq == BE::Add &&
+            st.blending.src_alpha_blend_factor == BF::One &&
+            st.blending.dst_alpha_blend_factor == BF::Zero;
+        if (rgb_noop && alpha_noop) {
+            st.blending.blend_enable = 0;
+        }
+    }
+
+    // LogicOp is emulated inside the fragment shader (captured by fs_hash); only NoOp affects
+    // color_write_mask above, so normalize it out of the PSO key.
+    st.blending.logic_op = LO::Copy;
+    if (st.blending.blend_enable == 0) {
+        st.blending.value = 0;
+    }
+}
+
 } // namespace
 
 PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
@@ -156,6 +196,11 @@ void PipelineCache::ClearMemoryCaches() {
     workers.WaitForRequests();
     std::scoped_lock lock{mutex};
     @autoreleasepool {
+        for (auto& slot : pso_mru) {
+            slot.key = 0;
+            slot.pso = nil;
+        }
+        pso_mru_cursor = 0;
         pso_cache.clear();
         fallback_pso_cache.clear();
         vs_cache.clear();
@@ -163,6 +208,11 @@ void PipelineCache::ClearMemoryCaches() {
         depth_stencil_cache.clear();
         current_vs.reset();
         current_fs.reset();
+        current_vs_hash = 0;
+        current_fs_hash = 0;
+        current_fs_writes_depth = false;
+        current_fs_used_tex_mask = 0x0Fu;
+        current_fs_alpha_test_never = false;
         ResetBoundState();
     }
 }
@@ -216,6 +266,11 @@ bool PipelineCache::UseProgrammableVertexShader(const Pica::RegsInternal& regs,
     u64 hash = config.Hash();
     hash = HashBytes(extra.load_flags.data(), sizeof(extra.load_flags), hash);
     hash ^= extra.sanitize_mul ? 0x9E3779B97F4A7C15ULL : 0ULL;
+
+    if (!current_is_trivial_vs && hash == current_vs_hash && current_vs &&
+        !current_vs->failed.load(std::memory_order_acquire)) {
+        return true;
+    }
 
     std::shared_ptr<CompiledFunctionEntry> entry;
     bool need_compile = false;
@@ -319,8 +374,17 @@ void PipelineCache::UseFragmentShader(const Pica::RegsInternal& regs,
                                       const Pica::Shader::UserConfig& user) {
     FSConfig config{regs};
     config.ApplyProfile(profile);
+    // ScissorMode::Include is enforced dynamically via MTLScissorRect (no FS discard),
+    // so merge Include and Disabled into one MSL shader & PSO!
+    if (config.framebuffer.scissor_test_mode == Pica::RasterizerRegs::ScissorMode::Include) {
+        config.framebuffer.scissor_test_mode.Assign(Pica::RasterizerRegs::ScissorMode::Disabled);
+    }
     u64 hash = config.Hash();
     hash = HashBytes(&user, sizeof(user), hash);
+
+    if (hash == current_fs_hash && current_fs) {
+        return;
+    }
 
     std::shared_ptr<CompiledFunctionEntry> entry;
     {
@@ -333,6 +397,8 @@ void PipelineCache::UseFragmentShader(const Pica::RegsInternal& regs,
             entry->writes_depth = generated.writes_depth;
             entry->uses_fb_fetch = generated.uses_framebuffer_fetch;
             entry->is_shadow = generated.is_shadow_rendering;
+            entry->alpha_test_never = generated.alpha_test_never;
+            entry->used_tex_mask = generated.used_tex_mask;
             entry->msl_source = std::move(generated.source);
             fs_cache.emplace(hash, entry);
         }
@@ -344,6 +410,8 @@ void PipelineCache::UseFragmentShader(const Pica::RegsInternal& regs,
     current_fs = entry;
     current_fs_hash = hash;
     current_fs_writes_depth = entry->writes_depth;
+    current_fs_used_tex_mask = entry->used_tex_mask;
+    current_fs_alpha_test_never = entry->alpha_test_never;
 }
 
 void PipelineCache::QueryBlendEmulation(const Pica::RegsInternal& regs, bool& rgb_emulation,
@@ -385,8 +453,21 @@ u64 PipelineCache::HashDepthStencilKey(const DepthStencilState& ds, u32 read_mas
     return (static_cast<u64>(ds.value) << 16) | ((read_mask & 0xFFu) << 8) | (write_mask & 0xFFu);
 }
 
-id<MTLDepthStencilState> PipelineCache::GetOrCreateDepthStencil(const DepthStencilState& ds,
+id<MTLDepthStencilState> PipelineCache::GetOrCreateDepthStencil(const DepthStencilState& ds_in,
                                                                 u32 read_mask, u32 write_mask) {
+    DepthStencilState ds = ds_in;
+    if (!ds.depth_test_enable) {
+        ds.depth_write_enable.Assign(0);
+        ds.depth_compare_op.Assign(Pica::FramebufferRegs::CompareFunc::Always);
+    }
+    if (!ds.stencil_test_enable) {
+        ds.stencil_fail_op.Assign(Pica::FramebufferRegs::StencilAction::Keep);
+        ds.stencil_pass_op.Assign(Pica::FramebufferRegs::StencilAction::Keep);
+        ds.stencil_depth_fail_op.Assign(Pica::FramebufferRegs::StencilAction::Keep);
+        ds.stencil_compare_op.Assign(Pica::FramebufferRegs::CompareFunc::Always);
+        read_mask = 0xFFu;
+        write_mask = 0xFFu;
+    }
     const u64 key = HashDepthStencilKey(ds, read_mask, write_mask);
     if (auto it = depth_stencil_cache.find(key); it != depth_stencil_cache.end()) {
         return it->second;
@@ -586,77 +667,102 @@ bool PipelineCache::BindPipeline(const PipelineInfo& info, bool wait_built) {
     st.fs_hash = current_fs_hash;
     st.is_trivial_vs = current_is_trivial_vs;
     st.is_shadow_rendering = renderpass_cache.IsShadowPass();
+    CanonicalizePipelineState(st);
 
     u64 key = HashPipelineKey(st);
     const u64 fmt_sig = (static_cast<u64>(color_fmt) << 32) ^
                         (static_cast<u64>(depth_fmt) << 16) ^ static_cast<u64>(stencil_fmt);
     key = HashBytes(&fmt_sig, sizeof(fmt_sig), key);
-
-    std::shared_ptr<CompiledPipelineEntry> pso_entry;
-    bool need_build = false;
-    {
-        std::scoped_lock lock{mutex};
-        if (auto it = pso_cache.find(key); it != pso_cache.end()) {
-            pso_entry = it->second;
-        } else {
-            pso_entry = std::make_shared<CompiledPipelineEntry>();
-            pso_cache.emplace(key, pso_entry);
-            need_build = true;
-        }
+    if (key == 0) {
+        key = 1;
     }
 
-    if (need_build) {
-        auto vs_ref = current_vs;
-        auto fs_ref = current_fs;
-        const bool is_trivial = current_is_trivial_vs;
-        auto build_task = [this, st, pso_entry, vs_ref, fs_ref, is_trivial, color_fmt, depth_fmt,
-                           stencil_fmt]() {
-            if (fs_ref) {
-                EnsureFragmentCompiled(fs_ref);
-            }
-            id<MTLFunction> vs_fn = is_trivial ? trivial_vs_fn : (vs_ref ? vs_ref->function : nil);
-            id<MTLFunction> fs_fn = fs_ref ? fs_ref->function : nil;
-            id<MTLRenderPipelineState> built =
-                BuildRenderPipelineSync(st, vs_fn, fs_fn, color_fmt, depth_fmt, stencil_fmt, true);
-            if (built) {
-                pso_entry->pipeline = built;
-            } else {
-                pso_entry->failed.store(true, std::memory_order_release);
-            }
-            {
-                std::scoped_lock lk{pso_entry->build_mutex};
-                pso_entry->ready.store(true, std::memory_order_release);
-            }
-            pso_entry->build_cv.notify_all();
-        };
-
-        if (async_shaders && !wait_built && !st.is_shadow_rendering) {
-            instance.Metrics().pso_async_compiles.fetch_add(1, std::memory_order_relaxed);
-            workers.QueueWork(std::move(build_task));
-        } else {
-            instance.Metrics().pso_sync_compiles.fetch_add(1, std::memory_order_relaxed);
-            build_task();
-        }
-    } else if (pso_entry->ready.load(std::memory_order_acquire)) {
-        instance.Metrics().pso_cache_hits.fetch_add(1, std::memory_order_relaxed);
-    }
-
+    // Lock-free 32-entry MRU lookup on the emulation thread (eliminates mutex + robin_map
+    // overhead on >95% of draw calls).
     id<MTLRenderPipelineState> active_pso = nil;
-    if (pso_entry->ready.load(std::memory_order_acquire)) {
-        active_pso = pso_entry->pipeline;
-    } else if (wait_built) {
-        std::unique_lock lk{pso_entry->build_mutex};
-        pso_entry->build_cv.wait(lk, [&] { return pso_entry->ready.load(std::memory_order_acquire); });
-        active_pso = pso_entry->pipeline;
-    } else if (!st.is_shadow_rendering) {
-        // Zero-stutter fallback draw while specialized MSL compiles on background workers!
-        active_pso = GetOrCreateFallbackPipeline(st, color_fmt, depth_fmt, stencil_fmt);
-        instance.Metrics().pso_fallback_draws.fetch_add(1, std::memory_order_relaxed);
+    for (const auto& slot : pso_mru) {
+        if (slot.key == key && slot.pso != nil) {
+            active_pso = slot.pso;
+            instance.Metrics().pso_cache_hits.fetch_add(1, std::memory_order_relaxed);
+            break;
+        }
     }
 
-    // If specialized shader compilation failed, fall back cleanly instead of dropping the draw
-    if (!active_pso && !st.is_shadow_rendering) {
-        active_pso = GetOrCreateFallbackPipeline(st, color_fmt, depth_fmt, stencil_fmt);
+    if (!active_pso) {
+        std::shared_ptr<CompiledPipelineEntry> pso_entry;
+        bool need_build = false;
+        {
+            std::scoped_lock lock{mutex};
+            if (auto it = pso_cache.find(key); it != pso_cache.end()) {
+                pso_entry = it->second;
+            } else {
+                pso_entry = std::make_shared<CompiledPipelineEntry>();
+                pso_cache.emplace(key, pso_entry);
+                need_build = true;
+            }
+        }
+
+        if (need_build) {
+            auto vs_ref = current_vs;
+            auto fs_ref = current_fs;
+            const bool is_trivial = current_is_trivial_vs;
+            auto build_task = [this, st, pso_entry, vs_ref, fs_ref, is_trivial, color_fmt, depth_fmt,
+                               stencil_fmt]() {
+                if (fs_ref) {
+                    EnsureFragmentCompiled(fs_ref);
+                }
+                id<MTLFunction> vs_fn =
+                    is_trivial ? trivial_vs_fn : (vs_ref ? vs_ref->function : nil);
+                id<MTLFunction> fs_fn = fs_ref ? fs_ref->function : nil;
+                id<MTLRenderPipelineState> built =
+                    BuildRenderPipelineSync(st, vs_fn, fs_fn, color_fmt, depth_fmt, stencil_fmt, true);
+                if (built) {
+                    pso_entry->pipeline = built;
+                } else {
+                    pso_entry->failed.store(true, std::memory_order_release);
+                }
+                {
+                    std::scoped_lock lk{pso_entry->build_mutex};
+                    pso_entry->ready.store(true, std::memory_order_release);
+                }
+                pso_entry->build_cv.notify_all();
+            };
+
+            if (async_shaders && !wait_built && !st.is_shadow_rendering) {
+                instance.Metrics().pso_async_compiles.fetch_add(1, std::memory_order_relaxed);
+                workers.QueueWork(std::move(build_task));
+            } else {
+                instance.Metrics().pso_sync_compiles.fetch_add(1, std::memory_order_relaxed);
+                build_task();
+            }
+        } else if (pso_entry->ready.load(std::memory_order_acquire)) {
+            instance.Metrics().pso_cache_hits.fetch_add(1, std::memory_order_relaxed);
+        }
+
+        if (pso_entry->ready.load(std::memory_order_acquire)) {
+            active_pso = pso_entry->pipeline;
+            if (active_pso) {
+                pso_mru[pso_mru_cursor] = PsoMruSlot{key, active_pso};
+                pso_mru_cursor = (pso_mru_cursor + 1u) % PSO_MRU_SIZE;
+            }
+        } else if (wait_built) {
+            std::unique_lock lk{pso_entry->build_mutex};
+            pso_entry->build_cv.wait(lk, [&] { return pso_entry->ready.load(std::memory_order_acquire); });
+            active_pso = pso_entry->pipeline;
+            if (active_pso) {
+                pso_mru[pso_mru_cursor] = PsoMruSlot{key, active_pso};
+                pso_mru_cursor = (pso_mru_cursor + 1u) % PSO_MRU_SIZE;
+            }
+        } else if (!st.is_shadow_rendering) {
+            // Zero-stutter fallback draw while specialized MSL compiles on background workers!
+            active_pso = GetOrCreateFallbackPipeline(st, color_fmt, depth_fmt, stencil_fmt);
+            instance.Metrics().pso_fallback_draws.fetch_add(1, std::memory_order_relaxed);
+        }
+
+        // If specialized shader compilation failed, fall back cleanly instead of dropping the draw
+        if (!active_pso && !st.is_shadow_rendering) {
+            active_pso = GetOrCreateFallbackPipeline(st, color_fmt, depth_fmt, stencil_fmt);
+        }
     }
 
     if (!active_pso) {
@@ -738,6 +844,46 @@ bool PipelineCache::BindPipeline(const PipelineInfo& info, bool wait_built) {
     }
 
     return true;
+}
+
+void CanonicalizePipelineState(StaticPipelineInfo& st) noexcept {
+    if (st.is_shadow_rendering) {
+        st.blending = BlendingState{};
+        return;
+    }
+    using BF = Pica::FramebufferRegs::BlendFactor;
+    using BE = Pica::FramebufferRegs::BlendEquation;
+    using LO = Pica::FramebufferRegs::LogicOp;
+
+    if (st.blending.blend_enable == 0 && st.blending.logic_op == LO::NoOp) {
+        st.blending.color_write_mask = 0;
+    }
+    if (st.blending.color_write_mask == 0) {
+        st.blending.blend_enable = 0;
+    } else if (st.blending.blend_enable != 0) {
+        // Collapse hardware no-op blends (Add(One, Zero) on both RGB & Alpha) into opaque
+        // blendingEnabled=NO so Apple Silicon TBDR HSR stays enabled on opaque draws!
+        const bool rgb_noop =
+            st.blending.rgb_blend_emulation == 0 &&
+            st.blending.color_blend_eq == BE::Add &&
+            st.blending.src_color_blend_factor == BF::One &&
+            st.blending.dst_color_blend_factor == BF::Zero;
+        const bool alpha_noop =
+            st.blending.alpha_blend_emulation == 0 &&
+            st.blending.alpha_blend_eq == BE::Add &&
+            st.blending.src_alpha_blend_factor == BF::One &&
+            st.blending.dst_alpha_blend_factor == BF::Zero;
+        if (rgb_noop && alpha_noop) {
+            st.blending.blend_enable = 0;
+        }
+    }
+
+    // LogicOp is emulated inside the fragment shader (captured by fs_hash); only NoOp affects
+    // color_write_mask above, so normalize it out of the PSO key.
+    st.blending.logic_op = LO::Copy;
+    if (st.blending.blend_enable == 0) {
+        st.blending.value = 0;
+    }
 }
 
 } // namespace Metal

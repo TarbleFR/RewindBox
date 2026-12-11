@@ -338,8 +338,11 @@ bool BlitHelper::BlitDepthStencil(Surface& source, Surface& dest,
                                   const VideoCore::TextureBlit& blit) {
     source.EnsureMaterialized();
     dest.EnsureMaterialized();
-    id<MTLTexture> src_tex = source.Texture();
-    id<MTLTexture> dst_tex = dest.Texture();
+    return BlitDepthStencilRaw(source.Texture(), source.StencilView(), dest.Texture(), blit);
+}
+
+bool BlitHelper::BlitDepthStencilRaw(id<MTLTexture> src_tex, id<MTLTexture> src_stencil,
+                                     id<MTLTexture> dst_tex, const VideoCore::TextureBlit& blit) {
     if (!src_tex || !dst_tex) return false;
 
     renderpass_cache.EndRendering();
@@ -420,7 +423,7 @@ bool BlitHelper::BlitDepthStencil(Surface& source, Surface& dest,
 
         if (has_stencil) {
             EnsureStencilStates();
-            id<MTLTexture> stencil_view = source.StencilView();
+            id<MTLTexture> stencil_view = src_stencil;
             id<MTLRenderPipelineState> stencil_pso =
                 GetStencilBitPipeline(dst_tex.pixelFormat, false);
             if (stencil_view && stencil_pso) {

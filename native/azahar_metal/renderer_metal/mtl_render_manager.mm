@@ -78,7 +78,16 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Common::Recta
         return;
     }
 
+    // When switching away from a heavy high-res pass (e.g. x10 4000x2400 top screen), submit it
+    // non-blockingly so the Apple Silicon GPU overlaps rasterizing Pass 1 while the CPU emulates
+    // Pass 2. Called here (never inside EndRendering) to stay outside Scheduler::submit_mutex.
+    const bool flush_major_pass =
+        active_encoder != nil && !current_shadow_pass && pass_draws >= 4 &&
+        (static_cast<u64>(current_width) * static_cast<u64>(current_height) >= 1'500'000ULL);
     EndRendering();
+    if (flush_major_pass) {
+        scheduler.Flush();
+    }
 
     @autoreleasepool {
         id<MTLCommandBuffer> cmd = scheduler.CommandBuffer();
@@ -183,6 +192,7 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Common::Recta
         current_depth_format = depth_fmt;
         current_stencil_format = stencil_fmt;
         pass_draws = 0;
+        ++pass_generation;
 
         instance.Metrics().render_passes.fetch_add(1, std::memory_order_relaxed);
         scheduler.MakeDirty(StateFlags::AllDirty);

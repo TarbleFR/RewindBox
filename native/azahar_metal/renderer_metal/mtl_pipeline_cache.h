@@ -162,6 +162,8 @@ struct CompiledFunctionEntry {
     bool writes_depth{false};
     bool uses_fb_fetch{false};
     bool is_shadow{false};
+    bool alpha_test_never{false};
+    u8 used_tex_mask{0x0Fu};
     std::string msl_source;
 #ifdef __OBJC__
     id<MTLFunction> function{nil};
@@ -213,6 +215,8 @@ public:
                              bool& alpha_emulation) const;
 
     bool CurrentFSWritesDepth() const noexcept { return current_fs_writes_depth; }
+    u8 CurrentFSUsedTexMask() const noexcept { return current_fs_used_tex_mask; }
+    bool CurrentFSAlphaTestNever() const noexcept { return current_fs_alpha_test_never; }
 
     /// Binds pipeline, depth-stencil, viewport, scissor, cull, and blend state onto active encoder.
     /// Returns true if a valid pipeline (specialized or fallback) was bound.
@@ -269,8 +273,18 @@ private:
     u64 current_fs_hash{0};
     bool current_is_trivial_vs{true};
     bool current_fs_writes_depth{false};
+    u8 current_fs_used_tex_mask{0x0Fu};
+    bool current_fs_alpha_test_never{false};
 
 #ifdef __OBJC__
+    static constexpr std::size_t PSO_MRU_SIZE = 32;
+    struct PsoMruSlot {
+        u64 key{0};
+        id<MTLRenderPipelineState> pso{nil};
+    };
+    std::array<PsoMruSlot, PSO_MRU_SIZE> pso_mru{};
+    std::size_t pso_mru_cursor{0};
+
     id<MTLFunction> trivial_vs_fn{nil};
     id<MTLFunction> fallback_fs_fn{nil};
     id<MTLBinaryArchive> binary_archive{nil};

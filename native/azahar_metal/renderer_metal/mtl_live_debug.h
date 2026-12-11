@@ -18,10 +18,16 @@
 
 #include "video_core/renderer_metal/mtl_common.h"
 
+namespace Core {
+class System;
+}
+
 namespace Metal {
 
 struct PerfSnapshot {
     double native_fps{0.0};
+    double system_fps{0.0};
+    double presented_fps{0.0};
     double emu_speed_pct{0.0};
     double frame_p50_ms{0.0};
     double frame_p95_ms{0.0};
@@ -33,6 +39,7 @@ struct PerfSnapshot {
     u32 resolution_scale{1};
     u64 guest_frames{0};
     u64 presented_frames{0};
+    u64 duplicate_frames{0};
     u64 render_passes{0};
     u64 draw_calls{0};
     u64 sync_waits{0};
@@ -40,6 +47,10 @@ struct PerfSnapshot {
     u64 pso_compiles{0};
     u64 binary_archive_hits{0};
     bool jit_active{false};
+    bool fastinterp_active{false};
+    bool shader_jit_active{false};
+    bool is_new_3ds{false};
+    bool shaders_accurate_mul{true};
     bool memoryless_depth{false};
 };
 
@@ -49,10 +60,13 @@ public:
     ~LiveDebugLogger();
 
     void Open(const std::string& log_path, u32 resolution_scale, bool jit_active,
-              const std::string& gpu_name, const std::string& gpu_family);
+              bool fastinterp_active, bool shader_jit_active, bool is_new_3ds,
+              bool shaders_accurate_mul, const std::string& gpu_name,
+              const std::string& gpu_family);
     void Close();
 
-    void RecordGuestFrame(double frame_ms, double cpu_ms, LiveMetrics& metrics);
+    void RecordGuestFrame(double frame_ms, double cpu_ms, LiveMetrics& metrics,
+                          Core::System& system);
     void LogEvent(const char* tag, const std::string& message);
 
     PerfSnapshot LatestSnapshot() const;
@@ -65,12 +79,18 @@ private:
     FILE* file{nullptr};
     u32 resolution_scale{1};
     bool jit_active{false};
+    bool fastinterp_active{false};
+    bool shader_jit_active{false};
+    bool is_new_3ds{false};
+    bool shaders_accurate_mul{true};
 
     std::chrono::steady_clock::time_point window_start{};
     std::array<double, 128> frame_ms_ring{};
     u32 frame_ms_count{0};
     double cpu_ms_accum{0.0};
     u64 prev_guest_frames{0};
+    u64 prev_presented_frames{0};
+    u64 prev_duplicate_frames{0};
     u64 prev_render_passes{0};
     u64 prev_draw_calls{0};
     u64 prev_sync_waits{0};
