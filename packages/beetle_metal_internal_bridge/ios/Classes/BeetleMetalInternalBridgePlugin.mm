@@ -841,19 +841,19 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
 - (NSArray<NSDictionary*>*)buildMenuSections {
     __weak __typeof__(self) weakSelf = self;
 
-    auto scaleName = ^(uint32_t s) -> NSString* {
+    auto scaleName = ^NSString*(uint32_t s) {
         if (s % 100 == 0) return [NSString stringWithFormat:@"%u×", s / 100u];
         return [NSString stringWithFormat:@"%.2f×", double(s) / 100.0];
     };
-    auto texFilterName = ^(uint32_t f) -> NSString* {
+    auto texFilterName = ^NSString*(uint32_t f) {
         static NSArray<NSString*>* names = @[ @"Nearest", @"Bilinéaire", @"3-Point", @"SABR", @"xBR", @"xBRZ", @"JINC2" ];
         return (f < names.count) ? names[f] : @"Nearest";
     };
-    auto postFilterName = ^(uint32_t f) -> NSString* {
+    auto postFilterName = ^NSString*(uint32_t f) {
         static NSArray<NSString*>* names = @[ @"Aucun", @"FSR 1", @"CAS", @"FXAA", @"Anime4K", @"CRT" ];
         return (f < names.count) ? names[f] : @"Aucun";
     };
-    auto smaaName = ^(uint32_t p) -> NSString* {
+    auto smaaName = ^NSString*(uint32_t p) {
         static NSArray<NSString*>* names = @[ @"Désactivé", @"Bas", @"Moyen", @"Élevé", @"Ultra" ];
         return (p < names.count) ? names[p] : @"Désactivé";
     };
@@ -867,7 +867,7 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
         }],
     ];
 
-    auto statePathForSlot = ^(RBBeetleMetalSessionViewController* s, int slot) -> NSString* {
+    auto statePathForSlot = ^NSString*(RBBeetleMetalSessionViewController* s, int slot) {
         NSString* suffix = (slot <= 1) ? @".state" : [NSString stringWithFormat:@".state%d", slot];
         return [s.statesDir stringByAppendingPathComponent:[s.gameStem stringByAppendingString:suffix]];
     };
