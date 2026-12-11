@@ -225,6 +225,7 @@ from adapt_unified_demote_unmap_inline_spirv_prepo_and_flat_hashtable import (  
 from adapt_lazy_dedup_templates_4way_persist_vb_elision_and_readahead import BASELINE as P909_LOT43  # noqa: E402
 from adapt_set2_array_persist_pool_stability_lazy_rebind_and_syncmap import BASELINE as P910_LOT44  # noqa: E402
 from adapt_bufferview_split_dynamic_persist_used_mask_and_state_elision import BASELINE as P911_LOT45  # noqa: E402
+from adapt_pool_restore_set2_cap_vb_elision_and_tex_fastpath import BASELINE as P912_LOT46  # noqa: E402
 from adapt_array_delta_invalidated import BASELINE as C697_ARRAY_DELTA_INVALIDATED  # noqa: E402
 from adapt_pipeline_cache_background import BASELINE as C697_PIPELINE_CACHE_BACKGROUND  # noqa: E402
 from adapt_sync_wait_attribution import BASELINE as C699_SYNC_WAIT_ATTRIBUTION  # noqa: E402
@@ -753,7 +754,15 @@ CHANGES = (set(ARRAY_NAMES) | set(DMA_NAMES) | set(HOST_NAMES) | set(QUEUE_NAMES
            # (<=4 KiB initial -> <=64 KiB/128-slot hot) + adaptive rollover pools + 25s deviceShort idle trim (B18),
            # per-binding UsedMask O(1) descriptor elision + stage-only texture/image no-dirty (D28),
            # and same-array stage fast path + PipelineBase SignalGraphicsStateChange elision (D29).
-           set(P911_LOT45))
+           set(P911_LOT45) |
+           # Lot 46 (adapt_pool_restore_set2_cap_vb_elision_and_tex_fastpath):
+           # Restore 32-set rollover pools + cap Set 1/2 persistent slots 32/64 + idleEpochs trim +
+           # bounded TextureBindingsArrayCache LRU (120k/1024) (B19); return strideChanged from
+           # VertexBufferState.BindVertexBuffer + drop _vertexBuffersDirty from pipelineChanged +
+           # guard SetRenderTargetColorMasks (D30); TextureStorage.TryFastShaderReadNoHazard +
+           # SetTextureAndSampler/SetUniformBuffers/SetStorageBuffers fast paths + lazy _dummyBuffer +
+           # BufferManager/BufferHolder/SamplerHolder inlining (D31).
+           set(P912_LOT46))
 # Receipts of the delivered Core that were current proofs and declare a changed file: each is rerun.
 CORE87 = 'historical-b99e754d/historical-1f12796c/historical-ae78b4be/historical-ada4058/historical-1630/historical-827f/historical-e714/historical-core87/'
 RERUN = {'bindless-array-delta-checks.json', 'fragmented-reads-checks.json', 'performance-diagnostics-checks.json',
@@ -1610,7 +1619,11 @@ if not args.helpers_only:
                                                      # PersistentSetCache + adaptive rollover pools + 25s idle trim,
                                                      # Axis D28 UsedMask O(1) elision + stage-only no-dirty,
                                                      # Axis D29 same-array stage fast path + PipelineBase state elision).
-                                                     'build-utils/melonx/adapt_bufferview_split_dynamic_persist_used_mask_and_state_elision.py'} and
+                                                     'build-utils/melonx/adapt_bufferview_split_dynamic_persist_used_mask_and_state_elision.py',
+                                                     # Lot 46 (Seg 19 / IPA 912: Axis B19 pool restore + Set 1/2
+                                                     # persistent cap + TBAC bounded LRU; Axis D30 VB/ColorMask
+                                                     # pipeline elision; Axis D31 texture/UBO/SSBO fast paths).
+                                                     'build-utils/melonx/adapt_pool_restore_set2_cap_vb_elision_and_tex_fastpath.py'} and
           set(frozen['changedPreparationInputs']) == {'build-utils/melonx/prepare_embedded.py', 'build-utils/melonx/adapt_bindless_array_deltas.py',
                                                        # Core 654: the collector's gcEvent lines.
                                                        'native/melonx/EmbeddedPerformanceDiagnostics.cs',
@@ -1808,7 +1821,8 @@ if not args.helpers_only:
     # adapt_lazy_dedup_templates_4way_persist_vb_elision_and_readahead joins them (370); all eight files are members already (290).
     # adapt_set2_array_persist_pool_stability_lazy_rebind_and_syncmap joins them (371); all ten files are members already (290).
     # adapt_bufferview_split_dynamic_persist_used_mask_and_state_elision joins them (372); all six files are members already (290).
-    check(len(frozen['preparationInputs']) == 372 and len(frozen['preparedMembers']) == 290, 'Wrong final composition')
+    # adapt_pool_restore_set2_cap_vb_elision_and_tex_fastpath joins them (373); all eleven files are members already (290).
+    check(len(frozen['preparationInputs']) == 373 and len(frozen['preparedMembers']) == 290, 'Wrong final composition')
     for gate in frozen['gates']:
         check(gate['arguments'] == ARGS, 'Gate does not compile final source: ' + gate['name'])
         check(bool(gate['assertions']) and bool(gate['requiredPostimages']) and gate['assertions'].get('physicalDeviceTested', False) is False and
