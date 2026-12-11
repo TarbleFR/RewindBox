@@ -913,6 +913,445 @@ index 372b242..a09b86d 100644
  		}
  
  		return pixelDataAlloc;
+diff --git a/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramBuilderAccurate.cpp b/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramBuilderAccurate.cpp
+index 2f9d117..75b7d2d 100644
+--- a/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramBuilderAccurate.cpp
++++ b/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramBuilderAccurate.cpp
+@@ -156,10 +156,13 @@ public:
+ 			"uniform mediump vec2 uScreenScale;		\n"
+ 			"uniform highp vec2 uTexClamp[2];		\n"
+ 			"uniform highp vec2 uTexWrap[2];		\n"
++			"uniform highp vec2 uTexInvWrap[2];		\n"
+ 			"uniform lowp vec2 uTexWrapEn[2];		\n"
+ 			"uniform lowp vec2 uTexMirrorEn[2];		\n"
+ 			"uniform lowp vec2 uTexClampEn[2];		\n"
+ 			"uniform highp vec2 uTexSize[2];		\n"
++			"uniform highp vec2 uTexInvSize[2];		\n"
++			"uniform lowp ivec2 uFastTex;			\n"
+ 			"uniform highp vec2 uShiftScale[2];		\n"
+ 			"uniform highp vec2 uTexOffset[2];		\n"
+ 			"uniform highp vec2 uHDRatio[2];		\n"
+@@ -279,9 +282,9 @@ public:
+ 	ShaderFragmentHeaderTextureEngine(const opengl::GLInfo & _glinfo)
+ 	{
+ 		m_part =
+-			"highp vec2 clampWrapMirror(in highp vec2 vTexCoord,	\n"
+-			"	in highp vec2 vWrap, in highp vec2 vClamp,			\n"
+-			"	in lowp vec2 vClampEn, in lowp vec2 vMirrorEn );	\n"
++			"highp vec2 clampWrapMirror(in highp vec2 vTexCoord, in highp vec2 vWrap,	\n"
++			"	in highp vec2 vInvWrap, in highp vec2 vClamp, in lowp vec2 vWrapEn,		\n"
++			"	in lowp vec2 vClampEn, in lowp vec2 vMirrorEn );						\n"
+ 			"void textureEngine0(in highp vec2 texCoord, out highp vec2 tcData[5]); \n"
+ 			"void textureEngine1(in highp vec2 texCoord, out highp vec2 tcData[5]); \n"
+ 			;
+@@ -581,6 +584,18 @@ public:
+ 						"  if (uMSTexEnabled[0] == 0) {																		\n"
+ 						"    READ_TEX(readtex0, uTex0, tcData0, uFbMonochrome[0], uFbFixedAlpha[0])						\n"
+ 						"  } else readtex0 = readTexMS(uMSTex0, tcData0, uFbMonochrome[0], uFbFixedAlpha[0]);			\n";
++				} else if (config.texture.bilinearMode == BILINEAR_STANDARD && config.texture.enableHalosRemoval == 0) {
++					shaderPart =
++						"  lowp vec4 readtex0;																		\n"
++						"  if (uFastTex[0] != 0) {																	\n"
++						"    highp vec2 tc0 = mTexCoord * uShiftScale[0] - uTexOffset[0];							\n"
++						"    tc0 -= 2048.0 * floor((tc0 + 1024.0) * 0.00048828125);									\n"
++						"    tc0 = (tc0 + uBilinearOffset) * uHDRatio[0] - uBilinearOffset;							\n"
++						"    highp vec2 uv0 = (uTextureFilterMode == 0 ? (floor(tc0) + vec2(0.5)) : (tc0 + vec2(0.5))) * uTexInvSize[0];\n"
++						"    readtex0 = textureLod(uTex0, uv0, 0.0);												\n"
++						"  } else {																					\n"
++						"    READ_TEX(readtex0, uTex0, tcData0, uFbMonochrome[0], uFbFixedAlpha[0])					\n"
++						"  }																						\n";
+ 				} else {
+ 					shaderPart = "  lowp vec4 readtex0;																		\n"
+ 								" READ_TEX(readtex0, uTex0, tcData0, uFbMonochrome[0], uFbFixedAlpha[0])				\n";
+@@ -630,6 +645,18 @@ public:
+ 						"  if (uMSTexEnabled[1] == 0) {																				\n"
+ 						"    READ_TEX(readtex1, uTex1, tcData1, uFbMonochrome[1], uFbFixedAlpha[1])								\n"
+ 						"  } else readtex1 = readTexMS(uMSTex1, tcData1, uFbMonochrome[1], uFbFixedAlpha[1]);					\n";
++				} else if (config.texture.bilinearMode == BILINEAR_STANDARD && config.texture.enableHalosRemoval == 0) {
++					shaderPart =
++						"  lowp vec4 readtex1;																		\n"
++						"  if (uFastTex[1] != 0) {																	\n"
++						"    highp vec2 tc1 = mTexCoord * uShiftScale[1] - uTexOffset[1];							\n"
++						"    tc1 -= 2048.0 * floor((tc1 + 1024.0) * 0.00048828125);									\n"
++						"    tc1 = (tc1 + uBilinearOffset) * uHDRatio[1] - uBilinearOffset;							\n"
++						"    highp vec2 uv1 = (uTextureFilterMode == 0 ? (floor(tc1) + vec2(0.5)) : (tc1 + vec2(0.5))) * uTexInvSize[1];\n"
++						"    readtex1 = textureLod(uTex1, uv1, 0.0);												\n"
++						"  } else {																					\n"
++						"    READ_TEX(readtex1, uTex1, tcData1, uFbMonochrome[1], uFbFixedAlpha[1])					\n"
++						"  }																						\n";
+ 				} else {
+ 					shaderPart = "  lowp vec4 readtex1;																				\n"
+ 								"  READ_TEX(readtex1, uTex1, tcData1, uFbMonochrome[1], uFbFixedAlpha[1])						\n";
+@@ -1114,38 +1141,48 @@ public:
+ class ShaderTextureEngine : public ShaderPart
+ {
+ public:
+-	ShaderTextureEngine(const opengl::GLInfo _glinfo) {
++	ShaderTextureEngine(const opengl::GLInfo & _glinfo) {
+ 		m_part =
+-			"highp vec2 clampWrapMirror(in highp vec2 vTexCoord, in highp vec2 vWrap,		\n"
+-			"	in highp vec2 vClamp, in lowp vec2 vWrapEn, in lowp vec2 vClampEn, in lowp vec2 vMirrorEn)		\n"
+-			"{																				\n"
+-			"	highp vec2 texCoord = vTexCoord;											\n"
+-			"	highp vec2 clampedCoord = clamp(texCoord, vec2(0.0), vClamp);				\n"
+-			"	texCoord += vClampEn*(clampedCoord-texCoord);								\n"
+-			"   lowp vec2 needMirror = step(vWrap, mod(texCoord, 2.0*vWrap));				\n"
+-			"	highp vec2 invertedCoord = mod(-texCoord-vec2(1.0), vWrap);	 				\n"
+-			"	texCoord += vMirrorEn*needMirror*(invertedCoord-texCoord);	 				\n"
+-			"   highp vec2 wrappedCoord = mod(texCoord,vWrap);								\n"
+-			"	texCoord += vWrapEn*(wrappedCoord-texCoord);								\n"
+-			"	return texCoord;															\n"
+-			"}																				\n"
+-
+-			"highp vec2 wrap2D(in highp vec2 tc, in highp vec2 size)						\n"
+-			"{																				\n"
+-			"  highp float divs = floor(tc.s / size.s);										\n"
+-			"  highp float divt = floor((tc.t + divs) / size.t);							\n"
+-			"  return vec2(tc.s - divs * size.s, tc.t + divs - divt*size.t);				\n"
+-			"}																				\n"
++			"highp vec2 clampWrapMirror(in highp vec2 vTexCoord, in highp vec2 vWrap, in highp vec2 vInvWrap,\n"
++			"	in highp vec2 vClamp, in lowp vec2 vWrapEn, in lowp vec2 vClampEn, in lowp vec2 vMirrorEn)	\n"
++			"{																								\n"
++			"	highp vec2 texCoord = vTexCoord;															\n"
++			"	if (vClampEn.x + vClampEn.y > 0.0) {														\n"
++			"		highp vec2 clampedCoord = clamp(texCoord, vec2(0.0), vClamp);							\n"
++			"		texCoord = mix(texCoord, clampedCoord, vClampEn);										\n"
++			"	}																							\n"
++			"	if (vMirrorEn.x + vMirrorEn.y > 0.0) {														\n"
++			"		highp vec2 halfInv = vInvWrap * 0.5;													\n"
++			"		highp vec2 mod2 = texCoord - (2.0 * vWrap) * floor((texCoord + vec2(0.002)) * halfInv);	\n"
++			"		lowp vec2 needMirror = step(vWrap, mod2);												\n"
++			"		highp vec2 invBase = -texCoord - vec2(1.0);												\n"
++			"		highp vec2 invertedCoord = invBase - vWrap * floor((invBase + vec2(0.002)) * vInvWrap);	\n"
++			"		texCoord = mix(texCoord, invertedCoord, vMirrorEn * needMirror);						\n"
++			"	}																							\n"
++			"	if (vWrapEn.x + vWrapEn.y > 0.0) {															\n"
++			"		highp vec2 wrappedCoord = texCoord - vWrap * floor((texCoord + vec2(0.002)) * vInvWrap);\n"
++			"		texCoord = mix(texCoord, wrappedCoord, vWrapEn);										\n"
++			"	}																							\n"
++			"	return texCoord;																			\n"
++			"}																								\n"
++
++			"highp vec2 wrap2D(in highp vec2 tc, in highp vec2 size, in highp vec2 invSize)					\n"
++			"{																								\n"
++			"  highp float divs = floor((tc.s + 0.002) * invSize.s);										\n"
++			"  highp float divt = floor((tc.t + divs + 0.002) * invSize.t);									\n"
++			"  return vec2(tc.s - divs * size.s, tc.t + divs - divt * size.t);								\n"
++			"}																								\n"
+ 
+ 			"void textureEngine0(in highp vec2 texCoord, out highp vec2 tcData[5]) \n"
+ 			"{  \n"
+-			"  highp vec2 tileCoord = (WRAP(texCoord * uShiftScale[0] - uTexOffset[0], -1024.0, 1024.0));\n"
++			"  highp vec2 tileCoord = texCoord * uShiftScale[0] - uTexOffset[0]; \n"
++			"  tileCoord -= 2048.0 * floor((tileCoord + 1024.0) * 0.00048828125); \n"
+ 			"  tileCoord = (tileCoord + uBilinearOffset) * uHDRatio[0] - uBilinearOffset; \n"
+ 			"  mediump vec2 intPart = floor(tileCoord); \n"
+-			"  highp vec2 tc00 = clampWrapMirror(intPart, uTexWrap[0], uTexClamp[0], uTexWrapEn[0], uTexClampEn[0], uTexMirrorEn[0]); \n"
+-			"  highp vec2 tc11 = clampWrapMirror(intPart + vec2(1.0,1.0), uTexWrap[0], uTexClamp[0], uTexWrapEn[0], uTexClampEn[0], uTexMirrorEn[0]); \n"
+-			"  tcData[0] = wrap2D(tc00, uTexSize[0]) + uCacheOffset[0]; \n"
+-			"  tcData[3] = wrap2D(tc11, uTexSize[0]) + uCacheOffset[0]; \n"
++			"  highp vec2 tc00 = clampWrapMirror(intPart, uTexWrap[0], uTexInvWrap[0], uTexClamp[0], uTexWrapEn[0], uTexClampEn[0], uTexMirrorEn[0]); \n"
++			"  highp vec2 tc11 = clampWrapMirror(intPart + vec2(1.0,1.0), uTexWrap[0], uTexInvWrap[0], uTexClamp[0], uTexWrapEn[0], uTexClampEn[0], uTexMirrorEn[0]); \n"
++			"  tcData[0] = wrap2D(tc00, uTexSize[0], uTexInvSize[0]) + uCacheOffset[0]; \n"
++			"  tcData[3] = wrap2D(tc11, uTexSize[0], uTexInvSize[0]) + uCacheOffset[0]; \n"
+ 			"  tcData[1] = vec2(tcData[0].s, tcData[3].t); \n"
+ 			"  tcData[2] = vec2(tcData[3].s, tcData[0].t); \n"
+ 			"  tcData[4] = tileCoord - intPart; \n"
+@@ -1153,13 +1190,14 @@ public:
+ 
+ 			"void textureEngine1(in highp vec2 texCoord, out highp vec2 tcData[5]) \n"
+ 			"{  \n"
+-			"  highp vec2 tileCoord = (WRAP(texCoord * uShiftScale[1] - uTexOffset[1], -1024.0, 1024.0)); \n"
++			"  highp vec2 tileCoord = texCoord * uShiftScale[1] - uTexOffset[1]; \n"
++			"  tileCoord -= 2048.0 * floor((tileCoord + 1024.0) * 0.00048828125); \n"
+ 			"  tileCoord = (tileCoord + uBilinearOffset) * uHDRatio[1] - uBilinearOffset; \n"
+ 			"  mediump vec2 intPart = floor(tileCoord); \n"
+-			"  highp vec2 tc00 = clampWrapMirror(intPart, uTexWrap[1], uTexClamp[1], uTexWrapEn[1], uTexClampEn[1], uTexMirrorEn[1]); \n"
+-			"  highp vec2 tc11 = clampWrapMirror(intPart + vec2(1.0,1.0), uTexWrap[1], uTexClamp[1], uTexWrapEn[1], uTexClampEn[1], uTexMirrorEn[1]); \n"
+-			"  tcData[0] = wrap2D(tc00, uTexSize[1]) + uCacheOffset[1]; \n"
+-			"  tcData[3] = wrap2D(tc11, uTexSize[1]) + uCacheOffset[1]; \n"
++			"  highp vec2 tc00 = clampWrapMirror(intPart, uTexWrap[1], uTexInvWrap[1], uTexClamp[1], uTexWrapEn[1], uTexClampEn[1], uTexMirrorEn[1]); \n"
++			"  highp vec2 tc11 = clampWrapMirror(intPart + vec2(1.0,1.0), uTexWrap[1], uTexInvWrap[1], uTexClamp[1], uTexWrapEn[1], uTexClampEn[1], uTexMirrorEn[1]); \n"
++			"  tcData[0] = wrap2D(tc00, uTexSize[1], uTexInvSize[1]) + uCacheOffset[1]; \n"
++			"  tcData[3] = wrap2D(tc11, uTexSize[1], uTexInvSize[1]) + uCacheOffset[1]; \n"
+ 			"  tcData[1] = vec2(tcData[0].s, tcData[3].t); \n"
+ 			"  tcData[2] = vec2(tcData[3].s, tcData[0].t); \n"
+ 			"  tcData[4] = tileCoord - intPart; \n"
+@@ -1171,21 +1209,41 @@ public:
+ 
+ class ShaderFragmentTextureEngineTex0 : public ShaderPart {
+ public:
+-	ShaderFragmentTextureEngineTex0(const opengl::GLInfo _glinfo)
++	ShaderFragmentTextureEngineTex0(const opengl::GLInfo & _glinfo)
+ 	{
+-		m_part =
+-			"textureEngine0(mTexCoord, tcData0); \n"
+-			;
++		if (!_glinfo.isGLES2 &&
++			config.video.multisampling == 0 &&
++			config.texture.bilinearMode == BILINEAR_STANDARD &&
++			config.texture.enableHalosRemoval == 0)
++		{
++			m_part =
++				"  if (uFastTex[0] == 0) textureEngine0(mTexCoord, tcData0); \n"
++				;
++		} else {
++			m_part =
++				"  textureEngine0(mTexCoord, tcData0); \n"
++				;
++		}
+ 	}
+ };
+ 
+ class ShaderFragmentTextureEngineTex1 : public ShaderPart {
+ public:
+-	ShaderFragmentTextureEngineTex1(const opengl::GLInfo _glinfo)
++	ShaderFragmentTextureEngineTex1(const opengl::GLInfo & _glinfo)
+ 	{
+-		m_part =
+-			"textureEngine1(mTexCoord, tcData1); \n"
+-			;
++		if (!_glinfo.isGLES2 &&
++			config.video.multisampling == 0 &&
++			config.texture.bilinearMode == BILINEAR_STANDARD &&
++			config.texture.enableHalosRemoval == 0)
++		{
++			m_part =
++				"  if (uFastTex[1] == 0) textureEngine1(mTexCoord, tcData1); \n"
++				;
++		} else {
++			m_part =
++				"  textureEngine1(mTexCoord, tcData1); \n"
++				;
++		}
+ 	}
+ };
+ 
+diff --git a/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramUniformFactoryAccurate.cpp b/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramUniformFactoryAccurate.cpp
+index 462e703..c877797 100644
+--- a/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramUniformFactoryAccurate.cpp
++++ b/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_CombinerProgramUniformFactoryAccurate.cpp
+@@ -1,4 +1,5 @@
+ #include "glsl_CombinerProgramUniformFactoryAccurate.h"
++#include <Combiner.h>
+ #include <Config.h>
+ #include <FrameBuffer.h>
+ #include <Textures.h>
+@@ -197,12 +198,17 @@ private:
+ class UTextureEngine : public UniformGroup
+ {
+ public:
+-	UTextureEngine(GLuint _program, bool _useT0, bool _useT1)
++	UTextureEngine(GLuint _program, bool _useT0, bool _useT1, bool _isGLES2)
++	: m_isGLES2(_isGLES2)
+ 	{
+ 		m_useTile[0] = _useT0;
+ 		m_useTile[1] = _useT1;
++		m_fallbackDirty[0] = true;
++		m_fallbackDirty[1] = true;
+ 		LocateUniform(uTexWrap[0]);
+ 		LocateUniform(uTexWrap[1]);
++		LocateUniform(uTexInvWrap[0]);
++		LocateUniform(uTexInvWrap[1]);
+ 		LocateUniform(uTexClamp[0]);
+ 		LocateUniform(uTexClamp[1]);
+ 		LocateUniform(uTexWrapEn[0]);
+@@ -213,6 +219,9 @@ public:
+ 		LocateUniform(uTexMirrorEn[1]);
+ 		LocateUniform(uTexSize[0]);
+ 		LocateUniform(uTexSize[1]);
++		LocateUniform(uTexInvSize[0]);
++		LocateUniform(uTexInvSize[1]);
++		LocateUniform(uFastTex);
+ 		LocateUniform(uShiftScale[0]);
+ 		LocateUniform(uShiftScale[1]);
+ 		LocateUniform(uTexOffset[0]);
+@@ -226,23 +235,48 @@ public:
+ 
+ 	void update(bool _force) override
+ 	{
++		if (_force) {
++			m_fallbackDirty[0] = true;
++			m_fallbackDirty[1] = true;
++		}
++
+ 		std::array<f32, 2> aTexWrap[2] = { { 1024.0f, 1024.0f }, { 1024.0f, 1024.0f } };
+ 		std::array<f32, 2> aTexClamp[2] = { { 1024.0f, 1024.0f }, { 1024.0f, 1024.0f } };
+ 		std::array<f32, 2> aTexWrapEn[2] = { { 0.0f, 0.0f }, { 0.0f, 0.0f } };
+ 		std::array<f32, 2> aTexClampEn[2] = { { 0.0f, 0.0f }, { 0.0f, 0.0f } };
+-		std::array<f32, 2> aTexMirrorEn[2] = { { 0.0f, 0.0f }, { 0.0f,0.0f }};
++		std::array<f32, 2> aTexMirrorEn[2] = { { 0.0f, 0.0f }, { 0.0f, 0.0f } };
+ 		std::array<f32, 2> aTexSize[2] = { { 1024.0f, 1024.0f }, { 1024.0f, 1024.0f } };
+ 
+-		std::array<f32, 2> aShiftScale[2] = { { 1.0f, 1.0f }, { 1.0f,1.0f } };
++		std::array<f32, 2> aShiftScale[2] = { { 1.0f, 1.0f }, { 1.0f, 1.0f } };
+ 		std::array<f32, 2> aTexOffset[2] = { { 0.0f, 0.0f }, { 0.0f, 0.0f } };
+ 
+ 		std::array<f32, 2> aHDRatio[2] = { { 1.0f, 1.0f }, { 1.0f, 1.0f } };
+ 		std::array<f32, 2> aCacheOffset[2] = { { 0.0f, 0.0f }, { 0.0f, 0.0f } };
+ 
+-		const float bilinearOffset = gDP.otherMode.textureFilter != G_TF_POINT && gDP.otherMode.cycleType != G_CYC_COPY ? 0.5f : 0.0f;
++		const bool bLinear = gDP.otherMode.textureFilter != G_TF_POINT && gDP.otherMode.cycleType != G_CYC_COPY;
++		const float bilinearOffset = bLinear ? 0.5f : 0.0f;
+ 		uBilinearOffset.set(bilinearOffset, bilinearOffset, _force);
+ 
++		const graphics::CombinerProgram * pCombiner = currentCombiner();
++		const bool globalFastEligible = !m_isGLES2 &&
++			config.video.multisampling == 0 &&
++			config.texture.bilinearMode == BILINEAR_STANDARD &&
++			config.texture.enableHalosRemoval == 0 &&
++			gDP.otherMode.cycleType < G_CYC_COPY &&
++			!g_debugger.isDebugMode() &&
++			pCombiner != nullptr &&
++			!pCombiner->usesLOD();
++
+ 		TextureCache & cache = textureCache();
++		const bool zeldaMonoTile0FB = (config.generalEmulation.hacks & hack_ZeldaMonochrome) != 0 &&
++			cache.current[0] != nullptr &&
++			cache.current[0]->frameBufferTexture != CachedTexture::fbNone;
++
++		int fastTex[2] = { 0, 0 };
++		u8 wrapSCode[2] = { 0, 0 };
++		u8 wrapTCode[2] = { 0, 0 };
++		bool tileActive[2] = { false, false };
++
+ 		for (u32 t = 0; t < 2; ++t) {
+ 			if (!m_useTile[t])
+ 				continue;
+@@ -251,11 +285,11 @@ public:
+ 			CachedTexture * pTexture = cache.current[t];
+ 			if (pTile == nullptr || pTexture == nullptr)
+ 				continue;
++			tileActive[t] = true;
+ 
+ 			aTexSize[t][0] = pTexture->width * pTexture->hdRatioS;
+ 			aTexSize[t][1] = pTexture->height * pTexture->hdRatioT;
+ 
+-
+ 			if (pTile->textureMode != TEXTUREMODE_BGIMAGE && pTile->textureMode != TEXTUREMODE_FRAMEBUFFER_BG) {
+ 				float fuls = pTile->fuls;
+ 				float fult = pTile->fult;
+@@ -312,30 +346,91 @@ public:
+ 				aTexClampEn[t][1] = f32(gDP.otherMode.cycleType == G_CYC_COPY ? 0 : (pTile->maskt == 0 ? 1 : pTile->clampt));
+ 				aTexMirrorEn[t][0] = f32(pTile->masks == 0 ? 0 : pTile->mirrors);
+ 				aTexMirrorEn[t][1] = f32(pTile->maskt == 0 ? 0 : pTile->mirrort);
++
++				const bool bilerpOn = (t == 0) ? (gDP.otherMode.bi_lerp0 != 0) : (gDP.otherMode.bi_lerp1 != 0);
++				const bool noZeldaMono = (t == 0) || !zeldaMonoTile0FB;
++				if (globalFastEligible &&
++					bilerpOn &&
++					noZeldaMono &&
++					pTexture->isNormalCacheTex &&
++					pTexture->max_level == 0 &&
++					pTexture->mipmapAtlasWidth == 0 &&
++					pTexture->mipmapAtlasHeight == 0 &&
++					aCacheOffset[t][0] == 0.0f &&
++					aCacheOffset[t][1] == 0.0f &&
++					aTexSize[t][0] > 0.0f &&
++					aTexSize[t][1] > 0.0f &&
++					(!pTexture->bHDTexture || (aTexSize[t][0] == floorf(aTexSize[t][0]) && aTexSize[t][1] == floorf(aTexSize[t][1]))))
++				{
++					const bool sOk = (pTile->masks == 0)
++						? (aTexClamp[t][0] == aTexSize[t][0] - 1.0f)
++						: (pTile->clamps == 0 && aTexWrap[t][0] == aTexSize[t][0]);
++					const bool tOk = (pTile->maskt == 0)
++						? (aTexClamp[t][1] == aTexSize[t][1] - 1.0f)
++						: (pTile->clampt == 0 && aTexWrap[t][1] == aTexSize[t][1]);
++					if (sOk && tOk) {
++						fastTex[t] = 1;
++						wrapSCode[t] = (pTile->masks == 0) ? 1u : (pTile->mirrors ? 3u : 2u);
++						wrapTCode[t] = (pTile->maskt == 0) ? 1u : (pTile->mirrort ? 3u : 2u);
++					}
++				}
+ 			}
++		}
+ 
+-			uTexWrap[t].set(aTexWrap[t][0], aTexWrap[t][1], _force);
+-			uTexClamp[t].set(aTexClamp[t][0], aTexClamp[t][1], _force);
+-			uTexWrapEn[t].set(aTexWrapEn[t][0], aTexWrapEn[t][1], _force);
+-			uTexClampEn[t].set(aTexClampEn[t][0], aTexClampEn[t][1], _force);
+-			uTexMirrorEn[t].set(aTexMirrorEn[t][0], aTexMirrorEn[t][1], _force);
+-			uTexSize[t].set(aTexSize[t][0], aTexSize[t][1], _force);
++		if (fastTex[0] != 0 && fastTex[1] != 0 &&
++			cache.current[0]->name == cache.current[1]->name &&
++			(wrapSCode[0] != wrapSCode[1] || wrapTCode[0] != wrapTCode[1]))
++		{
++			fastTex[0] = 0;
++			fastTex[1] = 0;
++		}
++
++		uFastTex.set(fastTex[0], fastTex[1], _force);
++
++		for (u32 t = 0; t < 2; ++t) {
++			if (!tileActive[t])
++				continue;
++
++			const float invSizeS = aTexSize[t][0] > 0.0f ? (1.0f / aTexSize[t][0]) : 0.0f;
++			const float invSizeT = aTexSize[t][1] > 0.0f ? (1.0f / aTexSize[t][1]) : 0.0f;
++			uTexInvSize[t].set(invSizeS, invSizeT, _force);
+ 			uShiftScale[t].set(aShiftScale[t][0], aShiftScale[t][1], _force);
+ 			uTexOffset[t].set(aTexOffset[t][0], aTexOffset[t][1], _force);
+ 			uHDRatio[t].set(aHDRatio[t][0], aHDRatio[t][1], _force);
+-			uCacheOffset[t].set(aCacheOffset[t][0], aCacheOffset[t][1], _force);
++
++			if (fastTex[t] != 0) {
++				cache.syncHardwareTexParams(t, bLinear, wrapSCode[t], wrapTCode[t]);
++			} else {
++				const bool forceFallback = _force || m_fallbackDirty[t];
++				const float invWrapS = aTexWrap[t][0] > 0.0f ? (1.0f / aTexWrap[t][0]) : 0.0f;
++				const float invWrapT = aTexWrap[t][1] > 0.0f ? (1.0f / aTexWrap[t][1]) : 0.0f;
++				uTexWrap[t].set(aTexWrap[t][0], aTexWrap[t][1], forceFallback);
++				uTexInvWrap[t].set(invWrapS, invWrapT, forceFallback);
++				uTexClamp[t].set(aTexClamp[t][0], aTexClamp[t][1], forceFallback);
++				uTexWrapEn[t].set(aTexWrapEn[t][0], aTexWrapEn[t][1], forceFallback);
++				uTexClampEn[t].set(aTexClampEn[t][0], aTexClampEn[t][1], forceFallback);
++				uTexMirrorEn[t].set(aTexMirrorEn[t][0], aTexMirrorEn[t][1], forceFallback);
++				uTexSize[t].set(aTexSize[t][0], aTexSize[t][1], forceFallback);
++				uCacheOffset[t].set(aCacheOffset[t][0], aCacheOffset[t][1], forceFallback);
++				m_fallbackDirty[t] = false;
++			}
+ 		}
+ 
+ 	}
+ 
+ private:
++	bool m_isGLES2;
+ 	bool m_useTile[2];
++	bool m_fallbackDirty[2];
+ 	fv2Uniform uTexWrap[2];
++	fv2Uniform uTexInvWrap[2];
+ 	fv2Uniform uTexClamp[2];
+ 	fv2Uniform uTexWrapEn[2];
+ 	fv2Uniform uTexClampEn[2];
+ 	fv2Uniform uTexMirrorEn[2];
+ 	fv2Uniform uTexSize[2];
++	fv2Uniform uTexInvSize[2];
++	iv2Uniform uFastTex;
+ 	fv2Uniform uShiftScale[2];
+ 	fv2Uniform uTexOffset[2];
+ 	fv2Uniform uHDRatio[2];
+@@ -374,7 +469,7 @@ void CombinerProgramUniformFactoryAccurate::_addTextureParams(GLuint _program, U
+ 
+ void CombinerProgramUniformFactoryAccurate::_addClampWrapMirrorEngine(GLuint _program, UniformGroups &_uniforms, bool _usesTile0, bool _usesTile1) const
+ {
+-	_uniforms.emplace_back(new UTextureEngine(_program, _usesTile0, _usesTile1));
++	_uniforms.emplace_back(new UTextureEngine(_program, _usesTile0, _usesTile1, m_glInfo.isGLES2));
+ }
+ 
+ CombinerProgramUniformFactoryAccurate::CombinerProgramUniformFactoryAccurate(const opengl::GLInfo & _glInfo)
+diff --git a/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_ShaderStorage.h b/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_ShaderStorage.h
+index 56bd845..705dbee 100644
+--- a/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_ShaderStorage.h
++++ b/GLideN64/src/Graphics/OpenGLContext/GLSL/glsl_ShaderStorage.h
+@@ -20,7 +20,7 @@ namespace glsl {
+ 		bool _saveCombinerKeys(const graphics::Combiners & _combiners) const;
+ 		bool _loadFromCombinerKeys(graphics::Combiners & _combiners);
+ 
+-		const u32 m_formatVersion = 0x3BU;
++		const u32 m_formatVersion = 0x3CU;
+ 		const u32 m_keysFormatVersion = 0x05;
+ 		const opengl::GLInfo & m_glinfo;
+ 		opengl::CachedUseProgram * m_useProgram;
 diff --git a/GLideN64/src/Graphics/OpenGLContext/ThreadedOpenGl/opengl_Wrapper.h b/GLideN64/src/Graphics/OpenGLContext/ThreadedOpenGl/opengl_Wrapper.h
 index f433259..82f527f 100644
 --- a/GLideN64/src/Graphics/OpenGLContext/ThreadedOpenGl/opengl_Wrapper.h
@@ -984,197 +1423,6 @@ index ffbcde6..184e7e9 100644
  };
  
  class DummyBlitFramebuffers: public BlitFramebuffers
-diff --git a/GLideN64/src/Graphics/OpenGLContext/opengl_BufferedDrawer.cpp b/GLideN64/src/Graphics/OpenGLContext/opengl_BufferedDrawer.cpp
-index bf781a2..9369610 100644
---- a/GLideN64/src/Graphics/OpenGLContext/opengl_BufferedDrawer.cpp
-+++ b/GLideN64/src/Graphics/OpenGLContext/opengl_BufferedDrawer.cpp
-@@ -22,25 +22,34 @@ BufferedDrawer::BufferedDrawer(const GLInfo & _glinfo, CachedVertexAttribArray *
- , m_bindBuffer(_bindBuffer)
- {
- 	m_vertices.resize(VERTBUFF_SIZE);
-+	const GLuint rectVboSize = m_glInfo.bufferStorage ? m_bufMaxSize : (1024u * 1024u);
-+	// Cap streaming triangle VBO to 65000 vertices when drawElementsBaseVertex is unavailable
-+	// so rebased GLushort indices stay strictly within [0, 65535].
-+	const GLuint triVboSize = m_glInfo.drawElementsBaseVertex
-+		? (m_glInfo.bufferStorage ? m_bufMaxSize : (4u * 1024u * 1024u))
-+		: static_cast<GLuint>(65000u * sizeof(Vertex));
-+	const GLuint triEboSize = m_glInfo.bufferStorage ? m_bufMaxSize : (512u * 1024u);
-+
- 	/* Init buffers for rects */
- 	glGenVertexArrays(1, &m_rectsBuffers.vao);
- 	glBindVertexArray(m_rectsBuffers.vao);
--	_initBuffer(m_rectsBuffers.vbo, m_bufMaxSize);
-+	_initBuffer(m_rectsBuffers.vbo, rectVboSize);
- 	m_cachedAttribArray->enableVertexAttribArray(rectAttrib::position, true);
- 	m_cachedAttribArray->enableVertexAttribArray(rectAttrib::texcoord0, true);
- 	m_cachedAttribArray->enableVertexAttribArray(rectAttrib::texcoord1, true);
--	m_cachedAttribArray->enableVertexAttribArray(rectAttrib::barycoords, true);
- 	glVertexAttribPointer(rectAttrib::position, 4, GL_FLOAT, GL_FALSE, sizeof(RectVertex), (const GLvoid *)(offsetof(RectVertex, x)));
- 	glVertexAttribPointer(rectAttrib::texcoord0, 2, GL_FLOAT, GL_FALSE, sizeof(RectVertex), (const GLvoid *)(offsetof(RectVertex, s0)));
- 	glVertexAttribPointer(rectAttrib::texcoord1, 2, GL_FLOAT, GL_FALSE, sizeof(RectVertex), (const GLvoid *)(offsetof(RectVertex, s1)));
--	if (_glinfo.coverage)
-+	if (_glinfo.coverage) {
-+		m_cachedAttribArray->enableVertexAttribArray(rectAttrib::barycoords, true);
- 		glVertexAttribPointer(rectAttrib::barycoords, 2, GL_FLOAT, GL_FALSE, sizeof(RectVertex), (const GLvoid *)(offsetof(RectVertex, bc0)));
-+	}
- 
- 	/* Init buffers for triangles */
- 	glGenVertexArrays(1, &m_trisBuffers.vao);
- 	glBindVertexArray(m_trisBuffers.vao);
--	_initBuffer(m_trisBuffers.vbo, m_bufMaxSize);
--	_initBuffer(m_trisBuffers.ebo, m_bufMaxSize);
-+	_initBuffer(m_trisBuffers.vbo, triVboSize);
-+	_initBuffer(m_trisBuffers.ebo, triEboSize);
- 	m_cachedAttribArray->enableVertexAttribArray(triangleAttrib::position, true);
- 	m_cachedAttribArray->enableVertexAttribArray(triangleAttrib::color, true);
- 	m_cachedAttribArray->enableVertexAttribArray(triangleAttrib::texcoord, true);
-@@ -49,11 +58,12 @@ BufferedDrawer::BufferedDrawer(const GLInfo & _glinfo, CachedVertexAttribArray *
- 	glVertexAttribPointer(triangleAttrib::position, 4, GL_FLOAT, GL_FALSE, sizeof(Vertex), (const GLvoid *)(offsetof(Vertex, x)));
- 	glVertexAttribPointer(triangleAttrib::color, 4, GL_FLOAT, GL_FALSE, sizeof(Vertex), (const GLvoid *)(offsetof(Vertex, r)));
- 	glVertexAttribPointer(triangleAttrib::texcoord, 2, GL_FLOAT, GL_FALSE, sizeof(Vertex), (const GLvoid *)(offsetof(Vertex, s)));
--	glVertexAttribPointer(triangleAttrib::modify, 4, GL_BYTE, GL_TRUE, sizeof(Vertex), (const GLvoid *)(offsetof(Vertex, modify)));
-+	glVertexAttribPointer(triangleAttrib::modify, 4, GL_BYTE, GL_FALSE, sizeof(Vertex), (const GLvoid *)(offsetof(Vertex, modify)));
- 	if (_glinfo.coverage) {
- 		m_cachedAttribArray->enableVertexAttribArray(triangleAttrib::barycoords, true);
- 		glVertexAttribPointer(triangleAttrib::barycoords, 2, GL_FLOAT, GL_FALSE, sizeof(Vertex), (const GLvoid*)(offsetof(Vertex, bc0)));
- 	}
-+	m_type = BuffersType::triangles;
- }
- 
- void BufferedDrawer::_initBuffer(Buffer & _buffer, GLuint _bufSize)
-@@ -65,7 +75,7 @@ void BufferedDrawer::_initBuffer(Buffer & _buffer, GLuint _bufSize)
- 		glBufferStorage(_buffer.type, _bufSize, nullptr, m_bufAccessBits);
- 		_buffer.data = (GLubyte*)glMapBufferRange(_buffer.type, 0, _bufSize, m_bufMapBits);
- 	} else {
--		glBufferData(_buffer.type, _bufSize, nullptr, GL_DYNAMIC_DRAW);
-+		glBufferData(_buffer.type, _bufSize, nullptr, GL_STREAM_DRAW);
- 	}
- }
- 
-@@ -82,18 +92,30 @@ BufferedDrawer::~BufferedDrawer()
- 
- void BufferedDrawer::_updateBuffer(Buffer & _buffer, u32 _count, u32 _dataSize, const void * _data)
- {
--	if (_buffer.offset + _dataSize >= _buffer.size) {
-+	if (_dataSize == 0)
-+		return;
-+	bool wrapped = false;
-+	if (_buffer.offset + _dataSize > _buffer.size) {
- 		_buffer.offset = 0;
- 		_buffer.pos = 0;
-+		wrapped = true;
- 	}
- 
- 	if (m_glInfo.bufferStorage) {
- 		memcpy(&_buffer.data[_buffer.offset], _data, _dataSize);
- 	} else {
- 		m_bindBuffer->bind(Parameter(_buffer.type), ObjectHandle(_buffer.handle));
-+		if (wrapped) {
-+			// Orphan the buffer on ring wrap so GL_MAP_UNSYNCHRONIZED_BIT never races with in-flight GPU reads.
-+			glBufferData(_buffer.type, _buffer.size, nullptr, GL_STREAM_DRAW);
-+		}
- 		void* buffer_pointer = glMapBufferRange(_buffer.type, _buffer.offset, _dataSize, GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT);
--		memcpy(buffer_pointer, _data, _dataSize);
--		glUnmapBuffer(_buffer.type);
-+		if (buffer_pointer != nullptr) {
-+			memcpy(buffer_pointer, _data, _dataSize);
-+			glUnmapBuffer(_buffer.type);
-+		} else {
-+			glBufferSubData(_buffer.type, _buffer.offset, _dataSize, _data);
-+		}
- 	}
- 
- 	_buffer.offset += _dataSize;
-@@ -110,26 +132,7 @@ void BufferedDrawer::_updateRectBuffer(const graphics::Context::DrawRectParamete
- 
- 	Buffer & buffer = m_rectsBuffers.vbo;
- 	const u32 dataSize = _params.verticesCount * static_cast<u32>(sizeof(RectVertex));
--
--	if (m_glInfo.bufferStorage) {
--		_updateBuffer(buffer, _params.verticesCount, dataSize, _params.vertices);
--		return;
--	}
--
--	const u64 crc = CRC_Calculate(UINT64_MAX, _params.vertices, dataSize);
--	auto iter = m_rectBufferOffsets.find(crc);
--	if (iter != m_rectBufferOffsets.end()) {
--		buffer.pos = iter->second;
--		return;
--	}
--
--	const GLintptr prevOffset = buffer.offset;
- 	_updateBuffer(buffer, _params.verticesCount, dataSize, _params.vertices);
--	if (buffer.offset < prevOffset)
--		m_rectBufferOffsets.clear();
--
--	buffer.pos = static_cast<GLint>(buffer.offset / sizeof(RectVertex));
--	m_rectBufferOffsets[crc] = buffer.pos;
- }
- 
- 
-@@ -193,7 +196,17 @@ void BufferedDrawer::_updateTrianglesBuffers(const graphics::Context::DrawTriang
- 
- 	const u32 eboDataSize = static_cast<u32>(sizeof(GLushort)) * _params.elementsCount;
- 	Buffer & eboBuffer = m_trisBuffers.ebo;
--	_updateBuffer(eboBuffer, _params.elementsCount, eboDataSize, _params.elements);
-+	if (m_glInfo.drawElementsBaseVertex) {
-+		_updateBuffer(eboBuffer, _params.elementsCount, eboDataSize, _params.elements);
-+	} else {
-+		if (_params.elementsCount > m_rebasedElements.size())
-+			m_rebasedElements.resize(_params.elementsCount);
-+		const GLushort baseVertex = static_cast<GLushort>(vboBuffer.pos - _params.verticesCount);
-+		const GLushort * srcElements = static_cast<const GLushort*>(_params.elements);
-+		for (u32 i = 0; i < _params.elementsCount; ++i)
-+			m_rebasedElements[i] = static_cast<GLushort>(srcElements[i] + baseVertex);
-+		_updateBuffer(eboBuffer, _params.elementsCount, eboDataSize, m_rebasedElements.data());
-+	}
- }
- 
- void BufferedDrawer::drawTriangles(const graphics::Context::DrawTriangleParameters & _params)
-@@ -209,8 +222,13 @@ void BufferedDrawer::drawTriangles(const graphics::Context::DrawTriangleParamete
- 			return;
- 		}
- 
--		glDrawRangeElementsBaseVertex(GLenum(_params.mode), 0, _params.verticesCount - 1, _params.elementsCount, GL_UNSIGNED_SHORT,
--			(u16*)nullptr + m_trisBuffers.ebo.pos - _params.elementsCount, m_trisBuffers.vbo.pos - _params.verticesCount);
-+		if (m_glInfo.drawElementsBaseVertex) {
-+			glDrawRangeElementsBaseVertex(GLenum(_params.mode), 0, _params.verticesCount - 1, _params.elementsCount, GL_UNSIGNED_SHORT,
-+				(u16*)nullptr + m_trisBuffers.ebo.pos - _params.elementsCount, m_trisBuffers.vbo.pos - _params.verticesCount);
-+		} else {
-+			glDrawElements(GLenum(_params.mode), _params.elementsCount, GL_UNSIGNED_SHORT,
-+				(u16*)nullptr + m_trisBuffers.ebo.pos - _params.elementsCount);
-+		}
- 		return;
- 	}
- 
-@@ -235,8 +253,13 @@ void BufferedDrawer::drawTriangles(const graphics::Context::DrawTriangleParamete
- 	const GLint vboStartPos = m_trisBuffers.vbo.pos - _params.verticesCount;
- 	for (GLint i = 0; i < GLint(_params.elementsCount); i += 3) {
- 		glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
--		glDrawRangeElementsBaseVertex(GLenum(_params.mode), i, i + 2, 3, GL_UNSIGNED_SHORT,
--			(u16*)nullptr + eboStartPos + i, vboStartPos);
-+		if (m_glInfo.drawElementsBaseVertex) {
-+			glDrawRangeElementsBaseVertex(GLenum(_params.mode), i, i + 2, 3, GL_UNSIGNED_SHORT,
-+				(u16*)nullptr + eboStartPos + i, vboStartPos);
-+		} else {
-+			glDrawElements(GLenum(_params.mode), 3, GL_UNSIGNED_SHORT,
-+				(u16*)nullptr + eboStartPos + i);
-+		}
- 	}
- }
- 
-diff --git a/GLideN64/src/Graphics/OpenGLContext/opengl_BufferedDrawer.h b/GLideN64/src/Graphics/OpenGLContext/opengl_BufferedDrawer.h
-index 0255325..be4de30 100644
---- a/GLideN64/src/Graphics/OpenGLContext/opengl_BufferedDrawer.h
-+++ b/GLideN64/src/Graphics/OpenGLContext/opengl_BufferedDrawer.h
-@@ -74,6 +74,7 @@ namespace opengl {
- 		BuffersType m_type = BuffersType::none;
- 
- 		std::vector<Vertex> m_vertices;
-+		std::vector<GLushort> m_rebasedElements;
- 
- 		typedef std::unordered_map<u64, u32> BufferOffsets;
- 		BufferOffsets m_rectBufferOffsets;
 diff --git a/GLideN64/src/Graphics/OpenGLContext/opengl_ColorBufferReaderWithPixelBuffer.cpp b/GLideN64/src/Graphics/OpenGLContext/opengl_ColorBufferReaderWithPixelBuffer.cpp
 index ac825de..1363ce5 100644
 --- a/GLideN64/src/Graphics/OpenGLContext/opengl_ColorBufferReaderWithPixelBuffer.cpp
@@ -1291,19 +1539,185 @@ index f2508cd..16abe0d 100644
  	u32 m_curIndex;
  };
  
-diff --git a/GLideN64/src/Graphics/OpenGLContext/opengl_ContextImpl.cpp b/GLideN64/src/Graphics/OpenGLContext/opengl_ContextImpl.cpp
-index 0d80351..cc8f9ab 100644
---- a/GLideN64/src/Graphics/OpenGLContext/opengl_ContextImpl.cpp
-+++ b/GLideN64/src/Graphics/OpenGLContext/opengl_ContextImpl.cpp
-@@ -73,7 +73,7 @@ void ContextImpl::init()
+diff --git a/GLideN64/src/Graphics/OpenGLContext/opengl_TextureManipulationObjectFactory.cpp b/GLideN64/src/Graphics/OpenGLContext/opengl_TextureManipulationObjectFactory.cpp
+index 7ca2b49..88a59b5 100644
+--- a/GLideN64/src/Graphics/OpenGLContext/opengl_TextureManipulationObjectFactory.cpp
++++ b/GLideN64/src/Graphics/OpenGLContext/opengl_TextureManipulationObjectFactory.cpp
+@@ -268,43 +268,66 @@ namespace opengl {
  
- 	{
- #ifndef FORCE_UNBUFFERED_DRAWER
--		if (!m_glInfo.isGLESX || (m_glInfo.bufferStorage && m_glInfo.drawElementsBaseVertex))
-+		if (!m_glInfo.isGLES2)
- 			m_graphicsDrawer.reset(new BufferedDrawer(m_glInfo, m_cachedFunctions->getCachedVertexAttribArray(), m_cachedFunctions->getCachedBindBuffer()));
- 		else
- #endif
+ 		void setTextureParameters(const graphics::Context::TexParameters & _parameters) override
+ 		{
+-			TextureParams::const_iterator iter = m_texparams->find(u32(_parameters.handle));
++			const u32 handle = u32(_parameters.handle);
+ 			m_bind->bind(_parameters.textureUnitIndex, _parameters.target, _parameters.handle);
+ 
+-			const bool iterValid = iter != m_texparams->end();
++			TextureParams::iterator iter = m_texparams->find(handle);
++			texture_params * cached = (iter != m_texparams->end()) ? &iter->second : nullptr;
++			auto getCached = [&]() -> texture_params & {
++				if (cached == nullptr) {
++					auto res = m_texparams->emplace(handle, texture_params{ 0, 0, 0, 0, -1, -1.0f });
++					cached = &res.first->second;
++				}
++				return *cached;
++			};
++
+ 			const GLenum target(_parameters.target);
+-			if (_parameters.magFilter.isValid() && !(iterValid && iter->second.magFilter == GLint(_parameters.magFilter))) {
+-				glTexParameteri(target, GL_TEXTURE_MAG_FILTER, GLint(_parameters.magFilter));
+-				(*m_texparams)[u32(_parameters.handle)].magFilter = GLint(_parameters.magFilter);
++			if (_parameters.magFilter.isValid() && !(cached != nullptr && cached->magFilter == GLint(_parameters.magFilter))) {
++				const GLint val = GLint(_parameters.magFilter);
++				glTexParameteri(target, GL_TEXTURE_MAG_FILTER, val);
++				getCached().magFilter = val;
+ 			}
+-			if (_parameters.minFilter.isValid() && !(iterValid && iter->second.minFilter == GLint(_parameters.minFilter))) {
+-				glTexParameteri(target, GL_TEXTURE_MIN_FILTER, GLint(_parameters.minFilter));
+-				(*m_texparams)[u32(_parameters.handle)].minFilter = GLint(_parameters.minFilter);
++			if (_parameters.minFilter.isValid() && !(cached != nullptr && cached->minFilter == GLint(_parameters.minFilter))) {
++				const GLint val = GLint(_parameters.minFilter);
++				glTexParameteri(target, GL_TEXTURE_MIN_FILTER, val);
++				getCached().minFilter = val;
+ 			}
+-			
+-#if !defined(IOS) && !defined(EMSCRIPTEN)
+-			if (_parameters.wrapS.isValid() && !(iterValid && iter->second.wrapS == GLint(_parameters.wrapS))) {
+-				glTexParameteri(target, GL_TEXTURE_WRAP_S, GLint(_parameters.wrapS));
+-				(*m_texparams)[u32(_parameters.handle)].wrapS = GLint(_parameters.wrapS);
+-			}
+-			if (_parameters.wrapT.isValid() && !(iterValid && iter->second.wrapT == GLint(_parameters.wrapT))) {
+-				glTexParameteri(target, GL_TEXTURE_WRAP_T, GLint(_parameters.wrapT));
+-				(*m_texparams)[u32(_parameters.handle)].wrapT = GLint(_parameters.wrapT);
++
++#if !defined(EMSCRIPTEN)
++			if (m_supportMipmapLevel) {
++				if (_parameters.wrapS.isValid() && !(cached != nullptr && cached->wrapS == GLint(_parameters.wrapS))) {
++					const GLint val = GLint(_parameters.wrapS);
++					glTexParameteri(target, GL_TEXTURE_WRAP_S, val);
++					getCached().wrapS = val;
++				}
++				if (_parameters.wrapT.isValid() && !(cached != nullptr && cached->wrapT == GLint(_parameters.wrapT))) {
++					const GLint val = GLint(_parameters.wrapT);
++					glTexParameteri(target, GL_TEXTURE_WRAP_T, val);
++					getCached().wrapT = val;
++				}
++			} else
++#endif // !EMSCRIPTEN
++			if (target == GL_TEXTURE_2D) {
++				// GLES2 & Emscripten only support NPOT textures with GL_CLAMP_TO_EDGE
++				const GLint clampWrap = GLint(graphics::textureParameters::WRAP_CLAMP_TO_EDGE);
++				if (!(cached != nullptr && cached->wrapS == clampWrap)) {
++					glTexParameteri(target, GL_TEXTURE_WRAP_S, clampWrap);
++					getCached().wrapS = clampWrap;
++				}
++				if (!(cached != nullptr && cached->wrapT == clampWrap)) {
++					glTexParameteri(target, GL_TEXTURE_WRAP_T, clampWrap);
++					getCached().wrapT = clampWrap;
++				}
+ 			}
+-#else // !IOS && !EMSCRIPTEN
+-			// HACK: Emscripten & IOS only support NPOT textures for GL_CLAMP_TO_EDGE
+-			glTexParameteri(target, GL_TEXTURE_WRAP_S, GLint(graphics::textureParameters::WRAP_CLAMP_TO_EDGE));
+-			(*m_texparams)[u32(_parameters.handle)].wrapS = GLint(graphics::textureParameters::WRAP_CLAMP_TO_EDGE);
+-			glTexParameteri(target, GL_TEXTURE_WRAP_T, GLint(graphics::textureParameters::WRAP_CLAMP_TO_EDGE));
+-			(*m_texparams)[u32(_parameters.handle)].wrapT = GLint(graphics::textureParameters::WRAP_CLAMP_TO_EDGE);
+-#endif // IOS || EMSCRIPTEN
+-			if (m_supportMipmapLevel && _parameters.maxMipmapLevel.isValid() && !(iterValid && iter->second.maxMipmapLevel == GLint(_parameters.maxMipmapLevel))) {
+-				glTexParameteri(target, GL_TEXTURE_MAX_LEVEL, GLint(_parameters.maxMipmapLevel));
+-				(*m_texparams)[u32(_parameters.handle)].maxMipmapLevel = GLint(_parameters.maxMipmapLevel);
++			if (m_supportMipmapLevel && _parameters.maxMipmapLevel.isValid() && !(cached != nullptr && cached->maxMipmapLevel == GLint(_parameters.maxMipmapLevel))) {
++				const GLint val = GLint(_parameters.maxMipmapLevel);
++				glTexParameteri(target, GL_TEXTURE_MAX_LEVEL, val);
++				getCached().maxMipmapLevel = val;
+ 			}
+-			if (_parameters.maxAnisotropy.isValid() && !(iterValid && iter->second.maxAnisotropy == GLfloat(_parameters.maxAnisotropy))) {
+-				glTexParameterf(target, GL_TEXTURE_MAX_ANISOTROPY_EXT, GLfloat(_parameters.maxAnisotropy));
+-				(*m_texparams)[u32(_parameters.handle)].maxAnisotropy = GLfloat(_parameters.maxAnisotropy);
++			if (_parameters.maxAnisotropy.isValid() && !(cached != nullptr && cached->maxAnisotropy == GLfloat(_parameters.maxAnisotropy))) {
++				const GLfloat val = GLfloat(_parameters.maxAnisotropy);
++				glTexParameterf(target, GL_TEXTURE_MAX_ANISOTROPY_EXT, val);
++				getCached().maxAnisotropy = val;
+ 			}
+ 		}
+ 
+diff --git a/GLideN64/src/Graphics/OpenGLContext/opengl_UnbufferedDrawer.cpp b/GLideN64/src/Graphics/OpenGLContext/opengl_UnbufferedDrawer.cpp
+index 0737b9e..c810963 100644
+--- a/GLideN64/src/Graphics/OpenGLContext/opengl_UnbufferedDrawer.cpp
++++ b/GLideN64/src/Graphics/OpenGLContext/opengl_UnbufferedDrawer.cpp
+@@ -85,11 +85,14 @@ void UnbufferedDrawer::drawTriangles(const graphics::Context::DrawTriangleParame
+ 	if (isHWLightingAllowed())
+ 		glVertexAttrib1f(triangleAttrib::numlights, GLfloat(_params.vertices[0].HWLight));
+ 
+-	m_cachedAttribArray->enableVertexAttribArray(rectAttrib::position, false);
+-	m_cachedAttribArray->enableVertexAttribArray(rectAttrib::texcoord0, false);
+-	m_cachedAttribArray->enableVertexAttribArray(rectAttrib::texcoord1, false);
+-	if (m_useCoverage)
+-		m_cachedAttribArray->enableVertexAttribArray(rectAttrib::barycoords, false);
++	if (m_lastMode != DrawMode::Triangles) {
++		m_cachedAttribArray->enableVertexAttribArray(rectAttrib::position, false);
++		m_cachedAttribArray->enableVertexAttribArray(rectAttrib::texcoord0, false);
++		m_cachedAttribArray->enableVertexAttribArray(rectAttrib::texcoord1, false);
++		if (m_useCoverage)
++			m_cachedAttribArray->enableVertexAttribArray(rectAttrib::barycoords, false);
++		m_lastMode = DrawMode::Triangles;
++	}
+ 
+ 	if (config.frameBufferEmulation.N64DepthCompare != Config::dcCompatible) {
+ 		if (_params.elements == nullptr) {
+@@ -155,12 +158,15 @@ void UnbufferedDrawer::drawRects(const graphics::Context::DrawRectParameters & _
+ 			glVertexAttribPointer(rectAttrib::barycoords, 2, GL_FLOAT, GL_FALSE, sizeof(RectVertex), ptr);
+ 	}
+ 
+-	m_cachedAttribArray->enableVertexAttribArray(triangleAttrib::position, false);
+-	m_cachedAttribArray->enableVertexAttribArray(triangleAttrib::color, false);
+-	m_cachedAttribArray->enableVertexAttribArray(triangleAttrib::texcoord, false);
+-	m_cachedAttribArray->enableVertexAttribArray(triangleAttrib::modify, false);
+-	if (m_useCoverage)
+-		m_cachedAttribArray->enableVertexAttribArray(triangleAttrib::barycoords, false);
++	if (m_lastMode != DrawMode::Rects) {
++		m_cachedAttribArray->enableVertexAttribArray(triangleAttrib::position, false);
++		m_cachedAttribArray->enableVertexAttribArray(triangleAttrib::color, false);
++		m_cachedAttribArray->enableVertexAttribArray(triangleAttrib::texcoord, false);
++		m_cachedAttribArray->enableVertexAttribArray(triangleAttrib::modify, false);
++		if (m_useCoverage)
++			m_cachedAttribArray->enableVertexAttribArray(triangleAttrib::barycoords, false);
++		m_lastMode = DrawMode::Rects;
++	}
+ 
+ 	glDrawArrays(GLenum(_params.mode), 0, _params.verticesCount);
+ }
+@@ -192,6 +198,7 @@ void UnbufferedDrawer::drawLine(f32 _width, SPVertex * _vertices)
+ 	m_cachedAttribArray->enableVertexAttribArray(rectAttrib::position, false);
+ 	m_cachedAttribArray->enableVertexAttribArray(rectAttrib::texcoord0, false);
+ 	m_cachedAttribArray->enableVertexAttribArray(rectAttrib::texcoord1, false);
++	m_lastMode = DrawMode::Line;
+ 
+ 	glLineWidth(_width);
+ 	glDrawArrays(GL_LINES, 0, 2);
+diff --git a/GLideN64/src/Graphics/OpenGLContext/opengl_UnbufferedDrawer.h b/GLideN64/src/Graphics/OpenGLContext/opengl_UnbufferedDrawer.h
+index 547cb83..1cfa0d3 100644
+--- a/GLideN64/src/Graphics/OpenGLContext/opengl_UnbufferedDrawer.h
++++ b/GLideN64/src/Graphics/OpenGLContext/opengl_UnbufferedDrawer.h
+@@ -19,11 +19,19 @@ namespace opengl {
+ 		void drawLine(f32 _width, SPVertex * _vertices) override;
+ 
+ 	private:
++		enum class DrawMode {
++			None,
++			Triangles,
++			Rects,
++			Line
++		};
++
+ 		bool _updateAttribPointer(u32 _index, const void * _ptr);
+ 
+ 		const GLInfo & m_glInfo;
+ 		CachedVertexAttribArray * m_cachedAttribArray;
+ 		std::array<const void*, MaxAttribIndex> m_attribsData;
++		DrawMode m_lastMode = DrawMode::None;
+ 		bool m_useCoverage = false;
+ 	};
+ 
 diff --git a/GLideN64/src/PostProcessor.cpp b/GLideN64/src/PostProcessor.cpp
 index d625d76..4c36195 100644
 --- a/GLideN64/src/PostProcessor.cpp
@@ -1605,6 +2019,122 @@ index ae6ada6..5e3d833 100644
  			}
  		}
  	}
+diff --git a/GLideN64/src/Textures.cpp b/GLideN64/src/Textures.cpp
+index abfdaa3..dce6067 100644
+--- a/GLideN64/src/Textures.cpp
++++ b/GLideN64/src/Textures.cpp
+@@ -1919,6 +1919,39 @@ void TextureCache::activateTexture(u32 _t, CachedTexture *_pTexture)
+ 				_pTexture->mirrorS ? textureParameters::WRAP_MIRRORED_REPEAT : textureParameters::WRAP_REPEAT;
+ 			params.wrapT = _pTexture->clampT ? textureParameters::WRAP_CLAMP_TO_EDGE :
+ 				_pTexture->mirrorT ? textureParameters::WRAP_MIRRORED_REPEAT : textureParameters::WRAP_REPEAT;
++		} else {
++			if (_t < 2 &&
++				_pTexture->isNormalCacheTex &&
++				_pTexture->frameBufferTexture == CachedTexture::fbNone &&
++				_pTexture->max_level == 0 &&
++				_pTexture->mipmapAtlasWidth == 0 &&
++				_pTexture->mipmapAtlasHeight == 0 &&
++				config.video.multisampling == 0 &&
++				config.texture.bilinearMode == BILINEAR_STANDARD &&
++				config.texture.enableHalosRemoval == 0 &&
++				gDP.otherMode.cycleType < G_CYC_COPY &&
++				gSP.textureTile[_t] != nullptr &&
++				gSP.textureTile[_t]->textureMode == TEXTUREMODE_NORMAL &&
++				currentCombiner() != nullptr &&
++				!currentCombiner()->usesLOD())
++			{
++				const bool bLinear = (gDP.otherMode.textureFilter != G_TF_POINT);
++				const TextureParam filter = bLinear ? textureParameters::FILTER_LINEAR : textureParameters::FILTER_NEAREST;
++				params.minFilter = filter;
++				params.magFilter = filter;
++				const gDPTile * pTile = gSP.textureTile[_t];
++				const u8 wrapSCode = (pTile->masks == 0) ? 1u : (pTile->mirrors ? 3u : 2u);
++				const u8 wrapTCode = (pTile->maskt == 0) ? 1u : (pTile->mirrort ? 3u : 2u);
++				params.wrapS = (wrapSCode == 1u) ? textureParameters::WRAP_CLAMP_TO_EDGE :
++					(wrapSCode == 3u) ? textureParameters::WRAP_MIRRORED_REPEAT : textureParameters::WRAP_REPEAT;
++				params.wrapT = (wrapTCode == 1u) ? textureParameters::WRAP_CLAMP_TO_EDGE :
++					(wrapTCode == 3u) ? textureParameters::WRAP_MIRRORED_REPEAT : textureParameters::WRAP_REPEAT;
++				_pTexture->hwFilterState = bLinear ? 2u : 1u;
++				_pTexture->hwWrapS = wrapSCode;
++				_pTexture->hwWrapT = wrapTCode;
++			} else {
++				_pTexture->hwFilterState = 1u;
++			}
+ 		}
+ 
+ 		if (config.texture.anisotropy != 0) {
+@@ -1938,6 +1971,40 @@ void TextureCache::activateTexture(u32 _t, CachedTexture *_pTexture)
+ 	current[_t] = _pTexture;
+ }
+ 
++void TextureCache::syncHardwareTexParams(u32 _t, bool _linear, u8 _wrapSCode, u8 _wrapTCode)
++{
++	if (_t >= 2)
++		return;
++	CachedTexture * pTexture = current[_t];
++	if (pTexture == nullptr)
++		return;
++	const u8 wantFilter = _linear ? 2u : 1u;
++	if (pTexture->hwFilterState == wantFilter && pTexture->hwWrapS == _wrapSCode && pTexture->hwWrapT == _wrapTCode)
++		return;
++
++	Context::TexParameters params;
++	params.handle = pTexture->name;
++	params.target = textureTarget::TEXTURE_2D;
++	params.textureUnitIndex = textureIndices::Tex[_t];
++	if (pTexture->hwFilterState != wantFilter) {
++		const TextureParam filter = _linear ? textureParameters::FILTER_LINEAR : textureParameters::FILTER_NEAREST;
++		params.minFilter = filter;
++		params.magFilter = filter;
++		pTexture->hwFilterState = wantFilter;
++	}
++	if (pTexture->hwWrapS != _wrapSCode) {
++		params.wrapS = (_wrapSCode == 1u) ? textureParameters::WRAP_CLAMP_TO_EDGE :
++			(_wrapSCode == 3u) ? textureParameters::WRAP_MIRRORED_REPEAT : textureParameters::WRAP_REPEAT;
++		pTexture->hwWrapS = _wrapSCode;
++	}
++	if (pTexture->hwWrapT != _wrapTCode) {
++		params.wrapT = (_wrapTCode == 1u) ? textureParameters::WRAP_CLAMP_TO_EDGE :
++			(_wrapTCode == 3u) ? textureParameters::WRAP_MIRRORED_REPEAT : textureParameters::WRAP_REPEAT;
++		pTexture->hwWrapT = _wrapTCode;
++	}
++	gfxContext.setTextureParameters(params);
++}
++
+ void TextureCache::activateDummy(u32 _t)
+ {
+ 	Context::TexParameters params;
+@@ -2171,6 +2238,7 @@ void TextureCache::update(u32 _t)
+ 	pCurrent->line = pTile->line;
+ 	pCurrent->tMem = pTile->tmem;
+ 	pCurrent->frameBufferTexture = CachedTexture::fbNone;
++	pCurrent->isNormalCacheTex = true;
+ 
+ 	pCurrent->scaleS = 1.0f / (pCurrent->maskS ? f32(pow2(pCurrent->width)) : f32(pCurrent->width));
+ 	pCurrent->scaleT = 1.0f / (pCurrent->maskT ? f32(pow2(pCurrent->height)) : f32(pCurrent->height));
+diff --git a/GLideN64/src/Textures.h b/GLideN64/src/Textures.h
+index 9a2b8ab..7b4ea0a 100644
+--- a/GLideN64/src/Textures.h
++++ b/GLideN64/src/Textures.h
+@@ -51,6 +51,10 @@ struct CachedTexture
+ 		fbMultiSample = 2
+ 	} frameBufferTexture;
+ 	bool bHDTexture;
++	bool isNormalCacheTex = false;
++	u8 hwFilterState = 0; // 0=unset, 1=nearest, 2=linear
++	u8 hwWrapS = 0;       // 0=unset, 1=clamp, 2=repeat, 3=mirror
++	u8 hwWrapT = 0;       // 0=unset, 1=clamp, 2=repeat, 3=mirror
+ };
+ 
+ struct TextureCache
+@@ -63,6 +67,7 @@ struct TextureCache
+ 	CachedTexture * addFrameBufferTexture(graphics::Parameter _target);
+ 	void removeFrameBufferTexture(CachedTexture * _pTexture);
+ 	void activateTexture(u32 _t, CachedTexture *_pTexture);
++	void syncHardwareTexParams(u32 _t, bool _linear, u8 _wrapSCode, u8 _wrapTCode);
+ 	void activateDummy(u32 _t);
+ 	void activateMSDummy(u32 _t);
+ 	void update(u32 _t);
 diff --git a/Makefile b/Makefile
 index 2443f80..9284788 100644
 --- a/Makefile
@@ -1729,7 +2259,7 @@ index 15a490f..2c571e5 100644
  
  #ifdef __APPLE__
 diff --git a/libretro-common/glsm/glsm.c b/libretro-common/glsm/glsm.c
-index b3e8c60..4e4acbc 100644
+index b3e8c60..59d3a97 100644
 --- a/libretro-common/glsm/glsm.c
 +++ b/libretro-common/glsm/glsm.c
 @@ -51,8 +51,9 @@ PFNGLCOPYIMAGESUBDATAPROC m_glCopyImageSubData;
@@ -1740,7 +2270,7 @@ index b3e8c60..4e4acbc 100644
 -#define MAX_UNIFORMS 1024
 +#define MAX_FRAMEBUFFERS 4096
 +#define MAX_UNIFORM_PROGRAMS 2048
-+#define MAX_UNIFORM_LOCS 64
++#define MAX_UNIFORM_LOCS 128
  
  #if 0
  extern retro_log_printf_t log_cb;
@@ -1823,7 +2353,131 @@ index b3e8c60..4e4acbc 100644
  
  static GLenum active_texture;
  static int window_first = 0;
-@@ -961,6 +1005,8 @@ void rglLinkProgram(GLuint program)
+@@ -497,7 +541,6 @@ void rglClearDepth(GLdouble depth)
+ #ifdef GLSM_DEBUG
+    log_cb(RETRO_LOG_INFO, "glClearDepth.\n");
+ #endif
+-   glsm_ctl(GLSM_CTL_IMM_VBO_DRAW, NULL);
+ #ifdef HAVE_OPENGLES
+    glClearDepthf(depth);
+ #else
+@@ -561,7 +604,6 @@ void rglFrontFace(GLenum mode)
+ #ifdef GLSM_DEBUG
+    log_cb(RETRO_LOG_INFO, "glFrontFace.\n");
+ #endif
+-   glsm_ctl(GLSM_CTL_IMM_VBO_DRAW, NULL);
+    gl_state.frontface.used = true;
+    if (gl_state.frontface.mode != mode) {
+       glFrontFace(mode);
+@@ -579,7 +621,6 @@ void rglDepthFunc(GLenum func)
+ #ifdef GLSM_DEBUG
+    log_cb(RETRO_LOG_INFO, "glDepthFunc.\n");
+ #endif
+-   glsm_ctl(GLSM_CTL_IMM_VBO_DRAW, NULL);
+    gl_state.depthfunc.used = true;
+    if (gl_state.depthfunc.func != func) {
+       glDepthFunc(func);
+@@ -598,7 +639,6 @@ void rglColorMask(GLboolean red, GLboolean green,
+ #ifdef GLSM_DEBUG
+    log_cb(RETRO_LOG_INFO, "glColorMask.\n");
+ #endif
+-   glsm_ctl(GLSM_CTL_IMM_VBO_DRAW, NULL);
+    gl_state.colormask.used  = true;
+    if (gl_state.colormask.red != red || gl_state.colormask.green != green || gl_state.colormask.blue != blue || gl_state.colormask.alpha != alpha) {
+        glColorMask(red, green, blue, alpha);
+@@ -619,7 +659,6 @@ void rglCullFace(GLenum mode)
+ #ifdef GLSM_DEBUG
+    log_cb(RETRO_LOG_INFO, "glCullFace.\n");
+ #endif
+-   glsm_ctl(GLSM_CTL_IMM_VBO_DRAW, NULL);
+    if (gl_state.cullface.mode != mode) {
+       glCullFace(mode);
+       gl_state.cullface.mode = mode;
+@@ -688,7 +727,6 @@ void rglClearColor(GLclampf red, GLclampf green,
+ #ifdef GLSM_DEBUG
+    log_cb(RETRO_LOG_INFO, "glClearColor.\n");
+ #endif
+-   glsm_ctl(GLSM_CTL_IMM_VBO_DRAW, NULL);
+    if (gl_state.clear_color.r != red || gl_state.clear_color.g != green || gl_state.clear_color.b != blue || gl_state.clear_color.a != alpha) {
+       glClearColor(red, green, blue, alpha);
+       gl_state.clear_color.r = red;
+@@ -708,7 +746,6 @@ void rglScissor(GLint x, GLint y, GLsizei width, GLsizei height)
+ #ifdef GLSM_DEBUG
+    log_cb(RETRO_LOG_INFO, "glScissor.\n");
+ #endif
+-   glsm_ctl(GLSM_CTL_IMM_VBO_DRAW, NULL);
+    gl_state.scissor.used = true;
+    if (gl_state.scissor.x != x || gl_state.scissor.y != y || gl_state.scissor.w != width || gl_state.scissor.h != height) {
+       glScissor(x, y, width, height);
+@@ -729,7 +766,6 @@ void rglViewport(GLint x, GLint y, GLsizei width, GLsizei height)
+ #ifdef GLSM_DEBUG
+    log_cb(RETRO_LOG_INFO, "glViewport.\n");
+ #endif
+-   glsm_ctl(GLSM_CTL_IMM_VBO_DRAW, NULL);
+ 
+    if (gl_state.viewport.x != x || gl_state.viewport.y != y || gl_state.viewport.w != width || gl_state.viewport.h != height) {
+       glViewport(x, y, width, height);
+@@ -764,7 +800,6 @@ void rglBlendFuncSeparate(GLenum srcRGB, GLenum dstRGB, GLenum srcAlpha, GLenum
+ #ifdef GLSM_DEBUG
+    log_cb(RETRO_LOG_INFO, "glBlendFuncSeparate.\n");
+ #endif
+-   glsm_ctl(GLSM_CTL_IMM_VBO_DRAW, NULL);
+    gl_state.blendfunc_separate.used     = true;
+    gl_state.blendfunc_separate.srcRGB   = srcRGB;
+    gl_state.blendfunc_separate.dstRGB   = dstRGB;
+@@ -784,9 +819,7 @@ void rglActiveTexture(GLenum texture)
+ #ifdef GLSM_DEBUG
+    log_cb(RETRO_LOG_INFO, "glActiveTexture. %x\n", texture);
+ #endif
+-   glsm_ctl(GLSM_CTL_IMM_VBO_DRAW, NULL);
+    if (active_texture != texture - GL_TEXTURE0) {
+-      bindFBO(GL_FRAMEBUFFER);
+       glActiveTexture(texture);
+       active_texture = texture - GL_TEXTURE0;
+    }
+@@ -802,9 +835,7 @@ void rglBindTexture(GLenum target, GLuint texture)
+ #ifdef GLSM_DEBUG
+    log_cb(RETRO_LOG_INFO, "glBindTexture. %x, %x\n", target, texture);
+ #endif
+-   glsm_ctl(GLSM_CTL_IMM_VBO_DRAW, NULL);
+    if (gl_state.bind_textures.ids[active_texture] != texture || gl_state.bind_textures.target[active_texture] != target) {
+-      bindFBO(GL_FRAMEBUFFER);
+       glBindTexture(target, texture);
+       gl_state.bind_textures.ids[active_texture] = texture;
+       gl_state.bind_textures.target[active_texture] = target;
+@@ -821,7 +852,6 @@ void rglDisable(GLenum cap)
+ #ifdef GLSM_DEBUG
+    log_cb(RETRO_LOG_INFO, "glDisable. %x\n", cap);
+ #endif
+-   glsm_ctl(GLSM_CTL_IMM_VBO_DRAW, NULL);
+    if (gl_state.cap_state[cap] != 0) {
+       glDisable(gl_state.cap_translate[cap]);
+       gl_state.cap_state[cap] = 0;
+@@ -838,7 +868,6 @@ void rglEnable(GLenum cap)
+ #ifdef GLSM_DEBUG
+    log_cb(RETRO_LOG_INFO, "glEnable. %x\n", cap);
+ #endif
+-   glsm_ctl(GLSM_CTL_IMM_VBO_DRAW, NULL);
+    if (gl_state.cap_state[cap] != 1) {
+       glEnable(gl_state.cap_translate[cap]);
+       gl_state.cap_state[cap] = 1;
+@@ -856,7 +885,6 @@ void rglUseProgram(GLuint program)
+ #ifdef GLSM_DEBUG
+    log_cb(RETRO_LOG_INFO, "glUseProgram.\n");
+ #endif
+-   glsm_ctl(GLSM_CTL_IMM_VBO_DRAW, NULL);
+ 
+    if(gl_state.program != program)
+    {
+@@ -875,7 +903,6 @@ void rglDepthMask(GLboolean flag)
+ #ifdef GLSM_DEBUG
+    log_cb(RETRO_LOG_INFO, "glDepthMask.\n");
+ #endif
+-   glsm_ctl(GLSM_CTL_IMM_VBO_DRAW, NULL);
+    glDepthMask(flag);
+    gl_state.depthmask.used = true;
+    gl_state.depthmask.mask = flag;
+@@ -961,6 +988,8 @@ void rglLinkProgram(GLuint program)
  #ifdef GLSM_DEBUG
     log_cb(RETRO_LOG_INFO, "glLinkProgram.\n");
  #endif
@@ -1832,7 +2486,7 @@ index b3e8c60..4e4acbc 100644
     glLinkProgram(program);
  }
  
-@@ -986,22 +1032,28 @@ void rglFramebufferTexture2D(GLenum target, GLenum attachment,
+@@ -986,22 +1015,28 @@ void rglFramebufferTexture2D(GLenum target, GLenum attachment,
     else if (target == GL_READ_FRAMEBUFFER)
        type = 1;
  #endif
@@ -1867,7 +2521,7 @@ index b3e8c60..4e4acbc 100644
     } else {
        bindFBO(target);
        glFramebufferTexture2D(target, attachment, textarget, texture, level);
-@@ -1091,13 +1143,14 @@ void rglDeleteTextures(GLsizei n, const GLuint *textures)
+@@ -1091,13 +1126,14 @@ void rglDeleteTextures(GLsizei n, const GLuint *textures)
  #ifdef GLSM_DEBUG
     log_cb(RETRO_LOG_INFO, "glDeleteTextures.\n");
  #endif
@@ -1884,7 +2538,7 @@ index b3e8c60..4e4acbc 100644
           if (framebuffers[p] != NULL) {
              if (framebuffers[p]->color_attachment == textures[i])
                 framebuffers[p]->color_attachment = 0;
-@@ -1219,22 +1272,28 @@ void rglFramebufferRenderbuffer(GLenum target, GLenum attachment,
+@@ -1219,22 +1255,28 @@ void rglFramebufferRenderbuffer(GLenum target, GLenum attachment,
     else if (target == GL_READ_FRAMEBUFFER)
        type = 1;
  #endif
@@ -1919,7 +2573,7 @@ index b3e8c60..4e4acbc 100644
     } else {
        bindFBO(target);
        glFramebufferRenderbuffer(target, attachment, renderbuffertarget, renderbuffer);
-@@ -1666,9 +1725,8 @@ GLuint rglCreateProgram(void)
+@@ -1666,9 +1708,8 @@ GLuint rglCreateProgram(void)
     log_cb(RETRO_LOG_INFO, "glCreateProgram.\n");
  #endif
     GLuint temp = glCreateProgram();
@@ -1931,7 +2585,15 @@ index b3e8c60..4e4acbc 100644
     return temp;
  }
  
-@@ -1893,6 +1951,10 @@ void rglDeleteProgram(GLuint program)
+@@ -1763,7 +1804,6 @@ void rglEnableVertexAttribArray(GLuint index)
+ #ifdef GLSM_DEBUG
+    log_cb(RETRO_LOG_INFO, "glEnableVertexAttribArray.\n");
+ #endif
+-   glsm_ctl(GLSM_CTL_IMM_VBO_DRAW, NULL);
+    gl_state.vertex_attrib_pointer.enabled[index] = 1;
+    glEnableVertexAttribArray(index);
+ }
+@@ -1893,6 +1933,10 @@ void rglDeleteProgram(GLuint program)
  #ifdef GLSM_DEBUG
     log_cb(RETRO_LOG_INFO, "glDeleteProgram.\n");
  #endif
@@ -1942,7 +2604,7 @@ index b3e8c60..4e4acbc 100644
     if (!resetting_context)
        glDeleteProgram(program);
  }
-@@ -1965,9 +2027,13 @@ void rglUniform1f(GLint location, GLfloat v0)
+@@ -1965,9 +2009,13 @@ void rglUniform1f(GLint location, GLfloat v0)
  #ifdef GLSM_DEBUG
     log_cb(RETRO_LOG_INFO, "glUniform1f.\n");
  #endif
@@ -1958,7 +2620,7 @@ index b3e8c60..4e4acbc 100644
     }
  }
  
-@@ -1982,10 +2048,19 @@ void rglUniform1fv(GLint location,  GLsizei count,  const GLfloat *value)
+@@ -1982,10 +2030,19 @@ void rglUniform1fv(GLint location,  GLsizei count,  const GLfloat *value)
  #ifdef GLSM_DEBUG
     log_cb(RETRO_LOG_INFO, "glUniform1fv.\n");
  #endif
@@ -1981,7 +2643,7 @@ index b3e8c60..4e4acbc 100644
  }
  
  /*
-@@ -1999,10 +2074,19 @@ void rglUniform1iv(GLint location,  GLsizei count,  const GLint *value)
+@@ -1999,10 +2056,19 @@ void rglUniform1iv(GLint location,  GLsizei count,  const GLint *value)
  #ifdef GLSM_DEBUG
     log_cb(RETRO_LOG_INFO, "glUniform1iv.\n");
  #endif
@@ -2004,7 +2666,7 @@ index b3e8c60..4e4acbc 100644
  }
  
  void rglClearBufferfv( 	GLenum buffer,
-@@ -2013,7 +2097,7 @@ void rglClearBufferfv( 	GLenum buffer,
+@@ -2013,7 +2079,7 @@ void rglClearBufferfv( 	GLenum buffer,
     log_cb(RETRO_LOG_INFO, "glClearBufferfv.\n");
  #endif
     bindFBO(GL_FRAMEBUFFER);
@@ -2013,7 +2675,7 @@ index b3e8c60..4e4acbc 100644
     glClearBufferfv(buffer, drawBuffer, value);
  #endif
  }
-@@ -2039,7 +2123,7 @@ const GLubyte* rglGetStringi(GLenum name, GLuint index)
+@@ -2039,7 +2105,7 @@ const GLubyte* rglGetStringi(GLenum name, GLuint index)
  #ifdef GLSM_DEBUG
     log_cb(RETRO_LOG_INFO, "glGetString.\n");
  #endif
@@ -2022,7 +2684,7 @@ index b3e8c60..4e4acbc 100644
     return glGetStringi(name, index);
  #else
     return NULL;
-@@ -2054,7 +2138,7 @@ void rglClearBufferfi( 	GLenum buffer,
+@@ -2054,7 +2120,7 @@ void rglClearBufferfi( 	GLenum buffer,
  #ifdef GLSM_DEBUG
     log_cb(RETRO_LOG_INFO, "glClearBufferfi.\n");
  #endif
@@ -2031,7 +2693,7 @@ index b3e8c60..4e4acbc 100644
     glClearBufferfi(buffer, drawBuffer, depth, stencil);
  #endif
  }
-@@ -2074,7 +2158,7 @@ void rglRenderbufferStorageMultisample( 	GLenum target,
+@@ -2074,7 +2140,7 @@ void rglRenderbufferStorageMultisample( 	GLenum target,
  #ifdef GLSM_DEBUG
     log_cb(RETRO_LOG_INFO, "glRenderbufferStorageMultisample.\n");
  #endif
@@ -2040,7 +2702,7 @@ index b3e8c60..4e4acbc 100644
     glRenderbufferStorageMultisample(target, samples, internalformat, width, height);
  #endif
  }
-@@ -2090,9 +2174,13 @@ void rglUniform1i(GLint location, GLint v0)
+@@ -2090,9 +2156,13 @@ void rglUniform1i(GLint location, GLint v0)
  #ifdef GLSM_DEBUG
     log_cb(RETRO_LOG_INFO, "glUniform1i.\n");
  #endif
@@ -2056,7 +2718,7 @@ index b3e8c60..4e4acbc 100644
     }
  }
  
-@@ -2107,10 +2195,14 @@ void rglUniform2f(GLint location, GLfloat v0, GLfloat v1)
+@@ -2107,10 +2177,14 @@ void rglUniform2f(GLint location, GLfloat v0, GLfloat v1)
  #ifdef GLSM_DEBUG
     log_cb(RETRO_LOG_INFO, "glUniform2f.\n");
  #endif
@@ -2074,7 +2736,7 @@ index b3e8c60..4e4acbc 100644
     }
  }
  
-@@ -2125,10 +2217,14 @@ void rglUniform2i(GLint location, GLint v0, GLint v1)
+@@ -2125,10 +2199,14 @@ void rglUniform2i(GLint location, GLint v0, GLint v1)
  #ifdef GLSM_DEBUG
     log_cb(RETRO_LOG_INFO, "glUniform2i.\n");
  #endif
@@ -2092,7 +2754,7 @@ index b3e8c60..4e4acbc 100644
     }
  }
  
-@@ -2143,11 +2239,20 @@ void rglUniform2fv(GLint location, GLsizei count, const GLfloat *value)
+@@ -2143,11 +2221,20 @@ void rglUniform2fv(GLint location, GLsizei count, const GLfloat *value)
  #ifdef GLSM_DEBUG
     log_cb(RETRO_LOG_INFO, "glUniform2fv.\n");
  #endif
@@ -2117,7 +2779,7 @@ index b3e8c60..4e4acbc 100644
  }
  
  /*
-@@ -2161,11 +2266,15 @@ void rglUniform3f(GLint location, GLfloat v0, GLfloat v1, GLfloat v2)
+@@ -2161,11 +2248,15 @@ void rglUniform3f(GLint location, GLfloat v0, GLfloat v1, GLfloat v2)
  #ifdef GLSM_DEBUG
     log_cb(RETRO_LOG_INFO, "glUniform3f.\n");
  #endif
@@ -2137,7 +2799,7 @@ index b3e8c60..4e4acbc 100644
     }
  }
  
-@@ -2180,12 +2289,21 @@ void rglUniform3fv(GLint location, GLsizei count, const GLfloat *value)
+@@ -2180,12 +2271,21 @@ void rglUniform3fv(GLint location, GLsizei count, const GLfloat *value)
  #ifdef GLSM_DEBUG
     log_cb(RETRO_LOG_INFO, "glUniform3fv.\n");
  #endif
@@ -2164,7 +2826,7 @@ index b3e8c60..4e4acbc 100644
  }
  
  /*
-@@ -2199,12 +2317,16 @@ void rglUniform4i(GLint location, GLint v0, GLint v1, GLint v2, GLint v3)
+@@ -2199,12 +2299,16 @@ void rglUniform4i(GLint location, GLint v0, GLint v1, GLint v2, GLint v3)
  #ifdef GLSM_DEBUG
     log_cb(RETRO_LOG_INFO, "glUniform4i.\n");
  #endif
@@ -2186,7 +2848,7 @@ index b3e8c60..4e4acbc 100644
     }
  }
  
-@@ -2219,12 +2341,16 @@ void rglUniform4f(GLint location, GLfloat v0, GLfloat v1, GLfloat v2, GLfloat v3
+@@ -2219,12 +2323,16 @@ void rglUniform4f(GLint location, GLfloat v0, GLfloat v1, GLfloat v2, GLfloat v3
  #ifdef GLSM_DEBUG
     log_cb(RETRO_LOG_INFO, "glUniform4f.\n");
  #endif
@@ -2208,7 +2870,7 @@ index b3e8c60..4e4acbc 100644
     }
  }
  
-@@ -2239,13 +2365,22 @@ void rglUniform4fv(GLint location, GLsizei count, const GLfloat *value)
+@@ -2239,13 +2347,22 @@ void rglUniform4fv(GLint location, GLsizei count, const GLfloat *value)
  #ifdef GLSM_DEBUG
     log_cb(RETRO_LOG_INFO, "glUniform4fv.\n");
  #endif
@@ -2237,7 +2899,15 @@ index b3e8c60..4e4acbc 100644
  }
  
  /*
-@@ -2279,8 +2414,12 @@ void rglGenFramebuffers(GLsizei n, GLuint *ids)
+@@ -2258,7 +2375,6 @@ void rglPolygonOffset(GLfloat factor, GLfloat units)
+ #ifdef GLSM_DEBUG
+    log_cb(RETRO_LOG_INFO, "glPolygonOffset.\n");
+ #endif
+-   glsm_ctl(GLSM_CTL_IMM_VBO_DRAW, NULL);
+    glPolygonOffset(factor, units);
+    gl_state.polygonoffset.used   = true;
+    gl_state.polygonoffset.factor = factor;
+@@ -2279,8 +2395,12 @@ void rglGenFramebuffers(GLsizei n, GLuint *ids)
     glGenFramebuffers(n, ids);
     int i;
     for (i = 0; i < n; ++i) {
@@ -2251,7 +2921,7 @@ index b3e8c60..4e4acbc 100644
     }
  }
  
-@@ -2322,7 +2461,8 @@ void rglDrawBuffers(GLsizei n, const GLenum *bufs)
+@@ -2322,7 +2442,8 @@ void rglDrawBuffers(GLsizei n, const GLenum *bufs)
     log_cb(RETRO_LOG_INFO, "glDrawBuffers.\n");
  #endif
  #ifndef HAVE_OPENGLES2
@@ -2261,7 +2931,7 @@ index b3e8c60..4e4acbc 100644
        if (framebuffers[gl_state.framebuf[0].desired_location]->draw_buf_set == 0)
        {
           bindFBO(GL_DRAW_FRAMEBUFFER);
-@@ -2559,7 +2699,7 @@ GLboolean rglUnmapBuffer( 	GLenum target)
+@@ -2559,7 +2680,7 @@ GLboolean rglUnmapBuffer( 	GLenum target)
  #ifdef GLSM_DEBUG
     log_cb(RETRO_LOG_INFO, "glUnmapBuffer.\n");
  #endif
@@ -2270,7 +2940,7 @@ index b3e8c60..4e4acbc 100644
     return glUnmapBufferOES(target);
  #else
     return glUnmapBuffer(target);
-@@ -2676,8 +2816,13 @@ void rglBlitFramebuffer(
+@@ -2676,8 +2797,13 @@ void rglBlitFramebuffer(
  #ifndef HAVE_OPENGLES2
     GLuint src_attachment;
     GLuint dst_attachment;
@@ -2286,7 +2956,7 @@ index b3e8c60..4e4acbc 100644
     const bool sameSize = dstX1 - dstX0 == srcX1 - srcX0 && dstY1 - dstY0 == srcY1 - srcY0;
     if (sameSize && copy_image_support && good_pointer && good_target) {
        if (mask == GL_COLOR_BUFFER_BIT) {
-@@ -2714,6 +2859,7 @@ void rglBindVertexArray(GLuint array)
+@@ -2714,6 +2840,7 @@ void rglBindVertexArray(GLuint array)
  #if defined(HAVE_OPENGL) || defined(HAVE_OPENGLES) && defined(HAVE_OPENGLES3)
     bindFBO(GL_FRAMEBUFFER);
     gl_state.bindvertex.array = array;
@@ -2294,7 +2964,7 @@ index b3e8c60..4e4acbc 100644
     glBindVertexArray(array);
  #endif
  }
-@@ -3055,14 +3201,19 @@ static void glsm_state_setup(void)
+@@ -3055,14 +3182,19 @@ static void glsm_state_setup(void)
  
     glBindFramebuffer(GL_FRAMEBUFFER, default_framebuffer);
     GLint params;
@@ -2322,7 +2992,7 @@ index b3e8c60..4e4acbc 100644
  
     gl_state.cullface.mode               = GL_BACK;
     gl_state.frontface.mode              = GL_CCW;
-@@ -3101,6 +3252,7 @@ static void glsm_state_bind(void)
+@@ -3101,6 +3233,7 @@ static void glsm_state_bind(void)
     if (gl_state.bindvertex.array != 0) {
        glBindVertexArray(gl_state.bindvertex.array);
        gl_state.array_buffer = 0;
