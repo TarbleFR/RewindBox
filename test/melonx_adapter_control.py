@@ -117,7 +117,8 @@ ORDER = ('adapt_pipeline_warmup_parity', 'adapt_device_short_trim', 'adapt_molte
          'adapt_lazy_dedup_templates_4way_persist_vb_elision_and_readahead',
          'adapt_set2_array_persist_pool_stability_lazy_rebind_and_syncmap',
          'adapt_bufferview_split_dynamic_persist_used_mask_and_state_elision',
-         'adapt_pool_restore_set2_cap_vb_elision_and_tex_fastpath')
+         'adapt_pool_restore_set2_cap_vb_elision_and_tex_fastpath',
+         'adapt_nan_scrub_r11g11b10_isnan_ftz_set2_compact_and_hotpaths')
 
 
 def sha(path: Path) -> str:

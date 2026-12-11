@@ -226,6 +226,7 @@ from adapt_lazy_dedup_templates_4way_persist_vb_elision_and_readahead import BAS
 from adapt_set2_array_persist_pool_stability_lazy_rebind_and_syncmap import BASELINE as P910_LOT44  # noqa: E402
 from adapt_bufferview_split_dynamic_persist_used_mask_and_state_elision import BASELINE as P911_LOT45  # noqa: E402
 from adapt_pool_restore_set2_cap_vb_elision_and_tex_fastpath import BASELINE as P912_LOT46  # noqa: E402
+from adapt_nan_scrub_r11g11b10_isnan_ftz_set2_compact_and_hotpaths import BASELINE as P913_LOT47  # noqa: E402
 from adapt_array_delta_invalidated import BASELINE as C697_ARRAY_DELTA_INVALIDATED  # noqa: E402
 from adapt_pipeline_cache_background import BASELINE as C697_PIPELINE_CACHE_BACKGROUND  # noqa: E402
 from adapt_sync_wait_attribution import BASELINE as C699_SYNC_WAIT_ATTRIBUTION  # noqa: E402
@@ -762,7 +763,16 @@ CHANGES = (set(ARRAY_NAMES) | set(DMA_NAMES) | set(HOST_NAMES) | set(QUEUE_NAMES
            # guard SetRenderTargetColorMasks (D30); TextureStorage.TryFastShaderReadNoHazard +
            # SetTextureAndSampler/SetUniformBuffers/SetStorageBuffers fast paths + lazy _dummyBuffer +
            # BufferManager/BufferHolder/SamplerHolder inlining (D31).
-           set(P912_LOT46))
+           set(P912_LOT46) |
+           # Lot 47 (adapt_nan_scrub_r11g11b10_isnan_ftz_set2_compact_and_hotpaths):
+           # P0 visual fix (Hogwarts-only via SpirvNanScrub.Enabled): R11G11B10F/FP16-safe finite HDR scrub
+           # (16384.0f clamp / 64512.0f FP32 Inf clamp), fast-math-immune integer-bit EmitIsNanFP32, scrubbed
+           # PackHalf2x16, targeted zero-compare .FTZ flush, and NanScrubCodeGenVersionStep=0x0002_0000 (V1);
+           # SetImage MarkImageDirty correctness fix, relaxed Set 2 compact TextureArray keying, and Set 0 mirrored
+           # streaming fast path + single bypass decrement (D32);
+           # graphics-only PipelineBase state dirtying, dynamic-stride CreatePipeline elision, and BufferHolder /
+           # MultiFenceHolder ReadCbMask wait elimination (D33).
+           set(P913_LOT47))
 # Receipts of the delivered Core that were current proofs and declare a changed file: each is rerun.
 CORE87 = 'historical-b99e754d/historical-1f12796c/historical-ae78b4be/historical-ada4058/historical-1630/historical-827f/historical-e714/historical-core87/'
 RERUN = {'bindless-array-delta-checks.json', 'fragmented-reads-checks.json', 'performance-diagnostics-checks.json',
@@ -1623,7 +1633,13 @@ if not args.helpers_only:
                                                      # Lot 46 (Seg 19 / IPA 912: Axis B19 pool restore + Set 1/2
                                                      # persistent cap + TBAC bounded LRU; Axis D30 VB/ColorMask
                                                      # pipeline elision; Axis D31 texture/UBO/SSBO fast paths).
-                                                     'build-utils/melonx/adapt_pool_restore_set2_cap_vb_elision_and_tex_fastpath.py'} and
+                                                     'build-utils/melonx/adapt_pool_restore_set2_cap_vb_elision_and_tex_fastpath.py',
+                                                     # Lot 47 (Seg 20 / IPA 913: Axis V1 P0 R11G11B10F/FP16 HDR
+                                                     # scrub + bitcast IsNan + targeted zero-compare FTZ + Hogwarts
+                                                     # cache bump; Axis D32 SetImage dirty fix + Set 2 compact +
+                                                     # Set 0 mirrored fast path; Axis D33 dynamic-stride pipeline
+                                                     # elision + BufferHolder/MultiFenceHolder wait elimination).
+                                                     'build-utils/melonx/adapt_nan_scrub_r11g11b10_isnan_ftz_set2_compact_and_hotpaths.py'} and
           set(frozen['changedPreparationInputs']) == {'build-utils/melonx/prepare_embedded.py', 'build-utils/melonx/adapt_bindless_array_deltas.py',
                                                        # Core 654: the collector's gcEvent lines.
                                                        'native/melonx/EmbeddedPerformanceDiagnostics.cs',
@@ -1822,7 +1838,8 @@ if not args.helpers_only:
     # adapt_set2_array_persist_pool_stability_lazy_rebind_and_syncmap joins them (371); all ten files are members already (290).
     # adapt_bufferview_split_dynamic_persist_used_mask_and_state_elision joins them (372); all six files are members already (290).
     # adapt_pool_restore_set2_cap_vb_elision_and_tex_fastpath joins them (373); all eleven files are members already (290).
-    check(len(frozen['preparationInputs']) == 373 and len(frozen['preparedMembers']) == 290, 'Wrong final composition')
+    # adapt_nan_scrub_r11g11b10_isnan_ftz_set2_compact_and_hotpaths joins them (374); all eleven files are members already (290).
+    check(len(frozen['preparationInputs']) == 374 and len(frozen['preparedMembers']) == 290, 'Wrong final composition')
     for gate in frozen['gates']:
         check(gate['arguments'] == ARGS, 'Gate does not compile final source: ' + gate['name'])
         check(bool(gate['assertions']) and bool(gate['requiredPostimages']) and gate['assertions'].get('physicalDeviceTested', False) is False and
