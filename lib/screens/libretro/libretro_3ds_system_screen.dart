@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 
 import '../../l10n/libretro_locale.dart';
+import '../../services/azahar_metal_internal_service.dart';
 import '../../services/libretro_3ds_language.dart';
 import '../../services/libretro_3ds_system_data_service.dart';
 import '../../services/libretro_core_catalog.dart';
@@ -803,6 +804,8 @@ class _Libretro3dsSystemScreenState extends State<Libretro3dsSystemScreen>
                       text: _technical(_loadError),
                       padding: const EdgeInsets.only(bottom: 12),
                     ),
+                  const _AzaharMetalEngineCard(),
+                  const SizedBox(height: 12),
                   _buildSystem(context),
                   _buildData(context),
                 ],
@@ -1670,6 +1673,166 @@ class _MonoLine extends StatelessWidget {
       child: SelectableText(
         text,
         style: theme.textTheme.bodySmall?.copyWith(fontFamily: 'monospace', color: theme.colorScheme.onSurfaceVariant),
+      ),
+    );
+  }
+}
+
+/// Coexistence selector & settings card for the standalone native Apple Metal
+/// Nintendo 3DS engine (`AzaharMetalCore.framework`) vs Libretro Azahar.
+class _AzaharMetalEngineCard extends StatefulWidget {
+  const _AzaharMetalEngineCard();
+
+  @override
+  State<_AzaharMetalEngineCard> createState() => _AzaharMetalEngineCardState();
+}
+
+class _AzaharMetalEngineCardState extends State<_AzaharMetalEngineCard> {
+  AzaharMetalSettings _settings = AzaharMetalSettings.defaults;
+  bool _frameworkAvailable = false;
+  String _metalDevice = '';
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_load());
+  }
+
+  Future<void> _load() async {
+    final settings = await AzaharMetalInternalService.loadSettings();
+    final avail = await AzaharMetalInternalService.availability();
+    if (!mounted) return;
+    setState(() {
+      _settings = settings;
+      _frameworkAvailable = avail.available;
+      _metalDevice = avail.metalDevice;
+    });
+  }
+
+  Future<void> _selectBackend(N3dsEngineBackend backend) async {
+    await AzaharMetalInternalService.setBackend(backend);
+    await _load();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final isMetal = _settings.backend == N3dsEngineBackend.metalNative;
+    return Card(
+      key: const ValueKey('3ds-metal-engine-card'),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.bolt_rounded, color: scheme.primary),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Moteur Nintendo 3DS',
+                    style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+                  ),
+                ),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: (_frameworkAvailable ? Colors.green : Colors.orange).withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                  child: Text(
+                    _frameworkAvailable
+                        ? 'Metal natif prêt${_metalDevice.isNotEmpty ? ' · $_metalDevice' : ''}'
+                        : 'Core Metal non embarqué (fallback Libretro)',
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: _frameworkAvailable ? Colors.green.shade700 : Colors.orange.shade800,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'Les deux moteurs partagent les mêmes sauvegardes, NAND, SDMC, clés et données système (Saves/Azahar/Azahar).',
+              style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+            ),
+            const SizedBox(height: 12),
+            SegmentedButton<N3dsEngineBackend>(
+              segments: const [
+                ButtonSegment<N3dsEngineBackend>(
+                  value: N3dsEngineBackend.metalNative,
+                  label: Text('Azahar Metal natif'),
+                  icon: Icon(Icons.memory_rounded),
+                ),
+                ButtonSegment<N3dsEngineBackend>(
+                  value: N3dsEngineBackend.libretro,
+                  label: Text('Azahar Libretro'),
+                  icon: Icon(Icons.layers_outlined),
+                ),
+              ],
+              selected: <N3dsEngineBackend>{_settings.backend},
+              onSelectionChanged: (sel) {
+                if (sel.isNotEmpty) unawaited(_selectBackend(sel.first));
+              },
+            ),
+            if (isMetal) ...[
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Résolution interne Metal : ${_settings.resolutionScale}×',
+                      style: theme.textTheme.bodyMedium,
+                    ),
+                  ),
+                  DropdownButton<int>(
+                    value: _settings.resolutionScale,
+                    items: const [1, 2, 3, 4, 5, 6, 8, 10]
+                        .map((s) => DropdownMenuItem<int>(value: s, child: Text('$s×')))
+                        .toList(),
+                    onChanged: (v) async {
+                      if (v == null) return;
+                      await AzaharMetalInternalService.setResolutionScale(v);
+                      await _load();
+                    },
+                  ),
+                ],
+              ),
+              SwitchListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Compilation asynchrone des shaders Metal'),
+                value: _settings.asyncShaders,
+                onChanged: (v) async {
+                  await AzaharMetalInternalService.setAsyncShaders(v);
+                  await _load();
+                },
+              ),
+              SwitchListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Profondeur TBDR Memoryless (économie bande passante/RAM)'),
+                value: _settings.memorylessDepth,
+                onChanged: (v) async {
+                  await AzaharMetalInternalService.setMemorylessDepth(v);
+                  await _load();
+                },
+              ),
+              SwitchListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Afficher HUD de performances Metal'),
+                value: _settings.showHud,
+                onChanged: (v) async {
+                  await AzaharMetalInternalService.setShowHud(v);
+                  await _load();
+                },
+              ),
+            ],
+          ],
+        ),
       ),
     );
   }

@@ -92,6 +92,13 @@ class LegalCreditsDialog {
       'https://github.com/jhaizhou-ops/S2Arm',
     ),
     _LegalEntry(
+      'Azahar Metal Native Core (Nintendo 3DS)',
+      'Citra / Azahar Emulator Project contributors and RewindBox Metal backend',
+      'GPL-3.0-or-later',
+      'https://github.com/azahar-emu/azahar',
+      'assets/legal/azahar_metal/LICENSE.txt',
+    ),
+    _LegalEntry(
       'RewindBox modifications to the engines',
       'TarbleFR; changes made from August 2026',
       'Notice of modified engines, revisions and change locations',

@@ -1,0 +1,278 @@
+// Copyright 2026 RewindBox / Azahar Emulator Project
+// Licensed under GPLv3 or any later version.
+//
+// Native Metal Pipeline Cache with:
+//  - Decoupled MTLDepthStencilState cache (dramatically fewer PSOs than Vulkan)
+//  - Async background MSL + PSO compilation with zero-stutter fallback from default.metallib
+//  - Persistent per-Title-ID MTLBinaryArchive + MSL source disk cache & prewarming
+
+#pragma once
+
+#include <array>
+#include <atomic>
+#include <cstring>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <unordered_map>
+
+#include <tsl/robin_map.h>
+
+#include "common/common_types.h"
+#include "common/hash.h"
+#include "common/math_util.h"
+#include "common/thread_worker.h"
+#include "video_core/pica/regs_framebuffer.h"
+#include "video_core/pica/regs_pipeline.h"
+#include "video_core/pica/regs_rasterizer.h"
+#include "video_core/rasterizer_cache/pixel_format.h"
+#include "video_core/renderer_base.h"
+#include "video_core/shader/generator/pica_fs_config.h"
+#include "video_core/shader/generator/profile.h"
+#include "video_core/shader/generator/shader_gen.h"
+
+#ifdef __OBJC__
+#import <Metal/Metal.h>
+#endif
+
+namespace Pica {
+struct RegsInternal;
+struct ShaderSetup;
+} // namespace Pica
+
+namespace Metal {
+
+class Instance;
+class RenderManager;
+class Scheduler;
+
+constexpr u32 MAX_VERTEX_ATTRIBUTES = 16;
+constexpr u32 MAX_VERTEX_BINDINGS = 13;
+
+union RasterizationState {
+    u8 value{0};
+    BitField<0, 2, Pica::PipelineRegs::TriangleTopology> topology;
+    BitField<4, 2, Pica::RasterizerRegs::CullMode> cull_mode;
+    BitField<6, 1, u8> flip_viewport;
+};
+
+union DepthStencilState {
+    u32 value{0};
+    BitField<0, 1, u32> depth_test_enable;
+    BitField<1, 1, u32> depth_write_enable;
+    BitField<2, 1, u32> stencil_test_enable;
+    BitField<3, 3, Pica::FramebufferRegs::CompareFunc> depth_compare_op;
+    BitField<6, 3, Pica::FramebufferRegs::StencilAction> stencil_fail_op;
+    BitField<9, 3, Pica::FramebufferRegs::StencilAction> stencil_pass_op;
+    BitField<12, 3, Pica::FramebufferRegs::StencilAction> stencil_depth_fail_op;
+    BitField<15, 3, Pica::FramebufferRegs::CompareFunc> stencil_compare_op;
+};
+
+struct BlendingState {
+    u16 blend_enable{0};
+    u16 color_write_mask{0xF};
+    Pica::FramebufferRegs::LogicOp logic_op{Pica::FramebufferRegs::LogicOp::Copy};
+    union {
+        u32 value{0};
+        BitField<0, 4, Pica::FramebufferRegs::BlendFactor> src_color_blend_factor;
+        BitField<4, 4, Pica::FramebufferRegs::BlendFactor> dst_color_blend_factor;
+        BitField<8, 3, Pica::FramebufferRegs::BlendEquation> color_blend_eq;
+        BitField<11, 4, Pica::FramebufferRegs::BlendFactor> src_alpha_blend_factor;
+        BitField<15, 4, Pica::FramebufferRegs::BlendFactor> dst_alpha_blend_factor;
+        BitField<19, 3, Pica::FramebufferRegs::BlendEquation> alpha_blend_eq;
+        BitField<22, 1, u32> rgb_blend_emulation;
+        BitField<23, 1, u32> alpha_blend_emulation;
+    };
+};
+
+struct AttachmentInfo {
+    VideoCore::PixelFormat color{VideoCore::PixelFormat::Invalid};
+    VideoCore::PixelFormat depth{VideoCore::PixelFormat::Invalid};
+    u8 sample_count{1};
+};
+
+union VertexBinding {
+    u16 value{0};
+    BitField<0, 4, u16> binding;
+    BitField<4, 1, u16> fixed;
+    BitField<5, 11, u16> byte_count;
+};
+
+union VertexAttribute {
+    u32 value{0};
+    BitField<0, 4, u32> binding;
+    BitField<4, 4, u32> location;
+    BitField<8, 12, u32> offset;
+    BitField<20, 2, Pica::PipelineRegs::VertexAttributeFormat> type;
+    BitField<22, 3, u32> size;
+};
+
+struct VertexLayout {
+    u8 binding_count{0};
+    u8 attribute_count{0};
+    std::array<VertexBinding, MAX_VERTEX_BINDINGS> bindings{};
+    std::array<VertexAttribute, MAX_VERTEX_ATTRIBUTES> attributes{};
+};
+
+struct DynamicPipelineInfo {
+    Common::Rectangle<s32> viewport{};
+    Common::Rectangle<u32> scissor{};
+    u32 stencil_compare_mask{0xFF};
+    u32 stencil_write_mask{0xFF};
+    u32 stencil_reference{0};
+    u32 blend_color{0};
+};
+
+struct StaticPipelineInfo {
+    BlendingState blending{};
+    AttachmentInfo attachments{};
+    RasterizationState rasterization{};
+    DepthStencilState depth_stencil{};
+    VertexLayout vertex_layout{};
+    u64 vs_hash{0};
+    u64 fs_hash{0};
+    bool is_trivial_vs{true};
+    bool is_shadow_rendering{false};
+};
+
+struct PipelineInfo {
+    StaticPipelineInfo state{};
+    DynamicPipelineInfo dynamic_info{};
+
+    u32 GetFinalColorWriteMask() const noexcept {
+        if (state.blending.blend_enable == 0 &&
+            state.blending.logic_op == Pica::FramebufferRegs::LogicOp::NoOp) {
+            return 0;
+        }
+        return state.blending.color_write_mask;
+    }
+
+    bool IsDepthWriteEnabled() const noexcept {
+        return state.depth_stencil.depth_write_enable != 0;
+    }
+};
+
+struct CompiledFunctionEntry {
+    std::atomic<bool> ready{false};
+    std::atomic<bool> failed{false};
+    bool writes_depth{false};
+    bool uses_fb_fetch{false};
+    bool is_shadow{false};
+    std::string msl_source;
+#ifdef __OBJC__
+    id<MTLFunction> function{nil};
+#else
+    void* function{nullptr};
+#endif
+};
+
+struct CompiledPipelineEntry {
+    std::atomic<bool> ready{false};
+    std::atomic<bool> failed{false};
+#ifdef __OBJC__
+    id<MTLRenderPipelineState> pipeline{nil};
+#else
+    void* pipeline{nullptr};
+#endif
+};
+
+class PipelineCache {
+public:
+    explicit PipelineCache(const Instance& instance, Scheduler& scheduler,
+                           RenderManager& renderpass_cache);
+    ~PipelineCache();
+
+    PipelineCache(const PipelineCache&) = delete;
+    PipelineCache& operator=(const PipelineCache&) = delete;
+
+    void SetCacheDirectory(std::string dir);
+    void SetProgramID(u64 program_id_) { program_id = program_id_; }
+    u64 GetProgramID() const noexcept { return program_id; }
+    void SetAccurateMul(bool accurate) noexcept { profile.enable_accurate_mul = accurate; }
+    void SetAsyncShaders(bool async) noexcept { async_shaders = async; }
+
+    void LoadCache(const std::atomic_bool& stop_loading,
+                   const VideoCore::DiskResourceLoadCallback& callback);
+    void SaveBinaryArchive();
+    void ClearMemoryCaches();
+
+    Pica::Shader::Generator::ExtraVSConfig CalcExtraConfig(
+        const Pica::Shader::Generator::PicaVSConfig& config) const;
+
+    bool UseProgrammableVertexShader(const Pica::RegsInternal& regs, Pica::ShaderSetup& setup,
+                                     const VertexLayout& layout);
+    void UseTrivialVertexShader();
+    void UseFragmentShader(const Pica::RegsInternal& regs, const Pica::Shader::UserConfig& user);
+    void QueryBlendEmulation(const Pica::RegsInternal& regs, bool& rgb_emulation,
+                             bool& alpha_emulation) const;
+
+    bool CurrentFSWritesDepth() const noexcept { return current_fs_writes_depth; }
+
+    /// Binds pipeline, depth-stencil, viewport, scissor, cull, and blend state onto active encoder.
+    /// Returns true if a valid pipeline (specialized or fallback) was bound.
+    bool BindPipeline(const PipelineInfo& info, bool wait_built);
+
+    /// Resets per-render-pass state tracking cache when starting a new encoder.
+    void ResetBoundState() noexcept;
+
+private:
+    u64 HashPipelineKey(const StaticPipelineInfo& st) const noexcept;
+    u64 HashDepthStencilKey(const DepthStencilState& ds, u32 read_mask, u32 write_mask) const noexcept;
+
+    std::string GetArchivePath() const;
+    void OpenBinaryArchive();
+
+#ifdef __OBJC__
+    id<MTLDepthStencilState> GetOrCreateDepthStencil(const DepthStencilState& ds, u32 read_mask,
+                                                     u32 write_mask);
+    MTLVertexDescriptor* MakeVertexDescriptor(const VertexLayout& layout) const;
+    id<MTLRenderPipelineState> BuildRenderPipelineSync(const StaticPipelineInfo& st,
+                                                       id<MTLFunction> vs_fn,
+                                                       id<MTLFunction> fs_fn,
+                                                       bool add_to_archive);
+    id<MTLRenderPipelineState> GetOrCreateFallbackPipeline(const StaticPipelineInfo& st);
+#endif
+
+    const Instance& instance;
+    Scheduler& scheduler;
+    RenderManager& renderpass_cache;
+    Common::ThreadWorker workers;
+    Pica::Shader::Profile profile{};
+
+    std::string cache_dir;
+    u64 program_id{0};
+    bool async_shaders{true};
+    bool archive_dirty{false};
+
+    mutable std::mutex mutex;
+    tsl::robin_map<u64, std::shared_ptr<CompiledFunctionEntry>> vs_cache;
+    tsl::robin_map<u64, std::shared_ptr<CompiledFunctionEntry>> fs_cache;
+    tsl::robin_map<u64, std::shared_ptr<CompiledPipelineEntry>> pso_cache;
+    tsl::robin_map<u64, std::shared_ptr<CompiledPipelineEntry>> fallback_pso_cache;
+
+    std::shared_ptr<CompiledFunctionEntry> current_vs;
+    std::shared_ptr<CompiledFunctionEntry> current_fs;
+    u64 current_vs_hash{0};
+    u64 current_fs_hash{0};
+    bool current_is_trivial_vs{true};
+    bool current_fs_writes_depth{false};
+
+#ifdef __OBJC__
+    id<MTLFunction> trivial_vs_fn{nil};
+    id<MTLFunction> fallback_fs_fn{nil};
+    id<MTLBinaryArchive> binary_archive{nil};
+    std::unordered_map<u64, id<MTLDepthStencilState>> depth_stencil_cache;
+
+    // Bound encoder state cache to avoid redundant Metal calls
+    id<MTLRenderCommandEncoder> last_encoder{nil};
+    id<MTLRenderPipelineState> bound_pso{nil};
+    id<MTLDepthStencilState> bound_ds{nil};
+    Common::Rectangle<s32> bound_viewport{};
+    Common::Rectangle<u32> bound_scissor{};
+    u32 bound_stencil_ref{0xFFFFFFFFu};
+    u32 bound_blend_color{0xFFFFFFFFu};
+    u8 bound_cull_key{0xFFu};
+#endif
+};
+
+} // namespace Metal

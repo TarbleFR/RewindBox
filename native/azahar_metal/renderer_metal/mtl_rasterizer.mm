@@ -1,0 +1,845 @@
+// Copyright 2026 RewindBox / Azahar Emulator Project
+// Licensed under GPLv3 or any later version.
+
+#import <Foundation/Foundation.h>
+#import <Metal/Metal.h>
+
+#include <algorithm>
+#include <cstring>
+
+#include "common/alignment.h"
+#include "common/literals.h"
+#include "common/logging/log.h"
+#include "common/settings.h"
+#include "core/core.h"
+#include "core/loader/loader.h"
+#include "core/memory.h"
+#include "video_core/pica/pica_core.h"
+#include "video_core/renderer_metal/mtl_instance.h"
+#include "video_core/renderer_metal/mtl_rasterizer.h"
+#include "video_core/renderer_metal/mtl_render_manager.h"
+#include "video_core/renderer_metal/mtl_scheduler.h"
+#include "video_core/renderer_metal/pica_to_mtl.h"
+#include "video_core/renderer_metal/renderer_metal.h"
+
+namespace Metal {
+
+namespace {
+
+using namespace Common::Literals;
+using Pica::PipelineRegs;
+using Pica::Shader::Generator::FSUniformData;
+using Pica::Shader::Generator::VSPicaUniformData;
+using TriangleTopology = Pica::PipelineRegs::TriangleTopology;
+using VideoCore::SurfaceType;
+
+constexpr u64 STREAM_BUFFER_SIZE = 32_MiB;
+constexpr u64 UNIFORM_BUFFER_SIZE = 8_MiB;
+constexpr u64 LUT_BUFFER_SIZE = 2_MiB;
+
+} // namespace
+
+RasterizerMetal::RasterizerMetal(Memory::MemorySystem& memory_, Pica::PicaCore& pica_,
+                                 VideoCore::CustomTexManager& custom_tex_manager,
+                                 VideoCore::RendererBase& renderer, Frontend::EmuWindow&,
+                                 const Instance& instance_, Scheduler& scheduler_,
+                                 RenderManager& renderpass_cache_)
+    : RasterizerAccelerated{memory_, pica_}, instance{instance_}, scheduler{scheduler_},
+      renderpass_cache{renderpass_cache_},
+      pipeline_cache{instance_, scheduler_, renderpass_cache_},
+      runtime{instance_, scheduler_, renderpass_cache_},
+      res_cache{memory_, custom_tex_manager, runtime, regs, renderer},
+      stream_buffer{instance_, scheduler_, STREAM_BUFFER_SIZE, BufferType::Stream},
+      uniform_buffer{instance_, scheduler_, UNIFORM_BUFFER_SIZE, BufferType::Stream},
+      texture_lf_buffer{instance_, scheduler_, LUT_BUFFER_SIZE, BufferType::Stream},
+      texture_rg_buffer{instance_, scheduler_, LUT_BUFFER_SIZE, BufferType::Stream},
+      texture_rgba_buffer{instance_, scheduler_, LUT_BUFFER_SIZE, BufferType::Stream},
+      async_shaders{Settings::values.async_shader_compilation.GetValue()} {
+    uniform_buffer_alignment = instance.UniformMinAlignment();
+    uniform_size_aligned_vs_pica =
+        Common::AlignUp<u32>(sizeof(VSPicaUniformData), uniform_buffer_alignment);
+    uniform_size_aligned_vs =
+        Common::AlignUp<u32>(sizeof(MetalVSUniformData), uniform_buffer_alignment);
+    uniform_size_aligned_fs =
+        Common::AlignUp<u32>(sizeof(FSUniformData), uniform_buffer_alignment);
+
+    pipeline_cache.SetAsyncShaders(async_shaders);
+    MakeSoftwareVertexLayout();
+    pipeline_info.state.vertex_layout = software_layout;
+
+    scheduler.RegisterOnSubmit([&renderpass_cache = this->renderpass_cache] {
+        renderpass_cache.EndRendering();
+    });
+
+    // Bind null fallback surfaces/samplers initially
+    Surface& null_2d = res_cache.GetSurface(VideoCore::NULL_SURFACE_ID);
+    Surface& null_cube = res_cache.GetSurface(VideoCore::NULL_SURFACE_CUBE_ID);
+    Sampler& null_smp = res_cache.GetSampler(VideoCore::NULL_SAMPLER_ID);
+    bound_textures[TEXTURE_SLOT_TEX0] = null_2d.SampleView();
+    bound_textures[TEXTURE_SLOT_TEX1] = null_2d.SampleView();
+    bound_textures[TEXTURE_SLOT_TEX2] = null_2d.SampleView();
+    bound_textures[TEXTURE_SLOT_TEX_CUBE] = null_cube.SampleView();
+    bound_textures[TEXTURE_SLOT_SHADOW_2D] = null_2d.StorageView();
+    bound_textures[TEXTURE_SLOT_SHADOW_CUBE] = null_cube.StorageView();
+    bound_textures[TEXTURE_SLOT_NORMAL] = null_2d.SampleView();
+    bound_samplers.fill(null_smp.Handle());
+}
+
+RasterizerMetal::~RasterizerMetal() = default;
+
+void RasterizerMetal::SetShaderCacheDirectory(const std::string& dir) {
+    pipeline_cache.SetCacheDirectory(dir);
+}
+
+void RasterizerMetal::SetMemorylessDepthEnabled(bool enabled) {
+    runtime.SetMemorylessDepthEnabled(enabled);
+}
+
+void RasterizerMetal::HandleMemoryWarning() {
+    LOG_WARNING(Render, "Metal: memory warning received, trimming caches");
+    instance.Metrics().memory_warning_trims.fetch_add(1, std::memory_order_relaxed);
+    runtime.Finish();
+    res_cache.ClearAll(true);
+    runtime.ReleaseRetired();
+    pipeline_cache.SaveBinaryArchive();
+}
+
+void RasterizerMetal::TickFrame() {
+    res_cache.TickFrame();
+    runtime.ReleaseRetired();
+}
+
+void RasterizerMetal::LoadDefaultDiskResources(
+    const std::atomic_bool& stop_loading, const VideoCore::DiskResourceLoadCallback& callback) {
+    u64 program_id = 0;
+    if (Core::System::GetInstance().GetAppLoader().ReadProgramId(program_id) !=
+        Loader::ResultStatus::Success) {
+        program_id = 0;
+    }
+    pipeline_cache.SetAccurateMul(accurate_mul);
+    pipeline_cache.SetProgramID(program_id);
+    pipeline_cache.LoadCache(stop_loading, callback);
+}
+
+void RasterizerMetal::SwitchDiskResources(u64 title_id) {
+    pipeline_cache.SaveBinaryArchive();
+    pipeline_cache.SetProgramID(title_id);
+    std::atomic_bool stop{false};
+    pipeline_cache.LoadCache(stop, {});
+}
+
+void RasterizerMetal::SyncDrawState() {
+    SyncDrawUniforms();
+
+    pipeline_info.state.rasterization.cull_mode.Assign(regs.rasterizer.cull_mode);
+    const bool is_flipped = regs.framebuffer.framebuffer.IsFlipped();
+    pipeline_info.state.rasterization.flip_viewport.Assign(is_flipped);
+
+    pipeline_info.state.blending.blend_enable = regs.framebuffer.output_merger.alphablend_enable;
+    pipeline_info.state.blending.color_blend_eq.Assign(
+        regs.framebuffer.output_merger.alpha_blending.blend_equation_rgb);
+    pipeline_info.state.blending.alpha_blend_eq.Assign(
+        regs.framebuffer.output_merger.alpha_blending.blend_equation_a);
+    pipeline_info.state.blending.src_color_blend_factor.Assign(
+        regs.framebuffer.output_merger.alpha_blending.factor_source_rgb);
+    pipeline_info.state.blending.dst_color_blend_factor.Assign(
+        regs.framebuffer.output_merger.alpha_blending.factor_dest_rgb);
+    pipeline_info.state.blending.src_alpha_blend_factor.Assign(
+        regs.framebuffer.output_merger.alpha_blending.factor_source_a);
+    pipeline_info.state.blending.dst_alpha_blend_factor.Assign(
+        regs.framebuffer.output_merger.alpha_blending.factor_dest_a);
+
+    const auto blend_color = PicaToMTL::ColorRGBA8(regs.framebuffer.output_merger.blend_const.raw);
+    if (fs_data.blend_color != blend_color) {
+        fs_data.blend_color = blend_color;
+        fs_data_dirty = true;
+    }
+    pipeline_info.dynamic_info.blend_color = regs.framebuffer.output_merger.blend_const.raw;
+    pipeline_info.state.blending.logic_op = regs.framebuffer.output_merger.logic_op;
+
+    const u32 color_mask = regs.framebuffer.framebuffer.allow_color_write != 0
+                               ? (regs.framebuffer.output_merger.depth_color_mask >> 8) & 0xFu
+                               : 0u;
+    pipeline_info.state.blending.color_write_mask = static_cast<u16>(color_mask);
+
+    bool rgb_emul = false;
+    bool alpha_emul = false;
+    pipeline_cache.QueryBlendEmulation(regs, rgb_emul, alpha_emul);
+    pipeline_info.state.blending.rgb_blend_emulation.Assign(rgb_emul);
+    pipeline_info.state.blending.alpha_blend_emulation.Assign(alpha_emul);
+
+    const auto& stencil = regs.framebuffer.output_merger.stencil_test;
+    const bool stencil_enable =
+        stencil.enable &&
+        regs.framebuffer.framebuffer.depth_format == Pica::FramebufferRegs::DepthFormat::D24S8;
+    pipeline_info.state.depth_stencil.stencil_test_enable.Assign(stencil_enable);
+    pipeline_info.state.depth_stencil.stencil_fail_op.Assign(stencil.action_stencil_fail);
+    pipeline_info.state.depth_stencil.stencil_pass_op.Assign(stencil.action_depth_pass);
+    pipeline_info.state.depth_stencil.stencil_depth_fail_op.Assign(stencil.action_depth_fail);
+    pipeline_info.state.depth_stencil.stencil_compare_op.Assign(stencil.func);
+    pipeline_info.dynamic_info.stencil_reference = stencil.reference_value;
+    pipeline_info.dynamic_info.stencil_compare_mask = stencil.input_mask;
+    pipeline_info.dynamic_info.stencil_write_mask =
+        (regs.framebuffer.framebuffer.allow_depth_stencil_write != 0)
+            ? static_cast<u32>(stencil.write_mask)
+            : 0u;
+
+    const bool depth_test = regs.framebuffer.output_merger.depth_test_enable == 1 ||
+                            regs.framebuffer.output_merger.depth_write_enable == 1;
+    const auto depth_op = regs.framebuffer.output_merger.depth_test_enable == 1
+                              ? regs.framebuffer.output_merger.depth_test_func.Value()
+                              : Pica::FramebufferRegs::CompareFunc::Always;
+    pipeline_info.state.depth_stencil.depth_test_enable.Assign(depth_test);
+    pipeline_info.state.depth_stencil.depth_compare_op.Assign(depth_op);
+    const bool depth_write = regs.framebuffer.framebuffer.allow_depth_stencil_write != 0 &&
+                             regs.framebuffer.output_merger.depth_write_enable != 0;
+    pipeline_info.state.depth_stencil.depth_write_enable.Assign(depth_write);
+}
+
+void RasterizerMetal::MakeSoftwareVertexLayout() {
+    constexpr std::array<u32, 8> sizes = {4, 4, 2, 2, 2, 1, 4, 3};
+    software_layout = VertexLayout{};
+    software_layout.binding_count = 1;
+    software_layout.attribute_count = 8;
+
+    software_layout.bindings[0].binding.Assign(0);
+    software_layout.bindings[0].fixed.Assign(0);
+    software_layout.bindings[0].byte_count.Assign(sizeof(HardwareVertex));
+
+    u32 offset = 0;
+    for (u32 i = 0; i < 8; ++i) {
+        auto& attr = software_layout.attributes[i];
+        attr.binding.Assign(0);
+        attr.location.Assign(i);
+        attr.offset.Assign(offset);
+        attr.type.Assign(PipelineRegs::VertexAttributeFormat::FLOAT);
+        attr.size.Assign(sizes[i]);
+        offset += sizes[i] * sizeof(f32);
+    }
+}
+
+void RasterizerMetal::SetupVertexArray() {
+    const auto [vs_input_index_min, vs_input_index_max, vs_input_size] = vertex_info;
+    auto [array_ptr, array_offset, _] = stream_buffer.Map(vs_input_size, 16);
+
+    const auto& vertex_attributes = regs.pipeline.vertex_attributes;
+    const PAddr base_address = vertex_attributes.GetPhysicalBaseAddress();
+    const u32 stride_alignment = instance.GetMinVertexStrideAlignment();
+
+    VertexLayout& layout = pipeline_info.state.vertex_layout;
+    layout = VertexLayout{};
+    layout.binding_count = 0;
+    layout.attribute_count = 16;
+    enable_attributes.fill(false);
+
+    u32 buffer_offset = 0;
+    for (const auto& loader : vertex_attributes.attribute_loaders) {
+        if (loader.component_count == 0 || loader.byte_count == 0) {
+            continue;
+        }
+
+        u32 offset = 0;
+        for (u32 comp = 0; comp < loader.component_count && comp < 12; ++comp) {
+            const u32 attribute_index = loader.GetComponent(comp);
+            if (attribute_index < 12) {
+                offset = Common::AlignUp(offset, vertex_attributes.GetElementSizeInBytes(attribute_index));
+                const u32 input_reg = regs.vs.GetRegisterMap(attribute_index);
+                auto& attr = layout.attributes[input_reg];
+                attr.binding.Assign(layout.binding_count);
+                attr.location.Assign(input_reg);
+                attr.offset.Assign(offset);
+                attr.type.Assign(vertex_attributes.GetFormat(attribute_index));
+                attr.size.Assign(vertex_attributes.GetNumElements(attribute_index));
+                enable_attributes[input_reg] = true;
+                offset += vertex_attributes.GetStride(attribute_index);
+            } else {
+                offset += (attribute_index - 11) * 4;
+            }
+        }
+
+        const PAddr data_addr =
+            base_address + loader.data_offset + (vs_input_index_min * loader.byte_count);
+        const u32 vertex_num = vs_input_index_max - vs_input_index_min + 1;
+        const u32 aligned_stride = Common::AlignUp<u32>(loader.byte_count, stride_alignment);
+        const u32 data_size = vertex_num * aligned_stride;
+
+        const u8* src_ptr = memory.GetPhysicalPointer(data_addr);
+        if (src_ptr) {
+            if (aligned_stride == loader.byte_count) {
+                std::memcpy(array_ptr + buffer_offset, src_ptr, data_size);
+            } else {
+                for (u32 v = 0; v < vertex_num; ++v) {
+                    std::memcpy(array_ptr + buffer_offset + v * aligned_stride,
+                                src_ptr + v * loader.byte_count, loader.byte_count);
+                }
+            }
+        } else {
+            std::memset(array_ptr + buffer_offset, 0, data_size);
+        }
+
+        auto& binding = layout.bindings[layout.binding_count];
+        binding.binding.Assign(layout.binding_count);
+        binding.fixed.Assign(0);
+        binding.byte_count.Assign(aligned_stride);
+        binding_offsets[layout.binding_count] = array_offset + buffer_offset;
+        ++layout.binding_count;
+
+        buffer_offset += Common::AlignUp<u32>(data_size, 16);
+    }
+
+    stream_buffer.Commit(buffer_offset);
+    SetupFixedAttribs();
+}
+
+void RasterizerMetal::SetupFixedAttribs() {
+    const auto& vertex_attributes = regs.pipeline.vertex_attributes;
+    VertexLayout& layout = pipeline_info.state.vertex_layout;
+
+    // Upload all 16 possible default/fixed attributes into one small shared buffer slice
+    const u32 fixed_bytes = 16 * sizeof(Common::Vec4f);
+    auto [ptr, fixed_offset, _] = stream_buffer.Map(fixed_bytes, 16);
+    auto* fixed_vecs = reinterpret_cast<Common::Vec4f*>(ptr);
+
+    const u32 fixed_binding = layout.binding_count;
+    bool any_fixed = false;
+
+    for (u32 i = 0; i < 16; ++i) {
+        if (vertex_attributes.IsDefaultAttribute(i)) {
+            const u32 reg = regs.vs.GetRegisterMap(i);
+            if (!enable_attributes[reg]) {
+                const auto& def = pica.input_default_attributes[i];
+                fixed_vecs[reg] = Common::Vec4f{def.x.ToFloat32(), def.y.ToFloat32(),
+                                                def.z.ToFloat32(), def.w.ToFloat32()};
+                auto& attr = layout.attributes[reg];
+                attr.binding.Assign(fixed_binding);
+                attr.location.Assign(reg);
+                attr.offset.Assign(reg * sizeof(Common::Vec4f));
+                attr.type.Assign(PipelineRegs::VertexAttributeFormat::FLOAT);
+                attr.size.Assign(4);
+                enable_attributes[reg] = true;
+                any_fixed = true;
+            }
+        }
+    }
+
+    // Ensure every attribute slot 0..15 has a valid binding so MSL stage_in reads safely
+    for (u32 reg = 0; reg < 16; ++reg) {
+        if (!enable_attributes[reg]) {
+            fixed_vecs[reg] = Common::Vec4f{0.0f, 0.0f, 0.0f, 1.0f};
+            auto& attr = layout.attributes[reg];
+            attr.binding.Assign(fixed_binding);
+            attr.location.Assign(reg);
+            attr.offset.Assign(reg * sizeof(Common::Vec4f));
+            attr.type.Assign(PipelineRegs::VertexAttributeFormat::FLOAT);
+            attr.size.Assign(4);
+            any_fixed = true;
+        }
+    }
+
+    if (any_fixed && fixed_binding < MAX_VERTEX_BINDINGS) {
+        auto& binding = layout.bindings[fixed_binding];
+        binding.binding.Assign(fixed_binding);
+        binding.fixed.Assign(1);
+        binding.byte_count.Assign(fixed_bytes);
+        binding_offsets[fixed_binding] = fixed_offset;
+        ++layout.binding_count;
+        stream_buffer.Commit(fixed_bytes);
+    } else {
+        stream_buffer.Commit(0);
+    }
+}
+
+bool RasterizerMetal::SetupVertexShader() {
+    return pipeline_cache.UseProgrammableVertexShader(regs, pica.vs_setup,
+                                                      pipeline_info.state.vertex_layout);
+}
+
+void RasterizerMetal::SyncAndUploadLUTsLF() {
+    if (!pica.lighting.lut_dirty && !pica.fog.lut_dirty) {
+        return;
+    }
+
+    constexpr u32 lighting_count = 256 * Pica::LightingRegs::NumLightingSampler;
+    constexpr u32 fog_count = 128;
+    constexpr u32 total_bytes = (lighting_count + fog_count) * sizeof(Common::Vec2f);
+
+    auto [ptr, offset, _] = texture_lf_buffer.Map(total_bytes, 16);
+    auto* dst = reinterpret_cast<Common::Vec2f*>(ptr);
+
+    for (u32 idx = 0; idx < Pica::LightingRegs::NumLightingSampler; ++idx) {
+        const auto& lut = pica.lighting.luts[idx];
+        for (u32 i = 0; i < 256; ++i) {
+            dst[idx * 256 + i] = Common::Vec2f{lut[i].ToFloat(), lut[i].DiffToFloat()};
+        }
+        fs_data.lighting_lut_offset[idx >> 2][idx & 3] = static_cast<s32>(idx * 256);
+    }
+
+    const u32 fog_base = lighting_count;
+    for (u32 i = 0; i < 128; ++i) {
+        dst[fog_base + i] =
+            Common::Vec2f{pica.fog.lut[i].ToFloat(), pica.fog.lut[i].DiffToFloat()};
+    }
+    fs_data.fog_lut_offset = static_cast<s32>(fog_base);
+
+    texture_lf_buffer.Commit(total_bytes);
+    lut_lf_offset = offset;
+    pica.lighting.lut_dirty = false;
+    pica.fog.lut_dirty = false;
+    fs_data_dirty = true;
+}
+
+void RasterizerMetal::SyncAndUploadLUTs() {
+    if (!pica.proctex.noise_lut_dirty && !pica.proctex.color_map_dirty &&
+        !pica.proctex.alpha_map_dirty && !pica.proctex.lut_dirty && !pica.proctex.diff_lut_dirty) {
+        return;
+    }
+
+    constexpr u32 rg_count = 128 * 3;
+    constexpr u32 rg_bytes = rg_count * sizeof(Common::Vec2f);
+    {
+        auto [ptr, offset, _] = texture_rg_buffer.Map(rg_bytes, 16);
+        auto* dst = reinterpret_cast<Common::Vec2f*>(ptr);
+        for (u32 i = 0; i < 128; ++i) {
+            dst[i] = {pica.proctex.noise_table[i].ToFloat(),
+                      pica.proctex.noise_table[i].DiffToFloat()};
+            dst[128 + i] = {pica.proctex.color_map_table[i].ToFloat(),
+                            pica.proctex.color_map_table[i].DiffToFloat()};
+            dst[256 + i] = {pica.proctex.alpha_map_table[i].ToFloat(),
+                            pica.proctex.alpha_map_table[i].DiffToFloat()};
+        }
+        texture_rg_buffer.Commit(rg_bytes);
+        lut_rg_offset = offset;
+        fs_data.proctex_noise_lut_offset = 0;
+        fs_data.proctex_color_map_offset = 128;
+        fs_data.proctex_alpha_map_offset = 256;
+    }
+
+    constexpr u32 rgba_count = 256 * 2;
+    constexpr u32 rgba_bytes = rgba_count * sizeof(Common::Vec4f);
+    {
+        auto [ptr, offset, _] = texture_rgba_buffer.Map(rgba_bytes, 16);
+        auto* dst = reinterpret_cast<Common::Vec4f*>(ptr);
+        for (u32 i = 0; i < 256; ++i) {
+            dst[i] = pica.proctex.color_table[i].ToVector() / 255.0f;
+            dst[256 + i] = pica.proctex.color_diff_table[i].ToVector() / 255.0f;
+        }
+        texture_rgba_buffer.Commit(rgba_bytes);
+        lut_rgba_offset = offset;
+        fs_data.proctex_lut_offset = 0;
+        fs_data.proctex_diff_lut_offset = 256;
+    }
+
+    pica.proctex.noise_lut_dirty = false;
+    pica.proctex.color_map_dirty = false;
+    pica.proctex.alpha_map_dirty = false;
+    pica.proctex.lut_dirty = false;
+    pica.proctex.diff_lut_dirty = false;
+    fs_data_dirty = true;
+}
+
+void RasterizerMetal::SyncTextureUnits(const Framebuffer* framebuffer) {
+    using TexType = Pica::TexturingRegs::TextureConfig::TextureType;
+    Surface& null_2d = res_cache.GetSurface(VideoCore::NULL_SURFACE_ID);
+    Surface& null_cube = res_cache.GetSurface(VideoCore::NULL_SURFACE_CUBE_ID);
+    Sampler& null_smp = res_cache.GetSampler(VideoCore::NULL_SAMPLER_ID);
+
+    bound_textures[TEXTURE_SLOT_TEX0] = null_2d.SampleView();
+    bound_textures[TEXTURE_SLOT_TEX1] = null_2d.SampleView();
+    bound_textures[TEXTURE_SLOT_TEX2] = null_2d.SampleView();
+    bound_textures[TEXTURE_SLOT_TEX_CUBE] = null_cube.SampleView();
+    bound_textures[TEXTURE_SLOT_SHADOW_2D] = null_2d.StorageView();
+    bound_textures[TEXTURE_SLOT_SHADOW_CUBE] = null_cube.StorageView();
+    bound_textures[TEXTURE_SLOT_NORMAL] = null_2d.SampleView();
+    bound_samplers.fill(null_smp.Handle());
+    user_config.use_custom_normal = false;
+
+    const auto pica_textures = regs.texturing.GetTextures();
+    for (u32 i = 0; i < pica_textures.size(); ++i) {
+        const auto& tex = pica_textures[i];
+        if (!tex.enabled) continue;
+
+        if (i == 0 && tex.config.type.Value() == TexType::TextureCube) {
+            using CubeFace = Pica::TexturingRegs::CubeFace;
+            const VideoCore::TextureCubeConfig cube_cfg{
+                .px = regs.texturing.GetCubePhysicalAddress(CubeFace::PositiveX),
+                .nx = regs.texturing.GetCubePhysicalAddress(CubeFace::NegativeX),
+                .py = regs.texturing.GetCubePhysicalAddress(CubeFace::PositiveY),
+                .ny = regs.texturing.GetCubePhysicalAddress(CubeFace::NegativeY),
+                .pz = regs.texturing.GetCubePhysicalAddress(CubeFace::PositiveZ),
+                .nz = regs.texturing.GetCubePhysicalAddress(CubeFace::NegativeZ),
+                .width = tex.config.width,
+                .levels = tex.config.lod.max_level + 1,
+                .format = tex.format,
+            };
+            Surface& cube = res_cache.GetTextureCube(cube_cfg);
+            Sampler& smp = res_cache.GetSampler(tex.config);
+            bound_textures[TEXTURE_SLOT_TEX_CUBE] = cube.SampleView();
+            bound_samplers[0] = smp.Handle();
+            continue;
+        }
+
+        if (i == 0 && tex.config.type.Value() == TexType::Shadow2D) {
+            Surface& surf = res_cache.GetTextureSurface(tex);
+            surf.flags |= VideoCore::SurfaceFlagBits::ShadowSource;
+            Sampler& smp = res_cache.GetSampler(tex.config);
+            bound_textures[TEXTURE_SLOT_SHADOW_2D] = surf.StorageView();
+            bound_samplers[0] = smp.Handle();
+            continue;
+        }
+
+        Surface& surf = res_cache.GetTextureSurface(tex);
+        Sampler& smp = res_cache.GetSampler(tex.config);
+        const bool is_feedback =
+            framebuffer && framebuffer->ColorSurface() && (framebuffer->ColorSurface() == &surf);
+        id<MTLTexture> view = is_feedback ? surf.CopyImageView() : surf.SampleView();
+        bound_textures[i] = view ? view : null_2d.SampleView();
+        bound_samplers[i] = smp.Handle();
+
+        if (i == 0 && surf.CustomNormalView() != nil) {
+            bound_textures[TEXTURE_SLOT_NORMAL] = surf.CustomNormalView();
+            user_config.use_custom_normal = true;
+        }
+    }
+
+    if (regs.framebuffer.IsShadowRendering() && framebuffer && framebuffer->ColorSurface()) {
+        bound_shadow_rw = framebuffer->ColorSurface()->StorageView();
+    } else {
+        bound_shadow_rw = nil;
+    }
+}
+
+void RasterizerMetal::UploadUniforms(bool accelerate_draw) {
+    // Keep VS uniform depth-map synced with FS depth_scale/depth_offset and active W-buffer mode
+    const bool apply_vs_depth = !pipeline_cache.CurrentFSWritesDepth() &&
+                                !regs.framebuffer.IsShadowRendering();
+    metal_vs_data.enable_clip1 = vs_data.enable_clip1;
+    metal_vs_data.flip_viewport = vs_data.flip_viewport;
+    metal_vs_data.clip_coef = vs_data.clip_coef;
+    metal_vs_data.depth_scale = fs_data.depth_scale;
+    metal_vs_data.depth_offset = fs_data.depth_offset;
+    metal_vs_data.apply_vs_depth_map = apply_vs_depth ? 1u : 0u;
+
+    const u32 total =
+        uniform_size_aligned_vs + uniform_size_aligned_fs +
+        (accelerate_draw ? uniform_size_aligned_vs_pica : 0u);
+
+    auto [ptr, base_offset, _] = uniform_buffer.Map(total, uniform_buffer_alignment);
+    u32 cursor = 0;
+
+    std::memcpy(ptr + cursor, &metal_vs_data, sizeof(metal_vs_data));
+    vs_data_offset = base_offset + cursor;
+    cursor += uniform_size_aligned_vs;
+
+    std::memcpy(ptr + cursor, &fs_data, sizeof(fs_data));
+    fs_data_offset = base_offset + cursor;
+    cursor += uniform_size_aligned_fs;
+
+    if (accelerate_draw) {
+        VSPicaUniformData pica_u{};
+        pica_u.SetFromRegs(pica.vs_setup);
+        std::memcpy(ptr + cursor, &pica_u, sizeof(pica_u));
+        vs_pica_offset = base_offset + cursor;
+        cursor += uniform_size_aligned_vs_pica;
+    }
+
+    uniform_buffer.Commit(cursor);
+    vs_data_dirty = false;
+    fs_data_dirty = false;
+}
+
+void RasterizerMetal::BindDrawResources(bool accelerate_draw) {
+    id<MTLRenderCommandEncoder> enc = renderpass_cache.ActiveEncoder();
+    if (!enc) return;
+
+    id<MTLBuffer> ubuf = uniform_buffer.Handle();
+    if (accelerate_draw) {
+        [enc setVertexBuffer:ubuf offset:vs_pica_offset atIndex:BUFFER_SLOT_VS_PICA];
+    }
+    [enc setVertexBuffer:ubuf offset:vs_data_offset atIndex:BUFFER_SLOT_VS_DATA];
+
+    [enc setFragmentBuffer:ubuf offset:fs_data_offset atIndex:BUFFER_SLOT_FS_DATA];
+    [enc setFragmentBuffer:texture_lf_buffer.Handle()
+                    offset:lut_lf_offset
+                   atIndex:BUFFER_SLOT_LUT_LF];
+    [enc setFragmentBuffer:texture_rg_buffer.Handle()
+                    offset:lut_rg_offset
+                   atIndex:BUFFER_SLOT_LUT_RG];
+    [enc setFragmentBuffer:texture_rgba_buffer.Handle()
+                    offset:lut_rgba_offset
+                   atIndex:BUFFER_SLOT_LUT_RGBA];
+
+    for (u32 i = 0; i < bound_textures.size(); ++i) {
+        if (bound_textures[i]) {
+            [enc setFragmentTexture:bound_textures[i] atIndex:i];
+        }
+    }
+    if (bound_shadow_rw) {
+        [enc setFragmentTexture:bound_shadow_rw atIndex:7];
+    }
+    for (u32 i = 0; i < bound_samplers.size(); ++i) {
+        if (bound_samplers[i]) {
+            [enc setFragmentSamplerState:bound_samplers[i] atIndex:i];
+        }
+    }
+}
+
+bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
+    SyncDrawState();
+
+    const bool shadow_rendering = regs.framebuffer.IsShadowRendering();
+    const bool has_stencil = regs.framebuffer.HasStencil();
+    const bool write_color_fb = shadow_rendering || (pipeline_info.GetFinalColorWriteMask() != 0);
+    const bool write_depth_fb = pipeline_info.IsDepthWriteEnabled();
+    const bool using_color_fb =
+        regs.framebuffer.framebuffer.GetColorBufferPhysicalAddress() != 0 && write_color_fb;
+    const bool using_depth_fb =
+        !shadow_rendering && regs.framebuffer.framebuffer.GetDepthBufferPhysicalAddress() != 0 &&
+        (write_depth_fb || regs.framebuffer.output_merger.depth_test_enable != 0 ||
+         (has_stencil && pipeline_info.state.depth_stencil.stencil_test_enable));
+
+    const auto fb_helper = res_cache.GetFramebufferSurfaces(using_color_fb, using_depth_fb);
+    const Framebuffer* framebuffer = fb_helper.Framebuffer();
+    if (!framebuffer || !framebuffer->IsValid()) {
+        vertex_batch.clear();
+        return true;
+    }
+
+    const auto draw_rect = fb_helper.DrawRect();
+    if (draw_rect.GetArea() == 0) {
+        vertex_batch.clear();
+        return true;
+    }
+
+    pipeline_info.state.attachments.color = framebuffer->Format(SurfaceType::Color);
+    pipeline_info.state.attachments.depth = framebuffer->Format(SurfaceType::Depth);
+    pipeline_info.state.attachments.sample_count = framebuffer->Samples();
+
+    const auto [scissor_x1, scissor_y2, scissor_x2, scissor_y1] = fb_helper.Scissor();
+    if (fs_data.scissor_x1 != scissor_x1 || fs_data.scissor_x2 != scissor_x2 ||
+        fs_data.scissor_y1 != scissor_y1 || fs_data.scissor_y2 != scissor_y2) {
+        fs_data.scissor_x1 = scissor_x1;
+        fs_data.scissor_x2 = scissor_x2;
+        fs_data.scissor_y1 = scissor_y1;
+        fs_data.scissor_y2 = scissor_y2;
+        fs_data_dirty = true;
+    }
+
+    SyncTextureUnits(framebuffer);
+    pipeline_cache.UseFragmentShader(regs, user_config);
+    SyncAndUploadLUTs();
+    SyncAndUploadLUTsLF();
+    UploadUniforms(accelerate);
+
+    renderpass_cache.BeginRendering(framebuffer, draw_rect);
+
+    const auto vp = fb_helper.Viewport();
+    pipeline_info.dynamic_info.viewport = Common::Rectangle<s32>{
+        vp.x,
+        vp.y,
+        vp.x + vp.width,
+        vp.y + vp.height,
+    };
+    pipeline_info.dynamic_info.scissor = draw_rect;
+
+    bool succeeded = true;
+    if (accelerate) {
+        succeeded = AccelerateDrawBatchInternal(is_indexed);
+    } else {
+        if (pipeline_cache.BindPipeline(pipeline_info, false)) {
+            BindDrawResources(false);
+            const u32 vertex_count = static_cast<u32>(vertex_batch.size());
+            const u32 vertex_size = vertex_count * sizeof(HardwareVertex);
+            auto [buf, offset, _] = stream_buffer.Map(vertex_size, 16);
+            std::memcpy(buf, vertex_batch.data(), vertex_size);
+            stream_buffer.Commit(vertex_size);
+
+            id<MTLRenderCommandEncoder> enc = renderpass_cache.ActiveEncoder();
+            [enc setVertexBuffer:stream_buffer.Handle()
+                          offset:offset
+                         atIndex:VERTEX_BUFFER_BASE_SLOT];
+            [enc drawPrimitives:MTLPrimitiveTypeTriangle
+                    vertexStart:0
+                    vertexCount:vertex_count];
+            renderpass_cache.NoteDrawCall();
+            instance.Metrics().draw_calls.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+
+    vertex_batch.clear();
+    return succeeded;
+}
+
+bool RasterizerMetal::AccelerateDrawBatch(bool is_indexed) {
+    if (regs.pipeline.use_gs != PipelineRegs::UseGS::No) {
+        return false;
+    }
+
+    pipeline_info.state.rasterization.topology.Assign(regs.pipeline.triangle_topology);
+    vertex_info = AnalyzeVertexArray(is_indexed, instance.GetMinVertexStrideAlignment());
+    if (vertex_info.Invalid()) {
+        return true;
+    }
+
+    SetupVertexArray();
+    if (!SetupVertexShader()) {
+        return false;
+    }
+
+    return Draw(true, is_indexed);
+}
+
+bool RasterizerMetal::AccelerateDrawBatchInternal(bool is_indexed) {
+    const u32 num_vertices = regs.pipeline.num_vertices;
+    if (num_vertices == 0) return true;
+
+    const bool wait_built = !async_shaders || num_vertices <= 6;
+    if (!pipeline_cache.BindPipeline(pipeline_info, wait_built)) {
+        return true;
+    }
+    BindDrawResources(true);
+
+    id<MTLRenderCommandEncoder> enc = renderpass_cache.ActiveEncoder();
+    const u32 binding_count = pipeline_info.state.vertex_layout.binding_count;
+    for (u32 i = 0; i < binding_count; ++i) {
+        [enc setVertexBuffer:stream_buffer.Handle()
+                      offset:binding_offsets[i]
+                     atIndex:VERTEX_BUFFER_BASE_SLOT + i];
+    }
+
+    const auto topo = regs.pipeline.triangle_topology.Value();
+    const MTLPrimitiveType mtl_topo = PicaToMTL::PrimitiveTopology(topo);
+    const bool is_fan = (topo == TriangleTopology::Fan);
+
+    if (is_indexed || is_fan) {
+        // Upload 16-bit indices (expanding 8-bit indices and converting TriangleFan -> TriangleList
+        // directly so even fan topologies run 100% GPU-accelerated on Metal!).
+        const u8* raw_idx =
+            is_indexed ? memory.GetPhysicalPointer(
+                             regs.pipeline.vertex_attributes.GetPhysicalBaseAddress() +
+                             regs.pipeline.index_array.offset)
+                       : nullptr;
+        const bool index_u8 = (regs.pipeline.index_array.format == 0);
+        const u32 min_v = vertex_info.vs_input_index_min;
+
+        auto read_idx = [&](u32 i) -> u16 {
+            if (!is_indexed) return static_cast<u16>(i);
+            if (!raw_idx) return 0;
+            u32 v = index_u8 ? static_cast<u32>(raw_idx[i])
+                             : static_cast<u32>(reinterpret_cast<const u16*>(raw_idx)[i]);
+            return static_cast<u16>(v >= min_v ? (v - min_v) : 0u);
+        };
+
+        u32 out_count = num_vertices;
+        if (is_fan) {
+            if (num_vertices < 3) return true;
+            out_count = (num_vertices - 2) * 3;
+        }
+        const u32 idx_bytes = out_count * sizeof(u16);
+        auto [ptr, idx_offset, _] = stream_buffer.Map(idx_bytes, 4);
+        auto* dst = reinterpret_cast<u16*>(ptr);
+
+        if (is_fan) {
+            const u16 v0 = read_idx(0);
+            for (u32 i = 1; i + 1 < num_vertices; ++i) {
+                dst[(i - 1) * 3 + 0] = v0;
+                dst[(i - 1) * 3 + 1] = read_idx(i);
+                dst[(i - 1) * 3 + 2] = read_idx(i + 1);
+            }
+        } else {
+            for (u32 i = 0; i < num_vertices; ++i) {
+                dst[i] = read_idx(i);
+            }
+        }
+        stream_buffer.Commit(idx_bytes);
+
+        [enc drawIndexedPrimitives:mtl_topo
+                        indexCount:out_count
+                         indexType:MTLIndexTypeUInt16
+                       indexBuffer:stream_buffer.Handle()
+                 indexBufferOffset:idx_offset];
+    } else {
+        [enc drawPrimitives:mtl_topo vertexStart:0 vertexCount:num_vertices];
+    }
+
+    renderpass_cache.NoteDrawCall();
+    instance.Metrics().draw_calls.fetch_add(1, std::memory_order_relaxed);
+    return true;
+}
+
+void RasterizerMetal::DrawTriangles() {
+    if (vertex_batch.empty()) return;
+
+    pipeline_info.state.rasterization.topology.Assign(TriangleTopology::List);
+    pipeline_info.state.vertex_layout = software_layout;
+    pipeline_cache.UseTrivialVertexShader();
+    Draw(false, false);
+}
+
+void RasterizerMetal::FlushAll() {
+    res_cache.FlushAll();
+}
+
+void RasterizerMetal::FlushRegion(PAddr addr, u32 size) {
+    res_cache.FlushRegion(addr, size);
+}
+
+void RasterizerMetal::InvalidateRegion(PAddr addr, u32 size) {
+    res_cache.InvalidateRegion(addr, size);
+}
+
+void RasterizerMetal::FlushAndInvalidateRegion(PAddr addr, u32 size) {
+    res_cache.FlushRegion(addr, size);
+    res_cache.InvalidateRegion(addr, size);
+}
+
+void RasterizerMetal::ClearAll(bool flush) {
+    res_cache.ClearAll(flush);
+}
+
+bool RasterizerMetal::AccelerateDisplayTransfer(const Pica::DisplayTransferConfig& config) {
+    return res_cache.AccelerateDisplayTransfer(config);
+}
+
+bool RasterizerMetal::AccelerateTextureCopy(const Pica::DisplayTransferConfig& config) {
+    return res_cache.AccelerateTextureCopy(config);
+}
+
+bool RasterizerMetal::AccelerateFill(const Pica::MemoryFillConfig& config) {
+    return res_cache.AccelerateFill(config);
+}
+
+bool RasterizerMetal::AccelerateDisplay(const Pica::FramebufferConfig& config,
+                                        PAddr framebuffer_addr, u32 pixel_stride,
+                                        ScreenInfo& screen_info) {
+    if (framebuffer_addr == 0) return false;
+
+    VideoCore::SurfaceParams src_params;
+    src_params.addr = framebuffer_addr;
+    src_params.width = std::min(config.width.Value(), pixel_stride);
+    src_params.height = config.height;
+    src_params.stride = pixel_stride;
+    src_params.is_tiled = false;
+    src_params.pixel_format = VideoCore::PixelFormatFromGPUPixelFormat(config.color_format);
+    src_params.UpdateParams();
+
+    const auto [src_id, src_rect] =
+        res_cache.GetSurfaceSubRect(src_params, VideoCore::ScaleMatch::Ignore, true);
+    if (!src_id) {
+        return false;
+    }
+
+    Surface& src = res_cache.GetSurface(src_id);
+    const u32 sw = src.GetScaledWidth();
+    const u32 sh = src.GetScaledHeight();
+
+    screen_info.texcoords = Common::Rectangle<f32>{
+        static_cast<f32>(src_rect.bottom) / static_cast<f32>(sh),
+        static_cast<f32>(src_rect.left) / static_cast<f32>(sw),
+        static_cast<f32>(src_rect.top) / static_cast<f32>(sh),
+        static_cast<f32>(src_rect.right) / static_cast<f32>(sw),
+    };
+    screen_info.display_texture = src.SampleView();
+    return screen_info.display_texture != nil;
+}
+
+} // namespace Metal
