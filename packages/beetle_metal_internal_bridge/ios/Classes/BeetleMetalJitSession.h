@@ -8,11 +8,19 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 BOOL BeetleMetalJitHostHasGetTaskAllow(void);
 BOOL BeetleMetalJitHostIsDebugged(void);
 BOOL BeetleMetalJitHostHasLiveDebugger(void);
 BOOL BeetleMetalJitRequiresCoreHandshake(void);
 NSString *_Nullable BeetleMetalJitFindHelperBundleIdentifier(void);
+
+#ifdef __cplusplus
+}
+#endif
 
 @interface BeetleMetalJitSession : NSObject
 
