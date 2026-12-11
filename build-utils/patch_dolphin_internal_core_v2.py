@@ -1820,7 +1820,10 @@ def patch_metal_modernization(root: Path) -> None:
           '    }',
           'hook MetalFX spatial upscaling into PostProcessing present path')
 
-    # 5. MTLMain.mm: concurrent shader compilation on iOS 16.4+, safe ConfigureLayer, BinaryArchive init.
+    # 5. MTLMain.mm: safe ConfigureLayer, BinaryArchive init, present metrics reset.
+    #    Note: shouldMaximizeConcurrentCompilation is macOS-only in Apple's Metal SDK
+    #    (API_UNAVAILABLE(ios)); iOS multi-core compilation is driven by ShaderCompilerThreads=-1
+    #    + persistent PipelineBinaryArchive (render + compute).
     mtl_main = metal_dir / 'MTLMain.mm'
     patch(mtl_main,
           '#include "VideoBackends/Metal/MTLVertexManager.h"',
@@ -1828,17 +1831,6 @@ def patch_metal_modernization(root: Path) -> None:
           '#include "VideoBackends/Metal/MTLVertexManager.h"\n'
           '#include "VideoBackends/Metal/NeoStationMetalModern.h"',
           'include ConfigManager and NeoStationMetalModern in MTLMain')
-    patch(mtl_main,
-          '#if TARGET_OS_OSX\n'
-          '// This should be available on all macOS 13.3+ systems',
-          '// Enable concurrent Metal shader compilation on both macOS 13.3+ and iOS 16.4+\n'
-          '// (Apple Silicon multi-core shader precompilation and async specialization).\n'
-          '// This should be available on all macOS 13.3+ systems',
-          'enable shouldMaximizeConcurrentCompilation on iOS 16.4+')
-    patch(mtl_main,
-          '#pragma clang diagnostic pop\n#endif\n\n    UpdateActiveConfig();',
-          '#pragma clang diagnostic pop\n\n    UpdateActiveConfig();',
-          'close iOS concurrent compilation patch')
     patch(mtl_main,
           '    MRCOwned<CAMetalLayer*> layer = MRCRetain(static_cast<CAMetalLayer*>(wsi.render_surface));\n'
           '    [layer setDevice:adapter];\n'
@@ -1873,9 +1865,12 @@ def patch_metal_modernization(root: Path) -> None:
           '  std::unique_ptr<AbstractPipeline> CreatePipeline(const AbstractPipelineConfig& config);',
           '  void ReloadSamplers();\n'
           '  void InitializeBinaryArchive(const std::string& game_id);\n'
-          '  void ShutdownBinaryArchive();\n\n'
+          '  void ShutdownBinaryArchive();\n'
+          '  MRCOwned<id<MTLComputePipelineState>>\n'
+          '  CreateComputePipeline(MTLComputePipelineDescriptor* desc,\n'
+          '                        MTLComputePipelineReflection** out_reflection, NSError** out_error);\n\n'
           '  std::unique_ptr<AbstractPipeline> CreatePipeline(const AbstractPipelineConfig& config);',
-          'declare ObjectCache binary archive lifecycle methods')
+          'declare ObjectCache binary archive lifecycle and compute pipeline methods')
     patch(oc_mm,
           '#include "VideoBackends/Metal/MTLVertexFormat.h"',
           '#include "VideoBackends/Metal/MTLVertexFormat.h"\n'
@@ -1913,6 +1908,19 @@ def patch_metal_modernization(root: Path) -> None:
           'void Metal::ObjectCache::ShutdownBinaryArchive()\n{\n'
           '  if (m_internal)\n'
           '    m_internal->m_binary_archive.Shutdown();\n}\n\n'
+          'MRCOwned<id<MTLComputePipelineState>> Metal::ObjectCache::CreateComputePipeline(\n'
+          '    MTLComputePipelineDescriptor* desc, MTLComputePipelineReflection** out_reflection,\n'
+          '    NSError** out_error)\n{\n'
+          '  if (m_internal && g_device)\n'
+          '    return m_internal->m_binary_archive.CreateComputePipeline(g_device, desc,\n'
+          '                                                              out_reflection, out_error);\n'
+          '#pragma clang diagnostic push\n'
+          '#pragma clang diagnostic ignored "-Wdeprecated-declarations"\n'
+          '  return MRCTransfer([g_device newComputePipelineStateWithDescriptor:desc\n'
+          '                                                             options:MTLPipelineOptionArgumentInfo\n'
+          '                                                          reflection:out_reflection\n'
+          '                                                               error:out_error]);\n'
+          '#pragma clang diagnostic pop\n}\n\n'
           'void Metal::ObjectCache::ShaderDestroyed(const Shader* shader)\n{\n'
           '  m_internal->ShaderDestroyed(shader);\n}',
           'implement ObjectCache binary archive lifecycle after Internal definition')
@@ -1947,13 +1955,34 @@ def patch_metal_modernization(root: Path) -> None:
           '  void ActualSetAttachmentLoadActions(MTLLoadAction color_action, MTLLoadAction depth_action);',
           'track independent color and depth LoadActions in Metal::Framebuffer')
     patch(tex_mm,
+          'void Metal::Texture::CopyRectangleFromTexture(const AbstractTexture* src,\n'
+          '                                              const MathUtil::Rectangle<int>& src_rect,\n'
+          '                                              u32 src_layer, u32 src_level,\n'
+          '                                              const MathUtil::Rectangle<int>& dst_rect,\n'
+          '                                              u32 dst_layer, u32 dst_level)\n{\n'
+          '  g_state_tracker->EndRenderPass();\n'
           '  id<MTLTexture> msrc = static_cast<const Texture*>(src)->GetMTLTexture();\n'
           '  id<MTLBlitCommandEncoder> blit = [g_state_tracker->GetRenderCmdBuf() blitCommandEncoder];',
+          'void Metal::Texture::CopyRectangleFromTexture(const AbstractTexture* src,\n'
+          '                                              const MathUtil::Rectangle<int>& src_rect,\n'
+          '                                              u32 src_layer, u32 src_level,\n'
+          '                                              const MathUtil::Rectangle<int>& dst_rect,\n'
+          '                                              u32 dst_layer, u32 dst_level)\n{\n'
+          '  @autoreleasepool\n  {\n'
+          '  g_state_tracker->EndRenderPass();\n'
           '  id<MTLTexture> msrc = static_cast<const Texture*>(src)->GetMTLTexture();\n'
           '  g_state_tracker->MarkTextureUsedInRender(msrc);\n'
           '  g_state_tracker->MarkTextureUsedInRender(m_tex);\n'
           '  id<MTLBlitCommandEncoder> blit = [g_state_tracker->GetRenderCmdBuf() blitCommandEncoder];',
-          'mark blit src/dst textures as used in render cmdbuf')
+          'scope autoreleasepool and mark blit src/dst textures as used in render cmdbuf')
+    patch(tex_mm,
+          '       destinationLevel:dst_level\n'
+          '      destinationOrigin:MTLOriginMake(dst_rect.left, dst_rect.top, 0)];\n'
+          '  [blit endEncoding];\n}',
+          '       destinationLevel:dst_level\n'
+          '      destinationOrigin:MTLOriginMake(dst_rect.left, dst_rect.top, 0)];\n'
+          '  [blit endEncoding];\n  }\n}',
+          'close autoreleasepool in CopyRectangleFromTexture')
     patch(tex_mm,
           '    g_state_tracker->EndRenderPass();\n'
           '    m_wait_buffer = MRCRetain(g_state_tracker->GetRenderCmdBuf());\n'
@@ -1963,6 +1992,34 @@ def patch_metal_modernization(root: Path) -> None:
           '    m_wait_buffer = MRCRetain(g_state_tracker->GetRenderCmdBuf());\n'
           '    id<MTLBlitCommandEncoder> download_encoder = [m_wait_buffer blitCommandEncoder];',
           'mark readback src texture as used in render cmdbuf')
+    patch(tex_mm,
+          '    g_state_tracker->EndRenderPass();\n'
+          '    m_wait_buffer = MRCRetain(g_state_tracker->GetRenderCmdBuf());\n'
+          '    id<MTLBlitCommandEncoder> upload_encoder = [m_wait_buffer blitCommandEncoder];',
+          '    g_state_tracker->EndRenderPass();\n'
+          '    g_state_tracker->MarkTextureUsedInRender(static_cast<Texture*>(dst)->GetMTLTexture());\n'
+          '    m_wait_buffer = MRCRetain(g_state_tracker->GetRenderCmdBuf());\n'
+          '    id<MTLBlitCommandEncoder> upload_encoder = [m_wait_buffer blitCommandEncoder];',
+          'mark staging upload dst texture as used in render cmdbuf')
+    patch(tex_mm,
+          '  if ([m_wait_buffer status] != MTLCommandBufferStatusCompleted)\n'
+          '  {\n'
+          '    // Flush while we wait, since who knows how long we\'ll be sitting here\n'
+          '    g_state_tracker->FlushEncoders();\n'
+          '    g_state_tracker->NotifyOfCPUGPUSync();\n'
+          '    [m_wait_buffer waitUntilCompleted];\n'
+          '  }',
+          '  const MTLCommandBufferStatus status = [m_wait_buffer status];\n'
+          '  if (status != MTLCommandBufferStatusCompleted)\n'
+          '  {\n'
+          '    // Only flush encoders if m_wait_buffer is still uncommitted; avoid splitting\n'
+          '    // the current frame\'s command buffer when waiting on an already-committed readback.\n'
+          '    if (status < MTLCommandBufferStatusCommitted)\n'
+          '      g_state_tracker->FlushEncoders();\n'
+          '    g_state_tracker->NotifyOfCPUGPUSync();\n'
+          '    [m_wait_buffer waitUntilCompleted];\n'
+          '  }',
+          'avoid splitting current command buffer in StagingTexture::Flush when already committed')
     patch(tex_mm,
           'void Metal::Framebuffer::ActualSetLoadAction(MTLLoadAction action)\n'
           '{\n'
@@ -2880,6 +2937,32 @@ def patch_metal_modernization(root: Path) -> None:
           '  SetupSurface();\n  g_state_tracker->FlushEncoders();\n}',
           'construct MetalFX helpers in MTLGfx')
     patch(gfx_mtl_mm,
+          '    if (stage == ShaderStage::Compute)\n'
+          '    {\n'
+          '      MTLComputePipelineReflection* reflection = nullptr;\n'
+          '      auto desc = [MTLComputePipelineDescriptor new];\n'
+          '      [desc setComputeFunction:fn];\n'
+          '      [desc setLabel:[fn label]];\n'
+          '      MRCOwned<id<MTLComputePipelineState>> pipeline =\n'
+          '          MRCTransfer([g_device newComputePipelineStateWithDescriptor:desc\n'
+          '                                                              options:MTLPipelineOptionArgumentInfo\n'
+          '                                                           reflection:&reflection\n'
+          '                                                                error:&err]);',
+          '    if (stage == ShaderStage::Compute)\n'
+          '    {\n'
+          '      MTLComputePipelineReflection* reflection = nullptr;\n'
+          '      auto desc = MRCTransfer([MTLComputePipelineDescriptor new]);\n'
+          '      [desc setComputeFunction:fn];\n'
+          '      [desc setLabel:[fn label]];\n'
+          '      MRCOwned<id<MTLComputePipelineState>> pipeline =\n'
+          '          g_object_cache ?\n'
+          '              g_object_cache->CreateComputePipeline(desc, &reflection, &err) :\n'
+          '              MRCTransfer([g_device newComputePipelineStateWithDescriptor:desc\n'
+          '                                                                  options:MTLPipelineOptionArgumentInfo\n'
+          '                                                               reflection:&reflection\n'
+          '                                                                    error:&err]);',
+          'fix compute descriptor MRC leak and cache compute pipelines in MTLBinaryArchive')
+    patch(gfx_mtl_mm,
           '    if (c_ok && z_ok)\n'
           '    {\n'
           '      @autoreleasepool\n'
@@ -3151,7 +3234,41 @@ def patch_metal_modernization(root: Path) -> None:
           '                 CGSizeMake(static_cast<double>(info.width), static_cast<double>(info.height)));',
           'use ConfigureLayer and reset deferred clear/history in SetupSurface')
 
-    # 10. Upstream dolphin-emu/dolphin 0aa0071be (2025-12-21, GPLv2+): ARIB TR-B9 NTSC-J matrix fix.
+    # 10. MTLUtil.mm: cache DetectInvertedIsHelper per device to avoid duplicate startup GPU stall.
+    mtl_util = metal_dir / 'MTLUtil.mm'
+    patch(mtl_util,
+          '#include <fstream>\n#include <string>',
+          '#include <fstream>\n#include <mutex>\n#include <string>',
+          'include mutex in MTLUtil.mm')
+    patch(mtl_util,
+          '  if (g_features.subgroup_ops)\n'
+          '  {\n'
+          '    DetectionResult result = DetectInvertedIsHelper(device);\n'
+          '    if (result != DetectionResult::Unsure)',
+          '  if (g_features.subgroup_ops)\n'
+          '  {\n'
+          '    static std::mutex s_helper_detect_mtx;\n'
+          '    static const void* s_helper_detect_dev = nullptr;\n'
+          '    static DetectionResult s_helper_detect_res = DetectionResult::Unsure;\n'
+          '    DetectionResult result = DetectionResult::Unsure;\n'
+          '    {\n'
+          '      std::lock_guard<std::mutex> lock(s_helper_detect_mtx);\n'
+          '      if (s_helper_detect_dev == static_cast<const void*>(device) &&\n'
+          '          s_helper_detect_res != DetectionResult::Unsure)\n'
+          '      {\n'
+          '        result = s_helper_detect_res;\n'
+          '      }\n'
+          '      else\n'
+          '      {\n'
+          '        result = DetectInvertedIsHelper(device);\n'
+          '        s_helper_detect_dev = static_cast<const void*>(device);\n'
+          '        s_helper_detect_res = result;\n'
+          '      }\n'
+          '    }\n'
+          '    if (result != DetectionResult::Unsure)',
+          'cache DetectInvertedIsHelper per device to avoid duplicate startup shader compile + GPU wait')
+
+    # 11. Upstream dolphin-emu/dolphin 0aa0071be (2025-12-21, GPLv2+): ARIB TR-B9 NTSC-J matrix fix.
     post_shader = root / 'Data/Sys/Shaders/default_pre_post_process.glsl'
     if post_shader.is_file():
         patch(post_shader,

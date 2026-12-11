@@ -50,6 +50,9 @@ public:
   MRCOwned<id<MTLRenderPipelineState>>
   CreateRenderPipeline(id<MTLDevice> device, MTLRenderPipelineDescriptor* desc,
                        MTLRenderPipelineReflection** out_reflection, NSError** out_error);
+  MRCOwned<id<MTLComputePipelineState>>
+  CreateComputePipeline(id<MTLDevice> device, MTLComputePipelineDescriptor* desc,
+                        MTLComputePipelineReflection** out_reflection, NSError** out_error);
 
 private:
   std::mutex m_mutex;
@@ -243,11 +246,11 @@ using DOLFrameInterpolatorDescClass = MTLFXFrameInterpolatorDescriptor;
 @property(nonatomic, readonly) MTLTextureUsage outputTextureUsage;
 @property(nonatomic, readonly) MTLTextureUsage depthTextureUsage;
 @property(nonatomic, readonly) MTLTextureUsage motionTextureUsage;
-@property(nonatomic, retain, nullable) id<MTLTexture> colorTexture;
-@property(nonatomic, retain, nullable) id<MTLTexture> prevColorTexture;
-@property(nonatomic, retain, nullable) id<MTLTexture> depthTexture;
-@property(nonatomic, retain, nullable) id<MTLTexture> motionTexture;
-@property(nonatomic, retain, nullable) id<MTLTexture> outputTexture;
+@property(nonatomic, retain) id<MTLTexture> colorTexture;
+@property(nonatomic, retain) id<MTLTexture> prevColorTexture;
+@property(nonatomic, retain) id<MTLTexture> depthTexture;
+@property(nonatomic, retain) id<MTLTexture> motionTexture;
+@property(nonatomic, retain) id<MTLTexture> outputTexture;
 @property(nonatomic) float motionVectorScaleX;
 @property(nonatomic) float motionVectorScaleY;
 @property(nonatomic) float deltaTime;
@@ -275,7 +278,7 @@ using DOLFrameInterpolatorDescClass = MTLFXFrameInterpolatorDescriptor;
 @property(nonatomic) NSUInteger outputWidth;
 @property(nonatomic) NSUInteger outputHeight;
 + (BOOL)supportsDevice:(id<MTLDevice>)device;
-- (nullable id<DOLMTLFXFrameInterpolator>)newFrameInterpolatorWithDevice:(id<MTLDevice>)device;
+- (id<DOLMTLFXFrameInterpolator>)newFrameInterpolatorWithDevice:(id<MTLDevice>)device;
 @end
 using DOLFrameInterpolatorDescClass = DOLMTLFXFrameInterpolatorDescriptor;
 #define DOL_FI_PROTO id<DOLMTLFXFrameInterpolator>
@@ -722,6 +725,8 @@ void Metal::PipelineBinaryArchive::Initialize(id<MTLDevice> device, const std::s
   }
 }
 
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
 MRCOwned<id<MTLRenderPipelineState>> Metal::PipelineBinaryArchive::CreateRenderPipeline(
     id<MTLDevice> device, MTLRenderPipelineDescriptor* desc,
     MTLRenderPipelineReflection** out_reflection, NSError** out_error)
@@ -787,6 +792,71 @@ MRCOwned<id<MTLRenderPipelineState>> Metal::PipelineBinaryArchive::CreateRenderP
                                                        reflection:out_reflection
                                                             error:out_error]);
 }
+
+MRCOwned<id<MTLComputePipelineState>> Metal::PipelineBinaryArchive::CreateComputePipeline(
+    id<MTLDevice> device, MTLComputePipelineDescriptor* desc,
+    MTLComputePipelineReflection** out_reflection, NSError** out_error)
+{
+  static constexpr u32 kMaxArchivedPipelines = 4096;
+
+  if (@available(iOS 14.0, macOS 11.0, *))
+  {
+    MRCOwned<id<MTLBinaryArchive>> archive;
+    {
+      std::lock_guard<std::mutex> lock(m_mutex);
+      if (m_enabled && m_archive)
+        archive = m_archive;
+    }
+
+    if (archive)
+    {
+      [desc setBinaryArchives:@[ archive.Get() ]];
+      NSError* miss_err = nil;
+      MTLComputePipelineReflection* hit_refl = nil;
+      id<MTLComputePipelineState> hit = [device
+          newComputePipelineStateWithDescriptor:desc
+                                        options:MTLPipelineOptionArgumentInfo |
+                                                MTLPipelineOptionFailOnBinaryArchiveMiss
+                                     reflection:&hit_refl
+                                          error:&miss_err];
+      [desc setBinaryArchives:nil];
+      if (hit)
+      {
+        if (out_reflection)
+          *out_reflection = hit_refl;
+        if (out_error)
+          *out_error = nil;
+        return MRCTransfer(hit);
+      }
+
+      id<MTLComputePipelineState> compiled =
+          [device newComputePipelineStateWithDescriptor:desc
+                                                options:MTLPipelineOptionArgumentInfo
+                                             reflection:out_reflection
+                                                  error:out_error];
+      if (compiled)
+      {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_enabled && m_archive && m_added_count < kMaxArchivedPipelines)
+        {
+          NSError* add_err = nil;
+          if ([m_archive addComputePipelineFunctionsWithDescriptor:desc error:&add_err])
+          {
+            ++m_added_count;
+            m_dirty = true;
+          }
+        }
+      }
+      return MRCTransfer(compiled);
+    }
+  }
+
+  return MRCTransfer([device newComputePipelineStateWithDescriptor:desc
+                                                           options:MTLPipelineOptionArgumentInfo
+                                                        reflection:out_reflection
+                                                             error:out_error]);
+}
+#pragma clang diagnostic pop
 
 void Metal::PipelineBinaryArchive::Shutdown()
 {
@@ -952,7 +1022,7 @@ bool Metal::MetalFXSpatialUpscaler::EnsureScaler(id<MTLDevice> device, u32 in_w,
       [in_tex setLabel:@"NeoStation MetalFX Spatial In"];
       [out_tex setLabel:@"NeoStation MetalFX Spatial Out"];
 
-      m_scaler = MRCTransfer(scaler);
+      m_scaler = MRCTransfer(static_cast<id>(scaler));
       m_in_tex = MRCTransfer(in_tex);
       m_out_tex = MRCTransfer(out_tex);
       TextureConfig cfg(out_w, out_h, 1, 1, 1, Util::ToAbstract(format), 0,
@@ -1301,7 +1371,7 @@ bool Metal::MetalFXFrameInterpolator::EnsureResources(id<MTLDevice> device, u32 
       const MTLTextureUsage motion_u = [fi motionTextureUsage] | MTLTextureUsageShaderWrite |
                                        MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
 
-      m_interpolator = MRCTransfer(fi);
+      m_interpolator = MRCTransfer(static_cast<id>(fi));
       for (int i = 0; i < 2; ++i)
       {
         m_history[i] = make_tex(format, width, height, color_u,
