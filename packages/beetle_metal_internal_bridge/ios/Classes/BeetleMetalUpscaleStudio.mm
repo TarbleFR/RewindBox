@@ -229,7 +229,7 @@
     NSMutableData *inBytes = [NSMutableData dataWithLength:inRow * inH];
     CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
     CGContextRef ctx = CGBitmapContextCreate(inBytes.mutableBytes, inW, inH, 8, inRow, cs,
-                                             kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+                                             (uint32_t)kCGImageAlphaPremultipliedLast | (uint32_t)kCGBitmapByteOrder32Big);
     CGContextDrawImage(ctx, CGRectMake(0, 0, inW, inH), srcImg);
     CGContextRelease(ctx);
 
@@ -269,7 +269,7 @@
                 NSMutableData *outBytes = [NSMutableData dataWithLength:outRow * outH];
                 [outTex getBytes:outBytes.mutableBytes bytesPerRow:outRow fromRegion:MTLRegionMake2D(0, 0, outW, outH) mipmapLevel:0];
                 CGContextRef outCtx = CGBitmapContextCreate(outBytes.mutableBytes, outW, outH, 8, outRow, cs,
-                                                            kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+                                                            (uint32_t)kCGImageAlphaPremultipliedLast | (uint32_t)kCGBitmapByteOrder32Big);
                 CGImageRef res = CGBitmapContextCreateImage(outCtx);
                 CGContextRelease(outCtx);
                 CGColorSpaceRelease(cs);

@@ -419,13 +419,13 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
 
     _overlay = [[RBBeetleMetalOverlayView alloc] initWithFrame:self.view.bounds];
     _overlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    __weak typeof(self) weakSelf = self;
+    __weak __typeof__(self) weakSelf = self;
     _overlay.onButtonMaskChanged = ^(uint32_t mask) {
-        typeof(self) s = weakSelf;
+        __typeof__(self) s = weakSelf;
         if (s) { s->_touchButtons = mask; [s pushInput]; }
     };
     _overlay.onLeftStickChanged = ^(float x, float y) {
-        typeof(self) s = weakSelf;
+        __typeof__(self) s = weakSelf;
         if (s) { s->_touchLx = x; s->_touchLy = y; [s pushInput]; }
     };
     _overlay.onMenuPressed = ^{ [weakSelf openQuickMenu]; };
@@ -510,12 +510,12 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
 - (void)controllersChanged {
     NSArray<GCController*>* pads = GCController.controllers;
     _overlay.controlsHidden = (pads.count > 0);
-    __weak typeof(self) weakSelf = self;
+    __weak __typeof__(self) weakSelf = self;
     for (GCController* ctrl in pads) {
         GCExtendedGamepad* gp = ctrl.extendedGamepad;
         if (!gp) continue;
         gp.valueChangedHandler = ^(GCExtendedGamepad* g, GCControllerElement*) {
-            typeof(self) s = weakSelf;
+            __typeof__(self) s = weakSelf;
             if (!s) return;
             uint32_t m = 0;
             if (g.buttonA.pressed)        m |= NEO_PS1_BTN_CROSS;
@@ -573,20 +573,20 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
     UIAlertController* ac = [UIAlertController alertControllerWithTitle:@"Beetle PSX Metal"
                                                                 message:nil
                                                          preferredStyle:UIAlertControllerStyleActionSheet];
-    __weak typeof(self) weakSelf = self;
+    __weak __typeof__(self) weakSelf = self;
     [ac addAction:[UIAlertAction actionWithTitle:@"Reprendre / Resume" style:UIAlertActionStyleCancel handler:^(UIAlertAction*) {
-        typeof(self) s = weakSelf;
+        __typeof__(self) s = weakSelf;
         if (s && s.api && s.instance) s.api->set_paused(s.instance, 0);
     }]];
     [ac addAction:[UIAlertAction actionWithTitle:@"Sauvegarde rapide (Slot 1)" style:UIAlertActionStyleDefault handler:^(UIAlertAction*) {
-        typeof(self) s = weakSelf;
+        __typeof__(self) s = weakSelf;
         if (!s) return;
         NSString* p = [s.statesDir stringByAppendingPathComponent:[NSString stringWithFormat:@"%@.state", s.gameStem]];
         s.api->save_state_file(s.instance, p.fileSystemRepresentation);
         s.api->set_paused(s.instance, 0);
     }]];
     [ac addAction:[UIAlertAction actionWithTitle:@"Charger sauvegarde (Slot 1)" style:UIAlertActionStyleDefault handler:^(UIAlertAction*) {
-        typeof(self) s = weakSelf;
+        __typeof__(self) s = weakSelf;
         if (!s) return;
         NSString* p = [s.statesDir stringByAppendingPathComponent:[NSString stringWithFormat:@"%@.state", s.gameStem]];
         s.api->load_state_file(s.instance, p.fileSystemRepresentation);
@@ -598,20 +598,20 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
         const uint32_t nextDisc = (curDisc + 1u) % discCount;
         NSString* title = [NSString stringWithFormat:@"Changer de disque (%u / %u)", nextDisc + 1u, discCount];
         [ac addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(UIAlertAction*) {
-            typeof(self) s = weakSelf;
+            __typeof__(self) s = weakSelf;
             if (!s) return;
             s.api->disc_set_index(s.instance, nextDisc);
             s.api->set_paused(s.instance, 0);
         }]];
     }
     [ac addAction:[UIAlertAction actionWithTitle:@"Recharger textures HD" style:UIAlertActionStyleDefault handler:^(UIAlertAction*) {
-        typeof(self) s = weakSelf;
+        __typeof__(self) s = weakSelf;
         if (!s) return;
         s.api->reload_hd_textures(s.instance);
         s.api->set_paused(s.instance, 0);
     }]];
     [ac addAction:[UIAlertAction actionWithTitle:@"Afficher / Masquer HUD" style:UIAlertActionStyleDefault handler:^(UIAlertAction*) {
-        typeof(self) s = weakSelf;
+        __typeof__(self) s = weakSelf;
         if (!s) return;
         NeoBeetleMetalGraphicsConfig cfg = s.graphicsConfig;
         cfg.show_hud = cfg.show_hud ? 0 : 1;
@@ -619,7 +619,7 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
         s.api->set_paused(s.instance, 0);
     }]];
     [ac addAction:[UIAlertAction actionWithTitle:@"Réinitialiser / Reset" style:UIAlertActionStyleDefault handler:^(UIAlertAction*) {
-        typeof(self) s = weakSelf;
+        __typeof__(self) s = weakSelf;
         if (!s) return;
         s.api->reset(s.instance);
         s.api->set_paused(s.instance, 0);
@@ -648,9 +648,9 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
         self.instance = nullptr;
     }
     beetle_metal_jit_arena_release();
-    __weak typeof(self) weakSelf = self;
+    __weak __typeof__(self) weakSelf = self;
     [self dismissViewControllerAnimated:YES completion:^{
-        typeof(self) s = weakSelf;
+        __typeof__(self) s = weakSelf;
         if (s && s.onSessionEnded) s.onSessionEnded();
     }];
 }
@@ -807,9 +807,9 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
         vc.gameStem = romPath.lastPathComponent.stringByDeletingPathExtension;
         vc.graphicsConfig = baseCfg.graphics;
 
-        __weak typeof(self) weakSelf = self;
+        __weak __typeof__(self) weakSelf = self;
         vc.onSessionEnded = ^{
-            typeof(self) s = weakSelf;
+            __typeof__(self) s = weakSelf;
             if (!s) return;
             s.activeSession = nil;
             [s emitEvent:@{@"event" : @"sessionEnded"}];
@@ -890,7 +890,7 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
     }
 
     if ([method isEqualToString:@"upscaleStudioStartBatch"]) {
-        __weak typeof(self) weakSelf = self;
+        __weak __typeof__(self) weakSelf = self;
         [[BeetleMetalUpscaleStudio shared] startBatchFromDumpDir:(args[@"dumpDir"] ?: @"")
                                                  replacementsDir:(args[@"replacementsDir"] ?: @"")
                                                          backend:(args[@"backend"] ?: @"metalfx")
