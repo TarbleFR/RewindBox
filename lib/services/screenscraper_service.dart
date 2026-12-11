@@ -877,7 +877,14 @@ class ScreenScraperService {
     List<String> allowedMediaTypes,
     Set<String> successfulTypes,
   ) {
-    const visualTypes = {'fanart', 'ss', 'wheel', 'box2D', 'video'};
+    const visualTypes = {
+      'fanart',
+      'ss',
+      'wheel',
+      'box2D',
+      'video',
+      'support-2D',
+    };
     final requested = allowedMediaTypes.where(visualTypes.contains).toSet();
     return requested.isEmpty || requested.any(successfulTypes.contains);
   }
@@ -1343,6 +1350,9 @@ class ScreenScraperService {
       final boxKinds = fileProvider == null
           ? const <GameBoxMediaKind>{}
           : GameBoxBatch.kindsOf(enabledTypes);
+      final boxExtraKinds = fileProvider == null
+          ? const <GameBoxMediaKind>{}
+          : GameBoxBatch.extraSourceKindsOf(enabledTypes);
       final extraSources = await GameBoxPreferences.scrapeExtraSources();
 
       final systemMappings = await getSystemMappings();
@@ -1430,6 +1440,7 @@ class ScreenScraperService {
             scraperConfig: scraperConfig,
             fileProvider: fileProvider,
             boxKinds: boxKinds,
+            boxExtraKinds: boxExtraKinds,
             extraSources: extraSources,
           ),
           zoneValues: {ScreenscraperClient.transientErrorsKey: transient},
@@ -1572,6 +1583,7 @@ class ScreenScraperService {
     required Map<String, dynamic> scraperConfig,
     FileProvider? fileProvider,
     Set<GameBoxMediaKind> boxKinds = const {},
+    Set<GameBoxMediaKind>? boxExtraKinds,
     bool extraSources = true,
   }) async {
     try {
@@ -1675,6 +1687,7 @@ class ScreenScraperService {
           kinds: boxKinds,
           askScreenScraper: true,
           extraSources: extraSources,
+          extraSourceKinds: boxExtraKinds,
           cancel: GameBoxBatchCancel(shouldCancel),
         );
         if (shouldCancel != null && shouldCancel()) {
@@ -1999,6 +2012,7 @@ class ScreenScraperService {
                 kinds: boxKinds,
                 screenScraperListing: listing,
                 extraSources: extraSources,
+                extraSourceKinds: boxExtraKinds,
                 cancel: GameBoxBatchCancel(shouldCancel),
                 // The game is scraped again (new, reopened by a change of
                 // choices, or "All content"): a face of another language

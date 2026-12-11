@@ -492,6 +492,19 @@ class GameListViewState extends State<GameListView>
         fileProvider: fp,
         artworkVersion: widget.artworkVersion,
       );
+      if (!preferSupport && !identity.hasVisualArt) {
+        return SizedBox(
+          width: _thumbWidth,
+          height: itemHeight - 4.r,
+          child: Center(
+            child: Icon(
+              Symbols.videogame_asset_rounded,
+              size: 18.r,
+              color: theme.colorScheme.onSurface.withValues(alpha: 0.28),
+            ),
+          ),
+        );
+      }
       final title = game.name.isNotEmpty ? game.name : game.romname;
       return GestureDetector(
         behavior: HitTestBehavior.opaque,

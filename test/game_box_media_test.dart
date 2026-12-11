@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:neostation/models/game_model.dart';
 import 'package:neostation/providers/file_provider.dart';
+import 'package:neostation/services/game_box/game_box_batch.dart';
 import 'package:neostation/services/game_box/game_box_media.dart';
 import 'package:neostation/services/game_box/game_box_regions.dart';
 import 'package:neostation/services/screenscraper/media_downloader.dart';
@@ -176,6 +177,35 @@ void main() {
         regionPriority: {'us': 90, 'jp': 70},
       );
       expect(best!['region'], 'us');
+    });
+
+    test('the standalone support-2D option expands cleanly and stays ScreenScraper-only', () {
+      expect(
+        ScreenscraperMediaDownloader.expandMediaTypes(['box2D', 'support-2D']),
+        ['box2D', 'support-2D'],
+      );
+      expect(
+        ScreenscraperMediaDownloader.expandMediaTypes(['boxFaces', 'support-2D']),
+        ['box-2D-back', 'box-2D-side', 'support-2D'],
+      );
+      expect(
+        GameBoxBatch.kindsOf(['support-2D']),
+        {GameBoxMediaKind.support},
+      );
+      expect(
+        GameBoxBatch.extraSourceKindsOf(['support-2D']),
+        isEmpty,
+      );
+      expect(
+        GameBoxBatch.extraSourceKindsOf(['box2D', 'support-2D']),
+        {GameBoxMediaKind.front},
+      );
+      final bestSupport = ScreenscraperMediaResolver.selectBestMedia(
+        [_ss('support-2D', 'jp'), _ss('support-2D', 'eu')],
+        'support-2D',
+        regionPriority: {'eu': 95, 'jp': 70},
+      );
+      expect(bestSupport!['region'], 'eu');
     });
   });
 

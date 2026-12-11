@@ -5,7 +5,6 @@ import 'package:neostation/models/game_model.dart';
 import 'package:neostation/models/system_model.dart';
 import 'package:neostation/providers/file_provider.dart';
 import 'package:neostation/services/game_box/game_box_media.dart';
-import 'package:neostation/services/game_box/game_box_sources.dart';
 import 'package:neostation/services/physical_media/physical_media_catalog.dart';
 import 'package:neostation/services/physical_media/physical_media_database.dart';
 import 'package:neostation/services/physical_media/physical_media_sources.dart';
@@ -13,8 +12,7 @@ import 'package:neostation/services/physical_media/physical_media_sources.dart';
 export 'package:neostation/services/physical_media/physical_media_catalog.dart';
 export 'package:neostation/services/physical_media/physical_media_sources.dart';
 
-/// Complete resolved physical media descriptor for a game in the library or
-/// launch sequence.
+/// Complete resolved physical media descriptor for a game in the library.
 @immutable
 class PhysicalMediaIdentity {
   const PhysicalMediaIdentity({
@@ -29,7 +27,6 @@ class PhysicalMediaIdentity {
     this.hash,
     this.region,
     this.supportImagePath,
-    this.onDeviceCandidateUrls = const <PhysicalMediaSourceId, String>{},
   });
 
   final ConsoleLaunchProfile consoleProfile;
@@ -43,34 +40,28 @@ class PhysicalMediaIdentity {
   final String? hash;
   final String? region;
 
-  /// Verified local artwork path (`support2d` or user custom image), or `null`
-  /// when no authorized visual exists on device (in which case the renderer
-  /// shows a console-faithful generic physical medium).
+  /// Verified local scraped (`support2d`) or user custom image path, or `null`
+  /// when no scraped support image exists on device yet.
   final String? supportImagePath;
-
-  /// Authorized on-device lookup URLs (never bundled in repo) keyed by source
-  /// when a retail serial/product code is known.
-  final Map<PhysicalMediaSourceId, String> onDeviceCandidateUrls;
 
   bool get hasVisualArt =>
       supportImagePath != null && supportImagePath!.isNotEmpty;
 
-  bool get isCustomUserImage => provenance.isCustomUserImage;
+  bool get isScraped => provenance.isScraped;
 
-  bool get isGenericFallback => provenance.isGenericFallback;
+  bool get isCustomUserImage => provenance.isCustomUserImage;
 }
 
-/// Resolves a game's original physical medium, edition, visual art path and
-/// source provenance while keeping scrolling O(1) via a bounded cache.
+/// Resolves a game's original physical medium, edition, ScreenScraper
+/// `support2d` visual path and provenance while keeping scrolling O(1) via a
+/// bounded cache.
 ///
 /// Key guarantees:
-/// - Never relies solely on file extension to identify the edition.
-/// - Reuses RewindBox's existing identifiers (`md5`, `titleId`, `boxmeta`
-///   manifest, `GameBoxRomId`, `GameBoxRegions`).
-/// - Always preserves user-supplied custom media (`manual: true` or local
-///   `support2d` files without overwriting).
-/// - Falls back to RewindBox's original procedural console-faithful medium when
-///   no authorized visual matches.
+/// - Identifies console & edition metadata (cartridge, game card, CD, DVD,
+///   mini-DVD, GD-ROM, UMD, Blu-ray…) without relying solely on file extension.
+/// - Reuses ScreenScraper `support-2D` artwork downloaded into `support2d/`.
+/// - Preserves user-supplied manual artwork (`manual: true`).
+/// - Never falls back to a synthetic/generic drawn medium source.
 class PhysicalMediaResolver {
   PhysicalMediaResolver._();
 
@@ -88,8 +79,7 @@ class PhysicalMediaResolver {
     FileProvider.invalidateAllMediaCaches();
   }
 
-  /// Resolves [game] synchronously for smooth 120 Hz library rendering and
-  /// instant launch transition initialization.
+  /// Resolves [game] synchronously for smooth 120 Hz library rendering.
   static PhysicalMediaIdentity resolve({
     required GameModel game,
     SystemModel? system,
@@ -127,7 +117,7 @@ class PhysicalMediaResolver {
       if (hit != null) return hit;
     }
 
-    // Read local support media & manifest provenance when available.
+    // Read local ScreenScraper support2d media & manifest provenance when available.
     GameBoxLocalMedia? media = localMedia;
     String? supportPath = customSupportImagePath;
     if (supportPath == null && media != null) {
@@ -175,13 +165,15 @@ class PhysicalMediaResolver {
 
     final PhysicalMediaProvenance provenance;
     if (supportPath != null && supportPath.isNotEmpty) {
-      final bool isManual = hasCustomOverride ||
-          (supportRecord?.manual ?? false) ||
-          supportRecord == null;
+      // Plain files downloaded by ScreenScraper's batch/single scraper into
+      // `support2d/` do not always carry a `boxmeta` record, so only explicit
+      // manual records or caller overrides count as userCustom.
+      final bool isManual =
+          hasCustomOverride || (supportRecord?.manual ?? false);
       final sourceId = isManual
           ? PhysicalMediaSourceId.userCustom
           : PhysicalMediaSourceRegistry.fromBoxProvider(
-              supportRecord.provider,
+              supportRecord?.provider,
               manual: false,
             );
       final policy = PhysicalMediaSourceRegistry.policyOf(sourceId);
@@ -193,29 +185,18 @@ class PhysicalMediaResolver {
         identifierUsed: supportRecord?.productId ?? edition.identifierUsed,
         region: supportRecord?.region ?? edition.region,
         isCustomUserImage: isManual,
-        isGenericFallback: false,
       );
     } else {
-      final fallbackPolicy = PhysicalMediaSourceRegistry.policyOf(
-        PhysicalMediaSourceId.proceduralGeneric,
-      );
       provenance = PhysicalMediaProvenance(
-        sourceId: PhysicalMediaSourceId.proceduralGeneric,
+        sourceId: null,
         matchedBy: edition.matchBasis,
-        attribution: fallbackPolicy.attributionLine,
-        licenseSummary: fallbackPolicy.licenseSummary,
+        attribution: '',
+        licenseSummary: '',
         identifierUsed: edition.identifierUsed,
         region: edition.region,
         isCustomUserImage: false,
-        isGenericFallback: true,
       );
     }
-
-    final candidateUrls = _buildOnDeviceCandidateUrls(
-      profile: profile,
-      serial: edition.serial,
-      region: edition.region,
-    );
 
     final identity = PhysicalMediaIdentity(
       consoleProfile: profile,
@@ -229,7 +210,6 @@ class PhysicalMediaResolver {
       hash: edition.hash,
       region: edition.region,
       supportImagePath: supportPath,
-      onDeviceCandidateUrls: candidateUrls,
     );
 
     if (cacheKey != null) {
@@ -240,49 +220,4 @@ class PhysicalMediaResolver {
     }
     return identity;
   }
-
-  /// Computes authorized on-device lookup URLs from verified serial/product IDs
-  /// (never bundled or pre-downloaded into the repo).
-  static Map<PhysicalMediaSourceId, String> _buildOnDeviceCandidateUrls({
-    required ConsoleLaunchProfile profile,
-    required String? serial,
-    required String? region,
-  }) {
-    if (serial == null || serial.isEmpty) return const {};
-    final out = <PhysicalMediaSourceId, String>{};
-    if (profile.id == 'ps2') {
-      final psxdc = PlayStationDataCenterSource.ps2DiscScanUrl(serial);
-      if (psxdc != null) {
-        out[PhysicalMediaSourceId.playStationDataCenter] = psxdc;
-      }
-    } else if (profile.id == 'ps1') {
-      final psxdc = PlayStationDataCenterSource.ps1DiscScanUrl(serial);
-      if (psxdc != null) {
-        out[PhysicalMediaSourceId.playStationDataCenter] = psxdc;
-      }
-    }
-    final tdbPlatform = GameTdb.platformOf(profile.id);
-    if (tdbPlatform != null) {
-      final compact = serial.replaceAll('-', '').toUpperCase();
-      if (GameTdb.isListedId(tdbPlatform, compact)) {
-        final lang = _gameTdbLangForRegion(region);
-        final mediaFamily =
-            profile.defaultMedium.isOpticalDisc ? 'disc' : 'label';
-        out[PhysicalMediaSourceId.gameTdb] =
-            '${GameTdb.art}/$tdbPlatform/$mediaFamily/$lang/$compact.png';
-      }
-    }
-    return Map<PhysicalMediaSourceId, String>.unmodifiable(out);
-  }
-
-  static String _gameTdbLangForRegion(String? region) =>
-      switch ((region ?? '').toLowerCase()) {
-        'fr' => 'FR',
-        'de' => 'DE',
-        'sp' || 'es' => 'ES',
-        'it' => 'IT',
-        'jp' => 'JA',
-        'us' || 'ca' => 'US',
-        _ => 'EN',
-      };
 }

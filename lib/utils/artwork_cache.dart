@@ -4,6 +4,7 @@ import 'package:flutter/painting.dart';
 
 import '../models/game_model.dart';
 import '../providers/file_provider.dart';
+import '../services/physical_media/physical_media_resolver.dart';
 
 /// The media folders a single-game scrape can add to or overwrite.
 const List<String> scrapedArtworkTypes = [
@@ -43,7 +44,7 @@ List<String> scrapedArtworkPaths(
 /// `artworkVersion` / `imageVersion` counters), because an [Image] whose
 /// provider compares equal never re-resolves on its own.
 Future<void> evictScrapedArtwork(Iterable<String> paths) async {
-  FileProvider.invalidateAllMediaCaches();
+  PhysicalMediaResolver.evictAll();
   for (final path in paths) {
     if (path.isEmpty) continue;
     try {

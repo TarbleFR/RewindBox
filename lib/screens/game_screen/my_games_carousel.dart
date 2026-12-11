@@ -1128,6 +1128,9 @@ class _GamesCarouselState extends State<GamesCarousel> {
       fileProvider: widget.fileProvider,
       artworkVersion: widget.artworkVersion,
     );
+    if (!identity.hasVisualArt) {
+      return _buildFallbackCard(game, theme);
+    }
     final title = game.name.isNotEmpty ? game.name : game.realname;
     return PhysicalMediaCard(
       identity: identity,
@@ -1154,7 +1157,9 @@ class _GamesCarouselState extends State<GamesCarousel> {
     final title = game.name.isNotEmpty ? game.name : game.realname;
     return LayoutBuilder(
       builder: (context, constraints) {
-        final ratio = identity.mediumShape.aspectRatio.clamp(0.62, 1.55);
+        final ratio = identity.hasVisualArt
+            ? identity.mediumShape.aspectRatio.clamp(0.62, 1.55)
+            : 1.0;
         final maxW = constraints.maxWidth * 0.88;
         final maxH = constraints.maxHeight * 0.88;
         double cardW;

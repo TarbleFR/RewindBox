@@ -82,20 +82,33 @@ class PhysicalMediaProvenanceSheet {
                         ? matchLabel
                         : '$matchLabel (${p.identifierUsed})',
                   ),
-                  _InfoRow(
-                    label: PhysicalMediaLocale.text(
-                      dialogContext,
-                      PhysicalMediaLocale.provenanceSource,
+                  if (policy != null) ...[
+                    _InfoRow(
+                      label: PhysicalMediaLocale.text(
+                        dialogContext,
+                        PhysicalMediaLocale.provenanceSource,
+                      ),
+                      value: '${policy.displayName} — ${p.attribution}',
                     ),
-                    value: '${policy.displayName} — ${p.attribution}',
-                  ),
-                  _InfoRow(
-                    label: PhysicalMediaLocale.text(
-                      dialogContext,
-                      PhysicalMediaLocale.provenanceLicense,
+                    _InfoRow(
+                      label: PhysicalMediaLocale.text(
+                        dialogContext,
+                        PhysicalMediaLocale.provenanceLicense,
+                      ),
+                      value: '${policy.licenseSummary}. ${policy.reuseConditions}',
                     ),
-                    value: '${policy.licenseSummary}. ${policy.reuseConditions}',
-                  ),
+                  ] else ...[
+                    _InfoRow(
+                      label: PhysicalMediaLocale.text(
+                        dialogContext,
+                        PhysicalMediaLocale.provenanceSource,
+                      ),
+                      value: PhysicalMediaLocale.text(
+                        dialogContext,
+                        PhysicalMediaLocale.notScrapedBadge,
+                      ),
+                    ),
+                  ],
                   if (p.isCustomUserImage)
                     Padding(
                       padding: const EdgeInsets.only(top: 8),
@@ -110,13 +123,13 @@ class PhysicalMediaProvenanceSheet {
                         ),
                       ),
                     ),
-                  if (p.isGenericFallback)
+                  if (!identity.hasVisualArt)
                     Padding(
                       padding: const EdgeInsets.only(top: 8),
                       child: Text(
                         PhysicalMediaLocale.text(
                           dialogContext,
-                          PhysicalMediaLocale.provenanceGenericFallback,
+                          PhysicalMediaLocale.provenanceNotScraped,
                         ),
                         style: theme.textTheme.bodySmall?.copyWith(
                           color: theme.colorScheme.onSurface.withValues(alpha: 0.72),

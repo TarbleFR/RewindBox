@@ -235,6 +235,14 @@ abstract final class PhysicalMediaDatabase {
   };
 
   // Serial & product-code extraction patterns (Redump / No-Intro / GameTDB).
+  static final RegExp _ps1Serial = RegExp(
+    r'^(S[LC][EUJAP][SM]|SCED|SLED)-?(\d{5})$',
+    caseSensitive: false,
+  );
+  static final RegExp _ps2Serial = RegExp(
+    r'^(S[LC][EUJAP][SM]|PAPX|SCKA|SLKA|TCES|TCPS)-?(\d{5})$',
+    caseSensitive: false,
+  );
   static final RegExp _psSerialPattern = RegExp(
     r'\b(S[LC][EUJAP][SM]|SCED|SLED|PAPX|SCKA|SLKA|TCES|TCPS|B[LC][EUJAP][SM]|NP[EUJAP][A-Z0-9]|U[LC][EUJAP][SM]|P[CS]S[A-Z])[-_]?(\d{5})\b',
     caseSensitive: false,
@@ -666,8 +674,7 @@ abstract final class PhysicalMediaDatabase {
 
     // PlayStation 2: Redump serial distinguishes blue-bottom CD-ROM vs silver DVD
     if (profile.id == 'ps2') {
-      final normalizedPs2 =
-          PlayStationDataCenterSource.normalizeSerial(serial, isPs2: true);
+      final normalizedPs2 = _normalizePsSerial(serial, isPs2: true);
       if (normalizedPs2 != null) {
         if (_ps2BlueCdSerials.contains(normalizedPs2) ||
             _cdMarker.hasMatch(metadataBlob)) {
@@ -699,8 +706,7 @@ abstract final class PhysicalMediaDatabase {
 
     // PlayStation 1: retail black-bottom CD-ROM
     if (profile.id == 'ps1') {
-      final normalizedPs1 =
-          PlayStationDataCenterSource.normalizeSerial(serial, isPs2: false);
+      final normalizedPs1 = _normalizePsSerial(serial, isPs2: false);
       if (normalizedPs1 != null) {
         return PhysicalMediaEditionMatch(
           mediumKind: PhysicalMediumKind.cd,
@@ -916,6 +922,14 @@ abstract final class PhysicalMediaDatabase {
       PhysicalMediumKind.arcadeBoard => 'Carte arcade $name',
       PhysicalMediumKind.digital => 'Édition numérique ($name)',
     };
+  }
+
+  static String? _normalizePsSerial(String? raw, {required bool isPs2}) {
+    if (raw == null) return null;
+    final cleaned = raw.trim().toUpperCase().replaceAll('_', '-');
+    final match = (isPs2 ? _ps2Serial : _ps1Serial).firstMatch(cleaned);
+    if (match == null) return null;
+    return '${match.group(1)}-${match.group(2)}';
   }
 
   static String? _cleanHash(String? raw) {
