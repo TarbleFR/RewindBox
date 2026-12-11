@@ -444,16 +444,64 @@ abstract final class BeetleMetalInternalService {
   static Future<BeetleMetalAvailability> availability() =>
       BeetleMetalInternalBridge.availability();
 
+  static Future<BeetleMetalSettings> _seedFromExistingLibretroPs1Config() async {
+    try {
+      final cfgDir = await LibretroInternalService.configDirectory();
+      final hwCfg = File(p.join(cfgDir.path, 'Beetle PSX HW.json'));
+      if (!await hwCfg.exists()) return BeetleMetalSettings.defaults;
+      final decoded = jsonDecode(await hwCfg.readAsString());
+      final values = decoded is Map ? decoded['values'] : null;
+      if (values is! Map) return BeetleMetalSettings.defaults;
+
+      int scaleX100 = BeetleMetalSettings.defaults.resolutionScaleX100;
+      final resRaw = values['beetle_psx_hw_internal_resolution']?.toString() ?? '';
+      final match = RegExp(r'^(\d+)x').firstMatch(resRaw.trim());
+      if (match != null) {
+        final mult = int.tryParse(match.group(1)!) ?? 4;
+        scaleX100 = (mult * 100).clamp(100, 1600);
+      }
+
+      int pgxpMode = BeetleMetalSettings.defaults.pgxpMode;
+      final pgxpRaw = values['beetle_psx_hw_pgxp_mode']?.toString() ?? '';
+      if (pgxpRaw == 'disabled') pgxpMode = 0;
+      else if (pgxpRaw == 'memory only') pgxpMode = 1;
+      else if (pgxpRaw == 'memory + CPU') pgxpMode = 2;
+
+      bool enabledOpt(String key, bool fallback) {
+        final v = values[key]?.toString();
+        if (v == 'enabled') return true;
+        if (v == 'disabled') return false;
+        return fallback;
+      }
+
+      return BeetleMetalSettings.defaults.copyWith(
+        resolutionScaleX100: scaleX100,
+        pgxpMode: pgxpMode,
+        pgxpVertexCache: enabledOpt('beetle_psx_hw_pgxp_vertex', BeetleMetalSettings.defaults.pgxpVertexCache),
+        pgxpPerspectiveTex: enabledOpt('beetle_psx_hw_pgxp_texture', BeetleMetalSettings.defaults.pgxpPerspectiveTex),
+        widescreenHack: enabledOpt('beetle_psx_hw_widescreen_hack', BeetleMetalSettings.defaults.widescreenHack),
+        adaptiveSmoothing: enabledOpt('beetle_psx_hw_adaptive_smoothing', BeetleMetalSettings.defaults.adaptiveSmoothing),
+        mdecYuvFilter: enabledOpt('beetle_psx_hw_mdec_yuv', BeetleMetalSettings.defaults.mdecYuvFilter),
+        skipBios: enabledOpt('beetle_psx_hw_skip_bios', BeetleMetalSettings.defaults.skipBios),
+        gteOverclock: enabledOpt('beetle_psx_hw_gte_overclock', BeetleMetalSettings.defaults.gteOverclock),
+      );
+    } catch (_) {
+      return BeetleMetalSettings.defaults;
+    }
+  }
+
   static Future<BeetleMetalSettings> loadSettings() async {
     try {
       final prefs = await SharedPreferences.getInstance();
       final raw = prefs.getString(_prefSettingsJson);
-      if (raw == null || raw.isEmpty) return BeetleMetalSettings.defaults;
+      if (raw == null || raw.isEmpty) {
+        return await _seedFromExistingLibretroPs1Config();
+      }
       final decoded = jsonDecode(raw);
       if (decoded is Map<String, dynamic>) {
         return BeetleMetalSettings.fromJson(decoded);
       }
-      return BeetleMetalSettings.defaults;
+      return await _seedFromExistingLibretroPs1Config();
     } catch (_) {
       return BeetleMetalSettings.defaults;
     }
