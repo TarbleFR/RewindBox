@@ -615,11 +615,11 @@ static XeniaPadState XeniaMergePads(const XeniaPadState& a, const XeniaPadState&
 }
 
 - (nullable UIViewController*)sessionMenuMakeTranslationSettings {
-  __weak typeof(self) weakSelf = self;
+  __weak __typeof__(self) weakSelf = self;
   return [self.translationSession
       makeSettingsViewControllerWithOnDismiss:nil
                              onCloseAndResume:^{
-                               typeof(self) strongSelf = weakSelf;
+                               __strong __typeof__(self) strongSelf = weakSelf;
                                if (!strongSelf) return;
                                if (strongSelf.presentedViewController) {
                                  [strongSelf dismissViewControllerAnimated:YES completion:^{
