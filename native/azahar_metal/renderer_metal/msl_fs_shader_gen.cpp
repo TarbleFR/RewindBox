@@ -8,6 +8,7 @@
 // and native Apple Silicon FP16 (half) color/TEV arithmetic preserving strict FP32 geometry.
 
 #include <algorithm>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -142,17 +143,10 @@ struct FSUniformData {
     float3 tex_lod_bias;
     float4 tex_border_color[3];
     float4 blend_color;
-};
-
-struct GuestStageIn {
-    float4 position [[position]];
-    float4 primary_color [[user(locn0)]];
-    float2 texcoord0 [[user(locn1)]];
-    float2 texcoord1 [[user(locn2)]];
-    float2 texcoord2 [[user(locn3)]];
-    float texcoord0_w [[user(locn4)]];
-    float4 normquat [[user(locn5)]];
-    float3 view [[user(locn6)]];
+    float2 tex_lod_scale0;
+    float2 tex_lod_scale1;
+    float2 tex_lod_scale2;
+    float2 tex_lod_scale_pad;
 };
 
 static inline half4 byteround_h(half4 x) {
@@ -165,6 +159,10 @@ static inline half3 byteround_h(half3 x) {
 
 static inline half byteround_h(half x) {
     return rint(x * 255.0h) * half(1.0h / 255.0h);
+}
+
+static inline float byteround_f(float x) {
+    return rint(x * 255.0f) * (1.0f / 255.0f);
 }
 
 static inline float3 quaternion_rotate_unnorm(float4 q, float3 v) {
@@ -199,20 +197,46 @@ public:
              config.framebuffer.requested_alpha_blend.RequiresMinMaxEmulation());
 
         const bool use_fb_fetch = !is_shadow && (needs_logic_op || needs_minmax_blend);
-        const bool write_frag_depth = !is_shadow && is_wbuf;
+        const bool write_frag_depth = config.framebuffer.ReplacesDepth(
+            profile.has_minus_one_to_one_range, profile.vk_depth_map_in_vs);
         const bool alpha_never =
             config.framebuffer.alpha_test_func == FramebufferRegs::CompareFunc::Never;
+        const bool depth_only_noop =
+            !is_shadow && !alpha_never && config.framebuffer.color_out_unused.Value() != 0 &&
+            config.framebuffer.alpha_test_func == FramebufferRegs::CompareFunc::Always &&
+            config.framebuffer.scissor_test_mode.Value() != RasterizerRegs::ScissorMode::Exclude &&
+            config.texture.fog_mode != TexturingRegs::FogMode::Gas;
+        strict_alpha_fp32 =
+            config.framebuffer.alpha_test_func == FramebufferRegs::CompareFunc::Equal ||
+            config.framebuffer.alpha_test_func == FramebufferRegs::CompareFunc::NotEqual;
 
         result.writes_depth = write_frag_depth;
-        result.uses_framebuffer_fetch = use_fb_fetch;
+        result.uses_framebuffer_fetch = use_fb_fetch && !depth_only_noop;
         result.is_shadow_rendering = is_shadow;
         result.alpha_test_never = alpha_never;
 
-        AnalyzeUsage(is_shadow);
+        if (!alpha_never && !depth_only_noop) {
+            AnalyzeUsage(is_shadow);
+        }
         result.used_tex_mask = used_tex_mask;
 
         out += MSLFragmentPreamble;
-        if (!alpha_never) {
+        // Series 16: omit normquat (16 B) + view (12 B) from GuestStageIn when lighting is unused,
+        // matching GuestStageOut in msl_shader_gen.cpp and saving 28 B/vertex in TBDR parameter RAM!
+        out += "struct GuestStageIn {\n"
+               "    float4 position [[position]];\n"
+               "    float4 primary_color [[user(locn0)]];\n"
+               "    float2 texcoord0 [[user(locn1)]];\n"
+               "    float2 texcoord1 [[user(locn2)]];\n"
+               "    float2 texcoord2 [[user(locn3)]];\n"
+               "    float texcoord0_w [[user(locn4)]];\n";
+        if (emit_lighting) {
+            out += "    float4 normquat [[user(locn5)]];\n"
+                   "    float3 view [[user(locn6)]];\n";
+        }
+        out += "};\n\n";
+
+        if (!alpha_never && !depth_only_noop) {
             if (emit_lighting) {
                 DefineLightingHelpers();
             }
@@ -241,7 +265,7 @@ public:
         out += "    GuestStageIn in [[stage_in]],\n"
                "    constant FSUniformData& fs [[buffer(2)]]";
 
-        if (!alpha_never) {
+        if (!alpha_never && !depth_only_noop) {
             const bool need_lut_lf =
                 emit_lighting || (config.texture.fog_mode == TexturingRegs::FogMode::Fog);
             if (need_lut_lf) {
@@ -315,18 +339,35 @@ public:
             return result;
         }
 
+        // Fast exit for depth/stencil-only draws whose color output is completely unobserved.
+        if (depth_only_noop) {
+            if (write_frag_depth) {
+                if (is_wbuf) {
+                    out += "    float z_over_w = -in.position.z;\n"
+                           "    float depth = (z_over_w * fs.depth_scale + fs.depth_offset) * in.position.w;\n";
+                } else {
+                    out += "    float depth = (-in.position.z) * fs.depth_scale + fs.depth_offset;\n";
+                }
+                out += "    return GuestFragOut{half4(0.0h), depth};\n}\n";
+            } else {
+                out += "    return half4(0.0h);\n}\n";
+            }
+            result.source = std::move(out);
+            return result;
+        }
+
         // Scissor test: Include is enforced in hardware by MTLScissorRect (unlocks Apple Silicon
         // TBDR HSR & Early-Z). Only Exclude requires software discard_fragment().
         WriteScissor();
 
-        // Compute depth when needed by W-buffering, fog, or shadow rendering
+        // Compute depth when needed by W-buffering, custom FS depth, fog, or shadow rendering
         const bool needs_depth_var =
-            is_wbuf || is_shadow || (config.texture.fog_mode == TexturingRegs::FogMode::Fog);
+            write_frag_depth || is_shadow || (config.texture.fog_mode == TexturingRegs::FogMode::Fog);
         if (needs_depth_var) {
             if (is_wbuf) {
                 out += "    float z_over_w = -in.position.z;\n"
                        "    float depth = (z_over_w * fs.depth_scale + fs.depth_offset) * in.position.w;\n";
-            } else if (is_shadow) {
+            } else if (is_shadow || write_frag_depth) {
                 out += "    float depth = (-in.position.z) * fs.depth_scale + fs.depth_offset;\n";
             } else {
                 out += "    float depth = in.position.z;\n";
@@ -367,10 +408,18 @@ public:
         if (uses_combiner_buffer) {
             out += "    half4 combiner_buffer = half4(0.0h);\n"
                    "    half4 next_combiner_buffer = half4(fs.tev_combiner_buffer_color);\n";
+            if (strict_alpha_fp32 && !alpha_is_early_compatible) {
+                out += "    float combiner_buffer_a_f = 0.0f;\n"
+                       "    float next_combiner_buffer_a_f = fs.tev_combiner_buffer_color.a;\n";
+            }
         }
         out += "    half4 combiner_output = half4(0.0h);\n";
+        if (strict_alpha_fp32 && !alpha_is_early_compatible) {
+            out += "    float combiner_output_a_f = 0.0f;\n";
+        }
         if (alpha_is_early_compatible) {
-            out += "    combiner_output.a = early_alpha_out;\n";
+            out += strict_alpha_fp32 ? "    combiner_output.a = half(early_alpha_out);\n"
+                                     : "    combiner_output.a = early_alpha_out;\n";
         }
 
         for (u32 i = 0; i < config.texture.tev_stages.size(); ++i) {
@@ -378,7 +427,12 @@ public:
         }
 
         if (!alpha_is_early_compatible) {
-            WriteAlphaTest("combiner_output.a");
+            if (strict_alpha_fp32) {
+                WriteAlphaTest("combiner_output_a_f");
+                out += "    combiner_output.a = half(combiner_output_a_f);\n";
+            } else {
+                WriteAlphaTest("combiner_output.a");
+            }
         }
 
         // Fog / Gas
@@ -400,7 +454,17 @@ public:
             WriteShadowStore();
             out += "}\n";
         } else {
-            out += "    half4 final_color = byteround_h(saturate(combiner_output));\n";
+            // Series 16: omit redundant final byteround before UNORM8 ROP when neither software
+            // MinMax blend nor LogicOp inspects the quantized value (ROP rounds natively).
+            const bool need_final_round =
+                needs_minmax_blend || use_fb_fetch ||
+                (!config.framebuffer.alphablend_enable &&
+                 config.framebuffer.logic_op.Value() != FramebufferRegs::LogicOp::Copy);
+            if (need_final_round) {
+                out += "    half4 final_color = byteround_h(saturate(combiner_output));\n";
+            } else {
+                out += "    half4 final_color = saturate(combiner_output);\n";
+            }
             if (needs_minmax_blend) {
                 WriteMinMaxBlend();
             }
@@ -421,6 +485,29 @@ public:
     }
 
 private:
+    bool IsUnitLodFree(u32 unit) const noexcept {
+        if (unit > 2) return false;
+        if (unit == 0 && config.texture.texture0_type.Value() != TextureType::Texture2D) {
+            return false;
+        }
+        return ((config.texture.lod_free.Value() >> unit) & 1u) != 0;
+    }
+
+    // Series 16: PrimaryFragmentColor.a and SecondaryFragmentColor.a are compile-time constants
+    // (1.0 when lighting is enabled without primary/secondary alpha, 0.0 when lighting is off).
+    // Recognizing this unlocks Early Alpha Test on lit alpha-tested materials (e.g. MK7 foliage)!
+    std::optional<f32> ConstantLightingAlpha(TexturingRegs::TevStageConfig::Source src) const noexcept {
+        using Src = TexturingRegs::TevStageConfig::Source;
+        if (src == Src::PrimaryFragmentColor) {
+            if (!config.lighting.enable) return 0.0f;
+            if (!config.lighting.enable_primary_alpha) return 1.0f;
+        } else if (src == Src::SecondaryFragmentColor) {
+            if (!config.lighting.enable) return 0.0f;
+            if (!config.lighting.enable_secondary_alpha) return 1.0f;
+        }
+        return std::nullopt;
+    }
+
     void RecordSourceUsage(TexturingRegs::TevStageConfig::Source src, bool is_alpha_chain,
                            u8& alpha_tex_mask, bool& early_ok) {
         using Src = TexturingRegs::TevStageConfig::Source;
@@ -497,6 +584,9 @@ private:
                         ColorModReadsAlpha(cmods[k])) {
                         early_ok = false;
                     }
+                    if (ColorModReadsAlpha(cmods[k]) && ConstantLightingAlpha(eff).has_value()) {
+                        continue;
+                    }
                     RecordSourceUsage(eff, false, alpha_tex_mask, early_ok);
                 }
             }
@@ -514,6 +604,9 @@ private:
                     if ((eff == Src::Previous || eff == Src::PreviousBuffer) &&
                         AlphaModReadsRGB(amods[k])) {
                         early_ok = false;
+                    }
+                    if (!AlphaModReadsRGB(amods[k]) && ConstantLightingAlpha(eff).has_value()) {
+                        continue;
                     }
                     RecordSourceUsage(eff, true, alpha_tex_mask, early_ok);
                 }
@@ -657,19 +750,22 @@ static inline float ProcTexLookupLUT(device const float2* lut_rg, int offset, fl
         if (config.proctex.noise_enable) {
             out += R"(
 static inline int ProcTexNoiseRand1D(int v) {
-    constant int table[16] = {0,4,10,8,4,9,7,12,5,15,13,14,11,15,2,11};
-    return ((v % 9 + 2) * 3 & 0xF) ^ table[(v / 9) & 0xF];
+    // Series 16: 16x4-bit table packed in two 32-bit constants (zero indexed constant loads).
+    int idx = (v / 9) & 0xF;
+    uint packed = (idx < 8) ? 0xC7948A40u : 0xB2FBEDF5u;
+    int t = int((packed >> uint((idx & 7) * 4)) & 0xFu);
+    return ((v % 9 + 2) * 3 & 0xF) ^ t;
 }
 
 static inline float ProcTexNoiseRand2D(float2 pt) {
-    constant int table[16] = {10,2,15,8,0,7,4,5,5,13,2,6,13,9,3,14};
     int u2 = ProcTexNoiseRand1D(int(pt.x));
     int v2 = ProcTexNoiseRand1D(int(pt.y));
     v2 += ((u2 & 3) == 1) ? 4 : 0;
     v2 ^= (u2 & 1) * 6;
     v2 += 10 + u2;
     v2 &= 0xF;
-    v2 ^= table[u2];
+    uint packed = (u2 < 8) ? 0x54708F2Au : 0xE39D62D5u;
+    v2 ^= int((packed >> uint((u2 & 7) * 4)) & 0xFu);
     return -1.0f + float(v2) * (2.0f / 15.0f);
 }
 
@@ -783,6 +879,10 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
 
     void WriteLateTextureGradients() {
         auto emit_grad = [&](u32 unit) {
+            // Series 16: lod_free units sample at fixed level(0.0f) and need no dfdx/dfdy/exp2!
+            if (IsUnitLodFree(unit)) {
+                return;
+            }
             out += fmt::format("    float2 _uv{0} = {1};\n", unit, GetTex2DUVExpr(unit));
             out += fmt::format("    float _ls{0} = exp2(fs.tex_lod_bias[{0}]);\n", unit);
             out += fmt::format("    float2 _ddx{0} = dfdx(_uv{0}) * _ls{0};\n", unit);
@@ -814,17 +914,27 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
     void WriteTexSamplers(u8 mask, bool use_precomputed_grad) {
         auto sample_2d = [&](u32 unit) {
             const auto border = config.texture.texture_border_color[unit];
+            const bool lod_free = IsUnitLodFree(unit);
+            const bool has_pregrad = use_precomputed_grad && !lod_free;
             const std::string uv_var =
-                use_precomputed_grad ? fmt::format("_uv{}", unit) : GetTex2DUVExpr(unit);
-            const std::string sample_call =
-                use_precomputed_grad
-                    ? fmt::format("tex{0}.sample(smp{0}, _uv{0}, gradient2d(_ddx{0}, _ddy{0}))",
-                                  unit)
-                    : fmt::format("tex{0}.sample(smp{0}, {1}, bias(fs.tex_lod_bias[{0}]))", unit,
-                                  (border.enable_s || border.enable_t) ? fmt::format("_uv{}", unit)
-                                                                       : uv_var);
+                has_pregrad ? fmt::format("_uv{}", unit) : GetTex2DUVExpr(unit);
+            const std::string uv_arg =
+                (has_pregrad || border.enable_s || border.enable_t) ? fmt::format("_uv{}", unit)
+                                                                    : uv_var;
+            std::string sample_call;
+            if (lod_free) {
+                // Series 16: single-level equal-filter sampler -> zero quad-derivative overhead!
+                sample_call = fmt::format("tex{0}.sample(smp{0}, {1}, level(0.0f))", unit, uv_arg);
+            } else if (has_pregrad) {
+                sample_call =
+                    fmt::format("tex{0}.sample(smp{0}, _uv{0}, gradient2d(_ddx{0}, _ddy{0}))",
+                                unit);
+            } else {
+                sample_call = fmt::format("tex{0}.sample(smp{0}, {1}, bias(fs.tex_lod_bias[{0}]))",
+                                          unit, uv_arg);
+            }
             if (border.enable_s || border.enable_t) {
-                if (!use_precomputed_grad) {
+                if (!has_pregrad) {
                     out += fmt::format("    float2 _uv{0} = {1};\n", unit, uv_var);
                 }
                 std::string cond;
@@ -1095,16 +1205,22 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
                 uses_secondary_frag && (lc.geometric_factor_0 || lc.geometric_factor_1);
 
             out += "    {\n";
-            out += lc.directional
-                       ? fmt::format("        float3 light_vector = {}.position;\n", lsrc)
-                       : fmt::format("        float3 light_vector = {}.position + in.view;\n", lsrc);
-            if (lc.dist_atten_enable) {
-                out += "        float lv_len_sq = dot(light_vector, light_vector);\n"
-                       "        float lv_inv_len = rsqrt(max(lv_len_sq, 1e-12f));\n"
-                       "        float light_distance = lv_len_sq * lv_inv_len;\n"
-                       "        light_vector *= lv_inv_len;\n";
+            // Directional lights without distance attenuation are pre-normalized on CPU in
+            // RasterizerAccelerated::SyncDrawUniforms, saving per-fragment normalize() ALU!
+            if (lc.directional && !lc.dist_atten_enable) {
+                out += fmt::format("        float3 light_vector = {}.position;\n", lsrc);
             } else {
-                out += "        light_vector = normalize(light_vector);\n";
+                out += lc.directional
+                           ? fmt::format("        float3 light_vector = {}.position;\n", lsrc)
+                           : fmt::format("        float3 light_vector = {}.position + in.view;\n", lsrc);
+                if (lc.dist_atten_enable) {
+                    out += "        float lv_len_sq = dot(light_vector, light_vector);\n"
+                           "        float lv_inv_len = rsqrt(max(lv_len_sq, 1e-12f));\n"
+                           "        float light_distance = lv_len_sq * lv_inv_len;\n"
+                           "        light_vector *= lv_inv_len;\n";
+                } else {
+                    out += "        light_vector = normalize(light_vector);\n";
+                }
             }
 
             if (use_spot) {
@@ -1307,7 +1423,15 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
         using Mod = TexturingRegs::TevStageConfig::ColorModifier;
         const TexturingRegs::TevStageConfig st = config.texture.tev_stages[tev_idx];
         const bool force3 = (tev_idx == 0 && src == Src::Previous);
-        const std::string s = GetSource(force3 ? st.color_source3.Value() : src, tev_idx);
+        const Src eff = force3 ? st.color_source3.Value() : src;
+        if (ColorModReadsAlpha(mod)) {
+            if (const auto c = ConstantLightingAlpha(eff)) {
+                const f32 v = (mod == Mod::OneMinusSourceAlpha) ? (1.0f - *c) : *c;
+                out += (v == 0.0f) ? "half3(0.0h)" : "half3(1.0h)";
+                return;
+            }
+        }
+        const std::string s = GetSource(eff, tev_idx);
         switch (mod) {
         case Mod::SourceColor: out += fmt::format("{}.rgb", s); break;
         case Mod::OneMinusSourceColor: out += fmt::format("(1.0h - {}.rgb)", s); break;
@@ -1325,35 +1449,64 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
 
     void AppendAlphaModifier(TexturingRegs::TevStageConfig::AlphaModifier mod,
                              TexturingRegs::TevStageConfig::Source src, u32 tev_idx,
-                             bool early_alpha_pass) {
+                             bool early_alpha_pass, bool use_fp32) {
         using Src = TexturingRegs::TevStageConfig::Source;
         using Mod = TexturingRegs::TevStageConfig::AlphaModifier;
         const TexturingRegs::TevStageConfig st = config.texture.tev_stages[tev_idx];
         const bool force3 = (tev_idx == 0 && src == Src::Previous);
         const Src eff = force3 ? st.alpha_source3.Value() : src;
-        if (early_alpha_pass) {
-            if (eff == Src::Previous) {
-                out += (mod == Mod::OneMinusSourceAlpha) ? "(1.0h - early_alpha_out)"
-                                                         : "early_alpha_out";
-                return;
-            }
-            if (eff == Src::PreviousBuffer) {
-                out += (mod == Mod::OneMinusSourceAlpha) ? "(1.0h - early_alpha_buf)"
-                                                         : "early_alpha_buf";
+        const char* one = use_fp32 ? "1.0f" : "1.0h";
+        const char* zero = use_fp32 ? "0.0f" : "0.0h";
+
+        if (!AlphaModReadsRGB(mod)) {
+            if (const auto c = ConstantLightingAlpha(eff)) {
+                const f32 v = (mod == Mod::OneMinusSourceAlpha) ? (1.0f - *c) : *c;
+                out += (v == 0.0f) ? zero : one;
                 return;
             }
         }
+        if (early_alpha_pass) {
+            if (eff == Src::Previous) {
+                out += (mod == Mod::OneMinusSourceAlpha)
+                           ? fmt::format("({} - early_alpha_out)", one)
+                           : std::string("early_alpha_out");
+                return;
+            }
+            if (eff == Src::PreviousBuffer) {
+                out += (mod == Mod::OneMinusSourceAlpha)
+                           ? fmt::format("({} - early_alpha_buf)", one)
+                           : std::string("early_alpha_buf");
+                return;
+            }
+        } else if (use_fp32) {
+            if (eff == Src::Previous && !AlphaModReadsRGB(mod)) {
+                out += (mod == Mod::OneMinusSourceAlpha)
+                           ? "(1.0f - combiner_output_a_f)"
+                           : "combiner_output_a_f";
+                return;
+            }
+            if (eff == Src::PreviousBuffer && !AlphaModReadsRGB(mod)) {
+                out += (mod == Mod::OneMinusSourceAlpha)
+                           ? "(1.0f - combiner_buffer_a_f)"
+                           : "combiner_buffer_a_f";
+                return;
+            }
+        }
+
         const std::string s = GetSource(eff, tev_idx);
+        auto wrap = [&](std::string_view expr) -> std::string {
+            return use_fp32 ? fmt::format("float({})", expr) : std::string(expr);
+        };
         switch (mod) {
-        case Mod::SourceAlpha: out += fmt::format("{}.a", s); break;
-        case Mod::OneMinusSourceAlpha: out += fmt::format("(1.0h - {}.a)", s); break;
-        case Mod::SourceRed: out += fmt::format("{}.r", s); break;
-        case Mod::OneMinusSourceRed: out += fmt::format("(1.0h - {}.r)", s); break;
-        case Mod::SourceGreen: out += fmt::format("{}.g", s); break;
-        case Mod::OneMinusSourceGreen: out += fmt::format("(1.0h - {}.g)", s); break;
-        case Mod::SourceBlue: out += fmt::format("{}.b", s); break;
-        case Mod::OneMinusSourceBlue: out += fmt::format("(1.0h - {}.b)", s); break;
-        default: out += "0.0h"; break;
+        case Mod::SourceAlpha: out += wrap(fmt::format("{}.a", s)); break;
+        case Mod::OneMinusSourceAlpha: out += fmt::format("({} - {})", one, wrap(fmt::format("{}.a", s))); break;
+        case Mod::SourceRed: out += wrap(fmt::format("{}.r", s)); break;
+        case Mod::OneMinusSourceRed: out += fmt::format("({} - {})", one, wrap(fmt::format("{}.r", s))); break;
+        case Mod::SourceGreen: out += wrap(fmt::format("{}.g", s)); break;
+        case Mod::OneMinusSourceGreen: out += fmt::format("({} - {})", one, wrap(fmt::format("{}.g", s))); break;
+        case Mod::SourceBlue: out += wrap(fmt::format("{}.b", s)); break;
+        case Mod::OneMinusSourceBlue: out += fmt::format("({} - {})", one, wrap(fmt::format("{}.b", s))); break;
+        default: out += zero; break;
         }
     }
 
@@ -1376,53 +1529,62 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
         }
     }
 
-    void AppendAlphaCombiner(TexturingRegs::TevStageConfig::Operation op) {
+    void AppendAlphaCombiner(TexturingRegs::TevStageConfig::Operation op, bool use_fp32) {
         using Op = TexturingRegs::TevStageConfig::Operation;
+        const char* one = use_fp32 ? "1.0f" : "1.0h";
+        const char* half_v = use_fp32 ? "0.5f" : "0.5h";
+        const char* zero = use_fp32 ? "0.0f" : "0.0h";
         switch (op) {
         case Op::Replace: out += "_a1"; break;
         case Op::Modulate: out += "(_a1 * _a2)"; break;
-        case Op::Add: out += "min(_a1 + _a2, 1.0h)"; break;
-        case Op::AddSigned: out += "saturate(_a1 + _a2 - 0.5h)"; break;
+        case Op::Add: out += fmt::format("min(_a1 + _a2, {})", one); break;
+        case Op::AddSigned: out += fmt::format("saturate(_a1 + _a2 - {})", half_v); break;
         case Op::Lerp: out += "mix(_a2, _a1, _a3)"; break;
-        case Op::Subtract: out += "max(_a1 - _a2, 0.0h)"; break;
-        case Op::MultiplyThenAdd: out += "min(fma(_a1, _a2, _a3), 1.0h)"; break;
-        case Op::AddThenMultiply: out += "(min(_a1 + _a2, 1.0h) * _a3)"; break;
-        default: out += "0.0h"; break;
+        case Op::Subtract: out += fmt::format("max(_a1 - _a2, {})", zero); break;
+        case Op::MultiplyThenAdd: out += fmt::format("min(fma(_a1, _a2, _a3), {})", one); break;
+        case Op::AddThenMultiply: out += fmt::format("(min(_a1 + _a2, {}) * _a3)", one); break;
+        default: out += zero; break;
         }
     }
 
     void WriteEarlyAlphaChainAndTest() {
-        out += "    half early_alpha_out = 0.0h;\n";
+        const bool fp32 = strict_alpha_fp32;
+        const char* ty = fp32 ? "float" : "half";
+        const char* sfx = fp32 ? "f" : "h";
+        const char* br = fp32 ? "byteround_f" : "byteround_h";
+
+        out += fmt::format("    {} early_alpha_out = 0.0{};\n", ty, sfx);
         if (uses_combiner_buffer) {
-            out += "    half early_alpha_buf = 0.0h;\n"
-                   "    half early_alpha_next_buf = half(fs.tev_combiner_buffer_color.a);\n";
+            out += fmt::format("    {0} early_alpha_buf = 0.0{1};\n"
+                               "    {0} early_alpha_next_buf = {0}(fs.tev_combiner_buffer_color.a);\n",
+                               ty, sfx);
         }
         for (u32 i = 0; i < config.texture.tev_stages.size(); ++i) {
             const TexturingRegs::TevStageConfig stage = config.texture.tev_stages[i];
             if (!IsPassThroughAlphaStage(stage, i)) {
                 const u32 n = TevOpOperandCount(stage.alpha_op);
-                out += "    {\n        half _a1 = ";
-                AppendAlphaModifier(stage.alpha_modifier1, stage.alpha_source1, i, true);
+                out += fmt::format("    {{\n        {} _a1 = ", ty);
+                AppendAlphaModifier(stage.alpha_modifier1, stage.alpha_source1, i, true, fp32);
                 out += ";\n";
                 if (n >= 2) {
-                    out += "        half _a2 = ";
-                    AppendAlphaModifier(stage.alpha_modifier2, stage.alpha_source2, i, true);
+                    out += fmt::format("        {} _a2 = ", ty);
+                    AppendAlphaModifier(stage.alpha_modifier2, stage.alpha_source2, i, true, fp32);
                     out += ";\n";
                 }
                 if (n >= 3) {
-                    out += "        half _a3 = ";
-                    AppendAlphaModifier(stage.alpha_modifier3, stage.alpha_source3, i, true);
+                    out += fmt::format("        {} _a3 = ", ty);
+                    AppendAlphaModifier(stage.alpha_modifier3, stage.alpha_source3, i, true, fp32);
                     out += ";\n";
                 }
-                out += "        half _ao = byteround_h(";
-                AppendAlphaCombiner(stage.alpha_op);
+                out += fmt::format("        {} _ao = {}(", ty, br);
+                AppendAlphaCombiner(stage.alpha_op, fp32);
                 out += ");\n";
                 const f32 amul = static_cast<f32>(stage.GetAlphaMultiplier());
                 if (amul == 1.0f) {
                     out += "        early_alpha_out = saturate(_ao);\n    }\n";
                 } else {
-                    out += fmt::format("        early_alpha_out = saturate(_ao * {:.1f}h);\n    }}\n",
-                                       amul);
+                    out += fmt::format("        early_alpha_out = saturate(_ao * {:.1f}{});\n    }}\n",
+                                       amul, sfx);
                 }
             }
             if (uses_combiner_buffer) {
@@ -1439,6 +1601,10 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
         const TexturingRegs::TevStageConfig stage = config.texture.tev_stages[index];
         const bool skip_color = IsPassThroughColorStage(stage, index);
         const bool do_alpha = !skip_alpha && !IsPassThroughAlphaStage(stage, index);
+        const bool fp32 = strict_alpha_fp32;
+        const char* ty = fp32 ? "float" : "half";
+        const char* sfx = fp32 ? "f" : "h";
+        const char* br = fp32 ? "byteround_f" : "byteround_h";
 
         if (!skip_color || do_alpha) {
             out += "    {\n";
@@ -1477,34 +1643,43 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
                         out += fmt::format(
                             "        combiner_output.a = saturate(_co.r * {:.1f}h);\n", amul);
                     }
+                    if (fp32) {
+                        out += "        combiner_output_a_f = float(combiner_output.a);\n";
+                    }
                 }
             }
 
             if (do_alpha &&
                 stage.color_op != TexturingRegs::TevStageConfig::Operation::Dot3_RGBA) {
                 const u32 an = TevOpOperandCount(stage.alpha_op);
-                out += "        half _a1 = ";
-                AppendAlphaModifier(stage.alpha_modifier1, stage.alpha_source1, index, false);
+                out += fmt::format("        {} _a1 = ", ty);
+                AppendAlphaModifier(stage.alpha_modifier1, stage.alpha_source1, index, false, fp32);
                 out += ";\n";
                 if (an >= 2) {
-                    out += "        half _a2 = ";
-                    AppendAlphaModifier(stage.alpha_modifier2, stage.alpha_source2, index, false);
+                    out += fmt::format("        {} _a2 = ", ty);
+                    AppendAlphaModifier(stage.alpha_modifier2, stage.alpha_source2, index, false,
+                                        fp32);
                     out += ";\n";
                 }
                 if (an >= 3) {
-                    out += "        half _a3 = ";
-                    AppendAlphaModifier(stage.alpha_modifier3, stage.alpha_source3, index, false);
+                    out += fmt::format("        {} _a3 = ", ty);
+                    AppendAlphaModifier(stage.alpha_modifier3, stage.alpha_source3, index, false,
+                                        fp32);
                     out += ";\n";
                 }
-                out += "        half _ao = byteround_h(";
-                AppendAlphaCombiner(stage.alpha_op);
+                out += fmt::format("        {} _ao = {}(", ty, br);
+                AppendAlphaCombiner(stage.alpha_op, fp32);
                 out += ");\n";
                 const f32 amul = static_cast<f32>(stage.GetAlphaMultiplier());
+                const char* dst_a = fp32 ? "combiner_output_a_f" : "combiner_output.a";
                 if (amul == 1.0f) {
-                    out += "        combiner_output.a = saturate(_ao);\n";
+                    out += fmt::format("        {} = saturate(_ao);\n", dst_a);
                 } else {
-                    out += fmt::format("        combiner_output.a = saturate(_ao * {:.1f}h);\n",
-                                       amul);
+                    out += fmt::format("        {} = saturate(_ao * {:.1f}{});\n", dst_a, amul,
+                                       sfx);
+                }
+                if (fp32) {
+                    out += "        combiner_output.a = half(combiner_output_a_f);\n";
                 }
             }
             out += "    }\n";
@@ -1512,11 +1687,17 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
 
         if (uses_combiner_buffer) {
             out += "    combiner_buffer = next_combiner_buffer;\n";
+            if (fp32 && !skip_alpha) {
+                out += "    combiner_buffer_a_f = next_combiner_buffer_a_f;\n";
+            }
             if (config.TevStageUpdatesCombinerBufferColor(index)) {
                 out += "    next_combiner_buffer.rgb = combiner_output.rgb;\n";
             }
             if (!skip_alpha && config.TevStageUpdatesCombinerBufferAlpha(index)) {
                 out += "    next_combiner_buffer.a = combiner_output.a;\n";
+                if (fp32) {
+                    out += "    next_combiner_buffer_a_f = combiner_output_a_f;\n";
+                }
             }
         }
     }
@@ -1660,6 +1841,7 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
     bool uses_secondary_frag{false};
     bool uses_combiner_buffer{false};
     bool alpha_is_early_compatible{false};
+    bool strict_alpha_fp32{false};
 };
 
 } // namespace

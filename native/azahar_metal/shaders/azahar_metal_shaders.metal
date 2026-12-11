@@ -398,7 +398,7 @@ struct MetalVSUniformData {
     float depth_scale;
     float depth_offset;
     float4 clip_coef;
-    uint32_t apply_vs_depth_map;
+    uint32_t depth_map;
     uint32_t pad0;
     uint32_t pad1;
     uint32_t pad2;
@@ -417,7 +417,7 @@ struct GuestTrivialVertexIn {
 
 struct GuestStageOut {
     float4 position [[position]];
-    float clip_distance [[clip_distance]][2];
+    float clip_distance [[clip_distance]][3];
     float4 primary_color [[user(locn0)]];
     float2 texcoord0 [[user(locn1)]];
     float2 texcoord1 [[user(locn2)]];
@@ -427,15 +427,10 @@ struct GuestStageOut {
     float3 view [[user(locn6)]];
 };
 
-struct GuestStageIn {
+struct GuestFallbackStageIn {
     float4 position [[position]];
     float4 primary_color [[user(locn0)]];
     float2 texcoord0 [[user(locn1)]];
-    float2 texcoord1 [[user(locn2)]];
-    float2 texcoord2 [[user(locn3)]];
-    float texcoord0_w [[user(locn4)]];
-    float4 normquat [[user(locn5)]];
-    float3 view [[user(locn6)]];
 };
 
 static inline float4 SanitizePicaVertex(float4 vtx_pos) {
@@ -466,17 +461,17 @@ vertex GuestStageOut guest_trivial_vs_main(
     // Negating Y when !flip_viewport puts PICA y=-1 at texture row 0, matching Azahar's
     // framebuffer layout, scissor/viewport coordinates, and texture cache orientation 1:1.
     float out_y = vs_data.flip_viewport ? vtx_pos.y : -vtx_pos.y;
-    // PICA depth is [-1, 0]. Negated Z gives [0, 1] in Metal NDC.
-    // When apply_vs_depth_map != 0 (standard Z-buffer, non-W-buffer), apply
-    // PICA depth_scale/depth_offset directly in the vertex shader so the fragment
-    // shader does not write [[depth(any)]] and Apple Silicon Early-Z/HSR stays active!
-    float out_z = vs_data.apply_vs_depth_map
+    // PICA depth is [-1, 0]. Negated Z gives [0, 1] in Metal NDC (identity map: scale=-1, offset=0).
+    // Only when depth_map != 0 (non-identity Z-buffer map) do we remap Z in VS while clamping depth
+    // in the encoder and enforcing PICA's z >= -w plane via clip_distance[2].
+    float out_z = vs_data.depth_map
                       ? (vtx_pos.z * vs_data.depth_scale + vtx_pos.w * vs_data.depth_offset)
                       : -vtx_pos.z;
     out.position = float4(vtx_pos.x, out_y, out_z, vtx_pos.w);
-    // PICA fixed clipping plane: z <= 0 -> -z >= 0; plus optional clip plane 1
+    // PICA fixed clipping plane z <= 0 (-z >= 0), optional clip plane 1, and z >= -w when depth_map
     out.clip_distance[0] = -vtx_pos.z;
     out.clip_distance[1] = vs_data.enable_clip1 ? dot(vs_data.clip_coef, vtx_pos) : 0.0f;
+    out.clip_distance[2] = vs_data.depth_map ? (vtx_pos.z + vtx_pos.w) : 1.0f;
     return out;
 }
 
@@ -527,17 +522,33 @@ struct MetalFSUniformData {
     float3 tex_lod_bias;
     float4 tex_border_color[3];
     float4 blend_color;
+    float2 tex_lod_scale0;
+    float2 tex_lod_scale1;
+    float2 tex_lod_scale2;
+    float2 tex_lod_scale_pad;
 };
 
-// Lightweight precompiled fallback shader used only during the few milliseconds
+// Lightweight precompiled fallback shaders used only during the few milliseconds
 // while a specialized MSL fragment shader compiles asynchronously on a worker thread.
+// Textured variant (when tex0 is actually referenced by the target FS):
 fragment float4 guest_fs_fallback_main(
-    GuestStageIn in [[stage_in]],
+    GuestFallbackStageIn in [[stage_in]],
     constant MetalFSUniformData& fs [[buffer(2)]],
     texture2d<float> tex0 [[texture(0)]],
     sampler smp0 [[sampler(0)]]) {
     float4 t0 = tex0.sample(smp0, in.texcoord0);
     float4 col = saturate(in.primary_color * t0);
+    if (col.a <= (float(fs.alphatest_ref) / 255.0f) - 0.002f && fs.alphatest_ref > 0) {
+        discard_fragment();
+    }
+    return col;
+}
+
+// Untextured variant (when tex0 is NOT used): avoids multiplying by unbound zero-texture!
+fragment float4 guest_fs_fallback_notex_main(
+    GuestFallbackStageIn in [[stage_in]],
+    constant MetalFSUniformData& fs [[buffer(2)]]) {
+    float4 col = saturate(in.primary_color);
     if (col.a <= (float(fs.alphatest_ref) / 255.0f) - 0.002f && fs.alphatest_ref > 0) {
         discard_fragment();
     }

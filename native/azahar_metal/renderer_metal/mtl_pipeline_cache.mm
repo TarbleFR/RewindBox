@@ -95,6 +95,8 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
     profile.has_blend_minmax_factor = false;
     profile.has_minus_one_to_one_range = false;
     profile.has_logic_op = false;
+    profile.vk_depth_map_in_vs = true;
+    profile.vk_shader_float16 = true;
     profile.is_vulkan = false;
 
     @autoreleasepool {
@@ -102,6 +104,7 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
         if (lib) {
             trivial_vs_fn = [lib newFunctionWithName:@"guest_trivial_vs_main"];
             fallback_fs_fn = [lib newFunctionWithName:@"guest_fs_fallback_main"];
+            fallback_fs_notex_fn = [lib newFunctionWithName:@"guest_fs_fallback_notex_main"];
         }
     }
 }
@@ -111,9 +114,11 @@ PipelineCache::~PipelineCache() {
     SaveBinaryArchive();
     ClearMemoryCaches();
     @autoreleasepool {
+        std::scoped_lock lk{archive_mutex};
         binary_archive = nil;
         trivial_vs_fn = nil;
         fallback_fs_fn = nil;
+        fallback_fs_notex_fn = nil;
     }
 }
 
@@ -125,8 +130,10 @@ std::string PipelineCache::GetArchivePath() const {
     if (cache_dir.empty() || program_id == 0) {
         return {};
     }
-    return fmt::format("{}/{:016X}_{}.metallibarchive", cache_dir, program_id,
-                       instance.GetGPUFamilyName());
+    const NSOperatingSystemVersion os_ver = [[NSProcessInfo processInfo] operatingSystemVersion];
+    return fmt::format("{}/{:016X}_{}_ios{}_{}_msl3_v3.metallibarchive", cache_dir, program_id,
+                       instance.GetGPUFamilyName(), static_cast<long>(os_ver.majorVersion),
+                       static_cast<long>(os_ver.minorVersion));
 }
 
 void PipelineCache::OpenBinaryArchive() {
@@ -134,6 +141,7 @@ void PipelineCache::OpenBinaryArchive() {
     const std::string path = GetArchivePath();
     if (path.empty()) return;
 
+    std::scoped_lock lk{archive_mutex};
     @autoreleasepool {
         id<MTLDevice> dev = instance.GetDevice();
         if (!dev) return;
@@ -154,6 +162,7 @@ void PipelineCache::OpenBinaryArchive() {
             err = nil;
             binary_archive = [dev newBinaryArchiveWithDescriptor:desc error:&err];
         }
+        archive_dirty.store(false, std::memory_order_release);
         if (binary_archive) {
             LOG_INFO(Render, "Metal: MTLBinaryArchive ready at {}", path);
         }
@@ -172,9 +181,12 @@ void PipelineCache::LoadCache(const std::atomic_bool&,
 }
 
 void PipelineCache::SaveBinaryArchive() {
-    if (!binary_archive || !archive_dirty) return;
+    if (!archive_dirty.load(std::memory_order_acquire)) return;
     const std::string path = GetArchivePath();
     if (path.empty()) return;
+
+    std::scoped_lock lk{archive_mutex};
+    if (!binary_archive || !archive_dirty.load(std::memory_order_acquire)) return;
 
     @autoreleasepool {
         std::error_code ec;
@@ -183,7 +195,7 @@ void PipelineCache::SaveBinaryArchive() {
         NSURL* url = [NSURL fileURLWithPath:nsPath];
         NSError* err = nil;
         if ([binary_archive serializeToURL:url error:&err]) {
-            archive_dirty = false;
+            archive_dirty.store(false, std::memory_order_release);
             LOG_INFO(Render, "Metal: saved MTLBinaryArchive to {}", path);
         } else {
             LOG_WARNING(Render, "Metal: failed saving binary archive: {}",
@@ -211,6 +223,7 @@ void PipelineCache::ClearMemoryCaches() {
         current_vs_hash = 0;
         current_fs_hash = 0;
         current_fs_writes_depth = false;
+        current_fs_uses_fb_fetch = false;
         current_fs_used_tex_mask = 0x0Fu;
         current_fs_alpha_test_never = false;
         ResetBoundState();
@@ -226,6 +239,7 @@ void PipelineCache::ResetBoundState() noexcept {
     bound_stencil_ref = 0xFFFFFFFFu;
     bound_blend_color = 0xFFFFFFFFu;
     bound_cull_key = 0xFFu;
+    bound_depth_clamp = -1;
 }
 
 ExtraVSConfig PipelineCache::CalcExtraConfig(const PicaVSConfig&) const {
@@ -371,8 +385,9 @@ void PipelineCache::EnsureFragmentCompiled(const std::shared_ptr<CompiledFunctio
 }
 
 void PipelineCache::UseFragmentShader(const Pica::RegsInternal& regs,
-                                      const Pica::Shader::UserConfig& user) {
-    FSConfig config{regs};
+                                      const Pica::Shader::UserConfig& user, u8 fs_overrides) {
+    u8 cfg_tex_mask = Pica::Shader::FSResource::AllTex;
+    FSConfig config{regs, fs_overrides, &cfg_tex_mask};
     config.ApplyProfile(profile);
     // ScissorMode::Include is enforced dynamically via MTLScissorRect (no FS discard),
     // so merge Include and Disabled into one MSL shader & PSO!
@@ -410,6 +425,7 @@ void PipelineCache::UseFragmentShader(const Pica::RegsInternal& regs,
     current_fs = entry;
     current_fs_hash = hash;
     current_fs_writes_depth = entry->writes_depth;
+    current_fs_uses_fb_fetch = entry->uses_fb_fetch;
     current_fs_used_tex_mask = entry->used_tex_mask;
     current_fs_alpha_test_never = entry->alpha_test_never;
 }
@@ -588,13 +604,18 @@ id<MTLRenderPipelineState> PipelineCache::BuildRenderPipelineSync(const StaticPi
             }
         }
 
-        if (binary_archive) {
-            desc.binaryArchives = @[ binary_archive ];
+        id<MTLBinaryArchive> local_archive = nil;
+        {
+            std::scoped_lock lk{archive_mutex};
+            local_archive = binary_archive;
+        }
+        if (local_archive) {
+            desc.binaryArchives = @[ local_archive ];
         }
 
         NSError* err = nil;
         id<MTLRenderPipelineState> pso = nil;
-        if (binary_archive) {
+        if (local_archive) {
             // Fast path: attempt zero-compile lookup in persistent MTLBinaryArchive first
             pso = [dev newRenderPipelineStateWithDescriptor:desc
                                                     options:MTLPipelineOptionFailOnBinaryArchiveMiss
@@ -614,10 +635,13 @@ id<MTLRenderPipelineState> PipelineCache::BuildRenderPipelineSync(const StaticPi
             return nil;
         }
 
-        if (add_to_archive && binary_archive) {
-            NSError* archErr = nil;
-            if ([binary_archive addRenderPipelineFunctionsWithDescriptor:desc error:&archErr]) {
-                archive_dirty = true;
+        if (add_to_archive && local_archive) {
+            std::scoped_lock lk{archive_mutex};
+            if (binary_archive == local_archive) {
+                NSError* archErr = nil;
+                if ([binary_archive addRenderPipelineFunctionsWithDescriptor:desc error:&archErr]) {
+                    archive_dirty.store(true, std::memory_order_release);
+                }
             }
         }
         return pso;
@@ -626,9 +650,10 @@ id<MTLRenderPipelineState> PipelineCache::BuildRenderPipelineSync(const StaticPi
 
 id<MTLRenderPipelineState> PipelineCache::GetOrCreateFallbackPipeline(
     const StaticPipelineInfo& st, MTLPixelFormat color_fmt, MTLPixelFormat depth_fmt,
-    MTLPixelFormat stencil_fmt) {
+    MTLPixelFormat stencil_fmt, bool uses_tex0) {
     StaticPipelineInfo fb_st = st;
-    fb_st.fs_hash = 0xFA11BAC4ULL ^ (static_cast<u64>(color_fmt) << 32) ^
+    const u64 tag = uses_tex0 ? 0xFA11BAC4ULL : 0xFA11BAC5ULL;
+    fb_st.fs_hash = tag ^ (static_cast<u64>(color_fmt) << 32) ^
                     (static_cast<u64>(depth_fmt) << 16) ^ static_cast<u64>(stencil_fmt);
     const u64 key = HashPipelineKey(fb_st);
     {
@@ -640,8 +665,10 @@ id<MTLRenderPipelineState> PipelineCache::GetOrCreateFallbackPipeline(
 
     id<MTLFunction> vs_fn = current_is_trivial_vs ? trivial_vs_fn
                                                   : (current_vs ? current_vs->function : trivial_vs_fn);
+    id<MTLFunction> fb_fs =
+        uses_tex0 ? fallback_fs_fn : (fallback_fs_notex_fn ? fallback_fs_notex_fn : fallback_fs_fn);
     id<MTLRenderPipelineState> pso =
-        BuildRenderPipelineSync(fb_st, vs_fn, fallback_fs_fn, color_fmt, depth_fmt, stencil_fmt, false);
+        BuildRenderPipelineSync(fb_st, vs_fn, fb_fs, color_fmt, depth_fmt, stencil_fmt, false);
     if (pso) {
         auto entry = std::make_shared<CompiledPipelineEntry>();
         entry->pipeline = pso;
@@ -728,7 +755,14 @@ bool PipelineCache::BindPipeline(const PipelineInfo& info, bool wait_built) {
                 pso_entry->build_cv.notify_all();
             };
 
-            if (async_shaders && !wait_built && !st.is_shadow_rendering) {
+            // Fidelity rule: shaders that write custom depth (W-buffer), use Framebuffer Fetch
+            // (LogicOp/MinMax blend), or render shadow maps cannot be approximated by a simple
+            // fallback without visual/depth corruption, so compile them synchronously once (and
+            // persist them in MTLBinaryArchive).
+            const bool must_wait =
+                wait_built || st.is_shadow_rendering || current_fs_writes_depth ||
+                current_fs_uses_fb_fetch;
+            if (async_shaders && !must_wait) {
                 instance.Metrics().pso_async_compiles.fetch_add(1, std::memory_order_relaxed);
                 workers.QueueWork(std::move(build_task));
             } else {
@@ -739,13 +773,18 @@ bool PipelineCache::BindPipeline(const PipelineInfo& info, bool wait_built) {
             instance.Metrics().pso_cache_hits.fetch_add(1, std::memory_order_relaxed);
         }
 
+        const bool must_wait_ready =
+            wait_built || st.is_shadow_rendering || current_fs_writes_depth ||
+            current_fs_uses_fb_fetch;
+        const bool fallback_uses_tex0 = (current_fs_used_tex_mask & 0x01u) != 0;
+
         if (pso_entry->ready.load(std::memory_order_acquire)) {
             active_pso = pso_entry->pipeline;
             if (active_pso) {
                 pso_mru[pso_mru_cursor] = PsoMruSlot{key, active_pso};
                 pso_mru_cursor = (pso_mru_cursor + 1u) % PSO_MRU_SIZE;
             }
-        } else if (wait_built) {
+        } else if (must_wait_ready) {
             std::unique_lock lk{pso_entry->build_mutex};
             pso_entry->build_cv.wait(lk, [&] { return pso_entry->ready.load(std::memory_order_acquire); });
             active_pso = pso_entry->pipeline;
@@ -753,15 +792,17 @@ bool PipelineCache::BindPipeline(const PipelineInfo& info, bool wait_built) {
                 pso_mru[pso_mru_cursor] = PsoMruSlot{key, active_pso};
                 pso_mru_cursor = (pso_mru_cursor + 1u) % PSO_MRU_SIZE;
             }
-        } else if (!st.is_shadow_rendering) {
+        } else {
             // Zero-stutter fallback draw while specialized MSL compiles on background workers!
-            active_pso = GetOrCreateFallbackPipeline(st, color_fmt, depth_fmt, stencil_fmt);
+            active_pso = GetOrCreateFallbackPipeline(st, color_fmt, depth_fmt, stencil_fmt,
+                                                     fallback_uses_tex0);
             instance.Metrics().pso_fallback_draws.fetch_add(1, std::memory_order_relaxed);
         }
 
         // If specialized shader compilation failed, fall back cleanly instead of dropping the draw
         if (!active_pso && !st.is_shadow_rendering) {
-            active_pso = GetOrCreateFallbackPipeline(st, color_fmt, depth_fmt, stencil_fmt);
+            active_pso = GetOrCreateFallbackPipeline(st, color_fmt, depth_fmt, stencil_fmt,
+                                                     fallback_uses_tex0);
         }
     }
 
@@ -805,6 +846,14 @@ bool PipelineCache::BindPipeline(const PipelineInfo& info, bool wait_built) {
         bound_cull_key = cull_key;
     }
 
+    // Series 16 Lot 4: dynamic Metal depth clip/clamp mode (zero PSO duplication!).
+    // Custom Z-buffer depth map clamps depth to [0, 1] while clip_distance[2] clips z < -w.
+    const s8 dc = info.dynamic_info.depth_clamp ? 1 : 0;
+    if (new_enc || dc != bound_depth_clamp) {
+        [enc setDepthClipMode:(dc ? MTLDepthClipModeClamp : MTLDepthClipModeClip)];
+        bound_depth_clamp = dc;
+    }
+
     const auto& vp = info.dynamic_info.viewport;
     if (new_enc || vp != bound_viewport) {
         const s32 vp_w = std::max<s32>(1, std::abs(vp.right - vp.left));
@@ -844,46 +893,6 @@ bool PipelineCache::BindPipeline(const PipelineInfo& info, bool wait_built) {
     }
 
     return true;
-}
-
-void CanonicalizePipelineState(StaticPipelineInfo& st) noexcept {
-    if (st.is_shadow_rendering) {
-        st.blending = BlendingState{};
-        return;
-    }
-    using BF = Pica::FramebufferRegs::BlendFactor;
-    using BE = Pica::FramebufferRegs::BlendEquation;
-    using LO = Pica::FramebufferRegs::LogicOp;
-
-    if (st.blending.blend_enable == 0 && st.blending.logic_op == LO::NoOp) {
-        st.blending.color_write_mask = 0;
-    }
-    if (st.blending.color_write_mask == 0) {
-        st.blending.blend_enable = 0;
-    } else if (st.blending.blend_enable != 0) {
-        // Collapse hardware no-op blends (Add(One, Zero) on both RGB & Alpha) into opaque
-        // blendingEnabled=NO so Apple Silicon TBDR HSR stays enabled on opaque draws!
-        const bool rgb_noop =
-            st.blending.rgb_blend_emulation == 0 &&
-            st.blending.color_blend_eq == BE::Add &&
-            st.blending.src_color_blend_factor == BF::One &&
-            st.blending.dst_color_blend_factor == BF::Zero;
-        const bool alpha_noop =
-            st.blending.alpha_blend_emulation == 0 &&
-            st.blending.alpha_blend_eq == BE::Add &&
-            st.blending.src_alpha_blend_factor == BF::One &&
-            st.blending.dst_alpha_blend_factor == BF::Zero;
-        if (rgb_noop && alpha_noop) {
-            st.blending.blend_enable = 0;
-        }
-    }
-
-    // LogicOp is emulated inside the fragment shader (captured by fs_hash); only NoOp affects
-    // color_write_mask above, so normalize it out of the PSO key.
-    st.blending.logic_op = LO::Copy;
-    if (st.blending.blend_enable == 0) {
-        st.blending.value = 0;
-    }
 }
 
 } // namespace Metal

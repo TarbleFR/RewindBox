@@ -39,16 +39,17 @@ constexpr u32 TEXTURE_SLOT_SHADOW_2D = 4;
 constexpr u32 TEXTURE_SLOT_SHADOW_CUBE = 5;
 constexpr u32 TEXTURE_SLOT_NORMAL = 6;
 
-// Extended Metal VS uniform block: adds depth_scale/depth_offset and apply_vs_depth_map
-// so standard Z-buffer depth mapping happens in the vertex shader, preserving Apple Silicon
-// hardware Early-Z and Hidden Surface Removal (TBDR HSR).
+// Extended Metal VS uniform block: layout-identical (48 bytes) to patched
+// Pica::Shader::Generator::VSUniformData. Applies custom Z-buffer depth maps in VS
+// (depth_map == 1) so standard Z-buffer draws never write [[depth(any)]] in FS,
+// preserving Apple Silicon hardware Early-Z and TBDR Hidden Surface Removal.
 struct alignas(16) MetalVSUniformData {
     u32 enable_clip1{0};
     u32 flip_viewport{0};
     f32 depth_scale{-1.0f};
     f32 depth_offset{0.0f};
     alignas(16) Common::Vec4f clip_coef{0.0f, 0.0f, 0.0f, 0.0f};
-    u32 apply_vs_depth_map{1};
+    u32 depth_map{0};
     u32 pad0{0};
     u32 pad1{0};
     u32 pad2{0};

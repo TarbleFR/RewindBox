@@ -115,12 +115,12 @@ private:
     u32 lut_lf_offset{0};
     u32 lut_rg_offset{0};
     u32 lut_rgba_offset{0};
-    MetalVSUniformData metal_vs_data{};
     Pica::Shader::Generator::VSPicaUniformData cached_vs_pica{};
     bool vs_data_uploaded{false};
     bool fs_data_uploaded{false};
     bool vs_pica_uploaded{false};
     bool async_shaders{true};
+    u64 frame_counter{1};
 
 #ifdef __OBJC__
     std::array<id<MTLTexture>, 7> bound_textures{};

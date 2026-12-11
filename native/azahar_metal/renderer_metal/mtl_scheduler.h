@@ -82,12 +82,30 @@ public:
         return master_semaphore.get();
     }
 
+    /// Marks that non-render-pass GPU commands (transfers, copies, uploads, blits, clears)
+    /// were encoded into the current uncommitted command buffer.
+    void NoteNonPassCommand() noexcept {
+        has_pre_pass_commands = true;
+    }
+
+    [[nodiscard]] bool HasPrePassCommands() const noexcept {
+        return has_pre_pass_commands;
+    }
+
 #ifdef __OBJC__
     /// Returns the active command buffer, allocating a new one lazily if needed.
     id<MTLCommandBuffer> CommandBuffer();
 
     /// Commits the current command buffer after scheduling drawable presentation.
     void FlushAndPresent(id<CAMetalDrawable> drawable);
+
+    /// Submits a dedicated presentation command buffer ahead of an uncommitted active render
+    /// pass (Series 16 Metal native equivalent: keeps the open TBDR pass alive across Present
+    /// without storing/reloading 86+ MiB of x10 attachments!).
+    /// Caller MUST guarantee `!HasPrePassCommands()` and that no presented texture is attached
+    /// to the open render pass.
+    void PresentWithoutEndingPass(id<CAMetalDrawable> drawable,
+                                  const std::function<void(id<MTLCommandBuffer>)>& encode_present);
 #endif
 
     /// Invokes on_submit (closes open render pass) before blit/compute encoders start.
@@ -105,6 +123,7 @@ private:
     std::function<void()> on_submit;
     StateFlags state{StateFlags::AllDirty};
     u64 last_submitted_tick{0};
+    bool has_pre_pass_commands{false};
 
 #ifdef __OBJC__
     id<MTLCommandBuffer> active_cmdbuf{nil};

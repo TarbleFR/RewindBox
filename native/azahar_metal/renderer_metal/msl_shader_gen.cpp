@@ -35,22 +35,10 @@ struct MetalVSUniformData {
     float depth_scale;
     float depth_offset;
     float4 clip_coef;
-    uint apply_vs_depth_map;
+    uint depth_map;
     uint pad0;
     uint pad1;
     uint pad2;
-};
-
-struct GuestStageOut {
-    float4 position [[position]];
-    float clip_distance [[clip_distance]][2];
-    float4 primary_color [[user(locn0)]];
-    float2 texcoord0 [[user(locn1)]];
-    float2 texcoord1 [[user(locn2)]];
-    float2 texcoord2 [[user(locn3)]];
-    float texcoord0_w [[user(locn4)]];
-    float4 normquat [[user(locn5)]];
-    float3 view [[user(locn6)]];
 };
 
 static inline float4 SanitizePicaVertex(float4 vtx_pos) {
@@ -73,6 +61,23 @@ std::string GenerateVertexShaderMSL(const Pica::ShaderSetup& setup, const PicaVS
     std::string out;
     out.reserve(32 * 1024);
     out += MSLVertexHeader;
+
+    // Series 16: omit normquat (16 B) + view (12 B) from TBDR parameter buffer when lighting is
+    // disabled; matches GuestStageIn in msl_fs_shader_gen.cpp!
+    const bool emit_lighting_outputs = (config.state.lighting_disable == 0);
+    out += "struct GuestStageOut {\n"
+           "    float4 position [[position]];\n"
+           "    float clip_distance [[clip_distance]][3];\n"
+           "    float4 primary_color [[user(locn0)]];\n"
+           "    float2 texcoord0 [[user(locn1)]];\n"
+           "    float2 texcoord1 [[user(locn2)]];\n"
+           "    float2 texcoord2 [[user(locn3)]];\n"
+           "    float texcoord0_w [[user(locn4)]];\n";
+    if (emit_lighting_outputs) {
+        out += "    float4 normquat [[user(locn5)]];\n"
+               "    float3 view [[user(locn6)]];\n";
+    }
+    out += "};\n\n";
 
     const auto inputreg_getter = [](u32 index) -> std::string {
         return fmt::format("v_in[{}]", index & 0xFu);
@@ -169,12 +174,15 @@ std::string GenerateVertexShaderMSL(const Pica::ShaderSetup& setup, const PicaVS
     out += "    vtx_pos = SanitizePicaVertex(vtx_pos);\n";
     // Metal NDC Y is +1 at row 0 (top), opposite of Vulkan; negate Y when !flip_viewport
     out += "    float out_y = vs_data.flip_viewport ? vtx_pos.y : -vtx_pos.y;\n";
-    // Apply linear PICA Z-depth map directly in VS when Z-buffering so Apple Silicon HSR/Early-Z stays active!
-    out += "    float out_z = vs_data.apply_vs_depth_map ? "
+    // Series 16 Lot 4: only remap Z in VS when custom depth map is active (depth_map != 0);
+    // identity map (-vtx_pos.z) pays zero FMA, and clip_distance[2] preserves PICA's z >= -w
+    // plane while MTLDepthClipModeClamp clamps mapped depth to [0, 1] without [[depth(any)]] in FS!
+    out += "    float out_z = vs_data.depth_map ? "
            "(vtx_pos.z * vs_data.depth_scale + vtx_pos.w * vs_data.depth_offset) : -vtx_pos.z;\n";
     out += "    out.position = float4(vtx_pos.x, out_y, out_z, vtx_pos.w);\n";
     out += "    out.clip_distance[0] = -vtx_pos.z;\n";
     out += "    out.clip_distance[1] = vs_data.enable_clip1 ? dot(vs_data.clip_coef, vtx_pos) : 0.0f;\n";
+    out += "    out.clip_distance[2] = vs_data.depth_map ? (vtx_pos.z + vtx_pos.w) : 1.0f;\n";
 
     out += fmt::format("    out.primary_color = float4({}, {}, {}, {});\n",
                        semantic(VSOutputAttributes::COLOR_R), semantic(VSOutputAttributes::COLOR_G),
@@ -190,14 +198,17 @@ std::string GenerateVertexShaderMSL(const Pica::ShaderSetup& setup, const PicaVS
                        semantic(VSOutputAttributes::TEXCOORD2_U),
                        semantic(VSOutputAttributes::TEXCOORD2_V));
     out += fmt::format("    out.texcoord0_w = {};\n", semantic(VSOutputAttributes::TEXCOORD0_W));
-    out += fmt::format("    out.normquat = float4({}, {}, {}, {});\n",
-                       semantic(VSOutputAttributes::QUATERNION_X),
-                       semantic(VSOutputAttributes::QUATERNION_Y),
-                       semantic(VSOutputAttributes::QUATERNION_Z),
-                       semantic(VSOutputAttributes::QUATERNION_W));
-    out += fmt::format("    out.view = float3({}, {}, {});\n",
-                       semantic(VSOutputAttributes::VIEW_X), semantic(VSOutputAttributes::VIEW_Y),
-                       semantic(VSOutputAttributes::VIEW_Z));
+    if (emit_lighting_outputs) {
+        out += fmt::format("    out.normquat = float4({}, {}, {}, {});\n",
+                           semantic(VSOutputAttributes::QUATERNION_X),
+                           semantic(VSOutputAttributes::QUATERNION_Y),
+                           semantic(VSOutputAttributes::QUATERNION_Z),
+                           semantic(VSOutputAttributes::QUATERNION_W));
+        out += fmt::format("    out.view = float3({}, {}, {});\n",
+                           semantic(VSOutputAttributes::VIEW_X),
+                           semantic(VSOutputAttributes::VIEW_Y),
+                           semantic(VSOutputAttributes::VIEW_Z));
+    }
     out += "    return out;\n}\n";
 
     return out;
