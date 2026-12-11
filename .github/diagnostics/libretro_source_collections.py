@@ -1073,6 +1073,28 @@ COLLECTIONS = {
                       name='LibretroCores-5526dd1f9901a32d7980d9d89ebb845b3ba9ac11', bytes=56632156,
                       sha256='3a85727be909c90bdf2b5d8926346e622ccc18ee2fe48dea1d156261c05e1d60',
                       cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw', 'mupen64plus_next', 'ppsspp')),
+    # Mupen64Plus-Next deep optimization C5 (post-IPA 914 Segment 7 Super Smash Bros. PAL 1920x1440 capture,
+    # native/mupen64plus-next at c58db782e, patch abfc1792, 66 files) + all 5 other source-built cores preserved
+    # byte-identical to 16535058157 (azahar 806cc3ad..., desmume d466d7e5..., mednafen_psx 0cd5cd95...,
+    # mednafen_psx_hw 65b6e630..., ppsspp 66995927...): C5.1 extends fastTex hardware textureLod to G_CYC_COPY
+    # (normal wrap/mirror, in-bounds masks=0 TexRects, S2DEX BGIMAGE) and cancels uHDRatio*uTexInvSize via
+    # uTexInvBaseSize with uniform branch; C5.2 specializes shaders (build-time enableTexCoordBounds gate, omits
+    # unused vBaryCoords/vShadeColorNoperspective/vNumLights/vLodTexCoord/cvg/noise-dither via CombinerKey bit 29,
+    # exact [0,1] WRAP/clamp/sign-extend elision, ShaderStorage 0x3D->0x3E & keys 0x06->0x07); C5.3 routes
+    # fullscreen/integer-scissored G_CYC_FILL color clears to hardware glClearBufferfv, invalidates
+    # m_ColorBufferFBO COLOR_ATTACHMENT0 before blit, and ARM64 NEON-vectorizes FrameBuffer::isValid m_cleared;
+    # C5.4 adds per-TMU CachedBindTexture with ensureActive + deleteTexture reset, separate DRAW/READ
+    # CachedBindFramebuffer with valid flags, one-time dummy texture params, inactive UniformGroup pruning, and
+    # zero-copy indexed fast path in SoftwareRender::renderAndDrawTriangles; 0 compiler errors and 0
+    # non-deprecation warnings in all 32 C5 modified files; mupen64plus_next_libretro (9f1ee9b5..., 6 017 480 B,
+    # LC_UUID FDC9B4B5-25D1-3F1E-ABB8-F0DD9F021794, arm64, iOS 14.0.0, 26/26 retro+jit exports incl.
+    # _rewindbox_libretro_jit_install, +0/-0 undefined symbols vs 16535058157, __DATA vmsize 53 493 760 B /
+    # 51.02 MiB preserved); compared member by member with 16535058157, 248/251 files are byte for byte identical
+    # (only mupen64plus_next_libretro, identity.json and Libretro-Licenses/LIBRETRO_CORES.txt differ).
+    16550614310: dict(run=48834070986, source='c58db782e91d95a3912eb56f6a06b23ca8853709',
+                      name='LibretroCores-c58db782e91d95a3912eb56f6a06b23ca8853709', bytes=56640141,
+                      sha256='05f037682280fac55ababefbf0e50c52c1d0faa7f9071a8e1d7088e16c136113',
+                      cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw', 'mupen64plus_next', 'ppsspp')),
 }
 
 
