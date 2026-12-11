@@ -814,10 +814,12 @@ void main() {
           ),
         ),
       );
+      await tester.pumpAndSettle();
       await tester.tap(find.text('open-scraped'));
       await tester.pumpAndSettle();
       expect(find.textContaining('ScreenScraper'), findsAtLeastNWidgets(1));
       await tester.pumpWidget(const SizedBox());
+      await tester.pump();
 
       // Provenance sheet for unscraped game guides the user to Scraper > Media
       final unscrapedIdentity = PhysicalMediaResolver.resolve(
@@ -841,6 +843,7 @@ void main() {
           ),
         ),
       );
+      await tester.pumpAndSettle();
       await tester.tap(find.text('open-unscraped'));
       await tester.pumpAndSettle();
       expect(
