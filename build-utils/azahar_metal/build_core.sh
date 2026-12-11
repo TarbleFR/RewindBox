@@ -32,7 +32,6 @@ xcrun -sdk iphoneos metal \
     -std=metal3.0 \
     -mios-version-min="$MIN_IOS" \
     -O2 \
-    -frecord-sources=none \
     -c "$METAL_SRC" \
     -o "$AIR_OUT"
 
