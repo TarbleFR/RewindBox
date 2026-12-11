@@ -1388,7 +1388,7 @@
     "build-utils/melonx/adapt_xci_update_identity.py": "4687bc1445405498a80d32ef23b597fb96d01709b883bcae0de8c02ef3b9e9c7",
     "build-utils/melonx/jit-single-attempt-adapter-contract.json": "885852f522a07cd30ca107127004ca79f2ebfcc8e6eee4f4545c5ff6f907dae7",
     "build-utils/melonx/occlusion-adapter-contract.json": "cc845777ac91c2e63f2afd6ff6291651a1c4e3d7455d59ce6ac23f68d4147e46",
-    "build-utils/melonx/prepare_embedded.py": "1ac2a3132320bb8c7968f8aca8cc5af151577f97fb167cc646ee435e8351387a",
+    "build-utils/melonx/prepare_embedded.py": "e3efdcd3c6bf31351e3c5c8f0b3250c447b521701c030efe43bd6e76fd946bd8",
     "build-utils/melonx/query-batching-adapter-contract.json": "435dc317d118b48c39c9bfaf868b1d30d93b48a3f7ec2dc8595b836761c5fc11",
     "build-utils/melonx/sized-jit-adapter-contract.json": "f1e1f015961b9d0d838dfb0e527ec7a7a6bbb8e3b14a321bb7114020a1839cd5",
     "build-utils/melonx/texture-readback-bounds-contract.json": "c50f02fdce0da3ccfb9191ab89cda9dc7c514c6a85a56974fa9a8433f1ce952c",
@@ -1439,7 +1439,8 @@
     "build-utils/melonx/adapt_unified_demote_unmap_inline_spirv_prepo_and_flat_hashtable.py": "91ea04cde1dfbf3d7a62bde26fb12a7f7006e8d07ec9fdd1ef2b7118c664a6b6",
     "build-utils/melonx/adapt_lazy_dedup_templates_4way_persist_vb_elision_and_readahead.py": "7f73bc5ffc153bbfb9cf081aa31bd62f9d396c78bf53eac0112b8c76eb435323",
     "build-utils/melonx/adapt_set2_array_persist_pool_stability_lazy_rebind_and_syncmap.py": "5072efae5c8298ed04b63f216cbdb14171e09c3bb957f0020dd33897a462a74a",
-    "build-utils/melonx/adapt_bufferview_split_dynamic_persist_used_mask_and_state_elision.py": "3d10e07b1d8807422be18950744f1edbd4aaf43d4777da40c01a0424d1ee0b4f"
+    "build-utils/melonx/adapt_bufferview_split_dynamic_persist_used_mask_and_state_elision.py": "3d10e07b1d8807422be18950744f1edbd4aaf43d4777da40c01a0424d1ee0b4f",
+    "build-utils/melonx/adapt_pool_restore_set2_cap_vb_elision_and_tex_fastpath.py": "0f226c97c871fd010f6ca4ce30be065ecffc85a9b590aa790123a7b4a2f1d262"
   },
   "preparedMembers": {
     "src/ARMeilleure/Signal/NativeSignalHandlerGenerator.cs": "c839c73e2c9c7f505a02fe294d87f93452ec9631729dd6944806bb87ef4d2bcf",
@@ -2112,7 +2113,8 @@
     "build-utils/melonx/adapt_unified_demote_unmap_inline_spirv_prepo_and_flat_hashtable.py",
     "build-utils/melonx/adapt_lazy_dedup_templates_4way_persist_vb_elision_and_readahead.py",
     "build-utils/melonx/adapt_set2_array_persist_pool_stability_lazy_rebind_and_syncmap.py",
-    "build-utils/melonx/adapt_bufferview_split_dynamic_persist_used_mask_and_state_elision.py"
+    "build-utils/melonx/adapt_bufferview_split_dynamic_persist_used_mask_and_state_elision.py",
+    "build-utils/melonx/adapt_pool_restore_set2_cap_vb_elision_and_tex_fastpath.py"
   ],
   "productionChanges": [
     "src/Ryujinx.Audio.Backends.Apple/AppleHardwareDeviceSession.cs",
@@ -8047,7 +8049,7 @@
     "native/melonx/EmbeddedSession.cs": "5b882aff47f53242bb25c2c8fd1906163db92231a460105e79ffd55a2b93fdba",
     "packages/melonx_internal_bridge/ios/Classes/MeloNXRuntimeAPI.swift": "9fc81e7adb5b8532f620041d6356ba2ae134cbe5ea3fe1ad2716cf10f4241a9b",
     "packages/melonx_internal_bridge/ios/Classes/MeloNXSessionHost.swift": "d72c8fcc75b8c9039dbe31b863a962e2cf53a9c921d7dd84fb6bb5de655c6e1b",
-    "test/melonx_adapter_control.py": "7e1655537792161007fe526d79d367381a156045f8f103ab7276ce192fda76a6",
+    "test/melonx_adapter_control.py": "8cade14f40714712861ff80cf999cfe9ec637f69cf9a0605cd8006e2836ea439",
     "test/melonx_adapter_control_order_test.py": "92fc03f908022d22deb62065769497d0e890447ec412140cfe65e05b7a3f2085",
     "test/melonx_allocator_blocks/Boundaries.cs": "7b00ad236e58e5335ee51a0abf68d63cf9c896ac56bfc86f456fe79458f01836",
     "test/melonx_allocator_blocks/Program.cs": "7b0e4de8fb8442bd97244f4e87b13e8a2b38ac8e1af28c072d16238318f4a618",
@@ -8136,7 +8138,7 @@
     "test/melonx_diagnostics_snapshot_reuse/Program.cs": "18e422db3a0f6f617f33c5007b9241802c49e2d37b576aabb032887149309fce",
     "test/melonx_diagnostics_snapshot_reuse_test.py": "545915e2ae1329c7b25efbac9368bdd61e9d71cb884e73b9449835485cd10c37",
     "test/melonx_display_native_test.py": "8e0833f3dbac1bb0110e5d36a4b63720f015ea1469d27035574673418351a3e5",
-    "test/melonx_dma_core_contract_test.py": "20ad4d92c0d50f6984f581cdbbfee775bf4cbc68b8e7bc43f479ec505b8a9def",
+    "test/melonx_dma_core_contract_test.py": "c9117f1e16ba4a8d4000395ba30bbecdf3551488b3c26f78aedbd25184d03679",
     "test/melonx_donor_kernel_zero/Program.cs": "fc77c66cbe64abc822b10b7f78fa7223ba7e0777bd677fa7cf8abd8e744d8846",
     "test/melonx_donor_kernel_zero/Stubs.cs": "3d9044648a9e69bca1fa014f009acb89a8693d3c1000141dc827ab1793f36bac",
     "test/melonx_donor_kernel_zero/candidate.txt": "f0eea6c1cef26febe4ffb39995343fbb768e97b68762c3ccf0963a347a395fd9",
@@ -8339,7 +8341,7 @@
     "test/melonx_worker_library_share_test.py": "4357337ed074e38c8ea671bf72ef0dbdbbf9dea2fdc561dc8e4ee68205ed1b7c",
     "test/melonx_worker_main_cache_lookup/Program.cs": "a63ce3e3169d83a4312bb62b62afb61c0054c46166b22e56df095570443ae7c2",
     "test/melonx_worker_main_cache_lookup_test.py": "0af71719002fb26137cdbf4087c8d70a8a71137e640b7db03adee735ba265b77",
-    "build-utils/melonx/prepare_embedded.py": "1ac2a3132320bb8c7968f8aca8cc5af151577f97fb167cc646ee435e8351387a",
+    "build-utils/melonx/prepare_embedded.py": "e3efdcd3c6bf31351e3c5c8f0b3250c447b521701c030efe43bd6e76fd946bd8",
     "build-utils/melonx/adapt_buffer_array_handles_dma_simd_and_fence_mask.py": "a850cdd7de4c6f1c82c71f0c3078a80cac28e99a8b826333a3961d268843f256",
     "build-utils/melonx/adapt_pool_cache_buffer_array_content_and_descriptor_fast_paths.py": "e691fdf2bff96d271ab72b203d1f0da87c44ee4e42157a428802366273361f34",
     "build-utils/melonx/adapt_render_target_reuse_buffer_binding_deltas_and_bitmap_masks.py": "2207748e86340bdb59277c3613901a64450d4ef45faf59cd69228b46e2840f4a",
@@ -8360,7 +8362,8 @@
     "build-utils/melonx/adapt_unified_demote_unmap_inline_spirv_prepo_and_flat_hashtable.py": "91ea04cde1dfbf3d7a62bde26fb12a7f7006e8d07ec9fdd1ef2b7118c664a6b6",
     "build-utils/melonx/adapt_lazy_dedup_templates_4way_persist_vb_elision_and_readahead.py": "7f73bc5ffc153bbfb9cf081aa31bd62f9d396c78bf53eac0112b8c76eb435323",
     "build-utils/melonx/adapt_set2_array_persist_pool_stability_lazy_rebind_and_syncmap.py": "5072efae5c8298ed04b63f216cbdb14171e09c3bb957f0020dd33897a462a74a",
-    "build-utils/melonx/adapt_bufferview_split_dynamic_persist_used_mask_and_state_elision.py": "3d10e07b1d8807422be18950744f1edbd4aaf43d4777da40c01a0424d1ee0b4f"
+    "build-utils/melonx/adapt_bufferview_split_dynamic_persist_used_mask_and_state_elision.py": "3d10e07b1d8807422be18950744f1edbd4aaf43d4777da40c01a0424d1ee0b4f",
+    "build-utils/melonx/adapt_pool_restore_set2_cap_vb_elision_and_tex_fastpath.py": "0f226c97c871fd010f6ca4ce30be065ecffc85a9b590aa790123a7b4a2f1d262"
   },
   "freshAppleGates": 132,
   "reusedAppleGates": 14,
