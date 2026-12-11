@@ -82,7 +82,7 @@ std::string GenerateVertexShaderMSL(const Pica::ShaderSetup& setup, const PicaVS
     };
 
     const std::string program_msl =
-        DecompileProgramMSL(setup.program_code, setup.swizzle_data, config.state.main_offset,
+        DecompileProgramMSL(setup.GetProgramCode(), setup.GetSwizzleData(), config.state.main_offset,
                             inputreg_getter, outputreg_getter, extra.sanitize_mul);
     if (program_msl.empty()) {
         return {};

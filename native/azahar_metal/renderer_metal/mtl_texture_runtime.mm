@@ -252,8 +252,8 @@ VideoCore::StagingData TextureRuntime::FindStaging(u32 size, bool upload) {
     auto [ptr, offset, _] = buf.Map(size, 16);
     return VideoCore::StagingData{
         .size = size,
+        .offset = offset,
         .mapped = std::span<u8>{ptr, size},
-        .buffer_offset = offset,
     };
 }
 
@@ -629,7 +629,7 @@ void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
              sourceBytesPerImage:rw * rh * 4
                       sourceSize:MTLSizeMake(rw, rh, 1)
                        toTexture:dst
-                destinationSlice:upload.texture_layer
+                destinationSlice:0
                 destinationLevel:upload.texture_level
                destinationOrigin:MTLOriginMake(rect.left, rect.bottom, 0)
                          options:MTLBlitOptionDepthFromDepthStencil];
@@ -639,7 +639,7 @@ void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
              sourceBytesPerImage:rw * rh
                       sourceSize:MTLSizeMake(rw, rh, 1)
                        toTexture:dst
-                destinationSlice:upload.texture_layer
+                destinationSlice:0
                 destinationLevel:upload.texture_level
                destinationOrigin:MTLOriginMake(rect.left, rect.bottom, 0)
                          options:MTLBlitOptionStencilFromDepthStencil];
@@ -654,7 +654,7 @@ void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
              sourceBytesPerImage:rw * rh * bpp
                       sourceSize:MTLSizeMake(rw, rh, 1)
                        toTexture:dst
-                destinationSlice:upload.texture_layer
+                destinationSlice:0
                 destinationLevel:upload.texture_level
                destinationOrigin:MTLOriginMake(rect.left, rect.bottom, 0)];
         }
@@ -665,8 +665,8 @@ void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
         const VideoCore::TextureBlit blit_info{
             .src_level = upload.texture_level,
             .dst_level = upload.texture_level,
-            .src_layer = upload.texture_layer,
-            .dst_layer = upload.texture_layer,
+            .src_layer = 0,
+            .dst_layer = 0,
             .src_rect = rect,
             .dst_rect = rect * res_scale,
         };
@@ -737,8 +737,8 @@ void Surface::Download(const VideoCore::BufferTextureCopy& download,
         const VideoCore::TextureBlit blit_info{
             .src_level = download.texture_level,
             .dst_level = download.texture_level,
-            .src_layer = download.texture_layer,
-            .dst_layer = download.texture_layer,
+            .src_layer = 0,
+            .dst_layer = 0,
             .src_rect = download.texture_rect * res_scale,
             .dst_rect = download.texture_rect,
         };
@@ -759,7 +759,7 @@ void Surface::Download(const VideoCore::BufferTextureCopy& download,
         blit.label = @"AzaharMetal.Download";
         const u32 bpp = GetInternalBytesPerPixel();
         [blit copyFromTexture:src
-                  sourceSlice:download.texture_layer
+                  sourceSlice:0
                   sourceLevel:download.texture_level
                  sourceOrigin:MTLOriginMake(rect.left, rect.bottom, 0)
                    sourceSize:MTLSizeMake(rw, rh, 1)

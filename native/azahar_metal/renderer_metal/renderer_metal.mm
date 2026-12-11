@@ -285,8 +285,9 @@ void RendererMetal::LoadFBToScreenInfo(const Pica::FramebufferConfig& framebuffe
 void RendererMetal::PrepareRendertarget() {
     for (u32 i = 0; i < 3; ++i) {
         const u32 fb_id = (i == 2) ? 1u : 0u;
-        const auto& framebuffer = pica.regs_external.framebuffer_config[fb_id];
-        const auto& color_fill = pica.regs_external.color_fill[fb_id];
+        const auto& framebuffer = pica.regs.framebuffer_config[fb_id];
+        const auto& color_fill =
+            (fb_id == 0) ? pica.regs_lcd.color_fill_top : pica.regs_lcd.color_fill_bottom;
 
         if (color_fill.is_enabled != 0) {
             auto& tex = screen_infos[i].texture;

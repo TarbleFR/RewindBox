@@ -151,7 +151,6 @@ inline MTLSamplerAddressMode WrapMode(Pica::TexturingRegs::TextureConfig::WrapMo
     case Pica::TexturingRegs::TextureConfig::WrapMode::Repeat2:
         return MTLSamplerAddressModeRepeat;
     case Pica::TexturingRegs::TextureConfig::WrapMode::MirroredRepeat:
-    case Pica::TexturingRegs::TextureConfig::WrapMode::MirroredRepeat2:
         return MTLSamplerAddressModeMirrorRepeat;
     default:
         return MTLSamplerAddressModeRepeat;
