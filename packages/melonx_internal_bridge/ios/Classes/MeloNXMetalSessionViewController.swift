@@ -611,15 +611,15 @@ final class MeloNXMetalSessionViewController: UIViewController {
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         visible = false; updateMemoryGraph()
-        if isBeingDismissed || presentingViewController == nil { closing = true }
         if isBeingDismissed || presentingViewController == nil {
+            closing = true
             #if canImport(rewind_translation)
             surface.metalLayer.translationFrameTap = nil
             translationSession?.invalidate()
             translationSession = nil
             #endif
-            router?.close(); MeloNXTextInput.shared.detach(self); host.requestStop()
         }
+        if isBeingDismissed || presentingViewController == nil { router?.close(); MeloNXTextInput.shared.detach(self); host.requestStop() }
     }
     deinit {
         perf?.stop()
