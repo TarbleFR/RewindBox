@@ -2,6 +2,14 @@
 import Foundation
 import UIKit
 
+/// Sendable box allowing a `FlutterResult` callback to be delivered safely on `@MainActor`.
+private struct RBFlutterReplyBox: @unchecked Sendable {
+    let send: FlutterResult
+    func deliver(_ value: Any?) {
+        send(value)
+    }
+}
+
 /// Flutter MethodChannel bridge for centralized `RewindTranslation` preferences,
 /// language availability queries, model preparation (`prepareTranslation()`),
 /// locale mirroring, and cache clearing.
@@ -53,48 +61,48 @@ public final class RewindTranslationPlugin: NSObject, FlutterPlugin {
         case "checkLanguageAvailability":
             let source = args["sourceLanguage"] as? String
             let target = (args["targetLanguage"] as? String) ?? "fr"
-            nonisolated(unsafe) let reply = result
+            let reply = RBFlutterReplyBox(send: result)
             Task {
                 let state = await RBTranslationAppleEngine.shared.checkAvailability(
                     sourceLanguage: source,
                     targetLanguage: target
                 )
                 await MainActor.run {
-                    reply(state.rawValue)
+                    reply.deliver(state.rawValue)
                 }
             }
 
         case "prepareLanguageModel":
             let source = (args["sourceLanguage"] as? String) ?? "en"
             let target = (args["targetLanguage"] as? String) ?? "fr"
-            nonisolated(unsafe) let reply = result
+            let reply = RBFlutterReplyBox(send: result)
             Task { @MainActor in
                 do {
                     try await RBTranslationAppleEngine.shared.prepareLanguagePair(
                         sourceLanguage: source,
                         targetLanguage: target
                     )
-                    reply(true)
+                    reply.deliver(true)
                 } catch {
-                    reply(false)
+                    reply.deliver(false)
                 }
             }
 
         case "supportedLanguages":
-            nonisolated(unsafe) let reply = result
+            let reply = RBFlutterReplyBox(send: result)
             Task {
                 let codes = await RBTranslationAppleEngine.shared.supportedLanguageCodes()
                 await MainActor.run {
-                    reply(codes)
+                    reply.deliver(codes)
                 }
             }
 
         case "clearCache":
-            nonisolated(unsafe) let reply = result
+            let reply = RBFlutterReplyBox(send: result)
             Task {
                 await RBTranslationCache.shared.clearAll()
                 await MainActor.run {
-                    reply(nil)
+                    reply.deliver(nil)
                 }
             }
 

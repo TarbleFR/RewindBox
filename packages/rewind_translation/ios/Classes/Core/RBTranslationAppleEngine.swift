@@ -43,6 +43,51 @@ private final class RBTranslationHostWindow: UIWindow {
     }
 }
 
+/// Thread-safe one-shot wrapper around a `CheckedContinuation` guaranteeing at-most-once resumption
+/// across concurrent `.translationTask` replies, timeouts, and cancellation.
+final class RBTranslationOnceBox<T: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<T, any Error>?
+    private var onComplete: (@Sendable () -> Void)?
+
+    init(_ continuation: CheckedContinuation<T, any Error>, onComplete: (@Sendable () -> Void)? = nil) {
+        self.continuation = continuation
+        self.onComplete = onComplete
+    }
+
+    func setOnComplete(_ handler: @escaping @Sendable () -> Void) {
+        let alreadyDone = lock.withLock { () -> Bool in
+            if continuation == nil { return true }
+            onComplete = handler
+            return false
+        }
+        if alreadyDone {
+            handler()
+        }
+    }
+
+    func resume(returning value: T) {
+        resume(with: .success(value))
+    }
+
+    func resume(throwing error: any Error) {
+        resume(with: .failure(error))
+    }
+
+    func resume(with result: Result<T, any Error>) {
+        let pending: (CheckedContinuation<T, any Error>, (@Sendable () -> Void)?)? = lock.withLock {
+            guard let c = continuation else { return nil }
+            let cb = onComplete
+            continuation = nil
+            onComplete = nil
+            return (c, cb)
+        }
+        guard let pending else { return }
+        pending.1?()
+        pending.0.resume(with: result)
+    }
+}
+
 /// On-device translation engine powered exclusively by Apple's `Translation` framework:
 /// - `TranslationSession`, `TranslationSession.Request`, `TranslationSession.Response`
 /// - `translations(from:)`, `prepareTranslation()`, `LanguageAvailability`, `.translationTask()`
@@ -67,11 +112,11 @@ public final class RBTranslationAppleEngine: ObservableObject, RBTextTranslating
         case translate(
             id: UUID,
             items: [(id: String, text: String)],
-            reply: CheckedContinuation<[String: String], any Error>
+            reply: RBTranslationOnceBox<[String: String]>
         )
         case prepare(
             id: UUID,
-            reply: CheckedContinuation<Void, any Error>
+            reply: RBTranslationOnceBox<Void>
         )
     }
 
@@ -180,8 +225,15 @@ public final class RBTranslationAppleEngine: ObservableObject, RBTextTranslating
             throw RBTranslationEngineError.hostUnavailable
         }
 
+        let timeoutDuration = batchTimeout
         try await withCheckedThrowingContinuation { (reply: CheckedContinuation<Void, any Error>) in
-            continuation.yield(.prepare(id: UUID(), reply: reply))
+            let box = RBTranslationOnceBox<Void>(reply)
+            let timeoutTask = Task {
+                do { try await Task.sleep(for: timeoutDuration) } catch { return }
+                box.resume(throwing: RBTranslationEngineError.hostUnavailable)
+            }
+            box.setOnComplete { timeoutTask.cancel() }
+            continuation.yield(.prepare(id: UUID(), reply: box))
         }
     }
 
@@ -265,21 +317,14 @@ public final class RBTranslationAppleEngine: ObservableObject, RBTextTranslating
         }
 
         let timeoutDuration = batchTimeout
-        return try await withThrowingTaskGroup(of: [String: String].self) { group in
-            group.addTask { @MainActor in
-                try await withCheckedThrowingContinuation { reply in
-                    continuation.yield(.translate(id: UUID(), items: items, reply: reply))
-                }
+        return try await withCheckedThrowingContinuation { (reply: CheckedContinuation<[String: String], any Error>) in
+            let box = RBTranslationOnceBox<[String: String]>(reply)
+            let timeoutTask = Task {
+                do { try await Task.sleep(for: timeoutDuration) } catch { return }
+                box.resume(throwing: RBTranslationEngineError.hostUnavailable)
             }
-            group.addTask {
-                try await Task.sleep(for: timeoutDuration)
-                throw RBTranslationEngineError.hostUnavailable
-            }
-            defer { group.cancelAll() }
-            guard let first = try await group.next() else {
-                throw RBTranslationEngineError.sessionCancelled
-            }
-            return first
+            box.setOnComplete { timeoutTask.cancel() }
+            continuation.yield(.translate(id: UUID(), items: items, reply: box))
         }
     }
 

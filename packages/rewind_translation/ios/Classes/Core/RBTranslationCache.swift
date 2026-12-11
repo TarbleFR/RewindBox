@@ -30,6 +30,15 @@ public actor RBTranslationCache {
         var lastAccessTick: UInt64
     }
 
+    private final class SQLiteHandle: @unchecked Sendable {
+        var pointer: OpaquePointer?
+        deinit {
+            if let pointer {
+                sqlite3_close_v2(pointer)
+            }
+        }
+    }
+
     private let maxMemoryEntries: Int
     private let maxDiskEntries: Int
     private let databaseURL: URL?
@@ -38,7 +47,7 @@ public actor RBTranslationCache {
     private var hitCount: Int = 0
     private var missCount: Int = 0
     private var diskWritesSincePrune: Int = 0
-    private var db: OpaquePointer?
+    private let sqliteHandle = SQLiteHandle()
     private var databaseOpened: Bool = false
 
     public init(
@@ -53,12 +62,6 @@ public actor RBTranslationCache {
             self.databaseURL = databaseURL ?? Self.defaultDatabaseURL()
         } else {
             self.databaseURL = nil
-        }
-    }
-
-    deinit {
-        if let db {
-            sqlite3_close_v2(db)
         }
     }
 
@@ -157,7 +160,7 @@ public actor RBTranslationCache {
         hitCount = 0
         missCount = 0
         ensureDatabaseOpen()
-        if let db {
+        if let db = sqliteHandle.pointer {
             sqlite3_exec(db, "DELETE FROM translations;", nil, nil, nil)
         }
     }
@@ -196,12 +199,12 @@ public actor RBTranslationCache {
         CREATE INDEX IF NOT EXISTS idx_translations_updated ON translations(updated_at);
         """
         sqlite3_exec(handle, schema, nil, nil, nil)
-        db = handle
+        sqliteHandle.pointer = handle
     }
 
     private func readFromSQLite(key: String) -> String? {
         ensureDatabaseOpen()
-        guard let db else { return nil }
+        guard let db = sqliteHandle.pointer else { return nil }
         var stmt: OpaquePointer?
         let sql = "SELECT translated_text FROM translations WHERE cache_key = ?1 LIMIT 1;"
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
@@ -217,7 +220,7 @@ public actor RBTranslationCache {
 
     private func writeToSQLite(key: String, value: String) {
         ensureDatabaseOpen()
-        guard let db else { return }
+        guard let db = sqliteHandle.pointer else { return }
         var stmt: OpaquePointer?
         let sql = """
         INSERT INTO translations (cache_key, translated_text, updated_at)
@@ -244,7 +247,7 @@ public actor RBTranslationCache {
     }
 
     private func pruneSQLite() {
-        guard let db else { return }
+        guard let db = sqliteHandle.pointer else { return }
         let sql = """
         DELETE FROM translations
         WHERE cache_key IN (
