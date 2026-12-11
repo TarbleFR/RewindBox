@@ -37,7 +37,7 @@ void LiveDebugLogger::Open(const std::string& log_path, u32 scale, bool jit,
     snapshot = {};
 
     if (!log_path.empty()) {
-        file = std::fopen(log_path.c_str(), "w");
+        file = std::fopen(log_path.c_str(), "a");
         if (file != nullptr) {
             std::fprintf(file,
                          "[rb-metal] backend=Metal-Native gpu=\"%s\" family=%s scale=%ux "

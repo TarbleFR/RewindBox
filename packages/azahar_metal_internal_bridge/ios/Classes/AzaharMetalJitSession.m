@@ -253,11 +253,20 @@ static NSError *AzMetalJitError(NSInteger code, NSString *msg) {
                 NSString *message =
                     [payload[@"message"] isKindOfClass:NSString.class] ? payload[@"message"] : @"";
                 [strongSelf->_condition lock];
-                if ([event isEqualToString:@"connected"]) {
+                if ([event isEqualToString:@"helper_connected"] ||
+                    [event isEqualToString:@"connected"]) {
                     strongSelf->_connected = YES;
-                } else if ([event isEqualToString:@"attached"]) {
-                    NSNumber *pid = payload[@"pid"];
-                    if (!pid || [pid isEqualToNumber:@(getpid())]) strongSelf->_attached = YES;
+                } else if (([event isEqualToString:@"pid_attached"] ||
+                            [event isEqualToString:@"attached"]) &&
+                           strongSelf->_connected) {
+                    NSNumber *targetPID =
+                        [payload[@"targetPID"] isKindOfClass:NSNumber.class]
+                            ? payload[@"targetPID"]
+                            : ([payload[@"pid"] isKindOfClass:NSNumber.class] ? payload[@"pid"]
+                                                                              : nil);
+                    if (!targetPID || [targetPID isEqualToNumber:@(getpid())]) {
+                        strongSelf->_attached = YES;
+                    }
                 } else if ([event isEqualToString:@"complete"]) {
                     strongSelf->_finished = YES;
                     strongSelf->_success = [payload[@"success"] boolValue];

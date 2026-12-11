@@ -66,9 +66,12 @@
         self.autoresizingMask =
             UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         CAMetalLayer* ml = (CAMetalLayer*)self.layer;
+        ml.device = MTLCreateSystemDefaultDevice();
         ml.contentsScale = self.contentScaleFactor;
         ml.pixelFormat = MTLPixelFormatBGRA8Unorm;
         ml.framebufferOnly = YES;
+        ml.maximumDrawableCount = 3;
+        ml.allowsNextDrawableTimeout = YES;
     }
     return self;
 }
@@ -390,6 +393,10 @@ private:
 struct CoreSession {
     std::mutex lifecycle_mutex;
     AzaharMetalCoreRenderView* render_view{nil};
+    CAMetalLayer* metal_layer{nil};
+    std::atomic<uint32_t> layer_width{800};
+    std::atomic<uint32_t> layer_height{480};
+    std::atomic<bool> layer_portrait{false};
     std::unique_ptr<AzaharMetalEmuWindow> main_window;
     std::unique_ptr<AzaharMetalEmuWindow> secondary_window;
     std::thread emu_thread;
@@ -442,8 +449,18 @@ void* Core_CreateRenderView(char* error, size_t capacity) {
     @autoreleasepool {
         if (!g_session.render_view) {
             CGRect bounds = [UIScreen mainScreen].bounds;
+            const CGFloat scale = [UIScreen mainScreen].nativeScale;
             g_session.render_view = [[AzaharMetalCoreRenderView alloc] initWithFrame:bounds];
+            g_session.metal_layer = (CAMetalLayer*)g_session.render_view.layer;
+            const uint32_t init_w = static_cast<uint32_t>(std::max(1.0, bounds.size.width * scale));
+            const uint32_t init_h = static_cast<uint32_t>(std::max(1.0, bounds.size.height * scale));
+            g_session.layer_width.store(init_w, std::memory_order_release);
+            g_session.layer_height.store(init_h, std::memory_order_release);
+            g_session.layer_portrait.store(init_h >= init_w, std::memory_order_release);
             g_session.render_view.onResize = ^(uint32_t w, uint32_t h, uint8_t isPortrait) {
+                g_session.layer_width.store(std::max<uint32_t>(1u, w), std::memory_order_release);
+                g_session.layer_height.store(std::max<uint32_t>(1u, h), std::memory_order_release);
+                g_session.layer_portrait.store(isPortrait != 0, std::memory_order_release);
                 if (g_session.main_window) {
                     g_session.main_window->UpdateSize(w, h, isPortrait != 0);
                 }
@@ -461,6 +478,7 @@ void Core_ReleaseRenderView(void) {
             [g_session.render_view removeFromSuperview];
             g_session.render_view = nil;
         }
+        g_session.metal_layer = nil;
     }
 }
 
@@ -483,6 +501,9 @@ void Core_SetExternalLayer(void* ca_metal_layer, uint32_t width, uint32_t height
 }
 
 void Core_Resize(uint32_t width, uint32_t height, uint8_t is_portrait) {
+    g_session.layer_width.store(std::max<uint32_t>(1u, width), std::memory_order_release);
+    g_session.layer_height.store(std::max<uint32_t>(1u, height), std::memory_order_release);
+    g_session.layer_portrait.store(is_portrait != 0, std::memory_order_release);
     if (g_session.main_window) {
         g_session.main_window->UpdateSize(width, height, is_portrait != 0);
     }
@@ -535,22 +556,65 @@ int Core_Boot(const char* rom_path, const NeoAzaharMetalConfig* cfg, char* error
         FileUtil::SetUserPath(udir);
     }
 
+    const std::string log_str = cfg->log_path ? cfg->log_path : "";
+    auto append_boot_log = [&](const std::string& line) {
+        if (log_str.empty()) return;
+        if (FILE* f = std::fopen(log_str.c_str(), "a")) {
+            std::fprintf(f, "[rb-metal-boot] %s\n", line.c_str());
+            std::fflush(f);
+            std::fclose(f);
+        }
+    };
+
     // Configure Azahar settings strictly for Native Metal + CoreAudio + JIT/FastInterp
     const bool jit_ok = g_jit_installed.load(std::memory_order_acquire) && (cfg->use_cpu_jit != 0);
+    const bool is_new_3ds = (cfg->is_new_3ds != 0);
+    const uint32_t num_cores = is_new_3ds ? 4u : 2u;
     g_session.active_jit = jit_ok;
     g_session.active_scale = std::clamp<uint32_t>(cfg->resolution_scale, 1u, 10u);
+
+    // Partition host dual-mapped W^X JIT arena across all emulated ARM11 cores + shader JIT
+    // (mirrors RewindBoxJit::MakePlan so 4 New3DS cores never overflow a 128 MiB arena).
+    bool enable_cpu_jit = false;
+    bool enable_shader_jit = false;
+    std::size_t app_code_cache = 0;
+    std::size_t idle_code_cache = 0;
+    if (jit_ok && g_host_jit.capacity > 0) {
+        constexpr std::size_t kMiB = 1024ULL * 1024ULL;
+        constexpr std::size_t kIdle = 2 * kMiB;
+        constexpr std::size_t kSlack = 8 * kMiB;
+        const std::size_t cap = static_cast<std::size_t>(g_host_jit.capacity);
+        const bool want_shader = (cfg->use_shader_jit != 0);
+        std::size_t shader_bytes = want_shader ? std::min<std::size_t>(16 * kMiB, (cap / 4 / kMiB) * kMiB) : 0;
+        auto app_for = [&](std::size_t sb) -> std::size_t {
+            const std::size_t fixed = sb + num_cores * kIdle + kSlack;
+            if (cap <= fixed) return 0;
+            return std::min<std::size_t>(32 * kMiB, ((cap - fixed) / num_cores / kMiB) * kMiB);
+        };
+        app_code_cache = app_for(shader_bytes);
+        if (app_code_cache < 8 * kMiB && shader_bytes != 0 && app_for(0) >= 8 * kMiB) {
+            shader_bytes = 0;
+            app_code_cache = app_for(0);
+        }
+        enable_cpu_jit = (app_code_cache >= 4 * kMiB);
+        enable_shader_jit = enable_cpu_jit && (shader_bytes >= 4 * kMiB);
+        idle_code_cache = enable_cpu_jit ? kIdle : 0;
+    }
+    g_session.active_jit = enable_cpu_jit;
 
     Settings::values.graphics_api.SetValue(Settings::GraphicsAPI::Metal);
     Settings::values.use_hw_shader.SetValue(true);
     Settings::values.shaders_accurate_mul.SetValue(false);
-    Settings::values.use_shader_jit.SetValue(jit_ok && cfg->use_shader_jit != 0);
-    Settings::values.use_cpu_jit.SetValue(jit_ok);
-    Settings::values.use_fastinterp.SetValue(!jit_ok && cfg->use_fastinterp != 0);
+    Settings::values.use_shader_jit.SetValue(enable_shader_jit);
+    Settings::values.use_cpu_jit.SetValue(enable_cpu_jit);
+    Settings::values.use_fastinterp.SetValue(!enable_cpu_jit && cfg->use_fastinterp != 0);
+    Settings::values.dynarmic_code_cache_size = app_code_cache;
+    Settings::values.dynarmic_idle_code_cache_size = idle_code_cache;
     Settings::values.resolution_factor.SetValue(static_cast<u32>(g_session.active_scale));
     Settings::values.async_shader_compilation.SetValue(cfg->async_shaders != 0);
     Settings::values.async_presentation.SetValue(false);
     Settings::values.use_vsync.SetValue(false);
-    Settings::values.is_new_3ds.SetValue(cfg->is_new_3ds != 0);
+    Settings::values.is_new_3ds.SetValue(is_new_3ds);
     Settings::values.frame_limit.SetValue(
         cfg->frame_limit_pct > 0 ? static_cast<double>(cfg->frame_limit_pct) : 0.0);
     Settings::values.output_type.SetValue(AudioCore::SinkType::CoreAudio);
@@ -561,19 +625,18 @@ int Core_Boot(const char* rom_path, const NeoAzaharMetalConfig* cfg, char* error
     Settings::values.preload_textures.SetValue(false);
     Settings::values.swap_screen.SetValue(cfg->swap_screens != 0);
 
-    if (jit_ok && g_host_jit.capacity > 0) {
-        // Bound Dynarmic code cache safely inside the host's dual-mapped W^X JIT arena
-        const u64 max_cache =
-            std::min<u64>(g_host_jit.capacity * 3 / 4, 96ULL * 1024ULL * 1024ULL);
-        Settings::values.dynarmic_code_cache_size = static_cast<std::size_t>(max_cache);
-    }
-
     ConfigureInputProfile();
 
-    CAMetalLayer* layer = (CAMetalLayer*)g_session.render_view.layer;
-    const uint32_t w = static_cast<uint32_t>(std::max(1.0, layer.drawableSize.width));
-    const uint32_t h = static_cast<uint32_t>(std::max(1.0, layer.drawableSize.height));
+    CAMetalLayer* layer = g_session.metal_layer;
+    const uint32_t w = g_session.layer_width.load(std::memory_order_acquire);
+    const uint32_t h = g_session.layer_height.load(std::memory_order_acquire);
+    const bool is_port = g_session.layer_portrait.load(std::memory_order_acquire);
+    if (!layer) {
+        WriteError(error, capacity, "CAMetalLayer missing on render view");
+        return -3;
+    }
     g_session.main_window = std::make_unique<AzaharMetalEmuWindow>(layer, w, h, false);
+    g_session.main_window->UpdateSize(w, h, is_port);
     g_session.main_window->SetLayoutMode(cfg->layout_mode, cfg->swap_screens != 0);
 
     auto& system = Core::System::GetInstance();
@@ -581,17 +644,37 @@ int Core_Boot(const char* rom_path, const NeoAzaharMetalConfig* cfg, char* error
 
     const std::string rom_str(rom_path);
     const std::string cache_str = cfg->cache_dir ? cfg->cache_dir : "";
-    const std::string log_str = cfg->log_path ? cfg->log_path : "";
     const bool memless = cfg->memoryless_depth != 0;
     const bool bicubic = cfg->bicubic_present != 0;
     const int32_t lang = cfg->language;
 
-    const auto load_res =
-        system.Load(*g_session.main_window, rom_str, g_session.secondary_window.get());
+    append_boot_log("starting load scale=" + std::to_string(g_session.active_scale) + "x jit=" +
+                    (enable_cpu_jit ? "dynarmic" : "fastinterp") +
+                    " shader_jit=" + (enable_shader_jit ? "1" : "0") +
+                    " app_cache_mb=" + std::to_string(app_code_cache / (1024ULL * 1024ULL)) +
+                    " idle_cache_mb=" + std::to_string(idle_code_cache / (1024ULL * 1024ULL)) +
+                    " layer=" + std::to_string(w) + "x" + std::to_string(h));
+
+    Core::System::ResultStatus load_res = Core::System::ResultStatus::ErrorUnknown;
+    try {
+        load_res = system.Load(*g_session.main_window, rom_str, g_session.secondary_window.get());
+    } catch (const std::exception& e) {
+        const std::string msg = std::string("Core::System::Load exception: ") + e.what();
+        append_boot_log(msg);
+        WriteError(error, capacity, msg);
+        g_session.main_window.reset();
+        return -5;
+    } catch (...) {
+        append_boot_log("Core::System::Load unknown exception");
+        WriteError(error, capacity, "Core::System::Load unknown exception");
+        g_session.main_window.reset();
+        return -5;
+    }
     if (load_res != Core::System::ResultStatus::Success) {
-        WriteError(error, capacity,
-                   "Core::System::Load failed with status " +
-                       std::to_string(static_cast<uint32_t>(load_res)));
+        const std::string msg = "Core::System::Load failed with status " +
+                                std::to_string(static_cast<uint32_t>(load_res));
+        append_boot_log(msg);
+        WriteError(error, capacity, msg);
         g_session.main_window.reset();
         return -4;
     }
@@ -608,45 +691,66 @@ int Core_Boot(const char* rom_path, const NeoAzaharMetalConfig* cfg, char* error
         }
         renderer->SetMemorylessDepthEnabled(memless);
         renderer->SetBicubicPresentation(bicubic);
-        renderer->ConfigureLiveDebug(log_str, g_session.active_scale, jit_ok);
+        renderer->ConfigureLiveDebug(log_str, g_session.active_scale, enable_cpu_jit);
     }
+    append_boot_log("system.Load succeeded; spawning AzaharMetal.Emu");
 
     g_session.running.store(true, std::memory_order_release);
-    g_session.emu_thread = std::thread([&system] {
+    g_session.emu_thread = std::thread([&system, log_str] {
         pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
         pthread_setname_np("AzaharMetal.Emu");
 
-        std::atomic_bool stop_load{false};
-        system.GPU().Renderer().Rasterizer()->LoadDefaultDiskResources(stop_load, {});
-
-        while (!g_session.stop_requested.load(std::memory_order_acquire)) {
-            if (g_session.paused.load(std::memory_order_acquire)) {
-                std::unique_lock plock{g_session.pause_mutex};
-                g_session.pause_cv.wait(plock, [] {
-                    return !g_session.paused.load(std::memory_order_acquire) ||
-                           g_session.stop_requested.load(std::memory_order_acquire);
-                });
-                continue;
+        auto log_emu = [&](const std::string& line) {
+            if (log_str.empty()) return;
+            if (FILE* f = std::fopen(log_str.c_str(), "a")) {
+                std::fprintf(f, "[rb-metal-emu] %s\n", line.c_str());
+                std::fflush(f);
+                std::fclose(f);
             }
+        };
 
-            const auto status = system.RunLoop();
-            if (!g_session.first_frame_sent.load(std::memory_order_relaxed)) {
-                if (system.GPU().Renderer().GetCurrentFrame() > 0) {
-                    if (!g_session.first_frame_sent.exchange(true, std::memory_order_acq_rel)) {
-                        g_session.EmitEvent("firstFrame", "metal-native");
+        try {
+            std::atomic_bool stop_load{false};
+            system.GPU().Renderer().Rasterizer()->LoadDefaultDiskResources(stop_load, {});
+
+            while (!g_session.stop_requested.load(std::memory_order_acquire)) {
+                if (g_session.paused.load(std::memory_order_acquire)) {
+                    std::unique_lock plock{g_session.pause_mutex};
+                    g_session.pause_cv.wait(plock, [] {
+                        return !g_session.paused.load(std::memory_order_acquire) ||
+                               g_session.stop_requested.load(std::memory_order_acquire);
+                    });
+                    continue;
+                }
+
+                const auto status = system.RunLoop();
+                if (!g_session.first_frame_sent.load(std::memory_order_relaxed)) {
+                    if (system.GPU().Renderer().GetCurrentFrame() > 0) {
+                        if (!g_session.first_frame_sent.exchange(true, std::memory_order_acq_rel)) {
+                            log_emu("firstFrame rendered");
+                            g_session.EmitEvent("firstFrame", "metal-native");
+                        }
                     }
                 }
-            }
 
-            if (status == Core::System::ResultStatus::ShutdownRequested) {
-                break;
+                if (status == Core::System::ResultStatus::ShutdownRequested) {
+                    break;
+                }
+                if (status != Core::System::ResultStatus::Success) {
+                    const std::string msg =
+                        "RunLoop error " + std::to_string(static_cast<uint32_t>(status));
+                    log_emu(msg);
+                    g_session.EmitEvent("error", msg.c_str());
+                    break;
+                }
             }
-            if (status != Core::System::ResultStatus::Success) {
-                g_session.EmitEvent(
-                    "error",
-                    ("RunLoop error " + std::to_string(static_cast<uint32_t>(status))).c_str());
-                break;
-            }
+        } catch (const std::exception& e) {
+            const std::string msg = std::string("emu_thread exception: ") + e.what();
+            log_emu(msg);
+            g_session.EmitEvent("error", msg.c_str());
+        } catch (...) {
+            log_emu("emu_thread unknown exception");
+            g_session.EmitEvent("error", "emu_thread unknown exception");
         }
 
         system.Shutdown();

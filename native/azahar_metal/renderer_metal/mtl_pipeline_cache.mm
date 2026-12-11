@@ -278,6 +278,43 @@ void PipelineCache::UseTrivialVertexShader() {
     current_is_trivial_vs = true;
 }
 
+void PipelineCache::EnsureFragmentCompiled(const std::shared_ptr<CompiledFunctionEntry>& entry) {
+    if (!entry || entry->ready.load(std::memory_order_acquire)) {
+        return;
+    }
+    bool expected = false;
+    if (entry->started.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
+        @autoreleasepool {
+            id<MTLDevice> dev = instance.GetDevice();
+            MTLCompileOptions* opts = [[MTLCompileOptions alloc] init];
+            opts.languageVersion = MTLLanguageVersion3_0;
+            opts.fastMathEnabled = YES;
+            NSString* src = [[NSString alloc] initWithBytes:entry->msl_source.data()
+                                                     length:entry->msl_source.size()
+                                                   encoding:NSUTF8StringEncoding];
+            NSError* err = nil;
+            id<MTLLibrary> lib = [dev newLibraryWithSource:src options:opts error:&err];
+            if (lib) {
+                entry->function = [lib newFunctionWithName:@"guest_fs_main"];
+            }
+            if (!entry->function) {
+                LOG_WARNING(Render, "Metal FS compile failed: {}",
+                            err ? err.localizedDescription.UTF8String : "unknown");
+                entry->failed.store(true, std::memory_order_release);
+            }
+            {
+                std::scoped_lock lk{entry->compile_mutex};
+                entry->ready.store(true, std::memory_order_release);
+            }
+            entry->compile_cv.notify_all();
+        }
+        return;
+    }
+    // Another thread claimed compilation; wait cleanly on its CV (never spin!).
+    std::unique_lock lk{entry->compile_mutex};
+    entry->compile_cv.wait(lk, [&] { return entry->ready.load(std::memory_order_acquire); });
+}
+
 void PipelineCache::UseFragmentShader(const Pica::RegsInternal& regs,
                                       const Pica::Shader::UserConfig& user) {
     FSConfig config{regs};
@@ -286,7 +323,6 @@ void PipelineCache::UseFragmentShader(const Pica::RegsInternal& regs,
     hash = HashBytes(&user, sizeof(user), hash);
 
     std::shared_ptr<CompiledFunctionEntry> entry;
-    bool need_compile = false;
     {
         std::scoped_lock lock{mutex};
         if (auto it = fs_cache.find(hash); it != fs_cache.end()) {
@@ -299,41 +335,12 @@ void PipelineCache::UseFragmentShader(const Pica::RegsInternal& regs,
             entry->is_shadow = generated.is_shadow_rendering;
             entry->msl_source = std::move(generated.source);
             fs_cache.emplace(hash, entry);
-            need_compile = true;
         }
     }
 
-    if (need_compile) {
-        auto compile_fn = [this, entry]() {
-            @autoreleasepool {
-                id<MTLDevice> dev = instance.GetDevice();
-                MTLCompileOptions* opts = [[MTLCompileOptions alloc] init];
-                opts.languageVersion = MTLLanguageVersion3_0;
-                opts.fastMathEnabled = YES;
-                NSString* src = [[NSString alloc] initWithBytes:entry->msl_source.data()
-                                                         length:entry->msl_source.size()
-                                                       encoding:NSUTF8StringEncoding];
-                NSError* err = nil;
-                id<MTLLibrary> lib = [dev newLibraryWithSource:src options:opts error:&err];
-                if (lib) {
-                    entry->function = [lib newFunctionWithName:@"guest_fs_main"];
-                }
-                if (!entry->function) {
-                    LOG_WARNING(Render, "Metal FS compile failed: {}",
-                                err ? err.localizedDescription.UTF8String : "unknown");
-                    entry->failed.store(true, std::memory_order_release);
-                }
-                entry->ready.store(true, std::memory_order_release);
-            }
-        };
-
-        if (async_shaders && !entry->is_shadow) {
-            workers.QueueWork(std::move(compile_fn));
-        } else {
-            compile_fn();
-        }
-    }
-
+    // Do NOT queue a separate FS compile job on `workers`: BindPipeline compiles FS + PSO
+    // inside a single atomic worker task via EnsureFragmentCompiled(), eliminating any
+    // possibility of worker-pool starvation deadlock!
     current_fs = entry;
     current_fs_hash = hash;
     current_fs_writes_depth = entry->writes_depth;
@@ -440,6 +447,9 @@ MTLVertexDescriptor* PipelineCache::MakeVertexDescriptor(const VertexLayout& lay
 id<MTLRenderPipelineState> PipelineCache::BuildRenderPipelineSync(const StaticPipelineInfo& st,
                                                                   id<MTLFunction> vs_fn,
                                                                   id<MTLFunction> fs_fn,
+                                                                  MTLPixelFormat color_fmt,
+                                                                  MTLPixelFormat depth_fmt,
+                                                                  MTLPixelFormat stencil_fmt,
                                                                   bool add_to_archive) {
     if (!vs_fn || !fs_fn) return nil;
 
@@ -451,10 +461,9 @@ id<MTLRenderPipelineState> PipelineCache::BuildRenderPipelineSync(const StaticPi
         desc.vertexDescriptor = MakeVertexDescriptor(st.vertex_layout);
         desc.rasterSampleCount = std::max<NSUInteger>(1u, st.attachments.sample_count);
 
-        if (!st.is_shadow_rendering && st.attachments.color != VideoCore::PixelFormat::Invalid) {
-            const auto& ct = instance.GetTraits(st.attachments.color);
+        if (!st.is_shadow_rendering && color_fmt != MTLPixelFormatInvalid) {
             MTLRenderPipelineColorAttachmentDescriptor* ca = desc.colorAttachments[0];
-            ca.pixelFormat = ct.native;
+            ca.pixelFormat = color_fmt;
 
             u32 mask = st.blending.color_write_mask;
             if (!st.blending.blend_enable &&
@@ -491,11 +500,10 @@ id<MTLRenderPipelineState> PipelineCache::BuildRenderPipelineSync(const StaticPi
             }
         }
 
-        if (!st.is_shadow_rendering && st.attachments.depth != VideoCore::PixelFormat::Invalid) {
-            const auto& dt = instance.GetTraits(st.attachments.depth);
-            desc.depthAttachmentPixelFormat = dt.native;
-            if (dt.native == MTLPixelFormatDepth32Float_Stencil8) {
-                desc.stencilAttachmentPixelFormat = dt.native;
+        if (!st.is_shadow_rendering && depth_fmt != MTLPixelFormatInvalid) {
+            desc.depthAttachmentPixelFormat = depth_fmt;
+            if (stencil_fmt != MTLPixelFormatInvalid) {
+                desc.stencilAttachmentPixelFormat = stencil_fmt;
             }
         }
 
@@ -536,9 +544,11 @@ id<MTLRenderPipelineState> PipelineCache::BuildRenderPipelineSync(const StaticPi
 }
 
 id<MTLRenderPipelineState> PipelineCache::GetOrCreateFallbackPipeline(
-    const StaticPipelineInfo& st) {
+    const StaticPipelineInfo& st, MTLPixelFormat color_fmt, MTLPixelFormat depth_fmt,
+    MTLPixelFormat stencil_fmt) {
     StaticPipelineInfo fb_st = st;
-    fb_st.fs_hash = 0xFA11BAC4ULL;
+    fb_st.fs_hash = 0xFA11BAC4ULL ^ (static_cast<u64>(color_fmt) << 32) ^
+                    (static_cast<u64>(depth_fmt) << 16) ^ static_cast<u64>(stencil_fmt);
     const u64 key = HashPipelineKey(fb_st);
     {
         std::scoped_lock lock{mutex};
@@ -549,7 +559,8 @@ id<MTLRenderPipelineState> PipelineCache::GetOrCreateFallbackPipeline(
 
     id<MTLFunction> vs_fn = current_is_trivial_vs ? trivial_vs_fn
                                                   : (current_vs ? current_vs->function : trivial_vs_fn);
-    id<MTLRenderPipelineState> pso = BuildRenderPipelineSync(fb_st, vs_fn, fallback_fs_fn, false);
+    id<MTLRenderPipelineState> pso =
+        BuildRenderPipelineSync(fb_st, vs_fn, fallback_fs_fn, color_fmt, depth_fmt, stencil_fmt, false);
     if (pso) {
         auto entry = std::make_shared<CompiledPipelineEntry>();
         entry->pipeline = pso;
@@ -564,13 +575,23 @@ bool PipelineCache::BindPipeline(const PipelineInfo& info, bool wait_built) {
     id<MTLRenderCommandEncoder> enc = renderpass_cache.ActiveEncoder();
     if (!enc) return false;
 
+    const MTLPixelFormat color_fmt = renderpass_cache.ActiveColorFormat();
+    const MTLPixelFormat depth_fmt = renderpass_cache.ActiveDepthFormat();
+    const MTLPixelFormat stencil_fmt = renderpass_cache.ActiveStencilFormat();
+    const u32 fb_w = std::max<u32>(1u, renderpass_cache.CurrentWidth());
+    const u32 fb_h = std::max<u32>(1u, renderpass_cache.CurrentHeight());
+
     StaticPipelineInfo st = info.state;
     st.vs_hash = current_vs_hash;
     st.fs_hash = current_fs_hash;
     st.is_trivial_vs = current_is_trivial_vs;
-    st.is_shadow_rendering = current_fs ? current_fs->is_shadow : false;
+    st.is_shadow_rendering = renderpass_cache.IsShadowPass();
 
-    const u64 key = HashPipelineKey(st);
+    u64 key = HashPipelineKey(st);
+    const u64 fmt_sig = (static_cast<u64>(color_fmt) << 32) ^
+                        (static_cast<u64>(depth_fmt) << 16) ^ static_cast<u64>(stencil_fmt);
+    key = HashBytes(&fmt_sig, sizeof(fmt_sig), key);
+
     std::shared_ptr<CompiledPipelineEntry> pso_entry;
     bool need_build = false;
     {
@@ -588,20 +609,25 @@ bool PipelineCache::BindPipeline(const PipelineInfo& info, bool wait_built) {
         auto vs_ref = current_vs;
         auto fs_ref = current_fs;
         const bool is_trivial = current_is_trivial_vs;
-        auto build_task = [this, st, pso_entry, vs_ref, fs_ref, is_trivial]() {
-            // Spin-wait briefly for FS function compilation to complete if queued on another worker
-            while (fs_ref && !fs_ref->ready.load(std::memory_order_acquire)) {
-                std::this_thread::yield();
+        auto build_task = [this, st, pso_entry, vs_ref, fs_ref, is_trivial, color_fmt, depth_fmt,
+                           stencil_fmt]() {
+            if (fs_ref) {
+                EnsureFragmentCompiled(fs_ref);
             }
             id<MTLFunction> vs_fn = is_trivial ? trivial_vs_fn : (vs_ref ? vs_ref->function : nil);
             id<MTLFunction> fs_fn = fs_ref ? fs_ref->function : nil;
-            id<MTLRenderPipelineState> built = BuildRenderPipelineSync(st, vs_fn, fs_fn, true);
+            id<MTLRenderPipelineState> built =
+                BuildRenderPipelineSync(st, vs_fn, fs_fn, color_fmt, depth_fmt, stencil_fmt, true);
             if (built) {
                 pso_entry->pipeline = built;
             } else {
                 pso_entry->failed.store(true, std::memory_order_release);
             }
-            pso_entry->ready.store(true, std::memory_order_release);
+            {
+                std::scoped_lock lk{pso_entry->build_mutex};
+                pso_entry->ready.store(true, std::memory_order_release);
+            }
+            pso_entry->build_cv.notify_all();
         };
 
         if (async_shaders && !wait_built && !st.is_shadow_rendering) {
@@ -619,14 +645,18 @@ bool PipelineCache::BindPipeline(const PipelineInfo& info, bool wait_built) {
     if (pso_entry->ready.load(std::memory_order_acquire)) {
         active_pso = pso_entry->pipeline;
     } else if (wait_built) {
-        while (!pso_entry->ready.load(std::memory_order_acquire)) {
-            std::this_thread::yield();
-        }
+        std::unique_lock lk{pso_entry->build_mutex};
+        pso_entry->build_cv.wait(lk, [&] { return pso_entry->ready.load(std::memory_order_acquire); });
         active_pso = pso_entry->pipeline;
     } else if (!st.is_shadow_rendering) {
         // Zero-stutter fallback draw while specialized MSL compiles on background workers!
-        active_pso = GetOrCreateFallbackPipeline(st);
+        active_pso = GetOrCreateFallbackPipeline(st, color_fmt, depth_fmt, stencil_fmt);
         instance.Metrics().pso_fallback_draws.fetch_add(1, std::memory_order_relaxed);
+    }
+
+    // If specialized shader compilation failed, fall back cleanly instead of dropping the draw
+    if (!active_pso && !st.is_shadow_rendering) {
+        active_pso = GetOrCreateFallbackPipeline(st, color_fmt, depth_fmt, stencil_fmt);
     }
 
     if (!active_pso) {
@@ -645,7 +675,7 @@ bool PipelineCache::BindPipeline(const PipelineInfo& info, bool wait_built) {
         bound_pso = active_pso;
     }
 
-    if (!st.is_shadow_rendering && st.attachments.depth != VideoCore::PixelFormat::Invalid) {
+    if (!st.is_shadow_rendering && depth_fmt != MTLPixelFormatInvalid) {
         id<MTLDepthStencilState> ds = GetOrCreateDepthStencil(
             st.depth_stencil, info.dynamic_info.stencil_compare_mask,
             info.dynamic_info.stencil_write_mask);
@@ -653,7 +683,8 @@ bool PipelineCache::BindPipeline(const PipelineInfo& info, bool wait_built) {
             [enc setDepthStencilState:ds];
             bound_ds = ds;
         }
-        if (info.dynamic_info.stencil_reference != bound_stencil_ref) {
+        if (stencil_fmt != MTLPixelFormatInvalid &&
+            info.dynamic_info.stencil_reference != bound_stencil_ref) {
             [enc setStencilReferenceValue:info.dynamic_info.stencil_reference];
             bound_stencil_ref = info.dynamic_info.stencil_reference;
         }
@@ -661,7 +692,7 @@ bool PipelineCache::BindPipeline(const PipelineInfo& info, bool wait_built) {
 
     const u8 cull_key = static_cast<u8>((static_cast<u8>(st.rasterization.cull_mode.Value()) << 1) |
                                         st.rasterization.flip_viewport.Value());
-    if (cull_key != bound_cull_key) {
+    if (new_enc || cull_key != bound_cull_key) {
         [enc setCullMode:PicaToMTL::CullMode(st.rasterization.cull_mode,
                                              st.rasterization.flip_viewport != 0)];
         [enc setFrontFacingWinding:PicaToMTL::FrontFace(st.rasterization.cull_mode)];
@@ -670,11 +701,13 @@ bool PipelineCache::BindPipeline(const PipelineInfo& info, bool wait_built) {
 
     const auto& vp = info.dynamic_info.viewport;
     if (new_enc || vp != bound_viewport) {
-        const s32 vp_w = std::max<s32>(1, vp.right - vp.left);
-        const s32 vp_h = std::max<s32>(1, vp.bottom - vp.top);
+        const s32 vp_w = std::max<s32>(1, std::abs(vp.right - vp.left));
+        const s32 vp_h = std::max<s32>(1, std::abs(vp.bottom - vp.top));
+        const s32 vp_x = std::min(vp.left, vp.right);
+        const s32 vp_y = std::min(vp.top, vp.bottom);
         [enc setViewport:MTLViewport{
-                             static_cast<double>(vp.left),
-                             static_cast<double>(vp.top),
+                             static_cast<double>(vp_x),
+                             static_cast<double>(vp_y),
                              static_cast<double>(vp_w),
                              static_cast<double>(vp_h),
                              0.0,
@@ -683,11 +716,18 @@ bool PipelineCache::BindPipeline(const PipelineInfo& info, bool wait_built) {
         bound_viewport = vp;
     }
 
+    // Metal requires scissor.x + scissor.width <= fb_w and scissor.y + scissor.height <= fb_h!
     const auto& sc = info.dynamic_info.scissor;
     if (new_enc || sc != bound_scissor) {
-        const u32 sw = std::max<u32>(1u, sc.GetWidth());
-        const u32 sh = std::max<u32>(1u, sc.GetHeight());
-        [enc setScissorRect:MTLScissorRect{sc.left, sc.bottom, sw, sh}];
+        const u32 raw_x = std::min(sc.left, sc.right);
+        const u32 raw_y = std::min(sc.bottom, sc.top);
+        const u32 raw_r = std::max(sc.left, sc.right);
+        const u32 raw_t = std::max(sc.bottom, sc.top);
+        const u32 sx = std::min<u32>(raw_x, fb_w - 1u);
+        const u32 sy = std::min<u32>(raw_y, fb_h - 1u);
+        const u32 sw = std::clamp<u32>(raw_r > sx ? (raw_r - sx) : 1u, 1u, fb_w - sx);
+        const u32 sh = std::clamp<u32>(raw_t > sy ? (raw_t - sy) : 1u, 1u, fb_h - sy);
+        [enc setScissorRect:MTLScissorRect{sx, sy, sw, sh}];
         bound_scissor = sc;
     }
 

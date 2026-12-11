@@ -32,7 +32,8 @@ public:
     RenderManager& operator=(const RenderManager&) = delete;
 
     /// Begins or continues an active render pass on `framebuffer`.
-    void BeginRendering(const Framebuffer* framebuffer, Common::Rectangle<u32> draw_rect);
+    void BeginRendering(const Framebuffer* framebuffer, Common::Rectangle<u32> draw_rect,
+                        bool shadow_rendering = false);
 
     /// Ends the active render command encoder, if any.
     void EndRendering();
@@ -46,8 +47,16 @@ public:
     /// Returns true if `surface` is currently bound as an attachment in the open render pass.
     bool UsesSurface(const Surface* surface) const noexcept;
 
+    /// Active render pass target dimensions (in pixels, at active mip level).
+    u32 CurrentWidth() const noexcept { return current_width; }
+    u32 CurrentHeight() const noexcept { return current_height; }
+    bool IsShadowPass() const noexcept { return current_shadow_pass; }
+
 #ifdef __OBJC__
     id<MTLRenderCommandEncoder> ActiveEncoder() const noexcept { return active_encoder; }
+    MTLPixelFormat ActiveColorFormat() const noexcept { return current_color_format; }
+    MTLPixelFormat ActiveDepthFormat() const noexcept { return current_depth_format; }
+    MTLPixelFormat ActiveStencilFormat() const noexcept { return current_stencil_format; }
 #endif
 
 private:
@@ -59,6 +68,9 @@ private:
     id<MTLRenderCommandEncoder> active_encoder{nil};
     id<MTLTexture> current_color{nil};
     id<MTLTexture> current_depth{nil};
+    MTLPixelFormat current_color_format{MTLPixelFormatInvalid};
+    MTLPixelFormat current_depth_format{MTLPixelFormatInvalid};
+    MTLPixelFormat current_stencil_format{MTLPixelFormatInvalid};
 #else
     static constexpr void* nil_ptr = nullptr;
     void* active_encoder{nullptr};
@@ -70,6 +82,9 @@ private:
     const Surface* current_depth_surface{nullptr};
     u32 current_color_level{0};
     u32 current_depth_level{0};
+    u32 current_width{1};
+    u32 current_height{1};
+    bool current_shadow_pass{false};
     u32 pass_draws{0};
 };
 

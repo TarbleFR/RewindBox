@@ -113,13 +113,22 @@ void RendererMetal::ConfigureLayer(bool secondary) {
         if (!layer) return;
 
         id<MTLDevice> dev = instance.GetDevice();
-        if (dev) {
-            layer.device = dev;
+        auto apply_layer_props = ^{
+            if (dev && layer.device != dev) {
+                layer.device = dev;
+            }
+            if (layer.pixelFormat != MTLPixelFormatBGRA8Unorm) {
+                layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
+            }
+            layer.framebufferOnly = YES;
+            layer.maximumDrawableCount = 3;
+            layer.allowsNextDrawableTimeout = YES;
+        };
+        if ([NSThread isMainThread]) {
+            apply_layer_props();
+        } else {
+            dispatch_sync(dispatch_get_main_queue(), apply_layer_props);
         }
-        layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
-        layer.framebufferOnly = YES;
-        layer.maximumDrawableCount = 3;
-        layer.allowsNextDrawableTimeout = YES;
 
         if (secondary) {
             secondary_layer = layer;
@@ -350,11 +359,9 @@ void RendererMetal::DrawSingleScreen(id<MTLRenderCommandEncoder> enc, u32 screen
     draw_info.i_resolution = Common::Vec4f{static_cast<f32>(info.texture.width),
                                            static_cast<f32>(info.texture.height), 0.0f, 0.0f};
 
-    auto [ptr, offset, _] = vertex_buffer.Map(sizeof(verts), 16);
-    std::memcpy(ptr, verts.data(), sizeof(verts));
-    vertex_buffer.Commit(sizeof(verts));
-
-    [enc setVertexBuffer:vertex_buffer.Handle() offset:offset atIndex:0];
+    // Use setVertexBytes (64 bytes inline) instead of mapping a ring buffer inside an open
+    // present render encoder — avoids mid-encoder scheduler.Flush() crash on ring wrap-around!
+    [enc setVertexBytes:verts.data() length:sizeof(verts) atIndex:0];
     [enc setVertexBytes:&draw_info length:sizeof(draw_info) atIndex:1];
     [enc setFragmentBytes:&draw_info length:sizeof(draw_info) atIndex:1];
     [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
@@ -413,13 +420,16 @@ void RendererMetal::RenderToLayer(void* layer_ptr, const Layout::FramebufferLayo
     }
 
     @autoreleasepool {
-        if (static_cast<u32>(layer.drawableSize.width) != layout.width ||
-            static_cast<u32>(layer.drawableSize.height) != layout.height) {
-            layer.drawableSize = CGSizeMake(layout.width, layout.height);
-        }
-
+        // Never mutate CAMetalLayer.drawableSize from the emulation thread — layoutSubviews owns
+        // drawableSize on the main thread. Always size viewport & scissor to the acquired drawable.
         id<CAMetalDrawable> drawable = [layer nextDrawable];
-        if (!drawable) {
+        if (!drawable || !drawable.texture) {
+            scheduler.Flush();
+            return;
+        }
+        const u32 dw = static_cast<u32>(drawable.texture.width);
+        const u32 dh = static_cast<u32>(drawable.texture.height);
+        if (dw == 0 || dh == 0) {
             scheduler.Flush();
             return;
         }
@@ -437,6 +447,10 @@ void RendererMetal::RenderToLayer(void* layer_ptr, const Layout::FramebufferLayo
         rp.colorAttachments[0].storeAction = MTLStoreActionStore;
 
         id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:rp];
+        if (!enc) {
+            scheduler.Flush();
+            return;
+        }
         enc.label = @"AzaharMetal.Present";
 
         const auto stereo = Settings::values.render_3d.GetValue();
@@ -451,9 +465,9 @@ void RendererMetal::RenderToLayer(void* layer_ptr, const Layout::FramebufferLayo
 
         if (pso) {
             [enc setRenderPipelineState:pso];
-            [enc setViewport:MTLViewport{0.0, 0.0, static_cast<double>(layout.width),
-                                         static_cast<double>(layout.height), 0.0, 1.0}];
-            [enc setScissorRect:MTLScissorRect{0, 0, layout.width, layout.height}];
+            [enc setViewport:MTLViewport{0.0, 0.0, static_cast<double>(dw),
+                                         static_cast<double>(dh), 0.0, 1.0}];
+            [enc setScissorRect:MTLScissorRect{0, 0, dw, dh}];
 
             id<MTLTexture> fallback = screen_infos[0].texture.texture;
             for (u32 i = 0; i < 3; ++i) {
@@ -471,8 +485,8 @@ void RendererMetal::RenderToLayer(void* layer_ptr, const Layout::FramebufferLayo
             [enc setFragmentSamplerState:smp atIndex:0];
 
             draw_info.modelview = MakeOrthographicMatrix(layout.width, layout.height);
-            draw_info.o_resolution = Common::Vec4f{static_cast<f32>(layout.width),
-                                                   static_cast<f32>(layout.height), 0.0f, 0.0f};
+            draw_info.o_resolution = Common::Vec4f{static_cast<f32>(dw),
+                                                   static_cast<f32>(dh), 0.0f, 0.0f};
             DrawTopScreen(enc, layout, layout.top_screen);
             DrawBottomScreen(enc, layout, layout.bottom_screen);
         }
