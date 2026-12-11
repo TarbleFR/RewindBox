@@ -2,6 +2,13 @@
 #import "S2ArmSessionMenu.h"
 #import "S2ArmSettings.h"
 #import "S2ArmGuestABI.h"
+#if __has_include(<rewind_translation/RewindTranslation.h>)
+#import <QuartzCore/QuartzCore.h>
+#import <rewind_translation/RewindTranslation.h>
+#define RB_S2ARM_HAS_TRANSLATION 1
+#else
+#define RB_S2ARM_HAS_TRANSLATION 0
+#endif
 
 #import <GameController/GameController.h>
 #import <dlfcn.h>
@@ -133,6 +140,9 @@ static NSArray *Choices(NSString *setting) {
 @property(nonatomic, weak, nullable) UIViewController *presented;
 @property(nonatomic, assign) BOOL comboHeld;
 @property(nonatomic, assign) BOOL stopping;
+#if RB_S2ARM_HAS_TRANSLATION
+@property(nonatomic, strong, nullable) RBTranslationSessionHandle *translationSession;
+#endif
 @end
 
 @implementation S2ArmSessionMenu
@@ -155,6 +165,17 @@ static NSArray *Choices(NSString *setting) {
 }
 
 #pragma mark - attach
+
+#if RB_S2ARM_HAS_TRANSLATION
+static UIView *_Nullable S2ArmFindMetalSubview(UIView *view) {
+  for (UIView *child in view.subviews) {
+    if ([child.layer isKindOfClass:CAMetalLayer.class]) return child;
+    UIView *nested = S2ArmFindMetalSubview(child);
+    if (nested) return nested;
+  }
+  return nil;
+}
+#endif
 
 - (void)attach {
   UIView *root = self.viewController.view;
@@ -184,9 +205,31 @@ static NSArray *Choices(NSString *setting) {
       object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) { [weakSelf watchControllerCombo]; }];
   [self watchControllerCombo];
   [self applyOverlay];
+#if RB_S2ARM_HAS_TRANSLATION
+  if (!self.translationSession) {
+    __weak UIView *weakRoot = root;
+    self.translationSession = [RBTranslationSessionHandle
+        attachWithEngineId:@"s2arm"
+                    gameId:self.gameId.length ? self.gameId : @"s2arm"
+                 gameTitle:self.benchmarkContext[@"game_title"]
+                    locale:nil
+          overlayContainer:root
+        renderViewProvider:^UIView * {
+          UIView *container = weakRoot;
+          if (!container) return nil;
+          UIView *metalChild = S2ArmFindMetalSubview(container);
+          return metalChild ?: container;
+        }
+        screenDescriptorsProvider:nil];
+  }
+#endif
 }
 
 - (void)detach {
+#if RB_S2ARM_HAS_TRANSLATION
+  [self.translationSession invalidate];
+  self.translationSession = nil;
+#endif
   if (self.controllerConnected) [NSNotificationCenter.defaultCenter removeObserver:self.controllerConnected];
   self.controllerConnected = nil;
   [self.timer invalidate];
@@ -294,6 +337,16 @@ static UIView *FindView(UIView *view, NSString *identifier) {
   [sheet addAction:[UIAlertAction actionWithTitle:[self text:@"menu.settings"]
                                             style:UIAlertActionStyleDefault
                                           handler:^(UIAlertAction *action) { [weakSelf showSettings]; }]];
+#if RB_S2ARM_HAS_TRANSLATION
+  if (self.translationSession) {
+    NSString *trTitle = RBTranslationMenuTitle(nil);
+    NSString *trSummary = RBTranslationMenuSummary(self.gameId, nil);
+    NSString *label = [NSString stringWithFormat:@"%@: %@", trTitle, trSummary];
+    [sheet addAction:[UIAlertAction actionWithTitle:label
+                                              style:UIAlertActionStyleDefault
+                                            handler:^(UIAlertAction *action) { [weakSelf showTranslationSettings]; }]];
+  }
+#endif
   if (benchmark && [[self benchmarkStatus][@"available"] boolValue]) {
     [sheet addAction:[UIAlertAction actionWithTitle:[self text:@"menu.benchmark"]
                                               style:UIAlertActionStyleDefault
@@ -305,6 +358,21 @@ static UIView *FindView(UIView *view, NSString *identifier) {
   [sheet addAction:[UIAlertAction actionWithTitle:[self text:@"menu.resume"] style:UIAlertActionStyleCancel handler:nil]];
   [self present:sheet];
 }
+
+#if RB_S2ARM_HAS_TRANSLATION
+- (void)showTranslationSettings {
+  if (!self.translationSession) return;
+  [self.translationSession setPaused:YES];
+  __weak S2ArmSessionMenu *weakSelf = self;
+  UIViewController *settingsVC = [self.translationSession makeSettingsViewControllerWithOnDismiss:^{
+    [weakSelf.translationSession setPaused:NO];
+  }];
+  UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:settingsVC];
+  nav.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+  nav.modalPresentationStyle = UIModalPresentationPageSheet;
+  [self present:nav];
+}
+#endif
 
 #pragma mark - reproducible benchmark (optional engine entry point)
 

@@ -1,0 +1,103 @@
+name: RewindTranslation
+options:
+  bundleIdPrefix: org.rewindbox.tests
+  deploymentTarget:
+    iOS: '18.0'
+settings:
+  base:
+    SWIFT_VERSION: '6.0'
+    SWIFT_STRICT_CONCURRENCY: complete
+    SWIFT_TREAT_WARNINGS_AS_ERRORS: YES
+    GENERATE_INFOPLIST_FILE: YES
+    CODE_SIGNING_ALLOWED: NO
+targets:
+  RewindTranslation:
+    type: framework
+    platform: iOS
+    sources:
+      - path: ../ios/Classes
+        excludes:
+          - RewindTranslationPlugin.swift
+          - RewindTranslationObjCBridge.m
+          - Public/**
+    dependencies:
+      - sdk: Vision.framework
+      - sdk: Translation.framework
+      - sdk: NaturalLanguage.framework
+      - sdk: Metal.framework
+      - sdk: MetalPerformanceShaders.framework
+      - sdk: SwiftUI.framework
+      - sdk: UIKit.framework
+      - sdk: CoreGraphics.framework
+      - sdk: CoreVideo.framework
+      - sdk: QuartzCore.framework
+      - sdk: CryptoKit.framework
+      - sdk: libsqlite3.tbd
+  RewindTranslationPluginCompile:
+    type: framework
+    productName: rewind_translation
+    platform: iOS
+    sources:
+      - path: ../ios/Classes
+    settings:
+      base:
+        PRODUCT_NAME: rewind_translation
+        PRODUCT_MODULE_NAME: rewind_translation
+        SWIFT_OBJC_INTERFACE_HEADER_NAME: rewind_translation-Swift.h
+        DEFINES_MODULE: YES
+    dependencies:
+      - framework: ${FLUTTER_ROOT}/bin/cache/artifacts/engine/ios/Flutter.xcframework
+      - sdk: Vision.framework
+      - sdk: Translation.framework
+      - sdk: NaturalLanguage.framework
+      - sdk: Metal.framework
+      - sdk: MetalPerformanceShaders.framework
+      - sdk: SwiftUI.framework
+      - sdk: UIKit.framework
+      - sdk: CoreGraphics.framework
+      - sdk: CoreVideo.framework
+      - sdk: QuartzCore.framework
+      - sdk: CryptoKit.framework
+      - sdk: libsqlite3.tbd
+  RewindTranslationTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: ../Tests
+    dependencies:
+      - target: RewindTranslation
+      - target: RewindTranslationTestHost
+    settings:
+      base:
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/RewindTranslationTestHost.app/RewindTranslationTestHost
+        BUNDLE_LOADER: $(TEST_HOST)
+  RewindTranslationTestHost:
+    type: application
+    platform: iOS
+    sources:
+      - path: TestHost
+        excludes: [Info.plist]
+    info:
+      path: TestHost/Info.plist
+      properties:
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+          UISceneConfigurations:
+            UIWindowSceneSessionRoleApplication:
+              - UISceneConfigurationName: Tests
+                UISceneDelegateClassName: $(PRODUCT_MODULE_NAME).TestSceneDelegate
+    dependencies:
+      - target: RewindTranslation
+      - sdk: UIKit.framework
+schemes:
+  RewindTranslation:
+    build:
+      targets:
+        RewindTranslation: all
+        RewindTranslationPluginCompile: all
+        RewindTranslationTestHost: all
+        RewindTranslationTests: [test]
+    test:
+      targets:
+        - RewindTranslationTests

@@ -1,0 +1,487 @@
+import UIKit
+
+/// Dedicated non-interactive graphic overlay rendering real-time translated game text.
+///
+/// Design invariants:
+/// - `isUserInteractionEnabled = false` and `hitTest(_:with:) == nil`: NEVER intercepts touch controls.
+/// - Supports `.overlay` (in-place auto-fitted boxes over original game text, clamped to each screen rect
+///   so multi-screen Nintendo DS / 3DS translations never bleed across screens) and `.subtitles` (clean
+///   bottom bar anchored to the active screen with safe-area padding).
+/// - Full RTL support (`ar`, `he`, `fa`, `ur`) and Reduce Motion compliance.
+@MainActor
+public final class RBTranslationOverlayView: UIView {
+    private var blocks: [RBTranslatedTextBlock] = []
+    private var settings: RBTranslationSettings = .defaultSettings
+    private var bubbleViewsByID: [String: RBTranslationBubbleView] = [:]
+    private let subtitleContainer = RBTranslationBubbleView()
+
+    public override init(frame: CGRect) {
+        super.init(frame: frame)
+        commonInit()
+    }
+
+    public required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        commonInit()
+    }
+
+    private func commonInit() {
+        backgroundColor = .clear
+        isOpaque = false
+        isUserInteractionEnabled = false
+        clipsToBounds = true
+        accessibilityElementsHidden = true
+
+        subtitleContainer.isHidden = true
+        subtitleContainer.alpha = 0
+        addSubview(subtitleContainer)
+    }
+
+    public override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        nil
+    }
+
+    public override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        false
+    }
+
+    public func apply(settings: RBTranslationSettings) {
+        self.settings = settings
+        if !settings.enabled {
+            clear()
+            return
+        }
+        renderBlocks(animated: false)
+    }
+
+    public func update(blocks: [RBTranslatedTextBlock], settings: RBTranslationSettings) {
+        self.settings = settings
+        self.blocks = settings.enabled ? blocks : []
+        renderBlocks(animated: !UIAccessibility.isReduceMotionEnabled)
+    }
+
+    public func clear() {
+        blocks.removeAll()
+        for (_, view) in bubbleViewsByID {
+            view.removeFromSuperview()
+        }
+        bubbleViewsByID.removeAll()
+        subtitleContainer.isHidden = true
+        subtitleContainer.alpha = 0
+    }
+
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+        guard !blocks.isEmpty else { return }
+        layoutRenderedViews()
+    }
+
+    /// Pure geometry helper computing the pixel frame for a translated overlay block inside `containerBounds`,
+    /// clamped within its `screenOutputRect` so DS/3DS top & bottom screens stay cleanly isolated.
+    public nonisolated static func computeOverlayFrame(
+        for block: RBTranslatedTextBlock,
+        in containerBounds: CGRect
+    ) -> CGRect {
+        guard containerBounds.width > 1, containerBounds.height > 1 else { return .zero }
+
+        let screenRect = CGRect(
+            x: containerBounds.minX + block.screenOutputRect.origin.x * containerBounds.width,
+            y: containerBounds.minY + block.screenOutputRect.origin.y * containerBounds.height,
+            width: max(1, block.screenOutputRect.width * containerBounds.width),
+            height: max(1, block.screenOutputRect.height * containerBounds.height)
+        )
+
+        var raw = CGRect(
+            x: containerBounds.minX + block.overlayNormalizedBox.origin.x * containerBounds.width,
+            y: containerBounds.minY + block.overlayNormalizedBox.origin.y * containerBounds.height,
+            width: block.overlayNormalizedBox.width * containerBounds.width,
+            height: block.overlayNormalizedBox.height * containerBounds.height
+        )
+
+        // Add subtle padding around the detected game text so the backdrop cleanly covers original glyphs.
+        let padX = max(5.0, min(12.0, raw.height * 0.22))
+        let padY = max(3.0, min(8.0, raw.height * 0.14))
+        raw = raw.insetBy(dx: -padX, dy: -padY)
+
+        // Guarantee a readable minimum width/height for short translated words.
+        let minWidth = min(screenRect.width - 8.0, max(44.0, raw.width))
+        let minHeight = min(screenRect.height - 8.0, max(22.0, raw.height))
+        raw.size.width = min(max(raw.width, minWidth), max(1, screenRect.width - 6.0))
+        raw.size.height = min(max(raw.height, minHeight), max(1, screenRect.height - 6.0))
+
+        // Clamp strictly inside the originating screen rect (critical for DS/3DS dual screens).
+        let insetScreen = screenRect.insetBy(dx: 3.0, dy: 3.0)
+        if insetScreen.width > 0 && insetScreen.height > 0 {
+            raw.origin.x = min(max(raw.origin.x, insetScreen.minX), max(insetScreen.minX, insetScreen.maxX - raw.width))
+            raw.origin.y = min(max(raw.origin.y, insetScreen.minY), max(insetScreen.minY, insetScreen.maxY - raw.height))
+        }
+        return raw.integral
+    }
+
+    private func renderBlocks(animated: Bool) {
+        guard settings.enabled, !blocks.isEmpty else {
+            hideAll(animated: animated)
+            return
+        }
+
+        switch settings.displayStyle {
+        case .overlay:
+            subtitleContainer.isHidden = true
+            subtitleContainer.alpha = 0
+
+            let incomingIDs = Set(blocks.map(\.stableID))
+            for (id, existing) in bubbleViewsByID where !incomingIDs.contains(id) {
+                bubbleViewsByID.removeValue(forKey: id)
+                if animated {
+                    UIView.animate(withDuration: 0.14, animations: {
+                        existing.alpha = 0
+                    }, completion: { _ in
+                        existing.removeFromSuperview()
+                    })
+                } else {
+                    existing.removeFromSuperview()
+                }
+            }
+
+            for block in blocks {
+                let bubble: RBTranslationBubbleView
+                let isNew: Bool
+                if let existing = bubbleViewsByID[block.stableID] {
+                    bubble = existing
+                    isNew = false
+                } else {
+                    bubble = RBTranslationBubbleView()
+                    bubble.alpha = animated ? 0 : 1
+                    addSubview(bubble)
+                    bubbleViewsByID[block.stableID] = bubble
+                    isNew = true
+                }
+
+                let frame = Self.computeOverlayFrame(for: block, in: bounds)
+                bubble.frame = frame
+                bubble.configure(
+                    text: block.translatedText,
+                    isRightToLeft: block.isRightToLeft,
+                    backdropOpacity: settings.backdropOpacity,
+                    textScale: settings.textScale,
+                    lineCountHint: block.lineCount,
+                    isSubtitleBar: false
+                )
+
+                if isNew && animated {
+                    UIView.animate(withDuration: 0.16) {
+                        bubble.alpha = 1
+                    }
+                } else {
+                    bubble.alpha = 1
+                }
+            }
+
+        case .subtitles:
+            for (_, view) in bubbleViewsByID {
+                view.removeFromSuperview()
+            }
+            bubbleViewsByID.removeAll()
+
+            let combinedText = blocks.map(\.translatedText).joined(separator: "\n")
+            let isRTL = blocks.first?.isRightToLeft ?? false
+            subtitleContainer.isHidden = false
+            subtitleContainer.configure(
+                text: combinedText,
+                isRightToLeft: isRTL,
+                backdropOpacity: max(settings.backdropOpacity, 0.72),
+                textScale: settings.textScale,
+                lineCountHint: max(1, blocks.count),
+                isSubtitleBar: true
+            )
+            layoutSubtitleContainer()
+            if animated && subtitleContainer.alpha < 0.99 {
+                UIView.animate(withDuration: 0.16) {
+                    self.subtitleContainer.alpha = 1
+                }
+            } else {
+                subtitleContainer.alpha = 1
+            }
+        }
+    }
+
+    private func layoutRenderedViews() {
+        switch settings.displayStyle {
+        case .overlay:
+            for block in blocks {
+                guard let bubble = bubbleViewsByID[block.stableID] else { continue }
+                bubble.frame = Self.computeOverlayFrame(for: block, in: bounds)
+                bubble.refitFont()
+            }
+        case .subtitles:
+            layoutSubtitleContainer()
+        }
+    }
+
+    private func layoutSubtitleContainer() {
+        guard bounds.width > 20, bounds.height > 20 else { return }
+        // Anchor subtitle bar inside the lowest active screen (or full screen) with safe-area respect.
+        let primaryScreen = blocks
+            .map(\.screenOutputRect)
+            .max(by: { $0.maxY < $1.maxY }) ?? CGRect(x: 0, y: 0, width: 1, height: 1)
+
+        let screenRect = CGRect(
+            x: bounds.minX + primaryScreen.origin.x * bounds.width,
+            y: bounds.minY + primaryScreen.origin.y * bounds.height,
+            width: primaryScreen.width * bounds.width,
+            height: primaryScreen.height * bounds.height
+        )
+        let horizontalMargin = max(14.0, safeAreaInsets.left, safeAreaInsets.right)
+        let maxWidth = max(120.0, min(screenRect.width - 24.0, bounds.width - horizontalMargin * 2.0))
+        let maxHeight = min(screenRect.height * 0.36, 150.0)
+        let fitted = subtitleContainer.fittingSize(forMaxWidth: maxWidth, maxHeight: maxHeight)
+
+        let bottomPadding = max(12.0, safeAreaInsets.bottom + 8.0)
+        let maxBottom = min(bounds.maxY - bottomPadding, screenRect.maxY - 10.0)
+        let originX = screenRect.midX - fitted.width * 0.5
+        let clampedX = min(max(originX, horizontalMargin), max(horizontalMargin, bounds.maxX - horizontalMargin - fitted.width))
+        let originY = max(safeAreaInsets.top + 8.0, maxBottom - fitted.height)
+
+        subtitleContainer.frame = CGRect(
+            x: clampedX,
+            y: originY,
+            width: fitted.width,
+            height: fitted.height
+        ).integral
+    }
+
+    private func hideAll(animated: Bool) {
+        let work = {
+            for (_, view) in self.bubbleViewsByID {
+                view.alpha = 0
+            }
+            self.subtitleContainer.alpha = 0
+        }
+        let cleanup = {
+            for (_, view) in self.bubbleViewsByID {
+                view.removeFromSuperview()
+            }
+            self.bubbleViewsByID.removeAll()
+            self.subtitleContainer.isHidden = true
+        }
+        if animated {
+            UIView.animate(withDuration: 0.14, animations: work) { _ in cleanup() }
+        } else {
+            work()
+            cleanup()
+        }
+    }
+}
+
+/// Individual contrast-safe bubble rendering auto-fitted translated text with full RTL & wrapping support.
+@MainActor
+private final class RBTranslationBubbleView: UIView {
+    private let label = UILabel()
+    private var currentText: String = ""
+    private var currentIsRTL: Bool = false
+    private var currentTextScale: Double = 1.0
+    private var currentLineCountHint: Int = 1
+    private var currentIsSubtitleBar: Bool = false
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        layer.cornerCurve = .continuous
+        layer.borderWidth = 0.5
+        layer.borderColor = UIColor(white: 1.0, alpha: 0.16).cgColor
+        clipsToBounds = true
+
+        label.numberOfLines = 0
+        label.lineBreakMode = .byWordWrapping
+        label.textColor = .white
+        label.shadowColor = UIColor(white: 0.0, alpha: 0.70)
+        label.shadowOffset = CGSize(width: 0, height: 1)
+        label.adjustsFontSizeToFitWidth = false
+        addSubview(label)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        nil
+    }
+
+    func configure(
+        text: String,
+        isRightToLeft: Bool,
+        backdropOpacity: Double,
+        textScale: Double,
+        lineCountHint: Int,
+        isSubtitleBar: Bool
+    ) {
+        currentText = text
+        currentIsRTL = isRightToLeft
+        currentTextScale = textScale
+        currentLineCountHint = max(1, lineCountHint)
+        currentIsSubtitleBar = isSubtitleBar
+
+        let alpha = CGFloat(min(max(backdropOpacity, 0.25), 1.0))
+        backgroundColor = UIColor(red: 0.05, green: 0.05, blue: 0.08, alpha: alpha)
+        layer.cornerRadius = isSubtitleBar ? 12.0 : 7.0
+
+        semanticContentAttribute = isRightToLeft ? .forceRightToLeft : .forceLeftToRight
+        label.semanticContentAttribute = semanticContentAttribute
+
+        refitFont()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let insetX: CGFloat = currentIsSubtitleBar ? 14.0 : 6.0
+        let insetY: CGFloat = currentIsSubtitleBar ? 8.0 : 3.0
+        label.frame = bounds.insetBy(dx: insetX, dy: insetY)
+    }
+
+    func refitFont() {
+        let insetX: CGFloat = currentIsSubtitleBar ? 14.0 : 6.0
+        let insetY: CGFloat = currentIsSubtitleBar ? 8.0 : 3.0
+        let availableWidth = max(24.0, bounds.width - insetX * 2.0)
+        let availableHeight = max(14.0, bounds.height - insetY * 2.0)
+
+        let baseSize: CGFloat
+        if currentIsSubtitleBar {
+            baseSize = 15.5 * CGFloat(currentTextScale)
+        } else {
+            let lineHeightBudget = availableHeight / CGFloat(max(1, currentLineCountHint))
+            let estimated = min(max(lineHeightBudget * 0.78, 10.5), 24.0)
+            baseSize = estimated * CGFloat(currentTextScale)
+        }
+
+        let minSize: CGFloat = currentIsSubtitleBar ? 12.0 : 9.0
+        let maxSize: CGFloat = currentIsSubtitleBar ? 24.0 : 28.0
+        var chosenSize = min(max(baseSize, minSize), maxSize)
+
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineBreakMode = .byWordWrapping
+        paragraph.lineSpacing = currentIsSubtitleBar ? 2.5 : 1.2
+        paragraph.baseWritingDirection = currentIsRTL ? .rightToLeft : .leftToRight
+        paragraph.alignment = currentIsSubtitleBar ? .center : (currentIsRTL ? .right : .left)
+
+        // Binary-like step-down so translated sentences fit comfortably without clipping.
+        while chosenSize > minSize {
+            let font = UIFont.systemFont(ofSize: chosenSize, weight: .semibold)
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: font,
+                .paragraphStyle: paragraph,
+            ]
+            let measured = (currentText as NSString).boundingRect(
+                with: CGSize(width: availableWidth, height: .greatestFiniteMagnitude),
+                options: [.usesLineFragmentOrigin, .usesFontLeading],
+                attributes: attrs,
+                context: nil
+            )
+            if measured.height <= availableHeight + 2.0 {
+                break
+            }
+            chosenSize -= 1.0
+        }
+
+        let finalFont = UIFont.systemFont(ofSize: max(minSize, chosenSize), weight: .semibold)
+        label.attributedText = NSAttributedString(
+            string: currentText,
+            attributes: [
+                .font: finalFont,
+                .foregroundColor: UIColor.white,
+                .paragraphStyle: paragraph,
+            ]
+        )
+        setNeedsLayout()
+    }
+
+    func fittingSize(forMaxWidth maxWidth: CGFloat, maxHeight: CGFloat) -> CGSize {
+        let insetX: CGFloat = 14.0
+        let insetY: CGFloat = 8.0
+        let textWidth = max(60.0, maxWidth - insetX * 2.0)
+
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineBreakMode = .byWordWrapping
+        paragraph.lineSpacing = 2.5
+        paragraph.baseWritingDirection = currentIsRTL ? .rightToLeft : .leftToRight
+        paragraph.alignment = .center
+
+        let minSize: CGFloat = 11.5
+        var size = min(max(15.5 * CGFloat(currentTextScale), minSize), 24.0)
+        var measured = CGRect.zero
+
+        while size >= minSize {
+            let font = UIFont.systemFont(ofSize: size, weight: .semibold)
+            measured = (currentText as NSString).boundingRect(
+                with: CGSize(width: textWidth, height: .greatestFiniteMagnitude),
+                options: [.usesLineFragmentOrigin, .usesFontLeading],
+                attributes: [.font: font, .paragraphStyle: paragraph],
+                context: nil
+            )
+            if measured.height + insetY * 2.0 <= maxHeight || size <= minSize {
+                break
+            }
+            size -= 1.0
+        }
+
+        let finalFont = UIFont.systemFont(ofSize: max(minSize, size), weight: .semibold)
+        label.attributedText = NSAttributedString(
+            string: currentText,
+            attributes: [
+                .font: finalFont,
+                .foregroundColor: UIColor.white,
+                .paragraphStyle: paragraph,
+            ]
+        )
+
+        let outW = min(maxWidth, ceil(measured.width) + insetX * 2.0 + 4.0)
+        let outH = min(maxHeight, ceil(measured.height) + insetY * 2.0 + 2.0)
+        return CGSize(width: max(88.0, outW), height: max(34.0, outH))
+    }
+}
+
+/// Optional discreet floating button shown ONLY in Manual On-Demand mode so the player can
+/// translate the current dialogue with one tap without opening the full in-game menu.
+@MainActor
+public final class RBTranslationQuickTriggerButton: UIButton {
+    private var tapHandler: (() -> Void)?
+
+    public init(title: String, onTap: @escaping () -> Void) {
+        self.tapHandler = onTap
+        super.init(frame: .zero)
+        var config = UIButton.Configuration.filled()
+        config.title = title
+        config.image = UIImage(systemName: "translate")
+        config.imagePadding = 6
+        config.cornerStyle = .capsule
+        config.baseBackgroundColor = UIColor(red: 0.11, green: 0.11, blue: 0.15, alpha: 0.86)
+        config.baseForegroundColor = .white
+        config.contentInsets = NSDirectionalEdgeInsets(top: 7, leading: 12, bottom: 7, trailing: 12)
+        config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var copy = incoming
+            copy.font = UIFont.systemFont(ofSize: 13, weight: .semibold)
+            return copy
+        }
+        configuration = config
+        layer.borderWidth = 0.75
+        layer.borderColor = UIColor(red: 0.49, green: 0.36, blue: 1.0, alpha: 0.65).cgColor
+        layer.cornerRadius = 17
+        clipsToBounds = true
+        addTarget(self, action: #selector(handleTap), for: .touchUpInside)
+    }
+
+    public required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    public func updateTitle(_ title: String) {
+        var config = configuration ?? UIButton.Configuration.filled()
+        config.title = title
+        configuration = config
+        sizeToFit()
+    }
+
+    @objc private func handleTap() {
+        tapHandler?()
+    }
+}

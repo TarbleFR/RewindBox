@@ -22,6 +22,10 @@ FOUNDATION_EXPORT const NSInteger RBXeniaResolutionCount;
 - (void)sessionMenuSetOverlayLevel:(NSString*)level;
 /// Saved for this game; the engine reads it at the next launch.
 - (void)sessionMenuSetGameSetting:(NSString*)key value:(NSString*)value;
+@optional
+/// Universal real-time game translation (RewindTranslation).
+- (nullable UIViewController*)sessionMenuMakeTranslationSettings;
+- (nullable NSString*)sessionMenuTranslationSummary;
 @end
 
 /// Resume, Display (performance overlay), This game (aspect ratio, reported

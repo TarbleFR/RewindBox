@@ -17,9 +17,10 @@ or library is embedded.
   s.dependency 'Flutter'
   # Xbox 360 touch controls on the shared layer (docs/build484-touch-controls.md).
   s.dependency 'neo_touch_layout'
+  s.dependency 'rewind_translation'
   s.platform = :ios, '18.0'
   s.ios.deployment_target = '18.0'
-  s.frameworks = 'UIKit', 'Foundation', 'GameController', 'QuartzCore', 'Security', 'CoreHaptics'
+  s.frameworks = 'UIKit', 'Foundation', 'GameController', 'QuartzCore', 'Security', 'CoreHaptics', 'Metal'
   s.libraries = 'c++'
   s.pod_target_xcconfig = {
     'DEFINES_MODULE' => 'YES',

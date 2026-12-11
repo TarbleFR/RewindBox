@@ -1583,6 +1583,11 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(id<MTLDevice> device, C
   _mappings = mappings;
   os_unfair_lock_unlock(&_lock);
 
+  void (^rawFrameTap)(id<MTLTexture>, unsigned, unsigned, BOOL, NSArray<NSValue *> *) = self.rawFrameTap;
+  if (rawFrameTap != nil && texture != nil && source == nil && width > 0 && height > 0) {
+    rawFrameTap(texture, width, height, flipped, mappings);
+  }
+
   dispatch_group_t readers = nil;
   if (slot >= 0 && slot < LIBRETRO_UPLOAD_SLOTS) {
     readers = _uploadReaders[slot];
@@ -1590,7 +1595,11 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(id<MTLDevice> device, C
   }
   dispatch_group_t copied = (source != nil && texture != nil) ? sourceReaders : nil;
   __weak LibretroMetalPresenter *weakSelf = self;
+  BOOL tapAfterBlit = (rawFrameTap != nil && texture != nil && source != nil && width > 0 && height > 0);
   [buffer addCompletedHandler:^(id<MTLCommandBuffer> completed) {
+    if (tapAfterBlit && completed.status == MTLCommandBufferStatusCompleted) {
+      rawFrameTap(texture, width, height, flipped, mappings);
+    }
     if (readers != nil) dispatch_group_leave(readers);
     if (copied != nil) dispatch_group_leave(copied);
     dispatch_semaphore_signal(semaphore);

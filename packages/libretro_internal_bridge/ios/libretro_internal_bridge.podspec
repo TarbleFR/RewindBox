@@ -30,6 +30,7 @@ The playlist settings can query each core's compiled name and version.
   }
   s.dependency 'Flutter'
   s.dependency 'achievement_translation'
+  s.dependency 'rewind_translation'
   s.dependency 'retro_achievements_session'
   # The game view adopts NeoExternalRenderHost: the external-display
   # coordinator shows the Metal view on an AirPlay / adapter screen.

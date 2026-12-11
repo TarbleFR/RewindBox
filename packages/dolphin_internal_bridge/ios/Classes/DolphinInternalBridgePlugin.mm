@@ -5,6 +5,7 @@
 #include <atomic>
 #import "DolphinInternalBridgePlugin.h"
 #import "DolphinSessionMenu.h"
+#import <rewind_translation/RewindTranslation.h>
 #import "DolphinRetroAchievementsAccount.h"
 #include "DOLCheatCatalogue.h"
 #include <cmath>
@@ -357,6 +358,7 @@ static void DOLReceiveAchievement(uint64_t session, uint32_t achievementID, cons
 // Controller skins (docs/dolphin-skins.md): only when the console (or the
 // game) has a GameCube or Wii skin chosen in Consoles › Skins.
 @property(nonatomic, strong, nullable) DOLSkinOverlay* skinOverlay;
+@property(nonatomic, strong, nullable) RBTranslationSessionHandle* translationSession;
 @property(nonatomic, assign) BOOL renderSurfaceLocked;
 @property(nonatomic, assign) CGSize lockedRenderSize;
 // The floating menu and performance buttons, and their two placements: beside
@@ -589,6 +591,7 @@ static void DOLReceiveAchievement(uint64_t session, uint32_t achievementID, cons
 
 - (void)viewDidLayoutSubviews {
   [super viewDidLayoutSubviews];
+  [self.translationSession setNeedsLayoutUpdate];
   if (self.skinOverlay == nil) return;
   [self.skinOverlay layoutIfNeeded];
   [self syncSkinOverlay];
@@ -1947,6 +1950,18 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
       self.achievementPresentationSession = DOLAchievementNextSession.fetch_add(1);
       DOLSetAchievementPresenter(DOLReceiveAchievement, self.achievementPresentationSession);
       [controller loadViewIfNeeded];
+      __weak DOLDolphinViewController* weakTranslationController = controller;
+      controller.translationSession = [RBTranslationSessionHandle
+          attachWithEngineId:@"dolphin"
+                      gameId:controller.touchGameKey.length ? controller.touchGameKey : self.activeGameTitle
+                   gameTitle:self.activeGameTitle
+                      locale:self.menuLabels[@"__locale"]
+            overlayContainer:controller.view
+          renderViewProvider:^UIView* {
+            DOLDolphinViewController* strongOwner = weakTranslationController;
+            return strongOwner.metalView;
+          }
+          screenDescriptorsProvider:nil];
       metalReady = controller.metalView.device != nil && [controller.metalView.device newCommandQueue] != nil;
       layer = (CAMetalLayer*)controller.metalView.layer;
       // Use the attached frontend screen. A not-yet-presented MTKView may
@@ -2200,6 +2215,18 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
       menu.wii = strongSelf.wiiSession;
       menu.gameTitle = strongSelf.activeGameTitle;
       menu.stateActionsAvailable = !strongSelf.systemMenuSession && !netplayInGame;
+      [owner.translationSession setPaused:YES];
+      if (owner.translationSession != nil) {
+        NSString* trGameId = owner.touchGameKey.length ? owner.touchGameKey : strongSelf.activeGameTitle;
+        NSString* trLocale = strongSelf.menuLabels[@"__locale"];
+        __weak DOLDolphinViewController* weakTrOwner = owner;
+        menu.makeTranslationSettings = ^UIViewController* {
+          return [weakTrOwner.translationSession makeSettingsViewControllerWithOnDismiss:nil];
+        };
+        menu.readTranslationSummary = ^NSString* {
+          return RBTranslationMenuSummary(trGameId, trLocale);
+        };
+      }
       if (DOLNetPlayABI() > 0) {
         menu.openNetPlay = ^{
           DolphinInternalBridgePlugin* bridge = weakSelf;
@@ -2574,6 +2601,7 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
           [owner refreshTouchVisibility];
           owner.touchOverlay.userInteractionEnabled = YES;
           [owner applyTouchVisibility];
+          [owner.translationSession setPaused:NO];
           dispatch_async(bridge->_runtimeQueue, ^{ neostation_dolphin_set_paused(0); });
         }];
       };
@@ -2918,6 +2946,8 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
     }
     [self stopFrameSampler];
     DOLDolphinViewController* controller = self.dolphinController;
+    [controller.translationSession invalidate];
+    controller.translationSession = nil;
     [controller.externalDisplay stop];
     controller.externalDisplay = nil;
     self.dolphinController = nil;

@@ -1,4 +1,5 @@
 #import <achievement_translation/RBAchievementTranslation.h>
+#import <rewind_translation/RewindTranslation.h>
 #import <retro_achievements_session/RBRASession.h>
 #import "LibretroSession.h"
 
@@ -211,6 +212,7 @@ static NSString *LibretroThreadPlace(mach_port_t thread) {
   CAMetalLayer *_metalLayer;
   UINavigationController *_menu;
   LibretroMetalPresenter *_presenter;
+  RBTranslationSessionHandle *_translationSession;
   LibretroGLRenderer *_gl;
   LibretroVulkanRenderer *_vulkan;
   const struct retro_hw_render_context_negotiation_interface *_negotiation;
@@ -712,6 +714,42 @@ static NSString *LibretroThreadPlace(mach_port_t thread) {
   }
   _presenter.smooth = _smooth;
   _presenter.diagnosticHandler = ^(NSString *event) { [diagnosticJournal note:event]; };
+  _translationSession = [RBTranslationSessionHandle
+      attachWithEngineId:@"libretro"
+                  gameId:_configuration.gameKey.length > 0 ? _configuration.gameKey : _configuration.gameTitle
+               gameTitle:_configuration.gameTitle
+                  locale:[self uiLocale]
+        overlayContainer:_controller.view
+      renderViewProvider:nil
+      screenDescriptorsProvider:nil];
+  RBTranslationSessionHandle *translationHandle = _translationSession;
+  _presenter.rawFrameTap = ^(id<MTLTexture> texture, unsigned frameW, unsigned frameH, BOOL flipped,
+                             NSArray<NSValue *> *mappings) {
+    if (![translationHandle wantsFrameNow]) return;
+    double scaleX = (texture.width > 0 && frameW > 0 && frameW < texture.width)
+                        ? ((double)frameW / (double)texture.width)
+                        : 1.0;
+    double scaleY = (texture.height > 0 && frameH > 0 && frameH < texture.height)
+                        ? ((double)frameH / (double)texture.height)
+                        : 1.0;
+    NSMutableArray<RBTranslationScreenDescriptor *> *descriptors =
+        [NSMutableArray arrayWithCapacity:MAX((NSUInteger)1, mappings.count)];
+    NSInteger screenIdx = 0;
+    for (NSValue *val in mappings) {
+      LibretroScreenMapping m;
+      [val getValue:&m];
+      CGRect srcRect = CGRectMake(m.source.x * scaleX, m.source.y * scaleY,
+                                  m.source.w * scaleX, m.source.h * scaleY);
+      CGRect outRect = CGRectMake(m.output.x, m.output.y, m.output.w, m.output.h);
+      [descriptors addObject:[RBTranslationScreenDescriptor screenWithIndex:screenIdx++
+                                                                 sourceRect:srcRect
+                                                                 outputRect:outRect
+                                                              rotationSteps:(NSInteger)m.rotation]];
+    }
+    [translationHandle submitMetalTexture:texture
+                        verticallyFlipped:flipped
+                        screenDescriptors:descriptors];
+  };
   _metalFX = _presenter.metalFXSupported && [NSUserDefaults.standardUserDefaults boolForKey:[self metalFXDefaultsKey]];
   _presenter.metalFXEnabled = _metalFX;
   [self updateMetalFXSuspension];
@@ -787,6 +825,9 @@ static NSString *LibretroThreadPlace(mach_port_t thread) {
 
 - (void)finishStop {
   [self endAchievementSession];
+  _presenter.rawFrameTap = nil;
+  [_translationSession invalidate];
+  _translationSession = nil;
   _closing = YES;
   [self stopStallWatch];
   _thread = nil;
@@ -832,6 +873,9 @@ static NSString *LibretroThreadPlace(mach_port_t thread) {
 
 - (void)failStartWithResult:(NSDictionary<NSString *, id> *)result {
   [self endAchievementSession];
+  _presenter.rawFrameTap = nil;
+  [_translationSession invalidate];
+  _translationSession = nil;
   _closing = YES;
   [self stopStallWatch];
   _thread = nil;
@@ -2641,6 +2685,7 @@ static BOOL LibretroExtendedControllerConnected(void) {
   }
   _presenterScreens = [screens copy];
   [_presenter setDrawableSize:drawableSize screens:_presenterScreens];
+  [_translationSession setNeedsLayoutUpdate];
   LibretroSkin *skin = representation.generated ? _defaultSkin : (_currentSkin ?: _defaultSkin);
   [_controller.overlay applyLayout:layout inputMap:_inputMap touchRemap:[self touchRemapForSkin:skin]];
   [_input setInputMap:_inputMap gamepadRemap:[self gamepadRemap]];
@@ -3985,6 +4030,7 @@ static BOOL LibretroMetalFXMustPause(NSProcessInfo *info) {
   }
   [_controller.overlay releaseAllTouches];
   [self setMenuPaused:YES];
+  [_translationSession setPaused:YES];
   [_input reset];
   __weak LibretroSession *weakSelf = self;
   LibretroMenuPage *netplayRoot = [[self ensureNetplayMenu] rootPage];
@@ -4033,6 +4079,7 @@ static BOOL LibretroMetalFXMustPause(NSProcessInfo *info) {
   }
   [_controller.overlay releaseAllTouches];
   [self setMenuPaused:YES];
+  [_translationSession setPaused:YES];
   [_journal note:[NSString stringWithFormat:@"menu: opened after frame %llu",
                                             (unsigned long long)atomic_load(&_perfFrames)]];
   [_input reset];
@@ -4067,6 +4114,7 @@ static BOOL LibretroMetalFXMustPause(NSProcessInfo *info) {
                              self->_menu = nil;
                              self->_frontendMenu = nil;
                              [self setMenuPaused:NO];
+                             [self->_translationSession setPaused:NO];
                              [self->_journal note:@"menu: closed, the game resumes"];
                            }];
 }
@@ -4212,6 +4260,21 @@ static BOOL LibretroMetalFXMustPause(NSProcessInfo *info) {
   [extras addObject:cheats];
   LibretroMenuRow *textures = [self hdTexturesRow];
   if (textures != nil) [extras addObject:textures];
+  NSString *translationGameId =
+      _configuration.gameKey.length > 0 ? _configuration.gameKey : _configuration.gameTitle;
+  LibretroMenuRow *translationRow = [LibretroMenuRow
+      rowWithTitle:RBTranslationMenuTitle([self uiLocale])
+            action:^(LibretroMenuPage *page) {
+              LibretroSession *session = weakSelf;
+              if (session == nil || session->_translationSession == nil) return;
+              UIViewController *vc = [session->_translationSession
+                  makeSettingsViewControllerWithOnDismiss:nil];
+              [page.navigationController pushViewController:vc animated:YES];
+            }];
+  translationRow.disclosure = YES;
+  translationRow.identifier = @"libretro-menu-auto-translation";
+  translationRow.detail = RBTranslationMenuSummary(translationGameId, [self uiLocale]);
+  [extras addObject:translationRow];
   [sections addObject:[LibretroMenuSection sectionWithTitle:nil rows:extras]];
 
   LibretroMenuRow *performance = [LibretroMenuRow toggleWithTitle:[self text:@"performanceOverlay"]

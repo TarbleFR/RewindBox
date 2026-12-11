@@ -38,6 +38,9 @@ typedef void (^Armsx2SessionPatchCommand)(
 @property(nonatomic, copy) Armsx2SessionPatchCommand performPatchCommand;
 /// Build 485: the running game's HD textures; nil hides nothing but disables the row.
 @property(nonatomic, strong, nullable) id<ARMSX2TextureHost> textureHost;
+// Universal real-time game translation (RewindTranslation).
+@property(nonatomic, copy, nullable) UIViewController* _Nullable (^makeTranslationSettings)(void);
+@property(nonatomic, copy, nullable) NSString* _Nullable (^readTranslationSummary)(void);
 @property(nonatomic, copy) dispatch_block_t resumeGame;
 @property(nonatomic, copy) dispatch_block_t quitGame;
 @end

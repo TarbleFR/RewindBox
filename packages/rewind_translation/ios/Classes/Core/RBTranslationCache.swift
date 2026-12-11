@@ -1,0 +1,258 @@
+import CryptoKit
+import Foundation
+import SQLite3
+
+private let rbSQLiteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+
+/// Two-level on-device translation cache:
+/// 1. Fast in-memory LRU map (bounded, O(1) lookup, trimmed under memory warning)
+/// 2. Persistent SQLite database in `Library/Caches/RewindTranslation/cache.sqlite3`
+///
+/// Keyed by SHA-256 of `(sourceLanguage, targetLanguage, normalizedText)` so identical
+/// game dialogues, menus, and repeated UI labels translate in < 0.1 ms with zero OCR-to-Translation wait.
+public actor RBTranslationCache {
+    public static let shared = RBTranslationCache()
+
+    public struct Stats: Sendable, Equatable {
+        public let hits: Int
+        public let misses: Int
+        public let memoryCount: Int
+
+        public var hitRatePercent: Double {
+            let total = hits + misses
+            guard total > 0 else { return 0.0 }
+            return (Double(hits) / Double(total)) * 100.0
+        }
+    }
+
+    private struct MemoryEntry {
+        let value: String
+        var lastAccessTick: UInt64
+    }
+
+    private let maxMemoryEntries: Int
+    private let maxDiskEntries: Int
+    private let databaseURL: URL?
+    private var memory: [String: MemoryEntry] = [:]
+    private var accessTick: UInt64 = 0
+    private var hitCount: Int = 0
+    private var missCount: Int = 0
+    private var diskWritesSincePrune: Int = 0
+    private var db: OpaquePointer?
+    private var databaseOpened: Bool = false
+
+    public init(
+        databaseURL: URL? = nil,
+        maxMemoryEntries: Int = 1024,
+        maxDiskEntries: Int = 10_000,
+        useDiskPersistence: Bool = true
+    ) {
+        self.maxMemoryEntries = max(32, maxMemoryEntries)
+        self.maxDiskEntries = max(128, maxDiskEntries)
+        if useDiskPersistence {
+            self.databaseURL = databaseURL ?? Self.defaultDatabaseURL()
+        } else {
+            self.databaseURL = nil
+        }
+    }
+
+    deinit {
+        if let db {
+            sqlite3_close_v2(db)
+        }
+    }
+
+    private static func defaultDatabaseURL() -> URL {
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+        return caches
+            .appendingPathComponent("RewindTranslation", isDirectory: true)
+            .appendingPathComponent("cache.sqlite3", isDirectory: false)
+    }
+
+    public static func makeKey(sourceLanguage: String, targetLanguage: String, text: String) -> String {
+        let normalizedSource = RBTranslationSettings.normalizeLanguageCode(sourceLanguage, allowAuto: true)
+        let normalizedTarget = RBTranslationSettings.normalizeLanguageCode(targetLanguage, allowAuto: false)
+        let normalizedText = normalizeTextForKey(text)
+        let raw = "\(normalizedSource)\u{1F}\(normalizedTarget)\u{1F}\(normalizedText)"
+        let digest = SHA256.hash(data: Data(raw.utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    public static func normalizeTextForKey(_ text: String) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        var collapsed = ""
+        collapsed.reserveCapacity(trimmed.count)
+        var lastWasSpace = false
+        for scalar in trimmed.unicodeScalars {
+            if CharacterSet.whitespacesAndNewlines.contains(scalar) {
+                if !lastWasSpace {
+                    collapsed.append(" ")
+                    lastWasSpace = true
+                }
+            } else {
+                collapsed.unicodeScalars.append(scalar)
+                lastWasSpace = false
+            }
+        }
+        return collapsed
+    }
+
+    public func lookup(sourceLanguage: String, targetLanguage: String, text: String) -> String? {
+        let key = Self.makeKey(sourceLanguage: sourceLanguage, targetLanguage: targetLanguage, text: text)
+        if var entry = memory[key] {
+            accessTick &+= 1
+            entry.lastAccessTick = accessTick
+            memory[key] = entry
+            hitCount += 1
+            return entry.value
+        }
+
+        if let diskValue = readFromSQLite(key: key) {
+            storeInMemory(key: key, value: diskValue)
+            hitCount += 1
+            return diskValue
+        }
+
+        missCount += 1
+        return nil
+    }
+
+    public func store(sourceLanguage: String, targetLanguage: String, sourceText: String, translatedText: String) {
+        let trimmedTranslated = translatedText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedTranslated.isEmpty else { return }
+        let key = Self.makeKey(sourceLanguage: sourceLanguage, targetLanguage: targetLanguage, text: sourceText)
+        storeInMemory(key: key, value: trimmedTranslated)
+        writeToSQLite(key: key, value: trimmedTranslated)
+    }
+
+    public func stats() -> Stats {
+        Stats(hits: hitCount, misses: missCount, memoryCount: memory.count)
+    }
+
+    public func resetCounters() {
+        hitCount = 0
+        missCount = 0
+    }
+
+    /// Drops half of the in-memory entries on memory warnings while keeping SQLite intact.
+    public func trimMemory(keepFraction: Double = 0.25) {
+        let clamped = min(max(keepFraction, 0.0), 1.0)
+        if clamped == 0.0 {
+            memory.removeAll(keepingCapacity: false)
+            return
+        }
+        let targetCount = Int(Double(memory.count) * clamped)
+        guard memory.count > targetCount else { return }
+        let sorted = memory.sorted { $0.value.lastAccessTick < $1.value.lastAccessTick }
+        let toRemove = memory.count - targetCount
+        for item in sorted.prefix(toRemove) {
+            memory.removeValue(forKey: item.key)
+        }
+    }
+
+    public func clearAll() {
+        memory.removeAll(keepingCapacity: false)
+        hitCount = 0
+        missCount = 0
+        ensureDatabaseOpen()
+        if let db {
+            sqlite3_exec(db, "DELETE FROM translations;", nil, nil, nil)
+        }
+    }
+
+    private func storeInMemory(key: String, value: String) {
+        accessTick &+= 1
+        memory[key] = MemoryEntry(value: value, lastAccessTick: accessTick)
+        if memory.count > maxMemoryEntries {
+            let overflow = memory.count - maxMemoryEntries + max(16, maxMemoryEntries / 10)
+            let oldest = memory.sorted { $0.value.lastAccessTick < $1.value.lastAccessTick }
+            for item in oldest.prefix(overflow) {
+                memory.removeValue(forKey: item.key)
+            }
+        }
+    }
+
+    private func ensureDatabaseOpen() {
+        guard !databaseOpened, let databaseURL else { return }
+        databaseOpened = true
+        let folder = databaseURL.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        var handle: OpaquePointer?
+        let flags = SQLITE_OPEN_CREATE | SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX
+        guard sqlite3_open_v2(databaseURL.path, &handle, flags, nil) == SQLITE_OK, let handle else {
+            if let handle { sqlite3_close_v2(handle) }
+            return
+        }
+        let schema = """
+        PRAGMA journal_mode=WAL;
+        PRAGMA synchronous=NORMAL;
+        CREATE TABLE IF NOT EXISTS translations (
+            cache_key TEXT PRIMARY KEY NOT NULL,
+            translated_text TEXT NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_translations_updated ON translations(updated_at);
+        """
+        sqlite3_exec(handle, schema, nil, nil, nil)
+        db = handle
+    }
+
+    private func readFromSQLite(key: String) -> String? {
+        ensureDatabaseOpen()
+        guard let db else { return nil }
+        var stmt: OpaquePointer?
+        let sql = "SELECT translated_text FROM translations WHERE cache_key = ?1 LIMIT 1;"
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+            return nil
+        }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, key, -1, rbSQLiteTransient)
+        guard sqlite3_step(stmt) == SQLITE_ROW, let cStr = sqlite3_column_text(stmt, 0) else {
+            return nil
+        }
+        return String(cString: cStr)
+    }
+
+    private func writeToSQLite(key: String, value: String) {
+        ensureDatabaseOpen()
+        guard let db else { return }
+        var stmt: OpaquePointer?
+        let sql = """
+        INSERT INTO translations (cache_key, translated_text, updated_at)
+        VALUES (?1, ?2, ?3)
+        ON CONFLICT(cache_key) DO UPDATE SET
+            translated_text = excluded.translated_text,
+            updated_at = excluded.updated_at;
+        """
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+            return
+        }
+        let now = Int64(Date().timeIntervalSince1970)
+        sqlite3_bind_text(stmt, 1, key, -1, rbSQLiteTransient)
+        sqlite3_bind_text(stmt, 2, value, -1, rbSQLiteTransient)
+        sqlite3_bind_int64(stmt, 3, now)
+        sqlite3_step(stmt)
+        sqlite3_finalize(stmt)
+
+        diskWritesSincePrune += 1
+        if diskWritesSincePrune >= 200 {
+            diskWritesSincePrune = 0
+            pruneSQLite()
+        }
+    }
+
+    private func pruneSQLite() {
+        guard let db else { return }
+        let sql = """
+        DELETE FROM translations
+        WHERE cache_key IN (
+            SELECT cache_key FROM translations
+            ORDER BY updated_at DESC
+            LIMIT -1 OFFSET \(maxDiskEntries)
+        );
+        """
+        sqlite3_exec(db, sql, nil, nil, nil)
+    }
+}

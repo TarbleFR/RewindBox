@@ -1,5 +1,6 @@
 #import <neo_cheat_catalog/NeoUnifiedCheatList.h>
 #import "DolphinSessionMenu.h"
+#import <rewind_translation/RewindTranslation.h>
 #import "DOLOrientation.h"
 #import "DolphinRetroAchievementsAccount.h"
 #include "DOLManualCheatEditor.h"
@@ -54,6 +55,7 @@ static void DOLMenuOnMain(dispatch_block_t block) {
   // Build 484: the touch controls page follows Controls when the session offers the editor.
   if (self.openTouchEditor) [keys insertObject:@"touchControls" atIndex:[keys indexOfObject:@"controls"] + 1];
   if (self.openNetPlay) [keys insertObject:@"netplay" atIndex:[keys indexOfObject:@"console"] + 1];
+  if (self.makeTranslationSettings) [keys insertObject:@"translation" atIndex:[keys indexOfObject:@"console"] + 1];
   if (self.stateActionsAvailable) [keys addObjectsFromArray:@[@"saveState", @"loadState"]];
   if (self.readRecording) [keys addObject:@"recording"];
   [keys addObjectsFromArray:@[@"resume", @"quit"]];
@@ -65,6 +67,7 @@ static void DOLMenuOnMain(dispatch_block_t block) {
   // Build 484 texts come from TouchLayoutLocale (Dart), prefixed "touch.".
   if ([key isEqual:@"touchControls"]) return self.labels[@"touch.touchControls"] ?: @"Touch controls";
   if ([key isEqual:@"netplay"]) return self.labels[@"netplay.title"] ?: @"Netplay";
+  if ([key isEqual:@"translation"]) return RBTranslationMenuTitle(self.labels[@"__locale"]);
   return self.labels[key] ?: key;
 }
 
@@ -506,6 +509,8 @@ static void DOLMenuOnMain(dispatch_block_t block) {
   child.openNetPlay = self.openNetPlay;
   child.readNetPlayButtonHidden = self.readNetPlayButtonHidden;
   child.setNetPlayButtonHidden = self.setNetPlayButtonHidden;
+  child.makeTranslationSettings = self.makeTranslationSettings;
+  child.readTranslationSummary = self.readTranslationSummary;
   child.readStates = self.readStates;
   child.performStateOperation = self.performStateOperation;
   child.readCheats = self.readCheats;
@@ -638,6 +643,7 @@ static void DOLMenuOnMain(dispatch_block_t block) {
       @"controls": @"gamecontroller",
       @"touchControls": @"hand.tap",
       @"console": @"gearshape.2",
+      @"translation": @"translate",
       @"saveState": @"square.and.arrow.down",
       @"loadState": @"square.and.arrow.up",
       @"recording": @"record.circle",
@@ -656,6 +662,10 @@ static void DOLMenuOnMain(dispatch_block_t block) {
     if ([key isEqual:@"touchControls"]) {
       cell.detailTextLabel.text = self.labels[@"touch.touchControlsDetail"];
       cell.accessibilityIdentifier = @"dolphin.menu.touchControls";
+    }
+    if ([key isEqual:@"translation"]) {
+      cell.detailTextLabel.text = self.readTranslationSummary ? self.readTranslationSummary() : nil;
+      cell.accessibilityIdentifier = @"dolphin.menu.autoTranslation";
     }
   } else if (self.page == DOLMenuNetPlay) {
     if (row == 0) {
@@ -922,6 +932,11 @@ static void DOLMenuOnMain(dispatch_block_t block) {
     }
     if ([key isEqual:@"netplay"]) {
       [self.navigationController pushViewController:[self child:DOLMenuNetPlay title:[self text:key]] animated:YES];
+      return;
+    }
+    if ([key isEqual:@"translation"]) {
+      UIViewController* vc = self.makeTranslationSettings ? self.makeTranslationSettings() : nil;
+      if (vc) [self.navigationController pushViewController:vc animated:YES];
       return;
     }
     DOLMenuPage page = [key isEqual:@"graphics"] ? DOLMenuGraphics :

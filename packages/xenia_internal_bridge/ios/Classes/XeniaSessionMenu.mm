@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 #import "XeniaSessionMenu.h"
+#import <rewind_translation/RewindTranslation.h>
 
 #include <mach/mach.h>
 
@@ -195,8 +196,9 @@ typedef NS_ENUM(NSInteger, RBXeniaGameRow) {
 - (NSInteger)tableView:(UITableView*)tableView numberOfRowsInSection:(NSInteger)section {
   switch (section) {
     case RBXeniaMenuSectionResume:
-    case RBXeniaMenuSectionDisplay:
       return 1;
+    case RBXeniaMenuSectionDisplay:
+      return [self.host respondsToSelector:@selector(sessionMenuMakeTranslationSettings)] ? 2 : 1;
     case RBXeniaMenuSectionGame:
       return RBXeniaGameRowCount;
     default:
@@ -230,10 +232,19 @@ typedef NS_ENUM(NSInteger, RBXeniaGameRow) {
       cell.textLabel.font = [UIFont boldSystemFontOfSize:UIFont.labelFontSize];
       break;
     case RBXeniaMenuSectionDisplay:
-      cell.textLabel.text = [self text:@"overlay" fallback:@"Performance overlay"];
-      cell.detailTextLabel.text = [self titleOf:self.overlayLevel values:RBXeniaOverlayLevels()
-                                         titles:[self overlayTitles]];
-      cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+      if (indexPath.row == 0) {
+        cell.textLabel.text = [self text:@"overlay" fallback:@"Performance overlay"];
+        cell.detailTextLabel.text = [self titleOf:self.overlayLevel values:RBXeniaOverlayLevels()
+                                           titles:[self overlayTitles]];
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+      } else {
+        cell.textLabel.text = RBTranslationMenuTitle(self.locale);
+        cell.detailTextLabel.text = [self.host respondsToSelector:@selector(sessionMenuTranslationSummary)]
+            ? [self.host sessionMenuTranslationSummary]
+            : nil;
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        cell.accessibilityIdentifier = @"xenia.menu.autoTranslation";
+      }
       break;
     case RBXeniaMenuSectionGame: {
       NSString* key = nil;
@@ -293,6 +304,13 @@ typedef NS_ENUM(NSInteger, RBXeniaGameRow) {
       break;
     }
     case RBXeniaMenuSectionDisplay: {
+      if (indexPath.row == 1) {
+        if ([self.host respondsToSelector:@selector(sessionMenuMakeTranslationSettings)]) {
+          UIViewController* vc = [self.host sessionMenuMakeTranslationSettings];
+          if (vc) [self.navigationController pushViewController:vc animated:YES];
+        }
+        break;
+      }
       __weak RBXeniaSessionMenu* weakSelf = self;
       [self pushChoiceTitled:[self text:@"overlay" fallback:@"Performance overlay"]
                       values:RBXeniaOverlayLevels()

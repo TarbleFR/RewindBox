@@ -44,6 +44,14 @@ NS_ASSUME_NONNULL_BEGIN
 /// the emulation thread, retained through outstanding command completions.
 @property(nonatomic, copy, nullable) void (^diagnosticHandler)(NSString *event);
 
+/// Optional raw pre-interpolation texture tap (used by RewindTranslation).
+/// Nil when inactive; invoked without blocking the emulation thread.
+@property(atomic, copy, nullable) void (^rawFrameTap)(id<MTLTexture> texture,
+                                                      unsigned width,
+                                                      unsigned height,
+                                                      BOOL flipped,
+                                                      NSArray<NSValue *> *mappings);
+
 - (nullable instancetype)initWithLayer:(CAMetalLayer *)layer;
 
 @property(nonatomic, readonly) id<MTLDevice> device;

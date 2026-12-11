@@ -47,6 +47,7 @@ class DiagnosticsDirectory {
     if (value.startsWith('controller')) return 'System/Controllers';
     if (value.startsWith('storage')) return 'System/Storage';
     if (value.contains('scraper') || value.startsWith('game-id')) return 'System/Scraper';
+    if (value.startsWith('rewind_translation')) return 'System/Translation';
     if (value.startsWith('libretro') || value.startsWith('retroarch')) return 'System/Libretro';
     return 'System/Application';
   }
@@ -120,6 +121,7 @@ class DiagnosticsDirectory {
         'System/Storage': ['storage journals'], 'System/Controllers': ['controller_battery.log'],
         'System/Scraper': ['scraper diagnostics'],
         'System/RetroArch': ['RetroArch launch and library diagnostics'],
+        'System/Translation': ['rewind_translation_live.log', 'rewind_translation_live.log.old'],
       },
       'legacy': legacy,
       'legacyOtherContainers': [

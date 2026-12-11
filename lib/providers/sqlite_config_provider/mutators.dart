@@ -160,6 +160,7 @@ extension SqliteConfigMutators on SqliteConfigProvider {
     await SqliteConfigService.saveConfig(_config);
     FlutterLocalization.instance.translate(langCode);
     await AchievementTranslationClient.shared.setLanguage(langCode);
+    await RewindTranslationClient.shared.setAppLocale(langCode);
     _notify();
   }
 

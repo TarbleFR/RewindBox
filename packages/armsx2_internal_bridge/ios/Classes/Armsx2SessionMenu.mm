@@ -1,5 +1,6 @@
 #import <neo_cheat_catalog/NeoUnifiedCheatList.h>
 #import "Armsx2SessionMenu.h"
+#import <rewind_translation/RewindTranslation.h>
 #import "ARMSX2Orientation.h"
 #include "ARMSX2ManualCheatEditor.h"
 #include "NeoUnifiedNativeImport.h"
@@ -165,8 +166,12 @@ static UINavigationBarAppearance* ARMSX2MenuNavigationAppearance(void) {
 }
 
 - (NSArray<NSString*>*)rootKeys {
-  return @[@"graphics", @"cheats", @"controls", @"touchControls",
-           @"save", @"load", @"resume", @"quit"];
+  NSMutableArray<NSString*>* keys = [NSMutableArray arrayWithArray:@[
+    @"graphics", @"cheats", @"controls", @"touchControls",
+  ]];
+  if (self.makeTranslationSettings) [keys addObject:@"translation"];
+  [keys addObjectsFromArray:@[@"save", @"load", @"resume", @"quit"]];
+  return keys;
 }
 
 - (NSString*)touchText:(NSString*)key {
@@ -433,6 +438,8 @@ static UINavigationBarAppearance* ARMSX2MenuNavigationAppearance(void) {
   child.performPatchCommand = self.performPatchCommand;
   child.patches = self.patches;
   child.textureHost = self.textureHost;
+  child.makeTranslationSettings = self.makeTranslationSettings;
+  child.readTranslationSummary = self.readTranslationSummary;
   child.resumeGame = self.resumeGame;
   child.quitGame = self.quitGame;
   return child;
@@ -608,6 +615,7 @@ static UINavigationBarAppearance* ARMSX2MenuNavigationAppearance(void) {
       @"cheats": ARMSX2MenuText(@"Compatibility / Cheats", @"Hacks / Cheats"),
       @"controls": ARMSX2MenuText(@"Controls", @"Commandes"),
       @"touchControls": [self touchText:@"touchControls"],
+      @"translation": RBTranslationMenuTitle(self.localeIdentifier),
       @"save": ARMSX2MenuText(@"Save State", @"Sauvegarder un état"),
       @"load": ARMSX2MenuText(@"Load State", @"Charger un état"),
       @"resume": ARMSX2MenuText(@"Resume Game", @"Reprendre le jeu"),
@@ -618,6 +626,7 @@ static UINavigationBarAppearance* ARMSX2MenuNavigationAppearance(void) {
       @"cheats": @"wrench.and.screwdriver",
       @"controls": @"gamecontroller",
       @"touchControls": @"hand.tap",
+      @"translation": @"translate",
       @"save": @"square.and.arrow.down",
       @"load": @"square.and.arrow.up",
       @"resume": @"play.fill",
@@ -630,6 +639,10 @@ static UINavigationBarAppearance* ARMSX2MenuNavigationAppearance(void) {
     if ([key isEqual:@"touchControls"]) {
       cell.detailTextLabel.text = [self touchText:@"touchControlsDetail"];
       cell.accessibilityIdentifier = @"armsx2.menu.touchControls";
+    }
+    if ([key isEqual:@"translation"]) {
+      cell.detailTextLabel.text = self.readTranslationSummary ? self.readTranslationSummary() : nil;
+      cell.accessibilityIdentifier = @"armsx2.menu.autoTranslation";
     }
   } else if (self.page == ARMSX2MenuTouchControls) {
     if (row == 0) {
@@ -895,6 +908,9 @@ static UINavigationBarAppearance* ARMSX2MenuNavigationAppearance(void) {
     } else if ([key isEqual:@"touchControls"]) {
       [self.navigationController pushViewController:[self child:ARMSX2MenuTouchControls
           title:[self touchText:@"touchControls"]] animated:YES];
+    } else if ([key isEqual:@"translation"]) {
+      UIViewController* vc = self.makeTranslationSettings ? self.makeTranslationSettings() : nil;
+      if (vc) [self.navigationController pushViewController:vc animated:YES];
     } else if ([key isEqual:@"save"]) {
       [self.navigationController pushViewController:[self child:ARMSX2MenuSaveStates
           title:ARMSX2MenuText(@"Save State", @"Sauvegarder un état")] animated:YES];

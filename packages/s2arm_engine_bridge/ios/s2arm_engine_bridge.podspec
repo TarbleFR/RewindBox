@@ -17,9 +17,10 @@ See docs/s2arm-engine-bridge.md.
   # Only the Flutter-facing plugin header is public; the rest stay out of GeneratedPluginRegistrant.m.
   s.public_header_files = 'Classes/S2ArmEngineBridgePlugin.h'
   s.dependency 'Flutter'
+  s.dependency 'rewind_translation'
   s.platform = :ios, '18.0'
   s.ios.deployment_target = '18.0'
-  s.frameworks = 'Foundation', 'UIKit', 'Security'
+  s.frameworks = 'Foundation', 'UIKit', 'Security', 'Metal'
   # rb_s2arm_* come from S2ArmPrepare.xcframework and the s2a_rb_guest_* entry points from S2ArmEngine.framework. Neither is
   # in Git (nothing of S2Arm lives in this repo): the delivery supplies both from their pinned producer runs
   # (build-utils/s2arm/engine-pin.json, docs/s2arm-engine-bridge.md).
