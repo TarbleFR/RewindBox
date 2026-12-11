@@ -224,6 +224,7 @@ from adapt_unified_demote_unmap_inline_spirv_prepo_and_flat_hashtable import (  
 )
 from adapt_lazy_dedup_templates_4way_persist_vb_elision_and_readahead import BASELINE as P909_LOT43  # noqa: E402
 from adapt_set2_array_persist_pool_stability_lazy_rebind_and_syncmap import BASELINE as P910_LOT44  # noqa: E402
+from adapt_bufferview_split_dynamic_persist_used_mask_and_state_elision import BASELINE as P911_LOT45  # noqa: E402
 from adapt_array_delta_invalidated import BASELINE as C697_ARRAY_DELTA_INVALIDATED  # noqa: E402
 from adapt_pipeline_cache_background import BASELINE as C697_PIPELINE_CACHE_BACKGROUND  # noqa: E402
 from adapt_sync_wait_attribution import BASELINE as C699_SYNC_WAIT_ATTRIBUTION  # noqa: E402
@@ -746,7 +747,13 @@ CHANGES = (set(ARRAY_NAMES) | set(DMA_NAMES) | set(HOST_NAMES) | set(QUEUE_NAMES
            # lazy draw-time Index/Vertex Rebind + O(1) BufferHolder mirror bounds (D25),
            # bounded 8-entry TextureBuffer VkBufferView cache + exact StorageVersion dirty elision (D26),
            # and multi-segment Set 0 stackalloc streaming fast path + waiter-gated SyncMap.AssignSync (D27).
-           set(P910_LOT44))
+           set(P910_LOT44) |
+           # Lot 45 (adapt_bufferview_split_dynamic_persist_used_mask_and_state_elision):
+           # Split BufferTexture/BufferImage GlobalStorageVersion (P0), dynamic PersistentSetCache growth
+           # (<=4 KiB initial -> <=64 KiB/128-slot hot) + adaptive rollover pools + 25s deviceShort idle trim (B18),
+           # per-binding UsedMask O(1) descriptor elision + stage-only texture/image no-dirty (D28),
+           # and same-array stage fast path + PipelineBase SignalGraphicsStateChange elision (D29).
+           set(P911_LOT45))
 # Receipts of the delivered Core that were current proofs and declare a changed file: each is rerun.
 CORE87 = 'historical-b99e754d/historical-1f12796c/historical-ae78b4be/historical-ada4058/historical-1630/historical-827f/historical-e714/historical-core87/'
 RERUN = {'bindless-array-delta-checks.json', 'fragmented-reads-checks.json', 'performance-diagnostics-checks.json',
@@ -1598,7 +1605,12 @@ if not args.helpers_only:
                                                      # + <=128/<=512 pools, Axis D25 lazy Rebind + O(1) mirror bounds,
                                                      # Axis D26 TextureBuffer view cache + StorageVersion elision,
                                                      # Axis D27 multi-segment Set 0 stackalloc + waiter-gated SyncMap).
-                                                     'build-utils/melonx/adapt_set2_array_persist_pool_stability_lazy_rebind_and_syncmap.py'} and
+                                                     'build-utils/melonx/adapt_set2_array_persist_pool_stability_lazy_rebind_and_syncmap.py',
+                                                     # Lot 45 (P0 split BufferView version, Axis B18 dynamic
+                                                     # PersistentSetCache + adaptive rollover pools + 25s idle trim,
+                                                     # Axis D28 UsedMask O(1) elision + stage-only no-dirty,
+                                                     # Axis D29 same-array stage fast path + PipelineBase state elision).
+                                                     'build-utils/melonx/adapt_bufferview_split_dynamic_persist_used_mask_and_state_elision.py'} and
           set(frozen['changedPreparationInputs']) == {'build-utils/melonx/prepare_embedded.py', 'build-utils/melonx/adapt_bindless_array_deltas.py',
                                                        # Core 654: the collector's gcEvent lines.
                                                        'native/melonx/EmbeddedPerformanceDiagnostics.cs',
@@ -1795,7 +1807,8 @@ if not args.helpers_only:
     # adapt_unified_demote_unmap_inline_spirv_prepo_and_flat_hashtable joins them (369); HorizonStatic.cs and PrepoService.cs join the prepared members (290).
     # adapt_lazy_dedup_templates_4way_persist_vb_elision_and_readahead joins them (370); all eight files are members already (290).
     # adapt_set2_array_persist_pool_stability_lazy_rebind_and_syncmap joins them (371); all ten files are members already (290).
-    check(len(frozen['preparationInputs']) == 371 and len(frozen['preparedMembers']) == 290, 'Wrong final composition')
+    # adapt_bufferview_split_dynamic_persist_used_mask_and_state_elision joins them (372); all six files are members already (290).
+    check(len(frozen['preparationInputs']) == 372 and len(frozen['preparedMembers']) == 290, 'Wrong final composition')
     for gate in frozen['gates']:
         check(gate['arguments'] == ARGS, 'Gate does not compile final source: ' + gate['name'])
         check(bool(gate['assertions']) and bool(gate['requiredPostimages']) and gate['assertions'].get('physicalDeviceTested', False) is False and
