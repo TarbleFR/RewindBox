@@ -8,11 +8,19 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 BOOL AzaharMetalJitHostHasGetTaskAllow(void);
 BOOL AzaharMetalJitHostIsDebugged(void);
 BOOL AzaharMetalJitHostHasLiveDebugger(void);
 BOOL AzaharMetalJitRequiresCoreHandshake(void);
 NSString *_Nullable AzaharMetalJitFindHelperBundleIdentifier(void);
+
+#ifdef __cplusplus
+}
+#endif
 
 @interface AzaharMetalJitSession : NSObject
 
