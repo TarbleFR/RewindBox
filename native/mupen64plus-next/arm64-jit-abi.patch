@@ -3565,30 +3565,44 @@ index ffbcde6..184e7e9 100644
  
  class DummyBlitFramebuffers: public BlitFramebuffers
 diff --git a/GLideN64/src/Graphics/OpenGLContext/opengl_CachedFunctions.cpp b/GLideN64/src/Graphics/OpenGLContext/opengl_CachedFunctions.cpp
-index e539e90..fdcddc4 100644
+index e539e90..f9d445f 100644
 --- a/GLideN64/src/Graphics/OpenGLContext/opengl_CachedFunctions.cpp
 +++ b/GLideN64/src/Graphics/OpenGLContext/opengl_CachedFunctions.cpp
-@@ -94,8 +94,32 @@ u32 CachedEnable::get()
+@@ -93,9 +93,48 @@ u32 CachedEnable::get()
+ 
  /*---------------CachedBindFramebuffer-------------*/
  
++CachedBindFramebuffer::CachedBindFramebuffer()
++: m_drawValid(false)
++, m_readValid(false)
++{
++}
++
  void CachedBindFramebuffer::bind(graphics::Parameter _target, graphics::ObjectHandle _name) {
 -	if (update(_target, _name))
 -		glBindFramebuffer(GLenum(_target), GLuint(_name));
 +	const GLenum target = GLenum(_target);
 +#ifdef CACHED_USE_CACHE2
 +	if (target == GL_DRAW_FRAMEBUFFER) {
-+		if (m_drawFbo == _name)
++		if (m_drawValid && m_drawFbo == _name)
 +			return;
 +		m_drawFbo = _name;
++		m_drawValid = true;
 +	} else if (target == GL_READ_FRAMEBUFFER) {
-+		if (m_readFbo == _name)
++		if (m_readValid && m_readFbo == _name)
 +			return;
 +		m_readFbo = _name;
++		m_readValid = true;
 +	} else if (target == GL_FRAMEBUFFER) {
-+		if (m_drawFbo == _name && m_readFbo == _name)
++		if (m_drawValid && m_readValid && m_drawFbo == _name && m_readFbo == _name)
 +			return;
 +		m_drawFbo = _name;
 +		m_readFbo = _name;
++		m_drawValid = true;
++		m_readValid = true;
++	} else {
++		m_drawValid = false;
++		m_readValid = false;
 +	}
 +#else
 +	(void)target;
@@ -3600,10 +3614,12 @@ index e539e90..fdcddc4 100644
 +{
 +	m_drawFbo.reset();
 +	m_readFbo.reset();
++	m_drawValid = false;
++	m_readValid = false;
  }
  
  /*---------------CachedBindRenderbuffer-------------*/
-@@ -114,12 +138,59 @@ void CachedBindBuffer::bind(graphics::Parameter _target, graphics::ObjectHandle
+@@ -114,12 +153,59 @@ void CachedBindBuffer::bind(graphics::Parameter _target, graphics::ObjectHandle
  
  /*---------------CachedBindTexture-------------*/
  
@@ -3667,10 +3683,10 @@ index e539e90..fdcddc4 100644
  
  /*---------------CachedCullFace-------------*/
 diff --git a/GLideN64/src/Graphics/OpenGLContext/opengl_CachedFunctions.h b/GLideN64/src/Graphics/OpenGLContext/opengl_CachedFunctions.h
-index 12e1aa9..25b95e0 100644
+index 12e1aa9..fecb457 100644
 --- a/GLideN64/src/Graphics/OpenGLContext/opengl_CachedFunctions.h
 +++ b/GLideN64/src/Graphics/OpenGLContext/opengl_CachedFunctions.h
-@@ -110,10 +110,15 @@ namespace opengl {
+@@ -110,10 +110,18 @@ namespace opengl {
  	};
  
  
@@ -3678,16 +3694,19 @@ index 12e1aa9..25b95e0 100644
 +	class CachedBindFramebuffer
  	{
  	public:
++		CachedBindFramebuffer();
  		void bind(graphics::Parameter _target, graphics::ObjectHandle _name);
 +		void reset();
 +
 +	private:
 +		graphics::ObjectHandle m_drawFbo;
 +		graphics::ObjectHandle m_readFbo;
++		bool m_drawValid;
++		bool m_readValid;
  	};
  
  	class CachedBindRenderbuffer : public Cached2<graphics::Parameter, graphics::ObjectHandle>
-@@ -128,10 +133,22 @@ namespace opengl {
+@@ -128,10 +136,22 @@ namespace opengl {
  		void bind(graphics::Parameter _target, graphics::ObjectHandle _name);
  	};
  
@@ -4176,7 +4195,7 @@ index 2f344f7..ea036cf 100644
  
  private:
 diff --git a/GLideN64/src/SoftwareRender.cpp b/GLideN64/src/SoftwareRender.cpp
-index ae6ada6..b29701f 100644
+index ae6ada6..53d99e4 100644
 --- a/GLideN64/src/SoftwareRender.cpp
 +++ b/GLideN64/src/SoftwareRender.cpp
 @@ -1,4 +1,5 @@
@@ -4493,7 +4512,7 @@ index ae6ada6..b29701f 100644
 +			triParams.elementsType = graphics::datatype::UNSIGNED_SHORT;
 +			triParams.verticesCount = static_cast<u32>(elemFastMax) + 1u;
 +			triParams.elementsCount = elemFastCount;
-+			triParams.vertices = _pVertices;
++			triParams.vertices = const_cast<SPVertex*>(_pVertices);
 +			triParams.elements = elemFast;
 +			gfxContext.drawTriangles(triParams);
 +		}
