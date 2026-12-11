@@ -1842,7 +1842,7 @@ def patch_metal_modernization(root: Path) -> None:
           '        Util::ToAbstract([layer pixelFormat]) == AbstractTextureFormat::Undefined ?\n'
           '            MTLPixelFormatBGRA8Unorm :\n'
           '            MTLPixelFormatInvalid;\n'
-          '    ConfigureLayer(layer, adapter, init_fmt, CGSizeZero);\n\n'
+          '    ConfigureLayer(layer, adapter, init_fmt, CGSizeMake(0.0, 0.0));\n\n'
           '    ObjectCache::Initialize(std::move(adapter));\n'
           '    if (g_object_cache)\n'
           '      g_object_cache->InitializeBinaryArchive(SConfig::GetInstance().GetGameID());',
