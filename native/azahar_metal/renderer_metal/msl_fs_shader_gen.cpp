@@ -478,7 +478,7 @@ private:
         u8 alpha_tex_mask = 0;
 
         for (u32 i = 0; i < config.texture.tev_stages.size(); ++i) {
-            const auto& stage = config.texture.tev_stages[i];
+            const TexturingRegs::TevStageConfig stage = config.texture.tev_stages[i];
             if (stage.color_op == Op::Dot3_RGBA) {
                 early_ok = false;
             }
@@ -1398,7 +1398,7 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
                    "    half early_alpha_next_buf = half(fs.tev_combiner_buffer_color.a);\n";
         }
         for (u32 i = 0; i < config.texture.tev_stages.size(); ++i) {
-            const auto& stage = config.texture.tev_stages[i];
+            const TexturingRegs::TevStageConfig stage = config.texture.tev_stages[i];
             if (!IsPassThroughAlphaStage(stage, i)) {
                 const u32 n = TevOpOperandCount(stage.alpha_op);
                 out += "    {\n        half _a1 = ";
