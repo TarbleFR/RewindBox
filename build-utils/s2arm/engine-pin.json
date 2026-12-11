@@ -1,20 +1,20 @@
 {
   "status": "verified",
-  "packagedFingerprint": "8fe5f8daf28a7e8af2ba900207c9319c1f100d79dffaa3fd6e9b7ba4ac7aa435",
+  "packagedFingerprint": "13b42e01651f64140f9a3fd06675c66ab4573135b73f7297f61bde9c19845bc7",
   "producers": {
     "engine": {
-      "run": 48683581378,
+      "run": 48786943054,
       "attempt": 1,
-      "artifact": 16472649013,
-      "name": "s2arm-engine-framework-a8566569cb8bb593b0f1cb118cd08117706d5d59",
-      "bytes": 25798860,
-      "sha256": "e652983f82ffd838981a953ba605c4b6dd0533867902b6d174e257c12288c065",
-      "headSha": "a8566569cb8bb593b0f1cb118cd08117706d5d59",
+      "artifact": 16525130838,
+      "name": "s2arm-engine-framework-d81a615cf8b58ac85af6122c2ba21824895afc33",
+      "bytes": 25795538,
+      "sha256": "0a82781c398bb875620422fa46e256e5f1248fcda4ae9d8d4052f8ab9c4cb7f6",
+      "headSha": "d81a615cf8b58ac85af6122c2ba21824895afc33",
       "headBranch": "Claude",
-      "expiresAt": "2027-01-10T00:52:33Z",
+      "expiresAt": "2027-01-10T13:10:04Z",
       "members": {
-        "S2ArmEngine.framework.zip": "9a95cf7793fc37b3b297038d05a0280205e025adf3ae901e6a530bb0ba60f6a5",
-        "NS2Pro.framework.zip": "f20b306352371effaa84f45421e2341cad3defb44fb4dfd668b9d6290fa5e1ea"
+        "S2ArmEngine.framework.zip": "fc777c205c3c263de7b2c2632e345fa51d653b01abab95415fad4e6ab5425cc2",
+        "NS2Pro.framework.zip": "741e05e36884b9ed5672f2457d71bc1404a933c7863f8a25c34e386c34ae2c57"
       },
       "unpack": [
         "S2ArmEngine.framework.zip",
@@ -59,7 +59,7 @@
     }
   },
   "zips": {
-    "engine": "e652983f82ffd838981a953ba605c4b6dd0533867902b6d174e257c12288c065",
+    "engine": "0a82781c398bb875620422fa46e256e5f1248fcda4ae9d8d4052f8ab9c4cb7f6",
     "prepare": "272aad12a61c0431ee02762acfc325709fb8569bfd44036d32d7a7e25ea4fde3",
     "sysdata": "802072525439f3404d52fea45cecf1a8418ea3f33efe3f03eb2d79aff4d5f7f0"
   },
@@ -106,9 +106,9 @@
       "bytes": 13
     },
     "S2ArmEngine.framework/S2ArmEngine": {
-      "sha256": "f414eeb88fad6912e9bcbc4c39be4899cfe1c7d8f60365cedaa79e159cea4aed",
-      "bytes": 117035440,
-      "fingerprint": "8fe5f8daf28a7e8af2ba900207c9319c1f100d79dffaa3fd6e9b7ba4ac7aa435"
+      "sha256": "9cafe12d11c2e11a1e9ce1fbb3cea9cccfe4c6f0959fa78a9dd2a15373a3d8dd",
+      "bytes": 117035368,
+      "fingerprint": "13b42e01651f64140f9a3fd06675c66ab4573135b73f7297f61bde9c19845bc7"
     },
     "S2ArmEngine.framework/S2ArmShaderXfp.txt": {
       "sha256": "ff27ab24225d19bbaccc9c542807f476e6aa0e04f614bd4e2dbc9f27914b1cb3",
@@ -145,9 +145,9 @@
   },
   "identity": {
     "sourceIdentity": {
-      "run": 48683581378,
+      "run": 48786943054,
       "attempt": 1,
-      "head_sha": "a8566569cb8bb593b0f1cb118cd08117706d5d59",
+      "head_sha": "d81a615cf8b58ac85af6122c2ba21824895afc33",
       "s2arm_commit": "6b6a571553f7a687af46e03e2cdbf8ef4d77f335",
       "xcode": "Xcode 26.6",
       "patches": [
@@ -1726,11 +1726,15 @@
         {
           "name": "0396-dlss-m3-bridge-idle-prewarm-alloc16-split-rt-and-view-scope.patch",
           "sha256": "29d4874aa51e209481c73f6d34c5b9b894d9d927dd50656ee4c20ed111587e67"
+        },
+        {
+          "name": "0397-stabilize-baseline-fix-nvprog-crash-restore-rt-and-shader-qos.patch",
+          "sha256": "86ff128db534b8ea9d7001838ccb1a8cd80b88f184cccbcf3a56f0d4d0d0d1f2"
         }
       ],
       "files": {
-        "S2ArmEngine.framework.zip": "9a95cf7793fc37b3b297038d05a0280205e025adf3ae901e6a530bb0ba60f6a5",
-        "NS2Pro.framework.zip": "f20b306352371effaa84f45421e2341cad3defb44fb4dfd668b9d6290fa5e1ea"
+        "S2ArmEngine.framework.zip": "fc777c205c3c263de7b2c2632e345fa51d653b01abab95415fad4e6ab5425cc2",
+        "NS2Pro.framework.zip": "741e05e36884b9ed5672f2457d71bc1404a933c7863f8a25c34e386c34ae2c57"
       },
       "licenses": {
         "manifest": "licenses/license-sources.json",
