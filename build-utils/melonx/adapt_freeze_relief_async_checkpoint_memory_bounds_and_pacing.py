@@ -694,7 +694,7 @@ BC_TRIM_OLD = """            ulong target = level switch
             }"""
 
 BC_TRIM_NEW = """            bool coldOnly = !byCapacity && HostMemoryBudget.AvailableBytes >= DeviceShortOnlyHeadroomBytes;
-            int device = HostMemoryBudget.DeviceAvailablePercent;
+            int device = Ryujinx.Memory.HostMemoryBudget.DeviceAvailablePercent;
             bool tightCold = coldOnly && device >= 0 && device <= 10;
 
             ulong target = level switch
@@ -756,7 +756,7 @@ TBAC_LRU_NEW = """        private void RemoveLeastUsedEntries()
             bool removedAny = false;
             // RewindBox (adapt_freeze_relief_async_checkpoint_memory_bounds_and_pacing): tighten departed-zone
             // buffer-backed bindless array retention under <= 10% device RAM so unused textures drop memberships sooner.
-            int device = HostMemoryBudget.DeviceAvailablePercent;
+            int device = Ryujinx.Memory.HostMemoryBudget.DeviceAvailablePercent;
             bool tightDevice = device >= 0 && device <= 10;
             int maxEntries = tightDevice ? 512 : MaxLruEntries;
             int minDelta = tightDevice ? 40000 : MinDeltaForRemoval;
