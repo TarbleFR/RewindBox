@@ -1,20 +1,20 @@
 {
   "status": "verified",
-  "packagedFingerprint": "dd16f3e440b15d423d1c83a5a996748bcda0387693cf23b9659d1c268530e177",
+  "packagedFingerprint": "8fe5f8daf28a7e8af2ba900207c9319c1f100d79dffaa3fd6e9b7ba4ac7aa435",
   "producers": {
     "engine": {
-      "run": 48650411587,
+      "run": 48683581378,
       "attempt": 1,
-      "artifact": 16458472849,
-      "name": "s2arm-engine-framework-909654ed87264a91157df053634da7d90cace298",
-      "bytes": 25795242,
-      "sha256": "f86246ead8074c63cd0befc2270e33361e7fbcbe6d59393f3da41e72becfca90",
-      "headSha": "909654ed87264a91157df053634da7d90cace298",
+      "artifact": 16472649013,
+      "name": "s2arm-engine-framework-a8566569cb8bb593b0f1cb118cd08117706d5d59",
+      "bytes": 25798860,
+      "sha256": "e652983f82ffd838981a953ba605c4b6dd0533867902b6d174e257c12288c065",
+      "headSha": "a8566569cb8bb593b0f1cb118cd08117706d5d59",
       "headBranch": "Claude",
-      "expiresAt": "2027-01-09T21:35:35Z",
+      "expiresAt": "2027-01-10T00:52:33Z",
       "members": {
-        "S2ArmEngine.framework.zip": "5a7a20912e220b57ea37580aaf869cf636d6d2e7135fc639874c31cfb6b2ed05",
-        "NS2Pro.framework.zip": "b8dee220bd9bef8d44caed1f280d1161325166279dd15215f0dc10c0161e3101"
+        "S2ArmEngine.framework.zip": "9a95cf7793fc37b3b297038d05a0280205e025adf3ae901e6a530bb0ba60f6a5",
+        "NS2Pro.framework.zip": "f20b306352371effaa84f45421e2341cad3defb44fb4dfd668b9d6290fa5e1ea"
       },
       "unpack": [
         "S2ArmEngine.framework.zip",
@@ -59,7 +59,7 @@
     }
   },
   "zips": {
-    "engine": "f86246ead8074c63cd0befc2270e33361e7fbcbe6d59393f3da41e72becfca90",
+    "engine": "e652983f82ffd838981a953ba605c4b6dd0533867902b6d174e257c12288c065",
     "prepare": "272aad12a61c0431ee02762acfc325709fb8569bfd44036d32d7a7e25ea4fde3",
     "sysdata": "802072525439f3404d52fea45cecf1a8418ea3f33efe3f03eb2d79aff4d5f7f0"
   },
@@ -106,9 +106,9 @@
       "bytes": 13
     },
     "S2ArmEngine.framework/S2ArmEngine": {
-      "sha256": "f258c43c2ed27b6afe0218d66eb711913908641ea71f2a8b8609c9b7efd251f4",
-      "bytes": 117017816,
-      "fingerprint": "dd16f3e440b15d423d1c83a5a996748bcda0387693cf23b9659d1c268530e177"
+      "sha256": "f414eeb88fad6912e9bcbc4c39be4899cfe1c7d8f60365cedaa79e159cea4aed",
+      "bytes": 117035440,
+      "fingerprint": "8fe5f8daf28a7e8af2ba900207c9319c1f100d79dffaa3fd6e9b7ba4ac7aa435"
     },
     "S2ArmEngine.framework/S2ArmShaderXfp.txt": {
       "sha256": "ff27ab24225d19bbaccc9c542807f476e6aa0e04f614bd4e2dbc9f27914b1cb3",
@@ -145,9 +145,9 @@
   },
   "identity": {
     "sourceIdentity": {
-      "run": 48650411587,
+      "run": 48683581378,
       "attempt": 1,
-      "head_sha": "909654ed87264a91157df053634da7d90cace298",
+      "head_sha": "a8566569cb8bb593b0f1cb118cd08117706d5d59",
       "s2arm_commit": "6b6a571553f7a687af46e03e2cdbf8ef4d77f335",
       "xcode": "Xcode 26.6",
       "patches": [
@@ -1722,11 +1722,15 @@
         {
           "name": "0395-ios-mtl4-dlss-spatial-gov-initial-probe-and-bounded-msl-burst.patch",
           "sha256": "89438ad6a203247dbdb97c8fe406bdb52422951cbf14f866ad4e8b7b912cac21"
+        },
+        {
+          "name": "0396-dlss-m3-bridge-idle-prewarm-alloc16-split-rt-and-view-scope.patch",
+          "sha256": "29d4874aa51e209481c73f6d34c5b9b894d9d927dd50656ee4c20ed111587e67"
         }
       ],
       "files": {
-        "S2ArmEngine.framework.zip": "5a7a20912e220b57ea37580aaf869cf636d6d2e7135fc639874c31cfb6b2ed05",
-        "NS2Pro.framework.zip": "b8dee220bd9bef8d44caed1f280d1161325166279dd15215f0dc10c0161e3101"
+        "S2ArmEngine.framework.zip": "9a95cf7793fc37b3b297038d05a0280205e025adf3ae901e6a530bb0ba60f6a5",
+        "NS2Pro.framework.zip": "f20b306352371effaa84f45421e2341cad3defb44fb4dfd668b9d6290fa5e1ea"
       },
       "licenses": {
         "manifest": "licenses/license-sources.json",
