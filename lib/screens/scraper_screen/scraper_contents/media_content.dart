@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:neostation/l10n/app_locale.dart';
 import 'package:neostation/l10n/game_box_locale.dart';
+import 'package:neostation/l10n/physical_media_locale.dart';
 import 'package:flutter_localization/flutter_localization.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
 
@@ -38,6 +39,9 @@ class MediaContentState extends State<MediaContent> {
     'manuel',
     // Back, spine and support of the 3D boxes (docs/game-box-3d.md § 5).
     'boxFaces',
+    // Original physical media scan (cartridge, card, CD, DVD, mini-DVD,
+    // GD-ROM, UMD) via ScreenScraper (`support-2D`).
+    'support-2D',
   ];
 
   /// Number of media rows, for the screen's gamepad navigation.
@@ -97,6 +101,11 @@ class MediaContentState extends State<MediaContent> {
         return AppLocale.manual.getString(context);
       case 'boxFaces':
         return GameBoxLocale.text(context, GameBoxLocale.scrapeBoxFaces);
+      case 'support-2D':
+        return PhysicalMediaLocale.text(
+          context,
+          PhysicalMediaLocale.scrapeSupport,
+        );
       default:
         return key;
     }
@@ -118,6 +127,11 @@ class MediaContentState extends State<MediaContent> {
         return AppLocale.scrapeManualDesc.getString(context);
       case 'boxFaces':
         return GameBoxLocale.text(context, GameBoxLocale.scrapeBoxFacesDesc);
+      case 'support-2D':
+        return PhysicalMediaLocale.text(
+          context,
+          PhysicalMediaLocale.scrapeSupportDesc,
+        );
       default:
         return '';
     }

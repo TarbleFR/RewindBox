@@ -53,7 +53,10 @@ abstract final class PhysicalMediaLocale {
   static const String provenanceSource = 'provenanceSource';
   static const String provenanceLicense = 'provenanceLicense';
   static const String provenanceCustomPreserved = 'provenanceCustomPreserved';
-  static const String provenanceGenericFallback = 'provenanceGenericFallback';
+  static const String provenanceNotScraped = 'provenanceNotScraped';
+  static const String scrapeSupport = 'scrapeSupport';
+  static const String scrapeSupportDesc = 'scrapeSupportDesc';
+  static const String notScrapedBadge = 'notScrapedBadge';
 
   static const String matchUserCustom = 'matchUserCustom';
   static const String matchHash = 'matchHash';
@@ -92,8 +95,12 @@ abstract final class PhysicalMediaLocale {
       'provenanceSource': 'Visual source',
       'provenanceLicense': 'Reuse terms',
       'provenanceCustomPreserved': 'Custom user artwork preserved.',
-      'provenanceGenericFallback':
-          'Generic console-faithful medium (no authorized scan matched).',
+      'provenanceNotScraped':
+          'No scraped media yet. Enable “Original Media” in Scraper › Media (ScreenScraper).',
+      'scrapeSupport': 'Original Media',
+      'scrapeSupportDesc':
+          'Original cartridge, game card, CD, DVD, mini-DVD, GD-ROM or UMD scan from ScreenScraper',
+      'notScrapedBadge': 'Not scraped',
       'matchUserCustom': 'User custom image',
       'matchHash': 'File checksum (No-Intro / Redump)',
       'matchSerial': 'Serial / Product ID',
@@ -129,8 +136,12 @@ abstract final class PhysicalMediaLocale {
       'provenanceSource': 'Source visuelle',
       'provenanceLicense': 'Conditions de réutilisation',
       'provenanceCustomPreserved': 'Image personnalisée par l’utilisateur préservée.',
-      'provenanceGenericFallback':
-          'Support générique fidèle à la console (aucun visuel autorisé correspondant).',
+      'provenanceNotScraped':
+          'Aucun support scrapé. Activez « Support d’origine » dans Scraper › Médias (ScreenScraper).',
+      'scrapeSupport': 'Support d’origine',
+      'scrapeSupportDesc':
+          'Cartouche, carte de jeu, CD, DVD, mini-DVD, GD-ROM ou UMD d’origine via ScreenScraper',
+      'notScrapedBadge': 'Non scrapé',
       'matchUserCustom': 'Image personnalisée utilisateur',
       'matchHash': 'Empreinte / Hash (No-Intro / Redump)',
       'matchSerial': 'Numéro de série / Code produit',
@@ -166,8 +177,12 @@ abstract final class PhysicalMediaLocale {
       'provenanceSource': 'Bildquelle',
       'provenanceLicense': 'Nutzungsbedingungen',
       'provenanceCustomPreserved': 'Eigene Grafik bleibt erhalten.',
-      'provenanceGenericFallback':
-          'Generisches konsolentreues Medium (kein freigegebener Scan gefunden).',
+      'provenanceNotScraped':
+          'Noch kein Medium gescrapt. Aktivieren Sie „Originalmedium“ unter Scraper › Medien (ScreenScraper).',
+      'scrapeSupport': 'Originalmedium',
+      'scrapeSupportDesc':
+          'Original-Modul, Spielkarte, CD, DVD, Mini-DVD, GD-ROM oder UMD über ScreenScraper',
+      'notScrapedBadge': 'Nicht gescrapt',
       'matchUserCustom': 'Benutzerdefiniertes Bild',
       'matchHash': 'Prüfsumme (No-Intro / Redump)',
       'matchSerial': 'Seriennummer / Produktcode',
@@ -203,8 +218,12 @@ abstract final class PhysicalMediaLocale {
       'provenanceSource': 'Fuente visual',
       'provenanceLicense': 'Condiciones de uso',
       'provenanceCustomPreserved': 'Imagen personalizada del usuario conservada.',
-      'provenanceGenericFallback':
-          'Soporte genérico fiel a la consola (sin escaneo autorizado).',
+      'provenanceNotScraped':
+          'Sin soporte scrapeado todavía. Activa «Soporte original» en Scraper › Medios (ScreenScraper).',
+      'scrapeSupport': 'Soporte original',
+      'scrapeSupportDesc':
+          'Cartucho, tarjeta de juego, CD, DVD, mini-DVD, GD-ROM o UMD original desde ScreenScraper',
+      'notScrapedBadge': 'Sin scrapear',
       'matchUserCustom': 'Imagen personalizada',
       'matchHash': 'Hash / Suma de verificación',
       'matchSerial': 'Número de serie / ID de producto',
@@ -240,8 +259,12 @@ abstract final class PhysicalMediaLocale {
       'provenanceSource': 'Fonte visiva',
       'provenanceLicense': 'Condizioni di riutilizzo',
       'provenanceCustomPreserved': 'Immagine personalizzata conservata.',
-      'provenanceGenericFallback':
-          'Supporto generico fedele alla console (nessuna scansione autorizzata).',
+      'provenanceNotScraped':
+          'Nessun supporto scaricato. Attiva «Supporto originale» in Scraper › Media (ScreenScraper).',
+      'scrapeSupport': 'Supporto originale',
+      'scrapeSupportDesc':
+          'Cartuccia, scheda di gioco, CD, DVD, mini-DVD, GD-ROM o UMD originale da ScreenScraper',
+      'notScrapedBadge': 'Non scaricato',
       'matchUserCustom': 'Immagine personalizzata',
       'matchHash': 'Hash (No-Intro / Redump)',
       'matchSerial': 'Seriale / Codice prodotto',
@@ -277,8 +300,12 @@ abstract final class PhysicalMediaLocale {
       'provenanceSource': 'Fonte visual',
       'provenanceLicense': 'Condições de uso',
       'provenanceCustomPreserved': 'Imagem personalizada preservada.',
-      'provenanceGenericFallback':
-          'Mídia genérica fiel ao console (nenhuma arte autorizada encontrada).',
+      'provenanceNotScraped':
+          'Nenhuma mídia obtida ainda. Ative “Mídia original” em Scraper › Mídias (ScreenScraper).',
+      'scrapeSupport': 'Mídia original',
+      'scrapeSupportDesc':
+          'Cartucho, cartão de jogo, CD, DVD, mini-DVD, GD-ROM ou UMD original via ScreenScraper',
+      'notScrapedBadge': 'Não obtido',
       'matchUserCustom': 'Imagem personalizada',
       'matchHash': 'Hash (No-Intro / Redump)',
       'matchSerial': 'Número de série / ID',
@@ -314,8 +341,12 @@ abstract final class PhysicalMediaLocale {
       'provenanceSource': 'Источник изображения',
       'provenanceLicense': 'Условия использования',
       'provenanceCustomPreserved': 'Пользовательское изображение сохранено.',
-      'provenanceGenericFallback':
-          'Стандартный носитель консоли (подходящий скан не найден).',
+      'provenanceNotScraped':
+          'Носитель ещё не загружен. Включите «Оригинальный носитель» в Скрейпер › Медиа (ScreenScraper).',
+      'scrapeSupport': 'Оригинальный носитель',
+      'scrapeSupportDesc':
+          'Оригинальный картридж, игровая карта, CD, DVD, mini-DVD, GD-ROM или UMD из ScreenScraper',
+      'notScrapedBadge': 'Не загружено',
       'matchUserCustom': 'Пользовательское изображение',
       'matchHash': 'Хэш файла (No-Intro / Redump)',
       'matchSerial': 'Серийный номер / ID',
@@ -351,8 +382,12 @@ abstract final class PhysicalMediaLocale {
       'provenanceSource': 'Sumber gambar',
       'provenanceLicense': 'Ketentuan penggunaan',
       'provenanceCustomPreserved': 'Gambar khusus pengguna dipertahankan.',
-      'provenanceGenericFallback':
-          'Media generik sesuai konsol (tidak ada pindaian resmi cocok).',
+      'provenanceNotScraped':
+          'Belum ada media yang di-scrape. Aktifkan “Media asli” di Scraper › Media (ScreenScraper).',
+      'scrapeSupport': 'Media asli',
+      'scrapeSupportDesc':
+          'Kartrid, kartu game, CD, DVD, mini-DVD, GD-ROM, atau UMD asli dari ScreenScraper',
+      'notScrapedBadge': 'Belum di-scrape',
       'matchUserCustom': 'Gambar khusus pengguna',
       'matchHash': 'Hash berkas (No-Intro / Redump)',
       'matchSerial': 'Nomor seri / Kode produk',
@@ -388,7 +423,12 @@ abstract final class PhysicalMediaLocale {
       'provenanceSource': '画像ソース',
       'provenanceLicense': '利用条件',
       'provenanceCustomPreserved': 'ユーザーのカスタム画像を保持しています。',
-      'provenanceGenericFallback': 'コンソール固有の汎用メディア（一致するスキャンなし）。',
+      'provenanceNotScraped':
+          'メディア画像がまだ取得されていません。スクレーパー › メディアで「オリジナルメディア」を有効にしてください（ScreenScraper）。',
+      'scrapeSupport': 'オリジナルメディア',
+      'scrapeSupportDesc':
+          'ScreenScraper から取得するカートリッジ、ゲームカード、CD、DVD、ミニDVD、GD-ROM、UMD の実物画像',
+      'notScrapedBadge': '未取得',
       'matchUserCustom': 'ユーザーカスタム画像',
       'matchHash': 'ハッシュ (No-Intro / Redump)',
       'matchSerial': 'シリアル / 製品ID',
@@ -424,7 +464,12 @@ abstract final class PhysicalMediaLocale {
       'provenanceSource': '이미지 출처',
       'provenanceLicense': '재사용 조건',
       'provenanceCustomPreserved': '사용자 지정 이미지가 보존됩니다.',
-      'provenanceGenericFallback': '콘솔 기본 미디어(일치하는 스캔 없음).',
+      'provenanceNotScraped':
+          '스크랩된 미디어가 아직 없습니다. 스크래퍼 › 미디어에서 “원본 미디어”를 활성화하세요 (ScreenScraper).',
+      'scrapeSupport': '원본 미디어',
+      'scrapeSupportDesc':
+          'ScreenScraper에서 가져오는 원본 카트리지, 게임 카드, CD, DVD, 미니 DVD, GD-ROM 또는 UMD 스캔',
+      'notScrapedBadge': '미스크랩',
       'matchUserCustom': '사용자 지정 이미지',
       'matchHash': '파일 해시 (No-Intro / Redump)',
       'matchSerial': '시리얼 / 제품 ID',
@@ -460,7 +505,12 @@ abstract final class PhysicalMediaLocale {
       'provenanceSource': '图片来源',
       'provenanceLicense': '使用条款',
       'provenanceCustomPreserved': '已保留用户自定义图片。',
-      'provenanceGenericFallback': '主机通用实体样式（未匹配到授权扫描图）。',
+      'provenanceNotScraped':
+          '尚未刮削实体载体图片。请在刮削器 › 媒体中启用“原始载体”（ScreenScraper）。',
+      'scrapeSupport': '原始载体',
+      'scrapeSupportDesc':
+          '通过 ScreenScraper 获取原版卡带、游戏卡、CD、DVD、迷你 DVD、GD-ROM 或 UMD 扫描图',
+      'notScrapedBadge': '未刮削',
       'matchUserCustom': '用户自定义图片',
       'matchHash': '文件校验值 (No-Intro / Redump)',
       'matchSerial': '序列号 / 产品编号',
@@ -496,7 +546,12 @@ abstract final class PhysicalMediaLocale {
       'provenanceSource': '圖片來源',
       'provenanceLicense': '使用條款',
       'provenanceCustomPreserved': '已保留使用者自訂圖片。',
-      'provenanceGenericFallback': '主機通用實體樣式（未配對到授權掃描圖）。',
+      'provenanceNotScraped':
+          '尚未刮削實體載體圖片。請在刮削器 › 媒體中啟用「原始載體」（ScreenScraper）。',
+      'scrapeSupport': '原始載體',
+      'scrapeSupportDesc':
+          '透過 ScreenScraper 取得原版卡匣、遊戲卡、CD、DVD、迷你 DVD、GD-ROM 或 UMD 掃描圖',
+      'notScrapedBadge': '未刮削',
       'matchUserCustom': '使用者自訂圖片',
       'matchHash': '檔案雜湊值 (No-Intro / Redump)',
       'matchSerial': '序號 / 產品編號',

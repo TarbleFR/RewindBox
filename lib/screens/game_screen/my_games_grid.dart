@@ -370,7 +370,15 @@ class _GamesGridState extends State<GamesGrid> {
         fileProvider: widget.fileProvider,
         artworkVersion: widget.artworkVersion,
       );
-      return 1.0 / identity.mediumShape.aspectRatio.clamp(0.65, 1.55);
+      final supportPath = identity.supportImagePath;
+      if (supportPath != null) {
+        final size = _imageSizeCache[supportPath];
+        if (size != null && size.width > 0 && size.height > 0) {
+          return (size.height / size.width).clamp(0.65, 1.55);
+        }
+        return (1.0 / identity.mediumShape.aspectRatio).clamp(0.65, 1.55);
+      }
+      return 1.0;
     }
 
     // 1. From DB

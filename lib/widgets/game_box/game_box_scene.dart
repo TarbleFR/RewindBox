@@ -790,10 +790,10 @@ class GameBoxScene extends StatelessWidget {
 
   // Support -------------------------------------------------------------------
 
-  /// Resolved original physical medium for this box. Uses the game-specific
-  /// identity from [art] or [model] when available, and otherwise derives the
-  /// platform's authentic default physical medium from [PhysicalMediaCatalog]
-  /// so generic placeholder supports are always replaced inside game boxes.
+  /// Resolved original physical medium metadata for this box. Uses the
+  /// game-specific identity from [art] or [model] when available, and
+  /// otherwise derives the platform's medium metadata from
+  /// [PhysicalMediaCatalog] without introducing a synthetic visual source.
   PhysicalMediaIdentity? get _resolvedPhysicalMedia {
     if (_profile.support == GameBoxSupportKind.none) return null;
     final explicit = art.physicalMedia ?? model.physicalMedia;
@@ -801,9 +801,12 @@ class GameBoxScene extends StatelessWidget {
     if (!PhysicalMediaCatalog.hasProfile(_profile.id)) return null;
     final consoleProfile = PhysicalMediaCatalog.profileFor(_profile.id);
     if (consoleProfile.defaultMedium == PhysicalMediumKind.digital) return null;
-    final policy = PhysicalMediaSourceRegistry.policyOf(
-      PhysicalMediaSourceId.proceduralGeneric,
-    );
+    final hasSupportArt = art.support != null;
+    final policy = hasSupportArt
+        ? PhysicalMediaSourceRegistry.policyOf(
+            PhysicalMediaSourceId.screenScraper,
+          )
+        : null;
     return PhysicalMediaIdentity(
       consoleProfile: consoleProfile,
       consoleDisplayName: consoleProfile.displayName,
@@ -812,11 +815,10 @@ class GameBoxScene extends StatelessWidget {
       isDigitalOnly: false,
       editionLabel: consoleProfile.defaultMedium.shortBadge,
       provenance: PhysicalMediaProvenance(
-        sourceId: PhysicalMediaSourceId.proceduralGeneric,
+        sourceId: hasSupportArt ? PhysicalMediaSourceId.screenScraper : null,
         matchedBy: PhysicalMediaMatchBasis.platformDefault,
-        attribution: policy.attributionLine,
-        licenseSummary: policy.licenseSummary,
-        isGenericFallback: true,
+        attribution: policy?.attributionLine ?? '',
+        licenseSummary: policy?.licenseSummary ?? '',
       ),
     );
   }

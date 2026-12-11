@@ -51,8 +51,26 @@ class GameBoxBatch {
   ];
 
   /// The faces the scraper's media choices ask for: the cover with
-  /// "Box 2D", the back, spine and support with "Box faces".
+  /// "Box 2D", the back, spine and support with "Box faces", and the
+  /// original physical medium scan with "Original Media" (`support-2D`).
   static Set<GameBoxMediaKind> kindsOf(Iterable<String> enabledTypes) => {
+        if (enabledTypes.contains('box2D')) GameBoxMediaKind.front,
+        if (enabledTypes.contains('boxFaces')) ...const [
+          GameBoxMediaKind.back,
+          GameBoxMediaKind.spine,
+          GameBoxMediaKind.support,
+        ],
+        if (enabledTypes.contains('support-2D')) GameBoxMediaKind.support,
+      };
+
+  /// Subset of [kindsOf] that may also be completed by non-ScreenScraper
+  /// box sources (GameTDB / MobyGames). When the player enabled only
+  /// `support-2D` (without `boxFaces`), the original physical support comes
+  /// exclusively from ScreenScraper.
+  static Set<GameBoxMediaKind> extraSourceKindsOf(
+    Iterable<String> enabledTypes,
+  ) =>
+      {
         if (enabledTypes.contains('box2D')) GameBoxMediaKind.front,
         if (enabledTypes.contains('boxFaces')) ...const [
           GameBoxMediaKind.back,
@@ -120,6 +138,7 @@ class GameBoxBatch {
     GameBoxScreenScraperListing? screenScraperListing,
     bool askScreenScraper = false,
     bool extraSources = true,
+    Set<GameBoxMediaKind>? extraSourceKinds,
     GameBoxCancel? cancel,
     bool upgradeLanguage = false,
   }) async {
@@ -156,7 +175,12 @@ class GameBoxBatch {
         );
       }
 
-      Future<void> run(Set<GameBoxProvider> providers) async {
+      Future<void> run(
+        Set<GameBoxProvider> providers, {
+        Set<GameBoxMediaKind>? targetKinds,
+      }) async {
+        final requested = targetKinds ?? remaining;
+        if (requested.isEmpty) return;
         final found = await GameBoxMediaService.search(
           game,
           providers: providers,
@@ -170,22 +194,44 @@ class GameBoxBatch {
           game,
           search: found,
           cancel: cancel,
-          kinds: remaining,
+          kinds: requested,
           upgradeLanguage: upgradeLanguage,
         );
         adopted.addAll(report.adoptedBy);
         remaining = {
           for (final kind in remaining)
-            if (!adopted.containsKey(kind) && report.outcomes[kind] != GameBoxFaceOutcome.kept) kind,
+            if (!adopted.containsKey(kind) &&
+                report.outcomes[kind] != GameBoxFaceOutcome.kept)
+              kind,
         };
       }
 
-      await run({if (extraSources) GameBoxProvider.gametdb});
+      final Set<GameBoxMediaKind> allowedExtra =
+          extraSources ? (extraSourceKinds ?? remaining) : const {};
+      if (allowedExtra.containsAll(remaining)) {
+        await run({if (extraSources) GameBoxProvider.gametdb});
+      } else {
+        // Complete ScreenScraper candidates first for all requested kinds
+        // (including standalone `support-2D`), then only query extra sources
+        // for kinds explicitly allowed to use them.
+        await run(const {});
+        final extraRemaining = remaining.intersection(allowedExtra);
+        if (extraRemaining.isNotEmpty && !(cancel?.cancelled ?? false)) {
+          await run(
+            const {GameBoxProvider.gametdb},
+            targetKinds: extraRemaining,
+          );
+        }
+      }
+      final mobyRemaining = remaining.intersection(allowedExtra);
       if (extraSources &&
-          remaining.isNotEmpty &&
+          mobyRemaining.isNotEmpty &&
           !(cancel?.cancelled ?? false) &&
           await GameBoxPreferences.mobyGamesKey() != null) {
-        await run(const {GameBoxProvider.mobygames});
+        await run(
+          const {GameBoxProvider.mobygames},
+          targetKinds: mobyRemaining,
+        );
       }
       return GameBoxBatchOutcome(adopted: adopted, missing: remaining, statuses: statuses);
     });

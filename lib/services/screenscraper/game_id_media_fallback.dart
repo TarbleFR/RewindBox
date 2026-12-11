@@ -26,6 +26,7 @@ class ScreenscraperGameIdMediaFallback {
     'wheel',
     'box2D',
     'video',
+    'support-2D',
   };
 
   static Future<Map<String, dynamic>> ensureMediaByGameId({
@@ -246,6 +247,7 @@ class ScreenscraperGameIdMediaFallback {
       'wheel' => ['wheel-hd', 'wheel'],
       'ss' => ['ss-hd', 'ss'],
       'box2D' => ['box-2D'],
+      'support-2D' => ['support-2D'],
       'fanart' => ['fanart'],
       _ => [mediaType],
     };
@@ -273,6 +275,7 @@ class ScreenscraperGameIdMediaFallback {
         'wheel',
       ],
       'box2D' => [...regions.map((r) => 'box-2D($r)'), 'box-2D'],
+      'support-2D' => [...regions.map((r) => 'support-2D($r)'), 'support-2D'],
       _ => [mediaType],
     };
   }

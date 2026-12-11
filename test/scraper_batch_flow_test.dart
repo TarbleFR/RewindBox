@@ -323,6 +323,25 @@ void main() {
       expect(third.totalGames, 0, reason: 'nothing left for the current choices');
     });
 
+    testWidgets('enabling only support-2D fetches only the ScreenScraper physical support', (tester) async {
+      await scrape(tester);
+      expect(file('snes', 'support2d', 'Game.png').existsSync(), isFalse);
+      expect(await complete(tester, 'Game.sfc'), 1);
+
+      await choose(tester, const ['fanart', 'ss', 'wheel', 'box2D', 'video', 'support-2D']);
+      final before = ss.downloads.length;
+      final second = await scrape(tester);
+
+      expect(second.totalGames, 1, reason: 'support-2D reopens completed games for new_only');
+      expect(file('snes', 'support2d', 'Game.png').existsSync(), isTrue);
+      expect(file('snes', 'box2dback', 'Game.png').existsSync(), isFalse);
+      expect(file('snes', 'box2dside', 'Game.png').existsSync(), isFalse);
+      expect(ss.downloads.skip(before), ['support-2D-us.png']);
+      expect(second.mediaAdded, 1);
+      expect(second.mediaReplaced, 0);
+      expect(await complete(tester, 'Game.sfc'), 1);
+    });
+
     testWidgets('another region order applies to the pictures ScreenScraper sent, never to the others',
         (tester) async {
       ss.serve('box-2D', _pngHeader(400, 560, tag: 9), region: 'eu');
