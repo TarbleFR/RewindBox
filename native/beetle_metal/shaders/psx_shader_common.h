@@ -53,10 +53,11 @@ struct PSXMetalVertex {
                      //           bit 10: has_hd_tex;
                      //           bit 11: is_sprite;
                      //           bit 12: fb_feedback;
-                     //           bit 13: is_vram_upload (GP0 A0h blit: raw16==0 is opaque black))
+                     //           bit 13: is_vram_upload (GP0 A0h blit: raw16==0 is opaque black);
+                     //           bit 14: fb_src_is_5551 (feedback surface stores RGB555 in [0..1]))
 };
 
-// Per-draw / per-surface uniform parameters (64 bytes)
+// Per-draw / per-surface uniform parameters (96 bytes)
 struct PSXDrawUniforms {
     v4f surface_rect;    // (vram_x, vram_y, vram_w, vram_h) of current MetalVramSurface
     v4f hd_vram_rect;    // (x, y, w, h) in PS1 texel units for active HD replacement
@@ -73,7 +74,7 @@ struct PSXVramOpParams {
     v4f surface_rect;    // (vram_x, vram_y, vram_w, vram_h) of high-res surface
     v4u flags;           // x: mode/flags (bit0: 24bpp, bit1: mdec_yuv, bit2: deinterlace_bob,
                          //                bit3: field_odd, bit4: adaptive_smooth, bit5: has_hi_res,
-                         //                bit6: mask_test, bit7: set_mask)
+                         //                bit6: mask_test, bit7: set_mask, bit8: src_is_5551)
                          // y: out_w, z: out_h, w: scale_x100
 };
 
@@ -92,6 +93,7 @@ struct PSXPostUniforms {
                          //    bit3: direct_adaptive_smooth, bit4: direct_supersample_4tap
                          // z: frame_index, w: hdr_enabled
     v4f smaa_params;     // x: edge_threshold, y: max_search_steps, z: max_search_steps_diag, w: corner_rounding
+    v4f adaptive_params; // x: psx_texel_step_u, y: psx_texel_step_v, z: reserved, w: reserved
 };
 
 // Function constant indices (precompiled variants inside default.metallib)
@@ -101,5 +103,10 @@ struct PSXPostUniforms {
 #define PSX_FC_DITHER        3
 #define PSX_FC_HD_TEXTURE    4
 #define PSX_FC_FB_FEEDBACK   5
+#define PSX_FC_TEX_FILTER    6  // uint8_t (0=Nearest..6=JINC2, canonical 0 when !textured)
+#define PSX_FC_TEX_DEPTH     7  // uint8_t (0=15bpp, 1=8bpp, 2=4bpp, canonical 0 when !textured)
+#define PSX_FC_TEX_WINDOW    8  // bool (false when no-op mask=0xFF/or=0 -> DCE window masking)
+#define PSX_FC_TARGET_5551   9  // bool (true when target is 16-bit MTLPixelFormatA1BGR5Unorm)
+#define PSX_FC_ALPHA_TEST   10  // bool (false when provably zero transparent 0x0000 texels)
 
 #endif // BEETLE_METAL_SHADER_COMMON_H

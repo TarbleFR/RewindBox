@@ -619,6 +619,7 @@ fragment half4 psx_present_grade_frag(
     bool supersample_4tap = ((u.flags.y & (1u << 4)) != 0u);
 
     half3 rgb;
+    half ss_detail = 0.0h;
     if (supersample_4tap) {
         // High-quality 4-tap rotated-grid bilinear supersampling directly from true 16x surface
         // (effective 16-texel anti-aliased footprint with zero intermediate scanout copy!)
@@ -630,21 +631,36 @@ fragment half4 psx_present_grade_frag(
         half3 s2 = src.sample(s, clamp(uv_c + o2, uv_lo, uv_hi)).rgb;
         half3 s3 = src.sample(s, clamp(uv_c - o2, uv_lo, uv_hi)).rgb;
         rgb = 0.25h * (s0 + s1 + s2 + s3);
+        if (direct_adaptive) {
+            half l0 = luma_bt709(s0), l1 = luma_bt709(s1), l2 = luma_bt709(s2), l3 = luma_bt709(s3);
+            ss_detail = max(max(l0, l1), max(l2, l3)) - min(min(l0, l1), min(l2, l3));
+        }
     } else {
         rgb = src.sample(s, uv_c).rgb;
     }
 
-    // Optional edge-preserving adaptive smoothing directly on hi-res surface (zero mipmap rebuild)
+    // Optional PS1-texel-scale edge-preserving adaptive smoothing directly on hi-res surface
+    // (Lot 10 4-tap bilinear tent kernel: smooths blocky 1x PS1 2D/UI texels while preserving
+    //  crisp 16x 3D polygon edges, with ZERO mipmap chain and ZERO extra render passes!)
     if (direct_adaptive) {
-        half3 cL = src.sample(s, clamp(uv_c + float2(-inv.x, 0.0f), uv_lo, uv_hi)).rgb;
-        half3 cR = src.sample(s, clamp(uv_c + float2( inv.x, 0.0f), uv_lo, uv_hi)).rgb;
-        half3 cT = src.sample(s, clamp(uv_c + float2(0.0f, -inv.y), uv_lo, uv_hi)).rgb;
-        half3 cB = src.sample(s, clamp(uv_c + float2(0.0f,  inv.y), uv_lo, uv_hi)).rgb;
+        float2 psx_half = max(u.adaptive_params.xy, inv);
         half lC = luma_bt709(rgb);
-        half contrast = max(max(abs(luma_bt709(cL) - lC), abs(luma_bt709(cR) - lC)),
-                            max(abs(luma_bt709(cT) - lC), abs(luma_bt709(cB) - lC)));
-        half w = smoothstep(0.04h, 0.18h, contrast) * (1.0h - smoothstep(0.35h, 0.65h, contrast)) * 0.35h;
-        rgb = mix(rgb, 0.25h * (cL + cR + cT + cB), w);
+        half inner_detail = ss_detail;
+        if (!supersample_4tap) {
+            half3 hi_a = src.sample(s, clamp(uv_c + float2(inv.x, 0.0f), uv_lo, uv_hi)).rgb;
+            half3 hi_b = src.sample(s, clamp(uv_c + float2(0.0f, inv.y), uv_lo, uv_hi)).rgb;
+            inner_detail = max(abs(luma_bt709(hi_a) - lC), abs(luma_bt709(hi_b) - lC));
+        }
+        if (inner_detail < 0.03h) {
+            half3 t0 = src.sample(s, clamp(uv_c + float2(-psx_half.x, -psx_half.y), uv_lo, uv_hi)).rgb;
+            half3 t1 = src.sample(s, clamp(uv_c + float2( psx_half.x, -psx_half.y), uv_lo, uv_hi)).rgb;
+            half3 t2 = src.sample(s, clamp(uv_c + float2(-psx_half.x,  psx_half.y), uv_lo, uv_hi)).rgb;
+            half3 t3 = src.sample(s, clamp(uv_c + float2( psx_half.x,  psx_half.y), uv_lo, uv_hi)).rgb;
+            half contrast = max(max(abs(luma_bt709(t0) - lC), abs(luma_bt709(t1) - lC)),
+                                max(abs(luma_bt709(t2) - lC), abs(luma_bt709(t3) - lC)));
+            half w = smoothstep(0.04h, 0.18h, contrast) * (1.0h - smoothstep(0.40h, 0.70h, contrast)) * 0.45h;
+            rgb = mix(rgb, 0.25h * (t0 + t1 + t2 + t3), w);
+        }
     }
 
     // Optional unsharp mask sharpness when post_filter isn't already sharpening

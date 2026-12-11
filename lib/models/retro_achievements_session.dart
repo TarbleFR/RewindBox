@@ -54,6 +54,11 @@ abstract final class RetroAchievementsCapabilities {
       return system == 'ps3'
           ? RetroAchievementsCapability.supported : RetroAchievementsCapability.unsupported;
     }
+    if (engine == 'beetle_metal') {
+      // Standalone native Metal PlayStation engine (rcheevos v12.5.0 via get_main_ram).
+      return system == 'ps1'
+          ? RetroAchievementsCapability.supported : RetroAchievementsCapability.unsupported;
+    }
     if (engine != 'libretro') return RetroAchievementsCapability.unsupported;
     if (const {'3ds', '5200', 'gw', 'pico'}.contains(system) ||
         const {'azahar', 'a5200', 'gw', 'nestopia'}.contains(core)) {

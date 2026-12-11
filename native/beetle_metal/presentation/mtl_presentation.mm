@@ -81,6 +81,7 @@ void MetalPresenter::SetMainLayer(CAMetalLayer* layer, uint32_t width, uint32_t 
     mainLayer_ = layer;
     surfaceW_ = std::max(1u, width);
     surfaceH_ = std::max(1u, height);
+    configGen_++;
     if (mainLayer_) {
         mainLayer_.device = device_;
         mainLayer_.maximumDrawableCount = 3;
@@ -94,6 +95,7 @@ void MetalPresenter::SetMainLayer(CAMetalLayer* layer, uint32_t width, uint32_t 
 
 void MetalPresenter::SetExternalLayer(CAMetalLayer* layer) {
     externalLayer_ = layer;
+    configGen_++;
     if (externalLayer_) {
         externalLayer_.device = device_;
         externalLayer_.maximumDrawableCount = 3;
@@ -105,11 +107,13 @@ void MetalPresenter::SetExternalLayer(CAMetalLayer* layer) {
 void MetalPresenter::SetSlangHook(NeoBeetleMetalSlangHookFn fn, void* userData) {
     slangHook_ = fn;
     slangUserData_ = userData;
+    configGen_++;
 }
 
 void MetalPresenter::ApplyConfig(const NeoBeetleMetalGraphicsConfig& cfg) {
     const bool hdrChanged = (cfg_.hdr_enabled != cfg.hdr_enabled);
     cfg_ = cfg;
+    configGen_++;
     if (hdrChanged) {
         if (mainLayer_) ConfigureLayerPixelFormat(mainLayer_, cfg_.hdr_enabled != 0);
         if (externalLayer_) ConfigureLayerPixelFormat(externalLayer_, cfg_.hdr_enabled != 0);
@@ -145,6 +149,7 @@ void MetalPresenter::EvictTransientTargets() {
     bloomA_ = nil;
     bloomB_ = nil;
     lastPresentedTex_ = nil;
+    lastInputSourceTex_ = nil;
     prevNativeTex_ = nil;
     metalfxSpatial_ = nil;
     vtProcessor_ = nil;
@@ -153,6 +158,9 @@ void MetalPresenter::EvictTransientTargets() {
     cachedFmt_ = MTLPixelFormatInvalid;
     mfxInW_ = mfxInH_ = mfxOutW_ = mfxOutH_ = 0;
     hasPrevFrame_ = false;
+    consecutiveDupSkips_ = 0;
+    workTargetIdleFrames_ = 0;
+    configGen_++;
 }
 
 id<MTLRenderPipelineState> MetalPresenter::BuildPostPSO(NSString* vertName,
@@ -237,12 +245,18 @@ void MetalPresenter::EnsureIntermediateTargets(uint32_t w, uint32_t h, MTLPixelF
                                        MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
         smaaWeightTex_ = CreateTargetTex(device_, w, h, MTLPixelFormatRGBA8Unorm,
                                          MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
+    } else if (!needSmaa && (smaaEdgeTex_ || smaaWeightTex_)) {
+        smaaEdgeTex_ = nil;
+        smaaWeightTex_ = nil;
     }
     if (needBloom && (!bloomA_ || !bloomB_)) {
         uint32_t bw = std::max(1u, w / 4u);
         uint32_t bh = std::max(1u, h / 4u);
         bloomA_ = CreateTargetTex(device_, bw, bh, fmt, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
         bloomB_ = CreateTargetTex(device_, bw, bh, fmt, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
+    } else if (!needBloom && (bloomA_ || bloomB_)) {
+        bloomA_ = nil;
+        bloomB_ = nil;
     }
 }
 
@@ -427,6 +441,13 @@ void MetalPresenter::Present(id<MTLCommandBuffer> cmd,
     outStats.hdrActive = (cfg_.hdr_enabled != 0);
 
     if (input.blankDisplay) {
+        if (input.isDuplicateFrame && input.allowDuplicateSkip && lastPresentedBlank_ &&
+            lastDrawW_ == drawW && lastDrawH_ == drawH && lastPresentedConfigGen_ == configGen_ &&
+            consecutiveDupSkips_ < 9u) {
+            consecutiveDupSkips_++;
+            std::strncpy(outStats.fiStatus, "off", sizeof(outStats.fiStatus) - 1);
+            return;
+        }
         std::strncpy(outStats.fiStatus, "off", sizeof(outStats.fiStatus) - 1);
         auto clearLayer = [&](CAMetalLayer* layer, bool countPrimary) {
             if (!layer) return;
@@ -444,6 +465,27 @@ void MetalPresenter::Present(id<MTLCommandBuffer> cmd,
         };
         clearLayer(mainLayer_, true);
         if (externalLayer_) clearLayer(externalLayer_, false);
+        lastPresentedBlank_ = true;
+        lastDrawW_ = drawW;
+        lastDrawH_ = drawH;
+        lastPresentedConfigGen_ = configGen_;
+        consecutiveDupSkips_ = 0;
+        return;
+    }
+
+    // Lot 1 / Lot 26 L7: Unchanged-frame presentation skip (capped at 9 consecutive skips
+    // so static screens refresh >= 5 Hz and UI/resize/config changes appear within <= 200 ms).
+    if (input.isDuplicateFrame && input.allowDuplicateSkip && !lastPresentedBlank_ &&
+        lastInputSourceTex_ == input.sourceTexture &&
+        lastDrawW_ == drawW && lastDrawH_ == drawH &&
+        lastPresentedConfigGen_ == configGen_ &&
+        lastPresentedAdaptive_ == input.directAdaptiveSmoothing &&
+        std::memcmp(lastPresentedUvRect_, input.srcUvRect, sizeof(lastPresentedUvRect_)) == 0 &&
+        std::memcmp(lastActiveSubRect_, input.activeDisplaySubRect, sizeof(lastActiveSubRect_)) == 0 &&
+        consecutiveDupSkips_ < 9u) {
+        consecutiveDupSkips_++;
+        std::strncpy(outStats.fiStatus, (cfg_.frame_interp_mode == NEO_PS1_FI_OFF) ? "off" : "bypass:duplicate",
+                     sizeof(outStats.fiStatus) - 1);
         return;
     }
 
@@ -465,7 +507,19 @@ void MetalPresenter::Present(id<MTLCommandBuffer> cmd,
                                  wantBloom || (slangHook_ != nullptr) ||
                                  (cfg_.frame_interp_mode != NEO_PS1_FI_OFF);
     if (needWorkTargets) {
+        workTargetIdleFrames_ = 0;
         EnsureIntermediateTargets(workW, workH, workFmt, wantSmaa, wantBloom);
+    } else if (pingTex_ || pongTex_ || smaaEdgeTex_ || bloomA_) {
+        if (++workTargetIdleFrames_ > 120u) {
+            pingTex_ = nil; pongTex_ = nil;
+            smaaEdgeTex_ = nil; smaaWeightTex_ = nil;
+            bloomA_ = nil; bloomB_ = nil;
+            prevNativeTex_ = nil; metalfxSpatial_ = nil;
+            cachedW_ = cachedH_ = 0;
+            cachedFmt_ = MTLPixelFormatInvalid;
+            hasPrevFrame_ = false;
+            workTargetIdleFrames_ = 0;
+        }
     }
 
     PSXPostUniforms u{};
@@ -622,17 +676,27 @@ void MetalPresenter::Present(id<MTLCommandBuffer> cmd,
         std::strncpy(outStats.fiStatus, "off", sizeof(outStats.fiStatus) - 1);
     }
 
-    // Keep reference to last pre-present texture for screenshots (zero extra copy!)
+    // Keep reference to last pre-present texture for screenshots & unchanged-frame skip
     const bool usedIntermediate = (cur != input.sourceTexture);
     lastPresentedTex_ = cur;
+    lastInputSourceTex_ = input.sourceTexture;
+    lastPresentedBlank_ = false;
+    lastDrawW_ = drawW;
+    lastDrawH_ = drawH;
+    lastPresentedConfigGen_ = configGen_;
+    lastPresentedAdaptive_ = input.directAdaptiveSmoothing;
+    consecutiveDupSkips_ = 0;
     if (usedIntermediate) {
         lastPresentedUvRect_[0] = 0.0f; lastPresentedUvRect_[1] = 0.0f;
         lastPresentedUvRect_[2] = 1.0f; lastPresentedUvRect_[3] = 1.0f;
+        lastActiveSubRect_[0] = 0.0f; lastActiveSubRect_[1] = 0.0f;
+        lastActiveSubRect_[2] = 1.0f; lastActiveSubRect_[3] = 1.0f;
     } else {
         std::memcpy(lastPresentedUvRect_, input.srcUvRect, sizeof(lastPresentedUvRect_));
+        std::memcpy(lastActiveSubRect_, input.activeDisplaySubRect, sizeof(lastActiveSubRect_));
     }
 
-    // Pass G: Final Color Grading + Direct 16x Supersampling + HDR/EDR + Aspect-Correct Present
+    // Pass G: Final Color Grading + Direct 16x Supersampling + PAL Letterbox + HDR/EDR Present
     auto presentToLayer = [&](CAMetalLayer* layer, bool countPrimary) {
         if (!layer) return;
         id<CAMetalDrawable> drawable = [layer nextDrawable];
@@ -642,10 +706,19 @@ void MetalPresenter::Present(id<MTLCommandBuffer> cmd,
         const uint32_t dh = (uint32_t)drawable.texture.height;
         float vp[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
         ComputeViewportRect(dw, dh, input.contentAspect, vp);
+        if (!usedIntermediate) {
+            // Direct PAL black-border letterboxing: position active surface inside display viewport
+            // while MTLLoadActionClear {0,0,0,1} paints borders for free on TBDR!
+            vp[0] += vp[2] * lastActiveSubRect_[0];
+            vp[1] += vp[3] * lastActiveSubRect_[1];
+            vp[2] *= lastActiveSubRect_[2];
+            vp[3] *= lastActiveSubRect_[3];
+        }
         PSXPostUniforms pu = u;
         pu.viewport_rect = { vp[0], vp[1], vp[2], vp[3] };
         pu.src_uv_rect = { lastPresentedUvRect_[0], lastPresentedUvRect_[1],
                            lastPresentedUvRect_[2], lastPresentedUvRect_[3] };
+        pu.adaptive_params = { input.psxTexelStep[0], input.psxTexelStep[1], 0.0f, 0.0f };
         pu.src_size = { float(cur.width), float(cur.height),
                         1.0f / std::max(float(cur.width), 1.0f),
                         1.0f / std::max(float(cur.height), 1.0f) };

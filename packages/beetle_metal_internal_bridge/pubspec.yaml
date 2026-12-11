@@ -11,8 +11,12 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  achievement_translation:
+    path: ../achievement_translation
   neo_shader_kit:
     path: ../neo_shader_kit
+  retro_achievements_session:
+    path: ../retro_achievements_session
 
 flutter:
   plugin:
