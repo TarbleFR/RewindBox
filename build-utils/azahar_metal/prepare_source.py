@@ -263,6 +263,7 @@ def wire_metal_and_coreaudio(src_dir: Path) -> None:
     set_source_files_properties(${METAL_OBJCXX_SOURCES} PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     target_link_libraries(video_core PRIVATE
         "-framework Metal"
+        "-weak_framework MetalFX"
         "-framework QuartzCore"
         "-framework Foundation"
     )

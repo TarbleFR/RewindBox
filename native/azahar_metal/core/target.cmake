@@ -49,6 +49,7 @@ target_link_libraries(AzaharMetalCore PRIVATE
     "-framework CoreGraphics"
     "-framework Foundation"
     "-framework Metal"
+    "-weak_framework MetalFX"
     "-framework QuartzCore"
     "-framework UIKit"
 )
