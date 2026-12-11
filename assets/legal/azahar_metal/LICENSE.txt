@@ -1,0 +1,34 @@
+Azahar Metal Native Core for RewindBox
+======================================
+
+Upstream base: Azahar Emulator 2127.0-rc5 (commit 6f293a24daa292bd02b4ffee1a2adb5435e1ae00)
+Upstream repository: https://github.com/azahar-emu/azahar
+RewindBox native Apple Metal backend, CoreAudio sink, and iOS bridge:
+  https://github.com/TarbleFR/RewindBox (branch Claude)
+
+License: GNU General Public License v3.0 or later (GPL-3.0-or-later)
+
+Copyright (C) 2014-2026 Citra Emulator Project / Azahar Emulator Project contributors
+Copyright (C) 2026 RewindBox / TarbleFR contributors
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU General Public License as published by the Free Software
+Foundation, either version 3 of the License, or (at your option) any later
+version.
+
+This program is distributed in the hope that it will be useful, but WITHOUT
+ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
+FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License along with
+RewindBox (LICENSE.md / assets/legal/NeoStation-GPL-3.0.txt). If not, see
+<https://www.gnu.org/licenses/>.
+
+Third-party open-source components compiled from Azahar 2127.0-rc5 unified sources:
+- Dynarmic (0BSD), Oaknut (MIT), Teakra (MIT), SoundTouch (LGPL-2.1),
+  FAAD2 (GPL-2.0-or-later), Crypto++ (BSL-1.0), Boost (BSL-1.0),
+  fmt (MIT), Zstandard (BSD-3-Clause), Nihstro (BSD-3-Clause),
+  tsl::robin_map (MIT), inih (BSD-3-Clause), microtar (MIT), dds-ktx (BSD-2-Clause).
+- Apple system frameworks only (Metal, QuartzCore, AudioToolbox, AVFoundation,
+  CoreAudio, CoreGraphics, Foundation, UIKit). No Vulkan, no MoltenVK, no SDL2,
+  no Libretro, and no proprietary SDKs or analytics are linked or bundled.

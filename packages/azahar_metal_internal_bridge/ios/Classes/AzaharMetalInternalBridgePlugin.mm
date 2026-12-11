@@ -1,0 +1,953 @@
+// Copyright 2026 RewindBox
+// Licensed under GPLv3 or any later version.
+//
+// Host bridge plugin for AzaharMetalCore.framework (Native Apple Metal Nintendo 3DS Engine).
+// Loads Frameworks/AzaharMetalCore.framework lazily via dlopen, presents a full-screen iOS
+// ViewController with direct bottom-screen touch input, virtual 3DS controls, MFi/GCController
+// support, AirPlay secondary display support, live Metal performance HUD, and quick pause menu.
+
+#import "AzaharMetalInternalBridgePlugin.h"
+#import "AzaharMetalCoreABI.h"
+#import "AzaharMetalJitArena.h"
+#import "AzaharMetalJitSession.h"
+
+#import <AVFoundation/AVFoundation.h>
+#import <GameController/GameController.h>
+#import <Metal/Metal.h>
+#import <QuartzCore/CAMetalLayer.h>
+#import <UIKit/UIKit.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <dlfcn.h>
+
+// ============================================================================
+// Lazy Framework Loader
+// ============================================================================
+
+static void* gCoreHandle = nullptr;
+static const NeoAzaharMetalAPI* gCoreAPI = nullptr;
+static NSString* gCoreLoadError = nil;
+
+static NSString* AzaharMetalFrameworkPath(void) {
+    NSString* frameworks = NSBundle.mainBundle.privateFrameworksPath;
+    if (frameworks.length == 0) return nil;
+    return [frameworks stringByAppendingPathComponent:
+                           @"AzaharMetalCore.framework/AzaharMetalCore"];
+}
+
+static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
+    if (gCoreAPI) return YES;
+    NSString* path = AzaharMetalFrameworkPath();
+    if (path.length == 0 || ![NSFileManager.defaultManager isReadableFileAtPath:path]) {
+        gCoreLoadError = @"AzaharMetalCore.framework is not bundled in this build.";
+        if (outError) *outError = gCoreLoadError;
+        return NO;
+    }
+    gCoreHandle = dlopen(path.fileSystemRepresentation, RTLD_NOW | RTLD_LOCAL);
+    if (!gCoreHandle) {
+        const char* err = dlerror();
+        gCoreLoadError = [NSString stringWithFormat:@"dlopen failed: %s", err ? err : "unknown"];
+        if (outError) *outError = gCoreLoadError;
+        return NO;
+    }
+    auto get_api = reinterpret_cast<NeoAzaharMetalGetAPIFn>(
+        dlsym(gCoreHandle, NEO_AZAHAR_METAL_GET_API_SYMBOL));
+    if (!get_api) {
+        gCoreLoadError = @"Missing NeoAzaharMetal_GetAPI symbol.";
+        if (outError) *outError = gCoreLoadError;
+        return NO;
+    }
+    const NeoAzaharMetalAPI* api = get_api(NEO_AZAHAR_METAL_ABI_VERSION);
+    if (!api || api->abi_version != NEO_AZAHAR_METAL_ABI_VERSION ||
+        api->size < sizeof(NeoAzaharMetalAPI)) {
+        gCoreLoadError = @"AzaharMetalCore ABI version mismatch.";
+        if (outError) *outError = gCoreLoadError;
+        return NO;
+    }
+    gCoreAPI = api;
+    return YES;
+}
+
+// ============================================================================
+// Virtual 3DS Touch Overlay (D-Pad, Circle Pad, ABXY, L/R/ZL/ZR, Start/Select)
+// ============================================================================
+
+@interface RBAzaharMetalOverlayView : UIView
+@property(nonatomic, copy) void (^onButtonMaskChanged)(uint32_t mask);
+@property(nonatomic, copy) void (^onCirclePadChanged)(float x, float y);
+@property(nonatomic, copy) void (^onMenuPressed)(void);
+@property(nonatomic, assign) BOOL controlsHidden;
+@end
+
+@implementation RBAzaharMetalOverlayView {
+    NSMutableArray<UIView*>* _controlViews;
+    NSMutableDictionary<NSValue*, NSNumber*>* _buttonMasks;
+    UIView* _stickBase;
+    UIView* _stickThumb;
+    UITouch* _stickTouch;
+    uint32_t _touchButtons;
+    UIButton* _menuBtn;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (!self) return nil;
+    self.backgroundColor = [UIColor clearColor];
+    self.multipleTouchEnabled = YES;
+    _controlViews = [NSMutableArray array];
+    _buttonMasks = [NSMutableDictionary dictionary];
+
+    // Menu pill button (always visible even when touch controls auto-hide for gamepad)
+    _menuBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    [_menuBtn setTitle:@"3DS Metal" forState:UIControlStateNormal];
+    _menuBtn.titleLabel.font = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightSemibold];
+    [_menuBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    _menuBtn.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.55];
+    _menuBtn.layer.cornerRadius = 12;
+    _menuBtn.layer.borderColor = [[UIColor whiteColor] colorWithAlphaComponent:0.25].CGColor;
+    _menuBtn.layer.borderWidth = 1;
+    [_menuBtn addTarget:self action:@selector(menuTap) forControlEvents:UIControlEventTouchUpInside];
+    [self addSubview:_menuBtn];
+
+    // Virtual Circle Pad
+    _stickBase = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 110, 110)];
+    _stickBase.backgroundColor = [[UIColor whiteColor] colorWithAlphaComponent:0.12];
+    _stickBase.layer.cornerRadius = 55;
+    _stickBase.layer.borderWidth = 1.5;
+    _stickBase.layer.borderColor = [[UIColor whiteColor] colorWithAlphaComponent:0.28].CGColor;
+    _stickBase.userInteractionEnabled = NO;
+    _stickThumb = [[UIView alloc] initWithFrame:CGRectMake(32, 32, 46, 46)];
+    _stickThumb.backgroundColor = [[UIColor whiteColor] colorWithAlphaComponent:0.32];
+    _stickThumb.layer.cornerRadius = 23;
+    [_stickBase addSubview:_stickThumb];
+    [self addSubview:_stickBase];
+    [_controlViews addObject:_stickBase];
+
+    auto addPad = ^(NSString* title, uint32_t bit, CGFloat radius) {
+        UILabel* lbl = [[UILabel alloc] initWithFrame:CGRectZero];
+        lbl.text = title;
+        lbl.textAlignment = NSTextAlignmentCenter;
+        lbl.textColor = [[UIColor whiteColor] colorWithAlphaComponent:0.88];
+        lbl.font = [UIFont systemFontOfSize:13 weight:UIFontWeightBold];
+        lbl.backgroundColor = [[UIColor whiteColor] colorWithAlphaComponent:0.16];
+        lbl.layer.cornerRadius = radius;
+        lbl.layer.masksToBounds = YES;
+        lbl.layer.borderWidth = 1;
+        lbl.layer.borderColor = [[UIColor whiteColor] colorWithAlphaComponent:0.28].CGColor;
+        lbl.userInteractionEnabled = NO;
+        [self addSubview:lbl];
+        [self->_controlViews addObject:lbl];
+        self->_buttonMasks[[NSValue valueWithNonretainedObject:lbl]] = @(bit);
+    };
+
+    addPad(@"A", NEO_N3DS_BTN_A, 24);
+    addPad(@"B", NEO_N3DS_BTN_B, 24);
+    addPad(@"X", NEO_N3DS_BTN_X, 24);
+    addPad(@"Y", NEO_N3DS_BTN_Y, 24);
+    addPad(@"▲", NEO_N3DS_BTN_UP, 14);
+    addPad(@"▼", NEO_N3DS_BTN_DOWN, 14);
+    addPad(@"◀", NEO_N3DS_BTN_LEFT, 14);
+    addPad(@"▶", NEO_N3DS_BTN_RIGHT, 14);
+    addPad(@"L", NEO_N3DS_BTN_L, 14);
+    addPad(@"R", NEO_N3DS_BTN_R, 14);
+    addPad(@"ZL", NEO_N3DS_BTN_ZL, 12);
+    addPad(@"ZR", NEO_N3DS_BTN_ZR, 12);
+    addPad(@"SEL", NEO_N3DS_BTN_SELECT, 11);
+    addPad(@"STA", NEO_N3DS_BTN_START, 11);
+    return self;
+}
+
+- (void)menuTap {
+    if (self.onMenuPressed) self.onMenuPressed();
+}
+
+- (void)setControlsHidden:(BOOL)controlsHidden {
+    _controlsHidden = controlsHidden;
+    for (UIView* v in _controlViews) {
+        v.hidden = controlsHidden;
+    }
+}
+
+- (UIView*)viewForBit:(uint32_t)bit {
+    for (NSValue* key in _buttonMasks) {
+        if (_buttonMasks[key].unsignedIntValue == bit) {
+            return (UIView*)key.nonretainedObjectValue;
+        }
+    }
+    return nil;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    const UIEdgeInsets safe = self.safeAreaInsets;
+    const CGFloat w = self.bounds.size.width;
+    const CGFloat h = self.bounds.size.height;
+    const BOOL landscape = (w > h);
+
+    _menuBtn.frame = CGRectMake(safe.left + 12, safe.top + 8, 86, 26);
+
+    const CGFloat baseY = h - safe.bottom - (landscape ? 156 : 196);
+    const CGFloat leftX = safe.left + 20;
+    const CGFloat rightX = w - safe.right - 20;
+
+    _stickBase.frame = CGRectMake(leftX, baseY, 110, 110);
+    if (!_stickTouch) {
+        _stickThumb.center = CGPointMake(55, 55);
+    }
+
+    // D-Pad below/beside stick
+    const CGFloat dpCx = landscape ? (leftX + 160) : (leftX + 55);
+    const CGFloat dpCy = landscape ? (baseY + 75) : (baseY - 62);
+    [self viewForBit:NEO_N3DS_BTN_UP].frame = CGRectMake(dpCx - 16, dpCy - 46, 32, 32);
+    [self viewForBit:NEO_N3DS_BTN_DOWN].frame = CGRectMake(dpCx - 16, dpCy + 14, 32, 32);
+    [self viewForBit:NEO_N3DS_BTN_LEFT].frame = CGRectMake(dpCx - 46, dpCy - 16, 32, 32);
+    [self viewForBit:NEO_N3DS_BTN_RIGHT].frame = CGRectMake(dpCx + 14, dpCy - 16, 32, 32);
+
+    // ABXY diamond on right
+    const CGFloat abCx = rightX - 64;
+    const CGFloat abCy = baseY + 55;
+    [self viewForBit:NEO_N3DS_BTN_A].frame = CGRectMake(abCx + 24, abCy - 24, 48, 48);
+    [self viewForBit:NEO_N3DS_BTN_B].frame = CGRectMake(abCx - 24, abCy + 24, 48, 48);
+    [self viewForBit:NEO_N3DS_BTN_X].frame = CGRectMake(abCx - 24, abCy - 72, 48, 48);
+    [self viewForBit:NEO_N3DS_BTN_Y].frame = CGRectMake(abCx - 72, abCy - 24, 48, 48);
+
+    // Shoulders top
+    const CGFloat shY = safe.top + 44;
+    [self viewForBit:NEO_N3DS_BTN_L].frame = CGRectMake(leftX, shY, 64, 32);
+    [self viewForBit:NEO_N3DS_BTN_ZL].frame = CGRectMake(leftX + 72, shY, 48, 28);
+    [self viewForBit:NEO_N3DS_BTN_R].frame = CGRectMake(rightX - 64, shY, 64, 32);
+    [self viewForBit:NEO_N3DS_BTN_ZR].frame = CGRectMake(rightX - 120, shY, 48, 28);
+
+    // Select & Start bottom center
+    const CGFloat ssY = h - safe.bottom - 34;
+    [self viewForBit:NEO_N3DS_BTN_SELECT].frame = CGRectMake(w * 0.5 - 64, ssY, 54, 24);
+    [self viewForBit:NEO_N3DS_BTN_START].frame = CGRectMake(w * 0.5 + 10, ssY, 54, 24);
+}
+
+// Pass through any touch NOT landing on a control so the underlying 3DS bottom screen receives it!
+- (UIView*)hitTest:(CGPoint)point withEvent:(UIEvent*)event {
+    if (CGRectContainsPoint(_menuBtn.frame, point)) {
+        return _menuBtn;
+    }
+    if (self.controlsHidden) return nil;
+    if (CGRectContainsPoint(CGRectInset(_stickBase.frame, -14, -14), point)) {
+        return self;
+    }
+    for (NSValue* key in _buttonMasks) {
+        UIView* v = (UIView*)key.nonretainedObjectValue;
+        if (!v.hidden && CGRectContainsPoint(CGRectInset(v.frame, -8, -8), point)) {
+            return self;
+        }
+    }
+    return nil;
+}
+
+- (void)recomputeTouches:(NSSet<UITouch*>*)allTouches {
+    uint32_t mask = 0;
+    BOOL stickActive = NO;
+    for (UITouch* t in allTouches) {
+        if (t.phase == UITouchPhaseEnded || t.phase == UITouchPhaseCancelled) {
+            if (t == _stickTouch) _stickTouch = nil;
+            continue;
+        }
+        const CGPoint pt = [t locationInView:self];
+        if (t == _stickTouch ||
+            (!_stickTouch && CGRectContainsPoint(CGRectInset(_stickBase.frame, -14, -14), pt))) {
+            _stickTouch = t;
+            stickActive = YES;
+            const CGPoint c = _stickBase.center;
+            CGFloat dx = pt.x - c.x;
+            CGFloat dy = pt.y - c.y;
+            const CGFloat r = 42.0;
+            const CGFloat dist = std::hypot(dx, dy);
+            if (dist > r) {
+                dx = dx * (r / dist);
+                dy = dy * (r / dist);
+            }
+            _stickThumb.center = CGPointMake(55 + dx, 55 + dy);
+            if (self.onCirclePadChanged) {
+                self.onCirclePadChanged(static_cast<float>(dx / r), static_cast<float>(-dy / r));
+            }
+            continue;
+        }
+        for (NSValue* key in _buttonMasks) {
+            UIView* v = (UIView*)key.nonretainedObjectValue;
+            if (!v.hidden && CGRectContainsPoint(CGRectInset(v.frame, -8, -8), pt)) {
+                mask |= _buttonMasks[key].unsignedIntValue;
+            }
+        }
+    }
+    if (!stickActive) {
+        _stickThumb.center = CGPointMake(55, 55);
+        if (self.onCirclePadChanged) self.onCirclePadChanged(0.0f, 0.0f);
+    }
+    if (mask != _touchButtons) {
+        _touchButtons = mask;
+        if (self.onButtonMaskChanged) self.onButtonMaskChanged(mask);
+    }
+}
+
+- (void)touchesBegan:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
+    [self recomputeTouches:event.allTouches];
+}
+- (void)touchesMoved:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
+    [self recomputeTouches:event.allTouches];
+}
+- (void)touchesEnded:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
+    [self recomputeTouches:event.allTouches];
+}
+- (void)touchesCancelled:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
+    [self recomputeTouches:event.allTouches];
+}
+
+@end
+
+// ============================================================================
+// Full-Screen Native Metal Session View Controller
+// ============================================================================
+
+@interface RBAzaharMetalSessionViewController : UIViewController
+@property(nonatomic, copy) void (^onSessionEnded)(NSString* reason);
+@property(nonatomic, assign) uint32_t resolutionScale;
+@property(nonatomic, assign) uint32_t layoutMode;
+@property(nonatomic, assign) BOOL swapScreens;
+@property(nonatomic, assign) BOOL showHud;
+- (instancetype)initWithCoreAPI:(const NeoAzaharMetalAPI*)api renderView:(UIView*)renderView;
+- (void)notifyCoreEvent:(NSString*)name detail:(NSString*)detail;
+@end
+
+@implementation RBAzaharMetalSessionViewController {
+    const NeoAzaharMetalAPI* _api;
+    UIView* _renderView;
+    RBAzaharMetalOverlayView* _overlayView;
+    UILabel* _hudLabel;
+    NSTimer* _hudTimer;
+    uint32_t _touchButtons;
+    uint32_t _gamepadButtons;
+    float _touchCircleX;
+    float _touchCircleY;
+    float _padCircleX;
+    float _padCircleY;
+    BOOL _closed;
+    UIWindow* _externalWindow;
+    CAMetalLayer* _externalLayer;
+}
+
+- (instancetype)initWithCoreAPI:(const NeoAzaharMetalAPI*)api renderView:(UIView*)renderView {
+    self = [super initWithNibName:nil bundle:nil];
+    if (!self) return nil;
+    _api = api;
+    _renderView = renderView;
+    self.modalPresentationStyle = UIModalPresentationFullScreen;
+    return self;
+}
+
+- (BOOL)prefersStatusBarHidden {
+    return YES;
+}
+- (BOOL)prefersHomeIndicatorAutoHidden {
+    return YES;
+}
+- (UIRectEdge)preferredScreenEdgesDeferringSystemGestures {
+    return UIRectEdgeAll;
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = [UIColor blackColor];
+    self.view.multipleTouchEnabled = YES;
+
+    _renderView.frame = self.view.bounds;
+    _renderView.autoresizingMask =
+        UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [self.view addSubview:_renderView];
+
+    _overlayView = [[RBAzaharMetalOverlayView alloc] initWithFrame:self.view.bounds];
+    _overlayView.autoresizingMask =
+        UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    __weak typeof(self) weakSelf = self;
+    _overlayView.onButtonMaskChanged = ^(uint32_t mask) {
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s) return;
+        s->_touchButtons = mask;
+        s->_api->set_buttons(s->_touchButtons | s->_gamepadButtons);
+    };
+    _overlayView.onCirclePadChanged = ^(float x, float y) {
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s) return;
+        s->_touchCircleX = x;
+        s->_touchCircleY = y;
+        s->_api->set_circle_pad(std::clamp(s->_touchCircleX + s->_padCircleX, -1.0f, 1.0f),
+                                std::clamp(s->_touchCircleY + s->_padCircleY, -1.0f, 1.0f));
+    };
+    _overlayView.onMenuPressed = ^{
+        [weakSelf presentQuickMenu];
+    };
+    [self.view addSubview:_overlayView];
+
+    _hudLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    _hudLabel.font = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightMedium];
+    _hudLabel.textColor = [UIColor colorWithRed:0.65 green:1.0 blue:0.75 alpha:1.0];
+    _hudLabel.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.58];
+    _hudLabel.layer.cornerRadius = 8;
+    _hudLabel.layer.masksToBounds = YES;
+    _hudLabel.textAlignment = NSTextAlignmentCenter;
+    _hudLabel.hidden = !self.showHud;
+    [self.view addSubview:_hudLabel];
+
+    [self bindGameControllers];
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(onControllerChanged:)
+                                                 name:GCControllerDidConnectNotification
+                                               object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(onControllerChanged:)
+                                                 name:GCControllerDidDisconnectNotification
+                                               object:nil];
+    [[NSNotificationCenter defaultCenter]
+        addObserver:self
+           selector:@selector(onMemoryWarning:)
+               name:UIApplicationDidReceiveMemoryWarningNotification
+             object:nil];
+
+    _hudTimer = [NSTimer scheduledTimerWithTimeInterval:0.5
+                                                 target:self
+                                               selector:@selector(refreshHud)
+                                               userInfo:nil
+                                                repeats:YES];
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    const UIEdgeInsets safe = self.view.safeAreaInsets;
+    const CGFloat w = self.view.bounds.size.width;
+    _hudLabel.frame = CGRectMake(w - safe.right - 260, safe.top + 8, 248, 24);
+    const CGFloat scale = self.view.window.screen.nativeScale ?: [UIScreen mainScreen].nativeScale;
+    const uint32_t pw = static_cast<uint32_t>(std::max(1.0, self.view.bounds.size.width * scale));
+    const uint32_t ph = static_cast<uint32_t>(std::max(1.0, self.view.bounds.size.height * scale));
+    _api->resize(pw, ph, ph >= pw ? 1 : 0);
+}
+
+// Direct 3DS bottom-screen touch mapping (for touches not consumed by overlay buttons)
+- (void)forwardTouch:(UITouch*)touch pressed:(BOOL)pressed {
+    if (!pressed) {
+        _api->set_touch_view_point(0, 0, 1, 1, 0);
+        return;
+    }
+    const CGPoint pt = [touch locationInView:_renderView];
+    _api->set_touch_view_point(static_cast<float>(pt.x), static_cast<float>(pt.y),
+                               static_cast<float>(_renderView.bounds.size.width),
+                               static_cast<float>(_renderView.bounds.size.height), 1);
+}
+
+- (void)touchesBegan:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
+    if (UITouch* t = touches.anyObject) [self forwardTouch:t pressed:YES];
+}
+- (void)touchesMoved:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
+    if (UITouch* t = touches.anyObject) [self forwardTouch:t pressed:YES];
+}
+- (void)touchesEnded:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
+    [self forwardTouch:touches.anyObject pressed:NO];
+}
+- (void)touchesCancelled:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
+    [self forwardTouch:touches.anyObject pressed:NO];
+}
+
+- (void)onControllerChanged:(NSNotification*)note {
+    (void)note;
+    [self bindGameControllers];
+}
+
+- (void)bindGameControllers {
+    NSArray<GCController*>* controllers = [GCController controllers];
+    _overlayView.controlsHidden = (controllers.count > 0);
+    __weak typeof(self) weakSelf = self;
+    for (GCController* ctrl in controllers) {
+        GCExtendedGamepad* pad = ctrl.extendedGamepad;
+        if (!pad) continue;
+        pad.valueChangedHandler = ^(GCExtendedGamepad* gp, GCControllerElement* el) {
+            (void)el;
+            __strong typeof(weakSelf) s = weakSelf;
+            if (!s) return;
+            uint32_t m = 0;
+            // Nintendo layout: East=A, South=B, North=X, West=Y
+            if (gp.buttonB.isPressed) m |= NEO_N3DS_BTN_A;
+            if (gp.buttonA.isPressed) m |= NEO_N3DS_BTN_B;
+            if (gp.buttonY.isPressed) m |= NEO_N3DS_BTN_X;
+            if (gp.buttonX.isPressed) m |= NEO_N3DS_BTN_Y;
+            if (gp.dpad.up.isPressed) m |= NEO_N3DS_BTN_UP;
+            if (gp.dpad.down.isPressed) m |= NEO_N3DS_BTN_DOWN;
+            if (gp.dpad.left.isPressed) m |= NEO_N3DS_BTN_LEFT;
+            if (gp.dpad.right.isPressed) m |= NEO_N3DS_BTN_RIGHT;
+            if (gp.leftShoulder.isPressed) m |= NEO_N3DS_BTN_L;
+            if (gp.rightShoulder.isPressed) m |= NEO_N3DS_BTN_R;
+            if (gp.leftTrigger.value > 0.35f) m |= NEO_N3DS_BTN_ZL;
+            if (gp.rightTrigger.value > 0.35f) m |= NEO_N3DS_BTN_ZR;
+            if (gp.buttonMenu.isPressed) m |= NEO_N3DS_BTN_START;
+            if (gp.buttonOptions.isPressed) m |= NEO_N3DS_BTN_SELECT;
+            s->_gamepadButtons = m;
+            s->_api->set_buttons(s->_touchButtons | s->_gamepadButtons);
+
+            s->_padCircleX = gp.leftThumbstick.xAxis.value;
+            s->_padCircleY = gp.leftThumbstick.yAxis.value;
+            s->_api->set_circle_pad(std::clamp(s->_touchCircleX + s->_padCircleX, -1.0f, 1.0f),
+                                    std::clamp(s->_touchCircleY + s->_padCircleY, -1.0f, 1.0f));
+            s->_api->set_cstick(gp.rightThumbstick.xAxis.value, gp.rightThumbstick.yAxis.value);
+        };
+    }
+}
+
+- (void)onMemoryWarning:(NSNotification*)note {
+    (void)note;
+    if (_api && _api->handle_memory_warning) {
+        _api->handle_memory_warning();
+    }
+}
+
+- (void)refreshHud {
+    if (_hudLabel.hidden || !_api || !_api->get_stats) return;
+    NeoAzaharMetalStats st{};
+    st.size = sizeof(NeoAzaharMetalStats);
+    if (_api->get_stats(&st)) {
+        const char* mode = (st.flags & 1u) ? "JIT" : "FI";
+        _hudLabel.text = [NSString stringWithFormat:@"%.1f FPS (%u%%) %ux GPU:%.1fms %s",
+                                                    st.native_fps,
+                                                    static_cast<unsigned>(st.emu_speed_pct),
+                                                    st.resolution_scale, st.gpu_ms, mode];
+    }
+}
+
+- (void)notifyCoreEvent:(NSString*)name detail:(NSString*)detail {
+    if ([name isEqualToString:@"stopped"] || [name isEqualToString:@"error"]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self closeSessionWithReason:detail.length > 0 ? detail : name];
+        });
+    }
+}
+
+- (void)presentQuickMenu {
+    _api->set_paused(1);
+    UIAlertController* sheet =
+        [UIAlertController alertControllerWithTitle:@"Azahar Metal (Natif)"
+                                            message:[NSString stringWithFormat:@"Résolution %ux",
+                                                                               self.resolutionScale]
+                                     preferredStyle:UIAlertControllerStyleActionSheet];
+    __weak typeof(self) weakSelf = self;
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Reprendre"
+                                              style:UIAlertActionStyleCancel
+                                            handler:^(UIAlertAction* _Nonnull a) {
+                                                (void)a;
+                                                weakSelf->_api->set_paused(0);
+                                            }]];
+    [sheet addAction:[UIAlertAction
+                         actionWithTitle:[NSString stringWithFormat:@"HUD Metal : %@",
+                                                                    self.showHud ? @"Activé"
+                                                                                 : @"Masqué"]
+                                   style:UIAlertActionStyleDefault
+                                 handler:^(UIAlertAction* _Nonnull a) {
+                                     (void)a;
+                                     weakSelf.showHud = !weakSelf.showHud;
+                                     weakSelf->_hudLabel.hidden = !weakSelf.showHud;
+                                     weakSelf->_api->set_paused(0);
+                                 }]];
+    [sheet addAction:[UIAlertAction
+                         actionWithTitle:@"Changer résolution (1× / 4× / 8× / 10×)"
+                                   style:UIAlertActionStyleDefault
+                                 handler:^(UIAlertAction* _Nonnull a) {
+                                     (void)a;
+                                     [weakSelf presentResolutionPicker];
+                                 }]];
+    [sheet addAction:[UIAlertAction
+                         actionWithTitle:@"Basculer disposition écrans"
+                                   style:UIAlertActionStyleDefault
+                                 handler:^(UIAlertAction* _Nonnull a) {
+                                     (void)a;
+                                     weakSelf.layoutMode = (weakSelf.layoutMode + 1) % 5;
+                                     weakSelf->_api->set_layout_mode(weakSelf.layoutMode,
+                                                                     weakSelf.swapScreens ? 1 : 0);
+                                     weakSelf->_api->set_paused(0);
+                                 }]];
+    [sheet addAction:[UIAlertAction
+                         actionWithTitle:@"Inverser haut / bas"
+                                   style:UIAlertActionStyleDefault
+                                 handler:^(UIAlertAction* _Nonnull a) {
+                                     (void)a;
+                                     weakSelf.swapScreens = !weakSelf.swapScreens;
+                                     weakSelf->_api->set_layout_mode(weakSelf.layoutMode,
+                                                                     weakSelf.swapScreens ? 1 : 0);
+                                     weakSelf->_api->set_paused(0);
+                                 }]];
+    [sheet addAction:[UIAlertAction
+                         actionWithTitle:@"Sauvegarde rapide (Slot 1)"
+                                   style:UIAlertActionStyleDefault
+                                 handler:^(UIAlertAction* _Nonnull a) {
+                                     (void)a;
+                                     char err[128] = {0};
+                                     weakSelf->_api->save_state_slot(1, err, sizeof(err));
+                                     weakSelf->_api->set_paused(0);
+                                 }]];
+    [sheet addAction:[UIAlertAction
+                         actionWithTitle:@"Charger sauvegarde (Slot 1)"
+                                   style:UIAlertActionStyleDefault
+                                 handler:^(UIAlertAction* _Nonnull a) {
+                                     (void)a;
+                                     char err[128] = {0};
+                                     weakSelf->_api->load_state_slot(1, err, sizeof(err));
+                                     weakSelf->_api->set_paused(0);
+                                 }]];
+    [sheet addAction:[UIAlertAction
+                         actionWithTitle:@"Quitter vers RewindBox"
+                                   style:UIAlertActionStyleDestructive
+                                 handler:^(UIAlertAction* _Nonnull a) {
+                                     (void)a;
+                                     [weakSelf closeSessionWithReason:@"userExit"];
+                                 }]];
+    if (sheet.popoverPresentationController) {
+        sheet.popoverPresentationController.sourceView = self.view;
+        sheet.popoverPresentationController.sourceRect = CGRectMake(20, 40, 80, 30);
+    }
+    [self presentViewController:sheet animated:YES completion:nil];
+}
+
+- (void)presentResolutionPicker {
+    UIAlertController* picker =
+        [UIAlertController alertControllerWithTitle:@"Résolution interne Metal"
+                                            message:nil
+                                     preferredStyle:UIAlertControllerStyleActionSheet];
+    __weak typeof(self) weakSelf = self;
+    for (NSNumber* scale in @[ @1, @2, @4, @6, @8, @10 ]) {
+        [picker addAction:[UIAlertAction
+                              actionWithTitle:[NSString stringWithFormat:@"%ux natif",
+                                                                         scale.unsignedIntValue]
+                                        style:UIAlertActionStyleDefault
+                                      handler:^(UIAlertAction* _Nonnull a) {
+                                          (void)a;
+                                          weakSelf.resolutionScale = scale.unsignedIntValue;
+                                          weakSelf->_api->set_resolution_scale(
+                                              scale.unsignedIntValue);
+                                          weakSelf->_api->set_paused(0);
+                                      }]];
+    }
+    [picker addAction:[UIAlertAction actionWithTitle:@"Annuler"
+                                               style:UIAlertActionStyleCancel
+                                             handler:^(UIAlertAction* _Nonnull a) {
+                                                 (void)a;
+                                                 weakSelf->_api->set_paused(0);
+                                             }]];
+    if (picker.popoverPresentationController) {
+        picker.popoverPresentationController.sourceView = self.view;
+        picker.popoverPresentationController.sourceRect = CGRectMake(20, 40, 80, 30);
+    }
+    [self presentViewController:picker animated:YES completion:nil];
+}
+
+- (void)closeSessionWithReason:(NSString*)reason {
+    if (_closed) return;
+    _closed = YES;
+    [_hudTimer invalidate];
+    _hudTimer = nil;
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+
+    _api->request_stop();
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        char err[256] = {0};
+        self->_api->shutdown(5000, err, sizeof(err));
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self->_api->release_render_view();
+            azahar_metal_jit_arena_release();
+            [self dismissViewControllerAnimated:YES
+                                     completion:^{
+                                         if (self.onSessionEnded) self.onSessionEnded(reason);
+                                     }];
+        });
+    });
+}
+
+@end
+
+// ============================================================================
+// Flutter Plugin Implementation
+// ============================================================================
+
+@implementation AzaharMetalInternalBridgePlugin {
+    FlutterEventSink _eventSink;
+    RBAzaharMetalSessionViewController* _activeVC;
+    uint64_t _transaction;
+}
+
+static void CoreEventTrampoline(void* context, uint64_t tx, const char* name, const char* detail) {
+    (void)tx;
+    if (!context || !name) return;
+    AzaharMetalInternalBridgePlugin* plugin = (__bridge AzaharMetalInternalBridgePlugin*)context;
+    NSString* nsName = [NSString stringWithUTF8String:name] ?: @"";
+    NSString* nsDetail = detail ? ([NSString stringWithUTF8String:detail] ?: @"") : @"";
+    [plugin handleCoreEvent:nsName detail:nsDetail];
+}
+
++ (void)registerWithRegistrar:(NSObject<FlutterPluginRegistrar>*)registrar {
+    AzaharMetalInternalBridgePlugin* instance = [[AzaharMetalInternalBridgePlugin alloc] init];
+    FlutterMethodChannel* methodChannel =
+        [FlutterMethodChannel methodChannelWithName:@"neostation/azahar_metal_internal"
+                                    binaryMessenger:[registrar messenger]];
+    [registrar addMethodCallDelegate:instance channel:methodChannel];
+
+    FlutterEventChannel* eventChannel =
+        [FlutterEventChannel eventChannelWithName:@"neostation/azahar_metal_internal/events"
+                                  binaryMessenger:[registrar messenger]];
+    [eventChannel setStreamHandler:instance];
+}
+
+- (FlutterError* _Nullable)onListenWithArguments:(id _Nullable)arguments
+                                       eventSink:(FlutterEventSink)events {
+    (void)arguments;
+    _eventSink = events;
+    return nil;
+}
+
+- (FlutterError* _Nullable)onCancelWithArguments:(id _Nullable)arguments {
+    (void)arguments;
+    _eventSink = nil;
+    return nil;
+}
+
+- (void)emitEvent:(NSDictionary<NSString*, id>*)payload {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (self->_eventSink) self->_eventSink(payload);
+    });
+}
+
+- (void)handleCoreEvent:(NSString*)name detail:(NSString*)detail {
+    [self emitEvent:@{@"event" : name, @"detail" : detail}];
+    if (_activeVC) {
+        [_activeVC notifyCoreEvent:name detail:detail];
+    }
+}
+
+- (UIViewController*)topPresentingViewController {
+    UIWindow* keyWindow = nil;
+    for (UIScene* scene in UIApplication.sharedApplication.connectedScenes) {
+        if (![scene isKindOfClass:UIWindowScene.class]) continue;
+        UIWindowScene* ws = (UIWindowScene*)scene;
+        for (UIWindow* w in ws.windows) {
+            if (w.isKeyWindow) {
+                keyWindow = w;
+                break;
+            }
+        }
+        if (keyWindow) break;
+    }
+    UIViewController* top = keyWindow.rootViewController;
+    while (top.presentedViewController) {
+        top = top.presentedViewController;
+    }
+    return top;
+}
+
+- (void)handleMethodCall:(FlutterMethodCall*)call result:(FlutterResult)result {
+    NSString* method = call.method;
+
+    if ([method isEqualToString:@"isAvailable"]) {
+        NSString* path = AzaharMetalFrameworkPath();
+        BOOL exists =
+            (path.length > 0 && [NSFileManager.defaultManager isReadableFileAtPath:path]);
+        id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
+        result(@{
+            @"available" : @(exists && dev != nil),
+            @"frameworkPresent" : @(exists),
+            @"metalDevice" : dev ? dev.name : @"",
+            @"jitHelperPresent" : @(AzaharMetalJitFindHelperBundleIdentifier() != nil),
+            @"abiVersion" : @(NEO_AZAHAR_METAL_ABI_VERSION),
+        });
+        return;
+    }
+
+    if ([method isEqualToString:@"isSessionActive"]) {
+        result(@(_activeVC != nil));
+        return;
+    }
+
+    if ([method isEqualToString:@"prepareJit"]) {
+        NSDictionary* args = [call.arguments isKindOfClass:NSDictionary.class] ? call.arguments
+                                                                               : @{};
+        NSString* pairing = args[@"pairingFilePath"] ?: @"";
+        uint64_t bytes = [args[@"bytes"] unsignedLongLongValue];
+        if (bytes == 0) bytes = AZAHAR_METAL_JIT_DEFAULT_CAPACITY;
+        [[AzaharMetalJitCoordinator shared] prepareWithPairingFile:pairing
+                                                             bytes:bytes
+                                                        completion:^(NSDictionary* facts) {
+                                                            result(facts);
+                                                        }];
+        return;
+    }
+
+    if ([method isEqualToString:@"releaseJit"]) {
+        if (!_activeVC && ![AzaharMetalJitCoordinator shared].busy) {
+            azahar_metal_jit_arena_release();
+        }
+        result(@{@"success" : @YES});
+        return;
+    }
+
+    if ([method isEqualToString:@"launch"]) {
+        if (_activeVC) {
+            result(@{
+                @"success" : @NO,
+                @"code" : @"ALREADY_RUNNING",
+                @"message" : @"An Azahar Metal session is already active."
+            });
+            return;
+        }
+        NSString* loadErr = nil;
+        if (!AzaharMetalLoadCore(&loadErr)) {
+            result(@{
+                @"success" : @NO,
+                @"code" : @"CORE_UNAVAILABLE",
+                @"message" : loadErr ?: @"Failed to load AzaharMetalCore.framework"
+            });
+            return;
+        }
+        NSDictionary* args = [call.arguments isKindOfClass:NSDictionary.class] ? call.arguments
+                                                                               : @{};
+        NSString* romPath = args[@"romPath"] ?: @"";
+        NSString* userDir = args[@"userDir"] ?: @"";
+        NSString* cacheDir = args[@"cacheDir"] ?: @"";
+        NSString* statesDir = args[@"statesDir"] ?: @"";
+        NSString* logPath = args[@"logPath"] ?: @"";
+        if (romPath.length == 0 ||
+            ![NSFileManager.defaultManager isReadableFileAtPath:romPath]) {
+            result(@{
+                @"success" : @NO,
+                @"code" : @"ROM_MISSING",
+                @"message" : @"ROM file does not exist or is unreadable."
+            });
+            return;
+        }
+
+        // Install prepared W^X JIT arena into AzaharMetalCore when ready
+        BOOL jitInstalled = NO;
+        if (azahar_metal_jit_arena_ready()) {
+            if (gCoreAPI->install_jit(azahar_metal_jit_arena_interface()) == 0) {
+                azahar_metal_jit_arena_note_installed();
+                jitInstalled = YES;
+            }
+        }
+
+        char errBuf[512] = {0};
+        void* rvPtr = gCoreAPI->create_render_view(errBuf, sizeof(errBuf));
+        if (!rvPtr) {
+            result(@{
+                @"success" : @NO,
+                @"code" : @"RENDER_VIEW_FAILED",
+                @"message" : [NSString stringWithUTF8String:errBuf] ?: @"create_render_view failed"
+            });
+            return;
+        }
+        UIView* renderView = (__bridge UIView*)rvPtr;
+
+        // Configure audio session for low-latency playback
+        AVAudioSession* audio = [AVAudioSession sharedInstance];
+        [audio setCategory:AVAudioSessionCategoryPlayback
+               withOptions:AVAudioSessionCategoryOptionMixWithOthers
+                     error:nil];
+        [audio setPreferredIOBufferDuration:0.005 error:nil];
+        [audio setActive:YES error:nil];
+
+        _transaction++;
+        NeoAzaharMetalConfig cfg{};
+        cfg.size = sizeof(NeoAzaharMetalConfig);
+        cfg.transaction = _transaction;
+        cfg.user_dir = userDir.fileSystemRepresentation;
+        cfg.cache_dir = cacheDir.fileSystemRepresentation;
+        cfg.states_dir = statesDir.fileSystemRepresentation;
+        cfg.log_path = logPath.fileSystemRepresentation;
+        cfg.resolution_scale =
+            static_cast<uint32_t>(std::clamp<int>([args[@"resolutionScale"] intValue] ?: 10, 1, 10));
+        cfg.layout_mode = static_cast<uint32_t>([args[@"layoutMode"] intValue]);
+        cfg.swap_screens = [args[@"swapScreens"] boolValue] ? 1 : 0;
+        cfg.is_new_3ds = (args[@"isNew3ds"] == nil || [args[@"isNew3ds"] boolValue]) ? 1 : 0;
+        cfg.use_cpu_jit = jitInstalled ? 1 : 0;
+        cfg.use_shader_jit = jitInstalled ? 1 : 0;
+        cfg.use_fastinterp = 1;
+        cfg.async_shaders =
+            (args[@"asyncShaders"] == nil || [args[@"asyncShaders"] boolValue]) ? 1 : 0;
+        cfg.memoryless_depth =
+            (args[@"memorylessDepth"] == nil || [args[@"memorylessDepth"] boolValue]) ? 1 : 0;
+        cfg.bicubic_present = [args[@"bicubicPresent"] boolValue] ? 1 : 0;
+        cfg.frame_limit_pct =
+            static_cast<uint32_t>(args[@"frameLimitPct"] ? [args[@"frameLimitPct"] intValue] : 100);
+        cfg.language = args[@"language"] ? [args[@"language"] intValue] : -1;
+        cfg.event = &CoreEventTrampoline;
+        cfg.context = (__bridge void*)self;
+
+        RBAzaharMetalSessionViewController* vc =
+            [[RBAzaharMetalSessionViewController alloc] initWithCoreAPI:gCoreAPI
+                                                             renderView:renderView];
+        vc.resolutionScale = cfg.resolution_scale;
+        vc.layoutMode = cfg.layout_mode;
+        vc.swapScreens = (cfg.swap_screens != 0);
+        vc.showHud = [args[@"showHud"] boolValue];
+        __weak typeof(self) weakSelf = self;
+        vc.onSessionEnded = ^(NSString* reason) {
+            __strong typeof(weakSelf) s = weakSelf;
+            if (!s) return;
+            s->_activeVC = nil;
+            [s emitEvent:@{@"event" : @"ended", @"reason" : reason ?: @"closed"}];
+        };
+
+        UIViewController* presenter = [self topPresentingViewController];
+        if (!presenter) {
+            gCoreAPI->release_render_view();
+            result(@{
+                @"success" : @NO,
+                @"code" : @"NO_PRESENTER",
+                @"message" : @"No active root view controller."
+            });
+            return;
+        }
+        _activeVC = vc;
+
+        [presenter presentViewController:vc
+                                animated:YES
+                              completion:^{
+                                  char bootErr[512] = {0};
+                                  const int rc = gCoreAPI->boot(romPath.fileSystemRepresentation,
+                                                                &cfg, bootErr, sizeof(bootErr));
+                                  if (rc != 0) {
+                                      NSString* msg = [NSString stringWithUTF8String:bootErr]
+                                                          ?: @"AzaharMetalCore boot failed";
+                                      [vc dismissViewControllerAnimated:YES completion:nil];
+                                      gCoreAPI->release_render_view();
+                                      self->_activeVC = nil;
+                                      result(@{
+                                          @"success" : @NO,
+                                          @"code" : @"BOOT_FAILED",
+                                          @"message" : msg
+                                      });
+                                      return;
+                                  }
+                                  result(@{
+                                      @"success" : @YES,
+                                      @"jitActive" : @(jitInstalled),
+                                      @"resolutionScale" : @(cfg.resolution_scale),
+                                      @"coreVersion" :
+                                          [NSString stringWithUTF8String:gCoreAPI->core_version]
+                                              ?: @"Azahar-Metal"
+                                  });
+                              }];
+        return;
+    }
+
+    if ([method isEqualToString:@"stop"]) {
+        if (_activeVC) {
+            [_activeVC closeSessionWithReason:@"hostStop"];
+        }
+        result(@{@"success" : @YES});
+        return;
+    }
+
+    result(FlutterMethodNotImplemented);
+}
+
+@end

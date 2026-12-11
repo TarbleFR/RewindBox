@@ -1,0 +1,154 @@
+// Copyright 2026 RewindBox / Azahar Emulator Project
+// Licensed under GPLv3 or any later version.
+//
+// Native Apple Metal 3DS Renderer (Metal::RendererMetal).
+// Presents dual-screen 3DS output directly into CAMetalLayer (primary + optional
+// AirPlay external display), with zero Vulkan/MoltenVK/Libretro overhead.
+
+#pragma once
+
+#include <array>
+#include <chrono>
+#include <string>
+
+#include "common/common_types.h"
+#include "common/math_util.h"
+#include "video_core/pica/regs_external.h"
+#include "video_core/renderer_base.h"
+#include "video_core/renderer_metal/mtl_instance.h"
+#include "video_core/renderer_metal/mtl_live_debug.h"
+#include "video_core/renderer_metal/mtl_rasterizer.h"
+#include "video_core/renderer_metal/mtl_render_manager.h"
+#include "video_core/renderer_metal/mtl_scheduler.h"
+#include "video_core/renderer_metal/mtl_stream_buffer.h"
+
+#ifdef __OBJC__
+#import <Metal/Metal.h>
+#import <QuartzCore/CAMetalLayer.h>
+#endif
+
+namespace Core {
+class System;
+}
+
+namespace Memory {
+class MemorySystem;
+}
+
+namespace Pica {
+class PicaCore;
+}
+
+namespace Layout {
+struct FramebufferLayout;
+}
+
+namespace Metal {
+
+struct TextureInfo {
+    u32 width{0};
+    u32 height{0};
+    Pica::PixelFormat format{Pica::PixelFormat::RGBA8};
+#ifdef __OBJC__
+    id<MTLTexture> texture{nil};
+#else
+    void* texture{nullptr};
+#endif
+};
+
+struct ScreenInfo {
+    TextureInfo texture{};
+    Common::Rectangle<f32> texcoords{0.0f, 0.0f, 1.0f, 1.0f};
+#ifdef __OBJC__
+    id<MTLTexture> display_texture{nil};
+#else
+    void* display_texture{nullptr};
+#endif
+};
+
+struct PresentUniformData {
+    std::array<f32, 16> modelview{};
+    Common::Vec4f i_resolution{};
+    Common::Vec4f o_resolution{};
+    s32 screen_id_l{0};
+    s32 screen_id_r{0};
+    s32 layer{0};
+    s32 reverse_interlaced{0};
+};
+static_assert(sizeof(PresentUniformData) == 112, "PresentUniformData must match MSL struct");
+
+class RendererMetal : public VideoCore::RendererBase {
+public:
+    explicit RendererMetal(Core::System& system, Pica::PicaCore& pica, Frontend::EmuWindow& window,
+                           Frontend::EmuWindow* secondary_window);
+    ~RendererMetal() override;
+
+    [[nodiscard]] VideoCore::RasterizerInterface* Rasterizer() override {
+        return &rasterizer;
+    }
+
+    void NotifySurfaceChanged(bool second) override;
+    void SwapBuffers() override;
+    void TryPresent(int timeout_ms, bool is_secondary) override {}
+
+    void ConfigureLiveDebug(const std::string& log_path, u32 scale, bool jit_active);
+    void SetShaderCacheDirectory(const std::string& dir);
+    void SetMemorylessDepthEnabled(bool enabled);
+    void SetBicubicPresentation(bool enabled) noexcept { use_bicubic_present = enabled; }
+    void HandleMemoryWarning();
+
+    PerfSnapshot LatestPerfSnapshot() const { return live_debug.LatestSnapshot(); }
+    const Instance& GetInstance() const noexcept { return instance; }
+
+private:
+    void BuildPipelines();
+    void ConfigureLayer(bool secondary);
+    void ConfigureFramebufferTexture(TextureInfo& texture,
+                                     const Pica::FramebufferConfig& framebuffer);
+    void PrepareRendertarget();
+    void LoadFBToScreenInfo(const Pica::FramebufferConfig& framebuffer, ScreenInfo& screen_info,
+                            bool right_eye);
+    void FillScreen(Common::Vec3<u8> color, const TextureInfo& texture);
+    void RenderToLayer(void* layer_ptr, const Layout::FramebufferLayout& layout);
+    void LimitFramesAheadOfGpu() override;
+
+#ifdef __OBJC__
+    void DrawSingleScreen(id<MTLRenderCommandEncoder> enc, u32 screen_id, float x, float y,
+                          float w, float h, Layout::DisplayOrientation orientation);
+    void DrawSingleScreenStereo(id<MTLRenderCommandEncoder> enc, u32 screen_id_l, u32 screen_id_r,
+                                float x, float y, float w, float h,
+                                Layout::DisplayOrientation orientation);
+    void DrawTopScreen(id<MTLRenderCommandEncoder> enc, const Layout::FramebufferLayout& layout,
+                       const Common::Rectangle<u32>& top_screen);
+    void DrawBottomScreen(id<MTLRenderCommandEncoder> enc, const Layout::FramebufferLayout& layout,
+                          const Common::Rectangle<u32>& bottom_screen);
+#endif
+
+    Memory::MemorySystem& memory;
+    Pica::PicaCore& pica;
+
+    Instance instance;
+    Scheduler scheduler;
+    RenderManager renderpass_cache;
+    StreamBuffer vertex_buffer;
+    RasterizerMetal rasterizer;
+    LiveDebugLogger live_debug;
+
+    std::array<ScreenInfo, 3> screen_infos{};
+    PresentUniformData draw_info{};
+    bool use_bicubic_present{false};
+    std::chrono::steady_clock::time_point last_swap_time{};
+
+#ifdef __OBJC__
+    CAMetalLayer* main_layer{nil};
+    CAMetalLayer* secondary_layer{nil};
+    id<MTLRenderPipelineState> present_pso_normal{nil};
+    id<MTLRenderPipelineState> present_pso_bicubic{nil};
+    id<MTLRenderPipelineState> present_pso_anaglyph{nil};
+    id<MTLRenderPipelineState> present_pso_interlaced{nil};
+    id<MTLSamplerState> present_sampler_linear{nil};
+    id<MTLSamplerState> present_sampler_nearest{nil};
+#endif
+};
+
+} // namespace Metal

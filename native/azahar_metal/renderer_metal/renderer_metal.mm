@@ -1,0 +1,520 @@
+// Copyright 2026 RewindBox / Azahar Emulator Project
+// Licensed under GPLv3 or any later version.
+
+#import <Foundation/Foundation.h>
+#import <Metal/Metal.h>
+#import <QuartzCore/CAMetalLayer.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+
+#include "common/logging/log.h"
+#include "common/settings.h"
+#include "core/core.h"
+#include "core/frontend/emu_window.h"
+#include "core/perf_stats.h"
+#include "video_core/gpu.h"
+#include "video_core/pica/pica_core.h"
+#include "video_core/renderer_metal/renderer_metal.h"
+#include "video_core/texture/texture_decode.h"
+
+namespace Metal {
+
+namespace {
+
+struct ScreenRectVertex {
+    Common::Vec2f position;
+    Common::Vec2f tex_coord;
+};
+
+constexpr u64 PRESENT_VERTEX_BUFFER_SIZE = sizeof(ScreenRectVertex) * 4096;
+
+constexpr std::array<f32, 16> MakeOrthographicMatrix(u32 width, u32 height) {
+    const f32 w = static_cast<f32>(std::max<u32>(1u, width));
+    const f32 h = static_cast<f32>(std::max<u32>(1u, height));
+    return {
+        2.0f / w, 0.0f,     0.0f, -1.0f,
+        0.0f,     2.0f / h, 0.0f, -1.0f,
+        0.0f,     0.0f,     1.0f,  0.0f,
+        0.0f,     0.0f,     0.0f,  1.0f,
+    };
+}
+
+CAMetalLayer* ResolveLayerFromWindow(const Frontend::EmuWindow& win) {
+    void* ptr = win.GetWindowInfo().render_surface;
+    if (!ptr) return nil;
+    id obj = (__bridge id)ptr;
+    if ([obj isKindOfClass:[CAMetalLayer class]]) {
+        return (CAMetalLayer*)obj;
+    }
+    return nil;
+}
+
+} // namespace
+
+RendererMetal::RendererMetal(Core::System& system_, Pica::PicaCore& pica_,
+                             Frontend::EmuWindow& window, Frontend::EmuWindow* secondary_window_)
+    : RendererBase{system_, window, secondary_window_}, memory{system_.Memory()}, pica{pica_},
+      instance{window}, scheduler{instance}, renderpass_cache{instance, scheduler},
+      vertex_buffer{instance, scheduler, PRESENT_VERTEX_BUFFER_SIZE, BufferType::Stream},
+      rasterizer{memory, pica_, system_.CustomTexManager(), *this, window, instance, scheduler,
+                 renderpass_cache},
+      last_swap_time{std::chrono::steady_clock::now()} {
+    ConfigureLayer(false);
+    if (secondary_window) {
+        ConfigureLayer(true);
+    }
+    BuildPipelines();
+}
+
+RendererMetal::~RendererMetal() {
+    scheduler.Finish();
+    live_debug.Close();
+    @autoreleasepool {
+        for (auto& info : screen_infos) {
+            info.texture.texture = nil;
+            info.display_texture = nil;
+        }
+        present_pso_normal = nil;
+        present_pso_bicubic = nil;
+        present_pso_anaglyph = nil;
+        present_pso_interlaced = nil;
+        present_sampler_linear = nil;
+        present_sampler_nearest = nil;
+        main_layer = nil;
+        secondary_layer = nil;
+    }
+}
+
+void RendererMetal::ConfigureLiveDebug(const std::string& log_path, u32 scale, bool jit_active) {
+    live_debug.Open(log_path, scale, jit_active, instance.GetDeviceName(),
+                    instance.GetGPUFamilyName());
+}
+
+void RendererMetal::SetShaderCacheDirectory(const std::string& dir) {
+    rasterizer.SetShaderCacheDirectory(dir);
+}
+
+void RendererMetal::SetMemorylessDepthEnabled(bool enabled) {
+    rasterizer.SetMemorylessDepthEnabled(enabled);
+}
+
+void RendererMetal::HandleMemoryWarning() {
+    rasterizer.HandleMemoryWarning();
+    live_debug.LogEvent("rb-metal", "memory_warning_trim_completed");
+}
+
+void RendererMetal::ConfigureLayer(bool secondary) {
+    @autoreleasepool {
+        Frontend::EmuWindow* win = secondary ? secondary_window : &render_window;
+        if (!win) return;
+        CAMetalLayer* layer = ResolveLayerFromWindow(*win);
+        if (!layer) return;
+
+        id<MTLDevice> dev = instance.GetDevice();
+        if (dev) {
+            layer.device = dev;
+        }
+        layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
+        layer.framebufferOnly = YES;
+        layer.maximumDrawableCount = 3;
+        layer.allowsNextDrawableTimeout = YES;
+
+        if (secondary) {
+            secondary_layer = layer;
+        } else {
+            main_layer = layer;
+        }
+    }
+}
+
+void RendererMetal::NotifySurfaceChanged(bool second) {
+    scheduler.Finish();
+    ConfigureLayer(second);
+}
+
+void RendererMetal::BuildPipelines() {
+    @autoreleasepool {
+        id<MTLDevice> dev = instance.GetDevice();
+        id<MTLLibrary> lib = instance.GetDefaultLibrary();
+        if (!dev || !lib) return;
+
+        id<MTLFunction> vert = [lib newFunctionWithName:@"metal_present_vert"];
+        id<MTLFunction> frag_normal = [lib newFunctionWithName:@"metal_present_frag"];
+        id<MTLFunction> frag_bicubic = [lib newFunctionWithName:@"metal_present_bicubic_frag"];
+        id<MTLFunction> frag_anaglyph = [lib newFunctionWithName:@"metal_present_anaglyph_frag"];
+        id<MTLFunction> frag_interlaced =
+            [lib newFunctionWithName:@"metal_present_interlaced_frag"];
+
+        MTLVertexDescriptor* vd = [MTLVertexDescriptor vertexDescriptor];
+        vd.layouts[0].stride = sizeof(ScreenRectVertex);
+        vd.attributes[0].format = MTLVertexFormatFloat2;
+        vd.attributes[0].offset = offsetof(ScreenRectVertex, position);
+        vd.attributes[0].bufferIndex = 0;
+        vd.attributes[1].format = MTLVertexFormatFloat2;
+        vd.attributes[1].offset = offsetof(ScreenRectVertex, tex_coord);
+        vd.attributes[1].bufferIndex = 0;
+
+        auto make_pso = [&](id<MTLFunction> frag) -> id<MTLRenderPipelineState> {
+            if (!vert || !frag) return nil;
+            MTLRenderPipelineDescriptor* desc = [[MTLRenderPipelineDescriptor alloc] init];
+            desc.vertexFunction = vert;
+            desc.fragmentFunction = frag;
+            desc.vertexDescriptor = vd;
+            desc.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+            NSError* err = nil;
+            return [dev newRenderPipelineStateWithDescriptor:desc error:&err];
+        };
+
+        present_pso_normal = make_pso(frag_normal);
+        present_pso_bicubic = make_pso(frag_bicubic);
+        present_pso_anaglyph = make_pso(frag_anaglyph);
+        present_pso_interlaced = make_pso(frag_interlaced);
+
+        MTLSamplerDescriptor* smp = [[MTLSamplerDescriptor alloc] init];
+        smp.sAddressMode = MTLSamplerAddressModeClampToEdge;
+        smp.tAddressMode = MTLSamplerAddressModeClampToEdge;
+        smp.minFilter = MTLSamplerMinMagFilterLinear;
+        smp.magFilter = MTLSamplerMinMagFilterLinear;
+        present_sampler_linear = [dev newSamplerStateWithDescriptor:smp];
+
+        smp.minFilter = MTLSamplerMinMagFilterNearest;
+        smp.magFilter = MTLSamplerMinMagFilterNearest;
+        present_sampler_nearest = [dev newSamplerStateWithDescriptor:smp];
+    }
+}
+
+void RendererMetal::ConfigureFramebufferTexture(TextureInfo& texture,
+                                                const Pica::FramebufferConfig& framebuffer) {
+    @autoreleasepool {
+        id<MTLDevice> dev = instance.GetDevice();
+        if (!dev) return;
+
+        const u32 w = std::max<u32>(1u, framebuffer.width.Value());
+        const u32 h = std::max<u32>(1u, framebuffer.height.Value());
+        MTLTextureDescriptor* desc =
+            [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                               width:w
+                                                              height:h
+                                                           mipmapped:NO];
+        desc.storageMode = MTLStorageModeShared;
+        desc.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
+        texture.texture = [dev newTextureWithDescriptor:desc];
+        texture.width = w;
+        texture.height = h;
+        texture.format = framebuffer.color_format;
+    }
+}
+
+void RendererMetal::FillScreen(Common::Vec3<u8> color, const TextureInfo& texture) {
+    if (!texture.texture) return;
+    renderpass_cache.EndRendering();
+    @autoreleasepool {
+        id<MTLCommandBuffer> cmd = scheduler.CommandBuffer();
+        if (!cmd) return;
+        MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
+        rp.colorAttachments[0].texture = texture.texture;
+        rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+        rp.colorAttachments[0].clearColor =
+            MTLClearColorMake(color.r() / 255.0, color.g() / 255.0, color.b() / 255.0, 1.0);
+        rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+        id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:rp];
+        enc.label = @"AzaharMetal.FillScreen";
+        [enc endEncoding];
+    }
+}
+
+void RendererMetal::LoadFBToScreenInfo(const Pica::FramebufferConfig& framebuffer,
+                                       ScreenInfo& screen_info, bool right_eye) {
+    if (framebuffer.address_right1 == 0 || framebuffer.address_right2 == 0) {
+        right_eye = false;
+    }
+
+    const PAddr addr =
+        framebuffer.active_fb == 0
+            ? (right_eye ? framebuffer.address_right1 : framebuffer.address_left1)
+            : (right_eye ? framebuffer.address_right2 : framebuffer.address_left2);
+
+    const u32 bpp = Pica::BytesPerPixel(framebuffer.color_format);
+    if (bpp == 0 || framebuffer.stride == 0) return;
+    const u32 pixel_stride = framebuffer.stride / bpp;
+
+    if (rasterizer.AccelerateDisplay(framebuffer, addr, pixel_stride, screen_info)) {
+        return;
+    }
+
+    // Software fallback upload for uncached CPU-written framebuffers (e.g. boot logos / 2D menus)
+    if (!screen_info.texture.texture) {
+        ConfigureFramebufferTexture(screen_info.texture, framebuffer);
+    }
+    const u8* src_ptr = memory.GetPhysicalPointer(addr);
+    if (src_ptr && screen_info.texture.texture) {
+        const u32 w = screen_info.texture.width;
+        const u32 h = screen_info.texture.height;
+        std::vector<u8> rgba(static_cast<std::size_t>(w) * h * 4u, 255u);
+        for (u32 y = 0; y < h; ++y) {
+            for (u32 x = 0; x < w; ++x) {
+                const u8* px = src_ptr + (static_cast<std::size_t>(y) * pixel_stride + x) * bpp;
+                const auto c = Pica::Texture::LookupTexture(
+                    px, 0, 0,
+                    Pica::Texture::TextureInfo{
+                        .physical_address = addr,
+                        .width = w,
+                        .height = h,
+                        .stride = framebuffer.stride,
+                        .format = static_cast<Pica::TexturingRegs::TextureFormat>(
+                            framebuffer.color_format.Value()),
+                    });
+                u8* dst = &rgba[(static_cast<std::size_t>(y) * w + x) * 4u];
+                dst[0] = c.r();
+                dst[1] = c.g();
+                dst[2] = c.b();
+                dst[3] = 255u;
+            }
+        }
+        [screen_info.texture.texture replaceRegion:MTLRegionMake2D(0, 0, w, h)
+                                       mipmapLevel:0
+                                         withBytes:rgba.data()
+                                       bytesPerRow:w * 4u];
+    }
+    screen_info.display_texture = screen_info.texture.texture;
+    screen_info.texcoords = Common::Rectangle<f32>{0.0f, 0.0f, 1.0f, 1.0f};
+}
+
+void RendererMetal::PrepareRendertarget() {
+    for (u32 i = 0; i < 3; ++i) {
+        const u32 fb_id = (i == 2) ? 1u : 0u;
+        const auto& framebuffer = pica.regs_external.framebuffer_config[fb_id];
+        const auto& color_fill = pica.regs_external.color_fill[fb_id];
+
+        if (color_fill.is_enabled != 0) {
+            auto& tex = screen_infos[i].texture;
+            if (!tex.texture || tex.width == 0 || tex.height == 0) {
+                Pica::FramebufferConfig dummy = framebuffer;
+                if (dummy.width.Value() == 0) dummy.width.Assign(240);
+                if (dummy.height.Value() == 0) dummy.height.Assign(fb_id == 0 ? 400 : 320);
+                ConfigureFramebufferTexture(tex, dummy);
+            }
+            FillScreen(Common::Vec3<u8>{static_cast<u8>(color_fill.color_r.Value()),
+                                        static_cast<u8>(color_fill.color_g.Value()),
+                                        static_cast<u8>(color_fill.color_b.Value())},
+                       tex);
+            screen_infos[i].display_texture = tex.texture;
+            screen_infos[i].texcoords = Common::Rectangle<f32>{0.0f, 0.0f, 1.0f, 1.0f};
+            continue;
+        }
+
+        auto& tex = screen_infos[i].texture;
+        if (tex.width != framebuffer.width || tex.height != framebuffer.height ||
+            tex.format != framebuffer.color_format || !tex.texture) {
+            ConfigureFramebufferTexture(tex, framebuffer);
+        }
+
+        LoadFBToScreenInfo(framebuffer, screen_infos[i], i == 1);
+    }
+}
+
+void RendererMetal::DrawSingleScreen(id<MTLRenderCommandEncoder> enc, u32 screen_id, float x,
+                                     float y, float w, float h,
+                                     Layout::DisplayOrientation orientation) {
+    const auto& info = screen_infos[screen_id];
+    const auto& tc = info.texcoords;
+    // Matches Azahar RendererVulkan::DrawSingleScreen exact UV orientation.
+    std::array<ScreenRectVertex, 4> verts = {{
+        {{x, y}, {tc.bottom, tc.left}},
+        {{x + w, y}, {tc.bottom, tc.right}},
+        {{x, y + h}, {tc.top, tc.left}},
+        {{x + w, y + h}, {tc.top, tc.right}},
+    }};
+
+    if (orientation == Layout::DisplayOrientation::Portrait) {
+        verts = {{
+            {{x, y}, {tc.bottom, tc.right}},
+            {{x + w, y}, {tc.top, tc.right}},
+            {{x, y + h}, {tc.bottom, tc.left}},
+            {{x + w, y + h}, {tc.top, tc.left}},
+        }};
+    } else if (orientation == Layout::DisplayOrientation::LandscapeFlipped) {
+        verts = {{
+            {{x, y}, {tc.top, tc.right}},
+            {{x + w, y}, {tc.top, tc.left}},
+            {{x, y + h}, {tc.bottom, tc.right}},
+            {{x + w, y + h}, {tc.bottom, tc.left}},
+        }};
+    }
+
+    draw_info.screen_id_l = static_cast<s32>(screen_id);
+    draw_info.screen_id_r = static_cast<s32>(screen_id);
+    draw_info.i_resolution = Common::Vec4f{static_cast<f32>(info.texture.width),
+                                           static_cast<f32>(info.texture.height), 0.0f, 0.0f};
+
+    auto [ptr, offset, _] = vertex_buffer.Map(sizeof(verts), 16);
+    std::memcpy(ptr, verts.data(), sizeof(verts));
+    vertex_buffer.Commit(sizeof(verts));
+
+    [enc setVertexBuffer:vertex_buffer.Handle() offset:offset atIndex:0];
+    [enc setVertexBytes:&draw_info length:sizeof(draw_info) atIndex:1];
+    [enc setFragmentBytes:&draw_info length:sizeof(draw_info) atIndex:1];
+    [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+}
+
+void RendererMetal::DrawSingleScreenStereo(id<MTLRenderCommandEncoder> enc, u32 screen_id_l,
+                                           u32 screen_id_r, float x, float y, float w, float h,
+                                           Layout::DisplayOrientation orientation) {
+    draw_info.screen_id_l = static_cast<s32>(screen_id_l);
+    draw_info.screen_id_r = static_cast<s32>(screen_id_r);
+    DrawSingleScreen(enc, screen_id_l, x, y, w, h, orientation);
+}
+
+void RendererMetal::DrawTopScreen(id<MTLRenderCommandEncoder> enc,
+                                  const Layout::FramebufferLayout& layout,
+                                  const Common::Rectangle<u32>& top) {
+    if (!layout.top_screen_enabled || top.GetWidth() == 0 || top.GetHeight() == 0) {
+        return;
+    }
+    const auto orient = layout.is_rotated ? Layout::DisplayOrientation::Landscape
+                                          : Layout::DisplayOrientation::Portrait;
+    const auto stereo = Settings::values.render_3d.GetValue();
+    if (stereo == Settings::StereoRenderOption::Anaglyph ||
+        stereo == Settings::StereoRenderOption::Interlaced ||
+        stereo == Settings::StereoRenderOption::ReverseInterlaced) {
+        draw_info.reverse_interlaced =
+            (stereo == Settings::StereoRenderOption::ReverseInterlaced) ? 1 : 0;
+        DrawSingleScreenStereo(enc, 0, 1, static_cast<f32>(top.left), static_cast<f32>(top.top),
+                               static_cast<f32>(top.GetWidth()), static_cast<f32>(top.GetHeight()),
+                               orient);
+    } else {
+        DrawSingleScreen(enc, 0, static_cast<f32>(top.left), static_cast<f32>(top.top),
+                         static_cast<f32>(top.GetWidth()), static_cast<f32>(top.GetHeight()),
+                         orient);
+    }
+}
+
+void RendererMetal::DrawBottomScreen(id<MTLRenderCommandEncoder> enc,
+                                     const Layout::FramebufferLayout& layout,
+                                     const Common::Rectangle<u32>& bottom) {
+    if (!layout.bottom_screen_enabled || bottom.GetWidth() == 0 || bottom.GetHeight() == 0) {
+        return;
+    }
+    const auto orient = layout.is_rotated ? Layout::DisplayOrientation::Landscape
+                                          : Layout::DisplayOrientation::Portrait;
+    DrawSingleScreen(enc, 2, static_cast<f32>(bottom.left), static_cast<f32>(bottom.top),
+                     static_cast<f32>(bottom.GetWidth()), static_cast<f32>(bottom.GetHeight()),
+                     orient);
+}
+
+void RendererMetal::RenderToLayer(void* layer_ptr, const Layout::FramebufferLayout& layout) {
+    CAMetalLayer* layer = (__bridge CAMetalLayer*)layer_ptr;
+    if (!layer || layout.width == 0 || layout.height == 0) {
+        scheduler.Flush();
+        return;
+    }
+
+    @autoreleasepool {
+        if (static_cast<u32>(layer.drawableSize.width) != layout.width ||
+            static_cast<u32>(layer.drawableSize.height) != layout.height) {
+            layer.drawableSize = CGSizeMake(layout.width, layout.height);
+        }
+
+        id<CAMetalDrawable> drawable = [layer nextDrawable];
+        if (!drawable) {
+            scheduler.Flush();
+            return;
+        }
+
+        renderpass_cache.EndRendering();
+        id<MTLCommandBuffer> cmd = scheduler.CommandBuffer();
+        if (!cmd) return;
+
+        MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
+        rp.colorAttachments[0].texture = drawable.texture;
+        rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+        rp.colorAttachments[0].clearColor = MTLClearColorMake(
+            Settings::values.bg_red.GetValue(), Settings::values.bg_green.GetValue(),
+            Settings::values.bg_blue.GetValue(), 1.0);
+        rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+
+        id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:rp];
+        enc.label = @"AzaharMetal.Present";
+
+        const auto stereo = Settings::values.render_3d.GetValue();
+        id<MTLRenderPipelineState> pso = use_bicubic_present ? present_pso_bicubic : present_pso_normal;
+        if (stereo == Settings::StereoRenderOption::Anaglyph && present_pso_anaglyph) {
+            pso = present_pso_anaglyph;
+        } else if ((stereo == Settings::StereoRenderOption::Interlaced ||
+                    stereo == Settings::StereoRenderOption::ReverseInterlaced) &&
+                   present_pso_interlaced) {
+            pso = present_pso_interlaced;
+        }
+
+        if (pso) {
+            [enc setRenderPipelineState:pso];
+            [enc setViewport:MTLViewport{0.0, 0.0, static_cast<double>(layout.width),
+                                         static_cast<double>(layout.height), 0.0, 1.0}];
+            [enc setScissorRect:MTLScissorRect{0, 0, layout.width, layout.height}];
+
+            id<MTLTexture> fallback = screen_infos[0].texture.texture;
+            for (u32 i = 0; i < 3; ++i) {
+                id<MTLTexture> t = screen_infos[i].display_texture
+                                       ? screen_infos[i].display_texture
+                                       : (screen_infos[i].texture.texture ? screen_infos[i].texture.texture
+                                                                          : fallback);
+                if (t) {
+                    [enc setFragmentTexture:t atIndex:i];
+                }
+            }
+            id<MTLSamplerState> smp = Settings::values.filter_mode.GetValue()
+                                          ? present_sampler_linear
+                                          : present_sampler_nearest;
+            [enc setFragmentSamplerState:smp atIndex:0];
+
+            draw_info.modelview = MakeOrthographicMatrix(layout.width, layout.height);
+            draw_info.o_resolution = Common::Vec4f{static_cast<f32>(layout.width),
+                                                   static_cast<f32>(layout.height), 0.0f, 0.0f};
+            DrawTopScreen(enc, layout, layout.top_screen);
+            DrawBottomScreen(enc, layout, layout.bottom_screen);
+        }
+
+        [enc endEncoding];
+        scheduler.FlushAndPresent(drawable);
+        instance.Metrics().presented_frames.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
+void RendererMetal::LimitFramesAheadOfGpu() {
+    scheduler.LimitFramesInFlight(2);
+}
+
+void RendererMetal::SwapBuffers() {
+    const auto swap_start = std::chrono::steady_clock::now();
+    const double frame_ms =
+        std::chrono::duration<double, std::milli>(swap_start - last_swap_time).count();
+    last_swap_time = swap_start;
+
+    PrepareRendertarget();
+
+    const bool updated = Core::PerfStats::game_frames_updated;
+    if (!Settings::values.use_skip_duplicate_frames.GetValue() || updated) {
+        RenderToLayer((__bridge void*)main_layer, render_window.GetFramebufferLayout());
+        if (secondary_window && secondary_layer) {
+            RenderToLayer((__bridge void*)secondary_layer,
+                          secondary_window->GetFramebufferLayout());
+        }
+        Core::PerfStats::game_frames_updated = false;
+    } else {
+        instance.Metrics().duplicate_frames.fetch_add(1, std::memory_order_relaxed);
+        scheduler.Flush();
+    }
+
+    rasterizer.TickFrame();
+    EndFrame();
+
+    const auto swap_end = std::chrono::steady_clock::now();
+    const double cpu_ms =
+        std::chrono::duration<double, std::milli>(swap_end - swap_start).count();
+    instance.Metrics().guest_frames.fetch_add(1, std::memory_order_relaxed);
+    live_debug.RecordGuestFrame(frame_ms, cpu_ms, instance.Metrics());
+}
+
+} // namespace Metal

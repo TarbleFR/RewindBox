@@ -1,0 +1,128 @@
+// Copyright 2026 RewindBox / Azahar Emulator Project
+// Licensed under GPLv3 or any later version.
+//
+// Native Apple Metal PICA200 Rasterizer (Metal::RasterizerMetal).
+
+#pragma once
+
+#include <array>
+#include <string>
+
+#include "video_core/rasterizer_accelerated.h"
+#include "video_core/renderer_metal/mtl_common.h"
+#include "video_core/renderer_metal/mtl_pipeline_cache.h"
+#include "video_core/renderer_metal/mtl_stream_buffer.h"
+#include "video_core/renderer_metal/mtl_texture_runtime.h"
+
+namespace Frontend {
+class EmuWindow;
+}
+
+namespace VideoCore {
+class CustomTexManager;
+class RendererBase;
+} // namespace VideoCore
+
+namespace Pica {
+struct DisplayTransferConfig;
+struct MemoryFillConfig;
+struct FramebufferConfig;
+} // namespace Pica
+
+namespace Metal {
+
+struct ScreenInfo;
+class Instance;
+class Scheduler;
+class RenderManager;
+
+class RasterizerMetal : public VideoCore::RasterizerAccelerated {
+public:
+    explicit RasterizerMetal(Memory::MemorySystem& memory, Pica::PicaCore& pica,
+                             VideoCore::CustomTexManager& custom_tex_manager,
+                             VideoCore::RendererBase& renderer, Frontend::EmuWindow& emu_window,
+                             const Instance& instance, Scheduler& scheduler,
+                             RenderManager& renderpass_cache);
+    ~RasterizerMetal() override;
+
+    void TickFrame();
+    void SetShaderCacheDirectory(const std::string& dir);
+    void SetMemorylessDepthEnabled(bool enabled);
+    void HandleMemoryWarning();
+
+    void LoadDefaultDiskResources(const std::atomic_bool& stop_loading,
+                                  const VideoCore::DiskResourceLoadCallback& callback) override;
+
+    void DrawTriangles() override;
+    void FlushAll() override;
+    void FlushRegion(PAddr addr, u32 size) override;
+    void InvalidateRegion(PAddr addr, u32 size) override;
+    void FlushAndInvalidateRegion(PAddr addr, u32 size) override;
+    void ClearAll(bool flush) override;
+    bool AccelerateDisplayTransfer(const Pica::DisplayTransferConfig& config) override;
+    bool AccelerateTextureCopy(const Pica::DisplayTransferConfig& config) override;
+    bool AccelerateFill(const Pica::MemoryFillConfig& config) override;
+    bool AccelerateDisplay(const Pica::FramebufferConfig& config, PAddr framebuffer_addr,
+                           u32 pixel_stride, ScreenInfo& screen_info);
+    bool AccelerateDrawBatch(bool is_indexed) override;
+
+    void SwitchDiskResources(u64 title_id) override;
+    bool DiskResourcesLoadCrashed(u64 title_id) override { return false; }
+
+    TextureRuntime& Runtime() noexcept { return runtime; }
+    PipelineCache& Pipelines() noexcept { return pipeline_cache; }
+
+private:
+    void SyncDrawState();
+    void SyncAndUploadLUTs();
+    void SyncAndUploadLUTsLF();
+    void SyncTextureUnits(const Framebuffer* framebuffer);
+    void UploadUniforms(bool accelerate_draw);
+    bool Draw(bool accelerate, bool is_indexed);
+    bool AccelerateDrawBatchInternal(bool is_indexed);
+    void SetupVertexArray();
+    void SetupFixedAttribs();
+    bool SetupVertexShader();
+    void MakeSoftwareVertexLayout();
+    void BindDrawResources(bool accelerate_draw);
+
+    const Instance& instance;
+    Scheduler& scheduler;
+    RenderManager& renderpass_cache;
+    PipelineCache pipeline_cache;
+    TextureRuntime runtime;
+    RasterizerCache res_cache;
+
+    VertexLayout software_layout{};
+    std::array<u32, 16> binding_offsets{};
+    std::array<bool, 16> enable_attributes{};
+    VertexArrayInfo vertex_info{};
+    PipelineInfo pipeline_info{};
+
+    StreamBuffer stream_buffer;
+    StreamBuffer uniform_buffer;
+    StreamBuffer texture_lf_buffer;
+    StreamBuffer texture_rg_buffer;
+    StreamBuffer texture_rgba_buffer;
+
+    u32 uniform_buffer_alignment{256};
+    u32 uniform_size_aligned_vs_pica{0};
+    u32 uniform_size_aligned_vs{0};
+    u32 uniform_size_aligned_fs{0};
+    u32 vs_pica_offset{0};
+    u32 vs_data_offset{0};
+    u32 fs_data_offset{0};
+    u32 lut_lf_offset{0};
+    u32 lut_rg_offset{0};
+    u32 lut_rgba_offset{0};
+    MetalVSUniformData metal_vs_data{};
+    bool async_shaders{true};
+
+#ifdef __OBJC__
+    std::array<id<MTLTexture>, 7> bound_textures{};
+    std::array<id<MTLSamplerState>, 3> bound_samplers{};
+    id<MTLTexture> bound_shadow_rw{nil};
+#endif
+};
+
+} // namespace Metal

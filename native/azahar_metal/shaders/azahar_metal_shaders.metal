@@ -1,0 +1,531 @@
+// Copyright 2026 RewindBox / Azahar Emulator Project
+// Licensed under GPLv3 or any later version.
+//
+// Precompiled Metal 3.0 shader library (default.metallib) for RewindBox's native
+// Apple Silicon Nintendo 3DS Metal backend (AzaharMetalCore).
+// Contains:
+//  - Blit, display-transfer box downscale, depth/stencil blit, D24S8<->RGBA8,
+//    depth-to-buffer compute, packed16 format reinterpretation
+//  - Dual-screen 3DS presentation shaders (normal, bicubic, anaglyph, interlaced)
+//  - Precompiled trivial vertex shader (software-shaded / fallback path)
+//  - Precompiled zero-stutter uber fragment shader (Frame-1 instant draw while
+//    specialized per-state MSL compiles asynchronously into MTLBinaryArchive)
+
+#include <metal_stdlib>
+using namespace metal;
+
+// ============================================================================
+// Common Fullscreen Triangle Vertex Shader
+// ============================================================================
+
+struct BlitPushConstants {
+    float2 tex_scale;
+    float2 tex_offset;
+    uint32_t bit_mask;
+    uint32_t flags;
+    float2 texel_size;
+};
+
+struct FullScreenOut {
+    float4 position [[position]];
+    float2 texcoord;
+};
+
+vertex FullScreenOut metal_full_screen_triangle_vert(
+    uint vid [[vertex_id]],
+    constant BlitPushConstants& pc [[buffer(0)]]) {
+    float x = float((vid & 1u) << 2);
+    float y = float((vid & 2u) << 1);
+    FullScreenOut out;
+    // Metal NDC Y is +1 at top, -1 at bottom; pixel (0,0) is top-left.
+    out.position = float4(x - 1.0f, 1.0f - y, 0.0f, 1.0f);
+    out.texcoord = fma(float2(x, y) * 0.5f, pc.tex_scale, pc.tex_offset);
+    return out;
+}
+
+// ============================================================================
+// Blit & Display Transfer Shaders
+// ============================================================================
+
+fragment float4 metal_blit_color_frag(
+    FullScreenOut in [[stage_in]],
+    texture2d<float> src_tex [[texture(0)]],
+    sampler src_smp [[sampler(0)]]) {
+    return src_tex.sample(src_smp, in.texcoord);
+}
+
+// 3DS Display Transfer hardware 2x2 / 4x2 box filter downscale
+fragment float4 metal_display_transfer_box_frag(
+    FullScreenOut in [[stage_in]],
+    constant BlitPushConstants& pc [[buffer(0)]],
+    texture2d<float> src_tex [[texture(0)]],
+    sampler src_smp [[sampler(0)]]) {
+    float2 d = pc.texel_size * 0.5f;
+    // flags: bit 0 = 2x horizontal, bit 1 = 2x vertical
+    float4 c = float4(0.0f);
+    if ((pc.flags & 3u) == 3u) {
+        c += src_tex.sample(src_smp, in.texcoord + float2(-d.x, -d.y));
+        c += src_tex.sample(src_smp, in.texcoord + float2( d.x, -d.y));
+        c += src_tex.sample(src_smp, in.texcoord + float2(-d.x,  d.y));
+        c += src_tex.sample(src_smp, in.texcoord + float2( d.x,  d.y));
+        return c * 0.25f;
+    } else if ((pc.flags & 1u) != 0u) {
+        c += src_tex.sample(src_smp, in.texcoord + float2(-d.x, 0.0f));
+        c += src_tex.sample(src_smp, in.texcoord + float2( d.x, 0.0f));
+        return c * 0.5f;
+    } else if ((pc.flags & 2u) != 0u) {
+        c += src_tex.sample(src_smp, in.texcoord + float2(0.0f, -d.y));
+        c += src_tex.sample(src_smp, in.texcoord + float2(0.0f,  d.y));
+        return c * 0.5f;
+    }
+    return src_tex.sample(src_smp, in.texcoord);
+}
+
+struct DepthOnlyOut {
+    float depth [[depth(any)]];
+};
+
+fragment DepthOnlyOut metal_blit_depth_frag(
+    FullScreenOut in [[stage_in]],
+    depth2d<float> src_depth [[texture(0)]],
+    sampler src_smp [[sampler(0)]]) {
+    DepthOnlyOut out;
+    out.depth = src_depth.sample(src_smp, in.texcoord);
+    return out;
+}
+
+// Per-bit stencil copy: renders a single bit plane (pc.bit_mask = 1<<bit),
+// discarding fragments whose source stencil lacks that bit.
+fragment void metal_blit_stencil_bit_frag(
+    FullScreenOut in [[stage_in]],
+    constant BlitPushConstants& pc [[buffer(0)]],
+    texture2d<uint> src_stencil [[texture(0)]]) {
+    uint2 dims = uint2(src_stencil.get_width(), src_stencil.get_height());
+    uint2 coord = uint2(clamp(in.texcoord, 0.0f, 0.999999f) * float2(dims));
+    uint s = src_stencil.read(coord).x;
+    if ((s & pc.bit_mask) == 0u) {
+        discard_fragment();
+    }
+}
+
+// ============================================================================
+// Format Reinterpretation & Depth/Stencil Conversion Kernels
+// ============================================================================
+
+struct ComputeCopyInfo {
+    int2 src_offset;
+    int2 dst_offset;
+    int2 extent;
+    uint32_t stride_pixels;
+    uint32_t format_kind; // 0 = D24S8, 1 = D24, 2 = D16
+};
+
+// D24S8 (Depth32Float + Stencil8) -> RGBA8 texture reinterpretation
+// Matches Azahar d24s8_to_rgba8: R=stencil, G=depth[31:24], B=depth[23:16], A=depth[15:8]
+kernel void metal_d24s8_to_rgba8_comp(
+    depth2d<float, access::read> depth_tex [[texture(0)]],
+    texture2d<uint, access::read> stencil_tex [[texture(1)]],
+    texture2d<float, access::write> dst_color [[texture(2)]],
+    constant ComputeCopyInfo& info [[buffer(0)]],
+    uint2 gid [[thread_position_in_grid]]) {
+    if (int(gid.x) >= info.extent.x || int(gid.y) >= info.extent.y) {
+        return;
+    }
+    uint2 sc = uint2(info.src_offset + int2(gid));
+    uint2 dc = uint2(info.dst_offset + int2(gid));
+    float d = clamp(depth_tex.read(sc), 0.0f, 1.0f);
+    uint depth_val = uint(double(d) * 4294967295.0);
+    uint stencil_val = stencil_tex.read(sc).x & 0xFFu;
+    uint4 comps = uint4(
+        stencil_val,
+        (depth_val >> 24u) & 0xFFu,
+        (depth_val >> 16u) & 0xFFu,
+        (depth_val >> 8u) & 0xFFu);
+    dst_color.write(float4(comps) / 255.0f, dc);
+}
+
+// RGBA8 -> D32F depth reinterpretation
+fragment DepthOnlyOut metal_rgba8_to_d24s8_depth_frag(
+    FullScreenOut in [[stage_in]],
+    texture2d<float> src_rgba [[texture(0)]]) {
+    uint2 dims = uint2(src_rgba.get_width(), src_rgba.get_height());
+    uint2 coord = uint2(clamp(in.texcoord, 0.0f, 0.999999f) * float2(dims));
+    float4 c = src_rgba.read(coord);
+    uint4 u = uint4(round(c * 255.0f));
+    uint d24 = (u.g << 16u) | (u.b << 8u) | u.a;
+    DepthOnlyOut out;
+    out.depth = float(d24) / 16777215.0f;
+    return out;
+}
+
+// RGBA8 -> S8 per-bit stencil reinterpretation (R channel holds stencil byte)
+fragment void metal_rgba8_to_d24s8_stencil_bit_frag(
+    FullScreenOut in [[stage_in]],
+    constant BlitPushConstants& pc [[buffer(0)]],
+    texture2d<float> src_rgba [[texture(0)]]) {
+    uint2 dims = uint2(src_rgba.get_width(), src_rgba.get_height());
+    uint2 coord = uint2(clamp(in.texcoord, 0.0f, 0.999999f) * float2(dims));
+    uint s = uint(round(src_rgba.read(coord).r * 255.0f)) & 0xFFu;
+    if ((s & pc.bit_mask) == 0u) {
+        discard_fragment();
+    }
+}
+
+// Fast GPU depth/stencil download directly into shared Metal staging buffer
+// Matches Azahar vulkan_depth_to_buffer.comp: value = stencil | (d24 << 8)
+kernel void metal_depth_to_buffer_comp(
+    depth2d<float, access::sample> depth_tex [[texture(0)]],
+    texture2d<uint, access::sample> stencil_tex [[texture(1)]],
+    device uint32_t* staging [[buffer(0)]],
+    constant ComputeCopyInfo& info [[buffer(1)]],
+    uint2 gid [[thread_position_in_grid]]) {
+    if (int(gid.x) >= info.extent.x || int(gid.y) >= info.extent.y) {
+        return;
+    }
+    constexpr sampler nearest_smp(filter::nearest, address::clamp_to_edge);
+    float2 uv = (float2(info.src_offset + int2(gid)) + 0.5f) / float2(info.dst_offset);
+    float d = clamp(depth_tex.sample(nearest_smp, uv), 0.0f, 1.0f);
+    uint idx = gid.y * info.stride_pixels + gid.x;
+    if (info.format_kind == 2u) {
+        // D16 packed two per uint or stored in low 16 bits
+        uint d16 = uint(round(d * 65535.0f)) & 0xFFFFu;
+        staging[idx] = d16;
+    } else if (info.format_kind == 1u) {
+        uint d24 = uint(round(d * 16777215.0f)) & 0xFFFFFFu;
+        staging[idx] = d24 << 8u;
+    } else {
+        uint d24 = uint(round(d * 16777215.0f)) & 0xFFFFFFu;
+        uint s = stencil_tex.sample(nearest_smp, uv).x & 0xFFu;
+        staging[idx] = s | (d24 << 8u);
+    }
+}
+
+// Packed 16-bit reinterpretation (RGBA4 <-> RGB5A1 <-> RGB565)
+// pc.flags: low 4 bits = src fmt (0=RGBA4, 1=RGB5A1, 2=RGB565), next 4 bits = dst fmt
+fragment float4 metal_reinterpret_packed16_frag(
+    FullScreenOut in [[stage_in]],
+    constant BlitPushConstants& pc [[buffer(0)]],
+    texture2d<float> src_tex [[texture(0)]]) {
+    uint2 dims = uint2(src_tex.get_width(), src_tex.get_height());
+    uint2 coord = uint2(clamp(in.texcoord, 0.0f, 0.999999f) * float2(dims));
+    float4 c = src_tex.read(coord);
+    uint src_fmt = pc.flags & 0xFu;
+    uint dst_fmt = (pc.flags >> 4u) & 0xFu;
+    uint packed = 0u;
+    if (src_fmt == 0u) {
+        uint4 u = uint4(round(c * 15.0f));
+        packed = (u.r << 12u) | (u.g << 8u) | (u.b << 4u) | u.a;
+    } else if (src_fmt == 1u) {
+        uint r = uint(round(c.r * 31.0f));
+        uint g = uint(round(c.g * 31.0f));
+        uint b = uint(round(c.b * 31.0f));
+        uint a = (c.a >= 0.5f) ? 1u : 0u;
+        packed = (r << 11u) | (g << 6u) | (b << 1u) | a;
+    } else {
+        uint r = uint(round(c.r * 31.0f));
+        uint g = uint(round(c.g * 63.0f));
+        uint b = uint(round(c.b * 31.0f));
+        packed = (r << 11u) | (g << 5u) | b;
+    }
+
+    if (dst_fmt == 0u) {
+        return float4(
+            float((packed >> 12u) & 0xFu) / 15.0f,
+            float((packed >> 8u) & 0xFu) / 15.0f,
+            float((packed >> 4u) & 0xFu) / 15.0f,
+            float(packed & 0xFu) / 15.0f);
+    } else if (dst_fmt == 1u) {
+        return float4(
+            float((packed >> 11u) & 0x1Fu) / 31.0f,
+            float((packed >> 6u) & 0x1Fu) / 31.0f,
+            float((packed >> 1u) & 0x1Fu) / 31.0f,
+            float(packed & 1u));
+    } else {
+        return float4(
+            float((packed >> 11u) & 0x1Fu) / 31.0f,
+            float((packed >> 5u) & 0x3Fu) / 63.0f,
+            float(packed & 0x1Fu) / 31.0f,
+            1.0f);
+    }
+}
+
+// ============================================================================
+// Dual-Screen 3DS Presentation Shaders (Direct CAMetalLayer Composition)
+// ============================================================================
+
+struct ScreenRectVertex {
+    float2 position [[attribute(0)]];
+    float2 tex_coord [[attribute(1)]];
+};
+
+struct PresentUniformData {
+    float4x4 modelview_matrix;
+    float4 i_resolution;
+    float4 o_resolution;
+    int screen_id_l;
+    int screen_id_r;
+    int layer;
+    int reverse_interlaced;
+};
+
+struct PresentVertOut {
+    float4 position [[position]];
+    float2 tex_coord;
+};
+
+vertex PresentVertOut metal_present_vert(
+    ScreenRectVertex in [[stage_in]],
+    constant PresentUniformData& u [[buffer(1)]]) {
+    PresentVertOut out;
+    // Matches Azahar vulkan_present.vert row-vector * orthographic matrix,
+    // flipping Y so top-left (0,0) in layout coords maps to Metal NDC (-1, +1).
+    float4 pos = float4(in.position, 0.0f, 1.0f) * u.modelview_matrix;
+    out.position = float4(pos.x, -pos.y, 0.0f, 1.0f);
+    out.tex_coord = in.tex_coord;
+    return out;
+}
+
+static inline float4 SamplePresentScreen(
+    int id,
+    float2 uv,
+    texture2d<float> s0,
+    texture2d<float> s1,
+    texture2d<float> s2,
+    sampler smp) {
+    if (id == 0) return s0.sample(smp, uv);
+    if (id == 1) return s1.sample(smp, uv);
+    return s2.sample(smp, uv);
+}
+
+fragment float4 metal_present_frag(
+    PresentVertOut in [[stage_in]],
+    constant PresentUniformData& u [[buffer(1)]],
+    texture2d<float> screen0 [[texture(0)]],
+    texture2d<float> screen1 [[texture(1)]],
+    texture2d<float> screen2 [[texture(2)]],
+    sampler smp [[sampler(0)]]) {
+    float4 c = SamplePresentScreen(u.screen_id_l, in.tex_coord, screen0, screen1, screen2, smp);
+    return float4(c.rgb, 1.0f);
+}
+
+// Catmull-Rom bicubic crisp presentation filter
+static inline float4 CubicWeights(float v) {
+    float4 n = float4(1.0f, 2.0f, 3.0f, 4.0f) - v;
+    float4 s = n * n * n;
+    float x = s.x;
+    float y = s.y - 4.0f * s.x;
+    float z = s.z - 4.0f * s.y + 6.0f * s.x;
+    float w = 6.0f - x - y - z;
+    return float4(x, y, z, w) * (1.0f / 6.0f);
+}
+
+static inline float4 SampleBicubic(texture2d<float> tex, sampler smp, float2 uv) {
+    float2 texSize = float2(tex.get_width(), tex.get_height());
+    float2 invTexSize = 1.0f / texSize;
+    float2 coords = uv * texSize - 0.5f;
+    float2 fxy = fract(coords);
+    coords -= fxy;
+    float4 xcubic = CubicWeights(fxy.x);
+    float4 ycubic = CubicWeights(fxy.y);
+    float4 c = coords.xxyy + float2(-0.5f, 1.5f).xyxy;
+    float4 s = float4(xcubic.xz + xcubic.yw, ycubic.xz + ycubic.yw);
+    float4 offset = c + float4(xcubic.yw, ycubic.yw) / s;
+    offset *= invTexSize.xxyy;
+    float4 s0 = tex.sample(smp, offset.xz);
+    float4 s1 = tex.sample(smp, offset.yz);
+    float4 s2 = tex.sample(smp, offset.xw);
+    float4 s3 = tex.sample(smp, offset.yw);
+    float sx = s.x / (s.x + s.y);
+    float sy = s.z / (s.z + s.w);
+    return mix(mix(s3, s2, sx), mix(s1, s0, sx), sy);
+}
+
+fragment float4 metal_present_bicubic_frag(
+    PresentVertOut in [[stage_in]],
+    constant PresentUniformData& u [[buffer(1)]],
+    texture2d<float> screen0 [[texture(0)]],
+    texture2d<float> screen1 [[texture(1)]],
+    texture2d<float> screen2 [[texture(2)]],
+    sampler smp [[sampler(0)]]) {
+    float4 c;
+    if (u.screen_id_l == 0) c = SampleBicubic(screen0, smp, in.tex_coord);
+    else if (u.screen_id_l == 1) c = SampleBicubic(screen1, smp, in.tex_coord);
+    else c = SampleBicubic(screen2, smp, in.tex_coord);
+    return float4(c.rgb, 1.0f);
+}
+
+fragment float4 metal_present_anaglyph_frag(
+    PresentVertOut in [[stage_in]],
+    constant PresentUniformData& u [[buffer(1)]],
+    texture2d<float> screen0 [[texture(0)]],
+    texture2d<float> screen1 [[texture(1)]],
+    texture2d<float> screen2 [[texture(2)]],
+    sampler smp [[sampler(0)]]) {
+    const float3x3 l = float3x3(
+        float3( 0.437f, -0.062f, -0.048f),
+        float3( 0.449f, -0.062f, -0.050f),
+        float3( 0.164f, -0.024f, -0.017f));
+    const float3x3 r = float3x3(
+        float3(-0.011f,  0.377f, -0.026f),
+        float3(-0.032f,  0.761f, -0.093f),
+        float3(-0.007f,  0.009f,  1.234f));
+    float4 cl = SamplePresentScreen(u.screen_id_l, in.tex_coord, screen0, screen1, screen2, smp);
+    float4 cr = SamplePresentScreen(u.screen_id_r, in.tex_coord, screen0, screen1, screen2, smp);
+    return float4(l * cl.rgb + r * cr.rgb, 1.0f);
+}
+
+fragment float4 metal_present_interlaced_frag(
+    PresentVertOut in [[stage_in]],
+    constant PresentUniformData& u [[buffer(1)]],
+    texture2d<float> screen0 [[texture(0)]],
+    texture2d<float> screen1 [[texture(1)]],
+    texture2d<float> screen2 [[texture(2)]],
+    sampler smp [[sampler(0)]]) {
+    float screen_row = u.o_resolution.x * in.tex_coord.x;
+    bool use_left = ((int(screen_row) & 1) == u.reverse_interlaced);
+    float4 c = SamplePresentScreen(use_left ? u.screen_id_l : u.screen_id_r,
+                                   in.tex_coord, screen0, screen1, screen2, smp);
+    return float4(c.rgb, 1.0f);
+}
+
+// ============================================================================
+// Guest Trivial Vertex Shader (Software-Shaded / Fallback Vertex Path)
+// ============================================================================
+
+struct MetalVSUniformData {
+    uint32_t enable_clip1;
+    uint32_t flip_viewport;
+    float depth_scale;
+    float depth_offset;
+    float4 clip_coef;
+    uint32_t apply_vs_depth_map;
+    uint32_t pad0;
+    uint32_t pad1;
+    uint32_t pad2;
+};
+
+struct GuestTrivialVertexIn {
+    float4 position [[attribute(0)]];
+    float4 color [[attribute(1)]];
+    float2 texcoord0 [[attribute(2)]];
+    float2 texcoord1 [[attribute(3)]];
+    float2 texcoord2 [[attribute(4)]];
+    float texcoord0_w [[attribute(5)]];
+    float4 normquat [[attribute(6)]];
+    float3 view [[attribute(7)]];
+};
+
+struct GuestStageOut {
+    float4 position [[position]];
+    float clip_distance [[clip_distance]][2];
+    float4 primary_color;
+    float2 texcoord0;
+    float2 texcoord1;
+    float2 texcoord2;
+    float texcoord0_w;
+    float4 normquat;
+    float3 view;
+};
+
+static inline float4 SanitizePicaVertex(float4 vtx_pos) {
+    float ndc_z = vtx_pos.z / vtx_pos.w;
+    if (ndc_z > 0.0f && ndc_z < 0.000001f) {
+        vtx_pos.z = 0.0f;
+    }
+    if (ndc_z < -1.0f && ndc_z > -1.00001f) {
+        vtx_pos.z = -vtx_pos.w;
+    }
+    return vtx_pos;
+}
+
+vertex GuestStageOut guest_trivial_vs_main(
+    GuestTrivialVertexIn in [[stage_in]],
+    constant MetalVSUniformData& vs_data [[buffer(1)]]) {
+    GuestStageOut out;
+    out.primary_color = in.color;
+    out.texcoord0 = in.texcoord0;
+    out.texcoord1 = in.texcoord1;
+    out.texcoord2 = in.texcoord2;
+    out.texcoord0_w = in.texcoord0_w;
+    out.normquat = in.normquat;
+    out.view = in.view;
+
+    float4 vtx_pos = SanitizePicaVertex(in.position);
+    // Metal NDC Y is +1 at row 0 (top), -1 at row H (bottom), opposite of Vulkan NDC Y.
+    // Negating Y when !flip_viewport puts PICA y=-1 at texture row 0, matching Azahar's
+    // framebuffer layout, scissor/viewport coordinates, and texture cache orientation 1:1.
+    float out_y = vs_data.flip_viewport ? vtx_pos.y : -vtx_pos.y;
+    // PICA depth is [-1, 0]. Negated Z gives [0, 1] in Metal NDC.
+    // When apply_vs_depth_map != 0 (standard Z-buffer, non-W-buffer), apply
+    // PICA depth_scale/depth_offset directly in the vertex shader so the fragment
+    // shader does not write [[depth(any)]] and Apple Silicon Early-Z/HSR stays active!
+    float out_z = vs_data.apply_vs_depth_map
+                      ? (vtx_pos.z * vs_data.depth_scale + vtx_pos.w * vs_data.depth_offset)
+                      : -vtx_pos.z;
+    out.position = float4(vtx_pos.x, out_y, out_z, vtx_pos.w);
+    // PICA fixed clipping plane: z <= 0 -> -z >= 0; plus optional clip plane 1
+    out.clip_distance[0] = -vtx_pos.z;
+    out.clip_distance[1] = vs_data.enable_clip1 ? dot(vs_data.clip_coef, vtx_pos) : 0.0f;
+    return out;
+}
+
+// ============================================================================
+// Precompiled Zero-Stutter Fallback Fragment Shader (Frame-1 Instant Draw)
+// ============================================================================
+
+struct MetalFSUniformData {
+    int framebuffer_scale;
+    int alphatest_ref;
+    float depth_scale;
+    float depth_offset;
+    float shadow_bias_constant;
+    float shadow_bias_linear;
+    int scissor_x1;
+    int scissor_y1;
+    int scissor_x2;
+    int scissor_y2;
+    int fog_lut_offset;
+    int proctex_noise_lut_offset;
+    int proctex_color_map_offset;
+    int proctex_alpha_map_offset;
+    int proctex_lut_offset;
+    int proctex_diff_lut_offset;
+    float proctex_bias;
+    int shadow_texture_bias;
+    int4 lighting_lut_offset[6];
+    float3 fog_color;
+    float2 proctex_noise_f;
+    float2 proctex_noise_a;
+    float2 proctex_noise_p;
+    float3 lighting_global_ambient;
+    struct LightSrc {
+        float3 specular_0;
+        float3 specular_1;
+        float3 diffuse;
+        float3 ambient;
+        float3 position;
+        float3 spot_direction;
+        float dist_atten_bias;
+        float dist_atten_scale;
+    } light_src[8];
+    float4 const_color[6];
+    float4 tev_combiner_buffer_color;
+    float3 tex_lod_bias;
+    float4 tex_border_color[3];
+    float4 blend_color;
+};
+
+// Lightweight precompiled fallback shader used only during the few milliseconds
+// while a specialized MSL fragment shader compiles asynchronously on a worker thread.
+fragment float4 guest_fs_fallback_main(
+    GuestStageOut in [[stage_in]],
+    constant MetalFSUniformData& fs [[buffer(2)]],
+    texture2d<float> tex0 [[texture(0)]],
+    sampler smp0 [[sampler(0)]]) {
+    float4 t0 = tex0.sample(smp0, in.texcoord0);
+    float4 col = saturate(in.primary_color * t0);
+    if (col.a <= (float(fs.alphatest_ref) / 255.0f) - 0.002f && fs.alphatest_ref > 0) {
+        discard_fragment();
+    }
+    return col;
+}

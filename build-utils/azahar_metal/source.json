@@ -1,0 +1,15 @@
+{
+  "engine": "azahar_metal",
+  "framework": "AzaharMetalCore.framework",
+  "repository": "https://github.com/azahar-emu/azahar",
+  "release": "2127.0-rc5",
+  "revision": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
+  "archive_url": "https://github.com/azahar-emu/azahar/releases/download/2127.0-rc5/azahar-unified-source-2127.0-rc5.tar.xz",
+  "archive_name": "azahar-unified-source-2127.0-rc5.tar.xz",
+  "archive_sha256": "09a441d9bae04c01143c393aaa3168231072bce65943cfd7b9c6565030479cb7",
+  "top_dir": "azahar-unified-source-2127.0-rc5",
+  "abi_version": 1,
+  "minimum_ios": "18.0",
+  "license": "GPL-3.0-or-later",
+  "notes": "Standalone native Apple Metal Nintendo 3DS Core for RewindBox. Zero Vulkan, zero MoltenVK, zero Libretro, zero SDL2."
+}

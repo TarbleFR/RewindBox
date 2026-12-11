@@ -26,6 +26,7 @@ import 'package:neostation/services/rpcs3_launch_service.dart';
 import 'package:neostation/services/rpcs3_library_file_service.dart';
 import 'package:neostation/widgets/rpcs3_library_file_install_dialog.dart';
 import 'package:neostation/services/libretro_internal_service.dart';
+import '../azahar_metal_internal_service.dart';
 import '../xenia_internal_service.dart';
 import '../../l10n/xenia_locale.dart';
 import '../s2arm_internal_service.dart';
@@ -596,6 +597,35 @@ class GameLaunchService {
             titleId,
           );
         }
+
+        // AZAHAR_METAL_INTERNAL_BEGIN: embedded_n3ds_metal_route
+        // Standalone Apple Metal 3.0 Nintendo 3DS engine (coexists alongside
+        // Libretro Azahar, sharing Documents/Libretro/Saves/Azahar/Azahar).
+        if (AzaharMetalInternalService.isNintendo3dsSystem(system) &&
+            await EmbeddedEnginePolicy.instance.allowsSystem(system) &&
+            await AzaharMetalInternalService.shouldLaunchMetalNative(system)) {
+          final locale = Localizations.localeOf(context);
+          final outcome = await AzaharMetalInternalService.launch(
+            system: system,
+            game: game,
+            locale: locale,
+          );
+          if (!context.mounted) return GameLaunchResult.failure('', '');
+          if (!outcome.success) {
+            return GameLaunchResult.failure(
+              outcome.errorMessage ?? 'Échec du démarrage Azahar Metal.',
+              outcome.technicalDetails,
+            );
+          }
+          GameSessionManager.registerGameLaunch(
+            system,
+            game,
+            AzaharMetalInternalService.sessionExecutable,
+          );
+          await FavoritesService.recordGamePlayed(game);
+          return GameLaunchResult.success();
+        }
+        // AZAHAR_METAL_INTERNAL_END: embedded_n3ds_metal_route
 
         // LIBRETRO_INTERNAL_BEGIN: embedded_route
         // Systems whose libretro core ships with NeoStation run inside the

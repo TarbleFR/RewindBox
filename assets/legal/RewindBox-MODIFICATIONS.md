@@ -23,6 +23,7 @@ describe how to obtain the corresponding source.
 | Nestopia (libretro, GPL-2.0-or-later) | https://github.com/libretro/nestopia at `135dfa6dfda5e7603d61e751b9ddd0cc42546bc3` | `native/nestopia` |
 | PPSSPP (libretro, GPL-2.0-or-later) | https://github.com/hrydgard/ppsspp at `30ac244e064748164c2ea4a135a597761aa1ab63` (v2.0) | `native/ppsspp` |
 | Mupen64Plus-Next (libretro, GPL-2.0-or-later) | https://github.com/libretro/mupen64plus-libretro-nx at `8623e490a8773fcb6c10f424cebbdb0ac44e88ea` | `native/mupen64plus-next` |
+| Azahar Metal (standalone iOS Metal, GPL-3.0-or-later) | https://github.com/azahar-emu/azahar 2127.0-rc5 at `6f293a24daa292bd02b4ffee1a2adb5435e1ae00` | Standalone native Apple Metal renderer, CoreAudio sink, build recipe and bridge: `native/azahar_metal`, `build-utils/azahar_metal`, `packages/azahar_metal_internal_bridge` |
 
 Engines and libraries not listed here ship unmodified, as their notices in
 this directory state. The revisions above are those of the engines in the

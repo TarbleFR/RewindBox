@@ -1,0 +1,366 @@
+#!/usr/bin/env python3
+"""Downloads, verifies, extracts, and prepares Azahar 2127.0-rc5 for RewindBox's Native Metal Core.
+
+Responsibilities:
+  1. Download and SHA-256-verify the pinned Azahar unified source archive (build-utils/azahar_metal/source.json).
+  2. Extract into a clean work directory.
+  3. Apply the backend-independent ARM64 iOS JIT / Dynarmic / Oaknut / FastInterp / Audio HLE / PICA /
+     Right-Eye Disabler hunks from native/azahar/rewindbox-jit.patch (strictly excluding Libretro, Vulkan,
+     OpenGL, and host_shaders hunks).
+  4. Copy RewindBox's native Metal renderer (native/azahar_metal/renderer_metal/*) and CoreAudio sink
+     (native/azahar_metal/audio/*) into src/video_core/renderer_metal/ and src/audio_core/.
+  5. Wire ENABLE_METAL, HAVE_COREAUDIO, Settings::GraphicsAPI::Metal, and iOS arm64 CMake fixes cleanly.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+SOURCE_JSON = ROOT / 'build-utils' / 'azahar_metal' / 'source.json'
+NATIVE_DIR = ROOT / 'native' / 'azahar_metal'
+REWINDBOX_JIT_PATCH = ROOT / 'native' / 'azahar' / 'rewindbox-jit.patch'
+
+# Backend-independent optimization hunks reused from RewindBox's validated Azahar iOS patch:
+# dual-mapped W^X Oaknut/Dynarmic ARM64 JIT, FastDispatch table, FastInterp, Audio HLE, RightEyeDisabler, PICA.
+ALLOWED_PATCH_PREFIXES = (
+    'externals/dynarmic/',
+    'externals/oaknut/',
+    'src/common/settings.h',
+    'src/common/zstd_compression.',
+    'src/core/',
+    'src/audio_core/',
+    'src/video_core/gpu.cpp',
+    'src/video_core/right_eye_disabler.',
+    'src/video_core/pica/',
+    'src/video_core/rasterizer_interface.h',
+    'src/video_core/shader/shader_jit',
+)
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open('rb') as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b''):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def ensure_archive(spec: dict, cache_dir: Path) -> Path:
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    archive = cache_dir / spec['archive_name']
+    expected = spec['archive_sha256']
+    if archive.is_file() and sha256_file(archive) == expected:
+        print(f'[azahar-metal] Reusing verified archive {archive}')
+        return archive
+    print(f"[azahar-metal] Downloading {spec['archive_url']} ...")
+    tmp = archive.with_suffix('.tmp')
+    req = urllib.request.Request(spec['archive_url'], headers={'User-Agent': 'RewindBox-AzaharMetal-Builder/1.0'})
+    with urllib.request.urlopen(req, timeout=180) as resp, tmp.open('wb') as out:
+        shutil.copyfileobj(resp, out, length=1024 * 1024)
+    digest = sha256_file(tmp)
+    if digest != expected:
+        tmp.unlink(missing_ok=True)
+        raise SystemExit(f'Archive SHA-256 mismatch: got {digest}, expected {expected}')
+    tmp.replace(archive)
+    print(f'[azahar-metal] Verified archive SHA-256: {digest}')
+    return archive
+
+
+def filter_and_apply_jit_patch(src_dir: Path) -> None:
+    if not REWINDBOX_JIT_PATCH.is_file():
+        raise SystemExit(f'Missing {REWINDBOX_JIT_PATCH}')
+    raw = REWINDBOX_JIT_PATCH.read_text(encoding='utf-8')
+    parts = re.split(r'(?=^diff --git a/)', raw, flags=re.MULTILINE)
+    kept = []
+    kept_files = []
+    for part in parts:
+        if not part.startswith('diff --git a/'):
+            continue
+        first = part.splitlines()[0]
+        m = re.match(r'^diff --git a/(\S+) b/(\S+)', first)
+        if not m:
+            continue
+        rel = m.group(1)
+        if any(rel.startswith(prefix) for prefix in ALLOWED_PATCH_PREFIXES):
+            kept.append(part)
+            kept_files.append(rel)
+    if not kept:
+        raise SystemExit('No backend-independent hunks matched in rewindbox-jit.patch')
+    filtered_path = src_dir.parent / 'azahar-metal-filtered-jit.patch'
+    filtered_path.write_text(''.join(kept), encoding='utf-8', newline='\n')
+    print(f'[azahar-metal] Applying {len(kept_files)} backend-independent ARM64/JIT/PICA/Audio hunks...')
+    res = subprocess.run(
+        ['patch', '-p1', '--batch', '--forward', '-i', str(filtered_path)],
+        cwd=str(src_dir),
+        capture_output=True,
+        text=True,
+    )
+    if res.returncode != 0:
+        print(res.stdout)
+        print(res.stderr, file=sys.stderr)
+        raise SystemExit(f'Failed to apply filtered JIT/PICA/Audio patch (exit {res.returncode})')
+    print(f'[azahar-metal] Applied {len(kept_files)} hunks cleanly.')
+
+
+def replace_once(path: Path, old: str, new: str, label: str) -> None:
+    text = path.read_text(encoding='utf-8')
+    if new in text:
+        return
+    if old not in text:
+        raise SystemExit(f'Patch anchor not found ({label}) in {path}')
+    path.write_text(text.replace(old, new, 1), encoding='utf-8', newline='\n')
+
+
+def wire_metal_and_coreaudio(src_dir: Path) -> None:
+    # 1. Copy native Metal renderer & CoreAudio sink sources into Azahar source tree
+    metal_dst = src_dir / 'src' / 'video_core' / 'renderer_metal'
+    if metal_dst.exists():
+        shutil.rmtree(metal_dst)
+    shutil.copytree(NATIVE_DIR / 'renderer_metal', metal_dst)
+
+    audio_dst = src_dir / 'src' / 'audio_core'
+    for name in ('coreaudio_sink.h', 'coreaudio_sink.mm'):
+        shutil.copy2(NATIVE_DIR / 'audio' / name, audio_dst / name)
+
+    # 2. Root CMakeLists.txt: preserve caller's CMAKE_OSX_DEPLOYMENT_TARGET, add ENABLE_METAL & ENABLE_COREAUDIO,
+    #    and include AzaharMetalCore target when requested.
+    root_cmake = src_dir / 'CMakeLists.txt'
+    replace_once(
+        root_cmake,
+        '    if (IOS)\n        # Minimum iOS 14\n        set(CMAKE_OSX_DEPLOYMENT_TARGET "14.0")',
+        '    if (IOS)\n        if (NOT CMAKE_OSX_DEPLOYMENT_TARGET)\n            set(CMAKE_OSX_DEPLOYMENT_TARGET "18.0")\n        endif()',
+        'ios deployment target',
+    )
+    replace_once(
+        root_cmake,
+        'CMAKE_DEPENDENT_OPTION(ENABLE_VULKAN "Enables the Vulkan renderer" ON "NOT (BSD MATCHES \\"NetBSD\\")" OFF)',
+        'CMAKE_DEPENDENT_OPTION(ENABLE_VULKAN "Enables the Vulkan renderer" ON "NOT (BSD MATCHES \\"NetBSD\\")" OFF)\n'
+        'option(ENABLE_METAL "Enables the native Apple Metal renderer" OFF)\n'
+        'option(ENABLE_COREAUDIO "Enables the native Apple CoreAudio sink" OFF)',
+        'metal/coreaudio options',
+    )
+    replace_once(
+        root_cmake,
+        'add_subdirectory(src)',
+        'add_subdirectory(src)\n'
+        'if (DEFINED NEO_AZAHAR_METAL_TARGET_CMAKE AND EXISTS "${NEO_AZAHAR_METAL_TARGET_CMAKE}")\n'
+        '    include("${NEO_AZAHAR_METAL_TARGET_CMAKE}")\n'
+        'endif()',
+        'include AzaharMetalCore target',
+    )
+
+    # 3. src/CMakeLists.txt: Apple Clang arm64 iOS does not support -fstack-clash-protection; define ENABLE_METAL
+    src_cmake = src_dir / 'src' / 'CMakeLists.txt'
+    replace_once(
+        src_cmake,
+        '    if (NOT ENABLE_LIBRETRO)\n        add_compile_options(\n            -Wp,-D_GLIBCXX_ASSERTIONS\n            -fstack-clash-protection\n        )\n    endif()',
+        '    if (NOT ENABLE_LIBRETRO AND NOT IOS)\n        add_compile_options(\n            -Wp,-D_GLIBCXX_ASSERTIONS\n            -fstack-clash-protection\n        )\n    endif()',
+        'guard stack-clash-protection on iOS',
+    )
+    replace_once(
+        src_cmake,
+        'if(ENABLE_VULKAN)\n    add_compile_definitions(ENABLE_VULKAN)\nendif()',
+        'if(ENABLE_VULKAN)\n    add_compile_definitions(ENABLE_VULKAN)\nendif()\n'
+        'if(ENABLE_METAL)\n    add_compile_definitions(ENABLE_METAL)\nendif()',
+        'define ENABLE_METAL',
+    )
+
+    # 4. src/common/settings.h and src/common/settings.cpp: add GraphicsAPI::Metal = 3
+    settings_h = src_dir / 'src' / 'common' / 'settings.h'
+    replace_once(
+        settings_h,
+        'enum class GraphicsAPI {\n    Software = 0,\n    OpenGL = 1,\n    Vulkan = 2,\n};',
+        'enum class GraphicsAPI {\n    Software = 0,\n    OpenGL = 1,\n    Vulkan = 2,\n    Metal = 3,\n};',
+        'GraphicsAPI::Metal enum',
+    )
+    replace_once(
+        settings_h,
+        '#elif defined(ENABLE_VULKAN)\n        GraphicsAPI::Vulkan,\n#elif defined(ENABLE_SOFTWARE_RENDERER)\n        GraphicsAPI::Software,\n#else\n// TODO: Add a null renderer backend for this, perhaps.\n#error "At least one renderer must be enabled."\n#endif\n        GraphicsAPI::Software, GraphicsAPI::Vulkan, Keys::graphics_api};',
+        '#elif defined(ENABLE_METAL)\n        GraphicsAPI::Metal,\n#elif defined(ENABLE_VULKAN)\n        GraphicsAPI::Vulkan,\n#elif defined(ENABLE_SOFTWARE_RENDERER)\n        GraphicsAPI::Software,\n#else\n// TODO: Add a null renderer backend for this, perhaps.\n#error "At least one renderer must be enabled."\n#endif\n        GraphicsAPI::Software, GraphicsAPI::Metal, Keys::graphics_api};',
+        'GraphicsAPI default and upper bound',
+    )
+
+    settings_cpp = src_dir / 'src' / 'common' / 'settings.cpp'
+    replace_once(
+        settings_cpp,
+        '    case GraphicsAPI::Vulkan:\n        return "Vulkan";',
+        '    case GraphicsAPI::Vulkan:\n        return "Vulkan";\n    case GraphicsAPI::Metal:\n        return "Metal";',
+        'GetGraphicsAPIName Metal',
+    )
+
+    # 5. src/video_core/video_core.cpp: dispatch GraphicsAPI::Metal -> Metal::RendererMetal
+    video_core_cpp = src_dir / 'src' / 'video_core' / 'video_core.cpp'
+    replace_once(
+        video_core_cpp,
+        '#ifdef ENABLE_VULKAN\n#include "video_core/renderer_vulkan/renderer_vulkan.h"\n#endif',
+        '#ifdef ENABLE_VULKAN\n#include "video_core/renderer_vulkan/renderer_vulkan.h"\n#endif\n'
+        '#ifdef ENABLE_METAL\n#include "video_core/renderer_metal/renderer_metal.h"\n#endif',
+        'include renderer_metal.h',
+    )
+    replace_once(
+        video_core_cpp,
+        '#ifdef ENABLE_OPENGL\n    case Settings::GraphicsAPI::OpenGL:\n        return std::make_unique<OpenGL::RendererOpenGL>(system, pica, emu_window, secondary_window);\n#endif',
+        '#ifdef ENABLE_OPENGL\n    case Settings::GraphicsAPI::OpenGL:\n        return std::make_unique<OpenGL::RendererOpenGL>(system, pica, emu_window, secondary_window);\n#endif\n'
+        '#ifdef ENABLE_METAL\n    case Settings::GraphicsAPI::Metal:\n        return std::make_unique<Metal::RendererMetal>(system, pica, emu_window, secondary_window);\n#endif',
+        'case GraphicsAPI::Metal',
+    )
+    replace_once(
+        video_core_cpp,
+        '#elif ENABLE_SOFTWARE_RENDERER\n        return std::make_unique<SwRenderer::RendererSoftware>(system, pica, emu_window);\n#else',
+        '#elif ENABLE_METAL\n        return std::make_unique<Metal::RendererMetal>(system, pica, emu_window, secondary_window);\n#elif ENABLE_SOFTWARE_RENDERER\n        return std::make_unique<SwRenderer::RendererSoftware>(system, pica, emu_window);\n#else',
+        'fallback GraphicsAPI::Metal',
+    )
+
+    # 6. src/video_core/CMakeLists.txt: compile renderer_metal/*.{cpp,mm} with ARC + Metal frameworks
+    vc_cmake = src_dir / 'src' / 'video_core' / 'CMakeLists.txt'
+    metal_block = """if (ENABLE_METAL)
+    set(METAL_OBJCXX_SOURCES
+        renderer_metal/mtl_blit_helper.mm
+        renderer_metal/mtl_instance.mm
+        renderer_metal/mtl_live_debug.mm
+        renderer_metal/mtl_master_semaphore.mm
+        renderer_metal/mtl_pipeline_cache.mm
+        renderer_metal/mtl_rasterizer.mm
+        renderer_metal/mtl_rasterizer_cache.mm
+        renderer_metal/mtl_render_manager.mm
+        renderer_metal/mtl_scheduler.mm
+        renderer_metal/mtl_stream_buffer.mm
+        renderer_metal/mtl_texture_runtime.mm
+        renderer_metal/renderer_metal.mm
+    )
+    target_sources(video_core PRIVATE
+        ${METAL_OBJCXX_SOURCES}
+        renderer_metal/msl_fs_shader_gen.cpp
+        renderer_metal/msl_fs_shader_gen.h
+        renderer_metal/msl_shader_decompiler.cpp
+        renderer_metal/msl_shader_decompiler.h
+        renderer_metal/msl_shader_gen.cpp
+        renderer_metal/msl_shader_gen.h
+        renderer_metal/mtl_blit_helper.h
+        renderer_metal/mtl_common.h
+        renderer_metal/mtl_instance.h
+        renderer_metal/mtl_live_debug.h
+        renderer_metal/mtl_master_semaphore.h
+        renderer_metal/mtl_pipeline_cache.h
+        renderer_metal/mtl_rasterizer.h
+        renderer_metal/mtl_render_manager.h
+        renderer_metal/mtl_scheduler.h
+        renderer_metal/mtl_stream_buffer.h
+        renderer_metal/mtl_texture_runtime.h
+        renderer_metal/pica_to_mtl.h
+        renderer_metal/renderer_metal.h
+    )
+    set_source_files_properties(${METAL_OBJCXX_SOURCES} PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    target_link_libraries(video_core PRIVATE
+        "-framework Metal"
+        "-framework QuartzCore"
+        "-framework Foundation"
+    )
+endif()
+"""
+    replace_once(
+        vc_cmake,
+        'if(ENABLE_SDL2)',
+        metal_block + '\nif(ENABLE_SDL2)',
+        'add ENABLE_METAL to video_core',
+    )
+
+    # 7. src/audio_core/{CMakeLists.txt,sink_details.h,sink_details.cpp}: add CoreAudio sink
+    ac_cmake = src_dir / 'src' / 'audio_core' / 'CMakeLists.txt'
+    replace_once(
+        ac_cmake,
+        '    $<$<BOOL:${ENABLE_OPENAL}>:openal_input.cpp openal_input.h openal_sink.cpp openal_sink.h>\n)',
+        '    $<$<BOOL:${ENABLE_OPENAL}>:openal_input.cpp openal_input.h openal_sink.cpp openal_sink.h>\n'
+        '    $<$<BOOL:${ENABLE_COREAUDIO}>:coreaudio_sink.mm coreaudio_sink.h>\n)',
+        'add coreaudio_sink to audio_core sources',
+    )
+    replace_once(
+        ac_cmake,
+        'if (CITRA_USE_PRECOMPILED_HEADERS)',
+        'if(ENABLE_COREAUDIO)\n'
+        '    set_source_files_properties(coreaudio_sink.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")\n'
+        '    target_link_libraries(audio_core PRIVATE "-framework AudioToolbox" "-framework AVFoundation" "-framework CoreAudio" "-framework Foundation")\n'
+        '    target_compile_definitions(audio_core PUBLIC HAVE_COREAUDIO)\n'
+        'endif()\n\n'
+        'if (CITRA_USE_PRECOMPILED_HEADERS)',
+        'enable HAVE_COREAUDIO in audio_core',
+    )
+
+    sink_h = src_dir / 'src' / 'audio_core' / 'sink_details.h'
+    replace_once(
+        sink_h,
+        '#ifdef HAVE_LIBRETRO\n    LibRetro = 5,\n#endif\n};',
+        '#ifdef HAVE_LIBRETRO\n    LibRetro = 5,\n#endif\n#ifdef HAVE_COREAUDIO\n    CoreAudio = 6,\n#endif\n};',
+        'SinkType::CoreAudio',
+    )
+
+    sink_cpp = src_dir / 'src' / 'audio_core' / 'sink_details.cpp'
+    replace_once(
+        sink_cpp,
+        '#ifdef HAVE_OPENAL\n#include "audio_core/openal_sink.h"\n#endif',
+        '#ifdef HAVE_OPENAL\n#include "audio_core/openal_sink.h"\n#endif\n'
+        '#ifdef HAVE_COREAUDIO\n#include "audio_core/coreaudio_sink.h"\n#endif',
+        'include coreaudio_sink.h',
+    )
+    replace_once(
+        sink_cpp,
+        'constexpr std::array sink_details = {\n#ifdef HAVE_LIBRETRO',
+        'constexpr std::array sink_details = {\n'
+        '#ifdef HAVE_COREAUDIO\n'
+        '    SinkDetails{SinkType::CoreAudio, "CoreAudio",\n'
+        '                [](std::string_view device_id) -> std::unique_ptr<Sink> {\n'
+        '                    return std::make_unique<CoreAudioSink>(device_id);\n'
+        '                },\n'
+        '                &ListCoreAudioSinkDevices},\n'
+        '#endif\n'
+        '#ifdef HAVE_LIBRETRO',
+        'register CoreAudioSink in sink_details',
+    )
+    print('[azahar-metal] Wired native Metal renderer and CoreAudio sink into Azahar source tree.')
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument('output_dir', type=Path, help='Directory where prepared Azahar source will reside')
+    parser.add_argument('--cache-dir', type=Path, default=ROOT / 'build' / 'azahar-metal-cache')
+    args = parser.parse_args()
+
+    spec = json.loads(SOURCE_JSON.read_text(encoding='utf-8'))
+    archive = ensure_archive(spec, args.cache_dir)
+
+    out = args.output_dir.resolve()
+    if out.exists():
+        shutil.rmtree(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+
+    extract_tmp = out.parent / (out.name + '.extract')
+    if extract_tmp.exists():
+        shutil.rmtree(extract_tmp)
+    extract_tmp.mkdir(parents=True, exist_ok=True)
+    print(f'[azahar-metal] Extracting {archive.name} ...')
+    with tarfile.open(archive, 'r:xz') as tf:
+        tf.extractall(extract_tmp)
+    extracted_root = extract_tmp / spec['top_dir']
+    if not extracted_root.is_dir():
+        raise SystemExit(f'Expected {extracted_root} inside archive')
+    extracted_root.rename(out)
+    shutil.rmtree(extract_tmp, ignore_errors=True)
+
+    filter_and_apply_jit_patch(out)
+    wire_metal_and_coreaudio(out)
+    print(f'[azahar-metal] Prepared source tree ready at {out}')
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

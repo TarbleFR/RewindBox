@@ -1,0 +1,86 @@
+// Copyright 2026 RewindBox / Azahar Emulator Project
+// Licensed under GPLv3 or any later version.
+//
+// Structured LiveDebug telemetry sink for AzaharMetalCore.
+// Writes real, measured hardware GPU/CPU/RAM/thermal/PSO metrics to
+// Documents/Diagnostics/Nintendo3DS/AzaharMetal/session.log for side-by-side
+// A/B comparison with Libretro Azahar on iPhone.
+
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <mutex>
+#include <string>
+
+#include "video_core/renderer_metal/mtl_common.h"
+
+namespace Metal {
+
+struct PerfSnapshot {
+    double native_fps{0.0};
+    double emu_speed_pct{0.0};
+    double frame_p50_ms{0.0};
+    double frame_p95_ms{0.0};
+    double frame_p99_ms{0.0};
+    double cpu_ms{0.0};
+    double gpu_ms{0.0};
+    double ram_mb{0.0};
+    int thermal_state{0};
+    u32 resolution_scale{1};
+    u64 guest_frames{0};
+    u64 presented_frames{0};
+    u64 render_passes{0};
+    u64 draw_calls{0};
+    u64 sync_waits{0};
+    u64 pso_hits{0};
+    u64 pso_compiles{0};
+    u64 binary_archive_hits{0};
+    bool jit_active{false};
+    bool memoryless_depth{false};
+};
+
+class LiveDebugLogger {
+public:
+    LiveDebugLogger() = default;
+    ~LiveDebugLogger();
+
+    void Open(const std::string& log_path, u32 resolution_scale, bool jit_active,
+              const std::string& gpu_name, const std::string& gpu_family);
+    void Close();
+
+    void RecordGuestFrame(double frame_ms, double cpu_ms, LiveMetrics& metrics);
+    void LogEvent(const char* tag, const std::string& message);
+
+    PerfSnapshot LatestSnapshot() const;
+
+private:
+    static double QueryPhysFootprintMB();
+    static int QueryThermalState();
+
+    mutable std::mutex mutex;
+    FILE* file{nullptr};
+    u32 resolution_scale{1};
+    bool jit_active{false};
+
+    std::chrono::steady_clock::time_point window_start{};
+    std::array<double, 128> frame_ms_ring{};
+    u32 frame_ms_count{0};
+    double cpu_ms_accum{0.0};
+    u64 prev_guest_frames{0};
+    u64 prev_render_passes{0};
+    u64 prev_draw_calls{0};
+    u64 prev_sync_waits{0};
+    u64 prev_sync_wait_ns{0};
+    u64 prev_gpu_time_ns{0};
+    u64 prev_gpu_cmdbufs{0};
+    u64 prev_pso_hits{0};
+    u64 prev_pso_compiles{0};
+    u64 prev_archive_hits{0};
+    PerfSnapshot snapshot{};
+};
+
+} // namespace Metal
