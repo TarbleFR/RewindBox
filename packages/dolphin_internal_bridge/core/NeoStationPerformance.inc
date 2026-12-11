@@ -3,6 +3,11 @@
 #include <cmath>
 #include "VideoCommon/PerformanceMetrics.h"
 
+extern "C" void neostation_dolphin_present_metrics_snapshot(double* presented_fps,
+                                                            double* interpolated_fps,
+                                                            bool* metalfx_upscaling,
+                                                            bool* frame_gen_active);
+
 namespace
 {
 // Only the GPU thread publishes a successful EFB allocation. Readers never
@@ -33,6 +38,12 @@ char* neostation_dolphin_performance_snapshot(void)
     const auto size = g_performance_render_size.load(std::memory_order_relaxed);
     const auto timestamp = std::chrono::duration<double, std::milli>(
         std::chrono::steady_clock::now().time_since_epoch()).count();
+    double presented_fps = 0.0;
+    double interpolated_fps = 0.0;
+    bool metalfx_upscaling = false;
+    bool frame_gen_active = false;
+    neostation_dolphin_present_metrics_snapshot(&presented_fps, &interpolated_fps,
+                                                &metalfx_upscaling, &frame_gen_active);
     NSDictionary* snapshot = @{
       @"timestampMs": @(timestamp),
       @"fps": DOLPerformanceNumber(g_perf_metrics.GetFPS()),
@@ -43,6 +54,10 @@ char* neostation_dolphin_performance_snapshot(void)
       @"frameTimeStdMs": DOLPerformanceNumber(g_perf_metrics.GetFrameTimeStdMs()),
       @"renderWidth": @(static_cast<uint32_t>(size >> 32)),
       @"renderHeight": @(static_cast<uint32_t>(size)),
+      @"presentedFps": DOLPerformanceNumber(presented_fps),
+      @"interpolatedFps": DOLPerformanceNumber(interpolated_fps),
+      @"metalFxUpscalingActive": @(metalfx_upscaling),
+      @"metalFxFrameGenActive": @(frame_gen_active),
     };
     NSData* encoded = [NSJSONSerialization dataWithJSONObject:snapshot options:0 error:nil];
     NSString* json = encoded ? [[NSString alloc] initWithData:encoded encoding:NSUTF8StringEncoding] : nil;

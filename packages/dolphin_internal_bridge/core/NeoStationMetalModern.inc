@@ -1,0 +1,1730 @@
+// NeoStation Apple Silicon Metal modernization:
+// - Persistent per-game/OS MTLBinaryArchive pipeline cache (bounded, atomic save)
+// - Safe CAMetalLayer configuration and nil-safe drawable acquisition
+// - Apple MetalFX Spatial Upscaling (iOS 16+, weak-linked MetalFX)
+// - Apple MetalFX Frame Interpolation (iOS 26+) with clean-room MSL optical flow,
+//   GPU scene-cut fallback, fullscreen copy pipeline, and thermal/overload/memory guardrails
+// - Passive lock-free telemetry strictly separating native FPS from presented/interpolated FPS
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+#ifndef NEOSTATION_METAL_MODERN_H
+#define NEOSTATION_METAL_MODERN_H
+
+#ifdef __OBJC__
+#import <Metal/Metal.h>
+#import <QuartzCore/CAMetalLayer.h>
+#import <QuartzCore/QuartzCore.h>
+
+#include <atomic>
+#include <cstdint>
+#include <memory>
+#include <mutex>
+#include <string>
+
+#include "Common/CommonTypes.h"
+#include "Common/MathUtil.h"
+#include "VideoBackends/Metal/MRCHelpers.h"
+
+namespace Metal
+{
+class Texture;
+
+// Safe CAMetalLayer helpers: avoid redundant CoreAnimation surface reconfigurations
+// when device, pixel format, and drawable size already match.
+bool LayerMatchesConfiguration(CAMetalLayer* layer, id<MTLDevice> device, MTLPixelFormat format,
+                               CGSize drawable_size);
+void ConfigureLayer(CAMetalLayer* layer, id<MTLDevice> device, MTLPixelFormat format,
+                    CGSize drawable_size);
+MRCOwned<id<CAMetalDrawable>> NextDrawable(CAMetalLayer* layer);
+
+// Persistent MTLBinaryArchive backing ObjectCache pipeline compilation.
+class PipelineBinaryArchive
+{
+public:
+  PipelineBinaryArchive() = default;
+  ~PipelineBinaryArchive();
+
+  void Initialize(id<MTLDevice> device, const std::string& game_id);
+  void Shutdown();
+
+  MRCOwned<id<MTLRenderPipelineState>>
+  CreateRenderPipeline(id<MTLDevice> device, MTLRenderPipelineDescriptor* desc,
+                       MTLRenderPipelineReflection** out_reflection, NSError** out_error);
+
+private:
+  std::mutex m_mutex;
+  MRCOwned<id<MTLBinaryArchive>> m_archive;
+  std::string m_path;
+  u32 m_added_count = 0;
+  bool m_dirty = false;
+  bool m_enabled = false;
+};
+
+// Native Apple MetalFX Spatial Upscaler (iOS 16+, weak-linked).
+class MetalFXSpatialUpscaler
+{
+public:
+  MetalFXSpatialUpscaler();
+  ~MetalFXSpatialUpscaler();
+
+  static bool IsSupported(id<MTLDevice> device);
+
+  // Encodes spatial upscaling from src_tex (src_rect on src_layer) into a reusable
+  // private output texture sized for dst_rect (clamped to [1.05x, 3.0x] enlargement).
+  // Returns a reusable Texture wrapping a 1-slice 2DArray view of the output texture,
+  // or nullptr if upscaling does not apply / failed.
+  const Texture* Encode(id<MTLDevice> device, id<MTLCommandBuffer> cmdbuf,
+                        id<MTLTexture> src_mtl, const MathUtil::Rectangle<int>& src_rect,
+                        u32 src_layer, const MathUtil::Rectangle<int>& dst_rect,
+                        MathUtil::Rectangle<int>* out_src_rect);
+
+  void ReleaseResources();
+
+private:
+  bool EnsureScaler(id<MTLDevice> device, u32 in_w, u32 in_h, u32 out_w, u32 out_h,
+                    MTLPixelFormat format);
+
+  MRCOwned<id> m_scaler;
+  MRCOwned<id<MTLTexture>> m_in_tex;
+  MRCOwned<id<MTLTexture>> m_out_tex;
+  std::unique_ptr<Texture> m_out_wrapper;
+  u32 m_in_w = 0;
+  u32 m_in_h = 0;
+  u32 m_out_w = 0;
+  u32 m_out_h = 0;
+  MTLPixelFormat m_format = MTLPixelFormatInvalid;
+  id m_memory_observer = nullptr;
+  std::atomic<bool> m_memory_warning{false};
+};
+
+// Native Apple MetalFX Frame Interpolation (iOS 26.0+, Metal 3 MTLCommandBuffer)
+// with lightweight 1/4-res GPU block-matching optical flow, scene-cut guard,
+// fullscreen copy pipeline, and thermal/power/GPU-overload/memory backoffs.
+class MetalFXFrameInterpolator
+{
+public:
+  MetalFXFrameInterpolator();
+  ~MetalFXFrameInterpolator();
+
+  static bool IsSupported(id<MTLDevice> device);
+
+  // Returns true if frame interpolation is enabled, supported, and within thermal/power/memory limits.
+  bool ShouldUseOffscreenTarget(id<MTLDevice> device, bool enabled);
+
+  // Ensures history/work textures for the current backbuffer size and returns the current
+  // 2D history texture for Dolphin's final present render pass.
+  id<MTLTexture> BeginFrame(id<MTLDevice> device, u32 width, u32 height, MTLPixelFormat format);
+
+  // Encodes presentation for the just-rendered native frame:
+  // - If eligible, encodes optical flow + MetalFX midpoint interpolation + GPU scene-cut copy
+  //   onto render_cmdbuf, presents the midpoint drawable, sets *out_needs_native_followup = true.
+  // - Otherwise copies the native history frame directly onto a drawable on render_cmdbuf.
+  // Always returns true if a presentation was encoded on render_cmdbuf (caller commits render_cmdbuf).
+  bool EncodePresentOnRenderCmdBuf(id<MTLDevice> device, id<MTLCommandBuffer> render_cmdbuf,
+                                   CAMetalLayer* layer, bool use_present_drawable,
+                                   bool* out_needs_native_followup, double* out_min_duration,
+                                   bool* out_interpolated);
+
+  // Called immediately after flushing render_cmdbuf when *out_needs_native_followup was true.
+  // Copies the native frame into a second drawable with afterMinimumDuration pacing.
+  void PresentNativeFollowUp(id<MTLDevice> device, id<MTLCommandQueue> queue, CAMetalLayer* layer,
+                             bool use_present_drawable, double min_duration);
+
+  void ResetHistory();
+  void ReleaseResources();
+
+private:
+  bool EnsureShaders(id<MTLDevice> device, MTLPixelFormat format);
+  bool EnsureResources(id<MTLDevice> device, u32 width, u32 height, MTLPixelFormat format);
+  bool EncodeCopyToDrawable(id<MTLCommandBuffer> cmdbuf, id<MTLTexture> primary_tex,
+                            id<MTLTexture> fallback_tex, id<MTLBuffer> cut_flag_buf,
+                            id<MTLTexture> dst_drawable_tex);
+  void EncodeLumaPyramid(id<MTLCommandBuffer> cmdbuf, u32 slot);
+  void EncodeMotionSearch(id<MTLCommandBuffer> cmdbuf, u32 curr_slot, u32 prev_slot);
+
+  MRCOwned<id> m_interpolator;
+  MRCOwned<id<MTLTexture>> m_history[2];
+  MRCOwned<id<MTLTexture>> m_mid_tex;
+  MRCOwned<id<MTLTexture>> m_depth_tex;
+  MRCOwned<id<MTLTexture>> m_motion_tex;
+  MRCOwned<id<MTLTexture>> m_luma4[2];
+  MRCOwned<id<MTLTexture>> m_luma16[2];
+  MRCOwned<id<MTLBuffer>> m_coarse_mv;
+  MRCOwned<id<MTLBuffer>> m_fine_mv;
+  MRCOwned<id<MTLBuffer>> m_cut_counter;
+  MRCOwned<id<MTLBuffer>> m_scene_cut_flag;
+
+  MRCOwned<id<MTLComputePipelineState>> m_pso_luma;
+  MRCOwned<id<MTLComputePipelineState>> m_pso_match;
+  MRCOwned<id<MTLComputePipelineState>> m_pso_upsample_mv;
+  MRCOwned<id<MTLRenderPipelineState>> m_pso_copy;
+  MRCOwned<id<MTLRenderPipelineState>> m_pso_copy_cut;
+  MTLPixelFormat m_copy_format = MTLPixelFormatInvalid;
+  bool m_shaders_failed = false;
+
+  u32 m_width = 0;
+  u32 m_height = 0;
+  u32 m_mv_w = 0;
+  u32 m_mv_h = 0;
+  u32 m_coarse_bx = 0;
+  u32 m_coarse_by = 0;
+  u32 m_fine_bx = 0;
+  u32 m_fine_by = 0;
+  MTLPixelFormat m_format = MTLPixelFormatInvalid;
+
+  u32 m_slot = 0;
+  bool m_has_prev = false;
+  bool m_luma_valid[2] = {false, false};
+  bool m_reset_next = true;
+  bool m_frame_active = false;
+  double m_last_native_time = 0.0;
+  u32 m_consec_overloads = 0;
+
+  struct SharedMetrics
+  {
+    std::atomic<int> inflight{0};
+    std::atomic<double> ema_gpu_ms{0.0};
+    std::atomic<bool> last_cut{false};
+    std::atomic<bool> gpu_failed{false};
+  };
+  std::shared_ptr<SharedMetrics> m_metrics;
+
+  id m_memory_observer = nullptr;
+  std::atomic<bool> m_memory_warning{false};
+};
+
+}  // namespace Metal
+
+#endif  // __OBJC__
+
+extern "C" {
+void neostation_dolphin_record_present_metrics(bool interpolated, bool metalfx_upscaling,
+                                               bool frame_gen_active);
+void neostation_dolphin_reset_present_metrics(void);
+void neostation_dolphin_present_metrics_snapshot(double* presented_fps, double* interpolated_fps,
+                                                 bool* metalfx_upscaling, bool* frame_gen_active);
+}
+
+#endif  // NEOSTATION_METAL_MODERN_H
+
+#ifdef NEOSTATION_METAL_MODERN_IMPLEMENTATION
+
+#import <Foundation/Foundation.h>
+#import <Metal/Metal.h>
+#if __has_include(<MetalFX/MetalFX.h>)
+#import <MetalFX/MetalFX.h>
+#endif
+#import <TargetConditionals.h>
+#if TARGET_OS_IOS
+#import <UIKit/UIKit.h>
+#endif
+
+#include <dlfcn.h>
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+
+#include "Common/FileUtil.h"
+#include "Common/Logging/Log.h"
+#include "VideoBackends/Metal/MTLObjectCache.h"
+#include "VideoBackends/Metal/MTLTexture.h"
+#include "VideoBackends/Metal/MTLUtil.h"
+
+// ============================================================================
+// Runtime MetalFX Protocol Declarations (compatible with Xcode 16.4 & 26.3 SDK)
+// ============================================================================
+#if __has_include(<MetalFX/MTLFXFrameInterpolator.h>)
+using DOLFrameInterpolatorDescClass = MTLFXFrameInterpolatorDescriptor;
+#define DOL_FI_PROTO id<MTLFXFrameInterpolator>
+#else
+@protocol DOLMTLFXFrameInterpolatorBase <NSObject>
+@property(nonatomic, readonly) MTLTextureUsage colorTextureUsage;
+@property(nonatomic, readonly) MTLTextureUsage outputTextureUsage;
+@property(nonatomic, readonly) MTLTextureUsage depthTextureUsage;
+@property(nonatomic, readonly) MTLTextureUsage motionTextureUsage;
+@property(nonatomic, retain, nullable) id<MTLTexture> colorTexture;
+@property(nonatomic, retain, nullable) id<MTLTexture> prevColorTexture;
+@property(nonatomic, retain, nullable) id<MTLTexture> depthTexture;
+@property(nonatomic, retain, nullable) id<MTLTexture> motionTexture;
+@property(nonatomic, retain, nullable) id<MTLTexture> outputTexture;
+@property(nonatomic) float motionVectorScaleX;
+@property(nonatomic) float motionVectorScaleY;
+@property(nonatomic) float deltaTime;
+@property(nonatomic) float nearPlane;
+@property(nonatomic) float farPlane;
+@property(nonatomic) float fieldOfView;
+@property(nonatomic) float aspectRatio;
+@property(nonatomic) float jitterOffsetX;
+@property(nonatomic) float jitterOffsetY;
+@property(nonatomic, getter=isDepthReversed) BOOL depthReversed;
+@property(nonatomic) BOOL shouldResetHistory;
+@end
+
+@protocol DOLMTLFXFrameInterpolator <DOLMTLFXFrameInterpolatorBase>
+- (void)encodeToCommandBuffer:(id<MTLCommandBuffer>)commandBuffer;
+@end
+
+@interface DOLMTLFXFrameInterpolatorDescriptor : NSObject
+@property(nonatomic) MTLPixelFormat colorTextureFormat;
+@property(nonatomic) MTLPixelFormat outputTextureFormat;
+@property(nonatomic) MTLPixelFormat depthTextureFormat;
+@property(nonatomic) MTLPixelFormat motionTextureFormat;
+@property(nonatomic) NSUInteger inputWidth;
+@property(nonatomic) NSUInteger inputHeight;
+@property(nonatomic) NSUInteger outputWidth;
+@property(nonatomic) NSUInteger outputHeight;
++ (BOOL)supportsDevice:(id<MTLDevice>)device;
+- (nullable id<DOLMTLFXFrameInterpolator>)newFrameInterpolatorWithDevice:(id<MTLDevice>)device;
+@end
+using DOLFrameInterpolatorDescClass = DOLMTLFXFrameInterpolatorDescriptor;
+#define DOL_FI_PROTO id<DOLMTLFXFrameInterpolator>
+#endif
+
+namespace
+{
+// Passive sliding-window presentation telemetry (lock-free read via spin/mutex-free window)
+struct PresentMetricsState
+{
+  std::mutex mtx;
+  double window_start_s = 0.0;
+  u32 window_presented = 0;
+  u32 window_interpolated = 0;
+  std::atomic<double> presented_fps{0.0};
+  std::atomic<double> interpolated_fps{0.0};
+  std::atomic<bool> metalfx_upscaling{false};
+  std::atomic<bool> frame_gen_active{false};
+};
+
+PresentMetricsState& GetPresentMetrics()
+{
+  static PresentMetricsState state;
+  return state;
+}
+
+void EnsureMetalFXLoaded()
+{
+  static std::once_flag once;
+  std::call_once(once, [] {
+    dlopen("/System/Library/Frameworks/MetalFX.framework/MetalFX", RTLD_LAZY | RTLD_LOCAL);
+  });
+}
+
+std::string SanitizeCacheToken(const std::string& raw)
+{
+  std::string out;
+  out.reserve(raw.size());
+  for (unsigned char c : raw)
+  {
+    if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' ||
+        c == '-')
+    {
+      out.push_back(static_cast<char>(c));
+    }
+    else if (c == ' ' || c == '.')
+    {
+      out.push_back('_');
+    }
+  }
+  return out.empty() ? "default" : out;
+}
+
+bool IsThermalOrPowerConstrained()
+{
+  NSProcessInfo* info = [NSProcessInfo processInfo];
+  if ([info isLowPowerModeEnabled])
+    return true;
+  return [info thermalState] >= NSProcessInfoThermalStateSerious;
+}
+
+// Clean-room MSL shaders for lightweight 1/4-res optical flow + fullscreen copy
+static constexpr const char* kFrameGenMSL = R"MSL(
+#include <metal_stdlib>
+using namespace metal;
+
+struct FGMatchParams {
+  uint2 cur_size;
+  uint2 block_grid;
+  uint2 pred_grid;
+  uint pred_stride;
+  uint scale_to_fine;
+  uint is_fine;
+  uint pad0;
+};
+
+struct FGCopyOut {
+  float4 pos [[position]];
+  float2 uv;
+};
+
+vertex FGCopyOut dol_fg_copy_vertex(uint vid [[vertex_id]]) {
+  FGCopyOut o;
+  float2 p = float2((vid == 1u) ? 3.0f : -1.0f, (vid == 2u) ? 3.0f : -1.0f);
+  o.pos = float4(p, 0.0f, 1.0f);
+  o.uv = float2((p.x + 1.0f) * 0.5f, (1.0f - p.y) * 0.5f);
+  return o;
+}
+
+fragment half4 dol_fg_copy_fragment(
+    FGCopyOut in [[stage_in]],
+    texture2d<half, access::sample> primary_tex [[texture(0)]]) {
+  constexpr sampler lin(coord::normalized, address::clamp_to_edge, filter::linear);
+  return primary_tex.sample(lin, in.uv);
+}
+
+fragment half4 dol_fg_copy_cut_fragment(
+    FGCopyOut in [[stage_in]],
+    texture2d<half, access::sample> mid_tex [[texture(0)]],
+    texture2d<half, access::sample> native_tex [[texture(1)]],
+    constant uint* scene_cut [[buffer(0)]]) {
+  constexpr sampler lin(coord::normalized, address::clamp_to_edge, filter::linear);
+  if (scene_cut[0] != 0u) {
+    return native_tex.sample(lin, in.uv);
+  }
+  return mid_tex.sample(lin, in.uv);
+}
+
+// Single-pass 1/4 and 1/16 luminance pyramid using hardware bilinear 2x2 taps.
+kernel void dol_fg_luma_pyramid(
+    texture2d<half, access::sample> src [[texture(0)]],
+    texture2d<half, access::write> dst4 [[texture(1)]],
+    texture2d<half, access::write> dst16 [[texture(2)]],
+    uint2 gid [[thread_position_in_grid]],
+    uint2 tid [[thread_position_in_threadgroup]]) {
+  threadgroup half sh[16][16];
+  constexpr sampler lin(coord::pixel, address::clamp_to_edge, filter::linear);
+  uint qw = dst4.get_width();
+  uint qh = dst4.get_height();
+  uint2 cg = min(gid, uint2(max(qw, 1u) - 1u, max(qh, 1u) - 1u));
+  float2 base = float2(cg * 4u);
+  half3 sum = src.sample(lin, base + float2(1.0f, 1.0f)).rgb
+            + src.sample(lin, base + float2(3.0f, 1.0f)).rgb
+            + src.sample(lin, base + float2(1.0f, 3.0f)).rgb
+            + src.sample(lin, base + float2(3.0f, 3.0f)).rgb;
+  half y = dot(sum, half3(0.07475h, 0.14675h, 0.0285h));
+  if (gid.x < qw && gid.y < qh) {
+    dst4.write(half4(y, 0.0h, 0.0h, 0.0h), gid);
+  }
+  sh[tid.y][tid.x] = y;
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  if ((tid.x & 3u) == 0u && (tid.y & 3u) == 0u) {
+    uint2 g16 = gid >> 2u;
+    if (g16.x < dst16.get_width() && g16.y < dst16.get_height()) {
+      half4 acc = half4(sh[tid.y][tid.x], sh[tid.y][tid.x + 1], sh[tid.y][tid.x + 2], sh[tid.y][tid.x + 3])
+                + half4(sh[tid.y + 1][tid.x], sh[tid.y + 1][tid.x + 1], sh[tid.y + 1][tid.x + 2], sh[tid.y + 1][tid.x + 3])
+                + half4(sh[tid.y + 2][tid.x], sh[tid.y + 2][tid.x + 1], sh[tid.y + 2][tid.x + 2], sh[tid.y + 2][tid.x + 3])
+                + half4(sh[tid.y + 3][tid.x], sh[tid.y + 3][tid.x + 1], sh[tid.y + 3][tid.x + 2], sh[tid.y + 3][tid.x + 3]);
+      half y16 = (acc.x + acc.y + acc.z + acc.w) * 0.0625h;
+      dst16.write(half4(y16, 0.0h, 0.0h, 0.0h), g16);
+    }
+  }
+}
+
+// 8x8 block matcher: 16x16 threads per block. Coarse searches +-8 (step 1 at 1/16 = +-128 px),
+// fine refines +-8 around upsampled coarse vector at 1/4 res.
+kernel void dol_fg_block_match(
+    texture2d<half, access::read> cur [[texture(0)]],
+    texture2d<half, access::read> prev [[texture(1)]],
+    constant FGMatchParams& p [[buffer(0)]],
+    device const float2* pred [[buffer(1)]],
+    device float2* out_mv [[buffer(2)]],
+    device atomic_uint* cut_blocks [[buffer(3)]],
+    uint2 b [[threadgroup_position_in_grid]],
+    uint2 t [[thread_position_in_threadgroup]],
+    uint li [[thread_index_in_threadgroup]],
+    uint sl [[thread_index_in_simdgroup]],
+    uint sg [[simdgroup_index_in_threadgroup]]) {
+  if (b.x >= p.block_grid.x || b.y >= p.block_grid.y) return;
+
+  threadgroup half blk[64];
+  threadgroup half win[24 * 24];
+  threadgroup half zero_diff[64];
+  threadgroup uint sg_best[8];
+
+  int W = int(p.cur_size.x);
+  int H = int(p.cur_size.y);
+  int2 orig = int2(b) * 8;
+  int2 pred_off = int2(0);
+  if (p.is_fine != 0u && p.pred_grid.x > 0u && p.pred_grid.y > 0u) {
+    uint2 pb = min(b / max(p.pred_stride, 1u), p.pred_grid - 1u);
+    pred_off = int2(round(pred[pb.y * p.pred_grid.x + pb.x] * 4.0f));
+  }
+
+  if (li < 64u) {
+    int2 cpos = clamp(orig + int2(int(li & 7u), int(li >> 3u)), int2(0), int2(W - 1, H - 1));
+    half cval = cur.read(uint2(cpos)).r;
+    blk[li] = cval;
+    zero_diff[li] = abs(cval - prev.read(uint2(cpos)).r);
+  }
+
+  for (uint k = li; k < 576u; k += 256u) {
+    int wy = int(k / 24u);
+    int wx = int(k - uint(wy) * 24u);
+    int2 qpos = clamp(orig + pred_off + int2(wx - 8, wy - 8), int2(0), int2(W - 1, H - 1));
+    win[k] = prev.read(uint2(qpos)).r;
+  }
+
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+
+  half4 acc = half4(0.0h);
+  int base = int(t.y) * 24 + int(t.x);
+  for (int y = 0; y < 8; ++y) {
+    int bi = y * 8;
+    int wi = base + y * 24;
+    acc += abs(half4(blk[bi], blk[bi + 1], blk[bi + 2], blk[bi + 3])
+             - half4(win[wi], win[wi + 1], win[wi + 2], win[wi + 3]))
+         + abs(half4(blk[bi + 4], blk[bi + 5], blk[bi + 6], blk[bi + 7])
+             - half4(win[wi + 4], win[wi + 5], win[wi + 6], win[wi + 7]));
+  }
+  float sad = float(acc.x + acc.y + acc.z + acc.w);
+  uint key = (as_type<uint>(sad) & ~0x3FFu) | (t.y << 5u) | t.x;
+  key = simd_min(key);
+  if (sl == 0u) sg_best[sg] = key;
+
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+
+  if (sg == 0u) {
+    uint k2 = simd_min(sl < 8u ? sg_best[sl] : 0xFFFFFFFFu);
+    float zsad = simd_sum(sl < 32u ? (float(zero_diff[sl]) + float(zero_diff[sl + 32u])) : 0.0f);
+    if (sl == 0u) {
+      int dx = int(k2 & 31u) - 8;
+      int dy = int((k2 >> 5u) & 31u) - 8;
+      float best = as_type<float>(k2 & ~0x3FFu);
+      int2 vec = pred_off + int2(dx, dy);
+      // Prefer zero motion on static/flat blocks to avoid HUD shimmer.
+      if (zsad <= best * 1.04f + 0.08f) {
+        vec = int2(0);
+        best = zsad;
+      }
+      out_mv[b.y * p.block_grid.x + b.x] = float2(vec);
+      if (p.is_fine != 0u && (best * (1.0f / 64.0f)) > 0.16f) {
+        atomic_fetch_add_explicit(cut_blocks, 1u, memory_order_relaxed);
+      }
+    }
+  }
+}
+
+// Bilinearly writes block motion vectors to 1/4-res RG16Float motionTexture and sets scene_cut flag.
+kernel void dol_fg_upsample_mv(
+    device const float2* fine_mv [[buffer(0)]],
+    device const uint* cut_blocks [[buffer(1)]],
+    device uint* scene_cut [[buffer(2)]],
+    constant uint4& dims [[buffer(3)]],
+    texture2d<half, access::write> mv_tex [[texture(0)]],
+    texture2d<half, access::read> cur_luma4 [[texture(1)]],
+    texture2d<half, access::read> prev_luma4 [[texture(2)]],
+    uint2 gid [[thread_position_in_grid]]) {
+  uint mw = dims.x, mh = dims.y, bx = dims.z, by = dims.w;
+  if (gid.x == 0u && gid.y == 0u) {
+    uint total = max(bx * by, 1u);
+    scene_cut[0] = (cut_blocks[0] * 100u >= total * 45u) ? 1u : 0u;
+  }
+  if (gid.x >= mw || gid.y >= mh) return;
+  float2 fpos = (float2(gid) + 0.5f) * 0.125f - 0.5f;
+  int2 p0 = clamp(int2(floor(fpos)), int2(0), int2(int(bx) - 1, int(by) - 1));
+  int2 p1 = min(p0 + 1, int2(int(bx) - 1, int(by) - 1));
+  float2 frac = clamp(fpos - float2(p0), 0.0f, 1.0f);
+  float2 v00 = fine_mv[p0.y * int(bx) + p0.x];
+  float2 v10 = fine_mv[p0.y * int(bx) + p1.x];
+  float2 v01 = fine_mv[p1.y * int(bx) + p0.x];
+  float2 v11 = fine_mv[p1.y * int(bx) + p1.x];
+  float2 mv = mix(mix(v00, v10, frac.x), mix(v01, v11, frac.x), frac.y);
+  // Zero motion on static texels (HUD text, menus) so static UI does not drift with camera pans.
+  if (abs(cur_luma4.read(gid).r - prev_luma4.read(gid).r) < 0.006h) {
+    mv = float2(0.0f);
+  }
+  mv_tex.write(half4(half(mv.x), half(mv.y), 0.0h, 0.0h), gid);
+}
+)MSL";
+}  // namespace
+
+extern "C" void neostation_dolphin_record_present_metrics(bool interpolated,
+                                                          bool metalfx_upscaling,
+                                                          bool frame_gen_active)
+{
+  auto& state = GetPresentMetrics();
+  state.metalfx_upscaling.store(metalfx_upscaling, std::memory_order_relaxed);
+  state.frame_gen_active.store(frame_gen_active, std::memory_order_relaxed);
+  const double now = CACurrentMediaTime();
+  std::lock_guard<std::mutex> lock(state.mtx);
+  if (state.window_start_s <= 0.0)
+  {
+    state.window_start_s = now;
+    state.window_presented = 0;
+    state.window_interpolated = 0;
+  }
+  state.window_presented += 1;
+  if (interpolated)
+    state.window_interpolated += 1;
+  const double elapsed = now - state.window_start_s;
+  if (elapsed >= 0.5)
+  {
+    state.presented_fps.store(static_cast<double>(state.window_presented) / elapsed,
+                              std::memory_order_relaxed);
+    state.interpolated_fps.store(static_cast<double>(state.window_interpolated) / elapsed,
+                                 std::memory_order_relaxed);
+    state.window_start_s = now;
+    state.window_presented = 0;
+    state.window_interpolated = 0;
+  }
+}
+
+extern "C" void neostation_dolphin_reset_present_metrics(void)
+{
+  auto& state = GetPresentMetrics();
+  std::lock_guard<std::mutex> lock(state.mtx);
+  state.window_start_s = 0.0;
+  state.window_presented = 0;
+  state.window_interpolated = 0;
+  state.presented_fps.store(0.0, std::memory_order_relaxed);
+  state.interpolated_fps.store(0.0, std::memory_order_relaxed);
+  state.metalfx_upscaling.store(false, std::memory_order_relaxed);
+  state.frame_gen_active.store(false, std::memory_order_relaxed);
+}
+
+extern "C" void neostation_dolphin_present_metrics_snapshot(double* presented_fps,
+                                                            double* interpolated_fps,
+                                                            bool* metalfx_upscaling,
+                                                            bool* frame_gen_active)
+{
+  auto& state = GetPresentMetrics();
+  if (presented_fps)
+    *presented_fps = state.presented_fps.load(std::memory_order_relaxed);
+  if (interpolated_fps)
+    *interpolated_fps = state.interpolated_fps.load(std::memory_order_relaxed);
+  if (metalfx_upscaling)
+    *metalfx_upscaling = state.metalfx_upscaling.load(std::memory_order_relaxed);
+  if (frame_gen_active)
+    *frame_gen_active = state.frame_gen_active.load(std::memory_order_relaxed);
+}
+
+// ============================================================================
+// Layer & Drawable Helpers
+// ============================================================================
+
+bool Metal::LayerMatchesConfiguration(CAMetalLayer* layer, id<MTLDevice> device,
+                                      MTLPixelFormat format, CGSize drawable_size)
+{
+  if (!layer)
+    return true;
+  const CGSize current = [layer drawableSize];
+  const bool size_ok =
+      drawable_size.width <= 0.0 || drawable_size.height <= 0.0 ||
+      (std::fabs(current.width - drawable_size.width) < 0.5 &&
+       std::fabs(current.height - drawable_size.height) < 0.5);
+  return [layer device] == device &&
+         (format == MTLPixelFormatInvalid || [layer pixelFormat] == format) && size_ok;
+}
+
+void Metal::ConfigureLayer(CAMetalLayer* layer, id<MTLDevice> device, MTLPixelFormat format,
+                           CGSize drawable_size)
+{
+  if (!layer)
+    return;
+  if (LayerMatchesConfiguration(layer, device, format, drawable_size))
+    return;
+  @autoreleasepool
+  {
+    if (device && [layer device] != device)
+      [layer setDevice:device];
+    if (format != MTLPixelFormatInvalid && [layer pixelFormat] != format)
+      [layer setPixelFormat:format];
+    if (drawable_size.width >= 1.0 && drawable_size.height >= 1.0)
+    {
+      const CGSize current = [layer drawableSize];
+      if (std::fabs(current.width - drawable_size.width) >= 0.5 ||
+          std::fabs(current.height - drawable_size.height) >= 0.5)
+      {
+        [layer setDrawableSize:drawable_size];
+      }
+    }
+  }
+}
+
+MRCOwned<id<CAMetalDrawable>> Metal::NextDrawable(CAMetalLayer* layer)
+{
+  if (!layer)
+    return nullptr;
+  @autoreleasepool
+  {
+    id<CAMetalDrawable> drawable = [layer nextDrawable];
+    return drawable ? MRCRetain(drawable) : nullptr;
+  }
+}
+
+// ============================================================================
+// Persistent MTLBinaryArchive Pipeline Cache
+// ============================================================================
+
+Metal::PipelineBinaryArchive::~PipelineBinaryArchive()
+{
+  Shutdown();
+}
+
+void Metal::PipelineBinaryArchive::Initialize(id<MTLDevice> device, const std::string& game_id)
+{
+  @autoreleasepool
+  {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_archive = nullptr;
+    m_dirty = false;
+    m_added_count = 0;
+    m_enabled = false;
+    m_path.clear();
+
+    if (!device)
+      return;
+
+    if (@available(iOS 14.0, macOS 11.0, *))
+    {
+      const std::string dir = File::GetUserPath(D_SHADERCACHE_IDX);
+      if (dir.empty())
+        return;
+      if (!File::Exists(dir))
+        File::CreateDir(dir);
+
+      const NSOperatingSystemVersion os = [[NSProcessInfo processInfo] operatingSystemVersion];
+      const std::string dev_tok = SanitizeCacheToken(
+          [device name] ? std::string([[device name] UTF8String]) : std::string("apple"));
+      const std::string game_tok = SanitizeCacheToken(game_id.empty() ? "shared" : game_id);
+      m_path = dir + "Metal-BinArchive-v1-" + dev_tok + "-iOS" +
+               std::to_string(os.majorVersion) + "_" + std::to_string(os.minorVersion) + "_" +
+               std::to_string(os.patchVersion) + "-" + game_tok + ".metallib";
+
+      auto bdesc = MRCTransfer([MTLBinaryArchiveDescriptor new]);
+      NSString* ns_path = [NSString stringWithUTF8String:m_path.c_str()];
+      NSURL* url = ns_path ? [NSURL fileURLWithPath:ns_path] : nil;
+      NSError* err = nil;
+      id<MTLBinaryArchive> archive = nil;
+
+      if (url && File::Exists(m_path))
+      {
+        [bdesc setUrl:url];
+        archive = [device newBinaryArchiveWithDescriptor:bdesc error:&err];
+        if (!archive)
+        {
+          // Stale or incompatible archive (e.g., OS/driver update): silently discard and recreate.
+          File::Delete(m_path);
+          err = nil;
+          [bdesc setUrl:nil];
+        }
+      }
+      if (!archive)
+      {
+        archive = [device newBinaryArchiveWithDescriptor:bdesc error:&err];
+      }
+      if (archive)
+      {
+        m_archive = MRCTransfer(archive);
+        m_enabled = true;
+      }
+    }
+  }
+}
+
+MRCOwned<id<MTLRenderPipelineState>> Metal::PipelineBinaryArchive::CreateRenderPipeline(
+    id<MTLDevice> device, MTLRenderPipelineDescriptor* desc,
+    MTLRenderPipelineReflection** out_reflection, NSError** out_error)
+{
+  static constexpr u32 kMaxArchivedPipelines = 4096;
+
+  if (@available(iOS 14.0, macOS 11.0, *))
+  {
+    MRCOwned<id<MTLBinaryArchive>> archive;
+    {
+      std::lock_guard<std::mutex> lock(m_mutex);
+      if (m_enabled && m_archive)
+        archive = m_archive;
+    }
+
+    if (archive)
+    {
+      // Fast path: check archive first without writing back on a warm hit.
+      [desc setBinaryArchives:@[ archive.Get() ]];
+      NSError* miss_err = nil;
+      MTLRenderPipelineReflection* hit_refl = nil;
+      id<MTLRenderPipelineState> hit = [device
+          newRenderPipelineStateWithDescriptor:desc
+                                       options:MTLPipelineOptionArgumentInfo |
+                                               MTLPipelineOptionFailOnBinaryArchiveMiss
+                                    reflection:&hit_refl
+                                         error:&miss_err];
+      [desc setBinaryArchives:nil];
+      if (hit)
+      {
+        if (out_reflection)
+          *out_reflection = hit_refl;
+        if (out_error)
+          *out_error = nil;
+        return MRCTransfer(hit);
+      }
+
+      // Miss: compile normally, then record into the archive under lock if under cap.
+      id<MTLRenderPipelineState> compiled =
+          [device newRenderPipelineStateWithDescriptor:desc
+                                               options:MTLPipelineOptionArgumentInfo
+                                            reflection:out_reflection
+                                                 error:out_error];
+      if (compiled)
+      {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_enabled && m_archive && m_added_count < kMaxArchivedPipelines)
+        {
+          NSError* add_err = nil;
+          if ([m_archive addRenderPipelineFunctionsWithDescriptor:desc error:&add_err])
+          {
+            ++m_added_count;
+            m_dirty = true;
+          }
+        }
+      }
+      return MRCTransfer(compiled);
+    }
+  }
+
+  return MRCTransfer([device newRenderPipelineStateWithDescriptor:desc
+                                                          options:MTLPipelineOptionArgumentInfo
+                                                       reflection:out_reflection
+                                                            error:out_error]);
+}
+
+void Metal::PipelineBinaryArchive::Shutdown()
+{
+  @autoreleasepool
+  {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (@available(iOS 14.0, macOS 11.0, *))
+    {
+      if (m_enabled && m_dirty && m_archive && !m_path.empty())
+      {
+        static constexpr u64 kMaxArchiveBytes = 48ULL * 1024ULL * 1024ULL;
+        const std::string tmp_path = m_path + ".tmp";
+        NSString* ns_tmp = [NSString stringWithUTF8String:tmp_path.c_str()];
+        NSURL* tmp_url = ns_tmp ? [NSURL fileURLWithPath:ns_tmp] : nil;
+        NSError* err = nil;
+        if (tmp_url && [m_archive serializeToURL:tmp_url error:&err])
+        {
+          if (File::GetSize(tmp_path) <= kMaxArchiveBytes)
+            File::Rename(tmp_path, m_path);
+          else
+            File::Delete(tmp_path);
+        }
+        else
+        {
+          File::Delete(tmp_path);
+        }
+      }
+    }
+    m_archive = nullptr;
+    m_dirty = false;
+    m_enabled = false;
+    m_added_count = 0;
+    m_path.clear();
+  }
+}
+
+// ============================================================================
+// Native Apple MetalFX Spatial Upscaler (iOS 16+)
+// ============================================================================
+
+Metal::MetalFXSpatialUpscaler::MetalFXSpatialUpscaler()
+{
+#if TARGET_OS_IOS
+  @autoreleasepool
+  {
+    std::atomic<bool>* flag = &m_memory_warning;
+    m_memory_observer = [[[NSNotificationCenter defaultCenter]
+        addObserverForName:UIApplicationDidReceiveMemoryWarningNotification
+                    object:nil
+                     queue:nil
+                usingBlock:^(NSNotification*) {
+                  flag->store(true, std::memory_order_release);
+                }] retain];
+  }
+#endif
+}
+
+Metal::MetalFXSpatialUpscaler::~MetalFXSpatialUpscaler()
+{
+#if TARGET_OS_IOS
+  if (m_memory_observer)
+  {
+    [[NSNotificationCenter defaultCenter] removeObserver:m_memory_observer];
+    [m_memory_observer release];
+    m_memory_observer = nullptr;
+  }
+#endif
+  ReleaseResources();
+}
+
+bool Metal::MetalFXSpatialUpscaler::IsSupported(id<MTLDevice> device)
+{
+  if (!device)
+    return false;
+  if (@available(iOS 16.0, macOS 13.0, *))
+  {
+    EnsureMetalFXLoaded();
+    Class cls = NSClassFromString(@"MTLFXSpatialScalerDescriptor");
+    return cls && [cls respondsToSelector:@selector(supportsDevice:)] &&
+           [cls supportsDevice:device];
+  }
+  return false;
+}
+
+void Metal::MetalFXSpatialUpscaler::ReleaseResources()
+{
+  m_out_wrapper.reset();
+  m_out_tex = nullptr;
+  m_in_tex = nullptr;
+  m_scaler = nullptr;
+  m_in_w = m_in_h = m_out_w = m_out_h = 0;
+  m_format = MTLPixelFormatInvalid;
+}
+
+bool Metal::MetalFXSpatialUpscaler::EnsureScaler(id<MTLDevice> device, u32 in_w, u32 in_h,
+                                                 u32 out_w, u32 out_h, MTLPixelFormat format)
+{
+  if (m_memory_warning.exchange(false, std::memory_order_acq_rel))
+    ReleaseResources();
+
+  if (m_scaler && m_in_w == in_w && m_in_h == in_h && m_out_w == out_w && m_out_h == out_h &&
+      m_format == format)
+  {
+    return true;
+  }
+
+  ReleaseResources();
+
+  if (@available(iOS 16.0, macOS 13.0, *))
+  {
+    if (!IsSupported(device))
+      return false;
+
+    @autoreleasepool
+    {
+      Class cls = NSClassFromString(@"MTLFXSpatialScalerDescriptor");
+      auto desc = MRCTransfer(static_cast<MTLFXSpatialScalerDescriptor*>([[cls alloc] init]));
+      [desc setInputWidth:in_w];
+      [desc setInputHeight:in_h];
+      [desc setOutputWidth:out_w];
+      [desc setOutputHeight:out_h];
+      [desc setColorTextureFormat:format];
+      [desc setOutputTextureFormat:format];
+      [desc setColorProcessingMode:MTLFXSpatialScalerColorProcessingModePerceptual];
+
+      id<MTLFXSpatialScaler> scaler = [desc newSpatialScalerWithDevice:device];
+      if (!scaler)
+        return false;
+
+      MTLTextureDescriptor* in_desc =
+          [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format
+                                                             width:in_w
+                                                            height:in_h
+                                                         mipmapped:NO];
+      [in_desc setStorageMode:MTLStorageModePrivate];
+      [in_desc setUsage:[scaler colorTextureUsage] | MTLTextureUsageShaderRead];
+      id<MTLTexture> in_tex = [device newTextureWithDescriptor:in_desc];
+
+      MTLTextureDescriptor* out_desc =
+          [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format
+                                                             width:out_w
+                                                            height:out_h
+                                                         mipmapped:NO];
+      [out_desc setStorageMode:MTLStorageModePrivate];
+      [out_desc setUsage:[scaler outputTextureUsage] | MTLTextureUsageShaderRead];
+      id<MTLTexture> out_tex = [device newTextureWithDescriptor:out_desc];
+      id<MTLTexture> out_view =
+          out_tex ? [out_tex newTextureViewWithPixelFormat:format
+                                               textureType:MTLTextureType2DArray
+                                                    levels:NSMakeRange(0, 1)
+                                                    slices:NSMakeRange(0, 1)] :
+                    nil;
+
+      if (!in_tex || !out_tex || !out_view)
+      {
+        [out_view release];
+        [out_tex release];
+        [in_tex release];
+        [scaler release];
+        return false;
+      }
+
+      [in_tex setLabel:@"NeoStation MetalFX Spatial In"];
+      [out_tex setLabel:@"NeoStation MetalFX Spatial Out"];
+
+      m_scaler = MRCTransfer(scaler);
+      m_in_tex = MRCTransfer(in_tex);
+      m_out_tex = MRCTransfer(out_tex);
+      TextureConfig cfg(out_w, out_h, 1, 1, 1, Util::ToAbstract(format), 0,
+                        AbstractTextureType::Texture_2DArray);
+      m_out_wrapper = std::make_unique<Texture>(MRCTransfer(out_view), cfg);
+      m_in_w = in_w;
+      m_in_h = in_h;
+      m_out_w = out_w;
+      m_out_h = out_h;
+      m_format = format;
+      return true;
+    }
+  }
+  return false;
+}
+
+const Metal::Texture* Metal::MetalFXSpatialUpscaler::Encode(
+    id<MTLDevice> device, id<MTLCommandBuffer> cmdbuf, id<MTLTexture> src_mtl,
+    const MathUtil::Rectangle<int>& src_rect, u32 src_layer,
+    const MathUtil::Rectangle<int>& dst_rect, MathUtil::Rectangle<int>* out_src_rect)
+{
+  if (!device || !cmdbuf || !src_mtl)
+    return nullptr;
+
+  const int sw = src_rect.GetWidth();
+  const int sh = src_rect.GetHeight();
+  const int dw = dst_rect.GetWidth();
+  const int dh = dst_rect.GetHeight();
+  if (sw < 16 || sh < 16 || dw < sw || dh < sh)
+    return nullptr;
+  // Require meaningful enlargement (>= 1.05x on at least one axis) to justify GPU cost.
+  if (static_cast<double>(dw) < static_cast<double>(sw) * 1.05 &&
+      static_cast<double>(dh) < static_cast<double>(sh) * 1.05)
+  {
+    return nullptr;
+  }
+
+  const MTLPixelFormat fmt = [src_mtl pixelFormat];
+  if (fmt != MTLPixelFormatRGBA8Unorm && fmt != MTLPixelFormatBGRA8Unorm)
+    return nullptr;
+
+  const u32 in_w = static_cast<u32>(sw);
+  const u32 in_h = static_cast<u32>(sh);
+  const u32 out_w = std::min<u32>(std::min<u32>(static_cast<u32>(dw), in_w * 3u), 8192u);
+  const u32 out_h = std::min<u32>(std::min<u32>(static_cast<u32>(dh), in_h * 3u), 8192u);
+
+  if (!EnsureScaler(device, in_w, in_h, out_w, out_h, fmt))
+    return nullptr;
+
+  if (@available(iOS 16.0, macOS 13.0, *))
+  {
+    @autoreleasepool
+    {
+      id<MTLFXSpatialScaler> scaler = static_cast<id<MTLFXSpatialScaler>>(m_scaler.Get());
+      id<MTLTexture> input_for_scaler = nil;
+      MRCOwned<id<MTLTexture>> temp_view;
+
+      const bool full_rect = src_rect.left == 0 && src_rect.top == 0 &&
+                             in_w == [src_mtl width] && in_h == [src_mtl height];
+      const MTLTextureUsage req = [scaler colorTextureUsage];
+      if (full_rect && ([src_mtl usage] & req) == req)
+      {
+        if ([src_mtl textureType] == MTLTextureType2D)
+        {
+          input_for_scaler = src_mtl;
+        }
+        else if ([src_mtl textureType] == MTLTextureType2DArray)
+        {
+          temp_view = MRCTransfer([src_mtl newTextureViewWithPixelFormat:fmt
+                                                             textureType:MTLTextureType2D
+                                                                  levels:NSMakeRange(0, 1)
+                                                                  slices:NSMakeRange(src_layer, 1)]);
+          input_for_scaler = temp_view.Get();
+        }
+      }
+
+      if (!input_for_scaler)
+      {
+        id<MTLBlitCommandEncoder> blit = [cmdbuf blitCommandEncoder];
+        if (!blit)
+          return nullptr;
+        [blit setLabel:@"MetalFX Spatial Input Copy"];
+        [blit copyFromTexture:src_mtl
+                  sourceSlice:src_layer
+                  sourceLevel:0
+                 sourceOrigin:MTLOriginMake(static_cast<NSUInteger>(src_rect.left),
+                                            static_cast<NSUInteger>(src_rect.top), 0)
+                   sourceSize:MTLSizeMake(in_w, in_h, 1)
+                    toTexture:m_in_tex
+             destinationSlice:0
+             destinationLevel:0
+            destinationOrigin:MTLOriginMake(0, 0, 0)];
+        [blit endEncoding];
+        input_for_scaler = m_in_tex.Get();
+      }
+
+      [scaler setColorTexture:input_for_scaler];
+      [scaler setInputContentWidth:in_w];
+      [scaler setInputContentHeight:in_h];
+      [scaler setOutputTexture:m_out_tex];
+      [scaler encodeToCommandBuffer:cmdbuf];
+      [scaler setColorTexture:nil];
+      [scaler setOutputTexture:nil];
+
+      if (out_src_rect)
+        *out_src_rect = MathUtil::Rectangle<int>(0, 0, static_cast<int>(out_w),
+                                                 static_cast<int>(out_h));
+      return m_out_wrapper.get();
+    }
+  }
+  return nullptr;
+}
+
+// ============================================================================
+// Native Apple MetalFX Frame Interpolation (iOS 26.0+) + Optical Flow & Copy
+// ============================================================================
+
+Metal::MetalFXFrameInterpolator::MetalFXFrameInterpolator()
+    : m_metrics(std::make_shared<SharedMetrics>())
+{
+#if TARGET_OS_IOS
+  @autoreleasepool
+  {
+    std::atomic<bool>* flag = &m_memory_warning;
+    m_memory_observer = [[[NSNotificationCenter defaultCenter]
+        addObserverForName:UIApplicationDidReceiveMemoryWarningNotification
+                    object:nil
+                     queue:nil
+                usingBlock:^(NSNotification*) {
+                  flag->store(true, std::memory_order_release);
+                }] retain];
+  }
+#endif
+}
+
+Metal::MetalFXFrameInterpolator::~MetalFXFrameInterpolator()
+{
+#if TARGET_OS_IOS
+  if (m_memory_observer)
+  {
+    [[NSNotificationCenter defaultCenter] removeObserver:m_memory_observer];
+    [m_memory_observer release];
+    m_memory_observer = nullptr;
+  }
+#endif
+  ReleaseResources();
+}
+
+bool Metal::MetalFXFrameInterpolator::IsSupported(id<MTLDevice> device)
+{
+  if (!device)
+    return false;
+  if (@available(iOS 26.0, macOS 26.0, *))
+  {
+    EnsureMetalFXLoaded();
+    Class cls = NSClassFromString(@"MTLFXFrameInterpolatorDescriptor");
+    return cls && [cls respondsToSelector:@selector(supportsDevice:)] &&
+           [cls supportsDevice:device];
+  }
+  return false;
+}
+
+bool Metal::MetalFXFrameInterpolator::ShouldUseOffscreenTarget(id<MTLDevice> device, bool enabled)
+{
+  if (m_memory_warning.exchange(false, std::memory_order_acq_rel))
+    ReleaseResources();
+
+  if (!enabled)
+  {
+    if (m_interpolator || m_history[0])
+      ReleaseResources();
+    return false;
+  }
+
+  if (m_shaders_failed || m_metrics->gpu_failed.load(std::memory_order_acquire))
+    return false;
+
+  if (!IsSupported(device))
+    return false;
+
+  if (IsThermalOrPowerConstrained())
+  {
+    ResetHistory();
+    return false;
+  }
+
+  return true;
+}
+
+void Metal::MetalFXFrameInterpolator::ResetHistory()
+{
+  m_has_prev = false;
+  m_luma_valid[0] = false;
+  m_luma_valid[1] = false;
+  m_reset_next = true;
+  m_last_native_time = 0.0;
+  m_frame_active = false;
+}
+
+void Metal::MetalFXFrameInterpolator::ReleaseResources()
+{
+  ResetHistory();
+  m_interpolator = nullptr;
+  m_history[0] = nullptr;
+  m_history[1] = nullptr;
+  m_mid_tex = nullptr;
+  m_depth_tex = nullptr;
+  m_motion_tex = nullptr;
+  m_luma4[0] = nullptr;
+  m_luma4[1] = nullptr;
+  m_luma16[0] = nullptr;
+  m_luma16[1] = nullptr;
+  m_coarse_mv = nullptr;
+  m_fine_mv = nullptr;
+  m_cut_counter = nullptr;
+  m_scene_cut_flag = nullptr;
+  m_width = m_height = m_mv_w = m_mv_h = 0;
+  m_coarse_bx = m_coarse_by = m_fine_bx = m_fine_by = 0;
+  m_format = MTLPixelFormatInvalid;
+}
+
+bool Metal::MetalFXFrameInterpolator::EnsureShaders(id<MTLDevice> device, MTLPixelFormat format)
+{
+  if (m_pso_luma && m_pso_match && m_pso_upsample_mv && m_pso_copy && m_pso_copy_cut &&
+      m_copy_format == format)
+  {
+    return true;
+  }
+  if (m_shaders_failed)
+    return false;
+
+  @autoreleasepool
+  {
+    NSError* err = nil;
+    NSString* src = [NSString stringWithUTF8String:kFrameGenMSL];
+    auto lib = MRCTransfer([device newLibraryWithSource:src options:nil error:&err]);
+    if (!lib)
+    {
+      m_shaders_failed = true;
+      return false;
+    }
+
+    auto make_compute = [&](NSString* name) -> MRCOwned<id<MTLComputePipelineState>> {
+      auto fn = MRCTransfer([lib newFunctionWithName:name]);
+      if (!fn)
+        return nullptr;
+      NSError* p_err = nil;
+      return MRCTransfer([device newComputePipelineStateWithFunction:fn error:&p_err]);
+    };
+
+    if (!m_pso_luma)
+      m_pso_luma = make_compute(@"dol_fg_luma_pyramid");
+    if (!m_pso_match)
+      m_pso_match = make_compute(@"dol_fg_block_match");
+    if (!m_pso_upsample_mv)
+      m_pso_upsample_mv = make_compute(@"dol_fg_upsample_mv");
+
+    auto vfn = MRCTransfer([lib newFunctionWithName:@"dol_fg_copy_vertex"]);
+    auto ffn = MRCTransfer([lib newFunctionWithName:@"dol_fg_copy_fragment"]);
+    auto fcut = MRCTransfer([lib newFunctionWithName:@"dol_fg_copy_cut_fragment"]);
+    if (!m_pso_luma || !m_pso_match || !m_pso_upsample_mv || !vfn || !ffn || !fcut)
+    {
+      m_shaders_failed = true;
+      return false;
+    }
+
+    auto rdesc = MRCTransfer([MTLRenderPipelineDescriptor new]);
+    [rdesc setVertexFunction:vfn];
+    [rdesc setFragmentFunction:ffn];
+    [[rdesc colorAttachments][0] setPixelFormat:format];
+    m_pso_copy = MRCTransfer([device newRenderPipelineStateWithDescriptor:rdesc error:&err]);
+
+    [rdesc setFragmentFunction:fcut];
+    m_pso_copy_cut = MRCTransfer([device newRenderPipelineStateWithDescriptor:rdesc error:&err]);
+
+    if (!m_pso_copy || !m_pso_copy_cut)
+    {
+      m_shaders_failed = true;
+      return false;
+    }
+    m_copy_format = format;
+    return true;
+  }
+}
+
+bool Metal::MetalFXFrameInterpolator::EnsureResources(id<MTLDevice> device, u32 width, u32 height,
+                                                      MTLPixelFormat format)
+{
+  if (width < 64 || height < 64 || width > 4096 || height > 4096)
+    return false;
+  if (format != MTLPixelFormatBGRA8Unorm && format != MTLPixelFormatRGBA8Unorm)
+    return false;
+  if (m_interpolator && m_width == width && m_height == height && m_format == format)
+    return true;
+
+  ReleaseResources();
+  if (!EnsureShaders(device, format))
+    return false;
+
+  if (@available(iOS 26.0, macOS 26.0, *))
+  {
+    @autoreleasepool
+    {
+      Class cls = NSClassFromString(@"MTLFXFrameInterpolatorDescriptor");
+      if (!cls || ![cls supportsDevice:device])
+        return false;
+
+      const u32 mv_w = std::max<u32>(width / 4u, 16u);
+      const u32 mv_h = std::max<u32>(height / 4u, 16u);
+      const u32 l16_w = std::max<u32>(mv_w / 4u, 8u);
+      const u32 l16_h = std::max<u32>(mv_h / 4u, 8u);
+
+      auto desc = MRCTransfer(static_cast<DOLFrameInterpolatorDescClass*>([[cls alloc] init]));
+      [desc setColorTextureFormat:format];
+      [desc setOutputTextureFormat:format];
+      [desc setDepthTextureFormat:MTLPixelFormatR32Float];
+      [desc setMotionTextureFormat:MTLPixelFormatRG16Float];
+      [desc setInputWidth:mv_w];
+      [desc setInputHeight:mv_h];
+      [desc setOutputWidth:width];
+      [desc setOutputHeight:height];
+
+      DOL_FI_PROTO fi = [desc newFrameInterpolatorWithDevice:device];
+      if (!fi)
+        return false;
+
+      auto make_tex = [&](MTLPixelFormat pf, u32 tw, u32 th, MTLTextureUsage usage,
+                          NSString* label) -> MRCOwned<id<MTLTexture>> {
+        MTLTextureDescriptor* td =
+            [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:pf
+                                                               width:tw
+                                                              height:th
+                                                           mipmapped:NO];
+        [td setStorageMode:MTLStorageModePrivate];
+        [td setUsage:usage];
+        id<MTLTexture> t = [device newTextureWithDescriptor:td];
+        if (t && label)
+          [t setLabel:label];
+        return MRCTransfer(t);
+      };
+
+      const MTLTextureUsage color_u =
+          [fi colorTextureUsage] | MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+      const MTLTextureUsage out_u = [fi outputTextureUsage] | MTLTextureUsageShaderRead;
+      const MTLTextureUsage depth_u = [fi depthTextureUsage] | MTLTextureUsageRenderTarget;
+      const MTLTextureUsage motion_u = [fi motionTextureUsage] | MTLTextureUsageShaderWrite |
+                                       MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
+
+      m_interpolator = MRCTransfer(fi);
+      for (int i = 0; i < 2; ++i)
+      {
+        m_history[i] = make_tex(format, width, height, color_u,
+                                i == 0 ? @"Dolphin FG History 0" : @"Dolphin FG History 1");
+        m_luma4[i] = make_tex(MTLPixelFormatR16Float, mv_w, mv_h,
+                              MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite,
+                              @"Dolphin FG Luma 1/4");
+        m_luma16[i] = make_tex(MTLPixelFormatR16Float, l16_w, l16_h,
+                               MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite,
+                               @"Dolphin FG Luma 1/16");
+      }
+      m_mid_tex = make_tex(format, width, height, out_u, @"Dolphin FG Midpoint");
+      m_depth_tex = make_tex(MTLPixelFormatR32Float, mv_w, mv_h, depth_u, @"Dolphin FG Depth");
+      m_motion_tex = make_tex(MTLPixelFormatRG16Float, mv_w, mv_h, motion_u, @"Dolphin FG Motion");
+
+      m_coarse_bx = (l16_w + 7u) / 8u;
+      m_coarse_by = (l16_h + 7u) / 8u;
+      m_fine_bx = (mv_w + 7u) / 8u;
+      m_fine_by = (mv_h + 7u) / 8u;
+
+      const MTLResourceOptions priv_opts =
+          MTLResourceStorageModePrivate | MTLResourceHazardTrackingModeTracked;
+      const MTLResourceOptions shared_opts = MTLResourceStorageModeShared;
+      m_coarse_mv = MRCTransfer([device
+          newBufferWithLength:std::max<size_t>(size_t(m_coarse_bx) * m_coarse_by * 8u, 16u)
+                      options:priv_opts]);
+      m_fine_mv = MRCTransfer([device
+          newBufferWithLength:std::max<size_t>(size_t(m_fine_bx) * m_fine_by * 8u, 16u)
+                      options:priv_opts]);
+      m_cut_counter = MRCTransfer([device newBufferWithLength:16 options:priv_opts]);
+      m_scene_cut_flag = MRCTransfer([device newBufferWithLength:16 options:shared_opts]);
+
+      if (!m_history[0] || !m_history[1] || !m_mid_tex || !m_depth_tex || !m_motion_tex ||
+          !m_luma4[0] || !m_luma4[1] || !m_luma16[0] || !m_luma16[1] || !m_coarse_mv ||
+          !m_fine_mv || !m_cut_counter || !m_scene_cut_flag)
+      {
+        ReleaseResources();
+        return false;
+      }
+
+      // Initialize constant depth (1.0) and zero motion once on GPU.
+      auto init_cb = MRCRetain([g_queue commandBuffer]);
+      if (init_cb)
+      {
+        auto rp = MRCTransfer([MTLRenderPassDescriptor new]);
+        [rp colorAttachments][0].texture = m_depth_tex;
+        [rp colorAttachments][0].loadAction = MTLLoadActionClear;
+        [rp colorAttachments][0].storeAction = MTLStoreActionStore;
+        [rp colorAttachments][0].clearColor = MTLClearColorMake(1.0, 0.0, 0.0, 0.0);
+        [rp colorAttachments][1].texture = m_motion_tex;
+        [rp colorAttachments][1].loadAction = MTLLoadActionClear;
+        [rp colorAttachments][1].storeAction = MTLStoreActionStore;
+        [rp colorAttachments][1].clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 0.0);
+        id<MTLRenderCommandEncoder> enc = [init_cb renderCommandEncoderWithDescriptor:rp];
+        [enc endEncoding];
+        [init_cb commit];
+      }
+
+      m_width = width;
+      m_height = height;
+      m_mv_w = mv_w;
+      m_mv_h = mv_h;
+      m_format = format;
+      m_slot = 0;
+      m_has_prev = false;
+      m_luma_valid[0] = false;
+      m_luma_valid[1] = false;
+      m_reset_next = true;
+      return true;
+    }
+  }
+  return false;
+}
+
+id<MTLTexture> Metal::MetalFXFrameInterpolator::BeginFrame(id<MTLDevice> device, u32 width,
+                                                           u32 height, MTLPixelFormat format)
+{
+  if (!EnsureResources(device, width, height, format))
+  {
+    m_frame_active = false;
+    return nil;
+  }
+  m_frame_active = true;
+  return m_history[m_slot].Get();
+}
+
+void Metal::MetalFXFrameInterpolator::EncodeLumaPyramid(id<MTLCommandBuffer> cmdbuf, u32 slot)
+{
+  id<MTLComputeCommandEncoder> enc = [cmdbuf computeCommandEncoder];
+  if (!enc)
+    return;
+  [enc setLabel:@"Dolphin FG Luma Pyramid"];
+  [enc setComputePipelineState:m_pso_luma];
+  [enc setTexture:m_history[slot] atIndex:0];
+  [enc setTexture:m_luma4[slot] atIndex:1];
+  [enc setTexture:m_luma16[slot] atIndex:2];
+  const NSUInteger gx = (m_mv_w + 15u) / 16u;
+  const NSUInteger gy = (m_mv_h + 15u) / 16u;
+  [enc dispatchThreadgroups:MTLSizeMake(gx, gy, 1) threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+  [enc endEncoding];
+  m_luma_valid[slot] = true;
+}
+
+void Metal::MetalFXFrameInterpolator::EncodeMotionSearch(id<MTLCommandBuffer> cmdbuf, u32 curr_slot,
+                                                         u32 prev_slot)
+{
+  struct FGMatchParams
+  {
+    u32 cur_w, cur_h;
+    u32 bx, by;
+    u32 pred_bx, pred_by;
+    u32 pred_stride;
+    u32 scale_to_fine;
+    u32 is_fine;
+    u32 pad0;
+  };
+
+  id<MTLBlitCommandEncoder> blit = [cmdbuf blitCommandEncoder];
+  if (blit)
+  {
+    [blit fillBuffer:m_cut_counter range:NSMakeRange(0, 16) value:0];
+    [blit endEncoding];
+  }
+
+  id<MTLComputeCommandEncoder> enc = [cmdbuf computeCommandEncoder];
+  if (!enc)
+    return;
+  [enc setLabel:@"Dolphin FG Optical Flow"];
+
+  // Pass 1: Coarse 1/16 search
+  FGMatchParams coarse_p = {
+      static_cast<u32>([m_luma16[curr_slot] width]),
+      static_cast<u32>([m_luma16[curr_slot] height]),
+      m_coarse_bx,
+      m_coarse_by,
+      0u,
+      0u,
+      1u,
+      4u,
+      0u,
+      0u,
+  };
+  [enc setComputePipelineState:m_pso_match];
+  [enc setTexture:m_luma16[curr_slot] atIndex:0];
+  [enc setTexture:m_luma16[prev_slot] atIndex:1];
+  [enc setBytes:&coarse_p length:sizeof(coarse_p) atIndex:0];
+  [enc setBuffer:m_coarse_mv offset:0 atIndex:1];
+  [enc setBuffer:m_coarse_mv offset:0 atIndex:2];
+  [enc setBuffer:m_cut_counter offset:0 atIndex:3];
+  [enc dispatchThreadgroups:MTLSizeMake(m_coarse_bx, m_coarse_by, 1)
+      threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+
+  // Pass 2: Fine 1/4 refinement around upsampled coarse prediction
+  FGMatchParams fine_p = {
+      m_mv_w, m_mv_h, m_fine_bx, m_fine_by, m_coarse_bx, m_coarse_by, 4u, 1u, 1u, 0u,
+  };
+  [enc setTexture:m_luma4[curr_slot] atIndex:0];
+  [enc setTexture:m_luma4[prev_slot] atIndex:1];
+  [enc setBytes:&fine_p length:sizeof(fine_p) atIndex:0];
+  [enc setBuffer:m_coarse_mv offset:0 atIndex:1];
+  [enc setBuffer:m_fine_mv offset:0 atIndex:2];
+  [enc setBuffer:m_cut_counter offset:0 atIndex:3];
+  [enc dispatchThreadgroups:MTLSizeMake(m_fine_bx, m_fine_by, 1)
+      threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+
+  // Pass 3: Bilinear upsample into RG16Float motionTexture + compute scene-cut flag
+  u32 dims[4] = {m_mv_w, m_mv_h, m_fine_bx, m_fine_by};
+  [enc setComputePipelineState:m_pso_upsample_mv];
+  [enc setBuffer:m_fine_mv offset:0 atIndex:0];
+  [enc setBuffer:m_cut_counter offset:0 atIndex:1];
+  [enc setBuffer:m_scene_cut_flag offset:0 atIndex:2];
+  [enc setBytes:dims length:sizeof(dims) atIndex:3];
+  [enc setTexture:m_motion_tex atIndex:0];
+  [enc setTexture:m_luma4[curr_slot] atIndex:1];
+  [enc setTexture:m_luma4[prev_slot] atIndex:2];
+  [enc dispatchThreadgroups:MTLSizeMake((m_mv_w + 15u) / 16u, (m_mv_h + 15u) / 16u, 1)
+      threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+  [enc endEncoding];
+}
+
+bool Metal::MetalFXFrameInterpolator::EncodeCopyToDrawable(id<MTLCommandBuffer> cmdbuf,
+                                                           id<MTLTexture> primary_tex,
+                                                           id<MTLTexture> fallback_tex,
+                                                           id<MTLBuffer> cut_flag_buf,
+                                                           id<MTLTexture> dst_drawable_tex)
+{
+  if (!cmdbuf || !primary_tex || !dst_drawable_tex)
+    return false;
+  @autoreleasepool
+  {
+    auto rp = MRCTransfer([MTLRenderPassDescriptor new]);
+    [rp colorAttachments][0].texture = dst_drawable_tex;
+    [rp colorAttachments][0].loadAction = MTLLoadActionDontCare;
+    [rp colorAttachments][0].storeAction = MTLStoreActionStore;
+    id<MTLRenderCommandEncoder> enc = [cmdbuf renderCommandEncoderWithDescriptor:rp];
+    if (!enc)
+      return false;
+    [enc setLabel:@"Dolphin FrameGen Copy"];
+    if (fallback_tex && cut_flag_buf)
+    {
+      [enc setRenderPipelineState:m_pso_copy_cut];
+      [enc setFragmentTexture:primary_tex atIndex:0];
+      [enc setFragmentTexture:fallback_tex atIndex:1];
+      [enc setFragmentBuffer:cut_flag_buf offset:0 atIndex:0];
+    }
+    else
+    {
+      [enc setRenderPipelineState:m_pso_copy];
+      [enc setFragmentTexture:primary_tex atIndex:0];
+    }
+    [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    [enc endEncoding];
+    return true;
+  }
+}
+
+bool Metal::MetalFXFrameInterpolator::EncodePresentOnRenderCmdBuf(
+    id<MTLDevice> device, id<MTLCommandBuffer> render_cmdbuf, CAMetalLayer* layer,
+    bool use_present_drawable, bool* out_needs_native_followup, double* out_min_duration,
+    bool* out_interpolated)
+{
+  *out_needs_native_followup = false;
+  *out_min_duration = 0.0;
+  *out_interpolated = false;
+
+  if (!m_frame_active || !render_cmdbuf || !layer)
+    return false;
+  m_frame_active = false;
+
+  const u32 curr = m_slot;
+  const u32 prev = curr ^ 1u;
+  const double now = CACurrentMediaTime();
+  const double dt = (m_last_native_time > 0.0) ? (now - m_last_native_time) : 0.0;
+  m_last_native_time = now;
+
+  const bool steady_dt = dt >= 0.008 && dt <= 0.055;
+  const bool thermal_ok = !IsThermalOrPowerConstrained();
+  const int inflight = m_metrics->inflight.load(std::memory_order_acquire);
+  const double ema_ms = m_metrics->ema_gpu_ms.load(std::memory_order_relaxed);
+  // render_cmdbuf executes both native game rendering and midpoint interpolation;
+  // allow up to 85% of the native frame interval so native emulation is never starved.
+  const bool gpu_budget_ok = ema_ms <= 0.0 || ema_ms < (dt * 1000.0 * 0.85);
+
+  bool want_interp = m_has_prev && steady_dt && thermal_ok && inflight == 0 && gpu_budget_ok &&
+                     !m_metrics->gpu_failed.load(std::memory_order_acquire);
+
+  if (!gpu_budget_ok || inflight > 0)
+  {
+    ++m_consec_overloads;
+    // Slowly decay stale EMA during backoff so recovery is possible after a transient spike.
+    if (ema_ms > 0.0)
+      m_metrics->ema_gpu_ms.store(ema_ms * 0.90, std::memory_order_relaxed);
+  }
+  else
+  {
+    m_consec_overloads = 0;
+  }
+
+  @autoreleasepool
+  {
+    if (@available(iOS 26.0, macOS 26.0, *))
+    {
+      if (want_interp)
+      {
+        auto mid_drawable = NextDrawable(layer);
+        if (mid_drawable)
+        {
+          if (!m_luma_valid[prev])
+            EncodeLumaPyramid(render_cmdbuf, prev);
+          EncodeLumaPyramid(render_cmdbuf, curr);
+          EncodeMotionSearch(render_cmdbuf, curr, prev);
+
+          DOL_FI_PROTO fi = static_cast<DOL_FI_PROTO>(m_interpolator.Get());
+          const bool reset =
+              m_reset_next || m_metrics->last_cut.exchange(false, std::memory_order_acq_rel);
+          [fi setColorTexture:m_history[curr]];
+          [fi setPrevColorTexture:m_history[prev]];
+          [fi setDepthTexture:m_depth_tex];
+          [fi setMotionTexture:m_motion_tex];
+          [fi setOutputTexture:m_mid_tex];
+          // Motion vectors are written in 1/4-res (m_mv_w x m_mv_h) texel units;
+          // MetalFX inputWidth/inputHeight also match m_mv_w x m_mv_h.
+          [fi setMotionVectorScaleX:1.0f];
+          [fi setMotionVectorScaleY:1.0f];
+          [fi setDeltaTime:static_cast<float>(dt)];
+          [fi setNearPlane:0.1f];
+          [fi setFarPlane:1000.0f];
+          [fi setFieldOfView:60.0f];
+          [fi setAspectRatio:static_cast<float>(m_width) / static_cast<float>(m_height)];
+          [fi setJitterOffsetX:0.0f];
+          [fi setJitterOffsetY:0.0f];
+          [fi setDepthReversed:NO];
+          [fi setShouldResetHistory:reset];
+          [fi encodeToCommandBuffer:render_cmdbuf];
+          [fi setColorTexture:nil];
+          [fi setPrevColorTexture:nil];
+          [fi setOutputTexture:nil];
+
+          EncodeCopyToDrawable(render_cmdbuf, m_mid_tex, m_history[curr], m_scene_cut_flag,
+                               [mid_drawable texture]);
+          if (use_present_drawable)
+          {
+            [render_cmdbuf presentDrawable:mid_drawable];
+          }
+          else
+          {
+            id<CAMetalDrawable> sched_drawable = mid_drawable.Get();
+            [render_cmdbuf addScheduledHandler:^(id<MTLCommandBuffer>) {
+              [sched_drawable present];
+            }];
+          }
+
+          m_metrics->inflight.fetch_add(1, std::memory_order_acq_rel);
+          std::shared_ptr<SharedMetrics> metrics = m_metrics;
+          id<MTLBuffer> cut_buf = m_scene_cut_flag.Get();
+          [render_cmdbuf addCompletedHandler:^(id<MTLCommandBuffer> cb) {
+            metrics->inflight.fetch_sub(1, std::memory_order_acq_rel);
+            if ([cb status] == MTLCommandBufferStatusError)
+            {
+              metrics->gpu_failed.store(true, std::memory_order_release);
+            }
+            else
+            {
+              const double g_start = [cb GPUStartTime];
+              const double g_end = [cb GPUEndTime];
+              if (g_end > g_start)
+              {
+                const double ms = (g_end - g_start) * 1000.0;
+                const double prev_ema = metrics->ema_gpu_ms.load(std::memory_order_relaxed);
+                const double next_ema = prev_ema > 0.0 ? (prev_ema * 0.8 + ms * 0.2) : ms;
+                metrics->ema_gpu_ms.store(next_ema, std::memory_order_relaxed);
+              }
+              const u32 cut_flag = *static_cast<const volatile u32*>([cut_buf contents]);
+              if (cut_flag != 0u)
+                metrics->last_cut.store(true, std::memory_order_release);
+            }
+          }];
+
+          m_reset_next = false;
+          m_has_prev = true;
+          *out_needs_native_followup = true;
+          *out_min_duration = std::clamp(dt * 0.5, 0.004, 0.025);
+          *out_interpolated = true;
+          return true;
+        }
+      }
+    }
+
+    // Fallback path: present native frame directly without stalling emulation.
+    // Skip building luma pyramid under repeated overloads or thermal pressure to save GPU energy.
+    if (thermal_ok && m_consec_overloads < 2)
+      EncodeLumaPyramid(render_cmdbuf, curr);
+    else
+      m_luma_valid[curr] = false;
+
+    auto native_drawable = NextDrawable(layer);
+    if (native_drawable)
+    {
+      EncodeCopyToDrawable(render_cmdbuf, m_history[curr], nil, nil, [native_drawable texture]);
+      if (use_present_drawable)
+      {
+        [render_cmdbuf presentDrawable:native_drawable];
+      }
+      else
+      {
+        id<CAMetalDrawable> sched_drawable = native_drawable.Get();
+        [render_cmdbuf addScheduledHandler:^(id<MTLCommandBuffer>) {
+          [sched_drawable present];
+        }];
+      }
+    }
+
+    m_has_prev = true;
+    m_reset_next = true;
+    m_slot ^= 1u;
+    return true;
+  }
+}
+
+void Metal::MetalFXFrameInterpolator::PresentNativeFollowUp(id<MTLDevice> device,
+                                                            id<MTLCommandQueue> queue,
+                                                            CAMetalLayer* layer,
+                                                            bool use_present_drawable,
+                                                            double min_duration)
+{
+  const u32 curr = m_slot;
+  m_slot ^= 1u;
+  if (!device || !queue || !layer || !m_history[curr])
+    return;
+
+  @autoreleasepool
+  {
+    auto native_drawable = NextDrawable(layer);
+    if (!native_drawable)
+      return;
+    id<MTLCommandBuffer> cb = [queue commandBuffer];
+    if (!cb)
+      return;
+    [cb setLabel:@"Dolphin FrameGen Native Follow-Up"];
+    if (EncodeCopyToDrawable(cb, m_history[curr], nil, nil, [native_drawable texture]))
+    {
+      if (use_present_drawable && min_duration > 0.0)
+      {
+#if !TARGET_OS_SIMULATOR
+        [cb presentDrawable:native_drawable afterMinimumDuration:min_duration];
+#else
+        [cb presentDrawable:native_drawable];
+#endif
+      }
+      else if (use_present_drawable)
+      {
+        [cb presentDrawable:native_drawable];
+      }
+      else
+      {
+        id<CAMetalDrawable> sched_drawable = native_drawable.Get();
+        [cb addScheduledHandler:^(id<MTLCommandBuffer>) {
+          [sched_drawable present];
+        }];
+      }
+    }
+    [cb commit];
+  }
+}
+
+#endif  // NEOSTATION_METAL_MODERN_IMPLEMENTATION

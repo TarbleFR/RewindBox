@@ -56,6 +56,21 @@ void ApplyGraphicsPreferences()
     Config::SetBase(Config::GFX_ENHANCE_MAX_ANISOTROPY, static_cast<AnisotropicFilteringMode>(value));
     Config::SetCurrent(Config::GFX_ENHANCE_MAX_ANISOTROPY, static_cast<AnisotropicFilteringMode>(value));
   }
+  if (graphics->Get("metalFxUpscaling", &value) && value >= 0 && value <= 1)
+  {
+    Config::SetBase(Config::GFX_MTL_METALFX_UPSCALING, value != 0);
+    Config::SetCurrent(Config::GFX_MTL_METALFX_UPSCALING, value != 0);
+  }
+  if (graphics->Get("metalFxFrameGen", &value) && value >= 0 && value <= 1)
+  {
+    Config::SetBase(Config::GFX_MTL_METALFX_FRAME_INTERPOLATION, value != 0);
+    Config::SetCurrent(Config::GFX_MTL_METALFX_FRAME_INTERPOLATION, value != 0);
+  }
+  if (graphics->Get("gpuTextureDecoding", &value) && value >= 0 && value <= 1)
+  {
+    Config::SetBase(Config::GFX_ENABLE_GPU_TEXTURE_DECODING, value != 0);
+    Config::SetCurrent(Config::GFX_ENABLE_GPU_TEXTURE_DECODING, value != 0);
+  }
   auto* hacks = preferences.GetOrCreateSection("Hacks");
   bool enabled = false;
 #define APPLY_NEOSTATION_HACK(name, setting)                                      \
