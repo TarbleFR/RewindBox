@@ -430,7 +430,7 @@ abstract final class BeetleMetalInternalService {
 
   static bool isPlayStation1System(SystemModel system) {
     final folder = system.folderName.trim().toLowerCase();
-    final name = system.name.trim().toLowerCase();
+    final name = system.realName.trim().toLowerCase();
     return folder == 'ps1' ||
         folder == 'psx' ||
         folder == 'playstation' ||
@@ -533,7 +533,7 @@ abstract final class BeetleMetalInternalService {
     required GameModel game,
     required Locale locale,
   }) async {
-    final romPath = game.path.trim();
+    final romPath = (game.romPath ?? '').trim();
     if (romPath.isEmpty || !await File(romPath).exists()) {
       return BeetleMetalLaunchOutcome.failure(
         errorCode: 'ROM_MISSING',
