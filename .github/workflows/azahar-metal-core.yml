@@ -298,12 +298,9 @@ jobs:
       - name: Run delivery, validator, legal and pin contract checks
         run: |
           set -euo pipefail
-          python3 -B -m unittest -v test.standard_delivery_contract_test.PinnedEngineDownload \
-            test.standard_delivery_contract_test.PinnedEngineEmbed \
-            test.standard_delivery_contract_test.PinnedEngineSchema \
-            test.standard_delivery_contract_test.PinnedEngineWorkflow \
-            test.standard_delivery_contract_test.Workflow \
-            test.standard_delivery_contract_test.ManifestSchema
+          python3 -B test/standard_delivery_contract_test.py \
+            PinnedEngineDownload PinnedEngineEmbed PinnedEngineSchema \
+            PinnedEngineWorkflow Workflow ManifestSchema
           python3 -B test/ipa_build_cache_test.py
           python3 -B test/ipa_identity_engines_test.py
           python3 -B test/s2arm_validator_test.py
