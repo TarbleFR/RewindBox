@@ -12,6 +12,7 @@
 #endif
 #include <mach/mach.h>
 #include <sys/utsname.h>
+#include <algorithm>
 #include <cmath>
 
 static NSString* const DOLProfileKey=@"NeoStation.Dolphin.DisplayTrial.Profile";
@@ -50,7 +51,11 @@ static double DOLMemoryFootprintMB(void) {
 @property(nonatomic,weak) DolphinFramePacing* owner;
 - (void)tick:(CADisplayLink*)link;
 @end
-@interface DolphinFramePacing ()
+@interface DolphinFramePacing () {
+  double _frameWindow[256];
+  NSUInteger _frameWindowCount;
+  NSUInteger _frameWindowHead;
+}
 @property(nonatomic,strong,nullable) CADisplayLink* displayLink;
 @property(nonatomic,weak,nullable) UIView* view;
 @property(nonatomic,strong) NSMutableArray* records;
@@ -111,7 +116,8 @@ static double DOLMemoryFootprintMB(void) {
   NSAssert(NSThread.isMainThread,@"Display hints are configured on main");
   UIScreen* screen=self.view.window.screen;
   self.maximumHz=screen.maximumFramesPerSecond;
-  self.requestedHz=DOLRequestedRefresh(DOLRefreshPreference(),self.maximumHz,NSProcessInfo.processInfo.lowPowerModeEnabled,NSProcessInfo.processInfo.thermalState);
+  const NSInteger effectivePreferenceHz=(self.frameGenerationEnabled && self.maximumHz>=120)?120:DOLRefreshPreference();
+  self.requestedHz=DOLRequestedRefresh(effectivePreferenceHz,self.maximumHz,NSProcessInfo.processInfo.lowPowerModeEnabled,NSProcessInfo.processInfo.thermalState);
   if(!self.running || !screen || !self.requestedHz || UIApplication.sharedApplication.applicationState!=UIApplicationStateActive) {
     [self.displayLink invalidate];self.displayLink=nil;self.observedHz=0;return;
   }
@@ -147,15 +153,35 @@ static double DOLMemoryFootprintMB(void) {
   self.worstFrameMs=MAX(self.worstFrameMs,lastFrameMs);
   if(lastFrameMs>=DOLSlowFrameMs){self.intervalSlow++;self.totalSlow++;}
   if(lastFrameMs>=DOLVerySlowFrameMs){self.intervalVerySlow++;self.totalVerySlow++;}
+  _frameWindow[_frameWindowHead]=lastFrameMs;
+  _frameWindowHead=(_frameWindowHead+1)&255;
+  if(_frameWindowCount<256)_frameWindowCount++;
   [self.sampleLock unlock];
 }
 - (NSDictionary*)frameTimeSummary {
+  double sorted[256];
+  NSUInteger windowCount=0;
+  double worst=0;
+  NSUInteger total=0,slow=0,verySlow=0;
   [self.sampleLock lock];
-  NSDictionary* summary=@{@"worstFrameTimeMs":@(self.worstFrameMs),@"frameSampleTotal":@(self.totalSamples),
-    @"slowSampleTotal":@(self.totalSlow),@"verySlowSampleTotal":@(self.totalVerySlow),
-    @"slowFrameThresholdMs":@(DOLSlowFrameMs),@"verySlowFrameThresholdMs":@(DOLVerySlowFrameMs)};
+  worst=self.worstFrameMs;
+  total=self.totalSamples;
+  slow=self.totalSlow;
+  verySlow=self.totalVerySlow;
+  windowCount=_frameWindowCount;
+  for(NSUInteger i=0;i<windowCount;i++)sorted[i]=_frameWindow[i];
   [self.sampleLock unlock];
-  return summary;
+  double p50=0,p95=0,p99=0;
+  if(windowCount>0) {
+    std::sort(sorted,sorted+windowCount);
+    p50=sorted[(NSUInteger)((windowCount-1)*0.50)];
+    p95=sorted[(NSUInteger)((windowCount-1)*0.95)];
+    p99=sorted[(NSUInteger)((windowCount-1)*0.99)];
+  }
+  return @{@"worstFrameTimeMs":@(worst),@"frameSampleTotal":@(total),
+    @"slowSampleTotal":@(slow),@"verySlowSampleTotal":@(verySlow),
+    @"slowFrameThresholdMs":@(DOLSlowFrameMs),@"verySlowFrameThresholdMs":@(DOLVerySlowFrameMs),
+    @"frameTimeP50Ms":@(p50),@"frameTimeP95Ms":@(p95),@"frameTimeP99Ms":@(p99)};
 }
 - (NSDictionary*)summary {
   NSMutableDictionary* summary=[@{@"requestedHz":@(self.requestedHz),@"preferenceHz":@(DOLRefreshPreference()),
@@ -167,6 +193,7 @@ static double DOLMemoryFootprintMB(void) {
     @"externalDisplayMode":@(DOLExternalDisplayPreference()),@"externalDisplayActive":@(self.externalDisplayActive),
     @"externalDisplayEnabled":@(NeoExternalDisplayPreferences.enabled),@"externalDisplayGlobalMode":@((NSInteger)NeoExternalDisplayPreferences.mode),
     @"memoryFootprintMB":@(DOLMemoryFootprintMB()),
+    @"frameGenerationEnabled":@(self.frameGenerationEnabled),
     @"measurementNote":@"CADisplayLink timing is not panel scanout or emulator FPS. Performance samples are 2Hz aggregates with 10Hz frame-time sub-samples, not a per-frame trace."} mutableCopy];
   [summary addEntriesFromDictionary:[self frameTimeSummary]];
   return summary;

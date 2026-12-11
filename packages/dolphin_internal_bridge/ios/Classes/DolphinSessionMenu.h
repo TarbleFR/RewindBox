@@ -36,6 +36,10 @@ NS_ASSUME_NONNULL_BEGIN
 // Universal real-time game translation (RewindTranslation).
 @property(nonatomic, copy, nullable) UIViewController* _Nullable (^makeTranslationSettings)(void);
 @property(nonatomic, copy, nullable) NSString* _Nullable (^readTranslationSummary)(void);
+// Optional MetalFX capability overrides (nil probes the real device/iOS at runtime).
+@property(nonatomic, strong, nullable) NSNumber* metalFXSpatialAvailable;
+@property(nonatomic, strong, nullable) NSNumber* metalFXFrameGenAvailable;
+@property(nonatomic, strong, nullable) NSNumber* proMotion120HzAvailable;
 - (void)refreshRecordingStatus;
 @end
 NS_ASSUME_NONNULL_END

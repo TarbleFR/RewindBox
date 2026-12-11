@@ -1,0 +1,58 @@
+{
+  "schema": 1,
+  "status": "verified",
+  "component": "dolphin",
+  "mode": "replace",
+  "image": "Frameworks/DolphinCore.framework/DolphinCore",
+  "inputs": [
+    "build-utils/patch_dolphin_internal_core_v2.py",
+    "packages/dolphin_internal_bridge/core/"
+  ],
+  "legalFolder": "Dolphin",
+  "upstreamRevision": "7cac54161659421ed95c2cd1c0b0746539a4cd38",
+  "payloadFingerprint": "cacc5537bd231f71a6669f975eb82fffd9552a67db410ceabc872647cddd6e8f",
+  "origin": {
+    "run": 48835475769,
+    "attempt": 1,
+    "artifact": 16551428195,
+    "name": "DolphinCore-AchievementTranslation-6437554eae1e6cf868ff27ab1c8d740500013623",
+    "bytes": 11093339,
+    "sha256": "f0a6fde82dcc949811e502748198363137535cff74e685b5665cbdadde95780d",
+    "expiresAt": "2026-12-25T17:27:23Z",
+    "workflow": ".github/workflows/achievement-translation-dolphin.yml",
+    "job": 150160929973,
+    "jobName": "Build Dolphin Core arm64",
+    "source": "6437554eae1e6cf868ff27ab1c8d740500013623",
+    "tree": "bd9436f194ff48ded294e3330f7addb4423fb251"
+  },
+  "binary": {
+    "architecture": "arm64",
+    "minimumOS": "17.4.0",
+    "bytes": 22529168,
+    "sha256": "bf2085922e05f46d0d147933530ff3196281d3447450afaf487c86cc36bcb18a",
+    "weakFrameworks": [
+      "/System/Library/Frameworks/MetalFX.framework/MetalFX"
+    ],
+    "netplayAbi": 1,
+    "achievementPresenter": 1,
+    "useRetroAchievements": true
+  },
+  "sourceInputs": {
+    "build-utils/patch_dolphin_internal_core_v2.py": "53d9649cc41512b0f32d5ffdff2d57770f0c26599ff1b02f7a2861d67287e9e9",
+    "packages/dolphin_internal_bridge/core/NeoStationAchievementPresentation.inc": "8402b3b8600a6b95ac71582023257eca506f223933ff4ca8994ace7560228980",
+    "packages/dolphin_internal_bridge/core/NeoStationAchievementSession.inc": "8daa7fb8fe786a654fb7ebb5ae997628397ebb3afec7dc31fe55918e020fa1b5",
+    "packages/dolphin_internal_bridge/core/NeoStationMetalModern.inc": "26d315173f176a04caa347d9e838a9763a50c6671c9bb3a5770d4fc3ff5840a0",
+    "packages/dolphin_internal_bridge/core/NeoStationNetPlay.inc": "9a7f758f9ce717ed926fce504e03c12c6c8c39f52b745003a157a4ef0f1b459a",
+    "packages/dolphin_internal_bridge/core/NeoStationPerformance.inc": "9b64e218bc48ceebedc21eda7e18af587ede686c5ee4d711aba113da8442c684",
+    "packages/dolphin_internal_bridge/core/NeoStationSavestates.inc": "ea50278757376a936dd3a70e84c1a779bec6710fdd73cd87957b9954289ea9ae",
+    "packages/dolphin_internal_bridge/core/NeoStationSession.inc": "35cc39d6d485cf3f28e3666f58275803a29b01ff7dab407f2a124d15ba1fa940",
+    "packages/dolphin_internal_bridge/core/NeoStationStateCompression.inc": "fa197967e0adcf490631559d525952cb5b926e9c154d2e519c27067216ffa757"
+  },
+  "replaces": {
+    "source": "0a155f84ec62f25a53d7324f88e10a22e1be79ed",
+    "run": 48643339927,
+    "artifact": 16454441656,
+    "payloadFingerprint": "28d5cbe48b8d330cd00a9b45d00751caac069e63a0c1753c765ef976ab4a08f6"
+  },
+  "note": "DolphiniOS native Metal backend modernization (StateTracker/UMA rings/non-pass-breaking GPU texture decode, persistent render+compute MTLBinaryArchive, TBDR partial fast-clear/discard, ARIB TR-B9, weak-linked MetalFX Spatial + iOS 26 Frame Interpolation OFF by default, native vs interpolated telemetry). Verified offline via dolphin_core_component; physical iPhone 16 Pro Max gains not yet measured."
+}
