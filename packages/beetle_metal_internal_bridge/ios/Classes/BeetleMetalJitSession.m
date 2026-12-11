@@ -180,7 +180,7 @@ static NSError *BmJitError(NSInteger code, NSString *msg) {
 }
 
 - (void)startAcceptLoop {
-    __weak typeof(self) weakSelf = self;
+    __weak __typeof__(self) weakSelf = self;
     dispatch_async(_readerQueue, ^{
         BeetleMetalJitSession *strongSelf = weakSelf;
         if (!strongSelf) return;
