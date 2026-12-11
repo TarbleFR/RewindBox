@@ -277,7 +277,60 @@ def wire_native_metal(src_dir: Path) -> None:
         'rhi_intf_has_software_renderer',
     )
 
-    # 4. libretro.c: accept hardware_metal & RHI_METAL without Vulkan/OpenGL
+    # 4. mednafen/psx/gpu_polygon.c, gpu_sprite.c, gpu_line.c, gpu_polygon_sub.c:
+    #    Dispatch all triangles, quads, sprites, and lines to RHI_METAL (and keep
+    #    Vulkan-equivalent 2D UV subpixel behavior for RHI_METAL).
+    gpu_poly = src_dir / 'mednafen' / 'psx' / 'gpu_polygon.c'
+    replace_once(
+        gpu_poly,
+        '      if (rhi_intf_is_type() == RHI_OPENGL || rhi_intf_is_type() == RHI_VULKAN) \\',
+        '      if (rhi_intf_is_type() == RHI_OPENGL || rhi_intf_is_type() == RHI_VULKAN || rhi_intf_is_type() == RHI_METAL) \\',
+        'gpu_polygon.c RHI_METAL dispatch',
+    )
+
+    gpu_spr = src_dir / 'mednafen' / 'psx' / 'gpu_sprite.c'
+    replace_once(
+        gpu_spr,
+        '#if defined(HAVE_OPENGL) || defined(HAVE_OPENGLES) || defined(HAVE_VULKAN)\n#define GPU_SPR_RHI_PUSH_HOOK',
+        '#if defined(HAVE_OPENGL) || defined(HAVE_OPENGLES) || defined(HAVE_VULKAN) || defined(HAVE_METAL)\n#define GPU_SPR_RHI_PUSH_HOOK',
+        'gpu_sprite.c HAVE_METAL guard',
+    )
+    replace_once(
+        gpu_spr,
+        '      if (rhi_intf_is_type() == RHI_OPENGL || rhi_intf_is_type() == RHI_VULKAN) \\',
+        '      if (rhi_intf_is_type() == RHI_OPENGL || rhi_intf_is_type() == RHI_VULKAN || rhi_intf_is_type() == RHI_METAL) \\',
+        'gpu_sprite.c RHI_METAL dispatch',
+    )
+
+    gpu_line = src_dir / 'mednafen' / 'psx' / 'gpu_line.c'
+    replace_once(
+        gpu_line,
+        '#if defined(HAVE_OPENGL) || defined(HAVE_OPENGLES) || defined(HAVE_VULKAN)\n#define GPU_LINE_RHI_PUSH_HOOK',
+        '#if defined(HAVE_OPENGL) || defined(HAVE_OPENGLES) || defined(HAVE_VULKAN) || defined(HAVE_METAL)\n#define GPU_LINE_RHI_PUSH_HOOK',
+        'gpu_line.c HAVE_METAL guard',
+    )
+    replace_once(
+        gpu_line,
+        '      if (rhi_intf_is_type() == RHI_OPENGL || rhi_intf_is_type() == RHI_VULKAN) \\',
+        '      if (rhi_intf_is_type() == RHI_OPENGL || rhi_intf_is_type() == RHI_VULKAN || rhi_intf_is_type() == RHI_METAL) \\',
+        'gpu_line.c RHI_METAL dispatch',
+    )
+
+    gpu_sub = src_dir / 'mednafen' / 'psx' / 'gpu_polygon_sub.c'
+    replace_once(
+        gpu_sub,
+        '\t\t\tif (rhi_intf_is_type() != RHI_VULKAN || psx_gpu_upscale_shift_hw)',
+        '\t\t\tif ((rhi_intf_is_type() != RHI_VULKAN && rhi_intf_is_type() != RHI_METAL) || psx_gpu_upscale_shift_hw)',
+        'gpu_polygon_sub.c RHI_METAL uv offset',
+    )
+    replace_once(
+        gpu_sub,
+        '\t\tif ((rhi_intf_is_type() != RHI_VULKAN || psx_gpu_upscale_shift_hw) && gpu->may_be_2d)',
+        '\t\tif (((rhi_intf_is_type() != RHI_VULKAN && rhi_intf_is_type() != RHI_METAL) || psx_gpu_upscale_shift_hw) && gpu->may_be_2d)',
+        'gpu_polygon_sub.c RHI_METAL 2d uv clamp',
+    )
+
+    # 5. libretro.c: accept hardware_metal & RHI_METAL without Vulkan/OpenGL
     lr_c = src_dir / 'libretro.c'
     replace_once(
         lr_c,

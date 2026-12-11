@@ -65,7 +65,7 @@ vertex PSXVertexOut psx_vert_main(
     float ny = 1.0f - ((y - u.surface_rect.y) / max(u.surface_rect.w, 1.0f)) * 2.0f;
 
     // PGXP perspective-correct clip W (>0 when PGXP provides valid eye-space W)
-    float w = (u.extra_params.z > 0.5f && v.pos.w > 0.0001f) ? v.pos.w : 1.0f;
+    float w = (u.extra_params.z > 0.5f && isfinite(v.pos.w) && v.pos.w > 0.0001f && v.pos.w < 1e7f) ? v.pos.w : 1.0f;
 
     out.position   = float4(nx * w, ny * w, v.pos.z * w, w);
     out.color      = v.color;
@@ -352,9 +352,10 @@ static inline half4 evaluate_psx_source(
         }
 
         if (!used_hd) {
-            uint filter_mode = uint(u.scale_params.w);
+            bool is_vram_upload = ((in.tex_meta.w & (1u << 13)) != 0u);
+            uint filter_mode = is_vram_upload ? 0u : uint(u.scale_params.w);
             texel = sample_psx_texture_filtered(vram16, uv, in.uv_limits, in.tex_meta, filter_mode);
-            if (texel.a < 0.1h) {
+            if (!is_vram_upload && texel.a < 0.1h) {
                 discard_fragment();
             }
         }
@@ -417,10 +418,19 @@ fragment half4 psx_frag_opaque_earlyz(
 
     if (fc_textured && tex_blend_mode != 0u) {
         float2 uv = (u.extra_params.z > 0.5f) ? in.uv : in.uv_nopersp;
-        half4 texel = sample_psx_texture_filtered(vram16, uv, in.uv_limits, in.tex_meta, uint(u.scale_params.w));
+        bool is_vram_upload = ((in.tex_meta.w & (1u << 13)) != 0u);
+        uint filter_mode = is_vram_upload ? 0u : uint(u.scale_params.w);
+        half4 texel = sample_psx_texture_filtered(vram16, uv, in.uv_limits, in.tex_meta, filter_mode);
         is_stp = (texel.a > 0.75h);
         mask_out = (set_mask || is_stp) ? 1.0h : 0.0h;
-        rgb = (tex_blend_mode == 2u) ? saturate(texel.rgb * vcol.rgb * 2.0h) : texel.rgb;
+        if (tex_blend_mode == 2u) {
+            rgb = texel.rgb * vcol.rgb * 2.0h;
+            if (u.extra_params.w < 0.5f) {
+                rgb = saturate(rgb);
+            }
+        } else {
+            rgb = texel.rgb;
+        }
     }
 
     if (fc_dither && ((in.tex_meta.w & (1u << 7)) != 0u)) {

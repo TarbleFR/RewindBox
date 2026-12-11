@@ -26,6 +26,7 @@ struct PresentFrameInput {
     bool is24bppFmv = false;
     bool isPal = false;
     bool isInterlaced = false;
+    bool blankDisplay = false;
     uint32_t frameIndex = 0;
 };
 

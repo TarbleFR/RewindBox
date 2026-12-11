@@ -173,10 +173,12 @@ static NSError *BmJitError(NSInteger code, NSString *msg) {
     id ext = self.extensionObject;
     id req = self.requestIdentifier;
     if (!ext || !req) return;
-    SEL cancelSel = NSSelectorFromString(@"cancelExtensionRequestWithIdentifier:");
-    if ([ext respondsToSelector:cancelSel]) {
-        ((void (*)(id, SEL, id))objc_msgSend)(ext, cancelSel, req);
-    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        SEL cancelSel = NSSelectorFromString(@"cancelExtensionRequestWithIdentifier:");
+        if ([ext respondsToSelector:cancelSel]) {
+            ((void (*)(id, SEL, id))objc_msgSend)(ext, cancelSel, req);
+        }
+    });
 }
 
 - (void)startAcceptLoop {
@@ -190,40 +192,50 @@ static NSError *BmJitError(NSInteger code, NSString *msg) {
         pfd.events = POLLIN;
         int ready = poll(&pfd, 1, (int)(kBmConnectTimeout * 1000.0));
         if (ready <= 0) {
-            [strongSelf markFinished:NO message:@"JIT helper timed out connecting."];
+            [strongSelf markFinished:NO message:@"The libretro JIT helper did not connect to RewindBox."];
             return;
         }
-        int client = accept(strongSelf->_listener, NULL, NULL);
-        if (client < 0) {
-            [strongSelf markFinished:NO message:@"JIT helper accept failed."];
+        int accepted = accept(strongSelf->_listener, NULL, NULL);
+        if (accepted < 0) {
+            [strongSelf markFinished:NO message:@"The libretro JIT helper socket could not be accepted."];
+            return;
+        }
+        FILE *stream = fdopen(accepted, "r");
+        if (!stream) {
+            close(accepted);
+            [strongSelf markFinished:NO message:@"The libretro JIT helper stream could not be opened."];
             return;
         }
         [strongSelf->_condition lock];
-        strongSelf->_client = client;
-        [strongSelf->_condition unlock];
-
-        FILE *stream = fdopen(client, "r");
-        if (!stream) {
-            close(client);
-            [strongSelf markFinished:NO message:@"JIT helper stream open failed."];
+        if (strongSelf->_closed) {
+            [strongSelf->_condition unlock];
+            fclose(stream);
             return;
         }
-        char buffer[8192];
+        strongSelf->_client = dup(fileno(stream));
+        [strongSelf->_condition unlock];
+
+        char buffer[65536];
         while (fgets(buffer, sizeof(buffer), stream) != NULL) {
             @autoreleasepool {
-                NSData *lineData = [NSData dataWithBytes:buffer length:strlen(buffer)];
+                NSString *line = [[NSString alloc] initWithUTF8String:buffer];
+                line = [line stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+                if (line.length == 0) continue;
+                NSData *lineData = [line dataUsingEncoding:NSUTF8StringEncoding];
                 NSDictionary *payload = [NSJSONSerialization JSONObjectWithData:lineData options:0 error:nil];
                 if (![payload isKindOfClass:NSDictionary.class]) continue;
                 NSString *tok = payload[@"token"];
                 if (![tok isKindOfClass:NSString.class] || ![tok isEqualToString:strongSelf->_token]) continue;
-                NSString *event = payload[@"event"];
+                NSString *event = [payload[@"event"] isKindOfClass:NSString.class] ? payload[@"event"] : @"unknown";
                 NSString *message = [payload[@"message"] isKindOfClass:NSString.class] ? payload[@"message"] : @"";
                 [strongSelf->_condition lock];
-                if ([event isEqualToString:@"connected"]) {
+                if ([event isEqualToString:@"helper_connected"]) {
                     strongSelf->_connected = YES;
-                } else if ([event isEqualToString:@"attached"]) {
-                    NSNumber *pid = payload[@"pid"];
-                    if (!pid || [pid isEqualToNumber:@(getpid())]) strongSelf->_attached = YES;
+                } else if ([event isEqualToString:@"pid_attached"] && strongSelf->_connected) {
+                    NSNumber *targetPID = [payload[@"targetPID"] isKindOfClass:NSNumber.class]
+                                              ? payload[@"targetPID"]
+                                              : nil;
+                    if ([targetPID isEqualToNumber:@(getpid())]) strongSelf->_attached = YES;
                 } else if ([event isEqualToString:@"complete"]) {
                     strongSelf->_finished = YES;
                     strongSelf->_success = [payload[@"success"] boolValue];
@@ -236,7 +248,7 @@ static NSError *BmJitError(NSInteger code, NSString *msg) {
         }
         fclose(stream);
         if (!strongSelf.finished) {
-            [strongSelf markFinished:NO message:@"JIT helper disconnected before completing transaction."];
+            [strongSelf markFinished:NO message:@"The libretro JIT helper disconnected before completing the transaction."];
         }
     });
 }
@@ -359,6 +371,15 @@ static NSError *BmJitError(NSInteger code, NSString *msg) {
         @"success" : @NO,
         @"pid" : @(getpid()),
         @"mode" : universal ? @"universal" : @"classic",
+        @"helperConnected" : @NO,
+        @"pidAttached" : @NO,
+        @"prepared" : @NO,
+        @"executableProbe" : @NO,
+        @"nonceProbe" : @NO,
+        @"detached" : @NO,
+        @"helperCompleted" : @NO,
+        @"debugged" : @NO,
+        @"debuggerReleased" : @NO,
         @"capacity" : @0,
     } mutableCopy];
 
@@ -383,52 +404,105 @@ static NSError *BmJitError(NSInteger code, NSString *msg) {
     beetle_metal_jit_arena_release();
 
     dispatch_async(_queue, ^{
-        BeetleMetalJitSession *session = nil;
+        const NSTimeInterval started = NSProcessInfo.processInfo.systemUptime;
+        __block BeetleMetalJitSession *session = nil;
         void (^finish)(NSString *_Nullable, NSString *) = ^(NSString *_Nullable code, NSString *msg) {
             BOOL ok = (code == nil);
             if (!ok) beetle_metal_jit_arena_release();
             facts[@"success"] = @(ok);
             if (code) facts[@"code"] = code;
             facts[@"message"] = msg ?: @"";
+            facts[@"debugged"] = @(BeetleMetalJitHostIsDebugged());
+            facts[@"debuggerReleased"] = @(!BeetleMetalJitHostHasLiveDebugger());
+            facts[@"elapsedMs"] = @((NSProcessInfo.processInfo.systemUptime - started) * 1000.0);
             BeetleMetalJitArenaStats st;
             beetle_metal_jit_arena_stats(&st);
-            facts[@"capacity"] = @(st.capacity);
+            facts[@"capacity"] = @(ok ? st.capacity : 0);
             facts[@"executableProbe"] = @(st.executableProbe != 0);
             facts[@"nonceProbe"] = @(st.nonceProbe != 0);
             facts[@"detached"] = @(st.detached != 0);
+            if (st.failure[0] != 0) facts[@"failure"] = @(st.failure);
+            [session close];
             @synchronized(self) { self.busy = NO; }
             dispatch_async(dispatch_get_main_queue(), ^{ done(facts); });
         };
 
         NSError *err = nil;
-        NSData *pairingData = [NSData dataWithContentsOfFile:pairingFilePath options:0 error:&err];
-        if (!pairingData) { finish(@"BM_JIT_PAIRING_READ", err.localizedDescription ?: @"Cannot read pairing file."); return; }
+        NSData *pairingData = [NSData dataWithContentsOfFile:pairingFilePath options:NSDataReadingMappedIfSafe error:&err];
+        if (pairingData.length == 0) {
+            finish(@"BM_JIT_PAIRING_READ", err.localizedDescription ?: @"Cannot read pairing file.");
+            return;
+        }
 
         session = [[BeetleMetalJitSession alloc] initWithError:&err];
         if (!session) { finish(@"BM_JIT_SOCKET", err.localizedDescription ?: @"Cannot create JIT socket."); return; }
+        session.requiresCoreHandshake = universal;
         [session startAcceptLoop];
         if (![session launchHelperWithPairingData:pairingData error:&err]) {
-            [session close]; finish(@"BM_JIT_HELPER_START", err.localizedDescription ?: @"Cannot start JIT helper."); return;
+            finish(@"BM_JIT_HELPER_START", err.localizedDescription ?: @"Cannot start JIT helper.");
+            return;
         }
-        if (![session waitUntilConnected:kBmConnectTimeout]) { [session close]; finish(@"BM_JIT_CONNECT_TIMEOUT", session.finalMessage); return; }
-        if (![session waitUntilAttached:kBmAttachTimeout]) { [session close]; finish(@"BM_JIT_ATTACH_TIMEOUT", session.finalMessage); return; }
-        if (beetle_metal_jit_arena_prepare(bytes, universal ? 1 : 0) != 0) {
-            if (universal) beetle_metal_jit_arena_detach();
-            [session close]; finish(@"BM_JIT_ARENA_PREPARE", @"Dual-mapped W^X 16 MiB arena preparation failed."); return;
+        if (![session waitUntilConnected:kBmConnectTimeout]) {
+            finish(@"BM_JIT_CONNECT_TIMEOUT",
+                   session.finalMessage.length > 0 ? session.finalMessage : @"The libretro JIT helper did not connect.");
+            return;
         }
+        facts[@"helperConnected"] = @YES;
+        if (![session waitUntilAttached:kBmAttachTimeout]) {
+            finish(@"BM_JIT_ATTACH_TIMEOUT",
+                   session.finalMessage.length > 0 ? session.finalMessage : @"StikJIT did not attach to RewindBox.");
+            return;
+        }
+        facts[@"pidAttached"] = @YES;
+
         if (universal) {
-            const uint64_t expected = (uint64_t)session.probeNonce + 1ull;
-            if (beetle_metal_jit_arena_probe(session.probeNonce) != expected) {
-                beetle_metal_jit_arena_detach(); [session close]; finish(@"BM_JIT_NONCE_MISMATCH", @"Universal JIT nonce probe failed."); return;
+            const BOOL prepared = (beetle_metal_jit_arena_prepare(bytes, 1) == 0);
+            const uint64_t nonce = session.probeNonce;
+            const BOOL nonceOk = (beetle_metal_jit_arena_probe(nonce) == (nonce + 1ull));
+            const BOOL detached = (beetle_metal_jit_arena_detach() == 1);
+            facts[@"prepared"] = @(prepared);
+            facts[@"nonceProbe"] = @(nonceOk);
+            facts[@"detached"] = @(detached);
+            const BOOL completed = [session waitUntilFinished:kBmCompleteTimeout] && session.success;
+            facts[@"helperCompleted"] = @(completed);
+            if (!prepared) {
+                finish(@"BM_JIT_ARENA_PREPARE", @"Dual-mapped W^X 16 MiB arena preparation failed.");
+            } else if (!nonceOk) {
+                finish(@"BM_JIT_NONCE_MISMATCH", @"Universal JIT nonce probe failed.");
+            } else if (!detached || !completed) {
+                finish(@"BM_JIT_HELPER_FAIL",
+                       session.finalMessage.length > 0 ? session.finalMessage : @"Helper did not complete after detach.");
+            } else if (BeetleMetalJitHostHasLiveDebugger()) {
+                finish(@"BM_JIT_DEBUGGER_LEFT", @"A debugger is still attached after detach.");
+            } else if (!beetle_metal_jit_arena_ready()) {
+                finish(@"BM_JIT_NOT_READY", @"Arena did not reach ready state.");
+            } else {
+                finish(nil, @"Lightrec 16 MiB W^X JIT arena ready");
             }
-            beetle_metal_jit_arena_detach();
+            return;
         }
-        if (![session waitUntilFinished:kBmCompleteTimeout] || !session.success) {
-            [session close]; finish(@"BM_JIT_HELPER_FAIL", session.finalMessage); return;
+
+        // Classic (pre-iOS 26): helper attaches & detaches itself; map dual W^X pages afterward.
+        const BOOL completed = [session waitUntilFinished:kBmCompleteTimeout] && session.success;
+        facts[@"helperCompleted"] = @(completed);
+        if (!completed) {
+            finish(@"BM_JIT_HELPER_FAIL",
+                   session.finalMessage.length > 0 ? session.finalMessage : @"StikJIT did not complete classic attach.");
+            return;
         }
-        [session close];
-        if (!beetle_metal_jit_arena_ready()) { finish(@"BM_JIT_NOT_READY", @"Arena did not reach ready state."); return; }
-        finish(nil, @"Lightrec 16 MiB W^X JIT arena ready");
+        if (!BeetleMetalJitHostIsDebugged()) {
+            finish(@"BM_JIT_NOT_DEBUGGED", @"StikJIT detached without leaving RewindBox JIT-enabled.");
+            return;
+        }
+        const BOOL prepared = (beetle_metal_jit_arena_prepare(bytes, 0) == 0);
+        facts[@"prepared"] = @(prepared);
+        if (!prepared || !beetle_metal_jit_arena_ready()) {
+            finish(@"BM_JIT_ARENA_PREPARE", @"Dual-mapped W^X 16 MiB arena preparation failed.");
+        } else if (BeetleMetalJitHostHasLiveDebugger()) {
+            finish(@"BM_JIT_DEBUGGER_LEFT", @"A debugger is still attached after classic attach.");
+        } else {
+            finish(nil, @"Lightrec 16 MiB W^X JIT arena ready");
+        }
     });
 }
 @end

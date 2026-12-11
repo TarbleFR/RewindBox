@@ -52,7 +52,8 @@ struct PSXMetalVertex {
                      //           bit 9: set_mask;
                      //           bit 10: has_hd_tex;
                      //           bit 11: is_sprite;
-                     //           bit 12: fb_feedback)
+                     //           bit 12: fb_feedback;
+                     //           bit 13: is_vram_upload (GP0 A0h blit: raw16==0 is opaque black))
 };
 
 // Per-draw / per-surface uniform parameters (64 bytes)

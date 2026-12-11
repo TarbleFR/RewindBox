@@ -195,6 +195,7 @@ struct MetalRHIState {
     // Configuration (protected by mutex for live UI updates)
     std::mutex configMutex;
     NeoBeetleMetalGraphicsConfig cfg{};
+    bool configApplied = false;
     std::string cacheDir;
     std::string logPath;
     FILE* logFile = nullptr;
@@ -211,7 +212,7 @@ struct MetalRHIState {
     bool dispPal = false;
     bool disp480i = false;
     int dispWidthMode = WIDTH_MODE_320;
-    bool displayEnabled = true;
+    bool displayEnabled = false;
     bool fieldOdd = false;
 
     // Lot 30: Per-CLUT-row transparency classification cache (1024 rows of 16 entries)
@@ -219,8 +220,10 @@ struct MetalRHIState {
     uint8_t clutRowFlags[512][64]; // 512 rows * 64 chunks of 16 words
     bool clutRowValid[512][64];
 
-    // Per-frame draw batch queue
+    // Per-frame draw batch queue + sampled VRAM hazard bounding box
     std::vector<MetalDrawBatch> batches;
+    bool batchReadsVram = false;
+    uint16_t batchReadMinX = 1024, batchReadMinY = 512, batchReadMaxX = 0, batchReadMaxY = 0;
     bool frameMutated = false;
     uint64_t frameCounter = 0;
     uint32_t frameDrawCalls = 0;
@@ -635,31 +638,99 @@ static bool AllocateSurfaceTextures(MetalVramSurface& s) {
     return true;
 }
 
-// Find or create a compact MetalVramSurface covering [x0..x1, y0..y1]
-static int AcquireSurfaceForRect(uint32_t x0, uint32_t y0, uint32_t w, uint32_t h) {
-    w = std::max(1u, std::min(w, kVramW));
-    h = std::max(1u, std::min(h, kVramH));
-    // Round to 32-texel tile boundaries so slight draw-area changes reuse the same surface!
-    const uint32_t ax0 = x0 & ~31u;
-    const uint32_t ay0 = y0 & ~31u;
-    const uint32_t ax1 = std::min(kVramW, (x0 + w + 31u) & ~31u);
-    const uint32_t ay1 = std::min(kVramH, (y0 + h + 31u) & ~31u);
-    const uint32_t aw = std::max(32u, ax1 - ax0);
-    const uint32_t ah = std::max(32u, ay1 - ay0);
+// Forward declaration used when growing an active surface or resolving hazards
+static void EncodeBatchesToCommandBuffer(id<MTLCommandBuffer> cmd);
 
-    // 1. Exact/containing active surface hit
+// Find or create a compact MetalVramSurface covering [x0..x0+w, y0..y0+h]
+static int AcquireSurfaceForRect(uint32_t x0, uint32_t y0, uint32_t w, uint32_t h) {
+    x0 = std::min(x0, kVramW - 1u);
+    y0 = std::min(y0, kVramH - 1u);
+    w = std::max(1u, std::min(w, kVramW - x0));
+    h = std::max(1u, std::min(h, kVramH - y0));
+
+    // 1. Exact/containing active surface hit (prefer most recently used)
+    int hit = -1;
+    uint64_t bestFrame = 0;
     for (int i = 0; i < (int)kMaxSurfaces; ++i) {
         auto& s = gMtl.surfaces[i];
         if (!s.active) continue;
         if (s.vramX <= x0 && s.vramY <= y0 &&
             (s.vramX + s.vramW) >= (x0 + w) && (s.vramY + s.vramH) >= (y0 + h)) {
-            AllocateSurfaceTextures(s);
+            if (hit < 0 || s.lastUsedFrame >= bestFrame) {
+                hit = i;
+                bestFrame = s.lastUsedFrame;
+            }
+        }
+    }
+    if (hit >= 0) {
+        auto& s = gMtl.surfaces[hit];
+        AllocateSurfaceTextures(s);
+        s.lastUsedFrame = gMtl.frameCounter;
+        return hit;
+    }
+
+    // 2. If a smaller active surface is contained inside the new draw area
+    //    (e.g. a small HUD/scissor drew first before the full framebuffer area),
+    //    grow it in place and preserve its rendered pixels instead of splitting!
+    for (int i = 0; i < (int)kMaxSurfaces; ++i) {
+        auto& s = gMtl.surfaces[i];
+        if (!s.active) continue;
+        if (x0 <= s.vramX && y0 <= s.vramY &&
+            (x0 + w) >= (s.vramX + s.vramW) && (y0 + h) >= (s.vramY + s.vramH)) {
+            id<MTLTexture> oldTex = s.colorTex;
+            const uint32_t oldX = s.vramX, oldY = s.vramY, oldW = s.vramW, oldH = s.vramH;
+            const uint32_t oldTexW = s.texW, oldTexH = s.texH;
+            const bool hadPixels = (oldTex != nil && !s.pendingClear);
+
+            if (!gMtl.batches.empty() && gMtl.queue) {
+                id<MTLCommandBuffer> flushCmd = [gMtl.queue commandBuffer];
+                EncodeBatchesToCommandBuffer(flushCmd);
+                [flushCmd commit];
+            }
+
+            s.vramX = x0;
+            s.vramY = y0;
+            s.vramW = w;
+            s.vramH = h;
+            s.colorTex = nil;
+            s.depthTex = nil;
             s.lastUsedFrame = gMtl.frameCounter;
+            AllocateSurfaceTextures(s);
+
+            if (hadPixels && s.colorTex && gMtl.queue && s.format == oldTex.pixelFormat) {
+                const float sx = float(s.texW) / float(s.vramW);
+                const float sy = float(s.texH) / float(s.vramH);
+                const uint32_t dstOx = uint32_t((oldX - s.vramX) * sx);
+                const uint32_t dstOy = uint32_t((oldY - s.vramY) * sy);
+                const uint32_t cw = std::min(oldTexW, s.texW - std::min(s.texW, dstOx));
+                const uint32_t ch = std::min(oldTexH, s.texH - std::min(s.texH, dstOy));
+                if (cw > 0 && ch > 0) {
+                    id<MTLCommandBuffer> cmd = [gMtl.queue commandBuffer];
+                    MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
+                    rp.colorAttachments[0].texture = s.colorTex;
+                    rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+                    rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0);
+                    rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+                    id<MTLRenderCommandEncoder> ce = [cmd renderCommandEncoderWithDescriptor:rp];
+                    [ce endEncoding];
+
+                    id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
+                    [blit copyFromTexture:oldTex sourceSlice:0 sourceLevel:0
+                             sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(cw, ch, 1)
+                                toTexture:s.colorTex destinationSlice:0 destinationLevel:0
+                        destinationOrigin:MTLOriginMake(dstOx, dstOy, 0)];
+                    [blit endEncoding];
+                    [cmd commit];
+                    s.pendingClear = false;
+                }
+            }
             return i;
         }
     }
 
-    // 2. Pick a free or least-recently-used slot
+    // 3. Pick a free or least-recently-used slot with exact non-colliding bounds
+    //    (avoid rounding y0 down across 32px boundaries, which would cause
+    //     double-buffered PS1 framebuffers like [0..240) and [240..480) to collide).
     int pick = 0;
     uint64_t oldest = UINT64_MAX;
     for (int i = 0; i < (int)kMaxSurfaces; ++i) {
@@ -672,10 +743,10 @@ static int AcquireSurfaceForRect(uint32_t x0, uint32_t y0, uint32_t w, uint32_t 
 
     auto& s = gMtl.surfaces[pick];
     s.active = true;
-    s.vramX = ax0;
-    s.vramY = ay0;
-    s.vramW = aw;
-    s.vramH = ah;
+    s.vramX = x0;
+    s.vramY = y0;
+    s.vramW = w;
+    s.vramH = h;
     s.lastUsedFrame = gMtl.frameCounter;
     s.hiResDirtyForCpu = false;
     s.drawOrderCounter = 0;
@@ -701,15 +772,26 @@ static int FindSurfaceContainingRect(uint32_t x, uint32_t y, uint32_t w, uint32_
 }
 
 static int FindSurfaceOverlappingRect(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
+    int best = -1;
+    uint64_t bestArea = 0;
+    uint64_t bestFrame = 0;
     for (int i = 0; i < (int)kMaxSurfaces; ++i) {
         const auto& s = gMtl.surfaces[i];
         if (!s.active || !s.colorTex) continue;
-        if (x < (s.vramX + s.vramW) && (x + w) > s.vramX &&
-            y < (s.vramY + s.vramH) && (y + h) > s.vramY) {
-            return i;
+        const uint32_t ix0 = std::max(x, s.vramX);
+        const uint32_t iy0 = std::max(y, s.vramY);
+        const uint32_t ix1 = std::min(x + w, s.vramX + s.vramW);
+        const uint32_t iy1 = std::min(y + h, s.vramY + s.vramH);
+        if (ix1 > ix0 && iy1 > iy0) {
+            const uint64_t area = uint64_t(ix1 - ix0) * uint64_t(iy1 - iy0);
+            if (best < 0 || area > bestArea || (area == bestArea && s.lastUsedFrame >= bestFrame)) {
+                best = i;
+                bestArea = area;
+                bestFrame = s.lastUsedFrame;
+            }
         }
     }
-    return -1;
+    return best;
 }
 
 // Lot 30: Fast CLUT 16-entry chunk classification (detects zero & STP=1 bits on CPU)
@@ -754,6 +836,58 @@ static void InvalidateClutRect(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
 // Flush Queued Batches to Metal Command Buffer
 // ============================================================================
 
+static void ResetBatchVramReadBounds() {
+    gMtl.batchReadsVram = false;
+    gMtl.batchReadMinX = kVramW;
+    gMtl.batchReadMinY = kVramH;
+    gMtl.batchReadMaxX = 0;
+    gMtl.batchReadMaxY = 0;
+}
+
+static void ExpandBatchVramReadRect(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
+    if (!w || !h) return;
+    if ((x + w) > kVramW || (y + h) > kVramH) {
+        // Wrapped texture/CLUT access: mark full VRAM conservatively
+        gMtl.batchReadsVram = true;
+        gMtl.batchReadMinX = 0;
+        gMtl.batchReadMinY = 0;
+        gMtl.batchReadMaxX = kVramW;
+        gMtl.batchReadMaxY = kVramH;
+        return;
+    }
+    gMtl.batchReadsVram = true;
+    gMtl.batchReadMinX = std::min<uint16_t>(gMtl.batchReadMinX, (uint16_t)x);
+    gMtl.batchReadMinY = std::min<uint16_t>(gMtl.batchReadMinY, (uint16_t)y);
+    gMtl.batchReadMaxX = std::max<uint16_t>(gMtl.batchReadMaxX, (uint16_t)(x + w));
+    gMtl.batchReadMaxY = std::max<uint16_t>(gMtl.batchReadMaxY, (uint16_t)(y + h));
+}
+
+static void SyncVram16IfNeeded() {
+    if (!gMtl.vramZeroCopy && gMtl.vramUploadedThisFrame && gMtl.vram16Tex && gMtl.vramCpuPtr) {
+        [gMtl.vram16Tex replaceRegion:MTLRegionMake2D(0, 0, kVramW, kVramH)
+                          mipmapLevel:0
+                            withBytes:gMtl.vramCpuPtr
+                          bytesPerRow:kVramW * sizeof(uint16_t)];
+        gMtl.vramUploadedThisFrame = false;
+    }
+}
+
+static void FlushPendingBatchesIfVramOverlap(uint16_t x, uint16_t y, uint16_t w, uint16_t h) {
+    if (gMtl.batches.empty() || !gMtl.batchReadsVram || !gMtl.queue || !w || !h) return;
+    const bool wraps = (uint32_t(x) + uint32_t(w) > kVramW) || (uint32_t(y) + uint32_t(h) > kVramH);
+    const bool overlaps = wraps ||
+        (x < gMtl.batchReadMaxX && (x + w) > gMtl.batchReadMinX &&
+         y < gMtl.batchReadMaxY && (y + h) > gMtl.batchReadMinY);
+    if (!overlaps) return;
+
+    id<MTLCommandBuffer> flushCmd = [gMtl.queue commandBuffer];
+    EncodeBatchesToCommandBuffer(flushCmd);
+    const double t0 = NowMs();
+    [flushCmd commit];
+    [flushCmd waitUntilCompleted];
+    gMtl.lastGpuWaitMs += (NowMs() - t0);
+}
+
 static void ReleaseBatchResources() {
     for (auto& b : gMtl.batches) {
         if (b.hdImage) {
@@ -764,19 +898,12 @@ static void ReleaseBatchResources() {
         }
     }
     gMtl.batches.clear();
+    ResetBatchVramReadBounds();
 }
 
 static void EncodeBatchesToCommandBuffer(id<MTLCommandBuffer> cmd) {
+    SyncVram16IfNeeded();
     if (gMtl.batches.empty()) return;
-
-    // Ensure non-zero-copy VRAM texture stays synced if fallback path active
-    if (!gMtl.vramZeroCopy && gMtl.vramUploadedThisFrame && gMtl.vram16Tex && gMtl.vramCpuPtr) {
-        [gMtl.vram16Tex replaceRegion:MTLRegionMake2D(0, 0, kVramW, kVramH)
-                          mipmapLevel:0
-                            withBytes:gMtl.vramCpuPtr
-                          bytesPerRow:kVramW * sizeof(uint16_t)];
-        gMtl.vramUploadedThisFrame = false;
-    }
 
     id<MTLBuffer> vbuf = gMtl.vertexRing[gMtl.ringIndex];
     int activeSurface = -1;
@@ -918,7 +1045,8 @@ static void AppendPrimitive(
     int blendMode,
     bool maskTest,
     bool setMask,
-    bool isSprite)
+    bool isSprite,
+    bool isVramUpload = false)
 {
     if (!gMtl.open || !gMtl.vertexRing[gMtl.ringIndex]) return;
     if (gMtl.clipX1 < gMtl.clipX0 || gMtl.clipY1 < gMtl.clipY0) return;
@@ -965,7 +1093,7 @@ static void AppendPrimitive(
     };
 
 #ifdef TEXTURE_DUMPING_ENABLED
-    if (textured && gMtl.texTracker && (gMtl.cfg.hd_textures_enabled || gMtl.cfg.hd_dump_enabled)) {
+    if (textured && !isVramUpload && gMtl.texTracker && (gMtl.cfg.hd_textures_enabled || gMtl.cfg.hd_dump_enabled)) {
         const unsigned shift = (depthShift == 2) ? 2u : ((depthShift == 1) ? 1u : 0u);
         TTRect sampled = rhi_sampled_vram_rect(pageX, pageY, minU, minV, maxU, maxV,
                                                gMtl.twMaskX, gMtl.twMaskY, gMtl.twOrX, gMtl.twOrY, shift);
@@ -995,7 +1123,7 @@ static void AppendPrimitive(
 
     // Check high-res framebuffer feedback (e.g. sampling a previously rendered surface in 15bpp)
     int fbSurfaceIdx = -1;
-    if (textured && !hdImg && depthShift == 0) {
+    if (textured && !hdImg && !isVramUpload && depthShift == 0) {
         const uint32_t sw = std::max(1u, uint32_t(maxU - minU + 1));
         const uint32_t sh = std::max(1u, uint32_t(maxV - minV + 1));
         int candidate = FindSurfaceContainingRect(pageX + minU, pageY + minV, sw, sh);
@@ -1006,13 +1134,29 @@ static void AppendPrimitive(
         }
     }
 
+    // Track sampled 16-bit VRAM region so subsequent CPU->VRAM writes flush pending reads first
+    if (textured && !hdImg && fbSurfaceIdx < 0) {
+        const uint32_t shift = (depthShift == 2) ? 2u : ((depthShift == 1) ? 1u : 0u);
+        const uint32_t u0 = minU >> shift;
+        const uint32_t u1 = (maxU >> shift) + 1u;
+        const uint32_t v0 = minV;
+        const uint32_t v1 = maxV + 1u;
+        ExpandBatchVramReadRect(pageX + u0, pageY + v0,
+                                std::max(1u, u1 - u0), std::max(1u, v1 - v0));
+        if (depthShift == 2 || depthShift == 1) {
+            ExpandBatchVramReadRect(clutX, clutY, (depthShift == 2) ? 16u : 256u, 1u);
+        }
+    }
+
     // Lot 30 Early-Z / HSR classification:
     // Untextured opaque without mask_test ALWAYS uses Early-Z nodiscard PSO!
-    // Textured opaque without mask_test / HD / feedback uses Early-Z when CLUT has zero 0x0000!
+    // Textured opaque without mask_test / HD / feedback uses Early-Z when CLUT has zero 0x0000
+    // or when blitting raw 15bpp GP0(A0h) load_image data (0x0000 is solid black)!
     bool useEarlyZ = false;
     if (!effMaskTest && !semiTrans && !hdImg && fbSurfaceIdx < 0) {
-        if (!textured) {
+        if (!textured || isVramUpload) {
             useEarlyZ = true;
+            if (isVramUpload) surf.maskKnownZero = false;
         } else if (depthShift == 2 || depthShift == 1) {
             uint8_t cf = ClassifyClutRange(clutX, clutY, (depthShift == 2) ? 16u : 256u);
             if ((cf & 0x01) == 0) useEarlyZ = true;
@@ -1042,7 +1186,8 @@ static void AppendPrimitive(
         (setMask ? (1u << 9) : 0u) |
         (hdImg ? (1u << 10) : 0u) |
         (isSprite ? (1u << 11) : 0u) |
-        ((fbSurfaceIdx >= 0) ? (1u << 12) : 0u);
+        ((fbSurfaceIdx >= 0) ? (1u << 12) : 0u) |
+        (isVramUpload ? (1u << 13) : 0u);
 
     const uint32_t twPacked =
         uint32_t(gMtl.twMaskX) |
@@ -1105,6 +1250,73 @@ static void AppendPrimitive(
 
     gMtl.vertexRingCursor += vcount;
     gMtl.frameMutated = true;
+}
+
+static void BlitVram16RectToOverlappingSurfaces(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
+                                                bool maskTest, bool setMask) {
+    if (!gMtl.open || !w || !h) return;
+    // Only blit into already-active high-res draw surfaces (never allocate new surfaces for atlas uploads).
+    bool anyOverlap = false;
+    for (int i = 0; i < (int)kMaxSurfaces; ++i) {
+        const auto& s = gMtl.surfaces[i];
+        if (!s.active || !s.colorTex) continue;
+        if (x < (s.vramX + s.vramW) && (uint32_t(x) + w) > s.vramX &&
+            y < (s.vramY + s.vramH) && (uint32_t(y) + h) > s.vramY) {
+            anyOverlap = true;
+            break;
+        }
+    }
+    if (!anyOverlap) return;
+
+    const uint16_t savedX0 = gMtl.clipX0, savedY0 = gMtl.clipY0, savedX1 = gMtl.clipX1, savedY1 = gMtl.clipY1;
+    const int16_t savedOX = gMtl.drawOffX, savedOY = gMtl.drawOffY;
+    const uint8_t savedTwMX = gMtl.twMaskX, savedTwMY = gMtl.twMaskY, savedTwOX = gMtl.twOrX, savedTwOY = gMtl.twOrY;
+
+    gMtl.drawOffX = 0;
+    gMtl.drawOffY = 0;
+    gMtl.twMaskX = 0xFF;
+    gMtl.twMaskY = 0xFF;
+    gMtl.twOrX = 0;
+    gMtl.twOrY = 0;
+
+    for (int i = 0; i < (int)kMaxSurfaces; ++i) {
+        const auto& s = gMtl.surfaces[i];
+        if (!s.active || !s.colorTex) continue;
+        const uint32_t ix0 = std::max<uint32_t>(x, s.vramX);
+        const uint32_t iy0 = std::max<uint32_t>(y, s.vramY);
+        const uint32_t ix1 = std::min<uint32_t>(std::min<uint32_t>(kVramW, uint32_t(x) + w), s.vramX + s.vramW);
+        const uint32_t iy1 = std::min<uint32_t>(std::min<uint32_t>(kVramH, uint32_t(y) + h), s.vramY + s.vramH);
+        if (ix1 <= ix0 || iy1 <= iy0) continue;
+
+        gMtl.clipX0 = (uint16_t)ix0;
+        gMtl.clipY0 = (uint16_t)iy0;
+        gMtl.clipX1 = (uint16_t)(ix1 - 1u);
+        gMtl.clipY1 = (uint16_t)(iy1 - 1u);
+
+        // Tile in <=256x256 chunks so 8-bit texture-window masking in read_vram_texel_raw16 never wraps
+        for (uint32_t ty = iy0; ty < iy1; ty += 256u) {
+            const uint32_t th = std::min<uint32_t>(256u, iy1 - ty);
+            for (uint32_t tx = ix0; tx < ix1; tx += 256u) {
+                const uint32_t tw = std::min<uint32_t>(256u, ix1 - tx);
+                PSXMetalVertex v[6]{};
+                PSXMetalVertex q0{}, q1{}, q2{}, q3{};
+                q0.pos = { float(tx),      float(ty),      0.0f, 1.0f }; q0.color = {1,1,1,1}; q0.uv = { 0.0f,     0.0f     };
+                q1.pos = { float(tx + tw), float(ty),      0.0f, 1.0f }; q1.color = {1,1,1,1}; q1.uv = { float(tw), 0.0f    };
+                q2.pos = { float(tx),      float(ty + th), 0.0f, 1.0f }; q2.color = {1,1,1,1}; q2.uv = { 0.0f,     float(th)};
+                q3.pos = { float(tx + tw), float(ty + th), 0.0f, 1.0f }; q3.color = {1,1,1,1}; q3.uv = { float(tw), float(th)};
+                v[0] = q0; v[1] = q1; v[2] = q2;
+                v[3] = q1; v[4] = q2; v[5] = q3;
+                AppendPrimitive(v, 6, 0, 0, 0, (uint16_t)(tw - 1u), (uint16_t)(th - 1u),
+                                (uint16_t)tx, (uint16_t)ty, 0, 0,
+                                1 /* raw */, 0 /* 15bpp */, false, -1 /* opaque */,
+                                maskTest, setMask, true, true /* isVramUpload */);
+            }
+        }
+    }
+
+    gMtl.clipX0 = savedX0; gMtl.clipY0 = savedY0; gMtl.clipX1 = savedX1; gMtl.clipY1 = savedY1;
+    gMtl.drawOffX = savedOX; gMtl.drawOffY = savedOY;
+    gMtl.twMaskX = savedTwMX; gMtl.twMaskY = savedTwMY; gMtl.twOrX = savedTwOX; gMtl.twOrY = savedTwOY;
 }
 
 static inline simd_float4 UnpackColor(uint32_t c, const float* preciseRgb, uint32_t idx) {
@@ -1219,7 +1431,9 @@ static void UpdateMetricsAndLog(const BeetleMetal::PresentStats& pStats,
 static bool EnsureMetalInitialized() {
     if (gMtl.initialized) return true;
 
-    InitDefaultConfig(gMtl.cfg);
+    if (!gMtl.configApplied) {
+        InitDefaultConfig(gMtl.cfg);
+    }
     gMtl.device = MTLCreateSystemDefaultDevice();
     if (!gMtl.device) return false;
     gMtl.queue = [gMtl.device newCommandQueue];
@@ -1306,6 +1520,7 @@ static bool EnsureMetalInitialized() {
 
     // Presentation engine
     gMtl.presenter = std::make_unique<BeetleMetal::MetalPresenter>(gMtl.device, gMtl.library, gMtl.binaryArchive);
+    gMtl.presenter->ApplyConfig(gMtl.cfg);
     if (gMtl.pendingMainLayer) {
         gMtl.presenter->SetMainLayer(gMtl.pendingMainLayer, gMtl.pendingSurfaceW, gMtl.pendingSurfaceH);
     }
@@ -1332,12 +1547,15 @@ bool rhi_metal_open(bool is_pal) {
     if (!EnsureMetalInitialized()) return false;
     content_is_pal = is_pal;
     gMtl.dispPal = is_pal;
+    gMtl.displayEnabled = false; // PS1 GPU reset state is DisplayOff=true until GP1(03h) enables display
     gMtl.open = true;
     gMtl.frameCounter = 0;
     gMtl.totalReadbacks = 0;
     gMtl.totalReadbacksSkipped = 0;
     std::memset(gMtl.clutRowValid, 0, sizeof(gMtl.clutRowValid));
+    ResetBatchVramReadBounds();
     gMtl.batches.reserve(1024);
+    rhi_metal_refresh_variables();
 
     if (gMtl.cfg.async_pso) {
         PrewarmCommonPSOsAsync(ActiveSurfaceFormat());
@@ -1510,7 +1728,12 @@ void rhi_metal_set_display_mode(bool depth_24bpp, bool is_pal, bool is_480i, int
 }
 
 void rhi_metal_toggle_display(bool status) {
-    gMtl.displayEnabled = status;
+    // Beetle PSX passes GPU.DisplayOff (true = display blanked/off, false = display on)
+    const bool enable = !status;
+    if (enable != gMtl.displayEnabled) {
+        gMtl.displayEnabled = enable;
+        gMtl.frameMutated = true;
+    }
 }
 
 void rhi_metal_push_triangle(
@@ -1575,6 +1798,8 @@ void rhi_metal_load_image(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
                           uint16_t* vram, bool mask_test, bool set_mask) {
     if (!gMtl.open || !gMtl.vramCpuPtr || !vram || !w || !h) return;
 
+    FlushPendingBatchesIfVramOverlap(x, y, w, h);
+
     // Zero-copy UMA write straight into shared 1024x512 VRAM buffer!
     for (uint32_t dy = 0; dy < h; ++dy) {
         const uint32_t ry = (y + dy) & 511u;
@@ -1596,6 +1821,10 @@ void rhi_metal_load_image(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
     gMtl.frameVramUploads++;
     gMtl.frameMutated = true;
     InvalidateClutRect(x, y, w, h);
+
+    // Keep overlapping high-res draw surfaces coherent with direct CPU->VRAM framebuffer writes
+    // (BIOS logos, splash screens, 15bpp FMVs, 2D overlays).
+    BlitVram16RectToOverlappingSurfaces(x, y, w, h, mask_test, set_mask);
 
 #ifdef TEXTURE_DUMPING_ENABLED
     if (gMtl.texTracker) {
@@ -1637,6 +1866,8 @@ bool rhi_metal_fbread(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t* 
 
 void rhi_metal_fill_rect(uint32_t color, uint16_t x, uint16_t y, uint16_t w, uint16_t h) {
     if (!gMtl.open || !w || !h) return;
+
+    FlushPendingBatchesIfVramOverlap(x, y, w, h);
 
     const uint16_t r5 = (color >> 3) & 0x1Fu;
     const uint16_t g5 = (color >> 11) & 0x1Fu;
@@ -1710,37 +1941,10 @@ void rhi_metal_copy_rect(uint16_t src_x, uint16_t src_y, uint16_t dst_x, uint16_
     gMtl.frameVramCopies++;
     gMtl.frameMutated = true;
 
-    // 1. Keep 1x UMA shared VRAM coherent (safe overlap copy via temporary row buffer)
-    if (gMtl.vramCpuPtr) {
-        std::vector<uint16_t> tmp(size_t(w) * size_t(h));
-        for (uint32_t dy = 0; dy < h; ++dy) {
-            const uint32_t sy = (src_y + dy) & 511u;
-            for (uint32_t dx = 0; dx < w; ++dx) {
-                tmp[dy * w + dx] = gMtl.vramCpuPtr[sy * kVramW + ((src_x + dx) & 1023u)];
-            }
-        }
-        for (uint32_t dy = 0; dy < h; ++dy) {
-            const uint32_t ry = (dst_y + dy) & 511u;
-            for (uint32_t dx = 0; dx < w; ++dx) {
-                const uint32_t rx = (dst_x + dx) & 1023u;
-                if (mask_test && (gMtl.vramCpuPtr[ry * kVramW + rx] & 0x8000u)) continue;
-                uint16_t px = tmp[dy * w + dx];
-                if (set_mask) px |= 0x8000u;
-                gMtl.vramCpuPtr[ry * kVramW + rx] = px;
-            }
-        }
-        gMtl.vramUploadedThisFrame = true;
-        InvalidateClutRect(dst_x, dst_y, w, h);
-    }
+    FlushPendingBatchesIfVramOverlap(dst_x, dst_y, w, h);
 
-#ifdef TEXTURE_DUMPING_ENABLED
-    if (gMtl.texTracker) {
-        texture_tracker_blit(gMtl.texTracker, make_rect(dst_x, dst_y, w, h), make_rect(src_x, src_y, w, h));
-    }
-#endif
-
-    // 2. Lot 27 optimization: fast hardware MTLBlitCommandEncoder high-res -> high-res
-    //    copy when both source and destination reside in disjoint active surfaces!
+    // Fast hardware MTLBlitCommandEncoder high-res -> high-res copy when disjoint
+    bool didHiResBlit = false;
     if (!mask_test && !set_mask) {
         int sIdx = FindSurfaceContainingRect(src_x, src_y, w, h);
         int dIdx = FindSurfaceContainingRect(dst_x, dst_y, w, h);
@@ -1770,10 +1974,50 @@ void rhi_metal_copy_rect(uint16_t src_x, uint16_t src_y, uint16_t dst_x, uint16_
                     [cmd commit];
                     ds.pendingClear = false;
                     ds.hiResDirtyForCpu = true;
+                    didHiResBlit = true;
                 }
             }
         }
     }
+
+    // If source came from a rendered high-res surface and we didn't blit directly,
+    // resolve source region back to 16-bit VRAM before copying.
+    if (!didHiResBlit) {
+        ResolveHiResToVram16(src_x, src_y, w, h);
+    }
+
+    // Keep 1x UMA shared VRAM coherent (safe overlap copy via temporary row buffer)
+    if (gMtl.vramCpuPtr) {
+        std::vector<uint16_t> tmp(size_t(w) * size_t(h));
+        for (uint32_t dy = 0; dy < h; ++dy) {
+            const uint32_t sy = (src_y + dy) & 511u;
+            for (uint32_t dx = 0; dx < w; ++dx) {
+                tmp[dy * w + dx] = gMtl.vramCpuPtr[sy * kVramW + ((src_x + dx) & 1023u)];
+            }
+        }
+        for (uint32_t dy = 0; dy < h; ++dy) {
+            const uint32_t ry = (dst_y + dy) & 511u;
+            for (uint32_t dx = 0; dx < w; ++dx) {
+                const uint32_t rx = (dst_x + dx) & 1023u;
+                if (mask_test && (gMtl.vramCpuPtr[ry * kVramW + rx] & 0x8000u)) continue;
+                uint16_t px = tmp[dy * w + dx];
+                if (set_mask) px |= 0x8000u;
+                gMtl.vramCpuPtr[ry * kVramW + rx] = px;
+            }
+        }
+        gMtl.vramUploadedThisFrame = true;
+        InvalidateClutRect(dst_x, dst_y, w, h);
+    }
+
+    if (!didHiResBlit) {
+        BlitVram16RectToOverlappingSurfaces(dst_x, dst_y, w, h, mask_test, set_mask);
+    }
+
+#ifdef TEXTURE_DUMPING_ENABLED
+    if (gMtl.texTracker) {
+        texture_tracker_blit(gMtl.texTracker, make_rect(dst_x, dst_y, w, h), make_rect(src_x, src_y, w, h));
+    }
+#endif
 }
 
 void rhi_metal_finalize_frame(const void* fb, unsigned width, unsigned height, unsigned pitch) {
@@ -1829,8 +2073,22 @@ void rhi_metal_finalize_frame(const void* fb, unsigned width, unsigned height, u
     // 1. Encode all coalesced PS1 GPU render batches on Apple Silicon TBDR
     EncodeBatchesToCommandBuffer(cmd);
 
+    // Ensure a full-surface GP0(02h) clear is applied even on frames with zero polygons on top
+    if (dispSurfIdx >= 0 && gMtl.surfaces[dispSurfIdx].pendingClear && gMtl.surfaces[dispSurfIdx].colorTex) {
+        auto& ds = gMtl.surfaces[dispSurfIdx];
+        MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
+        rp.colorAttachments[0].texture = ds.colorTex;
+        rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+        rp.colorAttachments[0].clearColor = ds.clearColor;
+        rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+        id<MTLRenderCommandEncoder> ce = [cmd renderCommandEncoderWithDescriptor:rp];
+        [ce endEncoding];
+        ds.pendingClear = false;
+        gMtl.frameRenderPasses++;
+    }
+
     // 2. Compose PS1 scanout (15bpp High-Res OR 24bpp MDEC + Bob/Weave + Adaptive Smooth)
-    if (gMtl.scanoutComposePso && gMtl.scanoutTex) {
+    if (gMtl.displayEnabled && gMtl.scanoutComposePso && gMtl.scanoutTex) {
         PSXVramOpParams sp{};
         sp.src_rect = { gMtl.dispVramX, gMtl.dispVramY, dispW, dispH };
         bool hasHiRes = (dispSurfIdx >= 0 && gMtl.surfaces[dispSurfIdx].colorTex != nil);
@@ -1862,6 +2120,7 @@ void rhi_metal_finalize_frame(const void* fb, unsigned width, unsigned height, u
     pIn.sourceTexture = gMtl.scanoutTex;
     pIn.srcWidth = outW;
     pIn.srcHeight = outH;
+    pIn.blankDisplay = !gMtl.displayEnabled;
     pIn.contentAspect = (gMtl.cfg.widescreen_hack != 0) ? (16.0f / 9.0f) : (4.0f / 3.0f);
     pIn.isDuplicateFrame = !gMtl.frameMutated;
     pIn.is24bppFmv = gMtl.disp24bpp;
@@ -1870,7 +2129,7 @@ void rhi_metal_finalize_frame(const void* fb, unsigned width, unsigned height, u
     pIn.frameIndex = (uint32_t)gMtl.frameCounter;
 
     BeetleMetal::PresentStats pStats{};
-    if (gMtl.presenter && gMtl.displayEnabled) {
+    if (gMtl.presenter) {
         gMtl.presenter->Present(cmd, gMtl.queue, pIn, gMtl.lastGpuMs.load(std::memory_order_relaxed), pStats);
     }
 
@@ -1942,6 +2201,7 @@ void rhi_metal_host_apply_config(const NeoBeetleMetalGraphicsConfig* cfg) {
     {
         std::lock_guard<std::mutex> lock(gMtl.configMutex);
         gMtl.cfg = *cfg;
+        gMtl.configApplied = true;
     }
     rhi_metal_refresh_variables();
 }

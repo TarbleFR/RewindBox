@@ -85,6 +85,9 @@ void MetalPresenter::SetMainLayer(CAMetalLayer* layer, uint32_t width, uint32_t 
         mainLayer_.device = device_;
         mainLayer_.maximumDrawableCount = 3;
         mainLayer_.framebufferOnly = YES;
+        if (mainLayer_.drawableSize.width <= 0 || mainLayer_.drawableSize.height <= 0) {
+            mainLayer_.drawableSize = CGSizeMake(surfaceW_, surfaceH_);
+        }
         ConfigureLayerPixelFormat(mainLayer_, cfg_.hdr_enabled != 0);
     }
 }
@@ -409,7 +412,8 @@ void MetalPresenter::Present(id<MTLCommandBuffer> cmd,
                              double lastGpuMs,
                              PresentStats& outStats) {
     outStats = PresentStats{};
-    if (!mainLayer_ || !input.sourceTexture || !cmd) return;
+    if (!mainLayer_ || !cmd) return;
+    if (!input.blankDisplay && !input.sourceTexture) return;
 
     const CGSize ds = mainLayer_.drawableSize;
     const uint32_t drawW = std::max(1u, static_cast<uint32_t>(ds.width > 0 ? ds.width : surfaceW_));
@@ -417,6 +421,26 @@ void MetalPresenter::Present(id<MTLCommandBuffer> cmd,
     outStats.outputWidth = drawW;
     outStats.outputHeight = drawH;
     outStats.hdrActive = (cfg_.hdr_enabled != 0);
+
+    if (input.blankDisplay) {
+        std::strncpy(outStats.fiStatus, "off", sizeof(outStats.fiStatus) - 1);
+        auto clearLayer = [&](CAMetalLayer* layer) {
+            if (!layer) return;
+            id<CAMetalDrawable> drawable = [layer nextDrawable];
+            if (!drawable || !drawable.texture) return;
+            MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
+            rp.colorAttachments[0].texture = drawable.texture;
+            rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+            rp.colorAttachments[0].clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 1.0);
+            rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+            id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:rp];
+            [enc endEncoding];
+            [cmd presentDrawable:drawable];
+        };
+        clearLayer(mainLayer_);
+        if (externalLayer_) clearLayer(externalLayer_);
+        return;
+    }
 
     const MTLPixelFormat workFmt = (cfg_.hdr_enabled != 0) ? MTLPixelFormatRGBA16Float : MTLPixelFormatBGRA8Unorm;
     const bool wantMetalFx = (cfg_.metalfx_spatial != 0 && (drawW > input.srcWidth || drawH > input.srcHeight));
