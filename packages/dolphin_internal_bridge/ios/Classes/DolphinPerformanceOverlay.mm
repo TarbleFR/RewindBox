@@ -139,7 +139,12 @@ bool ReadMetric(NSDictionary* snapshot, NSString* key, double* value) {
     NSUInteger latest = (_sampleStart + _sampleCount - 1) % DOLPerformanceCapacity;
     if (timestamp <= _samples[latest].timestampMs) return;
   }
-  self.ratesLabel.text = [NSString stringWithFormat:@"FPS %.1f · VPS %.1f · %.0f%%", fps, vps, speed];
+  double presentedFps = 0;
+  const BOOL frameGenActive = [snapshot[@"metalFxFrameGenActive"] boolValue] &&
+      ReadMetric(snapshot, @"presentedFps", &presentedFps) && presentedFps > 0;
+  self.ratesLabel.text = frameGenActive
+      ? [NSString stringWithFormat:@"FPS %.1f → %.1f · VPS %.1f · %.0f%%", fps, presentedFps, vps, speed]
+      : [NSString stringWithFormat:@"FPS %.1f · VPS %.1f · %.0f%%", fps, vps, speed];
   self.frameTimeLabel.text = average > 0 ?
       [NSString stringWithFormat:@"%@: %.1f ± %.1f ms",
           [self label:@"frameTime" fallback:@"Frame time"], average, deviation] :

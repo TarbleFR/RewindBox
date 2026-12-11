@@ -14,6 +14,7 @@
 #include "DOLShaderLabels.h"
 #include "DolphinPhoneShakePreferences.h"
 #import "DOLNetPlayIcon.h"
+#include "DOLMetalFXCapabilities.h"
 
 typedef NS_ENUM(NSInteger, DOLMenuPage) {
   DOLMenuRoot, DOLMenuGraphics, DOLMenuHacks, DOLMenuCheats, DOLMenuControls = 5, DOLMenuChoices, DOLMenuDevices, DOLMenuInputs, DOLMenuConsole, DOLMenuSaveStates, DOLMenuLoadStates, DOLMenuRecording,
@@ -511,6 +512,9 @@ static void DOLMenuOnMain(dispatch_block_t block) {
   child.setNetPlayButtonHidden = self.setNetPlayButtonHidden;
   child.makeTranslationSettings = self.makeTranslationSettings;
   child.readTranslationSummary = self.readTranslationSummary;
+  child.metalFXSpatialAvailable = self.metalFXSpatialAvailable;
+  child.metalFXFrameGenAvailable = self.metalFXFrameGenAvailable;
+  child.proMotion120HzAvailable = self.proMotion120HzAvailable;
   child.readStates = self.readStates;
   child.performStateOperation = self.performStateOperation;
   child.readCheats = self.readCheats;
@@ -527,7 +531,20 @@ static void DOLMenuOnMain(dispatch_block_t block) {
   return child;
 }
 
+- (BOOL)isMetalFXSpatialAvailable {
+  return self.metalFXSpatialAvailable ? self.metalFXSpatialAvailable.boolValue : DOLMetalFXSpatialSupported();
+}
+
+- (BOOL)isMetalFXFrameGenAvailable {
+  return self.metalFXFrameGenAvailable ? self.metalFXFrameGenAvailable.boolValue : DOLMetalFXFrameGenSupported();
+}
+
+- (BOOL)isProMotion120HzAvailable {
+  return self.proMotion120HzAvailable ? self.proMotion120HzAvailable.boolValue : DOLDisplaySupportsProMotion120Hz(self.view);
+}
+
 - (NSInteger)numberOfSectionsInTableView:(UITableView*)tableView {
+  if (self.page == DOLMenuGraphics) return self.snapshot ? 2 : 1;
   if (self.page != DOLMenuControls) return 1;
   return [self bindingsSection] + 1;
 }
@@ -541,7 +558,10 @@ static void DOLMenuOnMain(dispatch_block_t block) {
     case DOLMenuSaveStates:
     case DOLMenuLoadStates: return [self.snapshot[@"slots"] count];
     case DOLMenuConsole: return self.snapshot ? 2 : 0;
-    case DOLMenuGraphics: return self.snapshot ? 4 + (self.openDisplaySettings?1:0) + (self.openShaderSettings?1:0) + (self.openTextureSettings?1:0) : 0;
+    case DOLMenuGraphics:
+      if (!self.snapshot) return 0;
+      if (section == 1) return 2;
+      return 4 + (self.openDisplaySettings?1:0) + (self.openShaderSettings?1:0) + (self.openTextureSettings?1:0);
     case DOLMenuHacks: return self.snapshot ? 8 : 0;
     case DOLMenuCheats:
       return self.cheatsSnapshot ? 5 +
@@ -559,12 +579,15 @@ static void DOLMenuOnMain(dispatch_block_t block) {
 }
 
 - (NSString*)tableView:(UITableView*)tableView titleForHeaderInSection:(NSInteger)section {
+  if (self.page == DOLMenuGraphics && section == 1) return DOLMetalFXText(@"section", self.labels[@"__locale"]);
   if (self.page == DOLMenuControls && section == [self bindingsSection]) return [self text:@"bindings"];
   return nil;
 }
 
 - (NSString*)tableView:(UITableView*)tableView titleForFooterInSection:(NSInteger)section {
-  if (self.page == DOLMenuGraphics) return [self text:@"graphicsHelp"];
+  if (self.page == DOLMenuGraphics) {
+    return section == 1 ? DOLMetalFXText(@"help", self.labels[@"__locale"]) : [self text:@"graphicsHelp"];
+  }
   if (self.page == DOLMenuHacks) return [self text:@"hacksHelp"];
   if (self.page == DOLMenuCheats) {
     NSString* help=[NSString stringWithFormat:@"%@\n%@",NeoCheatText(@"helpExact",self.labels[@"__locale"]),NeoCheatText(@"helpDelete",self.labels[@"__locale"])];
@@ -795,6 +818,34 @@ static void DOLMenuOnMain(dispatch_block_t block) {
       cell.detailTextLabel.text = [self text:@"restartRequired"];
     }
   } else if (self.page == DOLMenuGraphics) {
+    if (indexPath.section == 1) {
+      NSString* locale = self.labels[@"__locale"] ?: @"en";
+      const BOOL isFrameGen = (row == 1);
+      NSString* key = isFrameGen ? @"metalFxFrameGen" : @"metalFxUpscaling";
+      const BOOL supported = isFrameGen ? [self isMetalFXFrameGenAvailable] : [self isMetalFXSpatialAvailable];
+      NSDictionary* gfx = [self.snapshot[@"graphics"] isKindOfClass:NSDictionary.class] ? self.snapshot[@"graphics"] : nil;
+      const BOOL enabled = supported && [gfx[key] boolValue];
+      cell.textLabel.text = DOLMetalFXText(isFrameGen ? @"frameGenTitle" : @"spatialTitle", locale);
+      cell.accessibilityIdentifier = isFrameGen ? @"dolphin.graphics.metalFxFrameGen" : @"dolphin.graphics.metalFxSpatial";
+      if (supported) {
+        NSString* onLabel = self.labels[@"on"] ?: DOLPacingText(@"on", locale);
+        NSString* offLabel = self.labels[@"off"] ?: DOLPacingText(@"off", locale);
+        NSString* stateText = (isFrameGen && enabled && [self isProMotion120HzAvailable])
+            ? DOLMetalFXText(@"frameGenOn120Hz", locale)
+            : (enabled ? onLabel : offLabel);
+        NSString* descText = DOLMetalFXText(isFrameGen ? @"frameGenDetail" : @"spatialDetail", locale);
+        cell.detailTextLabel.text = [NSString stringWithFormat:@"%@ · %@", stateText, descText];
+      } else {
+        NSString* reasonKey = (isFrameGen && self.metalFXFrameGenAvailable == nil && DOLMetalFXFrameGenRequiresNewerOS())
+            ? @"requiresIOS26" : @"unavailable";
+        cell.detailTextLabel.text = DOLMetalFXText(reasonKey, locale);
+        cell.textLabel.textColor = UIColor.secondaryLabelColor;
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        cell.accessoryType = UITableViewCellAccessoryNone;
+        cell.accessibilityTraits |= UIAccessibilityTraitNotEnabled;
+      }
+      return cell;
+    }
     if(row==4+(self.openDisplaySettings?1:0)+(self.openShaderSettings?1:0) && self.openTextureSettings){
       cell.textLabel.text=DOLTextureText(@"title",self.labels[@"__locale"]?:@"en");
       cell.detailTextLabel.text=@"PNG · DDS";cell.accessibilityIdentifier=@"dolphinHDTexturesFromMenu";return cell;
@@ -1049,6 +1100,28 @@ static void DOLMenuOnMain(dispatch_block_t block) {
     child.choices = choices;
     [self.navigationController pushViewController:child animated:YES];
   } else if (self.page == DOLMenuGraphics) {
+    if (indexPath.section == 1) {
+      NSString* locale = self.labels[@"__locale"] ?: @"en";
+      const BOOL isFrameGen = (row == 1);
+      const BOOL supported = isFrameGen ? [self isMetalFXFrameGenAvailable] : [self isMetalFXSpatialAvailable];
+      if (!supported) return;
+      NSString* key = isFrameGen ? @"metalFxFrameGen" : @"metalFxUpscaling";
+      NSDictionary* gfx = [self.snapshot[@"graphics"] isKindOfClass:NSDictionary.class] ? self.snapshot[@"graphics"] : nil;
+      const BOOL enabled = [gfx[key] boolValue];
+      NSString* onLabel = (isFrameGen && [self isProMotion120HzAvailable])
+          ? DOLMetalFXText(@"frameGenOn120Hz", locale)
+          : (self.labels[@"on"] ?: DOLPacingText(@"on", locale));
+      NSString* offLabel = self.labels[@"off"] ?: DOLPacingText(@"off", locale);
+      DolphinSessionMenu* child = [self child:DOLMenuChoices title:DOLMetalFXText(isFrameGen ? @"frameGenTitle" : @"spatialTitle", locale)];
+      child.choices = @[
+        @{@"title": offLabel, @"selected": @(!enabled),
+          @"request": @{@"kind": @"graphics", @"key": key, @"value": @0}},
+        @{@"title": onLabel, @"selected": @(enabled),
+          @"request": @{@"kind": @"graphics", @"key": key, @"value": @1}},
+      ];
+      [self.navigationController pushViewController:child animated:YES];
+      return;
+    }
     if(row==4+(self.openDisplaySettings?1:0)+(self.openShaderSettings?1:0) && self.openTextureSettings){self.openTextureSettings();return;}
     if(row==4 && self.openDisplaySettings){self.openDisplaySettings();return;}
     if(row==4+(self.openDisplaySettings?1:0) && self.openShaderSettings){self.openShaderSettings();return;}

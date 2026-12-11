@@ -14,6 +14,7 @@ from rewind608_producers import DOLPHIN_EXPORTS, member_hashes, save
 from verify_ipa import macho
 
 ROOT = retained.ROOT
+PIN_PATH = 'build-utils/dolphin/core-pin.json'
 WORKFLOW = '.github/workflows/achievement-translation-dolphin.yml'
 JOB = 'Build Dolphin Core arm64'
 STEPS = ('Patch and compile Dolphin Core', 'Materialize and validate Dolphin framework', 'Upload Dolphin Core')
@@ -21,6 +22,28 @@ IMAGE = 'Frameworks/DolphinCore.framework/DolphinCore'
 INPUTS = ('build-utils/patch_dolphin_internal_core_v2.py', 'packages/dolphin_internal_bridge/core/')
 HISTORICAL_INPUTS = ('build-utils/patch_dolphin_internal_core_v2.py', 'build-utils/dolphin_wiimmfi.py',
                      'packages/dolphin_internal_bridge/core/')
+
+
+def load_pin(path=None):
+    pin_file = Path(path) if path else ROOT / PIN_PATH
+    pin = json.loads(pin_file.read_bytes())
+    retained.require(pin.get('status') == 'verified' and pin.get('component') == 'dolphin' and
+                     pin.get('image') == IMAGE and tuple(pin.get('inputs', ())) == INPUTS,
+                     'Invalid Dolphin Core pin file')
+    return pin
+
+
+def manifest_component(mode='replace', path=None):
+    pin = load_pin(path)
+    return {
+        'mode': mode,
+        'image': pin['image'],
+        'inputs': list(pin['inputs']),
+        'legalFolder': pin['legalFolder'],
+        'upstreamRevision': pin['upstreamRevision'],
+        'payloadFingerprint': pin['payloadFingerprint'],
+        'origin': dict(pin['origin']),
+    }
 NETPLAY_EXPORTS = frozenset({
     '_neostation_dolphin_netplay_abi',
     '_neostation_dolphin_netplay_version',

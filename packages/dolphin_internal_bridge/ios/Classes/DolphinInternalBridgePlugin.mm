@@ -11,6 +11,8 @@
 #include <cmath>
 #include "NeoUnifiedNativeImport.h"
 #import "DolphinFramePacing.h"
+#import "RBLiveDiagnosticJournal.h"
+#include "DOLMetalFXCapabilities.h"
 #include "DolphinDisplayTrial.h"
 #include "DOLShaderStore.h"
 #include "DOLTextureSettings.h"
@@ -117,6 +119,27 @@ static NSDictionary* DOLReadAchievementState(void) {
   free(text);
   id decoded = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
   return [decoded isKindOfClass:NSDictionary.class] ? decoded : nil;
+}
+
+static NSDictionary<NSString*, NSString*>* DOLBundledCoreIdentity(void) {
+  static NSDictionary<NSString*, NSString*>* identity = nil;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    NSString* commit = @"unknown";
+    NSString* sha256 = @"unknown";
+    NSString* path = [NSBundle.mainBundle.resourcePath
+        stringByAppendingPathComponent:@"Legal/Dolphin/identity.json"];
+    NSData* data = path.length ? [NSData dataWithContentsOfFile:path] : nil;
+    id decoded = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+    if ([decoded isKindOfClass:NSDictionary.class]) {
+      if ([decoded[@"host_commit"] isKindOfClass:NSString.class] && [decoded[@"host_commit"] length])
+        commit = decoded[@"host_commit"];
+      if ([decoded[@"sha256"] isKindOfClass:NSString.class] && [decoded[@"sha256"] length])
+        sha256 = decoded[@"sha256"];
+    }
+    identity = @{@"commit": commit, @"sha256": sha256};
+  });
+  return identity;
 }
 
 // Optional NetPlay ABI symbols resolved via dlsym so older cores or isolated
@@ -1780,6 +1803,21 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
       }
     }
     self.activeDisplayProfile=DOLFrameProfile();
+    if (DOLRestoreDisplayTrial(userDirectory)) {
+      NSArray* clearedLegacyKeys = @[];
+      const BOOL normalized = DOLNormalizeModernMetalDefaults(userDirectory, &clearedLegacyKeys);
+      NSDictionary<NSString*, NSString*>* coreIdentity = DOLBundledCoreIdentity();
+      DOLAppendJSONLog(logPath, @"metal.modern_defaults",
+                       @"Modernized native Metal backend defaults checked before boot.",
+                       @{
+                         @"normalized": @(normalized),
+                         @"clearedLegacyKeys": clearedLegacyKeys ?: @[],
+                         @"metalFxSpatialSupported": @(DOLMetalFXSpatialSupported()),
+                         @"metalFxFrameGenSupported": @(DOLMetalFXFrameGenSupported()),
+                         @"dolphinCoreCommit": coreIdentity[@"commit"] ?: @"unknown",
+                         @"dolphinCoreSha256": coreIdentity[@"sha256"] ?: @"unknown",
+                       });
+    }
     if(!DOLBeginDisplayTrial(userDirectory,self.activeDisplayGameId,self.activeDisplayProfile)) {
       fail(@"display.trial_config_failed",@"Could not safely stage or restore the reversible Dolphin display trial.");
       return [self finishFailedLaunch:state];
@@ -1915,6 +1953,8 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
       controller.framePacing.locale = self.menuLabels[@"__locale"] ?: @"en";
       controller.framePacing.activeProfile = self.activeDisplayProfile;
       controller.framePacing.gameId = self.activeDisplayGameId;
+      controller.framePacing.frameGenerationEnabled =
+          DOLMetalFXFrameGenSupported() && DOLReadSavedMetalFXFrameGen(self.activeUserDirectory);
       // Build 450: Display › Post-processing effect. The page lives with the
       // shader kit and is created by name, so the launch path links neither.
       NSString* shaderUser = self.activeUserDirectory ?: @"";
@@ -2391,6 +2431,14 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
               for (NSDictionary* item in snapshot[@"extensions"])
                 if ([item[@"selected"] boolValue]) [owner.touchOverlay updateExtension:item[@"name"]];
             }
+            if ([snapshot[@"graphics"] isKindOfClass:NSDictionary.class]) {
+              const BOOL fgEnabled = DOLMetalFXFrameGenSupported() &&
+                  [snapshot[@"graphics"][@"metalFxFrameGen"] boolValue];
+              if (owner.framePacing.frameGenerationEnabled != fgEnabled) {
+                owner.framePacing.frameGenerationEnabled = fgEnabled;
+                [owner.framePacing refreshPreference];
+              }
+            }
             completion(snapshot);
           });
           }
@@ -2434,6 +2482,12 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
               @"Invalid Dolphin settings request rejected safely.", nil);
           dispatch_async(dispatch_get_main_queue(), ^{
             if (!bridge.stopInProgress && bridge.dolphinController == owner) {
+              if (success && [request[@"kind"] isEqual:@"graphics"] &&
+                  [request[@"key"] isEqual:@"metalFxFrameGen"]) {
+                owner.framePacing.frameGenerationEnabled =
+                    DOLMetalFXFrameGenSupported() && ([request[@"value"] integerValue] != 0);
+                [owner.framePacing refreshPreference];
+              }
               [owner markControllersChanged];
               completion(success);
             }
@@ -2806,16 +2860,50 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
             // a just-started shake or perform another settings snapshot.
             if (controllersChanged) [owner.touchOverlay refreshPhoneShakeRouting];
           }
-          if(performance && !strongSelf.sessionMenu && !strongSelf.menuOpening)
+          NSDictionary* pacingSummary = nil;
+          if (performance && !strongSelf.sessionMenu && !strongSelf.menuOpening) {
             [owner.framePacing appendPerformance:performance inputMs:inputMs refreshed:refreshInput];
+            // Reuse the existing 2 Hz sample (no extra timer or GPU readback).
+            // Persist full comparable metrics for LiveDebug with real embedded
+            // DolphinCore commit provenance.
+            NSString* path = strongSelf.activeLogPath;
+            if (path.length && owner.framePacing.traceEnabled) {
+              pacingSummary = owner.framePacing.summary;
+              NSDictionary<NSString*, NSString*>* coreIdentity = DOLBundledCoreIdentity();
+              NSMutableDictionary* row = [performance mutableCopy];
+              for (NSString* metricKey in @[
+                  @"worstFrameTimeMs", @"frameSampleTotal", @"slowSampleTotal",
+                  @"verySlowSampleTotal", @"slowFrameThresholdMs", @"verySlowFrameThresholdMs",
+                  @"frameTimeP50Ms", @"frameTimeP95Ms", @"frameTimeP99Ms",
+                  @"memoryFootprintMB", @"requestedHz", @"frameGenerationEnabled"]) {
+                if (pacingSummary[metricKey]) row[metricKey] = pacingSummary[metricKey];
+              }
+              row[@"displayLinkHz"] = pacingSummary[@"displayLinkCallbackHz"] ?: @0;
+              row[@"displayProfile"] = @(owner.framePacing.activeProfile);
+              row[@"thermalState"] = @(NSProcessInfo.processInfo.thermalState);
+              row[@"gameId"] = owner.framePacing.gameId ?: @"";
+              row[@"session"] = path.lastPathComponent;
+              row[@"inputRefreshMs"] = @(inputMs);
+              row[@"inputRefreshed"] = @(refreshInput);
+              row[@"dolphinCoreCommit"] = coreIdentity[@"commit"] ?: @"unknown";
+              row[@"dolphinCoreSha256"] = coreIdentity[@"sha256"] ?: @"unknown";
+              RBLiveDiagnosticAppend(path.stringByDeletingLastPathComponent,
+                  @"Dolphin-performance.jsonl", @"Dolphin", @"performance.sample", row);
+            }
+          }
           if (performance && owner.showingPerformance && owner.performanceGeneration == performanceGeneration &&
               !strongSelf.sessionMenu && !strongSelf.menuOpening) {
             // Build 442: the overlay also shows the worst sampled frame, the
             // thermal state and the memory footprint of this session.
+            if (!pacingSummary) pacingSummary = owner.framePacing.summary;
             NSMutableDictionary* enriched = [performance mutableCopy];
-            [enriched addEntriesFromDictionary:[owner.framePacing frameTimeSummary]];
+            for (NSString* metricKey in @[
+                @"worstFrameTimeMs", @"frameSampleTotal", @"slowSampleTotal",
+                @"verySlowSampleTotal", @"slowFrameThresholdMs", @"verySlowFrameThresholdMs",
+                @"frameTimeP50Ms", @"frameTimeP95Ms", @"frameTimeP99Ms", @"memoryFootprintMB"]) {
+              if (pacingSummary[metricKey]) enriched[metricKey] = pacingSummary[metricKey];
+            }
             enriched[@"thermalState"] = @(NSProcessInfo.processInfo.thermalState);
-            enriched[@"memoryFootprintMB"] = owner.framePacing.summary[@"memoryFootprintMB"] ?: @0;
             [owner.performanceOverlay appendSnapshot:enriched];
           }
         });
