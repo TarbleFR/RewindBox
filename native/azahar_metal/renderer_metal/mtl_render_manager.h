@@ -23,6 +23,12 @@ class Scheduler;
 class Framebuffer;
 class Surface;
 
+struct StencilPlan {
+    bool virtual_plane{false};
+    bool store{true};
+    u8 value{0};
+};
+
 class RenderManager {
 public:
     explicit RenderManager(const Instance& instance, Scheduler& scheduler);
@@ -32,8 +38,8 @@ public:
     RenderManager& operator=(const RenderManager&) = delete;
 
     /// Begins or continues an active render pass on `framebuffer`.
-    void BeginRendering(const Framebuffer* framebuffer, Common::Rectangle<u32> draw_rect,
-                        bool shadow_rendering = false);
+    void BeginRendering(const Framebuffer* framebuffer, Common::Rectangle<u32> render_rect,
+                        bool shadow_rendering = false, const StencilPlan& stencil_plan = {});
 
     /// Ends the active render command encoder, if any.
     void EndRendering();
@@ -44,8 +50,17 @@ public:
     /// Records a draw call on the active render pass (for LiveDebug metrics).
     void NoteDrawCall() noexcept { ++pass_draws; }
 
+    /// Tracks how many Present boundaries the currently open pass has spanned.
+    u32 KeptOpenFrames() const noexcept { return kept_open_frames; }
+    void NoteKeptOpenFrame() noexcept { ++kept_open_frames; }
+
     /// Returns true if `surface` is currently bound as an attachment in the open render pass.
     bool UsesSurface(const Surface* surface) const noexcept;
+
+#ifdef __OBJC__
+    /// Returns true if `tex` is bound as color or depth attachment of the open render pass.
+    bool UsesTexture(id<MTLTexture> tex) const noexcept;
+#endif
 
     /// Active render pass target dimensions (in pixels, at active mip level).
     u32 CurrentWidth() const noexcept { return current_width; }
@@ -86,7 +101,9 @@ private:
     u32 current_width{1};
     u32 current_height{1};
     bool current_shadow_pass{false};
+    bool current_stencil_stored{true};
     u32 pass_draws{0};
+    u32 kept_open_frames{0};
     u64 pass_generation{0};
 };
 

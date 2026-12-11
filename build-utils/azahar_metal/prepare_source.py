@@ -31,7 +31,11 @@ NATIVE_DIR = ROOT / 'native' / 'azahar_metal'
 REWINDBOX_JIT_PATCH = ROOT / 'native' / 'azahar' / 'rewindbox-jit.patch'
 
 # Backend-independent optimization hunks reused from RewindBox's validated Azahar iOS patch:
-# dual-mapped W^X Oaknut/Dynarmic ARM64 JIT, FastDispatch table, FastInterp, Audio HLE, RightEyeDisabler, PICA.
+# dual-mapped W^X Oaknut/Dynarmic ARM64 JIT, FastDispatch table, FastInterp, Audio HLE,
+# RightEyeDisabler, PICA, RasterizerCache (RT retention, bounded 96 MiB recycling, O(1) caches,
+# 2-rect Morton wrap copy, full-level fill), RasterizerAccelerated (assign_if_changed, CPU
+# pre-normalized directional lights, vertex depth_map), and Shader Config/Uniforms (TEV constant
+# folding, backward liveness, LodFreeUnits, dirty-bitmask VSPicaUniformData).
 ALLOWED_PATCH_PREFIXES = (
     'externals/dynarmic/',
     'externals/oaknut/',
@@ -42,7 +46,12 @@ ALLOWED_PATCH_PREFIXES = (
     'src/video_core/gpu.cpp',
     'src/video_core/right_eye_disabler.',
     'src/video_core/pica/',
+    'src/video_core/rasterizer_accelerated.',
+    'src/video_core/rasterizer_cache/',
     'src/video_core/rasterizer_interface.h',
+    'src/video_core/shader/generator/profile.h',
+    'src/video_core/shader/generator/pica_fs_config.',
+    'src/video_core/shader/generator/shader_uniforms.',
     'src/video_core/shader/shader_jit',
 )
 

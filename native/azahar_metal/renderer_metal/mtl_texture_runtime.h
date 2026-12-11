@@ -8,8 +8,11 @@
 #pragma once
 
 #include <array>
+#include <memory>
+#include <optional>
 #include <span>
 #include <string_view>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -94,12 +97,16 @@ public:
     RenderManager& GetRenderpassCache() noexcept { return renderpass_cache; }
     BlitHelper& GetBlitHelper() noexcept { return blit_helper; }
 
+    bool HasDebuggingToolAttached() const noexcept { return false; }
+    void NoteRetainedSurface() noexcept {}
+
     bool SupportsCustomFormat(VideoCore::CustomPixelFormat pixel_format) const {
         return instance.GetTraits(pixel_format).transfer_support;
     }
 
     u64 GetResourceTick();
     u64 GetResourceFreeTick();
+    u64 GetResourceRecycleTick() { return GetResourceFreeTick(); }
     void Finish();
 
     VideoCore::StagingData FindStaging(u32 size, bool upload);
@@ -115,10 +122,35 @@ public:
     void GenerateMipmaps(Surface& surface);
     bool NeedsConversion(const Surface& surface) const;
 
+    /// Series 13: learned async pre-staging for small D24S8 readbacks (<= 64x64, e.g. sun/occlusion
+    /// probes) using a persistent 128 KiB (8 x 16 KiB) shared unified-memory ring buffer.
+    struct PreStagedDepth {
+        bool valid{false};
+        bool consumed{false};
+        u32 slot{0};
+        u32 byte_size{0};
+        u32 width{0};
+        u32 height{0};
+        u64 tick{0};
+        bool patch_virtual_stencil{false};
+        u8 virtual_stencil_val{0};
+    };
+
+    static constexpr u32 PRE_STAGE_SLOTS = 8;
+    static constexpr u32 PRE_STAGE_SLOT_SIZE = 16384;
+
+    [[nodiscard]] bool CanPreStageD24S8(const Surface& dest) const noexcept;
+    void LearnD24S8Readback(PAddr addr, bool needs_early_flush) noexcept;
+
+    /// Apple GPU lossless compression hint: RGBA8 render targets only enable ShaderWrite +
+    /// PixelFormatView when a surface actually needs R32 atomic shadow storage or compute write.
+    void NoteShaderStorage(PAddr addr, u32 width, u32 height);
+    [[nodiscard]] bool WantsShaderStorage(PAddr addr, u32 width, u32 height) const;
+
+    /// Retained for host API compatibility; persistent cache depth surfaces always use
+    /// MTLStorageModePrivate to preserve depth across resumed passes and D24S8 readbacks.
     void SetMemorylessDepthEnabled(bool enabled) noexcept { memoryless_depth_enabled = enabled; }
-    bool IsMemorylessDepthEnabled() const noexcept {
-        return memoryless_depth_enabled && instance.SupportsMemorylessTargets();
-    }
+    bool IsMemorylessDepthEnabled() const noexcept { return false; }
 
     /// Releases retired Metal textures whose GPU timeline tick has completed.
     void ReleaseRetired();
@@ -128,6 +160,15 @@ public:
 #endif
 
 private:
+    struct LearnedD24S8Readback {
+        PAddr addr{0};
+        bool needs_early_flush{false};
+    };
+
+    [[nodiscard]] LearnedD24S8Readback* FindLearnedD24S8(PAddr addr) noexcept;
+    [[nodiscard]] std::optional<u32> AcquirePreStageSlot(
+        u32 width, u32 height, const std::shared_ptr<PreStagedDepth>& state) noexcept;
+    bool RecordPreStageDepth(u32 slot, Surface& dest, const std::shared_ptr<PreStagedDepth>& state);
     void ClearTextureImmediate(Surface& surface, const VideoCore::TextureClear& clear);
 
     const Instance& instance;
@@ -136,7 +177,21 @@ private:
     BlitHelper blit_helper;
     StreamBuffer upload_buffer;
     StreamBuffer download_buffer;
-    bool memoryless_depth_enabled{true};
+    bool memoryless_depth_enabled{false};
+
+#ifdef __OBJC__
+    id<MTLBuffer> pre_stage_buffer{nil};
+#else
+    void* pre_stage_buffer{nullptr};
+#endif
+    u8* pre_stage_mapped{nullptr};
+    std::array<u64, PRE_STAGE_SLOTS> pre_stage_slot_ticks{};
+    std::array<std::weak_ptr<PreStagedDepth>, PRE_STAGE_SLOTS> pre_stage_slot_owners{};
+    u32 pre_stage_next_slot{0};
+    std::array<LearnedD24S8Readback, 16> learned_d24s8_readbacks{};
+    u32 learned_d24s8_count{0};
+    u32 learned_d24s8_next{0};
+    std::unordered_set<u64> storage_hints;
 
 #ifdef __OBJC__
     struct RetiredTexture {
@@ -182,6 +237,17 @@ public:
     /// and flushes any pending deferred clear before non-renderpass operations.
     void EnsureMaterialized();
 
+    /// Materializes a virtual stencil plane into the GPU texture without disturbing depth.
+    void EnsureStencilMaterialized();
+
+    /// Upgrades RGBA8 texture usage to include ShaderWrite + PixelFormatView on demand,
+    /// preserving Apple GPU lossless compression for ordinary color render targets.
+    bool EnsureShaderStorage(bool preserve_contents = true);
+
+    [[nodiscard]] bool CanRecycle() const noexcept;
+    void PrepareForRecycle() noexcept;
+    void ClearPreStagedDepth() noexcept;
+
 #ifdef __OBJC__
     id<MTLTexture> Texture(Type type = Type::Current) const noexcept {
         const Type idx = (type == Type::Current) ? current : type;
@@ -195,6 +261,7 @@ public:
     }
     id<MTLTexture> CopyImageView() noexcept;
     id<MTLTexture> StencilView() noexcept;
+    id<MTLTexture> RawStencilView() noexcept;
     id<MTLTexture> StorageView() noexcept;
     id<MTLTexture> CustomNormalView() const noexcept { return handles[Type::Custom].Texture(); }
 #endif
@@ -218,9 +285,18 @@ public:
     Type current{Type::Base};
     bool is_framebuffer{false};
     bool is_storage{false};
+    bool shader_storage{false};
     bool is_memoryless{false};
     bool has_pending_clear{false};
     VideoCore::ClearValue pending_clear_value{};
+    // Virtual stencil plane (TBDR bandwidth win without losing depth fidelity).
+    bool stencil_virtual{false};
+    u8 stencil_value{0};
+    u64 stencil_write_frame{0};
+    // Series 13 async D24S8 pre-staged readback state.
+    std::shared_ptr<TextureRuntime::PreStagedDepth> pre_staged_depth{};
+    u64 last_pre_stage_tick{0};
+    bool populated_by_copy{false};
 };
 
 class Framebuffer : public VideoCore::FramebufferParams {

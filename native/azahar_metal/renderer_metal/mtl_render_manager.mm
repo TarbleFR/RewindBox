@@ -25,8 +25,15 @@ bool RenderManager::UsesSurface(const Surface* surface) const noexcept {
     return current_color_surface == surface || current_depth_surface == surface;
 }
 
+bool RenderManager::UsesTexture(id<MTLTexture> tex) const noexcept {
+    if (!active_encoder || !tex) {
+        return false;
+    }
+    return current_color == tex || current_depth == tex;
+}
+
 void RenderManager::BeginRendering(const Framebuffer* framebuffer, Common::Rectangle<u32>,
-                                   bool shadow_rendering) {
+                                   bool shadow_rendering, const StencilPlan& stencil_plan) {
     if (!framebuffer) {
         return;
     }
@@ -40,6 +47,7 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Common::Recta
 
     u32 target_w = 0;
     u32 target_h = 0;
+    bool mismatched_dims = false;
     if (shadow_rendering) {
         target_w = std::max<u32>(1u, framebuffer->Width());
         target_h = std::max<u32>(1u, framebuffer->Height());
@@ -47,6 +55,17 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Common::Recta
         if (Surface* shadow_surf = framebuffer->ColorSurface()) {
             shadow_surf->EnsureMaterialized();
         }
+    } else if (color_tex && depth_tex) {
+        const u32 cw = std::max<u32>(1u, static_cast<u32>(color_tex.width) >> color_lvl);
+        const u32 ch = std::max<u32>(1u, static_cast<u32>(color_tex.height) >> color_lvl);
+        const u32 dw = std::max<u32>(1u, static_cast<u32>(depth_tex.width) >> depth_lvl);
+        const u32 dh = std::max<u32>(1u, static_cast<u32>(depth_tex.height) >> depth_lvl);
+        // Never silently drop a needed depth attachment when color & depth mip dimensions differ:
+        // Metal supports mismatched attachment dimensions when renderTargetWidth/Height are set to
+        // their shared minimum extent!
+        target_w = std::min(cw, dw);
+        target_h = std::min(ch, dh);
+        mismatched_dims = (cw != dw || ch != dh);
     } else if (color_tex) {
         target_w = std::max<u32>(1u, static_cast<u32>(color_tex.width) >> color_lvl);
         target_h = std::max<u32>(1u, static_cast<u32>(color_tex.height) >> color_lvl);
@@ -55,37 +74,39 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Common::Recta
         target_h = std::max<u32>(1u, static_cast<u32>(depth_tex.height) >> depth_lvl);
     }
 
-    // Metal requires all attachments in a render pass to share identical mip dimensions.
-    if (color_tex && depth_tex) {
-        const u32 dw = std::max<u32>(1u, static_cast<u32>(depth_tex.width) >> depth_lvl);
-        const u32 dh = std::max<u32>(1u, static_cast<u32>(depth_tex.height) >> depth_lvl);
-        if (dw != target_w || dh != target_h) {
-            depth_tex = nil;
-            depth_surf = nullptr;
-        }
-    }
-
     const bool color_needs_clear = color_surf && color_surf->HasPendingClear();
     const bool depth_needs_clear = depth_surf && depth_surf->HasPendingClear();
+    const bool has_stencil_att =
+        depth_tex != nil && depth_tex.pixelFormat == MTLPixelFormatDepth32Float_Stencil8;
+    const bool want_stencil_store = !has_stencil_att || !stencil_plan.virtual_plane || stencil_plan.store;
+    // If the open pass discarded stencil writes (virtual stencil) and this draw now writes stencil,
+    // restart the pass with stencil store enabled (zero data lost because prior draws didn't touch
+    // stencil and depth is preserved via Store/Load).
+    const bool stencil_needs_upgrade = has_stencil_att && want_stencil_store && !current_stencil_stored;
 
     // Fast path: merge into the already-open TBDR render pass if attachments match
-    // and no pending clear requires starting a fresh load action!
+    // and neither a pending clear nor a virtual-stencil upgrade requires starting a fresh pass!
     if (active_encoder && current_shadow_pass == shadow_rendering &&
         current_color == color_tex && current_depth == depth_tex &&
         current_color_level == color_lvl && current_depth_level == depth_lvl &&
         (!shadow_rendering || (current_width == target_w && current_height == target_h)) &&
-        !color_needs_clear && !depth_needs_clear) {
+        !color_needs_clear && !depth_needs_clear && !stencil_needs_upgrade) {
         return;
     }
 
-    // When switching away from a heavy high-res pass (e.g. x10 4000x2400 top screen), submit it
-    // non-blockingly so the Apple Silicon GPU overlaps rasterizing Pass 1 while the CPU emulates
-    // Pass 2. Called here (never inside EndRendering) to stay outside Scheduler::submit_mutex.
+    // Series 14: when switching away from a heavy high-res pass (e.g. x10 4000x2400 top screen),
+    // submit it non-blockingly so the Apple Silicon GPU overlaps rasterizing Pass 1 while the CPU
+    // emulates Pass 2. Called here (never inside EndRendering) to stay outside submit_mutex.
     const bool flush_major_pass =
         active_encoder != nil && !current_shadow_pass && pass_draws >= 4 &&
         (static_cast<u64>(current_width) * static_cast<u64>(current_height) >= 1'500'000ULL);
     EndRendering();
     if (flush_major_pass) {
+        scheduler.Flush();
+    } else if (!shadow_rendering && scheduler.HasPrePassCommands() &&
+               (static_cast<u64>(target_w) * static_cast<u64>(target_h) >= 1'000'000ULL)) {
+        // Series 16 Metal: flush any prior DisplayTransfer/Copy before opening a major pass so
+        // the new pass starts in a clean command buffer and can stay open across SwapBuffers()!
         scheduler.Flush();
     }
 
@@ -107,6 +128,10 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Common::Recta
             desc.renderTargetHeight = target_h;
             desc.defaultRasterSampleCount = 1;
         } else {
+            if (mismatched_dims) {
+                desc.renderTargetWidth = target_w;
+                desc.renderTargetHeight = target_h;
+            }
             if (color_tex) {
                 MTLRenderPassColorAttachmentDescriptor* att = desc.colorAttachments[0];
                 att.texture = color_tex;
@@ -140,7 +165,6 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Common::Recta
                     desc.depthAttachment.loadAction = MTLLoadActionClear;
                     desc.depthAttachment.clearDepth = dv.depth;
                 } else if (is_memoryless) {
-                    // Memoryless targets cannot use MTLLoadActionLoad on Apple GPUs.
                     desc.depthAttachment.loadAction = MTLLoadActionClear;
                     desc.depthAttachment.clearDepth = 1.0;
                 } else {
@@ -157,6 +181,11 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Common::Recta
                     if (depth_needs_clear) {
                         desc.stencilAttachment.loadAction = MTLLoadActionClear;
                         desc.stencilAttachment.clearStencil = dv.stencil;
+                    } else if (stencil_plan.virtual_plane) {
+                        // Virtual stencil: plane holds a uniform clear value, so load as a cheap
+                        // on-chip tile clear (zero DRAM read!) and only store if writes occur.
+                        desc.stencilAttachment.loadAction = MTLLoadActionClear;
+                        desc.stencilAttachment.clearStencil = stencil_plan.value;
                     } else if (is_memoryless) {
                         desc.stencilAttachment.loadAction = MTLLoadActionClear;
                         desc.stencilAttachment.clearStencil = 0;
@@ -164,7 +193,8 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Common::Recta
                         desc.stencilAttachment.loadAction = MTLLoadActionLoad;
                     }
                     desc.stencilAttachment.storeAction =
-                        is_memoryless ? MTLStoreActionDontCare : MTLStoreActionStore;
+                        (is_memoryless || !want_stencil_store) ? MTLStoreActionDontCare
+                                                               : MTLStoreActionStore;
                     stencil_fmt = depth_tex.pixelFormat;
                 }
             }
@@ -188,10 +218,12 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Common::Recta
         current_width = std::max<u32>(1u, target_w);
         current_height = std::max<u32>(1u, target_h);
         current_shadow_pass = shadow_rendering;
+        current_stencil_stored = want_stencil_store;
         current_color_format = color_fmt;
         current_depth_format = depth_fmt;
         current_stencil_format = stencil_fmt;
         pass_draws = 0;
+        kept_open_frames = 0;
         ++pass_generation;
 
         instance.Metrics().render_passes.fetch_add(1, std::memory_order_relaxed);
@@ -215,10 +247,12 @@ void RenderManager::EndRendering() {
         current_width = 1;
         current_height = 1;
         current_shadow_pass = false;
+        current_stencil_stored = true;
         current_color_format = MTLPixelFormatInvalid;
         current_depth_format = MTLPixelFormatInvalid;
         current_stencil_format = MTLPixelFormatInvalid;
         pass_draws = 0;
+        kept_open_frames = 0;
         scheduler.MakeDirty(StateFlags::AllDirty);
     }
 }

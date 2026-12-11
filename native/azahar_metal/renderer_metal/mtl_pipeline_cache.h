@@ -122,6 +122,7 @@ struct DynamicPipelineInfo {
     u32 stencil_write_mask{0xFF};
     u32 stencil_reference{0};
     u32 blend_color{0};
+    bool depth_clamp{false};
 };
 
 struct StaticPipelineInfo {
@@ -210,11 +211,13 @@ public:
     bool UseProgrammableVertexShader(const Pica::RegsInternal& regs, Pica::ShaderSetup& setup,
                                      const VertexLayout& layout);
     void UseTrivialVertexShader();
-    void UseFragmentShader(const Pica::RegsInternal& regs, const Pica::Shader::UserConfig& user);
+    void UseFragmentShader(const Pica::RegsInternal& regs, const Pica::Shader::UserConfig& user,
+                           u8 fs_overrides = Pica::Shader::FSOverride::None);
     void QueryBlendEmulation(const Pica::RegsInternal& regs, bool& rgb_emulation,
                              bool& alpha_emulation) const;
 
     bool CurrentFSWritesDepth() const noexcept { return current_fs_writes_depth; }
+    bool CurrentFSUsesFramebufferFetch() const noexcept { return current_fs_uses_fb_fetch; }
     u8 CurrentFSUsedTexMask() const noexcept { return current_fs_used_tex_mask; }
     bool CurrentFSAlphaTestNever() const noexcept { return current_fs_alpha_test_never; }
 
@@ -247,7 +250,8 @@ private:
     id<MTLRenderPipelineState> GetOrCreateFallbackPipeline(const StaticPipelineInfo& st,
                                                            MTLPixelFormat color_fmt,
                                                            MTLPixelFormat depth_fmt,
-                                                           MTLPixelFormat stencil_fmt);
+                                                           MTLPixelFormat stencil_fmt,
+                                                           bool uses_tex0);
 #endif
 
     const Instance& instance;
@@ -259,9 +263,10 @@ private:
     std::string cache_dir;
     u64 program_id{0};
     bool async_shaders{true};
-    bool archive_dirty{false};
+    std::atomic<bool> archive_dirty{false};
 
     mutable std::mutex mutex;
+    mutable std::mutex archive_mutex;
     tsl::robin_map<u64, std::shared_ptr<CompiledFunctionEntry>> vs_cache;
     tsl::robin_map<u64, std::shared_ptr<CompiledFunctionEntry>> fs_cache;
     tsl::robin_map<u64, std::shared_ptr<CompiledPipelineEntry>> pso_cache;
@@ -273,6 +278,7 @@ private:
     u64 current_fs_hash{0};
     bool current_is_trivial_vs{true};
     bool current_fs_writes_depth{false};
+    bool current_fs_uses_fb_fetch{false};
     u8 current_fs_used_tex_mask{0x0Fu};
     bool current_fs_alpha_test_never{false};
 
@@ -287,6 +293,7 @@ private:
 
     id<MTLFunction> trivial_vs_fn{nil};
     id<MTLFunction> fallback_fs_fn{nil};
+    id<MTLFunction> fallback_fs_notex_fn{nil};
     id<MTLBinaryArchive> binary_archive{nil};
     std::unordered_map<u64, id<MTLDepthStencilState>> depth_stencil_cache;
 
@@ -299,6 +306,7 @@ private:
     u32 bound_stencil_ref{0xFFFFFFFFu};
     u32 bound_blend_color{0xFFFFFFFFu};
     u8 bound_cull_key{0xFFu};
+    s8 bound_depth_clamp{-1};
 #endif
 };
 

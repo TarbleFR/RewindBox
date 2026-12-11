@@ -47,6 +47,11 @@ bool IsPacked16Format(PixelFormat fmt) {
     return fmt == PixelFormat::RGBA4 || fmt == PixelFormat::RGB5A1 || fmt == PixelFormat::RGB565;
 }
 
+u64 StorageHintKey(PAddr addr, u32 width, u32 height) noexcept {
+    return (static_cast<u64>(addr) << 32) ^ (static_cast<u64>(width) << 16) ^
+           static_cast<u64>(height);
+}
+
 // Unpacks Azahar's interleaved D24S8 buffer into a float32 depth region followed by a u8 stencil
 // region inside staging.mapped, returning the byte offset of the stencil plane.
 u32 UnpackD24S8ToD32FS8(const VideoCore::StagingData& data) {
@@ -187,13 +192,156 @@ TextureRuntime::TextureRuntime(const Instance& instance_, Scheduler& scheduler_,
     : instance{instance_}, scheduler{scheduler_}, renderpass_cache{renderpass_cache_},
       blit_helper{instance_, scheduler_, renderpass_cache_},
       upload_buffer{instance_, scheduler_, UPLOAD_BUFFER_SIZE, BufferType::Upload},
-      download_buffer{instance_, scheduler_, DOWNLOAD_BUFFER_SIZE, BufferType::Download} {}
+      download_buffer{instance_, scheduler_, DOWNLOAD_BUFFER_SIZE, BufferType::Download} {
+    @autoreleasepool {
+        if (id<MTLDevice> dev = instance.GetDevice()) {
+            pre_stage_buffer = [dev newBufferWithLength:PRE_STAGE_SLOTS * PRE_STAGE_SLOT_SIZE
+                                                options:MTLResourceStorageModeShared];
+            if (pre_stage_buffer) {
+                pre_stage_buffer.label = @"AzaharMetal.D24S8PreStageRing";
+                pre_stage_mapped = static_cast<u8*>([pre_stage_buffer contents]);
+            }
+        }
+    }
+}
 
 TextureRuntime::~TextureRuntime() {
     Finish();
     @autoreleasepool {
+        pre_stage_mapped = nullptr;
+        pre_stage_buffer = nil;
         retired_textures.clear();
     }
+}
+
+bool TextureRuntime::CanPreStageD24S8(const Surface& dest) const noexcept {
+    return pre_stage_buffer != nil && pre_stage_mapped != nullptr && !dest.IsCustom() &&
+           dest.levels == 1 && dest.texture_type == TextureType::Texture2D &&
+           dest.pixel_format == PixelFormat::D24S8 && dest.sample_count == 1 && dest.width >= 8 &&
+           dest.height >= 8 && dest.width <= 64 && dest.height <= 64 && (dest.width % 8) == 0 &&
+           (dest.height % 8) == 0 &&
+           static_cast<u64>(dest.width) * static_cast<u64>(dest.height) * 4ULL <=
+               PRE_STAGE_SLOT_SIZE;
+}
+
+TextureRuntime::LearnedD24S8Readback* TextureRuntime::FindLearnedD24S8(PAddr addr) noexcept {
+    if (addr == 0) {
+        return nullptr;
+    }
+    for (u32 i = 0; i < learned_d24s8_count; ++i) {
+        if (learned_d24s8_readbacks[i].addr == addr) {
+            return &learned_d24s8_readbacks[i];
+        }
+    }
+    return nullptr;
+}
+
+void TextureRuntime::LearnD24S8Readback(PAddr addr, bool needs_early_flush) noexcept {
+    if (addr == 0) {
+        return;
+    }
+    if (auto* existing = FindLearnedD24S8(addr)) {
+        if (needs_early_flush) {
+            existing->needs_early_flush = true;
+        }
+        return;
+    }
+    const LearnedD24S8Readback entry{
+        .addr = addr,
+        .needs_early_flush = needs_early_flush,
+    };
+    if (learned_d24s8_count < learned_d24s8_readbacks.size()) {
+        learned_d24s8_readbacks[learned_d24s8_count++] = entry;
+    } else {
+        learned_d24s8_readbacks[learned_d24s8_next % learned_d24s8_readbacks.size()] = entry;
+        ++learned_d24s8_next;
+    }
+}
+
+std::optional<u32> TextureRuntime::AcquirePreStageSlot(
+    u32 width, u32 height, const std::shared_ptr<PreStagedDepth>& state) noexcept {
+    if (!pre_stage_buffer || !pre_stage_mapped || !state || width < 8 || height < 8 ||
+        (width % 8) != 0 || (height % 8) != 0) {
+        return std::nullopt;
+    }
+    const u32 byte_size = width * height * 4u;
+    if (byte_size == 0 || byte_size > PRE_STAGE_SLOT_SIZE) {
+        return std::nullopt;
+    }
+    scheduler.GetMasterSemaphore()->Refresh();
+    for (u32 attempt = 0; attempt < PRE_STAGE_SLOTS; ++attempt) {
+        const u32 idx = (pre_stage_next_slot + attempt) % PRE_STAGE_SLOTS;
+        if (!pre_stage_slot_owners[idx].expired()) {
+            continue;
+        }
+        const u64 busy_tick = pre_stage_slot_ticks[idx];
+        if (busy_tick == 0 || scheduler.IsFree(busy_tick)) {
+            return idx;
+        }
+    }
+    // Fallback: reclaim an already-consumed slot whose GPU work has completed.
+    for (u32 attempt = 0; attempt < PRE_STAGE_SLOTS; ++attempt) {
+        const u32 idx = (pre_stage_next_slot + attempt) % PRE_STAGE_SLOTS;
+        const u64 busy_tick = pre_stage_slot_ticks[idx];
+        if (busy_tick != 0 && !scheduler.IsFree(busy_tick)) {
+            continue;
+        }
+        if (auto owner = pre_stage_slot_owners[idx].lock(); owner && owner->consumed) {
+            owner->valid = false;
+            pre_stage_slot_owners[idx].reset();
+            return idx;
+        }
+    }
+    return std::nullopt;
+}
+
+bool TextureRuntime::RecordPreStageDepth(u32 slot, Surface& dest,
+                                         const std::shared_ptr<PreStagedDepth>& state) {
+    const u32 width = dest.width;
+    const u32 height = dest.height;
+    const u32 byte_size = width * height * 4u;
+    pre_stage_next_slot = (slot + 1u) % PRE_STAGE_SLOTS;
+
+    const u64 dst_offset = static_cast<u64>(slot) * PRE_STAGE_SLOT_SIZE;
+    const VideoCore::BufferTextureCopy copy{
+        .buffer_offset = static_cast<u32>(dst_offset),
+        .buffer_size = byte_size,
+        .texture_rect = Common::Rectangle<u32>{0, height, width, 0},
+        .texture_level = 0,
+    };
+    const bool patch_virtual_stencil = dest.stencil_virtual;
+    const u8 virtual_stencil_val = dest.stencil_value;
+    if (!blit_helper.DepthToBuffer(dest, pre_stage_buffer, dst_offset, copy,
+                                   /*skip_stencil_materialize=*/patch_virtual_stencil)) {
+        return false;
+    }
+
+    const u64 tick = scheduler.CurrentTick();
+    state->valid = true;
+    state->consumed = false;
+    state->slot = slot;
+    state->byte_size = byte_size;
+    state->width = width;
+    state->height = height;
+    state->tick = tick;
+    state->patch_virtual_stencil = patch_virtual_stencil;
+    state->virtual_stencil_val = virtual_stencil_val;
+    pre_stage_slot_ticks[slot] = tick;
+    pre_stage_slot_owners[slot] = state;
+
+    const auto* learned = FindLearnedD24S8(dest.addr);
+    return learned != nullptr && learned->needs_early_flush;
+}
+
+void TextureRuntime::NoteShaderStorage(PAddr addr, u32 width, u32 height) {
+    if (addr == 0 || storage_hints.size() >= 1024) {
+        return;
+    }
+    storage_hints.insert(StorageHintKey(addr, width, height));
+}
+
+bool TextureRuntime::WantsShaderStorage(PAddr addr, u32 width, u32 height) const {
+    return addr != 0 && storage_hints.contains(StorageHintKey(addr, width, height));
 }
 
 u64 TextureRuntime::GetResourceTick() {
@@ -240,6 +388,9 @@ bool TextureRuntime::NeedsConversion(const Surface& surface) const {
 }
 
 bool TextureRuntime::ClearTexture(Surface& surface, const VideoCore::TextureClear& clear) {
+    surface.ClearPreStagedDepth();
+    surface.populated_by_copy = false;
+
     const u32 w = surface.GetScaledWidth();
     const u32 h = surface.GetScaledHeight();
     const bool full_surface = (clear.texture_level == 0 && clear.texture_layer == 0 &&
@@ -253,14 +404,23 @@ bool TextureRuntime::ClearTexture(Surface& surface, const VideoCore::TextureClea
             renderpass_cache.EndRendering();
         }
         surface.SetPendingClear(clear.value);
+        if (surface.pixel_format == PixelFormat::D24S8) {
+            surface.stencil_virtual = true;
+            surface.stencil_value = clear.value.stencil;
+        }
         return true;
     }
 
+    if (surface.pixel_format == PixelFormat::D24S8 && surface.stencil_virtual) {
+        surface.EnsureStencilMaterialized();
+    }
     ClearTextureImmediate(surface, clear);
     return true;
 }
 
 void TextureRuntime::ClearTextureImmediate(Surface& surface, const VideoCore::TextureClear& clear) {
+    surface.ClearPreStagedDepth();
+    surface.populated_by_copy = false;
     surface.EnsureMaterialized();
     id<MTLTexture> tex = surface.Texture();
     if (!tex) return;
@@ -295,22 +455,62 @@ void TextureRuntime::ClearTextureImmediate(Surface& surface, const VideoCore::Te
                 rp.stencilAttachment.loadAction = MTLLoadActionClear;
                 rp.stencilAttachment.clearStencil = clear.value.stencil;
                 rp.stencilAttachment.storeAction = MTLStoreActionStore;
+                surface.stencil_virtual = false;
             }
         }
 
         id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:rp];
         enc.label = @"AzaharMetal.ClearPass";
         [enc endEncoding];
+        scheduler.NoteNonPassCommand();
     }
 }
 
 bool TextureRuntime::CopyTextures(Surface& source, Surface& dest,
                                   std::span<const VideoCore::TextureCopy> copies) {
+    if (copies.empty()) return true;
+
+    const bool whole_dest =
+        copies.size() == 1 && copies[0].dst_level == 0 && copies[0].dst_layer == 0 &&
+        copies[0].dst_offset.x == 0 && copies[0].dst_offset.y == 0 &&
+        copies[0].extent.width >= dest.GetScaledWidth() &&
+        copies[0].extent.height >= dest.GetScaledHeight() && dest.levels == 1 &&
+        dest.texture_type == TextureType::Texture2D;
+
+    dest.ClearPreStagedDepth();
+    dest.populated_by_copy = false;
+    if (whole_dest) {
+        dest.has_pending_clear = false;
+    }
+
     source.EnsureMaterialized();
     dest.EnsureMaterialized();
     id<MTLTexture> src_tex = source.Texture();
     id<MTLTexture> dst_tex = dest.Texture();
     if (!src_tex || !dst_tex) return false;
+
+    const bool both_d24s8 =
+        (source.pixel_format == PixelFormat::D24S8 && dest.pixel_format == PixelFormat::D24S8);
+    if (both_d24s8) {
+        if (whole_dest && &source != &dest && copies[0].src_level == 0 &&
+            copies[0].src_layer == 0 && source.stencil_virtual) {
+            dest.stencil_virtual = true;
+            dest.stencil_value = source.stencil_value;
+        } else {
+            if (source.stencil_virtual) {
+                source.EnsureStencilMaterialized();
+            }
+            if (!whole_dest && dest.stencil_virtual) {
+                dest.EnsureStencilMaterialized();
+            }
+            dest.stencil_virtual = false;
+        }
+    } else if (dest.pixel_format == PixelFormat::D24S8) {
+        if (!whole_dest && dest.stencil_virtual) {
+            dest.EnsureStencilMaterialized();
+        }
+        dest.stencil_virtual = false;
+    }
 
     renderpass_cache.EndRendering();
 
@@ -362,6 +562,25 @@ bool TextureRuntime::CopyTextures(Surface& source, Surface& dest,
                 destinationOrigin:MTLOriginMake(copy.dst_offset.x, copy.dst_offset.y, 0)];
         }
         [blit endEncoding];
+        scheduler.NoteNonPassCommand();
+    }
+
+    // Series 13: asynchronously pre-stage learned small D24S8 readbacks (<= 64x64) into our
+    // persistent shared ring right after the copy so subsequent Download() waits only on this tick!
+    if (whole_dest && &source != &dest && dest.pixel_format == PixelFormat::D24S8) {
+        dest.populated_by_copy = true;
+        if (CanPreStageD24S8(dest) && FindLearnedD24S8(dest.addr) != nullptr) {
+            auto state = std::make_shared<PreStagedDepth>();
+            if (auto slot = AcquirePreStageSlot(dest.width, dest.height, state)) {
+                const bool early_flush = RecordPreStageDepth(*slot, dest, state);
+                if (state->valid) {
+                    dest.pre_staged_depth = std::move(state);
+                    if (early_flush) {
+                        scheduler.Flush();
+                    }
+                }
+            }
+        }
     }
     return true;
 }
@@ -419,9 +638,17 @@ Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceParams& param
     if (traits.attachment_support || !is_depth) {
         usage |= MTLTextureUsageRenderTarget;
     }
-    if (format == MTLPixelFormatRGBA8Unorm) {
+    // Apple Silicon lossless texture compression: do NOT attach ShaderWrite / PixelFormatView
+    // to regular 2D RGBA8 render targets (which disables hardware lossless compression!).
+    // Enable them only for shadow targets, cubemaps, or addresses previously seen using storage.
+    const bool want_storage =
+        (format == MTLPixelFormatRGBA8Unorm) &&
+        (True(flags & VideoCore::SurfaceFlagBits::ShadowSource) ||
+         runtime.WantsShaderStorage(addr, width, height));
+    if (want_storage) {
         usage |= MTLTextureUsagePixelFormatView | MTLTextureUsageShaderWrite;
-    } else if (HasStencilFormat(format)) {
+        shader_storage = true;
+    } else if (HasStencilFormat(format) || texture_type == TextureType::CubeMap) {
         usage |= MTLTextureUsagePixelFormatView;
     }
 
@@ -429,20 +656,14 @@ Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceParams& param
     handles[Type::Base].Create(width, height, levels, texture_type, format, 1, usage,
                                MTLStorageModePrivate);
 
-    // Create scaled texture if resolution scale > 1x.
-    // Note: transient depth buffers can start as MTLStorageModeMemoryless if enabled and later
-    // materialize to MTLStorageModePrivate on first copy/download/sample!
+    // Create scaled texture with Private storage.
+    // Fidelity rule: persistent cache depth surfaces MUST use MTLStorageModePrivate because 3DS
+    // titles resume depth passes (e.g. MK7 Pass 2), copy D24S8 probes, and reinterpret D24S8.
+    // TBDR stencil bandwidth is instead saved losslessly via `stencil_virtual`.
     if (res_scale != 1) {
-        const bool can_use_memoryless = is_depth && runtime.IsMemorylessDepthEnabled() &&
-                                        texture_type == TextureType::Texture2D && levels == 1;
-        const MTLStorageMode storage =
-            can_use_memoryless ? MTLStorageModeMemoryless : MTLStorageModePrivate;
         handles[Type::Scaled].Create(GetScaledWidth(), GetScaledHeight(), levels, texture_type,
-                                     format, 1, usage, storage);
-        is_memoryless = can_use_memoryless;
-        if (can_use_memoryless) {
-            instance.Metrics().memoryless_depth_active.store(true, std::memory_order_relaxed);
-        }
+                                     format, 1, usage, MTLStorageModePrivate);
+        is_memoryless = false;
     }
 
     current = (res_scale != 1) ? Type::Scaled : Type::Base;
@@ -469,11 +690,42 @@ Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceBase& surface
 }
 
 Surface::~Surface() {
+    ClearPreStagedDepth();
     for (auto& h : handles) {
         if (id<MTLTexture> tex = h.Texture()) {
             runtime.RetireTexture(tex);
         }
     }
+}
+
+void Surface::ClearPreStagedDepth() noexcept {
+    if (pre_staged_depth) {
+        if (pre_staged_depth->valid && pre_staged_depth->tick > last_pre_stage_tick) {
+            last_pre_stage_tick = pre_staged_depth->tick;
+        }
+        pre_staged_depth->valid = false;
+        pre_staged_depth.reset();
+    }
+}
+
+bool Surface::CanRecycle() const noexcept {
+    if (pre_staged_depth && pre_staged_depth->valid && !scheduler.IsFree(pre_staged_depth->tick)) {
+        return false;
+    }
+    if (last_pre_stage_tick != 0 && !scheduler.IsFree(last_pre_stage_tick)) {
+        return false;
+    }
+    return true;
+}
+
+void Surface::PrepareForRecycle() noexcept {
+    ClearPreStagedDepth();
+    populated_by_copy = false;
+    has_pending_clear = false;
+    stencil_virtual = false;
+    stencil_value = 0;
+    stencil_write_frame = 0;
+    ++view_generation;
 }
 
 void Surface::FlushPendingClearIfAny() {
@@ -502,6 +754,7 @@ void Surface::EnsureMaterialized() {
         handles[Type::Scaled].Create(GetScaledWidth(), GetScaledHeight(), levels, texture_type,
                                      format, 1, usage, MTLStorageModePrivate);
         is_memoryless = false;
+        ++view_generation;
         if (!has_pending_clear) {
             VideoCore::ClearValue init_clear{};
             init_clear.depth = 1.0f;
@@ -512,6 +765,98 @@ void Surface::EnsureMaterialized() {
     FlushPendingClearIfAny();
 }
 
+void Surface::EnsureStencilMaterialized() {
+    if (!stencil_virtual) {
+        return;
+    }
+    const u8 clear_val = stencil_value;
+    stencil_virtual = false;
+    // If a deferred full-surface clear is still pending, FlushPendingClearIfAny() runs
+    // ClearTextureImmediate() which clears both depth and stencil to clear_val.
+    if (has_pending_clear) {
+        EnsureMaterialized();
+        return;
+    }
+    id<MTLTexture> tex = Texture();
+    if (!tex || !HasStencilFormat(tex.pixelFormat)) {
+        return;
+    }
+    runtime.renderpass_cache.EndRendering();
+    @autoreleasepool {
+        id<MTLCommandBuffer> cmd = scheduler.CommandBuffer();
+        if (!cmd) return;
+        // Stencil-only render pass: leaves the depth plane completely untouched!
+        MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
+        rp.stencilAttachment.texture = tex;
+        rp.stencilAttachment.level = 0;
+        rp.stencilAttachment.slice = 0;
+        rp.stencilAttachment.loadAction = MTLLoadActionClear;
+        rp.stencilAttachment.clearStencil = clear_val;
+        rp.stencilAttachment.storeAction = MTLStoreActionStore;
+        id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:rp];
+        enc.label = @"AzaharMetal.MaterializeStencil";
+        [enc endEncoding];
+        scheduler.NoteNonPassCommand();
+    }
+}
+
+bool Surface::EnsureShaderStorage(bool preserve_contents) {
+    if (shader_storage || traits.native != MTLPixelFormatRGBA8Unorm || IsCustom()) {
+        return false;
+    }
+    runtime.NoteShaderStorage(addr, width, height);
+    shader_storage = true;
+
+    const bool copy_old = preserve_contents && !has_pending_clear;
+    const MTLTextureUsage usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget |
+                                  MTLTextureUsagePixelFormatView | MTLTextureUsageShaderWrite;
+
+    auto upgrade_handle = [&](Handle& h) {
+        id<MTLTexture> old_tex = h.Texture();
+        if (!old_tex) return;
+        const u32 w = h.width;
+        const u32 hh = h.height;
+        const u32 lvls = h.levels;
+        runtime.renderpass_cache.EndRendering();
+        runtime.RetireTexture(old_tex);
+        h.Create(w, hh, lvls, texture_type, traits.native, 1, usage, MTLStorageModePrivate);
+        id<MTLTexture> new_tex = h.Texture();
+        if (copy_old && new_tex) {
+            @autoreleasepool {
+                if (id<MTLCommandBuffer> cmd = scheduler.CommandBuffer()) {
+                    id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
+                    blit.label = @"AzaharMetal.UpgradeShaderStorage";
+                    const u32 slices = (texture_type == TextureType::CubeMap) ? 6u : 1u;
+                    for (u32 slice = 0; slice < slices; ++slice) {
+                        for (u32 lvl = 0; lvl < lvls; ++lvl) {
+                            const u32 mw = std::max<u32>(1u, w >> lvl);
+                            const u32 mh = std::max<u32>(1u, hh >> lvl);
+                            [blit copyFromTexture:old_tex
+                                      sourceSlice:slice
+                                      sourceLevel:lvl
+                                     sourceOrigin:MTLOriginMake(0, 0, 0)
+                                       sourceSize:MTLSizeMake(mw, mh, 1)
+                                        toTexture:new_tex
+                                 destinationSlice:slice
+                                 destinationLevel:lvl
+                                destinationOrigin:MTLOriginMake(0, 0, 0)];
+                        }
+                    }
+                    [blit endEncoding];
+                    scheduler.NoteNonPassCommand();
+                }
+            }
+        }
+    };
+
+    upgrade_handle(handles[Type::Base]);
+    if (handles[Type::Scaled]) {
+        upgrade_handle(handles[Type::Scaled]);
+    }
+    ++view_generation;
+    return true;
+}
+
 id<MTLTexture> Surface::SampleView(Type type) noexcept {
     EnsureMaterialized();
     return Texture(type);
@@ -519,10 +864,17 @@ id<MTLTexture> Surface::SampleView(Type type) noexcept {
 
 id<MTLTexture> Surface::StencilView() noexcept {
     EnsureMaterialized();
+    EnsureStencilMaterialized();
+    return handles[current].StencilView();
+}
+
+id<MTLTexture> Surface::RawStencilView() noexcept {
+    EnsureMaterialized();
     return handles[current].StencilView();
 }
 
 id<MTLTexture> Surface::StorageView() noexcept {
+    EnsureShaderStorage(true);
     EnsureMaterialized();
     is_storage = true;
     return handles[current].StorageView();
@@ -562,6 +914,7 @@ id<MTLTexture> Surface::CopyImageView() noexcept {
                  destinationLevel:0
                 destinationOrigin:MTLOriginMake(0, 0, 0)];
             [blit endEncoding];
+            scheduler.NoteNonPassCommand();
         }
     }
     return dst;
@@ -577,7 +930,9 @@ void Surface::BlitScale(const VideoCore::TextureBlit& blit, bool up_scale) {
     id<MTLTexture> dst = dst_handle.Texture();
     if (!src || !dst) return;
     if (IsDepthFormat(src.pixelFormat)) {
-        runtime.blit_helper.BlitDepthStencilRaw(src, src_handle.StencilView(), dst, blit);
+        const bool copy_stencil = !stencil_virtual;
+        runtime.blit_helper.BlitDepthStencilRaw(src, copy_stencil ? src_handle.StencilView() : nil,
+                                                dst, blit, copy_stencil);
     } else {
         runtime.blit_helper.BlitColorTexture(src, blit.src_level, blit.src_layer, dst,
                                              blit.dst_level, blit.dst_layer, blit, true, 0);
@@ -588,6 +943,9 @@ void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
                      const VideoCore::StagingData& staging) {
     SCOPE_EXIT({ runtime.upload_buffer.Commit(staging.size); });
 
+    ClearPreStagedDepth();
+    populated_by_copy = false;
+    stencil_virtual = false;
     EnsureMaterialized();
     id<MTLTexture> dst = handles[Type::Base].Texture();
     if (!dst) return;
@@ -638,6 +996,7 @@ void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
                destinationOrigin:MTLOriginMake(rect.left, rect.bottom, 0)
                          options:MTLBlitOptionStencilFromDepthStencil];
             [blit endEncoding];
+            scheduler.NoteNonPassCommand();
         } else {
             const u32 bpp = GetInternalBytesPerPixel();
             const u64 required_bytes = static_cast<u64>(src_row_pixels) * rh * bpp;
@@ -656,6 +1015,7 @@ void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
                 destinationLevel:upload.texture_level
                destinationOrigin:MTLOriginMake(rect.left, rect.bottom, 0)];
             [blit endEncoding];
+            scheduler.NoteNonPassCommand();
         }
     }
 
@@ -706,6 +1066,7 @@ void Surface::UploadCustom(const VideoCore::Material* material, u32 level) {
                 destinationLevel:level
                destinationOrigin:MTLOriginMake(0, 0, 0)];
             [blit endEncoding];
+            scheduler.NoteNonPassCommand();
         }
     };
 
@@ -717,17 +1078,64 @@ void Surface::UploadCustom(const VideoCore::Material* material, u32 level) {
 
 void Surface::Download(const VideoCore::BufferTextureCopy& download,
                        const VideoCore::StagingData& staging) {
+    // Series 13 fast path: learned pre-staged small D24S8 readback (e.g. MK7 sun occlusion).
+    // Waits ONLY for the pre-staged command buffer tick without ending an open render pass
+    // or calling scheduler.Finish()!
+    if (pixel_format == PixelFormat::D24S8 && pre_staged_depth && pre_staged_depth->valid &&
+        download.texture_level == 0 && download.texture_rect.left == 0 &&
+        download.texture_rect.bottom == 0 && download.texture_rect.right == width &&
+        download.texture_rect.top == height && pre_staged_depth->width == width &&
+        pre_staged_depth->height == height && staging.size >= pre_staged_depth->byte_size &&
+        runtime.pre_stage_mapped != nullptr) {
+        auto state = pre_staged_depth;
+        if (state->tick >= scheduler.CurrentTick()) {
+            // The pre-staged copy is still inside the uncommitted command buffer: mark this
+            // address for immediate early flush on future copies so next frame won't stall.
+            runtime.LearnD24S8Readback(addr, true);
+        }
+        scheduler.Wait(state->tick);
+        runtime.download_buffer.Commit(staging.size);
+        const u8* src = runtime.pre_stage_mapped +
+                        static_cast<std::size_t>(state->slot) * TextureRuntime::PRE_STAGE_SLOT_SIZE;
+        std::memcpy(staging.mapped.data(), src, state->byte_size);
+        if (state->patch_virtual_stencil) {
+            u8* dst = staging.mapped.data();
+            const std::size_t words = state->byte_size / sizeof(u32);
+            for (std::size_t i = 0; i < words; ++i) {
+                dst[i * 4] = state->virtual_stencil_val;
+            }
+        }
+        state->consumed = true;
+        return;
+    }
+
+    const bool patch_virtual_stencil = (pixel_format == PixelFormat::D24S8) && stencil_virtual;
+    const u8 virtual_stencil_val = stencil_value;
     SCOPE_EXIT({
         scheduler.Finish();
         runtime.download_buffer.Commit(staging.size);
+        if (patch_virtual_stencil) {
+            // metal_depth_to_buffer_comp packs s | (d24 << 8) (little-endian byte 0 = stencil).
+            u8* dst = staging.mapped.data();
+            const std::size_t words = staging.mapped.size() / sizeof(u32);
+            for (std::size_t i = 0; i < words; ++i) {
+                dst[i * 4] = virtual_stencil_val;
+            }
+        }
     });
 
     EnsureMaterialized();
     runtime.renderpass_cache.EndRendering();
 
     if (pixel_format == PixelFormat::D24S8) {
+        if (populated_by_copy && runtime.CanPreStageD24S8(*this) && download.texture_level == 0 &&
+            download.texture_rect.left == 0 && download.texture_rect.bottom == 0 &&
+            download.texture_rect.right == width && download.texture_rect.top == height) {
+            runtime.LearnD24S8Readback(addr, true);
+        }
         runtime.blit_helper.DepthToBuffer(*this, runtime.download_buffer.Handle(),
-                                          download.buffer_offset, download);
+                                          download.buffer_offset, download,
+                                          /*skip_stencil_materialize=*/patch_virtual_stencil);
         return;
     }
 
@@ -772,27 +1180,29 @@ void Surface::Download(const VideoCore::BufferTextureCopy& download,
        destinationBytesPerRow:dst_row_pixels * bpp
      destinationBytesPerImage:dst_row_pixels * rh * bpp];
         [blit endEncoding];
+        scheduler.NoteNonPassCommand();
     }
 }
 
 void Surface::ScaleUp(u32 new_scale, u8) {
     if (res_scale == new_scale) return;
+    ClearPreStagedDepth();
     EnsureMaterialized();
 
     const u32 old_scale = res_scale;
     res_scale = new_scale;
     if (new_scale == 1) {
         current = Type::Base;
+        ++view_generation;
         return;
     }
 
     const MTLPixelFormat format = traits.native;
     MTLTextureUsage usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
-    if (format == MTLPixelFormatRGBA8Unorm || HasStencilFormat(format)) {
+    if (shader_storage && format == MTLPixelFormatRGBA8Unorm) {
+        usage |= MTLTextureUsagePixelFormatView | MTLTextureUsageShaderWrite;
+    } else if (HasStencilFormat(format) || texture_type == TextureType::CubeMap) {
         usage |= MTLTextureUsagePixelFormatView;
-    }
-    if (format == MTLPixelFormatRGBA8Unorm) {
-        usage |= MTLTextureUsageShaderWrite;
     }
 
     if (id<MTLTexture> old = handles[Type::Scaled].Texture()) {
@@ -801,6 +1211,7 @@ void Surface::ScaleUp(u32 new_scale, u8) {
     handles[Type::Scaled].Create(GetScaledWidth(), GetScaledHeight(), levels, texture_type, format,
                                  1, usage, MTLStorageModePrivate);
     is_memoryless = false;
+    ++view_generation;
 
     const VideoCore::TextureBlit blit_info{
         .src_level = 0,

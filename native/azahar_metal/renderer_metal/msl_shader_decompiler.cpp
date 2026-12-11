@@ -336,6 +336,19 @@ private:
         return fmt::format("{}({}).{}", negate ? "-" : "", expr, swz);
     }
 
+    static std::string BuildMaskedSelector(std::string_view full_sel, const SwizzlePattern& swizzle,
+                                           std::string& out_dest_mask) {
+        std::string masked_sel;
+        out_dest_mask.clear();
+        for (u32 i = 0; i < 4; ++i) {
+            if (swizzle.DestComponentEnabled(static_cast<int>(i))) {
+                masked_sel += full_sel[i];
+                out_dest_mask += "xyzw"[i];
+            }
+        }
+        return masked_sel;
+    }
+
     u32 CompileInstr(u32 offset) {
         const Instruction instr = {program_code[offset]};
         const std::size_t swizzle_idx = instr.opcode.Value().GetInfo().type == OpCode::Type::MultiplyAdd
@@ -347,14 +360,16 @@ private:
         case OpCode::Type::Arithmetic: {
             const bool is_inverted =
                 (0 != (instr.opcode.Value().GetInfo().subtype & OpCode::Info::SrcInversed));
-            const std::string src1 = ApplySwizzle(
-                GetSourceRegister(instr.common.GetSrc1(is_inverted),
-                                  !is_inverted * instr.common.address_register_index),
-                GetSelectorSrc1(swizzle), swizzle.negate_src1);
-            const std::string src2 = ApplySwizzle(
-                GetSourceRegister(instr.common.GetSrc2(is_inverted),
-                                  is_inverted * instr.common.address_register_index),
-                GetSelectorSrc2(swizzle), swizzle.negate_src2);
+            const std::string src1_base = GetSourceRegister(
+                instr.common.GetSrc1(is_inverted),
+                !is_inverted * instr.common.address_register_index);
+            const std::string src1_sel = GetSelectorSrc1(swizzle);
+            const std::string src1 = ApplySwizzle(src1_base, src1_sel, swizzle.negate_src1);
+            const std::string src2_base = GetSourceRegister(
+                instr.common.GetSrc2(is_inverted),
+                is_inverted * instr.common.address_register_index);
+            const std::string src2_sel = GetSelectorSrc2(swizzle);
+            const std::string src2 = ApplySwizzle(src2_base, src2_sel, swizzle.negate_src2);
             const std::string dest_reg =
                 (instr.opcode.Value().EffectiveOpCode() != OpCode::Id::CMP &&
                  instr.opcode.Value().EffectiveOpCode() != OpCode::Id::MOVA)
@@ -366,42 +381,103 @@ private:
                 SetDest(swizzle, dest_reg, fmt::format("({} + {})", src1, src2), 4, 4);
                 break;
             case OpCode::Id::MUL: {
-                const bool same_op = (src1 == src2) || (src1 == ("-" + src2)) || (("-" + src1) == src2);
-                SetDest(swizzle, dest_reg,
-                        (sanitize_mul && !same_op) ? fmt::format("pica_mul({}, {})", src1, src2)
-                                                   : fmt::format("({} * {})", src1, src2),
-                        4, 4);
+                std::string dest_mask;
+                const std::string sel1 = BuildMaskedSelector(src1_sel, swizzle, dest_mask);
+                if (!dest_reg.empty() && !sel1.empty()) {
+                    std::string mask2;
+                    const std::string sel2 = BuildMaskedSelector(src2_sel, swizzle, mask2);
+                    const std::string s1 = ApplySwizzle(src1_base, sel1, swizzle.negate_src1);
+                    const std::string s2 = ApplySwizzle(src2_base, sel2, swizzle.negate_src2);
+                    const bool same_op = (src1_base == src2_base && sel1 == sel2);
+                    if (sanitize_mul && !same_op) {
+                        shader.AddLine("{}.{} = pica_mul({}, {});", dest_reg, dest_mask, s1, s2);
+                    } else {
+                        shader.AddLine("{}.{} = ({}) * ({});", dest_reg, dest_mask, s1, s2);
+                    }
+                }
                 break;
             }
             case OpCode::Id::FLR:
                 SetDest(swizzle, dest_reg, fmt::format("floor({})", src1), 4, 4);
                 break;
-            case OpCode::Id::MAX:
-                SetDest(swizzle, dest_reg, fmt::format("max({}, {})", src1, src2), 4, 4);
+            case OpCode::Id::MAX: {
+                std::string dest_mask;
+                const std::string sel1 = BuildMaskedSelector(src1_sel, swizzle, dest_mask);
+                if (!dest_reg.empty() && !sel1.empty()) {
+                    std::string mask2;
+                    const std::string sel2 = BuildMaskedSelector(src2_sel, swizzle, mask2);
+                    const std::string s1 = ApplySwizzle(src1_base, sel1, swizzle.negate_src1);
+                    const std::string s2 = ApplySwizzle(src2_base, sel2, swizzle.negate_src2);
+                    if (sanitize_mul) {
+                        // PICA MAX: if s1 > s2 select s1, else s2 (preserves NaN ordering).
+                        if (sel1.size() == 1) {
+                            shader.AddLine("{0}.{1} = (({2}) > ({3}) ? ({2}) : ({3}));", dest_reg,
+                                           dest_mask, s1, s2);
+                        } else {
+                            shader.AddLine("{0}.{1} = select({3}, {2}, ({2}) > ({3}));", dest_reg,
+                                           dest_mask, s1, s2);
+                        }
+                    } else {
+                        shader.AddLine("{}.{} = max({}, {});", dest_reg, dest_mask, s1, s2);
+                    }
+                }
                 break;
-            case OpCode::Id::MIN:
-                SetDest(swizzle, dest_reg, fmt::format("min({}, {})", src1, src2), 4, 4);
+            }
+            case OpCode::Id::MIN: {
+                std::string dest_mask;
+                const std::string sel1 = BuildMaskedSelector(src1_sel, swizzle, dest_mask);
+                if (!dest_reg.empty() && !sel1.empty()) {
+                    std::string mask2;
+                    const std::string sel2 = BuildMaskedSelector(src2_sel, swizzle, mask2);
+                    const std::string s1 = ApplySwizzle(src1_base, sel1, swizzle.negate_src1);
+                    const std::string s2 = ApplySwizzle(src2_base, sel2, swizzle.negate_src2);
+                    if (sanitize_mul) {
+                        if (sel1.size() == 1) {
+                            shader.AddLine("{0}.{1} = (({2}) < ({3}) ? ({2}) : ({3}));", dest_reg,
+                                           dest_mask, s1, s2);
+                        } else {
+                            shader.AddLine("{0}.{1} = select({3}, {2}, ({2}) < ({3}));", dest_reg,
+                                           dest_mask, s1, s2);
+                        }
+                    } else {
+                        shader.AddLine("{}.{} = min({}, {});", dest_reg, dest_mask, s1, s2);
+                    }
+                }
                 break;
+            }
             case OpCode::Id::DP3:
             case OpCode::Id::DP4:
             case OpCode::Id::DPH:
             case OpCode::Id::DPHI: {
                 const auto op = instr.opcode.Value().EffectiveOpCode();
-                const bool same_op = (src1 == src2) || (src1 == ("-" + src2)) || (("-" + src1) == src2);
                 std::string dot;
                 if (op == OpCode::Id::DP3) {
-                    dot = (sanitize_mul && !same_op)
-                              ? fmt::format("dot(pica_mul(({}).xyz, ({}).xyz), float3(1.0f))",
-                                            src1, src2)
-                              : fmt::format("dot(({}).xyz, ({}).xyz)", src1, src2);
+                    const std::string s1_3 =
+                        ApplySwizzle(src1_base, src1_sel.substr(0, 3), swizzle.negate_src1);
+                    const std::string s2_3 =
+                        ApplySwizzle(src2_base, src2_sel.substr(0, 3), swizzle.negate_src2);
+                    const bool same_op3 =
+                        (src1_base == src2_base && src1_sel.compare(0, 3, src2_sel, 0, 3) == 0);
+                    dot = (sanitize_mul && !same_op3)
+                              ? fmt::format("dot(pica_mul({}, {}), float3(1.0f))", s1_3, s2_3)
+                              : fmt::format("dot({}, {})", s1_3, s2_3);
                 } else if (op == OpCode::Id::DPH || op == OpCode::Id::DPHI) {
+                    const std::string s1_3 =
+                        ApplySwizzle(src1_base, src1_sel.substr(0, 3), swizzle.negate_src1);
+                    const std::string s2_3 =
+                        ApplySwizzle(src2_base, src2_sel.substr(0, 3), swizzle.negate_src2);
+                    const std::string s2_w =
+                        ApplySwizzle(src2_base, src2_sel.substr(3, 1), swizzle.negate_src2);
+                    const bool same_op3 =
+                        (src1_base == src2_base && src1_sel.compare(0, 3, src2_sel, 0, 3) == 0);
                     // w component is constant 1.0f so 1.0f * src2.w can never produce 0 * inf!
-                    dot = (sanitize_mul && !same_op)
-                              ? fmt::format("(dot(pica_mul(({}).xyz, ({}).xyz), float3(1.0f)) + ({}).w)",
-                                            src1, src2, src2)
-                              : fmt::format("(dot(({}).xyz, ({}).xyz) + ({}).w)", src1, src2, src2);
+                    dot = (sanitize_mul && !same_op3)
+                              ? fmt::format("(dot(pica_mul({}, {}), float3(1.0f)) + {})", s1_3,
+                                            s2_3, s2_w)
+                              : fmt::format("(dot({}, {}) + {})", s1_3, s2_3, s2_w);
                 } else {
-                    dot = (sanitize_mul && !same_op)
+                    const bool same_op4 = (src1_base == src2_base && src1_sel == src2_sel);
+                    dot = (sanitize_mul && !same_op4)
                               ? fmt::format("dot(pica_mul({}, {}), float4(1.0f))", src1, src2)
                               : fmt::format("dot({}, {})", src1, src2);
                 }
@@ -477,23 +553,35 @@ private:
 
         case OpCode::Type::MultiplyAdd: {
             const bool is_inverted = (instr.opcode.Value().EffectiveOpCode() == OpCode::Id::MADI);
-            const std::string src1 =
-                ApplySwizzle(GetSourceRegister(instr.mad.GetSrc1(is_inverted), 0),
-                             GetSelectorSrc1(swizzle), swizzle.negate_src1);
-            const std::string src2 = ApplySwizzle(
-                GetSourceRegister(instr.mad.GetSrc2(is_inverted),
-                                  !is_inverted * instr.mad.address_register_index),
-                GetSelectorSrc2(swizzle), swizzle.negate_src2);
-            const std::string src3 = ApplySwizzle(
-                GetSourceRegister(instr.mad.GetSrc3(is_inverted),
-                                  is_inverted * instr.mad.address_register_index),
-                GetSelectorSrc3(swizzle), swizzle.negate_src3);
+            const std::string src1_base = GetSourceRegister(instr.mad.GetSrc1(is_inverted), 0);
+            const std::string src1_sel = GetSelectorSrc1(swizzle);
+            const std::string src2_base = GetSourceRegister(
+                instr.mad.GetSrc2(is_inverted),
+                !is_inverted * instr.mad.address_register_index);
+            const std::string src2_sel = GetSelectorSrc2(swizzle);
+            const std::string src3_base = GetSourceRegister(
+                instr.mad.GetSrc3(is_inverted),
+                is_inverted * instr.mad.address_register_index);
+            const std::string src3_sel = GetSelectorSrc3(swizzle);
             const std::string dest_reg = GetDestRegister(instr.mad.dest.Value());
-            const bool same_op = (src1 == src2) || (src1 == ("-" + src2)) || (("-" + src1) == src2);
-            const std::string expr =
-                (sanitize_mul && !same_op) ? fmt::format("(pica_mul({}, {}) + {})", src1, src2, src3)
-                                           : fmt::format("fma({}, {}, {})", src1, src2, src3);
-            SetDest(swizzle, dest_reg, expr, 4, 4);
+
+            std::string dest_mask;
+            const std::string sel1 = BuildMaskedSelector(src1_sel, swizzle, dest_mask);
+            if (!dest_reg.empty() && !sel1.empty()) {
+                std::string mask2, mask3;
+                const std::string sel2 = BuildMaskedSelector(src2_sel, swizzle, mask2);
+                const std::string sel3 = BuildMaskedSelector(src3_sel, swizzle, mask3);
+                const std::string s1 = ApplySwizzle(src1_base, sel1, swizzle.negate_src1);
+                const std::string s2 = ApplySwizzle(src2_base, sel2, swizzle.negate_src2);
+                const std::string s3 = ApplySwizzle(src3_base, sel3, swizzle.negate_src3);
+                const bool same_op = (src1_base == src2_base && sel1 == sel2);
+                if (sanitize_mul && !same_op) {
+                    shader.AddLine("{}.{} = pica_mul({}, {}) + {};", dest_reg, dest_mask, s1, s2,
+                                   s3);
+                } else {
+                    shader.AddLine("{}.{} = fma({}, {}, {});", dest_reg, dest_mask, s1, s2, s3);
+                }
+            }
             break;
         }
 
@@ -621,16 +709,28 @@ private:
         shader.AddNewLine();
 
         if (sanitize_mul) {
-            shader.AddLine("static inline float4 pica_mul(float4 a, float4 b) {");
+            shader.AddLine("static inline float pica_mul(float a, float b) {");
             ++shader.scope;
-            shader.AddLine("float4 p = a * b;");
-            shader.AddLine("return select(p, float4(0.0f), (a == 0.0f) | (b == 0.0f));");
+            shader.AddLine("float p = a * b;");
+            shader.AddLine("return (a == 0.0f || b == 0.0f) ? 0.0f : p;");
+            --shader.scope;
+            shader.AddLine("}");
+            shader.AddLine("static inline float2 pica_mul(float2 a, float2 b) {");
+            ++shader.scope;
+            shader.AddLine("float2 p = a * b;");
+            shader.AddLine("return select(p, float2(0.0f), (a == 0.0f) | (b == 0.0f));");
             --shader.scope;
             shader.AddLine("}");
             shader.AddLine("static inline float3 pica_mul(float3 a, float3 b) {");
             ++shader.scope;
             shader.AddLine("float3 p = a * b;");
             shader.AddLine("return select(p, float3(0.0f), (a == 0.0f) | (b == 0.0f));");
+            --shader.scope;
+            shader.AddLine("}");
+            shader.AddLine("static inline float4 pica_mul(float4 a, float4 b) {");
+            ++shader.scope;
+            shader.AddLine("float4 p = a * b;");
+            shader.AddLine("return select(p, float4(0.0f), (a == 0.0f) | (b == 0.0f));");
             --shader.scope;
             shader.AddLine("}");
             shader.AddNewLine();

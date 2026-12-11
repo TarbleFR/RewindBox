@@ -41,6 +41,7 @@ void Scheduler::Flush() {
         master_semaphore->EncodeSignal(active_cmdbuf, tick);
         [active_cmdbuf commit];
         active_cmdbuf = nil;
+        has_pre_pass_commands = false;
         last_submitted_tick = tick;
         master_semaphore->NextTick();
         MakeDirty(StateFlags::AllDirty);
@@ -62,9 +63,36 @@ void Scheduler::FlushAndPresent(id<CAMetalDrawable> drawable) {
         master_semaphore->EncodeSignal(cmd, tick);
         [cmd commit];
         active_cmdbuf = nil;
+        has_pre_pass_commands = false;
         last_submitted_tick = tick;
         master_semaphore->NextTick();
         MakeDirty(StateFlags::AllDirty);
+    }
+}
+
+void Scheduler::PresentWithoutEndingPass(
+    id<CAMetalDrawable> drawable,
+    const std::function<void(id<MTLCommandBuffer>)>& encode_present) {
+    std::scoped_lock lock{submit_mutex};
+    @autoreleasepool {
+        id<MTLCommandQueue> queue = instance.GetCommandQueue();
+        if (!queue) {
+            return;
+        }
+        id<MTLCommandBuffer> present_cmd = [queue commandBuffer];
+        if (!present_cmd) {
+            return;
+        }
+        present_cmd.label = @"AzaharMetal.PresentCmdBuf";
+        if (encode_present) {
+            encode_present(present_cmd);
+        }
+        if (drawable) {
+            [present_cmd presentDrawable:drawable];
+        }
+        // Committed ahead of the uncommitted `active_cmdbuf`, so Metal executes this presentation
+        // strictly after all already-submitted prior passes and strictly before the kept-open pass.
+        [present_cmd commit];
     }
 }
 
@@ -79,6 +107,7 @@ void Scheduler::Finish() {
                 master_semaphore->EncodeSignal(active_cmdbuf, tick);
                 [active_cmdbuf commit];
                 active_cmdbuf = nil;
+                has_pre_pass_commands = false;
                 last_submitted_tick = tick;
                 master_semaphore->NextTick();
                 MakeDirty(StateFlags::AllDirty);

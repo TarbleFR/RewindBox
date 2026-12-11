@@ -230,6 +230,7 @@ void RendererMetal::FillScreen(Common::Vec3<u8> color, const TextureInfo& textur
         id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:rp];
         enc.label = @"AzaharMetal.FillScreen";
         [enc endEncoding];
+        scheduler.NoteNonPassCommand();
     }
 }
 
@@ -458,65 +459,87 @@ void RendererMetal::RenderToLayer(void* layer_ptr, const Layout::FramebufferLayo
             return;
         }
 
-        renderpass_cache.EndRendering();
-        id<MTLCommandBuffer> cmd = scheduler.CommandBuffer();
-        if (!cmd) return;
-
-        MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
-        rp.colorAttachments[0].texture = drawable.texture;
-        rp.colorAttachments[0].loadAction = MTLLoadActionClear;
-        rp.colorAttachments[0].clearColor = MTLClearColorMake(
-            Settings::values.bg_red.GetValue(), Settings::values.bg_green.GetValue(),
-            Settings::values.bg_blue.GetValue(), 1.0);
-        rp.colorAttachments[0].storeAction = MTLStoreActionStore;
-
-        id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:rp];
-        if (!enc) {
-            scheduler.Flush();
-            return;
-        }
-        enc.label = @"AzaharMetal.Present";
-
-        const auto stereo = Settings::values.render_3d.GetValue();
-        id<MTLRenderPipelineState> pso = use_bicubic_present ? present_pso_bicubic : present_pso_normal;
-        if (stereo == Settings::StereoRenderOption::Anaglyph && present_pso_anaglyph) {
-            pso = present_pso_anaglyph;
-        } else if ((stereo == Settings::StereoRenderOption::Interlaced ||
-                    stereo == Settings::StereoRenderOption::ReverseInterlaced) &&
-                   present_pso_interlaced) {
-            pso = present_pso_interlaced;
+        id<MTLTexture> fallback = screen_infos[0].texture.texture;
+        std::array<id<MTLTexture>, 3> present_tex{};
+        for (u32 i = 0; i < 3; ++i) {
+            present_tex[i] =
+                screen_infos[i].display_texture
+                    ? screen_infos[i].display_texture
+                    : (screen_infos[i].texture.texture ? screen_infos[i].texture.texture : fallback);
         }
 
-        if (pso) {
-            [enc setRenderPipelineState:pso];
-            [enc setViewport:MTLViewport{0.0, 0.0, static_cast<double>(dw),
-                                         static_cast<double>(dh), 0.0, 1.0}];
-            [enc setScissorRect:MTLScissorRect{0, 0, dw, dh}];
+        auto encode_present = [&](id<MTLCommandBuffer> cmd) {
+            if (!cmd) return;
+            MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
+            rp.colorAttachments[0].texture = drawable.texture;
+            rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+            rp.colorAttachments[0].clearColor = MTLClearColorMake(
+                Settings::values.bg_red.GetValue(), Settings::values.bg_green.GetValue(),
+                Settings::values.bg_blue.GetValue(), 1.0);
+            rp.colorAttachments[0].storeAction = MTLStoreActionStore;
 
-            id<MTLTexture> fallback = screen_infos[0].texture.texture;
-            for (u32 i = 0; i < 3; ++i) {
-                id<MTLTexture> t = screen_infos[i].display_texture
-                                       ? screen_infos[i].display_texture
-                                       : (screen_infos[i].texture.texture ? screen_infos[i].texture.texture
-                                                                          : fallback);
-                if (t) {
-                    [enc setFragmentTexture:t atIndex:i];
-                }
+            id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:rp];
+            if (!enc) {
+                return;
             }
-            id<MTLSamplerState> smp = Settings::values.filter_mode.GetValue()
-                                          ? present_sampler_linear
-                                          : present_sampler_nearest;
-            [enc setFragmentSamplerState:smp atIndex:0];
+            enc.label = @"AzaharMetal.Present";
 
-            draw_info.modelview = MakeOrthographicMatrix(layout.width, layout.height);
-            draw_info.o_resolution = Common::Vec4f{static_cast<f32>(dw),
-                                                   static_cast<f32>(dh), 0.0f, 0.0f};
-            DrawTopScreen(enc, layout, layout.top_screen);
-            DrawBottomScreen(enc, layout, layout.bottom_screen);
+            const auto stereo = Settings::values.render_3d.GetValue();
+            id<MTLRenderPipelineState> pso =
+                use_bicubic_present ? present_pso_bicubic : present_pso_normal;
+            if (stereo == Settings::StereoRenderOption::Anaglyph && present_pso_anaglyph) {
+                pso = present_pso_anaglyph;
+            } else if ((stereo == Settings::StereoRenderOption::Interlaced ||
+                        stereo == Settings::StereoRenderOption::ReverseInterlaced) &&
+                       present_pso_interlaced) {
+                pso = present_pso_interlaced;
+            }
+
+            if (pso) {
+                [enc setRenderPipelineState:pso];
+                [enc setViewport:MTLViewport{0.0, 0.0, static_cast<double>(dw),
+                                             static_cast<double>(dh), 0.0, 1.0}];
+                [enc setScissorRect:MTLScissorRect{0, 0, dw, dh}];
+
+                for (u32 i = 0; i < 3; ++i) {
+                    if (present_tex[i]) {
+                        [enc setFragmentTexture:present_tex[i] atIndex:i];
+                    }
+                }
+                id<MTLSamplerState> smp = Settings::values.filter_mode.GetValue()
+                                              ? present_sampler_linear
+                                              : present_sampler_nearest;
+                [enc setFragmentSamplerState:smp atIndex:0];
+
+                draw_info.modelview = MakeOrthographicMatrix(layout.width, layout.height);
+                draw_info.o_resolution = Common::Vec4f{static_cast<f32>(dw),
+                                                       static_cast<f32>(dh), 0.0f, 0.0f};
+                DrawTopScreen(enc, layout, layout.top_screen);
+                DrawBottomScreen(enc, layout, layout.bottom_screen);
+            }
+            [enc endEncoding];
+        };
+
+        // Series 16 Metal native equivalent: keep an active render pass open across Present
+        // (up to 1 frame boundary) whenever the uncommitted command buffer contains no prior
+        // transfers and none of the presented textures are attached to the open pass.
+        const bool can_keep_pass_open =
+            renderpass_cache.IsRendering() && renderpass_cache.KeptOpenFrames() < 1 &&
+            !scheduler.HasPrePassCommands() &&
+            !renderpass_cache.UsesTexture(present_tex[0]) &&
+            !renderpass_cache.UsesTexture(present_tex[1]) &&
+            !renderpass_cache.UsesTexture(present_tex[2]);
+
+        if (can_keep_pass_open) {
+            scheduler.PresentWithoutEndingPass(drawable, encode_present);
+            renderpass_cache.NoteKeptOpenFrame();
+        } else {
+            renderpass_cache.EndRendering();
+            id<MTLCommandBuffer> cmd = scheduler.CommandBuffer();
+            if (!cmd) return;
+            encode_present(cmd);
+            scheduler.FlushAndPresent(drawable);
         }
-
-        [enc endEncoding];
-        scheduler.FlushAndPresent(drawable);
         instance.Metrics().presented_frames.fetch_add(1, std::memory_order_relaxed);
     }
 }
@@ -545,7 +568,12 @@ void RendererMetal::SwapBuffers() {
         Core::PerfStats::game_frames_updated = false;
     } else {
         instance.Metrics().duplicate_frames.fetch_add(1, std::memory_order_relaxed);
-        scheduler.Flush();
+        if (renderpass_cache.IsRendering() && renderpass_cache.KeptOpenFrames() < 1 &&
+            !scheduler.HasPrePassCommands()) {
+            renderpass_cache.NoteKeptOpenFrame();
+        } else {
+            scheduler.Flush();
+        }
     }
 
     rasterizer.TickFrame();

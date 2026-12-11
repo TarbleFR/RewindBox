@@ -309,12 +309,15 @@ void BlitHelper::BlitColorTexture(id<MTLTexture> src_tex, u32 src_level, u32 src
         [enc setFragmentSamplerState:(linear ? linear_sampler : nearest_sampler) atIndex:0];
         [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
         [enc endEncoding];
+        scheduler.NoteNonPassCommand();
     }
 }
 
 bool BlitHelper::BlitTextures(Surface& source, Surface& dest, const VideoCore::TextureBlit& blit) {
     source.EnsureMaterialized();
     dest.EnsureMaterialized();
+    dest.ClearPreStagedDepth();
+    dest.populated_by_copy = false;
     if (source.type == VideoCore::SurfaceType::Depth ||
         source.type == VideoCore::SurfaceType::DepthStencil) {
         return BlitDepthStencil(source, dest, blit);
@@ -329,6 +332,8 @@ bool BlitHelper::BlitDisplayTransfer(Surface& source, Surface& dest,
                                      const VideoCore::TextureBlit& blit, u32 scale_flags) {
     source.EnsureMaterialized();
     dest.EnsureMaterialized();
+    dest.ClearPreStagedDepth();
+    dest.populated_by_copy = false;
     BlitColorTexture(source.Texture(), blit.src_level, blit.src_layer, dest.Texture(),
                      blit.dst_level, blit.dst_layer, blit, true, scale_flags);
     return true;
@@ -338,11 +343,39 @@ bool BlitHelper::BlitDepthStencil(Surface& source, Surface& dest,
                                   const VideoCore::TextureBlit& blit) {
     source.EnsureMaterialized();
     dest.EnsureMaterialized();
-    return BlitDepthStencilRaw(source.Texture(), source.StencilView(), dest.Texture(), blit);
+    dest.ClearPreStagedDepth();
+    dest.populated_by_copy = false;
+
+    const u32 dw = dest.GetScaledWidth();
+    const u32 dh = dest.GetScaledHeight();
+    const bool full_dst =
+        (blit.dst_level == 0 && blit.dst_layer == 0 && blit.dst_rect.left == 0 &&
+         blit.dst_rect.bottom == 0 && blit.dst_rect.right >= dw && blit.dst_rect.top >= dh);
+
+    // If source stencil is virtual and we overwrite the whole destination, propagate virtual
+    // stencil directly and skip the 8-pass stencil bit-blit!
+    bool copy_stencil = true;
+    if (source.stencil_virtual && full_dst &&
+        dest.pixel_format == VideoCore::PixelFormat::D24S8) {
+        dest.stencil_virtual = true;
+        dest.stencil_value = source.stencil_value;
+        copy_stencil = false;
+    } else {
+        source.EnsureStencilMaterialized();
+        if (dest.stencil_virtual && !full_dst) {
+            dest.EnsureStencilMaterialized();
+        }
+        dest.stencil_virtual = false;
+    }
+
+    return BlitDepthStencilRaw(source.Texture(),
+                               copy_stencil ? source.StencilView() : nil,
+                               dest.Texture(), blit, copy_stencil);
 }
 
 bool BlitHelper::BlitDepthStencilRaw(id<MTLTexture> src_tex, id<MTLTexture> src_stencil,
-                                     id<MTLTexture> dst_tex, const VideoCore::TextureBlit& blit) {
+                                     id<MTLTexture> dst_tex, const VideoCore::TextureBlit& blit,
+                                     bool copy_stencil) {
     if (!src_tex || !dst_tex) return false;
 
     renderpass_cache.EndRendering();
@@ -374,7 +407,8 @@ bool BlitHelper::BlitDepthStencilRaw(id<MTLTexture> src_tex, id<MTLTexture> src_
         pc.tex_scale[0] = static_cast<f32>(src_dx) / static_cast<f32>(src_w);
         pc.tex_scale[1] = static_cast<f32>(src_dy) / static_cast<f32>(src_h);
 
-        const bool has_stencil = (dst_tex.pixelFormat == MTLPixelFormatDepth32Float_Stencil8) &&
+        const bool has_stencil = copy_stencil &&
+                                 (dst_tex.pixelFormat == MTLPixelFormatDepth32Float_Stencil8) &&
                                  (src_tex.pixelFormat == MTLPixelFormatDepth32Float_Stencil8);
         const bool full_dst =
             (dst_left == 0 && dst_bottom == 0 && dst_right == dst_w && dst_top == dst_h);
@@ -440,6 +474,7 @@ bool BlitHelper::BlitDepthStencilRaw(id<MTLTexture> src_tex, id<MTLTexture> src_
         }
 
         [enc endEncoding];
+        scheduler.NoteNonPassCommand();
     }
     return true;
 }
@@ -447,7 +482,15 @@ bool BlitHelper::BlitDepthStencilRaw(id<MTLTexture> src_tex, id<MTLTexture> src_
 bool BlitHelper::ConvertDS24S8ToRGBA8(Surface& source, Surface& dest,
                                       const VideoCore::TextureCopy& copy) {
     source.EnsureMaterialized();
+    source.EnsureStencilMaterialized();
     dest.EnsureMaterialized();
+    dest.ClearPreStagedDepth();
+    dest.populated_by_copy = false;
+    const bool whole_dest =
+        copy.dst_level == 0 && copy.dst_layer == 0 && copy.dst_offset.x == 0 &&
+        copy.dst_offset.y == 0 && copy.extent.width >= dest.GetScaledWidth() &&
+        copy.extent.height >= dest.GetScaledHeight();
+    dest.EnsureShaderStorage(!whole_dest);
     if (!d24s8_to_rgba8_comp) return false;
     id<MTLTexture> depth_tex = source.Texture();
     id<MTLTexture> stencil_tex = source.StencilView();
@@ -480,6 +523,7 @@ bool BlitHelper::ConvertDS24S8ToRGBA8(Surface& source, Surface& dest,
         MTLSize grid = MTLSizeMake((copy.extent.width + 7) / 8, (copy.extent.height + 7) / 8, 1);
         [enc dispatchThreadgroups:grid threadsPerThreadgroup:tg];
         [enc endEncoding];
+        scheduler.NoteNonPassCommand();
     }
     return true;
 }
@@ -488,6 +532,9 @@ bool BlitHelper::ConvertRGBA8ToD24S8(Surface& source, Surface& dest,
                                       const VideoCore::TextureCopy& copy) {
     source.EnsureMaterialized();
     dest.EnsureMaterialized();
+    dest.ClearPreStagedDepth();
+    dest.populated_by_copy = false;
+    dest.stencil_virtual = false;
     id<MTLTexture> src_tex = source.Texture();
     id<MTLTexture> dst_tex = dest.Texture();
     if (!src_tex || !dst_tex) return false;
@@ -567,6 +614,7 @@ bool BlitHelper::ConvertRGBA8ToD24S8(Surface& source, Surface& dest,
             }
         }
         [enc endEncoding];
+        scheduler.NoteNonPassCommand();
     }
     return true;
 }
@@ -575,6 +623,8 @@ bool BlitHelper::ReinterpretPacked16(Surface& source, Surface& dest,
                                      const VideoCore::TextureCopy& copy) {
     source.EnsureMaterialized();
     dest.EnsureMaterialized();
+    dest.ClearPreStagedDepth();
+    dest.populated_by_copy = false;
     id<MTLTexture> src_tex = source.Texture();
     id<MTLTexture> dst_tex = dest.Texture();
     if (!src_tex || !dst_tex) return false;
@@ -631,16 +681,22 @@ bool BlitHelper::ReinterpretPacked16(Surface& source, Surface& dest,
         [enc setFragmentTexture:src_tex atIndex:0];
         [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
         [enc endEncoding];
+        scheduler.NoteNonPassCommand();
     }
     return true;
 }
 
 bool BlitHelper::DepthToBuffer(Surface& source, id<MTLBuffer> dst_buffer, u64 dst_offset,
-                               const VideoCore::BufferTextureCopy& copy) {
+                               const VideoCore::BufferTextureCopy& copy,
+                               bool skip_stencil_materialize) {
     source.EnsureMaterialized();
+    if (!skip_stencil_materialize) {
+        source.EnsureStencilMaterialized();
+    }
     if (!depth_to_buffer_comp || !dst_buffer) return false;
     id<MTLTexture> depth_tex = source.Texture();
-    id<MTLTexture> stencil_tex = source.StencilView();
+    id<MTLTexture> stencil_tex =
+        skip_stencil_materialize ? source.RawStencilView() : source.StencilView();
     if (!depth_tex) return false;
 
     renderpass_cache.EndRendering();
@@ -678,6 +734,7 @@ bool BlitHelper::DepthToBuffer(Surface& source, id<MTLBuffer> dst_buffer, u64 ds
         MTLSize grid = MTLSizeMake((info.extent[0] + 7) / 8, (info.extent[1] + 7) / 8, 1);
         [enc dispatchThreadgroups:grid threadsPerThreadgroup:tg];
         [enc endEncoding];
+        scheduler.NoteNonPassCommand();
     }
     return true;
 }
@@ -693,6 +750,7 @@ void BlitHelper::GenerateMipmaps(id<MTLTexture> texture) {
         blit.label = @"AzaharMetal.GenerateMipmaps";
         [blit generateMipmapsForTexture:texture];
         [blit endEncoding];
+        scheduler.NoteNonPassCommand();
     }
 }
 

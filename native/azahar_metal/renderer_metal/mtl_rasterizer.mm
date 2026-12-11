@@ -30,12 +30,18 @@ using namespace Common::Literals;
 using Pica::PipelineRegs;
 using Pica::Shader::Generator::FSUniformData;
 using Pica::Shader::Generator::VSPicaUniformData;
+using Pica::Shader::Generator::VSUniformData;
 using TriangleTopology = Pica::PipelineRegs::TriangleTopology;
 using VideoCore::SurfaceType;
 
 constexpr u64 STREAM_BUFFER_SIZE = 32_MiB;
 constexpr u64 UNIFORM_BUFFER_SIZE = 8_MiB;
 constexpr u64 LUT_BUFFER_SIZE = 2_MiB;
+
+bool BlendFactorReadsSourceAlpha(Pica::FramebufferRegs::BlendFactor f) noexcept {
+    using BF = Pica::FramebufferRegs::BlendFactor;
+    return f == BF::SourceAlpha || f == BF::OneMinusSourceAlpha || f == BF::SourceAlphaSaturate;
+}
 
 } // namespace
 
@@ -55,11 +61,15 @@ RasterizerMetal::RasterizerMetal(Memory::MemorySystem& memory_, Pica::PicaCore& 
       texture_rg_buffer{instance_, scheduler_, LUT_BUFFER_SIZE, BufferType::Stream},
       texture_rgba_buffer{instance_, scheduler_, LUT_BUFFER_SIZE, BufferType::Stream},
       async_shaders{Settings::values.async_shader_compilation.GetValue()} {
+    // Series 16 Lot 4: apply non-identity Z-buffer depth maps in the vertex shader so FS never
+    // writes [[depth(any)]] and Apple Silicon Early-Z / TBDR HSR stays active!
+    vertex_depth_map = true;
+
     uniform_buffer_alignment = instance.UniformMinAlignment();
     uniform_size_aligned_vs_pica =
         Common::AlignUp<u32>(sizeof(VSPicaUniformData), uniform_buffer_alignment);
     uniform_size_aligned_vs =
-        Common::AlignUp<u32>(sizeof(MetalVSUniformData), uniform_buffer_alignment);
+        Common::AlignUp<u32>(sizeof(VSUniformData), uniform_buffer_alignment);
     uniform_size_aligned_fs =
         Common::AlignUp<u32>(sizeof(FSUniformData), uniform_buffer_alignment);
 
@@ -105,6 +115,7 @@ void RasterizerMetal::HandleMemoryWarning() {
 }
 
 void RasterizerMetal::TickFrame() {
+    ++frame_counter;
     res_cache.TickFrame();
     runtime.ReleaseRetired();
 }
@@ -518,27 +529,24 @@ void RasterizerMetal::SyncTextureUnits(const Framebuffer* framebuffer, u8 used_t
 }
 
 void RasterizerMetal::UploadUniforms(bool accelerate_draw) {
-    // Keep VS uniform depth-map synced with FS depth_scale/depth_offset and active W-buffer mode
-    const bool apply_vs_depth = !pipeline_cache.CurrentFSWritesDepth() &&
-                                !regs.framebuffer.IsShadowRendering();
-    MetalVSUniformData next_vs_data{};
-    next_vs_data.enable_clip1 = vs_data.enable_clip1;
-    next_vs_data.flip_viewport = vs_data.flip_viewport;
-    next_vs_data.clip_coef = vs_data.clip_coef;
-    next_vs_data.depth_scale = fs_data.depth_scale;
-    next_vs_data.depth_offset = fs_data.depth_offset;
-    next_vs_data.apply_vs_depth_map = apply_vs_depth ? 1u : 0u;
-
-    bool need_vs = !vs_data_uploaded || vs_data_dirty ||
-                   std::memcmp(&metal_vs_data, &next_vs_data, sizeof(next_vs_data)) != 0;
+    bool need_vs = !vs_data_uploaded || vs_data_dirty;
     bool need_fs = !fs_data_uploaded || fs_data_dirty;
 
-    VSPicaUniformData next_pica{};
+    // Dirty-bitmask VSPicaUniformData update: avoids converting all 96 vec4 f24 uniforms and
+    // memcmp'ing 1616 bytes on every draw call!
     bool need_vs_pica = false;
     if (accelerate_draw) {
-        next_pica.SetFromRegs(pica.vs_setup);
-        need_vs_pica = !vs_pica_uploaded ||
-                       std::memcmp(&cached_vs_pica, &next_pica, sizeof(next_pica)) != 0;
+        if (!vs_pica_uploaded) {
+            cached_vs_pica.SetFromRegs(pica.vs_setup);
+            pica.vs_setup.uniforms_bi_dirty = false;
+            pica.vs_setup.uniforms_f_dirty_lo = 0;
+            pica.vs_setup.uniforms_f_dirty_hi = 0;
+            need_vs_pica = true;
+        } else if (pica.vs_setup.uniforms_bi_dirty || pica.vs_setup.uniforms_f_dirty_lo != 0 ||
+                   pica.vs_setup.uniforms_f_dirty_hi != 0) {
+            cached_vs_pica.UpdateFromRegs(pica.vs_setup);
+            need_vs_pica = true;
+        }
     }
 
     if (!need_vs && !need_fs && !need_vs_pica) {
@@ -566,8 +574,7 @@ void RasterizerMetal::UploadUniforms(bool accelerate_draw) {
     u32 cursor = 0;
 
     if (need_vs) {
-        metal_vs_data = next_vs_data;
-        std::memcpy(ptr + cursor, &metal_vs_data, sizeof(metal_vs_data));
+        std::memcpy(ptr + cursor, &vs_data, sizeof(vs_data));
         vs_data_offset = base_offset + cursor;
         cursor += uniform_size_aligned_vs;
         vs_data_dirty = false;
@@ -583,7 +590,6 @@ void RasterizerMetal::UploadUniforms(bool accelerate_draw) {
     }
 
     if (need_vs_pica) {
-        cached_vs_pica = next_pica;
         std::memcpy(ptr + cursor, &cached_vs_pica, sizeof(cached_vs_pica));
         vs_pica_offset = base_offset + cursor;
         cursor += uniform_size_aligned_vs_pica;
@@ -682,11 +688,16 @@ void RasterizerMetal::BindDrawResources(bool accelerate_draw) {
 
 bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
     // Fast CPU skip when alpha test rejects 100% of fragments unconditionally
-    if (regs.framebuffer.output_merger.alpha_test.enable &&
-        regs.framebuffer.output_merger.alpha_test.func ==
-            Pica::FramebufferRegs::CompareFunc::Never) {
-        vertex_batch.clear();
-        return true;
+    const auto& alpha_test = regs.framebuffer.output_merger.alpha_test;
+    if (alpha_test.enable) {
+        using CF = Pica::FramebufferRegs::CompareFunc;
+        const auto afunc = alpha_test.func.Value();
+        const u32 aref = alpha_test.ref.Value();
+        if (afunc == CF::Never || (afunc == CF::LessThan && aref == 0) ||
+            (afunc == CF::GreaterThan && aref == 255)) {
+            vertex_batch.clear();
+            return true;
+        }
     }
 
     SyncDrawState();
@@ -757,16 +768,60 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
     pipeline_info.state.attachments.depth = framebuffer->Format(SurfaceType::Depth);
     pipeline_info.state.attachments.sample_count = framebuffer->Samples();
 
+    // Series 16: compute exact FSOverride flags (tautological alpha test, unused color/alpha)
+    // so pica_fs_config.cpp prunes dead TEV stages, dead lighting, and dead textures!
+    u8 fs_overrides = Pica::Shader::FSOverride::None;
+    {
+        using CF = Pica::FramebufferRegs::CompareFunc;
+        const auto afunc = alpha_test.func.Value();
+        const u32 aref = alpha_test.ref.Value();
+        const bool alpha_always = !alpha_test.enable || afunc == CF::Always ||
+                                  (afunc == CF::GreaterThanOrEqual && aref == 0) ||
+                                  (afunc == CF::LessThanOrEqual && aref == 255);
+        if (alpha_always) {
+            fs_overrides |= Pica::Shader::FSOverride::AlphaTestAlways;
+        }
+        if (!shadow_rendering && !write_color_fb) {
+            fs_overrides |= Pica::Shader::FSOverride::ColorOutUnused;
+        } else if (!shadow_rendering && alpha_always) {
+            const u32 color_mask = pipeline_info.GetFinalColorWriteMask();
+            const bool no_alpha_storage = ((color_mask & 0x8u) == 0u);
+            bool blend_reads_src_alpha = false;
+            if (regs.framebuffer.output_merger.alphablend_enable != 0) {
+                const auto& ab = regs.framebuffer.output_merger.alpha_blending;
+                blend_reads_src_alpha =
+                    BlendFactorReadsSourceAlpha(ab.factor_source_rgb) ||
+                    BlendFactorReadsSourceAlpha(ab.factor_dest_rgb) ||
+                    BlendFactorReadsSourceAlpha(ab.factor_source_a) ||
+                    BlendFactorReadsSourceAlpha(ab.factor_dest_a);
+            }
+            if (no_alpha_storage && !blend_reads_src_alpha) {
+                fs_overrides |= Pica::Shader::FSOverride::AlphaOutUnused;
+            }
+        }
+    }
+
     // Select fragment shader first so SyncTextureUnits skips any texture unit unused by MSL!
     user_config.use_custom_normal.Assign(0);
-    pipeline_cache.UseFragmentShader(regs, user_config);
+    pipeline_cache.UseFragmentShader(regs, user_config, fs_overrides);
     if (pipeline_cache.CurrentFSAlphaTestNever()) {
         vertex_batch.clear();
         return true;
     }
     SyncTextureUnits(framebuffer, pipeline_cache.CurrentFSUsedTexMask());
     if (user_config.use_custom_normal != 0) {
-        pipeline_cache.UseFragmentShader(regs, user_config);
+        pipeline_cache.UseFragmentShader(regs, user_config, fs_overrides);
+    }
+    // Refresh framebuffer if SyncTextureUnits upgraded a surface's backing handle (view_generation)
+    if ((framebuffer->ColorSurface() &&
+         framebuffer->ColorSurface()->view_generation != framebuffer->color_generation) ||
+        (framebuffer->DepthSurface() &&
+         framebuffer->DepthSurface()->view_generation != framebuffer->depth_generation)) {
+        framebuffer = res_cache.RefreshFramebuffer(*framebuffer);
+        if (!framebuffer || !framebuffer->IsValid()) {
+            vertex_batch.clear();
+            return true;
+        }
     }
     SyncAndUploadLUTs();
     SyncAndUploadLUTsLF();
@@ -842,7 +897,38 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
         }
     }
 
-    renderpass_cache.BeginRendering(framebuffer, draw_rect, shadow_rendering);
+    // Virtual stencil & Series 13 pre-staged depth invalidation on depth/stencil writes
+    StencilPlan stencil_plan{};
+    if (Surface* depth_surf = framebuffer->DepthSurface(); depth_surf && !shadow_rendering) {
+        if (write_depth_fb || write_stencil_fb) {
+            depth_surf->ClearPreStagedDepth();
+            depth_surf->populated_by_copy = false;
+        }
+        if (depth_surf->pixel_format == VideoCore::PixelFormat::D24S8) {
+            using SA = Pica::FramebufferRegs::StencilAction;
+            const auto& ds = pipeline_info.state.depth_stencil;
+            const bool writes_stencil_ops =
+                write_stencil_fb && (ds.stencil_fail_op != SA::Keep ||
+                                     ds.stencil_pass_op != SA::Keep ||
+                                     ds.stencil_depth_fail_op != SA::Keep);
+            if (writes_stencil_ops) {
+                depth_surf->stencil_write_frame = frame_counter;
+            }
+            const bool recent_stencil_write =
+                depth_surf->stencil_write_frame != 0 &&
+                (frame_counter - depth_surf->stencil_write_frame) <= 4;
+            stencil_plan.virtual_plane = depth_surf->stencil_virtual;
+            stencil_plan.value = depth_surf->stencil_value;
+            stencil_plan.store =
+                !depth_surf->stencil_virtual || writes_stencil_ops || recent_stencil_write;
+            if (stencil_plan.virtual_plane && stencil_plan.store) {
+                depth_surf->stencil_virtual = false;
+            }
+        }
+    }
+
+    renderpass_cache.BeginRendering(framebuffer, fb_helper.FramebufferRect(), shadow_rendering,
+                                    stencil_plan);
     id<MTLRenderCommandEncoder> enc = renderpass_cache.ActiveEncoder();
     if (!enc) {
         vertex_batch.clear();
@@ -857,6 +943,8 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
         vp.y + vp.height,
     };
     pipeline_info.dynamic_info.scissor = scissor;
+    pipeline_info.dynamic_info.depth_clamp =
+        !shadow_rendering && Pica::Shader::FramebufferConfig::IsCustomDepthMap(regs);
 
     bool succeeded = true;
     if (accelerate) {
