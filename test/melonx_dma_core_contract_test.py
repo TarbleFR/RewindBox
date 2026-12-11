@@ -228,6 +228,7 @@ from adapt_bufferview_split_dynamic_persist_used_mask_and_state_elision import B
 from adapt_pool_restore_set2_cap_vb_elision_and_tex_fastpath import BASELINE as P912_LOT46  # noqa: E402
 from adapt_nan_scrub_r11g11b10_isnan_ftz_set2_compact_and_hotpaths import BASELINE as P913_LOT47  # noqa: E402
 from adapt_epoch_single_barrier_layout_ids_vb_delta_and_trim_hotpaths import BASELINE as P914_LOT48  # noqa: E402
+from adapt_freeze_relief_async_checkpoint_memory_bounds_and_pacing import BASELINE as P915_LOT49  # noqa: E402
 from adapt_array_delta_invalidated import BASELINE as C697_ARRAY_DELTA_INVALIDATED  # noqa: E402
 from adapt_pipeline_cache_background import BASELINE as C697_PIPELINE_CACHE_BACKGROUND  # noqa: E402
 from adapt_sync_wait_attribution import BASELINE as C699_SYNC_WAIT_ATTRIBUTION  # noqa: E402
@@ -781,7 +782,13 @@ CHANGES = (set(ARRAY_NAMES) | set(DMA_NAMES) | set(HOST_NAMES) | set(QUEUE_NAMES
            # identical SetRenderTargets no-flush + SetIndexBuffer match elision + sparse VB dirty mask +
            # VertexBufferUpdater submission check/inlining + ThreadedPipeline VB/IB delta filters (D35);
            # DescriptorSetTrimPolicy.PressureDevicePercent 10 -> 14 matching iOS 11-14% warning band (D36).
-           set(P914_LOT48))
+           set(P914_LOT48) |
+           # Lot 49 (adapt_freeze_relief_async_checkpoint_memory_bounds_and_pacing):
+           # Async ThreadPool main cache checkpoint + active-play >128 MiB VM storm guard + demand lane
+           # isolation for awaited compute/critical draws + PreferWarmup routing & PrebuildBurst=2 (F1);
+           # BufferCache 9-10% coldAge/1/16 cold floor + tight-RAM bindless LRU + bounded boot HostCodePool (M1);
+           # voluntary paced AutoFlushCounter timers 10/16 ms (C1).
+           set(P915_LOT49))
 # Receipts of the delivered Core that were current proofs and declare a changed file: each is rerun.
 CORE87 = 'historical-b99e754d/historical-1f12796c/historical-ae78b4be/historical-ada4058/historical-1630/historical-827f/historical-e714/historical-core87/'
 RERUN = {'bindless-array-delta-checks.json', 'fragmented-reads-checks.json', 'performance-diagnostics-checks.json',
@@ -1654,7 +1661,13 @@ if not args.helpers_only:
                                                      # ILP hash + RDNA3-only hazards + ConvertStageFast + 48-UBO
                                                      # stackalloc; Axis D35 identical-RT no-flush + IB/VB delta
                                                      # filters + sparse VB dirty; Axis D36 PressureDevicePercent 14).
-                                                     'build-utils/melonx/adapt_epoch_single_barrier_layout_ids_vb_delta_and_trim_hotpaths.py'} and
+                                                     'build-utils/melonx/adapt_epoch_single_barrier_layout_ids_vb_delta_and_trim_hotpaths.py',
+                                                     # Lot 49 (Seg 22 / IPA 915: Axis F1 async main checkpoint +
+                                                     # active-play VM storm guard + demand lane isolation +
+                                                     # PreferWarmup routing & PrebuildBurst=2; Axis M1 BufferCache
+                                                     # 9-10% cold trim + tight-RAM bindless LRU + boot HostCodePool;
+                                                     # Axis C1 voluntary paced auto-flush 10/16 ms).
+                                                     'build-utils/melonx/adapt_freeze_relief_async_checkpoint_memory_bounds_and_pacing.py'} and
           set(frozen['changedPreparationInputs']) == {'build-utils/melonx/prepare_embedded.py', 'build-utils/melonx/adapt_bindless_array_deltas.py',
                                                        # Core 654: the collector's gcEvent lines.
                                                        'native/melonx/EmbeddedPerformanceDiagnostics.cs',
@@ -1855,7 +1868,8 @@ if not args.helpers_only:
     # adapt_pool_restore_set2_cap_vb_elision_and_tex_fastpath joins them (373); all eleven files are members already (290).
     # adapt_nan_scrub_r11g11b10_isnan_ftz_set2_compact_and_hotpaths joins them (374); all eleven files are members already (290).
     # adapt_epoch_single_barrier_layout_ids_vb_delta_and_trim_hotpaths joins them (375); all nine files are members already (290).
-    check(len(frozen['preparationInputs']) == 375 and len(frozen['preparedMembers']) == 290, 'Wrong final composition')
+    # adapt_freeze_relief_async_checkpoint_memory_bounds_and_pacing joins them (376); all eight files are members already (290).
+    check(len(frozen['preparationInputs']) == 376 and len(frozen['preparedMembers']) == 290, 'Wrong final composition')
     for gate in frozen['gates']:
         check(gate['arguments'] == ARGS, 'Gate does not compile final source: ' + gate['name'])
         check(bool(gate['assertions']) and bool(gate['requiredPostimages']) and gate['assertions'].get('physicalDeviceTested', False) is False and
