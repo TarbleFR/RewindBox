@@ -322,6 +322,14 @@ static bool CoreEnvironmentCallback(unsigned cmd, void* data) {
         case RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION:
             *reinterpret_cast<unsigned*>(data) = 0;
             return true;
+#ifdef RETRO_ENVIRONMENT_GET_JIT_CAPABLE
+        case RETRO_ENVIRONMENT_GET_JIT_CAPABLE:
+            if (data) {
+                *reinterpret_cast<bool*>(data) =
+                    gActive->jitRequested && gJitInstalled.load(std::memory_order_acquire);
+            }
+            return true;
+#endif
         case RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME:
         case RETRO_ENVIRONMENT_SET_CONTROLLER_INFO:
         case RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS:
@@ -452,6 +460,10 @@ static void EmulationLoop(NeoBeetleMetalInstance* inst) {
         }
         const auto frameEnd = clock::now();
         const double cpuMs = std::chrono::duration<double, std::milli>(frameEnd - frameStart).count();
+
+        if (inst->stopRequested.load(std::memory_order_acquire)) {
+            break;
+        }
 
         const double fps = (inst->targetFps > 20.0 && inst->targetFps < 120.0) ? inst->targetFps : 59.94;
         const auto period = std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(1.0 / fps));

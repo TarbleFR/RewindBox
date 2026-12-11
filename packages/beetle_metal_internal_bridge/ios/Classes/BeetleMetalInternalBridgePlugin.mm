@@ -178,7 +178,6 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
 @interface RBBeetleMetalOverlayView : UIView
 @property(nonatomic, copy) void (^onButtonMaskChanged)(uint32_t mask);
 @property(nonatomic, copy) void (^onLeftStickChanged)(float x, float y);
-@property(nonatomic, copy) void (^onMenuPressed)(void);
 @property(nonatomic, assign) BOOL controlsHidden;
 @end
 
@@ -189,7 +188,6 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
     UIView* _stickThumb;
     UITouch* _stickTouch;
     uint32_t _touchButtons;
-    UIButton* _menuBtn;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -199,17 +197,6 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
     self.multipleTouchEnabled = YES;
     _controlViews = [NSMutableArray array];
     _buttonMasks = [NSMutableDictionary dictionary];
-
-    _menuBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    [_menuBtn setTitle:@"PS1 Metal" forState:UIControlStateNormal];
-    _menuBtn.titleLabel.font = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightSemibold];
-    [_menuBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    _menuBtn.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.55];
-    _menuBtn.layer.cornerRadius = 12;
-    _menuBtn.layer.borderColor = [[UIColor whiteColor] colorWithAlphaComponent:0.25].CGColor;
-    _menuBtn.layer.borderWidth = 1;
-    [_menuBtn addTarget:self action:@selector(menuTap) forControlEvents:UIControlEventTouchUpInside];
-    [self addSubview:_menuBtn];
 
     _stickBase = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 106, 106)];
     _stickBase.backgroundColor = [[UIColor whiteColor] colorWithAlphaComponent:0.12];
@@ -258,8 +245,6 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
     return self;
 }
 
-- (void)menuTap { if (self.onMenuPressed) self.onMenuPressed(); }
-
 - (void)setControlsHidden:(BOOL)controlsHidden {
     _controlsHidden = controlsHidden;
     for (UIView* v in _controlViews) v.hidden = controlsHidden;
@@ -278,8 +263,6 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
     const CGFloat w = self.bounds.size.width;
     const CGFloat h = self.bounds.size.height;
     const BOOL landscape = (w > h);
-
-    _menuBtn.frame = CGRectMake(safe.left + 12, safe.top + 8, 86, 26);
 
     const CGFloat baseY = h - safe.bottom - (landscape ? 156 : 196);
     const CGFloat leftX = safe.left + 20;
@@ -302,7 +285,7 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
     [self viewForBit:NEO_PS1_BTN_TRIANGLE].frame = CGRectMake(abCx - 24, abCy - 72, 48, 48);
     [self viewForBit:NEO_PS1_BTN_SQUARE].frame   = CGRectMake(abCx - 72, abCy - 24, 48, 48);
 
-    const CGFloat shY = safe.top + 44;
+    const CGFloat shY = safe.top + 64;
     [self viewForBit:NEO_PS1_BTN_L1].frame = CGRectMake(leftX, shY, 64, 32);
     [self viewForBit:NEO_PS1_BTN_L2].frame = CGRectMake(leftX + 72, shY, 48, 28);
     [self viewForBit:NEO_PS1_BTN_R1].frame = CGRectMake(rightX - 64, shY, 64, 32);
@@ -314,7 +297,6 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
 }
 
 - (UIView*)hitTest:(CGPoint)point withEvent:(UIEvent*)event {
-    if (CGRectContainsPoint(_menuBtn.frame, point)) return _menuBtn;
     if (self.controlsHidden) return nil;
     if (CGRectContainsPoint(CGRectInset(_stickBase.frame, -14, -14), point)) return self;
     for (NSValue* key in _buttonMasks) {
@@ -322,6 +304,16 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
         if (!v.hidden && CGRectContainsPoint(CGRectInset(v.frame, -8, -8), point)) return self;
     }
     return nil;
+}
+
+- (void)releaseAllTouches {
+    _stickTouch = nil;
+    _stickThumb.center = CGPointMake(53, 53);
+    if (_touchButtons != 0) {
+        _touchButtons = 0;
+        if (self.onButtonMaskChanged) self.onButtonMaskChanged(0);
+    }
+    if (self.onLeftStickChanged) self.onLeftStickChanged(0.0f, 0.0f);
 }
 
 - (void)recomputeTouches:(NSSet<UITouch*>*)allTouches {
@@ -371,10 +363,167 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
 @end
 
 // ============================================================================
+// Controller-Friendly Native In-Game Pause Menu (Beetle PSX Metal)
+// ============================================================================
+
+@interface RBBeetleMetalMenuRow : NSObject
+@property(nonatomic, copy) NSString* title;
+@property(nonatomic, copy, nullable) NSString* detail;
+@property(nonatomic, assign) BOOL destructive;
+@property(nonatomic, copy) void (^handler)(void);
++ (instancetype)rowWithTitle:(NSString*)title
+                      detail:(nullable NSString*)detail
+                 destructive:(BOOL)destructive
+                     handler:(void (^)(void))handler;
+@end
+
+@implementation RBBeetleMetalMenuRow
++ (instancetype)rowWithTitle:(NSString*)title
+                      detail:(nullable NSString*)detail
+                 destructive:(BOOL)destructive
+                     handler:(void (^)(void))handler {
+    RBBeetleMetalMenuRow* r = [[RBBeetleMetalMenuRow alloc] init];
+    r.title = title;
+    r.detail = detail;
+    r.destructive = destructive;
+    r.handler = handler;
+    return r;
+}
+@end
+
+@interface RBBeetleMetalMenuViewController : UITableViewController
+@property(nonatomic, copy) NSArray<NSDictionary*>* sections;
+@property(nonatomic, copy) void (^onResume)(void);
+@property(nonatomic, copy) void (^onQuit)(void);
+- (void)moveSelectionBy:(NSInteger)delta;
+- (void)activateSelection;
+@end
+
+@implementation RBBeetleMetalMenuViewController {
+    NSIndexPath* _selectedPath;
+}
+
+- (instancetype)init {
+    self = [super initWithStyle:UITableViewStyleInsetGrouped];
+    if (self) {
+        self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    }
+    return self;
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"Beetle PSX Metal";
+    self.navigationItem.leftBarButtonItem =
+        [[UIBarButtonItem alloc] initWithTitle:@"Quitter"
+                                         style:UIBarButtonItemStylePlain
+                                        target:self
+                                        action:@selector(quitTapped)];
+    self.navigationItem.leftBarButtonItem.tintColor = UIColor.systemRedColor;
+    self.navigationItem.rightBarButtonItem =
+        [[UIBarButtonItem alloc] initWithTitle:@"Reprendre"
+                                         style:UIBarButtonItemStyleDone
+                                        target:self
+                                        action:@selector(resumeTapped)];
+    self.tableView.backgroundColor = [UIColor colorWithRed:0.08 green:0.08 blue:0.10 alpha:1.0];
+    self.tableView.separatorColor = [UIColor colorWithWhite:1.0 alpha:0.12];
+}
+
+- (void)quitTapped {
+    if (self.onQuit) self.onQuit();
+}
+
+- (void)resumeTapped {
+    if (self.onResume) self.onResume();
+}
+
+- (NSArray<NSIndexPath*>*)allIndexPaths {
+    NSMutableArray<NSIndexPath*>* list = [NSMutableArray array];
+    for (NSInteger s = 0; s < (NSInteger)self.sections.count; ++s) {
+        NSArray* rows = self.sections[(NSUInteger)s][@"rows"];
+        for (NSInteger r = 0; r < (NSInteger)rows.count; ++r) {
+            [list addObject:[NSIndexPath indexPathForRow:r inSection:s]];
+        }
+    }
+    return list;
+}
+
+- (void)moveSelectionBy:(NSInteger)delta {
+    NSArray<NSIndexPath*>* all = [self allIndexPaths];
+    if (all.count == 0) return;
+    NSInteger idx = 0;
+    if (_selectedPath) {
+        NSUInteger found = [all indexOfObject:_selectedPath];
+        if (found != NSNotFound) {
+            idx = ((NSInteger)found + delta + (NSInteger)all.count) % (NSInteger)all.count;
+        }
+    }
+    _selectedPath = all[(NSUInteger)idx];
+    [self.tableView selectRowAtIndexPath:_selectedPath
+                                animated:YES
+                          scrollPosition:UITableViewScrollPositionMiddle];
+}
+
+- (void)activateSelection {
+    NSIndexPath* path = _selectedPath ?: self.tableView.indexPathForSelectedRow;
+    if (!path) {
+        NSArray<NSIndexPath*>* all = [self allIndexPaths];
+        if (all.count == 0) return;
+        path = all[0];
+    }
+    [self tableView:self.tableView didSelectRowAtIndexPath:path];
+}
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView*)tableView {
+    return (NSInteger)self.sections.count;
+}
+
+- (NSInteger)tableView:(UITableView*)tableView numberOfRowsInSection:(NSInteger)section {
+    NSArray* rows = self.sections[(NSUInteger)section][@"rows"];
+    return (NSInteger)rows.count;
+}
+
+- (NSString*)tableView:(UITableView*)tableView titleForHeaderInSection:(NSInteger)section {
+    return self.sections[(NSUInteger)section][@"title"];
+}
+
+- (UITableViewCell*)tableView:(UITableView*)tableView cellForRowAtIndexPath:(NSIndexPath*)indexPath {
+    static NSString* const kCellId = @"BMMenuCell";
+    UITableViewCell* cell = [tableView dequeueReusableCellWithIdentifier:kCellId];
+    if (!cell) {
+        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:kCellId];
+        cell.backgroundColor = [UIColor colorWithRed:0.14 green:0.14 blue:0.17 alpha:1.0];
+        UIView* selBg = [[UIView alloc] init];
+        selBg.backgroundColor = [UIColor colorWithRed:0.25 green:0.45 blue:0.85 alpha:0.35];
+        cell.selectedBackgroundView = selBg;
+    }
+    NSArray<RBBeetleMetalMenuRow*>* rows = self.sections[(NSUInteger)indexPath.section][@"rows"];
+    RBBeetleMetalMenuRow* row = rows[(NSUInteger)indexPath.row];
+    cell.textLabel.text = row.title;
+    cell.textLabel.textColor = row.destructive ? UIColor.systemRedColor : UIColor.whiteColor;
+    cell.textLabel.font = row.destructive
+                              ? [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold]
+                              : [UIFont systemFontOfSize:16 weight:UIFontWeightRegular];
+    cell.detailTextLabel.text = row.detail ?: @"";
+    cell.detailTextLabel.textColor = [UIColor colorWithWhite:0.72 alpha:1.0];
+    return cell;
+}
+
+- (void)tableView:(UITableView*)tableView didSelectRowAtIndexPath:(NSIndexPath*)indexPath {
+    _selectedPath = indexPath;
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    NSArray<RBBeetleMetalMenuRow*>* rows = self.sections[(NSUInteger)indexPath.section][@"rows"];
+    RBBeetleMetalMenuRow* row = rows[(NSUInteger)indexPath.row];
+    if (row.handler) row.handler();
+}
+
+@end
+
+// ============================================================================
 // Full-Screen PlayStation Metal Session ViewController
 // ============================================================================
 
-@interface RBBeetleMetalSessionViewController : UIViewController
+@interface RBBeetleMetalSessionViewController : UIViewController <UIAdaptivePresentationControllerDelegate>
 @property(nonatomic, assign) const NeoBeetleMetalAPI* api;
 @property(nonatomic, assign) NeoBeetleMetalInstance* instance;
 @property(nonatomic, copy) NSString* statesDir;
@@ -388,8 +537,19 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
 @implementation RBBeetleMetalSessionViewController {
     UIView* _renderView;
     RBBeetleMetalOverlayView* _overlay;
+    UIButton* _menuButton;
     UILabel* _hudLabel;
+    UILabel* _toastLabel;
     NSTimer* _hudTimer;
+    UINavigationController* _menuNav;
+    __weak RBBeetleMetalMenuViewController* _menuVC;
+    BOOL _menuOpen;
+    BOOL _closing;
+    BOOL _menuChordHeld;
+    BOOL _menuNavUpHeld;
+    BOOL _menuNavDownHeld;
+    BOOL _menuNavConfirmHeld;
+    BOOL _menuNavBackHeld;
     uint32_t _touchButtons;
     uint32_t _padButtons;
     float _touchLx, _touchLy;
@@ -414,6 +574,7 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
     if (_renderView) {
         _renderView.frame = self.view.bounds;
         _renderView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        _renderView.userInteractionEnabled = NO;
         [self.view addSubview:_renderView];
     }
 
@@ -428,7 +589,6 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
         __typeof__(self) s = weakSelf;
         if (s) { s->_touchLx = x; s->_touchLy = y; [s pushInput]; }
     };
-    _overlay.onMenuPressed = ^{ [weakSelf openQuickMenu]; };
     [self.view addSubview:_overlay];
 
     // Live Performance HUD (strictly distinguishes Native FPS, Presented FPS, Dup, Interp)
@@ -439,8 +599,41 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
     _hudLabel.layer.cornerRadius = 6;
     _hudLabel.layer.masksToBounds = YES;
     _hudLabel.numberOfLines = 2;
+    _hudLabel.userInteractionEnabled = NO;
     _hudLabel.hidden = (self.graphicsConfig.show_hud == 0);
     [self.view addSubview:_hudLabel];
+
+    // Always-visible 44x44 RewindBox standard floating menu button (top-most in z-order!)
+    _menuButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    _menuButton.translatesAutoresizingMaskIntoConstraints = NO;
+    [_menuButton setImage:[UIImage systemImageNamed:@"line.3.horizontal"] forState:UIControlStateNormal];
+    _menuButton.tintColor = [UIColor colorWithWhite:1.0 alpha:0.95];
+    _menuButton.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.55];
+    _menuButton.layer.cornerRadius = 22;
+    _menuButton.layer.borderColor = [[UIColor whiteColor] colorWithAlphaComponent:0.28].CGColor;
+    _menuButton.layer.borderWidth = 1;
+    _menuButton.accessibilityIdentifier = @"beetle-metal-game-menu";
+    _menuButton.accessibilityLabel = @"Menu PlayStation";
+    [_menuButton addTarget:self action:@selector(openQuickMenu) forControlEvents:UIControlEventTouchUpInside];
+    [self.view addSubview:_menuButton];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [_menuButton.leadingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.leadingAnchor constant:12],
+        [_menuButton.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor constant:12],
+        [_menuButton.widthAnchor constraintEqualToConstant:44],
+        [_menuButton.heightAnchor constraintEqualToConstant:44],
+    ]];
+
+    _toastLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    _toastLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+    _toastLabel.textColor = UIColor.whiteColor;
+    _toastLabel.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.75];
+    _toastLabel.textAlignment = NSTextAlignmentCenter;
+    _toastLabel.layer.cornerRadius = 10;
+    _toastLabel.layer.masksToBounds = YES;
+    _toastLabel.alpha = 0;
+    _toastLabel.userInteractionEnabled = NO;
+    [self.view addSubview:_toastLabel];
 
     [self setupControllers];
     [self setupHaptics];
@@ -460,9 +653,22 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
     const UIEdgeInsets safe = self.view.safeAreaInsets;
-    _hudLabel.frame = CGRectMake(safe.left + 106, safe.top + 8,
-                                 std::max<CGFloat>(160.0, self.view.bounds.size.width - safe.left - safe.right - 118),
+    _hudLabel.frame = CGRectMake(safe.left + 64, safe.top + 14,
+                                 std::max<CGFloat>(160.0, self.view.bounds.size.width - safe.left - safe.right - 76),
                                  32);
+    _toastLabel.frame = CGRectMake((self.view.bounds.size.width - 260) * 0.5,
+                                   safe.top + 56, 260, 32);
+}
+
+- (void)showToast:(NSString*)text {
+    _toastLabel.text = text;
+    _toastLabel.alpha = 1.0;
+    __weak __typeof__(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        __typeof__(self) s = weakSelf;
+        if (!s) return;
+        [UIView animateWithDuration:0.25 animations:^{ s->_toastLabel.alpha = 0.0; }];
+    });
 }
 
 - (void)onMemoryWarning {
@@ -507,6 +713,14 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
     [self controllersChanged];
 }
 
+- (void)clearControllerHandlers {
+    for (GCController* ctrl in GCController.controllers) {
+        if (ctrl.extendedGamepad) {
+            ctrl.extendedGamepad.valueChangedHandler = nil;
+        }
+    }
+}
+
 - (void)controllersChanged {
     NSArray<GCController*>* pads = GCController.controllers;
     _overlay.controlsHidden = (pads.count > 0);
@@ -516,7 +730,59 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
         if (!gp) continue;
         gp.valueChangedHandler = ^(GCExtendedGamepad* g, GCControllerElement*) {
             __typeof__(self) s = weakSelf;
-            if (!s) return;
+            if (!s || s->_closing) return;
+
+            // Standard RewindBox menu triggers: Home button, Select+Start, or L3+R3
+            const BOOL homePressed = g.buttonHome.pressed;
+            const BOOL selectStart = (g.buttonOptions.pressed && g.buttonMenu.pressed);
+            const BOOL l3r3 = (g.leftThumbstickButton.pressed && g.rightThumbstickButton.pressed);
+            const BOOL menuChord = homePressed || selectStart || l3r3;
+            const BOOL menuEdge = menuChord && !s->_menuChordHeld;
+            s->_menuChordHeld = menuChord;
+
+            if (menuEdge) {
+                s->_padButtons = 0;
+                s->_padLx = s->_padLy = s->_padRx = s->_padRy = 0.0f;
+                [s pushInput];
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    if (s->_menuOpen) {
+                        [s closeQuickMenuAndResume];
+                    } else {
+                        [s openQuickMenu];
+                    }
+                });
+                return;
+            }
+
+            if (s->_menuOpen) {
+                const BOOL up = g.dpad.up.pressed || g.leftThumbstick.yAxis.value > 0.65f;
+                const BOOL down = g.dpad.down.pressed || g.leftThumbstick.yAxis.value < -0.65f;
+                const BOOL confirm = g.buttonA.pressed;
+                const BOOL back = g.buttonB.pressed;
+                const BOOL upEdge = up && !s->_menuNavUpHeld;
+                const BOOL downEdge = down && !s->_menuNavDownHeld;
+                const BOOL confirmEdge = confirm && !s->_menuNavConfirmHeld;
+                const BOOL backEdge = back && !s->_menuNavBackHeld;
+                s->_menuNavUpHeld = up;
+                s->_menuNavDownHeld = down;
+                s->_menuNavConfirmHeld = confirm;
+                s->_menuNavBackHeld = back;
+                if (upEdge || downEdge || confirmEdge || backEdge) {
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        if (backEdge) {
+                            [s closeQuickMenuAndResume];
+                        } else if (confirmEdge) {
+                            [s->_menuVC activateSelection];
+                        } else if (upEdge) {
+                            [s->_menuVC moveSelectionBy:-1];
+                        } else if (downEdge) {
+                            [s->_menuVC moveSelectionBy:1];
+                        }
+                    });
+                }
+                return;
+            }
+
             uint32_t m = 0;
             if (g.buttonA.pressed)        m |= NEO_PS1_BTN_CROSS;
             if (g.buttonB.pressed)        m |= NEO_PS1_BTN_CIRCLE;
@@ -568,77 +834,266 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
         m.metalfx_spatial_active ? "MetalFX" : (m.hdr_active ? "HDR" : "Metal")];
 }
 
-- (void)openQuickMenu {
-    if (self.api && self.instance) self.api->set_paused(self.instance, 1);
-    UIAlertController* ac = [UIAlertController alertControllerWithTitle:@"Beetle PSX Metal"
-                                                                message:nil
-                                                         preferredStyle:UIAlertControllerStyleActionSheet];
+- (NSArray<NSDictionary*>*)buildMenuSections {
     __weak __typeof__(self) weakSelf = self;
-    [ac addAction:[UIAlertAction actionWithTitle:@"Reprendre / Resume" style:UIAlertActionStyleCancel handler:^(UIAlertAction*) {
-        __typeof__(self) s = weakSelf;
-        if (s && s.api && s.instance) s.api->set_paused(s.instance, 0);
-    }]];
-    [ac addAction:[UIAlertAction actionWithTitle:@"Sauvegarde rapide (Slot 1)" style:UIAlertActionStyleDefault handler:^(UIAlertAction*) {
-        __typeof__(self) s = weakSelf;
-        if (!s) return;
-        NSString* p = [s.statesDir stringByAppendingPathComponent:[NSString stringWithFormat:@"%@.state", s.gameStem]];
-        s.api->save_state_file(s.instance, p.fileSystemRepresentation);
-        s.api->set_paused(s.instance, 0);
-    }]];
-    [ac addAction:[UIAlertAction actionWithTitle:@"Charger sauvegarde (Slot 1)" style:UIAlertActionStyleDefault handler:^(UIAlertAction*) {
-        __typeof__(self) s = weakSelf;
-        if (!s) return;
-        NSString* p = [s.statesDir stringByAppendingPathComponent:[NSString stringWithFormat:@"%@.state", s.gameStem]];
-        s.api->load_state_file(s.instance, p.fileSystemRepresentation);
-        s.api->set_paused(s.instance, 0);
-    }]];
-    const uint32_t discCount = self.api->disc_get_count(self.instance);
-    if (discCount > 1) {
-        const uint32_t curDisc = self.api->disc_get_index(self.instance);
-        const uint32_t nextDisc = (curDisc + 1u) % discCount;
-        NSString* title = [NSString stringWithFormat:@"Changer de disque (%u / %u)", nextDisc + 1u, discCount];
-        [ac addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(UIAlertAction*) {
+
+    auto scaleName = ^(uint32_t s) -> NSString* {
+        if (s % 100 == 0) return [NSString stringWithFormat:@"%u×", s / 100u];
+        return [NSString stringWithFormat:@"%.2f×", double(s) / 100.0];
+    };
+    auto texFilterName = ^(uint32_t f) -> NSString* {
+        static NSArray<NSString*>* names = @[ @"Nearest", @"Bilinéaire", @"3-Point", @"SABR", @"xBR", @"xBRZ", @"JINC2" ];
+        return (f < names.count) ? names[f] : @"Nearest";
+    };
+    auto postFilterName = ^(uint32_t f) -> NSString* {
+        static NSArray<NSString*>* names = @[ @"Aucun", @"FSR 1", @"CAS", @"FXAA", @"Anime4K", @"CRT" ];
+        return (f < names.count) ? names[f] : @"Aucun";
+    };
+    auto smaaName = ^(uint32_t p) -> NSString* {
+        static NSArray<NSString*>* names = @[ @"Désactivé", @"Bas", @"Moyen", @"Élevé", @"Ultra" ];
+        return (p < names.count) ? names[p] : @"Désactivé";
+    };
+
+    NSArray* sessionRows = @[
+        [RBBeetleMetalMenuRow rowWithTitle:@"Reprendre la partie" detail:nil destructive:NO handler:^{
+            [weakSelf closeQuickMenuAndResume];
+        }],
+        [RBBeetleMetalMenuRow rowWithTitle:@"Quitter le jeu" detail:nil destructive:YES handler:^{
+            [weakSelf stopAndDismiss];
+        }],
+    ];
+
+    auto statePathForSlot = ^(RBBeetleMetalSessionViewController* s, int slot) -> NSString* {
+        NSString* suffix = (slot <= 1) ? @".state" : [NSString stringWithFormat:@".state%d", slot];
+        return [s.statesDir stringByAppendingPathComponent:[s.gameStem stringByAppendingString:suffix]];
+    };
+
+    NSArray* stateRows = @[
+        [RBBeetleMetalMenuRow rowWithTitle:@"Sauvegarde rapide (Slot 1)" detail:nil destructive:NO handler:^{
+            __typeof__(self) s = weakSelf;
+            if (!s || !s.api || !s.instance) return;
+            NSString* p = statePathForSlot(s, 1);
+            const int rc = s.api->save_state_file(s.instance, p.fileSystemRepresentation);
+            [s closeQuickMenuAndResume];
+            [s showToast:(rc == 0 ? @"Sauvegarde Slot 1 enregistrée" : @"Échec sauvegarde Slot 1")];
+        }],
+        [RBBeetleMetalMenuRow rowWithTitle:@"Charger sauvegarde (Slot 1)" detail:nil destructive:NO handler:^{
+            __typeof__(self) s = weakSelf;
+            if (!s || !s.api || !s.instance) return;
+            NSString* p = statePathForSlot(s, 1);
+            const int rc = s.api->load_state_file(s.instance, p.fileSystemRepresentation);
+            [s closeQuickMenuAndResume];
+            [s showToast:(rc == 0 ? @"Sauvegarde Slot 1 chargée" : @"Aucune sauvegarde Slot 1")];
+        }],
+        [RBBeetleMetalMenuRow rowWithTitle:@"Sauvegarde rapide (Slot 2)" detail:nil destructive:NO handler:^{
+            __typeof__(self) s = weakSelf;
+            if (!s || !s.api || !s.instance) return;
+            NSString* p = statePathForSlot(s, 2);
+            const int rc = s.api->save_state_file(s.instance, p.fileSystemRepresentation);
+            [s closeQuickMenuAndResume];
+            [s showToast:(rc == 0 ? @"Sauvegarde Slot 2 enregistrée" : @"Échec sauvegarde Slot 2")];
+        }],
+        [RBBeetleMetalMenuRow rowWithTitle:@"Charger sauvegarde (Slot 2)" detail:nil destructive:NO handler:^{
+            __typeof__(self) s = weakSelf;
+            if (!s || !s.api || !s.instance) return;
+            NSString* p = statePathForSlot(s, 2);
+            const int rc = s.api->load_state_file(s.instance, p.fileSystemRepresentation);
+            [s closeQuickMenuAndResume];
+            [s showToast:(rc == 0 ? @"Sauvegarde Slot 2 chargée" : @"Aucune sauvegarde Slot 2")];
+        }],
+    ];
+
+    const NeoBeetleMetalGraphicsConfig g = self.graphicsConfig;
+    NSArray* gfxRows = @[
+        [RBBeetleMetalMenuRow rowWithTitle:@"Résolution interne"
+                                    detail:scaleName(g.resolution_scale_x100)
+                               destructive:NO
+                                   handler:^{
             __typeof__(self) s = weakSelf;
             if (!s) return;
-            s.api->disc_set_index(s.instance, nextDisc);
-            s.api->set_paused(s.instance, 0);
-        }]];
+            static const uint32_t kScales[] = { 100, 200, 400, 800, 1600 };
+            NeoBeetleMetalGraphicsConfig cfg = s.graphicsConfig;
+            uint32_t next = 400;
+            for (size_t i = 0; i < 5; ++i) {
+                if (cfg.resolution_scale_x100 <= kScales[i]) {
+                    next = kScales[(i + 1) % 5];
+                    break;
+                }
+            }
+            cfg.resolution_scale_x100 = next;
+            [s applyLiveGraphicsConfig:cfg];
+            [s reloadMenuData];
+        }],
+        [RBBeetleMetalMenuRow rowWithTitle:@"Lissage adaptatif"
+                                    detail:(g.adaptive_smoothing ? @"Activé" : @"Désactivé")
+                               destructive:NO
+                                   handler:^{
+            __typeof__(self) s = weakSelf;
+            if (!s) return;
+            NeoBeetleMetalGraphicsConfig cfg = s.graphicsConfig;
+            cfg.adaptive_smoothing = cfg.adaptive_smoothing ? 0 : 1;
+            [s applyLiveGraphicsConfig:cfg];
+            [s reloadMenuData];
+        }],
+        [RBBeetleMetalMenuRow rowWithTitle:@"Filtre textures"
+                                    detail:texFilterName(g.texture_filter)
+                               destructive:NO
+                                   handler:^{
+            __typeof__(self) s = weakSelf;
+            if (!s) return;
+            NeoBeetleMetalGraphicsConfig cfg = s.graphicsConfig;
+            cfg.texture_filter = (cfg.texture_filter + 1u) % 7u;
+            [s applyLiveGraphicsConfig:cfg];
+            [s reloadMenuData];
+        }],
+        [RBBeetleMetalMenuRow rowWithTitle:@"Post-filtre Metal"
+                                    detail:postFilterName(g.post_filter)
+                               destructive:NO
+                                   handler:^{
+            __typeof__(self) s = weakSelf;
+            if (!s) return;
+            NeoBeetleMetalGraphicsConfig cfg = s.graphicsConfig;
+            cfg.post_filter = (cfg.post_filter + 1u) % 6u;
+            [s applyLiveGraphicsConfig:cfg];
+            [s reloadMenuData];
+        }],
+        [RBBeetleMetalMenuRow rowWithTitle:@"Anti-aliasing SMAA"
+                                    detail:smaaName(g.smaa_preset)
+                               destructive:NO
+                                   handler:^{
+            __typeof__(self) s = weakSelf;
+            if (!s) return;
+            NeoBeetleMetalGraphicsConfig cfg = s.graphicsConfig;
+            cfg.smaa_preset = (cfg.smaa_preset + 1u) % 5u;
+            [s applyLiveGraphicsConfig:cfg];
+            [s reloadMenuData];
+        }],
+        [RBBeetleMetalMenuRow rowWithTitle:@"HUD Performance"
+                                    detail:(g.show_hud ? @"Affiché" : @"Masqué")
+                               destructive:NO
+                                   handler:^{
+            __typeof__(self) s = weakSelf;
+            if (!s) return;
+            NeoBeetleMetalGraphicsConfig cfg = s.graphicsConfig;
+            cfg.show_hud = cfg.show_hud ? 0 : 1;
+            [s applyLiveGraphicsConfig:cfg];
+            [s reloadMenuData];
+        }],
+    ];
+
+    NSMutableArray* sysRows = [NSMutableArray array];
+    if (self.api && self.instance) {
+        const uint32_t discCount = self.api->disc_get_count(self.instance);
+        if (discCount > 1) {
+            const uint32_t curDisc = self.api->disc_get_index(self.instance);
+            const uint32_t nextDisc = (curDisc + 1u) % discCount;
+            [sysRows addObject:[RBBeetleMetalMenuRow
+                rowWithTitle:@"Changer de disque"
+                      detail:[NSString stringWithFormat:@"%u / %u", curDisc + 1u, discCount]
+                 destructive:NO
+                     handler:^{
+                __typeof__(self) s = weakSelf;
+                if (!s || !s.api || !s.instance) return;
+                s.api->disc_set_index(s.instance, nextDisc);
+                [s closeQuickMenuAndResume];
+                [s showToast:[NSString stringWithFormat:@"Disque %u / %u", nextDisc + 1u, discCount]];
+            }]];
+        }
     }
-    [ac addAction:[UIAlertAction actionWithTitle:@"Recharger textures HD" style:UIAlertActionStyleDefault handler:^(UIAlertAction*) {
+    [sysRows addObject:[RBBeetleMetalMenuRow rowWithTitle:@"Recharger textures HD" detail:nil destructive:NO handler:^{
         __typeof__(self) s = weakSelf;
-        if (!s) return;
+        if (!s || !s.api || !s.instance) return;
         s.api->reload_hd_textures(s.instance);
-        s.api->set_paused(s.instance, 0);
+        [s closeQuickMenuAndResume];
+        [s showToast:@"Textures HD rechargées"];
     }]];
-    [ac addAction:[UIAlertAction actionWithTitle:@"Afficher / Masquer HUD" style:UIAlertActionStyleDefault handler:^(UIAlertAction*) {
+    [sysRows addObject:[RBBeetleMetalMenuRow rowWithTitle:@"Réinitialiser la console" detail:nil destructive:NO handler:^{
         __typeof__(self) s = weakSelf;
-        if (!s) return;
-        NeoBeetleMetalGraphicsConfig cfg = s.graphicsConfig;
-        cfg.show_hud = cfg.show_hud ? 0 : 1;
-        [s applyLiveGraphicsConfig:cfg];
-        s.api->set_paused(s.instance, 0);
-    }]];
-    [ac addAction:[UIAlertAction actionWithTitle:@"Réinitialiser / Reset" style:UIAlertActionStyleDefault handler:^(UIAlertAction*) {
-        __typeof__(self) s = weakSelf;
-        if (!s) return;
+        if (!s || !s.api || !s.instance) return;
         s.api->reset(s.instance);
-        s.api->set_paused(s.instance, 0);
-    }]];
-    [ac addAction:[UIAlertAction actionWithTitle:@"Quitter le jeu / Quit" style:UIAlertActionStyleDestructive handler:^(UIAlertAction*) {
-        [weakSelf stopAndDismiss];
+        [s closeQuickMenuAndResume];
     }]];
 
-    if (ac.popoverPresentationController) {
-        ac.popoverPresentationController.sourceView = self.view;
-        ac.popoverPresentationController.sourceRect = CGRectMake(60, 44, 1, 1);
+    return @[
+        @{ @"title" : @"Session", @"rows" : sessionRows },
+        @{ @"title" : @"Sauvegardes", @"rows" : stateRows },
+        @{ @"title" : @"Rendu Metal 3.0", @"rows" : gfxRows },
+        @{ @"title" : @"Système", @"rows" : sysRows },
+    ];
+}
+
+- (void)reloadMenuData {
+    RBBeetleMetalMenuViewController* menu = _menuVC;
+    if (!menu) return;
+    menu.sections = [self buildMenuSections];
+    [menu.tableView reloadData];
+}
+
+- (void)openQuickMenu {
+    if (_closing || _menuOpen || self.presentedViewController != nil) return;
+    _menuOpen = YES;
+    _menuNavUpHeld = _menuNavDownHeld = _menuNavConfirmHeld = _menuNavBackHeld = NO;
+    [_overlay releaseAllTouches];
+    _padButtons = 0;
+    _padLx = _padLy = _padRx = _padRy = 0.0f;
+    [self pushInput];
+    if (self.api && self.instance) self.api->set_paused(self.instance, 1);
+
+    RBBeetleMetalMenuViewController* menu = [[RBBeetleMetalMenuViewController alloc] init];
+    menu.sections = [self buildMenuSections];
+    __weak __typeof__(self) weakSelf = self;
+    menu.onResume = ^{ [weakSelf closeQuickMenuAndResume]; };
+    menu.onQuit = ^{ [weakSelf stopAndDismiss]; };
+    _menuVC = menu;
+
+    UINavigationController* nav = [[UINavigationController alloc] initWithRootViewController:menu];
+    nav.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    nav.modalPresentationStyle = UIModalPresentationPageSheet;
+    nav.presentationController.delegate = self;
+    _menuNav = nav;
+
+    [self presentViewController:nav animated:YES completion:nil];
+}
+
+- (void)closeQuickMenuAndResume {
+    if (!_menuOpen) return;
+    _menuOpen = NO;
+    UINavigationController* nav = _menuNav;
+    _menuNav = nil;
+    _menuVC = nil;
+    __weak __typeof__(self) weakSelf = self;
+    void (^resumeBlock)(void) = ^{
+        __typeof__(self) s = weakSelf;
+        if (s && !s->_closing && s.api && s.instance) {
+            s.api->set_paused(s.instance, 0);
+        }
+    };
+    if (nav && nav.presentingViewController) {
+        [nav dismissViewControllerAnimated:YES completion:resumeBlock];
+    } else {
+        resumeBlock();
     }
-    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)presentationControllerDidDismiss:(UIPresentationController*)presentationController {
+    _menuOpen = NO;
+    _menuNav = nil;
+    _menuVC = nil;
+    if (!_closing && self.api && self.instance) {
+        self.api->set_paused(self.instance, 0);
+    }
 }
 
 - (void)stopAndDismiss {
+    if (_closing) return;
+    _closing = YES;
+    _menuOpen = NO;
     [_hudTimer invalidate];
     _hudTimer = nil;
     [[NSNotificationCenter defaultCenter] removeObserver:self];
+    [self clearControllerHandlers];
+    [_overlay releaseAllTouches];
+
     if (self.api && self.instance) {
         self.api->set_rumble_callback(self.instance, nullptr, nullptr);
         self.api->set_slang_hook(self.instance, nullptr, nullptr);
@@ -648,11 +1103,24 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
         self.instance = nullptr;
     }
     beetle_metal_jit_arena_release();
+
     __weak __typeof__(self) weakSelf = self;
-    [self dismissViewControllerAnimated:YES completion:^{
+    void (^dismissSelf)(void) = ^{
         __typeof__(self) s = weakSelf;
-        if (s && s.onSessionEnded) s.onSessionEnded();
-    }];
+        if (!s) return;
+        [s dismissViewControllerAnimated:YES completion:^{
+            __typeof__(self) inner = weakSelf;
+            if (inner && inner.onSessionEnded) inner.onSessionEnded();
+        }];
+    };
+
+    if (self.presentedViewController) {
+        _menuNav = nil;
+        _menuVC = nil;
+        [self.presentedViewController dismissViewControllerAnimated:NO completion:dismissSelf];
+    } else {
+        dismissSelf();
+    }
 }
 
 @end

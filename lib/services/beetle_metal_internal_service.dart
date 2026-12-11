@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/game_model.dart';
 import '../models/system_model.dart';
+import 'diagnostics_directory.dart';
 import 'libretro_internal_service.dart';
 import 'local_dev_vpn_route_service.dart';
 import 'logger_service.dart';
@@ -495,10 +496,16 @@ abstract final class BeetleMetalInternalService {
   }
 
   static Future<File> liveDebugLogFile() async {
-    final docs = await getApplicationDocumentsDirectory();
-    final dir = Directory(p.join(docs.path, 'Diagnostics', 'PS1', 'BeetleMetal'));
-    if (!await dir.exists()) await dir.create(recursive: true);
-    return File(p.join(dir.path, 'session.log'));
+    final dir = await DiagnosticsDirectory.directory(system: 'PS1', service: 'Libretro');
+    final session = File(p.join(dir.path, 'session.log'));
+    final previous = File(p.join(dir.path, 'previous-session.log'));
+    try {
+      if (await session.exists()) {
+        if (await previous.exists()) await previous.delete();
+        await session.rename(previous.path);
+      }
+    } catch (_) {}
+    return session;
   }
 
   static Future<bool> _tryPrepareJit() async {
@@ -520,7 +527,15 @@ abstract final class BeetleMetalInternalService {
         bytes: _jitArenaBytes,
       );
       final ok = facts['success'] == true;
-      _log.i('[BeetleMetal] Lightrec 16 MiB JIT prepare: success=$ok mode=${facts['mode']} code=${facts['code'] ?? ''}');
+      _log.i(
+        '[BeetleMetal] Lightrec 16 MiB JIT prepare: success=$ok mode=${facts['mode']} '
+        'code=${facts['code'] ?? ''} helper=${facts['helperConnected']} '
+        'attached=${facts['pidAttached']} prepared=${facts['prepared']} '
+        'probe=${facts['executableProbe']} nonce=${facts['nonceProbe']} '
+        'detached=${facts['detached']} completed=${facts['helperCompleted']} '
+        'released=${facts['debuggerReleased']} capacity=${facts['capacity']} '
+        'ms=${facts['elapsedMs']} ${facts['failure'] ?? ''} ${facts['message'] ?? ''}',
+      );
       return ok;
     } catch (e) {
       _log.w('[BeetleMetal] JIT prepare exception ($e); continuing in Interpreter mode.');
