@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "d6a06d70538d3448ec157ce2f19f0c2040fb023f",
-  "run": 48781671376,
-  "job": 149971418849,
+  "source": "1c1fe317724f8541f899a14a0ee583c858bb6052",
+  "run": 48807469539,
+  "job": 150061616295,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 16520633632,
-  "name": "MeloNX-engine-d6a06d70538d3448ec157ce2f19f0c2040fb023f",
-  "bytes": 102581979,
-  "sha256": "3b2307ea1556e4fbd4555805be6aa6f8a0b92b506cefaf2645b927132ff30bdd",
-  "expiresAt": "2027-03-11T12:22:01Z",
+  "artifact": 16535154622,
+  "name": "MeloNX-engine-1c1fe317724f8541f899a14a0ee583c858bb6052",
+  "bytes": 102588678,
+  "sha256": "4628fafa3ac50def32b2a71e4af08689420f1919411fec52f443d2762771578d",
+  "expiresAt": "2027-03-11T14:54:29Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "d3216811076b669ad57380e5b84b05a943427e2eeda52d673cb02b9453909c86",
-      "bytes": 39984392
+      "sha256": "3e6e736b579145b00c32980d6fecd9d0861a3b906490e21f99d10f09ef96ea06",
+      "bytes": 39984400
     },
     "iossimulator-arm64": {
-      "sha256": "6e2527ff97ab2e90109c23f1bcc163e12c55ef94dacf2894d8e7a91677f67409",
-      "bytes": 40296856
+      "sha256": "17af59f6084defa0f4b9499214fbfe675f9f97d413ed55171f8878977b611c5f",
+      "bytes": 40296872
     }
   },
   "identities": {
-    "ios-arm64": "5d45762f70648c8a057ea05b5a4a26fb4b1dd5b4b161a06f3ef27bc16a7d24df",
-    "iossimulator-arm64": "f1bca744ee56cc1ac2faeeb56758ebb316ac403b9480f328c03ae12bce256809"
+    "ios-arm64": "60515f5ab117b07bdca85d0645c305d9a9fb9cff5587afc5f03fc9df0d77dcc7",
+    "iossimulator-arm64": "fb0de15e2c0732f92098964d95cbb431e278dfe16408aed8209764d9b7c0d0a0"
   },
-  "contractSha256": "01432767fdb2d67a58bee3d30859c19bfdc17b18d881990b4990b00544e11928",
-  "resultSha256": "3c3f286fc901395c032acf9a82e8876042333c4340ff74ae5f862529410e0952",
-  "packagedFingerprint": "a065436c05c0bedb0038f81d8f0ef5ce2b5ead59a327d3ca22835116f1518684",
+  "contractSha256": "4a7460c5d080c6bb338f19f9b8c5c5c16ce115787a6da1c4a6b0ffb8ba4ed068",
+  "resultSha256": "0b5ca13b6d3a49a77e4f047fb3835d7c0f59419e27c43466209c4580547e865b",
+  "packagedFingerprint": "e9d7272a38395b50c5c0776f104cb1c2bf22798dea8b80002c5f3e402321baaf",
   "replaces": {
-    "source": "c6ff6559356ff7f8b227660f28f92914bd3c7443",
-    "run": 48679277115,
-    "artifact": 16472233451,
-    "packagedFingerprint": "605d91d169bca6721dc1cb867c26e59d17eaf3eaf08ad2ce8c87340b5989de3a",
-    "reason": "Lot 46 (verified build-smoke on d6a06d705, replacing Lot 45 c6ff65593 / IPA 912): adapt_pool_restore_set2_cap_vb_elision_and_tex_fastpath (11 files already in productionChanges & preparedMembers, ORDER=236, 609 contract checks): (Axis B19 RAM & Metal descriptor pools) DescriptorSetManager.cs: restore RolloverMaxSets (32 sets) for 1..128 descriptors, fixing Lot 45's 2x pool-count regression (2,642+ created / 3,821 MoltenVK pools, peak 2,934 pool buffers = 150 MiB in Seg 19); ShaderCollection.cs: cap PersistentSetSlotCapacity at 64/32/16/8/4/2/1 (Set 2/3) and 32/16/8/4/2/1 (Set 1) while preserving dynamic 4-slot SOH growth; PipelineLayoutCacheEntry.cs: remove 2x idleEpochs multiplier on Set 2/3 persistent caches so zone-transition sets trim at idleEpochs (40 s nominal / 25 s deviceShort); TextureBindingsArrayCache.cs: raise MinDeltaForRemoval 20,000 -> 120,000 with MaxLruEntries = 1024 hard cap to stop 2-6 s LRU churn of small 64-128 element buffer-backed TextureArrays (4,677 setsAdded & whole writes in 90 s on Seg 19); (Axis D30 VB & pipeline state elision) VertexBufferState.cs & PipelineBase.cs: BindVertexBuffer returns bool strideChanged so SetVertexBuffers & SetVertexAttribs drop unconditional _vertexBuffersDirty != 0 pipeline dirtying and use graphics-only SignalGraphicsStateChange(), hoist alignedStrideDivisor/isAmdHack out of the VB loop, and guard SetRenderTargetColorMasks on actual ColorWriteMask mutation; (Axis D31 CPU descriptors & hot inlining) TextureStorage.cs, SamplerHolder.cs, BufferManager.cs, BufferHolder.cs, DescriptorSetUpdater.cs & ShaderCollection.cs: add TryFastShaderReadNoHazard, AggressiveInlining on SamplerHolder.GetSampler / BufferManager.GetBuffer / TryGetBuffer / BufferHolder.GetBuffer, fast-path SetTextureAndSampler (646,785 calls/5 s in Seg 19), compare fields before struct construction and hoist SignalDirty in SetUniformBuffers (145,942 calls/5 s) & SetStorageBuffers, fetch _dummyBuffer lazily inside UpdateBuffer, and align Set 0 streaming WrittenSetCache bypass to 16 misses / 8,192 draws. Checked: _reverse round-trip parity (11 files), ORDER (236), contract checks (609), build-smoke NativeAOT ios-arm64 + iossimulator-arm64 + ABI + 2 ARM64 simulator sessions (run 48781671376), and melonx_dma_core_component.py authentication. Not yet delivered in a new IPA or measured on physical iPhone."
+    "source": "d6a06d70538d3448ec157ce2f19f0c2040fb023f",
+    "run": 48781671376,
+    "artifact": 16520633632,
+    "packagedFingerprint": "a065436c05c0bedb0038f81d8f0ef5ce2b5ead59a327d3ca22835116f1518684",
+    "reason": "Lot 47 (verified build-smoke on 1c1fe3177, replacing Lot 46 d6a06d705 / IPA 913): adapt_nan_scrub_r11g11b10_isnan_ftz_set2_compact_and_hotpaths (11 files already in productionChanges & preparedMembers, ORDER=237, 609 contract checks): (Axis V1 P0 Cour de metamorphose visual defect - strictly Hogwarts Legacy only via SpirvNanScrub.Enabled, 0% impact on SSBU) SpirvGenerator.cs, Instructions.cs, InstEmitAluHelper.cs, InstEmitFloatComparison.cs & DiskCacheHostStorage.cs: fix SpirvNanScrub.Scrub (9 SPIR-V ops vs 11) to clamp NaN -> 0 and |x| > 16384.0f (0x46800000u, exact in FP32/FP16/R11G11B10F with 3x additive headroom below R11G11B10F B max 64512.0f) for FragmentOutputColor, non-FP32 ImageStore and PackHalf2x16 while preserving finite FP32 values on explicit R32*/R32G32*/R32G32B32A32Float ImageStore (+/-Inf -> +/-64512.0f); add fast-math-immune integer-bit SpirvNanScrub.EmitIsNanFP32 in GenerateIsNan (!FP64); re-enable targeted .FTZ denormal flush only on Hogwarts FP32 zero-comparisons (Fcmp/Fset/Fsetp against +/-0.0f/RZ); bump NanScrubCodeGenVersionStep 0x0001_0000 -> 0x0002_0000 (UnscrubbedCodeGenVersion unchanged); (Axis D32 CPU descriptors & correctness) DescriptorSetUpdater.cs & ShaderCollection.cs: fix SetImage(int, Auto<DisposableImageView>) missing MarkImageDirty + bufferImage clear, relax ta.Length != count in TryUpdateAndBindSet2ArrayCompact (CopyImageInfosTo clamps/pads), fix double BypassRemaining decrement and enable Set 0 zero-copy/stackalloc streaming fast path for mirrored UBO shaders with zero committed persistent Uniform entries (HasPersistentUniformEntries); (Axis D33 pipeline & BufferSetData hot paths) PipelineBase.cs, BufferHolder.cs, MultiFenceHolder.cs & BufferUsageBitmap.cs: convert remaining graphics-only SignalStateChange() calls + stage-specific SetProgram dirtying, track per-binding max vertex attribute end & used mask in SetVertexAttribs to elide CreatePipeline() on MoltenVK dynamic non-zero non-truncated stride changes, skip redundant BufferHolder.SetData WaitForFences when isRented && !needsFlush, and pre-filter MultiFenceHolder.WaitForFencesImpl by ReadCbMask. Checked: _reverse round-trip parity (11 files), ORDER (237), contract checks (609), build-smoke NativeAOT ios-arm64 + iossimulator-arm64 + ABI + 2 ARM64 simulator sessions (run 48807469539), and melonx_dma_core_component.py authentication. Not yet delivered in a new IPA or measured on physical iPhone."
   }
 }
