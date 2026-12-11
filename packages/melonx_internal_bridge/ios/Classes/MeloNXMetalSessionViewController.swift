@@ -415,10 +415,10 @@ final class MeloNXMetalSessionViewController: UIViewController {
         lastAppliedPaused = paused
         perf?.setPaused(!pauseReasons.isEmpty)
         MeloNXLiveCapture.shared.setPaused(!pauseReasons.isEmpty)
+        if changed { surface.metalLayer.restartPacing() }
         #if canImport(rewind_translation)
         translationSession?.setPaused(paused)
         #endif
-        if changed { surface.metalLayer.restartPacing() }
         router?.suspend(paused)
         if let skinSession, !paused {
             // A menu action can run while its sheet is still being dismissed: the
