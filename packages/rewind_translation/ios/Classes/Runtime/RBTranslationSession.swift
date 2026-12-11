@@ -26,7 +26,7 @@ public actor RBTranslationPipelineWorker {
     public init(
         settings: RBTranslationSettings,
         visionEngine: RBTranslationVisionEngine = RBTranslationVisionEngine(),
-        translator: any RBTextTranslating = RBTranslationAppleEngine.shared,
+        translator: any RBTextTranslating,
         cache: RBTranslationCache = .shared,
         metrics: RBTranslationMetricsJournal
     ) {

@@ -426,7 +426,7 @@ final class RewindTranslationTests: XCTestCase {
         XCTAssertFalse(logged.contains("[FR]"))
     }
 
-    func testMetalCaptureDimensionsAndTopLeftOrientation() {
+    func testMetalCaptureDimensionsAndTopLeftOrientation() async {
         let dims = RBTranslationMetalCapture.targetDimensions(
             sourceWidth: 1920,
             sourceHeight: 1080,
@@ -464,33 +464,32 @@ final class RewindTranslationTests: XCTestCase {
         )
 
         let capture = RBTranslationMetalCapture(maxDimension: 256)
-        let exp = expectation(description: "metal capture")
-        var topLuma: UInt8 = 0
-        var bottomLuma: UInt8 = 255
-
-        capture.captureAsync(
-            texture: texture,
-            screens: [.fullScreen],
-            verticallyFlipped: false,
-            forceRefresh: true
-        ) { frame in
-            if case let .pixelBuffer(pb) = frame.payload {
-                CVPixelBufferLockBaseAddress(pb, .readOnly)
-                defer { CVPixelBufferUnlockBaseAddress(pb, .readOnly) }
-                if let base = CVPixelBufferGetBaseAddress(pb) {
-                    let bpr = CVPixelBufferGetBytesPerRow(pb)
-                    let height = CVPixelBufferGetHeight(pb)
-                    let ptr = base.assumingMemoryBound(to: UInt8.self)
-                    topLuma = ptr[4 * bpr + 4 * 4]
-                    bottomLuma = ptr[(height - 5) * bpr + 4 * 4]
+        let sampled: (top: UInt8, bottom: UInt8) = await withCheckedContinuation { continuation in
+            capture.captureAsync(
+                texture: texture,
+                screens: [.fullScreen],
+                verticallyFlipped: false,
+                forceRefresh: true
+            ) { frame in
+                var topLuma: UInt8 = 0
+                var bottomLuma: UInt8 = 255
+                if case let .pixelBuffer(pb) = frame.payload {
+                    CVPixelBufferLockBaseAddress(pb, .readOnly)
+                    defer { CVPixelBufferUnlockBaseAddress(pb, .readOnly) }
+                    if let base = CVPixelBufferGetBaseAddress(pb) {
+                        let bpr = CVPixelBufferGetBytesPerRow(pb)
+                        let height = CVPixelBufferGetHeight(pb)
+                        let ptr = base.assumingMemoryBound(to: UInt8.self)
+                        topLuma = ptr[4 * bpr + 4 * 4]
+                        bottomLuma = ptr[(height - 5) * bpr + 4 * 4]
+                    }
                 }
+                continuation.resume(returning: (topLuma, bottomLuma))
             }
-            exp.fulfill()
         }
 
-        wait(for: [exp], timeout: 5.0)
-        XCTAssertGreaterThan(topLuma, 200, "Top rows must stay at top (no Y-flip)")
-        XCTAssertLessThan(bottomLuma, 50, "Bottom rows must stay at bottom (no Y-flip)")
+        XCTAssertGreaterThan(sampled.top, 200, "Top rows must stay at top (no Y-flip)")
+        XCTAssertLessThan(sampled.bottom, 50, "Bottom rows must stay at bottom (no Y-flip)")
         capture.releaseResources()
     }
 }
