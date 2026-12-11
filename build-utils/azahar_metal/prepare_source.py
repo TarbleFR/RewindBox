@@ -211,13 +211,13 @@ def wire_metal_and_coreaudio(src_dir: Path) -> None:
         video_core_cpp,
         '#ifdef ENABLE_OPENGL\n    case Settings::GraphicsAPI::OpenGL:\n        return std::make_unique<OpenGL::RendererOpenGL>(system, pica, emu_window, secondary_window);\n#endif',
         '#ifdef ENABLE_OPENGL\n    case Settings::GraphicsAPI::OpenGL:\n        return std::make_unique<OpenGL::RendererOpenGL>(system, pica, emu_window, secondary_window);\n#endif\n'
-        '#ifdef ENABLE_METAL\n    case Settings::GraphicsAPI::Metal:\n        return std::make_unique<Metal::RendererMetal>(system, pica, emu_window, secondary_window);\n#endif',
+        '#ifdef ENABLE_METAL\n    case Settings::GraphicsAPI::Metal:\n        return Metal::CreateRendererMetal(system, pica, emu_window, secondary_window);\n#endif',
         'case GraphicsAPI::Metal',
     )
     replace_once(
         video_core_cpp,
         '#elif ENABLE_SOFTWARE_RENDERER\n        return std::make_unique<SwRenderer::RendererSoftware>(system, pica, emu_window);\n#else',
-        '#elif ENABLE_METAL\n        return std::make_unique<Metal::RendererMetal>(system, pica, emu_window, secondary_window);\n#elif ENABLE_SOFTWARE_RENDERER\n        return std::make_unique<SwRenderer::RendererSoftware>(system, pica, emu_window);\n#else',
+        '#elif ENABLE_METAL\n        return Metal::CreateRendererMetal(system, pica, emu_window, secondary_window);\n#elif ENABLE_SOFTWARE_RENDERER\n        return std::make_unique<SwRenderer::RendererSoftware>(system, pica, emu_window);\n#else',
         'fallback GraphicsAPI::Metal',
     )
 

@@ -517,4 +517,10 @@ void RendererMetal::SwapBuffers() {
     live_debug.RecordGuestFrame(frame_ms, cpu_ms, instance.Metrics());
 }
 
+std::unique_ptr<VideoCore::RendererBase> CreateRendererMetal(
+    Core::System& system, Pica::PicaCore& pica, Frontend::EmuWindow& window,
+    Frontend::EmuWindow* secondary_window) {
+    return std::make_unique<RendererMetal>(system, pica, window, secondary_window);
+}
+
 } // namespace Metal

@@ -8,6 +8,7 @@
 #include <string>
 
 #include "common/common_types.h"
+#include "common/vector_math.h"
 #include "video_core/rasterizer_cache/pixel_format.h"
 
 #ifdef __OBJC__
