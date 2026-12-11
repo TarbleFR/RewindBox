@@ -218,9 +218,6 @@ void neostation_dolphin_present_metrics_snapshot(double* presented_fps, double* 
 #import <MetalFX/MetalFX.h>
 #endif
 #import <TargetConditionals.h>
-#if TARGET_OS_IOS
-#import <UIKit/UIKit.h>
-#endif
 
 #include <dlfcn.h>
 #include <algorithm>
@@ -904,7 +901,7 @@ Metal::MetalFXSpatialUpscaler::MetalFXSpatialUpscaler()
   {
     std::atomic<bool>* flag = &m_memory_warning;
     m_memory_observer = [[[NSNotificationCenter defaultCenter]
-        addObserverForName:UIApplicationDidReceiveMemoryWarningNotification
+        addObserverForName:@"UIApplicationDidReceiveMemoryWarningNotification"
                     object:nil
                      queue:nil
                 usingBlock:^(NSNotification*) {
@@ -1148,7 +1145,7 @@ Metal::MetalFXFrameInterpolator::MetalFXFrameInterpolator()
   {
     std::atomic<bool>* flag = &m_memory_warning;
     m_memory_observer = [[[NSNotificationCenter defaultCenter]
-        addObserverForName:UIApplicationDidReceiveMemoryWarningNotification
+        addObserverForName:@"UIApplicationDidReceiveMemoryWarningNotification"
                     object:nil
                      queue:nil
                 usingBlock:^(NSNotification*) {
