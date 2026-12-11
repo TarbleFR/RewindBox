@@ -982,10 +982,10 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
         }
 
         out += "    combiner_buffer = next_combiner_buffer;\n";
-        if (config.texture.TevStageUpdatesCombinerBufferColor(index)) {
+        if (config.TevStageUpdatesCombinerBufferColor(index)) {
             out += "    next_combiner_buffer.rgb = combiner_output.rgb;\n";
         }
-        if (config.texture.TevStageUpdatesCombinerBufferAlpha(index)) {
+        if (config.TevStageUpdatesCombinerBufferAlpha(index)) {
             out += "    next_combiner_buffer.a = combiner_output.a;\n";
         }
     }

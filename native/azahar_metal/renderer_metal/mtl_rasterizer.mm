@@ -243,7 +243,7 @@ void RasterizerMetal::SetupVertexArray() {
             const u32 attribute_index = loader.GetComponent(comp);
             if (attribute_index < 12) {
                 offset = Common::AlignUp(offset, vertex_attributes.GetElementSizeInBytes(attribute_index));
-                const u32 input_reg = regs.vs.GetRegisterMap(attribute_index);
+                const u32 input_reg = regs.vs.GetRegisterForAttribute(attribute_index);
                 auto& attr = layout.attributes[input_reg];
                 attr.binding.Assign(layout.binding_count);
                 attr.location.Assign(input_reg);
@@ -305,7 +305,7 @@ void RasterizerMetal::SetupFixedAttribs() {
 
     for (u32 i = 0; i < 16; ++i) {
         if (vertex_attributes.IsDefaultAttribute(i)) {
-            const u32 reg = regs.vs.GetRegisterMap(i);
+            const u32 reg = regs.vs.GetRegisterForAttribute(i);
             if (!enable_attributes[reg]) {
                 const auto& def = pica.input_default_attributes[i];
                 fixed_vecs[reg] = Common::Vec4f{def.x.ToFloat32(), def.y.ToFloat32(),
@@ -389,8 +389,7 @@ void RasterizerMetal::SyncAndUploadLUTsLF() {
 }
 
 void RasterizerMetal::SyncAndUploadLUTs() {
-    if (!pica.proctex.noise_lut_dirty && !pica.proctex.color_map_dirty &&
-        !pica.proctex.alpha_map_dirty && !pica.proctex.lut_dirty && !pica.proctex.diff_lut_dirty) {
+    if (!pica.proctex.table_dirty) {
         return;
     }
 
@@ -429,11 +428,7 @@ void RasterizerMetal::SyncAndUploadLUTs() {
         fs_data.proctex_diff_lut_offset = 256;
     }
 
-    pica.proctex.noise_lut_dirty = false;
-    pica.proctex.color_map_dirty = false;
-    pica.proctex.alpha_map_dirty = false;
-    pica.proctex.lut_dirty = false;
-    pica.proctex.diff_lut_dirty = false;
+    pica.proctex.table_dirty = 0;
     fs_data_dirty = true;
 }
 
@@ -451,7 +446,7 @@ void RasterizerMetal::SyncTextureUnits(const Framebuffer* framebuffer) {
     bound_textures[TEXTURE_SLOT_SHADOW_CUBE] = null_cube.StorageView();
     bound_textures[TEXTURE_SLOT_NORMAL] = null_2d.SampleView();
     bound_samplers.fill(null_smp.Handle());
-    user_config.use_custom_normal = false;
+    user_config.use_custom_normal.Assign(0);
 
     const auto pica_textures = regs.texturing.GetTextures();
     for (u32 i = 0; i < pica_textures.size(); ++i) {
@@ -497,7 +492,7 @@ void RasterizerMetal::SyncTextureUnits(const Framebuffer* framebuffer) {
 
         if (i == 0 && surf.CustomNormalView() != nil) {
             bound_textures[TEXTURE_SLOT_NORMAL] = surf.CustomNormalView();
-            user_config.use_custom_normal = true;
+            user_config.use_custom_normal.Assign(1);
         }
     }
 

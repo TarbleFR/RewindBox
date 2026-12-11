@@ -47,7 +47,7 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
       workers{3, "AzaharMetal.PSO"} {
     profile.has_separable_shaders = false;
     profile.has_clip_planes = true;
-    profile.has_geometry_shaders = false;
+    profile.has_geometry_shader = false;
     profile.has_custom_border_color = false;
     profile.has_fragment_shader_interlock = true;
     profile.has_fragment_shader_barycentric = false;
@@ -280,7 +280,8 @@ void PipelineCache::UseTrivialVertexShader() {
 
 void PipelineCache::UseFragmentShader(const Pica::RegsInternal& regs,
                                       const Pica::Shader::UserConfig& user) {
-    FSConfig config{regs, user, profile};
+    FSConfig config{regs};
+    config.ApplyProfile(profile);
     u64 hash = config.Hash();
     hash = HashBytes(&user, sizeof(user), hash);
 
