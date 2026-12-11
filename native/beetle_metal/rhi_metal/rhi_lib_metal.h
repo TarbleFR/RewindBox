@@ -119,7 +119,8 @@ void rhi_metal_host_apply_config(const NeoBeetleMetalGraphicsConfig* cfg);
 void rhi_metal_host_reload_hd_textures(void);
 void rhi_metal_host_notify_memory_pressure(uint32_t level);
 void rhi_metal_host_present_software_frame(const void* fb, unsigned width, unsigned height, unsigned pitch);
-void rhi_metal_host_record_frame_timing(double cpu_ms, double frame_ms, bool jit_active, uint8_t renderer_mode);
+void rhi_metal_host_record_frame_timing(double cpu_ms, double frame_ms, bool jit_active,
+                                        uint8_t renderer_mode, double target_fps, bool core_ran);
 void rhi_metal_host_get_metrics(NeoBeetleMetalMetrics* out_metrics);
 int  rhi_metal_host_capture_screenshot(uint8_t** out_rgba, uint32_t* out_w, uint32_t* out_h);
 

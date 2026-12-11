@@ -22,6 +22,8 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <pthread.h>
+#include <pthread/qos.h>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -35,6 +37,8 @@ extern "C" {
 #include "libretro.h"
 #include "rewindbox/RewindBoxLibretroJit.h"
 int rewindbox_libretro_jit_install(const RewindBoxLibretroJitV1* jit);
+int beetle_metal_cpu_is_lightrec_executing(void);
+int beetle_metal_cpu_get_jit_status(void);
 }
 
 #ifndef NEO_BEETLE_METAL_SOURCE_REVISION
@@ -102,6 +106,9 @@ struct NeoBeetleMetalInstance {
     std::string statesDir;
     std::string cacheDir;
     std::string logPath;
+    std::string saveRamPath;
+    std::string rtcPath;
+    std::vector<uint8_t> lastFlushedSram;
     FILE* logFile = nullptr;
 
     NeoBeetleMetalGraphicsConfig graphics{};
@@ -140,8 +147,9 @@ struct NeoBeetleMetalInstance {
     bool gameLoaded = false;
     bool retroInited = false;
     bool jitRequested = false;
-    bool jitActive = false;
-    double targetFps = 59.94;
+    std::atomic<bool> jitActive{false};
+    std::atomic<int> jitStatus{0}; // 0=interp, 1=warming, 2=lightrec_arm64
+    std::atomic<double> targetFps{59.94};
 };
 
 namespace {
@@ -185,9 +193,8 @@ static void PopulateOptionsFromConfig(NeoBeetleMetalInstance* inst) {
         else m["beetle_psx_hw_internal_resolution"] = "1x(native)";
     }
 
-    // Lightrec ARM64 JIT vs Interpreter fallback
+    // Lightrec ARM64 JIT vs Interpreter fallback (actual execution verified at runtime!)
     const bool jitOn = inst->jitRequested && gJitInstalled.load(std::memory_order_acquire);
-    inst->jitActive = jitOn;
     m["beetle_psx_hw_cpu_dynarec"] = jitOn ? "execute" : "disabled";
     m["beetle_psx_hw_dynarec_invalidate"] = "full";
     m["beetle_psx_hw_dynarec_eventcycles"] = "128";
@@ -314,7 +321,7 @@ static bool CoreEnvironmentCallback(unsigned cmd, void* data) {
             if (cmd == RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO && data) {
                 const auto* av = reinterpret_cast<const struct retro_system_av_info*>(data);
                 if (av->timing.fps > 20.0 && av->timing.fps < 120.0) {
-                    gActive->targetFps = av->timing.fps;
+                    gActive->targetFps.store(av->timing.fps, std::memory_order_release);
                 }
             }
             return true;
@@ -434,9 +441,81 @@ static unsigned MapControllerDevice(uint32_t type) {
     }
 }
 
+static std::string ExtractFileStem(const std::string& path) {
+    const size_t slash = path.find_last_of('/');
+    std::string name = (slash == std::string::npos) ? path : path.substr(slash + 1);
+    const size_t dot = name.find_last_of('.');
+    if (dot != std::string::npos && dot > 0) {
+        name = name.substr(0, dot);
+    }
+    return name;
+}
+
+static bool AtomicWriteBuffer(const std::string& path, const void* data, size_t size) {
+    if (path.empty() || !data || size == 0) return false;
+    const std::string tmpPath = path + ".tmp";
+    FILE* f = std::fopen(tmpPath.c_str(), "wb");
+    if (!f) return false;
+    const bool ok = (std::fwrite(data, 1, size, f) == size);
+    const int flushRc = std::fflush(f);
+    std::fclose(f);
+    if (!ok || flushRc != 0) {
+        std::remove(tmpPath.c_str());
+        return false;
+    }
+    return (std::rename(tmpPath.c_str(), path.c_str()) == 0);
+}
+
+static void LoadRetroMemoryFileLocked(unsigned memId, const std::string& path, std::vector<uint8_t>* snapshot) {
+    if (path.empty()) return;
+    void* ptr = retro_get_memory_data(memId);
+    const size_t sz = retro_get_memory_size(memId);
+    if (!ptr || sz == 0) return;
+    FILE* f = std::fopen(path.c_str(), "rb");
+    if (f) {
+        const size_t got = std::fread(ptr, 1, sz, f);
+        std::fclose(f);
+        if (got > 0 && snapshot) {
+            snapshot->assign(static_cast<const uint8_t*>(ptr), static_cast<const uint8_t*>(ptr) + sz);
+        }
+    } else if (snapshot) {
+        snapshot->assign(static_cast<const uint8_t*>(ptr), static_cast<const uint8_t*>(ptr) + sz);
+    }
+}
+
+static void FlushRetroMemoryFilesLocked(NeoBeetleMetalInstance* inst, bool onlyIfDirty) {
+    if (!inst || !inst->gameLoaded) return;
+    if (!inst->saveRamPath.empty()) {
+        const void* ptr = retro_get_memory_data(RETRO_MEMORY_SAVE_RAM);
+        const size_t sz = retro_get_memory_size(RETRO_MEMORY_SAVE_RAM);
+        if (ptr && sz > 0) {
+            const bool dirty = !onlyIfDirty ||
+                               inst->lastFlushedSram.size() != sz ||
+                               std::memcmp(inst->lastFlushedSram.data(), ptr, sz) != 0;
+            if (dirty && AtomicWriteBuffer(inst->saveRamPath, ptr, sz)) {
+                inst->lastFlushedSram.assign(static_cast<const uint8_t*>(ptr),
+                                             static_cast<const uint8_t*>(ptr) + sz);
+            }
+        }
+    }
+    if (!inst->rtcPath.empty()) {
+        const void* ptr = retro_get_memory_data(RETRO_MEMORY_RTC);
+        const size_t sz = retro_get_memory_size(RETRO_MEMORY_RTC);
+        if (ptr && sz > 0) {
+            AtomicWriteBuffer(inst->rtcPath, ptr, sz);
+        }
+    }
+}
+
 static void EmulationLoop(NeoBeetleMetalInstance* inst) {
+    // Request Apple Silicon P-core scheduling for both Lightrec JIT and interpreter modes
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+
     using clock = std::chrono::steady_clock;
     auto nextTick = clock::now();
+    auto lastFrameEnd = clock::now();
+    uint64_t coreFrameCount = 0;
+    int lastLoggedJitStatus = -1;
 
     while (!inst->stopRequested.load(std::memory_order_acquire)) {
         if (inst->paused.load(std::memory_order_acquire)) {
@@ -446,27 +525,57 @@ static void EmulationLoop(NeoBeetleMetalInstance* inst) {
                        inst->stopRequested.load(std::memory_order_acquire);
             });
             nextTick = clock::now();
+            lastFrameEnd = nextTick;
             continue;
         }
 
         const auto frameStart = clock::now();
+        bool coreRan = false;
+        int realJitStatus = 0;
+        bool realJitExecuting = false;
         {
             std::lock_guard<std::mutex> coreLock(inst->coreMutex);
             if (!inst->stopRequested.load(std::memory_order_acquire) && inst->gameLoaded) {
                 @autoreleasepool {
                     retro_run();
                 }
+                coreRan = true;
+                coreFrameCount++;
+                realJitStatus = beetle_metal_cpu_get_jit_status();
+                realJitExecuting = (beetle_metal_cpu_is_lightrec_executing() != 0);
+                // Periodic dirty-only SRAM flush (~6s) protects PS1 memory cards against force-kill
+                if ((coreFrameCount % 300u) == 0u) {
+                    FlushRetroMemoryFilesLocked(inst, true);
+                }
             }
         }
         const auto frameEnd = clock::now();
         const double cpuMs = std::chrono::duration<double, std::milli>(frameEnd - frameStart).count();
 
+        if (coreRan) {
+            inst->jitStatus.store(realJitStatus, std::memory_order_release);
+            inst->jitActive.store(realJitExecuting, std::memory_order_release);
+            if (realJitStatus != lastLoggedJitStatus && inst->logFile) {
+                const char* modeStr = (realJitStatus == 2)
+                    ? "lightrec_arm64"
+                    : (realJitStatus == 1 ? "lightrec_warmup_interp" : "interpreter");
+                std::fprintf(inst->logFile,
+                    "[rb-jit] engine=BeetleMetalCore frame=%llu cpu_mode=%s requested=%d installed=%d\n",
+                    (unsigned long long)coreFrameCount, modeStr,
+                    inst->jitRequested ? 1 : 0,
+                    gJitInstalled.load(std::memory_order_acquire) ? 1 : 0);
+                std::fflush(inst->logFile);
+                lastLoggedJitStatus = realJitStatus;
+            }
+        }
+
         if (inst->stopRequested.load(std::memory_order_acquire)) {
             break;
         }
 
-        const double fps = (inst->targetFps > 20.0 && inst->targetFps < 120.0) ? inst->targetFps : 59.94;
-        const auto period = std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(1.0 / fps));
+        const double fps = inst->targetFps.load(std::memory_order_acquire);
+        const double effFps = (fps > 20.0 && fps < 120.0) ? fps : 59.94;
+        const auto period = std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(1.0 / effFps));
         nextTick += period;
         const auto now = clock::now();
         if (nextTick > now) {
@@ -475,8 +584,12 @@ static void EmulationLoop(NeoBeetleMetalInstance* inst) {
             nextTick = now; // Re-sync cleanly after heavy spike/pause
         }
 
-        const double totalMs = std::chrono::duration<double, std::milli>(clock::now() - frameStart).count();
-        rhi_metal_host_record_frame_timing(cpuMs, totalMs, inst->jitActive, (uint8_t)inst->graphics.renderer_mode);
+        const auto pacingEnd = clock::now();
+        const double frameIntervalMs = std::chrono::duration<double, std::milli>(pacingEnd - lastFrameEnd).count();
+        lastFrameEnd = pacingEnd;
+        rhi_metal_host_record_frame_timing(
+            cpuMs, frameIntervalMs, realJitExecuting,
+            (uint8_t)inst->graphics.renderer_mode, effFps, coreRan);
     }
     inst->running.store(false, std::memory_order_release);
 }
@@ -494,7 +607,15 @@ static const char* ApiSourceRevision(void) {
 }
 
 static int ApiInstallJit(const NeoBeetleMetalJitV1* jit) {
-    if (!jit || jit->version != 1 || jit->struct_size < sizeof(NeoBeetleMetalJitV1) ||
+    if (!jit) {
+        // Explicit uninstall before/after releasing the host 16 MiB RW/RX arena
+        rewindbox_libretro_jit_install(nullptr);
+        std::memset(&gHostJit, 0, sizeof(gHostJit));
+        std::memset(&gLibretroJitAdapter, 0, sizeof(gLibretroJitAdapter));
+        gJitInstalled.store(false, std::memory_order_release);
+        return 0;
+    }
+    if (jit->version != 1 || jit->struct_size < sizeof(NeoBeetleMetalJitV1) ||
         !jit->allocate || !jit->flush || !jit->available || jit->page_bytes == 0) {
         return -1;
     }
@@ -642,7 +763,30 @@ static int ApiLoadGame(NeoBeetleMetalInstance* inst, const NeoBeetleMetalLaunchC
     struct retro_system_av_info av{};
     retro_get_system_av_info(&av);
     if (av.timing.fps > 20.0 && av.timing.fps < 120.0) {
-        inst->targetFps = av.timing.fps;
+        inst->targetFps.store(av.timing.fps, std::memory_order_release);
+    }
+
+    // Load Libretro-compatible PS1 Memory Card Slot 0 (.srm) and optional RTC
+    if (!inst->savesDir.empty()) {
+        const std::string stem = ExtractFileStem(inst->romPath);
+        if (!stem.empty()) {
+            inst->saveRamPath = inst->savesDir + "/" + stem + ".srm";
+            inst->rtcPath = inst->savesDir + "/" + stem + ".rtc";
+            LoadRetroMemoryFileLocked(RETRO_MEMORY_SAVE_RAM, inst->saveRamPath, &inst->lastFlushedSram);
+            LoadRetroMemoryFileLocked(RETRO_MEMORY_RTC, inst->rtcPath, nullptr);
+        }
+    }
+
+    if (inst->logFile) {
+        std::fprintf(inst->logFile,
+            "[beetle-metal] core_open engine=BeetleMetalCore backend=%s scale=%.2fx "
+            "jit_requested=%d jit_installed=%d target_fps=%.3f\n",
+            (inst->graphics.renderer_mode == NEO_PS1_RENDERER_METAL) ? "metal" : "software",
+            double(inst->graphics.resolution_scale_x100) / 100.0,
+            inst->jitRequested ? 1 : 0,
+            gJitInstalled.load(std::memory_order_acquire) ? 1 : 0,
+            inst->targetFps.load(std::memory_order_acquire));
+        std::fflush(inst->logFile);
     }
 
     // Configure default controller ports (DualShock on P1/P2)
@@ -651,6 +795,8 @@ static int ApiLoadGame(NeoBeetleMetalInstance* inst, const NeoBeetleMetalLaunchC
 
     inst->audioSink.Start(av.timing.sample_rate > 8000.0 ? av.timing.sample_rate : 44100.0);
     inst->gameLoaded = true;
+    inst->jitActive.store(false, std::memory_order_release);
+    inst->jitStatus.store(0, std::memory_order_release);
     inst->stopRequested.store(false, std::memory_order_release);
     inst->paused.store(false, std::memory_order_release);
     inst->running.store(true, std::memory_order_release);
@@ -672,6 +818,7 @@ static void ApiUnloadGame(NeoBeetleMetalInstance* inst) {
     {
         std::lock_guard<std::mutex> lock(inst->coreMutex);
         if (inst->gameLoaded) {
+            FlushRetroMemoryFilesLocked(inst, false);
             retro_unload_game();
             inst->gameLoaded = false;
         }
@@ -680,6 +827,11 @@ static void ApiUnloadGame(NeoBeetleMetalInstance* inst) {
             inst->retroInited = false;
         }
     }
+    inst->jitActive.store(false, std::memory_order_release);
+    inst->jitStatus.store(0, std::memory_order_release);
+    inst->saveRamPath.clear();
+    inst->rtcPath.clear();
+    inst->lastFlushedSram.clear();
     if (inst->logFile) {
         std::fclose(inst->logFile);
         inst->logFile = nullptr;
@@ -698,6 +850,10 @@ static void ApiSetPaused(NeoBeetleMetalInstance* inst, int paused) {
     if (!inst) return;
     inst->paused.store(paused != 0, std::memory_order_release);
     inst->audioSink.SetMuted(paused != 0);
+    if (paused != 0 && inst->gameLoaded) {
+        std::lock_guard<std::mutex> lock(inst->coreMutex);
+        FlushRetroMemoryFilesLocked(inst, true);
+    }
     if (!paused) {
         inst->pauseCv.notify_all();
     }
@@ -814,8 +970,9 @@ static int ApiLoadStateFile(NeoBeetleMetalInstance* inst, const char* path) {
 }
 
 static void ApiFlushMemcards(NeoBeetleMetalInstance* inst) {
-    // Beetle flushes memory cards cleanly on unload & async commits; also allow explicit SRAM check
-    (void)inst;
+    if (!inst || !inst->gameLoaded) return;
+    std::lock_guard<std::mutex> lock(inst->coreMutex);
+    FlushRetroMemoryFilesLocked(inst, false);
 }
 
 static uint32_t ApiDiscGetCount(NeoBeetleMetalInstance* inst) {

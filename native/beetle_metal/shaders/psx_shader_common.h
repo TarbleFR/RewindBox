@@ -82,11 +82,14 @@ struct PSXPostUniforms {
     v4f src_size;        // (w, h, 1/w, 1/h)
     v4f dst_size;        // (w, h, 1/w, 1/h)
     v4f viewport_rect;   // normalized (x, y, w, h) aspect-correct rect in drawable
+    v4f src_uv_rect;     // normalized (u0, v0, uw, vh) active display sub-rect in src texture
     v4f grade_a;         // x: exposure, y: brightness, z: contrast, w: gamma
     v4f grade_b;         // x: saturation, y: vibrance, z: color_temp, w: sharpness
     v4f grade_c;         // x: shadow_lift, y: highlight_rolloff, z: vignette_intensity, w: vignette_radius
     v4f grade_d;         // x: bloom_intensity, y: bloom_radius, z: hdr_paper_white_scale, w: hdr_peak_scale
-    v4u flags;           // x: post_filter, y: smaa_flags (bit0: pixel_art, bit1: adaptive, bit2: linear),
+    v4u flags;           // x: post_filter,
+                         // y: bit0: smaa_pixel_art, bit1: smaa_adaptive, bit2: smaa_linear,
+                         //    bit3: direct_adaptive_smooth, bit4: direct_supersample_4tap
                          // z: frame_index, w: hdr_enabled
     v4f smaa_params;     // x: edge_threshold, y: max_search_steps, z: max_search_steps_diag, w: corner_rounding
 };

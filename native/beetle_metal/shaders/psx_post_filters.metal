@@ -13,6 +13,7 @@ using namespace metal;
 struct QuadOut {
     float4 position [[position]];
     float2 uv;
+    float2 uv_unit;
 };
 
 // Fullscreen triangle (zero vertex buffer needed!)
@@ -22,10 +23,12 @@ vertex QuadOut psx_quad_vert(uint vid [[vertex_id]]) {
     QuadOut out;
     out.position = float4(pos[vid], 0.0f, 1.0f);
     out.uv = uv[vid];
+    out.uv_unit = uv[vid];
     return out;
 }
 
-// Aspect-correct presentation quad (viewport_rect = normalized x, y, w, h)
+// Aspect-correct presentation quad (viewport_rect = normalized x, y, w, h;
+// src_uv_rect = normalized active display sub-rect in source texture)
 vertex QuadOut psx_present_vert(
     uint vid [[vertex_id]],
     constant PSXPostUniforms& u [[buffer(0)]])
@@ -38,7 +41,8 @@ vertex QuadOut psx_present_vert(
     float2 p = u.viewport_rect.xy + c * u.viewport_rect.zw;
     QuadOut out;
     out.position = float4(p.x * 2.0f - 1.0f, 1.0f - p.y * 2.0f, 0.0f, 1.0f);
-    out.uv = c;
+    out.uv = u.src_uv_rect.xy + c * u.src_uv_rect.zw;
+    out.uv_unit = c;
     return out;
 }
 
@@ -606,29 +610,66 @@ fragment half4 psx_present_grade_frag(
     constant PSXPostUniforms& u [[buffer(0)]])
 {
     constexpr sampler s(coord::normalized, filter::linear, address::clamp_to_edge);
-    half3 rgb = src.sample(s, in.uv).rgb;
+    float2 inv = u.src_size.zw;
+    float2 uv_lo = u.src_uv_rect.xy + 0.5f * inv;
+    float2 uv_hi = max(uv_lo, u.src_uv_rect.xy + u.src_uv_rect.zw - 0.5f * inv);
+    float2 uv_c  = clamp(in.uv, uv_lo, uv_hi);
+
+    bool direct_adaptive = ((u.flags.y & (1u << 3)) != 0u);
+    bool supersample_4tap = ((u.flags.y & (1u << 4)) != 0u);
+
+    half3 rgb;
+    if (supersample_4tap) {
+        // High-quality 4-tap rotated-grid bilinear supersampling directly from true 16x surface
+        // (effective 16-texel anti-aliased footprint with zero intermediate scanout copy!)
+        float2 step = u.src_uv_rect.zw * u.dst_size.zw;
+        float2 o1 = float2( 0.1875f * step.x,  0.3750f * step.y);
+        float2 o2 = float2( 0.3750f * step.x, -0.1875f * step.y);
+        half3 s0 = src.sample(s, clamp(uv_c + o1, uv_lo, uv_hi)).rgb;
+        half3 s1 = src.sample(s, clamp(uv_c - o1, uv_lo, uv_hi)).rgb;
+        half3 s2 = src.sample(s, clamp(uv_c + o2, uv_lo, uv_hi)).rgb;
+        half3 s3 = src.sample(s, clamp(uv_c - o2, uv_lo, uv_hi)).rgb;
+        rgb = 0.25h * (s0 + s1 + s2 + s3);
+    } else {
+        rgb = src.sample(s, uv_c).rgb;
+    }
+
+    // Optional edge-preserving adaptive smoothing directly on hi-res surface (zero mipmap rebuild)
+    if (direct_adaptive) {
+        half3 cL = src.sample(s, clamp(uv_c + float2(-inv.x, 0.0f), uv_lo, uv_hi)).rgb;
+        half3 cR = src.sample(s, clamp(uv_c + float2( inv.x, 0.0f), uv_lo, uv_hi)).rgb;
+        half3 cT = src.sample(s, clamp(uv_c + float2(0.0f, -inv.y), uv_lo, uv_hi)).rgb;
+        half3 cB = src.sample(s, clamp(uv_c + float2(0.0f,  inv.y), uv_lo, uv_hi)).rgb;
+        half lC = luma_bt709(rgb);
+        half contrast = max(max(abs(luma_bt709(cL) - lC), abs(luma_bt709(cR) - lC)),
+                            max(abs(luma_bt709(cT) - lC), abs(luma_bt709(cB) - lC)));
+        half w = smoothstep(0.04h, 0.18h, contrast) * (1.0h - smoothstep(0.35h, 0.65h, contrast)) * 0.35h;
+        rgb = mix(rgb, 0.25h * (cL + cR + cT + cB), w);
+    }
 
     // Optional unsharp mask sharpness when post_filter isn't already sharpening
     half sharp = half(u.grade_b.w);
     if (sharp > 0.01h && u.flags.x == 0u) {
-        float2 inv = u.src_size.zw;
+        float2 sharp_step = supersample_4tap ? (u.src_uv_rect.zw * u.dst_size.zw) : inv;
         half3 blur = 0.25h * (
-            src.sample(s, in.uv + float2(-inv.x, 0.0f)).rgb +
-            src.sample(s, in.uv + float2( inv.x, 0.0f)).rgb +
-            src.sample(s, in.uv + float2(0.0f, -inv.y)).rgb +
-            src.sample(s, in.uv + float2(0.0f,  inv.y)).rgb);
+            src.sample(s, clamp(uv_c + float2(-sharp_step.x, 0.0f), uv_lo, uv_hi)).rgb +
+            src.sample(s, clamp(uv_c + float2( sharp_step.x, 0.0f), uv_lo, uv_hi)).rgb +
+            src.sample(s, clamp(uv_c + float2(0.0f, -sharp_step.y), uv_lo, uv_hi)).rgb +
+            src.sample(s, clamp(uv_c + float2(0.0f,  sharp_step.y), uv_lo, uv_hi)).rgb);
         rgb = max(rgb + (rgb - blur) * (sharp * 0.85h), half3(0.0h));
     }
 
     // Add bloom if active
     half bloom_int = half(u.grade_d.x);
     if (bloom_int > 0.001h) {
-        rgb += bloom_tex.sample(s, in.uv).rgb * bloom_int;
+        rgb += bloom_tex.sample(s, in.uv_unit).rgb * bloom_int;
     }
 
-    // Exposure (EV) & Brightness
-    half exposure_mul = half(exp2(u.grade_a.x));
-    rgb = rgb * exposure_mul + half(u.grade_a.y);
+    // Exposure (EV) & Brightness (skip exp2 when neutral)
+    if (abs(u.grade_a.x) > 0.001f || abs(u.grade_a.y) > 0.001f) {
+        half exposure_mul = half(exp2(u.grade_a.x));
+        rgb = rgb * exposure_mul + half(u.grade_a.y);
+    }
 
     // Shadow lift
     half lift = half(u.grade_c.x);
@@ -637,7 +678,9 @@ fragment half4 psx_present_grade_frag(
     }
 
     // Contrast around mid-gray 0.5
-    rgb = (rgb - 0.5h) * half(u.grade_a.z) + 0.5h;
+    if (abs(u.grade_a.z - 1.0f) > 0.001f) {
+        rgb = (rgb - 0.5h) * half(u.grade_a.z) + 0.5h;
+    }
 
     // Color temperature (warm/cool white balance)
     half temp = half(u.grade_b.z);
@@ -645,17 +688,18 @@ fragment half4 psx_present_grade_frag(
         rgb *= half3(1.0h + temp * 0.14h, 1.0h + temp * 0.02h, 1.0h - temp * 0.16h);
     }
 
-    // Saturation & Vibrance
-    half l = luma_bt709(rgb);
+    // Saturation & Vibrance (skip when neutral)
     half sat = half(u.grade_b.x);
     half vib = half(u.grade_b.y);
-    if (abs(vib) > 0.001h) {
-        half max_c = max(rgb.r, max(rgb.g, rgb.b));
-        half min_c = min(rgb.r, min(rgb.g, rgb.b));
-        half cur_sat = max_c - min_c;
-        sat += vib * (1.0h - cur_sat);
+    if (abs(sat - 1.0h) > 0.001h || abs(vib) > 0.001h) {
+        half l = luma_bt709(rgb);
+        if (abs(vib) > 0.001h) {
+            half max_c = max(rgb.r, max(rgb.g, rgb.b));
+            half min_c = min(rgb.r, min(rgb.g, rgb.b));
+            sat += vib * (1.0h - (max_c - min_c));
+        }
+        rgb = mix(half3(l), rgb, max(sat, 0.0h));
     }
-    rgb = mix(half3(l), rgb, max(sat, 0.0h));
 
     // Highlight roll-off (soft filmic shoulder)
     half rolloff = half(u.grade_c.y);
@@ -664,14 +708,16 @@ fragment half4 psx_present_grade_frag(
         rgb = mix(rgb, soft, rolloff);
     }
 
-    // Gamma
+    // Gamma (skip pow when neutral 1.0)
     half g = max(half(u.grade_a.w), 0.1h);
-    rgb = pow(max(rgb, half3(0.0h)), half3(1.0h / g));
+    if (abs(g - 1.0h) > 0.002h) {
+        rgb = pow(max(rgb, half3(0.0h)), half3(1.0h / g));
+    }
 
     // Vignette
     half vig_int = half(u.grade_c.z);
     if (vig_int > 0.001h) {
-        float2 d = in.uv - 0.5f;
+        float2 d = in.uv_unit - 0.5f;
         float dist = length(d) * 1.4142135f;
         float rad = max(u.grade_c.w, 0.1f);
         half vig = half(1.0f - smoothstep(rad * 0.5f, rad * 1.35f, dist) * float(vig_int));
@@ -680,10 +726,8 @@ fragment half4 psx_present_grade_frag(
 
     // HDR / EDR linear scaling vs SDR clamp
     if (u.flags.w != 0u) {
-        // Extended linear sRGB for EDR CAMetalLayer (MTLPixelFormatRGBA16Float)
         half3 lin = srgb_to_linear(rgb) * half(u.grade_d.z);
         half peak = half(u.grade_d.w);
-        // Reinhard highlight knee above paper white up to display peak EDR headroom
         lin = min(lin, half3(peak));
         return half4(lin, 1.0h);
     }

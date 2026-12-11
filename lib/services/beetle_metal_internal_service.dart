@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:ui';
@@ -34,6 +35,7 @@ class BeetleMetalSettings {
     this.backend = Ps1EngineBackend.metalNative,
     this.rendererMode = 0, // 0=Metal Native, 1=Software Reference (A/B)
     this.resolutionScaleX100 = 400, // 100,125,150,175,200,400,800,1600
+    this.resolutionExplicit = false,
     this.ditherMode = 0, // 0=Native 1x, 1=Internal, 2=Off
     this.deinterlaceMode = 0, // 0=Weave, 1=Bob
     this.cropOverscan = 2, // 0=Off, 1=Manual, 2=Smart
@@ -92,6 +94,7 @@ class BeetleMetalSettings {
   final Ps1EngineBackend backend;
   final int rendererMode;
   final int resolutionScaleX100;
+  final bool resolutionExplicit;
   final int ditherMode;
   final int deinterlaceMode;
   final int cropOverscan;
@@ -152,6 +155,7 @@ class BeetleMetalSettings {
     'backend': backend.name,
     'rendererMode': rendererMode,
     'resolutionScaleX100': resolutionScaleX100,
+    'resolutionExplicit': resolutionExplicit,
     'ditherMode': ditherMode,
     'deinterlaceMode': deinterlaceMode,
     'cropOverscan': cropOverscan,
@@ -222,6 +226,7 @@ class BeetleMetalSettings {
       backend: parseBackend(j['backend']),
       rendererMode: i('rendererMode', 0).clamp(0, 1),
       resolutionScaleX100: i('resolutionScaleX100', 400).clamp(100, 1600),
+      resolutionExplicit: b('resolutionExplicit', false),
       ditherMode: i('ditherMode', 0).clamp(0, 2),
       deinterlaceMode: i('deinterlaceMode', 0).clamp(0, 1),
       cropOverscan: i('cropOverscan', 2).clamp(0, 2),
@@ -282,6 +287,7 @@ class BeetleMetalSettings {
     Ps1EngineBackend? backend,
     int? rendererMode,
     int? resolutionScaleX100,
+    bool? resolutionExplicit,
     int? ditherMode,
     int? deinterlaceMode,
     int? cropOverscan,
@@ -332,6 +338,7 @@ class BeetleMetalSettings {
       backend: backend ?? this.backend,
       rendererMode: rendererMode ?? this.rendererMode,
       resolutionScaleX100: resolutionScaleX100 ?? this.resolutionScaleX100,
+      resolutionExplicit: resolutionExplicit ?? this.resolutionExplicit,
       ditherMode: ditherMode ?? this.ditherMode,
       deinterlaceMode: deinterlaceMode ?? this.deinterlaceMode,
       cropOverscan: cropOverscan ?? this.cropOverscan,
@@ -411,6 +418,7 @@ class BeetleMetalLaunchOutcome {
   final bool success;
   final bool jitActive;
   final int resolutionScaleX100;
+  final bool resolutionExplicit;
   final String coreVersion;
   final String? errorCode;
   final String? errorMessage;
@@ -425,6 +433,38 @@ abstract final class BeetleMetalInternalService {
   static const String _prefSettingsJson = 'ps1_beetle_metal_settings_v1';
   static const int _jitArenaBytes = 16 * 1024 * 1024;
   static final _log = LoggerService.instance;
+  static StreamSubscription<Map<String, dynamic>>? _livePersistSub;
+
+  static void _ensureLiveConfigPersistence() {
+    if (_livePersistSub != null || !Platform.isIOS) return;
+    _livePersistSub = BeetleMetalInternalBridge.sessionEvents.listen((event) {
+      if (event['event'] != 'graphicsConfigChanged') return;
+      unawaited(_persistLiveGraphicsUpdate(event));
+    });
+  }
+
+  static Future<void> _persistLiveGraphicsUpdate(Map<String, dynamic> event) async {
+    try {
+      final cur = await loadSettings();
+      final nextScale = (event['resolutionScaleX100'] as num?)?.toInt();
+      final resExplicit = event['resolutionExplicit'] == true ||
+          (nextScale != null && nextScale != cur.resolutionScaleX100);
+      final updated = cur.copyWith(
+        resolutionScaleX100: nextScale?.clamp(100, 1600) ?? cur.resolutionScaleX100,
+        resolutionExplicit: resExplicit ? true : cur.resolutionExplicit,
+        adaptiveSmoothing: (event['adaptiveSmoothing'] is bool)
+            ? event['adaptiveSmoothing'] as bool
+            : cur.adaptiveSmoothing,
+        textureFilter: (event['textureFilter'] as num?)?.toInt().clamp(0, 6) ?? cur.textureFilter,
+        postFilter: (event['postFilter'] as num?)?.toInt().clamp(0, 5) ?? cur.postFilter,
+        smaaPreset: (event['smaaPreset'] as num?)?.toInt().clamp(0, 4) ?? cur.smaaPreset,
+        showHud: (event['showHud'] is bool) ? event['showHud'] as bool : cur.showHud,
+      );
+      await saveSettings(updated);
+    } catch (e) {
+      _log.w('[BeetleMetal] Failed to persist live pause-menu graphics update: $e');
+    }
+  }
 
   static Stream<Map<String, dynamic>> get sessionEvents =>
       BeetleMetalInternalBridge.sessionEvents;
@@ -444,64 +484,163 @@ abstract final class BeetleMetalInternalService {
   static Future<BeetleMetalAvailability> availability() =>
       BeetleMetalInternalBridge.availability();
 
-  static Future<BeetleMetalSettings> _seedFromExistingLibretroPs1Config() async {
+  static Future<Map<String, String>> _readLibretroPs1Values({String? gameKey}) async {
+    final merged = <String, String>{};
     try {
       final cfgDir = await LibretroInternalService.configDirectory();
       final hwCfg = File(p.join(cfgDir.path, 'Beetle PSX HW.json'));
-      if (!await hwCfg.exists()) return BeetleMetalSettings.defaults;
-      final decoded = jsonDecode(await hwCfg.readAsString());
-      final values = decoded is Map ? decoded['values'] : null;
-      if (values is! Map) return BeetleMetalSettings.defaults;
-
-      int scaleX100 = BeetleMetalSettings.defaults.resolutionScaleX100;
-      final resRaw = values['beetle_psx_hw_internal_resolution']?.toString() ?? '';
-      final match = RegExp(r'^(\d+)x').firstMatch(resRaw.trim());
-      if (match != null) {
-        final mult = int.tryParse(match.group(1)!) ?? 4;
-        scaleX100 = (mult * 100).clamp(100, 1600);
+      if (await hwCfg.exists()) {
+        final decoded = jsonDecode(await hwCfg.readAsString());
+        final values = decoded is Map ? decoded['values'] : null;
+        if (values is Map) {
+          for (final e in values.entries) {
+            if (e.value is String) merged[e.key.toString()] = e.value as String;
+          }
+        }
       }
-
-      int pgxpMode = BeetleMetalSettings.defaults.pgxpMode;
-      final pgxpRaw = values['beetle_psx_hw_pgxp_mode']?.toString() ?? '';
-      if (pgxpRaw == 'disabled') pgxpMode = 0;
-      else if (pgxpRaw == 'memory only') pgxpMode = 1;
-      else if (pgxpRaw == 'memory + CPU') pgxpMode = 2;
-
-      bool enabledOpt(String key, bool fallback) {
-        final v = values[key]?.toString();
-        if (v == 'enabled') return true;
-        if (v == 'disabled') return false;
-        return fallback;
+      if (gameKey != null && gameKey.isNotEmpty) {
+        final gamesCfg = File(p.join(cfgDir.path, 'Games', 'Beetle PSX HW.json'));
+        if (await gamesCfg.exists()) {
+          final decoded = jsonDecode(await gamesCfg.readAsString());
+          final games = decoded is Map ? decoded['games'] : null;
+          final entry = games is Map ? games[gameKey] : null;
+          if (entry is Map) {
+            for (final e in entry.entries) {
+              if (e.value is String) merged[e.key.toString()] = e.value as String;
+            }
+          }
+        }
       }
-
-      return BeetleMetalSettings.defaults.copyWith(
-        resolutionScaleX100: scaleX100,
-        pgxpMode: pgxpMode,
-        pgxpVertexCache: enabledOpt('beetle_psx_hw_pgxp_vertex', BeetleMetalSettings.defaults.pgxpVertexCache),
-        pgxpPerspectiveTex: enabledOpt('beetle_psx_hw_pgxp_texture', BeetleMetalSettings.defaults.pgxpPerspectiveTex),
-        widescreenHack: enabledOpt('beetle_psx_hw_widescreen_hack', BeetleMetalSettings.defaults.widescreenHack),
-        adaptiveSmoothing: enabledOpt('beetle_psx_hw_adaptive_smoothing', BeetleMetalSettings.defaults.adaptiveSmoothing),
-        mdecYuvFilter: enabledOpt('beetle_psx_hw_mdec_yuv', BeetleMetalSettings.defaults.mdecYuvFilter),
-        skipBios: enabledOpt('beetle_psx_hw_skip_bios', BeetleMetalSettings.defaults.skipBios),
-        gteOverclock: enabledOpt('beetle_psx_hw_gte_overclock', BeetleMetalSettings.defaults.gteOverclock),
-      );
-    } catch (_) {
-      return BeetleMetalSettings.defaults;
-    }
+    } catch (_) {}
+    return merged;
   }
 
-  static Future<BeetleMetalSettings> loadSettings() async {
+  static int? _parseScaleFromLibretroOption(String? raw) {
+    if (raw == null || raw.isEmpty) return null;
+    final match = RegExp(r'^(\d+)x').firstMatch(raw.trim());
+    if (match == null) return null;
+    final mult = int.tryParse(match.group(1)!);
+    if (mult == null) return null;
+    return (mult * 100).clamp(100, 1600);
+  }
+
+  static BeetleMetalSettings _applyLibretroValues(
+    BeetleMetalSettings base,
+    Map<String, String> values, {
+    required bool applyResolution,
+    required bool applyAllOptions,
+  }) {
+    if (values.isEmpty) return base;
+    int scaleX100 = base.resolutionScaleX100;
+    if (applyResolution) {
+      final parsed = _parseScaleFromLibretroOption(values['beetle_psx_hw_internal_resolution']);
+      if (parsed != null) scaleX100 = parsed;
+    }
+    if (!applyAllOptions) {
+      return scaleX100 == base.resolutionScaleX100 ? base : base.copyWith(resolutionScaleX100: scaleX100);
+    }
+
+    int pgxpMode = base.pgxpMode;
+    final pgxpRaw = values['beetle_psx_hw_pgxp_mode'] ?? '';
+    if (pgxpRaw == 'disabled') pgxpMode = 0;
+    else if (pgxpRaw == 'memory only') pgxpMode = 1;
+    else if (pgxpRaw == 'memory + CPU') pgxpMode = 2;
+
+    bool enabledOpt(String key, bool fallback) {
+      final v = values[key];
+      if (v == 'enabled') return true;
+      if (v == 'disabled') return false;
+      return fallback;
+    }
+
+    int cpuOc = base.cpuOverclockPct;
+    final ocRaw = values['beetle_psx_hw_cpu_freq_scale'] ?? '';
+    final ocMatch = RegExp(r'^(\d+)%').firstMatch(ocRaw.trim());
+    if (ocMatch != null) {
+      cpuOc = (int.tryParse(ocMatch.group(1)!) ?? cpuOc).clamp(100, 400);
+    }
+
+    int cdSpeed = base.cdSpeedup;
+    final cdRaw = values['beetle_psx_hw_cd_fastload'] ?? '';
+    final cdMatch = RegExp(r'^(\d+)x').firstMatch(cdRaw.trim());
+    if (cdMatch != null) {
+      cdSpeed = (int.tryParse(cdMatch.group(1)!) ?? cdSpeed).clamp(1, 8);
+    }
+
+    return base.copyWith(
+      resolutionScaleX100: scaleX100,
+      pgxpMode: pgxpMode,
+      pgxpVertexCache: enabledOpt('beetle_psx_hw_pgxp_vertex', base.pgxpVertexCache),
+      pgxpPerspectiveTex: enabledOpt('beetle_psx_hw_pgxp_texture', base.pgxpPerspectiveTex),
+      widescreenHack: enabledOpt('beetle_psx_hw_widescreen_hack', base.widescreenHack),
+      adaptiveSmoothing: enabledOpt('beetle_psx_hw_adaptive_smoothing', base.adaptiveSmoothing),
+      mdecYuvFilter: enabledOpt('beetle_psx_hw_mdec_yuv', base.mdecYuvFilter),
+      skipBios: enabledOpt('beetle_psx_hw_skip_bios', base.skipBios),
+      gteOverclock: enabledOpt('beetle_psx_hw_gte_overclock', base.gteOverclock),
+      cpuOverclockPct: cpuOc,
+      cdSpeedup: cdSpeed,
+    );
+  }
+
+  static Future<BeetleMetalSettings> loadSettings({String? gameKey}) async {
     try {
       final prefs = await SharedPreferences.getInstance();
       final raw = prefs.getString(_prefSettingsJson);
+      final libretroGlobal = await _readLibretroPs1Values();
+      BeetleMetalSettings settings;
       if (raw == null || raw.isEmpty) {
-        return await _seedFromExistingLibretroPs1Config();
+        settings = _applyLibretroValues(
+          BeetleMetalSettings.defaults,
+          libretroGlobal,
+          applyResolution: true,
+          applyAllOptions: true,
+        );
+      } else {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map<String, dynamic>) {
+          settings = BeetleMetalSettings.fromJson(decoded);
+          // Migration safeguard: until the user explicitly chooses a resolution in
+          // Metal UI or the Metal pause menu, honor the player's Beetle HW resolution
+          // (e.g. 16x), even if IPA 915 previously saved the old 4x default.
+          if (!settings.resolutionExplicit) {
+            final hwScale = _parseScaleFromLibretroOption(
+              libretroGlobal['beetle_psx_hw_internal_resolution'],
+            );
+            if (hwScale != null && hwScale != settings.resolutionScaleX100) {
+              settings = settings.copyWith(resolutionScaleX100: hwScale);
+            }
+          }
+        } else {
+          settings = _applyLibretroValues(
+            BeetleMetalSettings.defaults,
+            libretroGlobal,
+            applyResolution: true,
+            applyAllOptions: true,
+          );
+        }
       }
-      final decoded = jsonDecode(raw);
-      if (decoded is Map<String, dynamic>) {
-        return BeetleMetalSettings.fromJson(decoded);
+
+      // Preserve per-game enhancements/overrides from Config/Games/Beetle PSX HW.json
+      if (gameKey != null && gameKey.isNotEmpty) {
+        final perGame = await _readLibretroPs1Values(gameKey: gameKey);
+        if (perGame.isNotEmpty) {
+          final gamesOnly = <String, String>{};
+          for (final e in perGame.entries) {
+            if (libretroGlobal[e.key] != e.value) {
+              gamesOnly[e.key] = e.value;
+            }
+          }
+          if (gamesOnly.isNotEmpty) {
+            settings = _applyLibretroValues(
+              settings,
+              gamesOnly,
+              applyResolution: !settings.resolutionExplicit,
+              applyAllOptions: true,
+            );
+          }
+        }
       }
-      return await _seedFromExistingLibretroPs1Config();
+      return settings;
     } catch (_) {
       return BeetleMetalSettings.defaults;
     }
@@ -543,8 +682,20 @@ abstract final class BeetleMetalInternalService {
     return dir;
   }
 
+  static Future<Map<String, dynamic>> _readBundledIdentity() async {
+    try {
+      final file = File(p.join(p.dirname(Platform.resolvedExecutable), 'BeetleMetal-native-identity.json'));
+      if (!await file.exists()) return const <String, dynamic>{};
+      final decoded = jsonDecode(await file.readAsString());
+      return decoded is Map ? Map<String, dynamic>.from(decoded) : const <String, dynamic>{};
+    } catch (_) {
+      return const <String, dynamic>{};
+    }
+  }
+
   static Future<File> liveDebugLogFile() async {
-    final dir = await DiagnosticsDirectory.directory(system: 'PS1', service: 'Libretro');
+    // Dedicated canonical PS1 BeetleMetal LiveDebug log (never conflated with Libretro!).
+    final dir = await DiagnosticsDirectory.directory(system: 'PS1', service: 'BeetleMetal');
     final session = File(p.join(dir.path, 'session.log'));
     final previous = File(p.join(dir.path, 'previous-session.log'));
     try {
@@ -605,20 +756,38 @@ abstract final class BeetleMetalInternalService {
       );
     }
 
-    final settings = await loadSettings();
+    _ensureLiveConfigPersistence();
+    final gameKey = 'ps1/${game.romname}';
+    final settings = await loadSettings(gameKey: gameKey);
     final sysDir = await LibretroInternalService.systemDirectory();
     final savesDir = await LibretroInternalService.savesDirectory();
     final statesDir = await statesDirectory();
+    final cheatsDir = await LibretroInternalService.cheatsDirectory();
     final cacheDir = await cacheDirectory();
     final logFile = await liveDebugLogFile();
+    final identity = await _readBundledIdentity();
 
     final jitPrepared = await _tryPrepareJit();
+
+    // Write real BeetleMetalCore identity header to Diagnostics/PS1/BeetleMetal/session.log
+    try {
+      final header =
+          '[beetle-metal] identity engine=BeetleMetalCore backend=${settings.rendererMode == 0 ? 'metal' : 'software'} '
+          'run=${identity['run'] ?? 'unknown'} artifact=${identity['artifact'] ?? 'unknown'} '
+          'fingerprint=${identity['packagedFingerprint'] ?? 'unknown'} '
+          'source=${identity['source'] ?? 'unknown'} '
+          'scale=${settings.resolutionScaleX100 / 100.0}x explicit=${settings.resolutionExplicit} '
+          'jit_prepared=$jitPrepared rom=${p.basename(romPath)}\n';
+      await logFile.writeAsString(header, mode: FileMode.append, flush: true);
+    } catch (_) {}
+
     try {
       final res = await BeetleMetalInternalBridge.launch(<String, Object?>{
         'romPath': p.normalize(romPath),
         'systemDir': sysDir.path,
         'savesDir': savesDir.path,
         'statesDir': statesDir.path,
+        'cheatsDir': cheatsDir.path,
         'cacheDir': cacheDir.path,
         'logPath': logFile.path,
         'enableJit': jitPrepared,
@@ -626,10 +795,15 @@ abstract final class BeetleMetalInternalService {
       });
 
       if (res['success'] == true) {
+        final jitInstalled = res['jitInstalled'] == true;
         final jitActive = res['jitActive'] == true;
         final scale = (res['resolutionScaleX100'] as num?)?.toInt() ?? settings.resolutionScaleX100;
         final ver = res['coreVersion']?.toString() ?? 'BeetleMetalCore';
-        _log.i('[BeetleMetal] Session running: $ver scale=${scale / 100.0}x jit=$jitActive');
+        _log.i(
+          '[BeetleMetal] Session running: $ver engine=BeetleMetalCore '
+          'fingerprint=${identity['packagedFingerprint'] ?? 'unknown'} '
+          'scale=${scale / 100.0}x jit_installed=$jitInstalled jit_executing=$jitActive',
+        );
         return BeetleMetalLaunchOutcome.ok(
           jitActive: jitActive,
           resolutionScaleX100: scale,
