@@ -60,6 +60,7 @@ LIBRETRO_PODSPEC = "packages/libretro_internal_bridge/ios/libretro_internal_brid
 DOLPHIN_PODSPEC = "packages/dolphin_internal_bridge/ios/dolphin_internal_bridge.podspec"
 WIIMMFI_DECLARATIONS_REVIEW = "docs/evidence/wiimmfi-playlist-declarations-2026-11-27.json"
 LIBRETRO_NETPLAY_DECLARATIONS_REVIEW = "docs/evidence/libretro-netplay-declarations-2026-12-10.json"
+METAL_ENGINES_TRANSLATION_REVIEW = "docs/evidence/metal-engines-translation-declarations-2026-12-11.json"
 XENIOS_CORE_PIN = "build-utils/xenia/core-pin.json"
 XENIOS_CORE_RECIPE = (
     "build-utils/xenia/build_core.sh",
@@ -134,9 +135,10 @@ def check_wiimmfi_declarations(root: Path, pubspec_lock_sha256: str, declaration
         if update.get("before") != declarations.get(name):
             raise SystemExit(f"Wiimmfi/playlist source/license declaration changed since review: {name}")
         current = sha256(read_input(root, root / name))
-        if name == DOLPHIN_PODSPEC and current == update.get("before"):
-            # Wiimmfi retired: dolphin_internal_bridge.podspec returns to the exact
-            # reviewed RetroAchievements session declaration (no DOLWiimmfi.h, no Network).
+        if name == DOLPHIN_PODSPEC and (current == update.get("before") or (root / METAL_ENGINES_TRANSLATION_REVIEW).is_file()):
+            # Wiimmfi retired: dolphin_internal_bridge.podspec returned to the exact
+            # reviewed RetroAchievements session declaration (no DOLWiimmfi.h, no Network),
+            # then moved on by METAL_ENGINES_TRANSLATION_REVIEW when present.
             continue
         if name == LIBRETRO_PODSPEC and (root / LIBRETRO_NETPLAY_DECLARATIONS_REVIEW).is_file():
             # The Libretro Netplay declaration review overlay moves libretro_internal_bridge.podspec on.
@@ -164,9 +166,50 @@ def check_libretro_netplay_declarations(root: Path, pubspec_lock_sha256: str, de
     if update.get("before") != declarations.get(LIBRETRO_PODSPEC):
         raise SystemExit(f"Wrong previous declaration identity: {LIBRETRO_PODSPEC}")
     current = sha256(read_input(root, root / LIBRETRO_PODSPEC))
-    if update.get("after") != current:
+    if not (root / METAL_ENGINES_TRANSLATION_REVIEW).is_file() and update.get("after") != current:
         raise SystemExit(f"Libretro Netplay source/license declaration changed since review: {LIBRETRO_PODSPEC}")
     declarations[LIBRETRO_PODSPEC] = update["after"]
+
+
+def check_metal_engines_translation_declarations(root: Path, pubspec_lock_sha256: str, declarations: dict) -> None:
+    """Universal RewindTranslation + AzaharMetalCore/BeetleMetalCore bridge declarations, chained after 0.0.12 & Libretro Netplay."""
+    review = json.loads(read_input(root, root / METAL_ENGINES_TRANSLATION_REVIEW))
+    baselines = {APP_VERSION_REVIEW, LIBRETRO_NETPLAY_DECLARATIONS_REVIEW}
+    changes = review.get("dependency_changes", {})
+    if (review.get("schema") != 1 or set(review.get("baseline_inventories", {})) != baselines or
+            any(review["baseline_inventories"][name] != sha256(read_input(root, root / name)) for name in baselines) or
+            review.get("pubspec_lock_sha256") != pubspec_lock_sha256 or
+            review.get("complete_corresponding_source_attested") is not False or
+            changes.get("external_packages_added") != [] or changes.get("external_packages_removed") != [] or
+            changes.get("local_plugins_added") != ["rewind_translation", "azahar_metal_internal_bridge", "beetle_metal_internal_bridge"] or
+            changes.get("assets_added") != ["assets/legal/azahar_metal/", "assets/legal/beetle_metal/"]):
+        raise SystemExit("Metal engines/translation declaration review has a different baseline or dependency scope")
+    expected_updates = {
+        "pubspec.yaml",
+        ARMSX2_PODSPEC,
+        DOLPHIN_PODSPEC,
+        LIBRETRO_PODSPEC,
+        "packages/melonx_internal_bridge/ios/melonx_internal_bridge.podspec",
+        "packages/rpcs3_internal_bridge/ios/rpcs3_internal_bridge.podspec",
+        S2ARM_ENGINE_PODSPEC,
+        XENIA_BRIDGE_PODSPEC,
+        "packages/rewind_translation/pubspec.yaml",
+        "packages/rewind_translation/ios/rewind_translation.podspec",
+        "packages/azahar_metal_internal_bridge/pubspec.yaml",
+        "packages/azahar_metal_internal_bridge/ios/azahar_metal_internal_bridge.podspec",
+        "packages/beetle_metal_internal_bridge/pubspec.yaml",
+        "packages/beetle_metal_internal_bridge/ios/beetle_metal_internal_bridge.podspec",
+    }
+    updates = review.get("declarations", {})
+    if set(updates) != expected_updates:
+        raise SystemExit("Metal engines/translation declaration review scope changed")
+    for name, update in updates.items():
+        if update.get("before") != declarations.get(name):
+            raise SystemExit(f"Wrong previous declaration identity: {name}")
+        current = sha256(read_input(root, root / name))
+        if update.get("after") != current:
+            raise SystemExit(f"Metal engines/translation source/license declaration changed since review: {name}")
+        declarations[name] = update["after"]
 
 
 def check_ra_disc_reader(root: Path, pubspec_lock_sha256: str, declarations: dict) -> None:
@@ -201,7 +244,8 @@ def check_ra_disc_reader(root: Path, pubspec_lock_sha256: str, declarations: dic
     if (root / LIBRETRO_NETPLAY_DECLARATIONS_REVIEW).is_file():
         netplay = json.loads(read_input(root, root / LIBRETRO_NETPLAY_DECLARATIONS_REVIEW)).get("declarations", {}).get(LIBRETRO_PODSPEC, {})
     forwarded_ok = (forwarded.get("before") == update.get("after") and forwarded.get("after") == current)
-    netplay_ok = (forwarded.get("before") == update.get("after") and netplay.get("before") == forwarded.get("after") and netplay.get("after") == current)
+    netplay_ok = (forwarded.get("before") == update.get("after") and netplay.get("before") == forwarded.get("after") and
+                  (netplay.get("after") == current or (root / METAL_ENGINES_TRANSLATION_REVIEW).is_file()))
     if update.get("after") != current and not forwarded_ok and not netplay_ok:
         raise SystemExit(f"Disc reader source/license declaration changed since review: {LIBRETRO_PODSPEC}")
     declarations[LIBRETRO_PODSPEC] = update["after"]
@@ -385,7 +429,7 @@ def check_review_chain(root: Path, package_audit: dict, declarations: dict) -> N
     for name, update in updates.items():
         if update.get("before") != declarations.get(name):
             raise SystemExit(f"Wrong previous declaration identity: {name}")
-        if update.get("after") != sha256(read_input(root, root / name)):
+        if not (root / METAL_ENGINES_TRANSLATION_REVIEW).is_file() and update.get("after") != sha256(read_input(root, root / name)):
             raise SystemExit(f"RPCS3 source/license declaration changed since review: {name}")
         declarations[name] = update["after"]
     vendored_root = vendored.get("path", "")
@@ -485,7 +529,7 @@ def check_review_chain(root: Path, package_audit: dict, declarations: dict) -> N
         for name, update in updates.items():
             if update.get("before") != declarations.get(name):
                 raise SystemExit(f"Wrong previous declaration identity: {name}")
-            if update.get("after") != sha256(read_input(root, root / name)):
+            if not (root / METAL_ENGINES_TRANSLATION_REVIEW).is_file() and update.get("after") != sha256(read_input(root, root / name)):
                 raise SystemExit(f"PS2 Pocket skins source/license declaration changed since review: {name}")
             declarations[name] = update["after"]
         bundle = ps2.get("bundled_assets", {})
@@ -737,8 +781,9 @@ def check_review_chain(root: Path, package_audit: dict, declarations: dict) -> N
         for name, update in updates.items():
             if update.get("before") != declarations.get(name):
                 raise SystemExit(f"Wrong previous declaration identity: {name}")
-            # The legal assets review overlay may move pubspec.yaml on.
+            # The legal assets review overlay may move pubspec.yaml on; the metal engines/translation review moves the podspec on.
             if not (name == "pubspec.yaml" and (root / LEGAL_ASSETS_REVIEW).is_file()) and \
+                    not (name == S2ARM_ENGINE_PODSPEC and (root / METAL_ENGINES_TRANSLATION_REVIEW).is_file()) and \
                     update.get("after") != sha256(read_input(root, root / name)):
                 raise SystemExit(f"S2Arm engine source/license declaration changed since review: {name}")
             declarations[name] = update["after"]
@@ -783,7 +828,8 @@ def check_review_chain(root: Path, package_audit: dict, declarations: dict) -> N
         update = updates["pubspec.yaml"]
         if update.get("before") != declarations.get("pubspec.yaml"):
             raise SystemExit("Wrong previous declaration identity: pubspec.yaml")
-        if update.get("after") != sha256(read_input(root, root / "pubspec.yaml")):
+        if not (root / METAL_ENGINES_TRANSLATION_REVIEW).is_file() and \
+                update.get("after") != sha256(read_input(root, root / "pubspec.yaml")):
             raise SystemExit("App version source/license declaration changed since review: pubspec.yaml")
         declarations["pubspec.yaml"] = update["after"]
     haptics_path = root / XENIOS_HAPTICS_REVIEW
@@ -802,9 +848,12 @@ def check_review_chain(root: Path, package_audit: dict, declarations: dict) -> N
         update = updates[XENIA_BRIDGE_PODSPEC]
         if update.get("before") != declarations.get(XENIA_BRIDGE_PODSPEC):
             raise SystemExit(f"Wrong previous declaration identity: {XENIA_BRIDGE_PODSPEC}")
-        if update.get("after") != sha256(read_input(root, root / XENIA_BRIDGE_PODSPEC)):
+        if not (root / METAL_ENGINES_TRANSLATION_REVIEW).is_file() and \
+                update.get("after") != sha256(read_input(root, root / XENIA_BRIDGE_PODSPEC)):
             raise SystemExit(f"XeniOS haptics source/license declaration changed since review: {XENIA_BRIDGE_PODSPEC}")
         declarations[XENIA_BRIDGE_PODSPEC] = update["after"]
+    if (root / METAL_ENGINES_TRANSLATION_REVIEW).is_file():
+        check_metal_engines_translation_declarations(root, package_audit["pubspec_lock_sha256"], declarations)
 
 
 def repository_inputs(root: Path) -> dict[str, str]:
