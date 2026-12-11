@@ -337,6 +337,7 @@ from adapt_set2_array_persist_pool_stability_lazy_rebind_and_syncmap import appl
 from adapt_bufferview_split_dynamic_persist_used_mask_and_state_elision import apply as adapt_bufferview_split_dynamic_persist_used_mask_and_state_elision
 from adapt_pool_restore_set2_cap_vb_elision_and_tex_fastpath import apply as adapt_pool_restore_set2_cap_vb_elision_and_tex_fastpath
 from adapt_nan_scrub_r11g11b10_isnan_ftz_set2_compact_and_hotpaths import apply as adapt_nan_scrub_r11g11b10_isnan_ftz_set2_compact_and_hotpaths
+from adapt_epoch_single_barrier_layout_ids_vb_delta_and_trim_hotpaths import apply as adapt_epoch_single_barrier_layout_ids_vb_delta_and_trim_hotpaths
 
 
 def replace_once(path, old, new):
@@ -975,6 +976,7 @@ def main():
     adapted += adapt_bufferview_split_dynamic_persist_used_mask_and_state_elision(source)
     adapted += adapt_pool_restore_set2_cap_vb_elision_and_tex_fastpath(source)
     adapted += adapt_nan_scrub_r11g11b10_isnan_ftz_set2_compact_and_hotpaths(source)
+    adapted += adapt_epoch_single_barrier_layout_ids_vb_delta_and_trim_hotpaths(source)
     inputs['build-utils/melonx/prepare_embedded.py'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     adapter = Path(__file__).with_name('adapt_session.py')
     inputs['build-utils/melonx/adapt_session.py'] = hashlib.sha256(adapter.read_bytes()).hexdigest()
@@ -1183,7 +1185,8 @@ def main():
                  'adapt_set2_array_persist_pool_stability_lazy_rebind_and_syncmap.py',
                  'adapt_bufferview_split_dynamic_persist_used_mask_and_state_elision.py',
                  'adapt_pool_restore_set2_cap_vb_elision_and_tex_fastpath.py',
-                 'adapt_nan_scrub_r11g11b10_isnan_ftz_set2_compact_and_hotpaths.py']:
+                 'adapt_nan_scrub_r11g11b10_isnan_ftz_set2_compact_and_hotpaths.py',
+                 'adapt_epoch_single_barrier_layout_ids_vb_delta_and_trim_hotpaths.py']:
         adapter = Path(__file__).with_name(name)
         inputs['build-utils/melonx/' + name] = hashlib.sha256(adapter.read_bytes()).hexdigest()
     output = root / 'dist/melonx'

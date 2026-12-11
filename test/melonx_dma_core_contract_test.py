@@ -227,6 +227,7 @@ from adapt_set2_array_persist_pool_stability_lazy_rebind_and_syncmap import BASE
 from adapt_bufferview_split_dynamic_persist_used_mask_and_state_elision import BASELINE as P911_LOT45  # noqa: E402
 from adapt_pool_restore_set2_cap_vb_elision_and_tex_fastpath import BASELINE as P912_LOT46  # noqa: E402
 from adapt_nan_scrub_r11g11b10_isnan_ftz_set2_compact_and_hotpaths import BASELINE as P913_LOT47  # noqa: E402
+from adapt_epoch_single_barrier_layout_ids_vb_delta_and_trim_hotpaths import BASELINE as P914_LOT48  # noqa: E402
 from adapt_array_delta_invalidated import BASELINE as C697_ARRAY_DELTA_INVALIDATED  # noqa: E402
 from adapt_pipeline_cache_background import BASELINE as C697_PIPELINE_CACHE_BACKGROUND  # noqa: E402
 from adapt_sync_wait_attribution import BASELINE as C699_SYNC_WAIT_ATTRIBUTION  # noqa: E402
@@ -772,7 +773,15 @@ CHANGES = (set(ARRAY_NAMES) | set(DMA_NAMES) | set(HOST_NAMES) | set(QUEUE_NAMES
            # streaming fast path + single bypass decrement (D32);
            # graphics-only PipelineBase state dirtying, dynamic-stride CreatePipeline elision, and BufferHolder /
            # MultiFenceHolder ReadCbMask wait elimination (D33).
-           set(P913_LOT47))
+           set(P913_LOT47) |
+           # Lot 48 (adapt_epoch_single_barrier_layout_ids_vb_delta_and_trim_hotpaths):
+           # Single-barrier DescriptorResourceEpoch.IsUnchanged + devirtualized Auto<T>.GetMirrorable/Get +
+           # interned per-set layout compat IDs + inlined GetNewDescriptorSetCollection + 4-lane ILP
+           # HashDescriptorData + RDNA3-only FeedbackLoopHazards + ConvertStageFast + Set 0 stackalloc 48 (D34);
+           # identical SetRenderTargets no-flush + SetIndexBuffer match elision + sparse VB dirty mask +
+           # VertexBufferUpdater submission check/inlining + ThreadedPipeline VB/IB delta filters (D35);
+           # DescriptorSetTrimPolicy.PressureDevicePercent 10 -> 14 matching iOS 11-14% warning band (D36).
+           set(P914_LOT48))
 # Receipts of the delivered Core that were current proofs and declare a changed file: each is rerun.
 CORE87 = 'historical-b99e754d/historical-1f12796c/historical-ae78b4be/historical-ada4058/historical-1630/historical-827f/historical-e714/historical-core87/'
 RERUN = {'bindless-array-delta-checks.json', 'fragmented-reads-checks.json', 'performance-diagnostics-checks.json',
@@ -1639,7 +1648,13 @@ if not args.helpers_only:
                                                      # cache bump; Axis D32 SetImage dirty fix + Set 2 compact +
                                                      # Set 0 mirrored fast path; Axis D33 dynamic-stride pipeline
                                                      # elision + BufferHolder/MultiFenceHolder wait elimination).
-                                                     'build-utils/melonx/adapt_nan_scrub_r11g11b10_isnan_ftz_set2_compact_and_hotpaths.py'} and
+                                                     'build-utils/melonx/adapt_nan_scrub_r11g11b10_isnan_ftz_set2_compact_and_hotpaths.py',
+                                                     # Lot 48 (Seg 21 / IPA 914: Axis D34 single-barrier epoch +
+                                                     # devirtualized Auto<T> + interned layout compat IDs + 4-lane
+                                                     # ILP hash + RDNA3-only hazards + ConvertStageFast + 48-UBO
+                                                     # stackalloc; Axis D35 identical-RT no-flush + IB/VB delta
+                                                     # filters + sparse VB dirty; Axis D36 PressureDevicePercent 14).
+                                                     'build-utils/melonx/adapt_epoch_single_barrier_layout_ids_vb_delta_and_trim_hotpaths.py'} and
           set(frozen['changedPreparationInputs']) == {'build-utils/melonx/prepare_embedded.py', 'build-utils/melonx/adapt_bindless_array_deltas.py',
                                                        # Core 654: the collector's gcEvent lines.
                                                        'native/melonx/EmbeddedPerformanceDiagnostics.cs',
@@ -1839,7 +1854,8 @@ if not args.helpers_only:
     # adapt_bufferview_split_dynamic_persist_used_mask_and_state_elision joins them (372); all six files are members already (290).
     # adapt_pool_restore_set2_cap_vb_elision_and_tex_fastpath joins them (373); all eleven files are members already (290).
     # adapt_nan_scrub_r11g11b10_isnan_ftz_set2_compact_and_hotpaths joins them (374); all eleven files are members already (290).
-    check(len(frozen['preparationInputs']) == 374 and len(frozen['preparedMembers']) == 290, 'Wrong final composition')
+    # adapt_epoch_single_barrier_layout_ids_vb_delta_and_trim_hotpaths joins them (375); all nine files are members already (290).
+    check(len(frozen['preparationInputs']) == 375 and len(frozen['preparedMembers']) == 290, 'Wrong final composition')
     for gate in frozen['gates']:
         check(gate['arguments'] == ARGS, 'Gate does not compile final source: ' + gate['name'])
         check(bool(gate['assertions']) and bool(gate['requiredPostimages']) and gate['assertions'].get('physicalDeviceTested', False) is False and
