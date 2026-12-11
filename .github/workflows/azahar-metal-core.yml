@@ -25,6 +25,10 @@ on:
         description: 'Optional producing run id to authenticate and print core-pin.json'
         type: string
         default: ''
+      run_checks:
+        description: 'Run Python delivery/pin/legal/policy contract checks'
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -275,3 +279,52 @@ jobs:
           base64 -w0 build-utils/azahar_metal/core-pin.json
           echo
           cat build-utils/azahar_metal/core-pin.json
+
+  checks:
+    name: Verify AzaharMetalCore pin and delivery contracts
+    if: ${{ github.repository == 'TarbleFR/RewindBox' && ((github.event_name == 'workflow_dispatch' && inputs.run_checks) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[azahar-metal-checks]'))) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Run delivery, validator, legal and pin contract checks
+        run: |
+          set -euo pipefail
+          python3 -B test/standard_delivery_contract_test.py
+          python3 -B test/ipa_build_cache_test.py
+          python3 -B test/ipa_identity_engines_test.py
+          python3 -B test/s2arm_validator_test.py
+          python3 -B test/s2arm_version_check_test.py
+          python3 -B test/legal_modifications_notice_test.py
+          python3 -B .github/ipa-protection/check_official_guard.py
+          python3 -B .github/ipa-protection/check_workflows.py
+          python3 -B - <<'PY'
+          import json, sys
+          from pathlib import Path
+          sys.path.insert(0, '.github/diagnostics')
+          import standard_delivery as sd
+          pin = json.loads(Path('build-utils/azahar_metal/core-pin.json').read_text(encoding='utf-8'))
+          spec = {
+              'mode': 'pinned-engine',
+              'pin': 'build-utils/azahar_metal/core-pin.json',
+              'verifier': 'build-utils/azahar_metal/core_pin.py',
+              'identityFile': 'AzaharMetal-native-identity.json',
+              'frameworks': ['Frameworks/AzaharMetalCore.framework'],
+              'image': 'Frameworks/AzaharMetalCore.framework/AzaharMetalCore',
+              'sideImages': [],
+              'extensions': [],
+              'legalFolders': ['Legal/AzaharMetal'],
+              'checks': ['build-utils/azahar_metal/check_app.py'],
+              'producer': {'workflow': '.github/workflows/azahar-metal-core.yml', 'branch': 'Claude'},
+          }
+          errs = sd.engine_pin_errors(spec, pin)
+          assert not errs, f'engine_pin_errors: {errs}'
+          print('AzaharMetalCore pin schema check: OK', pin['packagedFingerprint'])
+          PY

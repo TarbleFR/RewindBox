@@ -476,6 +476,12 @@ jobs:
     - name: Install the pinned S2Arm preparation library where the engine bridge podspec vendors it
       if: ${{ steps.engines.outputs.s2arm == 'true' }}
       run: python3 -B build-utils/s2arm/engine_pin.py install-prepare
+    - name: Download and authenticate the pinned AzaharMetalCore engine
+      if: ${{ steps.engines.outputs.azahar_metal == 'true' }}
+      run: python3 -B .github/diagnostics/standard_delivery.py download-engine azahar_metal
+    - name: Verify the pinned AzaharMetalCore engine
+      if: ${{ steps.engines.outputs.azahar_metal == 'true' }}
+      run: python3 -B .github/diagnostics/standard_delivery.py verify-engine azahar_metal
     - name: Prepare emulator build definitions
       shell: bash
       run: |
@@ -729,6 +735,18 @@ jobs:
         ditto dist/s2arm/licenses "$APP/Legal/S2Arm"
         python3 -B .github/diagnostics/standard_delivery.py embed-engine s2arm "$APP"
         python3 build-utils/embed_legal_bundle.py --validate-only --app "$APP" --dolphin-sha "$DOLPHIN_SHA"
+    - name: Embed the pinned AzaharMetalCore engine and its notices, then check the app
+      if: ${{ steps.engines.outputs.azahar_metal == 'true' }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        APP="build/ios/DolphinDerivedData/Build/Products/Release-iphoneos/Runner.app"
+        test -d "$APP"
+        mkdir -p "$APP/Frameworks" "$APP/Legal/AzaharMetal"
+        rm -rf "$APP/Frameworks/AzaharMetalCore.framework"
+        ditto dist/azahar_metal/AzaharMetalCore.framework "$APP/Frameworks/AzaharMetalCore.framework"
+        cp assets/legal/azahar_metal/LICENSE.txt "$APP/Legal/AzaharMetal/LICENSE.txt"
+        python3 -B .github/diagnostics/standard_delivery.py embed-engine azahar_metal "$APP"
     - name: Write the libretro JIT helper identity into the built application
       if: ${{ steps.engines.outputs.libretro-jit-helper == 'true' }}
       run: python3 -B .github/diagnostics/standard_delivery.py libretro-jit-helper build/ios/DolphinDerivedData/Build/Products/Release-iphoneos/Runner.app
@@ -810,7 +828,7 @@ jobs:
         from pathlib import Path
         # Identity file -> the JIT helpers it adds; equal to IDENTITY_ENGINES of
         # build-utils/validate_single_ipa_distribution.py (test/ipa_identity_engines_test.py).
-        ENGINE_HELPERS = {'Xenia-native-identity.json': ['XeniaJITHelper.appex'], 'S2Arm-native-identity.json': ['S2ArmJITHelper.appex'], 'Libretro-JIT-helper-identity.json': ['LibretroJITHelper.appex']}
+        ENGINE_HELPERS = {'Xenia-native-identity.json': ['XeniaJITHelper.appex'], 'S2Arm-native-identity.json': ['S2ArmJITHelper.appex'], 'Libretro-JIT-helper-identity.json': ['LibretroJITHelper.appex'], 'AzaharMetal-native-identity.json': []}
         version = next(line.partition(':')[2].strip().strip('"' + chr(39)).split('+')[0]
                        for line in Path('pubspec.yaml').read_text().splitlines() if line.startswith('version:'))
         with zipfile.ZipFile('dist/' + os.environ['IPA_NAME'] + '.ipa') as archive:
