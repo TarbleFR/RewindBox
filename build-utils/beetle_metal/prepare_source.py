@@ -330,7 +330,90 @@ def wire_native_metal(src_dir: Path) -> None:
         'gpu_polygon_sub.c RHI_METAL 2d uv clamp',
     )
 
-    # 5. libretro.c: accept hardware_metal & RHI_METAL without Vulkan/OpenGL
+    # 5. mednafen/psx/cpu.c: expose truthful runtime Lightrec ARM64 execution status
+    #    (zero change to Lot 30 patch SHA-256; distinguishes actual executed Lightrec
+    #    blocks vs interpreter warmup / runtime fault fallback).
+    cpu_c = src_dir / 'mednafen' / 'psx' / 'cpu.c'
+    replace_once(
+        cpu_c,
+        'static bool lightrec_failed;',
+        'static bool lightrec_failed;\n'
+        'static volatile int beetle_metal_last_run_lightrec = 0;',
+        'cpu.c beetle_metal_last_run_lightrec decl',
+    )
+    replace_once(
+        cpu_c,
+        '   lightrec_failed = false;\n#endif\n\n   return self;',
+        '   lightrec_failed = false;\n'
+        '   beetle_metal_last_run_lightrec = 0;\n#endif\n\n   return self;',
+        'cpu.c reset beetle_metal_last_run_lightrec in CPU_New',
+    )
+    replace_once(
+        cpu_c,
+        '   if (psx_dynarec != DYNAREC_DISABLED && lightrec_state)\n'
+        '   {\n'
+        '      int32_t timestamp = lightrec_plugin_execute(self, timestamp_in);\n'
+        '\n'
+        '      if (psx_dynarec != DYNAREC_DISABLED)\n'
+        '         return timestamp;\n'
+        '\n'
+        '      /* lightrec gave up during the frame: the interpreter ends it */\n'
+        '      timestamp_in = timestamp;\n'
+        '   }\n'
+        '#endif\n'
+        '   return CPU_RunReal(self, timestamp_in);',
+        '   if (psx_dynarec != DYNAREC_DISABLED && lightrec_state)\n'
+        '   {\n'
+        '      int32_t timestamp = lightrec_plugin_execute(self, timestamp_in);\n'
+        '\n'
+        '      if (psx_dynarec != DYNAREC_DISABLED)\n'
+        '      {\n'
+        '         beetle_metal_last_run_lightrec = (psx_dynarec == DYNAREC_EXECUTE && !lightrec_failed) ? 1 : 0;\n'
+        '         return timestamp;\n'
+        '      }\n'
+        '\n'
+        '      /* lightrec gave up during the frame: the interpreter ends it */\n'
+        '      beetle_metal_last_run_lightrec = 0;\n'
+        '      timestamp_in = timestamp;\n'
+        '   }\n'
+        '   else\n'
+        '   {\n'
+        '      beetle_metal_last_run_lightrec = 0;\n'
+        '   }\n'
+        '#endif\n'
+        '   return CPU_RunReal(self, timestamp_in);',
+        'cpu.c track actual Lightrec execution in CPU_Run',
+    )
+    replace_once(
+        cpu_c,
+        '   lightrec_failed = true;\n'
+        '   psx_dynarec     = DYNAREC_DISABLED;\n'
+        '   prev_dynarec    = DYNAREC_DISABLED;\n'
+        '}',
+        '   lightrec_failed = true;\n'
+        '   beetle_metal_last_run_lightrec = 0;\n'
+        '   psx_dynarec     = DYNAREC_DISABLED;\n'
+        '   prev_dynarec    = DYNAREC_DISABLED;\n'
+        '}\n'
+        '\n'
+        'int beetle_metal_cpu_is_lightrec_executing(void)\n'
+        '{\n'
+        '   return (beetle_metal_last_run_lightrec != 0 && psx_dynarec == DYNAREC_EXECUTE &&\n'
+        '           lightrec_state != NULL && !lightrec_failed) ? 1 : 0;\n'
+        '}\n'
+        '\n'
+        'int beetle_metal_cpu_get_jit_status(void)\n'
+        '{\n'
+        '   if (psx_dynarec == DYNAREC_DISABLED || lightrec_failed)\n'
+        '      return 0;\n'
+        '   if (beetle_metal_cpu_is_lightrec_executing())\n'
+        '      return 2;\n'
+        '   return 1;\n'
+        '}',
+        'cpu.c expose beetle_metal_cpu_is_lightrec_executing',
+    )
+
+    # 6. libretro.c: accept hardware_metal & RHI_METAL without Vulkan/OpenGL
     lr_c = src_dir / 'libretro.c'
     replace_once(
         lr_c,

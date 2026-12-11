@@ -528,10 +528,14 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
 @property(nonatomic, assign) const NeoBeetleMetalAPI* api;
 @property(nonatomic, assign) NeoBeetleMetalInstance* instance;
 @property(nonatomic, copy) NSString* statesDir;
+@property(nonatomic, copy) NSString* cheatsDir;
 @property(nonatomic, copy) NSString* gameStem;
 @property(nonatomic, assign) NeoBeetleMetalGraphicsConfig graphicsConfig;
+@property(nonatomic, copy, nullable) void (^onGraphicsConfigChanged)(NSDictionary<NSString*, id>* payload);
 @property(nonatomic, copy) void (^onSessionEnded)(void);
 - (void)applyLiveGraphicsConfig:(NeoBeetleMetalGraphicsConfig)cfg;
+- (void)applyLiveGraphicsConfig:(NeoBeetleMetalGraphicsConfig)cfg persist:(BOOL)persist resolutionExplicit:(BOOL)resExplicit;
+- (void)loadAndApplyCheats;
 - (void)openQuickMenu;
 - (void)closeQuickMenuAndResume;
 - (void)reloadMenuData;
@@ -559,6 +563,7 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
     float _touchLx, _touchLy;
     float _padLx, _padLy, _padRx, _padRy;
     CHHapticEngine* _hapticEngine;
+    NSMutableArray<NSMutableDictionary<NSString*, id>*>* _cheats;
 #if RB_BEETLE_METAL_HAVE_SLANG
     NeoSlangChain* _slangChain;
 #endif
@@ -682,10 +687,83 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
 }
 
 - (void)applyLiveGraphicsConfig:(NeoBeetleMetalGraphicsConfig)cfg {
+    [self applyLiveGraphicsConfig:cfg persist:NO resolutionExplicit:NO];
+}
+
+- (void)applyLiveGraphicsConfig:(NeoBeetleMetalGraphicsConfig)cfg persist:(BOOL)persist resolutionExplicit:(BOOL)resExplicit {
     self.graphicsConfig = cfg;
     _hudLabel.hidden = (cfg.show_hud == 0);
     if (self.api && self.instance) {
         self.api->update_graphics_config(self.instance, &cfg);
+    }
+    if (persist && self.onGraphicsConfigChanged) {
+        NSMutableDictionary<NSString*, id>* payload = [@{
+            @"event" : @"graphicsConfigChanged",
+            @"resolutionScaleX100" : @(cfg.resolution_scale_x100),
+            @"adaptiveSmoothing" : @(cfg.adaptive_smoothing != 0),
+            @"textureFilter" : @(cfg.texture_filter),
+            @"postFilter" : @(cfg.post_filter),
+            @"smaaPreset" : @(cfg.smaa_preset),
+            @"showHud" : @(cfg.show_hud != 0),
+        } mutableCopy];
+        if (resExplicit) {
+            payload[@"resolutionExplicit"] = @YES;
+        }
+        self.onGraphicsConfigChanged(payload);
+    }
+}
+
+- (nullable NSString*)cheatsFilePath {
+    if (self.cheatsDir.length == 0 || self.gameStem.length == 0) return nil;
+    return [[self.cheatsDir stringByAppendingPathComponent:@"Beetle PSX HW"]
+        stringByAppendingPathComponent:[self.gameStem stringByAppendingPathExtension:@"json"]];
+}
+
+- (void)applyCheatsToCore {
+    if (!self.api || !self.instance) return;
+    self.api->cheat_reset(self.instance);
+    uint32_t idx = 0;
+    for (NSDictionary<NSString*, id>* item in _cheats) {
+        if (![item[@"enabled"] boolValue]) continue;
+        NSString* code = [item[@"code"] isKindOfClass:NSString.class] ? item[@"code"] : @"";
+        if (code.length == 0) continue;
+        self.api->cheat_set(self.instance, idx++, 1, code.UTF8String);
+    }
+}
+
+- (void)loadAndApplyCheats {
+    _cheats = [NSMutableArray array];
+    NSString* path = [self cheatsFilePath];
+    if (path.length == 0) return;
+    NSData* data = [NSData dataWithContentsOfFile:path];
+    id stored = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+    if ([stored isKindOfClass:NSArray.class]) {
+        for (id item in (NSArray*)stored) {
+            if (![item isKindOfClass:NSDictionary.class]) continue;
+            NSString* code = [item[@"code"] isKindOfClass:NSString.class] ? item[@"code"] : @"";
+            if (code.length == 0) continue;
+            NSString* name = [item[@"name"] isKindOfClass:NSString.class] ? item[@"name"] : code;
+            [_cheats addObject:[@{
+                @"name" : name,
+                @"code" : code,
+                @"enabled" : @([item[@"enabled"] boolValue]),
+            } mutableCopy]];
+        }
+    }
+    [self applyCheatsToCore];
+}
+
+- (void)saveAndApplyCheats {
+    [self applyCheatsToCore];
+    NSString* path = [self cheatsFilePath];
+    if (path.length == 0 || !_cheats) return;
+    [[NSFileManager defaultManager] createDirectoryAtPath:path.stringByDeletingLastPathComponent
+                              withIntermediateDirectories:YES
+                                               attributes:nil
+                                                    error:nil];
+    NSData* json = [NSJSONSerialization dataWithJSONObject:_cheats options:NSJSONWritingPrettyPrinted error:nil];
+    if (json) {
+        [json writeToFile:path atomically:YES];
     }
 }
 
@@ -697,14 +775,17 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
         self.api->set_rumble_callback(self.instance, [](void* ud, uint32_t port, uint16_t strong, uint16_t weak) {
             if (port != 0 || (strong == 0 && weak == 0)) return;
             RBBeetleMetalSessionViewController* vc = (__bridge RBBeetleMetalSessionViewController*)ud;
-            if (!vc || !vc->_hapticEngine) return;
-            float intensity = std::min(1.0f, float(std::max(strong, weak)) / 65535.0f);
-            CHHapticEventParameter* pInt = [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticIntensity value:intensity];
-            CHHapticEventParameter* pShp = [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticSharpness value:0.4f];
-            CHHapticEvent* ev = [[CHHapticEvent alloc] initWithEventType:CHHapticEventTypeHapticTransient parameters:@[pInt, pShp] relativeTime:0];
-            CHHapticPattern* pat = [[CHHapticPattern alloc] initWithEvents:@[ev] parameters:@[] error:nil];
-            id<CHHapticPatternPlayer> pl = [vc->_hapticEngine createPlayerWithPattern:pat error:nil];
-            [pl startAtTime:CHHapticTimeImmediate error:nil];
+            if (!vc || vc->_closing || !vc->_hapticEngine) return;
+            @try {
+                float intensity = std::min(1.0f, float(std::max(strong, weak)) / 65535.0f);
+                CHHapticEventParameter* pInt = [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticIntensity value:intensity];
+                CHHapticEventParameter* pShp = [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticSharpness value:0.4f];
+                CHHapticEvent* ev = [[CHHapticEvent alloc] initWithEventType:CHHapticEventTypeHapticTransient parameters:@[pInt, pShp] relativeTime:0];
+                CHHapticPattern* pat = [[CHHapticPattern alloc] initWithEvents:@[ev] parameters:@[] error:nil];
+                id<CHHapticPatternPlayer> pl = [vc->_hapticEngine createPlayerWithPattern:pat error:nil];
+                [pl startAtTime:CHHapticTimeImmediate error:nil];
+            } @catch (NSException*) {
+            }
         }, (__bridge void*)self);
     }
 }
@@ -828,7 +909,7 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
     self.api->get_metrics(self.instance, &m);
     const char* therm = (m.thermal_state == 0) ? "Nom" : (m.thermal_state == 1 ? "Fair" : (m.thermal_state == 2 ? "Hot!" : "Crit!"));
     _hudLabel.text = [NSString stringWithFormat:
-        @" Nat %.1f | Pres %.1f | Dup %.0f | FI %.0f (%.0f%%) | %ux%u %s\n"
+        @" Nat %.1f | Pres %.1f | Dup %.0f | FI %.0f | Spd %.0f%% | %ux%u %s\n"
          " CPU %.1fms GPU %.1fms p95 %.1fms | %.0fMB | %s | %s",
         m.native_fps, m.presented_fps, m.duplicated_fps, m.interpolated_fps,
         m.emulation_speed_pct, m.internal_width, m.internal_height,
@@ -925,7 +1006,7 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
                 }
             }
             cfg.resolution_scale_x100 = next;
-            [s applyLiveGraphicsConfig:cfg];
+            [s applyLiveGraphicsConfig:cfg persist:YES resolutionExplicit:YES];
             [s reloadMenuData];
         }],
         [RBBeetleMetalMenuRow rowWithTitle:@"Lissage adaptatif"
@@ -936,7 +1017,7 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
             if (!s) return;
             NeoBeetleMetalGraphicsConfig cfg = s.graphicsConfig;
             cfg.adaptive_smoothing = cfg.adaptive_smoothing ? 0 : 1;
-            [s applyLiveGraphicsConfig:cfg];
+            [s applyLiveGraphicsConfig:cfg persist:YES resolutionExplicit:NO];
             [s reloadMenuData];
         }],
         [RBBeetleMetalMenuRow rowWithTitle:@"Filtre textures"
@@ -947,7 +1028,7 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
             if (!s) return;
             NeoBeetleMetalGraphicsConfig cfg = s.graphicsConfig;
             cfg.texture_filter = (cfg.texture_filter + 1u) % 7u;
-            [s applyLiveGraphicsConfig:cfg];
+            [s applyLiveGraphicsConfig:cfg persist:YES resolutionExplicit:NO];
             [s reloadMenuData];
         }],
         [RBBeetleMetalMenuRow rowWithTitle:@"Post-filtre Metal"
@@ -958,7 +1039,7 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
             if (!s) return;
             NeoBeetleMetalGraphicsConfig cfg = s.graphicsConfig;
             cfg.post_filter = (cfg.post_filter + 1u) % 6u;
-            [s applyLiveGraphicsConfig:cfg];
+            [s applyLiveGraphicsConfig:cfg persist:YES resolutionExplicit:NO];
             [s reloadMenuData];
         }],
         [RBBeetleMetalMenuRow rowWithTitle:@"Anti-aliasing SMAA"
@@ -969,7 +1050,7 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
             if (!s) return;
             NeoBeetleMetalGraphicsConfig cfg = s.graphicsConfig;
             cfg.smaa_preset = (cfg.smaa_preset + 1u) % 5u;
-            [s applyLiveGraphicsConfig:cfg];
+            [s applyLiveGraphicsConfig:cfg persist:YES resolutionExplicit:NO];
             [s reloadMenuData];
         }],
         [RBBeetleMetalMenuRow rowWithTitle:@"HUD Performance"
@@ -980,7 +1061,7 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
             if (!s) return;
             NeoBeetleMetalGraphicsConfig cfg = s.graphicsConfig;
             cfg.show_hud = cfg.show_hud ? 0 : 1;
-            [s applyLiveGraphicsConfig:cfg];
+            [s applyLiveGraphicsConfig:cfg persist:YES resolutionExplicit:NO];
             [s reloadMenuData];
         }],
     ];
@@ -1018,12 +1099,37 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
         [s closeQuickMenuAndResume];
     }]];
 
-    return @[
+    NSMutableArray* sections = [@[
         @{ @"title" : @"Session", @"rows" : sessionRows },
         @{ @"title" : @"Sauvegardes", @"rows" : stateRows },
         @{ @"title" : @"Rendu Metal 3.0", @"rows" : gfxRows },
         @{ @"title" : @"Système", @"rows" : sysRows },
-    ];
+    ] mutableCopy];
+
+    if (_cheats.count > 0) {
+        NSMutableArray* cheatRows = [NSMutableArray array];
+        const NSUInteger cap = std::min<NSUInteger>(_cheats.count, 32u);
+        for (NSUInteger i = 0; i < cap; ++i) {
+            NSMutableDictionary<NSString*, id>* entry = _cheats[i];
+            NSString* title = entry[@"name"] ?: @"Cheat";
+            BOOL enabled = [entry[@"enabled"] boolValue];
+            [cheatRows addObject:[RBBeetleMetalMenuRow
+                rowWithTitle:title
+                      detail:(enabled ? @"Activé" : @"Désactivé")
+                 destructive:NO
+                     handler:^{
+                __typeof__(self) s = weakSelf;
+                if (!s || i >= s->_cheats.count) return;
+                NSMutableDictionary<NSString*, id>* item = s->_cheats[i];
+                item[@"enabled"] = @(![item[@"enabled"] boolValue]);
+                [s saveAndApplyCheats];
+                [s reloadMenuData];
+            }]];
+        }
+        [sections addObject:@{ @"title" : @"Codes de triche", @"rows" : cheatRows }];
+    }
+
+    return sections;
 }
 
 - (void)reloadMenuData {
@@ -1101,10 +1207,14 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
     if (self.api && self.instance) {
         self.api->set_rumble_callback(self.instance, nullptr, nullptr);
         self.api->set_slang_hook(self.instance, nullptr, nullptr);
+        self.api->flush_memcards(self.instance);
         self.api->unload_game(self.instance);
         self.api->release_render_view(self.instance);
         self.api->destroy(self.instance);
         self.instance = nullptr;
+    }
+    if (self.api) {
+        self.api->install_jit(nullptr);
     }
     beetle_metal_jit_arena_release();
 
@@ -1252,6 +1362,9 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
                 beetle_metal_jit_arena_note_installed();
                 jitInstalled = YES;
             }
+        } else {
+            // Clear any stale JIT arena pointer from a previous session so interpreter relaunch is safe
+            gBmCoreAPI->install_jit(nullptr);
         }
 
         NeoBeetleMetalInstance* inst = gBmCoreAPI->create();
@@ -1266,6 +1379,7 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
         NSString* systemDir  = args[@"systemDir"] ?: @"";
         NSString* savesDir   = args[@"savesDir"] ?: @"";
         NSString* statesDir  = args[@"statesDir"] ?: @"";
+        NSString* cheatsDir  = args[@"cheatsDir"] ?: @"";
         NSString* cacheDir   = args[@"cacheDir"] ?: @"";
         NSString* logPath    = args[@"logPath"] ?: @"";
         baseCfg.enable_jit = ([args[@"enableJit"] isKindOfClass:NSNumber.class] ? [args[@"enableJit"] boolValue] : YES) ? 1 : 0;
@@ -1276,10 +1390,15 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
         vc.api = gBmCoreAPI;
         vc.instance = inst;
         vc.statesDir = statesDir;
+        vc.cheatsDir = cheatsDir;
         vc.gameStem = romPath.lastPathComponent.stringByDeletingPathExtension;
         vc.graphicsConfig = baseCfg.graphics;
 
         __weak __typeof__(self) weakSelf = self;
+        vc.onGraphicsConfigChanged = ^(NSDictionary<NSString*, id>* payload) {
+            __typeof__(self) s = weakSelf;
+            if (s && payload) [s emitEvent:payload];
+        };
         vc.onSessionEnded = ^{
             __typeof__(self) s = weakSelf;
             if (!s) return;
@@ -1311,10 +1430,14 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
                 result(@{@"success" : @NO, @"code" : @"LOAD_FAILED", @"message" : errMsg});
                 return;
             }
+            [vc loadAndApplyCheats];
+            NeoBeetleMetalMetrics metrics{};
+            gBmCoreAPI->get_metrics(inst, &metrics);
             const char* ver = gBmCoreAPI->core_version();
             result(@{
                 @"success" : @YES,
-                @"jitActive" : @(jitInstalled && cfg.enable_jit != 0),
+                @"jitInstalled" : @(jitInstalled && cfg.enable_jit != 0),
+                @"jitActive" : @(metrics.jit_active != 0),
                 @"resolutionScaleX100" : @(cfg.graphics.resolution_scale_x100),
                 @"coreVersion" : ver ? [NSString stringWithUTF8String:ver] : @"BeetleMetalCore",
             });

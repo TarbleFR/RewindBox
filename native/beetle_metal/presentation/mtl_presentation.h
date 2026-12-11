@@ -21,12 +21,14 @@ struct PresentFrameInput {
     id<MTLTexture> sourceTexture = nil;
     uint32_t srcWidth = 0;
     uint32_t srcHeight = 0;
+    float srcUvRect[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
     float contentAspect = 4.0f / 3.0f;
     bool isDuplicateFrame = false;
     bool is24bppFmv = false;
     bool isPal = false;
     bool isInterlaced = false;
     bool blankDisplay = false;
+    bool directAdaptiveSmoothing = false;
     uint32_t frameIndex = 0;
 };
 
@@ -36,6 +38,7 @@ struct PresentStats {
     bool hdrActive = false;
     uint32_t outputWidth = 0;
     uint32_t outputHeight = 0;
+    uint32_t presentedCount = 0;
     bool emittedInterpolatedFrame = false;
     char fiStatus[64] = {0};
 };
@@ -108,6 +111,7 @@ private:
     id<MTLTexture> bloomA_ = nil;
     id<MTLTexture> bloomB_ = nil;
     id<MTLTexture> lastPresentedTex_ = nil;
+    float lastPresentedUvRect_[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
     id<MTLTexture> prevNativeTex_ = nil;
     id<MTLBuffer>  sadScratchBuf_ = nil;
     uint32_t cachedW_ = 0;

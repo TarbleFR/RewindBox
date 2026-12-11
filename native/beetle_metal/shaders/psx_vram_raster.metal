@@ -30,7 +30,7 @@ constant half kPSXDitherMatrix[16] = {
 
 struct PSXVertexOut {
     float4 position     [[position]];
-    float4 color;
+    half4  color;
     float2 uv;
     float2 uv_nopersp   [[center_no_perspective]];
     uint2  uv_limits    [[flat]];
@@ -68,7 +68,7 @@ vertex PSXVertexOut psx_vert_main(
     float w = (u.extra_params.z > 0.5f && isfinite(v.pos.w) && v.pos.w > 0.0001f && v.pos.w < 1e7f) ? v.pos.w : 1.0f;
 
     out.position   = float4(nx * w, ny * w, v.pos.z * w, w);
-    out.color      = v.color;
+    out.color      = half4(v.color);
     out.uv         = v.uv;
     out.uv_nopersp = v.uv;
     out.uv_limits  = v.uv_limits;
@@ -446,7 +446,25 @@ fragment half4 psx_frag_opaque_earlyz(
 }
 
 // ============================================================================
-// Fragment Shader 2: Full PS1 Hardware Programmable Blending on Apple Silicon
+// Fragment Shader 2: Opaque Punch-Through / HD Fast Path (NO [[color(0)]]!)
+// Avoids Apple Silicon TBDR framebuffer-fetch serialization when neither
+// Mask Bit evaluation nor Semi-Transparency blending is active!
+// ============================================================================
+
+fragment half4 psx_frag_punchthrough(
+    PSXVertexOut in                       [[stage_in]],
+    constant PSXDrawUniforms& u           [[buffer(1)]],
+    texture2d<uint, access::read> vram16  [[texture(0)]],
+    texture2d<half> hd_tex                [[texture(1)]],
+    texture2d<half> fb_tex                [[texture(2)]],
+    sampler linear_samp                   [[sampler(0)]])
+{
+    bool texel_stp = false;
+    return evaluate_psx_source(in, u, vram16, hd_tex, fb_tex, linear_samp, texel_stp);
+}
+
+// ============================================================================
+// Fragment Shader 3: Full PS1 Hardware Programmable Blending on Apple Silicon
 // Single-pass exact Mask Bit test + Per-Texel STP 4-mode Semi-Transparency +
 // Punch-through transparency + HD Texture replacement + Framebuffer Feedback!
 // ============================================================================

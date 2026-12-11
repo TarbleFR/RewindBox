@@ -51,6 +51,8 @@ class _LibretroPs1MetalSettingsScreenState
           _batchProgress = total > 0 ? done / total : 0.0;
           _studioStatus = '$done / $total (${event['currentFile'] ?? ''})';
         });
+      } else if (event['event'] == 'graphicsConfigChanged' || event['event'] == 'sessionEnded') {
+        unawaited(_load());
       }
     });
   }
@@ -234,7 +236,7 @@ class _LibretroPs1MetalSettingsScreenState
                 initialValue: scales.containsKey(_s.resolutionScaleX100) ? _s.resolutionScaleX100 : 400,
                 decoration: InputDecoration(labelText: _tr('Résolution interne', 'Internal Resolution')),
                 items: [for (final e in scales.entries) DropdownMenuItem(value: e.key, child: Text(e.value))],
-                onChanged: (v) { if (v != null) _update(_s.copyWith(resolutionScaleX100: v)); },
+                onChanged: (v) { if (v != null) _update(_s.copyWith(resolutionScaleX100: v, resolutionExplicit: true)); },
               ),
               const SizedBox(height: 8),
               DropdownButtonFormField<int>(

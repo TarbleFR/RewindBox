@@ -177,6 +177,10 @@ id<MTLRenderPipelineState> MetalPresenter::BuildPostPSO(NSString* vertName,
     NSError* err = nil;
     id<MTLRenderPipelineState> pso = [device_ newRenderPipelineStateWithDescriptor:desc error:&err];
     if (pso) {
+        if (archive_) {
+            NSError* archErr = nil;
+            [archive_ addRenderPipelineFunctionsWithDescriptor:desc error:&archErr];
+        }
         psoCache_[key] = pso;
     }
     return pso;
@@ -424,7 +428,7 @@ void MetalPresenter::Present(id<MTLCommandBuffer> cmd,
 
     if (input.blankDisplay) {
         std::strncpy(outStats.fiStatus, "off", sizeof(outStats.fiStatus) - 1);
-        auto clearLayer = [&](CAMetalLayer* layer) {
+        auto clearLayer = [&](CAMetalLayer* layer, bool countPrimary) {
             if (!layer) return;
             id<CAMetalDrawable> drawable = [layer nextDrawable];
             if (!drawable || !drawable.texture) return;
@@ -436,9 +440,10 @@ void MetalPresenter::Present(id<MTLCommandBuffer> cmd,
             id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:rp];
             [enc endEncoding];
             [cmd presentDrawable:drawable];
+            if (countPrimary) outStats.presentedCount++;
         };
-        clearLayer(mainLayer_);
-        if (externalLayer_) clearLayer(externalLayer_);
+        clearLayer(mainLayer_, true);
+        if (externalLayer_) clearLayer(externalLayer_, false);
         return;
     }
 
@@ -470,6 +475,7 @@ void MetalPresenter::Present(id<MTLCommandBuffer> cmd,
     u.dst_size = { float(workW), float(workH),
                    1.0f / std::max(float(workW), 1.0f),
                    1.0f / std::max(float(workH), 1.0f) };
+    u.src_uv_rect = { input.srcUvRect[0], input.srcUvRect[1], input.srcUvRect[2], input.srcUvRect[3] };
     u.grade_a = { cfg_.exposure, cfg_.brightness, cfg_.contrast, cfg_.gamma };
     u.grade_b = { cfg_.saturation, cfg_.vibrance, cfg_.color_temperature, cfg_.sharpness };
     u.grade_c = { cfg_.shadow_lift, cfg_.highlight_rolloff, cfg_.vignette_intensity, cfg_.vignette_radius };
@@ -617,10 +623,17 @@ void MetalPresenter::Present(id<MTLCommandBuffer> cmd,
     }
 
     // Keep reference to last pre-present texture for screenshots (zero extra copy!)
+    const bool usedIntermediate = (cur != input.sourceTexture);
     lastPresentedTex_ = cur;
+    if (usedIntermediate) {
+        lastPresentedUvRect_[0] = 0.0f; lastPresentedUvRect_[1] = 0.0f;
+        lastPresentedUvRect_[2] = 1.0f; lastPresentedUvRect_[3] = 1.0f;
+    } else {
+        std::memcpy(lastPresentedUvRect_, input.srcUvRect, sizeof(lastPresentedUvRect_));
+    }
 
-    // Pass G: Final Color Grading + HDR/EDR + Aspect-Correct Drawable Present
-    auto presentToLayer = [&](CAMetalLayer* layer) {
+    // Pass G: Final Color Grading + Direct 16x Supersampling + HDR/EDR + Aspect-Correct Present
+    auto presentToLayer = [&](CAMetalLayer* layer, bool countPrimary) {
         if (!layer) return;
         id<CAMetalDrawable> drawable = [layer nextDrawable];
         if (!drawable || !drawable.texture) return;
@@ -629,10 +642,25 @@ void MetalPresenter::Present(id<MTLCommandBuffer> cmd,
         const uint32_t dh = (uint32_t)drawable.texture.height;
         float vp[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
         ComputeViewportRect(dw, dh, input.contentAspect, vp);
-        u.viewport_rect = { vp[0], vp[1], vp[2], vp[3] };
-        u.src_size = { float(cur.width), float(cur.height),
-                       1.0f / std::max(float(cur.width), 1.0f),
-                       1.0f / std::max(float(cur.height), 1.0f) };
+        PSXPostUniforms pu = u;
+        pu.viewport_rect = { vp[0], vp[1], vp[2], vp[3] };
+        pu.src_uv_rect = { lastPresentedUvRect_[0], lastPresentedUvRect_[1],
+                           lastPresentedUvRect_[2], lastPresentedUvRect_[3] };
+        pu.src_size = { float(cur.width), float(cur.height),
+                        1.0f / std::max(float(cur.width), 1.0f),
+                        1.0f / std::max(float(cur.height), 1.0f) };
+        const float dstRegionW = std::max(1.0f, float(dw) * vp[2]);
+        const float dstRegionH = std::max(1.0f, float(dh) * vp[3]);
+        pu.dst_size = { dstRegionW, dstRegionH, 1.0f / dstRegionW, 1.0f / dstRegionH };
+
+        const float srcRegionW = float(cur.width) * lastPresentedUvRect_[2];
+        const float srcRegionH = float(cur.height) * lastPresentedUvRect_[3];
+        if (!usedIntermediate && input.directAdaptiveSmoothing && srcRegionW >= 640.0f) {
+            pu.flags.y |= (1u << 3);
+        }
+        if (srcRegionW > dstRegionW * 1.75f || srcRegionH > dstRegionH * 1.75f) {
+            pu.flags.y |= (1u << 4);
+        }
 
         id<MTLRenderPipelineState> presentPso =
             BuildPostPSO(@"psx_present_vert", @"psx_present_grade_frag", drawable.texture.pixelFormat);
@@ -646,38 +674,62 @@ void MetalPresenter::Present(id<MTLCommandBuffer> cmd,
 
         id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:rp];
         [enc setRenderPipelineState:presentPso];
-        [enc setVertexBytes:&u length:sizeof(u) atIndex:0];
-        [enc setFragmentBytes:&u length:sizeof(u) atIndex:0];
+        [enc setVertexBytes:&pu length:sizeof(pu) atIndex:0];
+        [enc setFragmentBytes:&pu length:sizeof(pu) atIndex:0];
         [enc setFragmentTexture:cur atIndex:0];
         [enc setFragmentTexture:bloomSrc atIndex:1];
         [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
         [enc endEncoding];
 
         [cmd presentDrawable:drawable];
+        if (countPrimary) outStats.presentedCount++;
     };
 
-    presentToLayer(mainLayer_);
+    presentToLayer(mainLayer_, true);
     if (externalLayer_) {
-        presentToLayer(externalLayer_);
+        presentToLayer(externalLayer_, false);
     }
 }
 
 int MetalPresenter::CaptureLastRGBA(id<MTLCommandQueue> queue, uint8_t** outRgba, uint32_t* outW, uint32_t* outH) {
     if (!lastPresentedTex_ || !outRgba || !outW || !outH) return -1;
-    const uint32_t w = (uint32_t)lastPresentedTex_.width;
-    const uint32_t h = (uint32_t)lastPresentedTex_.height;
+    uint32_t w = std::max(1u, uint32_t(std::round(float(lastPresentedTex_.width) * lastPresentedUvRect_[2])));
+    uint32_t h = std::max(1u, uint32_t(std::round(float(lastPresentedTex_.height) * lastPresentedUvRect_[3])));
+    const uint32_t maxCap = std::max(w, h);
+    if (maxCap > 2048u) {
+        w = std::max(1u, uint32_t((uint64_t(w) * 2048u) / maxCap));
+        h = std::max(1u, uint32_t((uint64_t(h) * 2048u) / maxCap));
+    }
     id<MTLTexture> staging = CreateTargetTex(device_, w, h, MTLPixelFormatRGBA8Unorm,
                                              MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead,
                                              MTLStorageModeShared);
     if (!staging) return -1;
 
     id<MTLCommandBuffer> cmd = [queue commandBuffer];
-    id<MTLRenderPipelineState> copyPso = BuildPostPSO(@"psx_quad_vert", @"psx_present_grade_frag", MTLPixelFormatRGBA8Unorm);
+    id<MTLRenderPipelineState> copyPso = BuildPostPSO(@"psx_present_vert", @"psx_present_grade_frag", MTLPixelFormatRGBA8Unorm);
     PSXPostUniforms u{};
-    u.src_size = { float(w), float(h), 1.0f / float(w), 1.0f / float(h) };
+    u.src_size = { float(lastPresentedTex_.width), float(lastPresentedTex_.height),
+                   1.0f / std::max(float(lastPresentedTex_.width), 1.0f),
+                   1.0f / std::max(float(lastPresentedTex_.height), 1.0f) };
+    u.dst_size = { float(w), float(h), 1.0f / float(w), 1.0f / float(h) };
+    u.viewport_rect = { 0.0f, 0.0f, 1.0f, 1.0f };
+    u.src_uv_rect = { lastPresentedUvRect_[0], lastPresentedUvRect_[1],
+                      lastPresentedUvRect_[2], lastPresentedUvRect_[3] };
     u.grade_a = { 0.0f, 0.0f, 1.0f, 1.0f };
     u.grade_b = { 1.0f, 0.0f, 0.0f, 0.0f };
-    EncodeFullscreenPass(cmd, copyPso, staging, lastPresentedTex_, lastPresentedTex_, nil, u);
+
+    MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
+    rp.colorAttachments[0].texture = staging;
+    rp.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+    rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+    id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:rp];
+    [enc setRenderPipelineState:copyPso];
+    [enc setVertexBytes:&u length:sizeof(u) atIndex:0];
+    [enc setFragmentBytes:&u length:sizeof(u) atIndex:0];
+    [enc setFragmentTexture:lastPresentedTex_ atIndex:0];
+    [enc setFragmentTexture:lastPresentedTex_ atIndex:1];
+    [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+    [enc endEncoding];
     [cmd commit];
     [cmd waitUntilCompleted];
 
