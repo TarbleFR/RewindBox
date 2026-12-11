@@ -512,7 +512,7 @@ static void DOLReceiveAchievement(uint64_t session, uint32_t achievementID, cons
   netplay.layer.cornerRadius = 18.0;
   netplay.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.55];
   netplay.tintColor = UIColor.whiteColor;
-  [netplay setImage:DOLNetPlayIconImage(CGSizeMake(26.0, 26.0)) forState:UIControlStateNormal];
+  [netplay setImage:DOLNetPlayIconImage(CGSizeMake(22.0, 22.0)) forState:UIControlStateNormal];
   [netplay addTarget:self action:@selector(netplayPressed:) forControlEvents:UIControlEventTouchUpInside];
   UIView* badge = [UIView new];
   badge.translatesAutoresizingMaskIntoConstraints = NO;

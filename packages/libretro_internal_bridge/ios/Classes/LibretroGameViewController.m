@@ -174,7 +174,7 @@ static LibretroRect LibretroRectFromCGRect(CGRect rect) {
   [root addSubview:_menuButton];
 
   // Beside the menu button (LibretroChromeLayout): quick Multiplayer/Netplay
-  // sheet using RewindBox's linked-controllers icon; green while active.
+  // sheet using RewindBox's Network icon; green while active.
   _netplayButton = [UIButton buttonWithType:UIButtonTypeSystem];
   UIImage *netplayIcon = [LibretroGameViewController netplayButtonIcon];
   [_netplayButton setImage:netplayIcon forState:UIControlStateNormal];
@@ -274,7 +274,7 @@ static LibretroRect LibretroRectFromCGRect(CGRect rect) {
   if (icon != nil) {
     return [icon imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
   }
-  return [UIImage systemImageNamed:@"gamecontroller.fill"];
+  return [UIImage systemImageNamed:@"network"];
 }
 
 - (void)updateNetplayButton {

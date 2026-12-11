@@ -259,12 +259,12 @@ class _LibretroInternalPlaylistActionsState
               children: [
                 Image.asset(
                   LibretroNetplayScreen.iconAsset,
-                  width: 24,
-                  height: 12,
+                  width: 20,
+                  height: 20,
                   color: Theme.of(context).colorScheme.onSurface,
                   fit: BoxFit.contain,
                   errorBuilder: (_, _, _) =>
-                      const Icon(Icons.sports_esports_rounded, size: 18),
+                      const Icon(Icons.language_rounded, size: 20),
                 ),
                 const SizedBox(width: 10),
                 Flexible(child: Text(_t('netplay'))),
