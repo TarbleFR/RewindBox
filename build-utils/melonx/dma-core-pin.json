@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "addd10707983cfff8843958fb978c494a2dda392",
-  "run": 48831495613,
-  "job": 150146818604,
+  "source": "8fec3ffdfc5a5042e46e6390febb337688366b4f",
+  "run": 48889905224,
+  "job": 150353414924,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 16551335189,
-  "name": "MeloNX-engine-addd10707983cfff8843958fb978c494a2dda392",
-  "bytes": 102642347,
-  "sha256": "86d6df216553bba9ff038e8009623a2bf8de25f437b7dbf5cae749bac54fb2cc",
-  "expiresAt": "2027-03-11T17:01:09Z",
+  "artifact": 16579140896,
+  "name": "MeloNX-engine-8fec3ffdfc5a5042e46e6390febb337688366b4f",
+  "bytes": 102646765,
+  "sha256": "cd6099183b13ec0ec6a0ca9bd3e5a88f4b4de5a17da2fe0202b2e53cc3545487",
+  "expiresAt": "2027-03-11T22:32:20Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "7b74e8530fe14c7dc9b9cc4cbaec90a74aab4c5a480bafe1af1a93c3649d76c1",
-      "bytes": 40033704
+      "sha256": "2f07a24ed5a2e8f79b1ec0469f594e061111164eb0f6b92490aea266805adf28",
+      "bytes": 40033712
     },
     "iossimulator-arm64": {
-      "sha256": "630e1ac35879c6925ab8821c3790aaeb95e11ab908d475d0e977e639ae1360ff",
+      "sha256": "3d6c8a261842bb6ec629bbde900bbd29341c78bc80921ca72b9c0559f0118127",
       "bytes": 40363080
     }
   },
   "identities": {
-    "ios-arm64": "71d3cd45cdf82aae8b0055e43ec4d2051225f98915ed607f6cdf9353f0527e34",
-    "iossimulator-arm64": "c00f5fc0b5df6d48ab1e3a7a564fb6b242af7a1df319af8beac71bc39442fb2d"
+    "ios-arm64": "85d312057cbf0716189c5c7b04690f4fc1b1599510c8ea78e42db91d54a50bba",
+    "iossimulator-arm64": "d69fde6d10d80ffc3a5e0149e2bb07d4b9da41401d45e34eed686746d2b63846"
   },
-  "contractSha256": "8fb312cee95163d37fd497573dd0317bec86d927f45a4b231f5ff34ec0a54b5b",
-  "resultSha256": "f504291e4ed4dfab8b02d86dcbe9f35a8e5175b33b18b5c91550b8423666b065",
-  "packagedFingerprint": "c6bb85a3ddf6e790fb1e3479f24331ba520de1a98117c223ea22036a10d9924d",
+  "contractSha256": "9dd9b2d2efdd6b78510b697a0d87ccc616fbc0229f50cb354e03a5285e6d2520",
+  "resultSha256": "ada1e2a2d013a087fb05de55f98b389003ab7ef7e0f21d186a1d53cb06de73d6",
+  "packagedFingerprint": "7009d5db940bad72fe259a31fa15ae030bb727656b16a340bd8e895f41814953",
   "replaces": {
-    "source": "1c1fe317724f8541f899a14a0ee583c858bb6052",
-    "run": 48807469539,
-    "artifact": 16535154622,
-    "packagedFingerprint": "e9d7272a38395b50c5c0776f104cb1c2bf22798dea8b80002c5f3e402321baaf",
-    "reason": "Lot 48 (verified build-smoke on addd10707, replacing Lot 47 1c1fe3177 / IPA 914): adapt_epoch_single_barrier_layout_ids_vb_delta_and_trim_hotpaths (9 files already in productionChanges & preparedMembers, ORDER=238, 609 contract checks; preserves Lot 47's verified Cour de metamorphose visual fix and NanScrubCodeGenVersionStep=0x0002_0000 untouched so Hogwarts shader/Metal caches stay 100% valid with zero forced recompilation): (Axis D34 CPU descriptors & persistent epoch hot paths) Auto.cs, BufferHolder.cs, PipelineLayoutCache.cs, PipelineLayoutCacheEntry.cs, ShaderCollection.cs & DescriptorSetUpdater.cs: replace per-entry Thread.MemoryBarrier() + 3x Volatile.Read in DescriptorResourceEpoch.IsUnchanged (up to 63 full ARM64 barriers/lookup) with plain loads guarded by RingMargin=64 and one trailing Thread.MemoryBarrier() + Volatile.Read(ref ring.Epoch); devirtualize Auto<T>.GetMirrorable and Auto<T>.Get(cbs, offset, size, write) via compile-time typeof(T) + BufferHolder.HasPendingData/HasPendingOrActiveMirrors; intern per-set layout compatibility IDs in PipelineLayoutCache with inline _compatId0..3 in PipelineLayoutCacheEntry.CompatibleThroughSet (4 int compares vs virtual ResourceDescriptorCollection.Equals); inline GetNewDescriptorSetCollection fast path; replace serial FNV-1a HashDescriptorData with a 4-lane unrolled ILP ulong mixer + SplitMix64 finalizer; allocate DescriptorSetUpdater.FeedbackLoopHazards only when isMainPipeline && _gd.IsAmdRdna3 with guarded ClearUsage (eliminates ~598k dead TextureView _hazardUses cache touches/5 s on Apple Silicon), add inline ConvertStageFast(ShaderStage), use TryFastShaderReadNoHazard in InsertBindingBarriers/SetImage, and widen Set 0 streaming stackalloc 36 -> 48 UBOs; (Axis D35 submit/render-target/VB/IB hot paths) VertexBufferUpdater.cs, PipelineBase.cs & ThreadedPipeline.cs: remove redundant SignalAttachmentChange() on identical-target active/inactive SetRenderTargets reuse paths (eliminates spurious mid-pass AttachmentAutoFlush submits), early-return in PipelineBase.SetIndexBuffer when _indexBuffer.Matches(...), dirty only _boundVertexBuffersMask | 1UL in SignalCommandBufferChange with VertexBufferUpdater.InvalidateIfSubmissionChanged(Cbs) (preserving inline HelperShader restore elision) and inline BindVertexBuffer without per-bind GetSubmissionCount, early-return false in UpdateFeedbackLoop when !Gd.IsAmdRdna3, and add GPU.MainThread-only BufferDeletionEpoch-validated delta caches for SetVertexBuffers and SetIndexBuffer in ThreadedPipeline; (Axis D36 descriptor idle-layout trim band) PipelineLayoutCache.cs: raise DescriptorSetTrimPolicy.PressureDevicePercent 10 -> 14 to match iOS's observed 11-14% memoryWarning band (retiring departed-zone idle layouts at 25 s vs 40 s while keeping active-layout severePressure strictly <= 3% device RAM or < 768 MiB headroom). Checked: _reverse round-trip parity (9 files), ORDER (238), contract checks (609), build-smoke NativeAOT ios-arm64 + iossimulator-arm64 + ABI + 2 ARM64 simulator sessions (run 48831495613), and melonx_dma_core_component.py authentication. Not yet delivered in a new IPA or measured on physical iPhone."
+    "source": "addd10707983cfff8843958fb978c494a2dda392",
+    "run": 48831495613,
+    "artifact": 16551335189,
+    "packagedFingerprint": "c6bb85a3ddf6e790fb1e3479f24331ba520de1a98117c223ea22036a10d9924d",
+    "reason": "Lot 49 (verified build-smoke on 8fec3ffdf, replacing Lot 48 addd10707 / IPA 915): adapt_freeze_relief_async_checkpoint_memory_bounds_and_pacing (8 files already in productionChanges & preparedMembers, ORDER=239, 609 contract checks; preserves Lot 47/48 verified rendering, NanScrubCodeGenVersionStep=0x0002_0000, StrictSyncPacer, and shader/Metal caches untouched with zero cache invalidation and zero gameplay GC compaction): (Axis F1 P0 freezes) PipelineCacheManager.cs: offload CheckpointMainIfDue() off compile workers via QueueCheckpointMainIfDue/ThreadPool so Vulkan Pipeline Demand Compile never blocks on a 240 MiB mmap write (1,579 ms stall + VM storm observed in Seg 22 C79/S186/C84), keep pause/close persistence and 5-7 ms worker sidecars intact while gating active-play >128 MiB cache rewrites (especially under <=12% device RAM); PipelineBase.cs, ShaderCollection.cs & BackgroundCompilationScheduler.cs: reserve _demandQueue and Vulkan Pipeline Demand Compile exclusively for awaited blocking DispatchCompute and critical-target Draw (requiresCompletePipeline / waitForBackgroundGraphicsPipeline) by routing skippable graphics draws through PromoteBackgroundCompilationToHighPriority / PromotePipelineCompileToHighPriority into _highPriorityQueue, route journal-confirmed initial warm-up promotions to _lowPriorityQueue PreferWarmup instead of flooding _prebuildQueue unbounded past MaxInFlight=2 (eliminating 104,778 ms replay queue wait), and balance PrebuildBurst 8 -> 2 so proven-slow blocking _cachedSlowComputeWarmup shaders drain alongside true replays; (Axis M1 P0 memory pressure) BufferCache.cs: extend EvictCold tight-RAM age curve to 9-10% device RAM (<=5%: 15 s, <=8%: 20 s, <=10%: 30 s, else 60 s) and lower strictly-cold Trim floor to _maxCachedBufferBytes / 16 under <=10% device RAM without evicting active buffers; TextureBindingsArrayCache.cs: tighten buffer-backed bindless LRU under <=10% device RAM (512 entries / 40,000 touches vs 1,024 / 120,000 unconstrained); ParallelDiskCacheLoader.cs: reduce boot Vulkan validation window (64 -> 24, cushion 16 -> 8) and load-scoped HostCodePool retention (32 -> 8 per bucket) to curb 256 MiB / 184 MiB-free boot LOH fragmentation at source; (Axis C1 steady-state CPU submits) AutoFlushCounter.cs: raise voluntary paced auto-flush timers under SubmitPacing.Paced (_pacedFramebufferFlushTimer 6 -> 10 ms, _pacedDrawFlushTimer 12 -> 16 ms) without touching StrictSyncPacer or real SyncManager waits. Checked: _reverse round-trip parity (8 files), ORDER (239), contract checks (609), build-smoke NativeAOT ios-arm64 + iossimulator-arm64 + ABI + 2 ARM64 simulator sessions (run 48889905224), and melonx_dma_core_component.py authentication. Not yet delivered in a new IPA or measured on physical iPhone."
   }
 }
