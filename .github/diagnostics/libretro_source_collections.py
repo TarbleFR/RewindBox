@@ -1053,6 +1053,26 @@ COLLECTIONS = {
                       name='LibretroCores-539b21c62d8c6bd78664f6544d90fadd6bc21e71', bytes=56629325,
                       sha256='52fee8de3f314e7d7a264c15163f4ff2dea9d79ed654bf83ef36247381df9cdc',
                       cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw', 'mupen64plus_next', 'ppsspp')),
+    # Mupen64Plus-Next deep optimization C4 (post-IPA 913 Segment 6 Super Smash Bros. PAL 1920x1440 capture,
+    # native/mupen64plus-next at 5526dd1f9, patch 3ffbbdbd, 52 files) + all 5 other source-built cores preserved
+    # byte-identical to 16523395161 (azahar 806cc3ad..., desmume d466d7e5..., mednafen_psx 0cd5cd95...,
+    # mednafen_psx_hw 65b6e630..., ppsspp 66995927...): CombinerKey bit 6 (usesAlphaDiscard) omits dead
+    # ShaderAlphaTest and uCvgXAlpha discard on opaque shaders (re-enabling Apple A18 Pro TBDR HSR / early-Z,
+    # with ShaderStorage version bump 0x3C->0x3D and keys version 0x05->0x06), CombinerKey bit 7 (usesFastTex)
+    # compiles dedicated zero-branch hardware textureLod shaders with zero tcData/textureEngine/clampWrapMirror
+    # overhead + clamped N64 SDK texture eligibility + single-corner G_CYC_COPY fallback, division-free
+    # reciprocal FMA WRAP macro in ShaderFragmentMain/2Cycle, ARM64 NEON 8/4-pixel branchless
+    # DepthBufferRender::Rasterize() (encodeDepth14x4Swapped + vminq_u16), and live rglInvalidateFramebuffer
+    # bound to glsm_get_current_framebuffer() in mupen64plus_DisplayWindow.cpp; 0 compiler errors and 0
+    # non-deprecation warnings in all 23 C4 modified files; mupen64plus_next_libretro (fdca19b3..., 6 001 040 B,
+    # arm64, iOS 14.0.0, 26/26 retro+jit exports incl. _rewindbox_libretro_jit_install, +1/-0 undefined symbols
+    # vs 16523395161 (_glInvalidateFramebuffer from OpenGLES.framework), __DATA vmsize 53 493 760 B / 51.02 MiB
+    # preserved); compared member by member with 16523395161, 248/251 files are byte for byte identical (only
+    # mupen64plus_next_libretro, identity.json and Libretro-Licenses/LIBRETRO_CORES.txt differ).
+    16535058157: dict(run=48805004414, source='5526dd1f9901a32d7980d9d89ebb845b3ba9ac11',
+                      name='LibretroCores-5526dd1f9901a32d7980d9d89ebb845b3ba9ac11', bytes=56632156,
+                      sha256='3a85727be909c90bdf2b5d8926346e622ccc18ee2fe48dea1d156261c05e1d60',
+                      cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw', 'mupen64plus_next', 'ppsspp')),
 }
 
 
