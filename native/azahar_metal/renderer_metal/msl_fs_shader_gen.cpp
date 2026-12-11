@@ -97,13 +97,13 @@ struct FSUniformData {
 
 struct GuestStageIn {
     float4 position [[position]];
-    float4 primary_color;
-    float2 texcoord0;
-    float2 texcoord1;
-    float2 texcoord2;
-    float texcoord0_w;
-    float4 normquat;
-    float3 view;
+    float4 primary_color [[user(locn0)]];
+    float2 texcoord0 [[user(locn1)]];
+    float2 texcoord1 [[user(locn2)]];
+    float2 texcoord2 [[user(locn3)]];
+    float texcoord0_w [[user(locn4)]];
+    float4 normquat [[user(locn5)]];
+    float3 view [[user(locn6)]];
 };
 
 static inline float4 byteround(float4 x) {
