@@ -1,0 +1,101 @@
+// Copyright 2026 RewindBox
+// Licensed under GPLv3 or any later version.
+//
+// Shared CPU (ObjC++) / GPU (Metal 3.0) data structures for BeetleMetalCore.
+
+#ifndef BEETLE_METAL_SHADER_COMMON_H
+#define BEETLE_METAL_SHADER_COMMON_H
+
+#ifdef __METAL_VERSION__
+#include <metal_stdlib>
+using namespace metal;
+typedef uint32_t u32;
+typedef int32_t  i32;
+typedef uint16_t u16;
+typedef float2   v2f;
+typedef float3   v3f;
+typedef float4   v4f;
+typedef uint2    v2u;
+typedef uint4    v4u;
+typedef int2     v2i;
+typedef int4     v4i;
+#else
+#include <stdint.h>
+#include <simd/simd.h>
+typedef uint32_t       u32;
+typedef int32_t        i32;
+typedef uint16_t       u16;
+typedef simd_float2    v2f;
+typedef simd_float3    v3f;
+typedef simd_float4    v4f;
+typedef simd_uint2     v2u;
+typedef simd_uint4     v4u;
+typedef simd_int2      v2i;
+typedef simd_int4      v4i;
+#endif
+
+// PS1 GPU raster vertex (packed tightly for high vertex throughput on UMA)
+// 64 bytes per vertex — exact cache-line alignment on Apple Silicon!
+struct PSXMetalVertex {
+    v4f pos;         // (vram_x, vram_y, z_depth [0..1], w_pgxp)
+    v4f color;       // (r, g, b, a) in 0..1 (or >1 in HDR precise color)
+    v2f uv;          // (u, v) in PS1 texel units
+    v2u uv_limits;   // (min_u | (max_u << 16), min_v | (max_v << 16))
+    v4u tex_meta;    // x: (texpage_x | (texpage_y << 16))
+                     // y: (clut_x | (clut_y << 16))
+                     // z: (tw_mask_x | (tw_mask_y << 8) | (tw_or_x << 16) | (tw_or_y << 24))
+                     // w: flags (bits 0..1: depth_shift 0=15bpp,1=8bpp,2=4bpp;
+                     //           bits 2..3: tex_blend_mode 0=none,1=raw,2=modulate;
+                     //           bits 4..6: semi_trans_mode 0=opaque,1=avg,2=add,3=sub,4=add4;
+                     //           bit 7: dither;
+                     //           bit 8: mask_test;
+                     //           bit 9: set_mask;
+                     //           bit 10: has_hd_tex;
+                     //           bit 11: is_sprite;
+                     //           bit 12: fb_feedback)
+};
+
+// Per-draw / per-surface uniform parameters (64 bytes)
+struct PSXDrawUniforms {
+    v4f surface_rect;    // (vram_x, vram_y, vram_w, vram_h) of current MetalVramSurface
+    v4f hd_vram_rect;    // (x, y, w, h) in PS1 texel units for active HD replacement
+    v4f hd_texel_rect;   // (x, y, w, h) normalized UV subrect inside bound hd_tex
+    v4f fb_src_rect;     // (vram_x, vram_y, vram_w, vram_h) when sampling feedback surface
+    v4f scale_params;    // x: scale_x, y: scale_y, z: dither_mode (0=native,1=internal,2=off), w: texture_filter (0..6)
+    v4f extra_params;    // x: widescreen_scale (1.0 or 4/3 -> 16/9), y: center_x, z: pgxp_perspective, w: hdr_hot
+};
+
+// Compute parameters for VRAM resolve / copy / scanout compose
+struct PSXVramOpParams {
+    v4u src_rect;        // (x, y, w, h) in PS1 16-bit VRAM coords
+    v4u dst_rect;        // (x, y, w, h) in PS1 16-bit VRAM or output coords
+    v4f surface_rect;    // (vram_x, vram_y, vram_w, vram_h) of high-res surface
+    v4u flags;           // x: mode/flags (bit0: 24bpp, bit1: mdec_yuv, bit2: deinterlace_bob,
+                         //                bit3: field_odd, bit4: adaptive_smooth, bit5: has_hi_res,
+                         //                bit6: mask_test, bit7: set_mask)
+                         // y: out_w, z: out_h, w: scale_x100
+};
+
+// Post-processing, FSR1, CAS, FXAA, Anime4K, CRT, SMAA & Color Grading parameters
+struct PSXPostUniforms {
+    v4f src_size;        // (w, h, 1/w, 1/h)
+    v4f dst_size;        // (w, h, 1/w, 1/h)
+    v4f viewport_rect;   // normalized (x, y, w, h) aspect-correct rect in drawable
+    v4f grade_a;         // x: exposure, y: brightness, z: contrast, w: gamma
+    v4f grade_b;         // x: saturation, y: vibrance, z: color_temp, w: sharpness
+    v4f grade_c;         // x: shadow_lift, y: highlight_rolloff, z: vignette_intensity, w: vignette_radius
+    v4f grade_d;         // x: bloom_intensity, y: bloom_radius, z: hdr_paper_white_scale, w: hdr_peak_scale
+    v4u flags;           // x: post_filter, y: smaa_flags (bit0: pixel_art, bit1: adaptive, bit2: linear),
+                         // z: frame_index, w: hdr_enabled
+    v4f smaa_params;     // x: edge_threshold, y: max_search_steps, z: max_search_steps_diag, w: corner_rounding
+};
+
+// Function constant indices (precompiled variants inside default.metallib)
+#define PSX_FC_TEXTURED      0
+#define PSX_FC_MASK_TEST     1
+#define PSX_FC_SEMI_TRANS    2
+#define PSX_FC_DITHER        3
+#define PSX_FC_HD_TEXTURE    4
+#define PSX_FC_FB_FEEDBACK   5
+
+#endif // BEETLE_METAL_SHADER_COMMON_H

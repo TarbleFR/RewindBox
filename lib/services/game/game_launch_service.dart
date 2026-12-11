@@ -27,6 +27,7 @@ import 'package:neostation/services/rpcs3_library_file_service.dart';
 import 'package:neostation/widgets/rpcs3_library_file_install_dialog.dart';
 import 'package:neostation/services/libretro_internal_service.dart';
 import '../azahar_metal_internal_service.dart';
+import '../beetle_metal_internal_service.dart';
 import '../xenia_internal_service.dart';
 import '../../l10n/xenia_locale.dart';
 import '../s2arm_internal_service.dart';
@@ -626,6 +627,35 @@ class GameLaunchService {
           return GameLaunchResult.success();
         }
         // AZAHAR_METAL_INTERNAL_END: embedded_n3ds_metal_route
+
+        // BEETLE_METAL_INTERNAL_BEGIN: embedded_ps1_metal_route
+        // Standalone Apple Metal 3.0 PlayStation engine (coexists alongside
+        // Libretro Beetle PSX HW Vulkan & SW, sharing canonical PS1 BIOS/Saves/States/HD packs).
+        if (BeetleMetalInternalService.isPlayStation1System(system) &&
+            await EmbeddedEnginePolicy.instance.allowsSystem(system) &&
+            await BeetleMetalInternalService.shouldLaunchMetalNative(system)) {
+          final locale = Localizations.localeOf(context);
+          final outcome = await BeetleMetalInternalService.launch(
+            system: system,
+            game: game,
+            locale: locale,
+          );
+          if (!context.mounted) return GameLaunchResult.failure('', '');
+          if (!outcome.success) {
+            return GameLaunchResult.failure(
+              outcome.errorMessage ?? 'Échec du démarrage Beetle PSX Metal.',
+              outcome.technicalDetails,
+            );
+          }
+          GameSessionManager.registerGameLaunch(
+            system,
+            game,
+            BeetleMetalInternalService.sessionExecutable,
+          );
+          await FavoritesService.recordGamePlayed(game);
+          return GameLaunchResult.success();
+        }
+        // BEETLE_METAL_INTERNAL_END: embedded_ps1_metal_route
 
         // LIBRETRO_INTERNAL_BEGIN: embedded_route
         // Systems whose libretro core ships with NeoStation run inside the

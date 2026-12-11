@@ -28,6 +28,7 @@ import '../../widgets/library_folder_report_dialog.dart';
 import '../../widgets/horizontal_swipe.dart';
 import '../../widgets/libretro_engine_panel.dart';
 import 'libretro_library_actions.dart';
+import 'libretro_ps1_metal_settings_screen.dart';
 import 'libretro_skin_manager_screen.dart';
 import '../../widgets/glass/glass_banner.dart';
 
@@ -1128,6 +1129,21 @@ class _LibretroConsolesScreenState extends State<LibretroConsolesScreen>
               onPressed: busy ? null : _open3dsSystem,
               icon: const Icon(Icons.settings_applications_outlined),
               label: Text(_t('system3dsTitle')),
+            ),
+          ),
+        if (console.id == 'ps1')
+          LibretroFocusRing(
+            child: OutlinedButton.icon(
+              key: const ValueKey('libretro-console-metal-ps1'),
+              onPressed: busy
+                  ? null
+                  : () => Navigator.of(context).push<void>(
+                        MaterialPageRoute<void>(
+                          builder: (_) => const LibretroPs1MetalSettingsScreen(),
+                        ),
+                      ),
+              icon: const Icon(Icons.auto_awesome_outlined),
+              label: const Text('Metal & Upscale Studio'),
             ),
           ),
       ],

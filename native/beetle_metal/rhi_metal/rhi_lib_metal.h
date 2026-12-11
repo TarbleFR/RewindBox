@@ -1,0 +1,130 @@
+// Copyright 2026 RewindBox
+// Licensed under GPLv3 or any later version.
+//
+// Native Apple Metal 3.0 RHI interface for BeetleMetalCore.
+// Plugs directly into Beetle PSX's rhi_intf.c with ZERO Vulkan, MoltenVK, or OpenGL.
+
+#ifndef BEETLE_METAL_RHI_LIB_METAL_H
+#define BEETLE_METAL_RHI_LIB_METAL_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "libretro.h"
+#include "BeetleMetalCoreABI.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// Standard Beetle PSX RHI backend hooks (called from rhi/rhi_intf.c when HAVE_METAL=1)
+bool rhi_metal_open(bool is_pal);
+void rhi_metal_close(void);
+void rhi_metal_refresh_variables(void);
+void rhi_metal_prepare_frame(void);
+void rhi_metal_finalize_frame(const void* fb, unsigned width, unsigned height, unsigned pitch);
+void rhi_metal_get_system_av_info(struct retro_system_av_info* info);
+
+void rhi_metal_set_tex_window(uint8_t tww, uint8_t twh, uint8_t twx, uint8_t twy);
+void rhi_metal_set_mask_setting(uint32_t mask_set_or, uint32_t mask_eval_and);
+void rhi_metal_invalidate_clut_cache(void);
+void rhi_metal_set_draw_offset(int16_t x, int16_t y);
+void rhi_metal_set_draw_area(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1);
+void rhi_metal_set_vram_framebuffer_coords(uint32_t xstart, uint32_t ystart);
+void rhi_metal_set_horizontal_display_range(uint16_t x1, uint16_t x2);
+void rhi_metal_set_vertical_display_range(uint16_t y1, uint16_t y2);
+void rhi_metal_set_display_mode(bool depth_24bpp, bool is_pal, bool is_480i, int width_mode);
+void rhi_metal_toggle_display(bool status);
+
+void rhi_metal_push_triangle(
+    float p0x, float p0y, float p0w,
+    float p1x, float p1y, float p1w,
+    float p2x, float p2y, float p2w,
+    uint32_t c0, uint32_t c1, uint32_t c2,
+    const float* precise_rgb,
+    const float* fog,
+    uint16_t t0x, uint16_t t0y,
+    uint16_t t1x, uint16_t t1y,
+    uint16_t t2x, uint16_t t2y,
+    uint16_t min_u, uint16_t min_v,
+    uint16_t max_u, uint16_t max_v,
+    uint16_t texpage_x, uint16_t texpage_y,
+    uint16_t clut_x, uint16_t clut_y,
+    uint8_t texture_blend_mode,
+    uint8_t depth_shift,
+    bool dither,
+    int blend_mode,
+    bool mask_test,
+    bool set_mask);
+
+void rhi_metal_push_quad(
+    float p0x, float p0y, float p0w,
+    float p1x, float p1y, float p1w,
+    float p2x, float p2y, float p2w,
+    float p3x, float p3y, float p3w,
+    uint32_t c0, uint32_t c1, uint32_t c2, uint32_t c3,
+    const float* precise_rgb,
+    const float* fog,
+    uint16_t t0x, uint16_t t0y,
+    uint16_t t1x, uint16_t t1y,
+    uint16_t t2x, uint16_t t2y,
+    uint16_t t3x, uint16_t t3y,
+    uint16_t min_u, uint16_t min_v,
+    uint16_t max_u, uint16_t max_v,
+    uint16_t texpage_x, uint16_t texpage_y,
+    uint16_t clut_x, uint16_t clut_y,
+    uint8_t texture_blend_mode,
+    uint8_t depth_shift,
+    bool dither,
+    int blend_mode,
+    bool mask_test,
+    bool set_mask,
+    bool is_sprite,
+    bool may_be_2d);
+
+void rhi_metal_push_line(
+    int16_t p0x, int16_t p0y,
+    int16_t p1x, int16_t p1y,
+    uint32_t c0, uint32_t c1,
+    bool dither,
+    int blend_mode,
+    bool mask_test,
+    bool set_mask);
+
+void rhi_metal_load_image(
+    uint16_t x, uint16_t y,
+    uint16_t w, uint16_t h,
+    uint16_t* vram,
+    bool mask_test,
+    bool set_mask);
+
+bool rhi_metal_read_vram(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t* vram);
+bool rhi_metal_fbread(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t* vram);
+
+void rhi_metal_fill_rect(uint32_t color, uint16_t x, uint16_t y, uint16_t w, uint16_t h);
+void rhi_metal_copy_rect(
+    uint16_t src_x, uint16_t src_y,
+    uint16_t dst_x, uint16_t dst_y,
+    uint16_t w, uint16_t h,
+    bool mask_test, bool set_mask);
+
+// RewindBox native host bridge hooks (called by BeetleMetalCore.mm)
+void rhi_metal_host_set_layer(void* ca_metal_layer, uint32_t width, uint32_t height);
+void rhi_metal_host_set_external_layer(void* ca_metal_layer);
+void rhi_metal_host_set_cache_dir(const char* cache_dir);
+void rhi_metal_host_set_log_path(const char* log_path);
+void rhi_metal_host_set_slang_hook(NeoBeetleMetalSlangHookFn fn, void* user_data);
+void rhi_metal_host_apply_config(const NeoBeetleMetalGraphicsConfig* cfg);
+void rhi_metal_host_reload_hd_textures(void);
+void rhi_metal_host_notify_memory_pressure(uint32_t level);
+void rhi_metal_host_present_software_frame(const void* fb, unsigned width, unsigned height, unsigned pitch);
+void rhi_metal_host_record_frame_timing(double cpu_ms, double frame_ms, bool jit_active, uint8_t renderer_mode);
+void rhi_metal_host_get_metrics(NeoBeetleMetalMetrics* out_metrics);
+int  rhi_metal_host_capture_screenshot(uint8_t** out_rgba, uint32_t* out_w, uint32_t* out_h);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif // BEETLE_METAL_RHI_LIB_METAL_H

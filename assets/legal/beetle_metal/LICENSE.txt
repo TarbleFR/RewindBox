@@ -1,0 +1,61 @@
+Beetle Metal Native Core for RewindBox (PlayStation)
+====================================================
+
+Upstream emulation core:
+  Beetle PSX (Mednafen PSX fork) commit 10e4b0c6ceae20daa65ddf436a4445dddd0982d2
+  Upstream repository: https://github.com/libretro/beetle-psx-libretro
+  Cherry-pick: ed9dabc61813f51ad30a678f5746362c8dde8b9d (Lightrec GTE shutdown fix)
+  RewindBox ARM64 Lightrec JIT / CPU / GTE / SPU optimizations:
+    native/beetle-psx/lightrec-jit-abi.patch (Lot 30 validated)
+
+RewindBox standalone native Apple Metal 3.0 GPU renderer, presentation pipeline,
+CoreAudio sink, Upscale Studio, and iOS bridge:
+  https://github.com/TarbleFR/RewindBox (branch Claude)
+  Paths: native/beetle_metal, build-utils/beetle_metal, packages/beetle_metal_internal_bridge
+
+Combined Work License: GNU General Public License v3.0 or later (GPL-3.0-or-later)
+
+Copyright (C) 2005-2026 Mednafen Team & Beetle PSX / libretro contributors
+Copyright (C) 2016-2026 Paul Cercueil & Lightrec contributors
+Copyright (C) 2012-2026 Free Software Foundation, Inc. (GNU Lightning)
+Copyright (C) 2026 RewindBox / TarbleFR contributors
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU General Public License as published by the Free Software
+Foundation, either version 3 of the License, or (at your option) any later
+version.
+
+This program is distributed in the hope that it will be useful, but WITHOUT
+ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
+FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License along with
+RewindBox (LICENSE.md / assets/legal/NeoStation-GPL-3.0.txt). If not, see
+<https://www.gnu.org/licenses/>.
+
+Third-Party Components & Licenses
+---------------------------------
+1. Mednafen PSX / Beetle PSX — GPL-2.0-or-later
+   https://github.com/libretro/beetle-psx-libretro
+2. Lightrec MIPS-to-ARM64 Recompiler — LGPL-2.1-or-later
+   (bundled in deps/lightrec/COPYING)
+3. GNU Lightning — LGPL-3.0-or-later / GPL-3.0-or-later
+   (bundled in deps/lightning/COPYING.LESSER, COPYING)
+4. BeetleMetalCoreABI.h — MIT License (RewindBox)
+5. SMAA (Subpixel Morphological Antialiasing) Lookup Tables (AreaTex.h, SearchTex.h) — MIT License
+   Copyright (C) 2013 Jorge Jimenez, Jose I. Echevarria, Belen Masia,
+   Fernando Navarro, Diego Gutierrez. (native/beetle_metal/third_party/smaa/LICENSE)
+6. AMD FidelityFX Super Resolution 1 (FSR 1) EASU/RCAS Algorithm — MIT License
+   Copyright (C) 2021 Advanced Micro Devices, Inc. (native/beetle_metal/third_party/fsr1/LICENSE)
+7. libretro-common image decoders (rpng, rjpeg, rbmp, rtga, rwebp, rdds, rchd, rflac, rzstd, rvorbis) — MIT License
+8. Optional user-imported Core ML upscaling models (e.g. Fast-SRGAN MIT,
+   Real-ESRGAN BSD-3-Clause) remain governed by their respective upstream licenses
+   and are not embedded inside BeetleMetalCore.framework.
+
+Apple System Frameworks Only
+----------------------------
+BeetleMetalCore.framework links exclusively against Apple iOS system frameworks
+(Metal, weak MetalFX, weak VideoToolbox, QuartzCore, AudioToolbox, AVFoundation,
+CoreAudio, CoreFoundation, CoreGraphics, CoreMedia, CoreVideo, Foundation, UIKit).
+Zero Vulkan, zero MoltenVK, zero OpenGL, zero Libretro runtime, and zero
+proprietary third-party binaries or shaders are linked or bundled.
