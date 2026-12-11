@@ -1,0 +1,1022 @@
+diff --git a/graphics/nvn/gfx/nvn/hle_nvn.c b/graphics/nvn/gfx/nvn/hle_nvn.c
+index 7de8cbba5..c56aac528 100644
+--- a/graphics/nvn/gfx/nvn/hle_nvn.c
++++ b/graphics/nvn/gfx/nvn/hle_nvn.c
+@@ -3375,6 +3375,7 @@ static __thread struct {
+     rb_rt_gate gate;
+     rb_rt_fallback fallback;
+     uint64_t cpu_last, legacy_period, next_policy_check, target_comp_ns;
++    double last_comp_ms, last_period_ms;
+     int recovered_revocation;
+     double cpu_samples[120];
+     unsigned cpu_count, over_streak;
+@@ -4167,11 +4168,13 @@ static void tsummary(uint64_t frame) {
+             memcpy(ptv, tv, sizeof ptv); }
+         if (frame % 300 == 0) { unsigned wn = 0; uint32_t wq = dm_guest_work_qos(&wn); thread_extended_info_data_t xi; mach_msg_type_number_t xc = THREAD_EXTENDED_INFO_COUNT; int okx = thread_info(pthread_mach_thread_np(pthread_self()), THREAD_EXTENDED_INFO, (thread_info_t)&xi, &xc) == KERN_SUCCESS;
+             thread_time_constraint_policy_data_t tp; mach_msg_type_number_t tc = THREAD_TIME_CONSTRAINT_POLICY_COUNT; boolean_t def = 0; int rt_live = thread_policy_get(pthread_mach_thread_np(pthread_self()), THREAD_TIME_CONSTRAINT_POLICY, (thread_policy_t)&tp, &tc, &def) == KERN_SUCCESS && !def;   // def = 1: the real-time policy is not in effect (never set / revoked)
+-            // RewindBox (patch 0068): the frames over the declaration and over the bound (rt_comp_tick)
++            // RewindBox (patch 0068 / 0396): report this thread's own declared policy when set (split acquire/present threads)
++            double r_comp = t_rb_rt.last_comp_ms > 0.0 ? t_rb_rt.last_comp_ms : g_rt_comp_ms;
++            double r_per = t_rb_rt.last_period_ms > 0.0 ? t_rb_rt.last_period_ms : g_rt_period_ms;
+             if (nvn_rb_thermal_scope())
+-                LOG("[nvn] thread policy: requested computation %.2f ms / period %.2f ms, real-time policy %s, current priority %d (base %d, policy %d); %u worker threads QoS %#x; present QoS %#x", g_rt_comp_ms, g_rt_period_ms, rt_live ? "in effect" : "not in effect", okx ? xi.pth_curpri : -1, okx ? xi.pth_priority : -1, okx ? xi.pth_policy : -1, wn, wq, nvn_be_present_qos());
++                LOG("[nvn] thread policy: requested computation %.2f ms / period %.2f ms, real-time policy %s, current priority %d (base %d, policy %d); %u worker threads QoS %#x; present QoS %#x", r_comp, r_per, rt_live ? "in effect" : "not in effect", okx ? xi.pth_curpri : -1, okx ? xi.pth_priority : -1, okx ? xi.pth_policy : -1, wn, wq, nvn_be_present_qos());
+             else LOG("[nvn] thread policy: main thread real-time computation %.2f ms / period %.2f ms, real-time policy %s, current priority %d (base %d, policy %d); %u worker threads QoS %#x; present QoS %#x; "
+-                "of the last 120 frames %d over the declared computation, a bound of max(p90 x 1.25, min(peak x 1.1, half the period)) = %.2f ms would have %d over it (%s; RewindBox patch 0068)", g_rt_comp_ms, g_rt_period_ms, rt_live ? "in effect" : "not in effect", okx ? xi.pth_curpri : -1, okx ? xi.pth_priority : -1, okx ? xi.pth_policy : -1, wn, wq, nvn_be_present_qos(),
++                "of the last 120 frames %d over the declared computation, a bound of max(p90 x 1.25, min(peak x 1.1, half the period)) = %.2f ms would have %d over it (%s; RewindBox patch 0068)", r_comp, r_per, rt_live ? "in effect" : "not in effect", okx ? xi.pth_curpri : -1, okx ? xi.pth_priority : -1, okx ? xi.pth_policy : -1, wn, wq, nvn_be_present_qos(),
+                 g_rt_over, g_rt_bound_ms, g_rt_over_bound, rb_rt_bound() ? "declared, S2A_RB_RT_BOUND=1" : "not declared; S2A_RB_RT_BOUND=1 declares it"); }
+         py = cy; pk = ck; pw = cw; }
+       pi = ci; pc = cc; pd = dr_; pf = frame; }
+@@ -4237,21 +4240,20 @@ static void rb_release_acquire_rt(void) {
+     LOG("[rb-rt] owner=acquire %s",note);
+ }
+ #endif
+-static void set_time_constraint_comp(uint64_t period_ns, uint64_t comp_ns) {
++static void set_time_constraint_comp_owner(uint64_t period_ns, uint64_t comp_ns, const char *owner, int publish_global) {
+     if (!rt_on()) return;
+-    // The host's acquire thread also runs guest logic and NVN command replay
+-    // (17-25 M cycles/frame in 3D races). Clamping it to display_link's 2 ms / 4 ms
+-    // tuple caused continuous XNU RT overrun demotions and a 1.26 GHz P-core floor
+-    // (Segment 13, IPA 907). Keep display_link at 2 ms / 4 ms and give acquire a
+-    // bounded adaptive budget (2-10 ms, constraint = min(period, 2*comp)) so
+-    // comp >= constraint/2 always holds without XNU inflation or 30 ms spikes.
++    // The host's acquire (or split present/submit) thread also runs guest logic and NVN command replay
++    // (17-61 M cycles/frame in 3D scenes). Clamping it to 60 % of 16.67 ms (10 ms) caused continuous
++    // XNU RT overrun demotions and a 1.26 GHz P-core floor on MKW races (Seg 17 f=5400-6300);
++    // giving up to 80 % (13.3 ms @ 60 Hz, 18 ms @ 30 Hz; 67 % / 12 ms at Serious) keeps P-cores
++    // pinned while preserving constraint <= period.
+     int gated = nvn_rb_thermal_scope();
+     int adaptive_rt = gated && rb_acquire_adaptive_rt();
+     if (!adaptive_rt) comp_ns = rb_present_budget(gated, comp_ns);
+     else {
+         int hot = dm_thermal_now() >= 2;
+         uint64_t cap = hot ? 12000000ull : 18000000ull;
+-        uint64_t p_cap = hot ? (period_ns / 2) : (period_ns * 3 / 5);
++        uint64_t p_cap = hot ? (period_ns * 2 / 3) : (period_ns * 4 / 5);
+         if (cap > p_cap) cap = p_cap;
+         if (comp_ns < RB_PRESENT_COMP_NS) comp_ns = RB_PRESENT_COMP_NS;
+         if (comp_ns > cap) comp_ns = cap;
+@@ -4298,7 +4300,7 @@ static void set_time_constraint_comp(uint64_t period_ns, uint64_t comp_ns) {
+                     // on its owner; a second revocation remains under OS control.
+                     t_rb_rt.recovered_revocation = 1;
+                     t_rb_rt.gate = (rb_rt_gate){0};
+-                    LOG("[rb-rt] owner=acquire observed_revocation=1 retry_budget=1");
++                    LOG("[rb-rt] owner=%s observed_revocation=1 retry_budget=1", owner);
+                 }
+             }
+         }
+@@ -4312,7 +4314,11 @@ static void set_time_constraint_comp(uint64_t period_ns, uint64_t comp_ns) {
+     }
+     atomic_fetch_add_explicit(&rb_rt_calls,1,memory_order_relaxed);
+     kern_return_t kr = thread_policy_set(pthread_mach_thread_np(pthread_self()), THREAD_TIME_CONSTRAINT_POLICY, (thread_policy_t)&p, THREAD_TIME_CONSTRAINT_POLICY_COUNT);
+-    if (kr == KERN_SUCCESS) { g_rt_comp_ms = comp_ns / 1e6; g_rt_period_ms = period_ns / 1e6; }
++    if (kr == KERN_SUCCESS) {
++        t_rb_rt.last_comp_ms = comp_ns / 1e6;
++        t_rb_rt.last_period_ms = period_ns / 1e6;
++        if (publish_global) { g_rt_comp_ms = t_rb_rt.last_comp_ms; g_rt_period_ms = t_rb_rt.last_period_ms; }
++    }
+     // 读回内核实际生效的值（10-30：xnu 收到声明后 computation < constraint / 2 会直接抬到 constraint / 2，60 Hz 即 8.33 ms；读回才知道真正交给调度器的是多少）
+     thread_time_constraint_policy_data_t g = {0}; mach_msg_type_number_t gc = THREAD_TIME_CONSTRAINT_POLICY_COUNT; boolean_t gd = 0;
+     kern_return_t read_kr = thread_policy_get(pthread_mach_thread_np(pthread_self()), THREAD_TIME_CONSTRAINT_POLICY, (thread_policy_t)&g, &gc, &gd);
+@@ -4325,16 +4331,19 @@ static void set_time_constraint_comp(uint64_t period_ns, uint64_t comp_ns) {
+             : rb_mach_verified(kr == KERN_SUCCESS, got, p, g, tb, rb_strict_present_budget());
+         if (verified) rb_rt_accepted(&t_rb_rt.gate,request,(rb_rt_tuple){g.period,g.computation});
+         else t_rb_rt.fallback.blocked = 1;
+-        LOG("[rb-rt] owner=acquire requested_constraint_ms=%.3f effective_budget_verified=%d set_kr=%d read_kr=%d",
+-            p.constraint*(double)tb.numer/tb.denom/1e6, verified,kr,read_kr);
++        LOG("[rb-rt] owner=%s requested_constraint_ms=%.3f effective_budget_verified=%d set_kr=%d read_kr=%d",
++            owner, p.constraint*(double)tb.numer/tb.denom/1e6, verified,kr,read_kr);
+     }
+ #endif
+-    LOG("[nvn] present thread time-constraint policy (period %.3f ms, computation %.3f ms) %s; kernel now holds period %.3f / computation %.3f / constraint %.3f ms%s", period_ns / 1e6, comp_ns / 1e6, kr == KERN_SUCCESS ? "set" : "failed to set",
++    LOG("[nvn] %s thread time-constraint policy (period %.3f ms, computation %.3f ms) %s; kernel now holds period %.3f / computation %.3f / constraint %.3f ms%s", owner, period_ns / 1e6, comp_ns / 1e6, kr == KERN_SUCCESS ? "set" : "failed to set",
+         got ? g.period * (double)tb.numer / tb.denom / 1e6 : 0, got ? g.computation * (double)tb.numer / tb.denom / 1e6 : 0, got ? g.constraint * (double)tb.numer / tb.denom / 1e6 : 0, got ? "" : " (read back failed)");
+ #if defined(__APPLE__)
+     if (gated && t_rb_rt.fallback.blocked) rb_release_acquire_rt();
+ #endif
+ }
++static void set_time_constraint_comp(uint64_t period_ns, uint64_t comp_ns) {
++    set_time_constraint_comp_owner(period_ns, comp_ns, "acquire", 1);
++}
+ static int rt_comp_fixed_ms(void) { static int v = -2; if (v == -2) { const char *e = getenv("DM_RT_COMP"); v = e && *e && strcmp(e, "auto") ? atoi(e) : -1; } return v; }   // −1 = auto
+ // The fixed value, or in auto mode the computation declared so far (auto's starting value of 2 ms only the first time): a reset to 2 ms at each period change under-declared the thread until the next p90
+ static void set_time_constraint(uint64_t period_ns) {
+@@ -4350,20 +4359,21 @@ static void set_time_constraint(uint64_t period_ns) {
+ //   device can say, so the bound is off by default (S2A_RB_RT_BOUND=1 declares it) and the thread policy line gives, for the last window, the frames over the declaration and the
+ //   frames that would be over the bound. Acquire thread only; the counts are read by the timing summary
+ static void rt_comp_tick(uint64_t period_ns) {
+-    if (rt_comp_fixed_ms() > 0 || !period_ns || !g_rt_comp_ms) return;
++    double cur_comp_ms = t_rb_rt.last_comp_ms > 0.0 ? t_rb_rt.last_comp_ms : g_rt_comp_ms;
++    if (rt_comp_fixed_ms() > 0 || !period_ns || cur_comp_ms <= 0.0) return;
+     uint64_t c = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
+     uint64_t last = t_rb_rt.cpu_last; t_rb_rt.cpu_last = c;
+     if (!last || c < last) return;
+     double sample_ms = (double)(c - last) / 1e6;
+     int adaptive_rt = nvn_rb_thermal_scope() && rb_acquire_adaptive_rt();
+-    double active_p = adaptive_rt ? g_rt_period_ms : 0.0;
++    double active_p = adaptive_rt ? (t_rb_rt.last_period_ms > 0.0 ? t_rb_rt.last_period_ms : g_rt_period_ms) : 0.0;
+     uint64_t eval_period_ns = active_p > 0.0 ? (uint64_t)(active_p * 1e6 + 0.5) : period_ns;
+     if (adaptive_rt) {
+         int hot = dm_thermal_now() >= 2;
+-        double cap_ms = fmin(hot ? 12.0 : 18.0, eval_period_ns * (hot ? 0.5 : 0.6) / 1e6);
+-        if (sample_ms > g_rt_comp_ms * 1.15 && g_rt_comp_ms < cap_ms * 0.95) {
++        double cap_ms = fmin(hot ? 12.0 : 18.0, eval_period_ns * (hot ? (2.0 / 3.0) : 0.8) / 1e6);
++        if (sample_ms > cur_comp_ms * 1.15 && cur_comp_ms < cap_ms * 0.95) {
+             if (++t_rb_rt.over_streak >= 8) {
+-                double bumped = fmin(cap_ms, fmax(g_rt_comp_ms * 2.0, sample_ms * 1.25));
++                double bumped = fmin(cap_ms, fmax(cur_comp_ms * 2.0, sample_ms * 1.25));
+                 bumped = ceil(bumped * 2.0) * 0.5;
+                 if (bumped > cap_ms) bumped = cap_ms;
+                 if (bumped < 2.0) bumped = 2.0;
+@@ -4382,23 +4392,23 @@ static void rt_comp_tick(uint64_t period_ns) {
+     // two frames in 120 near 4.4 ms; declared at 2.5 ms (p90 × 1.25) it stalled about once a second, at 30 fps and at 60; declared above the peak it held 60 fps at the same CPU energy
+     double p90 = v[107], comp = fmax(p90 * 1.25, v[119] * 1.1), cap = period_ns * 0.9 / 1e6; if (comp > cap) comp = cap; if (comp < 1) comp = 1;
+     double bound = fmax(p90 * 1.25, fmin(v[119] * 1.1, period_ns * 0.5 / 1e6)); if (bound > cap) bound = cap; if (bound < 1) bound = 1;   // RewindBox (patch 0068)
+-    int over = 0, over_b = 0; for (int i = 0; i < 120; i++) { over += v[i] > g_rt_comp_ms; over_b += v[i] > bound; }
++    int over = 0, over_b = 0; for (int i = 0; i < 120; i++) { over += v[i] > cur_comp_ms; over_b += v[i] > bound; }
+     g_rt_over = over; g_rt_over_bound = over_b; g_rt_bound_ms = bound;
+     if (adaptive_rt) {
+         int hot = dm_thermal_now() >= 2;
+-        double cap_ms = fmin(hot ? 12.0 : 18.0, eval_period_ns * (hot ? 0.5 : 0.6) / 1e6);
+-        double want = fmax(p90 * 1.25, fmin(v[119] * 1.1, eval_period_ns * 0.5 / 1e6));
++        double cap_ms = fmin(hot ? 12.0 : 18.0, eval_period_ns * (hot ? (2.0 / 3.0) : 0.8) / 1e6);
++        double want = fmax(p90 * 1.25, fmin(v[119] * 1.1, cap_ms));
+         if (want > cap_ms) want = cap_ms;
+         if (want < 2.0) want = 2.0;
+         want = ceil(want * 2.0) * 0.5;
+         if (want > cap_ms) want = cap_ms;
+-        if (want > g_rt_comp_ms * 1.15 || want < g_rt_comp_ms * 0.85) {
++        if (want > cur_comp_ms * 1.15 || want < cur_comp_ms * 0.85) {
+             t_rb_rt.target_comp_ns = (uint64_t)(want * 1e6);
+         }
+         return;
+     }
+     if (rb_rt_bound()) comp = bound;
+-    if (comp > g_rt_comp_ms * 1.15 || comp < g_rt_comp_ms * 0.85) {
++    if (comp > cur_comp_ms * 1.15 || comp < cur_comp_ms * 0.85) {
+         set_time_constraint_comp(period_ns, (uint64_t)(comp * 1e6));
+     }
+ }
+@@ -4859,6 +4869,31 @@ NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
+         if (!cur || (cur != by && g_pace_run >= PACE_SWITCH)) {
+             if (cur && cur != by) LOG("[nvn] frame pacing owner: thread %#lx → %#lx (the thread acquiring the presented textures, %d presents in a row)", (unsigned long)cur, (unsigned long)by, g_pace_run);
+             atomic_store_explicit(&g_present_thr, by, memory_order_relaxed); } }
++    // RewindBox (patch 0396): split acquire/present engines (e.g. Zelda UE5, where acquire runs on
++    // another thread than nx-83) used to grant THREAD_TIME_CONSTRAINT_POLICY only to the acquire
++    // thread, leaving the heavy submit+present thread at priority 47 (policy 1, 72 % on E-cores).
++    // Give the presenting/submitting thread its own adaptive RT budget when it differs from g_present_thr.
++    if (!dm_detclock_enabled() && nvn_rb_thermal_scope() && rb_acquire_adaptive_rt()) {
++        uintptr_t pace_owner = atomic_load_explicit(&g_present_thr, memory_order_relaxed);
++        if (pace_owner && pace_owner != (uintptr_t)pthread_self()) {
++            uint64_t period = present_period(o), rtp = rt_period_ns(o, period);
++            unsigned generation = atomic_load_explicit(&rb_rt_generation, memory_order_relaxed);
++            if (t_rb_rt.generation != generation) {
++                memset(&t_rb_rt, 0, sizeof t_rb_rt); t_rb_rt.generation = generation;
++            }
++            if (rtp) {
++                uint64_t comp = t_rb_rt.target_comp_ns;
++                if (!comp) {
++                    comp = rtp / 2;
++                    if (comp > 8000000ull) comp = 8000000ull;
++                    if (comp < RB_PRESENT_COMP_NS) comp = RB_PRESENT_COMP_NS;
++                    t_rb_rt.target_comp_ns = comp;
++                }
++                set_time_constraint_comp_owner(rtp, comp, "present", 1);
++                rt_comp_tick(rtp);
++            }
++        }
++    }
+     dm_fps_lock_tick();
+     if (dm_fps_state) { static int was; int c = fps_step_cap(); if (c != was) { LOG("[nvn] frame step cap %d → %d fps at present %llu%s", was, c, (unsigned long long)o->presents, c == 30 && was == 60 ? " (prerendered movie)" : ""); was = c; } }
+     if (fstep_on()) fstep_tick(o);
+diff --git a/graphics/nvn/gfx/nvn/nvn_dlss.inc b/graphics/nvn/gfx/nvn/nvn_dlss.inc
+index b67e445ef..8dbd4f5c9 100644
+--- a/graphics/nvn/gfx/nvn/nvn_dlss.inc
++++ b/graphics/nvn/gfx/nvn/nvn_dlss.inc
+@@ -18,8 +18,8 @@ static BOOL rb_fx_tail_trace(void) {
+ typedef enum { RBFxOff, RBFxAdaptive, RBFxAlways } RBFxPolicy;
+ @interface NvDlss : NSObject {
+ @public
+-    id scaler; BOOL spatial, m4;
+-    id<MTLFXSpatialScalerBase> thermalSpatial;
++    id scaler; BOOL spatial, m4, m3Bridge;
++    id<MTLFXSpatialScalerBase> thermalSpatial, fallbackSpatial;
+     RBFxPolicy policy;
+     BOOL resetAfterSpatial, trialLogged, prefixEnabled;
+     uint64_t net;
+@@ -35,6 +35,55 @@ typedef enum { RBFxOff, RBFxAdaptive, RBFxAlways } RBFxPolicy;
+ @implementation NvDlss @end
+ static NvDlss *g_dlss[4];
+ static uint64_t g_dlss_evals, g_dlss_skips;
++// RewindBox (patch 0396): Metal 3 MTLFXTemporalScaler bridge on iOS Metal 4.
++// Avoids the Metal 4 MTL4FXTemporalScaler 4 s GPU timeout (code 86) while
++// preserving full temporal upscaling quality (jittered 960x540 -> 1920x1080).
++// Synchronized with g_q4 via a dedicated MTLSharedEvent; any cb3 error triggers
++// a non-fatal fallback to Metal 4 spatial scaling without calling mtl_gpu_halt.
++static id<MTLCommandQueue> g_dlss_m3_q;
++static id<MTLSharedEvent> g_dlss_m3_ev;
++static _Atomic uint64_t g_dlss_m3_ev_val;
++static _Atomic int g_dlss_m3_inflight;
++static _Atomic int g_dlss_m3_faulted;
++static BOOL dlss_m3_init(void) {
++    if (g_dlss_m3_q && g_dlss_m3_ev) return YES;
++    if (!g_dev) return NO;
++    if (!g_dlss_m3_q) g_dlss_m3_q = [g_dev newCommandQueue];
++    if (!g_dlss_m3_ev) g_dlss_m3_ev = [g_dev newSharedEvent];
++    return g_dlss_m3_q != nil && g_dlss_m3_ev != nil;
++}
++static void dlss_m3_drain(void) {
++    uint64_t deadline = bp_now() + 5000000000ull;
++    while (atomic_load_explicit(&g_dlss_m3_inflight, memory_order_acquire) > 0 && bp_now() < deadline)
++        usleep(1000);
++}
++static void dlss_m3_reset_session(void) {
++    dlss_m3_drain();
++    atomic_store_explicit(&g_dlss_m3_faulted, 0, memory_order_release);
++}
++// 0 = Metal 4 temporal, 1 = Metal 4 spatial, 2 = Metal 3 temporal bridge on Metal 4
++static int rb_dlss_mode(BOOL m4) {
++    if (!m4) return 0;
++    static _Atomic int v = -1;
++    int x = atomic_load_explicit(&v, memory_order_relaxed);
++    if (x < 0) {
++        const char *m = getenv("S2A_RB_DLSS_MODE");
++        if (m && *m) {
++            if (!strcmp(m, "m4")) x = 0;
++            else if (!strcmp(m, "spatial")) x = 1;
++            else x = 2;
++        } else {
++            const char *e = getenv("S2A_RB_DLSS_TEMPORAL");
++#if TARGET_OS_IOS && !TARGET_OS_SIMULATOR
++            x = (e && !strcmp(e, "0")) ? 1 : 2;
++#else
++            x = (e && !strcmp(e, "0")) ? 1 : 0;
++#endif
++        }
++        atomic_store_explicit(&v, x, memory_order_relaxed);
++    }
++    return x;
++}
+ 
+ static Class dlss_class(const char *name) {
+     static dispatch_once_t once;
+@@ -152,7 +201,7 @@ static BOOL dlss_drs_shape(const p_dlss *d, const tex_t *inputs[3], id<MTLTextur
+ }
+ 
+ static void dlss_drs_warm(NvDlss *f) {
+-    if (f->warmTried) return;
++    if (f->warmTried || f->m3Bridge) return;
+     if (@available(macOS 26.0, iOS 26.0, *)) {
+         Class cl=dlss_class("MTLFXTemporalScalerDescriptor"), spatialCl=dlss_class("MTLFXSpatialScalerDescriptor");
+         if (f->spatial || ![cl instancesRespondToSelector:@selector(setRequiresSynchronousInitialization:)]) cl=nil;
+@@ -268,7 +317,7 @@ static id dlss_make_temporal(Class tc, const p_dlss *d, id<MTLTexture> c, id<MTL
+ //   title. Not measured on a device. S2A_RB_FX_RENEW_MS=0: as before (default 1000)
+ static int rb_fx_renew_ms(void) { static int v = -1; if (v < 0) { const char *e = getenv("S2A_RB_FX_RENEW_MS"); long n = e && *e ? atol(e) : 1000; v = n <= 0 ? 0 : n > 60000 ? 60000 : (int)n; } return v; }
+ static void dlss_spare_warm(NvDlss *f) {
+-    if (!rb_fx_renew_ms() || f->spatial || !f->m4 || f->spareTried || rb_mem_low() ||
++    if (!rb_fx_renew_ms() || f->spatial || !f->m4 || f->m3Bridge || f->spareTried || rb_mem_low() ||
+         dm_gfx_session_stopping() || nvn_be_stopping()) return;
+     if (rb_metal_working_room() < (64ull << 20)) return;
+     if (@available(macOS 26.0, iOS 26.0, *)) {
+@@ -308,7 +357,7 @@ static void dlss_spare_warm(NvDlss *f) {
+     }
+ }
+ static void dlss_renew(NvDlss *f, const p_dlss *d, id<MTLTexture> c, id<MTLTexture> dp, id<MTLTexture> mv, id<MTLTexture> o) {   // the submit thread, in dlss_eval: f's own temporal scaler is about to evaluate
+-    if (dm_gfx_session_stopping() || nvn_be_stopping()) return;
++    if (dm_gfx_session_stopping() || nvn_be_stopping() || f->m3Bridge) return;
+     const int ms = rb_fx_renew_ms(); const uint64_t now = bp_now(), last = f->evalNs;
+     if (!ms || f->spatial || !f->m4 || !last || now <= last || now - last < (uint64_t)ms * 1000000ull) return;
+     const uint64_t cooldown_ns = (uint64_t)(ms > 1250 ? ms * 4 : 5000) * 1000000ull;
+@@ -327,21 +376,6 @@ static void dlss_renew(NvDlss *f, const p_dlss *d, id<MTLTexture> c, id<MTLTextu
+     MLOG("DLSS → MetalFX temporal scaler of network %#llx replaced by a %s before frame %llu's evaluation: %.0f ms since its last evaluation (threshold %d ms), took %.1f ms (RewindBox lean 0333, S2A_RB_FX_RENEW_MS=0 keeps the scaler)",
+          (unsigned long long)f->net, from_spare ? "pre-built spare" : "new one", (unsigned long long)atomic_load(&g_cur_frame), (now - last) / 1e6, ms, (bp_now() - now) / 1e6);
+ }
+-static int rb_dlss_spatial_default(BOOL m4) {
+-    if (!m4) return 0;
+-    static _Atomic int v = -1;
+-    int x = atomic_load_explicit(&v, memory_order_relaxed);
+-    if (x < 0) {
+-        const char *e = getenv("S2A_RB_DLSS_TEMPORAL");
+-#if TARGET_OS_IOS && !TARGET_OS_SIMULATOR
+-        x = !(e && !strcmp(e, "1"));
+-#else
+-        x = (e && !strcmp(e, "0")) ? 1 : 0;
+-#endif
+-        atomic_store_explicit(&v, x, memory_order_relaxed);
+-    }
+-    return x;
+-}
+ static NvDlss *dlss_scaler(const p_dlss *d, id<MTLTexture> c, id<MTLTexture> dp, id<MTLTexture> mv, id<MTLTexture> o, NSUInteger cw, NSUInteger ch, BOOL managed) {
+     BOOL m4 = !g_m3; int free_i = -1, hit = -1;
+     for (int i = 0; i < 4; i++) { if (!g_dlss[i]) { if (free_i < 0) free_i = i; continue; } if (g_dlss[i]->net == d->network) hit = i; }
+@@ -353,18 +387,26 @@ static NvDlss *dlss_scaler(const p_dlss *d, id<MTLTexture> c, id<MTLTexture> dp,
+     if (!tc && !managed) { RED_ONCE(143, "DLSS：这台设备没有 MetalFX 时域放大，这一遍不做（场景不会进输出图）"); return nil; }
+     float maxs = tc ? [tc supportedInputContentMaxScaleForDevice:g_dev] : 0.0f;
+     double need = MAX((double)o.width / (double)MAX(cw, 1u), (double)o.height / (double)MAX(ch, 1u));
+-    id sc = nil; BOOL spatial = NO;
+-    // RewindBox (patch 0395): on iOS Metal 4 (A18 Pro, iOS 26/27), MTL4FXTemporalScaler hit
+-    // kIOGPUCommandBufferCallbackErrorTimeout (~4 s GPU hang, passes +0, code 86) across
+-    // IPA 894, IPA 909 (seg 15 f=1114/1116) and IPA 910 (seg 16 f=517/518), even after
+-    // dlss_renew replaced the scaler. Default to MTL4FXSpatialScaler on iOS Metal 4;
+-    // S2A_RB_DLSS_TEMPORAL=1 restores MTL4FXTemporalScaler.
+-    if (rb_dlss_spatial_default(m4)) {
++    id sc = nil; BOOL spatial = NO, m3Bridge = NO;
++    id<MTLFXSpatialScalerBase> fallbackSpatial = nil;
++    int mode = rb_dlss_mode(m4);
++    if (mode == 2 && !atomic_load_explicit(&g_dlss_m3_faulted, memory_order_acquire) && tc && need <= maxs + 1e-3 && dlss_m3_init()) {
++        sc = dlss_make_temporal(tc, d, c, dp, mv, o, maxs, NO);
++        if (sc) {
++            m3Bridge = YES;
++            id<MTLFXSpatialScalerBase> fb = dlss_make_spatial(d, c, o, YES);
++            id<MTLFence> fbFence = fb ? [g_dev newFence] : nil;
++            if (fb && fbFence) { [fb setFence:fbFence]; fallbackSpatial = fb; }
++            static int logged_m3b;
++            if (!logged_m3b++) MLOG("DLSS → Metal 3 MTLFXTemporalScaler bridge on Metal 4 (RewindBox patch 0396, avoids MTL4FXTemporalScaler 4 s GPU timeout while keeping full temporal sharpness; fallback_spatial=%d; S2A_RB_DLSS_MODE=m3|m4|spatial)", fallbackSpatial != nil);
++        }
++    }
++    if (!sc && (mode == 1 || (mode == 2 && atomic_load_explicit(&g_dlss_m3_faulted, memory_order_acquire)))) {
+         sc = dlss_make_spatial(d, c, o, m4);
+         spatial = sc != nil;
+         if (spatial) {
+             static int logged_sp;
+-            if (!logged_sp++) MLOG("DLSS → MetalFX spatial scaler on iOS Metal 4 (RewindBox patch 0395, avoids MTL4FXTemporalScaler 4 s GPU timeout; S2A_RB_DLSS_TEMPORAL=1 restores temporal)");
++            if (!logged_sp++) MLOG("DLSS → MetalFX spatial scaler on Metal 4 (mode=%d faulted=%d; S2A_RB_DLSS_MODE=m3|m4|spatial)", mode, atomic_load_explicit(&g_dlss_m3_faulted, memory_order_relaxed));
+         }
+     }
+     if (!sc && tc && need <= maxs + 1e-3) sc = dlss_make_temporal(tc, d, c, dp, mv, o, maxs, m4);   // RewindBox (lean 0333): the construction, unchanged, is dlss_make_temporal
+@@ -377,13 +419,15 @@ static NvDlss *dlss_scaler(const p_dlss *d, id<MTLTexture> c, id<MTLTexture> dp,
+     }
+     if (!sc) { RED_ONCE(145, "DLSS：建 MetalFX 放大器失败（%lux%lu → %lux%lu 格式 色 %lu 深 %lu 动 %lu 出 %lu），这一遍不做", (unsigned long)c.width, (unsigned long)c.height,
+                         (unsigned long)o.width, (unsigned long)o.height, (unsigned long)c.pixelFormat, (unsigned long)dp.pixelFormat, (unsigned long)mv.pixelFormat, (unsigned long)o.pixelFormat); return nil; }
+-    // 放大器自己的栅栏：Metal 4 不带时校验层断言（同 nvn_present_fx.inc），前后顺序由两侧的队列级全屏障保证；Metal 3 用回放各编码器同一个 g_fence3
+-    id<MTLFence> fence = m4 ? [g_dev newFence] : g_fence3;
+-    if (managed && m4 && !fence) return nil;
+-    if (spatial) [(id<MTLFXSpatialScalerBase>)sc setFence:fence]; else [(id<MTLFXTemporalScalerBase>)sc setFence:fence];
++    // 放大器自己的栅栏：Metal 4 不带时校验层断言（同 nvn_present_fx.inc），前后顺序由两侧的队列级全屏障保证；Metal 3 用回放各编码器同一个 g_fence3；Metal 3 桥接独跑一条队列并用共享事件同步，不设栅栏
++    if (!m3Bridge) {
++        id<MTLFence> fence = m4 ? [g_dev newFence] : g_fence3;
++        if (managed && m4 && !fence) return nil;
++        if (spatial) [(id<MTLFXSpatialScalerBase>)sc setFence:fence]; else [(id<MTLFXTemporalScalerBase>)sc setFence:fence];
++    }
+     if (g_dlss[slot]) defer_obj_unref(g_dlss[slot]);   // 在飞的命令缓冲可能还在用：等它们完成再放
+     f = [NvDlss new];
+-    f->scaler = sc; f->spatial = spatial; f->m4 = m4; f->net = d->network; f->flags = d->flags; f->scalerMethod = d->method;
++    f->scaler = sc; f->spatial = spatial; f->m4 = m4; f->m3Bridge = m3Bridge; f->fallbackSpatial = fallbackSpatial; f->net = d->network; f->flags = d->flags; f->scalerMethod = d->method;
+     f->cf = c.pixelFormat; f->df = dp.pixelFormat; f->mf = mv.pixelFormat; f->of = o.pixelFormat; f->iw = c.width; f->ih = c.height; f->ow = o.width; f->oh = o.height;
+     f->prefixEnabled = f->iw == 960 && f->ih == 540 && f->ow == 1920 && f->oh == 1080 &&
+                        rb_a18_option(RB_DEVICE_FX_PREFIX, "S2A_RB_GPU_FX_PREFIX");
+@@ -403,7 +447,7 @@ static NvDlss *dlss_scaler(const p_dlss *d, id<MTLTexture> c, id<MTLTexture> dp,
+     }
+     g_dlss[slot] = f;
+     MLOG("DLSS → MetalFX %s放大（%s）：网络 %#llx，输入 %lux%lu（内容 %lux%lu）格式 色 %lu 深 %lu 动 %lu → 输出 %lux%lu 格式 %lu，深度%s，网络输出 %dx%d 方法 %d 标志 %#x",
+-         spatial ? "空间" : "时域", m4 ? "Metal 4" : "Metal 3", (unsigned long long)d->network, (unsigned long)c.width, (unsigned long)c.height, (unsigned long)cw, (unsigned long)ch,
++         spatial ? "空间" : "时域", m3Bridge ? "Metal 3 bridge" : m4 ? "Metal 4" : "Metal 3", (unsigned long long)d->network, (unsigned long)c.width, (unsigned long)c.height, (unsigned long)cw, (unsigned long)ch,
+          (unsigned long)c.pixelFormat, (unsigned long)dp.pixelFormat, (unsigned long)mv.pixelFormat, (unsigned long)o.width, (unsigned long)o.height, (unsigned long)o.pixelFormat,
+          d->flags & DLF_DEPTH_INVERTED ? "反向" : "正向", d->out_w, d->out_h, d->method, d->flags);
+     return f;
+@@ -530,6 +574,13 @@ static void dlss_eval(const p_dlss *d, uint32_t size) {
+         }
+     }
+     BOOL thermalSpatial = ss && ss == f->thermalSpatial;
++    BOOL bridgeFallback = NO;
++    BOOL useM3Bridge = ts && (id)ts == f->scaler && f->m3Bridge && !prepared && !preparedSpatial && !ss;
++    if (useM3Bridge && atomic_load_explicit(&g_dlss_m3_faulted, memory_order_acquire)) {
++        useM3Bridge = NO;
++        if (f->fallbackSpatial) { ss = f->fallbackSpatial; ts = nil; bridgeFallback = YES; }
++        else { g_dlss_skips++; return; }
++    }
+     if (ts && (id)ts == f->scaler) { dlss_renew(f, d, c, dp, mv, o); ts = f->scaler; }   // RewindBox (lean 0333): the network's own temporal scaler evaluates: a new one first when it last did a second or more ago
+     const BOOL own = ts && (id)ts == f->scaler;   // RewindBox (lean 0333): the scaler dlss_renew watches
+     BOOL reset = d->reset || (own && f->renewed) || (ts && (f->resetAfterSpatial || f->drsWasSpatial || ((drs || fixed) && !f->encoded) || f->lastTier != (unsigned)tier));
+@@ -598,6 +649,79 @@ static void dlss_eval(const p_dlss *d, uint32_t size) {
+     zskip_del(to->serial);
+     pkg_gpu_wrote(to, 0, 0, 1, 0, 0, (uint32_t)to->d.width, (uint32_t)to->d.height);
+     if (g_wd > 0) { pthread_mutex_lock(&g_wd_mu); s2a_widen_gpu_wrote((uint32_t)to->serial, (uint32_t)tc->serial); pthread_mutex_unlock(&g_wd_mu); }
++    float jx = d->jitter[0], jy = d->jitter[1], mvx = d->mv_scale[0], mvy = d->mv_scale[1];
++    if (ts && (prepared || fixedReduced)) {
++        jx = rb_fx_physical_pixels(d->jitter[0], (unsigned)c.width, (unsigned)tc->d.width);
++        jy = rb_fx_physical_pixels(d->jitter[1], (unsigned)c.height, (unsigned)tc->d.height);
++        mvx = rb_fx_physical_pixels(d->mv_scale[0], (unsigned)mv.width, (unsigned)tm->d.width);
++        mvy = rb_fx_physical_pixels(d->mv_scale[1], (unsigned)mv.height, (unsigned)tm->d.height);
++    }
++    // MetalFX temporal scaler divides scene color by preExposure and reprojects with jitter/mv_scale;
++    // guard against non-finite inputs and force a clean history reset if any scalar was invalid.
++    BOOL bad_vec = !isfinite(jx) || !isfinite(jy) || !isfinite(mvx) || !isfinite(mvy);
++    BOOL bad_exp = !isfinite(d->pre_exposure) || d->pre_exposure < 0.0f;
++    if (!isfinite(jx)) jx = 0.0f;
++    if (!isfinite(jy)) jy = 0.0f;
++    if (!isfinite(mvx)) mvx = 0.0f;
++    if (!isfinite(mvy)) mvy = 0.0f;
++    float pre_exp = (d->pre_exposure > 0.0f && isfinite(d->pre_exposure)) ? d->pre_exposure : 1.0f;
++    if (bad_vec || bad_exp) reset = YES;
++    if (useM3Bridge) {
++        rp_flush();
++        enc_close_blit();
++        if (dlss_m3_init() && sub_cut_dlss()) {
++            id<MTLFXTemporalScalerBase> t3 = ts;
++            id<MTLTexture> c3 = c, dp3 = dp, mv3 = mv, o3 = o, ex3 = ex;
++            id<MTLCommandQueue> q3 = g_dlss_m3_q;
++            id<MTLSharedEvent> ev = g_dlss_m3_ev;
++            uint64_t cur_frame = atomic_load(&g_cur_frame);
++            BOOL b_reset = reset; NSUInteger b_cw = cw, b_ch = ch;
++            rec_queue_block(^{
++                if (mtl_gpu_halted() || atomic_load_explicit(&g_dlss_m3_faulted, memory_order_acquire)) return;
++                if (@available(macOS 26.0, iOS 26.0, *)) {
++                    id<MTLCommandBuffer> cb3 = [q3 commandBuffer];
++                    if (!cb3) { atomic_store_explicit(&g_dlss_m3_faulted, 1, memory_order_release); return; }
++                    uint64_t v1 = atomic_fetch_add_explicit(&g_dlss_m3_ev_val, 2, memory_order_relaxed) + 1;
++                    uint64_t v2 = v1 + 1;
++                    [g_q4 signalEvent:ev value:v1];
++                    [cb3 encodeWaitForEvent:ev value:v1];
++                    t3.colorTexture = c3; t3.depthTexture = dp3; t3.motionTexture = mv3; t3.outputTexture = o3;
++                    t3.exposureTexture = ex3;
++                    t3.jitterOffsetX = jx; t3.jitterOffsetY = jy;
++                    t3.motionVectorScaleX = mvx; t3.motionVectorScaleY = mvy;
++                    t3.preExposure = pre_exp;
++                    t3.reset = b_reset; t3.inputContentWidth = b_cw; t3.inputContentHeight = b_ch;
++                    [(id)t3 encodeToCommandBuffer:cb3];
++                    [cb3 encodeSignalEvent:ev value:v2];
++                    atomic_fetch_add_explicit(&g_dlss_m3_inflight, 1, memory_order_relaxed);
++                    double gpu_sub = gpu_tag_begin(cur_frame);
++                    [cb3 addCompletedHandler:^(id<MTLCommandBuffer> b) {
++                        gpu_tag_done(cur_frame, 0, gpu_sub, b.GPUStartTime, b.GPUEndTime);
++                        if (b.error) {
++                            if (!atomic_exchange_explicit(&g_dlss_m3_faulted, 1, memory_order_release))
++                                MLOG("【黄】 DLSS → Metal 3 temporal bridge error on frame %llu (%s); falling back to Metal 4 spatial scaler without stopping session",
++                                     (unsigned long long)cur_frame, b.error.description.UTF8String);
++                            if (ev.signaledValue < v2) ev.signaledValue = v2;
++                        }
++                        atomic_fetch_sub_explicit(&g_dlss_m3_inflight, 1, memory_order_release);
++                    }];
++                    [cb3 commit];
++                    [g_q4 waitForEvent:ev value:v2];
++                }
++            });
++            g_last_end_relaxed = 0; main_barrier_reset();
++            f->encoded = YES;
++            f->drsWasSpatial = NO;
++            f->resetAfterSpatial = NO;
++            g_dlss_evals++;
++            return;
++        }
++        if (f->fallbackSpatial) {
++            c = dlss_usage(tc, c, f->fallbackSpatial.colorTextureUsage);
++            o = dlss_usage(to, o, f->fallbackSpatial.outputTextureUsage);
++            ss = f->fallbackSpatial; ts = nil; bridgeFallback = YES;
++        } else { g_dlss_skips++; return; }
++    }
+     // 前一侧的全屏障：一个空的拷贝编码器（开时等此前全部工作、关时让此后全部等它），MetalFX 的编码器排在它之后
+     // Take the actual render encoder being flushed, not the last label or frame/pass number.
+     id prior = f->prefixEnabled ? g_enc : nil;
+@@ -645,23 +769,6 @@ static void dlss_eval(const p_dlss *d, uint32_t size) {
+     }
+     enc_close_blit();
+     uint64_t a[15] = {0};
+-    float jx = d->jitter[0], jy = d->jitter[1], mvx = d->mv_scale[0], mvy = d->mv_scale[1];
+-    if (ts && (prepared || fixedReduced)) {
+-        jx = rb_fx_physical_pixels(d->jitter[0], (unsigned)c.width, (unsigned)tc->d.width);
+-        jy = rb_fx_physical_pixels(d->jitter[1], (unsigned)c.height, (unsigned)tc->d.height);
+-        mvx = rb_fx_physical_pixels(d->mv_scale[0], (unsigned)mv.width, (unsigned)tm->d.width);
+-        mvy = rb_fx_physical_pixels(d->mv_scale[1], (unsigned)mv.height, (unsigned)tm->d.height);
+-    }
+-    // MetalFX temporal scaler divides scene color by preExposure and reprojects with jitter/mv_scale;
+-    // guard against non-finite inputs and force a clean history reset if any scalar was invalid.
+-    BOOL bad_vec = !isfinite(jx) || !isfinite(jy) || !isfinite(mvx) || !isfinite(mvy);
+-    BOOL bad_exp = !isfinite(d->pre_exposure) || d->pre_exposure < 0.0f;
+-    if (!isfinite(jx)) jx = 0.0f;
+-    if (!isfinite(jy)) jy = 0.0f;
+-    if (!isfinite(mvx)) mvx = 0.0f;
+-    if (!isfinite(mvy)) mvy = 0.0f;
+-    float pre_exp = (d->pre_exposure > 0.0f && isfinite(d->pre_exposure)) ? d->pre_exposure : 1.0f;
+-    if (bad_vec || bad_exp) reset = YES;
+     a[6] = rec_f(jx) | (rec_f(jy) << 32);
+     a[7] = rec_f(mvx) | (rec_f(mvy) << 32);
+     a[8] = rec_f(pre_exp);
+@@ -679,6 +786,6 @@ static void dlss_eval(const p_dlss *d, uint32_t size) {
+     if (own) { f->evalNs = bp_now(); f->renewed = NO; if (!f->renewNs || ++f->evalsSinceRenew >= 8) dlss_spare_warm(f); }   // RewindBox (lean 0333 / 0375): warm spare after steady frames, outside scene-transition burst
+     f->encoded=YES;
+     f->drsWasSpatial = preparedSpatial != nil;
+-    f->resetAfterSpatial = thermalSpatial;
++    f->resetAfterSpatial = thermalSpatial || bridgeFallback;
+     g_dlss_evals++;
+ }
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index c2f91d554..510acf6db 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -233,7 +233,7 @@ static id<MTLCommandQueue> g_q3;
+ static id<MTLFence> g_fence3;   // Metal 3: orders the encoders of g_q3, across command buffers too (the queue barriers of Metal 4): each waits for it when it begins and updates it when it ends (m3_wait, m4_end)
+ static dispatch_queue_t g_feedback_q;
+ static _Atomic uint32_t g_present_qos;
+-#define ALLOC_MAX 8
++#define ALLOC_MAX 16
+ static id<MTL4CommandAllocator> g_alloc4[ALLOC_MAX]; static int g_alloc_n, g_alloc_cur;   // Command allocator pool of the main submission: at start pick one the GPU has finished with, create a new one if there is none (wait only at the cap)
+ // RewindBox (patch 0082): the upload ring has RB_UP_MAX slots, rb_up_n() of them used (3 before). IPA 773 test (Mario Kart World, iPhone17,2, races): a frame is submitted in about 8 pieces and
+ //   each piece's uploads are one batch, so the fourth batch of a frame waited in up_begin for the batch of three pieces before to finish on the GPU, which runs it after the previous frame's
+@@ -4029,10 +4029,35 @@ static int ub_skip(const char *key) {   // Whether this phase should drop draws
+     return 0;
+ }
+ static _Atomic uint64_t g_rb_frame_t0;   // RewindBox (patch 0069): bp_now() when the last frame was presented (first_skip_ok); 0 = none yet
++// RewindBox (patch 0396): zero-clock light-load frame detector (boot < 30, title screen,
++// menus, black loading screens). Enters light mode after 3 consecutive frames with <= 12
++// render passes and leaves immediately on the first frame with > 16 render passes.
++static _Atomic int g_rb_light_frame = 1;
++static uint64_t g_rb_light_prev_pass;
++static int g_rb_light_streak;
++static int rb_frame_light_load(void) { return atomic_load_explicit(&g_rb_light_frame, memory_order_relaxed); }
++static void rb_light_frame_reset(void) {
++    atomic_store_explicit(&g_rb_light_frame, 1, memory_order_relaxed);
++    g_rb_light_prev_pass = 0;
++    g_rb_light_streak = 0;
++}
++static void rb_light_frame_wake(int entered_light);
+ static void rb_pso_user_checkpoint(void);
+ void nvn_be_set_frame(uint64_t f) {
+     atomic_store(&g_cur_frame, f);
+     atomic_store_explicit(&g_rb_frame_t0, bp_now(), memory_order_relaxed);
++    uint64_t p = g_stat_pass;
++    uint64_t dp = p >= g_rb_light_prev_pass ? (p - g_rb_light_prev_pass) : 0;
++    g_rb_light_prev_pass = p;
++    int prev = atomic_load_explicit(&g_rb_light_frame, memory_order_relaxed);
++    int next = prev;
++    if (f < 30) { g_rb_light_streak = 0; next = 1; }
++    else if (dp > 16) { g_rb_light_streak = 0; next = 0; }
++    else if (dp <= 12) { if (++g_rb_light_streak >= 3) next = 1; }
++    if (next != prev) {
++        atomic_store_explicit(&g_rb_light_frame, next, memory_order_relaxed);
++        rb_light_frame_wake(next);
++    }
+     if (g_ub_n) ub_frame(f);
+     if (f && !(f % 120)) rb_pso_user_checkpoint();
+ }
+@@ -5359,7 +5384,8 @@ uint64_t nvn_be_finish_publish(void) { if (on_sub_thread()) { up_flush(); rec_dr
+ void nvn_be_finish_wait(uint64_t fence) { if (fence) nvn_be_wait(fence, UINT64_MAX); up_wait_zero(&g_up_pending); }
+ static void present_drop_for_suspend(void);
+ static void rb_pso_user_flush(void);
+-void nvn_be_drain(void) { rb_pso_user_flush(); if (mtl_gpu_halted()) { MLOG("GPU 安全停中：后台排空不再交 / 等 GPU"); return; } present_drop_for_suspend(); mtl_present_flush(); mtl_init(); id<MTLCommandBuffer> cb = q_cb(); cb_run(cb); mtl_finish_gpu(); }
++static void dlss_m3_drain(void);
++void nvn_be_drain(void) { rb_pso_user_flush(); if (mtl_gpu_halted()) { MLOG("GPU 安全停中：后台排空不再交 / 等 GPU"); return; } present_drop_for_suspend(); mtl_present_flush(); mtl_init(); id<MTLCommandBuffer> cb = q_cb(); cb_run(cb); mtl_finish_gpu(); dlss_m3_drain(); }
+ 
+ // ================= Render replay =================
+ #include "../../host/front.h"
+@@ -6718,9 +6744,11 @@ static id<MTLTexture> tex_upgrade(const tex_t *t, id<MTLTexture> asked, MTLTextu
+             }
+             if (shared) { CFSetRemoveValue(g_alias_set, (__bridge const void *)old); CFSetAddValue(g_alias_set, (__bridge const void *)upgraded); }
+             else pk->tex_shared = 0;
+-            g_ser_gen++;
++            if (rb_view_scope_on() && !shared && t && t->serial) rb_serial_local_locked(t->serial);
++            else g_ser_gen++;
+             pthread_mutex_unlock(&g_smu);
+-        } else g_ser_gen++;
++        } else if (rb_view_scope_on() && t && t->serial) rb_serial_local(t->serial);
++        else g_ser_gen++;
+         defer_obj_release(old);
+         if (pk->view) { defer_obj_unref(pk->view); pk->view = nil; pk->vbase = 0; } }   // a sparse texture's view of the old one: bound whole until its next upload
+     else {
+@@ -6729,20 +6757,36 @@ static id<MTLTexture> tex_upgrade(const tex_t *t, id<MTLTexture> asked, MTLTextu
+         //   went to the new one, and the old texture stayed in g_alias_set, so an sRGB / linear view of it was never seen as stale (tex_mtl_). Slots are replaced in place (no insert, no
+         //   resize during the walk); the old texture is retired once the submissions that used it complete, the view caches follow g_ser_gen
+         rb_swap_drop_init();   // RewindBox (lean 0339): read before g_smu
++        int view_scope = rb_view_scope_on();
+         pthread_mutex_lock(&g_smu);
+-        nvn_hmap *tables[] = {&g_by_serial, &g_ghost, &g_ghost_active}; int named = 0, shared = 0;
++        nvn_hmap *tables[] = {&g_by_serial, &g_ghost, &g_ghost_active}; int named = 0, shared = 0, local_marked = 0;
+         for (unsigned j = 0; j < sizeof tables / sizeof *tables; j++) for (uint32_t i = 0; i < tables[j]->cap; i++) {
+-            if (tables[j]->vals[i] != (__bridge void *)base) continue;
++            void *curv = tables[j]->vals[i]; if (!curv) continue;
++            if (curv != (__bridge void *)base) {
++                if (view_scope && !j) {
++                    __unsafe_unretained id co = (__bridge id)curv;
++                    if (![co isKindOfClass:[NvPkg class]] && [(id<MTLTexture>)co parentTexture] == base) {
++                        uint64_t serial; memcpy(&serial, tables[j]->keys + (size_t)i * tables[j]->klen, sizeof serial);
++                        rb_serial_local_locked(serial); local_marked++;
++                    }
++                }
++                continue;
++            }
+             uint64_t serial; memcpy(&serial, tables[j]->keys + (size_t)i * tables[j]->klen, sizeof serial);
+             void *old = tables[j]->vals[i]; tables[j]->vals[i] = (void *)CFBridgingRetain(upgraded); CFRelease(old); named |= serial == t->serial;
+             if (!j) rb_swap_note_locked(serial, (__bridge const void *)base);   // RewindBox (lean 0339): its cached views are of the old storage, as after a swap
++            if (view_scope) { rb_serial_local_locked(serial); local_marked++; }
+         }
+         for (uint32_t i = 0; i < g_alias.cap; i++) {
+             if (g_alias.vals[i] != (__bridge void *)base) continue;
+             void *old = g_alias.vals[i]; g_alias.vals[i] = (void *)CFBridgingRetain(upgraded); CFRelease(old); shared = 1;
+         }
+         if (shared) { CFSetRemoveValue(g_alias_set, (__bridge const void *)base); CFSetAddValue(g_alias_set, (__bridge const void *)upgraded); }
+-        g_ser_gen++;
++        if (!view_scope) g_ser_gen++;
++        else {
++            if (!named && t && t->serial) { rb_serial_local_locked(t->serial); local_marked++; }
++            if (!local_marked) rb_serial_local_locked(0);
++        }
+         pthread_mutex_unlock(&g_smu);
+         if (view) {
+             id<MTLTexture> nv = [upgraded newTextureViewWithPixelFormat:view.pixelFormat textureType:view.textureType levels:NSMakeRange(0, upgraded.mipmapLevelCount) slices:NSMakeRange(0, upgraded.arrayLength) swizzle:view.swizzle];
+@@ -7739,13 +7783,16 @@ static int rb_spec_level(void) {
+         int level = rb_spec_thermal_tier(why, th, strict);
+         atomic_store_explicit(&g_spec_why, why, memory_order_relaxed);
+         rb_dev_compile_concurrency(th);
++        int light = rb_frame_light_load();
+         int startupFloor = RB_FLOOR_NONE;
+         if (why != RB_SPEC_LOW_MEMORY && rb_spec_nominal_startup(th, av)) startupFloor = RB_FLOOR_NOMINAL;
+-        else if (adaptive && th == 1 && why == RB_SPEC_FAIR && !low) startupFloor = RB_FLOOR_HOT_TIER;
++        else if (adaptive && th == 1 && why == RB_SPEC_FAIR && !low) startupFloor = light ? RB_FLOOR_HOT_TIER_2 : RB_FLOOR_HOT_TIER;
++        else if (adaptive && th == 2 && !low && light && av >= (1536ull << 20) && rb_metal_working_room() && rb_lowva_spec_ok(0) && now >= atomic_load(&g_spec_pressure_until))
++            startupFloor = RB_FLOOR_IDLE_SERIOUS;
+         int was = rb_spec_publish_plan(&g_spec_gate, level, strict ? 2 : 0, startupFloor);
+         if (strict) {
+             static unsigned lastStartup; // rb_kart_sample_mu
+-            unsigned startup = level == RB_SPEC_RUN ? 4u : startupFloor == RB_FLOOR_HOT_TIER ? 2u : (startupFloor == RB_FLOOR_NOMINAL || level == RB_SPEC_ONE ? 1u : 0u);
++            unsigned startup = level == RB_SPEC_RUN ? 4u : (startupFloor == RB_FLOOR_HOT_TIER || startupFloor == RB_FLOOR_HOT_TIER_2) ? 2u : (startupFloor == RB_FLOOR_NOMINAL || startupFloor == RB_FLOOR_IDLE_SERIOUS || level == RB_SPEC_ONE ? 1u : 0u);
+             if (!prev || was != level || startup != lastStartup)
+                 MLOG("[RB-PSO-WORKERS] thermal=%d startup_limit=%u speculative_limit=%u qos=utility",
+                      th, startup, level == RB_SPEC_HOLD ? 0u : level == RB_SPEC_ONE ? 1u : 2u);
+@@ -9930,7 +9977,11 @@ static void cpu_unc_drop(void) {
+         __unsafe_unretained id o = tex_get(ser[i]);
+         if ([o isKindOfClass:[NvPkg class]]) { NvPkg *pk = o; id<MTLTexture> mt = pk->view ? nil : pk->tex; if (mt) { pk->tex = nil; tex_put(ser[i], mt); } }
+     }
+-    if (n) { pthread_mutex_lock(&g_smu); g_ser_gen++; pthread_mutex_unlock(&g_smu);
++    if (n) {
++        pthread_mutex_lock(&g_smu);
++        if (rb_view_scope_on()) { for (uint32_t i = 0; i < n; i++) rb_serial_local_locked(ser[i]); }
++        else g_ser_gen++;
++        pthread_mutex_unlock(&g_smu);
+         static int nl; if (nl++ < 8) MLOG("storage the GPU writes: %u uncompressed textures taken from it are GPU textures from now on", n); }
+     free(ser);
+ }
+@@ -11535,19 +11586,35 @@ static void rb_swap_note_locked(uint64_t ser, const void *old) {   // caller hol
+     if (g_rb_swap_dead_n < g_rb_swap_dead_cap) g_rb_swap_dead[g_rb_swap_dead_n++] = (rb_swap_dead_t){ser, old};
+ }
+ static int rb_swap_storage_locked(id<MTLTexture> base, id<MTLTexture> w) {
+-    nvn_hmap *ms[] = {&g_by_serial, &g_ghost, &g_ghost_active, &g_alias}; int n = 0;
++    nvn_hmap *ms[] = {&g_by_serial, &g_ghost, &g_ghost_active, &g_alias}; int n = 0, local_marked = 0;
++    int view_scope = rb_view_scope_on();
+     // 打包贴图（NvPkg）表里存的是 NvPkg 对象，贴图在它的 tex 里：同样换掉。原先只有 tex_widen 自己换，内部分辨率（rs_rescale）换不到——新存储没人持有，
+     //   打包颜色目标仍是原尺寸、同遍深度缩到一半（11-09 #312 暗黑地牢2，S2A_RES_SCALE=0.5：同遍附件尺寸不一，iPhone 上闪粉色块）
+     for (int m = 0; m < 4; m++)
+         for (uint32_t i = 0; i < ms[m]->cap; i++) {
+             void *v = ms[m]->vals[i]; if (!v) continue;
+             if (v == (__bridge void *)base) { CFRelease(v); ms[m]->vals[i] = (void *)CFBridgingRetain(w); n++;
+-                if (m == 0) { uint64_t ser; memcpy(&ser, ms[0]->keys + (size_t)i * ms[0]->klen, 8); rb_swap_note_locked(ser, (__bridge const void *)base); } }   // RewindBox (lean 0339): its cached views are of the old storage
+-            else if (m == 0) { __unsafe_unretained id o = (__bridge id)v; if ([o isKindOfClass:[NvPkg class]] && ((NvPkg *)o)->tex == base) { ((NvPkg *)o)->tex = w; n++;
+-                uint64_t ser; memcpy(&ser, ms[0]->keys + (size_t)i * ms[0]->klen, 8); rb_swap_note_locked(ser, (__bridge const void *)base); } }   // RewindBox (lean 0339): likewise
++                if (m < 3) {
++                    uint64_t ser; memcpy(&ser, ms[m]->keys + (size_t)i * ms[m]->klen, 8);
++                    if (m == 0) rb_swap_note_locked(ser, (__bridge const void *)base);   // RewindBox (lean 0339): its cached views are of the old storage
++                    if (view_scope) { rb_serial_local_locked(ser); local_marked++; }
++                }
++            } else if (m == 0) {
++                __unsafe_unretained id o = (__bridge id)v;
++                if ([o isKindOfClass:[NvPkg class]] && ((NvPkg *)o)->tex == base) {
++                    ((NvPkg *)o)->tex = w; n++;
++                    uint64_t ser; memcpy(&ser, ms[0]->keys + (size_t)i * ms[0]->klen, 8);
++                    rb_swap_note_locked(ser, (__bridge const void *)base);   // RewindBox (lean 0339): likewise
++                    if (view_scope) { rb_serial_local_locked(ser); local_marked++; }
++                } else if (view_scope && ![o isKindOfClass:[NvPkg class]] && [(id<MTLTexture>)o parentTexture] == base) {
++                    uint64_t ser; memcpy(&ser, ms[0]->keys + (size_t)i * ms[0]->klen, 8);
++                    rb_serial_local_locked(ser); local_marked++;
++                }
++            }
+         }
+     if (g_alias_set && CFSetContainsValue(g_alias_set, (__bridge const void *)base)) { CFSetRemoveValue(g_alias_set, (__bridge const void *)base); CFSetAddValue(g_alias_set, (__bridge const void *)w); }
+-    g_ser_gen++;
++    if (!view_scope) g_ser_gen++;
++    else if (!local_marked) rb_serial_local_locked(0);
+     return n;
+ }
+ static int tex_swap_storage(id<MTLTexture> base, id<MTLTexture> w) {
+@@ -13013,22 +13080,42 @@ static int rb_msl_gate_on(void) {
+     }
+     return x;
+ }
++static int rb_msl_light_headroom_ok(void) {
++#if TARGET_OS_IPHONE
++    uint64_t room = rb_ios_headroom();
++    return room == UINT64_MAX || room >= (1024ull << 20);
++#else
++    return 1;
++#endif
++}
+ static int rb_msl_bg_limit(void) {
+     if (atomic_load_explicit(&g_wp_phase, memory_order_relaxed) == WARM_FRONT) {
+         int w = shq_width();
+         return w > 2 ? w : 2;
+     }
+-    // RewindBox (patch 0395): during active gameplay (frame >= 30), cap background
+-    // MSL compiles to 1 even at Nominal thermal so 2 P-cores are never saturated
+-    // by 2 background LLVM jobs alongside nx-83 and dm-encode.
++    int th = rb_cached_thermal();
++    // RewindBox (patch 0396): during light-load frames (boot < 30, title screen,
++    // menus, black loading screens with <= 12 render passes), scale background
++    // MSL compiles with thermal headroom (3 Nominal, 2 Fair, 1 Serious) when
++    // RAM >= 1 GiB and Metal working room is healthy; keep 1 during active 3D play.
++    if (rb_frame_light_load() && th <= 2 && rb_msl_light_headroom_ok() && rb_metal_working_room()) {
++        return th == 0 ? 3 : th == 1 ? 2 : 1;
++    }
+     if (atomic_load_explicit(&g_cur_frame, memory_order_relaxed) >= 30) return 1;
+-    return rb_cached_thermal() >= 1 ? 1 : 2;
++    return th >= 1 ? 1 : 2;
+ }
+ static void rb_msl_bg_wake(void) {
+     pthread_mutex_lock(&g_msl_bg_mu);
+     pthread_cond_broadcast(&g_msl_bg_cv);
+     pthread_mutex_unlock(&g_msl_bg_mu);
+ }
++static void rb_light_frame_wake(int entered_light) {
++    atomic_store_explicit(&g_spec_sampled, 0, memory_order_relaxed);
++    if (entered_light) {
++        rb_spec_wake(&g_spec_gate);
++        rb_msl_bg_wake();
++    }
++}
+ static int rb_msl_bg_enter(void) {
+     if (!rb_msl_gate_on()) return 1;
+     const uint64_t yield_deadline = bp_now() + FU_YIELD_MAX_MS * 1000000ull;
+@@ -18145,6 +18232,7 @@ static int rb_shurg_unique_on(void) {
+ // and depth variant. Translation-completion requests keep their separate, uncapped path.
+ // Only calls reached through command replay and actual first-use enter these lanes.
+ static NSMutableSet<NSString *> *g_rb_observed_shaders; // g_shpre_mu
++static _Atomic int g_rb_obs_msl_active;
+ static int rb_observed_shader_load(NSString *key, int stage, int depth, int on_worker) {
+     if (!key || stage < 0) return 0;
+     depth = stage_depth_moded(stage) && depth;
+@@ -18159,10 +18247,27 @@ static int rb_observed_shader_load(NSString *key, int stage, int depth, int on_w
+     dispatch_block_t build = ^{
+         if (!nvn_be_stopping() && shader_loadable(key)) {
+             uint64_t start = bp_now();
++            // RewindBox (patch 0396): allow at most 1 active scene shader (observed via
++            // OP_BIND_PROGRAM) to bypass the speculative MSL background gate when no draw
++            // is blocked (g_fu_waiting == 0) and thermal <= Serious, preventing priority
++            // inversion behind speculative pso_user.tsv prewarm.
++            int prev_urgent = t_rb_msl_urgent;
++            int claimed = 0;
++            if (!prev_urgent && !atomic_load_explicit(&g_fu_waiting, memory_order_relaxed) && rb_cached_thermal() <= 2) {
++                int exp = 0;
++                if (atomic_compare_exchange_strong_explicit(&g_rb_obs_msl_active, &exp, 1, memory_order_acq_rel, memory_order_relaxed)) {
++                    t_rb_msl_urgent = 1;
++                    claimed = 1;
++                }
++            }
+             if (shader_load_depth(key,stage,0,depth,NULL,NULL)) {
+                 atomic_fetch_add(&g_shurg_n,1);
+                 atomic_fetch_add(&g_shurg_ns,bp_now()-start);
+             }
++            if (claimed) {
++                t_rb_msl_urgent = prev_urgent;
++                atomic_store_explicit(&g_rb_obs_msl_active, 0, memory_order_release);
++            }
+         }
+         os_unfair_lock_lock(&g_shpre_mu);
+         [g_rb_observed_shaders removeObject:identity];
+@@ -18908,10 +19013,10 @@ static long warm_pick_row(_Atomic long *next, long n, int w, int *lease, BOOL re
+         if ((fu_yield_on() || rb_cold_worker) && atomic_load(&g_fu_waiting)) fu_yield_wait();
+         uint64_t ticket = atomic_load(&g_spec_gate.epoch);
+         if (dm_gfx_session_stopping() || nvn_be_stopping()) return -1;
+-        // Once active gameplay begins (frame >= 30), hand off hot-tier prewarm from
+-        // the 4 startup UserInitiated workers to 2 thermally-governed Utility workers.
++        // Once active 3D gameplay begins (frame >= 30 and not a light menu/loading frame),
++        // hand off hot-tier prewarm from the 4 startup UserInitiated workers to 2 thermally-governed Utility workers.
+         if (rb_startup_worker && background && !required && !rb_ref_path() &&
+-            atomic_load_explicit(&g_cur_frame, memory_order_relaxed) >= 30) {
++            atomic_load_explicit(&g_cur_frame, memory_order_relaxed) >= 30 && !rb_frame_light_load()) {
+             rb_spec_wake(&g_spec_gate);
+             return -1;
+         }
+@@ -19116,6 +19221,14 @@ static void warm_task(WarmTask *t) {
+     }, 1)) dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+     rb_warm_context = NO;
+ }
++static int rb_ios_shader_headroom_ok(void) {
++#if TARGET_OS_IPHONE
++    uint64_t room = rb_ios_headroom();
++    return room == UINT64_MAX || room >= (384ull << 20);
++#else
++    return 1;
++#endif
++}
+ static int rb_ios_prewarm_headroom_ok(void) {
+ #if TARGET_OS_IPHONE
+     if (!rb_lowva_spec_ok(0)) return 0;
+@@ -19678,7 +19791,7 @@ static void rb_run_tiers(NSArray<NSString *> *paths) {
+             dispatch_block_t work=dispatch_block_create_with_qos_class(DISPATCH_BLOCK_ENFORCE_QOS_CLASS,qos,0,^{
+                 rb_startup_worker = (!phase && !ecore);
+                 rb_cold_worker = phase;
+-                rb_warm_fair_floor = (!phase && ecore && w == 0);
++                rb_warm_fair_floor = (!phase && ecore && w < 2);
+                 warm_background_rows(tasks,&next,w,0);
+                 rb_startup_worker=0; rb_cold_worker=0; rb_warm_fair_floor=0;
+             });
+@@ -19695,7 +19808,7 @@ static void rb_run_tiers(NSArray<NSString *> *paths) {
+             dispatch_group_t ug = dispatch_group_create();
+             for (int w = 0; w < 2; ++w) {
+                 dispatch_block_t work = dispatch_block_create_with_qos_class(DISPATCH_BLOCK_ENFORCE_QOS_CLASS, bgQos, 0, ^{
+-                    rb_startup_worker = 0; rb_cold_worker = 0; rb_warm_fair_floor = (w == 0);
++                    rb_startup_worker = 0; rb_cold_worker = 0; rb_warm_fair_floor = (w < 2);
+                     warm_background_rows(tasks, &next, w, 0);
+                     rb_warm_fair_floor = 0;
+                 });
+@@ -23890,7 +24003,10 @@ static int rb_burst_kick_stage(NSString *k, int st, int dz, int cap, int urgent)
+ static void rb_kick_cold_submission_shaders(const prog_t *cp, unsigned cur_stage) {
+     if (!rb_cold_burst_on() || !shpre_on() || !cp || atomic_load(&g_shpre_stopping)) return;
+     int th = rb_cached_thermal();
+-    if (th > 2 || !rb_ios_prewarm_headroom_ok() || !rb_metal_working_room()) return;
++    // RewindBox (patch 0396): MTLLibrary compilation opens zero MTLBinaryArchive
++    // handles; decouple cold-submission sibling shader overlap from rb_lowva_spec_ok(0)
++    // so titles with ~436-445 MiB low-VA headroom (e.g. Fire Emblem) still overlap stages.
++    if (th > 2 || !rb_ios_shader_headroom_ok() || !rb_metal_working_room()) return;
+     // RewindBox (patch 0395): avoid 6-way MTLCompilerService thrashing on 2 P-cores
+     // (MKW seg 16 f=4408: 2409 ms for 2 shaders while 7 compiled concurrently).
+     // Step A overlaps at most 1 sibling stage of the active draw on g_shurg (nx-83 + 1 = 2 P-cores).
+@@ -29860,6 +29976,42 @@ static void sub_cut(void) {
+     g_cut_draw0 = g_stat_draw;
+     if (!g_cuts++) MLOG("segmented submission: first segment submitted at frame %llu pass %llu", (unsigned long long)f, (unsigned long long)g_stat_pass);
+ }
++// RewindBox (patch 0396): unconditional Metal 4 segment cut used before the Metal 3
++// MTLFXTemporalScaler bridge so all preceding render passes are committed to g_q4
++// before g_q4 signals the shared event to g_dlss_m3_q.
++static BOOL sub_cut_dlss(void) {
++    if (g_m3 || !g_cb || g_enc || g_rlane) return NO;
++    if (g_hoist_n || g_defer_nact || g_defer_pend || g_fz.active || g_rt_merged) return NO;
++    if (ts_on()) ts_boundary();
++    g_cut_copy = 0;
++    if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
++    up_flush();
++    uint64_t f = atomic_load(&g_cur_frame); double gpu_sub = gpu_tag_begin(f);
++    uint32_t k = g_seg++; seg_clk *sc = NULL;
++    NSArray<NSString *> *qsus = quar_take();
++    uint64_t sf = arena_cut();
++    if (seg_ts()) { if (!g_sclk) { g_sclk = calloc(1, sizeof *g_sclk); atomic_store(&g_sclk->refs, 1); } sc = g_sclk; atomic_fetch_add(&sc->refs, 1); }
++    id o = fb_new();
++    rb_fx_commit_feedback(o, f, k, "dlss-m3");
++    atomic_fetch_add(&g_seg_inflight, 1);
++    fb_add(o, ^(id<MTL4CommitFeedback> cb) {
++        atomic_fetch_sub(&g_seg_inflight, 1);
++        gpu_tag_done(f, 0, gpu_sub, cb.GPUStartTime, cb.GPUEndTime);
++        arena_seg_done(sf);
++        if (sc) { if (k < SEG_CLK_N) { atomic_store(&sc->t[k][0], gpu_s_guest_ns(cb.GPUStartTime)); atomic_store(&sc->t[k][1], gpu_s_guest_ns(cb.GPUEndTime)); } seg_clk_put(sc); }
++        if (rb_ts_busy()) tsb_piece(f, gpu_s_guest_ns(cb.GPUStartTime), gpu_s_guest_ns(cb.GPUEndTime));
++        if (cb.error) { atomic_store(&g_last_commit_error, 1); atomic_fetch_add(&g_commit_error_n, 1); if (mtl_gpu_halted()) mtl_gpu_cb_error(cb.error, "segment", f); else { static int ke; if (![cb.error.description containsString:@"InnocentVictim"]) quar_fault(qsus, cb.error); if (ke++ < 8) MLOG("【红】 segment command buffer execution error: %s", cb.error.description.UTF8String); mtl_gpu_cb_error(cb.error, "segment", f); s2a_direct_gpu_error(cb.error.localizedDescription.UTF8String); } }
++    });
++    res_commit();
++    main_barrier_reset();
++    [g_cb endCommandBuffer];
++    rec_commit(g_cb, o);
++    g_cb = rb_new_main_cb();
++    [g_cb beginCommandBufferWithAllocator:g_alloc4[g_alloc_cur]];
++    g_cut_draw0 = g_stat_draw;
++    g_cuts++;
++    return YES;
++}
+ // 遍内切段（11-07 Switch2 线时之笛 GPU 空等）：sub_cut 只在两遍之间被调，一遍画得再多也要整遍编完才交出去。时之笛主遍一遍 800–1200 笔，
+ //   宿主编它的几毫秒里 GPU 已把前面的活跑完、干等（Duo 诊断局 v80n_d_n1b，DM_NVN_GPUPROF 8500–10500：帧内空等 5.2 ms/帧，其中 1.6 ms 就在装着主遍的那段命令缓冲提交之前，单帧最多 3.6 ms）。
+ //   这里在绘制之间补一个切段点：攒够 cut_draws() 笔、且前面交出去的命令缓冲都已回报（g_seg_inflight == 0，GPU 确实没活了）时，结束渲染编码器、提交，
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index 66a672127..d5604c6f2 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -76,6 +76,7 @@ static int session_wait_backend(void) {
+         if (pthread_cond_timedwait(&g_cv, &g_mu, &dl) == ETIMEDOUT) { pthread_mutex_unlock(&g_mu); return -ETIMEDOUT; }
+     }
+     pthread_mutex_unlock(&g_mu);
++    dlss_m3_drain();
+     uint64_t end = now_ns() + 10000000000ull;
+     while (atomic_load(&g_up_pending) || atomic_load(&g_warm_running) || dm_shader_bg_busy()) {   // RewindBox (patch 0069): dm_shader_bg_busy, the start's pass over kept stages (it stops at the stop)
+         if (now_ns() >= end) return -ETIMEDOUT;
+@@ -403,6 +404,7 @@ int nvn_be_shutdown_session(void) {
+     // be reused by the next title, including their temporal history.
+     rb_drs_pool_reset();
+     rb_drs_fx_reset_session();
++    dlss_m3_reset_session();
+     for (size_t i = 0; i < sizeof g_dlss / sizeof g_dlss[0]; i++) g_dlss[i] = nil;
+     memset(&g_rb_dlss_thermal, 0, sizeof g_rb_dlss_thermal);
+     atomic_store_explicit(&g_rb_dlss_title, 0, memory_order_relaxed);
+@@ -438,6 +440,7 @@ void nvn_be_begin_session(void) {
+     for (size_t i = 0; i < sizeof g_rb_dbar_out / sizeof *g_rb_dbar_out; i++) atomic_store_explicit(&g_rb_dbar_out[i], 0, memory_order_relaxed);
+     rb_xq_resume_reset();
+     atomic_store(&g_spec_sampled,0);
++    rb_light_frame_reset();
+     atomic_store(&rb_gov_next,0);
+     rb_gov_session_reset();   // RewindBox (patch 0604/0621): the next session's first sample publishes its own tier
+     for (unsigned i=0; i<RB_KART_OPTIONS; i++) atomic_store(&rb_kart_settings[i],0);
+diff --git a/graphics/nvn/gfx/nvn/rb_spec_gate.h b/graphics/nvn/gfx/nvn/rb_spec_gate.h
+index 0ab8852a8..ddf2d69b1 100644
+--- a/graphics/nvn/gfx/nvn/rb_spec_gate.h
++++ b/graphics/nvn/gfx/nvn/rb_spec_gate.h
+@@ -45,7 +45,7 @@ static inline int rb_spec_thermal_tier(int reason, int thermal, int strict) {
+ // The synchronous foreground preparation (the first submission waits for it)
+ // uses worker 0 under either startup floor. The optional background hot tier
+ // uses it only under the Fair floor, never to grow memory past the Metal room.
+-enum { RB_FLOOR_NONE, RB_FLOOR_HOT_TIER, RB_FLOOR_NOMINAL, RB_FLOOR_SERIOUS_FG };
++enum { RB_FLOOR_NONE, RB_FLOOR_HOT_TIER, RB_FLOOR_NOMINAL, RB_FLOOR_SERIOUS_FG, RB_FLOOR_HOT_TIER_2, RB_FLOOR_IDLE_SERIOUS };
+ enum { RB_LEASE_OPTIONAL, RB_LEASE_HOT_TIER, RB_LEASE_FOREGROUND };
+ static inline int rb_spec_nominal_startup(int thermal, uint64_t available) {
+     return thermal == 0 && available != UINT64_MAX && available > (UINT64_C(3000) << 20);
+@@ -113,11 +113,15 @@ static inline int rb_spec_admit_startup(rb_spec_gate *gate, int worker, int star
+     if ((startup == RB_LEASE_HOT_TIER || startup == RB_LEASE_FOREGROUND) &&
+         level == RB_SPEC_RUN && limit == 2) limit = 4;
+     int eligible = startup == RB_LEASE_FOREGROUND ||
+-                   (startup == RB_LEASE_HOT_TIER && gate->startup_floor == RB_FLOOR_HOT_TIER);
+-    int fg_fair = startup == RB_LEASE_FOREGROUND &&
+-                  gate->startup_floor == RB_FLOOR_HOT_TIER && level == RB_SPEC_HOLD;
+-    int fg_serious = startup == RB_LEASE_FOREGROUND &&
+-                     gate->startup_floor == RB_FLOOR_SERIOUS_FG && level == RB_SPEC_HOLD;
++                   (startup == RB_LEASE_HOT_TIER &&
++                    (gate->startup_floor == RB_FLOOR_HOT_TIER ||
++                     gate->startup_floor == RB_FLOOR_HOT_TIER_2 ||
++                     gate->startup_floor == RB_FLOOR_IDLE_SERIOUS));
++    int fg_fair = (startup == RB_LEASE_FOREGROUND && gate->startup_floor == RB_FLOOR_HOT_TIER && level == RB_SPEC_HOLD) ||
++                  ((startup == RB_LEASE_FOREGROUND || startup == RB_LEASE_HOT_TIER) &&
++                   gate->startup_floor == RB_FLOOR_HOT_TIER_2 && level == RB_SPEC_HOLD);
++    int fg_serious = (startup == RB_LEASE_FOREGROUND && gate->startup_floor == RB_FLOOR_SERIOUS_FG && level == RB_SPEC_HOLD) ||
++                     (startup == RB_LEASE_HOT_TIER && gate->startup_floor == RB_FLOOR_IDLE_SERIOUS && level == RB_SPEC_HOLD);
+     int floor = gate->startup_floor && eligible && worker == 0 && level == RB_SPEC_HOLD;
+     int granted;
+     if (fg_fair) {
+@@ -156,7 +160,8 @@ static inline void rb_spec_release(rb_spec_gate *gate, int *lease) {
+     *lease = 0;
+     --gate->active;
+     if (gate->limit && atomic_load(&gate->level) == RB_SPEC_RUN) rb_spec_signal_locked(gate);
+-    else if (gate->startup_floor == RB_FLOOR_HOT_TIER && atomic_load(&gate->level) == RB_SPEC_HOLD) rb_spec_signal_locked(gate);
++    else if ((gate->startup_floor == RB_FLOOR_HOT_TIER || gate->startup_floor == RB_FLOOR_HOT_TIER_2) &&
++             atomic_load(&gate->level) == RB_SPEC_HOLD) rb_spec_signal_locked(gate);
+     else if (!gate->active && (atomic_load(&gate->level) == RB_SPEC_ONE || gate->startup_floor)) {
+         atomic_fetch_add(&gate->epoch, 1);
+         pthread_cond_signal(&gate->primary);
+diff --git a/runtime/src/lifecycle.c b/runtime/src/lifecycle.c
+index 02537d3d1..b5039c172 100644
+--- a/runtime/src/lifecycle.c
++++ b/runtime/src/lifecycle.c
+@@ -26,8 +26,11 @@ unsigned s2a_unresolved_count(void);
+ // RewindBox guest (runtime/src/rb_guest.c, engine loaded by another app): the end of an orderly shutdown tells the host and parks the
+ //   calling thread instead of _exit. These weak defaults are S2Arm.app's behaviour, for builds without rb_guest.c (per-file unit tests)
+ __attribute__((weak)) void s2a_rb_guest_exit(int code, const char *why) { (void)why; _exit(code); }
++__attribute__((weak)) int s2a_rb_guest_on(void) { return 0; }
+ __attribute__((weak)) int s2a_rb_guest_session_over(void) { return 0; }
+ __attribute__((weak)) void s2a_rb_guest_terminating(int how) { (void)how; }
++__attribute__((weak)) int s2a_ap_session_stop(void) { return 0; }
++__attribute__((weak)) int nvn_be_present_shutdown(void) { return 0; }
+ // 收尾各阶段的累计耗时。1.5 秒兜底只会给出「超时」，不会说明停在哪一步；
+ // 每次收局都打一次这几行，真机上直接看出是哪一步越过了预算。
+ #define S2A_SHUTDOWN_STAGE(name, start) LOG("收局阶段 %s：累计 %.1f ms", (name), (double)(now_ns() - (start)) / 1e6)
+@@ -152,6 +155,15 @@ void s2a_host_shutdown(const char *why) {
+     S2A_SHUTDOWN_STAGE("停稳访存writer", t0);
+ #endif
+     s2a_cs_shutdown(why);
++#if !defined(__ANDROID__)
++    // RewindBox (patch 0396): in RewindBox guest mode, s2a_rb_guest_exit parks instead of _exit(0);
++    // stop the picture-stall watchdog and the Metal display link here so an orderly shutdown after
++    // a guest Break/abort cannot fire s2a-ap-stall 10 s later or keep [rb-link] ticking at 60 Hz.
++    if (s2a_rb_guest_on()) {
++        (void)s2a_ap_session_stop();
++        (void)nvn_be_present_shutdown();
++    }
++#endif
+     S2A_SHUTDOWN_STAGE("托管服务与显卡关停", t0);
+ #if defined(__ANDROID__)
+     // void 回调返回不代表托管清理成功；只能接受同一 session 的真实 Stopped ack。
+diff --git a/runtime/src/thread.c b/runtime/src/thread.c
+index 7cc07df51..21e10c174 100644
+--- a/runtime/src/thread.c
++++ b/runtime/src/thread.c
+@@ -3372,7 +3372,7 @@ static int svc_thread_impl(thr_t *me, int num, uint64_t *regs) {
+         //   on objects, not handles. A handle the game closes during the wait (a video decoder thread closing the event it waits on at the end of a video) leaves the
+         //   object alive and a later signal still wakes the wait. With 0157 closing a handle wakes its waiters, which then looked the handle up again, found it gone and
+         //   returned R_BAD_HANDLE (2001-0114: the game aborts). Threads are still looked up by handle; one closed meanwhile counts as never signaled
+-        event_t *pin[64] = {0}; int bad = 0;
++        event_t *pin[64] = {0}; int bad = 0, bad_i = -1; uint32_t bad_h = 0, bad_slot_kind = 0; uint16_t bad_slot_gen = 0;
+         for (int i = 0; i < n && !bad; i++) {
+             uint32_t handle = hs[i];
+             me->sync_handles[i] = handle; me->sync_objects[i] = 0;
+@@ -3380,7 +3380,11 @@ static int svc_thread_impl(thr_t *me, int num, uint64_t *regs) {
+             int ix = h_idx(handle); uint32_t kind = ix ? g_h[ix].kind : 0;
+             if (kind == S2A_OBJ_EVENT_R) { pin[i] = g_h[ix].obj; pin[i]->refs++; me->sync_objects[i] = (uintptr_t)pin[i]; }
+             else if (kind == S2A_OBJ_THREAD) me->sync_objects[i] = (uintptr_t)g_h[ix].obj;
+-            else bad = 1;
++            else {
++                bad = 1; bad_i = i; bad_h = handle;
++                unsigned raw_i = handle & 0x7fff;
++                if (raw_i > 0 && raw_i < MAX_H) { bad_slot_kind = g_h[raw_i].kind; bad_slot_gen = g_h[raw_i].gen; }
++            }
+         }
+         if (bad) r = R_BAD_HANDLE;
+         for (; !bad;) {
+@@ -3411,6 +3415,18 @@ static int svc_thread_impl(thr_t *me, int num, uint64_t *regs) {
+         }
+         for (int i = 0; i < n; i++) if (pin[i] && --pin[i]->refs == 0) { if (pin[i]->did) evmap_del(pin[i]); free(pin[i]); }   // the reference taken at entry (as close_handle)
+         me->wn = 0; pthread_mutex_unlock(&G);
++#ifndef S2A_UNIT_TEST
++        if (bad) {
++            static _Atomic int rb_bad_wait_n;
++            if (atomic_fetch_add_explicit(&rb_bad_wait_n, 1, memory_order_relaxed) < 8)
++                LOG("【黄】 svc 0x18 WaitSynchronization R_BAD_HANDLE: thread=%#x (id=%llu) idx=%d/%d handle=%#x (slot=%u gen=%u live_kind=%u live_gen=%u) pc=%#llx lr=%#llx",
++                    me->handle, (unsigned long long)me->id, bad_i, n, bad_h,
++                    bad_h & 0x7fffu, bad_h >> 15, bad_slot_kind, (unsigned)bad_slot_gen,
++                    (unsigned long long)me->svc_pc, (unsigned long long)regs[30]);
++        }
++#else
++        (void)bad_i; (void)bad_h; (void)bad_slot_kind; (void)bad_slot_gen;
++#endif
+         regs[0] = (uint64_t)r; regs[1] = idx >= 0 ? (uint64_t)idx : 0; return 1;
+     }
+     case 0x19: {  // CancelSynchronization(w0 线程)
