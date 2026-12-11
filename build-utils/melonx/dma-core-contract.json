@@ -1443,7 +1443,7 @@
     "build-utils/melonx/adapt_pool_restore_set2_cap_vb_elision_and_tex_fastpath.py": "0f226c97c871fd010f6ca4ce30be065ecffc85a9b590aa790123a7b4a2f1d262",
     "build-utils/melonx/adapt_nan_scrub_r11g11b10_isnan_ftz_set2_compact_and_hotpaths.py": "8d3367d0230755a7ff1b30f2934c81e78f1f34e78ac1da14fde834e23a36eab9",
     "build-utils/melonx/adapt_epoch_single_barrier_layout_ids_vb_delta_and_trim_hotpaths.py": "0bf5ae054ee8455a33e712bca6f83db368c87e92f85c1d1d2385726314716a41",
-    "build-utils/melonx/adapt_freeze_relief_async_checkpoint_memory_bounds_and_pacing.py": "e4052faec09f042b850119a65789aea0c9f61d4895dc6214bf98ad6cfa0bab5d"
+    "build-utils/melonx/adapt_freeze_relief_async_checkpoint_memory_bounds_and_pacing.py": "1d1c2fddae25ee3eaecdd00278dd3a8ad8f49403b5aaf099dc9b58315d0507c9"
   },
   "preparedMembers": {
     "src/ARMeilleure/Signal/NativeSignalHandlerGenerator.cs": "c839c73e2c9c7f505a02fe294d87f93452ec9631729dd6944806bb87ef4d2bcf",
@@ -1531,7 +1531,7 @@
     "src/Ryujinx.Graphics.Gpu/Image/Pool.cs": "d478af5fbcd80f75366beccdaaf12b4fc8ac5a23209504c575ba603d009643a8",
     "src/Ryujinx.Graphics.Gpu/Image/PoolCache.cs": "14a9ba9e3fbf6f9481c93db57a66f1976c8c3db00dbfe8221212d61a78140dfb",
     "src/Ryujinx.Graphics.Gpu/Image/Texture.cs": "ec2ce25d7b6ba325e9a96337445aa9b8ea3af875c28c4038b11d4ba63801bdad",
-    "src/Ryujinx.Graphics.Gpu/Image/TextureBindingsArrayCache.cs": "52ac1c4afc3d71323e5c745c1da29b8ce9065157159294e1436fb2e58b1ae29a",
+    "src/Ryujinx.Graphics.Gpu/Image/TextureBindingsArrayCache.cs": "a11c2df7272b2d766d2b347e5067acde86f7d9db1fbb0b509c9102d5472ef9e2",
     "src/Ryujinx.Graphics.Gpu/Image/TextureBindingsManager.cs": "837b2597518fe23777758e8a3ce2199db51c2429f6ca6451e1cd072a642e982b",
     "src/Ryujinx.Graphics.Gpu/Image/TextureCache.cs": "d6e8226a23035446af5c2a2234268a0105e173e57f4cbf752bbf027c888daebf",
     "src/Ryujinx.Graphics.Gpu/Image/TextureGroup.cs": "5b947f04057255a4b783695a2db2d52522e9979637ba90920103696fe3be966a",
@@ -1539,7 +1539,7 @@
     "src/Ryujinx.Graphics.Gpu/Image/TextureManager.cs": "d43ec3b806dcbe7d63679a56d09d3d72448485911d92f641225930c4100b72db",
     "src/Ryujinx.Graphics.Gpu/Image/TexturePool.cs": "8aecffd320338bed71f94089456947083467eb2e960d96e163a3f649f2ee946c",
     "src/Ryujinx.Graphics.Gpu/Memory/Buffer.cs": "08fc5107cc2aadf1e4bd1e42030d2a8d150cc2d54a74b698725681e040ac04d4",
-    "src/Ryujinx.Graphics.Gpu/Memory/BufferCache.cs": "dc879a5deda55c3ed5f4974f57e6dadfb62bdd86729e324f1d68a273d764f0da",
+    "src/Ryujinx.Graphics.Gpu/Memory/BufferCache.cs": "d9faed2052b8f467cdf29575120226751c86d8ca26dda961be545c673623d23e",
     "src/Ryujinx.Graphics.Gpu/Memory/BufferManager.cs": "5a6bff2f231da4b4d9ddf4cd394890a3d5414da5d664628e87ff02ff28a13509",
     "src/Ryujinx.Graphics.Gpu/Memory/BufferMigration.cs": "ec0ed0907b4b9af9edcf8cf767ade285ffd8267b3e4e630792ec391cac941b4d",
     "src/Ryujinx.Graphics.Gpu/Memory/BufferModifiedRangeList.cs": "96022ab53d5caff08fbc3b836e7cc92b52d10d2fbaa6a7e50cb80765ab09cef4",
@@ -8372,7 +8372,7 @@
     "build-utils/melonx/adapt_pool_restore_set2_cap_vb_elision_and_tex_fastpath.py": "0f226c97c871fd010f6ca4ce30be065ecffc85a9b590aa790123a7b4a2f1d262",
     "build-utils/melonx/adapt_nan_scrub_r11g11b10_isnan_ftz_set2_compact_and_hotpaths.py": "8d3367d0230755a7ff1b30f2934c81e78f1f34e78ac1da14fde834e23a36eab9",
     "build-utils/melonx/adapt_epoch_single_barrier_layout_ids_vb_delta_and_trim_hotpaths.py": "0bf5ae054ee8455a33e712bca6f83db368c87e92f85c1d1d2385726314716a41",
-    "build-utils/melonx/adapt_freeze_relief_async_checkpoint_memory_bounds_and_pacing.py": "e4052faec09f042b850119a65789aea0c9f61d4895dc6214bf98ad6cfa0bab5d"
+    "build-utils/melonx/adapt_freeze_relief_async_checkpoint_memory_bounds_and_pacing.py": "1d1c2fddae25ee3eaecdd00278dd3a8ad8f49403b5aaf099dc9b58315d0507c9"
   },
   "freshAppleGates": 132,
   "reusedAppleGates": 14,
