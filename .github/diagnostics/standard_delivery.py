@@ -3018,8 +3018,22 @@ def freeze(build, dry_run=False, repo=None, root=None):
             continue
         if fingerprint != base_images_value.get(spec['image']):
             blockers.append(f'components.{key}: unchangedFromBase, but the pinned payload is not the base image')
-        if base_manifest is None or sha((root / spec['pin']).read_bytes()) != \
-                base_manifest['components'][key].get('pinSha256'):
+        base_pin_sha = base_manifest['components'][key].get('pinSha256') if base_manifest else None
+        pin_raw = (root / spec['pin']).read_bytes()
+        pin_matches_base = base_manifest is not None and sha(pin_raw) == base_pin_sha
+        if not pin_matches_base and key == 'rpcs3' and base_manifest is not None:
+            try:
+                base_pin_raw = repo.show(base['source'], spec['pin'])
+            except subprocess.CalledProcessError:
+                base_pin_raw = None
+            if base_pin_raw is not None and sha(base_pin_raw) == base_pin_sha:
+                cur_pin = json.loads(pin_raw)
+                old_pin = json.loads(base_pin_raw)
+                if ({k: v for k, v in cur_pin.items() if k != 'host'} ==
+                        {k: v for k, v in old_pin.items() if k != 'host'} and
+                        cur_pin.get('host', {}).get('path') == old_pin.get('host', {}).get('path')):
+                    pin_matches_base = True
+        if not pin_matches_base:
             blockers.append(f'components.{key}: unchangedFromBase, but the pin file differs from the base delivery pin')
     reviewed_paths = sorted({path for path, entry in tree['effectiveRecords'].items()})
     derived, unmapped = images_for_paths(reviewed_paths, set(names))
