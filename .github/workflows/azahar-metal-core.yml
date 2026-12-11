@@ -302,7 +302,7 @@ jobs:
             PinnedEngineDownload PinnedEngineEmbed PinnedEngineSchema \
             PinnedEngineWorkflow Workflow ManifestSchema
           python3 -B test/ipa_build_cache_test.py
-          python3 -B test/ipa_identity_engines_test.py
+          python3 -B test/ipa_identity_engines_test.py IdentityEngines VersionStep
           python3 -B test/s2arm_validator_test.py
           python3 -B test/s2arm_version_check_test.py
           python3 -B test/legal_modifications_notice_test.py
