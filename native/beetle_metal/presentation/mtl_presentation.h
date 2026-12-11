@@ -1,0 +1,133 @@
+// Copyright 2026 RewindBox
+// Licensed under GPLv3 or any later version.
+//
+// Native Metal 3.0 Presentation, Post-Processing (FSR1 MIT, CAS, FXAA, SMAA MIT,
+// Anime4K, CRT, Bloom, Full Color Grading, HDR/EDR), MetalFX Spatial,
+// NeoSlangRenderer hook, and opt-in iOS 26 Frame Interpolation (MTLFX / VideoToolbox).
+
+#ifndef BEETLE_METAL_PRESENTATION_H
+#define BEETLE_METAL_PRESENTATION_H
+
+#import <Foundation/Foundation.h>
+#import <Metal/Metal.h>
+#import <QuartzCore/CAMetalLayer.h>
+
+#include <cstdint>
+#include "BeetleMetalCoreABI.h"
+
+namespace BeetleMetal {
+
+struct PresentFrameInput {
+    id<MTLTexture> sourceTexture = nil;
+    uint32_t srcWidth = 0;
+    uint32_t srcHeight = 0;
+    float contentAspect = 4.0f / 3.0f;
+    bool isDuplicateFrame = false;
+    bool is24bppFmv = false;
+    bool isPal = false;
+    bool isInterlaced = false;
+    uint32_t frameIndex = 0;
+};
+
+struct PresentStats {
+    bool metalfxSpatialActive = false;
+    bool fiActive = false;
+    bool hdrActive = false;
+    uint32_t outputWidth = 0;
+    uint32_t outputHeight = 0;
+    bool emittedInterpolatedFrame = false;
+    char fiStatus[64] = {0};
+};
+
+class MetalPresenter {
+public:
+    MetalPresenter(id<MTLDevice> device, id<MTLLibrary> library, id<MTLBinaryArchive> archive);
+    ~MetalPresenter();
+
+    void SetMainLayer(CAMetalLayer* layer, uint32_t width, uint32_t height);
+    void SetExternalLayer(CAMetalLayer* layer);
+    void SetSlangHook(NeoBeetleMetalSlangHookFn fn, void* userData);
+    void ApplyConfig(const NeoBeetleMetalGraphicsConfig& cfg);
+    void EvictTransientTargets();
+
+    // Encodes post-processing, optional MetalFX Spatial, optional SMAA, optional
+    // NeoSlangRenderer hook, optional bloom, color grading + HDR, and presents to
+    // main (and optional AirPlay) CAMetalLayer.
+    void Present(id<MTLCommandBuffer> cmd,
+                 id<MTLCommandQueue> queue,
+                 const PresentFrameInput& input,
+                 double lastGpuMs,
+                 PresentStats& outStats);
+
+    // Copy last presented image into CPU RGBA8 buffer for screenshots
+    int CaptureLastRGBA(id<MTLCommandQueue> queue, uint8_t** outRgba, uint32_t* outW, uint32_t* outH);
+
+private:
+    id<MTLRenderPipelineState> BuildPostPSO(NSString* vertName,
+                                            NSString* fragName,
+                                            MTLPixelFormat fmt);
+    void EnsureSmaaLuts();
+    void EnsureIntermediateTargets(uint32_t w, uint32_t h, MTLPixelFormat fmt, bool needSmaa, bool needBloom);
+    void EnsureMetalFXSpatial(uint32_t inW, uint32_t inH, uint32_t outW, uint32_t outH, MTLPixelFormat fmt);
+    void ConfigureLayerPixelFormat(CAMetalLayer* layer, bool wantHdr);
+    void ComputeViewportRect(uint32_t drawW, uint32_t drawH, float contentAspect, float outRect[4]) const;
+    void TryEmitInterpolatedFrame(id<MTLCommandQueue> queue,
+                                  id<MTLTexture> prevTex,
+                                  id<MTLTexture> curTex,
+                                  const PresentFrameInput& input,
+                                  double lastGpuMs,
+                                  PresentStats& stats);
+
+    id<MTLDevice> device_ = nil;
+    id<MTLLibrary> library_ = nil;
+    id<MTLBinaryArchive> archive_ = nil;
+
+    CAMetalLayer* mainLayer_ = nil;
+    CAMetalLayer* externalLayer_ = nil;
+    uint32_t surfaceW_ = 1;
+    uint32_t surfaceH_ = 1;
+
+    NeoBeetleMetalGraphicsConfig cfg_{};
+    NeoBeetleMetalSlangHookFn slangHook_ = nullptr;
+    void* slangUserData_ = nullptr;
+
+    // Post-processing PSOs (cached for both RGBA8Unorm and RGBA16Float)
+    NSMutableDictionary<NSString*, id<MTLRenderPipelineState>>* psoCache_ = nil;
+    id<MTLComputePipelineState> frameDiffComp_ = nil;
+
+    // Official MIT SMAA lookup tables (AreaTex 160x560 RG8, SearchTex 64x16 R8)
+    id<MTLTexture> smaaAreaTex_ = nil;
+    id<MTLTexture> smaaSearchTex_ = nil;
+
+    // Reusable intermediate render targets (zero per-frame heap alloc!)
+    id<MTLTexture> pingTex_ = nil;
+    id<MTLTexture> pongTex_ = nil;
+    id<MTLTexture> smaaEdgeTex_ = nil;
+    id<MTLTexture> smaaWeightTex_ = nil;
+    id<MTLTexture> bloomA_ = nil;
+    id<MTLTexture> bloomB_ = nil;
+    id<MTLTexture> lastPresentedTex_ = nil;
+    id<MTLTexture> prevNativeTex_ = nil;
+    id<MTLBuffer>  sadScratchBuf_ = nil;
+    uint32_t cachedW_ = 0;
+    uint32_t cachedH_ = 0;
+    MTLPixelFormat cachedFmt_ = MTLPixelFormatInvalid;
+
+    // MetalFX Spatial Scaler (iOS 16+) — stored as id to stay clean across SDK headers
+    id metalfxSpatial_ = nil;
+    uint32_t mfxInW_ = 0, mfxInH_ = 0, mfxOutW_ = 0, mfxOutH_ = 0;
+    MTLPixelFormat mfxFmt_ = MTLPixelFormatInvalid;
+
+    // Opt-in iOS 26 Frame Interpolation runtime handles (dynamically resolved)
+    id vtProcessor_ = nil;
+    id mfxInterpolator_ = nil;
+    bool fiProbed_ = false;
+    bool fiMetalFXAvailable_ = false;
+    bool fiVideoToolboxAvailable_ = false;
+    uint32_t lastSadValue_ = 0;
+    bool hasPrevFrame_ = false;
+};
+
+} // namespace BeetleMetal
+
+#endif // BEETLE_METAL_PRESENTATION_H

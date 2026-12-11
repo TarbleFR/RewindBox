@@ -99,6 +99,13 @@ class LegalCreditsDialog {
       'assets/legal/azahar_metal/LICENSE.txt',
     ),
     _LegalEntry(
+      'Beetle Metal Native Core (PlayStation)',
+      'Mednafen / Beetle PSX, Lightrec, GNU Lightning, SMAA (MIT), AMD FSR 1 (MIT), and RewindBox Metal backend',
+      'GPL-3.0-or-later',
+      'https://github.com/libretro/beetle-psx-libretro',
+      'assets/legal/beetle_metal/LICENSE.txt',
+    ),
+    _LegalEntry(
       'RewindBox modifications to the engines',
       'TarbleFR; changes made from August 2026',
       'Notice of modified engines, revisions and change locations',

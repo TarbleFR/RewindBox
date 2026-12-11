@@ -1,0 +1,911 @@
+// Copyright 2026 RewindBox
+// Licensed under GPLv3 or any later version.
+//
+// Host bridge plugin for BeetleMetalCore.framework (Standalone Native Apple Metal PS1 Engine).
+// Features:
+//   - Lazy dlopen loader for Frameworks/BeetleMetalCore.framework (single C ABI symbol)
+//   - 16 MiB dual-mapped W^X Lightrec JIT via LibretroJITHelper.appex (+ interpreter fallback)
+//   - Full-screen PlayStation iOS ViewController with DualShock touch overlay, MFi/GCController,
+//     CoreHaptics rumble, AirPlay external display, memory-pressure forwarding, and NeoSlangRenderer
+//     Libretro Slang shader hook on Metal
+//   - Live performance HUD showing STRICTLY SEPARATE Native FPS, Presented FPS, Dup, Interp,
+//     p95, CPU/GPU ms, RAM, Thermal, JIT, and internal resolution
+//   - Quick pause menu (Savestates, Multidisc M3U swap, Live Resolution/Filters/SMAA/HDR/Color,
+//     HD texture reload, Reset, Quit)
+//   - Offline Upscale Studio endpoints (MetalFX Spatial + Core ML .mlmodel/.mlmodelc/.mlpackage)
+
+#import "BeetleMetalInternalBridgePlugin.h"
+#import "BeetleMetalCoreABI.h"
+#import "BeetleMetalJitArena.h"
+#import "BeetleMetalJitSession.h"
+#import "BeetleMetalUpscaleStudio.h"
+
+#import <AVFoundation/AVFoundation.h>
+#import <CoreHaptics/CoreHaptics.h>
+#import <GameController/GameController.h>
+#import <Metal/Metal.h>
+#import <QuartzCore/CAMetalLayer.h>
+#import <UIKit/UIKit.h>
+
+#if __has_include(<neo_shader_kit/NeoSlangRenderer.h>)
+#import <neo_shader_kit/NeoSlangRenderer.h>
+#define RB_BEETLE_METAL_HAVE_SLANG 1
+#else
+#define RB_BEETLE_METAL_HAVE_SLANG 0
+#endif
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <dlfcn.h>
+
+// ============================================================================
+// Lazy Framework Loader
+// ============================================================================
+
+static void* gBmCoreHandle = nullptr;
+static const NeoBeetleMetalAPI* gBmCoreAPI = nullptr;
+static NSString* gBmCoreLoadError = nil;
+
+static NSString* BeetleMetalFrameworkPath(void) {
+    NSString* frameworks = NSBundle.mainBundle.privateFrameworksPath;
+    if (frameworks.length == 0) return nil;
+    return [frameworks stringByAppendingPathComponent:
+                           @"BeetleMetalCore.framework/BeetleMetalCore"];
+}
+
+static BOOL BeetleMetalLoadCore(NSString* _Nullable* outError) {
+    if (gBmCoreAPI) return YES;
+    NSString* path = BeetleMetalFrameworkPath();
+    if (path.length == 0 || ![NSFileManager.defaultManager isReadableFileAtPath:path]) {
+        gBmCoreLoadError = @"BeetleMetalCore.framework is not bundled in this build.";
+        if (outError) *outError = gBmCoreLoadError;
+        return NO;
+    }
+    gBmCoreHandle = dlopen(path.fileSystemRepresentation, RTLD_NOW | RTLD_LOCAL);
+    if (!gBmCoreHandle) {
+        const char* err = dlerror();
+        gBmCoreLoadError = [NSString stringWithFormat:@"dlopen failed: %s", err ? err : "unknown"];
+        if (outError) *outError = gBmCoreLoadError;
+        return NO;
+    }
+    auto get_api = reinterpret_cast<NeoBeetleMetalGetAPIFn>(
+        dlsym(gBmCoreHandle, NEO_BEETLE_METAL_GET_API_SYMBOL));
+    if (!get_api) {
+        gBmCoreLoadError = @"Missing NeoBeetleMetal_GetAPI symbol.";
+        if (outError) *outError = gBmCoreLoadError;
+        return NO;
+    }
+    const NeoBeetleMetalAPI* api = get_api(NEO_BEETLE_METAL_ABI_VERSION);
+    if (!api || api->version != NEO_BEETLE_METAL_ABI_VERSION ||
+        api->size < sizeof(NeoBeetleMetalAPI)) {
+        gBmCoreLoadError = @"BeetleMetalCore ABI version mismatch.";
+        if (outError) *outError = gBmCoreLoadError;
+        return NO;
+    }
+    gBmCoreAPI = api;
+    return YES;
+}
+
+static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
+    NeoBeetleMetalGraphicsConfig c{};
+    c.struct_size = sizeof(c);
+    auto u32 = [&](NSString* k, uint32_t def) -> uint32_t {
+        id v = dict[k];
+        return [v isKindOfClass:NSNumber.class] ? [v unsignedIntValue] : def;
+    };
+    auto u8 = [&](NSString* k, uint8_t def) -> uint8_t {
+        id v = dict[k];
+        return [v isKindOfClass:NSNumber.class] ? ([v boolValue] ? 1 : 0) : def;
+    };
+    auto flt = [&](NSString* k, float def) -> float {
+        id v = dict[k];
+        return [v isKindOfClass:NSNumber.class] ? [v floatValue] : def;
+    };
+
+    c.renderer_mode          = u32(@"rendererMode", NEO_PS1_RENDERER_METAL);
+    c.resolution_scale_x100  = u32(@"resolutionScaleX100", 400);
+    c.dither_mode            = u32(@"ditherMode", NEO_PS1_DITHER_NATIVE);
+    c.deinterlace_mode       = u32(@"deinterlaceMode", 0);
+    c.crop_overscan          = u32(@"cropOverscan", 2);
+    c.aspect_mode            = u32(@"aspectMode", NEO_PS1_ASPECT_AUTO_4_3);
+    c.widescreen_hack        = u8(@"widescreenHack", 0);
+    c.mdec_yuv_filter        = u8(@"mdecYuvFilter", 1);
+    c.adaptive_smoothing     = u8(@"adaptiveSmoothing", 0);
+    c.memoryless_depth       = u8(@"memorylessDepth", 1);
+
+    c.pgxp_mode              = u32(@"pgxpMode", NEO_PS1_PGXP_MEMORY);
+    c.pgxp_vertex_cache      = u8(@"pgxpVertexCache", 0);
+    c.pgxp_perspective_tex   = u8(@"pgxpPerspectiveTex", 1);
+    c.pgxp_depth_buffer      = u8(@"pgxpDepthBuffer", 0);
+    c.async_pso              = u8(@"asyncPso", 1);
+
+    c.texture_filter         = u32(@"textureFilter", NEO_PS1_TEXFILTER_NEAREST);
+    c.post_filter            = u32(@"postFilter", NEO_PS1_POST_NONE);
+    c.sharpness              = flt(@"sharpness", 0.25f);
+
+    c.smaa_preset            = u32(@"smaaPreset", NEO_PS1_SMAA_OFF);
+    c.smaa_pixel_art_preserve= u8(@"smaaPixelArtPreserve", 1);
+    c.smaa_adaptive_threshold= u8(@"smaaAdaptiveThreshold", 1);
+    c.smaa_linear_space      = u8(@"smaaLinearSpace", 0);
+    c.smaa_edge_threshold    = flt(@"smaaEdgeThreshold", 0.10f);
+
+    c.metalfx_spatial        = u8(@"metalfxSpatial", 0);
+    c.frame_interp_mode      = (uint8_t)u32(@"frameInterpMode", NEO_PS1_FI_OFF);
+    c.frame_interp_target_hz = (uint8_t)u32(@"frameInterpTargetHz", 60);
+    c.hdr_enabled            = u8(@"hdrEnabled", 0);
+    c.hdr_peak_nits          = flt(@"hdrPeakNits", 1000.0f);
+    c.hdr_paper_white_nits   = flt(@"hdrPaperWhiteNits", 200.0f);
+
+    c.saturation             = flt(@"saturation", 1.0f);
+    c.brightness             = flt(@"brightness", 0.0f);
+    c.contrast               = flt(@"contrast", 1.0f);
+    c.vibrance               = flt(@"vibrance", 0.0f);
+    c.exposure               = flt(@"exposure", 0.0f);
+    c.gamma                  = flt(@"gamma", 1.0f);
+    c.color_temperature      = flt(@"colorTemperature", 0.0f);
+    c.bloom_intensity        = flt(@"bloomIntensity", 0.0f);
+    c.bloom_radius           = flt(@"bloomRadius", 1.5f);
+    c.vignette_intensity     = flt(@"vignetteIntensity", 0.0f);
+    c.vignette_radius        = flt(@"vignetteRadius", 0.75f);
+    c.shadow_lift            = flt(@"shadowLift", 0.0f);
+    c.highlight_rolloff      = flt(@"highlightRolloff", 0.0f);
+
+    c.hd_textures_enabled    = u8(@"hdTexturesEnabled", 1);
+    c.hd_dump_enabled        = u8(@"hdDumpEnabled", 0);
+    c.hd_dump_pages          = u8(@"hdDumpPages", 0);
+    c.hd_replace_pages       = u8(@"hdReplacePages", 0);
+    c.hd_ram_budget_mb       = u32(@"hdRamBudgetMb", 512);
+    c.hd_vram_budget_mb      = u32(@"hdVramBudgetMb", 512);
+
+    c.cpu_overclock_pct      = u32(@"cpuOverclockPct", 100);
+    c.cd_speedup             = u32(@"cdSpeedup", 1);
+    c.gte_overclock          = u8(@"gteOverclock", 0);
+    c.skip_bios              = u8(@"skipBios", 0);
+    c.fast_pal               = u8(@"fastPal", 0);
+    c.enable_memcard1        = u8(@"enableMemcard1", 0);
+    c.multitap_p1            = u8(@"multitapP1", 0);
+    c.multitap_p2            = u8(@"multitapP2", 0);
+    c.show_hud               = u8(@"showHud", 1);
+    return c;
+}
+
+// ============================================================================
+// PlayStation DualShock Touch Overlay
+// ============================================================================
+
+@interface RBBeetleMetalOverlayView : UIView
+@property(nonatomic, copy) void (^onButtonMaskChanged)(uint32_t mask);
+@property(nonatomic, copy) void (^onLeftStickChanged)(float x, float y);
+@property(nonatomic, copy) void (^onMenuPressed)(void);
+@property(nonatomic, assign) BOOL controlsHidden;
+@end
+
+@implementation RBBeetleMetalOverlayView {
+    NSMutableArray<UIView*>* _controlViews;
+    NSMutableDictionary<NSValue*, NSNumber*>* _buttonMasks;
+    UIView* _stickBase;
+    UIView* _stickThumb;
+    UITouch* _stickTouch;
+    uint32_t _touchButtons;
+    UIButton* _menuBtn;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (!self) return nil;
+    self.backgroundColor = [UIColor clearColor];
+    self.multipleTouchEnabled = YES;
+    _controlViews = [NSMutableArray array];
+    _buttonMasks = [NSMutableDictionary dictionary];
+
+    _menuBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    [_menuBtn setTitle:@"PS1 Metal" forState:UIControlStateNormal];
+    _menuBtn.titleLabel.font = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightSemibold];
+    [_menuBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    _menuBtn.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.55];
+    _menuBtn.layer.cornerRadius = 12;
+    _menuBtn.layer.borderColor = [[UIColor whiteColor] colorWithAlphaComponent:0.25].CGColor;
+    _menuBtn.layer.borderWidth = 1;
+    [_menuBtn addTarget:self action:@selector(menuTap) forControlEvents:UIControlEventTouchUpInside];
+    [self addSubview:_menuBtn];
+
+    _stickBase = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 106, 106)];
+    _stickBase.backgroundColor = [[UIColor whiteColor] colorWithAlphaComponent:0.12];
+    _stickBase.layer.cornerRadius = 53;
+    _stickBase.layer.borderWidth = 1.5;
+    _stickBase.layer.borderColor = [[UIColor whiteColor] colorWithAlphaComponent:0.28].CGColor;
+    _stickBase.userInteractionEnabled = NO;
+    _stickThumb = [[UIView alloc] initWithFrame:CGRectMake(31, 31, 44, 44)];
+    _stickThumb.backgroundColor = [[UIColor whiteColor] colorWithAlphaComponent:0.32];
+    _stickThumb.layer.cornerRadius = 22;
+    [_stickBase addSubview:_stickThumb];
+    [self addSubview:_stickBase];
+    [_controlViews addObject:_stickBase];
+
+    auto addPad = ^(NSString* title, uint32_t bit, CGFloat radius) {
+        UILabel* lbl = [[UILabel alloc] initWithFrame:CGRectZero];
+        lbl.text = title;
+        lbl.textAlignment = NSTextAlignmentCenter;
+        lbl.textColor = [[UIColor whiteColor] colorWithAlphaComponent:0.88];
+        lbl.font = [UIFont systemFontOfSize:14 weight:UIFontWeightBold];
+        lbl.backgroundColor = [[UIColor whiteColor] colorWithAlphaComponent:0.16];
+        lbl.layer.cornerRadius = radius;
+        lbl.layer.masksToBounds = YES;
+        lbl.layer.borderWidth = 1;
+        lbl.layer.borderColor = [[UIColor whiteColor] colorWithAlphaComponent:0.28].CGColor;
+        lbl.userInteractionEnabled = NO;
+        [self addSubview:lbl];
+        [self->_controlViews addObject:lbl];
+        self->_buttonMasks[[NSValue valueWithNonretainedObject:lbl]] = @(bit);
+    };
+
+    addPad(@"✕", NEO_PS1_BTN_CROSS, 24);
+    addPad(@"○", NEO_PS1_BTN_CIRCLE, 24);
+    addPad(@"△", NEO_PS1_BTN_TRIANGLE, 24);
+    addPad(@"□", NEO_PS1_BTN_SQUARE, 24);
+    addPad(@"▲", NEO_PS1_BTN_UP, 14);
+    addPad(@"▼", NEO_PS1_BTN_DOWN, 14);
+    addPad(@"◀", NEO_PS1_BTN_LEFT, 14);
+    addPad(@"▶", NEO_PS1_BTN_RIGHT, 14);
+    addPad(@"L1", NEO_PS1_BTN_L1, 14);
+    addPad(@"R1", NEO_PS1_BTN_R1, 14);
+    addPad(@"L2", NEO_PS1_BTN_L2, 12);
+    addPad(@"R2", NEO_PS1_BTN_R2, 12);
+    addPad(@"SEL", NEO_PS1_BTN_SELECT, 11);
+    addPad(@"STA", NEO_PS1_BTN_START, 11);
+    return self;
+}
+
+- (void)menuTap { if (self.onMenuPressed) self.onMenuPressed(); }
+
+- (void)setControlsHidden:(BOOL)controlsHidden {
+    _controlsHidden = controlsHidden;
+    for (UIView* v in _controlViews) v.hidden = controlsHidden;
+}
+
+- (UIView*)viewForBit:(uint32_t)bit {
+    for (NSValue* key in _buttonMasks) {
+        if (_buttonMasks[key].unsignedIntValue == bit) return (UIView*)key.nonretainedObjectValue;
+    }
+    return nil;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    const UIEdgeInsets safe = self.safeAreaInsets;
+    const CGFloat w = self.bounds.size.width;
+    const CGFloat h = self.bounds.size.height;
+    const BOOL landscape = (w > h);
+
+    _menuBtn.frame = CGRectMake(safe.left + 12, safe.top + 8, 86, 26);
+
+    const CGFloat baseY = h - safe.bottom - (landscape ? 156 : 196);
+    const CGFloat leftX = safe.left + 20;
+    const CGFloat rightX = w - safe.right - 20;
+
+    _stickBase.frame = CGRectMake(leftX, baseY, 106, 106);
+    if (!_stickTouch) _stickThumb.center = CGPointMake(53, 53);
+
+    const CGFloat dpCx = landscape ? (leftX + 156) : (leftX + 53);
+    const CGFloat dpCy = landscape ? (baseY + 72) : (baseY - 62);
+    [self viewForBit:NEO_PS1_BTN_UP].frame    = CGRectMake(dpCx - 16, dpCy - 46, 32, 32);
+    [self viewForBit:NEO_PS1_BTN_DOWN].frame  = CGRectMake(dpCx - 16, dpCy + 14, 32, 32);
+    [self viewForBit:NEO_PS1_BTN_LEFT].frame  = CGRectMake(dpCx - 46, dpCy - 16, 32, 32);
+    [self viewForBit:NEO_PS1_BTN_RIGHT].frame = CGRectMake(dpCx + 14, dpCy - 16, 32, 32);
+
+    const CGFloat abCx = rightX - 64;
+    const CGFloat abCy = baseY + 53;
+    [self viewForBit:NEO_PS1_BTN_CIRCLE].frame   = CGRectMake(abCx + 24, abCy - 24, 48, 48);
+    [self viewForBit:NEO_PS1_BTN_CROSS].frame    = CGRectMake(abCx - 24, abCy + 24, 48, 48);
+    [self viewForBit:NEO_PS1_BTN_TRIANGLE].frame = CGRectMake(abCx - 24, abCy - 72, 48, 48);
+    [self viewForBit:NEO_PS1_BTN_SQUARE].frame   = CGRectMake(abCx - 72, abCy - 24, 48, 48);
+
+    const CGFloat shY = safe.top + 44;
+    [self viewForBit:NEO_PS1_BTN_L1].frame = CGRectMake(leftX, shY, 64, 32);
+    [self viewForBit:NEO_PS1_BTN_L2].frame = CGRectMake(leftX + 72, shY, 48, 28);
+    [self viewForBit:NEO_PS1_BTN_R1].frame = CGRectMake(rightX - 64, shY, 64, 32);
+    [self viewForBit:NEO_PS1_BTN_R2].frame = CGRectMake(rightX - 120, shY, 48, 28);
+
+    const CGFloat ssY = h - safe.bottom - 34;
+    [self viewForBit:NEO_PS1_BTN_SELECT].frame = CGRectMake(w * 0.5 - 64, ssY, 54, 24);
+    [self viewForBit:NEO_PS1_BTN_START].frame  = CGRectMake(w * 0.5 + 10, ssY, 54, 24);
+}
+
+- (UIView*)hitTest:(CGPoint)point withEvent:(UIEvent*)event {
+    if (CGRectContainsPoint(_menuBtn.frame, point)) return _menuBtn;
+    if (self.controlsHidden) return nil;
+    if (CGRectContainsPoint(CGRectInset(_stickBase.frame, -14, -14), point)) return self;
+    for (NSValue* key in _buttonMasks) {
+        UIView* v = (UIView*)key.nonretainedObjectValue;
+        if (!v.hidden && CGRectContainsPoint(CGRectInset(v.frame, -8, -8), point)) return self;
+    }
+    return nil;
+}
+
+- (void)recomputeTouches:(NSSet<UITouch*>*)allTouches {
+    uint32_t mask = 0;
+    BOOL stickActive = NO;
+    for (UITouch* t in allTouches) {
+        if (t.phase == UITouchPhaseEnded || t.phase == UITouchPhaseCancelled) {
+            if (t == _stickTouch) _stickTouch = nil;
+            continue;
+        }
+        const CGPoint pt = [t locationInView:self];
+        if (t == _stickTouch ||
+            (!_stickTouch && CGRectContainsPoint(CGRectInset(_stickBase.frame, -14, -14), pt))) {
+            _stickTouch = t;
+            stickActive = YES;
+            const CGPoint c = _stickBase.center;
+            CGFloat dx = pt.x - c.x, dy = pt.y - c.y;
+            const CGFloat r = 40.0;
+            const CGFloat dist = std::hypot(dx, dy);
+            if (dist > r) { dx *= (r / dist); dy *= (r / dist); }
+            _stickThumb.center = CGPointMake(53 + dx, 53 + dy);
+            if (self.onLeftStickChanged) self.onLeftStickChanged(float(dx / r), float(dy / r));
+            continue;
+        }
+        for (NSValue* key in _buttonMasks) {
+            UIView* v = (UIView*)key.nonretainedObjectValue;
+            if (!v.hidden && CGRectContainsPoint(CGRectInset(v.frame, -8, -8), pt)) {
+                mask |= _buttonMasks[key].unsignedIntValue;
+            }
+        }
+    }
+    if (!stickActive) {
+        _stickThumb.center = CGPointMake(53, 53);
+        if (self.onLeftStickChanged) self.onLeftStickChanged(0.0f, 0.0f);
+    }
+    if (mask != _touchButtons) {
+        _touchButtons = mask;
+        if (self.onButtonMaskChanged) self.onButtonMaskChanged(mask);
+    }
+}
+
+- (void)touchesBegan:(NSSet<UITouch*>*)t withEvent:(UIEvent*)e { [self recomputeTouches:e.allTouches]; }
+- (void)touchesMoved:(NSSet<UITouch*>*)t withEvent:(UIEvent*)e { [self recomputeTouches:e.allTouches]; }
+- (void)touchesEnded:(NSSet<UITouch*>*)t withEvent:(UIEvent*)e { [self recomputeTouches:e.allTouches]; }
+- (void)touchesCancelled:(NSSet<UITouch*>*)t withEvent:(UIEvent*)e { [self recomputeTouches:e.allTouches]; }
+
+@end
+
+// ============================================================================
+// Full-Screen PlayStation Metal Session ViewController
+// ============================================================================
+
+@interface RBBeetleMetalSessionViewController : UIViewController
+@property(nonatomic, assign) const NeoBeetleMetalAPI* api;
+@property(nonatomic, assign) NeoBeetleMetalInstance* instance;
+@property(nonatomic, copy) NSString* statesDir;
+@property(nonatomic, copy) NSString* gameStem;
+@property(nonatomic, assign) NeoBeetleMetalGraphicsConfig graphicsConfig;
+@property(nonatomic, copy) void (^onSessionEnded)(void);
+- (void)applyLiveGraphicsConfig:(NeoBeetleMetalGraphicsConfig)cfg;
+- (void)stopAndDismiss;
+@end
+
+@implementation RBBeetleMetalSessionViewController {
+    UIView* _renderView;
+    RBBeetleMetalOverlayView* _overlay;
+    UILabel* _hudLabel;
+    NSTimer* _hudTimer;
+    uint32_t _touchButtons;
+    uint32_t _padButtons;
+    float _touchLx, _touchLy;
+    float _padLx, _padLy, _padRx, _padRy;
+    CHHapticEngine* _hapticEngine;
+#if RB_BEETLE_METAL_HAVE_SLANG
+    NeoSlangChain* _slangChain;
+#endif
+}
+
+- (BOOL)prefersStatusBarHidden { return YES; }
+- (BOOL)prefersHomeIndicatorAutoHidden { return YES; }
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = [UIColor blackColor];
+
+    void* rvPtr = self.api->create_render_view(self.instance,
+                                               (float)self.view.bounds.size.width,
+                                               (float)self.view.bounds.size.height);
+    _renderView = (__bridge UIView*)rvPtr;
+    if (_renderView) {
+        _renderView.frame = self.view.bounds;
+        _renderView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [self.view addSubview:_renderView];
+    }
+
+    _overlay = [[RBBeetleMetalOverlayView alloc] initWithFrame:self.view.bounds];
+    _overlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    __weak typeof(self) weakSelf = self;
+    _overlay.onButtonMaskChanged = ^(uint32_t mask) {
+        typeof(self) s = weakSelf;
+        if (s) { s->_touchButtons = mask; [s pushInput]; }
+    };
+    _overlay.onLeftStickChanged = ^(float x, float y) {
+        typeof(self) s = weakSelf;
+        if (s) { s->_touchLx = x; s->_touchLy = y; [s pushInput]; }
+    };
+    _overlay.onMenuPressed = ^{ [weakSelf openQuickMenu]; };
+    [self.view addSubview:_overlay];
+
+    // Live Performance HUD (strictly distinguishes Native FPS, Presented FPS, Dup, Interp)
+    _hudLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    _hudLabel.font = [UIFont monospacedSystemFontOfSize:10.5 weight:UIFontWeightMedium];
+    _hudLabel.textColor = [UIColor colorWithRed:0.85 green:1.0 blue:0.85 alpha:0.95];
+    _hudLabel.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.58];
+    _hudLabel.layer.cornerRadius = 6;
+    _hudLabel.layer.masksToBounds = YES;
+    _hudLabel.numberOfLines = 2;
+    _hudLabel.hidden = (self.graphicsConfig.show_hud == 0);
+    [self.view addSubview:_hudLabel];
+
+    [self setupControllers];
+    [self setupHaptics];
+
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(onMemoryWarning)
+                                                 name:UIApplicationDidReceiveMemoryWarningNotification
+                                               object:nil];
+
+    _hudTimer = [NSTimer scheduledTimerWithTimeInterval:0.5
+                                                 target:self
+                                               selector:@selector(refreshHud)
+                                               userInfo:nil
+                                                repeats:YES];
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    const UIEdgeInsets safe = self.view.safeAreaInsets;
+    _hudLabel.frame = CGRectMake(safe.left + 106, safe.top + 8,
+                                 std::max<CGFloat>(160.0, self.view.bounds.size.width - safe.left - safe.right - 118),
+                                 32);
+}
+
+- (void)onMemoryWarning {
+    if (self.api && self.instance) {
+        self.api->notify_memory_pressure(self.instance, 2);
+    }
+}
+
+- (void)applyLiveGraphicsConfig:(NeoBeetleMetalGraphicsConfig)cfg {
+    self.graphicsConfig = cfg;
+    _hudLabel.hidden = (cfg.show_hud == 0);
+    if (self.api && self.instance) {
+        self.api->update_graphics_config(self.instance, &cfg);
+    }
+}
+
+- (void)setupHaptics {
+    if (!CHHapticEngine.capabilitiesForHardware.supportsHaptics) return;
+    _hapticEngine = [[CHHapticEngine alloc] initAndReturnError:nil];
+    [_hapticEngine startAndReturnError:nil];
+    if (self.api && self.instance) {
+        self.api->set_rumble_callback(self.instance, [](void* ud, uint32_t port, uint16_t strong, uint16_t weak) {
+            if (port != 0 || (strong == 0 && weak == 0)) return;
+            RBBeetleMetalSessionViewController* vc = (__bridge RBBeetleMetalSessionViewController*)ud;
+            if (!vc || !vc->_hapticEngine) return;
+            float intensity = std::min(1.0f, float(std::max(strong, weak)) / 65535.0f);
+            CHHapticEventParameter* pInt = [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticIntensity value:intensity];
+            CHHapticEventParameter* pShp = [[CHHapticEventParameter alloc] initWithParameterID:CHHapticEventParameterIDHapticSharpness value:0.4f];
+            CHHapticEvent* ev = [[CHHapticEvent alloc] initWithEventType:CHHapticEventTypeHapticTransient parameters:@[pInt, pShp] relativeTime:0];
+            CHHapticPattern* pat = [[CHHapticPattern alloc] initWithEvents:@[ev] parameters:@[] error:nil];
+            id<CHHapticPatternPlayer> pl = [vc->_hapticEngine createPlayerWithPattern:pat error:nil];
+            [pl startAtTime:CHHapticTimeImmediate error:nil];
+        }, (__bridge void*)self);
+    }
+}
+
+- (void)setupControllers {
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(controllersChanged)
+                                                 name:GCControllerDidConnectNotification object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(controllersChanged)
+                                                 name:GCControllerDidDisconnectNotification object:nil];
+    [self controllersChanged];
+}
+
+- (void)controllersChanged {
+    NSArray<GCController*>* pads = GCController.controllers;
+    _overlay.controlsHidden = (pads.count > 0);
+    __weak typeof(self) weakSelf = self;
+    for (GCController* ctrl in pads) {
+        GCExtendedGamepad* gp = ctrl.extendedGamepad;
+        if (!gp) continue;
+        gp.valueChangedHandler = ^(GCExtendedGamepad* g, GCControllerElement*) {
+            typeof(self) s = weakSelf;
+            if (!s) return;
+            uint32_t m = 0;
+            if (g.buttonA.pressed)        m |= NEO_PS1_BTN_CROSS;
+            if (g.buttonB.pressed)        m |= NEO_PS1_BTN_CIRCLE;
+            if (g.buttonX.pressed)        m |= NEO_PS1_BTN_SQUARE;
+            if (g.buttonY.pressed)        m |= NEO_PS1_BTN_TRIANGLE;
+            if (g.dpad.up.pressed)        m |= NEO_PS1_BTN_UP;
+            if (g.dpad.down.pressed)      m |= NEO_PS1_BTN_DOWN;
+            if (g.dpad.left.pressed)      m |= NEO_PS1_BTN_LEFT;
+            if (g.dpad.right.pressed)     m |= NEO_PS1_BTN_RIGHT;
+            if (g.leftShoulder.pressed)   m |= NEO_PS1_BTN_L1;
+            if (g.rightShoulder.pressed)  m |= NEO_PS1_BTN_R1;
+            if (g.leftTrigger.value > 0.3f)  m |= NEO_PS1_BTN_L2;
+            if (g.rightTrigger.value > 0.3f) m |= NEO_PS1_BTN_R2;
+            if (g.leftThumbstickButton.pressed)  m |= NEO_PS1_BTN_L3;
+            if (g.rightThumbstickButton.pressed) m |= NEO_PS1_BTN_R3;
+            if (g.buttonMenu.pressed)     m |= NEO_PS1_BTN_START;
+            if (g.buttonOptions.pressed)  m |= NEO_PS1_BTN_SELECT;
+            s->_padButtons = m;
+            s->_padLx = g.leftThumbstick.xAxis.value;
+            s->_padLy = -g.leftThumbstick.yAxis.value;
+            s->_padRx = g.rightThumbstick.xAxis.value;
+            s->_padRy = -g.rightThumbstick.yAxis.value;
+            [s pushInput];
+        };
+    }
+}
+
+- (void)pushInput {
+    if (!self.api || !self.instance) return;
+    const uint32_t mask = _touchButtons | _padButtons;
+    const float lx = (std::fabs(_padLx) > 0.05f) ? _padLx : _touchLx;
+    const float ly = (std::fabs(_padLy) > 0.05f) ? _padLy : _touchLy;
+    self.api->set_pad_state(self.instance, 0, mask, lx, ly, _padRx, _padRy);
+}
+
+- (void)refreshHud {
+    if (_hudLabel.hidden || !self.api || !self.instance) return;
+    NeoBeetleMetalMetrics m{};
+    self.api->get_metrics(self.instance, &m);
+    const char* therm = (m.thermal_state == 0) ? "Nom" : (m.thermal_state == 1 ? "Fair" : (m.thermal_state == 2 ? "Hot!" : "Crit!"));
+    _hudLabel.text = [NSString stringWithFormat:
+        @" Nat %.1f | Pres %.1f | Dup %.0f | FI %.0f (%.0f%%) | %ux%u %s\n"
+         " CPU %.1fms GPU %.1fms p95 %.1fms | %.0fMB | %s | %s",
+        m.native_fps, m.presented_fps, m.duplicated_fps, m.interpolated_fps,
+        m.emulation_speed_pct, m.internal_width, m.internal_height,
+        m.jit_active ? "JIT" : "Interp",
+        m.cpu_ms, m.gpu_ms, m.frametime_p95_ms,
+        m.resident_memory_mb, therm,
+        m.metalfx_spatial_active ? "MetalFX" : (m.hdr_active ? "HDR" : "Metal")];
+}
+
+- (void)openQuickMenu {
+    if (self.api && self.instance) self.api->set_paused(self.instance, 1);
+    UIAlertController* ac = [UIAlertController alertControllerWithTitle:@"Beetle PSX Metal"
+                                                                message:nil
+                                                         preferredStyle:UIAlertControllerStyleActionSheet];
+    __weak typeof(self) weakSelf = self;
+    [ac addAction:[UIAlertAction actionWithTitle:@"Reprendre / Resume" style:UIAlertActionStyleCancel handler:^(UIAlertAction*) {
+        typeof(self) s = weakSelf;
+        if (s && s.api && s.instance) s.api->set_paused(s.instance, 0);
+    }]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"Sauvegarde rapide (Slot 1)" style:UIAlertActionStyleDefault handler:^(UIAlertAction*) {
+        typeof(self) s = weakSelf;
+        if (!s) return;
+        NSString* p = [s.statesDir stringByAppendingPathComponent:[NSString stringWithFormat:@"%@.state", s.gameStem]];
+        s.api->save_state_file(s.instance, p.fileSystemRepresentation);
+        s.api->set_paused(s.instance, 0);
+    }]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"Charger sauvegarde (Slot 1)" style:UIAlertActionStyleDefault handler:^(UIAlertAction*) {
+        typeof(self) s = weakSelf;
+        if (!s) return;
+        NSString* p = [s.statesDir stringByAppendingPathComponent:[NSString stringWithFormat:@"%@.state", s.gameStem]];
+        s.api->load_state_file(s.instance, p.fileSystemRepresentation);
+        s.api->set_paused(s.instance, 0);
+    }]];
+    const uint32_t discCount = self.api->disc_get_count(self.instance);
+    if (discCount > 1) {
+        const uint32_t curDisc = self.api->disc_get_index(self.instance);
+        const uint32_t nextDisc = (curDisc + 1u) % discCount;
+        NSString* title = [NSString stringWithFormat:@"Changer de disque (%u / %u)", nextDisc + 1u, discCount];
+        [ac addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(UIAlertAction*) {
+            typeof(self) s = weakSelf;
+            if (!s) return;
+            s.api->disc_set_index(s.instance, nextDisc);
+            s.api->set_paused(s.instance, 0);
+        }]];
+    }
+    [ac addAction:[UIAlertAction actionWithTitle:@"Recharger textures HD" style:UIAlertActionStyleDefault handler:^(UIAlertAction*) {
+        typeof(self) s = weakSelf;
+        if (!s) return;
+        s.api->reload_hd_textures(s.instance);
+        s.api->set_paused(s.instance, 0);
+    }]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"Afficher / Masquer HUD" style:UIAlertActionStyleDefault handler:^(UIAlertAction*) {
+        typeof(self) s = weakSelf;
+        if (!s) return;
+        NeoBeetleMetalGraphicsConfig cfg = s.graphicsConfig;
+        cfg.show_hud = cfg.show_hud ? 0 : 1;
+        [s applyLiveGraphicsConfig:cfg];
+        s.api->set_paused(s.instance, 0);
+    }]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"Réinitialiser / Reset" style:UIAlertActionStyleDefault handler:^(UIAlertAction*) {
+        typeof(self) s = weakSelf;
+        if (!s) return;
+        s.api->reset(s.instance);
+        s.api->set_paused(s.instance, 0);
+    }]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"Quitter le jeu / Quit" style:UIAlertActionStyleDestructive handler:^(UIAlertAction*) {
+        [weakSelf stopAndDismiss];
+    }]];
+
+    if (ac.popoverPresentationController) {
+        ac.popoverPresentationController.sourceView = self.view;
+        ac.popoverPresentationController.sourceRect = CGRectMake(60, 44, 1, 1);
+    }
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)stopAndDismiss {
+    [_hudTimer invalidate];
+    _hudTimer = nil;
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+    if (self.api && self.instance) {
+        self.api->set_rumble_callback(self.instance, nullptr, nullptr);
+        self.api->set_slang_hook(self.instance, nullptr, nullptr);
+        self.api->unload_game(self.instance);
+        self.api->release_render_view(self.instance);
+        self.api->destroy(self.instance);
+        self.instance = nullptr;
+    }
+    beetle_metal_jit_arena_release();
+    __weak typeof(self) weakSelf = self;
+    [self dismissViewControllerAnimated:YES completion:^{
+        typeof(self) s = weakSelf;
+        if (s && s.onSessionEnded) s.onSessionEnded();
+    }];
+}
+
+@end
+
+// ============================================================================
+// Flutter Plugin
+// ============================================================================
+
+@interface BeetleMetalInternalBridgePlugin () <FlutterStreamHandler>
+@property(nonatomic, strong, nullable) RBBeetleMetalSessionViewController* activeSession;
+@property(nonatomic, copy, nullable) FlutterEventSink eventSink;
+@end
+
+@implementation BeetleMetalInternalBridgePlugin
+
++ (void)registerWithRegistrar:(NSObject<FlutterPluginRegistrar>*)registrar {
+    BeetleMetalInternalBridgePlugin* instance = [[BeetleMetalInternalBridgePlugin alloc] init];
+    FlutterMethodChannel* channel =
+        [FlutterMethodChannel methodChannelWithName:@"neostation/beetle_metal_internal"
+                                    binaryMessenger:[registrar messenger]];
+    [registrar addMethodCallDelegate:instance channel:channel];
+
+    FlutterEventChannel* events =
+        [FlutterEventChannel eventChannelWithName:@"neostation/beetle_metal_internal/events"
+                                  binaryMessenger:[registrar messenger]];
+    [events setStreamHandler:instance];
+}
+
+- (FlutterError* _Nullable)onListenWithArguments:(id _Nullable)arguments eventSink:(FlutterEventSink)events {
+    self.eventSink = events;
+    return nil;
+}
+
+- (FlutterError* _Nullable)onCancelWithArguments:(id _Nullable)arguments {
+    self.eventSink = nil;
+    return nil;
+}
+
+- (void)emitEvent:(NSDictionary<NSString*, id>*)payload {
+    FlutterEventSink sink = self.eventSink;
+    if (sink) {
+        dispatch_async(dispatch_get_main_queue(), ^{ sink(payload); });
+    }
+}
+
+- (UIViewController*)topPresenter {
+    UIWindow* keyWin = nil;
+    for (UIScene* scene in UIApplication.sharedApplication.connectedScenes) {
+        if (![scene isKindOfClass:UIWindowScene.class]) continue;
+        UIWindowScene* ws = (UIWindowScene*)scene;
+        for (UIWindow* w in ws.windows) {
+            if (w.isKeyWindow) { keyWin = w; break; }
+        }
+        if (keyWin) break;
+    }
+    UIViewController* top = keyWin.rootViewController;
+    while (top.presentedViewController) top = top.presentedViewController;
+    return top;
+}
+
+- (void)handleMethodCall:(FlutterMethodCall*)call result:(FlutterResult)result {
+    NSString* method = call.method;
+    NSDictionary* args = [call.arguments isKindOfClass:NSDictionary.class] ? call.arguments : @{};
+
+    if ([method isEqualToString:@"isAvailable"]) {
+        NSString* fwPath = BeetleMetalFrameworkPath();
+        BOOL fwPresent = (fwPath.length > 0 && [NSFileManager.defaultManager isReadableFileAtPath:fwPath]);
+        id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
+        BOOL mfxSpatial = NO;
+        if (@available(iOS 16.0, *)) {
+            mfxSpatial = (dev != nil && [MTLFXSpatialScalerDescriptor supportsDevice:dev]);
+        }
+        BOOL fiMetalFX = (NSClassFromString(@"MTLFXFrameInterpolatorDescriptor") != nil);
+        BOOL fiVT = (NSClassFromString(@"VTLowLatencyFrameInterpolationConfiguration") != nil &&
+                     NSClassFromString(@"VTFrameProcessor") != nil);
+        result(@{
+            @"available" : @(fwPresent && dev != nil),
+            @"frameworkPresent" : @(fwPresent),
+            @"metalDevice" : dev.name ?: @"",
+            @"jitHelperPresent" : @(BeetleMetalJitFindHelperBundleIdentifier().length > 0),
+            @"abiVersion" : @(NEO_BEETLE_METAL_ABI_VERSION),
+            @"metalfxSpatialSupported" : @(mfxSpatial),
+            @"metalfxFiSupported" : @(fiMetalFX),
+            @"vtFiSupported" : @(fiVT),
+            @"slangSupported" : @(RB_BEETLE_METAL_HAVE_SLANG != 0),
+        });
+        return;
+    }
+
+    if ([method isEqualToString:@"isSessionActive"]) {
+        result(@(self.activeSession != nil));
+        return;
+    }
+
+    if ([method isEqualToString:@"prepareJit"]) {
+        NSString* pairing = args[@"pairingFilePath"] ?: @"";
+        uint64_t bytes = [args[@"bytes"] unsignedLongLongValue] ?: BEETLE_METAL_JIT_DEFAULT_CAPACITY;
+        [[BeetleMetalJitCoordinator shared] prepareWithPairingFile:pairing bytes:bytes completion:^(NSDictionary* facts) {
+            result(facts);
+        }];
+        return;
+    }
+
+    if ([method isEqualToString:@"releaseJit"]) {
+        beetle_metal_jit_arena_release();
+        result(@YES);
+        return;
+    }
+
+    if ([method isEqualToString:@"launch"]) {
+        if (self.activeSession) {
+            result(@{@"success" : @NO, @"code" : @"SESSION_ACTIVE", @"message" : @"Une session PS1 Metal est déjà active."});
+            return;
+        }
+        NSString* loadErr = nil;
+        if (!BeetleMetalLoadCore(&loadErr)) {
+            result(@{@"success" : @NO, @"code" : @"CORE_LOAD_FAILED", @"message" : loadErr ?: @"Failed to load BeetleMetalCore."});
+            return;
+        }
+
+        BOOL jitInstalled = NO;
+        if (beetle_metal_jit_arena_ready()) {
+            const NeoBeetleMetalJitV1* jitIface = beetle_metal_jit_arena_interface();
+            if (gBmCoreAPI->install_jit(jitIface) == 0) {
+                beetle_metal_jit_arena_note_installed();
+                jitInstalled = YES;
+            }
+        }
+
+        NeoBeetleMetalInstance* inst = gBmCoreAPI->create();
+        if (!inst) {
+            result(@{@"success" : @NO, @"code" : @"CREATE_FAILED", @"message" : @"Failed to allocate BeetleMetalCore instance."});
+            return;
+        }
+
+        NeoBeetleMetalLaunchConfig cfg{};
+        cfg.struct_size = sizeof(cfg);
+        NSString* romPath    = args[@"romPath"] ?: @"";
+        NSString* systemDir  = args[@"systemDir"] ?: @"";
+        NSString* savesDir   = args[@"savesDir"] ?: @"";
+        NSString* statesDir  = args[@"statesDir"] ?: @"";
+        NSString* cacheDir   = args[@"cacheDir"] ?: @"";
+        NSString* logPath    = args[@"logPath"] ?: @"";
+        cfg.rom_path   = romPath.fileSystemRepresentation;
+        cfg.system_dir = systemDir.fileSystemRepresentation;
+        cfg.saves_dir  = savesDir.fileSystemRepresentation;
+        cfg.states_dir = statesDir.fileSystemRepresentation;
+        cfg.cache_dir  = cacheDir.fileSystemRepresentation;
+        cfg.log_path   = logPath.fileSystemRepresentation;
+        cfg.enable_jit = ([args[@"enableJit"] isKindOfClass:NSNumber.class] ? [args[@"enableJit"] boolValue] : YES) ? 1 : 0;
+        cfg.graphics   = ParseGraphicsConfig([args[@"graphics"] isKindOfClass:NSDictionary.class] ? args[@"graphics"] : args);
+
+        RBBeetleMetalSessionViewController* vc = [[RBBeetleMetalSessionViewController alloc] init];
+        vc.modalPresentationStyle = UIModalPresentationFullScreen;
+        vc.api = gBmCoreAPI;
+        vc.instance = inst;
+        vc.statesDir = statesDir;
+        vc.gameStem = romPath.lastPathComponent.stringByDeletingPathExtension;
+        vc.graphicsConfig = cfg.graphics;
+
+        __weak typeof(self) weakSelf = self;
+        vc.onSessionEnded = ^{
+            typeof(self) s = weakSelf;
+            if (!s) return;
+            s.activeSession = nil;
+            [s emitEvent:@{@"event" : @"sessionEnded"}];
+        };
+
+        UIViewController* presenter = [self topPresenter];
+        if (!presenter) {
+            gBmCoreAPI->destroy(inst);
+            result(@{@"success" : @NO, @"code" : @"NO_PRESENTER", @"message" : @"No active iOS view controller."});
+            return;
+        }
+
+        self.activeSession = vc;
+        [presenter presentViewController:vc animated:YES completion:^{
+            char errBuf[512] = {0};
+            const int rc = gBmCoreAPI->load_game(inst, &cfg, errBuf, sizeof(errBuf));
+            if (rc != 0) {
+                NSString* errMsg = errBuf[0] ? [NSString stringWithUTF8String:errBuf] : @"Failed to start PS1 game.";
+                [vc stopAndDismiss];
+                result(@{@"success" : @NO, @"code" : @"LOAD_FAILED", @"message" : errMsg});
+                return;
+            }
+            const char* ver = gBmCoreAPI->core_version();
+            result(@{
+                @"success" : @YES,
+                @"jitActive" : @(jitInstalled && cfg.enable_jit != 0),
+                @"resolutionScaleX100" : @(cfg.graphics.resolution_scale_x100),
+                @"coreVersion" : ver ? [NSString stringWithUTF8String:ver] : @"BeetleMetalCore",
+            });
+        }];
+        return;
+    }
+
+    if ([method isEqualToString:@"updateGraphicsConfig"]) {
+        if (self.activeSession) {
+            [self.activeSession applyLiveGraphicsConfig:ParseGraphicsConfig(args)];
+        }
+        result(@YES);
+        return;
+    }
+
+    if ([method isEqualToString:@"stop"]) {
+        if (self.activeSession) {
+            [self.activeSession stopAndDismiss];
+        }
+        result(@YES);
+        return;
+    }
+
+    // ---- Offline Upscale Studio (MetalFX Spatial + Core ML) ----
+    if ([method isEqualToString:@"upscaleStudioScan"]) {
+        result([[BeetleMetalUpscaleStudio shared] scanDirectory:(args[@"savesDir"] ?: @"")
+                                                      modelsDir:(args[@"modelsDir"] ?: @"")]);
+        return;
+    }
+
+    if ([method isEqualToString:@"upscaleStudioImportModel"]) {
+        result([[BeetleMetalUpscaleStudio shared] importModelAtPath:(args[@"sourcePath"] ?: @"")
+                                                          modelsDir:(args[@"modelsDir"] ?: @"")]);
+        return;
+    }
+
+    if ([method isEqualToString:@"upscaleStudioPreview"]) {
+        [[BeetleMetalUpscaleStudio shared] previewTextureAtPath:(args[@"inputPngPath"] ?: @"")
+                                                        backend:(args[@"backend"] ?: @"metalfx")
+                                                      modelPath:args[@"modelPath"]
+                                                    scaleFactor:([args[@"scaleFactor"] integerValue] ?: 2)
+                                                     previewDir:(args[@"previewDir"] ?: NSTemporaryDirectory())
+                                                     completion:^(NSDictionary* res) { result(res); }];
+        return;
+    }
+
+    if ([method isEqualToString:@"upscaleStudioStartBatch"]) {
+        __weak typeof(self) weakSelf = self;
+        [[BeetleMetalUpscaleStudio shared] startBatchFromDumpDir:(args[@"dumpDir"] ?: @"")
+                                                 replacementsDir:(args[@"replacementsDir"] ?: @"")
+                                                         backend:(args[@"backend"] ?: @"metalfx")
+                                                       modelPath:args[@"modelPath"]
+                                                     scaleFactor:([args[@"scaleFactor"] integerValue] ?: 2)
+                                                        progress:^(NSDictionary* p) { [weakSelf emitEvent:p]; }
+                                                      completion:^(NSDictionary* summary) { result(summary); }];
+        return;
+    }
+
+    if ([method isEqualToString:@"upscaleStudioCancelBatch"]) {
+        [[BeetleMetalUpscaleStudio shared] cancelBatch];
+        result(@YES);
+        return;
+    }
+
+    result(FlutterMethodNotImplemented);
+}
+
+@end

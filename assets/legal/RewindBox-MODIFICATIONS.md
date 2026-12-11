@@ -24,6 +24,7 @@ describe how to obtain the corresponding source.
 | PPSSPP (libretro, GPL-2.0-or-later) | https://github.com/hrydgard/ppsspp at `30ac244e064748164c2ea4a135a597761aa1ab63` (v2.0) | `native/ppsspp` |
 | Mupen64Plus-Next (libretro, GPL-2.0-or-later) | https://github.com/libretro/mupen64plus-libretro-nx at `8623e490a8773fcb6c10f424cebbdb0ac44e88ea` | `native/mupen64plus-next` |
 | Azahar Metal (standalone iOS Metal, GPL-3.0-or-later) | https://github.com/azahar-emu/azahar 2127.0-rc5 at `6f293a24daa292bd02b4ffee1a2adb5435e1ae00` | Standalone native Apple Metal renderer, CoreAudio sink, build recipe and bridge: `native/azahar_metal`, `build-utils/azahar_metal`, `packages/azahar_metal_internal_bridge` |
+| Beetle Metal (standalone iOS Metal, GPL-3.0-or-later) | https://github.com/libretro/beetle-psx-libretro at `10e4b0c6ceae20daa65ddf436a4445dddd0982d2` | Standalone native Apple Metal 3.0 PlayStation renderer, Lot 30 Lightrec JIT/CPU/GTE/SPU optimizations, SMAA/FSR1/HDR/MetalFX presentation, CoreAudio sink, Upscale Studio and bridge: `native/beetle_metal`, `build-utils/beetle_metal`, `packages/beetle_metal_internal_bridge` |
 
 Engines and libraries not listed here ship unmodified, as their notices in
 this directory state. The revisions above are those of the engines in the

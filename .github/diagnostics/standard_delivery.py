@@ -131,9 +131,9 @@ HEX64 = re.compile(r'[0-9a-f]{64}')
 # the verifier run on the artifact (`<verifier> verify <zip> --pin <pin>`), the scripts run on the embedded app, and
 # the pinned sources a side image (a binary the artifact never carries) may be fetched from.
 PINNED_ENGINE_VERIFIERS = ('build-utils/xenia/core_pin.py', 'build-utils/s2arm/engine_pin.py',
-                           'build-utils/azahar_metal/core_pin.py')
+                           'build-utils/azahar_metal/core_pin.py', 'build-utils/beetle_metal/core_pin.py')
 PINNED_ENGINE_CHECKS = ('build-utils/xenia/check_app_shader_converter.py', 'build-utils/s2arm/check_app.py',
-                        'build-utils/azahar_metal/check_app.py')
+                        'build-utils/azahar_metal/check_app.py', 'build-utils/beetle_metal/check_app.py')
 PINNED_ENGINE_SIDE_SOURCES = ('build-utils/xenia/source.json#shader_converter.upstream_mirror',)
 PINNED_ENGINE_FIELDS = ('mode', 'pin', 'verifier', 'identityFile', 'frameworks', 'image', 'sideImages', 'extensions',
                         'legalFolders', 'checks')

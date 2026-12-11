@@ -1,0 +1,24 @@
+{
+  "engine": "beetle_metal",
+  "framework": "BeetleMetalCore.framework",
+  "repository": "https://github.com/libretro/beetle-psx-libretro",
+  "release": "beetle-psx-10e4b0c6-lot30",
+  "revision": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
+  "cherry_picks": [
+    {
+      "commit": "ed9dabc61813f51ad30a678f5746362c8dde8b9d",
+      "files": [
+        "mednafen/psx/cpu.c",
+        "mednafen/psx/gte.c"
+      ]
+    }
+  ],
+  "lot30_patch": "native/beetle-psx/lightrec-jit-abi.patch",
+  "lot30_patch_sha256": "1e0e31d2bffaa319810b2f75e5dd0bf314cc4e54fa3b82d6b97f4cc42b970d19",
+  "abi_header": "packages/libretro_internal_bridge/ios/Classes/RewindBoxLibretroJit.h",
+  "abi_version": 1,
+  "minimum_ios": "18.0",
+  "jit_arena_bytes": 16777216,
+  "license": "GPL-3.0-or-later",
+  "notes": "Standalone native Apple Metal 3.0 PlayStation Core for RewindBox. Preserves Lightrec ARM64 16 MiB RW/RX JIT, SMC fix, interpreter fallback, and Lot 30 CPU/GTE/SPU/PGXP/rhi_tt optimizations. Zero Vulkan, zero MoltenVK, zero OpenGL, zero Libretro runtime."
+}

@@ -1,0 +1,21 @@
+name: beetle_metal_internal_bridge
+resolution: workspace
+description: Standalone in-process native Apple Metal PlayStation (Beetle PSX) Core bridge and Upscale Studio for RewindBox.
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: '>=3.9.2'
+  flutter: '>=3.35.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  neo_shader_kit:
+    path: ../neo_shader_kit
+
+flutter:
+  plugin:
+    platforms:
+      ios:
+        pluginClass: BeetleMetalInternalBridgePlugin
