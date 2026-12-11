@@ -473,14 +473,14 @@ class _LibretroNetplayScreenState extends State<LibretroNetplayScreen>
           ),
           Image.asset(
             LibretroNetplayScreen.iconAsset,
-            width: 32,
-            height: 16,
+            width: 24,
+            height: 24,
             color: const Color(0xFF4ADE80),
             fit: BoxFit.contain,
             errorBuilder: (_, _, _) => const Icon(
-              Icons.sports_esports_rounded,
+              Icons.language_rounded,
               color: Color(0xFF4ADE80),
-              size: 22,
+              size: 24,
             ),
           ),
           const SizedBox(width: 10),
