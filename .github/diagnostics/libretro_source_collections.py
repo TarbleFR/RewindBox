@@ -1031,6 +1031,28 @@ COLLECTIONS = {
                       name='LibretroCores-b50c0c4b8af31f7cf255c04e9d869c501613d3c3', bytes=56625051,
                       sha256='22b56e6972ead214c23c11d87e7db160e36ff0752f14ff05623ced720fc246c3',
                       cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw', 'mupen64plus_next', 'ppsspp')),
+    # Mupen64Plus-Next deep optimization C3 (post-IPA 912 Segment 5 Super Smash Bros. PAL 1920x1440 capture,
+    # native/mupen64plus-next at 539b21c62, patch 153725ab, 36 files) + all 5 other source-built cores preserved
+    # byte-identical to 16460594543 (azahar 806cc3ad..., desmume d466d7e5..., mednafen_psx 0cd5cd95...,
+    # mednafen_psx_hw 65b6e630..., ppsspp 66995927...): hardware textureLod fast path (uFastTex + uTexInvSize) in
+    # CombinerProgramBuilderAccurate / UTextureEngine for normal 2D textures matching OpenGL ES 3.0 clamp/repeat/
+    # mirrored-repeat exactly (with shared-handle wrap conflict guard, hack_ZeldaMonochrome guard, m_fallbackDirty
+    # uniform-upload skip, Textures.cpp hardware filter/wrap sync and ShaderStorage format version bump 0x3B->0x3C),
+    # division-free fallback clampWrapMirror/wrap2D (uTexInvWrap/uTexInvSize + uniform-coherent branch guards),
+    # fix of obsolete !defined(IOS) guard in SetTexParameters (honors GL_REPEAT/GL_MIRRORED_REPEAT on iOS GLES 3.0
+    # and eliminates unconditional per-draw glTexParameteri wrap storm with single-lookup cache), revert of C1
+    # BufferedDrawer on iOS (!bufferStorage) back to zero-copy UnbufferedDrawer + DrawMode attrib-disable cache
+    # (fixes Stage 2 VS 18-Yoshi map/unmap regression), and glsm.c hot-path cleanup (MAX_UNIFORM_LOCS 64->128,
+    # removes 17 dead GLSM_CTL_IMM_VBO_DRAW calls and premature bindFBO in rglActiveTexture/rglBindTexture);
+    # 0 compiler errors and 0 non-deprecation warnings in modified files; mupen64plus_next_libretro (b24e0108...,
+    # 6 000 960 B, arm64, iOS 14.0.0, 26/26 retro+jit exports incl. _rewindbox_libretro_jit_install, +0/-0
+    # undefined symbols vs 16460594543, __DATA vmsize 53 493 760 B / 51.02 MiB preserved); compared member by
+    # member with 16460594543, 248/251 files are byte for byte identical (only mupen64plus_next_libretro,
+    # identity.json and Libretro-Licenses/LIBRETRO_CORES.txt differ).
+    16523395161: dict(run=48780884630, source='539b21c62d8c6bd78664f6544d90fadd6bc21e71',
+                      name='LibretroCores-539b21c62d8c6bd78664f6544d90fadd6bc21e71', bytes=56629325,
+                      sha256='52fee8de3f314e7d7a264c15163f4ff2dea9d79ed654bf83ef36247381df9cdc',
+                      cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw', 'mupen64plus_next', 'ppsspp')),
 }
 
 
