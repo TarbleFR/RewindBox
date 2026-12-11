@@ -217,7 +217,11 @@ class Recipe(unittest.TestCase):
         # by steps.engines.outputs.azahar_metal == 'true': download-engine, verify-engine, embed-engine + notices) and
         # added 'AzaharMetal-native-identity.json': [] to ENGINE_HELPERS in the version step; a manifest without
         # components.azahar_metal runs none of those steps and validates byte for byte as before (b64f7535...).
-        self.assertEqual(hashlib.sha256(reduced.encode()).hexdigest(), 'a80c27db42378e6cc858c0a63e96338cb10332ba74549f28aa10ec1823d7d677')
+        # 11 December 2026: wired the pinned native Apple Metal 3.0 PlayStation 1 engine (BeetleMetalCore.framework,
+        # gated by steps.engines.outputs.beetle_metal == 'true': download-engine, verify-engine, embed-engine + notices)
+        # and added 'BeetleMetal-native-identity.json': [] to ENGINE_HELPERS in the version step; a manifest without
+        # components.beetle_metal runs none of those steps and validates byte for byte as before (a80c27db...).
+        self.assertEqual(hashlib.sha256(reduced.encode()).hexdigest(), '7cff3693e69f8e4324bc028679fdae26164781cf23c6b78720434e62e9749b40')
         self.assertLess(workflow.index(names[3]), workflow.index('    - name: Compile Release device binary'))
         self.assertLess(workflow.index('neostation-fast-xcodebuild.log"\n', workflow.index('    - name: Compile Release device binary')),
                         workflow.index(names[4]))

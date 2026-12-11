@@ -47,6 +47,7 @@ class ModificationsNoticeTests(unittest.TestCase):
             'MeloNX': load('build-utils/melonx/source.json')['revision'],
             'XeniOS': load('build-utils/xenia/source.json')['revision'],
             'Azahar Metal': load('build-utils/azahar_metal/source.json')['revision'],
+            'Beetle Metal': load('build-utils/beetle_metal/source.json')['revision'],
             'StikJIT': load('build-utils/stikjit/source.json')['revision'],
             'S2Arm': load('build-utils/s2arm/engine-pin.json')['identity']['sourceIdentity']['s2arm_commit'],
             'Nestopia': load('native/nestopia/source.json')['revision'],
