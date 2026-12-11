@@ -221,9 +221,12 @@ abstract final class AzaharMetalInternalService {
   }
 
   static Future<File> liveDebugLogFile() async {
+    // Write to RewindBox's canonical Nintendo 3DS LiveDebug session log so the
+    // existing Azahar LiveDebug capture profile receives [rb-metal] boot, JIT,
+    // GPU error, and [rb-metal-perf] windows without requiring a new collector.
     final docs = await getApplicationDocumentsDirectory();
     final dir = Directory(
-      p.join(docs.path, 'Diagnostics', 'Nintendo3DS', 'AzaharMetal'),
+      p.join(docs.path, 'Diagnostics', 'Nintendo3DS', 'Libretro'),
     );
     if (!await dir.exists()) {
       await dir.create(recursive: true);

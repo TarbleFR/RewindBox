@@ -19,9 +19,9 @@
 namespace Metal {
 
 // Metal buffer binding indices shared across vertex/fragment shaders and encoders.
-// Binding slots 0..12 in vertex stage are reserved for vertex attribute buffers
-// (offset by VERTEX_BUFFER_BASE_SLOT = 16 so uniforms never collide with vertex buffers!).
-constexpr u32 VERTEX_BUFFER_BASE_SLOT = 16;
+// Vertex uniform buffers occupy slots 0..1; vertex attribute buffers start at slot 4
+// so all 13 PICA vertex bindings sit safely in [4..16], well below Metal's 30-slot limit.
+constexpr u32 VERTEX_BUFFER_BASE_SLOT = 4;
 
 constexpr u32 BUFFER_SLOT_VS_PICA = 0; // VSPicaUniformData
 constexpr u32 BUFFER_SLOT_VS_DATA = 1; // MetalVSUniformData

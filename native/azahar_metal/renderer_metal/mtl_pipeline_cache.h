@@ -10,6 +10,7 @@
 
 #include <array>
 #include <atomic>
+#include <condition_variable>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -153,8 +154,11 @@ struct PipelineInfo {
 };
 
 struct CompiledFunctionEntry {
+    std::atomic<bool> started{false};
     std::atomic<bool> ready{false};
     std::atomic<bool> failed{false};
+    std::mutex compile_mutex;
+    std::condition_variable compile_cv;
     bool writes_depth{false};
     bool uses_fb_fetch{false};
     bool is_shadow{false};
@@ -169,6 +173,8 @@ struct CompiledFunctionEntry {
 struct CompiledPipelineEntry {
     std::atomic<bool> ready{false};
     std::atomic<bool> failed{false};
+    std::mutex build_mutex;
+    std::condition_variable build_cv;
 #ifdef __OBJC__
     id<MTLRenderPipelineState> pipeline{nil};
 #else
@@ -223,14 +229,21 @@ private:
     void OpenBinaryArchive();
 
 #ifdef __OBJC__
+    void EnsureFragmentCompiled(const std::shared_ptr<CompiledFunctionEntry>& entry);
     id<MTLDepthStencilState> GetOrCreateDepthStencil(const DepthStencilState& ds, u32 read_mask,
                                                      u32 write_mask);
     MTLVertexDescriptor* MakeVertexDescriptor(const VertexLayout& layout) const;
     id<MTLRenderPipelineState> BuildRenderPipelineSync(const StaticPipelineInfo& st,
                                                        id<MTLFunction> vs_fn,
                                                        id<MTLFunction> fs_fn,
+                                                       MTLPixelFormat color_fmt,
+                                                       MTLPixelFormat depth_fmt,
+                                                       MTLPixelFormat stencil_fmt,
                                                        bool add_to_archive);
-    id<MTLRenderPipelineState> GetOrCreateFallbackPipeline(const StaticPipelineInfo& st);
+    id<MTLRenderPipelineState> GetOrCreateFallbackPipeline(const StaticPipelineInfo& st,
+                                                           MTLPixelFormat color_fmt,
+                                                           MTLPixelFormat depth_fmt,
+                                                           MTLPixelFormat stencil_fmt);
 #endif
 
     const Instance& instance;

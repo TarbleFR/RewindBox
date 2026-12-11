@@ -6,6 +6,7 @@
 
 #include <chrono>
 
+#include "common/logging/log.h"
 #include "video_core/renderer_metal/mtl_instance.h"
 #include "video_core/renderer_metal/mtl_master_semaphore.h"
 
@@ -51,6 +52,11 @@ void MasterSemaphore::EncodeSignal(id<MTLCommandBuffer> cmdbuf, u64 tick) {
     }
     MasterSemaphore* self = this;
     [cmdbuf addCompletedHandler:^(id<MTLCommandBuffer> completed) {
+        if (completed.status == MTLCommandBufferStatusError) {
+            NSError* err = completed.error;
+            LOG_ERROR(Render, "Metal command buffer error (tick={}): {}", tick,
+                      err ? err.localizedDescription.UTF8String : "unknown");
+        }
         const CFTimeInterval start = completed.GPUStartTime;
         const CFTimeInterval end = completed.GPUEndTime;
         if (end > start && start > 0.0) {

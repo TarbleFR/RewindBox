@@ -241,6 +241,9 @@ void BlitHelper::BlitColorTexture(id<MTLTexture> src_tex, u32 src_level, u32 src
             GetColorBlitPipeline(dst_tex.pixelFormat, box_flags != 0);
         if (!pso) return;
 
+        if (src_level >= src_tex.mipmapLevelCount || dst_level >= dst_tex.mipmapLevelCount) {
+            return;
+        }
         const u32 src_w = std::max<u32>(1u, static_cast<u32>(src_tex.width) >> src_level);
         const u32 src_h = std::max<u32>(1u, static_cast<u32>(src_tex.height) >> src_level);
         const u32 dst_w = std::max<u32>(1u, static_cast<u32>(dst_tex.width) >> dst_level);
@@ -281,13 +284,13 @@ void BlitHelper::BlitColorTexture(id<MTLTexture> src_tex, u32 src_level, u32 src
                                 dst_top - dst_bottom,
                             }];
 
+        const s32 src_dx = static_cast<s32>(blit.src_rect.right) - static_cast<s32>(blit.src_rect.left);
+        const s32 src_dy = static_cast<s32>(blit.src_rect.top) - static_cast<s32>(blit.src_rect.bottom);
         BlitPushConstants pc{};
         pc.tex_offset[0] = static_cast<f32>(blit.src_rect.left) / static_cast<f32>(src_w);
         pc.tex_offset[1] = static_cast<f32>(blit.src_rect.bottom) / static_cast<f32>(src_h);
-        pc.tex_scale[0] =
-            static_cast<f32>(blit.src_rect.GetWidth()) / static_cast<f32>(src_w);
-        pc.tex_scale[1] =
-            static_cast<f32>(blit.src_rect.GetHeight()) / static_cast<f32>(src_h);
+        pc.tex_scale[0] = static_cast<f32>(src_dx) / static_cast<f32>(src_w);
+        pc.tex_scale[1] = static_cast<f32>(src_dy) / static_cast<f32>(src_h);
         pc.flags = box_flags;
         pc.texel_size[0] = 1.0f / static_cast<f32>(src_w);
         pc.texel_size[1] = 1.0f / static_cast<f32>(src_h);
@@ -345,6 +348,10 @@ bool BlitHelper::BlitDepthStencil(Surface& source, Surface& dest,
         id<MTLCommandBuffer> cmd = scheduler.CommandBuffer();
         if (!cmd) return false;
 
+        if (blit.src_level >= src_tex.mipmapLevelCount ||
+            blit.dst_level >= dst_tex.mipmapLevelCount) {
+            return true;
+        }
         const u32 src_w = std::max<u32>(1u, static_cast<u32>(src_tex.width) >> blit.src_level);
         const u32 src_h = std::max<u32>(1u, static_cast<u32>(src_tex.height) >> blit.src_level);
         const u32 dst_w = std::max<u32>(1u, static_cast<u32>(dst_tex.width) >> blit.dst_level);
@@ -356,11 +363,13 @@ bool BlitHelper::BlitDepthStencil(Surface& source, Surface& dest,
         const u32 dst_top = std::min(blit.dst_rect.top, dst_h);
         if (dst_right <= dst_left || dst_top <= dst_bottom) return true;
 
+        const s32 src_dx = static_cast<s32>(blit.src_rect.right) - static_cast<s32>(blit.src_rect.left);
+        const s32 src_dy = static_cast<s32>(blit.src_rect.top) - static_cast<s32>(blit.src_rect.bottom);
         BlitPushConstants pc{};
         pc.tex_offset[0] = static_cast<f32>(blit.src_rect.left) / static_cast<f32>(src_w);
         pc.tex_offset[1] = static_cast<f32>(blit.src_rect.bottom) / static_cast<f32>(src_h);
-        pc.tex_scale[0] = static_cast<f32>(blit.src_rect.GetWidth()) / static_cast<f32>(src_w);
-        pc.tex_scale[1] = static_cast<f32>(blit.src_rect.GetHeight()) / static_cast<f32>(src_h);
+        pc.tex_scale[0] = static_cast<f32>(src_dx) / static_cast<f32>(src_w);
+        pc.tex_scale[1] = static_cast<f32>(src_dy) / static_cast<f32>(src_h);
 
         const bool has_stencil = (dst_tex.pixelFormat == MTLPixelFormatDepth32Float_Stencil8) &&
                                  (src_tex.pixelFormat == MTLPixelFormatDepth32Float_Stencil8);
@@ -486,13 +495,20 @@ bool BlitHelper::ConvertRGBA8ToD24S8(Surface& source, Surface& dest,
         id<MTLCommandBuffer> cmd = scheduler.CommandBuffer();
         if (!cmd) return false;
 
+        const u32 dst_w = static_cast<u32>(dst_tex.width);
+        const u32 dst_h = static_cast<u32>(dst_tex.height);
+        if (copy.dst_offset.x >= dst_w || copy.dst_offset.y >= dst_h) return true;
+        const u32 cw = std::min<u32>(copy.extent.width, dst_w - copy.dst_offset.x);
+        const u32 ch = std::min<u32>(copy.extent.height, dst_h - copy.dst_offset.y);
+        if (cw == 0 || ch == 0) return true;
+
         const u32 src_w = std::max<u32>(1u, static_cast<u32>(src_tex.width));
         const u32 src_h = std::max<u32>(1u, static_cast<u32>(src_tex.height));
         BlitPushConstants pc{};
         pc.tex_offset[0] = static_cast<f32>(copy.src_offset.x) / static_cast<f32>(src_w);
         pc.tex_offset[1] = static_cast<f32>(copy.src_offset.y) / static_cast<f32>(src_h);
-        pc.tex_scale[0] = static_cast<f32>(copy.extent.width) / static_cast<f32>(src_w);
-        pc.tex_scale[1] = static_cast<f32>(copy.extent.height) / static_cast<f32>(src_h);
+        pc.tex_scale[0] = static_cast<f32>(cw) / static_cast<f32>(src_w);
+        pc.tex_scale[1] = static_cast<f32>(ch) / static_cast<f32>(src_h);
 
         const bool has_stencil = (dst_tex.pixelFormat == MTLPixelFormatDepth32Float_Stencil8);
         MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
@@ -511,16 +527,16 @@ bool BlitHelper::ConvertRGBA8ToD24S8(Surface& source, Surface& dest,
         [enc setViewport:MTLViewport{
                              static_cast<double>(copy.dst_offset.x),
                              static_cast<double>(copy.dst_offset.y),
-                             static_cast<double>(copy.extent.width),
-                             static_cast<double>(copy.extent.height),
+                             static_cast<double>(cw),
+                             static_cast<double>(ch),
                              0.0,
                              1.0,
                          }];
         [enc setScissorRect:MTLScissorRect{
                                 copy.dst_offset.x,
                                 copy.dst_offset.y,
-                                copy.extent.width,
-                                copy.extent.height,
+                                cw,
+                                ch,
                             }];
 
         if (id<MTLRenderPipelineState> depth_pso =
@@ -569,13 +585,20 @@ bool BlitHelper::ReinterpretPacked16(Surface& source, Surface& dest,
         id<MTLRenderPipelineState> pso = GetPacked16Pipeline(dst_tex.pixelFormat);
         if (!pso) return false;
 
+        const u32 dst_w = static_cast<u32>(dst_tex.width);
+        const u32 dst_h = static_cast<u32>(dst_tex.height);
+        if (copy.dst_offset.x >= dst_w || copy.dst_offset.y >= dst_h) return true;
+        const u32 cw = std::min<u32>(copy.extent.width, dst_w - copy.dst_offset.x);
+        const u32 ch = std::min<u32>(copy.extent.height, dst_h - copy.dst_offset.y);
+        if (cw == 0 || ch == 0) return true;
+
         const u32 src_w = std::max<u32>(1u, static_cast<u32>(src_tex.width));
         const u32 src_h = std::max<u32>(1u, static_cast<u32>(src_tex.height));
         BlitPushConstants pc{};
         pc.tex_offset[0] = static_cast<f32>(copy.src_offset.x) / static_cast<f32>(src_w);
         pc.tex_offset[1] = static_cast<f32>(copy.src_offset.y) / static_cast<f32>(src_h);
-        pc.tex_scale[0] = static_cast<f32>(copy.extent.width) / static_cast<f32>(src_w);
-        pc.tex_scale[1] = static_cast<f32>(copy.extent.height) / static_cast<f32>(src_h);
+        pc.tex_scale[0] = static_cast<f32>(cw) / static_cast<f32>(src_w);
+        pc.tex_scale[1] = static_cast<f32>(ch) / static_cast<f32>(src_h);
         pc.flags = Packed16Code(source.pixel_format) | (Packed16Code(dest.pixel_format) << 4u);
 
         MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
@@ -589,16 +612,16 @@ bool BlitHelper::ReinterpretPacked16(Surface& source, Surface& dest,
         [enc setViewport:MTLViewport{
                              static_cast<double>(copy.dst_offset.x),
                              static_cast<double>(copy.dst_offset.y),
-                             static_cast<double>(copy.extent.width),
-                             static_cast<double>(copy.extent.height),
+                             static_cast<double>(cw),
+                             static_cast<double>(ch),
                              0.0,
                              1.0,
                          }];
         [enc setScissorRect:MTLScissorRect{
                                 copy.dst_offset.x,
                                 copy.dst_offset.y,
-                                copy.extent.width,
-                                copy.extent.height,
+                                cw,
+                                ch,
                             }];
         [enc setVertexBytes:&pc length:sizeof(pc) atIndex:0];
         [enc setFragmentBytes:&pc length:sizeof(pc) atIndex:0];

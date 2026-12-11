@@ -220,7 +220,9 @@ void RasterizerMetal::MakeSoftwareVertexLayout() {
 
 void RasterizerMetal::SetupVertexArray() {
     const auto [vs_input_index_min, vs_input_index_max, vs_input_size] = vertex_info;
-    auto [array_ptr, array_offset, _] = stream_buffer.Map(vs_input_size, 16);
+    // Reserve slack for up to 12 attribute loaders aligned up to 16 bytes each.
+    const u32 reserve_size = vs_input_size + 12u * 16u;
+    auto [array_ptr, array_offset, _] = stream_buffer.Map(reserve_size, 16);
 
     const auto& vertex_attributes = regs.pipeline.vertex_attributes;
     const PAddr base_address = vertex_attributes.GetPhysicalBaseAddress();
@@ -625,7 +627,82 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
     SyncAndUploadLUTsLF();
     UploadUniforms(accelerate);
 
-    renderpass_cache.BeginRendering(framebuffer, draw_rect);
+    // Upload any software vertex batch or hardware index buffer BEFORE BeginRendering so a
+    // ring-buffer wrap can NEVER call scheduler.Flush() and end the active encoder mid-draw!
+    u32 sw_vertex_count = 0;
+    u32 sw_vertex_offset = 0;
+    u32 hw_index_count = 0;
+    u32 hw_index_offset = 0;
+    bool hw_use_indices = false;
+
+    if (!accelerate) {
+        sw_vertex_count = static_cast<u32>(vertex_batch.size());
+        if (sw_vertex_count == 0) {
+            return true;
+        }
+        const u32 vertex_size = sw_vertex_count * sizeof(HardwareVertex);
+        auto [buf, offset, _] = stream_buffer.Map(vertex_size, 16);
+        std::memcpy(buf, vertex_batch.data(), vertex_size);
+        stream_buffer.Commit(vertex_size);
+        sw_vertex_offset = offset;
+    } else {
+        const u32 num_vertices = regs.pipeline.num_vertices;
+        if (num_vertices == 0) {
+            vertex_batch.clear();
+            return true;
+        }
+        const auto topo = regs.pipeline.triangle_topology.Value();
+        const bool is_fan = (topo == TriangleTopology::Fan);
+        if (is_indexed || is_fan) {
+            if (is_fan && num_vertices < 3) {
+                vertex_batch.clear();
+                return true;
+            }
+            const u8* raw_idx =
+                is_indexed ? memory.GetPhysicalPointer(
+                                 regs.pipeline.vertex_attributes.GetPhysicalBaseAddress() +
+                                 regs.pipeline.index_array.offset)
+                           : nullptr;
+            const bool index_u8 = (regs.pipeline.index_array.format == 0);
+            const u32 min_v = vertex_info.vs_input_index_min;
+
+            auto read_idx = [&](u32 i) -> u16 {
+                if (!is_indexed) return static_cast<u16>(i);
+                if (!raw_idx) return 0;
+                u32 v = index_u8 ? static_cast<u32>(raw_idx[i])
+                                 : static_cast<u32>(reinterpret_cast<const u16*>(raw_idx)[i]);
+                return static_cast<u16>(v >= min_v ? (v - min_v) : 0u);
+            };
+
+            const u32 out_count = is_fan ? ((num_vertices - 2) * 3) : num_vertices;
+            const u32 idx_bytes = out_count * sizeof(u16);
+            auto [ptr, idx_offset, _] = stream_buffer.Map(idx_bytes, 4);
+            auto* dst = reinterpret_cast<u16*>(ptr);
+            if (is_fan) {
+                const u16 v0 = read_idx(0);
+                for (u32 i = 1; i + 1 < num_vertices; ++i) {
+                    dst[(i - 1) * 3 + 0] = v0;
+                    dst[(i - 1) * 3 + 1] = read_idx(i);
+                    dst[(i - 1) * 3 + 2] = read_idx(i + 1);
+                }
+            } else {
+                for (u32 i = 0; i < num_vertices; ++i) {
+                    dst[i] = read_idx(i);
+                }
+            }
+            stream_buffer.Commit(idx_bytes);
+            hw_index_count = out_count;
+            hw_index_offset = idx_offset;
+            hw_use_indices = true;
+        }
+    }
+
+    renderpass_cache.BeginRendering(framebuffer, draw_rect, shadow_rendering);
+    id<MTLRenderCommandEncoder> enc = renderpass_cache.ActiveEncoder();
+    if (!enc) {
+        vertex_batch.clear();
+        return true;
+    }
 
     const auto vp = fb_helper.Viewport();
     pipeline_info.dynamic_info.viewport = Common::Rectangle<s32>{
@@ -638,23 +715,39 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
 
     bool succeeded = true;
     if (accelerate) {
-        succeeded = AccelerateDrawBatchInternal(is_indexed);
+        const u32 num_vertices = regs.pipeline.num_vertices;
+        const bool wait_built = !async_shaders || num_vertices <= 6;
+        if (pipeline_cache.BindPipeline(pipeline_info, wait_built)) {
+            BindDrawResources(true);
+            const u32 binding_count = pipeline_info.state.vertex_layout.binding_count;
+            for (u32 i = 0; i < binding_count; ++i) {
+                [enc setVertexBuffer:stream_buffer.Handle()
+                              offset:binding_offsets[i]
+                             atIndex:VERTEX_BUFFER_BASE_SLOT + i];
+            }
+            const MTLPrimitiveType mtl_topo =
+                PicaToMTL::PrimitiveTopology(regs.pipeline.triangle_topology.Value());
+            if (hw_use_indices) {
+                [enc drawIndexedPrimitives:mtl_topo
+                                indexCount:hw_index_count
+                                 indexType:MTLIndexTypeUInt16
+                               indexBuffer:stream_buffer.Handle()
+                         indexBufferOffset:hw_index_offset];
+            } else {
+                [enc drawPrimitives:mtl_topo vertexStart:0 vertexCount:num_vertices];
+            }
+            renderpass_cache.NoteDrawCall();
+            instance.Metrics().draw_calls.fetch_add(1, std::memory_order_relaxed);
+        }
     } else {
         if (pipeline_cache.BindPipeline(pipeline_info, false)) {
             BindDrawResources(false);
-            const u32 vertex_count = static_cast<u32>(vertex_batch.size());
-            const u32 vertex_size = vertex_count * sizeof(HardwareVertex);
-            auto [buf, offset, _] = stream_buffer.Map(vertex_size, 16);
-            std::memcpy(buf, vertex_batch.data(), vertex_size);
-            stream_buffer.Commit(vertex_size);
-
-            id<MTLRenderCommandEncoder> enc = renderpass_cache.ActiveEncoder();
             [enc setVertexBuffer:stream_buffer.Handle()
-                          offset:offset
+                          offset:sw_vertex_offset
                          atIndex:VERTEX_BUFFER_BASE_SLOT];
             [enc drawPrimitives:MTLPrimitiveTypeTriangle
                     vertexStart:0
-                    vertexCount:vertex_count];
+                    vertexCount:sw_vertex_count];
             renderpass_cache.NoteDrawCall();
             instance.Metrics().draw_calls.fetch_add(1, std::memory_order_relaxed);
         }

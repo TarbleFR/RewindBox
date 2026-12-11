@@ -57,9 +57,12 @@ struct LightSrc {
     float3 diffuse;
     float3 ambient;
     float3 position;
-    float3 spot_direction;
+    packed_float3 spot_direction;
     float dist_atten_bias;
     float dist_atten_scale;
+    float _pad0;
+    float _pad1;
+    float _pad2;
 };
 
 struct FSUniformData {
@@ -720,7 +723,7 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
                        : fmt::format("    light_vector = {}.position + in.view;\n", lsrc);
             out += "    float light_distance = length(light_vector);\n"
                    "    light_vector = normalize(light_vector);\n";
-            out += fmt::format("    spot_dir = {}.spot_direction;\n", lsrc);
+            out += fmt::format("    spot_dir = float3({}.spot_direction);\n", lsrc);
             out += "    half_vector = view_norm + light_vector;\n";
             out += lc.two_sided_diffuse
                        ? "    dot_product = abs(dot(light_vector, normal));\n"

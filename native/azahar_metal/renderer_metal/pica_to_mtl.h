@@ -143,10 +143,11 @@ inline MTLSamplerAddressMode WrapMode(Pica::TexturingRegs::TextureConfig::WrapMo
     switch (mode) {
     case Pica::TexturingRegs::TextureConfig::WrapMode::ClampToEdge:
     case Pica::TexturingRegs::TextureConfig::WrapMode::ClampToEdge2:
-        return MTLSamplerAddressModeClampToEdge;
     case Pica::TexturingRegs::TextureConfig::WrapMode::ClampToBorder:
     case Pica::TexturingRegs::TextureConfig::WrapMode::ClampToBorder2:
-        return MTLSamplerAddressModeClampToBorderColor;
+        // Custom border colors are emulated in MSL (has_custom_border_color = false),
+        // so ClampToEdge avoids hardware ClampToBorderColor restrictions on Apple GPUs.
+        return MTLSamplerAddressModeClampToEdge;
     case Pica::TexturingRegs::TextureConfig::WrapMode::Repeat:
     case Pica::TexturingRegs::TextureConfig::WrapMode::Repeat2:
         return MTLSamplerAddressModeRepeat;

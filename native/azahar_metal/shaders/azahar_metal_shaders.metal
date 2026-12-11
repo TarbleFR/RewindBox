@@ -515,9 +515,12 @@ struct MetalFSUniformData {
         float3 diffuse;
         float3 ambient;
         float3 position;
-        float3 spot_direction;
+        packed_float3 spot_direction;
         float dist_atten_bias;
         float dist_atten_scale;
+        float _pad0;
+        float _pad1;
+        float _pad2;
     } light_src[8];
     float4 const_color[6];
     float4 tev_combiner_buffer_color;

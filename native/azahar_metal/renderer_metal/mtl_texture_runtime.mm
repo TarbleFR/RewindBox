@@ -66,28 +66,6 @@ u32 UnpackD24S8ToD32FS8(const VideoCore::StagingData& data) {
     return stencil_offset;
 }
 
-void UnpackD24ToD32F(const VideoCore::StagingData& data) {
-    const u32 num_pixels = data.size / 4;
-    for (u32 i = 0; i < num_pixels; ++i) {
-        u8* ptr = data.mapped.data() + i * 4;
-        u32 raw = 0;
-        std::memcpy(&raw, ptr, 4);
-        const f32 d32 = static_cast<f32>(raw & 0xFFFFFFu) / 16777215.0f;
-        std::memcpy(ptr, &d32, 4);
-    }
-}
-
-void PackD32FToD24(const VideoCore::StagingData& data) {
-    const u32 num_pixels = data.size / 4;
-    for (u32 i = 0; i < num_pixels; ++i) {
-        u8* ptr = data.mapped.data() + i * 4;
-        f32 d32 = 0.0f;
-        std::memcpy(&d32, ptr, 4);
-        const u32 d24 = static_cast<u32>(std::clamp(d32, 0.0f, 1.0f) * 16777215.0f);
-        std::memcpy(ptr, &d24, 4);
-    }
-}
-
 } // namespace
 
 // ============================================================================
@@ -258,8 +236,7 @@ VideoCore::StagingData TextureRuntime::FindStaging(u32 size, bool upload) {
 }
 
 bool TextureRuntime::NeedsConversion(const Surface& surface) const {
-    return surface.traits.needs_conversion && surface.pixel_format != PixelFormat::D24S8 &&
-           surface.pixel_format != PixelFormat::D24 && surface.pixel_format != PixelFormat::D16;
+    return surface.traits.needs_conversion;
 }
 
 bool TextureRuntime::ClearTexture(Surface& surface, const VideoCore::TextureClear& clear) {
@@ -610,23 +587,33 @@ void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
 
     runtime.renderpass_cache.EndRendering();
 
+    if (upload.texture_level >= dst.mipmapLevelCount) return;
+
     const auto& rect = upload.texture_rect;
-    const u32 rw = rect.GetWidth();
-    const u32 rh = rect.GetHeight();
+    const u32 mip_w = std::max<u32>(1u, static_cast<u32>(dst.width) >> upload.texture_level);
+    const u32 mip_h = std::max<u32>(1u, static_cast<u32>(dst.height) >> upload.texture_level);
+    if (rect.left >= mip_w || rect.bottom >= mip_h) return;
+    const u32 src_row_pixels = rect.GetWidth();
+    const u32 rw = std::min<u32>(src_row_pixels, mip_w - rect.left);
+    const u32 rh = std::min<u32>(rect.GetHeight(), mip_h - rect.bottom);
     if (rw == 0 || rh == 0) return;
 
     @autoreleasepool {
         id<MTLCommandBuffer> cmd = scheduler.CommandBuffer();
         if (!cmd) return;
-        id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
-        blit.label = @"AzaharMetal.Upload";
 
         if (pixel_format == PixelFormat::D24S8) {
+            const u64 required_bytes = static_cast<u64>(src_row_pixels) * rect.GetHeight() * 5u;
+            if (staging.size < required_bytes) {
+                return;
+            }
             const u32 stencil_rel = UnpackD24S8ToD32FS8(staging);
+            id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
+            blit.label = @"AzaharMetal.Upload";
             [blit copyFromBuffer:runtime.upload_buffer.Handle()
                     sourceOffset:upload.buffer_offset
-               sourceBytesPerRow:rw * 4
-             sourceBytesPerImage:rw * rh * 4
+               sourceBytesPerRow:src_row_pixels * 4u
+             sourceBytesPerImage:src_row_pixels * rect.GetHeight() * 4u
                       sourceSize:MTLSizeMake(rw, rh, 1)
                        toTexture:dst
                 destinationSlice:0
@@ -635,30 +622,34 @@ void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
                          options:MTLBlitOptionDepthFromDepthStencil];
             [blit copyFromBuffer:runtime.upload_buffer.Handle()
                     sourceOffset:upload.buffer_offset + stencil_rel
-               sourceBytesPerRow:rw
-             sourceBytesPerImage:rw * rh
+               sourceBytesPerRow:src_row_pixels
+             sourceBytesPerImage:src_row_pixels * rect.GetHeight()
                       sourceSize:MTLSizeMake(rw, rh, 1)
                        toTexture:dst
                 destinationSlice:0
                 destinationLevel:upload.texture_level
                destinationOrigin:MTLOriginMake(rect.left, rect.bottom, 0)
                          options:MTLBlitOptionStencilFromDepthStencil];
+            [blit endEncoding];
         } else {
-            if (pixel_format == PixelFormat::D24) {
-                UnpackD24ToD32F(staging);
-            }
             const u32 bpp = GetInternalBytesPerPixel();
+            const u64 required_bytes = static_cast<u64>(src_row_pixels) * rh * bpp;
+            if (staging.size < required_bytes) {
+                return;
+            }
+            id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
+            blit.label = @"AzaharMetal.Upload";
             [blit copyFromBuffer:runtime.upload_buffer.Handle()
                     sourceOffset:upload.buffer_offset
-               sourceBytesPerRow:rw * bpp
-             sourceBytesPerImage:rw * rh * bpp
+               sourceBytesPerRow:src_row_pixels * bpp
+             sourceBytesPerImage:src_row_pixels * rh * bpp
                       sourceSize:MTLSizeMake(rw, rh, 1)
                        toTexture:dst
                 destinationSlice:0
                 destinationLevel:upload.texture_level
                destinationOrigin:MTLOriginMake(rect.left, rect.bottom, 0)];
+            [blit endEncoding];
         }
-        [blit endEncoding];
     }
 
     if (res_scale != 1 && handles[Type::Scaled].Texture()) {
@@ -746,18 +737,24 @@ void Surface::Download(const VideoCore::BufferTextureCopy& download,
     }
 
     id<MTLTexture> src = handles[Type::Base].Texture();
-    if (!src) return;
+    if (!src || download.texture_level >= src.mipmapLevelCount) return;
     const auto& rect = download.texture_rect;
-    const u32 rw = rect.GetWidth();
-    const u32 rh = rect.GetHeight();
+    const u32 mip_w = std::max<u32>(1u, static_cast<u32>(src.width) >> download.texture_level);
+    const u32 mip_h = std::max<u32>(1u, static_cast<u32>(src.height) >> download.texture_level);
+    if (rect.left >= mip_w || rect.bottom >= mip_h) return;
+    const u32 dst_row_pixels = rect.GetWidth();
+    const u32 rw = std::min<u32>(dst_row_pixels, mip_w - rect.left);
+    const u32 rh = std::min<u32>(rect.GetHeight(), mip_h - rect.bottom);
     if (rw == 0 || rh == 0) return;
+
+    const u32 bpp = GetInternalBytesPerPixel();
+    if (staging.size < static_cast<u64>(dst_row_pixels) * rh * bpp) return;
 
     @autoreleasepool {
         id<MTLCommandBuffer> cmd = scheduler.CommandBuffer();
         if (!cmd) return;
         id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
         blit.label = @"AzaharMetal.Download";
-        const u32 bpp = GetInternalBytesPerPixel();
         [blit copyFromTexture:src
                   sourceSlice:0
                   sourceLevel:download.texture_level
@@ -765,14 +762,9 @@ void Surface::Download(const VideoCore::BufferTextureCopy& download,
                    sourceSize:MTLSizeMake(rw, rh, 1)
                      toBuffer:runtime.download_buffer.Handle()
             destinationOffset:download.buffer_offset
-       destinationBytesPerRow:rw * bpp
-     destinationBytesPerImage:rw * rh * bpp];
+       destinationBytesPerRow:dst_row_pixels * bpp
+     destinationBytesPerImage:dst_row_pixels * rh * bpp];
         [blit endEncoding];
-    }
-
-    if (pixel_format == PixelFormat::D24) {
-        scheduler.Finish();
-        PackD32FToD24(staging);
     }
 }
 
@@ -857,8 +849,10 @@ Sampler::Sampler(TextureRuntime& runtime, const VideoCore::SamplerParams& params
         desc.sAddressMode = PicaToMTL::WrapMode(params.wrap_s);
         desc.tAddressMode = PicaToMTL::WrapMode(params.wrap_t);
         desc.rAddressMode = MTLSamplerAddressModeClampToEdge;
-        desc.lodMinClamp = static_cast<f32>(params.lod_min);
-        desc.lodMaxClamp = static_cast<f32>(params.lod_max);
+        const f32 lod_min = std::max(0.0f, static_cast<f32>(params.lod_min));
+        const f32 lod_max = std::max(lod_min, static_cast<f32>(params.lod_max));
+        desc.lodMinClamp = lod_min;
+        desc.lodMaxClamp = lod_max;
         desc.normalizedCoordinates = YES;
         desc.maxAnisotropy = 1;
         sampler = [dev newSamplerStateWithDescriptor:desc];

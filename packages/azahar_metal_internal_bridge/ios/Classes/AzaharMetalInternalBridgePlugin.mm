@@ -394,6 +394,7 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
     _hudLabel.layer.cornerRadius = 8;
     _hudLabel.layer.masksToBounds = YES;
     _hudLabel.textAlignment = NSTextAlignmentCenter;
+    _hudLabel.text = @"Azahar Metal • démarrage...";
     _hudLabel.hidden = !self.showHud;
     [self.view addSubview:_hudLabel];
 
@@ -926,35 +927,56 @@ static void CoreEventTrampoline(void* context, uint64_t tx, const char* name, co
         [presenter presentViewController:vc
                                 animated:YES
                               completion:^{
-                                  NeoAzaharMetalConfig bootCfg = cfg;
-                                  bootCfg.user_dir = userDir.fileSystemRepresentation;
-                                  bootCfg.cache_dir = cacheDir.fileSystemRepresentation;
-                                  bootCfg.states_dir = statesDir.fileSystemRepresentation;
-                                  bootCfg.log_path = logPath.fileSystemRepresentation;
-                                  char bootErr[512] = {0};
-                                  const int rc = gCoreAPI->boot(romPath.fileSystemRepresentation,
-                                                                &bootCfg, bootErr, sizeof(bootErr));
-                                  if (rc != 0) {
-                                      NSString* msg = [NSString stringWithUTF8String:bootErr]
-                                                          ?: @"AzaharMetalCore boot failed";
-                                      [vc dismissViewControllerAnimated:YES completion:nil];
-                                      gCoreAPI->release_render_view();
-                                      self->_activeVC = nil;
-                                      result(@{
-                                          @"success" : @NO,
-                                          @"code" : @"BOOT_FAILED",
-                                          @"message" : msg
+                                  // Ensure layoutSubviews has synchronized CAMetalLayer drawableSize
+                                  // on the main thread before kicking off Core_Boot asynchronously.
+                                  [vc.view layoutIfNeeded];
+                                  NSString* romCopy = [romPath copy];
+                                  NSString* userCopy = [userDir copy];
+                                  NSString* cacheCopy = [cacheDir copy];
+                                  NSString* statesCopy = [statesDir copy];
+                                  NSString* logCopy = [logPath copy];
+                                  NeoAzaharMetalConfig bootCfgCopy = cfg;
+
+                                  dispatch_async(
+                                      dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                                          NeoAzaharMetalConfig bootCfg = bootCfgCopy;
+                                          bootCfg.user_dir = userCopy.fileSystemRepresentation;
+                                          bootCfg.cache_dir = cacheCopy.fileSystemRepresentation;
+                                          bootCfg.states_dir = statesCopy.fileSystemRepresentation;
+                                          bootCfg.log_path = logCopy.fileSystemRepresentation;
+                                          char bootErr[512] = {0};
+                                          const int rc =
+                                              gCoreAPI->boot(romCopy.fileSystemRepresentation,
+                                                             &bootCfg, bootErr, sizeof(bootErr));
+                                          NSString* errMsg =
+                                              (rc != 0)
+                                                  ? ([NSString stringWithUTF8String:bootErr]
+                                                         ?: @"AzaharMetalCore boot failed")
+                                                  : nil;
+                                          NSString* verStr =
+                                              [NSString stringWithUTF8String:gCoreAPI->engine_version]
+                                                  ?: @"Azahar-Metal";
+                                          dispatch_async(dispatch_get_main_queue(), ^{
+                                              if (rc != 0) {
+                                                  [vc dismissViewControllerAnimated:YES
+                                                                         completion:nil];
+                                                  gCoreAPI->release_render_view();
+                                                  self->_activeVC = nil;
+                                                  result(@{
+                                                      @"success" : @NO,
+                                                      @"code" : @"BOOT_FAILED",
+                                                      @"message" : errMsg
+                                                  });
+                                                  return;
+                                              }
+                                              result(@{
+                                                  @"success" : @YES,
+                                                  @"jitActive" : @(jitInstalled),
+                                                  @"resolutionScale" : @(bootCfg.resolution_scale),
+                                                  @"coreVersion" : verStr
+                                              });
+                                          });
                                       });
-                                      return;
-                                  }
-                                  result(@{
-                                      @"success" : @YES,
-                                      @"jitActive" : @(jitInstalled),
-                                      @"resolutionScale" : @(bootCfg.resolution_scale),
-                                      @"coreVersion" :
-                                          [NSString stringWithUTF8String:gCoreAPI->engine_version]
-                                              ?: @"Azahar-Metal"
-                                  });
                               }];
         return;
     }

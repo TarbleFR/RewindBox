@@ -149,29 +149,37 @@ void Instance::InitFormatTable() {
         };
     };
 
-    // Color formats: Apple Silicon natively accelerates RGBA8Unorm; packed 16-bit formats use
-    // RGBA8Unorm on render/transfer targets for exact bit-level PICA channel mapping & shader
-    // compatibility, avoiding BGRA channel-order mismatches while remaining fast in TBDR tile SRAM.
+    // Color & texture formats:
+    //  - Render targets RGB8 / RGB5A1 / RGB565 / RGBA4 back onto RGBA8Unorm with convert=true
+    //    (Azahar's UNSWIZZLE_TABLE_CONVERTED / LINEAR_DECODE_TABLE_CONVERTED convert them <-> RGBA8).
+    //  - Texture-only formats IA8 / RG8 / I8 / A8 / IA4 / I4 / A4 / ETC1 / ETC1A4 are ALWAYS
+    //    implicitly decoded to 4-bpp RGBA8 by Azahar's UNSWIZZLE_TABLE, and their entries in
+    //    UNSWIZZLE_TABLE_CONVERTED are nullptr! Therefore they MUST use RGBA8Unorm, bpp=4, convert=false.
     set_fmt(PF::RGBA8, MTLPixelFormatRGBA8Unorm, 4, true, true, false);
     set_fmt(PF::RGB8, MTLPixelFormatRGBA8Unorm, 4, true, true, true);
     set_fmt(PF::RGB5A1, MTLPixelFormatRGBA8Unorm, 4, true, true, true);
     set_fmt(PF::RGB565, MTLPixelFormatRGBA8Unorm, 4, true, true, true);
     set_fmt(PF::RGBA4, MTLPixelFormatRGBA8Unorm, 4, true, true, true);
-    set_fmt(PF::IA8, MTLPixelFormatRGBA8Unorm, 4, false, true, true);
-    set_fmt(PF::RG8, MTLPixelFormatRG8Unorm, 2, false, true, false);
-    set_fmt(PF::I8, MTLPixelFormatR8Unorm, 1, false, true, false);
-    set_fmt(PF::A8, MTLPixelFormatR8Unorm, 1, false, true, false);
-    set_fmt(PF::IA4, MTLPixelFormatRGBA8Unorm, 4, false, true, true);
-    set_fmt(PF::I4, MTLPixelFormatR8Unorm, 1, false, true, true);
-    set_fmt(PF::A4, MTLPixelFormatR8Unorm, 1, false, true, true);
-    set_fmt(PF::ETC1, MTLPixelFormatRGBA8Unorm, 4, false, true, true);
-    set_fmt(PF::ETC1A4, MTLPixelFormatRGBA8Unorm, 4, false, true, true);
+    set_fmt(PF::IA8, MTLPixelFormatRGBA8Unorm, 4, false, true, false);
+    set_fmt(PF::RG8, MTLPixelFormatRGBA8Unorm, 4, false, true, false);
+    set_fmt(PF::I8, MTLPixelFormatRGBA8Unorm, 4, false, true, false);
+    set_fmt(PF::A8, MTLPixelFormatRGBA8Unorm, 4, false, true, false);
+    set_fmt(PF::IA4, MTLPixelFormatRGBA8Unorm, 4, false, true, false);
+    set_fmt(PF::I4, MTLPixelFormatRGBA8Unorm, 4, false, true, false);
+    set_fmt(PF::A4, MTLPixelFormatRGBA8Unorm, 4, false, true, false);
+    set_fmt(PF::ETC1, MTLPixelFormatRGBA8Unorm, 4, false, true, false);
+    set_fmt(PF::ETC1A4, MTLPixelFormatRGBA8Unorm, 4, false, true, false);
 
-    // Depth & Depth/Stencil formats: iOS Apple GPUs support Depth16Unorm and Depth32Float_Stencil8.
+    // Depth & Depth/Stencil formats: iOS Apple GPUs support Depth16Unorm, Depth32Float,
+    // and Depth32Float_Stencil8.
+    //  - D16: native Depth16Unorm (convert=false), or Depth32Float (convert=true) if unsupported.
+    //  - D24: convert=true lets Azahar's texture codec convert 3-byte D24 <-> float32 Depth32Float.
+    //  - D24S8: UNSWIZZLE_TABLE_CONVERTED[D24S8] is nullptr; convert=false produces rotated 4-byte
+    //    D24S8 which Surface::Upload deinterleaves in-place into the 5-byte-per-pixel staging buffer.
     set_fmt(PF::D16, supports_depth16 ? MTLPixelFormatDepth16Unorm : MTLPixelFormatDepth32Float,
-            supports_depth16 ? 2 : 4, true, false, false);
+            supports_depth16 ? 2 : 4, true, false, !supports_depth16);
     set_fmt(PF::D24, MTLPixelFormatDepth32Float, 4, true, false, true);
-    set_fmt(PF::D24S8, MTLPixelFormatDepth32Float_Stencil8, 5, true, false, true);
+    set_fmt(PF::D24S8, MTLPixelFormatDepth32Float_Stencil8, 5, true, false, false);
 
     // Custom texture formats (HD texture packs)
     auto set_custom = [&](CPF cpf, MTLPixelFormat mtl_fmt, u32 bpp) {
