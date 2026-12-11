@@ -539,7 +539,9 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
                                               style:UIAlertActionStyleCancel
                                             handler:^(UIAlertAction* _Nonnull a) {
                                                 (void)a;
-                                                weakSelf->_api->set_paused(0);
+                                                __strong typeof(weakSelf) s = weakSelf;
+                                                if (!s) return;
+                                                s->_api->set_paused(0);
                                             }]];
     [sheet addAction:[UIAlertAction
                          actionWithTitle:[NSString stringWithFormat:@"HUD Metal : %@",
@@ -548,9 +550,11 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
                                    style:UIAlertActionStyleDefault
                                  handler:^(UIAlertAction* _Nonnull a) {
                                      (void)a;
-                                     weakSelf.showHud = !weakSelf.showHud;
-                                     weakSelf->_hudLabel.hidden = !weakSelf.showHud;
-                                     weakSelf->_api->set_paused(0);
+                                     __strong typeof(weakSelf) s = weakSelf;
+                                     if (!s) return;
+                                     s.showHud = !s.showHud;
+                                     s->_hudLabel.hidden = !s.showHud;
+                                     s->_api->set_paused(0);
                                  }]];
     [sheet addAction:[UIAlertAction
                          actionWithTitle:@"Changer résolution (1× / 4× / 8× / 10×)"
@@ -564,38 +568,46 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
                                    style:UIAlertActionStyleDefault
                                  handler:^(UIAlertAction* _Nonnull a) {
                                      (void)a;
-                                     weakSelf.layoutMode = (weakSelf.layoutMode + 1) % 5;
-                                     weakSelf->_api->set_layout_mode(weakSelf.layoutMode,
-                                                                     weakSelf.swapScreens ? 1 : 0);
-                                     weakSelf->_api->set_paused(0);
+                                     __strong typeof(weakSelf) s = weakSelf;
+                                     if (!s) return;
+                                     s.layoutMode = (s.layoutMode + 1) % 5;
+                                     s->_api->set_layout_mode(s.layoutMode,
+                                                              s.swapScreens ? 1 : 0);
+                                     s->_api->set_paused(0);
                                  }]];
     [sheet addAction:[UIAlertAction
                          actionWithTitle:@"Inverser haut / bas"
                                    style:UIAlertActionStyleDefault
                                  handler:^(UIAlertAction* _Nonnull a) {
                                      (void)a;
-                                     weakSelf.swapScreens = !weakSelf.swapScreens;
-                                     weakSelf->_api->set_layout_mode(weakSelf.layoutMode,
-                                                                     weakSelf.swapScreens ? 1 : 0);
-                                     weakSelf->_api->set_paused(0);
+                                     __strong typeof(weakSelf) s = weakSelf;
+                                     if (!s) return;
+                                     s.swapScreens = !s.swapScreens;
+                                     s->_api->set_layout_mode(s.layoutMode,
+                                                              s.swapScreens ? 1 : 0);
+                                     s->_api->set_paused(0);
                                  }]];
     [sheet addAction:[UIAlertAction
                          actionWithTitle:@"Sauvegarde rapide (Slot 1)"
                                    style:UIAlertActionStyleDefault
                                  handler:^(UIAlertAction* _Nonnull a) {
                                      (void)a;
+                                     __strong typeof(weakSelf) s = weakSelf;
+                                     if (!s) return;
                                      char err[128] = {0};
-                                     weakSelf->_api->save_state_slot(1, err, sizeof(err));
-                                     weakSelf->_api->set_paused(0);
+                                     s->_api->save_state_slot(1, err, sizeof(err));
+                                     s->_api->set_paused(0);
                                  }]];
     [sheet addAction:[UIAlertAction
                          actionWithTitle:@"Charger sauvegarde (Slot 1)"
                                    style:UIAlertActionStyleDefault
                                  handler:^(UIAlertAction* _Nonnull a) {
                                      (void)a;
+                                     __strong typeof(weakSelf) s = weakSelf;
+                                     if (!s) return;
                                      char err[128] = {0};
-                                     weakSelf->_api->load_state_slot(1, err, sizeof(err));
-                                     weakSelf->_api->set_paused(0);
+                                     s->_api->load_state_slot(1, err, sizeof(err));
+                                     s->_api->set_paused(0);
                                  }]];
     [sheet addAction:[UIAlertAction
                          actionWithTitle:@"Quitter vers RewindBox"
@@ -624,17 +636,20 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
                                         style:UIAlertActionStyleDefault
                                       handler:^(UIAlertAction* _Nonnull a) {
                                           (void)a;
-                                          weakSelf.resolutionScale = scale.unsignedIntValue;
-                                          weakSelf->_api->set_resolution_scale(
-                                              scale.unsignedIntValue);
-                                          weakSelf->_api->set_paused(0);
+                                          __strong typeof(weakSelf) s = weakSelf;
+                                          if (!s) return;
+                                          s.resolutionScale = scale.unsignedIntValue;
+                                          s->_api->set_resolution_scale(scale.unsignedIntValue);
+                                          s->_api->set_paused(0);
                                       }]];
     }
     [picker addAction:[UIAlertAction actionWithTitle:@"Annuler"
                                                style:UIAlertActionStyleCancel
                                              handler:^(UIAlertAction* _Nonnull a) {
                                                  (void)a;
-                                                 weakSelf->_api->set_paused(0);
+                                                 __strong typeof(weakSelf) s = weakSelf;
+                                                 if (!s) return;
+                                                 s->_api->set_paused(0);
                                              }]];
     if (picker.popoverPresentationController) {
         picker.popoverPresentationController.sourceView = self.view;
@@ -911,9 +926,14 @@ static void CoreEventTrampoline(void* context, uint64_t tx, const char* name, co
         [presenter presentViewController:vc
                                 animated:YES
                               completion:^{
+                                  NeoAzaharMetalConfig bootCfg = cfg;
+                                  bootCfg.user_dir = userDir.fileSystemRepresentation;
+                                  bootCfg.cache_dir = cacheDir.fileSystemRepresentation;
+                                  bootCfg.states_dir = statesDir.fileSystemRepresentation;
+                                  bootCfg.log_path = logPath.fileSystemRepresentation;
                                   char bootErr[512] = {0};
                                   const int rc = gCoreAPI->boot(romPath.fileSystemRepresentation,
-                                                                &cfg, bootErr, sizeof(bootErr));
+                                                                &bootCfg, bootErr, sizeof(bootErr));
                                   if (rc != 0) {
                                       NSString* msg = [NSString stringWithUTF8String:bootErr]
                                                           ?: @"AzaharMetalCore boot failed";
@@ -930,7 +950,7 @@ static void CoreEventTrampoline(void* context, uint64_t tx, const char* name, co
                                   result(@{
                                       @"success" : @YES,
                                       @"jitActive" : @(jitInstalled),
-                                      @"resolutionScale" : @(cfg.resolution_scale),
+                                      @"resolutionScale" : @(bootCfg.resolution_scale),
                                       @"coreVersion" :
                                           [NSString stringWithUTF8String:gCoreAPI->core_version]
                                               ?: @"Azahar-Metal"
