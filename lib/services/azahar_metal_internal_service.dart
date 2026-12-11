@@ -112,7 +112,7 @@ abstract final class AzaharMetalInternalService {
 
   static bool isNintendo3dsSystem(SystemModel system) {
     final folder = system.folderName.trim().toLowerCase();
-    final name = system.name.trim().toLowerCase();
+    final name = system.realName.trim().toLowerCase();
     return folder == 'n3ds' ||
         folder == '3ds' ||
         folder == 'nintendo 3ds' ||
@@ -298,7 +298,7 @@ abstract final class AzaharMetalInternalService {
     required GameModel game,
     required Locale locale,
   }) async {
-    final romPath = game.path.trim();
+    final romPath = (game.romPath ?? '').trim();
     if (romPath.isEmpty || !await File(romPath).exists()) {
       return AzaharMetalLaunchOutcome.failure(
         errorCode: 'ROM_MISSING',
