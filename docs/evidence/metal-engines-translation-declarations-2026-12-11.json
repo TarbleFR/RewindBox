@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "review_date": "2026-12-11",
-  "scope": "Universal on-device RewindTranslation (81df72ff8, Apple Vision/Translation local workspace plugin) plus standalone native Apple Metal 3.0 engine bridges AzaharMetalCore (546dd1216) and BeetleMetalCore (670523c39) and Dolphin MetalFX bridge headers (0a3ad1dab). Adds three local workspace plugins (rewind_translation, azahar_metal_internal_bridge, beetle_metal_internal_bridge), two legal asset directories (assets/legal/azahar_metal/, assets/legal/beetle_metal/), local pod dependency rewind_translation on the seven existing engine bridges, and Apple system frameworks only. No external hosted packages added or removed; pubspec.lock is unchanged.",
+  "scope": "Universal on-device RewindTranslation (81df72ff8, Apple Vision/Translation local workspace plugin) plus standalone native Apple Metal 3.0 engine bridges AzaharMetalCore (546dd1216) and BeetleMetalCore (670523c39; RetroAchievements local workspace deps achievement_translation/retro_achievements_session and vendored MIT rcheevos in 553200c7c) and Dolphin MetalFX bridge headers (0a3ad1dab). Adds three local workspace plugins (rewind_translation, azahar_metal_internal_bridge, beetle_metal_internal_bridge), two legal asset directories (assets/legal/azahar_metal/, assets/legal/beetle_metal/), local pod dependency rewind_translation on the seven existing engine bridges, and Apple system frameworks only. No external hosted packages added or removed; pubspec.lock is unchanged.",
   "baseline_inventories": {
     "docs/evidence/version-0-0-12-declarations-2026-12-10.json": "5792895dd915d7f556a8ad9181b73309303658647566ba434b876975987c4ef2",
     "docs/evidence/libretro-netplay-declarations-2026-12-10.json": "a44b571e2202961724dea4527d9363cdab56b530155396c133ef3dbdf7016ace"
@@ -58,11 +58,11 @@
     },
     "packages/beetle_metal_internal_bridge/pubspec.yaml": {
       "before": null,
-      "after": "74b4c7bed0c2941dca3da0000d4391440d933e0bba6e516e59b0ab8d528d0f01"
+      "after": "eaa3d56038ace75a19194bf5efa4209ee006539ebf2a03a6995e978413624c81"
     },
     "packages/beetle_metal_internal_bridge/ios/beetle_metal_internal_bridge.podspec": {
       "before": null,
-      "after": "a652d4d5c82751f8b0a19c06f63815e7ddd9792da11bfdfd3d754c0fb5d3d8cc"
+      "after": "5f872829ce4fc37bd11f4be54ea5728ac73b62250477de8e689988fc6179c185"
     }
   },
   "dependency_changes": {
