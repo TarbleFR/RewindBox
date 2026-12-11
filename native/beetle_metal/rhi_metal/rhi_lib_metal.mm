@@ -39,11 +39,14 @@
 extern "C" {
 #include "beetle_psx_globals.h"
 #include "rhi/rhi_intf.h"
-#include "mednafen/settings.h"
-#include "mednafen/psx/gpu.h"
 #ifdef TEXTURE_DUMPING_ENABLED
 #include "rhi/rhi_tt.h"
 #endif
+enum dither_mode {
+    DITHER_NATIVE = 0,
+    DITHER_UPSCALED = 1,
+    DITHER_OFF = 2,
+};
 extern enum dither_mode psx_gpu_dither_mode;
 extern bool psx_gte_overclock;
 extern unsigned cd_2x_speedup;

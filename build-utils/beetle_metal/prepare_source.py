@@ -133,6 +133,24 @@ def wire_native_metal(src_dir: Path) -> None:
     )
     replace_once(
         rhi_c,
+        '      case RHI_SOFTWARE:\n      case RHI_OPENGL:\n         break;',
+        '      case RHI_SOFTWARE:\n      case RHI_OPENGL:\n      case RHI_METAL:\n         break;',
+        'rhi_intf_push_cbs RHI_METAL',
+    )
+    replace_once(
+        rhi_c,
+        '      case RHI_VULKAN:\n#if defined(HAVE_VULKAN)\n         rhi_vulkan_set_environment(cb);\n#endif\n         break;',
+        '      case RHI_VULKAN:\n#if defined(HAVE_VULKAN)\n         rhi_vulkan_set_environment(cb);\n#endif\n         break;\n      case RHI_METAL:\n         break;',
+        'rhi_intf_set_environment RHI_METAL',
+    )
+    replace_once(
+        rhi_c,
+        '      case RHI_VULKAN:\n#if defined(HAVE_VULKAN)\n         rhi_vulkan_set_video_refresh(cb);\n#endif\n         break;',
+        '      case RHI_VULKAN:\n#if defined(HAVE_VULKAN)\n         rhi_vulkan_set_video_refresh(cb);\n#endif\n         break;\n      case RHI_METAL:\n         break;',
+        'rhi_intf_set_video_refresh RHI_METAL',
+    )
+    replace_once(
+        rhi_c,
         '      case RHI_VULKAN:\n#if defined(HAVE_VULKAN)\n         rhi_vulkan_get_system_av_info(info);\n#endif\n         break;',
         '      case RHI_VULKAN:\n#if defined(HAVE_VULKAN)\n         rhi_vulkan_get_system_av_info(info);\n#endif\n         break;\n'
         '      case RHI_METAL:\n#if defined(HAVE_METAL)\n         rhi_metal_get_system_av_info(info);\n#endif\n         break;',

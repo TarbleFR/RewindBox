@@ -297,7 +297,7 @@
     MLImageConstraint *inConstraint = nil;
     for (NSString *k in model.modelDescription.inputDescriptionsByName) {
         MLFeatureDescription *fd = model.modelDescription.inputDescriptionsByName[k];
-        if (fd.type == MLFeatureTypeImageType) {
+        if (fd.type == MLFeatureTypeImage) {
             inputName = k;
             inConstraint = fd.imageConstraint;
             break;
@@ -321,7 +321,7 @@
 
     for (NSString *k in model.modelDescription.outputDescriptionsByName) {
         MLFeatureDescription *fd = model.modelDescription.outputDescriptionsByName[k];
-        if (fd.type == MLFeatureTypeImageType) {
+        if (fd.type == MLFeatureTypeImage) {
             MLFeatureValue *ov = [outProv featureValueForName:k];
             if (ov && ov.imageBufferValue) {
                 CIImage *ci = [CIImage imageWithCVPixelBuffer:ov.imageBufferValue];
