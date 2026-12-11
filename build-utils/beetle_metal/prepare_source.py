@@ -64,24 +64,13 @@ def ensure_repo(spec: dict, cache_dir: Path, out_dir: Path) -> None:
     else:
         run(['git', 'fetch', 'origin', '+refs/heads/*:refs/heads/*', '--prune'], cwd=mirror)
 
-    # Ensure cherry-pick commits are present in mirror
-    for cp in spec.get('cherry_picks', []):
-        chk = subprocess.run(['git', 'cat-file', '-e', f"{cp['commit']}^{{commit}}"], cwd=str(mirror))
-        if chk.returncode != 0:
-            run(['git', 'fetch', 'origin', cp['commit']], cwd=mirror)
-
     if out_dir.exists():
         shutil.rmtree(out_dir)
     out_dir.parent.mkdir(parents=True, exist_ok=True)
     run(['git', 'clone', '--shared', str(mirror), str(out_dir)])
     run(['git', 'checkout', '--detach', revision], cwd=out_dir)
-
-    # Cherry-pick pinned Lightrec shutdown fix files (same as native/beetle-psx/source.json)
-    for cp in spec.get('cherry_picks', []):
-        commit = cp['commit']
-        files = cp['files']
-        run(['git', 'checkout', commit, '--', *files], cwd=out_dir)
-        print(f'[beetle-metal] Applied cherry-pick {commit[:12]} for {files}')
+    # Note: cherry-pick ed9dabc6 (Lightrec GTE shutdown fix) is already folded into
+    # native/beetle-psx/lightrec-jit-abi.patch on top of 10e4b0c6.
 
 
 def apply_lot30_patch(spec: dict, src_dir: Path) -> None:
