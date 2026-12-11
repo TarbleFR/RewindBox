@@ -2,8 +2,8 @@
  "schema": 1,
  "status": "verified",
  "component": "rpcs3",
- "build": 965,
- "note": "RPCS3 Core 965 = Core 964 + four-axis optimization lot (18 files, 0 new files) from LiveDebug capture 8a4a426d/seg2 of IPA 910 / Core 964 on GTA V (BLES01807, iPhone 16 Pro Max, A18 Pro; 70 gameplay windows W16-W85 confirmed Core 963 32x32 TBDR tile-grid skin defect 100% fixed, WFEPROBE939 wfe_verdict=1 at 1.333 us, 70/70 thermal fair). (1) TBDR depth-RO pass consolidation & texture/epoch hygiene: adds exact conservative backward NV40 fragment channel-liveness analyse_fragment_texture_used_channels_965() (R[k]<->H[2k/2k+1] aliasing, cc0/cc1, abs_pc IFE/LOOP/REP handling) to skip stencil-write depth-RO breaks in rewindbox_may_sample_stencil_962() whenever channel B (stencil in convert_z24x8_to_rgba8) is unobservable after remap/ALPHAKILL; treats wrap_mode::clamp as edge_clamped matching VKFormats.cpp; elides redundant TRANSFER->TRANSFER post-init barrier in generate_2d_mipmaps_from_images when fully overwritten; coalesces zero-validation semaphore-acquire epochs (fast & waited paths, monotonic m_epoch_gen preserved). (2) ZCULL pass-aware pacing & submitted-query retirement: immediately advances m_sync_tag and falls through to poll/retire ready queries when ios_open_cb_serial(front.query) == 0, and splits critical_age into 200 us (pass closed, zero TBDR split) vs 2000 us (pass open, via VKGSRender::ios_is_renderpass_open()), preserving Sony EDGE 4 KiB lpar_reports alignment. (3) SPU writer_lock & PPU scheduler contention: expands vm::g_locks to a 16-slot single 128 B cache line with monotonic scan HWM and spare-slot guard (>= 2*ppu_threads free) unlocking waiting_suspend944/REAP for passive holders; replaces un-woken grace_window Mach timer sleeps and 20 us spin loops with clock-gated 1.33 us WFE (when wfe_verdict==1 && event_waits()), eliminating ~6x XNU E-core Mach timer overshoot on PPUGRACE664 and wl_store128; pipelines relaxed DMA range-slot scanning with one acquire fence on the >99.9% empty fast path; alternates immediate thread_switch with clock-gated WFE in the >8 us writer-park tail. (4) Thermal governor & P-core protection: adds 6 s post-promotion validation + 2 s self-verifying demotion check (+5% recovery required, else cancel holdoff and re-anchor m_ref_fps) eliminating false-positive scene-drop tier 0 traps, and fixes spu_slot_prefers_ecore XOR mod-6 bug to sequential (thread_id & 0xFFFFu) for exact 3/6 (tier 1) and 5/6 (tier 2) SPU E-core confinement. No new counter. Request 1 (run 48657471880) compiled green. Compilation-only route: Apple host harnesses were not run. Codegen identities unchanged (PPU a987639e9f838d1c, SPU 477a3fa442d27917). Not run on an iPhone.",
+ "build": 966,
+ "note": "RPCS3 Core 966 = Core 965 + three-axis sustained performance lot (12 files, 0 new files, 1 newly carried upstream file MM.cpp, 538 postimages) from LiveDebug capture 8a4a426d/seg3 of IPA 912 / Core 965 on GTA V (BLES01807, iPhone 16 Pro Max, A18 Pro; W18-W160, 15/15 finalized clips / 421/421 contact-sheet tiles visually verified clean with 0 defects; confirmed Core 965 resolved SCHED943 register_wait_ms 623.6->0.000 ms, pending_ms 8980->0.907 ms, and PPUGRACE664 deferred_ms 228-508->42-49 ms). (1) RSX/TBDR/ZCULL/Caches/FIFO: bounded forward scan in RSXZCULL::update() (with !oldest_open monotonic m_sync_tag guard) batch-hinting unsubmitted tail queries in the open CB when front.query is already submitted (51-74 hint_sync hard stalls/5s in Seg 3) + m_ios_early_armed_edge deferral tracking below min_draws; acquire/release lock-free empty fast-path g_deferred_mprotect_count in rsx::mm_flush* eliminating 104k-124k mutex locks/5s on nv4097_rel; cached_texture_section::reset_framebuffer_storage() keeping TEXMEMO660 local_generation intact on empty/uncompressed FBO resets (2,636-5,679 spurious local_bumps/5s); merged single GENERAL->DEPTH_STENCIL_ATTACHMENT_OPTIMAL fall-out barrier in VKDraw.cpp/image_helpers.cpp eliminating 215-300/5s redundant double barriers; IOSEarlySubmit max_deferred_draws 48->96 curbing 165-263/5s mid-pass TBDR splits; IOSRsxIdlePark grace_event_turns 6->16 (22 us clock-gated WFE) cutting 41k-54k/5s YIELD957 rsx_fifo Mach traps. (2) PPU/SPU/Locks: IOSPpuWaitFloor943 bounded to floor_us=400 / input_limit_us=400 (<100 us: 4x capped at 200 us preserving GOW3 30->120 us & BO2 50->200 us; [100,400) us: 2x capped at 400 us) eliminating 2.2-3.8 s/5s of uninterruptible sys_timer_usleep dead sleep on [RAGE]_RenderThread (628-911 ms/5s RSX FIFO starvation); vm::passive_lock clock-gated hardware WFE window extended 6.7->20 us bridging E-core SPU writer_lock holds before 50 us ulock_wait (1,400-1,884 vm_range_episode / 122-292 ms/5s). (3) Thermal/Clusters: IOSThermalGovernor955 tier-2 aligned to exact 4/6 E-core confinement ((slot % 3u) != 0u) matching A18 Pro's 4 physical E-cores with zero E-cluster oversubscription, re-anchor m_ref_fps & validate m_tier (>0) on genuine demotion recovery eliminating tier 2->1->0 cascades that trapped 47/111 windows in tier 0 (1.26 GHz P-cluster floor, 55-63% RSX E-core eviction), and demotion_recovery_ratio 1.05->1.08. No new counter. Request 1 (run 48789523524) compiled green in 16 min 43 s. Compilation-only route: Apple host harnesses were not run. Codegen identities unchanged (PPU a987639e9f838d1c, SPU 477a3fa442d27917). Not run on an iPhone.",
  "producer": {
   "workflow": ".github/workflows/rpcs3-core610.yml",
   "validationMode": "build-only",
@@ -15,42 +15,42 @@
     "Read the declared Core build",
     "Select the retained Core toolchain",
     "Restore compiler objects of the same frozen recipe",
-    "Authenticate the Core 965 source closure and the native dependency",
+    "Authenticate the Core 966 source closure and the native dependency",
     "Preserve the authenticated preflight",
-    "Compile and link the actual iPhone Core 965",
-    "Verify the actual binary and write its Core 965 identity",
+    "Compile and link the actual iPhone Core 966",
+    "Verify the actual binary and write its Core 966 identity",
     "Preserve an unverified binary and actual inputs after metadata failure",
     "Record observed compiler-cache counters and compile duration",
-    "Upload the verified Core 965 without an application delivery",
+    "Upload the verified Core 966 without an application delivery",
     "Preserve compiler objects for the same recipe",
     "Preserve real diagnostics including partial failures"
    ],
-   "source": "4ac46457a650b55f4b66633b7131c8483ae72387",
-   "run": 48657471880,
+   "source": "fc9709204898c979057d84b99b8578587b7bb4c0",
+   "run": 48789523524,
    "attempt": 1,
-   "job": 149549104551,
-   "artifact": 16462529185,
-   "name": "RPCS3Core-965-4ac46457a650b55f4b66633b7131c8483ae72387",
-   "bytes": 30680267,
-   "sha256": "628fec2595505fbbd0c6e0cae759814cc559fa2ac6d2ed4ec2ae33d91942f327",
-   "expiresAt": "2027-01-09T22:20:16Z"
+   "job": 149998564464,
+   "artifact": 16526357853,
+   "name": "RPCS3Core-966-fc9709204898c979057d84b99b8578587b7bb4c0",
+   "bytes": 30680040,
+   "sha256": "16c437c47ad9a4a59b3f1513db52112beaae5608ea3b3bc10ee14d08cd9d2d4c",
+   "expiresAt": "2027-01-10T13:27:13Z"
   },
   "hostTests": {
    "mode": "not-run"
   }
  },
  "core": {
-  "type": "rpcs3-ios-core965",
-  "dylibBytes": 81347408,
-  "dylibSha256": "634ba9159369727d0e6e1cf9c294a8ef9486f36b4596fbb79b6d93fa957802f5",
-  "identitySha256": "42363dea5e6d3f631f0340e188359aa00c1f84179e366c323338fb5f266c869e",
+  "type": "rpcs3-ios-core966",
+  "dylibBytes": 81347880,
+  "dylibSha256": "dcbfcb1e71bdbeca403f705f48d377370dcd2903635efda26b1e5777579c85cb",
+  "identitySha256": "a59fabdb606d9eebc996f1afb7b67bfec1896ab6e45bf96b4694eace154485ee",
   "proofMember": "core610-proof.json",
-  "proofSha256": "5d21d3806fa80ca53b5ab77bb8d5fc8f35c5ee0434927246b2f09f4b3798e410",
-  "payloadFingerprint": "f2a32736c290333c0381b832fc358c12573b59cdfd11de85fa71753f5be54bb3"
+  "proofSha256": "d675f6c730b83bc498c80475530c4eeefc56a1af7323bfdee2e3c7043727bef0",
+  "payloadFingerprint": "edc21b9170ec2fa25f98d890671646794b36128e1319378837b2f77ad0fa15e1"
  },
  "canonical": {
-  "patchSha256": "156aa6388b3bf0da74a789abbd7409083e9a2ef35dfd2b496cb31b4738d921d2",
-  "postimages": 537,
+  "patchSha256": "c0caac88e8ebd922d18bb12ba4bf85d1fffc1d5062521f885c675a87b79568fe",
+  "postimages": 538,
   "upstreamCommit": "22f1152783cef1f7e04af7b1c895173e28fd5b03"
  },
  "abi": 30,
@@ -309,9 +309,9 @@
  ],
  "cachePath": "build/rpcs3-core-component",
  "replaces": {
-  "source": "069557f1fb33564ec593226fa10bbc283a51821c",
-  "run": 48613633282,
-  "artifact": 16439243279,
-  "payloadFingerprint": "b8bed1f36a1e17a20eee1e5705229e7e959c191710716483b7020f21e11989e4"
+  "source": "4ac46457a650b55f4b66633b7131c8483ae72387",
+  "run": 48657471880,
+  "artifact": 16462529185,
+  "payloadFingerprint": "f2a32736c290333c0381b832fc358c12573b59cdfd11de85fa71753f5be54bb3"
  }
 }
