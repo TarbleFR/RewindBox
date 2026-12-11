@@ -24,7 +24,10 @@ def load(relative: str) -> dict:
 
 
 def latest_delivery() -> dict:
-    manifests = sorted((ROOT / 'build-utils/delivery').glob('[0-9]*.json'), key=lambda path: int(path.stem))
+    manifests = sorted(
+        (path for path in (ROOT / 'build-utils/delivery').glob('[0-9]*.json') if path.stem.isdigit()),
+        key=lambda path: int(path.stem),
+    )
     return json.loads(manifests[-1].read_text())
 
 
