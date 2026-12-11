@@ -1,0 +1,437 @@
+diff --git a/graphics/nvn/gfx/nvn/hle_nvn.c b/graphics/nvn/gfx/nvn/hle_nvn.c
+index daea235cc..43be47abe 100644
+--- a/graphics/nvn/gfx/nvn/hle_nvn.c
++++ b/graphics/nvn/gfx/nvn/hle_nvn.c
+@@ -3394,6 +3394,24 @@ static int rb_acquire_adaptive_rt(void) {
+     }
+     return v;
+ }
++static _Atomic int g_rb_30hz_rt_comp_ms = -1;
++static int rb_30hz_rt_comp_ms(void) {
++    // RewindBox (patch 0399): on 30 Hz titles (period >= 25 ms), the fixed 2 ms / 4 ms
++    // presentation tuple is only a 6% duty cycle and triggered continuous XNU RT overrun
++    // demotions on A18 Pro (Fire Emblem seg 21: 0-14% P-core @ 0.90-1.46 GHz, 16.8 FPS
++    // at thermal=0 with GPU 23.7 ms). Use a static 8 ms / 16 ms (24% duty cycle) tuple
++    // for period >= 25 ms only, leaving 60 Hz (16.67 ms) untouched at 2 ms / 4 ms.
++    // Opt-out via S2A_RB_30HZ_RT_COMP_MS=0.
++    int v = atomic_load_explicit(&g_rb_30hz_rt_comp_ms, memory_order_relaxed);
++    if (v < 0) {
++        const char *e = getenv("S2A_RB_30HZ_RT_COMP_MS");
++        v = (e && *e) ? atoi(e) : 8;
++        if (v < 0) v = 0;
++        if (v > 12) v = 12;
++        atomic_store_explicit(&g_rb_30hz_rt_comp_ms, v, memory_order_relaxed);
++    }
++    return v;
++}
+ static _Atomic int g_rb_split_present_rt = -1;
+ static int rb_split_present_rt(void) {
+     // RewindBox (patch 0398): opt-in OFF by default (S2A_RB_SPLIT_PRESENT_RT=1).
+@@ -4271,6 +4289,8 @@ static void set_time_constraint_comp_owner(uint64_t period_ns, uint64_t comp_ns,
+     // pinned while preserving constraint <= period.
+     int gated = nvn_rb_thermal_scope();
+     int adaptive_rt = gated && rb_acquire_adaptive_rt();
++    int rt_30hz_ms = (gated && !adaptive_rt && period_ns >= 25000000ull) ? rb_30hz_rt_comp_ms() : 0;
++    (void)rt_30hz_ms;
+     if (!adaptive_rt) comp_ns = rb_present_budget(gated, comp_ns);
+     else {
+         int hot = dm_thermal_now() >= 2;
+@@ -4297,6 +4317,18 @@ static void set_time_constraint_comp_owner(uint64_t period_ns, uint64_t comp_ns,
+                 .constraint = rb_mach_ticks(deadline, tb),
+                 .preemptible = TRUE
+             };
++        } else if (rt_30hz_ms > 0) {
++            uint64_t comp30 = (uint64_t)rt_30hz_ms * 1000000ull;
++            if (comp30 > period_ns / 2) comp30 = period_ns / 2;
++            uint64_t deadline30 = comp30 * 2;
++            if (deadline30 > period_ns) deadline30 = period_ns;
++            p = (thread_time_constraint_policy_data_t){
++                .period = rb_mach_ticks(period_ns, tb),
++                .computation = rb_mach_ticks(comp30, tb),
++                .constraint = rb_mach_ticks(deadline30, tb),
++                .preemptible = TRUE
++            };
++            comp_ns = comp30;
+         } else {
+             p = rb_mach_present_tuple(period_ns, tb);
+             comp_ns = period_ns < RB_PRESENT_COMP_NS ? period_ns : RB_PRESENT_COMP_NS;
+@@ -4348,7 +4380,7 @@ static void set_time_constraint_comp_owner(uint64_t period_ns, uint64_t comp_ns,
+     if (kr != KERN_SUCCESS) atomic_fetch_add_explicit(&rb_rt_failures,1,memory_order_relaxed);
+ #if defined(__APPLE__)
+     if (gated) {
+-        int verified = adaptive_rt
++        int verified = (adaptive_rt || rt_30hz_ms > 0)
+             ? (kr == KERN_SUCCESS && got && g.computation > 0 && g.computation <= p.constraint && g.constraint <= p.period)
+             : rb_mach_verified(kr == KERN_SUCCESS, got, p, g, tb, rb_strict_present_budget());
+         if (verified) rb_rt_accepted(&t_rb_rt.gate,request,(rb_rt_tuple){g.period,g.computation});
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 1d244d935..4ae25b798 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -12647,7 +12647,29 @@ static NSMutableDictionary<NSString *, NvShader *> *g_shcache;
+ // The lock protects lookup/publication only: file I/O, Metal construction and
+ // waiting for another loader never hold it. g_shcache remains the session's
+ // owning cache, so session retirement can release it after draining warm/prefetch.
+-@interface ShaderFlight : NSObject { @public dispatch_group_t done; NvShader *shader; id<MTLLibrary> library; NSError *libraryError; pthread_t builder; } @end   // builder: the thread building it (flight_wait_locked lends it the waiter's QoS)
++@interface ShaderFlight : NSObject { @public dispatch_group_t done; NvShader *shader; id<MTLLibrary> library; NSError *libraryError; pthread_t builder; uint8_t low_qos; } @end   // builder: the thread building it (flight_wait_locked lends it the waiter's QoS); low_qos: immutable UTILITY/BACKGROUND XPC voucher
++static int rb_flight_hedge_on(void) {
++    // RewindBox (patch 0399): default ON (opt-out via S2A_RB_FLIGHT_HEDGE=0).
++    // Background prefetch/prewarm compiles run on E-cores at QOS_CLASS_UTILITY,
++    // which binds an immutable UTILITY XPC voucher to MTLCompilerService that
++    // pthread_override_qos_class_start_np cannot boost retroactively. When an
++    // urgent caller (submit / active scene) hits a low_qos flight, supersede it
++    // immediately at high QoS instead of stalling 500-2500 ms.
++    static _Atomic int flag = -1;
++    int v = atomic_load_explicit(&flag, memory_order_relaxed);
++    if (v < 0) {
++        const char *e = getenv("S2A_RB_FLIGHT_HEDGE");
++        v = (e && !strcmp(e, "0")) ? 0 : 1;
++        atomic_store_explicit(&flag, v, memory_order_relaxed);
++    }
++    return v;
++}
++static int rb_flight_is_low_qos(void) {
++    qos_class_t qc = QOS_CLASS_UNSPECIFIED;
++    int rp = 0;
++    pthread_get_qos_class_np(pthread_self(), &qc, &rp);
++    return qc == QOS_CLASS_UTILITY || qc == QOS_CLASS_BACKGROUND;
++}
+ @implementation ShaderFlight @end
+ static NSMutableDictionary<NSString *, ShaderFlight *> *g_shader_flights;
+ static os_unfair_lock g_shader_lock = OS_UNFAIR_LOCK_INIT;
+@@ -13630,13 +13652,18 @@ static id<MTLLibrary> rb_source_library(NSString *src, int share, NSError **erro
+     }
+     ShaderFlight *flight = g_shader_flights[identity];
+     if (flight) {
+-        flight_wait_locked(flight);
+-        if (flight->library) atomic_fetch_add(&g_rb_msl_shared, 1);
+-        else if (error) *error = flight->libraryError;
+-        return flight->library;
++        if (flight->low_qos && (on_sub_thread() || t_rb_msl_urgent) && rb_flight_hedge_on()) {
++            flight = nil;
++        } else {
++            flight_wait_locked(flight);
++            if (flight->library) atomic_fetch_add(&g_rb_msl_shared, 1);
++            else if (error) *error = flight->libraryError;
++            return flight->library;
++        }
+     }
+     flight = [ShaderFlight new];
+     flight->builder = pthread_self();
++    flight->low_qos = (uint8_t)rb_flight_is_low_qos();
+     flight->done = dispatch_group_create();
+     dispatch_group_enter(flight->done);
+     if (!g_shader_flights) g_shader_flights = [NSMutableDictionary dictionary];
+@@ -13645,16 +13672,18 @@ static id<MTLLibrary> rb_source_library(NSString *src, int share, NSError **erro
+ 
+     id<MTLLibrary> lib = rb_compile_source(src, error);
+     os_unfair_lock_lock(&g_shader_lock);
+-    flight->library = lib;
+-    if (!lib && error) flight->libraryError = *error;
+-    if (lib) {
++    id<MTLLibrary> existing = [g_rb_msl_keys[slot] isEqual:identity] ? g_rb_msl_libraries[slot] : nil;
++    id<MTLLibrary> published = existing ?: lib;
++    flight->library = published;
++    if (!published && error) flight->libraryError = *error;
++    if (lib && !existing) {
+         g_rb_msl_keys[slot] = identity;
+         g_rb_msl_libraries[slot] = lib;
+     }
+-    [g_shader_flights removeObjectForKey:identity];
++    if (g_shader_flights[identity] == flight) [g_shader_flights removeObjectForKey:identity];
+     dispatch_group_leave(flight->done);
+     os_unfair_lock_unlock(&g_shader_lock);
+-    return lib;
++    return published;
+ }
+ static id<MTLLibrary> rb_stage_library(NSString *src, int stage, NSError **error) {
+     t_lib_layer = [src containsString:@"render_target_array_index"];
+@@ -14060,11 +14089,15 @@ static NvShader *shader_load_depth(NSString *pc, int stage, int layer, int depth
+     }
+     ShaderFlight *flight = g_shader_flights[identity];
+     if (flight) {
+-        atomic_fetch_add_explicit(&g_shader_waits, 1, memory_order_relaxed);
+-        uint64_t elapsed = flight_wait_locked(flight);
+-        atomic_fetch_add_explicit(&g_shader_wait_ns, elapsed, memory_order_relaxed);
+-        if (wait_ns) *wait_ns = elapsed;
+-        return flight->shader;
++        if (flight->low_qos && (on_sub_thread() || t_rb_msl_urgent) && rb_flight_hedge_on()) {
++            flight = nil;
++        } else {
++            atomic_fetch_add_explicit(&g_shader_waits, 1, memory_order_relaxed);
++            uint64_t elapsed = flight_wait_locked(flight);
++            atomic_fetch_add_explicit(&g_shader_wait_ns, elapsed, memory_order_relaxed);
++            if (wait_ns) *wait_ns = elapsed;
++            return flight->shader;
++        }
+     }
+     int bg_gated = !on_sub_thread() && !t_rb_msl_urgent;
+     if (bg_gated) {
+@@ -14088,7 +14121,7 @@ static NvShader *shader_load_depth(NSString *pc, int stage, int layer, int depth
+             return flight->shader;
+         }
+     }
+-    flight = [ShaderFlight new]; flight->done = dispatch_group_create(); dispatch_group_enter(flight->done); flight->builder = pthread_self();
++    flight = [ShaderFlight new]; flight->done = dispatch_group_create(); dispatch_group_enter(flight->done); flight->builder = pthread_self(); flight->low_qos = (uint8_t)rb_flight_is_low_qos();
+     if (!g_shader_flights) g_shader_flights = [NSMutableDictionary dictionary];
+     g_shader_flights[identity] = flight;
+     os_unfair_lock_unlock(&g_shader_lock);
+@@ -14099,15 +14132,17 @@ static NvShader *shader_load_depth(NSString *pc, int stage, int layer, int depth
+     atomic_fetch_sub_explicit(&g_shader_build_live, 1, memory_order_relaxed);
+     if (!shader) atomic_fetch_add_explicit(&g_shader_failures, 1, memory_order_relaxed);
+     os_unfair_lock_lock(&g_shader_lock);
+-    if (shader) { if (!g_shcache) g_shcache = [NSMutableDictionary dictionary]; g_shcache[identity] = shader; atomic_fetch_add_explicit(&g_rb_lib_done, 1, memory_order_relaxed); }   // RewindBox (patch 0085): g_rb_lib_done
++    NvShader *existing = g_shcache[identity];
++    if (shader && !existing) { if (!g_shcache) g_shcache = [NSMutableDictionary dictionary]; g_shcache[identity] = shader; atomic_fetch_add_explicit(&g_rb_lib_done, 1, memory_order_relaxed); existing = shader; }   // RewindBox (patch 0085): g_rb_lib_done
+     // Existing waiters receive this attempt's result; a later request retries a
+     // failure (including a fallback translation that becomes available later).
+-    flight->shader = shader;
+-    [g_shader_flights removeObjectForKey:identity];
++    NvShader *published = existing ?: shader;
++    flight->shader = published;
++    if (g_shader_flights[identity] == flight) [g_shader_flights removeObjectForKey:identity];
+     dispatch_group_leave(flight->done);
+     os_unfair_lock_unlock(&g_shader_lock);
+     if (bg_gated) rb_msl_bg_leave();
+-    return shader;
++    return published;
+ }
+ static NvShader *shader_load(NSString *pc, int stage, int layer) {
+     return shader_load_depth(pc, stage, layer, stage_depth_moded(stage) && atomic_load(&g_depth_zero), NULL, NULL);
+@@ -14346,6 +14381,7 @@ static inline void *rb_prog_get_fast(const prog_t *cp) {
+     }
+     return (__bridge void *)prog_get(cp);
+ }
++static int rb_cold_sibling_on(void);
+ static int rb_cold_burst_on(void);
+ static void rb_kick_cold_submission_shaders(const prog_t *cp, unsigned cur_stage);
+ static __unsafe_unretained NvProg *prog_get(const prog_t *cp) {   // Called only on the submit thread
+@@ -14404,12 +14440,14 @@ static __unsafe_unretained NvProg *prog_get(const prog_t *cp) {   // Called only
+             if (nh) nsq = nvn2_hsq_count((const void *)(uintptr_t)p->sd[i].data, ncode);   // the network's output domain (nvn_tensor.inc)
+         }
+         t_refl_only = nh > 0;
+-        if (!rb_burst_done && rb_cold_burst_on() && st >= 0 && !t_refl_only) {
++        if (!rb_burst_done && (rb_cold_sibling_on() || rb_cold_burst_on()) && st >= 0 && !t_refl_only) {
+             int dz = stage_depth_moded(st) && atomic_load(&g_depth_zero);
+             NSString *pc = [k stringByAppendingString:@"_b"];
+             NSString *idn = shader_identity(pc, st, 0, dz);
+             os_unfair_lock_lock(&g_shader_lock);
+-            BOOL cold = g_shcache[idn] == nil && g_shader_flights[idn] == nil;
++            ShaderFlight *cur_fl = g_shader_flights[idn];
++            BOOL cold = g_shcache[idn] == nil &&
++                (cur_fl == nil || (rb_flight_hedge_on() && cur_fl->low_qos));
+             os_unfair_lock_unlock(&g_shader_lock);
+             if (cold) {
+                 rb_burst_done = 1;
+@@ -23871,6 +23909,20 @@ static void rb_look_idle_bind(void) {
+     else g_look_idle_run = 0;
+     g_look_idle_sig = sig1;   // the scan's own starts do not re-arm the gate
+ }
++// RewindBox (patch 0399): default ON (opt-out via S2A_RB_COLD_SIBLING=0).
++// When submit is already synchronously compiling a cold shader stage of the active
++// draw (e.g. VS), overlap at most 1 sibling stage of that exact same draw (e.g. FS)
++// on g_shurg (submit + 1 = 2 P-cores), with zero speculative Step B lookahead.
++static int rb_cold_sibling_on(void) {
++    static _Atomic int flag = -1;
++    int v = atomic_load_explicit(&flag, memory_order_relaxed);
++    if (v < 0) {
++        const char *e = getenv("S2A_RB_COLD_SIBLING");
++        v = (e && !strcmp(e, "0")) ? 0 : 1;
++        atomic_store_explicit(&flag, v, memory_order_relaxed);
++    }
++    return v;
++}
+ // RewindBox (patch 0392 / 0397): opt-in OFF by default (S2A_RB_COLD_BURST=1).
+ // Segments 15-17 (A18 Pro) proved that launching concurrent burst compiles inside
+ // prog_get inflated submit_shared_wait stalls (44 s -> 103.7 s) and saturated P-cores.
+@@ -23901,7 +23953,9 @@ static int rb_burst_kick_stage(NSString *k, int st, int dz, int cap, int urgent)
+     NSString *pc = [k stringByAppendingString:@"_b"];
+     NSString *idn = shader_identity(pc, st, 0, depth);
+     os_unfair_lock_lock(&g_shader_lock);
+-    BOOL ready = g_shcache[idn] != nil || g_shader_flights[idn] != nil;
++    ShaderFlight *existing = g_shader_flights[idn];
++    BOOL ready = g_shcache[idn] != nil ||
++        (existing != nil && !(urgent && rb_flight_hedge_on() && existing->low_qos));
+     os_unfair_lock_unlock(&g_shader_lock);
+     if (ready) return 0;
+     os_unfair_lock_lock(&g_shpre_mu);
+@@ -23964,39 +24018,43 @@ static int rb_burst_kick_stage(NSString *k, int st, int dz, int cap, int urgent)
+     return 1;
+ }
+ static void rb_kick_cold_submission_shaders(const prog_t *cp, unsigned cur_stage) {
+-    if (!rb_cold_burst_on() || !shpre_on() || !cp || atomic_load(&g_shpre_stopping)) return;
++    const int sibling_on = rb_cold_sibling_on();
++    const int burst_on = rb_cold_burst_on();
++    if ((!sibling_on && !burst_on) || !shpre_on() || !cp || atomic_load(&g_shpre_stopping)) return;
+     int th = rb_cached_thermal();
+     // RewindBox (patch 0396): MTLLibrary compilation opens zero MTLBinaryArchive
+     // handles; decouple cold-submission sibling shader overlap from rb_lowva_spec_ok(0)
+     // so titles with ~436-445 MiB low-VA headroom (e.g. Fire Emblem) still overlap stages.
+-    if (th > 2 || !rb_ios_shader_headroom_ok() || !rb_metal_working_room()) return;
+-    // RewindBox (patch 0395): avoid 6-way MTLCompilerService thrashing on 2 P-cores
+-    // (MKW seg 16 f=4408: 2409 ms for 2 shaders while 7 compiled concurrently).
+-    // Step A overlaps at most 1 sibling stage of the active draw on g_shurg (nx-83 + 1 = 2 P-cores).
+-    // Step B queues at most 2 upcoming shaders on g_shpre with t_rb_msl_urgent=0 so
+-    // rb_msl_bg_enter() yields during g_fu_waiting and wakes immediately on rb_fu_end().
++    if (th > (burst_on ? 2 : 1) || !rb_ios_shader_headroom_ok() || !rb_metal_working_room()) return;
++    // RewindBox (patch 0395 / 0399): avoid MTLCompilerService thrashing on 2 P-cores.
++    // Step A overlaps at most 1 sibling stage of the exact active draw on g_shurg
++    // (submit + 1 = 2 P-cores, skipped if an observed urgent MSL compile is already active).
++    // Step B (upcoming OP_BIND_PROGRAM scan) remains opt-in OFF behind S2A_RB_COLD_BURST=1.
+     const int urgent_cap = 1;
+     const int bg_cap = th <= 1 ? 3 : 1;
+     const int dz = atomic_load(&g_depth_zero);
+     // Step A: overlap at most 1 remaining stage of the current cold program (e.g. FS while VS builds).
+-    for (unsigned j = cur_stage + 1; j < cp->nstage && j < 6; ++j) {
+-        if (atomic_load_explicit(&g_rb_burst_urgent_live, memory_order_relaxed) >= urgent_cap) break;
+-        uint8_t md[8];
+-        if (!prog_key(cp, j, md)) continue;
+-        char hx[17];
+-        for (int b = 0; b < 8; ++b) snprintf(hx + 2 * b, 3, "%02x", md[b]);
+-        NSString *sk = @(hx);
+-        NSString *sn = shmap_stage(sk);
+-        int st = sn ? stage_of(sn) : -1;
+-        if (st < 0 && nvn2_on() && cp->sd[j].control) {
+-            uint8_t ctl[NVN2_CTL_COPY];
+-            uint32_t nctl = 0, ncode = 0;
+-            if (rb_read_stage_header(&cp->sd[j], ctl, &nctl, &ncode)) st = rb_cold_stage_guess(ctl);
++    if (!atomic_load_explicit(&g_rb_obs_msl_active, memory_order_relaxed)) {
++        for (unsigned j = cur_stage + 1; j < cp->nstage && j < 6; ++j) {
++            if (atomic_load_explicit(&g_rb_burst_urgent_live, memory_order_relaxed) >= urgent_cap) break;
++            uint8_t md[8];
++            if (!prog_key(cp, j, md)) continue;
++            char hx[17];
++            for (int b = 0; b < 8; ++b) snprintf(hx + 2 * b, 3, "%02x", md[b]);
++            NSString *sk = @(hx);
++            NSString *sn = shmap_stage(sk);
++            int st = sn ? stage_of(sn) : -1;
++            if (st < 0 && nvn2_on() && cp->sd[j].control) {
++                uint8_t ctl[NVN2_CTL_COPY];
++                uint32_t nctl = 0, ncode = 0;
++                if (rb_read_stage_header(&cp->sd[j], ctl, &nctl, &ncode)) st = rb_cold_stage_guess(ctl);
++            }
++            if (st < 0 || st == 5) continue;
++            if (rb_burst_kick_stage(sk, st, dz, urgent_cap, 1)) break;
+         }
+-        if (st < 0 || st == 5) continue;
+-        (void)rb_burst_kick_stage(sk, st, dz, urgent_cap, 1);
+     }
+-    // Step B: bounded scan of upcoming cold OP_BIND_PROGRAMs in the active submission.
++    // Step B: bounded scan of upcoming cold OP_BIND_PROGRAMs in the active submission (opt-in).
++    if (!burst_on) return;
+     if (g_look || g_fz_checking || g_defer_replaying || g_rc_skip) return;
+     if (atomic_load_explicit(&g_rb_burst_live, memory_order_relaxed) >= bg_cap) return;
+     const uint8_t *start = g_exec_next;
+diff --git a/graphics/nvn/gfx/nvn/nvn_rec.h b/graphics/nvn/gfx/nvn/nvn_rec.h
+index d3b1d3542..97209aeca 100644
+--- a/graphics/nvn/gfx/nvn/nvn_rec.h
++++ b/graphics/nvn/gfx/nvn/nvn_rec.h
+@@ -30,6 +30,8 @@ static int ubc_on(void) { static int v = -1; if (v < 0) { const char *e = getenv
+ //   frame of the target rate, computation S2A_RB_ENC_RT microseconds (default 3000, about what the encode thread does a frame; 0 = QoS only, as before), constraint one frame. Each thread
+ //   looks twice a second whether the policy still holds (the kernel can take it back) and declares again at a new target rate; the "thread cores" line says what holds (dm_rb_rt_stats)
+ static int rb_rt_us(void) { static int v = -1; if (v < 0) { const char *e = getenv("S2A_RB_ENC_RT"); v = e && *e ? atoi(e) : 3000; if (v < 0) v = 0; if (v > 20000) v = 20000; } return v; }
++static int rb_rt_us_explicit(void) { static int v = -1; if (v < 0) { const char *e = getenv("S2A_RB_ENC_RT"); v = (e && *e) ? 1 : 0; } return v; }
++static int rb_enc_30hz_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("S2A_RB_30HZ_RT_COMP_MS"); v = (e && !strcmp(e, "0")) ? 0 : 1; } return v; }
+ __attribute__((weak)) int s2a_wg_join_thread(const char *who) { (void)who; return 0; }   // runtime/src/thread.c: 1 when this thread joined the frame workgroup (on only with S2A_WORKGROUP)
+ int nvn_be_fps_target(void);
+ static _Atomic int g_rb_rt_st[2], g_rb_rt_pri[2], g_rb_rt_hz[2];   // [0 encode, 1 uniform copy] st: 0 not started, 1 real-time in effect, 2 not in effect, 3 frame workgroup, 4 off
+@@ -45,9 +47,23 @@ static void rb_rt_look(int who) {   // this thread: does the policy hold, and it
+ static void rb_rt_set(int who, int hz) {
+     if (hz <= 0) hz = 60;
+     mach_timebase_info_data_t tb; if (mach_timebase_info(&tb) != KERN_SUCCESS || !tb.numer || !tb.denom) tb.numer = tb.denom = 1;   // RewindBox (patch 0073, review): a local, both threads call this
+-    uint64_t period_ns = (uint64_t)(1e9 / hz), comp_ns = (uint64_t)rb_rt_us() * 1000ull; if (comp_ns > period_ns / 2) comp_ns = period_ns / 2;
++    uint64_t period_ns = (uint64_t)(1e9 / hz), comp_ns = (uint64_t)rb_rt_us() * 1000ull;
++    uint64_t constraint_ns = period_ns;
++    // RewindBox (patch 0399): on 30 Hz titles (hz <= 35), setting constraint = period (33.33 ms)
++    // made XNU silently inflate computation to constraint / 2 = 16.67 ms (50% duty cycle),
++    // contributing to CLPC demotion of dm-encode to E-cores (0-10% P-core in FE seg 21).
++    // Use 4.5 ms / 9.0 ms (13.5% duty cycle) for dm-encode and comp*2 constraint at <= 35 Hz;
++    // leave 60 Hz (hz > 35) untouched. Opt-out via S2A_RB_30HZ_RT_COMP_MS=0.
++    if (hz <= 35 && rb_enc_30hz_on()) {
++        if (!who && !rb_rt_us_explicit()) comp_ns = 4500000ull;
++        if (comp_ns > period_ns / 2) comp_ns = period_ns / 2;
++        constraint_ns = comp_ns * 2;
++        if (constraint_ns > period_ns) constraint_ns = period_ns;
++    } else if (comp_ns > period_ns / 2) {
++        comp_ns = period_ns / 2;
++    }
+     thread_time_constraint_policy_data_t p = { .period = (uint32_t)(period_ns * tb.denom / tb.numer), .computation = (uint32_t)(comp_ns * tb.denom / tb.numer),
+-        .constraint = (uint32_t)(period_ns * tb.denom / tb.numer), .preemptible = 1 };
++        .constraint = (uint32_t)(constraint_ns * tb.denom / tb.numer), .preemptible = 1 };
+     kern_return_t kr = thread_policy_set(pthread_mach_thread_np(pthread_self()), THREAD_TIME_CONSTRAINT_POLICY, (thread_policy_t)&p, THREAD_TIME_CONSTRAINT_POLICY_COUNT);
+     atomic_store(&g_rb_rt_hz[who], hz); rb_rt_look(who);
+     static _Atomic int n; if (atomic_fetch_add(&n, 1) < 8) MLOG("RewindBox: %s time-constraint policy (patch 0073; period %.3f ms, computation %.3f ms, S2A_RB_ENC_RT) %s, %s", who ? "uniform copy thread" : "encode thread",
+diff --git a/graphics/nvn/gfx/nvn/pso_archive.h b/graphics/nvn/gfx/nvn/pso_archive.h
+index 8a86c20b0..c56a6a6a5 100644
+--- a/graphics/nvn/gfx/nvn/pso_archive.h
++++ b/graphics/nvn/gfx/nvn/pso_archive.h
+@@ -975,10 +975,29 @@ static void par_count(int hit) {
+ //   原先各编各的：提交线程急用的那条若正被预热工人编着，它自己再编一遍，两份一起排编译服务（Switch2 线时之笛读数：与提交线程重复建同一条；
+ //   斯普拉遁3 c1104_r2 第 232 帧单条首用等待 36.7 s）。现在后到的等先到的那份、把自己的 QoS 借给它（同 flight_wait_locked），拿同一个管线对象（Metal 管线对象线程安全）；
+ //   先到的失败（nil）时后到的自己再编一次，取它自己的错误信息
+-@interface ParFlight : NSObject { @public dispatch_group_t done; id result; NSError *failure; pthread_t builder; } @end
++@interface ParFlight : NSObject { @public dispatch_group_t done; id result; NSError *failure; pthread_t builder; uint8_t low_qos; } @end
+ @implementation ParFlight @end
+ static NSMutableDictionary<NSString *, ParFlight *> *g_par_flights;
+ static os_unfair_lock g_par_fl_lock = OS_UNFAIR_LOCK_INIT;
++static int rb_par_flight_hedge_on(void) {
++    static _Atomic int flag = -1;
++    int v = atomic_load_explicit(&flag, memory_order_relaxed);
++    if (v < 0) {
++        const char *e = getenv("S2A_RB_FLIGHT_HEDGE");
++        v = (e && !strcmp(e, "0")) ? 0 : 1;
++        atomic_store_explicit(&flag, v, memory_order_relaxed);
++    }
++    return v;
++}
++static int rb_par_is_low_qos(void) {
++    qos_class_t qc = qos_class_self();
++    return qc == QOS_CLASS_UTILITY || qc == QOS_CLASS_BACKGROUND;
++}
++static int rb_par_is_urgent(void) {
++    if (RB_PAR_SUBMIT_THREAD()) return 1;
++    qos_class_t qc = qos_class_self();
++    return qc == QOS_CLASS_USER_INTERACTIVE || qc == QOS_CLASS_USER_INITIATED;
++}
+ // 进：有人在编同一键 → 等它编完返回 1、*out = 它的结果；否则登记本线程为编者、*mine = 本次的在途记录，返回 0
+ static int par_fl_enter(NSString *key, id *out, ParFlight **mine) {
+     *mine = nil; *out = nil;
+@@ -986,16 +1005,20 @@ static int par_fl_enter(NSString *key, id *out, ParFlight **mine) {
+     os_unfair_lock_lock(&g_par_fl_lock);
+     ParFlight *f = g_par_flights[key];
+     if (f) {
+-        pthread_override_t ov = f->builder && !pthread_equal(f->builder, pthread_self()) ? pthread_override_qos_class_start_np(f->builder, qos_class_self(), 0) : NULL;
+-        os_unfair_lock_unlock(&g_par_fl_lock);
+-        struct timespec t0, t1; clock_gettime(CLOCK_MONOTONIC, &t0);
+-        dispatch_group_wait(f->done, DISPATCH_TIME_FOREVER);
+-        clock_gettime(CLOCK_MONOTONIC, &t1);
+-        if (ov) pthread_override_qos_class_end_np(ov);
+-        atomic_fetch_add(&g_par_dedup, 1); atomic_fetch_add(&g_par_dedup_ns, (uint64_t)((t1.tv_sec - t0.tv_sec) * 1000000000ll + (t1.tv_nsec - t0.tv_nsec)));
+-        *out = f->result; *mine = f; return 1;
++        if (f->low_qos && rb_par_is_urgent() && rb_par_flight_hedge_on()) {
++            f = nil;
++        } else {
++            pthread_override_t ov = f->builder && !pthread_equal(f->builder, pthread_self()) ? pthread_override_qos_class_start_np(f->builder, qos_class_self(), 0) : NULL;
++            os_unfair_lock_unlock(&g_par_fl_lock);
++            struct timespec t0, t1; clock_gettime(CLOCK_MONOTONIC, &t0);
++            dispatch_group_wait(f->done, DISPATCH_TIME_FOREVER);
++            clock_gettime(CLOCK_MONOTONIC, &t1);
++            if (ov) pthread_override_qos_class_end_np(ov);
++            atomic_fetch_add(&g_par_dedup, 1); atomic_fetch_add(&g_par_dedup_ns, (uint64_t)((t1.tv_sec - t0.tv_sec) * 1000000000ll + (t1.tv_nsec - t0.tv_nsec)));
++            *out = f->result; *mine = f; return 1;
++        }
+     }
+-    f = [ParFlight new]; f->done = dispatch_group_create(); dispatch_group_enter(f->done); f->builder = pthread_self();
++    f = [ParFlight new]; f->done = dispatch_group_create(); dispatch_group_enter(f->done); f->builder = pthread_self(); f->low_qos = (uint8_t)rb_par_is_low_qos();
+     if (!g_par_flights) g_par_flights = [NSMutableDictionary dictionary];
+     g_par_flights[key] = f; *mine = f;
+     os_unfair_lock_unlock(&g_par_fl_lock);
+@@ -1003,7 +1026,7 @@ static int par_fl_enter(NSString *key, id *out, ParFlight **mine) {
+ }
+ static void par_fl_leave(NSString *key, ParFlight *mine, id result) {   // 编者编完：登记结果、摘掉在途、放行等它的
+     if (!mine) return;
+-    os_unfair_lock_lock(&g_par_fl_lock); mine->result = result; [g_par_flights removeObjectForKey:key]; os_unfair_lock_unlock(&g_par_fl_lock);
++    os_unfair_lock_lock(&g_par_fl_lock); mine->result = result; if (g_par_flights[key] == mine) [g_par_flights removeObjectForKey:key]; os_unfair_lock_unlock(&g_par_fl_lock);
+     dispatch_group_leave(mine->done);
+ }
+ static id<MTLRenderPipelineState> par_render_(MTLRenderPipelineDescriptor *d, NSString *key, NSError **e);
