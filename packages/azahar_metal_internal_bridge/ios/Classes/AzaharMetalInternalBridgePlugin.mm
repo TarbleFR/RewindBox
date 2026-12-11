@@ -60,7 +60,7 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
         return NO;
     }
     const NeoAzaharMetalAPI* api = get_api(NEO_AZAHAR_METAL_ABI_VERSION);
-    if (!api || api->abi_version != NEO_AZAHAR_METAL_ABI_VERSION ||
+    if (!api || api->version != NEO_AZAHAR_METAL_ABI_VERSION ||
         api->size < sizeof(NeoAzaharMetalAPI)) {
         gCoreLoadError = @"AzaharMetalCore ABI version mismatch.";
         if (outError) *outError = gCoreLoadError;
@@ -367,15 +367,15 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
     _overlayView = [[RBAzaharMetalOverlayView alloc] initWithFrame:self.view.bounds];
     _overlayView.autoresizingMask =
         UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    __weak typeof(self) weakSelf = self;
+    __weak __typeof__(self) weakSelf = self;
     _overlayView.onButtonMaskChanged = ^(uint32_t mask) {
-        __strong typeof(weakSelf) s = weakSelf;
+        __strong __typeof__(weakSelf) s = weakSelf;
         if (!s) return;
         s->_touchButtons = mask;
         s->_api->set_buttons(s->_touchButtons | s->_gamepadButtons);
     };
     _overlayView.onCirclePadChanged = ^(float x, float y) {
-        __strong typeof(weakSelf) s = weakSelf;
+        __strong __typeof__(weakSelf) s = weakSelf;
         if (!s) return;
         s->_touchCircleX = x;
         s->_touchCircleY = y;
@@ -463,13 +463,13 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
 - (void)bindGameControllers {
     NSArray<GCController*>* controllers = [GCController controllers];
     _overlayView.controlsHidden = (controllers.count > 0);
-    __weak typeof(self) weakSelf = self;
+    __weak __typeof__(self) weakSelf = self;
     for (GCController* ctrl in controllers) {
         GCExtendedGamepad* pad = ctrl.extendedGamepad;
         if (!pad) continue;
         pad.valueChangedHandler = ^(GCExtendedGamepad* gp, GCControllerElement* el) {
             (void)el;
-            __strong typeof(weakSelf) s = weakSelf;
+            __strong __typeof__(weakSelf) s = weakSelf;
             if (!s) return;
             uint32_t m = 0;
             // Nintendo layout: East=A, South=B, North=X, West=Y
@@ -494,7 +494,7 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
             s->_padCircleY = gp.leftThumbstick.yAxis.value;
             s->_api->set_circle_pad(std::clamp(s->_touchCircleX + s->_padCircleX, -1.0f, 1.0f),
                                     std::clamp(s->_touchCircleY + s->_padCircleY, -1.0f, 1.0f));
-            s->_api->set_cstick(gp.rightThumbstick.xAxis.value, gp.rightThumbstick.yAxis.value);
+            s->_api->set_c_stick(gp.rightThumbstick.xAxis.value, gp.rightThumbstick.yAxis.value);
         };
     }
 }
@@ -534,12 +534,12 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
                                             message:[NSString stringWithFormat:@"Résolution %ux",
                                                                                self.resolutionScale]
                                      preferredStyle:UIAlertControllerStyleActionSheet];
-    __weak typeof(self) weakSelf = self;
+    __weak __typeof__(self) weakSelf = self;
     [sheet addAction:[UIAlertAction actionWithTitle:@"Reprendre"
                                               style:UIAlertActionStyleCancel
                                             handler:^(UIAlertAction* _Nonnull a) {
                                                 (void)a;
-                                                __strong typeof(weakSelf) s = weakSelf;
+                                                __strong __typeof__(weakSelf) s = weakSelf;
                                                 if (!s) return;
                                                 s->_api->set_paused(0);
                                             }]];
@@ -550,7 +550,7 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
                                    style:UIAlertActionStyleDefault
                                  handler:^(UIAlertAction* _Nonnull a) {
                                      (void)a;
-                                     __strong typeof(weakSelf) s = weakSelf;
+                                     __strong __typeof__(weakSelf) s = weakSelf;
                                      if (!s) return;
                                      s.showHud = !s.showHud;
                                      s->_hudLabel.hidden = !s.showHud;
@@ -568,7 +568,7 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
                                    style:UIAlertActionStyleDefault
                                  handler:^(UIAlertAction* _Nonnull a) {
                                      (void)a;
-                                     __strong typeof(weakSelf) s = weakSelf;
+                                     __strong __typeof__(weakSelf) s = weakSelf;
                                      if (!s) return;
                                      s.layoutMode = (s.layoutMode + 1) % 5;
                                      s->_api->set_layout_mode(s.layoutMode,
@@ -580,7 +580,7 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
                                    style:UIAlertActionStyleDefault
                                  handler:^(UIAlertAction* _Nonnull a) {
                                      (void)a;
-                                     __strong typeof(weakSelf) s = weakSelf;
+                                     __strong __typeof__(weakSelf) s = weakSelf;
                                      if (!s) return;
                                      s.swapScreens = !s.swapScreens;
                                      s->_api->set_layout_mode(s.layoutMode,
@@ -592,7 +592,7 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
                                    style:UIAlertActionStyleDefault
                                  handler:^(UIAlertAction* _Nonnull a) {
                                      (void)a;
-                                     __strong typeof(weakSelf) s = weakSelf;
+                                     __strong __typeof__(weakSelf) s = weakSelf;
                                      if (!s) return;
                                      char err[128] = {0};
                                      s->_api->save_state_slot(1, err, sizeof(err));
@@ -603,7 +603,7 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
                                    style:UIAlertActionStyleDefault
                                  handler:^(UIAlertAction* _Nonnull a) {
                                      (void)a;
-                                     __strong typeof(weakSelf) s = weakSelf;
+                                     __strong __typeof__(weakSelf) s = weakSelf;
                                      if (!s) return;
                                      char err[128] = {0};
                                      s->_api->load_state_slot(1, err, sizeof(err));
@@ -628,7 +628,7 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
         [UIAlertController alertControllerWithTitle:@"Résolution interne Metal"
                                             message:nil
                                      preferredStyle:UIAlertControllerStyleActionSheet];
-    __weak typeof(self) weakSelf = self;
+    __weak __typeof__(self) weakSelf = self;
     for (NSNumber* scale in @[ @1, @2, @4, @6, @8, @10 ]) {
         [picker addAction:[UIAlertAction
                               actionWithTitle:[NSString stringWithFormat:@"%ux natif",
@@ -636,7 +636,7 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
                                         style:UIAlertActionStyleDefault
                                       handler:^(UIAlertAction* _Nonnull a) {
                                           (void)a;
-                                          __strong typeof(weakSelf) s = weakSelf;
+                                          __strong __typeof__(weakSelf) s = weakSelf;
                                           if (!s) return;
                                           s.resolutionScale = scale.unsignedIntValue;
                                           s->_api->set_resolution_scale(scale.unsignedIntValue);
@@ -647,7 +647,7 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
                                                style:UIAlertActionStyleCancel
                                              handler:^(UIAlertAction* _Nonnull a) {
                                                  (void)a;
-                                                 __strong typeof(weakSelf) s = weakSelf;
+                                                 __strong __typeof__(weakSelf) s = weakSelf;
                                                  if (!s) return;
                                                  s->_api->set_paused(0);
                                              }]];
@@ -903,9 +903,9 @@ static void CoreEventTrampoline(void* context, uint64_t tx, const char* name, co
         vc.layoutMode = cfg.layout_mode;
         vc.swapScreens = (cfg.swap_screens != 0);
         vc.showHud = [args[@"showHud"] boolValue];
-        __weak typeof(self) weakSelf = self;
+        __weak __typeof__(self) weakSelf = self;
         vc.onSessionEnded = ^(NSString* reason) {
-            __strong typeof(weakSelf) s = weakSelf;
+            __strong __typeof__(weakSelf) s = weakSelf;
             if (!s) return;
             s->_activeVC = nil;
             [s emitEvent:@{@"event" : @"ended", @"reason" : reason ?: @"closed"}];
@@ -952,7 +952,7 @@ static void CoreEventTrampoline(void* context, uint64_t tx, const char* name, co
                                       @"jitActive" : @(jitInstalled),
                                       @"resolutionScale" : @(bootCfg.resolution_scale),
                                       @"coreVersion" :
-                                          [NSString stringWithUTF8String:gCoreAPI->core_version]
+                                          [NSString stringWithUTF8String:gCoreAPI->engine_version]
                                               ?: @"Azahar-Metal"
                                   });
                               }];
