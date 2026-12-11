@@ -326,6 +326,48 @@ endif()
         '#ifdef HAVE_LIBRETRO',
         'register CoreAudioSink in sink_details',
     )
+    # 8. src/common/apple_utils.mm: use UIKit UIScreen.maximumFramesPerSecond on iOS (no Cocoa/AppKit)
+    apple_utils_mm = src_dir / 'src' / 'common' / 'apple_utils.mm'
+    if apple_utils_mm.is_file():
+        apple_utils_mm.write_text(
+            '// Copyright 2025-2026 Citra Emulator Project / Azahar Emulator Project / RewindBox\n'
+            '// Licensed under GPLv2 or any later version\n'
+            '#include <TargetConditionals.h>\n'
+            '#import <Foundation/Foundation.h>\n'
+            '#if TARGET_OS_IPHONE\n'
+            '#import <UIKit/UIKit.h>\n'
+            '#else\n'
+            '#import <Cocoa/Cocoa.h>\n'
+            '#import <CoreGraphics/CoreGraphics.h>\n'
+            '#endif\n\n'
+            'namespace AppleUtils {\n\n'
+            'float GetRefreshRate() {\n'
+            '#if TARGET_OS_IPHONE\n'
+            '    const NSInteger max_fps = [UIScreen mainScreen].maximumFramesPerSecond;\n'
+            '    return max_fps > 0 ? static_cast<float>(max_fps) : 60.0f;\n'
+            '#else\n'
+            '    NSScreen* screen = [NSScreen mainScreen];\n'
+            '    if (screen) {\n'
+            '        NSDictionary* screenInfo = [screen deviceDescription];\n'
+            '        CGDirectDisplayID displayID =\n'
+            '            (CGDirectDisplayID)[screenInfo[@"NSScreenNumber"] unsignedIntValue];\n'
+            '        CGDisplayModeRef displayMode = CGDisplayCopyDisplayMode(displayID);\n'
+            '        if (displayMode) {\n'
+            '            CGFloat refreshRate = CGDisplayModeGetRefreshRate(displayMode);\n'
+            '            CFRelease(displayMode);\n'
+            '            return static_cast<float>(refreshRate);\n'
+            '        }\n'
+            '    }\n'
+            '    return 60.0f;\n'
+            '#endif\n'
+            '}\n\n'
+            'int IsLowPowerModeEnabled() {\n'
+            '    return (int)[NSProcessInfo processInfo].lowPowerModeEnabled;\n'
+            '}\n\n'
+            '} // namespace AppleUtils\n',
+            encoding='utf-8',
+            newline='\n',
+        )
     print('[azahar-metal] Wired native Metal renderer and CoreAudio sink into Azahar source tree.')
 
 
@@ -349,7 +391,7 @@ def main() -> int:
     extract_tmp.mkdir(parents=True, exist_ok=True)
     print(f'[azahar-metal] Extracting {archive.name} ...')
     with tarfile.open(archive, 'r:xz') as tf:
-        tf.extractall(extract_tmp)
+        tf.extractall(extract_tmp, filter='data')
     extracted_root = extract_tmp / spec['top_dir']
     if not extracted_root.is_dir():
         raise SystemExit(f'Expected {extracted_root} inside archive')
