@@ -1,0 +1,131 @@
+{
+  "schema": 1,
+  "review_date": "2026-12-11",
+  "scope": "Universal on-device RewindTranslation (81df72ff8, Apple Vision/Translation local workspace plugin) plus standalone native Apple Metal 3.0 engine bridges AzaharMetalCore (546dd1216) and BeetleMetalCore (670523c39) and Dolphin MetalFX bridge headers (0a3ad1dab). Adds three local workspace plugins (rewind_translation, azahar_metal_internal_bridge, beetle_metal_internal_bridge), two legal asset directories (assets/legal/azahar_metal/, assets/legal/beetle_metal/), local pod dependency rewind_translation on the seven existing engine bridges, and Apple system frameworks only. No external hosted packages added or removed; pubspec.lock is unchanged.",
+  "baseline_inventories": {
+    "docs/evidence/version-0-0-12-declarations-2026-12-10.json": "5792895dd915d7f556a8ad9181b73309303658647566ba434b876975987c4ef2",
+    "docs/evidence/libretro-netplay-declarations-2026-12-10.json": "a44b571e2202961724dea4527d9363cdab56b530155396c133ef3dbdf7016ace"
+  },
+  "pubspec_lock_sha256": "6ceb0c3787c1c35c844950338e99e408ff548dbc4aacfff0270c5b1ddd285a8e",
+  "declarations": {
+    "pubspec.yaml": {
+      "before": "6910d876dd227dfb204012ffe0b81eca5a23cb2cba8df67157e4cc61555a45fc",
+      "after": "a523e67d9e0a96f13ee1c9442e42a884487cbd1934df2652ef2e3a30f53d32a7"
+    },
+    "packages/armsx2_internal_bridge/ios/armsx2_internal_bridge.podspec": {
+      "before": "6f47e0e211e46a6b881a82e49340cb09ea7730b30241de02bfce6a3e9a3eca41",
+      "after": "6b200bd742c818ba1d563031a39744bb52e3aeeb5b6d6a2fcd2b4a17747b92b4"
+    },
+    "packages/dolphin_internal_bridge/ios/dolphin_internal_bridge.podspec": {
+      "before": "c9680e341ef31c6f4710ee46fc9483afd824ad3b0b0c31b59400456cd969eb12",
+      "after": "438cc332c7d80098be920e1a0c46cec2944aaf59965c9ea33d818091b62aea84"
+    },
+    "packages/libretro_internal_bridge/ios/libretro_internal_bridge.podspec": {
+      "before": "9b6d27e64d46333bde949c7e81781ce9b0c07335335a56fa48a75c31d3bb12bc",
+      "after": "95b027db9eb1cd20d9bb25aba32829f93abcafbce83cbd98f8a3fb45262e04a6"
+    },
+    "packages/melonx_internal_bridge/ios/melonx_internal_bridge.podspec": {
+      "before": "a394a46ebe8518c91c014590613461022b988e3c1bd7b1b9b7f6038d865cd07f",
+      "after": "feca78a7d49ae6dedac954fbbcf8b784ecb5da808654a4add0d7b1c13c0e0beb"
+    },
+    "packages/rpcs3_internal_bridge/ios/rpcs3_internal_bridge.podspec": {
+      "before": "91f27e20dfc74e69a243bbffc263eae94ab37abecb63ece762a8f0d5b8c5d628",
+      "after": "068143933bbfe292d3c6c2687fd3caec22ccf90f69d970b79537081f849c796d"
+    },
+    "packages/s2arm_engine_bridge/ios/s2arm_engine_bridge.podspec": {
+      "before": "518830b16af5be4e221a162479912a1814d67eba41a19ac3188d21dc1fdcbf7b",
+      "after": "c07cd0e8084606e1da07b72bb0a762ceabef650d0d81ff9fedac556faf8ba996"
+    },
+    "packages/xenia_internal_bridge/ios/xenia_internal_bridge.podspec": {
+      "before": "b7e30cf1fb0087c8f5e33fc67a15f15123a15473bb5433b83cfcd7bef08e2118",
+      "after": "1c3e1d6ced76e079032ff896274ec7da5dc5319abddafd9c26bea18570cdd3b3"
+    },
+    "packages/rewind_translation/pubspec.yaml": {
+      "before": null,
+      "after": "6d5912169e5bc52e7546ecabb9181adb54940f62b302f3db07c04a0819806948"
+    },
+    "packages/rewind_translation/ios/rewind_translation.podspec": {
+      "before": null,
+      "after": "2b2b8d8032c23a3e912f40c2e637c763f7af94e08cc1645cd9c3c9bdd06d0f38"
+    },
+    "packages/azahar_metal_internal_bridge/pubspec.yaml": {
+      "before": null,
+      "after": "c9a63c39f545a0dd82d861e186243f3f3d45fc2e0c1ba5d6fe4b26fb6555a869"
+    },
+    "packages/azahar_metal_internal_bridge/ios/azahar_metal_internal_bridge.podspec": {
+      "before": null,
+      "after": "b5cee3da637d5e4a1b173b003b51adc4694d4201e03546cb26709d376f51cd9f"
+    },
+    "packages/beetle_metal_internal_bridge/pubspec.yaml": {
+      "before": null,
+      "after": "74b4c7bed0c2941dca3da0000d4391440d933e0bba6e516e59b0ab8d528d0f01"
+    },
+    "packages/beetle_metal_internal_bridge/ios/beetle_metal_internal_bridge.podspec": {
+      "before": null,
+      "after": "a652d4d5c82751f8b0a19c06f63815e7ddd9792da11bfdfd3d754c0fb5d3d8cc"
+    }
+  },
+  "dependency_changes": {
+    "external_packages_added": [],
+    "external_packages_removed": [],
+    "local_plugins_added": [
+      "rewind_translation",
+      "azahar_metal_internal_bridge",
+      "beetle_metal_internal_bridge"
+    ],
+    "assets_added": [
+      "assets/legal/azahar_metal/",
+      "assets/legal/beetle_metal/"
+    ],
+    "system_frameworks_added": {
+      "packages/s2arm_engine_bridge/ios/s2arm_engine_bridge.podspec": [
+        "Metal"
+      ],
+      "packages/xenia_internal_bridge/ios/xenia_internal_bridge.podspec": [
+        "Metal"
+      ],
+      "packages/rewind_translation/ios/rewind_translation.podspec": [
+        "Foundation",
+        "UIKit",
+        "SwiftUI",
+        "Vision",
+        "Translation",
+        "NaturalLanguage",
+        "Metal",
+        "MetalPerformanceShaders",
+        "CoreGraphics",
+        "CoreVideo",
+        "QuartzCore",
+        "CryptoKit"
+      ],
+      "packages/azahar_metal_internal_bridge/ios/azahar_metal_internal_bridge.podspec": [
+        "UIKit",
+        "Foundation",
+        "GameController",
+        "QuartzCore",
+        "Security",
+        "CoreHaptics",
+        "AVFoundation",
+        "Metal"
+      ],
+      "packages/beetle_metal_internal_bridge/ios/beetle_metal_internal_bridge.podspec": [
+        "UIKit",
+        "Foundation",
+        "GameController",
+        "QuartzCore",
+        "Security",
+        "CoreHaptics",
+        "AVFoundation",
+        "Metal",
+        "CoreML",
+        "CoreImage",
+        "ImageIO",
+        "CoreGraphics",
+        "MetalFX",
+        "Vision"
+      ]
+    }
+  },
+  "host_license": "GPL-3.0-or-later; no external hosted packages added.",
+  "complete_corresponding_source_attested": false
+}
