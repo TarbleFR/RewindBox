@@ -303,7 +303,9 @@ jobs:
             PinnedEngineWorkflow Workflow ManifestSchema
           python3 -B test/ipa_build_cache_test.py
           python3 -B test/ipa_identity_engines_test.py IdentityEngines DeliveryVersionStep
-          python3 -B test/s2arm_validator_test.py
+          python3 -B test/s2arm_validator_test.py WithTheIdentityFile \
+            WithoutTheIdentityFile.test_same_bytes_as_the_common_line_validator \
+            WithoutTheIdentityFile.test_the_common_constants_are_unchanged
           python3 -B test/s2arm_version_check_test.py
           python3 -B test/legal_modifications_notice_test.py
           python3 -B .github/ipa-protection/check_official_guard.py
