@@ -1820,6 +1820,86 @@ def patch_metal_modernization(root: Path) -> None:
           '    }',
           'hook MetalFX spatial upscaling into PostProcessing present path')
 
+    # 4b. FramebufferManager: color-only TBDR pass for EFB format reinterpretation (-64.8 MB DRAM/call at 4x)
+    #     and skip dead 21.6 MB m_efb_depth_resolve_texture allocation when MSAA is off on D32F Metal.
+    fb_h = root / 'Source/Core/VideoCommon/FramebufferManager.h'
+    fb_cpp = root / 'Source/Core/VideoCommon/FramebufferManager.cpp'
+    patch(fb_h,
+          '  std::unique_ptr<AbstractFramebuffer> m_efb_framebuffer;\n'
+          '  std::unique_ptr<AbstractFramebuffer> m_efb_convert_framebuffer;',
+          '  std::unique_ptr<AbstractFramebuffer> m_efb_framebuffer;\n'
+          '  std::unique_ptr<AbstractFramebuffer> m_efb_convert_framebuffer;\n'
+          '  std::unique_ptr<AbstractFramebuffer> m_efb_color_only_framebuffer;\n'
+          '  std::unique_ptr<AbstractFramebuffer> m_efb_convert_color_only_framebuffer;',
+          'add color-only EFB framebuffers for depth-free format reinterpretation')
+    patch(fb_cpp,
+          '  m_efb_framebuffer =\n'
+          '      g_gfx->CreateFramebuffer(m_efb_color_texture.get(), m_efb_depth_texture.get());\n'
+          '  m_efb_convert_framebuffer =\n'
+          '      g_gfx->CreateFramebuffer(m_efb_convert_color_texture.get(), m_efb_depth_texture.get());\n'
+          '  if (!m_efb_framebuffer || !m_efb_convert_framebuffer)\n'
+          '    return false;',
+          '  m_efb_framebuffer =\n'
+          '      g_gfx->CreateFramebuffer(m_efb_color_texture.get(), m_efb_depth_texture.get());\n'
+          '  m_efb_convert_framebuffer =\n'
+          '      g_gfx->CreateFramebuffer(m_efb_convert_color_texture.get(), m_efb_depth_texture.get());\n'
+          '  m_efb_color_only_framebuffer =\n'
+          '      g_gfx->CreateFramebuffer(m_efb_color_texture.get(), nullptr);\n'
+          '  m_efb_convert_color_only_framebuffer =\n'
+          '      g_gfx->CreateFramebuffer(m_efb_convert_color_texture.get(), nullptr);\n'
+          '  if (!m_efb_framebuffer || !m_efb_convert_framebuffer || !m_efb_color_only_framebuffer ||\n'
+          '      !m_efb_convert_color_only_framebuffer)\n'
+          '    return false;',
+          'create color-only EFB framebuffers sharing existing EFB color textures')
+    patch(fb_cpp,
+          '  // We also need one to convert the D24S8 to R32F if that is being used (Adreno).\n'
+          '  if (g_ActiveConfig.MultisamplingEnabled() || GetEFBDepthFormat() != AbstractTextureFormat::R32F)',
+          '  // We also need one to convert non-D32F depth (e.g. D24S8 on Adreno) or MSAA depth to R32F.\n'
+          '  // On non-MSAA Metal (D32F), ResolveEFBDepthTexture returns m_efb_depth_texture directly.\n'
+          '  if (g_ActiveConfig.MultisamplingEnabled() || GetEFBDepthFormat() != AbstractTextureFormat::D32F)',
+          'avoid allocating unused 21.6 MB depth-resolve texture on non-MSAA D32F Metal')
+    patch(fb_cpp,
+          '  m_efb_framebuffer.reset();\n'
+          '  m_efb_convert_framebuffer.reset();',
+          '  m_efb_framebuffer.reset();\n'
+          '  m_efb_convert_framebuffer.reset();\n'
+          '  m_efb_color_only_framebuffer.reset();\n'
+          '  m_efb_convert_color_only_framebuffer.reset();',
+          'destroy color-only EFB framebuffers')
+    patch(fb_cpp,
+          '  m_efb_color_texture->FinishedRendering();\n'
+          '  g_gfx->BeginUtilityDrawing();\n'
+          '  g_gfx->SetFramebuffer(m_efb_convert_framebuffer.get());\n'
+          '  g_gfx->SetViewportAndScissor(m_efb_framebuffer->GetRect());\n'
+          '  g_gfx->SetPipeline(m_format_conversion_pipelines[static_cast<u32>(convtype)].get());\n'
+          '  g_gfx->SetTexture(0, m_efb_color_texture.get());\n'
+          '  g_gfx->Draw(0, 3);\n\n'
+          '  // And swap the framebuffers around, so we do new drawing to the converted framebuffer.\n'
+          '  std::swap(m_efb_color_texture, m_efb_convert_color_texture);\n'
+          '  std::swap(m_efb_framebuffer, m_efb_convert_framebuffer);',
+          '  m_efb_color_texture->FinishedRendering();\n'
+          '  g_gfx->BeginUtilityDrawing();\n'
+          '  // Color-only pass with DontCare avoids loading stale color and loading/storing unmodified depth.\n'
+          '  g_gfx->SetAndDiscardFramebuffer(m_efb_convert_color_only_framebuffer.get());\n'
+          '  g_gfx->SetViewportAndScissor(m_efb_framebuffer->GetRect());\n'
+          '  g_gfx->SetPipeline(m_format_conversion_pipelines[static_cast<u32>(convtype)].get());\n'
+          '  g_gfx->SetTexture(0, m_efb_color_texture.get());\n'
+          '  g_gfx->Draw(0, 3);\n\n'
+          '  // And swap the framebuffers around, so we do new drawing to the converted framebuffer.\n'
+          '  std::swap(m_efb_color_texture, m_efb_convert_color_texture);\n'
+          '  std::swap(m_efb_framebuffer, m_efb_convert_framebuffer);\n'
+          '  std::swap(m_efb_color_only_framebuffer, m_efb_convert_color_only_framebuffer);',
+          'use color-only DontCare TBDR pass for EFB format reinterpretation')
+    patch(fb_cpp,
+          '    config.framebuffer_state = GetEFBFramebufferState();\n'
+          '    config.usage = AbstractPipelineUsage::Utility;\n'
+          '    m_format_conversion_pipelines[i] = g_gfx->CreatePipeline(config);',
+          '    config.framebuffer_state = GetEFBFramebufferState();\n'
+          '    config.framebuffer_state.depth_texture_format = AbstractTextureFormat::Undefined;\n'
+          '    config.usage = AbstractPipelineUsage::Utility;\n'
+          '    m_format_conversion_pipelines[i] = g_gfx->CreatePipeline(config);',
+          'compile EFB format conversion pipelines without unused depth attachment')
+
     # 5. MTLMain.mm: safe ConfigureLayer, BinaryArchive init, present metrics reset.
     #    Note: shouldMaximizeConcurrentCompilation is macOS-only in Apple's Metal SDK
     #    (API_UNAVAILABLE(ios)); iOS multi-core compilation is driven by ShaderCompilerThreads=-1
@@ -1932,13 +2012,40 @@ def patch_metal_modernization(root: Path) -> None:
           '  g_object_cache.reset();',
           'flush MTLBinaryArchive on ObjectCache::Shutdown')
 
-    # 7. MTLTexture.{h,mm}: partial attachment LoadActions + render-use tracking.
+    # 7. MTLTexture.{h,mm}: partial attachment LoadActions, per-FB deferred clear state, render-use tracking.
     tex_h = metal_dir / 'MTLTexture.h'
     tex_mm = metal_dir / 'MTLTexture.mm'
     patch(tex_h,
           '  void SetLoadAction(MTLLoadAction action)\n  {\n'
           '    if (m_current_load_action != action)\n'
           '      ActualSetLoadAction(action);\n  }',
+          '  struct PendingClear\n  {\n'
+          '    bool active = false;\n'
+          '    bool color = false;\n'
+          '    bool depth = false;\n'
+          '    MTLClearColor clear_color = MTLClearColorMake(0.0, 0.0, 0.0, 1.0);\n'
+          '    float clear_depth = 0.0f;\n'
+          '  };\n\n'
+          '  bool HasPendingClear() const { return m_pending_clear.active; }\n'
+          '  void SetPendingClear(bool clear_color, MTLClearColor color, bool clear_depth, float depth)\n  {\n'
+          '    if (!m_pending_clear.active)\n'
+          '      m_pending_clear = {};\n'
+          '    m_pending_clear.active = true;\n'
+          '    if (clear_color)\n    {\n'
+          '      m_pending_clear.color = true;\n'
+          '      m_pending_clear.clear_color = color;\n'
+          '    }\n'
+          '    if (clear_depth)\n    {\n'
+          '      m_pending_clear.depth = true;\n'
+          '      m_pending_clear.clear_depth = depth;\n'
+          '    }\n'
+          '  }\n'
+          '  PendingClear TakePendingClear()\n  {\n'
+          '    PendingClear out = m_pending_clear;\n'
+          '    m_pending_clear = {};\n'
+          '    return out;\n'
+          '  }\n'
+          '  void ClearPendingClearState() { m_pending_clear = {}; }\n\n'
           '  void SetLoadAction(MTLLoadAction action)\n  {\n'
           '    if (m_current_color_load_action != action || m_current_depth_load_action != action)\n'
           '      SetAttachmentLoadActions(action, action);\n  }\n\n'
@@ -1946,14 +2053,20 @@ def patch_metal_modernization(root: Path) -> None:
           '    if (m_current_color_load_action != color_action ||\n'
           '        m_current_depth_load_action != depth_action)\n'
           '      ActualSetAttachmentLoadActions(color_action, depth_action);\n  }',
-          'add independent color/depth LoadAction support to Metal::Framebuffer')
+          'add independent color/depth LoadAction and per-FB PendingClear support to Metal::Framebuffer')
+    patch(tex_h,
+          '  void UpdateBackbufferTexture(id<MTLTexture> tex)\n  {\n'
+          '    [m_pass_descriptor colorAttachments][0].texture = tex;\n  }',
+          '  void UpdateBackbufferTexture(id<MTLTexture> tex);',
+          'move UpdateBackbufferTexture definition to MTLTexture.mm')
     patch(tex_h,
           '  MTLLoadAction m_current_load_action = MTLLoadActionLoad;\n'
           '  void ActualSetLoadAction(MTLLoadAction action);',
           '  MTLLoadAction m_current_color_load_action = MTLLoadActionLoad;\n'
           '  MTLLoadAction m_current_depth_load_action = MTLLoadActionLoad;\n'
+          '  PendingClear m_pending_clear;\n'
           '  void ActualSetAttachmentLoadActions(MTLLoadAction color_action, MTLLoadAction depth_action);',
-          'track independent color and depth LoadActions in Metal::Framebuffer')
+          'track independent color/depth LoadActions and PendingClear in Metal::Framebuffer')
     patch(tex_mm,
           'void Metal::Texture::CopyRectangleFromTexture(const AbstractTexture* src,\n'
           '                                              const MathUtil::Rectangle<int>& src_rect,\n'
@@ -1969,12 +2082,14 @@ def patch_metal_modernization(root: Path) -> None:
           '                                              const MathUtil::Rectangle<int>& dst_rect,\n'
           '                                              u32 dst_layer, u32 dst_level)\n{\n'
           '  @autoreleasepool\n  {\n'
-          '  g_state_tracker->EndRenderPass();\n'
           '  id<MTLTexture> msrc = static_cast<const Texture*>(src)->GetMTLTexture();\n'
+          '  g_state_tracker->FlushPendingClearForTexture(msrc);\n'
+          '  g_state_tracker->FlushPendingClearForTexture(m_tex);\n'
+          '  g_state_tracker->EndRenderPass();\n'
           '  g_state_tracker->MarkTextureUsedInRender(msrc);\n'
           '  g_state_tracker->MarkTextureUsedInRender(m_tex);\n'
           '  id<MTLBlitCommandEncoder> blit = [g_state_tracker->GetRenderCmdBuf() blitCommandEncoder];',
-          'scope autoreleasepool and mark blit src/dst textures as used in render cmdbuf')
+          'flush deferred clears, scope autoreleasepool, and mark blit textures in CopyRectangleFromTexture')
     patch(tex_mm,
           '       destinationLevel:dst_level\n'
           '      destinationOrigin:MTLOriginMake(dst_rect.left, dst_rect.top, 0)];\n'
@@ -1987,20 +2102,24 @@ def patch_metal_modernization(root: Path) -> None:
           '    g_state_tracker->EndRenderPass();\n'
           '    m_wait_buffer = MRCRetain(g_state_tracker->GetRenderCmdBuf());\n'
           '    id<MTLBlitCommandEncoder> download_encoder = [m_wait_buffer blitCommandEncoder];',
+          '    id<MTLTexture> src_mtl = static_cast<const Texture*>(src)->GetMTLTexture();\n'
+          '    g_state_tracker->FlushPendingClearForTexture(src_mtl);\n'
           '    g_state_tracker->EndRenderPass();\n'
-          '    g_state_tracker->MarkTextureUsedInRender(static_cast<const Texture*>(src)->GetMTLTexture());\n'
+          '    g_state_tracker->MarkTextureUsedInRender(src_mtl);\n'
           '    m_wait_buffer = MRCRetain(g_state_tracker->GetRenderCmdBuf());\n'
           '    id<MTLBlitCommandEncoder> download_encoder = [m_wait_buffer blitCommandEncoder];',
-          'mark readback src texture as used in render cmdbuf')
+          'flush deferred clear and mark readback src texture as used in render cmdbuf')
     patch(tex_mm,
           '    g_state_tracker->EndRenderPass();\n'
           '    m_wait_buffer = MRCRetain(g_state_tracker->GetRenderCmdBuf());\n'
           '    id<MTLBlitCommandEncoder> upload_encoder = [m_wait_buffer blitCommandEncoder];',
+          '    id<MTLTexture> dst_mtl = static_cast<Texture*>(dst)->GetMTLTexture();\n'
+          '    g_state_tracker->FlushPendingClearForTexture(dst_mtl);\n'
           '    g_state_tracker->EndRenderPass();\n'
-          '    g_state_tracker->MarkTextureUsedInRender(static_cast<Texture*>(dst)->GetMTLTexture());\n'
+          '    g_state_tracker->MarkTextureUsedInRender(dst_mtl);\n'
           '    m_wait_buffer = MRCRetain(g_state_tracker->GetRenderCmdBuf());\n'
           '    id<MTLBlitCommandEncoder> upload_encoder = [m_wait_buffer blitCommandEncoder];',
-          'mark staging upload dst texture as used in render cmdbuf')
+          'flush deferred clear and mark staging upload dst texture as used in render cmdbuf')
     patch(tex_mm,
           '  if ([m_wait_buffer status] != MTLCommandBufferStatusCompleted)\n'
           '  {\n'
@@ -2010,7 +2129,7 @@ def patch_metal_modernization(root: Path) -> None:
           '    [m_wait_buffer waitUntilCompleted];\n'
           '  }',
           '  const MTLCommandBufferStatus status = [m_wait_buffer status];\n'
-          '  if (status != MTLCommandBufferStatusCompleted)\n'
+          '  if (status != MTLCommandBufferStatusCompleted && status != MTLCommandBufferStatusError)\n'
           '  {\n'
           '    // Only flush encoders if m_wait_buffer is still uncommitted; avoid splitting\n'
           '    // the current frame\'s command buffer when waiting on an already-committed readback.\n'
@@ -2019,7 +2138,23 @@ def patch_metal_modernization(root: Path) -> None:
           '    g_state_tracker->NotifyOfCPUGPUSync();\n'
           '    [m_wait_buffer waitUntilCompleted];\n'
           '  }',
-          'avoid splitting current command buffer in StagingTexture::Flush when already committed')
+          'avoid splitting committed cmdbuf and guard errored cmdbuf in StagingTexture::Flush')
+    patch(tex_mm,
+          'Metal::Framebuffer::~Framebuffer() = default;',
+          'Metal::Framebuffer::~Framebuffer()\n'
+          '{\n'
+          '  if (g_state_tracker)\n'
+          '    g_state_tracker->DiscardPendingClear(this);\n'
+          '}\n\n'
+          'void Metal::Framebuffer::UpdateBackbufferTexture(id<MTLTexture> tex)\n'
+          '{\n'
+          '  [m_pass_descriptor colorAttachments][0].texture = tex;\n'
+          '  if (m_pending_clear.active && g_state_tracker)\n'
+          '    g_state_tracker->DiscardPendingClear(this);\n'
+          '  else\n'
+          '    m_pending_clear = {};\n'
+          '}',
+          'discard pending clear on Framebuffer destruction and backbuffer swap')
     patch(tex_mm,
           'void Metal::Framebuffer::ActualSetLoadAction(MTLLoadAction action)\n'
           '{\n'
@@ -2057,11 +2192,11 @@ def patch_metal_modernization(root: Path) -> None:
 
     # 8. MTLStateTracker.{h,mm}:
     #    - Upstream 03bcd564c encoder-end fix + drain m_last_texture_upload_cmdbuf
-    #    - Untracked hazard mode + realistic initial ring sizes + idle shrink-back
+    #    - Untracked hazard mode + realistic initial ring sizes + idle shrink-back (UAF-safe + @autoreleasepool)
     #    - O(1) UsageTracker head index
     #    - Fix setVertexBytes/setFragmentBytes cache invalidation & fragment buffer 1 VS-uniform sync
     #    - Buffer offset deduplication & unchanged utility uniform early-out
-    #    - Lazy backbuffer clear (DeferClearRenderPass) & partial TBDR fast-clear
+    #    - Per-framebuffer lazy deferred clear (EFB + backbuffer) & partial TBDR fast-clear
     #    - Non-pass-breaking GPU texture decoding on m_texture_upload_cmdbuf
     st_h = metal_dir / 'MTLStateTracker.h'
     st_mm = metal_dir / 'MTLStateTracker.mm'
@@ -2075,12 +2210,15 @@ def patch_metal_modernization(root: Path) -> None:
           '  void BeginClearRenderPass(MTLClearColor color, float depth);\n'
           '  void BeginPartialClearRenderPass(bool clear_color, MTLClearColor color, bool clear_depth,\n'
           '                                   float depth);\n'
-          '  void DeferClearRenderPass(MTLClearColor color, float depth);\n'
-          '  void FlushPendingClear();\n'
-          '  void ClearPendingClear();\n'
+          '  void DeferClearRenderPass(bool clear_color, MTLClearColor color, bool clear_depth,\n'
+          '                            float depth);\n'
+          '  void FlushPendingClearForFramebuffer(Framebuffer* fb, bool keep_encoder_open);\n'
+          '  void FlushPendingClearForTexture(id<MTLTexture> texture);\n'
+          '  void DiscardPendingClear(Framebuffer* fb);\n'
+          '  void DiscardAllPendingClears();\n'
           '  bool HasActiveRenderPass() const { return static_cast<bool>(m_current_render_encoder); }\n'
           '  void BeginRenderPass(MTLLoadAction load_action);',
-          'declare partial clear, deferred clear, and HasActiveRenderPass in MTLStateTracker.h')
+          'declare partial clear, per-FB deferred clear, and HasActiveRenderPass in MTLStateTracker.h')
     patch(st_h,
           '  id<MTLBlitCommandEncoder> GetUploadEncoder();\n'
           '  id<MTLBlitCommandEncoder> GetTextureUploadEncoder();\n'
@@ -2128,11 +2266,8 @@ def patch_metal_modernization(root: Path) -> None:
           '  MRCOwned<id<MTLCommandBuffer>> m_current_render_cmdbuf;\n'
           '  MRCOwned<id<MTLCommandBuffer>> m_last_render_cmdbuf;\n'
           '  std::unordered_set<const void*> m_render_used_textures;\n'
-          '  Framebuffer* m_pending_clear_fb = nullptr;\n'
-          '  MTLClearColor m_pending_clear_color = MTLClearColorMake(0.0, 0.0, 0.0, 1.0);\n'
-          '  float m_pending_clear_depth = 0.0f;\n'
-          '  bool m_pending_clear = false;',
-          'add texture decode encoder, last upload cmdbuf, render-used set, and deferred clear fields')
+          '  std::vector<Framebuffer*> m_deferred_clear_fbs;',
+          'add texture decode encoder, last upload cmdbuf, render-used set, and deferred clear registry')
     patch(st_h,
           '    std::array<id<MTLBuffer>, 2> vertex_buffers;\n'
           '    std::array<id<MTLBuffer>, 3> fragment_buffers;',
@@ -2248,7 +2383,12 @@ def patch_metal_modernization(root: Path) -> None:
           '      newsize *= 2;\n'
           '    MTLResourceOptions options =\n'
           '        MTLResourceStorageModeShared | MTLResourceCPUCacheModeWriteCombined;\n'
-          '    buffer.mtlbuffer = MRCTransfer([g_device newBufferWithLength:newsize options:options]);',
+          '    buffer.mtlbuffer = MRCTransfer([g_device newBufferWithLength:newsize options:options]);\n'
+          '    [buffer.mtlbuffer setLabel:@"Texture Upload Buffer"];\n'
+          '    ASSERT_MSG(VIDEO, buffer.mtlbuffer, "Failed to allocate MTLBuffer (out of memory?)");\n'
+          '    buffer.buffer = [buffer.mtlbuffer contents];\n'
+          '    buffer.usage.Reset(newsize);\n'
+          '  }',
           '  constexpr size_t kInitialTexUpload = 512 * 1024;\n'
           '  constexpr size_t kShrinkThreshold = 8 * 1024 * 1024;\n'
           '  bool needs_new = buffer.usage.PrepareForAllocation(last_draw, amt);\n'
@@ -2256,16 +2396,24 @@ def patch_metal_modernization(root: Path) -> None:
           '                           buffer.usage.Size() > kShrinkThreshold && amt <= kInitialTexUpload;\n'
           '  if (needs_new || shrink_idle) [[unlikely]]\n'
           '  {\n'
-          '    // Orphan or shrink idle buffer; ring slots are manually tracked by UsageTracker.\n'
-          '    size_t newsize =\n'
-          '        shrink_idle ? kInitialTexUpload : std::max<size_t>(buffer.usage.Size() * 2, kInitialTexUpload);\n'
-          '    while (newsize < amt)\n'
-          '      newsize *= 2;\n'
-          '    MTLResourceOptions options = MTLResourceStorageModeShared |\n'
-          '                                 MTLResourceCPUCacheModeWriteCombined |\n'
-          '                                 MTLResourceHazardTrackingModeUntracked;\n'
-          '    buffer.mtlbuffer = MRCTransfer([g_device newBufferWithLength:newsize options:options]);',
-          'use untracked hazard mode, realistic initial size, and idle shrink on texture upload ring')
+          '    @autoreleasepool\n'
+          '    {\n'
+          '      // Orphan or shrink idle buffer; ring slots are manually tracked by UsageTracker.\n'
+          '      size_t newsize =\n'
+          '          shrink_idle ? kInitialTexUpload : std::max<size_t>(buffer.usage.Size() * 2, kInitialTexUpload);\n'
+          '      while (newsize < amt)\n'
+          '        newsize *= 2;\n'
+          '      MTLResourceOptions options = MTLResourceStorageModeShared |\n'
+          '                                   MTLResourceCPUCacheModeWriteCombined |\n'
+          '                                   MTLResourceHazardTrackingModeUntracked;\n'
+          '      buffer.mtlbuffer = MRCTransfer([g_device newBufferWithLength:newsize options:options]);\n'
+          '      [buffer.mtlbuffer setLabel:@"Texture Upload Buffer"];\n'
+          '      ASSERT_MSG(VIDEO, buffer.mtlbuffer, "Failed to allocate MTLBuffer (out of memory?)");\n'
+          '      buffer.buffer = [buffer.mtlbuffer contents];\n'
+          '      buffer.usage.Reset(newsize);\n'
+          '    }\n'
+          '  }',
+          'use untracked hazard mode, autoreleasepool, realistic size, and idle shrink on texture upload ring')
 
     patch(st_mm,
           '  if (needs_new) [[unlikely]]\n'
@@ -2276,7 +2424,19 @@ def patch_metal_modernization(root: Path) -> None:
           '      newsize *= 2;\n'
           '    MTLResourceOptions options =\n'
           '        MTLResourceStorageModeShared | MTLResourceCPUCacheModeWriteCombined;\n'
-          '    buffer.cpubuffer = MRCTransfer([g_device newBufferWithLength:newsize options:options]);',
+          '    buffer.cpubuffer = MRCTransfer([g_device newBufferWithLength:newsize options:options]);\n'
+          '    [buffer.cpubuffer setLabel:GetName(buffer_idx)];\n'
+          '    ASSERT_MSG(VIDEO, buffer.cpubuffer, "Failed to allocate MTLBuffer (out of memory?)");\n'
+          '    buffer.buffer = [buffer.cpubuffer contents];\n'
+          '    buffer.usage.Reset(newsize);\n'
+          '    if (g_features.manual_buffer_upload)\n'
+          '    {\n'
+          '      options = MTLResourceStorageModePrivate | MTLResourceHazardTrackingModeUntracked;\n'
+          '      buffer.gpubuffer = MRCTransfer([g_device newBufferWithLength:newsize options:options]);\n'
+          '      [buffer.gpubuffer setLabel:GetName(buffer_idx)];\n'
+          '      ASSERT_MSG(VIDEO, buffer.gpubuffer, "Failed to allocate MTLBuffer (out of memory?)");\n'
+          '    }\n'
+          '  }',
           '  auto initial_ring_size = [](UploadBuffer idx) -> size_t {\n'
           '    switch (idx)\n'
           '    {\n'
@@ -2293,18 +2453,68 @@ def patch_metal_modernization(root: Path) -> None:
           '                           buffer.usage.Size() > kUploadShrinkThreshold && amt <= base_size;\n'
           '  if (needs_new || shrink_idle) [[unlikely]]\n'
           '  {\n'
-          '    // Orphan or shrink idle buffer; on UMA (iOS), CPU-write/GPU-read ring slots are\n'
-          '    // tracked by UsageTracker, so untracked hazard mode avoids per-draw driver overhead.\n'
-          '    size_t newsize =\n'
-          '        shrink_idle ? base_size : std::max<size_t>(buffer.usage.Size() * 2, base_size);\n'
-          '    while (newsize < amt)\n'
-          '      newsize *= 2;\n'
-          '    MTLResourceOptions options =\n'
-          '        MTLResourceStorageModeShared | MTLResourceCPUCacheModeWriteCombined;\n'
-          '    if (!g_features.manual_buffer_upload)\n'
-          '      options |= MTLResourceHazardTrackingModeUntracked;\n'
-          '    buffer.cpubuffer = MRCTransfer([g_device newBufferWithLength:newsize options:options]);',
-          'use untracked hazard mode, tuned initial ring sizes, and idle shrink on upload rings')
+          '    @autoreleasepool\n'
+          '    {\n'
+          '      // Invalidate any cached raw MTLBuffer handles before replacing the ring allocation\n'
+          '      // so a freed buffer pointer can never dangle or falsely match a reused address.\n'
+          '      auto clear_current_refs = [&](id<MTLBuffer> old_buf) {\n'
+          '        if (!old_buf)\n'
+          '          return;\n'
+          '        for (auto& slot : m_current.vertex_buffers)\n'
+          '          if (slot == old_buf)\n'
+          '            slot = nullptr;\n'
+          '        for (auto& slot : m_current.fragment_buffers)\n'
+          '          if (slot == old_buf)\n'
+          '            slot = nullptr;\n'
+          '      };\n'
+          '      clear_current_refs(buffer.cpubuffer.Get());\n'
+          '      clear_current_refs(buffer.gpubuffer.Get());\n'
+          '      if (buffer_idx == UploadBuffer::Uniform)\n'
+          '      {\n'
+          '        m_state.vs_uniform_buffer = nullptr;\n'
+          '        m_state.vs_uniform_offset = 0;\n'
+          '        m_flags.has_gx_vs_uniform = false;\n'
+          '        m_flags.has_gx_ps_uniform = false;\n'
+          '      }\n'
+          '      else if (buffer_idx == UploadBuffer::Vertex)\n'
+          '      {\n'
+          '        m_state.vertices = nullptr;\n'
+          '        m_flags.has_vertices = false;\n'
+          '      }\n'
+          '      else if (buffer_idx == UploadBuffer::Index)\n'
+          '      {\n'
+          '        m_state.indices = nullptr;\n'
+          '      }\n'
+          '      else if (buffer_idx == UploadBuffer::Texels)\n'
+          '      {\n'
+          '        m_state.texels = nullptr;\n'
+          '        m_flags.has_texel_buffer = false;\n'
+          '      }\n'
+          '      // Orphan or shrink idle buffer; on UMA (iOS), CPU-write/GPU-read ring slots are\n'
+          '      // tracked by UsageTracker, so untracked hazard mode avoids per-draw driver overhead.\n'
+          '      size_t newsize =\n'
+          '          shrink_idle ? base_size : std::max<size_t>(buffer.usage.Size() * 2, base_size);\n'
+          '      while (newsize < amt)\n'
+          '        newsize *= 2;\n'
+          '      MTLResourceOptions options =\n'
+          '          MTLResourceStorageModeShared | MTLResourceCPUCacheModeWriteCombined;\n'
+          '      if (!g_features.manual_buffer_upload)\n'
+          '        options |= MTLResourceHazardTrackingModeUntracked;\n'
+          '      buffer.cpubuffer = MRCTransfer([g_device newBufferWithLength:newsize options:options]);\n'
+          '      [buffer.cpubuffer setLabel:GetName(buffer_idx)];\n'
+          '      ASSERT_MSG(VIDEO, buffer.cpubuffer, "Failed to allocate MTLBuffer (out of memory?)");\n'
+          '      buffer.buffer = [buffer.cpubuffer contents];\n'
+          '      buffer.usage.Reset(newsize);\n'
+          '      if (g_features.manual_buffer_upload)\n'
+          '      {\n'
+          '        options = MTLResourceStorageModePrivate | MTLResourceHazardTrackingModeUntracked;\n'
+          '        buffer.gpubuffer = MRCTransfer([g_device newBufferWithLength:newsize options:options]);\n'
+          '        [buffer.gpubuffer setLabel:GetName(buffer_idx)];\n'
+          '        ASSERT_MSG(VIDEO, buffer.gpubuffer, "Failed to allocate MTLBuffer (out of memory?)");\n'
+          '      }\n'
+          '    }\n'
+          '  }',
+          'use untracked hazard mode, autoreleasepool, UAF-safe invalidation, and idle shrink on upload rings')
 
     patch(st_mm,
           'id<MTLBlitCommandEncoder> Metal::StateTracker::GetTextureUploadEncoder()\n'
@@ -2384,6 +2594,7 @@ def patch_metal_modernization(root: Path) -> None:
           '{\n'
           '  if (m_manual_buffer_upload || !pipe || !decode_tex || !dst_tex || !m_state.texels)\n'
           '    return false;\n'
+          '  FlushPendingClearForTexture(dst_tex);\n'
           '  // Only decode ahead of the render command buffer if dst_tex has not already been\n'
           '  // read/written in m_current_render_cmdbuf (preserves exact chronological ordering).\n'
           '  if (IsTextureUsedInRender(dst_tex))\n'
@@ -2462,8 +2673,7 @@ def patch_metal_modernization(root: Path) -> None:
           '}',
           'void Metal::StateTracker::BeginClearRenderPass(MTLClearColor color, float depth)\n'
           '{\n'
-          '  if (m_pending_clear && m_pending_clear_fb == m_current_framebuffer)\n'
-          '    ClearPendingClear();\n'
+          '  DiscardPendingClear(m_current_framebuffer);\n'
           '  Framebuffer* framebuffer = m_current_framebuffer;\n'
           '  MTLRenderPassDescriptor* desc = GetRenderPassDescriptor(framebuffer, MTLLoadActionClear);\n'
           '  desc.colorAttachments[0].clearColor = color;\n'
@@ -2476,8 +2686,7 @@ def patch_metal_modernization(root: Path) -> None:
           'void Metal::StateTracker::BeginPartialClearRenderPass(bool clear_color, MTLClearColor color,\n'
           '                                                      bool clear_depth, float depth)\n'
           '{\n'
-          '  if (m_pending_clear && m_pending_clear_fb == m_current_framebuffer)\n'
-          '    ClearPendingClear();\n'
+          '  DiscardPendingClear(m_current_framebuffer);\n'
           '  Framebuffer* framebuffer = m_current_framebuffer;\n'
           '  framebuffer->SetAttachmentLoadActions(\n'
           '      clear_color ? MTLLoadActionClear : MTLLoadActionLoad,\n'
@@ -2493,29 +2702,109 @@ def patch_metal_modernization(root: Path) -> None:
           '    desc.depthAttachment.clearDepth = depth;\n'
           '  BeginRenderPass(desc);\n'
           '}\n\n'
-          'void Metal::StateTracker::DeferClearRenderPass(MTLClearColor color, float depth)\n'
+          'void Metal::StateTracker::DeferClearRenderPass(bool clear_color, MTLClearColor color,\n'
+          '                                               bool clear_depth, float depth)\n'
           '{\n'
-          '  EndRenderPass();\n'
-          '  m_pending_clear = true;\n'
-          '  m_pending_clear_fb = m_current_framebuffer;\n'
-          '  m_pending_clear_color = color;\n'
-          '  m_pending_clear_depth = depth;\n'
-          '}\n\n'
-          'void Metal::StateTracker::FlushPendingClear()\n'
-          '{\n'
-          '  if (!m_pending_clear || !m_current_framebuffer || m_pending_clear_fb != m_current_framebuffer)\n'
+          '  Framebuffer* fb = m_current_framebuffer;\n'
+          '  if (!fb)\n'
           '    return;\n'
-          '  const MTLClearColor color = m_pending_clear_color;\n'
-          '  const float depth = m_pending_clear_depth;\n'
-          '  ClearPendingClear();\n'
-          '  BeginClearRenderPass(color, depth);\n'
+          '  if (fb->GetColorFormat() == AbstractTextureFormat::Undefined)\n'
+          '    clear_color = false;\n'
+          '  if (fb->GetDepthFormat() == AbstractTextureFormat::Undefined)\n'
+          '    clear_depth = false;\n'
+          '  if (!clear_color && !clear_depth)\n'
+          '    return;\n'
+          '  EndRenderPass();\n'
+          '  if (!fb->HasPendingClear())\n'
+          '    m_deferred_clear_fbs.push_back(fb);\n'
+          '  fb->SetPendingClear(clear_color, color, clear_depth, depth);\n'
           '}\n\n'
-          'void Metal::StateTracker::ClearPendingClear()\n'
+          'void Metal::StateTracker::FlushPendingClearForFramebuffer(Framebuffer* fb,\n'
+          '                                                          bool keep_encoder_open)\n'
           '{\n'
-          '  m_pending_clear = false;\n'
-          '  m_pending_clear_fb = nullptr;\n'
+          '  if (!fb || !fb->HasPendingClear())\n'
+          '    return;\n'
+          '  const Framebuffer::PendingClear pc = fb->TakePendingClear();\n'
+          '  std::erase(m_deferred_clear_fbs, fb);\n'
+          '  Framebuffer* const prev_fb = m_current_framebuffer;\n'
+          '  if (fb != m_current_framebuffer)\n'
+          '  {\n'
+          '    EndRenderPass();\n'
+          '    m_current_framebuffer = fb;\n'
+          '  }\n'
+          '  const bool has_color = fb->GetColorFormat() != AbstractTextureFormat::Undefined;\n'
+          '  const bool has_depth = fb->GetDepthFormat() != AbstractTextureFormat::Undefined;\n'
+          '  if (has_color && (!fb->PassDesc() || ![fb->PassDesc() colorAttachments][0].texture))\n'
+          '  {\n'
+          '    m_current_framebuffer = prev_fb;\n'
+          '    return;\n'
+          '  }\n'
+          '  const bool full_color = !has_color || pc.color;\n'
+          '  const bool full_depth = !has_depth || pc.depth;\n'
+          '  if (full_color && full_depth)\n'
+          '    BeginClearRenderPass(pc.clear_color, pc.clear_depth);\n'
+          '  else\n'
+          '    BeginPartialClearRenderPass(pc.color && has_color, pc.clear_color,\n'
+          '                                pc.depth && has_depth, pc.clear_depth);\n'
+          '  if (!keep_encoder_open || fb != prev_fb)\n'
+          '  {\n'
+          '    EndRenderPass();\n'
+          '    m_current_framebuffer = prev_fb;\n'
+          '  }\n'
+          '}\n\n'
+          'void Metal::StateTracker::FlushPendingClearForTexture(id<MTLTexture> texture)\n'
+          '{\n'
+          '  if (m_deferred_clear_fbs.empty() || !texture)\n'
+          '    return;\n'
+          '  for (size_t i = 0; i < m_deferred_clear_fbs.size();)\n'
+          '  {\n'
+          '    Framebuffer* fb = m_deferred_clear_fbs[i];\n'
+          '    bool matches = false;\n'
+          '    if (fb->PassDesc() && [fb->PassDesc() colorAttachments][0].texture == texture)\n'
+          '      matches = true;\n'
+          '    if (!matches && fb->GetColorAttachment() &&\n'
+          '        static_cast<Texture*>(fb->GetColorAttachment())->GetMTLTexture() == texture)\n'
+          '      matches = true;\n'
+          '    if (!matches && fb->GetDepthAttachment() &&\n'
+          '        static_cast<Texture*>(fb->GetDepthAttachment())->GetMTLTexture() == texture)\n'
+          '      matches = true;\n'
+          '    if (!matches && fb->PassDesc())\n'
+          '    {\n'
+          '      for (size_t c = 0; c < fb->NumAdditionalColorTextures(); ++c)\n'
+          '      {\n'
+          '        if ([fb->PassDesc() colorAttachments][c + 1].texture == texture)\n'
+          '        {\n'
+          '          matches = true;\n'
+          '          break;\n'
+          '        }\n'
+          '      }\n'
+          '    }\n'
+          '    if (matches)\n'
+          '    {\n'
+          '      FlushPendingClearForFramebuffer(fb, false);\n'
+          '      i = 0;\n'
+          '    }\n'
+          '    else\n'
+          '    {\n'
+          '      ++i;\n'
+          '    }\n'
+          '  }\n'
+          '}\n\n'
+          'void Metal::StateTracker::DiscardPendingClear(Framebuffer* fb)\n'
+          '{\n'
+          '  if (!fb)\n'
+          '    return;\n'
+          '  fb->ClearPendingClearState();\n'
+          '  if (!m_deferred_clear_fbs.empty())\n'
+          '    std::erase(m_deferred_clear_fbs, fb);\n'
+          '}\n\n'
+          'void Metal::StateTracker::DiscardAllPendingClears()\n'
+          '{\n'
+          '  for (Framebuffer* fb : m_deferred_clear_fbs)\n'
+          '    fb->ClearPendingClearState();\n'
+          '  m_deferred_clear_fbs.clear();\n'
           '}',
-          'implement partial clear and lazy deferred clear in MTLStateTracker')
+          'implement partial clear and per-FB lazy deferred clear in MTLStateTracker')
 
     patch(st_mm,
           'void Metal::StateTracker::BeginRenderPass(MTLRenderPassDescriptor* descriptor)\n'
@@ -2529,8 +2818,7 @@ def patch_metal_modernization(root: Path) -> None:
           '{\n'
           '  @autoreleasepool\n'
           '  {\n'
-          '  if (m_pending_clear && m_pending_clear_fb == m_current_framebuffer)\n'
-          '    ClearPendingClear();\n'
+          '  DiscardPendingClear(m_current_framebuffer);\n'
           '  EndRenderPass();\n'
           '  if (m_current_perf_query)\n'
           '    [descriptor setVisibilityResultBuffer:m_current_perf_query->buffer];\n'
@@ -2548,6 +2836,43 @@ def patch_metal_modernization(root: Path) -> None:
           '  }\n'
           '}',
           'close autoreleasepool in BeginRenderPass')
+
+    patch(st_mm,
+          'void Metal::StateTracker::EndRenderPass()\n'
+          '{\n'
+          '  if (m_current_render_encoder)\n'
+          '  {\n'
+          '    if (m_flags.bbox_fence && m_state.bbox_download_fence)\n'
+          '      [m_current_render_encoder updateFence:m_state.bbox_download_fence\n'
+          '                                afterStages:MTLRenderStageFragment];\n'
+          '    [m_current_render_encoder endEncoding];\n'
+          '    m_current_render_encoder = nullptr;\n'
+          '  }\n'
+          '  if (m_current_compute_encoder)\n'
+          '  {\n'
+          '    [m_current_compute_encoder endEncoding];\n'
+          '    m_current_compute_encoder = nullptr;\n'
+          '  }\n'
+          '}',
+          'void Metal::StateTracker::EndRenderPass()\n'
+          '{\n'
+          '  if (m_current_render_encoder)\n'
+          '  {\n'
+          '    if (m_flags.bbox_fence && m_state.bbox_download_fence)\n'
+          '      [m_current_render_encoder updateFence:m_state.bbox_download_fence\n'
+          '                                afterStages:MTLRenderStageFragment];\n'
+          '    [m_current_render_encoder endEncoding];\n'
+          '    m_current_render_encoder = nullptr;\n'
+          '  }\n'
+          '  if (m_current_compute_encoder)\n'
+          '  {\n'
+          '    [m_current_compute_encoder endEncoding];\n'
+          '    m_current_compute_encoder = nullptr;\n'
+          '  }\n'
+          '  m_state.vs_uniform_buffer = nullptr;\n'
+          '  m_state.vs_uniform_offset = 0;\n'
+          '}',
+          'clear cached raw vs_uniform_buffer on EndRenderPass')
 
     patch(st_mm,
           'void Metal::StateTracker::FlushEncoders()\n'
@@ -2578,6 +2903,8 @@ def patch_metal_modernization(root: Path) -> None:
           '  }',
           'void Metal::StateTracker::FlushEncoders()\n'
           '{\n'
+          '  @autoreleasepool\n'
+          '  {\n'
           '  const bool needs_submit = static_cast<bool>(m_current_render_cmdbuf);\n'
           '  if (needs_submit)\n'
           '  {\n'
@@ -2615,8 +2942,19 @@ def patch_metal_modernization(root: Path) -> None:
           '  }\n'
           '  if (!needs_submit)\n'
           '    return;\n'
-          '  m_render_used_textures.clear();',
-          'backport upstream 03bcd564c encoder termination and drain texture decode encoder')
+          '  m_render_used_textures.clear();\n'
+          '  m_state.vs_uniform_buffer = nullptr;\n'
+          '  m_state.vs_uniform_offset = 0;',
+          'scope autoreleasepool, backport encoder termination, and drain texture decode encoder in FlushEncoders')
+    patch(st_mm,
+          '  if (g_features.manual_buffer_upload && !m_manual_buffer_upload)\n'
+          '    SetManualBufferUpload(true);\n'
+          '}',
+          '  if (g_features.manual_buffer_upload && !m_manual_buffer_upload)\n'
+          '    SetManualBufferUpload(true);\n'
+          '  }\n'
+          '}',
+          'close autoreleasepool in FlushEncoders')
 
     patch(st_mm,
           'void Metal::StateTracker::PrepareForShutdown()\n{\n'
@@ -2626,9 +2964,9 @@ def patch_metal_modernization(root: Path) -> None:
           'void Metal::StateTracker::PrepareForShutdown()\n{\n'
           '  // Called by the emulation/GPU thread after CPU execution has joined, while\n'
           '  // g_perf_query and g_framebuffer_manager still belong to this session.\n'
-          '  ClearPendingClear();\n'
+          '  DiscardAllPendingClears();\n'
           '  FlushEncoders();',
-          'clear deferred clear before PrepareForShutdown flush')
+          'discard deferred clears before PrepareForShutdown flush')
 
     patch(st_mm,
           'void Metal::StateTracker::WaitForFlushedEncoders()\n{\n'
@@ -2637,15 +2975,6 @@ def patch_metal_modernization(root: Path) -> None:
           '  [m_last_texture_upload_cmdbuf waitUntilCompleted];\n'
           '  [m_last_render_cmdbuf waitUntilCompleted];\n}',
           'drain last texture upload command buffer in WaitForFlushedEncoders')
-
-    patch(st_mm,
-          'void Metal::StateTracker::UnbindTexture(id<MTLTexture> texture)\n{\n'
-          '  for (size_t i = 0; i < std::size(m_state.textures); ++i)',
-          'void Metal::StateTracker::UnbindTexture(id<MTLTexture> texture)\n{\n'
-          '  if (texture)\n'
-          '    m_render_used_textures.erase(static_cast<const void*>(texture));\n'
-          '  for (size_t i = 0; i < std::size(m_state.textures); ++i)',
-          'erase destroyed/unbound texture from render-used set')
 
     patch(st_mm,
           'void Metal::StateTracker::SetUtilityUniform(const void* buffer, size_t size)\n'
@@ -2755,16 +3084,34 @@ def patch_metal_modernization(root: Path) -> None:
           'deduplicate vertex/fragment buffer offset updates')
 
     patch(st_mm,
+          '  // BeginRenderPass needs this\n'
+          '  if (m_state.perf_query_group != static_cast<PerfQueryGroup>(-1) && !m_current_perf_query)\n'
+          '    m_current_perf_query = NewPerfQueryTracker();\n'
           '  if (!m_current_render_encoder)\n'
           '    BeginRenderPass(MTLLoadActionLoad);',
+          '  // Flush any deferred clear on textures about to be sampled by this draw before opening\n'
+          '  // the target render pass (O(1) fast-path when no deferred clears are pending).\n'
+          '  if (!m_deferred_clear_fbs.empty() && m_state.render_pipeline)\n'
+          '  {\n'
+          '    u32 tex_mask = m_state.render_pipeline->GetTextures();\n'
+          '    while (tex_mask)\n'
+          '    {\n'
+          '      const u32 idx = static_cast<u32>(std::countr_zero(tex_mask));\n'
+          '      tex_mask &= tex_mask - 1u;\n'
+          '      FlushPendingClearForTexture(m_state.textures[idx]);\n'
+          '    }\n'
+          '  }\n'
+          '  // BeginRenderPass needs this\n'
+          '  if (m_state.perf_query_group != static_cast<PerfQueryGroup>(-1) && !m_current_perf_query)\n'
+          '    m_current_perf_query = NewPerfQueryTracker();\n'
           '  if (!m_current_render_encoder)\n'
           '  {\n'
-          '    if (m_pending_clear && m_pending_clear_fb == m_current_framebuffer)\n'
-          '      FlushPendingClear();\n'
+          '    if (m_current_framebuffer && m_current_framebuffer->HasPendingClear())\n'
+          '      FlushPendingClearForFramebuffer(m_current_framebuffer, true);\n'
           '    else\n'
           '      BeginRenderPass(MTLLoadActionLoad);\n'
           '  }',
-          'materialize deferred clear on first draw of backbuffer pass')
+          'materialize deferred clears on sampled textures and target framebuffer in PrepareRender')
 
     patch(st_mm,
           '  if (u32 dirty = m_dirty_textures & pipe->GetTextures())\n'
@@ -2840,6 +3187,27 @@ def patch_metal_modernization(root: Path) -> None:
           'invalidate cached vertex/fragment buffer handles after setVertexBytes/setFragmentBytes')
 
     patch(st_mm,
+          'void Metal::StateTracker::PrepareCompute()\n'
+          '{\n'
+          '  if (!m_current_compute_encoder)\n'
+          '    BeginComputePass();',
+          'void Metal::StateTracker::PrepareCompute()\n'
+          '{\n'
+          '  if (!m_deferred_clear_fbs.empty() && m_state.compute_pipeline)\n'
+          '  {\n'
+          '    u32 tex_mask = m_state.compute_pipeline->GetTextures();\n'
+          '    while (tex_mask)\n'
+          '    {\n'
+          '      const u32 idx = static_cast<u32>(std::countr_zero(tex_mask));\n'
+          '      tex_mask &= tex_mask - 1u;\n'
+          '      FlushPendingClearForTexture(m_state.textures[idx]);\n'
+          '    }\n'
+          '  }\n'
+          '  if (!m_current_compute_encoder)\n'
+          '    BeginComputePass();',
+          'materialize deferred clears on textures read/written by compute shaders')
+
+    patch(st_mm,
           '    if (u32 lo = dirty & lo_mask)\n'
           '    {\n'
           '      NSRange range = RangeOfBits(lo);\n'
@@ -2876,10 +3244,12 @@ def patch_metal_modernization(root: Path) -> None:
           '{\n'
           '  @autoreleasepool\n'
           '  {\n'
+          '  FlushPendingClearForTexture(src);\n'
+          '  FlushPendingClearForTexture(dst);\n'
           '  EndRenderPass();\n'
           '  MarkTextureUsedInRender(src);\n'
           '  MarkTextureUsedInRender(dst);',
-          'track resolve textures and scope autoreleasepool')
+          'flush deferred clears, track resolve textures, and scope autoreleasepool')
     patch(st_mm,
           '  [enc setLabel:@"Multisample Resolve"];\n'
           '  [enc endEncoding];\n}',
@@ -2888,11 +3258,10 @@ def patch_metal_modernization(root: Path) -> None:
           'close autoreleasepool in ResolveTexture')
 
     # 9. MTLGfx.{h,mm}:
-    #    - Safe ConfigureLayer & nil-drawable guard in BindBackbuffer
-    #    - Partial TBDR fast-clear in ClearRegion
-    #    - Hot-path @autoreleasepool removal in Draw/DrawIndexed
+    #    - Safe ConfigureLayer & nil-drawable guard + early EFB/XFB flush in BindBackbuffer
+    #    - Lazy deferred EFB full & partial TBDR fast-clear in ClearRegion (keeps Draw/DrawIndexed @autoreleasepool!)
     #    - Non-pass-breaking GPU texture decode override
-    #    - MetalFX Spatial Upscaling & MetalFX Frame Interpolation (iOS 26+)
+    #    - MetalFX Spatial Upscaling & async MetalFX Frame Interpolation (iOS 26+)
     gfx_mtl_h = metal_dir / 'MTLGfx.h'
     gfx_mtl_mm = metal_dir / 'MTLGfx.mm'
     patch(gfx_mtl_h,
@@ -2998,39 +3367,56 @@ def patch_metal_modernization(root: Path) -> None:
           '        float z_normalized = static_cast<float>(z & 0xFFFFFF) / 16777216.0f;\n'
           '        if (!g_backend_info.bSupportsReversedDepthRange)\n'
           '          z_normalized = 1.f - z_normalized;\n'
-          '        if (c_ok && z_ok)\n'
-          '          g_state_tracker->BeginClearRenderPass(clear_color, z_normalized);\n'
-          '        else\n'
-          '          g_state_tracker->BeginPartialClearRenderPass(c_ok, clear_color, z_ok, z_normalized);\n'
+          '        // Defer clear until the first draw or texture read so end-of-frame ClearEFB\n'
+          '        // fuses into next frame\'s first render pass (saves 1 pass + 86.4 MB DRAM at 4x).\n'
+          '        g_state_tracker->DeferClearRenderPass(c_ok, clear_color, z_ok, z_normalized);\n'
           '        return;\n'
           '      }\n'
           '    }',
-          'use TBDR partial fast-clear when no render pass is active')
+          'use lazy deferred TBDR full and partial fast-clear in ClearRegion')
 
     patch(gfx_mtl_mm,
-          'void Metal::Gfx::Draw(u32 base_vertex, u32 num_vertices)\n'
+          'void Metal::Gfx::SetAndDiscardFramebuffer(AbstractFramebuffer* framebuffer)\n'
           '{\n'
           '  @autoreleasepool\n'
           '  {\n'
-          '    g_state_tracker->Draw(base_vertex, num_vertices);\n'
+          '    SetFramebuffer(framebuffer);\n'
+          '    g_state_tracker->BeginRenderPass(MTLLoadActionDontCare);\n'
           '  }\n'
           '}\n\n'
-          'void Metal::Gfx::DrawIndexed(u32 base_index, u32 num_indices, u32 base_vertex)\n'
+          'void Metal::Gfx::SetAndClearFramebuffer(AbstractFramebuffer* framebuffer,\n'
+          '                                        const ClearColor& color_value, float depth_value)\n'
           '{\n'
           '  @autoreleasepool\n'
           '  {\n'
-          '    g_state_tracker->DrawIndexed(base_index, num_indices, base_vertex);\n'
+          '    SetFramebuffer(framebuffer);\n'
+          '    MTLClearColor color =\n'
+          '        MTLClearColorMake(color_value[0], color_value[1], color_value[2], color_value[3]);\n'
+          '    g_state_tracker->BeginClearRenderPass(color, depth_value);\n'
           '  }\n'
           '}',
-          'void Metal::Gfx::Draw(u32 base_vertex, u32 num_vertices)\n'
+          'void Metal::Gfx::SetAndDiscardFramebuffer(AbstractFramebuffer* framebuffer)\n'
           '{\n'
-          '  g_state_tracker->Draw(base_vertex, num_vertices);\n'
+          '  @autoreleasepool\n'
+          '  {\n'
+          '    SetFramebuffer(framebuffer);\n'
+          '    g_state_tracker->DiscardPendingClear(static_cast<Framebuffer*>(framebuffer));\n'
+          '    g_state_tracker->BeginRenderPass(MTLLoadActionDontCare);\n'
+          '  }\n'
           '}\n\n'
-          'void Metal::Gfx::DrawIndexed(u32 base_index, u32 num_indices, u32 base_vertex)\n'
+          'void Metal::Gfx::SetAndClearFramebuffer(AbstractFramebuffer* framebuffer,\n'
+          '                                        const ClearColor& color_value, float depth_value)\n'
           '{\n'
-          '  g_state_tracker->DrawIndexed(base_index, num_indices, base_vertex);\n'
+          '  @autoreleasepool\n'
+          '  {\n'
+          '    SetFramebuffer(framebuffer);\n'
+          '    g_state_tracker->DiscardPendingClear(static_cast<Framebuffer*>(framebuffer));\n'
+          '    MTLClearColor color =\n'
+          '        MTLClearColorMake(color_value[0], color_value[1], color_value[2], color_value[3]);\n'
+          '    g_state_tracker->BeginClearRenderPass(color, depth_value);\n'
+          '  }\n'
           '}',
-          'avoid per-draw autoreleasepool push/pop overhead in hot Draw/DrawIndexed')
+          'discard obsolete deferred clear on SetAndDiscardFramebuffer/SetAndClearFramebuffer')
 
     patch(gfx_mtl_mm,
           'void Metal::Gfx::DispatchComputeShader(const AbstractShader* shader,  //\n'
@@ -3138,6 +3524,11 @@ def patch_metal_modernization(root: Path) -> None:
           '    m_metalfx_upscale_used_this_frame = false;\n'
           '    if (!m_layer || !m_backbuffer)\n'
           '      return false;\n\n'
+          '    // Submit native EFB/XFB work before acquiring NextDrawable() so the GPU begins\n'
+          '    // executing the frame immediately in parallel with drawable wait & present setup,\n'
+          '    // and so MetalFX FrameGen GPU timing is isolated on its own command buffer.\n'
+          '    if (g_state_tracker->HasUnflushedData())\n'
+          '      g_state_tracker->FlushEncoders();\n\n'
           '    if (m_frame_interpolator &&\n'
           '        m_frame_interpolator->ShouldUseOffscreenTarget(\n'
           '            g_device, g_ActiveConfig.bMetalFXFrameInterpolation))\n'
@@ -3152,8 +3543,9 @@ def patch_metal_modernization(root: Path) -> None:
           '        m_backbuffer->UpdateBackbufferTexture(offscreen);\n'
           '        SetFramebuffer(m_backbuffer.get());\n'
           '        g_state_tracker->DeferClearRenderPass(\n'
+          '            true,\n'
           '            MTLClearColorMake(clear_color[0], clear_color[1], clear_color[2], clear_color[3]),\n'
-          '            0.0f);\n'
+          '            false, 0.0f);\n'
           '        return true;\n'
           '      }\n'
           '    }\n\n'
@@ -3166,7 +3558,9 @@ def patch_metal_modernization(root: Path) -> None:
           '    m_backbuffer->UpdateBackbufferTexture([m_drawable texture]);\n'
           '    SetFramebuffer(m_backbuffer.get());\n'
           '    g_state_tracker->DeferClearRenderPass(\n'
-          '        MTLClearColorMake(clear_color[0], clear_color[1], clear_color[2], clear_color[3]), 0.0f);\n'
+          '        true,\n'
+          '        MTLClearColorMake(clear_color[0], clear_color[1], clear_color[2], clear_color[3]),\n'
+          '        false, 0.0f);\n'
           '    return true;\n'
           '  }\n'
           '}\n\n'
@@ -3174,7 +3568,8 @@ def patch_metal_modernization(root: Path) -> None:
           '{\n'
           '  @autoreleasepool\n'
           '  {\n'
-          '    g_state_tracker->FlushPendingClear();\n'
+          '    // Materialize backbuffer clear only if nothing drew to it; keep EFB clear deferred.\n'
+          '    g_state_tracker->FlushPendingClearForFramebuffer(m_backbuffer.get(), false);\n'
           '    g_state_tracker->EndRenderPass();\n'
           '    const bool use_present_drawable =\n'
           '        g_ActiveConfig.iUsePresentDrawable == TriState::On ||\n'
@@ -3182,25 +3577,14 @@ def patch_metal_modernization(root: Path) -> None:
           '    if (m_frame_gen_offscreen_active && m_frame_interpolator)\n'
           '    {\n'
           '      m_frame_gen_offscreen_active = false;\n'
-          '      bool needs_followup = false;\n'
-          '      double min_duration = 0.0;\n'
           '      bool interpolated = false;\n'
           '      m_frame_interpolator->EncodePresentOnRenderCmdBuf(\n'
           '          g_device, g_state_tracker->GetRenderCmdBuf(), m_layer, use_present_drawable,\n'
-          '          &needs_followup, &min_duration, &interpolated);\n'
+          '          m_metalfx_upscale_used_this_frame, &interpolated);\n'
           '      m_backbuffer->UpdateBackbufferTexture(nullptr);\n'
           '      g_state_tracker->FlushEncoders();\n'
-          '      if (needs_followup)\n'
-          '      {\n'
-          '        neostation_dolphin_record_present_metrics(true, m_metalfx_upscale_used_this_frame, true);\n'
-          '        m_frame_interpolator->PresentNativeFollowUp(\n'
-          '            g_device, g_queue, m_layer, use_present_drawable, min_duration);\n'
-          '        neostation_dolphin_record_present_metrics(false, m_metalfx_upscale_used_this_frame, true);\n'
-          '      }\n'
-          '      else\n'
-          '      {\n'
-          '        neostation_dolphin_record_present_metrics(false, m_metalfx_upscale_used_this_frame, false);\n'
-          '      }\n'
+          '      neostation_dolphin_record_present_metrics(interpolated, m_metalfx_upscale_used_this_frame,\n'
+          '                                                interpolated);\n'
           '      return;\n'
           '    }\n\n'
           '    if (m_drawable)\n'
@@ -3217,7 +3601,7 @@ def patch_metal_modernization(root: Path) -> None:
           '    g_state_tracker->FlushEncoders();\n'
           '  }\n'
           '}',
-          'nil-safe NextDrawable, deferred clear, and MetalFX Frame Interpolation in BindBackbuffer/PresentBackbuffer')
+          'early EFB flush, nil-safe NextDrawable, deferred clear, and async MetalFX FrameGen in BindBackbuffer/PresentBackbuffer')
 
     patch(gfx_mtl_mm,
           'void Metal::Gfx::SetupSurface()\n'
@@ -3226,13 +3610,14 @@ def patch_metal_modernization(root: Path) -> None:
           '  [m_layer setDrawableSize:{static_cast<double>(info.width), static_cast<double>(info.height)}];',
           'void Metal::Gfx::SetupSurface()\n'
           '{\n'
-          '  g_state_tracker->ClearPendingClear();\n'
+          '  if (m_backbuffer)\n'
+          '    g_state_tracker->DiscardPendingClear(m_backbuffer.get());\n'
           '  if (m_frame_interpolator)\n'
           '    m_frame_interpolator->ResetHistory();\n'
           '  auto info = GetSurfaceInfo();\n\n'
           '  ConfigureLayer(m_layer, g_device, MTLPixelFormatInvalid,\n'
           '                 CGSizeMake(static_cast<double>(info.width), static_cast<double>(info.height)));',
-          'use ConfigureLayer and reset deferred clear/history in SetupSurface')
+          'use ConfigureLayer and reset backbuffer deferred clear/history in SetupSurface')
 
     # 10. MTLUtil.mm: cache DetectInvertedIsHelper per device to avoid duplicate startup GPU stall.
     mtl_util = metal_dir / 'MTLUtil.mm'
