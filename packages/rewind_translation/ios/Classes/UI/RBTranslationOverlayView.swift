@@ -200,6 +200,101 @@ public final class RBTranslationOverlayView: UIView {
         return raw.integral
     }
 
+    /// Computes overlay frames for all active blocks while trimming excessive inter-item padding so
+    /// distinct stacked menu entries (e.g. `Beginner` / `Normal` / `Expert`) or side-by-side columns
+    /// remain crisply separated and never bleed into one another.
+    public nonisolated static func computeOverlayFrames(
+        for blocks: [RBTranslatedTextBlock],
+        in containerBounds: CGRect
+    ) -> [CGRect] {
+        guard !blocks.isEmpty else { return [] }
+        var frames = blocks.map { computeOverlayFrame(for: $0, in: containerBounds) }
+        guard blocks.count > 1, containerBounds.width > 1, containerBounds.height > 1 else {
+            return frames
+        }
+
+        let rawRects = blocks.map { block in
+            CGRect(
+                x: containerBounds.minX + block.overlayNormalizedBox.origin.x * containerBounds.width,
+                y: containerBounds.minY + block.overlayNormalizedBox.origin.y * containerBounds.height,
+                width: block.overlayNormalizedBox.width * containerBounds.width,
+                height: block.overlayNormalizedBox.height * containerBounds.height
+            )
+        }
+        let minGap: CGFloat = 2.0
+
+        for i in 0..<(blocks.count - 1) {
+            for j in (i + 1)..<blocks.count {
+                guard blocks[i].screenIndex == blocks[j].screenIndex else { continue }
+
+                // 1. Resolve padding overlap between vertically separated distinct items (stacked menus/rows).
+                let overlapX = min(frames[i].maxX, frames[j].maxX) - max(frames[i].minX, frames[j].minX)
+                if overlapX > 2.0 {
+                    let topIdx: Int
+                    let bottomIdx: Int
+                    if rawRects[i].midY <= rawRects[j].midY {
+                        topIdx = i
+                        bottomIdx = j
+                    } else {
+                        topIdx = j
+                        bottomIdx = i
+                    }
+                    let topRaw = rawRects[topIdx]
+                    let bottomRaw = rawRects[bottomIdx]
+                    if topRaw.maxY <= bottomRaw.minY + 3.0,
+                       frames[topIdx].maxY + minGap > frames[bottomIdx].minY
+                    {
+                        let midY = floor((topRaw.maxY + bottomRaw.minY) * 0.5)
+                        let newTopMaxY = max(frames[topIdx].minY + 14.0, midY - minGap * 0.5)
+                        let newBottomMinY = min(frames[bottomIdx].maxY - 14.0, midY + minGap * 0.5)
+                        if newTopMaxY < frames[topIdx].maxY {
+                            frames[topIdx].size.height = max(14.0, newTopMaxY - frames[topIdx].minY)
+                        }
+                        if newBottomMinY > frames[bottomIdx].minY {
+                            let bottomMaxY = frames[bottomIdx].maxY
+                            frames[bottomIdx].origin.y = newBottomMinY
+                            frames[bottomIdx].size.height = max(14.0, bottomMaxY - newBottomMinY)
+                        }
+                        continue
+                    }
+                }
+
+                // 2. Resolve padding overlap between horizontally separated columns (two-column RPG menus/tables).
+                let overlapY = min(frames[i].maxY, frames[j].maxY) - max(frames[i].minY, frames[j].minY)
+                if overlapY > 2.0 {
+                    let leftIdx: Int
+                    let rightIdx: Int
+                    if rawRects[i].midX <= rawRects[j].midX {
+                        leftIdx = i
+                        rightIdx = j
+                    } else {
+                        leftIdx = j
+                        rightIdx = i
+                    }
+                    let leftRaw = rawRects[leftIdx]
+                    let rightRaw = rawRects[rightIdx]
+                    if leftRaw.maxX <= rightRaw.minX + 3.0,
+                       frames[leftIdx].maxX + minGap > frames[rightIdx].minX
+                    {
+                        let midX = floor((leftRaw.maxX + rightRaw.minX) * 0.5)
+                        let newLeftMaxX = max(frames[leftIdx].minX + 24.0, midX - minGap * 0.5)
+                        let newRightMinX = min(frames[rightIdx].maxX - 24.0, midX + minGap * 0.5)
+                        if newLeftMaxX < frames[leftIdx].maxX {
+                            frames[leftIdx].size.width = max(24.0, newLeftMaxX - frames[leftIdx].minX)
+                        }
+                        if newRightMinX > frames[rightIdx].minX {
+                            let rightMaxX = frames[rightIdx].maxX
+                            frames[rightIdx].origin.x = newRightMinX
+                            frames[rightIdx].size.width = max(24.0, rightMaxX - newRightMinX)
+                        }
+                    }
+                }
+            }
+        }
+
+        return frames.map(\.integral)
+    }
+
     private func renderBlocks(animated: Bool) {
         guard settings.enabled, !blocks.isEmpty else {
             hideAll(animated: animated)
@@ -212,7 +307,7 @@ public final class RBTranslationOverlayView: UIView {
             subtitleContainer.alpha = 0
 
             let incomingIDs = Set(blocks.map(\.stableID))
-            let incomingFrames = blocks.map { Self.computeOverlayFrame(for: $0, in: bounds) }
+            let incomingFrames = Self.computeOverlayFrames(for: blocks, in: bounds)
             for (id, existing) in bubbleViewsByID where !incomingIDs.contains(id) {
                 bubbleViewsByID.removeValue(forKey: id)
                 // Never cross-fade a departing bubble on top of an incoming bubble in the same area.
@@ -249,6 +344,7 @@ public final class RBTranslationOverlayView: UIView {
                 bubble.configure(
                     text: block.translatedText,
                     isRightToLeft: block.isRightToLeft,
+                    textAlignment: block.textAlignment,
                     backdropOpacity: settings.backdropOpacity,
                     textScale: settings.textScale,
                     lineCountHint: block.lineCount,
@@ -276,9 +372,10 @@ public final class RBTranslationOverlayView: UIView {
             subtitleContainer.configure(
                 text: combinedText,
                 isRightToLeft: isRTL,
+                textAlignment: .center,
                 backdropOpacity: max(settings.backdropOpacity, 0.72),
                 textScale: settings.textScale,
-                lineCountHint: max(1, blocks.count),
+                lineCountHint: max(1, combinedText.components(separatedBy: "\n").count),
                 isSubtitleBar: true
             )
             layoutSubtitleContainer()
@@ -295,9 +392,10 @@ public final class RBTranslationOverlayView: UIView {
     private func layoutRenderedViews() {
         switch settings.displayStyle {
         case .overlay:
-            for block in blocks {
+            let frames = Self.computeOverlayFrames(for: blocks, in: bounds)
+            for (index, block) in blocks.enumerated() {
                 guard let bubble = bubbleViewsByID[block.stableID] else { continue }
-                bubble.frame = Self.computeOverlayFrame(for: block, in: bounds)
+                bubble.frame = frames[index]
                 bubble.refitFont()
             }
         case .subtitles:
@@ -371,6 +469,7 @@ private final class RBTranslationBubbleView: UIView {
     private let label = UILabel()
     private var currentText: String = ""
     private var currentIsRTL: Bool = false
+    private var currentTextAlignment: RBTranslationTextAlignment = .leading
     private var currentBackdropOpacity: Double = -1.0
     private var currentTextScale: Double = 1.0
     private var currentLineCountHint: Int = 1
@@ -405,6 +504,7 @@ private final class RBTranslationBubbleView: UIView {
     func configure(
         text: String,
         isRightToLeft: Bool,
+        textAlignment: RBTranslationTextAlignment = .leading,
         backdropOpacity: Double,
         textScale: Double,
         lineCountHint: Int,
@@ -413,6 +513,7 @@ private final class RBTranslationBubbleView: UIView {
         let clampedHint = max(1, lineCountHint)
         if currentText == text,
            currentIsRTL == isRightToLeft,
+           currentTextAlignment == textAlignment,
            abs(currentBackdropOpacity - backdropOpacity) < 0.001,
            abs(currentTextScale - textScale) < 0.001,
            currentLineCountHint == clampedHint,
@@ -424,6 +525,7 @@ private final class RBTranslationBubbleView: UIView {
 
         currentText = text
         currentIsRTL = isRightToLeft
+        currentTextAlignment = textAlignment
         currentBackdropOpacity = backdropOpacity
         currentTextScale = textScale
         currentLineCountHint = clampedHint
@@ -452,11 +554,16 @@ private final class RBTranslationBubbleView: UIView {
         let availableWidth = max(24.0, bounds.width - insetX * 2.0)
         let availableHeight = max(14.0, bounds.height - insetY * 2.0)
 
+        let explicitLineCount = max(1, currentText.components(separatedBy: "\n").count)
+        let effectiveLineHint = max(currentLineCountHint, explicitLineCount)
+        let hasExplicitLineBreaks = explicitLineCount > 1
+        let preferSingleLine = (!currentIsSubtitleBar && currentLineCountHint == 1 && !hasExplicitLineBreaks)
+
         let baseSize: CGFloat
         if currentIsSubtitleBar {
             baseSize = 15.5 * CGFloat(currentTextScale)
         } else {
-            let lineHeightBudget = availableHeight / CGFloat(max(1, currentLineCountHint))
+            let lineHeightBudget = availableHeight / CGFloat(effectiveLineHint)
             let estimated = min(max(lineHeightBudget * 0.78, 10.5), 24.0)
             baseSize = estimated * CGFloat(currentTextScale)
         }
@@ -468,10 +575,23 @@ private final class RBTranslationBubbleView: UIView {
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineBreakMode = .byWordWrapping
         paragraph.lineSpacing = currentIsSubtitleBar ? 2.5 : 1.2
+        paragraph.paragraphSpacing = hasExplicitLineBreaks ? (currentIsSubtitleBar ? 4.0 : 3.0) : 0.0
         paragraph.baseWritingDirection = currentIsRTL ? .rightToLeft : .leftToRight
-        paragraph.alignment = currentIsSubtitleBar ? .center : (currentIsRTL ? .right : .left)
+        if currentIsSubtitleBar {
+            paragraph.alignment = .center
+        } else {
+            switch currentTextAlignment {
+            case .center:
+                paragraph.alignment = .center
+            case .trailing:
+                paragraph.alignment = currentIsRTL ? .left : .right
+            case .leading:
+                paragraph.alignment = currentIsRTL ? .right : .left
+            }
+        }
 
-        // Binary-like step-down so translated sentences fit comfortably without clipping.
+        // Step down cleanly so translated paragraphs fit without clipping and single-line menu labels
+        // stay on one crisp line whenever possible.
         while chosenSize > minSize {
             let font = UIFont.systemFont(ofSize: chosenSize, weight: .semibold)
             let attrs: [NSAttributedString.Key: Any] = [
@@ -484,7 +604,9 @@ private final class RBTranslationBubbleView: UIView {
                 attributes: attrs,
                 context: nil
             )
-            if measured.height <= availableHeight + 2.0 {
+            let fitsHeight = measured.height <= availableHeight + 2.0
+            let fitsSingleLine = !preferSingleLine || measured.height <= font.lineHeight * 1.40
+            if fitsHeight && fitsSingleLine {
                 break
             }
             chosenSize -= 1.0

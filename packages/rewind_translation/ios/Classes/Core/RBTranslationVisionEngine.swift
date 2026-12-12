@@ -173,14 +173,23 @@ public struct RBTranslationVisionEngine: Sendable {
             let text = candidate.string.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { continue }
             // Vision observation boundingBox is normalized relative to `regionOfInterest` (bottom-left origin).
-            let screenTopLeftBox = RBTranslationTextGrouper.visionToTopLeft(observation.boundingBox)
+            // Union with the exact character-range box when available so wide retro pixel fonts never get
+            // clipped on their trailing glyphs (e.g. "To Move", "Fight", "Story mode", "NORTHWALL").
+            var visionBox = observation.boundingBox
+            if let charRect = try? candidate.boundingBox(for: candidate.string.startIndex..<candidate.string.endIndex)?.boundingBox,
+               charRect.width > 0.001, charRect.height > 0.001
+            {
+                visionBox = visionBox.union(charRect)
+            }
+            let screenTopLeftBox = RBTranslationTextGrouper.visionToTopLeft(visionBox)
             lines.append(
                 RBRecognizedLine(
                     text: text,
                     confidence: candidate.confidence,
                     screenNormalizedBox: screenTopLeftBox,
                     screenIndex: screen.screenIndex,
-                    screenOutputRect: screen.outputRect
+                    screenOutputRect: screen.outputRect,
+                    screenSourceRect: screen.sourceRect
                 )
             )
         }

@@ -46,6 +46,45 @@ private final class MockGameTranslator: RBTextTranslating, @unchecked Sendable {
     }
 }
 
+/// Translator double that maps menu/dialogue phrases realistically AND strips any newline
+/// inside a single request (mirroring real Apple Translation behavior).
+private final class RealisticFlatteningTranslator: RBTextTranslating, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _calls = 0
+    private let dictionary: [String: String] = [
+        "Beginner": "Débutant",
+        "Normal": "Normal",
+        "Expert": "Expert",
+        "Easy": "Facile",
+        "Hard": "Difficile",
+        "New Game": "Nouvelle partie",
+        "Continue": "Continuer",
+        "Options": "Paramètres",
+        "Are you awake?": "Êtes-vous réveillé ?",
+        "I am the Angel sent to help you.": "Je suis l'Ange envoyé pour vous aider.",
+    ]
+
+    var calls: Int { lock.withLock { _calls } }
+
+    func translateBatch(
+        _ items: [(id: String, text: String)],
+        sourceLanguage: String?,
+        targetLanguage: String
+    ) async throws -> [String: String] {
+        lock.withLock { _calls += 1 }
+        var out: [String: String] = [:]
+        for item in items {
+            let flat = item.text.replacingOccurrences(of: "\n", with: " ")
+            out[item.id] = dictionary[flat] ?? ("[FR] " + flat)
+        }
+        return out
+    }
+
+    func checkAvailability(sourceLanguage: String?, targetLanguage: String) async -> RBTranslationAvailabilityState { .installed }
+    func prepareLanguagePair(sourceLanguage: String, targetLanguage: String) async throws {}
+    func supportedLanguageCodes() async -> [String] { ["en", "fr"] }
+}
+
 final class RewindTranslationTests: XCTestCase {
     private func makeTempURL(_ name: String) -> URL {
         FileManager.default.temporaryDirectory
@@ -1108,5 +1147,396 @@ final class RewindTranslationTests: XCTestCase {
 
         // Fresh bubble B must still be attached (subtitleContainer + statusBanner + bubble B = 3 subviews).
         XCTAssertGreaterThanOrEqual(overlay.subviews.count, 3)
+    }
+
+    func testMenuItemsStaySeparatedAndPreserveOrderMarkersAndAlignment() {
+        let full = CGRect(x: 0, y: 0, width: 1, height: 1)
+
+        // 1. Difficulty selector ("Beginner" / "▶ Normal" / "Expert") MUST remain 3 distinct blocks
+        //    in exact vertical order with center alignment and preserved cursor prefix — never collapsed
+        //    into "Beginner Normal Expert" / "Expert normal débutant".
+        let difficultyLines: [RBRecognizedLine] = [
+            RBRecognizedLine(
+                text: "Beginner",
+                confidence: 0.94,
+                screenNormalizedBox: CGRect(x: 0.40, y: 0.54, width: 0.20, height: 0.05),
+                screenIndex: 0,
+                screenOutputRect: full
+            ),
+            RBRecognizedLine(
+                text: "▶ Normal",
+                confidence: 0.95,
+                screenNormalizedBox: CGRect(x: 0.38, y: 0.61, width: 0.22, height: 0.05),
+                screenIndex: 0,
+                screenOutputRect: full
+            ),
+            RBRecognizedLine(
+                text: "Expert",
+                confidence: 0.94,
+                screenNormalizedBox: CGRect(x: 0.42, y: 0.68, width: 0.16, height: 0.05),
+                screenIndex: 0,
+                screenOutputRect: full
+            ),
+        ]
+        let diffBlocks = RBTranslationTextGrouper.group(lines: difficultyLines)
+        XCTAssertEqual(diffBlocks.count, 3, "Difficulty options must stay on 3 separate lines, got: \(diffBlocks.map(\.text))")
+        XCTAssertEqual(diffBlocks.map(\.text), ["Beginner", "▶ Normal", "Expert"])
+        XCTAssertEqual(diffBlocks[1].segments.first?.leadingMarker, "▶ ")
+        XCTAssertEqual(diffBlocks[1].segments.first?.text, "Normal")
+        XCTAssertEqual(diffBlocks[0].textAlignment, .center)
+        XCTAssertEqual(diffBlocks[2].textAlignment, .center)
+        XCTAssertLessThan(diffBlocks[0].overlayNormalizedBox.maxY, diffBlocks[1].overlayNormalizedBox.minY)
+        XCTAssertLessThan(diffBlocks[1].overlayNormalizedBox.maxY, diffBlocks[2].overlayNormalizedBox.minY)
+
+        // 2. Title screen ("▶ Story mode" / "Action mode" + 3 centered ALL-CAPS copyright rows + "TM")
+        //    must drop "TM", keep menu items separate from each other and from the copyright lines.
+        let titleLines: [RBRecognizedLine] = [
+            RBRecognizedLine(
+                text: "TM",
+                confidence: 0.90,
+                screenNormalizedBox: CGRect(x: 0.80, y: 0.28, width: 0.05, height: 0.03),
+                screenIndex: 0,
+                screenOutputRect: full
+            ),
+            RBRecognizedLine(
+                text: "▶ Story mode",
+                confidence: 0.93,
+                screenNormalizedBox: CGRect(x: 0.33, y: 0.56, width: 0.32, height: 0.05),
+                screenIndex: 0,
+                screenOutputRect: full
+            ),
+            RBRecognizedLine(
+                text: "Action mode",
+                confidence: 0.91,
+                screenNormalizedBox: CGRect(x: 0.36, y: 0.66, width: 0.28, height: 0.05),
+                screenIndex: 0,
+                screenOutputRect: full
+            ),
+            RBRecognizedLine(
+                text: "ALL RIGHTS RESERVED",
+                confidence: 0.92,
+                screenNormalizedBox: CGRect(x: 0.23, y: 0.75, width: 0.54, height: 0.045),
+                screenIndex: 0,
+                screenOutputRect: full
+            ),
+            RBRecognizedLine(
+                text: "COPYRIGHT 1990 ENIX/QUINTET",
+                confidence: 0.92,
+                screenNormalizedBox: CGRect(x: 0.16, y: 0.81, width: 0.68, height: 0.045),
+                screenIndex: 0,
+                screenOutputRect: full
+            ),
+            RBRecognizedLine(
+                text: "LICENSED BY NINTENDO",
+                confidence: 0.92,
+                screenNormalizedBox: CGRect(x: 0.24, y: 0.87, width: 0.52, height: 0.045),
+                screenIndex: 0,
+                screenOutputRect: full
+            ),
+        ]
+        let titleBlocks = RBTranslationTextGrouper.group(lines: titleLines)
+        XCTAssertFalse(titleBlocks.contains { $0.text == "TM" }, "Trademark superscript must be ignored")
+        XCTAssertEqual(titleBlocks.count, 5, "Story mode, Action mode, and 3 copyright lines must stay distinct: \(titleBlocks.map(\.text))")
+        XCTAssertEqual(titleBlocks[0].text, "▶ Story mode")
+        XCTAssertEqual(titleBlocks[1].text, "Action mode")
+        XCTAssertEqual(titleBlocks[2].text, "ALL RIGHTS RESERVED")
+
+        // 3. CJK vertical menus ("初級" / "中級" / "上級") must stay separate while wrapped CJK prose merges.
+        let cjkMenuLines: [RBRecognizedLine] = [
+            RBRecognizedLine(
+                text: "初級",
+                confidence: 0.95,
+                screenNormalizedBox: CGRect(x: 0.42, y: 0.40, width: 0.16, height: 0.06),
+                screenIndex: 0,
+                screenOutputRect: full
+            ),
+            RBRecognizedLine(
+                text: "中級",
+                confidence: 0.95,
+                screenNormalizedBox: CGRect(x: 0.42, y: 0.49, width: 0.16, height: 0.06),
+                screenIndex: 0,
+                screenOutputRect: full
+            ),
+            RBRecognizedLine(
+                text: "上級",
+                confidence: 0.95,
+                screenNormalizedBox: CGRect(x: 0.42, y: 0.58, width: 0.16, height: 0.06),
+                screenIndex: 0,
+                screenOutputRect: full
+            ),
+        ]
+        let cjkMenuBlocks = RBTranslationTextGrouper.group(lines: cjkMenuLines)
+        XCTAssertEqual(cjkMenuBlocks.map(\.text), ["初級", "中級", "上級"])
+
+        let cjkProseLines: [RBRecognizedLine] = [
+            RBRecognizedLine(
+                text: "勇者は剣を",
+                confidence: 0.95,
+                screenNormalizedBox: CGRect(x: 0.15, y: 0.72, width: 0.45, height: 0.06),
+                screenIndex: 0,
+                screenOutputRect: full
+            ),
+            RBRecognizedLine(
+                text: "手に入れた！",
+                confidence: 0.95,
+                screenNormalizedBox: CGRect(x: 0.15, y: 0.80, width: 0.45, height: 0.06),
+                screenIndex: 0,
+                screenOutputRect: full
+            ),
+        ]
+        let cjkProseBlocks = RBTranslationTextGrouper.group(lines: cjkProseLines)
+        XCTAssertEqual(cjkProseBlocks.count, 1)
+        XCTAssertEqual(cjkProseBlocks[0].text, "勇者は剣を手に入れた！")
+    }
+
+    func testTabularStatsAndMultiParagraphDialoguePreserveStructure() {
+        let full = CGRect(x: 0, y: 0, width: 1, height: 1)
+
+        // 1. RPG status sheet must NEVER collapse rows into one blob ("LV 01 SP 020 Next Total Magic").
+        let statusLines: [RBRecognizedLine] = [
+            RBRecognizedLine(text: "LV 01", confidence: 0.92, screenNormalizedBox: CGRect(x: 0.32, y: 0.28, width: 0.14, height: 0.045), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "HP 08", confidence: 0.92, screenNormalizedBox: CGRect(x: 0.54, y: 0.28, width: 0.14, height: 0.045), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "SP 020", confidence: 0.92, screenNormalizedBox: CGRect(x: 0.32, y: 0.35, width: 0.16, height: 0.045), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "MP 00", confidence: 0.92, screenNormalizedBox: CGRect(x: 0.54, y: 0.35, width: 0.14, height: 0.045), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "Next", confidence: 0.94, screenNormalizedBox: CGRect(x: 0.32, y: 0.43, width: 0.13, height: 0.045), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "0080", confidence: 0.94, screenNormalizedBox: CGRect(x: 0.55, y: 0.43, width: 0.13, height: 0.045), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "Total", confidence: 0.94, screenNormalizedBox: CGRect(x: 0.32, y: 0.50, width: 0.15, height: 0.045), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "0000", confidence: 0.94, screenNormalizedBox: CGRect(x: 0.55, y: 0.50, width: 0.13, height: 0.045), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "Magic", confidence: 0.94, screenNormalizedBox: CGRect(x: 0.32, y: 0.62, width: 0.15, height: 0.045), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "Item", confidence: 0.94, screenNormalizedBox: CGRect(x: 0.32, y: 0.70, width: 0.12, height: 0.045), screenIndex: 0, screenOutputRect: full),
+        ]
+        let statusBlocks = RBTranslationTextGrouper.group(lines: statusLines)
+        XCTAssertTrue(statusBlocks.contains { $0.text == "Next" })
+        XCTAssertTrue(statusBlocks.contains { $0.text == "Total" })
+        XCTAssertTrue(statusBlocks.contains { $0.text == "Magic" })
+        XCTAssertTrue(statusBlocks.contains { $0.text == "Item" })
+        XCTAssertFalse(statusBlocks.contains { $0.text.contains("Next") && $0.text.contains("Total") })
+
+        // 2. Multi-paragraph dialogue with wide-spaced lowercase split ("You must" + "be above")
+        //    must rejoin the same row AND preserve explicit paragraph breaks (`\n`) between speaker,
+        //    sentence 1, "Patience.", and sentence 2.
+        let dialogueLines: [RBRecognizedLine] = [
+            RBRecognizedLine(text: "Sir COO", confidence: 0.91, screenNormalizedBox: CGRect(x: 0.18, y: 0.65, width: 0.20, height: 0.042), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "You must", confidence: 0.91, screenNormalizedBox: CGRect(x: 0.18, y: 0.70, width: 0.24, height: 0.042), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "be above", confidence: 0.89, screenNormalizedBox: CGRect(x: 0.455, y: 0.712, width: 0.22, height: 0.030), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "level 10.", confidence: 0.90, screenNormalizedBox: CGRect(x: 0.18, y: 0.75, width: 0.23, height: 0.042), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "Patience.", confidence: 0.92, screenNormalizedBox: CGRect(x: 0.18, y: 0.80, width: 0.23, height: 0.042), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "The time is not yet", confidence: 0.92, screenNormalizedBox: CGRect(x: 0.18, y: 0.85, width: 0.56, height: 0.042), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "right.", confidence: 0.92, screenNormalizedBox: CGRect(x: 0.18, y: 0.90, width: 0.16, height: 0.042), screenIndex: 0, screenOutputRect: full),
+        ]
+        let dialogueBlocks = RBTranslationTextGrouper.group(lines: dialogueLines)
+        XCTAssertEqual(dialogueBlocks.count, 1, "Multi-paragraph dialogue box should stay one structured block, got: \(dialogueBlocks.map(\.text))")
+        XCTAssertEqual(
+            dialogueBlocks[0].segments.map(\.text),
+            [
+                "Sir COO",
+                "You must be above level 10.",
+                "Patience.",
+                "The time is not yet right.",
+            ]
+        )
+        XCTAssertEqual(
+            dialogueBlocks[0].text,
+            "Sir COO\nYou must be above level 10.\nPatience.\nThe time is not yet right."
+        )
+    }
+
+    func testPipelinePreservesMenuSeparationAndNewlinesEvenWhenTranslatorFlattensOutput() async {
+        // 1. Render a vertical menu with 3 centered choices ("New Game" / "Continue" / "Options").
+        let size = CGSize(width: 640, height: 360)
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = 1.0
+        fmt.opaque = true
+        let menuImg = UIGraphicsImageRenderer(size: size, format: fmt).image { ctx in
+            UIColor.black.setFill()
+            ctx.fill(CGRect(origin: .zero, size: size))
+            let font = UIFont.systemFont(ofSize: 30, weight: .bold)
+            let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: UIColor.white]
+            let items = ["New Game", "Continue", "Options"]
+            var y: CGFloat = 100
+            for text in items {
+                let w = (text as NSString).size(withAttributes: attrs).width
+                (text as NSString).draw(at: CGPoint(x: (size.width - w) * 0.5, y: y), withAttributes: attrs)
+                y += 56
+            }
+        }.cgImage!
+
+        let translator = RealisticFlatteningTranslator()
+        let cache = RBTranslationCache(useDiskPersistence: false)
+        let metrics = RBTranslationMetricsJournal(engineId: "libretro", logURL: makeTempURL("menu_struct.log"))
+        var settings = RBTranslationSettings.defaultSettings
+        settings.enabled = true
+        settings.sourceLanguage = "en"
+        settings.targetLanguage = "fr"
+
+        let worker = RBTranslationPipelineWorker(
+            settings: settings,
+            translator: translator,
+            cache: cache,
+            metrics: metrics
+        )
+        let result = await worker.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: menuImg, screens: [.fullScreen], forceRefresh: true)
+        )
+        XCTAssertNotNil(result)
+        let ordered = (result ?? []).sorted { $0.overlayNormalizedBox.minY < $1.overlayNormalizedBox.minY }
+        XCTAssertEqual(ordered.count, 3, "3 stacked menu entries must produce 3 separate translated blocks, got: \(ordered.map(\.translatedText))")
+        XCTAssertEqual(ordered.map(\.translatedText), ["Nouvelle partie", "Continuer", "Paramètres"])
+        XCTAssertEqual(translator.calls, 1, "All 3 menu items must be translated in a single batched Apple Translation call")
+
+        // 2. Render a 2-paragraph dialogue box ("Are you awake?" + "I am the Angel sent to" / "help you.")
+        //    and verify the newline between the two paragraphs is preserved even though the translator
+        //    strips any newline inside a single translation request.
+        let dialogueImg = UIGraphicsImageRenderer(size: size, format: fmt).image { ctx in
+            UIColor.black.setFill()
+            ctx.fill(CGRect(origin: .zero, size: size))
+            let font = UIFont.systemFont(ofSize: 28, weight: .bold)
+            let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: UIColor.white]
+            let lines = [
+                "Are you awake?",
+                "I am the Angel sent to",
+                "help you.",
+            ]
+            var y: CGFloat = 140
+            for text in lines {
+                (text as NSString).draw(at: CGPoint(x: 48, y: y), withAttributes: attrs)
+                y += 40
+            }
+        }.cgImage!
+
+        let dialogueResult = await worker.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: dialogueImg, screens: [.fullScreen], forceRefresh: true)
+        )
+        XCTAssertEqual(dialogueResult?.count, 1)
+        XCTAssertEqual(
+            dialogueResult?.first?.translatedText,
+            "Êtes-vous réveillé ?\nJe suis l'Ange envoyé pour vous aider."
+        )
+        XCTAssertEqual(translator.calls, 2, "Both paragraphs must translate together in one single batch call")
+    }
+
+    @MainActor
+    func testOverlayFramesPreventStackedMenuOverlapAndRespectAlignment() {
+        let full = CGRect(x: 0, y: 0, width: 1, height: 1)
+        let container = CGRect(x: 0, y: 0, width: 844, height: 390)
+        // Tightly stacked vertical difficulty options where naive padding would overlap.
+        let blocks: [RBTranslatedTextBlock] = [
+            RBTranslatedTextBlock(
+                stableID: "m0",
+                sourceText: "Beginner",
+                translatedText: "Débutant",
+                targetLanguage: "fr",
+                isRightToLeft: false,
+                overlayNormalizedBox: CGRect(x: 0.40, y: 0.50, width: 0.20, height: 0.055),
+                screenIndex: 0,
+                screenOutputRect: full,
+                lineCount: 1,
+                fromCache: false,
+                textAlignment: .center
+            ),
+            RBTranslatedTextBlock(
+                stableID: "m1",
+                sourceText: "Normal",
+                translatedText: "Normal",
+                targetLanguage: "fr",
+                isRightToLeft: false,
+                overlayNormalizedBox: CGRect(x: 0.40, y: 0.57, width: 0.20, height: 0.055),
+                screenIndex: 0,
+                screenOutputRect: full,
+                lineCount: 1,
+                fromCache: false,
+                textAlignment: .center
+            ),
+            RBTranslatedTextBlock(
+                stableID: "m2",
+                sourceText: "Expert",
+                translatedText: "Experto",
+                targetLanguage: "es",
+                isRightToLeft: false,
+                overlayNormalizedBox: CGRect(x: 0.40, y: 0.64, width: 0.20, height: 0.055),
+                screenIndex: 0,
+                screenOutputRect: full,
+                lineCount: 1,
+                fromCache: false,
+                textAlignment: .center
+            ),
+        ]
+
+        let frames = RBTranslationOverlayView.computeOverlayFrames(for: blocks, in: container)
+        XCTAssertEqual(frames.count, 3)
+        XCTAssertLessThan(frames[0].maxY, frames[1].minY, "Stacked menu frames must never overlap vertically")
+        XCTAssertLessThan(frames[1].maxY, frames[2].minY, "Stacked menu frames must never overlap vertically")
+    }
+
+    func testKeyboardResidualGaugeHUDAndSourceROIPeakDetection() {
+        let letterboxedOut = CGRect(x: 0.15, y: 0.0, width: 0.70, height: 1.0)
+        let fullSource = CGRect(x: 0.0, y: 0.0, width: 1.0, height: 1.0)
+
+        // 1. Stray fragment "CD AB" inside virtual keyboard zone and "ANGE TITI" gauge HUD must be filtered,
+        //    while legitimate prompt maps separate `sourceNormalizedBox` vs `overlayNormalizedBox`.
+        let lines: [RBRecognizedLine] = [
+            RBRecognizedLine(
+                text: "ANGEL TITI",
+                confidence: 0.78,
+                screenNormalizedBox: CGRect(x: 0.02, y: 0.04, width: 0.20, height: 0.05),
+                screenIndex: 0,
+                screenOutputRect: letterboxedOut,
+                screenSourceRect: fullSource
+            ),
+            RBRecognizedLine(
+                text: "Please enter Master's name.",
+                confidence: 0.94,
+                screenNormalizedBox: CGRect(x: 0.14, y: 0.18, width: 0.70, height: 0.06),
+                screenIndex: 0,
+                screenOutputRect: letterboxedOut,
+                screenSourceRect: fullSource
+            ),
+            RBRecognizedLine(
+                text: "CD AB",
+                confidence: 0.85,
+                screenNormalizedBox: CGRect(x: 0.16, y: 0.48, width: 0.16, height: 0.05),
+                screenIndex: 0,
+                screenOutputRect: letterboxedOut,
+                screenSourceRect: fullSource
+            ),
+            RBRecognizedLine(
+                text: "E F G H I J K L M",
+                confidence: 0.90,
+                screenNormalizedBox: CGRect(x: 0.33, y: 0.48, width: 0.50, height: 0.05),
+                screenIndex: 0,
+                screenOutputRect: letterboxedOut,
+                screenSourceRect: fullSource
+            ),
+            RBRecognizedLine(
+                text: "N O P Q R S T U V W X Y Z",
+                confidence: 0.90,
+                screenNormalizedBox: CGRect(x: 0.16, y: 0.56, width: 0.68, height: 0.05),
+                screenIndex: 0,
+                screenOutputRect: letterboxedOut,
+                screenSourceRect: fullSource
+            ),
+        ]
+        let grouped = RBTranslationTextGrouper.group(lines: lines)
+        XCTAssertEqual(grouped.count, 1, "Only prompt must remain (no ANGEL TITI, no CD AB), got: \(grouped.map(\.text))")
+        XCTAssertEqual(grouped[0].text, "Please enter Master's name.")
+        XCTAssertEqual(grouped[0].sourceNormalizedBox.origin.x, 0.14, accuracy: 0.001)
+        XCTAssertEqual(grouped[0].overlayNormalizedBox.origin.x, 0.15 + 0.14 * 0.70, accuracy: 0.001)
+
+        // 2. Peak-aware 3x3 signature detects a small crisp word disappearing on black background.
+        let detector = RBTranslationChangeDetector()
+        let withWord = renderSyntheticDialogueImage(lines: ["Fight"], size: CGSize(width: 640, height: 360))
+        let emptyDark = renderSyntheticDialogueImage(lines: [], size: CGSize(width: 640, height: 360))
+        let sigWithWord = detector.signature(from: withWord)!
+        let sigEmpty = detector.signature(from: emptyDark)!
+        XCTAssertEqual(sigWithWord.peakGrid.count, sigWithWord.grid.count)
+        let wordROI = CGRect(x: 0.06, y: 0.30, width: 0.22, height: 0.14)
+        XCTAssertTrue(
+            RBTranslationChangeDetector.hasROIChanged(
+                previous: sigWithWord,
+                current: sigEmpty,
+                normalizedBox: wordROI
+            ),
+            "Peak-aware 3x3 ROI signature must immediately detect short word removal on black background"
+        )
     }
 }

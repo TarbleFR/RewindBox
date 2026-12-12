@@ -56,7 +56,7 @@ public actor RBTranslationPipelineWorker {
         cache: RBTranslationCache = .shared,
         metrics: RBTranslationMetricsJournal,
         outsideRescanIntervalSeconds: TimeInterval = 1.35,
-        maxMotionWaitSeconds: TimeInterval = 0.85
+        maxMotionWaitSeconds: TimeInterval = 1.15
     ) {
         self.currentSettings = settings
         self.visionEngine = visionEngine
@@ -247,8 +247,9 @@ public actor RBTranslationPipelineWorker {
                     return nil
                 }
 
-                // Phase B: Check per-block ROI pixel locks so animated backgrounds outside a static
-                // dialogue box NEVER trigger re-OCR or overwrite the locked translation.
+                // Phase B: Check per-block ROI pixel locks in source-buffer coordinates so animated
+                // backgrounds outside a static dialogue box NEVER trigger re-OCR, while any real text
+                // change or screen switch (e.g. keyboard -> temple) unlocks immediately with zero ghosts.
                 if eval.majorSceneCut {
                     lockedEntries = []
                     clearImmediatelyOnEmpty = true
@@ -256,10 +257,21 @@ public actor RBTranslationPipelineWorker {
                     var locked: [LockedBlockEntry] = []
                     var unlocked: [(entry: LockedBlockEntry, meanDiff: Double)] = []
                     for entry in lockedEntries {
+                        if RBTranslationChangeDetector.hasMajorSceneShift(
+                            previous: entry.lockedSignature,
+                            current: signature
+                        ) {
+                            let globalDiff = RBTranslationChangeDetector.meanAbsoluteDiff(
+                                previous: entry.lockedSignature,
+                                current: signature
+                            )
+                            unlocked.append((entry, max(globalDiff, 26.0)))
+                            continue
+                        }
                         let roiChange = RBTranslationChangeDetector.measureROIChange(
                             previous: entry.lockedSignature,
                             current: signature,
-                            normalizedBox: entry.block.overlayNormalizedBox
+                            normalizedBox: entry.block.sourceNormalizedBox
                         )
                         let changed = roiChange.sampleCount > 0 && (
                             roiChange.meanDiff >= 2.6
@@ -290,21 +302,21 @@ public actor RBTranslationPipelineWorker {
                         // Defer Vision OCR briefly so we capture the finished dialogue in one clean pass.
                         let maxDiff = unlocked.map(\.meanDiff).max() ?? 0.0
                         lockedEntries = stillLockedEntries
-                        lastActiveROIs = stillLockedEntries.map(\.block.overlayNormalizedBox)
+                        lastActiveROIs = stillLockedEntries.map(\.block.sourceNormalizedBox)
                         isAwaitingSettle = true
                         motionStartedUptime = nowUptime
-                        // Expand watched ROIs slightly horizontally and downward (clamped to screen)
+                        // Expand watched ROIs slightly horizontally and downward in source-buffer space
                         // without bleeding upward into animated sky/clouds so multi-line typewriter/scrolling
                         // dialogue boxes stay watched until the final line finishes printing.
+                        let unitBounds = CGRect(x: 0, y: 0, width: 1, height: 1)
                         motionWatchROIs = unlocked.map { item in
-                            let box = item.entry.block.overlayNormalizedBox
-                            let screen = item.entry.block.screenOutputRect
+                            let box = item.entry.block.sourceNormalizedBox
                             let expanded = CGRect(
                                 x: box.minX - 0.03,
                                 y: box.minY - 0.02,
                                 width: box.width + 0.06,
                                 height: box.height + 0.12
-                            ).intersection(screen)
+                            ).intersection(unitBounds)
                             return expanded.isNull ? box : expanded
                         }
                         lastSettlingSignature = signature
@@ -312,8 +324,8 @@ public actor RBTranslationPipelineWorker {
                         cadenceHintHandler?(true, 0)
 
                         if maxDiff >= 10.0 {
-                            // Heavy scroll or closed dialogue box: drop the scrolled-away bubble immediately
-                            // so it never lingers over scrolling text while waiting 200 ms to settle.
+                            // Heavy scroll, screen transition, or closed dialogue box: drop the stale
+                            // bubble immediately so it never lingers while waiting 200 ms to settle.
                             let remainingBlocks = stillLockedEntries.map(\.block)
                             let stabilized = stabilizer.update(
                                 with: remainingBlocks,
@@ -396,7 +408,7 @@ public actor RBTranslationPipelineWorker {
                 lastActiveROIs = []
             } else {
                 lockedEntries = stillLockedEntries
-                lastActiveROIs = stabilized.map(\.overlayNormalizedBox)
+                lastActiveROIs = stabilized.map(\.sourceNormalizedBox)
             }
             let totalMs = (ProcessInfo.processInfo.systemUptime - frame.capturedAtUptime) * 1000.0
             metrics.recordPipelinePass(
@@ -441,23 +453,31 @@ public actor RBTranslationPipelineWorker {
 
         let cacheSourceKey = resolvedSource ?? "auto"
 
-        // 4. Two-level cache lookup (in-memory LRU + SQLite).
+        // 4. Two-level cache lookup per structured segment (in-memory LRU + SQLite).
+        //    Translating each logical segment (paragraph, speaker line, or menu item) individually inside
+        //    one shared batch guarantees Apple Translation NEVER strips line breaks (`\n`), reorders
+        //    distinct menu items, or alters leading markers (`▶ `, `• `, `1. `).
         var cachedTexts: [String: String] = [:]
         var uncachedItems: [(id: String, text: String)] = []
         var hits = 0
         var misses = 0
 
         for block in grouped {
-            if let hit = await cache.lookup(
-                sourceLanguage: cacheSourceKey,
-                targetLanguage: targetLang,
-                text: block.text
-            ) {
-                cachedTexts[block.id] = hit
-                hits += 1
-            } else {
-                uncachedItems.append((id: block.id, text: block.text))
-                misses += 1
+            for (segIdx, segment) in block.segments.enumerated() {
+                let segText = segment.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !segText.isEmpty else { continue }
+                let segID = "\(block.id)#\(segIdx)"
+                if let hit = await cache.lookup(
+                    sourceLanguage: cacheSourceKey,
+                    targetLanguage: targetLang,
+                    text: segText
+                ) {
+                    cachedTexts[segID] = hit
+                    hits += 1
+                } else {
+                    uncachedItems.append((id: segID, text: segText))
+                    misses += 1
+                }
             }
         }
 
@@ -494,23 +514,47 @@ public actor RBTranslationPipelineWorker {
             }
         }
 
-        // 6. Assemble translated blocks (filtering out unchanged echoes), merge still-locked blocks,
-        //    and run temporal stabilization.
+        // 6. Reassemble structured translated blocks (preserving exact markers and `\n` / `\n\n` breaks),
+        //    filter out unchanged echoes, merge still-locked blocks, and run temporal stabilization.
         var translatedBlocks: [RBTranslatedTextBlock] = stillLockedEntries.map(\.block)
         translatedBlocks.reserveCapacity(stillLockedEntries.count + grouped.count)
 
         for block in grouped {
-            let translatedText: String
-            let fromCache: Bool
-            if let cached = cachedTexts[block.id] {
-                translatedText = cached
-                fromCache = true
-            } else if let fresh = freshlyTranslated[block.id] {
-                translatedText = fresh
-                fromCache = false
-            } else {
-                continue
+            var assembledParts: [String] = []
+            assembledParts.reserveCapacity(block.segments.count)
+            var allFromCache = true
+            var translatedSegmentCount = 0
+
+            for (segIdx, segment) in block.segments.enumerated() {
+                let segText = segment.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !segText.isEmpty else { continue }
+                let segID = "\(block.id)#\(segIdx)"
+                let rawTranslated: String
+                if let cached = cachedTexts[segID] {
+                    rawTranslated = cached
+                } else if let fresh = freshlyTranslated[segID] {
+                    rawTranslated = fresh
+                    allFromCache = false
+                } else {
+                    // If translation for this segment failed, skip emitting a broken partial block.
+                    translatedSegmentCount = 0
+                    break
+                }
+                translatedSegmentCount += 1
+                // Strip stray intra-paragraph line breaks returned by the translator so ONLY our
+                // structural `trailingSeparator` (`\n` / `\n\n`) controls paragraph & item breaks.
+                let cleaned = rawTranslated
+                    .replacingOccurrences(of: "\r\n", with: " ")
+                    .replacingOccurrences(of: "\n", with: " ")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let segmentBody = cleaned.isEmpty ? segText : cleaned
+                assembledParts.append(segment.leadingMarker + segmentBody + segment.trailingSeparator)
             }
+
+            guard translatedSegmentCount > 0 else { continue }
+            let translatedText = assembledParts.joined().trimmingCharacters(in: .newlines)
+            guard !translatedText.isEmpty else { continue }
+
             // Do not cover proper names / HUD acronyms when translation returned identical text.
             if RBTranslationTextGrouper.isEffectivelyUntranslated(source: block.text, translated: translatedText) {
                 continue
@@ -526,8 +570,10 @@ public actor RBTranslationPipelineWorker {
                     screenIndex: block.screenIndex,
                     screenOutputRect: block.screenOutputRect,
                     lineCount: block.lineCount,
-                    fromCache: fromCache,
-                    confidence: block.averageConfidence
+                    fromCache: allFromCache,
+                    confidence: block.averageConfidence,
+                    sourceNormalizedBox: block.sourceNormalizedBox,
+                    textAlignment: block.textAlignment
                 )
             )
         }
@@ -537,7 +583,7 @@ public actor RBTranslationPipelineWorker {
             clearImmediatelyOnEmpty: clearImmediatelyOnEmpty,
             forceReplace: frame.forceRefresh
         )
-        lastActiveROIs = stabilized.map(\.overlayNormalizedBox)
+        lastActiveROIs = stabilized.map(\.sourceNormalizedBox)
         if let signature {
             let priorLockedByID = Dictionary(
                 uniqueKeysWithValues: stillLockedEntries.map { ($0.block.stableID, $0.lockedSignature) }

@@ -194,6 +194,32 @@ public struct RBTranslationScreenRegion: Sendable, Equatable {
     }
 }
 
+/// Inferred horizontal alignment of a game text block, preserved when rendering translated overlays.
+public enum RBTranslationTextAlignment: String, Codable, Sendable, Equatable {
+    case leading
+    case center
+    case trailing
+}
+
+/// A single logical translatable segment inside a structured block (e.g. a paragraph, speaker heading,
+/// or bulleted line) that preserves exact leading markers (`▶ `, `• `, `1. `) and trailing line breaks
+/// (`\n`, `\n\n`) across translation so Apple Translation only transforms textual content.
+public struct RBStructuredTextSegment: Sendable, Equatable {
+    public let leadingMarker: String
+    public let text: String
+    public let trailingSeparator: String
+
+    public init(
+        leadingMarker: String = "",
+        text: String,
+        trailingSeparator: String = ""
+    ) {
+        self.leadingMarker = leadingMarker
+        self.text = text
+        self.trailingSeparator = trailingSeparator
+    }
+}
+
 /// Raw OCR line in top-left normalized coordinates relative to its screen region [0, 1].
 public struct RBRecognizedLine: Sendable, Equatable {
     public let text: String
@@ -203,19 +229,23 @@ public struct RBRecognizedLine: Sendable, Equatable {
     public let screenIndex: Int
     /// Output rect of the screen inside the host overlay view (top-left origin, 0..1).
     public let screenOutputRect: CGRect
+    /// Source rect of the screen inside the captured pixel buffer / image (top-left origin, 0..1).
+    public let screenSourceRect: CGRect
 
     public init(
         text: String,
         confidence: Float,
         screenNormalizedBox: CGRect,
         screenIndex: Int,
-        screenOutputRect: CGRect
+        screenOutputRect: CGRect,
+        screenSourceRect: CGRect = CGRect(x: 0, y: 0, width: 1, height: 1)
     ) {
         self.text = text
         self.confidence = confidence
         self.screenNormalizedBox = screenNormalizedBox
         self.screenIndex = screenIndex
         self.screenOutputRect = screenOutputRect
+        self.screenSourceRect = screenSourceRect
     }
 }
 
@@ -228,9 +258,13 @@ public struct RBGroupedTextBlock: Sendable, Equatable {
     public let screenNormalizedBox: CGRect
     /// Normalized box within the full overlay container (top-left origin, 0..1).
     public let overlayNormalizedBox: CGRect
+    /// Normalized box within the captured source pixel buffer (top-left origin, 0..1) for exact ROI change locking.
+    public let sourceNormalizedBox: CGRect
     public let screenIndex: Int
     public let screenOutputRect: CGRect
     public let lineCount: Int
+    public let segments: [RBStructuredTextSegment]
+    public let textAlignment: RBTranslationTextAlignment
 
     public init(
         id: String,
@@ -240,16 +274,26 @@ public struct RBGroupedTextBlock: Sendable, Equatable {
         overlayNormalizedBox: CGRect,
         screenIndex: Int,
         screenOutputRect: CGRect,
-        lineCount: Int
+        lineCount: Int,
+        sourceNormalizedBox: CGRect? = nil,
+        segments: [RBStructuredTextSegment]? = nil,
+        textAlignment: RBTranslationTextAlignment = .leading
     ) {
         self.id = id
         self.text = text
         self.averageConfidence = averageConfidence
         self.screenNormalizedBox = screenNormalizedBox
         self.overlayNormalizedBox = overlayNormalizedBox
+        self.sourceNormalizedBox = sourceNormalizedBox ?? overlayNormalizedBox
         self.screenIndex = screenIndex
         self.screenOutputRect = screenOutputRect
         self.lineCount = lineCount
+        if let segments, !segments.isEmpty {
+            self.segments = segments
+        } else {
+            self.segments = [RBStructuredTextSegment(text: text)]
+        }
+        self.textAlignment = textAlignment
     }
 }
 
@@ -262,12 +306,15 @@ public struct RBTranslatedTextBlock: Sendable, Equatable {
     public let isRightToLeft: Bool
     /// Normalized box within the overlay container (top-left origin, 0..1).
     public let overlayNormalizedBox: CGRect
+    /// Normalized box within the captured source pixel buffer (top-left origin, 0..1) for exact ROI change locking.
+    public let sourceNormalizedBox: CGRect
     public let screenIndex: Int
     /// Normalized rect of the game screen inside the overlay container (top-left origin, 0..1).
     public let screenOutputRect: CGRect
     public let lineCount: Int
     public let fromCache: Bool
     public let confidence: Float
+    public let textAlignment: RBTranslationTextAlignment
 
     public init(
         stableID: String,
@@ -280,7 +327,9 @@ public struct RBTranslatedTextBlock: Sendable, Equatable {
         screenOutputRect: CGRect,
         lineCount: Int,
         fromCache: Bool,
-        confidence: Float = 1.0
+        confidence: Float = 1.0,
+        sourceNormalizedBox: CGRect? = nil,
+        textAlignment: RBTranslationTextAlignment = .leading
     ) {
         self.stableID = stableID
         self.sourceText = sourceText
@@ -288,11 +337,13 @@ public struct RBTranslatedTextBlock: Sendable, Equatable {
         self.targetLanguage = targetLanguage
         self.isRightToLeft = isRightToLeft
         self.overlayNormalizedBox = overlayNormalizedBox
+        self.sourceNormalizedBox = sourceNormalizedBox ?? overlayNormalizedBox
         self.screenIndex = screenIndex
         self.screenOutputRect = screenOutputRect
         self.lineCount = lineCount
         self.fromCache = fromCache
         self.confidence = confidence
+        self.textAlignment = textAlignment
     }
 }
 
