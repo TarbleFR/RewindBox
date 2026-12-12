@@ -81,16 +81,18 @@ RasterizerMetal::RasterizerMetal(Memory::MemorySystem& memory_, Pica::PicaCore& 
         renderpass_cache.EndRendering();
     });
 
-    // Bind null fallback surfaces/samplers initially
+    // Bind null fallback surfaces/samplers initially.
+    // Request StorageView() before SampleView() because StorageView() upgrades
+    // the backing handle to shader-storage (retiring the initial texture).
     Surface& null_2d = res_cache.GetSurface(VideoCore::NULL_SURFACE_ID);
     Surface& null_cube = res_cache.GetSurface(VideoCore::NULL_SURFACE_CUBE_ID);
     Sampler& null_smp = res_cache.GetSampler(VideoCore::NULL_SAMPLER_ID);
+    bound_textures[TEXTURE_SLOT_SHADOW_2D] = null_2d.StorageView();
+    bound_textures[TEXTURE_SLOT_SHADOW_CUBE] = null_cube.StorageView();
     bound_textures[TEXTURE_SLOT_TEX0] = null_2d.SampleView();
     bound_textures[TEXTURE_SLOT_TEX1] = null_2d.SampleView();
     bound_textures[TEXTURE_SLOT_TEX2] = null_2d.SampleView();
     bound_textures[TEXTURE_SLOT_TEX_CUBE] = null_cube.SampleView();
-    bound_textures[TEXTURE_SLOT_SHADOW_2D] = null_2d.StorageView();
-    bound_textures[TEXTURE_SLOT_SHADOW_CUBE] = null_cube.StorageView();
     bound_textures[TEXTURE_SLOT_NORMAL] = null_2d.SampleView();
     bound_samplers.fill(null_smp.Handle());
 }

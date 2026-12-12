@@ -66,7 +66,7 @@ struct FormatTraits {
 #ifdef __OBJC__
     MTLPixelFormat native{MTLPixelFormatInvalid};
 #else
-    u32 native{0};
+    std::uintptr_t native{0};
 #endif
 };
 

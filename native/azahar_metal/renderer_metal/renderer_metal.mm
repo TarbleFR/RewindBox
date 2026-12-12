@@ -586,6 +586,8 @@ void RendererMetal::SwapBuffers() {
     live_debug.RecordGuestFrame(frame_ms, cpu_ms, instance.Metrics(), system);
 }
 
+static_assert(sizeof(RendererMetal) < 65536, "Metal::RendererMetal size unexpectedly large");
+
 std::unique_ptr<VideoCore::RendererBase> CreateRendererMetal(
     Core::System& system, Pica::PicaCore& pica, Frontend::EmuWindow& window,
     Frontend::EmuWindow* secondary_window) {

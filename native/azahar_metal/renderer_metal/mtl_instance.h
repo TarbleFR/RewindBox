@@ -74,10 +74,11 @@ private:
     u32 uniform_alignment{256};
     u32 max_texture_size{16384};
 
-    std::array<FormatTraits, static_cast<std::size_t>(VideoCore::PixelFormat::Invalid) + 1>
-        format_table{};
+    std::array<FormatTraits, VideoCore::PIXEL_FORMAT_COUNT> format_table{};
     std::array<FormatTraits, 16> custom_format_table{};
     mutable LiveMetrics metrics{};
 };
+
+static_assert(sizeof(Instance) < 4096, "Metal::Instance size unexpectedly large");
 
 } // namespace Metal
