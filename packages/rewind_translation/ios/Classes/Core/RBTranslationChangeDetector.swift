@@ -421,7 +421,8 @@ public struct RBTranslationChangeDetector: Sendable {
     }
 
     /// Computes a compact luma signature directly from a BGRA8 `CVPixelBuffer` without copying the full image.
-    public func signature(from pixelBuffer: CVPixelBuffer) -> Signature? {
+    /// Always outputs top-left display coordinates (accounting for OpenGL `verticallyFlipped` buffers).
+    public func signature(from pixelBuffer: CVPixelBuffer, verticallyFlipped: Bool = false) -> Signature? {
         guard CVPixelBufferGetPixelFormatType(pixelBuffer) == kCVPixelFormatType_32BGRA else {
             return nil
         }
@@ -455,9 +456,12 @@ public struct RBTranslationChangeDetector: Sendable {
             let y0 = (gy * height) / gridHeight
             let y1 = max(y0 + 1, ((gy + 1) * height) / gridHeight)
             let spanY = max(1, y1 - y0)
-            let py0 = min(height - 1, y0 + spanY / 6) * bytesPerRow
-            let py1 = min(height - 1, y0 + spanY / 2) * bytesPerRow
-            let py2 = min(height - 1, y0 + (spanY * 5) / 6) * bytesPerRow
+            let r0 = min(height - 1, y0 + spanY / 6)
+            let r1 = min(height - 1, y0 + spanY / 2)
+            let r2 = min(height - 1, y0 + (spanY * 5) / 6)
+            let py0 = (verticallyFlipped ? (height - 1 - r0) : r0) * bytesPerRow
+            let py1 = (verticallyFlipped ? (height - 1 - r1) : r1) * bytesPerRow
+            let py2 = (verticallyFlipped ? (height - 1 - r2) : r2) * bytesPerRow
 
             for gx in 0..<gridWidth {
                 let x0 = (gx * width) / gridWidth
@@ -489,7 +493,8 @@ public struct RBTranslationChangeDetector: Sendable {
 
     /// Computes a compact luma signature (mean + peak per cell) by drawing a `CGImage` into a
     /// `3×` grayscale staging grid and pooling each 3×3 cell block.
-    public func signature(from cgImage: CGImage) -> Signature? {
+    /// Always outputs top-left display coordinates (accounting for OpenGL `verticallyFlipped` buffers).
+    public func signature(from cgImage: CGImage, verticallyFlipped: Bool = false) -> Signature? {
         let sub = 3
         let fineW = gridWidth * sub
         let fineH = gridHeight * sub
@@ -510,6 +515,10 @@ public struct RBTranslationChangeDetector: Sendable {
                 return false
             }
             context.interpolationQuality = .low
+            if verticallyFlipped {
+                context.translateBy(x: 0, y: CGFloat(fineH))
+                context.scaleBy(x: 1, y: -1)
+            }
             context.draw(cgImage, in: CGRect(x: 0, y: 0, width: fineW, height: fineH))
             return true
         }
