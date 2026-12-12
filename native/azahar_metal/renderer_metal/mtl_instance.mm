@@ -203,17 +203,19 @@ void Instance::InitFormatTable() {
 }
 
 const FormatTraits& Instance::GetTraits(VideoCore::PixelFormat pixel_format) const noexcept {
+    static constexpr FormatTraits kInvalidTraits{};
     const auto idx = static_cast<std::size_t>(pixel_format);
     if (idx >= format_table.size()) {
-        return format_table[static_cast<std::size_t>(VideoCore::PixelFormat::RGBA8)];
+        return kInvalidTraits;
     }
     return format_table[idx];
 }
 
 const FormatTraits& Instance::GetTraits(VideoCore::CustomPixelFormat pixel_format) const noexcept {
+    static constexpr FormatTraits kInvalidTraits{};
     const auto idx = static_cast<std::size_t>(pixel_format);
     if (idx >= custom_format_table.size()) {
-        return custom_format_table[0];
+        return kInvalidTraits;
     }
     return custom_format_table[idx];
 }
