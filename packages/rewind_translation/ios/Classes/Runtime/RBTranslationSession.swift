@@ -48,6 +48,7 @@ public actor RBTranslationPipelineWorker {
     private var motionWatchROIs: [CGRect] = []
     private var pendingVacatedRetryROI: CGRect?
     private var vacatedRetryRemaining: Int = 0
+    private var vacatedNeedsEnhancedRetry: Bool = false
     private var staticRetryCountForCurrentScene: Int = 0
     private var isAwaitingSettle: Bool = false
     private var lastPassWasProvisional: Bool = false
@@ -119,6 +120,7 @@ public actor RBTranslationPipelineWorker {
             motionWatchROIs = []
             pendingVacatedRetryROI = nil
             vacatedRetryRemaining = 0
+            vacatedNeedsEnhancedRetry = false
             staticRetryCountForCurrentScene = 0
             isAwaitingSettle = false
             lastPassWasProvisional = false
@@ -138,6 +140,7 @@ public actor RBTranslationPipelineWorker {
         motionWatchROIs = []
         pendingVacatedRetryROI = nil
         vacatedRetryRemaining = 0
+        vacatedNeedsEnhancedRetry = false
         staticRetryCountForCurrentScene = 0
         isAwaitingSettle = false
         lastPassWasProvisional = false
@@ -185,9 +188,9 @@ public actor RBTranslationPipelineWorker {
         let signature: RBTranslationChangeDetector.Signature?
         switch frame.payload {
         case let .pixelBuffer(pb):
-            signature = changeDetector.signature(from: pb)
+            signature = changeDetector.signature(from: pb, verticallyFlipped: frame.verticallyFlipped)
         case let .cgImage(img):
-            signature = changeDetector.signature(from: img)
+            signature = changeDetector.signature(from: img, verticallyFlipped: frame.verticallyFlipped)
         }
 
         var clearImmediatelyOnEmpty = frame.forceRefresh
@@ -195,6 +198,7 @@ public actor RBTranslationPipelineWorker {
         var justSettled = false
         var capturedWhileStillMoving = false
         var localizedDirtyROI: CGRect?
+        var forceEnhancedLocalizedROI = false
         let previousCommittedSignature = lastCommittedSignature
 
         if frame.forceRefresh {
@@ -204,6 +208,7 @@ public actor RBTranslationPipelineWorker {
             lastSettlingSignature = nil
             pendingVacatedRetryROI = nil
             vacatedRetryRemaining = 0
+            vacatedNeedsEnhancedRetry = false
             staticRetryCountForCurrentScene = 0
             isAwaitingSettle = false
             lastPassWasProvisional = false
@@ -225,6 +230,7 @@ public actor RBTranslationPipelineWorker {
                 lastSettlingSignature = nil
                 pendingVacatedRetryROI = nil
                 vacatedRetryRemaining = 0
+                vacatedNeedsEnhancedRetry = false
                 staticRetryCountForCurrentScene = 0
                 isAwaitingSettle = false
                 lastPassWasProvisional = false
@@ -278,13 +284,15 @@ public actor RBTranslationPipelineWorker {
                     if lastPassWasProvisional {
                         clearImmediatelyOnEmpty = true
                     } else if hasPendingVacatedRetry, let retryROI = pendingVacatedRetryROI {
-                        // Bounded targeted localized retry on an unrecognized vacated text zone
+                        // Bounded targeted localized enhanced retry on an unrecognized vacated text zone
                         // (e.g. difficulty menu appearing after title options vanished) — never full-screen!
                         vacatedRetryRemaining -= 1
+                        vacatedNeedsEnhancedRetry = false
                         if vacatedRetryRemaining <= 0 {
                             pendingVacatedRetryROI = nil
                         }
                         localizedDirtyROI = retryROI
+                        forceEnhancedLocalizedROI = true
                         metrics.recordRegionDiagnostics(uncertainRetry: 1)
                     } else {
                         consecutiveUnchangedPasses = min(consecutiveUnchangedPasses + 1, 20)
@@ -302,6 +310,7 @@ public actor RBTranslationPipelineWorker {
                     lockedEntries = []
                     pendingVacatedRetryROI = nil
                     vacatedRetryRemaining = 0
+                    vacatedNeedsEnhancedRetry = false
                     staticRetryCountForCurrentScene = 0
                     clearImmediatelyOnEmpty = true
                 } else if !lockedEntries.isEmpty {
@@ -367,8 +376,10 @@ public actor RBTranslationPipelineWorker {
                             cadenceHintHandler?(false, consecutiveUnchangedPasses)
                             return nil
                         }
-                        // Compute tight dirty ROI when only a localized area outside locked blocks changed
-                        // (e.g. a menu cursor moved or a submenu popped up without altering locked regions).
+                        // Compute a full-width vertical dirty band when only a localized horizontal strip
+                        // outside locked blocks changed (e.g. a menu cursor moved or a submenu popped up).
+                        // Using full width [0, 1] across [minY-0.08, maxY+0.08] skips untouched sky/HUD/margins
+                        // while NEVER slicing menu words standing beside a moving cursor in half horizontally!
                         if !justSettled,
                            localizedDirtyROI == nil,
                            let prevSig = previousCommittedSignature,
@@ -377,14 +388,14 @@ public actor RBTranslationPipelineWorker {
                                current: signature
                            )
                         {
-                            let expandedDirty = dirty
-                                .insetBy(dx: -0.10, dy: -0.08)
-                                .intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
-                            if !expandedDirty.isNull,
-                               (expandedDirty.width * expandedDirty.height) < 0.45,
+                            let bandMinY = max(0.0, dirty.minY - 0.08)
+                            let bandMaxY = min(1.0, dirty.maxY + 0.08)
+                            let bandHeight = bandMaxY - bandMinY
+                            if bandHeight > 0.04,
+                               bandHeight < 0.50,
                                (nowUptime - lastOutsideScanUptime) < outsideRescanIntervalSeconds * 2.5
                             {
-                                localizedDirtyROI = expandedDirty
+                                localizedDirtyROI = CGRect(x: 0.0, y: bandMinY, width: 1.0, height: bandHeight)
                             }
                         }
                     } else if maxMotionWaitSeconds > 0 {
@@ -419,6 +430,7 @@ public actor RBTranslationPipelineWorker {
                             if !expandedVacated.isNull {
                                 pendingVacatedRetryROI = expandedVacated
                                 vacatedRetryRemaining = 1
+                                vacatedNeedsEnhancedRetry = false
                             }
                         }
 
@@ -462,33 +474,81 @@ public actor RBTranslationPipelineWorker {
             ? nil
             : confirmedSessionSourceLanguage
 
+        if !forceEnhancedLocalizedROI,
+           vacatedNeedsEnhancedRetry,
+           vacatedRetryRemaining > 0,
+           !capturedWhileStillMoving,
+           let retryROI = pendingVacatedRetryROI
+        {
+            vacatedRetryRemaining -= 1
+            vacatedNeedsEnhancedRetry = false
+            if vacatedRetryRemaining <= 0 {
+                pendingVacatedRetryROI = nil
+            }
+            localizedDirtyROI = retryROI
+            forceEnhancedLocalizedROI = true
+            metrics.recordRegionDiagnostics(uncertainRetry: 1)
+        }
+
         var totalOCRMs: Double = 0
         let ocrResult: RBTranslationVisionEngine.OCRResult
-        switch frame.payload {
-        case let .pixelBuffer(pb):
-            ocrResult = visionEngine.recognize(
-                pixelBuffer: pb,
-                screens: frame.screens,
-                preferredSourceLanguage: settings.sourceLanguage,
-                useFastRecognition: useFastOCR,
-                verticallyFlipped: frame.verticallyFlipped,
-                targetLanguage: targetLang,
-                installedSourceLanguages: installedSourceLanguages,
-                sessionDominantLanguage: sessionHintLang,
-                localizedSourceROI: localizedDirtyROI
+        if forceEnhancedLocalizedROI, let retryROI = localizedDirtyROI {
+            let activeScreens = frame.screens.isEmpty ? [RBTranslationScreenRegion.fullScreen] : frame.screens
+            var enhancedLines: [RBRecognizedLine] = []
+            var detectedLang: String?
+            var enhancedMs: Double = 0
+            for screen in activeScreens {
+                guard let localROI = RBTranslationVisionEngine.screenLocalROI(for: screen, bufferROI: retryROI) else {
+                    continue
+                }
+                let res = visionEngine.recognizeEnhancedROI(
+                    frame: frame,
+                    screen: screen,
+                    screenROI: localROI,
+                    preferredSourceLanguage: settings.sourceLanguage,
+                    targetLanguage: targetLang,
+                    installedSourceLanguages: installedSourceLanguages,
+                    sessionDominantLanguage: sessionHintLang
+                )
+                enhancedLines.append(contentsOf: res.lines)
+                enhancedMs += res.elapsedMs
+                if detectedLang == nil {
+                    detectedLang = res.detectedLanguage
+                }
+            }
+            ocrResult = RBTranslationVisionEngine.OCRResult(
+                lines: enhancedLines,
+                detectedLanguage: detectedLang,
+                elapsedMs: enhancedMs,
+                isLocalizedROI: true
             )
-        case let .cgImage(img):
-            ocrResult = visionEngine.recognize(
-                cgImage: img,
-                screens: frame.screens,
-                preferredSourceLanguage: settings.sourceLanguage,
-                useFastRecognition: useFastOCR,
-                verticallyFlipped: frame.verticallyFlipped,
-                targetLanguage: targetLang,
-                installedSourceLanguages: installedSourceLanguages,
-                sessionDominantLanguage: sessionHintLang,
-                localizedSourceROI: localizedDirtyROI
-            )
+        } else {
+            switch frame.payload {
+            case let .pixelBuffer(pb):
+                ocrResult = visionEngine.recognize(
+                    pixelBuffer: pb,
+                    screens: frame.screens,
+                    preferredSourceLanguage: settings.sourceLanguage,
+                    useFastRecognition: useFastOCR,
+                    verticallyFlipped: frame.verticallyFlipped,
+                    targetLanguage: targetLang,
+                    installedSourceLanguages: installedSourceLanguages,
+                    sessionDominantLanguage: sessionHintLang,
+                    localizedSourceROI: localizedDirtyROI
+                )
+            case let .cgImage(img):
+                ocrResult = visionEngine.recognize(
+                    cgImage: img,
+                    screens: frame.screens,
+                    preferredSourceLanguage: settings.sourceLanguage,
+                    useFastRecognition: useFastOCR,
+                    verticallyFlipped: frame.verticallyFlipped,
+                    targetLanguage: targetLang,
+                    installedSourceLanguages: installedSourceLanguages,
+                    sessionDominantLanguage: sessionHintLang,
+                    localizedSourceROI: localizedDirtyROI
+                )
+            }
         }
         totalOCRMs += ocrResult.elapsedMs
         if ocrResult.isLocalizedROI {
@@ -500,6 +560,7 @@ public actor RBTranslationPipelineWorker {
 
         // Bounded targeted localized retry when a recently vacated text region came back empty
         // (e.g. wide-spaced retro menu options like `Beginner / Normal / Expert` missed on Pass 1).
+        let activeVacatedROIForThisPass = pendingVacatedRetryROI
         if let vacatedROI = pendingVacatedRetryROI,
            vacatedRetryRemaining > 0,
            !capturedWhileStillMoving
@@ -507,24 +568,33 @@ public actor RBTranslationPipelineWorker {
             let hasReplacementInVacated = rawGrouped.contains { block in
                 RBTranslationStabilizer.overlapRatio(block.sourceNormalizedBox, vacatedROI) >= 0.15
             }
-            if !hasReplacementInVacated, let primaryScreen = frame.screens.first {
+            if !hasReplacementInVacated {
+                let activeScreens = frame.screens.isEmpty ? [RBTranslationScreenRegion.fullScreen] : frame.screens
                 vacatedRetryRemaining -= 1
+                vacatedNeedsEnhancedRetry = false
                 if vacatedRetryRemaining <= 0 {
                     pendingVacatedRetryROI = nil
                 }
-                let enhanced = visionEngine.recognizeEnhancedROI(
-                    frame: frame,
-                    screen: primaryScreen,
-                    screenROI: vacatedROI,
-                    preferredSourceLanguage: settings.sourceLanguage,
-                    targetLanguage: targetLang,
-                    installedSourceLanguages: installedSourceLanguages,
-                    sessionDominantLanguage: sessionHintLang
-                )
-                totalOCRMs += enhanced.elapsedMs
+                var enhancedLines: [RBRecognizedLine] = []
+                for screen in activeScreens {
+                    guard let localROI = RBTranslationVisionEngine.screenLocalROI(for: screen, bufferROI: vacatedROI) else {
+                        continue
+                    }
+                    let enhanced = visionEngine.recognizeEnhancedROI(
+                        frame: frame,
+                        screen: screen,
+                        screenROI: localROI,
+                        preferredSourceLanguage: settings.sourceLanguage,
+                        targetLanguage: targetLang,
+                        installedSourceLanguages: installedSourceLanguages,
+                        sessionDominantLanguage: sessionHintLang
+                    )
+                    totalOCRMs += enhanced.elapsedMs
+                    enhancedLines.append(contentsOf: enhanced.lines)
+                }
                 metrics.recordRegionDiagnostics(localizedROI: 1, uncertainRetry: 1)
-                if !enhanced.lines.isEmpty {
-                    let (enhancedBlocks, enhancedDiag) = RBTranslationTextGrouper.groupDetailed(lines: enhanced.lines)
+                if !enhancedLines.isEmpty {
+                    let (enhancedBlocks, enhancedDiag) = RBTranslationTextGrouper.groupDetailed(lines: enhancedLines)
                     groupDiag.rejectedHUD += enhancedDiag.rejectedHUD
                     groupDiag.rejectedLowQuality += enhancedDiag.rejectedLowQuality
                     groupDiag.mergedCount += enhancedDiag.mergedCount
@@ -539,9 +609,6 @@ public actor RBTranslationPipelineWorker {
                         }
                     }
                 }
-            } else {
-                pendingVacatedRetryROI = nil
-                vacatedRetryRemaining = 0
             }
         }
 
@@ -646,10 +713,34 @@ public actor RBTranslationPipelineWorker {
                             }
                             let avgRefinedQuality = refinedQualities.reduce(0.0, +) / Double(refinedQualities.count)
                             if avgRefinedQuality > blockQualities[worstIdx] + 0.04 {
-                                // Replace the uncertain block with the cleaner enhanced localized reading(s).
+                                // Preserve menu group membership when replacing a single uncertain sibling option.
+                                let preservedMenuGroup = uncertainBlock.menuGroupID
+                                let patchedRefined: [RBGroupedTextBlock]
+                                if let preservedMenuGroup, refinedBlocks.count == 1 {
+                                    let only = refinedBlocks[0]
+                                    patchedRefined = [
+                                        RBGroupedTextBlock(
+                                            id: only.id,
+                                            text: only.text,
+                                            averageConfidence: only.averageConfidence,
+                                            screenNormalizedBox: only.screenNormalizedBox,
+                                            overlayNormalizedBox: only.overlayNormalizedBox,
+                                            screenIndex: only.screenIndex,
+                                            screenOutputRect: only.screenOutputRect,
+                                            lineCount: only.lineCount,
+                                            sourceNormalizedBox: only.sourceNormalizedBox,
+                                            segments: only.segments,
+                                            textAlignment: only.textAlignment,
+                                            qualityScore: only.qualityScore,
+                                            menuGroupID: only.menuGroupID ?? preservedMenuGroup
+                                        )
+                                    ]
+                                } else {
+                                    patchedRefined = refinedBlocks
+                                }
                                 grouped.remove(at: worstIdx)
                                 blockQualities.remove(at: worstIdx)
-                                grouped.insert(contentsOf: refinedBlocks, at: worstIdx)
+                                grouped.insert(contentsOf: patchedRefined, at: worstIdx)
                                 blockQualities.insert(contentsOf: refinedQualities, at: worstIdx)
                             }
                         }
@@ -695,6 +786,11 @@ public actor RBTranslationPipelineWorker {
             if stabilizer.lastStableTranslationChanges > 0 {
                 metrics.recordRegionDiagnostics(stableTranslationChanges: stabilizer.lastStableTranslationChanges)
             }
+            finalizeVacatedRetryTracking(
+                stabilized: stabilized,
+                activeVacatedROI: activeVacatedROIForThisPass,
+                capturedWhileStillMoving: capturedWhileStillMoving
+            )
             if stabilized.isEmpty {
                 lockedEntries = []
                 lastActiveROIs = []
@@ -723,6 +819,11 @@ public actor RBTranslationPipelineWorker {
                 with: keptLockedBlocks,
                 clearImmediatelyOnEmpty: clearImmediatelyOnEmpty,
                 forceReplace: shouldForceSameLangReplace
+            )
+            finalizeVacatedRetryTracking(
+                stabilized: stabilized,
+                activeVacatedROI: activeVacatedROIForThisPass,
+                capturedWhileStillMoving: capturedWhileStillMoving
             )
             if stabilized.isEmpty {
                 lockedEntries = []
@@ -958,6 +1059,12 @@ public actor RBTranslationPipelineWorker {
             metrics.recordRegionDiagnostics(stableTranslationChanges: stabilizer.lastStableTranslationChanges)
         }
 
+        finalizeVacatedRetryTracking(
+            stabilized: stabilized,
+            activeVacatedROI: activeVacatedROIForThisPass,
+            capturedWhileStillMoving: capturedWhileStillMoving
+        )
+
         lastActiveROIs = stabilized.map(\.sourceNormalizedBox)
         if let signature, !capturedWhileStillMoving {
             let priorLockedByID = Dictionary(
@@ -989,6 +1096,26 @@ public actor RBTranslationPipelineWorker {
             notice = .alreadyInTargetLanguage
         }
         return (stabilized, notice)
+    }
+
+    private func finalizeVacatedRetryTracking(
+        stabilized: [RBTranslatedTextBlock],
+        activeVacatedROI: CGRect?,
+        capturedWhileStillMoving: Bool
+    ) {
+        guard let vacatedROI = activeVacatedROI else { return }
+        let hasVisibleInVacated = stabilized.contains { block in
+            RBTranslationStabilizer.overlapRatio(block.sourceNormalizedBox, vacatedROI) >= 0.15
+        }
+        if hasVisibleInVacated {
+            pendingVacatedRetryROI = nil
+            vacatedRetryRemaining = 0
+            vacatedNeedsEnhancedRetry = false
+        } else if !capturedWhileStillMoving && pendingVacatedRetryROI != nil && vacatedRetryRemaining > 0 {
+            // Pass 1 produced no visible translation inside the vacated area (e.g. only cognates read
+            // while the translatable sibling was missed): schedule 1 bounded enhanced ROI pass next tick.
+            vacatedNeedsEnhancedRetry = true
+        }
     }
 
     private func rememberConfirmedSentence(sourceText: String, translatedText: String, quality: Double) {

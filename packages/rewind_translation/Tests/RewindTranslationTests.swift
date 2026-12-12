@@ -2065,8 +2065,11 @@ final class RewindTranslationTests: XCTestCase {
 
         XCTAssertTrue(RBTranslationVisionEngine.hasSuspiciousInternalCasing("StarART"))
         XCTAssertTrue(RBTranslationVisionEngine.hasSuspiciousInternalCasing("nEt"))
+        XCTAssertTrue(RBTranslationVisionEngine.hasSuspiciousInternalCasing("BuTtOn"))
         XCTAssertFalse(RBTranslationVisionEngine.hasSuspiciousInternalCasing("START"))
         XCTAssertFalse(RBTranslationVisionEngine.hasSuspiciousInternalCasing("ActRaiser"))
+        XCTAssertFalse(RBTranslationVisionEngine.hasSuspiciousInternalCasing("PlayStation"))
+        XCTAssertFalse(RBTranslationVisionEngine.hasSuspiciousInternalCasing("RewindBox"))
 
         // 2. Inline single-letter controller buttons ("Y", "B") with narrow boxes survive and rejoin cleanly,
         //    AND tightly stacked 6-line dialogue boxes with slight edge overlap NEVER scramble word order!
@@ -2253,5 +2256,40 @@ final class RewindTranslationTests: XCTestCase {
         XCTAssertEqual(frames.count, 3)
         XCTAssertLessThan(frames[0].maxY, frames[1].minY)
         XCTAssertLessThan(frames[1].maxY, frames[2].minY)
+
+        // 4. Vertically flipped OpenGL buffers produce top-left display-oriented change signatures,
+        //    and dual-screen buffer ROIs map cleanly into the intersecting screen's local coordinates.
+        let flipSize = CGSize(width: 128, height: 128)
+        let flipFmt = UIGraphicsImageRendererFormat()
+        flipFmt.scale = 1.0
+        flipFmt.opaque = true
+        let topWhiteImg = UIGraphicsImageRenderer(size: flipSize, format: flipFmt).image { ctx in
+            UIColor.black.setFill()
+            ctx.fill(CGRect(origin: .zero, size: flipSize))
+            UIColor.white.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 128, height: 32))
+        }.cgImage!
+        let det = RBTranslationChangeDetector()
+        let sigNormal = try XCTUnwrap(det.signature(from: topWhiteImg, verticallyFlipped: false))
+        let sigFlipped = try XCTUnwrap(det.signature(from: topWhiteImg, verticallyFlipped: true))
+        XCTAssertGreaterThan(Int(sigNormal.grid[0]), 200)
+        XCTAssertLessThan(Int(sigNormal.grid[sigNormal.grid.count - 1]), 20)
+        XCTAssertLessThan(Int(sigFlipped.grid[0]), 20)
+        XCTAssertGreaterThan(Int(sigFlipped.grid[sigFlipped.grid.count - 1]), 200)
+
+        let dsBottomScreen = RBTranslationScreenRegion(
+            screenIndex: 1,
+            sourceRect: CGRect(x: 0.0, y: 0.5, width: 1.0, height: 0.5),
+            outputRect: CGRect(x: 0.0, y: 0.5, width: 1.0, height: 0.5)
+        )
+        let mappedLocal = RBTranslationVisionEngine.screenLocalROI(
+            for: dsBottomScreen,
+            bufferROI: CGRect(x: 0.1, y: 0.6, width: 0.8, height: 0.2)
+        )
+        let unpackedLocal = try XCTUnwrap(mappedLocal)
+        XCTAssertEqual(unpackedLocal.minX, 0.1, accuracy: 0.001)
+        XCTAssertEqual(unpackedLocal.minY, 0.2, accuracy: 0.001)
+        XCTAssertEqual(unpackedLocal.width, 0.8, accuracy: 0.001)
+        XCTAssertEqual(unpackedLocal.height, 0.4, accuracy: 0.001)
     }
 }

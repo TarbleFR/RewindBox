@@ -471,7 +471,7 @@ public struct RBTranslationVisionEngine: Sendable {
         )
     }
 
-    private static func screenLocalROI(
+    public static func screenLocalROI(
         for screen: RBTranslationScreenRegion,
         bufferROI: CGRect?
     ) -> CGRect? {
@@ -732,7 +732,7 @@ public struct RBTranslationVisionEngine: Sendable {
             } else {
                 baseWord = trimmed
             }
-            guard baseWord.count >= 3, baseWord.allSatisfy({ $0.isLetter && $0.isASCII }) else {
+            guard baseWord.count >= 3, baseWord.allSatisfy(\.isLetter) else {
                 continue
             }
 
@@ -796,14 +796,15 @@ public struct RBTranslationVisionEngine: Sendable {
                 return true
             }
         }
-        // Multiple uppercase/lowercase oscillations (`aBcDe`, `BuTtOn`).
+        // Multiple uppercase/lowercase oscillations (`aBcDe`, `BuTtOn`) while allowing standard
+        // two-word PascalCase names (`ActRaiser`, `PlayStation`, `RewindBox`, `GameCube` = 3 transitions).
         var transitions = 0
         for i in 1..<chars.count {
             if chars[i].isUppercase != chars[i - 1].isUppercase {
                 transitions += 1
             }
         }
-        return transitions >= 3
+        return transitions >= 4
     }
 
     private static func isVowelStarvedNonAcronym(_ token: String) -> Bool {
