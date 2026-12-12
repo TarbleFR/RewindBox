@@ -5,6 +5,7 @@
 #import <Metal/Metal.h>
 
 #include <chrono>
+#include <string>
 
 #include "common/logging/log.h"
 #include "video_core/renderer_metal/mtl_instance.h"
@@ -24,9 +25,17 @@ MasterSemaphore::MasterSemaphore(const Instance& instance_) : instance{instance_
 }
 
 MasterSemaphore::~MasterSemaphore() {
+    DrainHandlers();
     @autoreleasepool {
         shared_event = nil;
     }
+}
+
+void MasterSemaphore::DrainHandlers() {
+    std::unique_lock lock{wait_mutex};
+    wait_cv.wait_for(lock, std::chrono::seconds(2), [&] {
+        return in_flight_handlers.load(std::memory_order_acquire) == 0;
+    });
 }
 
 void MasterSemaphore::Refresh() {
@@ -51,11 +60,19 @@ void MasterSemaphore::EncodeSignal(id<MTLCommandBuffer> cmdbuf, u64 tick) {
         [cmdbuf encodeSignalEvent:shared_event value:tick];
     }
     MasterSemaphore* self = this;
+    in_flight_handlers.fetch_add(1, std::memory_order_acq_rel);
     [cmdbuf addCompletedHandler:^(id<MTLCommandBuffer> completed) {
         if (completed.status == MTLCommandBufferStatusError) {
             NSError* err = completed.error;
-            LOG_ERROR(Render, "Metal command buffer error (tick={}): {}", tick,
-                      err ? err.localizedDescription.UTF8String : "unknown");
+            const char* desc = err ? err.localizedDescription.UTF8String : "unknown";
+            const long code = err ? static_cast<long>(err.code) : -1L;
+            LOG_ERROR(Render, "Metal command buffer error (tick={}, code={}): {}", tick, code,
+                      desc);
+            if (self->gpu_error_log_count.fetch_add(1, std::memory_order_relaxed) < 16) {
+                self->instance.EmitDiagnostic(
+                    "rb-metal", "gpu_cmdbuf_error tick=" + std::to_string(tick) +
+                                    " code=" + std::to_string(code) + " desc=" + desc);
+            }
         }
         const CFTimeInterval start = completed.GPUStartTime;
         const CFTimeInterval end = completed.GPUEndTime;
@@ -64,6 +81,7 @@ void MasterSemaphore::EncodeSignal(id<MTLCommandBuffer> cmdbuf, u64 tick) {
             self->instance.Metrics().gpu_time_ns.fetch_add(gpu_ns, std::memory_order_relaxed);
             self->instance.Metrics().gpu_cmdbuf_count.fetch_add(1, std::memory_order_relaxed);
         }
+        self->in_flight_handlers.fetch_sub(1, std::memory_order_acq_rel);
         self->NotifyCompleted(tick);
     }];
 }

@@ -9,6 +9,9 @@
 #import <QuartzCore/CAMetalLayer.h>
 #import <UIKit/UIKit.h>
 
+#include <mach/mach.h>
+#include <pthread.h>
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -21,6 +24,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <shared_mutex>
 #include <string>
 #include <thread>
 
@@ -680,17 +684,28 @@ struct CoreSession {
     std::atomic<uint32_t> layer_width{800};
     std::atomic<uint32_t> layer_height{480};
     std::atomic<bool> layer_portrait{false};
-    std::unique_ptr<AzaharMetalEmuWindow> main_window;
+    mutable std::mutex window_mutex;
+    std::shared_ptr<AzaharMetalEmuWindow> main_window;
     std::unique_ptr<AzaharMetalEmuWindow> secondary_window;
-    std::thread emu_thread;
+    pthread_t emu_pthread{};
+    bool emu_thread_active{false};
 
+    mutable std::shared_mutex renderer_mutex;
+    std::atomic<bool> renderer_ready{false};
     std::atomic<bool> running{false};
     std::atomic<bool> stop_requested{false};
     std::atomic<bool> paused{false};
+    std::atomic<bool> emu_paused_ack{false};
+    std::atomic<bool> memory_warning_pending{false};
+    std::atomic<bool> external_surface_dirty{false};
     std::atomic<bool> first_frame_sent{false};
 
     std::mutex pause_mutex;
     std::condition_variable pause_cv;
+    std::thread::id emu_thread_id{};
+
+    mutable std::mutex log_file_mutex;
+    std::string log_path;
 
     uint64_t transaction{0};
     NeoAzaharMetalEventFn event_cb{nullptr};
@@ -703,10 +718,30 @@ struct CoreSession {
     std::atomic<bool> is_new_3ds{false};
     std::atomic<bool> shaders_accurate_mul{true};
 
+    void AppendSessionLog(const char* tag, const std::string& line) const {
+        std::scoped_lock lk{log_file_mutex};
+        if (log_path.empty()) return;
+        if (FILE* f = std::fopen(log_path.c_str(), "a")) {
+            std::fprintf(f, "[%s] %s\n", tag ? tag : "rb-metal", line.c_str());
+            std::fflush(f);
+            std::fclose(f);
+        }
+    }
+
     void EmitEvent(const char* name, const char* detail = "") const {
         if (event_cb) {
             event_cb(event_ctx, transaction, name, detail ? detail : "");
         }
+    }
+
+    std::shared_ptr<AzaharMetalEmuWindow> MainWindowSnapshot() const {
+        std::scoped_lock lk{window_mutex};
+        return main_window;
+    }
+
+    void SetMainWindow(std::shared_ptr<AzaharMetalEmuWindow> win) {
+        std::scoped_lock lk{window_mutex};
+        main_window = std::move(win);
     }
 
     Metal::RendererMetal* ActiveMetalRenderer() const {
@@ -748,8 +783,8 @@ void* Core_CreateRenderView(char* error, size_t capacity) {
                 g_session.layer_width.store(std::max<uint32_t>(1u, w), std::memory_order_release);
                 g_session.layer_height.store(std::max<uint32_t>(1u, h), std::memory_order_release);
                 g_session.layer_portrait.store(isPortrait != 0, std::memory_order_release);
-                if (g_session.main_window) {
-                    g_session.main_window->UpdateSize(w, h, isPortrait != 0);
+                if (auto win = g_session.MainWindowSnapshot()) {
+                    win->UpdateSize(w, h, isPortrait != 0);
                 }
             };
         }
@@ -782,8 +817,10 @@ void Core_SetExternalLayer(void* ca_metal_layer, uint32_t width, uint32_t height
     } else {
         g_session.secondary_window->UpdateLayer(layer, width, height);
     }
-    if (auto* renderer = g_session.ActiveMetalRenderer()) {
-        renderer->NotifySurfaceChanged(true);
+    if (g_session.running.load(std::memory_order_acquire)) {
+        // Defer renderer surface reconfiguration onto AzaharMetal.Emu so the main thread never
+        // races with active Metal command encoding or calls scheduler.Finish() cross-thread.
+        g_session.external_surface_dirty.store(true, std::memory_order_release);
     }
 }
 
@@ -791,13 +828,133 @@ void Core_Resize(uint32_t width, uint32_t height, uint8_t is_portrait) {
     g_session.layer_width.store(std::max<uint32_t>(1u, width), std::memory_order_release);
     g_session.layer_height.store(std::max<uint32_t>(1u, height), std::memory_order_release);
     g_session.layer_portrait.store(is_portrait != 0, std::memory_order_release);
-    if (g_session.main_window) {
-        g_session.main_window->UpdateSize(width, height, is_portrait != 0);
+    if (auto win = g_session.MainWindowSnapshot()) {
+        win->UpdateSize(width, height, is_portrait != 0);
     }
 }
 
 int Core_InstallJit(const NeoAzaharMetalJitV1* jit) {
     return MetalJitAllocator::Install(jit);
+}
+
+void* AzaharMetalEmuThreadEntry(void* arg) {
+    auto& system = *static_cast<Core::System*>(arg);
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+    pthread_setname_np("AzaharMetal.Emu");
+    {
+        std::scoped_lock plock{g_session.pause_mutex};
+        g_session.emu_thread_id = std::this_thread::get_id();
+    }
+
+    auto log_emu = [&](const std::string& line) {
+        g_session.AppendSessionLog("rb-metal-emu", line);
+    };
+
+    std::string exit_reason = "stop_requested";
+    @try {
+        try {
+            std::atomic_bool stop_load{false};
+            system.GPU().Renderer().Rasterizer()->LoadDefaultDiskResources(stop_load, {});
+
+            while (!g_session.stop_requested.load(std::memory_order_acquire)) {
+                if (g_session.paused.load(std::memory_order_acquire)) {
+                    if (auto* renderer = g_session.ActiveMetalRenderer()) {
+                        renderer->OnEnterPause();
+                    }
+                    std::unique_lock plock{g_session.pause_mutex};
+                    g_session.emu_paused_ack.store(true, std::memory_order_release);
+                    g_session.pause_cv.notify_all();
+                    g_session.pause_cv.wait(plock, [] {
+                        return !g_session.paused.load(std::memory_order_acquire) ||
+                               g_session.stop_requested.load(std::memory_order_acquire);
+                    });
+                    g_session.emu_paused_ack.store(false, std::memory_order_release);
+                    continue;
+                }
+
+                // Consume main-thread memory warning & external display requests strictly on
+                // AzaharMetal.Emu between frames (never while an encoder/res_cache draw is active).
+                if (g_session.memory_warning_pending.exchange(false, std::memory_order_acq_rel)) {
+                    if (auto* renderer = g_session.ActiveMetalRenderer()) {
+                        renderer->HandleMemoryWarning();
+                    }
+                }
+                if (g_session.external_surface_dirty.exchange(false, std::memory_order_acq_rel)) {
+                    if (auto* renderer = g_session.ActiveMetalRenderer()) {
+                        renderer->NotifySurfaceChanged(true);
+                    }
+                }
+
+                Core::System::ResultStatus status = Core::System::ResultStatus::Success;
+                @autoreleasepool {
+                    status = system.RunLoop();
+                }
+                if (!g_session.first_frame_sent.load(std::memory_order_relaxed)) {
+                    if (system.GPU().Renderer().GetCurrentFrame() > 0) {
+                        if (!g_session.first_frame_sent.exchange(true, std::memory_order_acq_rel)) {
+                            log_emu("firstFrame rendered cpu_blocks=" +
+                                    std::to_string(MetalJitAllocator::CpuBlocksLive()) +
+                                    " cpu_flushes=" +
+                                    std::to_string(MetalJitAllocator::CpuFlushes()) +
+                                    " shader_blocks=" +
+                                    std::to_string(MetalJitAllocator::ShaderBlocksAllocated()) +
+                                    " shader_flushes=" +
+                                    std::to_string(MetalJitAllocator::ShaderFlushes()));
+                            g_session.EmitEvent("firstFrame", "metal-native");
+                        }
+                    }
+                }
+
+                if (status == Core::System::ResultStatus::ShutdownRequested) {
+                    exit_reason = "shutdown_requested";
+                    break;
+                }
+                if (status != Core::System::ResultStatus::Success) {
+                    exit_reason =
+                        "runloop_error_" + std::to_string(static_cast<uint32_t>(status));
+                    const std::string msg =
+                        "RunLoop error " + std::to_string(static_cast<uint32_t>(status));
+                    log_emu(msg);
+                    g_session.EmitEvent("error", msg.c_str());
+                    break;
+                }
+            }
+        } catch (const std::exception& e) {
+            exit_reason = "exception";
+            const std::string msg = std::string("emu_thread exception: ") + e.what();
+            log_emu(msg);
+            g_session.EmitEvent("error", msg.c_str());
+        } catch (...) {
+            exit_reason = "unknown_exception";
+            log_emu("emu_thread unknown exception");
+            g_session.EmitEvent("error", "emu_thread unknown exception");
+        }
+    } @catch (NSException* ex) {
+        exit_reason = "nsexception";
+        const std::string msg =
+            std::string("emu_thread NSException ") +
+            (ex.name ? ex.name.UTF8String : "unknown") + ": " +
+            (ex.reason ? ex.reason.UTF8String : "unknown");
+        log_emu(msg);
+        g_session.EmitEvent("error", msg.c_str());
+    }
+
+    log_emu("lifecycle=loop_exit reason=" + exit_reason);
+    {
+        std::unique_lock rlk{g_session.renderer_mutex};
+        g_session.renderer_ready.store(false, std::memory_order_release);
+        system.Shutdown();
+    }
+    {
+        std::scoped_lock plock{g_session.pause_mutex};
+        g_session.running.store(false, std::memory_order_release);
+        g_session.emu_paused_ack.store(false, std::memory_order_release);
+        g_session.emu_thread_id = std::thread::id{};
+    }
+    g_session.pause_cv.notify_all();
+    log_emu("lifecycle=stopped clean=1");
+    g_session.EmitEvent("stopped", "clean");
+    return nullptr;
 }
 
 int Core_Boot(const char* rom_path, const NeoAzaharMetalConfig* cfg, char* error,
@@ -825,6 +982,9 @@ int Core_Boot(const char* rom_path, const NeoAzaharMetalConfig* cfg, char* error
     g_session.states_dir = cfg->states_dir ? cfg->states_dir : "";
     g_session.stop_requested.store(false, std::memory_order_release);
     g_session.paused.store(false, std::memory_order_release);
+    g_session.emu_paused_ack.store(false, std::memory_order_release);
+    g_session.memory_warning_pending.store(false, std::memory_order_release);
+    g_session.external_surface_dirty.store(false, std::memory_order_release);
     g_session.first_frame_sent.store(false, std::memory_order_release);
     g_session.dynarmic_active.store(false, std::memory_order_release);
     g_session.fastinterp_active.store(false, std::memory_order_release);
@@ -840,13 +1000,12 @@ int Core_Boot(const char* rom_path, const NeoAzaharMetalConfig* cfg, char* error
     }
 
     const std::string log_str = cfg->log_path ? cfg->log_path : "";
+    {
+        std::scoped_lock lk{g_session.log_file_mutex};
+        g_session.log_path = log_str;
+    }
     auto append_log = [&](const char* tag, const std::string& line) {
-        if (log_str.empty()) return;
-        if (FILE* f = std::fopen(log_str.c_str(), "a")) {
-            std::fprintf(f, "[%s] %s\n", tag, line.c_str());
-            std::fflush(f);
-            std::fclose(f);
-        }
+        g_session.AppendSessionLog(tag, line);
     };
     auto append_boot_log = [&](const std::string& line) { append_log("rb-metal-boot", line); };
 
@@ -886,6 +1045,9 @@ int Core_Boot(const char* rom_path, const NeoAzaharMetalConfig* cfg, char* error
     Settings::values.async_shader_compilation.SetValue(cfg->async_shaders != 0);
     Settings::values.async_presentation.SetValue(false);
     Settings::values.use_vsync.SetValue(false);
+    // Activate RendererMetal::LimitFramesAheadOfGpu() (LimitFramesInFlight(3)) in EndFrame() so
+    // GPU command buffers never pile up unchecked until CAMetalLayer nextDrawable stalls.
+    Settings::values.use_limit_frames_ahead_of_gpu.SetValue(true);
     Settings::values.is_new_3ds.SetValue(is_new_3ds);
     Settings::values.region_value.SetValue(static_cast<s32>(region_value));
     Settings::values.frame_limit.SetValue(
@@ -914,9 +1076,10 @@ int Core_Boot(const char* rom_path, const NeoAzaharMetalConfig* cfg, char* error
         WriteError(error, capacity, "CAMetalLayer missing on render view");
         return -3;
     }
-    g_session.main_window = std::make_unique<AzaharMetalEmuWindow>(layer, w, h, false);
-    g_session.main_window->UpdateSize(w, h, is_port);
-    g_session.main_window->SetLayoutMode(cfg->layout_mode, cfg->swap_screens != 0);
+    auto boot_window = std::make_shared<AzaharMetalEmuWindow>(layer, w, h, false);
+    boot_window->UpdateSize(w, h, is_port);
+    boot_window->SetLayoutMode(cfg->layout_mode, cfg->swap_screens != 0);
+    g_session.SetMainWindow(boot_window);
 
     auto& system = Core::System::GetInstance();
     // Populate every HLE/LLE service module entry before Core::System::Load() calls
@@ -948,20 +1111,28 @@ int Core_Boot(const char* rom_path, const NeoAzaharMetalConfig* cfg, char* error
 
     Core::System::ResultStatus load_res = Core::System::ResultStatus::ErrorUnknown;
     try {
-        load_res = system.Load(*g_session.main_window, rom_str, g_session.secondary_window.get());
+        load_res = system.Load(*boot_window, rom_str, g_session.secondary_window.get());
     } catch (const std::exception& e) {
         const std::string msg = std::string("Core::System::Load exception: ") + e.what();
         append_boot_log(msg);
         WriteError(error, capacity, msg);
-        system.Shutdown();
-        g_session.main_window.reset();
+        {
+            std::unique_lock rlk{g_session.renderer_mutex};
+            g_session.renderer_ready.store(false, std::memory_order_release);
+            system.Shutdown();
+        }
+        g_session.SetMainWindow(nullptr);
         MetalJitAllocator::Shutdown();
         return -5;
     } catch (...) {
         append_boot_log("Core::System::Load unknown exception");
         WriteError(error, capacity, "Core::System::Load unknown exception");
-        system.Shutdown();
-        g_session.main_window.reset();
+        {
+            std::unique_lock rlk{g_session.renderer_mutex};
+            g_session.renderer_ready.store(false, std::memory_order_release);
+            system.Shutdown();
+        }
+        g_session.SetMainWindow(nullptr);
         MetalJitAllocator::Shutdown();
         return -5;
     }
@@ -970,8 +1141,12 @@ int Core_Boot(const char* rom_path, const NeoAzaharMetalConfig* cfg, char* error
                                 std::to_string(static_cast<uint32_t>(load_res));
         append_boot_log(msg);
         WriteError(error, capacity, msg);
-        system.Shutdown();
-        g_session.main_window.reset();
+        {
+            std::unique_lock rlk{g_session.renderer_mutex};
+            g_session.renderer_ready.store(false, std::memory_order_release);
+            system.Shutdown();
+        }
+        g_session.SetMainWindow(nullptr);
         MetalJitAllocator::Shutdown();
         return -4;
     }
@@ -1028,80 +1203,36 @@ int Core_Boot(const char* rom_path, const NeoAzaharMetalConfig* cfg, char* error
                                      fastinterp_verified, shader_jit_verified, is_new_3ds,
                                      shaders_accurate_mul);
     }
+    g_session.renderer_ready.store(true, std::memory_order_release);
     append_boot_log("system.Load succeeded; spawning AzaharMetal.Emu");
 
     g_session.running.store(true, std::memory_order_release);
-    g_session.emu_thread = std::thread([&system, log_str] {
-        pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
-        pthread_setname_np("AzaharMetal.Emu");
-
-        auto log_emu = [&](const std::string& line) {
-            if (log_str.empty()) return;
-            if (FILE* f = std::fopen(log_str.c_str(), "a")) {
-                std::fprintf(f, "[rb-metal-emu] %s\n", line.c_str());
-                std::fflush(f);
-                std::fclose(f);
-            }
-        };
-
-        try {
-            std::atomic_bool stop_load{false};
-            system.GPU().Renderer().Rasterizer()->LoadDefaultDiskResources(stop_load, {});
-
-            while (!g_session.stop_requested.load(std::memory_order_acquire)) {
-                if (g_session.paused.load(std::memory_order_acquire)) {
-                    if (auto* renderer = g_session.ActiveMetalRenderer()) {
-                        renderer->SavePipelineCache();
-                    }
-                    std::unique_lock plock{g_session.pause_mutex};
-                    g_session.pause_cv.wait(plock, [] {
-                        return !g_session.paused.load(std::memory_order_acquire) ||
-                               g_session.stop_requested.load(std::memory_order_acquire);
-                    });
-                    continue;
-                }
-
-                const auto status = system.RunLoop();
-                if (!g_session.first_frame_sent.load(std::memory_order_relaxed)) {
-                    if (system.GPU().Renderer().GetCurrentFrame() > 0) {
-                        if (!g_session.first_frame_sent.exchange(true, std::memory_order_acq_rel)) {
-                            log_emu("firstFrame rendered cpu_blocks=" +
-                                    std::to_string(MetalJitAllocator::CpuBlocksLive()) +
-                                    " cpu_flushes=" +
-                                    std::to_string(MetalJitAllocator::CpuFlushes()) +
-                                    " shader_blocks=" +
-                                    std::to_string(MetalJitAllocator::ShaderBlocksAllocated()) +
-                                    " shader_flushes=" +
-                                    std::to_string(MetalJitAllocator::ShaderFlushes()));
-                            g_session.EmitEvent("firstFrame", "metal-native");
-                        }
-                    }
-                }
-
-                if (status == Core::System::ResultStatus::ShutdownRequested) {
-                    break;
-                }
-                if (status != Core::System::ResultStatus::Success) {
-                    const std::string msg =
-                        "RunLoop error " + std::to_string(static_cast<uint32_t>(status));
-                    log_emu(msg);
-                    g_session.EmitEvent("error", msg.c_str());
-                    break;
-                }
-            }
-        } catch (const std::exception& e) {
-            const std::string msg = std::string("emu_thread exception: ") + e.what();
-            log_emu(msg);
-            g_session.EmitEvent("error", msg.c_str());
-        } catch (...) {
-            log_emu("emu_thread unknown exception");
-            g_session.EmitEvent("error", "emu_thread unknown exception");
-        }
-
-        system.Shutdown();
+    // Use an explicit 8 MiB pthread stack (matching ARMSX2Core & S2Arm on iOS): Darwin's default
+    // std::thread secondary stack is only 512 KiB, which overflows inside Dynarmic + PICA + Apple
+    // Metal's LLVM/AGX shader/PSO compiler on complex 3D frames!
+    constexpr std::size_t kEmuThreadStackBytes = 8u * 1024u * 1024u;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, kEmuThreadStackBytes);
+    const int create_rc =
+        pthread_create(&g_session.emu_pthread, &attr, &AzaharMetalEmuThreadEntry, &system);
+    pthread_attr_destroy(&attr);
+    if (create_rc != 0) {
         g_session.running.store(false, std::memory_order_release);
-        g_session.EmitEvent("stopped", "clean");
-    });
+        const std::string msg =
+            "pthread_create(AzaharMetal.Emu) failed with rc=" + std::to_string(create_rc);
+        append_boot_log(msg);
+        WriteError(error, capacity, msg);
+        {
+            std::unique_lock rlk{g_session.renderer_mutex};
+            g_session.renderer_ready.store(false, std::memory_order_release);
+            system.Shutdown();
+        }
+        g_session.SetMainWindow(nullptr);
+        MetalJitAllocator::Shutdown();
+        return -6;
+    }
+    g_session.emu_thread_active = true;
 
     return 0;
 }
@@ -1109,14 +1240,27 @@ int Core_Boot(const char* rom_path, const NeoAzaharMetalConfig* cfg, char* error
 void Core_SetPaused(int paused) {
     const bool p = (paused != 0);
     g_session.paused.store(p, std::memory_order_release);
+    g_session.AppendSessionLog("rb-metal-emu",
+                               p ? "lifecycle=pause_requested" : "lifecycle=resume_requested");
     {
-        std::scoped_lock lock{g_session.pause_mutex};
+        std::unique_lock lock{g_session.pause_mutex};
         g_session.pause_cv.notify_all();
+        // When pausing (e.g. UIApplicationWillResignActive / DidEnterBackground), wait briefly
+        // for AzaharMetal.Emu to finish its current frame and drain Metal GPU command buffers.
+        if (p && g_session.running.load(std::memory_order_acquire) &&
+            std::this_thread::get_id() != g_session.emu_thread_id) {
+            g_session.pause_cv.wait_for(lock, std::chrono::milliseconds(250), [] {
+                return g_session.emu_paused_ack.load(std::memory_order_acquire) ||
+                       !g_session.running.load(std::memory_order_acquire) ||
+                       g_session.stop_requested.load(std::memory_order_acquire);
+            });
+        }
     }
     g_session.EmitEvent(p ? "paused" : "resumed", "");
 }
 
 void Core_RequestStop(void) {
+    g_session.AppendSessionLog("rb-metal-emu", "lifecycle=request_stop");
     g_session.stop_requested.store(true, std::memory_order_release);
     g_session.paused.store(false, std::memory_order_release);
     {
@@ -1131,13 +1275,18 @@ void Core_RequestStop(void) {
 int Core_Shutdown(uint32_t, char*, size_t) {
     Core_RequestStop();
     std::scoped_lock lock{g_session.lifecycle_mutex};
-    if (g_session.emu_thread.joinable()) {
-        g_session.emu_thread.join();
+    if (g_session.emu_thread_active) {
+        pthread_join(g_session.emu_pthread, nullptr);
+        g_session.emu_thread_active = false;
     }
-    if (Core::System::GetInstance().IsPoweredOn()) {
-        Core::System::GetInstance().Shutdown();
+    {
+        std::unique_lock rlk{g_session.renderer_mutex};
+        g_session.renderer_ready.store(false, std::memory_order_release);
+        if (Core::System::GetInstance().IsPoweredOn()) {
+            Core::System::GetInstance().Shutdown();
+        }
     }
-    g_session.main_window.reset();
+    g_session.SetMainWindow(nullptr);
     g_session.secondary_window.reset();
     g_session.dynarmic_active.store(false, std::memory_order_release);
     g_session.fastinterp_active.store(false, std::memory_order_release);
@@ -1145,6 +1294,7 @@ int Core_Shutdown(uint32_t, char*, size_t) {
     // All ARM_Dynarmic and JitShader oaknut::CodeBlock instances are now destroyed;
     // release the 2-region allocator cleanly so the host can unmap & re-prepare the arena.
     MetalJitAllocator::Shutdown();
+    g_session.AppendSessionLog("rb-metal-emu", "lifecycle=shutdown_done");
     return 0;
 }
 
@@ -1206,11 +1356,12 @@ void Core_SetTouch(float norm_x, float norm_y, int pressed) {
 }
 
 void Core_SetTouchViewPoint(float view_x, float view_y, float view_w, float view_h, int pressed) {
-    if (!pressed || !g_session.main_window || view_w <= 0.0f || view_h <= 0.0f) {
+    auto win = g_session.MainWindowSnapshot();
+    if (!pressed || !win || view_w <= 0.0f || view_h <= 0.0f) {
         g_input.touch_pressed.store(false, std::memory_order_relaxed);
         return;
     }
-    const auto layout = g_session.main_window->CurrentLayout();
+    const auto layout = win->CurrentLayout();
     if (!layout.bottom_screen_enabled || layout.width == 0 || layout.height == 0) {
         g_input.touch_pressed.store(false, std::memory_order_relaxed);
         return;
@@ -1245,8 +1396,8 @@ void Core_SetResolutionScale(uint32_t scale) {
 
 void Core_SetLayoutMode(uint32_t layout_mode, uint8_t swap_screens) {
     Settings::values.swap_screen.SetValue(swap_screens != 0);
-    if (g_session.main_window) {
-        g_session.main_window->SetLayoutMode(layout_mode, swap_screens != 0);
+    if (auto win = g_session.MainWindowSnapshot()) {
+        win->SetLayoutMode(layout_mode, swap_screens != 0);
     }
 }
 
@@ -1255,9 +1406,20 @@ void Core_SetFrameLimit(uint32_t pct) {
 }
 
 void Core_HandleMemoryWarning(void) {
-    if (auto* renderer = g_session.ActiveMetalRenderer()) {
-        renderer->HandleMemoryWarning();
+    // UIApplicationDidReceiveMemoryWarningNotification runs on the UIKit main thread.
+    // NEVER call res_cache.ClearAll() or scheduler.Finish() directly here while AzaharMetal.Emu
+    // is mid-draw (fatal data race / use-after-free). Record footprint and defer trim to emu_thread.
+    double ram_mb = 0.0;
+    task_vm_info_data_t vm_info{};
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&vm_info),
+                  &count) == KERN_SUCCESS) {
+        ram_mb = static_cast<double>(vm_info.phys_footprint) / (1024.0 * 1024.0);
     }
+    char buf[128] = {0};
+    std::snprintf(buf, sizeof(buf), "memory_warning_received ram=%.1fMB deferred_to_emu=1", ram_mb);
+    g_session.AppendSessionLog("rb-metal", buf);
+    g_session.memory_warning_pending.store(true, std::memory_order_release);
 }
 
 int Core_GetStats(NeoAzaharMetalStats* out) {
@@ -1283,7 +1445,12 @@ int Core_GetStats(NeoAzaharMetalStats* out) {
     if (n3ds) flags |= NEO_N3DS_STAT_NEW_3DS;
     if (acc_mul) flags |= NEO_N3DS_STAT_SHADERS_ACCURATE_MUL;
 
-    auto* renderer = g_session.ActiveMetalRenderer();
+    // Hold shared renderer_mutex across ActiveMetalRenderer() + LatestPerfSnapshot() so the
+    // UIKit HUD timer can never dereference RendererMetal while AzaharMetal.Emu calls Shutdown().
+    std::shared_lock rlk{g_session.renderer_mutex};
+    auto* renderer = g_session.renderer_ready.load(std::memory_order_acquire)
+                         ? g_session.ActiveMetalRenderer()
+                         : nullptr;
     if (!renderer) {
         out->resolution_scale = g_session.active_scale;
         out->native_fps = 0.0;
@@ -1351,7 +1518,7 @@ const NeoAzaharMetalAPI g_api = {
     sizeof(NeoAzaharMetalAPI),
     NEO_AZAHAR_METAL_ABI_VERSION,
     NEO_AZAHAR_METAL_SOURCE_REVISION,
-    "Azahar-Metal-2127.0-rc6",
+    "Azahar-Metal-2127.0-rc7",
     &Core_CreateRenderView,
     &Core_ReleaseRenderView,
     &Core_SetExternalLayer,

@@ -360,7 +360,13 @@ void TextureRuntime::Finish() {
 
 void TextureRuntime::RetireTexture(id<MTLTexture> tex) {
     if (!tex) return;
-    retired_textures.push_back(RetiredTexture{scheduler.CurrentTick(), tex});
+    // Tag with CurrentTick() only when an uncommitted command buffer is open (it may reference
+    // `tex`, or a kept-open PresentWithoutEndingPass may precede it on the serial queue). When
+    // idle, only ticks <= LastSubmittedTick() can reference `tex`, so ClearAll/HandleMemoryWarning
+    // reclaims retired textures immediately instead of stranding them on an unsubmitted tick!
+    const u64 retire_tick = scheduler.HasActiveCommandBuffer() ? scheduler.CurrentTick()
+                                                               : scheduler.LastSubmittedTick();
+    retired_textures.push_back(RetiredTexture{retire_tick, tex});
 }
 
 void TextureRuntime::ReleaseRetired() {
@@ -1111,10 +1117,13 @@ void Surface::Download(const VideoCore::BufferTextureCopy& download,
 
     const bool patch_virtual_stencil = (pixel_format == PixelFormat::D24S8) && stencil_virtual;
     const u8 virtual_stencil_val = stencil_value;
+    bool encoded = false;
     SCOPE_EXIT({
-        scheduler.Finish();
+        if (encoded) {
+            scheduler.FlushAndWait();
+        }
         runtime.download_buffer.Commit(staging.size);
-        if (patch_virtual_stencil) {
+        if (encoded && patch_virtual_stencil) {
             // metal_depth_to_buffer_comp packs s | (d24 << 8) (little-endian byte 0 = stencil).
             u8* dst = staging.mapped.data();
             const std::size_t words = staging.mapped.size() / sizeof(u32);
@@ -1133,9 +1142,9 @@ void Surface::Download(const VideoCore::BufferTextureCopy& download,
             download.texture_rect.right == width && download.texture_rect.top == height) {
             runtime.LearnD24S8Readback(addr, true);
         }
-        runtime.blit_helper.DepthToBuffer(*this, runtime.download_buffer.Handle(),
-                                          download.buffer_offset, download,
-                                          /*skip_stencil_materialize=*/patch_virtual_stencil);
+        encoded = runtime.blit_helper.DepthToBuffer(
+            *this, runtime.download_buffer.Handle(), download.buffer_offset, download,
+            /*skip_stencil_materialize=*/patch_virtual_stencil);
         return;
     }
 
@@ -1181,6 +1190,7 @@ void Surface::Download(const VideoCore::BufferTextureCopy& download,
      destinationBytesPerImage:dst_row_pixels * rh * bpp];
         [blit endEncoding];
         scheduler.NoteNonPassCommand();
+        encoded = true;
     }
 }
 

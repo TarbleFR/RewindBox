@@ -4,6 +4,8 @@
 #pragma once
 
 #include <array>
+#include <functional>
+#include <mutex>
 #include <string>
 
 #include "video_core/custom_textures/custom_format.h"
@@ -49,6 +51,22 @@ public:
 
     LiveMetrics& Metrics() const noexcept { return metrics; }
 
+    using DiagnosticCallback = std::function<void(const char*, const std::string&)>;
+    void SetDiagnosticCallback(DiagnosticCallback cb) const {
+        std::scoped_lock lock{diag_mutex};
+        diag_callback = std::move(cb);
+    }
+    void EmitDiagnostic(const char* tag, const std::string& message) const {
+        DiagnosticCallback cb;
+        {
+            std::scoped_lock lock{diag_mutex};
+            cb = diag_callback;
+        }
+        if (cb) {
+            cb(tag, message);
+        }
+    }
+
 private:
     void InitFormatTable();
     void LoadDefaultShaderLibrary();
@@ -77,6 +95,8 @@ private:
     std::array<FormatTraits, VideoCore::PIXEL_FORMAT_COUNT> format_table{};
     std::array<FormatTraits, 16> custom_format_table{};
     mutable LiveMetrics metrics{};
+    mutable std::mutex diag_mutex;
+    mutable DiagnosticCallback diag_callback;
 };
 
 static_assert(sizeof(Instance) < 4096, "Metal::Instance size unexpectedly large");

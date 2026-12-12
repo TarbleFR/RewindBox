@@ -81,7 +81,7 @@ private:
     void SyncTextureUnits(const Framebuffer* framebuffer, u8 used_tex_mask);
     void UploadUniforms(bool accelerate_draw);
     bool Draw(bool accelerate, bool is_indexed);
-    void SetupVertexArray();
+    bool SetupVertexArray();
     void SetupFixedAttribs();
     bool SetupVertexShader();
     void MakeSoftwareVertexLayout();

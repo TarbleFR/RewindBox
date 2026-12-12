@@ -344,7 +344,7 @@ public:
             if (write_frag_depth) {
                 if (is_wbuf) {
                     out += "    float z_over_w = -in.position.z;\n"
-                           "    float depth = (z_over_w * fs.depth_scale + fs.depth_offset) * in.position.w;\n";
+                           "    float depth = (z_over_w * fs.depth_scale + fs.depth_offset) / in.position.w;\n";
                 } else {
                     out += "    float depth = (-in.position.z) * fs.depth_scale + fs.depth_offset;\n";
                 }
@@ -366,7 +366,7 @@ public:
         if (needs_depth_var) {
             if (is_wbuf) {
                 out += "    float z_over_w = -in.position.z;\n"
-                       "    float depth = (z_over_w * fs.depth_scale + fs.depth_offset) * in.position.w;\n";
+                       "    float depth = (z_over_w * fs.depth_scale + fs.depth_offset) / in.position.w;\n";
             } else if (is_shadow || write_frag_depth) {
                 out += "    float depth = (-in.position.z) * fs.depth_scale + fs.depth_offset;\n";
             } else {

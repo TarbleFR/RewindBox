@@ -6,6 +6,8 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <fstream>
+#include <pthread.h>
 #include <fmt/format.h>
 
 #include "common/logging/log.h"
@@ -37,6 +39,16 @@ u64 HashBytes(const void* data, std::size_t size, u64 seed = 1469598103934665603
         h *= 1099511628211ULL;
     }
     return h;
+}
+
+void EnsureWorkerUtilityQoS() noexcept {
+    thread_local bool qos_applied = false;
+    if (!qos_applied) {
+        // Keep background PSO pre-warming, async shader builds, and binary archive serialization
+        // on Apple Silicon efficiency cores so they never contend with AzaharMetal.Emu P-cores.
+        pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
+        qos_applied = true;
+    }
 }
 
 void CanonicalizePipelineState(StaticPipelineInfo& st) noexcept {
@@ -79,12 +91,176 @@ void CanonicalizePipelineState(StaticPipelineInfo& st) noexcept {
     }
 }
 
+constexpr u32 kManifestMagic = 0x504D4252u; // "RBMP"
+constexpr u32 kManifestVersion = 4u;
+constexpr u32 kMaxManifestVs = 4096u;
+constexpr u32 kMaxManifestFs = 8192u;
+constexpr u32 kMaxManifestPso = 16384u;
+constexpr u32 kMaxManifestMslBytes = 512u * 1024u;
+
+template <typename T>
+void WritePod(std::ofstream& out, const T& value) {
+    out.write(reinterpret_cast<const char*>(&value), sizeof(T));
+}
+
+template <typename T>
+bool ReadPod(std::ifstream& in, T& value) {
+    return static_cast<bool>(in.read(reinterpret_cast<char*>(&value), sizeof(T)));
+}
+
+void WriteString(std::ofstream& out, const std::string& s) {
+    const u32 len = static_cast<u32>(s.size());
+    WritePod(out, len);
+    if (len > 0) {
+        out.write(s.data(), len);
+    }
+}
+
+bool ReadString(std::ifstream& in, std::string& s, u32 max_len) {
+    u32 len = 0;
+    if (!ReadPod(in, len) || len > max_len) {
+        return false;
+    }
+    s.resize(len);
+    if (len > 0 && !in.read(s.data(), len)) {
+        return false;
+    }
+    return true;
+}
+
 } // namespace
+
+// ============================================================================
+// MetalWorkerPool (4 MiB iOS pthread stack + QOS_CLASS_UTILITY + exception isolation)
+// ============================================================================
+
+MetalWorkerPool::MetalWorkerPool(std::size_t num_workers, std::string name,
+                                 std::size_t stack_bytes)
+    : pool_name{std::move(name)} {
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    if (stack_bytes >= 64u * 1024u) {
+        pthread_attr_setstacksize(&attr, stack_bytes);
+    }
+    threads.reserve(num_workers);
+    for (std::size_t i = 0; i < num_workers; ++i) {
+        pthread_t tid{};
+        int rc = pthread_create(&tid, &attr, &MetalWorkerPool::WorkerEntry, this);
+        if (rc != 0) {
+            rc = pthread_create(&tid, nullptr, &MetalWorkerPool::WorkerEntry, this);
+        }
+        if (rc == 0) {
+            threads.push_back(tid);
+        } else {
+            LOG_ERROR(Render, "MetalWorkerPool '{}': pthread_create failed ({})", pool_name, rc);
+        }
+    }
+    pthread_attr_destroy(&attr);
+}
+
+MetalWorkerPool::~MetalWorkerPool() {
+    {
+        std::scoped_lock lk{queue_mutex};
+        stop = true;
+    }
+    work_cv.notify_all();
+    for (pthread_t tid : threads) {
+        pthread_join(tid, nullptr);
+    }
+    threads.clear();
+}
+
+void MetalWorkerPool::QueueWork(std::function<void()> task) {
+    if (!task) return;
+    if (threads.empty()) {
+        @autoreleasepool {
+            @try {
+                try {
+                    task();
+                } catch (const std::exception& e) {
+                    LOG_ERROR(Render, "MetalWorkerPool '{}' inline C++ exception: {}", pool_name,
+                              e.what());
+                } catch (...) {
+                    LOG_ERROR(Render, "MetalWorkerPool '{}' inline unknown exception", pool_name);
+                }
+            } @catch (NSException* ex) {
+                LOG_ERROR(Render, "MetalWorkerPool '{}' inline NSException {}: {}", pool_name,
+                          ex.name ? ex.name.UTF8String : "unknown",
+                          ex.reason ? ex.reason.UTF8String : "unknown");
+            }
+        }
+        return;
+    }
+    {
+        std::scoped_lock lk{queue_mutex};
+        if (stop) return;
+        queue.push_back(std::move(task));
+    }
+    work_cv.notify_one();
+}
+
+void MetalWorkerPool::WaitForRequests() {
+    std::unique_lock lk{queue_mutex};
+    idle_cv.wait(lk, [this] { return queue.empty() && active_tasks == 0; });
+}
+
+void* MetalWorkerPool::WorkerEntry(void* arg) {
+    static_cast<MetalWorkerPool*>(arg)->WorkerLoop();
+    return nullptr;
+}
+
+void MetalWorkerPool::WorkerLoop() {
+    pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
+    if (!pool_name.empty()) {
+        pthread_setname_np(pool_name.c_str());
+    }
+    for (;;) {
+        std::function<void()> task;
+        {
+            std::unique_lock lk{queue_mutex};
+            work_cv.wait(lk, [this] { return stop || !queue.empty(); });
+            if (queue.empty() && stop) {
+                break;
+            }
+            task = std::move(queue.front());
+            queue.pop_front();
+            ++active_tasks;
+        }
+        @autoreleasepool {
+            @try {
+                try {
+                    if (task) {
+                        task();
+                    }
+                } catch (const std::exception& e) {
+                    LOG_ERROR(Render, "MetalWorkerPool '{}' C++ exception: {}", pool_name,
+                              e.what());
+                } catch (...) {
+                    LOG_ERROR(Render, "MetalWorkerPool '{}' unknown C++ exception", pool_name);
+                }
+            } @catch (NSException* ex) {
+                LOG_ERROR(Render, "MetalWorkerPool '{}' NSException {}: {}", pool_name,
+                          ex.name ? ex.name.UTF8String : "unknown",
+                          ex.reason ? ex.reason.UTF8String : "unknown");
+            }
+            // Release captured ObjC ARC objects before signaling idle to WaitForRequests().
+            task = {};
+        }
+        {
+            std::scoped_lock lk{queue_mutex};
+            --active_tasks;
+            if (queue.empty() && active_tasks == 0) {
+                idle_cv.notify_all();
+            }
+        }
+    }
+}
 
 PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
                              RenderManager& renderpass_cache_)
     : instance{instance_}, scheduler{scheduler_}, renderpass_cache{renderpass_cache_},
-      archive_worker{1, "AzaharMetal.Archive"}, workers{3, "AzaharMetal.PSO"} {
+      archive_worker{1, "AzaharMetal.Archive", 4u * 1024u * 1024u},
+      workers{3, "AzaharMetal.PSO", 4u * 1024u * 1024u} {
     profile.has_separable_shaders = false;
     profile.has_clip_planes = true;
     profile.has_geometry_shader = false;
@@ -110,12 +286,14 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
 }
 
 PipelineCache::~PipelineCache() {
+    stop_prewarm.store(true, std::memory_order_release);
     workers.WaitForRequests();
     SaveBinaryArchive();
     ClearMemoryCaches();
     @autoreleasepool {
         std::unique_lock lk{archive_mutex};
         binary_archive = nil;
+        delta_archive = nil;
         trivial_vs_fn = nil;
         fallback_fs_fn = nil;
         fallback_fs_notex_fn = nil;
@@ -136,11 +314,41 @@ std::string PipelineCache::GetArchivePath() const {
                        static_cast<long>(os_ver.minorVersion));
 }
 
+std::string PipelineCache::GetDeltaArchivePath() const {
+    const std::string arch = GetArchivePath();
+    if (arch.empty()) {
+        return {};
+    }
+    return arch + ".delta";
+}
+
+std::string PipelineCache::GetManifestPath() const {
+    const std::string arch = GetArchivePath();
+    if (arch.empty()) {
+        return {};
+    }
+    return arch + ".psomanifest";
+}
+
+NSArray<id<MTLBinaryArchive>>* PipelineCache::ActiveBinaryArchivesLocked() const {
+    if (binary_archive && delta_archive) {
+        return @[ binary_archive, delta_archive ];
+    }
+    if (binary_archive) {
+        return @[ binary_archive ];
+    }
+    if (delta_archive) {
+        return @[ delta_archive ];
+    }
+    return nil;
+}
+
 void PipelineCache::OpenBinaryArchive() {
     if (!instance.SupportsBinaryArchives()) return;
     const std::string path = GetArchivePath();
     if (path.empty()) return;
 
+    stop_prewarm.store(false, std::memory_order_release);
     archive_worker.WaitForRequests();
     std::unique_lock lk{archive_mutex};
     @autoreleasepool {
@@ -150,27 +358,405 @@ void PipelineCache::OpenBinaryArchive() {
         std::error_code ec;
         std::filesystem::create_directories(cache_dir, ec);
 
+        delta_archive = nil;
+        loaded_archive_bytes = 0;
+
         MTLBinaryArchiveDescriptor* desc = [[MTLBinaryArchiveDescriptor alloc] init];
         NSString* nsPath = [NSString stringWithUTF8String:path.c_str()];
-        if ([[NSFileManager defaultManager] fileExistsAtPath:nsPath]) {
+        const bool had_file = [[NSFileManager defaultManager] fileExistsAtPath:nsPath];
+        if (had_file) {
             desc.url = [NSURL fileURLWithPath:nsPath];
         }
         NSError* err = nil;
-        binary_archive = [dev newBinaryArchiveWithDescriptor:desc error:&err];
-        if (!binary_archive && desc.url != nil) {
-            // Archive may be from an older iOS/Metal driver version; recreate cleanly
+        @try {
+            binary_archive = [dev newBinaryArchiveWithDescriptor:desc error:&err];
+        } @catch (NSException* ex) {
+            binary_archive = nil;
+            instance.EmitDiagnostic(
+                "rb-metal",
+                std::string("metal_nsexception op=open_archive name=") +
+                    (ex.name ? ex.name.UTF8String : "unknown") + " reason=" +
+                    (ex.reason ? ex.reason.UTF8String : "unknown"));
+        }
+        if (binary_archive && had_file) {
+            const auto sz = std::filesystem::file_size(path, ec);
+            if (!ec) {
+                loaded_archive_bytes = static_cast<u64>(sz);
+            }
+        } else if (!binary_archive && desc.url != nil) {
+            const char* err_desc = err ? err.localizedDescription.UTF8String : "unknown";
+            LOG_WARNING(Render, "Metal: failed opening MTLBinaryArchive {}: {}", path, err_desc);
+            instance.EmitDiagnostic("rb-metal",
+                                    std::string("binary_archive open_failed err=") + err_desc);
+            // Archive may be from an older iOS/Metal driver version; start fresh in memory.
             desc.url = nil;
             err = nil;
-            binary_archive = [dev newBinaryArchiveWithDescriptor:desc error:&err];
+            @try {
+                binary_archive = [dev newBinaryArchiveWithDescriptor:desc error:&err];
+            } @catch (NSException*) {
+                binary_archive = nil;
+            }
         }
+
+        // Load optional preserved delta archive (created if a prior serializeToURL shrank the base
+        // archive instead of appending to it) so both base & delta PSOs stay warm!
+        const std::string delta_path = GetDeltaArchivePath();
+        if (!delta_path.empty()) {
+            NSString* nsDelta = [NSString stringWithUTF8String:delta_path.c_str()];
+            if ([[NSFileManager defaultManager] fileExistsAtPath:nsDelta]) {
+                MTLBinaryArchiveDescriptor* ddesc = [[MTLBinaryArchiveDescriptor alloc] init];
+                ddesc.url = [NSURL fileURLWithPath:nsDelta];
+                NSError* derr = nil;
+                delta_archive = [dev newBinaryArchiveWithDescriptor:ddesc error:&derr];
+                if (!delta_archive && derr) {
+                    instance.EmitDiagnostic(
+                        "rb-metal",
+                        std::string("binary_archive delta_open_failed err=") +
+                            (derr.localizedDescription ? derr.localizedDescription.UTF8String
+                                                       : "unknown"));
+                }
+            }
+        }
+
         archive_dirty.store(false, std::memory_order_release);
+        manifest_dirty.store(false, std::memory_order_release);
         archive_dirty_count.store(0, std::memory_order_release);
         last_observed_dirty_count = 0;
         last_saved_dirty_count = 0;
         frames_since_archive_add = 0;
         if (binary_archive) {
-            LOG_INFO(Render, "Metal: MTLBinaryArchive ready at {}", path);
+            LOG_INFO(Render, "Metal: MTLBinaryArchive ready at {} (bytes={}, delta={})", path,
+                     loaded_archive_bytes, delta_archive != nil);
         }
+    }
+}
+
+void PipelineCache::PrewarmFromManifest() {
+    const std::string path = GetManifestPath();
+    if (path.empty()) return;
+
+    std::ifstream in(path, std::ios::binary);
+    if (!in.is_open()) return;
+
+    u32 magic = 0;
+    u32 version = 0;
+    u32 vs_count = 0;
+    u32 fs_count = 0;
+    u32 pso_count = 0;
+    if (!ReadPod(in, magic) || !ReadPod(in, version) || magic != kManifestMagic ||
+        version != kManifestVersion || !ReadPod(in, vs_count) || !ReadPod(in, fs_count) ||
+        !ReadPod(in, pso_count) || vs_count > kMaxManifestVs || fs_count > kMaxManifestFs ||
+        pso_count > kMaxManifestPso) {
+        return;
+    }
+
+    std::vector<ManifestVsRecord> loaded_vs;
+    loaded_vs.reserve(vs_count);
+    for (u32 i = 0; i < vs_count; ++i) {
+        ManifestVsRecord r{};
+        u8 sanitize = 1;
+        if (!ReadPod(in, r.hash) || !ReadPod(in, sanitize) ||
+            !ReadString(in, r.msl_source, kMaxManifestMslBytes)) {
+            return;
+        }
+        r.sanitize_mul = (sanitize != 0);
+        loaded_vs.push_back(std::move(r));
+    }
+
+    std::vector<ManifestFsRecord> loaded_fs;
+    loaded_fs.reserve(fs_count);
+    for (u32 i = 0; i < fs_count; ++i) {
+        ManifestFsRecord r{};
+        u8 flags = 0;
+        if (!ReadPod(in, r.hash) || !ReadPod(in, flags) || !ReadPod(in, r.used_tex_mask) ||
+            !ReadString(in, r.msl_source, kMaxManifestMslBytes)) {
+            return;
+        }
+        r.writes_depth = (flags & 1u) != 0;
+        r.uses_fb_fetch = (flags & 2u) != 0;
+        r.is_shadow = (flags & 4u) != 0;
+        r.alpha_test_never = (flags & 8u) != 0;
+        loaded_fs.push_back(std::move(r));
+    }
+
+    std::vector<ManifestPsoRecord> loaded_psos;
+    loaded_psos.reserve(pso_count);
+    for (u32 i = 0; i < pso_count; ++i) {
+        ManifestPsoRecord r{};
+        u8 logic_op = 0;
+        u8 att_c = 0;
+        u8 att_d = 0;
+        u8 flags = 0;
+        if (!ReadPod(in, r.key) || !ReadPod(in, r.st.blending.blend_enable) ||
+            !ReadPod(in, r.st.blending.color_write_mask) || !ReadPod(in, logic_op) ||
+            !ReadPod(in, r.st.blending.value) || !ReadPod(in, att_c) || !ReadPod(in, att_d) ||
+            !ReadPod(in, r.st.attachments.sample_count) ||
+            !ReadPod(in, r.st.vertex_layout.binding_count) ||
+            !ReadPod(in, r.st.vertex_layout.attribute_count)) {
+            return;
+        }
+        r.st.blending.logic_op = static_cast<Pica::FramebufferRegs::LogicOp>(logic_op);
+        r.st.attachments.color = static_cast<VideoCore::PixelFormat>(att_c);
+        r.st.attachments.depth = static_cast<VideoCore::PixelFormat>(att_d);
+        if (r.st.vertex_layout.binding_count > MAX_VERTEX_BINDINGS ||
+            r.st.vertex_layout.attribute_count > MAX_VERTEX_ATTRIBUTES) {
+            return;
+        }
+        for (u32 b = 0; b < r.st.vertex_layout.binding_count; ++b) {
+            if (!ReadPod(in, r.st.vertex_layout.bindings[b].value)) return;
+        }
+        for (u32 a = 0; a < r.st.vertex_layout.attribute_count; ++a) {
+            if (!ReadPod(in, r.st.vertex_layout.attributes[a].value)) return;
+        }
+        if (!ReadPod(in, r.st.vs_hash) || !ReadPod(in, r.st.fs_hash) || !ReadPod(in, flags) ||
+            !ReadPod(in, r.color_fmt) || !ReadPod(in, r.depth_fmt) ||
+            !ReadPod(in, r.stencil_fmt)) {
+            return;
+        }
+        r.st.is_trivial_vs = (flags & 1u) != 0;
+        r.st.is_shadow_rendering = (flags & 2u) != 0;
+        loaded_psos.push_back(std::move(r));
+    }
+
+    // Record loaded manifest entries so future saves remain a strict superset.
+    {
+        std::scoped_lock mlk{manifest_mutex};
+        for (const auto& r : loaded_vs) {
+            manifest_vs.try_emplace(r.hash, r);
+        }
+        for (const auto& r : loaded_fs) {
+            manifest_fs.try_emplace(r.hash, r);
+        }
+        for (const auto& r : loaded_psos) {
+            manifest_psos.try_emplace(r.key, r);
+        }
+    }
+
+    // Populate caches and schedule non-blocking parallel pre-warm on background workers while
+    // the emulated ARM11 CPU boots (~1-2s window with 0 draws before title screen).
+    std::vector<std::shared_ptr<CompiledFunctionEntry>> vs_entries;
+    std::vector<std::shared_ptr<CompiledFunctionEntry>> fs_entries;
+    struct PsoPrewarmJob {
+        ManifestPsoRecord rec;
+        std::shared_ptr<CompiledPipelineEntry> pso_entry;
+        std::shared_ptr<CompiledFunctionEntry> vs_ref;
+        std::shared_ptr<CompiledFunctionEntry> fs_ref;
+    };
+    std::vector<PsoPrewarmJob> pso_jobs;
+
+    {
+        std::scoped_lock lk{mutex};
+        vs_entries.reserve(loaded_vs.size());
+        for (auto& r : loaded_vs) {
+            if (vs_cache.find(r.hash) != vs_cache.end()) continue;
+            auto entry = std::make_shared<CompiledFunctionEntry>();
+            entry->sanitize_mul = r.sanitize_mul;
+            entry->msl_source = std::move(r.msl_source);
+            vs_cache.emplace(r.hash, entry);
+            vs_entries.push_back(std::move(entry));
+        }
+
+        fs_entries.reserve(loaded_fs.size());
+        for (auto& r : loaded_fs) {
+            if (fs_cache.find(r.hash) != fs_cache.end()) continue;
+            auto entry = std::make_shared<CompiledFunctionEntry>();
+            entry->writes_depth = r.writes_depth;
+            entry->uses_fb_fetch = r.uses_fb_fetch;
+            entry->is_shadow = r.is_shadow;
+            entry->alpha_test_never = r.alpha_test_never;
+            entry->used_tex_mask = r.used_tex_mask;
+            entry->msl_source = std::move(r.msl_source);
+            fs_cache.emplace(r.hash, entry);
+            fs_entries.push_back(std::move(entry));
+        }
+
+        pso_jobs.reserve(loaded_psos.size());
+        for (auto& r : loaded_psos) {
+            if (pso_cache.find(r.key) != pso_cache.end()) continue;
+            std::shared_ptr<CompiledFunctionEntry> vs_ref;
+            if (!r.st.is_trivial_vs) {
+                auto vit = vs_cache.find(r.st.vs_hash);
+                if (vit == vs_cache.end()) continue;
+                vs_ref = vit->second;
+            }
+            auto fit = fs_cache.find(r.st.fs_hash);
+            if (fit == fs_cache.end()) continue;
+            auto pso_entry = std::make_shared<CompiledPipelineEntry>();
+            pso_cache.emplace(r.key, pso_entry);
+            pso_jobs.push_back(PsoPrewarmJob{
+                .rec = r,
+                .pso_entry = std::move(pso_entry),
+                .vs_ref = std::move(vs_ref),
+                .fs_ref = fit->second,
+            });
+        }
+    }
+
+    for (auto& vs_e : vs_entries) {
+        workers.QueueWork([this, entry = std::move(vs_e)]() {
+            EnsureWorkerUtilityQoS();
+            if (stop_prewarm.load(std::memory_order_acquire)) return;
+            EnsureVertexCompiled(entry);
+        });
+    }
+    for (auto& fs_e : fs_entries) {
+        workers.QueueWork([this, entry = std::move(fs_e)]() {
+            EnsureWorkerUtilityQoS();
+            if (stop_prewarm.load(std::memory_order_acquire)) return;
+            EnsureFragmentCompiled(entry);
+        });
+    }
+    for (auto& job : pso_jobs) {
+        workers.QueueWork([this, job = std::move(job)]() {
+            EnsureWorkerUtilityQoS();
+            if (stop_prewarm.load(std::memory_order_acquire)) return;
+            bool expected = false;
+            if (!job.pso_entry->started.compare_exchange_strong(expected, true,
+                                                                std::memory_order_acq_rel)) {
+                return;
+            }
+            auto abort_prewarm = [&]() {
+                job.pso_entry->failed.store(true, std::memory_order_release);
+                {
+                    std::scoped_lock lk{job.pso_entry->build_mutex};
+                    job.pso_entry->ready.store(true, std::memory_order_release);
+                }
+                job.pso_entry->build_cv.notify_all();
+            };
+            if (job.vs_ref) {
+                EnsureVertexCompiled(job.vs_ref);
+            }
+            if (stop_prewarm.load(std::memory_order_acquire)) {
+                abort_prewarm();
+                return;
+            }
+            if (job.fs_ref) {
+                EnsureFragmentCompiled(job.fs_ref);
+            }
+            if (stop_prewarm.load(std::memory_order_acquire)) {
+                abort_prewarm();
+                return;
+            }
+
+            id<MTLFunction> vs_fn = job.rec.st.is_trivial_vs
+                                        ? trivial_vs_fn
+                                        : (job.vs_ref ? job.vs_ref->function : nil);
+            id<MTLFunction> fs_fn = job.fs_ref ? job.fs_ref->function : nil;
+            id<MTLRenderPipelineState> built = BuildRenderPipelineSync(
+                job.rec.st, vs_fn, fs_fn, static_cast<MTLPixelFormat>(job.rec.color_fmt),
+                static_cast<MTLPixelFormat>(job.rec.depth_fmt),
+                static_cast<MTLPixelFormat>(job.rec.stencil_fmt), true, true);
+            if (built) {
+                job.pso_entry->pipeline = built;
+            } else {
+                job.pso_entry->failed.store(true, std::memory_order_release);
+            }
+            {
+                std::scoped_lock lk{job.pso_entry->build_mutex};
+                job.pso_entry->ready.store(true, std::memory_order_release);
+            }
+            job.pso_entry->build_cv.notify_all();
+        });
+    }
+
+    LOG_INFO(Render, "Metal: queued async prewarm of {} VS, {} FS, {} PSOs from {}",
+             vs_entries.size(), fs_entries.size(), pso_jobs.size(), path);
+}
+
+void PipelineCache::SaveManifestNow() {
+    const std::string path = GetManifestPath();
+    if (path.empty()) return;
+
+    std::vector<ManifestVsRecord> vs_snap;
+    std::vector<ManifestFsRecord> fs_snap;
+    std::vector<ManifestPsoRecord> pso_snap;
+    {
+        std::scoped_lock mlk{manifest_mutex};
+        if (manifest_psos.empty() && manifest_vs.empty() && manifest_fs.empty()) {
+            return;
+        }
+        vs_snap.reserve(manifest_vs.size());
+        for (const auto& [_, rec] : manifest_vs) {
+            vs_snap.push_back(rec);
+        }
+        fs_snap.reserve(manifest_fs.size());
+        for (const auto& [_, rec] : manifest_fs) {
+            fs_snap.push_back(rec);
+        }
+        pso_snap.reserve(manifest_psos.size());
+        for (const auto& [_, rec] : manifest_psos) {
+            pso_snap.push_back(rec);
+        }
+    }
+
+    std::error_code ec;
+    std::filesystem::create_directories(cache_dir, ec);
+    const std::string tmp_path = path + ".tmp";
+    {
+        std::ofstream out(tmp_path, std::ios::binary | std::ios::trunc);
+        if (!out.is_open()) return;
+
+        WritePod(out, kManifestMagic);
+        WritePod(out, kManifestVersion);
+        WritePod(out, static_cast<u32>(vs_snap.size()));
+        WritePod(out, static_cast<u32>(fs_snap.size()));
+        WritePod(out, static_cast<u32>(pso_snap.size()));
+
+        for (const auto& r : vs_snap) {
+            WritePod(out, r.hash);
+            const u8 sanitize = r.sanitize_mul ? 1u : 0u;
+            WritePod(out, sanitize);
+            WriteString(out, r.msl_source);
+        }
+        for (const auto& r : fs_snap) {
+            WritePod(out, r.hash);
+            const u8 flags = static_cast<u8>((r.writes_depth ? 1u : 0u) |
+                                             (r.uses_fb_fetch ? 2u : 0u) |
+                                             (r.is_shadow ? 4u : 0u) |
+                                             (r.alpha_test_never ? 8u : 0u));
+            WritePod(out, flags);
+            WritePod(out, r.used_tex_mask);
+            WriteString(out, r.msl_source);
+        }
+        for (const auto& r : pso_snap) {
+            WritePod(out, r.key);
+            WritePod(out, r.st.blending.blend_enable);
+            WritePod(out, r.st.blending.color_write_mask);
+            WritePod(out, static_cast<u8>(r.st.blending.logic_op));
+            WritePod(out, r.st.blending.value);
+            WritePod(out, static_cast<u8>(r.st.attachments.color));
+            WritePod(out, static_cast<u8>(r.st.attachments.depth));
+            WritePod(out, r.st.attachments.sample_count);
+            WritePod(out, r.st.vertex_layout.binding_count);
+            WritePod(out, r.st.vertex_layout.attribute_count);
+            for (u32 b = 0; b < r.st.vertex_layout.binding_count; ++b) {
+                WritePod(out, r.st.vertex_layout.bindings[b].value);
+            }
+            for (u32 a = 0; a < r.st.vertex_layout.attribute_count; ++a) {
+                WritePod(out, r.st.vertex_layout.attributes[a].value);
+            }
+            WritePod(out, r.st.vs_hash);
+            WritePod(out, r.st.fs_hash);
+            const u8 flags = static_cast<u8>((r.st.is_trivial_vs ? 1u : 0u) |
+                                             (r.st.is_shadow_rendering ? 2u : 0u));
+            WritePod(out, flags);
+            WritePod(out, r.color_fmt);
+            WritePod(out, r.depth_fmt);
+            WritePod(out, r.stencil_fmt);
+        }
+        out.flush();
+        if (!out.good()) {
+            out.close();
+            std::filesystem::remove(tmp_path, ec);
+            return;
+        }
+    }
+
+    std::filesystem::rename(tmp_path, path, ec);
+    if (!ec) {
+        manifest_dirty.store(false, std::memory_order_release);
+    } else {
+        std::filesystem::remove(tmp_path, ec);
     }
 }
 
@@ -180,43 +766,116 @@ void PipelineCache::LoadCache(const std::atomic_bool&,
         callback(VideoCore::LoadCallbackStage::Prepare, 0, 1, "MTLBinaryArchive");
     }
     OpenBinaryArchive();
+    PrewarmFromManifest();
     if (callback) {
         callback(VideoCore::LoadCallbackStage::Complete, 1, 1, "MTLBinaryArchive");
     }
 }
 
 void PipelineCache::SaveBinaryArchiveNow() {
-    if (!archive_dirty.load(std::memory_order_acquire)) return;
+    const bool need_archive = archive_dirty.load(std::memory_order_acquire);
+    const bool need_manifest = manifest_dirty.load(std::memory_order_acquire);
+    if (!need_archive && !need_manifest) return;
     const std::string path = GetArchivePath();
     if (path.empty()) return;
 
-    std::unique_lock lk{archive_mutex};
-    if (!binary_archive || !archive_dirty.load(std::memory_order_acquire)) return;
-
-    @autoreleasepool {
-        std::error_code ec;
-        std::filesystem::create_directories(cache_dir, ec);
-        // Atomic write via temporary sibling file + rename so an iOS force-quit or jetsam
-        // mid-serialization can never corrupt the persistent MTLBinaryArchive.
-        const std::string tmp_path = path + ".tmp";
-        NSString* nsTmpPath = [NSString stringWithUTF8String:tmp_path.c_str()];
-        NSURL* tmpUrl = [NSURL fileURLWithPath:nsTmpPath];
-        NSError* err = nil;
-        if ([binary_archive serializeToURL:tmpUrl error:&err]) {
-            std::filesystem::rename(tmp_path, path, ec);
-            if (!ec) {
-                archive_dirty.store(false, std::memory_order_release);
-                LOG_INFO(Render, "Metal: saved MTLBinaryArchive to {}", path);
-            } else {
+    bool saved_archive = false;
+    if (need_archive) {
+        std::unique_lock lk{archive_mutex};
+        if (binary_archive && archive_dirty.load(std::memory_order_acquire)) {
+            @autoreleasepool {
+                id<MTLDevice> dev = instance.GetDevice();
+                std::error_code ec;
+                std::filesystem::create_directories(cache_dir, ec);
+                // Atomic write via temporary sibling file + readability verification + rename so
+                // an iOS force-quit or Metal serialization quirk can never corrupt or shrink the
+                // persistent MTLBinaryArchive on disk.
+                const std::string tmp_path = path + ".tmp";
                 std::filesystem::remove(tmp_path, ec);
-                LOG_WARNING(Render, "Metal: failed renaming binary archive temp file: {}",
-                            ec.message());
+                NSString* nsTmpPath = [NSString stringWithUTF8String:tmp_path.c_str()];
+                NSURL* tmpUrl = [NSURL fileURLWithPath:nsTmpPath];
+                NSError* err = nil;
+                BOOL serialized = NO;
+                @try {
+                    serialized = [binary_archive serializeToURL:tmpUrl error:&err];
+                } @catch (NSException* ex) {
+                    serialized = NO;
+                    instance.EmitDiagnostic(
+                        "rb-metal",
+                        std::string("metal_nsexception op=serialize_archive name=") +
+                            (ex.name ? ex.name.UTF8String : "unknown") + " reason=" +
+                            (ex.reason ? ex.reason.UTF8String : "unknown"));
+                }
+                if (serialized) {
+                    std::error_code sz_ec;
+                    const auto raw_sz = std::filesystem::file_size(tmp_path, sz_ec);
+                    const u64 tmp_size = sz_ec ? 0ULL : static_cast<u64>(raw_sz);
+                    bool verified = (!sz_ec && tmp_size > 0 && dev != nil);
+                    NSError* verifyErr = nil;
+                    if (verified) {
+                        MTLBinaryArchiveDescriptor* vdesc =
+                            [[MTLBinaryArchiveDescriptor alloc] init];
+                        vdesc.url = tmpUrl;
+                        @try {
+                            id<MTLBinaryArchive> probe =
+                                [dev newBinaryArchiveWithDescriptor:vdesc error:&verifyErr];
+                            verified = (probe != nil);
+                        } @catch (NSException*) {
+                            verified = false;
+                        }
+                    }
+                    if (!verified) {
+                        std::filesystem::remove(tmp_path, ec);
+                        const char* vmsg =
+                            verifyErr ? verifyErr.localizedDescription.UTF8String : "empty";
+                        LOG_WARNING(Render, "Metal: binary archive save verification failed: {}",
+                                    vmsg);
+                        instance.EmitDiagnostic(
+                            "rb-metal",
+                            std::string("binary_archive save_verify_failed err=") + vmsg);
+                    } else if (loaded_archive_bytes > 0 && tmp_size < loaded_archive_bytes) {
+                        // Guard against iOS serializeToURL dropping pre-loaded base entries:
+                        // preserve the larger base archive untouched and store the new session
+                        // archive in the companion .delta file (loaded alongside base next launch).
+                        const std::string delta_path = GetDeltaArchivePath();
+                        std::filesystem::rename(tmp_path, delta_path, ec);
+                        if (!ec) {
+                            archive_dirty.store(false, std::memory_order_release);
+                            saved_archive = true;
+                            instance.EmitDiagnostic(
+                                "rb-metal",
+                                "binary_archive preserved_base_saved_delta base_bytes=" +
+                                    std::to_string(loaded_archive_bytes) +
+                                    " delta_bytes=" + std::to_string(tmp_size));
+                        } else {
+                            std::filesystem::remove(tmp_path, ec);
+                        }
+                    } else {
+                        std::filesystem::rename(tmp_path, path, ec);
+                        if (!ec) {
+                            loaded_archive_bytes = tmp_size;
+                            archive_dirty.store(false, std::memory_order_release);
+                            saved_archive = true;
+                            LOG_INFO(Render, "Metal: saved MTLBinaryArchive to {} ({} bytes)",
+                                     path, tmp_size);
+                        } else {
+                            std::filesystem::remove(tmp_path, ec);
+                            LOG_WARNING(Render, "Metal: failed renaming binary archive temp file: {}",
+                                        ec.message());
+                        }
+                    }
+                } else {
+                    std::filesystem::remove(tmp_path, ec);
+                    const char* emsg = err ? err.localizedDescription.UTF8String : "unknown";
+                    LOG_WARNING(Render, "Metal: failed saving binary archive: {}", emsg);
+                    instance.EmitDiagnostic("rb-metal",
+                                            std::string("binary_archive save_failed err=") + emsg);
+                }
             }
-        } else {
-            std::filesystem::remove(tmp_path, ec);
-            LOG_WARNING(Render, "Metal: failed saving binary archive: {}",
-                        err ? err.localizedDescription.UTF8String : "unknown");
         }
+    }
+    if (saved_archive || need_manifest) {
+        SaveManifestNow();
     }
 }
 
@@ -226,19 +885,24 @@ void PipelineCache::SaveBinaryArchive() {
 }
 
 void PipelineCache::SaveBinaryArchiveAsync() {
-    if (!archive_dirty.load(std::memory_order_acquire)) return;
+    if (!archive_dirty.load(std::memory_order_acquire) &&
+        !manifest_dirty.load(std::memory_order_acquire)) {
+        return;
+    }
     bool expected = false;
     if (!archive_save_queued.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
         return;
     }
     archive_worker.QueueWork([this]() {
+        EnsureWorkerUtilityQoS();
         SaveBinaryArchiveNow();
         archive_save_queued.store(false, std::memory_order_release);
     });
 }
 
 void PipelineCache::TickFrame() {
-    if (!archive_dirty.load(std::memory_order_acquire)) {
+    if (!archive_dirty.load(std::memory_order_acquire) &&
+        !manifest_dirty.load(std::memory_order_acquire)) {
         frames_since_archive_add = 0;
         return;
     }
@@ -262,8 +926,15 @@ void PipelineCache::TickFrame() {
 }
 
 void PipelineCache::ClearMemoryCaches() {
+    stop_prewarm.store(true, std::memory_order_release);
     workers.WaitForRequests();
     archive_worker.WaitForRequests();
+    {
+        std::scoped_lock mlk{manifest_mutex};
+        manifest_vs.clear();
+        manifest_fs.clear();
+        manifest_psos.clear();
+    }
     std::scoped_lock lock{mutex};
     @autoreleasepool {
         for (auto& slot : pso_mru) {
@@ -275,6 +946,7 @@ void PipelineCache::ClearMemoryCaches() {
         fallback_pso_cache.clear();
         vs_cache.clear();
         fs_cache.clear();
+        vs_msl_fn_cache.clear();
         depth_stencil_cache.clear();
         current_vs.reset();
         current_fs.reset();
@@ -310,9 +982,88 @@ ExtraVSConfig PipelineCache::CalcExtraConfig(const PicaVSConfig&) const {
     return extra;
 }
 
+void PipelineCache::EnsureVertexCompiled(const std::shared_ptr<CompiledFunctionEntry>& entry) {
+    if (!entry || entry->ready.load(std::memory_order_acquire)) {
+        return;
+    }
+    bool expected = false;
+    if (entry->started.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
+        if (entry->msl_source.empty()) {
+            entry->failed.store(true, std::memory_order_release);
+            {
+                std::scoped_lock lk{entry->compile_mutex};
+                entry->ready.store(true, std::memory_order_release);
+            }
+            entry->compile_cv.notify_all();
+            return;
+        }
+        const u64 msl_hash =
+            HashBytes(entry->msl_source.data(), entry->msl_source.size(),
+                      entry->sanitize_mul ? 0x9E3779B97F4A7C15ULL : 14695981039346656037ULL);
+        id<MTLFunction> cached_fn = nil;
+        {
+            std::scoped_lock lk{mutex};
+            if (auto it = vs_msl_fn_cache.find(msl_hash); it != vs_msl_fn_cache.end()) {
+                cached_fn = it->second;
+            }
+        }
+        if (cached_fn) {
+            entry->function = cached_fn;
+            {
+                std::scoped_lock lk{entry->compile_mutex};
+                entry->ready.store(true, std::memory_order_release);
+            }
+            entry->compile_cv.notify_all();
+            return;
+        }
+        @autoreleasepool {
+            id<MTLDevice> dev = instance.GetDevice();
+            MTLCompileOptions* opts = [[MTLCompileOptions alloc] init];
+            opts.languageVersion = MTLLanguageVersion3_0;
+            opts.fastMathEnabled = !entry->sanitize_mul;
+            NSString* src = [[NSString alloc] initWithBytes:entry->msl_source.data()
+                                                     length:entry->msl_source.size()
+                                                   encoding:NSUTF8StringEncoding];
+            NSError* err = nil;
+            id<MTLLibrary> lib = nil;
+            @try {
+                lib = [dev newLibraryWithSource:src options:opts error:&err];
+                if (lib) {
+                    entry->function = [lib newFunctionWithName:@"guest_vs_main"];
+                }
+            } @catch (NSException* ex) {
+                entry->function = nil;
+                instance.EmitDiagnostic(
+                    "rb-metal",
+                    std::string("metal_nsexception op=compile_vs name=") +
+                        (ex.name ? ex.name.UTF8String : "unknown") + " reason=" +
+                        (ex.reason ? ex.reason.UTF8String : "unknown"));
+            }
+            if (entry->function) {
+                std::scoped_lock lk{mutex};
+                vs_msl_fn_cache.try_emplace(msl_hash, entry->function);
+            } else {
+                LOG_WARNING(Render, "Metal VS compile failed: {}",
+                            err ? err.localizedDescription.UTF8String : "unknown");
+                entry->failed.store(true, std::memory_order_release);
+            }
+            {
+                std::scoped_lock lk{entry->compile_mutex};
+                entry->ready.store(true, std::memory_order_release);
+            }
+            entry->compile_cv.notify_all();
+        }
+        return;
+    }
+    // Another worker (e.g. manifest pre-warm) claimed compilation; wait cleanly without duplicating.
+    std::unique_lock lk{entry->compile_mutex};
+    entry->compile_cv.wait(lk, [&] { return entry->ready.load(std::memory_order_acquire); });
+}
+
 bool PipelineCache::UseProgrammableVertexShader(const Pica::RegsInternal& regs,
                                                 Pica::ShaderSetup& setup,
                                                 const VertexLayout& layout) {
+    setup.DoProgramCodeFixup();
     PicaVSConfig config{regs, setup};
     ExtraVSConfig extra = CalcExtraConfig(config);
 
@@ -340,57 +1091,62 @@ bool PipelineCache::UseProgrammableVertexShader(const Pica::RegsInternal& regs,
     hash ^= extra.sanitize_mul ? 0x9E3779B97F4A7C15ULL : 0ULL;
 
     if (!current_is_trivial_vs && hash == current_vs_hash && current_vs &&
-        !current_vs->failed.load(std::memory_order_acquire)) {
+        !current_vs->failed.load(std::memory_order_acquire) &&
+        (async_shaders || current_vs->ready.load(std::memory_order_acquire))) {
         return true;
     }
 
     std::shared_ptr<CompiledFunctionEntry> entry;
-    bool need_compile = false;
+    bool inserted = false;
     {
         std::scoped_lock lock{mutex};
         if (auto it = vs_cache.find(hash); it != vs_cache.end()) {
             entry = it->second;
         } else {
             entry = std::make_shared<CompiledFunctionEntry>();
+            entry->sanitize_mul = extra.sanitize_mul;
+            entry->msl_source = ShaderGen::GenerateVertexShaderMSL(setup, config, extra);
             vs_cache.emplace(hash, entry);
-            need_compile = true;
+            inserted = true;
         }
     }
 
-    if (need_compile) {
-        std::string msl = ShaderGen::GenerateVertexShaderMSL(setup, config, extra);
-        if (msl.empty()) {
-            entry->failed.store(true, std::memory_order_release);
-            entry->ready.store(true, std::memory_order_release);
+    if (entry->msl_source.empty()) {
+        entry->failed.store(true, std::memory_order_release);
+        return false;
+    }
+
+    if (inserted) {
+        std::scoped_lock mlk{manifest_mutex};
+        if (manifest_vs.try_emplace(hash, ManifestVsRecord{
+                                              .hash = hash,
+                                              .sanitize_mul = entry->sanitize_mul,
+                                              .msl_source = entry->msl_source,
+                                          })
+                .second) {
+            manifest_dirty.store(true, std::memory_order_release);
+        }
+    }
+
+    if (async_shaders) {
+        // Non-blocking VS compilation (parity with Azahar Vulkan ShaderDiskCache): queue Metal
+        // newLibraryWithSource: on the background pool instead of stalling AzaharMetal.Emu.
+        // Any must_wait PSO still calls EnsureVertexCompiled() synchronously when required.
+        if (!entry->ready.load(std::memory_order_acquire) &&
+            !entry->started.load(std::memory_order_acquire)) {
+            workers.QueueWork([this, vs_entry = entry]() {
+                EnsureWorkerUtilityQoS();
+                EnsureVertexCompiled(vs_entry);
+            });
+        }
+        if (entry->failed.load(std::memory_order_acquire)) {
             return false;
         }
-        entry->msl_source = std::move(msl);
-
-        // Compile vertex shader synchronously or via Metal compiler (VS count is small and fast)
-        @autoreleasepool {
-            id<MTLDevice> dev = instance.GetDevice();
-            MTLCompileOptions* opts = [[MTLCompileOptions alloc] init];
-            opts.languageVersion = MTLLanguageVersion3_0;
-            opts.fastMathEnabled = !extra.sanitize_mul;
-            NSString* src = [[NSString alloc] initWithBytes:entry->msl_source.data()
-                                                     length:entry->msl_source.size()
-                                                   encoding:NSUTF8StringEncoding];
-            NSError* err = nil;
-            id<MTLLibrary> lib = [dev newLibraryWithSource:src options:opts error:&err];
-            if (lib) {
-                entry->function = [lib newFunctionWithName:@"guest_vs_main"];
-            }
-            if (!entry->function) {
-                LOG_WARNING(Render, "Metal VS compile failed: {}",
-                            err ? err.localizedDescription.UTF8String : "unknown");
-                entry->failed.store(true, std::memory_order_release);
-            }
-            entry->ready.store(true, std::memory_order_release);
+    } else {
+        EnsureVertexCompiled(entry);
+        if (entry->failed.load(std::memory_order_acquire)) {
+            return false;
         }
-    }
-
-    if (entry->failed.load(std::memory_order_acquire)) {
-        return false;
     }
 
     current_vs = entry;
@@ -420,9 +1176,19 @@ void PipelineCache::EnsureFragmentCompiled(const std::shared_ptr<CompiledFunctio
                                                      length:entry->msl_source.size()
                                                    encoding:NSUTF8StringEncoding];
             NSError* err = nil;
-            id<MTLLibrary> lib = [dev newLibraryWithSource:src options:opts error:&err];
-            if (lib) {
-                entry->function = [lib newFunctionWithName:@"guest_fs_main"];
+            id<MTLLibrary> lib = nil;
+            @try {
+                lib = [dev newLibraryWithSource:src options:opts error:&err];
+                if (lib) {
+                    entry->function = [lib newFunctionWithName:@"guest_fs_main"];
+                }
+            } @catch (NSException* ex) {
+                entry->function = nil;
+                instance.EmitDiagnostic(
+                    "rb-metal",
+                    std::string("metal_nsexception op=compile_fs name=") +
+                        (ex.name ? ex.name.UTF8String : "unknown") + " reason=" +
+                        (ex.reason ? ex.reason.UTF8String : "unknown"));
             }
             if (!entry->function) {
                 LOG_WARNING(Render, "Metal FS compile failed: {}",
@@ -460,6 +1226,7 @@ void PipelineCache::UseFragmentShader(const Pica::RegsInternal& regs,
     }
 
     std::shared_ptr<CompiledFunctionEntry> entry;
+    bool inserted_fs = false;
     {
         std::scoped_lock lock{mutex};
         if (auto it = fs_cache.find(hash); it != fs_cache.end()) {
@@ -474,6 +1241,22 @@ void PipelineCache::UseFragmentShader(const Pica::RegsInternal& regs,
             entry->used_tex_mask = generated.used_tex_mask;
             entry->msl_source = std::move(generated.source);
             fs_cache.emplace(hash, entry);
+            inserted_fs = true;
+        }
+    }
+    if (inserted_fs && !entry->msl_source.empty()) {
+        std::scoped_lock mlk{manifest_mutex};
+        if (manifest_fs.try_emplace(hash, ManifestFsRecord{
+                                              .hash = hash,
+                                              .writes_depth = entry->writes_depth,
+                                              .uses_fb_fetch = entry->uses_fb_fetch,
+                                              .is_shadow = entry->is_shadow,
+                                              .alpha_test_never = entry->alpha_test_never,
+                                              .used_tex_mask = entry->used_tex_mask,
+                                              .msl_source = entry->msl_source,
+                                          })
+                .second) {
+            manifest_dirty.store(true, std::memory_order_release);
         }
     }
 
@@ -580,23 +1363,125 @@ id<MTLDepthStencilState> PipelineCache::GetOrCreateDepthStencil(const DepthStenc
 
 MTLVertexDescriptor* PipelineCache::MakeVertexDescriptor(const VertexLayout& layout) const {
     MTLVertexDescriptor* vd = [MTLVertexDescriptor vertexDescriptor];
-    for (u32 i = 0; i < layout.binding_count && i < MAX_VERTEX_BINDINGS; ++i) {
+    const u32 bind_count = std::min<u32>(layout.binding_count, MAX_VERTEX_BINDINGS);
+    for (u32 i = 0; i < bind_count; ++i) {
         const auto& b = layout.bindings[i];
-        const u32 slot = VERTEX_BUFFER_BASE_SLOT + b.binding.Value();
+        const u32 b_idx = b.binding.Value();
+        if (b_idx >= MAX_VERTEX_BINDINGS) continue;
+        const u32 slot = VERTEX_BUFFER_BASE_SLOT + b_idx;
         vd.layouts[slot].stride = std::max<NSUInteger>(4u, b.byte_count.Value());
         vd.layouts[slot].stepFunction =
             b.fixed.Value() ? MTLVertexStepFunctionConstant : MTLVertexStepFunctionPerVertex;
         vd.layouts[slot].stepRate = b.fixed.Value() ? 0 : 1;
     }
-    for (u32 i = 0; i < layout.attribute_count && i < MAX_VERTEX_ATTRIBUTES; ++i) {
+    const u32 attr_count = std::min<u32>(layout.attribute_count, MAX_VERTEX_ATTRIBUTES);
+    for (u32 i = 0; i < attr_count; ++i) {
         const auto& a = layout.attributes[i];
         const u32 loc = a.location.Value();
-        if (loc >= MAX_VERTEX_ATTRIBUTES) continue;
-        vd.attributes[loc].bufferIndex = VERTEX_BUFFER_BASE_SLOT + a.binding.Value();
+        const u32 b_idx = a.binding.Value();
+        if (loc >= MAX_VERTEX_ATTRIBUTES || b_idx >= MAX_VERTEX_BINDINGS ||
+            (bind_count > 0 && b_idx >= bind_count)) {
+            continue;
+        }
+        vd.attributes[loc].bufferIndex = VERTEX_BUFFER_BASE_SLOT + b_idx;
         vd.attributes[loc].offset = a.offset.Value();
         vd.attributes[loc].format = PicaToMTL::VertexFormat(a.type.Value(), a.size.Value());
     }
     return vd;
+}
+
+MTLRenderPipelineDescriptor* PipelineCache::MakeRenderPipelineDescriptor(
+    const StaticPipelineInfo& st, id<MTLFunction> vs_fn, id<MTLFunction> fs_fn,
+    MTLPixelFormat color_fmt, MTLPixelFormat depth_fmt, MTLPixelFormat stencil_fmt) const {
+    MTLRenderPipelineDescriptor* desc = [[MTLRenderPipelineDescriptor alloc] init];
+    desc.vertexFunction = vs_fn;
+    desc.fragmentFunction = fs_fn;
+    desc.vertexDescriptor = MakeVertexDescriptor(st.vertex_layout);
+    desc.rasterSampleCount = std::max<NSUInteger>(1u, st.attachments.sample_count);
+
+    if (!st.is_shadow_rendering && color_fmt != MTLPixelFormatInvalid) {
+        MTLRenderPipelineColorAttachmentDescriptor* ca = desc.colorAttachments[0];
+        ca.pixelFormat = color_fmt;
+
+        u32 mask = st.blending.color_write_mask;
+        if (!st.blending.blend_enable &&
+            st.blending.logic_op == Pica::FramebufferRegs::LogicOp::NoOp) {
+            mask = 0;
+        }
+        ca.writeMask = PicaToMTL::ColorWriteMask(mask);
+
+        if (st.blending.blend_enable) {
+            ca.blendingEnabled = YES;
+            if (st.blending.rgb_blend_emulation) {
+                ca.rgbBlendOperation = MTLBlendOperationAdd;
+                ca.sourceRGBBlendFactor = MTLBlendFactorOne;
+                ca.destinationRGBBlendFactor = MTLBlendFactorZero;
+            } else {
+                ca.rgbBlendOperation = PicaToMTL::BlendEquation(st.blending.color_blend_eq);
+                ca.sourceRGBBlendFactor =
+                    PicaToMTL::BlendFunc(st.blending.src_color_blend_factor);
+                ca.destinationRGBBlendFactor =
+                    PicaToMTL::BlendFunc(st.blending.dst_color_blend_factor);
+            }
+
+            if (st.blending.alpha_blend_emulation) {
+                ca.alphaBlendOperation = MTLBlendOperationAdd;
+                ca.sourceAlphaBlendFactor = MTLBlendFactorOne;
+                ca.destinationAlphaBlendFactor = MTLBlendFactorZero;
+            } else {
+                ca.alphaBlendOperation = PicaToMTL::BlendEquation(st.blending.alpha_blend_eq);
+                ca.sourceAlphaBlendFactor =
+                    PicaToMTL::BlendFunc(st.blending.src_alpha_blend_factor);
+                ca.destinationAlphaBlendFactor =
+                    PicaToMTL::BlendFunc(st.blending.dst_alpha_blend_factor);
+            }
+        }
+    }
+
+    if (!st.is_shadow_rendering && depth_fmt != MTLPixelFormatInvalid) {
+        desc.depthAttachmentPixelFormat = depth_fmt;
+        if (stencil_fmt != MTLPixelFormatInvalid) {
+            desc.stencilAttachmentPixelFormat = stencil_fmt;
+        }
+    }
+    return desc;
+}
+
+id<MTLRenderPipelineState> PipelineCache::TryLookupBinaryArchive(
+    const StaticPipelineInfo& st, id<MTLFunction> vs_fn, id<MTLFunction> fs_fn,
+    MTLPixelFormat color_fmt, MTLPixelFormat depth_fmt, MTLPixelFormat stencil_fmt) {
+    if (!vs_fn || !fs_fn || st.is_shadow_rendering) return nil;
+    @autoreleasepool {
+        // Non-blocking shared try_lock: AzaharMetal.Emu must NEVER stall behind archive_worker
+        // while it adds new PSOs or serializes MTLBinaryArchive to disk during a cold burst!
+        std::shared_lock lk{archive_mutex, std::try_to_lock};
+        if (!lk.owns_lock()) return nil;
+        NSArray<id<MTLBinaryArchive>>* archives = ActiveBinaryArchivesLocked();
+        if (!archives) return nil;
+        id<MTLRenderPipelineState> pso = nil;
+        @try {
+            MTLRenderPipelineDescriptor* desc =
+                MakeRenderPipelineDescriptor(st, vs_fn, fs_fn, color_fmt, depth_fmt, stencil_fmt);
+            desc.binaryArchives = archives;
+            NSError* err = nil;
+            pso = [instance.GetDevice()
+                newRenderPipelineStateWithDescriptor:desc
+                                             options:MTLPipelineOptionFailOnBinaryArchiveMiss
+                                          reflection:nil
+                                               error:&err];
+        } @catch (NSException* ex) {
+            pso = nil;
+            instance.EmitDiagnostic(
+                "rb-metal",
+                std::string("metal_nsexception op=archive_try_lookup name=") +
+                    (ex.name ? ex.name.UTF8String : "unknown") + " reason=" +
+                    (ex.reason ? ex.reason.UTF8String : "unknown"));
+        }
+        if (pso) {
+            instance.Metrics().binary_archive_hits.fetch_add(1, std::memory_order_relaxed);
+        }
+        return pso;
+    }
 }
 
 id<MTLRenderPipelineState> PipelineCache::BuildRenderPipelineSync(const StaticPipelineInfo& st,
@@ -605,105 +1490,104 @@ id<MTLRenderPipelineState> PipelineCache::BuildRenderPipelineSync(const StaticPi
                                                                   MTLPixelFormat color_fmt,
                                                                   MTLPixelFormat depth_fmt,
                                                                   MTLPixelFormat stencil_fmt,
-                                                                  bool add_to_archive) {
+                                                                  bool add_to_archive,
+                                                                  bool is_async) {
     if (!vs_fn || !fs_fn) return nil;
+
+    // Attachmentless shadow pipelines can poison MTLBinaryArchive serialization on some iOS
+    // drivers; keep them in memory only.
+    const bool use_archive = add_to_archive && !st.is_shadow_rendering;
 
     @autoreleasepool {
         id<MTLDevice> dev = instance.GetDevice();
-        MTLRenderPipelineDescriptor* desc = [[MTLRenderPipelineDescriptor alloc] init];
-        desc.vertexFunction = vs_fn;
-        desc.fragmentFunction = fs_fn;
-        desc.vertexDescriptor = MakeVertexDescriptor(st.vertex_layout);
-        desc.rasterSampleCount = std::max<NSUInteger>(1u, st.attachments.sample_count);
-
-        if (!st.is_shadow_rendering && color_fmt != MTLPixelFormatInvalid) {
-            MTLRenderPipelineColorAttachmentDescriptor* ca = desc.colorAttachments[0];
-            ca.pixelFormat = color_fmt;
-
-            u32 mask = st.blending.color_write_mask;
-            if (!st.blending.blend_enable &&
-                st.blending.logic_op == Pica::FramebufferRegs::LogicOp::NoOp) {
-                mask = 0;
-            }
-            ca.writeMask = PicaToMTL::ColorWriteMask(mask);
-
-            if (st.blending.blend_enable) {
-                ca.blendingEnabled = YES;
-                if (st.blending.rgb_blend_emulation) {
-                    ca.rgbBlendOperation = MTLBlendOperationAdd;
-                    ca.sourceRGBBlendFactor = MTLBlendFactorOne;
-                    ca.destinationRGBBlendFactor = MTLBlendFactorZero;
-                } else {
-                    ca.rgbBlendOperation = PicaToMTL::BlendEquation(st.blending.color_blend_eq);
-                    ca.sourceRGBBlendFactor =
-                        PicaToMTL::BlendFunc(st.blending.src_color_blend_factor);
-                    ca.destinationRGBBlendFactor =
-                        PicaToMTL::BlendFunc(st.blending.dst_color_blend_factor);
-                }
-
-                if (st.blending.alpha_blend_emulation) {
-                    ca.alphaBlendOperation = MTLBlendOperationAdd;
-                    ca.sourceAlphaBlendFactor = MTLBlendFactorOne;
-                    ca.destinationAlphaBlendFactor = MTLBlendFactorZero;
-                } else {
-                    ca.alphaBlendOperation = PicaToMTL::BlendEquation(st.blending.alpha_blend_eq);
-                    ca.sourceAlphaBlendFactor =
-                        PicaToMTL::BlendFunc(st.blending.src_alpha_blend_factor);
-                    ca.destinationAlphaBlendFactor =
-                        PicaToMTL::BlendFunc(st.blending.dst_alpha_blend_factor);
-                }
-            }
-        }
-
-        if (!st.is_shadow_rendering && depth_fmt != MTLPixelFormatInvalid) {
-            desc.depthAttachmentPixelFormat = depth_fmt;
-            if (stencil_fmt != MTLPixelFormatInvalid) {
-                desc.stencilAttachmentPixelFormat = stencil_fmt;
-            }
-        }
+        MTLRenderPipelineDescriptor* desc =
+            MakeRenderPipelineDescriptor(st, vs_fn, fs_fn, color_fmt, depth_fmt, stencil_fmt);
 
         NSError* err = nil;
         id<MTLRenderPipelineState> pso = nil;
         id<MTLBinaryArchive> local_archive = nil;
-        if (add_to_archive) {
+        if (use_archive && instance.SupportsBinaryArchives()) {
             // Shared read lock allows parallel zero-compile archive lookups across PSO workers
             // while excluding concurrent archive mutation/serialization on archive_worker.
-            std::shared_lock lk{archive_mutex};
-            local_archive = binary_archive;
-            if (local_archive) {
-                desc.binaryArchives = @[ local_archive ];
-                pso = [dev newRenderPipelineStateWithDescriptor:desc
-                                                        options:MTLPipelineOptionFailOnBinaryArchiveMiss
-                                                     reflection:nil
-                                                          error:&err];
-                if (pso) {
-                    instance.Metrics().binary_archive_hits.fetch_add(1, std::memory_order_relaxed);
-                    return pso;
+            // On synchronous emulation-thread builds (!is_async), use try_to_lock so emu never
+            // stalls behind archive_worker disk serialization or archive adds!
+            std::shared_lock lk{archive_mutex, std::defer_lock};
+            const bool locked = is_async ? (lk.lock(), true) : lk.try_lock();
+            if (locked) {
+                local_archive = binary_archive;
+                NSArray<id<MTLBinaryArchive>>* archives = ActiveBinaryArchivesLocked();
+                if (archives) {
+                    @try {
+                        desc.binaryArchives = archives;
+                        pso = [dev newRenderPipelineStateWithDescriptor:desc
+                                                                options:MTLPipelineOptionFailOnBinaryArchiveMiss
+                                                             reflection:nil
+                                                                  error:&err];
+                    } @catch (NSException* ex) {
+                        pso = nil;
+                        instance.EmitDiagnostic(
+                            "rb-metal",
+                            std::string("metal_nsexception op=archive_lookup name=") +
+                                (ex.name ? ex.name.UTF8String : "unknown") + " reason=" +
+                                (ex.reason ? ex.reason.UTF8String : "unknown"));
+                    }
+                    if (pso) {
+                        instance.Metrics().binary_archive_hits.fetch_add(1, std::memory_order_relaxed);
+                        return pso;
+                    }
+                    err = nil;
+                    desc.binaryArchives = nil;
                 }
-                err = nil;
-                desc.binaryArchives = nil;
             }
         }
 
-        pso = [dev newRenderPipelineStateWithDescriptor:desc error:&err];
+        // Only count true Metal backend compilations (binary archive misses) in pso_comp so
+        // telemetry accurately separates archive hits from cold pipeline compilations.
+        if (is_async) {
+            instance.Metrics().pso_async_compiles.fetch_add(1, std::memory_order_relaxed);
+        } else {
+            instance.Metrics().pso_sync_compiles.fetch_add(1, std::memory_order_relaxed);
+        }
+
+        @try {
+            pso = [dev newRenderPipelineStateWithDescriptor:desc error:&err];
+        } @catch (NSException* ex) {
+            pso = nil;
+            instance.EmitDiagnostic(
+                "rb-metal",
+                std::string("metal_nsexception op=build_pso name=") +
+                    (ex.name ? ex.name.UTF8String : "unknown") + " reason=" +
+                    (ex.reason ? ex.reason.UTF8String : "unknown"));
+        }
         if (!pso) {
             LOG_WARNING(Render, "Metal PSO creation failed: {}",
                         err ? err.localizedDescription.UTF8String : "unknown");
             return nil;
         }
 
-        if (add_to_archive && local_archive) {
+        if (use_archive && instance.SupportsBinaryArchives()) {
             // Offload addRenderPipelineFunctionsWithDescriptor: to the background serial archive
             // writer so synchronous PSO builds never stall twice compiling the same pipeline!
             archive_worker.QueueWork([this, desc, local_archive]() {
+                EnsureWorkerUtilityQoS();
                 @autoreleasepool {
                     std::unique_lock lk{archive_mutex};
-                    if (binary_archive == local_archive) {
+                    id<MTLBinaryArchive> target_archive =
+                        local_archive ? local_archive : binary_archive;
+                    if (target_archive && binary_archive == target_archive) {
                         NSError* archErr = nil;
-                        if ([binary_archive addRenderPipelineFunctionsWithDescriptor:desc
-                                                                               error:&archErr]) {
-                            archive_dirty.store(true, std::memory_order_release);
-                            archive_dirty_count.fetch_add(1, std::memory_order_relaxed);
+                        @try {
+                            if ([binary_archive addRenderPipelineFunctionsWithDescriptor:desc
+                                                                                   error:&archErr]) {
+                                archive_dirty.store(true, std::memory_order_release);
+                                archive_dirty_count.fetch_add(1, std::memory_order_relaxed);
+                            }
+                        } @catch (NSException* ex) {
+                            instance.EmitDiagnostic(
+                                "rb-metal",
+                                std::string("metal_nsexception op=archive_add name=") +
+                                    (ex.name ? ex.name.UTF8String : "unknown") + " reason=" +
+                                    (ex.reason ? ex.reason.UTF8String : "unknown"));
                         }
                     }
                 }
@@ -715,7 +1599,7 @@ id<MTLRenderPipelineState> PipelineCache::BuildRenderPipelineSync(const StaticPi
 
 id<MTLRenderPipelineState> PipelineCache::GetOrCreateFallbackPipeline(
     const StaticPipelineInfo& st, MTLPixelFormat color_fmt, MTLPixelFormat depth_fmt,
-    MTLPixelFormat stencil_fmt, bool uses_tex0) {
+    MTLPixelFormat stencil_fmt, bool uses_tex0, bool allow_sync_compile) {
     StaticPipelineInfo fb_st = st;
     const u64 tag = uses_tex0 ? 0xFA11BAC4ULL : 0xFA11BAC5ULL;
     fb_st.fs_hash = tag ^ (static_cast<u64>(color_fmt) << 32) ^
@@ -728,12 +1612,35 @@ id<MTLRenderPipelineState> PipelineCache::GetOrCreateFallbackPipeline(
         }
     }
 
-    id<MTLFunction> vs_fn = current_is_trivial_vs ? trivial_vs_fn
-                                                  : (current_vs ? current_vs->function : trivial_vs_fn);
+    id<MTLFunction> vs_fn = nil;
+    if (current_is_trivial_vs) {
+        vs_fn = trivial_vs_fn;
+    } else if (current_vs) {
+        if (current_vs->ready.load(std::memory_order_acquire)) {
+            vs_fn = current_vs->function;
+        } else if (allow_sync_compile) {
+            EnsureVertexCompiled(current_vs);
+            vs_fn = current_vs->function;
+        }
+    }
+    if (!vs_fn) {
+        return nil;
+    }
+
     id<MTLFunction> fb_fs =
         uses_tex0 ? fallback_fs_fn : (fallback_fs_notex_fn ? fallback_fs_notex_fn : fallback_fs_fn);
+    if (!fb_fs) {
+        return nil;
+    }
+
+    // Fast zero-compile lookup in MTLBinaryArchive first; never stall AzaharMetal.Emu compiling a
+    // disposable fallback PSO synchronously during async_shaders cold bursts!
     id<MTLRenderPipelineState> pso =
-        BuildRenderPipelineSync(fb_st, vs_fn, fb_fs, color_fmt, depth_fmt, stencil_fmt, false);
+        TryLookupBinaryArchive(fb_st, vs_fn, fb_fs, color_fmt, depth_fmt, stencil_fmt);
+    if (!pso && allow_sync_compile) {
+        pso = BuildRenderPipelineSync(fb_st, vs_fn, fb_fs, color_fmt, depth_fmt, stencil_fmt, true,
+                                      false);
+    }
     if (pso) {
         auto entry = std::make_shared<CompiledPipelineEntry>();
         entry->pipeline = pso;
@@ -794,53 +1701,102 @@ bool PipelineCache::BindPipeline(const PipelineInfo& info, bool wait_built) {
             }
         }
 
-        if (need_build) {
-            auto vs_ref = current_vs;
-            auto fs_ref = current_fs;
-            const bool is_trivial = current_is_trivial_vs;
-            auto build_task = [this, st, pso_entry, vs_ref, fs_ref, is_trivial, color_fmt, depth_fmt,
-                               stencil_fmt]() {
-                if (fs_ref) {
-                    EnsureFragmentCompiled(fs_ref);
-                }
-                id<MTLFunction> vs_fn =
-                    is_trivial ? trivial_vs_fn : (vs_ref ? vs_ref->function : nil);
-                id<MTLFunction> fs_fn = fs_ref ? fs_ref->function : nil;
-                id<MTLRenderPipelineState> built =
-                    BuildRenderPipelineSync(st, vs_fn, fs_fn, color_fmt, depth_fmt, stencil_fmt, true);
-                if (built) {
-                    pso_entry->pipeline = built;
-                } else {
-                    pso_entry->failed.store(true, std::memory_order_release);
-                }
-                {
-                    std::scoped_lock lk{pso_entry->build_mutex};
-                    pso_entry->ready.store(true, std::memory_order_release);
-                }
-                pso_entry->build_cv.notify_all();
-            };
+        auto vs_ref = current_vs;
+        auto fs_ref = current_fs;
+        const bool is_trivial = current_is_trivial_vs;
+        const bool must_wait =
+            wait_built || st.is_shadow_rendering || current_fs_writes_depth ||
+            current_fs_uses_fb_fetch;
 
-            // Fidelity rule: shaders that write custom depth (W-buffer), use Framebuffer Fetch
-            // (LogicOp/MinMax blend), or render shadow maps cannot be approximated by a simple
-            // fallback without visual/depth corruption, so compile them synchronously once (and
-            // persist them in MTLBinaryArchive).
-            const bool must_wait =
-                wait_built || st.is_shadow_rendering || current_fs_writes_depth ||
-                current_fs_uses_fb_fetch;
-            if (async_shaders && !must_wait) {
-                instance.Metrics().pso_async_compiles.fetch_add(1, std::memory_order_relaxed);
-                workers.QueueWork(std::move(build_task));
+        auto finish_pso_build = [this, st, pso_entry, vs_ref, fs_ref, is_trivial, color_fmt,
+                                 depth_fmt, stencil_fmt](bool is_async) {
+            if (vs_ref && !is_trivial) {
+                EnsureVertexCompiled(vs_ref);
+            }
+            if (fs_ref) {
+                EnsureFragmentCompiled(fs_ref);
+            }
+            id<MTLFunction> vs_fn =
+                is_trivial ? trivial_vs_fn : (vs_ref ? vs_ref->function : nil);
+            id<MTLFunction> fs_fn = fs_ref ? fs_ref->function : nil;
+            id<MTLRenderPipelineState> built = BuildRenderPipelineSync(
+                st, vs_fn, fs_fn, color_fmt, depth_fmt, stencil_fmt, true, is_async);
+            if (built) {
+                pso_entry->pipeline = built;
             } else {
-                instance.Metrics().pso_sync_compiles.fetch_add(1, std::memory_order_relaxed);
-                build_task();
+                pso_entry->failed.store(true, std::memory_order_release);
+            }
+            {
+                std::scoped_lock lk{pso_entry->build_mutex};
+                pso_entry->ready.store(true, std::memory_order_release);
+            }
+            pso_entry->build_cv.notify_all();
+        };
+
+        if (need_build) {
+            {
+                std::scoped_lock mlk{manifest_mutex};
+                if (manifest_psos.try_emplace(key, ManifestPsoRecord{
+                                                       .key = key,
+                                                       .st = st,
+                                                       .color_fmt = static_cast<u32>(color_fmt),
+                                                       .depth_fmt = static_cast<u32>(depth_fmt),
+                                                       .stencil_fmt = static_cast<u32>(stencil_fmt),
+                                                   })
+                        .second) {
+                    manifest_dirty.store(true, std::memory_order_release);
+                }
+            }
+
+            // Fast zero-compile binary archive probe when both VS & FS are already compiled
+            // (reused FS with new blend/VS or pre-warmed functions on relaunch): avoids both
+            // async worker delay and fallback draws!
+            bool archive_resolved = false;
+            id<MTLFunction> ready_vs =
+                is_trivial ? trivial_vs_fn
+                           : ((vs_ref && vs_ref->ready.load(std::memory_order_acquire))
+                                  ? vs_ref->function
+                                  : nil);
+            id<MTLFunction> ready_fs =
+                (fs_ref && fs_ref->ready.load(std::memory_order_acquire)) ? fs_ref->function : nil;
+            if (ready_vs && ready_fs) {
+                if (id<MTLRenderPipelineState> archived = TryLookupBinaryArchive(
+                        st, ready_vs, ready_fs, color_fmt, depth_fmt, stencil_fmt)) {
+                    pso_entry->started.store(true, std::memory_order_release);
+                    pso_entry->pipeline = archived;
+                    {
+                        std::scoped_lock lk{pso_entry->build_mutex};
+                        pso_entry->ready.store(true, std::memory_order_release);
+                    }
+                    pso_entry->build_cv.notify_all();
+                    archive_resolved = true;
+                }
+            }
+
+            if (!archive_resolved) {
+                // Fidelity rule: shaders that write custom depth (W-buffer), use Framebuffer Fetch
+                // (LogicOp/MinMax blend), or render shadow maps cannot be skipped/approximated
+                // without visual/depth corruption, so compile them synchronously once (and persist
+                // non-shadow pipelines in MTLBinaryArchive).
+                if (async_shaders && !must_wait) {
+                    workers.QueueWork([pso_entry, finish_pso_build = std::move(finish_pso_build)]() {
+                        EnsureWorkerUtilityQoS();
+                        bool expected = false;
+                        if (!pso_entry->started.compare_exchange_strong(
+                                expected, true, std::memory_order_acq_rel)) {
+                            return;
+                        }
+                        finish_pso_build(true);
+                    });
+                } else {
+                    pso_entry->started.store(true, std::memory_order_release);
+                    finish_pso_build(false);
+                }
             }
         } else if (pso_entry->ready.load(std::memory_order_acquire)) {
             instance.Metrics().pso_cache_hits.fetch_add(1, std::memory_order_relaxed);
         }
 
-        const bool must_wait_ready =
-            wait_built || st.is_shadow_rendering || current_fs_writes_depth ||
-            current_fs_uses_fb_fetch;
         const bool fallback_uses_tex0 = (current_fs_used_tex_mask & 0x01u) != 0;
 
         if (pso_entry->ready.load(std::memory_order_acquire)) {
@@ -849,25 +1805,78 @@ bool PipelineCache::BindPipeline(const PipelineInfo& info, bool wait_built) {
                 pso_mru[pso_mru_cursor] = PsoMruSlot{key, active_pso};
                 pso_mru_cursor = (pso_mru_cursor + 1u) % PSO_MRU_SIZE;
             }
-        } else if (must_wait_ready) {
-            std::unique_lock lk{pso_entry->build_mutex};
-            pso_entry->build_cv.wait(lk, [&] { return pso_entry->ready.load(std::memory_order_acquire); });
+        } else if (must_wait) {
+            // If a pre-warm job hasn't started this must_wait PSO yet, claim and build it
+            // immediately instead of waiting behind lower-priority queued pre-warm entries.
+            bool expected = false;
+            if (!need_build && pso_entry->started.compare_exchange_strong(
+                                   expected, true, std::memory_order_acq_rel)) {
+                finish_pso_build(false);
+            } else {
+                std::unique_lock lk{pso_entry->build_mutex};
+                pso_entry->build_cv.wait(
+                    lk, [&] { return pso_entry->ready.load(std::memory_order_acquire); });
+            }
             active_pso = pso_entry->pipeline;
             if (active_pso) {
                 pso_mru[pso_mru_cursor] = PsoMruSlot{key, active_pso};
                 pso_mru_cursor = (pso_mru_cursor + 1u) % PSO_MRU_SIZE;
             }
         } else {
-            // Zero-stutter fallback draw while specialized MSL compiles on background workers!
-            active_pso = GetOrCreateFallbackPipeline(st, color_fmt, depth_fmt, stencil_fmt,
-                                                     fallback_uses_tex0);
-            instance.Metrics().pso_fallback_draws.fetch_add(1, std::memory_order_relaxed);
+            // If an unstarted pre-warmed PSO (!need_build) has both functions ready, try an
+            // instant archive lookup before falling back or deferring the draw.
+            if (!need_build) {
+                id<MTLFunction> ready_vs =
+                    is_trivial ? trivial_vs_fn
+                               : ((vs_ref && vs_ref->ready.load(std::memory_order_acquire))
+                                      ? vs_ref->function
+                                      : nil);
+                id<MTLFunction> ready_fs =
+                    (fs_ref && fs_ref->ready.load(std::memory_order_acquire)) ? fs_ref->function
+                                                                              : nil;
+                if (ready_vs && ready_fs) {
+                    bool expected = false;
+                    if (pso_entry->started.compare_exchange_strong(expected, true,
+                                                                   std::memory_order_acq_rel)) {
+                        if (id<MTLRenderPipelineState> archived = TryLookupBinaryArchive(
+                                st, ready_vs, ready_fs, color_fmt, depth_fmt, stencil_fmt)) {
+                            pso_entry->pipeline = archived;
+                            {
+                                std::scoped_lock lk{pso_entry->build_mutex};
+                                pso_entry->ready.store(true, std::memory_order_release);
+                            }
+                            pso_entry->build_cv.notify_all();
+                            active_pso = archived;
+                            pso_mru[pso_mru_cursor] = PsoMruSlot{key, active_pso};
+                            pso_mru_cursor = (pso_mru_cursor + 1u) % PSO_MRU_SIZE;
+                        } else {
+                            // Archive miss after claiming started: queue the actual build on workers.
+                            workers.QueueWork([finish_pso_build = std::move(finish_pso_build)]() {
+                                EnsureWorkerUtilityQoS();
+                                finish_pso_build(true);
+                            });
+                        }
+                    }
+                }
+            }
+            if (!active_pso) {
+                // Zero-compile fallback probe only: if no pre-cached/archived fallback exists,
+                // skip this single draw while background workers compile the exact specialized PSO
+                // (parity with Azahar Vulkan async_shader_compilation — zero emu-thread stall!).
+                active_pso = GetOrCreateFallbackPipeline(st, color_fmt, depth_fmt, stencil_fmt,
+                                                         fallback_uses_tex0, false);
+                if (active_pso) {
+                    instance.Metrics().pso_fallback_draws.fetch_add(1, std::memory_order_relaxed);
+                }
+            }
         }
 
-        // If specialized shader compilation failed, fall back cleanly instead of dropping the draw
-        if (!active_pso && !st.is_shadow_rendering) {
+        // If specialized shader compilation permanently failed, build fallback synchronously so
+        // the draw is never lost indefinitely.
+        if (!active_pso && pso_entry->ready.load(std::memory_order_acquire) &&
+            pso_entry->failed.load(std::memory_order_acquire) && !st.is_shadow_rendering) {
             active_pso = GetOrCreateFallbackPipeline(st, color_fmt, depth_fmt, stencil_fmt,
-                                                     fallback_uses_tex0);
+                                                     fallback_uses_tex0, true);
         }
     }
 

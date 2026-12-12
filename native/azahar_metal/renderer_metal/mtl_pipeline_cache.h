@@ -12,18 +12,21 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstring>
+#include <deque>
+#include <functional>
 #include <memory>
 #include <mutex>
+#include <pthread.h>
 #include <shared_mutex>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 #include <tsl/robin_map.h>
 
 #include "common/common_types.h"
 #include "common/hash.h"
 #include "common/math_util.h"
-#include "common/thread_worker.h"
 #include "video_core/pica/regs_framebuffer.h"
 #include "video_core/pica/regs_pipeline.h"
 #include "video_core/pica/regs_rasterizer.h"
@@ -47,6 +50,34 @@ namespace Metal {
 class Instance;
 class RenderManager;
 class Scheduler;
+
+/// POSIX pthread worker pool with explicit 4 MiB stack per worker (Darwin std::thread defaults to
+/// 512 KiB, which overflows inside Apple Metal's LLVM/AGX shader/PSO/archive compiler on iOS).
+class MetalWorkerPool {
+public:
+    MetalWorkerPool(std::size_t num_workers, std::string name,
+                    std::size_t stack_bytes = 4u * 1024u * 1024u);
+    ~MetalWorkerPool();
+
+    MetalWorkerPool(const MetalWorkerPool&) = delete;
+    MetalWorkerPool& operator=(const MetalWorkerPool&) = delete;
+
+    void QueueWork(std::function<void()> task);
+    void WaitForRequests();
+
+private:
+    static void* WorkerEntry(void* arg);
+    void WorkerLoop();
+
+    std::string pool_name;
+    std::vector<pthread_t> threads;
+    std::mutex queue_mutex;
+    std::condition_variable work_cv;
+    std::condition_variable idle_cv;
+    std::deque<std::function<void()>> queue;
+    std::size_t active_tasks{0};
+    bool stop{false};
+};
 
 constexpr u32 MAX_VERTEX_ATTRIBUTES = 16;
 constexpr u32 MAX_VERTEX_BINDINGS = 13;
@@ -161,6 +192,7 @@ struct CompiledFunctionEntry {
     std::atomic<bool> failed{false};
     std::mutex compile_mutex;
     std::condition_variable compile_cv;
+    bool sanitize_mul{true};
     bool writes_depth{false};
     bool uses_fb_fetch{false};
     bool is_shadow{false};
@@ -175,6 +207,7 @@ struct CompiledFunctionEntry {
 };
 
 struct CompiledPipelineEntry {
+    std::atomic<bool> started{false};
     std::atomic<bool> ready{false};
     std::atomic<bool> failed{false};
     std::mutex build_mutex;
@@ -232,56 +265,108 @@ public:
     void ResetBoundState() noexcept;
 
 private:
+    struct ManifestVsRecord {
+        u64 hash{0};
+        bool sanitize_mul{true};
+        std::string msl_source;
+    };
+
+    struct ManifestFsRecord {
+        u64 hash{0};
+        bool writes_depth{false};
+        bool uses_fb_fetch{false};
+        bool is_shadow{false};
+        bool alpha_test_never{false};
+        u8 used_tex_mask{0x0Fu};
+        std::string msl_source;
+    };
+
+    struct ManifestPsoRecord {
+        u64 key{0};
+        StaticPipelineInfo st{};
+        u32 color_fmt{0};
+        u32 depth_fmt{0};
+        u32 stencil_fmt{0};
+    };
+
     u64 HashPipelineKey(const StaticPipelineInfo& st) const noexcept;
     u64 HashDepthStencilKey(const DepthStencilState& ds, u32 read_mask, u32 write_mask) const noexcept;
 
     std::string GetArchivePath() const;
+    std::string GetDeltaArchivePath() const;
+    std::string GetManifestPath() const;
     void OpenBinaryArchive();
+    void PrewarmFromManifest();
+    void SaveManifestNow();
     void SaveBinaryArchiveNow();
 
 #ifdef __OBJC__
+    void EnsureVertexCompiled(const std::shared_ptr<CompiledFunctionEntry>& entry);
     void EnsureFragmentCompiled(const std::shared_ptr<CompiledFunctionEntry>& entry);
     id<MTLDepthStencilState> GetOrCreateDepthStencil(const DepthStencilState& ds, u32 read_mask,
                                                      u32 write_mask);
     MTLVertexDescriptor* MakeVertexDescriptor(const VertexLayout& layout) const;
+    MTLRenderPipelineDescriptor* MakeRenderPipelineDescriptor(const StaticPipelineInfo& st,
+                                                              id<MTLFunction> vs_fn,
+                                                              id<MTLFunction> fs_fn,
+                                                              MTLPixelFormat color_fmt,
+                                                              MTLPixelFormat depth_fmt,
+                                                              MTLPixelFormat stencil_fmt) const;
+    NSArray<id<MTLBinaryArchive>>* ActiveBinaryArchivesLocked() const;
+    id<MTLRenderPipelineState> TryLookupBinaryArchive(const StaticPipelineInfo& st,
+                                                      id<MTLFunction> vs_fn,
+                                                      id<MTLFunction> fs_fn,
+                                                      MTLPixelFormat color_fmt,
+                                                      MTLPixelFormat depth_fmt,
+                                                      MTLPixelFormat stencil_fmt);
     id<MTLRenderPipelineState> BuildRenderPipelineSync(const StaticPipelineInfo& st,
                                                        id<MTLFunction> vs_fn,
                                                        id<MTLFunction> fs_fn,
                                                        MTLPixelFormat color_fmt,
                                                        MTLPixelFormat depth_fmt,
                                                        MTLPixelFormat stencil_fmt,
-                                                       bool add_to_archive);
+                                                       bool add_to_archive,
+                                                       bool is_async = false);
     id<MTLRenderPipelineState> GetOrCreateFallbackPipeline(const StaticPipelineInfo& st,
                                                            MTLPixelFormat color_fmt,
                                                            MTLPixelFormat depth_fmt,
                                                            MTLPixelFormat stencil_fmt,
-                                                           bool uses_tex0);
+                                                           bool uses_tex0,
+                                                           bool allow_sync_compile);
 #endif
 
     const Instance& instance;
     Scheduler& scheduler;
     RenderManager& renderpass_cache;
     // Declared before `workers` so PSO workers always join before the archive writer stops.
-    Common::ThreadWorker archive_worker;
-    Common::ThreadWorker workers;
+    MetalWorkerPool archive_worker;
+    MetalWorkerPool workers;
     Pica::Shader::Profile profile{};
 
     std::string cache_dir;
     u64 program_id{0};
     bool async_shaders{true};
+    std::atomic<bool> stop_prewarm{false};
     std::atomic<bool> archive_dirty{false};
+    std::atomic<bool> manifest_dirty{false};
     std::atomic<u64> archive_dirty_count{0};
     std::atomic<bool> archive_save_queued{false};
     u64 last_observed_dirty_count{0};
     u64 last_saved_dirty_count{0};
+    u64 loaded_archive_bytes{0};
     u32 frames_since_archive_add{0};
 
+    // Strict lock hierarchy: mutex, archive_mutex, and manifest_mutex are NEVER nested.
     mutable std::mutex mutex;
     mutable std::shared_mutex archive_mutex;
+    mutable std::mutex manifest_mutex;
     tsl::robin_map<u64, std::shared_ptr<CompiledFunctionEntry>> vs_cache;
     tsl::robin_map<u64, std::shared_ptr<CompiledFunctionEntry>> fs_cache;
     tsl::robin_map<u64, std::shared_ptr<CompiledPipelineEntry>> pso_cache;
     tsl::robin_map<u64, std::shared_ptr<CompiledPipelineEntry>> fallback_pso_cache;
+    std::unordered_map<u64, ManifestVsRecord> manifest_vs;
+    std::unordered_map<u64, ManifestFsRecord> manifest_fs;
+    std::unordered_map<u64, ManifestPsoRecord> manifest_psos;
 
     std::shared_ptr<CompiledFunctionEntry> current_vs;
     std::shared_ptr<CompiledFunctionEntry> current_fs;
@@ -306,6 +391,8 @@ private:
     id<MTLFunction> fallback_fs_fn{nil};
     id<MTLFunction> fallback_fs_notex_fn{nil};
     id<MTLBinaryArchive> binary_archive{nil};
+    id<MTLBinaryArchive> delta_archive{nil};
+    std::unordered_map<u64, id<MTLFunction>> vs_msl_fn_cache;
     std::unordered_map<u64, id<MTLDepthStencilState>> depth_stencil_cache;
 
     // Bound encoder state cache to avoid redundant Metal calls

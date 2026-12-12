@@ -3,6 +3,7 @@
 
 #import <Foundation/Foundation.h>
 #include <mach/mach.h>
+#include <pthread.h>
 
 #include "core/core.h"
 #include "core/core_timing.h"
@@ -15,20 +16,141 @@ LiveDebugLogger::~LiveDebugLogger() {
     Close();
 }
 
+void LiveDebugLogger::StartWriterLocked() {
+    if (io_running) return;
+    io_stop = false;
+    io_running = true;
+    io_thread = std::thread([this]() { WriterLoop(); });
+}
+
+void LiveDebugLogger::StopWriter() {
+    {
+        std::scoped_lock lock{io_mutex};
+        if (!io_running) return;
+        io_stop = true;
+    }
+    io_cv.notify_all();
+    if (io_thread.joinable()) {
+        io_thread.join();
+    }
+    std::scoped_lock lock{io_mutex};
+    io_running = false;
+    io_stop = false;
+    io_queue.clear();
+}
+
+void LiveDebugLogger::WriterLoop() {
+    pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
+    pthread_setname_np("AzaharMetal.LogIO");
+
+    for (;;) {
+        PendingLogItem item{};
+        {
+            std::unique_lock lock{io_mutex};
+            io_cv.wait(lock, [this]() { return io_stop || !io_queue.empty(); });
+            if (io_queue.empty() && io_stop) {
+                break;
+            }
+            item = std::move(io_queue.front());
+            io_queue.pop_front();
+        }
+
+        if (!item.is_window) {
+            std::scoped_lock lock{io_mutex};
+            if (file != nullptr) {
+                std::fputs(item.raw_line.c_str(), file);
+                std::fflush(file);
+            }
+            continue;
+        }
+
+        // Run Mach VM footprint walk & NSProcessInfo thermal query off the emulation thread.
+        const double ram_mb = QueryPhysFootprintMB();
+        const int thermal = QueryThermalState();
+        const auto& w = item.window;
+
+        u32 res_scale = 1;
+        bool jit = false;
+        bool fi = false;
+        bool sh_jit = false;
+        {
+            std::scoped_lock slock{snapshot_mutex};
+            snapshot.native_fps = w.game_fps;
+            snapshot.system_fps = w.sys_fps;
+            snapshot.presented_fps = w.pres_fps;
+            snapshot.emu_speed_pct = w.emu_pct;
+            snapshot.frame_p50_ms = w.p50;
+            snapshot.frame_p95_ms = w.p95;
+            snapshot.frame_p99_ms = w.p99;
+            snapshot.cpu_ms = w.avg_cpu_ms;
+            snapshot.gpu_ms = w.avg_gpu_ms;
+            snapshot.ram_mb = ram_mb;
+            snapshot.thermal_state = thermal;
+            snapshot.resolution_scale = resolution_scale;
+            snapshot.guest_frames = w.cur_frames;
+            snapshot.presented_frames = w.cur_presented;
+            snapshot.duplicate_frames = w.cur_dup;
+            snapshot.render_passes = w.cur_passes;
+            snapshot.draw_calls = w.cur_draws;
+            snapshot.sync_waits = w.cur_waits;
+            snapshot.pso_hits = w.cur_pso_hits;
+            snapshot.pso_compiles = w.cur_pso_comp;
+            snapshot.binary_archive_hits = w.cur_arch_hits;
+            snapshot.jit_active = jit_active;
+            snapshot.fastinterp_active = fastinterp_active;
+            snapshot.shader_jit_active = shader_jit_active;
+            snapshot.is_new_3ds = is_new_3ds;
+            snapshot.shaders_accurate_mul = shaders_accurate_mul;
+            snapshot.memoryless_depth = w.memoryless_depth;
+            res_scale = resolution_scale;
+            jit = jit_active;
+            fi = fastinterp_active;
+            sh_jit = shader_jit_active;
+        }
+
+        const char* cpu_label = jit ? "dynarmic_jit" : (fi ? "fastinterp" : "interpreter");
+        std::scoped_lock lock{io_mutex};
+        if (file != nullptr) {
+            std::fprintf(file,
+                         "[rb-metal-perf] engine=azahar_metal game_fps=%.2f sys_fps=%.2f "
+                         "pres_fps=%.2f dup=%llu emu=%.1f%% p50=%.2fms p95=%.2fms p99=%.2fms "
+                         "cpu=%.2fms gpu=%.2fms passes=%.1f draws=%.1f waits=%llu(%.2fms) "
+                         "pso_hit=%llu pso_comp=%llu arch_hit=%llu ram=%.1fMB thermal=%d "
+                         "scale=%ux memless=%d cpu_mode=%s shader_jit=%d\n",
+                         w.game_fps, w.sys_fps, w.pres_fps,
+                         static_cast<unsigned long long>(w.d_dup), w.emu_pct, w.p50, w.p95, w.p99,
+                         w.avg_cpu_ms, w.avg_gpu_ms, w.avg_passes, w.avg_draws,
+                         static_cast<unsigned long long>(w.d_waits), w.wait_ms,
+                         static_cast<unsigned long long>(w.d_pso_hits),
+                         static_cast<unsigned long long>(w.d_pso_comp),
+                         static_cast<unsigned long long>(w.d_arch_hits), ram_mb, thermal,
+                         res_scale, w.memoryless_depth ? 1 : 0, cpu_label, sh_jit ? 1 : 0);
+            std::fflush(file);
+        }
+    }
+}
+
 void LiveDebugLogger::Open(const std::string& log_path, u32 scale, bool jit, bool fastinterp,
                            bool shader_jit, bool new_3ds, bool accurate_mul,
                            const std::string& gpu_name, const std::string& gpu_family) {
-    std::scoped_lock lock{mutex};
-    if (file != nullptr) {
-        std::fclose(file);
-        file = nullptr;
+    Close();
+    {
+        std::scoped_lock slock{snapshot_mutex};
+        resolution_scale = scale;
+        jit_active = jit;
+        fastinterp_active = fastinterp;
+        shader_jit_active = shader_jit;
+        is_new_3ds = new_3ds;
+        shaders_accurate_mul = accurate_mul;
+        snapshot = {};
+        snapshot.resolution_scale = resolution_scale;
+        snapshot.jit_active = jit_active;
+        snapshot.fastinterp_active = fastinterp_active;
+        snapshot.shader_jit_active = shader_jit_active;
+        snapshot.is_new_3ds = is_new_3ds;
+        snapshot.shaders_accurate_mul = shaders_accurate_mul;
     }
-    resolution_scale = scale;
-    jit_active = jit;
-    fastinterp_active = fastinterp;
-    shader_jit_active = shader_jit;
-    is_new_3ds = new_3ds;
-    shaders_accurate_mul = accurate_mul;
+
     window_start = std::chrono::steady_clock::now();
     frame_ms_count = 0;
     cpu_ms_accum = 0.0;
@@ -44,32 +166,28 @@ void LiveDebugLogger::Open(const std::string& log_path, u32 scale, bool jit, boo
     prev_pso_hits = 0;
     prev_pso_compiles = 0;
     prev_archive_hits = 0;
-    snapshot = {};
-    snapshot.resolution_scale = resolution_scale;
-    snapshot.jit_active = jit_active;
-    snapshot.fastinterp_active = fastinterp_active;
-    snapshot.shader_jit_active = shader_jit_active;
-    snapshot.is_new_3ds = is_new_3ds;
-    snapshot.shaders_accurate_mul = shaders_accurate_mul;
 
     const char* cpu_label =
-        jit_active ? "dynarmic_jit" : (fastinterp_active ? "fastinterp" : "interpreter");
+        jit ? "dynarmic_jit" : (fastinterp ? "fastinterp" : "interpreter");
+    std::scoped_lock lock{io_mutex};
     if (!log_path.empty()) {
         file = std::fopen(log_path.c_str(), "a");
         if (file != nullptr) {
             std::fprintf(file,
                          "[rb-metal] engine=azahar_metal backend=Metal-Native gpu=\"%s\" "
                          "family=%s scale=%ux model=%s cpu=%s shader_jit=%d accurate_mul=%d\n",
-                         gpu_name.c_str(), gpu_family.c_str(), resolution_scale,
-                         is_new_3ds ? "N3DS" : "O3DS", cpu_label, shader_jit_active ? 1 : 0,
-                         shaders_accurate_mul ? 1 : 0);
+                         gpu_name.c_str(), gpu_family.c_str(), scale,
+                         new_3ds ? "N3DS" : "O3DS", cpu_label, shader_jit ? 1 : 0,
+                         accurate_mul ? 1 : 0);
             std::fflush(file);
         }
     }
+    StartWriterLocked();
 }
 
 void LiveDebugLogger::Close() {
-    std::scoped_lock lock{mutex};
+    StopWriter();
+    std::scoped_lock lock{io_mutex};
     if (file != nullptr) {
         std::fflush(file);
         std::fclose(file);
@@ -95,7 +213,7 @@ int LiveDebugLogger::QueryThermalState() {
 
 void LiveDebugLogger::RecordGuestFrame(double frame_ms, double cpu_ms, LiveMetrics& metrics,
                                        Core::System& system) {
-    std::scoped_lock lock{mutex};
+    // Fast per-frame path: zero mutex locks, zero I/O, zero Mach syscalls on AzaharMetal.Emu.
     if (frame_ms_count < frame_ms_ring.size()) {
         frame_ms_ring[frame_ms_count++] = frame_ms;
     } else {
@@ -149,74 +267,58 @@ void LiveDebugLogger::RecordGuestFrame(double frame_ms, double cpu_ms, LiveMetri
         std::array<double, 128> sorted{};
         std::copy_n(frame_ms_ring.begin(), n, sorted.begin());
         std::sort(sorted.begin(), sorted.begin() + n);
-        p50 = sorted[(n - 1) * 50 / 100];
-        p95 = sorted[(n - 1) * 95 / 100];
-        p99 = sorted[(n - 1) * 99 / 100];
+        // Nearest-rank percentiles: ceil(p * n / 100) - 1 so single-frame stalls in 1s windows
+        // (n = 36..60) are faithfully captured in p99 instead of silently masked by integer floor!
+        const auto nearest_rank = [n](u32 pct) -> u32 {
+            const u32 rank = (n * pct + 99u) / 100u;
+            return std::min<u32>(n - 1u, rank > 0u ? (rank - 1u) : 0u);
+        };
+        p50 = sorted[nearest_rank(50u)];
+        p95 = sorted[nearest_rank(95u)];
+        p99 = sorted[nearest_rank(99u)];
     }
 
-    // Distinct core & renderer rates (never synthesize emulation speed from fps / 59.8312!).
-    const double game_fps = core_perf.game_fps;
-    const double sys_fps = core_perf.system_fps;
-    const double pres_fps = static_cast<double>(d_presented) / elapsed_s;
-    const double emu_pct = core_perf.emulation_speed * 100.0;
-    const double avg_cpu_ms = (d_frames > 0) ? (cpu_ms_accum / static_cast<double>(d_frames)) : 0.0;
-    const double avg_gpu_ms =
+    PendingLogItem item{};
+    item.is_window = true;
+    item.window.game_fps = core_perf.game_fps;
+    item.window.sys_fps = core_perf.system_fps;
+    item.window.pres_fps = static_cast<double>(d_presented) / elapsed_s;
+    item.window.emu_pct = core_perf.emulation_speed * 100.0;
+    item.window.p50 = p50;
+    item.window.p95 = p95;
+    item.window.p99 = p99;
+    item.window.avg_cpu_ms =
+        (d_frames > 0) ? (cpu_ms_accum / static_cast<double>(d_frames)) : 0.0;
+    item.window.avg_gpu_ms =
         (d_frames > 0) ? (static_cast<double>(d_gpu_ns) / 1.0e6 / static_cast<double>(d_frames))
                        : 0.0;
-    const double ram_mb = QueryPhysFootprintMB();
-    const int thermal = QueryThermalState();
+    item.window.avg_passes =
+        (d_frames > 0) ? (static_cast<double>(d_passes) / static_cast<double>(d_frames)) : 0.0;
+    item.window.avg_draws =
+        (d_frames > 0) ? (static_cast<double>(d_draws) / static_cast<double>(d_frames)) : 0.0;
+    item.window.wait_ms = static_cast<double>(d_wait_ns) / 1.0e6;
+    item.window.d_dup = d_dup;
+    item.window.d_waits = d_waits;
+    item.window.d_pso_hits = d_pso_hits;
+    item.window.d_pso_comp = d_pso_comp;
+    item.window.d_arch_hits = d_arch_hits;
+    item.window.cur_frames = cur_frames;
+    item.window.cur_presented = cur_presented;
+    item.window.cur_dup = cur_dup;
+    item.window.cur_passes = cur_passes;
+    item.window.cur_draws = cur_draws;
+    item.window.cur_waits = cur_waits;
+    item.window.cur_pso_hits = cur_pso_hits;
+    item.window.cur_pso_comp = cur_pso_comp;
+    item.window.cur_arch_hits = cur_arch_hits;
+    item.window.memoryless_depth = metrics.memoryless_depth_active.load(std::memory_order_relaxed);
 
-    snapshot.native_fps = game_fps;
-    snapshot.system_fps = sys_fps;
-    snapshot.presented_fps = pres_fps;
-    snapshot.emu_speed_pct = emu_pct;
-    snapshot.frame_p50_ms = p50;
-    snapshot.frame_p95_ms = p95;
-    snapshot.frame_p99_ms = p99;
-    snapshot.cpu_ms = avg_cpu_ms;
-    snapshot.gpu_ms = avg_gpu_ms;
-    snapshot.ram_mb = ram_mb;
-    snapshot.thermal_state = thermal;
-    snapshot.resolution_scale = resolution_scale;
-    snapshot.guest_frames = cur_frames;
-    snapshot.presented_frames = cur_presented;
-    snapshot.duplicate_frames = cur_dup;
-    snapshot.render_passes = cur_passes;
-    snapshot.draw_calls = cur_draws;
-    snapshot.sync_waits = cur_waits;
-    snapshot.pso_hits = cur_pso_hits;
-    snapshot.pso_compiles = cur_pso_comp;
-    snapshot.binary_archive_hits = cur_arch_hits;
-    snapshot.jit_active = jit_active;
-    snapshot.fastinterp_active = fastinterp_active;
-    snapshot.shader_jit_active = shader_jit_active;
-    snapshot.is_new_3ds = is_new_3ds;
-    snapshot.shaders_accurate_mul = shaders_accurate_mul;
-    snapshot.memoryless_depth = metrics.memoryless_depth_active.load(std::memory_order_relaxed);
-
-    const char* cpu_label =
-        jit_active ? "dynarmic_jit" : (fastinterp_active ? "fastinterp" : "interpreter");
-    if (file != nullptr) {
-        const double avg_passes =
-            d_frames > 0 ? static_cast<double>(d_passes) / static_cast<double>(d_frames) : 0.0;
-        const double avg_draws =
-            d_frames > 0 ? static_cast<double>(d_draws) / static_cast<double>(d_frames) : 0.0;
-        const double wait_ms = static_cast<double>(d_wait_ns) / 1.0e6;
-        std::fprintf(file,
-                     "[rb-metal-perf] engine=azahar_metal game_fps=%.2f sys_fps=%.2f "
-                     "pres_fps=%.2f dup=%llu emu=%.1f%% p50=%.2fms p95=%.2fms p99=%.2fms "
-                     "cpu=%.2fms gpu=%.2fms passes=%.1f draws=%.1f waits=%llu(%.2fms) "
-                     "pso_hit=%llu pso_comp=%llu arch_hit=%llu ram=%.1fMB thermal=%d "
-                     "scale=%ux memless=%d cpu_mode=%s shader_jit=%d\n",
-                     game_fps, sys_fps, pres_fps, static_cast<unsigned long long>(d_dup), emu_pct,
-                     p50, p95, p99, avg_cpu_ms, avg_gpu_ms, avg_passes, avg_draws,
-                     static_cast<unsigned long long>(d_waits), wait_ms,
-                     static_cast<unsigned long long>(d_pso_hits),
-                     static_cast<unsigned long long>(d_pso_comp),
-                     static_cast<unsigned long long>(d_arch_hits), ram_mb, thermal,
-                     resolution_scale, snapshot.memoryless_depth ? 1 : 0, cpu_label,
-                     shader_jit_active ? 1 : 0);
-        std::fflush(file);
+    {
+        std::scoped_lock lock{io_mutex};
+        if (io_running && io_queue.size() < 64) {
+            io_queue.push_back(std::move(item));
+            io_cv.notify_one();
+        }
     }
 
     window_start = now;
@@ -237,15 +339,21 @@ void LiveDebugLogger::RecordGuestFrame(double frame_ms, double cpu_ms, LiveMetri
 }
 
 void LiveDebugLogger::LogEvent(const char* tag, const std::string& message) {
-    std::scoped_lock lock{mutex};
-    if (file != nullptr) {
-        std::fprintf(file, "[%s] %s\n", tag, message.c_str());
+    PendingLogItem item{};
+    item.is_window = false;
+    item.raw_line = std::string("[") + (tag ? tag : "rb-metal") + "] " + message + "\n";
+    std::scoped_lock lock{io_mutex};
+    if (io_running && io_queue.size() < 64) {
+        io_queue.push_back(std::move(item));
+        io_cv.notify_one();
+    } else if (file != nullptr) {
+        std::fputs(item.raw_line.c_str(), file);
         std::fflush(file);
     }
 }
 
 PerfSnapshot LiveDebugLogger::LatestSnapshot() const {
-    std::scoped_lock lock{mutex};
+    std::scoped_lock lock{snapshot_mutex};
     return snapshot;
 }
 

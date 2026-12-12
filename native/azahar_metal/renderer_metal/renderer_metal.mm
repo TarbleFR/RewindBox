@@ -7,7 +7,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
+#include <mach/mach.h>
 
 #include "common/logging/log.h"
 #include "common/settings.h"
@@ -67,6 +69,7 @@ RendererMetal::RendererMetal(Core::System& system_, Pica::PicaCore& pica_,
 
 RendererMetal::~RendererMetal() {
     scheduler.Finish();
+    instance.SetDiagnosticCallback({});
     live_debug.Close();
     @autoreleasepool {
         for (auto& info : screen_infos) {
@@ -81,6 +84,7 @@ RendererMetal::~RendererMetal() {
         present_pso_interlaced = nil;
         present_sampler_linear = nil;
         present_sampler_nearest = nil;
+        blank_screen_texture = nil;
         main_layer = nil;
         secondary_layer = nil;
     }
@@ -91,6 +95,9 @@ void RendererMetal::ConfigureLiveDebug(const std::string& log_path, u32 scale, b
                                        bool is_new_3ds, bool shaders_accurate_mul) {
     live_debug.Open(log_path, scale, jit_active, fastinterp_active, shader_jit_active, is_new_3ds,
                     shaders_accurate_mul, instance.GetDeviceName(), instance.GetGPUFamilyName());
+    instance.SetDiagnosticCallback([this](const char* tag, const std::string& message) {
+        live_debug.LogEvent(tag, message);
+    });
 }
 
 void RendererMetal::SetShaderCacheDirectory(const std::string& dir) {
@@ -105,9 +112,29 @@ void RendererMetal::SavePipelineCache() {
     rasterizer.SavePipelineCache();
 }
 
+void RendererMetal::OnEnterPause() {
+    // Drain all in-flight GPU work (including kept-open-pass presents) before iOS background
+    // suspension so Metal never trips BackgroundExecutionNotPermitted, then persist PSO cache.
+    scheduler.Finish();
+    rasterizer.SavePipelineCache();
+}
+
 void RendererMetal::HandleMemoryWarning() {
     rasterizer.HandleMemoryWarning();
-    live_debug.LogEvent("rb-metal", "memory_warning_trim_completed");
+    double ram_mb = 0.0;
+    task_vm_info_data_t vm_info{};
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&vm_info),
+                  &count) == KERN_SUCCESS) {
+        ram_mb = static_cast<double>(vm_info.phys_footprint) / (1024.0 * 1024.0);
+    }
+    char buf[96] = {0};
+    std::snprintf(buf, sizeof(buf), "memory_warning_trim_completed ram=%.1fMB", ram_mb);
+    live_debug.LogEvent("rb-metal", buf);
+}
+
+void RendererMetal::LogLifecycleEvent(const char* tag, const std::string& message) {
+    live_debug.LogEvent(tag, message);
 }
 
 void RendererMetal::ConfigureLayer(bool secondary) {
@@ -196,6 +223,24 @@ void RendererMetal::BuildPipelines() {
         smp.minFilter = MTLSamplerMinMagFilterNearest;
         smp.magFilter = MTLSamplerMinMagFilterNearest;
         present_sampler_nearest = [dev newSamplerStateWithDescriptor:smp];
+
+        // Dedicated 1x1 black fallback texture so an uninitialized/empty screen slot
+        // (e.g. bottom screen before first framebuffer setup) never mirrors the top screen!
+        MTLTextureDescriptor* blank_desc =
+            [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                               width:1
+                                                              height:1
+                                                           mipmapped:NO];
+        blank_desc.storageMode = MTLStorageModeShared;
+        blank_desc.usage = MTLTextureUsageShaderRead;
+        blank_screen_texture = [dev newTextureWithDescriptor:blank_desc];
+        if (blank_screen_texture) {
+            const u32 black_px = 0xFF000000u;
+            [blank_screen_texture replaceRegion:MTLRegionMake2D(0, 0, 1, 1)
+                                    mipmapLevel:0
+                                      withBytes:&black_px
+                                    bytesPerRow:4u];
+        }
     }
 }
 
@@ -258,18 +303,26 @@ void RendererMetal::LoadFBToScreenInfo(const Pica::FramebufferConfig& framebuffe
             : (right_eye ? framebuffer.address_right2 : framebuffer.address_left2);
 
     const u32 bpp = Pica::BytesPerPixel(framebuffer.color_format);
-    if (bpp == 0 || framebuffer.stride == 0) return;
+    if (bpp == 0 || framebuffer.stride == 0) {
+        screen_info.display_texture = nil;
+        return;
+    }
     const u32 pixel_stride = framebuffer.stride / bpp;
 
     if (rasterizer.AccelerateDisplay(framebuffer, addr, pixel_stride, screen_info)) {
+        screen_info.texture.width = std::max<u32>(1u, framebuffer.width.Value());
+        screen_info.texture.height = std::max<u32>(1u, framebuffer.height.Value());
+        screen_info.texture.format = framebuffer.color_format;
         return;
     }
 
     // Software fallback upload for uncached CPU-written framebuffers (e.g. boot logos / 2D menus).
-    // Uses triple-buffered textures + reusable scratch storage to avoid per-frame heap churn and
-    // GPU in-flight replaceRegion stalls.
-    if (!screen_info.texture.CurrentTexture()) {
-        ConfigureFramebufferTexture(screen_info.texture, framebuffer);
+    // Allocated lazily on fallback only (zero wasted shared textures on normal 3D PICA frames),
+    // with triple-buffered textures + reusable scratch storage to eliminate CPU/GPU hazards.
+    auto& tex = screen_info.texture;
+    if (!tex.CurrentTexture() || tex.width != framebuffer.width ||
+        tex.height != framebuffer.height || tex.format != framebuffer.color_format) {
+        ConfigureFramebufferTexture(tex, framebuffer);
     }
     const u8* src_ptr = memory.GetPhysicalPointer(addr);
     id<MTLTexture> dst_tex =
@@ -338,14 +391,18 @@ void RendererMetal::LoadFBToScreenInfo(const Pica::FramebufferConfig& framebuffe
 
 void RendererMetal::PrepareRendertarget() {
     // Parity with RewindBox Vulkan renderer: skip unused stereoscopic eye in 2D mono mode
-    // so we never pay for wasted right-eye CPU uploads, surface lookups, or FillScreen passes!
-    const auto stereo = Settings::values.render_3d.GetValue();
+    // only when both global and layout stereo modes are Off and no secondary window requires it.
+    const auto global_stereo = Settings::values.render_3d.GetValue();
+    const auto layout_stereo = render_window.GetFramebufferLayout().render_3d_mode;
+    const bool mono_only = !secondary_window &&
+                           global_stereo == Settings::StereoRenderOption::Off &&
+                           layout_stereo == Settings::StereoRenderOption::Off;
     const bool skip_right_eye =
-        (stereo == Settings::StereoRenderOption::Off &&
-         Settings::values.mono_render_option.GetValue() == Settings::MonoRenderOption::LeftEye);
+        mono_only &&
+        Settings::values.mono_render_option.GetValue() == Settings::MonoRenderOption::LeftEye;
     const bool skip_left_eye =
-        (stereo == Settings::StereoRenderOption::Off &&
-         Settings::values.mono_render_option.GetValue() == Settings::MonoRenderOption::RightEye);
+        mono_only &&
+        Settings::values.mono_render_option.GetValue() == Settings::MonoRenderOption::RightEye;
 
     for (u32 i = 0; i < 3; ++i) {
         if ((i == 1 && skip_right_eye) || (i == 0 && skip_left_eye)) {
@@ -373,22 +430,36 @@ void RendererMetal::PrepareRendertarget() {
             continue;
         }
 
-        auto& tex = screen_infos[i].texture;
-        if (tex.width != framebuffer.width || tex.height != framebuffer.height ||
-            tex.format != framebuffer.color_format || !tex.CurrentTexture()) {
-            ConfigureFramebufferTexture(tex, framebuffer);
-        }
-
         LoadFBToScreenInfo(framebuffer, screen_infos[i], i == 1);
+    }
+
+    // Alias the skipped eye slot to the active eye so both eye descriptors always reference a
+    // valid texture and texcoords if stereo or eye-selection toggles mid-session.
+    if (skip_right_eye) {
+        screen_infos[1].display_texture = screen_infos[0].display_texture;
+        screen_infos[1].texcoords = screen_infos[0].texcoords;
+        screen_infos[1].texture.width = screen_infos[0].texture.width;
+        screen_infos[1].texture.height = screen_infos[0].texture.height;
+    } else if (skip_left_eye) {
+        screen_infos[0].display_texture = screen_infos[1].display_texture;
+        screen_infos[0].texcoords = screen_infos[1].texcoords;
+        screen_infos[0].texture.width = screen_infos[1].texture.width;
+        screen_infos[0].texture.height = screen_infos[1].texture.height;
     }
 }
 
 void RendererMetal::DrawSingleScreen(id<MTLRenderCommandEncoder> enc, u32 screen_id, float x,
                                      float y, float w, float h,
                                      Layout::DisplayOrientation orientation) {
-    const auto& info = screen_infos[screen_id];
+    DrawSingleScreenStereo(enc, screen_id, screen_id, x, y, w, h, orientation);
+}
+
+void RendererMetal::DrawSingleScreenStereo(id<MTLRenderCommandEncoder> enc, u32 screen_id_l,
+                                           u32 screen_id_r, float x, float y, float w, float h,
+                                           Layout::DisplayOrientation orientation) {
+    const auto& info = screen_infos[screen_id_l];
     const auto& tc = info.texcoords;
-    // Matches Azahar RendererVulkan::DrawSingleScreen exact UV orientation.
+    // Matches Azahar RendererVulkan::DrawSingleScreen / DrawSingleScreenStereo exact UV layout.
     std::array<ScreenRectVertex, 4> verts = {{
         {{x, y}, {tc.bottom, tc.left}},
         {{x + w, y}, {tc.bottom, tc.right}},
@@ -403,6 +474,7 @@ void RendererMetal::DrawSingleScreen(id<MTLRenderCommandEncoder> enc, u32 screen
             {{x, y + h}, {tc.bottom, tc.left}},
             {{x + w, y + h}, {tc.top, tc.left}},
         }};
+        std::swap(h, w);
     } else if (orientation == Layout::DisplayOrientation::LandscapeFlipped) {
         verts = {{
             {{x, y}, {tc.top, tc.right}},
@@ -410,12 +482,27 @@ void RendererMetal::DrawSingleScreen(id<MTLRenderCommandEncoder> enc, u32 screen
             {{x, y + h}, {tc.bottom, tc.right}},
             {{x + w, y + h}, {tc.bottom, tc.left}},
         }};
+    } else if (orientation == Layout::DisplayOrientation::PortraitFlipped) {
+        verts = {{
+            {{x, y}, {tc.top, tc.left}},
+            {{x + w, y}, {tc.bottom, tc.left}},
+            {{x, y + h}, {tc.top, tc.right}},
+            {{x + w, y + h}, {tc.bottom, tc.right}},
+        }};
+        std::swap(h, w);
     }
 
-    draw_info.screen_id_l = static_cast<s32>(screen_id);
-    draw_info.screen_id_r = static_cast<s32>(screen_id);
-    draw_info.i_resolution = Common::Vec4f{static_cast<f32>(info.texture.width),
-                                           static_cast<f32>(info.texture.height), 0.0f, 0.0f};
+    draw_info.screen_id_l = static_cast<s32>(screen_id_l);
+    draw_info.screen_id_r = static_cast<s32>(screen_id_r);
+    const f32 iw = info.display_texture ? static_cast<f32>(info.display_texture.width)
+                                        : static_cast<f32>(std::max<u32>(1u, info.texture.width));
+    const f32 ih = info.display_texture ? static_cast<f32>(info.display_texture.height)
+                                        : static_cast<f32>(std::max<u32>(1u, info.texture.height));
+    draw_info.i_resolution = Common::Vec4f{iw, ih, 1.0f / std::max(1.0f, iw),
+                                           1.0f / std::max(1.0f, ih)};
+    // Match RendererVulkan o_resolution = {h, w, 1/h, 1/w} for the drawn screen rect.
+    draw_info.o_resolution = Common::Vec4f{h, w, 1.0f / std::max(1.0f, h),
+                                           1.0f / std::max(1.0f, w)};
 
     // Use setVertexBytes (64 bytes inline) instead of mapping a ring buffer inside an open
     // present render encoder — avoids mid-encoder scheduler.Flush() crash on ring wrap-around!
@@ -425,40 +512,62 @@ void RendererMetal::DrawSingleScreen(id<MTLRenderCommandEncoder> enc, u32 screen
     [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
 }
 
-void RendererMetal::DrawSingleScreenStereo(id<MTLRenderCommandEncoder> enc, u32 screen_id_l,
-                                           u32 screen_id_r, float x, float y, float w, float h,
-                                           Layout::DisplayOrientation orientation) {
-    draw_info.screen_id_l = static_cast<s32>(screen_id_l);
-    draw_info.screen_id_r = static_cast<s32>(screen_id_r);
-    DrawSingleScreen(enc, screen_id_l, x, y, w, h, orientation);
-}
-
 void RendererMetal::DrawTopScreen(id<MTLRenderCommandEncoder> enc,
                                   const Layout::FramebufferLayout& layout,
                                   const Common::Rectangle<u32>& top) {
     if (!layout.top_screen_enabled || top.GetWidth() == 0 || top.GetHeight() == 0) {
         return;
     }
+    const u32 leftside = Settings::values.swap_eyes_3d.GetValue() ? 1u : 0u;
+    const u32 rightside = Settings::values.swap_eyes_3d.GetValue() ? 0u : 1u;
+    const f32 left = static_cast<f32>(top.left);
+    const f32 top_y = static_cast<f32>(top.top);
+    const f32 width = static_cast<f32>(top.GetWidth());
+    const f32 height = static_cast<f32>(top.GetHeight());
     const auto orient = layout.is_rotated ? Layout::DisplayOrientation::Landscape
                                           : Layout::DisplayOrientation::Portrait;
-    const auto stereo = Settings::values.render_3d.GetValue();
-    if (stereo == Settings::StereoRenderOption::Anaglyph ||
-        stereo == Settings::StereoRenderOption::Interlaced ||
-        stereo == Settings::StereoRenderOption::ReverseInterlaced) {
-        draw_info.reverse_interlaced =
-            (stereo == Settings::StereoRenderOption::ReverseInterlaced) ? 1 : 0;
-        DrawSingleScreenStereo(enc, 0, 1, static_cast<f32>(top.left), static_cast<f32>(top.top),
-                               static_cast<f32>(top.GetWidth()), static_cast<f32>(top.GetHeight()),
-                               orient);
-    } else {
+
+    draw_info.layer = 0;
+    switch (layout.render_3d_mode) {
+    case Settings::StereoRenderOption::Off: {
         const u32 eye =
-            (stereo == Settings::StereoRenderOption::Off &&
-             Settings::values.mono_render_option.GetValue() == Settings::MonoRenderOption::RightEye)
+            (Settings::values.mono_render_option.GetValue() == Settings::MonoRenderOption::RightEye)
                 ? 1u
                 : 0u;
-        DrawSingleScreen(enc, eye, static_cast<f32>(top.left), static_cast<f32>(top.top),
-                         static_cast<f32>(top.GetWidth()), static_cast<f32>(top.GetHeight()),
-                         orient);
+        DrawSingleScreen(enc, eye, left, top_y, width, height, orient);
+        break;
+    }
+    case Settings::StereoRenderOption::SideBySide: {
+        DrawSingleScreen(enc, leftside, left * 0.5f, top_y, width * 0.5f, height, orient);
+        draw_info.layer = 1;
+        DrawSingleScreen(enc, rightside, left * 0.5f + static_cast<f32>(layout.width / 2), top_y,
+                         width * 0.5f, height, orient);
+        break;
+    }
+    case Settings::StereoRenderOption::SideBySideFull: {
+        DrawSingleScreen(enc, leftside, left, top_y, width, height, orient);
+        draw_info.layer = 1;
+        DrawSingleScreen(enc, rightside, left + static_cast<f32>(layout.width / 2), top_y, width,
+                         height, orient);
+        break;
+    }
+    case Settings::StereoRenderOption::CardboardVR: {
+        DrawSingleScreen(enc, leftside, left, top_y, width, height, orient);
+        draw_info.layer = 1;
+        DrawSingleScreen(
+            enc, rightside,
+            static_cast<f32>(layout.cardboard.top_screen_right_eye + (layout.width / 2)), top_y,
+            width, height, orient);
+        break;
+    }
+    case Settings::StereoRenderOption::Anaglyph:
+    case Settings::StereoRenderOption::Interlaced:
+    case Settings::StereoRenderOption::ReverseInterlaced: {
+        draw_info.reverse_interlaced =
+            (layout.render_3d_mode == Settings::StereoRenderOption::ReverseInterlaced) ? 1 : 0;
+        DrawSingleScreenStereo(enc, leftside, rightside, left, top_y, width, height, orient);
+        break;
+    }
     }
 }
 
@@ -468,11 +577,49 @@ void RendererMetal::DrawBottomScreen(id<MTLRenderCommandEncoder> enc,
     if (!layout.bottom_screen_enabled || bottom.GetWidth() == 0 || bottom.GetHeight() == 0) {
         return;
     }
+    const f32 left = static_cast<f32>(bottom.left);
+    const f32 top_y = static_cast<f32>(bottom.top);
+    const f32 width = static_cast<f32>(bottom.GetWidth());
+    const f32 height = static_cast<f32>(bottom.GetHeight());
     const auto orient = layout.is_rotated ? Layout::DisplayOrientation::Landscape
                                           : Layout::DisplayOrientation::Portrait;
-    DrawSingleScreen(enc, 2, static_cast<f32>(bottom.left), static_cast<f32>(bottom.top),
-                     static_cast<f32>(bottom.GetWidth()), static_cast<f32>(bottom.GetHeight()),
-                     orient);
+
+    draw_info.layer = 0;
+    switch (layout.render_3d_mode) {
+    case Settings::StereoRenderOption::Off: {
+        DrawSingleScreen(enc, 2, left, top_y, width, height, orient);
+        break;
+    }
+    case Settings::StereoRenderOption::SideBySide: {
+        DrawSingleScreen(enc, 2, left * 0.5f, top_y, width * 0.5f, height, orient);
+        draw_info.layer = 1;
+        DrawSingleScreen(enc, 2, left * 0.5f + static_cast<f32>(layout.width / 2), top_y,
+                         width * 0.5f, height, orient);
+        break;
+    }
+    case Settings::StereoRenderOption::SideBySideFull: {
+        DrawSingleScreen(enc, 2, left, top_y, width, height, orient);
+        draw_info.layer = 1;
+        DrawSingleScreen(enc, 2, left + static_cast<f32>(layout.width / 2), top_y, width, height,
+                         orient);
+        break;
+    }
+    case Settings::StereoRenderOption::CardboardVR: {
+        DrawSingleScreen(enc, 2, left, top_y, width, height, orient);
+        draw_info.layer = 1;
+        DrawSingleScreen(
+            enc, 2,
+            static_cast<f32>(layout.cardboard.bottom_screen_right_eye + (layout.width / 2)), top_y,
+            width, height, orient);
+        break;
+    }
+    case Settings::StereoRenderOption::Anaglyph:
+    case Settings::StereoRenderOption::Interlaced:
+    case Settings::StereoRenderOption::ReverseInterlaced: {
+        DrawSingleScreenStereo(enc, 2, 2, left, top_y, width, height, orient);
+        break;
+    }
+    }
 }
 
 void RendererMetal::RenderToLayer(void* layer_ptr, const Layout::FramebufferLayout& layout) {
@@ -483,29 +630,47 @@ void RendererMetal::RenderToLayer(void* layer_ptr, const Layout::FramebufferLayo
     }
 
     @autoreleasepool {
-        // Never mutate CAMetalLayer.drawableSize from the emulation thread — layoutSubviews owns
-        // drawableSize on the main thread. Always size viewport & scissor to the acquired drawable.
-        id<CAMetalDrawable> drawable = [layer nextDrawable];
-        if (!drawable || !drawable.texture) {
-            scheduler.Flush();
-            return;
-        }
-        const u32 dw = static_cast<u32>(drawable.texture.width);
-        const u32 dh = static_cast<u32>(drawable.texture.height);
-        if (dw == 0 || dh == 0) {
-            scheduler.Flush();
-            return;
-        }
-
-        id<MTLTexture> fallback = screen_infos[0].display_texture
-                                      ? screen_infos[0].display_texture
-                                      : screen_infos[0].texture.CurrentTexture();
+        // Resolve presented textures & kept-open-pass eligibility BEFORE acquiring nextDrawable
+        // so the CAMetalDrawable is held for the shortest possible duration (Apple Metal guideline).
+        // Never fall back to another screen's live texture (which would mirror top onto bottom).
         std::array<id<MTLTexture>, 3> present_tex{};
         for (u32 i = 0; i < 3; ++i) {
             id<MTLTexture> cur = screen_infos[i].texture.CurrentTexture();
             present_tex[i] = screen_infos[i].display_texture
                                  ? screen_infos[i].display_texture
-                                 : (cur ? cur : fallback);
+                                 : (cur ? cur : blank_screen_texture);
+        }
+
+        // Series 16 Metal native equivalent: keep an active render pass open across Present
+        // (up to 1 frame boundary) whenever the uncommitted command buffer contains no prior
+        // transfers and none of the presented textures are attached to the open pass.
+        const bool can_keep_pass_open =
+            renderpass_cache.IsRendering() && renderpass_cache.KeptOpenFrames() < 1 &&
+            !scheduler.HasPrePassCommands() &&
+            !renderpass_cache.UsesTexture(present_tex[0]) &&
+            !renderpass_cache.UsesTexture(present_tex[1]) &&
+            !renderpass_cache.UsesTexture(present_tex[2]);
+
+        if (!can_keep_pass_open) {
+            renderpass_cache.EndRendering();
+        }
+
+        // Never mutate CAMetalLayer.drawableSize from the emulation thread — layoutSubviews owns
+        // drawableSize on the main thread. Always size viewport & scissor to the acquired drawable.
+        id<CAMetalDrawable> drawable = [layer nextDrawable];
+        if (!drawable || !drawable.texture) {
+            if (!can_keep_pass_open) {
+                scheduler.Flush();
+            }
+            return;
+        }
+        const u32 dw = static_cast<u32>(drawable.texture.width);
+        const u32 dh = static_cast<u32>(drawable.texture.height);
+        if (dw == 0 || dh == 0) {
+            if (!can_keep_pass_open) {
+                scheduler.Flush();
+            }
+            return;
         }
 
         auto encode_present = [&](id<MTLCommandBuffer> cmd) {
@@ -524,7 +689,7 @@ void RendererMetal::RenderToLayer(void* layer_ptr, const Layout::FramebufferLayo
             }
             enc.label = @"AzaharMetal.Present";
 
-            const auto stereo = Settings::values.render_3d.GetValue();
+            const auto stereo = layout.render_3d_mode;
             id<MTLRenderPipelineState> pso =
                 use_bicubic_present ? present_pso_bicubic : present_pso_normal;
             if (stereo == Settings::StereoRenderOption::Anaglyph && present_pso_anaglyph) {
@@ -552,29 +717,16 @@ void RendererMetal::RenderToLayer(void* layer_ptr, const Layout::FramebufferLayo
                 [enc setFragmentSamplerState:smp atIndex:0];
 
                 draw_info.modelview = MakeOrthographicMatrix(layout.width, layout.height);
-                draw_info.o_resolution = Common::Vec4f{static_cast<f32>(dw),
-                                                       static_cast<f32>(dh), 0.0f, 0.0f};
                 DrawTopScreen(enc, layout, layout.top_screen);
                 DrawBottomScreen(enc, layout, layout.bottom_screen);
             }
             [enc endEncoding];
         };
 
-        // Series 16 Metal native equivalent: keep an active render pass open across Present
-        // (up to 1 frame boundary) whenever the uncommitted command buffer contains no prior
-        // transfers and none of the presented textures are attached to the open pass.
-        const bool can_keep_pass_open =
-            renderpass_cache.IsRendering() && renderpass_cache.KeptOpenFrames() < 1 &&
-            !scheduler.HasPrePassCommands() &&
-            !renderpass_cache.UsesTexture(present_tex[0]) &&
-            !renderpass_cache.UsesTexture(present_tex[1]) &&
-            !renderpass_cache.UsesTexture(present_tex[2]);
-
         if (can_keep_pass_open) {
             scheduler.PresentWithoutEndingPass(drawable, encode_present);
             renderpass_cache.NoteKeptOpenFrame();
         } else {
-            renderpass_cache.EndRendering();
             id<MTLCommandBuffer> cmd = scheduler.CommandBuffer();
             if (!cmd) return;
             encode_present(cmd);

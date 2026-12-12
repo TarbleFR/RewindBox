@@ -46,6 +46,16 @@ public:
 
     void Refresh();
     void Wait(u64 tick);
+    void DrainHandlers();
+    void BeginExternalHandler() noexcept {
+        in_flight_handlers.fetch_add(1, std::memory_order_acq_rel);
+    }
+    void EndExternalHandler() {
+        if (in_flight_handlers.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+            std::scoped_lock lock{wait_mutex};
+            wait_cv.notify_all();
+        }
+    }
 
 #ifdef __OBJC__
     void EncodeSignal(id<MTLCommandBuffer> cmdbuf, u64 tick);
@@ -58,6 +68,8 @@ private:
     const Instance& instance;
     std::atomic<u64> current_tick{1};
     std::atomic<u64> gpu_tick{0};
+    std::atomic<u32> gpu_error_log_count{0};
+    std::atomic<u32> in_flight_handlers{0};
     std::mutex wait_mutex;
     std::condition_variable wait_cv;
 #ifdef __OBJC__

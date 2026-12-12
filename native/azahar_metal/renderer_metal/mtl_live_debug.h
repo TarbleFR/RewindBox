@@ -10,11 +10,15 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
+#include <deque>
 #include <mutex>
 #include <string>
+#include <thread>
 
 #include "video_core/renderer_metal/mtl_common.h"
 
@@ -72,10 +76,56 @@ public:
     PerfSnapshot LatestSnapshot() const;
 
 private:
+    struct PendingWindow {
+        double game_fps{0.0};
+        double sys_fps{0.0};
+        double pres_fps{0.0};
+        double emu_pct{0.0};
+        double p50{0.0};
+        double p95{0.0};
+        double p99{0.0};
+        double avg_cpu_ms{0.0};
+        double avg_gpu_ms{0.0};
+        double avg_passes{0.0};
+        double avg_draws{0.0};
+        double wait_ms{0.0};
+        u64 d_dup{0};
+        u64 d_waits{0};
+        u64 d_pso_hits{0};
+        u64 d_pso_comp{0};
+        u64 d_arch_hits{0};
+        u64 cur_frames{0};
+        u64 cur_presented{0};
+        u64 cur_dup{0};
+        u64 cur_passes{0};
+        u64 cur_draws{0};
+        u64 cur_waits{0};
+        u64 cur_pso_hits{0};
+        u64 cur_pso_comp{0};
+        u64 cur_arch_hits{0};
+        bool memoryless_depth{false};
+    };
+
+    struct PendingLogItem {
+        bool is_window{false};
+        PendingWindow window{};
+        std::string raw_line;
+    };
+
     static double QueryPhysFootprintMB();
     static int QueryThermalState();
+    void StartWriterLocked();
+    void StopWriter();
+    void WriterLoop();
 
-    mutable std::mutex mutex;
+    mutable std::mutex snapshot_mutex;
+    std::mutex io_mutex;
+    std::condition_variable io_cv;
+    std::deque<PendingLogItem> io_queue;
+    std::thread io_thread;
+    bool io_stop{false};
+    bool io_running{false};
+
     FILE* file{nullptr};
     u32 resolution_scale{1};
     bool jit_active{false};
@@ -84,6 +134,7 @@ private:
     bool is_new_3ds{false};
     bool shaders_accurate_mul{true};
 
+    // Owned exclusively by AzaharMetal.Emu (zero mutex lock on the per-frame fast path)
     std::chrono::steady_clock::time_point window_start{};
     std::array<double, 128> frame_ms_ring{};
     u32 frame_ms_count{0};

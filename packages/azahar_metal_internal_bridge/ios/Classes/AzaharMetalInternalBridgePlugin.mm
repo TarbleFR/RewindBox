@@ -522,15 +522,15 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
     RBAzaharMetalOverlayView* _overlayView;
     UILabel* _hudLabel;
     NSTimer* _hudTimer;
-    uint32_t _touchButtons;
-    uint32_t _gamepadButtons;
-    float _touchCircleX;
-    float _touchCircleY;
-    float _padCircleX;
-    float _padCircleY;
-    BOOL _closed;
+    std::atomic<uint32_t> _touchButtons;
+    std::atomic<uint32_t> _gamepadButtons;
+    std::atomic<float> _touchCircleX;
+    std::atomic<float> _touchCircleY;
+    std::atomic<float> _padCircleX;
+    std::atomic<float> _padCircleY;
+    std::atomic<bool> _closed;
     BOOL _inputActivated;
-    BOOL _menuOpen;
+    std::atomic<bool> _menuOpen;
     BOOL _appBackgroundPaused;
     BOOL _touchControlsForceShown;
     uint32_t _selectedSaveSlot;
@@ -551,6 +551,14 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
     if (!self) return nil;
     _api = api;
     _renderView = renderView;
+    _touchButtons.store(0, std::memory_order_relaxed);
+    _gamepadButtons.store(0, std::memory_order_relaxed);
+    _touchCircleX.store(0.0f, std::memory_order_relaxed);
+    _touchCircleY.store(0.0f, std::memory_order_relaxed);
+    _padCircleX.store(0.0f, std::memory_order_relaxed);
+    _padCircleY.store(0.0f, std::memory_order_relaxed);
+    _closed.store(false, std::memory_order_relaxed);
+    _menuOpen.store(false, std::memory_order_relaxed);
     _selectedSaveSlot = 1;
     _savedExtendedHandlers = [NSMapTable weakToStrongObjectsMapTable];
     self.modalPresentationStyle = UIModalPresentationFullScreen;
@@ -588,16 +596,17 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
     _overlayView.onButtonMaskChanged = ^(uint32_t mask) {
         __strong __typeof__(weakSelf) s = weakSelf;
         if (!s) return;
-        s->_touchButtons = mask;
-        s->_api->set_buttons(s->_touchButtons | s->_gamepadButtons);
+        s->_touchButtons.store(mask, std::memory_order_relaxed);
+        s->_api->set_buttons(mask | s->_gamepadButtons.load(std::memory_order_relaxed));
     };
     _overlayView.onCirclePadChanged = ^(float x, float y) {
         __strong __typeof__(weakSelf) s = weakSelf;
         if (!s) return;
-        s->_touchCircleX = x;
-        s->_touchCircleY = y;
-        s->_api->set_circle_pad(std::clamp(s->_touchCircleX + s->_padCircleX, -1.0f, 1.0f),
-                                std::clamp(s->_touchCircleY + s->_padCircleY, -1.0f, 1.0f));
+        s->_touchCircleX.store(x, std::memory_order_relaxed);
+        s->_touchCircleY.store(y, std::memory_order_relaxed);
+        s->_api->set_circle_pad(
+            std::clamp(x + s->_padCircleX.load(std::memory_order_relaxed), -1.0f, 1.0f),
+            std::clamp(y + s->_padCircleY.load(std::memory_order_relaxed), -1.0f, 1.0f));
     };
     _overlayView.onMenuPressed = ^{
         [weakSelf presentQuickMenu];
@@ -621,7 +630,7 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
 }
 
 - (void)activateSessionInput {
-    if (_closed || _inputActivated) return;
+    if (_closed.load(std::memory_order_acquire) || _inputActivated) return;
     _inputActivated = YES;
     [self bindGameControllers];
     [[NSNotificationCenter defaultCenter] addObserver:self
@@ -646,6 +655,16 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
         addObserver:self
            selector:@selector(onAppDidBecomeActive:)
                name:UIApplicationDidBecomeActiveNotification
+             object:nil];
+    [[NSNotificationCenter defaultCenter]
+        addObserver:self
+           selector:@selector(onAppDidEnterBackground:)
+               name:UIApplicationDidEnterBackgroundNotification
+             object:nil];
+    [[NSNotificationCenter defaultCenter]
+        addObserver:self
+           selector:@selector(onAppWillTerminate:)
+               name:UIApplicationWillTerminateNotification
              object:nil];
 
     _hudTimer = [NSTimer scheduledTimerWithTimeInterval:0.5
@@ -733,7 +752,7 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
         pad.valueChangedHandler = ^(GCExtendedGamepad* gp, GCControllerElement* el) {
             (void)el;
             __strong __typeof__(weakSelf) s = weakSelf;
-            if (!s || s->_closed) return;
+            if (!s || s->_closed.load(std::memory_order_acquire)) return;
 
             // Standard RewindBox menu triggers: Home, Select+Start, or L3+R3
             const BOOL homePressed = gp.buttonHome.isPressed;
@@ -745,14 +764,16 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
             s->_menuChordHeld = menuChord;
 
             if (menuEdge) {
-                s->_gamepadButtons = 0;
-                s->_padCircleX = 0.0f;
-                s->_padCircleY = 0.0f;
-                s->_api->set_buttons(s->_touchButtons);
-                s->_api->set_circle_pad(s->_touchCircleX, s->_touchCircleY);
+                s->_gamepadButtons.store(0, std::memory_order_relaxed);
+                s->_padCircleX.store(0.0f, std::memory_order_relaxed);
+                s->_padCircleY.store(0.0f, std::memory_order_relaxed);
+                s->_api->set_buttons(s->_touchButtons.load(std::memory_order_relaxed));
+                s->_api->set_circle_pad(s->_touchCircleX.load(std::memory_order_relaxed),
+                                        s->_touchCircleY.load(std::memory_order_relaxed));
                 s->_api->set_c_stick(0.0f, 0.0f);
                 dispatch_async(dispatch_get_main_queue(), ^{
-                    if (s->_menuOpen) {
+                    if (s->_closed.load(std::memory_order_acquire)) return;
+                    if (s->_menuOpen.load(std::memory_order_acquire)) {
                         [s closeQuickMenuAndResume];
                     } else {
                         [s presentQuickMenu];
@@ -761,7 +782,7 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
                 return;
             }
 
-            if (s->_menuOpen) {
+            if (s->_menuOpen.load(std::memory_order_acquire)) {
                 const BOOL up = gp.dpad.up.isPressed || gp.leftThumbstick.yAxis.value > 0.65f;
                 const BOOL down = gp.dpad.down.isPressed || gp.leftThumbstick.yAxis.value < -0.65f;
                 const BOOL confirm = gp.buttonA.isPressed;
@@ -776,7 +797,7 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
                 s->_menuNavBackHeld = back;
                 if (upEdge || downEdge || confirmEdge || backEdge) {
                     dispatch_async(dispatch_get_main_queue(), ^{
-                        if (!s->_menuOpen || !s->_menuNav) return;
+                        if (!s->_menuOpen.load(std::memory_order_acquire) || !s->_menuNav) return;
                         RBAzaharMetalMenuViewController* activeMenu =
                             [s->_menuNav.topViewController
                                 isKindOfClass:RBAzaharMetalMenuViewController.class]
@@ -816,13 +837,16 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
             if (gp.rightTrigger.value > 0.35f) m |= NEO_N3DS_BTN_ZR;
             if (gp.buttonMenu.isPressed) m |= NEO_N3DS_BTN_START;
             if (gp.buttonOptions.isPressed) m |= NEO_N3DS_BTN_SELECT;
-            s->_gamepadButtons = m;
-            s->_api->set_buttons(s->_touchButtons | s->_gamepadButtons);
+            s->_gamepadButtons.store(m, std::memory_order_relaxed);
+            s->_api->set_buttons(s->_touchButtons.load(std::memory_order_relaxed) | m);
 
-            s->_padCircleX = gp.leftThumbstick.xAxis.value;
-            s->_padCircleY = gp.leftThumbstick.yAxis.value;
-            s->_api->set_circle_pad(std::clamp(s->_touchCircleX + s->_padCircleX, -1.0f, 1.0f),
-                                    std::clamp(s->_touchCircleY + s->_padCircleY, -1.0f, 1.0f));
+            const float px = gp.leftThumbstick.xAxis.value;
+            const float py = gp.leftThumbstick.yAxis.value;
+            s->_padCircleX.store(px, std::memory_order_relaxed);
+            s->_padCircleY.store(py, std::memory_order_relaxed);
+            s->_api->set_circle_pad(
+                std::clamp(s->_touchCircleX.load(std::memory_order_relaxed) + px, -1.0f, 1.0f),
+                std::clamp(s->_touchCircleY.load(std::memory_order_relaxed) + py, -1.0f, 1.0f));
             s->_api->set_c_stick(gp.rightThumbstick.xAxis.value, gp.rightThumbstick.yAxis.value);
         };
     }
@@ -830,15 +854,14 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
 
 - (void)onMemoryWarning:(NSNotification*)note {
     (void)note;
-    if (_api && _api->handle_memory_warning) {
-        _api->handle_memory_warning();
-    }
+    if (_closed.load(std::memory_order_acquire) || !_api || !_api->handle_memory_warning) return;
+    _api->handle_memory_warning();
 }
 
 - (void)onAppWillResignActive:(NSNotification*)note {
     (void)note;
-    if (_closed || !_api) return;
-    if (!_menuOpen) {
+    if (_closed.load(std::memory_order_acquire) || !_api) return;
+    if (!_menuOpen.load(std::memory_order_acquire)) {
         _appBackgroundPaused = YES;
         // Core_SetPaused(1) also flushes MTLBinaryArchive to disk so force-quit never loses PSOs.
         _api->set_paused(1);
@@ -847,15 +870,38 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
 
 - (void)onAppDidBecomeActive:(NSNotification*)note {
     (void)note;
-    if (_closed || !_api) return;
-    if (_appBackgroundPaused && !_menuOpen) {
+    if (_closed.load(std::memory_order_acquire) || !_api) return;
+    if (_appBackgroundPaused && !_menuOpen.load(std::memory_order_acquire)) {
         _appBackgroundPaused = NO;
         _api->set_paused(0);
     }
 }
 
+- (void)onAppDidEnterBackground:(NSNotification*)note {
+    (void)note;
+    if (_closed.load(std::memory_order_acquire) || !_api) return;
+    if (!_menuOpen.load(std::memory_order_acquire)) {
+        _appBackgroundPaused = YES;
+    }
+    // Always re-confirm pause on background entry so Core_SetPaused(1) drains in-flight Metal
+    // command buffers and persists MTLBinaryArchive before iOS suspends the process.
+    _api->set_paused(1);
+}
+
+- (void)onAppWillTerminate:(NSNotification*)note {
+    (void)note;
+    if (_closed.load(std::memory_order_acquire) || !_api) return;
+    if (_api->set_paused) {
+        _api->set_paused(1);
+    }
+    if (_api->request_stop) {
+        _api->request_stop();
+    }
+}
+
 - (void)refreshHud {
-    if (_hudLabel.hidden || !_api || !_api->get_stats) return;
+    if (_closed.load(std::memory_order_acquire) || _hudLabel.hidden || !_api || !_api->get_stats)
+        return;
     NeoAzaharMetalStats st{};
     st.size = sizeof(NeoAzaharMetalStats);
     if (_api->get_stats(&st)) {
@@ -1016,20 +1062,21 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
 }
 
 - (void)presentQuickMenu {
-    if (_closed || _menuOpen) return;
-    _menuOpen = YES;
+    if (_closed.load(std::memory_order_acquire) || _menuOpen.load(std::memory_order_acquire))
+        return;
+    _menuOpen.store(true, std::memory_order_release);
     _appBackgroundPaused = NO;
     _menuNavUpHeld = NO;
     _menuNavDownHeld = NO;
     _menuNavConfirmHeld = NO;
     _menuNavBackHeld = NO;
     // Clear live input when pausing via touch or gamepad so no held button sticks during menu
-    _touchButtons = 0;
-    _gamepadButtons = 0;
-    _touchCircleX = 0.0f;
-    _touchCircleY = 0.0f;
-    _padCircleX = 0.0f;
-    _padCircleY = 0.0f;
+    _touchButtons.store(0, std::memory_order_relaxed);
+    _gamepadButtons.store(0, std::memory_order_relaxed);
+    _touchCircleX.store(0.0f, std::memory_order_relaxed);
+    _touchCircleY.store(0.0f, std::memory_order_relaxed);
+    _padCircleX.store(0.0f, std::memory_order_relaxed);
+    _padCircleY.store(0.0f, std::memory_order_relaxed);
     _api->set_buttons(0);
     _api->set_circle_pad(0.0f, 0.0f);
     _api->set_c_stick(0.0f, 0.0f);
@@ -1057,15 +1104,14 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
 }
 
 - (void)closeQuickMenuAndResume {
-    if (!_menuOpen) return;
-    _menuOpen = NO;
+    if (!_menuOpen.exchange(false, std::memory_order_acq_rel)) return;
     UINavigationController* nav = _menuNav;
     _menuNav = nil;
     _menuVC = nil;
     __weak __typeof__(self) weakSelf = self;
     void (^resumeBlock)(void) = ^{
         __strong __typeof__(weakSelf) s = weakSelf;
-        if (s && !s->_closed) {
+        if (s && !s->_closed.load(std::memory_order_acquire)) {
             s->_api->set_paused(0);
         }
     };
@@ -1078,10 +1124,10 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
 
 - (void)presentationControllerDidDismiss:(UIPresentationController*)presentationController {
     (void)presentationController;
-    _menuOpen = NO;
+    _menuOpen.store(false, std::memory_order_release);
     _menuNav = nil;
     _menuVC = nil;
-    if (!_closed) {
+    if (!_closed.load(std::memory_order_acquire)) {
         _api->set_paused(0);
     }
 }
@@ -1185,9 +1231,8 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
 }
 
 - (void)closeSessionWithReason:(NSString*)reason {
-    if (_closed) return;
-    _closed = YES;
-    _menuOpen = NO;
+    if (_closed.exchange(true, std::memory_order_acq_rel)) return;
+    _menuOpen.store(false, std::memory_order_release);
     _menuNav = nil;
     _menuVC = nil;
     [self restoreGameControllersAndCleanup];
@@ -1267,10 +1312,12 @@ static void CoreEventTrampoline(void* context, uint64_t tx, const char* name, co
 }
 
 - (void)handleCoreEvent:(NSString*)name detail:(NSString*)detail {
-    [self emitEvent:@{@"event" : name, @"detail" : detail}];
-    if (_activeVC) {
-        [_activeVC notifyCoreEvent:name detail:detail];
-    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (self->_eventSink) self->_eventSink(@{@"event" : name, @"detail" : detail});
+        if (self->_activeVC) {
+            [self->_activeVC notifyCoreEvent:name detail:detail];
+        }
+    });
 }
 
 - (UIViewController*)topPresentingViewController {

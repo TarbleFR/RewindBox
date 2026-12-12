@@ -381,8 +381,10 @@ fragment float4 metal_present_interlaced_frag(
     texture2d<float> screen1 [[texture(1)]],
     texture2d<float> screen2 [[texture(2)]],
     sampler smp [[sampler(0)]]) {
-    float screen_row = u.o_resolution.x * in.tex_coord.x;
-    bool use_left = ((int(screen_row) & 1) == u.reverse_interlaced);
+    // Use framebuffer fragment Y directly for pixel-exact scanline interleaving even when
+    // screen texcoords cover a sub-rectangle or scaled render target.
+    int screen_row = int(floor(in.position.y));
+    bool use_left = ((screen_row & 1) == u.reverse_interlaced);
     float4 c = SamplePresentScreen(use_left ? u.screen_id_l : u.screen_id_r,
                                    in.tex_coord, screen0, screen1, screen2, smp);
     return float4(c.rgb, 1.0f);
@@ -469,8 +471,10 @@ vertex GuestStageOut guest_trivial_vs_main(
                       : -vtx_pos.z;
     out.position = float4(vtx_pos.x, out_y, out_z, vtx_pos.w);
     // PICA fixed clipping plane z <= 0 (-z >= 0), optional clip plane 1, and z >= -w when depth_map
+    float4 clip_pos = vs_data.flip_viewport ? float4(vtx_pos.x, -vtx_pos.y, vtx_pos.z, vtx_pos.w)
+                                            : vtx_pos;
     out.clip_distance[0] = -vtx_pos.z;
-    out.clip_distance[1] = vs_data.enable_clip1 ? dot(vs_data.clip_coef, vtx_pos) : 0.0f;
+    out.clip_distance[1] = vs_data.enable_clip1 ? dot(vs_data.clip_coef, clip_pos) : 0.0f;
     out.clip_distance[2] = vs_data.depth_map ? (vtx_pos.z + vtx_pos.w) : 1.0f;
     return out;
 }

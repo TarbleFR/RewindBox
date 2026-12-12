@@ -77,13 +77,16 @@ private:
     std::set<Subroutine> subroutines;
     std::map<std::pair<u32, u32>, ExitMethod> exit_method_map;
 
-    const Subroutine& AddSubroutine(u32 begin, u32 end) {
+    const Subroutine& AddSubroutine(u32 begin, u32 end, u32 depth = 0) {
+        if (depth > 256) {
+            throw DecompileFail("Control flow recursion depth exceeded");
+        }
         auto iter = subroutines.find(Subroutine{begin, end});
         if (iter != subroutines.end()) {
             return *iter;
         }
         Subroutine sub(begin, end);
-        sub.exit_method = Scan(begin, end, sub.labels);
+        sub.exit_method = Scan(begin, end, sub.labels, depth + 1);
         if (sub.exit_method == ExitMethod::Undetermined) {
             throw DecompileFail("Undetermined subroutine exit");
         }
@@ -105,7 +108,10 @@ private:
         return ExitMethod::Conditional;
     }
 
-    ExitMethod Scan(u32 begin, u32 end, std::set<u32>& labels) {
+    ExitMethod Scan(u32 begin, u32 end, std::set<u32>& labels, u32 depth = 0) {
+        if (depth > 256) {
+            throw DecompileFail("Control flow scan recursion depth exceeded");
+        }
         auto [iter, inserted] =
             exit_method_map.emplace(std::make_pair(begin, end), ExitMethod::Undetermined);
         ExitMethod& exit_method = iter->second;
@@ -119,44 +125,51 @@ private:
             case OpCode::Id::JMPC:
             case OpCode::Id::JMPU: {
                 labels.insert(instr.flow_control.dest_offset);
-                ExitMethod no_jmp = Scan(offset + 1, end, labels);
-                ExitMethod jmp = Scan(instr.flow_control.dest_offset, end, labels);
+                ExitMethod no_jmp = Scan(offset + 1, end, labels, depth + 1);
+                ExitMethod jmp = Scan(instr.flow_control.dest_offset, end, labels, depth + 1);
                 return exit_method = ParallelExit(no_jmp, jmp);
             }
             case OpCode::Id::CALL: {
                 auto& call = AddSubroutine(instr.flow_control.dest_offset,
                                            instr.flow_control.dest_offset +
-                                               instr.flow_control.num_instructions);
+                                               instr.flow_control.num_instructions,
+                                           depth + 1);
                 if (call.exit_method == ExitMethod::AlwaysEnd) {
                     return exit_method = ExitMethod::AlwaysEnd;
                 }
-                return exit_method = SeriesExit(call.exit_method, Scan(offset + 1, end, labels));
+                return exit_method = SeriesExit(call.exit_method,
+                                                Scan(offset + 1, end, labels, depth + 1));
             }
             case OpCode::Id::LOOP: {
-                auto& loop = AddSubroutine(offset + 1, instr.flow_control.dest_offset + 1);
+                auto& loop = AddSubroutine(offset + 1, instr.flow_control.dest_offset + 1,
+                                           depth + 1);
                 if (loop.exit_method == ExitMethod::AlwaysEnd) {
                     return exit_method = ExitMethod::AlwaysEnd;
                 }
                 return exit_method = SeriesExit(
-                           loop.exit_method, Scan(instr.flow_control.dest_offset + 1, end, labels));
+                           loop.exit_method,
+                           Scan(instr.flow_control.dest_offset + 1, end, labels, depth + 1));
             }
             case OpCode::Id::CALLC:
             case OpCode::Id::CALLU: {
                 auto& call = AddSubroutine(instr.flow_control.dest_offset,
                                            instr.flow_control.dest_offset +
-                                               instr.flow_control.num_instructions);
+                                               instr.flow_control.num_instructions,
+                                           depth + 1);
                 return exit_method = SeriesExit(
                            ParallelExit(call.exit_method, ExitMethod::AlwaysReturn),
-                           Scan(offset + 1, end, labels));
+                           Scan(offset + 1, end, labels, depth + 1));
             }
             case OpCode::Id::IFU:
             case OpCode::Id::IFC: {
-                auto& if_sub = AddSubroutine(offset + 1, instr.flow_control.dest_offset);
+                auto& if_sub =
+                    AddSubroutine(offset + 1, instr.flow_control.dest_offset, depth + 1);
                 ExitMethod else_method = ExitMethod::AlwaysReturn;
                 if (instr.flow_control.num_instructions != 0) {
                     auto& else_sub = AddSubroutine(instr.flow_control.dest_offset,
                                                    instr.flow_control.dest_offset +
-                                                       instr.flow_control.num_instructions);
+                                                       instr.flow_control.num_instructions,
+                                                   depth + 1);
                     else_method = else_sub.exit_method;
                 }
                 ExitMethod both = ParallelExit(if_sub.exit_method, else_method);
@@ -166,7 +179,7 @@ private:
                 return exit_method = SeriesExit(
                            both, Scan(instr.flow_control.dest_offset +
                                           instr.flow_control.num_instructions,
-                                      end, labels));
+                                      end, labels, depth + 1));
             }
             default:
                 break;
@@ -654,7 +667,12 @@ private:
                 } else {
                     shader.AddLine("}");
                 }
-                offset = instr.flow_control.dest_offset + instr.flow_control.num_instructions - 1;
+                const u32 next_off =
+                    instr.flow_control.dest_offset + instr.flow_control.num_instructions;
+                if (next_off <= offset) {
+                    throw DecompileFail("Non-advancing IFU/IFC target");
+                }
+                offset = next_off - 1;
                 break;
             }
             case OpCode::Id::LOOP: {
@@ -667,6 +685,9 @@ private:
                 shader.AddLine("st.addr.z += int({}.z);", iu);
                 --shader.scope;
                 shader.AddLine("}");
+                if (instr.flow_control.dest_offset < offset) {
+                    throw DecompileFail("Non-advancing LOOP target");
+                }
                 offset = instr.flow_control.dest_offset;
                 if (sub.exit_method == ExitMethod::AlwaysEnd) return MAX_PROGRAM_CODE_LENGTH;
                 break;

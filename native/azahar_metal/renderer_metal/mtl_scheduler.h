@@ -6,6 +6,8 @@
 
 #pragma once
 
+#include <array>
+#include <atomic>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -41,7 +43,12 @@ public:
     /// Commits the current command buffer to the GPU without blocking CPU.
     void Flush();
 
-    /// Commits the current command buffer and waits for GPU completion.
+    /// Commits the current command buffer and waits for GPU completion (lightweight: skips
+    /// present/handler drain so mid-frame readbacks pay minimal latency).
+    void FlushAndWait();
+
+    /// Commits the current command buffer and waits for full GPU & completion-handler drain
+    /// (used at teardown, pause/background suspension, surface reset, and memory warnings).
     void Finish();
 
     /// Waits for any worker activity (no-op in direct low-latency encoding mode).
@@ -72,6 +79,14 @@ public:
 
     [[nodiscard]] u64 CurrentTick() const noexcept {
         return master_semaphore->CurrentTick();
+    }
+
+    [[nodiscard]] u64 LastSubmittedTick() const noexcept {
+        return last_submitted_tick;
+    }
+
+    [[nodiscard]] bool HasActiveCommandBuffer() const noexcept {
+        return active_cmdbuf != nil;
     }
 
     [[nodiscard]] bool IsFree(u64 tick) const noexcept {
@@ -123,12 +138,17 @@ private:
     std::function<void()> on_submit;
     StateFlags state{StateFlags::AllDirty};
     u64 last_submitted_tick{0};
+    std::array<u64, 8> frame_ticks{};
+    u32 frame_tick_count{0};
     bool has_pre_pass_commands{false};
+    std::atomic<u32> present_error_log_count{0};
 
 #ifdef __OBJC__
     id<MTLCommandBuffer> active_cmdbuf{nil};
+    id<MTLCommandBuffer> last_present_cmdbuf{nil};
 #else
     void* active_cmdbuf{nullptr};
+    void* last_present_cmdbuf{nullptr};
 #endif
 };
 

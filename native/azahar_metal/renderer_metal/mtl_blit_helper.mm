@@ -80,6 +80,16 @@ BlitHelper::BlitHelper(const Instance& instance_, Scheduler& scheduler_,
         dsd.depthCompareFunction = MTLCompareFunctionAlways;
         dsd.depthWriteEnabled = YES;
         depth_write_state = [dev newDepthStencilStateWithDescriptor:dsd];
+
+        // Pre-warm standard 3DS blit PSOs & stencil states from default.metallib at init
+        // so first upload/upscale/display-transfer/depth-blit never compiles synchronously mid-frame.
+        EnsureStencilStates();
+        (void)GetColorBlitPipeline(MTLPixelFormatRGBA8Unorm, false);
+        (void)GetColorBlitPipeline(MTLPixelFormatRGBA8Unorm, true);
+        (void)GetDepthBlitPipeline(MTLPixelFormatDepth32Float_Stencil8, false);
+        (void)GetDepthBlitPipeline(MTLPixelFormatDepth32Float, false);
+        (void)GetDepthBlitPipeline(MTLPixelFormatDepth16Unorm, false);
+        (void)GetStencilBitPipeline(MTLPixelFormatDepth32Float_Stencil8, false);
     }
 }
 

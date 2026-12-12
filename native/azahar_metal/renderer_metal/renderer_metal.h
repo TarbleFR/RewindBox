@@ -122,7 +122,9 @@ public:
     void SetMemorylessDepthEnabled(bool enabled);
     void SetBicubicPresentation(bool enabled) noexcept { use_bicubic_present = enabled; }
     void SavePipelineCache();
+    void OnEnterPause();
     void HandleMemoryWarning();
+    void LogLifecycleEvent(const char* tag, const std::string& message);
 
     PerfSnapshot LatestPerfSnapshot() const { return live_debug.LatestSnapshot(); }
     const Instance& GetInstance() const noexcept { return instance; }
@@ -176,6 +178,7 @@ private:
     id<MTLRenderPipelineState> present_pso_interlaced{nil};
     id<MTLSamplerState> present_sampler_linear{nil};
     id<MTLSamplerState> present_sampler_nearest{nil};
+    id<MTLTexture> blank_screen_texture{nil};
 #endif
 };
 
