@@ -448,10 +448,11 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
             id saved = [_savedExtendedHandlers objectForKey:ctrl];
             GCExtendedGamepad* pad = ctrl.extendedGamepad;
             if (pad) {
-                pad.valueChangedHandler =
-                    (saved && saved != [NSNull null])
-                        ? (GCExtendedGamepadValueChangedHandler)saved
-                        : nil;
+                if (saved && saved != [NSNull null]) {
+                    pad.valueChangedHandler = (GCExtendedGamepadValueChangedHandler)saved;
+                } else {
+                    pad.valueChangedHandler = nil;
+                }
             }
         }
         [_savedExtendedHandlers removeAllObjects];
