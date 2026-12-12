@@ -1,0 +1,193 @@
+diff --git a/graphics/nvn/gfx/nvn/hle_nvn.c b/graphics/nvn/gfx/nvn/hle_nvn.c
+--- a/graphics/nvn/gfx/nvn/hle_nvn.c
++++ b/graphics/nvn/gfx/nvn/hle_nvn.c
+@@ -1015,7 +1015,7 @@
+ // 线程：录制线程写（g_ps_mu 串行），回放线程无锁读：条目整份建好后才以 release 写进槽位，扩容建新表整体发布、旧表不回收（读端可能正在探测，旧表合计小于新表）；
+ //   条目里的快照写入后不再变，回放层可长期持有它的指针（nvn_mtl.m prog_live）；键变好时换一份新的键组发布，旧键组不回收（每序号至多 12 次：6 个键位 + 6 个阶段位各变一次）
+ typedef struct { prog_t snap; _Atomic(const prog_keys_t *) ks;
+-                 _Atomic uint8_t looked;   // RewindBox (patch 0069): nvnCommandBufferBindProgram handed this serial to nvn_be_prog_bound (once a serial, no lock; 8 B more an entry)
++                 _Atomic uint8_t looked;   // 0 fresh, 1 first claim, 2 retryable, 3 last claim
+ #if defined(__ANDROID__)
+                  struct nvn_program_pins pins;   // 该 serial 的源快照引用（g_ps_mu 保护）；苹果平台不占这份内存
+ #endif
+@@ -2213,6 +2213,15 @@
+     if (!f) { f = (rb_prog_bound_fn)sw_xstack_wrap("nvn_be_prog_bound", (void *)nvn_be_prog_bound); atomic_store_explicit(&g_rb_prog_bound, f, memory_order_release); }
+     f(p);
+ }
++// Keep the existing host-stack ABI. A transient refusal can arm exactly
++// one subsequent bind of this same serial. No polling, spin or guest pointer.
++__attribute__((visibility("hidden")))
++void nvn_rb_retry_bind(uint64_t serial) {
++    psnap_ent *pe = ps_find(atomic_load_explicit(&g_ps_tab,memory_order_acquire),serial);
++    uint8_t claimed = 1;
++    if (pe) atomic_compare_exchange_strong_explicit(&pe->looked,&claimed,2,
++                                                     memory_order_relaxed,memory_order_relaxed);
++}
+ #endif
+ NVN(nvnCommandBufferBindProgram, void, NVNcommandBuffer *c, const NVNprogram *p, int stages) {
+     // 只录程序身份（见 nvn_obj.h p_bind_program_id）；程序内容与键按序号进快照表（prog_snap_put），回放用 bind_program_rec 还原
+@@ -2226,9 +2235,14 @@
+     if (k) { memcpy(keys, k->key, sizeof keys); kok = k->ok; memcpy(stage, k->stage, sizeof stage); }
+     prog_snap_put(&snap, keys, kok, stage);
+ #if !defined(__ANDROID__)
+-    {   // RewindBox (patch 0069): the first bind of a serial goes to the backend once (its snapshot entry's flag, read without a lock: entries are never freed); later binds cost one probe
+-        psnap_ent *pe = ps_find(atomic_load_explicit(&g_ps_tab, memory_order_acquire), o->serial);
+-        if (pe && !atomic_load_explicit(&pe->looked, memory_order_relaxed) && !atomic_exchange_explicit(&pe->looked, 1, memory_order_relaxed)) rb_prog_bound(&snap);   // RewindBox (patch 0069): on the host stack
++    {
++        psnap_ent *pe = ps_find(atomic_load_explicit(&g_ps_tab,memory_order_acquire),snap.serial);
++        if (pe) {
++            uint8_t state = atomic_load_explicit(&pe->looked,memory_order_relaxed);
++            if (!(state & 1) && atomic_compare_exchange_strong_explicit(&pe->looked,&state,
++                    (uint8_t)(state + 1),memory_order_relaxed,memory_order_relaxed))
++                rb_prog_bound(&snap);
++        }
+     }
+ #endif
+ #if defined(__ANDROID__)   // Android 直连：按 serial 补 key、记阶段、补存源快照（Apple 回放不读，不在 Apple 上付扫表成本）
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -18621,14 +18621,22 @@
+     if (!(np & (np - 1)) && np >= 64) MLOG("RewindBox: programs bound by the game looked at ahead of their draw: %llu; stages queued for translation %llu, taken from an earlier run's translation %llu, handed to the prefetch %llu (S2A_RB_BIND_AHEAD)",
+                                            (unsigned long long)np, (unsigned long long)atomic_load(&g_rb_bound_xl), (unsigned long long)atomic_load(&g_rb_bound_re), (unsigned long long)atomic_load(&g_rb_bound_pre));
+ }
++extern void nvn_rb_retry_bind(uint64_t serial) __attribute__((weak_import));
++static void rb_retry_bound(uint64_t serial, uint64_t epoch) {
++    if (nvn_rb_retry_bind && epoch == atomic_load(&g_rb_startup_epoch) && !nvn_be_stopping())
++        nvn_rb_retry_bind(serial);
++}
+ void nvn_be_prog_bound(const prog_t *p) {
+     uint64_t epoch = atomic_load(&g_rb_startup_epoch);
+-    if (!p || !p->serial || !atomic_load_explicit(&g_shmap_ready, memory_order_acquire) ||
++    if (!p || !p->serial || !p->nstage || p->nstage > 6 ||
+         nvn_be_stopping() || !nvn2_on() || !shpre_on() || !rb_bind_ahead_on()) return;
+-    // This is a hint. A busy lock, cold map, unreadable program or full queue
+-    // always falls through to the ordinary required lookup during replay.
++    if (!atomic_load_explicit(&g_shmap_ready, memory_order_acquire)) {
++        rb_retry_bound(p->serial,epoch);
++        return;
++    }
+     if (atomic_fetch_add(&g_rb_bind_jobs, 1) >= 32) {
+         atomic_fetch_sub(&g_rb_bind_jobs, 1);
++        rb_retry_bound(p->serial,epoch);
+         return;
+     }
+     @autoreleasepool {
+@@ -18636,23 +18644,25 @@
+         int depth = atomic_load(&g_depth_zero);
+         NSMutableArray<NSData *> *stages = [NSMutableArray array];
+         size_t reserved = 0;
++        BOOL retry = NO;
+         for (unsigned i = 0; i < nstage && i < 6; ++i) {
+             const NVNshaderData *sd = &p->sd[i];
+             uint8_t ctl[NVN2_CTL_COPY];
+             uint32_t nctl, ncode;
+             if (!rb_read_stage_header(sd, ctl, &nctl, &ncode)) continue;
+-            if (pthread_mutex_trylock(&g_mu)) continue;
++            if (pthread_mutex_trylock(&g_mu)) { retry = YES; continue; }
+             // sd->data is the readable CPU storage used by prog_key_live().
+             int mapped = pool_find(sd->data, ncode) >= 0;
+             pthread_mutex_unlock(&g_mu);
+-            if (!mapped) continue;
++            if (!mapped) { retry = YES; continue; }
+             size_t bytes = (size_t)nctl + ncode;
+             if (atomic_fetch_add(&g_rb_bind_bytes, bytes) > (8u << 20) - bytes) {
+                 atomic_fetch_sub(&g_rb_bind_bytes, bytes);
++                retry = YES;
+                 continue;
+             }
+             NSData *snapshot = rb_stage_snapshot(sd, ctl, nctl, ncode);
+-            if (!snapshot) { atomic_fetch_sub(&g_rb_bind_bytes, bytes); continue; }
++            if (!snapshot) { atomic_fetch_sub(&g_rb_bind_bytes, bytes); retry = YES; continue; }
+             [stages addObject:snapshot];
+             reserved += bytes;
+         }
+@@ -18666,12 +18676,14 @@
+                     atomic_fetch_sub(&g_rb_bind_jobs, 1);
+                 } });
+                 os_unfair_lock_unlock(&g_shpre_mu);
++                if (retry) rb_retry_bound(p->serial,epoch);
+                 return;
+             }
+             os_unfair_lock_unlock(&g_shpre_mu);
+         }
+         atomic_fetch_sub(&g_rb_bind_bytes, reserved);
+         atomic_fetch_sub(&g_rb_bind_jobs, 1);
++        if (reserved || retry) rb_retry_bound(p->serial,epoch);
+     }
+ }
+ // The normal warm parser skips unavailable stages. Keep only exact native
+diff --git a/graphics/nvn/gfx/nvn/rb_registration.inc b/graphics/nvn/gfx/nvn/rb_registration.inc
+--- a/graphics/nvn/gfx/nvn/rb_registration.inc
++++ b/graphics/nvn/gfx/nvn/rb_registration.inc
+@@ -159,8 +159,20 @@
+                                  bytes,g_rb_registration_bytes,limit);
+     BOOL extra = NO;
+     if (verdict == RB_REG_BURST) {
++        // The first registrations can precede the creation of most disk
++        // entries. Start the inventory only when a burst actually needs it.
++        // Its result is never required to admit a bounded translation.
++        if (!g_rb_translated_started) {
++            g_rb_translated_started = 1;
++            dispatch_block_t scan = dispatch_block_create_with_qos_class(DISPATCH_BLOCK_ENFORCE_QOS_CLASS,
++                QOS_CLASS_UTILITY,0,^{ @autoreleasepool { rb_reg_index(); } });
++            dispatch_async(g_rb_registration_msl_q,scan);
++#if !__has_feature(objc_arc)
++            Block_release(scan);
++#endif
++        }
+         BOOL known = g_rb_translated_read && rb_reg_known_has(&g_rb_translated,translation_id);
+-        if (!known && g_rb_translated_read && g_rb_registration_extra < RB_REGISTRATION_XL && !rb_bulk_busy() &&
++        if (!known && g_rb_registration_extra < RB_REGISTRATION_XL && !rb_bulk_busy() &&
+             payload[0x56] != 5 && bytes <= limit - g_rb_registration_bytes &&
+             !atomic_load(&g_fu_waiting) && rb_cached_thermal() == 0 && rb_metal_working_room() &&
+             atomic_load_explicit(&g_wp_phase,memory_order_relaxed) != WARM_FRONT) {
+@@ -192,10 +204,6 @@
+         g_rb_registration_q = dispatch_queue_create("s2a.nvn2.register",attr);
+         g_rb_registration_msl_q = dispatch_queue_create("s2a.nvn2.register.msl",attr);
+         g_rb_registering = [NSMutableSet set];
+-    }
+-    if (!g_rb_translated_started) {
+-        g_rb_translated_started = 1;
+-        dispatch_async(g_rb_registration_msl_q, ^{ @autoreleasepool { rb_reg_index(); } });
+     }
+     [g_rb_registering addObject:identity];
+     uint64_t queued = extra ? 0 : atomic_fetch_add(&g_rb_registration_queued,1) + 1;
+diff --git a/graphics/nvn/tests/rb_registration_gpu.inc b/graphics/nvn/tests/rb_registration_gpu.inc
+--- a/graphics/nvn/tests/rb_registration_gpu.inc
++++ b/graphics/nvn/tests/rb_registration_gpu.inc
+@@ -71,8 +71,9 @@
+         code[0]+=64; // Subsequent replay must hash the changed guest code.
+         uint8_t actual[8]; GPU_CHECK(prog_key((const prog_t *)&program,0,actual) && memcmp(key,actual,8));
+         if (!enabled) { GPU_CHECK(!g_rb_registration_q && !g_rb_registration_queued); continue; }
+-        GPU_CHECK(g_rb_registration_q);
++        GPU_CHECK(g_rb_registration_q && g_rb_registration_msl_q);
+         dispatch_sync(g_rb_registration_q,^{});
++        dispatch_sync(g_rb_registration_msl_q,^{});
+         GPU_CHECK(g_rb_registration_loaded==i+1 && g_rb_registration_count==0);
+         {   // RewindBox (patch 0308): the same stage registered again takes no place in the lane.
+             uint64_t queued=g_rb_registration_queued, known=g_rb_registration_known;
+@@ -111,6 +112,9 @@
+         GPU_CHECK(reg && g_rb_registration_q && !g_rb_registration_count);
+         dispatch_semaphore_t gate=dispatch_semaphore_create(0);
+         dispatch_async(g_rb_registration_q,^{ dispatch_semaphore_wait(gate,DISPATCH_TIME_FOREVER); });
++        // This assertion exercises the sixteen-place foreground plan. The
++        // healthy gameplay plan can legitimately admit thirty-two.
++        int phase = atomic_exchange(&g_wp_phase,WARM_FRONT);
+         const uint64_t queued=g_rb_registration_queued, known=g_rb_registration_known, deferred=g_rb_registration_deferred;
+         for (unsigned j=0;j<RB_REGISTRATION_TRICKLE+2;++j) {
+             code[0]=(uint8_t)(100+j);
+@@ -130,10 +134,13 @@
+             GPU_CHECK(reg(&program,1,&slot));
+         }
+         GPU_CHECK(g_rb_registration_queued==queued+RB_REGISTRATION_TRICKLE && g_rb_registration_count==RB_REGISTRATION_TRICKLE);
++        dispatch_sync(g_rb_registration_msl_q,^{}); // asynchronous disk inventory
+         GPU_CHECK(g_rb_registration_known==known+1 && g_rb_registration_deferred==deferred+1 && !g_rb_registration_dropped);
+         GPU_CHECK(g_rb_translated_read && g_rb_translated.count>=RB_REGISTRATION_TRICKLE+1);
++        atomic_store(&g_wp_phase,phase);
+         dispatch_semaphore_signal(gate);
+         dispatch_sync(g_rb_registration_q,^{});
++        dispatch_sync(g_rb_registration_msl_q,^{});
+         GPU_CHECK(!g_rb_registration_count && !g_rb_registration_bytes && !g_bp_msl_n);
+         puts("PASS a burst leaves the lane at sixteen registrations: translated on disk counts known, untranslated deferred");
+     }
