@@ -384,30 +384,101 @@ public enum RBTranslationTextGrouper {
     }
 
     private static let copyrightStubKeywords: Set<String> = [
-        "all", "copyright", "rights", "reserved", "licensed", "trademark", "registered",
+        "all", "copyright", "rights", "reserved", "licensed", "licence", "license", "trademark", "registered",
     ]
 
-    /// Detects fragmentary single/two-word ALL-CAPS legal/copyright stubs in the bottom title margin
-    /// (e.g. lone `"ALL"` -> `"Tous"` or lone `"COPYRIGHT"` -> `"Droit d'auteur"` when the rest of the
-    /// notice wasn't read), while keeping complete notices (`"ALL RIGHTS RESERVED"`, `"LICENSED BY NINTENDO"`).
+    private static let legalFooterKeywords: Set<String> = [
+        "copyright", "rights", "reserved", "licensed", "licence", "license",
+        "trademark", "registered", "inc", "corp", "ltd",
+    ]
+
+    /// Detects bottom-of-screen legal/copyright footers and fragmentary copyright stubs
+    /// (e.g. `"ALL"`, `"BY NINTENDO"`, `"ALL RIGHTS RESERVED"`, `"COPYRIGHT 1990 ENIX/QUINTET"`,
+    /// `"LICENSED BY NINTENDO"`, `"© 1995 ..."`) so title-screen legal boilerplate never flickers
+    /// as garbled overlays, while strictly preserving normal mixed-case dialogue sentences.
     public static func isFragmentaryCopyrightStub(_ raw: String, screenBox: CGRect) -> Bool {
         guard screenBox.minY >= 0.72 else { return false }
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed.count <= 20 else { return false }
-        let tokens = trimmed.split(whereSeparator: \.isWhitespace).map {
-            String($0).trimmingCharacters(in: CharacterSet(charactersIn: ".,©®™()[]")).lowercased()
+        guard !trimmed.isEmpty, trimmed.count <= 60 else { return false }
+        // Never suppress exclamatory or interrogative dialogue sentences.
+        if trimmed.hasSuffix("?") || trimmed.hasSuffix("!") {
+            return false
+        }
+
+        let lowerFull = trimmed.lowercased()
+        let hasLegalSymbol = trimmed.contains("©")
+            || trimmed.contains("®")
+            || trimmed.contains("™")
+            || lowerFull.contains("(c)")
+
+        let rawTokens = trimmed.split(whereSeparator: \.isWhitespace)
+        let tokens = rawTokens.map {
+            String($0).trimmingCharacters(in: CharacterSet(charactersIn: ".,©®™()[]/:;-")).lowercased()
         }.filter { !$0.isEmpty }
-        guard !tokens.isEmpty, tokens.count <= 2 else { return false }
+        guard !tokens.isEmpty else { return false }
+
+        var upperASCII = 0
+        var totalASCII = 0
+        for ch in trimmed where ch.isLetter && ch.isASCII {
+            totalASCII += 1
+            if ch.isUppercase { upperASCII += 1 }
+        }
+        let isMostlyUpper = totalASCII >= 2 && (Double(upperASCII) / Double(totalASCII)) >= 0.65
+        let hasYear = tokens.contains {
+            $0.count == 4 && ($0.hasPrefix("19") || $0.hasPrefix("20")) && $0.allSatisfy(\.isNumber)
+        }
+
+        if hasLegalSymbol {
+            return true
+        }
+
+        // 1. Short 1-2 token stubs ("ALL", "COPYRIGHT", "RIGHTS RESERVED", "LICENSED BY", "BY NINTENDO").
         if tokens.count == 1 {
             return copyrightStubKeywords.contains(tokens[0])
         }
-        // Two-token stubs like "ALL RIGHTS", "RIGHTS RESERVED", "COPYRIGHT 1992", "LICENSED BY".
-        let hasStubWord = tokens.contains { copyrightStubKeywords.contains($0) }
-        guard hasStubWord else { return false }
-        let secondIsYearOrConnector = tokens[1].allSatisfy(\.isNumber)
-            || tokens[1] == "by"
-            || copyrightStubKeywords.contains(tokens[1])
-        return secondIsYearOrConnector
+        if tokens.count == 2 {
+            let hasStubWord = tokens.contains { copyrightStubKeywords.contains($0) }
+            if hasStubWord {
+                let secondIsYearOrConnector = tokens[1].allSatisfy(\.isNumber)
+                    || tokens[1] == "by"
+                    || copyrightStubKeywords.contains(tokens[1])
+                if secondIsYearOrConnector {
+                    return true
+                }
+            }
+            if tokens[0] == "by", isMostlyUpper, screenBox.minY >= 0.75 {
+                return true
+            }
+        }
+
+        // 2. Full bottom-margin legal/copyright notices ("ALL RIGHTS RESERVED", "COPYRIGHT 1990 ...",
+        //    "LICENSED BY NINTENDO", or OCR-corrupted variants like "ALL TRIPS RIGHTS RESERVED" / "Right tute reserved").
+        if tokens.count <= 8 {
+            if tokens.contains("copyright") && (isMostlyUpper || hasYear || tokens.count <= 5) {
+                return true
+            }
+            if (tokens.contains("licensed") || tokens.contains("trademark"))
+                && (isMostlyUpper || tokens.contains("by") || tokens.count <= 5)
+            {
+                return true
+            }
+            if tokens.contains("reserved") {
+                if isMostlyUpper {
+                    return true
+                }
+                if tokens.count <= 4
+                    && (tokens.contains("all") || tokens.contains("rights") || tokens.contains("right"))
+                {
+                    return true
+                }
+            }
+            let legalCount = tokens.filter { legalFooterKeywords.contains($0) }.count
+            if legalCount >= 2 && (isMostlyUpper || hasYear) {
+                return true
+            }
+        }
+
+        return false
     }
 
     private static let hudKeywordTokens: Set<String> = [
@@ -438,6 +509,45 @@ public enum RBTranslationTextGrouper {
         "ntsc", "tm", "sm", "ii", "iii", "iv", "vi", "vii", "viii", "ix", "xi", "xii",
         "xiii", "xiv", "xv", "xvi",
     ]
+
+    private static let hudMenuCompanionAllowlist: Set<String> = [
+        "select", "map", "menu", "mode", "attack", "rush", "options", "status",
+        "log", "new", "end", "yes", "no", "run", "fly", "use", "buy", "job", "key", "set",
+    ]
+
+    private static let standaloneHonorifics: Set<String> = [
+        "sir", "lord", "lady", "master", "mistress", "king", "queen", "prince", "princess",
+        "captain", "general", "commander", "chief", "elder",
+        "mr", "mr.", "mrs", "mrs.", "ms", "ms.", "miss", "dr", "dr.", "prof", "prof.",
+    ]
+
+    /// Splits a standalone `<Honorific> <ALL-CAPS NAME>[punct]` segment (e.g. `"Sir COO"`, `"Lord ACE,"`,
+    /// `"Master CLOUD"`) so neural translation translates only the honorific (`"Sir"` -> `"Monsieur"`)
+    /// and re-attaches the player/character name verbatim instead of expanding acronyms (`"COO"` ->
+    /// `"directeur de l'exploitation"`).
+    public static func splitHonorificAndAllCapsName(
+        _ raw: String
+    ) -> (honorific: String, name: String, trailingPunctuation: String)? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 24 else { return nil }
+        let parts = trimmed.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard parts.count == 2 else { return nil }
+
+        let honorific = parts[0]
+        guard standaloneHonorifics.contains(honorific.lowercased()) else { return nil }
+
+        var rawName = parts[1]
+        var trailingPunct = ""
+        while let last = rawName.last, ",.!?:;…".contains(last) {
+            trailingPunct.insert(last, at: trailingPunct.startIndex)
+            rawName.removeLast()
+        }
+        guard rawName.count >= 2 && rawName.count <= 8 else { return nil }
+        guard rawName.allSatisfy({ $0.isASCII && $0.isLetter && $0.isUppercase }) else {
+            return nil
+        }
+        return (honorific: honorific, name: rawName, trailingPunctuation: trailingPunct)
+    }
 
     private static let buttonPromptVerbs: Set<String> = [
         "press", "push", "hold", "tap", "hit", "release", "use", "button",
@@ -493,15 +603,18 @@ public enum RBTranslationTextGrouper {
         var counterOrDigitTokenCount = 0
         var gaugeTokenCount = 0
         var pairedNoiseCount = 0
-        var mixedCaseProseWords = 0
+        var longMixedCaseProseWords = 0
+        var shortLowerTailCount = 0
         var shortAllCapsCount = 0
         var gluedAllCapsCount = 0
+        var meaningfulTokenCount = 0
 
         let gaugeGlyphSet = CharacterSet(charactersIn: "Il1|T!i0Oo")
 
         for rawTok in rawTokens {
             let clean = rawTok.trimmingCharacters(in: stripChars)
             guard !clean.isEmpty else { continue }
+            meaningfulTokenCount += 1
             let lower = clean.lowercased()
 
             if isMultiplierOrPlayerBadge(clean) || isFractionCounter(clean) {
@@ -540,12 +653,17 @@ public enum RBTranslationTextGrouper {
                 gluedAllCapsCount += 1
             } else if allUpper && clean.count <= 10 {
                 shortAllCapsCount += 1
-            } else if asciiLetters.contains(where: \.isLowercase) && clean.count >= 3 {
-                mixedCaseProseWords += 1
+            } else if asciiLetters.contains(where: \.isLowercase) {
+                if clean.count <= 3 && !hudMenuCompanionAllowlist.contains(lower) {
+                    shortLowerTailCount += 1
+                } else if clean.count >= 3 {
+                    longMixedCaseProseWords += 1
+                }
             }
         }
 
-        let effectiveTokenCount = max(1, rawTokens.count)
+        let effectiveTokenCount = max(1, meaningfulTokenCount)
+        let mixedCaseProseWords = longMixedCaseProseWords + shortLowerTailCount
 
         // 2. Any gauge-bar token (e.g. "0000000I", "TITI", "0O0I") or glued badge ("SIMOFILLMORE") in HUD band.
         if gaugeTokenCount >= 1 || gluedAllCapsCount >= 1 {
@@ -567,29 +685,41 @@ public enum RBTranslationTextGrouper {
             }
         }
 
-        // 4. Pure HUD-label lines even without digits (e.g. "PLAYER", "ACT", "ACT.", "SCORE", "TIME",
-        //    "CACTJ PLAYER ODI", "ACTOR PLAYER", "PLAYER OR", "JIT off") while keeping legitimate
-        //    mixed-case or multi-word menu headers like "Player Select", "Stage Select", "World Map",
-        //    "Time Attack", "To Move", "Fight", "Master's Status".
+        // 4. Pure HUD-label lines even without digits (e.g. "PLAYER", "PLAYER ! ! !", "PLAYER did",
+        //    "PLAYER dul", "ACT.", "CACTJ PLAYER ODI", "ACTOR PLAYER", "PLAYER OR", "JIT off") while keeping
+        //    legitimate menu headers like "Player Select", "Stage Select", "World Map", "Time Attack",
+        //    "To Move", "Fight", "Master's Status".
         if hudKeywordCount >= 1 {
             if hasCJK && hudKeywordCount == effectiveTokenCount {
                 return true
             }
-            if !hasCJK && mixedCaseProseWords == 0 {
+            if !hasCJK && longMixedCaseProseWords == 0 {
                 if hudKeywordCount + pairedNoiseCount == effectiveTokenCount {
                     return true
                 }
+                // HUD keyword followed by 1-2 short OCR gauge-bar noise tails ("PLAYER did", "PLAYER dul",
+                // "PLAYER or") inside the top HUD strip, never touching menu words like "WORLD MAP".
+                if inTopHUDBand && overlayBox.maxY <= 0.16
+                    && shortLowerTailCount >= 1 && shortLowerTailCount <= 2
+                    && hudKeywordCount + pairedNoiseCount + shortLowerTailCount == effectiveTokenCount
+                {
+                    return true
+                }
                 // Single HUD keyword paired with a tiny 1-2 letter OCR tail (e.g. "PLAYER OR" / "PLAYER OU").
-                if effectiveTokenCount <= 2,
-                   rawTokens.contains(where: { $0.trimmingCharacters(in: stripChars).count <= 2 })
+                if effectiveTokenCount <= 2 && shortLowerTailCount == 0,
+                   rawTokens.contains(where: {
+                       let c = $0.trimmingCharacters(in: stripChars)
+                       return !c.isEmpty && c.count <= 2
+                   })
                 {
                     return true
                 }
                 // Compact corner HUD badge (e.g. "FILLMORE ANGEL" in top-left corner).
                 if inTopHUDBand && overlayBox.maxY <= 0.13 && overlayBox.width <= 0.46
                     && effectiveTokenCount <= 3
+                    && shortLowerTailCount == 0
                     && hudKeywordCount + pairedNoiseCount + shortAllCapsCount == effectiveTokenCount
-                    && !rawTokens.contains(where: { ["select", "map", "menu", "mode", "attack", "rush", "options", "status"].contains($0.trimmingCharacters(in: stripChars).lowercased()) })
+                    && !rawTokens.contains(where: { hudMenuCompanionAllowlist.contains($0.trimmingCharacters(in: stripChars).lowercased()) })
                 {
                     return true
                 }
@@ -829,8 +959,10 @@ public enum RBTranslationTextGrouper {
 
             // Step 2: filter out virtual keyboard rows, stray fragments inside the detected keyboard grid,
             // player-typed name slots above a keyboard, gameplay HUD strips (evaluated in console screen
-            // coordinates so portrait & DS/3DS layouts match landscape), fragmentary copyright stubs, and gibberish.
+            // coordinates so portrait & DS/3DS layouts match landscape), legal/copyright footers, and gibberish.
             var meaningfulLines: [RBRecognizedLine] = []
+            var confirmedTopHUDBoxes: [CGRect] = []
+            var suppressedLegalFooterBoxes: [CGRect] = []
             meaningfulLines.reserveCapacity(mergedHorizontal.count)
             for line in mergedHorizontal {
                 if isVirtualKeyboardText(line.text) {
@@ -851,10 +983,14 @@ public enum RBTranslationTextGrouper {
                     lineCount: 1,
                     averageConfidence: line.confidence
                 ) {
+                    if line.screenNormalizedBox.maxY <= 0.155 {
+                        confirmedTopHUDBoxes.append(line.screenNormalizedBox)
+                    }
                     diag.rejectedHUD += 1
                     continue
                 }
                 if isFragmentaryCopyrightStub(line.text, screenBox: line.screenNormalizedBox) {
+                    suppressedLegalFooterBoxes.append(line.screenNormalizedBox)
                     diag.rejectedHUD += 1
                     continue
                 }
@@ -863,6 +999,59 @@ public enum RBTranslationTextGrouper {
                     continue
                 }
                 meaningfulLines.append(line)
+            }
+
+            // Step 2b: suppress compact single-word corner HUD hallucinations sitting directly inside an
+            // active confirmed top HUD strip (e.g. "[ACT]" misread as "Cactus"/"Milk" right above "PLAYER"
+            // or beside "x03 TIME 270"), and ALL-CAPS publisher lines stacked directly beside a suppressed
+            // bottom legal footer, without ever touching menus ("To Move", "Fight", "Story mode").
+            if !confirmedTopHUDBoxes.isEmpty || !suppressedLegalFooterBoxes.isEmpty {
+                meaningfulLines = meaningfulLines.filter { line in
+                    let lb = line.screenNormalizedBox
+                    let trimmed = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let words = trimmed.split(whereSeparator: \.isWhitespace)
+                    let hasCJK = trimmed.unicodeScalars.contains(where: isCJKScalar)
+
+                    if !confirmedTopHUDBoxes.isEmpty,
+                       !hasCJK,
+                       words.count == 1,
+                       trimmed.count <= 10,
+                       lb.maxY <= 0.105,
+                       lb.width <= 0.20,
+                       lb.height <= 0.075
+                    {
+                        let adjacentToHUD = confirmedTopHUDBoxes.contains { hb in
+                            let overlapX = min(lb.maxX, hb.maxX) - max(lb.minX, hb.minX)
+                            let stackedAbove = overlapX > 0 && hb.minY >= lb.maxY - 0.01 && (hb.minY - lb.maxY) <= 0.06
+                            let overlapY = min(lb.maxY, hb.maxY) - max(lb.minY, hb.minY)
+                            let minH = min(lb.height, hb.height)
+                            let gapX = max(hb.minX - lb.maxX, lb.minX - hb.maxX)
+                            let sameRowAdjacent = minH > 0 && overlapY >= minH * 0.40 && gapX <= 0.14
+                            return stackedAbove || sameRowAdjacent
+                        }
+                        if adjacentToHUD {
+                            diag.rejectedHUD += 1
+                            return false
+                        }
+                    }
+
+                    if !suppressedLegalFooterBoxes.isEmpty,
+                       !hasCJK,
+                       lb.minY >= 0.74,
+                       words.count <= 3,
+                       extractLeadingMarker(trimmed) == nil,
+                       (isAllCapsLatin(trimmed) || trimmed.contains("/"))
+                    {
+                        let nearLegal = suppressedLegalFooterBoxes.contains { legalBox in
+                            abs(lb.midY - legalBox.midY) <= 0.11
+                        }
+                        if nearLegal {
+                            diag.rejectedHUD += 1
+                            return false
+                        }
+                    }
+                    return true
+                }
             }
             guard !meaningfulLines.isEmpty else { continue }
 
@@ -1113,6 +1302,12 @@ public enum RBTranslationTextGrouper {
             }
 
             if chain.count == 2 {
+                // Keep 2-line right-staggered title headers ("Sky Palace / Movement", "Progress / Log",
+                // "Message / Speed", "Fight / Monsters") out of discrete vertical menus so they merge
+                // into one idiomatic phrase instead of splitting into 2 tiny offset bubbles.
+                if isStaggeredTitlePair(chainLines[0], chainLines[1]) {
+                    continue
+                }
                 if allCapsChain && !screenCenteredChain && !hasMarker && maxWords >= 3 {
                     continue
                 }
@@ -1199,6 +1394,62 @@ public enum RBTranslationTextGrouper {
         return false
     }
 
+    /// True only when two boxes share the exact same visual text row (strict co-linear centers OR
+    /// smaller lowercase fragment contained along the same baseline), preventing tight-pitched retro
+    /// dialogue lines from stealing horizontally disjoint right-edge words from the next line down.
+    public static func areBoxesOnSameVisualRow(_ a: CGRect, _ b: CGRect) -> Bool {
+        let minH = min(a.height, b.height)
+        let maxH = max(a.height, b.height)
+        guard minH > 0, (maxH / minH) <= 1.85 else { return false }
+        let overlapY = min(a.maxY, b.maxY) - max(a.minY, b.minY)
+        let centerAligned = abs(a.midY - b.midY) <= minH * 0.36
+            && overlapY >= minH * 0.55
+        let baselineContained = overlapY >= minH * 0.68
+            && abs(a.maxY - b.maxY) <= maxH * 0.22
+            && abs(a.midY - b.midY) <= maxH * 0.36
+        return centerAligned || baselineContained
+    }
+
+    /// Detects a compact 2-line right-staggered title header (e.g. `"Sky Palace" / "  Movement"`,
+    /// `"Progress" / "   Log"`, `"Message" / "  Speed"`, `"Fight" / " Monsters"`) distinct from
+    /// left-aligned or screen-centered vertical menu lists.
+    private static func isStaggeredTitlePair(
+        _ top: RBRecognizedLine,
+        _ bottom: RBRecognizedLine
+    ) -> Bool {
+        let topText = top.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let bottomText = bottom.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !topText.isEmpty, !bottomText.isEmpty else { return false }
+        guard topText.count <= 22, bottomText.count <= 20 else { return false }
+        guard extractLeadingMarker(topText) == nil, extractLeadingMarker(bottomText) == nil else { return false }
+        guard !endsWithSentenceTerminator(topText), !endsWithSentenceTerminator(bottomText) else { return false }
+        guard !isTabularStatLine(topText), !isTabularStatLine(bottomText) else { return false }
+        guard !isAllCapsLatin(topText), !isAllCapsLatin(bottomText) else { return false }
+        let topWords = topText.split(whereSeparator: \.isWhitespace).count
+        let bottomWords = bottomText.split(whereSeparator: \.isWhitespace).count
+        guard topWords >= 1 && topWords <= 3, bottomWords >= 1 && bottomWords <= 2 else { return false }
+
+        let tb = top.screenNormalizedBox
+        let bb = bottom.screenNormalizedBox
+        let minH = min(tb.height, bb.height)
+        let maxH = max(tb.height, bb.height)
+        guard minH > 0, (maxH / minH) <= 1.65 else { return false }
+        let gapY = bb.minY - tb.maxY
+        guard gapY >= -minH * 0.25, gapY <= maxH * 0.90 else { return false }
+        guard bb.minX >= tb.minX + 0.035,
+              bb.midX >= tb.midX + 0.025,
+              bb.minX <= tb.maxX + 0.03
+        else {
+            return false
+        }
+        // Never treat screen-centered vertical menus as staggered headers.
+        if abs(tb.midX - 0.5) <= 0.08 && abs(bb.midX - 0.5) <= 0.08 {
+            return false
+        }
+        let unionBox = tb.union(bb)
+        return unionBox.width <= 0.44
+    }
+
     /// Strict transitive reading-order sort: sorts deterministically by vertical center, groups ONLY
     /// horizontally disjoint fragments sharing the same visual baseline/row (never chaining across
     /// stacked dialogue lines!), and sorts each row left-to-right so tightly spaced retro dialogue lines
@@ -1223,13 +1474,7 @@ public enum RBTranslationTextGrouper {
             let lb = line.screenNormalizedBox
             if let lastIdx = rows.indices.last {
                 let anchor = rows[lastIdx].anchorBox
-                let minH = min(anchor.height, lb.height)
-                let maxH = max(anchor.height, lb.height)
-                let overlapY = min(anchor.maxY, lb.maxY) - max(anchor.minY, lb.minY)
-                let sameRowY = minH > 0 && (
-                    overlapY >= minH * 0.50
-                        || (overlapY >= minH * 0.28 && abs(anchor.maxY - lb.maxY) <= maxH * 0.25)
-                )
+                let sameRowY = areBoxesOnSameVisualRow(anchor, lb)
                 // Critical anti-scrambling invariant: two fragments that overlap horizontally sit on
                 // DIFFERENT stacked lines and MUST NEVER be placed into the same horizontal row!
                 let overlapsHorizontally = rows[lastIdx].items.contains { existing in
@@ -1341,7 +1586,8 @@ public enum RBTranslationTextGrouper {
         let hasCJK = trimmed.unicodeScalars.contains(where: isCJKScalar)
         let words = trimmed.split(whereSeparator: \.isWhitespace)
 
-        // 1. Suppress isolated tiny low-confidence sprite/cloud hallucinations (e.g. "Demi-cadrati")
+        // 1. Suppress isolated tiny low-confidence sprite/cloud hallucinations (e.g. "Demi-cadrati",
+        //    or tiny isolated single-word "Demi" floating over an open-sky character sprite)
         //    without touching detected menu options ("Beginner", "Fight", "No", "Yes", "Other").
         if !isMenuOption && lineCount == 1 && !hasCJK && words.count <= 2 && trimmed.count <= 14 {
             if averageConfidence < 0.48 {
@@ -1349,6 +1595,17 @@ public enum RBTranslationTextGrouper {
             }
             let hasSuspiciousSpritePunct = trimmed.contains("-") || trimmed.contains(":") || trimmed.contains(";")
             if hasSuspiciousSpritePunct && screenBox.width <= 0.12 && screenBox.height <= 0.045 && averageConfidence < 0.65 {
+                return true
+            }
+            if words.count == 1
+                && trimmed.count <= 8
+                && !trimmed.hasSuffix("!") && !trimmed.hasSuffix("?") && !trimmed.hasSuffix(".")
+                && screenBox.width <= 0.09
+                && screenBox.height <= 0.042
+                && screenBox.minY >= 0.18
+                && screenBox.maxY <= 0.85
+                && averageConfidence < 0.82
+            {
                 return true
             }
         }
@@ -1617,6 +1874,9 @@ public enum RBTranslationTextGrouper {
             let bothCentered = abs(pb.midX - nb.midX) <= 0.055
                 && abs(pb.minX - nb.minX) >= 0.015
             if !prevAllCaps && !nextAllCaps && isShortStandaloneLabel(prevText) {
+                if isStaggeredTitlePair(previousLine, nextLine) {
+                    return false
+                }
                 let nextWords = nextText.split(whereSeparator: \.isWhitespace).count
                 let isDialogueSpeakerAboveProse = !bothCentered
                     && pb.width <= 0.28
@@ -1726,6 +1986,10 @@ public enum RBTranslationTextGrouper {
                       (firstCurr == "「" || firstCurr == "『" || firstCurr == "—")
             {
                 separator = "\n"
+            } else if ordered.count == 2 && isStaggeredTitlePair(prev, curr) {
+                // Keep 2-line staggered title headers ("Sky Palace Movement", "Progress Log",
+                // "Message Speed", "Fight Monsters") as one unified translation segment.
+                separator = nil
             } else if !currLowerCont, (cb.minX - pb.minX) >= maxH * 1.35 {
                 separator = "\n"
             } else {
@@ -1813,16 +2077,29 @@ public enum RBTranslationTextGrouper {
             return false
         }
 
-        // Vertical overlap must be substantial OR share the same baseline (common when a lowercase
-        // fragment like "be above" sits beside capitalized "You must").
-        let overlapY = min(lb.maxY, rb.maxY) - max(lb.minY, rb.minY)
-        let sameBaseline = overlapY >= minH * 0.25 && abs(lb.maxY - rb.maxY) <= maxH * 0.30
-        guard overlapY >= minH * 0.45 || sameBaseline else { return false }
+        // Strict co-linear same-row check prevents stealing right-edge tokens from the next stacked line.
+        guard areBoxesOnSameVisualRow(lb, rb) else { return false }
 
         // Horizontal gap must represent normal word spacing, not two distant columns or stat values.
         let gapX = rb.minX - lb.maxX
         let leftTrim = left.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let rightTrim = right.text.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // Do not glue a stray low-confidence single Latin letter (e.g. "!" misread as "Y" after "READY")
+        // unless preceded by a button-prompt verb ("Press Y", "Hold B") or keyboard row.
+        if rightTrim.count == 1,
+           right.confidence < 0.72,
+           let scalar = rightTrim.unicodeScalars.first,
+           isASCIILatin(scalar)
+        {
+            let prevLastWord = leftTrim
+                .split(whereSeparator: \.isWhitespace)
+                .last
+                .map { String($0).trimmingCharacters(in: .punctuationCharacters).lowercased() } ?? ""
+            if !buttonPromptVerbs.contains(prevLastWord) && leftTrim.count > 1 {
+                return false
+            }
+        }
         let isInlineSingleChar = (leftTrim.count == 1 || rightTrim.count == 1)
         let isBottomAllCapsTitleRow = lb.minY >= 0.70 && rb.minY >= 0.70
             && isAllCapsLatin(leftTrim) && isAllCapsLatin(rightTrim)
@@ -1890,7 +2167,10 @@ public enum RBTranslationTextGrouper {
             return false
         }
 
-        // Guard against merging distinct left/right columns with zero overlap.
+        // Guard against merging distinct left/right columns with zero overlap (except staggered 2-line titles).
+        if isStaggeredTitlePair(previousLine, nextLine) {
+            return true
+        }
         if overlapX < -0.02 {
             return false
         }

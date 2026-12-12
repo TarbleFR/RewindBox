@@ -227,17 +227,14 @@ public struct RBTranslationStabilizer: Sendable {
                 let eb = entry.block.overlayNormalizedBox
                 if let lastIdx = rows.indices.last {
                     let anchor = rows[lastIdx].anchorBox
-                    let minH = min(anchor.height, eb.height)
-                    let maxH = max(anchor.height, eb.height)
-                    let overlapY = min(anchor.maxY, eb.maxY) - max(anchor.minY, eb.minY)
-                    let sameBaseline = overlapY >= minH * 0.28 && abs(anchor.maxY - eb.maxY) <= maxH * 0.25
+                    let sameRowY = RBTranslationTextGrouper.areBoxesOnSameVisualRow(anchor, eb)
                     let overlapsHorizontally = rows[lastIdx].items.contains { existing in
                         let ob = existing.block.overlayNormalizedBox
                         let ox = min(ob.maxX, eb.maxX) - max(ob.minX, eb.minX)
                         let minW = min(ob.width, eb.width)
                         return minW > 0 && ox > minW * 0.20
                     }
-                    if minH > 0, (overlapY >= minH * 0.50 || sameBaseline), !overlapsHorizontally {
+                    if sameRowY && !overlapsHorizontally {
                         rows[lastIdx].items.append(entry)
                         continue
                     }

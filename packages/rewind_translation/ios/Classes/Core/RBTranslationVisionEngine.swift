@@ -634,12 +634,17 @@ public struct RBTranslationVisionEngine: Sendable {
         guard !tokens.isEmpty else { return max(0.0, score) }
 
         var anomalousTokens = 0
+        var severeCorruptTokens = 0
         var buttonDigitConfusion = false
         for (idx, rawToken) in tokens.enumerated() {
             let cleaned = rawToken.trimmingCharacters(in: CharacterSet(charactersIn: ".,!?;:'\"()[]{}"))
             guard !cleaned.isEmpty else { continue }
 
-            if hasSuspiciousInternalCasing(cleaned) {
+            if hasTrailingSlashArtifact(rawToken) || hasLowercaseDigitCorruption(cleaned) {
+                severeCorruptTokens += 1
+            } else if isLeadingZeroProseArtifact(at: idx, in: tokens) {
+                severeCorruptTokens += 1
+            } else if hasSuspiciousInternalCasing(cleaned) {
                 anomalousTokens += 1
             } else if isVowelStarvedNonAcronym(cleaned) {
                 anomalousTokens += 1
@@ -657,6 +662,9 @@ public struct RBTranslationVisionEngine: Sendable {
             }
         }
 
+        if severeCorruptTokens > 0 {
+            score -= min(0.65, 0.26 * Double(severeCorruptTokens))
+        }
         if anomalousTokens > 0 {
             let ratio = Double(anomalousTokens) / Double(tokens.count)
             score -= min(0.55, 0.16 * Double(anomalousTokens) + ratio * 0.25)
@@ -706,6 +714,51 @@ public struct RBTranslationVisionEngine: Sendable {
         }
     }
 
+    /// Returns true when `text` is a standalone single-word ALL-CAPS ASCII banner (`>= 4` letters,
+    /// e.g. `"FILLMORE"`, `"HYRULE"`, `"MIDGAR"`, `"KASANDORA"`) whose lowercased form is NOT a
+    /// common source-language dictionary word in `UITextChecker` (unlike `"CONTINUE"`, `"FIGHT"`,
+    /// `"READY!"`, `"PAUSE"`, `"EXPERT"`, `"OPTIONS"`, which ARE common words and still translate).
+    @MainActor
+    public static func isUnknownAllCapsProperNounOnMain(
+        _ text: String,
+        languageCode: String?
+    ) -> Bool {
+        guard let languageCode, !nonLatinGameCodes.contains(languageCode) else { return false }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 22 else { return false }
+        // Must be a single whitespace-separated token with no digits, slashes, or hyphens ("ACT-1" still translates).
+        guard !trimmed.contains(where: { $0.isWhitespace || $0.isNumber || $0 == "-" || $0 == "/" }) else {
+            return false
+        }
+        let core = trimmed.trimmingCharacters(in: CharacterSet(charactersIn: ".,!?;:'\"()[]{}"))
+        guard core.count >= 4, core.allSatisfy({ $0.isASCII && $0.isLetter && $0.isUppercase }) else {
+            return false
+        }
+
+        let available = UITextChecker.availableLanguages
+        let primary = languageCode.lowercased().split(separator: "-").first.map(String.init) ?? languageCode.lowercased()
+        guard let checkerLang = available.first(where: {
+            $0.lowercased() == languageCode.lowercased()
+                || $0.lowercased().hasPrefix(primary + "_")
+                || $0.lowercased().hasPrefix(primary + "-")
+                || $0.lowercased() == primary
+        }) else {
+            return false
+        }
+
+        let checker = UITextChecker()
+        let lowerWord = core.lowercased()
+        let nsWord = lowerWord as NSString
+        let bad = checker.rangeOfMisspelledWord(
+            in: lowerWord,
+            range: NSRange(location: 0, length: nsWord.length),
+            startingAt: 0,
+            wrap: false,
+            language: checkerLang
+        )
+        return bad.location != NSNotFound
+    }
+
     @MainActor
     private static func spellCleanlinessRatio(
         for text: String,
@@ -717,12 +770,35 @@ public struct RBTranslationVisionEngine: Sendable {
 
         var checkedWords = 0
         var misspelledWords = 0
+        var consecutiveBad = 0
+        var maxConsecutiveBad = 0
+        var severeDigitCorruptCount = 0
 
         for (idx, rawToken) in tokens.enumerated() {
             let trimmed = rawToken.trimmingCharacters(in: CharacterSet(charactersIn: ".,!?;:\"()[]{}▶►•—–"))
-            guard trimmed.count >= 3 else { continue }
+            guard !trimmed.isEmpty else { continue }
+
+            // Catch localized OCR digit/slash corruption inside prose (e.g. "y00 011 leed", "ACT-/")
+            // BEFORE numeric skip so long sentences can never dilute localized gibberish!
+            if hasTrailingSlashArtifact(rawToken)
+                || hasLowercaseDigitCorruption(trimmed)
+                || isLeadingZeroProseArtifact(at: idx, in: tokens)
+            {
+                checkedWords += 1
+                misspelledWords += 1
+                severeDigitCorruptCount += 1
+                consecutiveBad += 1
+                if consecutiveBad > maxConsecutiveBad { maxConsecutiveBad = consecutiveBad }
+                continue
+            }
+
+            guard trimmed.count >= 3 else {
+                consecutiveBad = 0
+                continue
+            }
             // Skip tokens with digits, slashes, or hyphens (codes, years, compound names).
             if trimmed.contains(where: { $0.isNumber || $0 == "/" || $0 == "-" }) {
+                consecutiveBad = 0
                 continue
             }
             // Strip possessive "'s" before checking base word ("Master's" -> "Master").
@@ -733,12 +809,14 @@ public struct RBTranslationVisionEngine: Sendable {
                 baseWord = trimmed
             }
             guard baseWord.count >= 3, baseWord.allSatisfy(\.isLetter) else {
+                consecutiveBad = 0
                 continue
             }
 
             let allUpper = baseWord.allSatisfy(\.isUppercase)
             // Keep short ALL-CAPS acronyms/proper tags unchecked (<= 5 chars like START, ENIX, HUD).
             if allUpper && baseWord.count <= 5 {
+                consecutiveBad = 0
                 continue
             }
 
@@ -754,6 +832,7 @@ public struct RBTranslationVisionEngine: Sendable {
                 return false
             }()
             if startsUpper && !allUpper && !isAfterSentenceBreak && !hasSuspiciousInternalCasing(baseWord) {
+                consecutiveBad = 0
                 continue
             }
 
@@ -770,11 +849,106 @@ public struct RBTranslationVisionEngine: Sendable {
             checkedWords += 1
             if bad.location != NSNotFound {
                 misspelledWords += 1
+                consecutiveBad += 1
+                if consecutiveBad > maxConsecutiveBad { maxConsecutiveBad = consecutiveBad }
+            } else {
+                consecutiveBad = 0
             }
         }
 
         guard checkedWords > 0 else { return 1.0 }
-        return max(0.0, 1.0 - (Double(misspelledWords) / Double(checkedWords)))
+        var ratio = max(0.0, 1.0 - (Double(misspelledWords) / Double(checkedWords)))
+        // Never let a long 18-word sentence dilute a localized cluster of corrupted tokens
+        // ("y00 011 leed", "Sance tro"): force Pass 2 enhanced ROI and gate severe persistent noise!
+        if severeDigitCorruptCount >= 2 {
+            ratio = min(ratio, 0.20)
+        } else if maxConsecutiveBad >= 2 || severeDigitCorruptCount >= 1 {
+            ratio = min(ratio, 0.45)
+        }
+        return ratio
+    }
+
+    private static let legitimateDigitUnitSuffixes: Set<String> = [
+        "st", "nd", "rd", "th", "er", "re", "e",
+        "m", "km", "cm", "mm", "g", "kg", "s", "ms", "x", "px",
+        "fps", "hz", "kb", "mb", "gb", "pt", "pts", "hp", "mp", "sp", "xp", "lv",
+    ]
+
+    /// Detects lowercase-letter + digit OCR corruption (e.g. `y00`, `g0`, `t0`, `0ne`, `1et`, `0f`)
+    /// while preserving ALL-CAPS hardware/game codes (`PS2`, `3DS`, `N64`, `1UP`, `LV5`), ordinals
+    /// (`1st`, `2nd`, `3rd`, `4th`), multipliers/versions (`x03`, `v2`, `Lv12`), and units (`60fps`, `100m`).
+    public static func hasLowercaseDigitCorruption(_ token: String) -> Bool {
+        let trimmed = token.trimmingCharacters(in: CharacterSet(charactersIn: ".,!?;:'\"()[]{}"))
+        guard trimmed.count >= 2 else { return false }
+        var hasLower = false
+        var hasDigit = false
+        var hasOther = false
+        for scalar in trimmed.unicodeScalars {
+            if scalar.value >= 0x61 && scalar.value <= 0x7A {
+                hasLower = true
+            } else if CharacterSet.decimalDigits.contains(scalar) {
+                hasDigit = true
+            } else if scalar.value >= 0x41 && scalar.value <= 0x5A {
+                continue
+            } else {
+                hasOther = true
+            }
+        }
+        guard hasLower, hasDigit, !hasOther else { return false }
+        let lower = trimmed.lowercased()
+        // Allow standard multiplier / version / level / player / floor codes (`x03`, `v2`, `Lv12`, `p1`).
+        if lower.hasPrefix("x") || lower.hasPrefix("v") || lower.hasPrefix("p") || lower.hasPrefix("b") || lower.hasPrefix("f") {
+            let rest = lower.dropFirst()
+            if !rest.isEmpty && rest.allSatisfy(\.isNumber) {
+                return false
+            }
+        }
+        if lower.hasPrefix("lv") {
+            let rest = lower.dropFirst(2)
+            if !rest.isEmpty && rest.allSatisfy(\.isNumber) {
+                return false
+            }
+        }
+        // Allow standard digits + ordinal/unit suffix (`1st`, `2nd`, `100m`, `60fps`, `120hz`, `3x`).
+        let digitsPrefix = lower.prefix(while: \.isNumber)
+        if !digitsPrefix.isEmpty {
+            let suffix = String(lower.dropFirst(digitsPrefix.count))
+            if legitimateDigitUnitSuffixes.contains(suffix) {
+                return false
+            }
+        }
+        return true
+    }
+
+    private static func hasTrailingSlashArtifact(_ rawToken: String) -> Bool {
+        rawToken.hasSuffix("-/") || rawToken.hasSuffix("/-") || rawToken.hasSuffix("-|") || rawToken.hasSuffix("|-")
+    }
+
+    private static let statLabelPredecessors: Set<String> = [
+        "lv", "lvl", "level", "hp", "mp", "sp", "ep", "xp", "exp", "atk", "def", "str", "int",
+        "next", "total", "score", "time", "stage", "act", "no", "num", "id", "code", "room",
+    ]
+
+    /// Detects a leading-zero multi-digit OCR artifact sandwiched inside alphabetic prose
+    /// (e.g. `"y00 011 leed"` where `"will"` was misread as `"011"`), while allowing numeric stat rows.
+    private static func isLeadingZeroProseArtifact(at index: Int, in tokens: [String]) -> Bool {
+        guard index > 0, index + 1 < tokens.count else { return false }
+        let curr = tokens[index].trimmingCharacters(in: CharacterSet(charactersIn: ".,!?;:'\"()[]{}"))
+        guard curr.count >= 3 && curr.count <= 4,
+              curr.hasPrefix("0"),
+              curr.allSatisfy(\.isNumber)
+        else {
+            return false
+        }
+        let prev = tokens[index - 1].trimmingCharacters(in: CharacterSet(charactersIn: ".,!?;:'\"()[]{}:"))
+        let next = tokens[index + 1].trimmingCharacters(in: CharacterSet(charactersIn: ".,!?;:'\"()[]{}:"))
+        guard !prev.isEmpty, !next.isEmpty else { return false }
+        if statLabelPredecessors.contains(prev.lowercased()) {
+            return false
+        }
+        let prevHasLetter = prev.contains(where: \.isLetter)
+        let nextHasLowercase = next.contains(where: { $0.isLetter && $0.isLowercase })
+        return prevHasLetter && nextHasLowercase
     }
 
     /// Detects anomalous internal case transitions typical of retro OCR corruption (`StarART`, `nEt`,

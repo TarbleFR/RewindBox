@@ -40,9 +40,11 @@ public actor RBTranslationPipelineWorker {
     private var changeDetector = RBTranslationChangeDetector()
     private var stabilizer = RBTranslationStabilizer()
     private var lastCommittedSignature: RBTranslationChangeDetector.Signature?
+    private var lastOutsideScannedSignature: RBTranslationChangeDetector.Signature?
     private var lastActiveROIs: [CGRect] = []
     private var lockedEntries: [LockedBlockEntry] = []
     private var lastOutsideScanUptime: TimeInterval = 0
+    private var lastFullOutsideScanUptime: TimeInterval = 0
     private var lastSettlingSignature: RBTranslationChangeDetector.Signature?
     private var motionStartedUptime: TimeInterval?
     private var motionWatchROIs: [CGRect] = []
@@ -63,6 +65,7 @@ public actor RBTranslationPipelineWorker {
     private var resultHandler: (@Sendable ([RBTranslatedTextBlock], RBTranslationSettings, RBTranslationPipelineNotice, Bool) -> Void)?
     private var cadenceHintHandler: (@Sendable (Bool, Int) -> Void)?
     private var consecutiveUnchangedPasses: Int = 0
+    private var consecutiveEmptyGameplayPasses: Int = 0
 
     public init(
         settings: RBTranslationSettings,
@@ -70,7 +73,7 @@ public actor RBTranslationPipelineWorker {
         translator: any RBTextTranslating,
         cache: RBTranslationCache = .shared,
         metrics: RBTranslationMetricsJournal,
-        outsideRescanIntervalSeconds: TimeInterval = 0.90,
+        outsideRescanIntervalSeconds: TimeInterval = 0.75,
         maxMotionWaitSeconds: TimeInterval = 1.15
     ) {
         self.currentSettings = settings
@@ -112,9 +115,11 @@ public actor RBTranslationPipelineWorker {
             changeDetector.reset()
             stabilizer.reset()
             lastCommittedSignature = nil
+            lastOutsideScannedSignature = nil
             lastActiveROIs = []
             lockedEntries = []
             lastOutsideScanUptime = 0
+            lastFullOutsideScanUptime = 0
             lastSettlingSignature = nil
             motionStartedUptime = nil
             motionWatchROIs = []
@@ -125,6 +130,7 @@ public actor RBTranslationPipelineWorker {
             isAwaitingSettle = false
             lastPassWasProvisional = false
             consecutiveUnchangedPasses = 0
+            consecutiveEmptyGameplayPasses = 0
         }
     }
 
@@ -132,9 +138,11 @@ public actor RBTranslationPipelineWorker {
         changeDetector.reset()
         stabilizer.reset()
         lastCommittedSignature = nil
+        lastOutsideScannedSignature = nil
         lastActiveROIs = []
         lockedEntries = []
         lastOutsideScanUptime = 0
+        lastFullOutsideScanUptime = 0
         lastSettlingSignature = nil
         motionStartedUptime = nil
         motionWatchROIs = []
@@ -146,10 +154,15 @@ public actor RBTranslationPipelineWorker {
         lastPassWasProvisional = false
         pendingFrame = nil
         consecutiveUnchangedPasses = 0
+        consecutiveEmptyGameplayPasses = 0
     }
 
     public func unchangedStreak() -> Int {
         consecutiveUnchangedPasses
+    }
+
+    public func emptyGameplayStreak() -> Int {
+        consecutiveEmptyGameplayPasses
     }
 
     /// Enqueues the latest captured frame. Drops any older unstarted pending frame immediately.
@@ -197,12 +210,14 @@ public actor RBTranslationPipelineWorker {
         var stillLockedEntries: [LockedBlockEntry] = []
         var justSettled = false
         var capturedWhileStillMoving = false
+        var wasMajorSceneCut = false
         var localizedDirtyROI: CGRect?
         var forceEnhancedLocalizedROI = false
         let previousCommittedSignature = lastCommittedSignature
 
         if frame.forceRefresh {
             lockedEntries = []
+            lastOutsideScannedSignature = nil
             motionStartedUptime = nil
             motionWatchROIs = []
             lastSettlingSignature = nil
@@ -212,6 +227,7 @@ public actor RBTranslationPipelineWorker {
             staticRetryCountForCurrentScene = 0
             isAwaitingSettle = false
             lastPassWasProvisional = false
+            consecutiveEmptyGameplayPasses = 0
         }
 
         if let signature {
@@ -221,9 +237,11 @@ public actor RBTranslationPipelineWorker {
                 force: frame.forceRefresh
             )
             lastCommittedSignature = signature
+            wasMajorSceneCut = eval.majorSceneCut
 
             if eval.isUniformDark {
                 lockedEntries = []
+                lastOutsideScannedSignature = nil
                 lastActiveROIs = []
                 motionStartedUptime = nil
                 motionWatchROIs = []
@@ -235,6 +253,7 @@ public actor RBTranslationPipelineWorker {
                 isAwaitingSettle = false
                 lastPassWasProvisional = false
                 consecutiveUnchangedPasses = 0
+                consecutiveEmptyGameplayPasses = 0
                 cadenceHintHandler?(false, 0)
                 let cleared = stabilizer.update(with: [], clearImmediatelyOnEmpty: true, forceReplace: true)
                 return (cleared, frame.forceRefresh ? .noTextDetected : .none)
@@ -308,10 +327,12 @@ public actor RBTranslationPipelineWorker {
                 // and immediate removal of genuinely changed/obsolete bubbles.
                 if eval.majorSceneCut {
                     lockedEntries = []
+                    lastOutsideScannedSignature = nil
                     pendingVacatedRetryROI = nil
                     vacatedRetryRemaining = 0
                     vacatedNeedsEnhancedRetry = false
                     staticRetryCountForCurrentScene = 0
+                    consecutiveEmptyGameplayPasses = 0
                     clearImmediatelyOnEmpty = true
                 } else if !lockedEntries.isEmpty {
                     var locked: [LockedBlockEntry] = []
@@ -376,15 +397,13 @@ public actor RBTranslationPipelineWorker {
                             cadenceHintHandler?(false, consecutiveUnchangedPasses)
                             return nil
                         }
-                        // Compute a full-width vertical dirty band when only a localized horizontal strip
-                        // outside locked blocks changed (e.g. a menu cursor moved or a submenu popped up).
-                        // Using full width [0, 1] across [minY-0.08, maxY+0.08] skips untouched sky/HUD/margins
-                        // while NEVER slicing menu words standing beside a moving cursor in half horizontally!
+                        // Compare against `lastOutsideScannedSignature` (NOT a skipped intermediate frame!)
+                        // so a newly appeared Yes/No popup or submenu during a skipped tick is NEVER missed!
                         if !justSettled,
                            localizedDirtyROI == nil,
-                           let prevSig = previousCommittedSignature,
+                           let prevOutsideSig = lastOutsideScannedSignature ?? previousCommittedSignature,
                            let dirty = RBTranslationChangeDetector.changedBoundingBox(
-                               previous: prevSig,
+                               previous: prevOutsideSig,
                                current: signature
                            )
                         {
@@ -393,16 +412,14 @@ public actor RBTranslationPipelineWorker {
                             let bandHeight = bandMaxY - bandMinY
                             if bandHeight > 0.04,
                                bandHeight < 0.50,
-                               (nowUptime - lastOutsideScanUptime) < outsideRescanIntervalSeconds * 2.5
+                               (nowUptime - lastFullOutsideScanUptime) < outsideRescanIntervalSeconds * 3.0
                             {
                                 localizedDirtyROI = CGRect(x: 0.0, y: bandMinY, width: 1.0, height: bandHeight)
                             }
                         }
                     } else if maxMotionWaitSeconds > 0 {
                         let maxDiff = unlocked.map(\.change.meanDiff).max() ?? 0.0
-                        let hasSharpSmallLabelChange = unlocked.contains {
-                            $0.change.sampleCount <= 8 && $0.change.maxCellDiff >= 26
-                        }
+                        let maxCellDiff = unlocked.map(\.change.maxCellDiff).max() ?? 0
                         lockedEntries = stillLockedEntries
                         lastActiveROIs = stillLockedEntries.map(\.block.sourceNormalizedBox)
                         isAwaitingSettle = true
@@ -436,12 +453,13 @@ public actor RBTranslationPipelineWorker {
 
                         lastSettlingSignature = signature
                         consecutiveUnchangedPasses = 0
+                        consecutiveEmptyGameplayPasses = 0
                         cadenceHintHandler?(true, 0)
 
                         // Drop obsolete bubbles immediately as soon as their text pixels genuinely changed
-                        // (`maxDiff >= 4.0` or crisp small-label change), preventing stale 1-second overlays
-                        // when switching menus ("Select Magic" -> "Fight", "Status Of Master" -> "Cities").
-                        if maxDiff >= 4.0 || hasSharpSmallLabelChange {
+                        // (`maxDiff >= 2.8` or sharp cell delta `>= 24`), preventing 1-2s stale overlays
+                        // when switching menus or fading out ("Observez le peuple" -> "Fight Monsters").
+                        if maxDiff >= 2.8 || maxCellDiff >= 24 {
                             let remainingBlocks = stillLockedEntries.map(\.block)
                             let stabilized = stabilizer.update(
                                 with: remainingBlocks,
@@ -457,8 +475,12 @@ public actor RBTranslationPipelineWorker {
             }
         }
         consecutiveUnchangedPasses = 0
+        lastOutsideScanUptime = nowUptime
         if localizedDirtyROI == nil {
-            lastOutsideScanUptime = nowUptime
+            lastFullOutsideScanUptime = nowUptime
+        }
+        if let signature {
+            lastOutsideScannedSignature = signature
         }
 
         // 2. Apple Vision OCR (localized dirty ROI when applicable, otherwise full active screen).
@@ -798,6 +820,11 @@ public actor RBTranslationPipelineWorker {
                 lockedEntries = stillLockedEntries
                 lastActiveROIs = stabilized.map(\.sourceNormalizedBox)
             }
+            if stabilized.isEmpty && rawGrouped.isEmpty && !capturedWhileStillMoving && !frame.forceRefresh && !wasMajorSceneCut && pendingVacatedRetryROI == nil {
+                consecutiveEmptyGameplayPasses = min(consecutiveEmptyGameplayPasses + 1, 20)
+            } else {
+                consecutiveEmptyGameplayPasses = 0
+            }
             lastPassWasProvisional = capturedWhileStillMoving
             let totalMs = (ProcessInfo.processInfo.systemUptime - frame.capturedAtUptime) * 1000.0
             metrics.recordPipelinePass(
@@ -807,7 +834,7 @@ public actor RBTranslationPipelineWorker {
                 hits: 0,
                 misses: 0
             )
-            cadenceHintHandler?(capturedWhileStillMoving, 0)
+            cadenceHintHandler?(capturedWhileStillMoving, max(consecutiveUnchangedPasses, consecutiveEmptyGameplayPasses))
             return (stabilized, (frame.forceRefresh && stabilized.isEmpty) ? .noTextDetected : .none)
         }
 
@@ -862,19 +889,51 @@ public actor RBTranslationPipelineWorker {
 
         let cacheSourceKey = resolvedSource ?? "auto"
 
-        // 4. Two-level cache lookup + cross-page scrolling sentence continuity per structured segment.
+        // 4. Two-level cache lookup + proper-noun preservation + cross-page scrolling continuity.
+        //    - Standalone unknown ALL-CAPS proper-name banners ("FILLMORE", "HYRULE", "MIDGAR") are
+        //      preserved verbatim so neural MT never splits them ("Remplir plus").
+        //    - Standalone `<Honorific> <ALL-CAPS NAME>` segments ("Sir COO", "Lord ACE") translate
+        //      only the honorific ("Monsieur") and re-attach the player name verbatim ("Monsieur COO").
+        let properNounProbes: [String?] = grouped.map { block in
+            (block.menuGroupID == nil && block.segments.count == 1) ? block.text : nil
+        }
+        let unknownProperNounFlags: [Bool] = await MainActor.run {
+            properNounProbes.map { probe in
+                guard let probe else { return false }
+                return RBTranslationVisionEngine.isUnknownAllCapsProperNounOnMain(
+                    probe,
+                    languageCode: resolvedSource
+                )
+            }
+        }
+
         var cachedTexts: [String: String] = [:]
         var uncachedItems: [(id: String, text: String, quality: Double)] = []
+        var honorificSuffixes: [String: String] = [:]
         var hits = 0
         var misses = 0
 
         for (blockIdx, block) in grouped.enumerated() {
             let blockQuality = blockQualities[blockIdx]
+            let isUnknownProperBanner = unknownProperNounFlags[blockIdx]
             for (segIdx, segment) in block.segments.enumerated() {
                 let segText = segment.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !segText.isEmpty else { continue }
-                let queryText = RBTranslationTextGrouper.normalizeForTranslation(segText)
                 let segID = "g\(blockIdx)#\(segIdx)"
+
+                if isUnknownProperBanner {
+                    cachedTexts[segID] = segText
+                    continue
+                }
+
+                let queryText: String
+                if let split = RBTranslationTextGrouper.splitHonorificAndAllCapsName(segText) {
+                    queryText = RBTranslationTextGrouper.normalizeForTranslation(split.honorific)
+                    honorificSuffixes[segID] = " \(split.name)\(split.trailingPunctuation)"
+                } else {
+                    queryText = RBTranslationTextGrouper.normalizeForTranslation(segText)
+                }
+
                 if let hit = await cache.lookup(
                     sourceLanguage: cacheSourceKey,
                     targetLanguage: targetLang,
@@ -978,7 +1037,10 @@ public actor RBTranslationPipelineWorker {
                     .replacingOccurrences(of: "\r\n", with: " ")
                     .replacingOccurrences(of: "\n", with: " ")
                     .trimmingCharacters(in: .whitespacesAndNewlines)
-                let segmentBody = cleaned.isEmpty ? segText : cleaned
+                var segmentBody = cleaned.isEmpty ? segText : cleaned
+                if let suffix = honorificSuffixes[segID] {
+                    segmentBody += suffix
+                }
                 assembledParts.append(segment.leadingMarker + segmentBody + segment.trailingSeparator)
             }
 
@@ -1066,6 +1128,9 @@ public actor RBTranslationPipelineWorker {
         )
 
         lastActiveROIs = stabilized.map(\.sourceNormalizedBox)
+        if !stabilized.isEmpty {
+            consecutiveEmptyGameplayPasses = 0
+        }
         if let signature, !capturedWhileStillMoving {
             let priorLockedByID = Dictionary(
                 uniqueKeysWithValues: stillLockedEntries.map { ($0.block.stableID, $0.lockedSignature) }

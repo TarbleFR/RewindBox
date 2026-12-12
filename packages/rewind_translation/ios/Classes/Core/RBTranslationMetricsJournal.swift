@@ -16,6 +16,8 @@ public final class RBTranslationMetricsJournal: @unchecked Sendable {
     private var framesEvaluated: Int = 0
     private var framesSkippedUnchanged: Int = 0
     private var framesDroppedQueue: Int = 0
+    private var totalOCRPasses: Int = 0
+    private var totalTranslationBatches: Int = 0
     private var ocrSamplesMs: [Double] = []
     private var translationSamplesMs: [Double] = []
     private var endToEndSamplesMs: [Double] = []
@@ -111,8 +113,10 @@ public final class RBTranslationMetricsJournal: @unchecked Sendable {
     ) {
         lock.withLock {
             framesEvaluated += 1
+            totalOCRPasses += 1
             appendBounded(&ocrSamplesMs, value: max(0, ocrMs))
             if let translationMs {
+                totalTranslationBatches += 1
                 appendBounded(&translationSamplesMs, value: max(0, translationMs))
             }
             appendBounded(&endToEndSamplesMs, value: max(0, endToEndMs))
@@ -136,10 +140,10 @@ public final class RBTranslationMetricsJournal: @unchecked Sendable {
                 framesEvaluated: framesEvaluated,
                 framesSkippedUnchanged: framesSkippedUnchanged,
                 framesDroppedQueue: framesDroppedQueue,
-                ocrPasses: ocrSamplesMs.count,
+                ocrPasses: totalOCRPasses,
                 ocrP50Ms: Self.percentile(ocrSamplesMs, 0.50),
                 ocrP95Ms: Self.percentile(ocrSamplesMs, 0.95),
-                translationBatches: translationSamplesMs.count,
+                translationBatches: totalTranslationBatches,
                 translationP50Ms: Self.percentile(translationSamplesMs, 0.50),
                 translationP95Ms: Self.percentile(translationSamplesMs, 0.95),
                 endToEndP50Ms: Self.percentile(endToEndSamplesMs, 0.50),

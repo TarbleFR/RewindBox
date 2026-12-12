@@ -1236,10 +1236,16 @@ final class RewindTranslationTests: XCTestCase {
         ]
         let titleBlocks = RBTranslationTextGrouper.group(lines: titleLines)
         XCTAssertFalse(titleBlocks.contains { $0.text == "TM" }, "Trademark superscript must be ignored")
-        XCTAssertEqual(titleBlocks.count, 5, "Story mode, Action mode, and 3 copyright lines must stay distinct: \(titleBlocks.map(\.text))")
-        XCTAssertEqual(titleBlocks[0].text, "▶ Story mode")
-        XCTAssertEqual(titleBlocks[1].text, "Action mode")
-        XCTAssertEqual(titleBlocks[2].text, "ALL RIGHTS RESERVED")
+        XCTAssertEqual(titleBlocks.map(\.text), ["▶ Story mode", "Action mode"], "Bottom legal/copyright footers must be suppressed cleanly, got: \(titleBlocks.map(\.text))")
+
+        // Non-copyright centered ALL-CAPS stacked menu banners still remain separate.
+        let capsCenterLines: [RBRecognizedLine] = [
+            RBRecognizedLine(text: "ARCADE MODE", confidence: 0.92, screenNormalizedBox: CGRect(x: 0.30, y: 0.42, width: 0.40, height: 0.045), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "TIME ATTACK", confidence: 0.92, screenNormalizedBox: CGRect(x: 0.32, y: 0.48, width: 0.36, height: 0.045), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "HIGH SCORES", confidence: 0.92, screenNormalizedBox: CGRect(x: 0.28, y: 0.54, width: 0.44, height: 0.045), screenIndex: 0, screenOutputRect: full),
+        ]
+        let capsCenterBlocks = RBTranslationTextGrouper.group(lines: capsCenterLines)
+        XCTAssertEqual(capsCenterBlocks.map(\.text), ["ARCADE MODE", "TIME ATTACK", "HIGH SCORES"])
 
         // 3. CJK vertical menus ("初級" / "中級" / "上級") must stay separate while wrapped CJK prose merges.
         let cjkMenuLines: [RBRecognizedLine] = [
@@ -1905,17 +1911,17 @@ final class RewindTranslationTests: XCTestCase {
             RBRecognizedLine(text: "LICENSED BY NINTENDO", confidence: 0.92, screenNormalizedBox: CGRect(x: 0.24, y: 0.89, width: 0.52, height: 0.04), screenIndex: 0, screenOutputRect: full),
         ]
         let (titleBlocks, titleDiag) = RBTranslationTextGrouper.groupDetailed(lines: titleMenuLines)
-        XCTAssertEqual(titleBlocks.map(\.text), ["Story mode", "▶ Continue", "action mode", "LICENSED BY NINTENDO"])
+        XCTAssertEqual(titleBlocks.map(\.text), ["Story mode", "▶ Continue", "action mode"])
         XCTAssertNotNil(titleBlocks[0].menuGroupID)
         XCTAssertEqual(titleBlocks[0].menuGroupID, titleBlocks[1].menuGroupID)
         XCTAssertEqual(titleBlocks[1].menuGroupID, titleBlocks[2].menuGroupID)
         XCTAssertGreaterThanOrEqual(titleDiag.menuItemsSeparated, 3)
-        XCTAssertGreaterThanOrEqual(titleDiag.rejectedHUD, 2)
+        XCTAssertGreaterThanOrEqual(titleDiag.rejectedHUD, 3)
 
-        // 2. Yes / No vertical choice menu & top-right mixed-case headers at moderate confidence must survive.
+        // 2. Yes / No vertical choice menu & top mixed-case headers at moderate confidence must survive.
         let choiceAndHeaderLines: [RBRecognizedLine] = [
             RBRecognizedLine(text: "To Move", confidence: 0.54, screenNormalizedBox: CGRect(x: 0.58, y: 0.07, width: 0.22, height: 0.05), screenIndex: 0, screenOutputRect: full),
-            RBRecognizedLine(text: "Log", confidence: 0.52, screenNormalizedBox: CGRect(x: 0.72, y: 0.11, width: 0.10, height: 0.045), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "Log", confidence: 0.52, screenNormalizedBox: CGRect(x: 0.14, y: 0.09, width: 0.10, height: 0.045), screenIndex: 0, screenOutputRect: full),
             RBRecognizedLine(text: "Yes", confidence: 0.92, screenNormalizedBox: CGRect(x: 0.64, y: 0.36, width: 0.12, height: 0.05), screenIndex: 0, screenOutputRect: full),
             RBRecognizedLine(text: "No", confidence: 0.92, screenNormalizedBox: CGRect(x: 0.64, y: 0.44, width: 0.10, height: 0.05), screenIndex: 0, screenOutputRect: full),
         ]
@@ -2291,5 +2297,316 @@ final class RewindTranslationTests: XCTestCase {
         XCTAssertEqual(unpackedLocal.minY, 0.2, accuracy: 0.001)
         XCTAssertEqual(unpackedLocal.width, 0.8, accuracy: 0.001)
         XCTAssertEqual(unpackedLocal.height, 0.4, accuracy: 0.001)
+    }
+
+    func testCrossRowWordStealingPreventionAndStaggeredTwoLineHeaders() {
+        let full = CGRect(x: 0, y: 0, width: 1, height: 1)
+
+        // 1. Tight-pitched 6-line dialogue where right-edge words on row 2 ("letter") and row 4 ("Button")
+        //    are horizontally disjoint from shorter upper lines ("Press Y Button" and "entry.") and slightly
+        //    overlap vertically at padding edges: strict co-linear row sorting MUST NEVER steal them upward!
+        let disjointTightDialogue: [RBRecognizedLine] = [
+            RBRecognizedLine(text: "Press Y Button", confidence: 0.91, screenNormalizedBox: CGRect(x: 0.18, y: 0.660, width: 0.34, height: 0.048), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "to cancel any", confidence: 0.89, screenNormalizedBox: CGRect(x: 0.18, y: 0.692, width: 0.38, height: 0.038), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "letter", confidence: 0.88, screenNormalizedBox: CGRect(x: 0.60, y: 0.688, width: 0.16, height: 0.034), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "entry.", confidence: 0.90, screenNormalizedBox: CGRect(x: 0.18, y: 0.724, width: 0.16, height: 0.038), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "Press START", confidence: 0.90, screenNormalizedBox: CGRect(x: 0.18, y: 0.750, width: 0.28, height: 0.042), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "Button", confidence: 0.90, screenNormalizedBox: CGRect(x: 0.48, y: 0.746, width: 0.18, height: 0.040), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "once you have created", confidence: 0.89, screenNormalizedBox: CGRect(x: 0.18, y: 0.788, width: 0.56, height: 0.036), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "your name.", confidence: 0.90, screenNormalizedBox: CGRect(x: 0.18, y: 0.818, width: 0.26, height: 0.036), screenIndex: 0, screenOutputRect: full),
+        ]
+        let orderedBlocks = RBTranslationTextGrouper.group(lines: disjointTightDialogue)
+        XCTAssertEqual(orderedBlocks.count, 1)
+        XCTAssertEqual(
+            orderedBlocks[0].text,
+            "Press Y Button to cancel any letter entry.\nPress START Button once you have created your name."
+        )
+
+        // 2. Right-staggered 2-line title headers ("Sky Palace / Movement", "Progress / Log",
+        //    "Message / Speed", "Fight / Monsters") merge into ONE unified single-segment phrase
+        //    instead of splitting into 2 tiny offset bubbles.
+        let staggeredPairs: [(top: (String, CGRect), bottom: (String, CGRect), expected: String)] = [
+            (("Sky Palace", CGRect(x: 0.56, y: 0.07, width: 0.24, height: 0.045)),
+             ("Movement", CGRect(x: 0.64, y: 0.118, width: 0.22, height: 0.045)),
+             "Sky Palace Movement"),
+            (("Progress", CGRect(x: 0.58, y: 0.07, width: 0.20, height: 0.045)),
+             ("Log", CGRect(x: 0.68, y: 0.118, width: 0.10, height: 0.045)),
+             "Progress Log"),
+            (("Message", CGRect(x: 0.58, y: 0.07, width: 0.20, height: 0.045)),
+             ("Speed", CGRect(x: 0.66, y: 0.118, width: 0.16, height: 0.045)),
+             "Message Speed"),
+            (("Fight", CGRect(x: 0.58, y: 0.07, width: 0.14, height: 0.045)),
+             ("Monsters", CGRect(x: 0.64, y: 0.118, width: 0.22, height: 0.045)),
+             "Fight Monsters"),
+        ]
+        for pair in staggeredPairs {
+            let blocks = RBTranslationTextGrouper.group(lines: [
+                RBRecognizedLine(text: pair.top.0, confidence: 0.90, screenNormalizedBox: pair.top.1, screenIndex: 0, screenOutputRect: full),
+                RBRecognizedLine(text: pair.bottom.0, confidence: 0.90, screenNormalizedBox: pair.bottom.1, screenIndex: 0, screenOutputRect: full),
+            ])
+            XCTAssertEqual(blocks.count, 1, "Staggered title '\(pair.expected)' must unify into 1 block, got: \(blocks.map(\.text))")
+            XCTAssertEqual(blocks.first?.text, pair.expected)
+            XCTAssertEqual(blocks.first?.segments.count, 1, "Staggered title '\(pair.expected)' must stay 1 single translation segment")
+        }
+    }
+
+    func testActionTopHUDSiblingSuppressionLegalFootersAndSpriteHallucination() {
+        let full = CGRect(x: 0, y: 0, width: 1, height: 1)
+
+        // 1. Action-stage top HUD mutations ("PLAYER did", "PLAYER dul", "PLAYER ! ! !", plus "[ACT]"
+        //    misread as "Cactus"/"Milk" sitting right above PLAYER / beside TIME 270) MUST be suppressed.
+        let topRow2 = CGRect(x: 0.04, y: 0.08, width: 0.30, height: 0.05)
+        XCTAssertTrue(RBTranslationTextGrouper.isGameplayHUD("PLAYER did", overlayBox: topRow2, lineCount: 1))
+        XCTAssertTrue(RBTranslationTextGrouper.isGameplayHUD("PLAYER dul", overlayBox: topRow2, lineCount: 1))
+        XCTAssertTrue(RBTranslationTextGrouper.isGameplayHUD("PLAYER ! ! !", overlayBox: topRow2, lineCount: 1))
+        XCTAssertFalse(RBTranslationTextGrouper.isGameplayHUD("WORLD MAP", overlayBox: topRow2, lineCount: 1))
+        XCTAssertFalse(RBTranslationTextGrouper.isGameplayHUD("Player Select", overlayBox: topRow2, lineCount: 1))
+
+        let actionWithCorruptedTag: [RBRecognizedLine] = [
+            RBRecognizedLine(text: "Cactus", confidence: 0.76, screenNormalizedBox: CGRect(x: 0.04, y: 0.02, width: 0.12, height: 0.045), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "x03 TIME 270 SCORE 2400", confidence: 0.88, screenNormalizedBox: CGRect(x: 0.20, y: 0.02, width: 0.66, height: 0.045), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "PLAYER did", confidence: 0.80, screenNormalizedBox: CGRect(x: 0.04, y: 0.08, width: 0.24, height: 0.045), screenIndex: 0, screenOutputRect: full),
+        ]
+        XCTAssertTrue(
+            RBTranslationTextGrouper.group(lines: actionWithCorruptedTag).isEmpty,
+            "Corrupted top-left [ACT] badge ('Cactus') and 'PLAYER did' in active HUD bar must be suppressed"
+        )
+
+        let actionWithMilkTag: [RBRecognizedLine] = [
+            RBRecognizedLine(text: "Milk", confidence: 0.72, screenNormalizedBox: CGRect(x: 0.04, y: 0.02, width: 0.09, height: 0.045), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "PLAYER ! ! !", confidence: 0.79, screenNormalizedBox: CGRect(x: 0.04, y: 0.08, width: 0.22, height: 0.045), screenIndex: 0, screenOutputRect: full),
+        ]
+        XCTAssertTrue(
+            RBTranslationTextGrouper.group(lines: actionWithMilkTag).isEmpty,
+            "Corrupted top-left [ACT] badge ('Milk') above 'PLAYER ! ! !' must be suppressed"
+        )
+
+        // 2. Bottom title-screen legal/copyright footers MUST be suppressed while dialogue survives.
+        let bottomBox = CGRect(x: 0.20, y: 0.82, width: 0.60, height: 0.04)
+        XCTAssertTrue(RBTranslationTextGrouper.isFragmentaryCopyrightStub("ALL TRIPS RIGHTS RESERVED", screenBox: bottomBox))
+        XCTAssertTrue(RBTranslationTextGrouper.isFragmentaryCopyrightStub("Right tute reserved", screenBox: bottomBox))
+        XCTAssertTrue(RBTranslationTextGrouper.isFragmentaryCopyrightStub("BY NINTENDO", screenBox: bottomBox))
+        XCTAssertTrue(RBTranslationTextGrouper.isFragmentaryCopyrightStub("COPYRIGHT 1990 ENIX/QUINTET", screenBox: bottomBox))
+        XCTAssertTrue(RBTranslationTextGrouper.isFragmentaryCopyrightStub("© 1995 STUDIO CO., LTD.", screenBox: bottomBox))
+        XCTAssertFalse(RBTranslationTextGrouper.isFragmentaryCopyrightStub("The sword is reserved for the hero.", screenBox: bottomBox))
+        XCTAssertFalse(RBTranslationTextGrouper.isFragmentaryCopyrightStub("You were sent by the King.", screenBox: bottomBox))
+
+        // 3. Tiny isolated floating mid-screen sprite hallucination ("Demi") must be suppressed,
+        //    and stray low-confidence single letter ("Y") after "READY" must not corrupt "READY".
+        let spriteAndBanner: [RBRecognizedLine] = [
+            RBRecognizedLine(text: "Demi", confidence: 0.68, screenNormalizedBox: CGRect(x: 0.46, y: 0.45, width: 0.065, height: 0.036), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "READY", confidence: 0.94, screenNormalizedBox: CGRect(x: 0.38, y: 0.44, width: 0.18, height: 0.055), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "Y", confidence: 0.56, screenNormalizedBox: CGRect(x: 0.57, y: 0.442, width: 0.020, height: 0.050), screenIndex: 0, screenOutputRect: full),
+        ]
+        let bannerBlocks = RBTranslationTextGrouper.group(lines: spriteAndBanner)
+        XCTAssertEqual(bannerBlocks.map(\.text), ["READY"])
+    }
+
+    @MainActor
+    func testLocalizedProseCorruptionQualityGateAndProperNounProtection() async {
+        // 1. Localized OCR corruption inside a long 18-word sentence ("y00 011 leed", "ACT-/")
+        //    must NEVER be diluted into a high quality score!
+        XCTAssertTrue(RBTranslationVisionEngine.hasLowercaseDigitCorruption("y00"))
+        XCTAssertTrue(RBTranslationVisionEngine.hasLowercaseDigitCorruption("0ne"))
+        XCTAssertFalse(RBTranslationVisionEngine.hasLowercaseDigitCorruption("PS2"))
+        XCTAssertFalse(RBTranslationVisionEngine.hasLowercaseDigitCorruption("3DS"))
+        XCTAssertFalse(RBTranslationVisionEngine.hasLowercaseDigitCorruption("1st"))
+        XCTAssertFalse(RBTranslationVisionEngine.hasLowercaseDigitCorruption("60fps"))
+        XCTAssertFalse(RBTranslationVisionEngine.hasLowercaseDigitCorruption("Lv12"))
+        XCTAssertFalse(RBTranslationVisionEngine.hasLowercaseDigitCorruption("x03"))
+
+        let corruptedLongDialogue = "the one who sealed your power, y00 011 leed to rekindle the faith of the people across the land."
+        let cleanLongDialogue = "the one who sealed your power, you will need to rekindle the faith of the people across the land."
+        let badStruct = RBTranslationVisionEngine.structuralOCRQualityScore(text: corruptedLongDialogue, confidence: 0.86)
+        let cleanStruct = RBTranslationVisionEngine.structuralOCRQualityScore(text: cleanLongDialogue, confidence: 0.86)
+        XCTAssertLessThan(badStruct, 0.50, "Localized 'y00 011' inside long dialogue must drop structural quality strongly")
+        XCTAssertGreaterThan(cleanStruct, 0.80)
+
+        let spellScores = RBTranslationVisionEngine.evaluateSpellQualityOnMain(
+            texts: [corruptedLongDialogue, cleanLongDialogue, "ACT-/"],
+            languageCode: "en"
+        )
+        XCTAssertLessThanOrEqual(spellScores[0], 0.25, "Localized 'y00 011' must not be diluted by 16 clean words")
+        XCTAssertGreaterThanOrEqual(spellScores[1], 0.90)
+        XCTAssertLessThanOrEqual(spellScores[2], 0.45, "Trailing '-/' slash artifact must force Pass 2 retry")
+
+        // 2. Standalone `<Honorific> <ALL-CAPS NAME>` preserves player name verbatim ("Sir COO" -> "[FR] Sir COO").
+        let split1 = RBTranslationTextGrouper.splitHonorificAndAllCapsName("Sir COO")
+        XCTAssertEqual(split1?.honorific, "Sir")
+        XCTAssertEqual(split1?.name, "COO")
+        XCTAssertEqual(split1?.trailingPunctuation, "")
+        let split2 = RBTranslationTextGrouper.splitHonorificAndAllCapsName("Lord ACE,")
+        XCTAssertEqual(split2?.honorific, "Lord")
+        XCTAssertEqual(split2?.name, "ACE")
+        XCTAssertEqual(split2?.trailingPunctuation, ",")
+        XCTAssertNil(RBTranslationTextGrouper.splitHonorificAndAllCapsName("Master's Status"))
+
+        // 3. Standalone unknown ALL-CAPS proper-noun banners ("FILLMORE", "HYRULE", "MIDGAR") are preserved
+        //    untouched while real ALL-CAPS dictionary words ("CONTINUE", "FIGHT", "READY!", "ACT-1") still translate.
+        XCTAssertTrue(RBTranslationVisionEngine.isUnknownAllCapsProperNounOnMain("FILLMORE", languageCode: "en"))
+        XCTAssertTrue(RBTranslationVisionEngine.isUnknownAllCapsProperNounOnMain("HYRULE", languageCode: "en"))
+        XCTAssertTrue(RBTranslationVisionEngine.isUnknownAllCapsProperNounOnMain("MIDGAR", languageCode: "en"))
+        XCTAssertFalse(RBTranslationVisionEngine.isUnknownAllCapsProperNounOnMain("CONTINUE", languageCode: "en"))
+        XCTAssertFalse(RBTranslationVisionEngine.isUnknownAllCapsProperNounOnMain("FIGHT", languageCode: "en"))
+        XCTAssertFalse(RBTranslationVisionEngine.isUnknownAllCapsProperNounOnMain("READY!", languageCode: "en"))
+        XCTAssertFalse(RBTranslationVisionEngine.isUnknownAllCapsProperNounOnMain("ACT-1", languageCode: "en"))
+
+        // 4. End-to-end pipeline verification: "FILLMORE" banner makes 0 translator calls; "Sir COO"
+        //    translates only "Sir" and re-attaches "COO" verbatim.
+        let mockTranslator = MockGameTranslator(prefix: "[FR] ")
+        let cache = RBTranslationCache(useDiskPersistence: false)
+        let metrics = RBTranslationMetricsJournal(engineId: "libretro", logURL: makeTempURL("proper_nouns.log"))
+        var settings = RBTranslationSettings.defaultSettings
+        settings.enabled = true
+        settings.sourceLanguage = "en"
+        settings.targetLanguage = "fr"
+
+        let worker = RBTranslationPipelineWorker(
+            settings: settings,
+            translator: mockTranslator,
+            cache: cache,
+            metrics: metrics
+        )
+
+        let fillmoreImg = renderSyntheticDialogueImage(lines: ["FILLMORE"])
+        let fillmoreRes = await worker.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: fillmoreImg, screens: [.fullScreen], capturedAtUptime: 1.0, forceRefresh: true)
+        )
+        XCTAssertTrue(fillmoreRes?.isEmpty ?? true, "Standalone unknown ALL-CAPS place name 'FILLMORE' must stay untranslated, got: \(fillmoreRes?.map(\.translatedText) ?? [])")
+        XCTAssertEqual(mockTranslator.batchCalls, 0, "Unknown ALL-CAPS proper noun must not invoke translator")
+
+        let sirCooImg = renderSyntheticDialogueImage(lines: ["Sir COO"])
+        let sirCooRes = await worker.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: sirCooImg, screens: [.fullScreen], capturedAtUptime: 2.0, forceRefresh: true)
+        )
+        XCTAssertEqual(sirCooRes?.count, 1)
+        XCTAssertEqual(sirCooRes?.first?.translatedText, "[FR] Sir COO")
+        XCTAssertEqual(mockTranslator.batchCalls, 1)
+    }
+
+    func testMetricsMonotonicOCRPassesOutsidePopupDetectionAndGameplayCadenceBackoff() async {
+        // 1. Metrics journal must report true monotonic cumulative `ocrPasses` & `translationBatches`
+        //    exceeding the 120-sample rolling percentile buffer cap!
+        let metrics = RBTranslationMetricsJournal(engineId: "libretro", logURL: makeTempURL("monotonic.log"))
+        for i in 0..<135 {
+            metrics.recordPipelinePass(
+                ocrMs: Double(100 + (i % 40)),
+                translationMs: Double(20 + (i % 15)),
+                endToEndMs: Double(130 + (i % 50)),
+                hits: 1,
+                misses: 1
+            )
+        }
+        let snap = metrics.snapshot()
+        XCTAssertEqual(snap.ocrPasses, 135, "ocrPasses must remain strictly cumulative beyond 120 samples")
+        XCTAssertEqual(snap.translationBatches, 135, "translationBatches must remain strictly cumulative beyond 120 samples")
+        XCTAssertGreaterThan(snap.ocrP50Ms, 0)
+
+        // 2. Popup ("Yes" / "No") appearing during a skipped intermediate frame while a bottom dialogue is
+        //    locked MUST be detected on the very next `outsideRescanIntervalSeconds` tick via `lastOutsideScannedSignature`.
+        func renderDialogueWithOptionalPopup(showPopup: Bool, bgPhase: CGFloat) -> CGImage {
+            let size = CGSize(width: 640, height: 360)
+            let fmt = UIGraphicsImageRendererFormat()
+            fmt.scale = 1.0
+            fmt.opaque = true
+            return UIGraphicsImageRenderer(size: size, format: fmt).image { ctx in
+                UIColor(red: 0.12, green: 0.22, blue: 0.45, alpha: 1.0).setFill()
+                ctx.fill(CGRect(origin: .zero, size: size))
+                // Small bobbing sprite in middle-left.
+                UIColor.yellow.setFill()
+                ctx.fill(CGRect(x: 90, y: 120 + bgPhase, width: 22, height: 22))
+                if showPopup {
+                    UIColor.black.setFill()
+                    ctx.fill(CGRect(x: 420, y: 90, width: 170, height: 100))
+                    let popAttrs: [NSAttributedString.Key: Any] = [
+                        .font: UIFont.systemFont(ofSize: 28, weight: .bold),
+                        .foregroundColor: UIColor.white,
+                    ]
+                    ("Yes" as NSString).draw(at: CGPoint(x: 455, y: 100), withAttributes: popAttrs)
+                    ("No" as NSString).draw(at: CGPoint(x: 455, y: 142), withAttributes: popAttrs)
+                }
+                // Static bottom dialogue box.
+                UIColor.black.setFill()
+                ctx.fill(CGRect(x: 36, y: 245, width: 568, height: 95))
+                let dlgAttrs: [NSAttributedString.Key: Any] = [
+                    .font: UIFont.systemFont(ofSize: 26, weight: .bold),
+                    .foregroundColor: UIColor.white,
+                ]
+                ("Would you like to save?" as NSString).draw(at: CGPoint(x: 56, y: 274), withAttributes: dlgAttrs)
+            }.cgImage!
+        }
+
+        let mockTranslator = MockGameTranslator(prefix: "[FR] ")
+        let cache = RBTranslationCache(useDiskPersistence: false)
+        var settings = RBTranslationSettings.defaultSettings
+        settings.enabled = true
+        settings.sourceLanguage = "en"
+        settings.targetLanguage = "fr"
+
+        let worker = RBTranslationPipelineWorker(
+            settings: settings,
+            translator: mockTranslator,
+            cache: cache,
+            metrics: metrics,
+            outsideRescanIntervalSeconds: 0.75,
+            maxMotionWaitSeconds: 0.80
+        )
+
+        // t=1.0: Lock bottom dialogue (no popup yet).
+        let r1 = await worker.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: renderDialogueWithOptionalPopup(showPopup: false, bgPhase: 0), screens: [.fullScreen], capturedAtUptime: 1.0, forceRefresh: true)
+        )
+        XCTAssertEqual(r1?.count, 1)
+
+        // t=1.45: Popup appears while within outsideRescanInterval (0.45 < 0.75) -> skipped.
+        let r2 = await worker.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: renderDialogueWithOptionalPopup(showPopup: true, bgPhase: 6), screens: [.fullScreen], capturedAtUptime: 1.45, forceRefresh: false)
+        )
+        XCTAssertNil(r2)
+
+        // t=1.90: Outside rescan interval elapsed (0.90 >= 0.75) with popup STILL static on screen.
+        // Because `lastOutsideScannedSignature` preserved t=1.0, the dirty band encloses the Yes/No popup immediately!
+        let r3 = await worker.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: renderDialogueWithOptionalPopup(showPopup: true, bgPhase: 12), screens: [.fullScreen], capturedAtUptime: 1.90, forceRefresh: false)
+        )
+        let texts3 = (r3 ?? []).map(\.translatedText).joined(separator: " ")
+        XCTAssertTrue(texts3.contains("Yes") && texts3.contains("No"), "Newly appeared Yes/No popup must be caught on next outside tick, got: \(texts3)")
+
+        // 3. Consecutive HUD-only scrolling action frames increment `emptyGameplayStreak` so cadence backs off.
+        func renderScrollingAction(offset: CGFloat) -> CGImage {
+            let size = CGSize(width: 640, height: 360)
+            let fmt = UIGraphicsImageRendererFormat()
+            fmt.scale = 1.0
+            fmt.opaque = true
+            return UIGraphicsImageRenderer(size: size, format: fmt).image { ctx in
+                UIColor(red: 0.10, green: 0.18, blue: 0.30, alpha: 1.0).setFill()
+                ctx.fill(CGRect(origin: .zero, size: size))
+                // Scrolling terrain blocks (changes frame pixels every tick, no readable text).
+                UIColor(red: 0.25, green: 0.55, blue: 0.22, alpha: 1.0).setFill()
+                for i in 0..<5 {
+                    let x = (CGFloat(i) * 140.0 + offset).truncatingRemainder(dividingBy: size.width)
+                    ctx.fill(CGRect(x: x, y: 240, width: 70, height: 110))
+                }
+            }.cgImage!
+        }
+
+        let backoffWorker = RBTranslationPipelineWorker(
+            settings: settings,
+            translator: mockTranslator,
+            cache: cache,
+            metrics: metrics
+        )
+        for step in 0..<4 {
+            _ = await backoffWorker.processSingleFrame(
+                RBTranslationCapturedFrame(
+                    cgImage: renderScrollingAction(offset: CGFloat(step * 45)),
+                    screens: [.fullScreen],
+                    capturedAtUptime: Double(10 + step),
+                    forceRefresh: false
+                )
+            )
+        }
+        let streak = await backoffWorker.emptyGameplayStreak()
+        XCTAssertGreaterThanOrEqual(streak, 3, "Repeated empty scrolling gameplay passes must accumulate backoff streak")
     }
 }
