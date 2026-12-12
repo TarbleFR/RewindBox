@@ -49,6 +49,7 @@ public:
     void TickFrame();
     void SetShaderCacheDirectory(const std::string& dir);
     void SetMemorylessDepthEnabled(bool enabled);
+    void SavePipelineCache();
     void HandleMemoryWarning();
 
     void LoadDefaultDiskResources(const std::atomic_bool& stop_loading,

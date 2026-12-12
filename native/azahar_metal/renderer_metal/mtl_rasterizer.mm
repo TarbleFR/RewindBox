@@ -107,6 +107,10 @@ void RasterizerMetal::SetMemorylessDepthEnabled(bool enabled) {
     runtime.SetMemorylessDepthEnabled(enabled);
 }
 
+void RasterizerMetal::SavePipelineCache() {
+    pipeline_cache.SaveBinaryArchiveAsync();
+}
+
 void RasterizerMetal::HandleMemoryWarning() {
     LOG_WARNING(Render, "Metal: memory warning received, trimming caches");
     instance.Metrics().memory_warning_trims.fetch_add(1, std::memory_order_relaxed);
@@ -120,6 +124,7 @@ void RasterizerMetal::TickFrame() {
     ++frame_counter;
     res_cache.TickFrame();
     runtime.ReleaseRetired();
+    pipeline_cache.TickFrame();
 }
 
 void RasterizerMetal::LoadDefaultDiskResources(
@@ -256,25 +261,34 @@ void RasterizerMetal::SetupVertexArray() {
         u32 offset = 0;
         for (u32 comp = 0; comp < loader.component_count && comp < 12; ++comp) {
             const u32 attribute_index = loader.GetComponent(comp);
-            if (attribute_index < 12) {
-                offset = Common::AlignUp(offset, vertex_attributes.GetElementSizeInBytes(attribute_index));
-                const u32 input_reg = regs.vs.GetRegisterForAttribute(attribute_index);
-                auto& attr = layout.attributes[input_reg];
-                attr.binding.Assign(layout.binding_count);
-                attr.location.Assign(input_reg);
-                attr.offset.Assign(offset);
-                attr.type.Assign(vertex_attributes.GetFormat(attribute_index));
-                attr.size.Assign(vertex_attributes.GetNumElements(attribute_index));
-                enable_attributes[input_reg] = true;
-                offset += vertex_attributes.GetStride(attribute_index);
-            } else {
-                offset += (attribute_index - 11) * 4;
+            if (attribute_index >= 12) {
+                // Attribute ids 12..15 signify 4..16-byte paddings aligned to 4 bytes.
+                offset = Common::AlignUp(offset, 4u);
+                offset += (attribute_index - 11u) * 4u;
+                continue;
             }
+            const u32 size = vertex_attributes.GetNumElements(attribute_index);
+            if (size == 0) {
+                continue;
+            }
+            offset = Common::AlignUp(offset, vertex_attributes.GetElementSizeInBytes(attribute_index));
+            const u32 input_reg = regs.vs.GetRegisterForAttribute(attribute_index);
+            auto& attr = layout.attributes[input_reg];
+            attr.binding.Assign(layout.binding_count);
+            attr.location.Assign(input_reg);
+            attr.offset.Assign(offset);
+            attr.type.Assign(vertex_attributes.GetFormat(attribute_index));
+            attr.size.Assign(size);
+            enable_attributes[input_reg] = true;
+            offset += vertex_attributes.GetStride(attribute_index);
         }
 
         const PAddr data_addr =
             base_address + loader.data_offset + (vs_input_index_min * loader.byte_count);
         const u32 vertex_num = vs_input_index_max - vs_input_index_min + 1;
+        const u32 src_bytes = vertex_num * loader.byte_count;
+        res_cache.FlushRegion(data_addr, src_bytes);
+
         const u32 aligned_stride = Common::AlignUp<u32>(loader.byte_count, stride_alignment);
         const u32 data_size = vertex_num * aligned_stride;
 
@@ -860,12 +874,15 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
                 vertex_batch.clear();
                 return true;
             }
-            const u8* raw_idx =
-                is_indexed ? memory.GetPhysicalPointer(
-                                 regs.pipeline.vertex_attributes.GetPhysicalBaseAddress() +
-                                 regs.pipeline.index_array.offset)
-                           : nullptr;
             const bool index_u8 = (regs.pipeline.index_array.format == 0);
+            const PAddr idx_addr =
+                is_indexed ? (regs.pipeline.vertex_attributes.GetPhysicalBaseAddress() +
+                              regs.pipeline.index_array.offset)
+                           : 0;
+            if (is_indexed && idx_addr != 0) {
+                res_cache.FlushRegion(idx_addr, num_vertices * (index_u8 ? 1u : 2u));
+            }
+            const u8* raw_idx = is_indexed ? memory.GetPhysicalPointer(idx_addr) : nullptr;
             const u32 min_v = vertex_info.vs_input_index_min;
 
             auto read_idx = [&](u32 i) -> u16 {

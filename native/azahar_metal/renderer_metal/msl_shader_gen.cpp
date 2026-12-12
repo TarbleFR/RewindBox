@@ -140,7 +140,7 @@ std::string GenerateVertexShaderMSL(const Pica::ShaderSetup& setup, const PicaVS
     // Map PICA output registers through the output semantic table
     float4 reg_out[16];
     for (uint k = 0u; k < 16u; ++k) {
-        reg_out[k] = float4(0.0f);
+        reg_out[k] = float4(0.0f, 0.0f, 0.0f, 1.0f);
     }
 )";
 
@@ -153,16 +153,17 @@ std::string GenerateVertexShaderMSL(const Pica::ShaderSetup& setup, const PicaVS
     }
 
     const auto semantic_maps = config.state.gs_state.GetSemanticMaps();
+    const u32 active_out_count =
+        std::min<u32>(config.state.gs_state.gs_output_attributes_count, 16u);
     const auto semantic = [&](VSOutputAttributes::Semantic sem) -> std::string {
         const auto idx = static_cast<std::size_t>(sem);
         const auto& m = semantic_maps[idx];
-        if (m.attribute_index < config.state.gs_state.vs_output_total && m.attribute_index < 16u) {
+        if (m.attribute_index < active_out_count) {
             return fmt::format("reg_out[{}].{}", m.attribute_index, "xyzw"[m.component_index & 3u]);
         }
-        return (sem == VSOutputAttributes::POSITION_W || sem == VSOutputAttributes::COLOR_A ||
-                sem == VSOutputAttributes::TEXCOORD0_W || sem == VSOutputAttributes::QUATERNION_W)
-                   ? "1.0f"
-                   : "0.0f";
+        // PICA200 & Azahar glsl_shader_gen.cpp: unmapped VS output semantics default to 1.0f
+        // (crucial for 2D UI / sprites that omit vertex color and modulate Texture0 * PrimaryColor).
+        return "1.0f";
     };
 
     out += "\n    GuestStageOut out;\n";
@@ -184,10 +185,11 @@ std::string GenerateVertexShaderMSL(const Pica::ShaderSetup& setup, const PicaVS
     out += "    out.clip_distance[1] = vs_data.enable_clip1 ? dot(vs_data.clip_coef, vtx_pos) : 0.0f;\n";
     out += "    out.clip_distance[2] = vs_data.depth_map ? (vtx_pos.z + vtx_pos.w) : 1.0f;\n";
 
-    out += fmt::format("    out.primary_color = float4({}, {}, {}, {});\n",
+    out += fmt::format("    float4 vtx_color = float4({}, {}, {}, {});\n",
                        semantic(VSOutputAttributes::COLOR_R), semantic(VSOutputAttributes::COLOR_G),
                        semantic(VSOutputAttributes::COLOR_B),
                        semantic(VSOutputAttributes::COLOR_A));
+    out += "    out.primary_color = min(abs(vtx_color), float4(1.0f));\n";
     out += fmt::format("    out.texcoord0 = float2({}, {});\n",
                        semantic(VSOutputAttributes::TEXCOORD0_U),
                        semantic(VSOutputAttributes::TEXCOORD0_V));

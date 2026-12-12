@@ -99,15 +99,25 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
     _controlViews = [NSMutableArray array];
     _buttonMasks = [NSMutableDictionary dictionary];
 
-    // Menu pill button (always visible even when touch controls auto-hide for gamepad)
+    // Clear floating RewindBox menu button (always visible & tappable even when a gamepad hides touch controls)
     _menuBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    [_menuBtn setTitle:@"3DS Metal" forState:UIControlStateNormal];
-    _menuBtn.titleLabel.font = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightSemibold];
+    if (@available(iOS 13.0, *)) {
+        UIImageSymbolConfiguration* symCfg =
+            [UIImageSymbolConfiguration configurationWithPointSize:17
+                                                            weight:UIImageSymbolWeightSemibold];
+        UIImage* icon = [UIImage systemImageNamed:@"line.3.horizontal" withConfiguration:symCfg];
+        [_menuBtn setImage:icon forState:UIControlStateNormal];
+    } else {
+        [_menuBtn setTitle:@"☰" forState:UIControlStateNormal];
+        _menuBtn.titleLabel.font = [UIFont systemFontOfSize:18 weight:UIFontWeightBold];
+    }
+    _menuBtn.tintColor = [UIColor whiteColor];
     [_menuBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    _menuBtn.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.55];
-    _menuBtn.layer.cornerRadius = 12;
-    _menuBtn.layer.borderColor = [[UIColor whiteColor] colorWithAlphaComponent:0.25].CGColor;
-    _menuBtn.layer.borderWidth = 1;
+    _menuBtn.accessibilityLabel = @"Menu RewindBox";
+    _menuBtn.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.65];
+    _menuBtn.layer.cornerRadius = 22;
+    _menuBtn.layer.borderColor = [[UIColor whiteColor] colorWithAlphaComponent:0.35].CGColor;
+    _menuBtn.layer.borderWidth = 1.25;
     [_menuBtn addTarget:self action:@selector(menuTap) forControlEvents:UIControlEventTouchUpInside];
     [self addSubview:_menuBtn];
 
@@ -186,7 +196,7 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
     const CGFloat h = self.bounds.size.height;
     const BOOL landscape = (w > h);
 
-    _menuBtn.frame = CGRectMake(safe.left + 12, safe.top + 8, 86, 26);
+    _menuBtn.frame = CGRectMake(safe.left + 12, safe.top + 8, 44, 44);
 
     const CGFloat baseY = h - safe.bottom - (landscape ? 156 : 196);
     const CGFloat leftX = safe.left + 20;
@@ -213,8 +223,8 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
     [self viewForBit:NEO_N3DS_BTN_X].frame = CGRectMake(abCx - 24, abCy - 72, 48, 48);
     [self viewForBit:NEO_N3DS_BTN_Y].frame = CGRectMake(abCx - 72, abCy - 24, 48, 48);
 
-    // Shoulders top
-    const CGFloat shY = safe.top + 44;
+    // Shoulders top (below the 44x44 menu button)
+    const CGFloat shY = safe.top + 60;
     [self viewForBit:NEO_N3DS_BTN_L].frame = CGRectMake(leftX, shY, 64, 32);
     [self viewForBit:NEO_N3DS_BTN_ZL].frame = CGRectMake(leftX + 72, shY, 48, 28);
     [self viewForBit:NEO_N3DS_BTN_R].frame = CGRectMake(rightX - 64, shY, 64, 32);
@@ -228,7 +238,7 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
 
 // Pass through any touch NOT landing on a control so the underlying 3DS bottom screen receives it!
 - (UIView*)hitTest:(CGPoint)point withEvent:(UIEvent*)event {
-    if (CGRectContainsPoint(_menuBtn.frame, point)) {
+    if (CGRectContainsPoint(CGRectInset(_menuBtn.frame, -6, -6), point)) {
         return _menuBtn;
     }
     if (self.controlsHidden) return nil;
@@ -305,10 +315,196 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
 @end
 
 // ============================================================================
+// Controller-Friendly Native In-Game Pause Menu (Azahar Metal)
+// ============================================================================
+
+@interface RBAzaharMetalMenuRow : NSObject
+@property(nonatomic, copy) NSString* title;
+@property(nonatomic, copy, nullable) NSString* detail;
+@property(nonatomic, assign) BOOL destructive;
+@property(nonatomic, assign) BOOL checked;
+@property(nonatomic, copy) void (^handler)(void);
++ (instancetype)rowWithTitle:(NSString*)title
+                      detail:(nullable NSString*)detail
+                 destructive:(BOOL)destructive
+                     handler:(void (^)(void))handler;
+@end
+
+@implementation RBAzaharMetalMenuRow
++ (instancetype)rowWithTitle:(NSString*)title
+                      detail:(nullable NSString*)detail
+                 destructive:(BOOL)destructive
+                     handler:(void (^)(void))handler {
+    RBAzaharMetalMenuRow* r = [[RBAzaharMetalMenuRow alloc] init];
+    r.title = title;
+    r.detail = detail;
+    r.destructive = destructive;
+    r.handler = handler;
+    return r;
+}
+@end
+
+@interface RBAzaharMetalMenuViewController : UITableViewController
+@property(nonatomic, copy) NSArray<NSDictionary*>* sections;
+@property(nonatomic, copy) void (^onResume)(void);
+@property(nonatomic, copy) void (^onQuit)(void);
+- (void)selectInitialRowIfNeeded;
+- (void)moveSelectionBy:(NSInteger)delta;
+- (void)activateSelection;
+@end
+
+@implementation RBAzaharMetalMenuViewController {
+    NSIndexPath* _selectedPath;
+}
+
+- (instancetype)init {
+    self = [super initWithStyle:UITableViewStyleInsetGrouped];
+    if (self) {
+        self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    }
+    return self;
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    if (self.title.length == 0) {
+        self.title = @"Azahar Metal";
+    }
+    if (self.navigationController == nil || self.navigationController.viewControllers.count <= 1) {
+        self.navigationItem.leftBarButtonItem =
+            [[UIBarButtonItem alloc] initWithTitle:@"Quitter"
+                                             style:UIBarButtonItemStylePlain
+                                            target:self
+                                            action:@selector(quitTapped)];
+        self.navigationItem.leftBarButtonItem.tintColor = UIColor.systemRedColor;
+    }
+    self.navigationItem.rightBarButtonItem =
+        [[UIBarButtonItem alloc] initWithTitle:@"Reprendre"
+                                         style:UIBarButtonItemStyleDone
+                                        target:self
+                                        action:@selector(resumeTapped)];
+    self.tableView.backgroundColor = [UIColor colorWithRed:0.08 green:0.08 blue:0.10 alpha:1.0];
+    self.tableView.separatorColor = [UIColor colorWithWhite:1.0 alpha:0.12];
+}
+
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    [self selectInitialRowIfNeeded];
+}
+
+- (void)quitTapped {
+    if (self.onQuit) self.onQuit();
+}
+
+- (void)resumeTapped {
+    if (self.onResume) self.onResume();
+}
+
+- (NSArray<NSIndexPath*>*)allIndexPaths {
+    NSMutableArray<NSIndexPath*>* list = [NSMutableArray array];
+    for (NSInteger s = 0; s < (NSInteger)self.sections.count; ++s) {
+        NSArray* rows = self.sections[(NSUInteger)s][@"rows"];
+        for (NSInteger r = 0; r < (NSInteger)rows.count; ++r) {
+            [list addObject:[NSIndexPath indexPathForRow:r inSection:s]];
+        }
+    }
+    return list;
+}
+
+- (void)selectInitialRowIfNeeded {
+    NSArray<NSIndexPath*>* all = [self allIndexPaths];
+    if (all.count == 0) return;
+    if (!_selectedPath || [all indexOfObject:_selectedPath] == NSNotFound) {
+        _selectedPath = all[0];
+    }
+    [self.tableView selectRowAtIndexPath:_selectedPath
+                                animated:NO
+                          scrollPosition:UITableViewScrollPositionNone];
+}
+
+- (void)moveSelectionBy:(NSInteger)delta {
+    NSArray<NSIndexPath*>* all = [self allIndexPaths];
+    if (all.count == 0) return;
+    NSInteger idx = 0;
+    if (_selectedPath) {
+        NSUInteger found = [all indexOfObject:_selectedPath];
+        if (found != NSNotFound) {
+            idx = ((NSInteger)found + delta + (NSInteger)all.count) % (NSInteger)all.count;
+        }
+    }
+    _selectedPath = all[(NSUInteger)idx];
+    [self.tableView selectRowAtIndexPath:_selectedPath
+                                animated:YES
+                          scrollPosition:UITableViewScrollPositionMiddle];
+}
+
+- (void)activateSelection {
+    NSIndexPath* path = _selectedPath ?: self.tableView.indexPathForSelectedRow;
+    if (!path) {
+        NSArray<NSIndexPath*>* all = [self allIndexPaths];
+        if (all.count == 0) return;
+        path = all[0];
+    }
+    [self tableView:self.tableView didSelectRowAtIndexPath:path];
+}
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView*)tableView {
+    (void)tableView;
+    return (NSInteger)self.sections.count;
+}
+
+- (NSInteger)tableView:(UITableView*)tableView numberOfRowsInSection:(NSInteger)section {
+    (void)tableView;
+    NSArray* rows = self.sections[(NSUInteger)section][@"rows"];
+    return (NSInteger)rows.count;
+}
+
+- (NSString*)tableView:(UITableView*)tableView titleForHeaderInSection:(NSInteger)section {
+    (void)tableView;
+    return self.sections[(NSUInteger)section][@"title"];
+}
+
+- (UITableViewCell*)tableView:(UITableView*)tableView cellForRowAtIndexPath:(NSIndexPath*)indexPath {
+    static NSString* const kCellId = @"AMMenuCell";
+    UITableViewCell* cell = [tableView dequeueReusableCellWithIdentifier:kCellId];
+    if (!cell) {
+        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1
+                                      reuseIdentifier:kCellId];
+        cell.backgroundColor = [UIColor colorWithRed:0.14 green:0.14 blue:0.17 alpha:1.0];
+        UIView* selBg = [[UIView alloc] init];
+        selBg.backgroundColor = [UIColor colorWithRed:0.25 green:0.45 blue:0.85 alpha:0.38];
+        cell.selectedBackgroundView = selBg;
+    }
+    NSArray<RBAzaharMetalMenuRow*>* rows = self.sections[(NSUInteger)indexPath.section][@"rows"];
+    RBAzaharMetalMenuRow* row = rows[(NSUInteger)indexPath.row];
+    cell.textLabel.text = row.title;
+    cell.textLabel.textColor = row.destructive ? UIColor.systemRedColor : UIColor.whiteColor;
+    cell.textLabel.font = row.destructive
+                              ? [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold]
+                              : [UIFont systemFontOfSize:16 weight:UIFontWeightRegular];
+    cell.detailTextLabel.text = row.detail ?: @"";
+    cell.detailTextLabel.textColor = [UIColor colorWithWhite:0.72 alpha:1.0];
+    cell.accessoryType =
+        row.checked ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
+    return cell;
+}
+
+- (void)tableView:(UITableView*)tableView didSelectRowAtIndexPath:(NSIndexPath*)indexPath {
+    _selectedPath = indexPath;
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    NSArray<RBAzaharMetalMenuRow*>* rows = self.sections[(NSUInteger)indexPath.section][@"rows"];
+    RBAzaharMetalMenuRow* row = rows[(NSUInteger)indexPath.row];
+    if (row.handler) row.handler();
+}
+
+@end
+
+// ============================================================================
 // Full-Screen Native Metal Session View Controller
 // ============================================================================
 
-@interface RBAzaharMetalSessionViewController : UIViewController
+@interface RBAzaharMetalSessionViewController
+    : UIViewController <UIAdaptivePresentationControllerDelegate>
 @property(nonatomic, copy) void (^onSessionEnded)(NSString* reason);
 @property(nonatomic, assign) uint32_t resolutionScale;
 @property(nonatomic, assign) uint32_t layoutMode;
@@ -334,6 +530,17 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
     float _padCircleY;
     BOOL _closed;
     BOOL _inputActivated;
+    BOOL _menuOpen;
+    BOOL _appBackgroundPaused;
+    BOOL _touchControlsForceShown;
+    uint32_t _selectedSaveSlot;
+    BOOL _menuChordHeld;
+    BOOL _menuNavUpHeld;
+    BOOL _menuNavDownHeld;
+    BOOL _menuNavConfirmHeld;
+    BOOL _menuNavBackHeld;
+    UINavigationController* _menuNav;
+    RBAzaharMetalMenuViewController* _menuVC;
     NSMapTable<GCController*, id>* _savedExtendedHandlers;
     UIWindow* _externalWindow;
     CAMetalLayer* _externalLayer;
@@ -344,6 +551,7 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
     if (!self) return nil;
     _api = api;
     _renderView = renderView;
+    _selectedSaveSlot = 1;
     _savedExtendedHandlers = [NSMapTable weakToStrongObjectsMapTable];
     self.modalPresentationStyle = UIModalPresentationFullScreen;
     return self;
@@ -429,6 +637,16 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
            selector:@selector(onMemoryWarning:)
                name:UIApplicationDidReceiveMemoryWarningNotification
              object:nil];
+    [[NSNotificationCenter defaultCenter]
+        addObserver:self
+           selector:@selector(onAppWillResignActive:)
+               name:UIApplicationWillResignActiveNotification
+             object:nil];
+    [[NSNotificationCenter defaultCenter]
+        addObserver:self
+           selector:@selector(onAppDidBecomeActive:)
+               name:UIApplicationDidBecomeActiveNotification
+             object:nil];
 
     _hudTimer = [NSTimer scheduledTimerWithTimeInterval:0.5
                                                  target:self
@@ -502,7 +720,7 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
 
 - (void)bindGameControllers {
     NSArray<GCController*>* controllers = [GCController controllers];
-    _overlayView.controlsHidden = (controllers.count > 0);
+    _overlayView.controlsHidden = (controllers.count > 0) && !_touchControlsForceShown;
     __weak __typeof__(self) weakSelf = self;
     for (GCController* ctrl in controllers) {
         GCExtendedGamepad* pad = ctrl.extendedGamepad;
@@ -515,7 +733,73 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
         pad.valueChangedHandler = ^(GCExtendedGamepad* gp, GCControllerElement* el) {
             (void)el;
             __strong __typeof__(weakSelf) s = weakSelf;
-            if (!s) return;
+            if (!s || s->_closed) return;
+
+            // Standard RewindBox menu triggers: Home, Select+Start, or L3+R3
+            const BOOL homePressed = gp.buttonHome.isPressed;
+            const BOOL selectStart = (gp.buttonOptions.isPressed && gp.buttonMenu.isPressed);
+            const BOOL l3r3 =
+                (gp.leftThumbstickButton.isPressed && gp.rightThumbstickButton.isPressed);
+            const BOOL menuChord = homePressed || selectStart || l3r3;
+            const BOOL menuEdge = menuChord && !s->_menuChordHeld;
+            s->_menuChordHeld = menuChord;
+
+            if (menuEdge) {
+                s->_gamepadButtons = 0;
+                s->_padCircleX = 0.0f;
+                s->_padCircleY = 0.0f;
+                s->_api->set_buttons(s->_touchButtons);
+                s->_api->set_circle_pad(s->_touchCircleX, s->_touchCircleY);
+                s->_api->set_c_stick(0.0f, 0.0f);
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    if (s->_menuOpen) {
+                        [s closeQuickMenuAndResume];
+                    } else {
+                        [s presentQuickMenu];
+                    }
+                });
+                return;
+            }
+
+            if (s->_menuOpen) {
+                const BOOL up = gp.dpad.up.isPressed || gp.leftThumbstick.yAxis.value > 0.65f;
+                const BOOL down = gp.dpad.down.isPressed || gp.leftThumbstick.yAxis.value < -0.65f;
+                const BOOL confirm = gp.buttonA.isPressed;
+                const BOOL back = gp.buttonB.isPressed;
+                const BOOL upEdge = up && !s->_menuNavUpHeld;
+                const BOOL downEdge = down && !s->_menuNavDownHeld;
+                const BOOL confirmEdge = confirm && !s->_menuNavConfirmHeld;
+                const BOOL backEdge = back && !s->_menuNavBackHeld;
+                s->_menuNavUpHeld = up;
+                s->_menuNavDownHeld = down;
+                s->_menuNavConfirmHeld = confirm;
+                s->_menuNavBackHeld = back;
+                if (upEdge || downEdge || confirmEdge || backEdge) {
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        if (!s->_menuOpen || !s->_menuNav) return;
+                        RBAzaharMetalMenuViewController* activeMenu =
+                            [s->_menuNav.topViewController
+                                isKindOfClass:RBAzaharMetalMenuViewController.class]
+                                ? (RBAzaharMetalMenuViewController*)s->_menuNav.topViewController
+                                : s->_menuVC;
+                        if (backEdge) {
+                            if (s->_menuNav.viewControllers.count > 1) {
+                                [s->_menuNav popViewControllerAnimated:YES];
+                            } else {
+                                [s closeQuickMenuAndResume];
+                            }
+                        } else if (confirmEdge) {
+                            [activeMenu activateSelection];
+                        } else if (upEdge) {
+                            [activeMenu moveSelectionBy:-1];
+                        } else if (downEdge) {
+                            [activeMenu moveSelectionBy:1];
+                        }
+                    });
+                }
+                return;
+            }
+
             uint32_t m = 0;
             // Nintendo layout: East=A, South=B, North=X, West=Y
             if (gp.buttonB.isPressed) m |= NEO_N3DS_BTN_A;
@@ -551,6 +835,25 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
     }
 }
 
+- (void)onAppWillResignActive:(NSNotification*)note {
+    (void)note;
+    if (_closed || !_api) return;
+    if (!_menuOpen) {
+        _appBackgroundPaused = YES;
+        // Core_SetPaused(1) also flushes MTLBinaryArchive to disk so force-quit never loses PSOs.
+        _api->set_paused(1);
+    }
+}
+
+- (void)onAppDidBecomeActive:(NSNotification*)note {
+    (void)note;
+    if (_closed || !_api) return;
+    if (_appBackgroundPaused && !_menuOpen) {
+        _appBackgroundPaused = NO;
+        _api->set_paused(0);
+    }
+}
+
 - (void)refreshHud {
     if (_hudLabel.hidden || !_api || !_api->get_stats) return;
     NeoAzaharMetalStats st{};
@@ -574,140 +877,319 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
     }
 }
 
-- (void)presentQuickMenu {
-    _api->set_paused(1);
-    UIAlertController* sheet =
-        [UIAlertController alertControllerWithTitle:@"Azahar Metal (Natif)"
-                                            message:[NSString stringWithFormat:@"Résolution %ux",
-                                                                               self.resolutionScale]
-                                     preferredStyle:UIAlertControllerStyleActionSheet];
-    __weak __typeof__(self) weakSelf = self;
-    [sheet addAction:[UIAlertAction actionWithTitle:@"Reprendre"
-                                              style:UIAlertActionStyleCancel
-                                            handler:^(UIAlertAction* _Nonnull a) {
-                                                (void)a;
-                                                __strong __typeof__(weakSelf) s = weakSelf;
-                                                if (!s) return;
-                                                s->_api->set_paused(0);
-                                            }]];
-    [sheet addAction:[UIAlertAction
-                         actionWithTitle:[NSString stringWithFormat:@"HUD Metal : %@",
-                                                                    self.showHud ? @"Activé"
-                                                                                 : @"Masqué"]
-                                   style:UIAlertActionStyleDefault
-                                 handler:^(UIAlertAction* _Nonnull a) {
-                                     (void)a;
-                                     __strong __typeof__(weakSelf) s = weakSelf;
-                                     if (!s) return;
-                                     s.showHud = !s.showHud;
-                                     s->_hudLabel.hidden = !s.showHud;
-                                     s->_api->set_paused(0);
-                                 }]];
-    [sheet addAction:[UIAlertAction
-                         actionWithTitle:@"Changer résolution (1× / 4× / 8× / 10×)"
-                                   style:UIAlertActionStyleDefault
-                                 handler:^(UIAlertAction* _Nonnull a) {
-                                     (void)a;
-                                     [weakSelf presentResolutionPicker];
-                                 }]];
-    [sheet addAction:[UIAlertAction
-                         actionWithTitle:@"Basculer disposition écrans"
-                                   style:UIAlertActionStyleDefault
-                                 handler:^(UIAlertAction* _Nonnull a) {
-                                     (void)a;
-                                     __strong __typeof__(weakSelf) s = weakSelf;
-                                     if (!s) return;
-                                     s.layoutMode = (s.layoutMode + 1) % 5;
-                                     s->_api->set_layout_mode(s.layoutMode,
-                                                              s.swapScreens ? 1 : 0);
-                                     s->_api->set_paused(0);
-                                 }]];
-    [sheet addAction:[UIAlertAction
-                         actionWithTitle:@"Inverser haut / bas"
-                                   style:UIAlertActionStyleDefault
-                                 handler:^(UIAlertAction* _Nonnull a) {
-                                     (void)a;
-                                     __strong __typeof__(weakSelf) s = weakSelf;
-                                     if (!s) return;
-                                     s.swapScreens = !s.swapScreens;
-                                     s->_api->set_layout_mode(s.layoutMode,
-                                                              s.swapScreens ? 1 : 0);
-                                     s->_api->set_paused(0);
-                                 }]];
-    [sheet addAction:[UIAlertAction
-                         actionWithTitle:@"Sauvegarde rapide (Slot 1)"
-                                   style:UIAlertActionStyleDefault
-                                 handler:^(UIAlertAction* _Nonnull a) {
-                                     (void)a;
-                                     __strong __typeof__(weakSelf) s = weakSelf;
-                                     if (!s) return;
-                                     char err[128] = {0};
-                                     s->_api->save_state_slot(1, err, sizeof(err));
-                                     s->_api->set_paused(0);
-                                 }]];
-    [sheet addAction:[UIAlertAction
-                         actionWithTitle:@"Charger sauvegarde (Slot 1)"
-                                   style:UIAlertActionStyleDefault
-                                 handler:^(UIAlertAction* _Nonnull a) {
-                                     (void)a;
-                                     __strong __typeof__(weakSelf) s = weakSelf;
-                                     if (!s) return;
-                                     char err[128] = {0};
-                                     s->_api->load_state_slot(1, err, sizeof(err));
-                                     s->_api->set_paused(0);
-                                 }]];
-    [sheet addAction:[UIAlertAction
-                         actionWithTitle:@"Quitter vers RewindBox"
-                                   style:UIAlertActionStyleDestructive
-                                 handler:^(UIAlertAction* _Nonnull a) {
-                                     (void)a;
-                                     [weakSelf closeSessionWithReason:@"userExit"];
-                                 }]];
-    if (sheet.popoverPresentationController) {
-        sheet.popoverPresentationController.sourceView = self.view;
-        sheet.popoverPresentationController.sourceRect = CGRectMake(20, 40, 80, 30);
+- (NSString*)layoutModeLabel:(uint32_t)mode {
+    switch (mode) {
+    case NEO_N3DS_LAYOUT_LARGE_TOP: return @"Grand écran haut";
+    case NEO_N3DS_LAYOUT_SIDE_BY_SIDE: return @"Côte à côte";
+    case NEO_N3DS_LAYOUT_SINGLE_TOP: return @"Écran haut seul";
+    case NEO_N3DS_LAYOUT_SINGLE_BOTTOM: return @"Écran bas seul";
+    case NEO_N3DS_LAYOUT_DEFAULT:
+    default: return @"Auto";
     }
-    [self presentViewController:sheet animated:YES completion:nil];
 }
 
-- (void)presentResolutionPicker {
-    UIAlertController* picker =
-        [UIAlertController alertControllerWithTitle:@"Résolution interne Metal"
-                                            message:nil
-                                     preferredStyle:UIAlertControllerStyleActionSheet];
+- (NSArray<NSDictionary*>*)buildMenuSections {
     __weak __typeof__(self) weakSelf = self;
-    for (NSNumber* scale in @[ @1, @2, @4, @6, @8, @10 ]) {
-        [picker addAction:[UIAlertAction
-                              actionWithTitle:[NSString stringWithFormat:@"%ux natif",
-                                                                         scale.unsignedIntValue]
-                                        style:UIAlertActionStyleDefault
-                                      handler:^(UIAlertAction* _Nonnull a) {
-                                          (void)a;
+    NSString* slotLabel = [NSString stringWithFormat:@"Slot %u", _selectedSaveSlot];
+
+    RBAzaharMetalMenuRow* resumeRow =
+        [RBAzaharMetalMenuRow rowWithTitle:@"Reprendre la partie"
+                                   detail:nil
+                              destructive:NO
+                                  handler:^{
+                                      [weakSelf closeQuickMenuAndResume];
+                                  }];
+    RBAzaharMetalMenuRow* resetRow =
+        [RBAzaharMetalMenuRow rowWithTitle:@"Redémarrer le jeu"
+                                   detail:nil
+                              destructive:NO
+                                  handler:^{
+                                      __strong __typeof__(weakSelf) s = weakSelf;
+                                      if (!s || s->_closed) return;
+                                      char err[128] = {0};
+                                      s->_api->reset(err, sizeof(err));
+                                      [s closeQuickMenuAndResume];
+                                  }];
+    RBAzaharMetalMenuRow* quitRow =
+        [RBAzaharMetalMenuRow rowWithTitle:@"Quitter vers RewindBox"
+                                   detail:nil
+                              destructive:YES
+                                  handler:^{
+                                      [weakSelf closeSessionWithReason:@"userExit"];
+                                  }];
+
+    RBAzaharMetalMenuRow* slotRow =
+        [RBAzaharMetalMenuRow rowWithTitle:@"Emplacement actif"
+                                   detail:slotLabel
+                              destructive:NO
+                                  handler:^{
+                                      [weakSelf pushSaveSlotPicker];
+                                  }];
+    RBAzaharMetalMenuRow* saveRow = [RBAzaharMetalMenuRow
+        rowWithTitle:[NSString stringWithFormat:@"Sauvegarder (%@)", slotLabel]
+              detail:nil
+         destructive:NO
+             handler:^{
+                 __strong __typeof__(weakSelf) s = weakSelf;
+                 if (!s || s->_closed) return;
+                 char err[128] = {0};
+                 s->_api->save_state_slot(s->_selectedSaveSlot, err, sizeof(err));
+                 [s closeQuickMenuAndResume];
+             }];
+    RBAzaharMetalMenuRow* loadRow = [RBAzaharMetalMenuRow
+        rowWithTitle:[NSString stringWithFormat:@"Charger (%@)", slotLabel]
+              detail:nil
+         destructive:NO
+             handler:^{
+                 __strong __typeof__(weakSelf) s = weakSelf;
+                 if (!s || s->_closed) return;
+                 char err[128] = {0};
+                 s->_api->load_state_slot(s->_selectedSaveSlot, err, sizeof(err));
+                 [s closeQuickMenuAndResume];
+             }];
+
+    RBAzaharMetalMenuRow* resRow = [RBAzaharMetalMenuRow
+        rowWithTitle:@"Résolution interne"
+              detail:[NSString stringWithFormat:@"%u× natif", self.resolutionScale]
+         destructive:NO
+             handler:^{
+                 [weakSelf pushResolutionPicker];
+             }];
+    RBAzaharMetalMenuRow* layoutRow =
+        [RBAzaharMetalMenuRow rowWithTitle:@"Disposition des écrans"
+                                   detail:[self layoutModeLabel:self.layoutMode]
+                              destructive:NO
+                                  handler:^{
+                                      [weakSelf pushLayoutPicker];
+                                  }];
+    RBAzaharMetalMenuRow* swapRow =
+        [RBAzaharMetalMenuRow rowWithTitle:@"Inverser haut / bas"
+                                   detail:self.swapScreens ? @"Activé" : @"Désactivé"
+                              destructive:NO
+                                  handler:^{
+                                      __strong __typeof__(weakSelf) s = weakSelf;
+                                      if (!s || s->_closed) return;
+                                      s.swapScreens = !s.swapScreens;
+                                      s->_api->set_layout_mode(s.layoutMode,
+                                                               s.swapScreens ? 1 : 0);
+                                      [s reloadMenuData];
+                                  }];
+    RBAzaharMetalMenuRow* hudRow =
+        [RBAzaharMetalMenuRow rowWithTitle:@"HUD performances Metal"
+                                   detail:self.showHud ? @"Activé" : @"Masqué"
+                              destructive:NO
+                                  handler:^{
+                                      __strong __typeof__(weakSelf) s = weakSelf;
+                                      if (!s || s->_closed) return;
+                                      s.showHud = !s.showHud;
+                                      s->_hudLabel.hidden = !s.showHud;
+                                      [s reloadMenuData];
+                                  }];
+    RBAzaharMetalMenuRow* touchRow = [RBAzaharMetalMenuRow
+        rowWithTitle:@"Contrôles tactiles"
+              detail:_overlayView.controlsHidden ? @"Masqués" : @"Affichés"
+         destructive:NO
+             handler:^{
+                 __strong __typeof__(weakSelf) s = weakSelf;
+                 if (!s || s->_closed) return;
+                 const BOOL showNow = s->_overlayView.controlsHidden;
+                 s->_touchControlsForceShown = showNow;
+                 s->_overlayView.controlsHidden = !showNow;
+                 [s reloadMenuData];
+             }];
+
+    return @[
+        @{@"title" : @"Session", @"rows" : @[ resumeRow, resetRow, quitRow ]},
+        @{@"title" : @"États de sauvegarde", @"rows" : @[ slotRow, saveRow, loadRow ]},
+        @{
+            @"title" : @"Affichage 3DS",
+            @"rows" : @[ resRow, layoutRow, swapRow, hudRow, touchRow ]
+        },
+    ];
+}
+
+- (void)reloadMenuData {
+    if (!_menuVC) return;
+    _menuVC.sections = [self buildMenuSections];
+    [_menuVC.tableView reloadData];
+    [_menuVC selectInitialRowIfNeeded];
+}
+
+- (void)presentQuickMenu {
+    if (_closed || _menuOpen) return;
+    _menuOpen = YES;
+    _appBackgroundPaused = NO;
+    _menuNavUpHeld = NO;
+    _menuNavDownHeld = NO;
+    _menuNavConfirmHeld = NO;
+    _menuNavBackHeld = NO;
+    // Clear live input when pausing via touch or gamepad so no held button sticks during menu
+    _touchButtons = 0;
+    _gamepadButtons = 0;
+    _touchCircleX = 0.0f;
+    _touchCircleY = 0.0f;
+    _padCircleX = 0.0f;
+    _padCircleY = 0.0f;
+    _api->set_buttons(0);
+    _api->set_circle_pad(0.0f, 0.0f);
+    _api->set_c_stick(0.0f, 0.0f);
+    _api->set_paused(1);
+
+    RBAzaharMetalMenuViewController* vc = [[RBAzaharMetalMenuViewController alloc] init];
+    vc.title = [NSString stringWithFormat:@"Azahar Metal • %u×", self.resolutionScale];
+    vc.sections = [self buildMenuSections];
+    __weak __typeof__(self) weakSelf = self;
+    vc.onResume = ^{
+        [weakSelf closeQuickMenuAndResume];
+    };
+    vc.onQuit = ^{
+        [weakSelf closeSessionWithReason:@"userExit"];
+    };
+    _menuVC = vc;
+
+    UINavigationController* nav = [[UINavigationController alloc] initWithRootViewController:vc];
+    nav.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    nav.modalPresentationStyle = UIModalPresentationPageSheet;
+    nav.presentationController.delegate = self;
+    _menuNav = nav;
+
+    [self presentViewController:nav animated:YES completion:nil];
+}
+
+- (void)closeQuickMenuAndResume {
+    if (!_menuOpen) return;
+    _menuOpen = NO;
+    UINavigationController* nav = _menuNav;
+    _menuNav = nil;
+    _menuVC = nil;
+    __weak __typeof__(self) weakSelf = self;
+    void (^resumeBlock)(void) = ^{
+        __strong __typeof__(weakSelf) s = weakSelf;
+        if (s && !s->_closed) {
+            s->_api->set_paused(0);
+        }
+    };
+    if (nav && nav.presentingViewController) {
+        [nav dismissViewControllerAnimated:YES completion:resumeBlock];
+    } else {
+        resumeBlock();
+    }
+}
+
+- (void)presentationControllerDidDismiss:(UIPresentationController*)presentationController {
+    (void)presentationController;
+    _menuOpen = NO;
+    _menuNav = nil;
+    _menuVC = nil;
+    if (!_closed) {
+        _api->set_paused(0);
+    }
+}
+
+- (void)pushSaveSlotPicker {
+    if (!_menuNav) return;
+    RBAzaharMetalMenuViewController* sub = [[RBAzaharMetalMenuViewController alloc] init];
+    sub.title = @"Emplacement de sauvegarde";
+    NSMutableArray<RBAzaharMetalMenuRow*>* rows = [NSMutableArray array];
+    __weak __typeof__(self) weakSelf = self;
+    for (uint32_t slot = 1; slot <= 5; ++slot) {
+        RBAzaharMetalMenuRow* r = [RBAzaharMetalMenuRow
+            rowWithTitle:[NSString stringWithFormat:@"Emplacement %u", slot]
+                  detail:nil
+             destructive:NO
+                 handler:^{
+                     __strong __typeof__(weakSelf) s = weakSelf;
+                     if (!s) return;
+                     s->_selectedSaveSlot = slot;
+                     [s reloadMenuData];
+                     [s->_menuNav popViewControllerAnimated:YES];
+                 }];
+        r.checked = (_selectedSaveSlot == slot);
+        [rows addObject:r];
+    }
+    sub.sections = @[ @{@"title" : @"Emplacements", @"rows" : rows} ];
+    sub.onResume = ^{
+        [weakSelf closeQuickMenuAndResume];
+    };
+    [_menuNav pushViewController:sub animated:YES];
+}
+
+- (void)pushResolutionPicker {
+    if (!_menuNav) return;
+    RBAzaharMetalMenuViewController* sub = [[RBAzaharMetalMenuViewController alloc] init];
+    sub.title = @"Résolution interne Metal";
+    NSMutableArray<RBAzaharMetalMenuRow*>* rows = [NSMutableArray array];
+    __weak __typeof__(self) weakSelf = self;
+    for (NSNumber* scale in @[ @1, @2, @3, @4, @5, @6, @8, @10 ]) {
+        const uint32_t sc = scale.unsignedIntValue;
+        RBAzaharMetalMenuRow* r =
+            [RBAzaharMetalMenuRow rowWithTitle:[NSString stringWithFormat:@"%u× natif", sc]
+                                       detail:nil
+                                  destructive:NO
+                                      handler:^{
                                           __strong __typeof__(weakSelf) s = weakSelf;
-                                          if (!s) return;
-                                          s.resolutionScale = scale.unsignedIntValue;
-                                          s->_api->set_resolution_scale(scale.unsignedIntValue);
-                                          s->_api->set_paused(0);
-                                      }]];
+                                          if (!s || s->_closed) return;
+                                          s.resolutionScale = sc;
+                                          s->_api->set_resolution_scale(sc);
+                                          if (s->_menuVC) {
+                                              s->_menuVC.title = [NSString
+                                                  stringWithFormat:@"Azahar Metal • %u×", sc];
+                                          }
+                                          [s reloadMenuData];
+                                          [s->_menuNav popViewControllerAnimated:YES];
+                                      }];
+        r.checked = (self.resolutionScale == sc);
+        [rows addObject:r];
     }
-    [picker addAction:[UIAlertAction actionWithTitle:@"Annuler"
-                                               style:UIAlertActionStyleCancel
-                                             handler:^(UIAlertAction* _Nonnull a) {
-                                                 (void)a;
-                                                 __strong __typeof__(weakSelf) s = weakSelf;
-                                                 if (!s) return;
-                                                 s->_api->set_paused(0);
-                                             }]];
-    if (picker.popoverPresentationController) {
-        picker.popoverPresentationController.sourceView = self.view;
-        picker.popoverPresentationController.sourceRect = CGRectMake(20, 40, 80, 30);
+    sub.sections = @[ @{@"title" : @"Échelle interne", @"rows" : rows} ];
+    sub.onResume = ^{
+        [weakSelf closeQuickMenuAndResume];
+    };
+    [_menuNav pushViewController:sub animated:YES];
+}
+
+- (void)pushLayoutPicker {
+    if (!_menuNav) return;
+    RBAzaharMetalMenuViewController* sub = [[RBAzaharMetalMenuViewController alloc] init];
+    sub.title = @"Disposition des écrans";
+    NSMutableArray<RBAzaharMetalMenuRow*>* rows = [NSMutableArray array];
+    __weak __typeof__(self) weakSelf = self;
+    const uint32_t modes[] = {
+        NEO_N3DS_LAYOUT_DEFAULT,
+        NEO_N3DS_LAYOUT_LARGE_TOP,
+        NEO_N3DS_LAYOUT_SIDE_BY_SIDE,
+        NEO_N3DS_LAYOUT_SINGLE_TOP,
+        NEO_N3DS_LAYOUT_SINGLE_BOTTOM,
+    };
+    for (uint32_t mode : modes) {
+        RBAzaharMetalMenuRow* r =
+            [RBAzaharMetalMenuRow rowWithTitle:[self layoutModeLabel:mode]
+                                       detail:nil
+                                  destructive:NO
+                                      handler:^{
+                                          __strong __typeof__(weakSelf) s = weakSelf;
+                                          if (!s || s->_closed) return;
+                                          s.layoutMode = mode;
+                                          s->_api->set_layout_mode(mode, s.swapScreens ? 1 : 0);
+                                          [s reloadMenuData];
+                                          [s->_menuNav popViewControllerAnimated:YES];
+                                      }];
+        r.checked = (self.layoutMode == mode);
+        [rows addObject:r];
     }
-    [self presentViewController:picker animated:YES completion:nil];
+    sub.sections = @[ @{@"title" : @"Disposition", @"rows" : rows} ];
+    sub.onResume = ^{
+        [weakSelf closeQuickMenuAndResume];
+    };
+    [_menuNav pushViewController:sub animated:YES];
 }
 
 - (void)closeSessionWithReason:(NSString*)reason {
     if (_closed) return;
     _closed = YES;
+    _menuOpen = NO;
+    _menuNav = nil;
+    _menuVC = nil;
     [self restoreGameControllersAndCleanup];
 
     _api->request_stop();
@@ -717,10 +1199,16 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
         dispatch_async(dispatch_get_main_queue(), ^{
             self->_api->release_render_view();
             azahar_metal_jit_arena_release();
-            [self dismissViewControllerAnimated:YES
-                                     completion:^{
-                                         if (self.onSessionEnded) self.onSessionEnded(reason);
-                                     }];
+            void (^finishDismiss)(void) = ^{
+                if (self.onSessionEnded) self.onSessionEnded(reason);
+            };
+            // Dismiss via presentingViewController so both _menuNav (if open) and self dismiss cleanly!
+            UIViewController* presenter = self.presentingViewController;
+            if (presenter) {
+                [presenter dismissViewControllerAnimated:YES completion:finishDismiss];
+            } else {
+                [self dismissViewControllerAnimated:YES completion:finishDismiss];
+            }
         });
     });
 }

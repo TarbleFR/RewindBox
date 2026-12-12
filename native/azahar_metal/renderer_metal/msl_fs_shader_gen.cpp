@@ -945,8 +945,9 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
                     if (!cond.empty()) cond += " || ";
                     cond += fmt::format("(_uv{0}.y < 0.0f || _uv{0}.y > 1.0f)", unit);
                 }
-                out += fmt::format("    half4 tex_val{0} = ({1}) ? half4(fs.tex_border_color[{0}]) : {2};\n",
-                                   unit, cond, sample_call);
+                out += fmt::format("    half4 _ts{0} = {1};\n", unit, sample_call);
+                out += fmt::format("    half4 tex_val{0} = ({1}) ? half4(fs.tex_border_color[{0}]) : _ts{0};\n",
+                                   unit, cond);
             } else {
                 out += fmt::format("    half4 tex_val{0} = {1};\n", unit, sample_call);
             }
