@@ -4,7 +4,7 @@
 
 ### Your games, consoles and library on iPhone and iPad
 
-<img src="assets/readme/rewindbox-banner.png" alt="RewindBox iOS" width="1100">
+<img src="assets/readme/rewindbox-banner.png" alt="RewindBox iOS by TarbleFR" width="1100">
 
 [![Latest release](https://img.shields.io/github/v/release/TarbleFR/RewindBox?label=release)](https://github.com/TarbleFR/RewindBox/releases/latest)
 [![Platform](https://img.shields.io/badge/iOS-18%2B-blue)](https://github.com/TarbleFR/RewindBox/releases/latest)
@@ -270,7 +270,7 @@ restricted capabilities on a device.
 ## Build from source
 
 The public **0.0.11 / Build 721** IPA was assembled from delivery source
-[`cfb564205c71eb3894d2c42be21899d3d7d67233`](https://github.com/TarbleFR/RewindBox/tree/cfb564205c71eb3894d2c42be21899d3d7d67233).
+[`cfb564205c71eb3894d2c42be21899d3d7d67233`](https://github.com/TarbleFR/RewindBox/tree/2eff04d0831c6b62f3b417182b18bcb96a65b33e).
 Tag **0.0.11** points to that source. The moving `main` and `Claude` branches
 can include later development work; they are not the release’s frozen product tree.
 
@@ -280,8 +280,8 @@ cd RewindBox
 git checkout 0.0.11
 ```
 
-Use the [Build 721 manifest](https://github.com/TarbleFR/RewindBox/blob/cfb564205c71eb3894d2c42be21899d3d7d67233/build-utils/delivery/721.json)
-and its [standard delivery workflow](https://github.com/TarbleFR/RewindBox/blob/cfb564205c71eb3894d2c42be21899d3d7d67233/.github/workflows/standard-delivery.yml).
+Use the [Build 721 manifest](https://github.com/TarbleFR/RewindBox/blob/2eff04d0831c6b62f3b417182b18bcb96a65b33e/build-utils/delivery/721.json)
+and its [standard delivery workflow](https://github.com/TarbleFR/RewindBox/blob/2eff04d0831c6b62f3b417182b18bcb96a65b33e/.github/workflows/standard-delivery.yml).
 The recipe materializes the frozen effective product tree before building,
 authenticates retained components and binds source, tests, binaries and signatures.
 Checking out the tag alone does not perform those preparation and packaging steps.
