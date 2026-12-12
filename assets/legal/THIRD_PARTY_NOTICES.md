@@ -1,6 +1,6 @@
 # NeoStation iOS — Third-Party Notices
 
-These notices are used by NeoStation’s build packager. Updates to this directory
+These notices are used by the RewindBox build packager. Updates to this directory
 apply to subsequent builds and do not rewrite previously published IPAs.
 The complete 35-core development reference collection is in `libretro/`; the post-0.0.7
 packager verifies its hashes and embeds it under `Legal/Libretro/`.
@@ -14,10 +14,9 @@ https://github.com/TarbleFR/neostation-ios/blob/main/docs/RELEASE_0.0.1_SOURCE_M
 Primary credited projects include NeoStation, Dolphin/DolphiniOS, RPCS3,
 XITRIX, ARMSX3, ARMSX2/PCSX2, StikJIT, RetroArch/libretro, Mesen,
 PPSSPP, libarchive, the LZMA SDK, ps2ktxpak, GameDB/GameDB-PS3, ScreenScraper
-and RetroAchievements. MeloNX/Ryujinx, LibHac and Melo-Controller are credited
-for the unfinished embedded integration; no playable Switch runtime is
-claimed as delivered. KartPad/WiiCompiled
-and Dusklight (with Aurora and Borealis), embedded in earlier builds only, are
+and RetroAchievements. Credits for the embedded integration include MeloNX,
+Ryujinx, LibHac and Melo-Controller. See Legal/MeloNX in Build 721.
+KartPad/WiiCompiled and Dusklight (with Aurora and Borealis), embedded in earlier builds only, are
 no longer included.
 
 Each component remains under its own applicable license and copyright notices.
@@ -110,8 +109,9 @@ Canvas (ES-DE) is a curated external System Art pack fetched on demand:
 https://github.com/zenandiko/canvas-es-de
 
 It is zenandiko's Canvas-Capsule custom edition of the original Canvas theme
-for ES-DE by **Siddy212** (CC BY-NC-SA; artwork and layouts credited to
-**fagnerpc**): https://github.com/Siddy212/canvas-es-de
+for ES-DE by **Siddy212**, with artwork and layouts credited to **fagnerpc**.
+The original README cites CC BY-NC-SA 2.0 and its LICENSE contains CC0 1.0.
+See [Canvas attribution](Canvas-ES-DE-ATTRIBUTION.md) for both revisions.
 
 zenandiko's repository carries an MIT license file; its README states personal,
 non-commercial use only and that game artwork, logos and trademarks belong to
@@ -350,10 +350,9 @@ in this notice inventory does not assert that each reaches the executable.
 
 ## MeloNX integration references
 
-The former external MeloNX launcher is retired. The engine, LibHac and original
-controller integration are still under development and not packaged as a
-playable NeoStation Switch runtime. Upstream license snapshots in `melonx/`
-are staged for that work. MeloNX's pinned root MIT notice and README GPLv3
+Build 721 contains the embedded integration. See the [upstream
+declarations](melonx/SCOPE.md) and Legal/MeloNX in the public package.
+MeloNX's pinned root MIT notice and README GPLv3
 statement are both recorded; the separately pinned Melo-Controller is GPLv3.
 An upstream list does not prove which source/configuration produced a bundled
 native dependency. See the next-release review before binary distribution.

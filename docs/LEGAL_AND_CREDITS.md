@@ -16,35 +16,39 @@ Binary-source, funding and combined-license findings remain open.
 ## Engine licenses
 
 The **+** suffix identifies editions adapted by RewindBox. The links refer to the
-[development version](https://github.com/TarbleFR/RewindBox/tree/2d1361c0ccd00ba60363edd8d0c317ad61aeb51e).
+[development version](https://github.com/TarbleFR/RewindBox/tree/7ef067d2facbe37edd2554113d941921f23a3c17).
 Check each [published release](https://github.com/TarbleFR/RewindBox/releases)
 for the components it includes. Each project retains its own credits and terms.
 
 | RewindBox name | Original projects and contributors | License texts and notices | Source records |
 | --- | --- | --- | --- |
-| Nestopia / Mesen | Nestopia, Libretro and M. Bibaud (Sour) | [Nestopia](https://github.com/TarbleFR/RewindBox/blob/2d1361c0ccd00ba60363edd8d0c317ad61aeb51e/assets/legal/libretro/nestopia-COPYING) · [Mesen](https://github.com/TarbleFR/RewindBox/blob/2d1361c0ccd00ba60363edd8d0c317ad61aeb51e/assets/legal/libretro/mesen-LICENSE) | [Nestopia](https://github.com/TarbleFR/RewindBox/blob/2d1361c0ccd00ba60363edd8d0c317ad61aeb51e/native/nestopia/source.json) · [Mesen](https://github.com/TarbleFR/RewindBox/blob/2d1361c0ccd00ba60363edd8d0c317ad61aeb51e/assets/legal/libretro/mesen-README.md) |
-| Mupen64Plus + | Mupen64Plus-Next, GLideN64 and Libretro | [Core license](https://github.com/TarbleFR/RewindBox/blob/2d1361c0ccd00ba60363edd8d0c317ad61aeb51e/assets/legal/libretro/mupen64plus_next-LICENSE) | [Libretro](https://github.com/TarbleFR/RewindBox/blob/2d1361c0ccd00ba60363edd8d0c317ad61aeb51e/native/mupen64plus-next/source.json) |
-| DeSmuME + | DeSmuME, Libretro and Patrick Herlihy (byte4byte) | [Core](https://github.com/TarbleFR/RewindBox/blob/2d1361c0ccd00ba60363edd8d0c317ad61aeb51e/assets/legal/libretro/desmume-license.txt) · [Combined build with JIT](https://github.com/TarbleFR/RewindBox/blob/2d1361c0ccd00ba60363edd8d0c317ad61aeb51e/assets/legal/NeoStation-GPL-3.0.txt) | [Core and JIT](https://github.com/TarbleFR/RewindBox/blob/2d1361c0ccd00ba60363edd8d0c317ad61aeb51e/native/desmume/source.json) |
-| Azahar + | Azahar, Citra, Lime3DS, PabloMK7 and warmenhoven | [GPL-3.0 or later](https://github.com/TarbleFR/RewindBox/blob/2d1361c0ccd00ba60363edd8d0c317ad61aeb51e/docs/licenses/azahar/LICENSE.txt) · [Metal](https://github.com/TarbleFR/RewindBox/blob/2d1361c0ccd00ba60363edd8d0c317ad61aeb51e/assets/legal/azahar_metal/LICENSE.txt) · [Dependencies](https://github.com/TarbleFR/RewindBox/tree/2d1361c0ccd00ba60363edd8d0c317ad61aeb51e/docs/licenses/azahar/externals) | [Metal](https://github.com/TarbleFR/RewindBox/blob/2d1361c0ccd00ba60363edd8d0c317ad61aeb51e/build-utils/azahar_metal/source.json) · [Libretro](https://github.com/TarbleFR/RewindBox/blob/2d1361c0ccd00ba60363edd8d0c317ad61aeb51e/native/azahar/source.json) · [Checksums](https://github.com/TarbleFR/RewindBox/blob/2d1361c0ccd00ba60363edd8d0c317ad61aeb51e/docs/licenses/azahar/license-sources.json) |
-| Dolphin + | Dolphin team, OatmealDome and DolphiniOS contributors | [Dolphin](https://github.com/TarbleFR/RewindBox/blob/2d1361c0ccd00ba60363edd8d0c317ad61aeb51e/assets/legal/Dolphin-COPYING.txt) · [GPL-2.0 or later](https://github.com/TarbleFR/RewindBox/blob/2d1361c0ccd00ba60363edd8d0c317ad61aeb51e/assets/legal/engines/Dolphin-GPL-2.0-or-later.txt) | [Engine](https://github.com/TarbleFR/RewindBox/blob/2d1361c0ccd00ba60363edd8d0c317ad61aeb51e/build-utils/dolphin/core-pin.json) |
-| MeloNX + | MeloNX, stossy11, Ryujinx, Ryubing, LibHac and Melo-Controller | [Root notice](https://github.com/TarbleFR/RewindBox/blob/2d1361c0ccd00ba60363edd8d0c317ad61aeb51e/assets/legal/melonx/MeloNX-Ryujinx-LICENSE.txt) · [Controller](https://github.com/TarbleFR/RewindBox/blob/2d1361c0ccd00ba60363edd8d0c317ad61aeb51e/assets/legal/melonx/Melo-Controller-LICENSE.txt) · [Conflicting declarations](https://github.com/TarbleFR/RewindBox/blob/2d1361c0ccd00ba60363edd8d0c317ad61aeb51e/assets/legal/melonx/SCOPE.md) | [Engine and controller](https://github.com/TarbleFR/RewindBox/blob/2d1361c0ccd00ba60363edd8d0c317ad61aeb51e/build-utils/melonx/source.json) · [Dependencies](https://github.com/TarbleFR/RewindBox/blob/2d1361c0ccd00ba60363edd8d0c317ad61aeb51e/assets/legal/melonx/MeloNX-THIRDPARTY.md) |
-| S2Arm + · **Experimental** | S2Arm contributors and the authors named in the upstream notice | [Apache-2.0](https://github.com/TarbleFR/RewindBox/blob/2d1361c0ccd00ba60363edd8d0c317ad61aeb51e/docs/licenses/s2arm/S2Arm/LICENSE) · [NOTICE](https://github.com/TarbleFR/RewindBox/blob/2d1361c0ccd00ba60363edd8d0c317ad61aeb51e/docs/licenses/s2arm/S2Arm/NOTICE) · [Third parties](https://github.com/TarbleFR/RewindBox/blob/2d1361c0ccd00ba60363edd8d0c317ad61aeb51e/docs/licenses/s2arm/S2Arm/THIRD_PARTY_LICENSES.md) | [Engine](https://github.com/TarbleFR/RewindBox/blob/2d1361c0ccd00ba60363edd8d0c317ad61aeb51e/build-utils/s2arm/engine-pin.json) · [Notices and system data](https://github.com/TarbleFR/RewindBox/blob/2d1361c0ccd00ba60363edd8d0c317ad61aeb51e/docs/s2arm-legal-notices.md) |
-| Beetle PSX + | Mednafen, Libretro, Paul Cercueil and GNU Lightning contributors | [Metal](https://github.com/TarbleFR/RewindBox/blob/2d1361c0ccd00ba60363edd8d0c317ad61aeb51e/assets/legal/beetle_metal/LICENSE.txt) · [Core](https://github.com/TarbleFR/RewindBox/blob/2d1361c0ccd00ba60363edd8d0c317ad61aeb51e/assets/legal/libretro/beetle_psx-COPYING) · [Lightrec and GNU Lightning](https://github.com/TarbleFR/RewindBox/blob/2d1361c0ccd00ba60363edd8d0c317ad61aeb51e/assets/legal/libretro/LIBRETRO_CORES.md#credits-and-license-texts) | [Metal](https://github.com/TarbleFR/RewindBox/blob/2d1361c0ccd00ba60363edd8d0c317ad61aeb51e/build-utils/beetle_metal/source.json) · [Libretro](https://github.com/TarbleFR/RewindBox/blob/2d1361c0ccd00ba60363edd8d0c317ad61aeb51e/native/beetle-psx/source.json) |
-| ARMSX2 | ARMSX2 and PCSX2 contributors | [GPL-3.0](https://github.com/TarbleFR/RewindBox/blob/2d1361c0ccd00ba60363edd8d0c317ad61aeb51e/assets/legal/ARMSX2-GPL-3.0.txt) | [Engine](https://github.com/TarbleFR/RewindBox/blob/2d1361c0ccd00ba60363edd8d0c317ad61aeb51e/build-utils/armsx2/source.json) |
-| RPCS3 + | RPCS3, XITRIX and ARMSX3 contributors | [GPL-2.0](https://github.com/TarbleFR/RewindBox/blob/2d1361c0ccd00ba60363edd8d0c317ad61aeb51e/assets/legal/RPCS3-GPL-2.0.txt) · [Additional notices](https://github.com/TarbleFR/RewindBox/tree/2d1361c0ccd00ba60363edd8d0c317ad61aeb51e/assets/legal/engines) | [Engine](https://github.com/TarbleFR/RewindBox/blob/2d1361c0ccd00ba60363edd8d0c317ad61aeb51e/build-utils/rpcs3/canonical-source.json) |
-| PPSSPP 2.0 | Henrik Rydgård and PPSSPP contributors | [GPL-2.0 or later](https://github.com/TarbleFR/RewindBox/blob/2d1361c0ccd00ba60363edd8d0c317ad61aeb51e/assets/legal/libretro/ppsspp-LICENSE.TXT) · [2.0 dependencies](https://github.com/TarbleFR/RewindBox/tree/2d1361c0ccd00ba60363edd8d0c317ad61aeb51e/docs/licenses/ppsspp-2.0) | [Libretro](https://github.com/TarbleFR/RewindBox/blob/2d1361c0ccd00ba60363edd8d0c317ad61aeb51e/native/ppsspp/source.json) · [Sources and checksums](https://github.com/TarbleFR/RewindBox/blob/2d1361c0ccd00ba60363edd8d0c317ad61aeb51e/docs/licenses/ppsspp-2.0/license-sources.json) |
-| XeniOS | XeniOS, Xenia, Ben Vanik and contributors | [BSD-3-Clause](https://github.com/TarbleFR/RewindBox/blob/2d1361c0ccd00ba60363edd8d0c317ad61aeb51e/assets/legal/xenios/XeniOS-LICENSE.txt) · [Acknowledgements](https://github.com/TarbleFR/RewindBox/blob/2d1361c0ccd00ba60363edd8d0c317ad61aeb51e/assets/legal/xenios/XeniOS-Acknowledgements.json) | [Engine](https://github.com/TarbleFR/RewindBox/blob/2d1361c0ccd00ba60363edd8d0c317ad61aeb51e/build-utils/xenia/source.json) · [Notice sources](https://github.com/TarbleFR/RewindBox/blob/2d1361c0ccd00ba60363edd8d0c317ad61aeb51e/assets/legal/xenios/license-sources.json) |
+| Nestopia / Mesen | Nestopia, Libretro and M. Bibaud (Sour) | [Nestopia](https://github.com/TarbleFR/RewindBox/blob/7ef067d2facbe37edd2554113d941921f23a3c17/assets/legal/libretro/nestopia-COPYING) · [Mesen](https://github.com/TarbleFR/RewindBox/blob/7ef067d2facbe37edd2554113d941921f23a3c17/assets/legal/libretro/mesen-LICENSE) | [Nestopia](https://github.com/TarbleFR/RewindBox/blob/7ef067d2facbe37edd2554113d941921f23a3c17/native/nestopia/source.json) · [Mesen](https://github.com/TarbleFR/RewindBox/blob/7ef067d2facbe37edd2554113d941921f23a3c17/assets/legal/libretro/mesen-README.md) |
+| Mupen64Plus + | Mupen64Plus-Next, GLideN64 and Libretro | [Core license](https://github.com/TarbleFR/RewindBox/blob/7ef067d2facbe37edd2554113d941921f23a3c17/assets/legal/libretro/mupen64plus_next-LICENSE) | [Libretro](https://github.com/TarbleFR/RewindBox/blob/7ef067d2facbe37edd2554113d941921f23a3c17/native/mupen64plus-next/source.json) |
+| DeSmuME + | DeSmuME, Libretro and Patrick Herlihy (byte4byte) | [Core](https://github.com/TarbleFR/RewindBox/blob/7ef067d2facbe37edd2554113d941921f23a3c17/assets/legal/libretro/desmume-license.txt) · [Combined build with JIT](https://github.com/TarbleFR/RewindBox/blob/7ef067d2facbe37edd2554113d941921f23a3c17/assets/legal/NeoStation-GPL-3.0.txt) | [Core and JIT](https://github.com/TarbleFR/RewindBox/blob/7ef067d2facbe37edd2554113d941921f23a3c17/native/desmume/source.json) |
+| Azahar + | Azahar, Citra, Lime3DS, PabloMK7 and warmenhoven | [GPL-3.0 or later](https://github.com/TarbleFR/RewindBox/blob/7ef067d2facbe37edd2554113d941921f23a3c17/docs/licenses/azahar/LICENSE.txt) · [Metal](https://github.com/TarbleFR/RewindBox/blob/7ef067d2facbe37edd2554113d941921f23a3c17/assets/legal/azahar_metal/LICENSE.txt) · [Dependencies](https://github.com/TarbleFR/RewindBox/tree/7ef067d2facbe37edd2554113d941921f23a3c17/docs/licenses/azahar/externals) | [Metal](https://github.com/TarbleFR/RewindBox/blob/7ef067d2facbe37edd2554113d941921f23a3c17/build-utils/azahar_metal/source.json) · [Libretro](https://github.com/TarbleFR/RewindBox/blob/7ef067d2facbe37edd2554113d941921f23a3c17/native/azahar/source.json) · [Checksums](https://github.com/TarbleFR/RewindBox/blob/7ef067d2facbe37edd2554113d941921f23a3c17/docs/licenses/azahar/license-sources.json) |
+| Dolphin + | Dolphin team, OatmealDome and DolphiniOS contributors | [Dolphin](https://github.com/TarbleFR/RewindBox/blob/7ef067d2facbe37edd2554113d941921f23a3c17/assets/legal/Dolphin-COPYING.txt) · [GPL-2.0 or later](https://github.com/TarbleFR/RewindBox/blob/7ef067d2facbe37edd2554113d941921f23a3c17/assets/legal/engines/Dolphin-GPL-2.0-or-later.txt) | [Engine](https://github.com/TarbleFR/RewindBox/blob/7ef067d2facbe37edd2554113d941921f23a3c17/build-utils/dolphin/core-pin.json) |
+| MeloNX + | MeloNX, stossy11, Ryujinx, Ryubing, LibHac and Melo-Controller | [Root notice](https://github.com/TarbleFR/RewindBox/blob/7ef067d2facbe37edd2554113d941921f23a3c17/assets/legal/melonx/MeloNX-Ryujinx-LICENSE.txt) · [Controller](https://github.com/TarbleFR/RewindBox/blob/7ef067d2facbe37edd2554113d941921f23a3c17/assets/legal/melonx/Melo-Controller-LICENSE.txt) · [Conflicting declarations](https://github.com/TarbleFR/RewindBox/blob/7ef067d2facbe37edd2554113d941921f23a3c17/assets/legal/melonx/SCOPE.md) | [Engine and controller](https://github.com/TarbleFR/RewindBox/blob/7ef067d2facbe37edd2554113d941921f23a3c17/build-utils/melonx/source.json) · [Dependencies](https://github.com/TarbleFR/RewindBox/blob/7ef067d2facbe37edd2554113d941921f23a3c17/assets/legal/melonx/MeloNX-THIRDPARTY.md) |
+| S2Arm + · **Experimental** | S2Arm contributors and the authors named in the upstream notice | [Apache-2.0](https://github.com/TarbleFR/RewindBox/blob/7ef067d2facbe37edd2554113d941921f23a3c17/docs/licenses/s2arm/S2Arm/LICENSE) · [NOTICE](https://github.com/TarbleFR/RewindBox/blob/7ef067d2facbe37edd2554113d941921f23a3c17/docs/licenses/s2arm/S2Arm/NOTICE) · [Third parties](https://github.com/TarbleFR/RewindBox/blob/7ef067d2facbe37edd2554113d941921f23a3c17/docs/licenses/s2arm/S2Arm/THIRD_PARTY_LICENSES.md) | [Engine](https://github.com/TarbleFR/RewindBox/blob/7ef067d2facbe37edd2554113d941921f23a3c17/build-utils/s2arm/engine-pin.json) · [Notices and system data](https://github.com/TarbleFR/RewindBox/blob/7ef067d2facbe37edd2554113d941921f23a3c17/docs/s2arm-legal-notices.md) |
+| Beetle PSX + | Mednafen, Libretro, Paul Cercueil and GNU Lightning contributors | [Metal](https://github.com/TarbleFR/RewindBox/blob/7ef067d2facbe37edd2554113d941921f23a3c17/assets/legal/beetle_metal/LICENSE.txt) · [Core](https://github.com/TarbleFR/RewindBox/blob/7ef067d2facbe37edd2554113d941921f23a3c17/assets/legal/libretro/beetle_psx-COPYING) · [Lightrec and GNU Lightning](https://github.com/TarbleFR/RewindBox/blob/7ef067d2facbe37edd2554113d941921f23a3c17/assets/legal/libretro/LIBRETRO_CORES.md#credits-and-license-texts) | [Metal](https://github.com/TarbleFR/RewindBox/blob/7ef067d2facbe37edd2554113d941921f23a3c17/build-utils/beetle_metal/source.json) · [Libretro](https://github.com/TarbleFR/RewindBox/blob/7ef067d2facbe37edd2554113d941921f23a3c17/native/beetle-psx/source.json) |
+| ARMSX2 | ARMSX2 and PCSX2 contributors | [GPL-3.0](https://github.com/TarbleFR/RewindBox/blob/7ef067d2facbe37edd2554113d941921f23a3c17/assets/legal/ARMSX2-GPL-3.0.txt) | [Engine](https://github.com/TarbleFR/RewindBox/blob/7ef067d2facbe37edd2554113d941921f23a3c17/build-utils/armsx2/source.json) |
+| RPCS3 + | RPCS3, XITRIX and ARMSX3 contributors | [GPL-2.0](https://github.com/TarbleFR/RewindBox/blob/7ef067d2facbe37edd2554113d941921f23a3c17/assets/legal/RPCS3-GPL-2.0.txt) · [Additional notices](https://github.com/TarbleFR/RewindBox/tree/7ef067d2facbe37edd2554113d941921f23a3c17/assets/legal/engines) | [Engine](https://github.com/TarbleFR/RewindBox/blob/7ef067d2facbe37edd2554113d941921f23a3c17/build-utils/rpcs3/canonical-source.json) |
+| PPSSPP 2.0 | Henrik Rydgård and PPSSPP contributors | [GPL-2.0 or later](https://github.com/TarbleFR/RewindBox/blob/7ef067d2facbe37edd2554113d941921f23a3c17/assets/legal/libretro/ppsspp-LICENSE.TXT) · [2.0 dependencies](https://github.com/TarbleFR/RewindBox/tree/7ef067d2facbe37edd2554113d941921f23a3c17/docs/licenses/ppsspp-2.0) | [Libretro](https://github.com/TarbleFR/RewindBox/blob/7ef067d2facbe37edd2554113d941921f23a3c17/native/ppsspp/source.json) · [Sources and checksums](https://github.com/TarbleFR/RewindBox/blob/7ef067d2facbe37edd2554113d941921f23a3c17/docs/licenses/ppsspp-2.0/license-sources.json) |
+| XeniOS | XeniOS, Xenia, Ben Vanik and contributors | [BSD-3-Clause](https://github.com/TarbleFR/RewindBox/blob/7ef067d2facbe37edd2554113d941921f23a3c17/assets/legal/xenios/XeniOS-LICENSE.txt) · [Acknowledgements](https://github.com/TarbleFR/RewindBox/blob/7ef067d2facbe37edd2554113d941921f23a3c17/assets/legal/xenios/XeniOS-Acknowledgements.json) | [Engine](https://github.com/TarbleFR/RewindBox/blob/7ef067d2facbe37edd2554113d941921f23a3c17/build-utils/xenia/source.json) · [Notice sources](https://github.com/TarbleFR/RewindBox/blob/7ef067d2facbe37edd2554113d941921f23a3c17/assets/legal/xenios/license-sources.json) |
 
-The [Libretro inventory](https://github.com/TarbleFR/RewindBox/blob/2d1361c0ccd00ba60363edd8d0c317ad61aeb51e/assets/legal/libretro/LIBRETRO_CORES.md) covers all 35 cores.
-The [modification record](https://github.com/TarbleFR/RewindBox/blob/2d1361c0ccd00ba60363edd8d0c317ad61aeb51e/assets/legal/RewindBox-MODIFICATIONS.md) includes
+The [Libretro inventory](https://github.com/TarbleFR/RewindBox/blob/7ef067d2facbe37edd2554113d941921f23a3c17/assets/legal/libretro/LIBRETRO_CORES.md) covers all 35 cores.
+The [modification record](https://github.com/TarbleFR/RewindBox/blob/7ef067d2facbe37edd2554113d941921f23a3c17/assets/legal/RewindBox-MODIFICATIONS.md) includes
 integration patches even where the display name stays unchanged.
 
-Additional notices cover [FSR 1](https://github.com/TarbleFR/RewindBox/blob/2d1361c0ccd00ba60363edd8d0c317ad61aeb51e/native/beetle_metal/third_party/fsr1/LICENSE),
-[SMAA](https://github.com/TarbleFR/RewindBox/blob/2d1361c0ccd00ba60363edd8d0c317ad61aeb51e/native/beetle_metal/third_party/smaa/LICENSE),
-[rcheevos](https://github.com/TarbleFR/RewindBox/blob/2d1361c0ccd00ba60363edd8d0c317ad61aeb51e/packages/beetle_metal_internal_bridge/ios/ThirdParty/rcheevos/LICENSE)
-and [StikJIT](https://github.com/TarbleFR/RewindBox/blob/2d1361c0ccd00ba60363edd8d0c317ad61aeb51e/assets/legal/StikJIT-MPL-2.0.txt) ([source](https://github.com/TarbleFR/RewindBox/blob/2d1361c0ccd00ba60363edd8d0c317ad61aeb51e/build-utils/stikjit/source.json)).
+Additional notices cover [FSR 1](https://github.com/TarbleFR/RewindBox/blob/7ef067d2facbe37edd2554113d941921f23a3c17/native/beetle_metal/third_party/fsr1/LICENSE),
+[SMAA](https://github.com/TarbleFR/RewindBox/blob/7ef067d2facbe37edd2554113d941921f23a3c17/native/beetle_metal/third_party/smaa/LICENSE),
+[rcheevos](https://github.com/TarbleFR/RewindBox/blob/7ef067d2facbe37edd2554113d941921f23a3c17/packages/beetle_metal_internal_bridge/ios/ThirdParty/rcheevos/LICENSE)
+and [StikJIT](https://github.com/TarbleFR/RewindBox/blob/7ef067d2facbe37edd2554113d941921f23a3c17/assets/legal/StikJIT-MPL-2.0.txt) ([source](https://github.com/TarbleFR/RewindBox/blob/7ef067d2facbe37edd2554113d941921f23a3c17/build-utils/stikjit/source.json)).
 The Azahar and PPSSPP folders contain selected upstream notices. Refer to the
 source records for file-specific terms and to the build record for inclusion.
+
+Code from FAAD2 is copyright (c) Nero AG, www.nero.com
+
+[Build 721 notice review and supplements](LICENSE_REVIEW_0.0.11.md) · [Package declarations](PACKAGE_SOURCES_AND_LICENSES.md) · [Artwork and audio](#artwork-and-audio)
 
 ## Current release and license review
 
@@ -114,7 +118,7 @@ physical memory or circumvent Apple's resource enforcement.
 | **LZMA SDK (7-Zip)** | Igor Pavlov | Since Build 486, the 7z reader of the HD texture catalogue (`packages/neo_texture_catalog/ios/ThirdParty/lzma`, LZMA SDK 24.09) is compiled into that pod with hidden symbols. The LZMA SDK is placed in the public domain by its author; files are kept unmodified with their headers. |
 | **libarchive 3.8.10 / BLAKE2** | Tim Kientzle, libarchive contributors and the original authors named in its file headers | The native RAR reader includes selected libarchive files under their individual permissive terms; the offered CC0 option is used for BLAKE2. The aggregate notice is preserved in `NeoTextureCatalog.bundle/libarchive-LICENSE.txt` and the new `Legal/Textures/` collection. |
 | **ps2ktxpak catalogue metadata** | ps2ktxpak contributors | The MIT notice applies to the reused catalogue metadata. It does not license the separately authored texture archives. [Preserved notice](../assets/legal/textures/ps2ktxpak-MIT.txt). |
-| **Rebuilt PPSSPP dependencies** | Henrik Rydgård and PPSSPP contributors; FFmpeg, Independent JPEG Group and the authors named in each dependency notice | The pinned source notice collection includes the original copyright statements, full license texts, IJG acknowledgment and exact source references. The FFmpeg build-template license discrepancy remains open. [Notice manifest](../assets/legal/ppsspp/license-sources.json) and [configuration record](../assets/legal/ppsspp/BUILD-LICENSE-RECORD.md). |
+| **Rebuilt PPSSPP dependencies (Build 497)** | Henrik Rydgård and PPSSPP contributors; FFmpeg, Independent JPEG Group and the authors named in each dependency notice | The pinned source notice collection includes the original copyright statements, full license texts, IJG acknowledgment and exact source references. The FFmpeg build-template license discrepancy remains open. [Notice manifest](../assets/legal/ppsspp/license-sources.json) and [configuration record](../assets/legal/ppsspp/BUILD-LICENSE-RECORD.md). |
 | **librashader** | Ronny Chan / SnowflakePowered and contributors | Native Metal shader chains used by ARMSX2 2.6. The pinned 0.12.0 C API declares MPL-2.0 OR GPL-3.0-only; preserve upstream notices. |
 | **Dusklight** (earlier builds only) | TwilitRealm/Dusklight contributors; Twilight Princess decompilation community; Aurora and Borealis contributors | Removed from RewindBox on 20 October 2026, with the Ports playlist; no other Twilight Princess port replaces it (Dolphin runs the GameCube and Wii versions). Credit kept for the earlier builds that embedded it. Dusklight's root work is CC0-1.0; its dependencies retain their own licenses. |
 | **KartPad / WiiCompiled** (earlier builds only) | KartPad by @chrissotraidis; WiiCompiled by @patchzyy | Removed from RewindBox on 19 October 2026: players build KartPad themselves as a separate app. Credit kept for the earlier builds that embedded it. KartPad-owned software and its WiiCompiled modifications are GPL-3.0-only where stated by KartPad; rights in game content are separate. |
@@ -171,20 +175,19 @@ Their own terms, licenses, privacy policies and service rules apply.
 
 ## Remote System Art and creative assets
 
+### Artwork and audio
+
+- [RewindBox Glacier attribution](../assets/legal/RewindBox-Glacier-ATTRIBUTION.md) and [individual silhouette credits](../assets/system_art/rewindbox-glacier/credits-silhouettes.json)
+- [Logo and trademark notices](../assets/images/logos/TRADEMARKS.md), [NeoAssets catalogue](system-art/NEOASSETS_SOURCES.md) and [Pocket skins](../assets/skins/pocket/catalog.json)
+- [Lottie](../assets/legal/Lottie-Simple-License.txt), [Mau Ali tab animation](../assets/legal/Mau-Ali-Tab-Motion.txt) and [menu music](../assets/legal/OnceUponATime-CC0-1.0.txt)
+
 ### NeoStation Assets
 
-RewindBox can fetch optional System Art from:
-
-https://github.com/misobadev/neostation-assets
-
-That repository states that its original artistic works, backgrounds and custom
-icons are licensed under **CC BY-NC-SA 4.0**. Attribution to the RewindBox
-project is required, commercial use of those original assets is restricted by
-that license, and trademarked console logos remain owned by their respective
-holders.
-
-These assets are fetched/cached at runtime rather than being treated as
-RewindBox-owned artwork.
+Credit for the original artwork, backgrounds and custom icons belongs to
+**NeoStation**. The [preserved project notice](../assets/legal/NeoStation-Assets-CC-BY-NC-SA-4.0.txt)
+specifies CC BY-NC-SA 4.0 for those works. The original catalogue was hosted
+at `github.com/misobadev/neostation-assets`. The assets are optional downloads.
+Trademarks belong to their respective owners.
 
 ### RiiSU / iiSU
 
@@ -215,11 +218,11 @@ System Art source:
 - Original Canvas theme for ES-DE, by Siddy212 — https://github.com/Siddy212/canvas-es-de
 - Original Canvas artwork and layouts credited to fagnerpc — https://github.com/fagnerpc
 
-zenandiko's repository carries an MIT license file; its README states personal,
-non-commercial use only and that game artwork, logos and trademarks belong to
-their owners. Siddy212's original theme is CC BY-NC-SA. RewindBox keeps the
-artwork hosted by zenandiko's repository and downloads only the selected
-systems' capsules. Details: `docs/system-art/Canvas-ES-DE.md`.
+The custom edition's MIT file and personal, non-commercial README differ.
+The original theme's README cites CC BY-NC-SA 2.0 and its LICENSE contains
+CC0 1.0. See the [compared declarations](system-art/Canvas-ES-DE.md).
+RewindBox downloads selected capsules on demand. Individual artwork and
+logos remain the property of their respective owners.
 
 ## Metadata and datasets
 
@@ -385,23 +388,19 @@ size and SHA-256 checks. New clients support eligible public Google Drive,
 MEGA and Yandex files and a native RAR reader; host challenges, paywalls,
 unverified archives and unsupported formats retain the manual/unavailable path.
 
-The reviewed catalogue has 424 installable families / 509 profiles among 1,124
+The October 2026 review recorded 424 installable families / 509 profiles among 1,124
 references. Its 38 PS1 references comprise eight verified downloads and 30
 author pages. Counts and verification do not
 establish a pack's completeness, on-device rendering or rights clearance.
 
-Every pack keeps its authors, version, credits and stated terms in the
-catalogue and on its page in the app. [The source inventory](HD_TEXTURE_CATALOG_SOURCES.md)
-lists every pack, its author, page, licence statement and verification result,
-and the sources reviewed but left out with the reason. Most packs state no
-licence: that is recorded as such and is not a grant of any right. Textures
-derived from commercial games remain subject to their owners' rights; packs
-are for use with the user's own copy of the game.
+The [catalogue](HD_TEXTURE_CATALOG_SOURCES.md) lists pack sources and terms
+where available. The [creator supplement](HD_TEXTURE_SOURCES_AND_CREDITS.md#creator-names-established-from-original-posts-on-21-october)
+identifies eleven of sixteen missing author names in the October review.
+Five remain unresolved. The absence of terms does not grant permission.
+Textures derived from games remain subject to the owners' rights.
+The installer may omit generic README and license files when filtering
+for textures. Check the original page for each pack.
 
-The [creator and source supplement](HD_TEXTURE_SOURCES_AND_CREDITS.md) records
-verified author corrections where frozen catalogue fields still contain
-placeholders. It also documents the limitation that generic README/license
-files are not systematically retained by the texture-only installation filter.
 The catalogue's terms and credits are not a replacement for such original
 notices. This preparation preserves the existing tested catalogue bytes.
 
@@ -556,7 +555,7 @@ package (MIT), and EPUB/XHTML parsing uses the Dart
 | **ScreenScraper** | [ScreenScraper.fr](https://www.screenscraper.fr/) metadata and media service. |
 | **RetroAchievements** | [RetroAchievements](https://retroachievements.org/) project, API and community. |
 | **GameDB / GameDB-PS3** | **Niema / [@niemasd](https://github.com/niemasd)**, creator of [GameDB](https://github.com/niemasd/GameDB) and [GameDB-PS3](https://github.com/niemasd/GameDB-PS3). RewindBox uses `PS3.titles.json` as a fallback title catalog. GameDB asks downstream projects to credit GameDB and its source datasets; GameDB-PS3 lists **MiSTer Addons** and **Redump** as sources. |
-| **NeoStation Assets** | Optional runtime-downloaded System Art from [misobadev/neostation-assets](https://github.com/misobadev/neostation-assets). Original creative assets are CC BY-NC-SA 4.0; trademarks remain with their owners. |
+| **NeoStation Assets** | Optional runtime-downloaded System Art from [NeoStation](../assets/legal/NeoStation-Assets-CC-BY-NC-SA-4.0.txt). Original creative assets are CC BY-NC-SA 4.0; trademarks remain with their owners. |
 | **RiiSU / iiSU** | [RiiSU](https://github.com/mult1v4c/RiiSU) credits [iiSU Interpreted for ES-DE](https://github.com/VictorUnlocked/iisu-interpreted-es-de) for system art icons and [iiSU Network](https://iisu.network/) for the original inspiration. RiiSU remains remotely hosted and is downloaded only when selected. |
 | **Canvas (ES-DE)** | [Canvas-Capsule custom edition](https://github.com/zenandiko/canvas-es-de) by zenandiko, from the [original Canvas theme](https://github.com/Siddy212/canvas-es-de) by Siddy212 (artwork and layouts credited to [fagnerpc](https://github.com/fagnerpc)). Remotely hosted and downloaded only when selected; upstream states personal, non-commercial use. |
 | **HD texture creators** | Individual authors, original pages and additional upstream credits are preserved in the [pack register](HD_TEXTURE_CATALOG_SOURCES.md) and [creator supplement](HD_TEXTURE_SOURCES_AND_CREDITS.md). A verified download is not a permission grant. |

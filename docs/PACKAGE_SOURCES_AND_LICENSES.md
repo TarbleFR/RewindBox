@@ -1,4 +1,14 @@
-# Package sources and licenses — release preparation, 21 October 2026
+# Package sources and licenses
+
+## December 2026 review
+
+See the [Build 721 check](LICENSE_REVIEW_0.0.11.md) for the published IPA.
+The October tables below describe the earlier audit. The `external_folder_access`
+[podspec](../packages/external_folder_access/ios/external_folder_access.podspec)
+credits **NeoStation** and declares MIT. The original copyright line and
+standalone license text still require confirmation.
+
+## Release preparation of 21 October 2026
 
 ## Scope and result
 
@@ -68,7 +78,7 @@ The source comparison uses tracked files and the public source baseline, not jus
 
 **gamepads**, **gamepads_darwin** and **gamepads_platform_interface** were compared with their exact [Flame/Blue Fire published packages](https://github.com/flame-engine/gamepads): `0.1.8+2`, `0.1.2+2` and `0.1.2+1`. The local `gamepads/LICENSE` retains Blue Fire's MIT notice and explicitly identifies NeoGameLab modifications for RewindBox. The local Darwin package adapts the original macOS package to iOS. The platform-interface package modifies the API and adds `gamepad_info.dart`; its missing local license is now preserved in the central notice collection from the exact upstream archive. No upstream work is attributed solely to RewindBox.
 
-`external_folder_access` is different: its local podspec declares MIT and RewindBox author information, but there is no standalone package license text or verifiable external package source in its metadata. This audit preserves the declaration as evidence and leaves owner clarification open instead of inventing a grant. `neo_swap` contains mixed file-level MIT and project GPL declarations; the package is not relabeled as exclusively one license.
+`external_folder_access` is different: its local podspec declares MIT and credits NeoStation, but there is no standalone package license text or verifiable external package source in its metadata. This audit preserves the declaration as evidence and leaves owner clarification open instead of inventing a grant. `neo_swap` contains mixed file-level MIT and project GPL declarations; the package is not relabeled as exclusively one license.
 
 | Compared source | Byte comparison |
 |---|---|

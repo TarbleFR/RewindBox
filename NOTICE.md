@@ -30,12 +30,14 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 ---
 
-CURRENT PUBLIC BASELINE — 0.0.10 / BUILD 559
+## Release notices
 
-https://github.com/TarbleFR/RewindBox/releases/tag/0.0.10
-Build 559 recipe: fb0a80e7da6ecade04f0503a48ffaab507263dc4.
-Its internal app version remains 0.0.8. See README.md for the public
-download and exact Build 559 delivery record. The Build 530 source records
+[Latest release](https://github.com/TarbleFR/RewindBox/releases/latest) · [0.0.11 / Build 721 notice review](docs/LICENSE_REVIEW_0.0.11.md) · [Engine licenses](docs/LEGAL_AND_CREDITS.md#engine-licenses)
+
+[0.0.10 / Build 559](https://github.com/TarbleFR/RewindBox/releases/tag/0.0.10)
+used recipe `fb0a80e7da6ecade04f0503a48ffaab507263dc4` and internal app version 0.0.8.
+See the [Build 559 delivery record](https://github.com/TarbleFR/RewindBox/blob/9e7bed794e71afde8817c6201cfdf4c72b1ae761/docs/evidence/rpcs3-cell559-delivery.json).
+The Build 530 source records
 below and the linked historical source audits are release-specific; they
 do not attest complete source or rights clearance for later builds.
 
@@ -547,7 +549,8 @@ https://github.com/zenandiko/canvas-es-de
 
 Canvas-Capsule custom edition by zenandiko (MIT license file; README: personal,
 non-commercial use only) of the original Canvas theme for ES-DE by Siddy212
-(CC BY-NC-SA; artwork and layouts credited to fagnerpc):
+(artwork and layouts credited to fagnerpc). The original project cites both
+CC BY-NC-SA 2.0 and CC0 1.0. See the [compared declarations](assets/legal/Canvas-ES-DE-ATTRIBUTION.md).
 https://github.com/Siddy212/canvas-es-de
 
 Game artwork, logos and trademarks belong to their respective owners.

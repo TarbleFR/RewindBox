@@ -1,14 +1,24 @@
 # Source code access and dependency provenance
 
-**Current release update · 25 October 2026** (historical source preparation from 21 October retained below)
+## Selecting the source for a release
+
+Use the tag and build number on the [release page](https://github.com/TarbleFR/RewindBox/releases).
+For [0.0.11 / Build 721](releases/0.0.11.md), see the
+[host source](https://github.com/TarbleFR/RewindBox/tree/cfb564205c71eb3894d2c42be21899d3d7d67233),
+[frozen manifest](https://github.com/TarbleFR/RewindBox/blob/cfb564205c71eb3894d2c42be21899d3d7d67233/build-utils/delivery/721.json)
+and [delivery record](evidence/rewind721/delivery.json).
+The [engine index](LEGAL_AND_CREDITS.md#engine-licenses) describes the
+development branch. The audits below apply to the versions they name.
+
+See also the [license and source checks for Build 721](LICENSE_REVIEW_0.0.11.md).
 
 ## Published Build 530: exact sources to inspect
 
-The latest release is [**fix 0.0.9 / Build 530**](https://github.com/TarbleFR/RewindBox/releases/tag/0.0.9-fix.1).
+This section covers [**fix 0.0.9 / Build 530**](https://github.com/TarbleFR/RewindBox/releases/tag/0.0.9-fix.1).
 Use its [release-specific source manifest](RELEASE_0.0.9_FIX_1_SOURCE_MANIFEST.md)
 and the compiled host source revision
 [`3f0c706afe1d0faa635465517871a500c3289582`](https://github.com/TarbleFR/RewindBox/tree/3f0c706afe1d0faa635465517871a500c3289582)
-when seeking the source code corresponding to the current iOS download.
+when seeking the source code corresponding to the Build 530 iOS download.
 The release-publishing workflow is attached to
 [`97d68263ed64a7a7e38a715627a3851d40c679d9`](https://github.com/TarbleFR/RewindBox/commit/97d68263ed64a7a7e38a715627a3851d40c679d9)
 and intentionally checks out that earlier exact application revision.
@@ -40,7 +50,7 @@ or claim that every component has complete corresponding-source coverage.
 ## 1. RewindBox's source and the changes since 0.0.8
 
 The host repository is [TarbleFR/RewindBox](https://github.com/TarbleFR/RewindBox).
-Current Build 530 and earlier source-audited app bundles record their host commit in
+Build 530 and earlier source-audited app bundles record their host commit in
 `Legal/BUILD_SOURCE_IDENTITY.json` and in
 `Legal/Sources/BUILD_SOURCE_EVIDENCE.json`. The latter contains the immutable
 host source archive URL and a URL template for each reviewed repository file.

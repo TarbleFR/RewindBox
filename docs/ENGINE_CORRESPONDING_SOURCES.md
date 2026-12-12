@@ -1,6 +1,11 @@
 # Engine corresponding sources
 
-## Current published Build 530 source addendum (25 October 2026)
+See the [Build 721 review](LICENSE_REVIEW_0.0.11.md) for the public binary and
+the [engine index](LEGAL_AND_CREDITS.md#engine-licenses) for the development versions.
+
+<a id="current-published-build-530-source-addendum-25-october-2026"></a>
+
+## Historical Build 530 source addendum (25 October 2026)
 
 The published [**fix 0.0.9 / Build 530**](https://github.com/TarbleFR/RewindBox/releases/tag/0.0.9-fix.1)
 is newer than this document's original 21 October audit snapshot.
@@ -200,7 +205,9 @@ The [inspection record](evidence/engine-source-license-audit-2026-10-21.json)
 retains their individual file counts and commit identities. No execution,
 rebuild or verification of upstream attestations is claimed by this inspection.
 
-## Every current Libretro core
+<a id="every-current-libretro-core"></a>
+
+## Libretro cores in the October review
 
 “Exact revision” means the source identity in the retained build/release record;
 it does not mean complete dependency or license closure. “Candidate” means an

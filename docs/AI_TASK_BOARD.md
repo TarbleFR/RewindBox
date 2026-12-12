@@ -248,6 +248,7 @@ retains all omitted hashes, measurements, hypotheses and previous attempts.
   SHA256SUMS `732661888` downloaded and checked; both listed hashes match.
   [Public file proof](evidence/release-0.0.11-public-download.json);
   [original package proof](evidence/release-0.0.11-build721-download.json).
+  **12 December 2026** — The [license review](LICENSE_REVIEW_0.0.11.md) records the verified public notices, supplements and remaining gaps. Release assets are unchanged.
   **12 December 2026** — The [public overview](../README.md) and
   [engine index](LEGAL_AND_CREDITS.md#engine-licenses) distinguish the public release
   from [development sources and notices](https://github.com/TarbleFR/RewindBox/tree/2d1361c0ccd00ba60363edd8d0c317ad61aeb51e).

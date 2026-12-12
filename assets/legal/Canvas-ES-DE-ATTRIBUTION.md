@@ -1,8 +1,8 @@
 # Canvas (ES-DE) System Art Attribution
 
-NeoStation iOS exposes Canvas (ES-DE) as a curated **external, on-demand**
-System Art pack. The capsule images are not bundled into the NeoStation IPA.
-NeoStation downloads, from the original repository, only the images of the
+RewindBox lists Canvas (ES-DE) as a curated **external, on-demand**
+System Art pack. The capsule images are not bundled into the RewindBox IPA.
+RewindBox downloads, from the original repository, only the images of the
 systems present in the user's library, when the user selects the pack.
 
 Sources and credits:
@@ -15,15 +15,15 @@ Sources and credits:
 - Original Canvas artwork and layouts credited by Siddy212 to fagnerpc —
   https://github.com/fagnerpc
 
-Terms published upstream:
+## Statements at the referenced revisions
 
-- zenandiko/canvas-es-de carries an MIT `LICENSE` (Copyright (c) 2026
-  zenandiko). Its README states that the project is released for personal,
-  non-commercial use only, that the artwork comes from official promotional
-  flyers, arcade marquees and box art, and that all game artwork, logos and
-  trademarks belong to their respective owners.
-- Siddy212/canvas-es-de is published under Creative Commons CC BY-NC-SA, with
-  attribution to Siddy212 and to the artists credited in its README.
+Siddy212's original Canvas theme credits fagnerpc for the artwork and layouts.
+The [README](https://github.com/Siddy212/canvas-es-de/blob/c615aa94313646199f1b0e6c5478b7fe6839e8c4/README.md#L129-L131) cites CC BY-NC-SA 2.0, while
+the [LICENSE](https://github.com/Siddy212/canvas-es-de/blob/c615aa94313646199f1b0e6c5478b7fe6839e8c4/LICENSE) contains CC0 1.0.
+For the custom edition, zenandiko's [LICENSE](https://github.com/zenandiko/canvas-es-de/blob/12d03b1856b892497a3fa1c943888c1f542f9236/LICENSE) contains MIT
+and the [README](https://github.com/zenandiko/canvas-es-de/blob/12d03b1856b892497a3fa1c943888c1f542f9236/README.md#L80-L82) specifies personal, non-commercial use.
+These differences remain unresolved. The individual artists and trademark
+holders retain their rights.
 
 NeoStation's position (maintainer, 19 October 2026): NeoStation is free and
 is not sold. Offering Canvas (ES-DE) is not a commercial use and does not
