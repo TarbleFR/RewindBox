@@ -180,14 +180,30 @@ public final class RBTranslationOverlayView: UIView {
             height: block.overlayNormalizedBox.height * containerBounds.height
         )
 
-        // Add subtle padding around the detected game text so the backdrop cleanly covers original glyphs.
-        let padX = max(5.0, min(12.0, raw.height * 0.22))
-        let padY = max(3.0, min(8.0, raw.height * 0.14))
+        // Add backdrop padding tailored to element kind:
+        // - Wide multi-line dialogue boxes get generous breathing room so longer French/European
+        //   translations fill the dialogue box comfortably at readable font sizes.
+        // - Single-line discrete menu items stay compact horizontally so adjacent selection cursors
+        //   (`▶`, icons) remain clearly visible beside the option.
+        let isDialogueBox = block.lineCount >= 2 && block.overlayNormalizedBox.width >= 0.36
+        let isMenuOption = block.menuGroupID != nil && block.lineCount <= 1
+        let padX: CGFloat
+        let padY: CGFloat
+        if isDialogueBox {
+            padX = max(8.0, min(16.0, screenRect.width * 0.025))
+            padY = max(5.0, min(11.0, raw.height * 0.16))
+        } else if isMenuOption {
+            padX = max(4.0, min(8.0, raw.height * 0.18))
+            padY = max(2.5, min(6.0, raw.height * 0.12))
+        } else {
+            padX = max(5.0, min(12.0, raw.height * 0.22))
+            padY = max(3.0, min(8.0, raw.height * 0.14))
+        }
         raw = raw.insetBy(dx: -padX, dy: -padY)
 
         // Guarantee a readable minimum width/height for short translated words.
         let minWidth = min(screenRect.width - 8.0, max(44.0, raw.width))
-        let minHeight = min(screenRect.height - 8.0, max(22.0, raw.height))
+        let minHeight = min(screenRect.height - 8.0, max(24.0, raw.height))
         raw.size.width = min(max(raw.width, minWidth), max(1, screenRect.width - 6.0))
         raw.size.height = min(max(raw.height, minHeight), max(1, screenRect.height - 6.0))
 
@@ -325,6 +341,9 @@ public final class RBTranslationOverlayView: UIView {
                 }
             }
 
+            var activeBubbles: [(block: RBTranslatedTextBlock, bubble: RBTranslationBubbleView)] = []
+            activeBubbles.reserveCapacity(blocks.count)
+
             for (index, block) in blocks.enumerated() {
                 let bubble: RBTranslationBubbleView
                 let isNew: Bool
@@ -348,8 +367,10 @@ public final class RBTranslationOverlayView: UIView {
                     backdropOpacity: settings.backdropOpacity,
                     textScale: settings.textScale,
                     lineCountHint: block.lineCount,
-                    isSubtitleBar: false
+                    isSubtitleBar: false,
+                    maxFontSizeOverride: nil
                 )
+                activeBubbles.append((block, bubble))
 
                 if isNew && animated {
                     UIView.animate(withDuration: 0.16) {
@@ -359,6 +380,7 @@ public final class RBTranslationOverlayView: UIView {
                     bubble.alpha = 1
                 }
             }
+            harmonizeMenuGroupFonts(activeBubbles)
 
         case .subtitles:
             for (_, view) in bubbleViewsByID {
@@ -393,13 +415,35 @@ public final class RBTranslationOverlayView: UIView {
         switch settings.displayStyle {
         case .overlay:
             let frames = Self.computeOverlayFrames(for: blocks, in: bounds)
+            var activeBubbles: [(block: RBTranslatedTextBlock, bubble: RBTranslationBubbleView)] = []
             for (index, block) in blocks.enumerated() {
                 guard let bubble = bubbleViewsByID[block.stableID] else { continue }
                 bubble.frame = frames[index]
-                bubble.refitFont()
+                bubble.refitFont(maxFontSizeOverride: nil)
+                activeBubbles.append((block, bubble))
             }
+            harmonizeMenuGroupFonts(activeBubbles)
         case .subtitles:
             layoutSubtitleContainer()
+        }
+    }
+
+    /// Harmonizes font size across sibling items of the same menu group (`Mode histoire` / `Continuer` /
+    /// `Mode action`, `Débutant` / `Normal` / `Expert`, `Oui` / `Non`) so aligned choices share consistent typography.
+    private func harmonizeMenuGroupFonts(
+        _ entries: [(block: RBTranslatedTextBlock, bubble: RBTranslationBubbleView)]
+    ) {
+        var groups: [String: [RBTranslationBubbleView]] = [:]
+        for entry in entries {
+            guard let groupID = entry.block.menuGroupID else { continue }
+            groups[groupID, default: []].append(entry.bubble)
+        }
+        for (_, groupBubbles) in groups where groupBubbles.count >= 2 {
+            let minFitted = groupBubbles.map(\.fittedFontSize).min() ?? 0
+            guard minFitted >= 10.0 else { continue }
+            for bubble in groupBubbles where bubble.fittedFontSize > minFitted + 0.5 {
+                bubble.refitFont(maxFontSizeOverride: minFitted)
+            }
         }
     }
 
@@ -474,7 +518,9 @@ private final class RBTranslationBubbleView: UIView {
     private var currentTextScale: Double = 1.0
     private var currentLineCountHint: Int = 1
     private var currentIsSubtitleBar: Bool = false
+    private var currentMaxFontSizeOverride: CGFloat?
     private var lastFittedBoundsSize: CGSize = .zero
+    private(set) var fittedFontSize: CGFloat = 13.0
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -508,7 +554,8 @@ private final class RBTranslationBubbleView: UIView {
         backdropOpacity: Double,
         textScale: Double,
         lineCountHint: Int,
-        isSubtitleBar: Bool
+        isSubtitleBar: Bool,
+        maxFontSizeOverride: CGFloat? = nil
     ) {
         let clampedHint = max(1, lineCountHint)
         if currentText == text,
@@ -518,6 +565,7 @@ private final class RBTranslationBubbleView: UIView {
            abs(currentTextScale - textScale) < 0.001,
            currentLineCountHint == clampedHint,
            currentIsSubtitleBar == isSubtitleBar,
+           currentMaxFontSizeOverride == maxFontSizeOverride,
            lastFittedBoundsSize == bounds.size
         {
             return
@@ -530,26 +578,28 @@ private final class RBTranslationBubbleView: UIView {
         currentTextScale = textScale
         currentLineCountHint = clampedHint
         currentIsSubtitleBar = isSubtitleBar
+        currentMaxFontSizeOverride = maxFontSizeOverride
 
         let alpha = CGFloat(min(max(backdropOpacity, 0.25), 1.0))
-        backgroundColor = UIColor(red: 0.05, green: 0.05, blue: 0.08, alpha: alpha)
+        backgroundColor = UIColor(red: 0.04, green: 0.04, blue: 0.07, alpha: alpha)
         layer.cornerRadius = isSubtitleBar ? 12.0 : 7.0
 
         semanticContentAttribute = isRightToLeft ? .forceRightToLeft : .forceLeftToRight
         label.semanticContentAttribute = semanticContentAttribute
 
-        refitFont()
+        refitFont(maxFontSizeOverride: maxFontSizeOverride)
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let insetX: CGFloat = currentIsSubtitleBar ? 14.0 : 6.0
+        let insetX: CGFloat = currentIsSubtitleBar ? 14.0 : 7.0
         let insetY: CGFloat = currentIsSubtitleBar ? 8.0 : 3.0
         label.frame = bounds.insetBy(dx: insetX, dy: insetY)
     }
 
-    func refitFont() {
-        let insetX: CGFloat = currentIsSubtitleBar ? 14.0 : 6.0
+    func refitFont(maxFontSizeOverride: CGFloat? = nil) {
+        currentMaxFontSizeOverride = maxFontSizeOverride
+        let insetX: CGFloat = currentIsSubtitleBar ? 14.0 : 7.0
         let insetY: CGFloat = currentIsSubtitleBar ? 8.0 : 3.0
         let availableWidth = max(24.0, bounds.width - insetX * 2.0)
         let availableHeight = max(14.0, bounds.height - insetY * 2.0)
@@ -564,18 +614,21 @@ private final class RBTranslationBubbleView: UIView {
             baseSize = 15.5 * CGFloat(currentTextScale)
         } else {
             let lineHeightBudget = availableHeight / CGFloat(effectiveLineHint)
-            let estimated = min(max(lineHeightBudget * 0.78, 10.5), 24.0)
+            let estimated = min(max(lineHeightBudget * 0.84, 12.5), 24.0)
             baseSize = estimated * CGFloat(currentTextScale)
         }
 
-        let minSize: CGFloat = currentIsSubtitleBar ? 12.0 : 9.0
-        let maxSize: CGFloat = currentIsSubtitleBar ? 24.0 : 28.0
+        let minSize: CGFloat = currentIsSubtitleBar ? 12.0 : (bounds.height < 22.0 ? 9.5 : 11.0)
+        var maxSize: CGFloat = currentIsSubtitleBar ? 24.0 : 26.0
+        if let maxFontSizeOverride {
+            maxSize = min(maxSize, max(minSize, maxFontSizeOverride))
+        }
         var chosenSize = min(max(baseSize, minSize), maxSize)
 
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineBreakMode = .byWordWrapping
-        paragraph.lineSpacing = currentIsSubtitleBar ? 2.5 : 1.2
-        paragraph.paragraphSpacing = hasExplicitLineBreaks ? (currentIsSubtitleBar ? 4.0 : 3.0) : 0.0
+        paragraph.lineSpacing = currentIsSubtitleBar ? 2.5 : 1.5
+        paragraph.paragraphSpacing = hasExplicitLineBreaks ? (currentIsSubtitleBar ? 4.0 : 3.5) : 0.0
         paragraph.baseWritingDirection = currentIsRTL ? .rightToLeft : .leftToRight
         if currentIsSubtitleBar {
             paragraph.alignment = .center
@@ -590,8 +643,8 @@ private final class RBTranslationBubbleView: UIView {
             }
         }
 
-        // Step down cleanly so translated paragraphs fit without clipping and single-line menu labels
-        // stay on one crisp line whenever possible.
+        // Step down cleanly (0.5pt increments) so translated paragraphs fill the box comfortably
+        // without clipping or shrinking unnecessarily into tiny unreadable text.
         while chosenSize > minSize {
             let font = UIFont.systemFont(ofSize: chosenSize, weight: .semibold)
             let attrs: [NSAttributedString.Key: Any] = [
@@ -604,15 +657,16 @@ private final class RBTranslationBubbleView: UIView {
                 attributes: attrs,
                 context: nil
             )
-            let fitsHeight = measured.height <= availableHeight + 2.0
+            let fitsHeight = measured.height <= availableHeight + 2.5
             let fitsSingleLine = !preferSingleLine || measured.height <= font.lineHeight * 1.40
             if fitsHeight && fitsSingleLine {
                 break
             }
-            chosenSize -= 1.0
+            chosenSize = max(minSize, chosenSize - 0.5)
         }
 
-        let finalFont = UIFont.systemFont(ofSize: max(minSize, chosenSize), weight: .semibold)
+        fittedFontSize = max(minSize, chosenSize)
+        let finalFont = UIFont.systemFont(ofSize: fittedFontSize, weight: .semibold)
         label.attributedText = NSAttributedString(
             string: currentText,
             attributes: [

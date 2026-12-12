@@ -1888,4 +1888,370 @@ final class RewindTranslationTests: XCTestCase {
         )
         XCTAssertNil(skippedAfterLock, "Once settled and locked, identical frames must skip OCR")
     }
+
+    func testMenuSeparationPreventsContinueActionModeFusionAndPreservesDifficultyMenu() async {
+        let full = CGRect(x: 0, y: 0, width: 1, height: 1)
+
+        // 1. Centered vertical menu ("Story mode" / "▶ Continue" / "action mode") with slightly touching
+        //    vertical padding boxes AND OCR-lowercased "action mode" MUST remain 3 separate menu items
+        //    sharing one menuGroupID — NEVER fused into "Continue action mode".
+        let titleMenuLines: [RBRecognizedLine] = [
+            RBRecognizedLine(text: "Story mode", confidence: 0.90, screenNormalizedBox: CGRect(x: 0.36, y: 0.54, width: 0.28, height: 0.055), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "▶ Continue", confidence: 0.89, screenNormalizedBox: CGRect(x: 0.37, y: 0.592, width: 0.25, height: 0.055), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "action mode", confidence: 0.87, screenNormalizedBox: CGRect(x: 0.35, y: 0.644, width: 0.30, height: 0.055), screenIndex: 0, screenOutputRect: full),
+            // Fragmentary bottom copyright stubs must be dropped, while complete notices stay distinct.
+            RBRecognizedLine(text: "ALL", confidence: 0.88, screenNormalizedBox: CGRect(x: 0.20, y: 0.78, width: 0.09, height: 0.04), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "COPYRIGHT", confidence: 0.88, screenNormalizedBox: CGRect(x: 0.12, y: 0.83, width: 0.18, height: 0.04), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "LICENSED BY NINTENDO", confidence: 0.92, screenNormalizedBox: CGRect(x: 0.24, y: 0.89, width: 0.52, height: 0.04), screenIndex: 0, screenOutputRect: full),
+        ]
+        let (titleBlocks, titleDiag) = RBTranslationTextGrouper.groupDetailed(lines: titleMenuLines)
+        XCTAssertEqual(titleBlocks.map(\.text), ["Story mode", "▶ Continue", "action mode", "LICENSED BY NINTENDO"])
+        XCTAssertNotNil(titleBlocks[0].menuGroupID)
+        XCTAssertEqual(titleBlocks[0].menuGroupID, titleBlocks[1].menuGroupID)
+        XCTAssertEqual(titleBlocks[1].menuGroupID, titleBlocks[2].menuGroupID)
+        XCTAssertGreaterThanOrEqual(titleDiag.menuItemsSeparated, 3)
+        XCTAssertGreaterThanOrEqual(titleDiag.rejectedHUD, 2)
+
+        // 2. Yes / No vertical choice menu & top-right mixed-case headers at moderate confidence must survive.
+        let choiceAndHeaderLines: [RBRecognizedLine] = [
+            RBRecognizedLine(text: "To Move", confidence: 0.54, screenNormalizedBox: CGRect(x: 0.58, y: 0.07, width: 0.22, height: 0.05), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "Log", confidence: 0.52, screenNormalizedBox: CGRect(x: 0.72, y: 0.11, width: 0.10, height: 0.045), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "Yes", confidence: 0.92, screenNormalizedBox: CGRect(x: 0.64, y: 0.36, width: 0.12, height: 0.05), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "No", confidence: 0.92, screenNormalizedBox: CGRect(x: 0.64, y: 0.44, width: 0.10, height: 0.05), screenIndex: 0, screenOutputRect: full),
+        ]
+        let choiceBlocks = RBTranslationTextGrouper.group(lines: choiceAndHeaderLines)
+        XCTAssertTrue(choiceBlocks.contains { $0.text == "To Move" })
+        XCTAssertTrue(choiceBlocks.contains { $0.text == "Log" })
+        XCTAssertTrue(choiceBlocks.contains { $0.text == "Yes" })
+        XCTAssertTrue(choiceBlocks.contains { $0.text == "No" })
+
+        // 3. End-to-end Difficulty screen ("Beginner" / "Normal" / "Expert") in AUTO source -> FR target:
+        //    must NOT abort as French cognates and must emit all 3 aligned options ("Débutant", "Normal", "Expert").
+        let size = CGSize(width: 640, height: 360)
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = 1.0
+        fmt.opaque = true
+        let diffImg = UIGraphicsImageRenderer(size: size, format: fmt).image { ctx in
+            UIColor.black.setFill()
+            ctx.fill(CGRect(origin: .zero, size: size))
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: UIFont.systemFont(ofSize: 30, weight: .bold),
+                .foregroundColor: UIColor.white,
+            ]
+            var y: CGFloat = 110
+            for word in ["Beginner", "Normal", "Expert"] {
+                let w = (word as NSString).size(withAttributes: attrs).width
+                (word as NSString).draw(at: CGPoint(x: (size.width - w) * 0.5, y: y), withAttributes: attrs)
+                y += 52
+            }
+        }.cgImage!
+
+        let translator = RealisticFlatteningTranslator()
+        let cache = RBTranslationCache(useDiskPersistence: false)
+        let metrics = RBTranslationMetricsJournal(engineId: "libretro", logURL: makeTempURL("difficulty_auto.log"))
+        var settings = RBTranslationSettings.defaultSettings
+        settings.enabled = true
+        settings.sourceLanguage = "auto"
+        settings.targetLanguage = "fr"
+
+        let worker = RBTranslationPipelineWorker(
+            settings: settings,
+            translator: translator,
+            cache: cache,
+            metrics: metrics
+        )
+        await worker.updateInstalledSourceLanguages(["en"], forTarget: "fr")
+        let diffResult = await worker.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: diffImg, screens: [.fullScreen], capturedAtUptime: 1.0, forceRefresh: true)
+        )
+        let orderedDiff = (diffResult ?? []).sorted { $0.overlayNormalizedBox.minY < $1.overlayNormalizedBox.minY }
+        XCTAssertEqual(
+            orderedDiff.map(\.translatedText),
+            ["Débutant", "Normal", "Expert"],
+            "Auto EN->FR difficulty menu must translate Beginner and keep aligned sibling Normal/Expert, got: \(orderedDiff.map(\.translatedText))"
+        )
+        XCTAssertNotNil(orderedDiff.first?.menuGroupID)
+        XCTAssertEqual(orderedDiff[0].menuGroupID, orderedDiff[1].menuGroupID)
+        XCTAssertEqual(orderedDiff[1].menuGroupID, orderedDiff[2].menuGroupID)
+    }
+
+    func testCursorMovementDetectionAndBlinkingIndicatorImmunityAndDirtyROI() {
+        func renderMenuWithCursor(cursorY: CGFloat) -> CGImage {
+            let size = CGSize(width: 640, height: 360)
+            let fmt = UIGraphicsImageRendererFormat()
+            fmt.scale = 1.0
+            fmt.opaque = true
+            return UIGraphicsImageRenderer(size: size, format: fmt).image { ctx in
+                UIColor.black.setFill()
+                ctx.fill(CGRect(origin: .zero, size: size))
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: UIFont.systemFont(ofSize: 24, weight: .bold),
+                    .foregroundColor: UIColor.white,
+                ]
+                ("Beginner" as NSString).draw(at: CGPoint(x: 260, y: 140), withAttributes: attrs)
+                ("Normal" as NSString).draw(at: CGPoint(x: 268, y: 185), withAttributes: attrs)
+                ("Expert" as NSString).draw(at: CGPoint(x: 272, y: 230), withAttributes: attrs)
+                // Small 14x14 crisp white selection cursor triangle/square.
+                UIColor.white.setFill()
+                ctx.fill(CGRect(x: 224, y: cursorY, width: 14, height: 14))
+            }.cgImage!
+        }
+
+        let detector = RBTranslationChangeDetector()
+        let sigNormal = detector.signature(from: renderMenuWithCursor(cursorY: 192))!
+        let sigExpert = detector.signature(from: renderMenuWithCursor(cursorY: 237))!
+
+        // Moving only the tiny selection cursor MUST register as a meaningful change via peakGrid
+        // AND report a compact localized dirty bounding box (< 20% of screen area).
+        XCTAssertTrue(
+            RBTranslationChangeDetector.hasMeaningfulChange(
+                previous: sigNormal,
+                current: sigExpert,
+                activeNormalizedROIs: []
+            ),
+            "Moving a tiny menu cursor must NOT be silently skipped"
+        )
+        let dirtyBox = RBTranslationChangeDetector.changedBoundingBox(previous: sigNormal, current: sigExpert)
+        XCTAssertNotNil(dirtyBox)
+        if let dirtyBox {
+            XCTAssertLessThan(dirtyBox.width * dirtyBox.height, 0.20, "Cursor move dirty ROI must stay localized")
+        }
+
+        // Conversely, a blinking bottom-center prompt arrow inside a large static dialogue ROI
+        // MUST be classified as `isIsolatedBottomIndicatorBlink == true` so static dialogues stay locked!
+        var gridA = [UInt8](repeating: 15, count: 32 * 32)
+        var peakA = [UInt8](repeating: 15, count: 32 * 32)
+        for gy in 20...28 {
+            for gx in 5...26 {
+                gridA[gy * 32 + gx] = 60
+                peakA[gy * 32 + gx] = 220
+            }
+        }
+        var gridB = gridA
+        var peakB = peakA
+        // Toggle only 2 bottom-center cells (gy == 28, gx == 15..16).
+        gridB[28 * 32 + 15] = 200
+        peakB[28 * 32 + 15] = 255
+        gridB[28 * 32 + 16] = 200
+        peakB[28 * 32 + 16] = 255
+
+        let sigDlgA = RBTranslationChangeDetector.Signature(grid: gridA, peakGrid: peakA, gridWidth: 32, gridHeight: 32)
+        let sigDlgB = RBTranslationChangeDetector.Signature(grid: gridB, peakGrid: peakB, gridWidth: 32, gridHeight: 32)
+        let dialogueROI = CGRect(x: 5.0 / 32.0, y: 20.0 / 32.0, width: 22.0 / 32.0, height: 9.0 / 32.0)
+        let change = RBTranslationChangeDetector.measureROIChange(
+            previous: sigDlgA,
+            current: sigDlgB,
+            normalizedBox: dialogueROI
+        )
+        XCTAssertTrue(
+            change.isIsolatedBottomIndicatorBlink,
+            "Isolated bottom-center prompt arrow blink inside large dialogue box must be recognized"
+        )
+    }
+
+    func testOCRCandidateScoringButtonPreservationAndTightLineNonScrambling() {
+        // 1. Multi-candidate selector rejects internal case noise ("StarART") & digit button confusion ("1 Button").
+        let startCandidates: [(text: String, confidence: Float)] = [
+            ("Press StarART Button", 0.78),
+            ("Press START Button", 0.72),
+        ]
+        XCTAssertEqual(RBTranslationVisionEngine.selectBestCandidateIndex(from: startCandidates), 1)
+
+        let buttonCandidates: [(text: String, confidence: Float)] = [
+            ("Press 1 Button", 0.76),
+            ("Press Y Button", 0.72),
+        ]
+        XCTAssertEqual(RBTranslationVisionEngine.selectBestCandidateIndex(from: buttonCandidates), 1)
+
+        XCTAssertTrue(RBTranslationVisionEngine.hasSuspiciousInternalCasing("StarART"))
+        XCTAssertTrue(RBTranslationVisionEngine.hasSuspiciousInternalCasing("nEt"))
+        XCTAssertFalse(RBTranslationVisionEngine.hasSuspiciousInternalCasing("START"))
+        XCTAssertFalse(RBTranslationVisionEngine.hasSuspiciousInternalCasing("ActRaiser"))
+
+        // 2. Inline single-letter controller buttons ("Y", "B") with narrow boxes survive and rejoin cleanly,
+        //    AND tightly stacked 6-line dialogue boxes with slight edge overlap NEVER scramble word order!
+        let full = CGRect(x: 0, y: 0, width: 1, height: 1)
+        let tightSixLineDialogue: [RBRecognizedLine] = [
+            RBRecognizedLine(text: "Press", confidence: 0.90, screenNormalizedBox: CGRect(x: 0.18, y: 0.660, width: 0.14, height: 0.044), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "Y", confidence: 0.85, screenNormalizedBox: CGRect(x: 0.355, y: 0.662, width: 0.008, height: 0.042), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "Button", confidence: 0.90, screenNormalizedBox: CGRect(x: 0.398, y: 0.660, width: 0.16, height: 0.044), screenIndex: 0, screenOutputRect: full),
+            // Next line slightly overlaps bottom of row 1 (y = 0.694 < 0.704) — horizontal-disjoint sort must NOT mix rows!
+            RBRecognizedLine(text: "to cancel any letter", confidence: 0.88, screenNormalizedBox: CGRect(x: 0.18, y: 0.694, width: 0.52, height: 0.036), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "entry.", confidence: 0.88, screenNormalizedBox: CGRect(x: 0.18, y: 0.724, width: 0.16, height: 0.036), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "Press START Button", confidence: 0.90, screenNormalizedBox: CGRect(x: 0.18, y: 0.752, width: 0.50, height: 0.044), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "once you have created", confidence: 0.88, screenNormalizedBox: CGRect(x: 0.18, y: 0.788, width: 0.58, height: 0.036), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "your name.", confidence: 0.88, screenNormalizedBox: CGRect(x: 0.18, y: 0.818, width: 0.28, height: 0.036), screenIndex: 0, screenOutputRect: full),
+        ]
+        let blocks = RBTranslationTextGrouper.group(lines: tightSixLineDialogue)
+        XCTAssertEqual(blocks.count, 1)
+        XCTAssertEqual(
+            blocks[0].text,
+            "Press Y Button to cancel any letter entry.\nPress START Button once you have created your name."
+        )
+
+        // 3. Localized contrast-enhanced ROI crop produces an aspect-boosted grayscale CGImage for Pass 2 OCR.
+        let dialogueImg = renderSyntheticDialogueImage(lines: ["Press START Button", "record the progress"])
+        let crop = RBTranslationVisionEngine.makeContrastEnhancedROICrop(
+            from: .cgImage(dialogueImg),
+            normalizedBufferROI: CGRect(x: 0.05, y: 0.28, width: 0.85, height: 0.36),
+            verticallyFlipped: false
+        )
+        XCTAssertNotNil(crop)
+        if let crop {
+            XCTAssertGreaterThanOrEqual(crop.height, 150)
+            let ocr = RBTranslationVisionEngine().recognize(
+                cgImage: crop,
+                screens: [.fullScreen],
+                preferredSourceLanguage: "en",
+                useFastRecognition: false,
+                targetLanguage: "fr",
+                installedSourceLanguages: ["en"]
+            )
+            let recognized = ocr.lines.map(\.text).joined(separator: " ").lowercased()
+            XCTAssertTrue(recognized.contains("start") && recognized.contains("progress"), "Enhanced crop OCR got: \(recognized)")
+        }
+    }
+
+    @MainActor
+    func testDialogueStabilityLockBlackTransitionHUDZeroReTranslationAndOverlayHarmonization() async throws {
+        let full = CGRect(x: 0, y: 0, width: 1, height: 1)
+
+        // 1. Quality-gated stabilizer refuses to overwrite a validated clean Tanzra dialogue with
+        //    corrupted OCR garbage even when similarity drops below 0.78.
+        var stabilizer = RBTranslationStabilizer(graceMissingPasses: 1)
+        let cleanTanzra = RBTranslatedTextBlock(
+            stableID: "d0",
+            sourceText: "This all came about because of a demon they call Tanzra, the one who sealed your power.",
+            translatedText: "Tout cela est arrivé à cause d'un démon qu'ils appellent Tanzra, celui qui a scellé votre pouvoir.",
+            targetLanguage: "fr",
+            isRightToLeft: false,
+            overlayNormalizedBox: CGRect(x: 0.16, y: 0.68, width: 0.68, height: 0.22),
+            screenIndex: 0,
+            screenOutputRect: full,
+            lineCount: 4,
+            fromCache: false,
+            confidence: 0.90,
+            qualityScore: 0.92
+        )
+        let p1 = stabilizer.update(with: [cleanTanzra])
+        XCTAssertEqual(p1.count, 1)
+
+        let corruptedPass = RBTranslatedTextBlock(
+            stableID: "d0",
+            sourceText: "Hein ost le scrensch demon call Tanzra sealed power",
+            translatedText: "Hein ost le scrensch démon Tanzra pouvoir",
+            targetLanguage: "fr",
+            isRightToLeft: false,
+            overlayNormalizedBox: CGRect(x: 0.16, y: 0.68, width: 0.68, height: 0.22),
+            screenIndex: 0,
+            screenOutputRect: full,
+            lineCount: 4,
+            fromCache: false,
+            confidence: 0.58,
+            qualityScore: 0.44
+        )
+        let p2 = stabilizer.update(with: [corruptedPass])
+        XCTAssertEqual(p2.count, 1)
+        XCTAssertEqual(p2[0].translatedText, cleanTanzra.translatedText, "Low-quality OCR must never overwrite a validated dialogue")
+        XCTAssertEqual(stabilizer.lastStableTranslationChanges, 0)
+
+        // 2. End-to-end scene flow: Dialogue -> Black transition -> HUD-only gameplay must clear old dialogue,
+        //    never resurrect it, never translate HUD counters, and log privacy-safe numeric diagnostics.
+        let logURL = makeTempURL("diag_metrics.log")
+        let metrics = RBTranslationMetricsJournal(engineId: "libretro", logURL: logURL)
+        let mockTranslator = MockGameTranslator(prefix: "[FR] ")
+        let cache = RBTranslationCache(useDiskPersistence: false)
+        var settings = RBTranslationSettings.defaultSettings
+        settings.enabled = true
+        settings.sourceLanguage = "en"
+        settings.targetLanguage = "fr"
+        metrics.updateMode(enabled: true, continuousMode: true, cadenceMs: 450, offlineReady: true)
+
+        let worker = RBTranslationPipelineWorker(
+            settings: settings,
+            translator: mockTranslator,
+            cache: cache,
+            metrics: metrics
+        )
+
+        let dialogueFrame = renderSyntheticDialogueImage(lines: ["May luck be with you!"])
+        let res1 = await worker.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: dialogueFrame, screens: [.fullScreen], capturedAtUptime: 1.0, forceRefresh: true)
+        )
+        XCTAssertEqual(res1?.count, 1)
+        XCTAssertEqual(mockTranslator.batchCalls, 1)
+
+        // Black transition frame clears overlay immediately.
+        let blackFrame = renderSyntheticDialogueImage(lines: [])
+        let resBlack = await worker.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: blackFrame, screens: [.fullScreen], capturedAtUptime: 1.5, forceRefresh: false)
+        )
+        XCTAssertEqual(resBlack?.count, 0, "Black transition must clear previous dialogue immediately")
+
+        // Action stage frame containing ONLY top HUD counters ("TIME 299", "SCORE 0", "PLAYER"):
+        // must emit 0 blocks, 0 new translator calls, and NEVER resurrect old dialogue!
+        let hudOnlySize = CGSize(width: 640, height: 360)
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = 1.0
+        fmt.opaque = true
+        let hudOnlyImg = UIGraphicsImageRenderer(size: hudOnlySize, format: fmt).image { ctx in
+            UIColor(red: 0.12, green: 0.20, blue: 0.35, alpha: 1.0).setFill()
+            ctx.fill(CGRect(origin: .zero, size: hudOnlySize))
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: UIFont.monospacedSystemFont(ofSize: 20, weight: .bold),
+                .foregroundColor: UIColor.white,
+            ]
+            ("[ACT] x03 TIME 299 SCORE 0" as NSString).draw(at: CGPoint(x: 24, y: 10), withAttributes: attrs)
+            ("PLAYER" as NSString).draw(at: CGPoint(x: 24, y: 34), withAttributes: attrs)
+        }.cgImage!
+        let resHUD = await worker.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: hudOnlyImg, screens: [.fullScreen], capturedAtUptime: 2.0, forceRefresh: false)
+        )
+        XCTAssertTrue(resHUD?.isEmpty ?? true, "HUD-only action frame must stay empty, got: \(resHUD?.map(\.translatedText) ?? [])")
+        XCTAssertEqual(mockTranslator.batchCalls, 1, "HUD-only action frame must trigger zero translation calls")
+
+        metrics.flushNow(reason: "seg7_test")
+        let logged = try String(contentsOf: logURL, encoding: .utf8)
+        XCTAssertTrue(logged.contains("rej_hud="))
+        XCTAssertTrue(logged.contains("rej_lowq="))
+        XCTAssertTrue(logged.contains("merged="))
+        XCTAssertTrue(logged.contains("menu_sep="))
+        XCTAssertTrue(logged.contains("locked="))
+        XCTAssertTrue(logged.contains("roi_passes="))
+        XCTAssertTrue(logged.contains("retries="))
+        XCTAssertTrue(logged.contains("stable_drift="))
+        XCTAssertFalse(logged.contains("May luck"), "Metrics journal must remain strictly private")
+
+        // 3. Overlay view harmonizes sibling menu group fonts and preserves non-overlapping bounds.
+        let overlay = RBTranslationOverlayView(frame: CGRect(x: 0, y: 0, width: 844, height: 390))
+        let menuBlocks: [RBTranslatedTextBlock] = [
+            RBTranslatedTextBlock(
+                stableID: "m0", sourceText: "Story mode", translatedText: "Mode histoire",
+                targetLanguage: "fr", isRightToLeft: false,
+                overlayNormalizedBox: CGRect(x: 0.38, y: 0.52, width: 0.24, height: 0.06),
+                screenIndex: 0, screenOutputRect: full, lineCount: 1, fromCache: false,
+                textAlignment: .center, menuGroupID: "s0_vmenu_0"
+            ),
+            RBTranslatedTextBlock(
+                stableID: "m1", sourceText: "Continue", translatedText: "Continuer",
+                targetLanguage: "fr", isRightToLeft: false,
+                overlayNormalizedBox: CGRect(x: 0.40, y: 0.60, width: 0.20, height: 0.06),
+                screenIndex: 0, screenOutputRect: full, lineCount: 1, fromCache: false,
+                textAlignment: .center, menuGroupID: "s0_vmenu_0"
+            ),
+            RBTranslatedTextBlock(
+                stableID: "m2", sourceText: "Action mode", translatedText: "Mode action",
+                targetLanguage: "fr", isRightToLeft: false,
+                overlayNormalizedBox: CGRect(x: 0.37, y: 0.68, width: 0.26, height: 0.06),
+                screenIndex: 0, screenOutputRect: full, lineCount: 1, fromCache: false,
+                textAlignment: .center, menuGroupID: "s0_vmenu_0"
+            ),
+        ]
+        overlay.update(blocks: menuBlocks, settings: settings)
+        overlay.layoutIfNeeded()
+        let frames = RBTranslationOverlayView.computeOverlayFrames(for: menuBlocks, in: overlay.bounds)
+        XCTAssertEqual(frames.count, 3)
+        XCTAssertLessThan(frames[0].maxY, frames[1].minY)
+        XCTAssertLessThan(frames[1].maxY, frames[2].minY)
+    }
 }

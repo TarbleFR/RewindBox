@@ -16,6 +16,8 @@ public struct RBTranslationStabilizer: Sendable {
     public let minIoUToMatch: CGFloat
     public let jitterBlendFactor: CGFloat
     public let snapDeltaThreshold: CGFloat
+    /// Number of translation changes on a high-similarity stable source during the most recent `update`.
+    public private(set) var lastStableTranslationChanges: Int = 0
 
     private var tracked: [TrackedEntry] = []
     private var nextSequenceID: UInt64 = 1
@@ -34,6 +36,7 @@ public struct RBTranslationStabilizer: Sendable {
 
     public mutating func reset() {
         tracked.removeAll(keepingCapacity: false)
+        lastStableTranslationChanges = 0
     }
 
     public mutating func update(
@@ -41,6 +44,7 @@ public struct RBTranslationStabilizer: Sendable {
         clearImmediatelyOnEmpty: Bool = false,
         forceReplace: Bool = false
     ) -> [RBTranslatedTextBlock] {
+        lastStableTranslationChanges = 0
         if incoming.isEmpty && clearImmediatelyOnEmpty {
             tracked.removeAll(keepingCapacity: false)
             return []
@@ -58,16 +62,34 @@ public struct RBTranslationStabilizer: Sendable {
                 let sameText = (prevNorm == candNorm)
                 let similarity = sameText ? 1.0 : Self.textSimilarity(prevNorm, candNorm)
 
-                // Anti-noise hysteresis: when OCR produces a slight noisy glitch of the same dialogue
-                // (e.g. "call" -> "ca 11", "This" -> "Rhis"), preserve the existing cleaner translation
-                // instead of flickering/degrading the box unless the new read is longer or higher confidence.
+                // Quality-gated stability lock:
+                // 1. Identical source text ALWAYS keeps the already-validated translation (zero churn).
+                // 2. On high-similarity OCR jitter (e.g. punctuation drift or single-char noise on the
+                //    same static dialogue), keep the existing translation unless the new reading is
+                //    strictly more complete OR meaningfully higher quality/confidence.
+                // 3. Even when heavy OCR corruption drops similarity into [0.38, 0.78), NEVER let a
+                //    low-quality corrupted pass overwrite a clean previously validated dialogue!
                 let keepPreviousText: Bool
-                if !forceReplace && !sameText && similarity >= 0.78 {
+                if sameText && !forceReplace {
+                    keepPreviousText = true
+                } else if !forceReplace && !sameText && similarity >= 0.65 {
                     let candidateMoreComplete = candNorm.count >= prevNorm.count + 4
-                    let candidateCleaner = candidate.confidence > previous.confidence + 0.08
-                    keepPreviousText = !candidateMoreComplete && !candidateCleaner
+                        && candidate.qualityScore + 0.06 >= previous.qualityScore
+                    let candidateStrictlyBetter = candidate.qualityScore > previous.qualityScore + 0.06
+                        || candidate.confidence > previous.confidence + 0.08
+                    keepPreviousText = !candidateMoreComplete && !candidateStrictlyBetter
+                } else if !forceReplace && !sameText && similarity >= 0.35
+                    && previous.qualityScore >= 0.75 && candidate.qualityScore < 0.60
+                {
+                    keepPreviousText = true
                 } else {
                     keepPreviousText = false
+                }
+
+                if !keepPreviousText && similarity >= 0.78
+                    && normalizedComparison(previous.translatedText) != normalizedComparison(candidate.translatedText)
+                {
+                    lastStableTranslationChanges += 1
                 }
 
                 let effectiveSource = keepPreviousText ? previous.sourceText : candidate.sourceText
@@ -75,9 +97,13 @@ public struct RBTranslationStabilizer: Sendable {
                 let effectiveConfidence = keepPreviousText
                     ? max(previous.confidence, candidate.confidence)
                     : candidate.confidence
+                let effectiveQuality = keepPreviousText
+                    ? max(previous.qualityScore, candidate.qualityScore)
+                    : candidate.qualityScore
                 let effectiveLineCount = keepPreviousText ? previous.lineCount : candidate.lineCount
                 let effectiveFromCache = keepPreviousText ? previous.fromCache : candidate.fromCache
                 let effectiveAlignment = keepPreviousText ? previous.textAlignment : candidate.textAlignment
+                let effectiveMenuGroup = candidate.menuGroupID ?? previous.menuGroupID
                 let smoothedBox = (sameText || keepPreviousText)
                     ? smoothRect(from: previous.overlayNormalizedBox, to: candidate.overlayNormalizedBox)
                     : candidate.overlayNormalizedBox
@@ -98,7 +124,9 @@ public struct RBTranslationStabilizer: Sendable {
                     fromCache: effectiveFromCache,
                     confidence: effectiveConfidence,
                     sourceNormalizedBox: smoothedSourceBox,
-                    textAlignment: effectiveAlignment
+                    textAlignment: effectiveAlignment,
+                    qualityScore: effectiveQuality,
+                    menuGroupID: effectiveMenuGroup
                 )
                 nextTracked.append(TrackedEntry(block: merged, missingPasses: 0))
             } else {
@@ -117,7 +145,9 @@ public struct RBTranslationStabilizer: Sendable {
                     fromCache: candidate.fromCache,
                     confidence: candidate.confidence,
                     sourceNormalizedBox: candidate.sourceNormalizedBox,
-                    textAlignment: candidate.textAlignment
+                    textAlignment: candidate.textAlignment,
+                    qualityScore: candidate.qualityScore,
+                    menuGroupID: candidate.menuGroupID
                 )
                 nextTracked.append(TrackedEntry(block: fresh, missingPasses: 0))
             }
@@ -191,23 +221,28 @@ public struct RBTranslationStabilizer: Sendable {
                 }
                 return ba.minY < bb.minY
             }
-            var rows: [(unionBox: CGRect, items: [TrackedEntry])] = []
+            var rows: [(anchorBox: CGRect, items: [TrackedEntry])] = []
             rows.reserveCapacity(byY.count)
             for entry in byY {
                 let eb = entry.block.overlayNormalizedBox
                 if let lastIdx = rows.indices.last {
-                    let rb = rows[lastIdx].unionBox
-                    let minH = min(rb.height, eb.height)
-                    let maxH = max(rb.height, eb.height)
-                    let overlapY = min(rb.maxY, eb.maxY) - max(rb.minY, eb.minY)
-                    let sameBaseline = overlapY >= minH * 0.25 && abs(rb.maxY - eb.maxY) <= maxH * 0.30
-                    if minH > 0, (overlapY >= minH * 0.45 || sameBaseline) {
+                    let anchor = rows[lastIdx].anchorBox
+                    let minH = min(anchor.height, eb.height)
+                    let maxH = max(anchor.height, eb.height)
+                    let overlapY = min(anchor.maxY, eb.maxY) - max(anchor.minY, eb.minY)
+                    let sameBaseline = overlapY >= minH * 0.28 && abs(anchor.maxY - eb.maxY) <= maxH * 0.25
+                    let overlapsHorizontally = rows[lastIdx].items.contains { existing in
+                        let ob = existing.block.overlayNormalizedBox
+                        let ox = min(ob.maxX, eb.maxX) - max(ob.minX, eb.minX)
+                        let minW = min(ob.width, eb.width)
+                        return minW > 0 && ox > minW * 0.20
+                    }
+                    if minH > 0, (overlapY >= minH * 0.50 || sameBaseline), !overlapsHorizontally {
                         rows[lastIdx].items.append(entry)
-                        rows[lastIdx].unionBox = rb.union(eb)
                         continue
                     }
                 }
-                rows.append((unionBox: eb, items: [entry]))
+                rows.append((anchorBox: eb, items: [entry]))
             }
             for row in rows {
                 let sortedRow = row.items.sorted { a, b in

@@ -186,6 +186,7 @@ public final class RBTranslationAppleEngine: ObservableObject, RBTextTranslating
     private var streamContinuation: AsyncStream<WorkCommand>.Continuation?
     private var activeStream: AsyncStream<WorkCommand>?
     private var inFlightTasks: [String: Task<[String: String], any Error>] = [:]
+    private var confirmedInstalledPairs: Set<String> = []
     private let batchTimeout: Duration
     private let prepareTimeout: Duration
 
@@ -386,6 +387,7 @@ public final class RBTranslationAppleEngine: ObservableObject, RBTextTranslating
         streamContinuation = nil
         activeStream = nil
         activeSession = nil
+        confirmedInstalledPairs.removeAll()
     }
 
     private func executeBatch(
@@ -401,17 +403,20 @@ public final class RBTranslationAppleEngine: ObservableObject, RBTextTranslating
             throw RBTranslationEngineError.unsupportedLanguagePair
         }
 
-        let availability = await checkAvailability(
-            sourceLanguage: concreteSource,
-            targetLanguage: targetLanguage
-        )
-        switch availability {
-        case .installed:
-            break
-        case .supported:
-            throw RBTranslationEngineError.modelNotInstalled(source: concreteSource, target: targetLanguage)
-        case .unsupported, .unknown:
-            throw RBTranslationEngineError.unsupportedLanguagePair
+        let pairKey = "\(concreteSource)->\(targetLanguage)"
+        if !confirmedInstalledPairs.contains(pairKey) {
+            let availability = await checkAvailability(
+                sourceLanguage: concreteSource,
+                targetLanguage: targetLanguage
+            )
+            switch availability {
+            case .installed:
+                confirmedInstalledPairs.insert(pairKey)
+            case .supported:
+                throw RBTranslationEngineError.modelNotInstalled(source: concreteSource, target: targetLanguage)
+            case .unsupported, .unknown:
+                throw RBTranslationEngineError.unsupportedLanguagePair
+            }
         }
 
         ensureHostAttached()

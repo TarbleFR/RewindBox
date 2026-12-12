@@ -21,6 +21,14 @@ public final class RBTranslationMetricsJournal: @unchecked Sendable {
     private var endToEndSamplesMs: [Double] = []
     private var cacheHits: Int = 0
     private var cacheMisses: Int = 0
+    private var regionsRejectedHUD: Int = 0
+    private var regionsRejectedLowQuality: Int = 0
+    private var regionsMerged: Int = 0
+    private var menuItemsSeparated: Int = 0
+    private var regionsLocked: Int = 0
+    private var localizedROIPasses: Int = 0
+    private var uncertainRetries: Int = 0
+    private var stableSourceTranslationChanges: Int = 0
     private var lastCadenceMs: Int = 450
     private var lastEnabled: Bool = false
     private var lastContinuous: Bool = true
@@ -72,6 +80,28 @@ public final class RBTranslationMetricsJournal: @unchecked Sendable {
         }
     }
 
+    public func recordRegionDiagnostics(
+        rejectedHUD: Int = 0,
+        rejectedLowQuality: Int = 0,
+        merged: Int = 0,
+        menuSeparated: Int = 0,
+        locked: Int = 0,
+        localizedROI: Int = 0,
+        uncertainRetry: Int = 0,
+        stableTranslationChanges: Int = 0
+    ) {
+        lock.withLock {
+            regionsRejectedHUD += max(0, rejectedHUD)
+            regionsRejectedLowQuality += max(0, rejectedLowQuality)
+            regionsMerged += max(0, merged)
+            menuItemsSeparated += max(0, menuSeparated)
+            regionsLocked += max(0, locked)
+            localizedROIPasses += max(0, localizedROI)
+            uncertainRetries += max(0, uncertainRetry)
+            stableSourceTranslationChanges += max(0, stableTranslationChanges)
+        }
+    }
+
     public func recordPipelinePass(
         ocrMs: Double,
         translationMs: Double?,
@@ -119,7 +149,15 @@ public final class RBTranslationMetricsJournal: @unchecked Sendable {
                 cacheHitRatePercent: hitRate,
                 thermalState: thermal,
                 residentMemoryMB: rssMB,
-                offlineReady: lastOfflineReady
+                offlineReady: lastOfflineReady,
+                regionsRejectedHUD: regionsRejectedHUD,
+                regionsRejectedLowQuality: regionsRejectedLowQuality,
+                regionsMerged: regionsMerged,
+                menuItemsSeparated: menuItemsSeparated,
+                regionsLocked: regionsLocked,
+                localizedROIPasses: localizedROIPasses,
+                uncertainRetries: uncertainRetries,
+                stableSourceTranslationChanges: stableSourceTranslationChanges
             )
         }
     }
@@ -139,7 +177,7 @@ public final class RBTranslationMetricsJournal: @unchecked Sendable {
         let timestamp = ISO8601DateFormatter().string(from: Date())
         let safeReason = sanitizeIdentifier(reason)
         return String(
-            format: "%@ event=rewind_translation_%@ engine=%@ enabled=%d mode=%@ cadence_ms=%d evaluated=%d skipped=%d dropped=%d ocr_passes=%d ocr_p50_ms=%.1f ocr_p95_ms=%.1f tr_batches=%d tr_p50_ms=%.1f tr_p95_ms=%.1f e2e_p50_ms=%.1f e2e_p95_ms=%.1f cache_hits=%d cache_misses=%d cache_hit_pct=%.1f thermal=%@ rss_mb=%.1f offline_ready=%d\n",
+            format: "%@ event=rewind_translation_%@ engine=%@ enabled=%d mode=%@ cadence_ms=%d evaluated=%d skipped=%d dropped=%d ocr_passes=%d ocr_p50_ms=%.1f ocr_p95_ms=%.1f tr_batches=%d tr_p50_ms=%.1f tr_p95_ms=%.1f e2e_p50_ms=%.1f e2e_p95_ms=%.1f cache_hits=%d cache_misses=%d cache_hit_pct=%.1f rej_hud=%d rej_lowq=%d merged=%d menu_sep=%d locked=%d roi_passes=%d retries=%d stable_drift=%d thermal=%@ rss_mb=%.1f offline_ready=%d\n",
             timestamp,
             safeReason,
             snap.engineId,
@@ -160,6 +198,14 @@ public final class RBTranslationMetricsJournal: @unchecked Sendable {
             snap.cacheHits,
             snap.cacheMisses,
             snap.cacheHitRatePercent,
+            snap.regionsRejectedHUD,
+            snap.regionsRejectedLowQuality,
+            snap.regionsMerged,
+            snap.menuItemsSeparated,
+            snap.regionsLocked,
+            snap.localizedROIPasses,
+            snap.uncertainRetries,
+            snap.stableSourceTranslationChanges,
             snap.thermalState,
             snap.residentMemoryMB,
             snap.offlineReady ? 1 : 0

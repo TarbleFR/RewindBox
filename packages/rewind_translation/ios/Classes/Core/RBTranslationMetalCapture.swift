@@ -99,7 +99,7 @@ private struct RBTranslationShaderUniforms {
     var srcTexW: Float
     var srcTexH: Float
     var flipped: UInt32
-    var sharpUpscale: UInt32
+    var bicubicUpscale: UInt32
 }
 
 /// Non-blocking Apple UMA Metal texture capture pipeline writing directly into a reusable
@@ -131,8 +131,19 @@ public final class RBTranslationMetalCapture: @unchecked Sendable {
         float2 cropSize;
         float2 srcTexSize;
         uint flipped;
-        uint sharpUpscale;
+        uint bicubicUpscale;
     };
+
+    inline float4 rb_catmull_rom(float f) {
+        float f2 = f * f;
+        float f3 = f2 * f;
+        return float4(
+            -0.5 * f + f2 - 0.5 * f3,
+            1.0 - 2.5 * f2 + 1.5 * f3,
+            0.5 * f + 2.0 * f2 - 1.5 * f3,
+            -0.5 * f2 + 0.5 * f3
+        );
+    }
 
     vertex RBTranslationVertexOut rb_translation_vs(uint vid [[vertex_id]]) {
         float2 pos[3] = { float2(-1.0, -1.0), float2(3.0, -1.0), float2(-1.0, 3.0) };
@@ -155,17 +166,33 @@ public final class RBTranslationMetalCapture: @unchecked Sendable {
             ? (u.cropOrigin.y + (1.0 - st.y) * u.cropSize.y)
             : (u.cropOrigin.y + st.y * u.cropSize.y);
         float2 uv = float2(uCoord, vCoord);
-        if (u.sharpUpscale != 0u && u.srcTexSize.x > 0.0 && u.srcTexSize.y > 0.0) {
-            // Sharp-bilinear upscale: preserves crisp 1px retro bitmap strokes without bilinear gray smear
-            // or harsh nearest-neighbor diagonal staircasing on non-integer scale factors.
-            float2 texel = uv * u.srcTexSize - 0.5;
-            float2 base = floor(texel);
-            float2 fracPart = texel - base;
-            float2 sharpFrac = clamp((fracPart - 0.5) * 3.0 + 0.5, 0.0, 1.0);
-            float2 halfTexel = 0.5 / u.srcTexSize;
+        if (u.bicubicUpscale != 0u && u.srcTexSize.x > 4.0 && u.srcTexSize.y > 4.0) {
+            // Smooth Catmull-Rom bicubic upscale: converts jagged 8x8 / 16x8 retro bitmap glyphs into
+            // continuous antialiased curves optimal for Apple Vision neural OCR without staircase noise.
+            float2 invSize = 1.0 / u.srcTexSize;
+            float2 halfTexel = 0.5 * invSize;
             float2 minUV = u.cropOrigin + halfTexel;
             float2 maxUV = max(minUV, u.cropOrigin + u.cropSize - halfTexel);
-            uv = clamp((base + sharpFrac + 0.5) / u.srcTexSize, minUV, maxUV);
+
+            float2 texel = uv * u.srcTexSize - 0.5;
+            float2 base = floor(texel);
+            float2 f = texel - base;
+            float4 wx = rb_catmull_rom(f.x);
+            float4 wy = rb_catmull_rom(f.y);
+
+            half3 accum = half3(0.0);
+            for (int j = -1; j <= 2; ++j) {
+                float wyj = wy[j + 1];
+                float sampleV = clamp((base.y + float(j) + 0.5) * invSize.y, minUV.y, maxUV.y);
+                half3 rowColor = half3(0.0);
+                for (int i = -1; i <= 2; ++i) {
+                    float wxi = wx[i + 1];
+                    float sampleU = clamp((base.x + float(i) + 0.5) * invSize.x, minUV.x, maxUV.x);
+                    rowColor += src.sample(samp, float2(sampleU, sampleV)).rgb * half(wxi);
+                }
+                accum += rowColor * half(wyj);
+            }
+            return half4(clamp(accum, half3(0.0), half3(1.0)), half(1.0));
         }
         half4 color = src.sample(samp, uv);
         return half4(color.rgb, half(1.0));
@@ -480,7 +507,7 @@ public final class RBTranslationMetalCapture: @unchecked Sendable {
         encoder.setRenderPipelineState(prepared.pipeline)
         encoder.setFragmentTexture(texture, index: 0)
         encoder.setFragmentSamplerState(prepared.sampler, index: 0)
-        let useSharpUpscale = (dstW > effW || dstH > effH)
+        let useBicubicUpscale = (dstW > effW || dstH > effH)
         var uniforms = RBTranslationShaderUniforms(
             cropOriginX: Float(cropRect.origin.x),
             cropOriginY: Float(cropRect.origin.y),
@@ -489,7 +516,7 @@ public final class RBTranslationMetalCapture: @unchecked Sendable {
             srcTexW: Float(srcW),
             srcTexH: Float(srcH),
             flipped: verticallyFlipped ? 1 : 0,
-            sharpUpscale: useSharpUpscale ? 1 : 0
+            bicubicUpscale: useBicubicUpscale ? 1 : 0
         )
         encoder.setFragmentBytes(&uniforms, length: MemoryLayout<RBTranslationShaderUniforms>.stride, index: 0)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
