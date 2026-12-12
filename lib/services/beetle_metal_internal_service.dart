@@ -1017,8 +1017,8 @@ abstract final class BeetleMetalInternalService {
         'skinsDir': skinsDir.path,
         'frontendDir': frontendDir.path,
         'gameKey': gameKey,
-        'gameTitle': game.title.trim().isNotEmpty
-            ? game.title.trim()
+        'gameTitle': game.name.trim().isNotEmpty
+            ? game.name.trim()
             : p.basenameWithoutExtension(romPath),
         'uiLocale': locale.toLanguageTag(),
         'cacheDir': cacheDir.path,
