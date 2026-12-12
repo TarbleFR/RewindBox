@@ -46,6 +46,7 @@ GUEST_ENTRY_POINTS = ('s2a_rb_guest_prepare_graphics', 's2a_rb_guest_prepare_gpu
                       's2a_rb_guest_stop', 's2a_rb_guest_fatal',
                       # patch 0010: the host resumes the game Quit parked (S2ArmEngineBridgePlugin.m resumeParkedGame)
                       's2a_rb_guest_parked', 's2a_rb_guest_view_controller', 's2a_rb_guest_resume',
+                      's2a_rb_guest_stage_title',  # patch 0404, optional on the host side
                       # patch 0078: the in-game menu changes the frame-rate limit during play (S2ArmEngineBridgePlugin.m applyLiveSetting)
                       's2a_rb_guest_set_fps_limit',
                       # patch 0171: optional host benchmark UI, no guest ABI struct change

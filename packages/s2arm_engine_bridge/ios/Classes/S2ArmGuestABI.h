@@ -56,6 +56,9 @@ typedef int (*s2a_rb_guest_fg_status_fn)(char *out, size_t cap);
 #define S2A_RB_GUEST_STOP "s2a_rb_guest_stop"
 #define S2A_RB_GUEST_PARKED "s2a_rb_guest_parked"
 #define S2A_RB_GUEST_VIEW_CONTROLLER "s2a_rb_guest_view_controller"
+// Optional extension. The configuration struct and legacy entry points are unchanged.
+typedef int (*s2a_rb_stage_title_fn)(const s2a_rb_guest_config *, char *, size_t);
+#define S2A_RB_GUEST_STAGE_TITLE "s2a_rb_guest_stage_title"
 #define S2A_RB_GUEST_RESUME "s2a_rb_guest_resume"
 #define S2A_RB_GUEST_SET_FPS_LIMIT "s2a_rb_guest_set_fps_limit"   // patch 0078: absent in engines before it
 #define S2A_RB_GUEST_BENCHMARK "s2a_rb_guest_benchmark"           // patch 0171: status/start/end/invalidate

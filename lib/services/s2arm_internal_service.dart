@@ -1148,14 +1148,15 @@ abstract final class S2ArmInternalService {
         LoggerService.instance.w('S2Arm launch: refused before preparing, the Switch 1 engine (MeloNX) is loaded in this process');
         return const S2ArmLaunchOutcome.failure('switch1EngineLoaded');
       }
-      // One Switch 2 game per process, except the game the player quit: the engine parked it and it resumes (patch 0010).
+      // Older engines only resume the parked game. Never mix a retry with a change of title.
       final parked = (now['parkedGameId'] ?? '').toString().toUpperCase();
       final retry = (now['retryGameId'] ?? '').toString().toUpperCase();
       if (flag(now['engineLoaded']) && parked.isEmpty && retry.isEmpty) return const S2ArmLaunchOutcome.failure('engineRestartRequired');
       final detected = await detectExport(exportFolder);
       if (detected['success'] != true) return S2ArmLaunchOutcome.failure((detected['code'] ?? 'notExportFolder').toString());
       final detectedGid = (detected['gid'] ?? '').toString().toUpperCase();
-      if (flag(now['engineLoaded']) && detectedGid != parked && detectedGid != retry) {
+      final canSwitch = parked.isNotEmpty && retry.isEmpty && detectedGid.isNotEmpty && flag(now['canSwitchTitle']);
+      if (flag(now['engineLoaded']) && detectedGid != parked && detectedGid != retry && !canSwitch) {
         return const S2ArmLaunchOutcome.failure('engineRestartRequired');
       }
       final detectedFolder = (detected['exportDir'] ?? exportFolder).toString();
