@@ -1,0 +1,345 @@
+{
+  "total_count": 17,
+  "artifacts": [
+    {
+      "id": 16590603339,
+      "node_id": "MDg6QXJ0aWZhY3QxNjU5MDYwMzMzOQ==",
+      "name": "RewindBox-Build917-8073032a480af98bc082ac7ddc020257cfe492dc-attempt1-cold-recovery-part00",
+      "size_in_bytes": 85207790,
+      "url": "https://api.github.com/repos/TarbleFR/RewindBox/actions/artifacts/16590603339",
+      "archive_download_url": "https://api.github.com/repos/TarbleFR/RewindBox/actions/artifacts/16590603339/zip",
+      "expired": false,
+      "digest": "sha256:e58e9e939b83eac94d84a695ff4b773aedc3effd8bdd92b079ab72cad7d92bfe",
+      "created_at": "2026-12-12T01:40:59Z",
+      "updated_at": "2026-12-12T01:40:59Z",
+      "expires_at": "2026-12-26T01:40:56Z",
+      "workflow_run": {
+        "id": 48911904654,
+        "repository_id": 1329032710,
+        "head_repository_id": 1329032710,
+        "head_branch": "Claude",
+        "head_sha": "8073032a480af98bc082ac7ddc020257cfe492dc"
+      }
+    },
+    {
+      "id": 16590583651,
+      "node_id": "MDg6QXJ0aWZhY3QxNjU5MDU4MzY1MQ==",
+      "name": "RewindBox-Build917-8073032a480af98bc082ac7ddc020257cfe492dc-attempt1-cold-part02",
+      "size_in_bytes": 85225582,
+      "url": "https://api.github.com/repos/TarbleFR/RewindBox/actions/artifacts/16590583651",
+      "archive_download_url": "https://api.github.com/repos/TarbleFR/RewindBox/actions/artifacts/16590583651/zip",
+      "expired": false,
+      "digest": "sha256:3280425cd814cf7680d9ba2f0dac2fc917f3909093f9104c40dd805da0038fb8",
+      "created_at": "2026-12-12T01:42:22Z",
+      "updated_at": "2026-12-12T01:42:22Z",
+      "expires_at": "2026-12-26T01:42:20Z",
+      "workflow_run": {
+        "id": 48911904654,
+        "repository_id": 1329032710,
+        "head_repository_id": 1329032710,
+        "head_branch": "Claude",
+        "head_sha": "8073032a480af98bc082ac7ddc020257cfe492dc"
+      }
+    },
+    {
+      "id": 16590508997,
+      "node_id": "MDg6QXJ0aWZhY3QxNjU5MDUwODk5Nw==",
+      "name": "RewindBox-Build917-8073032a480af98bc082ac7ddc020257cfe492dc-attempt1-cold-diagnostics",
+      "size_in_bytes": 8780297,
+      "url": "https://api.github.com/repos/TarbleFR/RewindBox/actions/artifacts/16590508997",
+      "archive_download_url": "https://api.github.com/repos/TarbleFR/RewindBox/actions/artifacts/16590508997/zip",
+      "expired": false,
+      "digest": "sha256:bff2d77e8c276e32a057f819e740932778f6fd0bfc2a5a511d64120dd9e0b514",
+      "created_at": "2026-12-12T01:42:26Z",
+      "updated_at": "2026-12-12T01:42:26Z",
+      "expires_at": "2026-12-26T01:42:24Z",
+      "workflow_run": {
+        "id": 48911904654,
+        "repository_id": 1329032710,
+        "head_repository_id": 1329032710,
+        "head_branch": "Claude",
+        "head_sha": "8073032a480af98bc082ac7ddc020257cfe492dc"
+      }
+    },
+    {
+      "id": 16590499021,
+      "node_id": "MDg6QXJ0aWZhY3QxNjU5MDQ5OTAyMQ==",
+      "name": "RewindBox-Build917-8073032a480af98bc082ac7ddc020257cfe492dc-attempt1-cold-part01",
+      "size_in_bytes": 85225582,
+      "url": "https://api.github.com/repos/TarbleFR/RewindBox/actions/artifacts/16590499021",
+      "archive_download_url": "https://api.github.com/repos/TarbleFR/RewindBox/actions/artifacts/16590499021/zip",
+      "expired": false,
+      "digest": "sha256:d6c59288e0a8ab4bb5b4b240a7cd0d42aef244334c3fb34d0f3ddfb794a425d9",
+      "created_at": "2026-12-12T01:42:20Z",
+      "updated_at": "2026-12-12T01:42:20Z",
+      "expires_at": "2026-12-26T01:42:18Z",
+      "workflow_run": {
+        "id": 48911904654,
+        "repository_id": 1329032710,
+        "head_repository_id": 1329032710,
+        "head_branch": "Claude",
+        "head_sha": "8073032a480af98bc082ac7ddc020257cfe492dc"
+      }
+    },
+    {
+      "id": 16590473712,
+      "node_id": "MDg6QXJ0aWZhY3QxNjU5MDQ3MzcxMg==",
+      "name": "RewindBox-Build917-8073032a480af98bc082ac7ddc020257cfe492dc-attempt1-cold-recovery-part02",
+      "size_in_bytes": 85207790,
+      "url": "https://api.github.com/repos/TarbleFR/RewindBox/actions/artifacts/16590473712",
+      "archive_download_url": "https://api.github.com/repos/TarbleFR/RewindBox/actions/artifacts/16590473712/zip",
+      "expired": false,
+      "digest": "sha256:c8a348a8aac6eba818fbd6022f3e9919142790a4794f3cebbae02433c18bf67a",
+      "created_at": "2026-12-12T01:41:03Z",
+      "updated_at": "2026-12-12T01:41:03Z",
+      "expires_at": "2026-12-26T01:41:01Z",
+      "workflow_run": {
+        "id": 48911904654,
+        "repository_id": 1329032710,
+        "head_repository_id": 1329032710,
+        "head_branch": "Claude",
+        "head_sha": "8073032a480af98bc082ac7ddc020257cfe492dc"
+      }
+    },
+    {
+      "id": 16590318334,
+      "node_id": "MDg6QXJ0aWZhY3QxNjU5MDMxODMzNA==",
+      "name": "RewindBox-Build917-8073032a480af98bc082ac7ddc020257cfe492dc-attempt1-cold-part00",
+      "size_in_bytes": 85225582,
+      "url": "https://api.github.com/repos/TarbleFR/RewindBox/actions/artifacts/16590318334",
+      "archive_download_url": "https://api.github.com/repos/TarbleFR/RewindBox/actions/artifacts/16590318334/zip",
+      "expired": false,
+      "digest": "sha256:30255cb8cedd93380c31c1b7324d42507b307d7ffce08126a6d970f2fe9146c1",
+      "created_at": "2026-12-12T01:42:18Z",
+      "updated_at": "2026-12-12T01:42:18Z",
+      "expires_at": "2026-12-26T01:42:16Z",
+      "workflow_run": {
+        "id": 48911904654,
+        "repository_id": 1329032710,
+        "head_repository_id": 1329032710,
+        "head_branch": "Claude",
+        "head_sha": "8073032a480af98bc082ac7ddc020257cfe492dc"
+      }
+    },
+    {
+      "id": 16590033710,
+      "node_id": "MDg6QXJ0aWZhY3QxNjU5MDAzMzcxMA==",
+      "name": "RewindBox-Build917-8073032a480af98bc082ac7ddc020257cfe492dc-attempt1-cold-part03",
+      "size_in_bytes": 85225582,
+      "url": "https://api.github.com/repos/TarbleFR/RewindBox/actions/artifacts/16590033710",
+      "archive_download_url": "https://api.github.com/repos/TarbleFR/RewindBox/actions/artifacts/16590033710/zip",
+      "expired": false,
+      "digest": "sha256:f936fc273b383cf68ad7fdf0bad914a5fc7c7f9d347f7a3622039de9b3468d24",
+      "created_at": "2026-12-12T01:42:24Z",
+      "updated_at": "2026-12-12T01:42:24Z",
+      "expires_at": "2026-12-26T01:42:22Z",
+      "workflow_run": {
+        "id": 48911904654,
+        "repository_id": 1329032710,
+        "head_repository_id": 1329032710,
+        "head_branch": "Claude",
+        "head_sha": "8073032a480af98bc082ac7ddc020257cfe492dc"
+      }
+    },
+    {
+      "id": 16589728966,
+      "node_id": "MDg6QXJ0aWZhY3QxNjU4OTcyODk2Ng==",
+      "name": "RewindBox-Build917-8073032a480af98bc082ac7ddc020257cfe492dc-attempt1-cold",
+      "size_in_bytes": 340894621,
+      "url": "https://api.github.com/repos/TarbleFR/RewindBox/actions/artifacts/16589728966",
+      "archive_download_url": "https://api.github.com/repos/TarbleFR/RewindBox/actions/artifacts/16589728966/zip",
+      "expired": false,
+      "digest": "sha256:78d96550721432e55aa07941f7907f8d225c171c99ffb933e7af8c79136fe989",
+      "created_at": "2026-12-12T01:42:15Z",
+      "updated_at": "2026-12-12T01:42:15Z",
+      "expires_at": "2026-12-26T01:42:09Z",
+      "workflow_run": {
+        "id": 48911904654,
+        "repository_id": 1329032710,
+        "head_repository_id": 1329032710,
+        "head_branch": "Claude",
+        "head_sha": "8073032a480af98bc082ac7ddc020257cfe492dc"
+      }
+    },
+    {
+      "id": 16589703646,
+      "node_id": "MDg6QXJ0aWZhY3QxNjU4OTcwMzY0Ng==",
+      "name": "RewindBox-Build917-8073032a480af98bc082ac7ddc020257cfe492dc-attempt1-cold-recovery-part01",
+      "size_in_bytes": 85207790,
+      "url": "https://api.github.com/repos/TarbleFR/RewindBox/actions/artifacts/16589703646",
+      "archive_download_url": "https://api.github.com/repos/TarbleFR/RewindBox/actions/artifacts/16589703646/zip",
+      "expired": false,
+      "digest": "sha256:f65a996ddd48567387f87145976fcfe64a03473ae032e4187a377abfebabb1ef",
+      "created_at": "2026-12-12T01:41:01Z",
+      "updated_at": "2026-12-12T01:41:01Z",
+      "expires_at": "2026-12-26T01:40:58Z",
+      "workflow_run": {
+        "id": 48911904654,
+        "repository_id": 1329032710,
+        "head_repository_id": 1329032710,
+        "head_branch": "Claude",
+        "head_sha": "8073032a480af98bc082ac7ddc020257cfe492dc"
+      }
+    },
+    {
+      "id": 16589633749,
+      "node_id": "MDg6QXJ0aWZhY3QxNjU4OTYzMzc0OQ==",
+      "name": "RewindBox-Build917-8073032a480af98bc082ac7ddc020257cfe492dc-attempt1-cold-recovery-part03",
+      "size_in_bytes": 85207790,
+      "url": "https://api.github.com/repos/TarbleFR/RewindBox/actions/artifacts/16589633749",
+      "archive_download_url": "https://api.github.com/repos/TarbleFR/RewindBox/actions/artifacts/16589633749/zip",
+      "expired": false,
+      "digest": "sha256:134d89143d51a35cab8325e07829230afc1b08066226bcb2b7637abc9256eb18",
+      "created_at": "2026-12-12T01:41:05Z",
+      "updated_at": "2026-12-12T01:41:05Z",
+      "expires_at": "2026-12-26T01:41:03Z",
+      "workflow_run": {
+        "id": 48911904654,
+        "repository_id": 1329032710,
+        "head_repository_id": 1329032710,
+        "head_branch": "Claude",
+        "head_sha": "8073032a480af98bc082ac7ddc020257cfe492dc"
+      }
+    },
+    {
+      "id": 16589335201,
+      "node_id": "MDg6QXJ0aWZhY3QxNjU4OTMzNTIwMQ==",
+      "name": "RewindBox-Build917-8073032a480af98bc082ac7ddc020257cfe492dc-attempt1-component-armsx2",
+      "size_in_bytes": 16542800,
+      "url": "https://api.github.com/repos/TarbleFR/RewindBox/actions/artifacts/16589335201",
+      "archive_download_url": "https://api.github.com/repos/TarbleFR/RewindBox/actions/artifacts/16589335201/zip",
+      "expired": false,
+      "digest": "sha256:a3318f6dd3593e051f353732c12c231dcf2acc68cbdcb60573a84a1e4fbf21dc",
+      "created_at": "2026-12-12T01:22:33Z",
+      "updated_at": "2026-12-12T01:22:33Z",
+      "expires_at": "2027-03-12T01:18:24Z",
+      "workflow_run": {
+        "id": 48911904654,
+        "repository_id": 1329032710,
+        "head_repository_id": 1329032710,
+        "head_branch": "Claude",
+        "head_sha": "8073032a480af98bc082ac7ddc020257cfe492dc"
+      }
+    },
+    {
+      "id": 16589320286,
+      "node_id": "MDg6QXJ0aWZhY3QxNjU4OTMyMDI4Ng==",
+      "name": "RewindBox-Build917-8073032a480af98bc082ac7ddc020257cfe492dc-attempt1-component-libretro",
+      "size_in_bytes": 56641333,
+      "url": "https://api.github.com/repos/TarbleFR/RewindBox/actions/artifacts/16589320286",
+      "archive_download_url": "https://api.github.com/repos/TarbleFR/RewindBox/actions/artifacts/16589320286/zip",
+      "expired": false,
+      "digest": "sha256:a20b9a9d33ba87dec444e102046ca84edf7cd0b206a1763fa560b1b7c5ce3463",
+      "created_at": "2026-12-12T01:22:35Z",
+      "updated_at": "2026-12-12T01:22:35Z",
+      "expires_at": "2027-03-12T01:18:24Z",
+      "workflow_run": {
+        "id": 48911904654,
+        "repository_id": 1329032710,
+        "head_repository_id": 1329032710,
+        "head_branch": "Claude",
+        "head_sha": "8073032a480af98bc082ac7ddc020257cfe492dc"
+      }
+    },
+    {
+      "id": 16589305222,
+      "node_id": "MDg6QXJ0aWZhY3QxNjU4OTMwNTIyMg==",
+      "name": "RewindBox-Build917-8073032a480af98bc082ac7ddc020257cfe492dc-attempt1-component-melonx-dependencies",
+      "size_in_bytes": 49179302,
+      "url": "https://api.github.com/repos/TarbleFR/RewindBox/actions/artifacts/16589305222",
+      "archive_download_url": "https://api.github.com/repos/TarbleFR/RewindBox/actions/artifacts/16589305222/zip",
+      "expired": false,
+      "digest": "sha256:9ebf2185c9709ff3e8a54eca10279540c6bced1f518e89e1eb039ac6e305edf8",
+      "created_at": "2026-12-12T01:22:38Z",
+      "updated_at": "2026-12-12T01:22:38Z",
+      "expires_at": "2027-03-12T01:18:24Z",
+      "workflow_run": {
+        "id": 48911904654,
+        "repository_id": 1329032710,
+        "head_repository_id": 1329032710,
+        "head_branch": "Claude",
+        "head_sha": "8073032a480af98bc082ac7ddc020257cfe492dc"
+      }
+    },
+    {
+      "id": 16589265279,
+      "node_id": "MDg6QXJ0aWZhY3QxNjU4OTI2NTI3OQ==",
+      "name": "RewindBox-Build917-8073032a480af98bc082ac7ddc020257cfe492dc-attempt1-component-rpcs3-core",
+      "size_in_bytes": 30681241,
+      "url": "https://api.github.com/repos/TarbleFR/RewindBox/actions/artifacts/16589265279",
+      "archive_download_url": "https://api.github.com/repos/TarbleFR/RewindBox/actions/artifacts/16589265279/zip",
+      "expired": false,
+      "digest": "sha256:945d205c40737da23d55a108a2594ded0ea894cb04c2c0aa5d330ea854a55ca1",
+      "created_at": "2026-12-12T01:22:28Z",
+      "updated_at": "2026-12-12T01:22:28Z",
+      "expires_at": "2027-03-12T01:18:24Z",
+      "workflow_run": {
+        "id": 48911904654,
+        "repository_id": 1329032710,
+        "head_repository_id": 1329032710,
+        "head_branch": "Claude",
+        "head_sha": "8073032a480af98bc082ac7ddc020257cfe492dc"
+      }
+    },
+    {
+      "id": 16588144434,
+      "node_id": "MDg6QXJ0aWZhY3QxNjU4ODE0NDQzNA==",
+      "name": "RewindBox-Build917-8073032a480af98bc082ac7ddc020257cfe492dc-attempt1-component-dolphin",
+      "size_in_bytes": 11104397,
+      "url": "https://api.github.com/repos/TarbleFR/RewindBox/actions/artifacts/16588144434",
+      "archive_download_url": "https://api.github.com/repos/TarbleFR/RewindBox/actions/artifacts/16588144434/zip",
+      "expired": false,
+      "digest": "sha256:ef522e46d6d0b909258eccace120226902eb6c7235c1725f8aacd43cc4340026",
+      "created_at": "2026-12-12T01:22:32Z",
+      "updated_at": "2026-12-12T01:22:32Z",
+      "expires_at": "2027-03-12T01:18:24Z",
+      "workflow_run": {
+        "id": 48911904654,
+        "repository_id": 1329032710,
+        "head_repository_id": 1329032710,
+        "head_branch": "Claude",
+        "head_sha": "8073032a480af98bc082ac7ddc020257cfe492dc"
+      }
+    },
+    {
+      "id": 16588019411,
+      "node_id": "MDg6QXJ0aWZhY3QxNjU4ODAxOTQxMQ==",
+      "name": "RewindBox-Build917-8073032a480af98bc082ac7ddc020257cfe492dc-attempt1-component-melonx-core",
+      "size_in_bytes": 102647967,
+      "url": "https://api.github.com/repos/TarbleFR/RewindBox/actions/artifacts/16588019411",
+      "archive_download_url": "https://api.github.com/repos/TarbleFR/RewindBox/actions/artifacts/16588019411/zip",
+      "expired": false,
+      "digest": "sha256:88042aaa034b97d464e418f3237ac8f3e66f8158cebf8e1d19c4dabdbaf845a6",
+      "created_at": "2026-12-12T01:22:30Z",
+      "updated_at": "2026-12-12T01:22:30Z",
+      "expires_at": "2027-03-12T01:18:24Z",
+      "workflow_run": {
+        "id": 48911904654,
+        "repository_id": 1329032710,
+        "head_repository_id": 1329032710,
+        "head_branch": "Claude",
+        "head_sha": "8073032a480af98bc082ac7ddc020257cfe492dc"
+      }
+    },
+    {
+      "id": 16587464732,
+      "node_id": "MDg6QXJ0aWZhY3QxNjU4NzQ2NDczMg==",
+      "name": "RewindBox-Build917-8073032a480af98bc082ac7ddc020257cfe492dc-attempt1-contract",
+      "size_in_bytes": 6357,
+      "url": "https://api.github.com/repos/TarbleFR/RewindBox/actions/artifacts/16587464732",
+      "archive_download_url": "https://api.github.com/repos/TarbleFR/RewindBox/actions/artifacts/16587464732/zip",
+      "expired": false,
+      "digest": "sha256:331ba887f73f83fdf81c7d3ce4f43e095c8e8e508b5758d41fa3cc274582a314",
+      "created_at": "2026-12-12T01:20:47Z",
+      "updated_at": "2026-12-12T01:20:47Z",
+      "expires_at": "2026-12-26T01:20:45Z",
+      "workflow_run": {
+        "id": 48911904654,
+        "repository_id": 1329032710,
+        "head_repository_id": 1329032710,
+        "head_branch": "Claude",
+        "head_sha": "8073032a480af98bc082ac7ddc020257cfe492dc"
+      }
+    }
+  ]
+}
