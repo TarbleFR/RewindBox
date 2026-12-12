@@ -160,6 +160,8 @@ class RewindTranslationContractTest(unittest.TestCase):
     def test_privacy_safe_metrics_journal(self):
         journal = (CLASSES / 'Core/RBTranslationMetricsJournal.swift').read_text(encoding='utf-8')
         self.assertIn('rewind_translation_live.log', journal)
+        for key in ('rej_hud=', 'rej_lowq=', 'merged=', 'menu_sep=', 'locked=', 'roi_passes=', 'retries=', 'stable_drift='):
+            self.assertIn(key, journal)
         for forbidden in ('sourceText', 'translatedText', 'recognizedText', 'cgImage', 'pixelBuffer'):
             self.assertNotIn(forbidden, journal)
 

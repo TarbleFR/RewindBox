@@ -41,7 +41,7 @@ public struct RBTranslationSettings: Codable, Sendable, Equatable {
         targetLanguage: "fr",
         continuousMode: true,
         displayStyle: .overlay,
-        backdropOpacity: 0.78,
+        backdropOpacity: 0.88,
         textScale: 1.0,
         showQuickTranslateButton: true
     )
@@ -52,7 +52,7 @@ public struct RBTranslationSettings: Codable, Sendable, Equatable {
         targetLanguage: String = "fr",
         continuousMode: Bool = true,
         displayStyle: RBTranslationDisplayStyle = .overlay,
-        backdropOpacity: Double = 0.78,
+        backdropOpacity: Double = 0.88,
         textScale: Double = 1.0,
         showQuickTranslateButton: Bool = true
     ) {
@@ -265,6 +265,10 @@ public struct RBGroupedTextBlock: Sendable, Equatable {
     public let lineCount: Int
     public let segments: [RBStructuredTextSegment]
     public let textAlignment: RBTranslationTextAlignment
+    /// Combined OCR quality & orthographic cleanliness score in `[0.0, 1.0]`.
+    public let qualityScore: Double
+    /// Shared identifier linking aligned sibling items of the same vertical/horizontal menu list.
+    public let menuGroupID: String?
 
     public init(
         id: String,
@@ -277,7 +281,9 @@ public struct RBGroupedTextBlock: Sendable, Equatable {
         lineCount: Int,
         sourceNormalizedBox: CGRect? = nil,
         segments: [RBStructuredTextSegment]? = nil,
-        textAlignment: RBTranslationTextAlignment = .leading
+        textAlignment: RBTranslationTextAlignment = .leading,
+        qualityScore: Double? = nil,
+        menuGroupID: String? = nil
     ) {
         self.id = id
         self.text = text
@@ -294,6 +300,8 @@ public struct RBGroupedTextBlock: Sendable, Equatable {
             self.segments = [RBStructuredTextSegment(text: text)]
         }
         self.textAlignment = textAlignment
+        self.qualityScore = min(max(qualityScore ?? Double(averageConfidence), 0.0), 1.0)
+        self.menuGroupID = menuGroupID
     }
 }
 
@@ -315,6 +323,10 @@ public struct RBTranslatedTextBlock: Sendable, Equatable {
     public let fromCache: Bool
     public let confidence: Float
     public let textAlignment: RBTranslationTextAlignment
+    /// Combined OCR quality & orthographic cleanliness score in `[0.0, 1.0]`.
+    public let qualityScore: Double
+    /// Shared identifier linking aligned sibling items of the same vertical/horizontal menu list.
+    public let menuGroupID: String?
 
     public init(
         stableID: String,
@@ -329,7 +341,9 @@ public struct RBTranslatedTextBlock: Sendable, Equatable {
         fromCache: Bool,
         confidence: Float = 1.0,
         sourceNormalizedBox: CGRect? = nil,
-        textAlignment: RBTranslationTextAlignment = .leading
+        textAlignment: RBTranslationTextAlignment = .leading,
+        qualityScore: Double? = nil,
+        menuGroupID: String? = nil
     ) {
         self.stableID = stableID
         self.sourceText = sourceText
@@ -344,6 +358,8 @@ public struct RBTranslatedTextBlock: Sendable, Equatable {
         self.fromCache = fromCache
         self.confidence = confidence
         self.textAlignment = textAlignment
+        self.qualityScore = min(max(qualityScore ?? Double(confidence), 0.0), 1.0)
+        self.menuGroupID = menuGroupID
     }
 }
 
@@ -370,6 +386,14 @@ public struct RBTranslationMetricsSnapshot: Sendable, Equatable {
     public let thermalState: String
     public let residentMemoryMB: Double
     public let offlineReady: Bool
+    public let regionsRejectedHUD: Int
+    public let regionsRejectedLowQuality: Int
+    public let regionsMerged: Int
+    public let menuItemsSeparated: Int
+    public let regionsLocked: Int
+    public let localizedROIPasses: Int
+    public let uncertainRetries: Int
+    public let stableSourceTranslationChanges: Int
 
     public init(
         engineId: String,
@@ -392,7 +416,15 @@ public struct RBTranslationMetricsSnapshot: Sendable, Equatable {
         cacheHitRatePercent: Double,
         thermalState: String,
         residentMemoryMB: Double,
-        offlineReady: Bool
+        offlineReady: Bool,
+        regionsRejectedHUD: Int = 0,
+        regionsRejectedLowQuality: Int = 0,
+        regionsMerged: Int = 0,
+        menuItemsSeparated: Int = 0,
+        regionsLocked: Int = 0,
+        localizedROIPasses: Int = 0,
+        uncertainRetries: Int = 0,
+        stableSourceTranslationChanges: Int = 0
     ) {
         self.engineId = engineId
         self.enabled = enabled
@@ -415,5 +447,13 @@ public struct RBTranslationMetricsSnapshot: Sendable, Equatable {
         self.thermalState = thermalState
         self.residentMemoryMB = residentMemoryMB
         self.offlineReady = offlineReady
+        self.regionsRejectedHUD = regionsRejectedHUD
+        self.regionsRejectedLowQuality = regionsRejectedLowQuality
+        self.regionsMerged = regionsMerged
+        self.menuItemsSeparated = menuItemsSeparated
+        self.regionsLocked = regionsLocked
+        self.localizedROIPasses = localizedROIPasses
+        self.uncertainRetries = uncertainRetries
+        self.stableSourceTranslationChanges = stableSourceTranslationChanges
     }
 }

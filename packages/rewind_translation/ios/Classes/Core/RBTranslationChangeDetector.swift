@@ -50,6 +50,23 @@ public struct RBTranslationChangeDetector: Sendable {
         public let maxCellDiff: UInt8
         public let changedCells: Int
         public let sampleCount: Int
+        /// True when the only changed cells inside a large multi-line box sit strictly along its
+        /// bottom-center border (typical blinking `▼` RPG dialogue prompt indicator).
+        public let isIsolatedBottomIndicatorBlink: Bool
+
+        public init(
+            meanDiff: Double,
+            maxCellDiff: UInt8,
+            changedCells: Int,
+            sampleCount: Int,
+            isIsolatedBottomIndicatorBlink: Bool = false
+        ) {
+            self.meanDiff = meanDiff
+            self.maxCellDiff = maxCellDiff
+            self.changedCells = changedCells
+            self.sampleCount = sampleCount
+            self.isIsolatedBottomIndicatorBlink = isIsolatedBottomIndicatorBlink
+        }
     }
 
     public let gridWidth: Int
@@ -207,9 +224,15 @@ public struct RBTranslationChangeDetector: Sendable {
         var totalDiff = 0
         var maxDelta: UInt8 = 0
         var changedCells = 0
+        var interiorChangedCells = 0
         var samples = 0
+        let spanY = maxY - minY + 1
+        let spanX = maxX - minX + 1
+        let centerMinX = minX + max(0, spanX / 4)
+        let centerMaxX = maxX - max(0, spanX / 4)
         for gy in minY...maxY {
             let rowStart = gy * gw
+            let isBottomRow = (spanY >= 3 && gy == maxY)
             for gx in minX...maxX {
                 let idx = rowStart + gx
                 guard idx < count else { continue }
@@ -227,18 +250,77 @@ public struct RBTranslationChangeDetector: Sendable {
                 }
                 if delta >= Int(cellDeltaThreshold) {
                     changedCells += 1
+                    let isBottomCenterCell = isBottomRow && gx >= centerMinX && gx <= centerMaxX
+                    if !isBottomCenterCell {
+                        interiorChangedCells += 1
+                    }
                 }
                 samples += 1
             }
         }
 
         let mean = samples > 0 ? Double(totalDiff) / Double(samples) : 0.0
+        let bottomBlinkOnly = samples >= 12
+            && changedCells > 0
+            && changedCells <= 3
+            && interiorChangedCells == 0
         return ROIChange(
             meanDiff: mean,
             maxCellDiff: maxDelta,
             changedCells: changedCells,
-            sampleCount: samples
+            sampleCount: samples,
+            isIsolatedBottomIndicatorBlink: bottomBlinkOnly
         )
+    }
+
+    /// Computes the tight normalized bounding box `[0, 1] x [0, 1]` enclosing all cells that changed
+    /// between `previous` and `current` (using both mean luma and 3x3 peak luma so small crisp glyphs
+    /// and menu cursors are always included). Returns `nil` when no cells exceed the thresholds.
+    public static func changedBoundingBox(
+        previous: Signature,
+        current: Signature,
+        cellDeltaThreshold: UInt8 = 10,
+        peakDeltaThreshold: UInt8 = 44
+    ) -> CGRect? {
+        guard previous.gridWidth == current.gridWidth,
+              previous.gridHeight == current.gridHeight,
+              previous.grid.count == current.grid.count,
+              !current.grid.isEmpty
+        else {
+            return nil
+        }
+        let gw = current.gridWidth
+        let gh = current.gridHeight
+        let count = current.grid.count
+        let usePeaks = previous.peakGrid.count == count && current.peakGrid.count == count
+
+        var minGX = gw
+        var maxGX = -1
+        var minGY = gh
+        var maxGY = -1
+
+        for gy in 0..<gh {
+            let rowStart = gy * gw
+            for gx in 0..<gw {
+                let idx = rowStart + gx
+                let meanDelta = abs(Int(current.grid[idx]) - Int(previous.grid[idx]))
+                let peakDelta = usePeaks ? abs(Int(current.peakGrid[idx]) - Int(previous.peakGrid[idx])) : 0
+                if meanDelta >= Int(cellDeltaThreshold) || peakDelta >= Int(peakDeltaThreshold) {
+                    if gx < minGX { minGX = gx }
+                    if gx > maxGX { maxGX = gx }
+                    if gy < minGY { minGY = gy }
+                    if gy > maxGY { maxGY = gy }
+                }
+            }
+        }
+
+        guard maxGX >= minGX, maxGY >= minGY else { return nil }
+        let x = CGFloat(minGX) / CGFloat(gw)
+        let y = CGFloat(minGY) / CGFloat(gh)
+        let w = CGFloat(maxGX - minGX + 1) / CGFloat(gw)
+        let h = CGFloat(maxGY - minGY + 1) / CGFloat(gh)
+        return CGRect(x: x, y: y, width: w, height: h)
+            .intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
     }
 
     /// Returns true when pixels strictly inside `normalizedBox` changed meaningfully between two signatures.
@@ -278,18 +360,29 @@ public struct RBTranslationChangeDetector: Sendable {
         let count = min(previous.grid.count, current.grid.count)
         guard count > 0 else { return true }
 
+        let usePeaksGlobal = previous.peakGrid.count == count && current.peakGrid.count == count
         var totalDiff = 0
         var changedCells = 0
+        var peakChangedCells = 0
         for index in 0..<count {
             let delta = abs(Int(current.grid[index]) - Int(previous.grid[index]))
             totalDiff += delta
             if delta >= Int(localizedCellDeltaThreshold) {
                 changedCells += 1
             }
+            if usePeaksGlobal {
+                let peakDelta = abs(Int(current.peakGrid[index]) - Int(previous.peakGrid[index]))
+                if peakDelta >= 48 {
+                    peakChangedCells += 1
+                }
+            }
         }
 
         let meanFullDiff = Double(totalDiff) / Double(count)
-        if meanFullDiff >= fullFrameThreshold || changedCells >= minLocalizedChangedCells {
+        if meanFullDiff >= fullFrameThreshold
+            || changedCells >= minLocalizedChangedCells
+            || peakChangedCells >= 2
+        {
             return true
         }
 

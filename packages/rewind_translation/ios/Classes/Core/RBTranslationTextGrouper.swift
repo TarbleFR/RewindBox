@@ -363,6 +363,53 @@ public enum RBTranslationTextGrouper {
         return a == b
     }
 
+    /// Privacy-safe numeric diagnostics emitted by `groupDetailed(lines:options:)`.
+    public struct GroupingDiagnostics: Sendable, Equatable {
+        public var rejectedHUD: Int = 0
+        public var rejectedLowQuality: Int = 0
+        public var mergedCount: Int = 0
+        public var menuItemsSeparated: Int = 0
+
+        public init(
+            rejectedHUD: Int = 0,
+            rejectedLowQuality: Int = 0,
+            mergedCount: Int = 0,
+            menuItemsSeparated: Int = 0
+        ) {
+            self.rejectedHUD = rejectedHUD
+            self.rejectedLowQuality = rejectedLowQuality
+            self.mergedCount = mergedCount
+            self.menuItemsSeparated = menuItemsSeparated
+        }
+    }
+
+    private static let copyrightStubKeywords: Set<String> = [
+        "all", "copyright", "rights", "reserved", "licensed", "trademark", "registered",
+    ]
+
+    /// Detects fragmentary single/two-word ALL-CAPS legal/copyright stubs in the bottom title margin
+    /// (e.g. lone `"ALL"` -> `"Tous"` or lone `"COPYRIGHT"` -> `"Droit d'auteur"` when the rest of the
+    /// notice wasn't read), while keeping complete notices (`"ALL RIGHTS RESERVED"`, `"LICENSED BY NINTENDO"`).
+    public static func isFragmentaryCopyrightStub(_ raw: String, screenBox: CGRect) -> Bool {
+        guard screenBox.minY >= 0.72 else { return false }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 20 else { return false }
+        let tokens = trimmed.split(whereSeparator: \.isWhitespace).map {
+            String($0).trimmingCharacters(in: CharacterSet(charactersIn: ".,©®™()[]")).lowercased()
+        }.filter { !$0.isEmpty }
+        guard !tokens.isEmpty, tokens.count <= 2 else { return false }
+        if tokens.count == 1 {
+            return copyrightStubKeywords.contains(tokens[0])
+        }
+        // Two-token stubs like "ALL RIGHTS", "RIGHTS RESERVED", "COPYRIGHT 1992", "LICENSED BY".
+        let hasStubWord = tokens.contains { copyrightStubKeywords.contains($0) }
+        guard hasStubWord else { return false }
+        let secondIsYearOrConnector = tokens[1].allSatisfy(\.isNumber)
+            || tokens[1] == "by"
+            || copyrightStubKeywords.contains(tokens[1])
+        return secondIsYearOrConnector
+    }
+
     private static let hudKeywordTokens: Set<String> = [
         "score", "hiscore", "hi-score", "time", "timer", "player", "life", "lives",
         "hp", "mp", "sp", "ep", "ap", "gp", "cp", "tp", "xp", "exp", "lv", "lvl",
@@ -549,11 +596,20 @@ public enum RBTranslationTextGrouper {
             }
         }
 
-        // 5. Low-confidence non-prose noise in the top corner HUD band.
+        // 5. Low-confidence non-prose HUD noise in the top corner HUD band.
+        //    Only reject when the text actually carries HUD/noise characteristics (digits, symbols,
+        //    ALL-CAPS, or very low confidence < 0.45) so clean mixed-case top-right menu headers
+        //    ("To Move", "Fight", "Log", "Speed") are never dropped.
         if inTopHUDBand && overlayBox.maxY <= 0.14 && overlayBox.width <= 0.46
             && !hasCJK && trimmed.count <= 32 && averageConfidence < 0.62 && mixedCaseProseWords <= 1
         {
-            return true
+            let isCleanMixedCaseWord = digitCount == 0
+                && !trimmed.contains(where: { "[]|/:;=-_*#".contains($0) })
+                && trimmed.contains(where: \.isLowercase)
+                && averageConfidence >= 0.45
+            if !isCleanMixedCaseWord {
+                return true
+            }
         }
 
         return false
@@ -561,10 +617,17 @@ public enum RBTranslationTextGrouper {
 
     private static func isMultiplierOrPlayerBadge(_ token: String) -> Bool {
         let chars = Array(token)
-        guard chars.count >= 2 && chars.count <= 4 else { return false }
+        guard chars.count >= 2 && chars.count <= 5 else { return false }
         let first = chars[0]
-        if first == "x" || first == "X" || first == "×" {
+        if (first == "x" || first == "X" || first == "×"), chars.count <= 4 {
             return chars.dropFirst().allSatisfy(\.isNumber)
+        }
+        // Single sprite/heart glyph misread right before multiplier (e.g. "Vx03", "Ox03", "9x02").
+        if chars.count >= 3 && chars.count <= 4,
+           (chars[1] == "x" || chars[1] == "X" || chars[1] == "×"),
+           chars.dropFirst(2).allSatisfy(\.isNumber)
+        {
+            return true
         }
         let lower = token.lowercased()
         if lower == "1up" || lower == "2up" || lower == "3up"
@@ -690,22 +753,42 @@ public enum RBTranslationTextGrouper {
 
     /// Groups recognized lines per screen into ordered, strictly non-overlapping `RBGroupedTextBlock`s.
     public static func group(lines: [RBRecognizedLine], options: Options = .default) -> [RBGroupedTextBlock] {
+        groupDetailed(lines: lines, options: options).blocks
+    }
+
+    /// Groups recognized lines and returns privacy-safe numeric diagnostics (rejected HUD/low-quality
+    /// regions, merged clusters, and structurally separated menu entries).
+    public static func groupDetailed(
+        lines: [RBRecognizedLine],
+        options: Options = .default
+    ) -> (blocks: [RBGroupedTextBlock], diagnostics: GroupingDiagnostics) {
         let byScreenRaw = Dictionary(grouping: lines, by: \.screenIndex)
         var allBlocks: [RBGroupedTextBlock] = []
+        var diag = GroupingDiagnostics()
 
         for screenIndex in byScreenRaw.keys.sorted() {
             guard let rawScreenLines = byScreenRaw[screenIndex], !rawScreenLines.isEmpty else { continue }
             let screenOutputRect = rawScreenLines[0].screenOutputRect
             let screenSourceRect = rawScreenLines[0].screenSourceRect
 
-            // Step 0: sort raw lines using strict transitive visual-row ordering and detect virtual-keyboard
-            // regions on this screen BEFORE filtering so character-entry grids AND the player's typed name
-            // slot above them are cleanly excluded.
-            let rawFiltered = rawScreenLines.filter { line in
-                line.confidence >= options.minimumConfidence
-                    && line.screenNormalizedBox.width >= 0.010
-                    && line.screenNormalizedBox.height >= 0.008
-                    && !line.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            // Step 0: sort raw lines using strict horizontal-disjoint visual-row ordering.
+            // Allow narrow inline tokens (width >= 0.005) so single-letter button names ("B", "Y", "I")
+            // survive to be joined with adjacent words in Step 1.
+            var rawFiltered: [RBRecognizedLine] = []
+            rawFiltered.reserveCapacity(rawScreenLines.count)
+            for line in rawScreenLines {
+                let trimmed = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { continue }
+                if line.confidence < options.minimumConfidence {
+                    diag.rejectedLowQuality += 1
+                    continue
+                }
+                guard line.screenNormalizedBox.width >= 0.005,
+                      line.screenNormalizedBox.height >= 0.008
+                else {
+                    continue
+                }
+                rawFiltered.append(line)
             }
             let rawSorted = sortLinesInReadingOrder(rawFiltered)
             guard !rawSorted.isEmpty else { continue }
@@ -725,6 +808,7 @@ public enum RBTranslationTextGrouper {
                         screenOutputRect: screenOutputRect,
                         screenSourceRect: screenSourceRect
                     )
+                    diag.mergedCount += 1
                 } else {
                     mergedHorizontal.append(line)
                 }
@@ -743,47 +827,74 @@ public enum RBTranslationTextGrouper {
                 ? keyboardUnion.insetBy(dx: -0.06, dy: -0.025)
                 : CGRect.null
 
-            // Step 2: filter out virtual keyboard rows, stray fragments inside the detected keyboard grid
-            // (e.g. cursor-split "CD AB"), player-typed name slots above a keyboard, gameplay HUD strips,
-            // and OCR gibberish.
-            let meaningfulLines = mergedHorizontal.filter { line in
+            // Step 2: filter out virtual keyboard rows, stray fragments inside the detected keyboard grid,
+            // player-typed name slots above a keyboard, gameplay HUD strips (evaluated in console screen
+            // coordinates so portrait & DS/3DS layouts match landscape), fragmentary copyright stubs, and gibberish.
+            var meaningfulLines: [RBRecognizedLine] = []
+            meaningfulLines.reserveCapacity(mergedHorizontal.count)
+            for line in mergedHorizontal {
                 if isVirtualKeyboardText(line.text) {
-                    return false
+                    diag.rejectedHUD += 1
+                    continue
                 }
                 if hasVirtualKeyboard {
-                    if RBTranslationStabilizer.overlapRatio(line.screenNormalizedBox, expandedKeyboardZone) >= 0.35 {
-                        return false
-                    }
-                    if isNameEntryInputSlot(line, keyboardBox: keyboardUnion) {
-                        return false
+                    if RBTranslationStabilizer.overlapRatio(line.screenNormalizedBox, expandedKeyboardZone) >= 0.35
+                        || isNameEntryInputSlot(line, keyboardBox: keyboardUnion)
+                    {
+                        diag.rejectedHUD += 1
+                        continue
                     }
                 }
-                let lineOverlayBox = mapScreenBoxToOverlay(
-                    screenBox: line.screenNormalizedBox,
-                    screenOutputRect: screenOutputRect
-                )
                 if isGameplayHUD(
                     line.text,
-                    overlayBox: lineOverlayBox,
+                    overlayBox: line.screenNormalizedBox,
                     lineCount: 1,
                     averageConfidence: line.confidence
                 ) {
-                    return false
+                    diag.rejectedHUD += 1
+                    continue
                 }
-                return isMeaningfulGameText(line.text)
+                if isFragmentaryCopyrightStub(line.text, screenBox: line.screenNormalizedBox) {
+                    diag.rejectedHUD += 1
+                    continue
+                }
+                if !isMeaningfulGameText(line.text) {
+                    diag.rejectedLowQuality += 1
+                    continue
+                }
+                meaningfulLines.append(line)
             }
             guard !meaningfulLines.isEmpty else { continue }
 
+            // Step 2.5: Detect structured vertical and horizontal menu lists (aligned, regularly spaced
+            // short options such as "Story mode / Continue / Action mode", "Beginner / Normal / Expert",
+            // "Yes / No", or multi-column RPG command bars) BEFORE vertical clustering so menu options
+            // are NEVER fused together even when OCR miscases a leading letter or boxes touch slightly.
+            let menuMembership = detectDiscreteMenuLists(
+                in: meaningfulLines,
+                screenIndex: screenIndex
+            )
+            diag.menuItemsSeparated += menuMembership.count
+
             // Step 3: cluster vertically adjacent lines into dialogue paragraphs / descriptions
             // without merging discrete menu options, stat rows, separate columns, or leapfrogging lines.
-            var clusters: [[RBRecognizedLine]] = []
-            for line in meaningfulLines {
+            var clusters: [(lines: [RBRecognizedLine], menuGroupID: String?)] = []
+            for (lineIdx, line) in meaningfulLines.enumerated() {
+                if let menuGroupID = menuMembership[lineIdx] {
+                    clusters.append((lines: [line], menuGroupID: menuGroupID))
+                    continue
+                }
+
                 var matchedClusterIndex: Int?
                 var bestVerticalGap = CGFloat.greatestFiniteMagnitude
 
                 for idx in clusters.indices {
-                    guard let lastInCluster = clusters[idx].last else { continue }
-                    let clusterUnion = clusters[idx].reduce(lastInCluster.screenNormalizedBox) {
+                    // Never merge prose into a discrete menu option.
+                    if clusters[idx].menuGroupID != nil {
+                        continue
+                    }
+                    guard let lastInCluster = clusters[idx].lines.last else { continue }
+                    let clusterUnion = clusters[idx].lines.reduce(lastInCluster.screenNormalizedBox) {
                         $0.union($1.screenNormalizedBox)
                     }
                     guard shouldMergeVertically(
@@ -794,13 +905,11 @@ public enum RBTranslationTextGrouper {
                     ) else {
                         continue
                     }
-                    // Anti-interleaving guard: never leapfrog over another cluster's line sitting vertically
-                    // between `lastInCluster` and `line` in the same horizontal column.
                     if hasInterveningLine(
                         between: lastInCluster.screenNormalizedBox,
                         and: line.screenNormalizedBox,
                         excludingClusterIndex: idx,
-                        clusters: clusters
+                        clusters: clusters.map(\.lines)
                     ) {
                         continue
                     }
@@ -812,22 +921,27 @@ public enum RBTranslationTextGrouper {
                 }
 
                 if let matchedClusterIndex {
-                    clusters[matchedClusterIndex].append(line)
+                    clusters[matchedClusterIndex].lines.append(line)
+                    diag.mergedCount += 1
                 } else {
-                    clusters.append([line])
+                    clusters.append((lines: [line], menuGroupID: nil))
                 }
             }
 
-            // Step 3b: resolve any remaining bounding-box overlaps by unifying overlapping clusters
-            // and re-sorting all lines strictly in top-to-bottom reading order.
+            // Step 3b: resolve genuine overlapping clusters ONLY (never forcibly re-merging vertically
+            // stacked discrete menu options or structurally separated rows that merely touch at edges).
+            let beforeOverlapCount = clusters.count
             clusters = resolveOverlappingClusters(clusters)
+            if clusters.count < beforeOverlapCount {
+                diag.mergedCount += (beforeOverlapCount - clusters.count)
+            }
 
             // Step 4: materialize structured blocks preserving paragraph breaks, leading markers,
-            // horizontal alignment, and source-buffer ROI boxes.
+            // horizontal alignment, quality scores, menu group IDs, and source-buffer ROI boxes.
             var screenBlocks: [RBGroupedTextBlock] = []
-            for cluster in clusters {
+            for clusterEntry in clusters {
                 guard screenBlocks.count < options.maxBlocksPerScreen else { break }
-                let ordered = sortLinesInReadingOrder(cluster)
+                let ordered = sortLinesInReadingOrder(clusterEntry.lines)
                 guard let first = ordered.first else { continue }
                 var unionBox = first.screenNormalizedBox
                 var confSum = first.confidence
@@ -839,7 +953,12 @@ public enum RBTranslationTextGrouper {
                 let segments = buildSegments(from: ordered)
                 let text = segments.map { $0.leadingMarker + $0.text + $0.trailingSeparator }.joined()
                 guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
-                if isVirtualKeyboardText(text) || isLikelyOCRGibberish(text) {
+                if isVirtualKeyboardText(text) {
+                    diag.rejectedHUD += 1
+                    continue
+                }
+                if isLikelyOCRGibberish(text) {
+                    diag.rejectedLowQuality += 1
                     continue
                 }
                 let overlayBox = mapScreenBoxToOverlay(
@@ -854,11 +973,21 @@ public enum RBTranslationTextGrouper {
                     text: text,
                     lineCount: ordered.count,
                     averageConfidence: avgConf,
-                    overlayBox: overlayBox
+                    screenBox: unionBox,
+                    isMenuOption: clusterEntry.menuGroupID != nil
                 ) {
+                    if isGameplayHUD(text, overlayBox: unionBox, lineCount: ordered.count, averageConfidence: avgConf) {
+                        diag.rejectedHUD += 1
+                    } else {
+                        diag.rejectedLowQuality += 1
+                    }
                     continue
                 }
                 let alignment = inferTextAlignment(ordered: ordered, unionBox: unionBox)
+                let quality = RBTranslationVisionEngine.structuralOCRQualityScore(
+                    text: text,
+                    confidence: avgConf
+                )
                 let block = RBGroupedTextBlock(
                     id: "s\(screenIndex)_b\(screenBlocks.count)",
                     text: text,
@@ -870,14 +999,173 @@ public enum RBTranslationTextGrouper {
                     lineCount: ordered.count,
                     sourceNormalizedBox: sourceBox,
                     segments: segments,
-                    textAlignment: alignment
+                    textAlignment: alignment,
+                    qualityScore: quality,
+                    menuGroupID: clusterEntry.menuGroupID
                 )
                 screenBlocks.append(block)
             }
             allBlocks.append(contentsOf: screenBlocks)
         }
 
-        return allBlocks
+        return (allBlocks, diag)
+    }
+
+    /// Automatically detects discrete vertical and horizontal menu lists (aligned, regularly spaced
+    /// short labels, cursor-prefixed choices, or side-by-side command columns) and maps each member's
+    /// index in `lines` to a shared `menuGroupID`.
+    private static func detectDiscreteMenuLists(
+        in lines: [RBRecognizedLine],
+        screenIndex: Int
+    ) -> [Int: String] {
+        guard lines.count >= 2 else { return [:] }
+
+        func isMenuCandidate(_ line: RBRecognizedLine) -> Bool {
+            let trimmed = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, trimmed.count <= 26 else { return false }
+            let box = line.screenNormalizedBox
+            guard box.width <= 0.46 else { return false }
+            if endsWithSentenceTerminator(trimmed) { return false }
+            if trimmed.hasSuffix(",") || trimmed.hasSuffix(";") || trimmed.hasSuffix("-") { return false }
+            if isTabularStatLine(trimmed) { return false }
+            if let lastScalar = trimmed.unicodeScalars.last, cjkContinuationEndScalars.contains(lastScalar) {
+                return false
+            }
+            let body = extractLeadingMarker(trimmed)?.body ?? trimmed
+            let words = body.split(whereSeparator: \.isWhitespace)
+            guard words.count >= 1 && words.count <= 3 else { return false }
+            return true
+        }
+
+        var membership: [Int: String] = [:]
+        var nextGroup = 0
+
+        // 1. Vertical menu lists: find chains of 2+ vertically stacked aligned menu candidates.
+        var visitedVertical = Set<Int>()
+        for startIdx in lines.indices {
+            guard !visitedVertical.contains(startIdx), isMenuCandidate(lines[startIdx]) else { continue }
+            var chain: [Int] = [startIdx]
+            var currentIdx = startIdx
+
+            while true {
+                let curr = lines[currentIdx]
+                let cb = curr.screenNormalizedBox
+                var bestNext: Int?
+                var bestGap = CGFloat.greatestFiniteMagnitude
+
+                for candIdx in (currentIdx + 1)..<lines.count {
+                    guard !visitedVertical.contains(candIdx), isMenuCandidate(lines[candIdx]) else { continue }
+                    let cand = lines[candIdx]
+                    let nb = cand.screenNormalizedBox
+                    let minH = min(cb.height, nb.height)
+                    let maxH = max(cb.height, nb.height)
+                    guard minH > 0, (maxH / minH) <= 1.75 else { continue }
+
+                    let gap = nb.minY - cb.maxY
+                    // Stacked below (allowing up to 25% edge touch on padded retro glyphs, up to 2.2x line height gap).
+                    guard gap >= -minH * 0.25, gap <= max(maxH * 2.2, 0.09) else { continue }
+
+                    // Consistent alignment: centered together OR left-aligned together (ignoring leading cursor width).
+                    let centeredAligned = abs(cb.midX - nb.midX) <= 0.060
+                    let leftAligned = abs(cb.minX - nb.minX) <= 0.048
+                    let cursorShiftAligned = (extractLeadingMarker(curr.text) != nil || extractLeadingMarker(cand.text) != nil)
+                        && abs(cb.maxX - nb.maxX) <= 0.14
+                        && (min(cb.maxX, nb.maxX) - max(cb.minX, nb.minX)) > 0.02
+                    guard centeredAligned || leftAligned || cursorShiftAligned else { continue }
+
+                    // Must have similar vertical pitch if chain already has 2+ items.
+                    if chain.count >= 2 {
+                        let prevPitch = lines[chain[chain.count - 1]].screenNormalizedBox.midY
+                            - lines[chain[chain.count - 2]].screenNormalizedBox.midY
+                        let nextPitch = nb.midY - cb.midY
+                        if prevPitch > 0.01 && abs(nextPitch - prevPitch) > max(prevPitch * 0.55, 0.03) {
+                            continue
+                        }
+                    }
+
+                    if gap < bestGap {
+                        bestGap = gap
+                        bestNext = candIdx
+                    }
+                }
+
+                if let nextIdx = bestNext {
+                    chain.append(nextIdx)
+                    currentIdx = nextIdx
+                } else {
+                    break
+                }
+            }
+
+            guard chain.count >= 2 else { continue }
+
+            // Guard against misclassifying a 2-line left-aligned wrapped dialogue (e.g. ALL-CAPS 3-word
+            // "HERO AWAKENS NOW" / "SAVE THE KINGDOM" or prose with lowercase continuation inside a wide box).
+            let chainLines = chain.map { lines[$0] }
+            let allCapsChain = chainLines.allSatisfy { isAllCapsLatin($0.text) }
+            let screenCenteredChain = chainLines.allSatisfy { abs($0.screenNormalizedBox.midX - 0.5) <= 0.09 }
+            let hasMarker = chainLines.contains { extractLeadingMarker($0.text) != nil }
+            let maxWords = chainLines.map {
+                (extractLeadingMarker($0.text)?.body ?? $0.text).split(whereSeparator: \.isWhitespace).count
+            }.max() ?? 0
+            let hasLowercaseContinuation = chainLines.dropFirst().contains {
+                startsWithLowercaseContinuation($0.text)
+            }
+
+            if chain.count == 2 {
+                if allCapsChain && !screenCenteredChain && !hasMarker && maxWords >= 3 {
+                    continue
+                }
+                // A 2-line non-centered pair where line 2 starts lowercase is almost certainly wrapped prose
+                // ("You must" / "be above"), whereas a 3+ centered list ("Story mode" / "Continue" / "action mode")
+                // is unmistakably a menu even if OCR mis-cased one leading letter!
+                if hasLowercaseContinuation && !screenCenteredChain && !hasMarker {
+                    continue
+                }
+                if endsWithContinuationCue(chainLines[0].text) && !hasMarker {
+                    continue
+                }
+            } else {
+                // 3+ aligned stacked short items: verify they aren't a wrapped prose paragraph where
+                // multiple lines end with prose continuation cues or start lowercase.
+                let proseCueCount = chainLines.dropLast().filter { endsWithContinuationCue($0.text) }.count
+                let lowercaseStartCount = chainLines.dropFirst().filter { startsWithLowercaseContinuation($0.text) }.count
+                if !screenCenteredChain && !hasMarker && (proseCueCount >= 2 || lowercaseStartCount >= 2) {
+                    continue
+                }
+            }
+
+            let groupID = "s\(screenIndex)_vmenu_\(nextGroup)"
+            nextGroup += 1
+            for idx in chain {
+                visitedVertical.insert(idx)
+                membership[idx] = groupID
+            }
+        }
+
+        // 2. Horizontal menu bars: 2+ short options sitting on the exact same visual row with clear column separation.
+        for i in 0..<lines.count where membership[i] == nil && isMenuCandidate(lines[i]) {
+            let bi = lines[i].screenNormalizedBox
+            var rowGroup: [Int] = [i]
+            for j in (i + 1)..<lines.count where membership[j] == nil && isMenuCandidate(lines[j]) {
+                let bj = lines[j].screenNormalizedBox
+                let minH = min(bi.height, bj.height)
+                let overlapY = min(bi.maxY, bj.maxY) - max(bi.minY, bj.minY)
+                let gapX = max(bj.minX - bi.maxX, bi.minX - bj.maxX)
+                if minH > 0, overlapY >= minH * 0.55, gapX >= 0.06 {
+                    rowGroup.append(j)
+                }
+            }
+            if rowGroup.count >= 2 {
+                let groupID = "s\(screenIndex)_hmenu_\(nextGroup)"
+                nextGroup += 1
+                for idx in rowGroup {
+                    membership[idx] = groupID
+                }
+            }
+        }
+
+        return membership
     }
 
     private static func isNameEntryInputSlot(_ line: RBRecognizedLine, keyboardBox: CGRect) -> Bool {
@@ -911,9 +1199,10 @@ public enum RBTranslationTextGrouper {
         return false
     }
 
-    /// Strict transitive reading-order sort: sorts deterministically by vertical center, groups
-    /// fragments sharing a visual row (substantial vertical overlap or common baseline), and sorts
-    /// each row left-to-right so mixed-height lines can never invert word order.
+    /// Strict transitive reading-order sort: sorts deterministically by vertical center, groups ONLY
+    /// horizontally disjoint fragments sharing the same visual baseline/row (never chaining across
+    /// stacked dialogue lines!), and sorts each row left-to-right so tightly spaced retro dialogue lines
+    /// can NEVER invert word order.
     private static func sortLinesInReadingOrder(_ lines: [RBRecognizedLine]) -> [RBRecognizedLine] {
         guard lines.count > 1 else { return lines }
         let byY = lines.sorted { a, b in
@@ -928,23 +1217,33 @@ public enum RBTranslationTextGrouper {
             return ba.minY < bb.minY
         }
 
-        var rows: [(unionBox: CGRect, items: [RBRecognizedLine])] = []
+        var rows: [(anchorBox: CGRect, items: [RBRecognizedLine])] = []
         rows.reserveCapacity(byY.count)
         for line in byY {
             let lb = line.screenNormalizedBox
             if let lastIdx = rows.indices.last {
-                let rb = rows[lastIdx].unionBox
-                let minH = min(rb.height, lb.height)
-                let maxH = max(rb.height, lb.height)
-                let overlapY = min(rb.maxY, lb.maxY) - max(rb.minY, lb.minY)
-                let sameBaseline = overlapY >= minH * 0.25 && abs(rb.maxY - lb.maxY) <= maxH * 0.30
-                if minH > 0, (overlapY >= minH * 0.45 || sameBaseline) {
+                let anchor = rows[lastIdx].anchorBox
+                let minH = min(anchor.height, lb.height)
+                let maxH = max(anchor.height, lb.height)
+                let overlapY = min(anchor.maxY, lb.maxY) - max(anchor.minY, lb.minY)
+                let sameRowY = minH > 0 && (
+                    overlapY >= minH * 0.50
+                        || (overlapY >= minH * 0.28 && abs(anchor.maxY - lb.maxY) <= maxH * 0.25)
+                )
+                // Critical anti-scrambling invariant: two fragments that overlap horizontally sit on
+                // DIFFERENT stacked lines and MUST NEVER be placed into the same horizontal row!
+                let overlapsHorizontally = rows[lastIdx].items.contains { existing in
+                    let eb = existing.screenNormalizedBox
+                    let ox = min(eb.maxX, lb.maxX) - max(eb.minX, lb.minX)
+                    let minW = min(eb.width, lb.width)
+                    return minW > 0 && ox > minW * 0.20
+                }
+                if sameRowY && !overlapsHorizontally {
                     rows[lastIdx].items.append(line)
-                    rows[lastIdx].unionBox = rb.union(lb)
                     continue
                 }
             }
-            rows.append((unionBox: lb, items: [line]))
+            rows.append((anchorBox: lb, items: [line]))
         }
 
         var result: [RBRecognizedLine] = []
@@ -994,17 +1293,33 @@ public enum RBTranslationTextGrouper {
         return cluster.dropFirst().reduce(first.screenNormalizedBox) { $0.union($1.screenNormalizedBox) }
     }
 
-    private static func resolveOverlappingClusters(_ input: [[RBRecognizedLine]]) -> [[RBRecognizedLine]] {
+    private static func resolveOverlappingClusters(
+        _ input: [(lines: [RBRecognizedLine], menuGroupID: String?)]
+    ) -> [(lines: [RBRecognizedLine], menuGroupID: String?)] {
         var clusters = input
         var didMerge = true
         while didMerge && clusters.count > 1 {
             didMerge = false
             outer: for i in 0..<(clusters.count - 1) {
-                let boxI = clusterBoundingBox(clusters[i])
+                let boxI = clusterBoundingBox(clusters[i].lines)
                 for j in (i + 1)..<clusters.count {
-                    let boxJ = clusterBoundingBox(clusters[j])
-                    if RBTranslationStabilizer.overlapRatio(boxI, boxJ) >= 0.20 {
-                        clusters[i] = sortLinesInReadingOrder(clusters[i] + clusters[j])
+                    // Never forcibly re-merge discrete menu options whose bounding boxes merely brush at edges.
+                    if clusters[i].menuGroupID != nil || clusters[j].menuGroupID != nil {
+                        continue
+                    }
+                    let boxJ = clusterBoundingBox(clusters[j].lines)
+                    let minH = min(boxI.height, boxJ.height)
+                    let verticalOverlap = min(boxI.maxY, boxJ.maxY) - max(boxI.minY, boxJ.minY)
+                    // Distinct vertically stacked single-line rows that only touch slightly at padding edges
+                    // (e.g. stacked menu items or title lines) must stay separate.
+                    if minH > 0,
+                       abs(boxI.midY - boxJ.midY) >= minH * 0.55,
+                       verticalOverlap < minH * 0.55
+                    {
+                        continue
+                    }
+                    if RBTranslationStabilizer.overlapRatio(boxI, boxJ) >= 0.25 {
+                        clusters[i].lines = sortLinesInReadingOrder(clusters[i].lines + clusters[j].lines)
                         clusters.remove(at: j)
                         didMerge = true
                         break outer
@@ -1019,29 +1334,34 @@ public enum RBTranslationTextGrouper {
         text: String,
         lineCount: Int,
         averageConfidence: Float,
-        overlayBox: CGRect
+        screenBox: CGRect,
+        isMenuOption: Bool
     ) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let hasCJK = trimmed.unicodeScalars.contains(where: isCJKScalar)
         let words = trimmed.split(whereSeparator: \.isWhitespace)
 
         // 1. Suppress isolated tiny low-confidence sprite/cloud hallucinations (e.g. "Demi-cadrati")
-        //    without touching legitimate clean single-word menu items ("Fight", "No", "Yes", "Other").
-        if lineCount == 1 && !hasCJK && words.count <= 2 && trimmed.count <= 14 {
+        //    without touching detected menu options ("Beginner", "Fight", "No", "Yes", "Other").
+        if !isMenuOption && lineCount == 1 && !hasCJK && words.count <= 2 && trimmed.count <= 14 {
             if averageConfidence < 0.48 {
                 return true
             }
             let hasSuspiciousSpritePunct = trimmed.contains("-") || trimmed.contains(":") || trimmed.contains(";")
-            if hasSuspiciousSpritePunct && overlayBox.width <= 0.12 && overlayBox.height <= 0.045 && averageConfidence < 0.65 {
+            if hasSuspiciousSpritePunct && screenBox.width <= 0.12 && screenBox.height <= 0.045 && averageConfidence < 0.65 {
                 return true
             }
         }
 
-        // 2. Suppress in-game gameplay HUD bars (top & thin bottom status strips, life/time/score/player
-        //    counters, and gauge artifacts) across all retro and modern consoles.
+        // 2. Suppress fragmentary copyright stubs in title bottom margin.
+        if !isMenuOption && lineCount == 1 && isFragmentaryCopyrightStub(trimmed, screenBox: screenBox) {
+            return true
+        }
+
+        // 3. Suppress in-game gameplay HUD bars (evaluated in console screen coordinates).
         if isGameplayHUD(
             trimmed,
-            overlayBox: overlayBox,
+            overlayBox: screenBox,
             lineCount: lineCount,
             averageConfidence: averageConfidence
         ) {
@@ -1291,18 +1611,27 @@ public enum RBTranslationTextGrouper {
         // 5. Stacked short Latin/Cyrillic menu options or title/copyright lines.
         if !endsWithContinuationCue(prevText) && !startsWithLowercaseContinuation(nextText) {
             // 5a. Mixed/Title-case short standalone labels (e.g. "Beginner" / "Normal" / "Expert",
-            //     "Story mode" / "Action mode", "New Game" / "Continue" / "Return to Main Menu", "Magic" / "Item").
+            //     "Story mode" / "Action mode", "New Game" / "Continue" / "Return to Main Menu", "Magic" / "Item"),
+            //     while allowing a short speaker/addressee heading ("Sir CO") to stay inside its dialogue box
+            //     when followed by a significantly wider multi-word prose line.
             let bothCentered = abs(pb.midX - nb.midX) <= 0.055
                 && abs(pb.minX - nb.minX) >= 0.015
             if !prevAllCaps && !nextAllCaps && isShortStandaloneLabel(prevText) {
-                if isShortStandaloneLabel(nextText) {
-                    return true
-                }
-                if !endsWithSentenceTerminator(nextText),
-                   nextText.count <= 34,
-                   (bothCentered || verticalGap >= maxH * 0.28)
-                {
-                    return true
+                let nextWords = nextText.split(whereSeparator: \.isWhitespace).count
+                let isDialogueSpeakerAboveProse = !bothCentered
+                    && pb.width <= 0.28
+                    && (nextWords >= 4 || nb.width >= pb.width * 1.55)
+                    && abs(pb.minX - nb.minX) <= 0.045
+                if !isDialogueSpeakerAboveProse {
+                    if isShortStandaloneLabel(nextText) {
+                        return true
+                    }
+                    if !endsWithSentenceTerminator(nextText),
+                       nextText.count <= 34,
+                       (bothCentered || verticalGap >= maxH * 0.28)
+                    {
+                        return true
+                    }
                 }
             }
 
@@ -1492,9 +1821,20 @@ public enum RBTranslationTextGrouper {
 
         // Horizontal gap must represent normal word spacing, not two distant columns or stat values.
         let gapX = rb.minX - lb.maxX
+        let leftTrim = left.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rightTrim = right.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isInlineSingleChar = (leftTrim.count == 1 || rightTrim.count == 1)
+        let isBottomAllCapsTitleRow = lb.minY >= 0.70 && rb.minY >= 0.70
+            && isAllCapsLatin(leftTrim) && isAllCapsLatin(rightTrim)
         let maxWordGap: CGFloat
-        if isPureNumericOrCounter(right.text) {
+        if isPureNumericOrCounter(rightTrim) {
             maxWordGap = max(minH * 0.90, 0.020)
+        } else if isInlineSingleChar {
+            // Preserve inline controller button letters ("Press" + "Y" + "Button", "Press" + "B" + "Button").
+            maxWordGap = min(0.085, max(avgH * 1.95, 0.048))
+        } else if isBottomAllCapsTitleRow {
+            // Keep wide-spaced title/copyright lines unified ("ALL" + "RIGHTS RESERVED").
+            maxWordGap = min(0.105, max(avgH * 2.30, 0.062))
         } else {
             maxWordGap = min(0.062, max(avgH * 1.45, 0.036))
         }

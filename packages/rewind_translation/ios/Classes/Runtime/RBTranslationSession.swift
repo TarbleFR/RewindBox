@@ -24,6 +24,12 @@ public actor RBTranslationPipelineWorker {
         let lockedSignature: RBTranslationChangeDetector.Signature
     }
 
+    private struct ConfirmedSentenceMemory: Sendable {
+        let normalizedSource: String
+        let translatedText: String
+        let qualityScore: Double
+    }
+
     private let visionEngine: RBTranslationVisionEngine
     private let translator: any RBTextTranslating
     private let cache: RBTranslationCache
@@ -33,14 +39,21 @@ public actor RBTranslationPipelineWorker {
 
     private var changeDetector = RBTranslationChangeDetector()
     private var stabilizer = RBTranslationStabilizer()
+    private var lastCommittedSignature: RBTranslationChangeDetector.Signature?
     private var lastActiveROIs: [CGRect] = []
     private var lockedEntries: [LockedBlockEntry] = []
     private var lastOutsideScanUptime: TimeInterval = 0
     private var lastSettlingSignature: RBTranslationChangeDetector.Signature?
     private var motionStartedUptime: TimeInterval?
     private var motionWatchROIs: [CGRect] = []
+    private var pendingVacatedRetryROI: CGRect?
+    private var vacatedRetryRemaining: Int = 0
+    private var staticRetryCountForCurrentScene: Int = 0
     private var isAwaitingSettle: Bool = false
     private var lastPassWasProvisional: Bool = false
+    private var confirmedSessionSourceLanguage: String?
+    private var confirmedSessionLanguageStreak: Int = 0
+    private var recentConfirmedSentences: [ConfirmedSentenceMemory] = []
     private var pendingFrame: RBTranslationCapturedFrame?
     private var isProcessing: Bool = false
     private var currentSettings: RBTranslationSettings
@@ -92,14 +105,21 @@ public actor RBTranslationPipelineWorker {
         currentSettings = settings
         if languageChanged {
             installedLanguagesTarget = nil
+            confirmedSessionSourceLanguage = nil
+            confirmedSessionLanguageStreak = 0
+            recentConfirmedSentences.removeAll()
             changeDetector.reset()
             stabilizer.reset()
+            lastCommittedSignature = nil
             lastActiveROIs = []
             lockedEntries = []
             lastOutsideScanUptime = 0
             lastSettlingSignature = nil
             motionStartedUptime = nil
             motionWatchROIs = []
+            pendingVacatedRetryROI = nil
+            vacatedRetryRemaining = 0
+            staticRetryCountForCurrentScene = 0
             isAwaitingSettle = false
             lastPassWasProvisional = false
             consecutiveUnchangedPasses = 0
@@ -109,12 +129,16 @@ public actor RBTranslationPipelineWorker {
     public func resetVisualState() {
         changeDetector.reset()
         stabilizer.reset()
+        lastCommittedSignature = nil
         lastActiveROIs = []
         lockedEntries = []
         lastOutsideScanUptime = 0
         lastSettlingSignature = nil
         motionStartedUptime = nil
         motionWatchROIs = []
+        pendingVacatedRetryROI = nil
+        vacatedRetryRemaining = 0
+        staticRetryCountForCurrentScene = 0
         isAwaitingSettle = false
         lastPassWasProvisional = false
         pendingFrame = nil
@@ -157,11 +181,6 @@ public actor RBTranslationPipelineWorker {
         let settings = currentSettings
         guard settings.enabled else { return nil }
 
-        // 1. Visual change detection + Per-ROI pixel-stability locking + scroll/typewriter settling.
-        //    - Keeps pixel-identical dialogue boxes 100% locked (zero re-OCR jitter, zero repeated box
-        //      rewrites) even while background sky, clouds, water, or sprites animate outside the box.
-        //    - When an active dialogue box starts scrolling/typing, defers Vision OCR briefly until the
-        //      text pixels settle (200 ms lightweight luma probe, capped at `maxMotionWaitSeconds`).
         let nowUptime = frame.capturedAtUptime
         let signature: RBTranslationChangeDetector.Signature?
         switch frame.payload {
@@ -175,12 +194,17 @@ public actor RBTranslationPipelineWorker {
         var stillLockedEntries: [LockedBlockEntry] = []
         var justSettled = false
         var capturedWhileStillMoving = false
+        var localizedDirtyROI: CGRect?
+        let previousCommittedSignature = lastCommittedSignature
 
         if frame.forceRefresh {
             lockedEntries = []
             motionStartedUptime = nil
             motionWatchROIs = []
             lastSettlingSignature = nil
+            pendingVacatedRetryROI = nil
+            vacatedRetryRemaining = 0
+            staticRetryCountForCurrentScene = 0
             isAwaitingSettle = false
             lastPassWasProvisional = false
         }
@@ -191,6 +215,7 @@ public actor RBTranslationPipelineWorker {
                 activeNormalizedROIs: lastActiveROIs,
                 force: frame.forceRefresh
             )
+            lastCommittedSignature = signature
 
             if eval.isUniformDark {
                 lockedEntries = []
@@ -198,6 +223,9 @@ public actor RBTranslationPipelineWorker {
                 motionStartedUptime = nil
                 motionWatchROIs = []
                 lastSettlingSignature = nil
+                pendingVacatedRetryROI = nil
+                vacatedRetryRemaining = 0
+                staticRetryCountForCurrentScene = 0
                 isAwaitingSettle = false
                 lastPassWasProvisional = false
                 consecutiveUnchangedPasses = 0
@@ -207,8 +235,7 @@ public actor RBTranslationPipelineWorker {
             }
 
             if !frame.forceRefresh {
-                // Phase A: If we are waiting for an active dialogue scroll / typewriter reveal to settle,
-                // probe only the changing text region via the 32x32 luma grid (zero Vision OCR cost).
+                // Phase A: Lightweight luma settle probing during active dialogue scrolling / typewriter animation.
                 if isAwaitingSettle {
                     let prevSettle = lastSettlingSignature
                     lastSettlingSignature = signature
@@ -239,9 +266,6 @@ public actor RBTranslationPipelineWorker {
                         return nil
                     }
 
-                    // Motion settled (or cap reached while scrolling/animating): if pixels are STILL moving
-                    // at timeout, emit a provisional pass WITHOUT locking `lockedEntries` and keep fast settle
-                    // cadence so the very next settled static frame replaces any blurred mid-scroll reading.
                     capturedWhileStillMoving = stillMoving
                     isAwaitingSettle = false
                     motionStartedUptime = nil
@@ -250,27 +274,39 @@ public actor RBTranslationPipelineWorker {
                     clearImmediatelyOnEmpty = true
                     justSettled = true
                 } else if !eval.changed {
+                    let hasPendingVacatedRetry = pendingVacatedRetryROI != nil && vacatedRetryRemaining > 0
                     if lastPassWasProvisional {
-                        // The previous pass ran mid-scroll on timeout; now that pixels stopped changing,
-                        // perform ONE clean settled pass to lock the crisp final dialogue!
                         clearImmediatelyOnEmpty = true
+                    } else if hasPendingVacatedRetry, let retryROI = pendingVacatedRetryROI {
+                        // Bounded targeted localized retry on an unrecognized vacated text zone
+                        // (e.g. difficulty menu appearing after title options vanished) — never full-screen!
+                        vacatedRetryRemaining -= 1
+                        if vacatedRetryRemaining <= 0 {
+                            pendingVacatedRetryROI = nil
+                        }
+                        localizedDirtyROI = retryROI
+                        metrics.recordRegionDiagnostics(uncertainRetry: 1)
                     } else {
                         consecutiveUnchangedPasses = min(consecutiveUnchangedPasses + 1, 20)
                         metrics.recordFrameSkippedUnchanged()
                         cadenceHintHandler?(false, consecutiveUnchangedPasses)
                         return nil
                     }
+                } else {
+                    staticRetryCountForCurrentScene = 0
                 }
 
-                // Phase B: Check per-block ROI pixel locks in source-buffer coordinates so animated
-                // backgrounds outside a static dialogue box NEVER trigger re-OCR, while any real text
-                // change or screen switch (e.g. keyboard -> temple) unlocks immediately with zero ghosts.
+                // Phase B: Per-block ROI pixel locks in source-buffer coordinates with blinking-cursor immunity
+                // and immediate removal of genuinely changed/obsolete bubbles.
                 if eval.majorSceneCut {
                     lockedEntries = []
+                    pendingVacatedRetryROI = nil
+                    vacatedRetryRemaining = 0
+                    staticRetryCountForCurrentScene = 0
                     clearImmediatelyOnEmpty = true
                 } else if !lockedEntries.isEmpty {
                     var locked: [LockedBlockEntry] = []
-                    var unlocked: [(entry: LockedBlockEntry, meanDiff: Double)] = []
+                    var unlocked: [(entry: LockedBlockEntry, change: RBTranslationChangeDetector.ROIChange)] = []
                     for entry in lockedEntries {
                         if RBTranslationChangeDetector.hasMajorSceneShift(
                             previous: entry.lockedSignature,
@@ -280,7 +316,13 @@ public actor RBTranslationPipelineWorker {
                                 previous: entry.lockedSignature,
                                 current: signature
                             )
-                            unlocked.append((entry, max(globalDiff, 26.0)))
+                            let synthChange = RBTranslationChangeDetector.ROIChange(
+                                meanDiff: max(globalDiff, 26.0),
+                                maxCellDiff: 255,
+                                changedCells: 16,
+                                sampleCount: 16
+                            )
+                            unlocked.append((entry, synthChange))
                             continue
                         }
                         let roiChange = RBTranslationChangeDetector.measureROIChange(
@@ -288,44 +330,80 @@ public actor RBTranslationPipelineWorker {
                             current: signature,
                             normalizedBox: entry.block.sourceNormalizedBox
                         )
-                        let changed = roiChange.sampleCount > 0 && (
-                            roiChange.meanDiff >= 2.6
-                                || (roiChange.sampleCount <= 4
-                                    ? roiChange.maxCellDiff >= 14
-                                    : roiChange.changedCells >= 2)
-                        )
+                        // Ignore isolated bottom-center blinking prompt arrows (`▼`) on large dialogue boxes
+                        // so static dialogues (e.g. Tanzra) NEVER unlock and churn translations!
+                        if roiChange.isIsolatedBottomIndicatorBlink {
+                            locked.append(entry)
+                            continue
+                        }
+                        let changed: Bool
+                        if roiChange.sampleCount <= 0 {
+                            changed = false
+                        } else if roiChange.sampleCount >= 12 {
+                            // Large multi-line dialogue box: require proportional interior change.
+                            let minCells = max(3, roiChange.sampleCount / 10)
+                            changed = roiChange.meanDiff >= 3.2 || roiChange.changedCells >= minCells
+                        } else if roiChange.sampleCount <= 4 {
+                            changed = roiChange.meanDiff >= 2.6 || roiChange.maxCellDiff >= 14
+                        } else {
+                            changed = roiChange.meanDiff >= 2.6 || roiChange.changedCells >= 2
+                        }
                         if changed {
-                            unlocked.append((entry, roiChange.meanDiff))
+                            unlocked.append((entry, roiChange))
                         } else {
                             locked.append(entry)
                         }
                     }
                     stillLockedEntries = locked
+                    if !locked.isEmpty {
+                        metrics.recordRegionDiagnostics(locked: locked.count)
+                    }
 
                     if unlocked.isEmpty {
-                        // Every visible translated block is pixel-for-pixel unchanged!
-                        // Skip OCR until the periodic outside-region rescan interval elapses
-                        // (unless another block on the same screen just finished settling).
-                        if !justSettled && (nowUptime - lastOutsideScanUptime) < outsideRescanIntervalSeconds {
+                        let hasPendingRetry = localizedDirtyROI != nil
+                        if !justSettled && !hasPendingRetry && (nowUptime - lastOutsideScanUptime) < outsideRescanIntervalSeconds {
                             consecutiveUnchangedPasses = min(consecutiveUnchangedPasses + 1, 20)
                             metrics.recordFrameSkippedUnchanged()
                             cadenceHintHandler?(false, consecutiveUnchangedPasses)
                             return nil
                         }
+                        // Compute tight dirty ROI when only a localized area outside locked blocks changed
+                        // (e.g. a menu cursor moved or a submenu popped up without altering locked regions).
+                        if !justSettled,
+                           localizedDirtyROI == nil,
+                           let prevSig = previousCommittedSignature,
+                           let dirty = RBTranslationChangeDetector.changedBoundingBox(
+                               previous: prevSig,
+                               current: signature
+                           )
+                        {
+                            let expandedDirty = dirty
+                                .insetBy(dx: -0.10, dy: -0.08)
+                                .intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+                            if !expandedDirty.isNull,
+                               (expandedDirty.width * expandedDirty.height) < 0.45,
+                               (nowUptime - lastOutsideScanUptime) < outsideRescanIntervalSeconds * 2.5
+                            {
+                                localizedDirtyROI = expandedDirty
+                            }
+                        }
                     } else if maxMotionWaitSeconds > 0 {
-                        // One or more dialogue boxes started changing (scrolling/typing/closing).
-                        // Defer Vision OCR briefly so we capture the finished dialogue in one clean pass.
-                        let maxDiff = unlocked.map(\.meanDiff).max() ?? 0.0
+                        let maxDiff = unlocked.map(\.change.meanDiff).max() ?? 0.0
+                        let hasSharpSmallLabelChange = unlocked.contains {
+                            $0.change.sampleCount <= 8 && $0.change.maxCellDiff >= 26
+                        }
                         lockedEntries = stillLockedEntries
                         lastActiveROIs = stillLockedEntries.map(\.block.sourceNormalizedBox)
                         isAwaitingSettle = true
                         motionStartedUptime = nowUptime
-                        // Expand watched ROIs slightly horizontally and downward in source-buffer space
-                        // without bleeding upward into animated sky/clouds so multi-line typewriter/scrolling
-                        // dialogue boxes stay watched until the final line finishes printing.
+
+                        // Remember the vacated region for a bounded localized retry if the newly revealed
+                        // text (e.g. difficulty choices replacing title menu) isn't caught on Pass 1.
                         let unitBounds = CGRect(x: 0, y: 0, width: 1, height: 1)
+                        var vacatedUnion = CGRect.null
                         motionWatchROIs = unlocked.map { item in
                             let box = item.entry.block.sourceNormalizedBox
+                            vacatedUnion = vacatedUnion.isNull ? box : vacatedUnion.union(box)
                             let expanded = CGRect(
                                 x: box.minX - 0.03,
                                 y: box.minY - 0.02,
@@ -334,13 +412,24 @@ public actor RBTranslationPipelineWorker {
                             ).intersection(unitBounds)
                             return expanded.isNull ? box : expanded
                         }
+                        if !vacatedUnion.isNull {
+                            let expandedVacated = vacatedUnion
+                                .insetBy(dx: -0.06, dy: -0.05)
+                                .intersection(unitBounds)
+                            if !expandedVacated.isNull {
+                                pendingVacatedRetryROI = expandedVacated
+                                vacatedRetryRemaining = 1
+                            }
+                        }
+
                         lastSettlingSignature = signature
                         consecutiveUnchangedPasses = 0
                         cadenceHintHandler?(true, 0)
 
-                        if maxDiff >= 10.0 {
-                            // Heavy scroll, screen transition, or closed dialogue box: drop the stale
-                            // bubble immediately so it never lingers while waiting 200 ms to settle.
+                        // Drop obsolete bubbles immediately as soon as their text pixels genuinely changed
+                        // (`maxDiff >= 4.0` or crisp small-label change), preventing stale 1-second overlays
+                        // when switching menus ("Select Magic" -> "Fight", "Status Of Master" -> "Cities").
+                        if maxDiff >= 4.0 || hasSharpSmallLabelChange {
                             let remainingBlocks = stillLockedEntries.map(\.block)
                             let stabilized = stabilizer.update(
                                 with: remainingBlocks,
@@ -356,10 +445,11 @@ public actor RBTranslationPipelineWorker {
             }
         }
         consecutiveUnchangedPasses = 0
-        lastOutsideScanUptime = nowUptime
+        if localizedDirtyROI == nil {
+            lastOutsideScanUptime = nowUptime
+        }
 
-        // 2. Apple Vision OCR — always use .accurate on manual triggers; adapt to .fast under
-        //    serious/critical thermal state during continuous mode.
+        // 2. Apple Vision OCR (localized dirty ROI when applicable, otherwise full active screen).
         let thermalState = ProcessInfo.processInfo.thermalState
         let useFastOCR = !frame.forceRefresh && (thermalState == .serious || thermalState == .critical)
         let targetLang = RBTranslationSettings.normalizeLanguageCode(settings.targetLanguage, allowAuto: false)
@@ -368,6 +458,11 @@ public actor RBTranslationPipelineWorker {
             installedLanguagesTarget = targetLang
         }
 
+        let sessionHintLang = (frame.forceRefresh || settings.sourceLanguage != "auto")
+            ? nil
+            : confirmedSessionSourceLanguage
+
+        var totalOCRMs: Double = 0
         let ocrResult: RBTranslationVisionEngine.OCRResult
         switch frame.payload {
         case let .pixelBuffer(pb):
@@ -378,7 +473,9 @@ public actor RBTranslationPipelineWorker {
                 useFastRecognition: useFastOCR,
                 verticallyFlipped: frame.verticallyFlipped,
                 targetLanguage: targetLang,
-                installedSourceLanguages: installedSourceLanguages
+                installedSourceLanguages: installedSourceLanguages,
+                sessionDominantLanguage: sessionHintLang,
+                localizedSourceROI: localizedDirtyROI
             )
         case let .cgImage(img):
             ocrResult = visionEngine.recognize(
@@ -388,16 +485,70 @@ public actor RBTranslationPipelineWorker {
                 useFastRecognition: useFastOCR,
                 verticallyFlipped: frame.verticallyFlipped,
                 targetLanguage: targetLang,
-                installedSourceLanguages: installedSourceLanguages
+                installedSourceLanguages: installedSourceLanguages,
+                sessionDominantLanguage: sessionHintLang,
+                localizedSourceROI: localizedDirtyROI
             )
         }
+        totalOCRMs += ocrResult.elapsedMs
+        if ocrResult.isLocalizedROI {
+            metrics.recordRegionDiagnostics(localizedROI: 1)
+        }
 
-        // 3. Group OCR lines into coherent, non-overlapping dialogue boxes / menus / descriptions.
-        let rawGrouped = RBTranslationTextGrouper.group(lines: ocrResult.lines)
-        // Exclude newly detected OCR blocks that overlap any pixel-unchanged locked block UNLESS the
-        // candidate meaningfully expands it (e.g. a trailing dialogue line finished printing below an
-        // earlier partial lock, or a previously missed lower line is now recognized).
-        let grouped: [RBGroupedTextBlock]
+        // 3. Group OCR lines with privacy-safe numeric diagnostics.
+        var (rawGrouped, groupDiag) = RBTranslationTextGrouper.groupDetailed(lines: ocrResult.lines)
+
+        // Bounded targeted localized retry when a recently vacated text region came back empty
+        // (e.g. wide-spaced retro menu options like `Beginner / Normal / Expert` missed on Pass 1).
+        if let vacatedROI = pendingVacatedRetryROI,
+           vacatedRetryRemaining > 0,
+           !capturedWhileStillMoving
+        {
+            let hasReplacementInVacated = rawGrouped.contains { block in
+                RBTranslationStabilizer.overlapRatio(block.sourceNormalizedBox, vacatedROI) >= 0.15
+            }
+            if !hasReplacementInVacated, let primaryScreen = frame.screens.first {
+                vacatedRetryRemaining -= 1
+                if vacatedRetryRemaining <= 0 {
+                    pendingVacatedRetryROI = nil
+                }
+                let enhanced = visionEngine.recognizeEnhancedROI(
+                    frame: frame,
+                    screen: primaryScreen,
+                    screenROI: vacatedROI,
+                    preferredSourceLanguage: settings.sourceLanguage,
+                    targetLanguage: targetLang,
+                    installedSourceLanguages: installedSourceLanguages,
+                    sessionDominantLanguage: sessionHintLang
+                )
+                totalOCRMs += enhanced.elapsedMs
+                metrics.recordRegionDiagnostics(localizedROI: 1, uncertainRetry: 1)
+                if !enhanced.lines.isEmpty {
+                    let (enhancedBlocks, enhancedDiag) = RBTranslationTextGrouper.groupDetailed(lines: enhanced.lines)
+                    groupDiag.rejectedHUD += enhancedDiag.rejectedHUD
+                    groupDiag.rejectedLowQuality += enhancedDiag.rejectedLowQuality
+                    groupDiag.mergedCount += enhancedDiag.mergedCount
+                    groupDiag.menuItemsSeparated += enhancedDiag.menuItemsSeparated
+                    for eb in enhancedBlocks {
+                        let overlapsExisting = rawGrouped.contains {
+                            $0.screenIndex == eb.screenIndex
+                                && RBTranslationStabilizer.overlapRatio($0.overlayNormalizedBox, eb.overlayNormalizedBox) >= 0.25
+                        }
+                        if !overlapsExisting {
+                            rawGrouped.append(eb)
+                        }
+                    }
+                }
+            } else {
+                pendingVacatedRetryROI = nil
+                vacatedRetryRemaining = 0
+            }
+        }
+
+        // Exclude newly detected OCR blocks overlapping a pixel-unchanged locked block UNLESS the
+        // candidate meaningfully expands it (trailing dialogue line finished printing) or has strictly
+        // higher OCR quality.
+        var grouped: [RBGroupedTextBlock]
         if stillLockedEntries.isEmpty {
             grouped = rawGrouped
         } else {
@@ -417,13 +568,14 @@ public actor RBTranslationPipelineWorker {
                     filteredCandidates.append(candidate)
                     continue
                 }
-                let expandsAny = overlappingLocked.contains { locked in
+                let expandsOrImprovesAny = overlappingLocked.contains { locked in
                     candidate.lineCount > locked.block.lineCount
                         || candidate.text.count >= locked.block.sourceText.count + 4
                         || candidate.overlayNormalizedBox.height > locked.block.overlayNormalizedBox.height * 1.15
                         || candidate.overlayNormalizedBox.width > locked.block.overlayNormalizedBox.width * 1.18
+                        || (locked.block.qualityScore < 0.72 && candidate.qualityScore >= locked.block.qualityScore + 0.12)
                 }
-                if expandsAny {
+                if expandsOrImprovesAny {
                     for locked in overlappingLocked {
                         expandedLockedIDs.insert(locked.block.stableID)
                     }
@@ -437,6 +589,101 @@ public actor RBTranslationPipelineWorker {
             grouped = filteredCandidates
         }
 
+        let resolvedSource = ocrResult.detectedLanguage
+            ?? confirmedSessionSourceLanguage
+            ?? (settings.sourceLanguage == "auto" ? nil : RBTranslationSettings.normalizeLanguageCode(settings.sourceLanguage, allowAuto: false))
+        let targetIsRTL = RBTranslationLocale.isRightToLeft(language: targetLang)
+
+        // 3b. Orthographic quality check (Apple UITextChecker on MainActor, < 0.1 ms) + bounded localized
+        //     second-pass OCR strictly on the worst uncertain region (never rescanning the full screen!).
+        var blockQualities: [Double] = []
+        if !grouped.isEmpty {
+            let spellScores = await MainActor.run {
+                RBTranslationVisionEngine.evaluateSpellQualityOnMain(
+                    texts: grouped.map(\.text),
+                    languageCode: resolvedSource
+                )
+            }
+            blockQualities = zip(grouped, spellScores).map { block, spell in
+                min(max(block.qualityScore * 0.65 + spell * 0.35, 0.0), 1.0)
+            }
+
+            // Perform at most 1 bounded localized enhanced retry on the most uncertain block per static scene.
+            if !capturedWhileStillMoving,
+               staticRetryCountForCurrentScene < 2,
+               let worstIdx = blockQualities.indices.min(by: { blockQualities[$0] < blockQualities[$1] }),
+               blockQualities[worstIdx] < 0.72
+            {
+                let uncertainBlock = grouped[worstIdx]
+                if let matchingScreen = frame.screens.first(where: { $0.screenIndex == uncertainBlock.screenIndex }) ?? frame.screens.first {
+                    staticRetryCountForCurrentScene += 1
+                    let expandedROI = uncertainBlock.screenNormalizedBox
+                        .insetBy(dx: -0.04, dy: -0.03)
+                        .intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+                    let refinedOCR = visionEngine.recognizeEnhancedROI(
+                        frame: frame,
+                        screen: matchingScreen,
+                        screenROI: expandedROI,
+                        preferredSourceLanguage: settings.sourceLanguage,
+                        targetLanguage: targetLang,
+                        installedSourceLanguages: installedSourceLanguages,
+                        sessionDominantLanguage: sessionHintLang ?? resolvedSource
+                    )
+                    totalOCRMs += refinedOCR.elapsedMs
+                    metrics.recordRegionDiagnostics(localizedROI: 1, uncertainRetry: 1)
+
+                    if !refinedOCR.lines.isEmpty {
+                        let (refinedBlocks, _) = RBTranslationTextGrouper.groupDetailed(lines: refinedOCR.lines)
+                        if !refinedBlocks.isEmpty {
+                            let refinedSpell = await MainActor.run {
+                                RBTranslationVisionEngine.evaluateSpellQualityOnMain(
+                                    texts: refinedBlocks.map(\.text),
+                                    languageCode: resolvedSource
+                                )
+                            }
+                            let refinedQualities = zip(refinedBlocks, refinedSpell).map { blk, sp in
+                                min(max(blk.qualityScore * 0.65 + sp * 0.35, 0.0), 1.0)
+                            }
+                            let avgRefinedQuality = refinedQualities.reduce(0.0, +) / Double(refinedQualities.count)
+                            if avgRefinedQuality > blockQualities[worstIdx] + 0.04 {
+                                // Replace the uncertain block with the cleaner enhanced localized reading(s).
+                                grouped.remove(at: worstIdx)
+                                blockQualities.remove(at: worstIdx)
+                                grouped.insert(contentsOf: refinedBlocks, at: worstIdx)
+                                blockQualities.insert(contentsOf: refinedQualities, at: worstIdx)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Publication quality gate: suppress manifestly corrupted OCR blocks (e.g. gibberish like
+            // "Hein ost le scrensch", "Héritier nEt. afrength.", "Je suis doad uno") so corrupted
+            // text is never flashed over the game or stored in SQLite cache.
+            var cleanBlocks: [RBGroupedTextBlock] = []
+            var cleanQualities: [Double] = []
+            cleanBlocks.reserveCapacity(grouped.count)
+            cleanQualities.reserveCapacity(grouped.count)
+            for (idx, block) in grouped.enumerated() {
+                let q = blockQualities[idx]
+                if q < 0.48 {
+                    groupDiag.rejectedLowQuality += 1
+                    continue
+                }
+                cleanBlocks.append(block)
+                cleanQualities.append(q)
+            }
+            grouped = cleanBlocks
+            blockQualities = cleanQualities
+        }
+
+        metrics.recordRegionDiagnostics(
+            rejectedHUD: groupDiag.rejectedHUD,
+            rejectedLowQuality: groupDiag.rejectedLowQuality,
+            merged: groupDiag.mergedCount,
+            menuSeparated: groupDiag.menuItemsSeparated
+        )
+
         guard !grouped.isEmpty else {
             let shouldForceEmptyReplace = frame.forceRefresh || (!capturedWhileStillMoving && lastPassWasProvisional)
             let keptLockedBlocks = stillLockedEntries.map(\.block)
@@ -445,6 +692,9 @@ public actor RBTranslationPipelineWorker {
                 clearImmediatelyOnEmpty: clearImmediatelyOnEmpty,
                 forceReplace: shouldForceEmptyReplace
             )
+            if stabilizer.lastStableTranslationChanges > 0 {
+                metrics.recordRegionDiagnostics(stableTranslationChanges: stabilizer.lastStableTranslationChanges)
+            }
             if stabilized.isEmpty {
                 lockedEntries = []
                 lastActiveROIs = []
@@ -455,7 +705,7 @@ public actor RBTranslationPipelineWorker {
             lastPassWasProvisional = capturedWhileStillMoving
             let totalMs = (ProcessInfo.processInfo.systemUptime - frame.capturedAtUptime) * 1000.0
             metrics.recordPipelinePass(
-                ocrMs: ocrResult.elapsedMs,
+                ocrMs: totalOCRMs,
                 translationMs: nil,
                 endToEndMs: totalMs,
                 hits: 0,
@@ -465,12 +715,7 @@ public actor RBTranslationPipelineWorker {
             return (stabilized, (frame.forceRefresh && stabilized.isEmpty) ? .noTextDetected : .none)
         }
 
-        let resolvedSource = ocrResult.detectedLanguage
-            ?? (settings.sourceLanguage == "auto" ? nil : RBTranslationSettings.normalizeLanguageCode(settings.sourceLanguage, allowAuto: false))
-        let targetIsRTL = RBTranslationLocale.isRightToLeft(language: targetLang)
-
-        // If the recognized text is already in the user's target language, never plaster identical
-        // opaque boxes over original game graphics.
+        // If the recognized text is genuinely already in the user's target language, skip translating.
         if let resolvedSource, resolvedSource == targetLang {
             let shouldForceSameLangReplace = frame.forceRefresh || (!capturedWhileStillMoving && lastPassWasProvisional)
             let keptLockedBlocks = stillLockedEntries.map(\.block)
@@ -489,7 +734,7 @@ public actor RBTranslationPipelineWorker {
             lastPassWasProvisional = capturedWhileStillMoving
             let totalMs = (ProcessInfo.processInfo.systemUptime - frame.capturedAtUptime) * 1000.0
             metrics.recordPipelinePass(
-                ocrMs: ocrResult.elapsedMs,
+                ocrMs: totalOCRMs,
                 translationMs: nil,
                 endToEndMs: totalMs,
                 hits: 0,
@@ -499,23 +744,36 @@ public actor RBTranslationPipelineWorker {
             return (stabilized, (frame.forceRefresh && stabilized.isEmpty) ? .alreadyInTargetLanguage : .none)
         }
 
+        // Update session-level dominant foreign source language memory once confirmed by clean multi-word text.
+        if let resolvedSource, resolvedSource != targetLang {
+            let totalCleanWords = grouped.reduce(into: 0) { count, block in
+                count += block.text.split(whereSeparator: \.isWhitespace).count
+            }
+            if totalCleanWords >= 3 {
+                if confirmedSessionSourceLanguage == resolvedSource {
+                    confirmedSessionLanguageStreak = min(confirmedSessionLanguageStreak + 1, 10)
+                } else if confirmedSessionSourceLanguage == nil || totalCleanWords >= 5 {
+                    confirmedSessionSourceLanguage = resolvedSource
+                    confirmedSessionLanguageStreak = 1
+                }
+            }
+        }
+
         let cacheSourceKey = resolvedSource ?? "auto"
 
-        // 4. Two-level cache lookup per structured segment (in-memory LRU + SQLite).
-        //    Translating each logical segment (paragraph, speaker line, or menu item) individually inside
-        //    one shared batch guarantees Apple Translation NEVER strips line breaks (`\n`), reorders
-        //    distinct menu items, or alters leading markers (`▶ `, `• `, `1. `).
+        // 4. Two-level cache lookup + cross-page scrolling sentence continuity per structured segment.
         var cachedTexts: [String: String] = [:]
-        var uncachedItems: [(id: String, text: String)] = []
+        var uncachedItems: [(id: String, text: String, quality: Double)] = []
         var hits = 0
         var misses = 0
 
-        for block in grouped {
+        for (blockIdx, block) in grouped.enumerated() {
+            let blockQuality = blockQualities[blockIdx]
             for (segIdx, segment) in block.segments.enumerated() {
                 let segText = segment.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !segText.isEmpty else { continue }
                 let queryText = RBTranslationTextGrouper.normalizeForTranslation(segText)
-                let segID = "\(block.id)#\(segIdx)"
+                let segID = "g\(blockIdx)#\(segIdx)"
                 if let hit = await cache.lookup(
                     sourceLanguage: cacheSourceKey,
                     targetLanguage: targetLang,
@@ -523,36 +781,52 @@ public actor RBTranslationPipelineWorker {
                 ) {
                     cachedTexts[segID] = hit
                     hits += 1
+                } else if let carried = lookupConfirmedRecentSentence(
+                    queryText: queryText,
+                    candidateQuality: blockQuality
+                ) {
+                    // Reuse confirmed translation when a scrolled RPG dialogue line carries over
+                    // from the previous page with minor 1-char OCR noise (eliminates drift/typos).
+                    cachedTexts[segID] = carried
+                    hits += 1
                 } else {
-                    uncachedItems.append((id: segID, text: queryText))
+                    uncachedItems.append((id: segID, text: queryText, quality: blockQuality))
                     misses += 1
                 }
             }
         }
 
         // 5. Batched Apple Translation for cache misses only (strictly .installed pairs — never pops up
-        //    system download prompts in mid-game).
+        //    system download prompts in mid-game). Only store clean readings (`quality >= 0.72`) in cache.
         var freshlyTranslated: [String: String] = [:]
         var translationElapsedMs: Double?
         var notice: RBTranslationPipelineNotice = .none
 
         if !uncachedItems.isEmpty {
             let trStart = CFAbsoluteTimeGetCurrent()
+            let requestPayload = uncachedItems.map { (id: $0.id, text: $0.text) }
             do {
                 freshlyTranslated = try await translator.translateBatch(
-                    uncachedItems,
+                    requestPayload,
                     sourceLanguage: resolvedSource,
                     targetLanguage: targetLang
                 )
                 translationElapsedMs = (CFAbsoluteTimeGetCurrent() - trStart) * 1000.0
                 for item in uncachedItems {
                     if let translated = freshlyTranslated[item.id] {
-                        await cache.store(
-                            sourceLanguage: cacheSourceKey,
-                            targetLanguage: targetLang,
-                            sourceText: item.text,
-                            translatedText: translated
-                        )
+                        if item.quality >= 0.72 {
+                            await cache.store(
+                                sourceLanguage: cacheSourceKey,
+                                targetLanguage: targetLang,
+                                sourceText: item.text,
+                                translatedText: translated
+                            )
+                            rememberConfirmedSentence(
+                                sourceText: item.text,
+                                translatedText: translated,
+                                quality: item.quality
+                            )
+                        }
                     }
                 }
             } catch let RBTranslationEngineError.modelNotInstalled(missingSrc, missingDst) {
@@ -563,12 +837,22 @@ public actor RBTranslationPipelineWorker {
             }
         }
 
-        // 6. Reassemble structured translated blocks (preserving exact markers and `\n` / `\n\n` breaks),
-        //    filter out unchanged echoes, merge still-locked blocks, and run temporal stabilization.
-        var translatedBlocks: [RBTranslatedTextBlock] = stillLockedEntries.map(\.block)
-        translatedBlocks.reserveCapacity(stillLockedEntries.count + grouped.count)
+        // 6. Reassemble structured translated blocks (preserving exact markers and `\n` / `\n\n` breaks).
+        //    First pass collects all assembled outputs so aligned sibling items of a translated menu group
+        //    (e.g. `Beginner` -> `Débutant` alongside French cognates `Normal` and `Expert`) render uniformly!
+        struct AssembledCandidate {
+            let block: RBGroupedTextBlock
+            let translatedText: String
+            let allFromCache: Bool
+            let quality: Double
+            let effectivelyUntranslated: Bool
+        }
 
-        for block in grouped {
+        var assembledList: [AssembledCandidate] = []
+        assembledList.reserveCapacity(grouped.count)
+        var translatedMenuGroups = Set<String>()
+
+        for (blockIdx, block) in grouped.enumerated() {
             var assembledParts: [String] = []
             assembledParts.reserveCapacity(block.segments.count)
             var allFromCache = true
@@ -577,7 +861,7 @@ public actor RBTranslationPipelineWorker {
             for (segIdx, segment) in block.segments.enumerated() {
                 let segText = segment.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !segText.isEmpty else { continue }
-                let segID = "\(block.id)#\(segIdx)"
+                let segID = "g\(blockIdx)#\(segIdx)"
                 let rawTranslated: String
                 if let cached = cachedTexts[segID] {
                     rawTranslated = cached
@@ -585,13 +869,10 @@ public actor RBTranslationPipelineWorker {
                     rawTranslated = fresh
                     allFromCache = false
                 } else {
-                    // If translation for this segment failed, skip emitting a broken partial block.
                     translatedSegmentCount = 0
                     break
                 }
                 translatedSegmentCount += 1
-                // Strip stray intra-paragraph line breaks returned by the translator so ONLY our
-                // structural `trailingSeparator` (`\n` / `\n\n`) controls paragraph & item breaks.
                 let cleaned = rawTranslated
                     .replacingOccurrences(of: "\r\n", with: " ")
                     .replacingOccurrences(of: "\n", with: " ")
@@ -604,25 +885,65 @@ public actor RBTranslationPipelineWorker {
             let translatedText = assembledParts.joined().trimmingCharacters(in: .newlines)
             guard !translatedText.isEmpty else { continue }
 
-            // Do not cover proper names / HUD acronyms when translation returned identical text.
-            if RBTranslationTextGrouper.isEffectivelyUntranslated(source: block.text, translated: translatedText) {
-                continue
+            let unchanged = RBTranslationTextGrouper.isEffectivelyUntranslated(
+                source: block.text,
+                translated: translatedText
+            )
+            if !unchanged, let groupID = block.menuGroupID {
+                translatedMenuGroups.insert(groupID)
             }
+            assembledList.append(
+                AssembledCandidate(
+                    block: block,
+                    translatedText: translatedText,
+                    allFromCache: allFromCache,
+                    quality: blockQualities[blockIdx],
+                    effectivelyUntranslated: unchanged
+                )
+            )
+        }
+
+        var translatedBlocks: [RBTranslatedTextBlock] = stillLockedEntries.map(\.block)
+        translatedBlocks.reserveCapacity(stillLockedEntries.count + assembledList.count)
+
+        for item in assembledList {
+            // Skip standalone unchanged proper nouns / acronyms (e.g. "FILLMORE", "Tanzra"),
+            // while keeping cognate sibling items inside a translated menu list ("Débutant" / "Normal" / "Expert")
+            // — including when a sibling option stayed locked while the cursor moved onto this option.
+            if item.effectivelyUntranslated {
+                let inActiveTranslatedMenu = item.block.menuGroupID.map { translatedMenuGroups.contains($0) } ?? false
+                let alignsWithLockedMenuSibling = stillLockedEntries.contains { locked in
+                    guard locked.block.screenIndex == item.block.screenIndex,
+                          locked.block.menuGroupID != nil
+                    else { return false }
+                    let lb = locked.block.overlayNormalizedBox
+                    let cb = item.block.overlayNormalizedBox
+                    let alignedX = abs(lb.midX - cb.midX) <= 0.065 || abs(lb.minX - cb.minX) <= 0.055
+                    let nearbyY = abs(lb.midY - cb.midY) <= 0.24
+                    return alignedX && nearbyY
+                }
+                if !inActiveTranslatedMenu && !alignsWithLockedMenuSibling {
+                    continue
+                }
+            }
+            let block = item.block
             translatedBlocks.append(
                 RBTranslatedTextBlock(
                     stableID: block.id,
                     sourceText: block.text,
-                    translatedText: translatedText,
+                    translatedText: item.translatedText,
                     targetLanguage: targetLang,
                     isRightToLeft: targetIsRTL,
                     overlayNormalizedBox: block.overlayNormalizedBox,
                     screenIndex: block.screenIndex,
                     screenOutputRect: block.screenOutputRect,
                     lineCount: block.lineCount,
-                    fromCache: allFromCache,
+                    fromCache: item.allFromCache,
                     confidence: block.averageConfidence,
                     sourceNormalizedBox: block.sourceNormalizedBox,
-                    textAlignment: block.textAlignment
+                    textAlignment: block.textAlignment,
+                    qualityScore: item.quality,
+                    menuGroupID: block.menuGroupID
                 )
             )
         }
@@ -633,6 +954,10 @@ public actor RBTranslationPipelineWorker {
             clearImmediatelyOnEmpty: clearImmediatelyOnEmpty,
             forceReplace: shouldForceReplace
         )
+        if stabilizer.lastStableTranslationChanges > 0 {
+            metrics.recordRegionDiagnostics(stableTranslationChanges: stabilizer.lastStableTranslationChanges)
+        }
+
         lastActiveROIs = stabilized.map(\.sourceNormalizedBox)
         if let signature, !capturedWhileStillMoving {
             let priorLockedByID = Dictionary(
@@ -646,14 +971,13 @@ public actor RBTranslationPipelineWorker {
             }
             lastPassWasProvisional = false
         } else {
-            // Do not lock blurred mid-scroll readings; keep fast settle cadence so the next static frame replaces them.
             lockedEntries = stillLockedEntries
             lastPassWasProvisional = capturedWhileStillMoving
         }
 
         let e2eMs = (ProcessInfo.processInfo.systemUptime - frame.capturedAtUptime) * 1000.0
         metrics.recordPipelinePass(
-            ocrMs: ocrResult.elapsedMs,
+            ocrMs: totalOCRMs,
             translationMs: translationElapsedMs,
             endToEndMs: e2eMs,
             hits: hits,
@@ -665,6 +989,43 @@ public actor RBTranslationPipelineWorker {
             notice = .alreadyInTargetLanguage
         }
         return (stabilized, notice)
+    }
+
+    private func rememberConfirmedSentence(sourceText: String, translatedText: String, quality: Double) {
+        guard quality >= 0.80 else { return }
+        let normalized = RBTranslationCache.normalizeTextForKey(sourceText).lowercased()
+        let wordCount = normalized.split(whereSeparator: \.isWhitespace).count
+        guard wordCount >= 3, normalized.count >= 14 else { return }
+        if let existingIdx = recentConfirmedSentences.firstIndex(where: { $0.normalizedSource == normalized }) {
+            recentConfirmedSentences.remove(at: existingIdx)
+        }
+        recentConfirmedSentences.append(
+            ConfirmedSentenceMemory(
+                normalizedSource: normalized,
+                translatedText: translatedText,
+                qualityScore: quality
+            )
+        )
+        if recentConfirmedSentences.count > 12 {
+            recentConfirmedSentences.removeFirst(recentConfirmedSentences.count - 12)
+        }
+    }
+
+    private func lookupConfirmedRecentSentence(queryText: String, candidateQuality: Double) -> String? {
+        guard !recentConfirmedSentences.isEmpty, candidateQuality < 0.84 else { return nil }
+        let normalized = RBTranslationCache.normalizeTextForKey(queryText).lowercased()
+        let wordCount = normalized.split(whereSeparator: \.isWhitespace).count
+        guard wordCount >= 3, normalized.count >= 14 else { return nil }
+        var bestMatch: ConfirmedSentenceMemory?
+        var bestSim = 0.0
+        for item in recentConfirmedSentences {
+            let sim = RBTranslationStabilizer.textSimilarity(normalized, item.normalizedSource)
+            if sim >= 0.86 && sim > bestSim && item.qualityScore >= candidateQuality + 0.05 {
+                bestSim = sim
+                bestMatch = item
+            }
+        }
+        return bestMatch?.translatedText
     }
 
     private func drainLoop(startingWith first: RBTranslationCapturedFrame) async {
