@@ -673,11 +673,15 @@ def wire_native_metal(src_dir: Path) -> None:
         '      {\n'
         '         self->amct_enabled = true;\n'
         '         self->analog_mode = false;\n'
+        '         self->analog_mode_locked = false;\n'
+        '         self->combo_anatoggle_counter = -2;\n'
         '      }\n'
         '      else if (bm_ov == 1)\n'
         '      {\n'
         '         self->amct_enabled = false;\n'
         '         self->analog_mode = true;\n'
+        '         self->analog_mode_locked = false;\n'
+        '         self->combo_anatoggle_counter = -2;\n'
         '      }\n'
         '      else\n'
         '      {\n'
@@ -708,11 +712,15 @@ def wire_native_metal(src_dir: Path) -> None:
         '      {\n'
         '         self->amct_enabled = true;\n'
         '         self->analog_mode = false;\n'
+        '         self->analog_mode_locked = false;\n'
+        '         self->combo_anatoggle_counter = -2;\n'
         '      }\n'
         '      else if (bm_ov == 1)\n'
         '      {\n'
         '         self->amct_enabled = false;\n'
         '         self->analog_mode = true;\n'
+        '         self->analog_mode_locked = false;\n'
+        '         self->combo_anatoggle_counter = -2;\n'
         '      }\n'
         '      else if(self->amct_enabled)\n'
         '         self->analog_mode = setting_apply_analog_default;\n'
@@ -723,6 +731,26 @@ def wire_native_metal(src_dir: Path) -> None:
         '   }\n'
         '   self->analog_mode_locked = false;',
         'frontio.c per-port override in DualShock_Power',
+    )
+    replace_once(
+        frontio_c,
+        '      if(self->amct_enabled)\n'
+        '      {\n'
+        '         if(self->buttons[0] == analog_combo[0] && self->buttons[1] == analog_combo[1])\n'
+        '         {\n'
+        '            if(self->combo_anatoggle_counter == -1)\n'
+        '               self->combo_anatoggle_counter = 0;\n'
+        '            else if(self->combo_anatoggle_counter >= (44100 * (768 * analog_combo_hold)))',
+        '      if(self->amct_enabled)\n'
+        '      {\n'
+        '         /* Guard against unset analog_combo={0,0} / hold=0 toggling 0x41<->0x73 on every release */\n'
+        '         if((analog_combo[0] != 0 || analog_combo[1] != 0) &&\n'
+        '            self->buttons[0] == analog_combo[0] && self->buttons[1] == analog_combo[1])\n'
+        '         {\n'
+        '            if(self->combo_anatoggle_counter == -1)\n'
+        '               self->combo_anatoggle_counter = 0;\n'
+        '            else if(self->combo_anatoggle_counter >= (44100 * (768 * (analog_combo_hold ? analog_combo_hold : 1))))',
+        'frontio.c guard CheckManualAnaModeChange against zero combo/hold',
     )
     replace_once(
         frontio_c,
@@ -737,6 +765,38 @@ def wire_native_metal(src_dir: Path) -> None:
         '         }\n'
         '      }',
         'frontio.c mirror analog_mode toggle',
+    )
+    replace_once(
+        frontio_c,
+        '            switch(self->receive_buffer)\n'
+        '            {\n'
+        '               case 0x00:\n'
+        '                  self->analog_mode = false;\n'
+        '                  /* fprintf(stderr, "Analog mode disabled\\n"); */\n'
+        '                  break;\n'
+        '\n'
+        '               case 0x01:\n'
+        '                  self->analog_mode = true;\n'
+        '                  /* fprintf(stderr, "Analog mode enabled\\n"); */\n'
+        '                  break;\n'
+        '            }',
+        '            switch(self->receive_buffer)\n'
+        '            {\n'
+        '               case 0x00:\n'
+        '                  self->analog_mode = false;\n'
+        '                  if (self->base.bm_port_index_plus1 >= 1 && self->base.bm_port_index_plus1 <= 8)\n'
+        '                     bm_port_analog_active[self->base.bm_port_index_plus1 - 1] = 0;\n'
+        '                  /* fprintf(stderr, "Analog mode disabled\\n"); */\n'
+        '                  break;\n'
+        '\n'
+        '               case 0x01:\n'
+        '                  self->analog_mode = true;\n'
+        '                  if (self->base.bm_port_index_plus1 >= 1 && self->base.bm_port_index_plus1 <= 8)\n'
+        '                     bm_port_analog_active[self->base.bm_port_index_plus1 - 1] = 1;\n'
+        '                  /* fprintf(stderr, "Analog mode enabled\\n"); */\n'
+        '                  break;\n'
+        '            }',
+        'frontio.c mirror DualShock 0x44 analog_mode switch',
     )
     # SIO reply/poll/error telemetry in Gamepad, DualAnalog, DualShock, neGcon clocks
     replace_once(

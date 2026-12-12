@@ -588,7 +588,7 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
     uint32_t _padButtons[8];
     float _touchLx, _touchLy, _touchRx, _touchRy;
     float _padLx[8], _padLy[8], _padRx[8], _padRy[8];
-    BOOL _ignoreButtonsUntilRelease[8];
+    uint32_t _suppressedButtons[8];
     NSMutableArray<id>* _assignedPads; // NSNull for free slot, GCController for assigned port 0..7
     NSMapTable<GCController*, id>* _savedHandlers;
     CHHapticEngine* _hapticEngine;
@@ -1076,7 +1076,7 @@ static const int kBeetleMetalStateSlots = 5;
             [_assignedPads addObject:[NSNull null]];
             _padButtons[i] = 0;
             _padLx[i] = _padLy[i] = _padRx[i] = _padRy[i] = 0.0f;
-            _ignoreButtonsUntilRelease[i] = NO;
+            _suppressedButtons[i] = 0;
         }
     }
     if (!_savedHandlers) {
@@ -1094,7 +1094,7 @@ static const int kBeetleMetalStateSlots = 5;
     for (uint32_t p = 0; p < 8; ++p) {
         _padButtons[p] = 0;
         _padLx[p] = _padLy[p] = _padRx[p] = _padRy[p] = 0.0f;
-        _ignoreButtonsUntilRelease[p] = NO;
+        _suppressedButtons[p] = 0;
         [self pushInputForPort:p];
     }
     for (GCController* ctrl in GCController.controllers) {
@@ -1125,7 +1125,7 @@ static const int kBeetleMetalStateSlots = 5;
             _assignedPads[port] = [NSNull null];
             _padButtons[port] = 0;
             _padLx[port] = _padLy[port] = _padRx[port] = _padRy[port] = 0.0f;
-            _ignoreButtonsUntilRelease[port] = NO;
+            _suppressedButtons[port] = 0;
             [self pushInputForPort:port];
         }
     }
@@ -1244,10 +1244,10 @@ static const int kBeetleMetalStateSlots = 5;
             if (g.buttonB.pressed)        m |= NEO_PS1_BTN_CIRCLE;
             if (g.buttonX.pressed)        m |= NEO_PS1_BTN_SQUARE;
             if (g.buttonY.pressed)        m |= NEO_PS1_BTN_TRIANGLE;
-            if (g.dpad.up.pressed)        m |= NEO_PS1_BTN_UP;
-            if (g.dpad.down.pressed)      m |= NEO_PS1_BTN_DOWN;
-            if (g.dpad.left.pressed)      m |= NEO_PS1_BTN_LEFT;
-            if (g.dpad.right.pressed)     m |= NEO_PS1_BTN_RIGHT;
+            if (g.dpad.up.pressed || g.dpad.yAxis.value > 0.35f)     m |= NEO_PS1_BTN_UP;
+            if (g.dpad.down.pressed || g.dpad.yAxis.value < -0.35f)  m |= NEO_PS1_BTN_DOWN;
+            if (g.dpad.left.pressed || g.dpad.xAxis.value < -0.35f)  m |= NEO_PS1_BTN_LEFT;
+            if (g.dpad.right.pressed || g.dpad.xAxis.value > 0.35f)  m |= NEO_PS1_BTN_RIGHT;
             if (g.leftShoulder.pressed)   m |= NEO_PS1_BTN_L1;
             if (g.rightShoulder.pressed)  m |= NEO_PS1_BTN_R1;
             if (g.leftTrigger.value > 0.25f)  m |= NEO_PS1_BTN_L2;
@@ -1257,13 +1257,11 @@ static const int kBeetleMetalStateSlots = 5;
             if (g.buttonMenu.pressed)     m |= NEO_PS1_BTN_START;
             if (g.buttonOptions.pressed)  m |= NEO_PS1_BTN_SELECT;
 
-            // Suppress stale button held across pause-menu exit until released cleanly
-            if (s->_ignoreButtonsUntilRelease[port]) {
-                if (m == 0) {
-                    s->_ignoreButtonsUntilRelease[port] = NO;
-                } else {
-                    m = 0;
-                }
+            // Suppress ONLY buttons that were already held across pause-menu exit until each is released,
+            // so brand-new D-pad or action presses immediately after resume are never dropped.
+            if (s->_suppressedButtons[port] != 0u) {
+                s->_suppressedButtons[port] &= m;
+                m &= ~s->_suppressedButtons[port];
             }
 
             s->_padButtons[port] = m;
@@ -1784,16 +1782,26 @@ static NSString* AspectModeLabel(uint32_t m) {
 }
 
 - (void)armPostMenuReleaseGuard {
-    // Latch any currently held physical button (e.g. Circle/B used to close menu) until released
+    // Latch ONLY currently held physical buttons (e.g. Circle/B used to close menu) per-button until released
     for (uint32_t p = 0; p < 8 && p < _assignedPads.count; ++p) {
+        uint32_t held = 0;
         id entry = _assignedPads[p];
         if ([entry isKindOfClass:GCController.class]) {
             GCExtendedGamepad* g = ((GCController*)entry).extendedGamepad;
-            if (g && (g.buttonA.pressed || g.buttonB.pressed || g.buttonX.pressed || g.buttonY.pressed ||
-                      g.buttonMenu.pressed || g.buttonOptions.pressed)) {
-                _ignoreButtonsUntilRelease[p] = YES;
+            if (g) {
+                if (g.buttonA.pressed)        held |= NEO_PS1_BTN_CROSS;
+                if (g.buttonB.pressed)        held |= NEO_PS1_BTN_CIRCLE;
+                if (g.buttonX.pressed)        held |= NEO_PS1_BTN_SQUARE;
+                if (g.buttonY.pressed)        held |= NEO_PS1_BTN_TRIANGLE;
+                if (g.buttonMenu.pressed)     held |= NEO_PS1_BTN_START;
+                if (g.buttonOptions.pressed)  held |= NEO_PS1_BTN_SELECT;
+                if (g.dpad.up.pressed || g.dpad.yAxis.value > 0.35f)     held |= NEO_PS1_BTN_UP;
+                if (g.dpad.down.pressed || g.dpad.yAxis.value < -0.35f)  held |= NEO_PS1_BTN_DOWN;
+                if (g.dpad.left.pressed || g.dpad.xAxis.value < -0.35f)  held |= NEO_PS1_BTN_LEFT;
+                if (g.dpad.right.pressed || g.dpad.xAxis.value > 0.35f)  held |= NEO_PS1_BTN_RIGHT;
             }
         }
+        _suppressedButtons[p] = held;
         _padButtons[p] = 0;
         [self pushInputForPort:p];
     }

@@ -546,6 +546,8 @@ struct MetalRHIState {
     FILE* logFile = nullptr;
     bool hdPackPresent = false;
     bool texTrackerSyncedOnce = false;
+    std::atomic<bool> pendingTrackerConfig{false};
+    std::atomic<bool> pendingTrackerReload{false};
     std::atomic<bool> pendingPoolFlush{false};
     std::atomic<uint32_t> pendingMemoryPressure{0};
 
@@ -1133,8 +1135,18 @@ static std::string ParentDirPath(const std::string& path) {
     return (slash == std::string::npos) ? "" : path.substr(0u, slash);
 }
 
-static bool DirHasNonHiddenFiles(NSString* dirPath) {
-    if (!dirPath || dirPath.length == 0) return false;
+static bool IsHdTextureImageFilename(NSString* name) {
+    if (!name || name.length == 0 || [name hasPrefix:@"."]) return false;
+    NSString* ext = name.pathExtension.lowercaseString;
+    if (ext.length == 0) return false;
+    return [ext isEqualToString:@"png"] || [ext isEqualToString:@"dds"] ||
+           [ext isEqualToString:@"ktx"] || [ext isEqualToString:@"webp"] ||
+           [ext isEqualToString:@"jpg"] || [ext isEqualToString:@"jpeg"] ||
+           [ext isEqualToString:@"bmp"] || [ext isEqualToString:@"tga"];
+}
+
+static bool DirHasHdTextureImages(NSString* dirPath, int maxDepth = 2) {
+    if (!dirPath || dirPath.length == 0 || maxDepth < 0) return false;
     NSFileManager* fm = [NSFileManager defaultManager];
     BOOL isDir = NO;
     if (![fm fileExistsAtPath:dirPath isDirectory:&isDir] || !isDir) return false;
@@ -1144,10 +1156,10 @@ static bool DirHasNonHiddenFiles(NSString* dirPath) {
         NSString* child = [dirPath stringByAppendingPathComponent:name];
         BOOL childDir = NO;
         if ([fm fileExistsAtPath:child isDirectory:&childDir]) {
-            if (!childDir) return true;
-            NSArray<NSString*>* sub = [fm contentsOfDirectoryAtPath:child error:nil];
-            for (NSString* subName in sub) {
-                if (subName.length > 0 && ![subName hasPrefix:@"."]) return true;
+            if (!childDir) {
+                if (IsHdTextureImageFilename(name)) return true;
+            } else if (maxDepth > 0 && DirHasHdTextureImages(child, maxDepth - 1)) {
+                return true;
             }
         }
     }
@@ -1163,7 +1175,7 @@ static void ProbeHdTexturePackPresent() {
     auto checkDir = [&](const std::string& dir) {
         if (found || dir.empty()) return;
         NSString* ns = [NSString stringWithUTF8String:dir.c_str()];
-        if (DirHasNonHiddenFiles(ns)) found = true;
+        if (DirHasHdTextureImages(ns)) found = true;
     };
 
     if (!gMtl.savesDir.empty()) {
@@ -1197,25 +1209,65 @@ static void EnsureTextureTrackerSyncedIfActive() {
     gMtl.texTrackerSyncedOnce = true;
 }
 
-static void ConfigureTextureTrackerLocked() {
+static void SyncTextureTrackerOnEmuThread(bool reloadFromDisk) {
+    NeoBeetleMetalGraphicsConfig cfgSnap{};
+    {
+        std::lock_guard<std::mutex> lock(gMtl.configMutex);
+        cfgSnap = gMtl.cfg;
+    }
+    if (reloadFromDisk) {
+        ProbeHdTexturePackPresent();
+    }
+    const bool needTracker = gMtl.open &&
+                             (cfgSnap.hd_dump_enabled != 0 ||
+                              (cfgSnap.hd_textures_enabled != 0 && gMtl.hdPackPresent));
+    if (!gMtl.texTracker) {
+        if (!needTracker) return;
+        if (!gMtl.defaultHdImg) {
+            gMtl.defaultHdImg = new MetalHdImage();
+            gMtl.defaultHdImg->texture = gMtl.dummyTex;
+            gMtl.defaultHdImg->width = 1;
+            gMtl.defaultHdImg->height = 1;
+            gMtl.defaultHdImg->vramBytes = 4;
+        }
+        TTGpuBackend backend{};
+        backend.ctx              = nullptr;
+        backend.upload_levels    = &MtlTTUploadLevels;
+        backend.image_addref     = &MtlTTAddRef;
+        backend.image_release    = &MtlTTRelease;
+        backend.image_width      = &MtlTTWidth;
+        backend.image_height     = &MtlTTHeight;
+        backend.image_vram_bytes = &MtlTTVramBytes;
+        backend.page_begin       = &MtlTTPageBegin;
+        backend.page_blit        = &MtlTTPageBlit;
+        backend.page_end         = &MtlTTPageEnd;
+
+        gMtl.texTracker = texture_tracker_new(&backend, reinterpret_cast<TTGpuImage*>(gMtl.defaultHdImg));
+        gMtl.texTrackerSyncedOnce = false;
+    }
     if (!gMtl.texTracker) return;
+
     TextureTrackerConfig tc{};
-    tc.dump_enabled           = (gMtl.cfg.hd_dump_enabled != 0);
-    tc.hd_textures_enabled    = (gMtl.cfg.hd_textures_enabled != 0);
+    tc.dump_enabled           = (cfgSnap.hd_dump_enabled != 0);
+    tc.hd_textures_enabled    = (cfgSnap.hd_textures_enabled != 0);
     tc.eager_textures         = false;
     tc.lazy_sync              = false;
-    tc.dump_mode_rect         = (gMtl.cfg.hd_dump_enabled != 0 && gMtl.cfg.hd_dump_pages == 0);
-    tc.dump_mode_pages        = (gMtl.cfg.hd_dump_enabled != 0 && gMtl.cfg.hd_dump_pages != 0);
-    tc.replacement_mode_pages = (gMtl.cfg.hd_replace_pages != 0);
+    tc.dump_mode_rect         = (cfgSnap.hd_dump_enabled != 0 && cfgSnap.hd_dump_pages == 0);
+    tc.dump_mode_pages        = (cfgSnap.hd_dump_enabled != 0 && cfgSnap.hd_dump_pages != 0);
+    tc.replacement_mode_pages = (cfgSnap.hd_replace_pages != 0);
     tc.replacement_fallback   = true;
     tc.reduce_palette_range   = false;
     texture_tracker_set_texture_dir_mode(2);
     texture_tracker_set_config(gMtl.texTracker, &tc);
-    const size_t ramB  = size_t(std::clamp(gMtl.cfg.hd_ram_budget_mb, 64u, 2048u)) * 1024u * 1024u;
-    const size_t vramB = size_t(std::clamp(gMtl.cfg.hd_vram_budget_mb, 64u, 2048u)) * 1024u * 1024u;
+    const size_t ramB  = size_t(std::clamp(cfgSnap.hd_ram_budget_mb, 64u, 2048u)) * 1024u * 1024u;
+    const size_t vramB = size_t(std::clamp(cfgSnap.hd_vram_budget_mb, 64u, 2048u)) * 1024u * 1024u;
     texture_tracker_set_cache_budgets(gMtl.texTracker, ramB, vramB);
     if (tc.dump_enabled || gMtl.hdPackPresent) {
         texture_tracker_ensure_directories(gMtl.texTracker, tc.dump_enabled, tc.hd_textures_enabled);
+    }
+    if (reloadFromDisk && ShouldRunTextureTracker()) {
+        EnsureTextureTrackerSyncedIfActive();
+        texture_tracker_reload_textures_from_disk(gMtl.texTracker);
     }
 }
 
@@ -3470,6 +3522,8 @@ bool rhi_metal_open(bool is_pal) {
     gMtl.gpuResolvedBlocks = BlockMask{};
     gMtl.pendingPoolFlush.store(false, std::memory_order_relaxed);
     gMtl.pendingMemoryPressure.store(0u, std::memory_order_relaxed);
+    gMtl.pendingTrackerConfig.store(false, std::memory_order_relaxed);
+    gMtl.pendingTrackerReload.store(false, std::memory_order_relaxed);
     gMtl.texTrackerSyncedOnce = false;
     std::memset(gMtl.pageVersion, 0, sizeof(gMtl.pageVersion));
     std::memset(gMtl.clutRowVersion, 0, sizeof(gMtl.clutRowVersion));
@@ -3504,28 +3558,9 @@ bool rhi_metal_open(bool is_pal) {
 
 #ifdef TEXTURE_DUMPING_ENABLED
     ProbeHdTexturePackPresent();
-    if (!gMtl.texTracker) {
-        gMtl.defaultHdImg = new MetalHdImage();
-        gMtl.defaultHdImg->texture = gMtl.dummyTex;
-        gMtl.defaultHdImg->width = 1;
-        gMtl.defaultHdImg->height = 1;
-        gMtl.defaultHdImg->vramBytes = 4;
-
-        TTGpuBackend backend{};
-        backend.ctx              = nullptr;
-        backend.upload_levels    = &MtlTTUploadLevels;
-        backend.image_addref     = &MtlTTAddRef;
-        backend.image_release    = &MtlTTRelease;
-        backend.image_width      = &MtlTTWidth;
-        backend.image_height     = &MtlTTHeight;
-        backend.image_vram_bytes = &MtlTTVramBytes;
-        backend.page_begin       = &MtlTTPageBegin;
-        backend.page_blit        = &MtlTTPageBlit;
-        backend.page_end         = &MtlTTPageEnd;
-
-        gMtl.texTracker = texture_tracker_new(&backend, reinterpret_cast<TTGpuImage*>(gMtl.defaultHdImg));
-        ConfigureTextureTrackerLocked();
-    }
+    SyncTextureTrackerOnEmuThread(false);
+    gMtl.pendingTrackerConfig.store(false, std::memory_order_relaxed);
+    gMtl.pendingTrackerReload.store(false, std::memory_order_relaxed);
 #endif
     return true;
 }
@@ -3595,6 +3630,8 @@ void rhi_metal_close(void) {
     }
     gMtl.gpuResolvedBlocks = BlockMask{};
     gMtl.texTrackerSyncedOnce = false;
+    gMtl.pendingTrackerConfig.store(false, std::memory_order_relaxed);
+    gMtl.pendingTrackerReload.store(false, std::memory_order_relaxed);
     gMtl.vramUploadCursor = 0;
     gMtl.frameMidGpuMs = 0.0;
     gMtl.winStartMs = 0;
@@ -3641,7 +3678,7 @@ void rhi_metal_refresh_variables(void) {
         gMtl.presenter->ApplyConfig(gMtl.cfg);
     }
 #ifdef TEXTURE_DUMPING_ENABLED
-    ConfigureTextureTrackerLocked();
+    gMtl.pendingTrackerConfig.store(true, std::memory_order_release);
 #endif
 }
 
@@ -3707,6 +3744,14 @@ void rhi_metal_prepare_frame(void) {
         gMtl.forcePresentNextFrame = true;
         gMtl.frameMutated = true;
     }
+
+#ifdef TEXTURE_DUMPING_ENABLED
+    const bool doReload = gMtl.pendingTrackerReload.exchange(false, std::memory_order_acq_rel);
+    const bool doCfg    = gMtl.pendingTrackerConfig.exchange(false, std::memory_order_acq_rel);
+    if (doReload || doCfg) {
+        SyncTextureTrackerOnEmuThread(doReload);
+    }
+#endif
 
     // Thread-safe handling of iOS memory pressure warnings on the emulation thread
     const uint32_t memPressure = gMtl.pendingMemoryPressure.exchange(0u, std::memory_order_acq_rel);
@@ -4676,15 +4721,8 @@ void rhi_metal_host_apply_config(const NeoBeetleMetalGraphicsConfig* cfg) {
 
 void rhi_metal_host_reload_hd_textures(void) {
 #ifdef TEXTURE_DUMPING_ENABLED
-    ProbeHdTexturePackPresent();
-    {
-        std::lock_guard<std::mutex> lock(gMtl.configMutex);
-        ConfigureTextureTrackerLocked();
-    }
-    if (ShouldRunTextureTracker()) {
-        EnsureTextureTrackerSyncedIfActive();
-        texture_tracker_reload_textures_from_disk(gMtl.texTracker);
-    }
+    gMtl.pendingTrackerReload.store(true, std::memory_order_release);
+    gMtl.pendingTrackerConfig.store(true, std::memory_order_release);
 #endif
 }
 
@@ -4766,6 +4804,29 @@ void rhi_metal_host_record_frame_phases(const RhiMetalHostPhaseStats* phases) {
     gMtl.winInterpFallbacks += phases->interp_fallbacks;
     gMtl.winCdSectors += phases->cd_sectors;
     gMtl.lastJitStatus = phases->jit_status;
+}
+
+void rhi_metal_host_reset_metrics_window(void) {
+    std::lock_guard<std::mutex> lock(gMtl.metricsMutex);
+    gMtl.winStartMs = 0;
+    gMtl.winCoreFrames = 0;
+    gMtl.winNativeFrames = 0;
+    gMtl.winPresentedFrames = 0;
+    gMtl.winDuplicatedFrames = 0;
+    gMtl.winInterpolatedFrames = 0;
+    gMtl.winCpuMsSum = 0.0;
+    gMtl.winLightrecMsSum = 0.0;
+    gMtl.winInterpMsSum = 0.0;
+    gMtl.winCdReadMsSum = 0.0;
+    gMtl.winInterpFallbacks = 0;
+    gMtl.winCdSectors = 0;
+    gMtl.winRhiCmdNs = 0;
+    gMtl.winTexClassNs = 0;
+    gMtl.winEncodeNs = 0;
+    gMtl.winSyncWaitNs = 0;
+    for (size_t i = 0; i < (size_t)MetalSyncReason::Count; ++i) {
+        gMtl.syncBuckets[i].Reset();
+    }
 }
 
 void rhi_metal_host_get_metrics(NeoBeetleMetalMetrics* out_metrics) {

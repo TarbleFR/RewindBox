@@ -301,7 +301,11 @@ static void PopulateOptionsFromConfig(NeoBeetleMetalInstance* inst) {
 
     // Controller compatibility: match real Sony SCPH-1200 DualShock (digital 0x41 startup,
     // automatic switch to 0x73 via 0x43/0x44 config commands); per-port manual modes override cleanly.
+    // Explicitly configure analog_toggle_combo/hold so libretro.c never leaves analog_combo={0,0}
+    // with hold=0 (which would toggle 0x41<->0x73 on every full button release!).
     m["beetle_psx_hw_analog_toggle"] = "enabled";
+    m["beetle_psx_hw_analog_toggle_combo"] = "l1+l2+r1+r2+start+select";
+    m["beetle_psx_hw_analog_toggle_hold"] = "2";
     m["beetle_psx_hw_analog_calibration"] = "disabled";
 
     // Widescreen, overscan, MDEC, overclock, BIOS, memcards, multitap
@@ -1281,10 +1285,16 @@ static void ApiReset(NeoBeetleMetalInstance* inst) {
     if (!inst || !inst->gameLoaded) return;
     std::lock_guard<std::mutex> lock(inst->coreMutex);
     retro_reset();
+    rhi_metal_host_reset_metrics_window();
 }
 
 static void ApiSetPaused(NeoBeetleMetalInstance* inst, int paused) {
     if (!inst) return;
+    if (!paused) {
+        // Reset the 1 Hz metrics/LiveDebug window BEFORE waking the emulation thread
+        // so pause-menu duration never divides pre-pause frames into false 1-18 FPS drops.
+        rhi_metal_host_reset_metrics_window();
+    }
     inst->paused.store(paused != 0, std::memory_order_release);
     inst->audioSink.SetMuted(paused != 0);
     if (paused != 0 && inst->gameLoaded) {
@@ -1370,7 +1380,11 @@ static int ApiSerialize(NeoBeetleMetalInstance* inst, void* data, size_t size) {
 static int ApiUnserialize(NeoBeetleMetalInstance* inst, const void* data, size_t size) {
     if (!inst || !inst->gameLoaded || !data || size == 0) return -1;
     std::lock_guard<std::mutex> lock(inst->coreMutex);
-    return retro_unserialize(data, size) ? 0 : -1;
+    const bool ok = retro_unserialize(data, size);
+    if (ok) {
+        rhi_metal_host_reset_metrics_window();
+    }
+    return ok ? 0 : -1;
 }
 
 static int ApiSaveStateFile(NeoBeetleMetalInstance* inst, const char* path) {
@@ -1407,7 +1421,11 @@ static int ApiLoadStateFile(NeoBeetleMetalInstance* inst, const char* path) {
     if (!DecodeStateContainer(fileBuf, coreState) || coreState.empty()) return -1;
 
     std::lock_guard<std::mutex> lock(inst->coreMutex);
-    return retro_unserialize(coreState.data(), coreState.size()) ? 0 : -1;
+    const bool restored = retro_unserialize(coreState.data(), coreState.size());
+    if (restored) {
+        rhi_metal_host_reset_metrics_window();
+    }
+    return restored ? 0 : -1;
 }
 
 static void ApiFlushMemcards(NeoBeetleMetalInstance* inst) {
