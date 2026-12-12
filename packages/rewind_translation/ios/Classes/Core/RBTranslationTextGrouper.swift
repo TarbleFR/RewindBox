@@ -246,22 +246,33 @@ public enum RBTranslationTextGrouper {
             guard token.count >= 4 else { continue }
             let scalars = Array(token.unicodeScalars)
             var hasInternalCorruption = false
-            for idx in 1..<(scalars.count - 1) {
-                let prev = scalars[idx - 1]
+            var idx = 1
+            while idx < scalars.count - 1 {
                 let curr = scalars[idx]
-                let next = scalars[idx + 1]
-                let prevLatin = isASCIILatin(prev)
-                let nextLatin = isASCIILatin(next)
-                if prevLatin && nextLatin {
-                    if internalNoiseChars.contains(curr) {
+                // Detect single or multi-digit runs embedded strictly between Latin letters
+                // where at least one side is lowercase (e.g. "oe00le", "ca11ed", "wi11"),
+                // while preserving uppercase codes ("R2D2", "B2B") and prefixes/suffixes ("3DS", "PS2", "Lv12", "1st").
+                if CharacterSet.decimalDigits.contains(curr) {
+                    var end = idx
+                    while end + 1 < scalars.count - 1 && CharacterSet.decimalDigits.contains(scalars[end + 1]) {
+                        end += 1
+                    }
+                    let left = scalars[idx - 1]
+                    let right = scalars[end + 1]
+                    if isASCIILatin(left) && isASCIILatin(right),
+                       isASCIILowercase(left) || isASCIILowercase(right)
+                    {
                         hasInternalCorruption = true
                         break
                     }
-                    // Digits embedded inside lowercase letters (e.g. "oe00le", "wi11") are OCR artifacts,
-                    // while all-caps codes like "R2D2" or "B2B" stay untouched.
-                    if CharacterSet.decimalDigits.contains(curr),
-                       isASCIILowercase(prev) || isASCIILowercase(next)
-                    {
+                    idx = end + 1
+                    continue
+                }
+
+                let prev = scalars[idx - 1]
+                let next = scalars[idx + 1]
+                if isASCIILatin(prev) && isASCIILatin(next) {
+                    if internalNoiseChars.contains(curr) {
                         hasInternalCorruption = true
                         break
                     }
@@ -272,6 +283,7 @@ public enum RBTranslationTextGrouper {
                         break
                     }
                 }
+                idx += 1
             }
             if hasInternalCorruption {
                 garbledTokens += 1
