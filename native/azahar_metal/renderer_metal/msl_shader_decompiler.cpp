@@ -506,19 +506,33 @@ private:
                     SetDest(swizzle, dest_reg, fmt::format("rsqrt(({}).x)", src1), 4, 1);
                 }
                 break;
-            case OpCode::Id::MOVA:
-                SetDest(swizzle, "st.addr.xy", fmt::format("int2(({}).xy)", src1), 2, 2);
+            case OpCode::Id::MOVA: {
+                // Emit direct component writes on st.addr (never chained swizzles like st.addr.xy.x)
+                const bool ex = swizzle.DestComponentEnabled(0);
+                const bool ey = swizzle.DestComponentEnabled(1);
+                if (ex && ey) {
+                    shader.AddLine("st.addr.xy = int2(({}).xy);", src1);
+                } else if (ex) {
+                    shader.AddLine("st.addr.x = int(({}).x);", src1);
+                } else if (ey) {
+                    shader.AddLine("st.addr.y = int(({}).y);", src1);
+                }
                 break;
+            }
             case OpCode::Id::MOV:
                 SetDest(swizzle, dest_reg, src1, 4, 4);
                 break;
             case OpCode::Id::SGE:
             case OpCode::Id::SGEI:
-                SetDest(swizzle, dest_reg, fmt::format("float4(({}) >= ({}))", src1, src2), 4, 4);
+                SetDest(swizzle, dest_reg,
+                        fmt::format("select(float4(0.0f), float4(1.0f), ({}) >= ({}))", src1, src2),
+                        4, 4);
                 break;
             case OpCode::Id::SLT:
             case OpCode::Id::SLTI:
-                SetDest(swizzle, dest_reg, fmt::format("float4(({}) < ({}))", src1, src2), 4, 4);
+                SetDest(swizzle, dest_reg,
+                        fmt::format("select(float4(0.0f), float4(1.0f), ({}) < ({}))", src1, src2),
+                        4, 4);
                 break;
             case OpCode::Id::CMP: {
                 using CmpOp = Instruction::Common::CompareOpType::Op;
@@ -718,19 +732,19 @@ private:
             shader.AddLine("static inline float2 pica_mul(float2 a, float2 b) {");
             ++shader.scope;
             shader.AddLine("float2 p = a * b;");
-            shader.AddLine("return select(p, float2(0.0f), (a == 0.0f) | (b == 0.0f));");
+            shader.AddLine("return select(p, float2(0.0f), (a == 0.0f) || (b == 0.0f));");
             --shader.scope;
             shader.AddLine("}");
             shader.AddLine("static inline float3 pica_mul(float3 a, float3 b) {");
             ++shader.scope;
             shader.AddLine("float3 p = a * b;");
-            shader.AddLine("return select(p, float3(0.0f), (a == 0.0f) | (b == 0.0f));");
+            shader.AddLine("return select(p, float3(0.0f), (a == 0.0f) || (b == 0.0f));");
             --shader.scope;
             shader.AddLine("}");
             shader.AddLine("static inline float4 pica_mul(float4 a, float4 b) {");
             ++shader.scope;
             shader.AddLine("float4 p = a * b;");
-            shader.AddLine("return select(p, float4(0.0f), (a == 0.0f) | (b == 0.0f));");
+            shader.AddLine("return select(p, float4(0.0f), (a == 0.0f) || (b == 0.0f));");
             --shader.scope;
             shader.AddLine("}");
             shader.AddNewLine();

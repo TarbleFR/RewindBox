@@ -70,7 +70,9 @@ RendererMetal::~RendererMetal() {
     live_debug.Close();
     @autoreleasepool {
         for (auto& info : screen_infos) {
-            info.texture.texture = nil;
+            for (auto& t : info.texture.textures) {
+                t = nil;
+            }
             info.display_texture = nil;
         }
         present_pso_normal = nil;
@@ -97,6 +99,10 @@ void RendererMetal::SetShaderCacheDirectory(const std::string& dir) {
 
 void RendererMetal::SetMemorylessDepthEnabled(bool enabled) {
     rasterizer.SetMemorylessDepthEnabled(enabled);
+}
+
+void RendererMetal::SavePipelineCache() {
+    rasterizer.SavePipelineCache();
 }
 
 void RendererMetal::HandleMemoryWarning() {
@@ -208,21 +214,27 @@ void RendererMetal::ConfigureFramebufferTexture(TextureInfo& texture,
                                                            mipmapped:NO];
         desc.storageMode = MTLStorageModeShared;
         desc.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
-        texture.texture = [dev newTextureWithDescriptor:desc];
+        // Triple-buffer fallback CPU upload textures to match 3 frames in flight and eliminate
+        // CPU replaceRegion / GPU Present read hazards!
+        for (auto& slot : texture.textures) {
+            slot = [dev newTextureWithDescriptor:desc];
+        }
+        texture.ring_index = 0;
         texture.width = w;
         texture.height = h;
         texture.format = framebuffer.color_format;
     }
 }
 
-void RendererMetal::FillScreen(Common::Vec3<u8> color, const TextureInfo& texture) {
-    if (!texture.texture) return;
+void RendererMetal::FillScreen(Common::Vec3<u8> color, TextureInfo& texture) {
+    id<MTLTexture> dst = texture.AdvanceTexture();
+    if (!dst) return;
     renderpass_cache.EndRendering();
     @autoreleasepool {
         id<MTLCommandBuffer> cmd = scheduler.CommandBuffer();
         if (!cmd) return;
         MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
-        rp.colorAttachments[0].texture = texture.texture;
+        rp.colorAttachments[0].texture = dst;
         rp.colorAttachments[0].loadAction = MTLLoadActionClear;
         rp.colorAttachments[0].clearColor =
             MTLClearColorMake(color.r() / 255.0, color.g() / 255.0, color.b() / 255.0, 1.0);
@@ -253,20 +265,28 @@ void RendererMetal::LoadFBToScreenInfo(const Pica::FramebufferConfig& framebuffe
         return;
     }
 
-    // Software fallback upload for uncached CPU-written framebuffers (e.g. boot logos / 2D menus)
-    if (!screen_info.texture.texture) {
+    // Software fallback upload for uncached CPU-written framebuffers (e.g. boot logos / 2D menus).
+    // Uses triple-buffered textures + reusable scratch storage to avoid per-frame heap churn and
+    // GPU in-flight replaceRegion stalls.
+    if (!screen_info.texture.CurrentTexture()) {
         ConfigureFramebufferTexture(screen_info.texture, framebuffer);
     }
     const u8* src_ptr = memory.GetPhysicalPointer(addr);
-    if (src_ptr && screen_info.texture.texture) {
+    id<MTLTexture> dst_tex =
+        src_ptr ? screen_info.texture.AdvanceTexture() : screen_info.texture.CurrentTexture();
+    if (src_ptr && dst_tex) {
         const u32 w = screen_info.texture.width;
         const u32 h = screen_info.texture.height;
-        std::vector<u8> rgba(static_cast<std::size_t>(w) * h * 4u, 255u);
+        const std::size_t needed = static_cast<std::size_t>(w) * h * 4u;
+        if (fb_upload_scratch.size() < needed) {
+            fb_upload_scratch.resize(needed);
+        }
+        u8* rgba = fb_upload_scratch.data();
         const auto fmt = framebuffer.color_format.Value();
         if (fmt == Pica::PixelFormat::RGBA8) {
             for (u32 y = 0; y < h; ++y) {
                 const u8* row_src = src_ptr + static_cast<std::size_t>(y) * pixel_stride * 4u;
-                u8* row_dst = &rgba[static_cast<std::size_t>(y) * w * 4u];
+                u8* row_dst = rgba + static_cast<std::size_t>(y) * w * 4u;
                 for (u32 x = 0; x < w; ++x) {
                     row_dst[x * 4 + 0] = row_src[x * 4 + 3];
                     row_dst[x * 4 + 1] = row_src[x * 4 + 2];
@@ -277,7 +297,7 @@ void RendererMetal::LoadFBToScreenInfo(const Pica::FramebufferConfig& framebuffe
         } else if (fmt == Pica::PixelFormat::RGB8) {
             for (u32 y = 0; y < h; ++y) {
                 const u8* row_src = src_ptr + static_cast<std::size_t>(y) * pixel_stride * 3u;
-                u8* row_dst = &rgba[static_cast<std::size_t>(y) * w * 4u];
+                u8* row_dst = rgba + static_cast<std::size_t>(y) * w * 4u;
                 for (u32 x = 0; x < w; ++x) {
                     row_dst[x * 4 + 0] = row_src[x * 3 + 2];
                     row_dst[x * 4 + 1] = row_src[x * 3 + 1];
@@ -299,7 +319,7 @@ void RendererMetal::LoadFBToScreenInfo(const Pica::FramebufferConfig& framebuffe
                             .stride = framebuffer.stride,
                             .format = static_cast<Pica::TexturingRegs::TextureFormat>(fmt),
                         });
-                    u8* dst = &rgba[(static_cast<std::size_t>(y) * w + x) * 4u];
+                    u8* dst = rgba + (static_cast<std::size_t>(y) * w + x) * 4u;
                     dst[0] = c.r();
                     dst[1] = c.g();
                     dst[2] = c.b();
@@ -307,17 +327,30 @@ void RendererMetal::LoadFBToScreenInfo(const Pica::FramebufferConfig& framebuffe
                 }
             }
         }
-        [screen_info.texture.texture replaceRegion:MTLRegionMake2D(0, 0, w, h)
-                                       mipmapLevel:0
-                                         withBytes:rgba.data()
-                                       bytesPerRow:w * 4u];
+        [dst_tex replaceRegion:MTLRegionMake2D(0, 0, w, h)
+                   mipmapLevel:0
+                     withBytes:rgba
+                   bytesPerRow:w * 4u];
     }
-    screen_info.display_texture = screen_info.texture.texture;
+    screen_info.display_texture = dst_tex;
     screen_info.texcoords = Common::Rectangle<f32>{0.0f, 0.0f, 1.0f, 1.0f};
 }
 
 void RendererMetal::PrepareRendertarget() {
+    // Parity with RewindBox Vulkan renderer: skip unused stereoscopic eye in 2D mono mode
+    // so we never pay for wasted right-eye CPU uploads, surface lookups, or FillScreen passes!
+    const auto stereo = Settings::values.render_3d.GetValue();
+    const bool skip_right_eye =
+        (stereo == Settings::StereoRenderOption::Off &&
+         Settings::values.mono_render_option.GetValue() == Settings::MonoRenderOption::LeftEye);
+    const bool skip_left_eye =
+        (stereo == Settings::StereoRenderOption::Off &&
+         Settings::values.mono_render_option.GetValue() == Settings::MonoRenderOption::RightEye);
+
     for (u32 i = 0; i < 3; ++i) {
+        if ((i == 1 && skip_right_eye) || (i == 0 && skip_left_eye)) {
+            continue;
+        }
         const u32 fb_id = (i == 2) ? 1u : 0u;
         const auto& framebuffer = pica.regs.framebuffer_config[fb_id];
         const auto& color_fill =
@@ -325,7 +358,7 @@ void RendererMetal::PrepareRendertarget() {
 
         if (color_fill.is_enabled != 0) {
             auto& tex = screen_infos[i].texture;
-            if (!tex.texture || tex.width == 0 || tex.height == 0) {
+            if (!tex.CurrentTexture() || tex.width == 0 || tex.height == 0) {
                 Pica::FramebufferConfig dummy = framebuffer;
                 if (dummy.width.Value() == 0) dummy.width.Assign(240);
                 if (dummy.height.Value() == 0) dummy.height.Assign(fb_id == 0 ? 400 : 320);
@@ -335,14 +368,14 @@ void RendererMetal::PrepareRendertarget() {
                                         static_cast<u8>(color_fill.color_g.Value()),
                                         static_cast<u8>(color_fill.color_b.Value())},
                        tex);
-            screen_infos[i].display_texture = tex.texture;
+            screen_infos[i].display_texture = tex.CurrentTexture();
             screen_infos[i].texcoords = Common::Rectangle<f32>{0.0f, 0.0f, 1.0f, 1.0f};
             continue;
         }
 
         auto& tex = screen_infos[i].texture;
         if (tex.width != framebuffer.width || tex.height != framebuffer.height ||
-            tex.format != framebuffer.color_format || !tex.texture) {
+            tex.format != framebuffer.color_format || !tex.CurrentTexture()) {
             ConfigureFramebufferTexture(tex, framebuffer);
         }
 
@@ -418,7 +451,12 @@ void RendererMetal::DrawTopScreen(id<MTLRenderCommandEncoder> enc,
                                static_cast<f32>(top.GetWidth()), static_cast<f32>(top.GetHeight()),
                                orient);
     } else {
-        DrawSingleScreen(enc, 0, static_cast<f32>(top.left), static_cast<f32>(top.top),
+        const u32 eye =
+            (stereo == Settings::StereoRenderOption::Off &&
+             Settings::values.mono_render_option.GetValue() == Settings::MonoRenderOption::RightEye)
+                ? 1u
+                : 0u;
+        DrawSingleScreen(enc, eye, static_cast<f32>(top.left), static_cast<f32>(top.top),
                          static_cast<f32>(top.GetWidth()), static_cast<f32>(top.GetHeight()),
                          orient);
     }
@@ -459,13 +497,15 @@ void RendererMetal::RenderToLayer(void* layer_ptr, const Layout::FramebufferLayo
             return;
         }
 
-        id<MTLTexture> fallback = screen_infos[0].texture.texture;
+        id<MTLTexture> fallback = screen_infos[0].display_texture
+                                      ? screen_infos[0].display_texture
+                                      : screen_infos[0].texture.CurrentTexture();
         std::array<id<MTLTexture>, 3> present_tex{};
         for (u32 i = 0; i < 3; ++i) {
-            present_tex[i] =
-                screen_infos[i].display_texture
-                    ? screen_infos[i].display_texture
-                    : (screen_infos[i].texture.texture ? screen_infos[i].texture.texture : fallback);
+            id<MTLTexture> cur = screen_infos[i].texture.CurrentTexture();
+            present_tex[i] = screen_infos[i].display_texture
+                                 ? screen_infos[i].display_texture
+                                 : (cur ? cur : fallback);
         }
 
         auto encode_present = [&](id<MTLCommandBuffer> cmd) {
@@ -577,11 +617,15 @@ void RendererMetal::SwapBuffers() {
     }
 
     rasterizer.TickFrame();
+
+    // Measure actual CPU render/present submission work BEFORE EndFrame() sleeps inside
+    // frame_limiter.DoFrameLimiting(), while preserving wall-clock frame_ms for p50/p95/p99.
+    const auto swap_work_end = std::chrono::steady_clock::now();
+    const double cpu_ms =
+        std::chrono::duration<double, std::milli>(swap_work_end - swap_start).count();
+
     EndFrame();
 
-    const auto swap_end = std::chrono::steady_clock::now();
-    const double cpu_ms =
-        std::chrono::duration<double, std::milli>(swap_end - swap_start).count();
     instance.Metrics().guest_frames.fetch_add(1, std::memory_order_relaxed);
     live_debug.RecordGuestFrame(frame_ms, cpu_ms, instance.Metrics(), system);
 }

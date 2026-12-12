@@ -84,7 +84,7 @@ void CanonicalizePipelineState(StaticPipelineInfo& st) noexcept {
 PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
                              RenderManager& renderpass_cache_)
     : instance{instance_}, scheduler{scheduler_}, renderpass_cache{renderpass_cache_},
-      workers{3, "AzaharMetal.PSO"} {
+      archive_worker{1, "AzaharMetal.Archive"}, workers{3, "AzaharMetal.PSO"} {
     profile.has_separable_shaders = false;
     profile.has_clip_planes = true;
     profile.has_geometry_shader = false;
@@ -114,7 +114,7 @@ PipelineCache::~PipelineCache() {
     SaveBinaryArchive();
     ClearMemoryCaches();
     @autoreleasepool {
-        std::scoped_lock lk{archive_mutex};
+        std::unique_lock lk{archive_mutex};
         binary_archive = nil;
         trivial_vs_fn = nil;
         fallback_fs_fn = nil;
@@ -131,7 +131,7 @@ std::string PipelineCache::GetArchivePath() const {
         return {};
     }
     const NSOperatingSystemVersion os_ver = [[NSProcessInfo processInfo] operatingSystemVersion];
-    return fmt::format("{}/{:016X}_{}_ios{}_{}_msl3_v3.metallibarchive", cache_dir, program_id,
+    return fmt::format("{}/{:016X}_{}_ios{}_{}_msl3_v4.metallibarchive", cache_dir, program_id,
                        instance.GetGPUFamilyName(), static_cast<long>(os_ver.majorVersion),
                        static_cast<long>(os_ver.minorVersion));
 }
@@ -141,7 +141,8 @@ void PipelineCache::OpenBinaryArchive() {
     const std::string path = GetArchivePath();
     if (path.empty()) return;
 
-    std::scoped_lock lk{archive_mutex};
+    archive_worker.WaitForRequests();
+    std::unique_lock lk{archive_mutex};
     @autoreleasepool {
         id<MTLDevice> dev = instance.GetDevice();
         if (!dev) return;
@@ -163,6 +164,10 @@ void PipelineCache::OpenBinaryArchive() {
             binary_archive = [dev newBinaryArchiveWithDescriptor:desc error:&err];
         }
         archive_dirty.store(false, std::memory_order_release);
+        archive_dirty_count.store(0, std::memory_order_release);
+        last_observed_dirty_count = 0;
+        last_saved_dirty_count = 0;
+        frames_since_archive_add = 0;
         if (binary_archive) {
             LOG_INFO(Render, "Metal: MTLBinaryArchive ready at {}", path);
         }
@@ -180,32 +185,85 @@ void PipelineCache::LoadCache(const std::atomic_bool&,
     }
 }
 
-void PipelineCache::SaveBinaryArchive() {
+void PipelineCache::SaveBinaryArchiveNow() {
     if (!archive_dirty.load(std::memory_order_acquire)) return;
     const std::string path = GetArchivePath();
     if (path.empty()) return;
 
-    std::scoped_lock lk{archive_mutex};
+    std::unique_lock lk{archive_mutex};
     if (!binary_archive || !archive_dirty.load(std::memory_order_acquire)) return;
 
     @autoreleasepool {
         std::error_code ec;
         std::filesystem::create_directories(cache_dir, ec);
-        NSString* nsPath = [NSString stringWithUTF8String:path.c_str()];
-        NSURL* url = [NSURL fileURLWithPath:nsPath];
+        // Atomic write via temporary sibling file + rename so an iOS force-quit or jetsam
+        // mid-serialization can never corrupt the persistent MTLBinaryArchive.
+        const std::string tmp_path = path + ".tmp";
+        NSString* nsTmpPath = [NSString stringWithUTF8String:tmp_path.c_str()];
+        NSURL* tmpUrl = [NSURL fileURLWithPath:nsTmpPath];
         NSError* err = nil;
-        if ([binary_archive serializeToURL:url error:&err]) {
-            archive_dirty.store(false, std::memory_order_release);
-            LOG_INFO(Render, "Metal: saved MTLBinaryArchive to {}", path);
+        if ([binary_archive serializeToURL:tmpUrl error:&err]) {
+            std::filesystem::rename(tmp_path, path, ec);
+            if (!ec) {
+                archive_dirty.store(false, std::memory_order_release);
+                LOG_INFO(Render, "Metal: saved MTLBinaryArchive to {}", path);
+            } else {
+                std::filesystem::remove(tmp_path, ec);
+                LOG_WARNING(Render, "Metal: failed renaming binary archive temp file: {}",
+                            ec.message());
+            }
         } else {
+            std::filesystem::remove(tmp_path, ec);
             LOG_WARNING(Render, "Metal: failed saving binary archive: {}",
                         err ? err.localizedDescription.UTF8String : "unknown");
         }
     }
 }
 
+void PipelineCache::SaveBinaryArchive() {
+    archive_worker.WaitForRequests();
+    SaveBinaryArchiveNow();
+}
+
+void PipelineCache::SaveBinaryArchiveAsync() {
+    if (!archive_dirty.load(std::memory_order_acquire)) return;
+    bool expected = false;
+    if (!archive_save_queued.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
+        return;
+    }
+    archive_worker.QueueWork([this]() {
+        SaveBinaryArchiveNow();
+        archive_save_queued.store(false, std::memory_order_release);
+    });
+}
+
+void PipelineCache::TickFrame() {
+    if (!archive_dirty.load(std::memory_order_acquire)) {
+        frames_since_archive_add = 0;
+        return;
+    }
+    const u64 cur_count = archive_dirty_count.load(std::memory_order_acquire);
+    if (cur_count != last_observed_dirty_count) {
+        last_observed_dirty_count = cur_count;
+        frames_since_archive_add = 0;
+        // Flush promptly during large initial PSO bursts so even a short session persists cache.
+        if (cur_count - last_saved_dirty_count >= 16) {
+            last_saved_dirty_count = cur_count;
+            SaveBinaryArchiveAsync();
+        }
+        return;
+    }
+    // Debounce ~3 seconds (180 frames) after the last new pipeline before persisting to disk.
+    if (++frames_since_archive_add >= 180) {
+        frames_since_archive_add = 0;
+        last_saved_dirty_count = cur_count;
+        SaveBinaryArchiveAsync();
+    }
+}
+
 void PipelineCache::ClearMemoryCaches() {
     workers.WaitForRequests();
+    archive_worker.WaitForRequests();
     std::scoped_lock lock{mutex};
     @autoreleasepool {
         for (auto& slot : pso_mru) {
@@ -604,28 +662,27 @@ id<MTLRenderPipelineState> PipelineCache::BuildRenderPipelineSync(const StaticPi
             }
         }
 
-        id<MTLBinaryArchive> local_archive = nil;
-        {
-            std::scoped_lock lk{archive_mutex};
-            local_archive = binary_archive;
-        }
-        if (local_archive) {
-            desc.binaryArchives = @[ local_archive ];
-        }
-
         NSError* err = nil;
         id<MTLRenderPipelineState> pso = nil;
-        if (local_archive) {
-            // Fast path: attempt zero-compile lookup in persistent MTLBinaryArchive first
-            pso = [dev newRenderPipelineStateWithDescriptor:desc
-                                                    options:MTLPipelineOptionFailOnBinaryArchiveMiss
-                                                 reflection:nil
-                                                      error:&err];
-            if (pso) {
-                instance.Metrics().binary_archive_hits.fetch_add(1, std::memory_order_relaxed);
-                return pso;
+        id<MTLBinaryArchive> local_archive = nil;
+        if (add_to_archive) {
+            // Shared read lock allows parallel zero-compile archive lookups across PSO workers
+            // while excluding concurrent archive mutation/serialization on archive_worker.
+            std::shared_lock lk{archive_mutex};
+            local_archive = binary_archive;
+            if (local_archive) {
+                desc.binaryArchives = @[ local_archive ];
+                pso = [dev newRenderPipelineStateWithDescriptor:desc
+                                                        options:MTLPipelineOptionFailOnBinaryArchiveMiss
+                                                     reflection:nil
+                                                          error:&err];
+                if (pso) {
+                    instance.Metrics().binary_archive_hits.fetch_add(1, std::memory_order_relaxed);
+                    return pso;
+                }
+                err = nil;
+                desc.binaryArchives = nil;
             }
-            err = nil;
         }
 
         pso = [dev newRenderPipelineStateWithDescriptor:desc error:&err];
@@ -636,13 +693,21 @@ id<MTLRenderPipelineState> PipelineCache::BuildRenderPipelineSync(const StaticPi
         }
 
         if (add_to_archive && local_archive) {
-            std::scoped_lock lk{archive_mutex};
-            if (binary_archive == local_archive) {
-                NSError* archErr = nil;
-                if ([binary_archive addRenderPipelineFunctionsWithDescriptor:desc error:&archErr]) {
-                    archive_dirty.store(true, std::memory_order_release);
+            // Offload addRenderPipelineFunctionsWithDescriptor: to the background serial archive
+            // writer so synchronous PSO builds never stall twice compiling the same pipeline!
+            archive_worker.QueueWork([this, desc, local_archive]() {
+                @autoreleasepool {
+                    std::unique_lock lk{archive_mutex};
+                    if (binary_archive == local_archive) {
+                        NSError* archErr = nil;
+                        if ([binary_archive addRenderPipelineFunctionsWithDescriptor:desc
+                                                                               error:&archErr]) {
+                            archive_dirty.store(true, std::memory_order_release);
+                            archive_dirty_count.fetch_add(1, std::memory_order_relaxed);
+                        }
+                    }
                 }
-            }
+            });
         }
         return pso;
     }

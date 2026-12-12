@@ -147,6 +147,8 @@ bool g_installed{false};
 Region g_cpu;
 Region g_shader;
 
+std::atomic<void (*)(uint64_t, uint64_t)> g_flush_fn{nullptr};
+std::atomic<std::uintptr_t> g_shader_boundary_addr{0};
 std::atomic<uint64_t> g_cpu_blocks_live{0};
 std::atomic<uint64_t> g_cpu_blocks_total{0};
 std::atomic<uint64_t> g_cpu_bytes_total{0};
@@ -250,17 +252,14 @@ void Release(std::uint32_t* xptr, std::size_t size) {
 
 void Flush(std::uint32_t* xptr, std::size_t size) {
     if (!xptr || size == 0) return;
-    void (*flush_fn)(uint64_t, uint64_t) = nullptr;
-    bool in_shader_region = false;
-    {
-        std::lock_guard lock{g_mutex};
-        if (!g_installed || !g_abi.flush) return;
-        flush_fn = g_abi.flush;
-        const std::uintptr_t addr = reinterpret_cast<std::uintptr_t>(xptr);
-        in_shader_region = (addr >= g_rx + g_shader_region_start);
-    }
-    flush_fn(static_cast<uint64_t>(reinterpret_cast<std::uintptr_t>(xptr)),
-             static_cast<uint64_t>(size));
+    // Lock-free fast path: g_flush_fn and g_shader_boundary_addr are only mutated under
+    // g_mutex in Install/MakePlan/Shutdown when g_live == 0 (zero live code blocks).
+    auto flush_fn = g_flush_fn.load(std::memory_order_acquire);
+    if (!flush_fn) return;
+    const std::uintptr_t addr = reinterpret_cast<std::uintptr_t>(xptr);
+    const std::uintptr_t shader_boundary = g_shader_boundary_addr.load(std::memory_order_relaxed);
+    const bool in_shader_region = (shader_boundary != 0 && addr >= shader_boundary);
+    flush_fn(static_cast<uint64_t>(addr), static_cast<uint64_t>(size));
     if (in_shader_region) {
         g_shader_flushes.fetch_add(1, std::memory_order_relaxed);
     } else {
@@ -291,6 +290,8 @@ int Install(const NeoAzaharMetalJitV1* abi) {
         return -7; // Live code blocks still reference the active arena
     }
     oaknut::g_external_code_allocator = nullptr;
+    g_flush_fn.store(nullptr, std::memory_order_release);
+    g_shader_boundary_addr.store(0, std::memory_order_release);
     g_installed = false;
     g_abi = {};
     g_rx = 0;
@@ -327,6 +328,8 @@ int Install(const NeoAzaharMetalJitV1* abi) {
     g_capacity = static_cast<std::size_t>(abi->capacity);
     g_shader_region_start = g_capacity;
     g_shader_region_bytes = 0;
+    g_shader_boundary_addr.store(g_rx + g_shader_region_start, std::memory_order_release);
+    g_flush_fn.store(g_abi.flush, std::memory_order_release);
     g_cpu.Reset(0, g_capacity);
     g_shader.Reset(g_capacity, g_capacity);
     g_installed = true;
@@ -363,6 +366,7 @@ Plan MakePlan(bool want_cpu_jit, bool want_shader_jit, unsigned num_cores) {
     plan.shader_bytes = shader;
     g_shader_region_start = g_capacity - shader;
     g_shader_region_bytes = shader;
+    g_shader_boundary_addr.store(g_rx + g_shader_region_start, std::memory_order_release);
     g_cpu.Reset(0, g_shader_region_start);
     g_shader.Reset(g_shader_region_start, g_capacity);
     return plan;
@@ -375,6 +379,8 @@ void Shutdown() {
         return;
     }
     oaknut::g_external_code_allocator = nullptr;
+    g_flush_fn.store(nullptr, std::memory_order_release);
+    g_shader_boundary_addr.store(0, std::memory_order_release);
     g_installed = false;
     g_abi = {};
     g_rx = 0;
@@ -1044,6 +1050,9 @@ int Core_Boot(const char* rom_path, const NeoAzaharMetalConfig* cfg, char* error
 
             while (!g_session.stop_requested.load(std::memory_order_acquire)) {
                 if (g_session.paused.load(std::memory_order_acquire)) {
+                    if (auto* renderer = g_session.ActiveMetalRenderer()) {
+                        renderer->SavePipelineCache();
+                    }
                     std::unique_lock plock{g_session.pause_mutex};
                     g_session.pause_cv.wait(plock, [] {
                         return !g_session.paused.load(std::memory_order_acquire) ||
@@ -1342,7 +1351,7 @@ const NeoAzaharMetalAPI g_api = {
     sizeof(NeoAzaharMetalAPI),
     NEO_AZAHAR_METAL_ABI_VERSION,
     NEO_AZAHAR_METAL_SOURCE_REVISION,
-    "Azahar-Metal-2127.0-rc5",
+    "Azahar-Metal-2127.0-rc6",
     &Core_CreateRenderView,
     &Core_ReleaseRenderView,
     &Core_SetExternalLayer,

@@ -11,6 +11,7 @@
 #include <chrono>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "common/common_types.h"
 #include "common/math_util.h"
@@ -62,13 +63,20 @@ std::unique_ptr<VideoCore::RendererBase> CreateRendererMetal(
 namespace Metal {
 
 struct TextureInfo {
+    static constexpr u32 RING_SIZE = 3;
     u32 width{0};
     u32 height{0};
     Pica::PixelFormat format{Pica::PixelFormat::RGBA8};
+    u32 ring_index{0};
 #ifdef __OBJC__
-    id<MTLTexture> texture{nil};
+    std::array<id<MTLTexture>, RING_SIZE> textures{};
+    id<MTLTexture> CurrentTexture() const noexcept { return textures[ring_index]; }
+    id<MTLTexture> AdvanceTexture() noexcept {
+        ring_index = (ring_index + 1u) % RING_SIZE;
+        return textures[ring_index];
+    }
 #else
-    void* texture{nullptr};
+    std::array<void*, RING_SIZE> textures{};
 #endif
 };
 
@@ -113,6 +121,7 @@ public:
     void SetShaderCacheDirectory(const std::string& dir);
     void SetMemorylessDepthEnabled(bool enabled);
     void SetBicubicPresentation(bool enabled) noexcept { use_bicubic_present = enabled; }
+    void SavePipelineCache();
     void HandleMemoryWarning();
 
     PerfSnapshot LatestPerfSnapshot() const { return live_debug.LatestSnapshot(); }
@@ -126,7 +135,7 @@ private:
     void PrepareRendertarget();
     void LoadFBToScreenInfo(const Pica::FramebufferConfig& framebuffer, ScreenInfo& screen_info,
                             bool right_eye);
-    void FillScreen(Common::Vec3<u8> color, const TextureInfo& texture);
+    void FillScreen(Common::Vec3<u8> color, TextureInfo& texture);
     void RenderToLayer(void* layer_ptr, const Layout::FramebufferLayout& layout);
     void LimitFramesAheadOfGpu() override;
 
@@ -153,6 +162,7 @@ private:
     LiveDebugLogger live_debug;
 
     std::array<ScreenInfo, 3> screen_infos{};
+    std::vector<u8> fb_upload_scratch;
     PresentUniformData draw_info{};
     bool use_bicubic_present{false};
     std::chrono::steady_clock::time_point last_swap_time{};

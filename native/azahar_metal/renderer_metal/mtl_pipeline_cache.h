@@ -14,6 +14,7 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <shared_mutex>
 #include <string>
 #include <unordered_map>
 
@@ -203,6 +204,8 @@ public:
     void LoadCache(const std::atomic_bool& stop_loading,
                    const VideoCore::DiskResourceLoadCallback& callback);
     void SaveBinaryArchive();
+    void SaveBinaryArchiveAsync();
+    void TickFrame();
     void ClearMemoryCaches();
 
     Pica::Shader::Generator::ExtraVSConfig CalcExtraConfig(
@@ -234,6 +237,7 @@ private:
 
     std::string GetArchivePath() const;
     void OpenBinaryArchive();
+    void SaveBinaryArchiveNow();
 
 #ifdef __OBJC__
     void EnsureFragmentCompiled(const std::shared_ptr<CompiledFunctionEntry>& entry);
@@ -257,6 +261,8 @@ private:
     const Instance& instance;
     Scheduler& scheduler;
     RenderManager& renderpass_cache;
+    // Declared before `workers` so PSO workers always join before the archive writer stops.
+    Common::ThreadWorker archive_worker;
     Common::ThreadWorker workers;
     Pica::Shader::Profile profile{};
 
@@ -264,9 +270,14 @@ private:
     u64 program_id{0};
     bool async_shaders{true};
     std::atomic<bool> archive_dirty{false};
+    std::atomic<u64> archive_dirty_count{0};
+    std::atomic<bool> archive_save_queued{false};
+    u64 last_observed_dirty_count{0};
+    u64 last_saved_dirty_count{0};
+    u32 frames_since_archive_add{0};
 
     mutable std::mutex mutex;
-    mutable std::mutex archive_mutex;
+    mutable std::shared_mutex archive_mutex;
     tsl::robin_map<u64, std::shared_ptr<CompiledFunctionEntry>> vs_cache;
     tsl::robin_map<u64, std::shared_ptr<CompiledFunctionEntry>> fs_cache;
     tsl::robin_map<u64, std::shared_ptr<CompiledPipelineEntry>> pso_cache;
