@@ -428,7 +428,7 @@ static NSString *RBRAPublicErrorCode(id value) {
   }
   if ([call.method isEqualToString:@"prepareSession"]) {
     NSString *engine = RBRAString(args[@"engine"]);
-    if (![@[@"dolphin", @"armsx2", @"libretro", @"rpcs3", @"melonx"] containsObject:engine]) {
+    if (![@[@"dolphin", @"armsx2", @"libretro", @"rpcs3", @"melonx", @"beetle_metal"] containsObject:engine]) {
       result(RBRAError(@"RA_UNSUPPORTED")); return;
     }
     OSStatus status;

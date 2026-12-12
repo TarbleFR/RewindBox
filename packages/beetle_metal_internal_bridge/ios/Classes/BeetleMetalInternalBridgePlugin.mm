@@ -419,13 +419,17 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"Beetle PSX Metal";
-    self.navigationItem.leftBarButtonItem =
-        [[UIBarButtonItem alloc] initWithTitle:@"Quitter"
-                                         style:UIBarButtonItemStylePlain
-                                        target:self
-                                        action:@selector(quitTapped)];
-    self.navigationItem.leftBarButtonItem.tintColor = UIColor.systemRedColor;
+    if (self.title.length == 0) {
+        self.title = @"Beetle PSX Metal";
+    }
+    if (self.navigationController == nil || self.navigationController.viewControllers.count <= 1) {
+        self.navigationItem.leftBarButtonItem =
+            [[UIBarButtonItem alloc] initWithTitle:@"Quitter"
+                                             style:UIBarButtonItemStylePlain
+                                            target:self
+                                            action:@selector(quitTapped)];
+        self.navigationItem.leftBarButtonItem.tintColor = UIColor.systemRedColor;
+    }
     self.navigationItem.rightBarButtonItem =
         [[UIBarButtonItem alloc] initWithTitle:@"Reprendre"
                                          style:UIBarButtonItemStyleDone
@@ -754,27 +758,123 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
                                    safe.top + 56, 260, 32);
 }
 
+static const int kBeetleMetalStateSlots = 5;
+
+- (NSString*)stateFilenameForSlot:(int)slot {
+    NSString* ext = (slot <= 0) ? @"state" : [NSString stringWithFormat:@"state%d", slot];
+    return [self.gameStem stringByAppendingPathExtension:ext];
+}
+
 - (NSString*)statePathForSlot:(int)slot {
-    NSString* suffix = (slot <= 1) ? @".state" : [NSString stringWithFormat:@".state%d", slot];
-    return [self.statesDir stringByAppendingPathComponent:[self.gameStem stringByAppendingString:suffix]];
+    return [self.statesDir stringByAppendingPathComponent:[self stateFilenameForSlot:slot]];
 }
 
-- (void)performQuickSaveSlot1 {
+// Resolves an existing savestate across canonical Beetle PSX HW folder plus
+// read-only fallbacks for Beetle PSX (SW) and legacy root States/ folder.
+- (nullable NSString*)existingStatePathForSlot:(int)slot {
+    NSFileManager* fm = NSFileManager.defaultManager;
+    NSString* fileName = [self stateFilenameForSlot:slot];
+    NSString* primary = [self.statesDir stringByAppendingPathComponent:fileName];
+    if ([fm isReadableFileAtPath:primary]) return primary;
+    NSString* parent = self.statesDir.stringByDeletingLastPathComponent;
+    if (parent.length > 0) {
+        NSString* swFallback = [[parent stringByAppendingPathComponent:@"Beetle PSX"]
+                                   stringByAppendingPathComponent:fileName];
+        if ([fm isReadableFileAtPath:swFallback]) return swFallback;
+        NSString* rootFallback = [parent stringByAppendingPathComponent:fileName];
+        if ([fm isReadableFileAtPath:rootFallback]) return rootFallback;
+    }
+    return nil;
+}
+
+- (NSString*)slotLabel:(int)slot {
+    return (slot <= 0) ? @"Rapide" : [NSString stringWithFormat:@"Slot %d", slot];
+}
+
+- (NSString*)stateDateDetailForSlot:(int)slot {
+    NSString* path = [self existingStatePathForSlot:slot];
+    if (!path) return @"Vide";
+    NSDictionary* attrs = [NSFileManager.defaultManager attributesOfItemAtPath:path error:nil];
+    NSDate* date = attrs.fileModificationDate;
+    if (!date) return @"Présente";
+    static NSDateFormatter* fmt = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        fmt = [[NSDateFormatter alloc] init];
+        fmt.dateStyle = NSDateFormatterShortStyle;
+        fmt.timeStyle = NSDateFormatterShortStyle;
+    });
+    return [fmt stringFromDate:date] ?: @"Présente";
+}
+
+- (void)performSaveStateSlot:(int)slot closeMenu:(BOOL)closeMenu {
     if (!self.api || !self.instance) return;
-    NSString* p = [self statePathForSlot:1];
+    if (self.statesDir.length > 0) {
+        [NSFileManager.defaultManager createDirectoryAtPath:self.statesDir
+                                withIntermediateDirectories:YES
+                                                 attributes:nil
+                                                      error:nil];
+    }
+    NSString* p = [self statePathForSlot:slot];
     const int rc = self.api->save_state_file(self.instance, p.fileSystemRepresentation);
-    [self showToast:(rc == 0 ? @"Sauvegarde Slot 1 enregistrée" : @"Échec sauvegarde Slot 1")];
+    if (closeMenu) [self closeQuickMenuAndResume];
+    NSString* label = [self slotLabel:slot];
+    [self showToast:(rc == 0 ? [NSString stringWithFormat:@"Sauvegarde %@ enregistrée", label]
+                             : [NSString stringWithFormat:@"Échec sauvegarde %@", label])];
 }
 
-- (void)performQuickLoadSlot1 {
+- (void)performLoadStateSlot:(int)slot closeMenu:(BOOL)closeMenu {
     if (!self.api || !self.instance) return;
     if (_achievements && _achievements.hardcoreRestrictionsActive) {
+        if (closeMenu) [self closeQuickMenuAndResume];
         [self showToast:@"Chargement bloqué (Mode Hardcore RA)"];
         return;
     }
-    NSString* p = [self statePathForSlot:1];
+    NSString* p = [self existingStatePathForSlot:slot];
+    NSString* label = [self slotLabel:slot];
+    if (!p) {
+        if (closeMenu) [self closeQuickMenuAndResume];
+        [self showToast:[NSString stringWithFormat:@"Aucune sauvegarde %@", label]];
+        return;
+    }
     const int rc = self.api->load_state_file(self.instance, p.fileSystemRepresentation);
-    [self showToast:(rc == 0 ? @"Sauvegarde Slot 1 chargée" : @"Aucune sauvegarde Slot 1")];
+    if (closeMenu) [self closeQuickMenuAndResume];
+    [self showToast:(rc == 0 ? [NSString stringWithFormat:@"Sauvegarde %@ chargée", label]
+                             : [NSString stringWithFormat:@"Échec du chargement %@", label])];
+}
+
+- (void)performQuickSaveSlot1 {
+    [self performSaveStateSlot:0 closeMenu:NO];
+}
+
+- (void)performQuickLoadSlot1 {
+    [self performLoadStateSlot:0 closeMenu:NO];
+}
+
+- (void)pushStateSlotsPageSaving:(BOOL)saving {
+    if (!_menuNav) return;
+    __weak __typeof__(self) weakSelf = self;
+    const BOOL hardcoreBlocked = !saving && (_achievements != nil && _achievements.hardcoreRestrictionsActive);
+    NSMutableArray* rows = [NSMutableArray array];
+    for (int slot = 1; slot <= kBeetleMetalStateSlots; ++slot) {
+        NSString* title = [NSString stringWithFormat:@"Slot %d", slot];
+        NSString* detail = hardcoreBlocked ? @"Bloqué (Hardcore)" : [self stateDateDetailForSlot:slot];
+        [rows addObject:[RBBeetleMetalMenuRow rowWithTitle:title detail:detail destructive:NO handler:^{
+            __typeof__(self) s = weakSelf;
+            if (!s) return;
+            if (saving) {
+                [s performSaveStateSlot:slot closeMenu:YES];
+            } else {
+                [s performLoadStateSlot:slot closeMenu:YES];
+            }
+        }]];
+    }
+    RBBeetleMetalMenuViewController* page = [[RBBeetleMetalMenuViewController alloc] init];
+    page.title = saving ? @"Sauvegarder (Slots)" : @"Charger une sauvegarde";
+    page.sections = @[ @{ @"title" : @"Slots compatibles Libretro (1 à 5)", @"rows" : rows } ];
+    page.onResume = ^{ [weakSelf closeQuickMenuAndResume]; };
+    page.onQuit = ^{ [weakSelf stopAndDismiss]; };
+    [_menuNav pushViewController:page animated:YES];
 }
 
 - (void)startAchievementsIfConfigured {
@@ -1004,14 +1104,22 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
                 s->_menuNavBackHeld = back;
                 if (upEdge || downEdge || confirmEdge || backEdge) {
                     dispatch_async(dispatch_get_main_queue(), ^{
+                        RBBeetleMetalMenuViewController* activeMenu =
+                            [s->_menuNav.topViewController isKindOfClass:RBBeetleMetalMenuViewController.class]
+                                ? (RBBeetleMetalMenuViewController*)s->_menuNav.topViewController
+                                : s->_menuVC;
                         if (backEdge) {
-                            [s closeQuickMenuAndResume];
+                            if (s->_menuNav.viewControllers.count > 1) {
+                                [s->_menuNav popViewControllerAnimated:YES];
+                            } else {
+                                [s closeQuickMenuAndResume];
+                            }
                         } else if (confirmEdge) {
-                            [s->_menuVC activateSelection];
+                            [activeMenu activateSelection];
                         } else if (upEdge) {
-                            [s->_menuVC moveSelectionBy:-1];
+                            [activeMenu moveSelectionBy:-1];
                         } else if (downEdge) {
-                            [s->_menuVC moveSelectionBy:1];
+                            [activeMenu moveSelectionBy:1];
                         }
                     });
                 }
@@ -1101,54 +1209,36 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
     ];
 
     const BOOL hardcoreBlocked = (_achievements != nil && _achievements.hardcoreRestrictionsActive);
+    int occupiedSlots = 0;
+    for (int slot = 1; slot <= kBeetleMetalStateSlots; ++slot) {
+        if ([self existingStatePathForSlot:slot] != nil) ++occupiedSlots;
+    }
+    NSString* quickDetail = [self stateDateDetailForSlot:0];
+    NSString* slotsDetail = [NSString stringWithFormat:@"%d / %d ›", occupiedSlots, kBeetleMetalStateSlots];
     NSArray* stateRows = @[
-        [RBBeetleMetalMenuRow rowWithTitle:@"Sauvegarde rapide (Slot 1)" detail:nil destructive:NO handler:^{
-            __typeof__(self) s = weakSelf;
-            if (!s || !s.api || !s.instance) return;
-            NSString* p = [s statePathForSlot:1];
-            const int rc = s.api->save_state_file(s.instance, p.fileSystemRepresentation);
-            [s closeQuickMenuAndResume];
-            [s showToast:(rc == 0 ? @"Sauvegarde Slot 1 enregistrée" : @"Échec sauvegarde Slot 1")];
-        }],
-        [RBBeetleMetalMenuRow rowWithTitle:@"Charger sauvegarde (Slot 1)"
-                                    detail:(hardcoreBlocked ? @"Bloqué (Hardcore)" : nil)
+        [RBBeetleMetalMenuRow rowWithTitle:@"Sauvegarde rapide"
+                                    detail:quickDetail
                                destructive:NO
                                    handler:^{
-            __typeof__(self) s = weakSelf;
-            if (!s || !s.api || !s.instance) return;
-            if (s->_achievements && s->_achievements.hardcoreRestrictionsActive) {
-                [s closeQuickMenuAndResume];
-                [s showToast:@"Chargement bloqué (Mode Hardcore RA)"];
-                return;
-            }
-            NSString* p = [s statePathForSlot:1];
-            const int rc = s.api->load_state_file(s.instance, p.fileSystemRepresentation);
-            [s closeQuickMenuAndResume];
-            [s showToast:(rc == 0 ? @"Sauvegarde Slot 1 chargée" : @"Aucune sauvegarde Slot 1")];
+            [weakSelf performSaveStateSlot:0 closeMenu:YES];
         }],
-        [RBBeetleMetalMenuRow rowWithTitle:@"Sauvegarde rapide (Slot 2)" detail:nil destructive:NO handler:^{
-            __typeof__(self) s = weakSelf;
-            if (!s || !s.api || !s.instance) return;
-            NSString* p = [s statePathForSlot:2];
-            const int rc = s.api->save_state_file(s.instance, p.fileSystemRepresentation);
-            [s closeQuickMenuAndResume];
-            [s showToast:(rc == 0 ? @"Sauvegarde Slot 2 enregistrée" : @"Échec sauvegarde Slot 2")];
-        }],
-        [RBBeetleMetalMenuRow rowWithTitle:@"Charger sauvegarde (Slot 2)"
-                                    detail:(hardcoreBlocked ? @"Bloqué (Hardcore)" : nil)
+        [RBBeetleMetalMenuRow rowWithTitle:@"Charger sauvegarde rapide"
+                                    detail:(hardcoreBlocked ? @"Bloqué (Hardcore)" : quickDetail)
                                destructive:NO
                                    handler:^{
-            __typeof__(self) s = weakSelf;
-            if (!s || !s.api || !s.instance) return;
-            if (s->_achievements && s->_achievements.hardcoreRestrictionsActive) {
-                [s closeQuickMenuAndResume];
-                [s showToast:@"Chargement bloqué (Mode Hardcore RA)"];
-                return;
-            }
-            NSString* p = [s statePathForSlot:2];
-            const int rc = s.api->load_state_file(s.instance, p.fileSystemRepresentation);
-            [s closeQuickMenuAndResume];
-            [s showToast:(rc == 0 ? @"Sauvegarde Slot 2 chargée" : @"Aucune sauvegarde Slot 2")];
+            [weakSelf performLoadStateSlot:0 closeMenu:YES];
+        }],
+        [RBBeetleMetalMenuRow rowWithTitle:@"Sauvegarder dans un slot"
+                                    detail:slotsDetail
+                               destructive:NO
+                                   handler:^{
+            [weakSelf pushStateSlotsPageSaving:YES];
+        }],
+        [RBBeetleMetalMenuRow rowWithTitle:@"Charger une sauvegarde"
+                                    detail:(hardcoreBlocked ? @"Bloqué (Hardcore)" : slotsDetail)
+                               destructive:NO
+                                   handler:^{
+            [weakSelf pushStateSlotsPageSaving:NO];
         }],
     ];
 

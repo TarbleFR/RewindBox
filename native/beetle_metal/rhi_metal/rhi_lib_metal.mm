@@ -407,6 +407,7 @@ struct MetalRHIState {
     bool batchReadsVram = false;
     TileMask batchReadTiles{};
     bool frameMutated = false;
+    bool forcePresentNextFrame = false;
     uint64_t frameCounter = 0;
     uint32_t frameDrawCalls = 0;
     uint32_t frameRenderPasses = 0;
@@ -2771,7 +2772,11 @@ void rhi_metal_refresh_variables(void) {
     widescreen_hack = gMtl.cfg.widescreen_hack;
     crop_overscan = (int)gMtl.cfg.crop_overscan;
     psx_gte_overclock = (gMtl.cfg.gte_overclock != 0);
-    cd_2x_speedup = std::clamp(gMtl.cfg.cd_speedup, 1u, 8u);
+    // Preserve libretro.c check_variables + apply_compatibility_settings cd_2x_speedup;
+    // only guard against an invalid 0 multiplier (would stall PS_CDC on ARM64).
+    if (cd_2x_speedup == 0) {
+        cd_2x_speedup = std::clamp(gMtl.cfg.cd_speedup, 1u, 7u);
+    }
     fast_pal = (gMtl.cfg.fast_pal != 0);
     if (gMtl.presenter) {
         gMtl.presenter->ApplyConfig(gMtl.cfg);
@@ -2804,7 +2809,8 @@ void rhi_metal_prepare_frame(void) {
 
     gMtl.ringIndex = (gMtl.ringIndex + 1u) % kMaxInFlight;
     gMtl.vertexRingCursor = 0;
-    gMtl.frameMutated = false;
+    gMtl.frameMutated = gMtl.forcePresentNextFrame;
+    gMtl.forcePresentNextFrame = false;
     gMtl.frameDrawCalls = 0;
     gMtl.frameRenderPasses = 0;
     gMtl.frameVramUploads = 0;
@@ -2849,6 +2855,7 @@ void rhi_metal_set_vram_framebuffer_coords(uint32_t xstart, uint32_t ystart) {
         gMtl.dispVramX = nx;
         gMtl.dispVramY = ny;
         gMtl.frameMutated = true; // Page flip / scroll always presents new display rect
+        gMtl.forcePresentNextFrame = true;
     }
 }
 
@@ -2857,6 +2864,7 @@ void rhi_metal_set_horizontal_display_range(uint16_t x1, uint16_t x2) {
         gMtl.horizStart = x1;
         gMtl.horizEnd = x2;
         gMtl.frameMutated = true;
+        gMtl.forcePresentNextFrame = true;
     }
 }
 
@@ -2865,6 +2873,7 @@ void rhi_metal_set_vertical_display_range(uint16_t y1, uint16_t y2) {
         gMtl.vertStart = y1;
         gMtl.vertEnd = y2;
         gMtl.frameMutated = true;
+        gMtl.forcePresentNextFrame = true;
     }
 }
 
@@ -2876,6 +2885,7 @@ void rhi_metal_set_display_mode(bool depth_24bpp, bool is_pal, bool is_480i, int
         gMtl.disp480i = is_480i;
         gMtl.dispWidthMode = width_mode;
         gMtl.frameMutated = true;
+        gMtl.forcePresentNextFrame = true;
     }
 }
 
@@ -2885,6 +2895,7 @@ void rhi_metal_toggle_display(bool status) {
     if (enable != gMtl.displayEnabled) {
         gMtl.displayEnabled = enable;
         gMtl.frameMutated = true;
+        gMtl.forcePresentNextFrame = true;
     }
 }
 
@@ -3005,6 +3016,15 @@ void rhi_metal_load_image(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
 
     // Keep overlapping active high-res draw surfaces coherent with direct CPU->VRAM framebuffer writes
     BlitVram16RectToOverlappingSurfaces(x, y, w, h, mask_test, set_mask);
+
+    // Full-VRAM restore (e.g. savestate load via GPU_RestoreStateP3): drop stale scanout
+    // cache and guarantee the very next frame presents the restored image even on static scenes.
+    if (x == 0 && y == 0 && w == kVramW && h == kVramH && !mask_test && !set_mask) {
+        gMtl.scanoutValid = false;
+        gMtl.lastDispSurfIdx = -1;
+        gMtl.scanoutSurfIdx = -1;
+        gMtl.forcePresentNextFrame = true;
+    }
 
 #ifdef TEXTURE_DUMPING_ENABLED
     if (gMtl.texTracker) {

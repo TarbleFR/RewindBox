@@ -364,10 +364,11 @@ static void BMRATokenLogin(int result, const char* message, rc_client_t* client,
 
 - (NSString*)statusSummary {
     if (![_configuration[@"enabled"] boolValue]) return @"Désactivé";
-    if (_active.load()) {
+    if (_active.load() || (_gameReady.load() && _total.load() > 0)) {
+        const bool hc = _hardcoreActive.load() || (!_evaluated.load() && _restrictions.load());
         return [NSString stringWithFormat:@"%u/%u%@",
                 _unlockedCount.load(), _total.load(),
-                _hardcoreActive.load() ? @" (Hardcore)" : @""];
+                hc ? @" (Hardcore)" : @""];
     }
     if (_failed.load()) {
         if ([_errorCode isEqualToString:@"RA_GAME_NOT_RECOGNIZED"]) return @"Jeu non reconnu";
