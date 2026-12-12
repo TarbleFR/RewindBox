@@ -98,10 +98,11 @@ std::map<std::string, NetPlay::SyncIdentifier> g_netplay_sync_cache;
 
 void DOLNetPlayRefreshGamesLocked()
 {
-  std::vector<std::string> dirs;
-  if (!g_netplay_gc_dir.empty()) dirs.push_back(g_netplay_gc_dir);
-  if (!g_netplay_wii_dir.empty()) dirs.push_back(g_netplay_wii_dir);
-  const std::vector<std::string> exts = {".iso", ".gcm", ".ciso", ".gcz", ".rvz", ".wia", ".tgc", ".wbfs", ".wad"};
+  std::vector<std::string_view> dirs;
+  if (!g_netplay_gc_dir.empty()) dirs.emplace_back(g_netplay_gc_dir);
+  if (!g_netplay_wii_dir.empty()) dirs.emplace_back(g_netplay_wii_dir);
+  static constexpr std::array<std::string_view, 9> exts = {
+      ".iso", ".gcm", ".ciso", ".gcz", ".rvz", ".wia", ".tgc", ".wbfs", ".wad"};
   std::vector<std::string> paths = dirs.empty() ? std::vector<std::string>{} : Common::DoFileSearch(dirs, exts, true);
   if (!g_validated_game.empty() &&
       std::find(paths.begin(), paths.end(), g_validated_game) == paths.end())
