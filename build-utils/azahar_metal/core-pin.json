@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
   "release": "2127.0-rc5",
-  "run": 48905382165,
-  "job": 150406836218,
+  "run": 48919597994,
+  "job": 150455177031,
   "attempt": 1,
   "workflow": ".github/workflows/azahar-metal-core.yml",
-  "artifact": 16586736585,
-  "name": "AzaharMetalCore-2bf98ca1c09887e7c04d76891f42c2862a3f972e",
-  "bytes": 7932094,
-  "sha256": "a48f33868a6066f961d92bbfd75c25a0280d4f3320c9a913f933ec99078c1fc2",
-  "expiresAt": "2026-12-26T00:28:38Z",
+  "artifact": 16593117792,
+  "name": "AzaharMetalCore-72bedde2dc6d1d97175e981d1c999a3a885102ff",
+  "bytes": 7931879,
+  "sha256": "90ca5716f9c25abac72d5bb071aaad88ef66714ab88bd489fb3a490f98c88a18",
+  "expiresAt": "2026-12-26T02:35:10Z",
   "image": "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "aac361676937a5142b2c89c4d5ca8d997ac61de46929568cd46693417534e1dc",
-      "bytes": 31223448
+      "sha256": "cc80817250c2d95a9f676fc782e7bfb09c437e09e54459c867ee99e4e7a949a0",
+      "bytes": 31223568
     }
   },
   "metallib": {
     "sha256": "3adda3c62cfd1b9ba88e3688f91f193bd21c651788ab8b606e6d020f62273f2f",
     "bytes": 90666
   },
-  "packagedFingerprint": "542dd6ae6db976ae3302e74966c758efa6ca9dcc476a48760153cfd908899057",
+  "packagedFingerprint": "454668142677626a0977193aade0556eb9bf1ce5ec0df8c0989abb9ef79f2044",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -42,9 +42,9 @@
   ],
   "replaces": {
     "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
-    "run": 48893405120,
-    "artifact": 16578294553,
-    "packagedFingerprint": "e0afd6cd5c3b996f568b71f720c8678dd5e24a2b17d3c41ecdcb92f7ef46a633",
-    "reason": "Fix Core::System::Load unordered_map::at (populate Settings::values.lle_modules, ImageInterface, GPU::ApplyPerProgramSettings) and restore GCController handlers on boot error/exit (f72f9538a + 2bf98ca1c)"
+    "run": 48905382165,
+    "artifact": 16586736585,
+    "packagedFingerprint": "542dd6ae6db976ae3302e74966c758efa6ca9dcc476a48760153cfd908899057",
+    "reason": ""
   }
 }
