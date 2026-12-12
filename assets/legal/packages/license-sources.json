@@ -751,6 +751,72 @@
           "exact_comment_excerpt": true
         }
       ]
+    },
+    {
+      "component": "archive 4.0.9",
+      "source_url": "https://pub.dev/api/archives/archive-4.0.9.tar.gz",
+      "archive_sha256": "a96e8b390886ee8abb49b7bd3ac8df6f451c621619f52a26e815fdcf568959ff",
+      "scope": "Additional notices for derived work in this archive.",
+      "files": [
+        {
+          "path": "archive-LICENSE-other.md",
+          "sha256": "ebe5a199af245d7e3e761673fbf3db341427060407e50713861ab24bb2cb1552",
+          "upstream_path": "LICENSE-other.md"
+        }
+      ]
+    },
+    {
+      "component": "image 4.8.0",
+      "source_url": "https://pub.dev/api/archives/image-4.8.0.tar.gz",
+      "archive_sha256": "f9881ff4998044947ec38d098bc7c8316ae1186fa786eddffdb867b9bc94dfce",
+      "scope": "Additional notices for derived work in this archive.",
+      "files": [
+        {
+          "path": "image-LICENSE-other.md",
+          "sha256": "dea0e9e446e57c0987d241d5471e47e7b66796fb286706ec993c3fa6696cb08e",
+          "upstream_path": "LICENSE-other.md"
+        }
+      ]
+    },
+    {
+      "component": "pointycastle 4.0.0",
+      "source_url": "https://pub.dev/api/archives/pointycastle-4.0.0.tar.gz",
+      "archive_sha256": "92aa3841d083cc4b0f4709b5c74fd6409a3e6ba833ffc7dc6a8fee096366acf5",
+      "scope": "Additional archive notices. The Bouncy Castle HTML notice is historical.",
+      "files": [
+        {
+          "path": "pointycastle-licenses-LICENSE-BouncyCastle.html.txt",
+          "sha256": "157c06d78dfb0eabe54164f569bb6af94d298852198c29c6dd61fd51c98a79e6",
+          "upstream_path": "licenses/LICENSE-BouncyCastle.html"
+        },
+        {
+          "path": "pointycastle-licenses-LICENSE-scrypt.txt",
+          "sha256": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
+          "upstream_path": "licenses/LICENSE-scrypt.txt"
+        }
+      ]
+    },
+    {
+      "component": "NeoSwap and external_folder_access declarations",
+      "files": [
+        {
+          "path": "NeoSwap-LICENSE.txt",
+          "sha256": "e4138ac7207bb31853a1100f41ffe6919dc1628e4c86a7863c8cab6a73939a85",
+          "copied_from": "packages/neo_swap/LICENSE"
+        },
+        {
+          "path": "external_folder_access-NOTICE.md",
+          "sha256": "79b0b6b9c30c2e45e0979ed0b1eee2d73819173a021ceb9908a04f0357256f9f",
+          "copied_from": "packages/external_folder_access/NOTICE.md"
+        },
+        {
+          "path": "MIT-reference-template.txt",
+          "sha256": "b05785f9f18e6716bab63424b11454513b9943a222595b70411009202fc592b5",
+          "source_url": "https://github.com/spdx/license-list-data/blob/cc4fe1ac462bd3ad3c81a07234baf7d9541ee871/text/MIT.txt",
+          "scope": "Unfilled SPDX license template for reference. No attribution or license grant is inferred."
+        }
+      ]
     }
-  ]
+  ],
+  "supplement_review": "2026-12-12"
 }

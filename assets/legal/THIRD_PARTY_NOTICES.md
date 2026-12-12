@@ -52,9 +52,17 @@ for the cores, `xenios/` for XeniOS and `Legal/S2Arm` for the experimental
 S2Arm engine in builds that include it. The source and license index is
 https://github.com/TarbleFR/RewindBox/blob/Claude/docs/LEGAL_AND_CREDITS.md#engine-licenses
 
-RewindBox's own local packages carry their licence in `packages/<name>/LICENSE`
-(GPL-3.0-or-later, BSD-3-Clause for xenia_internal_bridge). Third-party
-files inside them keep their own notices.
+Package notices follow each package's own terms. NeoSwap has MIT,
+GPL-2.0-or-later and GPL-3.0-or-later headers. See `Legal/Packages` for its
+file list and for the NeoStation `external_folder_access` MIT declaration,
+whose original copyright notice still needs confirmation. The Gamepads
+forks retain their MIT notices. flutter_7zip and Xenia carry separate terms.
+
+Code from FAAD2 is copyright (c) Nero AG, www.nero.com
+
+See `Legal/Engines` for the Azahar dependencies, FAAD2, the Beetle codecs,
+Metal presentation libraries and bridge headers. `Legal/Libretro` includes
+the Avery Lee Altirra notice and the dependency records in license-sources.json.
 
 ## Mario Kart Wii Wiimmfi patch data (Wiimms SZS Tools — earlier builds only)
 
@@ -83,8 +91,10 @@ Glacier menu background and navigation glyphs are embedded in the application
 and installed offline. The portraits are AI-assisted studio illustrations;
 BAXY / baxysquare Systematic views (MIT, https://github.com/baxysquare/baxy-retroarch-themes)
 and the libretro retroarch-assets Systematic renders (CC BY 4.0,
-https://github.com/libretro/retroarch-assets) guided some silhouettes; no
-third-party file is redistributed. See `RewindBox-Glacier-ATTRIBUTION.md` and
+https://github.com/libretro/retroarch-assets) guided some silhouettes. The pack omits the original
+BAXY and Libretro reference images. The separate Switch 2 tile uses the
+Nintendo logo supplied by the maintainer. The CC BY 4.0 credit does not
+apply to that logo. See `RewindBox-Glacier-ATTRIBUTION.md` and
 the pack's own `CREDITS.md`, `credits-silhouettes.json`, `BAXY-README.md` and
 `CC-BY-4.0.txt`. Console and product names identify the systems; trademarks
 belong to their owners.
@@ -140,8 +150,9 @@ Canvas (ES-DE) is a curated external System Art pack fetched on demand:
 https://github.com/zenandiko/canvas-es-de
 
 It is zenandiko's Canvas-Capsule custom edition of the original Canvas theme
-for ES-DE by **Siddy212** (CC BY-NC-SA; artwork and layouts credited to
-**fagnerpc**): https://github.com/Siddy212/canvas-es-de
+for ES-DE by **Siddy212**, with artwork and layouts credited to **fagnerpc**.
+The original README cites CC BY-NC-SA 2.0 and its LICENSE contains CC0 1.0.
+See [Canvas attribution](Canvas-ES-DE-ATTRIBUTION.md) for both revisions.
 
 zenandiko's repository carries an MIT license file; its README states personal,
 non-commercial use only and that game artwork, logos and trademarks belong to
@@ -214,12 +225,11 @@ SHA-256 in `ThirdParty/*/SOURCE.txt`):
   are MIT. Both texts: `assets/legal/SPIRV-Cross-Apache-2.0.txt`.
   https://github.com/KhronosGroup/SPIRV-Cross
 
-The application bundles **catalogs**, not shader files: `slang-catalog.json`
-lists presets of **libretro/slang-shaders** (commit
-`e1d75632a205c70f14a4cc947c46d5abb7b3f7f1`) with the size and SHA-256 of
-every file. A preset's files are downloaded only when the player chooses
-it, from that commit, and each file remains under its own license as its
-header states; author and license lines are shown as written. Previews come
+The shader catalogue records 982 presets from `libretro/slang-shaders`
+at `e1d75632a205c70f14a4cc947c46d5abb7b3f7f1` and five additions at
+`9230b1f24a6d0f28febe61711c0b255c4926b231`. Selected files are fetched
+from the recorded revision and checked against the catalogue. The authors
+and file-specific licenses in the shader headers still apply. Previews come
 from **libretro/shader-previews** (commit
 `2adabb17c594c0eafd58bac2d3c93a1a9d4e7631`) when the player opens a preset.
 `dolphin-catalog.json` lists Dolphin's own post-processing shaders, shipped
@@ -419,6 +429,11 @@ revision `30ac244e064748164c2ea4a135a597761aa1ab63`. See
 in the source repository for the build inputs. Selected dependency notices
 and checksums for this version are at
 https://github.com/TarbleFR/RewindBox/tree/Claude/docs/licenses/ppsspp-2.0
+
+The `Legal/PPSSPP` manifest identifies the v2.0 notices and the texts
+shared with the historical collection. The v2.0 FFmpeg configuration
+declares LGPL 2.1 or later. The libkirk source has its own GPLv3-or-later
+notice. See the separate file records for conditions and scope.
 
 ## Rebuilt PPSSPP core and dependency notices (historical Build 497)
 

@@ -13,12 +13,17 @@ repository, exactly like RiiSU.
 
 - Canvas-Capsule Theme — Custom Edition, by zenandiko:
   https://github.com/zenandiko/canvas-es-de
-- Original Canvas theme for ES-DE, by Siddy212 (CC BY-NC-SA, artwork and
-  layouts credited to fagnerpc): https://github.com/Siddy212/canvas-es-de
+- Original Canvas theme for ES-DE by [Siddy212](https://github.com/Siddy212/canvas-es-de)
 
-zenandiko's repository carries an MIT `LICENSE`; its README states personal,
-non-commercial use only and that game artwork, logos and trademarks belong to
-their owners. See `assets/legal/Canvas-ES-DE-ATTRIBUTION.md`.
+Siddy212's original Canvas theme credits fagnerpc for the artwork and layouts.
+The [README](https://github.com/Siddy212/canvas-es-de/blob/c615aa94313646199f1b0e6c5478b7fe6839e8c4/README.md#L129-L131) cites CC BY-NC-SA 2.0, while
+the [LICENSE](https://github.com/Siddy212/canvas-es-de/blob/c615aa94313646199f1b0e6c5478b7fe6839e8c4/LICENSE) contains CC0 1.0.
+For the custom edition, zenandiko's [LICENSE](https://github.com/zenandiko/canvas-es-de/blob/12d03b1856b892497a3fa1c943888c1f542f9236/LICENSE) contains MIT
+and the [README](https://github.com/zenandiko/canvas-es-de/blob/12d03b1856b892497a3fa1c943888c1f542f9236/README.md#L80-L82) specifies personal, non-commercial use.
+These differences remain unresolved. The individual artists and trademark
+holders retain their rights.
+
+See the [attribution record](../../assets/legal/Canvas-ES-DE-ATTRIBUTION.md).
 
 Maintainer's position (19 October 2026): respect the sources. NeoStation is
 free and not sold; offering the pack is not selling it as a source but making

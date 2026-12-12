@@ -38,7 +38,8 @@ Third-Party Components & Licenses
 1. Mednafen PSX / Beetle PSX — GPL-2.0-or-later
    https://github.com/libretro/beetle-psx-libretro
 2. Lightrec MIPS-to-ARM64 Recompiler — LGPL-2.1-or-later
-   (bundled in deps/lightrec/COPYING)
+   (the source headers specify LGPL-2.1-or-later, while deps/lightrec/COPYING
+   contains LGPL 2.0. Both texts are available in Legal/Libretro.)
 3. GNU Lightning — LGPL-3.0-or-later / GPL-3.0-or-later
    (bundled in deps/lightning/COPYING.LESSER, COPYING)
 4. BeetleMetalCoreABI.h — MIT License (RewindBox)
@@ -47,13 +48,16 @@ Third-Party Components & Licenses
    Fernando Navarro, Diego Gutierrez. (native/beetle_metal/third_party/smaa/LICENSE)
 6. AMD FidelityFX Super Resolution 1 (FSR 1) EASU/RCAS Algorithm — MIT License
    Copyright (C) 2021 Advanced Micro Devices, Inc. (native/beetle_metal/third_party/fsr1/LICENSE)
-7. libretro-common image decoders (rpng, rjpeg, rbmp, rtga, rwebp, rdds, rchd, rflac, rzstd, rvorbis) — MIT License
+7. libretro-common codecs retain file-specific terms. See Legal/Engines for
+   the MIT notices of rpng, rjpeg, rbmp, rtga, rwebp, rdds, rchd and encoding_rzstd.
+   David Reid's rflac offers a public domain or MIT-0 choice.
+   rvorbis derives from stb_vorbis. See the source at the revision above.
 8. Optional user-imported Core ML upscaling models (e.g. Fast-SRGAN MIT,
    Real-ESRGAN BSD-3-Clause) remain governed by their respective upstream licenses
    and are not embedded inside BeetleMetalCore.framework.
 9. rcheevos v12.5.0 (RetroAchievements client, hosted inside the iOS bridge
    packages/beetle_metal_internal_bridge/ios/ThirdParty/rcheevos) — MIT License
-   Copyright (C) 2018-2026 RetroAchievements contributors.
+   Copyright (c) 2018 RetroAchievements.org. See Legal/Libretro/rcheevos-LICENSE.txt.
 
 Apple System Frameworks Only
 ----------------------------

@@ -43,8 +43,16 @@ Additional notices cover [FSR 1](../native/beetle_metal/third_party/fsr1/LICENSE
 [SMAA](../native/beetle_metal/third_party/smaa/LICENSE),
 [rcheevos](../packages/beetle_metal_internal_bridge/ios/ThirdParty/rcheevos/LICENSE)
 and [StikJIT](../assets/legal/StikJIT-MPL-2.0.txt) ([source](../build-utils/stikjit/source.json)).
-The Azahar and PPSSPP folders contain selected upstream notices. Refer to the
+Code from FAAD2 is copyright (c) Nero AG, www.nero.com
+
+See the [engine notices](../assets/legal/engines/license-sources.json),
+[Libretro supplements](../assets/legal/libretro/license-sources.json) and
+[PPSSPP manifest](../assets/legal/ppsspp/license-sources.json). These include
+file-specific terms for the codecs and MIT bridge headers. The Azahar and
+PPSSPP folders contain selected upstream notices. Refer to the
 source records for file-specific terms and to the build record for inclusion.
+
+[Build 721 notice review and supplements](LICENSE_REVIEW_0.0.11.md) · [Package declarations](PACKAGE_SOURCES_AND_LICENSES.md) · [Artwork and audio](#artwork-and-audio)
 
 ## Current release and license review
 
@@ -187,20 +195,19 @@ Their own terms, licenses, privacy policies and service rules apply.
 
 ## Remote System Art and creative assets
 
+### Artwork and audio
+
+- [RewindBox Glacier attribution](../assets/legal/RewindBox-Glacier-ATTRIBUTION.md) and [individual silhouette credits](../assets/system_art/rewindbox-glacier/credits-silhouettes.json)
+- [Logo and trademark notices](../assets/images/logos/TRADEMARKS.md), [NeoAssets catalogue](system-art/NEOASSETS_SOURCES.md) and [Pocket skins](../assets/skins/pocket/catalog.json)
+- [Lottie](../assets/legal/Lottie-Simple-License.txt), [Mau Ali tab animation](../assets/legal/Mau-Ali-Tab-Motion.txt) and [menu music](../assets/legal/OnceUponATime-CC0-1.0.txt)
+
 ### NeoStation Assets
 
-RewindBox can fetch optional System Art from:
-
-https://github.com/misobadev/neostation-assets
-
-That repository states that its original artistic works, backgrounds and custom
-icons are licensed under **CC BY-NC-SA 4.0**. Attribution to the RewindBox
-project is required, commercial use of those original assets is restricted by
-that license, and trademarked console logos remain owned by their respective
-holders.
-
-These assets are fetched/cached at runtime rather than being treated as
-RewindBox-owned artwork.
+Credit for the original artwork, backgrounds and custom icons belongs to
+**NeoStation**. The [preserved project notice](../assets/legal/NeoStation-Assets-CC-BY-NC-SA-4.0.txt)
+specifies CC BY-NC-SA 4.0 for those works. The original catalogue was hosted
+at `github.com/misobadev/neostation-assets`. The assets are optional downloads.
+Trademarks belong to their respective owners.
 
 ### RiiSU / iiSU
 
@@ -231,11 +238,11 @@ System Art source:
 - Original Canvas theme for ES-DE, by Siddy212 — https://github.com/Siddy212/canvas-es-de
 - Original Canvas artwork and layouts credited to fagnerpc — https://github.com/fagnerpc
 
-zenandiko's repository carries an MIT license file; its README states personal,
-non-commercial use only and that game artwork, logos and trademarks belong to
-their owners. Siddy212's original theme is CC BY-NC-SA. RewindBox keeps the
-artwork hosted by zenandiko's repository and downloads only the selected
-systems' capsules. Details: `docs/system-art/Canvas-ES-DE.md`.
+The custom edition's MIT file and personal, non-commercial README differ.
+The original theme's README cites CC BY-NC-SA 2.0 and its LICENSE contains
+CC0 1.0. See the [compared declarations](system-art/Canvas-ES-DE.md).
+RewindBox downloads selected capsules on demand. Individual artwork and
+logos remain the property of their respective owners.
 
 ## Metadata and datasets
 
@@ -401,23 +408,19 @@ size and SHA-256 checks. New clients support eligible public Google Drive,
 MEGA and Yandex files and a native RAR reader; host challenges, paywalls,
 unverified archives and unsupported formats retain the manual/unavailable path.
 
-The reviewed catalogue has 424 installable families / 509 profiles among 1,124
+The October 2026 review recorded 424 installable families / 509 profiles among 1,124
 references. Its 38 PS1 references comprise eight verified downloads and 30
 author pages. Counts and verification do not
 establish a pack's completeness, on-device rendering or rights clearance.
 
-Every pack keeps its authors, version, credits and stated terms in the
-catalogue and on its page in the app. [The source inventory](HD_TEXTURE_CATALOG_SOURCES.md)
-lists every pack, its author, page, licence statement and verification result,
-and the sources reviewed but left out with the reason. Most packs state no
-licence: that is recorded as such and is not a grant of any right. Textures
-derived from commercial games remain subject to their owners' rights; packs
-are for use with the user's own copy of the game.
+The [catalogue](HD_TEXTURE_CATALOG_SOURCES.md) lists pack sources and terms
+where available. The [creator supplement](HD_TEXTURE_SOURCES_AND_CREDITS.md#creator-names-established-from-original-posts-on-21-october)
+identifies eleven of sixteen missing author names in the October review.
+Five remain unresolved. The absence of terms does not grant permission.
+Textures derived from games remain subject to the owners' rights.
+The installer may omit generic README and license files when filtering
+for textures. Check the original page for each pack.
 
-The [creator and source supplement](HD_TEXTURE_SOURCES_AND_CREDITS.md) records
-verified author corrections where frozen catalogue fields still contain
-placeholders. It also documents the limitation that generic README/license
-files are not systematically retained by the texture-only installation filter.
 The catalogue's terms and credits are not a replacement for such original
 notices. This preparation preserves the existing tested catalogue bytes.
 
@@ -573,7 +576,7 @@ package (MIT), and EPUB/XHTML parsing uses the Dart
 | **ScreenScraper** | [ScreenScraper.fr](https://www.screenscraper.fr/) metadata and media service. |
 | **RetroAchievements** | [RetroAchievements](https://retroachievements.org/) project, API and community. |
 | **GameDB / GameDB-PS3** | **Niema / [@niemasd](https://github.com/niemasd)**, creator of [GameDB](https://github.com/niemasd/GameDB) and [GameDB-PS3](https://github.com/niemasd/GameDB-PS3). RewindBox uses `PS3.titles.json` as a fallback title catalog. GameDB asks downstream projects to credit GameDB and its source datasets; GameDB-PS3 lists **MiSTer Addons** and **Redump** as sources. |
-| **NeoStation Assets** | Optional runtime-downloaded System Art from [misobadev/neostation-assets](https://github.com/misobadev/neostation-assets). Original creative assets are CC BY-NC-SA 4.0; trademarks remain with their owners. |
+| **NeoStation Assets** | Optional runtime-downloaded System Art from [NeoStation](../assets/legal/NeoStation-Assets-CC-BY-NC-SA-4.0.txt). Original creative assets are CC BY-NC-SA 4.0; trademarks remain with their owners. |
 | **RiiSU / iiSU** | [RiiSU](https://github.com/mult1v4c/RiiSU) credits [iiSU Interpreted for ES-DE](https://github.com/VictorUnlocked/iisu-interpreted-es-de) for system art icons and [iiSU Network](https://iisu.network/) for the original inspiration. RiiSU remains remotely hosted and is downloaded only when selected. |
 | **Canvas (ES-DE)** | [Canvas-Capsule custom edition](https://github.com/zenandiko/canvas-es-de) by zenandiko, from the [original Canvas theme](https://github.com/Siddy212/canvas-es-de) by Siddy212 (artwork and layouts credited to [fagnerpc](https://github.com/fagnerpc)). Remotely hosted and downloaded only when selected; upstream states personal, non-commercial use. |
 | **HD texture creators** | Individual authors, original pages and additional upstream credits are preserved in the [pack register](HD_TEXTURE_CATALOG_SOURCES.md) and [creator supplement](HD_TEXTURE_SOURCES_AND_CREDITS.md). A verified download is not a permission grant. |

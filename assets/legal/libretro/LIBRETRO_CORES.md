@@ -42,7 +42,7 @@ All original authors retain their rights. No endorsement or relicensing is impli
 | Beetle VB | Virtual Boy | Mednafen and libretro contributors | [GPLv2; component notices apply](beetle_vb-COPYING) |
 | Stella | Atari 2600 | The Stella Team | [GPLv2](stella-License.txt); [copyright notice](stella-Copyright.txt) |
 | ProSystem | Atari 7800 | Greg Stanton and libretro contributors | [GPLv2](prosystem-License.txt) |
-| a5200 | Atari 5200 | a5200 (Atari800) and libretro contributors | [GPLv2](a5200-License.txt) |
+| a5200 | Atari 5200 | a5200 (Atari800), Libretro and Avery Lee | [GPLv2](a5200-License.txt) · [Altirra permission notice](a5200-Altirra-NOTICE.txt) |
 | Gearcoleco | ColecoVision | Ignacio Sanchez (drhelius) | [GPLv3](gearcoleco-LICENSE) |
 | PokeMini | Pokémon mini | JustBurn and libretro contributors | [GPLv3 or later](pokemini-LICENSE) |
 | GW | Game & Watch | Andre Leiradella | [zlib](gw-LICENSE) |
@@ -56,6 +56,12 @@ All original authors retain their rights. No endorsement or relicensing is impli
 | O2EM | Magnavox Odyssey 2 / Videopac | Daniel Boris, O2EM contributors and libretro contributors | [Artistic License 2.0](o2em-COPYING) |
 | Beetle PC-FX | NEC PC-FX | Mednafen and libretro contributors | [GPLv2; component notices apply](beetle_pcfx-COPYING) |
 | Mesen | NES / Famicom (HD packs) | M. Bibaud (Sour) and libretro contributors | [GPLv3](mesen-LICENSE); [README](mesen-README.md) |
+
+See [additional notices](license-sources.json) for the pinned upstream
+paths, hashes and attribution blocks. Identical texts can share a local
+file. `additional_source_references` records those mappings. The supplemental
+files cover dependencies in the reference trees, including optional ones.
+For Mupen64Plus-Next see also the [GLideN64 license](mupen64plus_next-GLideN64-LICENSE.txt).
 
 ## Support libraries and resources
 

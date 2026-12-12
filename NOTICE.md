@@ -44,6 +44,8 @@ for changes by RewindBox in 2026.
 - PPSSPP 2.0 — [Core](assets/legal/libretro/ppsspp-LICENSE.TXT) · [Dependency notices](docs/licenses/ppsspp-2.0/)
 - XeniOS 2.3.5 — [License](assets/legal/xenios/XeniOS-LICENSE.txt) · [Acknowledgements](assets/legal/xenios/XeniOS-Acknowledgements.json)
 
+[Public Build 721 notice review](docs/LICENSE_REVIEW_0.0.11.md)
+
 ## Published versions
 
 [Latest release](https://github.com/TarbleFR/RewindBox/releases/latest) · [0.0.11 / Build 721](docs/releases/0.0.11.md) · [Delivery record](docs/evidence/rewind721/delivery.json)
@@ -624,7 +626,8 @@ https://github.com/zenandiko/canvas-es-de
 
 Canvas-Capsule custom edition by zenandiko (MIT license file; README: personal,
 non-commercial use only) of the original Canvas theme for ES-DE by Siddy212
-(CC BY-NC-SA; artwork and layouts credited to fagnerpc):
+(artwork and layouts credited to fagnerpc). The original project cites both
+CC BY-NC-SA 2.0 and CC0 1.0. See the [compared declarations](assets/legal/Canvas-ES-DE-ATTRIBUTION.md).
 https://github.com/Siddy212/canvas-es-de
 
 Game artwork, logos and trademarks belong to their respective owners.

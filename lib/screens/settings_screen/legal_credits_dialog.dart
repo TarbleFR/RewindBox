@@ -79,17 +79,25 @@ class LegalCreditsDialog {
       'assets/legal/XeniOS-DXBC-notices.txt',
     ),
     _LegalEntry(
-      'Apple Metal Shader Converter (runtime used by XeniOS)',
+      'XeniOS dependency acknowledgements',
+      'XeniOS contributors and the authors named in the acknowledgements',
+      'Includes spirv2air in XeniOS 2.3.5. Component licenses apply.',
+      'https://github.com/xenios-jp/XeniOS',
+      'assets/legal/xenios/XeniOS-Acknowledgements.json',
+    ),
+    _LegalEntry(
+      'Apple Metal Shader Converter (XeniOS through 2.3.2)',
       'Apple Inc.',
       'Apple software license agreement EA1844; headers Apache-2.0; Apple acknowledgements',
       'https://developer.apple.com/metal/shader-converter/',
       'assets/legal/Apple-Metal-Shader-Converter-NOTICES.txt',
     ),
     _LegalEntry(
-      'S2Arm (Switch 2)',
+      'S2Arm (Switch 2, experimental)',
       'S2Arm contributors; .NET runtime and listed third parties',
       'Apache-2.0 with NOTICE; component notices in Legal/S2Arm',
       'https://github.com/jhaizhou-ops/S2Arm',
+      'assets/legal/engines/S2Arm-NOTICE-AND-LICENSE.txt',
     ),
     _LegalEntry(
       'Azahar Metal Native Core (Nintendo 3DS)',
@@ -186,7 +194,7 @@ class LegalCreditsDialog {
       'NeoStation Assets',
       'NeoStation asset contributors; runtime-downloaded System Art catalog',
       'CC BY-NC-SA 4.0 for original creative assets; trademarks remain separate',
-      'https://github.com/misobadev/neostation-assets',
+      'https://github.com/TarbleFR/RewindBox/blob/Claude/assets/legal/NeoStation-Assets-CC-BY-NC-SA-4.0.txt',
       'assets/legal/NeoStation-Assets-CC-BY-NC-SA-4.0.txt',
     ),
     _LegalEntry(
@@ -199,7 +207,7 @@ class LegalCreditsDialog {
     _LegalEntry(
       'Canvas (ES-DE) System Art',
       'Canvas-Capsule custom edition by zenandiko; original Canvas theme by Siddy212',
-      'External on-demand artwork; upstream terms: personal, non-commercial use',
+      'External artwork. See the attribution record for conflicting upstream terms.',
       'https://github.com/zenandiko/canvas-es-de',
       'assets/legal/Canvas-ES-DE-ATTRIBUTION.md',
     ),
