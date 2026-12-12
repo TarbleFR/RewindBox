@@ -823,21 +823,20 @@ static void TestControllerProfiles(void) {
   CHECK(!usingRecommended && [resolvedCustom isEqualToDictionary:customEdit],
         @"user custom overrides always take precedence over auto-recommendation");
 
+  NSDictionary<NSString *, NSString *> *aliasOverrides = @{
+    @"rightStickUp" : @"triangle",
+    @"rightStickDown" : @"cross",
+    @"rightStickLeft" : @"square",
+    @"rightStickRight" : @"circle",
+    @"leftTrigger" : @"l1",
+    @"rightTrigger" : @"r1",
+  };
   CHECK([[[LibretroControllerProfiles matchingProfileForOverrides:@{} console:@"psp" inputMap:psp] identifier]
             isEqualToString:@"psp_standard"] &&
             [[[LibretroControllerProfiles matchingProfileForOverrides:autoOverrides console:@"psp" inputMap:psp]
                 identifier] isEqualToString:@"psp_shooter_face_camera"] &&
-            [[[LibretroControllerProfiles matchingProfileForOverrides:@{
-              @"rightStickUp" : @"triangle",
-              @"rightStickDown" : @"cross",
-              @"rightStickLeft" : @"square",
-              @"rightStickRight" : @"circle",
-              @"leftTrigger" : @"l1",
-              @"rightTrigger" : @"r1",
-            }
-                                                              console:@"psp"
-                                                             inputMap:psp] identifier]
-                isEqualToString:@"psp_shooter_face_camera"] &&
+            [[[LibretroControllerProfiles matchingProfileForOverrides:aliasOverrides console:@"psp" inputMap:psp]
+                identifier] isEqualToString:@"psp_shooter_face_camera"] &&
             [LibretroControllerProfiles matchingProfileForOverrides:customEdit console:@"psp" inputMap:psp] == nil,
         @"profile detection matches canonical overrides & aliases, and reports Custom (nil) after edits");
 }
