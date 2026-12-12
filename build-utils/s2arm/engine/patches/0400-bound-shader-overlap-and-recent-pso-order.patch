@@ -1,0 +1,216 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -12938,7 +12938,9 @@
+                 NSMutableOrderedSet<NSString *> *history = rb_pso_hot_read(path);
+                 NSUInteger updated = 0;
+                 for (NSString *item in pending[path]) {
+-                    if ([history containsObject:item]) continue;
++                    // Keep the most recent slow use, including a recurring stall.
++                    if ([history.lastObject isEqual:item]) continue;
++                    [history removeObject:item];
+                     if (history.count == RB_PSO_HOT_HISTORY) [history removeObjectAtIndex:0];
+                     [history addObject:item];
+                     updated++;
+@@ -12952,7 +12954,9 @@
+                 }
+             } });
+         }
+-        if (batch.count < RB_PSO_HOT_HISTORY) [batch addObject:row];
++        [batch removeObject:row];
++        if (batch.count == RB_PSO_HOT_HISTORY) [batch removeObjectAtIndex:0];
++        [batch addObject:row];
+     } });
+ }
+ static FILE *g_pso_user; static int g_pso_user_checked;
+@@ -18225,7 +18229,13 @@
+ // and depth variant. Translation-completion requests keep their separate, uncapped path.
+ // Only calls reached through command replay and actual first-use enter these lanes.
+ static NSMutableSet<NSString *> *g_rb_observed_shaders; // g_shpre_mu
++// Shared by the two observed lanes and the exact sibling of a cold draw.
+ static _Atomic int g_rb_obs_msl_active;
++static int rb_claim_scene_msl(void) {
++    int idle = 0;
++    return atomic_compare_exchange_strong_explicit(&g_rb_obs_msl_active, &idle, 1,
++                                                   memory_order_acq_rel, memory_order_relaxed);
++}
+ static int rb_observed_shader_load(NSString *key, int stage, int depth, int on_worker) {
+     if (!key || stage < 0) return 0;
+     depth = stage_depth_moded(stage) && depth;
+@@ -18240,19 +18250,15 @@
+     dispatch_block_t build = ^{
+         if (!nvn_be_stopping() && shader_loadable(key)) {
+             uint64_t start = bp_now();
+-            // RewindBox (patch 0396): allow at most 1 active scene shader (observed via
+-            // OP_BIND_PROGRAM) to bypass the speculative MSL background gate when no draw
+-            // is blocked (g_fu_waiting == 0) and thermal <= Serious, preventing priority
+-            // inversion behind speculative pso_user.tsv prewarm.
++            // A bound stage can finish translation while replay waits on a
++            // different shader or PSO. Keep one scene slot available then too,
++            // without admitting more background work through the MSL gate.
+             int prev_urgent = t_rb_msl_urgent;
+-            int claimed = 0;
+-            if (!prev_urgent && !atomic_load_explicit(&g_fu_waiting, memory_order_relaxed) && rb_cached_thermal() <= 1) {
+-                int exp = 0;
+-                if (atomic_compare_exchange_strong_explicit(&g_rb_obs_msl_active, &exp, 1, memory_order_acq_rel, memory_order_relaxed)) {
+-                    t_rb_msl_urgent = 1;
+-                    claimed = 1;
+-                }
+-            }
++            int blocked = atomic_load_explicit(&g_fu_waiting, memory_order_relaxed) != 0;
++            int claimed = !prev_urgent && rb_cached_thermal() <= 1 &&
++                (!blocked || (on_worker && rb_metal_working_room() && rb_lowva_shader_ok(0))) &&
++                rb_claim_scene_msl();
++            if (claimed) t_rb_msl_urgent = 1;
+             if (shader_load_depth(key,stage,0,depth,NULL,NULL)) {
+                 atomic_fetch_add(&g_shurg_n,1);
+                 atomic_fetch_add(&g_shurg_ns,bp_now()-start);
+@@ -18751,6 +18757,7 @@
+     NSMutableArray<WarmTask *> *tasks = [NSMutableArray array];
+     NSMutableOrderedSet<NSString *> *hot = !coldPhase && rb_pso_hot_on() ? rb_pso_hot_read(rb_pso_hot_path()) : nil;
+     NSMutableArray<WarmTask *> *priority = hot.count ? [NSMutableArray array] : nil;
++    NSMutableDictionary<NSString *, WarmTask *> *recentSlow = hotPhase && hot.count ? [NSMutableDictionary dictionary] : nil;
+     NSMutableSet<NSString *> *stale = [NSMutableSet set]; long n = 0;
+     NSSet *legacy=nil, *recent=rb_pso_cap_on() ? rb_warm_recent(&legacy) : nil;
+     NSString *referencePath=rb_ref_path(), *userPath=hotPhase ? pso_user_path() : nil;
+@@ -18861,11 +18868,18 @@
+             if (required) { t->reference=reference; atomic_fetch_add(&reference->remaining,1); }
+             if (required || (t->referenceIdentity && !t->externalOnly)) [referenceTasks addObject:t];
+             else if (t->drawRank && t->drawWait) [foreground addObject:t];
+-            else if (priority.count < (hotPhase ? RB_PSO_HOT_HISTORY : RB_PSO_HOT_LIMIT) && [hot containsObject:line]) [priority addObject:t];
++            else if (recentSlow && [hot containsObject:line]) recentSlow[line] = t;
++            else if (!hotPhase && priority.count < RB_PSO_HOT_LIMIT && [hot containsObject:line]) [priority addObject:t];
+             else [tasks addObject:t];
+             n++;
+         }
+         if (reference && !atomic_load(&reference->remaining)) rb_ref_abort();
++    }
++    // Match archive preopen order. A duplicate in pso_user.tsv was previously
++    // promoted in manifest order, regardless of when the user last stalled.
++    if (recentSlow.count) for (NSString *row in [hot reverseObjectEnumerator]) {
++        WarmTask *task = recentSlow[row];
++        if (task) [priority addObject:task];
+     }
+     [foreground sortUsingComparator:^NSComparisonResult(WarmTask *a,WarmTask *b){
+         if (a->drawRank!=b->drawRank) return a->drawRank>b->drawRank ? NSOrderedAscending : NSOrderedDescending;
+@@ -23947,7 +23961,8 @@
+     unsigned w = ctl[0x56];
+     return w == 0 ? 0 : w == 1 ? 1 : w == 2 ? 2 : w == 5 ? 5 : w == 6 ? 3 : w == 7 ? 4 : -1;
+ }
+-static int rb_burst_kick_stage(NSString *k, int st, int dz, int cap, int urgent) {
++static int rb_burst_kick_stage(NSString *k, int st, int dz, int cap, int urgent,
++                               NSData *input, uint32_t nctl) {
+     if (!k || st < 0 || st > 5) return 0;
+     const int depth = stage_depth_moded(st) && dz;
+     NSString *pc = [k stringByAppendingString:@"_b"];
+@@ -23983,7 +23998,7 @@
+     int lanes = pool->n;
+     unsigned slot = lanes > 0 ? (atomic_fetch_add_explicit(&g_rb_burst_rr, 1, memory_order_relaxed) % (unsigned)lanes) : 0;
+     dispatch_queue_t q = lanes > 0 ? pool->q[slot] : nil;
+-    if (!q) {
++    if (!q || (urgent && !rb_claim_scene_msl())) {
+         [g_rb_burst_queued removeObject:idn];
+         os_unfair_lock_unlock(&g_shpre_mu);
+         return 0;
+@@ -23993,7 +24008,17 @@
+     qos_class_t qos = urgent ? QOS_CLASS_USER_INITIATED : rb_spec_bg_qos();
+     dispatch_block_t task = dispatch_block_create_with_qos_class(
+         DISPATCH_BLOCK_ENFORCE_QOS_CLASS, qos, 0, ^{ @autoreleasepool {
+-            if (!atomic_load(&g_shpre_stopping) && shader_loadable(pc)) {
++            // The sibling may be missing its translation, not just its Metal
++            // library. The registration path rechecks the exact on-disk stage
++            // under the translator lock. No borrowed guest pointer crosses queues.
++            BOOL available = !nvn_be_stopping() && shader_loadable(pc);
++            if (!available && input && dm_shader_prepare_registration &&
++                !nvn_be_stopping() && rb_cached_thermal() <= 1 && rb_lowva_shader_ok(0)) {
++                const uint8_t *bytes = input.bytes;
++                available = dm_shader_prepare_registration(k.UTF8String, bytes, nctl,
++                    bytes + nctl, (uint32_t)(input.length - nctl)) && shader_loadable(pc);
++            }
++            if (available && !nvn_be_stopping()) {
+                 if (urgent) {
+                     int prev_urgent = t_rb_msl_urgent;
+                     t_rb_msl_urgent = 1;
+@@ -24005,7 +24030,10 @@
+             }
+             os_unfair_lock_lock(&g_shpre_mu);
+             [g_rb_burst_queued removeObject:idn];
+-            if (urgent) atomic_fetch_sub_explicit(&g_rb_burst_urgent_live, 1, memory_order_relaxed);
++            if (urgent) {
++                atomic_fetch_sub_explicit(&g_rb_burst_urgent_live, 1, memory_order_relaxed);
++                atomic_store_explicit(&g_rb_obs_msl_active, 0, memory_order_release);
++            }
+             int rem = atomic_fetch_sub_explicit(&g_rb_burst_live, 1, memory_order_relaxed) - 1;
+             os_unfair_lock_unlock(&g_shpre_mu);
+             if (rem <= 0) RB_OBSERVED_IDLE();
+@@ -24034,23 +24062,51 @@
+     const int bg_cap = th <= 1 ? 3 : 1;
+     const int dz = atomic_load(&g_depth_zero);
+     // Step A: overlap at most 1 remaining stage of the current cold program (e.g. FS while VS builds).
+-    if (!atomic_load_explicit(&g_rb_obs_msl_active, memory_order_relaxed)) {
+-        for (unsigned j = cur_stage + 1; j < cp->nstage && j < 6; ++j) {
+-            if (atomic_load_explicit(&g_rb_burst_urgent_live, memory_order_relaxed) >= urgent_cap) break;
++    if (cur_stage + 1 < cp->nstage && !atomic_load_explicit(&g_rb_obs_msl_active, memory_order_relaxed)) {
++        uint8_t keys[6][8], ok = 0;
++        const prog_t *snap = cp->serial && nvn_prog_snap_get ?
++            nvn_prog_snap_get(cp->serial, keys, &ok, NULL) : NULL;
++        prog_t live;
++        BOOL stable = rb_first_read(cp, &live, sizeof live) && live.serial &&
++            live.magic == MAGIC('P','R','O','G') && live.nstage <= 6 &&
++            (!snap || (snap->serial == live.serial && snap->nstage == live.nstage));
++        for (unsigned j = cur_stage + 1; stable && j < live.nstage; ++j) @autoreleasepool {
++            // prog_key() also marks the live stage resolved. A hint must never
++            // commit an early hash, or dereference a retired control section.
+             uint8_t md[8];
+-            if (!prog_key(cp, j, md)) continue;
++            NSData *input = nil;
++            uint32_t nctl = 0;
++            int st = -1;
++            if (ok & (1u << j)) {
++                memcpy(md, keys[j], sizeof md);
++            } else {
++                uint8_t ctl[NVN2_CTL_COPY];
++                uint32_t ncode;
++                NVNshaderData sd = live.sd[j];
++                if (!nvn2_on() || (snap && sd.data != snap->sd[j].data) ||
++                    !rb_read_stage_header(&sd, ctl, &nctl, &ncode) ||
++                    ncode > (1u << 20) || !rb_addr_mapped_try(sd.data, ncode)) continue;
++                st = rb_cold_stage_guess(ctl);
++                if (st < 0 || st == 5) continue;
++                input = rb_stage_snapshot(&sd, ctl, nctl, ncode);
++                if (!input || input.length != (size_t)nctl + ncode) continue;
++                const uint8_t *bytes = input.bytes;
++                prog_t now;
++                if (!rb_first_read(cp, &now, sizeof now) || now.magic != live.magic ||
++                    now.serial != live.serial || now.nstage != live.nstage ||
++                    memcmp(&now.sd[j], &sd, sizeof sd) || !nvn2_key(bytes, bytes + nctl, md)) continue;
++            }
+             char hx[17];
+             for (int b = 0; b < 8; ++b) snprintf(hx + 2 * b, 3, "%02x", md[b]);
+             NSString *sk = @(hx);
+             NSString *sn = shmap_stage(sk);
+-            int st = sn ? stage_of(sn) : -1;
+-            if (st < 0 && nvn2_on() && cp->sd[j].control) {
+-                uint8_t ctl[NVN2_CTL_COPY];
+-                uint32_t nctl = 0, ncode = 0;
+-                if (rb_read_stage_header(&cp->sd[j], ctl, &nctl, &ncode)) st = rb_cold_stage_guess(ctl);
++            if (sn) {
++                int mapped = stage_of(sn);
++                if (st >= 0 && st != mapped) continue;
++                st = mapped;
+             }
+             if (st < 0 || st == 5) continue;
+-            if (rb_burst_kick_stage(sk, st, dz, urgent_cap, 1)) break;
++            if (rb_burst_kick_stage(sk, st, dz, urgent_cap, 1, input, nctl)) break;
+         }
+     }
+     // Step B: bounded scan of upcoming cold OP_BIND_PROGRAMs in the active submission (opt-in).
+@@ -24128,7 +24184,7 @@
+                         if (mapped >= 0) st = mapped;
+                     }
+                     if (st >= 0 && (st != 5 || safe_compute)) {
+-                        if (rb_burst_kick_stage(sk, st, dz, bg_cap, 0)) ++kicked;
++                        if (rb_burst_kick_stage(sk, st, dz, bg_cap, 0, nil, 0)) ++kicked;
+                     }
+                 }
+             }
