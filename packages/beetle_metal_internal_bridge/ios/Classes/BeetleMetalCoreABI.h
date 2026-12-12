@@ -60,11 +60,14 @@ enum NeoPS1ButtonBits {
 
 // PS1 controller port device type
 enum NeoPS1ControllerType {
-    NEO_PS1_CTRL_NONE      = 0,
-    NEO_PS1_CTRL_DIGITAL   = 1,
-    NEO_PS1_CTRL_DUALSHOCK = 2,
-    NEO_PS1_CTRL_ANALOG    = 3,
-    NEO_PS1_CTRL_NEGCON    = 4,
+    NEO_PS1_CTRL_NONE              = 0, // Aucun peripherique
+    NEO_PS1_CTRL_DIGITAL           = 1, // Manette PlayStation numerique (0x41)
+    NEO_PS1_CTRL_DUALSHOCK         = 2, // DualShock analogique (demarrage 0x73)
+    NEO_PS1_CTRL_ANALOG            = 3, // Controleur analogique compatible (DualAnalog 0x73)
+    NEO_PS1_CTRL_NEGCON            = 4, // neGcon (0x23)
+    NEO_PS1_CTRL_AUTO              = 5, // Automatique (base compatibilite + DualShock demarrage 0x41)
+    NEO_PS1_CTRL_DUALSHOCK_DIGITAL = 6, // DualShock avec demarrage numerique (0x41 -> 0x73)
+    NEO_PS1_CTRL_ANALOG_JOYSTICK   = 7, // Analog Joystick (0x53)
 };
 
 // Renderer selection (Metal Native default; Software reference for A/B validation)
@@ -247,7 +250,7 @@ typedef struct NeoBeetleMetalGraphicsConfig {
     uint8_t  multitap_p1;            // 0 or 1
     uint8_t  multitap_p2;            // 0 or 1
     uint8_t  show_hud;               // 0 or 1
-    uint8_t  _reserved[1];
+    uint8_t  left_stick_to_dpad;     // 0=Auto (digital 0x41 only), 1=Always, 2=Off
 } NeoBeetleMetalGraphicsConfig;
 
 // Launch parameters passed once on session creation
@@ -314,6 +317,24 @@ typedef struct NeoBeetleMetalMetrics {
     char     fi_status[64];
     char     gpu_name[64];
 } NeoBeetleMetalMetrics;
+
+// Per-port controller compatibility & SIO telemetry snapshot
+typedef struct NeoBeetleMetalPortInfo {
+    uint32_t struct_size;
+    uint32_t port;
+    uint32_t requested_mode;         // NeoPS1ControllerType
+    uint32_t effective_retro_device; // RETRO_DEVICE_* mounted in FrontIO
+    uint32_t compat_db_mask;         // BEETLE_DB_CTRL_* mask from psx_games.inc (0 if unrestricted)
+    uint32_t sio_poll_count;         // Game 0x42 pad polls answered by this port
+    uint32_t host_input_updates;     // Host set_pad_state updates received on this port
+    uint32_t core_input_reads;       // Core input_state queries on this port
+    uint32_t sio_unhandled_cmds;     // Unhandled SIO peripheral commands on this port
+    uint8_t  last_reply_id;          // PS1 SIO reply ID: 0x41, 0x73, 0x53, 0x23, 0xF3, 0x00
+    uint8_t  analog_active;          // 1 if currently replying in analog mode
+    uint8_t  config_mode;            // 1 if DualShock is in 0x43 config mode (0xF3)
+    uint8_t  db_override_applied;    // 1 if compatibility DB narrowed effective device in AUTO mode
+    char     effective_name[32];     // Effective peripheral tag ("gamepad", "dualshock", "dualanalog", ...)
+} NeoBeetleMetalPortInfo;
 
 // Opaque engine handle
 typedef struct NeoBeetleMetalInstance NeoBeetleMetalInstance;
@@ -388,6 +409,12 @@ typedef struct NeoBeetleMetalAPI {
     void (*free_buffer)(void* ptr);
     void (*get_metrics)(NeoBeetleMetalInstance* inst, NeoBeetleMetalMetrics* out_metrics);
     void (*notify_memory_pressure)(NeoBeetleMetalInstance* inst, uint32_t level);
+
+    // Controller, disc compatibility & LiveDebug host-event telemetry (ABI v1 extension)
+    int  (*get_port_info)(NeoBeetleMetalInstance* inst, uint32_t port, NeoBeetleMetalPortInfo* out_info);
+    int  (*get_disc_info)(NeoBeetleMetalInstance* inst, char* serial_buf, size_t serial_cap,
+                          char* title_buf, size_t title_cap, uint32_t* out_compat_flags);
+    void (*note_host_event)(NeoBeetleMetalInstance* inst, const char* tag, const char* detail);
 } NeoBeetleMetalAPI;
 
 typedef const NeoBeetleMetalAPI* (*NeoBeetleMetalGetAPIFn)(uint32_t abi_version);

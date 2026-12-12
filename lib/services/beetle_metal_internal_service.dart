@@ -32,6 +32,41 @@ enum Ps1EngineBackend {
   libretroSoftware,
 }
 
+/// PS1 controller port modes (matches BeetleMetalCoreABI.h NeoPS1ControllerType).
+abstract final class Ps1ControllerMode {
+  static const int none = 0; // Aucun périphérique
+  static const int digital = 1; // Manette PlayStation numérique (0x41)
+  static const int dualShockAnalog = 2; // DualShock analogique (démarrage 0x73)
+  static const int analogCompat = 3; // Contrôleur analogique compatible (DualAnalog 0x73)
+  static const int negcon = 4; // neGcon (0x23)
+  static const int auto = 5; // Automatique (base PS1 + DualShock démarrage 0x41)
+  static const int dualShockDigital = 6; // DualShock avec démarrage numérique (0x41 -> 0x73)
+  static const int analogJoystick = 7; // Analog Joystick (0x53)
+
+  static const List<int> selectableModes = <int>[
+    auto,
+    digital,
+    dualShockDigital,
+    dualShockAnalog,
+    analogCompat,
+    none,
+  ];
+
+  static int sanitize(int mode) {
+    if (mode == none ||
+        mode == digital ||
+        mode == dualShockAnalog ||
+        mode == analogCompat ||
+        mode == negcon ||
+        mode == auto ||
+        mode == dualShockDigital ||
+        mode == analogJoystick) {
+      return mode;
+    }
+    return auto;
+  }
+}
+
 /// Complete persisted settings for RewindBox's Beetle Metal Native PlayStation engine.
 class BeetleMetalSettings {
   const BeetleMetalSettings({
@@ -92,6 +127,9 @@ class BeetleMetalSettings {
     this.fastPal = false,
     this.enableMemcard1 = false,
     this.showHud = true,
+    this.port1ControllerMode = Ps1ControllerMode.auto,
+    this.port2ControllerMode = Ps1ControllerMode.auto,
+    this.leftStickToDpad = 0, // 0=Auto (digital games), 1=Always, 2=Off
   });
 
   final Ps1EngineBackend backend;
@@ -151,6 +189,9 @@ class BeetleMetalSettings {
   final bool fastPal;
   final bool enableMemcard1;
   final bool showHud;
+  final int port1ControllerMode;
+  final int port2ControllerMode;
+  final int leftStickToDpad;
 
   static const BeetleMetalSettings defaults = BeetleMetalSettings();
 
@@ -212,6 +253,9 @@ class BeetleMetalSettings {
     'fastPal': fastPal,
     'enableMemcard1': enableMemcard1,
     'showHud': showHud,
+    'port1ControllerMode': port1ControllerMode,
+    'port2ControllerMode': port2ControllerMode,
+    'leftStickToDpad': leftStickToDpad,
   };
 
   factory BeetleMetalSettings.fromJson(Map<String, dynamic> j) {
@@ -283,6 +327,13 @@ class BeetleMetalSettings {
       fastPal: b('fastPal', false),
       enableMemcard1: b('enableMemcard1', false),
       showHud: b('showHud', true),
+      port1ControllerMode: Ps1ControllerMode.sanitize(
+        i('port1ControllerMode', Ps1ControllerMode.auto),
+      ),
+      port2ControllerMode: Ps1ControllerMode.sanitize(
+        i('port2ControllerMode', Ps1ControllerMode.auto),
+      ),
+      leftStickToDpad: i('leftStickToDpad', 0).clamp(0, 2),
     );
   }
 
@@ -336,6 +387,9 @@ class BeetleMetalSettings {
     bool? gteOverclock,
     bool? skipBios,
     bool? showHud,
+    int? port1ControllerMode,
+    int? port2ControllerMode,
+    int? leftStickToDpad,
   }) {
     return BeetleMetalSettings(
       backend: backend ?? this.backend,
@@ -395,6 +449,9 @@ class BeetleMetalSettings {
       fastPal: fastPal,
       enableMemcard1: enableMemcard1,
       showHud: showHud ?? this.showHud,
+      port1ControllerMode: port1ControllerMode ?? this.port1ControllerMode,
+      port2ControllerMode: port2ControllerMode ?? this.port2ControllerMode,
+      leftStickToDpad: leftStickToDpad ?? this.leftStickToDpad,
     );
   }
 }
@@ -433,6 +490,7 @@ class BeetleMetalLaunchOutcome {
 abstract final class BeetleMetalInternalService {
   static const String sessionExecutable = 'ios_beetle_metal_internal';
   static const String _prefSettingsJson = 'ps1_beetle_metal_settings_v1';
+  static const String _prefGameControllersJson = 'ps1_beetle_metal_game_controllers_v1';
   static const int _jitArenaBytes = 16 * 1024 * 1024;
   static final _log = LoggerService.instance;
   static StreamSubscription<Map<String, dynamic>>? _livePersistSub;
@@ -440,9 +498,87 @@ abstract final class BeetleMetalInternalService {
   static void _ensureLiveConfigPersistence() {
     if (_livePersistSub != null || !Platform.isIOS) return;
     _livePersistSub = BeetleMetalInternalBridge.sessionEvents.listen((event) {
-      if (event['event'] != 'graphicsConfigChanged') return;
-      unawaited(_persistLiveGraphicsUpdate(event));
+      final kind = event['event'];
+      if (kind == 'graphicsConfigChanged') {
+        unawaited(_persistLiveGraphicsUpdate(event));
+      } else if (kind == 'controllerConfigChanged') {
+        unawaited(_persistLiveControllerUpdate(event));
+      }
     });
+  }
+
+  static Future<void> _persistLiveControllerUpdate(Map<String, dynamic> event) async {
+    try {
+      final gameKey = (event['gameKey']?.toString() ?? '').trim();
+      final p1 = (event['port1ControllerMode'] as num?)?.toInt();
+      final p2 = (event['port2ControllerMode'] as num?)?.toInt();
+      if (gameKey.isNotEmpty) {
+        await setGameControllerOverride(
+          gameKey: gameKey,
+          port1Mode: p1 != null ? Ps1ControllerMode.sanitize(p1) : null,
+          port2Mode: p2 != null ? Ps1ControllerMode.sanitize(p2) : null,
+        );
+      } else if (p1 != null || p2 != null) {
+        final cur = await loadSettings();
+        await saveSettings(cur.copyWith(
+          port1ControllerMode: p1 != null ? Ps1ControllerMode.sanitize(p1) : cur.port1ControllerMode,
+          port2ControllerMode: p2 != null ? Ps1ControllerMode.sanitize(p2) : cur.port2ControllerMode,
+        ));
+      }
+    } catch (e) {
+      _log.w('[BeetleMetal] Failed to persist live pause-menu controller update: $e');
+    }
+  }
+
+  static Future<Map<String, Map<String, int>>> loadAllGameControllerOverrides() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_prefGameControllersJson);
+      if (raw == null || raw.isEmpty) return <String, Map<String, int>>{};
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return <String, Map<String, int>>{};
+      final out = <String, Map<String, int>>{};
+      for (final entry in decoded.entries) {
+        if (entry.value is! Map) continue;
+        final m = entry.value as Map;
+        final ports = <String, int>{};
+        final p1 = (m['p1'] as num?)?.toInt();
+        final p2 = (m['p2'] as num?)?.toInt();
+        if (p1 != null) ports['p1'] = Ps1ControllerMode.sanitize(p1);
+        if (p2 != null) ports['p2'] = Ps1ControllerMode.sanitize(p2);
+        if (ports.isNotEmpty) out[entry.key.toString()] = ports;
+      }
+      return out;
+    } catch (_) {
+      return <String, Map<String, int>>{};
+    }
+  }
+
+  static Future<void> setGameControllerOverride({
+    required String gameKey,
+    int? port1Mode,
+    int? port2Mode,
+  }) async {
+    final key = gameKey.trim();
+    if (key.isEmpty) return;
+    final all = await loadAllGameControllerOverrides();
+    final cur = Map<String, int>.from(all[key] ?? const <String, int>{});
+    if (port1Mode != null) cur['p1'] = Ps1ControllerMode.sanitize(port1Mode);
+    if (port2Mode != null) cur['p2'] = Ps1ControllerMode.sanitize(port2Mode);
+    if (cur.isEmpty) {
+      all.remove(key);
+    } else {
+      all[key] = cur;
+    }
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_prefGameControllersJson, jsonEncode(all));
+  }
+
+  static Future<void> clearGameControllerOverride(String gameKey) async {
+    final all = await loadAllGameControllerOverrides();
+    if (all.remove(gameKey.trim()) == null) return;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_prefGameControllersJson, jsonEncode(all));
   }
 
   static Future<void> _persistLiveGraphicsUpdate(Map<String, dynamic> event) async {
@@ -462,6 +598,7 @@ abstract final class BeetleMetalInternalService {
         postFilter: (event['postFilter'] as num?)?.toInt().clamp(0, 5) ?? cur.postFilter,
         smaaPreset: (event['smaaPreset'] as num?)?.toInt().clamp(0, 4) ?? cur.smaaPreset,
         showHud: (event['showHud'] is bool) ? event['showHud'] as bool : cur.showHud,
+        leftStickToDpad: (event['leftStickToDpad'] as num?)?.toInt().clamp(0, 2) ?? cur.leftStickToDpad,
       );
       await saveSettings(updated);
     } catch (e) {
@@ -645,6 +782,15 @@ abstract final class BeetleMetalInternalService {
               applyAllOptions: true,
             );
           }
+        }
+        // Apply per-game independent Port 1 / Port 2 controller overrides
+        final allCtrl = await loadAllGameControllerOverrides();
+        final perGameCtrl = allCtrl[gameKey];
+        if (perGameCtrl != null) {
+          settings = settings.copyWith(
+            port1ControllerMode: perGameCtrl['p1'] ?? settings.port1ControllerMode,
+            port2ControllerMode: perGameCtrl['p2'] ?? settings.port2ControllerMode,
+          );
         }
       }
       return settings;
@@ -847,13 +993,15 @@ abstract final class BeetleMetalInternalService {
 
     // Write real BeetleMetalCore identity header to Diagnostics/PS1/Libretro/session.log
     try {
+      final utcNow = DateTime.now().toUtc().toIso8601String();
       final header =
-          '[beetle-metal] identity engine=BeetleMetalCore backend=${settings.rendererMode == 0 ? 'metal' : 'software'} '
+          '$utcNow [beetle-metal] identity engine=BeetleMetalCore backend=${settings.rendererMode == 0 ? 'metal' : 'software'} '
           'run=${identity['run'] ?? 'unknown'} artifact=${identity['artifact'] ?? 'unknown'} '
           'fingerprint=${identity['packagedFingerprint'] ?? 'unknown'} '
           'source=${identity['source'] ?? 'unknown'} '
           'scale=${settings.resolutionScaleX100 / 100.0}x explicit=${settings.resolutionExplicit} '
-          'jit_prepared=$jitPrepared rom=${p.basename(romPath)}\n';
+          'jit_prepared=$jitPrepared p1=${settings.port1ControllerMode} p2=${settings.port2ControllerMode} '
+          'ls_dpad=${settings.leftStickToDpad} rom=${p.basename(romPath)}\n';
       await logFile.writeAsString(header, mode: FileMode.append, flush: true);
     } catch (_) {}
 
@@ -872,6 +1020,8 @@ abstract final class BeetleMetalInternalService {
         'cacheDir': cacheDir.path,
         'logPath': logFile.path,
         'enableJit': jitPrepared,
+        'port1ControllerMode': settings.port1ControllerMode,
+        'port2ControllerMode': settings.port2ControllerMode,
         'graphics': settings.toJson(),
       });
 

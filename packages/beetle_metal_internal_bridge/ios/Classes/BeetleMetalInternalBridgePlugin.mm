@@ -83,8 +83,8 @@ static BOOL BeetleMetalLoadCore(NSString* _Nullable* outError) {
         return NO;
     }
     const NeoBeetleMetalAPI* api = get_api(NEO_BEETLE_METAL_ABI_VERSION);
-    if (!api || api->version != NEO_BEETLE_METAL_ABI_VERSION ||
-        api->size < sizeof(NeoBeetleMetalAPI)) {
+    const size_t minV1Size = offsetof(NeoBeetleMetalAPI, notify_memory_pressure) + sizeof(api->notify_memory_pressure);
+    if (!api || api->version != NEO_BEETLE_METAL_ABI_VERSION || api->size < minV1Size) {
         gBmCoreLoadError = @"BeetleMetalCore ABI version mismatch.";
         if (outError) *outError = gBmCoreLoadError;
         return NO;
@@ -173,6 +173,7 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
     c.multitap_p1            = u8(@"multitapP1", 0);
     c.multitap_p2            = u8(@"multitapP2", 0);
     c.show_hud               = u8(@"showHud", 1);
+    c.left_stick_to_dpad     = (uint8_t)std::min<uint32_t>(u32(@"leftStickToDpad", 0), 2u);
     return c;
 }
 
@@ -548,7 +549,10 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
 @property(nonatomic, copy, nullable) NSString* raGameHash;
 @property(nonatomic, strong, nullable) NSDictionary* achievementConfiguration;
 @property(nonatomic, assign) NeoBeetleMetalGraphicsConfig graphicsConfig;
+@property(nonatomic, assign) uint32_t port1ControllerMode;
+@property(nonatomic, assign) uint32_t port2ControllerMode;
 @property(nonatomic, copy, nullable) void (^onGraphicsConfigChanged)(NSDictionary<NSString*, id>* payload);
+@property(nonatomic, copy, nullable) void (^onControllerConfigChanged)(NSDictionary<NSString*, id>* payload);
 @property(nonatomic, copy) void (^onSessionEnded)(void);
 - (void)applyLiveGraphicsConfig:(NeoBeetleMetalGraphicsConfig)cfg;
 - (void)applyLiveGraphicsConfig:(NeoBeetleMetalGraphicsConfig)cfg persist:(BOOL)persist resolutionExplicit:(BOOL)resExplicit;
@@ -556,6 +560,7 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
 - (void)startAchievementsIfConfigured;
 - (void)openQuickMenu;
 - (void)closeQuickMenuAndResume;
+- (void)pushInputForPort:(uint32_t)port;
 - (void)reloadMenuData;
 - (void)stopAndDismiss;
 @end
@@ -580,9 +585,12 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
     BOOL _menuNavConfirmHeld;
     BOOL _menuNavBackHeld;
     uint32_t _touchButtons;
-    uint32_t _padButtons;
+    uint32_t _padButtons[8];
     float _touchLx, _touchLy, _touchRx, _touchRy;
-    float _padLx, _padLy, _padRx, _padRy;
+    float _padLx[8], _padLy[8], _padRx[8], _padRy[8];
+    BOOL _ignoreButtonsUntilRelease[8];
+    NSMutableArray<id>* _assignedPads; // NSNull for free slot, GCController for assigned port 0..7
+    NSMapTable<GCController*, id>* _savedHandlers;
     CHHapticEngine* _hapticEngine;
     NSMutableArray<NSMutableDictionary<NSString*, id>*>* _cheats;
 #if RB_BEETLE_METAL_HAVE_SLANG
@@ -955,6 +963,7 @@ static const int kBeetleMetalStateSlots = 5;
             @"postFilter" : @(cfg.post_filter),
             @"smaaPreset" : @(cfg.smaa_preset),
             @"showHud" : @(cfg.show_hud != 0),
+            @"leftStickToDpad" : @(cfg.left_stick_to_dpad),
         } mutableCopy];
         if (resExplicit) {
             payload[@"resolutionExplicit"] = @YES;
@@ -1043,7 +1052,36 @@ static const int kBeetleMetalStateSlots = 5;
     }
 }
 
+- (void)noteHostEventTag:(const char*)tag detail:(NSString*)detail {
+    if (!self.api || !self.instance || !tag) return;
+    if (self.api->size >= offsetof(NeoBeetleMetalAPI, note_host_event) + sizeof(self.api->note_host_event) &&
+        self.api->note_host_event) {
+        self.api->note_host_event(self.instance, tag, detail ? detail.UTF8String : "");
+    }
+}
+
+- (BOOL)queryPortInfo:(uint32_t)port outInfo:(NeoBeetleMetalPortInfo*)outInfo {
+    if (!self.api || !self.instance || !outInfo || port >= 8) return NO;
+    if (self.api->size >= offsetof(NeoBeetleMetalAPI, get_port_info) + sizeof(self.api->get_port_info) &&
+        self.api->get_port_info) {
+        return self.api->get_port_info(self.instance, port, outInfo) == 0;
+    }
+    return NO;
+}
+
 - (void)setupControllers {
+    if (!_assignedPads) {
+        _assignedPads = [NSMutableArray arrayWithCapacity:8];
+        for (uint32_t i = 0; i < 8; ++i) {
+            [_assignedPads addObject:[NSNull null]];
+            _padButtons[i] = 0;
+            _padLx[i] = _padLy[i] = _padRx[i] = _padRy[i] = 0.0f;
+            _ignoreButtonsUntilRelease[i] = NO;
+        }
+    }
+    if (!_savedHandlers) {
+        _savedHandlers = [NSMapTable strongToStrongObjectsMapTable];
+    }
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(controllersChanged)
                                                  name:GCControllerDidConnectNotification object:nil];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(controllersChanged)
@@ -1052,20 +1090,89 @@ static const int kBeetleMetalStateSlots = 5;
 }
 
 - (void)clearControllerHandlers {
+    // Restore previous valueChangedHandler (e.g. gamepads_darwin for Flutter UI) and zero all ports.
+    for (uint32_t p = 0; p < 8; ++p) {
+        _padButtons[p] = 0;
+        _padLx[p] = _padLy[p] = _padRx[p] = _padRy[p] = 0.0f;
+        _ignoreButtonsUntilRelease[p] = NO;
+        [self pushInputForPort:p];
+    }
     for (GCController* ctrl in GCController.controllers) {
         if (ctrl.extendedGamepad) {
-            ctrl.extendedGamepad.valueChangedHandler = nil;
+            id saved = [_savedHandlers objectForKey:ctrl];
+            if (saved && saved != [NSNull null]) {
+                ctrl.extendedGamepad.valueChangedHandler = (GCExtendedGamepadValueChangedHandler)saved;
+            } else {
+                ctrl.extendedGamepad.valueChangedHandler = nil;
+            }
         }
+    }
+    [_savedHandlers removeAllObjects];
+    for (uint32_t i = 0; i < _assignedPads.count; ++i) {
+        _assignedPads[i] = [NSNull null];
     }
 }
 
 - (void)controllersChanged {
     NSArray<GCController*>* pads = GCController.controllers;
-    [self applyOverlayLayout];
-    __weak __typeof__(self) weakSelf = self;
+    NSSet<GCController*>* liveSet = [NSSet setWithArray:pads];
+
+    // 1. Evict disconnected controllers and IMMEDIATELY zero their port (prevents stuck buttons!)
+    for (uint32_t port = 0; port < 8 && port < _assignedPads.count; ++port) {
+        id entry = _assignedPads[port];
+        if ([entry isKindOfClass:GCController.class] && ![liveSet containsObject:(GCController*)entry]) {
+            [_savedHandlers removeObjectForKey:(GCController*)entry];
+            _assignedPads[port] = [NSNull null];
+            _padButtons[port] = 0;
+            _padLx[port] = _padLy[port] = _padRx[port] = _padRy[port] = 0.0f;
+            _ignoreButtonsUntilRelease[port] = NO;
+            [self pushInputForPort:port];
+        }
+    }
+
+    // 2. Assign newly connected extended gamepads to the lowest free port 0..7
     for (GCController* ctrl in pads) {
+        if (!ctrl.extendedGamepad) continue;
+        BOOL alreadyAssigned = NO;
+        for (uint32_t port = 0; port < 8 && port < _assignedPads.count; ++port) {
+            if (_assignedPads[port] == ctrl) {
+                alreadyAssigned = YES;
+                break;
+            }
+        }
+        if (alreadyAssigned) continue;
+        for (uint32_t port = 0; port < 8 && port < _assignedPads.count; ++port) {
+            if (_assignedPads[port] == [NSNull null]) {
+                _assignedPads[port] = ctrl;
+                if (port < 4) {
+                    ctrl.playerIndex = (GCControllerPlayerIndex)port;
+                }
+                break;
+            }
+        }
+    }
+
+    [self applyOverlayLayout];
+
+    // 3. Attach per-port handlers preserving any prior Flutter/gamepads_darwin handler
+    __weak __typeof__(self) weakSelf = self;
+    uint32_t connectedCount = 0;
+    NSMutableString* topo = [NSMutableString string];
+    for (uint32_t port = 0; port < 8 && port < _assignedPads.count; ++port) {
+        id entry = _assignedPads[port];
+        if (![entry isKindOfClass:GCController.class]) continue;
+        GCController* ctrl = (GCController*)entry;
         GCExtendedGamepad* gp = ctrl.extendedGamepad;
         if (!gp) continue;
+        connectedCount++;
+        if (port < 2) {
+            NSString* vendor = ctrl.vendorName ?: @"gamepad";
+            [topo appendFormat:@" p%u=\"%@\"", port + 1u, vendor];
+        }
+        if (![_savedHandlers objectForKey:ctrl]) {
+            id prev = gp.valueChangedHandler ? (id)[gp.valueChangedHandler copy] : [NSNull null];
+            [_savedHandlers setObject:prev forKey:ctrl];
+        }
         gp.valueChangedHandler = ^(GCExtendedGamepad* g, GCControllerElement*) {
             __typeof__(self) s = weakSelf;
             if (!s || s->_closing) return;
@@ -1079,9 +1186,11 @@ static const int kBeetleMetalStateSlots = 5;
             s->_menuChordHeld = menuChord;
 
             if (menuEdge) {
-                s->_padButtons = 0;
-                s->_padLx = s->_padLy = s->_padRx = s->_padRy = 0.0f;
-                [s pushInput];
+                for (uint32_t p = 0; p < 8; ++p) {
+                    s->_padButtons[p] = 0;
+                    s->_padLx[p] = s->_padLy[p] = s->_padRx[p] = s->_padRy[p] = 0.0f;
+                    [s pushInputForPort:p];
+                }
                 dispatch_async(dispatch_get_main_queue(), ^{
                     if (s->_menuOpen) {
                         [s closeQuickMenuAndResume];
@@ -1093,6 +1202,7 @@ static const int kBeetleMetalStateSlots = 5;
             }
 
             if (s->_menuOpen) {
+                if (port != 0) return;
                 const BOOL up = g.dpad.up.pressed || g.leftThumbstick.yAxis.value > 0.65f;
                 const BOOL down = g.dpad.down.pressed || g.leftThumbstick.yAxis.value < -0.65f;
                 const BOOL confirm = g.buttonA.pressed;
@@ -1140,30 +1250,52 @@ static const int kBeetleMetalStateSlots = 5;
             if (g.dpad.right.pressed)     m |= NEO_PS1_BTN_RIGHT;
             if (g.leftShoulder.pressed)   m |= NEO_PS1_BTN_L1;
             if (g.rightShoulder.pressed)  m |= NEO_PS1_BTN_R1;
-            if (g.leftTrigger.value > 0.3f)  m |= NEO_PS1_BTN_L2;
-            if (g.rightTrigger.value > 0.3f) m |= NEO_PS1_BTN_R2;
+            if (g.leftTrigger.value > 0.25f)  m |= NEO_PS1_BTN_L2;
+            if (g.rightTrigger.value > 0.25f) m |= NEO_PS1_BTN_R2;
             if (g.leftThumbstickButton.pressed)  m |= NEO_PS1_BTN_L3;
             if (g.rightThumbstickButton.pressed) m |= NEO_PS1_BTN_R3;
             if (g.buttonMenu.pressed)     m |= NEO_PS1_BTN_START;
             if (g.buttonOptions.pressed)  m |= NEO_PS1_BTN_SELECT;
-            s->_padButtons = m;
-            s->_padLx = g.leftThumbstick.xAxis.value;
-            s->_padLy = -g.leftThumbstick.yAxis.value;
-            s->_padRx = g.rightThumbstick.xAxis.value;
-            s->_padRy = -g.rightThumbstick.yAxis.value;
-            [s pushInput];
+
+            // Suppress stale button held across pause-menu exit until released cleanly
+            if (s->_ignoreButtonsUntilRelease[port]) {
+                if (m == 0) {
+                    s->_ignoreButtonsUntilRelease[port] = NO;
+                } else {
+                    m = 0;
+                }
+            }
+
+            s->_padButtons[port] = m;
+            s->_padLx[port] = g.leftThumbstick.xAxis.value;
+            s->_padLy[port] = -g.leftThumbstick.yAxis.value;
+            s->_padRx[port] = g.rightThumbstick.xAxis.value;
+            s->_padRy[port] = -g.rightThumbstick.yAxis.value;
+            [s pushInputForPort:port];
         };
     }
+
+    [self noteHostEventTag:"rb-input"
+                    detail:[NSString stringWithFormat:@"event=host_controllers count=%u%@", connectedCount, topo]];
 }
 
 - (void)pushInput {
-    if (!self.api || !self.instance) return;
-    const uint32_t mask = _touchButtons | _padButtons;
-    const float lx = (std::fabs(_padLx) > 0.05f) ? _padLx : _touchLx;
-    const float ly = (std::fabs(_padLy) > 0.05f) ? _padLy : _touchLy;
-    const float rx = (std::fabs(_padRx) > 0.05f) ? _padRx : _touchRx;
-    const float ry = (std::fabs(_padRy) > 0.05f) ? _padRy : _touchRy;
-    self.api->set_pad_state(self.instance, 0, mask, lx, ly, rx, ry);
+    [self pushInputForPort:0];
+}
+
+- (void)pushInputForPort:(uint32_t)port {
+    if (!self.api || !self.instance || port >= 8) return;
+    if (port == 0) {
+        const uint32_t mask = _touchButtons | _padButtons[0];
+        const float lx = (std::fabs(_padLx[0]) > 0.05f) ? _padLx[0] : _touchLx;
+        const float ly = (std::fabs(_padLy[0]) > 0.05f) ? _padLy[0] : _touchLy;
+        const float rx = (std::fabs(_padRx[0]) > 0.05f) ? _padRx[0] : _touchRx;
+        const float ry = (std::fabs(_padRy[0]) > 0.05f) ? _padRy[0] : _touchRy;
+        self.api->set_pad_state(self.instance, 0, mask, lx, ly, rx, ry);
+    } else {
+        self.api->set_pad_state(self.instance, port, _padButtons[port],
+                                _padLx[port], _padLy[port], _padRx[port], _padRy[port]);
+    }
 }
 
 - (void)refreshHud {
@@ -1180,6 +1312,123 @@ static const int kBeetleMetalStateSlots = 5;
         m.cpu_ms, m.gpu_ms, m.frametime_p95_ms,
         m.resident_memory_mb, therm,
         m.metalfx_spatial_active ? "MetalFX" : (m.hdr_active ? "HDR" : "Metal")];
+}
+
+static NSString* ControllerModeShortLabel(uint32_t mode) {
+    switch (mode) {
+        case NEO_PS1_CTRL_AUTO:              return @"Automatique";
+        case NEO_PS1_CTRL_DIGITAL:           return @"Numérique";
+        case NEO_PS1_CTRL_DUALSHOCK_DIGITAL: return @"DualShock (0x41)";
+        case NEO_PS1_CTRL_DUALSHOCK:         return @"DualShock analog.";
+        case NEO_PS1_CTRL_ANALOG:            return @"Analogique compat.";
+        case NEO_PS1_CTRL_NONE:              return @"Aucun";
+        default:                             return @"Automatique";
+    }
+}
+
+static NSString* ControllerModeFullLabel(uint32_t mode) {
+    switch (mode) {
+        case NEO_PS1_CTRL_AUTO:              return @"Automatique";
+        case NEO_PS1_CTRL_DIGITAL:           return @"Manette PlayStation numérique";
+        case NEO_PS1_CTRL_DUALSHOCK_DIGITAL: return @"DualShock avec démarrage numérique";
+        case NEO_PS1_CTRL_DUALSHOCK:         return @"DualShock analogique";
+        case NEO_PS1_CTRL_ANALOG:            return @"Contrôleur analogique compatible";
+        case NEO_PS1_CTRL_NONE:              return @"Aucun périphérique";
+        default:                             return @"Automatique";
+    }
+}
+
+static NSString* ControllerModeDetail(uint32_t mode) {
+    switch (mode) {
+        case NEO_PS1_CTRL_AUTO:              return @"Base PS1 + 0x41";
+        case NEO_PS1_CTRL_DIGITAL:           return @"SCPH-1080 (0x41)";
+        case NEO_PS1_CTRL_DUALSHOCK_DIGITAL: return @"0x41 → 0x73 auto";
+        case NEO_PS1_CTRL_DUALSHOCK:         return @"Analogique 0x73";
+        case NEO_PS1_CTRL_ANALOG:            return @"DualAnalog 0x73";
+        case NEO_PS1_CTRL_NONE:              return @"Débranché";
+        default:                             return nil;
+    }
+}
+
+static NSString* LeftStickDpadLabel(uint8_t mode) {
+    switch (mode) {
+        case 1:  return @"Toujours";
+        case 2:  return @"Désactivé";
+        default: return @"Auto (jeux numériques)";
+    }
+}
+
+- (NSString*)portStatusSummary:(uint32_t)port {
+    const uint32_t mode = (port == 0) ? self.port1ControllerMode : self.port2ControllerMode;
+    NSString* base = ControllerModeShortLabel(mode);
+    NeoBeetleMetalPortInfo pi{};
+    if ([self queryPortInfo:port outInfo:&pi] && pi.last_reply_id != 0) {
+        return [NSString stringWithFormat:@"%@ (0x%02X) ›", base, (unsigned)pi.last_reply_id];
+    }
+    return [base stringByAppendingString:@" ›"];
+}
+
+- (void)applyPort:(uint32_t)port controllerMode:(uint32_t)mode persist:(BOOL)persist {
+    if (port == 0) self.port1ControllerMode = mode;
+    else if (port == 1) self.port2ControllerMode = mode;
+    if (self.api && self.instance) {
+        self.api->set_controller_type(self.instance, port, mode);
+    }
+    if (persist && self.onControllerConfigChanged) {
+        self.onControllerConfigChanged(@{
+            @"event" : @"controllerConfigChanged",
+            @"gameKey" : self.gameKey ?: @"",
+            @"port" : @(port),
+            @"mode" : @(mode),
+            @"port1ControllerMode" : @(self.port1ControllerMode),
+            @"port2ControllerMode" : @(self.port2ControllerMode),
+        });
+    }
+}
+
+- (void)pushControllerModePageForPort:(uint32_t)port {
+    if (!_menuNav) return;
+    __weak __typeof__(self) weakSelf = self;
+    static const uint32_t kCtrlModes[] = {
+        NEO_PS1_CTRL_AUTO,
+        NEO_PS1_CTRL_DIGITAL,
+        NEO_PS1_CTRL_DUALSHOCK_DIGITAL,
+        NEO_PS1_CTRL_DUALSHOCK,
+        NEO_PS1_CTRL_ANALOG,
+        NEO_PS1_CTRL_NONE,
+    };
+    const uint32_t current = (port == 0) ? self.port1ControllerMode : self.port2ControllerMode;
+    NSMutableArray* rows = [NSMutableArray array];
+    for (size_t i = 0; i < sizeof(kCtrlModes) / sizeof(kCtrlModes[0]); ++i) {
+        const uint32_t mode = kCtrlModes[i];
+        RBBeetleMetalMenuRow* row = [RBBeetleMetalMenuRow rowWithTitle:ControllerModeFullLabel(mode)
+                                                                detail:ControllerModeDetail(mode)
+                                                           destructive:NO
+                                                               handler:^{
+            __typeof__(self) s = weakSelf;
+            if (!s) return;
+            [s applyPort:port controllerMode:mode persist:YES];
+            [s reloadMenuData];
+            [s->_menuNav popViewControllerAnimated:YES];
+            [s showToast:[NSString stringWithFormat:@"Port %u : %@", port + 1u, ControllerModeShortLabel(mode)]];
+        }];
+        row.checked = (mode == current);
+        [rows addObject:row];
+    }
+
+    NSString* header = [NSString stringWithFormat:@"Manette Port %u (enregistré pour ce jeu)", port + 1u];
+    NeoBeetleMetalPortInfo pi{};
+    if ([self queryPortInfo:port outInfo:&pi]) {
+        header = [NSString stringWithFormat:@"Port %u · actif : %s (0x%02X, %u lectures)",
+                  port + 1u, pi.effective_name, (unsigned)pi.last_reply_id, pi.sio_poll_count];
+    }
+
+    RBBeetleMetalMenuViewController* page = [[RBBeetleMetalMenuViewController alloc] init];
+    page.title = [NSString stringWithFormat:@"Manette Port %u", port + 1u];
+    page.sections = @[ @{ @"title" : header, @"rows" : rows } ];
+    page.onResume = ^{ [weakSelf closeQuickMenuAndResume]; };
+    page.onQuit = ^{ [weakSelf stopAndDismiss]; };
+    [_menuNav pushViewController:page animated:YES];
 }
 
 static NSString* AspectModeLabel(uint32_t m) {
@@ -1428,8 +1677,35 @@ static NSString* AspectModeLabel(uint32_t m) {
         [s closeQuickMenuAndResume];
     }]];
 
+    NSArray* ctrlRows = @[
+        [RBBeetleMetalMenuRow rowWithTitle:@"Manette Port 1"
+                                    detail:[self portStatusSummary:0]
+                               destructive:NO
+                                   handler:^{
+            [weakSelf pushControllerModePageForPort:0];
+        }],
+        [RBBeetleMetalMenuRow rowWithTitle:@"Manette Port 2"
+                                    detail:[self portStatusSummary:1]
+                               destructive:NO
+                                   handler:^{
+            [weakSelf pushControllerModePageForPort:1];
+        }],
+        [RBBeetleMetalMenuRow rowWithTitle:@"Stick gauche → Croix"
+                                    detail:LeftStickDpadLabel(g.left_stick_to_dpad)
+                               destructive:NO
+                                   handler:^{
+            __typeof__(self) s = weakSelf;
+            if (!s) return;
+            NeoBeetleMetalGraphicsConfig cfg = s.graphicsConfig;
+            cfg.left_stick_to_dpad = (uint8_t)((cfg.left_stick_to_dpad + 1u) % 3u);
+            [s applyLiveGraphicsConfig:cfg persist:YES resolutionExplicit:NO];
+            [s reloadMenuData];
+        }],
+    ];
+
     NSMutableArray* sections = [@[
         @{ @"title" : @"Session", @"rows" : sessionRows },
+        @{ @"title" : @"Manettes (ce jeu)", @"rows" : ctrlRows },
         @{ @"title" : @"Sauvegardes", @"rows" : stateRows },
         @{ @"title" : @"Rendu Metal 3.0", @"rows" : gfxRows },
         @{ @"title" : @"Système", @"rows" : sysRows },
@@ -1480,10 +1756,14 @@ static NSString* AspectModeLabel(uint32_t m) {
     _menuNavUpHeld = _menuNavDownHeld = _menuNavConfirmHeld = _menuNavBackHeld = NO;
     [_overlay releaseAllTouches];
     [_skinOverlay releaseAllInputs];
-    _padButtons = 0;
-    _padLx = _padLy = _padRx = _padRy = 0.0f;
+    _touchButtons = 0;
     _touchLx = _touchLy = _touchRx = _touchRy = 0.0f;
-    [self pushInput];
+    for (uint32_t p = 0; p < 8; ++p) {
+        _padButtons[p] = 0;
+        _padLx[p] = _padLy[p] = _padRx[p] = _padRy[p] = 0.0f;
+        [self pushInputForPort:p];
+    }
+    [self noteHostEventTag:"beetle-metal" detail:@"menu: opened"];
     [_achievements setPaused:YES];
     if (self.api && self.instance) self.api->set_paused(self.instance, 1);
 
@@ -1503,9 +1783,26 @@ static NSString* AspectModeLabel(uint32_t m) {
     [self presentViewController:nav animated:YES completion:nil];
 }
 
+- (void)armPostMenuReleaseGuard {
+    // Latch any currently held physical button (e.g. Circle/B used to close menu) until released
+    for (uint32_t p = 0; p < 8 && p < _assignedPads.count; ++p) {
+        id entry = _assignedPads[p];
+        if ([entry isKindOfClass:GCController.class]) {
+            GCExtendedGamepad* g = ((GCController*)entry).extendedGamepad;
+            if (g && (g.buttonA.pressed || g.buttonB.pressed || g.buttonX.pressed || g.buttonY.pressed ||
+                      g.buttonMenu.pressed || g.buttonOptions.pressed)) {
+                _ignoreButtonsUntilRelease[p] = YES;
+            }
+        }
+        _padButtons[p] = 0;
+        [self pushInputForPort:p];
+    }
+}
+
 - (void)closeQuickMenuAndResume {
     if (!_menuOpen) return;
     _menuOpen = NO;
+    [self armPostMenuReleaseGuard];
     UINavigationController* nav = _menuNav;
     _menuNav = nil;
     _menuVC = nil;
@@ -1513,6 +1810,7 @@ static NSString* AspectModeLabel(uint32_t m) {
     void (^resumeBlock)(void) = ^{
         __typeof__(self) s = weakSelf;
         if (s && !s->_closing && s.api && s.instance) {
+            [s noteHostEventTag:"beetle-metal" detail:@"menu: closed"];
             s.api->set_paused(s.instance, 0);
             [s->_achievements setPaused:NO];
         }
@@ -1526,9 +1824,11 @@ static NSString* AspectModeLabel(uint32_t m) {
 
 - (void)presentationControllerDidDismiss:(UIPresentationController*)presentationController {
     _menuOpen = NO;
+    [self armPostMenuReleaseGuard];
     _menuNav = nil;
     _menuVC = nil;
     if (!_closing && self.api && self.instance) {
+        [self noteHostEventTag:"beetle-metal" detail:@"menu: closed"];
         self.api->set_paused(self.instance, 0);
         [_achievements setPaused:NO];
     }
@@ -1741,7 +2041,17 @@ static NSString* AspectModeLabel(uint32_t m) {
         NSString* cacheDir   = args[@"cacheDir"] ?: @"";
         NSString* logPath    = args[@"logPath"] ?: @"";
         baseCfg.enable_jit = ([args[@"enableJit"] isKindOfClass:NSNumber.class] ? [args[@"enableJit"] boolValue] : YES) ? 1 : 0;
-        baseCfg.graphics   = ParseGraphicsConfig([args[@"graphics"] isKindOfClass:NSDictionary.class] ? args[@"graphics"] : args);
+        NSDictionary* gfxDict = [args[@"graphics"] isKindOfClass:NSDictionary.class] ? args[@"graphics"] : args;
+        baseCfg.graphics   = ParseGraphicsConfig(gfxDict);
+        auto parseCtrl = [&](NSString* key, uint32_t def) -> uint32_t {
+            id v = args[key] ?: gfxDict[key];
+            return [v isKindOfClass:NSNumber.class] ? [v unsignedIntValue] : def;
+        };
+        const uint32_t p1CtrlMode = parseCtrl(@"port1ControllerMode", NEO_PS1_CTRL_AUTO);
+        const uint32_t p2CtrlMode = parseCtrl(@"port2ControllerMode", NEO_PS1_CTRL_AUTO);
+        // Set initial per-port controller modes BEFORE load_game so Frame 0 uses the exact device!
+        gBmCoreAPI->set_controller_type(inst, 0, p1CtrlMode);
+        gBmCoreAPI->set_controller_type(inst, 1, p2CtrlMode);
 
         RBBeetleMetalSessionViewController* vc = [[RBBeetleMetalSessionViewController alloc] init];
         vc.modalPresentationStyle = UIModalPresentationFullScreen;
@@ -1757,9 +2067,15 @@ static NSString* AspectModeLabel(uint32_t m) {
         vc.raGameHash = raGameHash;
         vc.achievementConfiguration = raConfig;
         vc.graphicsConfig = baseCfg.graphics;
+        vc.port1ControllerMode = p1CtrlMode;
+        vc.port2ControllerMode = p2CtrlMode;
 
         __weak __typeof__(self) weakSelf = self;
         vc.onGraphicsConfigChanged = ^(NSDictionary<NSString*, id>* payload) {
+            __typeof__(self) s = weakSelf;
+            if (s && payload) [s emitEvent:payload];
+        };
+        vc.onControllerConfigChanged = ^(NSDictionary<NSString*, id>* payload) {
             __typeof__(self) s = weakSelf;
             if (s && payload) [s emitEvent:payload];
         };

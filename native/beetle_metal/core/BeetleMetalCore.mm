@@ -25,6 +25,7 @@
 #include <pthread.h>
 #include <pthread/qos.h>
 #include <string>
+#include <sys/time.h>
 #include <thread>
 #include <unordered_map>
 #include <vector>
@@ -40,6 +41,24 @@ extern "C" {
 int rewindbox_libretro_jit_install(const RewindBoxLibretroJitV1* jit);
 int beetle_metal_cpu_is_lightrec_executing(void);
 int beetle_metal_cpu_get_jit_status(void);
+void beetle_metal_cpu_take_phase_stats(
+    uint64_t* out_lightrec_ns, uint64_t* out_interp_ns,
+    uint32_t* out_lightrec_calls, uint32_t* out_interp_calls,
+    uint32_t* out_interp_fallbacks);
+void beetle_metal_cdc_take_phase_stats(uint64_t* out_cd_read_ns, uint32_t* out_cd_sectors);
+void beetle_metal_frontio_set_port_analog_mode(unsigned port, int mode);
+int  beetle_metal_frontio_is_port_digital(unsigned port);
+void beetle_metal_frontio_get_port_telemetry(
+    unsigned port, uint32_t* out_polls, uint32_t* out_errors,
+    uint8_t* out_reply_id, uint8_t* out_analog_active, uint8_t* out_config_mode);
+void beetle_metal_input_set_compat_override(unsigned port, int respect_db);
+void beetle_metal_input_get_port_state(
+    unsigned port, uint32_t* out_requested, uint32_t* out_effective,
+    uint32_t* out_compat_mask, uint8_t* out_respect_db);
+int  beetle_metal_get_disc_info(
+    char* serial_buf, size_t serial_cap,
+    char* title_buf, size_t title_cap,
+    uint32_t* out_compat_flags);
 }
 
 #ifndef NEO_BEETLE_METAL_SOURCE_REVISION
@@ -107,12 +126,18 @@ struct NeoBeetleMetalInstance {
     std::string statesDir;
     std::string cacheDir;
     std::string logPath;
+    std::string sessionId;
+    std::string discSerial;
+    std::string discTitle;
+    uint32_t discCompatFlags = 0;
     std::string saveRamPath;
     std::string rtcPath;
     std::vector<uint8_t> lastFlushedSram;
+    std::mutex logMutex;
     FILE* logFile = nullptr;
 
     NeoBeetleMetalGraphicsConfig graphics{};
+    std::atomic<uint8_t> leftStickToDpadMode{0}; // 0=Auto (digital), 1=Always, 2=Off
     std::mutex varMutex;
     std::unordered_map<std::string, std::string> optionStrings;
     std::atomic<bool> varsDirty{false};
@@ -133,7 +158,12 @@ struct NeoBeetleMetalInstance {
         std::atomic<int16_t> ly{0};
         std::atomic<int16_t> rx{0};
         std::atomic<int16_t> ry{0};
-        std::atomic<uint32_t> deviceType{NEO_PS1_CTRL_DUALSHOCK};
+        std::atomic<uint32_t> deviceType{NEO_PS1_CTRL_AUTO};
+        std::atomic<uint32_t> hostUpdates{0};
+        std::atomic<uint32_t> coreReads{0};
+        std::atomic<bool> firstHostPressLogged{false};
+        uint8_t lastLoggedReplyId = 0;
+        uint32_t lastLoggedPolls = 0;
     };
     PadState pads[8];
 
@@ -174,10 +204,65 @@ static void JitAdapterFlush(uint64_t rx, uint64_t bytes) {
     if (gHostJit.flush) gHostJit.flush(rx, bytes);
 }
 
+static void FormatUtcIso(char* buf, size_t cap) {
+    if (!buf || cap == 0) return;
+    struct timeval tv{};
+    gettimeofday(&tv, nullptr);
+    struct tm tmUtc{};
+    gmtime_r(&tv.tv_sec, &tmUtc);
+    std::snprintf(buf, cap, "%04d-%02d-%02dT%02d:%02d:%02d.%03dZ",
+                  tmUtc.tm_year + 1900, tmUtc.tm_mon + 1, tmUtc.tm_mday,
+                  tmUtc.tm_hour, tmUtc.tm_min, tmUtc.tm_sec,
+                  int(tv.tv_usec / 1000));
+}
+
+static void WriteSessionLogLine(NeoBeetleMetalInstance* inst, const char* fmt, ...) {
+    if (!inst || !fmt) return;
+    std::lock_guard<std::mutex> lk(inst->logMutex);
+    if (!inst->logFile) return;
+    char isoBuf[40];
+    FormatUtcIso(isoBuf, sizeof(isoBuf));
+    std::fprintf(inst->logFile, "%s [session=%s] ",
+                 isoBuf, inst->sessionId.empty() ? "bm0" : inst->sessionId.c_str());
+    va_list args;
+    va_start(args, fmt);
+    std::vfprintf(inst->logFile, fmt, args);
+    va_end(args);
+    std::fputc('\n', inst->logFile);
+    std::fflush(inst->logFile);
+}
+
+static const char* RequestedCtrlTag(uint32_t mode) {
+    switch (mode) {
+        case NEO_PS1_CTRL_NONE:              return "none";
+        case NEO_PS1_CTRL_DIGITAL:           return "digital";
+        case NEO_PS1_CTRL_DUALSHOCK:         return "ds_analog";
+        case NEO_PS1_CTRL_ANALOG:            return "analog";
+        case NEO_PS1_CTRL_NEGCON:            return "negcon";
+        case NEO_PS1_CTRL_AUTO:              return "auto";
+        case NEO_PS1_CTRL_DUALSHOCK_DIGITAL: return "ds_digital";
+        case NEO_PS1_CTRL_ANALOG_JOYSTICK:   return "analogjoy";
+        default:                             return "auto";
+    }
+}
+
+static const char* EffectiveRetroDeviceTag(uint32_t dev) {
+    if (dev == RETRO_DEVICE_NONE) return "none";
+    if (dev == RETRO_DEVICE_JOYPAD || dev == RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_JOYPAD, 0)) return "gamepad";
+    if (dev == RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_ANALOG, 0)) return "dualanalog";
+    if (dev == RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_ANALOG, 1)) return "dualshock";
+    if (dev == RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_ANALOG, 2)) return "analogjoy";
+    if (dev == RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_ANALOG, 3)) return "negcon";
+    if (dev == RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_ANALOG, 4)) return "negconrumble";
+    return "other";
+}
+
 static void PopulateOptionsFromConfig(NeoBeetleMetalInstance* inst) {
     std::lock_guard<std::mutex> lock(inst->varMutex);
     const auto& g = inst->graphics;
     auto& m = inst->optionStrings;
+
+    inst->leftStickToDpadMode.store(g.left_stick_to_dpad, std::memory_order_relaxed);
 
     const bool useMetal = (g.renderer_mode == NEO_PS1_RENDERER_METAL);
     m["beetle_psx_hw_renderer"] = useMetal ? "hardware_metal" : "software";
@@ -205,12 +290,19 @@ static void PopulateOptionsFromConfig(NeoBeetleMetalInstance* inst) {
     else if (g.dither_mode == NEO_PS1_DITHER_OFF) m["beetle_psx_hw_dither_mode"] = "disabled";
     else m["beetle_psx_hw_dither_mode"] = "1x(native)";
 
-    // PGXP
+    // PGXP & native compatibility database
     if (g.pgxp_mode == NEO_PS1_PGXP_MEMORY_CPU) m["beetle_psx_hw_pgxp_mode"] = "memory + CPU";
     else if (g.pgxp_mode == NEO_PS1_PGXP_MEMORY) m["beetle_psx_hw_pgxp_mode"] = "memory only";
     else m["beetle_psx_hw_pgxp_mode"] = "disabled";
     m["beetle_psx_hw_pgxp_vertex"] = g.pgxp_vertex_cache ? "enabled" : "disabled";
     m["beetle_psx_hw_pgxp_texture"] = g.pgxp_perspective_tex ? "enabled" : "disabled";
+    m["beetle_psx_hw_pgxp_nclip"] = "disabled";
+    m["beetle_psx_hw_compatibility_settings"] = "enabled";
+
+    // Controller compatibility: match real Sony SCPH-1200 DualShock (digital 0x41 startup,
+    // automatic switch to 0x73 via 0x43/0x44 config commands); per-port manual modes override cleanly.
+    m["beetle_psx_hw_analog_toggle"] = "enabled";
+    m["beetle_psx_hw_analog_calibration"] = "disabled";
 
     // Widescreen, overscan, MDEC, overclock, BIOS, memcards, multitap
     m["beetle_psx_hw_widescreen_hack"] = g.widescreen_hack ? "enabled" : "disabled";
@@ -245,11 +337,16 @@ static void PopulateOptionsFromConfig(NeoBeetleMetalInstance* inst) {
 
 // Internal Beetle callbacks
 static void CoreLogPrintf(enum retro_log_level level, const char* fmt, ...) {
-    if (!gActive || !gActive->logFile || !fmt) return;
+    if (!gActive || !fmt) return;
     if (level < RETRO_LOG_INFO) return;
+    std::lock_guard<std::mutex> lk(gActive->logMutex);
+    if (!gActive->logFile) return;
+    char isoBuf[40];
+    FormatUtcIso(isoBuf, sizeof(isoBuf));
     va_list args;
     va_start(args, fmt);
-    std::fprintf(gActive->logFile, "[beetle] ");
+    std::fprintf(gActive->logFile, "%s [session=%s] [beetle] ",
+                 isoBuf, gActive->sessionId.empty() ? "bm0" : gActive->sessionId.c_str());
     std::vfprintf(gActive->logFile, fmt, args);
     std::fflush(gActive->logFile);
     va_end(args);
@@ -377,11 +474,26 @@ static void CoreInputPollCallback(void) {}
 
 static int16_t CoreInputStateCallback(unsigned port, unsigned device, unsigned index, unsigned id) {
     if (!gActive || port >= 8) return 0;
-    const auto& p = gActive->pads[port];
-    const uint32_t b = p.buttons.load(std::memory_order_relaxed);
+    auto& p = gActive->pads[port];
+    uint32_t b = p.buttons.load(std::memory_order_relaxed);
+    const int16_t lx = p.lx.load(std::memory_order_relaxed);
+    const int16_t ly = p.ly.load(std::memory_order_relaxed);
+
+    // Left-stick -> D-pad mapping for digital-only games (0=Auto when port is in 0x41 digital mode,
+    // 1=Always, 2=Off). Disengages automatically once a DualShock game switches the pad to 0x73 analog!
+    const uint8_t lsMode = gActive->leftStickToDpadMode.load(std::memory_order_relaxed);
+    if (lsMode == 1u || (lsMode == 0u && beetle_metal_frontio_is_port_digital(port) != 0)) {
+        static constexpr int16_t kStickThresh = 13107; // ~40% deflection
+        if (lx < -kStickThresh && !(b & NEO_PS1_BTN_RIGHT)) b |= NEO_PS1_BTN_LEFT;
+        else if (lx > kStickThresh && !(b & NEO_PS1_BTN_LEFT)) b |= NEO_PS1_BTN_RIGHT;
+        if (ly < -kStickThresh && !(b & NEO_PS1_BTN_DOWN)) b |= NEO_PS1_BTN_UP;
+        else if (ly > kStickThresh && !(b & NEO_PS1_BTN_UP)) b |= NEO_PS1_BTN_DOWN;
+    }
+
+    auto bit = [&](uint32_t mask) -> uint16_t { return (b & mask) ? 1u : 0u; };
 
     if (device == RETRO_DEVICE_JOYPAD) {
-        auto bit = [&](uint32_t mask) -> uint16_t { return (b & mask) ? 1u : 0u; };
+        p.coreReads.fetch_add(1u, std::memory_order_relaxed);
         if (id == RETRO_DEVICE_ID_JOYPAD_MASK) {
             uint16_t mask = 0;
             if (bit(NEO_PS1_BTN_CROSS))    mask |= (1u << RETRO_DEVICE_ID_JOYPAD_B);
@@ -423,25 +535,152 @@ static int16_t CoreInputStateCallback(unsigned port, unsigned device, unsigned i
         }
     } else if (device == RETRO_DEVICE_ANALOG) {
         if (index == RETRO_DEVICE_INDEX_ANALOG_LEFT) {
-            return (id == RETRO_DEVICE_ID_ANALOG_X) ? p.lx.load(std::memory_order_relaxed)
-                                                    : p.ly.load(std::memory_order_relaxed);
+            return (id == RETRO_DEVICE_ID_ANALOG_X) ? lx : ly;
         } else if (index == RETRO_DEVICE_INDEX_ANALOG_RIGHT) {
             return (id == RETRO_DEVICE_ID_ANALOG_X) ? p.rx.load(std::memory_order_relaxed)
                                                     : p.ry.load(std::memory_order_relaxed);
+        } else if (index == RETRO_DEVICE_INDEX_ANALOG_BUTTON) {
+            // neGcon analog button queries (input.c get_analog_button)
+            switch (id) {
+                case RETRO_DEVICE_ID_JOYPAD_B:  return bit(NEO_PS1_BTN_CROSS)    ? 32767 : 0;
+                case RETRO_DEVICE_ID_JOYPAD_Y:  return bit(NEO_PS1_BTN_SQUARE)   ? 32767 : 0;
+                case RETRO_DEVICE_ID_JOYPAD_A:  return bit(NEO_PS1_BTN_CIRCLE)   ? 32767 : 0;
+                case RETRO_DEVICE_ID_JOYPAD_X:  return bit(NEO_PS1_BTN_TRIANGLE) ? 32767 : 0;
+                case RETRO_DEVICE_ID_JOYPAD_L:  return bit(NEO_PS1_BTN_L1)       ? 32767 : 0;
+                case RETRO_DEVICE_ID_JOYPAD_R:  return bit(NEO_PS1_BTN_R1)       ? 32767 : 0;
+                case RETRO_DEVICE_ID_JOYPAD_L2: return bit(NEO_PS1_BTN_L2)       ? 32767 : 0;
+                case RETRO_DEVICE_ID_JOYPAD_R2: return bit(NEO_PS1_BTN_R2)       ? 32767 : 0;
+                default: return 0;
+            }
         }
     }
     return 0;
 }
 
 static unsigned MapControllerDevice(uint32_t type) {
+    // Exact match to Beetle PSX input.h RETRO_DEVICE_PS_* subclasses!
     switch (type) {
-        case NEO_PS1_CTRL_NONE:      return RETRO_DEVICE_NONE;
-        case NEO_PS1_CTRL_DIGITAL:   return RETRO_DEVICE_JOYPAD;
-        case NEO_PS1_CTRL_DUALSHOCK: return RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_ANALOG, 1); // DualShock
-        case NEO_PS1_CTRL_ANALOG:    return RETRO_DEVICE_ANALOG;
-        case NEO_PS1_CTRL_NEGCON:    return RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_ANALOG, 2);
-        default:                     return RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_ANALOG, 1);
+        case NEO_PS1_CTRL_NONE:              return RETRO_DEVICE_NONE;
+        case NEO_PS1_CTRL_DIGITAL:           return RETRO_DEVICE_JOYPAD;
+        case NEO_PS1_CTRL_DUALSHOCK:         return RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_ANALOG, 1); // DualShock (0x73 boot)
+        case NEO_PS1_CTRL_ANALOG:            return RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_ANALOG, 0); // DualAnalog (0x73)
+        case NEO_PS1_CTRL_NEGCON:            return RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_ANALOG, 3); // neGcon (0x23)
+        case NEO_PS1_CTRL_AUTO:              return RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_ANALOG, 1); // Auto (DB + DS 0x41 boot)
+        case NEO_PS1_CTRL_DUALSHOCK_DIGITAL: return RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_ANALOG, 1); // DualShock (0x41 boot)
+        case NEO_PS1_CTRL_ANALOG_JOYSTICK:   return RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_ANALOG, 2); // Analog Joystick (0x53)
+        default:                             return RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_ANALOG, 1);
     }
+}
+
+static void FillPortInfo(NeoBeetleMetalInstance* inst, uint32_t port, NeoBeetleMetalPortInfo& out) {
+    std::memset(&out, 0, sizeof(out));
+    out.struct_size = sizeof(out);
+    out.port = port;
+    if (!inst || port >= 8) return;
+    out.requested_mode = inst->pads[port].deviceType.load(std::memory_order_relaxed);
+    out.host_input_updates = inst->pads[port].hostUpdates.load(std::memory_order_relaxed);
+    out.core_input_reads = inst->pads[port].coreReads.load(std::memory_order_relaxed);
+    uint32_t reqDev = 0, effDev = 0, compatMask = 0;
+    uint8_t respectDb = 1;
+    beetle_metal_input_get_port_state(port, &reqDev, &effDev, &compatMask, &respectDb);
+    out.effective_retro_device = effDev;
+    out.compat_db_mask = compatMask;
+    out.db_override_applied = (respectDb != 0 && compatMask != 0 && effDev != reqDev) ? 1 : 0;
+    beetle_metal_frontio_get_port_telemetry(
+        port, &out.sio_poll_count, &out.sio_unhandled_cmds,
+        &out.last_reply_id, &out.analog_active, &out.config_mode);
+    std::snprintf(out.effective_name, sizeof(out.effective_name), "%s", EffectiveRetroDeviceTag(effDev));
+}
+
+static void UpdateControllerTelemetrySummary(NeoBeetleMetalInstance* inst, bool logTransitions) {
+    if (!inst) return;
+    char p1Buf[64] = {0}, p2Buf[64] = {0};
+    uint32_t totalErr = 0;
+    for (uint32_t port = 0; port < 2; ++port) {
+        NeoBeetleMetalPortInfo pi{};
+        FillPortInfo(inst, port, pi);
+        totalErr += pi.sio_unhandled_cmds;
+        char* dst = (port == 0) ? p1Buf : p2Buf;
+        std::snprintf(dst, 64, "%s:%s:0x%02x",
+                      RequestedCtrlTag(pi.requested_mode),
+                      pi.effective_name,
+                      (unsigned)pi.last_reply_id);
+        if (logTransitions) {
+            auto& pad = inst->pads[port];
+            const bool replyChanged = (pi.last_reply_id != 0 && pi.last_reply_id != pad.lastLoggedReplyId);
+            const bool firstPoll = (pad.lastLoggedPolls == 0 && pi.sio_poll_count > 0);
+            if (replyChanged || firstPoll) {
+                pad.lastLoggedReplyId = pi.last_reply_id;
+                pad.lastLoggedPolls = pi.sio_poll_count;
+                WriteSessionLogLine(
+                    inst,
+                    "[rb-input] event=%s port=%u req=%s eff=%s reply_id=0x%02x analog=%u cfg=%u "
+                    "db_mask=0x%x host_upd=%u core_rd=%u sio_polls=%u sio_err=%u",
+                    replyChanged ? "sio_reply_change" : "sio_first_poll",
+                    port + 1u,
+                    RequestedCtrlTag(pi.requested_mode),
+                    pi.effective_name,
+                    (unsigned)pi.last_reply_id,
+                    (unsigned)pi.analog_active,
+                    (unsigned)pi.config_mode,
+                    pi.compat_db_mask,
+                    pi.host_input_updates,
+                    pi.core_input_reads,
+                    pi.sio_poll_count,
+                    pi.sio_unhandled_cmds);
+            }
+        }
+    }
+    rhi_metal_host_set_controller_summary(p1Buf, p2Buf, totalErr);
+}
+
+static void ApplyPortControllerTypeLocked(NeoBeetleMetalInstance* inst, uint32_t port,
+                                          uint32_t mode, bool logEvent) {
+    if (!inst || port >= 8) return;
+    const int respectDb = (mode == NEO_PS1_CTRL_AUTO) ? 1 : 0;
+    int analogStartupMode = -1;
+    if (mode == NEO_PS1_CTRL_AUTO || mode == NEO_PS1_CTRL_DUALSHOCK_DIGITAL) {
+        analogStartupMode = 0; // Digital 0x41 boot; game may switch to 0x73 via 0x43/0x44
+    } else if (mode == NEO_PS1_CTRL_DUALSHOCK) {
+        analogStartupMode = 1; // Forced analog 0x73 boot
+    }
+    beetle_metal_input_set_compat_override(port, respectDb);
+    beetle_metal_frontio_set_port_analog_mode(port, analogStartupMode);
+    retro_set_controller_port_device(port, MapControllerDevice(mode));
+    inst->pads[port].lastLoggedReplyId = 0;
+    inst->pads[port].lastLoggedPolls = 0;
+    if (logEvent) {
+        NeoBeetleMetalPortInfo pi{};
+        FillPortInfo(inst, port, pi);
+        WriteSessionLogLine(
+            inst,
+            "[rb-input] event=port_configured port=%u req=%s eff=%s analog_boot=%d "
+            "db_mask=0x%x db_override=%u",
+            port + 1u,
+            RequestedCtrlTag(mode),
+            pi.effective_name,
+            analogStartupMode,
+            pi.compat_db_mask,
+            (unsigned)pi.db_override_applied);
+    }
+    UpdateControllerTelemetrySummary(inst, false);
+}
+
+static void RefreshDiscInfoAndSessionMetaLocked(NeoBeetleMetalInstance* inst) {
+    if (!inst) return;
+    char serialBuf[32] = {0};
+    char titleBuf[160] = {0};
+    uint32_t compatFlags = 0;
+    beetle_metal_get_disc_info(serialBuf, sizeof(serialBuf), titleBuf, sizeof(titleBuf), &compatFlags);
+    inst->discSerial = serialBuf[0] ? serialBuf : "unknown";
+    inst->discTitle = titleBuf;
+    inst->discCompatFlags = compatFlags;
+    rhi_metal_host_set_session_info(
+        inst->sessionId.c_str(),
+        "1.0-metal",
+        inst->discSerial.c_str(),
+        inst->discTitle.c_str(),
+        inst->discCompatFlags);
 }
 
 static std::string ExtractFileStem(const std::string& path) {
@@ -673,6 +912,7 @@ static void EmulationLoop(NeoBeetleMetalInstance* inst) {
         bool coreRan = false;
         int realJitStatus = 0;
         bool realJitExecuting = false;
+        RhiMetalHostPhaseStats phaseStats{};
         {
             std::lock_guard<std::mutex> coreLock(inst->coreMutex);
             if (!inst->stopRequested.load(std::memory_order_acquire) && inst->gameLoaded) {
@@ -683,6 +923,21 @@ static void EmulationLoop(NeoBeetleMetalInstance* inst) {
                 coreFrameCount++;
                 realJitStatus = beetle_metal_cpu_get_jit_status();
                 realJitExecuting = (beetle_metal_cpu_is_lightrec_executing() != 0);
+                uint64_t lrNs = 0, interpNs = 0, cdNs = 0;
+                uint32_t lrCalls = 0, interpCalls = 0, interpFb = 0, cdSectors = 0;
+                beetle_metal_cpu_take_phase_stats(&lrNs, &interpNs, &lrCalls, &interpCalls, &interpFb);
+                beetle_metal_cdc_take_phase_stats(&cdNs, &cdSectors);
+                phaseStats.lightrec_ms = double(lrNs) * 1e-6;
+                phaseStats.interp_ms = double(interpNs) * 1e-6;
+                phaseStats.cd_read_ms = double(cdNs) * 1e-6;
+                phaseStats.lightrec_calls = lrCalls;
+                phaseStats.interp_calls = interpCalls;
+                phaseStats.interp_fallbacks = interpFb;
+                phaseStats.cd_sectors = cdSectors;
+                phaseStats.jit_status = realJitStatus;
+                if ((coreFrameCount % 15u) == 1u) {
+                    UpdateControllerTelemetrySummary(inst, true);
+                }
                 // Periodic dirty-only SRAM flush (~6s) protects PS1 memory cards against force-kill
                 if ((coreFrameCount % 300u) == 0u) {
                     FlushRetroMemoryFilesLocked(inst, true);
@@ -693,18 +948,19 @@ static void EmulationLoop(NeoBeetleMetalInstance* inst) {
         const double cpuMs = std::chrono::duration<double, std::milli>(frameEnd - frameStart).count();
 
         if (coreRan) {
+            rhi_metal_host_record_frame_phases(&phaseStats);
             inst->jitStatus.store(realJitStatus, std::memory_order_release);
             inst->jitActive.store(realJitExecuting, std::memory_order_release);
-            if (realJitStatus != lastLoggedJitStatus && inst->logFile) {
+            if (realJitStatus != lastLoggedJitStatus) {
                 const char* modeStr = (realJitStatus == 2)
                     ? "lightrec_arm64"
                     : (realJitStatus == 1 ? "lightrec_warmup_interp" : "interpreter");
-                std::fprintf(inst->logFile,
-                    "[rb-jit] engine=BeetleMetalCore frame=%llu cpu_mode=%s requested=%d installed=%d\n",
+                WriteSessionLogLine(
+                    inst,
+                    "[rb-jit] engine=BeetleMetalCore frame=%llu cpu_mode=%s requested=%d installed=%d",
                     (unsigned long long)coreFrameCount, modeStr,
                     inst->jitRequested ? 1 : 0,
                     gJitInstalled.load(std::memory_order_acquire) ? 1 : 0);
-                std::fflush(inst->logFile);
                 lastLoggedJitStatus = realJitStatus;
             }
         }
@@ -870,14 +1126,35 @@ static int ApiLoadGame(NeoBeetleMetalInstance* inst, const NeoBeetleMetalLaunchC
     inst->logPath   = cfg->log_path ? cfg->log_path : "";
     inst->graphics  = cfg->graphics;
     inst->jitRequested = (cfg->enable_jit != 0);
+    {
+        struct timeval tv{};
+        gettimeofday(&tv, nullptr);
+        char sid[32];
+        std::snprintf(sid, sizeof(sid), "bm%llx", (unsigned long long)(uint64_t(tv.tv_sec) * 1000ull + uint64_t(tv.tv_usec / 1000)));
+        inst->sessionId = sid;
+    }
+    for (int p = 0; p < 8; ++p) {
+        inst->pads[p].buttons.store(0, std::memory_order_relaxed);
+        inst->pads[p].lx.store(0, std::memory_order_relaxed);
+        inst->pads[p].ly.store(0, std::memory_order_relaxed);
+        inst->pads[p].rx.store(0, std::memory_order_relaxed);
+        inst->pads[p].ry.store(0, std::memory_order_relaxed);
+        inst->pads[p].hostUpdates.store(0, std::memory_order_relaxed);
+        inst->pads[p].coreReads.store(0, std::memory_order_relaxed);
+        inst->pads[p].firstHostPressLogged.store(false, std::memory_order_relaxed);
+        inst->pads[p].lastLoggedReplyId = 0;
+        inst->pads[p].lastLoggedPolls = 0;
+    }
 
     if (!inst->logPath.empty()) {
+        std::lock_guard<std::mutex> lk(inst->logMutex);
         inst->logFile = std::fopen(inst->logPath.c_str(), "a");
     }
 
     rhi_metal_host_set_cache_dir(inst->cacheDir.c_str());
     rhi_metal_host_set_content_paths(inst->savesDir.c_str(), inst->romPath.c_str());
     rhi_metal_host_set_log_path(inst->logPath.c_str());
+    rhi_metal_host_set_session_info(inst->sessionId.c_str(), "1.0-metal", "unknown", "", 0);
     rhi_metal_host_apply_config(&inst->graphics);
 
     gActive = inst;
@@ -929,21 +1206,26 @@ static int ApiLoadGame(NeoBeetleMetalInstance* inst, const NeoBeetleMetalLaunchC
         }
     }
 
-    if (inst->logFile) {
-        std::fprintf(inst->logFile,
-            "[beetle-metal] core_open engine=BeetleMetalCore backend=%s scale=%.2fx "
-            "jit_requested=%d jit_installed=%d target_fps=%.3f\n",
-            (inst->graphics.renderer_mode == NEO_PS1_RENDERER_METAL) ? "metal" : "software",
-            double(inst->graphics.resolution_scale_x100) / 100.0,
-            inst->jitRequested ? 1 : 0,
-            gJitInstalled.load(std::memory_order_acquire) ? 1 : 0,
-            inst->targetFps.load(std::memory_order_acquire));
-        std::fflush(inst->logFile);
-    }
+    RefreshDiscInfoAndSessionMetaLocked(inst);
 
-    // Configure default controller ports (DualShock on P1/P2)
-    retro_set_controller_port_device(0, MapControllerDevice(inst->pads[0].deviceType.load()));
-    retro_set_controller_port_device(1, MapControllerDevice(inst->pads[1].deviceType.load()));
+    // Configure controller ports with per-port compatibility + digital-start DualShock support
+    ApplyPortControllerTypeLocked(inst, 0, inst->pads[0].deviceType.load(std::memory_order_relaxed), true);
+    ApplyPortControllerTypeLocked(inst, 1, inst->pads[1].deviceType.load(std::memory_order_relaxed), true);
+
+    WriteSessionLogLine(
+        inst,
+        "[beetle-metal] startup confirmed engine=BeetleMetalCore core_ver=1.0-metal backend=%s "
+        "serial=%s title=\"%s\" compat=0x%x scale=%.2fx jit_requested=%d jit_installed=%d "
+        "target_fps=%.3f ls_dpad=%u",
+        (inst->graphics.renderer_mode == NEO_PS1_RENDERER_METAL) ? "metal" : "software",
+        inst->discSerial.c_str(),
+        inst->discTitle.c_str(),
+        inst->discCompatFlags,
+        double(inst->graphics.resolution_scale_x100) / 100.0,
+        inst->jitRequested ? 1 : 0,
+        gJitInstalled.load(std::memory_order_acquire) ? 1 : 0,
+        inst->targetFps.load(std::memory_order_acquire),
+        (unsigned)inst->graphics.left_stick_to_dpad);
 
     inst->audioSink.Start(av.timing.sample_rate > 8000.0 ? av.timing.sample_rate : 44100.0);
     inst->gameLoaded = true;
@@ -984,9 +1266,12 @@ static void ApiUnloadGame(NeoBeetleMetalInstance* inst) {
     inst->saveRamPath.clear();
     inst->rtcPath.clear();
     inst->lastFlushedSram.clear();
-    if (inst->logFile) {
-        std::fclose(inst->logFile);
-        inst->logFile = nullptr;
+    {
+        std::lock_guard<std::mutex> lk(inst->logMutex);
+        if (inst->logFile) {
+            std::fclose(inst->logFile);
+            inst->logFile = nullptr;
+        }
     }
     inst->hasDisk = false;
     inst->hasDiskExt = false;
@@ -1031,7 +1316,7 @@ static void ApiSetControllerType(NeoBeetleMetalInstance* inst, uint32_t port, ui
     inst->pads[port].deviceType.store(controller_type, std::memory_order_relaxed);
     if (inst->gameLoaded) {
         std::lock_guard<std::mutex> lock(inst->coreMutex);
-        retro_set_controller_port_device(port, MapControllerDevice(controller_type));
+        ApplyPortControllerTypeLocked(inst, port, controller_type, true);
     }
 }
 
@@ -1047,6 +1332,13 @@ static void ApiSetPadState(NeoBeetleMetalInstance* inst, uint32_t port, uint32_t
     p.ly.store(toS16(ly), std::memory_order_relaxed);
     p.rx.store(toS16(rx), std::memory_order_relaxed);
     p.ry.store(toS16(ry), std::memory_order_relaxed);
+    const uint32_t upd = p.hostUpdates.fetch_add(1u, std::memory_order_relaxed) + 1u;
+    if (buttons != 0u && !p.firstHostPressLogged.exchange(true, std::memory_order_acq_rel)) {
+        WriteSessionLogLine(
+            inst,
+            "[rb-input] event=host_first_press port=%u buttons=0x%x host_upd=%u core_rd=%u",
+            port + 1u, buttons, upd, p.coreReads.load(std::memory_order_relaxed));
+    }
 }
 
 static void ApiSetRumbleCallback(NeoBeetleMetalInstance* inst, NeoBeetleMetalRumbleFn fn, void* user_data) {
@@ -1141,19 +1433,26 @@ static uint32_t ApiDiscGetIndex(NeoBeetleMetalInstance* inst) {
 static int ApiDiscSetIndex(NeoBeetleMetalInstance* inst, uint32_t index) {
     if (!inst || !inst->gameLoaded) return -1;
     std::lock_guard<std::mutex> lock(inst->coreMutex);
+    bool ok = false;
     if (inst->hasDiskExt && inst->diskExtCb.set_eject_state && inst->diskExtCb.set_image_index) {
         inst->diskExtCb.set_eject_state(true);
-        bool ok = inst->diskExtCb.set_image_index(index);
+        ok = inst->diskExtCb.set_image_index(index);
         inst->diskExtCb.set_eject_state(false);
-        return ok ? 0 : -1;
-    }
-    if (inst->hasDisk && inst->diskCb.set_eject_state && inst->diskCb.set_image_index) {
+    } else if (inst->hasDisk && inst->diskCb.set_eject_state && inst->diskCb.set_image_index) {
         inst->diskCb.set_eject_state(true);
-        bool ok = inst->diskCb.set_image_index(index);
+        ok = inst->diskCb.set_image_index(index);
         inst->diskCb.set_eject_state(false);
-        return ok ? 0 : -1;
+    } else {
+        return -1;
     }
-    return -1;
+    if (ok) {
+        RefreshDiscInfoAndSessionMetaLocked(inst);
+        ApplyPortControllerTypeLocked(inst, 0, inst->pads[0].deviceType.load(std::memory_order_relaxed), false);
+        ApplyPortControllerTypeLocked(inst, 1, inst->pads[1].deviceType.load(std::memory_order_relaxed), false);
+        WriteSessionLogLine(inst, "[beetle-metal] disc_switched index=%u serial=%s",
+                            index, inst->discSerial.c_str());
+    }
+    return ok ? 0 : -1;
 }
 
 static int ApiDiscGetLabel(NeoBeetleMetalInstance* inst, uint32_t index, char* buf, size_t cap) {
@@ -1199,6 +1498,36 @@ static void ApiNotifyMemoryPressure(NeoBeetleMetalInstance*, uint32_t level) {
     rhi_metal_host_notify_memory_pressure(level);
 }
 
+static int ApiGetPortInfo(NeoBeetleMetalInstance* inst, uint32_t port, NeoBeetleMetalPortInfo* out_info) {
+    if (!inst || !out_info || port >= 8) return -1;
+    FillPortInfo(inst, port, *out_info);
+    return 0;
+}
+
+static int ApiGetDiscInfo(NeoBeetleMetalInstance* inst, char* serial_buf, size_t serial_cap,
+                          char* title_buf, size_t title_cap, uint32_t* out_compat_flags) {
+    if (!inst) return -1;
+    if (serial_buf && serial_cap > 0) {
+        std::snprintf(serial_buf, serial_cap, "%s", inst->discSerial.c_str());
+    }
+    if (title_buf && title_cap > 0) {
+        std::snprintf(title_buf, title_cap, "%s", inst->discTitle.c_str());
+    }
+    if (out_compat_flags) {
+        *out_compat_flags = inst->discCompatFlags;
+    }
+    return (!inst->discSerial.empty() && inst->discSerial != "unknown") ? 1 : 0;
+}
+
+static void ApiNoteHostEvent(NeoBeetleMetalInstance* inst, const char* tag, const char* detail) {
+    if (!inst || !tag || !tag[0]) return;
+    if (detail && detail[0]) {
+        WriteSessionLogLine(inst, "[%s] %s", tag, detail);
+    } else {
+        WriteSessionLogLine(inst, "[%s]", tag);
+    }
+}
+
 static const NeoBeetleMetalAPI gCoreAPI = {
     NEO_BEETLE_METAL_ABI_VERSION,
     sizeof(NeoBeetleMetalAPI),
@@ -1242,6 +1571,9 @@ static const NeoBeetleMetalAPI gCoreAPI = {
     &ApiFreeBuffer,
     &ApiGetMetrics,
     &ApiNotifyMemoryPressure,
+    &ApiGetPortInfo,
+    &ApiGetDiscInfo,
+    &ApiNoteHostEvent,
 };
 
 } // namespace

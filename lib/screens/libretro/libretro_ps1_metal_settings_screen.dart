@@ -24,6 +24,7 @@ class _LibretroPs1MetalSettingsScreenState
     extends State<LibretroPs1MetalSettingsScreen> {
   BeetleMetalSettings _s = BeetleMetalSettings.defaults;
   BeetleMetalAvailability _avail = BeetleMetalAvailability.unavailable;
+  Map<String, Map<String, int>> _gameCtrlOverrides = const <String, Map<String, int>>{};
   Map<String, dynamic> _studioScan = const <String, dynamic>{};
   String? _selectedModelPath;
   String _upscaleBackend = 'metalfx';
@@ -51,7 +52,9 @@ class _LibretroPs1MetalSettingsScreenState
           _batchProgress = total > 0 ? done / total : 0.0;
           _studioStatus = '$done / $total (${event['currentFile'] ?? ''})';
         });
-      } else if (event['event'] == 'graphicsConfigChanged' || event['event'] == 'sessionEnded') {
+      } else if (event['event'] == 'graphicsConfigChanged' ||
+          event['event'] == 'controllerConfigChanged' ||
+          event['event'] == 'sessionEnded') {
         unawaited(_load());
       }
     });
@@ -66,6 +69,7 @@ class _LibretroPs1MetalSettingsScreenState
   Future<void> _load() async {
     final s = await BeetleMetalInternalService.loadSettings();
     final a = await BeetleMetalInternalService.availability();
+    final ctrlOverrides = await BeetleMetalInternalService.loadAllGameControllerOverrides();
     final saves = await LibretroInternalService.savesDirectory();
     final models = await BeetleMetalInternalService.modelsDirectory();
     final scan = await BeetleMetalInternalBridge.upscaleStudioScan(
@@ -76,6 +80,7 @@ class _LibretroPs1MetalSettingsScreenState
     setState(() {
       _s = s;
       _avail = a;
+      _gameCtrlOverrides = ctrlOverrides;
       _studioScan = scan;
       _batchRunning = scan['batchRunning'] == true;
     });
@@ -206,6 +211,20 @@ class _LibretroPs1MetalSettingsScreenState
       3: _tr('Élevé', 'High'),
       4: 'Ultra',
     };
+    final controllerModes = <int, String>{
+      Ps1ControllerMode.auto: _tr('Automatique', 'Automatic'),
+      Ps1ControllerMode.digital: _tr('Manette PlayStation numérique', 'PlayStation Digital Controller'),
+      Ps1ControllerMode.dualShockDigital: _tr('DualShock avec démarrage numérique', 'DualShock (Digital Startup)'),
+      Ps1ControllerMode.dualShockAnalog: _tr('DualShock analogique', 'DualShock Analog'),
+      Ps1ControllerMode.analogCompat: _tr('Contrôleur analogique compatible', 'Compatible Analog Controller'),
+      Ps1ControllerMode.none: _tr('Aucun périphérique', 'No Peripheral'),
+    };
+    final leftStickDpadModes = <int, String>{
+      0: _tr('Auto (jeux numériques uniquement)', 'Auto (Digital Games Only)'),
+      1: _tr('Toujours', 'Always'),
+      2: _tr('Désactivé', 'Off'),
+    };
+    String ctrlLabel(int mode) => controllerModes[mode] ?? controllerModes[Ps1ControllerMode.auto]!;
     final dumpFolders = (_studioScan['dumpFolders'] as List?) ?? const <dynamic>[];
     final models = (_studioScan['models'] as List?) ?? const <dynamic>[];
 
@@ -237,7 +256,74 @@ class _LibretroPs1MetalSettingsScreenState
             ],
           ),
 
-          // 2. Internal Resolution & PS1 Accuracy
+          // 2. PlayStation Controllers & Compatibility (Per-Port & Per-Game)
+          _sectionCard(
+            theme,
+            _tr('Manettes & Compatibilité PlayStation', 'PlayStation Controllers & Compatibility'),
+            [
+              Text(
+                _tr(
+                  'Le mode Automatique utilise la base native PS1 et démarre la DualShock en numérique (0x41) pour les anciens jeux (Tekken 1/2, Crash 1…), tout en basculant automatiquement en analogique (0x73) pour les jeux DualShock (Gran Turismo, Spyro…). Chaque jeu peut aussi être configuré séparément depuis le menu pause.',
+                  'Automatic mode uses the native PS1 database and boots DualShock in digital mode (0x41) for early games (Tekken 1/2, Crash 1…), while switching to analog (0x73) automatically for DualShock games (Gran Turismo, Spyro…). Each game can also be overridden from the in-game pause menu.',
+                ),
+                style: theme.textTheme.bodySmall,
+              ),
+              const SizedBox(height: 10),
+              DropdownButtonFormField<int>(
+                key: ValueKey('p1_${_s.port1ControllerMode}'),
+                initialValue: controllerModes.containsKey(_s.port1ControllerMode)
+                    ? _s.port1ControllerMode
+                    : Ps1ControllerMode.auto,
+                decoration: InputDecoration(labelText: _tr('Port 1 (par défaut)', 'Port 1 (Default)')),
+                items: [for (final e in controllerModes.entries) DropdownMenuItem(value: e.key, child: Text(e.value))],
+                onChanged: (v) { if (v != null) _update(_s.copyWith(port1ControllerMode: v)); },
+              ),
+              const SizedBox(height: 8),
+              DropdownButtonFormField<int>(
+                key: ValueKey('p2_${_s.port2ControllerMode}'),
+                initialValue: controllerModes.containsKey(_s.port2ControllerMode)
+                    ? _s.port2ControllerMode
+                    : Ps1ControllerMode.auto,
+                decoration: InputDecoration(labelText: _tr('Port 2 (par défaut)', 'Port 2 (Default)')),
+                items: [for (final e in controllerModes.entries) DropdownMenuItem(value: e.key, child: Text(e.value))],
+                onChanged: (v) { if (v != null) _update(_s.copyWith(port2ControllerMode: v)); },
+              ),
+              const SizedBox(height: 8),
+              DropdownButtonFormField<int>(
+                key: ValueKey('lsd_${_s.leftStickToDpad}'),
+                initialValue: leftStickDpadModes.containsKey(_s.leftStickToDpad) ? _s.leftStickToDpad : 0,
+                decoration: InputDecoration(labelText: _tr('Stick gauche → Croix directionnelle', 'Left Stick → D-Pad')),
+                items: [for (final e in leftStickDpadModes.entries) DropdownMenuItem(value: e.key, child: Text(e.value))],
+                onChanged: (v) { if (v != null) _update(_s.copyWith(leftStickToDpad: v)); },
+              ),
+              if (_gameCtrlOverrides.isNotEmpty) ...[
+                const Divider(),
+                Text(
+                  _tr('Profils manettes par jeu', 'Per-Game Controller Overrides'),
+                  style: theme.textTheme.labelLarge,
+                ),
+                for (final entry in _gameCtrlOverrides.entries)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(entry.key.replaceFirst(RegExp(r'^ps1/'), '')),
+                    subtitle: Text(
+                      'P1: ${ctrlLabel(entry.value['p1'] ?? _s.port1ControllerMode)} · '
+                      'P2: ${ctrlLabel(entry.value['p2'] ?? _s.port2ControllerMode)}',
+                    ),
+                    trailing: IconButton(
+                      tooltip: _tr('Réinitialiser ce jeu', 'Reset Game Override'),
+                      icon: const Icon(Icons.restore),
+                      onPressed: () async {
+                        await BeetleMetalInternalService.clearGameControllerOverride(entry.key);
+                        await _load();
+                      },
+                    ),
+                  ),
+              ],
+            ],
+          ),
+
+          // 3. Internal Resolution & PS1 Accuracy
           _sectionCard(
             theme,
             _tr('Rendu Metal 3.0 & Précision PS1', 'Metal 3.0 Rendering & PS1 Accuracy'),
