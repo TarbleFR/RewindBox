@@ -1,0 +1,207 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -167,15 +167,14 @@
+ // Explicit bridge settings still win. The generic profile keeps engine defaults.
+ typedef struct {
+     const char *title;
+-    const char *name;
+     int kart, emblem, link30, lookNext;
+ } RBTitlePolicy;
+ static const RBTitlePolicy rb_title_policies[] = {
+-    {NULL,                 "default",          0,0,0,0},
+-    {"0400C3F00006E000",   "mario-kart-world", 1,0,1,1},
+-    {"04007EF01F8AE000",   "fire-emblem",      0,1,1,0},
+-    {"0400486024DEC000",   "zelda-oot-remake", 0,0,0,0},
+-    {"040041E0212AE000",   "fast-fusion",      0,0,0,0}
++    {NULL,               0,0,0,0}, // Default
++    {"0400C3F00006E000", 1,0,1,1}, // Mario Kart World
++    {"04007EF01F8AE000", 0,1,1,0}, // Fire Emblem
++    {"0400486024DEC000", 0,0,0,0}, // Zelda, game settings only
++    {"040041E0212AE000", 0,0,0,0}  // Fast Fusion, vertex prefix selected by bridge
+ };
+ static _Atomic unsigned rb_title_slot;
+ static const RBTitlePolicy *rb_title_policy(void) {
+@@ -383,9 +382,9 @@
+ static uint64_t rb_profile_app_pool(void) { return s2a_app_pool ? s2a_app_pool() : 0; }
+ static NSString *rb_profile_gpu_name(void) { return g_dev.name ?: @""; }
+ #include "rb_direct_autoprofile.inc"
++static _Atomic int rb_profile_switch;
+ static int rb_direct_profile_on(void) {
+-    static _Atomic int flag;
+-    return (nvn_rb_thermal_scope() || rb_direct_apple()) && rb_pacing_setting(&flag, "S2A_RB_AUTO_PROFILE");
++    return (nvn_rb_thermal_scope() || rb_direct_apple()) && rb_pacing_setting(&rb_profile_switch, "S2A_RB_AUTO_PROFILE");
+ }
+ void nvn_rb_link_wake_stats(uint64_t out[3]) {
+     pthread_mutex_lock(&g_link_mu); memcpy(out, g_rb_wake_counts, sizeof g_rb_wake_counts); pthread_mutex_unlock(&g_link_mu);
+@@ -12841,7 +12840,8 @@
+ static NSMutableArray<WarmItem *> *g_warm_items;
+ static os_unfair_lock g_warm_lock = OS_UNFAIR_LOCK_INIT;
+ static _Atomic int g_warm_ready;
+-static _Atomic int g_warm_started;
++static _Atomic int g_warm_started, g_rb_warm_resume;
++static int rb_pack_changed;
+ static uint64_t g_warm_t0;
+ static _Atomic int g_warm_running;   // Background warm-up has not finished yet (the loading screen on entering a run waits a little longer based on this, see mtl_warm_wait)
+ static _Atomic uint64_t g_warm_shaders, g_warm_rps, g_warm_cps, g_warm_skip_fz, g_warm_skip_stale;   // atomic: the prepare step's workers count them at once
+@@ -12906,10 +12906,11 @@
+     pthread_mutex_lock(&g_quar_mu); quar_load(); if (g_quar_new.count <= QUAR_MAX) [g_quar_new addObject:quar_name(vs, fs)]; pthread_mutex_unlock(&g_quar_mu);
+ }
+ static void quar_io_note(uint64_t t, uint64_t w, uint64_t p); static int quar_disk_io(uint64_t *r, uint64_t *w, uint64_t *p);
++static uint64_t rb_quar_sample;
+ static NSArray<NSString *> *quar_take(void) {   // submit thread, at commit: this commit's suspects
+     if (!quar_on()) return nil;
+-    static uint64_t last; uint64_t t = now_ns(), r, w, p;   // 写盘 / 缺页基准：每秒最多取一次（proc_pid_rusage 一次系统调用）
+-    int io = t - last >= 1000000000ull && !quar_disk_io(&r, &w, &p); if (io) last = t;
++    uint64_t t = now_ns(), r, w, p;   // 写盘 / 缺页基准：每秒最多取一次（proc_pid_rusage 一次系统调用）
++    int io = t - rb_quar_sample >= 1000000000ull && !quar_disk_io(&r, &w, &p); if (io) rb_quar_sample = t;
+     pthread_mutex_lock(&g_quar_mu); quar_load(); if (io) quar_io_note(t, w, p); NSArray *a = g_quar_new.count ? [g_quar_new copy] : nil; [g_quar_new removeAllObjects]; pthread_mutex_unlock(&g_quar_mu);
+     return a;
+ }
+@@ -13070,6 +13071,13 @@
+             for (NSString *old in [txt componentsSeparatedByString:@"\n"]) if (old.length && ![old hasPrefix:@"#"]) [seen addObject:old]; }
+         g_pso_user_seen = seen; }
+ }
++// Synchronous readers (including the existing mesh check) join the
++// manifest load before iterating the set.
++static inline __attribute__((unused)) void pso_user_seen_load(void) {
++    pthread_mutex_lock(&g_pso_user_mu);
++    pso_user_seen_locked();
++    pthread_mutex_unlock(&g_pso_user_mu);
++}
+ static void rb_pso_user_flush(void) {
+     if (!atomic_load_explicit(&g_pso_user_dirty, memory_order_acquire)) return;
+     pthread_mutex_lock(&g_pso_user_mu);
+@@ -13238,9 +13246,9 @@
+ #define RB_PAR_STARTUP_ORDER(keys,n) rb_startup_order(keys,n)
+ static void rb_archive_seed_recipes(NSMutableOrderedSet *keys);
+ #define RB_PAR_SEED_RECIPES(keys) rb_archive_seed_recipes(keys)
++static _Atomic int rb_preopen_switch;
+ static int rb_archive_preopen_on(void) {
+-    static _Atomic int flag;
+-    return nvn_rb_thermal_scope() && rb_pacing_setting(&flag, "S2A_RB_ARCHIVE_PREOPEN");
++    return nvn_rb_thermal_scope() && rb_pacing_setting(&rb_preopen_switch, "S2A_RB_ARCHIVE_PREOPEN");
+ }
+ #define RB_PAR_PREOPEN() rb_archive_preopen_on()
+ #define RB_PAR_STORAGE_SCOPE() (RB_PAR_PREOPEN() || RB_PAR_SCOPED())
+@@ -13461,6 +13469,10 @@
+     NSString *np = shmap_path();
+     if (g_shmap_path && [np isEqualToString:g_shmap_path]) return 0;
+     NSString *old = g_shmap_path;
++    // The same game's park may use the short restart path. A changed
++    // package must honor its own preparation settings in either boot order.
++    rb_pack_changed = 1;
++    atomic_store(&g_rb_warm_resume, 0);
+     if (old) rb_drop_title_shaders();
+     lp_pack_get();   // 同理：让库容器的 once 先走过（旧目录），下面按新目录重开
+     if (g_libpack.idx) munmap((void *)g_libpack.idx, g_libpack.idx_len);
+@@ -18330,6 +18342,15 @@
+ // Only from the loader between drained generations. Leave disk caches and
+ // content-addressed Metal libraries intact, including same-game resumes.
+ static void rb_drop_title_shaders(void) {
++    // Fault suspects and the disk-I/O attribution window belong to the
++    // old package. The next lookup reads the destination's quarantine.
++    pthread_mutex_lock(&g_quar_mu);
++    g_quar = nil;
++    g_quar_new = nil;
++    g_quar_n = 0;
++    g_qio_n = 0;
++    rb_quar_sample = 0;
++    pthread_mutex_unlock(&g_quar_mu);
+     rb_pack_libraries = nil;
+     pthread_mutex_lock(&g_shmap_rt_mu);
+     g_shmap_rt = nil;
+@@ -19877,7 +19898,7 @@
+         }
+     }
+ }
+-static int g_rb_warm_retired; static _Atomic int g_rb_warm_resume;
++static int g_rb_warm_retired;
+ #include "rb_stage_disk.inc"
+ static void rb_append_disk_shaders(NSMutableArray<WarmTask *> *tasks, long *lines) {
+     const char *frontDisk = getenv("S2A_RB_STAGE_DISK_FRONT");
+@@ -24121,26 +24142,26 @@
+ // When submit is already synchronously compiling a cold shader stage of the active
+ // draw (e.g. VS), overlap at most 1 sibling stage of that exact same draw (e.g. FS)
+ // on g_shurg (submit + 1 = 2 P-cores), with zero speculative Step B lookahead.
++static _Atomic int rb_sibling_switch = -1;
+ static int rb_cold_sibling_on(void) {
+-    static _Atomic int flag = -1;
+-    int v = atomic_load_explicit(&flag, memory_order_relaxed);
++    int v = atomic_load_explicit(&rb_sibling_switch, memory_order_relaxed);
+     if (v < 0) {
+         const char *e = getenv("S2A_RB_COLD_SIBLING");
+         v = (e && !strcmp(e, "0")) ? 0 : 1;
+-        atomic_store_explicit(&flag, v, memory_order_relaxed);
++        atomic_store_explicit(&rb_sibling_switch, v, memory_order_relaxed);
+     }
+     return v;
+ }
+ // RewindBox (patch 0392 / 0397): opt-in OFF by default (S2A_RB_COLD_BURST=1).
+ // Segments 15-17 (A18 Pro) proved that launching concurrent burst compiles inside
+ // prog_get inflated submit_shared_wait stalls (44 s -> 103.7 s) and saturated P-cores.
++static _Atomic int rb_burst_switch = -1;
+ static int rb_cold_burst_on(void) {
+-    static _Atomic int flag = -1;
+-    int v = atomic_load_explicit(&flag, memory_order_relaxed);
++    int v = atomic_load_explicit(&rb_burst_switch, memory_order_relaxed);
+     if (v < 0) {
+         const char *e = getenv("S2A_RB_COLD_BURST");
+         v = (e && !strcmp(e, "1")) ? 1 : 0;
+-        atomic_store_explicit(&flag, v, memory_order_relaxed);
++        atomic_store_explicit(&rb_burst_switch, v, memory_order_relaxed);
+     }
+     return v;
+ }
+@@ -29088,13 +29109,14 @@
+     }
+ }
+ static void rb_pso_retirement_end(void) {
++    // Variant keys contain session-local shader pointers, even if the
++    // optional PSO budget is disabled. Release before dropping shader owners.
++    nvn_hm_clear(&g_cps_se,hm_rel);
+     if (!rb_pso_cap_on()) return;
+     os_unfair_lock_lock(&rb_retired_lock);
+     rb_retired=nil; atomic_store(&rb_retired_count,0);
+     os_unfair_lock_unlock(&rb_retired_lock);
+     memset(rb_scan_cursor,0,sizeof rb_scan_cursor); rb_next_scan=rb_next_report=rb_drop_total=0;
+-    // Variant keys contain session-local shader pointers.
+-    nvn_hm_clear(&g_cps_se,hm_rel);
+ }
+ static void warm_claim(void) {
+     if (!atomic_load_explicit(&g_warm_ready, memory_order_acquire)) return;
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -437,6 +437,7 @@
+     sp_session_end();   // RewindBox (patch 0028, check C6): the placement heaps and the tile lists, once every texture of the session has gone (above; nvn_sparse_tiles.inc)
+     [g_deferred removeAllObjects]; res_commit_(1);
+     g_rb_prep_hot_tasks = nil; g_rb_prep_cold_paths = nil; g_rb_prep_seen = nil; g_rb_prep_ref = nil;
++    rb_pack_changed = 0;
+     g_rb_warm_retired = (g_warm_started || g_rb_warm_resume) && g_shmap != nil;
+     g_rb_warm_resume = 0;   // RewindBox (patch 0072): the removals too, whatever their age
+     return 0;
+@@ -467,9 +468,13 @@
+     for (unsigned i=0; i<RB_KART_OPTIONS; i++) atomic_store(&rb_kart_settings[i],0);
+     atomic_store_explicit(&rb_pso_session_mode, 0, memory_order_relaxed);
+     atomic_store_explicit(&g_rb_shader_stats_option, 0, memory_order_relaxed);
++    atomic_store(&rb_profile_switch,0);
++    atomic_store(&rb_preopen_switch,0);
++    atomic_store(&rb_sibling_switch,-1);
++    atomic_store(&rb_burst_switch,-1);
+     if (g_rb_warm_retired) {
+         g_rb_warm_retired = 0;
+-        g_rb_warm_resume = 1;
++        atomic_store(&g_rb_warm_resume, !rb_pack_changed);
+         g_warm_started = 0;
+         atomic_store(&g_warm_done, 0); atomic_store(&g_wp_total, 0);
+         atomic_store(&g_wp_phase, WARM_NONE); atomic_store(&g_wp_why, WARM_WHY_NONE);
+@@ -511,8 +516,6 @@
+     atomic_store_explicit(&g_rb_fi_req, requested < 0 ? -1 : requested > 0, memory_order_release);
+     atomic_store_explicit(&g_fi_live, requested != 0, memory_order_release);
+     { int st = atomic_load_explicit(&g_fi_state, memory_order_acquire); if (st >= 0) atomic_store_explicit(&g_fi_state, -1, memory_order_release); }
+-    MLOG("[rb-profile] policy=%s parked_fi=%d parked_rate=%d",
+-         rb_title_policy()->name, requested, atomic_load(&rb_parked_rate));
+     rb_fg_host_session();   // RewindBox (patch 0675/0856): switches read again, nothing pairs with the session before
+     const char *e = getenv("DM_PRESENT_LINK"); g_dm_present_link = e ? atoi(e) : 1;
+     if (g_dm_present_link < 0 || g_dm_present_link > 2) g_dm_present_link = 1;
