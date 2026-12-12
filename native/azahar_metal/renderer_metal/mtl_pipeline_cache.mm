@@ -92,11 +92,92 @@ void CanonicalizePipelineState(StaticPipelineInfo& st) noexcept {
 }
 
 constexpr u32 kManifestMagic = 0x504D4252u; // "RBMP"
-constexpr u32 kManifestVersion = 4u;
+constexpr u32 kManifestVersion = 5u;
 constexpr u32 kMaxManifestVs = 4096u;
 constexpr u32 kMaxManifestFs = 8192u;
 constexpr u32 kMaxManifestPso = 16384u;
 constexpr u32 kMaxManifestMslBytes = 512u * 1024u;
+
+// Runtime-compiled MSL 3.0 trivial vertex shader so pipelines pairing guest_trivial_vs_main with
+// runtime-generated guest_fs_main can serialize cleanly into MTLBinaryArchive on iOS (mixing an
+// offline default.metallib vertex stage with a runtime source fragment stage triggers iOS Metal
+// binary archive error "missing 'vertex' stage in pipeline").
+constexpr const char* kTrivialVertexShaderMSL = R"MSL(
+#include <metal_stdlib>
+using namespace metal;
+
+struct MetalVSUniformData {
+    uint32_t enable_clip1;
+    uint32_t flip_viewport;
+    float depth_scale;
+    float depth_offset;
+    float4 clip_coef;
+    uint32_t depth_map;
+    uint32_t pad0;
+    uint32_t pad1;
+    uint32_t pad2;
+};
+
+struct GuestTrivialVertexIn {
+    float4 position [[attribute(0)]];
+    float4 color [[attribute(1)]];
+    float2 texcoord0 [[attribute(2)]];
+    float2 texcoord1 [[attribute(3)]];
+    float2 texcoord2 [[attribute(4)]];
+    float texcoord0_w [[attribute(5)]];
+    float4 normquat [[attribute(6)]];
+    float3 view [[attribute(7)]];
+};
+
+struct GuestStageOut {
+    float4 position [[position]];
+    float clip_distance [[clip_distance]][3];
+    float4 primary_color [[user(locn0)]];
+    float2 texcoord0 [[user(locn1)]];
+    float2 texcoord1 [[user(locn2)]];
+    float2 texcoord2 [[user(locn3)]];
+    float texcoord0_w [[user(locn4)]];
+    float4 normquat [[user(locn5)]];
+    float3 view [[user(locn6)]];
+};
+
+static inline float4 SanitizePicaVertex(float4 vtx_pos) {
+    float ndc_z = vtx_pos.z / vtx_pos.w;
+    if (ndc_z > 0.0f && ndc_z < 0.000001f) {
+        vtx_pos.z = 0.0f;
+    }
+    if (ndc_z < -1.0f && ndc_z > -1.00001f) {
+        vtx_pos.z = -vtx_pos.w;
+    }
+    return vtx_pos;
+}
+
+vertex GuestStageOut guest_trivial_vs_main(
+    GuestTrivialVertexIn in [[stage_in]],
+    constant MetalVSUniformData& vs_data [[buffer(1)]]) {
+    GuestStageOut out;
+    out.primary_color = in.color;
+    out.texcoord0 = in.texcoord0;
+    out.texcoord1 = in.texcoord1;
+    out.texcoord2 = in.texcoord2;
+    out.texcoord0_w = in.texcoord0_w;
+    out.normquat = in.normquat;
+    out.view = in.view;
+
+    float4 vtx_pos = SanitizePicaVertex(in.position);
+    float out_y = vs_data.flip_viewport ? vtx_pos.y : -vtx_pos.y;
+    float out_z = vs_data.depth_map
+                      ? (vtx_pos.z * vs_data.depth_scale + vtx_pos.w * vs_data.depth_offset)
+                      : -vtx_pos.z;
+    out.position = float4(vtx_pos.x, out_y, out_z, vtx_pos.w);
+    float4 clip_pos = vs_data.flip_viewport ? float4(vtx_pos.x, -vtx_pos.y, vtx_pos.z, vtx_pos.w)
+                                            : vtx_pos;
+    out.clip_distance[0] = -vtx_pos.z;
+    out.clip_distance[1] = vs_data.enable_clip1 ? dot(vs_data.clip_coef, clip_pos) : 0.0f;
+    out.clip_distance[2] = vs_data.depth_map ? (vtx_pos.z + vtx_pos.w) : 1.0f;
+    return out;
+}
+)MSL";
 
 template <typename T>
 void WritePod(std::ofstream& out, const T& value) {
@@ -276,9 +357,39 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
     profile.is_vulkan = false;
 
     @autoreleasepool {
+        if (id<MTLDevice> dev = instance.GetDevice()) {
+            MTLCompileOptions* opts = [[MTLCompileOptions alloc] init];
+            opts.languageVersion = MTLLanguageVersion3_0;
+            opts.fastMathEnabled = YES;
+            NSString* src = [NSString stringWithUTF8String:kTrivialVertexShaderMSL];
+            NSError* err = nil;
+            @try {
+                id<MTLLibrary> trivial_lib = [dev newLibraryWithSource:src options:opts error:&err];
+                if (trivial_lib) {
+                    trivial_vs_fn = [trivial_lib newFunctionWithName:@"guest_trivial_vs_main"];
+                    trivial_vs_archivable = (trivial_vs_fn != nil);
+                }
+            } @catch (NSException* ex) {
+                trivial_vs_fn = nil;
+                trivial_vs_archivable = false;
+                instance.EmitDiagnostic(
+                    "rb-metal",
+                    std::string("metal_nsexception op=compile_trivial_vs name=") +
+                        (ex.name ? ex.name.UTF8String : "unknown") + " reason=" +
+                        (ex.reason ? ex.reason.UTF8String : "unknown"));
+            }
+            if (!trivial_vs_fn && err) {
+                LOG_WARNING(Render, "Metal: runtime trivial VS compile failed, falling back: {}",
+                            err.localizedDescription ? err.localizedDescription.UTF8String
+                                                     : "unknown");
+            }
+        }
         id<MTLLibrary> lib = instance.GetDefaultLibrary();
         if (lib) {
-            trivial_vs_fn = [lib newFunctionWithName:@"guest_trivial_vs_main"];
+            if (!trivial_vs_fn) {
+                trivial_vs_fn = [lib newFunctionWithName:@"guest_trivial_vs_main"];
+                trivial_vs_archivable = false;
+            }
             fallback_fs_fn = [lib newFunctionWithName:@"guest_fs_fallback_main"];
             fallback_fs_notex_fn = [lib newFunctionWithName:@"guest_fs_fallback_notex_main"];
         }
@@ -309,7 +420,7 @@ std::string PipelineCache::GetArchivePath() const {
         return {};
     }
     const NSOperatingSystemVersion os_ver = [[NSProcessInfo processInfo] operatingSystemVersion];
-    return fmt::format("{}/{:016X}_{}_ios{}_{}_msl3_v4.metallibarchive", cache_dir, program_id,
+    return fmt::format("{}/{:016X}_{}_ios{}_{}_msl3_v5.metallibarchive", cache_dir, program_id,
                        instance.GetGPUFamilyName(), static_cast<long>(os_ver.majorVersion),
                        static_cast<long>(os_ver.minorVersion));
 }
@@ -348,8 +459,10 @@ void PipelineCache::OpenBinaryArchive() {
     const std::string path = GetArchivePath();
     if (path.empty()) return;
 
-    stop_prewarm.store(false, std::memory_order_release);
+    stop_prewarm.store(true, std::memory_order_release);
+    workers.WaitForRequests();
     archive_worker.WaitForRequests();
+    stop_prewarm.store(false, std::memory_order_release);
     std::unique_lock lk{archive_mutex};
     @autoreleasepool {
         id<MTLDevice> dev = instance.GetDevice();
@@ -1450,7 +1563,10 @@ MTLRenderPipelineDescriptor* PipelineCache::MakeRenderPipelineDescriptor(
 id<MTLRenderPipelineState> PipelineCache::TryLookupBinaryArchive(
     const StaticPipelineInfo& st, id<MTLFunction> vs_fn, id<MTLFunction> fs_fn,
     MTLPixelFormat color_fmt, MTLPixelFormat depth_fmt, MTLPixelFormat stencil_fmt) {
-    if (!vs_fn || !fs_fn || st.is_shadow_rendering) return nil;
+    if (!vs_fn || !fs_fn || st.is_shadow_rendering ||
+        (st.is_trivial_vs && !trivial_vs_archivable)) {
+        return nil;
+    }
     @autoreleasepool {
         // Non-blocking shared try_lock: AzaharMetal.Emu must NEVER stall behind archive_worker
         // while it adds new PSOs or serializes MTLBinaryArchive to disk during a cold burst!
@@ -1494,9 +1610,10 @@ id<MTLRenderPipelineState> PipelineCache::BuildRenderPipelineSync(const StaticPi
                                                                   bool is_async) {
     if (!vs_fn || !fs_fn) return nil;
 
-    // Attachmentless shadow pipelines can poison MTLBinaryArchive serialization on some iOS
-    // drivers; keep them in memory only.
-    const bool use_archive = add_to_archive && !st.is_shadow_rendering;
+    // Attachmentless shadow pipelines and pipelines referencing offline default.metallib stages
+    // can poison MTLBinaryArchive serialization on iOS drivers; keep them in memory only.
+    const bool use_archive =
+        add_to_archive && !st.is_shadow_rendering && (!st.is_trivial_vs || trivial_vs_archivable);
 
     @autoreleasepool {
         id<MTLDevice> dev = instance.GetDevice();
@@ -1567,8 +1684,10 @@ id<MTLRenderPipelineState> PipelineCache::BuildRenderPipelineSync(const StaticPi
 
         if (use_archive && instance.SupportsBinaryArchives()) {
             // Offload addRenderPipelineFunctionsWithDescriptor: to the background serial archive
-            // writer so synchronous PSO builds never stall twice compiling the same pipeline!
-            archive_worker.QueueWork([this, desc, local_archive]() {
+            // writer with a decoupled descriptor copy so synchronous PSO builds never stall twice!
+            MTLRenderPipelineDescriptor* archive_desc = [desc copy];
+            archive_desc.binaryArchives = nil;
+            archive_worker.QueueWork([this, archive_desc, local_archive]() {
                 EnsureWorkerUtilityQoS();
                 @autoreleasepool {
                     std::unique_lock lk{archive_mutex};
@@ -1577,8 +1696,9 @@ id<MTLRenderPipelineState> PipelineCache::BuildRenderPipelineSync(const StaticPi
                     if (target_archive && binary_archive == target_archive) {
                         NSError* archErr = nil;
                         @try {
-                            if ([binary_archive addRenderPipelineFunctionsWithDescriptor:desc
-                                                                                   error:&archErr]) {
+                            if ([binary_archive
+                                    addRenderPipelineFunctionsWithDescriptor:archive_desc
+                                                                       error:&archErr]) {
                                 archive_dirty.store(true, std::memory_order_release);
                                 archive_dirty_count.fetch_add(1, std::memory_order_relaxed);
                             }
@@ -1633,12 +1753,11 @@ id<MTLRenderPipelineState> PipelineCache::GetOrCreateFallbackPipeline(
         return nil;
     }
 
-    // Fast zero-compile lookup in MTLBinaryArchive first; never stall AzaharMetal.Emu compiling a
-    // disposable fallback PSO synchronously during async_shaders cold bursts!
-    id<MTLRenderPipelineState> pso =
-        TryLookupBinaryArchive(fb_st, vs_fn, fb_fs, color_fmt, depth_fmt, stencil_fmt);
-    if (!pso && allow_sync_compile) {
-        pso = BuildRenderPipelineSync(fb_st, vs_fn, fb_fs, color_fmt, depth_fmt, stencil_fmt, true,
+    // Keep disposable fallback PSOs (backed by offline default.metallib fragment shaders) in memory
+    // only so they never enter or poison MTLBinaryArchive serialization on iOS.
+    id<MTLRenderPipelineState> pso = nil;
+    if (allow_sync_compile) {
+        pso = BuildRenderPipelineSync(fb_st, vs_fn, fb_fs, color_fmt, depth_fmt, stencil_fmt, false,
                                       false);
     }
     if (pso) {

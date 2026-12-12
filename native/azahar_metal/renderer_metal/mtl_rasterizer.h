@@ -82,7 +82,7 @@ private:
     void UploadUniforms(bool accelerate_draw);
     bool Draw(bool accelerate, bool is_indexed);
     bool SetupVertexArray();
-    void SetupFixedAttribs();
+    u32 SetupFixedAttribs(u8* fixed_ptr, u32 fixed_offset);
     bool SetupVertexShader();
     void MakeSoftwareVertexLayout();
     void BindDrawResources(bool accelerate_draw);

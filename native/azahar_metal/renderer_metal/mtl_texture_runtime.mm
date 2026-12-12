@@ -382,6 +382,9 @@ void TextureRuntime::ReleaseRetired() {
 VideoCore::StagingData TextureRuntime::FindStaging(u32 size, bool upload) {
     auto& buf = upload ? upload_buffer : download_buffer;
     auto [ptr, offset, _] = buf.Map(size, 16);
+    if (!ptr) {
+        return VideoCore::StagingData{};
+    }
     return VideoCore::StagingData{
         .size = size,
         .offset = offset,
@@ -658,11 +661,8 @@ Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceParams& param
         usage |= MTLTextureUsagePixelFormatView;
     }
 
-    // Create base (1x) texture with Private storage
-    handles[Type::Base].Create(width, height, levels, texture_type, format, 1, usage,
-                               MTLStorageModePrivate);
-
-    // Create scaled texture with Private storage.
+    // Lazily allocate the 1x Base texture only when res_scale == 1 (or later on Upload/Download/
+    // BlitScale/ScaleUp(1)) so scaled x10 render targets do not waste unused 1x GPU memory.
     // Fidelity rule: persistent cache depth surfaces MUST use MTLStorageModePrivate because 3DS
     // titles resume depth passes (e.g. MK7 Pass 2), copy D24S8 probes, and reinterpret D24S8.
     // TBDR stencil bandwidth is instead saved losslessly via `stencil_virtual`.
@@ -670,9 +670,12 @@ Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceParams& param
         handles[Type::Scaled].Create(GetScaledWidth(), GetScaledHeight(), levels, texture_type,
                                      format, 1, usage, MTLStorageModePrivate);
         is_memoryless = false;
+        current = Type::Scaled;
+    } else {
+        handles[Type::Base].Create(width, height, levels, texture_type, format, 1, usage,
+                                   MTLStorageModePrivate);
+        current = Type::Base;
     }
-
-    current = (res_scale != 1) ? Type::Scaled : Type::Base;
 }
 
 Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceBase& surface,
@@ -863,8 +866,31 @@ bool Surface::EnsureShaderStorage(bool preserve_contents) {
     return true;
 }
 
+void Surface::EnsureBaseHandle() {
+    if (handles[Type::Base].Texture() != nil || pixel_format == PixelFormat::Invalid ||
+        !traits.transfer_support) {
+        return;
+    }
+    const MTLPixelFormat format = traits.native;
+    const bool is_depth = IsDepthFormat(format);
+    MTLTextureUsage usage = MTLTextureUsageShaderRead;
+    if (traits.attachment_support || !is_depth) {
+        usage |= MTLTextureUsageRenderTarget;
+    }
+    if (shader_storage && format == MTLPixelFormatRGBA8Unorm) {
+        usage |= MTLTextureUsagePixelFormatView | MTLTextureUsageShaderWrite;
+    } else if (HasStencilFormat(format) || texture_type == TextureType::CubeMap) {
+        usage |= MTLTextureUsagePixelFormatView;
+    }
+    handles[Type::Base].Create(width, height, levels, texture_type, format, 1, usage,
+                               MTLStorageModePrivate);
+}
+
 id<MTLTexture> Surface::SampleView(Type type) noexcept {
     EnsureMaterialized();
+    if (type == Type::Base) {
+        EnsureBaseHandle();
+    }
     return Texture(type);
 }
 
@@ -930,6 +956,7 @@ void Surface::BlitScale(const VideoCore::TextureBlit& blit, bool up_scale) {
     if (is_memoryless) {
         EnsureMaterialized();
     }
+    EnsureBaseHandle();
     Handle& src_handle = handles[up_scale ? Type::Base : Type::Scaled];
     Handle& dst_handle = handles[up_scale ? Type::Scaled : Type::Base];
     id<MTLTexture> src = src_handle.Texture();
@@ -948,11 +975,15 @@ void Surface::BlitScale(const VideoCore::TextureBlit& blit, bool up_scale) {
 void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
                      const VideoCore::StagingData& staging) {
     SCOPE_EXIT({ runtime.upload_buffer.Commit(staging.size); });
+    if (staging.mapped.empty()) {
+        return;
+    }
 
     ClearPreStagedDepth();
     populated_by_copy = false;
     stencil_virtual = false;
     EnsureMaterialized();
+    EnsureBaseHandle();
     id<MTLTexture> dst = handles[Type::Base].Texture();
     if (!dst) return;
 
@@ -1053,6 +1084,7 @@ void Surface::UploadCustom(const VideoCore::Material* material, u32 level) {
         const u32 h = std::max<u32>(1u, tex->height >> level);
         const u32 sz = static_cast<u32>(tex->data.size());
         auto [ptr, offset, _] = runtime.upload_buffer.Map(sz, 16);
+        if (!ptr) return;
         std::memcpy(ptr, tex->data.data(), sz);
         runtime.upload_buffer.Commit(sz);
 
@@ -1084,6 +1116,9 @@ void Surface::UploadCustom(const VideoCore::Material* material, u32 level) {
 
 void Surface::Download(const VideoCore::BufferTextureCopy& download,
                        const VideoCore::StagingData& staging) {
+    if (staging.mapped.empty()) {
+        return;
+    }
     // Series 13 fast path: learned pre-staged small D24S8 readback (e.g. MK7 sun occlusion).
     // Waits ONLY for the pre-staged command buffer tick without ending an open render pass
     // or calling scheduler.Finish()!
@@ -1148,6 +1183,7 @@ void Surface::Download(const VideoCore::BufferTextureCopy& download,
         return;
     }
 
+    EnsureBaseHandle();
     if (res_scale != 1 && handles[Type::Scaled].Texture()) {
         const VideoCore::TextureBlit blit_info{
             .src_level = download.texture_level,
@@ -1202,6 +1238,18 @@ void Surface::ScaleUp(u32 new_scale, u8) {
     const u32 old_scale = res_scale;
     res_scale = new_scale;
     if (new_scale == 1) {
+        EnsureBaseHandle();
+        if (old_scale != 1 && handles[Type::Scaled].Texture()) {
+            const VideoCore::TextureBlit down_blit{
+                .src_level = 0,
+                .dst_level = 0,
+                .src_layer = 0,
+                .dst_layer = 0,
+                .src_rect = {0, height * old_scale, width * old_scale, 0},
+                .dst_rect = {0, height, width, 0},
+            };
+            BlitScale(down_blit, false);
+        }
         current = Type::Base;
         ++view_generation;
         return;

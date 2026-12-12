@@ -187,9 +187,10 @@ kernel void metal_depth_to_buffer_comp(
     float d = clamp(depth_tex.sample(nearest_smp, uv), 0.0f, 1.0f);
     uint idx = gid.y * info.stride_pixels + gid.x;
     if (info.format_kind == 2u) {
-        // D16 packed two per uint or stored in low 16 bits
-        uint d16 = uint(round(d * 65535.0f)) & 0xFFFFu;
-        staging[idx] = d16;
+        // D16: 2 bytes per pixel matching MTLPixelFormatDepth16Unorm native_bpp=2.
+        device uint16_t* staging16 = reinterpret_cast<device uint16_t*>(staging);
+        uint16_t d16 = uint16_t(clamp(uint(round(d * 65535.0f)), 0u, 65535u));
+        staging16[idx] = d16;
     } else if (info.format_kind == 1u) {
         uint d24 = uint(round(d * 16777215.0f)) & 0xFFFFFFu;
         staging[idx] = d24 << 8u;

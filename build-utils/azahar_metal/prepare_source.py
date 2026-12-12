@@ -336,6 +336,56 @@ endif()
         '#ifdef HAVE_LIBRETRO',
         'register CoreAudioSink in sink_details',
     )
+
+    # 7b. src/audio_core/codec.cpp: fix DecodeADPCM odd-sample 4-byte heap overrun past ret.end().
+    #     rewindbox-jit.patch decodes (rem_samples + 1) / 2 byte pairs unconditionally (writing 2
+    #     stereo samples per pair), overflowing ret by 1 StereoSample16 whenever sample_count is odd.
+    codec_cpp = src_dir / 'src' / 'audio_core' / 'codec.cpp'
+    replace_once(
+        codec_cpp,
+        '    const auto decode_frame = [&](const std::size_t framei, const std::size_t byte_pairs) {',
+        '    const auto decode_frame = [&](const std::size_t framei, const std::size_t samples_in_frame) {',
+        'DecodeADPCM lambda signature',
+    )
+    replace_once(
+        codec_cpp,
+        '        for (std::size_t pair = 0; pair < byte_pairs; ++pair) {\n'
+        '            const u8 byte = frame_ptr[1 + pair];\n'
+        '            const s16 sample1 = decode_sample(SIGNED_NIBBLES[byte >> 4]);\n'
+        '            *out_it++ = {sample1, sample1};\n'
+        '            const s16 sample2 = decode_sample(SIGNED_NIBBLES[byte & 0xF]);\n'
+        '            *out_it++ = {sample2, sample2};\n'
+        '        }\n'
+        '    };\n\n'
+        '    for (std::size_t framei = 0; framei < full_frames; ++framei) {\n'
+        '        decode_frame(framei, SAMPLES_PER_FRAME / 2);\n'
+        '    }\n'
+        '    if (rem_samples != 0) {\n'
+        '        decode_frame(full_frames, (rem_samples + 1) / 2);\n'
+        '    }',
+        '        const std::size_t full_pairs = samples_in_frame / 2;\n'
+        '        for (std::size_t pair = 0; pair < full_pairs; ++pair) {\n'
+        '            const u8 byte = frame_ptr[1 + pair];\n'
+        '            const s16 sample1 = decode_sample(SIGNED_NIBBLES[byte >> 4]);\n'
+        '            *out_it++ = {sample1, sample1};\n'
+        '            const s16 sample2 = decode_sample(SIGNED_NIBBLES[byte & 0xF]);\n'
+        '            *out_it++ = {sample2, sample2};\n'
+        '        }\n'
+        '        if ((samples_in_frame & 1) != 0) {\n'
+        '            const u8 byte = frame_ptr[1 + full_pairs];\n'
+        '            const s16 sample1 = decode_sample(SIGNED_NIBBLES[byte >> 4]);\n'
+        '            *out_it++ = {sample1, sample1};\n'
+        '        }\n'
+        '    };\n\n'
+        '    for (std::size_t framei = 0; framei < full_frames; ++framei) {\n'
+        '        decode_frame(framei, SAMPLES_PER_FRAME);\n'
+        '    }\n'
+        '    if (rem_samples != 0) {\n'
+        '        decode_frame(full_frames, rem_samples);\n'
+        '    }',
+        'DecodeADPCM odd-sample overrun guard',
+    )
+
     # 8. src/common/apple_utils.mm: use UIKit UIScreen.maximumFramesPerSecond on iOS (no Cocoa/AppKit)
     apple_utils_mm = src_dir / 'src' / 'common' / 'apple_utils.mm'
     if apple_utils_mm.is_file():

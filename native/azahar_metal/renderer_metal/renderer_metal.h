@@ -167,6 +167,7 @@ private:
     std::vector<u8> fb_upload_scratch;
     PresentUniformData draw_info{};
     bool use_bicubic_present{false};
+    double drawable_wait_ms{0.0};
     std::chrono::steady_clock::time_point last_swap_time{};
 
 #ifdef __OBJC__

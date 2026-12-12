@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <span>
 
 #include "common/alignment.h"
 #include "common/literals.h"
@@ -141,6 +142,9 @@ void RasterizerMetal::LoadDefaultDiskResources(
 }
 
 void RasterizerMetal::SwitchDiskResources(u64 title_id) {
+    if (title_id == 0 || title_id == pipeline_cache.GetProgramID()) {
+        return;
+    }
     pipeline_cache.SaveBinaryArchive();
     pipeline_cache.SetProgramID(title_id);
     std::atomic_bool stop{false};
@@ -240,14 +244,19 @@ void RasterizerMetal::MakeSoftwareVertexLayout() {
 bool RasterizerMetal::SetupVertexArray() {
     const auto [vs_input_index_min, vs_input_index_max, vs_input_size] = vertex_info;
     (void)vs_input_size;
+    if (vs_input_index_max < vs_input_index_min) {
+        return false;
+    }
     const auto& vertex_attributes = regs.pipeline.vertex_attributes;
     const PAddr base_address = vertex_attributes.GetPhysicalBaseAddress();
     const u32 stride_alignment = instance.GetMinVertexStrideAlignment();
     const u32 vertex_num = vs_input_index_max - vs_input_index_min + 1;
 
-    // Flush any GPU-rendered vertex buffers and compute exact aligned reservation BEFORE
-    // mapping stream_buffer so FlushRegion can never trigger Download/Flush inside an open Map()
-    // and buffer_offset is mathematically guaranteed <= reserve_size <= STREAM_BUFFER_SIZE.
+    // Flush any GPU-rendered vertex buffers and compute exact aligned reservation (including the
+    // trailing fixed-attribute block) BEFORE mapping stream_buffer so FlushRegion can never run
+    // inside an open Map(), fixed attributes never wrap away from vertex buffers, and every offset
+    // stays strictly within STREAM_BUFFER_SIZE.
+    constexpr u32 fixed_bytes = 16u * sizeof(Common::Vec4f);
     u64 exact_reserve = 0;
     for (const auto& loader : vertex_attributes.attribute_loaders) {
         if (loader.component_count == 0 || loader.byte_count == 0) {
@@ -262,18 +271,16 @@ bool RasterizerMetal::SetupVertexArray() {
         const u64 data_size = static_cast<u64>(vertex_num) * aligned_stride;
         exact_reserve += Common::AlignUp<u64>(data_size, 16u);
     }
-    if (exact_reserve > STREAM_BUFFER_SIZE) {
+    const u64 total_reserve = exact_reserve + fixed_bytes;
+    if (total_reserve > STREAM_BUFFER_SIZE) {
         LOG_WARNING(Render, "Metal: vertex array reservation {} exceeds StreamBuffer capacity",
-                    exact_reserve);
+                    total_reserve);
         return false;
     }
 
-    u8* array_ptr = nullptr;
-    u32 array_offset = 0;
-    if (exact_reserve > 0) {
-        auto [ptr, off, _] = stream_buffer.Map(static_cast<u32>(exact_reserve), 16);
-        array_ptr = ptr;
-        array_offset = off;
+    auto [array_ptr, array_offset, _] = stream_buffer.Map(static_cast<u32>(total_reserve), 16);
+    if (!array_ptr) {
+        return false;
     }
 
     VertexLayout& layout = pipeline_info.state.vertex_layout;
@@ -324,17 +331,33 @@ bool RasterizerMetal::SetupVertexArray() {
             base_address + loader.data_offset + (vs_input_index_min * loader.byte_count);
         const u32 data_size = vertex_num * aligned_stride;
 
-        const u8* src_ptr = memory.GetPhysicalPointer(data_addr);
-        if (src_ptr && array_ptr) {
+        const auto src_span = memory.GetPhysicalSpan(data_addr);
+        const u8* src_ptr = src_span.data();
+        const std::size_t avail = src_span.size();
+        if (src_ptr && avail > 0) {
             if (aligned_stride == loader.byte_count) {
-                std::memcpy(array_ptr + buffer_offset, src_ptr, data_size);
+                const std::size_t to_copy = std::min<std::size_t>(data_size, avail);
+                std::memcpy(array_ptr + buffer_offset, src_ptr, to_copy);
+                if (to_copy < data_size) {
+                    std::memset(array_ptr + buffer_offset + to_copy, 0, data_size - to_copy);
+                }
             } else {
                 for (u32 v = 0; v < vertex_num; ++v) {
-                    std::memcpy(array_ptr + buffer_offset + v * aligned_stride,
-                                src_ptr + v * loader.byte_count, loader.byte_count);
+                    const std::size_t src_off = static_cast<std::size_t>(v) * loader.byte_count;
+                    u8* dst_v =
+                        array_ptr + buffer_offset + static_cast<std::size_t>(v) * aligned_stride;
+                    if (src_off + loader.byte_count <= avail) {
+                        std::memcpy(dst_v, src_ptr + src_off, loader.byte_count);
+                    } else if (src_off < avail) {
+                        const std::size_t part = avail - src_off;
+                        std::memcpy(dst_v, src_ptr + src_off, part);
+                        std::memset(dst_v + part, 0, loader.byte_count - part);
+                    } else {
+                        std::memset(dst_v, 0, loader.byte_count);
+                    }
                 }
             }
-        } else if (array_ptr) {
+        } else {
             std::memset(array_ptr + buffer_offset, 0, data_size);
         }
 
@@ -348,21 +371,19 @@ bool RasterizerMetal::SetupVertexArray() {
         buffer_offset += Common::AlignUp<u32>(data_size, 16);
     }
 
-    if (exact_reserve > 0) {
-        stream_buffer.Commit(buffer_offset);
-    }
-    SetupFixedAttribs();
+    const u32 fixed_used =
+        SetupFixedAttribs(array_ptr + buffer_offset, array_offset + buffer_offset);
+    stream_buffer.Commit(buffer_offset + fixed_used);
     return true;
 }
 
-void RasterizerMetal::SetupFixedAttribs() {
+u32 RasterizerMetal::SetupFixedAttribs(u8* fixed_ptr, u32 fixed_offset) {
     const auto& vertex_attributes = regs.pipeline.vertex_attributes;
     VertexLayout& layout = pipeline_info.state.vertex_layout;
 
-    // Upload all 16 possible default/fixed attributes into one small shared buffer slice
-    const u32 fixed_bytes = 16 * sizeof(Common::Vec4f);
-    auto [ptr, fixed_offset, _] = stream_buffer.Map(fixed_bytes, 16);
-    auto* fixed_vecs = reinterpret_cast<Common::Vec4f*>(ptr);
+    // Upload all 16 possible default/fixed attributes into the pre-reserved tail slice
+    constexpr u32 fixed_bytes = 16u * sizeof(Common::Vec4f);
+    auto* fixed_vecs = reinterpret_cast<Common::Vec4f*>(fixed_ptr);
 
     const u32 fixed_binding = layout.binding_count;
     bool any_fixed = false;
@@ -407,10 +428,9 @@ void RasterizerMetal::SetupFixedAttribs() {
         binding.byte_count.Assign(fixed_bytes);
         binding_offsets[fixed_binding] = fixed_offset;
         ++layout.binding_count;
-        stream_buffer.Commit(fixed_bytes);
-    } else {
-        stream_buffer.Commit(0);
+        return fixed_bytes;
     }
+    return 0;
 }
 
 bool RasterizerMetal::SetupVertexShader() {
@@ -428,6 +448,9 @@ void RasterizerMetal::SyncAndUploadLUTsLF() {
     constexpr u32 total_bytes = (lighting_count + fog_count) * sizeof(Common::Vec2f);
 
     auto [ptr, offset, _] = texture_lf_buffer.Map(total_bytes, 16);
+    if (!ptr) {
+        return;
+    }
     auto* dst = reinterpret_cast<Common::Vec2f*>(ptr);
 
     for (u32 idx = 0; idx < Pica::LightingRegs::NumLightingSampler; ++idx) {
@@ -461,6 +484,9 @@ void RasterizerMetal::SyncAndUploadLUTs() {
     constexpr u32 rg_bytes = rg_count * sizeof(Common::Vec2f);
     {
         auto [ptr, offset, _] = texture_rg_buffer.Map(rg_bytes, 16);
+        if (!ptr) {
+            return;
+        }
         auto* dst = reinterpret_cast<Common::Vec2f*>(ptr);
         for (u32 i = 0; i < 128; ++i) {
             dst[i] = {pica.proctex.noise_table[i].ToFloat(),
@@ -481,6 +507,9 @@ void RasterizerMetal::SyncAndUploadLUTs() {
     constexpr u32 rgba_bytes = rgba_count * sizeof(Common::Vec4f);
     {
         auto [ptr, offset, _] = texture_rgba_buffer.Map(rgba_bytes, 16);
+        if (!ptr) {
+            return;
+        }
         auto* dst = reinterpret_cast<Common::Vec4f*>(ptr);
         for (u32 i = 0; i < 256; ++i) {
             dst[i] = pica.proctex.color_table[i].ToVector() / 255.0f;
@@ -622,6 +651,9 @@ void RasterizerMetal::UploadUniforms(bool accelerate_draw) {
                       (need_vs_pica ? uniform_size_aligned_vs_pica : 0u);
 
     auto [ptr, base_offset, _] = uniform_buffer.Map(total, uniform_buffer_alignment);
+    if (!ptr) {
+        return;
+    }
     u32 cursor = 0;
 
     if (need_vs) {
@@ -891,8 +923,20 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
         if (sw_vertex_count == 0) {
             return true;
         }
-        const u32 vertex_size = sw_vertex_count * sizeof(HardwareVertex);
+        const u64 vertex_size_u64 = static_cast<u64>(sw_vertex_count) * sizeof(HardwareVertex);
+        if (vertex_size_u64 > STREAM_BUFFER_SIZE) {
+            LOG_WARNING(Render,
+                        "Metal: software vertex batch {} bytes exceeds StreamBuffer capacity",
+                        vertex_size_u64);
+            vertex_batch.clear();
+            return true;
+        }
+        const u32 vertex_size = static_cast<u32>(vertex_size_u64);
         auto [buf, offset, _] = stream_buffer.Map(vertex_size, 16);
+        if (!buf) {
+            vertex_batch.clear();
+            return true;
+        }
         std::memcpy(buf, vertex_batch.data(), vertex_size);
         stream_buffer.Commit(vertex_size);
         sw_vertex_offset = offset;
@@ -909,12 +953,23 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
                 vertex_batch.clear();
                 return true;
             }
+            const u64 out_count_u64 = is_fan ? (static_cast<u64>(num_vertices - 2) * 3ULL)
+                                             : static_cast<u64>(num_vertices);
+            const u64 idx_bytes_u64 = out_count_u64 * sizeof(u16);
+            if (idx_bytes_u64 == 0 || idx_bytes_u64 > STREAM_BUFFER_SIZE) {
+                LOG_WARNING(Render, "Metal: index buffer {} bytes exceeds StreamBuffer capacity",
+                            idx_bytes_u64);
+                vertex_batch.clear();
+                return true;
+            }
             const bool index_u8 = (regs.pipeline.index_array.format == 0);
             const PAddr idx_addr =
                 is_indexed ? (regs.pipeline.vertex_attributes.GetPhysicalBaseAddress() +
                               regs.pipeline.index_array.offset)
                            : 0;
-            const u8* raw_idx = is_indexed ? memory.GetPhysicalPointer(idx_addr) : nullptr;
+            const auto idx_span = is_indexed ? memory.GetPhysicalSpan(idx_addr) : std::span<u8>{};
+            const u8* raw_idx = idx_span.data();
+            const std::size_t raw_idx_size = idx_span.size();
             const u32 min_v = vertex_info.vs_input_index_min;
             const u32 max_rel =
                 (vertex_info.vs_input_index_max >= min_v)
@@ -924,14 +979,27 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
             auto read_idx = [&](u32 i) -> u16 {
                 if (!is_indexed) return static_cast<u16>(std::min<u32>(i, max_rel));
                 if (!raw_idx) return 0;
-                u32 v = index_u8 ? static_cast<u32>(raw_idx[i])
-                                 : static_cast<u32>(reinterpret_cast<const u16*>(raw_idx)[i]);
+                u32 v = 0;
+                if (index_u8) {
+                    if (static_cast<std::size_t>(i) >= raw_idx_size) return 0;
+                    v = static_cast<u32>(raw_idx[i]);
+                } else {
+                    const std::size_t byte_off = static_cast<std::size_t>(i) * sizeof(u16);
+                    if (byte_off + sizeof(u16) > raw_idx_size) return 0;
+                    u16 raw_v = 0;
+                    std::memcpy(&raw_v, raw_idx + byte_off, sizeof(u16));
+                    v = static_cast<u32>(raw_v);
+                }
                 return static_cast<u16>(v >= min_v ? std::min<u32>(v - min_v, max_rel) : 0u);
             };
 
-            const u32 out_count = is_fan ? ((num_vertices - 2) * 3) : num_vertices;
-            const u32 idx_bytes = out_count * sizeof(u16);
+            const u32 out_count = static_cast<u32>(out_count_u64);
+            const u32 idx_bytes = static_cast<u32>(idx_bytes_u64);
             auto [ptr, idx_offset, _] = stream_buffer.Map(idx_bytes, 4);
+            if (!ptr) {
+                vertex_batch.clear();
+                return true;
+            }
             auto* dst = reinterpret_cast<u16*>(ptr);
             if (is_fan) {
                 const u16 v0 = read_idx(0);

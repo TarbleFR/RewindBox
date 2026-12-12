@@ -590,35 +590,64 @@ class AzaharMetalEmuWindow final : public Frontend::EmuWindow {
 public:
     AzaharMetalEmuWindow(CAMetalLayer* layer, uint32_t width, uint32_t height, bool is_secondary_)
         : Frontend::EmuWindow(is_secondary_), win_width(std::max<uint32_t>(1u, width)),
-          win_height(std::max<uint32_t>(1u, height)) {
+          win_height(std::max<uint32_t>(1u, height)), secondary(is_secondary_) {
         window_info.type = Frontend::WindowSystemType::MacOS;
         window_info.render_surface = (__bridge void*)layer;
-        RebuildLayout();
+        Layout::FramebufferLayout init_layout{};
+        {
+            std::scoped_lock lock{layout_mutex};
+            RebuildLayoutLocked();
+            init_layout = cached_layout;
+        }
+        NotifyFramebufferLayoutChanged(init_layout);
+        layout_dirty.store(false, std::memory_order_release);
     }
 
     void PollEvents() override {}
 
     void UpdateLayer(CAMetalLayer* layer, uint32_t width, uint32_t height) {
-        std::scoped_lock lock{layout_mutex};
-        window_info.render_surface = (__bridge void*)layer;
-        win_width = std::max<uint32_t>(1u, width);
-        win_height = std::max<uint32_t>(1u, height);
-        RebuildLayoutLocked();
+        Layout::FramebufferLayout layout{};
+        {
+            std::scoped_lock lock{layout_mutex};
+            window_info.render_surface = (__bridge void*)layer;
+            win_width = std::max<uint32_t>(1u, width);
+            win_height = std::max<uint32_t>(1u, height);
+            RebuildLayoutLocked();
+            layout = cached_layout;
+        }
+        if (secondary) {
+            NotifyFramebufferLayoutChanged(layout);
+        } else {
+            layout_dirty.store(true, std::memory_order_release);
+        }
     }
 
     void UpdateSize(uint32_t width, uint32_t height, bool portrait) {
-        std::scoped_lock lock{layout_mutex};
-        win_width = std::max<uint32_t>(1u, width);
-        win_height = std::max<uint32_t>(1u, height);
-        is_portrait = portrait;
-        RebuildLayoutLocked();
+        {
+            std::scoped_lock lock{layout_mutex};
+            win_width = std::max<uint32_t>(1u, width);
+            win_height = std::max<uint32_t>(1u, height);
+            is_portrait = portrait;
+            RebuildLayoutLocked();
+        }
+        layout_dirty.store(true, std::memory_order_release);
     }
 
     void SetLayoutMode(uint32_t mode, bool swap) {
-        std::scoped_lock lock{layout_mutex};
-        layout_mode = mode;
-        swap_screens = swap;
-        RebuildLayoutLocked();
+        {
+            std::scoped_lock lock{layout_mutex};
+            layout_mode = mode;
+            swap_screens = swap;
+            RebuildLayoutLocked();
+        }
+        layout_dirty.store(true, std::memory_order_release);
+    }
+
+    void ApplyPendingLayout() {
+        if (!layout_dirty.exchange(false, std::memory_order_acq_rel)) {
+            return;
+        }
+        NotifyFramebufferLayoutChanged(CurrentLayout());
     }
 
     Layout::FramebufferLayout CurrentLayout() const {
@@ -627,11 +656,6 @@ public:
     }
 
 private:
-    void RebuildLayout() {
-        std::scoped_lock lock{layout_mutex};
-        RebuildLayoutLocked();
-    }
-
     void RebuildLayoutLocked() {
         Layout::FramebufferLayout layout{};
         switch (layout_mode) {
@@ -661,15 +685,16 @@ private:
             break;
         }
         cached_layout = layout;
-        NotifyFramebufferLayoutChanged(layout);
     }
 
     mutable std::mutex layout_mutex;
+    std::atomic<bool> layout_dirty{false};
     uint32_t win_width{1};
     uint32_t win_height{1};
     uint32_t layout_mode{NEO_N3DS_LAYOUT_DEFAULT};
     bool is_portrait{false};
     bool swap_screens{false};
+    bool secondary{false};
     Layout::FramebufferLayout cached_layout{};
 };
 
@@ -872,8 +897,11 @@ void* AzaharMetalEmuThreadEntry(void* arg) {
                     continue;
                 }
 
-                // Consume main-thread memory warning & external display requests strictly on
-                // AzaharMetal.Emu between frames (never while an encoder/res_cache draw is active).
+                // Consume main-thread layout, memory warning & external display requests strictly
+                // on AzaharMetal.Emu between frames (never while an encoder/res_cache draw runs).
+                if (auto win = g_session.MainWindowSnapshot()) {
+                    win->ApplyPendingLayout();
+                }
                 if (g_session.memory_warning_pending.exchange(false, std::memory_order_acq_rel)) {
                     if (auto* renderer = g_session.ActiveMetalRenderer()) {
                         renderer->HandleMemoryWarning();
@@ -1053,7 +1081,9 @@ int Core_Boot(const char* rom_path, const NeoAzaharMetalConfig* cfg, char* error
     Settings::values.frame_limit.SetValue(
         cfg->frame_limit_pct > 0 ? static_cast<double>(cfg->frame_limit_pct) : 0.0);
     Settings::values.output_type.SetValue(AudioCore::SinkType::CoreAudio);
-    Settings::values.enable_audio_stretching.SetValue(true);
+    // Parity with stable RewindBox azahar_libretro (IPA 906): disable SoundTouch audio stretching
+    // on iOS CoreAudio's realtime AURemoteIO::IOThread so audio callbacks never allocate or throw.
+    Settings::values.enable_audio_stretching.SetValue(false);
     Settings::values.filter_mode.SetValue(true);
     Settings::values.use_disk_shader_cache.SetValue(true);
     Settings::values.custom_textures.SetValue(custom_textures);
@@ -1079,6 +1109,7 @@ int Core_Boot(const char* rom_path, const NeoAzaharMetalConfig* cfg, char* error
     auto boot_window = std::make_shared<AzaharMetalEmuWindow>(layer, w, h, false);
     boot_window->UpdateSize(w, h, is_port);
     boot_window->SetLayoutMode(cfg->layout_mode, cfg->swap_screens != 0);
+    boot_window->ApplyPendingLayout();
     g_session.SetMainWindow(boot_window);
 
     auto& system = Core::System::GetInstance();
@@ -1518,7 +1549,7 @@ const NeoAzaharMetalAPI g_api = {
     sizeof(NeoAzaharMetalAPI),
     NEO_AZAHAR_METAL_ABI_VERSION,
     NEO_AZAHAR_METAL_SOURCE_REVISION,
-    "Azahar-Metal-2127.0-rc7",
+    "Azahar-Metal-2127.0-rc8",
     &Core_CreateRenderView,
     &Core_ReleaseRenderView,
     &Core_SetExternalLayer,

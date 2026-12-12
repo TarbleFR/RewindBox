@@ -1110,7 +1110,7 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
         if (need_tangent) {
             out += "    float3 tangent = quaternion_rotate_unnorm(in.normquat, surface_tangent);\n";
         }
-        out += "    float3 view_norm = normalize(in.view);\n";
+        out += "    float3 view_norm = in.view * rsqrt(max(dot(in.view, in.view), 1e-12f));\n";
 
         if (lighting.enable_shadow) {
             const std::string stex = TexValExpr(lighting.shadow_selector.Value());
@@ -1231,7 +1231,7 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
                 out += "        float3 half_vector = view_norm + light_vector;\n";
             }
             if (needs_half_norm) {
-                out += "        float3 half_norm = normalize(half_vector);\n";
+                out += "        float3 half_norm = half_vector * rsqrt(max(dot(half_vector, half_vector), 1e-12f));\n";
             }
             out += lc.two_sided_diffuse
                        ? "        float dot_product = abs(dot(light_vector, normal));\n"

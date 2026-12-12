@@ -82,7 +82,14 @@ bool StreamBuffer::WillWrap(u32 size, u64 alignment) const noexcept {
 }
 
 std::tuple<u8*, u32, bool> StreamBuffer::Map(u32 size, u64 alignment) {
-    ASSERT(size <= stream_buffer_size);
+    if (!mapped || size == 0 || size > stream_buffer_size) {
+        if (size > stream_buffer_size) {
+            LOG_ERROR(Render, "Metal StreamBuffer::Map request {} exceeds capacity {}", size,
+                      stream_buffer_size);
+        }
+        mapped_size = 0;
+        return {nullptr, 0, false};
+    }
     mapped_size = size;
 
     if (alignment > 0) {
@@ -91,7 +98,7 @@ std::tuple<u8*, u32, bool> StreamBuffer::Map(u32 size, u64 alignment) {
 
     u64 wait_tick = 0;
     bool invalidate = false;
-    if (offset + size > stream_buffer_size) {
+    if (static_cast<u64>(offset) + size > stream_buffer_size) {
         // Wrap around to start of ring buffer
         invalidate = true;
         invalidation_mark = current_watch_cursor;
@@ -112,10 +119,17 @@ std::tuple<u8*, u32, bool> StreamBuffer::Map(u32 size, u64 alignment) {
 }
 
 void StreamBuffer::Commit(u32 size) {
-    ASSERT_MSG(size <= mapped_size, "Reserved size {} is too small compared to {}", mapped_size,
-               size);
+    if (size == 0) {
+        mapped_size = 0;
+        return;
+    }
+    if (size > mapped_size) {
+        LOG_ERROR(Render, "Metal StreamBuffer::Commit {} exceeded reserved {}", size, mapped_size);
+        size = mapped_size;
+    }
 
     offset += size;
+    mapped_size = 0;
     if (current_watch_cursor + 1 >= current_watches.size()) {
         ReserveWatches(current_watches, WATCHES_RESERVE_CHUNK);
     }

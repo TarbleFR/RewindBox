@@ -16,22 +16,46 @@ LiveDebugLogger::~LiveDebugLogger() {
     Close();
 }
 
+void* LiveDebugLogger::WriterEntry(void* arg) {
+    static_cast<LiveDebugLogger*>(arg)->WriterLoop();
+    return nullptr;
+}
+
 void LiveDebugLogger::StartWriterLocked() {
     if (io_running) return;
     io_stop = false;
-    io_running = true;
-    io_thread = std::thread([this]() { WriterLoop(); });
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    constexpr std::size_t kLogIoStackBytes = 1024u * 1024u;
+    pthread_attr_setstacksize(&attr, kLogIoStackBytes);
+    int rc = pthread_create(&io_pthread, &attr, &LiveDebugLogger::WriterEntry, this);
+    if (rc != 0) {
+        rc = pthread_create(&io_pthread, nullptr, &LiveDebugLogger::WriterEntry, this);
+    }
+    pthread_attr_destroy(&attr);
+    if (rc == 0) {
+        io_thread_created = true;
+        io_running = true;
+    } else {
+        io_thread_created = false;
+        io_running = false;
+    }
 }
 
 void LiveDebugLogger::StopWriter() {
+    pthread_t tid{};
+    bool should_join = false;
     {
         std::scoped_lock lock{io_mutex};
-        if (!io_running) return;
+        if (!io_running && !io_thread_created) return;
         io_stop = true;
+        should_join = io_thread_created;
+        tid = io_pthread;
+        io_thread_created = false;
     }
     io_cv.notify_all();
-    if (io_thread.joinable()) {
-        io_thread.join();
+    if (should_join) {
+        pthread_join(tid, nullptr);
     }
     std::scoped_lock lock{io_mutex};
     io_running = false;
@@ -55,77 +79,88 @@ void LiveDebugLogger::WriterLoop() {
             io_queue.pop_front();
         }
 
-        if (!item.is_window) {
-            std::scoped_lock lock{io_mutex};
-            if (file != nullptr) {
-                std::fputs(item.raw_line.c_str(), file);
-                std::fflush(file);
+        @autoreleasepool {
+            @try {
+                try {
+                    if (!item.is_window) {
+                        std::scoped_lock lock{io_mutex};
+                        if (file != nullptr) {
+                            std::fputs(item.raw_line.c_str(), file);
+                            std::fflush(file);
+                        }
+                    } else {
+                        // Run Mach VM footprint walk & NSProcessInfo thermal query off the
+                        // emulation thread.
+                        const double ram_mb = QueryPhysFootprintMB();
+                        const int thermal = QueryThermalState();
+                        const auto& w = item.window;
+
+                        u32 res_scale = 1;
+                        bool jit = false;
+                        bool fi = false;
+                        bool sh_jit = false;
+                        {
+                            std::scoped_lock slock{snapshot_mutex};
+                            snapshot.native_fps = w.game_fps;
+                            snapshot.system_fps = w.sys_fps;
+                            snapshot.presented_fps = w.pres_fps;
+                            snapshot.emu_speed_pct = w.emu_pct;
+                            snapshot.frame_p50_ms = w.p50;
+                            snapshot.frame_p95_ms = w.p95;
+                            snapshot.frame_p99_ms = w.p99;
+                            snapshot.cpu_ms = w.avg_cpu_ms;
+                            snapshot.gpu_ms = w.avg_gpu_ms;
+                            snapshot.ram_mb = ram_mb;
+                            snapshot.thermal_state = thermal;
+                            snapshot.resolution_scale = resolution_scale;
+                            snapshot.guest_frames = w.cur_frames;
+                            snapshot.presented_frames = w.cur_presented;
+                            snapshot.duplicate_frames = w.cur_dup;
+                            snapshot.render_passes = w.cur_passes;
+                            snapshot.draw_calls = w.cur_draws;
+                            snapshot.sync_waits = w.cur_waits;
+                            snapshot.pso_hits = w.cur_pso_hits;
+                            snapshot.pso_compiles = w.cur_pso_comp;
+                            snapshot.binary_archive_hits = w.cur_arch_hits;
+                            snapshot.jit_active = jit_active;
+                            snapshot.fastinterp_active = fastinterp_active;
+                            snapshot.shader_jit_active = shader_jit_active;
+                            snapshot.is_new_3ds = is_new_3ds;
+                            snapshot.shaders_accurate_mul = shaders_accurate_mul;
+                            snapshot.memoryless_depth = w.memoryless_depth;
+                            res_scale = resolution_scale;
+                            jit = jit_active;
+                            fi = fastinterp_active;
+                            sh_jit = shader_jit_active;
+                        }
+
+                        const char* cpu_label =
+                            jit ? "dynarmic_jit" : (fi ? "fastinterp" : "interpreter");
+                        std::scoped_lock lock{io_mutex};
+                        if (file != nullptr) {
+                            std::fprintf(
+                                file,
+                                "[rb-metal-perf] engine=azahar_metal game_fps=%.2f sys_fps=%.2f "
+                                "pres_fps=%.2f dup=%llu emu=%.1f%% p50=%.2fms p95=%.2fms "
+                                "p99=%.2fms cpu=%.2fms gpu=%.2fms passes=%.1f draws=%.1f "
+                                "waits=%llu(%.2fms) pso_hit=%llu pso_comp=%llu arch_hit=%llu "
+                                "ram=%.1fMB thermal=%d scale=%ux memless=%d cpu_mode=%s "
+                                "shader_jit=%d\n",
+                                w.game_fps, w.sys_fps, w.pres_fps,
+                                static_cast<unsigned long long>(w.d_dup), w.emu_pct, w.p50, w.p95,
+                                w.p99, w.avg_cpu_ms, w.avg_gpu_ms, w.avg_passes, w.avg_draws,
+                                static_cast<unsigned long long>(w.d_waits), w.wait_ms,
+                                static_cast<unsigned long long>(w.d_pso_hits),
+                                static_cast<unsigned long long>(w.d_pso_comp),
+                                static_cast<unsigned long long>(w.d_arch_hits), ram_mb, thermal,
+                                res_scale, w.memoryless_depth ? 1 : 0, cpu_label, sh_jit ? 1 : 0);
+                            std::fflush(file);
+                        }
+                    }
+                } catch (...) {
+                }
+            } @catch (NSException*) {
             }
-            continue;
-        }
-
-        // Run Mach VM footprint walk & NSProcessInfo thermal query off the emulation thread.
-        const double ram_mb = QueryPhysFootprintMB();
-        const int thermal = QueryThermalState();
-        const auto& w = item.window;
-
-        u32 res_scale = 1;
-        bool jit = false;
-        bool fi = false;
-        bool sh_jit = false;
-        {
-            std::scoped_lock slock{snapshot_mutex};
-            snapshot.native_fps = w.game_fps;
-            snapshot.system_fps = w.sys_fps;
-            snapshot.presented_fps = w.pres_fps;
-            snapshot.emu_speed_pct = w.emu_pct;
-            snapshot.frame_p50_ms = w.p50;
-            snapshot.frame_p95_ms = w.p95;
-            snapshot.frame_p99_ms = w.p99;
-            snapshot.cpu_ms = w.avg_cpu_ms;
-            snapshot.gpu_ms = w.avg_gpu_ms;
-            snapshot.ram_mb = ram_mb;
-            snapshot.thermal_state = thermal;
-            snapshot.resolution_scale = resolution_scale;
-            snapshot.guest_frames = w.cur_frames;
-            snapshot.presented_frames = w.cur_presented;
-            snapshot.duplicate_frames = w.cur_dup;
-            snapshot.render_passes = w.cur_passes;
-            snapshot.draw_calls = w.cur_draws;
-            snapshot.sync_waits = w.cur_waits;
-            snapshot.pso_hits = w.cur_pso_hits;
-            snapshot.pso_compiles = w.cur_pso_comp;
-            snapshot.binary_archive_hits = w.cur_arch_hits;
-            snapshot.jit_active = jit_active;
-            snapshot.fastinterp_active = fastinterp_active;
-            snapshot.shader_jit_active = shader_jit_active;
-            snapshot.is_new_3ds = is_new_3ds;
-            snapshot.shaders_accurate_mul = shaders_accurate_mul;
-            snapshot.memoryless_depth = w.memoryless_depth;
-            res_scale = resolution_scale;
-            jit = jit_active;
-            fi = fastinterp_active;
-            sh_jit = shader_jit_active;
-        }
-
-        const char* cpu_label = jit ? "dynarmic_jit" : (fi ? "fastinterp" : "interpreter");
-        std::scoped_lock lock{io_mutex};
-        if (file != nullptr) {
-            std::fprintf(file,
-                         "[rb-metal-perf] engine=azahar_metal game_fps=%.2f sys_fps=%.2f "
-                         "pres_fps=%.2f dup=%llu emu=%.1f%% p50=%.2fms p95=%.2fms p99=%.2fms "
-                         "cpu=%.2fms gpu=%.2fms passes=%.1f draws=%.1f waits=%llu(%.2fms) "
-                         "pso_hit=%llu pso_comp=%llu arch_hit=%llu ram=%.1fMB thermal=%d "
-                         "scale=%ux memless=%d cpu_mode=%s shader_jit=%d\n",
-                         w.game_fps, w.sys_fps, w.pres_fps,
-                         static_cast<unsigned long long>(w.d_dup), w.emu_pct, w.p50, w.p95, w.p99,
-                         w.avg_cpu_ms, w.avg_gpu_ms, w.avg_passes, w.avg_draws,
-                         static_cast<unsigned long long>(w.d_waits), w.wait_ms,
-                         static_cast<unsigned long long>(w.d_pso_hits),
-                         static_cast<unsigned long long>(w.d_pso_comp),
-                         static_cast<unsigned long long>(w.d_arch_hits), ram_mb, thermal,
-                         res_scale, w.memoryless_depth ? 1 : 0, cpu_label, sh_jit ? 1 : 0);
-            std::fflush(file);
         }
     }
 }
@@ -339,9 +374,18 @@ void LiveDebugLogger::RecordGuestFrame(double frame_ms, double cpu_ms, LiveMetri
 }
 
 void LiveDebugLogger::LogEvent(const char* tag, const std::string& message) {
+    std::string sanitized = message;
+    for (char& ch : sanitized) {
+        if (ch == '\r' || ch == '\n') {
+            ch = ' ';
+        }
+    }
+    while (!sanitized.empty() && sanitized.back() == ' ') {
+        sanitized.pop_back();
+    }
     PendingLogItem item{};
     item.is_window = false;
-    item.raw_line = std::string("[") + (tag ? tag : "rb-metal") + "] " + message + "\n";
+    item.raw_line = std::string("[") + (tag ? tag : "rb-metal") + "] " + sanitized + "\n";
     std::scoped_lock lock{io_mutex};
     if (io_running && io_queue.size() < 64) {
         io_queue.push_back(std::move(item));

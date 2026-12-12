@@ -390,6 +390,7 @@ private:
     id<MTLFunction> trivial_vs_fn{nil};
     id<MTLFunction> fallback_fs_fn{nil};
     id<MTLFunction> fallback_fs_notex_fn{nil};
+    bool trivial_vs_archivable{false};
     id<MTLBinaryArchive> binary_archive{nil};
     id<MTLBinaryArchive> delta_archive{nil};
     std::unordered_map<u64, id<MTLFunction>> vs_msl_fn_cache;

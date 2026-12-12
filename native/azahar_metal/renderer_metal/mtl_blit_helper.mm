@@ -731,21 +731,38 @@ bool BlitHelper::DepthToBuffer(Surface& source, id<MTLBuffer> dst_buffer, u64 ds
         id<MTLCommandBuffer> cmd = scheduler.CommandBuffer();
         if (!cmd) return false;
 
+        const u32 w = copy.texture_rect.GetWidth();
+        const u32 h = copy.texture_rect.GetHeight();
+        if (w == 0 || h == 0) {
+            return false;
+        }
         ComputeCopyInfo info{};
         info.src_offset[0] = static_cast<s32>(copy.texture_rect.left);
         info.src_offset[1] = static_cast<s32>(copy.texture_rect.bottom);
         // dst_offset carries source full texture dimensions for normalized sampling
-        info.dst_offset[0] = static_cast<s32>(source.GetWidth());
-        info.dst_offset[1] = static_cast<s32>(source.GetHeight());
-        info.extent[0] = static_cast<s32>(copy.texture_rect.GetWidth());
-        info.extent[1] = static_cast<s32>(copy.texture_rect.GetHeight());
-        info.stride_pixels = copy.texture_rect.GetWidth();
+        info.dst_offset[0] = static_cast<s32>(std::max<u32>(1u, source.GetWidth()));
+        info.dst_offset[1] = static_cast<s32>(std::max<u32>(1u, source.GetHeight()));
+        info.extent[0] = static_cast<s32>(w);
+        info.extent[1] = static_cast<s32>(h);
+        info.stride_pixels = w;
+        u32 elem_bytes = 4u;
         if (source.pixel_format == VideoCore::PixelFormat::D16) {
             info.format_kind = 2u;
+            elem_bytes = 2u;
         } else if (source.pixel_format == VideoCore::PixelFormat::D24) {
             info.format_kind = 1u;
+            elem_bytes = 4u;
         } else {
             info.format_kind = 0u;
+            elem_bytes = 4u;
+        }
+        const u64 required_bytes = static_cast<u64>(w) * static_cast<u64>(h) * elem_bytes;
+        const u64 buf_len = static_cast<u64>(dst_buffer.length);
+        if (dst_offset > buf_len || required_bytes > buf_len - dst_offset) {
+            LOG_WARNING(Render,
+                        "Metal BlitHelper::DepthToBuffer: output {}+{} exceeds buffer length {}",
+                        dst_offset, required_bytes, buf_len);
+            return false;
         }
 
         id<MTLTexture> bound_stencil = stencil_tex ? stencil_tex : dummy_uint_tex;

@@ -17,8 +17,8 @@
 #include <cstdio>
 #include <deque>
 #include <mutex>
+#include <pthread.h>
 #include <string>
-#include <thread>
 
 #include "video_core/renderer_metal/mtl_common.h"
 
@@ -114,6 +114,7 @@ private:
 
     static double QueryPhysFootprintMB();
     static int QueryThermalState();
+    static void* WriterEntry(void* arg);
     void StartWriterLocked();
     void StopWriter();
     void WriterLoop();
@@ -122,7 +123,8 @@ private:
     std::mutex io_mutex;
     std::condition_variable io_cv;
     std::deque<PendingLogItem> io_queue;
-    std::thread io_thread;
+    pthread_t io_pthread{};
+    bool io_thread_created{false};
     bool io_stop{false};
     bool io_running{false};
 

@@ -324,10 +324,12 @@ void RendererMetal::LoadFBToScreenInfo(const Pica::FramebufferConfig& framebuffe
         tex.height != framebuffer.height || tex.format != framebuffer.color_format) {
         ConfigureFramebufferTexture(tex, framebuffer);
     }
-    const u8* src_ptr = memory.GetPhysicalPointer(addr);
-    id<MTLTexture> dst_tex =
-        src_ptr ? screen_info.texture.AdvanceTexture() : screen_info.texture.CurrentTexture();
-    if (src_ptr && dst_tex) {
+    const auto src_span = memory.GetPhysicalSpan(addr);
+    const u8* src_ptr = src_span.data();
+    const std::size_t src_avail = src_span.size();
+    id<MTLTexture> dst_tex = (src_ptr && src_avail > 0) ? screen_info.texture.AdvanceTexture()
+                                                        : screen_info.texture.CurrentTexture();
+    if (src_ptr && src_avail > 0 && dst_tex) {
         const u32 w = screen_info.texture.width;
         const u32 h = screen_info.texture.height;
         const std::size_t needed = static_cast<std::size_t>(w) * h * 4u;
@@ -336,10 +338,16 @@ void RendererMetal::LoadFBToScreenInfo(const Pica::FramebufferConfig& framebuffe
         }
         u8* rgba = fb_upload_scratch.data();
         const auto fmt = framebuffer.color_format.Value();
+        const std::size_t row_bytes = static_cast<std::size_t>(w) * bpp;
         if (fmt == Pica::PixelFormat::RGBA8) {
             for (u32 y = 0; y < h; ++y) {
-                const u8* row_src = src_ptr + static_cast<std::size_t>(y) * pixel_stride * 4u;
+                const std::size_t row_off = static_cast<std::size_t>(y) * pixel_stride * 4u;
                 u8* row_dst = rgba + static_cast<std::size_t>(y) * w * 4u;
+                if (row_off + row_bytes > src_avail) {
+                    std::memset(row_dst, 0, static_cast<std::size_t>(w) * 4u);
+                    continue;
+                }
+                const u8* row_src = src_ptr + row_off;
                 for (u32 x = 0; x < w; ++x) {
                     row_dst[x * 4 + 0] = row_src[x * 4 + 3];
                     row_dst[x * 4 + 1] = row_src[x * 4 + 2];
@@ -349,8 +357,13 @@ void RendererMetal::LoadFBToScreenInfo(const Pica::FramebufferConfig& framebuffe
             }
         } else if (fmt == Pica::PixelFormat::RGB8) {
             for (u32 y = 0; y < h; ++y) {
-                const u8* row_src = src_ptr + static_cast<std::size_t>(y) * pixel_stride * 3u;
+                const std::size_t row_off = static_cast<std::size_t>(y) * pixel_stride * 3u;
                 u8* row_dst = rgba + static_cast<std::size_t>(y) * w * 4u;
+                if (row_off + row_bytes > src_avail) {
+                    std::memset(row_dst, 0, static_cast<std::size_t>(w) * 4u);
+                    continue;
+                }
+                const u8* row_src = src_ptr + row_off;
                 for (u32 x = 0; x < w; ++x) {
                     row_dst[x * 4 + 0] = row_src[x * 3 + 2];
                     row_dst[x * 4 + 1] = row_src[x * 3 + 1];
@@ -360,9 +373,14 @@ void RendererMetal::LoadFBToScreenInfo(const Pica::FramebufferConfig& framebuffe
             }
         } else {
             for (u32 y = 0; y < h; ++y) {
+                const std::size_t row_off = static_cast<std::size_t>(y) * pixel_stride * bpp;
+                u8* row_dst = rgba + static_cast<std::size_t>(y) * w * 4u;
+                if (row_off + row_bytes > src_avail) {
+                    std::memset(row_dst, 0, static_cast<std::size_t>(w) * 4u);
+                    continue;
+                }
                 for (u32 x = 0; x < w; ++x) {
-                    const u8* px =
-                        src_ptr + (static_cast<std::size_t>(y) * pixel_stride + x) * bpp;
+                    const u8* px = src_ptr + row_off + static_cast<std::size_t>(x) * bpp;
                     const auto c = Pica::Texture::LookupTexture(
                         px, 0, 0,
                         Pica::Texture::TextureInfo{
@@ -372,7 +390,7 @@ void RendererMetal::LoadFBToScreenInfo(const Pica::FramebufferConfig& framebuffe
                             .stride = framebuffer.stride,
                             .format = static_cast<Pica::TexturingRegs::TextureFormat>(fmt),
                         });
-                    u8* dst = rgba + (static_cast<std::size_t>(y) * w + x) * 4u;
+                    u8* dst = row_dst + static_cast<std::size_t>(x) * 4u;
                     dst[0] = c.r();
                     dst[1] = c.g();
                     dst[2] = c.b();
@@ -657,7 +675,11 @@ void RendererMetal::RenderToLayer(void* layer_ptr, const Layout::FramebufferLayo
 
         // Never mutate CAMetalLayer.drawableSize from the emulation thread — layoutSubviews owns
         // drawableSize on the main thread. Always size viewport & scissor to the acquired drawable.
+        const auto drawable_wait_start = std::chrono::steady_clock::now();
         id<CAMetalDrawable> drawable = [layer nextDrawable];
+        drawable_wait_ms += std::chrono::duration<double, std::milli>(
+                                std::chrono::steady_clock::now() - drawable_wait_start)
+                                .count();
         if (!drawable || !drawable.texture) {
             if (!can_keep_pass_open) {
                 scheduler.Flush();
@@ -747,6 +769,7 @@ void RendererMetal::SwapBuffers() {
     const double frame_ms =
         std::chrono::duration<double, std::milli>(swap_start - last_swap_time).count();
     last_swap_time = swap_start;
+    drawable_wait_ms = 0.0;
 
     PrepareRendertarget();
 
@@ -771,10 +794,12 @@ void RendererMetal::SwapBuffers() {
     rasterizer.TickFrame();
 
     // Measure actual CPU render/present submission work BEFORE EndFrame() sleeps inside
-    // frame_limiter.DoFrameLimiting(), while preserving wall-clock frame_ms for p50/p95/p99.
+    // frame_limiter.DoFrameLimiting(), excluding CAMetalLayer nextDrawable VSync pacing wait,
+    // while preserving wall-clock frame_ms for p50/p95/p99.
     const auto swap_work_end = std::chrono::steady_clock::now();
-    const double cpu_ms =
+    const double raw_swap_ms =
         std::chrono::duration<double, std::milli>(swap_work_end - swap_start).count();
+    const double cpu_ms = std::max(0.0, raw_swap_ms - drawable_wait_ms);
 
     EndFrame();
 

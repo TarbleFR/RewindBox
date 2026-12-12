@@ -273,6 +273,7 @@ public:
     void ScaleUp(u32 new_scale, u8 new_sample_count);
 
 private:
+    void EnsureBaseHandle();
     void BlitScale(const VideoCore::TextureBlit& blit, bool up_scale);
     void FlushPendingClearIfAny();
 

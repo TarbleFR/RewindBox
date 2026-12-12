@@ -58,6 +58,9 @@ void CoreAudioSink::SetPaused(bool is_paused) {
 }
 
 void CoreAudioSink::RenderSamples(s16* out_buffer, std::size_t frame_count) {
+    if (!out_buffer || frame_count == 0) {
+        return;
+    }
     if (paused.load(std::memory_order_acquire)) {
         std::memset(out_buffer, 0, frame_count * sizeof(s16) * 2u);
         return;
@@ -67,7 +70,11 @@ void CoreAudioSink::RenderSamples(s16* out_buffer, std::size_t frame_count) {
         std::memset(out_buffer, 0, frame_count * sizeof(s16) * 2u);
         return;
     }
-    callback(out_buffer, frame_count);
+    try {
+        callback(out_buffer, frame_count);
+    } catch (...) {
+        std::memset(out_buffer, 0, frame_count * sizeof(s16) * 2u);
+    }
 }
 
 bool CoreAudioSink::StartAudioUnit() {
