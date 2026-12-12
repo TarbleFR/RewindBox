@@ -172,20 +172,56 @@ public struct RBTranslationStabilizer: Sendable {
                 kept.append(entry)
             }
         }
-        // Restore canonical reading order (screenIndex -> top-to-bottom -> left-to-right) so both
-        // `.overlay` and `.subtitles` ALWAYS preserve the exact original reading sequence regardless of box area.
-        return kept.sorted { a, b in
-            if a.block.screenIndex != b.block.screenIndex {
-                return a.block.screenIndex < b.block.screenIndex
+        // Restore strict transitive reading order (screenIndex -> visual row top-to-bottom -> left-to-right)
+        // so both `.overlay` and `.subtitles` ALWAYS preserve the exact original sequence without
+        // non-transitive comparator inversions.
+        let byScreen = Dictionary(grouping: kept, by: \.block.screenIndex)
+        var result: [TrackedEntry] = []
+        result.reserveCapacity(kept.count)
+        for screenIndex in byScreen.keys.sorted() {
+            guard let screenEntries = byScreen[screenIndex] else { continue }
+            let byY = screenEntries.sorted { a, b in
+                let ba = a.block.overlayNormalizedBox
+                let bb = b.block.overlayNormalizedBox
+                if abs(ba.midY - bb.midY) > 0.0001 {
+                    return ba.midY < bb.midY
+                }
+                if abs(ba.minX - bb.minX) > 0.0001 {
+                    return ba.minX < bb.minX
+                }
+                return ba.minY < bb.minY
             }
-            let ba = a.block.overlayNormalizedBox
-            let bb = b.block.overlayNormalizedBox
-            let rowTol = min(ba.height, bb.height) * 0.45
-            if abs(ba.midY - bb.midY) <= rowTol {
-                return ba.minX < bb.minX
+            var rows: [(unionBox: CGRect, items: [TrackedEntry])] = []
+            rows.reserveCapacity(byY.count)
+            for entry in byY {
+                let eb = entry.block.overlayNormalizedBox
+                if let lastIdx = rows.indices.last {
+                    let rb = rows[lastIdx].unionBox
+                    let minH = min(rb.height, eb.height)
+                    let maxH = max(rb.height, eb.height)
+                    let overlapY = min(rb.maxY, eb.maxY) - max(rb.minY, eb.minY)
+                    let sameBaseline = overlapY >= minH * 0.25 && abs(rb.maxY - eb.maxY) <= maxH * 0.30
+                    if minH > 0, (overlapY >= minH * 0.45 || sameBaseline) {
+                        rows[lastIdx].items.append(entry)
+                        rows[lastIdx].unionBox = rb.union(eb)
+                        continue
+                    }
+                }
+                rows.append((unionBox: eb, items: [entry]))
             }
-            return ba.minY < bb.minY
+            for row in rows {
+                let sortedRow = row.items.sorted { a, b in
+                    let ba = a.block.overlayNormalizedBox
+                    let bb = b.block.overlayNormalizedBox
+                    if abs(ba.minX - bb.minX) > 0.0001 {
+                        return ba.minX < bb.minX
+                    }
+                    return ba.minY < bb.minY
+                }
+                result.append(contentsOf: sortedRow)
+            }
         }
+        return result
     }
 
     private func bestMatchIndex(for candidate: RBTranslatedTextBlock, excluding used: Set<Int>) -> Int? {

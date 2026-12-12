@@ -1598,4 +1598,294 @@ final class RewindTranslationTests: XCTestCase {
         ])
         XCTAssertEqual(capsMenu.map(\.text), ["CONTROLLER CONFIG", "GRAPHICS OPTIONS"])
     }
+
+    func testAnamorphicHiResTargetDimensionsAndSharpBilinearMetalOCR() async {
+        // 1. Anamorphic 240p double-width retro modes recover natural 4:3 vertical height.
+        let snesHiRes = RBTranslationMetalCapture.targetDimensions(
+            sourceWidth: 512, sourceHeight: 224, minDimension: 768, maxDimension: 1024
+        )
+        XCTAssertEqual(snesHiRes.width, 768)
+        XCTAssertEqual(snesHiRes.height, 672)
+
+        let ps1HiRes = RBTranslationMetalCapture.targetDimensions(
+            sourceWidth: 640, sourceHeight: 240, minDimension: 768, maxDimension: 1024
+        )
+        XCTAssertEqual(ps1HiRes.width, 768)
+        XCTAssertEqual(ps1HiRes.height, 576)
+
+        let saturnHiRes = RBTranslationMetalCapture.targetDimensions(
+            sourceWidth: 704, sourceHeight: 240, minDimension: 768, maxDimension: 1024
+        )
+        XCTAssertEqual(saturnHiRes.width, 768)
+        XCTAssertEqual(saturnHiRes.height, 524)
+
+        // 2. True widescreen / 3:2 handhelds and HD consoles must NEVER be height-doubled.
+        let psp = RBTranslationMetalCapture.targetDimensions(
+            sourceWidth: 480, sourceHeight: 272, minDimension: 768, maxDimension: 1024
+        )
+        XCTAssertEqual(psp.width, 768)
+        XCTAssertEqual(psp.height, 434)
+
+        let gba = RBTranslationMetalCapture.targetDimensions(
+            sourceWidth: 240, sourceHeight: 160, minDimension: 768, maxDimension: 1024
+        )
+        XCTAssertEqual(gba.width, 768)
+        XCTAssertEqual(gba.height, 512)
+
+        let hd = RBTranslationMetalCapture.targetDimensions(
+            sourceWidth: 1920, sourceHeight: 1080, minDimension: 768, maxDimension: 1024
+        )
+        XCTAssertEqual(hd.width, 1024)
+        XCTAssertEqual(hd.height, 576)
+
+        // 3. Real Metal sharp-bilinear upscale of an anamorphic 512x224 SNES Mode 5 dialogue frame
+        //    with a short lowercase trailing line ("lost strength.") -> real Apple Vision OCR.
+        guard let device = MTLCreateSystemDefaultDevice() else { return }
+        let hiResSize = CGSize(width: 512, height: 224)
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = 1.0
+        fmt.opaque = true
+        let img = UIGraphicsImageRenderer(size: hiResSize, format: fmt).image { ctx in
+            UIColor.black.setFill()
+            ctx.fill(CGRect(origin: .zero, size: hiResSize))
+            // Simulate anamorphic 1:2 half-height pixels drawn into 512x224 Mode 5 framebuffer.
+            ctx.cgContext.saveGState()
+            ctx.cgContext.scaleBy(x: 1.0, y: 0.5)
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: UIFont.monospacedSystemFont(ofSize: 22, weight: .bold),
+                .foregroundColor: UIColor.white,
+            ]
+            ("help you recover your" as NSString).draw(at: CGPoint(x: 44, y: 310), withAttributes: attrs)
+            ("lost strength." as NSString).draw(at: CGPoint(x: 44, y: 344), withAttributes: attrs)
+            ctx.cgContext.restoreGState()
+        }
+        guard let cg = img.cgImage else { return }
+        var bgra = [UInt8](repeating: 0, count: 512 * 224 * 4)
+        let cs = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+        guard let cgCtx = CGContext(
+            data: &bgra, width: 512, height: 224, bitsPerComponent: 8,
+            bytesPerRow: 512 * 4, space: cs, bitmapInfo: bitmapInfo
+        ) else { return }
+        cgCtx.draw(cg, in: CGRect(x: 0, y: 0, width: 512, height: 224))
+
+        let desc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .bgra8Unorm, width: 512, height: 224, mipmapped: false
+        )
+        desc.usage = [.shaderRead]
+        guard let tex = device.makeTexture(descriptor: desc) else { return }
+        tex.replace(
+            region: MTLRegionMake2D(0, 0, 512, 224),
+            mipmapLevel: 0,
+            withBytes: bgra,
+            bytesPerRow: 512 * 4
+        )
+
+        let capture = RBTranslationMetalCapture(minDimension: 768, maxDimension: 1024)
+        let frame: RBTranslationCapturedFrame = await withCheckedContinuation { cont in
+            capture.captureAsync(
+                texture: tex,
+                screens: [.fullScreen],
+                verticallyFlipped: false,
+                forceRefresh: true
+            ) { cont.resume(returning: $0) }
+        }
+        if case let .pixelBuffer(pb) = frame.payload {
+            XCTAssertEqual(CVPixelBufferGetWidth(pb), 768)
+            XCTAssertEqual(CVPixelBufferGetHeight(pb), 672)
+            let ocr = RBTranslationVisionEngine().recognize(
+                pixelBuffer: pb,
+                screens: frame.screens,
+                preferredSourceLanguage: "en",
+                useFastRecognition: false,
+                verticallyFlipped: false,
+                targetLanguage: "fr",
+                installedSourceLanguages: ["en"]
+            )
+            let joined = ocr.lines.map(\.text).joined(separator: " ").lowercased()
+            XCTAssertTrue(
+                joined.contains("lost") && joined.contains("strength"),
+                "Anamorphic 512x224 sharp-bilinear capture should recognize lowercase trailing line, got: \(joined)"
+            )
+        }
+        capture.releaseResources()
+    }
+
+    func testGameplayHUDSuppressionAndMenuPreservation() {
+        let full = CGRect(x: 0, y: 0, width: 1, height: 1)
+        let topWideHUD = CGRect(x: 0.04, y: 0.02, width: 0.56, height: 0.12)
+        let topRow1HUD = CGRect(x: 0.04, y: 0.02, width: 0.42, height: 0.07)
+        let topRow2HUD = CGRect(x: 0.04, y: 0.09, width: 0.30, height: 0.08)
+        let bottomStripHUD = CGRect(x: 0.05, y: 0.92, width: 0.45, height: 0.05)
+
+        // All real ActRaiser Action/Sim HUD strips and generic arcade/diagnostic HUDs MUST be suppressed.
+        XCTAssertTrue(RBTranslationTextGrouper.isGameplayHUD("[ACT] ♥x03 TIME 299 SCORE 0", overlayBox: topWideHUD, lineCount: 1))
+        XCTAssertTrue(RBTranslationTextGrouper.isGameplayHUD("CACTJ x83 TIME 299 PLAYER 0000000I", overlayBox: topWideHUD, lineCount: 2))
+        XCTAssertTrue(RBTranslationTextGrouper.isGameplayHUD("CACTJ PLAYER ODI", overlayBox: topRow1HUD, lineCount: 1))
+        XCTAssertTrue(RBTranslationTextGrouper.isGameplayHUD("x03 TIME 269", overlayBox: topRow1HUD, lineCount: 1))
+        XCTAssertTrue(RBTranslationTextGrouper.isGameplayHUD("ACT.", overlayBox: topRow1HUD, lineCount: 1))
+        XCTAssertTrue(RBTranslationTextGrouper.isGameplayHUD("ACTOR PLAYER", overlayBox: topRow2HUD, lineCount: 1))
+        XCTAssertTrue(RBTranslationTextGrouper.isGameplayHUD("PLAYER", overlayBox: topRow2HUD, lineCount: 1))
+        XCTAssertTrue(RBTranslationTextGrouper.isGameplayHUD("PLAYER OR", overlayBox: topRow2HUD, lineCount: 1))
+        XCTAssertTrue(RBTranslationTextGrouper.isGameplayHUD("ACTA X03 TIME 260 PLAYER WIL", overlayBox: topWideHUD, lineCount: 2))
+        XCTAssertTrue(RBTranslationTextGrouper.isGameplayHUD("CACTJ x02 TIME 300 PLAYER 00000", overlayBox: topWideHUD, lineCount: 2))
+        XCTAssertTrue(RBTranslationTextGrouper.isGameplayHUD("FPS 50.0 100 %", overlayBox: topRow1HUD, lineCount: 1))
+        XCTAssertTrue(RBTranslationTextGrouper.isGameplayHUD("RAM 621,2 Mo", overlayBox: topRow1HUD, lineCount: 1))
+        XCTAssertTrue(RBTranslationTextGrouper.isGameplayHUD("JIT off", overlayBox: topRow2HUD, lineCount: 1))
+        XCTAssertTrue(RBTranslationTextGrouper.isGameplayHUD("SCORE 001250", overlayBox: bottomStripHUD, lineCount: 1))
+        XCTAssertTrue(RBTranslationTextGrouper.isGameplayHUD("タイム 299", overlayBox: topRow1HUD, lineCount: 1))
+
+        // Legitimate top menus, prompts, center banners, and RPG status sheets MUST NEVER be suppressed.
+        let topMenuBox = CGRect(x: 0.12, y: 0.10, width: 0.24, height: 0.05)
+        XCTAssertFalse(RBTranslationTextGrouper.isGameplayHUD("To Move", overlayBox: topMenuBox, lineCount: 1))
+        XCTAssertFalse(RBTranslationTextGrouper.isGameplayHUD("Fight", overlayBox: topMenuBox, lineCount: 1))
+        XCTAssertFalse(RBTranslationTextGrouper.isGameplayHUD("Fight monsters", overlayBox: topMenuBox, lineCount: 1))
+        XCTAssertFalse(RBTranslationTextGrouper.isGameplayHUD("Master's Status", overlayBox: topMenuBox, lineCount: 1))
+        XCTAssertFalse(RBTranslationTextGrouper.isGameplayHUD("Other", overlayBox: topMenuBox, lineCount: 1))
+        XCTAssertFalse(RBTranslationTextGrouper.isGameplayHUD("Player Select", overlayBox: topRow1HUD, lineCount: 1))
+        XCTAssertFalse(RBTranslationTextGrouper.isGameplayHUD("STAGE SELECT", overlayBox: topRow1HUD, lineCount: 1))
+        XCTAssertFalse(RBTranslationTextGrouper.isGameplayHUD("WORLD MAP", overlayBox: topRow1HUD, lineCount: 1))
+        XCTAssertFalse(RBTranslationTextGrouper.isGameplayHUD("TIME ATTACK", overlayBox: topRow1HUD, lineCount: 1))
+        XCTAssertFalse(RBTranslationTextGrouper.isGameplayHUD("Please enter Master's name.", overlayBox: CGRect(x: 0.14, y: 0.18, width: 0.70, height: 0.06), lineCount: 1))
+        XCTAssertFalse(RBTranslationTextGrouper.isGameplayHUD("READY!", overlayBox: CGRect(x: 0.40, y: 0.45, width: 0.20, height: 0.06), lineCount: 1))
+        XCTAssertFalse(RBTranslationTextGrouper.isGameplayHUD("ACT-1", overlayBox: CGRect(x: 0.40, y: 0.42, width: 0.20, height: 0.06), lineCount: 1))
+        XCTAssertFalse(RBTranslationTextGrouper.isGameplayHUD("LV 01", overlayBox: CGRect(x: 0.32, y: 0.28, width: 0.14, height: 0.045), lineCount: 1))
+
+        // Action gameplay screen with full top HUD + center "READY!" keeps ONLY "READY!".
+        let actionLines: [RBRecognizedLine] = [
+            RBRecognizedLine(text: "[ACT] x03 TIME 299 SCORE 0", confidence: 0.85, screenNormalizedBox: CGRect(x: 0.05, y: 0.02, width: 0.82, height: 0.06), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "PLAYER", confidence: 0.90, screenNormalizedBox: CGRect(x: 0.05, y: 0.10, width: 0.16, height: 0.06), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "0000000I", confidence: 0.70, screenNormalizedBox: CGRect(x: 0.24, y: 0.10, width: 0.22, height: 0.06), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "READY!", confidence: 0.95, screenNormalizedBox: CGRect(x: 0.40, y: 0.45, width: 0.20, height: 0.06), screenIndex: 0, screenOutputRect: full),
+        ]
+        let actionBlocks = RBTranslationTextGrouper.group(lines: actionLines)
+        XCTAssertEqual(actionBlocks.map(\.text), ["READY!"])
+
+        // Title-Case menu toggles ending in prepositions ("Sound On" / "Music Off") stay separate.
+        let toggleMenu = RBTranslationTextGrouper.group(lines: [
+            RBRecognizedLine(text: "Sound On", confidence: 0.95, screenNormalizedBox: CGRect(x: 0.35, y: 0.40, width: 0.26, height: 0.05), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "Music Off", confidence: 0.95, screenNormalizedBox: CGRect(x: 0.35, y: 0.48, width: 0.28, height: 0.05), screenIndex: 0, screenOutputRect: full),
+        ])
+        XCTAssertEqual(toggleMenu.map(\.text), ["Sound On", "Music Off"])
+    }
+
+    func testAllCapsNormalizationAndTransitiveReadingOrder() {
+        XCTAssertEqual(RBTranslationTextGrouper.normalizeForTranslation("FILLMORE"), "Fillmore")
+        XCTAssertEqual(RBTranslationTextGrouper.normalizeForTranslation("ACT-1"), "Act-1")
+        XCTAssertEqual(RBTranslationTextGrouper.normalizeForTranslation("ALL RIGHTS RESERVED"), "All rights reserved")
+        XCTAssertEqual(RBTranslationTextGrouper.normalizeForTranslation("COPYRIGHT 1990 ENIX/QUINTET"), "Copyright 1990 Enix/Quintet")
+        XCTAssertEqual(RBTranslationTextGrouper.normalizeForTranslation("PRESS B BUTTON"), "Press B button")
+        XCTAssertEqual(RBTranslationTextGrouper.normalizeForTranslation("PRESS A BUTTON"), "Press A button")
+        XCTAssertEqual(RBTranslationTextGrouper.normalizeForTranslation("FINAL FANTASY III"), "Final fantasy III")
+        XCTAssertEqual(RBTranslationTextGrouper.normalizeForTranslation("HP 08"), "HP 08")
+        XCTAssertEqual(RBTranslationTextGrouper.normalizeForTranslation("Story mode"), "Story mode")
+
+        // Mixed-height same-row fragments fed out of order must always assemble in strict left-to-right,
+        // top-to-bottom reading order (never inverting "Press Y Button" / "to cancel any letter").
+        let full = CGRect(x: 0, y: 0, width: 1, height: 1)
+        let mixedOrder: [RBRecognizedLine] = [
+            RBRecognizedLine(text: "any letter", confidence: 0.88, screenNormalizedBox: CGRect(x: 0.44, y: 0.752, width: 0.24, height: 0.032), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "Button", confidence: 0.90, screenNormalizedBox: CGRect(x: 0.36, y: 0.680, width: 0.18, height: 0.052), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "to cancel", confidence: 0.87, screenNormalizedBox: CGRect(x: 0.18, y: 0.742, width: 0.23, height: 0.044), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "Press Y", confidence: 0.91, screenNormalizedBox: CGRect(x: 0.18, y: 0.684, width: 0.16, height: 0.048), screenIndex: 0, screenOutputRect: full),
+        ]
+        let grouped = RBTranslationTextGrouper.group(lines: mixedOrder)
+        XCTAssertEqual(grouped.count, 1)
+        XCTAssertEqual(grouped[0].text, "Press Y Button to cancel any letter")
+    }
+
+    func testMidScrollTimeoutDoesNotLockAndExpandingDialogueUnlocksPartialLock() async {
+        func renderBox(lines: [String]) -> CGImage {
+            let size = CGSize(width: 640, height: 360)
+            let fmt = UIGraphicsImageRendererFormat()
+            fmt.scale = 1.0
+            fmt.opaque = true
+            return UIGraphicsImageRenderer(size: size, format: fmt).image { ctx in
+                UIColor.black.setFill()
+                ctx.fill(CGRect(origin: .zero, size: size))
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: UIFont.systemFont(ofSize: 28, weight: .bold),
+                    .foregroundColor: UIColor.white,
+                ]
+                var y: CGFloat = 180
+                for line in lines {
+                    (line as NSString).draw(at: CGPoint(x: 48, y: y), withAttributes: attrs)
+                    y += 40
+                }
+            }.cgImage!
+        }
+
+        let mockTranslator = MockGameTranslator(prefix: "[FR] ")
+        let cache = RBTranslationCache(useDiskPersistence: false)
+        let metrics = RBTranslationMetricsJournal(engineId: "libretro", logURL: makeTempURL("provisional_expand.log"))
+        var settings = RBTranslationSettings.defaultSettings
+        settings.enabled = true
+        settings.sourceLanguage = "en"
+        settings.targetLanguage = "fr"
+
+        let worker = RBTranslationPipelineWorker(
+            settings: settings,
+            translator: mockTranslator,
+            cache: cache,
+            metrics: metrics,
+            outsideRescanIntervalSeconds: 0.5,
+            maxMotionWaitSeconds: 0.6
+        )
+
+        // Part 1: Expanding dialogue unlocks an earlier partial lock when a trailing line appears.
+        let partialImg = renderBox(lines: ["I am the Angel sent to"])
+        let resPartial = await worker.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: partialImg, screens: [.fullScreen], capturedAtUptime: 1.0, forceRefresh: true)
+        )
+        XCTAssertEqual(resPartial?.count, 1)
+
+        // Next frame after outsideRescanInterval adds the trailing line ("lost strength.") below the locked line.
+        let fullDialogueImg = renderBox(lines: ["I am the Angel sent to", "recover your lost strength."])
+        let resExpanded = await worker.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: fullDialogueImg, screens: [.fullScreen], capturedAtUptime: 2.0, forceRefresh: false)
+        )
+        // If row 1's box triggered settle debounce, send one identical settled frame; otherwise t=2.0 already updated.
+        let resSettled = await worker.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: fullDialogueImg, screens: [.fullScreen], capturedAtUptime: 2.25, forceRefresh: false)
+        )
+        let finalText = (resSettled ?? resExpanded)?.first?.translatedText.lowercased() ?? ""
+        XCTAssertTrue(
+            finalText.contains("strength"),
+            "Expanding dialogue must unlock stale partial lock and include trailing line, got: \(finalText)"
+        )
+
+        // Part 2: Mid-scroll timeout emits a provisional result WITHOUT locking, so the next settled frame replaces it!
+        let scroll1 = renderBox(lines: ["Press B Button to enter"])
+        _ = await worker.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: scroll1, screens: [.fullScreen], capturedAtUptime: 5.0, forceRefresh: false)
+        )
+        let scroll2 = renderBox(lines: ["Press B Button to enter", "any letter"])
+        _ = await worker.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: scroll2, screens: [.fullScreen], capturedAtUptime: 5.3, forceRefresh: false)
+        )
+        // At t=5.8 (> maxMotionWaitSeconds=0.6 from t=5.0), frame STILL changes -> provisional pass (must NOT lock!).
+        let scroll3 = renderBox(lines: ["Press B Button to enter", "any letter you"])
+        let provisional = await worker.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: scroll3, screens: [.fullScreen], capturedAtUptime: 5.8, forceRefresh: false)
+        )
+        XCTAssertNotNil(provisional)
+
+        // Next frame finishes scrolling cleanly at t=6.05 -> because provisional did NOT lock, this immediately
+        // replaces the mid-scroll reading with the crisp final dialogue!
+        let settledClean = renderBox(lines: ["Press B Button to enter", "any letter you select."])
+        let finalClean = await worker.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: settledClean, screens: [.fullScreen], capturedAtUptime: 6.05, forceRefresh: false)
+        )
+        XCTAssertNotNil(finalClean, "First settled frame after a mid-scroll timeout must replace the provisional read")
+        XCTAssertTrue(
+            finalClean?.first?.translatedText.lowercased().contains("select") ?? false,
+            "Clean settled frame must carry complete text, got: \(finalClean?.first?.translatedText ?? "nil")"
+        )
+
+        // Subsequent identical frame at t=6.30 is now cleanly locked and skips OCR!
+        let skippedAfterLock = await worker.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: settledClean, screens: [.fullScreen], capturedAtUptime: 6.30, forceRefresh: false)
+        )
+        XCTAssertNil(skippedAfterLock, "Once settled and locked, identical frames must skip OCR")
+    }
 }

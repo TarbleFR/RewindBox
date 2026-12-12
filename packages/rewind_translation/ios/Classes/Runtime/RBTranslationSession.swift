@@ -40,6 +40,7 @@ public actor RBTranslationPipelineWorker {
     private var motionStartedUptime: TimeInterval?
     private var motionWatchROIs: [CGRect] = []
     private var isAwaitingSettle: Bool = false
+    private var lastPassWasProvisional: Bool = false
     private var pendingFrame: RBTranslationCapturedFrame?
     private var isProcessing: Bool = false
     private var currentSettings: RBTranslationSettings
@@ -55,7 +56,7 @@ public actor RBTranslationPipelineWorker {
         translator: any RBTextTranslating,
         cache: RBTranslationCache = .shared,
         metrics: RBTranslationMetricsJournal,
-        outsideRescanIntervalSeconds: TimeInterval = 1.35,
+        outsideRescanIntervalSeconds: TimeInterval = 0.90,
         maxMotionWaitSeconds: TimeInterval = 1.15
     ) {
         self.currentSettings = settings
@@ -100,6 +101,7 @@ public actor RBTranslationPipelineWorker {
             motionStartedUptime = nil
             motionWatchROIs = []
             isAwaitingSettle = false
+            lastPassWasProvisional = false
             consecutiveUnchangedPasses = 0
         }
     }
@@ -114,6 +116,7 @@ public actor RBTranslationPipelineWorker {
         motionStartedUptime = nil
         motionWatchROIs = []
         isAwaitingSettle = false
+        lastPassWasProvisional = false
         pendingFrame = nil
         consecutiveUnchangedPasses = 0
     }
@@ -171,6 +174,7 @@ public actor RBTranslationPipelineWorker {
         var clearImmediatelyOnEmpty = frame.forceRefresh
         var stillLockedEntries: [LockedBlockEntry] = []
         var justSettled = false
+        var capturedWhileStillMoving = false
 
         if frame.forceRefresh {
             lockedEntries = []
@@ -178,6 +182,7 @@ public actor RBTranslationPipelineWorker {
             motionWatchROIs = []
             lastSettlingSignature = nil
             isAwaitingSettle = false
+            lastPassWasProvisional = false
         }
 
         if let signature {
@@ -194,6 +199,7 @@ public actor RBTranslationPipelineWorker {
                 motionWatchROIs = []
                 lastSettlingSignature = nil
                 isAwaitingSettle = false
+                lastPassWasProvisional = false
                 consecutiveUnchangedPasses = 0
                 cadenceHintHandler?(false, 0)
                 let cleared = stabilizer.update(with: [], clearImmediatelyOnEmpty: true, forceReplace: true)
@@ -233,7 +239,10 @@ public actor RBTranslationPipelineWorker {
                         return nil
                     }
 
-                    // Motion settled (or cap reached for animated transparent backdrops): proceed with ONE clean OCR pass!
+                    // Motion settled (or cap reached while scrolling/animating): if pixels are STILL moving
+                    // at timeout, emit a provisional pass WITHOUT locking `lockedEntries` and keep fast settle
+                    // cadence so the very next settled static frame replaces any blurred mid-scroll reading.
+                    capturedWhileStillMoving = stillMoving
                     isAwaitingSettle = false
                     motionStartedUptime = nil
                     motionWatchROIs = []
@@ -241,10 +250,16 @@ public actor RBTranslationPipelineWorker {
                     clearImmediatelyOnEmpty = true
                     justSettled = true
                 } else if !eval.changed {
-                    consecutiveUnchangedPasses = min(consecutiveUnchangedPasses + 1, 20)
-                    metrics.recordFrameSkippedUnchanged()
-                    cadenceHintHandler?(false, consecutiveUnchangedPasses)
-                    return nil
+                    if lastPassWasProvisional {
+                        // The previous pass ran mid-scroll on timeout; now that pixels stopped changing,
+                        // perform ONE clean settled pass to lock the crisp final dialogue!
+                        clearImmediatelyOnEmpty = true
+                    } else {
+                        consecutiveUnchangedPasses = min(consecutiveUnchangedPasses + 1, 20)
+                        metrics.recordFrameSkippedUnchanged()
+                        cadenceHintHandler?(false, consecutiveUnchangedPasses)
+                        return nil
+                    }
                 }
 
                 // Phase B: Check per-block ROI pixel locks in source-buffer coordinates so animated
@@ -379,29 +394,56 @@ public actor RBTranslationPipelineWorker {
 
         // 3. Group OCR lines into coherent, non-overlapping dialogue boxes / menus / descriptions.
         let rawGrouped = RBTranslationTextGrouper.group(lines: ocrResult.lines)
-        // Exclude newly detected OCR blocks that overlap any pixel-unchanged locked block so
-        // background-triggered rescans can NEVER split, jitter, or overwrite a static dialogue box.
+        // Exclude newly detected OCR blocks that overlap any pixel-unchanged locked block UNLESS the
+        // candidate meaningfully expands it (e.g. a trailing dialogue line finished printing below an
+        // earlier partial lock, or a previously missed lower line is now recognized).
         let grouped: [RBGroupedTextBlock]
         if stillLockedEntries.isEmpty {
             grouped = rawGrouped
         } else {
-            grouped = rawGrouped.filter { candidate in
-                !stillLockedEntries.contains { locked in
+            var expandedLockedIDs = Set<String>()
+            var filteredCandidates: [RBGroupedTextBlock] = []
+            filteredCandidates.reserveCapacity(rawGrouped.count)
+
+            for candidate in rawGrouped {
+                let overlappingLocked = stillLockedEntries.filter { locked in
                     locked.block.screenIndex == candidate.screenIndex
                         && RBTranslationStabilizer.overlapRatio(
                             locked.block.overlayNormalizedBox,
                             candidate.overlayNormalizedBox
                         ) >= 0.20
                 }
+                if overlappingLocked.isEmpty {
+                    filteredCandidates.append(candidate)
+                    continue
+                }
+                let expandsAny = overlappingLocked.contains { locked in
+                    candidate.lineCount > locked.block.lineCount
+                        || candidate.text.count >= locked.block.sourceText.count + 4
+                        || candidate.overlayNormalizedBox.height > locked.block.overlayNormalizedBox.height * 1.15
+                        || candidate.overlayNormalizedBox.width > locked.block.overlayNormalizedBox.width * 1.18
+                }
+                if expandsAny {
+                    for locked in overlappingLocked {
+                        expandedLockedIDs.insert(locked.block.stableID)
+                    }
+                    filteredCandidates.append(candidate)
+                }
             }
+
+            if !expandedLockedIDs.isEmpty {
+                stillLockedEntries.removeAll { expandedLockedIDs.contains($0.block.stableID) }
+            }
+            grouped = filteredCandidates
         }
 
         guard !grouped.isEmpty else {
+            let shouldForceEmptyReplace = frame.forceRefresh || (!capturedWhileStillMoving && lastPassWasProvisional)
             let keptLockedBlocks = stillLockedEntries.map(\.block)
             let stabilized = stabilizer.update(
                 with: keptLockedBlocks,
                 clearImmediatelyOnEmpty: clearImmediatelyOnEmpty,
-                forceReplace: frame.forceRefresh
+                forceReplace: shouldForceEmptyReplace
             )
             if stabilized.isEmpty {
                 lockedEntries = []
@@ -410,6 +452,7 @@ public actor RBTranslationPipelineWorker {
                 lockedEntries = stillLockedEntries
                 lastActiveROIs = stabilized.map(\.sourceNormalizedBox)
             }
+            lastPassWasProvisional = capturedWhileStillMoving
             let totalMs = (ProcessInfo.processInfo.systemUptime - frame.capturedAtUptime) * 1000.0
             metrics.recordPipelinePass(
                 ocrMs: ocrResult.elapsedMs,
@@ -418,7 +461,7 @@ public actor RBTranslationPipelineWorker {
                 hits: 0,
                 misses: 0
             )
-            cadenceHintHandler?(false, 0)
+            cadenceHintHandler?(capturedWhileStillMoving, 0)
             return (stabilized, (frame.forceRefresh && stabilized.isEmpty) ? .noTextDetected : .none)
         }
 
@@ -429,16 +472,21 @@ public actor RBTranslationPipelineWorker {
         // If the recognized text is already in the user's target language, never plaster identical
         // opaque boxes over original game graphics.
         if let resolvedSource, resolvedSource == targetLang {
+            let shouldForceSameLangReplace = frame.forceRefresh || (!capturedWhileStillMoving && lastPassWasProvisional)
             let keptLockedBlocks = stillLockedEntries.map(\.block)
             let stabilized = stabilizer.update(
                 with: keptLockedBlocks,
                 clearImmediatelyOnEmpty: clearImmediatelyOnEmpty,
-                forceReplace: frame.forceRefresh
+                forceReplace: shouldForceSameLangReplace
             )
             if stabilized.isEmpty {
                 lockedEntries = []
                 lastActiveROIs = []
+            } else {
+                lockedEntries = stillLockedEntries
+                lastActiveROIs = stabilized.map(\.sourceNormalizedBox)
             }
+            lastPassWasProvisional = capturedWhileStillMoving
             let totalMs = (ProcessInfo.processInfo.systemUptime - frame.capturedAtUptime) * 1000.0
             metrics.recordPipelinePass(
                 ocrMs: ocrResult.elapsedMs,
@@ -447,7 +495,7 @@ public actor RBTranslationPipelineWorker {
                 hits: 0,
                 misses: 0
             )
-            cadenceHintHandler?(false, 0)
+            cadenceHintHandler?(capturedWhileStillMoving, 0)
             return (stabilized, (frame.forceRefresh && stabilized.isEmpty) ? .alreadyInTargetLanguage : .none)
         }
 
@@ -466,16 +514,17 @@ public actor RBTranslationPipelineWorker {
             for (segIdx, segment) in block.segments.enumerated() {
                 let segText = segment.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !segText.isEmpty else { continue }
+                let queryText = RBTranslationTextGrouper.normalizeForTranslation(segText)
                 let segID = "\(block.id)#\(segIdx)"
                 if let hit = await cache.lookup(
                     sourceLanguage: cacheSourceKey,
                     targetLanguage: targetLang,
-                    text: segText
+                    text: queryText
                 ) {
                     cachedTexts[segID] = hit
                     hits += 1
                 } else {
-                    uncachedItems.append((id: segID, text: segText))
+                    uncachedItems.append((id: segID, text: queryText))
                     misses += 1
                 }
             }
@@ -578,13 +627,14 @@ public actor RBTranslationPipelineWorker {
             )
         }
 
+        let shouldForceReplace = frame.forceRefresh || (!capturedWhileStillMoving && lastPassWasProvisional)
         let stabilized = stabilizer.update(
             with: translatedBlocks,
             clearImmediatelyOnEmpty: clearImmediatelyOnEmpty,
-            forceReplace: frame.forceRefresh
+            forceReplace: shouldForceReplace
         )
         lastActiveROIs = stabilized.map(\.sourceNormalizedBox)
-        if let signature {
+        if let signature, !capturedWhileStillMoving {
             let priorLockedByID = Dictionary(
                 uniqueKeysWithValues: stillLockedEntries.map { ($0.block.stableID, $0.lockedSignature) }
             )
@@ -594,8 +644,11 @@ public actor RBTranslationPipelineWorker {
                     lockedSignature: priorLockedByID[block.stableID] ?? signature
                 )
             }
+            lastPassWasProvisional = false
         } else {
-            lockedEntries = []
+            // Do not lock blurred mid-scroll readings; keep fast settle cadence so the next static frame replaces them.
+            lockedEntries = stillLockedEntries
+            lastPassWasProvisional = capturedWhileStillMoving
         }
 
         let e2eMs = (ProcessInfo.processInfo.systemUptime - frame.capturedAtUptime) * 1000.0
@@ -606,7 +659,7 @@ public actor RBTranslationPipelineWorker {
             hits: hits,
             misses: misses
         )
-        cadenceHintHandler?(false, 0)
+        cadenceHintHandler?(capturedWhileStillMoving, 0)
 
         if stabilized.isEmpty && notice == .none && frame.forceRefresh {
             notice = .alreadyInTargetLanguage

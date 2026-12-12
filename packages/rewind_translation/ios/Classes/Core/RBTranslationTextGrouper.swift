@@ -363,6 +363,331 @@ public enum RBTranslationTextGrouper {
         return a == b
     }
 
+    private static let hudKeywordTokens: Set<String> = [
+        "score", "hiscore", "hi-score", "time", "timer", "player", "life", "lives",
+        "hp", "mp", "sp", "ep", "ap", "gp", "cp", "tp", "xp", "exp", "lv", "lvl",
+        "stage", "world", "round", "wave", "zone", "act", "sim", "boss", "enemy", "angel",
+        "coin", "coins", "ring", "rings", "gold", "gil", "ammo", "fuel", "lap", "pos",
+        "combo", "bonus", "pts", "pt", "fps", "emu", "gpu", "cpu", "ram", "bat", "jit",
+        "1up", "2up", "3up", "p1", "p2", "p3", "p4", "1p", "2p",
+        // Common retro bitmap OCR mutations of bracketed HUD tags like [ACT] / [SIM]
+        "cactj", "cact", "actj", "acta", "actl", "csimj", "csim", "simj", "ange",
+    ]
+
+    private static let hudPairedCompanionTokens: Set<String> = [
+        "actor", "odi", "wil", "off", "on", "mo", "mb", "gb", "ms", "hz", "max", "min",
+    ]
+
+    private static let cjkHUDTokens: Set<String> = [
+        "スコア", "タイム", "プレイヤー", "ライフ", "ステージ", "ワールド",
+        "残機", "得点", "時間", "体力", "魔力", "レベル", "コイン", "リング",
+    ]
+
+    private static let preservedTranslationAcronyms: Set<String> = [
+        "ok", "hp", "mp", "sp", "lv", "xp", "exp", "vs", "tv", "2d", "3d", "ko", "ai",
+        "rpg", "fps", "cpu", "gpu", "ram", "rom", "bgm", "sfx", "lcd", "crt", "rgb",
+        "ps1", "ps2", "ps3", "psp", "3ds", "nds", "gba", "gbc", "nes", "snes", "n64",
+        "gc", "wii", "pc", "ui", "hud", "dlc", "hd", "sd", "usa", "eur", "jpn", "pal",
+        "ntsc", "tm", "sm", "ii", "iii", "iv", "vi", "vii", "viii", "ix", "xi", "xii",
+        "xiii", "xiv", "xv", "xvi",
+    ]
+
+    private static let buttonPromptVerbs: Set<String> = [
+        "press", "push", "hold", "tap", "hit", "release", "use", "button",
+    ]
+
+    /// Detects active in-game HUD status strips (top or thin bottom edge bars carrying scores,
+    /// timers, lives/multipliers, health gauges, player badges, or diagnostic counters — e.g.
+    /// ActRaiser's `[ACT] x03 TIME 299 SCORE 0 / PLAYER ||||||||`) so gameplay HUDs are never
+    /// translated into noisy flickering boxes, while preserving menus, titles, prompts, and
+    /// full-screen RPG status sheets.
+    public static func isGameplayHUD(
+        _ raw: String,
+        overlayBox: CGRect,
+        lineCount: Int = 1,
+        averageConfidence: Float = 1.0
+    ) -> Bool {
+        let inTopHUDBand = overlayBox.maxY <= 0.195
+        let inBottomHUDBand = overlayBox.minY >= 0.89 && overlayBox.height <= 0.09
+        guard inTopHUDBand || inBottomHUDBand else { return false }
+        guard lineCount <= 2 else { return false }
+
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 48 else { return false }
+
+        let hasCJK = trimmed.unicodeScalars.contains(where: isCJKScalar)
+        let rawTokens = trimmed
+            .components(separatedBy: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ":")))
+            .filter { !$0.isEmpty }
+        guard !rawTokens.isEmpty else { return false }
+
+        // 1. Explicit HUD bracket / pipe / repeated-gauge OCR artifacts inside the HUD band.
+        if !hasCJK {
+            if trimmed.contains("[") || trimmed.contains("]") || trimmed.contains("|") {
+                return true
+            }
+            if trimmed.contains("III") || trimmed.contains("lll") || trimmed.contains("0000") || trimmed.contains("OOOO") {
+                return true
+            }
+        }
+
+        let stripChars = CharacterSet(charactersIn: ".,!?;()[]{}<>\"'|-=_•%♥❤★☆")
+        var letterCount = 0
+        var digitCount = 0
+        for scalar in trimmed.unicodeScalars {
+            if CharacterSet.letters.contains(scalar) {
+                letterCount += 1
+            } else if CharacterSet.decimalDigits.contains(scalar) {
+                digitCount += 1
+            }
+        }
+
+        var hudKeywordCount = 0
+        var counterOrDigitTokenCount = 0
+        var gaugeTokenCount = 0
+        var pairedNoiseCount = 0
+        var mixedCaseProseWords = 0
+        var shortAllCapsCount = 0
+        var gluedAllCapsCount = 0
+
+        let gaugeGlyphSet = CharacterSet(charactersIn: "Il1|T!i0Oo")
+
+        for rawTok in rawTokens {
+            let clean = rawTok.trimmingCharacters(in: stripChars)
+            guard !clean.isEmpty else { continue }
+            let lower = clean.lowercased()
+
+            if isMultiplierOrPlayerBadge(clean) || isFractionCounter(clean) {
+                counterOrDigitTokenCount += 1
+                continue
+            }
+
+            if clean.unicodeScalars.allSatisfy({ CharacterSet.decimalDigits.contains($0) || $0 == "," || $0 == "." }),
+               clean.unicodeScalars.contains(where: { CharacterSet.decimalDigits.contains($0) })
+            {
+                counterOrDigitTokenCount += 1
+                continue
+            }
+
+            if hudKeywordTokens.contains(lower) || cjkHUDTokens.contains(clean) {
+                hudKeywordCount += 1
+                continue
+            }
+
+            if clean.count >= 4,
+               clean.unicodeScalars.allSatisfy({ gaugeGlyphSet.contains($0) }),
+               (clean.contains("I") || clean.contains("l") || clean.contains("|") || clean.contains("0") || clean.contains("1"))
+            {
+                gaugeTokenCount += 1
+                continue
+            }
+
+            if hudPairedCompanionTokens.contains(lower) {
+                pairedNoiseCount += 1
+                continue
+            }
+
+            let asciiLetters = clean.filter { $0.isLetter && $0.isASCII }
+            let allUpper = !asciiLetters.isEmpty && asciiLetters.allSatisfy(\.isUppercase)
+            if allUpper && clean.count >= 11 && rawTokens.count <= 3 {
+                gluedAllCapsCount += 1
+            } else if allUpper && clean.count <= 10 {
+                shortAllCapsCount += 1
+            } else if asciiLetters.contains(where: \.isLowercase) && clean.count >= 3 {
+                mixedCaseProseWords += 1
+            }
+        }
+
+        let effectiveTokenCount = max(1, rawTokens.count)
+
+        // 2. Any gauge-bar token (e.g. "0000000I", "TITI", "0O0I") or glued badge ("SIMOFILLMORE") in HUD band.
+        if gaugeTokenCount >= 1 || gluedAllCapsCount >= 1 {
+            return true
+        }
+
+        // 3. Multiplier / fraction / score-digit counters paired with HUD labels or high numeric density
+        //    (e.g. "TIME 299", "x03 TIME 269", "SCORE 0", "ACTA X03 TIME 260 PLAYER WIL", "FPS 50.0 100 %").
+        if counterOrDigitTokenCount >= 1 {
+            if hudKeywordCount >= 1 {
+                return true
+            }
+            if rawTokens.contains(where: { isMultiplierOrPlayerBadge($0.trimmingCharacters(in: stripChars)) || isFractionCounter($0.trimmingCharacters(in: stripChars)) }) {
+                return true
+            }
+            let digitRatio = Double(digitCount) / Double(max(1, letterCount + digitCount))
+            if digitCount >= 2 && digitRatio >= 0.25 && mixedCaseProseWords <= 1 {
+                return true
+            }
+        }
+
+        // 4. Pure HUD-label lines even without digits (e.g. "PLAYER", "ACT", "ACT.", "SCORE", "TIME",
+        //    "CACTJ PLAYER ODI", "ACTOR PLAYER", "PLAYER OR", "JIT off") while keeping legitimate
+        //    mixed-case or multi-word menu headers like "Player Select", "Stage Select", "World Map",
+        //    "Time Attack", "To Move", "Fight", "Master's Status".
+        if hudKeywordCount >= 1 {
+            if hasCJK && hudKeywordCount == effectiveTokenCount {
+                return true
+            }
+            if !hasCJK && mixedCaseProseWords == 0 {
+                if hudKeywordCount + pairedNoiseCount == effectiveTokenCount {
+                    return true
+                }
+                // Single HUD keyword paired with a tiny 1-2 letter OCR tail (e.g. "PLAYER OR" / "PLAYER OU").
+                if effectiveTokenCount <= 2,
+                   rawTokens.contains(where: { $0.trimmingCharacters(in: stripChars).count <= 2 })
+                {
+                    return true
+                }
+                // Compact corner HUD badge (e.g. "FILLMORE ANGEL" in top-left corner).
+                if inTopHUDBand && overlayBox.maxY <= 0.13 && overlayBox.width <= 0.46
+                    && effectiveTokenCount <= 3
+                    && hudKeywordCount + pairedNoiseCount + shortAllCapsCount == effectiveTokenCount
+                    && !rawTokens.contains(where: { ["select", "map", "menu", "mode", "attack", "rush", "options", "status"].contains($0.trimmingCharacters(in: stripChars).lowercased()) })
+                {
+                    return true
+                }
+            }
+        }
+
+        // 5. Low-confidence non-prose noise in the top corner HUD band.
+        if inTopHUDBand && overlayBox.maxY <= 0.14 && overlayBox.width <= 0.46
+            && !hasCJK && trimmed.count <= 32 && averageConfidence < 0.62 && mixedCaseProseWords <= 1
+        {
+            return true
+        }
+
+        return false
+    }
+
+    private static func isMultiplierOrPlayerBadge(_ token: String) -> Bool {
+        let chars = Array(token)
+        guard chars.count >= 2 && chars.count <= 4 else { return false }
+        let first = chars[0]
+        if first == "x" || first == "X" || first == "×" {
+            return chars.dropFirst().allSatisfy(\.isNumber)
+        }
+        let lower = token.lowercased()
+        if lower == "1up" || lower == "2up" || lower == "3up"
+            || lower == "p1" || lower == "p2" || lower == "p3" || lower == "p4"
+            || lower == "1p" || lower == "2p"
+        {
+            return true
+        }
+        return false
+    }
+
+    private static func isFractionCounter(_ token: String) -> Bool {
+        let parts = token.split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty else { return false }
+        return parts[0].allSatisfy(\.isNumber) && parts[1].allSatisfy(\.isNumber)
+    }
+
+    /// Normalizes ALL-CAPS Latin retro game strings into natural Sentence Case before querying
+    /// Apple Translation so neural MT stops splitting compound proper nouns (e.g. `FILLMORE` ->
+    /// `Fillmore` instead of `REMPLIR PLUS`) or misinterpreting ALL-CAPS labels (`ACT-1` -> `Act-1`,
+    /// `ALL RIGHTS RESERVED` -> `All rights reserved`), while preserving acronyms (`HP`, `MP`, `OK`,
+    /// `RPG`, `3DS`, `III`) and controller button letters (`B`, `X`, `Y`, `L`, `R`).
+    public static func normalizeForTranslation(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return trimmed }
+        guard !trimmed.unicodeScalars.contains(where: isCJKScalar) else { return trimmed }
+        guard isAllCapsLatin(trimmed) else { return trimmed }
+
+        let tokens = trimmed.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard !tokens.isEmpty else { return trimmed }
+
+        var out: [String] = []
+        out.reserveCapacity(tokens.count)
+        var capitalizeNext = true
+        var previousWordLower = ""
+
+        for token in tokens {
+            let transformed = normalizeAllCapsToken(
+                token,
+                capitalizeStart: capitalizeNext || tokens.count == 1,
+                previousWordLower: previousWordLower
+            )
+            out.append(transformed)
+
+            let cleanLower = token
+                .trimmingCharacters(in: .punctuationCharacters)
+                .lowercased()
+            previousWordLower = cleanLower
+
+            if let last = token.last, ".!?:".contains(last) {
+                capitalizeNext = true
+            } else {
+                capitalizeNext = false
+            }
+        }
+        return out.joined(separator: " ")
+    }
+
+    private static func normalizeAllCapsToken(
+        _ token: String,
+        capitalizeStart: Bool,
+        previousWordLower: String
+    ) -> String {
+        // Handle slash-separated tokens (e.g. "ENIX/QUINTET" -> "Enix/Quintet", "HP/MP" -> "HP/MP").
+        if token.contains("/") {
+            let parts = token.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+            return parts.map {
+                normalizeAllCapsToken($0, capitalizeStart: true, previousWordLower: "")
+            }.joined(separator: "/")
+        }
+        // Handle hyphen-separated tokens (e.g. "ACT-1" -> "Act-1", "HI-SCORE" -> "Hi-score").
+        if token.contains("-") && token.count >= 3 {
+            let parts = token.split(separator: "-", omittingEmptySubsequences: false).map(String.init)
+            return parts.enumerated().map { idx, part in
+                normalizeAllCapsToken(
+                    part,
+                    capitalizeStart: idx == 0 ? capitalizeStart : false,
+                    previousWordLower: ""
+                )
+            }.joined(separator: "-")
+        }
+
+        let coreLower = token.trimmingCharacters(in: .punctuationCharacters).lowercased()
+        guard !coreLower.isEmpty else { return token }
+
+        if preservedTranslationAcronyms.contains(coreLower) {
+            return token
+        }
+
+        // Preserve English pronoun "I" and its contractions ("I'M", "I'LL", "I'VE", "I'D").
+        if coreLower == "i" || coreLower == "i'm" || coreLower == "i'll" || coreLower == "i've" || coreLower == "i'd" {
+            return capitalizeFirstLetter(of: token.lowercased())
+        }
+
+        // Preserve single-letter controller buttons (B, X, Y, L, R, Z, and A after button verbs like "PRESS A").
+        if coreLower.count == 1, let first = coreLower.first, first.isLetter {
+            if coreLower != "a" || buttonPromptVerbs.contains(previousWordLower) {
+                return token
+            }
+        }
+
+        let lower = token.lowercased()
+        if capitalizeStart {
+            return capitalizeFirstLetter(of: lower)
+        }
+        return lower
+    }
+
+    private static func capitalizeFirstLetter(of text: String) -> String {
+        var result = ""
+        result.reserveCapacity(text.count)
+        var didCapitalize = false
+        for ch in text {
+            if !didCapitalize && ch.isLetter {
+                result.append(contentsOf: ch.uppercased())
+                didCapitalize = true
+            } else {
+                result.append(ch)
+            }
+        }
+        return result
+    }
+
     /// Groups recognized lines per screen into ordered, strictly non-overlapping `RBGroupedTextBlock`s.
     public static func group(lines: [RBRecognizedLine], options: Options = .default) -> [RBGroupedTextBlock] {
         let byScreenRaw = Dictionary(grouping: lines, by: \.screenIndex)
@@ -373,20 +698,16 @@ public enum RBTranslationTextGrouper {
             let screenOutputRect = rawScreenLines[0].screenOutputRect
             let screenSourceRect = rawScreenLines[0].screenSourceRect
 
-            // Step 0: sort raw lines and detect virtual-keyboard regions on this screen BEFORE filtering
-            // so character-entry grids AND the player's typed name slot above them are cleanly excluded.
-            let rawSorted = rawScreenLines.filter { line in
+            // Step 0: sort raw lines using strict transitive visual-row ordering and detect virtual-keyboard
+            // regions on this screen BEFORE filtering so character-entry grids AND the player's typed name
+            // slot above them are cleanly excluded.
+            let rawFiltered = rawScreenLines.filter { line in
                 line.confidence >= options.minimumConfidence
                     && line.screenNormalizedBox.width >= 0.010
                     && line.screenNormalizedBox.height >= 0.008
                     && !line.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            }.sorted { a, b in
-                let rowTolerance = min(a.screenNormalizedBox.height, b.screenNormalizedBox.height) * 0.45
-                if abs(a.screenNormalizedBox.midY - b.screenNormalizedBox.midY) <= rowTolerance {
-                    return a.screenNormalizedBox.minX < b.screenNormalizedBox.minX
-                }
-                return a.screenNormalizedBox.minY < b.screenNormalizedBox.minY
             }
+            let rawSorted = sortLinesInReadingOrder(rawFiltered)
             guard !rawSorted.isEmpty else { continue }
 
             // Step 1: merge fragments that sit on the same visual line with a small horizontal gap.
@@ -423,7 +744,8 @@ public enum RBTranslationTextGrouper {
                 : CGRect.null
 
             // Step 2: filter out virtual keyboard rows, stray fragments inside the detected keyboard grid
-            // (e.g. cursor-split "CD AB"), player-typed name slots above a keyboard, HUD noise, and gibberish.
+            // (e.g. cursor-split "CD AB"), player-typed name slots above a keyboard, gameplay HUD strips,
+            // and OCR gibberish.
             let meaningfulLines = mergedHorizontal.filter { line in
                 if isVirtualKeyboardText(line.text) {
                     return false
@@ -435,6 +757,18 @@ public enum RBTranslationTextGrouper {
                     if isNameEntryInputSlot(line, keyboardBox: keyboardUnion) {
                         return false
                     }
+                }
+                let lineOverlayBox = mapScreenBoxToOverlay(
+                    screenBox: line.screenNormalizedBox,
+                    screenOutputRect: screenOutputRect
+                )
+                if isGameplayHUD(
+                    line.text,
+                    overlayBox: lineOverlayBox,
+                    lineCount: 1,
+                    averageConfidence: line.confidence
+                ) {
+                    return false
                 }
                 return isMeaningfulGameText(line.text)
             }
@@ -577,14 +911,56 @@ public enum RBTranslationTextGrouper {
         return false
     }
 
+    /// Strict transitive reading-order sort: sorts deterministically by vertical center, groups
+    /// fragments sharing a visual row (substantial vertical overlap or common baseline), and sorts
+    /// each row left-to-right so mixed-height lines can never invert word order.
     private static func sortLinesInReadingOrder(_ lines: [RBRecognizedLine]) -> [RBRecognizedLine] {
-        lines.sorted { a, b in
-            let rowTolerance = min(a.screenNormalizedBox.height, b.screenNormalizedBox.height) * 0.45
-            if abs(a.screenNormalizedBox.midY - b.screenNormalizedBox.midY) <= rowTolerance {
-                return a.screenNormalizedBox.minX < b.screenNormalizedBox.minX
+        guard lines.count > 1 else { return lines }
+        let byY = lines.sorted { a, b in
+            let ba = a.screenNormalizedBox
+            let bb = b.screenNormalizedBox
+            if abs(ba.midY - bb.midY) > 0.0001 {
+                return ba.midY < bb.midY
             }
-            return a.screenNormalizedBox.minY < b.screenNormalizedBox.minY
+            if abs(ba.minX - bb.minX) > 0.0001 {
+                return ba.minX < bb.minX
+            }
+            return ba.minY < bb.minY
         }
+
+        var rows: [(unionBox: CGRect, items: [RBRecognizedLine])] = []
+        rows.reserveCapacity(byY.count)
+        for line in byY {
+            let lb = line.screenNormalizedBox
+            if let lastIdx = rows.indices.last {
+                let rb = rows[lastIdx].unionBox
+                let minH = min(rb.height, lb.height)
+                let maxH = max(rb.height, lb.height)
+                let overlapY = min(rb.maxY, lb.maxY) - max(rb.minY, lb.minY)
+                let sameBaseline = overlapY >= minH * 0.25 && abs(rb.maxY - lb.maxY) <= maxH * 0.30
+                if minH > 0, (overlapY >= minH * 0.45 || sameBaseline) {
+                    rows[lastIdx].items.append(line)
+                    rows[lastIdx].unionBox = rb.union(lb)
+                    continue
+                }
+            }
+            rows.append((unionBox: lb, items: [line]))
+        }
+
+        var result: [RBRecognizedLine] = []
+        result.reserveCapacity(byY.count)
+        for row in rows {
+            let sortedRow = row.items.sorted { a, b in
+                let ba = a.screenNormalizedBox
+                let bb = b.screenNormalizedBox
+                if abs(ba.minX - bb.minX) > 0.0001 {
+                    return ba.minX < bb.minX
+                }
+                return ba.minY < bb.minY
+            }
+            result.append(contentsOf: sortedRow)
+        }
+        return result
     }
 
     private static func hasInterveningLine(
@@ -649,45 +1025,27 @@ public enum RBTranslationTextGrouper {
         let hasCJK = trimmed.unicodeScalars.contains(where: isCJKScalar)
         let words = trimmed.split(whereSeparator: \.isWhitespace)
 
-        // 1. Suppress isolated tiny low-confidence sprite/cloud hallucinations (e.g. "Demi-cadrati").
-        if lineCount == 1 && !hasCJK && words.count <= 2 && trimmed.count <= 14 && averageConfidence < 0.48 {
-            return true
+        // 1. Suppress isolated tiny low-confidence sprite/cloud hallucinations (e.g. "Demi-cadrati")
+        //    without touching legitimate clean single-word menu items ("Fight", "No", "Yes", "Other").
+        if lineCount == 1 && !hasCJK && words.count <= 2 && trimmed.count <= 14 {
+            if averageConfidence < 0.48 {
+                return true
+            }
+            let hasSuspiciousSpritePunct = trimmed.contains("-") || trimmed.contains(":") || trimmed.contains(";")
+            if hasSuspiciousSpritePunct && overlayBox.width <= 0.12 && overlayBox.height <= 0.045 && averageConfidence < 0.65 {
+                return true
+            }
         }
 
-        // 2. Suppress noisy corner HUD strips (e.g. sparkling icon + town name + health bar pips
-        //    such as "[SIMOFILLMORE ANGE TITI" / "CSIMJFILLMORE ANGEL III") while preserving
-        //    full-width top dialogue boxes and clean high-confidence menus.
-        let isCornerTopHUD = overlayBox.maxY <= 0.13 && overlayBox.width <= 0.46
-        if isCornerTopHUD && !hasCJK && lineCount <= 2 && trimmed.count <= 32 {
-            if averageConfidence < 0.62 {
-                return true
-            }
-            if trimmed.contains("[") || trimmed.contains("]") || trimmed.contains("|") {
-                return true
-            }
-            // Repeated bar glyphs misread as "III" / "lll" or vertical-pip health gauges read as "TITI"/"ITIT".
-            if trimmed.contains("III") || trimmed.contains("lll") {
-                return true
-            }
-            let meterGlyphSet = CharacterSet(charactersIn: "Il1|T!i")
-            let hasVerticalGaugeToken = words.contains { word in
-                let w = String(word)
-                guard w.count >= 4 else { return false }
-                let allMeterChars = w.unicodeScalars.allSatisfy { meterGlyphSet.contains($0) }
-                let hasBarLike = w.contains("I") || w.contains("l") || w.contains("|") || w.contains("1")
-                return allMeterChars && hasBarLike
-            }
-            if hasVerticalGaugeToken {
-                return true
-            }
-            let hasGluedAllCapsToken = words.contains { word in
-                word.count >= 11
-                    && word.allSatisfy { $0.isUppercase && $0.isASCII }
-                    && words.count <= 3
-            }
-            if hasGluedAllCapsToken {
-                return true
-            }
+        // 2. Suppress in-game gameplay HUD bars (top & thin bottom status strips, life/time/score/player
+        //    counters, and gauge artifacts) across all retro and modern consoles.
+        if isGameplayHUD(
+            trimmed,
+            overlayBox: overlayBox,
+            lineCount: lineCount,
+            averageConfidence: averageConfidence
+        ) {
+            return true
         }
 
         return false
@@ -778,8 +1136,11 @@ public enum RBTranslationTextGrouper {
             return true
         }
         if let lastWord = trimmed.split(whereSeparator: \.isWhitespace).last {
-            let clean = String(lastWord).trimmingCharacters(in: .punctuationCharacters).lowercased()
-            if latinContinuationEndWords.contains(clean) {
+            let clean = String(lastWord).trimmingCharacters(in: .punctuationCharacters)
+            // Keep Title-Case menu toggles like "Sound On" / "Log In" distinct from lowercase prose continuations
+            // like "put faith in\nFillmore."
+            let startsCapitalized = clean.first?.isUppercase ?? false
+            if !startsCapitalized && latinContinuationEndWords.contains(clean.lowercased()) {
                 return true
             }
         }
