@@ -1447,10 +1447,21 @@ public enum RBTranslationTextGrouper {
         }
 
         // 2. Horizontal menu bars: 2+ short options sitting on the exact same visual row with clear column separation.
-        for i in 0..<lines.count where membership[i] == nil && isMenuCandidate(lines[i]) {
+        //    Never kidnap lines that belong to a 2-line compound/staggered top title ("Mode" / "Select")
+        //    into a horizontal menu bar with an unrelated choice across the screen ("1P MODE").
+        var titlePairIndices = Set<Int>()
+        for a in 0..<lines.count {
+            for b in (a + 1)..<lines.count {
+                if isCompoundTopTitlePair(lines[a], lines[b]) || isStaggeredTitlePair(lines[a], lines[b]) {
+                    titlePairIndices.insert(a)
+                    titlePairIndices.insert(b)
+                }
+            }
+        }
+        for i in 0..<lines.count where membership[i] == nil && !titlePairIndices.contains(i) && isMenuCandidate(lines[i]) {
             let bi = lines[i].screenNormalizedBox
             var rowGroup: [Int] = [i]
-            for j in (i + 1)..<lines.count where membership[j] == nil && isMenuCandidate(lines[j]) {
+            for j in (i + 1)..<lines.count where membership[j] == nil && !titlePairIndices.contains(j) && isMenuCandidate(lines[j]) {
                 let bj = lines[j].screenNormalizedBox
                 let minH = min(bi.height, bj.height)
                 let overlapY = min(bi.maxY, bj.maxY) - max(bi.minY, bj.minY)
@@ -2373,6 +2384,11 @@ public enum RBTranslationTextGrouper {
         let leftTrim = left.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let rightTrim = right.text.trimmingCharacters(in: .whitespacesAndNewlines)
 
+        // Never glue a key:value settings label ("LEVEL :", "STOCK :") onto its separate value column ("EASY", "3").
+        if (leftTrim.hasSuffix(":") || leftTrim.hasSuffix("：")) && gapX > avgH * 0.65 {
+            return false
+        }
+
         // Never glue an ALL-CAPS standalone menu command ("OPTION", "DATA", "BACK") onto a mixed-case
         // background logo fragment ("Smash", "Super") across a visible gap.
         let leftAllCapsWord = isAllCapsLatin(leftTrim) && !leftTrim.contains(" ")
@@ -2399,18 +2415,22 @@ public enum RBTranslationTextGrouper {
         let isInlineSingleChar = (leftTrim.count == 1 || rightTrim.count == 1)
         let isBottomAllCapsTitleRow = lb.minY >= 0.70 && rb.minY >= 0.70
             && isAllCapsLatin(leftTrim) && isAllCapsLatin(rightTrim)
-        let bothSingleAllCaps = !leftTrim.contains(" ") && !rightTrim.contains(" ")
-            && leftTrim.count >= 2 && leftTrim.count <= 10
-            && rightTrim.count >= 2 && rightTrim.count <= 10
-            && leftTrim.allSatisfy({ !$0.isLetter || $0.isUppercase })
-            && rightTrim.allSatisfy({ !$0.isLetter || $0.isUppercase })
+        let leftLastToken = leftTrim.split(whereSeparator: \.isWhitespace).last.map(String.init) ?? leftTrim
+        let rightFirstToken = rightTrim.split(whereSeparator: \.isWhitespace).first.map(String.init) ?? rightTrim
+        let bothEdgeAllCaps = leftLastToken.count >= 2 && leftLastToken.count <= 10
+            && rightFirstToken.count >= 2 && rightFirstToken.count <= 10
+            && leftLastToken.contains(where: \.isLetter)
+            && rightFirstToken.contains(where: \.isLetter)
+            && leftLastToken.allSatisfy({ !$0.isLetter || $0.isUppercase })
+            && rightFirstToken.allSatisfy({ !$0.isLetter || $0.isUppercase })
         let isKnownAllCapsPair: Bool = {
-            guard bothSingleAllCaps else { return false }
-            let pair = "\(leftTrim.lowercased()) \(rightTrim.lowercased())"
+            guard bothEdgeAllCaps else { return false }
+            let pair = "\(leftLastToken.lowercased()) \(rightFirstToken.lowercased())"
             return [
                 "1p mode", "vs mode", "new game", "high score", "total high", "time attack",
                 "stage select", "mode select", "world map", "player select", "press start",
-                "game over", "story mode", "action mode", "1p game",
+                "game over", "story mode", "action mode", "1p game", "sound test",
+                "free play", "bonus game", "training mode", "character select",
             ].contains(pair)
         }()
         let maxWordGap: CGFloat
@@ -2422,9 +2442,10 @@ public enum RBTranslationTextGrouper {
         } else if isBottomAllCapsTitleRow {
             // Keep wide-spaced title/copyright lines unified ("ALL" + "RIGHTS RESERVED").
             maxWordGap = min(0.105, max(avgH * 2.30, 0.062))
-        } else if bothSingleAllCaps && !isKnownAllCapsPair && lb.minY < 0.65 {
-            // Prevent adjacent ALL-CAPS character portrait cells ("YOSHI" | "KIRBY" | "FOX") from fusing.
-            maxWordGap = min(0.026, max(avgH * 0.80, 0.018))
+        } else if bothEdgeAllCaps && !isKnownAllCapsPair && lb.minY < 0.65 {
+            // Prevent adjacent ALL-CAPS character portrait cells ("MARIO" | "DK", "YOSHI" | "KIRBY" | "FOX")
+            // from chaining together horizontally across portrait gutters.
+            maxWordGap = min(0.017, avgH * 0.52)
         } else {
             maxWordGap = min(0.062, max(avgH * 1.45, 0.036))
         }

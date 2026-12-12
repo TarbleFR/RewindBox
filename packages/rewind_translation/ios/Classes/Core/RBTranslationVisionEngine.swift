@@ -749,10 +749,19 @@ public struct RBTranslationVisionEngine: Sendable {
                 return localTopLeftBox
             }
 
+            var visionBox = observation.boundingBox
+            if let charRect = try? chosen.boundingBox(for: rawString.startIndex..<rawString.endIndex)?.boundingBox,
+               charRect.width > 0.001, charRect.height > 0.001
+            {
+                visionBox = visionBox.union(charRect)
+            }
+            let observationScreenBox = mapVisionBoxToScreen(visionBox)
+
             // Extract per-word bounding boxes when Vision returned multiple whitespace-separated words
             // so fused portrait grid rows ("YOSHI KIRBY FOX"), foreground+watermark collisions
             // ("OPTION Smash P", "Se VS uper Mode"), and trailing score counters ("Total High Score 00000001000")
-            // split cleanly at their real pixel boundaries.
+            // split cleanly at their real pixel boundaries — while preserving Vision's full line-height
+            // bounding box whenever the line stays intact (avoiding tight cap-height vertical shrinkage).
             let wordRanges = Self.whitespaceWordRanges(in: rawString)
             if wordRanges.count >= 2 {
                 var samples: [WordBoxSample] = []
@@ -778,18 +787,51 @@ public struct RBTranslationVisionEngine: Sendable {
                         screenOutputRect: screen.outputRect,
                         screenSourceRect: screen.sourceRect
                     )
-                    lines.append(contentsOf: splitLines)
+                    let stayedIntactSingleLine = splitLines.count == 1
+                        && splitLines[0].text.split(whereSeparator: \.isWhitespace).count == samples.count
+                    if stayedIntactSingleLine {
+                        let intact = splitLines[0]
+                        lines.append(
+                            RBRecognizedLine(
+                                text: intact.text,
+                                confidence: intact.confidence,
+                                screenNormalizedBox: observationScreenBox,
+                                screenIndex: intact.screenIndex,
+                                screenOutputRect: intact.screenOutputRect,
+                                screenSourceRect: intact.screenSourceRect,
+                                foregroundProminence: intact.foregroundProminence
+                            )
+                        )
+                    } else {
+                        // Preserve exact per-word horizontal bounds while keeping observation line height when co-linear.
+                        let adjusted: [RBRecognizedLine] = splitLines.map { sub in
+                            let sb = sub.screenNormalizedBox
+                            if abs(sb.midY - observationScreenBox.midY) <= observationScreenBox.height * 0.45 {
+                                let mergedBox = CGRect(
+                                    x: sb.minX,
+                                    y: min(sb.minY, observationScreenBox.minY),
+                                    width: sb.width,
+                                    height: max(sb.maxY, observationScreenBox.maxY) - min(sb.minY, observationScreenBox.minY)
+                                )
+                                return RBRecognizedLine(
+                                    text: sub.text,
+                                    confidence: sub.confidence,
+                                    screenNormalizedBox: mergedBox,
+                                    screenIndex: sub.screenIndex,
+                                    screenOutputRect: sub.screenOutputRect,
+                                    screenSourceRect: sub.screenSourceRect,
+                                    foregroundProminence: sub.foregroundProminence
+                                )
+                            }
+                            return sub
+                        }
+                        lines.append(contentsOf: adjusted)
+                    }
                     continue
                 }
             }
 
-            var visionBox = observation.boundingBox
-            if let charRect = try? chosen.boundingBox(for: rawString.startIndex..<rawString.endIndex)?.boundingBox,
-               charRect.width > 0.001, charRect.height > 0.001
-            {
-                visionBox = visionBox.union(charRect)
-            }
-            let screenTopLeftBox = mapVisionBoxToScreen(visionBox)
+            let screenTopLeftBox = observationScreenBox
             let prominence = rgbGrid?.sampleProminence(screenBox: screenTopLeftBox, screen: screen) ?? .full
             // Drop very dim low-contrast background watermark fragments (e.g. dark wallpaper logos "SMASH" / ",Bros").
             if prominence.isDimBackgroundWatermark {
