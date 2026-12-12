@@ -1,0 +1,110 @@
+{
+  "project": "PPSSPP 2.0",
+  "revision": "30ac244e064748164c2ea4a135a597761aa1ab63",
+  "sources": "native/ppsspp/source.json",
+  "scope": "Selected notices from the 13 pinned submodules. Reference copies only. See the upstream trees for file-specific terms and the build record for inclusion.",
+  "files": [
+    {
+      "path": "ext/OpenXR-SDK/COPYING.adoc",
+      "source": "https://github.com/KhronosGroup/OpenXR-SDK/blob/be392bf6949adeeabad5082aa79d12aacbda781f/COPYING.adoc",
+      "sha256": "56e17fd90cc5ff1d930db979bfbfcffeb7f311a57068f435e14e4f0548b3a4fc",
+      "scope": "complete file"
+    },
+    {
+      "path": "ext/OpenXR-SDK/LICENSE",
+      "source": "https://github.com/KhronosGroup/OpenXR-SDK/blob/be392bf6949adeeabad5082aa79d12aacbda781f/LICENSE",
+      "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+      "scope": "complete file"
+    },
+    {
+      "path": "ext/SPIRV-Cross/LICENSE",
+      "source": "https://github.com/KhronosGroup/SPIRV-Cross/blob/f11ba9f0b21ba8fc15153d50a2a1ae31ab1cf8f7/LICENSE",
+      "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+      "scope": "complete file"
+    },
+    {
+      "path": "ext/aemu_postoffice/LICENSE",
+      "source": "https://github.com/Kethen/aemu_postoffice/blob/5605688fa5b5c8d44934b726a01e0a4cb938bb50/LICENSE",
+      "sha256": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903",
+      "scope": "complete file"
+    },
+    {
+      "path": "ext/aemu_postoffice/ext/tinyalloc-master/LICENSE",
+      "source": "https://github.com/Kethen/aemu_postoffice/blob/5605688fa5b5c8d44934b726a01e0a4cb938bb50/ext/tinyalloc-master/LICENSE",
+      "sha256": "b40930bbcf80744c86c46a12bc9da056641d722716c378f5659b9e555ef833e1",
+      "scope": "complete file"
+    },
+    {
+      "path": "ext/armips/LICENSE.txt",
+      "source": "https://github.com/Kingcom/armips/blob/62adab4ef30da765f5cf22a451eb08a59c54dc8b/LICENSE.txt",
+      "sha256": "791ff46884cdf62188f17cabf0f099b462e92ec68986033bab243b26573b7573",
+      "scope": "complete file"
+    },
+    {
+      "path": "ext/cpu_features/LICENSE",
+      "source": "https://github.com/google/cpu_features/blob/fd4ffc1632db7b4e763bd28ffa6fc9d761cf3587/LICENSE",
+      "sha256": "af272c1b4dd08dd61d43e001d3134119d03ca7a2b057a64f7355fdf27fbea3dd",
+      "scope": "complete file"
+    },
+    {
+      "path": "ext/glslang/LICENSE.txt",
+      "source": "https://github.com/hrydgard/glslang/blob/50e0708ec3a5c16020c4f845c654b80b8edb80bd/LICENSE.txt",
+      "sha256": "adb783e734e906d1f46db5df29991dbde84bdb0ceab502ac2febb44fe3c2b5f4",
+      "scope": "complete file"
+    },
+    {
+      "path": "ext/libchdr/LICENSE.txt",
+      "source": "https://github.com/rtissera/libchdr/blob/47d794151b2b64f6aba60304e6480f4f5a2bc24b/LICENSE.txt",
+      "sha256": "e3989a7aee74a91b8cdbdfe204a6b8d03288863ec7533a21c51f1a987ba73539",
+      "scope": "complete file"
+    },
+    {
+      "path": "ext/libchdr/deps/lzma-26.02/LICENSE",
+      "source": "https://github.com/rtissera/libchdr/blob/47d794151b2b64f6aba60304e6480f4f5a2bc24b/deps/lzma-26.02/LICENSE",
+      "sha256": "06721414a6decad6d6677feb470f01f47126e154d895d85bc1e17628697715e5",
+      "scope": "complete file"
+    },
+    {
+      "path": "ext/miniupnp/LICENSE",
+      "source": "https://github.com/miniupnp/miniupnp/blob/27d13ca9beeb5541f5fbf11959dced03dac39972/LICENSE",
+      "sha256": "7480ae23b082c05ad9823896163d78f3a96f1beadce51f29c96cf898545c27e5",
+      "scope": "complete file"
+    },
+    {
+      "path": "ext/rapidjson/license.txt",
+      "source": "https://github.com/Tencent/rapidjson/blob/73063f5002612c6bf64fe24f851cd5cc0d83eef9/license.txt",
+      "sha256": "a140e5d46fe734a1c78f1a3c3ef207871dd75648be71fdda8e309b23ab8b1f32",
+      "scope": "complete file"
+    },
+    {
+      "path": "ext/rcheevos/LICENSE",
+      "source": "https://github.com/RetroAchievements/rcheevos/blob/eea6461f172d37d36b0d56568f13a505e0a9fd86/LICENSE",
+      "sha256": "bf820c034966a3b6be050bb85f94ec841a0b972bd5d477e362337d0574b5c219",
+      "scope": "complete file"
+    },
+    {
+      "path": "ext/zstd/COPYING",
+      "source": "https://github.com/facebook/zstd/blob/916e8e70b33317d469a41ee837e47317807815c8/COPYING",
+      "sha256": "f9c375a1be4a41f7b70301dd83c91cb89e41567478859b77eef375a52d782505",
+      "scope": "complete file"
+    },
+    {
+      "path": "ext/zstd/LICENSE",
+      "source": "https://github.com/facebook/zstd/blob/916e8e70b33317d469a41ee837e47317807815c8/LICENSE",
+      "sha256": "7055266497633c9025b777c78eb7235af13922117480ed5c674677adc381c9d8",
+      "scope": "complete file"
+    },
+    {
+      "path": "ext/lua/lua.h.NOTICE.txt",
+      "source": "https://github.com/hrydgard/ppsspp-lua/blob/7648485f14e8e5ee45e8e39b1eb4d3206dbd405a/lua.h",
+      "sha256": "20584b66351c900fd72b27ae60cabdd23d5ad547a3de8d909da35fac46e81bd6",
+      "scope": "copyright and permission notice, bytes 14677..15938 inclusive"
+    },
+    {
+      "path": "libretro/libretro-common/include/libretro.h.NOTICE.txt",
+      "source": "https://github.com/libretro/libretro-common/blob/4ed412f88fedd38750c898f75178b4f7d15274fb/include/libretro.h",
+      "sha256": "afb0d152bb4fef973a365ac8bc3d2045dd02734eec128b03f4b2ebcbdd42c06e",
+      "scope": "copyright and permission notice, bytes 0..1433 inclusive"
+    }
+  ]
+}

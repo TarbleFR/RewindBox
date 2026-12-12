@@ -1,6 +1,17 @@
 # Engine corresponding sources
 
-## Current published Build 530 source addendum (25 October 2026)
+## Development branch
+
+Start with the [engine index](LEGAL_AND_CREDITS.md#engine-licenses) for
+source revisions and the [modification record](../assets/legal/RewindBox-MODIFICATIONS.md)
+for RewindBox changes. Azahar and Beetle PSX have separate Metal and Libretro
+build records. The [S2Arm notices](s2arm-legal-notices.md) cover the experimental
+engine and system data. Use the [source access guide](SOURCE_CODE_ACCESS.md)
+to select a published version.
+
+<a id="current-published-build-530-source-addendum-25-october-2026"></a>
+
+## Historical Build 530 source addendum (25 October 2026)
 
 The published [**fix 0.0.9 / Build 530**](https://github.com/TarbleFR/RewindBox/releases/tag/0.0.9-fix.1)
 is newer than this document's original 21 October audit snapshot.
@@ -9,7 +20,7 @@ Its **host application source** is
 the release workflow completed in [run **40156236364**](https://github.com/TarbleFR/RewindBox/actions/runs/40156236364).
 See the [exact Build 530 release/source manifest](RELEASE_0.0.9_FIX_1_SOURCE_MANIFEST.md)
 rather than treating the older Build 499/500 and unfinished-MeloNX records
-below as the current build identities.
+below as the source records for Build 530.
 
 - **MeloNX is now embedded** in the IPA, not an external handoff or a
   future/unpackaged engine. Its patched NativeAOT core uses source
@@ -202,7 +213,9 @@ The [inspection record](evidence/engine-source-license-audit-2026-10-21.json)
 retains their individual file counts and commit identities. No execution,
 rebuild or verification of upstream attestations is claimed by this inspection.
 
-## Every current Libretro core
+<a id="every-current-libretro-core"></a>
+
+## Libretro cores in the October 2026 audit
 
 “Exact revision” means the source identity in the retained build/release record;
 it does not mean complete dependency or license closure. “Candidate” means an

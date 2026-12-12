@@ -13,9 +13,47 @@ See [every engine and core's source evidence](EMBEDDED_RUNTIME_PROVENANCE.md)
 and the [overlay creators and pinned sources](OVERLAY_SOURCES_AND_CREDITS.md).
 Binary-source, funding and combined-license findings remain open.
 
+## Engine licenses
+
+The **+** suffix identifies editions adapted by RewindBox. The names in this
+table are for the development branch. Use the record for a particular release
+to check the components it includes. Each project retains its own credits and
+license terms.
+
+| RewindBox name | Original projects and contributors | License texts and notices | Source records |
+| --- | --- | --- | --- |
+| Nestopia / Mesen | Nestopia, Libretro and M. Bibaud (Sour) | [Nestopia](../assets/legal/libretro/nestopia-COPYING) · [Mesen](../assets/legal/libretro/mesen-LICENSE) | [Nestopia](../native/nestopia/source.json) · [Mesen](../assets/legal/libretro/mesen-README.md) |
+| Mupen64Plus + | Mupen64Plus-Next, GLideN64 and Libretro | [Core license](../assets/legal/libretro/mupen64plus_next-LICENSE) | [Libretro](../native/mupen64plus-next/source.json) |
+| DeSmuME + | DeSmuME, Libretro and Patrick Herlihy (byte4byte) | [Core](../assets/legal/libretro/desmume-license.txt) · [Combined build with JIT](../assets/legal/NeoStation-GPL-3.0.txt) | [Core and JIT](../native/desmume/source.json) |
+| Azahar + | Azahar, Citra, Lime3DS, PabloMK7 and warmenhoven | [GPL-3.0 or later](licenses/azahar/LICENSE.txt) · [Metal](../assets/legal/azahar_metal/LICENSE.txt) · [Dependencies](licenses/azahar/externals/) | [Metal](../build-utils/azahar_metal/source.json) · [Libretro](../native/azahar/source.json) · [Checksums](licenses/azahar/license-sources.json) |
+| Dolphin + | Dolphin team, OatmealDome and DolphiniOS contributors | [Dolphin](../assets/legal/Dolphin-COPYING.txt) · [GPL-2.0 or later](../assets/legal/engines/Dolphin-GPL-2.0-or-later.txt) | [Engine](../build-utils/dolphin/core-pin.json) |
+| MeloNX + | MeloNX, stossy11, Ryujinx, Ryubing, LibHac and Melo-Controller | [Root notice](../assets/legal/melonx/MeloNX-Ryujinx-LICENSE.txt) · [Controller](../assets/legal/melonx/Melo-Controller-LICENSE.txt) · [Conflicting declarations](../assets/legal/melonx/SCOPE.md) | [Engine and controller](../build-utils/melonx/source.json) · [Dependencies](../assets/legal/melonx/MeloNX-THIRDPARTY.md) |
+| S2Arm + · **Experimental** | S2Arm contributors and the authors named in the upstream notice | [Apache-2.0](licenses/s2arm/S2Arm/LICENSE) · [NOTICE](licenses/s2arm/S2Arm/NOTICE) · [Third parties](licenses/s2arm/S2Arm/THIRD_PARTY_LICENSES.md) | [Engine](../build-utils/s2arm/engine-pin.json) · [Notices and system data](s2arm-legal-notices.md) |
+| Beetle PSX + | Mednafen, Libretro, Paul Cercueil and GNU Lightning contributors | [Metal](../assets/legal/beetle_metal/LICENSE.txt) · [Core](../assets/legal/libretro/beetle_psx-COPYING) · [Lightrec and GNU Lightning](../assets/legal/libretro/LIBRETRO_CORES.md#credits-and-license-texts) | [Metal](../build-utils/beetle_metal/source.json) · [Libretro](../native/beetle-psx/source.json) |
+| ARMSX2 | ARMSX2 and PCSX2 contributors | [GPL-3.0](../assets/legal/ARMSX2-GPL-3.0.txt) | [Engine](../build-utils/armsx2/source.json) |
+| RPCS3 + | RPCS3, XITRIX and ARMSX3 contributors | [GPL-2.0](../assets/legal/RPCS3-GPL-2.0.txt) · [Additional notices](../assets/legal/engines/) | [Engine](../build-utils/rpcs3/canonical-source.json) |
+| PPSSPP 2.0 | Henrik Rydgård and PPSSPP contributors | [GPL-2.0 or later](../assets/legal/libretro/ppsspp-LICENSE.TXT) · [2.0 dependencies](licenses/ppsspp-2.0/) | [Libretro](../native/ppsspp/source.json) · [Sources and checksums](licenses/ppsspp-2.0/license-sources.json) |
+| XeniOS | XeniOS, Xenia, Ben Vanik and contributors | [BSD-3-Clause](../assets/legal/xenios/XeniOS-LICENSE.txt) · [Acknowledgements](../assets/legal/xenios/XeniOS-Acknowledgements.json) | [Engine](../build-utils/xenia/source.json) · [Notice sources](../assets/legal/xenios/license-sources.json) |
+
+The [Libretro inventory](../assets/legal/libretro/LIBRETRO_CORES.md) covers all 35 cores.
+The [modification record](../assets/legal/RewindBox-MODIFICATIONS.md) includes
+integration patches even where the display name stays unchanged.
+
+Additional notices cover [FSR 1](../native/beetle_metal/third_party/fsr1/LICENSE),
+[SMAA](../native/beetle_metal/third_party/smaa/LICENSE),
+[rcheevos](../packages/beetle_metal_internal_bridge/ios/ThirdParty/rcheevos/LICENSE)
+and [StikJIT](../assets/legal/StikJIT-MPL-2.0.txt) ([source](../build-utils/stikjit/source.json)).
+The Azahar and PPSSPP folders contain selected upstream notices. Refer to the
+source records for file-specific terms and to the build record for inclusion.
+
 ## Current release and license review
 
-The current public baseline is [**0.0.10 / Build 559**](https://github.com/TarbleFR/RewindBox/releases/tag/0.0.10).
+See the [latest public release](https://github.com/TarbleFR/RewindBox/releases/latest)
+for the current download. For [0.0.11 / Build 721](releases/0.0.11.md), see the
+[delivery record](evidence/rewind721/delivery.json) and
+[download verification](evidence/release-0.0.11-public-download.json).
+
+The preceding release was [**0.0.10 / Build 559**](https://github.com/TarbleFR/RewindBox/releases/tag/0.0.10).
 Its [delivery record](https://github.com/TarbleFR/RewindBox/blob/9e7bed794e71afde8817c6201cfdf4c72b1ae761/docs/evidence/rpcs3-cell559-delivery.json)
 and recipe `fb0a80e7da6ecade04f0503a48ffaab507263dc4` identify that package.
 The Build 530 source records below and the linked historical audits remain
@@ -77,7 +115,7 @@ physical memory or circumvent Apple's resource enforcement.
 | **LZMA SDK (7-Zip)** | Igor Pavlov | Since Build 486, the 7z reader of the HD texture catalogue (`packages/neo_texture_catalog/ios/ThirdParty/lzma`, LZMA SDK 24.09) is compiled into that pod with hidden symbols. The LZMA SDK is placed in the public domain by its author; files are kept unmodified with their headers. |
 | **libarchive 3.8.10 / BLAKE2** | Tim Kientzle, libarchive contributors and the original authors named in its file headers | The native RAR reader includes selected libarchive files under their individual permissive terms; the offered CC0 option is used for BLAKE2. The aggregate notice is preserved in `NeoTextureCatalog.bundle/libarchive-LICENSE.txt` and the new `Legal/Textures/` collection. |
 | **ps2ktxpak catalogue metadata** | ps2ktxpak contributors | The MIT notice applies to the reused catalogue metadata. It does not license the separately authored texture archives. [Preserved notice](../assets/legal/textures/ps2ktxpak-MIT.txt). |
-| **Rebuilt PPSSPP dependencies** | Henrik Rydgård and PPSSPP contributors; FFmpeg, Independent JPEG Group and the authors named in each dependency notice | The pinned source notice collection includes the original copyright statements, full license texts, IJG acknowledgment and exact source references. The FFmpeg build-template license discrepancy remains open. [Notice manifest](../assets/legal/ppsspp/license-sources.json) and [configuration record](../assets/legal/ppsspp/BUILD-LICENSE-RECORD.md). |
+| **Rebuilt PPSSPP dependencies (Build 497)** | Henrik Rydgård and PPSSPP contributors; FFmpeg, Independent JPEG Group and the authors named in each dependency notice | The pinned source notice collection includes the original copyright statements, full license texts, IJG acknowledgment and exact source references. The FFmpeg build-template license discrepancy remains open. [Notice manifest](../assets/legal/ppsspp/license-sources.json) and [configuration record](../assets/legal/ppsspp/BUILD-LICENSE-RECORD.md). |
 | **librashader** | Ronny Chan / SnowflakePowered and contributors | Native Metal shader chains used by ARMSX2 2.6. The pinned 0.12.0 C API declares MPL-2.0 OR GPL-3.0-only; preserve upstream notices. |
 | **Dusklight** (earlier builds only) | TwilitRealm/Dusklight contributors; Twilight Princess decompilation community; Aurora and Borealis contributors | Removed from RewindBox on 20 October 2026, with the Ports playlist; no other Twilight Princess port replaces it (Dolphin runs the GameCube and Wii versions). Credit kept for the earlier builds that embedded it. Dusklight's root work is CC0-1.0; its dependencies retain their own licenses. |
 | **KartPad / WiiCompiled** (earlier builds only) | KartPad by @chrissotraidis; WiiCompiled by @patchzyy | Removed from RewindBox on 19 October 2026: players build KartPad themselves as a separate app. Credit kept for the earlier builds that embedded it. KartPad-owned software and its WiiCompiled modifications are GPL-3.0-only where stated by KartPad; rights in game content are separate. |
@@ -97,12 +135,14 @@ See [RELEASE_0.0.1_SOURCE_MANIFEST.md](RELEASE_0.0.1_SOURCE_MANIFEST.md). That
 file records the exact RewindBox packaging commit, workflow artifact identity
 and pinned upstream revisions used for the published Build 350 IPA.
 
-## RSwitch (modified MeloNX / Ryujinx) — embedded engine
+<a id="rswitch-modified-melonx--ryujinx--embedded-engine"></a>
 
-**RSwitch** is the name RewindBox uses, since 16 November 2026, for its embedded Nintendo Switch engine: a
-modified version of MeloNX 2.7 (itself based on Ryujinx), changed by RewindBox's own reviewed source adapters. It
-is not MeloNX, and it is not affiliated with or endorsed by the MeloNX, Ryujinx or Ryubing projects. The upstream
-copyright and licence notices below are kept unchanged; internal file, folder and module names still say MeloNX.
+## MeloNX + and Ryujinx
+
+RewindBox uses **MeloNX +** for its edition of MeloNX 2.7, based on Ryujinx.
+Earlier releases and records use the name **RSwitch**. The project is
+independent of MeloNX, Ryujinx and Ryubing. Original project names remain
+in file paths and upstream notices.
 
 Credit MeloNX contributors, stossy11, Ryujinx/Ryubing contributors, LibHac
 contributors and the separate Melo-Controller authors. Their original licenses,
@@ -521,7 +561,7 @@ package (MIT), and EPUB/XHTML parsing uses the Dart
 | **ARMSX2 / PCSX2** | [ARMSX2](https://github.com/ARMSX2/ARMSX2) team and contributors; ARMSX2 is based on the long-running [PCSX2](https://github.com/PCSX2/pcsx2) project. |
 | **Dusklight** (earlier builds only) | [TwilitRealm/Dusklight](https://github.com/TwilitRealm/dusklight) contributors; upstream also credits the Twilight Princess decompilation community and Aurora developers. No longer included in RewindBox since 20 October 2026. |
 | **KartPad / WiiCompiled** (earlier builds only) | [KartPad](https://github.com/chrissotraidis/kartpad) by [@chrissotraidis](https://github.com/chrissotraidis), built on [WiiCompiled](https://github.com/patchzyy/Wiicompiled) created by [@patchzyy](https://github.com/patchzyy). No longer included in RewindBox since 19 October 2026. |
-| **RSwitch (modified MeloNX / Ryujinx)** | MeloNX contributors, stossy11 and Ryujinx/Ryubing contributors; LibHac and Melo-Controller retain separate notices ([assets/legal/melonx](../assets/legal/melonx/)). |
+| **MeloNX + (formerly RSwitch, based on MeloNX / Ryujinx)** | MeloNX contributors, stossy11 and Ryujinx/Ryubing contributors; LibHac and Melo-Controller retain separate notices ([assets/legal/melonx](../assets/legal/melonx/)). |
 | **RetroArch / Libretro** | [RetroArch](https://github.com/libretro/RetroArch) and Libretro contributors, for the API, core ecosystem and buildbot distributions used by **Embedded RetroArch** inside RewindBox. Individual emulator authors are credited below. |
 | **Provenance Skin Catalog** | [Provenance-Emu/skins](https://github.com/Provenance-Emu/skins), maintained by the Provenance team and community contributors; one of the sources used to discover controller skins. |
 | **DeltaStyles / Delta Skins** | [DeltaStyles](https://deltastyles.com/), [Delta Skins](https://delta-skins.github.io/) and their individual skin creators, for compatible catalog entries and community layouts. |

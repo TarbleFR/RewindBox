@@ -1,17 +1,24 @@
-# Switch 2 playlist (S2Arm) — notices ready for integration
+# S2Arm + · Experimental
 
-**Nothing here is in a delivered IPA yet.** The separate test line is retired: the S2Arm pieces now reach the common
-delivery as its pinned-engine component `s2arm` (`build-utils/s2arm/engine-pin.json`), and the sections below that say
-"test IPA" describe that application. The
-common line's notice files (`docs/LEGAL_AND_CREDITS.md`, `NOTICE.md`,
-`docs/PACKAGE_SOURCES_AND_LICENSES.md`, `licenses/`) are not modified by this branch. The test IPA
-carries the engine's own licence and notice texts in its legal bundle, `Legal/S2Arm`
-([The texts in the test IPA](#the-texts-in-the-test-ipa-legals2arm), main's decision of 11 Nov); the
-draft lines for `docs/LEGAL_AND_CREDITS.md` stay main's decision. The first build of the Switch 2 test
-line that declares `s2arm.prepare` and `s2arm.sysdata` ships all of it: the engine frameworks, the
-preparation library linked into Runner and the system data
-([What the test IPA ships](#what-the-test-ipa-ships-with-the-engine-and-its-bridge) below);
-the tables after it detail `S2ArmPrepare.xcframework` and the RewindBox code derived from S2Arm.
+[Engine index](LEGAL_AND_CREDITS.md#engine-licenses) · [Source revision](../tools/s2arm_prototype/pin.json) · [Build record](../build-utils/s2arm/engine-pin.json)
+
+S2Arm is copyright 2026 S2Arm contributors. RewindBox integrates a modified
+build of [revision 6b6a5715](https://github.com/jhaizhou-ops/S2Arm/tree/6b6a571553f7a687af46e03e2cdbf8ef4d77f335).
+The [RewindBox notice](licenses/s2arm/RewindBox-S2Arm-NOTICE.txt) describes
+the changes and identifies the original projects.
+
+## License texts
+
+- [Apache License 2.0](licenses/s2arm/S2Arm/LICENSE) · [Upstream NOTICE](licenses/s2arm/S2Arm/NOTICE) · [Third-party register](licenses/s2arm/S2Arm/THIRD_PARTY_LICENSES.md)
+- [Ryujinx](licenses/s2arm/Ryujinx/LICENSE.txt) · [Direct graphics layer](licenses/s2arm/direct-graphics-layer/LICENSE) · [ns2pro-bridge](licenses/s2arm/ns2pro-bridge/LICENSE)
+- [Engine notices](licenses/s2arm/) · [Origins and SHA-256 checksums](licenses/s2arm/license-sources.json)
+- [Fonts](licenses/s2arm/sysdata/fonts/LICENSES.md) · [Font manifest](licenses/s2arm/sysdata/fonts/MANIFEST.tsv) · [Time zone data](licenses/s2arm/sysdata/tzdata/LICENSE)
+
+The copies above come from the pinned engine and system data archives.
+Three short navigation pages point to the original project overview,
+contribution guide and dependency list. They are outside the upstream inventory.
+The following engineering notes describe the earlier test builds and reviews.
+For a particular IPA, check its build record and `Legal/S2Arm` directory.
 
 ## Host-heap changes, 20 November 2026
 
@@ -35,7 +42,7 @@ package) at that commit, completed by what the engine build really keeps: the ke
 (`build-utils/s2arm/engine/kept_code_inventory.py --check`, a blocking step of `s2arm-engine.yml`, runs 43119291210
 and 43122083170) settles it for the NuGet packages and for the linked native archives.
 
-### Draft notice lines (for `docs/LEGAL_AND_CREDITS.md`, main's decision)
+### Historical draft for the test IPA
 
 ```
 ## Switch 2 (S2Arm) engine — private test IPA only

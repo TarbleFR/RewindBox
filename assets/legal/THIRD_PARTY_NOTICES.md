@@ -1,6 +1,6 @@
 # RewindBox (iOS fork of NeoStation) — Third-Party Notices
 
-These notices are used by NeoStation’s build packager. Updates to this directory
+These notices are used by the RewindBox build packager. Updates to this directory
 apply to subsequent builds and do not rewrite previously published IPAs.
 The complete 35-core development reference collection is in `libretro/`; the post-0.0.7
 packager verifies its hashes and embeds it under `Legal/Libretro/`.
@@ -14,9 +14,9 @@ https://github.com/TarbleFR/neostation-ios/blob/main/docs/RELEASE_0.0.1_SOURCE_M
 Primary credited projects include NeoStation, Dolphin/DolphiniOS, RPCS3,
 XITRIX, ARMSX3, ARMSX2/PCSX2, StikJIT, RetroArch/libretro, Mesen,
 PPSSPP, libarchive, the LZMA SDK, ps2ktxpak, GameDB/GameDB-PS3, ScreenScraper
-and RetroAchievements. MeloNX/Ryujinx, LibHac and Melo-Controller are credited
-for the unfinished embedded integration; no playable Switch runtime is
-claimed as delivered. KartPad/WiiCompiled
+and RetroAchievements. The engine notices also credit MeloNX/Ryujinx,
+LibHac, Melo-Controller, XeniOS/Xenia, S2Arm, Azahar/Citra, Mednafen,
+DeSmuME, Mupen64Plus and the other Libretro projects. KartPad/WiiCompiled
 and Dusklight (with Aurora and Borealis), embedded in earlier builds only, are
 no longer included.
 
@@ -45,12 +45,16 @@ Flutter notice collection and CocoaPods acknowledgements are retained. A
 Dart wrapper's license does not replace the licenses or terms of its native
 dependencies; the package-specific inventory preserves that distinction.
 
-`RewindBox-MODIFICATIONS.md` (in every build's Legal directory) states which
-engines RewindBox modified, from which upstream revision and where the
-changes are: Dolphin, RPCS3, ARMSX2, MeloNX, XeniOS, S2Arm, StikJIT and the
-Nestopia and PPSSPP libretro cores. RewindBox's own local packages carry their
-licence in `packages/<name>/LICENSE` (GPL-3.0-or-later; xenia_internal_bridge
-BSD-3-Clause); third-party files inside them keep their own notices.
+`RewindBox-MODIFICATIONS.md` identifies the source revisions and changes
+for the engines and their iOS integrations. See `azahar_metal/LICENSE.txt`
+and `beetle_metal/LICENSE.txt` for the standalone Metal builds, `libretro/`
+for the cores, `xenios/` for XeniOS and `Legal/S2Arm` for the experimental
+S2Arm engine in builds that include it. The source and license index is
+https://github.com/TarbleFR/RewindBox/blob/Claude/docs/LEGAL_AND_CREDITS.md#engine-licenses
+
+RewindBox's own local packages carry their licence in `packages/<name>/LICENSE`
+(GPL-3.0-or-later, BSD-3-Clause for xenia_internal_bridge). Third-party
+files inside them keep their own notices.
 
 ## Mario Kart Wii Wiimmfi patch data (Wiimms SZS Tools — earlier builds only)
 
@@ -407,13 +411,22 @@ from the software licenses above. The creator supplement also preserves
 verified author names where frozen catalogue fields are incomplete:
 https://github.com/TarbleFR/neostation-ios/blob/Claude/docs/HD_TEXTURE_SOURCES_AND_CREDITS.md
 
-## Rebuilt PPSSPP core and dependency notices
+## PPSSPP 2.0
 
-The rebuilt PSP core uses PPSSPP revision
+PPSSPP by Henrik Rydgård and contributors is integrated at tag `v2.0`,
+revision `30ac244e064748164c2ea4a135a597761aa1ab63`. See
+`libretro/ppsspp-LICENSE.TXT` for the core and `native/ppsspp/source.json`
+in the source repository for the build inputs. Selected dependency notices
+and checksums for this version are at
+https://github.com/TarbleFR/RewindBox/tree/Claude/docs/licenses/ppsspp-2.0
+
+## Rebuilt PPSSPP core and dependency notices (historical Build 497)
+
+The earlier rebuilt PSP core used PPSSPP revision
 `1bd28b0d634d4ec31acb7092563f3e1e247d1e9c`, by Henrik Rydgård and
 contributors. Its original GPL-2.0-or-later and PSPSDK notices are preserved
 alongside notices for the pinned FFmpeg and other reviewed dependency sources
-in `ppsspp/license-sources.json`. Future packaging includes the collection in
+in `ppsspp/license-sources.json`. The reference collection is retained in
 `Legal/PPSSPP/` with its exact source references and hashes.
 
 This software is based in part on the work of the Independent JPEG Group.
@@ -427,11 +440,10 @@ in this notice inventory does not assert that each reaches the executable.
 
 ## MeloNX integration references
 
-The former external MeloNX launcher is retired. The engine, LibHac and original
-controller integration are still under development and not packaged as a
-playable NeoStation Switch runtime. Upstream license snapshots in `melonx/`
-are staged for that work. MeloNX's pinned root MIT notice and README GPLv3
-statement are both recorded; the separately pinned Melo-Controller is GPLv3.
+The embedded integration uses MeloNX, LibHac and Melo-Controller.
+See `melonx/SCOPE.md` for the root MIT notice and the GPLv3 statement
+in the README at the same revision. The discrepancy remains unresolved.
+The separately pinned Melo-Controller is GPLv3.
 An upstream list does not prove which source/configuration produced a bundled
 native dependency. See the next-release review before binary distribution.
 

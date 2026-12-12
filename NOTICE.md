@@ -30,12 +30,29 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 ---
 
-CURRENT PUBLIC BASELINE — 0.0.10 / BUILD 559
+## Engine notices
+
+The [engine index](docs/LEGAL_AND_CREDITS.md#engine-licenses) links to the
+license texts, credits and source records for this branch. See the
+[integration and modification record](assets/legal/RewindBox-MODIFICATIONS.md)
+for changes by RewindBox in 2026.
+
+- S2Arm + (experimental) — Copyright 2026 S2Arm contributors.
+  RewindBox adapted the engine for iOS. [Apache-2.0](docs/licenses/s2arm/S2Arm/LICENSE) · [NOTICE](docs/licenses/s2arm/S2Arm/NOTICE) · [Changes and dependencies](docs/licenses/s2arm/RewindBox-S2Arm-NOTICE.txt)
+- Azahar + — [Metal renderer](assets/legal/azahar_metal/LICENSE.txt) · [Azahar 2127.0-rc5 and dependencies](docs/licenses/azahar/)
+- Beetle PSX + — [Metal renderer](assets/legal/beetle_metal/LICENSE.txt) · [Libretro components](assets/legal/libretro/LIBRETRO_CORES.md#credits-and-license-texts)
+- PPSSPP 2.0 — [Core](assets/legal/libretro/ppsspp-LICENSE.TXT) · [Dependency notices](docs/licenses/ppsspp-2.0/)
+- XeniOS 2.3.5 — [License](assets/legal/xenios/XeniOS-LICENSE.txt) · [Acknowledgements](assets/legal/xenios/XeniOS-Acknowledgements.json)
+
+## Published versions
+
+[Latest release](https://github.com/TarbleFR/RewindBox/releases/latest) · [0.0.11 / Build 721](docs/releases/0.0.11.md) · [Delivery record](docs/evidence/rewind721/delivery.json)
+
+HISTORICAL PUBLIC RELEASE — 0.0.10 / BUILD 559
 
 https://github.com/TarbleFR/RewindBox/releases/tag/0.0.10
 Build 559 recipe: fb0a80e7da6ecade04f0503a48ffaab507263dc4.
-Its internal app version remains 0.0.8. See README.md for the public
-download and exact Build 559 delivery record. The Build 530 source records
+Its internal app version was 0.0.8. See the [Build 559 delivery record](https://github.com/TarbleFR/RewindBox/blob/9e7bed794e71afde8817c6201cfdf4c72b1ae761/docs/evidence/rpcs3-cell559-delivery.json). The Build 530 source records
 below and the linked historical source audits are release-specific; they
 do not attest complete source or rights clearance for later builds.
 
@@ -481,11 +498,11 @@ commercial game content.
 
 ---
 
-RSWITCH (MODIFIED MELONX / RYUJINX) — EMBEDDED ENGINE
+MeloNX + (formerly RSwitch) — EMBEDDED ENGINE
 
-RSwitch is the name RewindBox uses, since 16 November 2026, for its modified
-version of MeloNX 2.7 (itself based on Ryujinx). It is not MeloNX and is not
-affiliated with or endorsed by the MeloNX, Ryujinx or Ryubing projects.
+RewindBox uses MeloNX + for its modified version of MeloNX 2.7, based on Ryujinx.
+The name RSwitch appears in earlier records from 16 November 2026 onward.
+RewindBox is independent of the MeloNX, Ryujinx and Ryubing projects.
 
 Pinned source:
 https://starforgejo.dev/projects/MeloNX/src/commit/13700519f3abc4e6d7ed8a065b118b2cc59bcd67

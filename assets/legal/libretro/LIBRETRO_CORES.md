@@ -1,4 +1,10 @@
-# Embedded Libretro cores — Build 530 source and licenses
+# Embedded Libretro cores
+
+The [engine index](../../../docs/LEGAL_AND_CREDITS.md#engine-licenses) links
+the RewindBox display names to the current source records. The table below
+uses the upstream names. See each release record for its exact versions.
+
+## Historical Build 530 inventory
 
 The published [**fix 0.0.9 / Build 530**](https://github.com/TarbleFR/RewindBox/releases/tag/0.0.9-fix.1)
 IPA contains **35 iOS ARM64 Libretro cores**, including Azahar
@@ -24,11 +30,11 @@ All original authors retain their rights. No endorsement or relicensing is impli
 | Genesis Plus GX Wide | Sega 8/16-bit widescreen | Genesis Plus GX authors and Wide contributors | [Non-commercial; additional component notices](genesis_plus_gx_wide-LICENSE.txt) |
 | PicoDrive | Sega / Mega-CD / 32X | notaz and authors listed in AUTHORS | [Custom non-commercial (legacy MAME-style), not a blanket GPL grant](picodrive-COPYING) |
 | FinalBurn Neo | Arcade / Neo Geo | Team FBNeo, Final Burn and MAME contributors | [FBNeo non-commercial; no monetary profit or donation solicitation for projects using its source](fbneo-src-license.txt) |
-| DeSmuME | Nintendo DS | DeSmuME and libretro contributors; AArch64 JIT by Patrick Herlihy (byte4byte) and the DeSmuME team | [GPLv2 or later per file; the RewindBox build with the JIT is distributed under GPLv3](desmume-license.txt) |
+| DeSmuME | Nintendo DS | DeSmuME and libretro contributors; AArch64 JIT by Patrick Herlihy (byte4byte) and the DeSmuME team | [Original core, GPLv2 or later](desmume-license.txt) · [Build with AArch64 JIT, GPLv3](../NeoStation-GPL-3.0.txt) |
 | Mupen64Plus-Next | Nintendo 64 | Mupen64Plus, GLideN64 and libretro contributors | [GPLv2; component notices apply](mupen64plus_next-LICENSE) |
-| Beetle PSX / Beetle PSX HW | PlayStation | Mednafen and libretro contributors; Lightrec by Paul Cercueil; GNU Lightning by the Free Software Foundation | [GPLv2; component notices apply; the RewindBox builds with Lightrec ([LGPL-2.1+](LGPL-2.1.txt), [upstream COPYING](beetle_psx-lightrec-COPYING)) and GNU Lightning ([LGPL-3.0+](beetle_psx-lightning-COPYING.LESSER), [GPLv3 text](beetle_psx-lightning-COPYING)) are distributed under GPLv3](beetle_psx-COPYING) |
-| PPSSPP | PSP | Henrik Rydgård and PPSSPP contributors | [GPLv2 or later; bundled assets and dependencies retain their terms](ppsspp-LICENSE.TXT) |
-| Azahar | Nintendo 3DS | Azahar, Citra, Lime3DS, PabloMK7; FastInterp by warmenhoven and contributors | [GPLv3 or later; component notices apply](azahar-LICENSE.txt) |
+| Beetle PSX / Beetle PSX HW | PlayStation | Mednafen and libretro contributors; Lightrec by Paul Cercueil; GNU Lightning by the Free Software Foundation | [Core, GPLv2](beetle_psx-COPYING) · Lightrec ([LGPL-2.1+](LGPL-2.1.txt), [upstream COPYING](beetle_psx-lightrec-COPYING)) · [GNU Lightning, LGPL-3.0+](beetle_psx-lightning-COPYING.LESSER) · [Combined builds, GPLv3](beetle_psx-lightning-COPYING) |
+| PPSSPP | PSP | Henrik Rydgård and PPSSPP contributors | [GPLv2 or later](ppsspp-LICENSE.TXT) · [Version 2.0 notices](../../../docs/licenses/ppsspp-2.0/) · Assets and dependencies retain their terms |
+| Azahar | Nintendo 3DS | Azahar, Citra, Lime3DS, PabloMK7; FastInterp by warmenhoven and contributors | [GPLv3 or later](azahar-LICENSE.txt) · [2127.0-rc5 notices](../../../docs/licenses/azahar/) |
 | Beetle PCE Fast | PC Engine / TurboGrafx-16 / CD | Mednafen and libretro contributors | [GPLv2; component notices apply](beetle_pce_fast-COPYING) |
 | Beetle WonderSwan | WonderSwan / WonderSwan Color | Mednafen and libretro contributors | [GPLv2; component notices apply](beetle_wswan-COPYING) |
 | Beetle NeoPop | Neo Geo Pocket / Color | NeoPop, Mednafen and libretro contributors | [GPLv2; component notices apply](beetle_ngp-COPYING) |
@@ -80,7 +86,7 @@ October 2026 as the NES engine that reads HD packs, carries GPLv3 terms, adds
 no non-commercial condition and embeds no firmware (the Famicom Disk System
 BIOS stays a file the user provides).
 
-NeoStation ships no console BIOS or firmware. No packaged core embeds a
+RewindBox ships no proprietary console BIOS or firmware. No packaged core embeds a
 manufacturer's BIOS; three embed free replacements written by their
 communities: a5200 the AltirraOS 5200 kernel (Avery Lee, all-permissive
 notice in its source), PokeMini its FreeBIOS (GPLv3) and Ardens the open
@@ -140,10 +146,8 @@ and build inputs before making such a claim.
 
 The [current and historical provenance inventory](../../../docs/EMBEDDED_RUNTIME_PROVENANCE.md)
 preserves the original 34-core Build 479 evidence and separately identifies the
-later Mesen addition and source-built PPSSPP replacement. Exact upstream source
-revision evidence is recorded for Nestopia, Azahar and the rebuilt PPSSPP;
-32 of the current 35 cores lack a reviewed source-build attestation. Historical
-binary-version candidates remain candidates, not complete Corresponding
-Source. License-reference snapshots alone do not identify the source that
+later Mesen addition and source-built PPSSPP replacement. In that historical review, 32 of 35 cores lacked
+a reviewed source-build attestation. The source-built cores described above
+have separate, newer records. License-reference snapshots alone do not identify the source that
 produced a binary. The [next-release review](../../../docs/RELEASE_NEXT_LICENSE_REVIEW.md)
 also records the new dependency notices and remaining license questions.
