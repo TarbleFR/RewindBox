@@ -1,0 +1,147 @@
+diff --git a/graphics/nvn/host_adapt.m b/graphics/nvn/host_adapt.m
+index ef1c6646b..0eb53dee8 100644
+--- a/graphics/nvn/host_adapt.m
++++ b/graphics/nvn/host_adapt.m
+@@ -101,32 +101,63 @@ const s2a_nvn_profile *s2a_nvn_prof(void) {
+ }
+ 
+ // ---------- SDK 主版本（照上游 loader.c dm_sdk_major：sdk 模块只读数据里的 "NintendoSDK_nnSdk-<主版本>_…"）----------
++// RewindBox (patch 0408): invalidate sdk module scan caches across in-process title switches.
++// Patch 0405 retains the previous title's retired sdk mapping as PROT_NONE; keeping static
++// pointers or values from the retired title caused SIGBUS in nvn2_drv_item on title switch.
++static pthread_mutex_t g_sdk_scan_mu = PTHREAD_MUTEX_INITIALIZER;
++static const void *g_sdk_major_base; static size_t g_sdk_major_size; static int g_sdk_major = -1;
++static const void *g_drv_base; static size_t g_drv_size; static int32_t g_drv_items[256]; static int g_drv_n = -1;
++static const void *g_nvn2_drv_base; static size_t g_nvn2_drv_size; static nvn2_drv g_nvn2_drv; static int g_nvn2_drv_found = -1;
++static int sdk_mod_index(void) {
++    for (int i = 0; i < g_nmod; i++)
++        if (!strcmp(g_mod[i].name, "sdk") && g_mod[i].base && g_mod[i].size) return i;
++    return -1;
++}
++static void sdk_scan_caches_reset(void) {
++    pthread_mutex_lock(&g_sdk_scan_mu);
++    g_sdk_major_base = NULL; g_sdk_major_size = 0; g_sdk_major = -1;
++    g_drv_base = NULL; g_drv_size = 0; g_drv_n = -1;
++    g_nvn2_drv_base = NULL; g_nvn2_drv_size = 0; g_nvn2_drv_found = -1;
++    memset(&g_nvn2_drv, 0, sizeof g_nvn2_drv);
++    pthread_mutex_unlock(&g_sdk_scan_mu);
++}
+ int dm_sdk_major(void) {
+-    static int major = -1;
+-    if (major >= 0) return major;
+-    major = 0;
+-    for (int i = 0; i < g_nmod; i++) if (!strcmp(g_mod[i].name, "sdk")) {
+-        const char *b = (const char *)g_mod[i].base + g_mod[i].ro_off, *e = (const char *)g_mod[i].base + g_mod[i].key_page_off;
++    pthread_mutex_lock(&g_sdk_scan_mu);
++    int idx = sdk_mod_index();
++    const void *base = idx >= 0 ? g_mod[idx].base : NULL;
++    size_t sz = idx >= 0 ? (size_t)g_mod[idx].size : 0;
++    if (g_sdk_major >= 0 && g_sdk_major_base == base && g_sdk_major_size == sz) {
++        int out = g_sdk_major;
++        pthread_mutex_unlock(&g_sdk_scan_mu);
++        return out;
++    }
++    g_sdk_major_base = base; g_sdk_major_size = sz; g_sdk_major = 0;
++    if (idx >= 0) {
++        const char *b = (const char *)g_mod[idx].base + g_mod[idx].ro_off, *e = (const char *)g_mod[idx].base + g_mod[idx].key_page_off;
+         for (const char *p = b; (p = memmem(p, (size_t)(e - p), "_nnSdk-", 7)); p += 7)
+             if (p - b >= 11 && !strncasecmp(p - 11, "NintendoSDK", 11)) {
+                 // Switch 2 的 SDK 先写变体名：「NintendoSdk_nnSdk-Generic_20_5_25」（Pokopia；同 the reference port loader.c）
+                 const char *v = p + 7; while (v < e && ((*v >= 'A' && *v <= 'Z') || (*v >= 'a' && *v <= 'z'))) v++;
+                 if (v > p + 7 && v < e && *v == '_') v++; else v = p + 7;
+-                if (v < e && *v >= '0' && *v <= '9') { major = atoi(v); LOG("直连：SDK nnSdk-%.20s（主版本 %d）", p + 7, major); break; }
++                if (v < e && *v >= '0' && *v <= '9') { g_sdk_major = atoi(v); LOG("直连：SDK nnSdk-%.20s（主版本 %d）", p + 7, g_sdk_major); break; }
+             }
+     }
+-    if (!major) LOG("【红】直连：sdk 模块里没有 SDK 版本串，按新 SDK 处理");
+-    return major;
++    if (!g_sdk_major) LOG("【红】直连：sdk 模块里没有 SDK 版本串，按新 SDK 处理");
++    int out = g_sdk_major;
++    pthread_mutex_unlock(&g_sdk_scan_mu);
++    return out;
+ }
+ 
+ // ---------- 游戏自带 NVN 驱动报的设备信息（sdk 模块里驱动 nvnDeviceGetInteger 的立即数，nvn_drvscan.h）：API 版本、GPU 代码版本范围 ----------
+ // sdk 里驱动 nvnDeviceGetInteger 跳表的各条目立即数（nvn_drvscan.h；−1 = 该条目不是直接返回的常量），装载后第一次用到时扫一次
+-static int32_t g_drv_items[256]; static int g_drv_n = -1;
+-static int drv_items(void) {
+-    if (g_drv_n >= 0) return g_drv_n;
+-    g_drv_n = 0;
+-    for (int i = 0; i < g_nmod; i++) if (!strcmp(g_mod[i].name, "sdk") && g_mod[i].base) {
+-        g_drv_n = nvn_drv_items_scan(g_mod[i].base, (size_t)g_mod[i].text_end, g_mod[i].size, g_drv_items, 256);
++static int drv_items_locked(void) {
++    int idx = sdk_mod_index();
++    const void *base = idx >= 0 ? g_mod[idx].base : NULL;
++    size_t sz = idx >= 0 ? (size_t)g_mod[idx].size : 0;
++    if (g_drv_n >= 0 && g_drv_base == base && g_drv_size == sz) return g_drv_n;
++    g_drv_base = base; g_drv_size = sz; g_drv_n = 0;
++    if (idx >= 0) {
++        g_drv_n = nvn_drv_items_scan(g_mod[idx].base, (size_t)g_mod[idx].text_end, g_mod[idx].size, g_drv_items, 256);
+         if (!g_drv_n) LOG("直连：sdk 里没认出驱动的设备信息表，按 SDK 版本 / 宿主表报");
+         else LOG("直连：游戏自带驱动报 NVN API %d.%d、GPU 代码版本 %d.%d–%d.%d（sdk 驱动常量，%d 项）", g_drv_items[0], g_drv_items[1],
+                  g_drv_n > 0x31 ? g_drv_items[0x2F] : -1, g_drv_n > 0x31 ? g_drv_items[0x31] : -1, g_drv_n > 0x31 ? g_drv_items[0x2E] : -1, g_drv_n > 0x31 ? g_drv_items[0x30] : -1, g_drv_n);
+@@ -134,12 +165,20 @@ static int drv_items(void) {
+     return g_drv_n;
+ }
+ int dm_nvn_driver_api(int *major, int *minor) {
+-    if (drv_items() < 2) { *major = *minor = 0; return 0; }
+-    *major = g_drv_items[0]; *minor = g_drv_items[1]; return 1;
++    pthread_mutex_lock(&g_sdk_scan_mu);
++    int ok = drv_items_locked() >= 2;
++    if (ok) { *major = g_drv_items[0]; *minor = g_drv_items[1]; }
++    else { *major = *minor = 0; }
++    pthread_mutex_unlock(&g_sdk_scan_mu);
++    return ok;
+ }
+ int dm_nvn_driver_item(int w, int *out) {
+-    if (w < 0 || w >= drv_items() || w >= 256 || g_drv_items[w] < 0) return 0;
+-    *out = g_drv_items[w]; return 1;
++    pthread_mutex_lock(&g_sdk_scan_mu);
++    int n = drv_items_locked();
++    int ok = w >= 0 && w < n && w < 256 && g_drv_items[w] >= 0;
++    if (ok) *out = g_drv_items[w];
++    pthread_mutex_unlock(&g_sdk_scan_mu);
++    return ok;
+ }
+ // 同一驱动 nvnTextureGetNvRmSurfaceNVX 给 RGBA8 的 NvColorFormat（nvn_drvscan.h；0 = 没认出）：直连层按它把宿主的 NvColorFormat 换成游戏这一代的编码（游戏的 VIC 库只认自己的）。
+ //   GOT 槽在装载后已重定位成绝对地址，扫描器按模块基址换回偏移
+@@ -153,16 +192,23 @@ uint64_t dm_nvn_driver_nvrm_rgba8(void) {
+ // 驱动的 switch 先把主版本装进 w0（mov w0, #231），再按字节表跳：adr L / adrp + add T / ldrb / add, lsl #2 / br，前面有 cmp wN, #最后一项。常量项是 mov w0, #v; b。
+ //   和 Switch 1 驱动的形状不同（nvn_drvscan.h：movz w0, #主版本 紧挨 br），所以单写一份。返回 1 并填 *out = 该项是常量；0 = 该项读别的（多数项查表或读 GPU 描述）或没认出 switch
+ int dm_nvn2_driver_item(unsigned item, int *out) {
+-    static nvn2_drv d; static int found = -1;
+-    if (found < 0) {
+-        found = 0;
+-        for (int i = 0; i < g_nmod && !found; i++) if (!strcmp(g_mod[i].name, "sdk") && g_mod[i].base) {
+-            found = nvn2_drv_scan(g_mod[i].base, (size_t)g_mod[i].ro_off, (size_t)g_mod[i].ro_off, (size_t)g_mod[i].key_page_off, &d);
+-            if (found) LOG("直连：Switch 2 sdk 里认出 NVN2 驱动的设备信息跳表（sdk+%#zx，%u 项）", d.at, d.last + 1);
++    pthread_mutex_lock(&g_sdk_scan_mu);
++    int idx = sdk_mod_index();
++    const void *base = idx >= 0 ? g_mod[idx].base : NULL;
++    size_t sz = idx >= 0 ? (size_t)g_mod[idx].size : 0;
++    if (g_nvn2_drv_found < 0 || g_nvn2_drv_base != base || g_nvn2_drv_size != sz) {
++        g_nvn2_drv_base = base; g_nvn2_drv_size = sz; g_nvn2_drv_found = 0;
++        memset(&g_nvn2_drv, 0, sizeof g_nvn2_drv);
++        if (idx >= 0) {
++            g_nvn2_drv_found = nvn2_drv_scan(g_mod[idx].base, (size_t)g_mod[idx].ro_off, (size_t)g_mod[idx].ro_off, (size_t)g_mod[idx].key_page_off, &g_nvn2_drv);
++            if (g_nvn2_drv_found) LOG("直连：Switch 2 sdk 里认出 NVN2 驱动的设备信息跳表（sdk+%#zx，%u 项）", g_nvn2_drv.at, g_nvn2_drv.last + 1);
+         }
+-        if (nvn2_on() && !found) LOG("【红】直连：sdk 里没认出 NVN2 驱动 nvnDeviceGetInteger 的跳表，设备值按已知最新报");
++        if (nvn2_on() && !g_nvn2_drv_found) LOG("【红】直连：sdk 里没认出 NVN2 驱动 nvnDeviceGetInteger 的跳表，设备值按已知最新报");
+     }
+-    return found && nvn2_drv_item(&d, item, out);
++    int found = g_nvn2_drv_found && base != NULL;
++    nvn2_drv local = g_nvn2_drv;
++    pthread_mutex_unlock(&g_sdk_scan_mu);
++    return found && nvn2_drv_item(&local, item, out);
+ }
+ 
+ // ---------- 杂项宿主名字 ----------
+@@ -864,6 +910,7 @@ void dm_gfx_retire_host_state(void) {
+     pthread_mutex_lock(&g_anom_mu); memset(g_anom_seen, 0, sizeof g_anom_seen); g_anom_n = 0; pthread_mutex_unlock(&g_anom_mu);
+     if (g_ft_fd >= 0) close(g_ft_fd); g_ft_fd = -2; g_ft_c = g_ft_last = 0; g_ft_pace_last = g_ft_gc = 0; g_ft_pace_cand = 0; g_ft_sample = NULL;   // RewindBox (patch 0068): g_ft_pace_cand
+     memset(g_ft, 0, sizeof g_ft); g_ap_draws = g_ap_prev = 0;
++    sdk_scan_caches_reset();
+ }
+ // 标称帧率（自动玩家折算路线帧数，runtime/src/ap_host.c s2a_nominal_fps_set）：出图实际跟的节拍，三种直连款各取自己的出图路径——
+ //   GL 款 eglSwapBuffers 按 目标帧率 / eglSwapInterval 等拍（egl.m gl_present_fps）；Vulkan 款 vkAcquireNextImageKHR 按目标帧率排（hle_vk.m，不看游戏的 present mode）；
