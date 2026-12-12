@@ -81,14 +81,26 @@ BlitHelper::BlitHelper(const Instance& instance_, Scheduler& scheduler_,
         dsd.depthWriteEnabled = YES;
         depth_write_state = [dev newDepthStencilStateWithDescriptor:dsd];
 
+        // 1x1 R8Uint dummy texture so DepthToBuffer never binds a float depth texture
+        // to texture2d<uint> stencil_tex [[texture(1)]] on D16/D24 surfaces.
+        MTLTextureDescriptor* udesc =
+            [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR8Uint
+                                                               width:1
+                                                              height:1
+                                                           mipmapped:NO];
+        udesc.storageMode = MTLStorageModePrivate;
+        udesc.usage = MTLTextureUsageShaderRead;
+        dummy_uint_tex = [dev newTextureWithDescriptor:udesc];
+
         // Pre-warm standard 3DS blit PSOs & stencil states from default.metallib at init
         // so first upload/upscale/display-transfer/depth-blit never compiles synchronously mid-frame.
         EnsureStencilStates();
         (void)GetColorBlitPipeline(MTLPixelFormatRGBA8Unorm, false);
         (void)GetColorBlitPipeline(MTLPixelFormatRGBA8Unorm, true);
-        (void)GetDepthBlitPipeline(MTLPixelFormatDepth32Float_Stencil8, false);
-        (void)GetDepthBlitPipeline(MTLPixelFormatDepth32Float, false);
-        (void)GetDepthBlitPipeline(MTLPixelFormatDepth16Unorm, false);
+        (void)GetDepthBlitPipeline(MTLPixelFormatDepth32Float_Stencil8, false, true);
+        (void)GetDepthBlitPipeline(MTLPixelFormatDepth32Float_Stencil8, false, false);
+        (void)GetDepthBlitPipeline(MTLPixelFormatDepth32Float, false, false);
+        (void)GetDepthBlitPipeline(MTLPixelFormatDepth16Unorm, false, false);
         (void)GetStencilBitPipeline(MTLPixelFormatDepth32Float_Stencil8, false);
     }
 }
@@ -102,6 +114,7 @@ BlitHelper::~BlitHelper() {
         for (auto& st : stencil_bit_states) {
             st = nil;
         }
+        dummy_uint_tex = nil;
         depth_write_state = nil;
         nearest_sampler = nil;
         linear_sampler = nil;
@@ -178,8 +191,11 @@ id<MTLRenderPipelineState> BlitHelper::GetColorBlitPipeline(MTLPixelFormat forma
 }
 
 id<MTLRenderPipelineState> BlitHelper::GetDepthBlitPipeline(MTLPixelFormat format,
-                                                            bool from_rgba8) {
-    const u64 key = (static_cast<u64>(format) << 1) | (from_rgba8 ? 1ULL : 0ULL);
+                                                            bool from_rgba8, bool with_stencil) {
+    const bool attach_stencil =
+        with_stencil && (format == MTLPixelFormatDepth32Float_Stencil8);
+    const u64 key = (static_cast<u64>(format) << 2) | (from_rgba8 ? 2ULL : 0ULL) |
+                    (attach_stencil ? 1ULL : 0ULL);
     if (auto it = depth_pipelines.find(key); it != depth_pipelines.end()) {
         return it->second;
     }
@@ -187,7 +203,7 @@ id<MTLRenderPipelineState> BlitHelper::GetDepthBlitPipeline(MTLPixelFormat forma
     desc.vertexFunction = fullscreen_vert;
     desc.fragmentFunction = from_rgba8 ? rgba8_to_d24s8_depth_frag : blit_depth_frag;
     desc.depthAttachmentPixelFormat = format;
-    if (format == MTLPixelFormatDepth32Float_Stencil8) {
+    if (attach_stencil) {
         desc.stencilAttachmentPixelFormat = format;
     }
     NSError* err = nil;
@@ -456,7 +472,7 @@ bool BlitHelper::BlitDepthStencilRaw(id<MTLTexture> src_tex, id<MTLTexture> src_
                             }];
 
         if (id<MTLRenderPipelineState> depth_pso =
-                GetDepthBlitPipeline(dst_tex.pixelFormat, false)) {
+                GetDepthBlitPipeline(dst_tex.pixelFormat, false, has_stencil)) {
             [enc setRenderPipelineState:depth_pso];
             [enc setDepthStencilState:depth_write_state];
             [enc setVertexBytes:&pc length:sizeof(pc) atIndex:0];
@@ -600,7 +616,7 @@ bool BlitHelper::ConvertRGBA8ToD24S8(Surface& source, Surface& dest,
                             }];
 
         if (id<MTLRenderPipelineState> depth_pso =
-                GetDepthBlitPipeline(dst_tex.pixelFormat, true)) {
+                GetDepthBlitPipeline(dst_tex.pixelFormat, true, has_stencil)) {
             [enc setRenderPipelineState:depth_pso];
             [enc setDepthStencilState:depth_write_state];
             [enc setVertexBytes:&pc length:sizeof(pc) atIndex:0];
@@ -732,11 +748,15 @@ bool BlitHelper::DepthToBuffer(Surface& source, id<MTLBuffer> dst_buffer, u64 ds
             info.format_kind = 0u;
         }
 
+        id<MTLTexture> bound_stencil = stencil_tex ? stencil_tex : dummy_uint_tex;
+        if (!bound_stencil) {
+            return false;
+        }
         id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
         enc.label = @"AzaharMetal.DepthToBuffer";
         [enc setComputePipelineState:depth_to_buffer_comp];
         [enc setTexture:depth_tex atIndex:0];
-        [enc setTexture:(stencil_tex ? stencil_tex : depth_tex) atIndex:1];
+        [enc setTexture:bound_stencil atIndex:1];
         [enc setBuffer:dst_buffer offset:static_cast<NSUInteger>(dst_offset) atIndex:0];
         [enc setBytes:&info length:sizeof(info) atIndex:1];
 

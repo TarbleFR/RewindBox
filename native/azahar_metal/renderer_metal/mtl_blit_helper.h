@@ -58,7 +58,8 @@ public:
 private:
 #ifdef __OBJC__
     id<MTLRenderPipelineState> GetColorBlitPipeline(MTLPixelFormat format, bool box_filter);
-    id<MTLRenderPipelineState> GetDepthBlitPipeline(MTLPixelFormat format, bool from_rgba8);
+    id<MTLRenderPipelineState> GetDepthBlitPipeline(MTLPixelFormat format, bool from_rgba8,
+                                                    bool with_stencil);
     id<MTLRenderPipelineState> GetStencilBitPipeline(MTLPixelFormat format, bool from_rgba8);
     id<MTLRenderPipelineState> GetPacked16Pipeline(MTLPixelFormat format);
     id<MTLComputePipelineState> MakeComputePipeline(const char* name);
@@ -86,6 +87,7 @@ private:
     id<MTLSamplerState> linear_sampler{nil};
     id<MTLDepthStencilState> depth_write_state{nil};
     std::array<id<MTLDepthStencilState>, 8> stencil_bit_states{};
+    id<MTLTexture> dummy_uint_tex{nil};
 
     std::unordered_map<u64, id<MTLRenderPipelineState>> color_pipelines;
     std::unordered_map<u64, id<MTLRenderPipelineState>> depth_pipelines;
