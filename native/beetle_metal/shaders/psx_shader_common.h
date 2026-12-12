@@ -63,7 +63,7 @@ struct PSXDrawUniforms {
     v4f hd_vram_rect;    // (x, y, w, h) in PS1 texel units for active HD replacement
     v4f hd_texel_rect;   // (x, y, w, h) normalized UV subrect inside bound hd_tex
     v4f fb_src_rect;     // (vram_x, vram_y, vram_w, vram_h) when sampling feedback surface
-    v4f scale_params;    // x: scale_x, y: scale_y, z: dither_mode (0=native,1=internal,2=off), w: texture_filter (0..6)
+    v4f scale_params;    // x: inv_scale_x (1/scale_x), y: inv_scale_y (1/scale_y), z: dither_mode (0=native,1=internal,2=off), w: texture_filter (0..6)
     v4f extra_params;    // x: widescreen_scale (1.0 or 4/3 -> 16/9), y: center_x, z: pgxp_perspective, w: hdr_hot
 };
 

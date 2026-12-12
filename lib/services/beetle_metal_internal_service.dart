@@ -15,6 +15,7 @@ import 'libretro_internal_service.dart';
 import 'local_dev_vpn_route_service.dart';
 import 'logger_service.dart';
 import 'pairing_file_service.dart';
+import 'retro_achievements_identity.dart';
 import 'retro_achievements_session_service.dart';
 import 'retroachievements_hash_service.dart';
 
@@ -707,14 +708,19 @@ abstract final class BeetleMetalInternalService {
   }
 
   static Future<File> liveDebugLogFile() async {
-    // Dedicated canonical PS1 BeetleMetal LiveDebug log (never conflated with Libretro!).
-    final dir = await DiagnosticsDirectory.directory(system: 'PS1', service: 'BeetleMetal');
+    // Write to RewindBox's canonical PS1 LiveDebug session log (matching AzaharMetalCore's
+    // Diagnostics/Nintendo3DS/Libretro/session.log convention) while tagging every line with
+    // explicit engine=BeetleMetalCore so LiveDebug captures telemetry without collector changes.
+    final dir = await DiagnosticsDirectory.directory(system: 'PS1', service: 'Libretro');
     final session = File(p.join(dir.path, 'session.log'));
     final previous = File(p.join(dir.path, 'previous-session.log'));
     try {
       if (await session.exists()) {
-        if (await previous.exists()) await previous.delete();
-        await session.rename(previous.path);
+        final len = await session.length();
+        if (len > 8 * 1024 * 1024) {
+          if (await previous.exists()) await previous.delete();
+          await session.rename(previous.path);
+        }
       }
     } catch (_) {}
     return session;
@@ -791,18 +797,55 @@ abstract final class BeetleMetalInternalService {
     );
     String? raGameHash;
     if (raLaunch['enabled'] == true) {
+      const int kRaConsolePlayStation = 12;
+      final normalizedRom = p.normalize(romPath);
       try {
-        raGameHash = await RetroAchievementsHashService.generateHashForGame(
-          game,
-        ).timeout(const Duration(milliseconds: 2500), onTimeout: () => null);
-      } catch (e) {
-        _log.w('[BeetleMetal] RA pre-hash skipped ($e); native rcheevos will identify file.');
+        // 1. Fast cached native rcheevos hash (algorithm >= 2) if already computed
+        final rec = await RetroAchievementsHashService.identityStore.rom(romPath);
+        if (rec != null &&
+            rec.hash != null &&
+            rec.hash!.isNotEmpty &&
+            rec.algorithm >= RetroAchievementsNativeHash.algorithm) {
+          raGameHash = rec.hash;
+        }
+      } catch (_) {}
+      if ((raGameHash == null || raGameHash.isEmpty) &&
+          RetroAchievementsNativeHash.available) {
+        try {
+          // 2. Direct native rcheevos + RBDiscHashReader (.chd/.cue/.bin/.pbp) for PS1 (console 12)
+          raGameHash = await RetroAchievementsNativeHash.hash(
+            normalizedRom,
+            kRaConsolePlayStation,
+          ).timeout(const Duration(seconds: 6), onTimeout: () => null);
+          if (raGameHash != null && raGameHash.isNotEmpty) {
+            try {
+              await RetroAchievementsHashService.identityStore.saveHash(
+                romPath,
+                raGameHash,
+                consoleId: kRaConsolePlayStation,
+                algorithm: RetroAchievementsNativeHash.algorithm,
+              );
+            } catch (_) {}
+          }
+        } catch (e) {
+          _log.w('[BeetleMetal] RA native disc hash failed ($e); falling back.');
+        }
+      }
+      if ((raGameHash == null || raGameHash.isEmpty) &&
+          !RetroAchievementsNativeHash.available) {
+        try {
+          raGameHash = await RetroAchievementsHashService.generateHashForGame(
+            game,
+          ).timeout(const Duration(seconds: 6), onTimeout: () => null);
+        } catch (e) {
+          _log.w('[BeetleMetal] RA pre-hash skipped ($e); native rcheevos will identify file.');
+        }
       }
     }
 
     final jitPrepared = await _tryPrepareJit();
 
-    // Write real BeetleMetalCore identity header to Diagnostics/PS1/BeetleMetal/session.log
+    // Write real BeetleMetalCore identity header to Diagnostics/PS1/Libretro/session.log
     try {
       final header =
           '[beetle-metal] identity engine=BeetleMetalCore backend=${settings.rendererMode == 0 ? 'metal' : 'software'} '

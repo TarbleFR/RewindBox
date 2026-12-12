@@ -876,6 +876,7 @@ static int ApiLoadGame(NeoBeetleMetalInstance* inst, const NeoBeetleMetalLaunchC
     }
 
     rhi_metal_host_set_cache_dir(inst->cacheDir.c_str());
+    rhi_metal_host_set_content_paths(inst->savesDir.c_str(), inst->romPath.c_str());
     rhi_metal_host_set_log_path(inst->logPath.c_str());
     rhi_metal_host_apply_config(&inst->graphics);
 
