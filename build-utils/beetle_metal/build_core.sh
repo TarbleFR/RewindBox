@@ -143,6 +143,7 @@ xcrun clang++ \
     -framework QuartzCore \
     -framework UIKit \
     -lc++ \
+    -lz \
     -o "$FW_DIR/BeetleMetalCore"
 
 # 6. Bundle Info.plist, default.metallib, and GPLv3+ LICENSE.txt

@@ -276,7 +276,7 @@ class BeetleMetalSettings {
       hdRamBudgetMb: i('hdRamBudgetMb', 512).clamp(64, 2048),
       hdVramBudgetMb: i('hdVramBudgetMb', 512).clamp(64, 2048),
       cpuOverclockPct: i('cpuOverclockPct', 100).clamp(100, 400),
-      cdSpeedup: i('cdSpeedup', 1).clamp(1, 8),
+      cdSpeedup: i('cdSpeedup', 1).clamp(1, 7),
       gteOverclock: b('gteOverclock', false),
       skipBios: b('skipBios', false),
       fastPal: b('fastPal', false),
@@ -565,7 +565,11 @@ abstract final class BeetleMetalInternalService {
     final cdRaw = values['beetle_psx_hw_cd_fastload'] ?? '';
     final cdMatch = RegExp(r'^(\d+)x').firstMatch(cdRaw.trim());
     if (cdMatch != null) {
-      cdSpeed = (int.tryParse(cdMatch.group(1)!) ?? cdSpeed).clamp(1, 8);
+      // Libretro encodes CD speed as 2x(native), 4x, 6x, ..., 14x (2x native = 1x multiplier).
+      final parsed = int.tryParse(cdMatch.group(1)!);
+      if (parsed != null && parsed >= 2) {
+        cdSpeed = (parsed ~/ 2).clamp(1, 7);
+      }
     }
 
     return base.copyWith(
@@ -676,9 +680,16 @@ abstract final class BeetleMetalInternalService {
     return dir;
   }
 
+  static Future<Directory> savesDirectory() async {
+    final base = await LibretroInternalService.savesDirectory();
+    final dir = Directory(p.join(base.path, 'Beetle PSX HW'));
+    if (!await dir.exists()) await dir.create(recursive: true);
+    return dir;
+  }
+
   static Future<Directory> statesDirectory() async {
-    final docs = await getApplicationDocumentsDirectory();
-    final dir = Directory(p.join(docs.path, 'Libretro', 'States', 'Beetle PSX HW'));
+    final base = await LibretroInternalService.statesDirectory();
+    final dir = Directory(p.join(base.path, 'Beetle PSX HW'));
     if (!await dir.exists()) await dir.create(recursive: true);
     return dir;
   }
@@ -761,7 +772,7 @@ abstract final class BeetleMetalInternalService {
     final gameKey = 'ps1/${game.romname}';
     final settings = await loadSettings(gameKey: gameKey);
     final sysDir = await LibretroInternalService.systemDirectory();
-    final savesDir = await LibretroInternalService.savesDirectory();
+    final savesDir = await savesDirectory();
     final statesDir = await statesDirectory();
     final cheatsDir = await LibretroInternalService.cheatsDirectory();
     final skinsDir = await LibretroInternalService.skinsDirectory();

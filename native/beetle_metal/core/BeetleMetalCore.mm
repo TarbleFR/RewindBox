@@ -28,6 +28,7 @@
 #include <thread>
 #include <unordered_map>
 #include <vector>
+#include <zlib.h>
 
 #include "BeetleMetalCoreABI.h"
 #include "audio/core_audio_sink.h"
@@ -182,16 +183,13 @@ static void PopulateOptionsFromConfig(NeoBeetleMetalInstance* inst) {
     m["beetle_psx_hw_renderer"] = useMetal ? "hardware_metal" : "software";
     m["beetle_psx_hw_renderer_software_fb"] = "disabled";
 
-    // Internal resolution for software fallback (Metal handles 1x..16x + fractional natively!)
-    if (useMetal) {
-        m["beetle_psx_hw_internal_resolution"] = "1x(native)";
-    } else {
-        if (g.resolution_scale_x100 >= 1600) m["beetle_psx_hw_internal_resolution"] = "16x";
-        else if (g.resolution_scale_x100 >= 800) m["beetle_psx_hw_internal_resolution"] = "8x";
-        else if (g.resolution_scale_x100 >= 400) m["beetle_psx_hw_internal_resolution"] = "4x";
-        else if (g.resolution_scale_x100 >= 200) m["beetle_psx_hw_internal_resolution"] = "2x";
-        else m["beetle_psx_hw_internal_resolution"] = "1x(native)";
-    }
+    // Internal resolution (Metal keeps CPU software VRAM at 1x via RHI_METAL in libretro.c,
+    // while psx_gpu_upscale_shift_hw receives the true power-of-two tier for UV precision)
+    if (g.resolution_scale_x100 >= 1600) m["beetle_psx_hw_internal_resolution"] = "16x";
+    else if (g.resolution_scale_x100 >= 800) m["beetle_psx_hw_internal_resolution"] = "8x";
+    else if (g.resolution_scale_x100 >= 400) m["beetle_psx_hw_internal_resolution"] = "4x";
+    else if (g.resolution_scale_x100 >= 200) m["beetle_psx_hw_internal_resolution"] = "2x";
+    else m["beetle_psx_hw_internal_resolution"] = "1x(native)";
 
     // Lightrec ARM64 JIT vs Interpreter fallback (actual execution verified at runtime!)
     const bool jitOn = inst->jitRequested && gJitInstalled.load(std::memory_order_acquire);
@@ -216,14 +214,19 @@ static void PopulateOptionsFromConfig(NeoBeetleMetalInstance* inst) {
 
     // Widescreen, overscan, MDEC, overclock, BIOS, memcards, multitap
     m["beetle_psx_hw_widescreen_hack"] = g.widescreen_hack ? "enabled" : "disabled";
-    m["beetle_psx_hw_crop_overscan"] = (g.crop_overscan == 2) ? "smart" : ((g.crop_overscan == 1) ? "enabled" : "disabled");
+    m["beetle_psx_hw_crop_overscan"] = (g.crop_overscan == 2) ? "smart" : ((g.crop_overscan == 1) ? "static" : "disabled");
     m["beetle_psx_hw_mdec_yuv"] = g.mdec_yuv_filter ? "enabled" : "disabled";
     m["beetle_psx_hw_gte_overclock"] = g.gte_overclock ? "enabled" : "disabled";
     m["beetle_psx_hw_skip_bios"] = g.skip_bios ? "enabled" : "disabled";
     m["beetle_psx_hw_enable_memcard1"] = g.enable_memcard1 ? "enabled" : "disabled";
     m["beetle_psx_hw_enable_multitap_port1"] = g.multitap_p1 ? "enabled" : "disabled";
     m["beetle_psx_hw_enable_multitap_port2"] = g.multitap_p2 ? "enabled" : "disabled";
-    m["beetle_psx_hw_cd_fastload"] = std::to_string(std::clamp(g.cd_speedup, 1u, 8u)) + "x";
+    // Beetle PSX expects "2x(native)", "4x", ..., "14x" (libretro.c divides by 2 -> cd_2x_speedup >= 1).
+    // Passing "1x" would set cd_2x_speedup = 1 / 2 = 0 and freeze PS_CDC on 2x CD reads (ARM64 div-by-zero = 0)!
+    const uint32_t cdMult = std::clamp(g.cd_speedup, 1u, 7u);
+    m["beetle_psx_hw_cd_fastload"] = (cdMult == 1u)
+        ? "2x(native)"
+        : (std::to_string(cdMult * 2u) + "x");
     m["beetle_psx_hw_cpu_freq_scale"] = std::to_string(std::clamp(g.cpu_overclock_pct, 100u, 400u)) + "%";
     m["beetle_psx_hw_pal_video_timing_override"] = g.fast_pal ? "enabled" : "disabled";
     m["beetle_psx_hw_frame_duping"] = "disabled"; // Preserve real cadence / frame metrics
@@ -466,21 +469,158 @@ static bool AtomicWriteBuffer(const std::string& path, const void* data, size_t 
     return (std::rename(tmpPath.c_str(), path.c_str()) == 0);
 }
 
-static void LoadRetroMemoryFileLocked(unsigned memId, const std::string& path, std::vector<uint8_t>* snapshot) {
-    if (path.empty()) return;
+static std::string ParentDirectory(const std::string& path) {
+    if (path.empty()) return "";
+    size_t end = path.size();
+    while (end > 1 && path[end - 1] == '/') --end;
+    const size_t slash = path.find_last_of('/', end - 1);
+    return (slash == std::string::npos || slash == 0) ? "" : path.substr(0, slash);
+}
+
+static bool LoadRetroMemoryFileFromPathLocked(unsigned memId, const std::string& path, std::vector<uint8_t>* snapshot) {
+    if (path.empty()) return false;
     void* ptr = retro_get_memory_data(memId);
     const size_t sz = retro_get_memory_size(memId);
-    if (!ptr || sz == 0) return;
+    if (!ptr || sz == 0) return false;
     FILE* f = std::fopen(path.c_str(), "rb");
-    if (f) {
-        const size_t got = std::fread(ptr, 1, sz, f);
-        std::fclose(f);
-        if (got > 0 && snapshot) {
-            snapshot->assign(static_cast<const uint8_t*>(ptr), static_cast<const uint8_t*>(ptr) + sz);
-        }
-    } else if (snapshot) {
+    if (!f) return false;
+    const size_t got = std::fread(ptr, 1, sz, f);
+    std::fclose(f);
+    if (got > 0 && snapshot) {
         snapshot->assign(static_cast<const uint8_t*>(ptr), static_cast<const uint8_t*>(ptr) + sz);
     }
+    return got > 0;
+}
+
+static void LoadRetroMemoryFileLocked(unsigned memId, const std::string& path,
+                                      const std::vector<std::string>& fallbacks,
+                                      std::vector<uint8_t>* snapshot) {
+    if (LoadRetroMemoryFileFromPathLocked(memId, path, snapshot)) return;
+    for (const auto& alt : fallbacks) {
+        if (LoadRetroMemoryFileFromPathLocked(memId, alt, snapshot)) return;
+    }
+    if (snapshot) {
+        void* ptr = retro_get_memory_data(memId);
+        const size_t sz = retro_get_memory_size(memId);
+        if (ptr && sz > 0) {
+            snapshot->assign(static_cast<const uint8_t*>(ptr), static_cast<const uint8_t*>(ptr) + sz);
+        }
+    }
+}
+
+// ============================================================================
+// Libretro / RetroArch Savestate Container Codec (RASTATE v1 + #RZIPv1# zlib)
+// 100% bidirectional compatibility with Libretro Beetle PSX HW/SW and RetroArch.
+// ============================================================================
+
+static uint32_t ReadLE32(const uint8_t* b) {
+    return uint32_t(b[0]) | (uint32_t(b[1]) << 8) | (uint32_t(b[2]) << 16) | (uint32_t(b[3]) << 24);
+}
+
+static uint64_t ReadLE64(const uint8_t* b) {
+    return uint64_t(ReadLE32(b)) | (uint64_t(ReadLE32(b + 4)) << 32);
+}
+
+static void WriteLE32(uint8_t* b, uint32_t v) {
+    b[0] = uint8_t(v & 0xFFu);
+    b[1] = uint8_t((v >> 8) & 0xFFu);
+    b[2] = uint8_t((v >> 16) & 0xFFu);
+    b[3] = uint8_t((v >> 24) & 0xFFu);
+}
+
+static long InflateRzipChunk(const uint8_t* inBuf, uint32_t inSize, uint8_t* outBuf, uint32_t outCap) {
+    static const int kWindowBits[2] = { MAX_WBITS + 32, -MAX_WBITS };
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        z_stream strm{};
+        if (inflateInit2(&strm, kWindowBits[attempt]) != Z_OK) continue;
+        strm.next_in = const_cast<Bytef*>(reinterpret_cast<const Bytef*>(inBuf));
+        strm.avail_in = inSize;
+        strm.next_out = reinterpret_cast<Bytef*>(outBuf);
+        strm.avail_out = outCap;
+        const int rc = inflate(&strm, Z_FINISH);
+        const uLong produced = strm.total_out;
+        inflateEnd(&strm);
+        if (rc == Z_STREAM_END && produced > 0) return static_cast<long>(produced);
+    }
+    return -1;
+}
+
+static bool DecodeStateContainer(const std::vector<uint8_t>& fileBytes,
+                                 std::vector<uint8_t>& outCoreState) {
+    static constexpr size_t kRzipHeaderSize = 20;
+    static constexpr uint32_t kRzipMaxChunk = 64u * 1024u * 1024u;
+    static constexpr uint64_t kMaxUnpacked = 128ull * 1024ull * 1024ull;
+
+    const uint8_t* data = fileBytes.data();
+    size_t len = fileBytes.size();
+    std::vector<uint8_t> inflated;
+
+    // 1. Decompress #RZIPv1# (zlib-framed chunks) if present
+    if (len >= kRzipHeaderSize && std::memcmp(data, "#RZIPv", 6) == 0 && data[7] == '#') {
+        if (data[6] != 1) return false;
+        const uint32_t chunkSize = ReadLE32(data + 8);
+        const uint64_t totalSize = ReadLE64(data + 12);
+        if (chunkSize == 0 || chunkSize > kRzipMaxChunk || totalSize == 0 || totalSize > kMaxUnpacked) {
+            return false;
+        }
+        inflated.reserve(static_cast<size_t>(totalSize));
+        std::vector<uint8_t> chunkBuf(chunkSize);
+        size_t offset = kRzipHeaderSize;
+        while (inflated.size() < totalSize) {
+            if (offset + 4 > len) return false;
+            const uint32_t compSize = ReadLE32(data + offset);
+            offset += 4;
+            if (compSize == 0 || compSize > uint64_t(chunkSize) * 2ull || compSize > len - offset) {
+                return false;
+            }
+            const long got = InflateRzipChunk(data + offset, compSize, chunkBuf.data(), chunkSize);
+            if (got < 0) return false;
+            const size_t take = static_cast<size_t>(
+                std::min<uint64_t>(static_cast<uint64_t>(got), totalSize - inflated.size()));
+            inflated.insert(inflated.end(), chunkBuf.begin(), chunkBuf.begin() + take);
+            offset += compSize;
+        }
+        data = inflated.data();
+        len = inflated.size();
+    }
+
+    // 2. Unwrap RASTATE v1 container ("RASTATE\x01" + "MEM " + le32(size) + payload + "END ")
+    if (len >= 8 && std::memcmp(data, "RASTATE", 7) == 0) {
+        size_t offset = 8;
+        while (offset + 8 <= len) {
+            const uint8_t* id = data + offset;
+            const uint32_t blockSize = ReadLE32(data + offset + 4);
+            offset += 8;
+            if (std::memcmp(id, "END ", 4) == 0) break;
+            if (blockSize > len - offset) return false;
+            if (std::memcmp(id, "MEM ", 4) == 0) {
+                outCoreState.assign(data + offset, data + offset + blockSize);
+                return !outCoreState.empty();
+            }
+            const size_t aligned = (size_t(blockSize) + 7u) & ~size_t(7u);
+            offset += std::min(aligned, len - offset);
+        }
+        return false;
+    }
+
+    // 3. Raw Mednafen savestate fallback
+    outCoreState.assign(data, data + len);
+    return !outCoreState.empty();
+}
+
+static std::vector<uint8_t> EncodeRastateContainer(const std::vector<uint8_t>& coreState) {
+    const size_t aligned = (coreState.size() + 7u) & ~size_t(7u);
+    std::vector<uint8_t> container(8 + 8 + aligned + 8, 0);
+    std::memcpy(container.data(), "RASTATE", 7);
+    container[7] = 1;
+    std::memcpy(container.data() + 8, "MEM ", 4);
+    WriteLE32(container.data() + 12, static_cast<uint32_t>(coreState.size()));
+    if (!coreState.empty()) {
+        std::memcpy(container.data() + 16, coreState.data(), coreState.size());
+    }
+    std::memcpy(container.data() + 16 + aligned, "END ", 4);
+    WriteLE32(container.data() + 20 + aligned, 0);
+    return container;
 }
 
 static void FlushRetroMemoryFilesLocked(NeoBeetleMetalInstance* inst, bool onlyIfDirty) {
@@ -767,13 +907,24 @@ static int ApiLoadGame(NeoBeetleMetalInstance* inst, const NeoBeetleMetalLaunchC
     }
 
     // Load Libretro-compatible PS1 Memory Card Slot 0 (.srm) and optional RTC
+    // (reads canonical Saves/Beetle PSX HW/<stem>.srm, with read-only fallback to
+    // legacy Saves/<stem>.srm and Saves/Beetle PSX/<stem>.srm so existing saves carry over)
     if (!inst->savesDir.empty()) {
         const std::string stem = ExtractFileStem(inst->romPath);
         if (!stem.empty()) {
             inst->saveRamPath = inst->savesDir + "/" + stem + ".srm";
             inst->rtcPath = inst->savesDir + "/" + stem + ".rtc";
-            LoadRetroMemoryFileLocked(RETRO_MEMORY_SAVE_RAM, inst->saveRamPath, &inst->lastFlushedSram);
-            LoadRetroMemoryFileLocked(RETRO_MEMORY_RTC, inst->rtcPath, nullptr);
+            std::vector<std::string> srmFallbacks;
+            std::vector<std::string> rtcFallbacks;
+            const std::string parent = ParentDirectory(inst->savesDir);
+            if (!parent.empty()) {
+                srmFallbacks.push_back(parent + "/" + stem + ".srm");
+                srmFallbacks.push_back(parent + "/Beetle PSX/" + stem + ".srm");
+                rtcFallbacks.push_back(parent + "/" + stem + ".rtc");
+                rtcFallbacks.push_back(parent + "/Beetle PSX/" + stem + ".rtc");
+            }
+            LoadRetroMemoryFileLocked(RETRO_MEMORY_SAVE_RAM, inst->saveRamPath, srmFallbacks, &inst->lastFlushedSram);
+            LoadRetroMemoryFileLocked(RETRO_MEMORY_RTC, inst->rtcPath, rtcFallbacks, nullptr);
         }
     }
 
@@ -931,23 +1082,16 @@ static int ApiUnserialize(NeoBeetleMetalInstance* inst, const void* data, size_t
 
 static int ApiSaveStateFile(NeoBeetleMetalInstance* inst, const char* path) {
     if (!inst || !inst->gameLoaded || !path) return -1;
-    std::lock_guard<std::mutex> lock(inst->coreMutex);
-    const size_t sz = retro_serialize_size();
-    if (sz == 0) return -1;
-    std::vector<uint8_t> buf(sz);
-    if (!retro_serialize(buf.data(), sz)) return -1;
-
-    // Atomic write (.tmp + rename) so existing saves are never corrupted!
-    std::string tmpPath = std::string(path) + ".tmp";
-    FILE* f = std::fopen(tmpPath.c_str(), "wb");
-    if (!f) return -1;
-    const bool ok = (std::fwrite(buf.data(), 1, sz, f) == sz);
-    std::fclose(f);
-    if (!ok) {
-        std::remove(tmpPath.c_str());
-        return -1;
+    std::vector<uint8_t> raw;
+    {
+        std::lock_guard<std::mutex> lock(inst->coreMutex);
+        const size_t sz = retro_serialize_size();
+        if (sz == 0) return -1;
+        raw.resize(sz);
+        if (!retro_serialize(raw.data(), sz)) return -1;
     }
-    return (std::rename(tmpPath.c_str(), path) == 0) ? 0 : -1;
+    const std::vector<uint8_t> container = EncodeRastateContainer(raw);
+    return AtomicWriteBuffer(path, container.data(), container.size()) ? 0 : -1;
 }
 
 static int ApiLoadStateFile(NeoBeetleMetalInstance* inst, const char* path) {
@@ -957,16 +1101,20 @@ static int ApiLoadStateFile(NeoBeetleMetalInstance* inst, const char* path) {
     std::fseek(f, 0, SEEK_END);
     long len = std::ftell(f);
     std::fseek(f, 0, SEEK_SET);
-    if (len <= 0 || len > 64 * 1024 * 1024) {
+    if (len <= 0 || len > 128 * 1024 * 1024) {
         std::fclose(f);
         return -1;
     }
-    std::vector<uint8_t> buf((size_t)len);
-    const bool ok = (std::fread(buf.data(), 1, (size_t)len, f) == (size_t)len);
+    std::vector<uint8_t> fileBuf(static_cast<size_t>(len));
+    const bool ok = (std::fread(fileBuf.data(), 1, static_cast<size_t>(len), f) == static_cast<size_t>(len));
     std::fclose(f);
     if (!ok) return -1;
+
+    std::vector<uint8_t> coreState;
+    if (!DecodeStateContainer(fileBuf, coreState) || coreState.empty()) return -1;
+
     std::lock_guard<std::mutex> lock(inst->coreMutex);
-    return retro_unserialize(buf.data(), buf.size()) ? 0 : -1;
+    return retro_unserialize(coreState.data(), coreState.size()) ? 0 : -1;
 }
 
 static void ApiFlushMemcards(NeoBeetleMetalInstance* inst) {
