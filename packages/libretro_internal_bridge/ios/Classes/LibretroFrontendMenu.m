@@ -2157,7 +2157,7 @@ static NSDictionary<NSString *, NSNumber *> *StoredNumbers(NSDictionary *stored)
                                                       if (next != nil) [page push:next];
                                                     }];
   if ([LibretroControllerProfiles profilesForConsole:host.console].count > 0) {
-    NSDictionary *effective = [self effectiveGamepadOverridesWithHost:host scope:NULL usingRecommended:NULL];
+    NSDictionary *effective = [self effectiveGamepadOverridesWithHost:host scope:NULL usingGameDefault:NULL];
     LibretroControllerProfile *profile = [LibretroControllerProfiles matchingProfileForOverrides:effective
                                                                                          console:host.console
                                                                                         inputMap:host.inputMap];
@@ -2260,29 +2260,45 @@ static NSDictionary<NSString *, NSNumber *> *StoredNumbers(NSDictionary *stored)
 
 - (NSDictionary<NSString *, NSString *> *)effectiveGamepadOverridesWithHost:(id<LibretroFrontendMenuHost>)host
                                                                       scope:(nullable LibretroSettingScope *)scope
-                                                           usingRecommended:(nullable BOOL *)usingRecommended {
-  NSDictionary *stored = [self settingForKey:LibretroSettingGamepad ofClass:[NSDictionary class] scope:scope];
-  return [LibretroControllerProfiles resolvedOverridesForStored:stored
-                                                        console:host.console
-                                                      gameTitle:[self hostGameTitle:host]
-                                                    contentPath:[self hostContentPath:host]
-                                               usingRecommended:usingRecommended];
+                                                           usingGameDefault:(nullable BOOL *)usingGameDefault {
+  if (scope != NULL) *scope = LibretroSettingScopeDefault;
+  if (usingGameDefault != NULL) *usingGameDefault = NO;
+  NSString *game = [self currentGameKey];
+  id rawGame = game != nil ? [host.frontendStore storedValueForKey:LibretroSettingGamepad
+                                                           console:host.console
+                                                              game:game]
+                           : nil;
+  NSDictionary *gameStored = [rawGame isKindOfClass:[NSDictionary class]] ? rawGame : nil;
+  id rawConsole = [host.frontendStore storedValueForKey:LibretroSettingGamepad console:host.console game:nil];
+  NSDictionary *consoleStored = [rawConsole isKindOfClass:[NSDictionary class]] ? rawConsole : nil;
+  BOOL isGameDefault = NO;
+  NSDictionary<NSString *, NSString *> *resolved =
+      [LibretroControllerProfiles resolvedOverridesForGameStored:gameStored
+                                                   consoleStored:consoleStored
+                                                         console:host.console
+                                                       gameTitle:[self hostGameTitle:host]
+                                                     contentPath:[self hostContentPath:host]
+                                                usingGameDefault:&isGameDefault];
+  if (usingGameDefault != NULL) *usingGameDefault = isGameDefault;
+  if (scope != NULL) {
+    if (gameStored != nil) {
+      *scope = LibretroSettingScopeGame;
+    } else if (isGameDefault) {
+      *scope = LibretroSettingScopeDefault;
+    } else if (consoleStored != nil) {
+      *scope = LibretroSettingScopeConsole;
+    }
+  }
+  return resolved;
 }
 
 /// Starting dictionary when editing a single button or stick direction: keeps
-/// the game's active recommended profile intact if nothing was saved yet.
+/// the game's active default profile intact if nothing was saved yet.
 - (NSDictionary *)gamepadDictionaryToEditForState:(LibretroFrontendPageState *)state {
   id<LibretroFrontendMenuHost> host = _host;
   if (host == nil) return @{};
-  NSString *game = [self gameKeyForState:state];
-  if (game != nil) {
-    id stored = [host.frontendStore valueForKey:LibretroSettingGamepad console:host.console game:game scope:NULL];
-    if ([stored isKindOfClass:[NSDictionary class]]) return stored;
-    return [LibretroControllerProfiles resolvedOverridesForStored:nil
-                                                          console:host.console
-                                                        gameTitle:[self hostGameTitle:host]
-                                                      contentPath:[self hostContentPath:host]
-                                                 usingRecommended:NULL];
+  if ([self gameKeyForState:state] != nil) {
+    return [self effectiveGamepadOverridesWithHost:host scope:NULL usingGameDefault:NULL];
   }
   id stored = [host.frontendStore storedValueForKey:LibretroSettingGamepad console:host.console game:nil];
   return [stored isKindOfClass:[NSDictionary class]] ? stored : @{};
@@ -2290,7 +2306,7 @@ static NSDictionary<NSString *, NSNumber *> *StoredNumbers(NSDictionary *stored)
 
 - (void)applyGamepadProfile:(LibretroControllerProfile *)profile state:(LibretroFrontendPageState *)state {
   // Always persist the dictionary (including empty {} for Standard) so an
-  // explicit choice overrides any automatic per-game recommendation.
+  // explicit choice overrides any built-in per-game default profile.
   [self applyValue:[profile.overrides copy] forKey:LibretroSettingGamepad state:state];
 }
 
@@ -2298,9 +2314,9 @@ static NSDictionary<NSString *, NSNumber *> *StoredNumbers(NSDictionary *stored)
   LibretroFrontendPageState *state = [self stateForPrefixes:@[ LibretroSettingGamepad ]];
   id<LibretroFrontendMenuHost> host = _host;
   if (!state.gameScope && host != nil && [self currentGameKey] != nil) {
-    BOOL usingRecommended = NO;
-    [self effectiveGamepadOverridesWithHost:host scope:NULL usingRecommended:&usingRecommended];
-    if (usingRecommended) state.gameScope = YES;
+    BOOL usingGameDefault = NO;
+    [self effectiveGamepadOverridesWithHost:host scope:NULL usingGameDefault:&usingGameDefault];
+    if (usingGameDefault) state.gameScope = YES;
   }
   return [self pageWithTitle:[self text:@"controlsGamepad"]
                     previews:NO
@@ -2382,7 +2398,7 @@ static NSDictionary<NSString *, NSNumber *> *StoredNumbers(NSDictionary *stored)
                                                              state:(LibretroFrontendPageState *)state {
   __weak LibretroFrontendMenu *weakSelf = self;
   NSArray<LibretroControllerProfile *> *profiles = [LibretroControllerProfiles profilesForConsole:host.console];
-  NSDictionary *effective = [self effectiveGamepadOverridesWithHost:host scope:NULL usingRecommended:NULL];
+  NSDictionary *effective = [self effectiveGamepadOverridesWithHost:host scope:NULL usingGameDefault:NULL];
   LibretroControllerProfile *active = [LibretroControllerProfiles matchingProfileForOverrides:effective
                                                                                       console:host.console
                                                                                      inputMap:host.inputMap];
@@ -2421,10 +2437,10 @@ static NSDictionary<NSString *, NSNumber *> *StoredNumbers(NSDictionary *stored)
   __weak LibretroFrontendMenu *weakSelf = self;
   LibretroInputMap *map = host.inputMap;
   LibretroSettingScope scope = LibretroSettingScopeDefault;
-  BOOL usingRecommended = NO;
+  BOOL usingGameDefault = NO;
   NSDictionary *overrides = [self effectiveGamepadOverridesWithHost:host
                                                               scope:&scope
-                                                   usingRecommended:&usingRecommended];
+                                                   usingGameDefault:&usingGameDefault];
   NSArray<LibretroControllerProfile *> *profiles = [LibretroControllerProfiles profilesForConsole:host.console];
   NSMutableArray<LibretroMenuSection *> *sections =
       [NSMutableArray arrayWithObject:[self scopeSectionWithState:state]];
@@ -2443,7 +2459,7 @@ static NSDictionary<NSString *, NSNumber *> *StoredNumbers(NSDictionary *stored)
     profileRow.disclosure = YES;
     profileRow.identifier = @"libretro-gamepad-profile";
     LibretroMenuSection *profileSection = [LibretroMenuSection sectionWithTitle:nil rows:@[ profileRow ]];
-    NSString *source = usingRecommended ? [self text:@"controlsGamepadProfileSourceAuto"]
+    NSString *source = usingGameDefault ? [self text:@"controlsGamepadProfileSourceAuto"]
                                         : [self sourceTextForScope:scope];
     profileSection.footer = JoinedText(source, [self text:@"controlsGamepadProfileFooter"],
                                        host.physicalControllerConnected ? nil : [self text:@"controlsNoController"],
@@ -2536,7 +2552,7 @@ static NSDictionary<NSString *, NSNumber *> *StoredNumbers(NSDictionary *stored)
                                                               state:(LibretroFrontendPageState *)state {
   __weak LibretroFrontendMenu *weakSelf = self;
   LibretroInputMap *map = host.inputMap;
-  NSDictionary *overrides = [self effectiveGamepadOverridesWithHost:host scope:NULL usingRecommended:NULL];
+  NSDictionary *overrides = [self effectiveGamepadOverridesWithHost:host scope:NULL usingGameDefault:NULL];
   NSString *chosen = [self gamepadOverrideForElement:element overrides:overrides map:map];
   void (^choose)(LibretroMenuPage *, NSString *) = ^(LibretroMenuPage *page, NSString *input) {
     LibretroFrontendMenu *menu = weakSelf;

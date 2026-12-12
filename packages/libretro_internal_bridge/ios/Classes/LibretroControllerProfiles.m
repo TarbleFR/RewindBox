@@ -235,11 +235,19 @@ static NSArray<LibretroControllerProfile *> *PspProfiles(void) {
   dispatch_once(&once, ^{
     shooterPatterns = @[
       @"star wars battlefront",
+      @"battlefront ii",
+      @"battlefront 2",
+      @"renegade squadron",
+      @"elite squadron",
+      @"swbf2",
+      @"swbf",
       @"medal of honor",
+      @"moh heroes",
       @"fireteam bravo",
       @"syphon filter",
       @"resistance retribution",
       @"call of duty",
+      @"les chemins de la victoire",
       @"brothers in arms",
       @"coded arms",
       @"splinter cell",
@@ -266,12 +274,17 @@ static NSArray<LibretroControllerProfile *> *PspProfiles(void) {
     dpadCameraPatterns = @[
       @"monster hunter freedom",
       @"monster hunter portable",
+      @"mhfu",
+      @"mhp3rd",
+      @"mhp3",
+      @"mhp2g",
       @"portable ops",
       @"god eater",
       @"gods eater",
       @"phantasy star portable",
       @"final fantasy type 0",
       @"final fantasy reishiki",
+      @"ff type 0",
       @"dissidia",
       @"toukiden",
       @"lord of arcana",
@@ -289,9 +302,11 @@ static NSArray<LibretroControllerProfile *> *PspProfiles(void) {
       @"kingdom hearts",
       @"ratchet clank",
       @"ratchet and clank",
+      @"ratchet et clank",
       @"secret agent clank",
       @"daxter",
       @"persona 3",
+      @"p3p",
       @"trails in the sky",
       @"sora no kiseki",
       @"medievil",
@@ -302,6 +317,7 @@ static NSArray<LibretroControllerProfile *> *PspProfiles(void) {
       @"gurumin",
       @"crash of the titans",
       @"mind over mutant",
+      @"generation mutant",
       @"tenchu",
       @"shinobido",
       @"way of the samurai",
@@ -321,21 +337,25 @@ static NSArray<LibretroControllerProfile *> *PspProfiles(void) {
   return nil;
 }
 
-+ (NSDictionary<NSString *, NSString *> *)resolvedOverridesForStored:(nullable NSDictionary *)stored
-                                                             console:(NSString *)console
-                                                           gameTitle:(nullable NSString *)gameTitle
-                                                         contentPath:(nullable NSString *)contentPath
-                                                    usingRecommended:(nullable BOOL *)usingRecommended {
-  if (usingRecommended != NULL) *usingRecommended = NO;
-  if ([stored isKindOfClass:[NSDictionary class]]) {
-    return SanitizedOverrides(stored);
++ (NSDictionary<NSString *, NSString *> *)resolvedOverridesForGameStored:(nullable NSDictionary *)gameStored
+                                                           consoleStored:(nullable NSDictionary *)consoleStored
+                                                                 console:(NSString *)console
+                                                               gameTitle:(nullable NSString *)gameTitle
+                                                             contentPath:(nullable NSString *)contentPath
+                                                        usingGameDefault:(nullable BOOL *)usingGameDefault {
+  if (usingGameDefault != NULL) *usingGameDefault = NO;
+  if ([gameStored isKindOfClass:[NSDictionary class]]) {
+    return SanitizedOverrides(gameStored);
   }
-  LibretroControllerProfile *recommended = [self recommendedProfileForConsole:console
+  LibretroControllerProfile *gameDefault = [self recommendedProfileForConsole:console
                                                                     gameTitle:gameTitle
                                                                   contentPath:contentPath];
-  if (recommended != nil) {
-    if (usingRecommended != NULL) *usingRecommended = YES;
-    return recommended.overrides;
+  if (gameDefault != nil) {
+    if (usingGameDefault != NULL) *usingGameDefault = YES;
+    return gameDefault.overrides;
+  }
+  if ([consoleStored isKindOfClass:[NSDictionary class]]) {
+    return SanitizedOverrides(consoleStored);
   }
   return @{};
 }

@@ -741,6 +741,7 @@ static void TestControllerProfiles(void) {
   for (NSString *title in @[
          @"Star Wars Battlefront: Renegade Squadron",
          @"Star Wars Battlefront: Elite Squadron",
+         @"Battlefront II",
          @"Medal of Honor: Heroes 2",
          @"SOCOM: U.S. Navy SEALs Fireteam Bravo 2",
          @"Syphon Filter: Dark Mirror",
@@ -750,11 +751,12 @@ static void TestControllerProfiles(void) {
        ]) {
     CHECK([[[LibretroControllerProfiles recommendedProfileForConsole:@"psp" gameTitle:title contentPath:nil] identifier]
               isEqualToString:@"psp_shooter_face_camera"],
-          @"%@ recommends shooter profile", title);
+          @"%@ defaults to shooter profile", title);
   }
   for (NSString *title in @[
          @"Monster Hunter Freedom Unite",
          @"Monster Hunter Portable 3rd",
+         @"MHFU (EUR)",
          @"Metal Gear Solid: Portable Ops",
          @"Gods Eater Burst",
          @"Final Fantasy Type-0",
@@ -763,18 +765,21 @@ static void TestControllerProfiles(void) {
        ]) {
     CHECK([[[LibretroControllerProfiles recommendedProfileForConsole:@"psp" gameTitle:title contentPath:nil] identifier]
               isEqualToString:@"psp_dpad_camera"],
-          @"%@ recommends D-pad camera profile", title);
+          @"%@ defaults to D-pad camera profile", title);
   }
   for (NSString *title in @[
          @"Crisis Core: Final Fantasy VII",
          @"Kingdom Hearts: Birth by Sleep",
          @"Ratchet & Clank: Size Matters",
+         @"Ratchet et Clank : La Taille ça Compte",
+         @"Crash : Génération Mutant",
          @"Daxter",
          @"Persona 3 Portable",
+         @"P3P",
        ]) {
     CHECK([[[LibretroControllerProfiles recommendedProfileForConsole:@"psp" gameTitle:title contentPath:nil] identifier]
               isEqualToString:@"psp_shoulder_camera"],
-          @"%@ recommends L/R camera profile", title);
+          @"%@ defaults to L/R camera profile", title);
   }
   for (NSString *title in @[
          @"Mobile Suit Gundam: Gundam vs. Gundam Next Plus",
@@ -788,40 +793,66 @@ static void TestControllerProfiles(void) {
           @"%@ keeps standard layout (no false positive)", title);
   }
 
-  BOOL usingRecommended = NO;
+  BOOL usingGameDefault = NO;
   NSDictionary<NSString *, NSString *> *autoOverrides =
-      [LibretroControllerProfiles resolvedOverridesForStored:nil
-                                                     console:@"psp"
-                                                   gameTitle:@"Star Wars: Battlefront II"
-                                                 contentPath:nil
-                                            usingRecommended:&usingRecommended];
-  CHECK(usingRecommended && [autoOverrides[@"rightStickUp"] isEqualToString:@"x"] &&
+      [LibretroControllerProfiles resolvedOverridesForGameStored:nil
+                                                   consoleStored:nil
+                                                         console:@"psp"
+                                                       gameTitle:@"Star Wars: Battlefront II"
+                                                     contentPath:nil
+                                                usingGameDefault:&usingGameDefault];
+  CHECK(usingGameDefault && [autoOverrides[@"rightStickUp"] isEqualToString:@"x"] &&
             [autoOverrides[@"rightStickDown"] isEqualToString:@"b"] &&
             [autoOverrides[@"rightStickLeft"] isEqualToString:@"y"] &&
             [autoOverrides[@"rightStickRight"] isEqualToString:@"a"] &&
             [autoOverrides[@"leftTrigger"] isEqualToString:@"l"] &&
             [autoOverrides[@"rightTrigger"] isEqualToString:@"r"],
-        @"nil stored overrides activate the recommended Battlefront profile");
+        @"Battlefront activates its shooter profile by default when no game override exists");
 
-  usingRecommended = YES;
+  NSDictionary<NSString *, NSString *> *consoleOverride = @{@"leftThumbstickButton" : @"quickSave"};
+  usingGameDefault = NO;
+  NSDictionary<NSString *, NSString *> *battlefrontWithConsole =
+      [LibretroControllerProfiles resolvedOverridesForGameStored:nil
+                                                   consoleStored:consoleOverride
+                                                         console:@"psp"
+                                                       gameTitle:@"Star Wars: Battlefront II"
+                                                     contentPath:nil
+                                                usingGameDefault:&usingGameDefault];
+  CHECK(usingGameDefault && [battlefrontWithConsole isEqualToDictionary:autoOverrides],
+        @"curated game default stays active by default even when a console-level override exists");
+
+  usingGameDefault = YES;
+  NSDictionary<NSString *, NSString *> *unmatchedWithConsole =
+      [LibretroControllerProfiles resolvedOverridesForGameStored:nil
+                                                   consoleStored:consoleOverride
+                                                         console:@"psp"
+                                                       gameTitle:@"LocoRoco"
+                                                     contentPath:nil
+                                                usingGameDefault:&usingGameDefault];
+  CHECK(!usingGameDefault && [unmatchedWithConsole isEqualToDictionary:consoleOverride],
+        @"unmatched PSP games still inherit console-level overrides");
+
+  usingGameDefault = YES;
   NSDictionary<NSString *, NSString *> *explicitStandard =
-      [LibretroControllerProfiles resolvedOverridesForStored:@{}
-                                                     console:@"psp"
-                                                   gameTitle:@"Star Wars: Battlefront II"
-                                                 contentPath:nil
-                                            usingRecommended:&usingRecommended];
-  CHECK(!usingRecommended && explicitStandard.count == 0,
-        @"explicit empty {} overrides keep Standard over auto-recommendation");
+      [LibretroControllerProfiles resolvedOverridesForGameStored:@{}
+                                                   consoleStored:nil
+                                                         console:@"psp"
+                                                       gameTitle:@"Star Wars: Battlefront II"
+                                                     contentPath:nil
+                                                usingGameDefault:&usingGameDefault];
+  CHECK(!usingGameDefault && explicitStandard.count == 0,
+        @"explicit per-game empty {} overrides keep Standard over the game default");
 
   NSDictionary<NSString *, NSString *> *customEdit = @{@"rightStickUp" : @"b", @"rightStickDown" : @"x"};
   NSDictionary<NSString *, NSString *> *resolvedCustom =
-      [LibretroControllerProfiles resolvedOverridesForStored:customEdit
-                                                     console:@"psp"
-                                                   gameTitle:@"Star Wars: Battlefront II"
-                                                 contentPath:nil
-                                            usingRecommended:&usingRecommended];
-  CHECK(!usingRecommended && [resolvedCustom isEqualToDictionary:customEdit],
-        @"user custom overrides always take precedence over auto-recommendation");
+      [LibretroControllerProfiles resolvedOverridesForGameStored:customEdit
+                                                   consoleStored:consoleOverride
+                                                         console:@"psp"
+                                                       gameTitle:@"Star Wars: Battlefront II"
+                                                     contentPath:nil
+                                                usingGameDefault:&usingGameDefault];
+  CHECK(!usingGameDefault && [resolvedCustom isEqualToDictionary:customEdit],
+        @"explicit per-game custom overrides always take precedence over game default and console");
 
   NSDictionary<NSString *, NSString *> *aliasOverrides = @{
     @"rightStickUp" : @"triangle",

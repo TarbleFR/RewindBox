@@ -31,24 +31,28 @@ NS_ASSUME_NONNULL_BEGIN
 + (nullable LibretroControllerProfile *)profileWithIdentifier:(NSString *)identifier
                                                       console:(NSString *)console;
 
-/// Curated profile recommended automatically for this game when the user has
-/// not saved a controller layout at game or console scope; nil when the game
-/// should stay on the standard layout.
+/// Built-in default controller profile for this game when the user has not
+/// saved a game-specific override; nil when the game uses the console or
+/// standard layout.
 + (nullable LibretroControllerProfile *)recommendedProfileForConsole:(NSString *)console
                                                            gameTitle:(nullable NSString *)gameTitle
                                                          contentPath:(nullable NSString *)contentPath;
 
 /// Effective gamepad overrides for a running session or menu page:
-///   1. `stored` when non-nil (game or console override, including an explicit
-///      empty dictionary when the user chose Standard);
-///   2. the game's recommended profile when `stored` is nil and a profile
-///      matches (`usingRecommended` set to YES);
-///   3. an empty dictionary otherwise.
-+ (NSDictionary<NSString *, NSString *> *)resolvedOverridesForStored:(nullable NSDictionary *)stored
-                                                             console:(NSString *)console
-                                                           gameTitle:(nullable NSString *)gameTitle
-                                                         contentPath:(nullable NSString *)contentPath
-                                                    usingRecommended:(nullable BOOL *)usingRecommended;
+///   1. `gameStored` when non-nil (explicit per-game override, including `{}`
+///      when the user chose Standard for this game);
+///   2. the game's built-in default profile when `gameStored` is nil and a
+///      profile matches (`usingGameDefault` set to YES), so curated game
+///      profiles stay active by default even when a console-level override
+///      exists for other games;
+///   3. `consoleStored` when non-nil (for games with no built-in default);
+///   4. an empty dictionary (Standard) otherwise.
++ (NSDictionary<NSString *, NSString *> *)resolvedOverridesForGameStored:(nullable NSDictionary *)gameStored
+                                                           consoleStored:(nullable NSDictionary *)consoleStored
+                                                                 console:(NSString *)console
+                                                               gameTitle:(nullable NSString *)gameTitle
+                                                             contentPath:(nullable NSString *)contentPath
+                                                        usingGameDefault:(nullable BOOL *)usingGameDefault;
 
 /// Profile whose overrides are canonically equivalent to `overrides` for
 /// `console`; nil when `overrides` represent a custom user remap.

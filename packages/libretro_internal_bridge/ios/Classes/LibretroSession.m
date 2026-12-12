@@ -2201,13 +2201,19 @@ static BOOL LibretroExtendedControllerConnected(void) {
 }
 
 - (NSDictionary<NSString *, NSString *> *)gamepadRemap {
-  NSDictionary *stored = SettingDictionary([self settingValue:LibretroSettingGamepad]);
-  NSString *path = _host.loadedContentPath.length > 0 ? _host.loadedContentPath : _configuration.contentPath;
-  return [LibretroControllerProfiles resolvedOverridesForStored:stored
-                                                        console:_console ?: @""
-                                                      gameTitle:_configuration.gameTitle
-                                                    contentPath:path
-                                               usingRecommended:NULL];
+  NSString *game = [self gameScopeKey];
+  NSDictionary *gameStored =
+      game != nil ? SettingDictionary([_store storedValueForKey:LibretroSettingGamepad console:_console game:game])
+                  : nil;
+  NSDictionary *consoleStored =
+      SettingDictionary([_store storedValueForKey:LibretroSettingGamepad console:_console game:nil]);
+  NSString *path = _configuration.contentPath.length > 0 ? _configuration.contentPath : _host.loadedContentPath;
+  return [LibretroControllerProfiles resolvedOverridesForGameStored:gameStored
+                                                      consoleStored:consoleStored
+                                                            console:_console ?: @""
+                                                          gameTitle:_configuration.gameTitle
+                                                        contentPath:path
+                                                   usingGameDefault:NULL];
 }
 
 - (NSDictionary<NSString *, NSArray<NSString *> *> *)touchRemapForSkin:(LibretroSkin *)skin {
@@ -2764,7 +2770,7 @@ static BOOL LibretroExtendedControllerConnected(void) {
 }
 
 - (NSString *)contentPath {
-  return _host.loadedContentPath.length > 0 ? _host.loadedContentPath : (_configuration.contentPath ?: @"");
+  return _configuration.contentPath.length > 0 ? _configuration.contentPath : (_host.loadedContentPath ?: @"");
 }
 
 - (LibretroFrontendStore *)frontendStore {
