@@ -1104,7 +1104,11 @@ final class RewindTranslationTests: XCTestCase {
             RBTranslationCapturedFrame(cgImage: img6, screens: [.fullScreen], capturedAtUptime: 13.40, forceRefresh: false)
         )
         XCTAssertNotNil(res6)
-        XCTAssertEqual(res6?.count, 1)
+        XCTAssertEqual(
+            res6?.count,
+            1,
+            "Settled dialogue must merge into 1 block, got: \(res6?.map { "\($0.sourceText) -> \($0.translatedText) @ \($0.overlayNormalizedBox) mg=\($0.menuGroupID ?? "nil")" } ?? [])"
+        )
         XCTAssertEqual(mockTranslator.batchCalls, 2, "Settled dialogue must translate cleanly in a single pass")
     }
 
