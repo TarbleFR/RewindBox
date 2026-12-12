@@ -510,7 +510,9 @@ void MetalPresenter::Present(id<MTLCommandBuffer> cmd,
         workTargetIdleFrames_ = 0;
         EnsureIntermediateTargets(workW, workH, workFmt, wantSmaa, wantBloom);
     } else if (pingTex_ || pongTex_ || smaaEdgeTex_ || bloomA_) {
-        if (++workTargetIdleFrames_ > 120u) {
+        // Reclaim ~100-175 MiB of unused SMAA/post-filter targets within 4 frames (~80 ms)
+        // instead of holding them for 120 frames after disabling post-processing.
+        if (++workTargetIdleFrames_ > 4u) {
             pingTex_ = nil; pongTex_ = nil;
             smaaEdgeTex_ = nil; smaaWeightTex_ = nil;
             bloomA_ = nil; bloomB_ = nil;

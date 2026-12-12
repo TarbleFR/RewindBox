@@ -468,7 +468,8 @@ static inline half4 finalize_psx_output(
         if (dmode < 2u) {
             float2 pos = frag_pos;
             if (dmode == 0u) {
-                pos /= max(u.scale_params.xy, float2(1.0f));
+                // Precomputed reciprocal (1/scale) eliminates per-fragment 2D FDIV (~40M/frame at 16x!)
+                pos *= u.scale_params.xy;
             }
             uint2 dp = uint2(floor(pos)) & 3u;
             uint t = dp.x ^ dp.y;

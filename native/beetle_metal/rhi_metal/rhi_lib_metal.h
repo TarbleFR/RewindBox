@@ -113,6 +113,7 @@ void rhi_metal_copy_rect(
 void rhi_metal_host_set_layer(void* ca_metal_layer, uint32_t width, uint32_t height);
 void rhi_metal_host_set_external_layer(void* ca_metal_layer);
 void rhi_metal_host_set_cache_dir(const char* cache_dir);
+void rhi_metal_host_set_content_paths(const char* saves_dir, const char* rom_path);
 void rhi_metal_host_set_log_path(const char* log_path);
 void rhi_metal_host_set_slang_hook(NeoBeetleMetalSlangHookFn fn, void* user_data);
 void rhi_metal_host_apply_config(const NeoBeetleMetalGraphicsConfig* cfg);
