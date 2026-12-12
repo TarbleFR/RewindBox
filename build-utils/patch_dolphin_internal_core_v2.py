@@ -3337,8 +3337,9 @@ def patch_metal_modernization(root: Path) -> None:
     patch(st_mm,
           '#include "VideoBackends/Metal/MTLStateTracker.h"',
           '#include "VideoBackends/Metal/MTLStateTracker.h"\n'
+          '#include "VideoBackends/Metal/NeoStationMetalModern.h"\n'
           '#include <cmath>',
-          'include cmath in MTLStateTracker.mm for viewport bounds intersection')
+          'include NeoStationMetalModern and cmath in MTLStateTracker.mm')
 
     patch(st_mm,
           'bool Metal::StateTracker::UsageTracker::PrepareForAllocation(u64 last_draw, size_t amt)\n'
@@ -4466,10 +4467,14 @@ def patch_metal_modernization(root: Path) -> None:
           '                                   m_current.viewport.y + m_current.viewport.height);\n'
           '      const float vp_y1 = std::max(m_current.viewport.y,\n'
           '                                   m_current.viewport.y + m_current.viewport.height);\n'
-          '      const int vl = std::clamp(static_cast<int>(std::floor(vp_x0)), 0, m_current.width);\n'
-          '      const int vt = std::clamp(static_cast<int>(std::floor(vp_y0)), 0, m_current.height);\n'
-          '      const int vr = std::clamp(static_cast<int>(std::ceil(vp_x1)), 0, m_current.width);\n'
-          '      const int vb = std::clamp(static_cast<int>(std::ceil(vp_y1)), 0, m_current.height);\n'
+          '      const int vl = std::clamp(static_cast<int>(std::floor(vp_x0)), 0,\n'
+          '                                static_cast<int>(m_current.width));\n'
+          '      const int vt = std::clamp(static_cast<int>(std::floor(vp_y0)), 0,\n'
+          '                                static_cast<int>(m_current.height));\n'
+          '      const int vr = std::clamp(static_cast<int>(std::ceil(vp_x1)), 0,\n'
+          '                                static_cast<int>(m_current.width));\n'
+          '      const int vb = std::clamp(static_cast<int>(std::ceil(vp_y1)), 0,\n'
+          '                                static_cast<int>(m_current.height));\n'
           '      draw_rc.left = std::max(draw_rc.left, vl);\n'
           '      draw_rc.top = std::max(draw_rc.top, vt);\n'
           '      draw_rc.right = std::min(draw_rc.right, vr);\n'
