@@ -88,6 +88,7 @@ int32_t neostation_dolphin_validate_wii_menu(const char* log_path);
 int32_t neostation_dolphin_launch_wii_menu(void* metal_layer, double metal_scale, const char* log_path);
 char* neostation_dolphin_performance_snapshot(void);
 int32_t neostation_dolphin_refresh_controllers(void);
+void neostation_dolphin_touch_event(int32_t controller, int32_t input, float value, int32_t axis);
 void neostation_dolphin_release_touches(void);
 
 void* SecTaskCreateFromSelf(CFAllocatorRef allocator);
@@ -346,7 +347,7 @@ static void DOLReceiveAchievement(uint64_t session, uint32_t achievementID, cons
   }
 }
 
-@interface DOLDolphinViewController : UIViewController
+@interface DOLDolphinViewController : UIViewController <UIGestureRecognizerDelegate>
 /// The skin's orientations, or landscape while a controller hides the skin.
 - (UIInterfaceOrientationMask)skinOrientationMask;
 @property(nonatomic, readonly) MTKView* metalView;
@@ -406,6 +407,7 @@ static void DOLReceiveAchievement(uint64_t session, uint32_t achievementID, cons
 
 @implementation DOLDolphinViewController {
   MTKView* _metalView;
+  UILongPressGestureRecognizer* _wiiTouchPointerGesture;
 }
 
 - (instancetype)init {
@@ -433,6 +435,15 @@ static void DOLReceiveAchievement(uint64_t session, uint32_t achievementID, cons
   _metalView.paused = YES;
   _metalView.backgroundColor = UIColor.blackColor;
   [container addSubview:_metalView];
+
+  UILongPressGestureRecognizer* wiiPointer =
+      [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(handleWiiTouchPointer:)];
+  wiiPointer.minimumPressDuration = 0.0;
+  wiiPointer.numberOfTouchesRequired = 1;
+  wiiPointer.cancelsTouchesInView = NO;
+  wiiPointer.delegate = self;
+  [_metalView addGestureRecognizer:wiiPointer];
+  _wiiTouchPointerGesture = wiiPointer;
 
   UILabel* hint = [UILabel new];
   hint.translatesAutoresizingMaskIntoConstraints = NO;
@@ -602,6 +613,50 @@ static void DOLReceiveAchievement(uint64_t session, uint32_t achievementID, cons
 
 - (MTKView*)metalView {
   return _metalView;
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer*)gestureRecognizer shouldReceiveTouch:(UITouch*)touch {
+  if (gestureRecognizer != _wiiTouchPointerGesture) return YES;
+  if (!self.wii || !self.acceptsTouchInput || self.touchEditing || self.presentedViewController != nil) return NO;
+  // When touch controls or a skin are visible, they own Wii touch IR pointing.
+  // When a physical controller hides them, allow direct screen touch to steer the Wii pointer.
+  if (!self.touchOverlay.hidden) return NO;
+  if (self.skinOverlay != nil && !self.skinOverlay.hidden) return NO;
+  return touch.view == _metalView;
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer*)gestureRecognizer
+    shouldRequireFailureOfGestureRecognizer:(UIGestureRecognizer*)otherGestureRecognizer {
+  if (gestureRecognizer == _wiiTouchPointerGesture &&
+      [otherGestureRecognizer isKindOfClass:UIScreenEdgePanGestureRecognizer.class]) {
+    return YES;
+  }
+  return NO;
+}
+
+- (void)handleWiiTouchPointer:(UILongPressGestureRecognizer*)gesture {
+  if (!self.wii || !self.acceptsTouchInput || self.touchEditing || self.presentedViewController != nil) return;
+  if (gesture.state != UIGestureRecognizerStateBegan && gesture.state != UIGestureRecognizerStateChanged) return;
+  const CGRect rect = _metalView.bounds;
+  if (rect.size.width < 1.0 || rect.size.height < 1.0) return;
+  const CGPoint point = [gesture locationInView:_metalView];
+  if (!std::isfinite(point.x) || !std::isfinite(point.y)) return;
+  CGFloat gameWidth = rect.size.width;
+  CGFloat gameHeight = rect.size.height;
+  const CGFloat surfaceAR = gameWidth / gameHeight;
+  const CGFloat gameAR = 16.0 / 9.0;
+  if (gameAR <= surfaceAR) {
+    gameWidth = gameHeight * gameAR;
+  } else {
+    gameHeight = gameWidth / gameAR;
+  }
+  if (gameWidth < 1.0 || gameHeight < 1.0) return;
+  const float px = static_cast<float>(MIN(MAX((point.x - CGRectGetMidX(rect)) / (gameWidth * 0.5), -1.0), 1.0));
+  const float py = static_cast<float>(MIN(MAX((point.y - CGRectGetMidY(rect)) / (gameHeight * 0.5), -1.0), 1.0));
+  neostation_dolphin_touch_event(4, 112, py, 1);
+  neostation_dolphin_touch_event(4, 113, py, 1);
+  neostation_dolphin_touch_event(4, 114, px, 1);
+  neostation_dolphin_touch_event(4, 115, px, 1);
 }
 
 - (void)releaseTouchInput {

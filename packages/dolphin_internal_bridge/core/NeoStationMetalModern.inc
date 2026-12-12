@@ -148,6 +148,7 @@ private:
 
   MRCOwned<id> m_interpolator;
   MRCOwned<id<MTLTexture>> m_history[2];
+  MRCOwned<id<MTLTexture>> m_half_color[2];
   MRCOwned<id<MTLTexture>> m_mid_tex;
   MRCOwned<id<MTLTexture>> m_depth_tex;
   MRCOwned<id<MTLTexture>> m_motion_tex;
@@ -169,6 +170,8 @@ private:
 
   u32 m_width = 0;
   u32 m_height = 0;
+  u32 m_interp_w = 0;
+  u32 m_interp_h = 0;
   u32 m_mv_w = 0;
   u32 m_mv_h = 0;
   u32 m_coarse_bx = 0;
@@ -383,17 +386,19 @@ fragment half4 dol_fg_copy_cut_fragment(
     texture2d<half, access::sample> native_tex [[texture(1)]],
     constant uint* scene_cut [[buffer(0)]]) {
   constexpr sampler pt(coord::normalized, address::clamp_to_edge, filter::nearest);
+  constexpr sampler lin(coord::normalized, address::clamp_to_edge, filter::linear);
   if (scene_cut[0] != 0u) {
     return native_tex.sample(pt, in.uv);
   }
-  return mid_tex.sample(pt, in.uv);
+  return mid_tex.sample(lin, in.uv);
 }
 
-// Single-pass 1/4 and 1/16 luminance pyramid using hardware bilinear 2x2 taps.
+// Single-pass 1/2 color + 1/4 and 1/16 luminance pyramid using hardware bilinear 2x2 taps.
 kernel void dol_fg_luma_pyramid(
     texture2d<half, access::sample> src [[texture(0)]],
     texture2d<half, access::write> dst4 [[texture(1)]],
     texture2d<half, access::write> dst16 [[texture(2)]],
+    texture2d<half, access::write> dst_half [[texture(3)]],
     uint2 gid [[thread_position_in_grid]],
     uint2 tid [[thread_position_in_threadgroup]]) {
   threadgroup half sh[16][16];
@@ -402,10 +407,20 @@ kernel void dol_fg_luma_pyramid(
   uint qh = dst4.get_height();
   uint2 cg = min(gid, uint2(max(qw, 1u) - 1u, max(qh, 1u) - 1u));
   float2 base = float2(cg * 4u);
-  half3 sum = src.sample(lin, base + float2(1.0f, 1.0f)).rgb
-            + src.sample(lin, base + float2(3.0f, 1.0f)).rgb
-            + src.sample(lin, base + float2(1.0f, 3.0f)).rgb
-            + src.sample(lin, base + float2(3.0f, 3.0f)).rgb;
+  half4 s00 = src.sample(lin, base + float2(1.0f, 1.0f));
+  half4 s10 = src.sample(lin, base + float2(3.0f, 1.0f));
+  half4 s01 = src.sample(lin, base + float2(1.0f, 3.0f));
+  half4 s11 = src.sample(lin, base + float2(3.0f, 3.0f));
+  uint hw = dst_half.get_width();
+  uint hh = dst_half.get_height();
+  uint2 hbase = gid * 2u;
+  if (hbase.x < hw && hbase.y < hh) {
+    dst_half.write(half4(s00.rgb, 1.0h), hbase);
+    if (hbase.x + 1u < hw) dst_half.write(half4(s10.rgb, 1.0h), hbase + uint2(1u, 0u));
+    if (hbase.y + 1u < hh) dst_half.write(half4(s01.rgb, 1.0h), hbase + uint2(0u, 1u));
+    if (hbase.x + 1u < hw && hbase.y + 1u < hh) dst_half.write(half4(s11.rgb, 1.0h), hbase + uint2(1u, 1u));
+  }
+  half3 sum = s00.rgb + s10.rgb + s01.rgb + s11.rgb;
   half y = dot(sum, half3(0.07475h, 0.14675h, 0.0285h));
   if (gid.x < qw && gid.y < qh) {
     dst4.write(half4(y, 0.0h, 0.0h, 0.0h), gid);
@@ -795,9 +810,13 @@ void Metal::PipelineBinaryArchive::Initialize(id<MTLDevice> device, const std::s
       const std::string dev_tok = SanitizeCacheToken(
           [device name] ? std::string([[device name] UTF8String]) : std::string("apple"));
       const std::string game_tok = SanitizeCacheToken(game_id.empty() ? "shared" : game_id);
-      m_path = dir + "Metal-BinArchive-v1-" + dev_tok + "-iOS" +
-               std::to_string(os.majorVersion) + "_" + std::to_string(os.minorVersion) + "_" +
-               std::to_string(os.patchVersion) + "-" + game_tok + ".metallib";
+      const std::string suffix = dev_tok + "-iOS" + std::to_string(os.majorVersion) + "_" +
+                                 std::to_string(os.minorVersion) + "_" +
+                                 std::to_string(os.patchVersion) + "-" + game_tok + ".metallib";
+      const std::string legacy_v1 = dir + "Metal-BinArchive-v1-" + suffix;
+      if (File::Exists(legacy_v1))
+        File::Delete(legacy_v1);
+      m_path = dir + "Metal-BinArchive-v2-" + suffix;
 
       auto bdesc = MRCTransfer([MTLBinaryArchiveDescriptor new]);
       NSString* ns_path = [NSString stringWithUTF8String:m_path.c_str()];
@@ -1373,6 +1392,8 @@ void Metal::MetalFXFrameInterpolator::ReleaseResources()
   m_interpolator = nullptr;
   m_history[0] = nullptr;
   m_history[1] = nullptr;
+  m_half_color[0] = nullptr;
+  m_half_color[1] = nullptr;
   m_mid_tex = nullptr;
   m_depth_tex = nullptr;
   m_motion_tex = nullptr;
@@ -1385,7 +1406,7 @@ void Metal::MetalFXFrameInterpolator::ReleaseResources()
   m_cut_counter = nullptr;
   m_scene_cut_flag[0] = nullptr;
   m_scene_cut_flag[1] = nullptr;
-  m_width = m_height = m_mv_w = m_mv_h = 0;
+  m_width = m_height = m_interp_w = m_interp_h = m_mv_w = m_mv_h = 0;
   m_coarse_bx = m_coarse_by = m_fine_bx = m_fine_by = 0;
   m_format = MTLPixelFormatInvalid;
 }
@@ -1481,6 +1502,8 @@ bool Metal::MetalFXFrameInterpolator::EnsureResources(id<MTLDevice> device, u32 
 
       const u32 mv_w = std::max<u32>(width / 4u, 16u);
       const u32 mv_h = std::max<u32>(height / 4u, 16u);
+      const u32 interp_w = mv_w * 2u;
+      const u32 interp_h = mv_h * 2u;
       const u32 l16_w = std::max<u32>(mv_w / 4u, 8u);
       const u32 l16_h = std::max<u32>(mv_h / 4u, 8u);
 
@@ -1491,8 +1514,11 @@ bool Metal::MetalFXFrameInterpolator::EnsureResources(id<MTLDevice> device, u32 
       [desc setMotionTextureFormat:MTLPixelFormatRG16Float];
       [desc setInputWidth:mv_w];
       [desc setInputHeight:mv_h];
-      [desc setOutputWidth:width];
-      [desc setOutputHeight:height];
+      // Run MetalFX synthesis at half linear resolution (4x fewer pixels than full Retina
+      // drawable, e.g. 1434x660 vs 2868x1320) to keep fg_cb well under budget (~2.5-3.5 ms)
+      // while native frames in m_history[0/1] remain full crisp Retina resolution.
+      [desc setOutputWidth:interp_w];
+      [desc setOutputHeight:interp_h];
 
       DOL_FI_PROTO fi = [desc newFrameInterpolatorWithDevice:device];
       if (!fi)
@@ -1513,8 +1539,9 @@ bool Metal::MetalFXFrameInterpolator::EnsureResources(id<MTLDevice> device, u32 
         return MRCTransfer(t);
       };
 
-      const MTLTextureUsage color_u =
-          [fi colorTextureUsage] | MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+      const MTLTextureUsage native_u = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+      const MTLTextureUsage half_color_u =
+          [fi colorTextureUsage] | MTLTextureUsageShaderWrite | MTLTextureUsageShaderRead;
       const MTLTextureUsage out_u = [fi outputTextureUsage] | MTLTextureUsageShaderRead;
       const MTLTextureUsage depth_u = [fi depthTextureUsage] | MTLTextureUsageRenderTarget;
       const MTLTextureUsage motion_u = [fi motionTextureUsage] | MTLTextureUsageShaderWrite |
@@ -1523,8 +1550,10 @@ bool Metal::MetalFXFrameInterpolator::EnsureResources(id<MTLDevice> device, u32 
       m_interpolator = MRCTransfer(static_cast<id>(fi));
       for (int i = 0; i < 2; ++i)
       {
-        m_history[i] = make_tex(format, width, height, color_u,
+        m_history[i] = make_tex(format, width, height, native_u,
                                 i == 0 ? @"Dolphin FG History 0" : @"Dolphin FG History 1");
+        m_half_color[i] = make_tex(format, interp_w, interp_h, half_color_u,
+                                   i == 0 ? @"Dolphin FG Half Color 0" : @"Dolphin FG Half Color 1");
         m_luma4[i] = make_tex(MTLPixelFormatR8Unorm, mv_w, mv_h,
                               MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite,
                               @"Dolphin FG Luma 1/4");
@@ -1532,7 +1561,7 @@ bool Metal::MetalFXFrameInterpolator::EnsureResources(id<MTLDevice> device, u32 
                                MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite,
                                @"Dolphin FG Luma 1/16");
       }
-      m_mid_tex = make_tex(format, width, height, out_u, @"Dolphin FG Midpoint");
+      m_mid_tex = make_tex(format, interp_w, interp_h, out_u, @"Dolphin FG Midpoint");
       m_depth_tex = make_tex(MTLPixelFormatR32Float, mv_w, mv_h, depth_u, @"Dolphin FG Depth");
       m_motion_tex = make_tex(MTLPixelFormatRG16Float, mv_w, mv_h, motion_u, @"Dolphin FG Motion");
 
@@ -1554,9 +1583,10 @@ bool Metal::MetalFXFrameInterpolator::EnsureResources(id<MTLDevice> device, u32 
       m_scene_cut_flag[0] = MRCTransfer([device newBufferWithLength:16 options:shared_opts]);
       m_scene_cut_flag[1] = MRCTransfer([device newBufferWithLength:16 options:shared_opts]);
 
-      if (!m_history[0] || !m_history[1] || !m_mid_tex || !m_depth_tex || !m_motion_tex ||
-          !m_luma4[0] || !m_luma4[1] || !m_luma16[0] || !m_luma16[1] || !m_coarse_mv ||
-          !m_fine_mv || !m_cut_counter || !m_scene_cut_flag[0] || !m_scene_cut_flag[1])
+      if (!m_history[0] || !m_history[1] || !m_half_color[0] || !m_half_color[1] || !m_mid_tex ||
+          !m_depth_tex || !m_motion_tex || !m_luma4[0] || !m_luma4[1] || !m_luma16[0] ||
+          !m_luma16[1] || !m_coarse_mv || !m_fine_mv || !m_cut_counter || !m_scene_cut_flag[0] ||
+          !m_scene_cut_flag[1])
       {
         ReleaseResources();
         return false;
@@ -1582,6 +1612,8 @@ bool Metal::MetalFXFrameInterpolator::EnsureResources(id<MTLDevice> device, u32 
 
       m_width = width;
       m_height = height;
+      m_interp_w = interp_w;
+      m_interp_h = interp_h;
       m_mv_w = mv_w;
       m_mv_h = mv_h;
       m_format = format;
@@ -1618,6 +1650,7 @@ void Metal::MetalFXFrameInterpolator::EncodeLumaPyramid(id<MTLCommandBuffer> cmd
   [enc setTexture:m_history[slot] atIndex:0];
   [enc setTexture:m_luma4[slot] atIndex:1];
   [enc setTexture:m_luma16[slot] atIndex:2];
+  [enc setTexture:m_half_color[slot] atIndex:3];
   const NSUInteger gx = (m_mv_w + 15u) / 16u;
   const NSUInteger gy = (m_mv_h + 15u) / 16u;
   [enc dispatchThreadgroups:MTLSizeMake(gx, gy, 1) threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
@@ -1814,8 +1847,8 @@ bool Metal::MetalFXFrameInterpolator::EncodePresentOnDedicatedCmdBuf(
           DOL_FI_PROTO fi = static_cast<DOL_FI_PROTO>(m_interpolator.Get());
           const bool reset =
               m_reset_next || m_metrics->last_cut.exchange(false, std::memory_order_acq_rel);
-          [fi setColorTexture:m_history[curr]];
-          [fi setPrevColorTexture:m_history[prev]];
+          [fi setColorTexture:m_half_color[curr]];
+          [fi setPrevColorTexture:m_half_color[prev]];
           [fi setDepthTexture:m_depth_tex];
           [fi setMotionTexture:m_motion_tex];
           [fi setOutputTexture:m_mid_tex];
@@ -1827,7 +1860,7 @@ bool Metal::MetalFXFrameInterpolator::EncodePresentOnDedicatedCmdBuf(
           [fi setNearPlane:0.1f];
           [fi setFarPlane:1000.0f];
           [fi setFieldOfView:60.0f];
-          [fi setAspectRatio:static_cast<float>(m_width) / static_cast<float>(m_height)];
+          [fi setAspectRatio:static_cast<float>(m_interp_w) / static_cast<float>(m_interp_h)];
           [fi setJitterOffsetX:0.0f];
           [fi setJitterOffsetY:0.0f];
           [fi setDepthReversed:NO];
