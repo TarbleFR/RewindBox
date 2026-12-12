@@ -20,6 +20,7 @@
 #import "DolphinSessionLifecycle.h"
 #include "TouchController/DolphinPhoneShakeRouting.h"
 #include "TouchController/DolphinShakeAssignment.h"
+#include "TouchController/DolphinControllerProfiles.h"
 #include "DolphinPhoneShakePreferences.h"
 #import "DolphinExternalDisplay.h"
 #import "DolphinRecordingController.h"
@@ -2607,6 +2608,27 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
               if (!bridge.stopInProgress && bridge.dolphinController == owner) {
                 [owner markControllersChanged];
                 completion(assigned);
+              }
+            });
+            return;
+          }
+          if (DOLIsControllerProfileRequest(request)) {
+            // Preset Wii controller profile: applies existing device/extension/binding
+            // requests with full rollback inline on this runtime queue.
+            BOOL applied = NO;
+            @try {
+              applied = !bridge.stopInProgress && bridge.dolphinController == owner &&
+                  DOLApplyControllerProfileRequestOnRuntime(request);
+            } @catch (NSException* exception) {
+              applied = NO;
+            }
+            DOLAppendJSONLog(bridge.activeLogPath ?: @"", @"menu.controller_profile",
+                applied ? @"Controller profile applied." :
+                    @"Controller profile refused or failed; previous bindings restored.", nil);
+            dispatch_async(dispatch_get_main_queue(), ^{
+              if (!bridge.stopInProgress && bridge.dolphinController == owner) {
+                [owner markControllersChanged];
+                completion(applied);
               }
             });
             return;

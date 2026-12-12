@@ -461,7 +461,7 @@ static NSArray<NSString*>* TouchDefaults(void) {
                                                       requests:[NSMutableArray array]];
     UITableView* table = controls.tableView;
     XCTAssertEqual([controls numberOfSectionsInTableView:table], 3);
-    XCTAssertEqual([controls tableView:table numberOfRowsInSection:0], 6, @"Wii rows: five of Build 440 plus the sensitivity row");
+    XCTAssertEqual([controls tableView:table numberOfRowsInSection:0], 7, @"Wii rows: five of Build 440, sensitivity row, and controller profile");
     XCTAssertEqual([controls tableView:table numberOfRowsInSection:1], 1);
     XCTAssertEqual([controls tableView:table numberOfRowsInSection:2], 4);
     // Build 442: the phone-shake sensitivity row cycles a local preference and
@@ -564,6 +564,27 @@ static NSArray<NSString*>* TouchDefaults(void) {
   XCTAssertEqualObjects(requests.lastObject, (@{@"kind": @"binding", @"id": @"Shake/X",
                                                 @"expression": @"`MFi/0/Gamepad:Button A`", @"wii": @YES, @"slot": @2}));
   XCTAssertEqual(requests.count, 4U);
+}
+
+- (void)testControllerProfileRowOffersMarioKartWiiXboxPreset {
+  NSMutableArray* requests = [NSMutableArray array];
+  UINavigationController* navigation = nil;
+  DolphinSessionMenu* controls = [self controlsForWiiSession:YES labels:[self labels:@"fr"]
+                                                  navigation:&navigation requests:requests];
+  NSIndexPath* profileRow = [NSIndexPath indexPathForRow:6 inSection:0];
+  UITableViewCell* cell = [controls tableView:controls.tableView cellForRowAtIndexPath:profileRow];
+  XCTAssertEqualObjects(cell.accessibilityIdentifier, @"dolphinControllerProfile");
+  [controls tableView:controls.tableView didSelectRowAtIndexPath:profileRow];
+  Wait(0.05);
+  DolphinSessionMenu* choices = (DolphinSessionMenu*)navigation.topViewController;
+  XCTAssertEqualObjects([choices valueForKey:@"page"], @6);
+  [choices loadViewIfNeeded];
+  XCTAssertEqual([choices tableView:choices.tableView numberOfRowsInSection:0], 2);
+  [choices tableView:choices.tableView didSelectRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:0]];
+  Wait(0.05);
+  XCTAssertEqualObjects(requests.lastObject, (@{@"kind": @"controllerProfile", @"profile": @"mkwii_xbox",
+                                                @"wii": @YES, @"slot": @0}));
+  XCTAssertEqual(navigation.topViewController, controls, @"success returns to Controls");
 }
 
 - (void)testGameCubeSessionsAndPagesNeverShowTheShakeRow {

@@ -1,0 +1,69 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include <cassert>
+#include <iostream>
+#include <map>
+#include <string>
+#include <vector>
+#include "../packages/dolphin_internal_bridge/ios/Classes/TouchController/DolphinControllerProfiles.h"
+
+static std::map<std::string, std::string> ToMap(
+    const std::vector<std::pair<std::string, std::string>>& bindings) {
+  std::map<std::string, std::string> out;
+  for (const auto& [k, v] : bindings) out[k] = v;
+  return out;
+}
+
+int main() {
+  using namespace DolphinControllerProfiles;
+
+  assert(ParseProfileKey("mkwii_xbox") == ProfileId::MarioKartWiiXbox);
+  assert(ParseProfileKey("standard_physical") == ProfileId::StandardPhysical);
+  assert(ParseProfileKey("unknown") == ProfileId::Custom);
+  assert(std::string(ProfileKey(ProfileId::MarioKartWiiXbox)) == "mkwii_xbox");
+  assert(std::string(ProfileKey(ProfileId::StandardPhysical)) == "standard_physical");
+
+  // Physical controller preference: keep active MFi, else prefer Xbox MFi, else first MFi, never Touch.
+  assert(PreferredPhysicalDevice("MFi/0/DualSense", {"MFi/0/Xbox Wireless Controller"}) == "MFi/0/DualSense");
+  assert(PreferredPhysicalDevice("iOS/4/Touchscreen",
+      {"iOS/4/Touchscreen", "MFi/0/DualSense", "MFi/1/Xbox Wireless Controller"}) == "MFi/1/Xbox Wireless Controller");
+  assert(PreferredPhysicalDevice("iOS/4/Touchscreen", {"iOS/4/Touchscreen", "MFi/0/Gamepad"}) == "MFi/0/Gamepad");
+  assert(PreferredPhysicalDevice("iOS/4/Touchscreen", {"iOS/4/Touchscreen"}).empty());
+
+  // Mario Kart Wii Xbox profile (Player 1): RB -> Buttons/B (drift), Select (Options) -> Shake X/Y/Z + touch.
+  const auto mkP1 = ToMap(BindingsForProfile(ProfileId::MarioKartWiiXbox, 0));
+  assert(mkP1.at("Buttons/A") == "`Button A`");
+  assert(mkP1.at("Buttons/B") == "`R Shoulder` | `Button B`");
+  assert(mkP1.at("Buttons/-") == "`L Stick`");
+  assert(mkP1.at("Buttons/+") == "`Menu`");
+  assert(mkP1.at("Shake/X") == "(`Options`) | `iOS/4/Touchscreen:Button 132`");
+  assert(mkP1.at("Shake/Y") == "(`Options`) | `iOS/4/Touchscreen:Button 133`");
+  assert(mkP1.at("Shake/Z") == "(`Options`) | `iOS/4/Touchscreen:Button 134`");
+  assert(mkP1.at("Extension/Nunchuk/Buttons/Z") == "`L Trigger`");
+  assert(mkP1.at("Extension/Nunchuk/Buttons/C") == "`L Shoulder`");
+  assert(mkP1.at("Extension/Classic/Triggers/R") == "`R Shoulder` | `R Trigger`");
+  assert(mkP1.at("Extension/Classic/Triggers/R-Analog") == "`R Shoulder` | `R Trigger`");
+  assert(mkP1.at("Extension/Classic/D-Pad/Up") == "`D-Pad Up` | `Options`");
+  // Pointer IR is never overwritten by the profile.
+  assert(mkP1.count("IR/Up") == 0 && mkP1.count("IR/Down") == 0);
+
+  // Player 2 gets pure Options on Shake without Player 1 touch buttons.
+  const auto mkP2 = ToMap(BindingsForProfile(ProfileId::MarioKartWiiXbox, 1));
+  assert(mkP2.at("Shake/X") == "`Options`");
+  assert(mkP2.at("Shake/Y") == "`Options`");
+  assert(mkP2.at("Shake/Z") == "`Options`");
+
+  // Detection round-trip.
+  assert(DetectActiveProfile("MFi/0/Xbox Wireless Controller", mkP1, 0) == ProfileId::MarioKartWiiXbox);
+  assert(DetectActiveProfile("MFi/0/Xbox Wireless Controller", mkP2, 1) == ProfileId::MarioKartWiiXbox);
+  assert(DetectActiveProfile("iOS/4/Touchscreen", mkP1, 0) == ProfileId::Custom);
+
+  // Standard physical profile restores RB -> Shake and B -> B, Options -> -.
+  const auto stdP1 = ToMap(BindingsForProfile(ProfileId::StandardPhysical, 0));
+  assert(stdP1.at("Buttons/B") == "`Button B`");
+  assert(stdP1.at("Buttons/-") == "`Options`");
+  assert(stdP1.at("Shake/X") == "(`R Shoulder`) | `iOS/4/Touchscreen:Button 132`");
+  assert(DetectActiveProfile("MFi/0/Xbox Wireless Controller", stdP1, 0) == ProfileId::StandardPhysical);
+
+  std::cout << "PASS: DolphinControllerProfiles C++ policy (Mario Kart Wii Xbox + Standard + detection)\n";
+  return 0;
+}

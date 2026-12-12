@@ -10,6 +10,7 @@
 #include "DolphinPhoneShakeLabels.h"
 #include "TouchController/TCManagerInterface.h"
 #include "TouchController/DolphinShakeAssignment.h"
+#include "TouchController/DolphinControllerProfiles.h"
 #include "DOLTextureLabels.h"
 #include "DOLShaderLabels.h"
 #include "DolphinPhoneShakePreferences.h"
@@ -569,8 +570,8 @@ static void DOLMenuOnMain(dispatch_block_t block) {
           [self.cheatsSnapshot[@"actionReplay"] count] : 0;
     case DOLMenuControls:
       // Wii: controller type, player, physical controller, extension, phone
-      // shake on/off, phone shake sensitivity (Build 442).
-      if (section == 0) return self.wii ? 6 : 3;
+      // shake on/off, phone shake sensitivity (Build 442), controller profile.
+      if (section == 0) return self.wii ? 7 : 3;
       if ([self isShakeAssignmentSection:section]) return 1;
       return [self.snapshot[@"controls"] count];
     case DOLMenuDevices: return [self.snapshot[@"devices"] count] + 1;
@@ -891,6 +892,19 @@ static void DOLMenuOnMain(dispatch_block_t block) {
       cell.accessoryType = UITableViewCellAccessoryNone;
       return cell;
     }
+    if (indexPath.section == 0 && self.wii && row == 6) {
+      NSString* locale = self.labels[@"__locale"];
+      const auto active = DOLDetectControllerProfileFromSnapshot(self.snapshot, self.slot);
+      NSString* detailKey = active == DolphinControllerProfiles::ProfileId::MarioKartWiiXbox
+          ? @"mkwiiXboxTitle"
+          : (active == DolphinControllerProfiles::ProfileId::StandardPhysical ? @"standardTitle" : @"custom");
+      cell.textLabel.text = DOLControllerProfileText(@"row", locale);
+      cell.detailTextLabel.text = DOLControllerProfileText(detailKey, locale);
+      cell.imageView.image = [UIImage systemImageNamed:@"gamecontroller.fill"];
+      cell.imageView.tintColor = UIColor.systemIndigoColor;
+      cell.accessibilityIdentifier = @"dolphinControllerProfile";
+      return cell;
+    }
     if ([self isShakeAssignmentSection:indexPath.section]) {
       // One controller button for Shake X, Y and Z (player 1 keeps touch/phone).
       cell.textLabel.text = [self text:@"shakeAssign"];
@@ -918,8 +932,17 @@ static void DOLMenuOnMain(dispatch_block_t block) {
   } else if (self.page == DOLMenuDevices) {
     cell.textLabel.text = row == 0 ? [self text:@"clearBinding"] : self.snapshot[@"devices"][row - 1][@"name"];
   } else {
-    cell.textLabel.text = self.choices[row][@"title"] ?: self.choices[row][@"name"];
-    if ([self.choices[row][@"selected"] boolValue]) cell.accessoryType = UITableViewCellAccessoryCheckmark;
+    NSDictionary* choice = self.choices[row];
+    cell.textLabel.text = choice[@"title"] ?: choice[@"name"];
+    if ([choice[@"subtitle"] isKindOfClass:NSString.class])
+      cell.detailTextLabel.text = choice[@"subtitle"];
+    if ([choice[@"selected"] boolValue]) cell.accessoryType = UITableViewCellAccessoryCheckmark;
+    if ([choice[@"disabled"] boolValue]) {
+      cell.textLabel.textColor = UIColor.secondaryLabelColor;
+      cell.selectionStyle = UITableViewCellSelectionStyleNone;
+      cell.accessoryType = UITableViewCellAccessoryNone;
+      cell.accessibilityTraits |= UIAccessibilityTraitNotEnabled;
+    }
   }
   return cell;
 }
@@ -1166,6 +1189,38 @@ static void DOLMenuOnMain(dispatch_block_t block) {
     [tableView reloadData];
     return;
   }
+  if (self.wii && indexPath.section == 0 && row == 6) {
+    if (!self.snapshot) return;
+    NSString* locale = self.labels[@"__locale"];
+    const BOOL hasPhysical = DOLHasPhysicalControllerInSnapshot(self.snapshot);
+    const auto active = DOLDetectControllerProfileFromSnapshot(self.snapshot, self.slot);
+    DolphinSessionMenu* child = [self child:DOLMenuChoices title:DOLControllerProfileText(@"row", locale)];
+    child.choices = @[
+      @{
+        @"title": DOLControllerProfileText(@"mkwiiXboxTitle", locale),
+        @"subtitle": hasPhysical
+            ? DOLControllerProfileText(@"mkwiiXboxSubtitle", locale)
+            : DOLControllerProfileText(@"connectController", locale),
+        @"selected": @(active == DolphinControllerProfiles::ProfileId::MarioKartWiiXbox),
+        @"disabled": @(!hasPhysical),
+        @"request": @{@"kind": DOLControllerProfileKind(), @"profile": @"mkwii_xbox",
+                      @"wii": @YES, @"slot": @(self.slot)},
+      },
+      @{
+        @"title": DOLControllerProfileText(@"standardTitle", locale),
+        @"subtitle": hasPhysical
+            ? DOLControllerProfileText(@"standardSubtitle", locale)
+            : DOLControllerProfileText(@"connectController", locale),
+        @"selected": @(active == DolphinControllerProfiles::ProfileId::StandardPhysical),
+        @"disabled": @(!hasPhysical),
+        @"request": @{@"kind": DOLControllerProfileKind(), @"profile": @"standard_physical",
+                      @"wii": @YES, @"slot": @(self.slot)},
+      },
+    ];
+    child.returnPage = self;
+    [self.navigationController pushViewController:child animated:YES];
+    return;
+  }
     if ([self isShakeAssignmentSection:indexPath.section]) {
       if (!self.snapshot) return;
       DolphinSessionMenu* child = [self child:DOLMenuDevices title:[self text:@"chooseInput"]];
@@ -1216,6 +1271,7 @@ static void DOLMenuOnMain(dispatch_block_t block) {
     if (row < 0 || row >= self.choices.count) return;
     NSDictionary* choice = self.choices[row];
     if (![choice isKindOfClass:NSDictionary.class]) { [self showFailure]; return; }
+    if ([choice[@"disabled"] boolValue]) return;
     if (choice[@"wii"] || choice[@"slot"]) {
       if (choice[@"wii"]) self.returnPage.wii = [choice[@"wii"] boolValue];
       if (choice[@"slot"]) self.returnPage.slot = [choice[@"slot"] integerValue];
