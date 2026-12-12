@@ -74,6 +74,9 @@ NS_ASSUME_NONNULL_BEGIN
 /// scope) or nil (console scope) when the user taps Done.
 - (void)beginControlsEditingForGame:(nullable NSString *)gameKey;
 - (void)showStatus:(NSString *)message;
+@optional
+@property(nonatomic, readonly, copy, nullable) NSString *gameTitle;
+@property(nonatomic, readonly, copy, nullable) NSString *contentPath;
 @end
 
 /// Builds the "Skins", "Format d'écran", "Disposition des écrans" (DS / 3DS),

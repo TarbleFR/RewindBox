@@ -103,6 +103,13 @@ static NSArray<NSString *> *LibretroRequiredUIText(void) {
     @"netplayJoinAsSpectator", @"netplayAddressPlaceholder", @"netplayJoinedNotice", @"netplayLeftNotice",
     @"netplayConnectedNotice", @"netplayDisconnectedNotice", @"netplaySpectatorOnlyNotice",
     @"netplayRelayFallbackNotice", @"netplayErrorInvalidTarget",
+    // Physical controller profiles and remappable right-stick directions (PSP).
+    @"controlsGamepadProfile", @"controlsGamepadProfileFooter", @"controlsGamepadProfilePickerFooter",
+    @"controlsGamepadProfileRecommended", @"controlsGamepadProfileCustom", @"controlsGamepadProfileSourceAuto",
+    @"padRightStickUp", @"padRightStickDown", @"padRightStickLeft", @"padRightStickRight",
+    @"pspProfileStandard", @"pspProfileStandardSummary", @"pspProfileShooter", @"pspProfileShooterSummary",
+    @"pspProfileFaceCamera", @"pspProfileFaceCameraSummary", @"pspProfileDpadCamera", @"pspProfileDpadCameraSummary",
+    @"pspProfileShoulderCamera", @"pspProfileShoulderCameraSummary",
   ];
 }
 

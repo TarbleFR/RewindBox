@@ -3,6 +3,7 @@
 #include <math.h>
 
 #import "LibretroChromeLayout.h"
+#import "LibretroControllerProfiles.h"
 #import "LibretroDefaultSkins.h"
 #import "LibretroSkinPressure.h"
 #import "LibretroGeometry.h"
@@ -275,6 +276,10 @@ static CGSize PreviewSize(LibretroSize reference, LibretroSkinOrientation orient
   if ([element isEqualToString:@"dpadDown"]) return [self text:@"padDpadDown"];
   if ([element isEqualToString:@"dpadLeft"]) return [self text:@"padDpadLeft"];
   if ([element isEqualToString:@"dpadRight"]) return [self text:@"padDpadRight"];
+  if ([element isEqualToString:@"rightStickUp"]) return [self text:@"padRightStickUp"];
+  if ([element isEqualToString:@"rightStickDown"]) return [self text:@"padRightStickDown"];
+  if ([element isEqualToString:@"rightStickLeft"]) return [self text:@"padRightStickLeft"];
+  if ([element isEqualToString:@"rightStickRight"]) return [self text:@"padRightStickRight"];
   return element;
 }
 
@@ -2151,6 +2156,13 @@ static NSDictionary<NSString *, NSNumber *> *StoredNumbers(NSDictionary *stored)
                                                       LibretroMenuPage *next = [weakSelf gamepadPage];
                                                       if (next != nil) [page push:next];
                                                     }];
+  if ([LibretroControllerProfiles profilesForConsole:host.console].count > 0) {
+    NSDictionary *effective = [self effectiveGamepadOverridesWithHost:host scope:NULL usingRecommended:NULL];
+    LibretroControllerProfile *profile = [LibretroControllerProfiles matchingProfileForOverrides:effective
+                                                                                         console:host.console
+                                                                                        inputMap:host.inputMap];
+    gamepad.detail = profile != nil ? [self text:profile.nameKey] : [self text:@"controlsGamepadProfileCustom"];
+  }
   gamepad.disclosure = YES;
   gamepad.identifier = @"libretro-controls-gamepad";
 
@@ -2238,12 +2250,62 @@ static NSDictionary<NSString *, NSNumber *> *StoredNumbers(NSDictionary *stored)
 
 #pragma mark Controller
 
+- (nullable NSString *)hostGameTitle:(id<LibretroFrontendMenuHost>)host {
+  return [host respondsToSelector:@selector(gameTitle)] ? host.gameTitle : nil;
+}
+
+- (nullable NSString *)hostContentPath:(id<LibretroFrontendMenuHost>)host {
+  return [host respondsToSelector:@selector(contentPath)] ? host.contentPath : nil;
+}
+
+- (NSDictionary<NSString *, NSString *> *)effectiveGamepadOverridesWithHost:(id<LibretroFrontendMenuHost>)host
+                                                                      scope:(nullable LibretroSettingScope *)scope
+                                                           usingRecommended:(nullable BOOL *)usingRecommended {
+  NSDictionary *stored = [self settingForKey:LibretroSettingGamepad ofClass:[NSDictionary class] scope:scope];
+  return [LibretroControllerProfiles resolvedOverridesForStored:stored
+                                                        console:host.console
+                                                      gameTitle:[self hostGameTitle:host]
+                                                    contentPath:[self hostContentPath:host]
+                                               usingRecommended:usingRecommended];
+}
+
+/// Starting dictionary when editing a single button or stick direction: keeps
+/// the game's active recommended profile intact if nothing was saved yet.
+- (NSDictionary *)gamepadDictionaryToEditForState:(LibretroFrontendPageState *)state {
+  id<LibretroFrontendMenuHost> host = _host;
+  if (host == nil) return @{};
+  NSString *game = [self gameKeyForState:state];
+  if (game != nil) {
+    id stored = [host.frontendStore valueForKey:LibretroSettingGamepad console:host.console game:game scope:NULL];
+    if ([stored isKindOfClass:[NSDictionary class]]) return stored;
+    return [LibretroControllerProfiles resolvedOverridesForStored:nil
+                                                          console:host.console
+                                                        gameTitle:[self hostGameTitle:host]
+                                                      contentPath:[self hostContentPath:host]
+                                                 usingRecommended:NULL];
+  }
+  id stored = [host.frontendStore storedValueForKey:LibretroSettingGamepad console:host.console game:nil];
+  return [stored isKindOfClass:[NSDictionary class]] ? stored : @{};
+}
+
+- (void)applyGamepadProfile:(LibretroControllerProfile *)profile state:(LibretroFrontendPageState *)state {
+  // Always persist the dictionary (including empty {} for Standard) so an
+  // explicit choice overrides any automatic per-game recommendation.
+  [self applyValue:[profile.overrides copy] forKey:LibretroSettingGamepad state:state];
+}
+
 - (LibretroMenuPage *)gamepadPage {
   LibretroFrontendPageState *state = [self stateForPrefixes:@[ LibretroSettingGamepad ]];
+  id<LibretroFrontendMenuHost> host = _host;
+  if (!state.gameScope && host != nil && [self currentGameKey] != nil) {
+    BOOL usingRecommended = NO;
+    [self effectiveGamepadOverridesWithHost:host scope:NULL usingRecommended:&usingRecommended];
+    if (usingRecommended) state.gameScope = YES;
+  }
   return [self pageWithTitle:[self text:@"controlsGamepad"]
                     previews:NO
-                    sections:^(LibretroFrontendMenu *menu, id<LibretroFrontendMenuHost> host) {
-                      return [menu gamepadSectionsWithHost:host state:state];
+                    sections:^(LibretroFrontendMenu *menu, id<LibretroFrontendMenuHost> pageHost) {
+                      return [menu gamepadSectionsWithHost:pageHost state:state];
                     }];
 }
 
@@ -2280,43 +2342,145 @@ static NSDictionary<NSString *, NSNumber *> *StoredNumbers(NSDictionary *stored)
   return nil;
 }
 
+- (LibretroMenuRow *)rowForGamepadElement:(NSString *)element
+                                overrides:(NSDictionary *)overrides
+                                      map:(LibretroInputMap *)map
+                                    state:(LibretroFrontendPageState *)state {
+  __weak LibretroFrontendMenu *weakSelf = self;
+  NSString *title = [self titleForGamepadElement:element];
+  BOOL passthrough = NO;
+  NSString *input = [self gamepadInputForElement:element overrides:overrides map:map passthrough:&passthrough];
+  LibretroMenuRow *row =
+      [LibretroMenuRow rowWithTitle:title
+                             action:^(LibretroMenuPage *page) {
+                               LibretroMenuPage *next = [weakSelf gamepadChoicePageForElement:element state:state];
+                               if (next != nil) [page push:next];
+                             }];
+  if (input != nil) {
+    row.detail = [self labelForInput:input map:map];
+    NSString *spoken = [self spokenLabelForInput:input map:map];
+    if (spoken != nil) row.spokenLabel = [NSString stringWithFormat:@"%@, %@", title, spoken];
+  } else if (passthrough) {
+    row.detail = [self text:@"controlsCoreDefault"];
+  } else {
+    row.detail = [self text:@"controlsUnassigned"];
+  }
+  row.disclosure = YES;
+  row.identifier = [@"libretro-gamepad-" stringByAppendingString:element];
+  return row;
+}
+
+- (LibretroMenuPage *)gamepadProfilePageWithState:(LibretroFrontendPageState *)state {
+  return [self pageWithTitle:[self text:@"controlsGamepadProfile"]
+                    previews:NO
+                    sections:^(LibretroFrontendMenu *menu, id<LibretroFrontendMenuHost> host) {
+                      return [menu gamepadProfileSectionsWithHost:host state:state];
+                    }];
+}
+
+- (NSArray<LibretroMenuSection *> *)gamepadProfileSectionsWithHost:(id<LibretroFrontendMenuHost>)host
+                                                             state:(LibretroFrontendPageState *)state {
+  __weak LibretroFrontendMenu *weakSelf = self;
+  NSArray<LibretroControllerProfile *> *profiles = [LibretroControllerProfiles profilesForConsole:host.console];
+  NSDictionary *effective = [self effectiveGamepadOverridesWithHost:host scope:NULL usingRecommended:NULL];
+  LibretroControllerProfile *active = [LibretroControllerProfiles matchingProfileForOverrides:effective
+                                                                                      console:host.console
+                                                                                     inputMap:host.inputMap];
+  LibretroControllerProfile *recommended =
+      [LibretroControllerProfiles recommendedProfileForConsole:host.console
+                                                     gameTitle:[self hostGameTitle:host]
+                                                   contentPath:[self hostContentPath:host]];
+  NSMutableArray<LibretroMenuRow *> *rows = [NSMutableArray arrayWithCapacity:profiles.count];
+  for (LibretroControllerProfile *profile in profiles) {
+    LibretroMenuRow *row = [LibretroMenuRow rowWithTitle:[self text:profile.nameKey]
+                                                  action:^(LibretroMenuPage *page) {
+                                                    LibretroFrontendMenu *menu = weakSelf;
+                                                    if (menu == nil) return;
+                                                    [menu applyGamepadProfile:profile state:state];
+                                                    [page rebuild];
+                                                    [page.navigationController popViewControllerAnimated:YES];
+                                                  }];
+    NSString *summary = [self text:profile.summaryKey];
+    if (recommended != nil && [recommended.identifier isEqualToString:profile.identifier]) {
+      row.detail = [NSString stringWithFormat:@"%@ · %@", [self text:@"controlsGamepadProfileRecommended"], summary];
+    } else {
+      row.detail = summary;
+    }
+    row.stackedText = YES;
+    row.checked = active != nil && [active.identifier isEqualToString:profile.identifier];
+    row.identifier = [@"libretro-gamepad-profile-" stringByAppendingString:profile.identifier];
+    [rows addObject:row];
+  }
+  LibretroMenuSection *section = [LibretroMenuSection sectionWithTitle:nil rows:rows];
+  section.footer = [self text:@"controlsGamepadProfilePickerFooter"];
+  return @[ section ];
+}
+
 - (NSArray<LibretroMenuSection *> *)gamepadSectionsWithHost:(id<LibretroFrontendMenuHost>)host
                                                       state:(LibretroFrontendPageState *)state {
   __weak LibretroFrontendMenu *weakSelf = self;
   LibretroInputMap *map = host.inputMap;
   LibretroSettingScope scope = LibretroSettingScopeDefault;
-  NSDictionary *overrides = [self settingForKey:LibretroSettingGamepad ofClass:[NSDictionary class] scope:&scope];
+  BOOL usingRecommended = NO;
+  NSDictionary *overrides = [self effectiveGamepadOverridesWithHost:host
+                                                              scope:&scope
+                                                   usingRecommended:&usingRecommended];
+  NSArray<LibretroControllerProfile *> *profiles = [LibretroControllerProfiles profilesForConsole:host.console];
+  NSMutableArray<LibretroMenuSection *> *sections =
+      [NSMutableArray arrayWithObject:[self scopeSectionWithState:state]];
+
+  if (profiles.count > 0) {
+    LibretroControllerProfile *active = [LibretroControllerProfiles matchingProfileForOverrides:overrides
+                                                                                        console:host.console
+                                                                                       inputMap:map];
+    LibretroMenuRow *profileRow = [LibretroMenuRow rowWithTitle:[self text:@"controlsGamepadProfile"]
+                                                         action:^(LibretroMenuPage *page) {
+                                                           LibretroMenuPage *next =
+                                                               [weakSelf gamepadProfilePageWithState:state];
+                                                           if (next != nil) [page push:next];
+                                                         }];
+    profileRow.detail = active != nil ? [self text:active.nameKey] : [self text:@"controlsGamepadProfileCustom"];
+    profileRow.disclosure = YES;
+    profileRow.identifier = @"libretro-gamepad-profile";
+    LibretroMenuSection *profileSection = [LibretroMenuSection sectionWithTitle:nil rows:@[ profileRow ]];
+    NSString *source = usingRecommended ? [self text:@"controlsGamepadProfileSourceAuto"]
+                                        : [self sourceTextForScope:scope];
+    profileSection.footer = JoinedText(source, [self text:@"controlsGamepadProfileFooter"],
+                                       host.physicalControllerConnected ? nil : [self text:@"controlsNoController"],
+                                       nil);
+    [sections addObject:profileSection];
+  }
+
+  BOOL hasRightStickOverride = NO;
+  for (NSString *element in LibretroGamepadRightStickElements()) {
+    if ([self gamepadOverrideForElement:element overrides:overrides map:map] != nil) {
+      hasRightStickOverride = YES;
+      break;
+    }
+  }
+  if (profiles.count > 0 || hasRightStickOverride) {
+    NSMutableArray<LibretroMenuRow *> *stickRows = [NSMutableArray array];
+    for (NSString *element in LibretroGamepadRightStickElements()) {
+      [stickRows addObject:[self rowForGamepadElement:element overrides:overrides map:map state:state]];
+    }
+    [sections addObject:[LibretroMenuSection sectionWithTitle:[self text:@"inputRightStick"] rows:stickRows]];
+  }
+
   NSMutableArray<LibretroMenuRow *> *rows = [NSMutableArray array];
   for (NSString *element in LibretroGamepadElements()) {
-    NSString *title = [self titleForGamepadElement:element];
-    BOOL passthrough = NO;
-    NSString *input = [self gamepadInputForElement:element overrides:overrides map:map passthrough:&passthrough];
-    LibretroMenuRow *row =
-        [LibretroMenuRow rowWithTitle:title
-                               action:^(LibretroMenuPage *page) {
-                                 LibretroMenuPage *next = [weakSelf gamepadChoicePageForElement:element state:state];
-                                 if (next != nil) [page push:next];
-                               }];
-    if (input != nil) {
-      row.detail = [self labelForInput:input map:map];
-      NSString *spoken = [self spokenLabelForInput:input map:map];
-      if (spoken != nil) row.spokenLabel = [NSString stringWithFormat:@"%@, %@", title, spoken];
-    } else if (passthrough) {
-      row.detail = [self text:@"controlsCoreDefault"];
-    } else {
-      row.detail = [self text:@"controlsUnassigned"];
-    }
-    row.disclosure = YES;
-    row.identifier = [@"libretro-gamepad-" stringByAppendingString:element];
-    [rows addObject:row];
+    [rows addObject:[self rowForGamepadElement:element overrides:overrides map:map state:state]];
   }
   LibretroMenuSection *elements = [LibretroMenuSection sectionWithTitle:nil rows:rows];
-  elements.footer = JoinedText([self sourceTextForScope:scope], [self text:@"controlsGamepadFooter"],
-                               host.physicalControllerConnected ? nil : [self text:@"controlsNoController"], nil);
-  return @[
-    [self scopeSectionWithState:state], elements,
-    [self resetSectionWithTitle:[self text:@"resetSettings"] state:state prefixes:@[ LibretroSettingGamepad ] after:nil]
-  ];
+  if (profiles.count == 0) {
+    elements.footer = JoinedText([self sourceTextForScope:scope], [self text:@"controlsGamepadFooter"],
+                                 host.physicalControllerConnected ? nil : [self text:@"controlsNoController"], nil);
+  }
+  [sections addObject:elements];
+  [sections addObject:[self resetSectionWithTitle:[self text:@"resetSettings"]
+                                            state:state
+                                         prefixes:@[ LibretroSettingGamepad ]
+                                            after:nil]];
+  return sections;
 }
 
 /// Console buttons (and directions when `directions`) the map can send.
@@ -2372,7 +2536,7 @@ static NSDictionary<NSString *, NSNumber *> *StoredNumbers(NSDictionary *stored)
                                                               state:(LibretroFrontendPageState *)state {
   __weak LibretroFrontendMenu *weakSelf = self;
   LibretroInputMap *map = host.inputMap;
-  NSDictionary *overrides = [self settingForKey:LibretroSettingGamepad ofClass:[NSDictionary class] scope:NULL];
+  NSDictionary *overrides = [self effectiveGamepadOverridesWithHost:host scope:NULL usingRecommended:NULL];
   NSString *chosen = [self gamepadOverrideForElement:element overrides:overrides map:map];
   void (^choose)(LibretroMenuPage *, NSString *) = ^(LibretroMenuPage *page, NSString *input) {
     LibretroFrontendMenu *menu = weakSelf;
@@ -2382,18 +2546,24 @@ static NSDictionary<NSString *, NSNumber *> *StoredNumbers(NSDictionary *stored)
     [page.navigationController popViewControllerAnimated:YES];
   };
 
-  // No override: the console's default input, else the historical RetroPad id.
-  LibretroMenuRow *coreDefault = [LibretroMenuRow rowWithTitle:[self text:@"controlsCoreDefault"]
+  // No override: the console's default input, else the historical RetroPad id
+  // (or unassigned for remappable right-stick directions on consoles without
+  // a native right stick).
+  NSString *defaultInput = [map defaultInputForGamepadElement:element];
+  BOOL rightStickElement = [LibretroGamepadRightStickElements() containsObject:element];
+  NSString *defaultRowTitle =
+      (rightStickElement && defaultInput == nil) ? [self text:@"controlsUnassigned"]
+                                                 : [self text:@"controlsCoreDefault"];
+  LibretroMenuRow *coreDefault = [LibretroMenuRow rowWithTitle:defaultRowTitle
                                                         action:^(LibretroMenuPage *page) {
                                                           choose(page, nil);
                                                         }];
   coreDefault.checked = chosen == nil;
-  NSString *defaultInput = [map defaultInputForGamepadElement:element];
   if (defaultInput != nil) {
     coreDefault.detail = [self labelForInput:defaultInput map:map];
     NSString *spoken = [self spokenLabelForInput:defaultInput map:map];
     if (spoken != nil) {
-      coreDefault.spokenLabel = [NSString stringWithFormat:@"%@, %@", [self text:@"controlsCoreDefault"], spoken];
+      coreDefault.spokenLabel = [NSString stringWithFormat:@"%@, %@", defaultRowTitle, spoken];
     }
   }
   coreDefault.identifier = @"libretro-input-core-default";
@@ -2421,13 +2591,22 @@ static NSDictionary<NSString *, NSNumber *> *StoredNumbers(NSDictionary *stored)
 }
 
 - (void)setGamepadElement:(NSString *)element input:(NSString *)input state:(LibretroFrontendPageState *)state {
-  NSMutableDictionary *overrides = [[self dictionaryToEditForKey:LibretroSettingGamepad state:state] mutableCopy];
+  id<LibretroFrontendMenuHost> host = _host;
+  if (host == nil) return;
+  NSMutableDictionary *overrides = [[self gamepadDictionaryToEditForState:state] mutableCopy];
   if (input != nil) {
     overrides[element] = input;
   } else {
     [overrides removeObjectForKey:element];
   }
-  [self applyDictionary:overrides forKey:LibretroSettingGamepad state:state];
+  if ([LibretroControllerProfiles profilesForConsole:host.console].count > 0) {
+    // Keep explicit {} on profile-enabled consoles so clearing the last
+    // custom binding stays Standard instead of re-enabling auto-recommendation
+    // (Reset settings removes the stored key and restores auto-recommendation).
+    [self applyValue:[overrides copy] forKey:LibretroSettingGamepad state:state];
+  } else {
+    [self applyDictionary:overrides forKey:LibretroSettingGamepad state:state];
+  }
 }
 
 #pragma mark Touch buttons

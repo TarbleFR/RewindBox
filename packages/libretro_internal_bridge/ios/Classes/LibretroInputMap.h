@@ -121,9 +121,15 @@ typedef struct {
 /// "buttonX", "buttonY", "leftShoulder", "rightShoulder", "leftTrigger",
 /// "rightTrigger", "leftThumbstickButton", "rightThumbstickButton",
 /// "buttonOptions", "buttonMenu", "dpadUp", "dpadDown", "dpadLeft",
-/// "dpadRight". The two sticks keep their analog meaning and are not
-/// remapped.
+/// "dpadRight".
 FOUNDATION_EXPORT NSArray<NSString *> *LibretroGamepadElements(void);
+
+/// Physical right-stick directions that a controller profile or user remap can
+/// assign to buttons, D-pad directions or actions (for example PSP camera
+/// profiles): "rightStickUp", "rightStickDown", "rightStickLeft",
+/// "rightStickRight". Kept separate from LibretroGamepadElements() so
+/// button-only passthrough tables stay unchanged.
+FOUNDATION_EXPORT NSArray<NSString *> *LibretroGamepadRightStickElements(void);
 
 /// RetroPad id NeoStation has always sent for a physical element
 /// (positional SNES layout: buttonA -> B, buttonB -> A, buttonX -> Y,

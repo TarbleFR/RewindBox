@@ -6,6 +6,7 @@
 // independently of the implementation.
 #import <Foundation/Foundation.h>
 
+#import "LibretroControllerProfiles.h"
 #import "LibretroInputMap.h"
 
 #include <stdio.h>
@@ -693,6 +694,154 @@ static void TestLabels(void) {
         @"unknown inputs have neither glyph nor label");
 }
 
+static void TestControllerProfiles(void) {
+  NSArray<NSString *> *rightStick = @[ @"rightStickUp", @"rightStickDown", @"rightStickLeft", @"rightStickRight" ];
+  CHECK([LibretroGamepadRightStickElements() isEqualToArray:rightStick],
+        @"4 remappable right-stick directions in header order");
+  LibretroInputMap *psp = [LibretroInputMap mapForConsole:@"psp"];
+  for (NSString *element in rightStick) {
+    CHECK(LibretroGamepadPassthroughButton(element) == -1 && [psp defaultInputForGamepadElement:element] == nil &&
+              IsNone([psp gamepadTargetForElement:element overrides:nil]),
+          @"psp: %@ has no default button passthrough", element);
+  }
+  CHECK(IsButton([psp gamepadTargetForElement:@"rightStickUp" overrides:@{@"rightStickUp" : @"x"}],
+                 RETRO_DEVICE_ID_JOYPAD_X) &&
+            IsButton([psp gamepadTargetForElement:@"rightStickDown" overrides:@{@"rightStickDown" : @"cross"}],
+                     RETRO_DEVICE_ID_JOYPAD_B) &&
+            IsButton([psp gamepadTargetForElement:@"rightStickLeft" overrides:@{@"rightStickLeft" : @"l"}],
+                     RETRO_DEVICE_ID_JOYPAD_L) &&
+            IsAction([psp gamepadTargetForElement:@"rightStickRight" overrides:@{@"rightStickRight" : @"quickSave"}],
+                     LibretroFrontendActionQuickSave) &&
+            IsNone([psp gamepadTargetForElement:@"rightStickUp" overrides:@{@"rightStickUp" : @"bogus"}]),
+        @"psp: right-stick directions resolve button, alias and action overrides");
+
+  NSArray<LibretroControllerProfile *> *pspProfiles = [LibretroControllerProfiles profilesForConsole:@"psp"];
+  CHECK(pspProfiles.count == 5 && [pspProfiles.firstObject.identifier isEqualToString:@"psp_standard"],
+        @"psp exposes 5 curated controller profiles starting with Standard");
+  CHECK([[LibretroControllerProfiles profilesForConsole:@"pspminis"] count] == 5 &&
+            [[LibretroControllerProfiles profilesForConsole:@"snes"] count] == 0 &&
+            [[LibretroControllerProfiles profilesForConsole:@"3ds"] count] == 0,
+        @"pspminis shares PSP profiles; non-PSP consoles expose none");
+
+  LibretroControllerProfile *bf2 =
+      [LibretroControllerProfiles recommendedProfileForConsole:@"psp"
+                                                     gameTitle:@"Star Wars: Battlefront II (Europe)"
+                                                   contentPath:@"/roms/psp/Star Wars Battlefront II.iso"];
+  CHECK([bf2.identifier isEqualToString:@"psp_shooter_face_camera"],
+        @"Star Wars Battlefront II recommends shooter face-camera + triggers");
+  CHECK([[[LibretroControllerProfiles recommendedProfileForConsole:@"psp"
+                                                         gameTitle:@"Battlefront"
+                                                       contentPath:@"/roms/psp/ULUS-10053.cso"] identifier]
+            isEqualToString:@"psp_shooter_face_camera"] &&
+            [[[LibretroControllerProfiles recommendedProfileForConsole:@"psp"
+                                                             gameTitle:nil
+                                                           contentPath:@"/roms/psp/ULES01214.iso"] identifier]
+                isEqualToString:@"psp_shooter_face_camera"],
+        @"Battlefront UMD serials recommend shooter profile");
+  for (NSString *title in @[
+         @"Star Wars Battlefront: Renegade Squadron",
+         @"Star Wars Battlefront: Elite Squadron",
+         @"Medal of Honor: Heroes 2",
+         @"SOCOM: U.S. Navy SEALs Fireteam Bravo 2",
+         @"Syphon Filter: Dark Mirror",
+         @"Resistance: Retribution",
+         @"Metal Gear Solid: Peace Walker",
+         @"GUN Showdown",
+       ]) {
+    CHECK([[[LibretroControllerProfiles recommendedProfileForConsole:@"psp" gameTitle:title contentPath:nil] identifier]
+              isEqualToString:@"psp_shooter_face_camera"],
+          @"%@ recommends shooter profile", title);
+  }
+  for (NSString *title in @[
+         @"Monster Hunter Freedom Unite",
+         @"Monster Hunter Portable 3rd",
+         @"Metal Gear Solid: Portable Ops",
+         @"Gods Eater Burst",
+         @"Final Fantasy Type-0",
+         @"Dissidia 012 [duodecim] Final Fantasy",
+         @"Tomb Raider: Anniversary",
+       ]) {
+    CHECK([[[LibretroControllerProfiles recommendedProfileForConsole:@"psp" gameTitle:title contentPath:nil] identifier]
+              isEqualToString:@"psp_dpad_camera"],
+          @"%@ recommends D-pad camera profile", title);
+  }
+  for (NSString *title in @[
+         @"Crisis Core: Final Fantasy VII",
+         @"Kingdom Hearts: Birth by Sleep",
+         @"Ratchet & Clank: Size Matters",
+         @"Daxter",
+         @"Persona 3 Portable",
+       ]) {
+    CHECK([[[LibretroControllerProfiles recommendedProfileForConsole:@"psp" gameTitle:title contentPath:nil] identifier]
+              isEqualToString:@"psp_shoulder_camera"],
+          @"%@ recommends L/R camera profile", title);
+  }
+  for (NSString *title in @[
+         @"Mobile Suit Gundam: Gundam vs. Gundam Next Plus",
+         @"SOCOM: U.S. Navy SEALs Tactical Strike",
+         @"Star Wars: The Force Unleashed",
+         @"Grand Theft Auto: Vice City Stories",
+         @"Ridge Racer",
+         @"LocoRoco",
+       ]) {
+    CHECK([LibretroControllerProfiles recommendedProfileForConsole:@"psp" gameTitle:title contentPath:nil] == nil,
+          @"%@ keeps standard layout (no false positive)", title);
+  }
+
+  BOOL usingRecommended = NO;
+  NSDictionary<NSString *, NSString *> *autoOverrides =
+      [LibretroControllerProfiles resolvedOverridesForStored:nil
+                                                     console:@"psp"
+                                                   gameTitle:@"Star Wars: Battlefront II"
+                                                 contentPath:nil
+                                            usingRecommended:&usingRecommended];
+  CHECK(usingRecommended && [autoOverrides[@"rightStickUp"] isEqualToString:@"x"] &&
+            [autoOverrides[@"rightStickDown"] isEqualToString:@"b"] &&
+            [autoOverrides[@"rightStickLeft"] isEqualToString:@"y"] &&
+            [autoOverrides[@"rightStickRight"] isEqualToString:@"a"] &&
+            [autoOverrides[@"leftTrigger"] isEqualToString:@"l"] &&
+            [autoOverrides[@"rightTrigger"] isEqualToString:@"r"],
+        @"nil stored overrides activate the recommended Battlefront profile");
+
+  usingRecommended = YES;
+  NSDictionary<NSString *, NSString *> *explicitStandard =
+      [LibretroControllerProfiles resolvedOverridesForStored:@{}
+                                                     console:@"psp"
+                                                   gameTitle:@"Star Wars: Battlefront II"
+                                                 contentPath:nil
+                                            usingRecommended:&usingRecommended];
+  CHECK(!usingRecommended && explicitStandard.count == 0,
+        @"explicit empty {} overrides keep Standard over auto-recommendation");
+
+  NSDictionary<NSString *, NSString *> *customEdit = @{@"rightStickUp" : @"b", @"rightStickDown" : @"x"};
+  NSDictionary<NSString *, NSString *> *resolvedCustom =
+      [LibretroControllerProfiles resolvedOverridesForStored:customEdit
+                                                     console:@"psp"
+                                                   gameTitle:@"Star Wars: Battlefront II"
+                                                 contentPath:nil
+                                            usingRecommended:&usingRecommended];
+  CHECK(!usingRecommended && [resolvedCustom isEqualToDictionary:customEdit],
+        @"user custom overrides always take precedence over auto-recommendation");
+
+  CHECK([[[LibretroControllerProfiles matchingProfileForOverrides:@{} console:@"psp" inputMap:psp] identifier]
+            isEqualToString:@"psp_standard"] &&
+            [[[LibretroControllerProfiles matchingProfileForOverrides:autoOverrides console:@"psp" inputMap:psp]
+                identifier] isEqualToString:@"psp_shooter_face_camera"] &&
+            [[[LibretroControllerProfiles matchingProfileForOverrides:@{
+              @"rightStickUp" : @"triangle",
+              @"rightStickDown" : @"cross",
+              @"rightStickLeft" : @"square",
+              @"rightStickRight" : @"circle",
+              @"leftTrigger" : @"l1",
+              @"rightTrigger" : @"r1",
+            }
+                                                              console:@"psp"
+                                                             inputMap:psp] identifier]
+                isEqualToString:@"psp_shooter_face_camera"] &&
+            [LibretroControllerProfiles matchingProfileForOverrides:customEdit console:@"psp" inputMap:psp] == nil,
+        @"profile detection matches canonical overrides & aliases, and reports Custom (nil) after edits");
+}
+
 int main(int argc, const char *argv[]) {
   @autoreleasepool {
     TestElements();
@@ -705,6 +854,7 @@ int main(int argc, const char *argv[]) {
     TestAdaptedInputs();
     TestApplyInput();
     TestLabels();
+    TestControllerProfiles();
   }
   if (failures > 0) {
     printf("%d input map check(s) failed\n", failures);

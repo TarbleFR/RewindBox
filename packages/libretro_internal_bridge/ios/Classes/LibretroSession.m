@@ -7,6 +7,7 @@
 #import "LibretroAddressSpace.h"
 #import "LibretroAudioOutput.h"
 #import "LibretroChromeLayout.h"
+#import "LibretroControllerProfiles.h"
 #import "LibretroCoreHost.h"
 #import "LibretroCheatMenu.h"
 #import "LibretroCoreOptions.h"
@@ -2201,12 +2202,12 @@ static BOOL LibretroExtendedControllerConnected(void) {
 
 - (NSDictionary<NSString *, NSString *> *)gamepadRemap {
   NSDictionary *stored = SettingDictionary([self settingValue:LibretroSettingGamepad]);
-  NSMutableDictionary<NSString *, NSString *> *remap = [NSMutableDictionary dictionary];
-  for (id element in stored) {
-    id input = stored[element];
-    if ([element isKindOfClass:NSString.class] && [input isKindOfClass:NSString.class]) remap[element] = input;
-  }
-  return remap;
+  NSString *path = _host.loadedContentPath.length > 0 ? _host.loadedContentPath : _configuration.contentPath;
+  return [LibretroControllerProfiles resolvedOverridesForStored:stored
+                                                        console:_console ?: @""
+                                                      gameTitle:_configuration.gameTitle
+                                                    contentPath:path
+                                               usingRecommended:NULL];
 }
 
 - (NSDictionary<NSString *, NSArray<NSString *> *> *)touchRemapForSkin:(LibretroSkin *)skin {
@@ -2756,6 +2757,14 @@ static BOOL LibretroExtendedControllerConnected(void) {
 
 - (NSString *)gameKey {
   return _configuration.gameKey ?: @"";
+}
+
+- (NSString *)gameTitle {
+  return _configuration.gameTitle ?: @"";
+}
+
+- (NSString *)contentPath {
+  return _host.loadedContentPath.length > 0 ? _host.loadedContentPath : (_configuration.contentPath ?: @"");
 }
 
 - (LibretroFrontendStore *)frontendStore {

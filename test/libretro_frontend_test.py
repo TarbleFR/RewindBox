@@ -24,6 +24,7 @@ PORTABLE_FRONTEND = (
     'LibretroCheatCatalog.m',
     'LibretroGeometry.m',
     'LibretroInputMap.m',
+    'LibretroControllerProfiles.m',
     'LibretroFrontendStore.m',
     'LibretroSkin.m',
     'LibretroSkinButtonCrop.m',

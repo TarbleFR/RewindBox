@@ -16,6 +16,10 @@ NSArray<NSString *> *LibretroGamepadElements(void) {
   ];
 }
 
+NSArray<NSString *> *LibretroGamepadRightStickElements(void) {
+  return @[ @"rightStickUp", @"rightStickDown", @"rightStickLeft", @"rightStickRight" ];
+}
+
 int LibretroGamepadPassthroughButton(NSString *element) {
   static NSDictionary<NSString *, NSNumber *> *table;
   static dispatch_once_t once;
