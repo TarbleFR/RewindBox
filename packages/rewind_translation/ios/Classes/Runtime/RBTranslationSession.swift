@@ -19,20 +19,34 @@ public enum RBTranslationPipelineNotice: Sendable, Equatable {
 /// Bounded queue policy: at most 1 frame is actively processed and at most 1 newer pending frame
 /// is held; any superseded frame is dropped immediately so latency stays fresh and RAM stays flat.
 public actor RBTranslationPipelineWorker {
+    private struct LockedBlockEntry: Sendable {
+        let block: RBTranslatedTextBlock
+        let lockedSignature: RBTranslationChangeDetector.Signature
+    }
+
     private let visionEngine: RBTranslationVisionEngine
     private let translator: any RBTextTranslating
     private let cache: RBTranslationCache
     private let metrics: RBTranslationMetricsJournal
+    private let outsideRescanIntervalSeconds: TimeInterval
+    private let maxMotionWaitSeconds: TimeInterval
 
     private var changeDetector = RBTranslationChangeDetector()
     private var stabilizer = RBTranslationStabilizer()
     private var lastActiveROIs: [CGRect] = []
+    private var lockedEntries: [LockedBlockEntry] = []
+    private var lastOutsideScanUptime: TimeInterval = 0
+    private var lastSettlingSignature: RBTranslationChangeDetector.Signature?
+    private var motionStartedUptime: TimeInterval?
+    private var motionWatchROIs: [CGRect] = []
+    private var isAwaitingSettle: Bool = false
     private var pendingFrame: RBTranslationCapturedFrame?
     private var isProcessing: Bool = false
     private var currentSettings: RBTranslationSettings
     private var installedSourceLanguages: Set<String> = []
     private var installedLanguagesTarget: String?
     private var resultHandler: (@Sendable ([RBTranslatedTextBlock], RBTranslationSettings, RBTranslationPipelineNotice, Bool) -> Void)?
+    private var cadenceHintHandler: (@Sendable (Bool, Int) -> Void)?
     private var consecutiveUnchangedPasses: Int = 0
 
     public init(
@@ -40,19 +54,29 @@ public actor RBTranslationPipelineWorker {
         visionEngine: RBTranslationVisionEngine = RBTranslationVisionEngine(),
         translator: any RBTextTranslating,
         cache: RBTranslationCache = .shared,
-        metrics: RBTranslationMetricsJournal
+        metrics: RBTranslationMetricsJournal,
+        outsideRescanIntervalSeconds: TimeInterval = 1.35,
+        maxMotionWaitSeconds: TimeInterval = 0.85
     ) {
         self.currentSettings = settings
         self.visionEngine = visionEngine
         self.translator = translator
         self.cache = cache
         self.metrics = metrics
+        self.outsideRescanIntervalSeconds = max(0.0, outsideRescanIntervalSeconds)
+        self.maxMotionWaitSeconds = max(0.0, maxMotionWaitSeconds)
     }
 
     public func setResultHandler(
         _ handler: (@Sendable ([RBTranslatedTextBlock], RBTranslationSettings, RBTranslationPipelineNotice, Bool) -> Void)?
     ) {
         resultHandler = handler
+    }
+
+    public func setCadenceHintHandler(
+        _ handler: (@Sendable (Bool, Int) -> Void)?
+    ) {
+        cadenceHintHandler = handler
     }
 
     public func updateInstalledSourceLanguages(_ installed: Set<String>, forTarget targetLanguage: String) {
@@ -70,6 +94,12 @@ public actor RBTranslationPipelineWorker {
             changeDetector.reset()
             stabilizer.reset()
             lastActiveROIs = []
+            lockedEntries = []
+            lastOutsideScanUptime = 0
+            lastSettlingSignature = nil
+            motionStartedUptime = nil
+            motionWatchROIs = []
+            isAwaitingSettle = false
             consecutiveUnchangedPasses = 0
         }
     }
@@ -78,6 +108,12 @@ public actor RBTranslationPipelineWorker {
         changeDetector.reset()
         stabilizer.reset()
         lastActiveROIs = []
+        lockedEntries = []
+        lastOutsideScanUptime = 0
+        lastSettlingSignature = nil
+        motionStartedUptime = nil
+        motionWatchROIs = []
+        isAwaitingSettle = false
         pendingFrame = nil
         consecutiveUnchangedPasses = 0
     }
@@ -118,8 +154,12 @@ public actor RBTranslationPipelineWorker {
         let settings = currentSettings
         guard settings.enabled else { return nil }
 
-        // 1. Visual change detection — skip Vision OCR when pixels have not meaningfully changed,
-        //    and detect scene cuts / black fade screens so stale subtitles clear immediately.
+        // 1. Visual change detection + Per-ROI pixel-stability locking + scroll/typewriter settling.
+        //    - Keeps pixel-identical dialogue boxes 100% locked (zero re-OCR jitter, zero repeated box
+        //      rewrites) even while background sky, clouds, water, or sprites animate outside the box.
+        //    - When an active dialogue box starts scrolling/typing, defers Vision OCR briefly until the
+        //      text pixels settle (200 ms lightweight luma probe, capped at `maxMotionWaitSeconds`).
+        let nowUptime = frame.capturedAtUptime
         let signature: RBTranslationChangeDetector.Signature?
         switch frame.payload {
         case let .pixelBuffer(pb):
@@ -129,27 +169,167 @@ public actor RBTranslationPipelineWorker {
         }
 
         var clearImmediatelyOnEmpty = frame.forceRefresh
+        var stillLockedEntries: [LockedBlockEntry] = []
+        var justSettled = false
+
+        if frame.forceRefresh {
+            lockedEntries = []
+            motionStartedUptime = nil
+            motionWatchROIs = []
+            lastSettlingSignature = nil
+            isAwaitingSettle = false
+        }
+
         if let signature {
             let eval = changeDetector.evaluateDetailedAndCommit(
                 signature: signature,
                 activeNormalizedROIs: lastActiveROIs,
                 force: frame.forceRefresh
             )
-            if !eval.changed {
-                consecutiveUnchangedPasses = min(consecutiveUnchangedPasses + 1, 20)
-                metrics.recordFrameSkippedUnchanged()
-                return nil
-            }
+
             if eval.isUniformDark {
+                lockedEntries = []
                 lastActiveROIs = []
-                let cleared = stabilizer.update(with: [], clearImmediatelyOnEmpty: true)
+                motionStartedUptime = nil
+                motionWatchROIs = []
+                lastSettlingSignature = nil
+                isAwaitingSettle = false
+                consecutiveUnchangedPasses = 0
+                cadenceHintHandler?(false, 0)
+                let cleared = stabilizer.update(with: [], clearImmediatelyOnEmpty: true, forceReplace: true)
                 return (cleared, frame.forceRefresh ? .noTextDetected : .none)
             }
-            if eval.majorSceneCut {
-                clearImmediatelyOnEmpty = true
+
+            if !frame.forceRefresh {
+                // Phase A: If we are waiting for an active dialogue scroll / typewriter reveal to settle,
+                // probe only the changing text region via the 32x32 luma grid (zero Vision OCR cost).
+                if isAwaitingSettle {
+                    let prevSettle = lastSettlingSignature
+                    lastSettlingSignature = signature
+                    let stillMoving: Bool
+                    if let prevSettle {
+                        if !motionWatchROIs.isEmpty {
+                            stillMoving = motionWatchROIs.contains { roi in
+                                RBTranslationChangeDetector.hasROIChanged(
+                                    previous: prevSettle,
+                                    current: signature,
+                                    normalizedBox: roi
+                                )
+                            }
+                        } else {
+                            stillMoving = RBTranslationChangeDetector.meanAbsoluteDiff(
+                                previous: prevSettle,
+                                current: signature
+                            ) >= 3.0
+                        }
+                    } else {
+                        stillMoving = false
+                    }
+
+                    let elapsedMotion = motionStartedUptime.map { max(0.0, nowUptime - $0) } ?? maxMotionWaitSeconds
+                    if stillMoving && elapsedMotion < maxMotionWaitSeconds {
+                        metrics.recordFrameSkippedUnchanged()
+                        cadenceHintHandler?(true, 0)
+                        return nil
+                    }
+
+                    // Motion settled (or cap reached for animated transparent backdrops): proceed with ONE clean OCR pass!
+                    isAwaitingSettle = false
+                    motionStartedUptime = nil
+                    motionWatchROIs = []
+                    lastSettlingSignature = nil
+                    clearImmediatelyOnEmpty = true
+                    justSettled = true
+                } else if !eval.changed {
+                    consecutiveUnchangedPasses = min(consecutiveUnchangedPasses + 1, 20)
+                    metrics.recordFrameSkippedUnchanged()
+                    cadenceHintHandler?(false, consecutiveUnchangedPasses)
+                    return nil
+                }
+
+                // Phase B: Check per-block ROI pixel locks so animated backgrounds outside a static
+                // dialogue box NEVER trigger re-OCR or overwrite the locked translation.
+                if eval.majorSceneCut {
+                    lockedEntries = []
+                    clearImmediatelyOnEmpty = true
+                } else if !lockedEntries.isEmpty {
+                    var locked: [LockedBlockEntry] = []
+                    var unlocked: [(entry: LockedBlockEntry, meanDiff: Double)] = []
+                    for entry in lockedEntries {
+                        let roiChange = RBTranslationChangeDetector.measureROIChange(
+                            previous: entry.lockedSignature,
+                            current: signature,
+                            normalizedBox: entry.block.overlayNormalizedBox
+                        )
+                        let changed = roiChange.sampleCount > 0 && (
+                            roiChange.meanDiff >= 2.6
+                                || (roiChange.sampleCount <= 4
+                                    ? roiChange.maxCellDiff >= 14
+                                    : roiChange.changedCells >= 2)
+                        )
+                        if changed {
+                            unlocked.append((entry, roiChange.meanDiff))
+                        } else {
+                            locked.append(entry)
+                        }
+                    }
+                    stillLockedEntries = locked
+
+                    if unlocked.isEmpty {
+                        // Every visible translated block is pixel-for-pixel unchanged!
+                        // Skip OCR until the periodic outside-region rescan interval elapses
+                        // (unless another block on the same screen just finished settling).
+                        if !justSettled && (nowUptime - lastOutsideScanUptime) < outsideRescanIntervalSeconds {
+                            consecutiveUnchangedPasses = min(consecutiveUnchangedPasses + 1, 20)
+                            metrics.recordFrameSkippedUnchanged()
+                            cadenceHintHandler?(false, consecutiveUnchangedPasses)
+                            return nil
+                        }
+                    } else if maxMotionWaitSeconds > 0 {
+                        // One or more dialogue boxes started changing (scrolling/typing/closing).
+                        // Defer Vision OCR briefly so we capture the finished dialogue in one clean pass.
+                        let maxDiff = unlocked.map(\.meanDiff).max() ?? 0.0
+                        lockedEntries = stillLockedEntries
+                        lastActiveROIs = stillLockedEntries.map(\.block.overlayNormalizedBox)
+                        isAwaitingSettle = true
+                        motionStartedUptime = nowUptime
+                        // Expand watched ROIs slightly horizontally and downward (clamped to screen)
+                        // without bleeding upward into animated sky/clouds so multi-line typewriter/scrolling
+                        // dialogue boxes stay watched until the final line finishes printing.
+                        motionWatchROIs = unlocked.map { item in
+                            let box = item.entry.block.overlayNormalizedBox
+                            let screen = item.entry.block.screenOutputRect
+                            let expanded = CGRect(
+                                x: box.minX - 0.03,
+                                y: box.minY - 0.02,
+                                width: box.width + 0.06,
+                                height: box.height + 0.12
+                            ).intersection(screen)
+                            return expanded.isNull ? box : expanded
+                        }
+                        lastSettlingSignature = signature
+                        consecutiveUnchangedPasses = 0
+                        cadenceHintHandler?(true, 0)
+
+                        if maxDiff >= 10.0 {
+                            // Heavy scroll or closed dialogue box: drop the scrolled-away bubble immediately
+                            // so it never lingers over scrolling text while waiting 200 ms to settle.
+                            let remainingBlocks = stillLockedEntries.map(\.block)
+                            let stabilized = stabilizer.update(
+                                with: remainingBlocks,
+                                clearImmediatelyOnEmpty: true,
+                                forceReplace: true
+                            )
+                            return (stabilized, .none)
+                        }
+                        metrics.recordFrameSkippedUnchanged()
+                        return nil
+                    }
+                }
             }
         }
         consecutiveUnchangedPasses = 0
+        lastOutsideScanUptime = nowUptime
 
         // 2. Apple Vision OCR — always use .accurate on manual triggers; adapt to .fast under
         //    serious/critical thermal state during continuous mode.
@@ -185,11 +365,39 @@ public actor RBTranslationPipelineWorker {
             )
         }
 
-        // 3. Group OCR lines into coherent dialogue boxes / menus / descriptions.
-        let grouped = RBTranslationTextGrouper.group(lines: ocrResult.lines)
+        // 3. Group OCR lines into coherent, non-overlapping dialogue boxes / menus / descriptions.
+        let rawGrouped = RBTranslationTextGrouper.group(lines: ocrResult.lines)
+        // Exclude newly detected OCR blocks that overlap any pixel-unchanged locked block so
+        // background-triggered rescans can NEVER split, jitter, or overwrite a static dialogue box.
+        let grouped: [RBGroupedTextBlock]
+        if stillLockedEntries.isEmpty {
+            grouped = rawGrouped
+        } else {
+            grouped = rawGrouped.filter { candidate in
+                !stillLockedEntries.contains { locked in
+                    locked.block.screenIndex == candidate.screenIndex
+                        && RBTranslationStabilizer.overlapRatio(
+                            locked.block.overlayNormalizedBox,
+                            candidate.overlayNormalizedBox
+                        ) >= 0.20
+                }
+            }
+        }
+
         guard !grouped.isEmpty else {
-            lastActiveROIs = []
-            let stabilized = stabilizer.update(with: [], clearImmediatelyOnEmpty: clearImmediatelyOnEmpty)
+            let keptLockedBlocks = stillLockedEntries.map(\.block)
+            let stabilized = stabilizer.update(
+                with: keptLockedBlocks,
+                clearImmediatelyOnEmpty: clearImmediatelyOnEmpty,
+                forceReplace: frame.forceRefresh
+            )
+            if stabilized.isEmpty {
+                lockedEntries = []
+                lastActiveROIs = []
+            } else {
+                lockedEntries = stillLockedEntries
+                lastActiveROIs = stabilized.map(\.overlayNormalizedBox)
+            }
             let totalMs = (ProcessInfo.processInfo.systemUptime - frame.capturedAtUptime) * 1000.0
             metrics.recordPipelinePass(
                 ocrMs: ocrResult.elapsedMs,
@@ -198,10 +406,9 @@ public actor RBTranslationPipelineWorker {
                 hits: 0,
                 misses: 0
             )
-            return (stabilized, frame.forceRefresh ? .noTextDetected : .none)
+            cadenceHintHandler?(false, 0)
+            return (stabilized, (frame.forceRefresh && stabilized.isEmpty) ? .noTextDetected : .none)
         }
-
-        lastActiveROIs = grouped.map(\.overlayNormalizedBox)
 
         let resolvedSource = ocrResult.detectedLanguage
             ?? (settings.sourceLanguage == "auto" ? nil : RBTranslationSettings.normalizeLanguageCode(settings.sourceLanguage, allowAuto: false))
@@ -210,7 +417,16 @@ public actor RBTranslationPipelineWorker {
         // If the recognized text is already in the user's target language, never plaster identical
         // opaque boxes over original game graphics.
         if let resolvedSource, resolvedSource == targetLang {
-            let stabilized = stabilizer.update(with: [], clearImmediatelyOnEmpty: clearImmediatelyOnEmpty)
+            let keptLockedBlocks = stillLockedEntries.map(\.block)
+            let stabilized = stabilizer.update(
+                with: keptLockedBlocks,
+                clearImmediatelyOnEmpty: clearImmediatelyOnEmpty,
+                forceReplace: frame.forceRefresh
+            )
+            if stabilized.isEmpty {
+                lockedEntries = []
+                lastActiveROIs = []
+            }
             let totalMs = (ProcessInfo.processInfo.systemUptime - frame.capturedAtUptime) * 1000.0
             metrics.recordPipelinePass(
                 ocrMs: ocrResult.elapsedMs,
@@ -219,7 +435,8 @@ public actor RBTranslationPipelineWorker {
                 hits: 0,
                 misses: 0
             )
-            return (stabilized, frame.forceRefresh ? .alreadyInTargetLanguage : .none)
+            cadenceHintHandler?(false, 0)
+            return (stabilized, (frame.forceRefresh && stabilized.isEmpty) ? .alreadyInTargetLanguage : .none)
         }
 
         let cacheSourceKey = resolvedSource ?? "auto"
@@ -277,9 +494,10 @@ public actor RBTranslationPipelineWorker {
             }
         }
 
-        // 6. Assemble translated blocks (filtering out unchanged echoes) and run temporal stabilization.
-        var translatedBlocks: [RBTranslatedTextBlock] = []
-        translatedBlocks.reserveCapacity(grouped.count)
+        // 6. Assemble translated blocks (filtering out unchanged echoes), merge still-locked blocks,
+        //    and run temporal stabilization.
+        var translatedBlocks: [RBTranslatedTextBlock] = stillLockedEntries.map(\.block)
+        translatedBlocks.reserveCapacity(stillLockedEntries.count + grouped.count)
 
         for block in grouped {
             let translatedText: String
@@ -308,15 +526,32 @@ public actor RBTranslationPipelineWorker {
                     screenIndex: block.screenIndex,
                     screenOutputRect: block.screenOutputRect,
                     lineCount: block.lineCount,
-                    fromCache: fromCache
+                    fromCache: fromCache,
+                    confidence: block.averageConfidence
                 )
             )
         }
 
         let stabilized = stabilizer.update(
             with: translatedBlocks,
-            clearImmediatelyOnEmpty: clearImmediatelyOnEmpty
+            clearImmediatelyOnEmpty: clearImmediatelyOnEmpty,
+            forceReplace: frame.forceRefresh
         )
+        lastActiveROIs = stabilized.map(\.overlayNormalizedBox)
+        if let signature {
+            let priorLockedByID = Dictionary(
+                uniqueKeysWithValues: stillLockedEntries.map { ($0.block.stableID, $0.lockedSignature) }
+            )
+            lockedEntries = stabilized.map { block in
+                LockedBlockEntry(
+                    block: block,
+                    lockedSignature: priorLockedByID[block.stableID] ?? signature
+                )
+            }
+        } else {
+            lockedEntries = []
+        }
+
         let e2eMs = (ProcessInfo.processInfo.systemUptime - frame.capturedAtUptime) * 1000.0
         metrics.recordPipelinePass(
             ocrMs: ocrResult.elapsedMs,
@@ -325,6 +560,7 @@ public actor RBTranslationPipelineWorker {
             hits: hits,
             misses: misses
         )
+        cadenceHintHandler?(false, 0)
 
         if stabilized.isEmpty && notice == .none && frame.forceRefresh {
             notice = .alreadyInTargetLanguage
@@ -365,7 +601,7 @@ private final class RBTranslationAtomicGate: Sendable {
             s.enabled = enabled
             s.continuousMode = continuousMode
             s.paused = paused
-            s.minIntervalSeconds = max(0.25, minIntervalSeconds)
+            s.minIntervalSeconds = max(0.18, minIntervalSeconds)
         }
     }
 
@@ -509,6 +745,14 @@ public final class RBTranslationSwiftSession: NSObject, @unchecked Sendable {
                         settings: snapshotSettings,
                         notice: notice,
                         wasManual: wasManual
+                    )
+                }
+            }
+            await worker.setCadenceHintHandler { [weak self] awaitingSettle, unchangedStreak in
+                Task { @MainActor [weak self] in
+                    self?.applyAdaptiveCadenceHint(
+                        awaitingSettle: awaitingSettle,
+                        unchangedStreak: unchangedStreak
                     )
                 }
             }
@@ -963,8 +1207,21 @@ public final class RBTranslationSwiftSession: NSObject, @unchecked Sendable {
     public static func adaptiveIntervalSeconds(
         thermalState: ProcessInfo.ThermalState,
         usesDirectMetal: Bool,
-        unchangedStreak: Int
+        unchangedStreak: Int,
+        awaitingSettle: Bool = false
     ) -> TimeInterval {
+        if awaitingSettle {
+            switch thermalState {
+            case .nominal:
+                return usesDirectMetal ? 0.20 : 0.28
+            case .fair:
+                return usesDirectMetal ? 0.26 : 0.35
+            case .serious, .critical:
+                break
+            @unknown default:
+                return 0.25
+            }
+        }
         var base: TimeInterval = usesDirectMetal ? 0.45 : 0.65
         switch thermalState {
         case .nominal:
@@ -978,11 +1235,34 @@ public final class RBTranslationSwiftSession: NSObject, @unchecked Sendable {
         @unknown default:
             base *= 1.50
         }
-        // Back off gently when the screen has been visually static for several consecutive checks.
+        // Back off gently when the screen or locked dialogue has been visually static for several consecutive checks.
         if unchangedStreak >= 3 {
-            base = min(base * 1.60, 2.20)
+            base = min(base * 1.80, 2.20)
         }
         return base
+    }
+
+    @MainActor
+    private func applyAdaptiveCadenceHint(awaitingSettle: Bool, unchangedStreak: Int) {
+        guard !isInvalidated, settings.enabled else { return }
+        let nextInterval = Self.adaptiveIntervalSeconds(
+            thermalState: ProcessInfo.processInfo.thermalState,
+            usesDirectMetal: receivedDirectMetalFrames,
+            unchangedStreak: unchangedStreak,
+            awaitingSettle: awaitingSettle
+        )
+        gate.configure(
+            enabled: settings.enabled,
+            continuousMode: settings.continuousMode,
+            paused: isPaused,
+            minIntervalSeconds: nextInterval
+        )
+        metrics.updateMode(
+            enabled: settings.enabled,
+            continuousMode: settings.continuousMode,
+            cadenceMs: Int((nextInterval * 1000.0).rounded()),
+            offlineReady: metrics.snapshot().offlineReady
+        )
     }
 
     @MainActor
@@ -1094,24 +1374,7 @@ public final class RBTranslationSwiftSession: NSObject, @unchecked Sendable {
             }
         }
 
-        // Dynamically adjust adaptive cadence according to thermal pressure and screen stability.
-        Task { [weak self, worker] in
-            let streak = await worker.unchangedStreak()
-            await MainActor.run { [weak self] in
-                guard let self, !self.isInvalidated else { return }
-                let nextInterval = Self.adaptiveIntervalSeconds(
-                    thermalState: ProcessInfo.processInfo.thermalState,
-                    usesDirectMetal: self.receivedDirectMetalFrames,
-                    unchangedStreak: streak
-                )
-                self.gate.configure(
-                    enabled: self.settings.enabled,
-                    continuousMode: self.settings.continuousMode,
-                    paused: self.isPaused,
-                    minIntervalSeconds: nextInterval
-                )
-            }
-        }
+        // Adaptive cadence is continuously updated via `cadenceHintHandler` on both OCR and skipped passes.
     }
 
     @MainActor

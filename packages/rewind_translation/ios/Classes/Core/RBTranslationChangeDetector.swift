@@ -2,9 +2,10 @@ import CoreGraphics
 import CoreVideo
 import Foundation
 
-/// Lightweight visual change detector sampling a 16x16 luma signature grid across the captured frame
-/// (and specifically across active text regions of interest) to skip redundant Vision OCR passes
-/// whenever the on-screen dialogue/menu has not meaningfully changed.
+/// Lightweight visual change detector sampling a 32x32 luma signature grid across the captured frame
+/// (and specifically across individual active text regions of interest) to skip redundant Vision OCR passes
+/// whenever on-screen dialogue/menus have not meaningfully changed — even when background sky, clouds, or
+/// sprites animate continuously outside the text box.
 public struct RBTranslationChangeDetector: Sendable {
     public struct Signature: Sendable, Equatable {
         public let grid: [UInt8]
@@ -34,6 +35,13 @@ public struct RBTranslationChangeDetector: Sendable {
         public let isUniformDark: Bool
     }
 
+    public struct ROIChange: Sendable, Equatable {
+        public let meanDiff: Double
+        public let maxCellDiff: UInt8
+        public let changedCells: Int
+        public let sampleCount: Int
+    }
+
     public let gridWidth: Int
     public let gridHeight: Int
     /// Mean absolute luma difference (0...255) over the full frame required to mark as changed.
@@ -49,12 +57,12 @@ public struct RBTranslationChangeDetector: Sendable {
     private var lastSignature: Signature?
 
     public init(
-        gridWidth: Int = 16,
-        gridHeight: Int = 16,
+        gridWidth: Int = 32,
+        gridHeight: Int = 32,
         fullFrameThreshold: Double = 3.2,
         roiThreshold: Double = 2.4,
         localizedCellDeltaThreshold: UInt8 = 10,
-        minLocalizedChangedCells: Int = 4,
+        minLocalizedChangedCells: Int = 6,
         sceneCutThreshold: Double = 18.0
     ) {
         self.gridWidth = max(4, gridWidth)
@@ -127,6 +135,91 @@ public struct RBTranslationChangeDetector: Sendable {
             total += abs(Int(current.grid[index]) - Int(previous.grid[index]))
         }
         return Double(total) / Double(count)
+    }
+
+    /// Measures exact luma change strictly inside a single normalized ROI box (top-left coordinates).
+    /// Used to keep pixel-identical dialogue boxes locked even when clouds, water, or sprites move
+    /// elsewhere on screen, and to detect the exact instant dialogue text starts or stops scrolling.
+    public static func measureROIChange(
+        previous: Signature,
+        current: Signature,
+        normalizedBox: CGRect,
+        cellDeltaThreshold: UInt8 = 10
+    ) -> ROIChange {
+        guard previous.gridWidth == current.gridWidth,
+              previous.gridHeight == current.gridHeight,
+              previous.grid.count == current.grid.count,
+              !current.grid.isEmpty
+        else {
+            return ROIChange(meanDiff: 255.0, maxCellDiff: 255, changedCells: 1, sampleCount: 1)
+        }
+
+        let gw = current.gridWidth
+        let gh = current.gridHeight
+        let count = current.grid.count
+        let clamped = normalizedBox.intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+        guard !clamped.isNull, clamped.width > 0.001, clamped.height > 0.001 else {
+            return ROIChange(meanDiff: 0, maxCellDiff: 0, changedCells: 0, sampleCount: 0)
+        }
+
+        let minX = max(0, min(gw - 1, Int(floor(clamped.minX * CGFloat(gw)))))
+        let maxX = max(minX, min(gw - 1, Int(ceil(clamped.maxX * CGFloat(gw))) - 1))
+        let minY = max(0, min(gh - 1, Int(floor(clamped.minY * CGFloat(gh)))))
+        let maxY = max(minY, min(gh - 1, Int(ceil(clamped.maxY * CGFloat(gh))) - 1))
+
+        var totalDiff = 0
+        var maxDelta: UInt8 = 0
+        var changedCells = 0
+        var samples = 0
+        for gy in minY...maxY {
+            let rowStart = gy * gw
+            for gx in minX...maxX {
+                let idx = rowStart + gx
+                guard idx < count else { continue }
+                let delta = abs(Int(current.grid[idx]) - Int(previous.grid[idx]))
+                totalDiff += delta
+                if delta > Int(maxDelta) {
+                    maxDelta = UInt8(clamping: delta)
+                }
+                if delta >= Int(cellDeltaThreshold) {
+                    changedCells += 1
+                }
+                samples += 1
+            }
+        }
+
+        let mean = samples > 0 ? Double(totalDiff) / Double(samples) : 0.0
+        return ROIChange(
+            meanDiff: mean,
+            maxCellDiff: maxDelta,
+            changedCells: changedCells,
+            sampleCount: samples
+        )
+    }
+
+    /// Returns true when pixels strictly inside `normalizedBox` changed meaningfully between two signatures.
+    public static func hasROIChanged(
+        previous: Signature,
+        current: Signature,
+        normalizedBox: CGRect,
+        meanThreshold: Double = 2.6,
+        cellDeltaThreshold: UInt8 = 10,
+        minChangedCells: Int = 2
+    ) -> Bool {
+        let change = measureROIChange(
+            previous: previous,
+            current: current,
+            normalizedBox: normalizedBox,
+            cellDeltaThreshold: cellDeltaThreshold
+        )
+        guard change.sampleCount > 0 else { return false }
+        if change.meanDiff >= meanThreshold {
+            return true
+        }
+        if change.sampleCount <= 4 {
+            return change.maxCellDiff >= max(cellDeltaThreshold + 4, 14)
+        }
+        return change.changedCells >= max(1, minChangedCells)
     }
 
     public static func hasMeaningfulChange(

@@ -135,7 +135,7 @@ public struct RBTranslationVisionEngine: Sendable {
         request.revision = VNRecognizeTextRequestRevision3
         request.recognitionLevel = useFastRecognition ? .fast : .accurate
         request.usesLanguageCorrection = !useFastRecognition
-        request.minimumTextHeight = 0.008
+        request.minimumTextHeight = 0.015
 
         // Map top-left screen crop rect into Apple Vision's bottom-left regionOfInterest.
         let src = screen.sourceRect

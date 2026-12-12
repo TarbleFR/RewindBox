@@ -38,7 +38,8 @@ public struct RBTranslationStabilizer: Sendable {
 
     public mutating func update(
         with incoming: [RBTranslatedTextBlock],
-        clearImmediatelyOnEmpty: Bool = false
+        clearImmediatelyOnEmpty: Bool = false,
+        forceReplace: Bool = false
     ) -> [RBTranslatedTextBlock] {
         if incoming.isEmpty && clearImmediatelyOnEmpty {
             tracked.removeAll(keepingCapacity: false)
@@ -52,22 +53,46 @@ public struct RBTranslationStabilizer: Sendable {
             if let matchIdx = bestMatchIndex(for: candidate, excluding: usedTrackedIndices) {
                 usedTrackedIndices.insert(matchIdx)
                 let previous = tracked[matchIdx].block
-                let sameText = normalizedComparison(previous.sourceText) == normalizedComparison(candidate.sourceText)
-                let smoothedBox = sameText
+                let prevNorm = normalizedComparison(previous.sourceText)
+                let candNorm = normalizedComparison(candidate.sourceText)
+                let sameText = (prevNorm == candNorm)
+                let similarity = sameText ? 1.0 : Self.textSimilarity(prevNorm, candNorm)
+
+                // Anti-noise hysteresis: when OCR produces a slight noisy glitch of the same dialogue
+                // (e.g. "call" -> "ca 11", "This" -> "Rhis"), preserve the existing cleaner translation
+                // instead of flickering/degrading the box unless the new read is longer or higher confidence.
+                let keepPreviousText: Bool
+                if !forceReplace && !sameText && similarity >= 0.78 {
+                    let candidateMoreComplete = candNorm.count >= prevNorm.count + 4
+                    let candidateCleaner = candidate.confidence > previous.confidence + 0.08
+                    keepPreviousText = !candidateMoreComplete && !candidateCleaner
+                } else {
+                    keepPreviousText = false
+                }
+
+                let effectiveSource = keepPreviousText ? previous.sourceText : candidate.sourceText
+                let effectiveTranslated = keepPreviousText ? previous.translatedText : candidate.translatedText
+                let effectiveConfidence = keepPreviousText
+                    ? max(previous.confidence, candidate.confidence)
+                    : candidate.confidence
+                let effectiveLineCount = keepPreviousText ? previous.lineCount : candidate.lineCount
+                let effectiveFromCache = keepPreviousText ? previous.fromCache : candidate.fromCache
+                let smoothedBox = (sameText || keepPreviousText)
                     ? smoothRect(from: previous.overlayNormalizedBox, to: candidate.overlayNormalizedBox)
                     : candidate.overlayNormalizedBox
 
                 let merged = RBTranslatedTextBlock(
                     stableID: previous.stableID,
-                    sourceText: candidate.sourceText,
-                    translatedText: candidate.translatedText,
+                    sourceText: effectiveSource,
+                    translatedText: effectiveTranslated,
                     targetLanguage: candidate.targetLanguage,
                     isRightToLeft: candidate.isRightToLeft,
                     overlayNormalizedBox: smoothedBox,
                     screenIndex: candidate.screenIndex,
                     screenOutputRect: candidate.screenOutputRect,
-                    lineCount: candidate.lineCount,
-                    fromCache: candidate.fromCache
+                    lineCount: effectiveLineCount,
+                    fromCache: effectiveFromCache,
+                    confidence: effectiveConfidence
                 )
                 nextTracked.append(TrackedEntry(block: merged, missingPasses: 0))
             } else {
@@ -83,46 +108,86 @@ public struct RBTranslationStabilizer: Sendable {
                     screenIndex: candidate.screenIndex,
                     screenOutputRect: candidate.screenOutputRect,
                     lineCount: candidate.lineCount,
-                    fromCache: candidate.fromCache
+                    fromCache: candidate.fromCache,
+                    confidence: candidate.confidence
                 )
                 nextTracked.append(TrackedEntry(block: fresh, missingPasses: 0))
             }
         }
 
-        // Keep unmatched previous entries briefly during transient OCR hiccups unless occluded by a new block.
+        // Keep unmatched previous entries briefly during transient OCR hiccups ONLY when no incoming block
+        // overlaps or contains them (using both IoU and intersection-over-min-area so split/resized dialogue
+        // blocks never leave ghost boxes stacked underneath or on top).
         for (idx, entry) in tracked.enumerated() where !usedTrackedIndices.contains(idx) {
             let nextMissing = entry.missingPasses + 1
             guard nextMissing <= graceMissingPasses else { continue }
             let occluded = incoming.contains {
                 $0.screenIndex == entry.block.screenIndex
-                    && Self.iou($0.overlayNormalizedBox, entry.block.overlayNormalizedBox) >= 0.25
+                    && (Self.iou($0.overlayNormalizedBox, entry.block.overlayNormalizedBox) >= 0.15
+                        || Self.overlapRatio($0.overlayNormalizedBox, entry.block.overlayNormalizedBox) >= 0.22)
             }
             if !occluded {
                 nextTracked.append(TrackedEntry(block: entry.block, missingPasses: nextMissing))
             }
         }
 
-        tracked = nextTracked
+        // Hard non-overlap invariant: never emit two stacked/overlapping bubbles on the same screen.
+        tracked = deduplicateOverlappingEntries(nextTracked)
         return tracked.map(\.block)
+    }
+
+    private func deduplicateOverlappingEntries(_ entries: [TrackedEntry]) -> [TrackedEntry] {
+        guard entries.count > 1 else { return entries }
+        var kept: [TrackedEntry] = []
+        // Prioritize active (missingPasses == 0), then larger text coverage / confidence.
+        let ordered = entries.sorted { a, b in
+            if a.missingPasses != b.missingPasses {
+                return a.missingPasses < b.missingPasses
+            }
+            let areaA = a.block.overlayNormalizedBox.width * a.block.overlayNormalizedBox.height
+            let areaB = b.block.overlayNormalizedBox.width * b.block.overlayNormalizedBox.height
+            if abs(areaA - areaB) > 0.002 {
+                return areaA > areaB
+            }
+            return a.block.confidence > b.block.confidence
+        }
+        for entry in ordered {
+            let overlapsKept = kept.contains { existing in
+                existing.block.screenIndex == entry.block.screenIndex
+                    && Self.overlapRatio(existing.block.overlayNormalizedBox, entry.block.overlayNormalizedBox) >= 0.25
+            }
+            if !overlapsKept {
+                kept.append(entry)
+            }
+        }
+        return kept
     }
 
     private func bestMatchIndex(for candidate: RBTranslatedTextBlock, excluding used: Set<Int>) -> Int? {
         var bestIndex: Int?
         var bestScore: Double = 0.0
+        let candNorm = normalizedComparison(candidate.sourceText)
 
         for (idx, entry) in tracked.enumerated() where !used.contains(idx) {
             guard entry.block.screenIndex == candidate.screenIndex else { continue }
-            let overlap = Double(Self.iou(entry.block.overlayNormalizedBox, candidate.overlayNormalizedBox))
-            let sameText = normalizedComparison(entry.block.sourceText) == normalizedComparison(candidate.sourceText)
+            let iouScore = Double(Self.iou(entry.block.overlayNormalizedBox, candidate.overlayNormalizedBox))
+            let containment = Double(Self.overlapRatio(entry.block.overlayNormalizedBox, candidate.overlayNormalizedBox))
+            let prevNorm = normalizedComparison(entry.block.sourceText)
+            let sameText = (prevNorm == candNorm)
+            let sim = sameText ? 1.0 : Self.textSimilarity(prevNorm, candNorm)
             let centerDist = hypot(
                 entry.block.overlayNormalizedBox.midX - candidate.overlayNormalizedBox.midX,
                 entry.block.overlayNormalizedBox.midY - candidate.overlayNormalizedBox.midY
             )
 
-            guard overlap >= Double(minIoUToMatch) || (sameText && centerDist <= 0.08) else {
+            let matches = iouScore >= Double(minIoUToMatch)
+                || containment >= 0.48
+                || (sameText && centerDist <= 0.08)
+                || (containment >= 0.25 && sim >= 0.55)
+            guard matches else {
                 continue
             }
-            let score = overlap + (sameText ? 0.5 : 0.0)
+            let score = iouScore + containment * 0.45 + sim * 0.40 + (sameText ? 0.50 : 0.0)
             if score > bestScore {
                 bestScore = score
                 bestIndex = idx
@@ -152,6 +217,47 @@ public struct RBTranslationStabilizer: Sendable {
 
     private func normalizedComparison(_ text: String) -> String {
         RBTranslationCache.normalizeTextForKey(text).lowercased()
+    }
+
+    /// Character-bigram Sørensen–Dice similarity in `[0, 1]`, script-agnostic (Latin, CJK, Cyrillic, Arabic).
+    public static func textSimilarity(_ a: String, _ b: String) -> Double {
+        let sa = RBTranslationCache.normalizeTextForKey(a).lowercased()
+        let sb = RBTranslationCache.normalizeTextForKey(b).lowercased()
+        if sa == sb { return 1.0 }
+        let charsA = Array(sa)
+        let charsB = Array(sb)
+        if charsA.isEmpty || charsB.isEmpty { return 0.0 }
+        if charsA.count < 2 || charsB.count < 2 {
+            return sa == sb ? 1.0 : 0.0
+        }
+        var countsA: [String: Int] = [:]
+        countsA.reserveCapacity(charsA.count - 1)
+        for i in 0..<(charsA.count - 1) {
+            let key = String([charsA[i], charsA[i + 1]])
+            countsA[key, default: 0] += 1
+        }
+        var intersection = 0
+        for i in 0..<(charsB.count - 1) {
+            let key = String([charsB[i], charsB[i + 1]])
+            if let remaining = countsA[key], remaining > 0 {
+                intersection += 1
+                countsA[key] = remaining - 1
+            }
+        }
+        let total = (charsA.count - 1) + (charsB.count - 1)
+        return total > 0 ? (2.0 * Double(intersection)) / Double(total) : 0.0
+    }
+
+    /// Intersection divided by the smaller box area (`[0, 1]`), catching containment and partial overlap
+    /// even when a 1-line block sits inside a 4-line dialogue box (where standard IoU would be < 0.25).
+    public static func overlapRatio(_ a: CGRect, _ b: CGRect) -> CGFloat {
+        let intersection = a.intersection(b)
+        guard !intersection.isNull, intersection.width > 0, intersection.height > 0 else {
+            return 0
+        }
+        let minArea = min(a.width * a.height, b.width * b.height)
+        guard minArea > 0 else { return 0 }
+        return (intersection.width * intersection.height) / minArea
     }
 
     public static func iou(_ a: CGRect, _ b: CGRect) -> CGFloat {

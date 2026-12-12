@@ -267,6 +267,7 @@ public struct RBTranslatedTextBlock: Sendable, Equatable {
     public let screenOutputRect: CGRect
     public let lineCount: Int
     public let fromCache: Bool
+    public let confidence: Float
 
     public init(
         stableID: String,
@@ -278,7 +279,8 @@ public struct RBTranslatedTextBlock: Sendable, Equatable {
         screenIndex: Int,
         screenOutputRect: CGRect,
         lineCount: Int,
-        fromCache: Bool
+        fromCache: Bool,
+        confidence: Float = 1.0
     ) {
         self.stableID = stableID
         self.sourceText = sourceText
@@ -290,6 +292,7 @@ public struct RBTranslatedTextBlock: Sendable, Equatable {
         self.screenOutputRect = screenOutputRect
         self.lineCount = lineCount
         self.fromCache = fromCache
+        self.confidence = confidence
     }
 }
 
