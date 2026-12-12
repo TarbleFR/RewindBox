@@ -4,6 +4,31 @@ import Foundation
 import Metal
 import UIKit
 
+/// Retains ownership of a pooled IOSurface `CVPixelBuffer` while Vision OCR reads it,
+/// releasing the slot back to `RBTranslationMetalCapture` automatically on deinit so the GPU
+/// never overwrites pixels currently being decoded on a background thread.
+internal final class RBTranslationBufferLease: @unchecked Sendable {
+    private let lock = NSLock()
+    private var releaseAction: (@Sendable () -> Void)?
+
+    init(_ releaseAction: @escaping @Sendable () -> Void) {
+        self.releaseAction = releaseAction
+    }
+
+    func releaseNow() {
+        let action: (@Sendable () -> Void)? = lock.withLock {
+            let fn = releaseAction
+            releaseAction = nil
+            return fn
+        }
+        action?()
+    }
+
+    deinit {
+        releaseNow()
+    }
+}
+
 /// Wrapper allowing a retained `CVPixelBuffer` or `CGImage` frame to cross concurrency boundaries safely.
 /// The underlying pixel buffer is immutable while owned by the OCR pipeline.
 public struct RBTranslationCapturedFrame: @unchecked Sendable {
@@ -17,6 +42,7 @@ public struct RBTranslationCapturedFrame: @unchecked Sendable {
     public let verticallyFlipped: Bool
     public let capturedAtUptime: TimeInterval
     public let forceRefresh: Bool
+    private let bufferLease: RBTranslationBufferLease?
 
     public init(
         pixelBuffer: CVPixelBuffer,
@@ -30,6 +56,23 @@ public struct RBTranslationCapturedFrame: @unchecked Sendable {
         self.verticallyFlipped = verticallyFlipped
         self.capturedAtUptime = capturedAtUptime
         self.forceRefresh = forceRefresh
+        self.bufferLease = nil
+    }
+
+    internal init(
+        pixelBuffer: CVPixelBuffer,
+        screens: [RBTranslationScreenRegion],
+        verticallyFlipped: Bool,
+        capturedAtUptime: TimeInterval,
+        forceRefresh: Bool,
+        bufferLease: RBTranslationBufferLease?
+    ) {
+        self.payload = .pixelBuffer(pixelBuffer)
+        self.screens = screens.isEmpty ? [.fullScreen] : screens
+        self.verticallyFlipped = verticallyFlipped
+        self.capturedAtUptime = capturedAtUptime
+        self.forceRefresh = forceRefresh
+        self.bufferLease = bufferLease
     }
 
     public init(
@@ -44,6 +87,7 @@ public struct RBTranslationCapturedFrame: @unchecked Sendable {
         self.verticallyFlipped = verticallyFlipped
         self.capturedAtUptime = capturedAtUptime
         self.forceRefresh = forceRefresh
+        self.bufferLease = nil
     }
 }
 
@@ -112,18 +156,35 @@ public final class RBTranslationMetalCapture: @unchecked Sendable {
     }
     """
 
+    private final class PoolSlot {
+        let id: Int
+        let buffer: CVPixelBuffer
+        let metalTexture: CVMetalTexture
+        let width: Int
+        let height: Int
+        var inUse: Bool = false
+        var retired: Bool = false
+
+        init(id: Int, buffer: CVPixelBuffer, metalTexture: CVMetalTexture, width: Int, height: Int) {
+            self.id = id
+            self.buffer = buffer
+            self.metalTexture = metalTexture
+            self.width = width
+            self.height = height
+        }
+    }
+
     private let lock = NSLock()
     private let minDimension: Int
     private let maxDimension: Int
+    private let maxPoolSlots: Int = 3
     private var device: (any MTLDevice)?
     private var commandQueue: (any MTLCommandQueue)?
     private var pipelineState: (any MTLRenderPipelineState)?
     private var linearSampler: (any MTLSamplerState)?
     private var textureCache: CVMetalTextureCache?
-    private var reusableBuffer: CVPixelBuffer?
-    private var reusableMetalTexture: CVMetalTexture?
-    private var reusableWidth: Int = 0
-    private var reusableHeight: Int = 0
+    private var poolSlots: [PoolSlot] = []
+    private var nextSlotID: Int = 1
     private var gpuBlitInFlight: Bool = false
 
     public init(minDimension: Int = 768, maxDimension: Int = 1024) {
@@ -205,24 +266,41 @@ public final class RBTranslationMetalCapture: @unchecked Sendable {
         return (unionRect, remapped)
     }
 
-    /// Releases command queue, render pipeline, Metal texture cache, and IOSurface pixel buffer immediately.
+    /// Releases command queue, render pipeline, Metal texture cache, and idle IOSurface buffers immediately.
     public func releaseResources() {
         lock.withLock {
             commandQueue = nil
             pipelineState = nil
             linearSampler = nil
-            reusableMetalTexture = nil
-            reusableBuffer = nil
+            for slot in poolSlots {
+                slot.retired = true
+            }
+            poolSlots.removeAll { !$0.inUse }
             textureCache = nil
             device = nil
-            reusableWidth = 0
-            reusableHeight = 0
             gpuBlitInFlight = false
         }
     }
 
-    /// Schedules an asynchronous GPU format-convert/crop/scale of `texture` into the unified-memory
-    /// IOSurface BGRA8 `CVPixelBuffer` (always upright, always opaque `alpha = 1`).
+    /// Number of currently leased IOSurface pool slots (for deterministic concurrency tests).
+    internal var activeLeaseCountForTesting: Int {
+        lock.withLock {
+            poolSlots.filter(\.inUse).count
+        }
+    }
+
+    private func releaseSlot(id slotID: Int) {
+        lock.withLock {
+            guard let idx = poolSlots.firstIndex(where: { $0.id == slotID }) else { return }
+            poolSlots[idx].inUse = false
+            if poolSlots[idx].retired {
+                poolSlots.remove(at: idx)
+            }
+        }
+    }
+
+    /// Schedules an asynchronous GPU format-convert/crop/scale of `texture` into a leased unified-memory
+    /// IOSurface BGRA8 `CVPixelBuffer` (always upright, always opaque `alpha = 1`, zero GPU-vs-Vision race).
     public func captureAsync(
         texture: any MTLTexture,
         screens: [RBTranslationScreenRegion],
@@ -252,7 +330,8 @@ public final class RBTranslationMetalCapture: @unchecked Sendable {
             pipeline: any MTLRenderPipelineState,
             sampler: any MTLSamplerState,
             dstTexture: any MTLTexture,
-            buffer: CVPixelBuffer
+            buffer: CVPixelBuffer,
+            slotID: Int
         )? = lock.withLock {
             guard !gpuBlitInFlight else { return nil }
             let texDevice = texture.device
@@ -262,10 +341,10 @@ public final class RBTranslationMetalCapture: @unchecked Sendable {
                 commandQueue = texDevice.makeCommandQueue()
                 pipelineState = Self.makePipelineState(device: texDevice)
                 linearSampler = Self.makeLinearSampler(device: texDevice)
-                reusableMetalTexture = nil
-                reusableBuffer = nil
-                reusableWidth = 0
-                reusableHeight = 0
+                for slot in poolSlots {
+                    slot.retired = true
+                }
+                poolSlots.removeAll { !$0.inUse }
                 var cache: CVMetalTextureCache?
                 CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, texDevice, nil, &cache)
                 textureCache = cache
@@ -279,9 +358,21 @@ public final class RBTranslationMetalCapture: @unchecked Sendable {
                 return nil
             }
 
-            if reusableBuffer == nil || reusableMetalTexture == nil || reusableWidth != dstW || reusableHeight != dstH {
-                reusableMetalTexture = nil
-                reusableBuffer = nil
+            // Retire stale-dimension slots cleanly without touching any slot still read by Vision.
+            for slot in poolSlots where slot.width != dstW || slot.height != dstH {
+                slot.retired = true
+            }
+            poolSlots.removeAll { $0.retired && !$0.inUse }
+
+            var chosenSlot = poolSlots.first {
+                !$0.inUse && !$0.retired && $0.width == dstW && $0.height == dstH
+            }
+            if chosenSlot == nil {
+                let matchingSlots = poolSlots.filter { !$0.retired && $0.width == dstW && $0.height == dstH }
+                guard matchingSlots.count < maxPoolSlots else {
+                    // All pool buffers are actively held by Vision OCR — skip this frame rather than tearing pixels.
+                    return nil
+                }
                 guard let newBuffer = Self.makeIOSurfacePixelBuffer(width: dstW, height: dstH) else {
                     return nil
                 }
@@ -304,25 +395,37 @@ public final class RBTranslationMetalCapture: @unchecked Sendable {
                 guard status == kCVReturnSuccess, let cvMetalTex else {
                     return nil
                 }
-                reusableBuffer = newBuffer
-                reusableMetalTexture = cvMetalTex
-                reusableWidth = dstW
-                reusableHeight = dstH
+                let slot = PoolSlot(
+                    id: nextSlotID,
+                    buffer: newBuffer,
+                    metalTexture: cvMetalTex,
+                    width: dstW,
+                    height: dstH
+                )
+                nextSlotID &+= 1
+                poolSlots.append(slot)
+                chosenSlot = slot
             }
 
-            guard let buffer = reusableBuffer,
-                  let cvMetalTex = reusableMetalTexture,
-                  let dstTexture = CVMetalTextureGetTexture(cvMetalTex)
+            guard let slot = chosenSlot,
+                  let dstTexture = CVMetalTextureGetTexture(slot.metalTexture)
             else {
                 return nil
             }
+            slot.inUse = true
             gpuBlitInFlight = true
-            return (queue, pipeline, sampler, dstTexture, buffer)
+            return (queue, pipeline, sampler, dstTexture, slot.buffer, slot.id)
         }
 
         guard let prepared else { return }
+        let slotID = prepared.slotID
+        let lease = RBTranslationBufferLease { [weak self] in
+            self?.releaseSlot(id: slotID)
+        }
+
         guard let commandBuffer = prepared.queue.makeCommandBuffer() else {
             lock.withLock { gpuBlitInFlight = false }
+            lease.releaseNow()
             return
         }
 
@@ -333,6 +436,7 @@ public final class RBTranslationMetalCapture: @unchecked Sendable {
 
         guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: passDescriptor) else {
             lock.withLock { gpuBlitInFlight = false }
+            lease.releaseNow()
             return
         }
 
@@ -368,7 +472,8 @@ public final class RBTranslationMetalCapture: @unchecked Sendable {
             screens: remappedScreens,
             verticallyFlipped: false,
             capturedAtUptime: capturedAt,
-            forceRefresh: forceRefresh
+            forceRefresh: forceRefresh,
+            bufferLease: lease
         )
 
         commandBuffer.addCompletedHandler { [weak self] cb in

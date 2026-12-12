@@ -61,8 +61,12 @@ public final class RBTranslationOverlayView: UIView {
     }
 
     public func update(blocks: [RBTranslatedTextBlock], settings: RBTranslationSettings) {
+        let targetBlocks = settings.enabled ? blocks : []
+        if self.settings == settings && self.blocks == targetBlocks {
+            return
+        }
         self.settings = settings
-        self.blocks = settings.enabled ? blocks : []
+        self.blocks = targetBlocks
         renderBlocks(animated: !UIAccessibility.isReduceMotionEnabled)
     }
 
@@ -208,9 +212,14 @@ public final class RBTranslationOverlayView: UIView {
             subtitleContainer.alpha = 0
 
             let incomingIDs = Set(blocks.map(\.stableID))
+            let incomingFrames = blocks.map { Self.computeOverlayFrame(for: $0, in: bounds) }
             for (id, existing) in bubbleViewsByID where !incomingIDs.contains(id) {
                 bubbleViewsByID.removeValue(forKey: id)
-                if animated {
+                // Never cross-fade a departing bubble on top of an incoming bubble in the same area.
+                let overlapsIncoming = incomingFrames.contains { frame in
+                    RBTranslationStabilizer.overlapRatio(existing.frame, frame) >= 0.15
+                }
+                if animated && !overlapsIncoming {
                     UIView.animate(withDuration: 0.14, animations: {
                         existing.alpha = 0
                     }, completion: { _ in
@@ -221,7 +230,7 @@ public final class RBTranslationOverlayView: UIView {
                 }
             }
 
-            for block in blocks {
+            for (index, block) in blocks.enumerated() {
                 let bubble: RBTranslationBubbleView
                 let isNew: Bool
                 if let existing = bubbleViewsByID[block.stableID] {
@@ -235,7 +244,7 @@ public final class RBTranslationOverlayView: UIView {
                     isNew = true
                 }
 
-                let frame = Self.computeOverlayFrame(for: block, in: bounds)
+                let frame = incomingFrames[index]
                 bubble.frame = frame
                 bubble.configure(
                     text: block.translatedText,
@@ -329,18 +338,23 @@ public final class RBTranslationOverlayView: UIView {
     }
 
     private func hideAll(animated: Bool) {
+        // Snapshot and detach tracked references immediately so a new `update(blocks:)` arriving
+        // mid-fade can NEVER have its fresh bubbles wiped out by the stale fade-out completion.
+        let departing = Array(bubbleViewsByID.values)
+        bubbleViewsByID.removeAll()
         let work = {
-            for (_, view) in self.bubbleViewsByID {
+            for view in departing {
                 view.alpha = 0
             }
             self.subtitleContainer.alpha = 0
         }
         let cleanup = {
-            for (_, view) in self.bubbleViewsByID {
+            for view in departing {
                 view.removeFromSuperview()
             }
-            self.bubbleViewsByID.removeAll()
-            self.subtitleContainer.isHidden = true
+            if self.blocks.isEmpty {
+                self.subtitleContainer.isHidden = true
+            }
         }
         if animated {
             UIView.animate(withDuration: 0.14, animations: work) { _ in cleanup() }
@@ -357,9 +371,11 @@ private final class RBTranslationBubbleView: UIView {
     private let label = UILabel()
     private var currentText: String = ""
     private var currentIsRTL: Bool = false
+    private var currentBackdropOpacity: Double = -1.0
     private var currentTextScale: Double = 1.0
     private var currentLineCountHint: Int = 1
     private var currentIsSubtitleBar: Bool = false
+    private var lastFittedBoundsSize: CGSize = .zero
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -394,10 +410,23 @@ private final class RBTranslationBubbleView: UIView {
         lineCountHint: Int,
         isSubtitleBar: Bool
     ) {
+        let clampedHint = max(1, lineCountHint)
+        if currentText == text,
+           currentIsRTL == isRightToLeft,
+           abs(currentBackdropOpacity - backdropOpacity) < 0.001,
+           abs(currentTextScale - textScale) < 0.001,
+           currentLineCountHint == clampedHint,
+           currentIsSubtitleBar == isSubtitleBar,
+           lastFittedBoundsSize == bounds.size
+        {
+            return
+        }
+
         currentText = text
         currentIsRTL = isRightToLeft
+        currentBackdropOpacity = backdropOpacity
         currentTextScale = textScale
-        currentLineCountHint = max(1, lineCountHint)
+        currentLineCountHint = clampedHint
         currentIsSubtitleBar = isSubtitleBar
 
         let alpha = CGFloat(min(max(backdropOpacity, 0.25), 1.0))
@@ -470,6 +499,7 @@ private final class RBTranslationBubbleView: UIView {
                 .paragraphStyle: paragraph,
             ]
         )
+        lastFittedBoundsSize = bounds.size
         setNeedsLayout()
     }
 

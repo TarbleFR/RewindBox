@@ -748,4 +748,365 @@ final class RewindTranslationTests: XCTestCase {
         XCTAssertTrue(session.wantsFrameNow(), "Session must be unpaused and armed for immediate capture")
         session.invalidate()
     }
+
+    func testVirtualKeyboardAndNameEntrySlotAreNotTranslated() {
+        // Real ActRaiser SNES OCR patterns + QWERTY/AZERTY + Japanese Hiragana/Katakana grids must be rejected.
+        XCTAssertTrue(RBTranslationTextGrouper.isVirtualKeyboardText("A B C D E F G H I J K L M"))
+        XCTAssertTrue(RBTranslationTextGrouper.isVirtualKeyboardText("N O P Q R S T U V W X Y Z"))
+        XCTAssertTrue(RBTranslationTextGrouper.isVirtualKeyboardText("a b c d e f g h i j k l m"))
+        XCTAssertTrue(RBTranslationTextGrouper.isVirtualKeyboardText("n o p q r s t u v w x y z"))
+        XCTAssertTrue(RBTranslationTextGrouper.isVirtualKeyboardText("0 1 2 3 4 5 6 7 8 9 . BS ED"))
+        XCTAssertTrue(RBTranslationTextGrouper.isVirtualKeyboardText("0 / 23456789. B Eo"))
+        XCTAssertTrue(RBTranslationTextGrouper.isVirtualKeyboardText("•ABCDEF GH IJKL NOPQRSTUVWXY abcdefghijkl m r Stuv•xyZ 4 5 6 7 8 9. B ; Ep"))
+        XCTAssertTrue(RBTranslationTextGrouper.isVirtualKeyboardText("ABCDEFGHIJKL PAS DE PORS TUVWXY abcdefg hijkl m nop"))
+        XCTAssertTrue(RBTranslationTextGrouper.isVirtualKeyboardText("Q W E R T Y U I O P"))
+        XCTAssertTrue(RBTranslationTextGrouper.isVirtualKeyboardText("A Z E R T Y U I O P"))
+        XCTAssertTrue(RBTranslationTextGrouper.isVirtualKeyboardText("あ い う え お か き く け こ"))
+        XCTAssertTrue(RBTranslationTextGrouper.isVirtualKeyboardText("ア イ ウ エ オ カ キ ク ケ コ"))
+
+        // Real game dialogue and menus must NEVER be mistaken for a virtual keyboard.
+        XCTAssertFalse(RBTranslationTextGrouper.isVirtualKeyboardText("Please enter Master's name."))
+        XCTAssertFalse(RBTranslationTextGrouper.isVirtualKeyboardText("Press B Button to enter any letter you select."))
+        XCTAssertFalse(RBTranslationTextGrouper.isVirtualKeyboardText("I am the Angel sent to help you recover your lost strength."))
+        XCTAssertFalse(RBTranslationTextGrouper.isVirtualKeyboardText("ありがとうございました"))
+        XCTAssertFalse(RBTranslationTextGrouper.isVirtualKeyboardText("Attack"))
+        XCTAssertFalse(RBTranslationTextGrouper.isVirtualKeyboardText("Almost"))
+        XCTAssertFalse(RBTranslationTextGrouper.isVirtualKeyboardText("1. New Game"))
+
+        // Full character-naming screen: keep the prompt, drop BOTH the keyboard grid and the typed player name ("CorE").
+        let full = CGRect(x: 0, y: 0, width: 1, height: 1)
+        let namingScreenLines: [RBRecognizedLine] = [
+            RBRecognizedLine(
+                text: "Please enter Master's name.",
+                confidence: 0.92,
+                screenNormalizedBox: CGRect(x: 0.14, y: 0.18, width: 0.70, height: 0.06),
+                screenIndex: 0,
+                screenOutputRect: full
+            ),
+            RBRecognizedLine(
+                text: "CorE",
+                confidence: 0.85,
+                screenNormalizedBox: CGRect(x: 0.40, y: 0.30, width: 0.16, height: 0.05),
+                screenIndex: 0,
+                screenOutputRect: full
+            ),
+            RBRecognizedLine(
+                text: "A B C D E F G H I J K L M",
+                confidence: 0.90,
+                screenNormalizedBox: CGRect(x: 0.16, y: 0.48, width: 0.68, height: 0.05),
+                screenIndex: 0,
+                screenOutputRect: full
+            ),
+            RBRecognizedLine(
+                text: "N O P Q R S T U V W X Y Z",
+                confidence: 0.90,
+                screenNormalizedBox: CGRect(x: 0.16, y: 0.56, width: 0.68, height: 0.05),
+                screenIndex: 0,
+                screenOutputRect: full
+            ),
+            RBRecognizedLine(
+                text: "0 1 2 3 4 5 6 7 8 9 . BS ED",
+                confidence: 0.88,
+                screenNormalizedBox: CGRect(x: 0.16, y: 0.80, width: 0.68, height: 0.05),
+                screenIndex: 0,
+                screenOutputRect: full
+            ),
+        ]
+        let grouped = RBTranslationTextGrouper.group(lines: namingScreenLines)
+        XCTAssertEqual(grouped.count, 1)
+        XCTAssertEqual(grouped.first?.text, "Please enter Master's name.")
+    }
+
+    func testGrouperPreventsLineInterleavingAndSuppressesCornerHUDAndSpriteNoise() {
+        let full = CGRect(x: 0, y: 0, width: 1, height: 1)
+
+        // Mixed-height uppercase/lowercase dialogue lines (as observed in ActRaiser) must merge in
+        // strict reading order into ONE single non-overlapping block (never L1+L3 interleaved with L2+L4).
+        let mixedCaseLines: [RBRecognizedLine] = [
+            RBRecognizedLine(
+                text: "Press Y Button",
+                confidence: 0.88,
+                screenNormalizedBox: CGRect(x: 0.18, y: 0.68, width: 0.45, height: 0.055),
+                screenIndex: 0,
+                screenOutputRect: full
+            ),
+            RBRecognizedLine(
+                text: "to cancel any letter",
+                confidence: 0.86,
+                screenNormalizedBox: CGRect(x: 0.18, y: 0.74, width: 0.55, height: 0.028),
+                screenIndex: 0,
+                screenOutputRect: full
+            ),
+            RBRecognizedLine(
+                text: "entry. Press START Button",
+                confidence: 0.88,
+                screenNormalizedBox: CGRect(x: 0.18, y: 0.79, width: 0.62, height: 0.055),
+                screenIndex: 0,
+                screenOutputRect: full
+            ),
+            RBRecognizedLine(
+                text: "once you have created your name.",
+                confidence: 0.85,
+                screenNormalizedBox: CGRect(x: 0.18, y: 0.85, width: 0.66, height: 0.028),
+                screenIndex: 0,
+                screenOutputRect: full
+            ),
+            // Noisy top-left HUD bar (gem icon + town + health pips) must be suppressed.
+            RBRecognizedLine(
+                text: "[SIMOFILLMORE ANGE TITI",
+                confidence: 0.52,
+                screenNormalizedBox: CGRect(x: 0.04, y: 0.02, width: 0.34, height: 0.06),
+                screenIndex: 0,
+                screenOutputRect: full
+            ),
+            RBRecognizedLine(
+                text: "CSIMJFILLMORE ANGEL III",
+                confidence: 0.70,
+                screenNormalizedBox: CGRect(x: 0.04, y: 0.02, width: 0.36, height: 0.06),
+                screenIndex: 0,
+                screenOutputRect: full
+            ),
+            // Low-confidence sprite hallucination in the middle of the clouds must be suppressed.
+            RBRecognizedLine(
+                text: "Demi-cadrati",
+                confidence: 0.39,
+                screenNormalizedBox: CGRect(x: 0.47, y: 0.45, width: 0.08, height: 0.04),
+                screenIndex: 0,
+                screenOutputRect: full
+            ),
+        ]
+
+        let blocks = RBTranslationTextGrouper.group(lines: mixedCaseLines)
+        XCTAssertEqual(blocks.count, 1, "Expected 1 unified dialogue block without HUD/sprite noise, got: \(blocks.map(\.text))")
+        XCTAssertEqual(
+            blocks[0].text,
+            "Press Y Button to cancel any letter entry. Press START Button once you have created your name."
+        )
+
+        // OCR gibberish vs legitimate game codes.
+        XCTAssertTrue(RBTranslationTextGrouper.isLikelyOCRGibberish("ANGEL ||||||||"))
+        XCTAssertTrue(RBTranslationTextGrouper.isLikelyOCRGibberish("[SIMOFILLMORE"))
+        XCTAssertTrue(RBTranslationTextGrouper.isLikelyOCRGibberish("Fer:ro\" wil1"))
+        XCTAssertTrue(RBTranslationTextGrouper.isLikelyOCRGibberish("L'oe00le"))
+        XCTAssertFalse(RBTranslationTextGrouper.isLikelyOCRGibberish("TIP:Hold B to run"))
+        XCTAssertFalse(RBTranslationTextGrouper.isLikelyOCRGibberish("Play PS2 and 3DS games"))
+    }
+
+    func testStabilizerPreventsStackedGhostBoxesAndResistsSingleCharOCRFlicker() {
+        var stabilizer = RBTranslationStabilizer(graceMissingPasses: 1)
+        let full = CGRect(x: 0, y: 0, width: 1, height: 1)
+
+        // Pass 1: clean 4-line dialogue block.
+        let cleanDialogue = RBTranslatedTextBlock(
+            stableID: "b0",
+            sourceText: "This all came about because of a demon they call Tanzra, the one who sealed your power.",
+            translatedText: "Tout cela est arrivé à cause d'un démon qu'ils appellent Tanzra, celui qui a scellé votre pouvoir.",
+            targetLanguage: "fr",
+            isRightToLeft: false,
+            overlayNormalizedBox: CGRect(x: 0.16, y: 0.68, width: 0.68, height: 0.24),
+            screenIndex: 0,
+            screenOutputRect: full,
+            lineCount: 4,
+            fromCache: false,
+            confidence: 0.88
+        )
+        let p1 = stabilizer.update(with: [cleanDialogue])
+        XCTAssertEqual(p1.count, 1)
+        let stableID = p1[0].stableID
+
+        // Pass 2: noisy OCR pass on the same box ("ca 11" instead of "call") must NOT degrade/flicker the clean translation!
+        let noisyGlitch = RBTranslatedTextBlock(
+            stableID: "b0",
+            sourceText: "This all came about because of a demon they ca 11 Tanzra, the one who sealed your power.",
+            translatedText: "Tout cela est arrivé à cause d'un démon qu'ils ca 11 Tanzra, celui qui a scellé votre pouvoir.",
+            targetLanguage: "fr",
+            isRightToLeft: false,
+            overlayNormalizedBox: CGRect(x: 0.165, y: 0.682, width: 0.675, height: 0.238),
+            screenIndex: 0,
+            screenOutputRect: full,
+            lineCount: 4,
+            fromCache: false,
+            confidence: 0.72
+        )
+        let p2 = stabilizer.update(with: [noisyGlitch])
+        XCTAssertEqual(p2.count, 1)
+        XCTAssertEqual(p2[0].stableID, stableID)
+        XCTAssertEqual(p2[0].translatedText, cleanDialogue.translatedText)
+
+        // Pass 3: dialogue splits into two smaller sub-blocks inside the old box — old 4-line ghost MUST NOT stack!
+        let topHalf = RBTranslatedTextBlock(
+            stableID: "s0",
+            sourceText: "New dialogue top line",
+            translatedText: "Nouveau dialogue haut",
+            targetLanguage: "fr",
+            isRightToLeft: false,
+            overlayNormalizedBox: CGRect(x: 0.16, y: 0.68, width: 0.68, height: 0.08),
+            screenIndex: 0,
+            screenOutputRect: full,
+            lineCount: 1,
+            fromCache: false,
+            confidence: 0.90
+        )
+        let bottomHalf = RBTranslatedTextBlock(
+            stableID: "s1",
+            sourceText: "New dialogue bottom line",
+            translatedText: "Nouveau dialogue bas",
+            targetLanguage: "fr",
+            isRightToLeft: false,
+            overlayNormalizedBox: CGRect(x: 0.16, y: 0.80, width: 0.68, height: 0.08),
+            screenIndex: 0,
+            screenOutputRect: full,
+            lineCount: 1,
+            fromCache: false,
+            confidence: 0.90
+        )
+        let p3 = stabilizer.update(with: [topHalf, bottomHalf])
+        XCTAssertEqual(p3.count, 2)
+        // Verify strict non-overlap invariant across all emitted blocks.
+        XCTAssertLessThan(
+            RBTranslationStabilizer.overlapRatio(p3[0].overlayNormalizedBox, p3[1].overlayNormalizedBox),
+            0.25
+        )
+    }
+
+    func testPipelineLocksStaticDialogueOverMovingBackgroundAndSettlesScrollingText() async {
+        // Render a game screen with an animated top sky (changing clouds) and a STATIC bottom dialogue box.
+        func renderScene(skyOffset: CGFloat, dialogueLines: [String]) -> CGImage {
+            let size = CGSize(width: 640, height: 360)
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1.0
+            format.opaque = true
+            return UIGraphicsImageRenderer(size: size, format: format).image { ctx in
+                // Animated sky in upper 55% of frame.
+                UIColor(red: 0.2, green: 0.4, blue: 0.9, alpha: 1.0).setFill()
+                ctx.fill(CGRect(x: 0, y: 0, width: size.width, height: 200))
+                UIColor.white.setFill()
+                for i in 0..<4 {
+                    let x = (CGFloat(i) * 180.0 + skyOffset).truncatingRemainder(dividingBy: size.width)
+                    ctx.fill(CGRect(x: x, y: 40 + CGFloat(i % 2) * 55, width: 95, height: 42))
+                }
+                // Static black dialogue box in bottom 38% of frame.
+                UIColor.black.setFill()
+                ctx.fill(CGRect(x: 36, y: 225, width: 568, height: 120))
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: UIFont.systemFont(ofSize: 28, weight: .bold),
+                    .foregroundColor: UIColor.white,
+                ]
+                var y: CGFloat = 242
+                for line in dialogueLines {
+                    (line as NSString).draw(at: CGPoint(x: 56, y: y), withAttributes: attrs)
+                    y += 38
+                }
+            }.cgImage!
+        }
+
+        let mockTranslator = MockGameTranslator(prefix: "[FR] ")
+        let cache = RBTranslationCache(useDiskPersistence: false)
+        let metrics = RBTranslationMetricsJournal(engineId: "libretro", logURL: makeTempURL("lock.log"))
+        var settings = RBTranslationSettings.defaultSettings
+        settings.enabled = true
+        settings.sourceLanguage = "en"
+        settings.targetLanguage = "fr"
+
+        let worker = RBTranslationPipelineWorker(
+            settings: settings,
+            translator: mockTranslator,
+            cache: cache,
+            metrics: metrics,
+            outsideRescanIntervalSeconds: 2.0,
+            maxMotionWaitSeconds: 0.85
+        )
+
+        // Frame 1 (t=10.0): initial dialogue recognized, translated, and ROI-locked.
+        let img1 = renderScene(skyOffset: 0, dialogueLines: ["HERO AWAKENS NOW", "SAVE THE KINGDOM"])
+        let res1 = await worker.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: img1, screens: [.fullScreen], capturedAtUptime: 10.0, forceRefresh: false)
+        )
+        XCTAssertNotNil(res1)
+        XCTAssertEqual(res1?.count, 1)
+        XCTAssertEqual(mockTranslator.batchCalls, 1)
+
+        // Frame 2 (t=10.45): sky clouds moved dramatically, dialogue box is 100% static -> MUST SKIP OCR completely!
+        let img2 = renderScene(skyOffset: 90, dialogueLines: ["HERO AWAKENS NOW", "SAVE THE KINGDOM"])
+        let res2 = await worker.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: img2, screens: [.fullScreen], capturedAtUptime: 10.45, forceRefresh: false)
+        )
+        XCTAssertNil(res2, "Moving sky outside static dialogue box must NOT re-trigger OCR or rewrite box")
+        XCTAssertEqual(mockTranslator.batchCalls, 1)
+
+        // Frame 3 (t=12.50): outside rescan interval elapsed — locked dialogue MUST remain frozen with zero re-translation!
+        let img3 = renderScene(skyOffset: 170, dialogueLines: ["HERO AWAKENS NOW", "SAVE THE KINGDOM"])
+        let res3 = await worker.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: img3, screens: [.fullScreen], capturedAtUptime: 12.50, forceRefresh: false)
+        )
+        XCTAssertEqual(res3?.first?.stableID, res1?.first?.stableID)
+        XCTAssertEqual(res3?.first?.translatedText, res1?.first?.translatedText)
+        XCTAssertEqual(mockTranslator.batchCalls, 1, "Locked dialogue box must never be re-translated")
+
+        // Frame 4 (t=13.00): dialogue starts scrolling/typing (mid-scroll partial text) -> enters settle debounce (NO OCR!).
+        let img4 = renderScene(skyOffset: 210, dialogueLines: ["THE DARK LORD"])
+        _ = await worker.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: img4, screens: [.fullScreen], capturedAtUptime: 13.00, forceRefresh: false)
+        )
+        XCTAssertEqual(mockTranslator.batchCalls, 1, "Mid-scroll frame must defer translation until text settles")
+
+        // Frame 5 (t=13.20): still typing/changing -> STILL deferred!
+        let img5 = renderScene(skyOffset: 230, dialogueLines: ["THE DARK LORD", "HAS RETURNED"])
+        let res5 = await worker.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: img5, screens: [.fullScreen], capturedAtUptime: 13.20, forceRefresh: false)
+        )
+        XCTAssertNil(res5, "Active typewriter frame must wait until settled")
+        XCTAssertEqual(mockTranslator.batchCalls, 1)
+
+        // Frame 6 (t=13.40): text pixels identical to Frame 5 (SETTLED!) -> translates ONCE cleanly!
+        let img6 = renderScene(skyOffset: 250, dialogueLines: ["THE DARK LORD", "HAS RETURNED"])
+        let res6 = await worker.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: img6, screens: [.fullScreen], capturedAtUptime: 13.40, forceRefresh: false)
+        )
+        XCTAssertNotNil(res6)
+        XCTAssertEqual(res6?.count, 1)
+        XCTAssertEqual(mockTranslator.batchCalls, 2, "Settled dialogue must translate cleanly in a single pass")
+    }
+
+    @MainActor
+    func testOverlayHideAllDoesNotWipeFreshlyAddedBubbles() async {
+        let overlay = RBTranslationOverlayView(frame: CGRect(x: 0, y: 0, width: 400, height: 800))
+        var settings = RBTranslationSettings.defaultSettings
+        settings.enabled = true
+
+        let blockA = RBTranslatedTextBlock(
+            stableID: "a",
+            sourceText: "First",
+            translatedText: "Premier",
+            targetLanguage: "fr",
+            isRightToLeft: false,
+            overlayNormalizedBox: CGRect(x: 0.1, y: 0.7, width: 0.8, height: 0.1),
+            screenIndex: 0,
+            screenOutputRect: CGRect(x: 0, y: 0, width: 1, height: 1),
+            lineCount: 1,
+            fromCache: false
+        )
+        let blockB = RBTranslatedTextBlock(
+            stableID: "b",
+            sourceText: "Second",
+            translatedText: "Deuxième",
+            targetLanguage: "fr",
+            isRightToLeft: false,
+            overlayNormalizedBox: CGRect(x: 0.1, y: 0.7, width: 0.8, height: 0.1),
+            screenIndex: 0,
+            screenOutputRect: CGRect(x: 0, y: 0, width: 1, height: 1),
+            lineCount: 1,
+            fromCache: false
+        )
+
+        overlay.update(blocks: [blockA], settings: settings)
+        // Trigger hideAll (empty) immediately followed by a fresh block before fade-out finishes.
+        overlay.update(blocks: [], settings: settings)
+        overlay.update(blocks: [blockB], settings: settings)
+
+        try? await Task.sleep(for: .milliseconds(220))
+
+        // Fresh bubble B must still be attached (subtitleContainer + statusBanner + bubble B = 3 subviews).
+        XCTAssertGreaterThanOrEqual(overlay.subviews.count, 3)
+    }
 }
