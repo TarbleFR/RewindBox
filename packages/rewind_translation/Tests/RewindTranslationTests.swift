@@ -2393,12 +2393,17 @@ final class RewindTranslationTests: XCTestCase {
 
         // 3. Tiny isolated floating mid-screen sprite hallucination ("Demi") must be suppressed,
         //    and stray low-confidence single letter ("Y") after "READY" must not corrupt "READY".
-        let spriteAndBanner: [RBRecognizedLine] = [
+        let spriteAndDialogue: [RBRecognizedLine] = [
             RBRecognizedLine(text: "Demi", confidence: 0.68, screenNormalizedBox: CGRect(x: 0.46, y: 0.45, width: 0.065, height: 0.036), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "All of this came about because of Tanzra.", confidence: 0.92, screenNormalizedBox: CGRect(x: 0.14, y: 0.72, width: 0.72, height: 0.055), screenIndex: 0, screenOutputRect: full),
+        ]
+        XCTAssertEqual(RBTranslationTextGrouper.group(lines: spriteAndDialogue).map(\.text), ["All of this came about because of Tanzra."])
+
+        let bannerWithStrayY: [RBRecognizedLine] = [
             RBRecognizedLine(text: "READY", confidence: 0.94, screenNormalizedBox: CGRect(x: 0.38, y: 0.44, width: 0.18, height: 0.055), screenIndex: 0, screenOutputRect: full),
             RBRecognizedLine(text: "Y", confidence: 0.56, screenNormalizedBox: CGRect(x: 0.57, y: 0.442, width: 0.020, height: 0.050), screenIndex: 0, screenOutputRect: full),
         ]
-        let bannerBlocks = RBTranslationTextGrouper.group(lines: spriteAndBanner)
+        let bannerBlocks = RBTranslationTextGrouper.group(lines: bannerWithStrayY)
         XCTAssertEqual(bannerBlocks.map(\.text), ["READY"])
     }
 

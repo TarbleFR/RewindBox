@@ -2131,9 +2131,10 @@ public enum RBTranslationTextGrouper {
         let maxH = max(pb.height, nb.height)
         guard minH > 0, maxH / minH <= options.maxHeightRatio else { return false }
 
-        // Next line must sit below previous line (or slightly overlapping vertically).
+        // Next line must sit strictly below previous line (allowing generously padded retro OCR boxes
+        // to overlap up to 60% vertically as long as centers clearly advance downward).
         let verticalGap = nb.minY - pb.maxY
-        guard verticalGap >= -minH * 0.35 else { return false }
+        guard nb.midY > pb.midY + minH * 0.30, verticalGap >= -minH * 0.60 else { return false }
         let maxAllowedGap = maxH * options.maxVerticalGapFactor
         guard verticalGap <= maxAllowedGap else { return false }
 
