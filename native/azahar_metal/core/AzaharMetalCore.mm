@@ -36,8 +36,11 @@
 #include "core/frontend/applets/default_applets.h"
 #include "core/frontend/emu_window.h"
 #include "core/frontend/framebuffer_layout.h"
+#include "core/frontend/image_interface.h"
 #include "core/frontend/input.h"
 #include "core/hle/service/cfg/cfg.h"
+#include "core/hle/service/service.h"
+#include "core/loader/loader.h"
 #include "core/savestate.h"
 #include "video_core/gpu.h"
 #include "video_core/renderer_metal/renderer_metal.h"
@@ -910,7 +913,13 @@ int Core_Boot(const char* rom_path, const NeoAzaharMetalConfig* cfg, char* error
     g_session.main_window->SetLayoutMode(cfg->layout_mode, cfg->swap_screens != 0);
 
     auto& system = Core::System::GetInstance();
+    // Populate every HLE/LLE service module entry before Core::System::Load() calls
+    // Service::Init() -> AttemptLLE() -> Settings::values.lle_modules.at(service_module.name).
+    for (const auto& service_module : Service::service_module_map) {
+        Settings::values.lle_modules.emplace(service_module.name, false);
+    }
     Frontend::RegisterDefaultApplets(system);
+    system.RegisterImageInterface(std::make_shared<Frontend::ImageInterface>());
 
     const std::string rom_str(rom_path);
     const std::string cache_str = cfg->cache_dir ? cfg->cache_dir : "";
@@ -990,6 +999,11 @@ int Core_Boot(const char* rom_path, const NeoAzaharMetalConfig* cfg, char* error
                    " cpu_flushes=" + std::to_string(cpu_flushes_after_load) +
                    " shader_blocks=" + std::to_string(shader_blocks_after_load) +
                    " alloc_fail=" + std::to_string(alloc_failures));
+
+    // Apply per-title GPU accuracy overrides matching citra_libretro.
+    u64 program_id = 0;
+    system.GetAppLoader().ReadProgramId(program_id);
+    system.GPU().ApplyPerProgramSettings(program_id);
 
     // Apply system language only when region is Auto (-1), matching Libretro3dsSystemScreen contract
     if (region_value == -1 && lang >= 0 && lang <= 11) {

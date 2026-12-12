@@ -230,6 +230,7 @@ extension _LaunchFlow on _SystemGamesListState {
             _SystemGamesListState._log.i(
               'SystemGamesList: Game launch cancelled',
             );
+            if (mounted) _gamepadNav.activate();
             return;
           }
           _SystemGamesListState._log.e('SystemGamesList: Game launch failed');
