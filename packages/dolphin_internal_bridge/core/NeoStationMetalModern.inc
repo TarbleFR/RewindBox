@@ -38,6 +38,15 @@ void ConfigureLayer(CAMetalLayer* layer, id<MTLDevice> device, MTLPixelFormat fo
                     CGSize drawable_size);
 MRCOwned<id<CAMetalDrawable>> NextDrawable(CAMetalLayer* layer);
 
+// Thread-safe background submission gate & GPU drain: prevents iOS
+// kIOGPUCommandBufferCallbackErrorBackgroundExecutionNotPermitted kills when
+// the app transitions to the background (including during NetPlay or FrameGen).
+bool IsBackgrounded();
+bool CommitCommandBuffer(id<MTLCommandBuffer> cmdbuf);
+void SetBackgrounded(bool backgrounded);
+void EnsureLifecycleObservers();
+void ShutdownLifecycleObservers();
+
 // Persistent MTLBinaryArchive backing ObjectCache pipeline compilation.
 class PipelineBinaryArchive
 {
@@ -59,12 +68,15 @@ private:
   std::mutex m_mutex;
   MRCOwned<id<MTLBinaryArchive>> m_archive;
   std::string m_path;
+  dispatch_queue_t m_archive_queue = nullptr;
   u32 m_added_count = 0;
   bool m_loaded_from_disk = false;
   bool m_dirty = false;
   bool m_enabled = false;
   id m_memory_observer = nullptr;
   std::atomic<bool> m_memory_warning{false};
+  std::atomic<bool> m_shutting_down{false};
+  std::atomic<u32> m_pending_adds{0};
 };
 
 // Native Apple MetalFX Spatial Upscaler (iOS 16+, weak-linked).
@@ -188,13 +200,16 @@ private:
   double m_last_native_time = 0.0;
   u32 m_consec_overloads = 0;
   u32 m_backoff_frames = 0;
+  u64 m_last_seen_ema_gen = 0;
 
   struct SharedMetrics
   {
     std::atomic<int> inflight{0};
     std::atomic<double> ema_gpu_ms{0.0};
+    std::atomic<u64> ema_gen{0};
     std::atomic<bool> last_cut{false};
     std::atomic<bool> gpu_failed{false};
+    std::atomic<bool> background_release{false};
     std::atomic<u64> followup_gen{0};
     std::atomic<bool> shutdown{false};
     std::mutex layer_mtx;
@@ -216,6 +231,7 @@ void neostation_dolphin_record_present_metrics(bool interpolated, bool metalfx_u
 void neostation_dolphin_reset_present_metrics(void);
 void neostation_dolphin_present_metrics_snapshot(double* presented_fps, double* interpolated_fps,
                                                  bool* metalfx_upscaling, bool* frame_gen_active);
+void neostation_dolphin_metal_set_backgrounded(int32_t backgrounded);
 }
 
 #endif  // NEOSTATION_METAL_MODERN_H
@@ -233,6 +249,7 @@ void neostation_dolphin_present_metrics_snapshot(double* presented_fps, double* 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <vector>
 #include <cstring>
 
 #include "Common/FileUtil.h"
@@ -739,7 +756,7 @@ void Metal::ConfigureLayer(CAMetalLayer* layer, id<MTLDevice> device, MTLPixelFo
 
 MRCOwned<id<CAMetalDrawable>> Metal::NextDrawable(CAMetalLayer* layer)
 {
-  if (!layer)
+  if (!layer || IsBackgrounded())
     return nullptr;
   @autoreleasepool
   {
@@ -748,12 +765,209 @@ MRCOwned<id<CAMetalDrawable>> Metal::NextDrawable(CAMetalLayer* layer)
   }
 }
 
+namespace
+{
+struct MetalLifecycleState
+{
+  std::atomic<bool> backgrounded{false};
+  std::mutex submit_mtx;
+  MRCOwned<id<MTLCommandBuffer>> last_submitted_cb;
+  std::mutex obs_mtx;
+  id did_enter_bg_observer = nullptr;
+  id will_enter_fg_observer = nullptr;
+  id did_become_active_observer = nullptr;
+};
+
+MetalLifecycleState& GetMetalLifecycle()
+{
+  static MetalLifecycleState s_state;
+  return s_state;
+}
+
+// Type-erased callback used by Metal::SetBackgrounded(true) to cancel any live
+// MetalFXFrameInterpolator follow-ups without exposing private nested types.
+using CancelFGCallback = void (*)(void*);
+struct ActiveFGEntry
+{
+  std::weak_ptr<void> metrics;
+  CancelFGCallback cancel = nullptr;
+};
+
+std::mutex& GetActiveFGListMutex()
+{
+  static std::mutex s_mtx;
+  return s_mtx;
+}
+
+std::vector<ActiveFGEntry>& GetActiveFGList()
+{
+  static std::vector<ActiveFGEntry> s_list;
+  return s_list;
+}
+
+void RegisterActiveFG(const std::shared_ptr<void>& metrics, CancelFGCallback cancel)
+{
+  std::lock_guard<std::mutex> lk(GetActiveFGListMutex());
+  auto& list = GetActiveFGList();
+  list.erase(std::remove_if(list.begin(), list.end(),
+                            [](const ActiveFGEntry& e) { return e.metrics.expired(); }),
+             list.end());
+  list.push_back(ActiveFGEntry{metrics, cancel});
+}
+
+void CancelAllActiveFG()
+{
+  std::vector<std::pair<std::shared_ptr<void>, CancelFGCallback>> live;
+  {
+    std::lock_guard<std::mutex> lk(GetActiveFGListMutex());
+    auto& list = GetActiveFGList();
+    for (auto it = list.begin(); it != list.end();)
+    {
+      if (auto sp = it->metrics.lock())
+      {
+        live.emplace_back(std::move(sp), it->cancel);
+        ++it;
+      }
+      else
+      {
+        it = list.erase(it);
+      }
+    }
+  }
+  for (auto& [sp, fn] : live)
+  {
+    if (fn)
+      fn(sp.get());
+  }
+}
+}  // namespace
+
+bool Metal::IsBackgrounded()
+{
+  return GetMetalLifecycle().backgrounded.load(std::memory_order_acquire);
+}
+
+bool Metal::CommitCommandBuffer(id<MTLCommandBuffer> cmdbuf)
+{
+  if (!cmdbuf)
+    return false;
+  auto& state = GetMetalLifecycle();
+  std::lock_guard<std::mutex> lk(state.submit_mtx);
+  if (state.backgrounded.load(std::memory_order_acquire))
+    return false;
+  [cmdbuf commit];
+  state.last_submitted_cb = MRCRetain(cmdbuf);
+  return true;
+}
+
+void Metal::SetBackgrounded(bool backgrounded)
+{
+  auto& state = GetMetalLifecycle();
+  state.backgrounded.store(backgrounded, std::memory_order_release);
+  if (!backgrounded)
+    return;
+
+  // Cancel any pending FrameGen follow-up timers and synchronize with the
+  // follow-up queue so no background commit can race past this point.
+  CancelAllActiveFG();
+
+  // Snapshot the latest committed command buffer under the short submit mutex,
+  // then drain the serial MTLCommandQueue outside the lock (zero deadlock risk).
+  MRCOwned<id<MTLCommandBuffer>> last_cb;
+  {
+    std::lock_guard<std::mutex> lk(state.submit_mtx);
+    last_cb = state.last_submitted_cb;
+    state.last_submitted_cb = nullptr;
+  }
+  if (last_cb && [last_cb status] >= MTLCommandBufferStatusCommitted &&
+      [last_cb status] < MTLCommandBufferStatusCompleted)
+  {
+    [last_cb waitUntilCompleted];
+  }
+}
+
+extern "C" void neostation_dolphin_metal_set_backgrounded(int32_t backgrounded)
+{
+  Metal::SetBackgrounded(backgrounded != 0);
+}
+
+void Metal::EnsureLifecycleObservers()
+{
+#if TARGET_OS_IOS
+  auto& state = GetMetalLifecycle();
+  std::lock_guard<std::mutex> lk(state.obs_mtx);
+  if (state.did_enter_bg_observer)
+    return;
+  @autoreleasepool
+  {
+    NSNotificationCenter* nc = [NSNotificationCenter defaultCenter];
+    state.did_enter_bg_observer =
+        [[nc addObserverForName:@"UIApplicationDidEnterBackgroundNotification"
+                         object:nil
+                          queue:nil
+                     usingBlock:^(NSNotification*) {
+                       Metal::SetBackgrounded(true);
+                     }] retain];
+    state.will_enter_fg_observer =
+        [[nc addObserverForName:@"UIApplicationWillEnterForegroundNotification"
+                         object:nil
+                          queue:nil
+                     usingBlock:^(NSNotification*) {
+                       Metal::SetBackgrounded(false);
+                     }] retain];
+    state.did_become_active_observer =
+        [[nc addObserverForName:@"UIApplicationDidBecomeActiveNotification"
+                         object:nil
+                          queue:nil
+                     usingBlock:^(NSNotification*) {
+                       Metal::SetBackgrounded(false);
+                     }] retain];
+  }
+#endif
+}
+
+void Metal::ShutdownLifecycleObservers()
+{
+  auto& state = GetMetalLifecycle();
+  {
+    std::lock_guard<std::mutex> lk(state.submit_mtx);
+    state.last_submitted_cb = nullptr;
+  }
+#if TARGET_OS_IOS
+  std::lock_guard<std::mutex> lk(state.obs_mtx);
+  NSNotificationCenter* nc = [NSNotificationCenter defaultCenter];
+  if (state.did_enter_bg_observer)
+  {
+    [nc removeObserver:state.did_enter_bg_observer];
+    [state.did_enter_bg_observer release];
+    state.did_enter_bg_observer = nullptr;
+  }
+  if (state.will_enter_fg_observer)
+  {
+    [nc removeObserver:state.will_enter_fg_observer];
+    [state.will_enter_fg_observer release];
+    state.will_enter_fg_observer = nullptr;
+  }
+  if (state.did_become_active_observer)
+  {
+    [nc removeObserver:state.did_become_active_observer];
+    [state.did_become_active_observer release];
+    state.did_become_active_observer = nullptr;
+  }
+#endif
+}
+
 // ============================================================================
 // Persistent MTLBinaryArchive Pipeline Cache
 // ============================================================================
 
 Metal::PipelineBinaryArchive::PipelineBinaryArchive()
 {
+  dispatch_queue_attr_t attr =
+      dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0);
+  m_archive_queue = dispatch_queue_create("com.neostation.dolphin.metal.binarchive", attr);
+  if (attr)
+    dispatch_release(attr);
 #if TARGET_OS_IOS
   @autoreleasepool
   {
@@ -780,10 +994,21 @@ Metal::PipelineBinaryArchive::~PipelineBinaryArchive()
   }
 #endif
   Shutdown();
+  if (m_archive_queue)
+  {
+    dispatch_release(m_archive_queue);
+    m_archive_queue = nullptr;
+  }
 }
 
 void Metal::PipelineBinaryArchive::Initialize(id<MTLDevice> device, const std::string& game_id)
 {
+  m_shutting_down.store(true, std::memory_order_release);
+  if (m_archive_queue)
+  {
+    dispatch_sync(m_archive_queue, ^{
+    });
+  }
   @autoreleasepool
   {
     std::lock_guard<std::mutex> lock(m_mutex);
@@ -793,6 +1018,7 @@ void Metal::PipelineBinaryArchive::Initialize(id<MTLDevice> device, const std::s
     m_added_count = 0;
     m_enabled = false;
     m_memory_warning.store(false, std::memory_order_release);
+    m_shutting_down.store(false, std::memory_order_release);
     m_path.clear();
 
     if (!device)
@@ -902,17 +1128,47 @@ MRCOwned<id<MTLRenderPipelineState>> Metal::PipelineBinaryArchive::CreateRenderP
                                              options:MTLPipelineOptionArgumentInfo
                                           reflection:out_reflection
                                                error:out_error];
-    if (compiled && !m_memory_warning.load(std::memory_order_acquire))
+    // Archive asynchronously on a low-priority serial queue so gameplay shader compiler threads
+    // return the compiled PSO immediately instead of paying a second synchronous compile on miss.
+    static constexpr u32 kMaxPendingAdds = 64;
+    if (compiled && m_archive_queue && !m_memory_warning.load(std::memory_order_acquire) &&
+        !m_shutting_down.load(std::memory_order_acquire) &&
+        m_pending_adds.load(std::memory_order_relaxed) < kMaxPendingAdds)
     {
-      std::unique_lock<std::mutex> lock(m_mutex, std::try_to_lock);
-      if (lock.owns_lock() && m_enabled && m_archive && m_added_count < kMaxArchivedPipelines)
+      if (MTLRenderPipelineDescriptor* desc_copy =
+              static_cast<MTLRenderPipelineDescriptor*>([desc copy]))
       {
-        NSError* add_err = nil;
-        if ([m_archive addRenderPipelineFunctionsWithDescriptor:desc error:&add_err])
-        {
-          ++m_added_count;
-          m_dirty = true;
-        }
+        [desc_copy setBinaryArchives:nil];
+        void* raw_desc = static_cast<void*>(desc_copy);
+        m_pending_adds.fetch_add(1, std::memory_order_relaxed);
+        dispatch_async(m_archive_queue, ^{
+          @autoreleasepool
+          {
+            struct PendingGuard
+            {
+              std::atomic<u32>* counter;
+              ~PendingGuard() { counter->fetch_sub(1, std::memory_order_relaxed); }
+            } pending_guard{&m_pending_adds};
+            auto owned_desc = MRCTransfer(static_cast<MTLRenderPipelineDescriptor*>(raw_desc));
+            if (m_shutting_down.load(std::memory_order_acquire) ||
+                m_memory_warning.load(std::memory_order_acquire) || Metal::IsBackgrounded())
+              return;
+            if (@available(iOS 14.0, macOS 11.0, *))
+            {
+              std::lock_guard<std::mutex> lock(m_mutex);
+              if (m_enabled && m_archive && m_added_count < kMaxArchivedPipelines)
+              {
+                NSError* add_err = nil;
+                if ([m_archive addRenderPipelineFunctionsWithDescriptor:owned_desc.Get()
+                                                                  error:&add_err])
+                {
+                  ++m_added_count;
+                  m_dirty = true;
+                }
+              }
+            }
+          }
+        });
       }
     }
     return MRCTransfer(compiled);
@@ -965,17 +1221,45 @@ MRCOwned<id<MTLComputePipelineState>> Metal::PipelineBinaryArchive::CreateComput
                                               options:MTLPipelineOptionArgumentInfo
                                            reflection:out_reflection
                                                 error:out_error];
-    if (compiled && !m_memory_warning.load(std::memory_order_acquire))
+    static constexpr u32 kMaxPendingAdds = 64;
+    if (compiled && m_archive_queue && !m_memory_warning.load(std::memory_order_acquire) &&
+        !m_shutting_down.load(std::memory_order_acquire) &&
+        m_pending_adds.load(std::memory_order_relaxed) < kMaxPendingAdds)
     {
-      std::unique_lock<std::mutex> lock(m_mutex, std::try_to_lock);
-      if (lock.owns_lock() && m_enabled && m_archive && m_added_count < kMaxArchivedPipelines)
+      if (MTLComputePipelineDescriptor* desc_copy =
+              static_cast<MTLComputePipelineDescriptor*>([desc copy]))
       {
-        NSError* add_err = nil;
-        if ([m_archive addComputePipelineFunctionsWithDescriptor:desc error:&add_err])
-        {
-          ++m_added_count;
-          m_dirty = true;
-        }
+        [desc_copy setBinaryArchives:nil];
+        void* raw_desc = static_cast<void*>(desc_copy);
+        m_pending_adds.fetch_add(1, std::memory_order_relaxed);
+        dispatch_async(m_archive_queue, ^{
+          @autoreleasepool
+          {
+            struct PendingGuard
+            {
+              std::atomic<u32>* counter;
+              ~PendingGuard() { counter->fetch_sub(1, std::memory_order_relaxed); }
+            } pending_guard{&m_pending_adds};
+            auto owned_desc = MRCTransfer(static_cast<MTLComputePipelineDescriptor*>(raw_desc));
+            if (m_shutting_down.load(std::memory_order_acquire) ||
+                m_memory_warning.load(std::memory_order_acquire) || Metal::IsBackgrounded())
+              return;
+            if (@available(iOS 14.0, macOS 11.0, *))
+            {
+              std::lock_guard<std::mutex> lock(m_mutex);
+              if (m_enabled && m_archive && m_added_count < kMaxArchivedPipelines)
+              {
+                NSError* add_err = nil;
+                if ([m_archive addComputePipelineFunctionsWithDescriptor:owned_desc.Get()
+                                                                   error:&add_err])
+                {
+                  ++m_added_count;
+                  m_dirty = true;
+                }
+              }
+            }
+          }
+        });
       }
     }
     return MRCTransfer(compiled);
@@ -990,6 +1274,12 @@ MRCOwned<id<MTLComputePipelineState>> Metal::PipelineBinaryArchive::CreateComput
 
 void Metal::PipelineBinaryArchive::Shutdown()
 {
+  m_shutting_down.store(true, std::memory_order_release);
+  if (m_archive_queue)
+  {
+    dispatch_sync(m_archive_queue, ^{
+    });
+  }
   @autoreleasepool
   {
     std::lock_guard<std::mutex> lock(m_mutex);
@@ -1275,6 +1565,13 @@ const Metal::Texture* Metal::MetalFXSpatialUpscaler::Encode(
 Metal::MetalFXFrameInterpolator::MetalFXFrameInterpolator()
     : m_metrics(std::make_shared<SharedMetrics>())
 {
+  RegisterActiveFG(std::static_pointer_cast<void>(m_metrics), [](void* raw) {
+    auto* m = static_cast<SharedMetrics*>(raw);
+    m->followup_gen.fetch_add(1, std::memory_order_acq_rel);
+    m->background_release.store(true, std::memory_order_release);
+    // Synchronize with any in-flight follow-up block holding layer_mtx.
+    std::lock_guard<std::mutex> lk(m->layer_mtx);
+  });
   dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(
       DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0);
   m_present_queue = dispatch_queue_create("com.neostation.dolphin.fg.present", attr);
@@ -1333,6 +1630,17 @@ bool Metal::MetalFXFrameInterpolator::IsSupported(id<MTLDevice> device)
 
 bool Metal::MetalFXFrameInterpolator::ShouldUseOffscreenTarget(id<MTLDevice> device, bool enabled)
 {
+  if (Metal::IsBackgrounded())
+  {
+    ResetHistory();
+    return false;
+  }
+
+  if (m_metrics->background_release.exchange(false, std::memory_order_acq_rel))
+  {
+    ReleaseResources();
+  }
+
   if (m_memory_warning.exchange(false, std::memory_order_acq_rel))
   {
     ReleaseResources();
@@ -1344,6 +1652,7 @@ bool Metal::MetalFXFrameInterpolator::ShouldUseOffscreenTarget(id<MTLDevice> dev
   {
     m_backoff_frames = 0;
     m_consec_overloads = 0;
+    m_last_seen_ema_gen = m_metrics->ema_gen.load(std::memory_order_acquire);
     if (m_interpolator || m_history[0])
       ReleaseResources();
     return false;
@@ -1607,7 +1916,7 @@ bool Metal::MetalFXFrameInterpolator::EnsureResources(id<MTLDevice> device, u32 
         [rp colorAttachments][1].clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 0.0);
         id<MTLRenderCommandEncoder> enc = [init_cb renderCommandEncoderWithDescriptor:rp];
         [enc endEncoding];
-        [init_cb commit];
+        Metal::CommitCommandBuffer(init_cb);
       }
 
       m_width = width;
@@ -1780,6 +2089,14 @@ bool Metal::MetalFXFrameInterpolator::EncodePresentOnDedicatedCmdBuf(
   // present after the current frame.
   const u64 my_gen = m_metrics->followup_gen.fetch_add(1, std::memory_order_acq_rel) + 1;
 
+  if (Metal::IsBackgrounded())
+  {
+    m_has_prev = true;
+    m_reset_next = true;
+    m_slot ^= 1u;
+    return false;
+  }
+
   const u32 curr = m_slot;
   const u32 prev = curr ^ 1u;
   const double now = CACurrentMediaTime();
@@ -1790,18 +2107,19 @@ bool Metal::MetalFXFrameInterpolator::EncodePresentOnDedicatedCmdBuf(
   const bool timing_ready = m_has_prev && steady_dt;
   const bool thermal_ok = !IsThermalOrPowerConstrained();
   const int inflight = m_metrics->inflight.load(std::memory_order_acquire);
+  const u64 cur_ema_gen = m_metrics->ema_gen.load(std::memory_order_acquire);
+  const bool fresh_ema = (cur_ema_gen != m_last_seen_ema_gen);
+  if (fresh_ema)
+    m_last_seen_ema_gen = cur_ema_gen;
   const double ema_ms = m_metrics->ema_gpu_ms.load(std::memory_order_relaxed);
-  // fg_cb runs strictly after Dolphin's PostProcessing/XFB cmdbuf on the same serial MTLCommandQueue,
-  // so GPUEndTime - GPUStartTime measures 100% pure FrameGen GPU time (luma + optical flow + MetalFX
-  // + copy). Never evaluate overload budget on frame 0 (!timing_ready) where dt == 0.
+  // fg_work_cb is 100% offscreen (no drawable or presentDrawable attached), so
+  // GPUEndTime - GPUStartTime measures pure FrameGen compute + MetalFX GPU work without
+  // CoreAnimation VSync wait. Only count fresh offscreen measurements or queue backpressure
+  // toward overload hysteresis so fallback frames can never latch a stale EMA into a loop.
   const double max_fg_ms = timing_ready ? std::min(9.5, dt * 1000.0 * 0.45) : 9.5;
   const bool gpu_budget_ok = !timing_ready || ema_ms <= 0.0 || ema_ms < max_fg_ms;
 
-  // Allow 1 pipelined FG command buffer in flight (inflight <= 1) so GPU execution overlaps CPU.
-  bool want_interp = timing_ready && thermal_ok && inflight <= 1 && gpu_budget_ok &&
-                     !m_metrics->gpu_failed.load(std::memory_order_acquire);
-
-  if (timing_ready && (!gpu_budget_ok || inflight > 1))
+  if (timing_ready && ((fresh_ema && !gpu_budget_ok) || inflight > 1))
   {
     ++m_consec_overloads;
     if (m_consec_overloads >= 4)
@@ -1813,17 +2131,20 @@ bool Metal::MetalFXFrameInterpolator::EncodePresentOnDedicatedCmdBuf(
       m_metrics->ema_gpu_ms.store(0.0, std::memory_order_relaxed);
     }
   }
-  else if (want_interp)
+  else if (fresh_ema && gpu_budget_ok)
   {
     m_consec_overloads = 0;
   }
+
+  // Keep interpolating until 4 real fresh measurements or inflight backpressure prove overload.
+  const bool want_interp = timing_ready && thermal_ok && inflight <= 1 && m_backoff_frames == 0 &&
+                           !m_metrics->gpu_failed.load(std::memory_order_acquire);
 
   @autoreleasepool
   {
     std::lock_guard<std::mutex> layer_lock(m_metrics->layer_mtx);
 
-    id<MTLCommandBuffer> fg_cb = [g_queue commandBuffer];
-    if (!fg_cb)
+    if (Metal::IsBackgrounded())
     {
       m_has_prev = true;
       m_reset_next = true;
@@ -1835,14 +2156,17 @@ bool Metal::MetalFXFrameInterpolator::EncodePresentOnDedicatedCmdBuf(
     {
       if (want_interp)
       {
-        auto mid_drawable = NextDrawable(layer);
-        if (mid_drawable)
+        // Command buffer 1: 100% offscreen compute + MetalFX interpolation.
+        // Committed BEFORE NextDrawable() so GPU work starts immediately in parallel with
+        // drawable acquisition and GPUEndTime - GPUStartTime excludes display VSync wait.
+        id<MTLCommandBuffer> fg_work_cb = [g_queue commandBuffer];
+        if (fg_work_cb)
         {
-          [fg_cb setLabel:@"Dolphin FrameGen Interpolate"];
+          [fg_work_cb setLabel:@"Dolphin FrameGen Work"];
           if (!m_luma_valid[prev])
-            EncodeLumaPyramid(fg_cb, prev);
-          EncodeLumaPyramid(fg_cb, curr);
-          EncodeMotionSearch(fg_cb, curr, prev);
+            EncodeLumaPyramid(fg_work_cb, prev);
+          EncodeLumaPyramid(fg_work_cb, curr);
+          EncodeMotionSearch(fg_work_cb, curr, prev);
 
           DOL_FI_PROTO fi = static_cast<DOL_FI_PROTO>(m_interpolator.Get());
           const bool reset =
@@ -1865,32 +2189,12 @@ bool Metal::MetalFXFrameInterpolator::EncodePresentOnDedicatedCmdBuf(
           [fi setJitterOffsetY:0.0f];
           [fi setDepthReversed:NO];
           [fi setShouldResetHistory:reset];
-          [fi encodeToCommandBuffer:fg_cb];
+          [fi encodeToCommandBuffer:fg_work_cb];
           [fi setColorTexture:nil];
           [fi setPrevColorTexture:nil];
           [fi setDepthTexture:nil];
           [fi setMotionTexture:nil];
           [fi setOutputTexture:nil];
-
-          EncodeCopyToDrawable(fg_cb, m_mid_tex, m_history[curr], m_scene_cut_flag[curr],
-                               [mid_drawable texture]);
-          if (use_present_drawable)
-          {
-            [fg_cb presentDrawable:mid_drawable];
-          }
-          else
-          {
-            // Retain drawable across async scheduled callback under MRC (-fno-objc-arc).
-            struct DrawableCapture
-            {
-              MRCOwned<id<CAMetalDrawable>> drawable;
-            };
-            auto dcap = std::make_shared<DrawableCapture>();
-            dcap->drawable = std::move(mid_drawable);
-            [fg_cb addScheduledHandler:^(id<MTLCommandBuffer>) {
-              [dcap->drawable present];
-            }];
-          }
 
           m_metrics->inflight.fetch_add(1, std::memory_order_acq_rel);
 
@@ -1908,7 +2212,7 @@ bool Metal::MetalFXFrameInterpolator::EncodePresentOnDedicatedCmdBuf(
           // Skip cold warmup/reset frames (2x luma + MetalFX history reset) when updating EMA so a
           // one-off cold spike cannot poison ema_gpu_ms and trigger a cooldown loop.
           ccap->measure_ema = !reset;
-          [fg_cb addCompletedHandler:^(id<MTLCommandBuffer> cb) {
+          [fg_work_cb addCompletedHandler:^(id<MTLCommandBuffer> cb) {
             ccap->metrics->inflight.fetch_sub(1, std::memory_order_acq_rel);
             if ([cb status] == MTLCommandBufferStatusError)
             {
@@ -1926,6 +2230,7 @@ bool Metal::MetalFXFrameInterpolator::EncodePresentOnDedicatedCmdBuf(
                   const double prev_ema = ccap->metrics->ema_gpu_ms.load(std::memory_order_relaxed);
                   const double next_ema = prev_ema > 0.0 ? (prev_ema * 0.8 + ms * 0.2) : ms;
                   ccap->metrics->ema_gpu_ms.store(next_ema, std::memory_order_relaxed);
+                  ccap->metrics->ema_gen.fetch_add(1, std::memory_order_release);
                 }
               }
               const u32 cut_flag =
@@ -1935,121 +2240,177 @@ bool Metal::MetalFXFrameInterpolator::EncodePresentOnDedicatedCmdBuf(
             }
           }];
 
-          // Schedule the native follow-up copy asynchronously after half the native interval.
-          // Only 1 drawable is held by the video thread; if frame N+1 arrives before half_dt,
-          // my_gen mismatches and the stale follow-up is skipped cleanly without blocking.
-          struct FollowupCapture
+          if (!Metal::CommitCommandBuffer(fg_work_cb))
           {
-            std::shared_ptr<SharedMetrics> metrics;
-            MRCOwned<id<MTLTexture>> snap_tex;
-            MRCOwned<id<MTLRenderPipelineState>> copy_pso;
-            MRCOwned<id<MTLCommandQueue>> cmd_queue;
-            MRCOwned<CAMetalLayer*> target_layer;
-            dispatch_queue_t present_q = nullptr;
-            u64 gen = 0;
-            double half_dt = 0.008;
-            bool use_present_drawable = false;
-            bool metalfx_upscaled = false;
-            ~FollowupCapture()
-            {
-              if (present_q)
-                dispatch_release(present_q);
-            }
-          };
-          auto fcap = std::make_shared<FollowupCapture>();
-          fcap->metrics = m_metrics;
-          fcap->snap_tex = m_history[curr];
-          fcap->copy_pso = m_pso_copy;
-          fcap->cmd_queue = g_queue;
-          fcap->target_layer = MRCRetain(layer);
-          if (m_present_queue)
-          {
-            dispatch_retain(m_present_queue);
-            fcap->present_q = m_present_queue;
+            m_metrics->inflight.fetch_sub(1, std::memory_order_acq_rel);
+            m_has_prev = true;
+            m_reset_next = true;
+            m_slot ^= 1u;
+            return false;
           }
-          fcap->gen = my_gen;
-          fcap->half_dt = std::clamp(dt * 0.5, 0.004, 0.022);
-          fcap->use_present_drawable = use_present_drawable;
-          fcap->metalfx_upscaled = metalfx_upscaled;
 
-          [fg_cb addScheduledHandler:^(id<MTLCommandBuffer>) {
-            if (!fcap->present_q || fcap->metrics->shutdown.load(std::memory_order_acquire) ||
-                fcap->metrics->followup_gen.load(std::memory_order_acquire) != fcap->gen)
+          // Command buffer 2: lightweight fullscreen copy to midpoint drawable + present.
+          auto mid_drawable = NextDrawable(layer);
+          id<MTLCommandBuffer> fg_present_cb = mid_drawable ? [g_queue commandBuffer] : nil;
+          if (mid_drawable && fg_present_cb)
+          {
+            [fg_present_cb setLabel:@"Dolphin FrameGen Present Mid"];
+            EncodeCopyToDrawable(fg_present_cb, m_mid_tex, m_history[curr], m_scene_cut_flag[curr],
+                                 [mid_drawable texture]);
+            if (use_present_drawable)
             {
-              return;
+              [fg_present_cb presentDrawable:mid_drawable];
             }
-            const dispatch_time_t when =
-                dispatch_time(DISPATCH_TIME_NOW, static_cast<int64_t>(fcap->half_dt * 1e9));
-            dispatch_after(when, fcap->present_q, ^{
-              if (fcap->metrics->shutdown.load(std::memory_order_acquire) ||
-                  fcap->metrics->followup_gen.load(std::memory_order_acquire) != fcap->gen)
+            else
+            {
+              // Retain drawable across async scheduled callback under MRC (-fno-objc-arc).
+              struct DrawableCapture
               {
-                return;
-              }
-              std::unique_lock<std::mutex> lk(fcap->metrics->layer_mtx, std::try_to_lock);
-              if (!lk.owns_lock())
-                return;
-              if (fcap->metrics->shutdown.load(std::memory_order_acquire) ||
-                  fcap->metrics->followup_gen.load(std::memory_order_acquire) != fcap->gen)
-              {
-                return;
-              }
-              @autoreleasepool
-              {
-                auto native_drawable = NextDrawable(fcap->target_layer.Get());
-                if (!native_drawable)
-                  return;
-                id<MTLCommandBuffer> cb = [fcap->cmd_queue commandBuffer];
-                if (!cb)
-                  return;
-                [cb setLabel:@"Dolphin FrameGen Native Follow-Up"];
-                auto rp = MRCTransfer([MTLRenderPassDescriptor new]);
-                [rp colorAttachments][0].texture = [native_drawable texture];
-                [rp colorAttachments][0].loadAction = MTLLoadActionDontCare;
-                [rp colorAttachments][0].storeAction = MTLStoreActionStore;
-                id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
-                if (enc)
-                {
-                  [enc setLabel:@"Dolphin FrameGen Copy"];
-                  [enc setRenderPipelineState:fcap->copy_pso];
-                  [enc setFragmentTexture:fcap->snap_tex atIndex:0];
-                  [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
-                  [enc endEncoding];
-                  if (fcap->use_present_drawable)
-                  {
-                    [cb presentDrawable:native_drawable];
-                  }
-                  else
-                  {
-                    struct NativeDrawableCapture
-                    {
-                      MRCOwned<id<CAMetalDrawable>> drawable;
-                    };
-                    auto ndcap = std::make_shared<NativeDrawableCapture>();
-                    ndcap->drawable = std::move(native_drawable);
-                    [cb addScheduledHandler:^(id<MTLCommandBuffer>) {
-                      [ndcap->drawable present];
-                    }];
-                  }
-                  [cb commit];
-                  neostation_dolphin_record_present_metrics(false, fcap->metalfx_upscaled, true);
-                }
-              }
-            });
-          }];
+                MRCOwned<id<CAMetalDrawable>> drawable;
+              };
+              auto dcap = std::make_shared<DrawableCapture>();
+              dcap->drawable = std::move(mid_drawable);
+              [fg_present_cb addScheduledHandler:^(id<MTLCommandBuffer>) {
+                [dcap->drawable present];
+              }];
+            }
 
-          [fg_cb commit];
+            // Schedule the native follow-up copy asynchronously after half the native interval.
+            // Only 1 drawable is held by the video thread; if frame N+1 arrives before half_dt,
+            // my_gen mismatches and the stale follow-up is skipped cleanly without blocking.
+            struct FollowupCapture
+            {
+              std::shared_ptr<SharedMetrics> metrics;
+              MRCOwned<id<MTLTexture>> snap_tex;
+              MRCOwned<id<MTLRenderPipelineState>> copy_pso;
+              MRCOwned<id<MTLCommandQueue>> cmd_queue;
+              MRCOwned<CAMetalLayer*> target_layer;
+              dispatch_queue_t present_q = nullptr;
+              u64 gen = 0;
+              double half_dt = 0.008;
+              bool use_present_drawable = false;
+              bool metalfx_upscaled = false;
+              ~FollowupCapture()
+              {
+                if (present_q)
+                  dispatch_release(present_q);
+              }
+            };
+            auto fcap = std::make_shared<FollowupCapture>();
+            fcap->metrics = m_metrics;
+            fcap->snap_tex = m_history[curr];
+            fcap->copy_pso = m_pso_copy;
+            fcap->cmd_queue = g_queue;
+            fcap->target_layer = MRCRetain(layer);
+            if (m_present_queue)
+            {
+              dispatch_retain(m_present_queue);
+              fcap->present_q = m_present_queue;
+            }
+            fcap->gen = my_gen;
+            fcap->half_dt = std::clamp(dt * 0.5, 0.004, 0.022);
+            fcap->use_present_drawable = use_present_drawable;
+            fcap->metalfx_upscaled = metalfx_upscaled;
+
+            [fg_present_cb addScheduledHandler:^(id<MTLCommandBuffer>) {
+              if (!fcap->present_q || Metal::IsBackgrounded() ||
+                  fcap->metrics->shutdown.load(std::memory_order_acquire) ||
+                  fcap->metrics->followup_gen.load(std::memory_order_acquire) != fcap->gen)
+              {
+                return;
+              }
+              const dispatch_time_t when =
+                  dispatch_time(DISPATCH_TIME_NOW, static_cast<int64_t>(fcap->half_dt * 1e9));
+              dispatch_after(when, fcap->present_q, ^{
+                if (Metal::IsBackgrounded() ||
+                    fcap->metrics->shutdown.load(std::memory_order_acquire) ||
+                    fcap->metrics->followup_gen.load(std::memory_order_acquire) != fcap->gen)
+                {
+                  return;
+                }
+                std::unique_lock<std::mutex> lk(fcap->metrics->layer_mtx, std::try_to_lock);
+                if (!lk.owns_lock())
+                  return;
+                if (Metal::IsBackgrounded() ||
+                    fcap->metrics->shutdown.load(std::memory_order_acquire) ||
+                    fcap->metrics->followup_gen.load(std::memory_order_acquire) != fcap->gen)
+                {
+                  return;
+                }
+                @autoreleasepool
+                {
+                  auto native_drawable = NextDrawable(fcap->target_layer.Get());
+                  if (!native_drawable)
+                    return;
+                  id<MTLCommandBuffer> cb = [fcap->cmd_queue commandBuffer];
+                  if (!cb)
+                    return;
+                  [cb setLabel:@"Dolphin FrameGen Native Follow-Up"];
+                  auto rp = MRCTransfer([MTLRenderPassDescriptor new]);
+                  [rp colorAttachments][0].texture = [native_drawable texture];
+                  [rp colorAttachments][0].loadAction = MTLLoadActionDontCare;
+                  [rp colorAttachments][0].storeAction = MTLStoreActionStore;
+                  id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
+                  if (enc)
+                  {
+                    [enc setLabel:@"Dolphin FrameGen Copy"];
+                    [enc setRenderPipelineState:fcap->copy_pso];
+                    [enc setFragmentTexture:fcap->snap_tex atIndex:0];
+                    [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+                    [enc endEncoding];
+                    if (fcap->use_present_drawable)
+                    {
+                      [cb presentDrawable:native_drawable];
+                    }
+                    else
+                    {
+                      struct NativeDrawableCapture
+                      {
+                        MRCOwned<id<CAMetalDrawable>> drawable;
+                      };
+                      auto ndcap = std::make_shared<NativeDrawableCapture>();
+                      ndcap->drawable = std::move(native_drawable);
+                      [cb addScheduledHandler:^(id<MTLCommandBuffer>) {
+                        [ndcap->drawable present];
+                      }];
+                    }
+                    if (Metal::CommitCommandBuffer(cb))
+                    {
+                      neostation_dolphin_record_present_metrics(false, fcap->metalfx_upscaled, true);
+                    }
+                  }
+                }
+              });
+            }];
+
+            if (Metal::CommitCommandBuffer(fg_present_cb))
+            {
+              m_reset_next = false;
+              m_has_prev = true;
+              m_slot ^= 1u;
+              *out_interpolated = true;
+              return true;
+            }
+          }
 
           m_reset_next = false;
           m_has_prev = true;
           m_slot ^= 1u;
-          *out_interpolated = true;
           return true;
         }
       }
     }
 
     // Fallback path: present native frame directly without stalling emulation.
+    id<MTLCommandBuffer> fg_cb = [g_queue commandBuffer];
+    if (!fg_cb)
+    {
+      m_has_prev = true;
+      m_reset_next = true;
+      m_slot ^= 1u;
+      return false;
+    }
+
     [fg_cb setLabel:@"Dolphin FrameGen Present"];
     if (thermal_ok && m_backoff_frames == 0 && m_consec_overloads < 3)
       EncodeLumaPyramid(fg_cb, curr);
@@ -2077,7 +2438,7 @@ bool Metal::MetalFXFrameInterpolator::EncodePresentOnDedicatedCmdBuf(
         }];
       }
     }
-    [fg_cb commit];
+    Metal::CommitCommandBuffer(fg_cb);
 
     m_has_prev = true;
     m_reset_next = true;

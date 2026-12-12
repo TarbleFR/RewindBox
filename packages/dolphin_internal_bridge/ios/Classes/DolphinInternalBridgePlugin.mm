@@ -165,6 +165,12 @@ static int32_t DOLNetPlayABI(void) {
   return fn ? fn() : 0;
 }
 
+static void DOLCoreSetBackgrounded(BOOL backgrounded) {
+  typedef int32_t (*Fn)(int32_t);
+  Fn fn = reinterpret_cast<Fn>(dlsym(RTLD_DEFAULT, "neostation_dolphin_set_backgrounded"));
+  if (fn) fn(backgrounded ? 1 : 0);
+}
+
 static NSDictionary* _Nullable DOLNetPlayVersion(void) {
   typedef char* (*Fn)(void);
   Fn fn = reinterpret_cast<Fn>(dlsym(RTLD_DEFAULT, "neostation_dolphin_netplay_version"));
@@ -1364,6 +1370,7 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
 @property(nonatomic, copy, nullable) NSString* activeLogPath;
 @property(atomic, assign) BOOL launchInProgress;
 @property(atomic, assign) BOOL stopInProgress;
+@property(atomic, assign) BOOL pausedForBackground;
 @property(nonatomic, assign) BOOL monitorPollInProgress;
 @property(nonatomic, strong, nullable) UINavigationController* sessionMenu;
 @property(nonatomic, strong, nullable) UINavigationController* netplaySheet;
@@ -1530,8 +1537,14 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
       DOLAppendJSONLog(bridge.activeLogPath ?: @"", @"recording.finished", @"Recording finalized.", bridge.recorder.statistics);
       if (error) DOLAppendJSONLog(bridge.activeLogPath ?: @"", @"recording.failed", error.localizedDescription, nil);
     };
-    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(recordingDidEnterBackground)
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(applicationWillResignActive)
+        name:UIApplicationWillResignActiveNotification object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(applicationDidEnterBackground)
         name:UIApplicationDidEnterBackgroundNotification object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(applicationWillEnterForeground)
+        name:UIApplicationWillEnterForegroundNotification object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(applicationDidBecomeActive)
+        name:UIApplicationDidBecomeActiveNotification object:nil];
   }
   return self;
 }
@@ -1564,6 +1577,72 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
   // ends capture. Finalization stays asynchronous and never waits on the core.
   if (self.recorder.active && !self.recordingOperation)
     [self finishRecordingForOwner:self.dolphinController completion:nil];
+}
+
+- (BOOL)shouldPauseForAppLifecycle {
+  DOLDolphinViewController* owner = self.dolphinController;
+  return owner != nil && !self.stopInProgress && !self.launchInProgress &&
+      !self.sessionMenu && !self.menuOpening && !self.netplaySheet && !owner.touchEditing;
+}
+
+- (void)applicationWillResignActive {
+  if (![self shouldPauseForAppLifecycle] || self.pausedForBackground) return;
+  self.pausedForBackground = YES;
+  [self.dolphinController.translationSession setPaused:YES];
+  dispatch_async(_runtimeQueue, ^{
+    if (neostation_dolphin_is_running() != 0) neostation_dolphin_set_paused(1);
+  });
+}
+
+- (void)applicationDidEnterBackground {
+  [self recordingDidEnterBackground];
+  DOLDolphinViewController* owner = self.dolphinController;
+  if (owner == nil || self.stopInProgress) return;
+  UIApplication* app = UIApplication.sharedApplication;
+  __block UIBackgroundTaskIdentifier bgTask = UIBackgroundTaskInvalid;
+  bgTask = [app beginBackgroundTaskWithName:@"DolphinBackgroundDrain" expirationHandler:^{
+    if (bgTask != UIBackgroundTaskInvalid) {
+      [app endBackgroundTask:bgTask];
+      bgTask = UIBackgroundTaskInvalid;
+    }
+  }];
+  // Immediately gate further Metal commits and drain any in-flight command buffers
+  // (including FrameGen follow-ups and NetPlay sessions) so iOS never kills the
+  // process with kIOGPUCommandBufferCallbackErrorBackgroundExecutionNotPermitted.
+  DOLCoreSetBackgrounded(YES);
+  if ([self shouldPauseForAppLifecycle] && !self.pausedForBackground) {
+    self.pausedForBackground = YES;
+    [owner.translationSession setPaused:YES];
+  }
+  if (!self.launchInProgress && self.pausedForBackground) {
+    dispatch_semaphore_t pausedDone = dispatch_semaphore_create(0);
+    dispatch_async(_runtimeQueue, ^{
+      if (neostation_dolphin_is_running() != 0) neostation_dolphin_set_paused(1);
+      dispatch_semaphore_signal(pausedDone);
+    });
+    dispatch_semaphore_wait(pausedDone, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)));
+    // Drain any final command buffer flushed while transitioning to paused state.
+    DOLCoreSetBackgrounded(YES);
+  }
+  if (bgTask != UIBackgroundTaskInvalid) {
+    [app endBackgroundTask:bgTask];
+    bgTask = UIBackgroundTaskInvalid;
+  }
+}
+
+- (void)applicationWillEnterForeground {
+  DOLCoreSetBackgrounded(NO);
+}
+
+- (void)applicationDidBecomeActive {
+  DOLCoreSetBackgrounded(NO);
+  if (!self.pausedForBackground) return;
+  self.pausedForBackground = NO;
+  if (![self shouldPauseForAppLifecycle]) return;
+  [self.dolphinController.translationSession setPaused:NO];
+  dispatch_async(_runtimeQueue, ^{
+    if (neostation_dolphin_is_running() != 0) neostation_dolphin_set_paused(0);
+  });
 }
 
 - (void)handleMethodCall:(FlutterMethodCall*)call result:(FlutterResult)result {
@@ -2173,6 +2252,7 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
   if (self.dolphinController.touchEditing) return;
   if (DOLNetPlayABI() <= 0) return;
   self.menuOpening = YES;
+  self.pausedForBackground = NO;
   neostation_dolphin_release_touches();
   self.dolphinController.touchOverlay.userInteractionEnabled = NO;
   self.dolphinController.touchOverlay.hidden = YES;
@@ -2285,6 +2365,7 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
   if (self.launchInProgress || self.stopInProgress || self.menuOpening || self.sessionMenu || self.netplaySheet || !self.dolphinController) return;
   if (self.dolphinController.touchEditing) return;
   self.menuOpening = YES;
+  self.pausedForBackground = NO;
   neostation_dolphin_release_touches();
   self.dolphinController.touchOverlay.userInteractionEnabled = NO;
   self.dolphinController.touchOverlay.hidden = YES;
@@ -3058,6 +3139,8 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
   dispatch_block_t prepare = ^{
     self.stopInProgress = YES;
     self.menuOpening = YES;
+    self.pausedForBackground = NO;
+    DOLCoreSetBackgrounded(NO);
     [self stopFrameSampler];
     // The Metal view returns to the iPhone before the core shuts down and the
     // controller is dismissed; the host detaches from the external-display
