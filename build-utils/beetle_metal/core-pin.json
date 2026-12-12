@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
   "release": "beetle-psx-10e4b0c6-lot30",
-  "run": 48893341191,
-  "job": 150365362003,
+  "run": 48905936009,
+  "job": 150408738148,
   "attempt": 1,
   "workflow": ".github/workflows/beetle-metal-core.yml",
-  "artifact": 16579462811,
-  "name": "BeetleMetalCore-553200c7c863dd77b8f63c2e7c91f07b647ad376",
-  "bytes": 1567710,
-  "sha256": "0e498bf528f0aa42de9367fb642ffe8e1bc48eeffbbb45288e445838393166d7",
-  "expiresAt": "2026-12-25T22:58:54Z",
+  "artifact": 16586921693,
+  "name": "BeetleMetalCore-b2863676fa2c9fd9a14a01865f2318ad42d8c2a5",
+  "bytes": 1571795,
+  "sha256": "22e93458841479c2e61edf31d80d799336a028601dc0e1945018f5527844ce40",
+  "expiresAt": "2026-12-26T00:31:34Z",
   "image": "Frameworks/BeetleMetalCore.framework/BeetleMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "62a1f524f0ed73190474783fd7036c9cd5c798df9ba8416b0e6ede5ad518ec4b",
-      "bytes": 9048960
+      "sha256": "3765a71caa2dab12d4b137f88030421043d5823a49df3a437b4272c538261070",
+      "bytes": 9049896
     }
   },
   "metallib": {
     "sha256": "f456977e89eb927f6270ae0a91ece6250540f8c1e924d9e6a29f396710d45ae6",
     "bytes": 177333
   },
-  "packagedFingerprint": "70cdc03f20e433dba8fb1a4a5a351c1eeaa39f856393a5e23f5e54c4480b3b34",
+  "packagedFingerprint": "52a5f33d53bd3d9683f0460ba259ad8d44b5a2ebf70430b6c78a3ada249ef5b0",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -36,15 +36,16 @@
     "/System/Library/Frameworks/QuartzCore.framework/QuartzCore",
     "/System/Library/Frameworks/UIKit.framework/UIKit",
     "/usr/lib/libc++.1.dylib",
+    "/usr/lib/libz.1.dylib",
     "/usr/lib/libSystem.B.dylib",
     "/System/Library/Frameworks/AVFAudio.framework/AVFAudio",
     "/usr/lib/libobjc.A.dylib"
   ],
   "replaces": {
     "source": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
-    "run": 48886691391,
-    "artifact": 16574008698,
-    "packagedFingerprint": "2b8dce816a5274061491843d9c10b14a0199239ca40e56c07540267666dcd537",
+    "run": 48893341191,
+    "artifact": 16579462811,
+    "packagedFingerprint": "70cdc03f20e433dba8fb1a4a5a351c1eeaa39f856393a5e23f5e54c4480b3b34",
     "reason": ""
   }
 }
