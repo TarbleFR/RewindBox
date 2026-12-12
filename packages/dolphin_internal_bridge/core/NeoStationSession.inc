@@ -136,6 +136,72 @@ bool IsDesktopDefault(ControllerEmu::EmulatedController* controller, bool wii)
   return matches == buttons.size();
 }
 
+bool DOLContainsTouchControl(const std::string& expression, const std::string& control)
+{
+  for (size_t offset = 0; offset < expression.size();)
+  {
+    if (expression.compare(offset, 2, "/*") == 0)
+    {
+      const auto end = expression.find("*/", offset + 2);
+      if (end == std::string::npos) return false;
+      offset = end + 2;
+    }
+    else if (expression[offset] == '\'' || expression[offset] == '`')
+    {
+      const char delimiter = expression[offset];
+      const auto end = expression.find(delimiter, offset + 1);
+      if (end == std::string::npos) return false;
+      if (delimiter == '`' && expression.compare(offset, end - offset + 1, control) == 0) return true;
+      offset = end + 1;
+    }
+    else
+    {
+      ++offset;
+    }
+  }
+  return false;
+}
+
+bool DOLAugmentWiiTouchIR(Common::IniFile::Section& section)
+{
+  static constexpr struct
+  {
+    const char* key;
+    int axis;
+  } kAxes[4] = {
+      {"IR/Up", 112},
+      {"IR/Down", 113},
+      {"IR/Left", 114},
+      {"IR/Right", 115},
+  };
+  bool changed = false;
+  for (const auto& entry : kAxes)
+  {
+    std::string current;
+    section.Get(entry.key, &current, "");
+    const std::string touch = "`iOS/4/Touchscreen:Axis " + std::to_string(entry.axis) + "`";
+    if (DOLContainsTouchControl(current, touch)) continue;
+    const std::string augmented = current.find_first_not_of(" \t\r\n") == std::string::npos
+        ? touch
+        : "(" + current + ") | " + touch;
+    section.Set(entry.key, augmented);
+    changed = true;
+  }
+  double pitch = 0.0;
+  if (!section.Get("IR/Total Pitch", &pitch, 0.0) || pitch <= 15.0)
+  {
+    section.Set("IR/Total Pitch", 20);
+    changed = true;
+  }
+  double yaw = 0.0;
+  if (!section.Get("IR/Total Yaw", &yaw, 0.0) || yaw <= 15.0)
+  {
+    section.Set("IR/Total Yaw", 25);
+    changed = true;
+  }
+  return changed;
+}
+
 bool SelectInputProfile(bool wii, int slot, const std::string& device_name)
 {
   auto* config = DOLInputConfig(wii);
@@ -201,6 +267,8 @@ bool SelectInputProfile(bool wii, int slot, const std::string& device_name)
       selected.Set(std::string("Classic/Triggers/") + side + "-Analog", "`" + std::string(side) + " Trigger`");
     }
   }
+  if (wii && slot == 0 && mode == "Physical")
+    DOLAugmentWiiTouchIR(selected);
   controller->LoadConfig(&selected);
   controller->SetDefaultDevice(device_name);
   controller->UpdateReferences(g_controller_interface);
@@ -250,6 +318,19 @@ void ConfigurePhysicalControllers()
       wanted = current.ToString();
     if (mode.empty() || current.ToString() != wanted)
       SelectInputProfile(wii, 0, wanted);
+    else if (wii && mode == "Physical")
+    {
+      Common::IniFile::Section current_section;
+      controller->SaveConfig(&current_section);
+      if (DOLAugmentWiiTouchIR(current_section))
+      {
+        controller->LoadConfig(&current_section);
+        controller->SetDefaultDevice(wanted);
+        controller->UpdateReferences(g_controller_interface);
+        config->SaveConfig();
+        StoreInputProfile(true, 0);
+      }
+    }
   }
   Log("input.devices_changed", "Physical controllers: " + std::to_string(physical.size()));
 }
