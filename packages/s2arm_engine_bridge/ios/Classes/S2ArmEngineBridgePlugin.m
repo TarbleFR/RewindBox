@@ -571,6 +571,8 @@ static BOOL S2ArmFrameGenerationLegacy(void) { const char *value = getenv("S2A_R
   BOOL helperPresent = S2ArmFindHelperBundleIdentifier() != nil;
   BOOL systemDataPresent = S2ArmShippedSystemData() != nil;
   BOOL engineLoaded = rb_s2arm_engine_loaded() != 0;
+  BOOL canSwitchTitle = self.parkedGameId.length && !self.launchInProgress && !self.runningGameId.length &&
+                        !self.graphicsRetry && S2ArmCanSwitchTitle();
   return @{
     @"available" : @(available),
     @"enginePresent" : @(enginePresent),
@@ -586,8 +588,7 @@ static BOOL S2ArmFrameGenerationLegacy(void) { const char *value = getenv("S2A_R
     @"melonxCoreLoaded" : @(S2ArmMeloNXCoreLoaded()),
     @"engineLoaded" : @(engineLoaded),
     @"parkedGameId" : self.parkedGameId ?: @"",
-    @"canSwitchTitle" : @(self.parkedGameId.length && !self.launchInProgress && !self.runningGameId.length &&
-                          !self.graphicsRetry && S2ArmCanSwitchTitle()),
+    @"canSwitchTitle" : @(canSwitchTitle),
     @"retryGameId" : self.graphicsRetry.gid ?: @"",
     @"journalLines" : @(s2arm_journal_lines()),
   };
@@ -683,7 +684,8 @@ static BOOL S2ArmFrameGenerationLegacy(void) { const char *value = getenv("S2A_R
   }
   NSArray *graphicsPaths = @[images, moduleDir, gameData, docs, self.graphicsGeneration.wire ?: @""];
   void *retryEngine = NULL;
-  BOOL resume = NO, switching = NO;
+  BOOL resume = NO;
+  BOOL switching = NO;
   @synchronized(self) {
     if (self.launchInProgress) {   // first: a second tap while a launch or a resume runs is "busy", not "restart"
       result(@{@"success" : @NO, @"error" : @"busy"});
@@ -810,10 +812,11 @@ static BOOL S2ArmStrictGraphicsPrepareEnabled(void) {
                            animated:NO
                          completion:^{
                            char error[600] = "";
+                           NSString *retired = self.parkedGameId;
                            self.parkedGameId = nil;
                            resumeRc = resume(error, sizeof error);
                            if (resumeRc != 0) {
-                             self.parkedGameId = parked() ? gid : nil;
+                             self.parkedGameId = parked() ? retired : nil;
                              resumeError = @(error);
                              [vc dismissViewControllerAnimated:NO completion:^{ dispatch_semaphore_signal(done); }];
                              return;
