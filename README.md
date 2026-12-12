@@ -6,7 +6,7 @@ open a manual or pick up a saved game, all in one app.
 [Latest release](https://github.com/TarbleFR/RewindBox/releases/latest) · [Installation](#requirements-and-installation) · [Support](https://github.com/TarbleFR/RewindBox/issues) · [Credits and licenses](docs/LEGAL_AND_CREDITS.md#engine-licenses)
 
 <p align="center">
-  <img src="assets/readme/rewindbox-banner.png" alt="RewindBox iOS" width="760">
+  <img src="assets/readme/rewindbox-banner.png" alt="RewindBox iOS by TarbleFR" width="760">
 </p>
 
 RewindBox is an independent iOS and iPadOS fork of
@@ -135,10 +135,10 @@ git checkout 0.0.11
 ```
 
 [Release 0.0.11](https://github.com/TarbleFR/RewindBox/releases/tag/0.0.11)
-uses [commit cfb5642](https://github.com/TarbleFR/RewindBox/tree/cfb564205c71eb3894d2c42be21899d3d7d67233),
+uses [source recorded as `cfb5642`](https://github.com/TarbleFR/RewindBox/tree/2eff04d0831c6b62f3b417182b18bcb96a65b33e),
 Flutter 3.47.2 and Xcode 26.3. The internal app version is 0.0.8.
-Use the [frozen manifest](https://github.com/TarbleFR/RewindBox/blob/cfb564205c71eb3894d2c42be21899d3d7d67233/build-utils/delivery/721.json)
-with its [workflow](https://github.com/TarbleFR/RewindBox/blob/cfb564205c71eb3894d2c42be21899d3d7d67233/.github/workflows/standard-delivery.yml)
+Use the [frozen manifest](https://github.com/TarbleFR/RewindBox/blob/2eff04d0831c6b62f3b417182b18bcb96a65b33e/build-utils/delivery/721.json)
+with its [workflow](https://github.com/TarbleFR/RewindBox/blob/2eff04d0831c6b62f3b417182b18bcb96a65b33e/.github/workflows/standard-delivery.yml)
 to identify the inputs and preparation steps. Forks may need to adapt the
 repository-specific build checks described in [BRANDING.md](BRANDING.md).
 
