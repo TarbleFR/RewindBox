@@ -96,8 +96,10 @@ private struct RBTranslationShaderUniforms {
     var cropOriginY: Float
     var cropSizeW: Float
     var cropSizeH: Float
+    var srcTexW: Float
+    var srcTexH: Float
     var flipped: UInt32
-    var pad: UInt32
+    var sharpUpscale: UInt32
 }
 
 /// Non-blocking Apple UMA Metal texture capture pipeline writing directly into a reusable
@@ -127,8 +129,9 @@ public final class RBTranslationMetalCapture: @unchecked Sendable {
     struct RBTranslationUniforms {
         float2 cropOrigin;
         float2 cropSize;
+        float2 srcTexSize;
         uint flipped;
-        uint pad;
+        uint sharpUpscale;
     };
 
     vertex RBTranslationVertexOut rb_translation_vs(uint vid [[vertex_id]]) {
@@ -151,7 +154,20 @@ public final class RBTranslationMetalCapture: @unchecked Sendable {
         float vCoord = (u.flipped != 0u)
             ? (u.cropOrigin.y + (1.0 - st.y) * u.cropSize.y)
             : (u.cropOrigin.y + st.y * u.cropSize.y);
-        half4 color = src.sample(samp, float2(uCoord, vCoord));
+        float2 uv = float2(uCoord, vCoord);
+        if (u.sharpUpscale != 0u && u.srcTexSize.x > 0.0 && u.srcTexSize.y > 0.0) {
+            // Sharp-bilinear upscale: preserves crisp 1px retro bitmap strokes without bilinear gray smear
+            // or harsh nearest-neighbor diagonal staircasing on non-integer scale factors.
+            float2 texel = uv * u.srcTexSize - 0.5;
+            float2 base = floor(texel);
+            float2 fracPart = texel - base;
+            float2 sharpFrac = clamp((fracPart - 0.5) * 3.0 + 0.5, 0.0, 1.0);
+            float2 halfTexel = 0.5 / u.srcTexSize;
+            float2 minUV = u.cropOrigin + halfTexel;
+            float2 maxUV = max(minUV, u.cropOrigin + u.cropSize - halfTexel);
+            uv = clamp((base + sharpFrac + 0.5) / u.srcTexSize, minUV, maxUV);
+        }
+        half4 color = src.sample(samp, uv);
         return half4(color.rgb, half(1.0));
     }
     """
@@ -204,8 +220,14 @@ public final class RBTranslationMetalCapture: @unchecked Sendable {
         )
     }
 
-    /// Computes optimal OCR even dimensions: upscales low-resolution retro frames (up to 4×) so
-    /// 8×8 pixel fonts become crisp ~24px glyphs for Apple Vision, and downscales HD frames to `maxDimension`.
+    /// Computes optimal OCR even dimensions:
+    /// - Corrects anamorphic 240p double-width retro modes (SNES Mode 5 Hi-Res 512×224,
+    ///   PS1/N64 640×240, Saturn 704×240, PC Engine 512×240) where pixels are 1:2 half-width
+    ///   so retro glyphs recover true 4:3 proportions instead of being squashed to half height.
+    ///   True 16:9 / 3:2 handhelds (PSP 480×272, 3DS 400×240, GBA 240×160, DS 256×192) and HD
+    ///   consoles (`sourceHeight > 288`) are never height-doubled.
+    /// - Upscales low-resolution retro frames (up to 4×) so 8×8 pixel fonts become crisp ~24px
+    ///   glyphs for Apple Vision, and downscales HD frames to `maxDimension`.
     public static func targetDimensions(
         sourceWidth: Int,
         sourceHeight: Int,
@@ -213,22 +235,27 @@ public final class RBTranslationMetalCapture: @unchecked Sendable {
         maxDimension: Int
     ) -> (width: Int, height: Int) {
         guard sourceWidth > 0, sourceHeight > 0 else { return (0, 0) }
-        let longest = max(sourceWidth, sourceHeight)
+        let isAnamorphic240p = sourceHeight <= 288
+            && (Double(sourceWidth) / Double(sourceHeight)) >= 1.95
+        let logicalWidth = sourceWidth
+        let logicalHeight = isAnamorphic240p ? (sourceHeight * 2) : sourceHeight
+
+        let longest = max(logicalWidth, logicalHeight)
         if longest > maxDimension {
             let scale = Double(maxDimension) / Double(longest)
-            let w = max(2, Int((Double(sourceWidth) * scale).rounded()) & ~1)
-            let h = max(2, Int((Double(sourceHeight) * scale).rounded()) & ~1)
+            let w = max(2, Int((Double(logicalWidth) * scale).rounded()) & ~1)
+            let h = max(2, Int((Double(logicalHeight) * scale).rounded()) & ~1)
             return (w, h)
         }
         if minDimension > 0 && longest < minDimension {
             let desired = Double(minDimension) / Double(longest)
             let maxAllowed = min(4.0, Double(maxDimension) / Double(longest))
             let scale = min(desired, maxAllowed)
-            let w = max(2, Int((Double(sourceWidth) * scale).rounded()) & ~1)
-            let h = max(2, Int((Double(sourceHeight) * scale).rounded()) & ~1)
+            let w = max(2, Int((Double(logicalWidth) * scale).rounded()) & ~1)
+            let h = max(2, Int((Double(logicalHeight) * scale).rounded()) & ~1)
             return (w, h)
         }
-        return (max(2, sourceWidth & ~1), max(2, sourceHeight & ~1))
+        return (max(2, logicalWidth & ~1), max(2, logicalHeight & ~1))
     }
 
     /// Computes the union crop of active screen regions inside `[0, 1] × [0, 1]` and remaps
@@ -453,13 +480,16 @@ public final class RBTranslationMetalCapture: @unchecked Sendable {
         encoder.setRenderPipelineState(prepared.pipeline)
         encoder.setFragmentTexture(texture, index: 0)
         encoder.setFragmentSamplerState(prepared.sampler, index: 0)
+        let useSharpUpscale = (dstW > effW || dstH > effH)
         var uniforms = RBTranslationShaderUniforms(
             cropOriginX: Float(cropRect.origin.x),
             cropOriginY: Float(cropRect.origin.y),
             cropSizeW: Float(cropRect.size.width),
             cropSizeH: Float(cropRect.size.height),
+            srcTexW: Float(srcW),
+            srcTexH: Float(srcH),
             flipped: verticallyFlipped ? 1 : 0,
-            pad: 0
+            sharpUpscale: useSharpUpscale ? 1 : 0
         )
         encoder.setFragmentBytes(&uniforms, length: MemoryLayout<RBTranslationShaderUniforms>.stride, index: 0)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
