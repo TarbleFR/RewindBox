@@ -129,6 +129,7 @@ jobs:
           RCHEEVOS="packages/beetle_metal_internal_bridge/ios/ThirdParty/rcheevos"
           ln -sfn "$PWD/packages/retro_achievements_session/ios/Classes/Public" "$STUB/retro_achievements_session"
           ln -sfn "$PWD/packages/achievement_translation/ios/Classes/Public" "$STUB/achievement_translation"
+          ln -sfn "$PWD/packages/rewind_translation/ios/Classes/Public" "$STUB/rewind_translation"
           xcrun clang -fobjc-arc -fblocks -fsyntax-only -x objective-c \
             -isysroot "$SDK" -target arm64-apple-ios18.0 -I "$CLASSES" \
             "$CLASSES/BeetleMetalJitArena.m" "$CLASSES/BeetleMetalJitSession.m"

@@ -78,25 +78,33 @@ MetalPresenter::~MetalPresenter() {
 }
 
 void MetalPresenter::SetMainLayer(CAMetalLayer* layer, uint32_t width, uint32_t height) {
+    const bool layerChanged = (mainLayer_ != layer);
     mainLayer_ = layer;
     surfaceW_ = std::max(1u, width);
     surfaceH_ = std::max(1u, height);
     configGen_++;
     if (mainLayer_) {
-        mainLayer_.device = device_;
-        mainLayer_.maximumDrawableCount = 3;
-        mainLayer_.framebufferOnly = YES;
+        if (layerChanged) {
+            mainLayer_.device = device_;
+            mainLayer_.maximumDrawableCount = 3;
+            // Set framebufferOnly only on initial attach so RewindTranslation's temporary
+            // framebufferOnly=NO override survives orientation and skin layout resizes.
+            mainLayer_.framebufferOnly = YES;
+        }
         if (mainLayer_.drawableSize.width <= 0 || mainLayer_.drawableSize.height <= 0) {
             mainLayer_.drawableSize = CGSizeMake(surfaceW_, surfaceH_);
         }
-        ConfigureLayerPixelFormat(mainLayer_, cfg_.hdr_enabled != 0);
+        if (layerChanged) {
+            ConfigureLayerPixelFormat(mainLayer_, cfg_.hdr_enabled != 0);
+        }
     }
 }
 
 void MetalPresenter::SetExternalLayer(CAMetalLayer* layer) {
+    const bool layerChanged = (externalLayer_ != layer);
     externalLayer_ = layer;
     configGen_++;
-    if (externalLayer_) {
+    if (externalLayer_ && layerChanged) {
         externalLayer_.device = device_;
         externalLayer_.maximumDrawableCount = 3;
         externalLayer_.framebufferOnly = YES;

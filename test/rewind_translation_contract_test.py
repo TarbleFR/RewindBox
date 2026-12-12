@@ -27,6 +27,7 @@ ALL_ENGINE_PODS = (
     'rpcs3_internal_bridge',
     'armsx2_internal_bridge',
     'xenia_internal_bridge',
+    'beetle_metal_internal_bridge',
 )
 
 EXPECTED_LOCALES = ('en', 'fr', 'de', 'es', 'it', 'pt', 'ru', 'id', 'ja', 'ko', 'zh', 'zh_Hant')
@@ -109,6 +110,12 @@ class RewindTranslationContractTest(unittest.TestCase):
             'packages/xenia_internal_bridge/ios/Classes/XeniaSessionMenu.mm': (
                 'RBTranslationMenuTitle',
                 'xenia.menu.autoTranslation',
+            ),
+            'packages/beetle_metal_internal_bridge/ios/Classes/BeetleMetalInternalBridgePlugin.mm': (
+                'RBTranslationSessionHandle',
+                'RBTranslationMenuTitle',
+                'RBTranslationMenuSummary',
+                'onCloseAndResume',
             ),
         }
         for rel, tokens in checks.items():

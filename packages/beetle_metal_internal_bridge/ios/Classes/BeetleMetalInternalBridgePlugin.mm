@@ -24,6 +24,7 @@
 
 #import <achievement_translation/RBAchievementTranslation.h>
 #import <retro_achievements_session/RBRASession.h>
+#import <rewind_translation/RewindTranslation.h>
 
 #import <AVFoundation/AVFoundation.h>
 #import <CoreHaptics/CoreHaptics.h>
@@ -401,6 +402,7 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
 
 @interface RBBeetleMetalMenuViewController : UITableViewController
 @property(nonatomic, copy) NSArray<NSDictionary*>* sections;
+@property(nonatomic, copy, nullable) void (^onWillAppear)(void);
 @property(nonatomic, copy) void (^onResume)(void);
 @property(nonatomic, copy) void (^onQuit)(void);
 - (void)moveSelectionBy:(NSInteger)delta;
@@ -439,6 +441,11 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
                                         action:@selector(resumeTapped)];
     self.tableView.backgroundColor = [UIColor colorWithRed:0.08 green:0.08 blue:0.10 alpha:1.0];
     self.tableView.separatorColor = [UIColor colorWithWhite:1.0 alpha:0.12];
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    if (self.onWillAppear) self.onWillAppear();
 }
 
 - (void)quitTapped {
@@ -546,6 +553,8 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
 @property(nonatomic, copy, nullable) NSString* frontendDir;
 @property(nonatomic, copy, nullable) NSString* gameKey;
 @property(nonatomic, copy) NSString* gameStem;
+@property(nonatomic, copy, nullable) NSString* gameTitle;
+@property(nonatomic, copy, nullable) NSString* uiLocale;
 @property(nonatomic, copy, nullable) NSString* raGameHash;
 @property(nonatomic, strong, nullable) NSDictionary* achievementConfiguration;
 @property(nonatomic, assign) NeoBeetleMetalGraphicsConfig graphicsConfig;
@@ -570,6 +579,7 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
     RBBeetleMetalOverlayView* _overlay;
     BeetleMetalSkinOverlay* _skinOverlay;
     BeetleMetalAchievements* _achievements;
+    RBTranslationSessionHandle* _translationSession;
     UIButton* _menuButton;
     UILabel* _hudLabel;
     UILabel* _toastLabel;
@@ -712,6 +722,41 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
     _toastLabel.userInteractionEnabled = NO;
     [self.view addSubview:_toastLabel];
 
+    // Universal on-device real-time game translation (RewindTranslation — Apple Vision + Translation).
+    // Captures strictly the isolated Metal _renderView below touch/HUD/translation overlays, with exact
+    // normalized outputRect mapping for both full-screen and custom .deltaskin/.manicskin layouts.
+    _translationSession = [RBTranslationSessionHandle
+        attachWithEngineId:@"beetle_metal"
+                    gameId:[self translationGameId]
+                 gameTitle:[self translationGameTitle]
+                    locale:[self translationLocale]
+          overlayContainer:self.view
+        renderViewProvider:^UIView* {
+            __typeof__(self) s = weakSelf;
+            return s ? s->_renderView : nil;
+        }
+        screenDescriptorsProvider:^NSArray<RBTranslationScreenDescriptor*>* {
+            __typeof__(self) s = weakSelf;
+            if (!s || !s->_renderView) return @[];
+            const CGRect bounds = s.view.bounds;
+            const CGRect rvFrame = s->_renderView.frame;
+            if (bounds.size.width < 16.0 || bounds.size.height < 16.0 ||
+                rvFrame.size.width < 16.0 || rvFrame.size.height < 16.0) {
+                return @[];
+            }
+            const CGRect outRect = CGRectMake(
+                rvFrame.origin.x / bounds.size.width,
+                rvFrame.origin.y / bounds.size.height,
+                rvFrame.size.width / bounds.size.width,
+                rvFrame.size.height / bounds.size.height);
+            return @[
+                [RBTranslationScreenDescriptor screenWithIndex:0
+                                                    sourceRect:CGRectMake(0.0, 0.0, 1.0, 1.0)
+                                                    outputRect:outRect
+                                                 rotationSteps:0]
+            ];
+        }];
+
     [self setupControllers];
     [self setupHaptics];
 
@@ -753,6 +798,7 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
                                          (uint32_t)std::max<CGFloat>(1.0, std::round(targetFrame.size.width * scale)),
                                          (uint32_t)std::max<CGFloat>(1.0, std::round(targetFrame.size.height * scale)));
             }
+            [_translationSession setNeedsLayoutUpdate];
         }
     }
 }
@@ -766,6 +812,23 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
                                  32);
     _toastLabel.frame = CGRectMake((self.view.bounds.size.width - 260) * 0.5,
                                    safe.top + 56, 260, 32);
+    [_translationSession setNeedsLayoutUpdate];
+}
+
+- (NSString*)translationGameId {
+    if (self.gameKey.length > 0) return self.gameKey;
+    if (self.gameStem.length > 0) return self.gameStem;
+    return self.gameTitle ?: @"";
+}
+
+- (NSString*)translationGameTitle {
+    if (self.gameTitle.length > 0) return self.gameTitle;
+    return self.gameStem ?: @"PlayStation";
+}
+
+- (NSString*)translationLocale {
+    if (self.uiLocale.length > 0) return self.uiLocale;
+    return NSLocale.preferredLanguages.firstObject ?: @"en";
 }
 
 static const int kBeetleMetalStateSlots = 5;
@@ -1220,7 +1283,7 @@ static const int kBeetleMetalStateSlots = 5;
                         RBBeetleMetalMenuViewController* activeMenu =
                             [s->_menuNav.topViewController isKindOfClass:RBBeetleMetalMenuViewController.class]
                                 ? (RBBeetleMetalMenuViewController*)s->_menuNav.topViewController
-                                : s->_menuVC;
+                                : nil;
                         if (backEdge) {
                             if (s->_menuNav.viewControllers.count > 1) {
                                 [s->_menuNav popViewControllerAnimated:YES];
@@ -1652,6 +1715,29 @@ static NSString* AspectModeLabel(uint32_t m) {
             }]];
         }
     }
+    NSString* trGameId = [self translationGameId];
+    NSString* trLocale = [self translationLocale];
+    NSString* trSummary = RBTranslationMenuSummary(trGameId, trLocale);
+    [sysRows addObject:[RBBeetleMetalMenuRow
+        rowWithTitle:RBTranslationMenuTitle(trLocale)
+              detail:(trSummary.length > 0 ? [trSummary stringByAppendingString:@" ›"] : @"›")
+         destructive:NO
+             handler:^{
+        __typeof__(self) s = weakSelf;
+        if (!s || !s->_translationSession || !s->_menuNav) return;
+        UIViewController* trVC = [s->_translationSession
+            makeSettingsViewControllerWithOnDismiss:^{
+                __typeof__(self) inner = weakSelf;
+                if (inner) [inner reloadMenuData];
+            }
+            onCloseAndResume:^{
+                __typeof__(self) inner = weakSelf;
+                if (inner) [inner closeQuickMenuAndResume];
+            }];
+        if (trVC) {
+            [s->_menuNav pushViewController:trVC animated:YES];
+        }
+    }]];
     [sysRows addObject:[RBBeetleMetalMenuRow rowWithTitle:@"RetroAchievements"
                                                    detail:(_achievements ? _achievements.statusSummary : @"Désactivé")
                                               destructive:NO
@@ -1763,11 +1849,13 @@ static NSString* AspectModeLabel(uint32_t m) {
     }
     [self noteHostEventTag:"beetle-metal" detail:@"menu: opened"];
     [_achievements setPaused:YES];
+    [_translationSession setPaused:YES];
     if (self.api && self.instance) self.api->set_paused(self.instance, 1);
 
     RBBeetleMetalMenuViewController* menu = [[RBBeetleMetalMenuViewController alloc] init];
     menu.sections = [self buildMenuSections];
     __weak __typeof__(self) weakSelf = self;
+    menu.onWillAppear = ^{ [weakSelf reloadMenuData]; };
     menu.onResume = ^{ [weakSelf closeQuickMenuAndResume]; };
     menu.onQuit = ^{ [weakSelf stopAndDismiss]; };
     _menuVC = menu;
@@ -1821,6 +1909,7 @@ static NSString* AspectModeLabel(uint32_t m) {
             [s noteHostEventTag:"beetle-metal" detail:@"menu: closed"];
             s.api->set_paused(s.instance, 0);
             [s->_achievements setPaused:NO];
+            [s->_translationSession setPaused:NO];
         }
     };
     if (nav && nav.presentingViewController) {
@@ -1839,6 +1928,7 @@ static NSString* AspectModeLabel(uint32_t m) {
         [self noteHostEventTag:"beetle-metal" detail:@"menu: closed"];
         self.api->set_paused(self.instance, 0);
         [_achievements setPaused:NO];
+        [_translationSession setPaused:NO];
     }
 }
 
@@ -1853,6 +1943,8 @@ static NSString* AspectModeLabel(uint32_t m) {
     [_overlay releaseAllTouches];
     [_skinOverlay releaseAllInputs];
     [BeetleMetalSkinOverlay clearImageCache];
+    [_translationSession invalidate];
+    _translationSession = nil;
 
     // Stop RetroAchievements synchronously BEFORE unload_game() so rcheevos never reads freed RAM.
     NSDictionary* raConfig = self.achievementConfiguration;
@@ -1893,6 +1985,11 @@ static NSString* AspectModeLabel(uint32_t m) {
     } else {
         dismissSelf();
     }
+}
+
+- (void)dealloc {
+    [_translationSession invalidate];
+    _translationSession = nil;
 }
 
 @end
@@ -2045,6 +2142,8 @@ static NSString* AspectModeLabel(uint32_t m) {
         NSString* skinsDir   = [args[@"skinsDir"] isKindOfClass:NSString.class] ? args[@"skinsDir"] : nil;
         NSString* frontendDir= [args[@"frontendDir"] isKindOfClass:NSString.class] ? args[@"frontendDir"] : nil;
         NSString* gameKey    = [args[@"gameKey"] isKindOfClass:NSString.class] ? args[@"gameKey"] : nil;
+        NSString* gameTitle  = [args[@"gameTitle"] isKindOfClass:NSString.class] ? args[@"gameTitle"] : nil;
+        NSString* uiLocale   = [args[@"uiLocale"] isKindOfClass:NSString.class] ? args[@"uiLocale"] : nil;
         NSString* raGameHash = [args[@"raGameHash"] isKindOfClass:NSString.class] ? args[@"raGameHash"] : nil;
         NSString* cacheDir   = args[@"cacheDir"] ?: @"";
         NSString* logPath    = args[@"logPath"] ?: @"";
@@ -2072,6 +2171,8 @@ static NSString* AspectModeLabel(uint32_t m) {
         vc.frontendDir = frontendDir;
         vc.gameKey = gameKey;
         vc.gameStem = romPath.lastPathComponent.stringByDeletingPathExtension;
+        vc.gameTitle = gameTitle;
+        vc.uiLocale = uiLocale;
         vc.raGameHash = raGameHash;
         vc.achievementConfiguration = raConfig;
         vc.graphicsConfig = baseCfg.graphics;
