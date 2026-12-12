@@ -122,16 +122,17 @@ public:
   // 2D history texture for Dolphin's final present render pass.
   id<MTLTexture> BeginFrame(id<MTLDevice> device, u32 width, u32 height, MTLPixelFormat format);
 
-  // Encodes presentation for the just-rendered native frame:
-  // - If eligible, encodes optical flow + MetalFX midpoint interpolation + GPU scene-cut copy
-  //   onto render_cmdbuf, presents the midpoint drawable, and schedules an asynchronous native
-  //   follow-up copy on a dedicated serial dispatch queue after half the frame interval so the
-  //   emulation/video thread never blocks on a second synchronous nextDrawable().
-  // - Otherwise copies the native history frame directly onto a single drawable on render_cmdbuf.
-  // Always returns true if a presentation was encoded on render_cmdbuf (caller commits render_cmdbuf).
-  bool EncodePresentOnRenderCmdBuf(id<MTLDevice> device, id<MTLCommandBuffer> render_cmdbuf,
-                                   CAMetalLayer* layer, bool use_present_drawable,
-                                   bool metalfx_upscaled, bool* out_interpolated);
+  // Encodes presentation for the just-rendered native frame on a dedicated MTLCommandBuffer
+  // committed to g_queue immediately after Dolphin's backbuffer pass:
+  // - Isolates pure FrameGen GPU time (luma + optical flow + MetalFX + copy) from Dolphin's
+  //   XFB/PostProcessing blit so EMA overload detection never measures Dolphin's render work.
+  // - If eligible, encodes optical flow + MetalFX midpoint interpolation + GPU scene-cut copy,
+  //   presents the midpoint drawable, and schedules an asynchronous native follow-up copy on a
+  //   dedicated serial dispatch queue after half the frame interval.
+  // - Otherwise copies the native history frame directly onto a single drawable.
+  bool EncodePresentOnDedicatedCmdBuf(id<MTLDevice> device, CAMetalLayer* layer,
+                                      bool use_present_drawable, bool metalfx_upscaled,
+                                      bool* out_interpolated);
 
   void ResetHistory();
   void ReleaseResources();
@@ -158,7 +159,8 @@ private:
   MRCOwned<id<MTLBuffer>> m_scene_cut_flag[2];
 
   MRCOwned<id<MTLComputePipelineState>> m_pso_luma;
-  MRCOwned<id<MTLComputePipelineState>> m_pso_match;
+  MRCOwned<id<MTLComputePipelineState>> m_pso_match_coarse;
+  MRCOwned<id<MTLComputePipelineState>> m_pso_match_fine;
   MRCOwned<id<MTLComputePipelineState>> m_pso_upsample_mv;
   MRCOwned<id<MTLRenderPipelineState>> m_pso_copy;
   MRCOwned<id<MTLRenderPipelineState>> m_pso_copy_cut;
@@ -352,8 +354,6 @@ struct FGMatchParams {
   uint2 block_grid;
   uint2 pred_grid;
   uint pred_stride;
-  uint scale_to_fine;
-  uint is_fine;
   uint pad0;
 };
 
@@ -425,47 +425,43 @@ kernel void dol_fg_luma_pyramid(
   }
 }
 
-// 8x8 block matcher: 16x16 threads per block. Coarse searches +-8 (step 1 at 1/16 = +-128 px),
-// fine refines +-8 around upsampled coarse vector at 1/4 res.
-kernel void dol_fg_block_match(
+// Coarse 8x8 block matcher at 1/16 res: 16x16 threads search [-8, +7] (= [-128, +112] full-res px).
+kernel void dol_fg_block_match_coarse(
     texture2d<half, access::read> cur [[texture(0)]],
     texture2d<half, access::read> prev [[texture(1)]],
     constant FGMatchParams& p [[buffer(0)]],
-    device const float2* pred [[buffer(1)]],
-    device float2* out_mv [[buffer(2)]],
-    device atomic_uint* cut_blocks [[buffer(3)]],
+    device float2* out_mv [[buffer(1)]],
     uint2 b [[threadgroup_position_in_grid]],
     uint2 t [[thread_position_in_threadgroup]],
     uint li [[thread_index_in_threadgroup]],
     uint sl [[thread_index_in_simdgroup]],
-    uint sg [[simdgroup_index_in_threadgroup]]) {
+    uint sg [[simdgroup_index_in_threadgroup]],
+    uint sg_count [[simdgroups_per_threadgroup]]) {
   if (b.x >= p.block_grid.x || b.y >= p.block_grid.y) return;
 
   threadgroup half blk[64];
   threadgroup half win[24 * 24];
-  threadgroup half zero_diff[64];
-  threadgroup uint sg_best[8];
+  threadgroup uint sg_best[16];
+  threadgroup float sg_zsad[16];
 
   int W = int(p.cur_size.x);
   int H = int(p.cur_size.y);
   int2 orig = int2(b) * 8;
-  int2 pred_off = int2(0);
-  if (p.is_fine != 0u && p.pred_grid.x > 0u && p.pred_grid.y > 0u) {
-    uint2 pb = min(b / max(p.pred_stride, 1u), p.pred_grid - 1u);
-    pred_off = int2(round(pred[pb.y * p.pred_grid.x + pb.x] * 4.0f));
-  }
 
+  float zdiff = 0.0f;
   if (li < 64u) {
     int2 cpos = clamp(orig + int2(int(li & 7u), int(li >> 3u)), int2(0), int2(W - 1, H - 1));
     half cval = cur.read(uint2(cpos)).r;
     blk[li] = cval;
-    zero_diff[li] = abs(cval - prev.read(uint2(cpos)).r);
+    zdiff = float(abs(cval - prev.read(uint2(cpos)).r));
   }
+  float z_sg = simd_sum(zdiff);
+  if (sl == 0u) sg_zsad[sg] = z_sg;
 
   for (uint k = li; k < 576u; k += 256u) {
     int wy = int(k / 24u);
     int wx = int(k - uint(wy) * 24u);
-    int2 qpos = clamp(orig + pred_off + int2(wx - 8, wy - 8), int2(0), int2(W - 1, H - 1));
+    int2 qpos = clamp(orig + int2(wx - 8, wy - 8), int2(0), int2(W - 1, H - 1));
     win[k] = prev.read(uint2(qpos)).r;
   }
 
@@ -489,11 +485,91 @@ kernel void dol_fg_block_match(
   threadgroup_barrier(mem_flags::mem_threadgroup);
 
   if (sg == 0u) {
-    uint k2 = simd_min(sl < 8u ? sg_best[sl] : 0xFFFFFFFFu);
-    float zsad = simd_sum(sl < 32u ? (float(zero_diff[sl]) + float(zero_diff[sl + 32u])) : 0.0f);
+    uint k2 = simd_min(sl < sg_count ? sg_best[sl] : 0xFFFFFFFFu);
+    float zsad = simd_sum(sl < sg_count ? sg_zsad[sl] : 0.0f);
     if (sl == 0u) {
       int dx = int(k2 & 31u) - 8;
       int dy = int((k2 >> 5u) & 31u) - 8;
+      float best = as_type<float>(k2 & ~0x3FFu);
+      int2 vec = int2(dx, dy);
+      if (zsad <= best * 1.04f + 0.08f) {
+        vec = int2(0);
+      }
+      out_mv[b.y * p.block_grid.x + b.x] = float2(vec);
+    }
+  }
+}
+
+// Fine 8x8 block matcher at 1/4 res: 8x8 threads (64 = 2 SIMD groups on Apple GPU) refine [-4, +3]
+// (= [-16, +12] full-res px, 2x coarse grid spacing) around upsampled coarse prediction.
+// 4.0x fewer ALU candidates and 2.25x fewer window loads than a 16x16 fine search.
+kernel void dol_fg_block_match_fine(
+    texture2d<half, access::read> cur [[texture(0)]],
+    texture2d<half, access::read> prev [[texture(1)]],
+    constant FGMatchParams& p [[buffer(0)]],
+    device const float2* pred [[buffer(1)]],
+    device float2* out_mv [[buffer(2)]],
+    device atomic_uint* cut_blocks [[buffer(3)]],
+    uint2 b [[threadgroup_position_in_grid]],
+    uint2 t [[thread_position_in_threadgroup]],
+    uint li [[thread_index_in_threadgroup]],
+    uint sl [[thread_index_in_simdgroup]],
+    uint sg [[simdgroup_index_in_threadgroup]],
+    uint sg_count [[simdgroups_per_threadgroup]]) {
+  if (b.x >= p.block_grid.x || b.y >= p.block_grid.y) return;
+
+  threadgroup half blk[64];
+  threadgroup half win[16 * 16];
+  threadgroup uint sg_best[4];
+  threadgroup float sg_zsad[4];
+
+  int W = int(p.cur_size.x);
+  int H = int(p.cur_size.y);
+  int2 orig = int2(b) * 8;
+  int2 pred_off = int2(0);
+  if (p.pred_grid.x > 0u && p.pred_grid.y > 0u) {
+    uint2 pb = min(b / max(p.pred_stride, 1u), p.pred_grid - 1u);
+    pred_off = int2(round(pred[pb.y * p.pred_grid.x + pb.x] * 4.0f));
+  }
+
+  int2 cpos = clamp(orig + int2(int(li & 7u), int(li >> 3u)), int2(0), int2(W - 1, H - 1));
+  half cval = cur.read(uint2(cpos)).r;
+  blk[li] = cval;
+  float z_sg = simd_sum(float(abs(cval - prev.read(uint2(cpos)).r)));
+  if (sl == 0u) sg_zsad[sg] = z_sg;
+
+  for (uint k = li; k < 256u; k += 64u) {
+    int wx = int(k & 15u);
+    int wy = int(k >> 4u);
+    int2 qpos = clamp(orig + pred_off + int2(wx - 4, wy - 4), int2(0), int2(W - 1, H - 1));
+    win[k] = prev.read(uint2(qpos)).r;
+  }
+
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+
+  half4 acc = half4(0.0h);
+  int base = int(t.y) * 16 + int(t.x);
+  for (int y = 0; y < 8; ++y) {
+    int bi = y * 8;
+    int wi = base + y * 16;
+    acc += abs(half4(blk[bi], blk[bi + 1], blk[bi + 2], blk[bi + 3])
+             - half4(win[wi], win[wi + 1], win[wi + 2], win[wi + 3]))
+         + abs(half4(blk[bi + 4], blk[bi + 5], blk[bi + 6], blk[bi + 7])
+             - half4(win[wi + 4], win[wi + 5], win[wi + 6], win[wi + 7]));
+  }
+  float sad = float(acc.x + acc.y + acc.z + acc.w);
+  uint key = (as_type<uint>(sad) & ~0x3FFu) | (t.y << 5u) | t.x;
+  key = simd_min(key);
+  if (sl == 0u) sg_best[sg] = key;
+
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+
+  if (sg == 0u) {
+    uint k2 = simd_min(sl < sg_count ? sg_best[sl] : 0xFFFFFFFFu);
+    float zsad = simd_sum(sl < sg_count ? sg_zsad[sl] : 0.0f);
+    if (sl == 0u) {
+      int dx = int(k2 & 31u) - 4;
+      int dy = int((k2 >> 5u) & 31u) - 4;
       float best = as_type<float>(k2 & ~0x3FFu);
       int2 vec = pred_off + int2(dx, dy);
       // Prefer zero motion on static/flat blocks to avoid HUD shimmer.
@@ -502,7 +578,7 @@ kernel void dol_fg_block_match(
         best = zsad;
       }
       out_mv[b.y * p.block_grid.x + b.x] = float2(vec);
-      if (p.is_fine != 0u && (best * (1.0f / 64.0f)) > 0.16f) {
+      if ((best * (1.0f / 64.0f)) > 0.16f) {
         atomic_fetch_add_explicit(cut_blocks, 1u, memory_order_relaxed);
       }
     }
@@ -1271,6 +1347,8 @@ bool Metal::MetalFXFrameInterpolator::ShouldUseOffscreenTarget(id<MTLDevice> dev
   if (m_backoff_frames > 0)
   {
     --m_backoff_frames;
+    if (m_backoff_frames == 0)
+      m_metrics->ema_gpu_ms.store(0.0, std::memory_order_relaxed);
     ResetHistory();
     return false;
   }
@@ -1314,8 +1392,8 @@ void Metal::MetalFXFrameInterpolator::ReleaseResources()
 
 bool Metal::MetalFXFrameInterpolator::EnsureShaders(id<MTLDevice> device, MTLPixelFormat format)
 {
-  if (m_pso_luma && m_pso_match && m_pso_upsample_mv && m_pso_copy && m_pso_copy_cut &&
-      m_copy_format == format)
+  if (m_pso_luma && m_pso_match_coarse && m_pso_match_fine && m_pso_upsample_mv && m_pso_copy &&
+      m_pso_copy_cut && m_copy_format == format)
   {
     return true;
   }
@@ -1343,15 +1421,18 @@ bool Metal::MetalFXFrameInterpolator::EnsureShaders(id<MTLDevice> device, MTLPix
 
     if (!m_pso_luma)
       m_pso_luma = make_compute(@"dol_fg_luma_pyramid");
-    if (!m_pso_match)
-      m_pso_match = make_compute(@"dol_fg_block_match");
+    if (!m_pso_match_coarse)
+      m_pso_match_coarse = make_compute(@"dol_fg_block_match_coarse");
+    if (!m_pso_match_fine)
+      m_pso_match_fine = make_compute(@"dol_fg_block_match_fine");
     if (!m_pso_upsample_mv)
       m_pso_upsample_mv = make_compute(@"dol_fg_upsample_mv");
 
     auto vfn = MRCTransfer([lib newFunctionWithName:@"dol_fg_copy_vertex"]);
     auto ffn = MRCTransfer([lib newFunctionWithName:@"dol_fg_copy_fragment"]);
     auto fcut = MRCTransfer([lib newFunctionWithName:@"dol_fg_copy_cut_fragment"]);
-    if (!m_pso_luma || !m_pso_match || !m_pso_upsample_mv || !vfn || !ffn || !fcut)
+    if (!m_pso_luma || !m_pso_match_coarse || !m_pso_match_fine || !m_pso_upsample_mv || !vfn ||
+        !ffn || !fcut)
     {
       m_shaders_failed = true;
       return false;
@@ -1444,10 +1525,10 @@ bool Metal::MetalFXFrameInterpolator::EnsureResources(id<MTLDevice> device, u32 
       {
         m_history[i] = make_tex(format, width, height, color_u,
                                 i == 0 ? @"Dolphin FG History 0" : @"Dolphin FG History 1");
-        m_luma4[i] = make_tex(MTLPixelFormatR16Float, mv_w, mv_h,
+        m_luma4[i] = make_tex(MTLPixelFormatR8Unorm, mv_w, mv_h,
                               MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite,
                               @"Dolphin FG Luma 1/4");
-        m_luma16[i] = make_tex(MTLPixelFormatR16Float, l16_w, l16_h,
+        m_luma16[i] = make_tex(MTLPixelFormatR8Unorm, l16_w, l16_h,
                                MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite,
                                @"Dolphin FG Luma 1/16");
       }
@@ -1553,8 +1634,6 @@ void Metal::MetalFXFrameInterpolator::EncodeMotionSearch(id<MTLCommandBuffer> cm
     u32 bx, by;
     u32 pred_bx, pred_by;
     u32 pred_stride;
-    u32 scale_to_fine;
-    u32 is_fine;
     u32 pad0;
   };
 
@@ -1570,7 +1649,7 @@ void Metal::MetalFXFrameInterpolator::EncodeMotionSearch(id<MTLCommandBuffer> cm
     return;
   [enc setLabel:@"Dolphin FG Optical Flow"];
 
-  // Pass 1: Coarse 1/16 search
+  // Pass 1: Coarse 1/16 search (16x16 threads/block, +-8 coarse = +-128 full-res px)
   FGMatchParams coarse_p = {
       static_cast<u32>([m_luma16[curr_slot] width]),
       static_cast<u32>([m_luma16[curr_slot] height]),
@@ -1579,24 +1658,21 @@ void Metal::MetalFXFrameInterpolator::EncodeMotionSearch(id<MTLCommandBuffer> cm
       0u,
       0u,
       1u,
-      4u,
-      0u,
       0u,
   };
-  [enc setComputePipelineState:m_pso_match];
+  [enc setComputePipelineState:m_pso_match_coarse];
   [enc setTexture:m_luma16[curr_slot] atIndex:0];
   [enc setTexture:m_luma16[prev_slot] atIndex:1];
   [enc setBytes:&coarse_p length:sizeof(coarse_p) atIndex:0];
   [enc setBuffer:m_coarse_mv offset:0 atIndex:1];
-  [enc setBuffer:m_coarse_mv offset:0 atIndex:2];
-  [enc setBuffer:m_cut_counter offset:0 atIndex:3];
   [enc dispatchThreadgroups:MTLSizeMake(m_coarse_bx, m_coarse_by, 1)
       threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
 
-  // Pass 2: Fine 1/4 refinement around upsampled coarse prediction
+  // Pass 2: Fine 1/4 refinement (8x8 threads/block = 64 threads, [-4..+3] around coarse prediction)
   FGMatchParams fine_p = {
-      m_mv_w, m_mv_h, m_fine_bx, m_fine_by, m_coarse_bx, m_coarse_by, 4u, 1u, 1u, 0u,
+      m_mv_w, m_mv_h, m_fine_bx, m_fine_by, m_coarse_bx, m_coarse_by, 4u, 0u,
   };
+  [enc setComputePipelineState:m_pso_match_fine];
   [enc setTexture:m_luma4[curr_slot] atIndex:0];
   [enc setTexture:m_luma4[prev_slot] atIndex:1];
   [enc setBytes:&fine_p length:sizeof(fine_p) atIndex:0];
@@ -1604,7 +1680,7 @@ void Metal::MetalFXFrameInterpolator::EncodeMotionSearch(id<MTLCommandBuffer> cm
   [enc setBuffer:m_fine_mv offset:0 atIndex:2];
   [enc setBuffer:m_cut_counter offset:0 atIndex:3];
   [enc dispatchThreadgroups:MTLSizeMake(m_fine_bx, m_fine_by, 1)
-      threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+      threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
 
   // Pass 3: Bilinear upsample into RG16Float motionTexture + compute per-slot scene-cut flag
   u32 dims[4] = {m_mv_w, m_mv_h, m_fine_bx, m_fine_by};
@@ -1657,13 +1733,13 @@ bool Metal::MetalFXFrameInterpolator::EncodeCopyToDrawable(id<MTLCommandBuffer> 
   }
 }
 
-bool Metal::MetalFXFrameInterpolator::EncodePresentOnRenderCmdBuf(
-    id<MTLDevice> device, id<MTLCommandBuffer> render_cmdbuf, CAMetalLayer* layer,
-    bool use_present_drawable, bool metalfx_upscaled, bool* out_interpolated)
+bool Metal::MetalFXFrameInterpolator::EncodePresentOnDedicatedCmdBuf(
+    id<MTLDevice> device, CAMetalLayer* layer, bool use_present_drawable, bool metalfx_upscaled,
+    bool* out_interpolated)
 {
   *out_interpolated = false;
 
-  if (!m_frame_active || !render_cmdbuf || !layer)
+  if (!m_frame_active || !layer || !g_queue)
     return false;
   m_frame_active = false;
 
@@ -1678,29 +1754,30 @@ bool Metal::MetalFXFrameInterpolator::EncodePresentOnRenderCmdBuf(
   m_last_native_time = now;
 
   const bool steady_dt = dt >= 0.008 && dt <= 0.045;
+  const bool timing_ready = m_has_prev && steady_dt;
   const bool thermal_ok = !IsThermalOrPowerConstrained();
   const int inflight = m_metrics->inflight.load(std::memory_order_acquire);
   const double ema_ms = m_metrics->ema_gpu_ms.load(std::memory_order_relaxed);
-  // render_cmdbuf here contains ONLY the final backbuffer blit + FrameGen work (native EFB/XFB
-  // was flushed before BindBackbuffer). Keep pure FrameGen GPU cost <= min(6.5 ms, 35% of dt).
-  const double max_fg_ms = std::min(6.5, dt * 1000.0 * 0.35);
-  const bool gpu_budget_ok = ema_ms <= 0.0 || ema_ms < max_fg_ms;
+  // fg_cb runs strictly after Dolphin's PostProcessing/XFB cmdbuf on the same serial MTLCommandQueue,
+  // so GPUEndTime - GPUStartTime measures 100% pure FrameGen GPU time (luma + optical flow + MetalFX
+  // + copy). Never evaluate overload budget on frame 0 (!timing_ready) where dt == 0.
+  const double max_fg_ms = timing_ready ? std::min(9.5, dt * 1000.0 * 0.45) : 9.5;
+  const bool gpu_budget_ok = !timing_ready || ema_ms <= 0.0 || ema_ms < max_fg_ms;
 
   // Allow 1 pipelined FG command buffer in flight (inflight <= 1) so GPU execution overlaps CPU.
-  bool want_interp = m_has_prev && steady_dt && thermal_ok && inflight <= 1 && gpu_budget_ok &&
+  bool want_interp = timing_ready && thermal_ok && inflight <= 1 && gpu_budget_ok &&
                      !m_metrics->gpu_failed.load(std::memory_order_acquire);
 
-  if (!gpu_budget_ok || inflight > 1)
+  if (timing_ready && (!gpu_budget_ok || inflight > 1))
   {
     ++m_consec_overloads;
-    if (m_consec_overloads >= 3)
+    if (m_consec_overloads >= 4)
     {
-      // Enter clean hysteresis cooldown (~0.4s) where BindBackbuffer renders directly to the
-      // drawable with zero offscreen/luma/copy tax, rather than oscillating ON/OFF every frame.
-      m_backoff_frames = 24;
+      // Enter clean hysteresis cooldown (~0.75-1.0s) where BindBackbuffer renders directly to the
+      // drawable with zero offscreen/luma/copy tax, and reset EMA cleanly on recovery.
+      m_backoff_frames = 45;
       m_consec_overloads = 0;
-      if (ema_ms > 0.0)
-        m_metrics->ema_gpu_ms.store(ema_ms * 0.75, std::memory_order_relaxed);
+      m_metrics->ema_gpu_ms.store(0.0, std::memory_order_relaxed);
     }
   }
   else if (want_interp)
@@ -1712,6 +1789,15 @@ bool Metal::MetalFXFrameInterpolator::EncodePresentOnRenderCmdBuf(
   {
     std::lock_guard<std::mutex> layer_lock(m_metrics->layer_mtx);
 
+    id<MTLCommandBuffer> fg_cb = [g_queue commandBuffer];
+    if (!fg_cb)
+    {
+      m_has_prev = true;
+      m_reset_next = true;
+      m_slot ^= 1u;
+      return false;
+    }
+
     if (@available(iOS 26.0, macOS 26.0, *))
     {
       if (want_interp)
@@ -1719,10 +1805,11 @@ bool Metal::MetalFXFrameInterpolator::EncodePresentOnRenderCmdBuf(
         auto mid_drawable = NextDrawable(layer);
         if (mid_drawable)
         {
+          [fg_cb setLabel:@"Dolphin FrameGen Interpolate"];
           if (!m_luma_valid[prev])
-            EncodeLumaPyramid(render_cmdbuf, prev);
-          EncodeLumaPyramid(render_cmdbuf, curr);
-          EncodeMotionSearch(render_cmdbuf, curr, prev);
+            EncodeLumaPyramid(fg_cb, prev);
+          EncodeLumaPyramid(fg_cb, curr);
+          EncodeMotionSearch(fg_cb, curr, prev);
 
           DOL_FI_PROTO fi = static_cast<DOL_FI_PROTO>(m_interpolator.Get());
           const bool reset =
@@ -1745,90 +1832,141 @@ bool Metal::MetalFXFrameInterpolator::EncodePresentOnRenderCmdBuf(
           [fi setJitterOffsetY:0.0f];
           [fi setDepthReversed:NO];
           [fi setShouldResetHistory:reset];
-          [fi encodeToCommandBuffer:render_cmdbuf];
+          [fi encodeToCommandBuffer:fg_cb];
           [fi setColorTexture:nil];
           [fi setPrevColorTexture:nil];
           [fi setDepthTexture:nil];
           [fi setMotionTexture:nil];
           [fi setOutputTexture:nil];
 
-          EncodeCopyToDrawable(render_cmdbuf, m_mid_tex, m_history[curr], m_scene_cut_flag[curr],
+          EncodeCopyToDrawable(fg_cb, m_mid_tex, m_history[curr], m_scene_cut_flag[curr],
                                [mid_drawable texture]);
           if (use_present_drawable)
           {
-            [render_cmdbuf presentDrawable:mid_drawable];
+            [fg_cb presentDrawable:mid_drawable];
           }
           else
           {
-            id<CAMetalDrawable> sched_drawable = mid_drawable.Get();
-            [render_cmdbuf addScheduledHandler:^(id<MTLCommandBuffer>) {
-              [sched_drawable present];
+            // Retain drawable across async scheduled callback under MRC (-fno-objc-arc).
+            struct DrawableCapture
+            {
+              MRCOwned<id<CAMetalDrawable>> drawable;
+            };
+            auto dcap = std::make_shared<DrawableCapture>();
+            dcap->drawable = std::move(mid_drawable);
+            [fg_cb addScheduledHandler:^(id<MTLCommandBuffer>) {
+              [dcap->drawable present];
             }];
           }
 
           m_metrics->inflight.fetch_add(1, std::memory_order_acq_rel);
-          std::shared_ptr<SharedMetrics> metrics = m_metrics;
-          id<MTLBuffer> cut_buf = m_scene_cut_flag[curr].Get();
-          [render_cmdbuf addCompletedHandler:^(id<MTLCommandBuffer> cb) {
-            metrics->inflight.fetch_sub(1, std::memory_order_acq_rel);
+
+          // Hold MRCOwned references inside C++ shared_ptrs so MRC (-fno-objc-arc) blocks remain
+          // memory-safe even if ReleaseResources() runs during a resize or memory warning.
+          struct CompletedCapture
+          {
+            std::shared_ptr<SharedMetrics> metrics;
+            MRCOwned<id<MTLBuffer>> cut_buf;
+            bool measure_ema = false;
+          };
+          auto ccap = std::make_shared<CompletedCapture>();
+          ccap->metrics = m_metrics;
+          ccap->cut_buf = m_scene_cut_flag[curr];
+          // Skip cold warmup/reset frames (2x luma + MetalFX history reset) when updating EMA so a
+          // one-off cold spike cannot poison ema_gpu_ms and trigger a cooldown loop.
+          ccap->measure_ema = !reset;
+          [fg_cb addCompletedHandler:^(id<MTLCommandBuffer> cb) {
+            ccap->metrics->inflight.fetch_sub(1, std::memory_order_acq_rel);
             if ([cb status] == MTLCommandBufferStatusError)
             {
-              metrics->gpu_failed.store(true, std::memory_order_release);
+              ccap->metrics->gpu_failed.store(true, std::memory_order_release);
             }
             else
             {
-              const double g_start = [cb GPUStartTime];
-              const double g_end = [cb GPUEndTime];
-              if (g_end > g_start)
+              if (ccap->measure_ema)
               {
-                const double ms = (g_end - g_start) * 1000.0;
-                const double prev_ema = metrics->ema_gpu_ms.load(std::memory_order_relaxed);
-                const double next_ema = prev_ema > 0.0 ? (prev_ema * 0.8 + ms * 0.2) : ms;
-                metrics->ema_gpu_ms.store(next_ema, std::memory_order_relaxed);
+                const double g_start = [cb GPUStartTime];
+                const double g_end = [cb GPUEndTime];
+                if (g_end > g_start)
+                {
+                  const double ms = (g_end - g_start) * 1000.0;
+                  const double prev_ema = ccap->metrics->ema_gpu_ms.load(std::memory_order_relaxed);
+                  const double next_ema = prev_ema > 0.0 ? (prev_ema * 0.8 + ms * 0.2) : ms;
+                  ccap->metrics->ema_gpu_ms.store(next_ema, std::memory_order_relaxed);
+                }
               }
-              const u32 cut_flag = *static_cast<const volatile u32*>([cut_buf contents]);
+              const u32 cut_flag =
+                  *static_cast<const volatile u32*>([ccap->cut_buf contents]);
               if (cut_flag != 0u)
-                metrics->last_cut.store(true, std::memory_order_release);
+                ccap->metrics->last_cut.store(true, std::memory_order_release);
             }
           }];
 
           // Schedule the native follow-up copy asynchronously after half the native interval.
           // Only 1 drawable is held by the video thread; if frame N+1 arrives before half_dt,
           // my_gen mismatches and the stale follow-up is skipped cleanly without blocking.
-          const double half_dt = std::clamp(dt * 0.5, 0.004, 0.022);
-          id<MTLTexture> snap_tex = m_history[curr].Get();
-          id<MTLRenderPipelineState> copy_pso = m_pso_copy.Get();
-          id<MTLCommandQueue> cmd_queue = g_queue.Get();
-          CAMetalLayer* target_layer = layer;
-          dispatch_queue_t present_q = m_present_queue;
-          [render_cmdbuf addScheduledHandler:^(id<MTLCommandBuffer>) {
-            if (!present_q || metrics->shutdown.load(std::memory_order_acquire) ||
-                metrics->followup_gen.load(std::memory_order_acquire) != my_gen)
+          struct FollowupCapture
+          {
+            std::shared_ptr<SharedMetrics> metrics;
+            MRCOwned<id<MTLTexture>> snap_tex;
+            MRCOwned<id<MTLRenderPipelineState>> copy_pso;
+            MRCOwned<id<MTLCommandQueue>> cmd_queue;
+            MRCOwned<CAMetalLayer*> target_layer;
+            dispatch_queue_t present_q = nullptr;
+            u64 gen = 0;
+            double half_dt = 0.008;
+            bool use_present_drawable = false;
+            bool metalfx_upscaled = false;
+            ~FollowupCapture()
+            {
+              if (present_q)
+                dispatch_release(present_q);
+            }
+          };
+          auto fcap = std::make_shared<FollowupCapture>();
+          fcap->metrics = m_metrics;
+          fcap->snap_tex = m_history[curr];
+          fcap->copy_pso = m_pso_copy;
+          fcap->cmd_queue = g_queue;
+          fcap->target_layer = MRCRetain(layer);
+          if (m_present_queue)
+          {
+            dispatch_retain(m_present_queue);
+            fcap->present_q = m_present_queue;
+          }
+          fcap->gen = my_gen;
+          fcap->half_dt = std::clamp(dt * 0.5, 0.004, 0.022);
+          fcap->use_present_drawable = use_present_drawable;
+          fcap->metalfx_upscaled = metalfx_upscaled;
+
+          [fg_cb addScheduledHandler:^(id<MTLCommandBuffer>) {
+            if (!fcap->present_q || fcap->metrics->shutdown.load(std::memory_order_acquire) ||
+                fcap->metrics->followup_gen.load(std::memory_order_acquire) != fcap->gen)
             {
               return;
             }
             const dispatch_time_t when =
-                dispatch_time(DISPATCH_TIME_NOW, static_cast<int64_t>(half_dt * 1e9));
-            dispatch_after(when, present_q, ^{
-              if (metrics->shutdown.load(std::memory_order_acquire) ||
-                  metrics->followup_gen.load(std::memory_order_acquire) != my_gen)
+                dispatch_time(DISPATCH_TIME_NOW, static_cast<int64_t>(fcap->half_dt * 1e9));
+            dispatch_after(when, fcap->present_q, ^{
+              if (fcap->metrics->shutdown.load(std::memory_order_acquire) ||
+                  fcap->metrics->followup_gen.load(std::memory_order_acquire) != fcap->gen)
               {
                 return;
               }
-              std::unique_lock<std::mutex> lk(metrics->layer_mtx, std::try_to_lock);
+              std::unique_lock<std::mutex> lk(fcap->metrics->layer_mtx, std::try_to_lock);
               if (!lk.owns_lock())
                 return;
-              if (metrics->shutdown.load(std::memory_order_acquire) ||
-                  metrics->followup_gen.load(std::memory_order_acquire) != my_gen)
+              if (fcap->metrics->shutdown.load(std::memory_order_acquire) ||
+                  fcap->metrics->followup_gen.load(std::memory_order_acquire) != fcap->gen)
               {
                 return;
               }
               @autoreleasepool
               {
-                auto native_drawable = NextDrawable(target_layer);
+                auto native_drawable = NextDrawable(fcap->target_layer.Get());
                 if (!native_drawable)
                   return;
-                id<MTLCommandBuffer> cb = [cmd_queue commandBuffer];
+                id<MTLCommandBuffer> cb = [fcap->cmd_queue commandBuffer];
                 if (!cb)
                   return;
                 [cb setLabel:@"Dolphin FrameGen Native Follow-Up"];
@@ -1840,27 +1978,34 @@ bool Metal::MetalFXFrameInterpolator::EncodePresentOnRenderCmdBuf(
                 if (enc)
                 {
                   [enc setLabel:@"Dolphin FrameGen Copy"];
-                  [enc setRenderPipelineState:copy_pso];
-                  [enc setFragmentTexture:snap_tex atIndex:0];
+                  [enc setRenderPipelineState:fcap->copy_pso];
+                  [enc setFragmentTexture:fcap->snap_tex atIndex:0];
                   [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
                   [enc endEncoding];
-                  if (use_present_drawable)
+                  if (fcap->use_present_drawable)
                   {
                     [cb presentDrawable:native_drawable];
                   }
                   else
                   {
-                    id<CAMetalDrawable> sched_drawable = native_drawable.Get();
+                    struct NativeDrawableCapture
+                    {
+                      MRCOwned<id<CAMetalDrawable>> drawable;
+                    };
+                    auto ndcap = std::make_shared<NativeDrawableCapture>();
+                    ndcap->drawable = std::move(native_drawable);
                     [cb addScheduledHandler:^(id<MTLCommandBuffer>) {
-                      [sched_drawable present];
+                      [ndcap->drawable present];
                     }];
                   }
                   [cb commit];
-                  neostation_dolphin_record_present_metrics(false, metalfx_upscaled, true);
+                  neostation_dolphin_record_present_metrics(false, fcap->metalfx_upscaled, true);
                 }
               }
             });
           }];
+
+          [fg_cb commit];
 
           m_reset_next = false;
           m_has_prev = true;
@@ -1872,27 +2017,34 @@ bool Metal::MetalFXFrameInterpolator::EncodePresentOnRenderCmdBuf(
     }
 
     // Fallback path: present native frame directly without stalling emulation.
-    if (thermal_ok && m_backoff_frames == 0 && m_consec_overloads < 2)
-      EncodeLumaPyramid(render_cmdbuf, curr);
+    [fg_cb setLabel:@"Dolphin FrameGen Present"];
+    if (thermal_ok && m_backoff_frames == 0 && m_consec_overloads < 3)
+      EncodeLumaPyramid(fg_cb, curr);
     else
       m_luma_valid[curr] = false;
 
     auto native_drawable = NextDrawable(layer);
     if (native_drawable)
     {
-      EncodeCopyToDrawable(render_cmdbuf, m_history[curr], nil, nil, [native_drawable texture]);
+      EncodeCopyToDrawable(fg_cb, m_history[curr], nil, nil, [native_drawable texture]);
       if (use_present_drawable)
       {
-        [render_cmdbuf presentDrawable:native_drawable];
+        [fg_cb presentDrawable:native_drawable];
       }
       else
       {
-        id<CAMetalDrawable> sched_drawable = native_drawable.Get();
-        [render_cmdbuf addScheduledHandler:^(id<MTLCommandBuffer>) {
-          [sched_drawable present];
+        struct FallbackDrawableCapture
+        {
+          MRCOwned<id<CAMetalDrawable>> drawable;
+        };
+        auto fdcap = std::make_shared<FallbackDrawableCapture>();
+        fdcap->drawable = std::move(native_drawable);
+        [fg_cb addScheduledHandler:^(id<MTLCommandBuffer>) {
+          [fdcap->drawable present];
         }];
       }
     }
+    [fg_cb commit];
 
     m_has_prev = true;
     m_reset_next = true;
