@@ -248,7 +248,11 @@ retains all omitted hashes, measurements, hypotheses and previous attempts.
   SHA256SUMS `732661888` downloaded and checked; both listed hashes match.
   [Public file proof](evidence/release-0.0.11-public-download.json);
   [original package proof](evidence/release-0.0.11-build721-download.json).
-  **Repository publication follow-through:** README now advertises 0.0.11/721
+  **12 December 2026** — The [public overview](../README.md) and
+  [engine index](LEGAL_AND_CREDITS.md#engine-licenses) distinguish the public release
+  from [development sources and notices](https://github.com/TarbleFR/RewindBox/tree/2d1361c0ccd00ba60363edd8d0c317ad61aeb51e).
+  The download, feed and release assets are unchanged.
+  **Original 0.0.11 publication record** — The README advertised 0.0.11/721
   in its actual download links, What's new section, component table and source-build
   recipe; pending-publication text and old 559 download/recipe removed.
   Root `source.json` activated on main and Claude with the byte-identical release
