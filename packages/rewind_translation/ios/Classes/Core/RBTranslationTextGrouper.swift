@@ -959,8 +959,8 @@ public enum RBTranslationTextGrouper {
                 let prevWords = prevText.split(whereSeparator: \.isWhitespace).count
                 let nextWords = nextText.split(whereSeparator: \.isWhitespace).count
                 if prevWords <= 2 && nextWords <= 2
-                    && prevText.count <= 14 && nextText.count <= 14
-                    && pb.width <= 0.36 && nb.width <= 0.36
+                    && prevText.count <= 22 && nextText.count <= 22
+                    && pb.width <= 0.48 && nb.width <= 0.48
                 {
                     return true
                 }
