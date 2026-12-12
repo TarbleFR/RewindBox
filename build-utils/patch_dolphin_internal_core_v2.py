@@ -1547,8 +1547,8 @@ def patch_savestate_results(root: Path) -> None:
     patch(source, 'static bool ReadHeader(const std::string& filename, StateHeader& header);',
                  '// ReadHeader is declared in Core/State.h for NeoStation slot validation.',
                  'unhide ReadHeader forward declaration')
-    patch(source, 'static bool ReadHeader(const std::string& filename, StateHeader& header)\n{',
-                 'bool ReadHeader(const std::string& filename, StateHeader& header)\n{',
+    patch(source, '\nstatic bool ReadHeader(const std::string& filename, StateHeader& header)\n{',
+                 '\nbool ReadHeader(const std::string& filename, StateHeader& header)\n{',
                  'expose State::ReadHeader')
     for signature in ('void SaveAs(Core::System& system, std::string filename)',
                       'void LoadAs(Core::System& system, std::string filename)'):
