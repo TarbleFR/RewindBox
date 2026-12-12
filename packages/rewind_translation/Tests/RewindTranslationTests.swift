@@ -1539,4 +1539,63 @@ final class RewindTranslationTests: XCTestCase {
             "Peak-aware 3x3 ROI signature must immediately detect short word removal on black background"
         )
     }
+
+    func testStabilizerPreservesReadingOrderRegardlessOfAreaAndClearsStaleOnSceneReplace() {
+        var stabilizer = RBTranslationStabilizer(graceMissingPasses: 1)
+        let full = CGRect(x: 0, y: 0, width: 1, height: 1)
+
+        // Small top option ("Débutant") + much larger bottom option ("Paramètres avancés"):
+        // deduplication must NEVER reorder bottom before top (critical for `.subtitles` reading order!).
+        let topSmall = RBTranslatedTextBlock(
+            stableID: "b0",
+            sourceText: "Beginner",
+            translatedText: "Débutant",
+            targetLanguage: "fr",
+            isRightToLeft: false,
+            overlayNormalizedBox: CGRect(x: 0.40, y: 0.30, width: 0.16, height: 0.04),
+            screenIndex: 0,
+            screenOutputRect: full,
+            lineCount: 1,
+            fromCache: false
+        )
+        let bottomLarge = RBTranslatedTextBlock(
+            stableID: "b1",
+            sourceText: "Advanced Settings",
+            translatedText: "Paramètres avancés",
+            targetLanguage: "fr",
+            isRightToLeft: false,
+            overlayNormalizedBox: CGRect(x: 0.20, y: 0.50, width: 0.60, height: 0.08),
+            screenIndex: 0,
+            screenOutputRect: full,
+            lineCount: 1,
+            fromCache: false
+        )
+        let ordered = stabilizer.update(with: [bottomLarge, topSmall])
+        XCTAssertEqual(ordered.map(\.translatedText), ["Débutant", "Paramètres avancés"])
+
+        // Authoritative scene replacement (`clearImmediatelyOnEmpty: true` or `forceReplace: true`)
+        // with a new block elsewhere on screen MUST immediately drop non-overlapping stale blocks.
+        let newDialogue = RBTranslatedTextBlock(
+            stableID: "b2",
+            sourceText: "Welcome!",
+            translatedText: "Bienvenue !",
+            targetLanguage: "fr",
+            isRightToLeft: false,
+            overlayNormalizedBox: CGRect(x: 0.10, y: 0.75, width: 0.80, height: 0.15),
+            screenIndex: 0,
+            screenOutputRect: full,
+            lineCount: 1,
+            fromCache: false
+        )
+        let replaced = stabilizer.update(with: [newDialogue], clearImmediatelyOnEmpty: true, forceReplace: false)
+        XCTAssertEqual(replaced.count, 1)
+        XCTAssertEqual(replaced.first?.translatedText, "Bienvenue !")
+
+        // ALL-CAPS 2-word left-aligned settings menu items stay separated.
+        let capsMenu = RBTranslationTextGrouper.group(lines: [
+            RBRecognizedLine(text: "CONTROLLER CONFIG", confidence: 0.94, screenNormalizedBox: CGRect(x: 0.15, y: 0.30, width: 0.42, height: 0.05), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "GRAPHICS OPTIONS", confidence: 0.94, screenNormalizedBox: CGRect(x: 0.15, y: 0.37, width: 0.40, height: 0.05), screenIndex: 0, screenOutputRect: full),
+        ])
+        XCTAssertEqual(capsMenu.map(\.text), ["CONTROLLER CONFIG", "GRAPHICS OPTIONS"])
+    }
 }

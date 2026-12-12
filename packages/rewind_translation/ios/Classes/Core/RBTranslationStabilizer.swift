@@ -123,19 +123,23 @@ public struct RBTranslationStabilizer: Sendable {
             }
         }
 
-        // Keep unmatched previous entries briefly during transient OCR hiccups ONLY when no incoming block
-        // overlaps or contains them (using both IoU and intersection-over-min-area so split/resized dialogue
-        // blocks never leave ghost boxes stacked underneath or on top).
-        for (idx, entry) in tracked.enumerated() where !usedTrackedIndices.contains(idx) {
-            let nextMissing = entry.missingPasses + 1
-            guard nextMissing <= graceMissingPasses else { continue }
-            let occluded = incoming.contains {
-                $0.screenIndex == entry.block.screenIndex
-                    && (Self.iou($0.overlayNormalizedBox, entry.block.overlayNormalizedBox) >= 0.15
-                        || Self.overlapRatio($0.overlayNormalizedBox, entry.block.overlayNormalizedBox) >= 0.22)
-            }
-            if !occluded {
-                nextTracked.append(TrackedEntry(block: entry.block, missingPasses: nextMissing))
+        // Keep unmatched previous entries briefly during transient OCR hiccups ONLY when:
+        // - this pass is NOT an authoritative replacement (`forceReplace` or scene cut / post-settle
+        //   `clearImmediatelyOnEmpty`), AND
+        // - no incoming block overlaps or contains them (using both IoU and intersection-over-min-area
+        //   so split/resized dialogue blocks never leave ghost boxes stacked underneath or on top).
+        if !forceReplace && !clearImmediatelyOnEmpty {
+            for (idx, entry) in tracked.enumerated() where !usedTrackedIndices.contains(idx) {
+                let nextMissing = entry.missingPasses + 1
+                guard nextMissing <= graceMissingPasses else { continue }
+                let occluded = incoming.contains {
+                    $0.screenIndex == entry.block.screenIndex
+                        && (Self.iou($0.overlayNormalizedBox, entry.block.overlayNormalizedBox) >= 0.15
+                            || Self.overlapRatio($0.overlayNormalizedBox, entry.block.overlayNormalizedBox) >= 0.22)
+                }
+                if !occluded {
+                    nextTracked.append(TrackedEntry(block: entry.block, missingPasses: nextMissing))
+                }
             }
         }
 
@@ -168,7 +172,20 @@ public struct RBTranslationStabilizer: Sendable {
                 kept.append(entry)
             }
         }
-        return kept
+        // Restore canonical reading order (screenIndex -> top-to-bottom -> left-to-right) so both
+        // `.overlay` and `.subtitles` ALWAYS preserve the exact original reading sequence regardless of box area.
+        return kept.sorted { a, b in
+            if a.block.screenIndex != b.block.screenIndex {
+                return a.block.screenIndex < b.block.screenIndex
+            }
+            let ba = a.block.overlayNormalizedBox
+            let bb = b.block.overlayNormalizedBox
+            let rowTol = min(ba.height, bb.height) * 0.45
+            if abs(ba.midY - bb.midY) <= rowTol {
+                return ba.minX < bb.minX
+            }
+            return ba.minY < bb.minY
+        }
     }
 
     private func bestMatchIndex(for candidate: RBTranslatedTextBlock, excluding used: Set<Int>) -> Int? {
