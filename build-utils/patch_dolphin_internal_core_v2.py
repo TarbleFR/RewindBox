@@ -2956,16 +2956,20 @@ def patch_metal_modernization(root: Path) -> None:
           '    id<MTLBuffer> vertices = nullptr;\n'
           '    id<MTLBuffer> indices = nullptr;\n'
           '    id<MTLBuffer> vs_uniform_buffer = nullptr;\n'
-          '    u32 vs_uniform_offset = 0;',
-          'cache latest VS uniform buffer and offset in StateTracker::State')
+          '    u32 vs_uniform_offset = 0;\n'
+          '    id<MTLBuffer> ps_uniform_buffer = nullptr;\n'
+          '    u32 ps_uniform_offset = 0;',
+          'cache latest VS and PS uniform buffers/offsets in StateTracker::State')
     patch(st_h,
           '  bool m_manual_buffer_upload = false;',
           '  bool m_manual_buffer_upload = false;\n'
           '  bool m_current_pass_depth_free = false;\n'
           '  bool m_discard_depth_on_end = false;\n'
           '  bool m_current_pass_has_unknown_depth_store = false;\n'
-          '  bool m_current_pass_has_unknown_stencil_store = false;',
-          'track active DepthFree pass and deferred depth storeAction state in MTLStateTracker.h')
+          '  bool m_current_pass_has_unknown_stencil_store = false;\n'
+          '  bool m_gx_vs_uniform_dirty = true;\n'
+          '  bool m_gx_ps_uniform_dirty = true;',
+          'track active DepthFree pass, deferred depth storeAction, and GX uniform dirty flags in MTLStateTracker.h')
 
     patch(st_mm,
           'bool Metal::StateTracker::UsageTracker::PrepareForAllocation(u64 last_draw, size_t amt)\n'
@@ -3122,17 +3126,37 @@ def patch_metal_modernization(root: Path) -> None:
           '  auto initial_ring_size = [](UploadBuffer idx) -> size_t {\n'
           '    switch (idx)\n'
           '    {\n'
-          '    case UploadBuffer::Vertex: return 1024 * 1024;\n'
-          '    case UploadBuffer::Index: return 512 * 1024;\n'
-          '    case UploadBuffer::Uniform: return 256 * 1024;\n'
-          '    case UploadBuffer::Texels: return 256 * 1024;\n'
+          '    case UploadBuffer::Vertex: return 4 * 1024 * 1024;\n'
+          '    case UploadBuffer::Index: return 1024 * 1024;\n'
+          '    case UploadBuffer::Uniform: return 512 * 1024;\n'
+          '    case UploadBuffer::Texels: return 512 * 1024;\n'
           '    case UploadBuffer::Other: return 64 * 1024;\n'
           '    }\n'
           '  };\n'
+          '  auto shrink_threshold_for = [](UploadBuffer idx) -> size_t {\n'
+          '    switch (idx)\n'
+          '    {\n'
+          '    case UploadBuffer::Vertex: return 32 * 1024 * 1024;\n'
+          '    case UploadBuffer::Index: return 16 * 1024 * 1024;\n'
+          '    case UploadBuffer::Texels: return 16 * 1024 * 1024;\n'
+          '    case UploadBuffer::Uniform: return 8 * 1024 * 1024;\n'
+          '    case UploadBuffer::Other: return 8 * 1024 * 1024;\n'
+          '    }\n'
+          '  };\n'
+          '  auto shrink_target_for = [&](UploadBuffer idx) -> size_t {\n'
+          '    switch (idx)\n'
+          '    {\n'
+          '    case UploadBuffer::Vertex: return 8 * 1024 * 1024;\n'
+          '    case UploadBuffer::Index: return 2 * 1024 * 1024;\n'
+          '    case UploadBuffer::Texels: return 2 * 1024 * 1024;\n'
+          '    default: return initial_ring_size(idx);\n'
+          '    }\n'
+          '  };\n'
           '  const size_t base_size = initial_ring_size(buffer_idx);\n'
-          '  constexpr size_t kUploadShrinkThreshold = 8 * 1024 * 1024;\n'
+          '  const size_t shrink_threshold = shrink_threshold_for(buffer_idx);\n'
+          '  const size_t shrink_target = shrink_target_for(buffer_idx);\n'
           '  const bool shrink_idle = !needs_new && !m_manual_buffer_upload && buffer.usage.Empty() &&\n'
-          '                           buffer.usage.Size() > kUploadShrinkThreshold && amt <= base_size;\n'
+          '                           buffer.usage.Size() > shrink_threshold && amt <= shrink_target;\n'
           '  if (needs_new || shrink_idle) [[unlikely]]\n'
           '  {\n'
           '    @autoreleasepool\n'
@@ -3155,6 +3179,10 @@ def patch_metal_modernization(root: Path) -> None:
           '      {\n'
           '        m_state.vs_uniform_buffer = nullptr;\n'
           '        m_state.vs_uniform_offset = 0;\n'
+          '        m_state.ps_uniform_buffer = nullptr;\n'
+          '        m_state.ps_uniform_offset = 0;\n'
+          '        m_gx_vs_uniform_dirty = true;\n'
+          '        m_gx_ps_uniform_dirty = true;\n'
           '        m_flags.has_gx_vs_uniform = false;\n'
           '        m_flags.has_gx_ps_uniform = false;\n'
           '      }\n'
@@ -3175,7 +3203,7 @@ def patch_metal_modernization(root: Path) -> None:
           '      // Orphan or shrink idle buffer; on UMA (iOS), CPU-write/GPU-read ring slots are\n'
           '      // tracked by UsageTracker, so untracked hazard mode avoids per-draw driver overhead.\n'
           '      size_t newsize =\n'
-          '          shrink_idle ? base_size : std::max<size_t>(buffer.usage.Size() * 2, base_size);\n'
+          '          shrink_idle ? shrink_target : std::max<size_t>(buffer.usage.Size() * 2, base_size);\n'
           '      while (newsize < amt)\n'
           '        newsize *= 2;\n'
           '      MTLResourceOptions options =\n'
@@ -3582,8 +3610,6 @@ def patch_metal_modernization(root: Path) -> None:
           '  m_discard_depth_on_end = false;\n'
           '  m_current_pass_has_unknown_depth_store = false;\n'
           '  m_current_pass_has_unknown_stencil_store = false;\n'
-          '  m_state.vs_uniform_buffer = nullptr;\n'
-          '  m_state.vs_uniform_offset = 0;\n'
           '}',
           'resolve deferred depth/stencil storeAction and reset pass flags on EndRenderPass')
 
@@ -3657,7 +3683,11 @@ def patch_metal_modernization(root: Path) -> None:
           '    return;\n'
           '  m_render_used_textures.clear();\n'
           '  m_state.vs_uniform_buffer = nullptr;\n'
-          '  m_state.vs_uniform_offset = 0;',
+          '  m_state.vs_uniform_offset = 0;\n'
+          '  m_state.ps_uniform_buffer = nullptr;\n'
+          '  m_state.ps_uniform_offset = 0;\n'
+          '  m_gx_vs_uniform_dirty = true;\n'
+          '  m_gx_ps_uniform_dirty = true;',
           'scope autoreleasepool, backport encoder termination, and drain texture decode encoder in FlushEncoders')
     patch(st_mm,
           '  if (g_features.manual_buffer_upload && !m_manual_buffer_upload)\n'
@@ -3728,6 +3758,30 @@ def patch_metal_modernization(root: Path) -> None:
           '  m_flags.has_utility_ps_uniform = false;\n'
           '}',
           'skip redundant SetUtilityUniform copies and zero-pad alignment bytes')
+
+    patch(st_mm,
+          'void Metal::StateTracker::InvalidateUniforms(bool vertex, bool geometry, bool fragment)\n'
+          '{\n'
+          '  m_flags.has_gx_vs_uniform &= !vertex;\n'
+          '  m_flags.has_gx_gs_uniform &= !geometry;\n'
+          '  m_flags.has_gx_ps_uniform &= !fragment;\n'
+          '}',
+          'void Metal::StateTracker::InvalidateUniforms(bool vertex, bool geometry, bool fragment)\n'
+          '{\n'
+          '  if (vertex)\n'
+          '  {\n'
+          '    m_flags.has_gx_vs_uniform = false;\n'
+          '    m_gx_vs_uniform_dirty = true;\n'
+          '  }\n'
+          '  if (geometry)\n'
+          '    m_flags.has_gx_gs_uniform = false;\n'
+          '  if (fragment)\n'
+          '  {\n'
+          '    m_flags.has_gx_ps_uniform = false;\n'
+          '    m_gx_ps_uniform_dirty = true;\n'
+          '  }\n'
+          '}',
+          'separate GX uniform data dirty state from encoder binding state in InvalidateUniforms')
 
     patch(st_mm,
           'void Metal::StateTracker::SetVertexBufferNow(u32 idx, id<MTLBuffer> buffer, u32 offset)\n'
@@ -3970,23 +4024,60 @@ def patch_metal_modernization(root: Path) -> None:
           '      ADDSTAT(g_stats.this_frame.bytes_uniform_streamed,\n'
           '              Align(sizeof(VertexShaderConstants), AlignMask::Uniform));\n'
           '    }',
-          '      Map map = Allocate(UploadBuffer::Uniform, sizeof(VertexShaderConstants), AlignMask::Uniform);\n'
-          '      auto& system = Core::System::GetInstance();\n'
-          '      auto& vertex_shader_manager = system.GetVertexShaderManager();\n'
-          '      memcpy(map.cpu_buffer, &vertex_shader_manager.constants, sizeof(VertexShaderConstants));\n'
-          '      m_state.vs_uniform_buffer = map.gpu_buffer;\n'
-          '      m_state.vs_uniform_offset = static_cast<u32>(map.gpu_offset);\n'
-          '      SetVertexBufferNow(1, map.gpu_buffer, static_cast<u32>(map.gpu_offset));\n'
-          '      if (pipe->UsesFragmentBuffer(1))\n'
-          '        SetFragmentBufferNow(1, map.gpu_buffer, static_cast<u32>(map.gpu_offset));\n'
-          '      ADDSTAT(g_stats.this_frame.bytes_uniform_streamed,\n'
-          '              Align(sizeof(VertexShaderConstants), AlignMask::Uniform));\n'
+          '      if (!m_gx_vs_uniform_dirty && m_state.vs_uniform_buffer)\n'
+          '      {\n'
+          '        SetVertexBufferNow(1, m_state.vs_uniform_buffer, m_state.vs_uniform_offset);\n'
+          '        if (pipe->UsesFragmentBuffer(1))\n'
+          '          SetFragmentBufferNow(1, m_state.vs_uniform_buffer, m_state.vs_uniform_offset);\n'
+          '      }\n'
+          '      else\n'
+          '      {\n'
+          '        Map map = Allocate(UploadBuffer::Uniform, sizeof(VertexShaderConstants), AlignMask::Uniform);\n'
+          '        auto& system = Core::System::GetInstance();\n'
+          '        auto& vertex_shader_manager = system.GetVertexShaderManager();\n'
+          '        memcpy(map.cpu_buffer, &vertex_shader_manager.constants, sizeof(VertexShaderConstants));\n'
+          '        m_state.vs_uniform_buffer = map.gpu_buffer;\n'
+          '        m_state.vs_uniform_offset = static_cast<u32>(map.gpu_offset);\n'
+          '        m_gx_vs_uniform_dirty = false;\n'
+          '        SetVertexBufferNow(1, map.gpu_buffer, static_cast<u32>(map.gpu_offset));\n'
+          '        if (pipe->UsesFragmentBuffer(1))\n'
+          '          SetFragmentBufferNow(1, map.gpu_buffer, static_cast<u32>(map.gpu_offset));\n'
+          '        ADDSTAT(g_stats.this_frame.bytes_uniform_streamed,\n'
+          '                Align(sizeof(VertexShaderConstants), AlignMask::Uniform));\n'
+          '      }\n'
           '    }\n'
           '    else if (pipe->UsesFragmentBuffer(1) && m_state.vs_uniform_buffer)\n'
           '    {\n'
           '      SetFragmentBufferNow(1, m_state.vs_uniform_buffer, m_state.vs_uniform_offset);\n'
           '    }',
-          'ensure fragment buffer 1 receives cached VS uniforms on pipeline switch')
+          'zero-copy GX VS uniform re-bind across utility draws/passes and fragment buffer 1 sync')
+
+    patch(st_mm,
+          '      Map map = Allocate(UploadBuffer::Uniform, sizeof(PixelShaderConstants), AlignMask::Uniform);\n'
+          '      auto& system = Core::System::GetInstance();\n'
+          '      auto& pixel_shader_manager = system.GetPixelShaderManager();\n'
+          '      memcpy(map.cpu_buffer, &pixel_shader_manager.constants, sizeof(PixelShaderConstants));\n'
+          '      SetFragmentBufferNow(0, map.gpu_buffer, map.gpu_offset);\n'
+          '      ADDSTAT(g_stats.this_frame.bytes_uniform_streamed,\n'
+          '              Align(sizeof(PixelShaderConstants), AlignMask::Uniform));',
+          '      if (!m_gx_ps_uniform_dirty && m_state.ps_uniform_buffer)\n'
+          '      {\n'
+          '        SetFragmentBufferNow(0, m_state.ps_uniform_buffer, m_state.ps_uniform_offset);\n'
+          '      }\n'
+          '      else\n'
+          '      {\n'
+          '        Map map = Allocate(UploadBuffer::Uniform, sizeof(PixelShaderConstants), AlignMask::Uniform);\n'
+          '        auto& system = Core::System::GetInstance();\n'
+          '        auto& pixel_shader_manager = system.GetPixelShaderManager();\n'
+          '        memcpy(map.cpu_buffer, &pixel_shader_manager.constants, sizeof(PixelShaderConstants));\n'
+          '        m_state.ps_uniform_buffer = map.gpu_buffer;\n'
+          '        m_state.ps_uniform_offset = static_cast<u32>(map.gpu_offset);\n'
+          '        m_gx_ps_uniform_dirty = false;\n'
+          '        SetFragmentBufferNow(0, map.gpu_buffer, static_cast<u32>(map.gpu_offset));\n'
+          '        ADDSTAT(g_stats.this_frame.bytes_uniform_streamed,\n'
+          '                Align(sizeof(PixelShaderConstants), AlignMask::Uniform));\n'
+          '      }',
+          'zero-copy GX PS uniform re-bind across utility draws and render passes')
 
     patch(st_mm,
           '      [enc setVertexBytes:m_state.utility_uniform.get()\n'
