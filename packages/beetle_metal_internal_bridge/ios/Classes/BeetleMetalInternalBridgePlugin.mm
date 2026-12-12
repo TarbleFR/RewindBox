@@ -376,6 +376,7 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
 @property(nonatomic, copy) NSString* title;
 @property(nonatomic, copy, nullable) NSString* detail;
 @property(nonatomic, assign) BOOL destructive;
+@property(nonatomic, assign) BOOL checked;
 @property(nonatomic, copy) void (^handler)(void);
 + (instancetype)rowWithTitle:(NSString*)title
                       detail:(nullable NSString*)detail
@@ -516,6 +517,7 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
                               : [UIFont systemFontOfSize:16 weight:UIFontWeightRegular];
     cell.detailTextLabel.text = row.detail ?: @"";
     cell.detailTextLabel.textColor = [UIColor colorWithWhite:0.72 alpha:1.0];
+    cell.accessoryType = row.checked ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
     return cell;
 }
 
@@ -947,6 +949,7 @@ static const int kBeetleMetalStateSlots = 5;
         NSMutableDictionary<NSString*, id>* payload = [@{
             @"event" : @"graphicsConfigChanged",
             @"resolutionScaleX100" : @(cfg.resolution_scale_x100),
+            @"aspectMode" : @(cfg.aspect_mode),
             @"adaptiveSmoothing" : @(cfg.adaptive_smoothing != 0),
             @"textureFilter" : @(cfg.texture_filter),
             @"postFilter" : @(cfg.post_filter),
@@ -1179,6 +1182,63 @@ static const int kBeetleMetalStateSlots = 5;
         m.metalfx_spatial_active ? "MetalFX" : (m.hdr_active ? "HDR" : "Metal")];
 }
 
+static NSString* AspectModeLabel(uint32_t m) {
+    switch (m) {
+        case NEO_PS1_ASPECT_16_9:   return @"16:9";
+        case NEO_PS1_ASPECT_16_10:  return @"16:10";
+        case NEO_PS1_ASPECT_19_5_9: return @"19,5:9";
+        case NEO_PS1_ASPECT_20_9:   return @"20:9";
+        case NEO_PS1_ASPECT_21_9:   return @"21:9";
+        case NEO_PS1_ASPECT_STRETCH:return @"Étiré";
+        case NEO_PS1_ASPECT_INTEGER:return @"Échelle entière";
+        case NEO_PS1_ASPECT_AUTO_4_3:
+        default:                    return @"Auto (4:3)";
+    }
+}
+
+- (void)pushAspectModePage {
+    if (!_menuNav) return;
+    __weak __typeof__(self) weakSelf = self;
+    static const uint32_t kModes[] = {
+        NEO_PS1_ASPECT_AUTO_4_3,
+        NEO_PS1_ASPECT_STRETCH,
+        NEO_PS1_ASPECT_16_9,
+        NEO_PS1_ASPECT_16_10,
+        NEO_PS1_ASPECT_19_5_9,
+        NEO_PS1_ASPECT_20_9,
+        NEO_PS1_ASPECT_21_9,
+        NEO_PS1_ASPECT_INTEGER,
+    };
+    const uint32_t current = self.graphicsConfig.aspect_mode;
+    NSMutableArray* rows = [NSMutableArray array];
+    for (size_t i = 0; i < sizeof(kModes) / sizeof(kModes[0]); ++i) {
+        const uint32_t mode = kModes[i];
+        NSString* detail = (mode == NEO_PS1_ASPECT_STRETCH)
+            ? @"Plein écran"
+            : ((mode == NEO_PS1_ASPECT_AUTO_4_3) ? @"Rapport natif" : nil);
+        RBBeetleMetalMenuRow* row = [RBBeetleMetalMenuRow rowWithTitle:AspectModeLabel(mode)
+                                                                detail:detail
+                                                           destructive:NO
+                                                               handler:^{
+            __typeof__(self) s = weakSelf;
+            if (!s) return;
+            NeoBeetleMetalGraphicsConfig cfg = s.graphicsConfig;
+            cfg.aspect_mode = mode;
+            [s applyLiveGraphicsConfig:cfg persist:YES resolutionExplicit:NO];
+            [s reloadMenuData];
+            [s->_menuNav popViewControllerAnimated:YES];
+        }];
+        row.checked = (mode == current);
+        [rows addObject:row];
+    }
+    RBBeetleMetalMenuViewController* page = [[RBBeetleMetalMenuViewController alloc] init];
+    page.title = @"Format d’écran";
+    page.sections = @[ @{ @"title" : @"Rapport d’affichage", @"rows" : rows } ];
+    page.onResume = ^{ [weakSelf closeQuickMenuAndResume]; };
+    page.onQuit = ^{ [weakSelf stopAndDismiss]; };
+    [_menuNav pushViewController:page animated:YES];
+}
+
 - (NSArray<NSDictionary*>*)buildMenuSections {
     __weak __typeof__(self) weakSelf = self;
 
@@ -1262,6 +1322,12 @@ static const int kBeetleMetalStateSlots = 5;
             cfg.resolution_scale_x100 = next;
             [s applyLiveGraphicsConfig:cfg persist:YES resolutionExplicit:YES];
             [s reloadMenuData];
+        }],
+        [RBBeetleMetalMenuRow rowWithTitle:@"Format d’écran"
+                                    detail:[AspectModeLabel(g.aspect_mode) stringByAppendingString:@" ›"]
+                               destructive:NO
+                                   handler:^{
+            [weakSelf pushAspectModePage];
         }],
         [RBBeetleMetalMenuRow rowWithTitle:@"Lissage adaptatif"
                                     detail:(g.adaptive_smoothing ? @"Activé" : @"Désactivé")
