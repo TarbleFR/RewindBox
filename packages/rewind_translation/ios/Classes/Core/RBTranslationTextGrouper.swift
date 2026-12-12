@@ -14,18 +14,18 @@ public enum RBTranslationTextGrouper {
 
         public static let `default` = Options(
             minimumConfidence: 0.35,
-            maxVerticalGapFactor: 1.40,
+            maxVerticalGapFactor: 1.15,
             maxHeightRatio: 2.25,
             minHorizontalOverlapOrMargin: 0.04,
-            maxBlocksPerScreen: 14
+            maxBlocksPerScreen: 20
         )
 
         public init(
             minimumConfidence: Float = 0.35,
-            maxVerticalGapFactor: CGFloat = 1.40,
+            maxVerticalGapFactor: CGFloat = 1.15,
             maxHeightRatio: CGFloat = 2.25,
             minHorizontalOverlapOrMargin: CGFloat = 0.04,
-            maxBlocksPerScreen: Int = 14
+            maxBlocksPerScreen: Int = 20
         ) {
             self.minimumConfidence = minimumConfidence
             self.maxVerticalGapFactor = maxVerticalGapFactor
@@ -307,10 +307,17 @@ public enum RBTranslationTextGrouper {
     }
 
     /// Filters non-translatable noise (pure punctuation, lone digits/HUD counters, virtual keyboards,
-    /// HUD meter bars, or a single hallucinated CJK glyph glued to score digits such as `"泰98869888"`).
+    /// trademark superscripts like `TM`/`SM`, HUD meter bars, or a single hallucinated CJK glyph glued to
+    /// score digits such as `"泰98869888"`).
     public static func isMeaningfulGameText(_ raw: String) -> Bool {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
+        let compactLower = trimmed
+            .trimmingCharacters(in: CharacterSet(charactersIn: "()[]., "))
+            .lowercased()
+        if compactLower == "tm" || compactLower == "sm" || compactLower == "®" || compactLower == "©" {
+            return false
+        }
         if isVirtualKeyboardText(trimmed) { return false }
         if isLikelyOCRGibberish(trimmed) { return false }
 
@@ -364,6 +371,7 @@ public enum RBTranslationTextGrouper {
         for screenIndex in byScreenRaw.keys.sorted() {
             guard let rawScreenLines = byScreenRaw[screenIndex], !rawScreenLines.isEmpty else { continue }
             let screenOutputRect = rawScreenLines[0].screenOutputRect
+            let screenSourceRect = rawScreenLines[0].screenSourceRect
 
             // Step 0: sort raw lines and detect virtual-keyboard regions on this screen BEFORE filtering
             // so character-entry grids AND the player's typed name slot above them are cleanly excluded.
@@ -393,7 +401,8 @@ public enum RBTranslationTextGrouper {
                         confidence: avgConf,
                         screenNormalizedBox: combinedBox,
                         screenIndex: screenIndex,
-                        screenOutputRect: screenOutputRect
+                        screenOutputRect: screenOutputRect,
+                        screenSourceRect: screenSourceRect
                     )
                 } else {
                     mergedHorizontal.append(line)
@@ -409,22 +418,30 @@ public enum RBTranslationTextGrouper {
                     : keyboardUnion.union(line.screenNormalizedBox)
             }
             let hasVirtualKeyboard = !keyboardUnion.isNull
+            let expandedKeyboardZone = hasVirtualKeyboard
+                ? keyboardUnion.insetBy(dx: -0.06, dy: -0.025)
+                : CGRect.null
 
-            // Step 2: filter out virtual keyboard rows, player-typed name slots above a keyboard,
-            // HUD score/meter noise, and OCR gibberish.
+            // Step 2: filter out virtual keyboard rows, stray fragments inside the detected keyboard grid
+            // (e.g. cursor-split "CD AB"), player-typed name slots above a keyboard, HUD noise, and gibberish.
             let meaningfulLines = mergedHorizontal.filter { line in
                 if isVirtualKeyboardText(line.text) {
                     return false
                 }
-                if hasVirtualKeyboard && isNameEntryInputSlot(line, keyboardBox: keyboardUnion) {
-                    return false
+                if hasVirtualKeyboard {
+                    if RBTranslationStabilizer.overlapRatio(line.screenNormalizedBox, expandedKeyboardZone) >= 0.35 {
+                        return false
+                    }
+                    if isNameEntryInputSlot(line, keyboardBox: keyboardUnion) {
+                        return false
+                    }
                 }
                 return isMeaningfulGameText(line.text)
             }
             guard !meaningfulLines.isEmpty else { continue }
 
             // Step 3: cluster vertically adjacent lines into dialogue paragraphs / descriptions
-            // without merging separate columns OR leapfrogging over an intervening line.
+            // without merging discrete menu options, stat rows, separate columns, or leapfrogging lines.
             var clusters: [[RBRecognizedLine]] = []
             for line in meaningfulLines {
                 var matchedClusterIndex: Int?
@@ -471,27 +488,33 @@ public enum RBTranslationTextGrouper {
             // and re-sorting all lines strictly in top-to-bottom reading order.
             clusters = resolveOverlappingClusters(clusters)
 
-            // Step 4: materialize grouped blocks with quality & corner-HUD noise gates, bounded per screen.
+            // Step 4: materialize structured blocks preserving paragraph breaks, leading markers,
+            // horizontal alignment, and source-buffer ROI boxes.
             var screenBlocks: [RBGroupedTextBlock] = []
             for cluster in clusters {
                 guard screenBlocks.count < options.maxBlocksPerScreen else { break }
                 let ordered = sortLinesInReadingOrder(cluster)
                 guard let first = ordered.first else { continue }
-                var text = first.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 var unionBox = first.screenNormalizedBox
                 var confSum = first.confidence
                 for line in ordered.dropFirst() {
-                    text = joinFragments(text, line.text, sameLine: false)
                     unionBox = unionBox.union(line.screenNormalizedBox)
                     confSum += line.confidence
                 }
                 let avgConf = confSum / Float(ordered.count)
+                let segments = buildSegments(from: ordered)
+                let text = segments.map { $0.leadingMarker + $0.text + $0.trailingSeparator }.joined()
+                guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
                 if isVirtualKeyboardText(text) || isLikelyOCRGibberish(text) {
                     continue
                 }
                 let overlayBox = mapScreenBoxToOverlay(
                     screenBox: unionBox,
                     screenOutputRect: screenOutputRect
+                )
+                let sourceBox = mapScreenBoxToOverlay(
+                    screenBox: unionBox,
+                    screenOutputRect: screenSourceRect
                 )
                 if shouldSuppressNoisyBlock(
                     text: text,
@@ -501,6 +524,7 @@ public enum RBTranslationTextGrouper {
                 ) {
                     continue
                 }
+                let alignment = inferTextAlignment(ordered: ordered, unionBox: unionBox)
                 let block = RBGroupedTextBlock(
                     id: "s\(screenIndex)_b\(screenBlocks.count)",
                     text: text,
@@ -509,7 +533,10 @@ public enum RBTranslationTextGrouper {
                     overlayNormalizedBox: overlayBox,
                     screenIndex: screenIndex,
                     screenOutputRect: screenOutputRect,
-                    lineCount: ordered.count
+                    lineCount: ordered.count,
+                    sourceNormalizedBox: sourceBox,
+                    segments: segments,
+                    textAlignment: alignment
                 )
                 screenBlocks.append(block)
             }
@@ -638,8 +665,19 @@ public enum RBTranslationTextGrouper {
             if trimmed.contains("[") || trimmed.contains("]") || trimmed.contains("|") {
                 return true
             }
-            // Repeated bar glyphs misread as "III" / "lll" or a glued >= 11-char ALL-CAPS icon+name token.
+            // Repeated bar glyphs misread as "III" / "lll" or vertical-pip health gauges read as "TITI"/"ITIT".
             if trimmed.contains("III") || trimmed.contains("lll") {
+                return true
+            }
+            let meterGlyphSet = CharacterSet(charactersIn: "Il1|T!i")
+            let hasVerticalGaugeToken = words.contains { word in
+                let w = String(word)
+                guard w.count >= 4 else { return false }
+                let allMeterChars = w.unicodeScalars.allSatisfy { meterGlyphSet.contains($0) }
+                let hasBarLike = w.contains("I") || w.contains("l") || w.contains("|") || w.contains("1")
+                return allMeterChars && hasBarLike
+            }
+            if hasVerticalGaugeToken {
                 return true
             }
             let hasGluedAllCapsToken = words.contains { word in
@@ -655,18 +693,450 @@ public enum RBTranslationTextGrouper {
         return false
     }
 
+    private static let leadingBulletScalars: Set<UnicodeScalar> = [
+        "▶", "►", "▸", "▷", "▻", "➤", "➢", "➔", "→", "⇒",
+        "•", "●", "○", "◆", "◇", "▪", "▫", "■", "□", "★", "☆",
+        ">", "-", "*", "–", "—",
+    ]
+
+    /// Extracts an explicit leading UI cursor, bullet, or list number (`▶ `, `• `, `> `, `- `, `1. `, `2) `)
+    /// so translation transforms only the textual body while preserving the exact visual prefix.
+    public static func extractLeadingMarker(_ raw: String) -> (marker: String, body: String)? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 3 else { return nil }
+
+        // 1. Symbolic bullet / cursor prefix (e.g. "▶ Story mode", "• Normal", "> Attack", "- Item").
+        if let firstScalar = trimmed.unicodeScalars.first, leadingBulletScalars.contains(firstScalar) {
+            let firstChar = String(firstScalar)
+            let rest = trimmed.dropFirst()
+            // Require whitespace after ASCII punctuation markers (`-`, `*`, `>`) so negative numbers or
+            // hyphenated words aren't misclassified, while allowing tight icon bullets (`▶Normal`).
+            let isAsciiPunct = (firstScalar == "-" || firstScalar == "*" || firstScalar == ">")
+            if isAsciiPunct && !(rest.first?.isWhitespace ?? false) {
+                return nil
+            }
+            let body = rest.trimmingCharacters(in: .whitespaces)
+            guard !body.isEmpty, isMeaningfulGameText(body) else { return nil }
+            return (firstChar + " ", body)
+        }
+
+        // 2. Numbered list item prefix (e.g. "1. New Game", "2) Options", "12. Save").
+        var idx = trimmed.startIndex
+        var digitCount = 0
+        while idx < trimmed.endIndex, trimmed[idx].isNumber, digitCount < 3 {
+            digitCount += 1
+            idx = trimmed.index(after: idx)
+        }
+        if digitCount > 0, idx < trimmed.endIndex, (trimmed[idx] == "." || trimmed[idx] == ")") {
+            let afterPunct = trimmed.index(after: idx)
+            if afterPunct < trimmed.endIndex, trimmed[afterPunct].isWhitespace {
+                let marker = String(trimmed[..<afterPunct]) + " "
+                let body = trimmed[afterPunct...].trimmingCharacters(in: .whitespaces)
+                if !body.isEmpty && isMeaningfulGameText(body) {
+                    return (marker, body)
+                }
+            }
+        }
+
+        return nil
+    }
+
+    private static let latinContinuationEndWords: Set<String> = [
+        "a", "an", "the", "to", "of", "in", "on", "at", "by", "for", "from", "with", "into", "onto",
+        "and", "or", "but", "nor", "as", "if", "that", "this", "these", "those", "which", "who",
+        "your", "my", "our", "his", "her", "its", "their",
+        "is", "are", "was", "were", "be", "been", "being", "will", "would", "shall", "should",
+        "can", "could", "may", "might", "must", "have", "has", "had", "do", "does", "did", "not",
+        "de", "du", "des", "la", "le", "les", "un", "une", "et", "ou", "au", "aux", "pour", "par", "avec", "dans", "sur",
+    ]
+
+    private static let cjkContinuationEndScalars: Set<UnicodeScalar> = [
+        "を", "が", "は", "に", "で", "と", "の", "も", "て", "へ", "や",
+        "、", "，", "「", "『", "（", "ー", "…",
+    ]
+
+    private static func startsWithLowercaseContinuation(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        for ch in trimmed {
+            if ch.isLetter {
+                return ch.isLowercase
+            }
+            if ch.isNumber {
+                return false
+            }
+        }
+        return false
+    }
+
+    private static func endsWithContinuationCue(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        if trimmed.hasSuffix("-") || trimmed.hasSuffix(",") || trimmed.hasSuffix(";") {
+            return true
+        }
+        if let lastScalar = trimmed.unicodeScalars.last, cjkContinuationEndScalars.contains(lastScalar) {
+            return true
+        }
+        if let lastWord = trimmed.split(whereSeparator: \.isWhitespace).last {
+            let clean = String(lastWord).trimmingCharacters(in: .punctuationCharacters).lowercased()
+            if latinContinuationEndWords.contains(clean) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func endsWithSentenceTerminator(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let last = trimmed.last else { return false }
+        return ".!?。！？…".contains(last)
+    }
+
+    private static func isAllCapsLatin(_ raw: String) -> Bool {
+        var latinLetters = 0
+        for ch in raw where ch.isLetter && ch.isASCII {
+            latinLetters += 1
+            if ch.isLowercase {
+                return false
+            }
+        }
+        return latinLetters >= 3
+    }
+
+    private static func countLatinLetters(_ raw: String) -> Int {
+        raw.reduce(into: 0) { count, ch in
+            if ch.isLetter && ch.isASCII { count += 1 }
+        }
+    }
+
+    private static func isShortStandaloneLabel(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 24 else { return false }
+        if endsWithSentenceTerminator(trimmed) || endsWithContinuationCue(trimmed) {
+            return false
+        }
+        let words = trimmed.split(whereSeparator: \.isWhitespace)
+        return words.count >= 1 && words.count <= 3
+    }
+
+    private static func isPureNumericOrCounter(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        var digits = 0
+        var letters = 0
+        for scalar in trimmed.unicodeScalars {
+            if CharacterSet.decimalDigits.contains(scalar) {
+                digits += 1
+            } else if CharacterSet.letters.contains(scalar) {
+                letters += 1
+            }
+        }
+        return digits > 0 && letters == 0
+    }
+
+    /// Detects tabular stat / key-value rows (e.g. "LV 01 HP 08", "SP 020 MP 00", "Next 0080", "ATK: 42")
+    /// that must stay on separate lines rather than collapsing into prose.
+    private static func isTabularStatLine(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 34 else { return false }
+        if endsWithSentenceTerminator(trimmed) { return false }
+        let tokens = trimmed.split(whereSeparator: \.isWhitespace)
+        guard tokens.count >= 2 && tokens.count <= 5 else { return false }
+
+        var numericTokens = 0
+        var wordTokens = 0
+        for tok in tokens {
+            let s = String(tok).trimmingCharacters(in: CharacterSet(charactersIn: ":/-+x×%"))
+            guard !s.isEmpty else { continue }
+            if s.unicodeScalars.allSatisfy({ CharacterSet.decimalDigits.contains($0) }) {
+                numericTokens += 1
+            } else {
+                wordTokens += 1
+            }
+        }
+        if numericTokens >= 2 {
+            return true
+        }
+        // Single short label paired with a numeric value (e.g. "Next 0080", "Total 0000", "ATK: 42", "LV 01").
+        if numericTokens == 1 && wordTokens == 1 {
+            return true
+        }
+        return false
+    }
+
+    private static func isShortCJKMenuOption(_ raw: String, boxWidth: CGFloat) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, boxWidth <= 0.34 else { return false }
+        let cjkCount = trimmed.unicodeScalars.filter(isCJKScalar).count
+        guard cjkCount >= 1 else { return false }
+        let nonSpaceCount = trimmed.filter { !$0.isWhitespace }.count
+        guard nonSpaceCount <= 6 else { return false }
+        if endsWithContinuationCue(trimmed) || endsWithSentenceTerminator(trimmed) {
+            return false
+        }
+        return true
+    }
+
+    /// Determines whether two vertically adjacent lines represent distinct UI elements (menu options,
+    /// title/copyright lines, stat rows, or bulleted items) that must remain separate blocks at their
+    /// original coordinates instead of merging into one prose paragraph.
+    private static func shouldStaySeparateStructurally(
+        previousLine: RBRecognizedLine,
+        nextLine: RBRecognizedLine,
+        verticalGap: CGFloat,
+        maxH: CGFloat
+    ) -> Bool {
+        let prevText = previousLine.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let nextText = nextLine.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pb = previousLine.screenNormalizedBox
+        let nb = nextLine.screenNormalizedBox
+
+        // 1. Explicit cursor / bullet / numbered-list markers always start a distinct menu/list entry.
+        if extractLeadingMarker(nextText) != nil {
+            return true
+        }
+        if extractLeadingMarker(prevText) != nil
+            && !startsWithLowercaseContinuation(nextText)
+            && isShortStandaloneLabel(nextText)
+        {
+            return true
+        }
+
+        // 2. Tabular status / key-value rows (e.g. "LV 01 HP 08", "Next 0080", "Total 0000") stay separate.
+        if isTabularStatLine(prevText) || isTabularStatLine(nextText) {
+            return true
+        }
+
+        // 3. Distinct typography / casing transition (e.g. Title Case "Action mode" above ALL-CAPS
+        //    "ALL RIGHTS RESERVED") never merges across UI zones.
+        let prevAllCaps = isAllCapsLatin(prevText)
+        let nextAllCaps = isAllCapsLatin(nextText)
+        if prevAllCaps != nextAllCaps,
+           countLatinLetters(prevText) >= 4,
+           countLatinLetters(nextText) >= 4,
+           !endsWithContinuationCue(prevText),
+           !startsWithLowercaseContinuation(nextText)
+        {
+            return true
+        }
+
+        // 4. Short CJK menu lists ("初級" / "中級" / "上級", "たたかう" / "まほう" / "どうぐ").
+        if isShortCJKMenuOption(prevText, boxWidth: pb.width)
+            && isShortCJKMenuOption(nextText, boxWidth: nb.width)
+        {
+            return true
+        }
+
+        // 5. Stacked short Latin/Cyrillic menu options or title/copyright lines.
+        if !endsWithContinuationCue(prevText) && !startsWithLowercaseContinuation(nextText) {
+            // 5a. Mixed/Title-case short standalone labels (e.g. "Beginner" / "Normal" / "Expert",
+            //     "Story mode" / "Action mode", "New Game" / "Continue" / "Return to Main Menu", "Magic" / "Item").
+            let bothCentered = abs(pb.midX - nb.midX) <= 0.055
+                && abs(pb.minX - nb.minX) >= 0.015
+            if !prevAllCaps && !nextAllCaps && isShortStandaloneLabel(prevText) {
+                if isShortStandaloneLabel(nextText) {
+                    return true
+                }
+                if !endsWithSentenceTerminator(nextText),
+                   nextText.count <= 34,
+                   (bothCentered || verticalGap >= maxH * 0.28)
+                {
+                    return true
+                }
+            }
+
+            // 5b. ALL-CAPS stacked menu items or centered title/copyright lines:
+            //     - centered lines with differing widths (e.g. "ALL RIGHTS RESERVED" / "COPYRIGHT ..."),
+            //     - OR compact <=2-word menu entries ("NEW GAME" / "CONTINUE" / "OPTIONS", "YES" / "NO"),
+            //     while preserving left-aligned multi-word ALL-CAPS wrapped dialogue ("THE DARK LORD" / "HAS RETURNED").
+            if prevAllCaps && nextAllCaps {
+                let screenCenteredDistinctWidth = abs(pb.midX - 0.5) <= 0.075
+                    && abs(nb.midX - 0.5) <= 0.075
+                    && abs(pb.width - nb.width) >= 0.03
+                if bothCentered || screenCenteredDistinctWidth {
+                    return true
+                }
+                let prevWords = prevText.split(whereSeparator: \.isWhitespace).count
+                let nextWords = nextText.split(whereSeparator: \.isWhitespace).count
+                if prevWords <= 2 && nextWords <= 2
+                    && prevText.count <= 14 && nextText.count <= 14
+                    && pb.width <= 0.36 && nb.width <= 0.36
+                {
+                    return true
+                }
+            }
+        }
+
+        // 6. Significant font-size jump between non-continuation lines (e.g. header title above body text).
+        let minH = min(pb.height, nb.height)
+        if minH > 0, (maxH / minH) > 1.55, !startsWithLowercaseContinuation(nextText), verticalGap >= maxH * 0.20 {
+            return true
+        }
+
+        return false
+    }
+
+    /// Segments an ordered multi-line cluster into logical translatable paragraphs/entries while
+    /// strictly preserving intentional line breaks (`\n`, `\n\n`) and leading markers (`▶ `, `1. `).
+    private static func buildSegments(from ordered: [RBRecognizedLine]) -> [RBStructuredTextSegment] {
+        guard !ordered.isEmpty else { return [] }
+        let blockMaxWidth = ordered.map(\.screenNormalizedBox.width).max() ?? 0.0
+
+        var gaps: [CGFloat] = []
+        if ordered.count >= 2 {
+            gaps.reserveCapacity(ordered.count - 1)
+            for i in 1..<ordered.count {
+                gaps.append(max(0, ordered[i].screenNormalizedBox.minY - ordered[i - 1].screenNormalizedBox.maxY))
+            }
+        }
+        let sortedGaps = gaps.sorted()
+        let medianGap: CGFloat = sortedGaps.isEmpty ? 0 : sortedGaps[sortedGaps.count / 2]
+
+        var paragraphs: [(lines: [RBRecognizedLine], separatorAfter: String)] = []
+        var currentLines: [RBRecognizedLine] = [ordered[0]]
+
+        for i in 1..<ordered.count {
+            let prev = ordered[i - 1]
+            let curr = ordered[i]
+            let pb = prev.screenNormalizedBox
+            let cb = curr.screenNormalizedBox
+            let maxH = max(pb.height, cb.height)
+            let gap = max(0, cb.minY - pb.maxY)
+            let prevTrim = prev.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let currTrim = curr.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let currLowerCont = startsWithLowercaseContinuation(currTrim)
+
+            let prevWithoutTrailingComma = prevTrim.hasSuffix(",")
+                ? String(prevTrim.dropLast()).trimmingCharacters(in: .whitespaces)
+                : prevTrim
+            let separator: String?
+            if ordered.count >= 3, medianGap > 0.002, gap >= max(medianGap * 1.65, maxH * 0.55) {
+                separator = "\n\n"
+            } else if extractLeadingMarker(currTrim) != nil {
+                separator = "\n"
+            } else if (prevTrim.hasSuffix(":") || prevTrim.hasSuffix("：")),
+                      (prevTrim.count <= 24 || pb.width < blockMaxWidth * 0.65)
+            {
+                separator = "\n"
+            } else if endsWithSentenceTerminator(prevTrim),
+                      !currLowerCont,
+                      pb.width < blockMaxWidth * 0.80
+            {
+                separator = "\n"
+            } else if !currLowerCont,
+                      !endsWithContinuationCue(prevWithoutTrailingComma),
+                      !isAllCapsLatin(prevTrim),
+                      prevTrim.count <= 16,
+                      prevTrim.split(whereSeparator: \.isWhitespace).count <= 2,
+                      pb.width < blockMaxWidth * 0.48
+            {
+                // Short speaker / addressee heading line inside a dialogue box (e.g. "Sir COO" / "Sir COO,").
+                separator = "\n"
+            } else if let firstCurr = currTrim.unicodeScalars.first,
+                      (firstCurr == "「" || firstCurr == "『" || firstCurr == "—")
+            {
+                separator = "\n"
+            } else if !currLowerCont, (cb.minX - pb.minX) >= maxH * 1.35 {
+                separator = "\n"
+            } else {
+                separator = nil
+            }
+
+            if let separator {
+                paragraphs.append((lines: currentLines, separatorAfter: separator))
+                currentLines = [curr]
+            } else {
+                currentLines.append(curr)
+            }
+        }
+        paragraphs.append((lines: currentLines, separatorAfter: ""))
+
+        var segments: [RBStructuredTextSegment] = []
+        segments.reserveCapacity(paragraphs.count)
+        for para in paragraphs {
+            guard let first = para.lines.first else { continue }
+            var combined = first.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            for line in para.lines.dropFirst() {
+                combined = joinFragments(combined, line.text, sameLine: false)
+            }
+            if let extracted = extractLeadingMarker(combined) {
+                segments.append(
+                    RBStructuredTextSegment(
+                        leadingMarker: extracted.marker,
+                        text: extracted.body,
+                        trailingSeparator: para.separatorAfter
+                    )
+                )
+            } else {
+                segments.append(
+                    RBStructuredTextSegment(
+                        leadingMarker: "",
+                        text: combined,
+                        trailingSeparator: para.separatorAfter
+                    )
+                )
+            }
+        }
+        return segments
+    }
+
+    private static func inferTextAlignment(
+        ordered: [RBRecognizedLine],
+        unionBox: CGRect
+    ) -> RBTranslationTextAlignment {
+        if ordered.count <= 1 {
+            if unionBox.width <= 0.68 && abs(unionBox.midX - 0.5) <= 0.065 {
+                return .center
+            }
+            if unionBox.maxX >= 0.88 && unionBox.width <= 0.35 {
+                return .trailing
+            }
+            return .leading
+        }
+
+        let minXs = ordered.map(\.screenNormalizedBox.minX)
+        let midXs = ordered.map(\.screenNormalizedBox.midX)
+        let maxXs = ordered.map(\.screenNormalizedBox.maxX)
+        let leftSpread = (minXs.max() ?? 0) - (minXs.min() ?? 0)
+        let centerSpread = (midXs.max() ?? 0) - (midXs.min() ?? 0)
+        let rightSpread = (maxXs.max() ?? 0) - (maxXs.min() ?? 0)
+
+        if centerSpread <= 0.035 && leftSpread > 0.025 && rightSpread > 0.025 {
+            return .center
+        }
+        if rightSpread <= 0.025 && leftSpread > 0.04 {
+            return .trailing
+        }
+        return .leading
+    }
+
     private static func shouldJoinSameRow(_ left: RBRecognizedLine, _ right: RBRecognizedLine) -> Bool {
         let lb = left.screenNormalizedBox
         let rb = right.screenNormalizedBox
         let minH = min(lb.height, rb.height)
         let maxH = max(lb.height, rb.height)
-        guard minH > 0, maxH / minH <= 1.65 else { return false }
-        // Vertical overlap must be substantial (> 55% of shorter line).
+        let avgH = (lb.height + rb.height) * 0.5
+        guard minH > 0, maxH / minH <= 1.85 else { return false }
+
+        // Never glue a second-column bulleted/cursor menu option onto the first column.
+        if extractLeadingMarker(right.text) != nil {
+            return false
+        }
+
+        // Vertical overlap must be substantial OR share the same baseline (common when a lowercase
+        // fragment like "be above" sits beside capitalized "You must").
         let overlapY = min(lb.maxY, rb.maxY) - max(lb.minY, rb.minY)
-        guard overlapY >= minH * 0.55 else { return false }
-        // Horizontal gap must be small (word spacing, not two distant columns).
+        let sameBaseline = overlapY >= minH * 0.25 && abs(lb.maxY - rb.maxY) <= maxH * 0.30
+        guard overlapY >= minH * 0.45 || sameBaseline else { return false }
+
+        // Horizontal gap must represent normal word spacing, not two distant columns or stat values.
         let gapX = rb.minX - lb.maxX
-        let maxWordGap = max(minH * 1.15, 0.025)
+        let maxWordGap: CGFloat
+        if isPureNumericOrCounter(right.text) {
+            maxWordGap = max(minH * 0.90, 0.020)
+        } else {
+            maxWordGap = min(0.062, max(avgH * 1.45, 0.036))
+        }
         return gapX >= -minH * 0.35 && gapX <= maxWordGap
     }
 
@@ -688,6 +1158,16 @@ public enum RBTranslationTextGrouper {
         guard verticalGap >= -minH * 0.35 else { return false }
         let maxAllowedGap = maxH * options.maxVerticalGapFactor
         guard verticalGap <= maxAllowedGap else { return false }
+
+        // Never collapse discrete menu options, title/copyright rows, or tabular stats into prose.
+        if shouldStaySeparateStructurally(
+            previousLine: previousLine,
+            nextLine: nextLine,
+            verticalGap: verticalGap,
+            maxH: maxH
+        ) {
+            return false
+        }
 
         // Horizontal relationship: either substantial horizontal overlap OR closely aligned left/center edges
         // (short trailing line of a dialogue paragraph).

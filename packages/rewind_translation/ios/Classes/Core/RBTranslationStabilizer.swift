@@ -77,9 +77,13 @@ public struct RBTranslationStabilizer: Sendable {
                     : candidate.confidence
                 let effectiveLineCount = keepPreviousText ? previous.lineCount : candidate.lineCount
                 let effectiveFromCache = keepPreviousText ? previous.fromCache : candidate.fromCache
+                let effectiveAlignment = keepPreviousText ? previous.textAlignment : candidate.textAlignment
                 let smoothedBox = (sameText || keepPreviousText)
                     ? smoothRect(from: previous.overlayNormalizedBox, to: candidate.overlayNormalizedBox)
                     : candidate.overlayNormalizedBox
+                let smoothedSourceBox = (sameText || keepPreviousText)
+                    ? smoothRect(from: previous.sourceNormalizedBox, to: candidate.sourceNormalizedBox)
+                    : candidate.sourceNormalizedBox
 
                 let merged = RBTranslatedTextBlock(
                     stableID: previous.stableID,
@@ -92,7 +96,9 @@ public struct RBTranslationStabilizer: Sendable {
                     screenOutputRect: candidate.screenOutputRect,
                     lineCount: effectiveLineCount,
                     fromCache: effectiveFromCache,
-                    confidence: effectiveConfidence
+                    confidence: effectiveConfidence,
+                    sourceNormalizedBox: smoothedSourceBox,
+                    textAlignment: effectiveAlignment
                 )
                 nextTracked.append(TrackedEntry(block: merged, missingPasses: 0))
             } else {
@@ -109,7 +115,9 @@ public struct RBTranslationStabilizer: Sendable {
                     screenOutputRect: candidate.screenOutputRect,
                     lineCount: candidate.lineCount,
                     fromCache: candidate.fromCache,
-                    confidence: candidate.confidence
+                    confidence: candidate.confidence,
+                    sourceNormalizedBox: candidate.sourceNormalizedBox,
+                    textAlignment: candidate.textAlignment
                 )
                 nextTracked.append(TrackedEntry(block: fresh, missingPasses: 0))
             }

@@ -9,11 +9,15 @@ import Foundation
 public struct RBTranslationChangeDetector: Sendable {
     public struct Signature: Sendable, Equatable {
         public let grid: [UInt8]
+        /// Per-cell peak luma (max over 3x3 sub-samples) capturing crisp thin bright glyphs over dark
+        /// backgrounds so short retro words appearing/changing/disappearing are never missed.
+        public let peakGrid: [UInt8]
         public let gridWidth: Int
         public let gridHeight: Int
 
-        public init(grid: [UInt8], gridWidth: Int, gridHeight: Int) {
+        public init(grid: [UInt8], peakGrid: [UInt8] = [], gridWidth: Int, gridHeight: Int) {
             self.grid = grid
+            self.peakGrid = peakGrid
             self.gridWidth = gridWidth
             self.gridHeight = gridHeight
         }
@@ -22,8 +26,14 @@ public struct RBTranslationChangeDetector: Sendable {
         public var isUniformDark: Bool {
             guard !grid.isEmpty else { return false }
             var maxLuma: UInt8 = 0
-            for v in grid where v > maxLuma {
-                maxLuma = v
+            if peakGrid.count == grid.count {
+                for v in peakGrid where v > maxLuma {
+                    maxLuma = v
+                }
+            } else {
+                for v in grid where v > maxLuma {
+                    maxLuma = v
+                }
             }
             return maxLuma <= 14
         }
@@ -137,6 +147,32 @@ public struct RBTranslationChangeDetector: Sendable {
         return Double(total) / Double(count)
     }
 
+    /// Returns true only when a genuine full-screen scene switch occurred between `previous` and `current`
+    /// (both high global mean delta AND a majority of grid cells changed), so localized moving sky/clouds
+    /// never unlock a static dialogue box while screen transitions (e.g. keyboard -> overworld) always do.
+    public static func hasMajorSceneShift(
+        previous: Signature,
+        current: Signature,
+        meanThreshold: Double = 26.0,
+        changedCellDelta: Int = 14,
+        minChangedFraction: Double = 0.55
+    ) -> Bool {
+        let count = min(previous.grid.count, current.grid.count)
+        guard count > 0 else { return true }
+        var total = 0
+        var changed = 0
+        for index in 0..<count {
+            let delta = abs(Int(current.grid[index]) - Int(previous.grid[index]))
+            total += delta
+            if delta >= changedCellDelta {
+                changed += 1
+            }
+        }
+        let mean = Double(total) / Double(count)
+        let fraction = Double(changed) / Double(count)
+        return mean >= meanThreshold && fraction >= minChangedFraction
+    }
+
     /// Measures exact luma change strictly inside a single normalized ROI box (top-left coordinates).
     /// Used to keep pixel-identical dialogue boxes locked even when clouds, water, or sprites move
     /// elsewhere on screen, and to detect the exact instant dialogue text starts or stops scrolling.
@@ -167,6 +203,7 @@ public struct RBTranslationChangeDetector: Sendable {
         let minY = max(0, min(gh - 1, Int(floor(clamped.minY * CGFloat(gh)))))
         let maxY = max(minY, min(gh - 1, Int(ceil(clamped.maxY * CGFloat(gh))) - 1))
 
+        let usePeaks = previous.peakGrid.count == count && current.peakGrid.count == count
         var totalDiff = 0
         var maxDelta: UInt8 = 0
         var changedCells = 0
@@ -176,7 +213,14 @@ public struct RBTranslationChangeDetector: Sendable {
             for gx in minX...maxX {
                 let idx = rowStart + gx
                 guard idx < count else { continue }
-                let delta = abs(Int(current.grid[idx]) - Int(previous.grid[idx]))
+                let meanDelta = abs(Int(current.grid[idx]) - Int(previous.grid[idx]))
+                let delta: Int
+                if usePeaks {
+                    let peakDelta = abs(Int(current.peakGrid[idx]) - Int(previous.peakGrid[idx]))
+                    delta = max(meanDelta, (peakDelta * 3) / 4)
+                } else {
+                    delta = meanDelta
+                }
                 totalDiff += delta
                 if delta > Int(maxDelta) {
                     maxDelta = UInt8(clamping: delta)
@@ -250,6 +294,7 @@ public struct RBTranslationChangeDetector: Sendable {
         }
 
         if !activeNormalizedROIs.isEmpty {
+            let usePeaks = previous.peakGrid.count == count && current.peakGrid.count == count
             var roiDiff = 0
             var roiSamples = 0
             let gw = current.gridWidth
@@ -264,7 +309,11 @@ public struct RBTranslationChangeDetector: Sendable {
                     for gx in minX...maxX {
                         let idx = gy * gw + gx
                         if idx < count {
-                            roiDiff += abs(Int(current.grid[idx]) - Int(previous.grid[idx]))
+                            let meanDelta = abs(Int(current.grid[idx]) - Int(previous.grid[idx]))
+                            let delta = usePeaks
+                                ? max(meanDelta, (abs(Int(current.peakGrid[idx]) - Int(previous.peakGrid[idx])) * 3) / 4)
+                                : meanDelta
+                            roiDiff += delta
                             roiSamples += 1
                         }
                     }
@@ -295,36 +344,72 @@ public struct RBTranslationChangeDetector: Sendable {
         guard width > 0, height > 0, bytesPerRow >= width * 4 else { return nil }
 
         let ptr = baseAddress.assumingMemoryBound(to: UInt8.self)
-        var grid = [UInt8](repeating: 0, count: gridWidth * gridHeight)
+        let cellCount = gridWidth * gridHeight
+        var grid = [UInt8](repeating: 0, count: cellCount)
+        var peakGrid = [UInt8](repeating: 0, count: cellCount)
+
+        @inline(__always)
+        func sampleLuma(at offset: Int) -> Int {
+            let b = Int(ptr[offset])
+            let g = Int(ptr[offset + 1])
+            let r = Int(ptr[offset + 2])
+            return (r * 77 + g * 150 + b * 29) >> 8
+        }
+
+        // 3x3 sub-sampling per grid cell (mean + peak luma, zero heap allocations in inner loop)
+        // guarantees thin bright text strokes on dark backgrounds are never missed between single samples.
         for gy in 0..<gridHeight {
-            let py = min(height - 1, ((gy * 2 + 1) * height) / (gridHeight * 2))
-            let rowOffset = py * bytesPerRow
+            let y0 = (gy * height) / gridHeight
+            let y1 = max(y0 + 1, ((gy + 1) * height) / gridHeight)
+            let spanY = max(1, y1 - y0)
+            let py0 = min(height - 1, y0 + spanY / 6) * bytesPerRow
+            let py1 = min(height - 1, y0 + spanY / 2) * bytesPerRow
+            let py2 = min(height - 1, y0 + (spanY * 5) / 6) * bytesPerRow
+
             for gx in 0..<gridWidth {
-                let px = min(width - 1, ((gx * 2 + 1) * width) / (gridWidth * 2))
-                let pixelOffset = rowOffset + px * 4
-                let b = Int(ptr[pixelOffset])
-                let g = Int(ptr[pixelOffset + 1])
-                let r = Int(ptr[pixelOffset + 2])
-                // Fast integer Rec.601 luma approximation
-                let luma = (r * 77 + g * 150 + b * 29) >> 8
-                grid[gy * gridWidth + gx] = UInt8(clamping: luma)
+                let x0 = (gx * width) / gridWidth
+                let x1 = max(x0 + 1, ((gx + 1) * width) / gridWidth)
+                let spanX = max(1, x1 - x0)
+                let px0 = min(width - 1, x0 + spanX / 6) * 4
+                let px1 = min(width - 1, x0 + spanX / 2) * 4
+                let px2 = min(width - 1, x0 + (spanX * 5) / 6) * 4
+
+                let l0 = sampleLuma(at: py0 + px0)
+                let l1 = sampleLuma(at: py0 + px1)
+                let l2 = sampleLuma(at: py0 + px2)
+                let l3 = sampleLuma(at: py1 + px0)
+                let l4 = sampleLuma(at: py1 + px1)
+                let l5 = sampleLuma(at: py1 + px2)
+                let l6 = sampleLuma(at: py2 + px0)
+                let l7 = sampleLuma(at: py2 + px1)
+                let l8 = sampleLuma(at: py2 + px2)
+
+                let sum = l0 + l1 + l2 + l3 + l4 + l5 + l6 + l7 + l8
+                let peak = max(max(max(l0, l1), max(l2, l3)), max(max(l4, l5), max(max(l6, l7), l8)))
+                let idx = gy * gridWidth + gx
+                grid[idx] = UInt8(clamping: sum / 9)
+                peakGrid[idx] = UInt8(clamping: peak)
             }
         }
-        return Signature(grid: grid, gridWidth: gridWidth, gridHeight: gridHeight)
+        return Signature(grid: grid, peakGrid: peakGrid, gridWidth: gridWidth, gridHeight: gridHeight)
     }
 
-    /// Computes a compact luma signature by drawing a `CGImage` into a tiny 16x16 grayscale bitmap context.
+    /// Computes a compact luma signature (mean + peak per cell) by drawing a `CGImage` into a
+    /// `3×` grayscale staging grid and pooling each 3×3 cell block.
     public func signature(from cgImage: CGImage) -> Signature? {
-        var grid = [UInt8](repeating: 0, count: gridWidth * gridHeight)
+        let sub = 3
+        let fineW = gridWidth * sub
+        let fineH = gridHeight * sub
+        var fine = [UInt8](repeating: 0, count: fineW * fineH)
         let colorSpace = CGColorSpaceCreateDeviceGray()
-        let rendered = grid.withUnsafeMutableBytes { rawBuffer -> Bool in
+        let rendered = fine.withUnsafeMutableBytes { rawBuffer -> Bool in
             guard let base = rawBuffer.baseAddress,
                   let context = CGContext(
                       data: base,
-                      width: gridWidth,
-                      height: gridHeight,
+                      width: fineW,
+                      height: fineH,
                       bitsPerComponent: 8,
-                      bytesPerRow: gridWidth,
+                      bytesPerRow: fineW,
                       space: colorSpace,
                       bitmapInfo: CGImageAlphaInfo.none.rawValue
                   )
@@ -332,10 +417,35 @@ public struct RBTranslationChangeDetector: Sendable {
                 return false
             }
             context.interpolationQuality = .low
-            context.draw(cgImage, in: CGRect(x: 0, y: 0, width: gridWidth, height: gridHeight))
+            context.draw(cgImage, in: CGRect(x: 0, y: 0, width: fineW, height: fineH))
             return true
         }
         guard rendered else { return nil }
-        return Signature(grid: grid, gridWidth: gridWidth, gridHeight: gridHeight)
+
+        let cellCount = gridWidth * gridHeight
+        var grid = [UInt8](repeating: 0, count: cellCount)
+        var peakGrid = [UInt8](repeating: 0, count: cellCount)
+        for gy in 0..<gridHeight {
+            let baseY = gy * sub
+            for gx in 0..<gridWidth {
+                let baseX = gx * sub
+                var sum = 0
+                var peak: UInt8 = 0
+                for dy in 0..<sub {
+                    let row = (baseY + dy) * fineW + baseX
+                    for dx in 0..<sub {
+                        let v = fine[row + dx]
+                        sum += Int(v)
+                        if v > peak {
+                            peak = v
+                        }
+                    }
+                }
+                let idx = gy * gridWidth + gx
+                grid[idx] = UInt8(clamping: sum / (sub * sub))
+                peakGrid[idx] = peak
+            }
+        }
+        return Signature(grid: grid, peakGrid: peakGrid, gridWidth: gridWidth, gridHeight: gridHeight)
     }
 }
