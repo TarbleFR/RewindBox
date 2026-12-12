@@ -34,8 +34,10 @@ program = r'''
 #include <iostream>
 #include <map>
 #include <optional>
+#include <span>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <vector>
 using u16=uint16_t; using u32=uint32_t;
 namespace Common {
@@ -61,15 +63,19 @@ std::string StripWhitespace(std::string s) {
   const auto begin=s.find_first_not_of(" \t\r\n"),end=s.find_last_not_of(" \t\r\n");
   return begin==std::string::npos?"":s.substr(begin,end-begin+1);
 }
-namespace fmt { std::string format(const char*,u16 n) { return "r"+std::to_string(n); } }
+namespace fmt {
+std::string format(const char*, u16 n) { return "r" + std::to_string(n); }
+std::string format(const char*, std::string_view s) { return std::string(s) + ".ini"; }
+std::string format(const char*, std::string_view s, u16 n) { return std::string(s) + "r" + std::to_string(n) + ".ini"; }
+}
 constexpr int D_GAMESETTINGS_IDX=1;
 namespace File { std::string GetUserPath(int) { return "user/"; } }
 namespace ConfigLoaders {
 // FILE_NAMES
 }
 struct SConfig {
-  static Common::IniFile LoadLocalGameIni(const std::string&,std::optional<u16>);
-  static Common::IniFile LoadDefaultGameIni(const std::string&,u16) { return {}; }
+  static Common::IniFile LoadLocalGameIni(std::string_view,std::optional<u16>);
+  static Common::IniFile LoadDefaultGameIni(std::string_view,u16) { return {}; }
 };
 // LOCAL_LOADER
 // ENABLED_READERS

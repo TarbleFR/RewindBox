@@ -44,14 +44,15 @@ char* neostation_dolphin_performance_snapshot(void)
     bool frame_gen_active = false;
     neostation_dolphin_present_metrics_snapshot(&presented_fps, &interpolated_fps,
                                                 &metalfx_upscaling, &frame_gen_active);
+    const auto& perf = Core::System::GetInstance().GetPerfMetrics();
     NSDictionary* snapshot = @{
       @"timestampMs": @(timestamp),
-      @"fps": DOLPerformanceNumber(g_perf_metrics.GetFPS()),
-      @"vps": DOLPerformanceNumber(g_perf_metrics.GetVPS()),
-      @"speedPercent": DOLPerformanceNumber(g_perf_metrics.GetSpeed() * 100.0),
-      @"frameTimeMs": DOLPerformanceNumber(g_perf_metrics.GetFrameTimeMs()),
-      @"lastFrameTimeMs": DOLPerformanceNumber(g_perf_metrics.GetLastFrameTimeMs()),
-      @"frameTimeStdMs": DOLPerformanceNumber(g_perf_metrics.GetFrameTimeStdMs()),
+      @"fps": DOLPerformanceNumber(perf.GetFPS()),
+      @"vps": DOLPerformanceNumber(perf.GetVPS()),
+      @"speedPercent": DOLPerformanceNumber(perf.GetSpeed() * 100.0),
+      @"frameTimeMs": DOLPerformanceNumber(perf.GetFrameTimeMs()),
+      @"lastFrameTimeMs": DOLPerformanceNumber(perf.GetLastFrameTimeMs()),
+      @"frameTimeStdMs": DOLPerformanceNumber(perf.GetFrameTimeStdMs()),
       @"renderWidth": @(static_cast<uint32_t>(size >> 32)),
       @"renderHeight": @(static_cast<uint32_t>(size)),
       @"presentedFps": DOLPerformanceNumber(presented_fps),

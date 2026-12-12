@@ -1,7 +1,8 @@
 // Bounded workspace for Dolphin's existing LZ4 state format.
 // SPDX-License-Identifier: GPL-2.0-or-later
-static bool CompressBufferToFile(const u8* raw_buffer, u64 size, File::IOFile& f)
+static bool CompressBufferToFile(std::span<const u8> raw_buffer, File::IOFile& f)
 {
+  const u64 size = raw_buffer.size();
   if (size == 0)
     return false;
 
@@ -20,7 +21,7 @@ static bool CompressBufferToFile(const u8* raw_buffer, u64 size, File::IOFile& f
     const int bytes_to_compress =
         static_cast<int>(std::min(block_size, size - total_bytes_compressed));
     const int compressed_len = LZ4_compress_default(
-        reinterpret_cast<const char*>(raw_buffer) + total_bytes_compressed,
+        reinterpret_cast<const char*>(raw_buffer.data()) + total_bytes_compressed,
         compressed_buffer.get(), bytes_to_compress, capacity);
     if (compressed_len <= 0 || !f.WriteArray(&compressed_len, 1) ||
         !f.WriteBytes(compressed_buffer.get(), compressed_len))

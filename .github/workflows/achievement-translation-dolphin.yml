@@ -35,6 +35,7 @@ jobs:
     env:
       BUILD_NUMBER: '605'
       DOLPHIN_SHA: 7cac54161659421ed95c2cd1c0b0746539a4cd38
+      DOLPHIN_ENGINE_SHA: 0678b22da67efe193456c79b27a3922a826d7047
       HOMEBREW_NO_AUTO_UPDATE: '1'
       CCACHE_DIR: ${{ github.workspace }}/.dolphin-ccache
 
@@ -80,10 +81,10 @@ jobs:
       - name: Restore compiler cache
         uses: actions/cache/restore@v4
         with:
-          key: dolphin-core-ccache-xcode16.4-${{ hashFiles('build-utils/patch_dolphin_internal_core_v2.py', 'packages/dolphin_internal_bridge/core/**') }}-${{ github.run_id }}
+          key: dolphin-core-master-0678b22d-ccache-xcode16.4-${{ hashFiles('build-utils/patch_dolphin_internal_core_v2.py', 'packages/dolphin_internal_bridge/core/**') }}-${{ github.run_id }}
           restore-keys: |
-            dolphin-core-ccache-xcode16.4-${{ hashFiles('build-utils/patch_dolphin_internal_core_v2.py', 'packages/dolphin_internal_bridge/core/**') }}-
-            dolphin-core-ccache-xcode16.4-
+            dolphin-core-master-0678b22d-ccache-xcode16.4-${{ hashFiles('build-utils/patch_dolphin_internal_core_v2.py', 'packages/dolphin_internal_bridge/core/**') }}-
+            dolphin-core-master-0678b22d-ccache-xcode16.4-
           path: .dolphin-ccache
 
       - name: Checkout pinned DolphiniOS source
@@ -94,11 +95,19 @@ jobs:
           rm -rf "$SRC"
           git init "$SRC"
           git -C "$SRC" remote add origin https://github.com/OatmealDome/dolphin-ios.git
-          git -C "$SRC" fetch --depth 1 origin "$DOLPHIN_SHA"
+          git -C "$SRC" remote add upstream https://github.com/dolphin-emu/dolphin.git
+          git -C "$SRC" fetch --shallow-since=2025-06-01 origin "$DOLPHIN_SHA"
           git -C "$SRC" checkout --detach FETCH_HEAD
-          git -C "$SRC" submodule update --init --recursive --depth 1
           test "$(git -C "$SRC" rev-parse HEAD)" = "$DOLPHIN_SHA"
-          printf 'host=%s\ndolphin=%s\n' "$GITHUB_SHA" "$DOLPHIN_SHA"             > build/dolphin-core-diagnostics/source.txt
+          git -C "$SRC" fetch --shallow-since=2025-06-01 upstream "$DOLPHIN_ENGINE_SHA"
+          git -C "$SRC" merge --no-commit --no-ff "$DOLPHIN_ENGINE_SHA" || true
+          python3 build-utils/patch_dolphin_internal_core_v2.py --resolve-merge "$DOLPHIN_ENGINE_SHA" "$SRC"
+          ! git -C "$SRC" ls-files -u | grep -q .
+          test "$(git -C "$SRC" rev-parse HEAD)" = "$DOLPHIN_SHA"
+          test "$(git -C "$SRC" rev-parse MERGE_HEAD)" = "$DOLPHIN_ENGINE_SHA"
+          git -C "$SRC" submodule sync --recursive
+          git -C "$SRC" submodule update --init --recursive --depth 1
+          printf 'host=%s\ndolphin=%s\ndolphin_engine=%s\n' "$GITHUB_SHA" "$DOLPHIN_SHA" "$DOLPHIN_ENGINE_SHA" > build/dolphin-core-diagnostics/source.txt
 
       - name: Patch and compile Dolphin Core
         shell: bash
@@ -153,6 +162,8 @@ jobs:
           identity = {
               'schema_version': 1,
               'repository': 'https://github.com/OatmealDome/dolphin-ios.git',
+              'dolphin_engine_repository': 'https://github.com/dolphin-emu/dolphin.git',
+              'dolphin_engine_revision': os.environ['DOLPHIN_ENGINE_SHA'],
               'host_commit': os.environ['GITHUB_SHA'],
               'source_revision': os.environ['DOLPHIN_SHA'],
               'sha256': hashlib.sha256(core.read_bytes()).hexdigest(),
@@ -188,7 +199,7 @@ jobs:
         if: always()
         uses: actions/cache/save@v4
         with:
-          key: dolphin-core-ccache-xcode16.4-${{ hashFiles('build-utils/patch_dolphin_internal_core_v2.py', 'packages/dolphin_internal_bridge/core/**') }}-${{ github.run_id }}
+          key: dolphin-core-master-0678b22d-ccache-xcode16.4-${{ hashFiles('build-utils/patch_dolphin_internal_core_v2.py', 'packages/dolphin_internal_bridge/core/**') }}-${{ github.run_id }}
           path: .dolphin-ccache
 
       - name: Upload diagnostics

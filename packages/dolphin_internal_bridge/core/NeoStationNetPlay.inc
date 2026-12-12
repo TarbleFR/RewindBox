@@ -571,7 +571,7 @@ public:
   }
 
   void ShowChunkedProgressDialog(const std::string& title, u64 data_size,
-                                 const std::vector<int>& players) override
+                                 std::span<const int> players) override
   {
     std::lock_guard<std::mutex> lock(mutex);
     chunked_active = true;

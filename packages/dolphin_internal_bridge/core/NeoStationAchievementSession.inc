@@ -22,6 +22,9 @@ struct DOLAchievementRuntimeState
 
 DOLAchievementConfiguration g_achievement_configuration;
 std::atomic<int> g_achievement_login_error{0};
+#ifdef USE_RETRO_ACHIEVEMENTS
+Common::EventHook g_achievement_update_hook;
+#endif
 
 bool DOLHardcoreModeActive()
 {
@@ -100,7 +103,7 @@ void DOLConfigureAchievementSession(int32_t enabled, int32_t hardcore, int32_t n
   auto& achievements = AchievementManager::GetInstance();
   // A fresh launch cannot inherit a previous user's client or in-flight login.
   // Stop/restart ownership is enforced by the public C entry point's guards.
-  achievements.SetUpdateCallback({});
+  g_achievement_update_hook.reset();
   achievements.Shutdown();
 #endif
   DOLClearAchievementOverrides();
@@ -124,10 +127,11 @@ void DOLConfigureAchievementSession(int32_t enabled, int32_t hardcore, int32_t n
 #ifdef USE_RETRO_ACHIEVEMENTS
   if (g_achievement_configuration.enabled)
   {
-    achievements.SetUpdateCallback([](const AchievementManager::UpdatedItems& update) {
-      if (update.failed_login_code)
-        g_achievement_login_error = update.failed_login_code;
-    });
+    g_achievement_update_hook = achievements.update_event.Register(
+        [](const AchievementManager::UpdatedItems& update) {
+          if (update.failed_login_code)
+            g_achievement_login_error = update.failed_login_code;
+        });
     // Keep Dolphin's native token login, hashing and award implementation.
     achievements.Init(nullptr);
   }
@@ -138,7 +142,7 @@ void DOLClearAchievementSession()
 {
 #ifdef USE_RETRO_ACHIEVEMENTS
   auto& achievements = AchievementManager::GetInstance();
-  achievements.SetUpdateCallback({});
+  g_achievement_update_hook.reset();
   achievements.Shutdown();
 #endif
   DOLClearAchievementOverrides();
