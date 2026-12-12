@@ -453,6 +453,7 @@ abstract final class BeetleMetalInternalService {
       final updated = cur.copyWith(
         resolutionScaleX100: nextScale?.clamp(100, 1600) ?? cur.resolutionScaleX100,
         resolutionExplicit: resExplicit ? true : cur.resolutionExplicit,
+        aspectMode: (event['aspectMode'] as num?)?.toInt().clamp(0, 7) ?? cur.aspectMode,
         adaptiveSmoothing: (event['adaptiveSmoothing'] is bool)
             ? event['adaptiveSmoothing'] as bool
             : cur.adaptiveSmoothing,

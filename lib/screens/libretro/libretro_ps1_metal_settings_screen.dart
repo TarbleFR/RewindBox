@@ -172,6 +172,16 @@ class _LibretroPs1MetalSettingsScreenState
       800: '8×',
       1600: '16×',
     };
+    final aspectModes = <int, String>{
+      0: _tr('Auto (4:3)', 'Auto (4:3)'),
+      6: _tr('Étiré (plein écran)', 'Stretched (Full Screen)'),
+      1: '16:9',
+      2: '16:10',
+      3: _tr('19,5:9', '19.5:9'),
+      4: '20:9',
+      5: '21:9',
+      7: _tr('Échelle entière', 'Integer Scale'),
+    };
     final texFilters = <int, String>{
       0: _tr('Nearest (PS1 exact)', 'Nearest (Exact PS1)'),
       1: _tr('Bilinéaire', 'Bilinear'),
@@ -237,6 +247,13 @@ class _LibretroPs1MetalSettingsScreenState
                 decoration: InputDecoration(labelText: _tr('Résolution interne', 'Internal Resolution')),
                 items: [for (final e in scales.entries) DropdownMenuItem(value: e.key, child: Text(e.value))],
                 onChanged: (v) { if (v != null) _update(_s.copyWith(resolutionScaleX100: v, resolutionExplicit: true)); },
+              ),
+              const SizedBox(height: 8),
+              DropdownButtonFormField<int>(
+                initialValue: aspectModes.containsKey(_s.aspectMode) ? _s.aspectMode : 0,
+                decoration: InputDecoration(labelText: _tr('Format d’écran', 'Screen Format')),
+                items: [for (final e in aspectModes.entries) DropdownMenuItem(value: e.key, child: Text(e.value))],
+                onChanged: (v) { if (v != null) _update(_s.copyWith(aspectMode: v)); },
               ),
               const SizedBox(height: 8),
               DropdownButtonFormField<int>(
