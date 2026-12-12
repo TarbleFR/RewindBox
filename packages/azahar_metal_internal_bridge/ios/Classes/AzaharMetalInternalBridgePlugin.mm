@@ -315,6 +315,8 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
 @property(nonatomic, assign) BOOL swapScreens;
 @property(nonatomic, assign) BOOL showHud;
 - (instancetype)initWithCoreAPI:(const NeoAzaharMetalAPI*)api renderView:(UIView*)renderView;
+- (void)activateSessionInput;
+- (void)restoreGameControllersAndCleanup;
 - (void)notifyCoreEvent:(NSString*)name detail:(NSString*)detail;
 @end
 
@@ -331,6 +333,8 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
     float _padCircleX;
     float _padCircleY;
     BOOL _closed;
+    BOOL _inputActivated;
+    NSMapTable<GCController*, id>* _savedExtendedHandlers;
     UIWindow* _externalWindow;
     CAMetalLayer* _externalLayer;
 }
@@ -340,8 +344,13 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
     if (!self) return nil;
     _api = api;
     _renderView = renderView;
+    _savedExtendedHandlers = [NSMapTable weakToStrongObjectsMapTable];
     self.modalPresentationStyle = UIModalPresentationFullScreen;
     return self;
+}
+
+- (void)dealloc {
+    [self restoreGameControllersAndCleanup];
 }
 
 - (BOOL)prefersStatusBarHidden {
@@ -398,6 +407,14 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
     _hudLabel.hidden = !self.showHud;
     [self.view addSubview:_hudLabel];
 
+    // Hide virtual controls immediately when a hardware controller is already present,
+    // without touching GCController.valueChangedHandler until Core_Boot succeeds.
+    _overlayView.controlsHidden = ([GCController controllers].count > 0);
+}
+
+- (void)activateSessionInput {
+    if (_closed || _inputActivated) return;
+    _inputActivated = YES;
     [self bindGameControllers];
     [[NSNotificationCenter defaultCenter] addObserver:self
                                              selector:@selector(onControllerChanged:)
@@ -418,6 +435,27 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
                                                selector:@selector(refreshHud)
                                                userInfo:nil
                                                 repeats:YES];
+}
+
+- (void)restoreGameControllersAndCleanup {
+    [_hudTimer invalidate];
+    _hudTimer = nil;
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+    _inputActivated = NO;
+    if (_savedExtendedHandlers) {
+        NSArray<GCController*>* controllers = [_savedExtendedHandlers.keyEnumerator allObjects];
+        for (GCController* ctrl in controllers) {
+            id saved = [_savedExtendedHandlers objectForKey:ctrl];
+            GCExtendedGamepad* pad = ctrl.extendedGamepad;
+            if (pad) {
+                pad.valueChangedHandler =
+                    (saved && saved != [NSNull null])
+                        ? (GCExtendedGamepadValueChangedHandler)saved
+                        : nil;
+            }
+        }
+        [_savedExtendedHandlers removeAllObjects];
+    }
 }
 
 - (void)viewDidLayoutSubviews {
@@ -468,6 +506,11 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
     for (GCController* ctrl in controllers) {
         GCExtendedGamepad* pad = ctrl.extendedGamepad;
         if (!pad) continue;
+        if (![_savedExtendedHandlers objectForKey:ctrl]) {
+            GCExtendedGamepadValueChangedHandler prev = pad.valueChangedHandler;
+            [_savedExtendedHandlers setObject:(prev ? (id)[prev copy] : [NSNull null])
+                                       forKey:ctrl];
+        }
         pad.valueChangedHandler = ^(GCExtendedGamepad* gp, GCControllerElement* el) {
             (void)el;
             __strong __typeof__(weakSelf) s = weakSelf;
@@ -664,9 +707,7 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
 - (void)closeSessionWithReason:(NSString*)reason {
     if (_closed) return;
     _closed = YES;
-    [_hudTimer invalidate];
-    _hudTimer = nil;
-    [[NSNotificationCenter defaultCenter] removeObserver:self];
+    [self restoreGameControllersAndCleanup];
 
     _api->request_stop();
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -1001,18 +1042,21 @@ static void CoreEventTrampoline(void* context, uint64_t tx, const char* name, co
                                                   ?: @"Azahar-Metal";
                                           dispatch_async(dispatch_get_main_queue(), ^{
                                               if (rc != 0) {
+                                                  [vc restoreGameControllersAndCleanup];
                                                   [vc dismissViewControllerAnimated:YES
-                                                                         completion:nil];
-                                                  gCoreAPI->release_render_view();
-                                                  azahar_metal_jit_arena_release();
-                                                  self->_activeVC = nil;
-                                                  result(@{
-                                                      @"success" : @NO,
-                                                      @"code" : @"BOOT_FAILED",
-                                                      @"message" : errMsg
-                                                  });
+                                                                         completion:^{
+                                                                             gCoreAPI->release_render_view();
+                                                                             azahar_metal_jit_arena_release();
+                                                                             self->_activeVC = nil;
+                                                                             result(@{
+                                                                                 @"success" : @NO,
+                                                                                 @"code" : @"BOOT_FAILED",
+                                                                                 @"message" : errMsg
+                                                                             });
+                                                                         }];
                                                   return;
                                               }
+                                              [vc activateSessionInput];
                                               result(@{
                                                   @"success" : @YES,
                                                   @"jitActive" : @(realJitActive),

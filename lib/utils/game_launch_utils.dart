@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:gamepads/gamepads.dart';
 import '../models/game_model.dart';
 import '../models/system_model.dart';
 import '../providers/file_provider.dart';
@@ -85,6 +86,15 @@ Future<void> launchGameWithDialog({
     }
   }
 
+  Future<void> reclaimIosControllersOnFailure() async {
+    if (!isIOS) return;
+    try {
+      await Gamepads.reclaim();
+    } catch (_) {
+      // Best-effort: never mask the launch error if reclaim is unavailable.
+    }
+  }
+
   try {
     await Future.delayed(
       isIOS ? const Duration(milliseconds: 120) : const Duration(seconds: 2),
@@ -110,6 +120,7 @@ Future<void> launchGameWithDialog({
     } else {
       GameService.clearLaunchPending();
       closeLaunchDialog();
+      await reclaimIosControllersOnFailure();
       if (onLaunchFailed != null && context.mounted) {
         await onLaunchFailed(context, result);
       }
@@ -117,6 +128,7 @@ Future<void> launchGameWithDialog({
   } catch (_) {
     GameService.clearLaunchPending();
     closeLaunchDialog();
+    await reclaimIosControllersOnFailure();
     rethrow;
   }
 }
