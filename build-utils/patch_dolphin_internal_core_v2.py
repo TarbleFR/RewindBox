@@ -625,6 +625,7 @@ static int32_t DOLLaunch(const char* game_path, const char* expected_system,
     ConfigurePhysicalControllers();
     SConfig::GetInstance().bBootToPause = true;
     Config::SetBase(Config::MAIN_CPU_CORE, PowerPC::CPUCore::JITARM64);
+    Config::SetBase(Config::MAIN_CPU_THREAD, true);
     Config::SetBase(Config::MAIN_GFX_BACKEND, std::string("Metal"));
     Config::SetBase(Config::GFX_VERTEX_LOADER_TYPE, VertexLoaderType::Native);
     if (!SelectRegionalIPL(path)) return;
@@ -1649,7 +1650,8 @@ def patch_metal_shutdown(root: Path) -> None:
 }
 
 ''' + old
-    patch(tracker, old, new, 'drain and detach Metal completion callbacks')
+    if 'void Metal::StateTracker::PrepareForShutdown()' not in tracker.read_text(encoding='utf-8'):
+        replace_once(tracker, old, new, 'drain and detach Metal completion callbacks')
     old = 'void Metal::VideoBackend::Shutdown()\n{\n  ShutdownShared();'
     new = '''void Metal::VideoBackend::Shutdown()
 {
@@ -1688,6 +1690,70 @@ def patch_metal_modernization(root: Path) -> None:
           '  ${METAL_LIBRARY}\n  ${QUARTZCORE_LIBRARY}\n)',
           '  ${METAL_LIBRARY}\n  ${QUARTZCORE_LIBRARY}\n  "-weak_framework MetalFX"\n)',
           'weak-link MetalFX framework in videometal')
+
+    # 0b. MainSettings: enable Dual-Core CPU/GPU parallelism by default on iOS (same as Android).
+    #     Per-game INIs (Sys/GameSettings/*.ini) and NetPlay layers continue to override Base.
+    main_settings_cpp = root / 'Source/Core/Core/Config/MainSettings.cpp'
+    patch(main_settings_cpp,
+          '#include "Core/Config/MainSettings.h"',
+          '#include "Core/Config/MainSettings.h"\n\n'
+          '#ifdef __APPLE__\n'
+          '#include <TargetConditionals.h>\n'
+          '#endif',
+          'include TargetConditionals.h in MainSettings.cpp')
+    patch(main_settings_cpp,
+          '#if defined(ANDROID)\n'
+          '// Currently enabled by default on Android because the performance boost is really needed.\n'
+          'constexpr bool DEFAULT_CPU_THREAD = true;',
+          '#if defined(ANDROID) || defined(IPHONEOS) || (defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE)\n'
+          '// Enabled by default on Android and iOS to overlap PowerPC JIT with Metal GPU encoding.\n'
+          'constexpr bool DEFAULT_CPU_THREAD = true;',
+          'enable Dual-Core MAIN_CPU_THREAD by default on iOS')
+
+    # 0c. DriverDetails + ShaderCache: backport upstream Dolphin 98ca653774 Apple HSR fix.
+    #     Apple fixed BUG_BROKEN_DISCARD_WITH_EARLY_Z in macOS 14.0 / iOS 17.0 (version 1400 / 1700).
+    #     Leaving it permanently enabled (-1, -1) forced EarlyWithFBFetch + [[color(0), raster_order_group(0)]]
+    #     on ~80-90% of 3D draws, disabling Apple Silicon TBDR Hidden Surface Removal (HSR) and hardware blending.
+    driver_cpp = root / 'Source/Core/VideoCommon/DriverDetails.cpp'
+    patch(driver_cpp,
+          '#include "VideoCommon/DriverDetails.h"',
+          '#include "VideoCommon/DriverDetails.h"\n\n'
+          '#ifdef __APPLE__\n'
+          '#include <TargetConditionals.h>\n'
+          '#endif',
+          'include TargetConditionals.h in DriverDetails.cpp')
+    patch(driver_cpp,
+          '    {API_VULKAN, OS_OSX, VENDOR_APPLE, DRIVER_PORTABILITY, Family::UNKNOWN,\n'
+          '     BUG_BROKEN_DISCARD_WITH_EARLY_Z, -1.0, -1.0, true},\n'
+          '    {API_METAL, OS_OSX, VENDOR_APPLE, DRIVER_APPLE, Family::UNKNOWN,\n'
+          '     BUG_BROKEN_DISCARD_WITH_EARLY_Z, -1.0, -1.0, true},',
+          '#if defined(IPHONEOS) || (defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE)\n'
+          '    {API_VULKAN, OS_OSX, VENDOR_APPLE, DRIVER_PORTABILITY, Family::UNKNOWN,\n'
+          '     BUG_BROKEN_DISCARD_WITH_EARLY_Z, 1400, 1700, true},\n'
+          '    {API_METAL, OS_OSX, VENDOR_APPLE, DRIVER_APPLE, Family::UNKNOWN,\n'
+          '     BUG_BROKEN_DISCARD_WITH_EARLY_Z, 1400, 1700, true},\n'
+          '#else\n'
+          '    {API_VULKAN, OS_OSX, VENDOR_APPLE, DRIVER_PORTABILITY, Family::UNKNOWN,\n'
+          '     BUG_BROKEN_DISCARD_WITH_EARLY_Z, 1100, 1400, true},\n'
+          '    {API_METAL, OS_OSX, VENDOR_APPLE, DRIVER_APPLE, Family::UNKNOWN,\n'
+          '     BUG_BROKEN_DISCARD_WITH_EARLY_Z, 1100, 1400, true},\n'
+          '#endif',
+          'bound Apple BUG_BROKEN_DISCARD_WITH_EARLY_Z to iOS <17 / macOS <14 (upstream 98ca653774)')
+    sc_cpp = root / 'Source/Core/VideoCommon/ShaderCache.cpp'
+    patch(sc_cpp,
+          '#include "VideoCommon/AbstractGfx.h"',
+          '#include "VideoCommon/AbstractGfx.h"\n'
+          '#include "VideoCommon/BPMemory.h"',
+          'include BPMemory.h in ShaderCache.cpp for AlphaTestResult')
+    patch(sc_cpp,
+          '    if ((DriverDetails::HasBug(DriverDetails::BUG_BROKEN_DISCARD_WITH_EARLY_Z) ||\n'
+          '         !g_backend_info.bSupportsEarlyZ) &&\n'
+          '        ps->ztest == EmulatedZ::ForcedEarly)',
+          '    if (ps->ztest == EmulatedZ::ForcedEarly &&\n'
+          '        (!g_backend_info.bSupportsEarlyZ ||\n'
+          '         (DriverDetails::HasBug(DriverDetails::BUG_BROKEN_DISCARD_WITH_EARLY_Z) &&\n'
+          '          ps->Pretest == AlphaTestResult::Undetermined)))',
+          'only trigger BUG_BROKEN_DISCARD_WITH_EARLY_Z fallback when shader can discard')
 
     # 1. GraphicsSettings & VideoConfig: MetalFX settings + Apple Silicon defaults.
     gfx_h = root / 'Source/Core/Core/Config/GraphicsSettings.h'
@@ -1764,8 +1830,171 @@ def patch_metal_modernization(root: Path) -> None:
           '  }',
           'add Metal GPU texture decode and spatial upscale hooks to AbstractGfx')
 
-    # 3. TextureCacheBase: use upload-command-buffer GPU texture decode when safe (no EFB pass break).
+    # 3. TextureCacheBase:
+    #    - Upload-command-buffer GPU texture decode when safe (no EFB pass break)
+    #    - Smaller initial CPU decode scratch buffer (256 KiB instead of 16 MiB; CheckTempSize grows on demand)
+    #    - Upstream d74e757ba single-memset UninitializeEFBMemory + 64-bit word-fill UninitializeXFBMemory on ARM64
+    #    - Hardware blit fast-path for 1:1 non-MSAA RGBA8 identity EFB copies + point sampling on 1:1 EFB copies
     tc_cpp = root / 'Source/Core/VideoCommon/TextureCacheBase.cpp'
+    patch(tc_cpp,
+          '  m_temp_size = 2048 * 2048 * 4;\n'
+          '  m_temp = static_cast<u8*>(Common::AllocateAlignedMemory(m_temp_size, 16));',
+          '  // GPU texture decoding handles most textures; start small and let CheckTempSize grow if needed.\n'
+          '  m_temp_size = 256 * 1024;\n'
+          '  m_temp = static_cast<u8*>(Common::AllocateAlignedMemory(m_temp_size, 16));',
+          'reduce idle TextureCacheBase m_temp preallocation from 16 MiB to 256 KiB')
+    patch(tc_cpp,
+          '  u8* ptr = dst;\n'
+          '  for (u32 i = 0; i < num_blocks_y; i++)\n'
+          '  {\n'
+          '    std::memset(ptr, 0, bytes_per_row);\n'
+          '    ptr += stride;\n'
+          '  }',
+          '  if (stride == bytes_per_row)\n'
+          '  {\n'
+          '    std::memset(dst, 0, static_cast<size_t>(bytes_per_row) * num_blocks_y);\n'
+          '    return;\n'
+          '  }\n'
+          '  u8* ptr = dst;\n'
+          '  for (u32 i = 0; i < num_blocks_y; i++)\n'
+          '  {\n'
+          '    std::memset(ptr, 0, bytes_per_row);\n'
+          '    ptr += stride;\n'
+          '  }',
+          'backport single-memset fast-path in UninitializeEFBMemory')
+    patch(tc_cpp,
+          '#if defined(_M_X86_64)\n'
+          '  __m128i sixteenBytes = _mm_set1_epi16((s16)(u16)0xFE01);\n'
+          '#endif\n\n'
+          '  for (u32 i = 0; i < num_blocks_y; i++)\n'
+          '  {\n'
+          '    u32 size = bytes_per_row;\n'
+          '    u8* rowdst = dst;\n'
+          '#if defined(_M_X86_64)\n'
+          '    while (size >= 16)\n'
+          '    {\n'
+          '      _mm_storeu_si128((__m128i*)rowdst, sixteenBytes);\n'
+          '      size -= 16;\n'
+          '      rowdst += 16;\n'
+          '    }\n'
+          '#endif\n'
+          '    for (u32 offset = 0; offset < size; offset++)\n'
+          '    {\n'
+          '      if (offset & 1)\n'
+          '      {\n'
+          '        rowdst[offset] = 254;\n'
+          '      }\n'
+          '      else\n'
+          '      {\n'
+          '        rowdst[offset] = 1;\n'
+          '      }\n'
+          '    }\n'
+          '    dst += stride;\n'
+          '  }',
+          '  constexpr u64 eight_bytes = 0xFE01FE01FE01FE01ULL;\n'
+          '  auto fill_xfb_span = [&](u8* rowdst, size_t size) {\n'
+          '    while (size >= sizeof(eight_bytes))\n'
+          '    {\n'
+          '      std::memcpy(rowdst, &eight_bytes, sizeof(eight_bytes));\n'
+          '      rowdst += sizeof(eight_bytes);\n'
+          '      size -= sizeof(eight_bytes);\n'
+          '    }\n'
+          '    for (size_t offset = 0; offset < size; offset++)\n'
+          '      rowdst[offset] = (offset & 1) ? 254 : 1;\n'
+          '  };\n'
+          '  if (stride == bytes_per_row && (bytes_per_row & 1u) == 0u)\n'
+          '  {\n'
+          '    fill_xfb_span(dst, static_cast<size_t>(bytes_per_row) * num_blocks_y);\n'
+          '    return;\n'
+          '  }\n'
+          '  for (u32 i = 0; i < num_blocks_y; i++)\n'
+          '  {\n'
+          '    fill_xfb_span(dst, bytes_per_row);\n'
+          '    dst += stride;\n'
+          '  }',
+          'vectorizable 64-bit word-fill fast-path in UninitializeXFBMemory for ARM64')
+    patch(tc_cpp,
+          '  // Flush EFB pokes first, as they\'re expected to be included.\n'
+          '  g_framebuffer_manager->FlushEFBPokes();\n\n'
+          '  // Get the pipeline which we will be using. If the compilation failed, this will be null.\n'
+          '  const AbstractPipeline* copy_pipeline = g_shader_cache->GetEFBCopyToVRAMPipeline(\n'
+          '      TextureConversionShaderGen::GetShaderUid(dst_format, is_depth_copy, is_intensity,\n'
+          '                                               scale_by_half, 1.0f / gamma, filter_coefficients));\n'
+          '  if (!copy_pipeline)\n'
+          '  {\n'
+          '    WARN_LOG_FMT(VIDEO, "Skipping EFB copy to VRAM due to missing pipeline.");\n'
+          '    return;\n'
+          '  }\n\n'
+          '  const auto scaled_src_rect = g_framebuffer_manager->ConvertEFBRectangle(src_rect);\n'
+          '  const auto framebuffer_rect = g_gfx->ConvertFramebufferRectangle(\n'
+          '      scaled_src_rect, g_framebuffer_manager->GetEFBFramebuffer());\n'
+          '  AbstractTexture* src_texture =\n'
+          '      is_depth_copy ? g_framebuffer_manager->ResolveEFBDepthTexture(framebuffer_rect) :\n'
+          '                      g_framebuffer_manager->ResolveEFBColorTexture(framebuffer_rect);',
+          '  // Flush EFB pokes first, as they\'re expected to be included.\n'
+          '  g_framebuffer_manager->FlushEFBPokes();\n\n'
+          '  const auto scaled_src_rect = g_framebuffer_manager->ConvertEFBRectangle(src_rect);\n'
+          '  const auto framebuffer_rect = g_gfx->ConvertFramebufferRectangle(\n'
+          '      scaled_src_rect, g_framebuffer_manager->GetEFBFramebuffer());\n'
+          '  AbstractTexture* src_texture =\n'
+          '      is_depth_copy ? g_framebuffer_manager->ResolveEFBDepthTexture(framebuffer_rect) :\n'
+          '                      g_framebuffer_manager->ResolveEFBColorTexture(framebuffer_rect);\n\n'
+          '  const EFBCopyFormat effective_format =\n'
+          '      (g_ActiveConfig.bForceTrueColor && dst_format == EFBCopyFormat::RGB5A3) ?\n'
+          '          EFBCopyFormat::RGBA8 :\n'
+          '          dst_format;\n'
+          '  const bool exact_1to1_size =\n'
+          '      !scale_by_half &&\n'
+          '      framebuffer_rect.GetWidth() == static_cast<int>(entry->GetWidth()) &&\n'
+          '      framebuffer_rect.GetHeight() == static_cast<int>(entry->GetHeight());\n'
+          '  // Hardware blit fast-path for 1:1 non-MSAA identity RGBA8 EFB copies with alpha.\n'
+          '  if (!is_depth_copy && !is_intensity && exact_1to1_size && gamma == 1.0f &&\n'
+          '      filter_coefficients[0] == 0 && filter_coefficients[1] == 64 && filter_coefficients[2] == 0 &&\n'
+          '      bpmem.zcontrol.pixel_format == PixelFormat::RGBA6_Z24 &&\n'
+          '      effective_format == EFBCopyFormat::RGBA8 && !g_framebuffer_manager->IsEFBMultisampled() &&\n'
+          '      src_texture->GetFormat() == entry->texture->GetFormat() &&\n'
+          '      framebuffer_rect.left >= 0 && framebuffer_rect.top >= 0 &&\n'
+          '      framebuffer_rect.right <= static_cast<int>(src_texture->GetWidth()) &&\n'
+          '      framebuffer_rect.bottom <= static_cast<int>(src_texture->GetHeight()))\n'
+          '  {\n'
+          '    src_texture->FinishedRendering();\n'
+          '    const auto dst_rect = entry->framebuffer->GetRect();\n'
+          '    const u32 layers = std::min(src_texture->GetLayers(), entry->GetNumLayers());\n'
+          '    for (u32 layer = 0; layer < layers; ++layer)\n'
+          '    {\n'
+          '      entry->texture->CopyRectangleFromTexture(src_texture, framebuffer_rect, layer, 0,\n'
+          '                                               dst_rect, layer, 0);\n'
+          '    }\n'
+          '    entry->texture->FinishedRendering();\n'
+          '    return;\n'
+          '  }\n\n'
+          '  // Get the pipeline which we will be using. If the compilation failed, this will be null.\n'
+          '  const AbstractPipeline* copy_pipeline = g_shader_cache->GetEFBCopyToVRAMPipeline(\n'
+          '      TextureConversionShaderGen::GetShaderUid(dst_format, is_depth_copy, is_intensity,\n'
+          '                                               scale_by_half, 1.0f / gamma, filter_coefficients));\n'
+          '  if (!copy_pipeline)\n'
+          '  {\n'
+          '    WARN_LOG_FMT(VIDEO, "Skipping EFB copy to VRAM due to missing pipeline.");\n'
+          '    return;\n'
+          '  }',
+          'add hardware DMA blit fast-path for 1:1 identity RGBA8 EFB copies')
+    patch(tc_cpp,
+          '  g_gfx->SetTexture(0, src_texture);\n'
+          '  g_gfx->SetSamplerState(0, linear_filter ? RenderState::GetLinearSamplerState() :\n'
+          '                                            RenderState::GetPointSamplerState());\n'
+          '  g_gfx->Draw(0, 3);\n'
+          '  g_gfx->EndUtilityDrawing();\n'
+          '  entry->texture->FinishedRendering();',
+          '  g_gfx->SetTexture(0, src_texture);\n'
+          '  // At >1x IR, 1:1 scaled EFB/XFB copies sample exact texel centers; point filtering avoids\n'
+          '  // 4x bilinear texel reads per pixel while preserving identical output.\n'
+          '  const bool use_linear = linear_filter && !exact_1to1_size;\n'
+          '  g_gfx->SetSamplerState(0, use_linear ? RenderState::GetLinearSamplerState() :\n'
+          '                                         RenderState::GetPointSamplerState());\n'
+          '  g_gfx->Draw(0, 3);\n'
+          '  g_gfx->EndUtilityDrawing();\n'
+          '  entry->texture->FinishedRendering();',
+          'use point sampler for exact 1:1 EFB/XFB VRAM copies')
     patch(tc_cpp,
           '  g_gfx->DispatchComputeShader(shader, info->group_size_x, info->group_size_y, 1,\n'
           '                               dispatch_groups.first, dispatch_groups.second, 1);\n\n'
@@ -1790,6 +2019,112 @@ def patch_metal_modernization(root: Path) -> None:
           '  }\n'
           '  entry->texture->FinishedRendering();',
           'route TextureCacheBase GPU decode through upload-cmdbuf hook when safe')
+
+    # 3b. TextureConverterShaderGen: direct float pass-through when copy filter is identity ({0, 64, 0}),
+    #     eliminating float->uint->*64>>6->min->float/255 round-trip across 5.41M px per 4x EFB/XFB copy.
+    tcsg_h = root / 'Source/Core/VideoCommon/TextureConverterShaderGen.h'
+    tcsg_cpp = root / 'Source/Core/VideoCommon/TextureConverterShaderGen.cpp'
+    patch(tcsg_h,
+          '  u32 copy_filter_can_overflow : 1;\n'
+          '  u32 apply_gamma : 1;\n};',
+          '  u32 copy_filter_can_overflow : 1;\n'
+          '  u32 apply_gamma : 1;\n'
+          '  u32 copy_filter_is_identity : 1;\n};',
+          'add copy_filter_is_identity bit to TextureConversionShaderGen::UidData')
+    patch(tcsg_h,
+          '                          "copy_filter_can_overflow: {}, apply_gamma: {}",\n'
+          '                          dst_format, uid.efb_has_alpha, uid.is_depth_copy, uid.is_intensity,\n'
+          '                          uid.scale_by_half, uid.all_copy_filter_coefs_needed,\n'
+          '                          uid.copy_filter_can_overflow, uid.apply_gamma);',
+          '                          "copy_filter_can_overflow: {}, apply_gamma: {}, "\n'
+          '                          "copy_filter_is_identity: {}",\n'
+          '                          dst_format, uid.efb_has_alpha, uid.is_depth_copy, uid.is_intensity,\n'
+          '                          uid.scale_by_half, uid.all_copy_filter_coefs_needed,\n'
+          '                          uid.copy_filter_can_overflow, uid.apply_gamma,\n'
+          '                          uid.copy_filter_is_identity);',
+          'format copy_filter_is_identity in TextureConversionShaderGen::UidData')
+    patch(tcsg_cpp,
+          '  // If the gamma is needed, then include that too.\n'
+          '  uid_data->apply_gamma = gamma_rcp != 1.0f;',
+          '  // If the gamma is needed, then include that too.\n'
+          '  uid_data->apply_gamma = gamma_rcp != 1.0f;\n'
+          '  uid_data->copy_filter_is_identity = !uid_data->all_copy_filter_coefs_needed &&\n'
+          '                                      !uid_data->copy_filter_can_overflow &&\n'
+          '                                      filter_coefficients[1] == 64;',
+          'populate copy_filter_is_identity in TextureConversionShaderGen::GetShaderUid')
+    patch(tcsg_cpp,
+          '  out.Write("SAMPLER_BINDING(0) uniform sampler2DArray samp0;\\n");\n'
+          '  out.Write("uint4 SampleEFB(float3 uv, float y_offset) {{\\n"',
+          '  out.Write("SAMPLER_BINDING(0) uniform sampler2DArray samp0;\\n");\n\n'
+          '  const bool fast_identity_copy =\n'
+          '      uid_data->copy_filter_is_identity && !uid_data->is_depth_copy &&\n'
+          '      !uid_data->is_intensity && !uid_data->apply_gamma &&\n'
+          '      (uid_data->dst_format == EFBCopyFormat::XFB ||\n'
+          '       uid_data->dst_format == EFBCopyFormat::RGBA8 ||\n'
+          '       uid_data->dst_format == EFBCopyFormat::R8_0x1 ||\n'
+          '       uid_data->dst_format == EFBCopyFormat::R8 ||\n'
+          '       uid_data->dst_format == EFBCopyFormat::RA8 ||\n'
+          '       uid_data->dst_format == EFBCopyFormat::A8 ||\n'
+          '       uid_data->dst_format == EFBCopyFormat::G8 ||\n'
+          '       uid_data->dst_format == EFBCopyFormat::B8 ||\n'
+          '       uid_data->dst_format == EFBCopyFormat::RG8 ||\n'
+          '       uid_data->dst_format == EFBCopyFormat::GB8);\n'
+          '  if (fast_identity_copy)\n'
+          '  {\n'
+          '    if (g_backend_info.bSupportsGeometryShaders)\n'
+          '    {\n'
+          '      out.Write("VARYING_LOCATION(0) in VertexData {{\\n"\n'
+          '                "  float3 v_tex0;\\n"\n'
+          '                "}};\\n");\n'
+          '    }\n'
+          '    else\n'
+          '    {\n'
+          '      out.Write("VARYING_LOCATION(0) in vec3 v_tex0;\\n");\n'
+          '    }\n'
+          '    out.Write("FRAGMENT_OUTPUT_LOCATION(0) out vec4 ocol0;\\n"\n'
+          '              "void main()\\n{{\\n"\n'
+          '              "  float4 texcol = texture(samp0, float3(v_tex0.x, clamp(v_tex0.y, clamp_tb.x, clamp_tb.y), v_tex0.z));\\n");\n'
+          '    switch (uid_data->dst_format)\n'
+          '    {\n'
+          '    case EFBCopyFormat::XFB:\n'
+          '      out.Write("  ocol0 = float4(texcol.rgb, 1.0);\\n");\n'
+          '      break;\n'
+          '    case EFBCopyFormat::RGBA8:\n'
+          '      out.Write("  ocol0 = float4(texcol.rgb, {});\\n",\n'
+          '                uid_data->efb_has_alpha ? "texcol.a" : "1.0");\n'
+          '      break;\n'
+          '    case EFBCopyFormat::R8_0x1:\n'
+          '    case EFBCopyFormat::R8:\n'
+          '      out.Write("  ocol0 = texcol.rrrr;\\n");\n'
+          '      break;\n'
+          '    case EFBCopyFormat::RA8:\n'
+          '      out.Write("  ocol0 = float4(texcol.rrr, {});\\n",\n'
+          '                uid_data->efb_has_alpha ? "texcol.a" : "1.0");\n'
+          '      break;\n'
+          '    case EFBCopyFormat::A8:\n'
+          '      out.Write("  ocol0 = {};\\n",\n'
+          '                uid_data->efb_has_alpha ? "texcol.aaaa" : "float4(1.0, 1.0, 1.0, 1.0)");\n'
+          '      break;\n'
+          '    case EFBCopyFormat::G8:\n'
+          '      out.Write("  ocol0 = texcol.gggg;\\n");\n'
+          '      break;\n'
+          '    case EFBCopyFormat::B8:\n'
+          '      out.Write("  ocol0 = texcol.bbbb;\\n");\n'
+          '      break;\n'
+          '    case EFBCopyFormat::RG8:\n'
+          '      out.Write("  ocol0 = texcol.rrrg;\\n");\n'
+          '      break;\n'
+          '    case EFBCopyFormat::GB8:\n'
+          '      out.Write("  ocol0 = texcol.gggb;\\n");\n'
+          '      break;\n'
+          '    default:\n'
+          '      break;\n'
+          '    }\n'
+          '    out.Write("}}\\n");\n'
+          '    return out;\n'
+          '  }\n\n'
+          '  out.Write("uint4 SampleEFB(float3 uv, float y_offset) {{\\n"',
+          'add direct float pass-through fast-path in TextureConversionShaderGen::GeneratePixelShader')
 
     # 4. PostProcessing: TBDR discard on intermediary target + MetalFX spatial upscale hook.
     pp_cpp = root / 'Source/Core/VideoCommon/PostProcessing.cpp'
@@ -1820,8 +2155,10 @@ def patch_metal_modernization(root: Path) -> None:
           '    }',
           'hook MetalFX spatial upscaling into PostProcessing present path')
 
-    # 4b. FramebufferManager: color-only TBDR pass for EFB format reinterpretation (-64.8 MB DRAM/call at 4x)
-    #     and skip dead 21.6 MB m_efb_depth_resolve_texture allocation when MSAA is off on D32F Metal.
+    # 4b. FramebufferManager:
+    #     - Lazy-allocate m_efb_convert_color_texture + framebuffers only on first ReinterpretPixelData (-21.6 MB VRAM at 4x)
+    #     - Color-only DontCare TBDR pass for EFB format reinterpretation (-64.8 MB DRAM/call at 4x)
+    #     - Skip dead 21.6 MB m_efb_depth_resolve_texture allocation when MSAA is off on D32F Metal
     fb_h = root / 'Source/Core/VideoCommon/FramebufferManager.h'
     fb_cpp = root / 'Source/Core/VideoCommon/FramebufferManager.cpp'
     patch(fb_h,
@@ -1833,24 +2170,30 @@ def patch_metal_modernization(root: Path) -> None:
           '  std::unique_ptr<AbstractFramebuffer> m_efb_convert_color_only_framebuffer;',
           'add color-only EFB framebuffers for depth-free format reinterpretation')
     patch(fb_cpp,
+          '  // We need a second texture to swap with for changing pixel formats\n'
+          '  m_efb_color_texture = g_gfx->CreateTexture(efb_color_texture_config, "EFB color texture");\n'
+          '  m_efb_depth_texture = g_gfx->CreateTexture(efb_depth_texture_config, "EFB depth texture");\n'
+          '  m_efb_convert_color_texture =\n'
+          '      g_gfx->CreateTexture(efb_color_texture_config, "EFB convert color texture");\n'
+          '  if (!m_efb_color_texture || !m_efb_depth_texture || !m_efb_convert_color_texture)\n'
+          '    return false;\n\n'
           '  m_efb_framebuffer =\n'
           '      g_gfx->CreateFramebuffer(m_efb_color_texture.get(), m_efb_depth_texture.get());\n'
           '  m_efb_convert_framebuffer =\n'
           '      g_gfx->CreateFramebuffer(m_efb_convert_color_texture.get(), m_efb_depth_texture.get());\n'
           '  if (!m_efb_framebuffer || !m_efb_convert_framebuffer)\n'
           '    return false;',
+          '  m_efb_color_texture = g_gfx->CreateTexture(efb_color_texture_config, "EFB color texture");\n'
+          '  m_efb_depth_texture = g_gfx->CreateTexture(efb_depth_texture_config, "EFB depth texture");\n'
+          '  if (!m_efb_color_texture || !m_efb_depth_texture)\n'
+          '    return false;\n\n'
           '  m_efb_framebuffer =\n'
           '      g_gfx->CreateFramebuffer(m_efb_color_texture.get(), m_efb_depth_texture.get());\n'
-          '  m_efb_convert_framebuffer =\n'
-          '      g_gfx->CreateFramebuffer(m_efb_convert_color_texture.get(), m_efb_depth_texture.get());\n'
           '  m_efb_color_only_framebuffer =\n'
           '      g_gfx->CreateFramebuffer(m_efb_color_texture.get(), nullptr);\n'
-          '  m_efb_convert_color_only_framebuffer =\n'
-          '      g_gfx->CreateFramebuffer(m_efb_convert_color_texture.get(), nullptr);\n'
-          '  if (!m_efb_framebuffer || !m_efb_convert_framebuffer || !m_efb_color_only_framebuffer ||\n'
-          '      !m_efb_convert_color_only_framebuffer)\n'
+          '  if (!m_efb_framebuffer || !m_efb_color_only_framebuffer)\n'
           '    return false;',
-          'create color-only EFB framebuffers sharing existing EFB color textures')
+          'lazy-allocate EFB convert color texture/framebuffers and create color-only EFB framebuffer')
     patch(fb_cpp,
           '  // We also need one to convert the D24S8 to R32F if that is being used (Adreno).\n'
           '  if (g_ActiveConfig.MultisamplingEnabled() || GetEFBDepthFormat() != AbstractTextureFormat::R32F)',
@@ -1877,6 +2220,26 @@ def patch_metal_modernization(root: Path) -> None:
           '  // And swap the framebuffers around, so we do new drawing to the converted framebuffer.\n'
           '  std::swap(m_efb_color_texture, m_efb_convert_color_texture);\n'
           '  std::swap(m_efb_framebuffer, m_efb_convert_framebuffer);',
+          '  if (!m_efb_convert_color_texture)\n'
+          '  {\n'
+          '    const TextureConfig efb_color_texture_config =\n'
+          '        GetEFBColorTextureConfig(GetEFBWidth(), GetEFBHeight());\n'
+          '    m_efb_convert_color_texture =\n'
+          '        g_gfx->CreateTexture(efb_color_texture_config, "EFB convert color texture");\n'
+          '    if (!m_efb_convert_color_texture)\n'
+          '      return false;\n'
+          '    m_efb_convert_framebuffer =\n'
+          '        g_gfx->CreateFramebuffer(m_efb_convert_color_texture.get(), m_efb_depth_texture.get());\n'
+          '    m_efb_convert_color_only_framebuffer =\n'
+          '        g_gfx->CreateFramebuffer(m_efb_convert_color_texture.get(), nullptr);\n'
+          '    if (!m_efb_convert_framebuffer || !m_efb_convert_color_only_framebuffer)\n'
+          '    {\n'
+          '      m_efb_convert_color_only_framebuffer.reset();\n'
+          '      m_efb_convert_framebuffer.reset();\n'
+          '      m_efb_convert_color_texture.reset();\n'
+          '      return false;\n'
+          '    }\n'
+          '  }\n\n'
           '  m_efb_color_texture->FinishedRendering();\n'
           '  g_gfx->BeginUtilityDrawing();\n'
           '  // Color-only pass with DontCare avoids loading stale color and loading/storing unmodified depth.\n'
@@ -1889,7 +2252,7 @@ def patch_metal_modernization(root: Path) -> None:
           '  std::swap(m_efb_color_texture, m_efb_convert_color_texture);\n'
           '  std::swap(m_efb_framebuffer, m_efb_convert_framebuffer);\n'
           '  std::swap(m_efb_color_only_framebuffer, m_efb_convert_color_only_framebuffer);',
-          'use color-only DontCare TBDR pass for EFB format reinterpretation')
+          'lazy-create convert EFB texture and use color-only DontCare TBDR pass for EFB format reinterpretation')
     patch(fb_cpp,
           '    config.framebuffer_state = GetEFBFramebufferState();\n'
           '    config.usage = AbstractPipelineUsage::Utility;\n'
@@ -1933,7 +2296,74 @@ def patch_metal_modernization(root: Path) -> None:
           '  g_state_tracker.reset();\n  ObjectCache::Shutdown();',
           'reset presentation metrics on Metal shutdown')
 
-    # 6. MTLObjectCache.{h,mm}: persistent per-game/OS MTLBinaryArchive.
+    # 6. MTLPipeline.{h,mm} & MTLObjectCache.{h,mm}:
+    #    - Persistent per-game/OS MTLBinaryArchive (render + compute)
+    #    - Lazy DepthFree pipeline variant for color-only TBDR passes (avoids 43.2 MB/pass EFB depth Load+Store at 4x)
+    pipe_h = metal_dir / 'MTLPipeline.h'
+    pipe_mm = metal_dir / 'MTLPipeline.mm'
+    patch(pipe_h,
+          '#include <Metal/Metal.h>',
+          '#include <Metal/Metal.h>\n#include <atomic>\n#include <memory>\n#include <mutex>',
+          'include atomic/memory/mutex in MTLPipeline.h')
+    patch(pipe_h,
+          'class Pipeline final : public AbstractPipeline\n{\npublic:\n'
+          '  explicit Pipeline(const AbstractPipelineConfig& config,\n'
+          '                    MRCOwned<id<MTLRenderPipelineState>> pipeline,\n'
+          '                    const PipelineReflection& reflection, MTLPrimitiveType prim, MTLCullMode cull,\n'
+          '                    DepthState depth, AbstractPipelineUsage usage);\n\n'
+          '  id<MTLRenderPipelineState> Get() const { return m_pipeline; }',
+          'struct DepthFreeVariant\n{\n'
+          '  std::mutex mtx;\n'
+          '  MRCOwned<MTLRenderPipelineDescriptor*> desc;\n'
+          '  MRCOwned<id<MTLRenderPipelineState>> pipeline;\n'
+          '  std::atomic<bool> resolved{false};\n};\n\n'
+          'class Pipeline final : public AbstractPipeline\n{\npublic:\n'
+          '  explicit Pipeline(const AbstractPipelineConfig& config,\n'
+          '                    MRCOwned<id<MTLRenderPipelineState>> pipeline,\n'
+          '                    const PipelineReflection& reflection, MTLPrimitiveType prim, MTLCullMode cull,\n'
+          '                    DepthState depth, AbstractPipelineUsage usage,\n'
+          '                    std::shared_ptr<DepthFreeVariant> depth_free = nullptr);\n\n'
+          '  id<MTLRenderPipelineState> Get() const { return m_pipeline; }\n'
+          '  id<MTLRenderPipelineState> GetDepthFree() const;',
+          'add lazy DepthFreeVariant support to Metal::Pipeline header')
+    patch(pipe_h,
+          '  PipelineReflection m_reflection;\n};',
+          '  PipelineReflection m_reflection;\n'
+          '  std::shared_ptr<DepthFreeVariant> m_depth_free;\n};',
+          'store DepthFreeVariant handle on Metal::Pipeline')
+    patch(pipe_mm,
+          'Metal::Pipeline::Pipeline(const AbstractPipelineConfig& config,\n'
+          '                          MRCOwned<id<MTLRenderPipelineState>> pipeline,\n'
+          '                          const PipelineReflection& reflection, MTLPrimitiveType prim,\n'
+          '                          MTLCullMode cull, DepthState depth, AbstractPipelineUsage usage)\n'
+          '    : AbstractPipeline(config), m_pipeline(std::move(pipeline)), m_prim(prim), m_cull(cull),\n'
+          '      m_depth_stencil(depth), m_usage(usage), m_reflection(reflection)\n{\n}',
+          'Metal::Pipeline::Pipeline(const AbstractPipelineConfig& config,\n'
+          '                          MRCOwned<id<MTLRenderPipelineState>> pipeline,\n'
+          '                          const PipelineReflection& reflection, MTLPrimitiveType prim,\n'
+          '                          MTLCullMode cull, DepthState depth, AbstractPipelineUsage usage,\n'
+          '                          std::shared_ptr<DepthFreeVariant> depth_free)\n'
+          '    : AbstractPipeline(config), m_pipeline(std::move(pipeline)), m_prim(prim), m_cull(cull),\n'
+          '      m_depth_stencil(depth), m_usage(usage), m_reflection(reflection),\n'
+          '      m_depth_free(std::move(depth_free))\n{\n}\n\n'
+          'id<MTLRenderPipelineState> Metal::Pipeline::GetDepthFree() const\n{\n'
+          '  if (!m_depth_free)\n'
+          '    return nil;\n'
+          '  if (m_depth_free->resolved.load(std::memory_order_acquire))\n'
+          '    return m_depth_free->pipeline.Get();\n'
+          '  std::lock_guard<std::mutex> lock(m_depth_free->mtx);\n'
+          '  if (!m_depth_free->resolved.load(std::memory_order_relaxed))\n'
+          '  {\n'
+          '    if (m_depth_free->desc && g_object_cache)\n'
+          '    {\n'
+          '      m_depth_free->pipeline = g_object_cache->CreateDepthFreePipeline(m_depth_free->desc.Get());\n'
+          '      m_depth_free->desc = nullptr;\n'
+          '    }\n'
+          '    m_depth_free->resolved.store(true, std::memory_order_release);\n'
+          '  }\n'
+          '  return m_depth_free->pipeline.Get();\n}',
+          'implement thread-safe lazy Metal::Pipeline::GetDepthFree')
+
     oc_h = metal_dir / 'MTLObjectCache.h'
     oc_mm = metal_dir / 'MTLObjectCache.mm'
     patch(oc_h,
@@ -1946,16 +2376,27 @@ def patch_metal_modernization(root: Path) -> None:
           '  void ReloadSamplers();\n'
           '  void InitializeBinaryArchive(const std::string& game_id);\n'
           '  void ShutdownBinaryArchive();\n'
+          '  MRCOwned<id<MTLRenderPipelineState>>\n'
+          '  CreateDepthFreePipeline(MTLRenderPipelineDescriptor* desc);\n'
           '  MRCOwned<id<MTLComputePipelineState>>\n'
           '  CreateComputePipeline(MTLComputePipelineDescriptor* desc,\n'
           '                        MTLComputePipelineReflection** out_reflection, NSError** out_error);\n\n'
           '  std::unique_ptr<AbstractPipeline> CreatePipeline(const AbstractPipelineConfig& config);',
-          'declare ObjectCache binary archive lifecycle and compute pipeline methods')
+          'declare ObjectCache binary archive, depth-free pipeline, and compute pipeline methods')
     patch(oc_mm,
           '#include "VideoBackends/Metal/MTLVertexFormat.h"',
           '#include "VideoBackends/Metal/MTLVertexFormat.h"\n'
           '#include "VideoBackends/Metal/NeoStationMetalModern.h"',
           'include NeoStationMetalModern in MTLObjectCache')
+    patch(oc_mm,
+          '  using StoredPipeline = std::pair<MRCOwned<id<MTLRenderPipelineState>>, PipelineReflection>;',
+          '  struct StoredPipeline\n'
+          '  {\n'
+          '    MRCOwned<id<MTLRenderPipelineState>> first;\n'
+          '    PipelineReflection second;\n'
+          '    std::shared_ptr<DepthFreeVariant> depth_free;\n'
+          '  };',
+          'store shared DepthFreeVariant inside ObjectCache::Internal::StoredPipeline')
     patch(oc_mm,
           '  std::array<u32, 3> m_pipeline_counter;\n\n'
           '  StoredPipeline CreatePipeline(const AbstractPipelineConfig& config)',
@@ -1976,9 +2417,42 @@ def patch_metal_modernization(root: Path) -> None:
           '      if (err || !pipe)',
           'route Metal pipeline compilation through MTLBinaryArchive')
     patch(oc_mm,
+          '        return std::make_pair(nullptr, PipelineReflection());\n'
+          '      }\n\n'
           '      return std::make_pair(MRCTransfer(pipe), PipelineReflection(reflection));',
-          '      return std::make_pair(std::move(pipe_owned), PipelineReflection(reflection));',
-          'return MRCOwned binary-archive pipeline without double transfer')
+          '        return StoredPipeline{nullptr, PipelineReflection(), nullptr};\n'
+          '      }\n\n'
+          '      std::shared_ptr<DepthFreeVariant> df_variant;\n'
+          '      if (fs.color_texture_format != AbstractTextureFormat::Undefined &&\n'
+          '          fs.depth_texture_format != AbstractTextureFormat::Undefined)\n'
+          '      {\n'
+          '        auto df_desc = MRCTransfer(static_cast<MTLRenderPipelineDescriptor*>([desc copy]));\n'
+          '        if (df_desc)\n'
+          '        {\n'
+          '          [df_desc setDepthAttachmentPixelFormat:MTLPixelFormatInvalid];\n'
+          '          [df_desc setStencilAttachmentPixelFormat:MTLPixelFormatInvalid];\n'
+          '          df_variant = std::make_shared<DepthFreeVariant>();\n'
+          '          df_variant->desc = std::move(df_desc);\n'
+          '        }\n'
+          '      }\n'
+          '      return StoredPipeline{std::move(pipe_owned), PipelineReflection(reflection),\n'
+          '                            std::move(df_variant)};',
+          'attach lazy DepthFreeVariant descriptor to color+depth Metal pipelines')
+    patch(oc_mm,
+          '    it = m_pipelines.insert({pid, {nullptr, PipelineReflection()}}).first;',
+          '    it = m_pipelines.insert({pid, {nullptr, PipelineReflection(), nullptr}}).first;',
+          'initialize DepthFreeVariant slot in m_pipelines reservation')
+    patch(oc_mm,
+          '  return std::make_unique<Pipeline>(config, std::move(pipeline.first), pipeline.second,\n'
+          '                                    Convert(config.rasterization_state.primitive),\n'
+          '                                    Convert(config.rasterization_state.cull_mode),\n'
+          '                                    config.depth_state, config.usage);',
+          '  return std::make_unique<Pipeline>(config, std::move(pipeline.first), pipeline.second,\n'
+          '                                    Convert(config.rasterization_state.primitive),\n'
+          '                                    Convert(config.rasterization_state.cull_mode),\n'
+          '                                    config.depth_state, config.usage,\n'
+          '                                    std::move(pipeline.depth_free));',
+          'pass shared DepthFreeVariant into Metal::Pipeline')
     patch(oc_mm,
           'void Metal::ObjectCache::ShaderDestroyed(const Shader* shader)\n{\n'
           '  m_internal->ShaderDestroyed(shader);\n}',
@@ -1988,6 +2462,20 @@ def patch_metal_modernization(root: Path) -> None:
           'void Metal::ObjectCache::ShutdownBinaryArchive()\n{\n'
           '  if (m_internal)\n'
           '    m_internal->m_binary_archive.Shutdown();\n}\n\n'
+          'MRCOwned<id<MTLRenderPipelineState>>\n'
+          'Metal::ObjectCache::CreateDepthFreePipeline(MTLRenderPipelineDescriptor* desc)\n{\n'
+          '  if (!m_internal || !g_device || !desc)\n'
+          '    return nullptr;\n'
+          '  @autoreleasepool\n'
+          '  {\n'
+          '    NSError* err = nil;\n'
+          '    MTLRenderPipelineReflection* reflection = nil;\n'
+          '    MRCOwned<id<MTLRenderPipelineState>> pipe =\n'
+          '        m_internal->m_binary_archive.CreateRenderPipeline(g_device, desc, &reflection, &err);\n'
+          '    if (err || !pipe)\n'
+          '      return nullptr;\n'
+          '    return pipe;\n'
+          '  }\n}\n\n'
           'MRCOwned<id<MTLComputePipelineState>> Metal::ObjectCache::CreateComputePipeline(\n'
           '    MTLComputePipelineDescriptor* desc, MTLComputePipelineReflection** out_reflection,\n'
           '    NSError** out_error)\n{\n'
@@ -2003,7 +2491,7 @@ def patch_metal_modernization(root: Path) -> None:
           '#pragma clang diagnostic pop\n}\n\n'
           'void Metal::ObjectCache::ShaderDestroyed(const Shader* shader)\n{\n'
           '  m_internal->ShaderDestroyed(shader);\n}',
-          'implement ObjectCache binary archive lifecycle after Internal definition')
+          'implement ObjectCache binary archive and DepthFree pipeline lifecycle after Internal definition')
     patch(oc_mm,
           'void Metal::ObjectCache::Shutdown()\n{\n  g_object_cache.reset();',
           'void Metal::ObjectCache::Shutdown()\n{\n'
@@ -2012,9 +2500,16 @@ def patch_metal_modernization(root: Path) -> None:
           '  g_object_cache.reset();',
           'flush MTLBinaryArchive on ObjectCache::Shutdown')
 
-    # 7. MTLTexture.{h,mm}: partial attachment LoadActions, per-FB deferred clear state, render-use tracking.
+    # 7. MTLTexture.{h,mm}: partial attachment LoadActions, per-FB deferred clear state,
+    #    color-only DepthFree pass descriptor, and render-use tracking.
     tex_h = metal_dir / 'MTLTexture.h'
     tex_mm = metal_dir / 'MTLTexture.mm'
+    patch(tex_h,
+          '  MTLRenderPassDescriptor* PassDesc() const { return m_pass_descriptor; }',
+          '  MTLRenderPassDescriptor* PassDesc() const { return m_pass_descriptor; }\n'
+          '  bool SupportsDepthFreePass() const { return static_cast<bool>(m_color_only_pass_descriptor); }\n'
+          '  MTLRenderPassDescriptor* ColorOnlyPassDesc() const { return m_color_only_pass_descriptor; }',
+          'expose ColorOnlyPassDesc on Metal::Framebuffer for DepthFree TBDR passes')
     patch(tex_h,
           '  void SetLoadAction(MTLLoadAction action)\n  {\n'
           '    if (m_current_load_action != action)\n'
@@ -2060,13 +2555,34 @@ def patch_metal_modernization(root: Path) -> None:
           '  void UpdateBackbufferTexture(id<MTLTexture> tex);',
           'move UpdateBackbufferTexture definition to MTLTexture.mm')
     patch(tex_h,
+          '  MRCOwned<MTLRenderPassDescriptor*> m_pass_descriptor;\n'
+          '  std::vector<AbstractTexture*> m_additional_color_textures;\n'
           '  MTLLoadAction m_current_load_action = MTLLoadActionLoad;\n'
           '  void ActualSetLoadAction(MTLLoadAction action);',
+          '  MRCOwned<MTLRenderPassDescriptor*> m_pass_descriptor;\n'
+          '  MRCOwned<MTLRenderPassDescriptor*> m_color_only_pass_descriptor;\n'
+          '  std::vector<AbstractTexture*> m_additional_color_textures;\n'
           '  MTLLoadAction m_current_color_load_action = MTLLoadActionLoad;\n'
           '  MTLLoadAction m_current_depth_load_action = MTLLoadActionLoad;\n'
           '  PendingClear m_pending_clear;\n'
           '  void ActualSetAttachmentLoadActions(MTLLoadAction color_action, MTLLoadAction depth_action);',
-          'track independent color/depth LoadActions and PendingClear in Metal::Framebuffer')
+          'track color-only pass descriptor, independent LoadActions, and PendingClear in Metal::Framebuffer')
+    patch(tex_mm,
+          '  for (size_t i = 0; i < m_additional_color_textures.size(); i++)\n'
+          '    InitDesc(desc.colorAttachments[i + 1], m_additional_color_textures[i]);\n'
+          '}',
+          '  for (size_t i = 0; i < m_additional_color_textures.size(); i++)\n'
+          '    InitDesc(desc.colorAttachments[i + 1], m_additional_color_textures[i]);\n'
+          '  if (color && depth)\n'
+          '  {\n'
+          '    m_color_only_pass_descriptor = MRCTransfer([MTLRenderPassDescriptor new]);\n'
+          '    MTLRenderPassDescriptor* cdesc = m_color_only_pass_descriptor;\n'
+          '    InitDesc(cdesc.colorAttachments[0], color);\n'
+          '    for (size_t i = 0; i < m_additional_color_textures.size(); i++)\n'
+          '      InitDesc(cdesc.colorAttachments[i + 1], m_additional_color_textures[i]);\n'
+          '  }\n'
+          '}',
+          'initialize color-only pass descriptor on color+depth Metal::Framebuffer')
     patch(tex_mm,
           'void Metal::Texture::CopyRectangleFromTexture(const AbstractTexture* src,\n'
           '                                              const MathUtil::Rectangle<int>& src_rect,\n'
@@ -2149,6 +2665,8 @@ def patch_metal_modernization(root: Path) -> None:
           'void Metal::Framebuffer::UpdateBackbufferTexture(id<MTLTexture> tex)\n'
           '{\n'
           '  [m_pass_descriptor colorAttachments][0].texture = tex;\n'
+          '  if (m_color_only_pass_descriptor)\n'
+          '    [m_color_only_pass_descriptor colorAttachments][0].texture = tex;\n'
           '  if (m_pending_clear.active && g_state_tracker)\n'
           '    g_state_tracker->DiscardPendingClear(this);\n'
           '  else\n'
@@ -2284,6 +2802,11 @@ def patch_metal_modernization(root: Path) -> None:
           '    id<MTLBuffer> vs_uniform_buffer = nullptr;\n'
           '    u32 vs_uniform_offset = 0;',
           'cache latest VS uniform buffer and offset in StateTracker::State')
+    patch(st_h,
+          '  bool m_manual_buffer_upload = false;',
+          '  bool m_manual_buffer_upload = false;\n'
+          '  bool m_current_pass_depth_free = false;',
+          'track active DepthFree color-only render pass state in MTLStateTracker.h')
 
     patch(st_mm,
           'bool Metal::StateTracker::UsageTracker::PrepareForAllocation(u64 last_draw, size_t amt)\n'
@@ -2820,11 +3343,14 @@ def patch_metal_modernization(root: Path) -> None:
           '  {\n'
           '  DiscardPendingClear(m_current_framebuffer);\n'
           '  EndRenderPass();\n'
+          '  m_current_pass_depth_free =\n'
+          '      m_current_framebuffer && m_current_framebuffer->SupportsDepthFreePass() &&\n'
+          '      descriptor == m_current_framebuffer->ColorOnlyPassDesc();\n'
           '  if (m_current_perf_query)\n'
           '    [descriptor setVisibilityResultBuffer:m_current_perf_query->buffer];\n'
           '  m_current_render_encoder =\n'
           '      MRCRetain([GetRenderCmdBuf() renderCommandEncoderWithDescriptor:descriptor]);',
-          'scope autoreleasepool around BeginRenderPass encoder creation')
+          'scope autoreleasepool and track DepthFree pass state around BeginRenderPass')
     patch(st_mm,
           '  CheckScissor();\n'
           '  CheckViewport();\n'
@@ -2869,10 +3395,11 @@ def patch_metal_modernization(root: Path) -> None:
           '    [m_current_compute_encoder endEncoding];\n'
           '    m_current_compute_encoder = nullptr;\n'
           '  }\n'
+          '  m_current_pass_depth_free = false;\n'
           '  m_state.vs_uniform_buffer = nullptr;\n'
           '  m_state.vs_uniform_offset = 0;\n'
           '}',
-          'clear cached raw vs_uniform_buffer on EndRenderPass')
+          'reset DepthFree pass flag and cached raw vs_uniform_buffer on EndRenderPass')
 
     patch(st_mm,
           'void Metal::StateTracker::FlushEncoders()\n'
@@ -3088,7 +3615,34 @@ def patch_metal_modernization(root: Path) -> None:
           '  if (m_state.perf_query_group != static_cast<PerfQueryGroup>(-1) && !m_current_perf_query)\n'
           '    m_current_perf_query = NewPerfQueryTracker();\n'
           '  if (!m_current_render_encoder)\n'
-          '    BeginRenderPass(MTLLoadActionLoad);',
+          '    BeginRenderPass(MTLLoadActionLoad);\n'
+          '  id<MTLRenderCommandEncoder> enc = m_current_render_encoder;\n'
+          '  const Pipeline* pipe = m_state.render_pipeline;\n'
+          '  bool is_gx = pipe->Usage() != AbstractPipelineUsage::Utility;\n'
+          '  NSString* label = is_gx ? LABEL_GX : LABEL_UTIL;\n'
+          '  if (m_flags.should_apply_label && m_current.label != label)\n'
+          '  {\n'
+          '    m_current.label = label;\n'
+          '    [m_current_render_encoder setLabel:label];\n'
+          '  }\n'
+          '  if (!m_flags.has_pipeline)\n'
+          '  {\n'
+          '    m_flags.has_pipeline = true;\n'
+          '    if (pipe->Get() != m_current.pipeline)\n'
+          '    {\n'
+          '      m_current.pipeline = pipe->Get();\n'
+          '      [enc setRenderPipelineState:pipe->Get()];\n'
+          '    }\n'
+          '    if (pipe->Cull() != m_current.cull_mode)\n'
+          '    {\n'
+          '      m_current.cull_mode = pipe->Cull();\n'
+          '      [enc setCullMode:pipe->Cull()];\n'
+          '    }\n'
+          '    if (pipe->DepthStencil() != m_current.depth_stencil)\n'
+          '    {\n'
+          '      m_current.depth_stencil = pipe->DepthStencil();\n'
+          '      [enc setDepthStencilState:g_object_cache->GetDepthStencil(m_current.depth_stencil)];\n'
+          '    }',
           '  // Flush any deferred clear on textures about to be sampled by this draw before opening\n'
           '  // the target render pass (O(1) fast-path when no deferred clears are pending).\n'
           '  if (!m_deferred_clear_fbs.empty() && m_state.render_pipeline)\n'
@@ -3104,14 +3658,62 @@ def patch_metal_modernization(root: Path) -> None:
           '  // BeginRenderPass needs this\n'
           '  if (m_state.perf_query_group != static_cast<PerfQueryGroup>(-1) && !m_current_perf_query)\n'
           '    m_current_perf_query = NewPerfQueryTracker();\n'
+          '  const Pipeline* pipe = m_state.render_pipeline;\n'
+          '  const bool draw_wants_depth =\n'
+          '      !pipe || pipe->DepthStencil().UpdateEnable() ||\n'
+          '      pipe->DepthStencil().CompareMode() != CompareMode::Always;\n'
           '  if (!m_current_render_encoder)\n'
           '  {\n'
           '    if (m_current_framebuffer && m_current_framebuffer->HasPendingClear())\n'
+          '    {\n'
           '      FlushPendingClearForFramebuffer(m_current_framebuffer, true);\n'
+          '    }\n'
+          '    else if (m_current_framebuffer && m_current_framebuffer->SupportsDepthFreePass() &&\n'
+          '             !draw_wants_depth && !m_current_perf_query && pipe->GetDepthFree())\n'
+          '    {\n'
+          '      // Color-only TBDR pass skips 43.2 MB/pass EFB depth Load+Store at 4x IR.\n'
+          '      BeginRenderPass(m_current_framebuffer->ColorOnlyPassDesc());\n'
+          '    }\n'
           '    else\n'
+          '    {\n'
           '      BeginRenderPass(MTLLoadActionLoad);\n'
-          '  }',
-          'materialize deferred clears on sampled textures and target framebuffer in PrepareRender')
+          '    }\n'
+          '  }\n'
+          '  else if (m_current_pass_depth_free &&\n'
+          '           (draw_wants_depth || m_current_perf_query || !pipe->GetDepthFree()))\n'
+          '  {\n'
+          '    EndRenderPass();\n'
+          '    BeginRenderPass(MTLLoadActionLoad);\n'
+          '  }\n'
+          '  id<MTLRenderCommandEncoder> enc = m_current_render_encoder;\n'
+          '  bool is_gx = pipe->Usage() != AbstractPipelineUsage::Utility;\n'
+          '  NSString* label = is_gx ? LABEL_GX : LABEL_UTIL;\n'
+          '  if (m_flags.should_apply_label && m_current.label != label)\n'
+          '  {\n'
+          '    m_current.label = label;\n'
+          '    [m_current_render_encoder setLabel:label];\n'
+          '  }\n'
+          '  if (!m_flags.has_pipeline)\n'
+          '  {\n'
+          '    m_flags.has_pipeline = true;\n'
+          '    id<MTLRenderPipelineState> target_pso =\n'
+          '        m_current_pass_depth_free ? pipe->GetDepthFree() : pipe->Get();\n'
+          '    if (target_pso != m_current.pipeline)\n'
+          '    {\n'
+          '      m_current.pipeline = target_pso;\n'
+          '      [enc setRenderPipelineState:target_pso];\n'
+          '    }\n'
+          '    if (pipe->Cull() != m_current.cull_mode)\n'
+          '    {\n'
+          '      m_current.cull_mode = pipe->Cull();\n'
+          '      [enc setCullMode:pipe->Cull()];\n'
+          '    }\n'
+          '    if (!m_current_pass_depth_free && pipe->DepthStencil() != m_current.depth_stencil)\n'
+          '    {\n'
+          '      m_current.depth_stencil = pipe->DepthStencil();\n'
+          '      [enc setDepthStencilState:g_object_cache->GetDepthStencil(m_current.depth_stencil)];\n'
+          '    }',
+          'materialize deferred clears and use DepthFree color-only TBDR passes in PrepareRender')
 
     patch(st_mm,
           '  if (u32 dirty = m_dirty_textures & pipe->GetTextures())\n'
@@ -3577,12 +4179,15 @@ def patch_metal_modernization(root: Path) -> None:
           '    if (m_frame_gen_offscreen_active && m_frame_interpolator)\n'
           '    {\n'
           '      m_frame_gen_offscreen_active = false;\n'
-          '      bool interpolated = false;\n'
-          '      m_frame_interpolator->EncodePresentOnRenderCmdBuf(\n'
-          '          g_device, g_state_tracker->GetRenderCmdBuf(), m_layer, use_present_drawable,\n'
-          '          m_metalfx_upscale_used_this_frame, &interpolated);\n'
           '      m_backbuffer->UpdateBackbufferTexture(nullptr);\n'
+          '      // Commit Dolphin\'s PostProcessing/XFB present pass before encoding FrameGen on its\n'
+          '      // own command buffer on the same serial MTLCommandQueue so FrameGen GPU timing is\n'
+          '      // strictly isolated from Dolphin\'s blit/upscale work.\n'
           '      g_state_tracker->FlushEncoders();\n'
+          '      bool interpolated = false;\n'
+          '      m_frame_interpolator->EncodePresentOnDedicatedCmdBuf(\n'
+          '          g_device, m_layer, use_present_drawable, m_metalfx_upscale_used_this_frame,\n'
+          '          &interpolated);\n'
           '      neostation_dolphin_record_present_metrics(interpolated, m_metalfx_upscale_used_this_frame,\n'
           '                                                interpolated);\n'
           '      return;\n'
