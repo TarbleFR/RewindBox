@@ -1,0 +1,350 @@
+diff --git a/runtime/src/launchctx.c b/runtime/src/launchctx.c
+--- a/runtime/src/launchctx.c
++++ b/runtime/src/launchctx.c
+@@ -157,15 +157,38 @@
+ static pthread_mutex_t g_sel_mu = PTHREAD_MUTEX_INITIALIZER; static int g_selected;
+ // RewindBox guest (s2a_launch_ctx_set_guest): the host's context, taken by decide() instead of the executable directory / HOME
+ static s2a_launch_ctx g_guest_ctx; static _Atomic int g_guest_set, g_guest_seen, g_guest_used;
+-static int export_env(void) {   // 冻结后的四个根写进进程环境（覆盖起局方旧值）；兼容来源不调
++static int export_roots(const s2a_launch_ctx *roots) {   // 冻结后的四个根写进进程环境（覆盖起局方旧值）；兼容来源不调
+     static const struct { const char *k; size_t off; } ex[] = {
+         {"S2A_GAME_DATA", offsetof(s2a_launch_ctx, game_data)}, {"S2A_DOCS", offsetof(s2a_launch_ctx, docs)},
+         {"S2A_RYU_DATA", offsetof(s2a_launch_ctx, ryu_data)}, {"S2A_LAUNCH_GAME_ID", offsetof(s2a_launch_ctx, game_id)}};
+     for (size_t i = 0; i < sizeof ex / sizeof ex[0]; i++) {
+-        const char *v = (const char *)&g_ctx + ex[i].off, *was = getenv(ex[i].k);
++        const char *v = (const char *)roots + ex[i].off, *was = getenv(ex[i].k);
+         if (was && strcmp(was, v)) LOG("启动上下文：%s 起局环境另有值，按上下文覆盖", ex[i].k);
+         if (setenv(ex[i].k, v, 1)) { snprintf(g_err, sizeof g_err, "启动上下文：%s 写不进环境（errno %d）", ex[i].k, errno); return -1; }
+     }
++    return 0;
++}
++static int export_env(void) { return export_roots(&g_ctx); }
++// Some process-level diagnostic readers retain a pointer. Publish immutable roots
++// and intern identical returns (A -> B -> A does not allocate another A).
++struct rb_roots { s2a_launch_ctx ctx; struct rb_roots *next; };
++static struct rb_roots *rb_known;
++static _Atomic(const s2a_launch_ctx *) rb_active;
++int s2a_rb_publish_context(const s2a_launch_ctx *next) {
++    if (!atomic_load(&g_guest_used) || !next) return -1;
++    const s2a_launch_ctx *root = &g_ctx;
++    if (memcmp(&g_ctx, next, sizeof *next)) {
++        struct rb_roots *p = rb_known;
++        while (p && memcmp(&p->ctx, next, sizeof *next)) p = p->next;
++        if (!p) {
++            p = calloc(1,sizeof *p);
++            if (!p) return -1;
++            p->ctx = *next; p->next = rb_known; rb_known = p;
++        }
++        root = &p->ctx;
++    }
++    if (export_roots(root) || setenv("S2A_RB_DIRECT_GAME_ID",root->game_id,1)) return -1;
++    atomic_store(&rb_active,root);
+     return 0;
+ }
+ static void decide(void) {
+@@ -199,7 +222,8 @@
+ static pthread_once_t g_once = PTHREAD_ONCE_INIT;
+ const s2a_launch_ctx *s2a_launch_ctx_get(void) {
+     pthread_once(&g_once, decide);
+-    return atomic_load(&g_ok) ? &g_ctx : NULL;
++    const s2a_launch_ctx *current = atomic_load(&rb_active);
++    return atomic_load(&g_ok) ? (current ? current : &g_ctx) : NULL;
+ }
+ const char *s2a_launch_ctx_error(void) { return s2a_launch_ctx_get() ? NULL : g_err; }
+ int s2a_launch_ctx_container(void) { pthread_once(&g_once, decide); return g_container; }
+@@ -237,11 +261,11 @@
+     if (put(dst, v)) { WHY("%s is too long", key); return -1; }
+     return 0;
+ }
+-const char *s2a_launch_ctx_set_guest(const char *game_id, const char *images, const char *module_dir, const char *caps_dir,
+-                                     const char *game_data, const char *ryu_data, const char *docs) {
+-    static atomic_int once; static char why_buf[700]; char *why = why_buf; const size_t why_n = sizeof why_buf;
+-    if (atomic_exchange(&once, 1)) return "the guest launch context can be given once per process";
+-    s2a_launch_ctx *c = &g_guest_ctx; memset(c, 0, sizeof *c);
++// Build without mutating the live roots. The original constructor remains one-shot.
++const char *s2a_rb_make_context(s2a_launch_ctx *c, char *why, size_t why_n,
++                                const char *game_id, const char *images, const char *module_dir, const char *caps_dir,
++                                const char *game_data, const char *ryu_data, const char *docs) {
++    memset(c, 0, sizeof *c);
+     if (!game_id || !id_ok(game_id) || game_id[0] == '.' || strlen(game_id) >= sizeof c->game_id) {
+         WHY("game_id \"%s\" must be [A-Za-z0-9._-], not start with '.', and be shorter than %zu bytes", game_id ? game_id : "", sizeof c->game_id); return why; }
+     strcpy(c->game_id, game_id);
+@@ -257,6 +281,17 @@
+         if (!k) break;
+     }
+     c->source = S2A_LCTX_FILE;
++    if (put(c->bundle_dir, g_bundle)) return "bundle path too long";
++    return NULL;
++}
++
++const char *s2a_launch_ctx_set_guest(const char *game_id, const char *images, const char *module_dir, const char *caps_dir,
++                                     const char *game_data, const char *ryu_data, const char *docs) {
++    static atomic_int once; static char why_buf[700]; char *why = why_buf; const size_t why_n = sizeof why_buf;
++    if (atomic_exchange(&once, 1)) return "the guest launch context can be given once per process";
++    const char *bad = s2a_rb_make_context(&g_guest_ctx, why, why_n, game_id, images, module_dir,
++                                           caps_dir, game_data, ryu_data, docs);
++    if (bad) return bad;
+     atomic_store(&g_guest_set, 1);
+     pthread_once(&g_once, decide);
+     if (atomic_load(&g_guest_used)) return NULL;
+diff --git a/runtime/src/os.c b/runtime/src/os.c
+--- a/runtime/src/os.c
++++ b/runtime/src/os.c
+@@ -167,6 +167,10 @@
+ }
+ // s2a_rb_guest_configure (rb_guest.c), once: the engine's log in the host's docs directory, then the rest of S2Arm's session start
+ //   (console copy, developer facilities). 0 = the file is open; -1 = it is not, and the log stays on the host's stderr
++int s2a_rb_title_log(const char *dir) {
++    if (!g_rb_hosted) return -1;
++    return rb_log_file(dir);  // dup2 the native log, never restart the console
++}
+ int s2a_rb_guest_log_open(const char *dir) {
+     static int once; if (!g_rb_hosted || once) return -1; once = 1;
+     int rc = rb_log_file(dir), err = errno;
+diff --git a/runtime/src/vawin.c b/runtime/src/vawin.c
+--- a/runtime/src/vawin.c
++++ b/runtime/src/vawin.c
+@@ -543,7 +543,7 @@
+ //   mapping might replace. The reset then always takes the per-segment path below, which keeps code pages as it keeps signed ones, so the
+ //   new session reuses them in place (loader.c code_same). Weak default = S2Arm.app (never a guest)
+ __attribute__((weak)) int s2a_rb_guest_on(void) { return 0; }
+-int s2a_window_session_reset(void) {
++static int rb_restore_window(int new_title) {
+     if (!g_ok || !g_size) return -1;
+     int guest = s2a_rb_guest_on();
+     // RewindBox (patch 0038): the carved region goes back to the files with the rest (s2a_guest_zero maps the files over it); the next session's layout carves its own
+@@ -561,7 +561,11 @@
+         vm_address_t r = a; vm_size_t sz = 0; natural_t depth = 0; vm_region_submap_info_data_64_t info; mach_msg_type_number_t cnt = VM_REGION_SUBMAP_INFO_COUNT_64;
+         if (vm_region_recurse_64(mach_task_self(), &r, &sz, &depth, (vm_region_recurse_info_t)&info, &cnt) != KERN_SUCCESS || r >= end) break;
+         uint64_t n = r + sz > end ? end - r : sz;
+-        if (s2a_prot_is_code(info.protection, info.max_protection)) { kept++; kept_b += n; a = r + sz; continue; }   // 代码页判据见 imgpack.h（外置镜像包的文件页最大权限原是 rwx，映射时压回 r-x）
++        int code = s2a_prot_is_code(info.protection, info.max_protection);
++        // Park already returned all non-code regions. A different module layout
++        // must never skip retained code and move modules into its own data.
++        if (new_title && !code) { a = r + sz; continue; }
++        if (!new_title && code) { kept++; kept_b += n; a = r + sz; continue; }   // 代码页判据见 imgpack.h（外置镜像包的文件页最大权限原是 rwx，映射时压回 r-x）
+         void *q = s2a_guest_zero(r, n) ? (void *)r : mmap((void *)r, n, PROT_NONE, MAP_FIXED | MAP_PRIVATE | MAP_ANON, -1, 0);
+         if (q != (void *)r && bad++ < 32)
+             LOG("【红】重建客体窗口：盖不掉 %#llx +%#llx（errno=%d）：权限 %d / 最大 %d、标签 %u、共享方式 %u、子映射深 %u", (unsigned long long)r, (unsigned long long)n, errno,
+@@ -573,6 +577,11 @@
+ }
+ // 窗口之外还能给宿主大映射（Metal 大缓冲等）的地址：收尾还回的那段 + 窗口所在空洞其余部分（到 2^39 的空洞）。低区账按它判设不设限（lowva.c）
+ static void holes_in(uint64_t lo, uint64_t hi, uint64_t *total, uint64_t *largest);
++int s2a_window_session_reset(void) { return rb_restore_window(0); }
++int s2a_rb_title_restore_window(void) {
++    if (!s2a_rb_guest_on()) return -1;
++    return rb_restore_window(1);
++}
+ uint64_t s2a_window_spare(void) { uint64_t t = 0, l = 0; if (!g_ok) return 0; holes_in(g_base + g_res, 1ull << 39, &t, &l); return (g_res - g_size) + t; }
+ 
+ // [lo, hi) 里的空洞用不可访问的保留占住（只占空洞，不盖已有映射：不带 MAP_FIXED 按提示放，落点不对就退还记 *bad）；累计段数 / 字节。
+diff --git a/runtime/src/imgpack.c b/runtime/src/imgpack.c
+--- a/runtime/src/imgpack.c
++++ b/runtime/src/imgpack.c
+@@ -117,6 +117,19 @@
+     *out = p; return S2A_IMG_OK;
+ }
+ void s2a_imgpack_free(s2a_imgpack *p) { if (p) { free(p->ent); free(p); } }
++// Only on the guest rebuild thread, after loader and GPU readers have retired.
++// Even A -> B -> A must reopen a pack replaced by a fresh preparation.
++void s2a_rb_title_close_images(void) {
++    pthread_mutex_lock(&g_mu);
++    while (g_open) {
++        s2a_imgpack *p = g_open;
++        g_open = p->next;
++        if (p->fd >= 0) close(p->fd);
++        s2a_imgpack_free(p);
++    }
++    pthread_mutex_unlock(&g_mu);
++}
++
+ int s2a_imgpack_find(const s2a_imgpack *p, const char *name, int blk, uint64_t *off, uint64_t *len) {
+     *off = *len = 0;
+     if (!p || blk < 0 || blk > 3 || strlen(name) >= sizeof p->ent[0].name) return 0;
+diff --git a/runtime/src/loader.c b/runtime/src/loader.c
+--- a/runtime/src/loader.c
++++ b/runtime/src/loader.c
+@@ -589,9 +589,16 @@
+ enum { EMB_X0 = S2A_IMG_X0, EMB_W = S2A_IMG_W, EMB_X1 = S2A_IMG_X1, EMB_X2 = S2A_IMG_X2 };
+ static const s2a_imgpack *ext_pack(void) {   // 进程内打开一次；包不在、打不开或签名不过 = 停（iOS 包必有它）
+     static const s2a_imgpack *pk; static int done; static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
++    static const s2a_launch_ctx *owner;
+     pthread_mutex_lock(&mu);
+-    if (!done) {
+-        const s2a_launch_ctx *lc = s2a_launch_ctx_get(); char why[512] = "";
++    const s2a_launch_ctx *lc = s2a_launch_ctx_get();
++    if (!done || owner != lc) {
++        if (done) {
++            extern void s2a_rb_title_close_images(void);
++            s2a_rb_title_close_images();
++        }
++        owner = lc;
++        char why[512] = "";
+         if (!lc) die("外置镜像包：启动上下文不可用：%s", s2a_launch_ctx_error());
+         const char *path = lc->images;   // 启动上下文冻结的镜像包（单款兼容 = <可执行文件目录>/Frameworks/S2AImages.dylib，同改造前）
+         s2a_imgpack *q = NULL; int rc = s2a_imgpack_open(path, &q, why, sizeof why);
+diff --git a/runtime/src/svc_mem.c b/runtime/src/svc_mem.c
+--- a/runtime/src/svc_mem.c
++++ b/runtime/src/svc_mem.c
+@@ -356,6 +356,29 @@
+ }
+ __attribute__((weak)) void s2a_init_failed(int code) { (void)code; }   // 弱定义：宿主里 host_main.c 的强定义顶替（走初启失败出口、不返回）；只链本文件的单测用这份空的，返回后照旧 die
+ // 布局只算一次：模块装载（loader.c 要模块段起点）早于 s2a_mem_init，两处都经这里。只看 NPDM 与宿主占到的窗口（layout.c）
++#if TARGET_OS_IPHONE
++// Check the target against the reserved window using the same reduced layout
++// as normal boot. Standard size alone would reject both measured titles.
++int s2a_rb_title_fits(const char *dir, const char *images) {
++    extern int s2a_loader_span_images(const char *, char *, size_t);
++    extern void s2a_loader_image_program(int);
++    char path[1100], why[512] = "";
++    uint32_t t, ms;
++    uint64_t sr, pid, base, size, mod_base = 0, shadow = 0;
++    s2a_layout candidate = {0};
++    if (!g_npdm_ounce || snprintf(path,sizeof path,"%s/main.npdm",dir) >= (int)sizeof path) return 0;
++    if (s2a_loader_span_images(images,why,sizeof why)) return 0;
++    s2a_loader_image_program(0);
++    uint64_t span = s2a_module_span(dir);
++    s2a_loader_span_images(NULL,NULL,0);
++    s2a_window_get(&base,&size);
++    int ok = span && !npdm_read(path,&t,&sr,&ms,&pid,0) && g_npdm_ounce && t == 3 &&
++             !s2a_layout_compute(t,sr,span,alias_first_hint(path,pid),base,size,&candidate,&mod_base,&shadow) &&
++             candidate.win_size == size;
++    g_npdm_ounce = 1; // both the source and every accepted destination are NVN2
++    return ok;
++}
++#endif
+ static int g_lay_ok; static uint64_t g_mod_base, g_shadow_base, g_lay_need;
+ static void layout_prepare(const char *npdm) {
+     if (g_lay_ok) return;
+diff --git a/runtime/src/rb_guest.c b/runtime/src/rb_guest.c
+--- a/runtime/src/rb_guest.c
++++ b/runtime/src/rb_guest.c
+@@ -3,6 +3,7 @@
+ //   answers "not a guest" and s2a_rb_guest_exit is S2Arm's own _exit, so the app's behaviour is unchanged.
+ #if defined(__APPLE__)
+ #include "native.h"
++#include <TargetConditionals.h>
+ #include "rb_guest.h"
+ #include "../include/rb_longframe.h"
+ #include "s2a_session.h"
+@@ -245,6 +246,74 @@
+     s2a_rb_guest_ended(EXIT_FAILURE, detail && *detail ? detail : "RewindBox: the parked session could not resume");
+ }
+ 
++#if TARGET_OS_IPHONE
++// The app serializes launches. Stage owned paths only after an acknowledged
++// park, never touch the retiring generation and never restart the runtime.
++static s2a_launch_ctx rb_next;
++static unsigned rb_generation;
++static int rb_staged;
++extern const char *s2a_rb_make_context(s2a_launch_ctx *,char *,size_t,const char *,const char *,
++                                        const char *,const char *,const char *,const char *,const char *);
++extern int s2a_rb_title_fits(const char *,const char *);
++extern int s2a_rb_title_restore_window(void);
++extern int s2a_rb_title_log(const char *);
++extern int s2a_rb_publish_context(const s2a_launch_ctx *);
++__attribute__((visibility("default"), used))
++int s2a_rb_guest_stage_title(const s2a_rb_guest_config *c, char *error, size_t size) {
++    if (error && size) *error = 0;
++    pthread_mutex_lock(&g_resume_mu);
++    if (!c) {
++        rb_staged = 0;
++        pthread_mutex_unlock(&g_resume_mu);
++        return 0;
++    }
++    const s2a_launch_ctx *old = s2a_launch_ctx_get();
++    char detail[512] = "";
++    const char *bad = NULL;
++    if (rb_staged || g_resume_pending || !old || !s2a_rb_guest_parked() ||
++        s2a_session_retirement_busy() || atomic_load(&g_term)) bad = "no retired title";
++    else if (c->size != sizeof *c || c->prepare_code != g_cfg.prepare_code ||
++             c->prepare_context != g_cfg.prepare_context || c->session_parked != g_cfg.session_parked ||
++             c->parked_context != g_cfg.parked_context || c->session_ended != g_cfg.session_ended ||
++             c->ended_context != g_cfg.ended_context) bad = "host changed";
++    else bad = s2a_rb_make_context(&rb_next,detail,sizeof detail,c->game_id,c->images,c->module_dir,
++                                   c->caps_dir,c->game_data,c->ryu_data,c->docs);
++    if (!bad && (!strcmp(old->game_id,rb_next.game_id) || !strcmp(old->docs,rb_next.docs) ||
++                 !strcmp(old->images,rb_next.images) || !strcmp(old->module_dir,rb_next.module_dir) ||
++                 !strcmp(old->game_data,rb_next.game_data) || !strcmp(old->ryu_data,rb_next.ryu_data)))
++        bad = "title roots overlap";
++    if (!bad && !s2a_rb_title_fits(rb_next.module_dir,rb_next.images)) bad = "unsupported image or address layout";
++    if (!bad) {
++        rb_generation = s2a_session_generation();
++        rb_staged = 1;
++    }
++    pthread_mutex_unlock(&g_resume_mu);
++    return bad ? refuse(error,size,"%s",bad) : 0;
++}
++
++// Control thread only. Once the old mappings have been retired a failure
++// must end this generation, never silently resume using mixed roots.
++int s2a_rb_consume_title(void) {
++    pthread_mutex_lock(&g_resume_mu);
++    int pending = rb_staged;
++    unsigned generation = rb_generation;
++    s2a_launch_ctx next = rb_next;
++    rb_staged = 0;
++    pthread_mutex_unlock(&g_resume_mu);
++    if (!pending) return 0;
++    // This is the coordinator's own rebuild job, not the earlier stop job.
++    if (generation != s2a_session_generation() || atomic_load(&g_term) ||
++        atomic_load(&g_ended) || !s2a_session_retirement_busy()) return -1;
++    if (s2a_rb_title_restore_window() || s2a_rb_title_log(next.log_dir) ||
++        s2a_rb_publish_context(&next)) {
++        LOG("RewindBox guest: failed to install new title, aborting rebuild");
++        return -1;
++    }
++    LOG("RewindBox guest: new title %s, generation %u",next.game_id,generation);
++    return 1;
++}
++#endif
++
+ int s2a_rb_guest_resume_session(char *error, size_t error_size) {   // ios/app.m s2a_rb_guest_resume, once the view is shown
+     if (!s2a_rb_guest_parked()) return refuse(error, error_size, "the session is not parked");
+     pthread_mutex_lock(&g_resume_mu);
+diff --git a/runtime/src/host_main.c b/runtime/src/host_main.c
+--- a/runtime/src/host_main.c
++++ b/runtime/src/host_main.c
+@@ -212,6 +212,18 @@
+ // 只由 session.c 在上一局 guest / 服务 / GPU 完整退休后调用。
+ int s2a_host_rebuild(void) {
+ #if TARGET_OS_IPHONE
++    extern int s2a_rb_consume_title(void) __attribute__((weak_import));
++    int switched = s2a_rb_consume_title ? s2a_rb_consume_title() : 0;
++    if (switched < 0) return -1;
++    if (switched) {
++        const s2a_launch_ctx *lc = s2a_launch_ctx_get();
++        const char *names[12];
++        if (!lc || !discover_modules(lc->module_dir,names)) return -1;
++        extern void s2a_module_dir_set(const char *);
++        s2a_module_dir_set(lc->module_dir);
++        s2a_programs_init(lc->module_dir);
++        if (s2a_host_select_program(0)) return -1;
++    }
+     if (s2a_ios_reload_graphics_settings()) return -1;
+ #endif
+     // 审计 P2-15：设置里的立刻重启不经过进后台，上一局按着的键 / 摇杆不能带进新局第一次读
+diff --git a/graphics/nvn/host_adapt.m b/graphics/nvn/host_adapt.m
+--- a/graphics/nvn/host_adapt.m
++++ b/graphics/nvn/host_adapt.m
+@@ -415,6 +415,20 @@
+ //   回 1 = 换了、0 = 不用换、-1 = 报红没换
+ int nvn_be_reload_direct_library(void);   // graphics/nvn/gfx/nvn/nvn_mtl.m
+ int s2a_direct_program_switch(int n) {
++    const char *root = getenv("S2A_GAME_DATA");
++    if (n == 0 && getenv("S2A_RB_DIRECT_GAME_ID") && root && *root &&
++        (!g_dp_from_gd || strcmp(root,g_dp_gd))) {
++        // The bridge selected the new per-title PSO and fallback paths.
++        // Recompute the bundled directory and metadata before the first draw.
++        unsetenv("DM_MSL_DIR");
++        unsetenv("DM_NVN_SHMAP");
++        g_dp_from_gd = 0;
++        direct_paths();
++        (void)s2a_nvn_prof();
++        memset(&g_prof,0,sizeof g_prof);
++        prof_load(root);
++        return nvn_be_reload_direct_library();
++    }
+     if (!g_dp_from_gd) { if (getenv("DM_MSL_DIR") || getenv("DM_NVN_SHMAP")) { LOG("【红】多程序合集：着色器库路径是显式给的（DM_MSL_DIR / DM_NVN_SHMAP 或外置着色器包），切到序号 %d 不换库，用的仍是 %s", n, getenv("DM_MSL_DIR") ?: "-"); return -1; } return 0; }
+     char gd[1200], p[1300];
+     if (n > 0) snprintf(gd, sizeof gd, "%s/programs/%d", g_dp_gd, n); else strlcpy(gd, g_dp_gd, sizeof gd);

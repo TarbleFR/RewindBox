@@ -46,6 +46,35 @@ static void s2arm_session_ended(int code, const char *reason, void *context);
 // fills what is unset, so a switch this bridge sets (S2A_WORKGROUP, the title profile) could not be
 // tried from env.txt. Order now: an explicit launch environment, then env.txt, then the defaults.
 // The journal names the keys, never their values.
+static BOOL S2ArmCanSwitchTitle(void) {
+  const char *enabled = getenv("S2A_RB_TITLE_SWITCH");
+  if (enabled && !strcmp(enabled, "0")) return NO;
+  s2a_rb_guest_parked_fn parked = (s2a_rb_guest_parked_fn)dlsym(RTLD_DEFAULT, S2A_RB_GUEST_PARKED);
+  return parked && parked() && dlsym(RTLD_DEFAULT, S2A_RB_GUEST_STAGE_TITLE) != NULL;
+}
+
+// Restore the pre-profile overrides before each new title. A declined
+// switch must also put the parked title's cache and save roots back.
+static NSDictionary *S2ArmTitleEnvironment(BOOL includePaths) {
+  NSMutableArray *names = [@[@"S2A_RB_NVN2_VATTR_PREFIX", @"S2A_RB_LINK_GAME30", @"S2A_RB_DRS_NO_LOCK",
+      @"S2A_RB_FI", @"S2A_RB_FI_ALL", @"S2A_RB_FLUID_PSO", @"S2A_RB_DRS_THERMAL",
+      @"S2A_RB_FAIR_SCALE", @"S2A_RB_FLUID_PSO_MS"] mutableCopy];
+  if (includePaths) [names addObjectsFromArray:@[@"DM_PSO_USER", @"DM_MSL_FALLBACK", @"S2A_SAVE_FOLDER",
+      @"S2A_RB_PREPARE_PROFILE", @"S2A_RB_GPU_GENERATION", @"S2A_RB_CUP_SESSION", @"S2A_RB_DISPLAY_TITLE"]];
+  NSMutableDictionary *saved = [NSMutableDictionary dictionary];
+  for (NSString *name in names) {
+    const char *v = getenv(name.UTF8String);
+    saved[name] = v ? (@(v) ?: NSNull.null) : NSNull.null;
+  }
+  return saved;
+}
+static void S2ArmRestoreTitleEnvironment(NSDictionary *saved) {
+  for (NSString *name in saved) {
+    id value = saved[name];
+    if (value == NSNull.null) unsetenv(name.UTF8String);
+    else setenv(name.UTF8String, [value UTF8String], 1);
+  }
+}
 static void S2ArmApplyEnvFile(void) {
   const char *root = getenv("S2A_DOCS"), *home = getenv("HOME");
   NSString *base = home && *home ? @(home) : @".";
@@ -305,6 +334,7 @@ static NSString *S2ArmEnginePath(void) {
 @property(atomic, copy, nullable) NSDictionary<NSString *, id> *benchmarkContext;
 @property(nonatomic, copy, nullable) NSString *saveFolder;   // Documents/S2Arm/Saves/<game>, given to the engine
 @property(nonatomic, copy, nullable) NSString *runningGameId;   // main thread, from launch through view dismissal
+@property(atomic, copy, nullable) NSDictionary *titleDefaults;
 @property(atomic, copy, nullable) NSString *parkedGameId;    // patch 0010: Quit parked this game; it can resume in this process
 // The game view's watch (main thread). IPA 771 test: the game view left the screen while the engine kept running (no stop, no park, no crash in
 // its log); RewindBox stayed on its launch dialog, which the player cannot close during a Switch 2 session, so the only way out was to kill the app.
@@ -556,6 +586,8 @@ static BOOL S2ArmFrameGenerationLegacy(void) { const char *value = getenv("S2A_R
     @"melonxCoreLoaded" : @(S2ArmMeloNXCoreLoaded()),
     @"engineLoaded" : @(engineLoaded),
     @"parkedGameId" : self.parkedGameId ?: @"",
+    @"canSwitchTitle" : @(self.parkedGameId.length && !self.launchInProgress && !self.runningGameId.length &&
+                          !self.graphicsRetry && S2ArmCanSwitchTitle()),
     @"retryGameId" : self.graphicsRetry.gid ?: @"",
     @"journalLines" : @(s2arm_journal_lines()),
   };
@@ -651,7 +683,7 @@ static BOOL S2ArmFrameGenerationLegacy(void) { const char *value = getenv("S2A_R
   }
   NSArray *graphicsPaths = @[images, moduleDir, gameData, docs, self.graphicsGeneration.wire ?: @""];
   void *retryEngine = NULL;
-  BOOL resume = NO;
+  BOOL resume = NO, switching = NO;
   @synchronized(self) {
     if (self.launchInProgress) {   // first: a second tap while a launch or a resume runs is "busy", not "restart"
       result(@{@"success" : @NO, @"error" : @"busy"});
@@ -662,10 +694,11 @@ static BOOL S2ArmFrameGenerationLegacy(void) { const char *value = getenv("S2A_R
       return;
     }
     if (self.engineLoaded || rb_s2arm_engine_loaded() != 0) {
-      // Patch 0010: the game Quit parked resumes in this process; any other Switch 2 game still needs a new process.
+      // A new title needs a clean park and the optional engine extension.
       resume = self.parkedGameId && [self.parkedGameId caseInsensitiveCompare:gid] == NSOrderedSame;
       retryEngine = [self.graphicsRetry engineForGame:gid paths:graphicsPaths];
-      if (!resume && !retryEngine) {
+      switching = !resume && self.parkedGameId.length && !self.graphicsRetry && S2ArmCanSwitchTitle();
+      if (!resume && !retryEngine && !switching) {
         result(@{@"success" : @NO, @"error" : @"engineRestartRequired", @"diagnostic" : @"A Switch 2 game already ran in this process."});
         return;
       }
@@ -691,13 +724,27 @@ static BOOL S2ArmFrameGenerationLegacy(void) { const char *value = getenv("S2A_R
   self.runningGameId = gid;
   S2ArmPreparationGameRunning(YES);
   dispatch_async(self.workQueue, ^{
+    NSString *previous = self.parkedGameId;
+    NSDictionary *saved = switching ? S2ArmTitleEnvironment(YES) : nil;
     const char *title = displayTitle.UTF8String;
     if (title && *title) setenv("S2A_RB_DISPLAY_TITLE", title, 1);
     else unsetenv("S2A_RB_DISPLAY_TITLE");
     if (resume) S2ArmPrepareSaveFolder(saveFolder, docs);
     NSDictionary *report = resume ? [self resumeParkedGame:gid]
                                   : [self runLaunchWithGid:gid images:images moduleDir:moduleDir gameData:gameData docs:docs pairing:pairing
-                                            retryEngine:retryEngine paths:graphicsPaths];
+                                            retryEngine:retryEngine paths:graphicsPaths switching:switching];
+    if (switching) {
+      BOOL accepted = [report[@"success"] boolValue];
+      if (!accepted) {
+        s2a_rb_stage_title_fn stage = (s2a_rb_stage_title_fn)dlsym(RTLD_DEFAULT, S2A_RB_GUEST_STAGE_TITLE);
+        if (stage) stage(NULL, NULL, 0);
+        if (self.jitSession) [self finishGraphicsRetryHandshake];
+        S2ArmRestoreTitleEnvironment(saved);
+        if (S2ArmCanSwitchTitle()) self.parkedGameId = previous;
+      }
+      s2arm_code_finish_switch(accepted);
+      s2arm_journal("titleSwitch", accepted ? "accepted" : "refused", NULL);
+    }
     dispatch_async(dispatch_get_main_queue(), ^{
       if (![report[@"success"] boolValue]) {
         self.runningGameId = nil;
@@ -872,7 +919,8 @@ static void graphicsProgress(void *ctx, uint64_t done, uint64_t total) {
                               docs:(NSString *)docs
                            pairing:(NSString *)pairing
                        retryEngine:(void *)retryEngine
-                             paths:(NSArray<NSString *> *)graphicsPaths {
+                             paths:(NSArray<NSString *> *)graphicsPaths
+                         switching:(BOOL)switching {
   s2arm_journal("launch", "begin", "\"gid\":\"%s\"", gid.UTF8String);
   NSString *enginePath = S2ArmEnginePath();
   if (enginePath.length == 0 || ![NSFileManager.defaultManager fileExistsAtPath:enginePath]) {
@@ -887,12 +935,30 @@ static void graphicsProgress(void *ctx, uint64_t done, uint64_t total) {
   s2arm_journal("imagePack", "read", "\"modules\":%u,\"bootBlocks\":%u,\"bootBytes\":%llu,\"laterBlocks\":%u", plan.modules,
                 plan.boot_code_blocks, (unsigned long long)plan.boot_code_bytes, plan.later_code_blocks);
 
+  if (switching) {
+    if (!S2ArmCanSwitchTitle() || !self.titleDefaults || !self.saveFolder.length ||
+        (self.graphicsGeneration && ![self.graphicsGeneration.gid isEqual:gid]) ||
+        (S2ArmStrictGraphicsPrepareEnabled() && self.graphicsGeneration && !self.graphicsReady)) {
+      return launchFail(@"engineRestartRequired", @"titleSwitch", @"A completed park and a compatible target are required.");
+    }
+    if (!s2arm_code_park_pool()) return launchFail(@"busy", @"titleSwitch", @"The previous game is still retiring.");
+  }
   BOOL universal = S2ArmRequiresCoreHandshake();
   NSDictionary *jit = [self prepareGuestExecutionWithPairing:pairing universal:universal];
   if (jit) return jit;
 
   // Environment the engine's main sets, then the flag before the dlopen, then the dlopen (RTLD_NOW | RTLD_GLOBAL).
-  S2ArmApplyEnvFile();   // env.txt before the defaults below: they never replace a value it gives
+  if (switching) {
+    S2ArmRestoreTitleEnvironment(self.titleDefaults);
+    unsetenv("DM_MSL_FALLBACK");
+    unsetenv("DM_PSO_USER");
+    unsetenv("S2A_RB_PREPARE_PROFILE");
+    unsetenv("S2A_RB_GPU_GENERATION");
+    unsetenv("S2A_RB_CUP_SESSION");
+  } else {
+    S2ArmApplyEnvFile();
+    if (!self.titleDefaults) self.titleDefaults = S2ArmTitleEnvironment(NO);
+  }
   setenv("DOTNET_GCSegmentSize", kGcSegmentSize.UTF8String, 0);
   setenv("MTL_SHADER_CACHE_SIZE", kShaderCacheSize.UTF8String, 0);
   // IPA 783: the engine refused to park with the workgroup enabled (-2), then took 304 ms for terminal shutdown.
@@ -987,15 +1053,20 @@ static void graphicsProgress(void *ctx, uint64_t done, uint64_t total) {
   self.benchmarkContext = S2ArmBenchmarkContext(gid, docs);
   S2ArmGuestFileSpace();          // the free space the engine wants for the guest memory files (S2A_GUEST_FILE_MIN_FREE_MB)
   S2ArmPrepareSaveFolder(self.saveFolder, docs);   // the save folder the player sees in Files (S2A_SAVE_FOLDER)
-  void *engine = retryEngine;
-  if (!engine) {
+  if (switching) {
+    const char *selected = getenv("S2A_SAVE_FOLDER");
+    if (!selected || strcmp(selected, self.saveFolder.fileSystemRepresentation))
+      return launchFail(@"engineConfigureFailed", @"titleSwitch", @"Could not isolate the destination save folder.");
+  }
+  void *engine = switching ? RTLD_DEFAULT : retryEngine;
+  if (!switching && !engine) {
     rb_s2arm_engine_mark_loading();
     self.engineLoaded = YES;   // exclusive for this process, including pre-configure retry
     s2arm_journal("dlopen", "begin", NULL);
     engine = dlopen(enginePath.fileSystemRepresentation, RTLD_NOW | RTLD_GLOBAL);
     if (!engine) return launchFail(@"engineLoadFailed", @"dlopen", @(dlerror() ?: "dlopen failed"));
     s2arm_journal("dlopen", "passed", NULL);
-  } else s2arm_journal("graphics", "reusedUnconfiguredEngine", NULL);
+  } else s2arm_journal("graphics", switching ? "retiredTitle" : "reusedUnconfiguredEngine", NULL);
 
   s2a_rb_guest_configure_fn configure = (s2a_rb_guest_configure_fn)dlsym(engine, S2A_RB_GUEST_CONFIGURE);
   s2a_rb_guest_make_view_controller_fn makeVC = (s2a_rb_guest_make_view_controller_fn)dlsym(engine, S2A_RB_GUEST_MAKE_VIEW_CONTROLLER);
@@ -1089,6 +1160,14 @@ static void graphicsProgress(void *ctx, uint64_t done, uint64_t total) {
   char configError[600] = "";
   [self.graphicsRetry consume];
   self.graphicsRetry = nil;   // even a failed configure is not replayable
+  if (switching) {
+    s2a_rb_stage_title_fn stage = (s2a_rb_stage_title_fn)dlsym(engine, S2A_RB_GUEST_STAGE_TITLE);
+    if (!stage || stage(&config, configError, sizeof configError))
+      return launchFail(@"engineRestartRequired", @"titleSwitch", @(configError));
+    NSDictionary *report = [self resumeParkedGame:gid];
+    if (universal && [report[@"success"] boolValue]) [self detachAfterBootServed:&plan];
+    return report;
+  }
   s2arm_journal("configure", "begin", NULL);
   if (configure(&config, configError, sizeof configError) != 0) {
     return launchFail(@"engineConfigureFailed", @"configure", @(configError));

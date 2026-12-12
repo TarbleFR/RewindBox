@@ -39,6 +39,36 @@ __attribute__((naked, noinline)) static void s2arm_trap_detach(void) {
 #define S2ARM_HAVE_TRAPS 0
 #endif
 
+static s2arm_code_stats parkedStats;
+static uint8_t *parkedPool;
+static int switchingTitle;
+int s2arm_code_park_pool(void) {
+  pthread_mutex_lock(&gLock);
+  int ok = !switchingTitle && !gStats.in_progress;
+  if (ok) {
+    parkedPool = gPool;
+    parkedStats = gStats;
+    switchingTitle = 1;
+    gPool = NULL;
+  }
+  pthread_mutex_unlock(&gLock);
+  return ok;
+}
+void s2arm_code_finish_switch(int accepted) {
+  pthread_mutex_lock(&gLock);
+  if (switchingTitle) {
+#if defined(__APPLE__)
+    uint8_t *retired = accepted ? parkedPool : gPool;
+    size_t size = (size_t)(accepted ? parkedStats.pool_bytes : gStats.pool_bytes);
+    if (retired && size && munmap(retired,size)) s2arm_journal("pool","retireFailed",NULL);
+#endif
+    if (!accepted) { gPool = parkedPool; gStats = parkedStats; }
+    parkedPool = NULL;
+    switchingTitle = 0;
+  }
+  pthread_mutex_unlock(&gLock);
+}
+
 void s2arm_code_begin(int universal) {
     pthread_mutex_lock(&gLock);
     memset(&gStats, 0, sizeof gStats);

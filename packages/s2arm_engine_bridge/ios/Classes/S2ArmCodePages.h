@@ -36,6 +36,11 @@ typedef struct {
     int detached;                  // command 0 issued
 } s2arm_code_stats;
 
+// Only after a completed park. Keep the spare pool until the host accepts
+// the replacement launch. No executable page is handed out by these calls.
+int s2arm_code_park_pool(void);
+void s2arm_code_finish_switch(int accepted);
+
 /// Before the engine is opened. universal = 1: helper attached, universal handshake; 0: classic (helper already gone).
 void s2arm_code_begin(int universal);
 /// Universal only, while attached: prepares the spare pool (R|X pages anywhere, command 1 in chunks). 0 = ok.
