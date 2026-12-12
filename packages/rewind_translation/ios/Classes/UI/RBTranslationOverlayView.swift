@@ -190,14 +190,14 @@ public final class RBTranslationOverlayView: UIView {
         let padX: CGFloat
         let padY: CGFloat
         if isDialogueBox {
-            padX = max(8.0, min(16.0, screenRect.width * 0.025))
-            padY = max(5.0, min(11.0, raw.height * 0.16))
+            padX = max(7.0, min(14.0, screenRect.width * 0.022))
+            padY = max(4.0, min(9.0, raw.height * 0.14))
         } else if isMenuOption {
-            padX = max(4.0, min(8.0, raw.height * 0.18))
-            padY = max(2.5, min(6.0, raw.height * 0.12))
+            padX = max(3.5, min(7.0, raw.height * 0.16))
+            padY = max(2.0, min(5.0, raw.height * 0.11))
         } else {
-            padX = max(5.0, min(12.0, raw.height * 0.22))
-            padY = max(3.0, min(8.0, raw.height * 0.14))
+            padX = max(4.0, min(9.0, raw.height * 0.18))
+            padY = max(2.5, min(6.0, raw.height * 0.12))
         }
         raw = raw.insetBy(dx: -padX, dy: -padY)
 

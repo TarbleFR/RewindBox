@@ -73,11 +73,19 @@ public actor RBTranslationCache {
             .appendingPathComponent("cache.sqlite3", isDirectory: false)
     }
 
-    public static func makeKey(sourceLanguage: String, targetLanguage: String, text: String) -> String {
+    public static func makeKey(
+        sourceLanguage: String,
+        targetLanguage: String,
+        text: String,
+        contextScope: String = ""
+    ) -> String {
         let normalizedSource = RBTranslationSettings.normalizeLanguageCode(sourceLanguage, allowAuto: true)
         let normalizedTarget = RBTranslationSettings.normalizeLanguageCode(targetLanguage, allowAuto: false)
         let normalizedText = normalizeTextForKey(text)
-        let raw = "\(normalizedSource)\u{1F}\(normalizedTarget)\u{1F}\(normalizedText)"
+        let normalizedScope = contextScope.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let raw = normalizedScope.isEmpty
+            ? "\(normalizedSource)\u{1F}\(normalizedTarget)\u{1F}\(normalizedText)"
+            : "\(normalizedSource)\u{1F}\(normalizedTarget)\u{1F}\(normalizedScope)\u{1F}\(normalizedText)"
         let digest = SHA256.hash(data: Data(raw.utf8))
         return digest.map { String(format: "%02x", $0) }.joined()
     }
@@ -102,8 +110,18 @@ public actor RBTranslationCache {
         return collapsed
     }
 
-    public func lookup(sourceLanguage: String, targetLanguage: String, text: String) -> String? {
-        let key = Self.makeKey(sourceLanguage: sourceLanguage, targetLanguage: targetLanguage, text: text)
+    public func lookup(
+        sourceLanguage: String,
+        targetLanguage: String,
+        text: String,
+        contextScope: String = ""
+    ) -> String? {
+        let key = Self.makeKey(
+            sourceLanguage: sourceLanguage,
+            targetLanguage: targetLanguage,
+            text: text,
+            contextScope: contextScope
+        )
         if var entry = memory[key] {
             accessTick &+= 1
             entry.lastAccessTick = accessTick
@@ -122,12 +140,41 @@ public actor RBTranslationCache {
         return nil
     }
 
-    public func store(sourceLanguage: String, targetLanguage: String, sourceText: String, translatedText: String) {
+    public func store(
+        sourceLanguage: String,
+        targetLanguage: String,
+        sourceText: String,
+        translatedText: String,
+        contextScope: String = ""
+    ) {
         let trimmedTranslated = translatedText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedTranslated.isEmpty else { return }
-        let key = Self.makeKey(sourceLanguage: sourceLanguage, targetLanguage: targetLanguage, text: sourceText)
+        let key = Self.makeKey(
+            sourceLanguage: sourceLanguage,
+            targetLanguage: targetLanguage,
+            text: sourceText,
+            contextScope: contextScope
+        )
         storeInMemory(key: key, value: trimmedTranslated)
         writeToSQLite(key: key, value: trimmedTranslated)
+    }
+
+    /// Surgically evicts a single stale or poisoned entry from both memory and SQLite without
+    /// purging valid user translations or settings.
+    public func remove(
+        sourceLanguage: String,
+        targetLanguage: String,
+        text: String,
+        contextScope: String = ""
+    ) {
+        let key = Self.makeKey(
+            sourceLanguage: sourceLanguage,
+            targetLanguage: targetLanguage,
+            text: text,
+            contextScope: contextScope
+        )
+        memory.removeValue(forKey: key)
+        deleteFromSQLite(key: key)
     }
 
     public func stats() -> Stats {
@@ -244,6 +291,19 @@ public actor RBTranslationCache {
             diskWritesSincePrune = 0
             pruneSQLite()
         }
+    }
+
+    private func deleteFromSQLite(key: String) {
+        ensureDatabaseOpen()
+        guard let db = sqliteHandle.pointer else { return }
+        var stmt: OpaquePointer?
+        let sql = "DELETE FROM translations WHERE cache_key = ?1;"
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+            return
+        }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, key, -1, rbSQLiteTransient)
+        sqlite3_step(stmt)
     }
 
     private func pruneSQLite() {

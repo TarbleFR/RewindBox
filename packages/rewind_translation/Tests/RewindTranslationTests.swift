@@ -55,6 +55,7 @@ private final class RealisticFlatteningTranslator: RBTextTranslating, @unchecked
         "Beginner": "Débutant",
         "Normal": "Normal",
         "Expert": "Expert",
+        "Level": "Niveau",
         "Easy": "Facile",
         "Hard": "Difficile",
         "New Game": "Nouvelle partie",
@@ -2613,5 +2614,443 @@ final class RewindTranslationTests: XCTestCase {
         }
         let streak = await backoffWorker.emptyGameplayStreak()
         XCTAssertGreaterThanOrEqual(streak, 3, "Repeated empty scrolling gameplay passes must accumulate backoff streak")
+    }
+
+    @MainActor
+    func testSmashBrosCharacterSelectRosterSuppressionAndUsefulCommands() async {
+        let full = CGRect(x: 0, y: 0, width: 1, height: 1)
+
+        // 1. Word-level Vision splitting separates fused portrait headers ("YOSHI KIRBY FOX")
+        //    AND isolates "Total High Score" cleanly from trailing score digits ("00000001000" / "o00000001000t").
+        let fusedRowSamples: [RBTranslationVisionEngine.WordBoxSample] = [
+            .init(text: "YOSHI", screenNormalizedBox: CGRect(x: 0.36, y: 0.33, width: 0.09, height: 0.032)),
+            .init(text: "KIRBY", screenNormalizedBox: CGRect(x: 0.48, y: 0.33, width: 0.09, height: 0.032)),
+            .init(text: "FOX", screenNormalizedBox: CGRect(x: 0.60, y: 0.33, width: 0.07, height: 0.032)),
+        ]
+        let splitRoster = RBTranslationVisionEngine.splitWordSamplesIntoLines(
+            fusedRowSamples,
+            confidence: 0.90,
+            screenIndex: 0,
+            screenOutputRect: full
+        )
+        XCTAssertEqual(splitRoster.map(\.text), ["YOSHI", "KIRBY", "FOX"])
+
+        let highScoreSamples: [RBTranslationVisionEngine.WordBoxSample] = [
+            .init(text: "Total", screenNormalizedBox: CGRect(x: 0.46, y: 0.83, width: 0.06, height: 0.035)),
+            .init(text: "High", screenNormalizedBox: CGRect(x: 0.53, y: 0.83, width: 0.05, height: 0.035)),
+            .init(text: "Score", screenNormalizedBox: CGRect(x: 0.59, y: 0.83, width: 0.07, height: 0.035)),
+            .init(text: "o00000001000t", screenNormalizedBox: CGRect(x: 0.68, y: 0.83, width: 0.20, height: 0.035)),
+        ]
+        let splitScore = RBTranslationVisionEngine.splitWordSamplesIntoLines(
+            highScoreSamples,
+            confidence: 0.88,
+            screenIndex: 0,
+            screenOutputRect: full
+        )
+        XCTAssertEqual(splitScore.map(\.text), ["Total High Score"])
+        XCTAssertLessThan(splitScore[0].screenNormalizedBox.maxX, 0.67, "Score digits must stay completely uncovered")
+
+        // 2. Simulated OCR on the full Super Smash Bros. Character Select screen:
+        //    - Portrait grid (Mario, DK, Link, Samus / Yoshi, Kirby, Fox, Pikachu), TIME 5, 1P, and corrupted score are suppressed.
+        //    - Useful controls ("1 Player Game", "BACK", "LEVEL :", "EASY", "STOCK :", "Total High Score") survive cleanly!
+        let simulatedCharSelect: [RBRecognizedLine] = [
+            RBRecognizedLine(text: "1 Player Game", confidence: 0.90, screenNormalizedBox: CGRect(x: 0.27, y: 0.09, width: 0.21, height: 0.045), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "TIME 5", confidence: 0.92, screenNormalizedBox: CGRect(x: 0.56, y: 0.09, width: 0.14, height: 0.045), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "44 BACK", confidence: 0.85, screenNormalizedBox: CGRect(x: 0.78, y: 0.09, width: 0.11, height: 0.045), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "MARIO", confidence: 0.92, screenNormalizedBox: CGRect(x: 0.37, y: 0.15, width: 0.09, height: 0.032), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "DK", confidence: 0.92, screenNormalizedBox: CGRect(x: 0.48, y: 0.15, width: 0.05, height: 0.032), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "LINK", confidence: 0.92, screenNormalizedBox: CGRect(x: 0.59, y: 0.15, width: 0.07, height: 0.032), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "SAMUS", confidence: 0.92, screenNormalizedBox: CGRect(x: 0.69, y: 0.15, width: 0.09, height: 0.032), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "YOSHI", confidence: 0.92, screenNormalizedBox: CGRect(x: 0.37, y: 0.32, width: 0.09, height: 0.032), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "KIRBY", confidence: 0.92, screenNormalizedBox: CGRect(x: 0.48, y: 0.32, width: 0.09, height: 0.032), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "FOX", confidence: 0.92, screenNormalizedBox: CGRect(x: 0.60, y: 0.32, width: 0.06, height: 0.032), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "PIKACHU", confidence: 0.92, screenNormalizedBox: CGRect(x: 0.69, y: 0.32, width: 0.10, height: 0.032), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "1P", confidence: 0.95, screenNormalizedBox: CGRect(x: 0.28, y: 0.52, width: 0.09, height: 0.06), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "LEVEL :", confidence: 0.92, screenNormalizedBox: CGRect(x: 0.55, y: 0.63, width: 0.11, height: 0.042), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "EASY", confidence: 0.92, screenNormalizedBox: CGRect(x: 0.71, y: 0.63, width: 0.09, height: 0.042), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "STOCK :", confidence: 0.92, screenNormalizedBox: CGRect(x: 0.55, y: 0.72, width: 0.11, height: 0.042), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "Total High Score", confidence: 0.92, screenNormalizedBox: CGRect(x: 0.46, y: 0.83, width: 0.21, height: 0.040), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "Total High Score o00000001000t", confidence: 0.88, screenNormalizedBox: CGRect(x: 0.46, y: 0.90, width: 0.40, height: 0.040), screenIndex: 0, screenOutputRect: full),
+        ]
+        let grouped = RBTranslationTextGrouper.group(lines: simulatedCharSelect)
+        let texts = Set(grouped.map(\.text))
+        XCTAssertTrue(texts.contains("1 Player Game"), "Expected 1 Player Game, got: \(texts)")
+        XCTAssertTrue(texts.contains("BACK"), "Expected BACK (chevron stripped), got: \(texts)")
+        XCTAssertTrue(texts.contains("LEVEL :"), "Expected LEVEL :, got: \(texts)")
+        XCTAssertTrue(texts.contains("EASY"), "Expected EASY, got: \(texts)")
+        XCTAssertTrue(texts.contains("STOCK :"), "Expected STOCK :, got: \(texts)")
+        XCTAssertTrue(texts.contains("Total High Score"), "Expected isolated Total High Score, got: \(texts)")
+        for forbidden in ["MARIO", "DK", "LINK", "SAMUS", "YOSHI", "KIRBY", "FOX", "PIKACHU", "TIME 5", "1P"] {
+            XCTAssertFalse(texts.contains(forbidden), "Portrait/HUD '\(forbidden)' must not be overlaid: \(texts)")
+        }
+        XCTAssertFalse(grouped.contains { $0.text.contains("o00000001000t") }, "Corrupted score must be rejected")
+
+        // 3. Contextual glossary resolves Stock -> Vies in Smash context, NOT in unrelated RPG shop context.
+        let smashCtx = RBTranslationGlossary.Context(gameId: "NALE", gameTitle: "Super Smash Bros.", isMenuOrShortLabel: true, screenSiblingTexts: Array(texts))
+        XCTAssertEqual(RBTranslationGlossary.lookupContextualUI(text: "1 Player Game", sourceLanguage: "en", targetLanguage: "fr", context: smashCtx), "Mode solo")
+        XCTAssertEqual(RBTranslationGlossary.lookupContextualUI(text: "BACK", sourceLanguage: "en", targetLanguage: "fr", context: smashCtx), "Retour")
+        XCTAssertEqual(RBTranslationGlossary.lookupContextualUI(text: "STOCK :", sourceLanguage: "en", targetLanguage: "fr", context: smashCtx), "Vies")
+        XCTAssertEqual(RBTranslationGlossary.lookupContextualUI(text: "Total High Score", sourceLanguage: "en", targetLanguage: "fr", context: smashCtx), "Meilleur score total")
+
+        let rpgShopCtx = RBTranslationGlossary.Context(gameId: "RPG_SHOP", gameTitle: "Dragon Quest", isMenuOrShortLabel: true, screenSiblingTexts: ["Buy", "Sell", "Stock"])
+        XCTAssertNil(RBTranslationGlossary.lookupContextualUI(text: "Stock", sourceLanguage: "en", targetLanguage: "fr", context: rpgShopCtx))
+
+        // 4. Clean source image end-to-end Vision OCR test: expected useful translations appear, zero portraits!
+        let size = CGSize(width: 800, height: 600)
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = 1.0
+        fmt.opaque = true
+        let cleanImg = UIGraphicsImageRenderer(size: size, format: fmt).image { ctx in
+            UIColor.black.setFill()
+            ctx.fill(CGRect(origin: .zero, size: size))
+            let topAttrs: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 28, weight: .bold), .foregroundColor: UIColor.systemYellow]
+            let portraitAttrs: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 22, weight: .bold), .foregroundColor: UIColor.white]
+            let optAttrs: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 26, weight: .bold), .foregroundColor: UIColor.white]
+
+            ("1 Player Game" as NSString).draw(at: CGPoint(x: 40, y: 34), withAttributes: topAttrs)
+            ("TIME 5" as NSString).draw(at: CGPoint(x: 360, y: 34), withAttributes: topAttrs)
+            ("BACK" as NSString).draw(at: CGPoint(x: 640, y: 34), withAttributes: topAttrs)
+
+            let row1 = [("MARIO", 90), ("DK", 240), ("LINK", 390), ("SAMUS", 540)]
+            for (name, x) in row1 {
+                (name as NSString).draw(at: CGPoint(x: CGFloat(x), y: 110), withAttributes: portraitAttrs)
+            }
+            let row2 = [("YOSHI", 90), ("KIRBY", 240), ("FOX", 390), ("PIKACHU", 540)]
+            for (name, x) in row2 {
+                (name as NSString).draw(at: CGPoint(x: CGFloat(x), y: 240), withAttributes: portraitAttrs)
+            }
+
+            ("LEVEL" as NSString).draw(at: CGPoint(x: 340, y: 385), withAttributes: optAttrs)
+            ("EASY" as NSString).draw(at: CGPoint(x: 540, y: 385), withAttributes: optAttrs)
+            ("STOCK" as NSString).draw(at: CGPoint(x: 340, y: 445), withAttributes: optAttrs)
+            ("Total High Score 00000001000" as NSString).draw(at: CGPoint(x: 240, y: 520), withAttributes: optAttrs)
+        }.cgImage!
+
+        let mockTranslator = RealisticFlatteningTranslator()
+        var settings = RBTranslationSettings.defaultSettings
+        settings.enabled = true
+        settings.sourceLanguage = "en"
+        settings.targetLanguage = "fr"
+        let worker = RBTranslationPipelineWorker(
+            settings: settings,
+            translator: mockTranslator,
+            cache: RBTranslationCache(useDiskPersistence: false),
+            metrics: RBTranslationMetricsJournal(engineId: "libretro", logURL: makeTempURL("smash_select.log")),
+            gameId: "NALE",
+            gameTitle: "Super Smash Bros."
+        )
+        let res = await worker.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: cleanImg, screens: [.fullScreen], capturedAtUptime: 1.0, forceRefresh: true)
+        ) ?? []
+        let outTexts = res.map(\.translatedText)
+        XCTAssertTrue(outTexts.contains("Mode solo"), "Expected 'Mode solo', got: \(outTexts)")
+        XCTAssertTrue(outTexts.contains("Retour"), "Expected 'Retour', got: \(outTexts)")
+        XCTAssertTrue(outTexts.contains("Niveau"), "Expected 'Niveau', got: \(outTexts)")
+        XCTAssertTrue(outTexts.contains("Facile"), "Expected 'Facile', got: \(outTexts)")
+        XCTAssertTrue(outTexts.contains("Vies"), "Expected 'Vies', got: \(outTexts)")
+        XCTAssertTrue(outTexts.contains("Meilleur score total"), "Expected 'Meilleur score total', got: \(outTexts)")
+        for leaked in ["Link", "Lien", "Fox", "renard", "Mario", "DK", "Samus", "Yoshi", "Kirby", "Pikachu", "00000001000"] {
+            XCTAssertFalse(
+                outTexts.contains { $0.localizedCaseInsensitiveContains(leaked) },
+                "Portrait/score '\(leaked)' must NOT appear in overlays: \(outTexts)"
+            )
+        }
+    }
+
+    @MainActor
+    func testSmashBrosMainMenuWatermarkSeparationModeSelectAndFourIndependentChoices() async {
+        let full = CGRect(x: 0, y: 0, width: 1, height: 1)
+
+        // 1. Word-level pixel prominence drops dim background logo words fused onto bright red choices
+        //    (including olive/grey dark-on-black collage peaking at ~89/255 vs bright red ~250/255).
+        let brightRed = RBTranslationVisionEngine.PixelProminence(p95MaxChannel: 245, contrastSpan: 220)
+        let dimWatermark = RBTranslationVisionEngine.PixelProminence(p95MaxChannel: 89, contrastSpan: 88)
+        let optionCollision = RBTranslationVisionEngine.splitWordSamplesIntoLines(
+            [
+                .init(text: "OPTION", screenNormalizedBox: CGRect(x: 0.53, y: 0.47, width: 0.16, height: 0.055), prominence: brightRed),
+                .init(text: "Smash", screenNormalizedBox: CGRect(x: 0.70, y: 0.48, width: 0.12, height: 0.055), prominence: dimWatermark),
+                .init(text: "P", screenNormalizedBox: CGRect(x: 0.83, y: 0.48, width: 0.03, height: 0.055), prominence: dimWatermark),
+            ],
+            confidence: 0.88,
+            screenIndex: 0,
+            screenOutputRect: full
+        )
+        XCTAssertEqual(optionCollision.map(\.text), ["OPTION"])
+
+        let vsCollision = RBTranslationVisionEngine.splitWordSamplesIntoLines(
+            [
+                .init(text: "Se", screenNormalizedBox: CGRect(x: 0.56, y: 0.32, width: 0.04, height: 0.05), prominence: dimWatermark),
+                .init(text: "VS", screenNormalizedBox: CGRect(x: 0.61, y: 0.32, width: 0.06, height: 0.05), prominence: brightRed),
+                .init(text: "uper", screenNormalizedBox: CGRect(x: 0.68, y: 0.32, width: 0.08, height: 0.05), prominence: dimWatermark),
+                .init(text: "MODE", screenNormalizedBox: CGRect(x: 0.69, y: 0.32, width: 0.12, height: 0.05), prominence: brightRed),
+            ],
+            confidence: 0.86,
+            screenIndex: 0,
+            screenOutputRect: full
+        )
+        XCTAssertEqual(vsCollision.map(\.text), ["VS MODE"])
+
+        // 2. Text-only fallback rejects ",Oros", "Naz", "Mode Se VS uper", "OPTION Smash P", and JIT toast.
+        XCTAssertTrue(RBTranslationTextGrouper.isLikelyOCRGibberish(",Oros"))
+        XCTAssertTrue(RBTranslationTextGrouper.isGameplayHUD("JIT activé · Mupen64Plus-Next (dynarec)", overlayBox: CGRect(x: 0.35, y: 0.10, width: 0.42, height: 0.04)))
+        let textDiags = RBTranslationVisionEngine.evaluateSpellDiagnosticsOnMain(
+            texts: ["Naz", ",Oros", "Mode Se VS uper", "OPTION Smash P", "Mode Select"],
+            languageCode: "en"
+        )
+        XCTAssertTrue(textDiags[0].hasSevereCorruption, "'Naz' must fail orthographic gate")
+        XCTAssertTrue(textDiags[1].hasSevereCorruption, "',Oros' must fail orthographic gate")
+        XCTAssertTrue(textDiags[2].hasSevereCorruption, "'Mode Se VS uper' must fail orthographic gate")
+        XCTAssertTrue(textDiags[3].hasSevereCorruption, "'OPTION Smash P' must fail orthographic gate")
+        XCTAssertFalse(textDiags[4].hasSevereCorruption, "'Mode Select' must pass cleanly")
+
+        // 3. Tall 2-line "Mode / Select" unifies into ONE block while 4 diagonal menu choices stay distinct,
+        //    and 3 stacked difficulty options ("Beginner / Normal / Expert") remain strictly separate!
+        let menuLines: [RBRecognizedLine] = [
+            RBRecognizedLine(text: "Mode", confidence: 0.92, screenNormalizedBox: CGRect(x: 0.25, y: 0.08, width: 0.22, height: 0.070), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "Select", confidence: 0.92, screenNormalizedBox: CGRect(x: 0.25, y: 0.16, width: 0.24, height: 0.070), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "1P MODE", confidence: 0.94, screenNormalizedBox: CGRect(x: 0.72, y: 0.18, width: 0.18, height: 0.055), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "VS MODE", confidence: 0.94, screenNormalizedBox: CGRect(x: 0.62, y: 0.33, width: 0.18, height: 0.055), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "OPTION", confidence: 0.94, screenNormalizedBox: CGRect(x: 0.53, y: 0.48, width: 0.16, height: 0.055), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "DATA", confidence: 0.94, screenNormalizedBox: CGRect(x: 0.43, y: 0.63, width: 0.12, height: 0.055), screenIndex: 0, screenOutputRect: full),
+        ]
+        let menuBlocks = RBTranslationTextGrouper.group(lines: menuLines)
+        XCTAssertEqual(menuBlocks.map(\.text), ["Mode Select", "1P MODE", "VS MODE", "OPTION", "DATA"])
+        XCTAssertEqual(menuBlocks[0].segments.count, 1)
+
+        // 4. Clean source image WITH dim grey/olive background watermarks behind bright red foreground choices!
+        let size = CGSize(width: 800, height: 600)
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = 1.0
+        fmt.opaque = true
+        let menuImg = UIGraphicsImageRenderer(size: size, format: fmt).image { ctx in
+            UIColor.black.setFill()
+            ctx.fill(CGRect(origin: .zero, size: size))
+            // Dim dark-grey / dark-olive background logo watermarks (must be ignored by pixel prominence!).
+            let wmGrey: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 40, weight: .black), .foregroundColor: UIColor(white: 0.22, alpha: 1.0)]
+            let wmOlive: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 34, weight: .bold), .foregroundColor: UIColor(red: 0.22, green: 0.26, blue: 0.08, alpha: 1.0)]
+            ("SMASH" as NSString).draw(at: CGPoint(x: 560, y: 36), withAttributes: wmGrey)
+            (",Bros" as NSString).draw(at: CGPoint(x: 620, y: 240), withAttributes: wmGrey)
+            ("Super Smash Bros!" as NSString).draw(at: CGPoint(x: 530, y: 300), withAttributes: wmOlive)
+
+            // Foreground 2-line blue title banner + 4 bright red diagonal menu choices.
+            let titleAttrs: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 44, weight: .heavy), .foregroundColor: UIColor(red: 0.25, green: 0.55, blue: 0.95, alpha: 1.0)]
+            let choiceAttrs: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 34, weight: .heavy), .foregroundColor: UIColor(red: 0.92, green: 0.12, blue: 0.12, alpha: 1.0)]
+            ("Mode" as NSString).draw(at: CGPoint(x: 60, y: 45), withAttributes: titleAttrs)
+            ("Select" as NSString).draw(at: CGPoint(x: 60, y: 98), withAttributes: titleAttrs)
+            ("1P MODE" as NSString).draw(at: CGPoint(x: 560, y: 120), withAttributes: choiceAttrs)
+            ("VS MODE" as NSString).draw(at: CGPoint(x: 470, y: 205), withAttributes: choiceAttrs)
+            ("OPTION" as NSString).draw(at: CGPoint(x: 380, y: 295), withAttributes: choiceAttrs)
+            ("DATA" as NSString).draw(at: CGPoint(x: 300, y: 390), withAttributes: choiceAttrs)
+        }.cgImage!
+
+        var settings = RBTranslationSettings.defaultSettings
+        settings.enabled = true
+        settings.sourceLanguage = "en"
+        settings.targetLanguage = "fr"
+        let worker = RBTranslationPipelineWorker(
+            settings: settings,
+            translator: RealisticFlatteningTranslator(),
+            cache: RBTranslationCache(useDiskPersistence: false),
+            metrics: RBTranslationMetricsJournal(engineId: "libretro", logURL: makeTempURL("smash_menu.log")),
+            gameId: "NALE",
+            gameTitle: "Super Smash Bros."
+        )
+        let menuResult = await worker.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: menuImg, screens: [.fullScreen], capturedAtUptime: 1.0, forceRefresh: true)
+        ) ?? []
+        let rendered = menuResult.map(\.translatedText)
+        XCTAssertTrue(rendered.contains("Sélection du mode"), "Expected 'Sélection du mode', got: \(rendered)")
+        XCTAssertTrue(rendered.contains("Mode solo"), "Expected 'Mode solo', got: \(rendered)")
+        XCTAssertTrue(rendered.contains("Mode VS"), "Expected 'Mode VS', got: \(rendered)")
+        XCTAssertTrue(rendered.contains("Options"), "Expected 'Options', got: \(rendered)")
+        XCTAssertTrue(rendered.contains("Données"), "Expected 'Données', got: \(rendered)")
+        for noise in ["Naz", "Oros", "uper", "Smash"] {
+            XCTAssertFalse(
+                rendered.contains { $0.localizedCaseInsensitiveContains(noise) },
+                "Background watermark '\(noise)' must never appear: \(rendered)"
+            )
+        }
+    }
+
+    @MainActor
+    func testActRaiserNoisyHUDRejectionPartialDialogueIsolationAndNoInvention() {
+        let full = CGRect(x: 0, y: 0, width: 1, height: 1)
+
+        // 1. Corrupted top-right HUD fraction "1e0/0c0 as" / "1e0/0c0" MUST be suppressed while FILLMORE stays intact.
+        let hudBox = CGRect(x: 0.65, y: 0.06, width: 0.30, height: 0.05)
+        XCTAssertTrue(RBTranslationTextGrouper.isGameplayHUD("1e0/0c0 as", overlayBox: hudBox, lineCount: 1))
+        XCTAssertTrue(RBTranslationTextGrouper.isGameplayHUD("1e0/0c0", overlayBox: hudBox, lineCount: 1))
+        XCTAssertTrue(RBTranslationTextGrouper.isLikelyOCRGibberish("1e0/0c0 as"))
+        XCTAssertTrue(RBTranslationVisionEngine.hasLowercaseDigitCorruption("1e0/0c0"))
+        XCTAssertTrue(RBTranslationVisionEngine.isUnknownAllCapsProperNounOnMain("FILLMORE", languageCode: "en"))
+
+        // 2. Multi-segment ActRaiser dialogue box: Sentence 1 clean + Sentence 2 corrupted ("goosencefitten").
+        //    Must isolate ONLY Sentence 1 at its exact box (y=0.66..0.75), NEVER inventing a Y-button ending
+        //    and NEVER covering Sentence 2 (y=0.77..0.86)!
+        let twoSentenceLines: [RBRecognizedLine] = [
+            RBRecognizedLine(text: "Press B Button", confidence: 0.90, screenNormalizedBox: CGRect(x: 0.16, y: 0.66, width: 0.42, height: 0.036), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "to enter any letter", confidence: 0.89, screenNormalizedBox: CGRect(x: 0.16, y: 0.695, width: 0.56, height: 0.034), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "you select.", confidence: 0.89, screenNormalizedBox: CGRect(x: 0.16, y: 0.728, width: 0.30, height: 0.034), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "press goosencefitten", confidence: 0.82, screenNormalizedBox: CGRect(x: 0.16, y: 0.775, width: 0.56, height: 0.036), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "letter entry.", confidence: 0.85, screenNormalizedBox: CGRect(x: 0.16, y: 0.812, width: 0.36, height: 0.034), screenIndex: 0, screenOutputRect: full),
+        ]
+        let groupedTwo = RBTranslationTextGrouper.group(lines: twoSentenceLines)
+        XCTAssertEqual(groupedTwo.count, 1)
+        XCTAssertEqual(groupedTwo[0].segments.count, 2)
+
+        let segDiags = RBTranslationVisionEngine.evaluateSpellDiagnosticsOnMain(
+            texts: groupedTwo[0].segments.map(\.text),
+            languageCode: "en"
+        )
+        XCTAssertFalse(segDiags[0].hasSevereCorruption)
+        XCTAssertTrue(segDiags[1].hasSevereCorruption, "'goosencefitten' must trigger severe corruption without dilution")
+
+        let isolated = RBTranslationPipelineWorker.isolateCleanSegments(
+            in: groupedTwo[0],
+            segmentDiagnostics: segDiags,
+            matchingScreen: .fullScreen
+        )
+        XCTAssertNotNil(isolated)
+        XCTAssertEqual(isolated?.text, "Press B Button to enter any letter you select.")
+        XCTAssertLessThan(isolated?.screenNormalizedBox.maxY ?? 1.0, 0.77, "Isolated clean box must NOT cover the corrupted second sentence")
+
+        // 3. Indivisible single-segment corruption ("Press B Button to enter any letter press goosencefitten letter entry."):
+        //    cannot be isolated -> MUST return nil and drop the entire block so original text stays legible!
+        let fusedSingle = RBGroupedTextBlock(
+            id: "s0_b0",
+            text: "Press B Button to enter any letter press goosencefitten letter entry.",
+            averageConfidence: 0.85,
+            screenNormalizedBox: CGRect(x: 0.16, y: 0.66, width: 0.60, height: 0.20),
+            overlayNormalizedBox: CGRect(x: 0.16, y: 0.66, width: 0.60, height: 0.20),
+            screenIndex: 0,
+            screenOutputRect: full,
+            lineCount: 5
+        )
+        let fusedDiag = RBTranslationVisionEngine.evaluateSpellDiagnosticsOnMain(
+            texts: [fusedSingle.text],
+            languageCode: "en"
+        )
+        XCTAssertTrue(fusedDiag[0].hasSevereCorruption)
+        XCTAssertNil(RBTranslationPipelineWorker.isolateCleanSegments(in: fusedSingle, segmentDiagnostics: fusedDiag))
+    }
+
+    @MainActor
+    func testCounterExamplesDialogueCommonNounsUsefulNumbersProgressiveTextAndUIExclusion() async {
+        // 1. Common nouns "link" & "fox" and useful numeric values ("3/5", "500 gold") inside a real
+        //    dialogue sentence MUST translate normally even when gameTitle is "Super Smash Bros." (zero global blacklist!).
+        let dialogueImg = renderSyntheticDialogueImage(
+            lines: [
+                "Find the missing link and follow",
+                "the quick fox to floor 3/5 for 500 gold.",
+            ]
+        )
+        let mockTranslator = MockGameTranslator(prefix: "[FR] ")
+        var settings = RBTranslationSettings.defaultSettings
+        settings.enabled = true
+        settings.sourceLanguage = "en"
+        settings.targetLanguage = "fr"
+        let worker = RBTranslationPipelineWorker(
+            settings: settings,
+            translator: mockTranslator,
+            cache: RBTranslationCache(useDiskPersistence: false),
+            metrics: RBTranslationMetricsJournal(engineId: "libretro", logURL: makeTempURL("counter_examples.log")),
+            outsideRescanIntervalSeconds: 0.5,
+            maxMotionWaitSeconds: 0.6,
+            gameId: "NALE",
+            gameTitle: "Super Smash Bros."
+        )
+        let res = await worker.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: dialogueImg, screens: [.fullScreen], capturedAtUptime: 1.0, forceRefresh: true)
+        ) ?? []
+        XCTAssertEqual(res.count, 1)
+        let out = res[0].translatedText.lowercased()
+        XCTAssertTrue(out.contains("link") && out.contains("fox") && out.contains("500"), "Dialogue common nouns and useful numbers must survive, got: \(out)")
+
+        // 2. Scene change immediately replaces stale previous-menu overlay (zero ghosting).
+        let menuBImg = renderSyntheticDialogueImage(lines: ["Save your adventure now."])
+        let resSceneChange = await worker.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: menuBImg, screens: [.fullScreen], capturedAtUptime: 3.0, forceRefresh: false)
+        )
+        // If text pixel diff dropped stale bubble immediately while awaiting settle, send settled frame.
+        let resSettled = await worker.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: menuBImg, screens: [.fullScreen], capturedAtUptime: 3.3, forceRefresh: false)
+        )
+        let finalSceneText = (resSettled ?? resSceneChange)?.first?.translatedText.lowercased() ?? ""
+        XCTAssertTrue(finalSceneText.contains("adventure"), "Scene switch must display new screen cleanly, got: \(finalSceneText)")
+        XCTAssertFalse(finalSceneText.contains("fox"), "Previous scene text must be completely cleared")
+
+        // 3. `resolveIsolatedRenderView` never captures `RBTranslationOverlayView` or a container hosting it.
+        let root = UIView(frame: CGRect(x: 0, y: 0, width: 400, height: 300))
+        let overlay = RBTranslationOverlayView(frame: root.bounds)
+        root.addSubview(overlay)
+        XCTAssertNil(RBTranslationMetalCapture.resolveIsolatedRenderView(from: overlay))
+        XCTAssertNil(RBTranslationMetalCapture.resolveIsolatedRenderView(from: root, excluding: [overlay]))
+    }
+
+    @MainActor
+    func testPostValidationCacheOrderStalePoisonEvictionAndContextIsolation() async {
+        // 1. Translator returning corrupted output must NEVER be displayed OR persisted to cache.
+        final class PoisonedTranslator: RBTextTranslating, @unchecked Sendable {
+            func translateBatch(_ items: [(id: String, text: String)], sourceLanguage: String?, targetLanguage: String) async throws -> [String: String] {
+                var out: [String: String] = [:]
+                for item in items {
+                    if item.text.lowercased().contains("welcome") {
+                        out[item.id] = "Bienvenue héros"
+                    } else {
+                        out[item.id] = "Score élevé total o00000001000t"
+                    }
+                }
+                return out
+            }
+            func checkAvailability(sourceLanguage: String?, targetLanguage: String) async -> RBTranslationAvailabilityState { .installed }
+            func prepareLanguagePair(sourceLanguage: String, targetLanguage: String) async throws {}
+            func supportedLanguageCodes() async -> [String] { ["en", "fr"] }
+        }
+
+        let dbURL = makeTempURL("hygiene_cache.sqlite3")
+        let cache = RBTranslationCache(databaseURL: dbURL, useDiskPersistence: true)
+
+        // Seed valid entry + poisoned legacy entry (as if left behind by an earlier IPA).
+        await cache.store(sourceLanguage: "en", targetLanguage: "fr", sourceText: "Welcome hero!", translatedText: "Bienvenue héros !")
+        await cache.store(sourceLanguage: "en", targetLanguage: "fr", sourceText: "Open the ancient door now.", translatedText: "Ouvrez la porte o00000001000t")
+
+        // Per-game context isolation keeps "Stock" distinct across games without colliding.
+        await cache.store(sourceLanguage: "en", targetLanguage: "fr", sourceText: "Stock", translatedText: "Vies", contextScope: "super_smash_bros|ui")
+        await cache.store(sourceLanguage: "en", targetLanguage: "fr", sourceText: "Stock", translatedText: "Réserve", contextScope: "final_fantasy|ui")
+        let smashStock = await cache.lookup(sourceLanguage: "en", targetLanguage: "fr", text: "Stock", contextScope: "super_smash_bros|ui")
+        let ffStock = await cache.lookup(sourceLanguage: "en", targetLanguage: "fr", text: "Stock", contextScope: "final_fantasy|ui")
+        XCTAssertEqual(smashStock, "Vies")
+        XCTAssertEqual(ffStock, "Réserve")
+
+        // Trustworthiness gate rejects poisoned outputs and accepts clean outputs.
+        XCTAssertFalse(RBTranslationVisionEngine.isTranslationOutputTrustworthy(source: "Total High Score o00000001000t", translated: "Score élevé total o00000001000t"))
+        XCTAssertFalse(RBTranslationVisionEngine.isTranslationOutputTrustworthy(source: "1e0/0c0 as", translated: "1e0/0c0 comme"))
+        XCTAssertFalse(RBTranslationVisionEngine.isTranslationOutputTrustworthy(source: "OPTION Smash P", translated: "OPTION Smash P"))
+        XCTAssertFalse(RBTranslationVisionEngine.isTranslationOutputTrustworthy(source: "Mode Se VS uper", translated: "Mode Se VS uper"))
+        XCTAssertFalse(RBTranslationVisionEngine.isTranslationOutputTrustworthy(source: ",Oros", translated: ",Oros"))
+        XCTAssertFalse(RBTranslationVisionEngine.isTranslationOutputTrustworthy(source: "press goosencefitten letter", translated: "appuyez sur goosencefitten letter", severeSourceTokens: ["goosencefitten"]))
+        XCTAssertTrue(RBTranslationVisionEngine.isTranslationOutputTrustworthy(source: "Welcome hero!", translated: "Bienvenue héros !"))
+
+        // Pipeline rejects poisoned translator output AND evicts poisoned legacy SQLite entry
+        // while preserving the valid "Welcome hero!" cache entry untouched!
+        var settings = RBTranslationSettings.defaultSettings
+        settings.enabled = true
+        settings.sourceLanguage = "en"
+        settings.targetLanguage = "fr"
+        let worker = RBTranslationPipelineWorker(
+            settings: settings,
+            translator: PoisonedTranslator(),
+            cache: cache,
+            metrics: RBTranslationMetricsJournal(engineId: "libretro", logURL: makeTempURL("poison_order.log"))
+        )
+        let doorImg = renderSyntheticDialogueImage(lines: ["Open the ancient door now."])
+        let doorRes = await worker.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: doorImg, screens: [.fullScreen], capturedAtUptime: 1.0, forceRefresh: true)
+        )
+        XCTAssertTrue(doorRes?.isEmpty ?? true, "Poisoned output must NOT be displayed, got: \(doorRes?.map(\.translatedText) ?? [])")
+        let afterEvict = await cache.lookup(sourceLanguage: "en", targetLanguage: "fr", text: "Open the ancient door now.")
+        XCTAssertNil(afterEvict, "Poisoned legacy cache entry must be evicted and never re-stored")
+        let validStillIntact = await cache.lookup(sourceLanguage: "en", targetLanguage: "fr", text: "Welcome hero!")
+        XCTAssertEqual(validStillIntact, "Bienvenue héros !", "Valid user cache entries must NEVER be purged")
     }
 }

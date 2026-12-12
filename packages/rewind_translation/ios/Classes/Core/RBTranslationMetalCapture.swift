@@ -586,6 +586,54 @@ public final class RBTranslationMetalCapture: @unchecked Sendable {
         return status == kCVReturnSuccess ? pixelBuffer : nil
     }
 
+    /// Resolves the deepest isolated game render view strictly BELOW RewindTranslation overlays and
+    /// quick buttons so fallback `drawHierarchy` capture can NEVER re-read translated bubbles or UI chrome.
+    @MainActor
+    public static func resolveIsolatedRenderView(
+        from candidate: UIView,
+        excluding excludedViews: [UIView] = []
+    ) -> UIView? {
+        func isOrInsideExcluded(_ view: UIView) -> Bool {
+            if view is RBTranslationOverlayView || view is RBTranslationQuickTriggerButton {
+                return true
+            }
+            return excludedViews.contains { excluded in
+                view === excluded || view.isDescendant(of: excluded)
+            }
+        }
+
+        func containsAnyExcluded(_ view: UIView) -> Bool {
+            if isOrInsideExcluded(view) { return true }
+            if excludedViews.contains(where: { $0.isDescendant(of: view) }) {
+                return true
+            }
+            for sub in view.subviews {
+                if containsAnyExcluded(sub) { return true }
+            }
+            return false
+        }
+
+        guard !isOrInsideExcluded(candidate) else { return nil }
+        if candidate.layer is CAMetalLayer, !containsAnyExcluded(candidate) {
+            return candidate
+        }
+        // Prefer an isolated Metal child view when a bridge passed a parent container view.
+        var queue: [(UIView, Int)] = candidate.subviews.map { ($0, 1) }
+        while !queue.isEmpty {
+            let (view, depth) = queue.removeFirst()
+            if isOrInsideExcluded(view) { continue }
+            if view.layer is CAMetalLayer, !containsAnyExcluded(view) {
+                return view
+            }
+            if depth < 3 {
+                queue.append(contentsOf: view.subviews.map { ($0, depth + 1) })
+            }
+        }
+        // Refuse to snapshot a container that actively holds our translation overlay or buttons.
+        guard !containsAnyExcluded(candidate) else { return nil }
+        return candidate
+    }
+
     /// Captures an isolated game render view (strictly BELOW the translation overlay and touch controls)
     /// into a capped-resolution `CGImage` without forcing a synchronous CoreAnimation commit.
     @MainActor
@@ -593,19 +641,23 @@ public final class RBTranslationMetalCapture: @unchecked Sendable {
         _ renderView: UIView,
         screens: [RBTranslationScreenRegion],
         maxDimension: Int = 1024,
-        forceRefresh: Bool = false
+        forceRefresh: Bool = false,
+        excluding excludedViews: [UIView] = []
     ) -> RBTranslationCapturedFrame? {
-        let bounds = renderView.bounds
+        guard let targetView = resolveIsolatedRenderView(from: renderView, excluding: excludedViews) else {
+            return nil
+        }
+        let bounds = targetView.bounds
         guard bounds.width >= 16, bounds.height >= 16,
-              renderView.window != nil,
-              !renderView.isHidden,
-              renderView.alpha > 0.01
+              targetView.window != nil,
+              !targetView.isHidden,
+              targetView.alpha > 0.01
         else {
             return nil
         }
 
         let longestPoints = max(bounds.width, bounds.height)
-        let nativeScale = max(1.0, renderView.contentScaleFactor)
+        let nativeScale = max(1.0, targetView.contentScaleFactor)
         let targetScale = min(nativeScale, max(1.0, CGFloat(maxDimension) / longestPoints))
         let format = UIGraphicsImageRendererFormat()
         format.scale = max(0.5, targetScale)
@@ -614,7 +666,7 @@ public final class RBTranslationMetalCapture: @unchecked Sendable {
 
         let renderer = UIGraphicsImageRenderer(size: bounds.size, format: format)
         let image = renderer.image { _ in
-            renderView.drawHierarchy(in: bounds, afterScreenUpdates: false)
+            targetView.drawHierarchy(in: bounds, afterScreenUpdates: false)
         }
         guard let cgImage = image.cgImage else { return nil }
         return RBTranslationCapturedFrame(

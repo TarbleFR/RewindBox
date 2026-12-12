@@ -34,6 +34,9 @@ public actor RBTranslationPipelineWorker {
     private let translator: any RBTextTranslating
     private let cache: RBTranslationCache
     private let metrics: RBTranslationMetricsJournal
+    private let gameId: String?
+    private let gameTitle: String?
+    private let gameScopeKey: String
     private let outsideRescanIntervalSeconds: TimeInterval
     private let maxMotionWaitSeconds: TimeInterval
 
@@ -74,13 +77,18 @@ public actor RBTranslationPipelineWorker {
         cache: RBTranslationCache = .shared,
         metrics: RBTranslationMetricsJournal,
         outsideRescanIntervalSeconds: TimeInterval = 0.75,
-        maxMotionWaitSeconds: TimeInterval = 1.15
+        maxMotionWaitSeconds: TimeInterval = 1.15,
+        gameId: String? = nil,
+        gameTitle: String? = nil
     ) {
         self.currentSettings = settings
         self.visionEngine = visionEngine
         self.translator = translator
         self.cache = cache
         self.metrics = metrics
+        self.gameId = gameId
+        self.gameTitle = gameTitle
+        self.gameScopeKey = RBTranslationGlossary.gameScopeKey(gameId: gameId, gameTitle: gameTitle)
         self.outsideRescanIntervalSeconds = max(0.0, outsideRescanIntervalSeconds)
         self.maxMotionWaitSeconds = max(0.0, maxMotionWaitSeconds)
     }
@@ -684,20 +692,30 @@ public actor RBTranslationPipelineWorker {
         let targetIsRTL = RBTranslationLocale.isRightToLeft(language: targetLang)
 
         // 3b. Orthographic quality check (Apple UITextChecker on MainActor, < 0.1 ms) + bounded localized
-        //     second-pass OCR strictly on the worst uncertain region (never rescanning the full screen!).
+        //     second-pass OCR strictly on the worst uncertain region (or corrupted sub-segment of a dialogue
+        //     box) — never rescanning the full screen and never inventing missing text!
         var blockQualities: [Double] = []
+        var blockSevereTokens: [[String]] = []
         if !grouped.isEmpty {
-            let spellScores = await MainActor.run {
-                RBTranslationVisionEngine.evaluateSpellQualityOnMain(
-                    texts: grouped.map(\.text),
+            let blockTexts = grouped.map(\.text)
+            var spellDiags = await MainActor.run {
+                RBTranslationVisionEngine.evaluateSpellDiagnosticsOnMain(
+                    texts: blockTexts,
                     languageCode: resolvedSource
                 )
             }
-            blockQualities = zip(grouped, spellScores).map { block, spell in
-                min(max(block.qualityScore * 0.65 + spell * 0.35, 0.0), 1.0)
+            func combinedBlockQuality(_ block: RBGroupedTextBlock, _ diag: RBTranslationVisionEngine.SpellDiagnostics) -> Double {
+                var q = min(max(block.qualityScore * 0.65 + diag.score * 0.35, 0.0), 1.0)
+                if diag.hasSevereCorruption {
+                    q = min(q, 0.42)
+                }
+                return q
             }
+            blockQualities = zip(grouped, spellDiags).map(combinedBlockQuality)
+            blockSevereTokens = spellDiags.map(\.severeMisspelledTokens)
 
-            // Perform at most 1 bounded localized enhanced retry on the most uncertain block per static scene.
+            // Perform at most 1 bounded localized enhanced retry on the most uncertain block (or its
+            // specific corrupted sub-segment when a dialogue box has one clean + one corrupted sentence).
             if !capturedWhileStillMoving,
                staticRetryCountForCurrentScene < 2,
                let worstIdx = blockQualities.indices.min(by: { blockQualities[$0] < blockQualities[$1] }),
@@ -706,7 +724,22 @@ public actor RBTranslationPipelineWorker {
                 let uncertainBlock = grouped[worstIdx]
                 if let matchingScreen = frame.screens.first(where: { $0.screenIndex == uncertainBlock.screenIndex }) ?? frame.screens.first {
                     staticRetryCountForCurrentScene += 1
-                    let expandedROI = uncertainBlock.screenNormalizedBox
+                    var targetScreenROI = uncertainBlock.screenNormalizedBox
+                    if uncertainBlock.segments.count >= 2 {
+                        let segTexts = uncertainBlock.segments.map(\.text)
+                        let segDiags = await MainActor.run {
+                            RBTranslationVisionEngine.evaluateSpellDiagnosticsOnMain(
+                                texts: segTexts,
+                                languageCode: resolvedSource
+                            )
+                        }
+                        if let badSegIdx = segDiags.firstIndex(where: { $0.hasSevereCorruption || $0.score < 0.60 }),
+                           let segBox = uncertainBlock.segments[badSegIdx].screenNormalizedBox
+                        {
+                            targetScreenROI = segBox
+                        }
+                    }
+                    let expandedROI = targetScreenROI
                         .insetBy(dx: -0.04, dy: -0.03)
                         .intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
                     let refinedOCR = visionEngine.recognizeEnhancedROI(
@@ -724,17 +757,64 @@ public actor RBTranslationPipelineWorker {
                     if !refinedOCR.lines.isEmpty {
                         let (refinedBlocks, _) = RBTranslationTextGrouper.groupDetailed(lines: refinedOCR.lines)
                         if !refinedBlocks.isEmpty {
-                            let refinedSpell = await MainActor.run {
-                                RBTranslationVisionEngine.evaluateSpellQualityOnMain(
+                            let refinedDiags = await MainActor.run {
+                                RBTranslationVisionEngine.evaluateSpellDiagnosticsOnMain(
                                     texts: refinedBlocks.map(\.text),
                                     languageCode: resolvedSource
                                 )
                             }
-                            let refinedQualities = zip(refinedBlocks, refinedSpell).map { blk, sp in
-                                min(max(blk.qualityScore * 0.65 + sp * 0.35, 0.0), 1.0)
-                            }
+                            let refinedQualities = zip(refinedBlocks, refinedDiags).map(combinedBlockQuality)
                             let avgRefinedQuality = refinedQualities.reduce(0.0, +) / Double(refinedQualities.count)
-                            if avgRefinedQuality > blockQualities[worstIdx] + 0.04 {
+                            let targetedSingleSegment = (targetScreenROI != uncertainBlock.screenNormalizedBox)
+                            if targetedSingleSegment {
+                                // Only substitute if the refined sub-segment came back cleanly without severe corruption.
+                                if let cleanSub = refinedBlocks.first,
+                                   refinedBlocks.count == 1,
+                                   !refinedDiags[0].hasSevereCorruption,
+                                   refinedQualities[0] >= 0.65
+                                {
+                                    let patchedSegments = uncertainBlock.segments.map { seg -> RBStructuredTextSegment in
+                                        if seg.screenNormalizedBox == targetScreenROI {
+                                            return RBStructuredTextSegment(
+                                                leadingMarker: seg.leadingMarker,
+                                                text: cleanSub.text,
+                                                trailingSeparator: seg.trailingSeparator,
+                                                screenNormalizedBox: seg.screenNormalizedBox
+                                            )
+                                        }
+                                        return seg
+                                    }
+                                    let rebuiltText = patchedSegments.map { $0.leadingMarker + $0.text + $0.trailingSeparator }.joined()
+                                    let rebuiltBlock = RBGroupedTextBlock(
+                                        id: uncertainBlock.id,
+                                        text: rebuiltText,
+                                        averageConfidence: max(uncertainBlock.averageConfidence, cleanSub.averageConfidence),
+                                        screenNormalizedBox: uncertainBlock.screenNormalizedBox,
+                                        overlayNormalizedBox: uncertainBlock.overlayNormalizedBox,
+                                        screenIndex: uncertainBlock.screenIndex,
+                                        screenOutputRect: uncertainBlock.screenOutputRect,
+                                        lineCount: uncertainBlock.lineCount,
+                                        sourceNormalizedBox: uncertainBlock.sourceNormalizedBox,
+                                        segments: patchedSegments,
+                                        textAlignment: uncertainBlock.textAlignment,
+                                        qualityScore: RBTranslationVisionEngine.structuralOCRQualityScore(
+                                            text: rebuiltText,
+                                            confidence: max(uncertainBlock.averageConfidence, cleanSub.averageConfidence)
+                                        ),
+                                        menuGroupID: uncertainBlock.menuGroupID
+                                    )
+                                    let rebuiltDiag = await MainActor.run {
+                                        RBTranslationVisionEngine.evaluateSpellDiagnosticsOnMain(
+                                            texts: [rebuiltText],
+                                            languageCode: resolvedSource
+                                        ).first ?? .clean
+                                    }
+                                    grouped[worstIdx] = rebuiltBlock
+                                    spellDiags[worstIdx] = rebuiltDiag
+                                    blockQualities[worstIdx] = combinedBlockQuality(rebuiltBlock, rebuiltDiag)
+                                    blockSevereTokens[worstIdx] = rebuiltDiag.severeMisspelledTokens
+                                }
+                            } else if avgRefinedQuality > blockQualities[worstIdx] + 0.04 {
                                 // Preserve menu group membership when replacing a single uncertain sibling option.
                                 let preservedMenuGroup = uncertainBlock.menuGroupID
                                 let patchedRefined: [RBGroupedTextBlock]
@@ -761,33 +841,75 @@ public actor RBTranslationPipelineWorker {
                                     patchedRefined = refinedBlocks
                                 }
                                 grouped.remove(at: worstIdx)
+                                spellDiags.remove(at: worstIdx)
                                 blockQualities.remove(at: worstIdx)
+                                blockSevereTokens.remove(at: worstIdx)
                                 grouped.insert(contentsOf: patchedRefined, at: worstIdx)
+                                spellDiags.insert(contentsOf: refinedDiags, at: worstIdx)
                                 blockQualities.insert(contentsOf: refinedQualities, at: worstIdx)
+                                blockSevereTokens.insert(contentsOf: refinedDiags.map(\.severeMisspelledTokens), at: worstIdx)
                             }
                         }
                     }
                 }
             }
 
-            // Publication quality gate: suppress manifestly corrupted OCR blocks (e.g. gibberish like
-            // "Hein ost le scrensch", "Héritier nEt. afrength.", "Je suis doad uno") so corrupted
-            // text is never flashed over the game or stored in SQLite cache.
+            // Publication quality gate with partial-segment isolation:
+            // - If a multi-segment dialogue block has a clean sentence AND a persistently corrupted sentence
+            //   (e.g. "Press B Button to enter any letter you select." + "Press goosencefitten letter entry."),
+            //   isolate and translate ONLY the clean sentence at its own exact box, leaving the corrupted
+            //   part visible in original without ever inventing missing text.
+            // - If the corruption cannot be isolated (single segment or all segments bad), suppress the
+            //   entire block before display AND before caching.
             var cleanBlocks: [RBGroupedTextBlock] = []
             var cleanQualities: [Double] = []
+            var cleanSevereTokens: [[String]] = []
             cleanBlocks.reserveCapacity(grouped.count)
             cleanQualities.reserveCapacity(grouped.count)
+            cleanSevereTokens.reserveCapacity(grouped.count)
             for (idx, block) in grouped.enumerated() {
                 let q = blockQualities[idx]
-                if q < 0.48 {
+                let diag = spellDiags[idx]
+                if q < 0.48 || diag.hasSevereCorruption {
+                    if block.segments.count >= 2 {
+                        let segTexts = block.segments.map(\.text)
+                        let segDiags = await MainActor.run {
+                            RBTranslationVisionEngine.evaluateSpellDiagnosticsOnMain(
+                                texts: segTexts,
+                                languageCode: resolvedSource
+                            )
+                        }
+                        let matchingScreen = frame.screens.first(where: { $0.screenIndex == block.screenIndex }) ?? frame.screens.first
+                        if let isolated = Self.isolateCleanSegments(
+                            in: block,
+                            segmentDiagnostics: segDiags,
+                            matchingScreen: matchingScreen
+                        ) {
+                            let isoDiag = await MainActor.run {
+                                RBTranslationVisionEngine.evaluateSpellDiagnosticsOnMain(
+                                    texts: [isolated.text],
+                                    languageCode: resolvedSource
+                                ).first ?? .clean
+                            }
+                            let isoQ = combinedBlockQuality(isolated, isoDiag)
+                            if isoQ >= 0.48 && !isoDiag.hasSevereCorruption {
+                                cleanBlocks.append(isolated)
+                                cleanQualities.append(isoQ)
+                                cleanSevereTokens.append(isoDiag.severeMisspelledTokens)
+                                continue
+                            }
+                        }
+                    }
                     groupDiag.rejectedLowQuality += 1
                     continue
                 }
                 cleanBlocks.append(block)
                 cleanQualities.append(q)
+                cleanSevereTokens.append(diag.severeMisspelledTokens)
             }
             grouped = cleanBlocks
             blockQualities = cleanQualities
+            blockSevereTokens = cleanSevereTokens
         }
 
         metrics.recordRegionDiagnostics(
@@ -888,14 +1010,17 @@ public actor RBTranslationPipelineWorker {
         }
 
         let cacheSourceKey = resolvedSource ?? "auto"
+        let allScreenSiblingTexts = grouped.map(\.text) + stillLockedEntries.map(\.block.sourceText)
 
-        // 4. Two-level cache lookup + proper-noun preservation + cross-page scrolling continuity.
-        //    - Standalone unknown ALL-CAPS proper-name banners ("FILLMORE", "HYRULE", "MIDGAR") are
-        //      preserved verbatim so neural MT never splits them ("Remplir plus").
-        //    - Standalone `<Honorific> <ALL-CAPS NAME>` segments ("Sir COO", "Lord ACE") translate
-        //      only the honorific ("Monsieur") and re-attach the player name verbatim ("Monsieur COO").
+        // 4. Contextual glossary + proper-noun preservation + scoped two-level cache lookup with read-time hygiene.
+        //    - Standalone unknown ALL-CAPS proper-name banners ("FILLMORE", "HYRULE", "MIDGAR", "MARIO",
+        //      "SAMUS", "YOSHI", "KIRBY", "PIKACHU") — including inside menus — are preserved verbatim.
+        //    - Contextual roster names ("Link", "Fox" on character select) stay untouched while "link"/"fox"
+        //      in ordinary dialogue sentences translate normally.
+        //    - Standalone `<Honorific> <ALL-CAPS NAME>` ("Sir COO") translates only the honorific.
+        //    - Legacy poisoned cache entries are surgically evicted via `cache.remove` without purging user data.
         let properNounProbes: [String?] = grouped.map { block in
-            (block.menuGroupID == nil && block.segments.count == 1) ? block.text : nil
+            (block.segments.count == 1) ? block.text : nil
         }
         let unknownProperNounFlags: [Bool] = await MainActor.run {
             properNounProbes.map { probe in
@@ -907,15 +1032,43 @@ public actor RBTranslationPipelineWorker {
             }
         }
 
+        struct PendingTranslationItem {
+            let id: String
+            let sourceText: String
+            let queryText: String
+            let quality: Double
+            let contextScope: String
+            let severeTokens: [String]
+        }
+
         var cachedTexts: [String: String] = [:]
-        var uncachedItems: [(id: String, text: String, quality: Double)] = []
+        var uncachedItems: [PendingTranslationItem] = []
         var honorificSuffixes: [String: String] = [:]
         var hits = 0
         var misses = 0
 
         for (blockIdx, block) in grouped.enumerated() {
             let blockQuality = blockQualities[blockIdx]
+            let severeTokens = blockSevereTokens[blockIdx]
             let isUnknownProperBanner = unknownProperNounFlags[blockIdx]
+            let wordCount = block.text.split(whereSeparator: \.isWhitespace).count
+            let isShortStandaloneUI = (block.segments.count == 1 && wordCount <= 4 && !block.text.contains(where: { ".!?。！？".contains($0) }))
+            let glossaryContext = RBTranslationGlossary.Context(
+                gameId: gameId,
+                gameTitle: gameTitle,
+                isMenuOrShortLabel: isShortStandaloneUI,
+                screenSiblingTexts: allScreenSiblingTexts
+            )
+
+            if isShortStandaloneUI && RBTranslationGlossary.isStandaloneProtectedName(block.text, context: glossaryContext) {
+                for (segIdx, segment) in block.segments.enumerated() {
+                    let segText = segment.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !segText.isEmpty else { continue }
+                    cachedTexts["g\(blockIdx)#\(segIdx)"] = segText
+                }
+                continue
+            }
+
             for (segIdx, segment) in block.segments.enumerated() {
                 let segText = segment.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !segText.isEmpty else { continue }
@@ -923,6 +1076,19 @@ public actor RBTranslationPipelineWorker {
 
                 if isUnknownProperBanner {
                     cachedTexts[segID] = segText
+                    continue
+                }
+
+                if isShortStandaloneUI,
+                   let glossaryHit = RBTranslationGlossary.lookupContextualUI(
+                       text: segText,
+                       sourceLanguage: resolvedSource,
+                       targetLanguage: targetLang,
+                       context: glossaryContext
+                   )
+                {
+                    cachedTexts[segID] = glossaryHit
+                    hits += 1
                     continue
                 }
 
@@ -934,59 +1100,112 @@ public actor RBTranslationPipelineWorker {
                     queryText = RBTranslationTextGrouper.normalizeForTranslation(segText)
                 }
 
+                let segWords = segText.split(whereSeparator: \.isWhitespace).count
+                // Isolate short/ambiguous UI labels by (gameScope, ui) so terms like "Stock" or "Link"
+                // never collide across games or between menus and dialogues.
+                let contextScope = (segWords <= 3 || block.menuGroupID != nil)
+                    ? "\(gameScopeKey)|ui"
+                    : ""
+
                 if let hit = await cache.lookup(
                     sourceLanguage: cacheSourceKey,
                     targetLanguage: targetLang,
-                    text: queryText
+                    text: queryText,
+                    contextScope: contextScope
                 ) {
-                    cachedTexts[segID] = hit
-                    hits += 1
-                } else if let carried = lookupConfirmedRecentSentence(
+                    if RBTranslationVisionEngine.isTranslationOutputTrustworthy(
+                        source: segText,
+                        translated: hit,
+                        severeSourceTokens: severeTokens
+                    ) {
+                        cachedTexts[segID] = hit
+                        hits += 1
+                        continue
+                    } else {
+                        // Surgically evict stale/poisoned cached entry without touching valid user data.
+                        await cache.remove(
+                            sourceLanguage: cacheSourceKey,
+                            targetLanguage: targetLang,
+                            text: queryText,
+                            contextScope: contextScope
+                        )
+                    }
+                }
+
+                if let carried = lookupConfirmedRecentSentence(
                     queryText: queryText,
                     candidateQuality: blockQuality
+                ), RBTranslationVisionEngine.isTranslationOutputTrustworthy(
+                    source: segText,
+                    translated: carried,
+                    severeSourceTokens: severeTokens
                 ) {
                     // Reuse confirmed translation when a scrolled RPG dialogue line carries over
                     // from the previous page with minor 1-char OCR noise (eliminates drift/typos).
                     cachedTexts[segID] = carried
                     hits += 1
                 } else {
-                    uncachedItems.append((id: segID, text: queryText, quality: blockQuality))
+                    uncachedItems.append(
+                        PendingTranslationItem(
+                            id: segID,
+                            sourceText: segText,
+                            queryText: queryText,
+                            quality: blockQuality,
+                            contextScope: contextScope,
+                            severeTokens: severeTokens
+                        )
+                    )
                     misses += 1
                 }
             }
         }
 
         // 5. Batched Apple Translation for cache misses only (strictly .installed pairs — never pops up
-        //    system download prompts in mid-game). Only store clean readings (`quality >= 0.72`) in cache.
+        //    system download prompts in mid-game). Strictly validate translated output BEFORE calling
+        //    `cache.store` and `rememberConfirmedSentence` so corrupted outputs are NEVER cached or shown!
         var freshlyTranslated: [String: String] = [:]
         var translationElapsedMs: Double?
         var notice: RBTranslationPipelineNotice = .none
 
         if !uncachedItems.isEmpty {
             let trStart = CFAbsoluteTimeGetCurrent()
-            let requestPayload = uncachedItems.map { (id: $0.id, text: $0.text) }
+            let requestPayload = uncachedItems.map { (id: $0.id, text: $0.queryText) }
             do {
-                freshlyTranslated = try await translator.translateBatch(
+                let rawTranslated = try await translator.translateBatch(
                     requestPayload,
                     sourceLanguage: resolvedSource,
                     targetLanguage: targetLang
                 )
                 translationElapsedMs = (CFAbsoluteTimeGetCurrent() - trStart) * 1000.0
                 for item in uncachedItems {
-                    if let translated = freshlyTranslated[item.id] {
-                        if item.quality >= 0.72 {
-                            await cache.store(
-                                sourceLanguage: cacheSourceKey,
-                                targetLanguage: targetLang,
-                                sourceText: item.text,
-                                translatedText: translated
-                            )
-                            rememberConfirmedSentence(
-                                sourceText: item.text,
-                                translatedText: translated,
-                                quality: item.quality
-                            )
-                        }
+                    guard let translated = rawTranslated[item.id] else { continue }
+                    let cleaned = translated
+                        .replacingOccurrences(of: "\r\n", with: " ")
+                        .replacingOccurrences(of: "\n", with: " ")
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    // Final post-translation trustworthiness gate BEFORE display AND BEFORE cache.store!
+                    guard RBTranslationVisionEngine.isTranslationOutputTrustworthy(
+                        source: item.sourceText,
+                        translated: cleaned,
+                        severeSourceTokens: item.severeTokens
+                    ) else {
+                        groupDiag.rejectedLowQuality += 1
+                        continue
+                    }
+                    freshlyTranslated[item.id] = cleaned
+                    if item.quality >= 0.74 {
+                        await cache.store(
+                            sourceLanguage: cacheSourceKey,
+                            targetLanguage: targetLang,
+                            sourceText: item.queryText,
+                            translatedText: cleaned,
+                            contextScope: item.contextScope
+                        )
+                        rememberConfirmedSentence(
+                            sourceText: item.queryText,
+                            translatedText: cleaned,
+                            quality: item.quality
+                        )
                     }
                 }
             } catch let RBTranslationEngineError.modelNotInstalled(missingSrc, missingDst) {
@@ -1070,14 +1289,18 @@ public actor RBTranslationPipelineWorker {
         translatedBlocks.reserveCapacity(stillLockedEntries.count + assembledList.count)
 
         for item in assembledList {
-            // Skip standalone unchanged proper nouns / acronyms (e.g. "FILLMORE", "Tanzra"),
-            // while keeping cognate sibling items inside a translated menu list ("Débutant" / "Normal" / "Expert")
-            // — including when a sibling option stayed locked while the cursor moved onto this option.
+            // Skip standalone unchanged proper nouns / acronyms (e.g. "FILLMORE", "Tanzra", "DK", "Samus"),
+            // while keeping cognate sibling items strictly inside a translated VERTICAL menu list
+            // ("Débutant" / "Normal" / "Expert") — NEVER forcing redundant dark boxes onto unchanged
+            // horizontal cells (`_hmenu_`) like character portrait headers!
             if item.effectivelyUntranslated {
-                let inActiveTranslatedMenu = item.block.menuGroupID.map { translatedMenuGroups.contains($0) } ?? false
-                let alignsWithLockedMenuSibling = stillLockedEntries.contains { locked in
+                let inActiveVerticalTranslatedMenu = item.block.menuGroupID.map {
+                    $0.contains("_vmenu_") && translatedMenuGroups.contains($0)
+                } ?? false
+                let alignsWithLockedVerticalMenuSibling = stillLockedEntries.contains { locked in
                     guard locked.block.screenIndex == item.block.screenIndex,
-                          locked.block.menuGroupID != nil
+                          let lockedGroup = locked.block.menuGroupID,
+                          lockedGroup.contains("_vmenu_")
                     else { return false }
                     let lb = locked.block.overlayNormalizedBox
                     let cb = item.block.overlayNormalizedBox
@@ -1085,7 +1308,7 @@ public actor RBTranslationPipelineWorker {
                     let nearbyY = abs(lb.midY - cb.midY) <= 0.24
                     return alignedX && nearbyY
                 }
-                if !inActiveTranslatedMenu && !alignsWithLockedMenuSibling {
+                if !inActiveVerticalTranslatedMenu && !alignsWithLockedVerticalMenuSibling {
                     continue
                 }
             }
@@ -1161,6 +1384,82 @@ public actor RBTranslationPipelineWorker {
             notice = .alreadyInTargetLanguage
         }
         return (stabilized, notice)
+    }
+
+    /// Isolates strictly clean segments of a multi-segment dialogue block when one sentence is cleanly
+    /// readable and another sentence remains OCR-corrupted after Pass 2 (e.g. ActRaiser `"Press B Button
+    /// to enter any letter you select."` + corrupted `"Press goosencefitten letter entry."`).
+    /// Never invents missing text; returns `nil` if no clean segment can be geometrically isolated.
+    public static func isolateCleanSegments(
+        in block: RBGroupedTextBlock,
+        segmentDiagnostics: [RBTranslationVisionEngine.SpellDiagnostics],
+        matchingScreen: RBTranslationScreenRegion? = nil
+    ) -> RBGroupedTextBlock? {
+        guard block.segments.count >= 2, block.segments.count == segmentDiagnostics.count else {
+            return nil
+        }
+        var kept: [RBStructuredTextSegment] = []
+        var unionScreenBox = CGRect.null
+        for (seg, diag) in zip(block.segments, segmentDiagnostics) {
+            let trimmed = seg.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, !diag.hasSevereCorruption, diag.score >= 0.65 else {
+                continue
+            }
+            let structScore = RBTranslationVisionEngine.structuralOCRQualityScore(
+                text: trimmed,
+                confidence: block.averageConfidence
+            )
+            guard structScore >= 0.58 else { continue }
+            guard let segBox = seg.screenNormalizedBox else {
+                // Without exact per-segment bounds, we cannot avoid covering the corrupted portion.
+                return nil
+            }
+            kept.append(
+                RBStructuredTextSegment(
+                    leadingMarker: seg.leadingMarker,
+                    text: trimmed,
+                    trailingSeparator: "",
+                    screenNormalizedBox: segBox
+                )
+            )
+            unionScreenBox = unionScreenBox.isNull ? segBox : unionScreenBox.union(segBox)
+        }
+        guard !kept.isEmpty, kept.count < block.segments.count, !unionScreenBox.isNull else {
+            return nil
+        }
+        // Re-join kept segments with `\n` only between kept items (no trailing newline).
+        let finalSegments = kept.enumerated().map { idx, seg in
+            RBStructuredTextSegment(
+                leadingMarker: seg.leadingMarker,
+                text: seg.text,
+                trailingSeparator: (idx < kept.count - 1) ? "\n" : "",
+                screenNormalizedBox: seg.screenNormalizedBox
+            )
+        }
+        let combinedText = finalSegments.map { $0.leadingMarker + $0.text + $0.trailingSeparator }.joined()
+        let outRect = matchingScreen?.outputRect ?? block.screenOutputRect
+        let srcRect = matchingScreen?.sourceRect ?? CGRect(x: 0, y: 0, width: 1, height: 1)
+        let overlayBox = RBTranslationTextGrouper.mapScreenBoxToOverlay(screenBox: unionScreenBox, screenOutputRect: outRect)
+        let sourceBox = RBTranslationTextGrouper.mapScreenBoxToOverlay(screenBox: unionScreenBox, screenOutputRect: srcRect)
+        let quality = RBTranslationVisionEngine.structuralOCRQualityScore(
+            text: combinedText,
+            confidence: block.averageConfidence
+        )
+        return RBGroupedTextBlock(
+            id: block.id,
+            text: combinedText,
+            averageConfidence: block.averageConfidence,
+            screenNormalizedBox: unionScreenBox,
+            overlayNormalizedBox: overlayBox,
+            screenIndex: block.screenIndex,
+            screenOutputRect: outRect,
+            lineCount: max(1, kept.count),
+            sourceNormalizedBox: sourceBox,
+            segments: finalSegments,
+            textAlignment: block.textAlignment,
+            qualityScore: quality,
+            menuGroupID: block.menuGroupID
+        )
     }
 
     private func finalizeVacatedRetryTracking(
@@ -1384,7 +1683,9 @@ public final class RBTranslationSwiftSession: NSObject, @unchecked Sendable {
             settings: initialSettings,
             translator: translator,
             cache: .shared,
-            metrics: metricsJournal
+            metrics: metricsJournal,
+            gameId: resolvedGameId,
+            gameTitle: gameTitle
         )
         super.init()
 
@@ -1968,11 +2269,13 @@ public final class RBTranslationSwiftSession: NSObject, @unchecked Sendable {
         ensureRenderViewReadableIfNeeded()
         guard let renderView = renderViewProvider?() else { return }
         let screens = screenDescriptorsProvider?() ?? [.fullScreen]
+        let excludedUIViews: [UIView] = [overlayView, quickButton].compactMap { $0 }
         guard let frame = RBTranslationMetalCapture.captureIsolatedRenderView(
             renderView,
             screens: screens,
             maxDimension: 1024,
-            forceRefresh: forceRefresh
+            forceRefresh: forceRefresh,
+            excluding: excludedUIViews
         ) else {
             return
         }

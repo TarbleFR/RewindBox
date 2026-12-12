@@ -208,15 +208,20 @@ public struct RBStructuredTextSegment: Sendable, Equatable {
     public let leadingMarker: String
     public let text: String
     public let trailingSeparator: String
+    /// Optional screen-local normalized box covering strictly this segment's lines (enables partial
+    /// isolation when one sentence in a dialogue box is clean and another remains OCR-corrupted).
+    public let screenNormalizedBox: CGRect?
 
     public init(
         leadingMarker: String = "",
         text: String,
-        trailingSeparator: String = ""
+        trailingSeparator: String = "",
+        screenNormalizedBox: CGRect? = nil
     ) {
         self.leadingMarker = leadingMarker
         self.text = text
         self.trailingSeparator = trailingSeparator
+        self.screenNormalizedBox = screenNormalizedBox
     }
 }
 
@@ -231,6 +236,9 @@ public struct RBRecognizedLine: Sendable, Equatable {
     public let screenOutputRect: CGRect
     /// Source rect of the screen inside the captured pixel buffer / image (top-left origin, 0..1).
     public let screenSourceRect: CGRect
+    /// Local visual foreground contrast prominence in `[0, 1]` measured on the clean game frame
+    /// (`1.0` when constructed synthetically). Helps separate bright foreground UI from dim background logos.
+    public let foregroundProminence: Float
 
     public init(
         text: String,
@@ -238,7 +246,8 @@ public struct RBRecognizedLine: Sendable, Equatable {
         screenNormalizedBox: CGRect,
         screenIndex: Int,
         screenOutputRect: CGRect,
-        screenSourceRect: CGRect = CGRect(x: 0, y: 0, width: 1, height: 1)
+        screenSourceRect: CGRect = CGRect(x: 0, y: 0, width: 1, height: 1),
+        foregroundProminence: Float = 1.0
     ) {
         self.text = text
         self.confidence = confidence
@@ -246,6 +255,7 @@ public struct RBRecognizedLine: Sendable, Equatable {
         self.screenIndex = screenIndex
         self.screenOutputRect = screenOutputRect
         self.screenSourceRect = screenSourceRect
+        self.foregroundProminence = min(max(foregroundProminence, 0.0), 1.0)
     }
 }
 

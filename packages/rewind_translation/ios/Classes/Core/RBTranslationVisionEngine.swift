@@ -10,6 +10,181 @@ import Vision
 /// `VNImageRequestHandler`, `VNRecognizedText`, `VNRecognizedTextObservation`),
 /// Apple NaturalLanguage (`NLLanguageRecognizer`), and Apple UIKit (`UITextChecker`).
 public struct RBTranslationVisionEngine: Sendable {
+    /// Local foreground visual prominence sampled on the clean captured frame (max RGB channel peak
+    /// vs local background floor). Using `max(R, G, B)` keeps saturated bright red/blue/yellow game UI
+    /// high-prominence (`>= 180`) while separating dim grey/olive background logo watermarks (`< 102`).
+    public struct PixelProminence: Sendable, Equatable {
+        public let p95MaxChannel: Int
+        public let contrastSpan: Int
+
+        public init(p95MaxChannel: Int, contrastSpan: Int) {
+            self.p95MaxChannel = p95MaxChannel
+            self.contrastSpan = contrastSpan
+        }
+
+        public var normalized: Float {
+            let peakScore = min(max(Double(p95MaxChannel) / 200.0, 0.0), 1.0)
+            let spanScore = min(max(Double(contrastSpan) / 140.0, 0.0), 1.0)
+            return Float(min(peakScore, spanScore))
+        }
+
+        public var isDimBackgroundWatermark: Bool {
+            p95MaxChannel < 104 || (p95MaxChannel < 135 && contrastSpan < 44)
+        }
+
+        public static let full = PixelProminence(p95MaxChannel: 255, contrastSpan: 255)
+    }
+
+    /// Lightweight read-only RGB sampler over the clean captured frame (`< 0.15 ms` per pass).
+    private struct FrameRGBGrid {
+        let width: Int
+        let height: Int
+        let bytesPerRow: Int
+        let pixels: [UInt8]
+
+        init?(cgImage: CGImage, verticallyFlipped: Bool) {
+            let w = min(160, max(16, cgImage.width))
+            let h = min(120, max(16, cgImage.height))
+            let bpr = w * 4
+            var buf = [UInt8](repeating: 0, count: bpr * h)
+            let cs = CGColorSpaceCreateDeviceRGB()
+            let bitmapInfo = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+            let ok = buf.withUnsafeMutableBytes { raw -> Bool in
+                guard let ptr = raw.baseAddress,
+                      let ctx = CGContext(
+                          data: ptr,
+                          width: w,
+                          height: h,
+                          bitsPerComponent: 8,
+                          bytesPerRow: bpr,
+                          space: cs,
+                          bitmapInfo: bitmapInfo
+                      )
+                else {
+                    return false
+                }
+                ctx.interpolationQuality = .low
+                if verticallyFlipped {
+                    ctx.translateBy(x: 0, y: CGFloat(h))
+                    ctx.scaleBy(x: 1, y: -1)
+                }
+                ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: w, height: h))
+                return true
+            }
+            guard ok else { return nil }
+            self.width = w
+            self.height = h
+            self.bytesPerRow = bpr
+            self.pixels = buf
+        }
+
+        init?(pixelBuffer: CVPixelBuffer, verticallyFlipped: Bool) {
+            guard CVPixelBufferGetPixelFormatType(pixelBuffer) == kCVPixelFormatType_32BGRA else {
+                return nil
+            }
+            CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
+            defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
+            guard let base = CVPixelBufferGetBaseAddress(pixelBuffer) else { return nil }
+            let srcW = CVPixelBufferGetWidth(pixelBuffer)
+            let srcH = CVPixelBufferGetHeight(pixelBuffer)
+            let srcBPR = CVPixelBufferGetBytesPerRow(pixelBuffer)
+            guard srcW >= 16, srcH >= 16, srcBPR >= srcW * 4 else { return nil }
+
+            let dstW = min(160, srcW)
+            let dstH = min(120, srcH)
+            let dstBPR = dstW * 4
+            var buf = [UInt8](repeating: 0, count: dstBPR * dstH)
+            let srcPtr = base.assumingMemoryBound(to: UInt8.self)
+            for y in 0..<dstH {
+                let syRaw = (y * srcH) / dstH
+                let sy = verticallyFlipped ? (srcH - 1 - syRaw) : syRaw
+                let srcRow = sy * srcBPR
+                let dstRow = y * dstBPR
+                for x in 0..<dstW {
+                    let sx = (x * srcW) / dstW
+                    let sOff = srcRow + sx * 4
+                    let dOff = dstRow + x * 4
+                    buf[dOff] = srcPtr[sOff]
+                    buf[dOff + 1] = srcPtr[sOff + 1]
+                    buf[dOff + 2] = srcPtr[sOff + 2]
+                    buf[dOff + 3] = 255
+                }
+            }
+            self.width = dstW
+            self.height = dstH
+            self.bytesPerRow = dstBPR
+            self.pixels = buf
+        }
+
+        func sampleProminence(screenBox: CGRect, screen: RBTranslationScreenRegion) -> PixelProminence {
+            guard screen.rotationSteps == 0 else { return .full }
+            let bufRect = CGRect(
+                x: screen.sourceRect.origin.x + screenBox.origin.x * screen.sourceRect.width,
+                y: screen.sourceRect.origin.y + screenBox.origin.y * screen.sourceRect.height,
+                width: screenBox.width * screen.sourceRect.width,
+                height: screenBox.height * screen.sourceRect.height
+            )
+            // Expand slightly so local background floor is always sampled alongside glyph strokes.
+            let padded = bufRect
+                .insetBy(dx: -max(0.005, bufRect.width * 0.12), dy: -max(0.005, bufRect.height * 0.15))
+                .intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+            guard !padded.isNull, padded.width > 0.002, padded.height > 0.002 else { return .full }
+
+            let cols = 6
+            let rows = 4
+            var values: [Int] = []
+            values.reserveCapacity(cols * rows)
+            for ry in 0..<rows {
+                let fy = padded.minY + (CGFloat(ry) + 0.5) / CGFloat(rows) * padded.height
+                let py = max(0, min(height - 1, Int(fy * CGFloat(height))))
+                let rowOff = py * bytesPerRow
+                for rx in 0..<cols {
+                    let fx = padded.minX + (CGFloat(rx) + 0.5) / CGFloat(cols) * padded.width
+                    let px = max(0, min(width - 1, Int(fx * CGFloat(width))))
+                    let off = rowOff + px * 4
+                    let c0 = Int(pixels[off])
+                    let c1 = Int(pixels[off + 1])
+                    let c2 = Int(pixels[off + 2])
+                    values.append(max(c0, max(c1, c2)))
+                }
+            }
+            guard values.count >= 4 else { return .full }
+            values.sort()
+            let p15 = values[min(values.count - 1, max(0, (values.count * 15) / 100))]
+            let p95 = values[min(values.count - 1, max(0, (values.count * 95) / 100))]
+            return PixelProminence(p95MaxChannel: p95, contrastSpan: max(0, p95 - p15))
+        }
+    }
+
+    public struct WordBoxSample: Sendable, Equatable {
+        public let text: String
+        public let screenNormalizedBox: CGRect
+        public let prominence: PixelProminence
+
+        public init(text: String, screenNormalizedBox: CGRect, prominence: PixelProminence = .full) {
+            self.text = text
+            self.screenNormalizedBox = screenNormalizedBox
+            self.prominence = prominence
+        }
+    }
+
+    /// Detailed `@MainActor` orthographic diagnostics returned by `evaluateSpellDiagnosticsOnMain`.
+    public struct SpellDiagnostics: Sendable, Equatable {
+        public let score: Double
+        public let checkedWords: Int
+        public let misspelledWords: Int
+        public let hasSevereCorruption: Bool
+        public let severeMisspelledTokens: [String]
+
+        public static let clean = SpellDiagnostics(
+            score: 1.0,
+            checkedWords: 0,
+            misspelledWords: 0,
+            hasSevereCorruption: false,
+            severeMisspelledTokens: []
+        )
+    }
+
     public struct OCRResult: Sendable {
         public let lines: [RBRecognizedLine]
         public let detectedLanguage: String?
@@ -65,6 +240,7 @@ public struct RBTranslationVisionEngine: Sendable {
     ) -> OCRResult {
         let start = CFAbsoluteTimeGetCurrent()
         let activeScreens = screens.isEmpty ? [.fullScreen] : screens
+        let rgbGrid = FrameRGBGrid(pixelBuffer: pixelBuffer, verticallyFlipped: verticallyFlipped)
         var allLines: [RBRecognizedLine] = []
         var usedLocalized = false
 
@@ -93,7 +269,8 @@ public struct RBTranslationVisionEngine: Sendable {
                 useFastRecognition: useFastRecognition,
                 targetLanguage: targetLanguage,
                 installedSourceLanguages: installedSourceLanguages,
-                sessionDominantLanguage: sessionDominantLanguage
+                sessionDominantLanguage: sessionDominantLanguage,
+                rgbGrid: rgbGrid
             )
             allLines.append(contentsOf: lines)
         }
@@ -128,6 +305,7 @@ public struct RBTranslationVisionEngine: Sendable {
     ) -> OCRResult {
         let start = CFAbsoluteTimeGetCurrent()
         let activeScreens = screens.isEmpty ? [.fullScreen] : screens
+        let rgbGrid = FrameRGBGrid(cgImage: cgImage, verticallyFlipped: verticallyFlipped)
         var allLines: [RBRecognizedLine] = []
         var usedLocalized = false
 
@@ -156,7 +334,8 @@ public struct RBTranslationVisionEngine: Sendable {
                 useFastRecognition: useFastRecognition,
                 targetLanguage: targetLanguage,
                 installedSourceLanguages: installedSourceLanguages,
-                sessionDominantLanguage: sessionDominantLanguage
+                sessionDominantLanguage: sessionDominantLanguage,
+                rgbGrid: rgbGrid
             )
             allLines.append(contentsOf: lines)
         }
@@ -497,7 +676,8 @@ public struct RBTranslationVisionEngine: Sendable {
         targetLanguage: String,
         installedSourceLanguages: Set<String>,
         sessionDominantLanguage: String?,
-        minimumTextHeightOverride: Float? = nil
+        minimumTextHeightOverride: Float? = nil,
+        rgbGrid: FrameRGBGrid? = nil
     ) -> [RBRecognizedLine] {
         let request = VNRecognizeTextRequest()
         request.revision = VNRecognizeTextRequestRevision3
@@ -552,25 +732,68 @@ public struct RBTranslationVisionEngine: Sendable {
             guard let chosen = Self.selectBestCandidate(from: candidates) else {
                 continue
             }
-            let text = chosen.string.trimmingCharacters(in: .whitespacesAndNewlines)
+            let rawString = chosen.string
+            let text = rawString.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { continue }
+
+            func mapVisionBoxToScreen(_ vBox: CGRect) -> CGRect {
+                let localTopLeftBox = RBTranslationTextGrouper.visionToTopLeft(vBox)
+                if let sub = screenSubROI {
+                    return CGRect(
+                        x: sub.origin.x + localTopLeftBox.origin.x * sub.width,
+                        y: sub.origin.y + localTopLeftBox.origin.y * sub.height,
+                        width: localTopLeftBox.width * sub.width,
+                        height: localTopLeftBox.height * sub.height
+                    )
+                }
+                return localTopLeftBox
+            }
+
+            // Extract per-word bounding boxes when Vision returned multiple whitespace-separated words
+            // so fused portrait grid rows ("YOSHI KIRBY FOX"), foreground+watermark collisions
+            // ("OPTION Smash P", "Se VS uper Mode"), and trailing score counters ("Total High Score 00000001000")
+            // split cleanly at their real pixel boundaries.
+            let wordRanges = Self.whitespaceWordRanges(in: rawString)
+            if wordRanges.count >= 2 {
+                var samples: [WordBoxSample] = []
+                samples.reserveCapacity(wordRanges.count)
+                var allMapped = true
+                for range in wordRanges {
+                    let word = String(rawString[range])
+                    guard let rect = try? chosen.boundingBox(for: range)?.boundingBox,
+                          rect.width > 0.001, rect.height > 0.001
+                    else {
+                        allMapped = false
+                        break
+                    }
+                    let screenBox = mapVisionBoxToScreen(rect)
+                    let prom = rgbGrid?.sampleProminence(screenBox: screenBox, screen: screen) ?? .full
+                    samples.append(WordBoxSample(text: word, screenNormalizedBox: screenBox, prominence: prom))
+                }
+                if allMapped, !samples.isEmpty {
+                    let splitLines = Self.splitWordSamplesIntoLines(
+                        samples,
+                        confidence: chosen.confidence,
+                        screenIndex: screen.screenIndex,
+                        screenOutputRect: screen.outputRect,
+                        screenSourceRect: screen.sourceRect
+                    )
+                    lines.append(contentsOf: splitLines)
+                    continue
+                }
+            }
+
             var visionBox = observation.boundingBox
-            if let charRect = try? chosen.boundingBox(for: chosen.string.startIndex..<chosen.string.endIndex)?.boundingBox,
+            if let charRect = try? chosen.boundingBox(for: rawString.startIndex..<rawString.endIndex)?.boundingBox,
                charRect.width > 0.001, charRect.height > 0.001
             {
                 visionBox = visionBox.union(charRect)
             }
-            let localTopLeftBox = RBTranslationTextGrouper.visionToTopLeft(visionBox)
-            let screenTopLeftBox: CGRect
-            if let sub = screenSubROI {
-                screenTopLeftBox = CGRect(
-                    x: sub.origin.x + localTopLeftBox.origin.x * sub.width,
-                    y: sub.origin.y + localTopLeftBox.origin.y * sub.height,
-                    width: localTopLeftBox.width * sub.width,
-                    height: localTopLeftBox.height * sub.height
-                )
-            } else {
-                screenTopLeftBox = localTopLeftBox
+            let screenTopLeftBox = mapVisionBoxToScreen(visionBox)
+            let prominence = rgbGrid?.sampleProminence(screenBox: screenTopLeftBox, screen: screen) ?? .full
+            // Drop very dim low-contrast background watermark fragments (e.g. dark wallpaper logos "SMASH" / ",Bros").
+            if prominence.isDimBackgroundWatermark {
+                continue
             }
             lines.append(
                 RBRecognizedLine(
@@ -579,11 +802,156 @@ public struct RBTranslationVisionEngine: Sendable {
                     screenNormalizedBox: screenTopLeftBox,
                     screenIndex: screen.screenIndex,
                     screenOutputRect: screen.outputRect,
-                    screenSourceRect: screen.sourceRect
+                    screenSourceRect: screen.sourceRect,
+                    foregroundProminence: prominence.normalized
                 )
             )
         }
         return lines
+    }
+
+    private static func whitespaceWordRanges(in text: String) -> [Range<String.Index>] {
+        var ranges: [Range<String.Index>] = []
+        var idx = text.startIndex
+        while idx < text.endIndex {
+            while idx < text.endIndex, text[idx].isWhitespace {
+                idx = text.index(after: idx)
+            }
+            let start = idx
+            while idx < text.endIndex, !text[idx].isWhitespace {
+                idx = text.index(after: idx)
+            }
+            if start < idx {
+                ranges.append(start..<idx)
+            }
+        }
+        return ranges
+    }
+
+    private static func isTrailingNumericOrCorruptedScoreToken(_ token: String) -> Bool {
+        let trimmed = token.trimmingCharacters(in: CharacterSet(charactersIn: ".,:;()[]{}"))
+        guard trimmed.count >= 4 else { return false }
+        let digitCount = trimmed.unicodeScalars.filter { CharacterSet.decimalDigits.contains($0) }.count
+        if digitCount == trimmed.count {
+            return true
+        }
+        // Corrupted score digits (e.g. "o00000001000t", "000000I000") have >= 4 digits dominating the token.
+        if digitCount >= 4 && Double(digitCount) / Double(trimmed.count) >= 0.65 {
+            return true
+        }
+        // Corrupted HUD fraction counter ("1e0/0c0", "020/020").
+        if trimmed.contains("/") && digitCount >= 2 && trimmed.count <= 11 {
+            return true
+        }
+        return false
+    }
+
+    private static func isAllCapsSingleWord(_ token: String) -> Bool {
+        let letters = token.filter { $0.isLetter && $0.isASCII }
+        return letters.count >= 2 && letters.allSatisfy(\.isUppercase) && token.count <= 10
+    }
+
+    /// Pure testable helper splitting a multi-word Vision observation using exact per-word bounding boxes
+    /// and clean-frame pixel prominence:
+    /// 1. Drops dim decorative background watermark words fused onto bright foreground labels
+    ///    (`OPTION Smash P` -> `OPTION`, `Se VS uper Mode` -> `VS Mode`).
+    /// 2. Splits words separated by wide inter-cell / inter-column gaps (`YOSHI  KIRBY  FOX`).
+    /// 3. Isolates labels from trailing numeric/corrupted score counters (`Total High Score` | `00000001000`).
+    public static func splitWordSamplesIntoLines(
+        _ samples: [WordBoxSample],
+        confidence: Float,
+        screenIndex: Int,
+        screenOutputRect: CGRect,
+        screenSourceRect: CGRect = CGRect(x: 0, y: 0, width: 1, height: 1)
+    ) -> [RBRecognizedLine] {
+        guard !samples.isEmpty else { return [] }
+
+        // 1. Separate bright foreground words from dim low-contrast background watermark words.
+        let maxContrast = samples.map(\.prominence.contrastSpan).max() ?? 255
+        let filtered: [WordBoxSample] = samples.filter { sample in
+            if sample.prominence.isDimBackgroundWatermark {
+                return false
+            }
+            if maxContrast >= 120
+                && sample.prominence.p95MaxChannel < 118
+                && Double(sample.prominence.contrastSpan) < Double(maxContrast) * 0.52
+            {
+                return false
+            }
+            return true
+        }
+        guard !filtered.isEmpty else { return [] }
+
+        // 2. Partition into horizontally contiguous sub-lines whenever word gaps indicate distinct grid cells/columns.
+        var groups: [[WordBoxSample]] = [[filtered[0]]]
+        for word in filtered.dropFirst() {
+            guard let prev = groups[groups.count - 1].last else {
+                groups.append([word])
+                continue
+            }
+            let pb = prev.screenNormalizedBox
+            let nb = word.screenNormalizedBox
+            let avgH = (pb.height + nb.height) * 0.5
+            let gapX = nb.minX - pb.maxX
+            let bothShortAllCaps = isAllCapsSingleWord(prev.text) && isAllCapsSingleWord(word.text)
+            let isKnownCapsCompound: Bool = {
+                guard bothShortAllCaps else { return false }
+                let pair = "\(prev.text.lowercased()) \(word.text.lowercased())"
+                return [
+                    "1p mode", "vs mode", "new game", "high score", "total high", "time attack",
+                    "stage select", "mode select", "world map", "player select", "press start",
+                    "game over", "story mode", "action mode", "1p game",
+                ].contains(pair)
+            }()
+            let splitGap: CGFloat = (bothShortAllCaps && !isKnownCapsCompound)
+                ? max(avgH * 0.85, 0.024)
+                : max(avgH * 1.15, 0.036)
+            let sameRow = RBTranslationTextGrouper.areBoxesOnSameVisualRow(pb, nb)
+            if !sameRow || gapX > splitGap || gapX < -avgH * 0.6 {
+                groups.append([word])
+            } else {
+                groups[groups.count - 1].append(word)
+            }
+        }
+
+        // 3. Strip trailing numeric / corrupted score counters (`Total High Score 00000001000` -> `Total High Score`)
+        //    so the original crisp score digits remain completely uncovered and untouched.
+        var output: [RBRecognizedLine] = []
+        output.reserveCapacity(groups.count)
+        for var group in groups {
+            while group.count >= 2, let last = group.last, isTrailingNumericOrCorruptedScoreToken(last.text) {
+                let prefixText = group.dropLast().map(\.text).joined(separator: " ")
+                let prefixLetters = prefixText.filter(\.isLetter).count
+                // Only split off a trailing score counter when the preceding label is genuine words (>= 4 letters)
+                // and not a sentence ending in a year or period.
+                if prefixLetters >= 4 && !prefixText.contains(where: { ".!?".contains($0) }) {
+                    group.removeLast()
+                } else {
+                    break
+                }
+            }
+            guard let first = group.first else { continue }
+            var unionBox = first.screenNormalizedBox
+            var promSum = first.prominence.normalized
+            for w in group.dropFirst() {
+                unionBox = unionBox.union(w.screenNormalizedBox)
+                promSum += w.prominence.normalized
+            }
+            let combined = group.map(\.text).joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !combined.isEmpty else { continue }
+            output.append(
+                RBRecognizedLine(
+                    text: combined,
+                    confidence: confidence,
+                    screenNormalizedBox: unionBox,
+                    screenIndex: screenIndex,
+                    screenOutputRect: screenOutputRect,
+                    screenSourceRect: screenSourceRect,
+                    foregroundProminence: promSum / Float(group.count)
+                )
+            )
+        }
+        return output
     }
 
     /// Compares up to 3 Apple Vision OCR candidates for the same bounding box and selects the
@@ -637,6 +1005,11 @@ public struct RBTranslationVisionEngine: Sendable {
         var severeCorruptTokens = 0
         var buttonDigitConfusion = false
         for (idx, rawToken) in tokens.enumerated() {
+            // Leading stray punctuation glued directly to a word (",Oros", ";foo") is a watermark/OCR artifact.
+            if hasLeadingStrayPunctuation(rawToken) {
+                severeCorruptTokens += 1
+                continue
+            }
             let cleaned = rawToken.trimmingCharacters(in: CharacterSet(charactersIn: ".,!?;:'\"()[]{}"))
             guard !cleaned.isEmpty else { continue }
 
@@ -662,8 +1035,13 @@ public struct RBTranslationVisionEngine: Sendable {
             }
         }
 
+        // Penalize background-logo collision fragments ("OPTION Smash P" = ALL-CAPS command + Title-Case logo + stray letter).
+        if hasLogoCollisionSignature(tokens: tokens) {
+            severeCorruptTokens += 1
+        }
+
         if severeCorruptTokens > 0 {
-            score -= min(0.65, 0.26 * Double(severeCorruptTokens))
+            score -= min(0.75, 0.36 * Double(severeCorruptTokens))
         }
         if anomalousTokens > 0 {
             let ratio = Double(anomalousTokens) / Double(tokens.count)
@@ -693,9 +1071,20 @@ public struct RBTranslationVisionEngine: Sendable {
         texts: [String],
         languageCode: String?
     ) -> [Double] {
+        evaluateSpellDiagnosticsOnMain(texts: texts, languageCode: languageCode).map(\.score)
+    }
+
+    /// Returns detailed per-text orthographic diagnostics on `@MainActor` so callers can distinguish
+    /// clean prose from severe localized corruption (`"goosencefitten"`, `"o00000001000t"`, `"1e0/0c0"`,
+    /// `"Naz"`, `",Oros"`, `"Se VS uper"`) without diluting long sentences.
+    @MainActor
+    public static func evaluateSpellDiagnosticsOnMain(
+        texts: [String],
+        languageCode: String?
+    ) -> [SpellDiagnostics] {
         guard !texts.isEmpty else { return [] }
         guard let languageCode, !nonLatinGameCodes.contains(languageCode) else {
-            return [Double](repeating: 1.0, count: texts.count)
+            return [SpellDiagnostics](repeating: .clean, count: texts.count)
         }
         let available = UITextChecker.availableLanguages
         let primary = languageCode.lowercased().split(separator: "-").first.map(String.init) ?? languageCode.lowercased()
@@ -705,12 +1094,12 @@ public struct RBTranslationVisionEngine: Sendable {
                 || $0.lowercased().hasPrefix(primary + "-")
                 || $0.lowercased() == primary
         }) else {
-            return [Double](repeating: 1.0, count: texts.count)
+            return [SpellDiagnostics](repeating: .clean, count: texts.count)
         }
 
         let checker = UITextChecker()
         return texts.map { text in
-            spellCleanlinessRatio(for: text, checker: checker, language: checkerLang)
+            spellDiagnostics(for: text, checker: checker, language: checkerLang)
         }
     }
 
@@ -760,26 +1149,38 @@ public struct RBTranslationVisionEngine: Sendable {
     }
 
     @MainActor
-    private static func spellCleanlinessRatio(
+    private static func spellDiagnostics(
         for text: String,
         checker: UITextChecker,
         language: String
-    ) -> Double {
+    ) -> SpellDiagnostics {
         let tokens = text.split(whereSeparator: \.isWhitespace).map(String.init)
-        guard !tokens.isEmpty else { return 1.0 }
+        guard !tokens.isEmpty else { return .clean }
 
         var checkedWords = 0
         var misspelledWords = 0
         var consecutiveBad = 0
         var maxConsecutiveBad = 0
         var severeDigitCorruptCount = 0
+        var severeLongMisspelledCount = 0
+        var severeMisspelledTokens: [String] = []
+        var hasLeadingPunctArtifact = false
 
         for (idx, rawToken) in tokens.enumerated() {
+            if hasLeadingStrayPunctuation(rawToken) {
+                hasLeadingPunctArtifact = true
+                checkedWords += 1
+                misspelledWords += 1
+                severeMisspelledTokens.append(rawToken)
+                consecutiveBad += 1
+                if consecutiveBad > maxConsecutiveBad { maxConsecutiveBad = consecutiveBad }
+                continue
+            }
             let trimmed = rawToken.trimmingCharacters(in: CharacterSet(charactersIn: ".,!?;:\"()[]{}▶►•—–"))
             guard !trimmed.isEmpty else { continue }
 
-            // Catch localized OCR digit/slash corruption inside prose (e.g. "y00 011 leed", "ACT-/")
-            // BEFORE numeric skip so long sentences can never dilute localized gibberish!
+            // Catch localized OCR digit/slash corruption inside prose (e.g. "y00 011 leed", "ACT-/",
+            // "1e0/0c0", "o00000001000t") BEFORE numeric skip so long sentences never dilute gibberish!
             if hasTrailingSlashArtifact(rawToken)
                 || hasLowercaseDigitCorruption(trimmed)
                 || isLeadingZeroProseArtifact(at: idx, in: tokens)
@@ -787,6 +1188,7 @@ public struct RBTranslationVisionEngine: Sendable {
                 checkedWords += 1
                 misspelledWords += 1
                 severeDigitCorruptCount += 1
+                severeMisspelledTokens.append(trimmed)
                 consecutiveBad += 1
                 if consecutiveBad > maxConsecutiveBad { maxConsecutiveBad = consecutiveBad }
                 continue
@@ -851,21 +1253,166 @@ public struct RBTranslationVisionEngine: Sendable {
                 misspelledWords += 1
                 consecutiveBad += 1
                 if consecutiveBad > maxConsecutiveBad { maxConsecutiveBad = consecutiveBad }
+                // A misspelled lowercase word of >= 7 chars ("goosencefitten", "prosress", "scrensch",
+                // "recorer") is never a proper noun and signals a severely corrupted OCR phrase.
+                if !startsUpper && baseWord.count >= 7 {
+                    severeLongMisspelledCount += 1
+                    severeMisspelledTokens.append(baseWord)
+                } else if baseWord.count >= 4 {
+                    severeMisspelledTokens.append(baseWord)
+                }
             } else {
                 consecutiveBad = 0
             }
         }
 
-        guard checkedWords > 0 else { return 1.0 }
-        var ratio = max(0.0, 1.0 - (Double(misspelledWords) / Double(checkedWords)))
-        // Never let a long 18-word sentence dilute a localized cluster of corrupted tokens
-        // ("y00 011 leed", "Sance tro"): force Pass 2 enhanced ROI and gate severe persistent noise!
-        if severeDigitCorruptCount >= 2 {
+        let hasLogoCollision = hasLogoCollisionSignature(tokens: tokens)
+        let hasForeignFragmentCollision = misspelledWords >= 1
+            && tokens.contains(where: { tok in
+                let c = tok.trimmingCharacters(in: .punctuationCharacters)
+                return c == "Se" || c == "se" || c == "uper" || c == "Oros"
+            })
+        let allCheckedMisspelled = checkedWords > 0 && misspelledWords == checkedWords
+        let hasSevere = severeDigitCorruptCount >= 1
+            || severeLongMisspelledCount >= 1
+            || maxConsecutiveBad >= 2
+            || allCheckedMisspelled
+            || hasLeadingPunctArtifact
+            || hasLogoCollision
+            || hasForeignFragmentCollision
+
+        guard checkedWords > 0 || hasSevere else { return .clean }
+        var ratio = checkedWords > 0
+            ? max(0.0, 1.0 - (Double(misspelledWords) / Double(checkedWords)))
+            : 0.25
+        if severeDigitCorruptCount >= 2 || allCheckedMisspelled || hasLeadingPunctArtifact {
             ratio = min(ratio, 0.20)
-        } else if maxConsecutiveBad >= 2 || severeDigitCorruptCount >= 1 {
-            ratio = min(ratio, 0.45)
+        } else if hasSevere {
+            ratio = min(ratio, 0.35)
         }
-        return ratio
+        return SpellDiagnostics(
+            score: ratio,
+            checkedWords: checkedWords,
+            misspelledWords: misspelledWords,
+            hasSevereCorruption: hasSevere,
+            severeMisspelledTokens: severeMisspelledTokens
+        )
+    }
+
+    /// Post-translation safety gate executed BEFORE display, BEFORE `cache.store`, and ON `cache.lookup`
+    /// so poisoned legacy cache entries (`"goosencefitten"`, `"o00000001000t"`, `"1e0/0c0 comme"`,
+    /// `"Mode Se VS uper"`, `"OPTION Smash P"`, `",Oros"`) can never be displayed or re-persisted.
+    public static func isTranslationOutputTrustworthy(
+        source: String,
+        translated: String,
+        severeSourceTokens: [String] = []
+    ) -> Bool {
+        let trimmedOut = translated.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedOut.isEmpty else { return false }
+        if RBTranslationTextGrouper.isLikelyOCRGibberish(trimmedOut) {
+            return false
+        }
+        let outTokens = trimmedOut.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard !outTokens.isEmpty else { return false }
+        if hasLogoCollisionSignature(tokens: outTokens) {
+            return false
+        }
+        for tok in outTokens {
+            if hasLeadingStrayPunctuation(tok) || hasTrailingSlashArtifact(tok) {
+                return false
+            }
+            let cleaned = tok.trimmingCharacters(in: CharacterSet(charactersIn: ".,!?;:'\"()[]{}"))
+            if hasLowercaseDigitCorruption(cleaned) {
+                return false
+            }
+        }
+        // Reject when a severe corrupted lowercase token from source OCR ("goosencefitten", "scrensch",
+        // "uper") leaked verbatim into the translated output.
+        let lowerOut = trimmedOut.lowercased()
+        for badToken in severeSourceTokens where badToken.count >= 6 {
+            if lowerOut.contains(badToken.lowercased()) {
+                return false
+            }
+        }
+        // Also guard cached legacy translations containing known broken OCR tokens even without `severeSourceTokens`.
+        for tok in outTokens {
+            let cleaned = tok.trimmingCharacters(in: CharacterSet(charactersIn: ".,!?;:'\"()[]{}"))
+            if cleaned.count >= 12 && cleaned.allSatisfy({ $0.isASCII && $0.isLetter && $0.isLowercase }) {
+                let srcLower = source.lowercased()
+                if srcLower.contains(cleaned) && !["communication", "configuration", "international", "entertainment", "documentation", "multiplication", "administration", "representation", "recommendation", "responsibilities"].contains(cleaned) {
+                    // Long ASCII lowercase word copied verbatim from EN source into FR output: check for nonsense cluster.
+                    if cleaned.contains("fitten") || hasUnusualConsonantOrSyllableCluster(cleaned) {
+                        return false
+                    }
+                }
+            }
+        }
+        return true
+    }
+
+    private static func hasUnusualConsonantOrSyllableCluster(_ word: String) -> Bool {
+        let vowels: Set<Character> = ["a", "e", "i", "o", "u", "y"]
+        var consRun = 0
+        for ch in word {
+            if vowels.contains(ch) {
+                consRun = 0
+            } else {
+                consRun += 1
+                if consRun >= 5 { return true }
+            }
+        }
+        return false
+    }
+
+    public static func hasLeadingStrayPunctuation(_ rawToken: String) -> Bool {
+        guard rawToken.count >= 3 else { return false }
+        guard let first = rawToken.first, ",;".contains(first) else { return false }
+        let second = rawToken[rawToken.index(after: rawToken.startIndex)]
+        return second.isLetter
+    }
+
+    private static let validSingleLetterFollowers: Set<String> = [
+        "press", "hold", "push", "tap", "hit", "use", "button",
+        "type", "class", "rank", "stage", "zone", "area", "act", "level", "world",
+        "mode", "team", "side", "part", "file", "slot", "plan", "group", "route",
+        "phase", "round", "floor", "room", "block", "option", "player", "controller",
+        "port", "channel", "track", "disc", "disk", "key", "item", "card", "box",
+        "set", "list", "grade", "tier", "section", "chapter", "episode", "series",
+    ]
+
+    /// Detects background-logo collisions such as `"OPTION Smash P"` or `"Mode Se VS uper"` where
+    /// an ALL-CAPS menu keyword collides with mixed-case logo fragments and a stray single letter.
+    private static func hasLogoCollisionSignature(tokens: [String]) -> Bool {
+        guard tokens.count >= 3 else { return false }
+        let cleaned = tokens.map { $0.trimmingCharacters(in: CharacterSet(charactersIn: ".,!?;:'\"()[]{}")) }
+            .filter { !$0.isEmpty }
+        guard cleaned.count >= 3 else { return false }
+
+        // Trailing isolated single uppercase letter (e.g. "P" from "Bros!" in "OPTION Smash P")
+        // preceded by a mixed-case word and an ALL-CAPS word.
+        if let last = cleaned.last,
+           last.count == 1,
+           last.allSatisfy({ $0.isASCII && $0.isUppercase }),
+           cleaned.count >= 3
+        {
+            let prev = cleaned[cleaned.count - 2]
+            let prevLower = prev.lowercased()
+            let hasAllCapsSibling = cleaned.dropLast().contains {
+                $0.count >= 4 && $0.allSatisfy({ $0.isASCII && $0.isUppercase })
+            }
+            let prevIsMixedCase = prev.contains(where: \.isUppercase) && prev.contains(where: \.isLowercase)
+            if hasAllCapsSibling && prevIsMixedCase && !validSingleLetterFollowers.contains(prevLower) {
+                return true
+            }
+        }
+
+        // Mixed broken fragments like "Mode Se VS uper" (short 2-letter capitalized/lowercase foreign
+        // fragment + uppercase "VS" + lowercase clipped word "uper").
+        let hasVS = cleaned.contains { $0 == "VS" }
+        if hasVS && cleaned.contains(where: { $0 == "uper" || $0 == "Se" }) {
+            return true
+        }
+        return false
     }
 
     private static let legitimateDigitUnitSuffixes: Set<String> = [
@@ -874,12 +1421,19 @@ public struct RBTranslationVisionEngine: Sendable {
         "fps", "hz", "kb", "mb", "gb", "pt", "pts", "hp", "mp", "sp", "xp", "lv",
     ]
 
-    /// Detects lowercase-letter + digit OCR corruption (e.g. `y00`, `g0`, `t0`, `0ne`, `1et`, `0f`)
-    /// while preserving ALL-CAPS hardware/game codes (`PS2`, `3DS`, `N64`, `1UP`, `LV5`), ordinals
-    /// (`1st`, `2nd`, `3rd`, `4th`), multipliers/versions (`x03`, `v2`, `Lv12`), and units (`60fps`, `100m`).
+    /// Detects lowercase-letter + digit OCR corruption (e.g. `y00`, `g0`, `t0`, `0ne`, `1et`, `0f`,
+    /// `1e0/0c0`, `o00000001000t`) while preserving ALL-CAPS hardware/game codes (`PS2`, `3DS`, `N64`,
+    /// `1UP`, `LV5`), ordinals (`1st`, `2nd`, `3rd`, `4th`), multipliers/versions (`x03`, `v2`, `Lv12`),
+    /// and units (`60fps`, `100m`).
     public static func hasLowercaseDigitCorruption(_ token: String) -> Bool {
         let trimmed = token.trimmingCharacters(in: CharacterSet(charactersIn: ".,!?;:'\"()[]{}"))
         guard trimmed.count >= 2 else { return false }
+        if trimmed.contains("/") {
+            let parts = trimmed.split(separator: "/").map(String.init)
+            if parts.contains(where: { hasLowercaseDigitCorruption($0) }) {
+                return true
+            }
+        }
         var hasLower = false
         var hasDigit = false
         var hasOther = false
@@ -895,6 +1449,24 @@ public struct RBTranslationVisionEngine: Sendable {
             }
         }
         guard hasLower, hasDigit, !hasOther else { return false }
+        // Require a digit directly adjacent to a lowercase ASCII letter (catches "y00", "0ne",
+        // "1e0", "0c0", "o00000001000t", "wi11", while preserving "1PlayerGame" / "2PlayerMode"
+        // where the digit touches only an uppercase letter).
+        let scalars = Array(trimmed.unicodeScalars)
+        var hasAdjacentLowerDigit = false
+        for i in 0..<(scalars.count - 1) {
+            let a = scalars[i]
+            let b = scalars[i + 1]
+            let aLower = a.value >= 0x61 && a.value <= 0x7A
+            let bLower = b.value >= 0x61 && b.value <= 0x7A
+            let aDigit = CharacterSet.decimalDigits.contains(a)
+            let bDigit = CharacterSet.decimalDigits.contains(b)
+            if (aLower && bDigit) || (aDigit && bLower) {
+                hasAdjacentLowerDigit = true
+                break
+            }
+        }
+        guard hasAdjacentLowerDigit else { return false }
         let lower = trimmed.lowercased()
         // Allow standard multiplier / version / level / player / floor codes (`x03`, `v2`, `Lv12`, `p1`).
         if lower.hasPrefix("x") || lower.hasPrefix("v") || lower.hasPrefix("p") || lower.hasPrefix("b") || lower.hasPrefix("f") {

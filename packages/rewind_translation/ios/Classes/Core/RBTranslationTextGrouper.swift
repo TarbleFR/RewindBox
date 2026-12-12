@@ -234,11 +234,32 @@ public enum RBTranslationTextGrouper {
             }
         }
 
+        // Leading comma or semicolon glued directly to a short word (",Oros", ";foo") is watermark/OCR noise.
+        let tokens = trimmed.split(whereSeparator: \.isWhitespace)
+        guard !tokens.isEmpty else { return true }
+        if tokens.count <= 2,
+           let firstTok = tokens.first,
+           RBTranslationVisionEngine.hasLeadingStrayPunctuation(String(firstTok))
+        {
+            return true
+        }
+
+        // Slash-corrupted HUD counters ("1e0/0c0") or long altered score numbers ("o00000001000t")
+        // where lowercase letters are glued directly onto digits.
+        for tok in tokens {
+            let s = String(tok).trimmingCharacters(in: CharacterSet(charactersIn: ".,!?'\"()"))
+            if s.contains("/") && RBTranslationVisionEngine.hasLowercaseDigitCorruption(s) {
+                return true
+            }
+            let digitsInTok = s.unicodeScalars.filter { CharacterSet.decimalDigits.contains($0) }.count
+            if digitsInTok >= 4 && RBTranslationVisionEngine.hasLowercaseDigitCorruption(s) {
+                return true
+            }
+        }
+
         // Check tokens for digits or stray punctuation strictly sandwiched between Latin letters
         // (e.g. "oe00le", "wi11", "Pekindv\"i"), while allowing normal game terms like "3DS", "PS2",
         // "Lv12", "1st", "R2D2", or "TIP:Hold".
-        let tokens = trimmed.split(whereSeparator: \.isWhitespace)
-        guard !tokens.isEmpty else { return true }
         var garbledTokens = 0
         let internalNoiseChars = CharacterSet(charactersIn: ";\"[]{}<>\\|")
         for tokenSub in tokens {
@@ -578,7 +599,7 @@ public enum RBTranslationTextGrouper {
             .filter { !$0.isEmpty }
         guard !rawTokens.isEmpty else { return false }
 
-        // 1. Explicit HUD bracket / pipe / repeated-gauge OCR artifacts inside the HUD band.
+        // 1. Explicit HUD bracket / pipe / repeated-gauge / noisy slash-fraction / RewindBox JIT toast artifacts.
         if !hasCJK {
             if trimmed.contains("[") || trimmed.contains("]") || trimmed.contains("|") {
                 return true
@@ -586,6 +607,53 @@ public enum RBTranslationTextGrouper {
             if trimmed.contains("III") || trimmed.contains("lll") || trimmed.contains("0000") || trimmed.contains("OOOO") {
                 return true
             }
+            // Noisy HUD fraction counters inside top/bottom HUD band ("020/020", "1e0/0c0", "1e0/0c0 as").
+            if rawTokens.contains(where: { tok in
+                let c = tok.trimmingCharacters(in: CharacterSet(charactersIn: ".,!?;()[]{}<>\"'"))
+                guard c.contains("/"), c.count <= 11 else { return false }
+                let digits = c.unicodeScalars.filter { CharacterSet.decimalDigits.contains($0) }.count
+                return digits >= 2
+            }) {
+                return true
+            }
+            // Defensive filter against RewindBox emulator/JIT diagnostic banners ("JIT activé · Mupen64Plus-Next (dynarec)").
+            let lowerTrimmed = trimmed.lowercased()
+            if lowerTrimmed.contains("dynarec")
+                || lowerTrimmed.contains("mupen64")
+                || lowerTrimmed.contains("snes9x")
+                || lowerTrimmed.contains("jit activ")
+                || lowerTrimmed.contains("jit enabled")
+            {
+                return true
+            }
+        }
+
+        // Preserve explicit top-bar navigation buttons & mode headers ("◀◀ BACK", "44 BACK",
+        // "1 Player Game", "1P Mode", "Player Select", "Mode Select") even in the top strip.
+        let navButtonWords: Set<String> = ["back", "return", "exit", "cancel", "close", "skip", "next", "prev"]
+        if rawTokens.count <= 2,
+           let lastNav = rawTokens.last?.trimmingCharacters(in: CharacterSet(charactersIn: ".,!?;()[]{}<>◀◄▶►«»\"'")).lowercased(),
+           navButtonWords.contains(lastNav)
+        {
+            if rawTokens.count == 1 {
+                return false
+            }
+            let prefixClean = rawTokens[0].trimmingCharacters(in: CharacterSet(charactersIn: "<>◀◄▶►«» "))
+            if prefixClean.isEmpty || prefixClean == "44" || prefixClean == "4" || prefixClean == "<<" || prefixClean == ">>" {
+                return false
+            }
+        }
+        let lowerForModeHeader = trimmed.lowercased()
+        if (lowerForModeHeader.contains("player game")
+            || lowerForModeHeader.contains("playergame")
+            || lowerForModeHeader.contains("player mode")
+            || lowerForModeHeader == "1p mode"
+            || lowerForModeHeader == "vs mode"
+            || lowerForModeHeader == "mode select")
+            && !lowerForModeHeader.contains("score")
+            && !lowerForModeHeader.contains("time")
+        {
+            return false
         }
 
         let stripChars = CharacterSet(charactersIn: ".,!?;()[]{}<>\"'|-=_•%♥❤★☆")
@@ -930,17 +998,39 @@ public enum RBTranslationTextGrouper {
                     let combinedText = joinFragments(last.text, line.text, sameLine: true)
                     let combinedBox = last.screenNormalizedBox.union(line.screenNormalizedBox)
                     let avgConf = (last.confidence + line.confidence) * 0.5
+                    let avgProm = (last.foregroundProminence + line.foregroundProminence) * 0.5
                     mergedHorizontal[mergedHorizontal.count - 1] = RBRecognizedLine(
                         text: combinedText,
                         confidence: avgConf,
                         screenNormalizedBox: combinedBox,
                         screenIndex: screenIndex,
                         screenOutputRect: screenOutputRect,
-                        screenSourceRect: screenSourceRect
+                        screenSourceRect: screenSourceRect,
+                        foregroundProminence: avgProm
                     )
                     diag.mergedCount += 1
                 } else {
                     mergedHorizontal.append(line)
+                }
+            }
+
+            // Step 1b: strip leading chevron OCR artifacts from top-bar navigation buttons ("44 BACK" / "◀◀ BACK" -> "BACK").
+            for idx in mergedHorizontal.indices {
+                let cleanedNav = stripLeadingNavArrowArtifact(
+                    mergedHorizontal[idx].text,
+                    screenBox: mergedHorizontal[idx].screenNormalizedBox
+                )
+                if cleanedNav != mergedHorizontal[idx].text {
+                    let orig = mergedHorizontal[idx]
+                    mergedHorizontal[idx] = RBRecognizedLine(
+                        text: cleanedNav,
+                        confidence: orig.confidence,
+                        screenNormalizedBox: orig.screenNormalizedBox,
+                        screenIndex: orig.screenIndex,
+                        screenOutputRect: orig.screenOutputRect,
+                        screenSourceRect: orig.screenSourceRect,
+                        foregroundProminence: orig.foregroundProminence
+                    )
                 }
             }
 
@@ -1018,7 +1108,9 @@ public enum RBTranslationTextGrouper {
                        trimmed.count <= 10,
                        lb.maxY <= 0.105,
                        lb.width <= 0.20,
-                       lb.height <= 0.075
+                       lb.height <= 0.075,
+                       !rosterDisqualifyingUIWords.contains(trimmed.lowercased()),
+                       !["menu", "close", "next", "prev", "pause", "settings"].contains(trimmed.lowercased())
                     {
                         let adjacentToHUD = confirmedTopHUDBoxes.contains { hb in
                             let overlapX = min(lb.maxX, hb.maxX) - max(lb.minX, hb.minX)
@@ -1054,6 +1146,19 @@ public enum RBTranslationTextGrouper {
                 }
             }
             guard !meaningfulLines.isEmpty else { continue }
+
+            // Step 2.4: Detect 2D character portrait / roster grids (e.g. 2+ stacked rows of >= 3 compact
+            // name tiles separated by tall portrait spacing, with no UI command words) so character portraits
+            // (Mario, DK, Link, Samus, Yoshi, Kirby, Fox, Pikachu, etc.) are NEVER covered by dark boxes or
+            // mistranslated into common nouns ("Lien", "renard"), without any global word blacklist!
+            let portraitRosterIndices = detectPortraitRosterGridIndices(in: meaningfulLines)
+            if !portraitRosterIndices.isEmpty {
+                diag.rejectedHUD += portraitRosterIndices.count
+                meaningfulLines = meaningfulLines.enumerated().compactMap { idx, line in
+                    portraitRosterIndices.contains(idx) ? nil : line
+                }
+                guard !meaningfulLines.isEmpty else { continue }
+            }
 
             // Step 2.5: Detect structured vertical and horizontal menu lists (aligned, regularly spaced
             // short options such as "Story mode / Continue / Action mode", "Beginner / Normal / Expert",
@@ -1302,10 +1407,13 @@ public enum RBTranslationTextGrouper {
             }
 
             if chain.count == 2 {
-                // Keep 2-line right-staggered title headers ("Sky Palace / Movement", "Progress / Log",
-                // "Message / Speed", "Fight / Monsters") out of discrete vertical menus so they merge
+                // Keep 2-line staggered title headers ("Sky Palace / Movement", "Progress / Log",
+                // "Message / Speed", "Fight / Monsters") AND tall 2-line compound banner titles
+                // ("Mode / Select", "Stage / Select") out of discrete vertical menus so they merge
                 // into one idiomatic phrase instead of splitting into 2 tiny offset bubbles.
-                if isStaggeredTitlePair(chainLines[0], chainLines[1]) {
+                if isStaggeredTitlePair(chainLines[0], chainLines[1])
+                    || isCompoundTopTitlePair(chainLines[0], chainLines[1])
+                {
                     continue
                 }
                 if allCapsChain && !screenCenteredChain && !hasMarker && maxWords >= 3 {
@@ -1448,6 +1556,166 @@ public enum RBTranslationTextGrouper {
         }
         let unionBox = tb.union(bb)
         return unionBox.width <= 0.44
+    }
+
+    private static let compoundTitleSecondWords: Set<String> = [
+        "select", "menu", "screen", "options", "settings", "setup", "config",
+        "test", "status", "log", "speed", "movement", "monsters", "mode",
+    ]
+
+    /// Detects a tall 2-line compound title banner in the upper screen (e.g. `"Mode" / "Select"`,
+    /// `"Stage" / "Select"`, `"Character" / "Select"`, `"Sound" / "Test"`) while keeping parallel
+    /// choice pairs (`"1P Mode" / "VS Mode"`, `"Yes" / "No"`, `"Beginner" / "Normal" / "Expert"`) separate.
+    private static func isCompoundTopTitlePair(
+        _ top: RBRecognizedLine,
+        _ bottom: RBRecognizedLine
+    ) -> Bool {
+        let topText = top.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let bottomText = bottom.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !topText.isEmpty, !bottomText.isEmpty else { return false }
+        guard extractLeadingMarker(topText) == nil, extractLeadingMarker(bottomText) == nil else { return false }
+        guard !endsWithSentenceTerminator(topText), !endsWithSentenceTerminator(bottomText) else { return false }
+        guard !isTabularStatLine(topText), !isTabularStatLine(bottomText) else { return false }
+        let topWords = topText.split(whereSeparator: \.isWhitespace)
+        let bottomWords = bottomText.split(whereSeparator: \.isWhitespace)
+        guard topWords.count >= 1 && topWords.count <= 2, bottomWords.count == 1 else { return false }
+
+        let bottomLower = bottomText.lowercased()
+        guard compoundTitleSecondWords.contains(bottomLower) else { return false }
+        // Exclude parallel choices that share the same head word (e.g. "1P Mode" / "VS Mode").
+        if topText.lowercased().contains(bottomLower) { return false }
+
+        let tb = top.screenNormalizedBox
+        let bb = bottom.screenNormalizedBox
+        guard tb.minY <= 0.25 else { return false }
+        let minH = min(tb.height, bb.height)
+        let maxH = max(tb.height, bb.height)
+        guard minH > 0, maxH >= 0.048, (maxH / minH) <= 1.75 else { return false }
+        let gapY = bb.minY - tb.maxY
+        guard gapY >= -minH * 0.35, gapY <= maxH * 0.70 else { return false }
+        let alignedX = abs(tb.minX - bb.minX) <= 0.065 || abs(tb.midX - bb.midX) <= 0.075
+        guard alignedX else { return false }
+        return tb.union(bb).width <= 0.42
+    }
+
+    private static let rosterDisqualifyingUIWords: Set<String> = [
+        "back", "option", "options", "data", "mode", "select", "start", "continue", "new",
+        "save", "load", "exit", "quit", "yes", "no", "ok", "cancel", "level", "easy", "normal",
+        "hard", "expert", "beginner", "stock", "time", "score", "high", "total", "attack",
+        "magic", "item", "items", "equip", "skills", "status", "party", "map", "shop", "buy",
+        "sell", "run", "defend", "guard", "fight", "move", "log", "speed", "play", "help",
+        "sound", "music", "on", "off", "return", "stage", "world", "player", "game", "versus", "vs",
+    ]
+
+    /// Structurally detects 2D character portrait / roster grids (e.g. 2+ rows × 3+ columns of short
+    /// name labels separated by tall portrait-tile vertical pitch `>= 2.5× textH`, containing no UI
+    /// command verbs) so fighter/character portraits stay completely clean without any global blacklist.
+    private static func detectPortraitRosterGridIndices(in lines: [RBRecognizedLine]) -> Set<Int> {
+        guard lines.count >= 4 else { return [] }
+
+        func isPortraitCellCandidate(_ line: RBRecognizedLine) -> Bool {
+            let trimmed = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, trimmed.count <= 14 else { return false }
+            if endsWithSentenceTerminator(trimmed) || trimmed.contains(":") || trimmed.contains("/") {
+                return false
+            }
+            if extractLeadingMarker(trimmed) != nil { return false }
+            let box = line.screenNormalizedBox
+            guard box.width <= 0.20, box.height <= 0.065 else { return false }
+            let words = trimmed.split(whereSeparator: \.isWhitespace)
+            guard words.count >= 1 && words.count <= 2 else { return false }
+            for w in words {
+                let lower = String(w).trimmingCharacters(in: .punctuationCharacters).lowercased()
+                if rosterDisqualifyingUIWords.contains(lower) {
+                    return false
+                }
+            }
+            return true
+        }
+
+        let candidates = lines.indices.filter { isPortraitCellCandidate(lines[$0]) }
+        guard candidates.count >= 4 else { return [] }
+
+        // Group candidate cells into horizontal rows sharing the same visual baseline.
+        var rows: [[Int]] = []
+        for idx in candidates {
+            let box = lines[idx].screenNormalizedBox
+            if let rIdx = rows.firstIndex(where: { row in
+                guard let first = row.first else { return false }
+                let fb = lines[first].screenNormalizedBox
+                return abs(fb.midY - box.midY) <= max(fb.height, box.height) * 0.65
+            }) {
+                rows[rIdx].append(idx)
+            } else {
+                rows.append([idx])
+            }
+        }
+
+        // Keep rows with >= 3 distinct horizontally separated cells.
+        let wideRows: [(avgY: CGFloat, avgH: CGFloat, indices: [Int])] = rows.compactMap { row in
+            let sorted = row.sorted { lines[$0].screenNormalizedBox.minX < lines[$1].screenNormalizedBox.minX }
+            guard sorted.count >= 3 else { return nil }
+            let avgY = sorted.map { lines[$0].screenNormalizedBox.midY }.reduce(0, +) / CGFloat(sorted.count)
+            let avgH = sorted.map { lines[$0].screenNormalizedBox.height }.reduce(0, +) / CGFloat(sorted.count)
+            return (avgY, avgH, sorted)
+        }.sorted { $0.avgY < $1.avgY }
+
+        guard !wideRows.isEmpty else { return [] }
+
+        var suppressed = Set<Int>()
+        // Case A: 2D portrait grid (>= 2 rows with >= 3 cells each, separated by tall portrait pitch >= 2.5× textH
+        //         and column X-alignment between rows).
+        if wideRows.count >= 2 {
+            for i in 0..<(wideRows.count - 1) {
+                for j in (i + 1)..<wideRows.count {
+                    let top = wideRows[i]
+                    let bottom = wideRows[j]
+                    let pitch = bottom.avgY - top.avgY
+                    let avgH = max(0.01, (top.avgH + bottom.avgH) * 0.5)
+                    guard pitch >= avgH * 2.5, pitch <= 0.36 else { continue }
+                    // Verify at least 2 columns align vertically across the two portrait rows.
+                    var alignedCols = 0
+                    for ti in top.indices {
+                        let tMidX = lines[ti].screenNormalizedBox.midX
+                        if bottom.indices.contains(where: { abs(lines[$0].screenNormalizedBox.midX - tMidX) <= 0.08 }) {
+                            alignedCols += 1
+                        }
+                    }
+                    if alignedCols >= 2 {
+                        suppressed.formUnion(top.indices)
+                        suppressed.formUnion(bottom.indices)
+                    }
+                }
+            }
+        }
+
+        // Case B: Single horizontal strip of >= 4 evenly spaced ALL-CAPS short name cells in the upper/mid
+        //         screen (when one row of a 2D roster wasn't read or a fighting game uses a 1×N portrait bar).
+        for row in wideRows where row.indices.count >= 4 {
+            let allCapsCount = row.indices.filter { idx in
+                let t = lines[idx].text.trimmingCharacters(in: .whitespacesAndNewlines)
+                return t.allSatisfy { !$0.isLetter || $0.isUppercase }
+            }.count
+            if allCapsCount >= 3 && row.avgY <= 0.65 {
+                suppressed.formUnion(row.indices)
+            }
+        }
+
+        return suppressed
+    }
+
+    private static func stripLeadingNavArrowArtifact(_ raw: String, screenBox: CGRect) -> String {
+        guard screenBox.maxY <= 0.22 else { return raw }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parts = trimmed.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard parts.count == 2 else { return raw }
+        let navWords: Set<String> = ["back", "return", "exit", "cancel", "close"]
+        guard navWords.contains(parts[1].lowercased()) else { return raw }
+        let prefix = parts[0].trimmingCharacters(in: CharacterSet(charactersIn: "<>◀◄▶►«» "))
+        if prefix.isEmpty || prefix == "44" || prefix == "4" || prefix == "<<" || prefix == ">>" {
+            return parts[1]
+        }
+        return raw
     }
 
     /// Strict transitive reading-order sort: sorts deterministically by vertical center, groups ONLY
@@ -1730,6 +1998,16 @@ public enum RBTranslationTextGrouper {
         return ".!?。！？…".contains(last)
     }
 
+    private static func endsWithEllipsisOrAbbreviation(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasSuffix("...") || trimmed.hasSuffix("…") {
+            return true
+        }
+        let lower = trimmed.lowercased()
+        let abbrevs = ["mr.", "mrs.", "ms.", "dr.", "st.", "no.", "vs."]
+        return abbrevs.contains { lower.hasSuffix($0) }
+    }
+
     private static func isAllCapsLatin(_ raw: String) -> Bool {
         var latinLetters = 0
         for ch in raw where ch.isLetter && ch.isASCII {
@@ -1874,7 +2152,7 @@ public enum RBTranslationTextGrouper {
             let bothCentered = abs(pb.midX - nb.midX) <= 0.055
                 && abs(pb.minX - nb.minX) >= 0.015
             if !prevAllCaps && !nextAllCaps && isShortStandaloneLabel(prevText) {
-                if isStaggeredTitlePair(previousLine, nextLine) {
+                if isStaggeredTitlePair(previousLine, nextLine) || isCompoundTopTitlePair(previousLine, nextLine) {
                     return false
                 }
                 let nextWords = nextText.split(whereSeparator: \.isWhitespace).count
@@ -1900,6 +2178,9 @@ public enum RBTranslationTextGrouper {
             //     - OR compact <=2-word menu entries ("NEW GAME" / "CONTINUE" / "OPTIONS", "YES" / "NO"),
             //     while preserving left-aligned multi-word ALL-CAPS wrapped dialogue ("THE DARK LORD" / "HAS RETURNED").
             if prevAllCaps && nextAllCaps {
+                if isCompoundTopTitlePair(previousLine, nextLine) {
+                    return false
+                }
                 let screenCenteredDistinctWidth = abs(pb.midX - 0.5) <= 0.075
                     && abs(nb.midX - 0.5) <= 0.075
                     && abs(pb.width - nb.width) >= 0.03
@@ -1969,8 +2250,8 @@ public enum RBTranslationTextGrouper {
             {
                 separator = "\n"
             } else if endsWithSentenceTerminator(prevTrim),
-                      !currLowerCont,
-                      pb.width < blockMaxWidth * 0.80
+                      pb.width < blockMaxWidth * 0.80,
+                      (!currLowerCont || !endsWithEllipsisOrAbbreviation(prevTrim))
             {
                 separator = "\n"
             } else if !currLowerCont,
@@ -1986,9 +2267,10 @@ public enum RBTranslationTextGrouper {
                       (firstCurr == "「" || firstCurr == "『" || firstCurr == "—")
             {
                 separator = "\n"
-            } else if ordered.count == 2 && isStaggeredTitlePair(prev, curr) {
+            } else if ordered.count == 2 && (isStaggeredTitlePair(prev, curr) || isCompoundTopTitlePair(prev, curr)) {
                 // Keep 2-line staggered title headers ("Sky Palace Movement", "Progress Log",
-                // "Message Speed", "Fight Monsters") as one unified translation segment.
+                // "Message Speed", "Fight Monsters") and tall compound top titles ("Mode Select")
+                // as one unified translation segment.
                 separator = nil
             } else if !currLowerCont, (cb.minX - pb.minX) >= maxH * 1.35 {
                 separator = "\n"
@@ -2010,15 +2292,18 @@ public enum RBTranslationTextGrouper {
         for para in paragraphs {
             guard let first = para.lines.first else { continue }
             var combined = first.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            var segBox = first.screenNormalizedBox
             for line in para.lines.dropFirst() {
                 combined = joinFragments(combined, line.text, sameLine: false)
+                segBox = segBox.union(line.screenNormalizedBox)
             }
             if let extracted = extractLeadingMarker(combined) {
                 segments.append(
                     RBStructuredTextSegment(
                         leadingMarker: extracted.marker,
                         text: extracted.body,
-                        trailingSeparator: para.separatorAfter
+                        trailingSeparator: para.separatorAfter,
+                        screenNormalizedBox: segBox
                     )
                 )
             } else {
@@ -2026,7 +2311,8 @@ public enum RBTranslationTextGrouper {
                     RBStructuredTextSegment(
                         leadingMarker: "",
                         text: combined,
-                        trailingSeparator: para.separatorAfter
+                        trailingSeparator: para.separatorAfter,
+                        screenNormalizedBox: segBox
                     )
                 )
             }
@@ -2041,9 +2327,6 @@ public enum RBTranslationTextGrouper {
         if ordered.count <= 1 {
             if unionBox.width <= 0.68 && abs(unionBox.midX - 0.5) <= 0.065 {
                 return .center
-            }
-            if unionBox.maxX >= 0.88 && unionBox.width <= 0.35 {
-                return .trailing
             }
             return .leading
         }
@@ -2077,6 +2360,11 @@ public enum RBTranslationTextGrouper {
             return false
         }
 
+        // Never glue a bright foreground UI item onto a dim background watermark fragment.
+        if abs(left.foregroundProminence - right.foregroundProminence) >= 0.45 {
+            return false
+        }
+
         // Strict co-linear same-row check prevents stealing right-edge tokens from the next stacked line.
         guard areBoxesOnSameVisualRow(lb, rb) else { return false }
 
@@ -2084,6 +2372,14 @@ public enum RBTranslationTextGrouper {
         let gapX = rb.minX - lb.maxX
         let leftTrim = left.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let rightTrim = right.text.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // Never glue an ALL-CAPS standalone menu command ("OPTION", "DATA", "BACK") onto a mixed-case
+        // background logo fragment ("Smash", "Super") across a visible gap.
+        let leftAllCapsWord = isAllCapsLatin(leftTrim) && !leftTrim.contains(" ")
+        let rightHasLower = rightTrim.contains(where: { $0.isLetter && $0.isLowercase })
+        if leftAllCapsWord && rightHasLower && gapX > avgH * 0.35 {
+            return false
+        }
 
         // Do not glue a stray low-confidence single Latin letter (e.g. "!" misread as "Y" after "READY")
         // unless preceded by a button-prompt verb ("Press Y", "Hold B") or keyboard row.
@@ -2103,6 +2399,20 @@ public enum RBTranslationTextGrouper {
         let isInlineSingleChar = (leftTrim.count == 1 || rightTrim.count == 1)
         let isBottomAllCapsTitleRow = lb.minY >= 0.70 && rb.minY >= 0.70
             && isAllCapsLatin(leftTrim) && isAllCapsLatin(rightTrim)
+        let bothSingleAllCaps = !leftTrim.contains(" ") && !rightTrim.contains(" ")
+            && leftTrim.count >= 2 && leftTrim.count <= 10
+            && rightTrim.count >= 2 && rightTrim.count <= 10
+            && leftTrim.allSatisfy({ !$0.isLetter || $0.isUppercase })
+            && rightTrim.allSatisfy({ !$0.isLetter || $0.isUppercase })
+        let isKnownAllCapsPair: Bool = {
+            guard bothSingleAllCaps else { return false }
+            let pair = "\(leftTrim.lowercased()) \(rightTrim.lowercased())"
+            return [
+                "1p mode", "vs mode", "new game", "high score", "total high", "time attack",
+                "stage select", "mode select", "world map", "player select", "press start",
+                "game over", "story mode", "action mode", "1p game",
+            ].contains(pair)
+        }()
         let maxWordGap: CGFloat
         if isPureNumericOrCounter(rightTrim) {
             maxWordGap = max(minH * 0.90, 0.020)
@@ -2112,6 +2422,9 @@ public enum RBTranslationTextGrouper {
         } else if isBottomAllCapsTitleRow {
             // Keep wide-spaced title/copyright lines unified ("ALL" + "RIGHTS RESERVED").
             maxWordGap = min(0.105, max(avgH * 2.30, 0.062))
+        } else if bothSingleAllCaps && !isKnownAllCapsPair && lb.minY < 0.65 {
+            // Prevent adjacent ALL-CAPS character portrait cells ("YOSHI" | "KIRBY" | "FOX") from fusing.
+            maxWordGap = min(0.026, max(avgH * 0.80, 0.018))
         } else {
             maxWordGap = min(0.062, max(avgH * 1.45, 0.036))
         }
@@ -2168,8 +2481,8 @@ public enum RBTranslationTextGrouper {
             return false
         }
 
-        // Guard against merging distinct left/right columns with zero overlap (except staggered 2-line titles).
-        if isStaggeredTitlePair(previousLine, nextLine) {
+        // Guard against merging distinct left/right columns with zero overlap (except 2-line titles).
+        if isStaggeredTitlePair(previousLine, nextLine) || isCompoundTopTitlePair(previousLine, nextLine) {
             return true
         }
         if overlapX < -0.02 {
