@@ -109,12 +109,29 @@ void rhi_metal_copy_rect(
     uint16_t w, uint16_t h,
     bool mask_test, bool set_mask);
 
+// Per-frame CPU/JIT/CD phase statistics passed from BeetleMetalCore.mm
+typedef struct RhiMetalHostPhaseStats {
+    double   lightrec_ms;
+    double   interp_ms;
+    double   cd_read_ms;
+    uint32_t lightrec_calls;
+    uint32_t interp_calls;
+    uint32_t interp_fallbacks;
+    uint32_t cd_sectors;
+    int      jit_status; // 0=interpreter, 1=warmup_interp, 2=lightrec_arm64
+} RhiMetalHostPhaseStats;
+
 // RewindBox native host bridge hooks (called by BeetleMetalCore.mm)
 void rhi_metal_host_set_layer(void* ca_metal_layer, uint32_t width, uint32_t height);
 void rhi_metal_host_set_external_layer(void* ca_metal_layer);
 void rhi_metal_host_set_cache_dir(const char* cache_dir);
 void rhi_metal_host_set_content_paths(const char* saves_dir, const char* rom_path);
 void rhi_metal_host_set_log_path(const char* log_path);
+void rhi_metal_host_set_session_info(const char* session_id, const char* core_version,
+                                     const char* disc_serial, const char* game_title,
+                                     uint32_t compat_flags);
+void rhi_metal_host_set_controller_summary(const char* p1_summary, const char* p2_summary,
+                                           uint32_t total_pad_errors);
 void rhi_metal_host_set_slang_hook(NeoBeetleMetalSlangHookFn fn, void* user_data);
 void rhi_metal_host_apply_config(const NeoBeetleMetalGraphicsConfig* cfg);
 void rhi_metal_host_reload_hd_textures(void);
@@ -122,6 +139,7 @@ void rhi_metal_host_notify_memory_pressure(uint32_t level);
 void rhi_metal_host_present_software_frame(const void* fb, unsigned width, unsigned height, unsigned pitch);
 void rhi_metal_host_record_frame_timing(double cpu_ms, double frame_ms, bool jit_active,
                                         uint8_t renderer_mode, double target_fps, bool core_ran);
+void rhi_metal_host_record_frame_phases(const RhiMetalHostPhaseStats* phases);
 void rhi_metal_host_get_metrics(NeoBeetleMetalMetrics* out_metrics);
 int  rhi_metal_host_capture_screenshot(uint8_t** out_rgba, uint32_t* out_w, uint32_t* out_h);
 

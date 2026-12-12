@@ -331,21 +331,44 @@ def wire_native_metal(src_dir: Path) -> None:
     )
 
     # 5. mednafen/psx/cpu.c: expose truthful runtime Lightrec ARM64 execution status
-    #    (zero change to Lot 30 patch SHA-256; distinguishes actual executed Lightrec
-    #    blocks vs interpreter warmup / runtime fault fallback).
+    #    and coarse CPU/Lightrec/Interpreter phase timers (zero change to Lot 30 patch SHA-256).
     cpu_c = src_dir / 'mednafen' / 'psx' / 'cpu.c'
+    replace_once(
+        cpu_c,
+        '#include <assert.h>',
+        '#include <assert.h>\n#include <time.h>',
+        'cpu.c include time.h',
+    )
     replace_once(
         cpu_c,
         'static bool lightrec_failed;',
         'static bool lightrec_failed;\n'
-        'static volatile int beetle_metal_last_run_lightrec = 0;',
-        'cpu.c beetle_metal_last_run_lightrec decl',
+        'static volatile int beetle_metal_last_run_lightrec = 0;\n'
+        'static uint64_t bm_cpu_lightrec_ns = 0;\n'
+        'static uint64_t bm_cpu_interp_ns = 0;\n'
+        'static uint32_t bm_cpu_lightrec_calls = 0;\n'
+        'static uint32_t bm_cpu_interp_calls = 0;\n'
+        'static uint32_t bm_cpu_interp_fallbacks = 0;\n'
+        'static inline uint64_t bm_cpu_now_ns(void)\n'
+        '{\n'
+        '#ifdef __APPLE__\n'
+        '   return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);\n'
+        '#else\n'
+        '   return 0;\n'
+        '#endif\n'
+        '}',
+        'cpu.c beetle_metal_last_run_lightrec & phase timers decl',
     )
     replace_once(
         cpu_c,
         '   lightrec_failed = false;\n#endif\n\n   return self;',
         '   lightrec_failed = false;\n'
-        '   beetle_metal_last_run_lightrec = 0;\n#endif\n\n   return self;',
+        '   beetle_metal_last_run_lightrec = 0;\n'
+        '   bm_cpu_lightrec_ns = 0;\n'
+        '   bm_cpu_interp_ns = 0;\n'
+        '   bm_cpu_lightrec_calls = 0;\n'
+        '   bm_cpu_interp_calls = 0;\n'
+        '   bm_cpu_interp_fallbacks = 0;\n#endif\n\n   return self;',
         'cpu.c reset beetle_metal_last_run_lightrec in CPU_New',
     )
     replace_once(
@@ -364,15 +387,30 @@ def wire_native_metal(src_dir: Path) -> None:
         '   return CPU_RunReal(self, timestamp_in);',
         '   if (psx_dynarec != DYNAREC_DISABLED && lightrec_state)\n'
         '   {\n'
+        '      uint64_t bm_t0 = bm_cpu_now_ns();\n'
         '      int32_t timestamp = lightrec_plugin_execute(self, timestamp_in);\n'
+        '      uint64_t bm_dt = bm_cpu_now_ns() - bm_t0;\n'
         '\n'
         '      if (psx_dynarec != DYNAREC_DISABLED)\n'
         '      {\n'
-        '         beetle_metal_last_run_lightrec = (psx_dynarec == DYNAREC_EXECUTE && !lightrec_failed) ? 1 : 0;\n'
+        '         if (psx_dynarec == DYNAREC_EXECUTE && !lightrec_failed)\n'
+        '         {\n'
+        '            beetle_metal_last_run_lightrec = 1;\n'
+        '            bm_cpu_lightrec_ns += bm_dt;\n'
+        '            bm_cpu_lightrec_calls++;\n'
+        '         }\n'
+        '         else\n'
+        '         {\n'
+        '            beetle_metal_last_run_lightrec = 0;\n'
+        '            bm_cpu_interp_ns += bm_dt;\n'
+        '            bm_cpu_interp_calls++;\n'
+        '         }\n'
         '         return timestamp;\n'
         '      }\n'
         '\n'
         '      /* lightrec gave up during the frame: the interpreter ends it */\n'
+        '      bm_cpu_lightrec_ns += bm_dt;\n'
+        '      bm_cpu_interp_fallbacks++;\n'
         '      beetle_metal_last_run_lightrec = 0;\n'
         '      timestamp_in = timestamp;\n'
         '   }\n'
@@ -381,8 +419,14 @@ def wire_native_metal(src_dir: Path) -> None:
         '      beetle_metal_last_run_lightrec = 0;\n'
         '   }\n'
         '#endif\n'
-        '   return CPU_RunReal(self, timestamp_in);',
-        'cpu.c track actual Lightrec execution in CPU_Run',
+        '   {\n'
+        '      uint64_t bm_t0 = bm_cpu_now_ns();\n'
+        '      int32_t bm_ts = CPU_RunReal(self, timestamp_in);\n'
+        '      bm_cpu_interp_ns += (bm_cpu_now_ns() - bm_t0);\n'
+        '      bm_cpu_interp_calls++;\n'
+        '      return bm_ts;\n'
+        '   }',
+        'cpu.c track actual Lightrec execution and phase time in CPU_Run',
     )
     replace_once(
         cpu_c,
@@ -409,8 +453,657 @@ def wire_native_metal(src_dir: Path) -> None:
         '   if (beetle_metal_cpu_is_lightrec_executing())\n'
         '      return 2;\n'
         '   return 1;\n'
+        '}\n'
+        '\n'
+        'void beetle_metal_cpu_take_phase_stats(\n'
+        '   uint64_t *out_lightrec_ns, uint64_t *out_interp_ns,\n'
+        '   uint32_t *out_lightrec_calls, uint32_t *out_interp_calls,\n'
+        '   uint32_t *out_interp_fallbacks)\n'
+        '{\n'
+        '   if (out_lightrec_ns)      *out_lightrec_ns = bm_cpu_lightrec_ns;\n'
+        '   if (out_interp_ns)        *out_interp_ns = bm_cpu_interp_ns;\n'
+        '   if (out_lightrec_calls)   *out_lightrec_calls = bm_cpu_lightrec_calls;\n'
+        '   if (out_interp_calls)     *out_interp_calls = bm_cpu_interp_calls;\n'
+        '   if (out_interp_fallbacks) *out_interp_fallbacks = bm_cpu_interp_fallbacks;\n'
+        '   bm_cpu_lightrec_ns = 0;\n'
+        '   bm_cpu_interp_ns = 0;\n'
+        '   bm_cpu_lightrec_calls = 0;\n'
+        '   bm_cpu_interp_calls = 0;\n'
+        '   bm_cpu_interp_fallbacks = 0;\n'
         '}',
-        'cpu.c expose beetle_metal_cpu_is_lightrec_executing',
+        'cpu.c expose beetle_metal_cpu_is_lightrec_executing & phase stats',
+    )
+
+    # 5b. mednafen/psx/cdc.c: coarse CD-ROM/CHD sector read timing for phase decomposition
+    cdc_c = src_dir / 'mednafen' / 'psx' / 'cdc.c'
+    replace_once(
+        cdc_c,
+        '#include <string.h>',
+        '#include <string.h>\n#include <time.h>\n\n'
+        'static uint64_t bm_cdc_read_ns = 0;\n'
+        'static uint32_t bm_cdc_sectors = 0;\n'
+        'static inline uint64_t bm_cdc_now_ns(void)\n'
+        '{\n'
+        '#ifdef __APPLE__\n'
+        '   return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);\n'
+        '#else\n'
+        '   return 0;\n'
+        '#endif\n'
+        '}\n'
+        'void beetle_metal_cdc_take_phase_stats(uint64_t *out_cd_read_ns, uint32_t *out_cd_sectors)\n'
+        '{\n'
+        '   if (out_cd_read_ns) *out_cd_read_ns = bm_cdc_read_ns;\n'
+        '   if (out_cd_sectors) *out_cd_sectors = bm_cdc_sectors;\n'
+        '   bm_cdc_read_ns = 0;\n'
+        '   bm_cdc_sectors = 0;\n'
+        '}',
+        'cdc.c phase timing decl',
+    )
+    replace_once(
+        cdc_c,
+        '   if (cd_async && cdc->SeekRetryCounter)\n'
+        '   {\n'
+        '      if (!CDIF_ReadRawSector(cdc->Cur_CDIF, target, cdc->CurSector, 0))\n'
+        '      {\n'
+        '         cdc->SeekRetryCounter--;\n'
+        '         cdc->PSRCounter = 33868800 / 75;\n'
+        '         return;\n'
+        '      }\n'
+        '   }\n'
+        '   else if (cd_warned_slow)\n'
+        '   {\n'
+        '      /* Return value intentionally discarded - on failure CDIF_ST\n'
+        '       * zeroes the buffer via cdromif.c and CDAccess_Image always\n'
+        '       * populates it to a defined state via MakeSubPQ + memset, so\n'
+        '       * DecodeSubQ below is safe to run on the buffer regardless. */\n'
+        '      (void)CDIF_ReadRawSector(cdc->Cur_CDIF, target, cdc->CurSector, -1);\n'
+        '   }\n'
+        '   else if (!CDIF_ReadRawSector(cdc->Cur_CDIF, target, cdc->CurSector, cd_slow_timeout))',
+        '   {\n'
+        '   uint64_t bm_cd_t0 = bm_cdc_now_ns();\n'
+        '   if (cd_async && cdc->SeekRetryCounter)\n'
+        '   {\n'
+        '      if (!CDIF_ReadRawSector(cdc->Cur_CDIF, target, cdc->CurSector, 0))\n'
+        '      {\n'
+        '         bm_cdc_read_ns += (bm_cdc_now_ns() - bm_cd_t0);\n'
+        '         cdc->SeekRetryCounter--;\n'
+        '         cdc->PSRCounter = 33868800 / 75;\n'
+        '         return;\n'
+        '      }\n'
+        '   }\n'
+        '   else if (cd_warned_slow)\n'
+        '   {\n'
+        '      /* Return value intentionally discarded - on failure CDIF_ST\n'
+        '       * zeroes the buffer via cdromif.c and CDAccess_Image always\n'
+        '       * populates it to a defined state via MakeSubPQ + memset, so\n'
+        '       * DecodeSubQ below is safe to run on the buffer regardless. */\n'
+        '      (void)CDIF_ReadRawSector(cdc->Cur_CDIF, target, cdc->CurSector, -1);\n'
+        '   }\n'
+        '   else if (!CDIF_ReadRawSector(cdc->Cur_CDIF, target, cdc->CurSector, cd_slow_timeout))',
+        'cdc.c time CDIF_ReadRawSector begin',
+    )
+    replace_once(
+        cdc_c,
+        '      /* Same intentional-discard contract as above. */\n'
+        '      (void)CDIF_ReadRawSector(cdc->Cur_CDIF, target, cdc->CurSector, -1);\n'
+        '   }\n'
+        '\n'
+        '   PS_CDC_DecodeSubQ(cdc, target + 2352);',
+        '      /* Same intentional-discard contract as above. */\n'
+        '      (void)CDIF_ReadRawSector(cdc->Cur_CDIF, target, cdc->CurSector, -1);\n'
+        '   }\n'
+        '   bm_cdc_read_ns += (bm_cdc_now_ns() - bm_cd_t0);\n'
+        '   bm_cdc_sectors++;\n'
+        '   }\n'
+        '\n'
+        '   PS_CDC_DecodeSubQ(cdc, target + 2352);',
+        'cdc.c time CDIF_ReadRawSector end',
+    )
+
+    # 5c. mednafen/psx/frontio.h & frontio.c: per-port DualShock digital/analog startup override
+    #     (0x41 digital boot by default so Tekken 1/2 & all early PS1 games work on P1 & P2,
+    #     while DualShock games still switch to 0x73 via 0x43/0x44!) + SIO poll/reply/error telemetry.
+    frontio_h = src_dir / 'mednafen' / 'psx' / 'frontio.h'
+    replace_once(
+        frontio_h,
+        '   int32_t  chair_y;\n};',
+        '   int32_t  chair_y;\n   int      bm_port_index_plus1;\n};',
+        'frontio.h bm_port_index_plus1',
+    )
+
+    frontio_c = src_dir / 'mednafen' / 'psx' / 'frontio.c'
+    replace_once(
+        frontio_c,
+        '         uint32_t chair_colors[8];\n};',
+        '         uint32_t chair_colors[8];\n};\n\n'
+        '/* RewindBox Beetle Metal per-port DualShock startup mode & SIO telemetry */\n'
+        'static FrontIO *bm_active_fio = NULL;\n'
+        'static int      bm_port_analog_mode[8]   = { -1, -1, -1, -1, -1, -1, -1, -1 };\n'
+        'static uint32_t bm_port_sio_polls[8]     = { 0 };\n'
+        'static uint32_t bm_port_sio_errors[8]    = { 0 };\n'
+        'static uint8_t  bm_port_last_reply_id[8] = { 0 };\n'
+        'static uint8_t  bm_port_last_cmd[8]      = { 0 };\n'
+        'static uint8_t  bm_port_analog_active[8] = { 0 };\n'
+        'static uint8_t  bm_port_config_mode[8]   = { 0 };\n'
+        '\n'
+        'static inline void bm_frontio_record_reply(InputDevice *dev, uint8_t reply_id,\n'
+        '                                           uint8_t analog_active, uint8_t config_mode)\n'
+        '{\n'
+        '   int p = dev ? (dev->bm_port_index_plus1 - 1) : -1;\n'
+        '   if (p >= 0 && p < 8)\n'
+        '   {\n'
+        '      bm_port_last_reply_id[p] = reply_id;\n'
+        '      bm_port_analog_active[p] = analog_active;\n'
+        '      bm_port_config_mode[p]   = config_mode;\n'
+        '   }\n'
+        '}\n'
+        '\n'
+        'static inline void bm_frontio_record_cmd(InputDevice *dev, uint8_t cmd, int is_poll, int is_err)\n'
+        '{\n'
+        '   int p = dev ? (dev->bm_port_index_plus1 - 1) : -1;\n'
+        '   if (p >= 0 && p < 8)\n'
+        '   {\n'
+        '      bm_port_last_cmd[p] = cmd;\n'
+        '      if (is_poll) bm_port_sio_polls[p]++;\n'
+        '      if (is_err)  bm_port_sio_errors[p]++;\n'
+        '   }\n'
+        '}',
+        'frontio.c telemetry & per-port analog mode state',
+    )
+    replace_once(
+        frontio_c,
+        '   for (i = 0; i < 2; i++)\n'
+        '      self->DevicesTap[i] = (InputDevice_Multitap *)Device_Multitap_Create();\n'
+        '\n'
+        '   FrontIO_MapDevicesToPorts(self_);\n'
+        '}',
+        '   for (i = 0; i < 2; i++)\n'
+        '      self->DevicesTap[i] = (InputDevice_Multitap *)Device_Multitap_Create();\n'
+        '\n'
+        '   FrontIO_MapDevicesToPorts(self_);\n'
+        '   bm_active_fio = self;\n'
+        '}',
+        'frontio.c track bm_active_fio in Ctor',
+    )
+    replace_once(
+        frontio_c,
+        '   if(self->DummyDevice)\n'
+        '      free(self->DummyDevice);\n'
+        '   self->DummyDevice = NULL;\n'
+        '}',
+        '   if(self->DummyDevice)\n'
+        '      free(self->DummyDevice);\n'
+        '   self->DummyDevice = NULL;\n'
+        '   if (bm_active_fio == self)\n'
+        '      bm_active_fio = NULL;\n'
+        '}',
+        'frontio.c clear bm_active_fio in Destroy',
+    )
+    replace_once(
+        frontio_c,
+        '   (self->Devices[port])->vt->SetAMCT((self->Devices[port]), self->amct_enabled);',
+        '   if (port < 8)\n'
+        '   {\n'
+        '      if (self->Devices[port])\n'
+        '         self->Devices[port]->bm_port_index_plus1 = (int)(port + 1);\n'
+        '      bm_port_sio_polls[port]     = 0;\n'
+        '      bm_port_sio_errors[port]    = 0;\n'
+        '      bm_port_last_reply_id[port] = 0;\n'
+        '      bm_port_last_cmd[port]      = 0;\n'
+        '      bm_port_analog_active[port] = (!strcmp(type, "dualanalog") || !strcmp(type, "analogjoy") ||\n'
+        '                                     !strcmp(type, "negcon") || !strcmp(type, "negconrumble")) ? 1 : 0;\n'
+        '      bm_port_config_mode[port]   = 0;\n'
+        '   }\n'
+        '   (self->Devices[port])->vt->SetAMCT((self->Devices[port]), self->amct_enabled);',
+        'frontio.c tag port index and reset telemetry in SetInput',
+    )
+    replace_once(
+        frontio_c,
+        '   self->amct_enabled = enabled;\n'
+        '   if(self->amct_enabled)\n'
+        '      self->analog_mode = setting_apply_analog_default;\n'
+        '   else\n'
+        '      self->analog_mode = true;\n'
+        '\n'
+        '   self->am_prev_info = self->analog_mode;',
+        '   {\n'
+        '      int bm_p = self->base.bm_port_index_plus1 - 1;\n'
+        '      int bm_ov = (bm_p >= 0 && bm_p < 8) ? bm_port_analog_mode[bm_p] : -1;\n'
+        '      if (bm_ov == 0)\n'
+        '      {\n'
+        '         self->amct_enabled = true;\n'
+        '         self->analog_mode = false;\n'
+        '      }\n'
+        '      else if (bm_ov == 1)\n'
+        '      {\n'
+        '         self->amct_enabled = false;\n'
+        '         self->analog_mode = true;\n'
+        '      }\n'
+        '      else\n'
+        '      {\n'
+        '         self->amct_enabled = enabled;\n'
+        '         if(self->amct_enabled)\n'
+        '            self->analog_mode = setting_apply_analog_default;\n'
+        '         else\n'
+        '            self->analog_mode = true;\n'
+        '      }\n'
+        '      if (bm_p >= 0 && bm_p < 8)\n'
+        '         bm_port_analog_active[bm_p] = self->analog_mode ? 1 : 0;\n'
+        '   }\n'
+        '\n'
+        '   self->am_prev_info = self->analog_mode;',
+        'frontio.c per-port override in DualShock_SetAMCT',
+    )
+    replace_once(
+        frontio_c,
+        '   if(self->amct_enabled)\n'
+        '      self->analog_mode = setting_apply_analog_default;\n'
+        '   else\n'
+        '      self->analog_mode = true;\n'
+        '   self->analog_mode_locked = false;',
+        '   {\n'
+        '      int bm_p = self->base.bm_port_index_plus1 - 1;\n'
+        '      int bm_ov = (bm_p >= 0 && bm_p < 8) ? bm_port_analog_mode[bm_p] : -1;\n'
+        '      if (bm_ov == 0)\n'
+        '      {\n'
+        '         self->amct_enabled = true;\n'
+        '         self->analog_mode = false;\n'
+        '      }\n'
+        '      else if (bm_ov == 1)\n'
+        '      {\n'
+        '         self->amct_enabled = false;\n'
+        '         self->analog_mode = true;\n'
+        '      }\n'
+        '      else if(self->amct_enabled)\n'
+        '         self->analog_mode = setting_apply_analog_default;\n'
+        '      else\n'
+        '         self->analog_mode = true;\n'
+        '      if (bm_p >= 0 && bm_p < 8)\n'
+        '         bm_port_analog_active[bm_p] = self->analog_mode ? 1 : 0;\n'
+        '   }\n'
+        '   self->analog_mode_locked = false;',
+        'frontio.c per-port override in DualShock_Power',
+    )
+    replace_once(
+        frontio_c,
+        '         else\n'
+        '            self->analog_mode = !self->analog_mode;\n'
+        '      }',
+        '         else\n'
+        '         {\n'
+        '            self->analog_mode = !self->analog_mode;\n'
+        '            if (self->base.bm_port_index_plus1 >= 1 && self->base.bm_port_index_plus1 <= 8)\n'
+        '               bm_port_analog_active[self->base.bm_port_index_plus1 - 1] = self->analog_mode ? 1 : 0;\n'
+        '         }\n'
+        '      }',
+        'frontio.c mirror analog_mode toggle',
+    )
+    # SIO reply/poll/error telemetry in Gamepad, DualAnalog, DualShock, neGcon clocks
+    replace_once(
+        frontio_c,
+        '               self->transmit_buffer[0] = 0x41;\n'
+        '               self->transmit_pos = 0;\n'
+        '               self->transmit_count = 1;\n'
+        '               self->command_phase++;',
+        '               self->transmit_buffer[0] = 0x41;\n'
+        '               bm_frontio_record_reply(self_, 0x41, 0, 0);\n'
+        '               self->transmit_pos = 0;\n'
+        '               self->transmit_count = 1;\n'
+        '               self->command_phase++;',
+        'frontio.c Gamepad_Clock reply 0x41',
+    )
+    replace_once(
+        frontio_c,
+        '               /* printf("PAD COmmand 0x42, sl=%u\\n", GPU->GetScanlineNum()); */\n'
+        '\n'
+        '               self->transmit_buffer[1] = 0xFF ^ self->buttons[0];\n'
+        '               self->transmit_buffer[2] = 0xFF ^ self->buttons[1];\n'
+        '               self->transmit_pos = 0;\n'
+        '               self->transmit_count = 3;\n'
+        '            }\n'
+        '            else\n'
+        '            {\n'
+        '               self->command_phase = -1;\n'
+        '               self->transmit_buffer[1] = 0;\n'
+        '               self->transmit_buffer[2] = 0;\n'
+        '               self->transmit_pos = 0;\n'
+        '               self->transmit_count = 0;\n'
+        '            }',
+        '               /* printf("PAD COmmand 0x42, sl=%u\\n", GPU->GetScanlineNum()); */\n'
+        '\n'
+        '               bm_frontio_record_cmd(self_, self->command, 1, 0);\n'
+        '               self->transmit_buffer[1] = 0xFF ^ self->buttons[0];\n'
+        '               self->transmit_buffer[2] = 0xFF ^ self->buttons[1];\n'
+        '               self->transmit_pos = 0;\n'
+        '               self->transmit_count = 3;\n'
+        '            }\n'
+        '            else\n'
+        '            {\n'
+        '               bm_frontio_record_cmd(self_, self->command, 0, (self->command != 0x43) ? 1 : 0);\n'
+        '               self->command_phase = -1;\n'
+        '               self->transmit_buffer[1] = 0;\n'
+        '               self->transmit_buffer[2] = 0;\n'
+        '               self->transmit_pos = 0;\n'
+        '               self->transmit_count = 0;\n'
+        '            }',
+        'frontio.c Gamepad_Clock cmd telemetry',
+    )
+    replace_once(
+        frontio_c,
+        '               self->transmit_buffer[0] = self->joystick_mode ? 0x53 : 0x73;\n'
+        '               self->transmit_pos = 0;\n'
+        '               self->transmit_count = 1;\n'
+        '               self->command_phase++;',
+        '               self->transmit_buffer[0] = self->joystick_mode ? 0x53 : 0x73;\n'
+        '               bm_frontio_record_reply(self_, self->transmit_buffer[0], 1, 0);\n'
+        '               self->transmit_pos = 0;\n'
+        '               self->transmit_count = 1;\n'
+        '               self->command_phase++;',
+        'frontio.c DualAnalog_Clock reply 0x53/0x73',
+    )
+    replace_once(
+        frontio_c,
+        '            if(self->command == 0x42)\n'
+        '            {\n'
+        '               self->transmit_buffer[1] = 0xFF ^ self->buttons[0];\n'
+        '               self->transmit_buffer[2] = 0xFF ^ self->buttons[1];\n'
+        '               self->transmit_buffer[3] = self->axes[0][0];\n'
+        '               self->transmit_buffer[4] = self->axes[0][1];\n'
+        '               self->transmit_buffer[5] = self->axes[1][0];\n'
+        '               self->transmit_buffer[6] = self->axes[1][1];\n'
+        '               self->transmit_pos = 0;\n'
+        '               self->transmit_count = 7;\n'
+        '            }\n'
+        '            else\n'
+        '            {\n'
+        '               self->command_phase = -1;\n'
+        '               self->transmit_buffer[1] = 0;\n'
+        '               self->transmit_buffer[2] = 0;\n'
+        '               self->transmit_pos = 0;\n'
+        '               self->transmit_count = 0;\n'
+        '            }',
+        '            if(self->command == 0x42)\n'
+        '            {\n'
+        '               bm_frontio_record_cmd(self_, self->command, 1, 0);\n'
+        '               self->transmit_buffer[1] = 0xFF ^ self->buttons[0];\n'
+        '               self->transmit_buffer[2] = 0xFF ^ self->buttons[1];\n'
+        '               self->transmit_buffer[3] = self->axes[0][0];\n'
+        '               self->transmit_buffer[4] = self->axes[0][1];\n'
+        '               self->transmit_buffer[5] = self->axes[1][0];\n'
+        '               self->transmit_buffer[6] = self->axes[1][1];\n'
+        '               self->transmit_pos = 0;\n'
+        '               self->transmit_count = 7;\n'
+        '            }\n'
+        '            else\n'
+        '            {\n'
+        '               bm_frontio_record_cmd(self_, self->command, 0, (self->command != 0x43) ? 1 : 0);\n'
+        '               self->command_phase = -1;\n'
+        '               self->transmit_buffer[1] = 0;\n'
+        '               self->transmit_buffer[2] = 0;\n'
+        '               self->transmit_pos = 0;\n'
+        '               self->transmit_count = 0;\n'
+        '            }',
+        'frontio.c DualAnalog_Clock cmd telemetry',
+    )
+    replace_once(
+        frontio_c,
+        '               if(self->mad_munchkins)\n'
+        '               {\n'
+        '                  self->transmit_buffer[0] = 0xF3;\n'
+        '                  self->transmit_pos = 0;\n'
+        '                  self->transmit_count = 1;\n'
+        '                  self->command_phase = 101;\n'
+        '               }\n'
+        '               else\n'
+        '               {\n'
+        '                  self->transmit_buffer[0] = self->analog_mode ? 0x73 : 0x41;\n'
+        '                  self->transmit_pos = 0;\n'
+        '                  self->transmit_count = 1;\n'
+        '                  self->command_phase++;\n'
+        '               }',
+        '               if(self->mad_munchkins)\n'
+        '               {\n'
+        '                  self->transmit_buffer[0] = 0xF3;\n'
+        '                  bm_frontio_record_reply(self_, 0xF3, self->analog_mode ? 1 : 0, 1);\n'
+        '                  self->transmit_pos = 0;\n'
+        '                  self->transmit_count = 1;\n'
+        '                  self->command_phase = 101;\n'
+        '               }\n'
+        '               else\n'
+        '               {\n'
+        '                  self->transmit_buffer[0] = self->analog_mode ? 0x73 : 0x41;\n'
+        '                  bm_frontio_record_reply(self_, self->transmit_buffer[0], self->analog_mode ? 1 : 0, 0);\n'
+        '                  self->transmit_pos = 0;\n'
+        '                  self->transmit_count = 1;\n'
+        '                  self->command_phase++;\n'
+        '               }',
+        'frontio.c DualShock_Clock reply 0x41/0x73/0xF3',
+    )
+    replace_once(
+        frontio_c,
+        '            if(self->command == 0x42)\n'
+        '            {\n'
+        '               self->transmit_buffer[0] = 0x5A;\n'
+        '               self->transmit_pos = 0;\n'
+        '               self->transmit_count = 1;\n'
+        '               self->command_phase = (self->command << 8) | 0x00;\n'
+        '            }\n'
+        '            else if(self->command == 0x43)\n'
+        '            {\n'
+        '               self->transmit_pos = 0;\n'
+        '               if(self->analog_mode)\n'
+        '               {\n'
+        '                  self->transmit_buffer[1] = 0xFF ^ self->buttons[0];\n'
+        '                  self->transmit_buffer[2] = 0xFF ^ self->buttons[1];\n'
+        '                  self->transmit_buffer[3] = self->axes[0][0];\n'
+        '                  self->transmit_buffer[4] = self->axes[0][1];\n'
+        '                  self->transmit_buffer[5] = self->axes[1][0];\n'
+        '                  self->transmit_buffer[6] = self->axes[1][1];\n'
+        '                  self->transmit_count = 7;\n'
+        '               }\n'
+        '               else\n'
+        '               {\n'
+        '                  self->transmit_buffer[1] = 0xFF ^ self->buttons[0];\n'
+        '                  self->transmit_buffer[2] = 0xFF ^ self->buttons[1];\n'
+        '                  self->transmit_count = 3;\n'
+        '               }\n'
+        '            }\n'
+        '            else\n'
+        '            {\n'
+        '               self->command_phase = -1;\n'
+        '               self->transmit_buffer[1] = 0;\n'
+        '               self->transmit_buffer[2] = 0;\n'
+        '               self->transmit_pos = 0;\n'
+        '               self->transmit_count = 0;\n'
+        '            }',
+        '            if(self->command == 0x42)\n'
+        '            {\n'
+        '               bm_frontio_record_cmd(self_, self->command, 1, 0);\n'
+        '               self->transmit_buffer[0] = 0x5A;\n'
+        '               self->transmit_pos = 0;\n'
+        '               self->transmit_count = 1;\n'
+        '               self->command_phase = (self->command << 8) | 0x00;\n'
+        '            }\n'
+        '            else if(self->command == 0x43)\n'
+        '            {\n'
+        '               bm_frontio_record_cmd(self_, self->command, 0, 0);\n'
+        '               self->transmit_pos = 0;\n'
+        '               if(self->analog_mode)\n'
+        '               {\n'
+        '                  self->transmit_buffer[1] = 0xFF ^ self->buttons[0];\n'
+        '                  self->transmit_buffer[2] = 0xFF ^ self->buttons[1];\n'
+        '                  self->transmit_buffer[3] = self->axes[0][0];\n'
+        '                  self->transmit_buffer[4] = self->axes[0][1];\n'
+        '                  self->transmit_buffer[5] = self->axes[1][0];\n'
+        '                  self->transmit_buffer[6] = self->axes[1][1];\n'
+        '                  self->transmit_count = 7;\n'
+        '               }\n'
+        '               else\n'
+        '               {\n'
+        '                  self->transmit_buffer[1] = 0xFF ^ self->buttons[0];\n'
+        '                  self->transmit_buffer[2] = 0xFF ^ self->buttons[1];\n'
+        '                  self->transmit_count = 3;\n'
+        '               }\n'
+        '            }\n'
+        '            else\n'
+        '            {\n'
+        '               bm_frontio_record_cmd(self_, self->command, 0, 1);\n'
+        '               self->command_phase = -1;\n'
+        '               self->transmit_buffer[1] = 0;\n'
+        '               self->transmit_buffer[2] = 0;\n'
+        '               self->transmit_pos = 0;\n'
+        '               self->transmit_count = 0;\n'
+        '            }',
+        'frontio.c DualShock_Clock cmd telemetry',
+    )
+    replace_once(
+        frontio_c,
+        '               self->transmit_buffer[0] = 0x23;\n'
+        '               self->transmit_pos = 0;\n'
+        '               self->transmit_count = 1;\n'
+        '               self->command_phase++;\n'
+        '               *dsr_pulse_delay = 256;',
+        '               self->transmit_buffer[0] = 0x23;\n'
+        '               bm_frontio_record_reply(self_, 0x23, 1, 0);\n'
+        '               self->transmit_pos = 0;\n'
+        '               self->transmit_count = 1;\n'
+        '               self->command_phase++;\n'
+        '               *dsr_pulse_delay = 256;',
+        'frontio.c neGcon_Clock reply 0x23',
+    )
+    replace_once(
+        frontio_c,
+        '               self->transmit_buffer[6] = self->anabuttons[2];\t\t/*  Left shoulder analog button, "" */\n'
+        '               self->transmit_pos = 0;\n'
+        '               self->transmit_count = 7;\n'
+        '               *dsr_pulse_delay = 256;\n'
+        '            }\n'
+        '            else\n'
+        '            {\n'
+        '               self->command_phase = -1;\n'
+        '               self->transmit_buffer[1] = 0;\n'
+        '               self->transmit_buffer[2] = 0;\n'
+        '               self->transmit_pos = 0;\n'
+        '               self->transmit_count = 0;\n'
+        '            }',
+        '               bm_frontio_record_cmd(self_, self->command, 1, 0);\n'
+        '               self->transmit_buffer[6] = self->anabuttons[2];\t\t/*  Left shoulder analog button, "" */\n'
+        '               self->transmit_pos = 0;\n'
+        '               self->transmit_count = 7;\n'
+        '               *dsr_pulse_delay = 256;\n'
+        '            }\n'
+        '            else\n'
+        '            {\n'
+        '               bm_frontio_record_cmd(self_, self->command, 0, (self->command != 0x43) ? 1 : 0);\n'
+        '               self->command_phase = -1;\n'
+        '               self->transmit_buffer[1] = 0;\n'
+        '               self->transmit_buffer[2] = 0;\n'
+        '               self->transmit_pos = 0;\n'
+        '               self->transmit_count = 0;\n'
+        '            }',
+        'frontio.c neGcon_Clock cmd telemetry',
+    )
+    replace_once(
+        frontio_c,
+        'void FrontIO_Free(FrontIO *fio)\n'
+        '{\n'
+        '   if (!fio) return;\n'
+        '   FrontIO_Destroy(fio);\n'
+        '   free(fio);\n'
+        '}',
+        'void FrontIO_Free(FrontIO *fio)\n'
+        '{\n'
+        '   if (!fio) return;\n'
+        '   FrontIO_Destroy(fio);\n'
+        '   free(fio);\n'
+        '}\n'
+        '\n'
+        'void beetle_metal_frontio_set_port_analog_mode(unsigned port, int mode)\n'
+        '{\n'
+        '   if (port >= 8) return;\n'
+        '   bm_port_analog_mode[port] = mode;\n'
+        '   if (bm_active_fio && bm_active_fio->Devices[port])\n'
+        '      (bm_active_fio->Devices[port])->vt->SetAMCT(bm_active_fio->Devices[port], bm_active_fio->amct_enabled);\n'
+        '}\n'
+        '\n'
+        'int beetle_metal_frontio_is_port_digital(unsigned port)\n'
+        '{\n'
+        '   if (port >= 8) return 0;\n'
+        '   return (bm_port_analog_active[port] == 0) ? 1 : 0;\n'
+        '}\n'
+        '\n'
+        'void beetle_metal_frontio_get_port_telemetry(\n'
+        '   unsigned port, uint32_t *out_polls, uint32_t *out_errors,\n'
+        '   uint8_t *out_reply_id, uint8_t *out_analog_active, uint8_t *out_config_mode)\n'
+        '{\n'
+        '   if (port >= 8) return;\n'
+        '   if (out_polls)         *out_polls = bm_port_sio_polls[port];\n'
+        '   if (out_errors)        *out_errors = bm_port_sio_errors[port];\n'
+        '   if (out_reply_id)      *out_reply_id = bm_port_last_reply_id[port];\n'
+        '   if (out_analog_active) *out_analog_active = bm_port_analog_active[port];\n'
+        '   if (out_config_mode)   *out_config_mode = bm_port_config_mode[port];\n'
+        '}',
+        'frontio.c expose per-port analog mode & SIO telemetry API',
+    )
+
+    # 5d. input.c: allow explicit per-port manual modes to bypass psx_games.inc restriction
+    #     while AUTO mode continues to honor compatibility_controller_mask[port], and expose state.
+    input_c = src_dir / 'input.c'
+    replace_once(
+        input_c,
+        'static uint32_t compatibility_controller_mask[ MAX_CONTROLLERS ] = {0};',
+        'static uint32_t compatibility_controller_mask[ MAX_CONTROLLERS ] = {0};\n'
+        'static uint8_t bm_respect_compat_db[ MAX_CONTROLLERS ] = { 1, 1, 1, 1, 1, 1, 1, 1 };',
+        'input.c bm_respect_compat_db decl',
+    )
+    replace_once(
+        input_c,
+        'static unsigned input_effective_controller_port_device(unsigned port)\n'
+        '{\n'
+        '   return input_resolve_compatible_controller(requested_input_type[port],\n'
+        '         compatibility_controller_mask[port]);\n'
+        '}',
+        'static unsigned input_effective_controller_port_device(unsigned port)\n'
+        '{\n'
+        '   if (port < MAX_CONTROLLERS && !bm_respect_compat_db[port])\n'
+        '      return requested_input_type[port];\n'
+        '   return input_resolve_compatible_controller(requested_input_type[port],\n'
+        '         compatibility_controller_mask[port]);\n'
+        '}',
+        'input.c honor per-port manual override',
+    )
+    replace_once(
+        input_c,
+        '   if (FIO && input_type[in_port] != effective_device)\n'
+        '      input_apply_controller_port_device(in_port, effective_device, true);\n'
+        '   else\n'
+        '      input_type[in_port] = effective_device;\n'
+        '}',
+        '   if (FIO && input_type[in_port] != effective_device)\n'
+        '      input_apply_controller_port_device(in_port, effective_device, true);\n'
+        '   else\n'
+        '      input_type[in_port] = effective_device;\n'
+        '}\n'
+        '\n'
+        'void beetle_metal_input_set_compat_override(unsigned port, int respect_db)\n'
+        '{\n'
+        '   if (port >= MAX_CONTROLLERS)\n'
+        '      return;\n'
+        '   bm_respect_compat_db[port] = respect_db ? 1 : 0;\n'
+        '}\n'
+        '\n'
+        'void beetle_metal_input_get_port_state(\n'
+        '   unsigned port, uint32_t *out_requested, uint32_t *out_effective,\n'
+        '   uint32_t *out_compat_mask, uint8_t *out_respect_db)\n'
+        '{\n'
+        '   if (port >= MAX_CONTROLLERS)\n'
+        '      return;\n'
+        '   if (out_requested)   *out_requested   = requested_input_type[port];\n'
+        '   if (out_effective)   *out_effective   = input_type[port];\n'
+        '   if (out_compat_mask) *out_compat_mask = compatibility_controller_mask[port];\n'
+        '   if (out_respect_db)  *out_respect_db  = bm_respect_compat_db[port];\n'
+        '}',
+        'input.c expose compat override & port state query',
     )
 
     # 6. libretro.c: accept hardware_metal & RHI_METAL without Vulkan/OpenGL
@@ -432,6 +1125,37 @@ def wire_native_metal(src_dir: Path) -> None:
         '      case RHI_VULKAN:\n      {\n         struct retro_core_option_display option_display;',
         '      case RHI_METAL:\n         break;\n      case RHI_VULKAN:\n      {\n         struct retro_core_option_display option_display;',
         'libretro.c RHI_METAL option display',
+    )
+    replace_once(
+        lr_c,
+        '   else\n'
+        '   {\n'
+        '      struct retro_message msg = { str, 180 };\n'
+        '      environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &msg);\n'
+        '   }\n'
+        '}',
+        '   else\n'
+        '   {\n'
+        '      struct retro_message msg = { str, 180 };\n'
+        '      environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &msg);\n'
+        '   }\n'
+        '}\n'
+        '\n'
+        'int beetle_metal_get_disc_info(\n'
+        '   char *serial_buf, size_t serial_cap,\n'
+        '   char *title_buf, size_t title_cap,\n'
+        '   uint32_t *out_compat_flags)\n'
+        '{\n'
+        '   const char *title = compatibility_game ? beetle_game_database_title(compatibility_game) : "";\n'
+        '   if (serial_buf && serial_cap > 0)\n'
+        '      strlcpy(serial_buf, compatibility_disc_serial, serial_cap);\n'
+        '   if (title_buf && title_cap > 0)\n'
+        '      strlcpy(title_buf, title ? title : "", title_cap);\n'
+        '   if (out_compat_flags)\n'
+        '      *out_compat_flags = compatibility_game ? compatibility_game->settings : 0u;\n'
+        '   return compatibility_disc_serial[0] ? 1 : 0;\n'
+        '}',
+        'libretro.c expose beetle_metal_get_disc_info',
     )
 
     # 5. Makefile.common: enable rhi_tt.c HD textures when HAVE_METAL=1 (without OpenGL/Vulkan!)
