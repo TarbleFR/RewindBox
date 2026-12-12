@@ -10,26 +10,26 @@
   ],
   "legalFolder": "Dolphin",
   "upstreamRevision": "7cac54161659421ed95c2cd1c0b0746539a4cd38",
-  "payloadFingerprint": "2553fcf58e36334c332950d09309158d5570e35a87b5b8a6428691fcd87f29ab",
+  "payloadFingerprint": "5e39502d3e70652922164e725d2c39c802369ce5e4b61b16c7517e3cb5fa3c3e",
   "origin": {
-    "run": 48909793805,
+    "run": 48922925031,
     "attempt": 1,
-    "artifact": 16587567638,
-    "name": "DolphinCore-AchievementTranslation-85e2dc841402e9ad8f6b2e9e8812dbf98abf93fc",
-    "bytes": 11103160,
-    "sha256": "0db5c6ec62759199c07222ff38a2f793d08600eebfc5a9f67b535a587639ede6",
-    "expiresAt": "2026-12-26T01:05:08Z",
+    "artifact": 16594084236,
+    "name": "DolphinCore-AchievementTranslation-b18bcf9472d0009d02e941708a346a656eda78b7",
+    "bytes": 11105156,
+    "sha256": "6a03241b17d2cdeb0dc336d10b792f31494dddbf090aa355cfd03a0a78d926ad",
+    "expiresAt": "2026-12-26T03:09:46Z",
     "workflow": ".github/workflows/achievement-translation-dolphin.yml",
-    "job": 150421966225,
+    "job": 150466263353,
     "jobName": "Build Dolphin Core arm64",
-    "source": "85e2dc841402e9ad8f6b2e9e8812dbf98abf93fc",
-    "tree": "29d1702ea7c7fc3077caf0f3808e74839c92463a"
+    "source": "b18bcf9472d0009d02e941708a346a656eda78b7",
+    "tree": "200fe270fffb29e04e8228d80a6f4b3e831f7569"
   },
   "binary": {
     "architecture": "arm64",
     "minimumOS": "17.4.0",
-    "bytes": 22560104,
-    "sha256": "8719a49ca64399bde3d33cd77faff1ad1f5ef7825807e8dd48735a5e8a8b11a1",
+    "bytes": 22577760,
+    "sha256": "e7971de7561dd71b079cf8c510f4b8bbc880d5203aed3326c1717df5195dbe7b",
     "weakFrameworks": [
       "/System/Library/Frameworks/MetalFX.framework/MetalFX"
     ],
@@ -38,21 +38,21 @@
     "useRetroAchievements": true
   },
   "sourceInputs": {
-    "build-utils/patch_dolphin_internal_core_v2.py": "0f3d50a4190d09254da5baccc2d875021535b71f7b64df884ddefbd799231ea3",
+    "build-utils/patch_dolphin_internal_core_v2.py": "3af9dda3be38b17fb20148606757c7758a8f670479dfdbaf6164a831973ec124",
     "packages/dolphin_internal_bridge/core/NeoStationAchievementPresentation.inc": "8402b3b8600a6b95ac71582023257eca506f223933ff4ca8994ace7560228980",
     "packages/dolphin_internal_bridge/core/NeoStationAchievementSession.inc": "8daa7fb8fe786a654fb7ebb5ae997628397ebb3afec7dc31fe55918e020fa1b5",
-    "packages/dolphin_internal_bridge/core/NeoStationMetalModern.inc": "c450a42bbb9bbca615e538c49316c63c3524b23e9b0c2dc8e89fec3f3911cb6e",
+    "packages/dolphin_internal_bridge/core/NeoStationMetalModern.inc": "91dfdc826e284f7235ab35c1f038457fd6c50359bc7556f29cfa8668b638061f",
     "packages/dolphin_internal_bridge/core/NeoStationNetPlay.inc": "9a7f758f9ce717ed926fce504e03c12c6c8c39f52b745003a157a4ef0f1b459a",
     "packages/dolphin_internal_bridge/core/NeoStationPerformance.inc": "9b64e218bc48ceebedc21eda7e18af587ede686c5ee4d711aba113da8442c684",
     "packages/dolphin_internal_bridge/core/NeoStationSavestates.inc": "ea50278757376a936dd3a70e84c1a779bec6710fdd73cd87957b9954289ea9ae",
-    "packages/dolphin_internal_bridge/core/NeoStationSession.inc": "35cc39d6d485cf3f28e3666f58275803a29b01ff7dab407f2a124d15ba1fa940",
+    "packages/dolphin_internal_bridge/core/NeoStationSession.inc": "cc24b9c8eb4dae1b35130258b8cca5387e75ed0b0ebb9c4a2ae294debc1dac45",
     "packages/dolphin_internal_bridge/core/NeoStationStateCompression.inc": "fa197967e0adcf490631559d525952cb5b926e9c154d2e519c27067216ffa757"
   },
   "replaces": {
-    "source": "4fd40baa08b16bdd9943bf19d0f33ef5a0272741",
-    "run": 48883416975,
-    "artifact": 16571559998,
-    "payloadFingerprint": "3bf4d919a85662a5db347da489ced5c8b618263704f3c6703a88d171e2ad21a6"
+    "source": "85e2dc841402e9ad8f6b2e9e8812dbf98abf93fc",
+    "run": 48909793805,
+    "artifact": 16587567638,
+    "payloadFingerprint": "2553fcf58e36334c332950d09309158d5570e35a87b5b8a6428691fcd87f29ab"
   },
-  "note": "DolphiniOS native Metal 4x 60 FPS unlock & FrameGen/RAM fixes from LiveDebug segment 3 (RMCP01 / IPA 916): upstream 98ca653774 Apple HSR fix (bound BUG_BROKEN_DISCARD_WITH_EARLY_Z to iOS <17 + Pretest==Undetermined), lazy DepthFree color-only TBDR passes (-43.2 MB/pass depth Load+Store at 4x), iOS Dual-Core MAIN_CPU_THREAD=true default (overridable by game/NetPlay INI), 1:1 RGBA8 EFB hardware DMA blit + direct float identity copy shader + 1:1 point sampling, lazy EFB convert texture (-21.6 MB VRAM), m_temp 16 MiB->256 KiB, ARM64 64-bit XFB uninit, dedicated FrameGen cmdbuf for isolated GPU timing + cooldown-loop fix + 8x8 fine optical-flow + R8Unorm luma pyramid (-50% BW/RAM) + RAII MRC async captures. Verified offline via dolphin_core_component; physical iPhone 16 Pro Max gains not yet measured."
+  "note": "DolphiniOS Metal 4x 60 FPS + FrameGen half-res + Wii touch pointer fixes from LiveDebug segment 4 (RMCP01 / IPA 917 / Core 85e2dc841): exact Metal::Texture valid-bounds sub-EFB hardware TBDR fast-clear (fixes 60Hz 608x456/640x480 quad-clear fallback inside 640x528 EFB) + MTLStoreActionUnknown->DontCare depth discard on GXCopyDisp(clear=true) (~151 MB DRAM/frame est. at 4x), DepthFree pass on color-only pending clear, direct float3 FMA 3-tap/1-tap copy-filter shader (Wii deflicker), UploadBuffer::Vertex 4/32/8 MiB anti-thrash sizing + zero-copy GX VS/PS uniform re-bind across utility draws/passes, MetalFX FrameInterpolator at half linear res (m_half_color[2] inside dol_fg_luma_pyramid, full-Retina native history, -11 MB+ VRAM, eliminates 45-frame cooldown loop), Metal-BinArchive-v2- cache bump + SPIRV-Cross MSL 3.1 on iOS 17.4+ + upstream RMC.ini cleanup (remove DeferEFBCopies=False), and Wii touch IR augmentation on Wiimote 1 Physical profile (paired with direct _metalView pointer gesture in DolphinInternalBridgePlugin.mm, requires next authorized IPA). Verified offline via dolphin_core_component; physical iPhone 16 Pro Max gains not yet measured."
 }
