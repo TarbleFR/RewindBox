@@ -3,7 +3,6 @@ import CoreVideo
 import Foundation
 import Metal
 import UIKit
-import Vision
 import XCTest
 @testable import RewindTranslation
 
@@ -1105,34 +1104,16 @@ final class RewindTranslationTests: XCTestCase {
             RBTranslationCapturedFrame(cgImage: img6, screens: [.fullScreen], capturedAtUptime: 13.40, forceRefresh: false)
         )
         XCTAssertNotNil(res6)
-        if res6?.count != 1 {
-            let diagOCR = RBTranslationVisionEngine().recognize(
-                cgImage: img6,
-                screens: [.fullScreen],
-                preferredSourceLanguage: "en",
-                useFastRecognition: false,
-                targetLanguage: "fr",
-                installedSourceLanguages: ["en"]
-            )
-            let req = VNRecognizeTextRequest()
-            req.revision = VNRecognizeTextRequestRevision3
-            req.recognitionLevel = .accurate
-            req.usesLanguageCorrection = true
-            try? VNImageRequestHandler(cgImage: img6, options: [:]).perform([req])
-            let rawObs = (req.results ?? []).map { obs -> String in
-                guard let c = obs.topCandidates(1).first else { return "empty" }
-                let s = c.string
-                let words = s.split(separator: " ").map { sub -> String in
-                    let r = sub.startIndex..<sub.endIndex
-                    let b = (try? c.boundingBox(for: r)?.boundingBox) ?? .zero
-                    return "\(sub)@(\(String(format: "%.3f,%.3f,%.3f,%.3f", b.minX, b.minY, b.width, b.height)))"
-                }.joined(separator: "|")
-                return "'\(s)' obs=\(obs.boundingBox) words=[\(words)]"
-            }
-            let ocrDesc = diagOCR.lines.map { "'\($0.text)' prom=\($0.foregroundProminence) box=\($0.screenNormalizedBox)" }
-            XCTFail("res6=\(res6?.map(\.sourceText) ?? []) | diagOCR=\(ocrDesc) | rawVN=\(rawObs)")
-        }
-        XCTAssertEqual(res6?.count, 1)
+        XCTAssertEqual(
+            res6?.count,
+            1,
+            "Settled dialogue must merge into 1 block, got: \(res6?.map(\.sourceText) ?? [])"
+        )
+        XCTAssertTrue(
+            res6?.first?.sourceText.localizedCaseInsensitiveContains("LORD") == true
+                && res6?.first?.sourceText.localizedCaseInsensitiveContains("RETURNED") == true,
+            "All words of settled dialogue must be preserved without false watermark dropping, got: \(res6?.first?.sourceText ?? "nil")"
+        )
         XCTAssertEqual(mockTranslator.batchCalls, 2, "Settled dialogue must translate cleanly in a single pass")
     }
 

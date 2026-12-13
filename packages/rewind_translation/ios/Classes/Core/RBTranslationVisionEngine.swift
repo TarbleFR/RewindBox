@@ -35,7 +35,10 @@ public struct RBTranslationVisionEngine: Sendable {
         public static let full = PixelProminence(p95MaxChannel: 255, contrastSpan: 255)
     }
 
-    /// Lightweight read-only RGB sampler over the clean captured frame (`< 0.15 ms` per pass).
+    /// Lightweight read-only RGB sampler over the clean captured frame (`< 0.2 ms` per pass).
+    /// Uses nearest-neighbor sampling at up to `320×240` (zero grey-smearing on thin retro glyph strokes)
+    /// and scans every pixel inside the tight word rect so crisp white/red/blue text keeps full peak
+    /// brightness (`200..255`) while dim background watermarks (`<= 91`) are rejected reliably.
     private struct FrameRGBGrid {
         let width: Int
         let height: Int
@@ -43,8 +46,8 @@ public struct RBTranslationVisionEngine: Sendable {
         let pixels: [UInt8]
 
         init?(cgImage: CGImage, verticallyFlipped: Bool) {
-            let w = min(160, max(16, cgImage.width))
-            let h = min(120, max(16, cgImage.height))
+            let w = min(320, max(16, cgImage.width))
+            let h = min(240, max(16, cgImage.height))
             let bpr = w * 4
             var buf = [UInt8](repeating: 0, count: bpr * h)
             let cs = CGColorSpaceCreateDeviceRGB()
@@ -63,7 +66,7 @@ public struct RBTranslationVisionEngine: Sendable {
                 else {
                     return false
                 }
-                ctx.interpolationQuality = .low
+                ctx.interpolationQuality = .none
                 if verticallyFlipped {
                     ctx.translateBy(x: 0, y: CGFloat(h))
                     ctx.scaleBy(x: 1, y: -1)
@@ -90,8 +93,8 @@ public struct RBTranslationVisionEngine: Sendable {
             let srcBPR = CVPixelBufferGetBytesPerRow(pixelBuffer)
             guard srcW >= 16, srcH >= 16, srcBPR >= srcW * 4 else { return nil }
 
-            let dstW = min(160, srcW)
-            let dstH = min(120, srcH)
+            let dstW = min(320, srcW)
+            let dstH = min(240, srcH)
             let dstBPR = dstW * 4
             var buf = [UInt8](repeating: 0, count: dstBPR * dstH)
             let srcPtr = base.assumingMemoryBound(to: UInt8.self)
@@ -118,41 +121,76 @@ public struct RBTranslationVisionEngine: Sendable {
 
         func sampleProminence(screenBox: CGRect, screen: RBTranslationScreenRegion) -> PixelProminence {
             guard screen.rotationSteps == 0 else { return .full }
+            let unit = CGRect(x: 0, y: 0, width: 1, height: 1)
             let bufRect = CGRect(
                 x: screen.sourceRect.origin.x + screenBox.origin.x * screen.sourceRect.width,
                 y: screen.sourceRect.origin.y + screenBox.origin.y * screen.sourceRect.height,
                 width: screenBox.width * screen.sourceRect.width,
                 height: screenBox.height * screen.sourceRect.height
-            )
-            // Expand slightly so local background floor is always sampled alongside glyph strokes.
-            let padded = bufRect
-                .insetBy(dx: -max(0.005, bufRect.width * 0.12), dy: -max(0.005, bufRect.height * 0.15))
-                .intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
-            guard !padded.isNull, padded.width > 0.002, padded.height > 0.002 else { return .full }
+            ).intersection(unit)
+            guard !bufRect.isNull, bufRect.width > 0.002, bufRect.height > 0.002 else { return .full }
 
-            let cols = 6
-            let rows = 4
-            var values: [Int] = []
-            values.reserveCapacity(cols * rows)
-            for ry in 0..<rows {
-                let fy = padded.minY + (CGFloat(ry) + 0.5) / CGFloat(rows) * padded.height
-                let py = max(0, min(height - 1, Int(fy * CGFloat(height))))
+            // Scan tight glyph bounds for true foreground stroke peak (p98 avoids 1-pixel speckles while
+            // never missing thin retro font strokes).
+            let tx0 = max(0, min(width - 1, Int(floor(bufRect.minX * CGFloat(width)))))
+            let tx1 = max(tx0, min(width - 1, Int(ceil(bufRect.maxX * CGFloat(width))) - 1))
+            let ty0 = max(0, min(height - 1, Int(floor(bufRect.minY * CGFloat(height)))))
+            let ty1 = max(ty0, min(height - 1, Int(ceil(bufRect.maxY * CGFloat(height))) - 1))
+            let strideX = max(1, (tx1 - tx0 + 1) / 32)
+            let strideY = max(1, (ty1 - ty0 + 1) / 16)
+
+            var tightValues: [Int] = []
+            tightValues.reserveCapacity(((tx1 - tx0) / strideX + 1) * ((ty1 - ty0) / strideY + 1))
+            var py = ty0
+            while py <= ty1 {
                 let rowOff = py * bytesPerRow
-                for rx in 0..<cols {
-                    let fx = padded.minX + (CGFloat(rx) + 0.5) / CGFloat(cols) * padded.width
-                    let px = max(0, min(width - 1, Int(fx * CGFloat(width))))
+                var px = tx0
+                while px <= tx1 {
                     let off = rowOff + px * 4
                     let c0 = Int(pixels[off])
                     let c1 = Int(pixels[off + 1])
                     let c2 = Int(pixels[off + 2])
-                    values.append(max(c0, max(c1, c2)))
+                    tightValues.append(max(c0, max(c1, c2)))
+                    px += strideX
                 }
+                py += strideY
             }
-            guard values.count >= 4 else { return .full }
-            values.sort()
-            let p15 = values[min(values.count - 1, max(0, (values.count * 15) / 100))]
-            let p95 = values[min(values.count - 1, max(0, (values.count * 95) / 100))]
-            return PixelProminence(p95MaxChannel: p95, contrastSpan: max(0, p95 - p15))
+            guard !tightValues.isEmpty else { return .full }
+            tightValues.sort()
+            let peakIdx = min(tightValues.count - 1, max(0, (tightValues.count * 98) / 100))
+            let peak = tightValues[peakIdx]
+
+            // Sample padded neighborhood to measure the true local background floor (p15).
+            let padded = bufRect
+                .insetBy(dx: -max(0.005, bufRect.width * 0.14), dy: -max(0.005, bufRect.height * 0.18))
+                .intersection(unit)
+            let px0 = max(0, min(width - 1, Int(floor(padded.minX * CGFloat(width)))))
+            let px1 = max(px0, min(width - 1, Int(ceil(padded.maxX * CGFloat(width))) - 1))
+            let py0 = max(0, min(height - 1, Int(floor(padded.minY * CGFloat(height)))))
+            let py1 = max(py0, min(height - 1, Int(ceil(padded.maxY * CGFloat(height))) - 1))
+            let pStrideX = max(1, (px1 - px0 + 1) / 12)
+            let pStrideY = max(1, (py1 - py0 + 1) / 8)
+
+            var bgValues: [Int] = []
+            bgValues.reserveCapacity(((px1 - px0) / pStrideX + 1) * ((py1 - py0) / pStrideY + 1))
+            var by = py0
+            while by <= py1 {
+                let rowOff = by * bytesPerRow
+                var bx = px0
+                while bx <= px1 {
+                    let off = rowOff + bx * 4
+                    let c0 = Int(pixels[off])
+                    let c1 = Int(pixels[off + 1])
+                    let c2 = Int(pixels[off + 2])
+                    bgValues.append(max(c0, max(c1, c2)))
+                    bx += pStrideX
+                }
+                by += pStrideY
+            }
+            guard !bgValues.isEmpty else { return PixelProminence(p95MaxChannel: peak, contrastSpan: peak) }
+            bgValues.sort()
+            let p15 = bgValues[min(bgValues.count - 1, max(0, (bgValues.count * 15) / 100))]
+            return PixelProminence(p95MaxChannel: peak, contrastSpan: max(0, peak - p15))
         }
     }
 
