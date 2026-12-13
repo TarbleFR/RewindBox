@@ -72,13 +72,25 @@ jobs:
               echo "Missing marker in $sdk libRewindBoxMetalRhi.a" >&2
               exit 1
             fi
-            if xcrun nm -g --defined-only "$lib" | grep -Eq ' [TDS] _rbx_metal_'; then
-              echo "Unexpected non-hidden external visibility _rbx_metal_ symbol in $sdk libRewindBoxMetalRhi.a" >&2
+            if xcrun nm -m --defined-only "$lib" | grep -Eq '\) external _rbx_metal_'; then
+              echo "Unexpected public external _rbx_metal_ symbol in $sdk libRewindBoxMetalRhi.a" >&2
               exit 1
             fi
-            if ! xcrun nm --defined-only "$lib" | grep -Eq ' t _rbx_metal_device_create$'; then
-              echo "Missing private_extern _rbx_metal_device_create in $sdk libRewindBoxMetalRhi.a" >&2
+            if ! xcrun nm -m --defined-only "$lib" | grep -Eq '\) private external _rbx_metal_device_create$'; then
+              echo "Missing private external _rbx_metal_device_create in $sdk libRewindBoxMetalRhi.a" >&2
               exit 1
             fi
-            echo "Verified $sdk static archive ($lib): arm64, marker present, private_extern hidden symbols only."
+            probe_dylib="$outdir/probe_link.dylib"
+            xcrun --sdk "$sdk" clang++ --target="$target" -isysroot "$sdk_path" "$minflag" \
+              -dynamiclib -Wl,-force_load,"$lib" -framework Metal -framework QuartzCore -framework Foundation \
+              -o "$probe_dylib"
+            if xcrun nm -gU "$probe_dylib" | grep -Eq '_rbx_metal_'; then
+              echo "Linked $sdk dylib unexpectedly exports _rbx_metal_" >&2
+              exit 1
+            fi
+            if xcrun nm -u "$probe_dylib" | grep -Eq '_rbx_metal_'; then
+              echo "Linked $sdk dylib unexpectedly imports _rbx_metal_" >&2
+              exit 1
+            fi
+            echo "Verified $sdk static archive ($lib) + linked dylib: arm64, marker present, 0 _rbx_metal_ exports/imports."
           done
