@@ -569,6 +569,7 @@ class Components(unittest.TestCase):
 
     def test_melonx_evidence_allows_only_source_only_workflow_changes(self):
         import types
+        from unittest.mock import patch
         import melonx_reads_core_component as melonx_reads
 
         workflow = '.github/workflows/melonx-core.yml'
@@ -652,6 +653,24 @@ class Components(unittest.TestCase):
                     sd.melonx_deferred_workflow_inputs_match(
                         manifest, melonx, orig_inputs_match, repo=FakeRepo([deferred_sha]),
                         root=root)({workflow: expected_wf, other: expected_other}, source_sha)
+
+                (root / other).write_bytes(other_bytes)
+                orig_reads_match = melonx_reads.inputs_match
+                melonx_engine = types.SimpleNamespace(
+                    WORKFLOW=workflow,
+                    inputs_match=orig_inputs_match,
+                    engine_evidence=lambda: (
+                        melonx_engine.inputs_match({workflow: expected_wf, other: expected_other}, source_sha),
+                        melonx_reads.inputs_match({workflow: expected_wf, other: expected_other}, source_sha),
+                        {'result': 'passed'},
+                    )[2],
+                )
+                with patch.object(sd, 'Repo', return_value=FakeRepo([deferred_sha])), patch.object(sd, 'ROOT', root):
+                    receipt = sd.melonx_evidence_receipt(manifest, melonx=melonx_engine)
+                self.assertEqual(receipt['result'], 'passed')
+                self.assertEqual(receipt['deferredWorkflowChanges'][workflow]['commits'], [deferred_sha])
+                self.assertIs(melonx_engine.inputs_match, orig_inputs_match)
+                self.assertIs(melonx_reads.inputs_match, orig_reads_match)
             finally:
                 melonx_reads.original_bytes = orig_bytes_fn
 

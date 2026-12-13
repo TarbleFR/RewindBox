@@ -2719,12 +2719,9 @@ def melonx_deferred_workflow_inputs_match(manifest, melonx, original_inputs_matc
     return checked_inputs_match
 
 
-def melonx_operation(operation):
-    manifest = ci_manifest()
-    melonx = melonx_component(manifest)
-    if operation == 'download-melonx':
-        return save('standard-melonx-download.json', melonx.download('core'))
+def melonx_evidence_receipt(manifest, melonx=None):
     import melonx_reads_core_component as melonx_reads
+    melonx = melonx or melonx_component(manifest)
     orig_melonx = melonx.inputs_match
     orig_reads = melonx_reads.inputs_match
     recorded = {}
@@ -2738,7 +2735,15 @@ def melonx_operation(operation):
         melonx_reads.inputs_match = orig_reads
     if recorded:
         result = dict(result, deferredWorkflowChanges=recorded)
-    return save('standard-melonx-evidence.json', result)
+    return result
+
+
+def melonx_operation(operation):
+    manifest = ci_manifest()
+    melonx = melonx_component(manifest)
+    if operation == 'download-melonx':
+        return save('standard-melonx-download.json', melonx.download('core'))
+    return save('standard-melonx-evidence.json', melonx_evidence_receipt(manifest, melonx))
 
 
 def native_producer(kind, spec):
@@ -2925,7 +2930,7 @@ def expected():
             pinned_payload_rule(manifest, 'rpcs3', pin['core']['payloadFingerprint'], base[rpcs3.CORE_IMAGE]),
             'The RPCS3 Core payload must replace the delivered one (or equal it when declared unchanged)')
     engines = engine_receipts(manifest, base)
-    melonx_receipt = melonx.engine_evidence()
+    melonx_receipt = melonx_evidence_receipt(manifest, melonx)
     melonx_image = manifest['components']['melonx']['image']
     require(melonx_receipt['payloadFingerprint'] == melonx.pin()['packagedFingerprint'] and
             pinned_payload_rule(manifest, 'melonx', melonx.pin()['packagedFingerprint'], base[melonx_image]),
