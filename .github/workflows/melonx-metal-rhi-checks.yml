@@ -72,9 +72,13 @@ jobs:
               echo "Missing marker in $sdk libRewindBoxMetalRhi.a" >&2
               exit 1
             fi
-            if xcrun nm -g --defined-only "$lib" | grep -Eq '_rbx_metal_'; then
-              echo "Unexpected external visibility _rbx_metal_ symbol in $sdk libRewindBoxMetalRhi.a" >&2
+            if xcrun nm -g --defined-only "$lib" | grep -Eq ' [TDS] _rbx_metal_'; then
+              echo "Unexpected non-hidden external visibility _rbx_metal_ symbol in $sdk libRewindBoxMetalRhi.a" >&2
               exit 1
             fi
-            echo "Verified $sdk static archive ($lib): arm64, marker present, 0 external _rbx_metal_ exports."
+            if ! xcrun nm --defined-only "$lib" | grep -Eq ' t _rbx_metal_device_create$'; then
+              echo "Missing private_extern _rbx_metal_device_create in $sdk libRewindBoxMetalRhi.a" >&2
+              exit 1
+            fi
+            echo "Verified $sdk static archive ($lib): arm64, marker present, private_extern hidden symbols only."
           done
