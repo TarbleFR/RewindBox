@@ -271,7 +271,7 @@ index fc6bf8238..05eb1b5e5 100644
          NSString *akey = par_mkey(k, ts, ms, fs, mk.pad, merged, g_pso_fsfn);
          mtk_kick(m, names, &mk, akey);
 diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
-index 0306aaa38..2c30fc1cb 100644
+index 0306aaa38..4028baa3b 100644
 --- a/graphics/nvn/gfx/nvn/nvn_mtl.m
 +++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
 @@ -7164,6 +7164,43 @@ static void rb_up_slots_maint(unsigned next) {
@@ -407,7 +407,7 @@ index 0306aaa38..2c30fc1cb 100644
 +    // Upstream S2Arm 63acfd271: update virtual-pool GPU-written records (g_vpw) when storage swaps
 +    // (resolution scale / widen / usage upgrade) so vpkg_gpu_shared keeps matching the new storage.
 +    const void *bp = (__bridge const void *)base, *wp = (__bridge const void *)w;
-+    for (uint32_t i = 0; i < g_vpw.cap; i++) { vpw_rec *r = nvn_hm_val_at(&g_vpw, i); if (r && r->o == bp) r->o = wp; }
++    for (uint32_t i = 0; i < g_vpw.cap; i++) { vpw_rec *r = (vpw_rec *)g_vpw.vals[i]; if (r && r->o == bp) r->o = wp; }
      g_ser_gen++;
      return n;
  }
