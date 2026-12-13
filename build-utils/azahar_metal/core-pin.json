@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
   "release": "2127.0-rc5",
-  "run": 49038530912,
-  "job": 150839083547,
+  "run": 49155999171,
+  "job": 151213558005,
   "attempt": 1,
   "workflow": ".github/workflows/azahar-metal-core.yml",
-  "artifact": 16644571826,
-  "name": "AzaharMetalCore-d078c2ce5a665e23a7d1edbb47d9d092449dada9",
-  "bytes": 7977844,
-  "sha256": "9c245b5a9cedb425b4faa78fb20805f18d20f7442f5cc60e40fe9860f4ead285",
-  "expiresAt": "2026-12-26T23:14:31Z",
+  "artifact": 16693992907,
+  "name": "AzaharMetalCore-52b9aac7dc4a2b5ddbbba34505cd743e26e9b4c4",
+  "bytes": 7977959,
+  "sha256": "10b54348bd55a0ebc6254f95163d669f441eefd2fbd47c38f2eba356342b31e8",
+  "expiresAt": "2026-12-27T19:58:23Z",
   "image": "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "fcd2e854b4d1dedea4c9b9a4452c87abde3fced2b67556a89863536c48547936",
-      "bytes": 31341264
+      "sha256": "57e308fb6dba74f8f97376bfb9ef19b09c1535754daf0f76aa9b9c2b6d0c75b7",
+      "bytes": 31341968
     }
   },
   "metallib": {
-    "sha256": "1675e8d914f3e97a71840a4df83cf21268af6705df69f23745826a6d407c1c93",
-    "bytes": 90826
+    "sha256": "37c90135e0526129a51fa33ed0bf947837719741c51d21ba0a382fcf47bd7b5c",
+    "bytes": 98130
   },
-  "packagedFingerprint": "0696c2db36e566482e341ef075762cfbd550cd5411610bdcffe8c1fbc7fbc024",
+  "packagedFingerprint": "cc166a36a1cb68f882bc2ada398fec3a8a1148ebd5c05a0a813f8f6a3b3345f4",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -42,9 +42,9 @@
   ],
   "replaces": {
     "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
-    "run": 49023380122,
-    "artifact": 16637896518,
-    "packagedFingerprint": "dd184fe338b2e7b93294606c28fd513dbbfa176dc2b7c5e9ef5c589ffba44674",
+    "run": 49038530912,
+    "artifact": 16644571826,
+    "packagedFingerprint": "0696c2db36e566482e341ef075762cfbd550cd5411610bdcffe8c1fbc7fbc024",
     "reason": ""
   }
 }
