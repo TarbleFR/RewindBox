@@ -460,14 +460,51 @@ void S2ArmPreparationGameRunning(BOOL running) {
   if (!running) dispatch_async(prep_cleanup_queue(), ^{ prep_cleanup_run(); });
 }
 
+static NSString *_Nullable S2ArmDocumentsRoot(void) {
+  NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+  return documents.length ? [documents stringByAppendingPathComponent:@"S2Arm"] : nil;
+}
+
+static BOOL prep_path_inside(NSString *path, NSString *root) {
+  if (!path.isAbsolutePath || !root.length) return NO;
+  NSString *resolved = path.stringByResolvingSymlinksInPath.stringByStandardizingPath;
+  NSString *base = root.stringByResolvingSymlinksInPath.stringByStandardizingPath;
+  return [resolved isEqualToString:base] || [resolved hasPrefix:[base stringByAppendingString:@"/"]];
+}
+
 void S2ArmPreparationCleanupAtStart(void) {
   dispatch_async(prep_cleanup_queue(), ^{
     NSString *root = S2ArmLibraryRoot();
+    [prep_pending_cleanup() addObject:root];
     for (NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:root error:nil] ?: @[]) {
       BOOL dir = NO;
       NSString *gameDir = [root stringByAppendingPathComponent:name];
       if ([NSFileManager.defaultManager fileExistsAtPath:gameDir isDirectory:&dir] && dir) [prep_pending_cleanup() addObject:gameDir];
     }
+    NSString *docs = S2ArmDocumentsRoot();
+    BOOL docsDir = NO;
+    if (docs.length && [NSFileManager.defaultManager fileExistsAtPath:docs isDirectory:&docsDir] && docsDir) {
+      [prep_pending_cleanup() addObject:docs];
+    }
+    prep_cleanup_run();
+  });
+}
+
+void S2ArmPreparationPurgeDiscarded(NSArray<NSString *> *directories) {
+  if (![directories isKindOfClass:NSArray.class] || directories.count == 0) return;
+  NSString *libraryRoot = S2ArmLibraryRoot();
+  NSString *docsRoot = S2ArmDocumentsRoot();
+  NSMutableArray<NSString *> *accepted = [NSMutableArray array];
+  for (id item in directories) {
+    if (![item isKindOfClass:NSString.class]) continue;
+    NSString *dir = item;
+    if (prep_path_inside(dir, libraryRoot) || (docsRoot.length && prep_path_inside(dir, docsRoot))) {
+      [accepted addObject:[dir copy]];
+    }
+  }
+  if (accepted.count == 0) return;
+  dispatch_async(prep_cleanup_queue(), ^{
+    for (NSString *dir in accepted) [prep_pending_cleanup() addObject:dir];
     prep_cleanup_run();
   });
 }

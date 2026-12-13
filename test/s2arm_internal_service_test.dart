@@ -774,6 +774,40 @@ void main() {
       expect(await S2ArmInternalService.deleteGame(npdm), isTrue);
       expect(await File('${library.path}/S2Arm/$gid/pack.bin').exists(), isTrue);
     });
+
+    test('when the native bridge accepts purgeDiscarded, large trees are moved aside in O(1) for background cleanup', () async {
+      final purgeArgs = <List<String>>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'detectExport') {
+          return {'success': true, 'exportDir': call.arguments['exportFolder'], 'gid': gid};
+        }
+        if (call.method == 'purgeDiscarded') {
+          purgeArgs.add(List<String>.from(call.arguments['directories'] as List));
+          return true;
+        }
+        return null;
+      });
+      final npdm = await makeExport('${temp.path}/Documents/S2Arm/Games', 'Large Game');
+      await makePrepared();
+      expect(await S2ArmInternalService.deleteGame(npdm), isTrue);
+      expect(await Directory('${temp.path}/Documents/S2Arm/Games/Large Game').exists(), isFalse);
+      expect(await Directory('${library.path}/S2Arm/$gid/module').exists(), isFalse);
+      expect(await File('${library.path}/S2Arm/$gid/pack.bin').exists(), isFalse);
+      expect(await File('${library.path}/S2Arm/$gid/docs/save.bin').exists(), isTrue);
+      expect(purgeArgs, hasLength(1));
+      expect(purgeArgs.single, containsAll([
+        path.join(library.path, 'S2Arm', gid),
+        path.join(temp.path, 'Documents', 'S2Arm'),
+      ]));
+      final discardedRoot = Directory('${temp.path}/Documents/S2Arm')
+          .listSync()
+          .where((e) => path.basename(e.path).startsWith('.discarded-delete-'));
+      final discardedPrep = Directory('${library.path}/S2Arm/$gid')
+          .listSync()
+          .where((e) => path.basename(e.path).startsWith('.discarded-delete-'));
+      expect(discardedRoot, hasLength(1));
+      expect(discardedPrep, hasLength(1));
+    });
   });
 
   group('saves', () {

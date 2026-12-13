@@ -1667,11 +1667,51 @@ abstract final class S2ArmInternalService {
     return path.isWithin(games, path.normalize(Switch2ExportContent.exportFolder(romPath)));
   }
 
+  static int _discardSequence = 0;
+
+  static String _discardName() =>
+      '.discarded-delete-${DateTime.now().microsecondsSinceEpoch}-${++_discardSequence}';
+
+  static Future<bool> _purgeDiscardedNative(List<String> directories) async {
+    if (directories.isEmpty) return true;
+    try {
+      return await channel.invokeMethod<bool>('purgeDiscarded', {'directories': directories}) == true;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  static Future<String?> _moveAsideForDelete(FileSystemEntity entity, Directory trashParent) async {
+    final aside = path.join(trashParent.path, _discardName());
+    try {
+      await entity.rename(aside);
+      return aside;
+    } on FileSystemException {
+      return null;
+    }
+  }
+
+  static Future<void> _deleteEntitySyncFallback(String entityPath) async {
+    final type = await FileSystemEntity.type(entityPath, followLinks: false);
+    if (type == FileSystemEntityType.notFound) return;
+    if (type == FileSystemEntityType.directory) {
+      await Directory(entityPath).delete(recursive: true);
+    } else if (type == FileSystemEntityType.link) {
+      await Link(entityPath).delete();
+    } else {
+      await File(entityPath).delete();
+    }
+  }
+
   /// Deletes the Switch 2 game whose library entry is [romPath] (`<export>/base/exefs/main.npdm`).
   /// - refused with [S2ArmDeleteException] `deleteBusy` while a game is preparing, launching or running;
-  /// - the game's prepared data `Library/S2Arm/<gid>` is deleted except `docs` (saves are kept);
-  /// - the export folder is deleted only when it is inside RewindBox's own `Documents/S2Arm/Games`; a user-linked
-  ///   export elsewhere is left untouched on disk.
+  /// - the game's prepared data `Library/S2Arm/<gid>` is moved aside except `docs` (saves are kept);
+  /// - the export folder is moved aside only when it is inside RewindBox's own `Documents/S2Arm/Games`; a user-linked
+  ///   export elsewhere is left untouched on disk;
+  /// - large trees (e.g. 200k+ RomFS files) are renamed in O(1) to `.discarded-delete-*` and unlinked off the UI thread
+  ///   by the native utility cleanup queue (with a deterministic Dart fallback when the native bridge is unavailable).
   /// Returns true when the export folder was deleted. The caller removes the database row and media.
   static Future<bool> deleteGame(String romPath) async {
     if (busy) throw const S2ArmDeleteException('deleteBusy');
@@ -1684,37 +1724,85 @@ abstract final class S2ArmInternalService {
       final value = detected['gid']?.toString();
       if (detected['success'] == true && value != null && _gidPattern.hasMatch(value)) gid = value;
     }
-    if (gid != null) await _deletePrepared(gid);
-    if (!inside) return false;
-    if (await FileSystemEntity.isLink(target)) {
-      await Link(target).delete();
-      return true;
+    final purgeDirs = <String>[];
+    final discardedPaths = <String>[];
+    if (gid != null) {
+      final prepared = await _movePreparedAside(gid, discardedPaths);
+      if (prepared != null) purgeDirs.add(prepared);
     }
-    final directory = Directory(target);
-    if (await directory.exists()) await directory.delete(recursive: true);
-    return true;
+    var deletedExport = false;
+    if (inside) {
+      if (await FileSystemEntity.isLink(target)) {
+        await Link(target).delete();
+        deletedExport = true;
+      } else {
+        final directory = Directory(target);
+        if (await directory.exists()) {
+          final root = await rootDirectory();
+          await root.create(recursive: true);
+          final aside = await _moveAsideForDelete(directory, root);
+          if (aside != null) {
+            purgeDirs.add(root.path);
+            discardedPaths.add(aside);
+          } else {
+            await directory.delete(recursive: true);
+          }
+        }
+        deletedExport = true;
+      }
+    }
+    if (discardedPaths.isNotEmpty) {
+      final nativeAccepted = await _purgeDiscardedNative(purgeDirs.toSet().toList());
+      if (!nativeAccepted) {
+        for (final aside in discardedPaths) {
+          await _deleteEntitySyncFallback(aside);
+        }
+      }
+    }
+    return deletedExport;
   }
 
-  /// Everything in `Library/S2Arm/<gid>` except `docs`, which holds the saves.
-  static Future<void> _deletePrepared(String gid) async {
+  /// Everything in `Library/S2Arm/<gid>` except `docs` (saves) and existing `.discarded-*` trees.
+  static Future<String?> _movePreparedAside(String gid, List<String> discardedPaths) async {
     final Directory library;
     try {
       library = await libraryDirectory();
     } on UnsupportedError {
-      return;
+      return null;
     } on MissingPluginException {
-      return;
+      return null;
     }
     final prepared = Directory(path.join(library.path, 'S2Arm', gid));
-    if (!await prepared.exists()) return;
+    if (!await prepared.exists()) return null;
+    final toRemove = <FileSystemEntity>[];
     await for (final entry in prepared.list(followLinks: false)) {
-      if (path.basename(entry.path) == 'docs') continue;
-      if (entry is Directory) {
-        await entry.delete(recursive: true);
-      } else {
-        await entry.delete();
+      final name = path.basename(entry.path);
+      if (name == 'docs' || name.startsWith('.discarded-')) continue;
+      toRemove.add(entry);
+    }
+    if (toRemove.isEmpty) return null;
+    final staging = Directory(path.join(prepared.path, _discardName()));
+    await staging.create();
+    var movedAny = false;
+    for (final entry in toRemove) {
+      final dest = path.join(staging.path, path.basename(entry.path));
+      try {
+        await entry.rename(dest);
+        movedAny = true;
+      } on FileSystemException {
+        if (entry is Directory) {
+          await entry.delete(recursive: true);
+        } else {
+          await entry.delete();
+        }
       }
     }
+    if (!movedAny) {
+      await staging.delete();
+      return null;
+    }
+    discardedPaths.add(staging.path);
+    return prepared.path;
   }
 }
 

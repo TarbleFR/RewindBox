@@ -45,6 +45,8 @@ NSDictionary *S2ArmGameInfo(NSString *folder, NSString *_Nullable localePref);
 void S2ArmPreparationGameRunning(BOOL running);
 /// At the app's start: the .discarded-* entries an earlier run of the app left are deleted in the background.
 void S2ArmPreparationCleanupAtStart(void);
+/// Enqueues .discarded-* cleanup inside validated S2Arm Library/Documents folders on the utility background queue.
+void S2ArmPreparationPurgeDiscarded(NSArray<NSString *> *directories);
 
 /// [fraction] is the share of [step] done (0–1). [detail] names the part of the step running (the code stage's module, e.g.
 /// "main"), or "reused" when a finished preparation of the same inputs is reused; nil otherwise. [work], for the code

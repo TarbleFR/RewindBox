@@ -1,0 +1,334 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_geometry.inc b/graphics/nvn/gfx/nvn/nvn_geometry.inc
+index d6cf57f80..fc6bf8238 100644
+--- a/graphics/nvn/gfx/nvn/nvn_geometry.inc
++++ b/graphics/nvn/gfx/nvn/nvn_geometry.inc
+@@ -282,8 +282,11 @@ static void mtk_kick(MTLMeshRenderPipelineDescriptor *m, NSString *names, const
+     if (!g_mtk_q) { g_mtk_q = dispatch_queue_create("dm.nvn.mesh", s2a_qos_queue_attr(DISPATCH_QUEUE_CONCURRENT, S2A_QOS_SHADER_VARIANT)); g_mtk_group = dispatch_group_create(); g_mtk_sem = dispatch_semaphore_create(mtk_width()); }
+     dispatch_group_async(g_mtk_group, g_mtk_q, ^{ @autoreleasepool {
+         dispatch_semaphore_wait(g_mtk_sem, DISPATCH_TIME_FOREVER);
++        int prev_urgent = t_rb_msl_urgent;
++        t_rb_msl_urgent = 1;
+         NSError *e = nil; uint64_t t0 = bp_now();
+         id<MTLRenderPipelineState> p = par_mesh(m, akey, &e);
++        t_rb_msl_urgent = prev_urgent;
+         dispatch_semaphore_signal(g_mtk_sem);
+         int left = atomic_fetch_sub(&g_mtk_inflight, 1) - 1;
+         if (p) MLOG("task / mesh pipeline: %s, %.1f ms in the background (frame %llu, still building %d)", names.UTF8String, (bp_now() - t0) / 1e6,
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index bd6890027..0306aaa38 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -172,7 +172,7 @@ typedef struct {
+ static const RBTitlePolicy rb_title_policies[] = {
+     {NULL,               0,0,0,0}, // Default
+     {"0400C3F00006E000", 1,0,1,1}, // Mario Kart World
+-    {"04007EF01F8AE000", 0,1,1,0}, // Fire Emblem
++    {"04007EF01F8AE000", 0,0,1,0}, // Fire Emblem (link30 only; unproven emblem-only experiments removed)
+     {"0400486024DEC000", 0,0,0,0}, // Zelda, game settings only
+     {"040041E0212AE000", 0,0,0,0}  // Fast Fusion, vertex prefix selected by bridge
+ };
+@@ -7723,6 +7723,7 @@ static unsigned g_rb_bulk_votes;    // single present thread, reset on session s
+ static int g_rb_bulk_fps;
+ static void rb_spec_invalidate_and_wake(void);
+ static void rb_msl_bg_wake(void);
++static void rb_reg_drain_deferred(void);
+ static int rb_warm_pause_3d_on(void) {
+     static _Atomic int v = -1;
+     int x = atomic_load_explicit(&v, memory_order_relaxed);
+@@ -7746,6 +7747,7 @@ static void rb_bulk_sample(uint64_t frame) {
+         if (atomic_exchange_explicit(&g_rb_bulk_busy, 0, memory_order_relaxed)) {
+             rb_spec_invalidate_and_wake();
+             rb_msl_bg_wake();
++            rb_reg_drain_deferred();
+         }
+         return;
+     }
+@@ -7760,12 +7762,12 @@ static void rb_bulk_sample(uint64_t frame) {
+     }
+     if (fps <= 0) fps = 60;
+     const double period = 1000.0 / fps;
+-    // RewindBox (patch 0410): classify active 3D gameplay from per-frame submit active CPU
+-    // time (>= 5.5 ms enter, < 3.5 ms exit) plus near-budget GPU load (>= 96% / < 92% of
+-    // period). 60 FPS pause/menu/map screens (submit 1.3-2.6 ms, GPU up to 14.8 ms) cleanly
+-    // exit busy so E-core prewarm and disk warming drain known course shaders before races.
+-    const double sub_enter_ms = 5.5;
+-    const double sub_exit_ms = 3.5;
++    // RewindBox (patch 0410/0411): scale active-3D submit-CPU thresholds with frame period
++    // (33% enter / 21% exit -> 5.5 / 3.5 ms at 60 FPS for MKW, 11.0 / 7.0 ms at 30 FPS for
++    // Fire Emblem). Fixed 5.5/3.5 ms permanently latched g_rb_bulk_busy=1 at 30 FPS (submit
++    // ~6.5 ms) and froze background prewarm & disk stage warming at thermal=0.
++    const double sub_enter_ms = period * 0.33;
++    const double sub_exit_ms = period * 0.21;
+     const double gpu_enter_ms = period * 0.96;
+     const double gpu_exit_ms = period * 0.92;
+     const double enter_ms = pause3d ? 12.0 : period * 0.90;
+@@ -7793,7 +7795,10 @@ static void rb_bulk_sample(uint64_t frame) {
+         g_rb_bulk_votes = 0;
+         atomic_store_explicit(&g_rb_bulk_busy,!busy,memory_order_relaxed);
+         rb_spec_invalidate_and_wake();
+-        if (busy) rb_msl_bg_wake();
++        if (busy) {
++            rb_msl_bg_wake();
++            rb_reg_drain_deferred();
++        }
+     }
+ }
+ // Called by the present thread. Read completed frames, sufficiently far behind
+@@ -13301,8 +13306,9 @@ static int rb_promoted_on(void) {
+ #endif
+ #define RB_PAR_BATCH_POLICY() (rb_kart_option(RB_KART_BATCH) || rb_archive_enabled())
+ #define RB_PAR_WARM_FRONT_ACTIVE() (atomic_load_explicit(&g_wp_phase, memory_order_relaxed) == WARM_FRONT)
++#define RB_PAR_URGENT_THREAD() (t_rb_msl_urgent != 0)
+ #define RB_PAR_BG_YIELD() do { \
+-    if (!on_sub_thread() && !RB_PAR_WARM_FRONT_ACTIVE() && fu_yield_on() && \
++    if (!on_sub_thread() && !t_rb_msl_urgent && !RB_PAR_WARM_FRONT_ACTIVE() && fu_yield_on() && \
+         atomic_load_explicit(&g_fu_waiting, memory_order_relaxed) > 0) \
+         fu_yield_wait(); \
+ } while (0)
+@@ -17471,6 +17477,8 @@ static dispatch_block_t rb_test_pso_owner;
+ #endif
+ static void ppq_build(int slot, id payload, NSString *requestedKey) {   // a lane or a block started at once; d / pkey were taken out of g_ppq under g_pp_mu
+     id<MTLRenderPipelineState> ps; NSError *e=nil; uint64_t b0=0;
++    int prev_urgent = t_rb_msl_urgent;
++    t_rb_msl_urgent = 1;
+     @autoreleasepool {
+         // One builder owns this descriptor and slot until it publishes done.
+         // Demand supplies a descriptor. A bounded prediction supplies the
+@@ -17492,6 +17500,7 @@ static void ppq_build(int slot, id payload, NSString *requestedKey) {   // a lan
+ #endif
+         b0=bp_now(); ps=par_render(d,pkey,&e);
+     }
++    t_rb_msl_urgent = prev_urgent;
+     uint64_t b1=bp_now();
+     pthread_mutex_lock(&g_pp_mu); g_pp[slot].ps = ps; g_pp[slot].error = rb_async_pso() ? e : nil;
+     g_pp[slot].rb_way=rb_par_last_way; g_pp[slot].rb_began=b0; g_pp[slot].rb_build_ns=b0 ? b1-b0 : 0; g_pp[slot].rb_compile_ns=rb_par_last_compile_ns;   // RewindBox (patch 0313)
+@@ -17666,7 +17675,10 @@ static void pso_pend_kick(const pso_key *k, NvShader *vs, NvShader *fs, int now)
+         pthread_mutex_unlock(&g_pp_mu); return;
+     }
+     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
++        int prev_urgent = t_rb_msl_urgent;
++        t_rb_msl_urgent = 1;
+         NSError *e = nil; id<MTLRenderPipelineState> ps = par_render(d, pkey, &e);
++        t_rb_msl_urgent = prev_urgent;
+         pthread_mutex_lock(&g_pp_mu); g_pp[slot].ps = ps; g_pp[slot].error = rb_async_pso() ? e : nil; g_pp[slot].done = 1; pthread_cond_broadcast(&g_pp_cv); pthread_mutex_unlock(&g_pp_mu);
+     });
+ }
+@@ -29071,8 +29083,11 @@ static void rb_compute_ahead(NvShader *cs) {
+     if (!bounded) pthread_mutex_unlock(&g_async_compute_mu);
+     dispatch_block_t task=^{
+         @autoreleasepool {
++            int prev_urgent = t_rb_msl_urgent;
++            t_rb_msl_urgent = 1;
+             NSError *error=nil;
+             id<MTLComputePipelineState> ps=par_compute(fn,key ?: par_ckey(cs,fc),&error);
++            t_rb_msl_urgent = prev_urgent;
+             int held=lease; rb_spec_done(&held);
+             pthread_mutex_lock(&g_async_compute_mu);
+             free_slot->result=ps; free_slot->error=error; free_slot->done=1;
+diff --git a/graphics/nvn/gfx/nvn/pso_archive.h b/graphics/nvn/gfx/nvn/pso_archive.h
+index dfc87131c..d7d56ed15 100644
+--- a/graphics/nvn/gfx/nvn/pso_archive.h
++++ b/graphics/nvn/gfx/nvn/pso_archive.h
+@@ -27,6 +27,9 @@
+ #define RB_PAR_BUILD() NULL
+ #define RB_PAR_SUBMIT_THREAD() 0
+ #endif
++#ifndef RB_PAR_URGENT_THREAD
++#define RB_PAR_URGENT_THREAD() 0
++#endif
+ #ifndef RB_PAR_BATCH_POLICY
+ #define RB_PAR_BATCH_POLICY() 0
+ #endif
+@@ -904,7 +907,9 @@ static void par_note(NSString *key, id desc) {
+     // Optional descriptor retention only. All admitted entries stay eligible for
+     // writing. An over-budget key can be offered again and its draw still uses
+     // the exact pipeline just built. Count this separately from a usable hit.
+-    int mode = RB_PAR_WRITE_MODE();
++    // Never run a synchronous Mach VM low-VA walk (rb_archive_mode -> vm_region_64)
++    // on the submit or urgent PSO builder thread; par_writer enforces it off-thread.
++    int mode = (RB_PAR_SUBMIT_THREAD() || RB_PAR_URGENT_THREAD()) ? RB_ARCHIVE_LEGACY : RB_PAR_WRITE_MODE();
+     NSUInteger limit = mode != RB_ARCHIVE_DRAIN &&
+                        atomic_load(&g_spec_gate.level) == RB_SPEC_HOLD ? 128 : 1024;
+     uint64_t deadline = atomic_load(&g_par_close_until);
+@@ -994,7 +999,7 @@ static int rb_par_is_low_qos(void) {
+     return qc == QOS_CLASS_UTILITY || qc == QOS_CLASS_BACKGROUND;
+ }
+ static int rb_par_is_urgent(void) {
+-    if (RB_PAR_SUBMIT_THREAD()) return 1;
++    if (RB_PAR_SUBMIT_THREAD() || RB_PAR_URGENT_THREAD()) return 1;
+     qos_class_t qc = qos_class_self();
+     return qc == QOS_CLASS_USER_INTERACTIVE || qc == QOS_CLASS_USER_INITIATED;
+ }
+@@ -1067,6 +1072,11 @@ static _Thread_local uint8_t rb_par_last_way; static _Thread_local uint64_t rb_p
+ static id<MTLRenderPipelineState> par_render(MTLRenderPipelineDescriptor *d, NSString *key, NSError **e) {
+     rb_archive_note_startup(key);
+     rb_par_last_way = 0; rb_par_last_compile_ns = 0;
++#ifdef RB_PAR_BG_YIELD
++    // Yield BEFORE claiming a ParFlight slot so a sleeping background worker
++    // never blocks an urgent draw on par_fl_enter() for 3,000 ms.
++    RB_PAR_BG_YIELD();
++#endif
+     id got; ParFlight *mine;
+     if (par_fl_enter(key, &got, &mine)) {
+         if (got || RB_PAR_SCOPED()) {
+@@ -1090,6 +1100,9 @@ static id<MTLRenderPipelineState> par_render(MTLRenderPipelineDescriptor *d, NSS
+ static id<MTLComputePipelineState> par_compute(id<MTLFunction> fn, NSString *key, NSError **e) {
+     rb_archive_note_startup(key);
+     if (!fn) return nil;
++#ifdef RB_PAR_BG_YIELD
++    RB_PAR_BG_YIELD();
++#endif
+     id got; ParFlight *mine;
+     if (par_fl_enter(key, &got, &mine)) {
+         if (got || RB_PAR_SCOPED()) {
+@@ -1112,6 +1125,9 @@ static id<MTLComputePipelineState> par_compute(id<MTLFunction> fn, NSString *key
+ static __attribute__((unused)) id<MTLRenderPipelineState> par_mesh(MTLMeshRenderPipelineDescriptor *m, NSString *key, NSError **e) API_AVAILABLE(macos(13.0), ios(16.0)) {
+     rb_archive_note_startup(key);
+     if (!m) return nil;
++#ifdef RB_PAR_BG_YIELD
++    RB_PAR_BG_YIELD();
++#endif
+     id got; ParFlight *mine;
+     if (par_fl_enter(key, &got, &mine)) {
+         if (got || RB_PAR_SCOPED()) {
+@@ -1193,9 +1209,6 @@ static id<MTLRenderPipelineState> par_render_(MTLRenderPipelineDescriptor *d, NS
+         pthread_mutex_unlock(&g_par_mu);
+     }
+     if (key && g_par_on) { par_count(0); par_scope_result(0, 0); }
+-#ifdef RB_PAR_BG_YIELD
+-    RB_PAR_BG_YIELD();
+-#endif
+     uint64_t started = RB_PAR_MEASURE() ? bp_now() : 0, rb_c0 = bp_now();
+     id<MTLRenderPipelineState> ps = [g_dev newRenderPipelineStateWithDescriptor:d error:e];
+     rb_par_last_way = 2; rb_par_last_compile_ns = bp_now() - rb_c0;
+@@ -1239,9 +1252,6 @@ static id<MTLComputePipelineState> par_compute_(id<MTLFunction> fn, NSString *ke
+         pthread_mutex_unlock(&g_par_mu);
+     }
+     if (key && g_par_on) { par_count(0); par_scope_result(1, 0); }
+-#ifdef RB_PAR_BG_YIELD
+-    RB_PAR_BG_YIELD();
+-#endif
+     uint64_t started = RB_PAR_MEASURE() ? bp_now() : 0;
+     id<MTLComputePipelineState> ps = [g_dev newComputePipelineStateWithDescriptor:d options:MTLPipelineOptionNone reflection:nil error:e];
+     par_scope_build(1, started);
+@@ -1284,9 +1294,6 @@ static id<MTLRenderPipelineState> par_mesh_(MTLMeshRenderPipelineDescriptor *m,
+             pthread_mutex_unlock(&g_par_mu);
+         }
+         if (key && g_par_on) { par_count(0); par_scope_result(0, 0); }
+-#ifdef RB_PAR_BG_YIELD
+-        RB_PAR_BG_YIELD();
+-#endif
+         uint64_t started = RB_PAR_MEASURE() ? bp_now() : 0;
+         id<MTLRenderPipelineState> ps = [g_dev newRenderPipelineStateWithMeshDescriptor:m options:MTLPipelineOptionNone reflection:nil error:e];
+         par_scope_build(0, started);
+diff --git a/graphics/nvn/gfx/nvn/rb_registration.inc b/graphics/nvn/gfx/nvn/rb_registration.inc
+index 4a10bf078..2b6eebb48 100644
+--- a/graphics/nvn/gfx/nvn/rb_registration.inc
++++ b/graphics/nvn/gfx/nvn/rb_registration.inc
+@@ -26,8 +26,12 @@ static _Atomic int g_rb_register_option;
+ // 1,905 s of compiler time. Keep that Metal budget unchanged. At most eight
+ // extra cold graphics inputs can use the SAME serial translator and byte pool
+ // while Metal is behind. These do not hold up the recorded PSO prewarm.
+-enum { RB_REGISTRATION_TRICKLE = 16, RB_REGISTRATION_XL = 8 };
++enum { RB_REGISTRATION_TRICKLE = 16, RB_REGISTRATION_XL = 8, RB_REG_DEFER_MAX = 512 };
+ static _Atomic uint64_t g_rb_registration_dropped, g_rb_registration_known, g_rb_registration_deferred;
++typedef struct { char key[17]; uint64_t settled_id; int depth; } rb_reg_defer_item;
++static rb_reg_defer_item g_rb_reg_defer[RB_REG_DEFER_MAX];
++static unsigned g_rb_reg_defer_head, g_rb_reg_defer_tail, g_rb_reg_defer_n;
++static NSMutableSet<NSString *> *g_rb_reg_defer_set; // protected by g_shpre_mu
+ // Whether the stage's shader is already in the cache, whoever built it. Read
+ // only once the stage map is loaded: a registration never loads it itself.
+ static BOOL rb_registered_stage_loaded(NSString *key, int depth) {
+@@ -73,6 +77,8 @@ static void rb_registration_reset(void) {   // both queues drained
+     memset(&g_rb_registered, 0, sizeof g_rb_registered);
+     memset(&g_rb_translated, 0, sizeof g_rb_translated);
+     g_rb_reg_pending_n = 0;
++    g_rb_reg_defer_head = g_rb_reg_defer_tail = g_rb_reg_defer_n = 0;
++    g_rb_reg_defer_set = nil;
+     g_rb_translated_read = g_rb_translated_started = 0;
+     atomic_store(&g_rb_registration_dropped, 0); atomic_store(&g_rb_registration_known, 0);
+     atomic_store(&g_rb_registration_deferred, 0);
+@@ -99,12 +105,69 @@ static BOOL rb_reg_allowed(int ecore) {
+     return !nvn_be_stopping() && rb_lowva_shader_ok(0) && (!ecore ||
+         (rb_cached_thermal() <= 1 && rb_ios_prewarm_headroom_ok() && rb_metal_working_room()));
+ }
++static void rb_reg_compile(NSString *key, NSString *identity, uint64_t settled_id,
++                           int st, int depth, int ecore);
++static void rb_reg_finish(NSString *identity, uint64_t settled_id, BOOL settled, BOOL extra);
++static void rb_reg_defer_push_locked(const char hex[17], NSString *identity, uint64_t settled_id, int depth) {
++    if (g_rb_reg_defer_n >= RB_REG_DEFER_MAX) return;
++    if (!g_rb_reg_defer_set) g_rb_reg_defer_set = [NSMutableSet set];
++    if ([g_rb_reg_defer_set containsObject:identity]) return;
++    rb_reg_defer_item *slot = &g_rb_reg_defer[g_rb_reg_defer_tail];
++    memcpy(slot->key, hex, 17);
++    slot->settled_id = settled_id;
++    slot->depth = depth;
++    g_rb_reg_defer_tail = (g_rb_reg_defer_tail + 1) % RB_REG_DEFER_MAX;
++    ++g_rb_reg_defer_n;
++    [g_rb_reg_defer_set addObject:identity];
++}
++static void rb_reg_drain_deferred_locked(void) {
++    if (!g_rb_reg_defer_n || atomic_load(&g_shpre_stopping) || nvn_be_stopping() ||
++        !g_rb_registration_msl_q || g_rb_registration_count >= RB_REGISTRATION_TRICKLE ||
++        rb_bulk_busy() || atomic_load(&g_fu_waiting) || !rb_reg_allowed(1)) return;
++    while (g_rb_reg_defer_n) {
++        rb_reg_defer_item item = g_rb_reg_defer[g_rb_reg_defer_head];
++        g_rb_reg_defer_head = (g_rb_reg_defer_head + 1) % RB_REG_DEFER_MAX;
++        --g_rb_reg_defer_n;
++        NSString *dkey = @(item.key);
++        NSString *dident = [dkey stringByAppendingFormat:@"/%d", item.depth];
++        [g_rb_reg_defer_set removeObject:dident];
++        if (rb_reg_known_has(&g_rb_registered, item.settled_id) ||
++            [g_rb_registering containsObject:dident]) continue;
++        ++g_rb_registration_count;
++        [g_rb_registering addObject:dident];
++        const qos_class_t dqos = rb_spec_bg_qos();
++        dispatch_block_t dmsl = dispatch_block_create_with_qos_class(DISPATCH_BLOCK_ENFORCE_QOS_CLASS, dqos, 0, ^{ @autoreleasepool {
++            int st = -1;
++            if (rb_reg_allowed(1) && !rb_bulk_busy() && !atomic_load(&g_fu_waiting)) {
++                shmap_load_metadata();
++                NSString *stage = shmap_stage(dkey);
++                if (stage) st = stage_of(stage);
++            }
++            if (st >= 0) rb_reg_compile(dkey, dident, item.settled_id, st, item.depth, 1);
++            else rb_reg_finish(dident, item.settled_id, NO, NO);
++        }});
++        dispatch_async(g_rb_registration_msl_q, dmsl);
++#if !__has_feature(objc_arc)
++        Block_release(dmsl);
++#endif
++        return;
++    }
++}
++static void rb_reg_drain_deferred(void) {
++    os_unfair_lock_lock(&g_shpre_mu);
++    rb_reg_drain_deferred_locked();
++    os_unfair_lock_unlock(&g_shpre_mu);
++}
+ static void rb_reg_finish(NSString *identity, uint64_t settled_id, BOOL settled, BOOL extra) {
+     os_unfair_lock_lock(&g_shpre_mu);
+     [g_rb_registering removeObject:identity];
+     if (settled) rb_reg_known_add(&g_rb_registered,settled_id);
+     if (extra) --g_rb_registration_extra;
+-    BOOL idle = !extra && --g_rb_registration_count == 0;
++    else {
++        --g_rb_registration_count;
++        rb_reg_drain_deferred_locked();
++    }
++    BOOL idle = !extra && g_rb_registration_count == 0;
+     os_unfair_lock_unlock(&g_shpre_mu);
+     if (idle) RB_OBSERVED_IDLE();
+ }
+@@ -180,7 +243,11 @@ static void rb_register_snapshot(NSData *snapshot, uint32_t nctl, const uint8_t
+         } else {
+             if (!g_rb_translated_read && g_rb_reg_pending_n < sizeof g_rb_reg_pending / sizeof *g_rb_reg_pending)
+                 g_rb_reg_pending[g_rb_reg_pending_n++] = translation_id;
+-            else atomic_fetch_add(known ? &g_rb_registration_known : &g_rb_registration_deferred,1);
++            else {
++                atomic_fetch_add(known ? &g_rb_registration_known : &g_rb_registration_deferred,1);
++                if (known && atomic_load_explicit(&g_wp_phase,memory_order_relaxed) != WARM_FRONT)
++                    rb_reg_defer_push_locked(hex, identity, settled_id, depth);
++            }
+             os_unfair_lock_unlock(&g_shpre_mu);
+             return;
+         }

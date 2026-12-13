@@ -500,6 +500,13 @@ static BOOL S2ArmFrameGenerationLegacy(void) { const char *value = getenv("S2A_R
     result(@YES);
     return;
   }
+  if ([call.method isEqualToString:@"purgeDiscarded"]) {
+    NSDictionary *args = [call.arguments isKindOfClass:NSDictionary.class] ? call.arguments : @{};
+    NSArray *dirs = [args[@"directories"] isKindOfClass:NSArray.class] ? args[@"directories"] : @[];
+    S2ArmPreparationPurgeDiscarded(dirs);
+    result(@YES);
+    return;
+  }
   if ([call.method isEqualToString:@"launchGame"]) {
     [self launchGame:call.arguments result:result];
     return;
