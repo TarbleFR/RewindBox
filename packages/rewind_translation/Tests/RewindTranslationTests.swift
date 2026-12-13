@@ -3157,6 +3157,7 @@ final class RewindTranslationTests: XCTestCase {
             ("SP 020/020" as NSString).draw(at: CGPoint(x: 540, y: 36), withAttributes: hudAttrs)
 
             // Bottom dialogue box with crisp white monospace retro text.
+            UIColor.black.setFill()
             ctx.fill(CGRect(x: 72, y: 446, width: 624, height: 196))
             let dlgAttrs: [NSAttributedString.Key: Any] = [
                 .font: UIFont.monospacedSystemFont(ofSize: 25, weight: .bold),
