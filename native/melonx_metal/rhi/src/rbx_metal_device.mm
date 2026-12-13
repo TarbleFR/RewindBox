@@ -10,7 +10,21 @@
 
 static_assert(sizeof(rbx_metal_caps_t) == 176, "rbx_metal_caps_t ABI layout mismatch");
 static_assert(sizeof(rbx_metal_texture_desc_t) == 40, "rbx_metal_texture_desc_t ABI layout mismatch");
-static_assert(sizeof(rbx_metal_memory_stats_t) == 128, "rbx_metal_memory_stats_t ABI layout mismatch");
+static_assert(sizeof(rbx_metal_memory_stats_t) == 160, "rbx_metal_memory_stats_t ABI layout mismatch");
+static_assert(sizeof(rbx_metal_texture_view_desc_t) == 40, "rbx_metal_texture_view_desc_t ABI layout mismatch");
+static_assert(sizeof(rbx_metal_sampler_desc_t) == 48, "rbx_metal_sampler_desc_t ABI layout mismatch");
+static_assert(sizeof(rbx_metal_shader_binding_t) == 24, "rbx_metal_shader_binding_t ABI layout mismatch");
+static_assert(sizeof(rbx_metal_shader_compile_desc_t) == 48, "rbx_metal_shader_compile_desc_t ABI layout mismatch");
+static_assert(sizeof(rbx_metal_vertex_attrib_t) == 16, "rbx_metal_vertex_attrib_t ABI layout mismatch");
+static_assert(sizeof(rbx_metal_vertex_buffer_layout_t) == 16, "rbx_metal_vertex_buffer_layout_t ABI layout mismatch");
+static_assert(sizeof(rbx_metal_blend_attachment_t) == 8, "rbx_metal_blend_attachment_t ABI layout mismatch");
+static_assert(sizeof(rbx_metal_render_pipeline_desc_t) == 1176, "rbx_metal_render_pipeline_desc_t ABI layout mismatch");
+static_assert(sizeof(rbx_metal_depth_stencil_desc_t) == 32, "rbx_metal_depth_stencil_desc_t ABI layout mismatch");
+static_assert(sizeof(rbx_metal_viewport_t) == 24, "rbx_metal_viewport_t ABI layout mismatch");
+static_assert(sizeof(rbx_metal_scissor_t) == 16, "rbx_metal_scissor_t ABI layout mismatch");
+static_assert(sizeof(rbx_metal_color_attachment_t) == 40, "rbx_metal_color_attachment_t ABI layout mismatch");
+static_assert(sizeof(rbx_metal_render_pass_desc_t) == 384, "rbx_metal_render_pass_desc_t ABI layout mismatch");
+static_assert(sizeof(rbx_metal_present_desc_t) == 56, "rbx_metal_present_desc_t ABI layout mismatch");
 
 extern "C" __attribute__((used)) const char kRewindBoxMetalRhiMarker[] =
     "RewindBoxMetalRhi 1: native Metal RHI static library";
@@ -20,6 +34,33 @@ namespace {
 std::mutex g_devicesMutex;
 std::unordered_map<uint64_t, rbx_metal::DeviceContext *> g_devices;
 uint64_t g_nextDeviceId = 1;
+
+static NSString *const kInternalBlitMsl =
+@"#include <metal_stdlib>\n"
+"using namespace metal;\n"
+"struct BlitUniforms {\n"
+"    float4 srcRect;\n"
+"    float4 dstRect;\n"
+"    uint2 flags;\n"
+"};\n"
+"struct BlitOut {\n"
+"    float4 pos [[position]];\n"
+"    float2 uv;\n"
+"};\n"
+"vertex BlitOut rbx_blit_vert(uint vid [[vertex_id]], constant BlitUniforms& u [[buffer(0)]]) {\n"
+"    float2 corner = float2((vid == 1 || vid == 3) ? 1.0f : 0.0f, (vid >= 2) ? 1.0f : 0.0f);\n"
+"    float2 pos01 = mix(u.dstRect.xy, u.dstRect.zw, corner);\n"
+"    BlitOut o;\n"
+"    o.pos = float4(pos01.x * 2.0f - 1.0f, 1.0f - pos01.y * 2.0f, 0.0f, 1.0f);\n"
+"    float2 uvc = corner;\n"
+"    if (u.flags.x != 0u) uvc.x = 1.0f - uvc.x;\n"
+"    if (u.flags.y != 0u) uvc.y = 1.0f - uvc.y;\n"
+"    o.uv = mix(u.srcRect.xy, u.srcRect.zw, uvc);\n"
+"    return o;\n"
+"}\n"
+"fragment float4 rbx_blit_frag(BlitOut in [[stage_in]], texture2d<float> tex [[texture(0)]], sampler samp [[sampler(0)]]) {\n"
+"    return tex.sample(samp, in.uv);\n"
+"}\n";
 
 bool ProbeNoCopyPageAligned(id<MTLDevice> device, uint32_t pageSize) {
     if (!device || pageSize == 0) {
@@ -95,6 +136,84 @@ void ConfigureLayerLocked(rbx_metal::DeviceContext *ctx, void *caMetalLayer) {
     }
 #endif
     ctx->layer = layer;
+}
+
+bool InitializeInternalResourcesLocked(rbx_metal::DeviceContext *ctx) {
+    ctx->sharedEvent = [ctx->device newSharedEvent];
+    if (!ctx->sharedEvent) {
+        return false;
+    }
+
+    if (@available(iOS 18.0, macOS 15.0, *)) {
+        if ([ctx->device respondsToSelector:@selector(newResidencySetWithDescriptor:error:)]) {
+            MTLResidencySetDescriptor *rdesc = [[MTLResidencySetDescriptor alloc] init];
+            rdesc.label = @"RewindBoxMetalResidency";
+            rdesc.initialCapacity = 64;
+            NSError *err = nil;
+            id<MTLResidencySet> rset = [ctx->device newResidencySetWithDescriptor:rdesc error:&err];
+            if (rset) {
+                [rset commit];
+                [ctx->queue addResidencySet:rset];
+                ctx->residencySet = rset;
+                ctx->caps.supports_residency_sets = 1u;
+            }
+        }
+    }
+
+    // 1x1 dummy RGBA8 texture
+    MTLTextureDescriptor *dummyTexDesc =
+        [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                           width:1
+                                                          height:1
+                                                       mipmapped:NO];
+    dummyTexDesc.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+    dummyTexDesc.storageMode = MTLStorageModePrivate;
+    ctx->dummyTexture = [ctx->device newTextureWithDescriptor:dummyTexDesc];
+
+    // Dummy nearest + linear samplers
+    MTLSamplerDescriptor *nearDesc = [[MTLSamplerDescriptor alloc] init];
+    nearDesc.minFilter = MTLSamplerMinMagFilterNearest;
+    nearDesc.magFilter = MTLSamplerMinMagFilterNearest;
+    nearDesc.mipFilter = MTLSamplerMipFilterNotMipmapped;
+    nearDesc.sAddressMode = MTLSamplerAddressModeClampToEdge;
+    nearDesc.tAddressMode = MTLSamplerAddressModeClampToEdge;
+    nearDesc.rAddressMode = MTLSamplerAddressModeClampToEdge;
+    nearDesc.supportArgumentBuffers = YES;
+    ctx->nearestSampler = [ctx->device newSamplerStateWithDescriptor:nearDesc];
+    ctx->dummySampler = ctx->nearestSampler;
+
+    MTLSamplerDescriptor *linDesc = [[MTLSamplerDescriptor alloc] init];
+    linDesc.minFilter = MTLSamplerMinMagFilterLinear;
+    linDesc.magFilter = MTLSamplerMinMagFilterLinear;
+    linDesc.mipFilter = MTLSamplerMipFilterNotMipmapped;
+    linDesc.sAddressMode = MTLSamplerAddressModeClampToEdge;
+    linDesc.tAddressMode = MTLSamplerAddressModeClampToEdge;
+    linDesc.rAddressMode = MTLSamplerAddressModeClampToEdge;
+    linDesc.supportArgumentBuffers = YES;
+    ctx->linearSampler = [ctx->device newSamplerStateWithDescriptor:linDesc];
+
+    // 256-byte zero buffer for IsZero vertex attributes / fallback bindings
+    uint8_t zeros[256]{};
+    ctx->zeroBuffer = [ctx->device newBufferWithBytes:zeros length:sizeof(zeros) options:MTLResourceStorageModeShared];
+
+    // Shared visibilityResultBuffer for hardware occlusion queries
+    ctx->visibilityBuffer = [ctx->device newBufferWithLength:rbx_metal::kMaxOcclusionQuerySlots * sizeof(uint64_t)
+                                                     options:MTLResourceStorageModeShared];
+    ctx->visibilitySlotInUse.assign(rbx_metal::kMaxOcclusionQuerySlots, 0u);
+
+    // Internal blit / present shader library
+    NSError *libErr = nil;
+    MTLCompileOptions *opts = [[MTLCompileOptions alloc] init];
+    ctx->internalLib = [ctx->device newLibraryWithSource:kInternalBlitMsl options:opts error:&libErr];
+    if (ctx->internalLib) {
+        ctx->blitVertFn = [ctx->internalLib newFunctionWithName:@"rbx_blit_vert"];
+        ctx->blitFragFn = [ctx->internalLib newFunctionWithName:@"rbx_blit_frag"];
+    }
+
+    if (ctx->dummyTexture) rbx_metal::TrackResidencyResourceLocked(ctx, ctx->dummyTexture);
+    if (ctx->zeroBuffer) rbx_metal::TrackResidencyResourceLocked(ctx, ctx->zeroBuffer);
+    if (ctx->visibilityBuffer) rbx_metal::TrackResidencyResourceLocked(ctx, ctx->visibilityBuffer);
+    return ctx->dummyTexture && ctx->dummySampler && ctx->zeroBuffer && ctx->visibilityBuffer;
 }
 
 } // namespace
@@ -174,12 +293,7 @@ rbx_metal_status_t rbx_metal_device_create(
         caps.has_unified_memory = [device hasUnifiedMemory] ? 1u : 0u;
         caps.supports_nocopy_16k = ProbeNoCopyPageAligned(device, pageSize) ? 1u : 0u;
         caps.supports_memoryless_rt = ProbeMemorylessRenderTarget(device) ? 1u : 0u;
-        if (@available(iOS 18.0, macOS 15.0, *)) {
-            caps.supports_residency_sets =
-                [device respondsToSelector:@selector(newResidencySetWithDescriptor:error:)] ? 1u : 0u;
-        } else {
-            caps.supports_residency_sets = 0u;
-        }
+        caps.supports_residency_sets = 0u;
         caps.supports_astc = [device supportsFamily:MTLGPUFamilyApple2] ? 1u : 0u;
 #if TARGET_OS_OSX
         caps.supports_bc_formats = [device supportsBCTextureCompression] ? 1u : 0u;
@@ -197,6 +311,11 @@ rbx_metal_status_t rbx_metal_device_create(
 
         ctx->caps = caps;
         ConfigureLayerLocked(ctx, ca_metal_layer);
+        if (!InitializeInternalResourcesLocked(ctx)) {
+            delete ctx;
+            return RBX_METAL_ERR_INTERNAL;
+        }
+        caps = ctx->caps;
         rbx_metal::UpdatePeakAllocated(ctx);
 
         uint64_t id = 0;
@@ -228,9 +347,41 @@ void rbx_metal_device_destroy(rbx_metal_device_t device) {
 
     @autoreleasepool {
         std::lock_guard<std::mutex> lock(ctx->mutex);
+        ctx->compileCancelEpoch.fetch_add(1u, std::memory_order_relaxed);
+        rbx_metal::CommitActiveCommandBufferLocked(ctx, true);
+
+        ctx->queries.clear();
+        ctx->resourceArrays.clear();
+        ctx->pipelines.clear();
+        ctx->sharedRenderPsos.clear();
+        ctx->shaders.clear();
+        ctx->archives.clear();
+        ctx->samplers.clear();
         ctx->textures.clear();
         ctx->buffers.clear();
+        ctx->depthStencilCache.clear();
+        ctx->blitPipelines.clear();
         rbx_metal::ReleaseAllHeapsLocked(ctx);
+
+        if (@available(iOS 18.0, macOS 15.0, *)) {
+            if (ctx->residencySet && ctx->queue) {
+                id<MTLResidencySet> rset = (id<MTLResidencySet>)ctx->residencySet;
+                [ctx->queue removeResidencySet:rset];
+                [rset removeAllAllocations];
+                [rset commit];
+            }
+        }
+        ctx->residencySet = nil;
+        ctx->blitFragFn = nil;
+        ctx->blitVertFn = nil;
+        ctx->internalLib = nil;
+        ctx->nearestSampler = nil;
+        ctx->linearSampler = nil;
+        ctx->dummySampler = nil;
+        ctx->dummyTexture = nil;
+        ctx->zeroBuffer = nil;
+        ctx->visibilityBuffer = nil;
+        ctx->sharedEvent = nil;
         ctx->layer = nil;
         ctx->queue = nil;
         ctx->device = nil;
@@ -287,6 +438,7 @@ rbx_metal_status_t rbx_metal_device_present_clear_probe(
         CAMetalLayer *layer = nil;
         {
             std::lock_guard<std::mutex> lock(ctx->mutex);
+            rbx_metal::CommitActiveCommandBufferLocked(ctx, false);
             queue = ctx->queue;
             layer = ctx->layer;
         }

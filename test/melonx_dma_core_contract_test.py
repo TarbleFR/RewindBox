@@ -1199,9 +1199,12 @@ if not args.helpers_only:
           set(frozen["productionAdditions"]) == {C768_ONLINE_ADDITION, C770_RUNTIME_YIELD_ADDITION, 'src/Ryujinx.Horizon/EmbeddedDeliveryCache.cs', 'src/Ryujinx.HLE/EmbeddedCheatReport.cs',
               'src/Ryujinx.Library/EmbeddedNsz.cs', 'src/Ryujinx.Graphics.Gpu/EmbeddedShaderMetadataReader.cs',
               'src/Ryujinx.Library/Metal/MetalBuffer.cs', 'src/Ryujinx.Library/Metal/MetalCapabilities.cs',
-              'src/Ryujinx.Library/Metal/MetalFormatTable.cs', 'src/Ryujinx.Library/Metal/MetalMemoryAllocator.cs',
-              'src/Ryujinx.Library/Metal/MetalRendererFoundation.cs', 'src/Ryujinx.Library/Metal/MetalRhiNative.cs',
-              'src/Ryujinx.Library/Metal/MetalTexture.cs'}, "Unexpected production scope")
+              'src/Ryujinx.Library/Metal/MetalCounterEvent.cs', 'src/Ryujinx.Library/Metal/MetalFormatTable.cs',
+              'src/Ryujinx.Library/Metal/MetalMemoryAllocator.cs', 'src/Ryujinx.Library/Metal/MetalPipeline.cs',
+              'src/Ryujinx.Library/Metal/MetalRenderer.cs', 'src/Ryujinx.Library/Metal/MetalRendererFoundation.cs',
+              'src/Ryujinx.Library/Metal/MetalResourceArrays.cs', 'src/Ryujinx.Library/Metal/MetalRhiNative.cs',
+              'src/Ryujinx.Library/Metal/MetalSampler.cs', 'src/Ryujinx.Library/Metal/MetalShaderProgram.cs',
+              'src/Ryujinx.Library/Metal/MetalTexture.cs', 'src/Ryujinx.Library/Metal/MetalWindow.cs'}, "Unexpected production scope")
     check(set(frozen['addedPreparationInputs']) == {'build-utils/melonx/adapt_hogwarts_dma_copies.py',
                                                      'build-utils/melonx/adapt_host_qos_pipeline_budget.py',
                                                      'build-utils/melonx/adapt_queued_syncpoints.py',
@@ -1675,15 +1678,22 @@ if not args.helpers_only:
                                                      # 9-10% cold trim + tight-RAM bindless LRU + boot HostCodePool;
                                                      # Axis C1 voluntary paced auto-flush 10/16 ms).
                                                      'build-utils/melonx/adapt_freeze_relief_async_checkpoint_memory_bounds_and_pacing.py',
-                                                     # Metal RHI Phase 0-1 foundation (adapt_metal_rhi_foundation).
+                                                     # Metal RHI Phases 0-4 (adapt_metal_rhi_foundation).
                                                      'build-utils/melonx/adapt_metal_rhi_foundation.py',
                                                      'native/melonx_metal/managed/MetalBuffer.cs',
                                                      'native/melonx_metal/managed/MetalCapabilities.cs',
+                                                     'native/melonx_metal/managed/MetalCounterEvent.cs',
                                                      'native/melonx_metal/managed/MetalFormatTable.cs',
                                                      'native/melonx_metal/managed/MetalMemoryAllocator.cs',
+                                                     'native/melonx_metal/managed/MetalPipeline.cs',
+                                                     'native/melonx_metal/managed/MetalRenderer.cs',
                                                      'native/melonx_metal/managed/MetalRendererFoundation.cs',
+                                                     'native/melonx_metal/managed/MetalResourceArrays.cs',
                                                      'native/melonx_metal/managed/MetalRhiNative.cs',
-                                                     'native/melonx_metal/managed/MetalTexture.cs'} and
+                                                     'native/melonx_metal/managed/MetalSampler.cs',
+                                                     'native/melonx_metal/managed/MetalShaderProgram.cs',
+                                                     'native/melonx_metal/managed/MetalTexture.cs',
+                                                     'native/melonx_metal/managed/MetalWindow.cs'} and
           set(frozen['changedPreparationInputs']) == {'build-utils/melonx/prepare_embedded.py', 'build-utils/melonx/adapt_bindless_array_deltas.py',
                                                        # Core 654: the collector's gcEvent lines.
                                                        'native/melonx/EmbeddedPerformanceDiagnostics.cs',
@@ -1885,8 +1895,8 @@ if not args.helpers_only:
     # adapt_nan_scrub_r11g11b10_isnan_ftz_set2_compact_and_hotpaths joins them (374); all eleven files are members already (290).
     # adapt_epoch_single_barrier_layout_ids_vb_delta_and_trim_hotpaths joins them (375); all nine files are members already (290).
     # adapt_freeze_relief_async_checkpoint_memory_bounds_and_pacing joins them (376); all eight files are members already (290).
-    # adapt_metal_rhi_foundation + 7 managed Metal RHI files join them (384, 297).
-    check(len(frozen['preparationInputs']) == 384 and len(frozen['preparedMembers']) == 297, 'Wrong final composition')
+    # adapt_metal_rhi_foundation + 14 managed Metal RHI files join them (391, 304).
+    check(len(frozen['preparationInputs']) == 391 and len(frozen['preparedMembers']) == 304, 'Wrong final composition')
     for gate in frozen['gates']:
         check(gate['arguments'] == ARGS, 'Gate does not compile final source: ' + gate['name'])
         check(bool(gate['assertions']) and bool(gate['requiredPostimages']) and gate['assertions'].get('physicalDeviceTested', False) is False and

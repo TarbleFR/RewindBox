@@ -3,6 +3,8 @@
 
 using System;
 using System.Text;
+using Ryujinx.Graphics.GAL;
+using Ryujinx.Graphics.Shader.Translation;
 
 namespace Ryujinx.Library.Metal;
 
@@ -52,6 +54,72 @@ internal sealed class MetalCapabilities
             }
             DeviceName = len > 0 ? Encoding.UTF8.GetString(namePtr, len) : "Apple Metal GPU";
         }
+    }
+
+    public Capabilities ToGalCapabilities()
+    {
+        return new Capabilities(
+            api: TargetApi.Vulkan,
+            vendorName: "Apple Metal",
+            memoryType: SystemMemoryType.UnifiedMemory,
+            hasFrontFacingBug: false,
+            hasVectorIndexingBug: false,
+            needsFragmentOutputSpecialization: true,
+            reduceShaderPrecision: true,
+            supportsAstcCompression: SupportsAstc,
+            supportsBc123Compression: SupportsBcFormats,
+            supportsBc45Compression: SupportsBcFormats,
+            supportsBc67Compression: SupportsBcFormats,
+            supportsEtc2Compression: true,
+            supports3DTextureCompression: true,
+            supportsBgraFormat: true,
+            supportsR4G4Format: false,
+            supportsR4G4B4A4Format: true,
+            supportsScaledVertexFormats: false,
+            supportsSnormBufferTextureFormat: true,
+            supports5BitComponentFormat: true,
+            supportsSparseBuffer: false,
+            supportsBlendEquationAdvanced: false,
+            supportsFragmentShaderInterlock: false,
+            supportsFragmentShaderOrderingIntel: false,
+            supportsGeometryShader: false,
+            supportsGeometryShaderPassthrough: false,
+            supportsTransformFeedback: false,
+            supportsImageLoadFormatted: true,
+            supportsLayerVertexTessellation: true,
+            supportsMismatchingViewFormat: true,
+            supportsCubemapView: true,
+            supportsNonConstantTextureOffset: false,
+            supportsQuads: false,
+            supportsSeparateSampler: true,
+            supportsShaderBallot: false,
+            supportsShaderBarrierDivergence: true,
+            supportsShaderFloat64: false,
+            supportsTextureGatherOffsets: true,
+            supportsTextureShadowLod: false,
+            supportsVertexStoreAndAtomics: true,
+            supportsViewportIndexVertexTessellation: true,
+            supportsViewportMask: false,
+            supportsViewportSwizzle: false,
+            supportsIndirectParameters: true,
+            supportsDepthClipControl: false,
+            uniformBufferSetIndex: 0,
+            storageBufferSetIndex: 1,
+            textureSetIndex: 2,
+            imageSetIndex: 3,
+            extraSetBaseIndex: 4,
+            maximumExtraSets: 4,
+            maximumUniformBuffersPerStage: 18u,
+            maximumStorageBuffersPerStage: 16u,
+            maximumTexturesPerStage: 32u,
+            maximumImagesPerStage: 16u,
+            maximumComputeSharedMemorySize: 32768,
+            maximumSupportedAnisotropy: 16f,
+            shaderSubgroupSize: 32,
+            storageBufferOffsetAlignment: 256,
+            textureBufferOffsetAlignment: 256,
+            gatherBiasPrecision: 0,
+            maximumGpuMemory: RecommendedMaxWorkingSetBytes);
     }
 
     public string FormatSummary() => FormattableString.Invariant(

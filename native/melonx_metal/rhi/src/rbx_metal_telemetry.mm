@@ -48,6 +48,15 @@ rbx_metal_status_t rbx_metal_get_memory_stats(
     stats.trim_passes = ctx->trimPasses;
     stats.trim_reclaimed_bytes = ctx->trimReclaimedBytes;
 
+    stats.shaders_compiled = ctx->shadersCompiled.load(std::memory_order_relaxed);
+    stats.pipelines_compiled = ctx->pipelinesCompiled.load(std::memory_order_relaxed);
+    stats.pipelines_shared = ctx->pipelinesShared.load(std::memory_order_relaxed);
+    stats.binary_archive_hits = ctx->binaryArchiveHits.load(std::memory_order_relaxed);
+    stats.binary_archive_misses = ctx->binaryArchiveMisses.load(std::memory_order_relaxed);
+    stats.draw_calls = ctx->drawCalls.load(std::memory_order_relaxed);
+    stats.compute_dispatches = ctx->computeDispatches.load(std::memory_order_relaxed);
+    stats.presents_count = ctx->presentsCount.load(std::memory_order_relaxed);
+
     *out_stats = stats;
     return RBX_METAL_OK;
 }
@@ -62,14 +71,15 @@ int32_t rbx_metal_format_memory_summary(
     }
 
     auto toMiB = [](uint64_t b) -> double { return static_cast<double>(b) / (1024.0 * 1024.0); };
-    char buf[512];
+    char buf[768];
     int written = std::snprintf(
         buf, sizeof(buf),
-        "RewindBox MetalRHI memory: device %.1f MiB (peak %.1f MiB); "
+        "RewindBox MetalRHI: device %.1f MiB (peak %.1f MiB); "
         "heaps %u (%.1f/%.1f MiB); unified %u (%.1f MiB); "
-        "buffers s=%u/%.1f MiB p=%u/%.1f MiB; "
-        "textures p=%u/%.1f MiB memoryless=%u (%.1f MiB saved); "
-        "trims=%u (%.1f MiB reclaimed)",
+        "buffers s=%u/%.1f p=%u/%.1f MiB; "
+        "textures p=%u/%.1f memoryless=%u (%.1f MiB saved); argBuf=%.1f MiB; "
+        "shaders=%u pso=%u (shared=%u archiveHit=%u); draws=%u compute=%u present=%u; "
+        "trims=%u (%.1f MiB)",
         toMiB(s.device_current_allocated_bytes),
         toMiB(s.peak_allocated_bytes),
         s.heaps_count, toMiB(s.heaps_used_bytes), toMiB(s.heaps_bytes),
@@ -78,6 +88,9 @@ int32_t rbx_metal_format_memory_summary(
         s.private_buffers_count, toMiB(s.private_buffers_bytes),
         s.textures_private_count, toMiB(s.textures_private_bytes),
         s.textures_memoryless_count, toMiB(s.textures_memoryless_virtual_bytes),
+        toMiB(s.argument_buffers_bytes),
+        s.shaders_compiled, s.pipelines_compiled, s.pipelines_shared, s.binary_archive_hits,
+        s.draw_calls, s.compute_dispatches, s.presents_count,
         s.trim_passes, toMiB(s.trim_reclaimed_bytes));
 
     if (written < 0) return -1;

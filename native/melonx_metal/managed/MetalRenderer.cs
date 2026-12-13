@@ -1,0 +1,389 @@
+// Copyright 2026 RewindBox
+// Licensed under GPLv3 or any later version.
+
+using System;
+using System.Collections.Concurrent;
+using System.Runtime.InteropServices;
+using System.Threading;
+using Ryujinx.Common.Configuration;
+using Ryujinx.Common.Logging;
+using Ryujinx.Graphics.GAL;
+using Ryujinx.Graphics.Gpu;
+using Ryujinx.Memory;
+
+namespace Ryujinx.Library.Metal;
+
+internal sealed class MetalRenderer : IRenderer
+{
+    private const string HogwartsTitleId = "0100f7e00c70e000";
+
+    private ulong _device;
+    private readonly MetalCapabilities _caps;
+    private readonly MetalMemoryAllocator _allocator;
+    private readonly MetalCompileScheduler _compileScheduler;
+    private readonly MetalShaderCache _shaderCache;
+    private readonly MetalCounterPool _counterPool;
+    private readonly MetalPipeline _pipeline;
+    private readonly MetalWindow _window;
+    private readonly ConcurrentDictionary<ITexture, byte> _textures = new();
+    private readonly ConcurrentDictionary<MetalProgram, byte> _programs = new();
+    private readonly ConcurrentDictionary<MetalSampler, byte> _samplers = new();
+    private readonly object _sync = new();
+    private Action<Action> _interruptAction;
+    private int _frameCounter;
+    private int _disposed;
+
+    public static Func<string> PipelineCacheScope { get; set; }
+
+    public bool PresentPacingAllowed { get; set; } = true;
+    public bool RelaxQueryFlushing { get; set; }
+    public bool DetachPlayTimeWarmUps { get; set; }
+
+    public event EventHandler<ScreenCaptureImageInfo> ScreenCaptured;
+
+    public bool PreferThreading => true;
+    public IPipeline Pipeline => _pipeline;
+    public IWindow Window => _window;
+    public uint ProgramCount => (uint)_programs.Count;
+    public bool SupportsUnifiedGpuBuffers => _caps.SupportsNoCopy16k;
+
+    internal MetalPipeline PipelineImpl => _pipeline;
+    internal MetalCounterPool CounterPool => _counterPool;
+    internal MetalMemoryAllocator Allocator => _allocator;
+    internal MetalCapabilities MetalCaps => _caps;
+
+    internal MetalRenderer(ulong device, MetalCapabilities caps)
+    {
+        _device = device;
+        _caps = caps;
+        _allocator = new MetalMemoryAllocator(device, caps);
+        _compileScheduler = new MetalCompileScheduler();
+        string titleId = PipelineCacheScope?.Invoke() ?? GraphicsConfig.TitleId;
+        _shaderCache = new MetalShaderCache(device, titleId);
+        _counterPool = new MetalCounterPool(device);
+        _pipeline = new MetalPipeline(this, device);
+        _window = new MetalWindow(this, device);
+    }
+
+    public void Initialize(GraphicsDebugLevel logLevel)
+    {
+        _ = logLevel;
+    }
+
+    public void BackgroundContextAction(Action action, bool alwaysBackground = false)
+    {
+        _ = alwaysBackground;
+        action?.Invoke();
+    }
+
+    public BufferHandle CreateBuffer(int size, BufferAccess access = BufferAccess.Default)
+    {
+        RbxMetalStorage storage = access switch
+        {
+            BufferAccess.DeviceLocal => RbxMetalStorage.Private,
+            BufferAccess.Host or BufferAccess.Stream => RbxMetalStorage.Shared,
+            _ => RbxMetalStorage.Shared,
+        };
+        const RbxMetalBufferUsage usage =
+            RbxMetalBufferUsage.Uniform | RbxMetalBufferUsage.Vertex | RbxMetalBufferUsage.Index |
+            RbxMetalBufferUsage.Storage | RbxMetalBufferUsage.Indirect;
+
+        bool suballoc = size <= 512 * 1024;
+        if (_allocator.TryCreateBuffer((ulong)Math.Max(16, size), storage, usage, suballoc, out var buf))
+        {
+            return MetalBuffer.ToGalHandle(buf.NativeHandle);
+        }
+        return BufferHandle.Null;
+    }
+
+    public BufferHandle CreateBuffer(nint pointer, int size)
+    {
+        var buf = _allocator.CreateBufferFromImportToken(pointer, size, importToken: 0, fullGpuUsage: true);
+        return buf != null ? MetalBuffer.ToGalHandle(buf.NativeHandle) : BufferHandle.Null;
+    }
+
+    public BufferHandle CreateBufferSparse(ReadOnlySpan<BufferRange> storageBuffers)
+    {
+        int total = 0;
+        for (int i = 0; i < storageBuffers.Length; i++) total += Math.Max(0, storageBuffers[i].Size);
+        return CreateBuffer(Math.Max(16, total), BufferAccess.Default);
+    }
+
+    public bool PrepareHostMapping(nint address, ulong size)
+    {
+        _ = address; _ = size;
+        return false;
+    }
+
+    public bool PrepareUnifiedBufferMapping(nint address, ulong size, Action onReleased, out long importToken, bool fullGpuUsage = true)
+    {
+        _ = fullGpuUsage;
+        return _allocator.PrepareUnifiedBufferMapping(address, size, onReleased, out importToken);
+    }
+
+    public BufferHandle CreateUnifiedBuffer(nint pointer, int size, long importToken)
+    {
+        var buf = _allocator.CreateBufferFromImportToken(pointer, size, importToken, fullGpuUsage: true);
+        return buf != null ? MetalBuffer.ToGalHandle(buf.NativeHandle) : BufferHandle.Null;
+    }
+
+    public BufferHandle CreateImportedBuffer(nint pointer, int size, long importToken)
+    {
+        var buf = _allocator.CreateBufferFromImportToken(pointer, size, importToken, fullGpuUsage: false);
+        return buf != null ? MetalBuffer.ToGalHandle(buf.NativeHandle) : BufferHandle.Null;
+    }
+
+    public bool EnsureUnifiedBufferIdle(BufferHandle buffer, int offset, int size)
+    {
+        _ = offset; _ = size;
+        if (!_allocator.TryGetBuffer(buffer, out var buf)) return false;
+        MetalRhiNative.CmdFlush(_device, waitCompleted: 1);
+        buf.IsDemoted = true;
+        return true;
+    }
+
+    public void DeleteBuffer(BufferHandle buffer)
+    {
+        _allocator.DestroyBuffer(buffer);
+    }
+
+    public unsafe PinnedSpan<byte> GetBufferData(BufferHandle buffer, int offset, int size)
+    {
+        return ReadBufferInternal(buffer, offset, size, syncFlush: true);
+    }
+
+    public unsafe PinnedSpan<byte> GetBufferDataAfterSync(BufferHandle buffer, int offset, int size)
+    {
+        return ReadBufferInternal(buffer, offset, size, syncFlush: false);
+    }
+
+    private unsafe PinnedSpan<byte> ReadBufferInternal(BufferHandle buffer, int offset, int size, bool syncFlush)
+    {
+        if (size <= 0 || !_allocator.TryGetBuffer(buffer, out var buf)) return default;
+        if (syncFlush)
+        {
+            _pipeline.EndActiveRenderPass();
+        }
+        else if (buf.Storage is RbxMetalStorage.Shared or RbxMetalStorage.UnifiedNoCopy)
+        {
+            nint direct = buf.ContentsOrZero();
+            if (direct != nint.Zero)
+            {
+                return new PinnedSpan<byte>((byte*)direct + Math.Max(0, offset), size);
+            }
+        }
+
+        nint raw = Marshal.AllocHGlobal(size);
+        Span<byte> dst = new Span<byte>((void*)raw, size);
+        if (!buf.TryRead((ulong)Math.Max(0, offset), dst))
+        {
+            Marshal.FreeHGlobal(raw);
+            return default;
+        }
+        return new PinnedSpan<byte>((void*)raw, size, () => Marshal.FreeHGlobal(raw));
+    }
+
+    public void SetBufferData(BufferHandle buffer, int offset, ReadOnlySpan<byte> data)
+    {
+        if (data.IsEmpty || !_allocator.TryGetBuffer(buffer, out var buf)) return;
+        buf.TryWrite((ulong)Math.Max(0, offset), data);
+    }
+
+    public IImageArray CreateImageArray(int size, bool isBuffer) => new MetalImageArray(_device, size, isBuffer);
+    public ITextureArray CreateTextureArray(int size, bool isBuffer) => new MetalTextureArray(_device, size, isBuffer);
+
+    public IProgram CreateProgram(ShaderSource[] shaders, ShaderInfo info)
+    {
+        string tid = PipelineCacheScope?.Invoke() ?? GraphicsConfig.TitleId;
+        bool preciseMath = string.Equals(tid, HogwartsTitleId, StringComparison.OrdinalIgnoreCase);
+        MetalProgram prog = null;
+        prog = new MetalProgram(
+            _device,
+            _compileScheduler,
+            _shaderCache,
+            shaders,
+            info,
+            preciseMath,
+            () => { if (prog != null) _programs.TryRemove(prog, out _); });
+        _programs[prog] = 0;
+        return prog;
+    }
+
+    public IProgram LoadProgramBinary(byte[] programBinary, bool hasFragmentShader, ShaderInfo info)
+    {
+        _ = programBinary; _ = hasFragmentShader; _ = info;
+        return null;
+    }
+
+    public ISampler CreateSampler(SamplerCreateInfo info)
+    {
+        var sampler = new MetalSampler(_device, info);
+        _samplers[sampler] = 0;
+        return sampler;
+    }
+
+    public ITexture CreateTexture(TextureCreateInfo info)
+    {
+        if (info.Target == Target.TextureBuffer)
+        {
+            var tb = new MetalTextureBuffer(this, _device, info);
+            RegisterTexture(tb);
+            return tb;
+        }
+
+        RbxMetalPixelFormat fmt = MetalFormatTable.ToPixelFormat(info.Format);
+        RbxMetalTextureType texType = MetalFormatTable.ToTextureType(info.Target);
+        RbxMetalTextureUsage usage = RbxMetalTextureUsage.ShaderRead | RbxMetalTextureUsage.RenderTarget;
+        if (!info.IsCompressed && !MetalFormatTable.IsDepthOrStencil(fmt))
+        {
+            usage |= RbxMetalTextureUsage.ShaderWrite;
+        }
+
+        RbxMetalStorage storage = RbxMetalStorage.Private;
+        if (_allocator.TryCreateTextureHandle(
+                (uint)Math.Max(1, info.Width),
+                (uint)Math.Max(1, info.Height),
+                (uint)(info.Target == Target.Texture3D ? Math.Max(1, info.Depth) : Math.Max(1, info.GetLayers())),
+                (uint)Math.Max(1, info.Levels),
+                (uint)Math.Max(1, info.Samples),
+                texType,
+                fmt,
+                usage,
+                storage,
+                allowHeapSuballoc: info.Levels == 1 && info.Width <= 1024 && info.Height <= 1024,
+                out ulong texHandle,
+                out RbxMetalStorage effectiveStorage))
+        {
+            var tex = new MetalTexture(this, _device, texHandle, info, fmt, effectiveStorage);
+            RegisterTexture(tex);
+            return tex;
+        }
+        return null;
+    }
+
+    internal void RegisterTexture(ITexture tex)
+    {
+        if (tex != null) _textures[tex] = 0;
+    }
+
+    internal void UnregisterTexture(ITexture tex)
+    {
+        if (tex != null) _textures.TryRemove(tex, out _);
+    }
+
+    public Capabilities GetCapabilities() => _caps.ToGalCapabilities();
+
+    public HardwareInfo GetHardwareInfo() => new("Apple", _caps.DeviceName, $"Apple Metal Family {_caps.GpuFamilyApple} (Native RHI)");
+
+    public void CreateSync(ulong id, bool strict)
+    {
+        if (Volatile.Read(ref _disposed) != 0) return;
+        _pipeline.EndActiveRenderPass();
+        MetalRhiNative.SyncSignal(_device, id, strict ? (byte)1 : (byte)0);
+    }
+
+    public void WaitSync(ulong id)
+    {
+        if (Volatile.Read(ref _disposed) != 0) return;
+        MetalRhiNative.SyncWait(_device, id);
+    }
+
+    public ulong GetCurrentSync() => Volatile.Read(ref _disposed) == 0 ? MetalRhiNative.SyncCurrent(_device) : 0ul;
+
+    public void PreFrame()
+    {
+        if (Volatile.Read(ref _disposed) != 0) return;
+        _counterPool.Update();
+
+        int frame = Interlocked.Increment(ref _frameCounter);
+        if ((frame % 60) == 0)
+        {
+            int availPct = HostMemoryBudget.DeviceAvailablePercent;
+            if (availPct >= 0 && availPct <= 20)
+            {
+                _allocator.TrimIfConstrained(availPct);
+            }
+        }
+    }
+
+    public ICounterEvent ReportCounter(CounterType type, EventHandler<ulong> resultHandler, float divisor, bool hostReserved)
+        => _counterPool.Report(type, resultHandler, divisor, hostReserved);
+
+    public void ResetCounter(CounterType type) => _counterPool.Reset(type);
+
+    public void UpdateCounters()
+    {
+        if (Volatile.Read(ref _disposed) != 0) return;
+        _counterPool.Update();
+    }
+
+    public void SetInterruptAction(Action<Action> interruptAction) => _interruptAction = interruptAction;
+
+    public void Screenshot() => _window.ScreenCaptureRequested = true;
+
+    internal void OnScreenCaptured(ScreenCaptureImageInfo info) => ScreenCaptured?.Invoke(this, info);
+
+    public void CheckpointPipelineCacheOnPause()
+    {
+        _shaderCache.Checkpoint();
+        int availPct = HostMemoryBudget.DeviceAvailablePercent;
+        _allocator.TrimIfConstrained(availPct >= 0 ? availPct : 25);
+    }
+
+    public bool CancelCompilesAtGuestStop(out int cancelledShaders, out int cancelledPipelines)
+    {
+        MetalRhiNative.CancelPendingCompiles(_device, out _);
+        cancelledShaders = _compileScheduler.DrainPendingBackgroundWork();
+        cancelledPipelines = 0;
+        return cancelledShaders > 0 || cancelledPipelines > 0;
+    }
+
+    public void BeginTeardown()
+    {
+        MetalRhiNative.CancelPendingCompiles(_device, out _);
+        _compileScheduler.DrainPendingBackgroundWork();
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+
+        BeginTeardown();
+        MetalRhiNative.CmdFlush(_device, waitCompleted: 1);
+
+        _compileScheduler.Dispose();
+        _window.Dispose();
+        _pipeline.Dispose();
+        _counterPool.Dispose();
+
+        var progSnapshot = new System.Collections.Generic.List<MetalProgram>(_programs.Keys);
+        _programs.Clear();
+        foreach (var prog in progSnapshot)
+        {
+            prog.Dispose();
+        }
+
+        var texSnapshot = new System.Collections.Generic.List<ITexture>(_textures.Keys);
+        _textures.Clear();
+        foreach (var tex in texSnapshot)
+        {
+            (tex as IDisposable)?.Dispose();
+        }
+
+        var sampSnapshot = new System.Collections.Generic.List<MetalSampler>(_samplers.Keys);
+        _samplers.Clear();
+        foreach (var samp in sampSnapshot)
+        {
+            samp.Dispose();
+        }
+
+        _shaderCache.Dispose();
+        _allocator.Dispose();
+
+        ulong dev = Interlocked.Exchange(ref _device, 0);
+        if (dev != 0)
+        {
+            MetalRhiNative.DeviceDestroy(dev);
+        }
+    }
+}

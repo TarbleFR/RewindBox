@@ -60,6 +60,27 @@ test -s "$REWINDBOX_OPUS_ROOT/include/opus.h"
 test -s "$REWINDBOX_OPUS_ROOT/COPYING"
 export REWINDBOX_METAL_RHI_ROOT="$TASK_ROOT/native/melonx_metal/rhi"
 test -s "$REWINDBOX_METAL_RHI_ROOT/include/melonx_metal_rhi.h"
+
+# RewindBox (adapt_metal_rhi_foundation): pinned Khronos SPIRV-Cross (MoltenVK 1.4.2 rev) compiled with
+# -DSPIRV_CROSS_NAMESPACE_OVERRIDE=rbx_spirv_cross into libRewindBoxMetalRhi.a via REWINDBOX_SPIRV_CROSS_ROOT.
+SPIRV_CROSS_COMMIT='6c09849fe88c48eaed08413aa022aaa136a3a057'
+SPIRV_CROSS_ARCHIVE_SHA256='b81b9956289950570953738e666a031ca32ff64e4fc925eba89f227c42109518'
+SPIRV_CROSS_DIRECTORY="$TASK_ROOT/.native-sources/spirv-cross"
+SPIRV_CROSS_ARCHIVE="$SPIRV_CROSS_DIRECTORY/SPIRV-Cross-$SPIRV_CROSS_COMMIT.tar.gz"
+mkdir -p "$SPIRV_CROSS_DIRECTORY"
+if [ ! -f "$SPIRV_CROSS_ARCHIVE" ] || [ "$(shasum -a 256 "$SPIRV_CROSS_ARCHIVE" | cut -d ' ' -f 1)" != "$SPIRV_CROSS_ARCHIVE_SHA256" ]; then
+  rm -f "$SPIRV_CROSS_ARCHIVE"
+  curl -fsSL --retry 4 --retry-delay 5 -o "$SPIRV_CROSS_ARCHIVE" "https://github.com/KhronosGroup/SPIRV-Cross/archive/$SPIRV_CROSS_COMMIT.tar.gz"
+fi
+if [ "$(shasum -a 256 "$SPIRV_CROSS_ARCHIVE" | cut -d ' ' -f 1)" != "$SPIRV_CROSS_ARCHIVE_SHA256" ]; then
+  echo "RewindBox Metal RHI: SPIRV-Cross-$SPIRV_CROSS_COMMIT.tar.gz does not have the fixed SHA-256" >&2
+  exit 1
+fi
+rm -rf "$SPIRV_CROSS_DIRECTORY/SPIRV-Cross-$SPIRV_CROSS_COMMIT"
+tar -xzf "$SPIRV_CROSS_ARCHIVE" -C "$SPIRV_CROSS_DIRECTORY"
+export REWINDBOX_SPIRV_CROSS_ROOT="$SPIRV_CROSS_DIRECTORY/SPIRV-Cross-$SPIRV_CROSS_COMMIT"
+test -s "$REWINDBOX_SPIRV_CROSS_ROOT/spirv_msl.cpp"
+test -s "$REWINDBOX_SPIRV_CROSS_ROOT/LICENSE"
 RUNTIME_TARGETS=(ios-arm64)
 if [ "${MELONX_BUILD_SIMULATOR:-0}" = '1' ]; then RUNTIME_TARGETS+=(iossimulator-arm64); fi
 for MELONX_RUNTIME in "${RUNTIME_TARGETS[@]}"; do
@@ -144,12 +165,17 @@ if grep -Eq '(^|[[:space:]])_rbx_metal_' "$TASK_ROOT/dist/melonx/exports.txt"; t
   echo "RewindBox Metal RHI: $MELONX_RUNTIME exports an rbx_metal_ symbol" >&2
   exit 1
 fi
-echo "RewindBox Metal RHI: $MELONX_RUNTIME holds libRewindBoxMetalRhi, bound inside the image (no rbx_metal_ import or export)"
+if grep -Eq 'rbx_spirv_cross' "$TASK_ROOT/dist/melonx/exports.txt"; then
+  echo "RewindBox Metal RHI: $MELONX_RUNTIME exports an rbx_spirv_cross symbol" >&2
+  exit 1
+fi
+echo "RewindBox Metal RHI: $MELONX_RUNTIME holds libRewindBoxMetalRhi + SPIRV-Cross, bound inside the image (no rbx_metal_ import or export)"
 otool -L "$CORE" > "$TASK_ROOT/dist/melonx/dependencies.txt"
 xcrun vtool -show-build "$CORE" > "$TASK_ROOT/dist/melonx/platform.txt"
 cp LICENSE.txt "$TASK_ROOT/dist/melonx/MeloNX-LICENSE.txt"
-# libopus' licence, verbatim from the archive compiled into the Core (also in assets/legal/melonx for the application).
+# libopus' and SPIRV-Cross's licences, verbatim from the archives compiled into the Core.
 cp "$REWINDBOX_OPUS_ROOT/COPYING" "$TASK_ROOT/dist/melonx/libopus-COPYING.txt"
+cp "$REWINDBOX_SPIRV_CROSS_ROOT/LICENSE" "$TASK_ROOT/dist/melonx/spirv-cross-LICENSE.txt"
 git archive HEAD | gzip > "$TASK_ROOT/dist/melonx/upstream-source.tar.gz"
 python3 - "$TASK_ROOT" "$CORE" <<'PY'
 import hashlib, json, os, subprocess, sys

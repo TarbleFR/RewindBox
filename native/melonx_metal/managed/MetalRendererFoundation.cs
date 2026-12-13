@@ -8,9 +8,10 @@ using Ryujinx.Common;
 namespace Ryujinx.Library.Metal;
 
 /// <summary>
-/// Phase 0-1 native Apple Metal RHI foundation.
+/// Native Apple Metal RHI entry point (Phases 0-4).
 /// Probes device capabilities, unified 16 KiB zero-copy support, MTLHeap suballocation,
-/// and TBDR Memoryless render targets while keeping MoltenVK as default and automatic fallback.
+/// TBDR Memoryless render targets, and constructs <see cref="MetalRenderer"/> while
+/// keeping MoltenVK as default and automatic fallback on any error.
 /// </summary>
 internal sealed class MetalRendererFoundation : IDisposable
 {
@@ -19,8 +20,7 @@ internal sealed class MetalRendererFoundation : IDisposable
     public MetalCapabilities Capabilities { get; }
     public MetalMemoryAllocator Allocator { get; }
 
-    // Phase 0-1 exposes device/memory/telemetry only; full draw & shader encoding lands in Phases 2-3.
-    public bool IsFullRenderReady => false;
+    public bool IsFullRenderReady => true;
 
     private MetalRendererFoundation(ulong device, MetalCapabilities capabilities)
     {
@@ -32,6 +32,45 @@ internal sealed class MetalRendererFoundation : IDisposable
     public static bool TryInitialize(nint caMetalLayer, out MetalRendererFoundation foundation, out string summary)
     {
         foundation = null;
+        if (!TryCreateDevice(caMetalLayer, out ulong device, out MetalCapabilities caps, out summary))
+        {
+            return false;
+        }
+
+        foundation = new MetalRendererFoundation(device, caps);
+        summary = caps.FormatSummary() + "; " + foundation.Allocator.FormatSummary();
+        EmbeddedLaunchDiagnostics.Record("metalRhi", "probed", detail: summary);
+        return true;
+    }
+
+    public static bool TryCreateRenderer(nint caMetalLayer, out MetalRenderer renderer, out string summary)
+    {
+        renderer = null;
+        if (!TryCreateDevice(caMetalLayer, out ulong device, out MetalCapabilities caps, out summary))
+        {
+            return false;
+        }
+
+        try
+        {
+            renderer = new MetalRenderer(device, caps);
+            summary = caps.FormatSummary() + "; " + renderer.Allocator.FormatSummary();
+            EmbeddedLaunchDiagnostics.Record("metalRhi", "active", detail: summary);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            MetalRhiNative.DeviceDestroy(device);
+            summary = $"{ex.GetType().Name}: {ex.Message}";
+            EmbeddedLaunchDiagnostics.Record("metalRhi", "fallbackToMoltenVk", code: -3, detail: summary);
+            return false;
+        }
+    }
+
+    private static bool TryCreateDevice(nint caMetalLayer, out ulong device, out MetalCapabilities caps, out string summary)
+    {
+        device = 0;
+        caps = null;
         try
         {
             uint abi = MetalRhiNative.AbiVersion();
@@ -42,7 +81,7 @@ internal sealed class MetalRendererFoundation : IDisposable
                 return false;
             }
 
-            int status = MetalRhiNative.DeviceCreate(caMetalLayer, out ulong device, out RbxMetalCaps rawCaps);
+            int status = MetalRhiNative.DeviceCreate(caMetalLayer, out device, out RbxMetalCaps rawCaps);
             if (status != (int)RbxMetalStatus.Ok || device == 0)
             {
                 summary = FormattableString.Invariant($"Metal RHI device create failed with status {status}");
@@ -50,10 +89,8 @@ internal sealed class MetalRendererFoundation : IDisposable
                 return false;
             }
 
-            var caps = new MetalCapabilities(in rawCaps);
-            foundation = new MetalRendererFoundation(device, caps);
-            summary = caps.FormatSummary() + "; " + foundation.Allocator.FormatSummary();
-            EmbeddedLaunchDiagnostics.Record("metalRhi", "probed", detail: summary);
+            caps = new MetalCapabilities(in rawCaps);
+            summary = caps.FormatSummary();
             return true;
         }
         catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)

@@ -16,6 +16,10 @@ internal enum RbxMetalStatus : int
     ErrAlignment = -5,
     ErrLayer = -6,
     ErrInternal = -7,
+    ErrShaderCompile = -8,
+    ErrPipeline = -9,
+    ErrCancelled = -10,
+    ErrArchive = -11,
 }
 
 internal enum RbxMetalStorage : uint
@@ -47,6 +51,9 @@ internal enum RbxMetalTextureType : uint
     TexCube = 4,
     TexCubeArray = 5,
     Tex2DMs = 6,
+    Tex1DArray = 7,
+    Tex2DMsArray = 8,
+    TexBuffer = 9,
 }
 
 [Flags]
@@ -119,6 +126,144 @@ internal enum RbxMetalPixelFormat : uint
     Bc6hUf16 = 55,
     Bc7Unorm = 56,
     Bc7Srgb = 57,
+    R8Snorm = 58,
+    R8Uint = 59,
+    R8Sint = 60,
+    Rg8Snorm = 61,
+    Rg8Uint = 62,
+    Rg8Sint = 63,
+    Rgba8Snorm = 64,
+    Rgba8Uint = 65,
+    Rgba8Sint = 66,
+    R16Unorm = 67,
+    R16Snorm = 68,
+    R16Uint = 69,
+    R16Sint = 70,
+    Rg16Unorm = 71,
+    Rg16Snorm = 72,
+    Rg16Uint = 73,
+    Rg16Sint = 74,
+    Rgba16Unorm = 75,
+    Rgba16Snorm = 76,
+    Rgba16Uint = 77,
+    Rgba16Sint = 78,
+    R32Uint = 79,
+    R32Sint = 80,
+    Rg32Uint = 81,
+    Rg32Sint = 82,
+    Rgba32Uint = 83,
+    Rgba32Sint = 84,
+    S8Uint = 85,
+    Rgb9E5Float = 86,
+    Rgb10A2Uint = 87,
+    Bgr10A2Unorm = 88,
+    B5G6R5Unorm = 89,
+    Bgr5A1Unorm = 90,
+    A1Bgr5Unorm = 91,
+    Abgr4Unorm = 92,
+    Etc2Rgb8 = 93,
+    Etc2Rgb8Srgb = 94,
+    Etc2Rgb8A1 = 95,
+    Etc2Rgb8A1Srgb = 96,
+    EacRgba8 = 97,
+    EacRgba8Srgb = 98,
+    EacR11Unorm = 99,
+    EacR11Snorm = 100,
+    EacRg11Unorm = 101,
+    EacRg11Snorm = 102,
+    Bc4Snorm = 103,
+    Bc5Snorm = 104,
+    Bc6hSf16 = 105,
+}
+
+internal enum RbxMetalVertexFormat : uint
+{
+    Invalid = 0,
+    UChar = 1,
+    Char = 2,
+    UCharNorm = 3,
+    CharNorm = 4,
+    UChar2 = 5,
+    Char2 = 6,
+    UChar2Norm = 7,
+    Char2Norm = 8,
+    UChar3 = 9,
+    Char3 = 10,
+    UChar3Norm = 11,
+    Char3Norm = 12,
+    UChar4 = 13,
+    Char4 = 14,
+    UChar4Norm = 15,
+    Char4Norm = 16,
+    UShort = 17,
+    Short = 18,
+    UShortNorm = 19,
+    ShortNorm = 20,
+    Half = 21,
+    UShort2 = 22,
+    Short2 = 23,
+    UShort2Norm = 24,
+    Short2Norm = 25,
+    Half2 = 26,
+    UShort3 = 27,
+    Short3 = 28,
+    UShort3Norm = 29,
+    Short3Norm = 30,
+    Half3 = 31,
+    UShort4 = 32,
+    Short4 = 33,
+    UShort4Norm = 34,
+    Short4Norm = 35,
+    Half4 = 36,
+    Float = 37,
+    Float2 = 38,
+    Float3 = 39,
+    Float4 = 40,
+    UInt = 41,
+    Int = 42,
+    UInt2 = 43,
+    Int2 = 44,
+    UInt3 = 45,
+    Int3 = 46,
+    UInt4 = 47,
+    Int4 = 48,
+    Int1010102Norm = 49,
+    UInt1010102Norm = 50,
+}
+
+internal enum RbxMetalShaderStage : uint
+{
+    Vertex = 0,
+    Fragment = 1,
+    Compute = 2,
+}
+
+internal enum RbxMetalBindingKind : uint
+{
+    Ubo = 0,
+    Ssbo = 1,
+    Texture = 2,
+    Sampler = 3,
+    SampledImage = 4,
+    Image = 5,
+    BufferTexture = 6,
+    ArgBuffer = 7,
+}
+
+internal enum RbxMetalPrimitive : uint
+{
+    Point = 0,
+    Line = 1,
+    LineStrip = 2,
+    Triangle = 3,
+    TriangleStrip = 4,
+}
+
+internal enum RbxMetalTopologyClass : uint
+{
+    Point = 0,
+    Line = 1,
+    Triangle = 2,
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -185,12 +330,248 @@ internal struct RbxMetalMemoryStats
     public uint TrimPasses;
     public uint Reserved0;
     public ulong TrimReclaimedBytes;
+    public uint ShadersCompiled;
+    public uint PipelinesCompiled;
+    public uint PipelinesShared;
+    public uint BinaryArchiveHits;
+    public uint BinaryArchiveMisses;
+    public uint DrawCalls;
+    public uint ComputeDispatches;
+    public uint PresentsCount;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct RbxMetalSwizzle
+{
+    public byte R;
+    public byte G;
+    public byte B;
+    public byte A;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct RbxMetalTextureViewDesc
+{
+    public ulong SourceTexture;
+    public uint TextureType;
+    public uint PixelFormat;
+    public uint FirstLevel;
+    public uint LevelCount;
+    public uint FirstLayer;
+    public uint LayerCount;
+    public RbxMetalSwizzle Swizzle;
+    public uint Reserved0;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct RbxMetalSamplerDesc
+{
+    public uint MinFilter;
+    public uint MagFilter;
+    public uint MipFilter;
+    public uint AddressU;
+    public uint AddressV;
+    public uint AddressW;
+    public uint CompareFunc;
+    public uint BorderColor;
+    public float MaxAnisotropy;
+    public float MinLod;
+    public float MaxLod;
+    public uint CompareEnable;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct RbxMetalShaderBinding
+{
+    public uint Set;
+    public uint Binding;
+    public uint Kind;
+    public uint MslSlot;
+    public uint MslSecondarySlot;
+    public uint ArraySize;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct RbxMetalShaderCompileDesc
+{
+    public nint SpirvBytes;
+    public nint EntryPoint;
+    public nint SpecConstIds;
+    public nint SpecConstValues;
+    public uint SpirvByteLength;
+    public uint Stage;
+    public uint SpecConstCount;
+    public byte PreciseMath;
+    public byte FlipVertY;
+    public byte AllowDiscreteSets0To3;
+    public byte Reserved0;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct RbxMetalVertexAttrib
+{
+    public uint Location;
+    public uint BufferSlot;
+    public uint Offset;
+    public uint VertexFormat;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct RbxMetalVertexBufferLayout
+{
+    public uint Slot;
+    public uint Stride;
+    public uint StepFunction;
+    public uint StepRate;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct RbxMetalBlendAttachment
+{
+    public byte Enable;
+    public byte WriteMask;
+    public byte RgbOp;
+    public byte AlphaOp;
+    public byte SrcRgb;
+    public byte DstRgb;
+    public byte SrcAlpha;
+    public byte DstAlpha;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct RbxMetalRenderPipelineDesc
+{
+    public ulong VertexShader;
+    public ulong FragmentShader;
+    public ulong BinaryArchive;
+    public fixed byte BlendsBytes[8 * 8];
+    public fixed uint ColorFormats[8];
+    public fixed byte AttribsBytes[32 * 16];
+    public fixed byte VbLayoutsBytes[32 * 16];
+    public uint DepthFormat;
+    public uint StencilFormat;
+    public uint SampleCount;
+    public uint ColorCount;
+    public uint TopologyClass;
+    public uint AttribCount;
+    public uint VbLayoutCount;
+    public byte AlphaToCoverage;
+    public byte AlphaToOne;
+    public byte RasterizationEnabled;
+    public byte ArchiveOnlyFastLookup;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct RbxMetalDepthStencilDesc
+{
+    public byte DepthTestEnable;
+    public byte DepthWriteEnable;
+    public byte DepthCompare;
+    public byte StencilEnable;
+    public byte FrontCompare;
+    public byte FrontFailOp;
+    public byte FrontDepthFailOp;
+    public byte FrontPassOp;
+    public byte BackCompare;
+    public byte BackFailOp;
+    public byte BackDepthFailOp;
+    public byte BackPassOp;
+    public uint FrontReadMask;
+    public uint FrontWriteMask;
+    public uint BackReadMask;
+    public uint BackWriteMask;
+    public uint Reserved0;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct RbxMetalViewport
+{
+    public float X;
+    public float Y;
+    public float Width;
+    public float Height;
+    public float ZNear;
+    public float ZFar;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct RbxMetalScissor
+{
+    public uint X;
+    public uint Y;
+    public uint Width;
+    public uint Height;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct RbxMetalColorAttachment
+{
+    public ulong Texture;
+    public uint MipLevel;
+    public uint Slice;
+    public float ClearR;
+    public float ClearG;
+    public float ClearB;
+    public float ClearA;
+    public byte LoadAction;
+    public byte StoreAction;
+    public byte Reserved0;
+    public byte Reserved1;
+    public byte Reserved2;
+    public byte Reserved3;
+    public byte Reserved4;
+    public byte Reserved5;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct RbxMetalRenderPassDesc
+{
+    public fixed byte ColorsBytes[8 * 40];
+    public ulong DepthTexture;
+    public ulong StencilTexture;
+    public double ClearDepth;
+    public uint ColorCount;
+    public uint DepthMip;
+    public uint DepthSlice;
+    public uint StencilMip;
+    public uint StencilSlice;
+    public uint ClearStencil;
+    public uint RenderWidth;
+    public uint RenderHeight;
+    public byte DepthLoadAction;
+    public byte DepthStoreAction;
+    public byte StencilLoadAction;
+    public byte StencilStoreAction;
+    public byte VisibilityBufferEnabled;
+    public byte Reserved0;
+    public byte Reserved1;
+    public byte Reserved2;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct RbxMetalPresentDesc
+{
+    public ulong Texture;
+    public ulong TargetPresentNs;
+    public float SrcX0;
+    public float SrcY0;
+    public float SrcX1;
+    public float SrcY1;
+    public float DstX0;
+    public float DstY0;
+    public float DstX1;
+    public float DstY1;
+    public byte LinearFilter;
+    public byte FlipX;
+    public byte FlipY;
+    public byte PassthroughColorspace;
+    public uint Reserved0;
 }
 
 internal static unsafe class MetalRhiNative
 {
     private const string LibraryName = "RewindBoxMetalRhi";
-    internal const uint ExpectedAbiVersion = 1u;
+    internal const uint ExpectedAbiVersion = 2u;
 
     [DllImport(LibraryName, EntryPoint = "rbx_metal_abi_version", CallingConvention = CallingConvention.Cdecl)]
     internal static extern uint AbiVersion();
@@ -238,8 +619,25 @@ internal static unsafe class MetalRhiNative
     [DllImport(LibraryName, EntryPoint = "rbx_metal_buffer_copy", CallingConvention = CallingConvention.Cdecl)]
     internal static extern int BufferCopy(ulong device, ulong src, ulong srcOffset, ulong dst, ulong dstOffset, ulong size);
 
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_buffer_fill", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int BufferFill(ulong device, ulong buffer, ulong offset, ulong size, uint value);
+
     [DllImport(LibraryName, EntryPoint = "rbx_metal_texture_create", CallingConvention = CallingConvention.Cdecl)]
     internal static extern int TextureCreate(ulong device, ref RbxMetalTextureDesc desc, out ulong outTexture, out uint outEffectiveStorage);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_texture_create_view", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int TextureCreateView(ulong device, ref RbxMetalTextureViewDesc desc, out ulong outTexture);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_texture_create_from_buffer", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int TextureCreateFromBuffer(
+        ulong device,
+        ulong buffer,
+        ulong offset,
+        uint width,
+        uint height,
+        uint bytesPerRow,
+        uint pixelFormat,
+        out ulong outTexture);
 
     [DllImport(LibraryName, EntryPoint = "rbx_metal_texture_destroy", CallingConvention = CallingConvention.Cdecl)]
     internal static extern void TextureDestroy(ulong device, ulong texture);
@@ -258,6 +656,85 @@ internal static unsafe class MetalRhiNative
         nint pixels,
         ulong pixelBytes);
 
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_texture_upload_region", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int TextureUploadRegion(
+        ulong device,
+        ulong texture,
+        uint mipLevel,
+        uint slice,
+        uint x,
+        uint y,
+        uint z,
+        uint width,
+        uint height,
+        uint depth,
+        uint bytesPerRow,
+        uint bytesPerImage,
+        nint pixels,
+        ulong pixelBytes);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_texture_readback_2d", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int TextureReadback2D(
+        ulong device,
+        ulong texture,
+        uint mipLevel,
+        uint slice,
+        uint width,
+        uint height,
+        uint bytesPerRow,
+        nint dstPixels,
+        ulong dstBytes);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_texture_copy", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int TextureCopy(
+        ulong device,
+        ulong src,
+        uint srcSlice,
+        uint srcLevel,
+        uint srcX,
+        uint srcY,
+        uint srcZ,
+        ulong dst,
+        uint dstSlice,
+        uint dstLevel,
+        uint dstX,
+        uint dstY,
+        uint dstZ,
+        uint width,
+        uint height,
+        uint depth);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_texture_blit_scaled", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int TextureBlitScaled(
+        ulong device,
+        ulong src,
+        uint srcSlice,
+        uint srcLevel,
+        float srcX0,
+        float srcY0,
+        float srcX1,
+        float srcY1,
+        ulong dst,
+        uint dstSlice,
+        uint dstLevel,
+        float dstX0,
+        float dstY0,
+        float dstX1,
+        float dstY1,
+        byte linearFilter);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_texture_copy_to_buffer", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int TextureCopyToBuffer(
+        ulong device,
+        ulong src,
+        uint slice,
+        uint level,
+        uint width,
+        uint height,
+        uint bytesPerRow,
+        ulong dst,
+        ulong dstOffset);
+
     [DllImport(LibraryName, EntryPoint = "rbx_metal_memory_trim", CallingConvention = CallingConvention.Cdecl)]
     internal static extern int MemoryTrim(ulong device, int deviceAvailablePercent, out ulong outReclaimedBytes);
 
@@ -266,4 +743,192 @@ internal static unsafe class MetalRhiNative
 
     [DllImport(LibraryName, EntryPoint = "rbx_metal_format_memory_summary", CallingConvention = CallingConvention.Cdecl)]
     internal static extern int FormatMemorySummary(ulong device, byte* output, int capacity);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_archive_open", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int ArchiveOpen(ulong device, byte* utf8Path, out ulong outArchive);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_archive_serialize", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int ArchiveSerialize(ulong device, ulong archive, byte* utf8Path);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_archive_destroy", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern void ArchiveDestroy(ulong device, ulong archive);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_shader_create_spirv", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int ShaderCreateSpirv(
+        ulong device,
+        ref RbxMetalShaderCompileDesc desc,
+        out ulong outShader,
+        byte* outErrorBuf,
+        int errCap);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_shader_get_bindings", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int ShaderGetBindings(
+        ulong device,
+        ulong shader,
+        RbxMetalShaderBinding* outBindings,
+        uint maxBindings,
+        out uint outCount,
+        out uint outFirstVbSlot,
+        out byte outNeedsBufferSizes);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_shader_destroy", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern void ShaderDestroy(ulong device, ulong shader);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_render_pipeline_create", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int RenderPipelineCreate(
+        ulong device,
+        ref RbxMetalRenderPipelineDesc desc,
+        out ulong outPipeline,
+        byte* outErrorBuf,
+        int errCap);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_compute_pipeline_create", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int ComputePipelineCreate(
+        ulong device,
+        ulong computeShader,
+        ulong archive,
+        out ulong outPipeline,
+        byte* outErrorBuf,
+        int errCap);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_pipeline_destroy", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern void PipelineDestroy(ulong device, ulong pipeline);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_cancel_pending_compiles", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int CancelPendingCompiles(ulong device, out uint outEpoch);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_sampler_create", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int SamplerCreate(ulong device, ref RbxMetalSamplerDesc desc, out ulong outSampler);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_sampler_destroy", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern void SamplerDestroy(ulong device, ulong sampler);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_resource_array_create", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int ResourceArrayCreate(ulong device, uint count, byte isImage, byte isBuffer, out ulong outArray);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_resource_array_set_textures", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int ResourceArraySetTextures(ulong device, ulong array, uint startIndex, uint count, ulong* textures);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_resource_array_set_samplers", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int ResourceArraySetSamplers(ulong device, ulong array, uint startIndex, uint count, ulong* samplers);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_resource_array_destroy", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern void ResourceArrayDestroy(ulong device, ulong array);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_cmd_begin_render_pass", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int CmdBeginRenderPass(ulong device, ref RbxMetalRenderPassDesc passDesc);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_cmd_end_render_pass", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int CmdEndRenderPass(ulong device);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_cmd_set_render_pipeline", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int CmdSetRenderPipeline(ulong device, ulong pipeline);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_cmd_set_compute_pipeline", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int CmdSetComputePipeline(ulong device, ulong pipeline);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_cmd_set_depth_stencil_state", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int CmdSetDepthStencilState(ulong device, ref RbxMetalDepthStencilDesc desc, uint frontRef, uint backRef);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_cmd_set_rasterizer_state", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int CmdSetRasterizerState(
+        ulong device,
+        uint cullMode,
+        uint frontFace,
+        uint depthClipMode,
+        uint fillMode,
+        float biasSlope,
+        float biasUnits,
+        float biasClamp);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_cmd_set_blend_color", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int CmdSetBlendColor(ulong device, float r, float g, float b, float a);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_cmd_set_viewports", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int CmdSetViewports(ulong device, RbxMetalViewport* viewports, uint count);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_cmd_set_scissors", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int CmdSetScissors(ulong device, RbxMetalScissor* scissors, uint count);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_cmd_bind_buffer", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int CmdBindBuffer(ulong device, uint stage, uint slot, ulong buffer, ulong offset, ulong size);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_cmd_bind_texture", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int CmdBindTexture(ulong device, uint stage, uint slot, ulong texture);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_cmd_bind_sampler", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int CmdBindSampler(ulong device, uint stage, uint slot, ulong sampler);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_cmd_bind_resource_array", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int CmdBindResourceArray(ulong device, uint stage, uint bufferSlot, ulong array);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_cmd_bind_vertex_buffer", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int CmdBindVertexBuffer(ulong device, uint slot, ulong buffer, ulong offset);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_cmd_push_buffer_sizes", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int CmdPushBufferSizes(ulong device, uint stage, uint* sizes, uint count);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_cmd_draw", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int CmdDraw(ulong device, uint primitiveType, uint vertexStart, uint vertexCount, uint instanceCount, uint baseInstance);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_cmd_draw_indexed", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int CmdDrawIndexed(
+        ulong device,
+        uint primitiveType,
+        uint indexType,
+        ulong indexBuffer,
+        ulong indexOffset,
+        uint indexCount,
+        uint instanceCount,
+        int baseVertex,
+        uint baseInstance);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_cmd_draw_indirect", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int CmdDrawIndirect(ulong device, uint primitiveType, ulong indirectBuffer, ulong indirectOffset);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_cmd_draw_indexed_indirect", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int CmdDrawIndexedIndirect(
+        ulong device,
+        uint primitiveType,
+        uint indexType,
+        ulong indexBuffer,
+        ulong indexOffset,
+        ulong indirectBuffer,
+        ulong indirectOffset);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_cmd_dispatch_compute", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int CmdDispatchCompute(ulong device, uint groupsX, uint groupsY, uint groupsZ, uint tgX, uint tgY, uint tgZ);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_cmd_memory_barrier", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int CmdMemoryBarrier(ulong device, uint scopeFlags);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_cmd_flush", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int CmdFlush(ulong device, byte waitCompleted);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_sync_signal", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int SyncSignal(ulong device, ulong syncId, byte flushNow);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_sync_wait", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int SyncWait(ulong device, ulong syncId);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_sync_current", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern ulong SyncCurrent(ulong device);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_present", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int Present(ulong device, ref RbxMetalPresentDesc desc, out ulong outLastPresentedNs);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_query_create", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int QueryCreate(ulong device, out ulong outQuery);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_query_begin", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int QueryBegin(ulong device, ulong query);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_query_end", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int QueryEnd(ulong device, ulong query);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_query_read", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int QueryRead(ulong device, ulong query, byte waitReady, out ulong outValue, out byte outReady);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_query_destroy", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern void QueryDestroy(ulong device, ulong query);
 }
