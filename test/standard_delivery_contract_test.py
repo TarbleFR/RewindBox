@@ -502,9 +502,16 @@ class Components(unittest.TestCase):
             producer = sd.native_producer(kind, spec)
             if producer:
                 self.assertEqual(origin['workflow'], producer.WORKFLOW)
-                expected_inputs = ((producer.INPUTS, producer.HISTORICAL_INPUTS)
-                                   if kind == 'dolphin' and manifest['status'] == 'frozen'
-                                   else (producer.INPUTS,))
+                if kind == 'dolphin' and manifest['status'] == 'frozen':
+                    expected_inputs = (producer.INPUTS, producer.HISTORICAL_INPUTS)
+                elif kind == 'armsx2' and manifest['status'] == 'frozen':
+                    expected_inputs = (
+                        producer.INPUTS,
+                        tuple(p for p in producer.INPUTS
+                              if p != 'packages/armsx2_internal_bridge/ios/Classes/ARMSX2MetalSettings.h'),
+                    )
+                else:
+                    expected_inputs = (producer.INPUTS,)
                 self.assertIn(tuple(spec['inputs']), expected_inputs)
                 origin_git, origin_tree = sd.resolve_git_commit(REPO, origin['source'], origin['tree'])
                 self.assertEqual(REPO.tree_of(origin_git), origin_tree)

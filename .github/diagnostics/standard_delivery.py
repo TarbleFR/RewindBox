@@ -747,8 +747,13 @@ def manifest_errors(value):
     if armsx2.get('origin', {}).get('workflow') == '.github/workflows/armsx2-core.yml':
         import armsx2_core_component as component
         mode = armsx2.get('mode')
+        historical_inputs = tuple(
+            p for p in component.INPUTS
+            if p != 'packages/armsx2_internal_bridge/ios/Classes/ARMSX2MetalSettings.h'
+        )
+        allowed_inputs = (component.INPUTS, historical_inputs) if value.get('status') == 'frozen' else (component.INPUTS,)
         check(mode in ('retain', 'replace') and armsx2.get('image') == component.IMAGE and
-              tuple(armsx2.get('inputs', ())) == component.INPUTS and
+              tuple(armsx2.get('inputs', ())) in allowed_inputs and
               HEX40.fullmatch(str(armsx2.get('upstreamRevision'))) and
               HEX64.fullmatch(str(armsx2.get('payloadFingerprint'))), 'Invalid ARMSX2 producer pin')
         replaced = value['images'].get('replaced', {}).get('armsx2')
@@ -2440,8 +2445,8 @@ def source_contract():
     pins = pins_check(manifest)
     inputs = retained_inputs_unchanged(manifest, repo, worktree_listing, read_worktree)
     recipient = recipient_check(manifest)
-    require(json.loads((ROOT / 'build-utils/armsx2/source.json').read_bytes())['abi_version'] == 9,
-            'The retained ARMSX2 Core needs the launch-policy ABI9')
+    require(json.loads((ROOT / 'build-utils/armsx2/source.json').read_bytes())['abi_version'] in (9, 10),
+            'The ARMSX2 Core needs the launch-policy ABI9 or ABI10')
     from helper_initialization import verify as verify_helper
     from collect_build_source_evidence import repository_inputs
     verify_helper()
