@@ -216,8 +216,9 @@ class ManifestSchema(unittest.TestCase):
         images = sd.verify_base(manifest)
         base = manifest['base']
         self.assertEqual(len(images), base['identity']['images'])
-        self.assertEqual(REPO.tree_of(base['source']), base['tree'])
-        self.assertTrue(REPO.is_ancestor(base['source'], 'HEAD'))
+        base_git, base_tree = sd.base_git_source(REPO, base)
+        self.assertEqual(REPO.tree_of(base_git), base_tree)
+        self.assertTrue(REPO.is_ancestor(base_git, 'HEAD'))
         receipt = json.loads((ROOT / base['receipt']['path']).read_bytes())
         self.assertEqual(len(receipt['proofFiles']), base['receipt']['proofFiles'])
         self.assertIn('jobs', receipt['execution'], 'The base receipt uses the 610 schema (execution.jobs)')
@@ -417,7 +418,8 @@ class Components(unittest.TestCase):
         self.assertIsNotNone(contract)
         self.assertEqual(pin['contractSha256'], sha(contract))
         self.assertEqual(pin['name'], 'MeloNX-engine-' + pin['source'])
-        self.assertTrue(REPO.is_ancestor(pin['source'], 'HEAD'))
+        melonx_git, _ = sd.resolve_git_commit(REPO, pin['source'])
+        self.assertTrue(REPO.is_ancestor(melonx_git, 'HEAD'))
         if manifest['status'] == 'frozen':
             self.assertEqual(manifest['components']['melonx']['pinSha256'], sha(pin_bytes))
 
@@ -504,12 +506,13 @@ class Components(unittest.TestCase):
                                    if kind == 'dolphin' and manifest['status'] == 'frozen'
                                    else (producer.INPUTS,))
                 self.assertIn(tuple(spec['inputs']), expected_inputs)
-                self.assertEqual(REPO.tree_of(origin['source']), origin['tree'])
+                origin_git, origin_tree = sd.resolve_git_commit(REPO, origin['source'], origin['tree'])
+                self.assertEqual(REPO.tree_of(origin_git), origin_tree)
                 if kind == 'dolphin':
-                    workflow = sd.load_yaml_subset(REPO.show(origin['source'], producer.WORKFLOW).decode())
+                    workflow = sd.load_yaml_subset(REPO.show(origin_git, producer.WORKFLOW).decode())
                     self.assertEqual(workflow['jobs']['build']['env']['DOLPHIN_SHA'], spec['upstreamRevision'])
                 else:
-                    self.assertEqual(json.loads(REPO.show(origin['source'], 'build-utils/armsx2/source.json'))['revision'],
+                    self.assertEqual(json.loads(REPO.show(origin_git, 'build-utils/armsx2/source.json'))['revision'],
                                      spec['upstreamRevision'])
                 continue
             self.assertEqual((origin['job'], origin['artifact'], origin['bytes'], origin['sha256']),
@@ -560,7 +563,7 @@ class Components(unittest.TestCase):
 
 VERIFY_IPA = 'packages/dolphin_internal_bridge/ci/verify_ipa.py'
 DOLPHIN_CORE = 'packages/dolphin_internal_bridge/core/dolphin_core.cpp'
-BASE_CONTRACT_COMMIT = 'db2464eb0ecca8f39137f10d1926af75ea448788'
+BASE_CONTRACT_COMMIT = '56037dfb0437a70d38e23f24a6792f8acc20b5ef'
 
 
 def git_blob(data: bytes) -> str:
@@ -2772,6 +2775,39 @@ class TransientGitHubAnswers(unittest.TestCase):
         with mock_attribute(sd, 'api_text', answer), mock_attribute(sd.time, 'sleep', lambda _: None), \
                 contextlib.redirect_stderr(io.StringIO()):
             self.assertIn('SHA256 digest', sd.job_log(1))
+
+
+class HistoryReanchor20261213(unittest.TestCase):
+    """Verified re-anchoring after the 13 Dec 2026 branding rewrite on Claude: closed allow-list,
+    exact tree binding, retired preview image forbidden, and branding paths refused on re-anchored reads."""
+
+    def test_every_pinned_anchor_resolves_to_exact_tree_without_retired_preview(self):
+        self.assertNotEqual(REPO.run('cat-file', '-e', 'HEAD:' + sd.RETIRED_BRANDING_PREVIEW, check=False).returncode, 0)
+        for original, anchor in sd.HISTORY_REANCHOR_2026_12_13.items():
+            resolved, tree = sd.resolve_git_commit(REPO, original, anchor['originalTree'])
+            self.assertEqual(resolved, anchor['rewrittenCommit'])
+            self.assertEqual(tree, anchor['rewrittenTree'])
+            self.assertTrue(REPO.is_ancestor(resolved, 'HEAD'))
+            self.assertNotEqual(
+                REPO.run('cat-file', '-e', f'{resolved}:{sd.RETIRED_BRANDING_PREVIEW}', check=False).returncode, 0)
+
+    def test_unlisted_commit_wrong_tree_and_branding_reads_are_refused(self):
+        import melonx_reads_core_component as melonx_reads
+        import rpcs3_core_component as rpcs3
+        base_old = '3ecfad28d70c62aaa5db161a56dd712615a77776'
+        with self.assertRaisesRegex(ValueError, 'originalTree differs'):
+            sd.resolve_git_commit(REPO, base_old, '0' * 40)
+        tampered = copy.deepcopy(sd.HISTORY_REANCHOR_2026_12_13)
+        tampered[base_old]['rewrittenTree'] = '0' * 40
+        with self.assertRaisesRegex(ValueError, 'pinned rewritten tree'):
+            sd.resolve_git_commit(REPO, base_old, tampered[base_old]['originalTree'], anchors=tampered)
+        with self.assertRaises(subprocess.CalledProcessError):
+            sd.resolve_git_commit(REPO, 'f' * 40)
+        for path in sorted(sd.REWRITE_BRANDING_ALL_PATHS):
+            with self.assertRaisesRegex(ValueError, 'branding path'):
+                rpcs3.git_show('fc9709204898c979057d84b99b8578587b7bb4c0', path)
+            with self.assertRaisesRegex(ValueError, 'branding path'):
+                melonx_reads.original_bytes('8fec3ffdfc5a5042e46e6390febb337688366b4f', path)
 
 
 @contextlib.contextmanager

@@ -127,6 +127,76 @@ MELONX_VERIFIERS = {
 }
 HEX40 = re.compile(r'[0-9a-f]{40}')
 HEX64 = re.compile(r'[0-9a-f]{64}')
+# Verified re-anchoring after the 13 December 2026 branding history rewrite on Claude (replacing
+# assets/readme/rewindbox-preview.png with assets/readme/rewindbox-banner.png and its five branding
+# references from 6d1c9bfc0 through 7d0c8e201). Closed allow-list: only the eight pre-rewrite commits
+# referenced by delivered IPA 921 and unchanged verified engine pins are mapped, each bound to both its
+# original tree SHA-1 and its exact rewritten tree SHA-1 on Claude. The retired preview image must be
+# absent at every mapped commit and at HEAD; branding paths are never read through a re-anchored lookup.
+RETIRED_BRANDING_PREVIEW = 'assets/readme/rewindbox-preview.png'
+REWRITE_BRANDING_PRODUCT_PATHS = frozenset({
+    'assets/readme/rewindbox-banner.png',
+    RETIRED_BRANDING_PREVIEW,
+    'test/rewindbox_branding_followup_test.py',
+})
+REWRITE_BRANDING_ALL_PATHS = REWRITE_BRANDING_PRODUCT_PATHS | frozenset({
+    'README.md',
+    'docs/REBRANDING.md',
+    'docs/evidence/rewindbox-followup-2026-10-21.json',
+})
+HISTORY_REANCHOR_2026_12_13 = {
+    '3ecfad28d70c62aaa5db161a56dd712615a77776': dict(
+        role='base-921',
+        rewrittenCommit='2df1ea353bc19f563c349deabd4a69a3f443ba46',
+        originalTree='3870af6fc6ad25674aa069735b105f09238b8c5e',
+        rewrittenTree='84416dfcf98c24c742b7465fcf225a35a56eae00',
+        originalEffectiveDigest='bd13026c19f8b81366123ec1eb740d73b6b03db862b355a9d7ed0a0dc5bb5630',
+        rewrittenEffectiveDigest='6019a7b045bab34de840b9aa1ba68a928c974c469bb7a0b1ce76afc6aa22b280',
+        nonBrandingEffectiveDigest='2117bd5d11f2812f1cf33dce4cbcdc50b4e961fadf7032be603b8fb5bbe605ec',
+    ),
+    '8fec3ffdfc5a5042e46e6390febb337688366b4f': dict(
+        role='melonx',
+        rewrittenCommit='928b86e2f1ef53302d7a5bf94310d8fd113bccaa',
+        originalTree='eab7ac3e62395689d4abcc73e22fa384722a3503',
+        rewrittenTree='e897958ed565cfd4ba1615371100ff7714b2a085',
+    ),
+    '7004f5d20ffe355d4501a97829cb99c5210ae0b6': dict(
+        role='xenia',
+        rewrittenCommit='6bdcfd437ee2b74caef9a4a021b7120b1c69a523',
+        originalTree='4e60a7aea25af8337ad824a1e9e77d383bbbd082',
+        rewrittenTree='c65f3d60dd146073f993d92e7a8e5f627b3751b5',
+    ),
+    'f299358c05efe50cc182775902bffbeb96f46f0f': dict(
+        role='s2arm-prepare',
+        rewrittenCommit='c11aca4262c9595aee203884794a8dbaaf4e5412',
+        originalTree='7fab5ed14877684bc7a58db7435c1c86be15f4a5',
+        rewrittenTree='8cc453d306ca7863e598b0201d1bb77e05626c00',
+    ),
+    '0e9008f0d07b67f1fdd038b9fd916d211ba3d7a7': dict(
+        role='s2arm-sysdata',
+        rewrittenCommit='78a03b9f6657ac03ce910166f6c505c4160590f5',
+        originalTree='320cc15779d1d987c8f7af1c88a110de419fcb1b',
+        rewrittenTree='12bc5f41e1a55c8f1a8d27cdd73150324afa5f09',
+    ),
+    '4463458fdcd4adb083063ba24379a70ebe18ee63': dict(
+        role='beetle-metal',
+        rewrittenCommit='4d5f56c93cc937a2dadb2d6e240706660aa58093',
+        originalTree='2aaa582a3609aaed953c85b386d220b98aa83bef',
+        rewrittenTree='355128efba253651f7aa200bcb4097491a66698d',
+    ),
+    '7fbe993f9abb5a59c62374574363f52486f0195d': dict(
+        role='armsx2',
+        rewrittenCommit='db2b6f5f5299429cddf104cc20823ec78358a66a',
+        originalTree='5464ca346ca8c4968cf9b33a99960315c4893115',
+        rewrittenTree='1a3d62244580fb0dcf3247160175b1171b5db557',
+    ),
+    'fc9709204898c979057d84b99b8578587b7bb4c0': dict(
+        role='rpcs3',
+        rewrittenCommit='91bbc484d2e21785b42ee10244fecad019a37f52',
+        originalTree='ec3d6bf01ed3f35826f44b5f88426a8050d79806',
+        rewrittenTree='4360f32314b667c5cebbd11f7302f2927deb0c29',
+    ),
+}
 # Pinned engine components (components.<key>.mode == 'pinned-engine'; XeniaCore is the first). Closed allow-lists:
 # the verifier run on the artifact (`<verifier> verify <zip> --pin <pin>`), the scripts run on the embedded app, and
 # the pinned sources a side image (a binary the artifact never carries) may be fetched from.
@@ -241,6 +311,83 @@ def purged_native_originals():
 
 
 purged_native_originals()
+
+
+def resolve_git_commit(repo, commit, expected_tree=None, head='HEAD', anchors=None):
+    """Map a commit in the closed 2026-12-13 branding anchor table to its verified rewritten commit on Claude.
+
+    Unlisted commits are returned untouched (with expected_tree checked when provided). A mapped commit is
+    accepted only when its expected originalTree matches the pinned record, the rewritten commit exists with
+    its exact pinned rewrittenTree, the retired preview image is absent there, and the rewritten commit is an
+    ancestor of `head`."""
+    anchors = HISTORY_REANCHOR_2026_12_13 if anchors is None else anchors
+    anchor = anchors.get(commit)
+    if anchor is None:
+        tree = repo.tree_of(commit)
+        require(expected_tree is None or tree == expected_tree,
+                f'Commit {commit[:12]} tree differs from expected {expected_tree}')
+        return commit, tree
+    require(expected_tree is None or expected_tree == anchor['originalTree'],
+            f'Re-anchored commit {commit[:12]} originalTree differs from pinned anchor')
+    rewritten = anchor['rewrittenCommit']
+    require(repo.commit(rewritten) == rewritten and repo.tree_of(rewritten) == anchor['rewrittenTree'],
+            f'Re-anchored commit {rewritten[:12]} differs from its pinned rewritten tree')
+    require(repo.run('cat-file', '-e', f'{rewritten}:{RETIRED_BRANDING_PREVIEW}', check=False).returncode != 0,
+            f'Retired branding image is present at re-anchored commit {rewritten[:12]}')
+    require(repo.is_ancestor(rewritten, head),
+            f'Re-anchored commit {rewritten[:12]} is not an ancestor of {head}')
+    return rewritten, anchor['rewrittenTree']
+
+
+def base_git_source(repo, base, head='HEAD'):
+    """Git commit and tree of `base` on the current branch history (re-anchored only for pinned 2026-12-13 base)."""
+    return resolve_git_commit(repo, base['source'], base.get('tree'), head)
+
+
+def reanchor_component_readers():
+    """Translate the eight pinned pre-rewrite commits in frozen component verifiers without modifying their
+    pinned source files (armsx2_core_component.py is a frozen ARMSX2 input; melonx_reads_core_component.py
+    and rpcs3_core_component.py keep their exact digest checks on every file read)."""
+    import rpcs3_core_component as rpcs3
+    if not getattr(rpcs3.git_show, 'historyReanchored', False):
+        orig_rpcs3_show = rpcs3.git_show
+
+        def rpcs3_git_show(commit, path):
+            if commit in HISTORY_REANCHOR_2026_12_13:
+                require(path not in REWRITE_BRANDING_ALL_PATHS, 'Re-anchored read refused for branding path: ' + path)
+                commit, _ = resolve_git_commit(Repo(), commit)
+            return orig_rpcs3_show(commit, path)
+
+        rpcs3_git_show.historyReanchored = True
+        rpcs3.git_show = rpcs3_git_show
+
+    import melonx_reads_core_component as melonx_reads
+    if not getattr(melonx_reads.original_bytes, 'historyReanchored', False):
+        orig_melonx_bytes = melonx_reads.original_bytes
+
+        def melonx_original_bytes(source, path):
+            if source in HISTORY_REANCHOR_2026_12_13:
+                require(path not in REWRITE_BRANDING_ALL_PATHS, 'Re-anchored read refused for branding path: ' + path)
+                source, _ = resolve_git_commit(Repo(), source)
+            return orig_melonx_bytes(source, path)
+
+        melonx_original_bytes.historyReanchored = True
+        melonx_reads.original_bytes = melonx_original_bytes
+
+    import armsx2_core_component as armsx2
+    if not getattr(armsx2.input_hashes, 'historyReanchored', False):
+        orig_armsx2_hashes = armsx2.input_hashes
+
+        def armsx2_input_hashes(tree=None):
+            if tree in HISTORY_REANCHOR_2026_12_13:
+                tree, _ = resolve_git_commit(Repo(), tree)
+            return orig_armsx2_hashes(tree)
+
+        armsx2_input_hashes.historyReanchored = True
+        armsx2.input_hashes = armsx2_input_hashes
+
+
+reanchor_component_readers()
 
 
 GH_ATTEMPTS = 5
@@ -848,7 +995,9 @@ def authenticate_engine_producer(spec, pin, name, get=None, repo=None):
     head = run['head_sha']
     require(HEX40.fullmatch(str(head)) and entry.get('headSha', head) == head and pin.get('headSha', head) == head,
             label + 'the run was built from another commit than the pin names')
-    require((repo or Repo()).is_ancestor(head, 'HEAD'), label + f'commit {head} is not an ancestor of HEAD')
+    active_repo = repo or Repo()
+    checked_head = resolve_git_commit(active_repo, head)[0] if head in HISTORY_REANCHOR_2026_12_13 else head
+    require(active_repo.is_ancestor(checked_head, 'HEAD'), label + f'commit {head} is not an ancestor of HEAD')
     require(entry['name'].endswith('-' + head), label + 'the artifact is not named after the run commit')
     named = [item for item in get(f"actions/runs/{entry['run']}/artifacts")['artifacts'] if item['name'] == entry['name']]
     require(len(named) == 1 and named[0]['id'] == entry['artifact'] and not named[0]['expired'] and
@@ -1443,10 +1592,11 @@ def digest_records(records):
 def base_manifest_at(repo, base):
     """The frozen manifest of the base delivery as committed at its source, or None for a base that an
     earlier recipe delivered (no standard manifest there, e.g. 610)."""
+    base_git, _ = base_git_source(repo, base)
     path = manifest_path(base['build'])
-    if repo.run('cat-file', '-e', f"{base['source']}:{path}", check=False).returncode:
+    if repo.run('cat-file', '-e', f'{base_git}:{path}', check=False).returncode:
         return None
-    value = json.loads(repo.show(base['source'], path))
+    value = json.loads(repo.show(base_git, path))
     product = value.get('product', {})
     require(value.get('build') == base['build'] and value.get('status') == 'frozen' and
             isinstance(product.get('restore'), dict) and HEX64.fullmatch(str(product.get('effectiveDigest'))),
@@ -1462,7 +1612,8 @@ def base_effective_entries(repo, manifest):
     (611 deferred b06888a9 and restored its 83 product paths); replaying from it would absorb that work
     without review. The rebuilt tree is bound to the base manifest's effectiveDigest."""
     base = manifest['base']
-    entries = {path: entry for path, entry in repo.entries(base['source']).items() if is_product(path)}
+    base_git, _ = base_git_source(repo, base)
+    entries = {path: entry for path, entry in repo.entries(base_git).items() if is_product(path)}
     frozen = base_manifest_at(repo, base)
     if frozen is None:
         return dict(entries=entries, digest=None, restored=[])
@@ -1476,21 +1627,43 @@ def base_effective_entries(repo, manifest):
             entries[path] = (record['mode'], record['gitBlob'])
     digests = repo.blob_digests(obj for _, obj in entries.values())
     digest = digest_records((path, mode, digests[obj]) for path, (mode, obj) in entries.items())
-    require(digest == frozen['product']['effectiveDigest'],
-            'The delivered base effective tree cannot be rebuilt from its frozen manifest')
+    anchor = HISTORY_REANCHOR_2026_12_13.get(base['source'])
+    if anchor is not None and 'nonBrandingEffectiveDigest' in anchor:
+        require(RETIRED_BRANDING_PREVIEW not in entries,
+                'Retired branding image is present in the re-anchored base effective tree')
+        require(frozen['product']['effectiveDigest'] == anchor['originalEffectiveDigest'],
+                'The base frozen manifest effectiveDigest differs from the pinned anchor')
+        non_branding = digest_records(
+            (path, mode, digests[obj]) for path, (mode, obj) in entries.items()
+            if path not in REWRITE_BRANDING_PRODUCT_PATHS)
+        require(non_branding == anchor['nonBrandingEffectiveDigest'],
+                'The re-anchored base non-branding product tree differs from the delivered IPA')
+        require(digest == anchor['rewrittenEffectiveDigest'],
+                'The re-anchored base effective tree differs from its pinned rewrittenEffectiveDigest')
+    else:
+        require(digest == frozen['product']['effectiveDigest'],
+                'The delivered base effective tree cannot be rebuilt from its frozen manifest')
     return dict(entries=entries, digest=digest, restored=sorted(restore))
 
 
 def base_effective_paths(repo, manifest):
     """Product paths of the delivered base tree (paths only: the freeze bound its digest)."""
     base = manifest['base']
-    paths = {path for path in repo.entries(base['source']) if is_product(path)}
+    base_git, _ = base_git_source(repo, base)
+    paths = {path for path in repo.entries(base_git) if is_product(path)}
     frozen = base_manifest_at(repo, base)
     recorded = manifest['product'].get('baseEffectiveDigest')
     if frozen is None:
         require(recorded is None, 'The manifest names a base effective tree that the base did not freeze')
         return paths
-    require(recorded == frozen['product']['effectiveDigest'],
+    anchor = HISTORY_REANCHOR_2026_12_13.get(base['source'])
+    if anchor is not None and 'rewrittenEffectiveDigest' in anchor:
+        require(frozen['product']['effectiveDigest'] == anchor['originalEffectiveDigest'],
+                'The base frozen manifest effectiveDigest differs from the pinned anchor')
+        expected_base_digest = anchor['rewrittenEffectiveDigest']
+    else:
+        expected_base_digest = frozen['product']['effectiveDigest']
+    require(recorded == expected_base_digest,
             'The frozen manifest was not replayed from the delivered base effective tree')
     for path, record in frozen['product']['restore'].items():
         if record is None:
@@ -1503,8 +1676,9 @@ def base_effective_paths(repo, manifest):
 def manifest_effective_tree(repo, manifest, head):
     """effective_tree() of a draft or frozen manifest, replayed from its delivered base tree."""
     base = base_effective_entries(repo, manifest)
+    base_git, _ = base_git_source(repo, manifest['base'], head)
     product = manifest['product']
-    tree = effective_tree(repo, manifest['base']['source'], head,
+    tree = effective_tree(repo, base_git, head,
                           [item['commit'] for item in product['reviewedCommits']],
                           [item['commit'] for item in product['sourceOnly']], base['entries'],
                           product.get('promotedCommits', []), base['restored'])
@@ -2137,7 +2311,8 @@ def retained_inputs_unchanged(manifest, repo, listing, read):
     A component may declare `changedInputs` [{path, baseBlob, newBlob, commit}]: a reviewed first-parent commit
     changed that input, and exactly those bytes are accepted. Every other byte change stays refused."""
     import retained_components as retained
-    base = repo.entries(manifest['base']['source'])
+    base_git, _ = base_git_source(repo, manifest['base'])
+    base = repo.entries(base_git)
     base_reader = EffectiveReader(repo, base)
     current = retained_inputs(manifest, listing, read)
     before = retained_inputs(manifest, base_reader.listing, base_reader.read)
@@ -2147,7 +2322,7 @@ def retained_inputs_unchanged(manifest, repo, listing, read):
     require(not changed, 'A retained component input changed since the base: ' + repr(changed[:20]))
     if declared:
         reviewed = {item['commit'] for item in manifest['product']['reviewedCommits']}
-        first_parent = set(repo.first_parent_commits(manifest['base']['source'], repo.commit('HEAD')))
+        first_parent = set(repo.first_parent_commits(base_git, repo.commit('HEAD')))
     for kind, entry in declared_input_changes(manifest):
         path, commit = entry['path'], entry['commit']
         label = f'Declared changed input {path} of {kind}: '
@@ -2220,9 +2395,12 @@ def source_contract():
     require(head == os.environ.get('GITHUB_SHA', head), 'Checkout differs from the triggering source')
     require(repo.text('write-tree').strip() == repo.tree_of('HEAD'), 'The index changed after checkout')
     base = manifest['base']
-    require(repo.tree_of(base['source']) == base['tree'] and repo.is_ancestor(base['source'], head) and
-            repo.on_first_parent_line(repo.commit(base['source']), head),
+    base_git, _ = base_git_source(repo, base, head)
+    require(repo.is_ancestor(base_git, head) and
+            repo.on_first_parent_line(repo.commit(base_git), head),
             'The base delivery source is not on the first-parent line of this run')
+    require(repo.run('cat-file', '-e', f'{head}:{RETIRED_BRANDING_PREVIEW}', check=False).returncode != 0,
+            'Retired branding image must not be reintroduced')
     require(manifest['product']['recipeDefinitionSHA256'] == recipe_definition_sha(),
             'The recipe path definition changed after the freeze')
     effective = verify_materialized(repo, manifest, head)
@@ -2956,8 +3134,11 @@ def freeze(build, dry_run=False, repo=None, root=None):
         target = root / name
         return target.read_bytes() if target.is_file() else None
     base_images_value = verify_base(draft, read_head)
-    require(repo.tree_of(base['source']) == base['tree'] and repo.is_ancestor(base['source'], head),
+    base_git, _ = base_git_source(repo, base, head)
+    require(repo.is_ancestor(base_git, head) and repo.on_first_parent_line(repo.commit(base_git), head),
             'The base delivery source is not an ancestor of HEAD')
+    require(repo.run('cat-file', '-e', f'{head}:{RETIRED_BRANDING_PREVIEW}', check=False).returncode != 0,
+            'Retired branding image must not be reintroduced')
     pin_path = root / draft['components']['rpcs3']['pin']
     pin = json.loads(pin_path.read_bytes())
     tree = manifest_effective_tree(repo, draft, head)
@@ -3023,7 +3204,7 @@ def freeze(build, dry_run=False, repo=None, root=None):
         pin_matches_base = base_manifest is not None and sha(pin_raw) == base_pin_sha
         if not pin_matches_base and key == 'rpcs3' and base_manifest is not None:
             try:
-                base_pin_raw = repo.show(base['source'], spec['pin'])
+                base_pin_raw = repo.show(base_git, spec['pin'])
             except subprocess.CalledProcessError:
                 base_pin_raw = None
             if base_pin_raw is not None and sha(base_pin_raw) == base_pin_sha:
