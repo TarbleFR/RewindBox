@@ -1,39 +1,44 @@
-# MeloNX Native Apple Metal Backend — Architecture Phase 0–1
+# MeloNX Native Apple Metal Backend — Architecture Phases 0–4
 
 ## Objectif & invariant produit
 
 - **MoltenVK reste le moteur graphique par défaut (`"vulkan"`) ET le secours automatique garanti.**
 - Le choix **`"metal"`** (`"Metal (experimental)"`) est explicitement opt-in par jeu.
-- En **Phase 0–1**, lorsque `"metal"` est sélectionné :
-  1. L'engine initialise le RHI Metal natif (`RewindBoxMetalRhi`) via C-ABI et `DirectPInvoke`, vérifie l'ABI, sonde `MTLDevice`, `CAMetalLayer`, le zéro-copie unifié aligné 16 Kio (`MTLStorageModeShared` / `newBufferWithBytesNoCopy`), l'allocateur `MTLHeap` par classe de taille, et la prise en charge `MTLStorageModeMemoryless` sur cibles de rendu transitoires.
+- Lorsque `"metal"` est sélectionné :
+  1. `CreateRenderer` initialise le RHI Metal natif (`RewindBoxMetalRhi`, ABI v2, `74` fonctions C-ABI via `DirectPInvoke`) et construit `MetalRenderer` (`IsFullRenderReady == true`).
   2. La télémétrie matérielle et mémoire est journalisée (`[MeloNX:core] stage="metalRhi"`).
-  3. Comme la chaîne de rendu/shaders Metal complète appartient aux Phases 2–4 (`IsFullRenderReady == false`), `CreateRenderer` libère proprement la sonde et **bascule automatiquement en secours sur MoltenVK (`VulkanRenderer`)** sans jamais bloquer ni casser le lancement.
+  3. **En cas d'échec d'initialisation Metal** (ABI incompatible, absence de `MTLDevice` / `CAMetalLayer`, échec pipeline ou erreur native), `CreateRenderer` libère proprement les ressources et **bascule automatiquement en secours sur MoltenVK (`VulkanRenderer`)** sans jamais bloquer ni casser le lancement.
 
-## Arborescence Phase 0–1
+## Arborescence Phases 0–4
 
-- `native/melonx_metal/rhi/include/melonx_metal_rhi.h` : contrat C99/C++20 plat (`RBX_METAL_RHI_ABI_VERSION = 1`), handles opaques `uint64_t`, structs POD sans padding ambigu.
-- `native/melonx_metal/rhi/src/rbx_metal_internal.h` : état interne thread-safe (`std::mutex`), tables générationnelles de buffers/textures, pools `MTLHeap` par classe de taille.
-- `native/melonx_metal/rhi/src/rbx_metal_device.mm` : initialisation `MTLDevice` / `MTLCommandQueue`, détection capacités GPU Apple Silicon / iOS 18+ (`MTLResidencySet`, `MTLStorageModeMemoryless`, ASTC), sonde live 16 Kio no-copy, attachement `CAMetalLayer` et clear-probe.
-- `native/melonx_metal/rhi/src/rbx_metal_memory.mm` : allocateur `MTLHeap` (`SmallSharedBuffer <= 512 KiB`, `SmallPrivateTexture <= 256 KiB`, `CompressedPrivateTexture <= 1 MiB`), zéro-copie unifié 16 Kio avec callback de libération pour `MemoryBlock.UnpinRange`, promotion automatique `MTLStorageModeMemoryless`, transferts GPU/staging et trim sous pression.
-- `native/melonx_metal/rhi/src/rbx_metal_telemetry.mm` : métriques `MTLDevice.currentAllocatedSize`, pic alloué, mémoire virtuelle économisée en `Memoryless` et résumé formaté.
-- `native/melonx_metal/managed/` : couche C# managée `Ryujinx.Library.Metal` liée statiquement à `RewindBoxMetalRhi` via `DirectPInvoke` (`libRewindBoxMetalRhi.a`, `-fvisibility=hidden`, zéro nouveau `.framework` à signer).
-- `native/melonx_metal/tests/rbx_metal_rhi_probe.mm` : sonde exécutable sur le GPU Metal réel du runner `macos-26`.
+### Couche C/ObjC++ native (`native/melonx_metal/rhi/`)
+- `include/melonx_metal_rhi.h` : contrat C99/C++20 plat (`RBX_METAL_RHI_ABI_VERSION = 2u`), 105 formats pixels, 50 formats vertex, 17 structs POD vérifiées par `static_assert(sizeof(...))`, 74 fonctions C-ABI à handles opaques `uint64_t`.
+- `src/rbx_metal_internal.h` : contexte thread-safe (`std::mutex`), tables générationnelles, pools `MTLHeap`, suivi `MTLBinaryArchive` et compteurs télémétriques.
+- `src/rbx_metal_device.mm` : initialisation `MTLDevice` / `MTLCommandQueue`, détection Apple GPU Family (`Apple1`–`Apple9`), `MTLResidencySet`, `MTLStorageModeMemoryless`, ASTC, sonde live 16 Kio no-copy, shaders blit internes MSL et gestion `CAMetalLayer`.
+- `src/rbx_metal_memory.mm` : allocateur `MTLHeap` par classe (`SmallSharedBuffer <= 512 KiB`, `SmallPrivateTexture <= 256 KiB`, `AstcPrivateTexture <= 1 MiB`), zéro-copie unifié 16 Kio avec callback de libération pour `MemoryBlock.UnpinRange`, cibles `MTLStorageModeMemoryless` TBDR, transferts blit/staging et trim sous pression.
+- `src/rbx_metal_shader.mm` : traduction SPIR-V → MSL via Khronos `SPIRV-Cross` épinglé (`6c09849fe88c48eaed08413aa022aaa136a3a057`, tarball SHA-256 `b81b9956289950570953738e666a031ca32ff64e4fc925eba89f227c42109518`, isolation namespace `-DSPIRV_CROSS_NAMESPACE_OVERRIDE=rbx_spirv_cross`), `MTLBinaryArchive`, `MTLFunctionConstantValues`, `MTLMathModeSafe` sur demande (`precise_math`), et pipelines rendu/compute.
+- `src/rbx_metal_bindless.mm` : tableaux de textures/images (`MTLArgumentEncoder` / buffers d'arguments), handles bindless et résidence `MTLResidencySet`.
+- `src/rbx_metal_command.mm` : encodage direct `MTLRenderCommandEncoder` / `MTLComputeCommandEncoder` / `MTLBlitCommandEncoder`, état dynamique (viewport, scissor, depth/stencil, blend, cull), requêtes d'occlusion (`MTLVisibilityResultModeCounting` persistées sur début de passe), barrières mémoire/texture.
+- `src/rbx_metal_present.mm` : blit swapchain vers `CAMetalDrawable`, synchronisation `MTLSharedEvent` et horodatage `addPresentedHandler:` / `presentDrawable:atTime:` (gardé sous `#if !TARGET_OS_SIMULATOR`).
+- `src/rbx_metal_telemetry.mm` : métriques `MTLDevice.currentAllocatedSize`, pic alloué, économie `Memoryless`, compteurs `MTLBinaryArchive` hits/misses, draws/compute/presents/trims.
+- `spirv-cross-LICENSE.txt` : licence Apache 2.0 / MIT de `SPIRV-Cross`.
 
-## Matrice de réutilisation des 335 adaptateurs RewindBox
+### Couche C# managée (`native/melonx_metal/managed/`, 14 fichiers)
+- `MetalRhiNative.cs` (`74` P/Invokes `DirectPInvoke`), `MetalCapabilities.cs`, `MetalFormatTable.cs`, `MetalBuffer.cs`, `MetalTexture.cs` (`MetalTexture` + `MetalTextureBuffer`), `MetalMemoryAllocator.cs`, `MetalSampler.cs`, `MetalResourceArrays.cs` (`MetalTextureArray`, `MetalImageArray`), `MetalCounterEvent.cs`, `MetalShaderProgram.cs` (`MetalCompileScheduler`, `MetalShaderCache`, `MetalProgram`), `MetalWindow.cs`, `MetalPipeline.cs`, `MetalRenderer.cs`, `MetalRendererFoundation.cs` (`IsFullRenderReady => true`, `TryCreateRenderer`).
 
-- **74 adaptateurs non graphiques** (JIT, HLE, Audio Apple + `libopus`, Donors, GC/LOH, `sched_yield`, cycle de vie session) : **hérités à 100 % sans modification**.
-- **90 adaptateurs GPU/GAL/Shader/Mémoire** (`TextureCache`, `BufferCache`, `ShaderCache`, `MemoryBlock` range-pinning, `SpirvNanScrub` Hogwarts, copies DMA Hogwarts, `HostFrameConstraint`, `RenderWakeBatching`, `ArrayBindDedup`, etc.) : **hérités automatiquement** via `IRenderer` / `ThreadedRenderer`.
-- **57 adaptateurs mixtes `Vulkan+Gpu`** : la logique côté `Ryujinx.Graphics.Gpu` / `GAL` est héritée ; les politiques backend spécifiques seront exposées sur une interface commune au fur et à mesure des Phases 2–4.
-- **114 adaptateurs `Vulkan_only`** : ~75 deviennent sans objet sous Metal (pools de descripteurs Vulkan, `VkPipelineCache` 240 Mio, contournements MoltenVK) et ~39 principes d'optimisation (unifié 16 Kio zéro-copie, pools `MTLHeap` + trim sur `HostMemoryBudget`, attachments `Memoryless` TBDR, isolation Demand vs Worker shaders, bindless Tier 2 + `MTLResidencySet`, télémétrie homogène) sont portés nativement dès la Phase 1 et dans les Phases 2–3.
+### Sonde GPU & Validation
+- `native/melonx_metal/tests/rbx_metal_rhi_probe.mm` : sonde exécutable sur GPU macOS réel (VS fullscreen triangle `gl_PerVertex`, FS couleur unie, CS SSBO 64 uints, `MTLBinaryArchive`, lecture retour CPU).
+- `test/melonx_metal_rhi_contract_test.py` : contrat statique C-ABI / C# / localisations / défaut et repli MoltenVK.
+
+## Matrice de réutilisation des adaptateurs RewindBox
+
+- **Adaptateurs non graphiques** (JIT, HLE, Audio Apple + `libopus`, Donors, GC/LOH, `sched_yield`, cycle de vie session) : **hérités à 100 % sans modification**.
+- **Adaptateurs GPU/GAL/Shader/Mémoire** (`TextureCache`, `BufferCache`, `ShaderCache`, `MemoryBlock` range-pinning, `SpirvNanScrub`, copies DMA, `HostFrameConstraint`, `RenderWakeBatching`, `ArrayBindDedup`, etc.) : **hérités automatiquement** via `IRenderer` / `ThreadedRenderer`.
+- **Politiques unifiées / cycle de vie** (`Library.cs`, `WindowBase.cs`, `CancelCompilesAtGuestStop`, `BeginTeardown`, trim mémoire sur `HostMemoryBudget`) : relayées vers `MetalRenderer` dans `adapt_metal_rhi_foundation.py`.
+- **Contournements strictement `Vulkan_only`** (pools de descripteurs Vulkan, `VkPipelineCache`) : contournés nativement par les pools `MTLHeap`, `MTLBinaryArchive` et l'encodage Metal direct.
 
 ## Compilation & CI
 
-- **Contrôle rapide macOS / iOS** : `.github/workflows/melonx-metal-rhi-checks.yml` (contrats C/C#/UI + sonde exécutée sur GPU macOS + cross-compilation statique `libRewindBoxMetalRhi.a` pour `iphoneos` arm64 et `iphonesimulator` arm64).
-- **Intégration moteur NativeAOT** : `build-utils/melonx/adapt_metal_rhi_foundation.py` + `build-utils/melonx/prepare_embedded.py` + `build-utils/melonx/build_core.sh` (`REWINDBOX_METAL_RHI_ROOT`).
-
-## Feuille de route Phases 2–5 (hors périmètre Phase 0–1)
-
-- **Phase 2** : Traduction shaders (`Ryujinx.Graphics.Shader` → MSL + `MTLBinaryArchive` + `MTLFunctionConstantValues` + compilation asynchrone sans gel).
-- **Phase 3** : Encodage direct `MTLRenderCommandEncoder` / `MTLComputeCommandEncoder`, bindings directs sans `descriptor pool buffers`, bindless `MTLArgumentEncoder` Tier 2 + `MTLResidencySet`.
-- **Phase 4** : Parité Switch (Geometry/Tessellation compute, Transform Feedback, ASTC natif, BCn compute, requêtes occlusion).
-- **Phase 5** : Comparaison A/B stricte sur iPhone (RAM `footprintBytes`, `deviceAvailablePercent`, FPS natifs, p95/p99, gels) avant toute activation par défaut.
+- **Contrôle rapide macOS / iOS** : `.github/workflows/melonx-metal-rhi-checks.yml` (contrats Python + `SPIRV-Cross` épinglé + sonde GPU macOS Phases 0–4 + archives statiques 13 objets `libRewindBoxMetalRhi.a` pour `iphoneos` arm64 et `iphonesimulator` arm64 avec symboles cachés + compilation `.NET 10` de `Ryujinx.Library.csproj`). Dernier run vert : `49173169250` (`e877674b1`).
+- **Intégration moteur NativeAOT** : `build-utils/melonx/adapt_metal_rhi_foundation.py` + `build-utils/melonx/prepare_embedded.py` + `build-utils/melonx/build_core.sh` via `.github/workflows/melonx-core.yml` (`[melonx-dma-core]`).
+- **État sur iPhone physique : non mesuré.** Aucune IPA privée/publique ni mesure A18 Pro (FPS natifs, frametimes, RAM, thermique) n'est revendiquée à ce stade ; comparaison A/B requise avant toute promotion par défaut.
