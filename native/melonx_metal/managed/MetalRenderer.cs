@@ -78,12 +78,10 @@ internal sealed class MetalRenderer : IRenderer
 
     public BufferHandle CreateBuffer(int size, BufferAccess access = BufferAccess.Default)
     {
-        RbxMetalStorage storage = access switch
-        {
-            BufferAccess.DeviceLocal => RbxMetalStorage.Private,
-            BufferAccess.Host or BufferAccess.Stream => RbxMetalStorage.Shared,
-            _ => RbxMetalStorage.Shared,
-        };
+        BufferAccess memType = access & BufferAccess.MemoryTypeMask;
+        RbxMetalStorage storage = memType == BufferAccess.DeviceMemory
+            ? RbxMetalStorage.Private
+            : RbxMetalStorage.Shared;
         const RbxMetalBufferUsage usage =
             RbxMetalBufferUsage.Uniform | RbxMetalBufferUsage.Vertex | RbxMetalBufferUsage.Index |
             RbxMetalBufferUsage.Storage | RbxMetalBufferUsage.Indirect;

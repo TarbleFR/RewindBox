@@ -123,8 +123,5 @@ internal sealed class MetalCapabilities
     }
 
     public string FormatSummary() => FormattableString.Invariant(
-        $"device={DeviceName}; appleFamily={GpuFamilyApple}; argTier={ArgumentBuffersTier}; " +
-        $"unified={HasUnifiedMemory}; nocopy16k={SupportsNoCopy16k}; memoryless={SupportsMemorylessRt}; " +
-        $"residencySets={SupportsResidencySets}; astc={SupportsAstc}; page={PageSizeBytes}; " +
-        $"workingSetMiB={RecommendedMaxWorkingSetBytes / (1024 * 1024)}");
+        $"device={DeviceName}; appleFamily={GpuFamilyApple}; argTier={ArgumentBuffersTier}; unified={HasUnifiedMemory}; nocopy16k={SupportsNoCopy16k}; memoryless={SupportsMemorylessRt}; residencySets={SupportsResidencySets}; astc={SupportsAstc}; page={PageSizeBytes}; workingSetMiB={RecommendedMaxWorkingSetBytes / (1024 * 1024)}");
 }
