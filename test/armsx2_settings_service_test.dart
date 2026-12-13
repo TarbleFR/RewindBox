@@ -144,8 +144,8 @@ void main() {
     final temp = await tester.runAsync(
       () => Directory.systemTemp.createTemp('armsx2-screen-test-'),
     );
-    addTearDown(() async {
-      if (temp != null && await temp.exists()) await temp.delete(recursive: true);
+    addTearDown(() {
+      if (temp != null && temp.existsSync()) temp.deleteSync(recursive: true);
     });
 
     await tester.pumpWidget(
@@ -166,27 +166,39 @@ void main() {
         ),
       ),
     );
-    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
-    await tester.pumpAndSettle();
+    Future<void> pumpRealIO() async {
+      await tester.pump();
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 250)),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+    }
+
+    await pumpRealIO();
 
     expect(find.text('PS2 · Paramètres Metal & Vulkan'), findsOneWidget);
     expect(find.text('Apple A18 Pro GPU'), findsOneWidget);
-    expect(find.byKey(const ValueKey('armsx2-renderer-selector')), findsOneWidget);
-    expect(find.text('Metal (Défaut)'), findsOneWidget);
-    expect(find.text('Vulkan'), findsOneWidget);
-    expect(find.text('Logiciel'), findsOneWidget);
+    final selector = find.byKey(const ValueKey('armsx2-renderer-selector'));
+    expect(selector, findsOneWidget);
+    final metalSeg = find.descendant(of: selector, matching: find.text('Metal (Défaut)'));
+    final vulkanSeg = find.descendant(of: selector, matching: find.text('Vulkan'));
+    final swSeg = find.descendant(of: selector, matching: find.text('Logiciel'));
+    expect(metalSeg, findsOneWidget);
+    expect(vulkanSeg, findsOneWidget);
+    expect(swSeg, findsOneWidget);
 
-    await tester.tap(find.text('Vulkan'));
-    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
-    await tester.pumpAndSettle();
+    await tester.ensureVisible(vulkanSeg);
+    await tester.tap(vulkanSeg);
+    await pumpRealIO();
     final afterVulkan = await tester.runAsync(
       () => Armsx2SettingsService.load(rootOverride: temp),
     );
     expect(afterVulkan!.renderer, Armsx2Renderer.vulkan);
 
-    await tester.tap(find.text('Metal (Défaut)'));
-    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
-    await tester.pumpAndSettle();
+    await tester.ensureVisible(metalSeg);
+    await tester.tap(metalSeg);
+    await pumpRealIO();
     final afterMetal = await tester.runAsync(
       () => Armsx2SettingsService.load(rootOverride: temp),
     );
