@@ -359,7 +359,10 @@ public struct RBTranslationChangeDetector: Sendable {
         }
 
         // Fallback when moving clouds/water/background expand `globalDirty` beyond a single box:
-        // isolate changed cells that belong to a dark dialogue panel or sharp bright-on-dark glyphs.
+        // isolate contiguous vertical bands of changed cells that belong to a dark dialogue panel
+        // (`curMean <= 48`) or bright glyphs over a dark panel (`curMean <= 72 && curPeak >= 180`).
+        // Mid-bright sky/cloud edge cells (`curMean >= 85`) are excluded so animated skies never
+        // merge with an opening dialogue window.
         let gw = current.gridWidth
         let gh = current.gridHeight
         let count = current.grid.count
@@ -370,11 +373,9 @@ public struct RBTranslationChangeDetector: Sendable {
             return nil
         }
         let usePeaks = previous.peakGrid.count == count && current.peakGrid.count == count
-        var minX = gw
-        var minY = gh
-        var maxX = -1
-        var maxY = -1
-        var hits = 0
+        var rowCount = Array(repeating: 0, count: gh)
+        var rowMinX = Array(repeating: gw, count: gh)
+        var rowMaxX = Array(repeating: -1, count: gh)
         for gy in 0..<gh {
             let rowStart = gy * gw
             for gx in 0..<gw {
@@ -391,34 +392,59 @@ public struct RBTranslationChangeDetector: Sendable {
                 }
                 guard delta >= Int(cellDeltaThreshold) else { continue }
                 let isDarkPanelCell = curMean <= 48
-                let isSharpGlyphCell = curPeak >= 165 && (Int(curPeak) - Int(curMean)) >= 85
-                guard isDarkPanelCell || isSharpGlyphCell else { continue }
-                if gx < minX { minX = gx }
-                if gx > maxX { maxX = gx }
-                if gy < minY { minY = gy }
-                if gy > maxY { maxY = gy }
-                hits += 1
+                let isBrightGlyphOnDarkPanel = curMean <= 72 && curPeak >= 180
+                guard isDarkPanelCell || isBrightGlyphOnDarkPanel else { continue }
+                rowCount[gy] += 1
+                if gx < rowMinX[gy] { rowMinX[gy] = gx }
+                if gx > rowMaxX[gy] { rowMaxX[gy] = gx }
             }
         }
-        guard hits >= 4, maxX >= minX, maxY >= minY else { return nil }
-        let box = CGRect(
-            x: CGFloat(minX) / CGFloat(gw),
-            y: CGFloat(minY) / CGFloat(gh),
-            width: CGFloat(maxX - minX + 1) / CGFloat(gw),
-            height: CGFloat(maxY - minY + 1) / CGFloat(gh)
-        ).intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
-        let area = box.width * box.height
-        guard box.width >= 0.12,
-              box.height >= 0.04,
-              box.height <= 0.52,
-              area <= 0.48 else {
-            return nil
+
+        // Find the strongest contiguous vertical band of qualifying rows (minimum 3 cells wide per row).
+        var bestHits = 0
+        var bestBox: CGRect?
+        var gy = 0
+        while gy < gh {
+            if rowCount[gy] < 3 {
+                gy += 1
+                continue
+            }
+            let startY = gy
+            var endY = gy
+            var bandHits = 0
+            var minX = gw
+            var maxX = -1
+            while gy < gh && rowCount[gy] >= 3 {
+                endY = gy
+                bandHits += rowCount[gy]
+                if rowMinX[gy] < minX { minX = rowMinX[gy] }
+                if rowMaxX[gy] > maxX { maxX = rowMaxX[gy] }
+                gy += 1
+            }
+            guard bandHits >= 4, maxX >= minX else { continue }
+            let box = CGRect(
+                x: CGFloat(minX) / CGFloat(gw),
+                y: CGFloat(startY) / CGFloat(gh),
+                width: CGFloat(maxX - minX + 1) / CGFloat(gw),
+                height: CGFloat(endY - startY + 1) / CGFloat(gh)
+            ).intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+            let area = box.width * box.height
+            guard box.width >= 0.12,
+                  box.height >= 0.03,
+                  box.height <= 0.52,
+                  area <= 0.48 else {
+                continue
+            }
+            let luma = roiLumaRange(in: current, normalizedBox: box)
+            guard luma.minLuma <= 42 && (Int(luma.maxPeak) - Int(luma.minLuma)) >= 140 else {
+                continue
+            }
+            if bandHits > bestHits {
+                bestHits = bandHits
+                bestBox = box
+            }
         }
-        let luma = roiLumaRange(in: current, normalizedBox: box)
-        guard luma.minLuma <= 42 && (Int(luma.maxPeak) - Int(luma.minLuma)) >= 140 else {
-            return nil
-        }
-        return box
+        return bestBox
     }
 
     /// Samples minimum cell mean luma and maximum cell peak luma inside `normalizedBox` so callers
