@@ -1444,7 +1444,7 @@
     "build-utils/melonx/adapt_nan_scrub_r11g11b10_isnan_ftz_set2_compact_and_hotpaths.py": "8d3367d0230755a7ff1b30f2934c81e78f1f34e78ac1da14fde834e23a36eab9",
     "build-utils/melonx/adapt_epoch_single_barrier_layout_ids_vb_delta_and_trim_hotpaths.py": "0bf5ae054ee8455a33e712bca6f83db368c87e92f85c1d1d2385726314716a41",
     "build-utils/melonx/adapt_freeze_relief_async_checkpoint_memory_bounds_and_pacing.py": "1d1c2fddae25ee3eaecdd00278dd3a8ad8f49403b5aaf099dc9b58315d0507c9",
-    "build-utils/melonx/adapt_metal_rhi_foundation.py": "57611ea616e377525b60a644f0ca61f089c68f9e59ba3f6b2e5c2ea1678acf62",
+    "build-utils/melonx/adapt_metal_rhi_foundation.py": "7293a91b702b87e2d411c7175807dd4ee7c56aa8ad998f41a6f54401b023a4b7",
     "native/melonx_metal/managed/MetalBuffer.cs": "e0f6855262cbebe01be0cb1d1015316370942df5900404926994cddc10c762a6",
     "native/melonx_metal/managed/MetalCapabilities.cs": "06816e20c8443751c56d5bd84c09b7b5dc2b0aa7f855854c96e86226d068042f",
     "native/melonx_metal/managed/MetalFormatTable.cs": "f9708cd4732ed815a1745d00dae3f0c0a299cb64f030e36782276b5a5aa4b04c",
@@ -1735,7 +1735,7 @@
     "src/Ryujinx.Library/Library.cs": "311b1191c2ae787dd3014dec49b0e64e31dfa3044b0bea6ddef37abeee0e1736",
     "src/Ryujinx.Library/Native/NativeTouchDriver.cs": "357c7f7343a7a0312d0722707a47ea502b540df2c723ec18d6edfe82044e2fd2",
     "src/Ryujinx.Library/RewindBoxRuntimeYield.c": "edd8eae913e2a9bac12b4339c2b36e6ec51e8ae25206caaa165c68634172f325",
-    "src/Ryujinx.Library/Ryujinx.Library.csproj": "cafd5caaab1b36c5e3bf05dff05f6db173850e0b6a9c8951302a8ab413faeb66",
+    "src/Ryujinx.Library/Ryujinx.Library.csproj": "5615038a9d7b151574d7fe709fa31fec5e5ee6ffa08891e0284a57897dd67334",
     "src/Ryujinx.Library/Window/WindowBase.cs": "499325f94f71b8ff042c659d99924b3d714403c6259f54ece66ef6fdac3d0190",
     "src/Ryujinx.Memory/DonatedMemory.cs": "0b234e9e86a713cd2770d54659c7cf6ed7fa7f479e2a4dff81d104a993714e9c",
     "src/Ryujinx.Memory/DualMappedJitAllocator.cs": "6a23086191bffabb9263bbe75feaddac63a8ddbfd73af460d213e22b6fb42109",
@@ -8445,7 +8445,7 @@
     "build-utils/melonx/adapt_nan_scrub_r11g11b10_isnan_ftz_set2_compact_and_hotpaths.py": "8d3367d0230755a7ff1b30f2934c81e78f1f34e78ac1da14fde834e23a36eab9",
     "build-utils/melonx/adapt_epoch_single_barrier_layout_ids_vb_delta_and_trim_hotpaths.py": "0bf5ae054ee8455a33e712bca6f83db368c87e92f85c1d1d2385726314716a41",
     "build-utils/melonx/adapt_freeze_relief_async_checkpoint_memory_bounds_and_pacing.py": "1d1c2fddae25ee3eaecdd00278dd3a8ad8f49403b5aaf099dc9b58315d0507c9",
-    "build-utils/melonx/adapt_metal_rhi_foundation.py": "57611ea616e377525b60a644f0ca61f089c68f9e59ba3f6b2e5c2ea1678acf62"
+    "build-utils/melonx/adapt_metal_rhi_foundation.py": "7293a91b702b87e2d411c7175807dd4ee7c56aa8ad998f41a6f54401b023a4b7"
   },
   "freshAppleGates": 132,
   "reusedAppleGates": 14,

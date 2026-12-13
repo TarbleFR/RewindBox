@@ -44,10 +44,10 @@ CSPROJ_TARGET = '''  </Target>
       <_RewindBoxMetalRhiObjects>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'RewindBoxMetalRhi'))</_RewindBoxMetalRhiObjects>
       <_RewindBoxMetalRhiLibrary>$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'libRewindBoxMetalRhi.a'))</_RewindBoxMetalRhiLibrary>
       <_RewindBoxMetalRhiSysRoot Condition=" '$(SysRoot)' != '' ">-isysroot &quot;$(SysRoot)&quot; </_RewindBoxMetalRhiSysRoot>
-      <_RewindBoxMetalRhiMinOs Condition=" '$(RuntimeIdentifier)' == 'ios-arm64' ">-miphoneos-version-min=18.0</_RewindBoxMetalRhiMinOs>
-      <_RewindBoxMetalRhiMinOs Condition=" '$(RuntimeIdentifier)' == 'iossimulator-arm64' ">-mios-simulator-version-min=18.0</_RewindBoxMetalRhiMinOs>
-      <_RewindBoxMetalRhiMmFlags>-x objective-c++ -O2 -std=c++20 -fobjc-arc -fvisibility=hidden -fexceptions -DSPIRV_CROSS_NAMESPACE_OVERRIDE=rbx_spirv_cross -Wall -Wextra -Wno-unused-parameter $(_RewindBoxMetalRhiMinOs) -I&quot;$(_RewindBoxMetalRhiRoot)/include&quot; -I&quot;$(_RewindBoxSpirvCrossRoot)&quot;</_RewindBoxMetalRhiMmFlags>
-      <_RewindBoxMetalRhiCppFlags>-x c++ -O2 -std=c++17 -fvisibility=hidden -fexceptions -DSPIRV_CROSS_NAMESPACE_OVERRIDE=rbx_spirv_cross -w $(_RewindBoxMetalRhiMinOs) -I&quot;$(_RewindBoxSpirvCrossRoot)&quot;</_RewindBoxMetalRhiCppFlags>
+      <_RewindBoxMetalRhiTarget Condition=" '$(RuntimeIdentifier)' == 'ios-arm64' ">arm64-apple-ios18.0</_RewindBoxMetalRhiTarget>
+      <_RewindBoxMetalRhiTarget Condition=" '$(RuntimeIdentifier)' == 'iossimulator-arm64' ">arm64-apple-ios18.0-simulator</_RewindBoxMetalRhiTarget>
+      <_RewindBoxMetalRhiMmFlags>-x objective-c++ -O2 -std=c++20 -fobjc-arc -fvisibility=hidden -fexceptions -DSPIRV_CROSS_NAMESPACE_OVERRIDE=rbx_spirv_cross -Wall -Wextra -Wno-unused-parameter -I&quot;$(_RewindBoxMetalRhiRoot)/include&quot; -I&quot;$(_RewindBoxSpirvCrossRoot)&quot;</_RewindBoxMetalRhiMmFlags>
+      <_RewindBoxMetalRhiCppFlags>-x c++ -O2 -std=c++17 -fvisibility=hidden -fexceptions -DSPIRV_CROSS_NAMESPACE_OVERRIDE=rbx_spirv_cross -w -I&quot;$(_RewindBoxSpirvCrossRoot)&quot;</_RewindBoxMetalRhiCppFlags>
     </PropertyGroup>
     <ItemGroup>
       <_RewindBoxMetalRhiMmSource Include="$(_RewindBoxMetalRhiRoot)/src/rbx_metal_device.mm" />
@@ -69,8 +69,8 @@ CSPROJ_TARGET = '''  </Target>
     <RemoveDir Directories="$(_RewindBoxMetalRhiObjects)" />
     <MakeDir Directories="$(_RewindBoxMetalRhiObjects)" />
     <Delete Files="$(_RewindBoxMetalRhiLibrary)" />
-    <Exec Command="&quot;$(CppLinker)&quot; --target=$(TargetTriple) $(_RewindBoxMetalRhiSysRoot)$(_RewindBoxMetalRhiMmFlags) -c &quot;%(_RewindBoxMetalRhiMmSource.Identity)&quot; -o &quot;$(_RewindBoxMetalRhiObjects)%(_RewindBoxMetalRhiMmSource.Filename).o&quot;" />
-    <Exec Command="&quot;$(CppLinker)&quot; --target=$(TargetTriple) $(_RewindBoxMetalRhiSysRoot)$(_RewindBoxMetalRhiCppFlags) -c &quot;%(_RewindBoxSpirvCrossSource.Identity)&quot; -o &quot;$(_RewindBoxMetalRhiObjects)%(_RewindBoxSpirvCrossSource.Filename).o&quot;" />
+    <Exec Command="&quot;$(CppLinker)&quot; --target=$(_RewindBoxMetalRhiTarget) $(_RewindBoxMetalRhiSysRoot)$(_RewindBoxMetalRhiMmFlags) -c &quot;%(_RewindBoxMetalRhiMmSource.Identity)&quot; -o &quot;$(_RewindBoxMetalRhiObjects)%(_RewindBoxMetalRhiMmSource.Filename).o&quot;" IgnoreStandardErrorWarningFormat="true" />
+    <Exec Command="&quot;$(CppLinker)&quot; --target=$(_RewindBoxMetalRhiTarget) $(_RewindBoxMetalRhiSysRoot)$(_RewindBoxMetalRhiCppFlags) -c &quot;%(_RewindBoxSpirvCrossSource.Identity)&quot; -o &quot;$(_RewindBoxMetalRhiObjects)%(_RewindBoxSpirvCrossSource.Filename).o&quot;" IgnoreStandardErrorWarningFormat="true" />
     <ItemGroup>
       <_RewindBoxMetalRhiObject Include="$(_RewindBoxMetalRhiObjects)*.o" />
     </ItemGroup>
