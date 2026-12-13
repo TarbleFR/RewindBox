@@ -42,7 +42,7 @@ MRCOwned<id<CAMetalDrawable>> NextDrawable(CAMetalLayer* layer);
 // kIOGPUCommandBufferCallbackErrorBackgroundExecutionNotPermitted kills when
 // the app transitions to the background (including during NetPlay or FrameGen).
 bool IsBackgrounded();
-bool CommitCommandBuffer(id<MTLCommandBuffer> cmdbuf);
+bool CommitCommandBuffer(id<MTLCommandBuffer> cmdbuf, bool secondary_queue = false);
 void SetBackgrounded(bool backgrounded);
 void EnsureLifecycleObservers();
 void ShutdownLifecycleObservers();
@@ -134,17 +134,25 @@ public:
   // 2D history texture for Dolphin's final present render pass.
   id<MTLTexture> BeginFrame(id<MTLDevice> device, u32 width, u32 height, MTLPixelFormat format);
 
-  // Encodes presentation for the just-rendered native frame on a dedicated MTLCommandBuffer
-  // committed to g_queue immediately after Dolphin's backbuffer pass:
-  // - Isolates pure FrameGen GPU time (luma + optical flow + MetalFX + copy) from Dolphin's
-  //   XFB/PostProcessing blit so EMA overload detection never measures Dolphin's render work.
-  // - If eligible, encodes optical flow + MetalFX midpoint interpolation + GPU scene-cut copy,
-  //   presents the midpoint drawable, and schedules an asynchronous native follow-up copy on a
-  //   dedicated serial dispatch queue after half the frame interval.
-  // - Otherwise copies the native history frame directly onto a single drawable.
+  // Encodes a GPU-only MTLEvent wait on Dolphin's PostProcessing command buffer so it never
+  // overwrites m_history[m_slot] while the dedicated FrameGen queue is still reading it.
+  // Dolphin's 4x EFB/XFB command buffer was already flushed earlier and overlaps freely.
+  void EncodeWaitForSlotReady(id<MTLCommandBuffer> render_cb);
+
+  // Encodes an MTLEvent signal on Dolphin's PostProcessing command buffer right before commit
+  // so the dedicated FrameGen queue waits strictly for the finished m_history[m_slot] frame.
+  u64 EncodeSignalForHandoff(id<MTLCommandBuffer> render_cb);
+
+  // Encodes presentation for the just-rendered native frame on a dedicated concurrent
+  // MTLCommandQueue (m_fg_queue) synchronized with g_queue via MTLEvent:
+  // - Overlaps optical flow + MetalFX compute with Dolphin's next frame on g_queue instead of
+  //   serializing Dolphin's render queue.
+  // - Gates activation on native emulation speed headroom and exponential cooldown so FrameGen
+  //   never steals GPU cycles from a game running below target speed.
+  // - Acquires CAMetalDrawables completely outside layer_mtx so follow-ups never stall Dolphin.
   bool EncodePresentOnDedicatedCmdBuf(id<MTLDevice> device, CAMetalLayer* layer,
                                       bool use_present_drawable, bool metalfx_upscaled,
-                                      bool* out_interpolated);
+                                      u64 handoff_signal_value, bool* out_interpolated);
 
   void ResetHistory();
   void ReleaseResources();
@@ -157,8 +165,13 @@ private:
                             id<MTLTexture> dst_drawable_tex);
   void EncodeLumaPyramid(id<MTLCommandBuffer> cmdbuf, u32 slot);
   void EncodeMotionSearch(id<MTLCommandBuffer> cmdbuf, u32 curr_slot, u32 prev_slot);
+  void EnterBackoffCooldown();
 
   MRCOwned<id> m_interpolator;
+  MRCOwned<id<MTLCommandQueue>> m_fg_queue;
+  MRCOwned<id<MTLEvent>> m_render_done_event;
+  MRCOwned<id<MTLEvent>> m_fg_read_done_event;
+  u64 m_render_done_seq = 0;
   MRCOwned<id<MTLTexture>> m_history[2];
   MRCOwned<id<MTLTexture>> m_half_color[2];
   MRCOwned<id<MTLTexture>> m_mid_tex;
@@ -199,6 +212,9 @@ private:
   bool m_frame_active = false;
   double m_last_native_time = 0.0;
   u32 m_consec_overloads = 0;
+  u32 m_consec_slow_native = 0;
+  u32 m_consec_healthy = 0;
+  u32 m_backoff_tier = 0;
   u32 m_backoff_frames = 0;
   u64 m_last_seen_ema_gen = 0;
 
@@ -212,6 +228,10 @@ private:
     std::atomic<bool> background_release{false};
     std::atomic<u64> followup_gen{0};
     std::atomic<bool> shutdown{false};
+    // Guarded by layer_mtx (microsecond critical section around m_fg_queue commits only;
+    // NEVER held across blocking NextDrawable calls).
+    u64 fg_read_done_seq = 0;
+    u64 slot_busy_val[2] = {0, 0};
     std::mutex layer_mtx;
   };
   std::shared_ptr<SharedMetrics> m_metrics;
@@ -254,9 +274,11 @@ void neostation_dolphin_metal_set_backgrounded(int32_t backgrounded);
 
 #include "Common/FileUtil.h"
 #include "Common/Logging/Log.h"
+#include "Core/System.h"
 #include "VideoBackends/Metal/MTLObjectCache.h"
 #include "VideoBackends/Metal/MTLTexture.h"
 #include "VideoBackends/Metal/MTLUtil.h"
+#include "VideoCommon/PerformanceMetrics.h"
 
 // ============================================================================
 // Runtime MetalFX Protocol Declarations (compatible with Xcode 16.4 & 26.3 SDK)
@@ -772,6 +794,7 @@ struct MetalLifecycleState
   std::atomic<bool> backgrounded{false};
   std::mutex submit_mtx;
   MRCOwned<id<MTLCommandBuffer>> last_submitted_cb;
+  MRCOwned<id<MTLCommandBuffer>> last_submitted_fg_cb;
   std::mutex obs_mtx;
   id did_enter_bg_observer = nullptr;
   id will_enter_fg_observer = nullptr;
@@ -847,7 +870,7 @@ bool Metal::IsBackgrounded()
   return GetMetalLifecycle().backgrounded.load(std::memory_order_acquire);
 }
 
-bool Metal::CommitCommandBuffer(id<MTLCommandBuffer> cmdbuf)
+bool Metal::CommitCommandBuffer(id<MTLCommandBuffer> cmdbuf, bool secondary_queue)
 {
   if (!cmdbuf)
     return false;
@@ -856,7 +879,10 @@ bool Metal::CommitCommandBuffer(id<MTLCommandBuffer> cmdbuf)
   if (state.backgrounded.load(std::memory_order_acquire))
     return false;
   [cmdbuf commit];
-  state.last_submitted_cb = MRCRetain(cmdbuf);
+  if (secondary_queue)
+    state.last_submitted_fg_cb = MRCRetain(cmdbuf);
+  else
+    state.last_submitted_cb = MRCRetain(cmdbuf);
   return true;
 }
 
@@ -871,18 +897,26 @@ void Metal::SetBackgrounded(bool backgrounded)
   // follow-up queue so no background commit can race past this point.
   CancelAllActiveFG();
 
-  // Snapshot the latest committed command buffer under the short submit mutex,
-  // then drain the serial MTLCommandQueue outside the lock (zero deadlock risk).
+  // Snapshot the latest committed command buffers on both g_queue and m_fg_queue
+  // under the short submit mutex, then drain outside the lock (zero deadlock risk).
   MRCOwned<id<MTLCommandBuffer>> last_cb;
+  MRCOwned<id<MTLCommandBuffer>> last_fg_cb;
   {
     std::lock_guard<std::mutex> lk(state.submit_mtx);
     last_cb = state.last_submitted_cb;
+    last_fg_cb = state.last_submitted_fg_cb;
     state.last_submitted_cb = nullptr;
+    state.last_submitted_fg_cb = nullptr;
   }
   if (last_cb && [last_cb status] >= MTLCommandBufferStatusCommitted &&
       [last_cb status] < MTLCommandBufferStatusCompleted)
   {
     [last_cb waitUntilCompleted];
+  }
+  if (last_fg_cb && [last_fg_cb status] >= MTLCommandBufferStatusCommitted &&
+      [last_fg_cb status] < MTLCommandBufferStatusCompleted)
+  {
+    [last_fg_cb waitUntilCompleted];
   }
 }
 
@@ -932,6 +966,7 @@ void Metal::ShutdownLifecycleObservers()
   {
     std::lock_guard<std::mutex> lk(state.submit_mtx);
     state.last_submitted_cb = nullptr;
+    state.last_submitted_fg_cb = nullptr;
   }
 #if TARGET_OS_IOS
   std::lock_guard<std::mutex> lk(state.obs_mtx);
@@ -1628,6 +1663,17 @@ bool Metal::MetalFXFrameInterpolator::IsSupported(id<MTLDevice> device)
   return false;
 }
 
+void Metal::MetalFXFrameInterpolator::EnterBackoffCooldown()
+{
+  m_backoff_tier = std::min<u32>(m_backoff_tier + 1u, 3u);
+  m_backoff_frames = 180u << (m_backoff_tier - 1u);  // 180 -> 360 -> 720 frames (~3s -> 6s -> 12s)
+  m_consec_overloads = 0;
+  m_consec_slow_native = 0;
+  m_consec_healthy = 0;
+  m_metrics->ema_gpu_ms.store(0.0, std::memory_order_relaxed);
+  ResetHistory();
+}
+
 bool Metal::MetalFXFrameInterpolator::ShouldUseOffscreenTarget(id<MTLDevice> device, bool enabled)
 {
   if (Metal::IsBackgrounded())
@@ -1644,14 +1690,18 @@ bool Metal::MetalFXFrameInterpolator::ShouldUseOffscreenTarget(id<MTLDevice> dev
   if (m_memory_warning.exchange(false, std::memory_order_acq_rel))
   {
     ReleaseResources();
-    m_backoff_frames = 60;
+    m_backoff_tier = 1;
+    m_backoff_frames = 180;
     return false;
   }
 
   if (!enabled)
   {
     m_backoff_frames = 0;
+    m_backoff_tier = 0;
     m_consec_overloads = 0;
+    m_consec_slow_native = 0;
+    m_consec_healthy = 0;
     m_last_seen_ema_gen = m_metrics->ema_gen.load(std::memory_order_acquire);
     if (m_interpolator || m_history[0])
       ReleaseResources();
@@ -1670,8 +1720,9 @@ bool Metal::MetalFXFrameInterpolator::ShouldUseOffscreenTarget(id<MTLDevice> dev
     return false;
   }
 
-  // During GPU overload cooldown, render directly into CAMetalDrawable (zero offscreen copy
-  // and zero luma pyramid overhead) so native emulation recovers full GPU headroom.
+  // During GPU/native-headroom cooldown, render directly into CAMetalDrawable (zero offscreen
+  // render, zero luma pyramid, zero copy pass, and zero secondary-queue traffic) so native
+  // emulation receives 100% of A18 Pro GPU and memory bandwidth.
   if (m_backoff_frames > 0)
   {
     --m_backoff_frames;
@@ -1679,6 +1730,23 @@ bool Metal::MetalFXFrameInterpolator::ShouldUseOffscreenTarget(id<MTLDevice> dev
       m_metrics->ema_gpu_ms.store(0.0, std::memory_order_relaxed);
     ResetHistory();
     return false;
+  }
+
+  // Native headroom gate: FrameGen must enhance an already smooth native game (30 or 60 FPS at
+  // ~100% emulation speed), never steal GPU cycles from a game currently struggling below target.
+  const double native_speed = Core::System::GetInstance().GetPerfMetrics().GetSpeed();
+  if (native_speed > 0.05 && native_speed < 0.94)
+  {
+    ++m_consec_slow_native;
+    if (m_consec_slow_native >= 4)
+    {
+      EnterBackoffCooldown();
+      return false;
+    }
+  }
+  else if (native_speed >= 0.96)
+  {
+    m_consec_slow_native = 0;
   }
 
   return true;
@@ -1698,6 +1766,16 @@ void Metal::MetalFXFrameInterpolator::ResetHistory()
 void Metal::MetalFXFrameInterpolator::ReleaseResources()
 {
   ResetHistory();
+  {
+    std::lock_guard<std::mutex> lk(m_metrics->layer_mtx);
+    m_metrics->fg_read_done_seq = 0;
+    m_metrics->slot_busy_val[0] = 0;
+    m_metrics->slot_busy_val[1] = 0;
+  }
+  m_render_done_seq = 0;
+  m_fg_read_done_event = nullptr;
+  m_render_done_event = nullptr;
+  m_fg_queue = nullptr;
   m_interpolator = nullptr;
   m_history[0] = nullptr;
   m_history[1] = nullptr;
@@ -1857,6 +1935,18 @@ bool Metal::MetalFXFrameInterpolator::EnsureResources(id<MTLDevice> device, u32 
                                        MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
 
       m_interpolator = MRCTransfer(static_cast<id>(fi));
+      m_fg_queue = MRCTransfer([device newCommandQueue]);
+      if (m_fg_queue)
+        [m_fg_queue setLabel:@"Dolphin FrameGen Queue"];
+      m_render_done_event = MRCTransfer([device newEvent]);
+      m_fg_read_done_event = MRCTransfer([device newEvent]);
+      m_render_done_seq = 0;
+      {
+        std::lock_guard<std::mutex> lk(m_metrics->layer_mtx);
+        m_metrics->fg_read_done_seq = 0;
+        m_metrics->slot_busy_val[0] = 0;
+        m_metrics->slot_busy_val[1] = 0;
+      }
       for (int i = 0; i < 2; ++i)
       {
         m_history[i] = make_tex(format, width, height, native_u,
@@ -1892,17 +1982,18 @@ bool Metal::MetalFXFrameInterpolator::EnsureResources(id<MTLDevice> device, u32 
       m_scene_cut_flag[0] = MRCTransfer([device newBufferWithLength:16 options:shared_opts]);
       m_scene_cut_flag[1] = MRCTransfer([device newBufferWithLength:16 options:shared_opts]);
 
-      if (!m_history[0] || !m_history[1] || !m_half_color[0] || !m_half_color[1] || !m_mid_tex ||
-          !m_depth_tex || !m_motion_tex || !m_luma4[0] || !m_luma4[1] || !m_luma16[0] ||
-          !m_luma16[1] || !m_coarse_mv || !m_fine_mv || !m_cut_counter || !m_scene_cut_flag[0] ||
+      if (!m_fg_queue || !m_render_done_event || !m_fg_read_done_event || !m_history[0] ||
+          !m_history[1] || !m_half_color[0] || !m_half_color[1] || !m_mid_tex || !m_depth_tex ||
+          !m_motion_tex || !m_luma4[0] || !m_luma4[1] || !m_luma16[0] || !m_luma16[1] ||
+          !m_coarse_mv || !m_fine_mv || !m_cut_counter || !m_scene_cut_flag[0] ||
           !m_scene_cut_flag[1])
       {
         ReleaseResources();
         return false;
       }
 
-      // Initialize constant depth (1.0) and zero motion once on GPU.
-      auto init_cb = MRCRetain([g_queue commandBuffer]);
+      // Initialize constant depth (1.0) and zero motion once on the dedicated FrameGen queue.
+      auto init_cb = MRCRetain([m_fg_queue commandBuffer]);
       if (init_cb)
       {
         auto rp = MRCTransfer([MTLRenderPassDescriptor new]);
@@ -1916,7 +2007,7 @@ bool Metal::MetalFXFrameInterpolator::EnsureResources(id<MTLDevice> device, u32 
         [rp colorAttachments][1].clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 0.0);
         id<MTLRenderCommandEncoder> enc = [init_cb renderCommandEncoderWithDescriptor:rp];
         [enc endEncoding];
-        Metal::CommitCommandBuffer(init_cb);
+        Metal::CommitCommandBuffer(init_cb, true);
       }
 
       m_width = width;
@@ -1947,6 +2038,28 @@ id<MTLTexture> Metal::MetalFXFrameInterpolator::BeginFrame(id<MTLDevice> device,
   }
   m_frame_active = true;
   return m_history[m_slot].Get();
+}
+
+void Metal::MetalFXFrameInterpolator::EncodeWaitForSlotReady(id<MTLCommandBuffer> render_cb)
+{
+  if (!m_frame_active || !render_cb || !m_fg_read_done_event)
+    return;
+  u64 wait_val = 0;
+  {
+    std::lock_guard<std::mutex> lk(m_metrics->layer_mtx);
+    wait_val = m_metrics->slot_busy_val[m_slot];
+  }
+  if (wait_val > 0)
+    [render_cb encodeWaitForEvent:m_fg_read_done_event value:wait_val];
+}
+
+u64 Metal::MetalFXFrameInterpolator::EncodeSignalForHandoff(id<MTLCommandBuffer> render_cb)
+{
+  if (!m_frame_active || !render_cb || !m_render_done_event)
+    return 0;
+  const u64 val = ++m_render_done_seq;
+  [render_cb encodeSignalEvent:m_render_done_event value:val];
+  return val;
 }
 
 void Metal::MetalFXFrameInterpolator::EncodeLumaPyramid(id<MTLCommandBuffer> cmdbuf, u32 slot)
@@ -2077,16 +2190,16 @@ bool Metal::MetalFXFrameInterpolator::EncodeCopyToDrawable(id<MTLCommandBuffer> 
 
 bool Metal::MetalFXFrameInterpolator::EncodePresentOnDedicatedCmdBuf(
     id<MTLDevice> device, CAMetalLayer* layer, bool use_present_drawable, bool metalfx_upscaled,
-    bool* out_interpolated)
+    u64 handoff_signal_value, bool* out_interpolated)
 {
   *out_interpolated = false;
 
-  if (!m_frame_active || !layer || !g_queue)
+  if (!m_frame_active || !layer || !m_fg_queue)
     return false;
   m_frame_active = false;
 
-  // Cancel any un-dispatched follow-up from the previous frame so it can never race with or
-  // present after the current frame.
+  // Cancel any un-committed follow-up from the previous frame before proceeding so it can
+  // never race with or present after the current frame.
   const u64 my_gen = m_metrics->followup_gen.fetch_add(1, std::memory_order_acq_rel) + 1;
 
   if (Metal::IsBackgrounded())
@@ -2103,8 +2216,10 @@ bool Metal::MetalFXFrameInterpolator::EncodePresentOnDedicatedCmdBuf(
   const double dt = (m_last_native_time > 0.0) ? (now - m_last_native_time) : 0.0;
   m_last_native_time = now;
 
-  const bool steady_dt = dt >= 0.008 && dt <= 0.045;
-  const bool timing_ready = m_has_prev && steady_dt;
+  const double native_speed = Core::System::GetInstance().GetPerfMetrics().GetSpeed();
+  const bool native_headroom_ok = (native_speed <= 0.05) || (native_speed >= 0.94);
+  const bool steady_dt = dt >= 0.012 && dt <= 0.042;
+  const bool timing_ready = m_has_prev && steady_dt && native_headroom_ok;
   const bool thermal_ok = !IsThermalOrPowerConstrained();
   const int inflight = m_metrics->inflight.load(std::memory_order_acquire);
   const u64 cur_ema_gen = m_metrics->ema_gen.load(std::memory_order_acquire);
@@ -2112,58 +2227,82 @@ bool Metal::MetalFXFrameInterpolator::EncodePresentOnDedicatedCmdBuf(
   if (fresh_ema)
     m_last_seen_ema_gen = cur_ema_gen;
   const double ema_ms = m_metrics->ema_gpu_ms.load(std::memory_order_relaxed);
-  // fg_work_cb is 100% offscreen (no drawable or presentDrawable attached), so
-  // GPUEndTime - GPUStartTime measures pure FrameGen compute + MetalFX GPU work without
-  // CoreAnimation VSync wait. Only count fresh offscreen measurements or queue backpressure
-  // toward overload hysteresis so fallback frames can never latch a stale EMA into a loop.
-  const double max_fg_ms = timing_ready ? std::min(9.5, dt * 1000.0 * 0.45) : 9.5;
+  // fg_work_cb is 100% offscreen on m_fg_queue (no drawable or presentDrawable attached), so
+  // GPUEndTime - GPUStartTime measures pure FrameGen compute + MetalFX GPU work. Keep the
+  // budget tight (<= 30% of native frame interval, clamped [4.0, 6.5] ms) so FrameGen never
+  // pushes native 60 FPS emulation past 16.67 ms.
+  const double max_fg_ms = timing_ready ? std::clamp(dt * 1000.0 * 0.30, 4.0, 6.5) : 5.5;
   const bool gpu_budget_ok = !timing_ready || ema_ms <= 0.0 || ema_ms < max_fg_ms;
 
-  if (timing_ready && ((fresh_ema && !gpu_budget_ok) || inflight > 1))
+  if (!native_headroom_ok)
+  {
+    ++m_consec_slow_native;
+    m_consec_healthy = 0;
+    if (m_consec_slow_native >= 4)
+      EnterBackoffCooldown();
+  }
+  else if (timing_ready && ((fresh_ema && !gpu_budget_ok) || inflight > 1))
   {
     ++m_consec_overloads;
-    if (m_consec_overloads >= 4)
-    {
-      // Enter clean hysteresis cooldown (~0.75-1.0s) where BindBackbuffer renders directly to the
-      // drawable with zero offscreen/luma/copy tax, and reset EMA cleanly on recovery.
-      m_backoff_frames = 45;
-      m_consec_overloads = 0;
-      m_metrics->ema_gpu_ms.store(0.0, std::memory_order_relaxed);
-    }
+    m_consec_healthy = 0;
+    if (m_consec_overloads >= 3)
+      EnterBackoffCooldown();
   }
   else if (fresh_ema && gpu_budget_ok)
   {
     m_consec_overloads = 0;
+    m_consec_slow_native = 0;
+    if (++m_consec_healthy >= 90 && m_backoff_tier > 0)
+    {
+      --m_backoff_tier;
+      m_consec_healthy = 0;
+    }
   }
 
-  // Keep interpolating until 4 real fresh measurements or inflight backpressure prove overload.
   const bool want_interp = timing_ready && thermal_ok && inflight <= 1 && m_backoff_frames == 0 &&
                            !m_metrics->gpu_failed.load(std::memory_order_acquire);
 
+  // Helper: signal m_fg_read_done_event and commit on m_fg_queue strictly under layer_mtx
+  // (held for microseconds only, NEVER across NextDrawable) so signal values stay monotonic.
+  auto commit_fg_cb = [&](id<MTLCommandBuffer> cb, bool reads_curr, bool reads_prev) -> bool {
+    std::lock_guard<std::mutex> lk(m_metrics->layer_mtx);
+    if (Metal::IsBackgrounded())
+      return false;
+    u64 done_val = 0;
+    if (m_fg_read_done_event && (reads_curr || reads_prev))
+    {
+      done_val = ++m_metrics->fg_read_done_seq;
+      [cb encodeSignalEvent:m_fg_read_done_event value:done_val];
+    }
+    if (!Metal::CommitCommandBuffer(cb, true))
+      return false;
+    if (done_val > 0)
+    {
+      if (reads_curr)
+        m_metrics->slot_busy_val[curr] = done_val;
+      if (reads_prev)
+        m_metrics->slot_busy_val[prev] = done_val;
+    }
+    return true;
+  };
+
   @autoreleasepool
   {
-    std::lock_guard<std::mutex> layer_lock(m_metrics->layer_mtx);
-
-    if (Metal::IsBackgrounded())
-    {
-      m_has_prev = true;
-      m_reset_next = true;
-      m_slot ^= 1u;
-      return false;
-    }
-
     if (@available(iOS 26.0, macOS 26.0, *))
     {
       if (want_interp)
       {
-        // Command buffer 1: 100% offscreen compute + MetalFX interpolation.
-        // Committed BEFORE NextDrawable() so GPU work starts immediately in parallel with
-        // drawable acquisition and GPUEndTime - GPUStartTime excludes display VSync wait.
-        id<MTLCommandBuffer> fg_work_cb = [g_queue commandBuffer];
+        // Command buffer 1 (m_fg_queue): 100% offscreen compute + MetalFX interpolation.
+        // Waits on m_render_done_event so Dolphin's PostProcessing blit finishes first while
+        // allowing Dolphin's next frame's 4x EFB/XFB work on g_queue to overlap concurrently.
+        id<MTLCommandBuffer> fg_work_cb = [m_fg_queue commandBuffer];
         if (fg_work_cb)
         {
           [fg_work_cb setLabel:@"Dolphin FrameGen Work"];
-          if (!m_luma_valid[prev])
+          if (handoff_signal_value > 0 && m_render_done_event)
+            [fg_work_cb encodeWaitForEvent:m_render_done_event value:handoff_signal_value];
+          const bool reads_prev_history = !m_luma_valid[prev];
+          if (reads_prev_history)
             EncodeLumaPyramid(fg_work_cb, prev);
           EncodeLumaPyramid(fg_work_cb, curr);
           EncodeMotionSearch(fg_work_cb, curr, prev);
@@ -2176,8 +2315,6 @@ bool Metal::MetalFXFrameInterpolator::EncodePresentOnDedicatedCmdBuf(
           [fi setDepthTexture:m_depth_tex];
           [fi setMotionTexture:m_motion_tex];
           [fi setOutputTexture:m_mid_tex];
-          // Motion vectors are written in 1/4-res (m_mv_w x m_mv_h) texel units;
-          // MetalFX inputWidth/inputHeight also match m_mv_w x m_mv_h.
           [fi setMotionVectorScaleX:1.0f];
           [fi setMotionVectorScaleY:1.0f];
           [fi setDeltaTime:static_cast<float>(dt)];
@@ -2198,8 +2335,6 @@ bool Metal::MetalFXFrameInterpolator::EncodePresentOnDedicatedCmdBuf(
 
           m_metrics->inflight.fetch_add(1, std::memory_order_acq_rel);
 
-          // Hold MRCOwned references inside C++ shared_ptrs so MRC (-fno-objc-arc) blocks remain
-          // memory-safe even if ReleaseResources() runs during a resize or memory warning.
           struct CompletedCapture
           {
             std::shared_ptr<SharedMetrics> metrics;
@@ -2209,8 +2344,6 @@ bool Metal::MetalFXFrameInterpolator::EncodePresentOnDedicatedCmdBuf(
           auto ccap = std::make_shared<CompletedCapture>();
           ccap->metrics = m_metrics;
           ccap->cut_buf = m_scene_cut_flag[curr];
-          // Skip cold warmup/reset frames (2x luma + MetalFX history reset) when updating EMA so a
-          // one-off cold spike cannot poison ema_gpu_ms and trigger a cooldown loop.
           ccap->measure_ema = !reset;
           [fg_work_cb addCompletedHandler:^(id<MTLCommandBuffer> cb) {
             ccap->metrics->inflight.fetch_sub(1, std::memory_order_acq_rel);
@@ -2240,7 +2373,7 @@ bool Metal::MetalFXFrameInterpolator::EncodePresentOnDedicatedCmdBuf(
             }
           }];
 
-          if (!Metal::CommitCommandBuffer(fg_work_cb))
+          if (!commit_fg_cb(fg_work_cb, true, reads_prev_history))
           {
             m_metrics->inflight.fetch_sub(1, std::memory_order_acq_rel);
             m_has_prev = true;
@@ -2249,9 +2382,10 @@ bool Metal::MetalFXFrameInterpolator::EncodePresentOnDedicatedCmdBuf(
             return false;
           }
 
-          // Command buffer 2: lightweight fullscreen copy to midpoint drawable + present.
+          // Command buffer 2 (m_fg_queue): copy midpoint frame to drawable + present.
+          // NextDrawable is called OUTSIDE layer_mtx so async follow-ups can never stall us.
           auto mid_drawable = NextDrawable(layer);
-          id<MTLCommandBuffer> fg_present_cb = mid_drawable ? [g_queue commandBuffer] : nil;
+          id<MTLCommandBuffer> fg_present_cb = mid_drawable ? [m_fg_queue commandBuffer] : nil;
           if (mid_drawable && fg_present_cb)
           {
             [fg_present_cb setLabel:@"Dolphin FrameGen Present Mid"];
@@ -2263,7 +2397,6 @@ bool Metal::MetalFXFrameInterpolator::EncodePresentOnDedicatedCmdBuf(
             }
             else
             {
-              // Retain drawable across async scheduled callback under MRC (-fno-objc-arc).
               struct DrawableCapture
               {
                 MRCOwned<id<CAMetalDrawable>> drawable;
@@ -2275,84 +2408,71 @@ bool Metal::MetalFXFrameInterpolator::EncodePresentOnDedicatedCmdBuf(
               }];
             }
 
-            // Schedule the native follow-up copy asynchronously after half the native interval.
-            // Only 1 drawable is held by the video thread; if frame N+1 arrives before half_dt,
-            // my_gen mismatches and the stale follow-up is skipped cleanly without blocking.
-            struct FollowupCapture
+            if (commit_fg_cb(fg_present_cb, true, false))
             {
-              std::shared_ptr<SharedMetrics> metrics;
-              MRCOwned<id<MTLTexture>> snap_tex;
-              MRCOwned<id<MTLRenderPipelineState>> copy_pso;
-              MRCOwned<id<MTLCommandQueue>> cmd_queue;
-              MRCOwned<CAMetalLayer*> target_layer;
-              dispatch_queue_t present_q = nullptr;
-              u64 gen = 0;
-              double half_dt = 0.008;
-              bool use_present_drawable = false;
-              bool metalfx_upscaled = false;
-              ~FollowupCapture()
+              // Schedule the full-res native follow-up immediately from submission time (not from
+              // addScheduledHandler, which arrived too late and dropped native frames).
+              if (m_present_queue)
               {
-                if (present_q)
-                  dispatch_release(present_q);
-              }
-            };
-            auto fcap = std::make_shared<FollowupCapture>();
-            fcap->metrics = m_metrics;
-            fcap->snap_tex = m_history[curr];
-            fcap->copy_pso = m_pso_copy;
-            fcap->cmd_queue = g_queue;
-            fcap->target_layer = MRCRetain(layer);
-            if (m_present_queue)
-            {
-              dispatch_retain(m_present_queue);
-              fcap->present_q = m_present_queue;
-            }
-            fcap->gen = my_gen;
-            fcap->half_dt = std::clamp(dt * 0.5, 0.004, 0.022);
-            fcap->use_present_drawable = use_present_drawable;
-            fcap->metalfx_upscaled = metalfx_upscaled;
+                struct FollowupCapture
+                {
+                  std::shared_ptr<SharedMetrics> metrics;
+                  MRCOwned<id<MTLTexture>> snap_tex;
+                  MRCOwned<id<MTLRenderPipelineState>> copy_pso;
+                  MRCOwned<id<MTLCommandQueue>> cmd_queue;
+                  MRCOwned<id<MTLEvent>> read_done_event;
+                  MRCOwned<CAMetalLayer*> target_layer;
+                  u64 gen = 0;
+                  u32 slot = 0;
+                  bool use_present_drawable = false;
+                  bool metalfx_upscaled = false;
+                };
+                auto fcap = std::make_shared<FollowupCapture>();
+                fcap->metrics = m_metrics;
+                fcap->snap_tex = m_history[curr];
+                fcap->copy_pso = m_pso_copy;
+                fcap->cmd_queue = m_fg_queue;
+                fcap->read_done_event = m_fg_read_done_event;
+                fcap->target_layer = MRCRetain(layer);
+                fcap->gen = my_gen;
+                fcap->slot = curr;
+                fcap->use_present_drawable = use_present_drawable;
+                fcap->metalfx_upscaled = metalfx_upscaled;
 
-            [fg_present_cb addScheduledHandler:^(id<MTLCommandBuffer>) {
-              if (!fcap->present_q || Metal::IsBackgrounded() ||
-                  fcap->metrics->shutdown.load(std::memory_order_acquire) ||
-                  fcap->metrics->followup_gen.load(std::memory_order_acquire) != fcap->gen)
-              {
-                return;
-              }
-              const dispatch_time_t when =
-                  dispatch_time(DISPATCH_TIME_NOW, static_cast<int64_t>(fcap->half_dt * 1e9));
-              dispatch_after(when, fcap->present_q, ^{
-                if (Metal::IsBackgrounded() ||
-                    fcap->metrics->shutdown.load(std::memory_order_acquire) ||
-                    fcap->metrics->followup_gen.load(std::memory_order_acquire) != fcap->gen)
-                {
-                  return;
-                }
-                std::unique_lock<std::mutex> lk(fcap->metrics->layer_mtx, std::try_to_lock);
-                if (!lk.owns_lock())
-                  return;
-                if (Metal::IsBackgrounded() ||
-                    fcap->metrics->shutdown.load(std::memory_order_acquire) ||
-                    fcap->metrics->followup_gen.load(std::memory_order_acquire) != fcap->gen)
-                {
-                  return;
-                }
-                @autoreleasepool
-                {
-                  auto native_drawable = NextDrawable(fcap->target_layer.Get());
-                  if (!native_drawable)
-                    return;
-                  id<MTLCommandBuffer> cb = [fcap->cmd_queue commandBuffer];
-                  if (!cb)
-                    return;
-                  [cb setLabel:@"Dolphin FrameGen Native Follow-Up"];
-                  auto rp = MRCTransfer([MTLRenderPassDescriptor new]);
-                  [rp colorAttachments][0].texture = [native_drawable texture];
-                  [rp colorAttachments][0].loadAction = MTLLoadActionDontCare;
-                  [rp colorAttachments][0].storeAction = MTLStoreActionStore;
-                  id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
-                  if (enc)
+                const double half_dt = std::clamp(dt * 0.45, 0.004, 0.016);
+                const dispatch_time_t when =
+                    dispatch_time(DISPATCH_TIME_NOW, static_cast<int64_t>(half_dt * 1e9));
+                dispatch_after(when, m_present_queue, ^{
+                  if (Metal::IsBackgrounded() ||
+                      fcap->metrics->shutdown.load(std::memory_order_acquire) ||
+                      fcap->metrics->followup_gen.load(std::memory_order_acquire) != fcap->gen)
                   {
+                    return;
+                  }
+                  @autoreleasepool
+                  {
+                    // Acquire drawable OUTSIDE layer_mtx so Dolphin's video thread never blocks
+                    // waiting on CoreAnimation from this queue.
+                    auto native_drawable = NextDrawable(fcap->target_layer.Get());
+                    if (!native_drawable)
+                      return;
+                    if (Metal::IsBackgrounded() ||
+                        fcap->metrics->shutdown.load(std::memory_order_acquire) ||
+                        fcap->metrics->followup_gen.load(std::memory_order_acquire) != fcap->gen)
+                    {
+                      return;
+                    }
+                    id<MTLCommandBuffer> cb = [fcap->cmd_queue commandBuffer];
+                    if (!cb)
+                      return;
+                    [cb setLabel:@"Dolphin FrameGen Native Follow-Up"];
+                    auto rp = MRCTransfer([MTLRenderPassDescriptor new]);
+                    [rp colorAttachments][0].texture = [native_drawable texture];
+                    [rp colorAttachments][0].loadAction = MTLLoadActionDontCare;
+                    [rp colorAttachments][0].storeAction = MTLStoreActionStore;
+                    id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
+                    if (!enc)
+                      return;
                     [enc setLabel:@"Dolphin FrameGen Copy"];
                     [enc setRenderPipelineState:fcap->copy_pso];
                     [enc setFragmentTexture:fcap->snap_tex atIndex:0];
@@ -2374,17 +2494,35 @@ bool Metal::MetalFXFrameInterpolator::EncodePresentOnDedicatedCmdBuf(
                         [ndcap->drawable present];
                       }];
                     }
-                    if (Metal::CommitCommandBuffer(cb))
+                    bool committed = false;
+                    {
+                      std::lock_guard<std::mutex> lk(fcap->metrics->layer_mtx);
+                      if (!Metal::IsBackgrounded() &&
+                          !fcap->metrics->shutdown.load(std::memory_order_acquire) &&
+                          fcap->metrics->followup_gen.load(std::memory_order_acquire) == fcap->gen)
+                      {
+                        u64 done_val = 0;
+                        if (fcap->read_done_event)
+                        {
+                          done_val = ++fcap->metrics->fg_read_done_seq;
+                          [cb encodeSignalEvent:fcap->read_done_event value:done_val];
+                        }
+                        if (Metal::CommitCommandBuffer(cb, true))
+                        {
+                          if (done_val > 0)
+                            fcap->metrics->slot_busy_val[fcap->slot] = done_val;
+                          committed = true;
+                        }
+                      }
+                    }
+                    if (committed)
                     {
                       neostation_dolphin_record_present_metrics(false, fcap->metalfx_upscaled, true);
                     }
                   }
-                }
-              });
-            }];
+                });
+              }
 
-            if (Metal::CommitCommandBuffer(fg_present_cb))
-            {
               m_reset_next = false;
               m_has_prev = true;
               m_slot ^= 1u;
@@ -2401,8 +2539,9 @@ bool Metal::MetalFXFrameInterpolator::EncodePresentOnDedicatedCmdBuf(
       }
     }
 
-    // Fallback path: present native frame directly without stalling emulation.
-    id<MTLCommandBuffer> fg_cb = [g_queue commandBuffer];
+    // Fallback path: present native frame directly on m_fg_queue without stalling emulation.
+    auto native_drawable = NextDrawable(layer);
+    id<MTLCommandBuffer> fg_cb = [m_fg_queue commandBuffer];
     if (!fg_cb)
     {
       m_has_prev = true;
@@ -2412,12 +2551,21 @@ bool Metal::MetalFXFrameInterpolator::EncodePresentOnDedicatedCmdBuf(
     }
 
     [fg_cb setLabel:@"Dolphin FrameGen Present"];
-    if (thermal_ok && m_backoff_frames == 0 && m_consec_overloads < 3)
-      EncodeLumaPyramid(fg_cb, curr);
-    else
-      m_luma_valid[curr] = false;
+    if (handoff_signal_value > 0 && m_render_done_event)
+      [fg_cb encodeWaitForEvent:m_render_done_event value:handoff_signal_value];
 
-    auto native_drawable = NextDrawable(layer);
+    // Only pre-build the luma pyramid on healthy warmup frames; skip it during overloads,
+    // native slowdowns, or unsteady frame intervals to avoid wasting ~20 MB/frame DRAM traffic.
+    if (thermal_ok && m_backoff_frames == 0 && m_consec_overloads == 0 &&
+        m_consec_slow_native == 0 && native_headroom_ok && steady_dt)
+    {
+      EncodeLumaPyramid(fg_cb, curr);
+    }
+    else
+    {
+      m_luma_valid[curr] = false;
+    }
+
     if (native_drawable)
     {
       EncodeCopyToDrawable(fg_cb, m_history[curr], nil, nil, [native_drawable texture]);
@@ -2438,7 +2586,7 @@ bool Metal::MetalFXFrameInterpolator::EncodePresentOnDedicatedCmdBuf(
         }];
       }
     }
-    Metal::CommitCommandBuffer(fg_cb);
+    commit_fg_cb(fg_cb, true, false);
 
     m_has_prev = true;
     m_reset_next = true;

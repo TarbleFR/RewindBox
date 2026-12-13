@@ -5,6 +5,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, copy) NSDictionary<NSString*, NSString*>* labels;
 @property(nonatomic, assign) BOOL wii;
 @property(nonatomic, copy) NSString* gameTitle;
+@property(nonatomic, copy, nullable) NSString* gameId;
 @property(nonatomic, assign) BOOL stateActionsAvailable;
 @property(nonatomic, assign) NSInteger slot;
 @property(nonatomic, copy) void (^readSettings)(BOOL wii, NSInteger slot, void (^completion)(NSDictionary* _Nullable));

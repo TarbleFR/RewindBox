@@ -282,6 +282,34 @@ bool SelectInputProfile(bool wii, int slot, const std::string& device_name)
 
 void ConfigurePhysicalControllers()
 {
+  // Recover physical controllers connected on iOS if ControllerInterface missed a
+  // connect notification (e.g. paired before scanner init or reconnected while backgrounded).
+  bool has_mfi_device = false;
+  for (const auto& device : g_controller_interface.GetAllDevices())
+  {
+    if (device->GetSource() == "MFi")
+    {
+      has_mfi_device = true;
+      break;
+    }
+  }
+  if (!has_mfi_device)
+  {
+    bool has_live_gc = false;
+    for (GCController* gc in [GCController controllers])
+    {
+      if (gc.extendedGamepad != nil || gc.microGamepad != nil)
+      {
+        has_live_gc = true;
+        break;
+      }
+    }
+    if (has_live_gc)
+    {
+      g_controller_interface.RefreshDevices();
+      g_devices_changed = true;
+    }
+  }
   if (!g_devices_changed.exchange(false)) return;
   // Source changes can take Dolphin's CPU lock. Acquire it before the input
   // lock, otherwise a CPU waiting to read a pad can deadlock a hotplug update.

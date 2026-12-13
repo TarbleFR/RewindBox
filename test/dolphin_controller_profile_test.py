@@ -21,9 +21,14 @@ def check_wiring() -> None:
     header = (TOUCH / 'DolphinControllerProfiles.h').read_text(encoding='utf-8')
     for locale in ('en', 'fr', 'de', 'es', 'it', 'pt', 'ru', 'id', 'ja', 'ko', 'zh', 'zh_Hant'):
         assert f'@"{locale}": @{{' in header, f'missing locale {locale} in DOLControllerProfileText'
-    assert '`R Shoulder` | `Button B`' in header, 'Mario Kart Wii Xbox profile must map RB to Buttons/B (drift)'
+    assert '`R Shoulder` | `Button B`' in header, 'Mario Kart Wii profile must map RB/R1 to Buttons/B (drift)'
     assert 'DolphinShakeAssignment::Compose("`Options`"' in header, \
-        'Mario Kart Wii Xbox profile must map Select (Options) to Shake X/Y/Z'
+        'Mario Kart Wii profile must map Select (Options) to Shake X/Y/Z'
+    assert 'TargetExtensionForProfile' in header, 'profile must preserve active Nunchuk/Classic extension mid-game'
+    assert 'RecommendedProfileForGame' in header, 'profile must support per-game preloading'
+    # User-facing labels in DOLControllerProfileText must stay controller-brand-agnostic (no Xbox branding).
+    text_table = header.split('DOLControllerProfileText(', 1)[1]
+    assert 'Xbox' not in text_table, 'DOLControllerProfileText must not brand the profile as Xbox-only'
 
     mm = (TOUCH / 'DolphinControllerProfiles.mm').read_text(encoding='utf-8')
     code = re.sub(r'//[^\n]*|/\*.*?\*/', '', mm, flags=re.S)
@@ -31,6 +36,8 @@ def check_wiring() -> None:
         assert not re.search(forbidden, code), forbidden + ' in runtime-queue transaction'
 
     plugin = (IOS / 'Classes/DolphinInternalBridgePlugin.mm').read_text(encoding='utf-8')
+    assert 'DOLApplyPreloadedControllerProfileIfNeededOnRuntime(' in plugin
+    assert 'DOLRecordExplicitControllerProfileChoice(' in plugin
     apply_block = plugin.split('menu.applySettings = ^(NSDictionary* request, void (^completion)(BOOL)) {', 1)[1]
     apply_block = apply_block.split('menu.readCheats = ^', 1)[0]
     runtime = apply_block.split('dispatch_async(bridge->_runtimeQueue, ^{', 1)[1]
@@ -41,8 +48,9 @@ def check_wiring() -> None:
     menu = (IOS / 'Classes/DolphinSessionMenu.mm').read_text(encoding='utf-8')
     assert '#include "TouchController/DolphinControllerProfiles.h"' in menu
     assert '@"dolphinControllerProfile"' in menu
-    assert '@"mkwii_xbox"' in menu
+    assert '@"mkwii"' in menu
     assert '@"standard_physical"' in menu
+    assert 'GCControllerDidConnectNotification' in menu
 
 
 def run_cpp_and_objc_tests() -> None:

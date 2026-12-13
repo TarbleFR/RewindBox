@@ -1,3 +1,4 @@
+#import <GameController/GameController.h>
 #import <neo_cheat_catalog/NeoUnifiedCheatList.h>
 #import "DolphinSessionMenu.h"
 #import <rewind_translation/RewindTranslation.h>
@@ -282,6 +283,21 @@ static void DOLMenuOnMain(dispatch_block_t block) {
     file.accessibilityIdentifier=@"cheatImportFromMenu";
     self.navigationItem.rightBarButtonItems=@[self.navigationItem.rightBarButtonItem,file];
   }
+  if (self.page == DOLMenuControls) {
+    for (NSNotificationName name in @[GCControllerDidConnectNotification, GCControllerDidDisconnectNotification]) {
+      [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(controllerConnectionChanged) name:name object:nil];
+    }
+  }
+}
+
+- (void)dealloc {
+  [NSNotificationCenter.defaultCenter removeObserver:self];
+}
+
+- (void)controllerConnectionChanged {
+  DOLMenuOnMain(^{
+    if (self.page == DOLMenuControls) [self reloadSettings];
+  });
 }
 
 - (void)viewWillAppear:(BOOL)animated {
@@ -497,6 +513,7 @@ static void DOLMenuOnMain(dispatch_block_t block) {
   child.wii = self.wii;
   child.shakeSession = self.page == DOLMenuRoot ? self.wii : self.shakeSession;
   child.gameTitle = self.gameTitle;
+  child.gameId = self.gameId;
   child.stateActionsAvailable = self.stateActionsAvailable;
   child.slot = self.slot;
   child.snapshot = self.snapshot;
@@ -895,8 +912,8 @@ static void DOLMenuOnMain(dispatch_block_t block) {
     if (indexPath.section == 0 && self.wii && row == 6) {
       NSString* locale = self.labels[@"__locale"];
       const auto active = DOLDetectControllerProfileFromSnapshot(self.snapshot, self.slot);
-      NSString* detailKey = active == DolphinControllerProfiles::ProfileId::MarioKartWiiXbox
-          ? @"mkwiiXboxTitle"
+      NSString* detailKey = active == DolphinControllerProfiles::ProfileId::MarioKartWii
+          ? @"mkwiiTitle"
           : (active == DolphinControllerProfiles::ProfileId::StandardPhysical ? @"standardTitle" : @"custom");
       cell.textLabel.text = DOLControllerProfileText(@"row", locale);
       cell.detailTextLabel.text = DOLControllerProfileText(detailKey, locale);
@@ -1194,16 +1211,26 @@ static void DOLMenuOnMain(dispatch_block_t block) {
     NSString* locale = self.labels[@"__locale"];
     const BOOL hasPhysical = DOLHasPhysicalControllerInSnapshot(self.snapshot);
     const auto active = DOLDetectControllerProfileFromSnapshot(self.snapshot, self.slot);
+    const std::string idStr = self.gameId.UTF8String ? std::string(self.gameId.UTF8String) : std::string();
+    const std::string titleStr = self.gameTitle.UTF8String ? std::string(self.gameTitle.UTF8String) : std::string();
+    const BOOL mkwiiPreloaded =
+        DolphinControllerProfiles::RecommendedProfileForGame(idStr, titleStr) ==
+            DolphinControllerProfiles::ProfileId::MarioKartWii;
+    NSString* mkwiiSubtitle = DOLControllerProfileText(@"mkwiiSubtitle", locale);
+    if (mkwiiPreloaded) {
+      mkwiiSubtitle = [NSString stringWithFormat:@"%@ · %@",
+          DOLControllerProfileText(@"preloadedPrefix", locale), mkwiiSubtitle];
+    }
     DolphinSessionMenu* child = [self child:DOLMenuChoices title:DOLControllerProfileText(@"row", locale)];
     child.choices = @[
       @{
-        @"title": DOLControllerProfileText(@"mkwiiXboxTitle", locale),
+        @"title": DOLControllerProfileText(@"mkwiiTitle", locale),
         @"subtitle": hasPhysical
-            ? DOLControllerProfileText(@"mkwiiXboxSubtitle", locale)
+            ? mkwiiSubtitle
             : DOLControllerProfileText(@"connectController", locale),
-        @"selected": @(active == DolphinControllerProfiles::ProfileId::MarioKartWiiXbox),
+        @"selected": @(active == DolphinControllerProfiles::ProfileId::MarioKartWii),
         @"disabled": @(!hasPhysical),
-        @"request": @{@"kind": DOLControllerProfileKind(), @"profile": @"mkwii_xbox",
+        @"request": @{@"kind": DOLControllerProfileKind(), @"profile": @"mkwii",
                       @"wii": @YES, @"slot": @(self.slot)},
       },
       @{

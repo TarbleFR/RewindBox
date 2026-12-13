@@ -110,27 +110,42 @@ bool DOLApplyControllerProfileOnRuntime(int32_t slot, NSString* profileKey) {
       return DOLControllerProfileFailed("controls");
     }
 
-    // Select the profile's required Wii extension (Nunchuk) if not already selected.
+    // Keep Nunchuk or Classic Controller untouched so Wii games (such as Mario Kart Wii)
+    // never show a "reconnect previous controller" lock screen mid-session. Only attach
+    // Nunchuk when the current extension is None (bare Wii Remote) or an instrument.
     NSString* previousExtGroup = nil;
     NSNumber* previousExtIndex = nil;
+    std::string currentExtName;
     NSString* wantedExtGroup = nil;
     NSNumber* wantedExtIndex = nil;
-    const char* wantedExtName = DolphinControllerProfiles::ExtensionNameForProfile(profile);
     id extensions = snapshot[@"extensions"];
+    if ([extensions isKindOfClass:NSArray.class]) {
+      for (id item in (NSArray*)extensions) {
+        if (![item isKindOfClass:NSDictionary.class]) continue;
+        NSDictionary* ext = (NSDictionary*)item;
+        if ([ext[@"selected"] boolValue]) {
+          if ([ext[@"group"] isKindOfClass:NSString.class] && [ext[@"index"] isKindOfClass:NSNumber.class]) {
+            previousExtGroup = ext[@"group"];
+            previousExtIndex = ext[@"index"];
+          }
+          if ([ext[@"name"] isKindOfClass:NSString.class] && [(NSString*)ext[@"name"] UTF8String]) {
+            currentExtName = [(NSString*)ext[@"name"] UTF8String];
+          }
+        }
+      }
+    }
+    const char* wantedExtName =
+        DolphinControllerProfiles::TargetExtensionForProfile(profile, currentExtName);
     if (wantedExtName[0] != '\0' && [extensions isKindOfClass:NSArray.class]) {
       NSString* wanted = [NSString stringWithUTF8String:wantedExtName];
       for (id item in (NSArray*)extensions) {
         if (![item isKindOfClass:NSDictionary.class]) continue;
         NSDictionary* ext = (NSDictionary*)item;
-        if ([ext[@"selected"] boolValue] && [ext[@"group"] isKindOfClass:NSString.class] &&
-            [ext[@"index"] isKindOfClass:NSNumber.class]) {
-          previousExtGroup = ext[@"group"];
-          previousExtIndex = ext[@"index"];
-        }
         if ([ext[@"name"] isEqual:wanted] && [ext[@"group"] isKindOfClass:NSString.class] &&
             [ext[@"index"] isKindOfClass:NSNumber.class]) {
           wantedExtGroup = ext[@"group"];
           wantedExtIndex = ext[@"index"];
+          break;
         }
       }
     }
@@ -209,4 +224,82 @@ bool DOLApplyControllerProfileRequestOnRuntime(id _Nullable request) {
   id profile = values[@"profile"];
   if (![profile isKindOfClass:NSString.class]) return DOLControllerProfileFailed("profile");
   return DOLApplyControllerProfileOnRuntime((int32_t)number, (NSString*)profile);
+}
+
+static NSString* const kDOLControllerProfilePerGameKey = @"NeoStation.Dolphin.ControllerProfile.PerGame";
+static NSString* const kDOLControllerProfileAutoPreloadedKey = @"NeoStation.Dolphin.ControllerProfile.AutoPreloaded";
+
+static NSString* DOLGameProfileStorageKey(NSString* _Nullable gameId, NSString* _Nullable gameTitle) {
+  const std::string idStr =
+      ([gameId isKindOfClass:NSString.class] && gameId.UTF8String) ? std::string(gameId.UTF8String) : std::string();
+  const std::string titleStr =
+      ([gameTitle isKindOfClass:NSString.class] && gameTitle.UTF8String) ? std::string(gameTitle.UTF8String) : std::string();
+  const std::string key = DolphinControllerProfiles::NormalizedGameProfileKey(idStr, titleStr);
+  return key.empty() ? nil : [NSString stringWithUTF8String:key.c_str()];
+}
+
+void DOLRecordExplicitControllerProfileChoice(NSString* _Nullable gameId,
+                                              NSString* _Nullable gameTitle,
+                                              NSString* _Nullable choiceKey) {
+  @autoreleasepool {
+    NSUserDefaults* defaults = NSUserDefaults.standardUserDefaults;
+    [defaults setBool:NO forKey:kDOLControllerProfileAutoPreloadedKey];
+    NSString* gameKey = DOLGameProfileStorageKey(gameId, gameTitle);
+    if (!gameKey.length) return;
+    const std::string raw = ([choiceKey isKindOfClass:NSString.class] && choiceKey.UTF8String)
+        ? std::string(choiceKey.UTF8String) : std::string();
+    const auto parsed = DolphinControllerProfiles::ParseProfileKey(raw);
+    NSString* canonical = [NSString stringWithUTF8String:DolphinControllerProfiles::ProfileKey(parsed)];
+    NSDictionary* existing = [defaults dictionaryForKey:kDOLControllerProfilePerGameKey];
+    NSMutableDictionary* updated = existing ? [existing mutableCopy] : [NSMutableDictionary dictionary];
+    updated[gameKey] = canonical;
+    [defaults setObject:updated forKey:kDOLControllerProfilePerGameKey];
+  }
+}
+
+bool DOLApplyPreloadedControllerProfileIfNeededOnRuntime(NSString* _Nullable gameId,
+                                                         NSString* _Nullable gameTitle) {
+  @autoreleasepool {
+    NSDictionary* snapshot = DOLReadWiiSnapshot(0);
+    if (!DOLHasPhysicalControllerInSnapshot(snapshot)) return false;
+
+    const auto current = DOLDetectControllerProfileFromSnapshot(snapshot, 0);
+    NSUserDefaults* defaults = NSUserDefaults.standardUserDefaults;
+    NSString* gameKey = DOLGameProfileStorageKey(gameId, gameTitle);
+    NSDictionary* perGame = [defaults dictionaryForKey:kDOLControllerProfilePerGameKey];
+    id stored = gameKey.length ? perGame[gameKey] : nil;
+
+    if ([stored isKindOfClass:NSString.class] && [(NSString*)stored UTF8String]) {
+      const auto wanted = DolphinControllerProfiles::ParseProfileKey([(NSString*)stored UTF8String]);
+      [defaults setBool:NO forKey:kDOLControllerProfileAutoPreloadedKey];
+      if (wanted == DolphinControllerProfiles::ProfileId::Custom || current == wanted) return false;
+      NSString* key = [NSString stringWithUTF8String:DolphinControllerProfiles::ProfileKey(wanted)];
+      return key && DOLApplyControllerProfileOnRuntime(0, key);
+    }
+
+    const std::string idStr =
+        ([gameId isKindOfClass:NSString.class] && gameId.UTF8String) ? std::string(gameId.UTF8String) : std::string();
+    const std::string titleStr =
+        ([gameTitle isKindOfClass:NSString.class] && gameTitle.UTF8String) ? std::string(gameTitle.UTF8String) : std::string();
+    const auto recommended = DolphinControllerProfiles::RecommendedProfileForGame(idStr, titleStr);
+
+    if (recommended != DolphinControllerProfiles::ProfileId::Custom) {
+      if (current == recommended) {
+        [defaults setBool:YES forKey:kDOLControllerProfileAutoPreloadedKey];
+        return false;
+      }
+      NSString* key = [NSString stringWithUTF8String:DolphinControllerProfiles::ProfileKey(recommended)];
+      const bool applied = key && DOLApplyControllerProfileOnRuntime(0, key);
+      if (applied) [defaults setBool:YES forKey:kDOLControllerProfileAutoPreloadedKey];
+      return applied;
+    }
+
+    if ([defaults boolForKey:kDOLControllerProfileAutoPreloadedKey] &&
+        current == DolphinControllerProfiles::ProfileId::MarioKartWii) {
+      const bool restored = DOLApplyControllerProfileOnRuntime(0, @"standard_physical");
+      if (restored) [defaults setBool:NO forKey:kDOLControllerProfileAutoPreloadedKey];
+      return restored;
+    }
+    return false;
+  }
 }

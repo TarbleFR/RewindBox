@@ -2206,6 +2206,18 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
       return [self finishFailedLaunch:state];
     }
 
+    if (self.wiiSession && !wiiMenu) {
+      @try {
+        if (DOLApplyPreloadedControllerProfileIfNeededOnRuntime(self.activeDisplayGameId, self.activeGameTitle)) {
+          DOLAppendJSONLog(logPath, @"input.controller_profile_preloaded",
+                           @"Preloaded Wii controller profile for this game.",
+                           @{ @"gameId": self.activeDisplayGameId ?: @"",
+                              @"gameTitle": self.activeGameTitle ?: @"" });
+        }
+      } @catch (NSException* exception) {
+      }
+    }
+
     state[@"success"] = @YES;
     state[@"message"] = @"Dolphin JITARM64 and Metal are ready; the game was submitted.";
     DOLAppendJSONLog(logPath, @"launch.authorized",
@@ -2391,6 +2403,7 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
       menu.labels = strongSelf.menuLabels;
       menu.wii = strongSelf.wiiSession;
       menu.gameTitle = strongSelf.activeGameTitle;
+      menu.gameId = strongSelf.activeDisplayGameId;
       menu.stateActionsAvailable = !strongSelf.systemMenuSession && !netplayInGame;
       [owner.translationSession setPaused:YES];
       if (owner.translationSession != nil) {
@@ -2568,6 +2581,25 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
             id decoded = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
             if ([decoded isKindOfClass:NSDictionary.class]) snapshot = decoded;
           }
+          if (wii && slot >= 0 && !DOLHasPhysicalControllerInSnapshot(snapshot)) {
+            BOOL hasLiveGamepad = NO;
+            for (GCController* gc in [GCController controllers]) {
+              if (gc.extendedGamepad != nil || gc.microGamepad != nil) {
+                hasLiveGamepad = YES;
+                break;
+              }
+            }
+            if (hasLiveGamepad) {
+              neostation_dolphin_refresh_controllers();
+              char* retryText = neostation_dolphin_menu_snapshot(1, (int32_t)slot);
+              if (retryText) {
+                NSData* retryData = [[NSString stringWithUTF8String:retryText] dataUsingEncoding:NSUTF8StringEncoding];
+                free(retryText);
+                id retryDecoded = [NSJSONSerialization JSONObjectWithData:retryData options:0 error:nil];
+                if ([retryDecoded isKindOfClass:NSDictionary.class]) snapshot = retryDecoded;
+              }
+            }
+          }
           dispatch_async(dispatch_get_main_queue(), ^{
             if (bridge.stopInProgress || bridge.dolphinController != owner) return;
             if (wii && slot == 0) {
@@ -2604,6 +2636,9 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
             DOLAppendJSONLog(bridge.activeLogPath ?: @"", @"menu.shake_assignment",
                 assigned ? @"Controller shake assigned to Shake X, Y and Z." :
                     @"Controller shake assignment refused or failed; previous bindings restored.", nil);
+            if (assigned && [request[@"wii"] boolValue] && [request[@"slot"] integerValue] == 0) {
+              DOLRecordExplicitControllerProfileChoice(bridge.activeDisplayGameId, bridge.activeGameTitle, @"custom");
+            }
             dispatch_async(dispatch_get_main_queue(), ^{
               if (!bridge.stopInProgress && bridge.dolphinController == owner) {
                 [owner markControllersChanged];
@@ -2621,6 +2656,11 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
                   DOLApplyControllerProfileRequestOnRuntime(request);
             } @catch (NSException* exception) {
               applied = NO;
+            }
+            if (applied && [request[@"slot"] integerValue] == 0) {
+              DOLRecordExplicitControllerProfileChoice(bridge.activeDisplayGameId, bridge.activeGameTitle,
+                                                       [request[@"profile"] isKindOfClass:NSString.class]
+                                                           ? (NSString*)request[@"profile"] : nil);
             }
             DOLAppendJSONLog(bridge.activeLogPath ?: @"", @"menu.controller_profile",
                 applied ? @"Controller profile applied." :
@@ -2641,6 +2681,10 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
               success = neostation_dolphin_menu_apply(text.UTF8String) != 0;
           } @catch (NSException* exception) {
             success = NO;
+          }
+          if (success && [request[@"kind"] isEqual:@"binding"] &&
+              [request[@"wii"] boolValue] && [request[@"slot"] integerValue] == 0) {
+            DOLRecordExplicitControllerProfileChoice(bridge.activeDisplayGameId, bridge.activeGameTitle, @"custom");
           }
           if (!data) DOLAppendJSONLog(bridge.activeLogPath ?: @"", @"menu.request_rejected",
               @"Invalid Dolphin settings request rejected safely.", nil);
@@ -3000,6 +3044,13 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
         const double inputStart=CACurrentMediaTime();
         const int32_t layout = refreshInput ? neostation_dolphin_refresh_controllers() : 0;
         const double inputMs=refreshInput ? (CACurrentMediaTime()-inputStart)*1000 : 0;
+        if (controllersChanged && strongSelf.wiiSession && !strongSelf.systemMenuSession && !strongSelf.stopInProgress) {
+          @try {
+            DOLApplyPreloadedControllerProfileIfNeededOnRuntime(strongSelf.activeDisplayGameId,
+                                                                strongSelf.activeGameTitle);
+          } @catch (NSException* exception) {
+          }
+        }
         __block NSDictionary* performance = nil;
         if (samplePerformance) {
           @autoreleasepool {

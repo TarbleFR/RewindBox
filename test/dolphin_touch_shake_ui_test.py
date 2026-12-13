@@ -566,7 +566,7 @@ static NSArray<NSString*>* TouchDefaults(void) {
   XCTAssertEqual(requests.count, 4U);
 }
 
-- (void)testControllerProfileRowOffersMarioKartWiiXboxPreset {
+- (void)testControllerProfileRowOffersGenericMarioKartWiiPreset {
   NSMutableArray* requests = [NSMutableArray array];
   UINavigationController* navigation = nil;
   DolphinSessionMenu* controls = [self controlsForWiiSession:YES labels:[self labels:@"fr"]
@@ -582,7 +582,7 @@ static NSArray<NSString*>* TouchDefaults(void) {
   XCTAssertEqual([choices tableView:choices.tableView numberOfRowsInSection:0], 2);
   [choices tableView:choices.tableView didSelectRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:0]];
   Wait(0.05);
-  XCTAssertEqualObjects(requests.lastObject, (@{@"kind": @"controllerProfile", @"profile": @"mkwii_xbox",
+  XCTAssertEqualObjects(requests.lastObject, (@{@"kind": @"controllerProfile", @"profile": @"mkwii",
                                                 @"wii": @YES, @"slot": @0}));
   XCTAssertEqual(navigation.topViewController, controls, @"success returns to Controls");
 }

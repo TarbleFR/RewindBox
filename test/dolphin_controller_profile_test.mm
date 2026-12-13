@@ -64,7 +64,7 @@ static NSMutableDictionary* MakeSnapshot(NSString* device, BOOL hasXbox, NSInteg
   NSMutableArray* exts = [NSMutableArray arrayWithObjects:
       [@{@"group": @"Extension", @"index": @0, @"name": @"None", @"selected": @(extIndex == 0)} mutableCopy],
       [@{@"group": @"Extension", @"index": @1, @"name": @"Nunchuk", @"selected": @(extIndex == 1)} mutableCopy],
-      [@{@"group": @"Extension", @"index": @2, @"name": @"Classic", @"selected": @(extIndex == 2)} mutableCopy],
+      [@{@"group": @"Extension", @"index": @2, @"name": @"Classic Controller", @"selected": @(extIndex == 2)} mutableCopy],
       nil];
   return [@{@"device": device, @"controls": controls, @"devices": devices, @"extensions": exts} mutableCopy];
 }
@@ -88,14 +88,27 @@ static bool Apply(id request) {
   return ok;
 }
 
+static bool ApplyPreload(NSString* gameId, NSString* gameTitle) {
+  __block bool ok = false;
+  dispatch_semaphore_t done = dispatch_semaphore_create(0);
+  dispatch_async(s_runtime, ^{
+    ok = DOLApplyPreloadedControllerProfileIfNeededOnRuntime(gameId, gameTitle);
+    dispatch_semaphore_signal(done);
+  });
+  assert(dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) == 0);
+  return ok;
+}
+
 int main() { @autoreleasepool {
   s_runtime = dispatch_queue_create("test.dolphin.profile.runtime", DISPATCH_QUEUE_SERIAL);
   dispatch_queue_set_specific(s_runtime, &s_runtimeMarker, &s_runtimeMarker, nullptr);
+  [NSUserDefaults.standardUserDefaults removeObjectForKey:@"NeoStation.Dolphin.ControllerProfile.PerGame"];
+  [NSUserDefaults.standardUserDefaults removeObjectForKey:@"NeoStation.Dolphin.ControllerProfile.AutoPreloaded"];
 
-  // 1. Auto-switches from Touch to Xbox MFi, selects Nunchuk, applies Mario Kart Wii Xbox bindings, preserves IR & touch shake.
+  // 1. Auto-switches from Touch to MFi, attaches Nunchuk when extension was None, applies generic Mario Kart Wii bindings, preserves IR & touch shake.
   s_requests = [NSMutableArray new]; s_failApply = 0;
   s_snapshot = MakeSnapshot(@"iOS/4/Touchscreen", YES, 0);
-  assert(Apply(@{@"kind": @"controllerProfile", @"profile": @"mkwii_xbox", @"wii": @YES, @"slot": @0}));
+  assert(Apply(@{@"kind": @"controllerProfile", @"profile": @"mkwii", @"wii": @YES, @"slot": @0}));
   assert([s_snapshot[@"device"] isEqual:@"MFi/0/Xbox Wireless Controller"]);
   assert([s_snapshot[@"extensions"][1][@"selected"] boolValue]);
   assert([Expr(@"Buttons/B") isEqual:@"`R Shoulder` | `Button B`"]);
@@ -104,22 +117,46 @@ int main() { @autoreleasepool {
   assert([Expr(@"Extension/Classic/Triggers/R") isEqual:@"`R Shoulder` | `R Trigger`"]);
   assert([Expr(@"Extension/Classic/D-Pad/Up") isEqual:@"`D-Pad Up` | `Options`"]);
   assert([Expr(@"IR/Up") isEqual:@"(`R Stick Y+`) | `iOS/4/Touchscreen:Axis 112`"]);
-  assert(DOLDetectControllerProfileFromSnapshot(s_snapshot, 0) == DolphinControllerProfiles::ProfileId::MarioKartWiiXbox);
+  assert(DOLDetectControllerProfileFromSnapshot(s_snapshot, 0) == DolphinControllerProfiles::ProfileId::MarioKartWii);
 
-  // 2. Refuses cleanly when no MFi controller is connected (never touches Touch profile).
+  // 2. Preserves Classic Controller mid-game (never sends an extension switch request that would trigger Wii's reconnect lock).
+  s_requests = [NSMutableArray new]; s_failApply = 0;
+  s_snapshot = MakeSnapshot(@"MFi/0/Xbox Wireless Controller", YES, 2);
+  assert(Apply(@{@"kind": @"controllerProfile", @"profile": @"mkwii", @"wii": @YES, @"slot": @0}));
+  assert([s_snapshot[@"extensions"][2][@"selected"] boolValue]);
+  for (NSDictionary* req in s_requests) assert(![req[@"kind"] isEqual:@"extension"]);
+
+  // 3. Refuses cleanly when no MFi controller is connected (never touches Touch profile).
   s_requests = [NSMutableArray new]; s_failApply = 0;
   s_snapshot = MakeSnapshot(@"iOS/4/Touchscreen", NO, 1);
-  assert(!Apply(@{@"kind": @"controllerProfile", @"profile": @"mkwii_xbox", @"wii": @YES, @"slot": @0}));
+  assert(!Apply(@{@"kind": @"controllerProfile", @"profile": @"mkwii", @"wii": @YES, @"slot": @0}));
   assert(s_requests.count == 0);
 
-  // 3. Full rollback when a binding write fails partway through.
+  // 4. Full rollback when a binding write fails partway through (from None -> Nunchuk -> rollback to None).
   s_requests = [NSMutableArray new]; s_failApply = 4;
-  s_snapshot = MakeSnapshot(@"MFi/0/Xbox Wireless Controller", YES, 2);
-  assert(!Apply(@{@"kind": @"controllerProfile", @"profile": @"mkwii_xbox", @"wii": @YES, @"slot": @0}));
-  assert([s_snapshot[@"extensions"][2][@"selected"] boolValue]);
+  s_snapshot = MakeSnapshot(@"MFi/0/Xbox Wireless Controller", YES, 0);
+  assert(!Apply(@{@"kind": @"controllerProfile", @"profile": @"mkwii", @"wii": @YES, @"slot": @0}));
+  assert([s_snapshot[@"extensions"][0][@"selected"] boolValue]);
   assert([Expr(@"Buttons/B") isEqual:@"`Button B`"]);
   assert([Expr(@"Shake/X") isEqual:@"(`R Shoulder`) | `iOS/4/Touchscreen:Button 132`"]);
 
-  std::cout << "PASS: DolphinControllerProfiles runtime transaction, auto-device/extension, and rollback\n";
+  // 5. Auto-preload on Mario Kart Wii launch, restore Standard on another Wii game, and respect explicit per-game override.
+  s_requests = [NSMutableArray new]; s_failApply = 0;
+  s_snapshot = MakeSnapshot(@"MFi/0/Xbox Wireless Controller", YES, 2);
+  assert(ApplyPreload(@"RMCP01", @"Mario Kart Wii"));
+  assert(DOLDetectControllerProfileFromSnapshot(s_snapshot, 0) == DolphinControllerProfiles::ProfileId::MarioKartWii);
+  assert([s_snapshot[@"extensions"][2][@"selected"] boolValue]);
+  // Switching to Super Mario Galaxy cleanly restores Standard without changing extension.
+  assert(ApplyPreload(@"RMGP01", @"Super Mario Galaxy"));
+  assert(DOLDetectControllerProfileFromSnapshot(s_snapshot, 0) == DolphinControllerProfiles::ProfileId::StandardPhysical);
+  assert([s_snapshot[@"extensions"][2][@"selected"] boolValue]);
+  // Explicit user choice of Standard on Mario Kart Wii is never overwritten by auto-preload.
+  DOLRecordExplicitControllerProfileChoice(@"RMCP01", @"Mario Kart Wii", @"standard_physical");
+  assert(!ApplyPreload(@"RMCP01", @"Mario Kart Wii"));
+  assert(DOLDetectControllerProfileFromSnapshot(s_snapshot, 0) == DolphinControllerProfiles::ProfileId::StandardPhysical);
+
+  [NSUserDefaults.standardUserDefaults removeObjectForKey:@"NeoStation.Dolphin.ControllerProfile.PerGame"];
+  [NSUserDefaults.standardUserDefaults removeObjectForKey:@"NeoStation.Dolphin.ControllerProfile.AutoPreloaded"];
+  std::cout << "PASS: DolphinControllerProfiles runtime transaction, Classic preservation, preloading, and rollback\n";
   return 0;
 } }
