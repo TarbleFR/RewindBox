@@ -4,6 +4,10 @@
 #define SDL_MAIN_HANDLED
 #include "ARMSX2CoreABI.h"
 #include "ARMSX2GraphicsHacks.h"
+#include "ARMSX2MetalSettings.h"
+#import <Metal/Metal.h>
+#import <objc/message.h>
+#include <unistd.h>
 #include "Runtime/IOSRuntime.h"
 #import "Runtime/ARMSX2GameView.h"
 #import "ARMSX2Bridge.h"
@@ -114,6 +118,8 @@ void folder(std::string& slot, const std::string& root, const char* name) {
 }
 void repair_shader_paths();
 void apply_texture_boot_preference();
+static void armsx2_configure_moltenvk_env();
+static GSRendererType armsx2_resolve_configured_renderer(INISettingsInterface& si, bool* needs_write);
 void initialize_settings() {
   auto& r=runtime();
   EmuFolders::DataRoot = r.data;
@@ -173,7 +179,11 @@ void initialize_settings() {
   si.SetStringValue("Folders","MemoryCards",EmuFolders::MemoryCards.c_str());
   si.SetStringValue("Folders","Savestates",EmuFolders::Savestates.c_str());
   si.SetStringValue("SPU2/Output","Backend","SDL");
-  si.SetIntValue("EmuCore/GS","Renderer",static_cast<int>(GSRendererType::Metal));
+  armsx2_configure_moltenvk_env();
+  bool write_renderer=false;
+  const GSRendererType selected_renderer=armsx2_resolve_configured_renderer(si,&write_renderer);
+  if (write_renderer)
+    si.SetIntValue("EmuCore/GS","Renderer",static_cast<int>(selected_renderer));
   // RA preferences and credentials are intentionally not copied into this INI.
   // The application migrates legacy files once; every launch uses its snapshot.
   si.SetBoolValue("PINE","Enabled",false);
@@ -211,7 +221,7 @@ void initialize_settings() {
   VMManager::Internal::LoadStartupSettings();
   EmuFolders::Bios=r.bios_directory;
   EmuConfig.BaseFilenames.Bios=r.bios_name;
-  EmuConfig.GS.Renderer=GSRendererType::Metal;
+  EmuConfig.GS.Renderer=selected_renderer;
   ARMSX2ConfigureImGuiFonts("neostation");
   DarwinMisc::SetJITActivityQuery(&jit_busy);
 }
@@ -536,8 +546,8 @@ int get_cheats_enabled() {
 }
 int set_upscale_multiplier(float value,char* error,size_t capacity) {
   if(!has_running_game()) return error_out("ARMSX2 game settings require a running game.",error,capacity);
-  if(!std::isfinite(value) || value<1.0f || value>8.0f)
-    return error_out("ARMSX2 internal resolution must be between 1x and 8x.",error,capacity);
+  if(!std::isfinite(value) || value<0.25f || value>8.0f)
+    return error_out("ARMSX2 internal resolution must be between 0.25x and 8x.",error,capacity);
   [ARMSX2Bridge setPerGameINIFloat:@"EmuCore/GS" key:@"upscale_multiplier" value:value forISO:nil];
   [ARMSX2Bridge applyGraphicsSettingsNow];
   return 1;
@@ -695,6 +705,7 @@ int set_graphics_hack(const char* name,int value,char* error,size_t capacity) {
 #include "ARMSX2GraphicsAssets.inc"
 #include "ARMSX2BlendingAccuracy.inc"
 #include "ARMSX2TextureReplacements.inc"
+#include "ARMSX2MetalSettings.inc"
 
 const NeoARMSX2API api={sizeof(NeoARMSX2API),NEO_ARMSX2_ABI_VERSION,NEO_ARMSX2_SOURCE_REVISION,
   create_view,release_view,prepare,request_jit_detach,validate_jit,boot,request_stop,shutdown,paused,button,sticks,
@@ -706,7 +717,8 @@ const NeoARMSX2API api={sizeof(NeoARMSX2API),NEO_ARMSX2_ABI_VERSION,NEO_ARMSX2_S
   get_graphics_assets_json,set_shader_preset,set_performance_overlay,install_shader_pack,
   get_blending_accuracy_json,set_blending_accuracy,
   get_texture_replacements_json,set_texture_replacements,reload_texture_replacements,
-  set_texture_boot_preferences,expand_texture_archive};
+  set_texture_boot_preferences,expand_texture_archive,
+  get_graphics_settings_json,set_graphics_setting};
 }
 extern "C" bool ARMSX2_IsIdleVMPrewarmResolved() { return false; } // No autonomous prewarm in NeoStation.
 extern "C" const NeoARMSX2API* NeoARMSX2_GetAPI(uint32_t version) {

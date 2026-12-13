@@ -27,6 +27,7 @@ import '../../widgets/confirm_action_dialog.dart';
 import '../../widgets/library_folder_report_dialog.dart';
 import '../../widgets/horizontal_swipe.dart';
 import '../../widgets/libretro_engine_panel.dart';
+import '../armsx2/armsx2_metal_settings_screen.dart';
 import 'libretro_library_actions.dart';
 import 'libretro_ps1_metal_settings_screen.dart';
 import 'libretro_skin_manager_screen.dart';
@@ -1095,6 +1096,21 @@ class _LibretroConsolesScreenState extends State<LibretroConsolesScreen>
             onPressed: () => _openSkins(entry.id),
             icon: const Icon(Icons.palette_outlined),
             label: Text(_t('skins')),
+          ),
+        ),
+      if (entry.engine == ConsoleEngine.armsx2)
+        LibretroFocusRing(
+          child: OutlinedButton.icon(
+            key: const ValueKey('armsx2-console-metal-settings'),
+            onPressed: busy
+                ? null
+                : () => Armsx2MetalSettingsScreen.open(context),
+            icon: const Icon(Icons.auto_awesome_outlined),
+            label: Text(
+              _locale.languageCode.toLowerCase().startsWith('fr')
+                  ? 'Paramètres Metal & Vulkan'
+                  : 'Metal & Vulkan Settings',
+            ),
           ),
         ),
       if (console != null) ...[

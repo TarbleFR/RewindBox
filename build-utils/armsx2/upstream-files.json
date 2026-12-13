@@ -6,6 +6,8 @@
   "pcsx2/GS/Renderers/HW/GSTextureReplacements.h": "87a3a3010342fe111d45c5e917e25f58ecc608a7b4ccbcedab13ff5c82a56957",
   "pcsx2/GS/Renderers/Metal/GSDeviceMTL.mm": "31efcbc37b6acea67ea52bc57b38c9cf874bf81deee6691070ee0a66a34e53f0",
   "pcsx2/GS/Renderers/Metal/GSMTLDeviceInfo.mm": "c88ab07071cb9fe3986be0aa098bc9080a18fdf783f62155dae62897d47c6636",
+  "pcsx2/GS/Renderers/Vulkan/GSDeviceVK.cpp": "4eadb564d1852d1175a26c68b44b2053872db35ddc472be457ca36e694513ae6",
+  "pcsx2/GS/Renderers/Vulkan/VKSwapChain.cpp": "2c42cf825c82e5afb4029e2dd3ccd7d85359f4b18975b5a15e59177f4974b7d0",
   "pcsx2/Host.cpp": "87ac575899844fcd897adf61439e61c23cf8d2a46c90e99b66062998c91ede83",
   "platforms/ios/3rdparty/librashader/CMakeLists.txt": "d189c44403f43cc36e753d5d82c181a792c5e38cb76bee0db1743a307257923a",
   "platforms/ios/Bridge/ARMSX2Bridge+Input.mm": "d4aa32935794d2fcea737795b92db0e7f226ad2554d2b03cd04c70a8e9b57fb5",

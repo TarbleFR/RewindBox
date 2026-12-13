@@ -57,6 +57,14 @@ class Armsx2InternalBridge {
             const <String, dynamic>{},
       );
 
+  static Future<Map<String, dynamic>> graphicsAvailability() async =>
+      Map<String, dynamic>.from(
+        await _channel.invokeMapMethod<String, dynamic>(
+              'graphicsAvailability',
+            ) ??
+            const <String, dynamic>{},
+      );
+
   static Future<Map<String, dynamic>> launch({
     required int transaction,
     required String gamePath,

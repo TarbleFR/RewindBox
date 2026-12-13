@@ -10,6 +10,8 @@
 #import <neo_touch_layout/NeoTouchLayoutStrings.h>
 #import "ARMSX2TexturePage.h"
 #import "ARMSX2TextureStrings.h"
+#include "ARMSX2CoreABI.h"
+#include "ARMSX2MetalSettings.h"
 #include <cmath>
 #import <objc/message.h>
 
@@ -19,6 +21,7 @@ typedef NS_ENUM(NSInteger, ARMSX2MenuPage) {
   ARMSX2MenuGraphicsHacks,
   ARMSX2MenuBlending,
   ARMSX2MenuShaders,
+  ARMSX2MenuMetalVulkan,
   ARMSX2MenuCheats,
   ARMSX2MenuPatches,
   ARMSX2MenuControls,
@@ -74,11 +77,14 @@ static UINavigationBarAppearance* ARMSX2MenuNavigationAppearance(void) {
 @property(nonatomic, copy) NSArray<NSDictionary*>* visibleShaderPresets;
 @property(nonatomic, copy) NSDictionary<NSString*, id>* graphicsHacks;
 @property(nonatomic, assign) BOOL graphicsHacksLoading;
+@property(nonatomic, copy) NSDictionary<NSString*, id>* graphicsSettings;
+@property(nonatomic, assign) BOOL graphicsSettingsLoading;
 @property(nonatomic, copy) NSDictionary<NSString*, id>* patches;
 @property(nonatomic, assign) BOOL patchesLoading;
 - (void)reloadSnapshot;
 - (void)updateShaderFilter;
 - (void)reloadGraphicsHacks;
+- (void)reloadGraphicsSettings;
 - (void)reloadPatches;
 @end
 
@@ -404,6 +410,21 @@ static UINavigationBarAppearance* ARMSX2MenuNavigationAppearance(void) {
   });
 }
 
+- (void)reloadGraphicsSettings {
+  if (self.graphicsSettingsLoading || !self.readGraphicsSettings) return;
+  self.graphicsSettingsLoading = YES;
+  __weak Armsx2SessionMenu* weakSelf = self;
+  self.readGraphicsSettings(^(NSDictionary<NSString*, id>* state) {
+    ARMSX2MenuOnMain(^{
+      Armsx2SessionMenu* menu = weakSelf;
+      if (!menu) return;
+      menu.graphicsSettingsLoading = NO;
+      menu.graphicsSettings = [state isKindOfClass:NSDictionary.class] ? state : @{};
+      [menu.tableView reloadData];
+    });
+  });
+}
+
 - (void)reloadPatches {
   if (self.patchesLoading || !self.readPatches) return;
   self.patchesLoading=YES;
@@ -433,6 +454,9 @@ static UINavigationBarAppearance* ARMSX2MenuNavigationAppearance(void) {
   child.readGraphicsHacks = self.readGraphicsHacks;
   child.performGraphicsHack = self.performGraphicsHack;
   child.graphicsHacks = self.graphicsHacks;
+  child.readGraphicsSettings = self.readGraphicsSettings;
+  child.performGraphicsSetting = self.performGraphicsSetting;
+  child.graphicsSettings = self.graphicsSettings;
   child.readPatches = self.readPatches;
   child.importCheats = self.importCheats;
   child.performPatchCommand = self.performPatchCommand;
@@ -485,11 +509,471 @@ static UINavigationBarAppearance* ARMSX2MenuNavigationAppearance(void) {
   return ARMSX2MenuText(@"Default for all PS2 games", @"Valeur par défaut de tous les jeux PS2");
 }
 
+- (NSArray<NSDictionary*>*)metalVulkanSections {
+  return @[
+    @{
+      @"en": @"Graphics Renderer & Frame Pacing",
+      @"fr": @"Moteur graphique & Synchronisation",
+      @"keys": @[
+        @"Renderer", @"GSBackThreadMode", @"SynchronousMTGS", @"VsyncEnable",
+        @"DisableMailboxPresentation", @"VsyncQueueSize", @"SkipDuplicateFrames",
+        @"SyncToHostRefreshRate",
+      ],
+    },
+    @{
+      @"en": @"Resolution & Metal Upscaling",
+      @"fr": @"Résolution & Upscaling Metal",
+      @"keys": @[
+        @"upscale_multiplier", @"ExtendedUpscalingMultipliers", @"Upscaler",
+        @"TextureUpscale", @"IntegerScaling", @"TrimUpscaledEdges",
+      ],
+    },
+    @{
+      @"en": @"Texture Filtering & Post-Processing",
+      @"fr": @"Filtrage & Post-traitement",
+      @"keys": @[
+        @"filter", @"TriFilter", @"MaxAnisotropy", @"hw_mipmap", @"fxaa",
+        @"CASMode", @"CASSharpness", @"FSRSharpness", @"SGSRSharpness", @"TVShader",
+      ],
+    },
+    @{
+      @"en": @"Metal / Vulkan Pipeline & Accuracy",
+      @"fr": @"Pipeline Metal / Vulkan & Précision",
+      @"keys": @[
+        @"accurate_blending_unit", @"dithering_ps2", @"HWAccurateAlphaTest", @"HWAA1",
+        @"HWDownloadMode", @"texture_preloading", @"HWSpinGPUForReadbacks",
+        @"HWSpinCPUForReadbacks", @"DisableShaderCache", @"PrecompilePipelines",
+        @"DisableFramebufferFetch", @"CoalesceRenderPasses", @"DisableVertexShaderExpand",
+        @"HWROV", @"HWROVBarriersVK", @"OverrideTextureBarriers", @"DepthFeedbackMode",
+      ],
+    },
+    @{
+      @"en": @"Display & PCRTC",
+      @"fr": @"Affichage & PCRTC",
+      @"keys": @[
+        @"AspectRatio", @"FMVAspectRatioSwitch", @"DisplayRotation", @"deinterlace_mode",
+        @"linear_present_mode", @"pcrtc_offsets", @"pcrtc_overscan", @"pcrtc_antiblur",
+        @"disable_interlace_offset", @"movie_comb_deinterlace",
+      ],
+    },
+    @{
+      @"en": @"Shade Boost",
+      @"fr": @"Shade Boost",
+      @"keys": @[
+        @"ShadeBoost", @"ShadeBoost_Brightness", @"ShadeBoost_Contrast",
+        @"ShadeBoost_Saturation", @"ShadeBoost_Gamma",
+      ],
+    },
+    @{
+      @"en": @"Advanced Upscaling & Software Fixes",
+      @"fr": @"Corrections avancées & Logiciel",
+      @"keys": @[
+        @"UserHacks_HalfPixelOffset", @"UserHacks_round_sprite_offset",
+        @"UserHacks_TextureInsideRt", @"UserHacks_Limit24BitDepth",
+        @"UserHacks_native_scaling", @"UserHacks_CPUCLUTRender",
+        @"UserHacks_GPUTargetCLUTMode", @"UserHacks_BilinearHack",
+        @"UserHacks_CPUSpriteRenderBW", @"UserHacks_CPUSpriteRenderLevel",
+        @"UserHacks_TCOffsetX", @"UserHacks_TCOffsetY",
+        @"UserHacks_SkipDraw_Start", @"UserHacks_SkipDraw_End",
+        @"UserHacks_AutoFlushLevel", @"extrathreads", @"autoflush_sw", @"mipmap",
+      ],
+    },
+  ];
+}
+
+- (NSString*)metalSettingTitle:(NSString*)key {
+  NSDictionary<NSString*, NSArray<NSString*>*>* labels = @{
+    @"Renderer": @[@"Graphics Renderer", @"Moteur graphique"],
+    @"GSBackThreadMode": @[@"GS Background Thread", @"Thread GS en arrière-plan"],
+    @"SynchronousMTGS": @[@"Synchronous MTGS", @"MTGS synchrone"],
+    @"VsyncEnable": @[@"VSync", @"VSync"],
+    @"DisableMailboxPresentation": @[@"Disable Mailbox Presentation", @"Désactiver présentation Mailbox"],
+    @"VsyncQueueSize": @[@"VSync Queue Size", @"Taille de file VSync"],
+    @"SkipDuplicateFrames": @[@"Skip Duplicate Frames", @"Ignorer les images dupliquées"],
+    @"SyncToHostRefreshRate": @[@"Sync to Host Refresh Rate", @"Synchroniser la fréquence écran"],
+    @"upscale_multiplier": @[@"Internal Resolution", @"Résolution interne"],
+    @"ExtendedUpscalingMultipliers": @[@"Extended Multipliers", @"Multiplicateurs étendus"],
+    @"Upscaler": @[@"Upscaler (MetalFX / FSR / SGSR)", @"Upscaler (MetalFX / FSR / SGSR)"],
+    @"TextureUpscale": @[@"RAISR Texture Upscaling", @"Upscaling textures RAISR"],
+    @"IntegerScaling": @[@"Integer Scaling", @"Mise à l’échelle entière"],
+    @"TrimUpscaledEdges": @[@"Trim Upscaled Edges", @"Rogner les bords upscalés"],
+    @"filter": @[@"Bilinear Filtering", @"Filtrage bilinéaire"],
+    @"TriFilter": @[@"Trilinear Filtering", @"Filtrage trilinéaire"],
+    @"MaxAnisotropy": @[@"Anisotropic Filtering", @"Filtrage anisotrope"],
+    @"hw_mipmap": @[@"Hardware Mipmapping", @"Mipmapping matériel"],
+    @"fxaa": @[@"FXAA Anti-Aliasing", @"Anti-aliasing FXAA"],
+    @"CASMode": @[@"CAS Sharpening Mode", @"Mode netteté CAS"],
+    @"CASSharpness": @[@"CAS Sharpness", @"Netteté CAS"],
+    @"FSRSharpness": @[@"FSR 1 Sharpness", @"Netteté FSR 1"],
+    @"SGSRSharpness": @[@"SGSR Sharpness", @"Netteté SGSR"],
+    @"TVShader": @[@"TV Shader", @"Shader TV"],
+    @"accurate_blending_unit": @[@"Blending Accuracy", @"Précision du blending"],
+    @"dithering_ps2": @[@"PS2 Dithering", @"Tramage PS2"],
+    @"HWAccurateAlphaTest": @[@"Accurate Alpha Test", @"Test alpha précis"],
+    @"HWAA1": @[@"Hardware AA1 Anti-Aliasing", @"Anti-aliasing AA1 matériel"],
+    @"HWDownloadMode": @[@"Hardware Download Mode", @"Mode de téléchargement GPU"],
+    @"texture_preloading": @[@"Texture Preloading", @"Préchargement des textures"],
+    @"HWSpinGPUForReadbacks": @[@"Spin GPU During Readbacks", @"Spin GPU pour les readbacks"],
+    @"HWSpinCPUForReadbacks": @[@"Spin CPU During Readbacks", @"Spin CPU pour les readbacks"],
+    @"DisableShaderCache": @[@"Disable Shader Cache", @"Désactiver le cache de shaders"],
+    @"PrecompilePipelines": @[@"Precompile Metal/Vulkan Pipelines", @"Précompiler les pipelines"],
+    @"DisableFramebufferFetch": @[@"Disable Framebuffer Fetch", @"Désactiver Framebuffer Fetch"],
+    @"CoalesceRenderPasses": @[@"Coalesce Render Passes", @"Fusionner les passes de rendu"],
+    @"DisableVertexShaderExpand": @[@"Disable Vertex Shader Expand", @"Désactiver Vertex Shader Expand"],
+    @"HWROV": @[@"Rasterizer Order Views (ROV)", @"Rasterizer Order Views (ROV)"],
+    @"HWROVBarriersVK": @[@"Vulkan ROV Barriers", @"Barrières ROV Vulkan"],
+    @"OverrideTextureBarriers": @[@"Override Texture Barriers", @"Forcer les barrières de textures"],
+    @"DepthFeedbackMode": @[@"Depth Feedback Mode", @"Mode retour de profondeur"],
+    @"AspectRatio": @[@"Aspect Ratio", @"Format d’écran"],
+    @"FMVAspectRatioSwitch": @[@"FMV Aspect Ratio Switch", @"Format des cinématiques FMV"],
+    @"DisplayRotation": @[@"Display Rotation", @"Rotation de l’écran"],
+    @"deinterlace_mode": @[@"Deinterlacing", @"Désentrelacement"],
+    @"linear_present_mode": @[@"Bilinear Present", @"Présentation bilinéaire"],
+    @"pcrtc_offsets": @[@"PCRTC Offsets", @"Décalages PCRTC"],
+    @"pcrtc_overscan": @[@"PCRTC Overscan", @"Surbalayage PCRTC"],
+    @"pcrtc_antiblur": @[@"PCRTC Anti-Blur", @"Anti-flou PCRTC"],
+    @"disable_interlace_offset": @[@"Disable Interlace Offset", @"Désactiver le décalage entrelacé"],
+    @"movie_comb_deinterlace": @[@"Movie Comb Deinterlace", @"Désentrelacement peigne vidéo"],
+    @"ShadeBoost": @[@"Enable Shade Boost", @"Activer Shade Boost"],
+    @"ShadeBoost_Brightness": @[@"Brightness", @"Luminosité"],
+    @"ShadeBoost_Contrast": @[@"Contrast", @"Contraste"],
+    @"ShadeBoost_Saturation": @[@"Saturation", @"Saturation"],
+    @"ShadeBoost_Gamma": @[@"Gamma", @"Gamma"],
+    @"UserHacks_HalfPixelOffset": @[@"Half-Pixel Offset", @"Décalage demi-pixel"],
+    @"UserHacks_round_sprite_offset": @[@"Round Sprite", @"Arrondi des sprites"],
+    @"UserHacks_TextureInsideRt": @[@"Texture Inside RT", @"Texture dans Render Target"],
+    @"UserHacks_Limit24BitDepth": @[@"Limit 24-Bit Depth", @"Limiter profondeur 24 bits"],
+    @"UserHacks_native_scaling": @[@"Native Scaling", @"Mise à l’échelle native"],
+    @"UserHacks_CPUCLUTRender": @[@"CPU CLUT Render", @"Rendu CLUT CPU"],
+    @"UserHacks_GPUTargetCLUTMode": @[@"GPU Target CLUT Mode", @"Mode CLUT cible GPU"],
+    @"UserHacks_BilinearHack": @[@"Bilinear Upscale Hack", @"Correctif bilinéaire"],
+    @"UserHacks_CPUSpriteRenderBW": @[@"CPU Sprite Render Size", @"Taille rendu sprites CPU"],
+    @"UserHacks_CPUSpriteRenderLevel": @[@"CPU Sprite Render Level", @"Niveau rendu sprites CPU"],
+    @"UserHacks_TCOffsetX": @[@"TC Offset X", @"Décalage TC X"],
+    @"UserHacks_TCOffsetY": @[@"TC Offset Y", @"Décalage TC Y"],
+    @"UserHacks_SkipDraw_Start": @[@"SkipDraw Start", @"SkipDraw début"],
+    @"UserHacks_SkipDraw_End": @[@"SkipDraw End", @"SkipDraw fin"],
+    @"UserHacks_AutoFlushLevel": @[@"Auto Flush Level", @"Niveau Auto Flush"],
+    @"extrathreads": @[@"Software Rendering Threads", @"Threads rendu logiciel"],
+    @"autoflush_sw": @[@"Software Auto Flush", @"Auto Flush logiciel"],
+    @"mipmap": @[@"Software Mipmapping", @"Mipmapping logiciel"],
+  };
+  NSArray<NSString*>* pair = labels[key];
+  return pair ? ARMSX2MenuText(pair[0], pair[1]) : key;
+}
+
+- (NSArray<NSDictionary*>*)metalSettingChoices:(NSString*)key {
+  const BOOL moltenVK = [self.graphicsSettings[@"moltenVKAvailable"] boolValue];
+  const BOOL metalFX = [self.graphicsSettings[@"metalFXAvailable"] boolValue];
+  if ([key isEqualToString:@"Renderer"]) {
+    NSMutableArray* list = [NSMutableArray arrayWithObject:
+        @{@"value": @"17", @"title": ARMSX2MenuText(@"Metal (Default)", @"Metal (Défaut)")}];
+    if (moltenVK) {
+      [list addObject:@{@"value": @"14", @"title": @"Vulkan (MoltenVK)"}];
+    }
+    [list addObject:@{@"value": @"13", @"title": ARMSX2MenuText(@"Software", @"Logiciel")}];
+    return list;
+  }
+  if ([key isEqualToString:@"GSBackThreadMode"]) {
+    return @[
+      @{@"value": @"0", @"title": ARMSX2MenuText(@"Off", @"Désactivé")},
+      @{@"value": @"1", @"title": ARMSX2MenuText(@"On (Background Thread)", @"Activé (Thread dédié)")},
+    ];
+  }
+  if ([key isEqualToString:@"VsyncQueueSize"]) {
+    return @[
+      @{@"value": @"0", @"title": @"0"}, @{@"value": @"1", @"title": @"1"},
+      @{@"value": @"2", @"title": @"2 (Défaut / Default)"}, @{@"value": @"3", @"title": @"3"},
+      @{@"value": @"4", @"title": @"4"}, @{@"value": @"8", @"title": @"8"},
+      @{@"value": @"16", @"title": @"16"},
+    ];
+  }
+  if ([key isEqualToString:@"upscale_multiplier"]) {
+    return @[
+      @{@"value": @"0.5", @"title": @"0.5×"}, @{@"value": @"0.75", @"title": @"0.75×"},
+      @{@"value": @"1", @"title": @"1× (Native)"}, @{@"value": @"1.5", @"title": @"1.5×"},
+      @{@"value": @"2", @"title": @"2× (720p)"}, @{@"value": @"2.5", @"title": @"2.5×"},
+      @{@"value": @"3", @"title": @"3× (1080p)"}, @{@"value": @"4", @"title": @"4× (1440p)"},
+      @{@"value": @"5", @"title": @"5×"}, @{@"value": @"6", @"title": @"6× (4K)"},
+      @{@"value": @"8", @"title": @"8×"},
+    ];
+  }
+  if ([key isEqualToString:@"Upscaler"]) {
+    NSString* mfxLabel = metalFX
+        ? @"MetalFX Spatial (Metal)"
+        : ARMSX2MenuText(@"MetalFX Spatial (Unsupported)", @"MetalFX Spatial (Non supporté)");
+    return @[
+      @{@"value": @"0", @"title": ARMSX2MenuText(@"Off (Bilinear)", @"Désactivé (Bilinéaire)")},
+      @{@"value": @"1", @"title": mfxLabel},
+      @{@"value": @"2", @"title": @"AMD FSR 1 (Vulkan)"},
+      @{@"value": @"3", @"title": @"Snapdragon SGSR (Vulkan)"},
+      @{@"value": @"4", @"title": @"Snapdragon SGSR Edge (Vulkan)"},
+    ];
+  }
+  if ([key isEqualToString:@"TextureUpscale"]) {
+    return @[
+      @{@"value": @"0", @"title": ARMSX2MenuText(@"Off", @"Désactivé")},
+      @{@"value": @"1", @"title": @"RAISR 2×"},
+      @{@"value": @"2", @"title": @"RAISR 4×"},
+    ];
+  }
+  if ([key isEqualToString:@"filter"]) {
+    return @[
+      @{@"value": @"0", @"title": ARMSX2MenuText(@"Nearest", @"Plus proche")},
+      @{@"value": @"1", @"title": ARMSX2MenuText(@"Bilinear (Forced)", @"Bilinéaire (Forcé)")},
+      @{@"value": @"2", @"title": ARMSX2MenuText(@"Bilinear (PS2)", @"Bilinéaire (PS2)")},
+      @{@"value": @"3", @"title": ARMSX2MenuText(@"Bilinear (Excl. Sprite)", @"Bilinéaire (Hors sprites)")},
+    ];
+  }
+  if ([key isEqualToString:@"TriFilter"]) {
+    return @[
+      @{@"value": @"-1", @"title": ARMSX2MenuText(@"Automatic", @"Automatique")},
+      @{@"value": @"0", @"title": ARMSX2MenuText(@"Off", @"Désactivé")},
+      @{@"value": @"1", @"title": @"PS2"},
+      @{@"value": @"2", @"title": ARMSX2MenuText(@"Forced", @"Forcé")},
+    ];
+  }
+  if ([key isEqualToString:@"MaxAnisotropy"]) {
+    return @[
+      @{@"value": @"0", @"title": ARMSX2MenuText(@"Off", @"Désactivé")},
+      @{@"value": @"2", @"title": @"2×"}, @{@"value": @"4", @"title": @"4×"},
+      @{@"value": @"8", @"title": @"8×"}, @{@"value": @"16", @"title": @"16×"},
+    ];
+  }
+  if ([key isEqualToString:@"CASMode"]) {
+    return @[
+      @{@"value": @"0", @"title": ARMSX2MenuText(@"Off", @"Désactivé")},
+      @{@"value": @"1", @"title": ARMSX2MenuText(@"Sharpen Only", @"Netteté uniquement")},
+      @{@"value": @"2", @"title": ARMSX2MenuText(@"Sharpen & Resize", @"Netteté et redimensionnement")},
+    ];
+  }
+  if ([key isEqualToString:@"CASSharpness"] || [key isEqualToString:@"FSRSharpness"] ||
+      [key isEqualToString:@"SGSRSharpness"]) {
+    return @[
+      @{@"value": @"0", @"title": @"0%"}, @{@"value": @"25", @"title": @"25%"},
+      @{@"value": @"50", @"title": @"50%"}, @{@"value": @"75", @"title": @"75%"},
+      @{@"value": @"100", @"title": @"100%"},
+    ];
+  }
+  if ([key isEqualToString:@"TVShader"]) {
+    return @[
+      @{@"value": @"0", @"title": ARMSX2MenuText(@"Off", @"Désactivé")},
+      @{@"value": @"1", @"title": @"Scanline"}, @{@"value": @"2", @"title": @"Diagonal"},
+      @{@"value": @"3", @"title": @"Triangular"}, @{@"value": @"4", @"title": @"Wave"},
+      @{@"value": @"5", @"title": @"Lottes CRT"}, @{@"value": @"6", @"title": @"4×RGSS"},
+      @{@"value": @"7", @"title": @"N×AGSS"},
+    ];
+  }
+  if ([key isEqualToString:@"accurate_blending_unit"]) {
+    return @[
+      @{@"value": @"0", @"title": [self blendingLevelName:0]},
+      @{@"value": @"1", @"title": [self blendingLevelName:1]},
+      @{@"value": @"2", @"title": [self blendingLevelName:2]},
+      @{@"value": @"3", @"title": [self blendingLevelName:3]},
+      @{@"value": @"4", @"title": [self blendingLevelName:4]},
+      @{@"value": @"5", @"title": [self blendingLevelName:5]},
+    ];
+  }
+  if ([key isEqualToString:@"dithering_ps2"]) {
+    return @[
+      @{@"value": @"0", @"title": ARMSX2MenuText(@"Off", @"Désactivé")},
+      @{@"value": @"1", @"title": ARMSX2MenuText(@"Unscaled", @"Non mis à l’échelle")},
+      @{@"value": @"2", @"title": ARMSX2MenuText(@"Scaled (Default)", @"Mis à l’échelle (Défaut)")},
+    ];
+  }
+  if ([key isEqualToString:@"HWDownloadMode"]) {
+    return @[
+      @{@"value": @"0", @"title": ARMSX2MenuText(@"Accurate (Default)", @"Précis (Défaut)")},
+      @{@"value": @"1", @"title": ARMSX2MenuText(@"Force Full", @"Complet forcé")},
+      @{@"value": @"2", @"title": ARMSX2MenuText(@"No Readbacks", @"Sans readbacks")},
+      @{@"value": @"3", @"title": ARMSX2MenuText(@"Unsynchronized", @"Non synchronisé")},
+      @{@"value": @"4", @"title": ARMSX2MenuText(@"Disabled", @"Désactivé")},
+      @{@"value": @"5", @"title": ARMSX2MenuText(@"Asynchronous", @"Asynchrone")},
+    ];
+  }
+  if ([key isEqualToString:@"texture_preloading"]) {
+    return @[
+      @{@"value": @"0", @"title": ARMSX2MenuText(@"None", @"Aucun")},
+      @{@"value": @"1", @"title": ARMSX2MenuText(@"Partial", @"Partiel")},
+      @{@"value": @"2", @"title": ARMSX2MenuText(@"Full (Hash Cache)", @"Complet (Cache de hash)")},
+    ];
+  }
+  if ([key isEqualToString:@"OverrideTextureBarriers"]) {
+    return @[
+      @{@"value": @"-1", @"title": ARMSX2MenuText(@"Automatic", @"Automatique")},
+      @{@"value": @"0", @"title": ARMSX2MenuText(@"Off", @"Désactivé")},
+      @{@"value": @"1", @"title": ARMSX2MenuText(@"On", @"Activé")},
+    ];
+  }
+  if ([key isEqualToString:@"DepthFeedbackMode"]) {
+    return @[
+      @{@"value": @"0", @"title": ARMSX2MenuText(@"None", @"Aucun")},
+      @{@"value": @"1", @"title": ARMSX2MenuText(@"Automatic", @"Automatique")},
+      @{@"value": @"2", @"title": @"Depth"},
+      @{@"value": @"3", @"title": @"Depth as Render Target"},
+    ];
+  }
+  if ([key isEqualToString:@"AspectRatio"]) {
+    return @[
+      @{@"value": @"Auto 4:3/3:2", @"title": ARMSX2MenuText(@"Auto 4:3/3:2", @"Auto 4:3/3:2")},
+      @{@"value": @"4:3", @"title": @"4:3"}, @{@"value": @"16:9", @"title": @"16:9"},
+      @{@"value": @"10:7", @"title": @"10:7"}, @{@"value": @"21:9", @"title": @"21:9"},
+      @{@"value": @"20:9", @"title": @"20:9"}, @{@"value": @"19.5:9", @"title": @"19.5:9"},
+      @{@"value": @"Stretch", @"title": ARMSX2MenuText(@"Stretch", @"Étendre")},
+    ];
+  }
+  if ([key isEqualToString:@"FMVAspectRatioSwitch"]) {
+    return @[
+      @{@"value": @"Off", @"title": ARMSX2MenuText(@"Off", @"Désactivé")},
+      @{@"value": @"Auto 4:3/3:2", @"title": @"Auto 4:3/3:2"},
+      @{@"value": @"4:3", @"title": @"4:3"}, @{@"value": @"16:9", @"title": @"16:9"},
+      @{@"value": @"10:7", @"title": @"10:7"}, @{@"value": @"21:9", @"title": @"21:9"},
+    ];
+  }
+  if ([key isEqualToString:@"DisplayRotation"]) {
+    return @[
+      @{@"value": @"0", @"title": @"0°"}, @{@"value": @"90", @"title": @"90°"},
+      @{@"value": @"180", @"title": @"180°"}, @{@"value": @"270", @"title": @"270°"},
+    ];
+  }
+  if ([key isEqualToString:@"deinterlace_mode"]) {
+    return @[
+      @{@"value": @"0", @"title": ARMSX2MenuText(@"Automatic", @"Automatique")},
+      @{@"value": @"1", @"title": ARMSX2MenuText(@"Off", @"Désactivé")},
+      @{@"value": @"2", @"title": @"Weave (TFF)"}, @{@"value": @"3", @"title": @"Weave (BFF)"},
+      @{@"value": @"4", @"title": @"Bob (TFF)"}, @{@"value": @"5", @"title": @"Bob (BFF)"},
+      @{@"value": @"6", @"title": @"Blend (TFF)"}, @{@"value": @"7", @"title": @"Blend (BFF)"},
+      @{@"value": @"8", @"title": @"Adaptive (TFF)"}, @{@"value": @"9", @"title": @"Adaptive (BFF)"},
+    ];
+  }
+  if ([key isEqualToString:@"linear_present_mode"]) {
+    return @[
+      @{@"value": @"0", @"title": ARMSX2MenuText(@"Nearest", @"Plus proche")},
+      @{@"value": @"1", @"title": ARMSX2MenuText(@"Bilinear Smooth", @"Bilinéaire lisse")},
+      @{@"value": @"2", @"title": ARMSX2MenuText(@"Bilinear Sharp", @"Bilinéaire net")},
+    ];
+  }
+  if ([key hasPrefix:@"ShadeBoost_"]) {
+    return @[
+      @{@"value": @"25", @"title": @"25"}, @{@"value": @"40", @"title": @"40"},
+      @{@"value": @"50", @"title": @"50 (Défaut / Default)"},
+      @{@"value": @"60", @"title": @"60"}, @{@"value": @"75", @"title": @"75"},
+      @{@"value": @"90", @"title": @"90"},
+    ];
+  }
+  if ([key isEqualToString:@"UserHacks_HalfPixelOffset"]) {
+    return @[
+      @{@"value": @"0", @"title": ARMSX2MenuText(@"Off", @"Désactivé")},
+      @{@"value": @"1", @"title": @"Normal (Vertex)"}, @{@"value": @"2", @"title": @"Special (Texture)"},
+      @{@"value": @"3", @"title": @"Special (Texture Agg.)"}, @{@"value": @"4", @"title": @"Align to Native"},
+      @{@"value": @"5", @"title": @"Align to Native (Vertex)"},
+    ];
+  }
+  if ([key isEqualToString:@"UserHacks_round_sprite_offset"] ||
+      [key isEqualToString:@"UserHacks_TextureInsideRt"] ||
+      [key isEqualToString:@"UserHacks_Limit24BitDepth"] ||
+      [key isEqualToString:@"UserHacks_CPUCLUTRender"] ||
+      [key isEqualToString:@"UserHacks_GPUTargetCLUTMode"] ||
+      [key isEqualToString:@"UserHacks_BilinearHack"] ||
+      [key isEqualToString:@"UserHacks_CPUSpriteRenderLevel"] ||
+      [key isEqualToString:@"UserHacks_AutoFlushLevel"]) {
+    return @[
+      @{@"value": @"0", @"title": @"0"}, @{@"value": @"1", @"title": @"1"},
+      @{@"value": @"2", @"title": @"2"},
+    ];
+  }
+  if ([key isEqualToString:@"UserHacks_native_scaling"]) {
+    return @[
+      @{@"value": @"0", @"title": ARMSX2MenuText(@"Off", @"Désactivé")},
+      @{@"value": @"1", @"title": @"Normal"}, @{@"value": @"2", @"title": @"Aggressive"},
+      @{@"value": @"3", @"title": @"Normal + Upscale"}, @{@"value": @"4", @"title": @"Aggressive + Upscale"},
+    ];
+  }
+  if ([key isEqualToString:@"UserHacks_CPUSpriteRenderBW"]) {
+    return @[
+      @{@"value": @"0", @"title": @"0"}, @{@"value": @"1", @"title": @"1"},
+      @{@"value": @"2", @"title": @"2"}, @{@"value": @"4", @"title": @"4"},
+      @{@"value": @"8", @"title": @"8"}, @{@"value": @"10", @"title": @"10"},
+    ];
+  }
+  if ([key isEqualToString:@"UserHacks_TCOffsetX"] || [key isEqualToString:@"UserHacks_TCOffsetY"]) {
+    return @[
+      @{@"value": @"-500", @"title": @"-500"}, @{@"value": @"-250", @"title": @"-250"},
+      @{@"value": @"0", @"title": @"0"}, @{@"value": @"250", @"title": @"250"},
+      @{@"value": @"500", @"title": @"500"},
+    ];
+  }
+  if ([key isEqualToString:@"UserHacks_SkipDraw_Start"] || [key isEqualToString:@"UserHacks_SkipDraw_End"]) {
+    return @[
+      @{@"value": @"0", @"title": @"0"}, @{@"value": @"1", @"title": @"1"},
+      @{@"value": @"2", @"title": @"2"}, @{@"value": @"3", @"title": @"3"},
+      @{@"value": @"5", @"title": @"5"}, @{@"value": @"10", @"title": @"10"},
+    ];
+  }
+  if ([key isEqualToString:@"extrathreads"]) {
+    return @[
+      @{@"value": @"0", @"title": @"0"}, @{@"value": @"2", @"title": @"2"},
+      @{@"value": @"4", @"title": @"4"}, @{@"value": @"6", @"title": @"6"},
+      @{@"value": @"8", @"title": @"8"},
+    ];
+  }
+  return @[];
+}
+
+- (NSString*)metalSettingDisplayValue:(NSString*)key {
+  const NeoARMSX2MetalSettingSpec* spec = NeoARMSX2FindMetalSetting(key.UTF8String);
+  NSDictionary* effective = [self.graphicsSettings[@"effective"] isKindOfClass:NSDictionary.class]
+      ? self.graphicsSettings[@"effective"] : @{};
+  id raw = effective[key];
+  if (!spec) return @"";
+  if (spec->type == NeoARMSX2SettingType::Bool) {
+    const BOOL on = [raw isKindOfClass:NSNumber.class] ? [raw boolValue] : (spec->default_int != 0);
+    return on ? ARMSX2MenuText(@"On", @"Activé") : ARMSX2MenuText(@"Off", @"Désactivé");
+  }
+  NSString* rawStr = nil;
+  if ([raw isKindOfClass:NSString.class]) rawStr = raw;
+  else if ([raw isKindOfClass:NSNumber.class]) {
+    rawStr = spec->type == NeoARMSX2SettingType::Float
+        ? [NSString stringWithFormat:@"%g", [raw floatValue]]
+        : [NSString stringWithFormat:@"%d", [raw intValue]];
+  } else if (spec->type == NeoARMSX2SettingType::Float) {
+    rawStr = [NSString stringWithFormat:@"%g", spec->default_float];
+  } else if (spec->type == NeoARMSX2SettingType::String) {
+    rawStr = spec->default_str ? [NSString stringWithUTF8String:spec->default_str] : @"";
+  } else {
+    rawStr = [NSString stringWithFormat:@"%d", spec->default_int];
+  }
+  for (NSDictionary* choice in [self metalSettingChoices:key]) {
+    if ([choice[@"value"] isEqualToString:rawStr]) {
+      NSString* label = choice[@"title"];
+      if ([key isEqualToString:@"Renderer"]) {
+        const NSInteger active = ARMSX2MenuInteger(self.graphicsSettings[@"activeRenderer"], NEO_ARMSX2_RENDERER_METAL);
+        const NSInteger configured = ARMSX2MenuInteger(self.graphicsSettings[@"configuredRenderer"], NEO_ARMSX2_RENDERER_METAL);
+        if (active != configured) {
+          return [NSString stringWithFormat:@"%@ · %@", label,
+              ARMSX2MenuText(@"Next launch", @"Au prochain lancement")];
+        }
+      }
+      return label;
+    }
+  }
+  return rawStr;
+}
+
 - (NSInteger)numberOfSectionsInTableView:(UITableView*)tableView {
-  return self.page == ARMSX2MenuBlending ? 2 : 1;
+  if (self.page == ARMSX2MenuBlending) return 2;
+  if (self.page == ARMSX2MenuMetalVulkan) return [self metalVulkanSections].count;
+  return 1;
 }
 
 - (NSString*)tableView:(UITableView*)tableView titleForHeaderInSection:(NSInteger)section {
+  if (self.page == ARMSX2MenuMetalVulkan) {
+    NSArray<NSDictionary*>* sections = [self metalVulkanSections];
+    if (section >= 0 && section < (NSInteger)sections.count) {
+      return ARMSX2MenuText(sections[section][@"en"], sections[section][@"fr"]);
+    }
+    return nil;
+  }
   if (self.page != ARMSX2MenuBlending) return nil;
   return section == 0 ? ARMSX2MenuText(@"This game", @"Ce jeu")
                       : ARMSX2MenuText(@"Default for all PS2 games", @"Valeur par défaut de tous les jeux PS2");
@@ -502,13 +986,19 @@ static UINavigationBarAppearance* ARMSX2MenuNavigationAppearance(void) {
 - (NSInteger)tableView:(UITableView*)tableView numberOfRowsInSection:(NSInteger)section {
   switch (self.page) {
     case ARMSX2MenuRoot: return self.rootKeys.count;
-    case ARMSX2MenuGraphics: return self.snapshot.count ? 8 : 0;
+    case ARMSX2MenuGraphics: return self.snapshot.count ? 9 : 0;
     case ARMSX2MenuBlending: {
       const NSInteger levels = (NSInteger)[self blendingLevels].count;
       return levels ? (section == 0 ? levels + 1 : levels) : 0;
     }
     case ARMSX2MenuShaders: return [self.snapshot[@"graphicsAssets"][@"supported"] boolValue]
         ? 2 + self.visibleShaderPresets.count : 0;
+    case ARMSX2MenuMetalVulkan: {
+      NSArray<NSDictionary*>* sections = [self metalVulkanSections];
+      if (!self.graphicsSettings.count || section < 0 || section >= (NSInteger)sections.count) return 0;
+      NSArray* keys = sections[section][@"keys"];
+      return [keys isKindOfClass:NSArray.class] ? keys.count : 0;
+    }
     case ARMSX2MenuGraphicsHacks:
       return [self.graphicsHacks[@"items"] isKindOfClass:NSArray.class]
           ? [self.graphicsHacks[@"items"] count] : 0;
@@ -562,6 +1052,16 @@ static UINavigationBarAppearance* ARMSX2MenuNavigationAppearance(void) {
   if (self.page == ARMSX2MenuGraphicsHacks)
     return ARMSX2MenuText(@"Automatic removes this game's override and returns control to ARMSX2/GameDB.",
                           @"Automatique supprime le réglage propre à ce jeu et rend le contrôle à ARMSX2/GameDB.");
+  if (self.page == ARMSX2MenuMetalVulkan) {
+    if (section == 0) {
+      NSString* note = ARMSX2MenuText(
+          @"Metal is the default renderer. Switching between Metal, Vulkan (MoltenVK) and Software or changing pipeline flags applies on the next launch. Live options apply immediately.",
+          @"Metal est le moteur par défaut. Basculer entre Metal, Vulkan (MoltenVK) et Logiciel ou modifier les drapeaux de pipeline s’applique au prochain lancement. Les autres options s’appliquent en direct.");
+      if (self.stateMessage.length) note = [note stringByAppendingFormat:@"\n%@", self.stateMessage];
+      return note;
+    }
+    return nil;
+  }
   if (self.page == ARMSX2MenuCheats)
     return ARMSX2MenuText(@"ARMSX2 already ships the PCSX2 patch catalogue. Available patches are matched to the current game's serial and CRC; no guessed patch is applied. Hardcore RetroAchievements can disable cheats and save-state features.",
                           @"ARMSX2 embarque déjà le catalogue de patches PCSX2. Les patches disponibles sont associés au numéro de série et au CRC du jeu courant ; aucun patch n’est deviné. Le mode Hardcore de RetroAchievements peut désactiver les cheats et certaines fonctions de save state.");
@@ -689,10 +1189,33 @@ static UINavigationBarAppearance* ARMSX2MenuNavigationAppearance(void) {
       cell.detailTextLabel.text = ARMSX2TextureText(@"graphicsRowDetail", self.localeIdentifier);
       cell.accessibilityIdentifier = @"armsx2.menu.hdTextures";
       cell.userInteractionEnabled = self.textureHost != nil;
+    } else if (row == 8) {
+      cell.textLabel.text = ARMSX2MenuText(@"Metal & Vulkan Settings", @"Paramètres Metal & Vulkan");
+      cell.detailTextLabel.text = ARMSX2MenuText(
+          @"Renderer (Metal / Vulkan), MetalFX, pipeline & all Metal options",
+          @"Moteur (Metal / Vulkan), MetalFX, pipeline et tous les réglages Metal");
+      cell.accessibilityIdentifier = @"armsx2.menu.metalVulkan";
+      cell.userInteractionEnabled = self.readGraphicsSettings != nil;
     } else {
       cell.textLabel.text = ARMSX2MenuText(@"Graphics Hacks", @"Hacks graphiques");
       cell.detailTextLabel.text = ARMSX2MenuText(@"Per-game advanced GS options", @"Options GS avancées par jeu");
     }
+  } else if (self.page == ARMSX2MenuMetalVulkan) {
+    NSArray<NSDictionary*>* sections = [self metalVulkanSections];
+    NSArray<NSString*>* keys = sections[indexPath.section][@"keys"];
+    NSString* key = keys[row];
+    const NeoARMSX2MetalSettingSpec* spec = NeoARMSX2FindMetalSetting(key.UTF8String);
+    cell.textLabel.text = [self metalSettingTitle:key];
+    NSString* valueLabel = [self metalSettingDisplayValue:key];
+    if (spec && spec->boot_only && ![key isEqualToString:@"Renderer"]) {
+      cell.detailTextLabel.text = [NSString stringWithFormat:@"%@ · %@", valueLabel,
+          ARMSX2MenuText(@"Next launch", @"Au prochain lancement")];
+    } else {
+      cell.detailTextLabel.text = valueLabel;
+    }
+    cell.accessoryType = (spec && spec->type == NeoARMSX2SettingType::Bool)
+        ? UITableViewCellAccessoryNone : UITableViewCellAccessoryDisclosureIndicator;
+    cell.accessibilityIdentifier = [@"armsx2.metal." stringByAppendingString:key];
   } else if (self.page == ARMSX2MenuBlending) {
     NSDictionary* blending = [self blending];
     NSArray<NSNumber*>* levels = [self blendingLevels];
@@ -982,12 +1505,78 @@ static UINavigationBarAppearance* ARMSX2MenuNavigationAppearance(void) {
         textures = page;
       }
       [self.navigationController pushViewController:textures animated:YES];
+    } else if (row == 8) {
+      if (!self.readGraphicsSettings) return;
+      Armsx2SessionMenu* metal = [self child:ARMSX2MenuMetalVulkan
+          title:ARMSX2MenuText(@"Metal & Vulkan Settings", @"Paramètres Metal & Vulkan")];
+      [self.navigationController pushViewController:metal animated:YES];
+      [metal reloadGraphicsSettings];
     } else {
       Armsx2SessionMenu* hacks=[self child:ARMSX2MenuGraphicsHacks
           title:ARMSX2MenuText(@"Graphics Hacks", @"Hacks graphiques")];
       [self.navigationController pushViewController:hacks animated:YES];
       [hacks reloadGraphicsHacks];
     }
+  } else if (self.page == ARMSX2MenuMetalVulkan) {
+    if (!self.performGraphicsSetting || self.graphicsSettingsLoading) return;
+    NSArray<NSDictionary*>* sections = [self metalVulkanSections];
+    NSArray<NSString*>* keys = sections[indexPath.section][@"keys"];
+    if (row >= (NSInteger)keys.count) return;
+    NSString* key = keys[row];
+    const NeoARMSX2MetalSettingSpec* spec = NeoARMSX2FindMetalSetting(key.UTF8String);
+    if (!spec) return;
+    const NSUInteger scope = spec->boot_only ? NEO_ARMSX2_SETTING_SCOPE_GLOBAL : NEO_ARMSX2_SETTING_SCOPE_GAME;
+    __weak Armsx2SessionMenu* weakSelf = self;
+    void (^applyValue)(NSString*) = ^(NSString* rawValue) {
+      Armsx2SessionMenu* menu = weakSelf;
+      if (!menu || !menu.performGraphicsSetting) return;
+      menu.graphicsSettingsLoading = YES;
+      menu.navigationController.view.userInteractionEnabled = NO;
+      menu.performGraphicsSetting(key, rawValue, scope, ^(BOOL success, NSString* message) {
+        ARMSX2MenuOnMain(^{
+          Armsx2SessionMenu* active = weakSelf;
+          if (!active) return;
+          active.graphicsSettingsLoading = NO;
+          active.navigationController.view.userInteractionEnabled = YES;
+          active.stateFailed = !success;
+          active.stateMessage = success && spec->boot_only
+              ? ARMSX2LocalizedText(@"Saved. Will apply on next launch.",
+                                    @"Enregistré. S’appliquera au prochain lancement.",
+                                    active.localeIdentifier)
+              : message;
+          if (success) [active reloadGraphicsSettings];
+          else [active.tableView reloadData];
+        });
+      });
+    };
+    if (spec->type == NeoARMSX2SettingType::Bool) {
+      NSDictionary* effective = [self.graphicsSettings[@"effective"] isKindOfClass:NSDictionary.class]
+          ? self.graphicsSettings[@"effective"] : @{};
+      id current = effective[key];
+      const BOOL currentOn = [current isKindOfClass:NSNumber.class] ? [current boolValue] : (spec->default_int != 0);
+      applyValue(currentOn ? @"0" : @"1");
+      return;
+    }
+    NSArray<NSDictionary*>* choices = [self metalSettingChoices:key];
+    UIAlertController* sheet = [UIAlertController alertControllerWithTitle:[self metalSettingTitle:key]
+        message:spec->boot_only
+            ? ARMSX2MenuText(@"Applies on next game launch.", @"S’applique au prochain lancement du jeu.")
+            : nil
+        preferredStyle:UIAlertControllerStyleActionSheet];
+    for (NSDictionary* choice in choices) {
+      NSString* choiceVal = choice[@"value"];
+      [sheet addAction:[UIAlertAction actionWithTitle:choice[@"title"]
+          style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction* a) {
+            applyValue(choiceVal);
+          }]];
+    }
+    [sheet addAction:[UIAlertAction actionWithTitle:ARMSX2MenuText(@"Cancel", @"Annuler")
+        style:UIAlertActionStyleCancel handler:nil]];
+    if (sheet.popoverPresentationController) {
+      sheet.popoverPresentationController.sourceView = self.view;
+      sheet.popoverPresentationController.sourceRect = [tableView rectForRowAtIndexPath:indexPath];
+    }
+    [self presentViewController:sheet animated:YES completion:nil];
   } else if (self.page == ARMSX2MenuBlending) {
     NSArray<NSNumber*>* levels = [self blendingLevels];
     if (indexPath.section == 0) {

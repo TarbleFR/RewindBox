@@ -334,6 +334,84 @@ index 6fd2f0a..0e576b1 100644
  }
  
  static GSMTLDevice::MetalVersion detectLibraryVersion(id<MTLLibrary> lib)
+diff --git a/pcsx2/GS/Renderers/Vulkan/GSDeviceVK.cpp b/pcsx2/GS/Renderers/Vulkan/GSDeviceVK.cpp
+index 0000000..1111111 100644
+--- a/pcsx2/GS/Renderers/Vulkan/GSDeviceVK.cpp
++++ b/pcsx2/GS/Renderers/Vulkan/GSDeviceVK.cpp
+@@ -226,7 +226,14 @@ VkInstance GSDeviceVK::CreateVulkanInstance(const WindowInfo& wi, bool enable_de
+ 	VkInstanceCreateInfo instance_create_info = {};
+ 	instance_create_info.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+ 	instance_create_info.pNext = nullptr;
+ 	instance_create_info.flags = 0;
++#if defined(VK_KHR_portability_enumeration)
++	if (std::find_if(enabled_extensions.begin(), enabled_extensions.end(),
++			[](const char* ext) { return std::strcmp(ext, VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME) == 0; }) != enabled_extensions.end())
++	{
++		instance_create_info.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
++	}
++#endif
+ 	instance_create_info.pApplicationInfo = &app_info;
+ 	instance_create_info.enabledExtensionCount = static_cast<uint32_t>(enabled_extensions.size());
+ 	instance_create_info.ppEnabledExtensionNames = enabled_extensions.data();
+@@ -322,6 +329,9 @@ bool GSDeviceVK::SelectInstanceExtensions(std::vector<const char*>* extension_li
+ 
+ 	// Needed for exclusive fullscreen control.
+ 	SupportsExtension(VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME, false);
++#if defined(VK_KHR_portability_enumeration)
++	SupportsExtension(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME, false);
++#endif
+ 
+ 	return true;
+ }
+@@ -555,6 +565,8 @@ bool GSDeviceVK::SelectDeviceExtensions(std::vector<const char*>* extension_list
+ 		if (!SupportsExtension(extension_name, true))
+ 			return false;
+ 	}
++	// MoltenVK requires VK_KHR_portability_subset whenever advertised.
++	SupportsExtension("VK_KHR_portability_subset", false);
+ 
+ 	// Optional now (was required). Enabled when present; CreateDevice decides
+ 	// whether to actually use it (never on Mali — driver bug) or fall back.
+diff --git a/pcsx2/GS/Renderers/Vulkan/VKSwapChain.cpp b/pcsx2/GS/Renderers/Vulkan/VKSwapChain.cpp
+index 0000000..1111111 100644
+--- a/pcsx2/GS/Renderers/Vulkan/VKSwapChain.cpp
++++ b/pcsx2/GS/Renderers/Vulkan/VKSwapChain.cpp
+@@ -8,7 +8,12 @@
+ #include "VMManager.h"
+ 
+ #include "common/Assertions.h"
++#if defined(__APPLE__)
++#include <TargetConditionals.h>
++#endif
++#if !defined(__APPLE__) || !TARGET_OS_IPHONE
+ #include "common/CocoaTools.h"
++#endif
+ #include "common/Console.h"
+ #include "common/Timer.h"
+ 
+@@ -152,8 +157,13 @@ VkSurfaceKHR VKSwapChain::CreateVulkanSurface(VkInstance instance, VkPhysicalDev
+ #if defined(VK_USE_PLATFORM_METAL_EXT)
+ 	if (wi->type == WindowInfo::Type::MacOS)
+ 	{
++#if TARGET_OS_IPHONE
++		if (!wi->surface_handle)
++			return VK_NULL_HANDLE;
++#else
+ 		if (!wi->surface_handle && !CocoaTools::CreateMetalLayer(wi))
+ 			return VK_NULL_HANDLE;
++#endif
+ 
+ 		VkMetalSurfaceCreateInfoEXT surface_create_info = {VK_STRUCTURE_TYPE_METAL_SURFACE_CREATE_INFO_EXT, nullptr, 0,
+ 			static_cast<const CAMetalLayer*>(wi->surface_handle)};
+@@ -333,7 +343,7 @@ void VKSwapChain::DestroyVulkanSurface(VkSurfaceKHR surface, WindowInfo* wi)
+ {
+ 	vkDestroySurfaceKHR(GSDeviceVK::GetInstance()->GetVulkanInstance(), surface, nullptr);
+ 
+-#if defined(__APPLE__)
++#if defined(__APPLE__) && !TARGET_OS_IPHONE
+ 	if (wi->type == WindowInfo::Type::MacOS && wi->surface_handle)
+ 		CocoaTools::DestroyMetalLayer(wi);
+ #endif
 diff --git a/pcsx2/Host.cpp b/pcsx2/Host.cpp
 index a804bee..bc4c810 100644
 --- a/pcsx2/Host.cpp
@@ -359,7 +437,7 @@ diff --git a/platforms/ios/3rdparty/librashader/CMakeLists.txt b/platforms/ios/3
 index d20299f..62d389b 100644
 --- a/platforms/ios/3rdparty/librashader/CMakeLists.txt
 +++ b/platforms/ios/3rdparty/librashader/CMakeLists.txt
-@@ -104,10 +104,17 @@ set(_lrs_lib "${_lrs_out_dir}/${_lrs_rust_target}/release/liblibrashader_capi.a"
+@@ -104,16 +104,27 @@ set(_lrs_lib "${_lrs_out_dir}/${_lrs_rust_target}/release/liblibrashader_capi.a"
  # because rustc otherwise links at iOS 10.0 while cc builds librashader's C++ deps against
  # the current SDK, and the link dies on ___chkstk_darwin. Two values that can drift apart
  # reintroduce that silently.
@@ -371,6 +449,10 @@ index d20299f..62d389b 100644
 +		list(APPEND _lrs_cargo_env "${flag}=$ENV{${flag}}")
 +	endforeach()
 +endif()
++set(_lrs_features "runtime-metal")
++if(USE_VULKAN)
++	set(_lrs_features "runtime-metal,runtime-vulkan")
++endif()
  add_custom_command(
  	OUTPUT "${_lrs_lib}"
 -	COMMAND ${CMAKE_COMMAND} -E env
@@ -379,6 +461,13 @@ index d20299f..62d389b 100644
  		${CARGO_EXECUTABLE} build --release
  			--manifest-path "${librashader_src_SOURCE_DIR}/librashader-capi/Cargo.toml"
  			--target ${_lrs_rust_target}
+ 			--target-dir "${_lrs_out_dir}"
+ 			--no-default-features
+-			--features runtime-metal
++			--features ${_lrs_features}
+ 	WORKING_DIRECTORY "${librashader_src_SOURCE_DIR}"
+ 	COMMENT "librashader: cargo build (${_lrs_rust_target}, metal)"
+ 	VERBATIM
 diff --git a/platforms/ios/Bridge/ARMSX2Bridge+Input.mm b/platforms/ios/Bridge/ARMSX2Bridge+Input.mm
 index 5e2d324..e2ecbe4 100644
 --- a/platforms/ios/Bridge/ARMSX2Bridge+Input.mm
@@ -408,7 +497,7 @@ diff --git a/platforms/ios/CMakeLists.txt b/platforms/ios/CMakeLists.txt
 index 49a0ad2..cce7d80 100644
 --- a/platforms/ios/CMakeLists.txt
 +++ b/platforms/ios/CMakeLists.txt
-@@ -64,7 +64,17 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+@@ -64,7 +64,19 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
  endif()
  
  # Project Name
@@ -418,6 +507,8 @@ index 49a0ad2..cce7d80 100644
 +	set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
 +	set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 +	set(ARMSX2_CORE_ONLY ON)
++	set(USE_VULKAN ON CACHE BOOL "Enable Vulkan renderer" FORCE)
++	set(ARMSX2_USE_BUNDLED_SHADERC ON CACHE BOOL "Use bundled shaderc" FORCE)
 +endif()
  project(ARMSX2iOS VERSION ${ARMSX2_VERSION} LANGUAGES C CXX)
 +if(NEO_ARMSX2_ADAPTER_DIR)
@@ -426,7 +517,17 @@ index 49a0ad2..cce7d80 100644
  
  add_compile_definitions(ARMSX2_VERSION_STR="${ARMSX2_VERSION}")
  
-@@ -172,6 +182,11 @@ if(ARMSX2_CORE_ONLY)
+@@ -129,5 +141,9 @@ if(ARMSX2_CORE_ONLY)
+ 	# make common
+ 	add_subdirectory(${ARMSX2_ROOT}/common ${CMAKE_BINARY_DIR}/common)
+ 
++	if(USE_VULKAN)
++		add_subdirectory(${ARMSX2_ROOT}/3rdparty/libretro ${CMAKE_BINARY_DIR}/3rdparty/libretro EXCLUDE_FROM_ALL)
++	endif()
++
+ 	# make pcsx2
+ 	add_subdirectory(${ARMSX2_ROOT}/pcsx2 ${CMAKE_BINARY_DIR}/pcsx2)
+@@ -172,6 +188,11 @@ if(ARMSX2_CORE_ONLY)
  		add_dependencies(armsx2_core_libs librashader_cargo)
  	endif()
  
@@ -450,7 +551,7 @@ index 15bc47a..93025bb 100644
  
  #pragma mark - namespace Host
  namespace Host
-@@ -112,58 +113,24 @@ namespace Host
+@@ -112,58 +113,25 @@ namespace Host
      void RequestResetSettings(bool) {}
      const char* GetTranslatedStringImpl(const char* key) { return key; }
      u32 GetDisplayRefreshRate() { return 60; }
@@ -498,6 +599,7 @@ index 15bc47a..93025bb 100644
 +            UIView* view = g_gameRenderView;
 +            if (!view || !view.window) return;
 +            wi.window_handle = (__bridge void*)view;
++            wi.surface_handle = (__bridge void*)view.layer;
 +            CGFloat scale = view.contentScaleFactor;
 +            if (scale <= 0) scale = view.window.screen.nativeScale;
 +            if (scale <= 0) scale = 1;
@@ -524,7 +626,7 @@ index 15bc47a..93025bb 100644
          return wi;
      }
      void ReleaseRenderWindow() {}
-@@ -212,6 +179,7 @@ namespace Host
+@@ -212,6 +180,7 @@ namespace Host
              std::lock_guard<std::mutex> lock(s_cpuTaskMutex);
              s_cpuTasks.push_back(task);
          }
@@ -547,3 +649,44 @@ index 1bd2e22..13b5c88 100644
  
  // ... other includes ...
  #include <unistd.h>
+diff --git a/platforms/ios/cmake/SearchForStuff.cmake b/platforms/ios/cmake/SearchForStuff.cmake
+index 0000000..1111111 100644
+--- a/platforms/ios/cmake/SearchForStuff.cmake
++++ b/platforms/ios/cmake/SearchForStuff.cmake
+@@ -156,8 +156,36 @@ add_subdirectory("${ARMSX2_ROOT}/3rdparty/rcheevos" "${CMAKE_BINARY_DIR}/3rdpart
+ add_subdirectory("${ARMSX2_ROOT}/3rdparty/discord-rpc" "${CMAKE_BINARY_DIR}/3rdparty/discord-rpc" EXCLUDE_FROM_ALL)
+ add_subdirectory("${ARMSX2_ROOT}/3rdparty/freesurround" "${CMAKE_BINARY_DIR}/3rdparty/freesurround" EXCLUDE_FROM_ALL)
+ 
+ # iOS is Metal-only: OpenGL and Vulkan are force-OFF by the top-level iOS
+ # CMakeLists.txt, so glad/vulkan/shaderc are NOT built here (unlike Android).
++if(USE_VULKAN)
++	add_subdirectory("${ARMSX2_ROOT}/3rdparty/vulkan" "${CMAKE_BINARY_DIR}/3rdparty/vulkan" EXCLUDE_FROM_ALL)
++	set(SHADERC_SKIP_INSTALL ON CACHE BOOL "" FORCE)
++	set(SHADERC_SKIP_TESTS ON CACHE BOOL "" FORCE)
++	set(SHADERC_SKIP_EXAMPLES ON CACHE BOOL "" FORCE)
++	set(SHADERC_SKIP_EXECUTABLES ON CACHE BOOL "" FORCE)
++	set(SHADERC_SKIP_COPYRIGHT_CHECK ON CACHE BOOL "" FORCE)
++	set(SHADERC_ENABLE_WERROR_COMPILE OFF CACHE BOOL "" FORCE)
++	set(SPIRV_SKIP_TESTS ON CACHE BOOL "" FORCE)
++	set(SPIRV_SKIP_EXECUTABLES ON CACHE BOOL "" FORCE)
++	set(SPIRV_TOOLS_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
++	set(ENABLE_GLSLANG_BINARIES OFF CACHE BOOL "" FORCE)
++	set(SKIP_GLSLANG_INSTALL ON CACHE BOOL "" FORCE)
++	set(SKIP_SPIRV_TOOLS_INSTALL ON CACHE BOOL "" FORCE)
++	set(GLSLANG_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
++	set(SHADERC_THIRD_PARTY_ROOT_DIR "${CMAKE_BINARY_DIR}/shaderc-deps" CACHE STRING "" FORCE)
++	set(SHADERC_SPIRV_TOOLS_DIR "${SHADERC_THIRD_PARTY_ROOT_DIR}/spirv-tools" CACHE STRING "" FORCE)
++	set(SHADERC_SPIRV_HEADERS_DIR "${SHADERC_THIRD_PARTY_ROOT_DIR}/spirv-headers" CACHE STRING "" FORCE)
++	set(SHADERC_GLSLANG_DIR "${SHADERC_THIRD_PARTY_ROOT_DIR}/glslang" CACHE STRING "" FORCE)
++	block()
++		set(CMAKE_C_VISIBILITY_PRESET default)
++		set(CMAKE_CXX_VISIBILITY_PRESET default)
++		set(CMAKE_VISIBILITY_INLINES_HIDDEN OFF)
++		add_subdirectory("${ARMSX2_ANDROID_VENDORED}/shaderc" "${CMAKE_BINARY_DIR}/3rdparty/shaderc" EXCLUDE_FROM_ALL)
++	endblock()
++	target_compile_definitions(shaderc PRIVATE SHADERC_SHAREDLIB SHADERC_IMPLEMENTATION)
++	set(SHADERC_INCLUDE_DIR "${ARMSX2_ANDROID_VENDORED}/shaderc/libshaderc/include")
++endif()
+ 
+ add_subdirectory("${ARMSX2_ROOT}/3rdparty/cubeb" "${CMAKE_BINARY_DIR}/3rdparty/cubeb" EXCLUDE_FROM_ALL)
+ disable_compiler_warnings_for_target(cubeb)

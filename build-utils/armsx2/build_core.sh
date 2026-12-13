@@ -14,6 +14,28 @@ fi
 python3 "$ROOT/build-utils/armsx2/prepare_source.py" "$SOURCE"
 python3 "$ROOT/test/armsx2_core_build_test.py" --upstream "$SOURCE"
 
+# Fetch pinned shaderc third-party dependencies outside $SOURCE so the upstream
+# checkout retains only neostation-core.patch modifications. Revisions match
+# platforms/android/app/src/main/cpp/3rdparty/shaderc/DEPS verbatim.
+SHADERC_DEPS="$BUILD/shaderc-deps"
+mkdir -p "$SHADERC_DEPS"
+fetch_shaderc_dep() {
+  local name="$1" url="$2" rev="$3"
+  local dest="$SHADERC_DEPS/$name"
+  if [[ -d "$dest/.git" ]] && [[ "$(git -C "$dest" rev-parse HEAD 2>/dev/null || true)" == "$rev" ]]; then
+    return 0
+  fi
+  rm -rf "$dest"
+  mkdir -p "$dest"
+  git -C "$dest" init -q
+  git -C "$dest" remote add origin "$url"
+  git -C "$dest" fetch --depth 1 origin "$rev"
+  git -C "$dest" checkout -q --detach FETCH_HEAD
+}
+fetch_shaderc_dep spirv-headers https://github.com/KhronosGroup/SPIRV-Headers.git 465055f6c9128772e20082e893d974146acf7a02
+fetch_shaderc_dep spirv-tools https://github.com/KhronosGroup/SPIRV-Tools.git e4bceacf59fdfe742047e94e41ef65a48999a0dd
+fetch_shaderc_dep glslang https://github.com/KhronosGroup/glslang.git 09c541ee5b22bbac307987b50d86ec2b4f683d75
+
 # Make the native artifact independent from GitHub runner/workspace paths.
 # These flags cover normal debug/source records and __FILE__-style macro paths
 # across the upstream C/C++/Objective-C/Objective-C++ objects linked into Core.

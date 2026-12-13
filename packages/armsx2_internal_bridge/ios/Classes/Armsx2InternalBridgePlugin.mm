@@ -19,6 +19,7 @@
 #import <external_display/NeoExternalDisplayCoordinator.h>
 
 #import <Foundation/Foundation.h>
+#import <Metal/Metal.h>
 #import <UIKit/UIKit.h>
 #import <dlfcn.h>
 #import <malloc/malloc.h>
@@ -669,7 +670,8 @@ static UIViewController* ARMSX2RootViewController(void) {
       !api->get_blending_accuracy_json || !api->set_blending_accuracy ||
       !api->get_texture_replacements_json || !api->set_texture_replacements ||
       !api->reload_texture_replacements || !api->set_texture_boot_preferences ||
-      !api->expand_texture_archive) {
+      !api->expand_texture_archive ||
+      !api->get_graphics_settings_json || !api->set_graphics_setting) {
     if (error) *error = @"Embedded ARMSX2 Core ABI is incompatible.";
     return NO;
   }
@@ -973,6 +975,50 @@ static UIViewController* ARMSX2RootViewController(void) {
         : (error[0] ? [NSString stringWithUTF8String:error] : @"Graphics hack update failed.");
     dispatch_async(dispatch_get_main_queue(), ^{
       if (completion) completion(ok,message ?: @"");
+    });
+  });
+}
+
+- (void)readGraphicsSettingsForController:(Armsx2GameViewController*)controller
+                               completion:(void (^)(NSDictionary<NSString*, id>* state))completion {
+  dispatch_async(_runtimeQueue, ^{
+    NSDictionary* state = nil;
+    if (self.api && self.api->get_graphics_settings_json &&
+        self.gameController == controller && !self.stopInProgress) {
+      char json[65536] = {};
+      if (self.api->get_graphics_settings_json(json, sizeof(json))) {
+        NSData* data = [NSData dataWithBytes:json length:strlen(json)];
+        id decoded = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+        if ([decoded isKindOfClass:NSDictionary.class]) state = decoded;
+      }
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{ if (completion) completion(state); });
+  });
+}
+
+- (void)performGraphicsSetting:(NSString*)key
+                         value:(NSString* _Nullable)value
+                         scope:(NSUInteger)scope
+                    controller:(Armsx2GameViewController*)controller
+                    completion:(void (^)(BOOL success, NSString* message))completion {
+  dispatch_async(_runtimeQueue, ^{
+    if (!self.api || !self.api->set_graphics_setting ||
+        self.gameController != controller || self.stopInProgress) {
+      dispatch_async(dispatch_get_main_queue(), ^{
+        if (completion) completion(NO, @"ARMSX2 session is no longer active.");
+      });
+      return;
+    }
+    char error[1024] = {};
+    const char* rawValue = value ? value.UTF8String : "";
+    const BOOL ok = self.api->set_graphics_setting(
+        (uint32_t)scope, key.UTF8String, rawValue, error, sizeof(error)) != 0;
+    NSString* message = ok
+        ? [controller en:@"Graphics setting updated." fr:@"Paramètre graphique mis à jour."]
+        : (error[0] ? [NSString stringWithUTF8String:error] : @"Graphics setting update failed.");
+    if (ok) [self publishMenuStateForController:controller message:@""];
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (completion) completion(ok, message ?: @"");
     });
   });
 }
@@ -1352,6 +1398,22 @@ static UIViewController* ARMSX2RootViewController(void) {
         }
         [bridge performGraphicsHack:key value:value controller:owner completion:completion];
       };
+      menu.readGraphicsSettings = ^(void (^completion)(NSDictionary<NSString*, id>* state)) {
+        Armsx2InternalBridgePlugin* bridge = weakSelf;
+        Armsx2GameViewController* owner = weakController;
+        if (!bridge || !owner) { if (completion) completion(nil); return; }
+        [bridge readGraphicsSettingsForController:owner completion:completion];
+      };
+      menu.performGraphicsSetting = ^(NSString* key, NSString* _Nullable value, NSUInteger scope,
+                                      void (^completion)(BOOL success, NSString* message)) {
+        Armsx2InternalBridgePlugin* bridge = weakSelf;
+        Armsx2GameViewController* owner = weakController;
+        if (!bridge || !owner) {
+          if (completion) completion(NO, @"ARMSX2 session is no longer active.");
+          return;
+        }
+        [bridge performGraphicsSetting:key value:value scope:scope controller:owner completion:completion];
+      };
       menu.readPatches = ^(void (^completion)(NSDictionary<NSString*, id>* state)) {
         Armsx2InternalBridgePlugin* bridge=weakSelf;
         Armsx2GameViewController* owner=weakController;
@@ -1459,6 +1521,30 @@ static UIViewController* ARMSX2RootViewController(void) {
 }
 
 - (void)handleMethodCall:(FlutterMethodCall*)call result:(FlutterResult)result {
+  if ([call.method isEqualToString:@"graphicsAvailability"]) {
+    NSString* frameworks = NSBundle.mainBundle.privateFrameworksPath ?: @"";
+    NSString* mvkPath = [frameworks stringByAppendingPathComponent:@"MoltenVK.framework/MoltenVK"];
+    const BOOL moltenVK = [NSFileManager.defaultManager isReadableFileAtPath:mvkPath];
+    id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+    BOOL metalFX = NO;
+    if (device) {
+      Class descriptorClass = NSClassFromString(@"MTLFXSpatialScalerDescriptor");
+      SEL sel = NSSelectorFromString(@"supportsDevice:");
+      if (descriptorClass && [descriptorClass respondsToSelector:sel]) {
+        metalFX = ((BOOL (*)(id, SEL, id))objc_msgSend)(descriptorClass, sel, device) != NO;
+      }
+    }
+    result(@{
+      @"corePresent": @([NSFileManager.defaultManager isReadableFileAtPath:[self corePath]]),
+      @"metalAvailable": @(device != nil),
+      @"gpuName": device.name ?: @"",
+      @"metalFXAvailable": @(metalFX),
+      @"moltenVKAvailable": @(moltenVK),
+      @"defaultRenderer": @(NEO_ARMSX2_RENDERER_METAL),
+    });
+    return;
+  }
+
   if ([call.method isEqualToString:@"diagnostics"]) {
     NSString* path = [self corePath];
     result(@{

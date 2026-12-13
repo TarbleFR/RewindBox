@@ -27,7 +27,13 @@ def main():
     headers=ROOT/'packages/armsx2_internal_bridge/ios/Classes'
     abi=(headers/'ARMSX2CoreABI.h').read_text()
     manifest=json.loads((ROOT/'build-utils/armsx2/source.json').read_text())
-    assert manifest['abi_version']==int(re.search(r'NEO_ARMSX2_ABI_VERSION (\d+)u',abi)[1])==9
+    assert manifest['abi_version']==int(re.search(r'NEO_ARMSX2_ABI_VERSION (\d+)u',abi)[1])==10
+    assert 'get_graphics_settings_json' in abi and 'set_graphics_setting' in abi
+    metal_inc=(ROOT/'packages/armsx2_internal_bridge/core/ARMSX2MetalSettings.inc').read_text()
+    assert 'int get_graphics_settings_json(' in metal_inc and 'int set_graphics_setting(' in metal_inc
+    metal_header=(headers/'ARMSX2MetalSettings.h').read_text()
+    metal_keys=re.findall(r'^  \{"([^"]+)", NeoARMSX2SettingType::',metal_header,re.M)
+    assert len(metal_keys)==len(set(metal_keys))==74, len(metal_keys)
     assert 'get_blending_accuracy_json' in abi and 'set_blending_accuracy' in abi
     assert 'int get_blending_accuracy_json(' in core and 'int set_blending_accuracy(' in core
     assert 'get_available_patches_json' in abi and 'set_patch_state' in abi
@@ -50,6 +56,8 @@ def main():
         # Build 485: the HD texture keys are plain GS booleans of the pinned engine.
         for key in ('LoadTextureReplacements','LoadTextureReplacementsAsync','PrecacheTextureReplacements'):
             assert 'SettingsWrapBitBool('+key+')' in config, key
+        for key in metal_keys:
+            assert key in config, f'ARMSX2MetalSettings key missing in Pcsx2Config.cpp: {key}'
         bridge=(args.upstream/'platforms/ios/Bridge/ARMSX2Bridge+PerGameINI.mm').read_text()
         assert '+ (nullable NSNumber *)perGameINIBoolIfPresent:' in bridge
         assert 'ARMSX2SyncClaimsIfPinnedHackKey(si, section, key);' in bridge
@@ -63,6 +71,7 @@ def main():
 #include "ARMSX2CoreABI.h"
 #include "ARMSX2GraphicsHacks.h"
 #include "ARMSX2BlendingAccuracy.h"
+#include "ARMSX2MetalSettings.h"
 #include <iostream>
 #include <string>
 #include <stdexcept>
@@ -115,7 +124,28 @@ int main() {
   for(int level:{-1,2,6,NEO_ARMSX2_BLENDING_INHERIT}) require(!NeoARMSX2BlendingLevelOffered(level),"Medium or out-of-range blending level offered");
   require(kNeoARMSX2BlendingDefault==1 && kNeoARMSX2BlendingMaximum==5 && kNeoARMSX2BlendingMedium==2,"AccBlendLevel constants changed");
   static_assert(NEO_ARMSX2_BLENDING_SCOPE_GAME!=NEO_ARMSX2_BLENDING_SCOPE_DEFAULT,"scopes");
-  std::cout<<"PASS: BIOS/disc/ELF parameters; path rejection; 13-key whitelist; inherit/on/off validation; five iPhone blending levels\n";
+  // ABI 10: Metal/Vulkan/GS setting whitelist and renderer validation.
+  require(NeoARMSX2ValidRendererValue(kNeoARMSX2RendererMetal) &&
+          NeoARMSX2ValidRendererValue(kNeoARMSX2RendererVulkan) &&
+          NeoARMSX2ValidRendererValue(kNeoARMSX2RendererSoftware), "Valid renderers rejected");
+  require(!NeoARMSX2ValidRendererValue(12) && !NeoARMSX2ValidRendererValue(-1), "Invalid renderer accepted");
+  const auto* renderer_spec = NeoARMSX2FindMetalSetting("Renderer");
+  require(renderer_spec && renderer_spec->boot_only && renderer_spec->default_int == 17, "Renderer default must be Metal (17)");
+  int parsed_int = 0; float parsed_float = 0.0f; bool parsed_bool = false; std::string parsed_str;
+  require(NeoARMSX2ValidateMetalSettingValue(*renderer_spec, "17", &parsed_int, nullptr, nullptr, nullptr) && parsed_int == 17, "Metal rejected");
+  require(NeoARMSX2ValidateMetalSettingValue(*renderer_spec, "14", &parsed_int, nullptr, nullptr, nullptr) && parsed_int == 14, "Vulkan rejected");
+  require(!NeoARMSX2ValidateMetalSettingValue(*renderer_spec, "12", &parsed_int, nullptr, nullptr, nullptr), "OpenGL accepted");
+  const auto* upscale_spec = NeoARMSX2FindMetalSetting("upscale_multiplier");
+  require(upscale_spec && !upscale_spec->boot_only &&
+          NeoARMSX2ValidateMetalSettingValue(*upscale_spec, "2.5", nullptr, &parsed_float, nullptr, nullptr) && parsed_float == 2.5f, "Upscale float rejected");
+  require(!NeoARMSX2ValidateMetalSettingValue(*upscale_spec, "12.0", nullptr, &parsed_float, nullptr, nullptr), "Out-of-range upscale accepted");
+  const auto* fxaa_spec = NeoARMSX2FindMetalSetting("fxaa");
+  require(fxaa_spec && NeoARMSX2ValidateMetalSettingValue(*fxaa_spec, "1", nullptr, nullptr, &parsed_bool, nullptr) && parsed_bool, "Bool parse failed");
+  const auto* aspect_spec = NeoARMSX2FindMetalSetting("AspectRatio");
+  require(aspect_spec && NeoARMSX2ValidateMetalSettingValue(*aspect_spec, "16:9", nullptr, nullptr, nullptr, &parsed_str) && parsed_str == "16:9", "AspectRatio rejected");
+  require(!NeoARMSX2ValidateMetalSettingValue(*aspect_spec, "InvalidRatio", nullptr, nullptr, nullptr, &parsed_str), "Invalid AspectRatio accepted");
+  require(!NeoARMSX2FindMetalSetting("NotAGSSetting"), "Unknown setting accepted");
+  std::cout<<"PASS: BIOS/disc/ELF parameters; path rejection; 13-key whitelist; inherit/on/off validation; five iPhone blending levels; 74-key Metal/Vulkan ABI 10 whitelist\n";
 }
 '''
     with tempfile.TemporaryDirectory(prefix='armsx2-bios-hacks-') as directory:
