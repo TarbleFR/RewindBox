@@ -97,9 +97,9 @@ require('[self skinOrientationMask]' in supported, 'the game controller mask is 
 skin_mask = body(plugin, '- (UIInterfaceOrientationMask)skinOrientationMask {')
 require('skin.supportedOrientationMask' in skin_mask and 'portraitAvailable' not in skin_mask,
         'controller mask comes from the policy, not from portraitAvailable alone')
-require('NeoTouchControlsShouldHide(' in skin_mask and 'UIInterfaceOrientationMaskLandscape' in skin_mask
+require('NeoTouchControlsShouldHide(' in skin_mask and 'UIInterfaceOrientationMaskAllButUpsideDown' in skin_mask
         and '!self.touchEditing' in skin_mask,
-        'a skin hidden by a connected controller no longer locks the orientation (landscape, as without a skin)')
+        'a skin hidden by a connected controller no longer locks the orientation (rotates freely, as without a skin)')
 require('[self syncSkinOrientation];' in body(plugin, '- (void)syncSkinOverlay {'), 'the lock follows the controller')
 set_at = plugin.index('DOLOrientationSetGameMask([controller skinOrientationMask]);')
 present_at = plugin.index('[root presentViewController:controller animated:NO completion:nil];')

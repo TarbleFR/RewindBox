@@ -18,6 +18,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -43,6 +44,10 @@ MRCOwned<id<CAMetalDrawable>> NextDrawable(CAMetalLayer* layer);
 // the app transitions to the background (including during NetPlay or FrameGen).
 bool IsBackgrounded();
 bool CommitCommandBuffer(id<MTLCommandBuffer> cmdbuf, bool secondary_queue = false);
+bool CommitCommandBufferWithActions(
+    id<MTLCommandBuffer> cmdbuf, bool secondary_queue, id<MTLDrawable> drawable,
+    bool use_present_drawable,
+    const std::function<void(id<MTLCommandBuffer>)>& on_before_commit = {});
 void SetBackgrounded(bool backgrounded);
 void EnsureLifecycleObservers();
 void ShutdownLifecycleObservers();
@@ -214,6 +219,7 @@ private:
   u32 m_consec_overloads = 0;
   u32 m_consec_slow_native = 0;
   u32 m_consec_healthy = 0;
+  u32 m_consec_nil_drawables = 0;
   u32 m_backoff_tier = 0;
   u32 m_backoff_frames = 0;
   u64 m_last_seen_ema_gen = 0;
@@ -228,6 +234,9 @@ private:
     std::atomic<bool> background_release{false};
     std::atomic<u64> followup_gen{0};
     std::atomic<bool> shutdown{false};
+    // Serializes CAMetalLayer nextDrawable calls between the video thread and m_present_queue
+    // (m_present_queue uses try_to_lock so it never blocks the video thread).
+    std::mutex drawable_mtx;
     // Guarded by layer_mtx (microsecond critical section around m_fg_queue commits only;
     // NEVER held across blocking NextDrawable calls).
     u64 fg_read_done_seq = 0;
@@ -872,12 +881,40 @@ bool Metal::IsBackgrounded()
 
 bool Metal::CommitCommandBuffer(id<MTLCommandBuffer> cmdbuf, bool secondary_queue)
 {
+  return CommitCommandBufferWithActions(cmdbuf, secondary_queue, nil, false, {});
+}
+
+bool Metal::CommitCommandBufferWithActions(
+    id<MTLCommandBuffer> cmdbuf, bool secondary_queue, id<MTLDrawable> drawable,
+    bool use_present_drawable, const std::function<void(id<MTLCommandBuffer>)>& on_before_commit)
+{
   if (!cmdbuf)
     return false;
   auto& state = GetMetalLifecycle();
   std::lock_guard<std::mutex> lk(state.submit_mtx);
   if (state.backgrounded.load(std::memory_order_acquire))
     return false;
+  if (on_before_commit)
+    on_before_commit(cmdbuf);
+  if (drawable)
+  {
+    if (use_present_drawable)
+    {
+      [cmdbuf presentDrawable:drawable];
+    }
+    else
+    {
+      struct DrawableHolder
+      {
+        MRCOwned<id<MTLDrawable>> d;
+      };
+      auto holder = std::make_shared<DrawableHolder>();
+      holder->d = MRCRetain(drawable);
+      [cmdbuf addScheduledHandler:^(id<MTLCommandBuffer>) {
+        [holder->d present];
+      }];
+    }
+  }
   [cmdbuf commit];
   if (secondary_queue)
     state.last_submitted_fg_cb = MRCRetain(cmdbuf);
@@ -1671,6 +1708,7 @@ void Metal::MetalFXFrameInterpolator::EnterBackoffCooldown()
   m_consec_overloads = 0;
   m_consec_slow_native = 0;
   m_consec_healthy = 0;
+  m_consec_nil_drawables = 0;
   m_metrics->ema_gpu_ms.store(0.0, std::memory_order_relaxed);
   if (m_backoff_tier >= 2u)
   {
@@ -1712,6 +1750,7 @@ bool Metal::MetalFXFrameInterpolator::ShouldUseOffscreenTarget(id<MTLDevice> dev
     m_consec_overloads = 0;
     m_consec_slow_native = 0;
     m_consec_healthy = 0;
+    m_consec_nil_drawables = 0;
     m_last_seen_ema_gen = m_metrics->ema_gen.load(std::memory_order_acquire);
     if (m_interpolator || m_history[0])
       ReleaseResources();
@@ -1743,14 +1782,21 @@ bool Metal::MetalFXFrameInterpolator::ShouldUseOffscreenTarget(id<MTLDevice> dev
   }
 
   // Native headroom gate: FrameGen must enhance an already smooth native game with genuine spare
-  // GPU/CPU headroom (speed >= 96% AND unconstrained max_speed >= 125%), never allocate offscreen
-  // targets or steal GPU cycles from a game running at or near saturation (e.g. 4x Mario Kart Wii).
+  // GPU/CPU headroom (speed in [96%, 125%], unconstrained max_speed >= 125%, real native FPS >= 24
+  // and frame time <= 45 ms). Checking native FPS and frame time guards against Dolphin's GameCube
+  // SI-poll Throttle artifact, where >1s stalls evict the 1s speed window and briefly report >150%
+  // speed while native FPS is collapsed.
   const auto& perf = Core::System::GetInstance().GetPerfMetrics();
   const double native_speed = perf.GetSpeed();
   const double max_speed = perf.GetMaxSpeed();
-  const bool speed_ok = (native_speed <= 0.05) || (native_speed >= 0.96);
+  const double native_fps = perf.GetFPS();
+  const double frame_ms = perf.GetFrameTimeMs();
+  const bool speed_ok = (native_speed <= 0.05) || (native_speed >= 0.96 && native_speed <= 1.25);
   const bool headroom_ok = !std::isfinite(max_speed) || (max_speed <= 0.05) || (max_speed >= 1.25);
-  if (!speed_ok || !headroom_ok)
+  const bool pacing_ok =
+      (!std::isfinite(native_fps) || native_fps <= 0.05 || native_fps >= 24.0) &&
+      (!std::isfinite(frame_ms) || frame_ms <= 0.05 || frame_ms <= 45.0);
+  if (!speed_ok || !headroom_ok || !pacing_ok)
   {
     m_consec_healthy = 0;
     ++m_consec_slow_native;
@@ -2241,9 +2287,13 @@ bool Metal::MetalFXFrameInterpolator::EncodePresentOnDedicatedCmdBuf(
   const auto& perf = Core::System::GetInstance().GetPerfMetrics();
   const double native_speed = perf.GetSpeed();
   const double max_speed = perf.GetMaxSpeed();
+  const double native_fps = perf.GetFPS();
+  const double frame_ms = perf.GetFrameTimeMs();
   const bool native_headroom_ok =
-      ((native_speed <= 0.05) || (native_speed >= 0.96)) &&
-      (!std::isfinite(max_speed) || (max_speed <= 0.05) || (max_speed >= 1.25));
+      ((native_speed <= 0.05) || (native_speed >= 0.96 && native_speed <= 1.25)) &&
+      (!std::isfinite(max_speed) || (max_speed <= 0.05) || (max_speed >= 1.25)) &&
+      (!std::isfinite(native_fps) || native_fps <= 0.05 || native_fps >= 24.0) &&
+      (!std::isfinite(frame_ms) || frame_ms <= 0.05 || frame_ms <= 45.0);
   const bool steady_dt = dt >= 0.012 && dt <= 0.042;
   const bool timing_ready = m_has_prev && steady_dt && native_headroom_ok;
   const bool thermal_ok = !IsThermalOrPowerConstrained();
@@ -2288,19 +2338,27 @@ bool Metal::MetalFXFrameInterpolator::EncodePresentOnDedicatedCmdBuf(
   const bool want_interp = timing_ready && thermal_ok && inflight <= 1 && m_backoff_frames == 0 &&
                            !m_metrics->gpu_failed.load(std::memory_order_acquire);
 
-  // Helper: signal m_fg_read_done_event and commit on m_fg_queue strictly under layer_mtx
-  // (held for microseconds only, NEVER across NextDrawable) so signal values stay monotonic.
-  auto commit_fg_cb = [&](id<MTLCommandBuffer> cb, bool reads_curr, bool reads_prev) -> bool {
+  // Helper: atomically attach optional completion handler, presentDrawable/scheduled handler,
+  // and m_fg_read_done_event signal right before [cb commit] under layer_mtx -> submit_mtx.
+  // Guarantees no handler or CAMetalDrawable is EVER attached to an uncommitted MTLCommandBuffer.
+  auto commit_fg_cb = [&](id<MTLCommandBuffer> cb, bool reads_curr, bool reads_prev,
+                          id<MTLDrawable> drawable = nil,
+                          const std::function<void(id<MTLCommandBuffer>)>& extra_before_commit = {}) -> bool {
     std::lock_guard<std::mutex> lk(m_metrics->layer_mtx);
     if (Metal::IsBackgrounded())
       return false;
     u64 done_val = 0;
-    if (m_fg_read_done_event && (reads_curr || reads_prev))
-    {
-      done_val = ++m_metrics->fg_read_done_seq;
-      [cb encodeSignalEvent:m_fg_read_done_event value:done_val];
-    }
-    if (!Metal::CommitCommandBuffer(cb, true))
+    const bool committed = Metal::CommitCommandBufferWithActions(
+        cb, true, drawable, use_present_drawable, [&](id<MTLCommandBuffer> c) {
+          if (extra_before_commit)
+            extra_before_commit(c);
+          if (m_fg_read_done_event && (reads_curr || reads_prev))
+          {
+            done_val = ++m_metrics->fg_read_done_seq;
+            [c encodeSignalEvent:m_fg_read_done_event value:done_val];
+          }
+        });
+    if (!committed)
       return false;
     if (done_val > 0)
     {
@@ -2310,6 +2368,20 @@ bool Metal::MetalFXFrameInterpolator::EncodePresentOnDedicatedCmdBuf(
         m_metrics->slot_busy_val[prev] = done_val;
     }
     return true;
+  };
+
+  auto note_nil_drawable = [&]() {
+    if (++m_consec_nil_drawables >= 2)
+    {
+      EnterBackoffCooldown();
+      ReleaseResources();
+    }
+    else
+    {
+      m_has_prev = false;
+      m_reset_next = true;
+      m_slot ^= 1u;
+    }
   };
 
   @autoreleasepool
@@ -2359,8 +2431,6 @@ bool Metal::MetalFXFrameInterpolator::EncodePresentOnDedicatedCmdBuf(
           [fi setMotionTexture:nil];
           [fi setOutputTexture:nil];
 
-          m_metrics->inflight.fetch_add(1, std::memory_order_acq_rel);
-
           struct CompletedCapture
           {
             std::shared_ptr<SharedMetrics> metrics;
@@ -2371,37 +2441,42 @@ bool Metal::MetalFXFrameInterpolator::EncodePresentOnDedicatedCmdBuf(
           ccap->metrics = m_metrics;
           ccap->cut_buf = m_scene_cut_flag[curr];
           ccap->measure_ema = !reset;
-          [fg_work_cb addCompletedHandler:^(id<MTLCommandBuffer> cb) {
-            ccap->metrics->inflight.fetch_sub(1, std::memory_order_acq_rel);
-            if ([cb status] == MTLCommandBufferStatusError)
-            {
-              ccap->metrics->gpu_failed.store(true, std::memory_order_release);
-            }
-            else
-            {
-              if (ccap->measure_ema)
-              {
-                const double g_start = [cb GPUStartTime];
-                const double g_end = [cb GPUEndTime];
-                if (g_end > g_start)
-                {
-                  const double ms = (g_end - g_start) * 1000.0;
-                  const double prev_ema = ccap->metrics->ema_gpu_ms.load(std::memory_order_relaxed);
-                  const double next_ema = prev_ema > 0.0 ? (prev_ema * 0.8 + ms * 0.2) : ms;
-                  ccap->metrics->ema_gpu_ms.store(next_ema, std::memory_order_relaxed);
-                  ccap->metrics->ema_gen.fetch_add(1, std::memory_order_release);
-                }
-              }
-              const u32 cut_flag =
-                  *static_cast<const volatile u32*>([ccap->cut_buf contents]);
-              if (cut_flag != 0u)
-                ccap->metrics->last_cut.store(true, std::memory_order_release);
-            }
-          }];
 
-          if (!commit_fg_cb(fg_work_cb, true, reads_prev_history))
+          if (!commit_fg_cb(fg_work_cb, true, reads_prev_history, nil,
+                            [&](id<MTLCommandBuffer> c) {
+                              m_metrics->inflight.fetch_add(1, std::memory_order_acq_rel);
+                              [c addCompletedHandler:^(id<MTLCommandBuffer> cb) {
+                                ccap->metrics->inflight.fetch_sub(1, std::memory_order_acq_rel);
+                                if ([cb status] == MTLCommandBufferStatusError)
+                                {
+                                  ccap->metrics->gpu_failed.store(true, std::memory_order_release);
+                                }
+                                else
+                                {
+                                  if (ccap->measure_ema)
+                                  {
+                                    const double g_start = [cb GPUStartTime];
+                                    const double g_end = [cb GPUEndTime];
+                                    if (g_end > g_start)
+                                    {
+                                      const double ms = (g_end - g_start) * 1000.0;
+                                      const double prev_ema =
+                                          ccap->metrics->ema_gpu_ms.load(std::memory_order_relaxed);
+                                      const double next_ema =
+                                          prev_ema > 0.0 ? (prev_ema * 0.8 + ms * 0.2) : ms;
+                                      ccap->metrics->ema_gpu_ms.store(next_ema,
+                                                                      std::memory_order_relaxed);
+                                      ccap->metrics->ema_gen.fetch_add(1, std::memory_order_release);
+                                    }
+                                  }
+                                  const u32 cut_flag =
+                                      *static_cast<const volatile u32*>([ccap->cut_buf contents]);
+                                  if (cut_flag != 0u)
+                                    ccap->metrics->last_cut.store(true, std::memory_order_release);
+                                }
+                              }];
+                            }))
           {
-            m_metrics->inflight.fetch_sub(1, std::memory_order_acq_rel);
             m_has_prev = true;
             m_reset_next = true;
             m_slot ^= 1u;
@@ -2409,35 +2484,27 @@ bool Metal::MetalFXFrameInterpolator::EncodePresentOnDedicatedCmdBuf(
           }
 
           // Command buffer 2 (m_fg_queue): copy midpoint frame to drawable + present.
-          // NextDrawable is called OUTSIDE layer_mtx so async follow-ups can never stall us.
-          auto mid_drawable = NextDrawable(layer);
-          id<MTLCommandBuffer> fg_present_cb = mid_drawable ? [m_fg_queue commandBuffer] : nil;
-          if (mid_drawable && fg_present_cb)
+          // Serialized against m_present_queue via drawable_mtx (strictly outside layer_mtx).
+          MRCOwned<id<CAMetalDrawable>> mid_drawable;
+          {
+            std::lock_guard<std::mutex> dlk(m_metrics->drawable_mtx);
+            mid_drawable = NextDrawable(layer);
+          }
+          if (!mid_drawable)
+          {
+            note_nil_drawable();
+            return false;
+          }
+          m_consec_nil_drawables = 0;
+          id<MTLCommandBuffer> fg_present_cb = [m_fg_queue commandBuffer];
+          if (fg_present_cb)
           {
             [fg_present_cb setLabel:@"Dolphin FrameGen Present Mid"];
             EncodeCopyToDrawable(fg_present_cb, m_mid_tex, m_history[curr], m_scene_cut_flag[curr],
                                  [mid_drawable texture]);
-            if (use_present_drawable)
+            if (commit_fg_cb(fg_present_cb, true, false, mid_drawable.Get()))
             {
-              [fg_present_cb presentDrawable:mid_drawable];
-            }
-            else
-            {
-              struct DrawableCapture
-              {
-                MRCOwned<id<CAMetalDrawable>> drawable;
-              };
-              auto dcap = std::make_shared<DrawableCapture>();
-              dcap->drawable = std::move(mid_drawable);
-              [fg_present_cb addScheduledHandler:^(id<MTLCommandBuffer>) {
-                [dcap->drawable present];
-              }];
-            }
-
-            if (commit_fg_cb(fg_present_cb, true, false))
-            {
-              // Schedule the full-res native follow-up immediately from submission time (not from
-              // addScheduledHandler, which arrived too late and dropped native frames).
+              // Schedule the full-res native follow-up immediately from submission time.
               if (m_present_queue)
               {
                 struct FollowupCapture
@@ -2477,49 +2544,27 @@ bool Metal::MetalFXFrameInterpolator::EncodePresentOnDedicatedCmdBuf(
                   }
                   @autoreleasepool
                   {
-                    // Acquire drawable OUTSIDE layer_mtx so Dolphin's video thread never blocks
-                    // waiting on CoreAnimation from this queue.
-                    auto native_drawable = NextDrawable(fcap->target_layer.Get());
+                    // Acquire drawable strictly serialized against the video thread using
+                    // try_to_lock: if the next frame is already presenting, skip immediately.
+                    MRCOwned<id<CAMetalDrawable>> native_drawable;
+                    {
+                      std::unique_lock<std::mutex> dlk(fcap->metrics->drawable_mtx, std::try_to_lock);
+                      if (!dlk.owns_lock())
+                        return;
+                      if (Metal::IsBackgrounded() ||
+                          fcap->metrics->shutdown.load(std::memory_order_acquire) ||
+                          fcap->metrics->followup_gen.load(std::memory_order_acquire) != fcap->gen)
+                      {
+                        return;
+                      }
+                      native_drawable = NextDrawable(fcap->target_layer.Get());
+                    }
                     if (!native_drawable)
                       return;
-                    if (Metal::IsBackgrounded() ||
-                        fcap->metrics->shutdown.load(std::memory_order_acquire) ||
-                        fcap->metrics->followup_gen.load(std::memory_order_acquire) != fcap->gen)
-                    {
-                      return;
-                    }
-                    id<MTLCommandBuffer> cb = [fcap->cmd_queue commandBuffer];
-                    if (!cb)
-                      return;
-                    [cb setLabel:@"Dolphin FrameGen Native Follow-Up"];
-                    auto rp = MRCTransfer([MTLRenderPassDescriptor new]);
-                    [rp colorAttachments][0].texture = [native_drawable texture];
-                    [rp colorAttachments][0].loadAction = MTLLoadActionDontCare;
-                    [rp colorAttachments][0].storeAction = MTLStoreActionStore;
-                    id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
-                    if (!enc)
-                      return;
-                    [enc setLabel:@"Dolphin FrameGen Copy"];
-                    [enc setRenderPipelineState:fcap->copy_pso];
-                    [enc setFragmentTexture:fcap->snap_tex atIndex:0];
-                    [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
-                    [enc endEncoding];
-                    if (fcap->use_present_drawable)
-                    {
-                      [cb presentDrawable:native_drawable];
-                    }
-                    else
-                    {
-                      struct NativeDrawableCapture
-                      {
-                        MRCOwned<id<CAMetalDrawable>> drawable;
-                      };
-                      auto ndcap = std::make_shared<NativeDrawableCapture>();
-                      ndcap->drawable = std::move(native_drawable);
-                      [cb addScheduledHandler:^(id<MTLCommandBuffer>) {
-                        [ndcap->drawable present];
-                      }];
-                    }
+
+                    // Lock layer_mtx BEFORE creating the command buffer or attaching
+                    // presentDrawable:/addScheduledHandler: so a cancelled follow-up NEVER
+                    // creates an uncommitted command buffer with a retained CAMetalDrawable.
                     bool committed = false;
                     {
                       std::lock_guard<std::mutex> lk(fcap->metrics->layer_mtx);
@@ -2527,17 +2572,38 @@ bool Metal::MetalFXFrameInterpolator::EncodePresentOnDedicatedCmdBuf(
                           !fcap->metrics->shutdown.load(std::memory_order_acquire) &&
                           fcap->metrics->followup_gen.load(std::memory_order_acquire) == fcap->gen)
                       {
-                        u64 done_val = 0;
-                        if (fcap->read_done_event)
+                        id<MTLCommandBuffer> cb = [fcap->cmd_queue commandBuffer];
+                        if (cb)
                         {
-                          done_val = ++fcap->metrics->fg_read_done_seq;
-                          [cb encodeSignalEvent:fcap->read_done_event value:done_val];
-                        }
-                        if (Metal::CommitCommandBuffer(cb, true))
-                        {
-                          if (done_val > 0)
-                            fcap->metrics->slot_busy_val[fcap->slot] = done_val;
-                          committed = true;
+                          [cb setLabel:@"Dolphin FrameGen Native Follow-Up"];
+                          auto rp = MRCTransfer([MTLRenderPassDescriptor new]);
+                          [rp colorAttachments][0].texture = [native_drawable texture];
+                          [rp colorAttachments][0].loadAction = MTLLoadActionDontCare;
+                          [rp colorAttachments][0].storeAction = MTLStoreActionStore;
+                          id<MTLRenderCommandEncoder> enc =
+                              [cb renderCommandEncoderWithDescriptor:rp];
+                          if (enc)
+                          {
+                            [enc setLabel:@"Dolphin FrameGen Copy"];
+                            [enc setRenderPipelineState:fcap->copy_pso];
+                            [enc setFragmentTexture:fcap->snap_tex atIndex:0];
+                            [enc drawPrimitives:MTLPrimitiveTypeTriangle
+                                    vertexStart:0
+                                    vertexCount:3];
+                            [enc endEncoding];
+                            u64 done_val = 0;
+                            committed = Metal::CommitCommandBufferWithActions(
+                                cb, true, native_drawable.Get(), fcap->use_present_drawable,
+                                [&](id<MTLCommandBuffer> c) {
+                                  if (fcap->read_done_event)
+                                  {
+                                    done_val = ++fcap->metrics->fg_read_done_seq;
+                                    [c encodeSignalEvent:fcap->read_done_event value:done_val];
+                                  }
+                                });
+                            if (committed && done_val > 0)
+                              fcap->metrics->slot_busy_val[fcap->slot] = done_val;
+                          }
                         }
                       }
                     }
@@ -2557,16 +2623,27 @@ bool Metal::MetalFXFrameInterpolator::EncodePresentOnDedicatedCmdBuf(
             }
           }
 
-          m_reset_next = false;
+          m_reset_next = true;
           m_has_prev = true;
           m_slot ^= 1u;
-          return true;
+          return false;
         }
       }
     }
 
     // Fallback path: present native frame directly on m_fg_queue without stalling emulation.
-    auto native_drawable = NextDrawable(layer);
+    MRCOwned<id<CAMetalDrawable>> native_drawable;
+    {
+      std::lock_guard<std::mutex> dlk(m_metrics->drawable_mtx);
+      native_drawable = NextDrawable(layer);
+    }
+    if (!native_drawable)
+    {
+      note_nil_drawable();
+      return false;
+    }
+    m_consec_nil_drawables = 0;
+
     id<MTLCommandBuffer> fg_cb = [m_fg_queue commandBuffer];
     if (!fg_cb)
     {
@@ -2592,32 +2669,13 @@ bool Metal::MetalFXFrameInterpolator::EncodePresentOnDedicatedCmdBuf(
       m_luma_valid[curr] = false;
     }
 
-    if (native_drawable)
-    {
-      EncodeCopyToDrawable(fg_cb, m_history[curr], nil, nil, [native_drawable texture]);
-      if (use_present_drawable)
-      {
-        [fg_cb presentDrawable:native_drawable];
-      }
-      else
-      {
-        struct FallbackDrawableCapture
-        {
-          MRCOwned<id<CAMetalDrawable>> drawable;
-        };
-        auto fdcap = std::make_shared<FallbackDrawableCapture>();
-        fdcap->drawable = std::move(native_drawable);
-        [fg_cb addScheduledHandler:^(id<MTLCommandBuffer>) {
-          [fdcap->drawable present];
-        }];
-      }
-    }
-    commit_fg_cb(fg_cb, true, false);
+    EncodeCopyToDrawable(fg_cb, m_history[curr], nil, nil, [native_drawable texture]);
+    const bool committed = commit_fg_cb(fg_cb, true, false, native_drawable.Get());
 
     m_has_prev = true;
     m_reset_next = true;
     m_slot ^= 1u;
-    return true;
+    return committed;
   }
 }
 

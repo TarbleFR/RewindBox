@@ -2,6 +2,7 @@
 #import "DOLTouchLayout.h"
 #import <dolphin_internal_bridge/dolphin_internal_bridge-Swift.h>
 #include <cmath>
+#include <dlfcn.h>
 
 @implementation DOLTouchLayout {
   NSString* _locale;
@@ -194,6 +195,39 @@
 @implementation DOLTouchLayoutPreviewView {
   DOLTouchOverlay* _overlay;
   DOLTouchLayout* _layout;
+  BOOL _ownsOrientationMask;
+}
+
+static UIInterfaceOrientationMask DOLPreviewReadGameMask(void) {
+  typedef UIInterfaceOrientationMask (*Fn)(void);
+  Fn fn = reinterpret_cast<Fn>(dlsym(RTLD_DEFAULT, "DOLOrientationGameMask"));
+  return fn ? fn() : 0;
+}
+
+static void DOLPreviewSetGameMask(UIInterfaceOrientationMask mask) {
+  typedef void (*Fn)(UIInterfaceOrientationMask);
+  Fn fn = reinterpret_cast<Fn>(dlsym(RTLD_DEFAULT, "DOLOrientationSetGameMask"));
+  if (fn) fn(mask);
+}
+
+- (void)didMoveToWindow {
+  [super didMoveToWindow];
+  if (self.window != nil) {
+    if (!_ownsOrientationMask && DOLPreviewReadGameMask() == 0) {
+      _ownsOrientationMask = YES;
+      DOLPreviewSetGameMask(UIInterfaceOrientationMaskAllButUpsideDown);
+    }
+  } else if (_ownsOrientationMask) {
+    _ownsOrientationMask = NO;
+    DOLPreviewSetGameMask(0);
+  }
+}
+
+- (void)dealloc {
+  if (_ownsOrientationMask) {
+    _ownsOrientationMask = NO;
+    DOLPreviewSetGameMask(0);
+  }
 }
 
 - (instancetype)initWithLayoutKey:(NSString*)layoutKey locale:(NSString*)locale {
@@ -226,8 +260,8 @@
 }
 
 - (UIInterfaceOrientationMask)touchLayoutSupportedInterfaceOrientations {
-  // DOLDolphinViewController runs the GameCube and Wii sessions in landscape.
-  return UIInterfaceOrientationMaskLandscape;
+  // GameCube and Wii sessions support both portrait and landscape overlays.
+  return UIInterfaceOrientationMaskAllButUpsideDown;
 }
 
 @end

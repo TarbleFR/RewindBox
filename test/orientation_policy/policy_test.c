@@ -45,7 +45,7 @@ int main(void) {
   expect("dolphin: portrait only chosen", DOLPolicyMask(true, false), UIKIT_PORTRAIT);
   expect("dolphin: landscape only chosen", DOLPolicyMask(false, true), UIKIT_LANDSCAPE);
   expect("dolphin: both chosen", DOLPolicyMask(true, true), UIKIT_ALL_BUT_UPSIDE_DOWN);
-  expect("dolphin: none chosen (the DolphiniOS pad stays landscape)", DOLPolicyMask(false, false), UIKIT_LANDSCAPE);
+  expect("dolphin: none chosen (the session turns with the phone)", DOLPolicyMask(false, false), UIKIT_ALL_BUT_UPSIDE_DOWN);
 
   expect("armsx2: portrait only chosen", ARMSX2PolicyMask(true, false), UIKIT_PORTRAIT);
   expect("armsx2: landscape only chosen", ARMSX2PolicyMask(false, true), UIKIT_LANDSCAPE);
@@ -72,8 +72,8 @@ int main(void) {
     if (lib == UIKIT_PORTRAIT && !(p && !l)) bad++;
     if (lib == UIKIT_LANDSCAPE && !(l && !p)) bad++;
     if (dol == UIKIT_PORTRAIT && !(p && !l)) bad++;
-    // The three engines agree whenever a skin is chosen.
-    if ((p || l) && lib != dol) bad++;
+    // All three engines agree across every (portrait, landscape) combination.
+    if (lib != dol) bad++;
     if (ARMSX2PolicyMask(p, l) != lib) bad++;
     // Mirror symmetry of the lock.
     if ((LibretroPolicyMask(p, l) == UIKIT_PORTRAIT) != (LibretroPolicyMask(l, p) == UIKIT_LANDSCAPE)) bad++;

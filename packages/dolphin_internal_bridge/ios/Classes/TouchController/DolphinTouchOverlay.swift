@@ -48,6 +48,12 @@ import GameController
   /// were shown, hidden, enabled or disabled, so the session's skin follows.
   @objc public var stateHandler: (() -> Void)?
 
+  /// Rendered game viewport in this overlay's coordinate space (set by the
+  /// session controller so Wii IR touch pointing tracks portrait/skin layouts).
+  @objc public var gameScreenRect: CGRect = .null {
+    didSet { updateWiiPointerRect() }
+  }
+
   /// A controller skin (DOLSkinOverlay) is drawn instead of the DolphiniOS
   /// pad: the pad and the touch Shake control are hidden, what they held is
   /// released. The phone shake keeps working.
@@ -207,12 +213,17 @@ import GameController
     setNeedsLayout()
   }
 
+  private func updateWiiPointerRect() {
+    guard let remote = pad as? TCWiiPad else { return }
+    let target = (!gameScreenRect.isNull && gameScreenRect.width >= 1 && gameScreenRect.height >= 1)
+      ? gameScreenRect : bounds
+    remote.recalculatePointerValues(new_rect: target, game_aspect: 16.0 / 9.0)
+  }
+
   public override func layoutSubviews() {
     super.layoutSubviews()
     pad?.frame = bounds
-    if let remote = pad as? TCWiiPad {
-      remote.recalculatePointerValues(new_rect: bounds, game_aspect: 16.0 / 9.0)
-    }
+    updateWiiPointerRect()
     // Stock placement of the nib first (Auto Layout sets centre and bounds,
     // never the layout transforms), then the stored layout.
     pad?.layoutIfNeeded()

@@ -489,7 +489,8 @@ static void DOLReceiveAchievement(uint64_t session, uint32_t achievementID, cons
       name:NeoTouchControllerPreferenceDidChangeNotification object:nil];
   // Controller skins (docs/dolphin-skins.md): a skin chosen for this console
   // or game replaces the DolphiniOS pad and shows the game in its screen.
-  // Without one there is no overlay and nothing below changes.
+  // Without one, Dolphin still locks and aspect-fits the Metal surface across
+  // landscape and portrait so touch overlays work in both orientations.
   DOLSkinOverlay* skin = [[DOLSkinOverlay alloc] initWithWii:self.wii gameKey:self.touchGameKey];
   if (skin.hasSkin) {
     skin.frame = container.bounds;
@@ -498,10 +499,19 @@ static void DOLReceiveAchievement(uint64_t session, uint32_t achievementID, cons
     skin.layoutChanged = ^{ [weakController syncSkinOverlay]; };
     [container addSubview:skin];
     self.skinOverlay = skin;
-    self.touchOverlay.stateHandler = ^{ [weakController syncSkinOverlay]; };
-    // The skin places the Metal view; the container's turns no longer resize it.
-    _metalView.autoresizingMask = UIViewAutoresizingNone;
   }
+  self.touchOverlay.stateHandler = ^{
+    DOLDolphinViewController* strongController = weakController;
+    if (!strongController) return;
+    if (strongController.skinOverlay != nil) {
+      [strongController syncSkinOverlay];
+    } else {
+      [strongController placeRenderSurface];
+      [strongController syncSkinOrientation];
+    }
+  };
+  // placeRenderSurface always positions and fits the Metal view after launch.
+  _metalView.autoresizingMask = UIViewAutoresizingNone;
   self.acceptsTouchInput = YES;
   self.controllerGeneration = 1;
   for (NSString* name in @[GCKeyboardDidConnectNotification,GCKeyboardDidDisconnectNotification])
@@ -677,9 +687,13 @@ static void DOLReceiveAchievement(uint64_t session, uint32_t achievementID, cons
 - (void)viewDidLayoutSubviews {
   [super viewDidLayoutSubviews];
   [self.translationSession setNeedsLayoutUpdate];
-  if (self.skinOverlay == nil) return;
-  [self.skinOverlay layoutIfNeeded];
-  [self syncSkinOverlay];
+  if (self.skinOverlay != nil) {
+    [self.skinOverlay layoutIfNeeded];
+    [self syncSkinOverlay];
+  } else {
+    [self placeRenderSurface];
+    [self syncSkinOrientation];
+  }
 }
 
 // The skin's art stays under a menu (only its input stops); a connected
@@ -701,25 +715,23 @@ static void DOLReceiveAchievement(uint64_t session, uint32_t achievementID, cons
   [self syncSkinOrientation];
 }
 
-// The skin's orientations apply only while the skin can show. A connected
-// controller (the console's preference) hides it: the session then turns as
-// without a skin (landscape), so a portrait-only skin no longer keeps a
-// controller player upright. The locked surface is fitted, never stretched,
-// in the other orientation (placeRenderSurface). The editor shows the skin.
+// The skin's orientations apply only while the skin can show. Without a skin,
+// while editing the DolphiniOS touch layout, or when a connected controller
+// hides the skin, the session rotates freely between portrait and landscape.
+// The locked Metal surface is aspect-fitted, never stretched (placeRenderSurface).
 - (UIInterfaceOrientationMask)skinOrientationMask {
   DOLSkinOverlay* skin = self.skinOverlay;
-  if (skin == nil) return UIInterfaceOrientationMaskLandscape;
+  if (skin == nil || self.touchEditing) return UIInterfaceOrientationMaskAllButUpsideDown;
   if (!self.touchEditing &&
       NeoTouchControlsShouldHide([self touchConsole], self.controllerMonitor.connected, YES, NO, NO)) {
-    return UIInterfaceOrientationMaskLandscape;
+    return UIInterfaceOrientationMaskAllButUpsideDown;
   }
   return skin.supportedOrientationMask;
 }
 
 - (void)syncSkinOrientation {
-  DOLSkinOverlay* skin = self.skinOverlay;
   // Only while presented: the dismissal releases the application mask (0).
-  if (skin == nil || !skin.portraitAvailable || self.presentingViewController == nil || self.isBeingDismissed) return;
+  if (self.presentingViewController == nil || self.isBeingDismissed) return;
   const UIInterfaceOrientationMask mask = [self skinOrientationMask];
   if (DOLOrientationGameMask() == mask) return;
   DOLOrientationSetGameMask(mask);
@@ -791,20 +803,34 @@ static void DOLReceiveAchievement(uint64_t session, uint32_t achievementID, cons
 }
 
 // Dolphin reads its render surface once, when the core starts. Until then
-// the Metal view takes the shape of the skin's screen; afterwards it keeps
-// that size and only a transform moves it (as on the external screen).
+// the Metal view takes the shape of the skin's screen (or the view bounds);
+// afterwards it keeps that drawable size and only a transform moves/fits it
+// across landscape, portrait, touch overlays, and skins (never stretched).
 - (void)placeRenderSurface {
   DOLSkinOverlay* skin = self.skinOverlay;
   MTKView* render = _metalView;
-  if (skin == nil || render == nil || self.externalDisplay.active || render.superview != self.view) return;
+  if (render == nil || self.externalDisplay.active || render.superview != self.view) return;
   const CGRect bounds = self.view.bounds;
   if (bounds.size.width < 1 || bounds.size.height < 1) return;
-  const BOOL inScreen = !skin.hidden && skin.layoutActive && !CGRectIsNull(skin.screenFrame) &&
+  const BOOL inScreen = skin != nil && !skin.hidden && skin.layoutActive && !CGRectIsNull(skin.screenFrame) &&
       skin.screenFrame.size.width >= 1 && skin.screenFrame.size.height >= 1;
-  const CGRect target = inScreen ? [skin convertRect:skin.screenFrame toView:self.view] : bounds;
+  const BOOL portraitWithTouchOverlay =
+      !inScreen && bounds.size.height > bounds.size.width && self.touchOverlay != nil && !self.touchOverlay.hidden;
+  CGRect target = inScreen ? [skin convertRect:skin.screenFrame toView:self.view] : bounds;
+  if (portraitWithTouchOverlay) {
+    const CGFloat topChrome =
+        (self.floatingMenuButton != nil && !self.floatingMenuButton.hidden) ? 56.0 : 8.0;
+    const CGFloat topInset = self.view.safeAreaInsets.top + topChrome;
+    if (bounds.size.height - topInset >= 64.0) {
+      target = CGRectMake(0.0, topInset, bounds.size.width, bounds.size.height - topInset);
+    }
+  }
   if (!self.renderSurfaceLocked) {
     render.transform = CGAffineTransformIdentity;
     render.frame = CGRectIntegral(target);
+    if (self.touchOverlay != nil) {
+      self.touchOverlay.gameScreenRect = [self.view convertRect:render.frame toView:self.touchOverlay];
+    }
     return;
   }
   const CGSize size = self.lockedRenderSize;
@@ -816,56 +842,67 @@ static void DOLReceiveAchievement(uint64_t session, uint32_t achievementID, cons
     render.transform = CGAffineTransformIdentity;
     render.bounds = CGRectMake(0, 0, size.width, size.height);
     render.center = CGPointMake(CGRectGetMidX(whole), CGRectGetMidY(whole));
+    if (self.touchOverlay != nil) {
+      self.touchOverlay.gameScreenRect = [self.view convertRect:render.frame toView:self.touchOverlay];
+    }
     return;
   }
-  // Another place (the other orientation's screen, the whole view without the skin):
-  // fitted inside it with one scale, never stretched.
+  // Another place (the other orientation's screen, portrait above touch controls,
+  // or the whole view without a skin): fitted inside it with one scale, never stretched.
   const CGFloat scale = MIN(target.size.width / size.width, target.size.height / size.height);
   render.transform = CGAffineTransformIdentity;
   render.bounds = CGRectMake(0, 0, size.width, size.height);
-  render.center = CGPointMake(CGRectGetMidX(target), CGRectGetMidY(target));
+  const CGFloat fittedHeight = size.height * scale;
+  const CGFloat centerY = portraitWithTouchOverlay
+      ? (CGRectGetMinY(target) + fittedHeight * 0.5)
+      : CGRectGetMidY(target);
+  render.center = CGPointMake(CGRectGetMidX(target), centerY);
   render.transform = CGAffineTransformMakeScale(scale, scale);
+  if (self.touchOverlay != nil) {
+    self.touchOverlay.gameScreenRect = [self.view convertRect:render.frame toView:self.touchOverlay];
+  }
 }
 
 - (void)lockRenderSurface {
   if (self.renderSurfaceLocked) return;
   DOLSkinOverlay* skin = self.skinOverlay;
+  [self.view layoutIfNeeded];
   if (skin != nil) {
-    [self.view layoutIfNeeded];
     [skin layoutIfNeeded];
     [self syncSkinOverlay];
-    // The core reads the surface now and keeps its size, so it must have the shape of
-    // the game's place in the bounds the session SETTLES in. Right after the presentation
-    // UIKit may still give the bounds of the screen that opened the session: a phone held
-    // sideways (the RewindBox menu) opening a portrait-only skin would lock a full-screen
-    // landscape surface, later fitted into the upright skin's screen with bands above
-    // and below.
-    CGRect settled = self.view.bounds;
-    if (DOLPolicyBoundsWillTurn((unsigned)[self skinOrientationMask], settled.size.width, settled.size.height)) {
-      settled = CGRectMake(0, 0, settled.size.height, settled.size.width);
-    }
-    const BOOL skinShown = !self.touchEditing &&
-        !NeoTouchControlsShouldHide([self touchConsole], self.controllerMonitor.connected, YES, NO, NO);
-    CGRect target = skinShown ? [skin screenFrameForBounds:settled] : CGRectNull;
-    if (CGRectIsNull(target) || target.size.width < 1 || target.size.height < 1) target = settled;
-    if (!self.externalDisplay.active && _metalView.superview == self.view && settled.size.width >= 1 &&
-        settled.size.height >= 1) {
-      const CGSize size = CGRectIntegral(target).size;
-      _metalView.transform = CGAffineTransformIdentity;
-      _metalView.bounds = CGRectMake(0, 0, size.width, size.height);
-      [_metalView layoutIfNeeded];
-      // The drawable keeps the size Dolphin reads now, whatever moves the view.
-      _metalView.autoResizeDrawable = NO;
-      const CGFloat scale = _metalView.contentScaleFactor;
-      _metalView.drawableSize = CGSizeMake(round(size.width * scale), round(size.height * scale));
-    } else {
-      [_metalView layoutIfNeeded];
-      _metalView.autoResizeDrawable = NO;
-    }
+  }
+  // The core reads the surface now and keeps its size, so it must have the shape of
+  // the game's place in the bounds the session SETTLES in. Right after the presentation
+  // UIKit may still give the bounds of the screen that opened the session: a phone held
+  // sideways (the RewindBox menu) opening a portrait-only skin would lock a full-screen
+  // landscape surface, later fitted into the upright skin's screen with bands above
+  // and below.
+  CGRect settled = self.view.bounds;
+  if (DOLPolicyBoundsWillTurn((unsigned)[self skinOrientationMask], settled.size.width, settled.size.height)) {
+    settled = CGRectMake(0, 0, settled.size.height, settled.size.width);
+  }
+  const BOOL skinShown = skin != nil && !self.touchEditing &&
+      !NeoTouchControlsShouldHide([self touchConsole], self.controllerMonitor.connected, YES, NO, NO);
+  CGRect target = skinShown ? [skin screenFrameForBounds:settled] : CGRectNull;
+  if (CGRectIsNull(target) || target.size.width < 1 || target.size.height < 1) target = settled;
+  if (!self.externalDisplay.active && _metalView.superview == self.view && settled.size.width >= 1 &&
+      settled.size.height >= 1) {
+    const CGSize size = CGRectIntegral(target).size;
+    _metalView.autoresizingMask = UIViewAutoresizingNone;
+    _metalView.transform = CGAffineTransformIdentity;
+    _metalView.bounds = CGRectMake(0, 0, size.width, size.height);
+    [_metalView layoutIfNeeded];
+    // The drawable keeps the size Dolphin reads now, whatever moves or rotates the view.
+    _metalView.autoResizeDrawable = NO;
+    const CGFloat scale = _metalView.contentScaleFactor;
+    _metalView.drawableSize = CGSizeMake(round(size.width * scale), round(size.height * scale));
+  } else {
+    [_metalView layoutIfNeeded];
+    _metalView.autoResizeDrawable = NO;
   }
   self.lockedRenderSize = _metalView.bounds.size;
   self.renderSurfaceLocked = YES;
-  if (skin != nil) [self placeRenderSurface];
+  [self placeRenderSurface];
 }
 
 - (void)suspendTouchInput {
@@ -925,6 +962,12 @@ static void DOLReceiveAchievement(uint64_t session, uint32_t achievementID, cons
     [self releaseTouchInput];
   }
   self.touchOverlay.hidden = hidden;
+  if (self.skinOverlay != nil) {
+    [self syncSkinOverlay];
+  } else {
+    [self placeRenderSurface];
+    [self syncSkinOrientation];
+  }
 }
 
 - (void)beginTouchLayoutEditing:(dispatch_block_t)completion {
@@ -938,6 +981,12 @@ static void DOLReceiveAchievement(uint64_t session, uint32_t achievementID, cons
   [self releaseTouchInput];
   self.touchOverlay.userInteractionEnabled = NO;
   self.touchOverlay.hidden = NO;
+  if (self.skinOverlay != nil) {
+    [self syncSkinOverlay];
+  } else {
+    [self placeRenderSurface];
+    [self syncSkinOrientation];
+  }
   NeoTouchLayoutEditor* editor = [[NeoTouchLayoutEditor alloc] initWithHost:self.touchLayout
       layoutKey:self.touchLayout.layoutKey gameKey:self.touchLayout.gameKey title:self.touchGameTitle
       locale:self.labels[@"__locale"] store:NeoTouchLayoutStore.sharedStore];
@@ -2143,13 +2192,12 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
       // still report a 1x layer scale before UIKit attaches it to that screen.
       metalScale = root.view.window.screen.scale;
       if (!metalReady) return;
-      // The application mask follows the session BEFORE it is presented, so a
-      // phone held sideways opens upright for a portrait-only skin. Only a
-      // session with a portrait skin changes anything; it is released in the
-      // dismissal completion (cleanupSharedResourcesAndUI), also after a failure.
-      if (controller.skinOverlay.portraitAvailable) {
-        DOLOrientationSetGameMask([controller skinOrientationMask]);
-      }
+      // The application mask follows the session BEFORE it is presented, so
+      // portrait-only skins open upright and sessions without a landscape-only
+      // skin can rotate freely between portrait and landscape (overriding
+      // RewindBox's landscape-only Flutter menu). Released in dismissal
+      // completion (cleanupSharedResourcesAndUI), also after a failure.
+      DOLOrientationSetGameMask([controller skinOrientationMask]);
       [root presentViewController:controller animated:NO completion:nil];
       metalReady = controller.presentingViewController == root && root.presentedViewController == controller;
       } @catch (NSException* exception) {
