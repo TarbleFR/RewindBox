@@ -1095,6 +1095,28 @@ COLLECTIONS = {
                       name='LibretroCores-c58db782e91d95a3912eb56f6a06b23ca8853709', bytes=56640141,
                       sha256='05f037682280fac55ababefbf0e50c52c1d0faa7f9071a8e1d7088e16c136113',
                       cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw', 'mupen64plus_next', 'ppsspp')),
+    # Mupen64Plus-Next deep optimization C6 (post-IPA 922 Segment 8 Super Smash Bros. PAL 1920x1440 capture,
+    # native/mupen64plus-next at 31c5a915f, patch e61c0b1a, 70 files) + all 5 other source-built cores preserved
+    # byte-identical to 16550614310 (azahar 806cc3ad..., desmume d466d7e5..., mednafen_psx 0cd5cd95...,
+    # mednafen_psx_hw 65b6e630..., ppsspp 66995927...): C6.1 extends fastTex hardware textureLod to clampedWrap
+    # (repeat-then-clamp and mirror-then-clamp) and sub-tile pureClamp via uFastClampMinUV/uFastClampMaxUV with
+    # single-instruction UV clamp, guards tc11/wrap2D in fallback ShaderTextureEngine on uTextureFilterMode != 0
+    # (and point-only YUV path), and bumps ShaderStorage format version 0x3E->0x3F (host math oracle: 1536 configs /
+    # 101376 samples 0.00e+00 max error); C6.2 reverts C5.4 client-side glDrawElements (elemFast) in
+    # SoftwareRender::renderAndDrawTriangles back to compacted glDrawArrays while keeping s_screenCache,
+    # vclipStack[32] and enableCoverage==0 barycentric skip; C6.3 enables unscissored full-frame glClearBufferfv on
+    # PAL framebuffers (interY1 >= max(m_height, VI.height, VI.real_height) in 1920x1740 textures), defers depthFBO
+    # depth clears (m_pendingHwClear) across depthFBO->colorFBO to coalesce color+depth MTLLoadActionClear in one
+    # TBDR pass (with defensive flushes before draws and depth reads), and skips redundant setDepthAttachment when
+    # already attached; 0 compiler errors and 0 warnings in all 12 C6 modified files; mupen64plus_next_libretro
+    # (3caacc43..., 6 017 488 B, LC_UUID 8ACBFE1A-828C-368C-A92D-ADF6F3489BD7, arm64, iOS 14.0.0, 26/26 retro+jit
+    # exports incl. _rewindbox_libretro_jit_install, +0/-0 undefined symbols vs 16550614310, __DATA vmsize
+    # 53 493 760 B / 51.02 MiB preserved); compared member by member with 16550614310, 248/251 files are byte for
+    # byte identical (only mupen64plus_next_libretro, identity.json and Libretro-Licenses/LIBRETRO_CORES.txt differ).
+    16679677717: dict(run=49120048108, source='31c5a915f74d48a1ab88d6c2e2ac94cb00ab2b39',
+                      name='LibretroCores-31c5a915f74d48a1ab88d6c2e2ac94cb00ab2b39', bytes=56641337,
+                      sha256='899629320ee135868fb264835f93fd52f4dd458c120048ae686db0a62ec9568f',
+                      cores=('azahar', 'desmume', 'mednafen_psx', 'mednafen_psx_hw', 'mupen64plus_next', 'ppsspp')),
 }
 
 
