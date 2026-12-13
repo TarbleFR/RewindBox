@@ -396,4 +396,35 @@ void main() {
     expect(GameBoxEnhance.cacheOwnerName(before), isNot(GameBoxEnhance.cacheOwnerName(before.replaceAll('Hogwarts', 'Other'))));
     expect(GameBoxEnhance.cacheOwnerName('/tmp/front.png'), '/tmp/front.png');
   });
+
+  test('superseded prepareSoon never poisons the cache with null for the passed game', () async {
+    final dir = Directory.systemTemp.createTempSync('enhance_supersede_');
+    try {
+      GameBoxEnhance.debugDirectory = Directory(p.join(dir.path, 'cache'));
+      GameBoxEnhance.enabled = true;
+      GameBoxEnhance.clearMemory();
+
+      final first = File(p.join(dir.path, 'first.png'))
+        ..writeAsBytesSync(await _png(_blurred(_card(300, 420))));
+      final second = File(p.join(dir.path, 'second.png'))
+        ..writeAsBytesSync(await _png(_blurred(_card(300, 420))));
+
+      GameBoxEnhance.prepareSoon([first.path], delay: const Duration(milliseconds: 20));
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      GameBoxEnhance.prepareSoon([second.path], delay: const Duration(milliseconds: 20));
+
+      for (var i = 0; i < 60 && GameBoxEnhance.of(second.path) == null; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+
+      expect(GameBoxEnhance.of(second.path), isNotNull);
+      expect(GameBoxEnhance.of(first.path), isNull);
+      final preparedFirst = await GameBoxEnhance.prepare(first.path);
+      expect(preparedFirst, isNotNull);
+    } finally {
+      GameBoxEnhance.clearMemory();
+      GameBoxEnhance.debugDirectory = null;
+      dir.deleteSync(recursive: true);
+    }
+  });
 }

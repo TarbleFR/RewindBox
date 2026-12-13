@@ -160,14 +160,21 @@ class GameListViewState extends State<GameListView>
     }
 
     if (oldWidget.selectedIndex != widget.selectedIndex) {
-      // Dynamic duration adjustment based on navigation speed (isNavigatingFast).
+      // Keep selection highlight and list scroll synchronized in duration and
+      // start frame so single steps respond immediately without mid-scroll drift.
+      final bool isSingleStep =
+          (widget.selectedIndex - oldWidget.selectedIndex).abs() <= 1;
       final animationDuration = widget.isNavigatingFast
-          ? const Duration(milliseconds: 120)
-          : const Duration(milliseconds: 250);
+          ? const Duration(milliseconds: 100)
+          : isSingleStep
+              ? const Duration(milliseconds: 150)
+              : const Duration(milliseconds: 200);
 
       final scrollDuration = widget.isNavigatingFast
-          ? const Duration(milliseconds: 180)
-          : const Duration(milliseconds: 360);
+          ? const Duration(milliseconds: 120)
+          : isSingleStep
+              ? const Duration(milliseconds: 160)
+              : const Duration(milliseconds: 240);
 
       const curve = Curves.easeOutQuart;
 

@@ -185,6 +185,7 @@ class _GameDetailsCardListState extends State<GameDetailsCardList> {
   GameInfoAndUserProgress? _currentGameInfo;
   RetroAchievementsIdentity? _currentIdentity;
   bool _isLoadingAchievements = false;
+  int _achievementsLoadGen = 0;
 
   // Media playback configuration state.
   bool _isLoadingVideoConfig = true;
@@ -411,6 +412,7 @@ class _GameDetailsCardListState extends State<GameDetailsCardList> {
       _currentGameInfo = null;
       _currentIdentity = null;
       _isLoadingAchievements = false;
+      _achievementsLoadGen++;
 
       if (_effectiveSystem.folderName == 'android') {
         _androidAppIconFuture = AndroidService.getAppIcon(
@@ -468,6 +470,7 @@ class _GameDetailsCardListState extends State<GameDetailsCardList> {
 
   @override
   void dispose() {
+    _achievementsLoadGen++;
     widget.retroAchievementsProvider.removeListener(_onRAProviderChanged);
     _secondaryState?.removeListener(_onSecondaryStateChanged);
     _videoDelayTimer?.cancel();
@@ -513,11 +516,17 @@ class _GameDetailsCardListState extends State<GameDetailsCardList> {
 
   /// Loads RetroAchievements data for the current game, including MD5 hash generation.
   Future<void> _loadAchievementsForGame({bool forceRefresh = false}) async {
-    final gameTarget = widget.game;
-
-    if (_isLoadingAchievements) {
-      // Concurrent load protection: prevents redundant API calls for the same entity.
+    if (!_hasRetroAchievements || !widget.retroAchievementsProvider.isConnected) {
+      if (_isLoadingAchievements && mounted) {
+        setState(() {
+          _isLoadingAchievements = false;
+        });
+      }
+      return;
     }
+
+    final gameTarget = widget.game;
+    final int requestGen = ++_achievementsLoadGen;
 
     setState(() {
       _isLoadingAchievements = true;
@@ -532,22 +541,26 @@ class _GameDetailsCardListState extends State<GameDetailsCardList> {
         forceRefresh: forceRefresh,
       );
 
-      if (widget.game.romname != gameTarget.romname) return;
-
-      if (mounted && widget.game.romname == gameTarget.romname) {
-        if (forceRefresh) {
-          RetroAchievementsHelper.evictBadgeCache(_currentGameInfo);
-        }
-
-        setState(() {
-          _currentGameInfo = gameInfo;
-          _currentIdentity = identity;
-          _isLoadingAchievements = false;
-        });
+      if (!mounted ||
+          requestGen != _achievementsLoadGen ||
+          widget.game.romname != gameTarget.romname) {
+        return;
       }
+
+      if (forceRefresh) {
+        RetroAchievementsHelper.evictBadgeCache(_currentGameInfo);
+      }
+
+      setState(() {
+        _currentGameInfo = gameInfo;
+        _currentIdentity = identity;
+        _isLoadingAchievements = false;
+      });
     } catch (e) {
       _log.e('Error loading achievements for game ${gameTarget.name}: $e');
-      if (mounted && widget.game.romname == gameTarget.romname) {
+      if (mounted &&
+          requestGen == _achievementsLoadGen &&
+          widget.game.romname == gameTarget.romname) {
         setState(() {
           _currentGameInfo = null;
           _isLoadingAchievements = false;

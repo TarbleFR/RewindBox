@@ -111,10 +111,14 @@ extension _SecondaryDisplay on _SystemGamesListState {
         : Duration.zero;
 
     if (mounted) {
-      _videoUi(() {
-        _showVideo = false;
-        _isVideoLoading = false;
-      });
+      if (_showVideo || _isVideoLoading) {
+        _videoUi(() {
+          _showVideo = false;
+          _isVideoLoading = false;
+        });
+      } else {
+        _publishVideoBackdrop();
+      }
     }
 
     if (controller != null) {
@@ -267,6 +271,14 @@ extension _SecondaryDisplay on _SystemGamesListState {
   void _prepareSharpBox(GameModel game) {
     if (widget.system.folderName == 'music') return;
     final folder = GameBoxLibrary.folderFor(game, widget.system, isAllMode: _isAllModeList);
+    final mode = _configProvider.config.gameViewMode;
+    if (mode != 'carousel' && mode != 'grid') {
+      GameBoxEnhance.prepareSoon(
+        [GameBoxLibrary.mediaPath(game, folder, GameBoxMediaKind.front.folder, _fileProvider)],
+        delay: const Duration(milliseconds: 1400),
+      );
+      return;
+    }
     GameBoxEnhance.prepareSoon([
       GameBoxLibrary.mediaPath(game, folder, GameBoxMediaKind.front.folder, _fileProvider),
       GameBoxLibrary.mediaPath(game, folder, GameBoxMediaKind.back.folder, _fileProvider),
@@ -621,6 +633,16 @@ extension _SecondaryDisplay on _SystemGamesListState {
     final generation = _videoGeneration;
     final scheduledGame = _selectedGame;
     if (scheduledGame == null) return;
+
+    final config = _configProvider.config;
+    if (!_previewWanted(config) &&
+        _secondaryDisplayState == null &&
+        !SecondaryDisplayBridge.instance.forwardsSelections) {
+      if (_isVideoLoading) {
+        _videoUi(() => _isVideoLoading = false);
+      }
+      return;
+    }
 
     // Keep the artwork/details stable for two seconds before AVPlayer is even
     // created. Rapid navigation therefore only resets this cancellable timer;

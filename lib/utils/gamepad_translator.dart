@@ -87,8 +87,14 @@ class TranslatedGamepadEvent {
 class GamepadEventTranslator {
   static final _log = LoggerService.instance;
 
-  // Constructor is internal; instances are managed by the application logic.
-  GamepadEventTranslator();
+  GamepadEventTranslator({this.isNormalizedPlatformOverride});
+
+  /// Test override forcing the normalized Windows/iOS vocabulary & ranges
+  /// when running under another host OS.
+  final bool? isNormalizedPlatformOverride;
+
+  bool get _usesNormalizedVocabulary =>
+      isNormalizedPlatformOverride ?? (Platform.isWindows || Platform.isIOS);
 
   final GamepadMappingDetector _mappingDetector = GamepadMappingDetector();
 
@@ -198,6 +204,7 @@ class GamepadEventTranslator {
 
       // LINUX: Invert Y-axis for analog sticks to follow standard conventions.
       if (Platform.isLinux &&
+          isNormalizedPlatformOverride != true &&
           (inputType == GamepadInputType.leftStickY ||
               inputType == GamepadInputType.rightStickY)) {
         value = -value;
@@ -297,7 +304,7 @@ class GamepadEventTranslator {
     // stable, named vocabulary (a/b/x/y, dpadUp, leftShoulder,
     // leftThumbstickX, leftTrigger, ...). Map it before platform-specific
     // legacy paths so iOS does not fall through to the empty default mapping.
-    if (Platform.isWindows || Platform.isIOS) {
+    if (_usesNormalizedVocabulary) {
       final namedInput = _translateNamedGamepadKey(key);
       if (namedInput != null) {
         return namedInput;
@@ -305,7 +312,7 @@ class GamepadEventTranslator {
     }
 
     // LINUX: Utilize native event type from the plugin.
-    if (Platform.isLinux) {
+    if (Platform.isLinux && isNormalizedPlatformOverride != true) {
       if (eventType == KeyType.button) {
         return _translateButtonEvent(key, mapping, gamepadId);
       } else if (eventType == KeyType.analog) {
@@ -807,7 +814,7 @@ class GamepadEventTranslator {
 
   /// Determines if a D-pad or analog input should be considered "pressed" based on platform-specific thresholds.
   bool _isDpadPressed(double value, {bool isAnalog = false}) {
-    if (Platform.isWindows || Platform.isIOS) {
+    if (_usesNormalizedVocabulary) {
       // Windows GameInput and iOS GameController both report normalized
       // digital values in [0, 1] and thumbstick axes in [-1, 1].
       if (isAnalog) {
@@ -823,7 +830,7 @@ class GamepadEventTranslator {
       return value.abs() == 1.0;
     }
 
-    if (Platform.isLinux) {
+    if (Platform.isLinux && isNormalizedPlatformOverride != true) {
       // Linux uses extreme values (32767) for directional pressure.
       return value.abs() == 32767.0;
     }

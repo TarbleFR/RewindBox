@@ -9,10 +9,40 @@ part of '../my_games_list.dart';
 /// (`State.setState` is `@protected` and can't be invoked from an extension),
 /// and the host's static `_log` is qualified as `_SystemGamesListState._log`.
 extension _DataLoading on _SystemGamesListState {
-  /// Retrieves localized game descriptions directly from the SQLite database.
+  String _preferredDescriptionLanguage() {
+    final appLanguage = _configProvider.config.appLanguage;
+    switch (appLanguage) {
+      case 'ja':
+        return 'jp';
+      case 'zh_Hant':
+        return 'zh';
+      case 'id':
+        return 'en';
+      default:
+        return appLanguage;
+    }
+  }
+
+  /// Resolves localized game descriptions from memory first, falling back to SQLite only when absent.
   void _loadLocalizedDescription() async {
     final game = _selectedGame;
     if (game == null) return;
+
+    void apply(String? next) {
+      if (!mounted || _selectedGame != game) return;
+      if (_localizedDescription == next) return;
+      rebuild(() {
+        _localizedDescription = next;
+      });
+    }
+
+    if (game.descriptions != null) {
+      final resolved = game.descriptions!.isEmpty
+          ? ''
+          : game.getDescriptionForLanguage(_preferredDescriptionLanguage());
+      apply(resolved);
+      return;
+    }
 
     try {
       String? systemId;
@@ -30,11 +60,7 @@ extension _DataLoading on _SystemGamesListState {
       }
 
       if (systemId == null) {
-        if (mounted) {
-          rebuild(() {
-            _localizedDescription = null;
-          });
-        }
+        apply(null);
         return;
       }
 
@@ -44,18 +70,10 @@ extension _DataLoading on _SystemGamesListState {
       );
 
       // A description arriving after the selection moved on is dropped.
-      if (mounted && _selectedGame == game) {
-        rebuild(() {
-          _localizedDescription = description;
-        });
-      }
+      apply(description);
     } catch (e) {
       _SystemGamesListState._log.e('Localized description loading failed: $e');
-      if (mounted) {
-        rebuild(() {
-          _localizedDescription = null;
-        });
-      }
+      apply(null);
     }
   }
 

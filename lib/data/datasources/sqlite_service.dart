@@ -440,6 +440,14 @@ class SqliteService {
   // Cache for systems to avoid repeated DB/JSON reads using getSystemByFolderName
   static List<SystemModel>? _cachedSystems;
 
+  // Bounded cache for RetroAchievements MD5 -> game_id lookups to avoid
+  // repeated synchronous sqlite3 FFI queries while browsing playlists.
+  static const int _maxRaHashCacheEntries = 512;
+  static final Map<String, int?> _raHashGameIdCache = {};
+
+  /// Clears cached RetroAchievements hash -> game_id resolutions.
+  static void clearRetroAchievementsHashCache() => _raHashGameIdCache.clear();
+
   /// Injects a [DatabaseAdapter] for unit testing purposes.
   ///
   /// This bypasses normal filesystem initialization and should only be called
@@ -450,6 +458,7 @@ class SqliteService {
     instance._initialized = true;
     instance._initCompleter = null;
     _cachedSystems = null;
+    _raHashGameIdCache.clear();
   }
 
   /// Loads system definitions from JSON assets and synchronizes them with
@@ -2100,6 +2109,8 @@ class SqliteService {
       'CREATE INDEX IF NOT EXISTS idx_app_ra_game_list_console_id ON app_ra_game_list(console_id);',
       'CREATE INDEX IF NOT EXISTS idx_app_ra_game_list_game_id ON app_ra_game_list(game_id);',
       'CREATE INDEX IF NOT EXISTS idx_app_ra_game_list_hash ON app_ra_game_list(hash);',
+      'CREATE INDEX IF NOT EXISTS idx_app_ra_game_list_hash_nocase ON app_ra_game_list(hash COLLATE NOCASE);',
+      'CREATE INDEX IF NOT EXISTS idx_app_ra_game_list_console_hash_nocase ON app_ra_game_list(console_id, hash COLLATE NOCASE);',
       'CREATE INDEX IF NOT EXISTS idx_app_ra_game_list_title ON app_ra_game_list(title);',
 
       // 3. Indexes for app_systems (including virtual systems >= 1000)
@@ -2124,6 +2135,8 @@ class SqliteService {
       'CREATE INDEX IF NOT EXISTS idx_user_roms_system_filename ON user_roms(app_system_id, filename);',
       'CREATE INDEX IF NOT EXISTS idx_user_roms_last_played ON user_roms(last_played);',
       'CREATE INDEX IF NOT EXISTS idx_usm_system_filename ON user_screenscraper_metadata(app_system_id, filename);',
+      'CREATE INDEX IF NOT EXISTS idx_app_ra_game_list_hash_nocase ON app_ra_game_list(hash COLLATE NOCASE);',
+      'CREATE INDEX IF NOT EXISTS idx_app_ra_game_list_console_hash_nocase ON app_ra_game_list(console_id, hash COLLATE NOCASE);',
     ];
     for (final sql in hotIndexes) {
       try {
@@ -2133,6 +2146,12 @@ class SqliteService {
       }
     }
   }
+
+  /// Exposes [_ensureHotQueryIndexes] for database regression tests.
+  @visibleForTesting
+  static Future<void> ensureHotQueryIndexesForTesting(
+    DatabaseExecutorAdapter db,
+  ) => instance._ensureHotQueryIndexes(db);
 
   /// Populates the database with initial seed data from SQL assets.
   Future<void> _insertInitialData(DatabaseAdapter db) async {
@@ -2296,6 +2315,7 @@ class SqliteService {
 
   /// Closes the database connection and resets state.
   Future<void> close() async {
+    _raHashGameIdCache.clear();
     if (_database != null) {
       await _database!.close();
       _database = null;
@@ -4821,20 +4841,59 @@ class SqliteService {
     );
   }
 
+  static void _storeRaHashCache(String key, int? value) {
+    if (_raHashGameIdCache.length >= _maxRaHashCacheEntries) {
+      _raHashGameIdCache.remove(_raHashGameIdCache.keys.first);
+    }
+    _raHashGameIdCache[key] = value;
+  }
+
+  /// Resolves the RetroAchievements game ID by MD5 hash across all consoles.
+  static Future<int?> findRetroAchievementsGameIdByHash(String md5Hash) async {
+    final normalized = md5Hash.trim().toLowerCase();
+    if (normalized.isEmpty) return null;
+    final cacheKey = 'any|$normalized';
+    if (_raHashGameIdCache.containsKey(cacheKey)) {
+      return _raHashGameIdCache[cacheKey];
+    }
+    final db = await instance.database;
+    final results = await db.rawQuery(
+      '''
+      SELECT game_id
+      FROM app_ra_game_list
+      WHERE hash COLLATE NOCASE = ?
+      LIMIT 1
+      ''',
+      [md5Hash],
+    );
+    final resolved = results.isEmpty
+        ? null
+        : (int.tryParse(results.first['game_id']?.toString() ?? '0') ?? 0);
+    _storeRaHashCache(cacheKey, resolved);
+    return resolved;
+  }
+
   /// Resolves the RetroAchievements game ID based on its hash and console ID.
   static Future<int?> getRetroAchievementsGameIdByHash(
     String raHash,
     String raConsoleId,
   ) async {
+    final normalized = raHash.trim().toLowerCase();
+    if (normalized.isEmpty) return null;
+    final cacheKey = '$raConsoleId|$normalized';
+    if (_raHashGameIdCache.containsKey(cacheKey)) {
+      return _raHashGameIdCache[cacheKey];
+    }
     final db = await instance.database;
     final results = await db.rawQuery(
       'SELECT game_id FROM app_ra_game_list WHERE hash COLLATE NOCASE = ? AND console_id = ? LIMIT 1',
       [raHash, raConsoleId],
     );
-    if (results.isNotEmpty) {
-      return int.tryParse(results.first['game_id']?.toString() ?? '');
-    }
-    return null;
+    final resolved = results.isNotEmpty
+        ? int.tryParse(results.first['game_id']?.toString() ?? '')
+        : null;
+    _storeRaHashCache(cacheKey, resolved);
+    return resolved;
   }
 
   /// Retrieves high-level statistics about the local library (total games and systems).
@@ -5064,6 +5123,7 @@ class SqliteService {
 
         // Purge existing data to ensure a clean sync.
         await txn.execute('DELETE FROM app_ra_game_list');
+        _raHashGameIdCache.clear();
 
         // Batch insert data from the SQL seed file.
         await _executeSqlFileOptimized(txn, _raSeedAsset, 'ra_insert');

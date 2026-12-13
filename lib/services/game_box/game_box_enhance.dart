@@ -360,11 +360,31 @@ class GameBoxEnhance {
       }
       if (generation != _soonGeneration || !enabled) return;
       if (_ready.containsKey(path)) continue;
-      final run = prepare(path).then<void>((_) {}, onError: (_) {});
+      final run = _prepareSpeculative(
+        path,
+        isSuperseded: () => generation != _soonGeneration || !enabled,
+      ).then<void>((_) {}, onError: (_) {});
       _soonRunning = run;
       await run;
       if (identical(_soonRunning, run)) _soonRunning = null;
     }
+  }
+
+  static Future<GameBoxEnhanced?> _prepareSpeculative(
+    String path, {
+    required bool Function() isSuperseded,
+  }) async {
+    if (_ready.containsKey(path)) return _ready[path];
+    final existing = _running[path];
+    if (existing != null) return existing;
+    _missed.remove(path);
+    final result = await _prepare(path, isSuperseded: isSuperseded);
+    if (isSuperseded()) return result;
+    if (!_ready.containsKey(path)) {
+      _ready[path] = result;
+      if (result != null) _changes.add(path);
+    }
+    return result;
   }
 
   /// The name a picture's corrected copy is filed under: its path inside
@@ -406,17 +426,22 @@ class GameBoxEnhance {
     }
   }
 
-  static Future<GameBoxEnhanced?> _prepare(String path) async {
+  static Future<GameBoxEnhanced?> _prepare(
+    String path, {
+    bool Function()? isSuperseded,
+  }) async {
     try {
       final entry = await _entryOf(path);
       if (entry == null) return null;
       final known = await entry.read();
       if (known != null) return known.$1;
+      if (isSuperseded?.call() == true) return null;
       final (dir, owner, key, sw, sh) = (entry.dir, entry.owner, entry.key, entry.sourceWidth, entry.sourceHeight);
       final file = File(path);
       final target = entry.target;
       final report = entry.report;
       final bytes = await file.readAsBytes();
+      if (isSuperseded?.call() == true) return null;
       final jpeg = bytes.length > 2 && bytes[0] == 0xFF && bytes[1] == 0xD8;
       final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
       final codec = await ui.instantiateImageCodecFromBuffer(buffer);
@@ -424,9 +449,13 @@ class GameBoxEnhance {
       codec.dispose();
       final image = frame.image;
       final w = image.width, h = image.height;
+      if (isSuperseded?.call() == true) {
+        image.dispose();
+        return null;
+      }
       final data = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
       image.dispose();
-      if (data == null) return null;
+      if (data == null || isSuperseded?.call() == true) return null;
       final input = TransferableTypedData.fromList([data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes)]);
       final result = await Isolate.run(() {
         final px = GameBoxPixels(w, h, input.materialize().asUint8List());
@@ -453,9 +482,14 @@ class GameBoxEnhance {
         log.i('GameBox: $path examined, no defect ($diagnosis).');
         return null;
       }
+      if (isSuperseded?.call() == true) return null;
       final completer = Completer<ui.Image>();
       ui.decodeImageFromPixels(pixels.materialize().asUint8List(), ow, oh, ui.PixelFormat.rgba8888, completer.complete);
       final corrected = await completer.future;
+      if (isSuperseded?.call() == true) {
+        corrected.dispose();
+        return null;
+      }
       final png = await corrected.toByteData(format: ui.ImageByteFormat.png);
       corrected.dispose();
       if (png == null) return null;

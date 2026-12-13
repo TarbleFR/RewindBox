@@ -13,6 +13,30 @@ class _MobileNavigation extends GamepadNavigation {
   bool get isDesktop => false;
 }
 
+class _IosNavigation extends GamepadNavigation {
+  _IosNavigation({
+    super.onNavigateDown,
+    super.onNavigateRight,
+    super.onSelectItem,
+    super.onBack,
+    super.onFavorite,
+    super.onXButton,
+    super.onSettings,
+  });
+
+  @override
+  bool get isIOS => true;
+
+  @override
+  bool get isWindows => false;
+
+  @override
+  bool get isAndroid => false;
+
+  @override
+  bool get isDesktop => false;
+}
+
 void main() {
   test(
     'iOS gamepad bridge discovers connected pads and emits canonical keys',
@@ -32,6 +56,8 @@ void main() {
       expect(listener, contains('firstIndex(of: gamepad)'));
 
       expect(plugin, isNot(contains('sfSymbolsName')));
+      expect(plugin, contains('lastEmittedValues'));
+      expect(plugin, contains('analogRestDeadzone'));
       expect(plugin, contains('("dpadup",'));
       expect(plugin, contains('("dpaddown",'));
       expect(plugin, contains('("leftthumbstickx",'));
@@ -183,4 +209,95 @@ void main() {
       SfxService().setEnabled(sfxWasEnabled);
     }
   });
+
+  testWidgets(
+    'iOS fires face buttons on press, accepts rapid d-pad taps < 128 ms, and applies normalized stick hysteresis',
+    (tester) async {
+      const nativeChannel = MethodChannel('xyz.luan/gamepads');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(nativeChannel, (_) async => <Object>[]);
+      final sfxWasEnabled = SfxService().isEnabled;
+      SfxService().setEnabled(false);
+
+      final calls = <String>[];
+      final nav = _IosNavigation(
+        onNavigateDown: () => calls.add('down'),
+        onNavigateRight: () => calls.add('right'),
+        onSelectItem: () => calls.add('a'),
+        onBack: () => calls.add('b'),
+        onXButton: () => calls.add('x'),
+        onFavorite: () => calls.add('y'),
+        onSettings: () => calls.add('menu'),
+      );
+
+      Future<void> emit(String key, double value, {String type = 'button'}) async {
+        await tester.runAsync(() async {
+          await messenger.handlePlatformMessage(
+            nativeChannel.name,
+            const StandardMethodCodec().encodeMethodCall(
+              MethodCall('onGamepadEvent', <String, Object>{
+                'gamepadId': 'ios-pad-1',
+                'time': 0,
+                'type': type,
+                'key': key,
+                'value': value,
+              }),
+            ),
+            null,
+          );
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        });
+      }
+
+      Future<void> waitMs(int ms) =>
+          tester.runAsync(() => Future<void>.delayed(Duration(milliseconds: ms)));
+
+      try {
+        await tester.runAsync(() async {
+          nav.initialize();
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        });
+        nav.activate();
+        await waitMs(200);
+
+        // 1. Face/system buttons must dispatch immediately on PRESS (1.0), not release.
+        for (final key in ['a', 'b', 'x', 'y', 'menu']) {
+          await emit(key, 1.0);
+          expect(calls, contains(key), reason: '$key should fire on press');
+          await emit(key, 0.0);
+          await waitMs(135);
+        }
+        expect(calls, ['a', 'b', 'x', 'y', 'menu']);
+        calls.clear();
+
+        // 2. Rapid distinct D-pad taps (< 128 ms apart) must never be swallowed.
+        await emit('dpaddown', 1.0);
+        await emit('dpaddown', 0.0);
+        await waitMs(25);
+        await emit('dpaddown', 1.0);
+        await emit('dpaddown', 0.0);
+        await waitMs(25);
+        await emit('dpadright', 1.0);
+        await emit('dpadright', 0.0);
+        expect(calls, ['down', 'down', 'right']);
+        calls.clear();
+
+        // 3. Left stick uses normalized [-1, 1] engage (0.60) and release (< 0.50),
+        // without double-firing on analog micro-jitter while held.
+        await emit('leftthumbsticky', -0.65, type: 'analog');
+        expect(calls, ['down']);
+        await emit('leftthumbsticky', -0.72, type: 'analog');
+        await emit('leftthumbsticky', -0.88, type: 'analog');
+        expect(calls, ['down']);
+        await emit('leftthumbsticky', -0.30, type: 'analog');
+        await waitMs(25);
+        await emit('leftthumbsticky', -0.65, type: 'analog');
+        expect(calls, ['down', 'down']);
+      } finally {
+        nav.dispose();
+        messenger.setMockMethodCallHandler(nativeChannel, null);
+        SfxService().setEnabled(sfxWasEnabled);
+      }
+    },
+  );
 }

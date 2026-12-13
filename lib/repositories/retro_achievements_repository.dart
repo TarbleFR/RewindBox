@@ -123,6 +123,10 @@ class RetroAchievementsRepository {
 
   // ── Game ID lookups (for RA game matching) ────────────────────────────────
 
+  /// Clears the cached RetroAchievements hash -> game_id lookups.
+  static void clearHashLookupCache() =>
+      SqliteService.clearRetroAchievementsHashCache();
+
   /// Resolves RA game_id by MD5 hash and console ID string.
   static Future<int?> getGameIdByHash(String raHash, String raConsoleId) =>
       SqliteService.getRetroAchievementsGameIdByHash(raHash, raConsoleId);
@@ -187,21 +191,9 @@ class RetroAchievementsRepository {
   // ── Game ID lookups (for RA game matching) ────────────────────────────────
 
   /// Finds RA game_id by exact MD5 hash match in app_ra_game_list.
-  /// Returns 0 (not found) or the game_id.
-  static Future<int?> findGameIdByHash(String md5Hash) async {
-    final db = await SqliteService.getDatabase();
-    final results = await db.rawQuery(
-      '''
-      SELECT game_id
-      FROM app_ra_game_list
-      WHERE hash COLLATE NOCASE = ?
-      LIMIT 1
-      ''',
-      [md5Hash],
-    );
-    if (results.isEmpty) return null;
-    return int.tryParse(results.first['game_id']?.toString() ?? '0') ?? 0;
-  }
+  /// Returns null (not found) or the game_id.
+  static Future<int?> findGameIdByHash(String md5Hash) =>
+      SqliteService.findRetroAchievementsGameIdByHash(md5Hash);
 
   /// Finds RA game_id by filename for a system, using exact then LIKE matching.
   /// [filenameWithoutExt] should already be sanitized (no brackets/parens).

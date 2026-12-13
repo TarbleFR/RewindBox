@@ -1,10 +1,89 @@
 import 'dart:io';
+import 'dart:isolate';
 import 'package:archive/archive_io.dart';
 import 'package:path/path.dart' as path;
 import 'package:flutter_7zip/flutter_7zip.dart' as f7z;
 import 'config_service.dart';
 import '../utils/optimized_md5_utils.dart';
 import 'package:neostation/services/logger_service.dart';
+
+String? _safeExtractTarget(String tempDirPath, String entryName) {
+  final normalizedRoot = path.normalize(path.absolute(tempDirPath));
+  final candidate = path.normalize(path.join(normalizedRoot, entryName));
+  if (!path.isWithin(normalizedRoot, candidate)) return null;
+  return candidate;
+}
+
+String? _extract7zFileInIsolate(String archivePath, String tempDirPath) {
+  final archive = f7z.SZArchive.open(archivePath);
+  try {
+    String? largestFilePath;
+    int largestSize = -1;
+    int largestIndex = -1;
+
+    for (int i = 0; i < archive.numFiles; i++) {
+      final file = archive.getFile(i);
+      if (!file.isDirectory && file.size > largestSize) {
+        largestSize = file.size;
+        largestIndex = i;
+      }
+    }
+
+    if (largestIndex != -1) {
+      final file = archive.getFile(largestIndex);
+      final outPath = _safeExtractTarget(tempDirPath, file.name);
+      if (outPath != null) {
+        final outFile = File(outPath);
+        if (!outFile.parent.existsSync()) {
+          outFile.parent.createSync(recursive: true);
+        }
+        archive.extractToFile(largestIndex, outPath);
+        largestFilePath = outPath;
+      }
+    }
+
+    return largestFilePath;
+  } finally {
+    archive.dispose();
+  }
+}
+
+String? _extractZipFileInIsolate(String zipPath, String tempDirPath) {
+  InputFileStream? input;
+  try {
+    input = InputFileStream(zipPath);
+    final archive = ZipDecoder().decodeStream(input);
+
+    ArchiveFile? largestFile;
+    String? largestOutPath;
+    for (final file in archive) {
+      if (!file.isFile) continue;
+      final candidate = _safeExtractTarget(tempDirPath, file.name);
+      if (candidate == null) continue;
+      if (largestFile == null || file.size > largestFile.size) {
+        largestFile = file;
+        largestOutPath = candidate;
+      }
+    }
+
+    if (largestFile != null && largestOutPath != null) {
+      final outFile = File(largestOutPath);
+      if (!outFile.parent.existsSync()) {
+        outFile.parent.createSync(recursive: true);
+      }
+      final output = OutputFileStream(largestOutPath);
+      try {
+        largestFile.writeContent(output);
+      } finally {
+        output.closeSync();
+      }
+      return largestOutPath;
+    }
+    return null;
+  } finally {
+    input?.closeSync();
+  }
+}
 
 /// Service responsible for managing compressed archive operations (ZIP, 7z).
 ///
@@ -72,35 +151,9 @@ class ArchiveService {
         isTempFile = true;
       }
 
-      final archive = f7z.SZArchive.open(pathToExtract);
-      String? largestFilePath;
-      int largestSize = -1;
-      int largestIndex = -1;
-
-      for (int i = 0; i < archive.numFiles; i++) {
-        final file = archive.getFile(i);
-        if (!file.isDirectory) {
-          if (file.size > largestSize) {
-            largestSize = file.size;
-            largestIndex = i;
-          }
-        }
-      }
-
-      if (largestIndex != -1) {
-        final file = archive.getFile(largestIndex);
-        final outPath = path.join(tempDirPath, file.name);
-
-        final outFile = File(outPath);
-        if (!await outFile.parent.exists()) {
-          await outFile.parent.create(recursive: true);
-        }
-
-        archive.extractToFile(largestIndex, outPath);
-        largestFilePath = outPath;
-      }
-
-      archive.dispose();
+      final largestFilePath = await Isolate.run(
+        () => _extract7zFileInIsolate(pathToExtract, tempDirPath),
+      );
 
       if (isTempFile) {
         await File(pathToExtract).delete();
@@ -113,26 +166,35 @@ class ArchiveService {
     }
   }
 
-  /// Internal logic for ZIP extraction using the pure Dart [Archive] package.
+  /// Internal logic for ZIP extraction using streaming decode off the UI isolate.
   ///
-  /// Decodes bytes directly to support Scoped Storage (SAF) URI sources.
+  /// Falls back to reading bytes when an Android SAF `content://` URI is passed.
   static Future<String?> _extractZip(String zipPath, String tempDirPath) async {
     try {
+      if (!(Platform.isAndroid && zipPath.startsWith('content://'))) {
+        return await Isolate.run(
+          () => _extractZipFileInIsolate(zipPath, tempDirPath),
+        );
+      }
+
       final bytes = await OptimizedMd5Utils.readAllBytes(zipPath);
       final archive = ZipDecoder().decodeBytes(bytes);
 
       ArchiveFile? largestFile;
+      String? filePath;
 
       for (final file in archive) {
         if (file.isFile) {
+          final candidate = _safeExtractTarget(tempDirPath, file.name);
+          if (candidate == null) continue;
           if (largestFile == null || file.size > largestFile.size) {
             largestFile = file;
+            filePath = candidate;
           }
         }
       }
 
-      if (largestFile != null) {
-        final filePath = path.join(tempDirPath, largestFile.name);
+      if (largestFile != null && filePath != null) {
         final outFile = File(filePath);
         await outFile.create(recursive: true);
 

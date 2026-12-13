@@ -271,7 +271,8 @@ class CenteredScrollController with WindowListener, WidgetsBindingObserver {
 
     _currentSelectedIndex = index;
 
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    void apply() {
+      if (_disposed || !scrollController.hasClients) return;
       final targetOffset = _calculateTargetOffset(index);
       if (targetOffset == null) return;
 
@@ -288,7 +289,13 @@ class CenteredScrollController with WindowListener, WidgetsBindingObserver {
       } catch (e) {
         _log.e('CenteredScrollController: Error scrolling to index: $e');
       }
-    });
+    }
+
+    if (scrollController.position.hasViewportDimension) {
+      apply();
+    } else {
+      WidgetsBinding.instance.addPostFrameCallback((_) => apply());
+    }
   }
 
   /// Manually updates the tracked selected index without triggering a scroll.

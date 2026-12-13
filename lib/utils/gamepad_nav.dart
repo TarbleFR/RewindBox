@@ -357,16 +357,20 @@ class GamepadNavigation {
 
   String? _currentGamepadId;
 
-  final GamepadEventTranslator _translator = GamepadEventTranslator();
+  late final GamepadEventTranslator _translator = GamepadEventTranslator(
+    isNormalizedPlatformOverride: _usesNormalizedGamepad ? true : null,
+  );
 
   bool _keyboardInitialized = false;
   int _initializationGeneration = 0;
 
   bool get isAndroid => Platform.isAndroid;
+  bool get isIOS => Platform.isIOS;
   bool get isWindows => Platform.isWindows;
   bool get isLinux => Platform.isLinux;
   bool get isDesktop =>
       Platform.isWindows || Platform.isLinux || Platform.isMacOS;
+  bool get _usesNormalizedGamepad => isWindows || isIOS;
 
   GamepadNavigation({
     this.onNavigateUp,
@@ -719,7 +723,7 @@ class GamepadNavigation {
         final isShoulder = isShoulderInput;
 
         if (isDirectional) {
-          if (!isWindows) {
+          if (!_usesNormalizedGamepad) {
             if (_lastDirectionalEventTime != null &&
                 now.difference(_lastDirectionalEventTime!).inMilliseconds <
                     _directionalThrottleMs) {
@@ -851,7 +855,9 @@ class GamepadNavigation {
 
     bool shouldProcess;
 
-    // Directional and shoulder buttons usually fire on press.
+    // Directional and shoulder buttons fire on press.
+    // Face/system buttons fire immediately on press on mobile (Android & iOS)
+    // and on release on Desktop.
     if (event.inputType == GamepadInputType.dpadUp ||
         event.inputType == GamepadInputType.dpadDown ||
         event.inputType == GamepadInputType.dpadLeft ||
@@ -863,8 +869,7 @@ class GamepadNavigation {
         event.inputType == GamepadInputType.buttonRT) {
       shouldProcess = event.isPressed;
     } else {
-      // Standard buttons fire on press for Android, and on release for Desktop (Standard UX).
-      shouldProcess = isAndroid ? event.isPressed : !event.isPressed;
+      shouldProcess = (isAndroid || isIOS) ? event.isPressed : !event.isPressed;
     }
 
     if (!shouldProcess && !event.isReleased) return;
@@ -902,9 +907,11 @@ class GamepadNavigation {
         break;
 
       case GamepadInputType.leftStickX:
-        if (isWindows) {
-          // GameInput reports the stick axis normalized to [-1, 1], +X = right.
+        if (_usesNormalizedGamepad) {
+          // Windows GameInput and iOS GameController report the stick axis
+          // normalized to [-1, 1], +X = right.
           final normalizedValue = event.value;
+          final engageThreshold = isIOS ? 0.60 : 0.65;
 
           if (normalizedValue.abs() < 0.5) {
             _stopRepeatTimer(GamepadInputType.dpadLeft);
@@ -912,12 +919,12 @@ class GamepadNavigation {
             return;
           }
 
-          if (normalizedValue > 0.65) {
+          if (normalizedValue > engageThreshold) {
             _handleDirectionalAction(
               GamepadInputType.dpadRight,
               onNavigateRight,
             );
-          } else if (normalizedValue < -0.65) {
+          } else if (normalizedValue < -engageThreshold) {
             _handleDirectionalAction(GamepadInputType.dpadLeft, onNavigateLeft);
           } else {
             _stopRepeatTimer(GamepadInputType.dpadLeft);
@@ -936,9 +943,11 @@ class GamepadNavigation {
         break;
 
       case GamepadInputType.leftStickY:
-        if (isWindows) {
-          // GameInput reports the stick axis normalized to [-1, 1], +Y = up.
+        if (_usesNormalizedGamepad) {
+          // Windows GameInput and iOS GameController report the stick axis
+          // normalized to [-1, 1], +Y = up.
           final normalizedValue = event.value;
+          final engageThreshold = isIOS ? 0.60 : 0.65;
 
           if (normalizedValue.abs() < 0.5) {
             _stopRepeatTimer(GamepadInputType.dpadUp);
@@ -946,9 +955,9 @@ class GamepadNavigation {
             return;
           }
 
-          if (normalizedValue > 0.65) {
+          if (normalizedValue > engageThreshold) {
             _handleDirectionalAction(GamepadInputType.dpadUp, onNavigateUp);
-          } else if (normalizedValue < -0.65) {
+          } else if (normalizedValue < -engageThreshold) {
             _handleDirectionalAction(GamepadInputType.dpadDown, onNavigateDown);
           } else {
             _stopRepeatTimer(GamepadInputType.dpadUp);
