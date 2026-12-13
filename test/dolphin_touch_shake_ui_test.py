@@ -599,12 +599,14 @@ static NSArray<NSString*>* TouchDefaults(void) {
   gameCube.wii = YES;
   XCTAssertEqual([gameCube numberOfSectionsInTableView:gameCube.tableView], 2);
   XCTAssertEqualObjects([gameCube tableView:gameCube.tableView titleForHeaderInSection:1], @"bindings-fr");
-  // A Wii game browsing the GameCube controller page.
+  // A Wii game browsing the GameCube controller page: no Shake row, keeps Controller profile row.
   DolphinSessionMenu* wii = [self controlsForWiiSession:YES labels:[self labels:@"fr"]
                                              navigation:&navigation requests:requests];
   wii.wii = NO;
   XCTAssertEqual([wii numberOfSectionsInTableView:wii.tableView], 2);
-  XCTAssertEqual([wii tableView:wii.tableView numberOfRowsInSection:0], 3);
+  XCTAssertEqual([wii tableView:wii.tableView numberOfRowsInSection:0], 4);
+  UITableViewCell* gcProfile = [wii tableView:wii.tableView cellForRowAtIndexPath:[NSIndexPath indexPathForRow:3 inSection:0]];
+  XCTAssertEqualObjects(gcProfile.accessibilityIdentifier, @"dolphinControllerProfile");
   // Pages built directly (older callers) keep their two sections.
   DolphinSessionMenu* direct = [DolphinSessionMenu new];
   direct.wii = YES;
@@ -614,6 +616,42 @@ static NSArray<NSString*>* TouchDefaults(void) {
   [direct loadViewIfNeeded];
   XCTAssertEqual([direct numberOfSectionsInTableView:direct.tableView], 2);
   XCTAssertEqual([direct tableView:direct.tableView numberOfRowsInSection:1], 4);
+  XCTAssertEqual(requests.count, 0U);
+}
+
+- (void)testVisualControllerMapperPushesShowsHotspotsAndKeepsLegacyListFallback {
+  UINavigationController* navigation = nil;
+  NSMutableArray* requests = [NSMutableArray array];
+  DolphinSessionMenu* controls = [self controlsForWiiSession:YES labels:[self labels:@"fr"]
+                                                  navigation:&navigation requests:requests];
+  UIView* header = controls.tableView.tableHeaderView;
+  XCTAssertNotNil(header, @"Controls page exposes visual controller mapper header card");
+  UIButton* launchBtn = nil;
+  for (UIView* sub in header.subviews) {
+    if ([sub isKindOfClass:UIButton.class] && [sub.accessibilityIdentifier isEqual:@"dolphinVisualControllerMapperButton"]) {
+      launchBtn = (UIButton*)sub;
+      break;
+    }
+  }
+  XCTAssertNotNil(launchBtn, @"Visual controller mapper card button must exist");
+  [launchBtn sendActionsForControlEvents:UIControlEventTouchUpInside];
+  Wait(0.05);
+  UIViewController* top = navigation.topViewController;
+  XCTAssertNotEqual(top, controls, @"Tapping visual card pushes visual controller mapper");
+  XCTAssertEqualObjects(NSStringFromClass(top.class), @"DOLVisualControllerMapperController");
+  [top loadViewIfNeeded];
+  // Legacy list button pops back cleanly to the classic list without altering bindings.
+  UIBarButtonItem* legacyItem = nil;
+  for (UIBarButtonItem* item in top.navigationItem.rightBarButtonItems) {
+    if ([item.accessibilityIdentifier isEqual:@"dolphinVisualMapperLegacyListButton"]) legacyItem = item;
+  }
+  XCTAssertNotNil(legacyItem, @"Visual mapper must expose classic list fallback button");
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
+  [legacyItem.target performSelector:legacyItem.action];
+#pragma clang diagnostic pop
+  Wait(0.05);
+  XCTAssertEqual(navigation.topViewController, controls, @"Classic list button returns to legacy controls list");
   XCTAssertEqual(requests.count, 0U);
 }
 @end

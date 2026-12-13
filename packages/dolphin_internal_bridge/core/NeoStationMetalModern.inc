@@ -1665,13 +1665,23 @@ bool Metal::MetalFXFrameInterpolator::IsSupported(id<MTLDevice> device)
 
 void Metal::MetalFXFrameInterpolator::EnterBackoffCooldown()
 {
-  m_backoff_tier = std::min<u32>(m_backoff_tier + 1u, 3u);
-  m_backoff_frames = 180u << (m_backoff_tier - 1u);  // 180 -> 360 -> 720 frames (~3s -> 6s -> 12s)
+  m_backoff_tier = std::min<u32>(m_backoff_tier + 1u, 4u);
+  static constexpr u32 kBackoffFrames[4] = {180u, 600u, 1800u, 3600u};  // ~3s -> 10s -> 30s -> 60s
+  m_backoff_frames = kBackoffFrames[m_backoff_tier - 1u];
   m_consec_overloads = 0;
   m_consec_slow_native = 0;
   m_consec_healthy = 0;
   m_metrics->ema_gpu_ms.store(0.0, std::memory_order_relaxed);
-  ResetHistory();
+  if (m_backoff_tier >= 2u)
+  {
+    // Release the ~30 MB offscreen history/pyramid/MetalFX allocation pool during sustained
+    // slowdowns so native 4x emulation reclaims VRAM and avoids repeated wakeup allocations.
+    ReleaseResources();
+  }
+  else
+  {
+    ResetHistory();
+  }
 }
 
 bool Metal::MetalFXFrameInterpolator::ShouldUseOffscreenTarget(id<MTLDevice> device, bool enabled)
@@ -1732,21 +1742,33 @@ bool Metal::MetalFXFrameInterpolator::ShouldUseOffscreenTarget(id<MTLDevice> dev
     return false;
   }
 
-  // Native headroom gate: FrameGen must enhance an already smooth native game (30 or 60 FPS at
-  // ~100% emulation speed), never steal GPU cycles from a game currently struggling below target.
-  const double native_speed = Core::System::GetInstance().GetPerfMetrics().GetSpeed();
-  if (native_speed > 0.05 && native_speed < 0.94)
+  // Native headroom gate: FrameGen must enhance an already smooth native game with genuine spare
+  // GPU/CPU headroom (speed >= 96% AND unconstrained max_speed >= 125%), never allocate offscreen
+  // targets or steal GPU cycles from a game running at or near saturation (e.g. 4x Mario Kart Wii).
+  const auto& perf = Core::System::GetInstance().GetPerfMetrics();
+  const double native_speed = perf.GetSpeed();
+  const double max_speed = perf.GetMaxSpeed();
+  const bool speed_ok = (native_speed <= 0.05) || (native_speed >= 0.96);
+  const bool headroom_ok = !std::isfinite(max_speed) || (max_speed <= 0.05) || (max_speed >= 1.25);
+  if (!speed_ok || !headroom_ok)
   {
+    m_consec_healthy = 0;
     ++m_consec_slow_native;
     if (m_consec_slow_native >= 4)
-    {
       EnterBackoffCooldown();
-      return false;
-    }
+    else
+      ResetHistory();
+    return false;
   }
-  else if (native_speed >= 0.96)
+
+  m_consec_slow_native = 0;
+  if (!m_has_prev)
   {
-    m_consec_slow_native = 0;
+    // Require 15 consecutive frames (~0.25s) of sustained headroom before allocating offscreen
+    // history buffers so brief menu/pause transitions never ambush a saturated race.
+    if (++m_consec_healthy < 15)
+      return false;
+    m_consec_healthy = 0;
   }
 
   return true;
@@ -2216,8 +2238,12 @@ bool Metal::MetalFXFrameInterpolator::EncodePresentOnDedicatedCmdBuf(
   const double dt = (m_last_native_time > 0.0) ? (now - m_last_native_time) : 0.0;
   m_last_native_time = now;
 
-  const double native_speed = Core::System::GetInstance().GetPerfMetrics().GetSpeed();
-  const bool native_headroom_ok = (native_speed <= 0.05) || (native_speed >= 0.94);
+  const auto& perf = Core::System::GetInstance().GetPerfMetrics();
+  const double native_speed = perf.GetSpeed();
+  const double max_speed = perf.GetMaxSpeed();
+  const bool native_headroom_ok =
+      ((native_speed <= 0.05) || (native_speed >= 0.96)) &&
+      (!std::isfinite(max_speed) || (max_speed <= 0.05) || (max_speed >= 1.25));
   const bool steady_dt = dt >= 0.012 && dt <= 0.042;
   const bool timing_ready = m_has_prev && steady_dt && native_headroom_ok;
   const bool thermal_ok = !IsThermalOrPowerConstrained();

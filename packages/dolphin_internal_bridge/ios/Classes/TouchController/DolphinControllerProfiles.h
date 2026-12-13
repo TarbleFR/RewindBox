@@ -110,13 +110,13 @@ inline std::vector<std::pair<std::string, std::string>> BindingsForProfile(Profi
 
   if (id == ProfileId::MarioKartWii) {
     // Generic Mario Kart Wii profile for any physical MFi gamepad (Xbox, PlayStation,
-    // Switch Pro, Backbone, etc.), working identically in Nunchuk or Classic mode:
-    //   RB / R1 (R Shoulder) -> Buttons/B & Classic R (Drift / Hop)
+    // Switch Pro, Backbone, etc.), working identically in Nunchuk, Classic, or GameCube mode:
+    //   RB / R1 & RT / R2 -> Buttons/B & Classic R (Drift / Hop)
     //   Select / Share (Options) -> Shake X/Y/Z & Classic D-Pad Up (Trick jump / Wheelie / Shake)
     //   A / Cross -> Accelerate, LT / L2 -> Item, LB / L1 -> Look behind, L Stick -> Steer, Start -> Pause (+)
     out = {
       {"Buttons/A", "`Button A`"},
-      {"Buttons/B", "`R Shoulder` | `Button B`"},
+      {"Buttons/B", "`R Shoulder` | (`R Trigger` > 0.35) | `Button B`"},
       {"Buttons/1", "`Button X`"},
       {"Buttons/2", "`Button Y`"},
       {"Buttons/-", "`L Stick`"},
@@ -130,13 +130,13 @@ inline std::vector<std::pair<std::string, std::string>> BindingsForProfile(Profi
       {"Shake/Y", DolphinShakeAssignment::Compose("`Options`", slot, 1)},
       {"Shake/Z", DolphinShakeAssignment::Compose("`Options`", slot, 2)},
       {"Extension/Nunchuk/Buttons/C", "`L Shoulder`"},
-      {"Extension/Nunchuk/Buttons/Z", "`L Trigger`"},
+      {"Extension/Nunchuk/Buttons/Z", "`L Trigger` > 0.35"},
       {"Extension/Nunchuk/Stick/Up", "`L Stick Y+`"},
       {"Extension/Nunchuk/Stick/Down", "`L Stick Y-`"},
       {"Extension/Nunchuk/Stick/Left", "`L Stick X-`"},
       {"Extension/Nunchuk/Stick/Right", "`L Stick X+`"},
       // Classic Controller bindings in case the player switches Extension to Classic:
-      //   RB / RT -> Classic R (Drift / Hop), Select / D-Pad Up -> Classic D-Pad Up (Trick / Wheelie).
+      //   RB / RT -> Classic R (Drift / Hop), LT -> Classic L (Item), Select / D-Pad Up -> Trick / Wheelie.
       {"Extension/Classic/Buttons/A", "`Button A`"},
       {"Extension/Classic/Buttons/B", "`Button B`"},
       {"Extension/Classic/Buttons/X", "`Button X`"},
@@ -146,9 +146,9 @@ inline std::vector<std::pair<std::string, std::string>> BindingsForProfile(Profi
       {"Extension/Classic/Buttons/Home", "`Home`"},
       {"Extension/Classic/Buttons/ZL", "`L Shoulder`"},
       {"Extension/Classic/Buttons/ZR", "`Button X`"},
-      {"Extension/Classic/Triggers/L", "`L Trigger`"},
+      {"Extension/Classic/Triggers/L", "`L Trigger` > 0.35"},
       {"Extension/Classic/Triggers/L-Analog", "`L Trigger`"},
-      {"Extension/Classic/Triggers/R", "`R Shoulder` | `R Trigger`"},
+      {"Extension/Classic/Triggers/R", "`R Shoulder` | (`R Trigger` > 0.35)"},
       {"Extension/Classic/Triggers/R-Analog", "`R Shoulder` | `R Trigger`"},
       {"Extension/Classic/D-Pad/Up", "`D-Pad Up` | `Options`"},
       {"Extension/Classic/D-Pad/Down", "`D-Pad Down`"},
@@ -195,9 +195,9 @@ inline std::vector<std::pair<std::string, std::string>> BindingsForProfile(Profi
       {"Extension/Classic/Buttons/Home", "`Home`"},
       {"Extension/Classic/Buttons/ZL", "`L Shoulder`"},
       {"Extension/Classic/Buttons/ZR", "`R Shoulder`"},
-      {"Extension/Classic/Triggers/L", "`L Trigger`"},
+      {"Extension/Classic/Triggers/L", "`L Trigger` > 0.35"},
       {"Extension/Classic/Triggers/L-Analog", "`L Trigger`"},
-      {"Extension/Classic/Triggers/R", "`R Trigger`"},
+      {"Extension/Classic/Triggers/R", "`R Trigger` > 0.35"},
       {"Extension/Classic/Triggers/R-Analog", "`R Trigger`"},
       {"Extension/Classic/D-Pad/Up", "`D-Pad Up`"},
       {"Extension/Classic/D-Pad/Down", "`D-Pad Down`"},
@@ -216,6 +216,75 @@ inline std::vector<std::pair<std::string, std::string>> BindingsForProfile(Profi
   return out;
 }
 
+// Control bindings written for GameCube Port 1..4 (`GCPad`, wii = 0).
+// Mario Kart Wii defaults to GameCube Port 1 whenever a GameCube pad is connected,
+// so applying the profile to BOTH GCPad and Wiimote guarantees the bindings work in-game
+// regardless of which controller mode the game selects.
+inline std::vector<std::pair<std::string, std::string>> GCBindingsForProfile(ProfileId id, int slot) {
+  std::vector<std::pair<std::string, std::string>> out;
+  if (!DolphinShakeAssignment::ValidSlot(slot)) return out;
+
+  if (id == ProfileId::MarioKartWii) {
+    // GameCube layout for Mario Kart Wii on any physical MFi gamepad:
+    //   RB / R1 & RT / R2 -> Triggers/R (Hop / Drift — crisp digital trigger at > 35%)
+    //   LT / L2 -> Triggers/L (Use / Hold item)
+    //   Select / Share (Options) & D-Pad Up -> D-Pad/Up (Trick jump / Wheelie)
+    //   LB / L1 -> Buttons/Z (Look behind)
+    //   A -> Accelerate, B -> Brake / Reverse, Start -> Pause
+    out = {
+      {"Buttons/A", "`Button A`"},
+      {"Buttons/B", "`Button B`"},
+      {"Buttons/X", "`Button X`"},
+      {"Buttons/Y", "`Button Y`"},
+      {"Buttons/Z", "`L Shoulder`"},
+      {"Buttons/Start", "`Menu`"},
+      {"Triggers/L", "`L Trigger` > 0.35"},
+      {"Triggers/L-Analog", "`L Trigger`"},
+      {"Triggers/R", "`R Shoulder` | (`R Trigger` > 0.35)"},
+      {"Triggers/R-Analog", "`R Trigger` | `R Shoulder`"},
+      {"D-Pad/Up", "`D-Pad Up` | `Options`"},
+      {"D-Pad/Down", "`D-Pad Down`"},
+      {"D-Pad/Left", "`D-Pad Left`"},
+      {"D-Pad/Right", "`D-Pad Right`"},
+      {"Main Stick/Up", "`L Stick Y+`"},
+      {"Main Stick/Down", "`L Stick Y-`"},
+      {"Main Stick/Left", "`L Stick X-`"},
+      {"Main Stick/Right", "`L Stick X+`"},
+      {"C-Stick/Up", "`R Stick Y+`"},
+      {"C-Stick/Down", "`R Stick Y-`"},
+      {"C-Stick/Left", "`R Stick X-`"},
+      {"C-Stick/Right", "`R Stick X+`"},
+    };
+  } else if (id == ProfileId::StandardPhysical) {
+    // Stock GameCube physical gamepad layout with working digital L/R trigger thresholds.
+    out = {
+      {"Buttons/A", "`Button A`"},
+      {"Buttons/B", "`Button B`"},
+      {"Buttons/X", "`Button X`"},
+      {"Buttons/Y", "`Button Y`"},
+      {"Buttons/Z", "`R Shoulder`"},
+      {"Buttons/Start", "`Menu`"},
+      {"Triggers/L", "`L Trigger` > 0.35"},
+      {"Triggers/L-Analog", "`L Trigger`"},
+      {"Triggers/R", "`R Trigger` > 0.35"},
+      {"Triggers/R-Analog", "`R Trigger`"},
+      {"D-Pad/Up", "`D-Pad Up`"},
+      {"D-Pad/Down", "`D-Pad Down`"},
+      {"D-Pad/Left", "`D-Pad Left`"},
+      {"D-Pad/Right", "`D-Pad Right`"},
+      {"Main Stick/Up", "`L Stick Y+`"},
+      {"Main Stick/Down", "`L Stick Y-`"},
+      {"Main Stick/Left", "`L Stick X-`"},
+      {"Main Stick/Right", "`L Stick X+`"},
+      {"C-Stick/Up", "`R Stick Y+`"},
+      {"C-Stick/Down", "`R Stick Y-`"},
+      {"C-Stick/Left", "`R Stick X-`"},
+      {"C-Stick/Right", "`R Stick X+`"},
+    };
+  }
+  return out;
+}
+
 inline bool HasRequiredCoreControls(const std::map<std::string, std::string>& controls) {
   return controls.count("Buttons/B") > 0 &&
          controls.count("Shake/X") > 0 &&
@@ -223,11 +292,49 @@ inline bool HasRequiredCoreControls(const std::map<std::string, std::string>& co
          controls.count("Shake/Z") > 0;
 }
 
+inline bool HasRequiredGCControls(const std::map<std::string, std::string>& controls) {
+  return controls.count("Buttons/A") > 0 &&
+         controls.count("Triggers/L") > 0 &&
+         controls.count("Triggers/R") > 0 &&
+         controls.count("D-Pad/Up") > 0;
+}
+
+inline ProfileId DetectActiveGCProfile(const std::string& device,
+                                       const std::map<std::string, std::string>& controls,
+                                       int slot) {
+  if (!IsPhysicalDeviceName(device) || !DolphinShakeAssignment::ValidSlot(slot))
+    return ProfileId::Custom;
+  auto findTrimmed = [&](const char* key) -> std::string {
+    const auto it = controls.find(key);
+    return it == controls.end() ? std::string() : DolphinShakeAssignment::Detail::Trim(it->second);
+  };
+  const std::string trigR = findTrimmed("Triggers/R");
+  const std::string trigL = findTrimmed("Triggers/L");
+  const std::string dpadUp = findTrimmed("D-Pad/Up");
+  const std::string btnZ = findTrimmed("Buttons/Z");
+  if (trigR == "`R Shoulder` | (`R Trigger` > 0.35)" &&
+      trigL == "`L Trigger` > 0.35" &&
+      dpadUp == "`D-Pad Up` | `Options`" &&
+      btnZ == "`L Shoulder`") {
+    return ProfileId::MarioKartWii;
+  }
+  if (trigR == "`R Trigger` > 0.35" &&
+      trigL == "`L Trigger` > 0.35" &&
+      dpadUp == "`D-Pad Up`" &&
+      btnZ == "`R Shoulder`") {
+    return ProfileId::StandardPhysical;
+  }
+  return ProfileId::Custom;
+}
+
 inline ProfileId DetectActiveProfile(const std::string& device,
                                      const std::map<std::string, std::string>& controls,
                                      int slot) {
   if (!IsPhysicalDeviceName(device) || !DolphinShakeAssignment::ValidSlot(slot))
     return ProfileId::Custom;
+  // Auto-detect GameCube vs Wii snapshot by checking for Wii Shake controls.
+  if (controls.count("Shake/X") == 0 && controls.count("Triggers/R") > 0)
+    return DetectActiveGCProfile(device, controls, slot);
   auto findTrimmed = [&](const char* key) -> std::string {
     const auto it = controls.find(key);
     return it == controls.end() ? std::string() : DolphinShakeAssignment::Detail::Trim(it->second);
@@ -236,7 +343,9 @@ inline ProfileId DetectActiveProfile(const std::string& device,
   const std::string minus = findTrimmed("Buttons/-");
   const auto shake = DolphinShakeAssignment::Summarize(
       findTrimmed("Shake/X"), findTrimmed("Shake/Y"), findTrimmed("Shake/Z"), slot);
-  if (!shake.mixed && b == "`R Shoulder` | `Button B`" && shake.input == "`Options`")
+  if (!shake.mixed &&
+      b == "`R Shoulder` | (`R Trigger` > 0.35) | `Button B`" &&
+      shake.input == "`Options`")
     return ProfileId::MarioKartWii;
   if (!shake.mixed && b == "`Button B`" && minus == "`Options`" && shake.input == "`R Shoulder`")
     return ProfileId::StandardPhysical;
@@ -303,7 +412,7 @@ static inline NSString* DOLControllerProfileText(NSString* key, NSString* _Nulla
       @"en": @{
         @"row": @"Controller profile",
         @"mkwiiTitle": @"Mario Kart Wii",
-        @"mkwiiSubtitle": @"RB / R1: drift · Select: hop / shake · A: accelerate · LT / L2: item · LB / L1: rear view",
+        @"mkwiiSubtitle": @"RB / RT: drift · Select: hop / shake · A: accelerate · LT: item · LB: rear view (Wii & GC)",
         @"preloadedPrefix": @"Preloaded for this game",
         @"standardTitle": @"Standard Wii controller",
         @"standardSubtitle": @"Default gamepad layout (RB / R1: shake · B: brake / back · Select: -)",
@@ -313,7 +422,7 @@ static inline NSString* DOLControllerProfileText(NSString* key, NSString* _Nulla
       @"fr": @{
         @"row": @"Profil de commandes",
         @"mkwiiTitle": @"Mario Kart Wii",
-        @"mkwiiSubtitle": @"RB / R1 : déraper · Select : sauter / secouer · A : accélérer · LT / L2 : objet · LB / L1 : arrière",
+        @"mkwiiSubtitle": @"RB / RT : déraper · Select : sauter / secouer · A : accélérer · LT : objet · LB : arrière (Wii & GC)",
         @"preloadedPrefix": @"Préchargé pour ce jeu",
         @"standardTitle": @"Manette Wii standard",
         @"standardSubtitle": @"Réglage par défaut (RB / R1 : secouer · B : freiner / retour · Select : -)",
@@ -323,7 +432,7 @@ static inline NSString* DOLControllerProfileText(NSString* key, NSString* _Nulla
       @"de": @{
         @"row": @"Steuerungsprofil",
         @"mkwiiTitle": @"Mario Kart Wii",
-        @"mkwiiSubtitle": @"RB / R1: Driften · Select: Springen / Schütteln · A: Gas · LT / L2: Item · LB / L1: Rückblick",
+        @"mkwiiSubtitle": @"RB / RT: Driften · Select: Springen / Schütteln · A: Gas · LT: Item · LB: Rückblick (Wii & GC)",
         @"preloadedPrefix": @"Für dieses Spiel vorgeladen",
         @"standardTitle": @"Standard-Wii-Controller",
         @"standardSubtitle": @"Standardbelegung (RB / R1: Schütteln · B: Bremsen / Zurück · Select: -)",
@@ -333,7 +442,7 @@ static inline NSString* DOLControllerProfileText(NSString* key, NSString* _Nulla
       @"es": @{
         @"row": @"Perfil de controles",
         @"mkwiiTitle": @"Mario Kart Wii",
-        @"mkwiiSubtitle": @"RB / R1: derrapar · Select: saltar / agitar · A: acelerar · LT / L2: objeto · LB / L1: mirar atrás",
+        @"mkwiiSubtitle": @"RB / RT: derrapar · Select: saltar / agitar · A: acelerar · LT: objeto · LB: mirar atrás (Wii & GC)",
         @"preloadedPrefix": @"Precargado para este juego",
         @"standardTitle": @"Mando Wii estándar",
         @"standardSubtitle": @"Diseño predeterminado (RB / R1: agitar · B: frenar / atrás · Select: -)",
@@ -343,7 +452,7 @@ static inline NSString* DOLControllerProfileText(NSString* key, NSString* _Nulla
       @"it": @{
         @"row": @"Profilo comandi",
         @"mkwiiTitle": @"Mario Kart Wii",
-        @"mkwiiSubtitle": @"RB / R1: derapata · Select: salta / scuoti · A: accelera · LT / L2: oggetto · LB / L1: guarda dietro",
+        @"mkwiiSubtitle": @"RB / RT: derapata · Select: salta / scuoti · A: accelera · LT: oggetto · LB: guarda dietro (Wii & GC)",
         @"preloadedPrefix": @"Precaricato per questo gioco",
         @"standardTitle": @"Controller Wii standard",
         @"standardSubtitle": @"Layout predefinito (RB / R1: scuoti · B: frena / indietro · Select: -)",
@@ -353,7 +462,7 @@ static inline NSString* DOLControllerProfileText(NSString* key, NSString* _Nulla
       @"pt": @{
         @"row": @"Perfil de controles",
         @"mkwiiTitle": @"Mario Kart Wii",
-        @"mkwiiSubtitle": @"RB / R1: derrapar · Select: saltar / sacudir · A: acelerar · LT / L2: item · LB / L1: olhar atrás",
+        @"mkwiiSubtitle": @"RB / RT: derrapar · Select: saltar / sacudir · A: acelerar · LT: item · LB: olhar atrás (Wii & GC)",
         @"preloadedPrefix": @"Pré-carregado para este jogo",
         @"standardTitle": @"Controle Wii padrão",
         @"standardSubtitle": @"Padrão do controle (RB / R1: sacudir · B: frear / voltar · Select: -)",
@@ -363,7 +472,7 @@ static inline NSString* DOLControllerProfileText(NSString* key, NSString* _Nulla
       @"ru": @{
         @"row": @"Профиль управления",
         @"mkwiiTitle": @"Mario Kart Wii",
-        @"mkwiiSubtitle": @"RB / R1: дрифт · Select: прыжок / встряхнуть · A: газ · LT / L2: предмет · LB / L1: назад",
+        @"mkwiiSubtitle": @"RB / RT: дрифт · Select: прыжок / встряхнуть · A: газ · LT: предмет · LB: назад (Wii и GC)",
         @"preloadedPrefix": @"Предзагружено для этой игры",
         @"standardTitle": @"Стандартный контроллер Wii",
         @"standardSubtitle": @"По умолчанию (RB / R1: встряхивание · B: тормоз / назад · Select: -)",
@@ -373,7 +482,7 @@ static inline NSString* DOLControllerProfileText(NSString* key, NSString* _Nulla
       @"id": @{
         @"row": @"Profil kontrol",
         @"mkwiiTitle": @"Mario Kart Wii",
-        @"mkwiiSubtitle": @"RB / R1: drift · Select: lompat / goyangkan · A: gas · LT / L2: item · LB / L1: lihat belakang",
+        @"mkwiiSubtitle": @"RB / RT: drift · Select: lompat / goyangkan · A: gas · LT: item · LB: lihat belakang (Wii & GC)",
         @"preloadedPrefix": @"Dimuat otomatis untuk game ini",
         @"standardTitle": @"Kontroler Wii standar",
         @"standardSubtitle": @"Tata letak bawaan (RB / R1: goyangkan · B: rem / kembali · Select: -)",
@@ -383,7 +492,7 @@ static inline NSString* DOLControllerProfileText(NSString* key, NSString* _Nulla
       @"ja": @{
         @"row": @"コントローラプロファイル",
         @"mkwiiTitle": @"Mario Kart Wii",
-        @"mkwiiSubtitle": @"RB / R1: ドリフト · Select: ジャンプ / 振る · A: アクセル · LT / L2: アイテム · LB / L1: 後方確認",
+        @"mkwiiSubtitle": @"RB / RT: ドリフト · Select: ジャンプ / 振る · A: アクセル · LT: アイテム · LB: 後方確認 (Wii/GC)",
         @"preloadedPrefix": @"このゲーム用に事前読み込み済み",
         @"standardTitle": @"標準 Wii コントローラ",
         @"standardSubtitle": @"標準設定（RB / R1: 振る · B: ブレーキ / 戻る · Select: -）",
@@ -393,7 +502,7 @@ static inline NSString* DOLControllerProfileText(NSString* key, NSString* _Nulla
       @"ko": @{
         @"row": @"컨트롤러 프로필",
         @"mkwiiTitle": @"Mario Kart Wii",
-        @"mkwiiSubtitle": @"RB / R1: 드리프트 · Select: 점프 / 흔들기 · A: 가속 · LT / L2: 아이템 · LB / L1: 뒤 보기",
+        @"mkwiiSubtitle": @"RB / RT: 드리프트 · Select: 점프 / 흔들기 · A: 가속 · LT: 아이템 · LB: 뒤 보기 (Wii/GC)",
         @"preloadedPrefix": @"이 게임에 미리 로드됨",
         @"standardTitle": @"표준 Wii 컨트롤러",
         @"standardSubtitle": @"기본 배치 (RB / R1: 흔들기 · B: 브레이크 / 뒤로 · Select: -)",
@@ -403,7 +512,7 @@ static inline NSString* DOLControllerProfileText(NSString* key, NSString* _Nulla
       @"zh": @{
         @"row": @"手柄配置文件",
         @"mkwiiTitle": @"Mario Kart Wii",
-        @"mkwiiSubtitle": @"RB / R1：漂移 · Select：跳跃 / 摇动 · A：加速 · LT / L2：道具 · LB / L1：后视",
+        @"mkwiiSubtitle": @"RB / RT：漂移 · Select：跳跃 / 摇动 · A：加速 · LT：道具 · LB：后视（Wii 与 GC）",
         @"preloadedPrefix": @"已为此游戏预加载",
         @"standardTitle": @"标准 Wii 手柄",
         @"standardSubtitle": @"默认按键（RB / R1：摇动 · B：刹车 / 返回 · Select：-）",
@@ -413,7 +522,7 @@ static inline NSString* DOLControllerProfileText(NSString* key, NSString* _Nulla
       @"zh_Hant": @{
         @"row": @"控制器設定檔",
         @"mkwiiTitle": @"Mario Kart Wii",
-        @"mkwiiSubtitle": @"RB / R1：甩尾 · Select：跳躍 / 搖動 · A：加速 · LT / L2：道具 · LB / L1：後視",
+        @"mkwiiSubtitle": @"RB / RT：甩尾 · Select：跳躍 / 搖動 · A：加速 · LT：道具 · LB：後視（Wii 與 GC）",
         @"preloadedPrefix": @"已為此遊戲預載",
         @"standardTitle": @"標準 Wii 控制器",
         @"standardSubtitle": @"預設配置（RB / R1：搖動 · B：煞車 / 返回 · Select：-）",

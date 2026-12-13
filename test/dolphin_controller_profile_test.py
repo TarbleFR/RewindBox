@@ -21,7 +21,14 @@ def check_wiring() -> None:
     header = (TOUCH / 'DolphinControllerProfiles.h').read_text(encoding='utf-8')
     for locale in ('en', 'fr', 'de', 'es', 'it', 'pt', 'ru', 'id', 'ja', 'ko', 'zh', 'zh_Hant'):
         assert f'@"{locale}": @{{' in header, f'missing locale {locale} in DOLControllerProfileText'
-    assert '`R Shoulder` | `Button B`' in header, 'Mario Kart Wii profile must map RB/R1 to Buttons/B (drift)'
+    assert '`R Shoulder` | (`R Trigger` > 0.35) | `Button B`' in header, \
+        'Mario Kart Wii profile must map RB/R1 and RT/R2 (>0.35) to Wii Buttons/B (drift)'
+    assert 'GCBindingsForProfile' in header, \
+        'Mario Kart Wii profile must also apply to GameCube Port 1 (GCPad)'
+    assert '`R Shoulder` | (`R Trigger` > 0.35)' in header, \
+        'GameCube and Classic drift triggers must use explicit > 0.35 threshold'
+    assert '`L Trigger` > 0.35' in header, \
+        'LT/L2 trigger bindings must use explicit > 0.35 threshold'
     assert 'DolphinShakeAssignment::Compose("`Options`"' in header, \
         'Mario Kart Wii profile must map Select (Options) to Shake X/Y/Z'
     assert 'TargetExtensionForProfile' in header, 'profile must preserve active Nunchuk/Classic extension mid-game'
@@ -51,6 +58,11 @@ def check_wiring() -> None:
     assert '@"mkwii"' in menu
     assert '@"standard_physical"' in menu
     assert 'GCControllerDidConnectNotification' in menu
+    assert 'DOLVisualControllerMapperController' in menu
+    assert '@"dolphinVisualControllerMapperButton"' in menu
+    assert '@"dolphinVisualMapperLegacyListButton"' in menu
+    for locale in ('en', 'fr', 'de', 'es', 'it', 'pt', 'ru', 'id', 'ja', 'ko', 'zh', 'zh_Hant'):
+        assert f'@"{locale}": @{{' in menu, f'missing locale {locale} in DOLVisualMapperText'
 
 
 def run_cpp_and_objc_tests() -> None:

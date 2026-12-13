@@ -2229,11 +2229,17 @@ def patch_metal_modernization(root: Path) -> None:
           '      !scale_by_half &&\n'
           '      framebuffer_rect.GetWidth() == static_cast<int>(entry->GetWidth()) &&\n'
           '      framebuffer_rect.GetHeight() == static_cast<int>(entry->GetHeight());\n'
-          '  // Hardware blit fast-path for 1:1 non-MSAA identity RGBA8 EFB copies with alpha.\n'
+          '  const bool identity_rgba8_ok =\n'
+          '      bpmem.zcontrol.pixel_format == PixelFormat::RGBA6_Z24 &&\n'
+          '      effective_format == EFBCopyFormat::RGBA8;\n'
+          '  const bool identity_xfb_ok =\n'
+          '      entry->is_xfb_copy && effective_format == EFBCopyFormat::XFB &&\n'
+          '      !g_ActiveConfig.bDumpXFBTarget && g_ActiveConfig.sPostProcessingShader.empty();\n'
+          '  // Hardware blit fast-path for 1:1 non-MSAA identity RGBA8 or opaque XFB EFB copies.\n'
+          '  // PostProcessing default shader forces alpha=1.0 on present so XFB RGB copies stay exact.\n'
           '  if (!is_depth_copy && !is_intensity && exact_1to1_size && gamma == 1.0f &&\n'
           '      filter_coefficients[0] == 0 && filter_coefficients[1] == 64 && filter_coefficients[2] == 0 &&\n'
-          '      bpmem.zcontrol.pixel_format == PixelFormat::RGBA6_Z24 &&\n'
-          '      effective_format == EFBCopyFormat::RGBA8 && !g_framebuffer_manager->IsEFBMultisampled() &&\n'
+          '      (identity_rgba8_ok || identity_xfb_ok) && !g_framebuffer_manager->IsEFBMultisampled() &&\n'
           '      src_texture->GetFormat() == entry->texture->GetFormat() &&\n'
           '      framebuffer_rect.left >= 0 && framebuffer_rect.top >= 0 &&\n'
           '      framebuffer_rect.right <= static_cast<int>(src_texture->GetWidth()) &&\n'
@@ -2423,8 +2429,13 @@ def patch_metal_modernization(root: Path) -> None:
           '  out.Write("uint4 SampleEFB(float3 uv, float y_offset) {{\\n"',
           'add direct float 1-tap/3-tap copy-filter fast-path in TextureConversionShaderGen::GeneratePixelShader')
 
-    # 4. PostProcessing: TBDR discard on intermediary target + MetalFX spatial upscale hook.
+    # 4. PostProcessing: opaque alpha on default present shader (enables 1:1 XFB DMA blit fast-path)
+    #    + TBDR discard on intermediary target + MetalFX spatial upscale hook.
     pp_cpp = root / 'Source/Core/VideoCommon/PostProcessing.cpp'
+    patch(pp_cpp,
+          'static const char s_empty_pixel_shader[] = "void main() { SetOutput(Sample()); }\\n";',
+          'static const char s_empty_pixel_shader[] = "void main() { SetOutput(float4(Sample().rgb, 1.0)); }\\n";',
+          'force opaque alpha=1.0 in default post-processing present shader for XFB DMA blit fast-path')
     patch(pp_cpp,
           '    g_gfx->SetFramebuffer(m_intermediary_frame_buffer.get());',
           '    g_gfx->SetAndDiscardFramebuffer(m_intermediary_frame_buffer.get());',
@@ -2452,12 +2463,88 @@ def patch_metal_modernization(root: Path) -> None:
           '    }',
           'hook MetalFX spatial upscaling into PostProcessing present path')
 
-    # 4b. FramebufferManager:
-    #     - Lazy-allocate m_efb_convert_color_texture + framebuffers only on first ReinterpretPixelData (-21.6 MB VRAM at 4x)
-    #     - Color-only DontCare TBDR pass for EFB format reinterpretation (-64.8 MB DRAM/call at 4x)
+    # 4b. FramebufferManager & FramebufferShaderGen:
+    #     - Apple Silicon Metal in-place tile-memory Framebuffer Fetch ([[color(0)]]) for non-MSAA
+    #       RGB8 <-> RGBA6 EFB format reinterpretation: zero render-pass split, zero DRAM flush/reload,
+    #       zero secondary 21.6 MB convert texture allocation (-259 MB/frame DRAM traffic at 4x!)
+    #     - Lazy-allocate m_efb_convert_color_texture + framebuffers only if fallback path is reached
+    #     - Color-only DontCare TBDR pass for fallback EFB format reinterpretation
     #     - Skip dead 21.6 MB m_efb_depth_resolve_texture allocation when MSAA is off on D32F Metal
     fb_h = root / 'Source/Core/VideoCommon/FramebufferManager.h'
     fb_cpp = root / 'Source/Core/VideoCommon/FramebufferManager.cpp'
+    fbsg_cpp = root / 'Source/Core/VideoCommon/FramebufferShaderGen.cpp'
+    patch(fbsg_cpp,
+          'std::string GenerateFormatConversionShader(EFBReinterpretType convtype, u32 samples)\n'
+          '{\n'
+          '  ShaderCode code;\n'
+          '  EmitSamplerDeclarations(code, 0, 1, samples > 1);\n'
+          '  EmitPixelMainDeclaration(code, 1, 0, "float4",\n\n'
+          '                           "");\n'
+          '  code.Write("{{\\n"\n'
+          '             "  int layer = int(v_tex0.z);\\n");\n'
+          '  code.Write("  int3 coords = int3(int2(gl_FragCoord.xy), layer);\\n");\n\n'
+          '  if (samples == 1)\n'
+          '  {\n'
+          '    // No MSAA at all.\n'
+          '    code.Write("  float4 val = texelFetch(samp0, coords, 0);\\n");\n'
+          '  }\n'
+          '  else if (g_ActiveConfig.bSSAA)\n'
+          '  {\n'
+          '    // Sample shading, shader runs once per sample\n'
+          '    code.Write("  float4 val = texelFetch(samp0, coords, gl_SampleID);");\n'
+          '  }\n'
+          '  else\n'
+          '  {\n'
+          '    // MSAA without sample shading, average out all samples.\n'
+          '    code.Write("  float4 val = float4(0.0f, 0.0f, 0.0f, 0.0f);\\n");\n'
+          '    code.Write("  for (int i = 0; i < {}; i++)\\n", samples);\n'
+          '    code.Write("    val += texelFetch(samp0, coords, i);\\n");\n'
+          '    code.Write("  val /= float({});\\n", samples);\n'
+          '  }',
+          'std::string GenerateFormatConversionShader(EFBReinterpretType convtype, u32 samples)\n'
+          '{\n'
+          '  const bool use_in_place_fbfetch =\n'
+          '      samples == 1 && g_ActiveConfig.stereo_mode == StereoMode::Off &&\n'
+          '      g_backend_info.api_type == APIType::Metal && g_backend_info.bSupportsFramebufferFetch &&\n'
+          '      (convtype == EFBReinterpretType::RGB8ToRGBA6 ||\n'
+          '       convtype == EFBReinterpretType::RGBA6ToRGB8);\n'
+          '  ShaderCode code;\n'
+          '  if (use_in_place_fbfetch)\n'
+          '  {\n'
+          '    EmitPixelMainDeclaration(\n'
+          '        code, 1, 0, "float4",\n'
+          '        "INPUT_ATTACHMENT_BINDING(0, 0, 0) uniform subpassInput in_ocol0;\\n");\n'
+          '    code.Write("{{\\n"\n'
+          '               "  float4 val = FB_FETCH_VALUE;\\n");\n'
+          '  }\n'
+          '  else\n'
+          '  {\n'
+          '    EmitSamplerDeclarations(code, 0, 1, samples > 1);\n'
+          '    EmitPixelMainDeclaration(code, 1, 0, "float4",\n\n'
+          '                             "");\n'
+          '    code.Write("{{\\n"\n'
+          '               "  int layer = int(v_tex0.z);\\n");\n'
+          '    code.Write("  int3 coords = int3(int2(gl_FragCoord.xy), layer);\\n");\n\n'
+          '    if (samples == 1)\n'
+          '    {\n'
+          '      // No MSAA at all.\n'
+          '      code.Write("  float4 val = texelFetch(samp0, coords, 0);\\n");\n'
+          '    }\n'
+          '    else if (g_ActiveConfig.bSSAA)\n'
+          '    {\n'
+          '      // Sample shading, shader runs once per sample\n'
+          '      code.Write("  float4 val = texelFetch(samp0, coords, gl_SampleID);");\n'
+          '    }\n'
+          '    else\n'
+          '    {\n'
+          '      // MSAA without sample shading, average out all samples.\n'
+          '      code.Write("  float4 val = float4(0.0f, 0.0f, 0.0f, 0.0f);\\n");\n'
+          '      code.Write("  for (int i = 0; i < {}; i++)\\n", samples);\n'
+          '      code.Write("    val += texelFetch(samp0, coords, i);\\n");\n'
+          '      code.Write("  val /= float({});\\n", samples);\n'
+          '    }\n'
+          '  }',
+          'use Apple Silicon tile-memory FB_FETCH_VALUE for in-place RGB8<->RGBA6 EFB reinterpret shader')
     patch(fb_h,
           '  std::unique_ptr<AbstractFramebuffer> m_efb_framebuffer;\n'
           '  std::unique_ptr<AbstractFramebuffer> m_efb_convert_framebuffer;',
@@ -2534,6 +2621,37 @@ def patch_metal_modernization(root: Path) -> None:
           '    InvalidatePeekCache(true);\n'
           '    return true;\n'
           '  }\n\n'
+          '  // Apple Silicon TBDR in-place tile-memory reinterpret via Metal Framebuffer Fetch:\n'
+          '  // converts RGB8 <-> RGBA6 directly inside the open EFB render pass with zero pass split,\n'
+          '  // zero DRAM flush/reload, and zero 21.6 MB secondary convert texture allocation.\n'
+          '  const bool use_in_place_fbfetch =\n'
+          '      !IsEFBMultisampled() && !IsEFBStereo() &&\n'
+          '      g_ActiveConfig.stereo_mode == StereoMode::Off &&\n'
+          '      g_backend_info.api_type == APIType::Metal && g_backend_info.bSupportsFramebufferFetch &&\n'
+          '      (convtype == EFBReinterpretType::RGB8ToRGBA6 ||\n'
+          '       convtype == EFBReinterpretType::RGBA6ToRGB8);\n'
+          '  if (use_in_place_fbfetch)\n'
+          '  {\n'
+          '    g_gfx->BeginUtilityDrawing();\n'
+          '    if (g_gfx->GetCurrentFramebuffer() != m_efb_framebuffer.get())\n'
+          '      g_gfx->SetFramebuffer(m_efb_framebuffer.get());\n'
+          '    const MathUtil::Rectangle<int> full_rect = m_efb_framebuffer->GetRect();\n'
+          '    MathUtil::Rectangle<int> scissor_rect = full_rect;\n'
+          '    if (g_gfx->GetTextureValidBounds(m_efb_color_texture.get(), &scissor_rect))\n'
+          '    {\n'
+          '      scissor_rect.ClampUL(full_rect.left, full_rect.top, full_rect.right, full_rect.bottom);\n'
+          '      if (scissor_rect.left >= scissor_rect.right || scissor_rect.top >= scissor_rect.bottom)\n'
+          '        scissor_rect = full_rect;\n'
+          '    }\n'
+          '    g_gfx->SetViewportAndScissor(full_rect);\n'
+          '    if (scissor_rect != full_rect)\n'
+          '      g_gfx->SetScissorRect(scissor_rect);\n'
+          '    g_gfx->SetPipeline(m_format_conversion_pipelines[static_cast<u32>(convtype)].get());\n'
+          '    g_gfx->Draw(0, 3);\n'
+          '    g_gfx->EndUtilityDrawing();\n'
+          '    InvalidatePeekCache(true);\n'
+          '    return true;\n'
+          '  }\n\n'
           '  if (!m_efb_convert_color_texture)\n'
           '  {\n'
           '    const TextureConfig efb_color_texture_config =\n'
@@ -2582,11 +2700,18 @@ def patch_metal_modernization(root: Path) -> None:
           '    config.framebuffer_state = GetEFBFramebufferState();\n'
           '    config.usage = AbstractPipelineUsage::Utility;\n'
           '    m_format_conversion_pipelines[i] = g_gfx->CreatePipeline(config);',
+          '    const bool use_in_place_fbfetch =\n'
+          '        !IsEFBMultisampled() && !IsEFBStereo() &&\n'
+          '        g_ActiveConfig.stereo_mode == StereoMode::Off &&\n'
+          '        g_backend_info.api_type == APIType::Metal && g_backend_info.bSupportsFramebufferFetch &&\n'
+          '        (convtype == EFBReinterpretType::RGB8ToRGBA6 ||\n'
+          '         convtype == EFBReinterpretType::RGBA6ToRGB8);\n'
           '    config.framebuffer_state = GetEFBFramebufferState();\n'
-          '    config.framebuffer_state.depth_texture_format = AbstractTextureFormat::Undefined;\n'
+          '    if (!use_in_place_fbfetch)\n'
+          '      config.framebuffer_state.depth_texture_format = AbstractTextureFormat::Undefined;\n'
           '    config.usage = AbstractPipelineUsage::Utility;\n'
           '    m_format_conversion_pipelines[i] = g_gfx->CreatePipeline(config);',
-          'compile EFB format conversion pipelines without unused depth attachment')
+          'compile in-place EFB conversion pipelines with full+DepthFree PSO support on Metal')
 
     # 5. MTLMain.mm: safe ConfigureLayer, BinaryArchive init, present metrics reset.
     #    Note: shouldMaximizeConcurrentCompilation is macOS-only in Apple's Metal SDK
@@ -5625,6 +5750,23 @@ def patch_ios_upstream_compat(root: Path) -> None:
           '  ASSERT(!Core::IsHostThread());',
           '  ASSERT(!s_is_host_queue_thread);',
           'replace removed Core::IsHostThread in DOLHostQueueRunAsync')
+
+    # Stock DolphiniOS GCPad Physical Controller.ini leaves digital Triggers/L and Triggers/R
+    # blank with Threshold=90, breaking LT/RT digital triggers in Mario Kart Wii & GC titles.
+    gc_phys = root / 'Data/Sys/Profiles/GCPad/Physical Controller.ini'
+    if gc_phys.is_file():
+        patch(gc_phys,
+              'Triggers/L = \n'
+              'Triggers/R = \n'
+              'Triggers/L-Analog = `L Trigger`\n'
+              'Triggers/R-Analog = `R Trigger`\n'
+              'Triggers/Threshold = 90,000000',
+              'Triggers/L = `L Trigger` > 0.35\n'
+              'Triggers/R = `R Trigger` > 0.35\n'
+              'Triggers/L-Analog = `L Trigger`\n'
+              'Triggers/R-Analog = `R Trigger`\n'
+              'Triggers/Threshold = 50,000000',
+              'enable digital L/R trigger thresholds in stock GCPad Physical Controller.ini')
 
 
 def main() -> None:

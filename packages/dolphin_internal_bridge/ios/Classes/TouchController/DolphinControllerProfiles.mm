@@ -24,8 +24,8 @@ static bool DOLApplyDonorRequest(NSDictionary* request) {
   return json && neostation_dolphin_menu_apply(json.UTF8String) != 0;
 }
 
-static NSDictionary* DOLReadWiiSnapshot(int32_t slot) {
-  char* text = neostation_dolphin_menu_snapshot(1, slot);
+static NSDictionary* DOLReadControllerSnapshot(bool wii, int32_t slot) {
+  char* text = neostation_dolphin_menu_snapshot(wii ? 1 : 0, slot);
   if (!text) return nil;
   NSData* data = [NSData dataWithBytes:text length:std::strlen(text)];
   std::free(text);
@@ -49,72 +49,114 @@ static bool DOLParseControls(NSDictionary* snapshot, std::map<std::string, std::
   return true;
 }
 
-bool DOLApplyControllerProfileOnRuntime(int32_t slot, NSString* profileKey) {
-  @autoreleasepool {
-    if (!DolphinShakeAssignment::ValidSlot(slot)) return DOLControllerProfileFailed("player");
-    if (![profileKey isKindOfClass:NSString.class] || !profileKey.UTF8String)
-      return DOLControllerProfileFailed("profile");
-    const auto profile = DolphinControllerProfiles::ParseProfileKey(profileKey.UTF8String);
-    if (profile == DolphinControllerProfiles::ProfileId::Custom)
-      return DOLControllerProfileFailed("unknown profile");
+struct DOLSingleControllerRollback {
+  bool applied = false;
+  bool wii = true;
+  int32_t slot = 0;
+  bool switchedDevice = false;
+  std::string previousDevice;
+  bool changedExtension = false;
+  NSString* previousExtGroup = nil;
+  NSNumber* previousExtIndex = nil;
+  std::vector<std::pair<std::string, std::string>> appliedPrevious;
+};
 
-    NSDictionary* snapshot = DOLReadWiiSnapshot(slot);
-    if (!snapshot) return DOLControllerProfileFailed("snapshot");
-
-    id currentDeviceObj = snapshot[@"device"];
-    const std::string previousDevice =
-        ([currentDeviceObj isKindOfClass:NSString.class] && [(NSString*)currentDeviceObj UTF8String])
-            ? std::string([(NSString*)currentDeviceObj UTF8String])
-            : std::string();
-    std::vector<std::string> deviceNames;
-    id devices = snapshot[@"devices"];
-    if ([devices isKindOfClass:NSArray.class]) {
-      for (id item in (NSArray*)devices) {
-        if (![item isKindOfClass:NSDictionary.class]) continue;
-        id name = ((NSDictionary*)item)[@"name"];
-        if ([name isKindOfClass:NSString.class] && [(NSString*)name UTF8String])
-          deviceNames.emplace_back([(NSString*)name UTF8String]);
-      }
+static void DOLRollbackSingleController(const DOLSingleControllerRollback& rb) {
+  if (!rb.applied && !rb.switchedDevice && !rb.changedExtension && rb.appliedPrevious.empty())
+    return;
+  NSNumber* wiiNum = @(rb.wii);
+  for (auto rit = rb.appliedPrevious.rbegin(); rit != rb.appliedPrevious.rend(); ++rit) {
+    NSString* undoId = [NSString stringWithUTF8String:rit->first.c_str()];
+    NSString* undoExpr = [NSString stringWithUTF8String:rit->second.c_str()];
+    if (undoId && undoExpr) {
+      DOLApplyDonorRequest(@{
+        @"kind": @"binding", @"wii": wiiNum, @"slot": @(rb.slot),
+        @"id": undoId, @"expression": undoExpr,
+      });
     }
-
-    const std::string targetDevice =
-        DolphinControllerProfiles::PreferredPhysicalDevice(previousDevice, deviceNames);
-    if (targetDevice.empty()) return DOLControllerProfileFailed("no physical controller");
-
-    bool switchedDevice = false;
-    if (targetDevice != previousDevice) {
-      NSString* deviceStr = [NSString stringWithUTF8String:targetDevice.c_str()];
-      if (!deviceStr || !DOLApplyDonorRequest(@{
-            @"kind": @"device", @"wii": @YES, @"slot": @(slot), @"device": deviceStr,
-          })) {
-        return DOLControllerProfileFailed("device");
-      }
-      switchedDevice = true;
-      snapshot = DOLReadWiiSnapshot(slot);
-      if (!snapshot) {
-        if (!previousDevice.empty()) {
-          NSString* prev = [NSString stringWithUTF8String:previousDevice.c_str()];
-          if (prev) DOLApplyDonorRequest(@{@"kind": @"device", @"wii": @YES, @"slot": @(slot), @"device": prev});
-        }
-        return DOLControllerProfileFailed("post-device snapshot");
-      }
+  }
+  if (rb.wii && rb.changedExtension && rb.previousExtGroup && rb.previousExtIndex) {
+    DOLApplyDonorRequest(@{
+      @"kind": @"extension", @"wii": @YES, @"slot": @(rb.slot),
+      @"group": rb.previousExtGroup, @"index": rb.previousExtIndex,
+    });
+  }
+  if (rb.switchedDevice && !rb.previousDevice.empty()) {
+    NSString* prev = [NSString stringWithUTF8String:rb.previousDevice.c_str()];
+    if (prev) {
+      DOLApplyDonorRequest(@{
+        @"kind": @"device", @"wii": wiiNum, @"slot": @(rb.slot), @"device": prev,
+      });
     }
+  }
+}
 
-    std::map<std::string, std::string> existingControls;
-    if (!DOLParseControls(snapshot, existingControls) ||
-        !DolphinControllerProfiles::HasRequiredCoreControls(existingControls)) {
-      if (switchedDevice && !previousDevice.empty()) {
-        NSString* prev = [NSString stringWithUTF8String:previousDevice.c_str()];
-        if (prev) DOLApplyDonorRequest(@{@"kind": @"device", @"wii": @YES, @"slot": @(slot), @"device": prev});
-      }
-      return DOLControllerProfileFailed("controls");
+static bool DOLApplySingleControllerProfile(bool wii,
+                                            int32_t slot,
+                                            DolphinControllerProfiles::ProfileId profile,
+                                            bool required,
+                                            DOLSingleControllerRollback& rb) {
+  rb = DOLSingleControllerRollback{};
+  rb.wii = wii;
+  rb.slot = slot;
+  NSNumber* wiiNum = @(wii);
+
+  NSDictionary* snapshot = DOLReadControllerSnapshot(wii, slot);
+  if (!snapshot) {
+    return required ? DOLControllerProfileFailed("snapshot") : true;
+  }
+
+  id currentDeviceObj = snapshot[@"device"];
+  const std::string previousDevice =
+      ([currentDeviceObj isKindOfClass:NSString.class] && [(NSString*)currentDeviceObj UTF8String])
+          ? std::string([(NSString*)currentDeviceObj UTF8String])
+          : std::string();
+  rb.previousDevice = previousDevice;
+  std::vector<std::string> deviceNames;
+  id devices = snapshot[@"devices"];
+  if ([devices isKindOfClass:NSArray.class]) {
+    for (id item in (NSArray*)devices) {
+      if (![item isKindOfClass:NSDictionary.class]) continue;
+      id name = ((NSDictionary*)item)[@"name"];
+      if ([name isKindOfClass:NSString.class] && [(NSString*)name UTF8String])
+        deviceNames.emplace_back([(NSString*)name UTF8String]);
     }
+  }
 
+  const std::string targetDevice =
+      DolphinControllerProfiles::PreferredPhysicalDevice(previousDevice, deviceNames);
+  if (targetDevice.empty()) {
+    return required ? DOLControllerProfileFailed("no physical controller") : true;
+  }
+
+  if (targetDevice != previousDevice) {
+    NSString* deviceStr = [NSString stringWithUTF8String:targetDevice.c_str()];
+    if (!deviceStr || !DOLApplyDonorRequest(@{
+          @"kind": @"device", @"wii": wiiNum, @"slot": @(slot), @"device": deviceStr,
+        })) {
+      return DOLControllerProfileFailed("device");
+    }
+    rb.switchedDevice = true;
+    snapshot = DOLReadControllerSnapshot(wii, slot);
+    if (!snapshot) {
+      DOLRollbackSingleController(rb);
+      return DOLControllerProfileFailed("post-device snapshot");
+    }
+  }
+
+  std::map<std::string, std::string> existingControls;
+  const bool hasControls = DOLParseControls(snapshot, existingControls) &&
+      (wii ? DolphinControllerProfiles::HasRequiredCoreControls(existingControls)
+           : DolphinControllerProfiles::HasRequiredGCControls(existingControls));
+  if (!hasControls) {
+    DOLRollbackSingleController(rb);
+    return required ? DOLControllerProfileFailed("controls") : true;
+  }
+
+  if (wii) {
     // Keep Nunchuk or Classic Controller untouched so Wii games (such as Mario Kart Wii)
     // never show a "reconnect previous controller" lock screen mid-session. Only attach
     // Nunchuk when the current extension is None (bare Wii Remote) or an instrument.
-    NSString* previousExtGroup = nil;
-    NSNumber* previousExtIndex = nil;
     std::string currentExtName;
     NSString* wantedExtGroup = nil;
     NSNumber* wantedExtIndex = nil;
@@ -125,8 +167,8 @@ bool DOLApplyControllerProfileOnRuntime(int32_t slot, NSString* profileKey) {
         NSDictionary* ext = (NSDictionary*)item;
         if ([ext[@"selected"] boolValue]) {
           if ([ext[@"group"] isKindOfClass:NSString.class] && [ext[@"index"] isKindOfClass:NSNumber.class]) {
-            previousExtGroup = ext[@"group"];
-            previousExtIndex = ext[@"index"];
+            rb.previousExtGroup = ext[@"group"];
+            rb.previousExtIndex = ext[@"index"];
           }
           if ([ext[@"name"] isKindOfClass:NSString.class] && [(NSString*)ext[@"name"] UTF8String]) {
             currentExtName = [(NSString*)ext[@"name"] UTF8String];
@@ -150,72 +192,82 @@ bool DOLApplyControllerProfileOnRuntime(int32_t slot, NSString* profileKey) {
       }
     }
 
-    bool changedExtension = false;
     if (wantedExtGroup && wantedExtIndex &&
-        !(previousExtGroup && [previousExtGroup isEqual:wantedExtGroup] &&
-          previousExtIndex && [previousExtIndex isEqual:wantedExtIndex])) {
+        !(rb.previousExtGroup && [rb.previousExtGroup isEqual:wantedExtGroup] &&
+          rb.previousExtIndex && [rb.previousExtIndex isEqual:wantedExtIndex])) {
       if (!DOLApplyDonorRequest(@{
             @"kind": @"extension", @"wii": @YES, @"slot": @(slot),
             @"group": wantedExtGroup, @"index": wantedExtIndex,
           })) {
-        if (switchedDevice && !previousDevice.empty()) {
-          NSString* prev = [NSString stringWithUTF8String:previousDevice.c_str()];
-          if (prev) DOLApplyDonorRequest(@{@"kind": @"device", @"wii": @YES, @"slot": @(slot), @"device": prev});
-        }
+        DOLRollbackSingleController(rb);
         return DOLControllerProfileFailed("extension");
       }
-      changedExtension = true;
+      rb.changedExtension = true;
     }
+  }
 
-    const auto desired = DolphinControllerProfiles::BindingsForProfile(profile, slot);
-    std::vector<std::pair<std::string, std::string>> appliedPrevious;
-    appliedPrevious.reserve(desired.size());
+  const auto desired = wii
+      ? DolphinControllerProfiles::BindingsForProfile(profile, slot)
+      : DolphinControllerProfiles::GCBindingsForProfile(profile, slot);
+  rb.appliedPrevious.reserve(desired.size());
 
-    for (const auto& [controlId, wantedExpr] : desired) {
-      const auto it = existingControls.find(controlId);
-      if (it == existingControls.end()) continue;
-      if (it->second == wantedExpr) continue;
-      NSString* cid = [NSString stringWithUTF8String:controlId.c_str()];
-      NSString* expr = [NSString stringWithUTF8String:wantedExpr.c_str()];
-      if (!cid || !expr || !DOLApplyDonorRequest(@{
-            @"kind": @"binding", @"wii": @YES, @"slot": @(slot),
-            @"id": cid, @"expression": expr,
-          })) {
-        for (auto rit = appliedPrevious.rbegin(); rit != appliedPrevious.rend(); ++rit) {
-          NSString* undoId = [NSString stringWithUTF8String:rit->first.c_str()];
-          NSString* undoExpr = [NSString stringWithUTF8String:rit->second.c_str()];
-          if (undoId && undoExpr) {
-            DOLApplyDonorRequest(@{
-              @"kind": @"binding", @"wii": @YES, @"slot": @(slot),
-              @"id": undoId, @"expression": undoExpr,
-            });
-          }
-        }
-        if (changedExtension && previousExtGroup && previousExtIndex) {
-          DOLApplyDonorRequest(@{
-            @"kind": @"extension", @"wii": @YES, @"slot": @(slot),
-            @"group": previousExtGroup, @"index": previousExtIndex,
-          });
-        }
-        if (switchedDevice && !previousDevice.empty()) {
-          NSString* prev = [NSString stringWithUTF8String:previousDevice.c_str()];
-          if (prev) DOLApplyDonorRequest(@{@"kind": @"device", @"wii": @YES, @"slot": @(slot), @"device": prev});
-        }
-        return DOLControllerProfileFailed("binding");
-      }
-      appliedPrevious.emplace_back(controlId, it->second);
+  for (const auto& [controlId, wantedExpr] : desired) {
+    const auto it = existingControls.find(controlId);
+    if (it == existingControls.end()) continue;
+    if (it->second == wantedExpr) continue;
+    NSString* cid = [NSString stringWithUTF8String:controlId.c_str()];
+    NSString* expr = [NSString stringWithUTF8String:wantedExpr.c_str()];
+    if (!cid || !expr || !DOLApplyDonorRequest(@{
+          @"kind": @"binding", @"wii": wiiNum, @"slot": @(slot),
+          @"id": cid, @"expression": expr,
+        })) {
+      DOLRollbackSingleController(rb);
+      return DOLControllerProfileFailed("binding");
     }
+    rb.appliedPrevious.emplace_back(controlId, it->second);
+  }
 
+  rb.applied = true;
+  return true;
+}
+
+static bool DOLApplyControllerProfileForTargetOnRuntime(bool primaryWii,
+                                                        int32_t slot,
+                                                        NSString* profileKey) {
+  @autoreleasepool {
+    if (!DolphinShakeAssignment::ValidSlot(slot)) return DOLControllerProfileFailed("player");
+    if (![profileKey isKindOfClass:NSString.class] || !profileKey.UTF8String)
+      return DOLControllerProfileFailed("profile");
+    const auto profile = DolphinControllerProfiles::ParseProfileKey(profileKey.UTF8String);
+    if (profile == DolphinControllerProfiles::ProfileId::Custom)
+      return DOLControllerProfileFailed("unknown profile");
+
+    // Apply to BOTH the primary controller (Wii or GC) and its companion controller
+    // (GC or Wii) atomically so games like Mario Kart Wii that default to GameCube
+    // Port 1 when a gamepad is connected receive identical bindings in-game.
+    DOLSingleControllerRollback primaryRb;
+    if (!DOLApplySingleControllerProfile(primaryWii, slot, profile, /*required=*/true, primaryRb))
+      return false;
+
+    DOLSingleControllerRollback companionRb;
+    if (!DOLApplySingleControllerProfile(!primaryWii, slot, profile, /*required=*/false, companionRb)) {
+      DOLRollbackSingleController(primaryRb);
+      return false;
+    }
     return true;
   }
+}
+
+bool DOLApplyControllerProfileOnRuntime(int32_t slot, NSString* profileKey) {
+  return DOLApplyControllerProfileForTargetOnRuntime(true, slot, profileKey);
 }
 
 bool DOLApplyControllerProfileRequestOnRuntime(id _Nullable request) {
   if (!DOLIsControllerProfileRequest(request)) return DOLControllerProfileFailed("kind");
   NSDictionary* values = (NSDictionary*)request;
   id wii = values[@"wii"];
-  if (![wii isKindOfClass:NSNumber.class] || ![wii boolValue])
-    return DOLControllerProfileFailed("not a Wii Remote");
+  if (![wii isKindOfClass:NSNumber.class])
+    return DOLControllerProfileFailed("controller type");
   id slot = values[@"slot"];
   if (![slot isKindOfClass:NSNumber.class]) return DOLControllerProfileFailed("player");
   const double number = [slot doubleValue];
@@ -223,7 +275,7 @@ bool DOLApplyControllerProfileRequestOnRuntime(id _Nullable request) {
     return DOLControllerProfileFailed("player");
   id profile = values[@"profile"];
   if (![profile isKindOfClass:NSString.class]) return DOLControllerProfileFailed("profile");
-  return DOLApplyControllerProfileOnRuntime((int32_t)number, (NSString*)profile);
+  return DOLApplyControllerProfileForTargetOnRuntime([wii boolValue], (int32_t)number, (NSString*)profile);
 }
 
 static NSString* const kDOLControllerProfilePerGameKey = @"NeoStation.Dolphin.ControllerProfile.PerGame";
@@ -260,10 +312,24 @@ void DOLRecordExplicitControllerProfileChoice(NSString* _Nullable gameId,
 bool DOLApplyPreloadedControllerProfileIfNeededOnRuntime(NSString* _Nullable gameId,
                                                          NSString* _Nullable gameTitle) {
   @autoreleasepool {
-    NSDictionary* snapshot = DOLReadWiiSnapshot(0);
-    if (!DOLHasPhysicalControllerInSnapshot(snapshot)) return false;
+    NSDictionary* wiiSnapshot = DOLReadControllerSnapshot(true, 0);
+    NSDictionary* gcSnapshot = DOLReadControllerSnapshot(false, 0);
+    const BOOL hasWiiPhysical = DOLHasPhysicalControllerInSnapshot(wiiSnapshot);
+    const BOOL hasGcPhysical = DOLHasPhysicalControllerInSnapshot(gcSnapshot);
+    if (!hasWiiPhysical && !hasGcPhysical) return false;
 
-    const auto current = DOLDetectControllerProfileFromSnapshot(snapshot, 0);
+    const auto currentWii = hasWiiPhysical
+        ? DOLDetectControllerProfileFromSnapshot(wiiSnapshot, 0)
+        : DolphinControllerProfiles::ProfileId::Custom;
+    const auto currentGc = hasGcPhysical
+        ? DOLDetectControllerProfileFromSnapshot(gcSnapshot, 0)
+        : DolphinControllerProfiles::ProfileId::Custom;
+    auto allMatch = [&](DolphinControllerProfiles::ProfileId target) {
+      return (!hasWiiPhysical || currentWii == target) &&
+             (!hasGcPhysical || currentGc == target);
+    };
+    const bool primaryWii = hasWiiPhysical;
+
     NSUserDefaults* defaults = NSUserDefaults.standardUserDefaults;
     NSString* gameKey = DOLGameProfileStorageKey(gameId, gameTitle);
     NSDictionary* perGame = [defaults dictionaryForKey:kDOLControllerProfilePerGameKey];
@@ -272,9 +338,9 @@ bool DOLApplyPreloadedControllerProfileIfNeededOnRuntime(NSString* _Nullable gam
     if ([stored isKindOfClass:NSString.class] && [(NSString*)stored UTF8String]) {
       const auto wanted = DolphinControllerProfiles::ParseProfileKey([(NSString*)stored UTF8String]);
       [defaults setBool:NO forKey:kDOLControllerProfileAutoPreloadedKey];
-      if (wanted == DolphinControllerProfiles::ProfileId::Custom || current == wanted) return false;
+      if (wanted == DolphinControllerProfiles::ProfileId::Custom || allMatch(wanted)) return false;
       NSString* key = [NSString stringWithUTF8String:DolphinControllerProfiles::ProfileKey(wanted)];
-      return key && DOLApplyControllerProfileOnRuntime(0, key);
+      return key && DOLApplyControllerProfileForTargetOnRuntime(primaryWii, 0, key);
     }
 
     const std::string idStr =
@@ -284,19 +350,20 @@ bool DOLApplyPreloadedControllerProfileIfNeededOnRuntime(NSString* _Nullable gam
     const auto recommended = DolphinControllerProfiles::RecommendedProfileForGame(idStr, titleStr);
 
     if (recommended != DolphinControllerProfiles::ProfileId::Custom) {
-      if (current == recommended) {
+      if (allMatch(recommended)) {
         [defaults setBool:YES forKey:kDOLControllerProfileAutoPreloadedKey];
         return false;
       }
       NSString* key = [NSString stringWithUTF8String:DolphinControllerProfiles::ProfileKey(recommended)];
-      const bool applied = key && DOLApplyControllerProfileOnRuntime(0, key);
+      const bool applied = key && DOLApplyControllerProfileForTargetOnRuntime(primaryWii, 0, key);
       if (applied) [defaults setBool:YES forKey:kDOLControllerProfileAutoPreloadedKey];
       return applied;
     }
 
     if ([defaults boolForKey:kDOLControllerProfileAutoPreloadedKey] &&
-        current == DolphinControllerProfiles::ProfileId::MarioKartWii) {
-      const bool restored = DOLApplyControllerProfileOnRuntime(0, @"standard_physical");
+        (currentWii == DolphinControllerProfiles::ProfileId::MarioKartWii ||
+         currentGc == DolphinControllerProfiles::ProfileId::MarioKartWii)) {
+      const bool restored = DOLApplyControllerProfileForTargetOnRuntime(primaryWii, 0, @"standard_physical");
       if (restored) [defaults setBool:NO forKey:kDOLControllerProfileAutoPreloadedKey];
       return restored;
     }

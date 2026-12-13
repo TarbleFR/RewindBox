@@ -44,22 +44,40 @@ int main() {
   assert(RecommendedProfileForGame("", "Mario Kart Wii (Europe)") == ProfileId::MarioKartWii);
   assert(RecommendedProfileForGame("RMGP01", "Super Mario Galaxy") == ProfileId::Custom);
 
-  // Generic Mario Kart Wii profile (Player 1): RB/R1 -> Buttons/B & Classic R (drift), Select -> Shake X/Y/Z & Classic D-Pad Up.
+  // Generic Mario Kart Wii profile (Player 1): RB/R1 + RT/R2 -> Buttons/B & Classic R (drift), Select -> Shake X/Y/Z & Classic D-Pad Up.
   const auto mkP1 = ToMap(BindingsForProfile(ProfileId::MarioKartWii, 0));
   assert(mkP1.at("Buttons/A") == "`Button A`");
-  assert(mkP1.at("Buttons/B") == "`R Shoulder` | `Button B`");
+  assert(mkP1.at("Buttons/B") == "`R Shoulder` | (`R Trigger` > 0.35) | `Button B`");
   assert(mkP1.at("Buttons/-") == "`L Stick`");
   assert(mkP1.at("Buttons/+") == "`Menu`");
   assert(mkP1.at("Shake/X") == "(`Options`) | `iOS/4/Touchscreen:Button 132`");
   assert(mkP1.at("Shake/Y") == "(`Options`) | `iOS/4/Touchscreen:Button 133`");
   assert(mkP1.at("Shake/Z") == "(`Options`) | `iOS/4/Touchscreen:Button 134`");
-  assert(mkP1.at("Extension/Nunchuk/Buttons/Z") == "`L Trigger`");
+  assert(mkP1.at("Extension/Nunchuk/Buttons/Z") == "`L Trigger` > 0.35");
   assert(mkP1.at("Extension/Nunchuk/Buttons/C") == "`L Shoulder`");
-  assert(mkP1.at("Extension/Classic/Triggers/R") == "`R Shoulder` | `R Trigger`");
+  assert(mkP1.at("Extension/Classic/Triggers/L") == "`L Trigger` > 0.35");
+  assert(mkP1.at("Extension/Classic/Triggers/R") == "`R Shoulder` | (`R Trigger` > 0.35)");
   assert(mkP1.at("Extension/Classic/Triggers/R-Analog") == "`R Shoulder` | `R Trigger`");
   assert(mkP1.at("Extension/Classic/D-Pad/Up") == "`D-Pad Up` | `Options`");
   // Pointer IR is never overwritten by the profile.
   assert(mkP1.count("IR/Up") == 0 && mkP1.count("IR/Down") == 0);
+
+  // GameCube Port 1 Mario Kart Wii profile: RB + RT (>0.35) -> Triggers/R (drift), LT (>0.35) -> Triggers/L (item), Select -> D-Pad/Up (trick/wheelie), LB -> Z (rear view).
+  const auto mkGC = ToMap(GCBindingsForProfile(ProfileId::MarioKartWii, 0));
+  assert(HasRequiredGCControls(mkGC));
+  assert(mkGC.at("Triggers/R") == "`R Shoulder` | (`R Trigger` > 0.35)");
+  assert(mkGC.at("Triggers/R-Analog") == "`R Trigger` | `R Shoulder`");
+  assert(mkGC.at("Triggers/L") == "`L Trigger` > 0.35");
+  assert(mkGC.at("D-Pad/Up") == "`D-Pad Up` | `Options`");
+  assert(mkGC.at("Buttons/Z") == "`L Shoulder`");
+  assert(DetectActiveGCProfile("MFi/0/Xbox Wireless Controller", mkGC, 0) == ProfileId::MarioKartWii);
+  assert(DetectActiveProfile("MFi/0/Xbox Wireless Controller", mkGC, 0) == ProfileId::MarioKartWii);
+
+  const auto stdGC = ToMap(GCBindingsForProfile(ProfileId::StandardPhysical, 0));
+  assert(stdGC.at("Triggers/R") == "`R Trigger` > 0.35");
+  assert(stdGC.at("Triggers/L") == "`L Trigger` > 0.35");
+  assert(stdGC.at("Buttons/Z") == "`R Shoulder`");
+  assert(DetectActiveProfile("MFi/0/DualSense", stdGC, 0) == ProfileId::StandardPhysical);
 
   // Player 2 gets pure Options on Shake without Player 1 touch buttons.
   const auto mkP2 = ToMap(BindingsForProfile(ProfileId::MarioKartWii, 1));

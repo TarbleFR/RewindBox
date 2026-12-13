@@ -202,6 +202,33 @@ bool DOLAugmentWiiTouchIR(Common::IniFile::Section& section)
   return changed;
 }
 
+bool DOLHealEmptyGCTriggers(Common::IniFile::Section& section, bool only_if_both_blank)
+{
+  auto is_blank = [&](const char* key) {
+    std::string current;
+    return !section.Get(key, &current, "") ||
+           current.find_first_not_of(" \t\r\n") == std::string::npos;
+  };
+  if (only_if_both_blank && (!is_blank("Triggers/L") || !is_blank("Triggers/R")))
+    return false;
+  bool changed = false;
+  auto ensure_gc_trigger = [&](const char* key, const char* expr) {
+    if (is_blank(key))
+    {
+      section.Set(key, expr);
+      changed = true;
+    }
+  };
+  // Stock DolphiniOS GCPad Physical Controller.ini leaves digital Triggers/L and Triggers/R
+  // blank with Threshold=90, making LT/RT digital clicks (e.g. drift/item in Mario Kart Wii)
+  // unreachable. Populate crisp digital thresholds without overwriting non-empty user bindings.
+  ensure_gc_trigger("Triggers/L", "`L Trigger` > 0.35");
+  ensure_gc_trigger("Triggers/R", "`R Trigger` > 0.35");
+  ensure_gc_trigger("Triggers/L-Analog", "`L Trigger`");
+  ensure_gc_trigger("Triggers/R-Analog", "`R Trigger`");
+  return changed;
+}
+
 bool SelectInputProfile(bool wii, int slot, const std::string& device_name)
 {
   auto* config = DOLInputConfig(wii);
@@ -234,6 +261,8 @@ bool SelectInputProfile(bool wii, int slot, const std::string& device_name)
       (mode == "Physical" ? "Physical Controller.ini" : "Touchscreen.ini");
   if (!saved && !defaults.Load(path)) return false;
   Common::IniFile::Section selected = saved ? *saved : *defaults.GetOrCreateSection("Profile");
+  if (!wii && mode == "Physical")
+    DOLHealEmptyGCTriggers(selected, /*only_if_both_blank=*/saved != nullptr);
   if (!saved && wii && mode == "Physical")
   {
     const bool has_gyro = std::any_of(device->Inputs().begin(), device->Inputs().end(),
@@ -263,8 +292,10 @@ bool SelectInputProfile(bool wii, int slot, const std::string& device_name)
     }
     for (const char* side : {"L", "R"})
     {
-      selected.Set(std::string("Classic/Triggers/") + side, "`" + std::string(side) + " Trigger`");
-      selected.Set(std::string("Classic/Triggers/") + side + "-Analog", "`" + std::string(side) + " Trigger`");
+      selected.Set(std::string("Classic/Triggers/") + side,
+                   "`" + std::string(side) + " Trigger` > 0.35");
+      selected.Set(std::string("Classic/Triggers/") + side + "-Analog",
+                   "`" + std::string(side) + " Trigger`");
     }
   }
   if (wii && slot == 0 && mode == "Physical")
@@ -357,6 +388,19 @@ void ConfigurePhysicalControllers()
         controller->UpdateReferences(g_controller_interface);
         config->SaveConfig();
         StoreInputProfile(true, 0);
+      }
+    }
+    else if (!wii && mode == "Physical")
+    {
+      Common::IniFile::Section current_section;
+      controller->SaveConfig(&current_section);
+      if (DOLHealEmptyGCTriggers(current_section, /*only_if_both_blank=*/true))
+      {
+        controller->LoadConfig(&current_section);
+        controller->SetDefaultDevice(wanted);
+        controller->UpdateReferences(g_controller_interface);
+        config->SaveConfig();
+        StoreInputProfile(false, 0);
       }
     }
   }

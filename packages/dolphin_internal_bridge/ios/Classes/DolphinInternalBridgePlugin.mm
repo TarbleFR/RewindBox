@@ -2581,7 +2581,7 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
             id decoded = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
             if ([decoded isKindOfClass:NSDictionary.class]) snapshot = decoded;
           }
-          if (wii && slot >= 0 && !DOLHasPhysicalControllerInSnapshot(snapshot)) {
+          if (slot >= 0 && !DOLHasPhysicalControllerInSnapshot(snapshot)) {
             BOOL hasLiveGamepad = NO;
             for (GCController* gc in [GCController controllers]) {
               if (gc.extendedGamepad != nil || gc.microGamepad != nil) {
@@ -2591,7 +2591,7 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
             }
             if (hasLiveGamepad) {
               neostation_dolphin_refresh_controllers();
-              char* retryText = neostation_dolphin_menu_snapshot(1, (int32_t)slot);
+              char* retryText = neostation_dolphin_menu_snapshot(wii ? 1 : 0, (int32_t)slot);
               if (retryText) {
                 NSData* retryData = [[NSString stringWithUTF8String:retryText] dataUsingEncoding:NSUTF8StringEncoding];
                 free(retryText);
@@ -2683,7 +2683,8 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
             success = NO;
           }
           if (success && [request[@"kind"] isEqual:@"binding"] &&
-              [request[@"wii"] boolValue] && [request[@"slot"] integerValue] == 0) {
+              [request[@"slot"] integerValue] == 0 &&
+              ([request[@"wii"] boolValue] || bridge.wiiSession)) {
             DOLRecordExplicitControllerProfileChoice(bridge.activeDisplayGameId, bridge.activeGameTitle, @"custom");
           }
           if (!data) DOLAppendJSONLog(bridge.activeLogPath ?: @"", @"menu.request_rejected",
