@@ -33,6 +33,7 @@
 #import <MetalFX/MetalFX.h>
 #import <QuartzCore/CAMetalLayer.h>
 #import <UIKit/UIKit.h>
+#import <objc/runtime.h>
 
 #if __has_include(<neo_shader_kit/NeoSlangRenderer.h>)
 #import <neo_shader_kit/NeoSlangRenderer.h>
@@ -44,6 +45,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstdlib>
 #include <dlfcn.h>
 
 // ============================================================================
@@ -92,6 +94,307 @@ static BOOL BeetleMetalLoadCore(NSString* _Nullable* outError) {
     }
     gBmCoreAPI = api;
     return YES;
+}
+
+// ============================================================================
+// Chain-Safe iOS Portrait Orientation Hook (matches Libretro/DOL/ARMSX2/Azahar)
+// ============================================================================
+
+typedef UIInterfaceOrientationMask (*BeetleMetalOrientationIMP)(
+    id, SEL, UIApplication*, UIWindow*);
+
+static UIInterfaceOrientationMask gBeetleGameOrientationMask = 0;
+static NSMutableSet<NSString*>* gBeetleOrientInstalledClasses = nil;
+static NSMutableSet<NSValue*>* gBeetleOrientInstalledIMPs = nil;
+static id<UIApplicationDelegate> gBeetleOrientRetainedDelegate = nil;
+
+static SEL BeetleMetalOrientationSelector(void) {
+    return @selector(application:supportedInterfaceOrientationsForWindow:);
+}
+
+static UIInterfaceOrientationMask BeetleMetalMaskFromNames(id names) {
+    if (![names isKindOfClass:[NSArray class]]) return 0;
+    UIInterfaceOrientationMask mask = 0;
+    for (id name in (NSArray*)names) {
+        if (![name isKindOfClass:[NSString class]]) continue;
+        if ([name isEqualToString:@"UIInterfaceOrientationPortrait"]) {
+            mask |= UIInterfaceOrientationMaskPortrait;
+        } else if ([name isEqualToString:@"UIInterfaceOrientationPortraitUpsideDown"]) {
+            mask |= UIInterfaceOrientationMaskPortraitUpsideDown;
+        } else if ([name isEqualToString:@"UIInterfaceOrientationLandscapeLeft"]) {
+            mask |= UIInterfaceOrientationMaskLandscapeLeft;
+        } else if ([name isEqualToString:@"UIInterfaceOrientationLandscapeRight"]) {
+            mask |= UIInterfaceOrientationMaskLandscapeRight;
+        }
+    }
+    return mask;
+}
+
+static UIInterfaceOrientationMask BeetleMetalInfoPlistMask(void) {
+    static UIInterfaceOrientationMask mask = 0;
+    static BOOL resolved = NO;
+    if (resolved) return mask;
+    NSDictionary<NSString*, id>* info = NSBundle.mainBundle.infoDictionary;
+    const BOOL iPad = (UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad);
+    UIInterfaceOrientationMask value = 0;
+    if (iPad) value = BeetleMetalMaskFromNames(info[@"UISupportedInterfaceOrientations~ipad"]);
+    if (value == 0) value = BeetleMetalMaskFromNames(info[@"UISupportedInterfaceOrientations"]);
+    if (value == 0) {
+        value = iPad ? UIInterfaceOrientationMaskAll
+                     : UIInterfaceOrientationMaskAllButUpsideDown;
+    }
+    mask = value;
+    resolved = YES;
+    return mask;
+}
+
+static void BeetleMetalRememberOrientationIMP(IMP implementation) {
+    if (implementation == NULL) return;
+    if (gBeetleOrientInstalledIMPs == nil) {
+        gBeetleOrientInstalledIMPs = [NSMutableSet set];
+    }
+    [gBeetleOrientInstalledIMPs addObject:[NSValue valueWithPointer:(const void*)implementation]];
+}
+
+static BOOL BeetleMetalIsOurOrientationIMP(IMP implementation) {
+    if (implementation == NULL || gBeetleOrientInstalledIMPs == nil) return NO;
+    return [gBeetleOrientInstalledIMPs
+        containsObject:[NSValue valueWithPointer:(const void*)implementation]];
+}
+
+/// Wraps `application:supportedInterfaceOrientationsForWindow:` on `cls` so Beetle Metal
+/// sessions can unlock portrait (and portrait-only custom skins) on landscape-only RewindBox
+/// without clobbering Libretro, Dolphin, ARMSX2, Azahar, or Flutter.
+static BOOL BeetleMetalInstallOrientationOnClass(Class cls) {
+    if (cls == Nil) return NO;
+    NSString* name = NSStringFromClass(cls);
+    if (gBeetleOrientInstalledClasses == nil) {
+        gBeetleOrientInstalledClasses = [NSMutableSet set];
+    }
+    if ([gBeetleOrientInstalledClasses containsObject:name]) return YES;
+    SEL selector = BeetleMetalOrientationSelector();
+    const char* types = "Q@:@@";
+    Method own = NULL;
+    unsigned int count = 0;
+    Method* methods = class_copyMethodList(cls, &count);
+    for (unsigned int i = 0; i < count; ++i) {
+        if (method_getName(methods[i]) == selector) {
+            own = methods[i];
+            break;
+        }
+    }
+    std::free(methods);
+
+    IMP replacement = NULL;
+    if (own != NULL) {
+        BeetleMetalOrientationIMP original =
+            reinterpret_cast<BeetleMetalOrientationIMP>(method_getImplementation(own));
+        if (BeetleMetalIsOurOrientationIMP(reinterpret_cast<IMP>(original))) {
+            [gBeetleOrientInstalledClasses addObject:name];
+            return YES;
+        }
+        replacement = imp_implementationWithBlock(^UIInterfaceOrientationMask(
+            id receiver, UIApplication* application, UIWindow* window) {
+            const UIInterfaceOrientationMask game = gBeetleGameOrientationMask;
+            if (game != 0) return game;
+            return original(receiver, selector, application, window);
+        });
+        method_setImplementation(own, replacement);
+    } else {
+        Method inherited = class_getInstanceMethod(cls, selector);
+        BeetleMetalOrientationIMP superImpl =
+            inherited != NULL
+                ? reinterpret_cast<BeetleMetalOrientationIMP>(method_getImplementation(inherited))
+                : NULL;
+        if (superImpl != NULL &&
+            BeetleMetalIsOurOrientationIMP(reinterpret_cast<IMP>(superImpl))) {
+            [gBeetleOrientInstalledClasses addObject:name];
+            return YES;
+        }
+        if (inherited != NULL && method_getTypeEncoding(inherited) != NULL) {
+            types = method_getTypeEncoding(inherited);
+        }
+        replacement = imp_implementationWithBlock(^UIInterfaceOrientationMask(
+            id receiver, UIApplication* application, UIWindow* window) {
+            const UIInterfaceOrientationMask game = gBeetleGameOrientationMask;
+            if (game != 0) return game;
+            if (superImpl != NULL) return superImpl(receiver, selector, application, window);
+            return BeetleMetalInfoPlistMask();
+        });
+        if (!class_addMethod(cls, selector, replacement, types)) {
+            imp_removeBlock(replacement);
+            return NO;
+        }
+    }
+    BeetleMetalRememberOrientationIMP(replacement);
+    [gBeetleOrientInstalledClasses addObject:name];
+    return YES;
+}
+
+@interface RBBeetleMetalOrientationLoader : NSObject
+@end
+
+@implementation RBBeetleMetalOrientationLoader
++ (void)load {
+    Class flutterDelegate = NSClassFromString(@"FlutterAppDelegate");
+    if (flutterDelegate != Nil) {
+        BeetleMetalInstallOrientationOnClass(flutterDelegate);
+    }
+}
+@end
+
+static void BeetleMetalOrientationInstall(void) {
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            BeetleMetalOrientationInstall();
+        });
+        return;
+    }
+    UIApplication* application = UIApplication.sharedApplication;
+    id<UIApplicationDelegate> delegate = application.delegate;
+    if (delegate == nil) return;
+    Class cls = [(NSObject*)delegate class];
+    SEL selector = BeetleMetalOrientationSelector();
+    IMP current = class_getMethodImplementation(cls, selector);
+    const BOOL answers = [(NSObject*)delegate respondsToSelector:selector];
+    if (answers && BeetleMetalIsOurOrientationIMP(current)) {
+        return;
+    }
+    if (!BeetleMetalInstallOrientationOnClass(cls)) return;
+    gBeetleOrientRetainedDelegate = delegate;
+    application.delegate = nil;
+    application.delegate = gBeetleOrientRetainedDelegate;
+}
+
+static void BeetleMetalRefreshSupportedOrientations(void) {
+    if (@available(iOS 16.0, *)) {
+        for (UIScene* scene in UIApplication.sharedApplication.connectedScenes) {
+            if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+            for (UIWindow* window in ((UIWindowScene*)scene).windows) {
+                UIViewController* root = window.rootViewController;
+                if (root == nil) continue;
+                [root setNeedsUpdateOfSupportedInterfaceOrientations];
+                UIViewController* presented = root.presentedViewController;
+                while (presented != nil) {
+                    [presented setNeedsUpdateOfSupportedInterfaceOrientations];
+                    presented = presented.presentedViewController;
+                }
+            }
+        }
+    }
+}
+
+static void BeetleMetalOrientationSetGameMask(UIInterfaceOrientationMask mask) {
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            BeetleMetalOrientationSetGameMask(mask);
+        });
+        return;
+    }
+    if (gBeetleGameOrientationMask == mask) return;
+    gBeetleGameOrientationMask = mask;
+    BeetleMetalRefreshSupportedOrientations();
+}
+
+static UIInterfaceOrientationMask BeetleMetalOrientationGameMask(void) {
+    return gBeetleGameOrientationMask;
+}
+
+static void BeetleMetalRestoreAppOrientations(UIViewController* _Nullable presenter) {
+    BeetleMetalOrientationSetGameMask(0);
+    if (@available(iOS 16.0, *)) {
+        UIViewController* root = presenter.view.window.rootViewController;
+        [root setNeedsUpdateOfSupportedInterfaceOrientations];
+        if (presenter != nil && presenter != root) {
+            [presenter setNeedsUpdateOfSupportedInterfaceOrientations];
+        }
+    }
+}
+
+// ============================================================================
+// Right Analog Stick -> PS1 Camera Mapping (Spyro L2/R2, Silent Hill L1/R1...)
+// ============================================================================
+
+typedef NS_ENUM(uint32_t, RBBMRightStickMode) {
+    RBBMRightStickAuto    = 0,
+    RBBMRightStickL2R2    = 1,
+    RBBMRightStickL2R2Inv = 2,
+    RBBMRightStickL1R1    = 3,
+    RBBMRightStickL1R1Inv = 4,
+    RBBMRightStick4Axis   = 5,
+    RBBMRightStickNative  = 6,
+};
+
+static uint32_t RBBMSanitizeRightStickMode(uint32_t mode) {
+    return (mode <= RBBMRightStickNative) ? mode : RBBMRightStickAuto;
+}
+
+static BOOL RBBMContainsAnyToken(NSString* haystack, NSArray<NSString*>* tokens) {
+    if (haystack.length == 0) return NO;
+    for (NSString* tok in tokens) {
+        if ([haystack rangeOfString:tok options:NSCaseInsensitiveSearch].location != NSNotFound) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+/// Resolves known PS1 games for `RBBMRightStickAuto`:
+/// - Native DualShock right-stick games (Gran Turismo, Ape Escape, Alien Resurrection...) -> Native
+/// - L1/R1 camera games (Silent Hill, Armored Core, King's Field, Tenchu...) -> L1/R1
+/// - L2/R2 camera games (Spyro 1/2/3, MediEvil, Tomb Raider, RPGs...) -> L2/R2 (even in 0x73 DualShock!)
+/// - Unknown games -> RBBMRightStickAuto (dynamically L2/R2 when port is digital 0x41, Native when 0x73)
+static uint32_t RBBMResolveAutoRightStickProfile(NSString* _Nullable title,
+                                                 NSString* _Nullable stem,
+                                                 NSString* _Nullable romName,
+                                                 NSString* _Nullable discSerial,
+                                                 NSString* _Nullable discTitle) {
+    NSString* combined = [NSString stringWithFormat:@"%@ %@ %@ %@ %@",
+                          title ?: @"", stem ?: @"", romName ?: @"",
+                          discSerial ?: @"", discTitle ?: @""];
+    if (combined.length <= 4) return RBBMRightStickAuto;
+
+    static NSArray<NSString*>* kNativeRightStickTokens;
+    static NSArray<NSString*>* kL1R1CameraTokens;
+    static NSArray<NSString*>* kL2R2CameraTokens;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        kNativeRightStickTokens = @[
+            @"ape escape", @"saru get you",
+            @"scus-94423", @"sces-01564", @"sces-02028", @"sces-02029", @"sces-02030", @"sces-02031", @"scps-10091",
+            @"gran turismo",
+            @"scus-94194", @"sces-00984", @"scps-10045", @"scus-94455", @"scus-94488", @"sces-02380", @"sces-12380", @"scps-10116",
+            @"alien resurrection", @"quake ii", @"quake 2", @"medal of honor",
+            @"rc stunt copter", @"robotron", @"tiny tank", @"omega boost",
+        ];
+        kL1R1CameraTokens = @[
+            @"silent hill", @"slus-00707", @"sles-01514", @"slpm-86192",
+            @"armored core", @"king's field", @"kings field", @"tenchu",
+            @"mega man legends", @"rockman dash", @"echo night",
+            @"nightmare creatures", @"jumping flash",
+        ];
+        kL2R2CameraTokens = @[
+            @"spyro",
+            @"scus-94228", @"scus-94425", @"scus-94467",
+            @"sces-01438", @"sces-02104", @"sces-02835",
+            @"scps-10085", @"scps-10128",
+            @"medievil", @"tomb raider", @"croc", @"gex",
+            @"soul reaver", @"legacy of kain", @"xenogears", @"vagrant story",
+            @"breath of fire", @"chrono cross", @"dragon quest", @"dragon warrior",
+            @"final fantasy", @"dino crisis", @"syphon filter", @"musashi",
+            @"alundra 2", @"threads of fate", @"dewprism", @"grandia",
+            @"wild arms", @"legend of dragoon", @"legaia", @"digimon world",
+            @"harry potter", @"toy story 2", @"bugs bunny", @"donald duck",
+            @"rayman 2", @"jersey devil", @"40 winks", @"frogger", @"rascal",
+            @"crash bandicoot", @"crash bash", @"metal gear solid",
+            @"resident evil", @"biohazard", @"parasite eve", @"klonoa",
+        ];
+    });
+
+    if (RBBMContainsAnyToken(combined, kNativeRightStickTokens)) return RBBMRightStickNative;
+    if (RBBMContainsAnyToken(combined, kL1R1CameraTokens))       return RBBMRightStickL1R1;
+    if (RBBMContainsAnyToken(combined, kL2R2CameraTokens))       return RBBMRightStickL2R2;
+    return RBBMRightStickAuto;
 }
 
 static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
@@ -186,6 +489,7 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
 @property(nonatomic, copy) void (^onButtonMaskChanged)(uint32_t mask);
 @property(nonatomic, copy) void (^onLeftStickChanged)(float x, float y);
 @property(nonatomic, assign) BOOL controlsHidden;
+- (CGFloat)portraitDeckTopYForBounds:(CGRect)bounds safeArea:(UIEdgeInsets)safe;
 - (void)releaseAllTouches;
 @end
 
@@ -256,6 +560,15 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
 - (void)setControlsHidden:(BOOL)controlsHidden {
     _controlsHidden = controlsHidden;
     for (UIView* v in _controlViews) v.hidden = controlsHidden;
+    if (controlsHidden) {
+        [self releaseAllTouches];
+    }
+}
+
+- (CGFloat)portraitDeckTopYForBounds:(CGRect)bounds safeArea:(UIEdgeInsets)safe {
+    const CGFloat ssY = bounds.size.height - safe.bottom - 28.0;
+    const CGFloat deckCy = ssY - 68.0;
+    return deckCy - 94.0;
 }
 
 - (UIView*)viewForBit:(uint32_t)bit {
@@ -272,36 +585,112 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
     const CGFloat h = self.bounds.size.height;
     const BOOL landscape = (w > h);
 
-    const CGFloat baseY = h - safe.bottom - (landscape ? 156 : 196);
-    const CGFloat leftX = safe.left + 20;
-    const CGFloat rightX = w - safe.right - 20;
+    if (landscape) {
+        const CGFloat baseY = h - safe.bottom - 156.0;
+        const CGFloat leftX = safe.left + 20.0;
+        const CGFloat rightX = w - safe.right - 20.0;
 
-    _stickBase.frame = CGRectMake(leftX, baseY, 106, 106);
-    if (!_stickTouch) _stickThumb.center = CGPointMake(53, 53);
+        _stickBase.frame = CGRectMake(leftX, baseY, 106.0, 106.0);
+        _stickBase.layer.cornerRadius = 53.0;
+        _stickThumb.bounds = CGRectMake(0.0, 0.0, 44.0, 44.0);
+        _stickThumb.layer.cornerRadius = 22.0;
+        if (!_stickTouch) _stickThumb.center = CGPointMake(53.0, 53.0);
 
-    const CGFloat dpCx = landscape ? (leftX + 156) : (leftX + 53);
-    const CGFloat dpCy = landscape ? (baseY + 72) : (baseY - 62);
-    [self viewForBit:NEO_PS1_BTN_UP].frame    = CGRectMake(dpCx - 16, dpCy - 46, 32, 32);
-    [self viewForBit:NEO_PS1_BTN_DOWN].frame  = CGRectMake(dpCx - 16, dpCy + 14, 32, 32);
-    [self viewForBit:NEO_PS1_BTN_LEFT].frame  = CGRectMake(dpCx - 46, dpCy - 16, 32, 32);
-    [self viewForBit:NEO_PS1_BTN_RIGHT].frame = CGRectMake(dpCx + 14, dpCy - 16, 32, 32);
+        const CGFloat dpCx = leftX + 156.0;
+        const CGFloat dpCy = baseY + 72.0;
+        UIView* dpUp = [self viewForBit:NEO_PS1_BTN_UP];
+        UIView* dpDown = [self viewForBit:NEO_PS1_BTN_DOWN];
+        UIView* dpLeft = [self viewForBit:NEO_PS1_BTN_LEFT];
+        UIView* dpRight = [self viewForBit:NEO_PS1_BTN_RIGHT];
+        dpUp.frame    = CGRectMake(dpCx - 16.0, dpCy - 46.0, 32.0, 32.0);
+        dpDown.frame  = CGRectMake(dpCx - 16.0, dpCy + 14.0, 32.0, 32.0);
+        dpLeft.frame  = CGRectMake(dpCx - 46.0, dpCy - 16.0, 32.0, 32.0);
+        dpRight.frame = CGRectMake(dpCx + 14.0, dpCy - 16.0, 32.0, 32.0);
+        dpUp.layer.cornerRadius = dpDown.layer.cornerRadius =
+            dpLeft.layer.cornerRadius = dpRight.layer.cornerRadius = 14.0;
 
-    const CGFloat abCx = rightX - 64;
-    const CGFloat abCy = baseY + 53;
-    [self viewForBit:NEO_PS1_BTN_CIRCLE].frame   = CGRectMake(abCx + 24, abCy - 24, 48, 48);
-    [self viewForBit:NEO_PS1_BTN_CROSS].frame    = CGRectMake(abCx - 24, abCy + 24, 48, 48);
-    [self viewForBit:NEO_PS1_BTN_TRIANGLE].frame = CGRectMake(abCx - 24, abCy - 72, 48, 48);
-    [self viewForBit:NEO_PS1_BTN_SQUARE].frame   = CGRectMake(abCx - 72, abCy - 24, 48, 48);
+        const CGFloat abCx = rightX - 64.0;
+        const CGFloat abCy = baseY + 53.0;
+        UIView* btnCircle = [self viewForBit:NEO_PS1_BTN_CIRCLE];
+        UIView* btnCross = [self viewForBit:NEO_PS1_BTN_CROSS];
+        UIView* btnTriangle = [self viewForBit:NEO_PS1_BTN_TRIANGLE];
+        UIView* btnSquare = [self viewForBit:NEO_PS1_BTN_SQUARE];
+        btnCircle.frame   = CGRectMake(abCx + 24.0, abCy - 24.0, 48.0, 48.0);
+        btnCross.frame    = CGRectMake(abCx - 24.0, abCy + 24.0, 48.0, 48.0);
+        btnTriangle.frame = CGRectMake(abCx - 24.0, abCy - 72.0, 48.0, 48.0);
+        btnSquare.frame   = CGRectMake(abCx - 72.0, abCy - 24.0, 48.0, 48.0);
+        btnCircle.layer.cornerRadius = btnCross.layer.cornerRadius =
+            btnTriangle.layer.cornerRadius = btnSquare.layer.cornerRadius = 24.0;
 
-    const CGFloat shY = safe.top + 64;
-    [self viewForBit:NEO_PS1_BTN_L1].frame = CGRectMake(leftX, shY, 64, 32);
-    [self viewForBit:NEO_PS1_BTN_L2].frame = CGRectMake(leftX + 72, shY, 48, 28);
-    [self viewForBit:NEO_PS1_BTN_R1].frame = CGRectMake(rightX - 64, shY, 64, 32);
-    [self viewForBit:NEO_PS1_BTN_R2].frame = CGRectMake(rightX - 120, shY, 48, 28);
+        const CGFloat shY = safe.top + 64.0;
+        [self viewForBit:NEO_PS1_BTN_L1].frame = CGRectMake(leftX, shY, 64.0, 32.0);
+        [self viewForBit:NEO_PS1_BTN_L2].frame = CGRectMake(leftX + 72.0, shY, 48.0, 28.0);
+        [self viewForBit:NEO_PS1_BTN_R1].frame = CGRectMake(rightX - 64.0, shY, 64.0, 32.0);
+        [self viewForBit:NEO_PS1_BTN_R2].frame = CGRectMake(rightX - 120.0, shY, 48.0, 28.0);
 
-    const CGFloat ssY = h - safe.bottom - 34;
-    [self viewForBit:NEO_PS1_BTN_SELECT].frame = CGRectMake(w * 0.5 - 64, ssY, 54, 24);
-    [self viewForBit:NEO_PS1_BTN_START].frame  = CGRectMake(w * 0.5 + 10, ssY, 54, 24);
+        const CGFloat ssY = h - safe.bottom - 34.0;
+        [self viewForBit:NEO_PS1_BTN_SELECT].frame = CGRectMake(w * 0.5 - 64.0, ssY, 54.0, 24.0);
+        [self viewForBit:NEO_PS1_BTN_START].frame  = CGRectMake(w * 0.5 + 10.0, ssY, 54.0, 24.0);
+    } else {
+        // Ergonomic portrait handheld deck anchored below the PS1 screen (zero game overlap)
+        const CGFloat leftX = safe.left + 14.0;
+        const CGFloat rightX = w - safe.right - 14.0;
+        const CGFloat ssY = h - safe.bottom - 28.0;
+        const CGFloat deckCy = ssY - 68.0;
+        const CGFloat shY = [self portraitDeckTopYForBounds:self.bounds safeArea:safe];
+
+        // Primary PS1 D-Pad on outer left
+        const CGFloat dpSize = 30.0;
+        const CGFloat dpHalf = dpSize * 0.5;
+        const CGFloat dpStep = 29.0;
+        const CGFloat dpCx = leftX + 44.0;
+        const CGFloat dpCy = deckCy;
+        UIView* dpUp = [self viewForBit:NEO_PS1_BTN_UP];
+        UIView* dpDown = [self viewForBit:NEO_PS1_BTN_DOWN];
+        UIView* dpLeft = [self viewForBit:NEO_PS1_BTN_LEFT];
+        UIView* dpRight = [self viewForBit:NEO_PS1_BTN_RIGHT];
+        dpUp.frame    = CGRectMake(dpCx - dpHalf, dpCy - dpHalf - dpStep, dpSize, dpSize);
+        dpDown.frame  = CGRectMake(dpCx - dpHalf, dpCy - dpHalf + dpStep, dpSize, dpSize);
+        dpLeft.frame  = CGRectMake(dpCx - dpHalf - dpStep, dpCy - dpHalf, dpSize, dpSize);
+        dpRight.frame = CGRectMake(dpCx - dpHalf + dpStep, dpCy - dpHalf, dpSize, dpSize);
+        dpUp.layer.cornerRadius = dpDown.layer.cornerRadius =
+            dpLeft.layer.cornerRadius = dpRight.layer.cornerRadius = 12.0;
+
+        // Left Analog Stick directly beside D-Pad with clear gap before face buttons
+        const CGFloat stickSize = 84.0;
+        const CGFloat stickHalf = stickSize * 0.5;
+        _stickBase.frame = CGRectMake(leftX + 98.0, deckCy - stickHalf, stickSize, stickSize);
+        _stickBase.layer.cornerRadius = stickHalf;
+        _stickThumb.bounds = CGRectMake(0.0, 0.0, 36.0, 36.0);
+        _stickThumb.layer.cornerRadius = 18.0;
+        if (!_stickTouch) _stickThumb.center = CGPointMake(stickHalf, stickHalf);
+
+        // PlayStation face diamond on right
+        const CGFloat abSize = 40.0;
+        const CGFloat abHalf = abSize * 0.5;
+        const CGFloat abStep = 38.0;
+        const CGFloat abCx = rightX - 58.0;
+        const CGFloat abCy = deckCy;
+        UIView* btnCircle = [self viewForBit:NEO_PS1_BTN_CIRCLE];
+        UIView* btnCross = [self viewForBit:NEO_PS1_BTN_CROSS];
+        UIView* btnTriangle = [self viewForBit:NEO_PS1_BTN_TRIANGLE];
+        UIView* btnSquare = [self viewForBit:NEO_PS1_BTN_SQUARE];
+        btnCircle.frame   = CGRectMake(abCx + abStep - abHalf, abCy - abHalf, abSize, abSize);
+        btnCross.frame    = CGRectMake(abCx - abHalf, abCy + abStep - abHalf, abSize, abSize);
+        btnTriangle.frame = CGRectMake(abCx - abHalf, abCy - abStep - abHalf, abSize, abSize);
+        btnSquare.frame   = CGRectMake(abCx - abStep - abHalf, abCy - abHalf, abSize, abSize);
+        btnCircle.layer.cornerRadius = btnCross.layer.cornerRadius =
+            btnTriangle.layer.cornerRadius = btnSquare.layer.cornerRadius = abHalf;
+
+        // Shoulders directly above the portrait control deck (below the PS1 game viewport)
+        [self viewForBit:NEO_PS1_BTN_L1].frame = CGRectMake(leftX, shY, 60.0, 28.0);
+        [self viewForBit:NEO_PS1_BTN_L2].frame = CGRectMake(leftX + 66.0, shY + 1.0, 46.0, 26.0);
+        [self viewForBit:NEO_PS1_BTN_R1].frame = CGRectMake(rightX - 60.0, shY, 60.0, 28.0);
+        [self viewForBit:NEO_PS1_BTN_R2].frame = CGRectMake(rightX - 112.0, shY + 1.0, 46.0, 26.0);
+
+        [self viewForBit:NEO_PS1_BTN_SELECT].frame = CGRectMake(w * 0.5 - 60.0, ssY, 54.0, 24.0);
+        [self viewForBit:NEO_PS1_BTN_START].frame  = CGRectMake(w * 0.5 + 6.0, ssY, 54.0, 24.0);
+    }
 }
 
 - (UIView*)hitTest:(CGPoint)point withEvent:(UIEvent*)event {
@@ -316,7 +705,8 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
 
 - (void)releaseAllTouches {
     _stickTouch = nil;
-    _stickThumb.center = CGPointMake(53, 53);
+    const CGFloat stickHalf = _stickBase.bounds.size.width * 0.5;
+    _stickThumb.center = CGPointMake(stickHalf > 0.0 ? stickHalf : 53.0, stickHalf > 0.0 ? stickHalf : 53.0);
     if (_touchButtons != 0) {
         _touchButtons = 0;
         if (self.onButtonMaskChanged) self.onButtonMaskChanged(0);
@@ -327,6 +717,8 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
 - (void)recomputeTouches:(NSSet<UITouch*>*)allTouches {
     uint32_t mask = 0;
     BOOL stickActive = NO;
+    const CGFloat stickHalf = _stickBase.bounds.size.width * 0.5;
+    const CGFloat stickRadius = std::max<CGFloat>(24.0, stickHalf - 13.0);
     for (UITouch* t in allTouches) {
         if (t.phase == UITouchPhaseEnded || t.phase == UITouchPhaseCancelled) {
             if (t == _stickTouch) _stickTouch = nil;
@@ -339,11 +731,10 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
             stickActive = YES;
             const CGPoint c = _stickBase.center;
             CGFloat dx = pt.x - c.x, dy = pt.y - c.y;
-            const CGFloat r = 40.0;
             const CGFloat dist = std::hypot(dx, dy);
-            if (dist > r) { dx *= (r / dist); dy *= (r / dist); }
-            _stickThumb.center = CGPointMake(53 + dx, 53 + dy);
-            if (self.onLeftStickChanged) self.onLeftStickChanged(float(dx / r), float(dy / r));
+            if (dist > stickRadius) { dx *= (stickRadius / dist); dy *= (stickRadius / dist); }
+            _stickThumb.center = CGPointMake(stickHalf + dx, stickHalf + dy);
+            if (self.onLeftStickChanged) self.onLeftStickChanged(float(dx / stickRadius), float(dy / stickRadius));
             continue;
         }
         for (NSValue* key in _buttonMasks) {
@@ -354,7 +745,7 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
         }
     }
     if (!stickActive) {
-        _stickThumb.center = CGPointMake(53, 53);
+        _stickThumb.center = CGPointMake(stickHalf, stickHalf);
         if (self.onLeftStickChanged) self.onLeftStickChanged(0.0f, 0.0f);
     }
     if (mask != _touchButtons) {
@@ -537,6 +928,31 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
     if (row.handler) row.handler();
 }
 
+- (BOOL)shouldAutorotate {
+    return YES;
+}
+
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations {
+    const UIInterfaceOrientationMask session = BeetleMetalOrientationGameMask();
+    return (session != 0) ? session : UIInterfaceOrientationMaskAllButUpsideDown;
+}
+
+@end
+
+@interface RBBeetleMetalMenuNavigationController : UINavigationController
+@end
+
+@implementation RBBeetleMetalMenuNavigationController
+
+- (BOOL)shouldAutorotate {
+    return YES;
+}
+
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations {
+    const UIInterfaceOrientationMask session = BeetleMetalOrientationGameMask();
+    return (session != 0) ? session : UIInterfaceOrientationMaskAllButUpsideDown;
+}
+
 @end
 
 // ============================================================================
@@ -560,9 +976,13 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
 @property(nonatomic, assign) NeoBeetleMetalGraphicsConfig graphicsConfig;
 @property(nonatomic, assign) uint32_t port1ControllerMode;
 @property(nonatomic, assign) uint32_t port2ControllerMode;
+@property(nonatomic, assign) uint32_t rightStickCameraMode;
 @property(nonatomic, copy, nullable) void (^onGraphicsConfigChanged)(NSDictionary<NSString*, id>* payload);
 @property(nonatomic, copy, nullable) void (^onControllerConfigChanged)(NSDictionary<NSString*, id>* payload);
 @property(nonatomic, copy) void (^onSessionEnded)(void);
+- (UIInterfaceOrientationMask)sessionOrientationMask;
+- (void)restoreOrientationWithPresenter:(nullable UIViewController*)presenter;
+- (void)refreshAutoRightStickProfileFromDisc;
 - (void)applyLiveGraphicsConfig:(NeoBeetleMetalGraphicsConfig)cfg;
 - (void)applyLiveGraphicsConfig:(NeoBeetleMetalGraphicsConfig)cfg persist:(BOOL)persist resolutionExplicit:(BOOL)resExplicit;
 - (void)loadAndApplyCheats;
@@ -588,12 +1008,18 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
     __weak RBBeetleMetalMenuViewController* _menuVC;
     BOOL _menuOpen;
     BOOL _closing;
+    BOOL _skinOverlayLoaded;
+    BOOL _orientationRestored;
+    BOOL _applyingOverlayLayout;
     BOOL _hasEnabledCheats;
     BOOL _menuChordHeld;
     BOOL _menuNavUpHeld;
     BOOL _menuNavDownHeld;
     BOOL _menuNavConfirmHeld;
     BOOL _menuNavBackHeld;
+    uint32_t _lastSurfacePxW;
+    uint32_t _lastSurfacePxH;
+    uint32_t _autoRightStickProfile;
     uint32_t _touchButtons;
     uint32_t _padButtons[8];
     float _touchLx, _touchLy, _touchRx, _touchRy;
@@ -610,10 +1036,78 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
 
 - (BOOL)prefersStatusBarHidden { return YES; }
 - (BOOL)prefersHomeIndicatorAutoHidden { return YES; }
+- (UIRectEdge)preferredScreenEdgesDeferringSystemGestures { return UIRectEdgeAll; }
+- (BOOL)shouldAutorotate { return YES; }
+
+- (nullable BeetleMetalSkinOverlay*)ensureSkinOverlayLoaded {
+    if (!_skinOverlayLoaded) {
+        _skinOverlayLoaded = YES;
+        BeetleMetalSkinOverlay* skin = [[BeetleMetalSkinOverlay alloc] initWithSkinsDir:self.skinsDir
+                                                                            frontendDir:self.frontendDir
+                                                                                gameKey:self.gameKey];
+        if (skin.hasSkin) {
+            _skinOverlay = skin;
+        }
+    }
+    return _skinOverlay;
+}
+
+- (UIInterfaceOrientationMask)sessionOrientationMask {
+    if (_closing) return UIInterfaceOrientationMaskLandscape;
+    // Physical controller hides touch/skin overlays -> rotate freely with the device.
+    if (GCController.controllers.count > 0) return UIInterfaceOrientationMaskAllButUpsideDown;
+    BeetleMetalSkinOverlay* skin = [self ensureSkinOverlayLoaded];
+    if (skin != nil && skin.hasSkin) return skin.supportedOrientationMask;
+    return UIInterfaceOrientationMaskAllButUpsideDown;
+}
+
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations {
+    return [self sessionOrientationMask];
+}
+
+- (void)syncSessionOrientation {
+    if (_closing || self.presentingViewController == nil || self.isBeingDismissed) return;
+    const UIInterfaceOrientationMask mask = [self sessionOrientationMask];
+    if (BeetleMetalOrientationGameMask() == mask) return;
+    BeetleMetalOrientationSetGameMask(mask);
+    if (@available(iOS 16.0, *)) {
+        [self setNeedsUpdateOfSupportedInterfaceOrientations];
+        UIViewController* root = self.view.window.rootViewController;
+        if (root != nil && root != self) {
+            [root setNeedsUpdateOfSupportedInterfaceOrientations];
+        }
+    }
+}
+
+- (void)restoreOrientationWithPresenter:(nullable UIViewController*)presenter {
+    if (_orientationRestored) return;
+    _orientationRestored = YES;
+    BeetleMetalRestoreAppOrientations(presenter);
+}
+
+- (void)refreshAutoRightStickProfileFromDisc {
+    NSString* discSerial = nil;
+    NSString* discTitle = nil;
+    if (self.api && self.instance &&
+        self.api->size >= offsetof(NeoBeetleMetalAPI, get_disc_info) + sizeof(self.api->get_disc_info) &&
+        self.api->get_disc_info) {
+        char serialBuf[64] = {0};
+        char titleBuf[256] = {0};
+        if (self.api->get_disc_info(self.instance, serialBuf, sizeof(serialBuf),
+                                    titleBuf, sizeof(titleBuf), nullptr) == 0) {
+            if (serialBuf[0] != '\0') discSerial = [NSString stringWithUTF8String:serialBuf];
+            if (titleBuf[0] != '\0')  discTitle = [NSString stringWithUTF8String:titleBuf];
+        }
+    }
+    _autoRightStickProfile = RBBMResolveAutoRightStickProfile(
+        self.gameTitle, self.gameStem, self.romPath.lastPathComponent, discSerial, discTitle);
+}
 
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.view.backgroundColor = [UIColor blackColor];
+    _autoRightStickProfile = RBBMResolveAutoRightStickProfile(
+        self.gameTitle, self.gameStem, self.romPath.lastPathComponent, nil, nil);
 
     void* rvPtr = self.api->create_render_view(self.instance,
                                                (float)self.view.bounds.size.width,
@@ -621,7 +1115,7 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
     _renderView = (__bridge UIView*)rvPtr;
     if (_renderView) {
         _renderView.frame = self.view.bounds;
-        _renderView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        _renderView.autoresizingMask = UIViewAutoresizingNone;
         _renderView.userInteractionEnabled = NO;
         [self.view addSubview:_renderView];
     }
@@ -640,10 +1134,8 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
     [self.view addSubview:_overlay];
 
     // Custom PlayStation controller skin (.deltaskin / .manicskin) from shared RewindBox Skins library
-    BeetleMetalSkinOverlay* skin = [[BeetleMetalSkinOverlay alloc] initWithSkinsDir:self.skinsDir
-                                                                        frontendDir:self.frontendDir
-                                                                            gameKey:self.gameKey];
-    if (skin.hasSkin) {
+    BeetleMetalSkinOverlay* skin = [self ensureSkinOverlayLoaded];
+    if (skin != nil && skin.hasSkin) {
         _skinOverlay = skin;
         _skinOverlay.frame = self.view.bounds;
         _skinOverlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
@@ -686,6 +1178,8 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
     _hudLabel.layer.cornerRadius = 6;
     _hudLabel.layer.masksToBounds = YES;
     _hudLabel.numberOfLines = 2;
+    _hudLabel.adjustsFontSizeToFitWidth = YES;
+    _hudLabel.minimumScaleFactor = 0.65;
     _hudLabel.userInteractionEnabled = NO;
     _hudLabel.hidden = (self.graphicsConfig.show_hud == 0);
     [self.view addSubview:_hudLabel];
@@ -764,6 +1258,10 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
                                              selector:@selector(onMemoryWarning)
                                                  name:UIApplicationDidReceiveMemoryWarningNotification
                                                object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(onAppWillResignActive)
+                                                 name:UIApplicationWillResignActiveNotification
+                                               object:nil];
 
     _hudTimer = [NSTimer scheduledTimerWithTimeInterval:0.5
                                                  target:self
@@ -772,35 +1270,103 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
                                                 repeats:YES];
 }
 
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    [self syncSessionOrientation];
+    // Allow an iPhone already held upright (or a portrait-only skin) to rotate immediately.
+    if (@available(iOS 16.0, *)) {
+        [self setNeedsUpdateOfSupportedInterfaceOrientations];
+        UIViewController* root = self.view.window.rootViewController;
+        if (root != nil && root != self) {
+            [root setNeedsUpdateOfSupportedInterfaceOrientations];
+        }
+    }
+    [self.view setNeedsLayout];
+}
+
+- (void)viewSafeAreaInsetsDidChange {
+    [super viewSafeAreaInsetsDidChange];
+    [self.view setNeedsLayout];
+}
+
+- (void)viewWillTransitionToSize:(CGSize)size
+       withTransitionCoordinator:(id<UIViewControllerTransitionCoordinator>)coordinator {
+    [super viewWillTransitionToSize:size withTransitionCoordinator:coordinator];
+    [_overlay releaseAllTouches];
+    [_skinOverlay releaseAllInputs];
+    __weak __typeof__(self) weakSelf = self;
+    [coordinator animateAlongsideTransition:nil
+                                 completion:^(__unused id<UIViewControllerTransitionCoordinatorContext> ctx) {
+                                     __typeof__(self) s = weakSelf;
+                                     if (!s) return;
+                                     [s.view setNeedsLayout];
+                                     [s.view layoutIfNeeded];
+                                     [s->_translationSession setNeedsLayoutUpdate];
+                                 }];
+}
+
+- (void)onAppWillResignActive {
+    [_overlay releaseAllTouches];
+    [_skinOverlay releaseAllInputs];
+    _touchButtons = 0;
+    _touchLx = _touchLy = _touchRx = _touchRy = 0.0f;
+    [self pushInput];
+}
+
 - (void)applyOverlayLayout {
+    if (_applyingOverlayLayout) return;
+    _applyingOverlayLayout = YES;
     const BOOL padsConnected = (GCController.controllers.count > 0);
     if (_skinOverlay) {
         _skinOverlay.controlsHidden = padsConnected;
+        if (!padsConnected) {
+            [_skinOverlay layoutIfNeeded];
+        }
     }
     const BOOL skinActive = (_skinOverlay != nil && _skinOverlay.layoutActive);
     _overlay.controlsHidden = (padsConnected || skinActive);
     _menuButton.hidden = (skinActive && _skinOverlay.hasMenuControl);
     if (_renderView) {
-        const CGRect targetFrame =
-            (skinActive && !CGRectIsNull(_skinOverlay.screenFrame) &&
-             _skinOverlay.screenFrame.size.width >= 16.0 &&
-             _skinOverlay.screenFrame.size.height >= 16.0)
-                ? _skinOverlay.screenFrame
-                : self.view.bounds;
-        if (!CGRectEqualToRect(_renderView.frame, targetFrame)) {
-            _renderView.autoresizingMask = skinActive
-                ? UIViewAutoresizingNone
-                : (UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight);
-            _renderView.frame = targetFrame;
+        const CGRect bounds = self.view.bounds;
+        const UIEdgeInsets safe = self.view.safeAreaInsets;
+        const BOOL portrait = (bounds.size.height > bounds.size.width);
+        CGRect targetFrame = bounds;
+        if (skinActive && !CGRectIsNull(_skinOverlay.screenFrame) &&
+            _skinOverlay.screenFrame.size.width >= 16.0 &&
+            _skinOverlay.screenFrame.size.height >= 16.0) {
+            targetFrame = _skinOverlay.screenFrame;
+        } else if (portrait && bounds.size.width >= 16.0 && bounds.size.height >= 16.0) {
+            const CGFloat top = safe.top + 56.0;
+            const CGFloat bottom = (!_overlay.controlsHidden)
+                ? std::max<CGFloat>(top + 120.0,
+                                    [_overlay portraitDeckTopYForBounds:bounds safeArea:safe] - 8.0)
+                : std::max<CGFloat>(top + 120.0, bounds.size.height - safe.bottom);
+            targetFrame = CGRectMake(0.0, top, std::max<CGFloat>(1.0, bounds.size.width),
+                                     std::max<CGFloat>(1.0, bottom - top));
+        }
+
+        const CGFloat scale =
+            self.view.window.screen.nativeScale ?: UIScreen.mainScreen.nativeScale;
+        const uint32_t pxW =
+            (uint32_t)std::max<CGFloat>(1.0, std::round(targetFrame.size.width * scale));
+        const uint32_t pxH =
+            (uint32_t)std::max<CGFloat>(1.0, std::round(targetFrame.size.height * scale));
+        const BOOL frameChanged = !CGRectEqualToRect(_renderView.frame, targetFrame);
+        const BOOL sizeChanged = (pxW != _lastSurfacePxW || pxH != _lastSurfacePxH);
+        if (frameChanged || sizeChanged) {
+            _renderView.autoresizingMask = UIViewAutoresizingNone;
+            if (frameChanged) {
+                _renderView.frame = targetFrame;
+            }
+            _lastSurfacePxW = pxW;
+            _lastSurfacePxH = pxH;
             if (self.api && self.instance) {
-                const CGFloat scale = UIScreen.mainScreen.scale;
-                self.api->resize_surface(self.instance,
-                                         (uint32_t)std::max<CGFloat>(1.0, std::round(targetFrame.size.width * scale)),
-                                         (uint32_t)std::max<CGFloat>(1.0, std::round(targetFrame.size.height * scale)));
+                self.api->resize_surface(self.instance, pxW, pxH);
             }
             [_translationSession setNeedsLayoutUpdate];
         }
     }
+    _applyingOverlayLayout = NO;
 }
 
 - (void)viewDidLayoutSubviews {
@@ -1216,6 +1782,7 @@ static const int kBeetleMetalStateSlots = 5;
     }
 
     [self applyOverlayLayout];
+    [self syncSessionOrientation];
 
     // 3. Attach per-port handlers preserving any prior Flutter/gamepads_darwin handler
     __weak __typeof__(self) weakSelf = self;
@@ -1340,23 +1907,97 @@ static const int kBeetleMetalStateSlots = 5;
                     detail:[NSString stringWithFormat:@"event=host_controllers count=%u%@", connectedCount, topo]];
 }
 
+- (BOOL)portIsDigitalMode:(uint32_t)port {
+    NeoBeetleMetalPortInfo pi{};
+    if ([self queryPortInfo:port outInfo:&pi]) {
+        return (pi.analog_active == 0);
+    }
+    return YES;
+}
+
+- (uint32_t)effectiveRightStickModeForPort:(uint32_t)port {
+    const uint32_t mode = RBBMSanitizeRightStickMode(self.rightStickCameraMode);
+    if (mode != RBBMRightStickAuto) return mode;
+    if (_autoRightStickProfile != RBBMRightStickAuto) return _autoRightStickProfile;
+    // Unknown PS1 title: when the port is in digital 0x41 mode, the game cannot read
+    // DualShock right-stick axes at all, so map Right Stick Left/Right -> L2/R2 seamlessly.
+    return [self portIsDigitalMode:port] ? RBBMRightStickL2R2 : RBBMRightStickNative;
+}
+
 - (void)pushInput {
     [self pushInputForPort:0];
 }
 
 - (void)pushInputForPort:(uint32_t)port {
     if (!self.api || !self.instance || port >= 8) return;
+    uint32_t mask = 0;
+    float lx = 0.0f, ly = 0.0f, rx = 0.0f, ry = 0.0f;
     if (port == 0) {
-        const uint32_t mask = _touchButtons | _padButtons[0];
-        const float lx = (std::fabs(_padLx[0]) > 0.05f) ? _padLx[0] : _touchLx;
-        const float ly = (std::fabs(_padLy[0]) > 0.05f) ? _padLy[0] : _touchLy;
-        const float rx = (std::fabs(_padRx[0]) > 0.05f) ? _padRx[0] : _touchRx;
-        const float ry = (std::fabs(_padRy[0]) > 0.05f) ? _padRy[0] : _touchRy;
-        self.api->set_pad_state(self.instance, 0, mask, lx, ly, rx, ry);
+        mask = _touchButtons | _padButtons[0];
+        lx = (std::fabs(_padLx[0]) > 0.05f) ? _padLx[0] : _touchLx;
+        ly = (std::fabs(_padLy[0]) > 0.05f) ? _padLy[0] : _touchLy;
+        rx = (std::fabs(_padRx[0]) > 0.05f) ? _padRx[0] : _touchRx;
+        ry = (std::fabs(_padRy[0]) > 0.05f) ? _padRy[0] : _touchRy;
     } else {
-        self.api->set_pad_state(self.instance, port, _padButtons[port],
-                                _padLx[port], _padLy[port], _padRx[port], _padRy[port]);
+        mask = _padButtons[port];
+        lx = _padLx[port];
+        ly = _padLy[port];
+        rx = _padRx[port];
+        ry = _padRy[port];
     }
+
+    // Left Analog Stick -> D-Pad (0=Auto on digital 0x41 ports, 1=Forced everywhere, 2=Off).
+    // Applied here at a responsive 28% deadzone so Forced mode works in every PS1 game and menu,
+    // while still forwarding native lx/ly for DualShock analog games.
+    const uint8_t lsMode = self.graphicsConfig.left_stick_to_dpad;
+    if (lsMode == 1u || (lsMode == 0u && [self portIsDigitalMode:port])) {
+        static constexpr float kLeftDeadzone = 0.28f;
+        if (lx < -kLeftDeadzone && !(mask & NEO_PS1_BTN_RIGHT)) mask |= NEO_PS1_BTN_LEFT;
+        else if (lx > kLeftDeadzone && !(mask & NEO_PS1_BTN_LEFT)) mask |= NEO_PS1_BTN_RIGHT;
+        if (ly < -kLeftDeadzone && !(mask & NEO_PS1_BTN_DOWN)) mask |= NEO_PS1_BTN_UP;
+        else if (ly > kLeftDeadzone && !(mask & NEO_PS1_BTN_UP)) mask |= NEO_PS1_BTN_DOWN;
+    }
+
+    // Right Analog Stick -> PS1 Camera buttons (Spyro L2/R2, Silent Hill L1/R1, 4-axis, or Native).
+    const uint32_t rsMode = [self effectiveRightStickModeForPort:port];
+    float outRx = rx;
+    float outRy = ry;
+    static constexpr float kRightDeadzone = 0.30f;
+    switch (rsMode) {
+        case RBBMRightStickL2R2:
+            if (rx < -kRightDeadzone)      mask |= NEO_PS1_BTN_L2;
+            else if (rx > kRightDeadzone)  mask |= NEO_PS1_BTN_R2;
+            outRx = 0.0f;
+            break;
+        case RBBMRightStickL2R2Inv:
+            if (rx < -kRightDeadzone)      mask |= NEO_PS1_BTN_R2;
+            else if (rx > kRightDeadzone)  mask |= NEO_PS1_BTN_L2;
+            outRx = 0.0f;
+            break;
+        case RBBMRightStickL1R1:
+            if (rx < -kRightDeadzone)      mask |= NEO_PS1_BTN_L1;
+            else if (rx > kRightDeadzone)  mask |= NEO_PS1_BTN_R1;
+            outRx = 0.0f;
+            break;
+        case RBBMRightStickL1R1Inv:
+            if (rx < -kRightDeadzone)      mask |= NEO_PS1_BTN_R1;
+            else if (rx > kRightDeadzone)  mask |= NEO_PS1_BTN_L1;
+            outRx = 0.0f;
+            break;
+        case RBBMRightStick4Axis:
+            if (rx < -kRightDeadzone)      mask |= NEO_PS1_BTN_L1;
+            else if (rx > kRightDeadzone)  mask |= NEO_PS1_BTN_R1;
+            if (ry < -kRightDeadzone)      mask |= NEO_PS1_BTN_L2;
+            else if (ry > kRightDeadzone)  mask |= NEO_PS1_BTN_R2;
+            outRx = 0.0f;
+            outRy = 0.0f;
+            break;
+        case RBBMRightStickNative:
+        default:
+            break;
+    }
+
+    self.api->set_pad_state(self.instance, port, mask, lx, ly, outRx, outRy);
 }
 
 - (void)refreshHud {
@@ -1413,10 +2054,160 @@ static NSString* ControllerModeDetail(uint32_t mode) {
 
 static NSString* LeftStickDpadLabel(uint8_t mode) {
     switch (mode) {
-        case 1:  return @"Toujours";
+        case 1:  return @"Forcé (toujours)";
         case 2:  return @"Désactivé";
         default: return @"Auto (jeux numériques)";
     }
+}
+
+static NSString* RightStickModeShortLabel(uint32_t mode) {
+    switch (mode) {
+        case RBBMRightStickAuto:    return @"Automatique";
+        case RBBMRightStickL2R2:    return @"L2 / R2";
+        case RBBMRightStickL2R2Inv: return @"L2 / R2 inv.";
+        case RBBMRightStickL1R1:    return @"L1 / R1";
+        case RBBMRightStickL1R1Inv: return @"L1 / R1 inv.";
+        case RBBMRightStick4Axis:   return @"4 axes (L1/R1+L2/R2)";
+        case RBBMRightStickNative:  return @"Natif DualShock";
+        default:                    return @"Automatique";
+    }
+}
+
+static NSString* RightStickModeFullLabel(uint32_t mode) {
+    switch (mode) {
+        case RBBMRightStickAuto:    return @"Automatique (Caméra PS1)";
+        case RBBMRightStickL2R2:    return @"Caméra L2 / R2";
+        case RBBMRightStickL2R2Inv: return @"Caméra L2 / R2 inversée";
+        case RBBMRightStickL1R1:    return @"Caméra L1 / R1";
+        case RBBMRightStickL1R1Inv: return @"Caméra L1 / R1 inversée";
+        case RBBMRightStick4Axis:   return @"4 axes (L1/R1 + L2/R2)";
+        case RBBMRightStickNative:  return @"Natif (DualShock uniquement)";
+        default:                    return @"Automatique (Caméra PS1)";
+    }
+}
+
+static NSString* RightStickModeDetail(uint32_t mode) {
+    switch (mode) {
+        case RBBMRightStickAuto:    return @"Spyro→L2/R2 · SH→L1/R1 · GT→Natif";
+        case RBBMRightStickL2R2:    return @"Gauche = L2 · Droite = R2";
+        case RBBMRightStickL2R2Inv: return @"Gauche = R2 · Droite = L2";
+        case RBBMRightStickL1R1:    return @"Gauche = L1 · Droite = R1";
+        case RBBMRightStickL1R1Inv: return @"Gauche = R1 · Droite = L1";
+        case RBBMRightStick4Axis:   return @"X = L1/R1 · Y = L2/R2";
+        case RBBMRightStickNative:  return @"Axes analogiques droits bruts";
+        default:                    return nil;
+    }
+}
+
+- (NSString*)rightStickStatusSummary {
+    const uint32_t mode = RBBMSanitizeRightStickMode(self.rightStickCameraMode);
+    if (mode == RBBMRightStickAuto) {
+        const uint32_t eff = [self effectiveRightStickModeForPort:0];
+        return [NSString stringWithFormat:@"Auto (%@) ›", RightStickModeShortLabel(eff)];
+    }
+    return [RightStickModeShortLabel(mode) stringByAppendingString:@" ›"];
+}
+
+- (void)applyLeftStickMode:(uint8_t)mode persist:(BOOL)persist {
+    const uint8_t clamped = (mode <= 2u) ? mode : 0u;
+    NeoBeetleMetalGraphicsConfig cfg = self.graphicsConfig;
+    cfg.left_stick_to_dpad = clamped;
+    [self applyLiveGraphicsConfig:cfg persist:NO resolutionExplicit:NO];
+    if (persist && self.onControllerConfigChanged) {
+        self.onControllerConfigChanged(@{
+            @"event" : @"controllerConfigChanged",
+            @"gameKey" : self.gameKey ?: @"",
+            @"leftStickToDpad" : @(clamped),
+        });
+    }
+}
+
+- (void)applyRightStickMode:(uint32_t)mode persist:(BOOL)persist {
+    const uint32_t sanitized = RBBMSanitizeRightStickMode(mode);
+    self.rightStickCameraMode = sanitized;
+    [self pushInputForPort:0];
+    if (persist && self.onControllerConfigChanged) {
+        self.onControllerConfigChanged(@{
+            @"event" : @"controllerConfigChanged",
+            @"gameKey" : self.gameKey ?: @"",
+            @"rightStickCameraMode" : @(sanitized),
+        });
+    }
+}
+
+- (void)pushLeftStickModePage {
+    if (!_menuNav) return;
+    __weak __typeof__(self) weakSelf = self;
+    const uint8_t current = self.graphicsConfig.left_stick_to_dpad;
+    NSArray<NSDictionary*>* opts = @[
+        @{ @"mode" : @0, @"title" : @"Automatique", @"detail" : @"Jeux numériques (0x41)" },
+        @{ @"mode" : @1, @"title" : @"Forcé (toujours actif)", @"detail" : @"Stick gauche → Croix partout" },
+        @{ @"mode" : @2, @"title" : @"Désactivé", @"detail" : @"Stick analogique natif uniquement" },
+    ];
+    NSMutableArray* rows = [NSMutableArray array];
+    for (NSDictionary* opt in opts) {
+        const uint8_t mode = (uint8_t)[opt[@"mode"] unsignedIntValue];
+        RBBeetleMetalMenuRow* row = [RBBeetleMetalMenuRow rowWithTitle:opt[@"title"]
+                                                                detail:opt[@"detail"]
+                                                           destructive:NO
+                                                               handler:^{
+            __typeof__(self) s = weakSelf;
+            if (!s) return;
+            [s applyLeftStickMode:mode persist:YES];
+            [s reloadMenuData];
+            [s->_menuNav popViewControllerAnimated:YES];
+            [s showToast:[NSString stringWithFormat:@"Stick gauche : %@", LeftStickDpadLabel(mode)]];
+        }];
+        row.checked = (mode == current);
+        [rows addObject:row];
+    }
+    RBBeetleMetalMenuViewController* page = [[RBBeetleMetalMenuViewController alloc] init];
+    page.title = @"Stick gauche → Croix";
+    page.sections = @[ @{ @"title" : @"Déplacement au stick gauche (enregistré pour ce jeu)", @"rows" : rows } ];
+    page.onResume = ^{ [weakSelf closeQuickMenuAndResume]; };
+    page.onQuit = ^{ [weakSelf stopAndDismiss]; };
+    [_menuNav pushViewController:page animated:YES];
+}
+
+- (void)pushRightStickModePage {
+    if (!_menuNav) return;
+    __weak __typeof__(self) weakSelf = self;
+    static const uint32_t kModes[] = {
+        RBBMRightStickAuto,
+        RBBMRightStickL2R2,
+        RBBMRightStickL2R2Inv,
+        RBBMRightStickL1R1,
+        RBBMRightStickL1R1Inv,
+        RBBMRightStick4Axis,
+        RBBMRightStickNative,
+    };
+    const uint32_t current = RBBMSanitizeRightStickMode(self.rightStickCameraMode);
+    NSMutableArray* rows = [NSMutableArray array];
+    for (size_t i = 0; i < sizeof(kModes) / sizeof(kModes[0]); ++i) {
+        const uint32_t mode = kModes[i];
+        RBBeetleMetalMenuRow* row = [RBBeetleMetalMenuRow rowWithTitle:RightStickModeFullLabel(mode)
+                                                                detail:RightStickModeDetail(mode)
+                                                           destructive:NO
+                                                               handler:^{
+            __typeof__(self) s = weakSelf;
+            if (!s) return;
+            [s applyRightStickMode:mode persist:YES];
+            [s reloadMenuData];
+            [s->_menuNav popViewControllerAnimated:YES];
+            [s showToast:[NSString stringWithFormat:@"Stick droit : %@", RightStickModeShortLabel(mode)]];
+        }];
+        row.checked = (mode == current);
+        [rows addObject:row];
+    }
+    const uint32_t eff = [self effectiveRightStickModeForPort:0];
+    NSString* header = [NSString stringWithFormat:@"Actif : %@ (enregistré pour ce jeu)",
+                        RightStickModeFullLabel(eff)];
+    RBBeetleMetalMenuViewController* page = [[RBBeetleMetalMenuViewController alloc] init];
+    page.title = @"Stick droit → Caméra";
+    page.sections = @[ @{ @"title" : header, @"rows" : rows } ];
+    page.onResume = ^{ [weakSelf closeQuickMenuAndResume]; };
+    page.onQuit = ^{ [weakSelf stopAndDismiss]; };
+    [_menuNav pushViewController:page animated:YES];
 }
 
 - (NSString*)portStatusSummary:(uint32_t)port {
@@ -1775,15 +2566,16 @@ static NSString* AspectModeLabel(uint32_t m) {
             [weakSelf pushControllerModePageForPort:1];
         }],
         [RBBeetleMetalMenuRow rowWithTitle:@"Stick gauche → Croix"
-                                    detail:LeftStickDpadLabel(g.left_stick_to_dpad)
+                                    detail:[LeftStickDpadLabel(g.left_stick_to_dpad) stringByAppendingString:@" ›"]
                                destructive:NO
                                    handler:^{
-            __typeof__(self) s = weakSelf;
-            if (!s) return;
-            NeoBeetleMetalGraphicsConfig cfg = s.graphicsConfig;
-            cfg.left_stick_to_dpad = (uint8_t)((cfg.left_stick_to_dpad + 1u) % 3u);
-            [s applyLiveGraphicsConfig:cfg persist:YES resolutionExplicit:NO];
-            [s reloadMenuData];
+            [weakSelf pushLeftStickModePage];
+        }],
+        [RBBeetleMetalMenuRow rowWithTitle:@"Stick droit → Caméra"
+                                    detail:[self rightStickStatusSummary]
+                               destructive:NO
+                                   handler:^{
+            [weakSelf pushRightStickModePage];
         }],
     ];
 
@@ -1860,7 +2652,8 @@ static NSString* AspectModeLabel(uint32_t m) {
     menu.onQuit = ^{ [weakSelf stopAndDismiss]; };
     _menuVC = menu;
 
-    UINavigationController* nav = [[UINavigationController alloc] initWithRootViewController:menu];
+    RBBeetleMetalMenuNavigationController* nav =
+        [[RBBeetleMetalMenuNavigationController alloc] initWithRootViewController:menu];
     nav.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     nav.modalPresentationStyle = UIModalPresentationPageSheet;
     nav.presentationController.delegate = self;
@@ -1968,28 +2761,36 @@ static NSString* AspectModeLabel(uint32_t m) {
     }
     beetle_metal_jit_arena_release();
 
+    UIViewController* presenter = self.presentingViewController;
+    _menuNav = nil;
+    _menuVC = nil;
     __weak __typeof__(self) weakSelf = self;
-    void (^dismissSelf)(void) = ^{
+    void (^finishDismiss)(void) = ^{
         __typeof__(self) s = weakSelf;
-        if (!s) return;
-        [s dismissViewControllerAnimated:YES completion:^{
-            __typeof__(self) inner = weakSelf;
-            if (inner && inner.onSessionEnded) inner.onSessionEnded();
-        }];
+        if (s) {
+            [s restoreOrientationWithPresenter:presenter];
+            if (s.onSessionEnded) s.onSessionEnded();
+        } else {
+            BeetleMetalRestoreAppOrientations(presenter);
+        }
     };
 
-    if (self.presentedViewController) {
-        _menuNav = nil;
-        _menuVC = nil;
-        [self.presentedViewController dismissViewControllerAnimated:NO completion:dismissSelf];
+    if (presenter) {
+        [presenter dismissViewControllerAnimated:YES completion:finishDismiss];
+    } else if (self.presentedViewController) {
+        [self.presentedViewController dismissViewControllerAnimated:NO completion:finishDismiss];
     } else {
-        dismissSelf();
+        finishDismiss();
     }
 }
 
 - (void)dealloc {
     [_translationSession invalidate];
     _translationSession = nil;
+    if (!_orientationRestored) {
+        _orientationRestored = YES;
+        BeetleMetalOrientationSetGameMask(0);
+    }
 }
 
 @end
@@ -2006,6 +2807,8 @@ static NSString* AspectModeLabel(uint32_t m) {
 @implementation BeetleMetalInternalBridgePlugin
 
 + (void)registerWithRegistrar:(NSObject<FlutterPluginRegistrar>*)registrar {
+    // Unlock portrait for Beetle Metal sessions (normally already installed at +load on FlutterAppDelegate).
+    BeetleMetalOrientationInstall();
     BeetleMetalInternalBridgePlugin* instance = [[BeetleMetalInternalBridgePlugin alloc] init];
     FlutterMethodChannel* channel =
         [FlutterMethodChannel methodChannelWithName:@"neostation/beetle_metal_internal"
@@ -2156,6 +2959,7 @@ static NSString* AspectModeLabel(uint32_t m) {
         };
         const uint32_t p1CtrlMode = parseCtrl(@"port1ControllerMode", NEO_PS1_CTRL_AUTO);
         const uint32_t p2CtrlMode = parseCtrl(@"port2ControllerMode", NEO_PS1_CTRL_AUTO);
+        const uint32_t rsCamMode  = RBBMSanitizeRightStickMode(parseCtrl(@"rightStickCameraMode", RBBMRightStickAuto));
         // Set initial per-port controller modes BEFORE load_game so Frame 0 uses the exact device!
         gBmCoreAPI->set_controller_type(inst, 0, p1CtrlMode);
         gBmCoreAPI->set_controller_type(inst, 1, p2CtrlMode);
@@ -2178,6 +2982,7 @@ static NSString* AspectModeLabel(uint32_t m) {
         vc.graphicsConfig = baseCfg.graphics;
         vc.port1ControllerMode = p1CtrlMode;
         vc.port2ControllerMode = p2CtrlMode;
+        vc.rightStickCameraMode = rsCamMode;
 
         __weak __typeof__(self) weakSelf = self;
         vc.onGraphicsConfigChanged = ^(NSDictionary<NSString*, id>* payload) {
@@ -2204,6 +3009,9 @@ static NSString* AspectModeLabel(uint32_t m) {
         }
 
         self.activeSession = vc;
+        // Unlock portrait / portrait-only skin mask BEFORE presentation so an upright iPhone
+        // or portrait-only overlay opens cleanly in portrait; restored on dismissal completion.
+        BeetleMetalOrientationSetGameMask([vc sessionOrientationMask]);
         [presenter presentViewController:vc animated:YES completion:^{
             NeoBeetleMetalLaunchConfig cfg = baseCfg;
             cfg.rom_path   = romPath.fileSystemRepresentation;
@@ -2220,6 +3028,7 @@ static NSString* AspectModeLabel(uint32_t m) {
                 result(@{@"success" : @NO, @"code" : @"LOAD_FAILED", @"message" : errMsg});
                 return;
             }
+            [vc refreshAutoRightStickProfileFromDisc];
             [vc loadAndApplyCheats];
             [vc startAchievementsIfConfigured];
             NeoBeetleMetalMetrics metrics{};

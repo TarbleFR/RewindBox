@@ -24,6 +24,16 @@ NS_ASSUME_NONNULL_BEGIN
 /// YES when at least one orientation has a valid imported PS1 skin selected.
 @property(nonatomic, readonly) BOOL hasSkin;
 
+/// YES when a valid custom portrait skin layout is selected.
+@property(nonatomic, readonly) BOOL portraitAvailable;
+
+/// YES when a valid custom landscape skin layout is selected.
+@property(nonatomic, readonly) BOOL landscapeAvailable;
+
+/// Allowed interface orientations from the player's chosen skins:
+/// portrait-only -> Portrait, landscape-only -> Landscape, both or none -> AllButUpsideDown.
+@property(nonatomic, readonly) UIInterfaceOrientationMask supportedOrientationMask;
+
 /// YES when the current orientation uses a custom skin (otherwise default pad applies).
 @property(nonatomic, readonly) BOOL layoutActive;
 

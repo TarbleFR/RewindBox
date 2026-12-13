@@ -220,11 +220,22 @@ class _LibretroPs1MetalSettingsScreenState
       Ps1ControllerMode.none: _tr('Aucun périphérique', 'No Peripheral'),
     };
     final leftStickDpadModes = <int, String>{
-      0: _tr('Auto (jeux numériques uniquement)', 'Auto (Digital Games Only)'),
-      1: _tr('Toujours', 'Always'),
+      0: _tr('Auto (jeux numériques 0x41)', 'Auto (Digital Games 0x41)'),
+      1: _tr('Forcé (toujours actif)', 'Forced (Always Active)'),
       2: _tr('Désactivé', 'Off'),
     };
+    final rightStickModes = <int, String>{
+      Ps1RightStickMode.auto: _tr('Automatique (Caméra PS1 : Spyro→L2/R2…)', 'Automatic (PS1 Camera: Spyro→L2/R2…)'),
+      Ps1RightStickMode.l2R2: _tr('Caméra L2 / R2 (Spyro, RPG…)', 'Camera L2 / R2 (Spyro, RPG…)'),
+      Ps1RightStickMode.l2R2Inverted: _tr('Caméra L2 / R2 inversée', 'Camera L2 / R2 Inverted'),
+      Ps1RightStickMode.l1R1: _tr('Caméra L1 / R1 (Silent Hill, Armored Core…)', 'Camera L1 / R1 (Silent Hill, Armored Core…)'),
+      Ps1RightStickMode.l1R1Inverted: _tr('Caméra L1 / R1 inversée', 'Camera L1 / R1 Inverted'),
+      Ps1RightStickMode.fourAxis: _tr('4 axes (L1/R1 + L2/R2)', '4-Axis (L1/R1 + L2/R2)'),
+      Ps1RightStickMode.native: _tr('Natif (DualShock uniquement)', 'Native (DualShock Only)'),
+    };
     String ctrlLabel(int mode) => controllerModes[mode] ?? controllerModes[Ps1ControllerMode.auto]!;
+    String lsLabel(int mode) => leftStickDpadModes[mode] ?? leftStickDpadModes[0]!;
+    String rsLabel(int mode) => rightStickModes[mode] ?? rightStickModes[Ps1RightStickMode.auto]!;
     final dumpFolders = (_studioScan['dumpFolders'] as List?) ?? const <dynamic>[];
     final models = (_studioScan['models'] as List?) ?? const <dynamic>[];
 
@@ -296,6 +307,16 @@ class _LibretroPs1MetalSettingsScreenState
                 items: [for (final e in leftStickDpadModes.entries) DropdownMenuItem(value: e.key, child: Text(e.value))],
                 onChanged: (v) { if (v != null) _update(_s.copyWith(leftStickToDpad: v)); },
               ),
+              const SizedBox(height: 8),
+              DropdownButtonFormField<int>(
+                key: ValueKey('rsc_${_s.rightStickCameraMode}'),
+                initialValue: rightStickModes.containsKey(_s.rightStickCameraMode)
+                    ? _s.rightStickCameraMode
+                    : Ps1RightStickMode.auto,
+                decoration: InputDecoration(labelText: _tr('Stick droit → Caméra PS1', 'Right Stick → PS1 Camera')),
+                items: [for (final e in rightStickModes.entries) DropdownMenuItem(value: e.key, child: Text(e.value))],
+                onChanged: (v) { if (v != null) _update(_s.copyWith(rightStickCameraMode: v)); },
+              ),
               if (_gameCtrlOverrides.isNotEmpty) ...[
                 const Divider(),
                 Text(
@@ -306,10 +327,12 @@ class _LibretroPs1MetalSettingsScreenState
                   ListTile(
                     contentPadding: EdgeInsets.zero,
                     title: Text(entry.key.replaceFirst(RegExp(r'^ps1/'), '')),
-                    subtitle: Text(
-                      'P1: ${ctrlLabel(entry.value['p1'] ?? _s.port1ControllerMode)} · '
+                    subtitle: Text([
+                      'P1: ${ctrlLabel(entry.value['p1'] ?? _s.port1ControllerMode)}',
                       'P2: ${ctrlLabel(entry.value['p2'] ?? _s.port2ControllerMode)}',
-                    ),
+                      if (entry.value['ls'] != null) 'SG: ${lsLabel(entry.value['ls']!)}',
+                      if (entry.value['rs'] != null) 'SD: ${rsLabel(entry.value['rs']!)}',
+                    ].join(' · ')),
                     trailing: IconButton(
                       tooltip: _tr('Réinitialiser ce jeu', 'Reset Game Override'),
                       icon: const Icon(Icons.restore),

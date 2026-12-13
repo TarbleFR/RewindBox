@@ -67,6 +67,19 @@ abstract final class Ps1ControllerMode {
   }
 }
 
+/// Right analog stick camera/mapping modes for PS1 games (matches BeetleMetalInternalBridgePlugin.mm).
+abstract final class Ps1RightStickMode {
+  static const int auto = 0; // Auto: Spyro/Tomb Raider/etc. & digital 0x41 -> L2/R2; Silent Hill/Armored Core -> L1/R1; GT/Ape Escape -> Native
+  static const int l2R2 = 1; // Caméra L2 / R2 (Spyro, MediEvil, Tomb Raider, RPG…)
+  static const int l2R2Inverted = 2; // Caméra L2 / R2 inversée
+  static const int l1R1 = 3; // Caméra L1 / R1 (Silent Hill, Armored Core, Tenchu…)
+  static const int l1R1Inverted = 4; // Caméra L1 / R1 inversée
+  static const int fourAxis = 5; // 4 axes : L1/R1 (X) + L2/R2 (Y)
+  static const int native = 6; // Natif (DualShock uniquement)
+
+  static int sanitize(int mode) => (mode >= auto && mode <= native) ? mode : auto;
+}
+
 /// Complete persisted settings for RewindBox's Beetle Metal Native PlayStation engine.
 class BeetleMetalSettings {
   const BeetleMetalSettings({
@@ -129,7 +142,8 @@ class BeetleMetalSettings {
     this.showHud = true,
     this.port1ControllerMode = Ps1ControllerMode.auto,
     this.port2ControllerMode = Ps1ControllerMode.auto,
-    this.leftStickToDpad = 0, // 0=Auto (digital games), 1=Always, 2=Off
+    this.leftStickToDpad = 0, // 0=Auto (digital games), 1=Forced (always), 2=Off
+    this.rightStickCameraMode = Ps1RightStickMode.auto,
   });
 
   final Ps1EngineBackend backend;
@@ -192,6 +206,7 @@ class BeetleMetalSettings {
   final int port1ControllerMode;
   final int port2ControllerMode;
   final int leftStickToDpad;
+  final int rightStickCameraMode;
 
   static const BeetleMetalSettings defaults = BeetleMetalSettings();
 
@@ -256,6 +271,7 @@ class BeetleMetalSettings {
     'port1ControllerMode': port1ControllerMode,
     'port2ControllerMode': port2ControllerMode,
     'leftStickToDpad': leftStickToDpad,
+    'rightStickCameraMode': rightStickCameraMode,
   };
 
   factory BeetleMetalSettings.fromJson(Map<String, dynamic> j) {
@@ -334,6 +350,9 @@ class BeetleMetalSettings {
         i('port2ControllerMode', Ps1ControllerMode.auto),
       ),
       leftStickToDpad: i('leftStickToDpad', 0).clamp(0, 2),
+      rightStickCameraMode: Ps1RightStickMode.sanitize(
+        i('rightStickCameraMode', Ps1RightStickMode.auto),
+      ),
     );
   }
 
@@ -390,6 +409,7 @@ class BeetleMetalSettings {
     int? port1ControllerMode,
     int? port2ControllerMode,
     int? leftStickToDpad,
+    int? rightStickCameraMode,
   }) {
     return BeetleMetalSettings(
       backend: backend ?? this.backend,
@@ -452,6 +472,7 @@ class BeetleMetalSettings {
       port1ControllerMode: port1ControllerMode ?? this.port1ControllerMode,
       port2ControllerMode: port2ControllerMode ?? this.port2ControllerMode,
       leftStickToDpad: leftStickToDpad ?? this.leftStickToDpad,
+      rightStickCameraMode: rightStickCameraMode ?? this.rightStickCameraMode,
     );
   }
 }
@@ -512,17 +533,23 @@ abstract final class BeetleMetalInternalService {
       final gameKey = (event['gameKey']?.toString() ?? '').trim();
       final p1 = (event['port1ControllerMode'] as num?)?.toInt();
       final p2 = (event['port2ControllerMode'] as num?)?.toInt();
+      final ls = (event['leftStickToDpad'] as num?)?.toInt();
+      final rs = (event['rightStickCameraMode'] as num?)?.toInt();
       if (gameKey.isNotEmpty) {
         await setGameControllerOverride(
           gameKey: gameKey,
           port1Mode: p1 != null ? Ps1ControllerMode.sanitize(p1) : null,
           port2Mode: p2 != null ? Ps1ControllerMode.sanitize(p2) : null,
+          leftStickToDpad: ls?.clamp(0, 2),
+          rightStickCameraMode: rs != null ? Ps1RightStickMode.sanitize(rs) : null,
         );
-      } else if (p1 != null || p2 != null) {
+      } else if (p1 != null || p2 != null || ls != null || rs != null) {
         final cur = await loadSettings();
         await saveSettings(cur.copyWith(
           port1ControllerMode: p1 != null ? Ps1ControllerMode.sanitize(p1) : cur.port1ControllerMode,
           port2ControllerMode: p2 != null ? Ps1ControllerMode.sanitize(p2) : cur.port2ControllerMode,
+          leftStickToDpad: ls?.clamp(0, 2) ?? cur.leftStickToDpad,
+          rightStickCameraMode: rs != null ? Ps1RightStickMode.sanitize(rs) : cur.rightStickCameraMode,
         ));
       }
     } catch (e) {
@@ -544,8 +571,12 @@ abstract final class BeetleMetalInternalService {
         final ports = <String, int>{};
         final p1 = (m['p1'] as num?)?.toInt();
         final p2 = (m['p2'] as num?)?.toInt();
+        final ls = (m['ls'] as num?)?.toInt();
+        final rs = (m['rs'] as num?)?.toInt();
         if (p1 != null) ports['p1'] = Ps1ControllerMode.sanitize(p1);
         if (p2 != null) ports['p2'] = Ps1ControllerMode.sanitize(p2);
+        if (ls != null) ports['ls'] = ls.clamp(0, 2);
+        if (rs != null) ports['rs'] = Ps1RightStickMode.sanitize(rs);
         if (ports.isNotEmpty) out[entry.key.toString()] = ports;
       }
       return out;
@@ -558,6 +589,8 @@ abstract final class BeetleMetalInternalService {
     required String gameKey,
     int? port1Mode,
     int? port2Mode,
+    int? leftStickToDpad,
+    int? rightStickCameraMode,
   }) async {
     final key = gameKey.trim();
     if (key.isEmpty) return;
@@ -565,6 +598,8 @@ abstract final class BeetleMetalInternalService {
     final cur = Map<String, int>.from(all[key] ?? const <String, int>{});
     if (port1Mode != null) cur['p1'] = Ps1ControllerMode.sanitize(port1Mode);
     if (port2Mode != null) cur['p2'] = Ps1ControllerMode.sanitize(port2Mode);
+    if (leftStickToDpad != null) cur['ls'] = leftStickToDpad.clamp(0, 2);
+    if (rightStickCameraMode != null) cur['rs'] = Ps1RightStickMode.sanitize(rightStickCameraMode);
     if (cur.isEmpty) {
       all.remove(key);
     } else {
@@ -783,13 +818,15 @@ abstract final class BeetleMetalInternalService {
             );
           }
         }
-        // Apply per-game independent Port 1 / Port 2 controller overrides
+        // Apply per-game independent Port 1 / Port 2 & analog stick overrides
         final allCtrl = await loadAllGameControllerOverrides();
         final perGameCtrl = allCtrl[gameKey];
         if (perGameCtrl != null) {
           settings = settings.copyWith(
             port1ControllerMode: perGameCtrl['p1'] ?? settings.port1ControllerMode,
             port2ControllerMode: perGameCtrl['p2'] ?? settings.port2ControllerMode,
+            leftStickToDpad: perGameCtrl['ls'] ?? settings.leftStickToDpad,
+            rightStickCameraMode: perGameCtrl['rs'] ?? settings.rightStickCameraMode,
           );
         }
       }
@@ -1001,7 +1038,7 @@ abstract final class BeetleMetalInternalService {
           'source=${identity['source'] ?? 'unknown'} '
           'scale=${settings.resolutionScaleX100 / 100.0}x explicit=${settings.resolutionExplicit} '
           'jit_prepared=$jitPrepared p1=${settings.port1ControllerMode} p2=${settings.port2ControllerMode} '
-          'ls_dpad=${settings.leftStickToDpad} rom=${p.basename(romPath)}\n';
+          'ls_dpad=${settings.leftStickToDpad} rs_cam=${settings.rightStickCameraMode} rom=${p.basename(romPath)}\n';
       await logFile.writeAsString(header, mode: FileMode.append, flush: true);
     } catch (_) {}
 
@@ -1026,6 +1063,7 @@ abstract final class BeetleMetalInternalService {
         'enableJit': jitPrepared,
         'port1ControllerMode': settings.port1ControllerMode,
         'port2ControllerMode': settings.port2ControllerMode,
+        'rightStickCameraMode': settings.rightStickCameraMode,
         'graphics': settings.toJson(),
       });
 

@@ -1147,7 +1147,7 @@ class _LibretroConsolesScreenState extends State<LibretroConsolesScreen>
               label: Text(_t('system3dsTitle')),
             ),
           ),
-        if (console.id == 'ps1')
+        if (console.id == 'psx' || console.id == 'ps1')
           LibretroFocusRing(
             child: OutlinedButton.icon(
               key: const ValueKey('libretro-console-metal-ps1'),

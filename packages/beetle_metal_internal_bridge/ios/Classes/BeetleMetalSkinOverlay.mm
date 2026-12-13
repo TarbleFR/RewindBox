@@ -36,7 +36,8 @@ static BOOL BMSkinIsPlayStationGameType(id gameTypeIdentifier) {
     NSString* trimmed =
         [(NSString*)gameTypeIdentifier stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     NSString* key = BMSkinNormKey([trimmed componentsSeparatedByString:@"."].lastObject ?: @"");
-    return [@[ @"psx", @"ps1", @"playstation", @"playstation1" ] containsObject:key];
+    return [@[ @"psx", @"ps1", @"ps", @"playstation", @"playstation1", @"sonyplaystation", @"mednafenpsx" ]
+        containsObject:key];
 }
 
 static NSString* BMSkinCanonicalInput(id raw) {
@@ -608,6 +609,10 @@ static CGRect BMSkinPlace(BMSkinRepresentation* skin, CGRect bounds, UIEdgeInset
 
     NSString* psxJsonPath = [resolvedFrontend stringByAppendingPathComponent:@"psx.json"];
     NSDictionary* selection = BMSkinReadJSON(psxJsonPath);
+    if (selection == nil) {
+        NSString* ps1JsonPath = [resolvedFrontend stringByAppendingPathComponent:@"ps1.json"];
+        selection = BMSkinReadJSON(ps1JsonPath);
+    }
     if (selection != nil) {
         id opVal = BMSkinScopedValue(selection, gameKey, @"controls.opacity");
         CGFloat op = 1.0;
@@ -647,6 +652,20 @@ static CGRect BMSkinPlace(BMSkinRepresentation* skin, CGRect bounds, UIEdgeInset
 
 - (BOOL)hasSkin {
     return _portrait != nil || _landscape != nil;
+}
+
+- (BOOL)portraitAvailable {
+    return _portrait != nil;
+}
+
+- (BOOL)landscapeAvailable {
+    return _landscape != nil;
+}
+
+- (UIInterfaceOrientationMask)supportedOrientationMask {
+    if (_portrait != nil && _landscape == nil) return UIInterfaceOrientationMaskPortrait;
+    if (_landscape != nil && _portrait == nil) return UIInterfaceOrientationMaskLandscape;
+    return UIInterfaceOrientationMaskAllButUpsideDown;
 }
 
 - (BOOL)layoutActive {
