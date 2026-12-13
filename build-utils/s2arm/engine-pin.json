@@ -1,20 +1,20 @@
 {
   "status": "verified",
-  "packagedFingerprint": "d41c13dd7ab35b4ae29f2bb01009694b38fd6fb66d56c9cace0e05fb32cbe767",
+  "packagedFingerprint": "a85010323e32de90babef6422e1c8d143f7777f840fdf5b9e714eccebb9a2f48",
   "producers": {
     "engine": {
-      "run": 49023245956,
+      "run": 49042367352,
       "attempt": 1,
-      "artifact": 16638182512,
-      "name": "s2arm-engine-framework-a966692a8fd1a454d64ed45f836fac3aae930e6c",
-      "bytes": 25805321,
-      "sha256": "8dec3784fdf863f5ce229dff4f3ba903d828f7d0335187b257eefc472d7f6659",
-      "headSha": "a966692a8fd1a454d64ed45f836fac3aae930e6c",
+      "artifact": 16645932450,
+      "name": "s2arm-engine-framework-7072c4a5eef20525d86ffd07f54baf78d0d1b029",
+      "bytes": 25806338,
+      "sha256": "f98415cf6a51623561dafa57993fa38b73845a1c92fcfb2f0813296ff5143ee3",
+      "headSha": "7072c4a5eef20525d86ffd07f54baf78d0d1b029",
       "headBranch": "Claude",
-      "expiresAt": "2027-01-11T20:50:57Z",
+      "expiresAt": "2027-01-12T00:04:09Z",
       "members": {
-        "S2ArmEngine.framework.zip": "f70d484819a09cf15653ba1dfdb9072f1c1d525d2e6c4dcf35e31c4652c1ec19",
-        "NS2Pro.framework.zip": "c3cd04d523deed9acda769cc5d656a007672a0b4305f1ce911c2bfec92ddc8e2"
+        "S2ArmEngine.framework.zip": "79fb1a3d53a49ee1970da2bacf19ddd1bc2c145cbce87d46558b969edebbf07a",
+        "NS2Pro.framework.zip": "22956ccb1ced24a42e0536e1e2b73512250e195240ecb2991f469bb7f33f2150"
       },
       "unpack": [
         "S2ArmEngine.framework.zip",
@@ -59,7 +59,7 @@
     }
   },
   "zips": {
-    "engine": "8dec3784fdf863f5ce229dff4f3ba903d828f7d0335187b257eefc472d7f6659",
+    "engine": "f98415cf6a51623561dafa57993fa38b73845a1c92fcfb2f0813296ff5143ee3",
     "prepare": "272aad12a61c0431ee02762acfc325709fb8569bfd44036d32d7a7e25ea4fde3",
     "sysdata": "10e565503c4ff9601dd75ef4d9f7bff4e701a6aabc4b1b2af4c0f9ef6081daf3"
   },
@@ -106,9 +106,9 @@
       "bytes": 13
     },
     "S2ArmEngine.framework/S2ArmEngine": {
-      "sha256": "801d14d80d66de22c753ba2d9a88040f41dc0854ee7898a35a779c71634872bf",
-      "bytes": 117053952,
-      "fingerprint": "d41c13dd7ab35b4ae29f2bb01009694b38fd6fb66d56c9cace0e05fb32cbe767"
+      "sha256": "8e17dc6818380704d6b065be30b8f0890fe582913f2bf3a9e30a0e921a63f839",
+      "bytes": 117054240,
+      "fingerprint": "a85010323e32de90babef6422e1c8d143f7777f840fdf5b9e714eccebb9a2f48"
     },
     "S2ArmEngine.framework/S2ArmShaderXfp.txt": {
       "sha256": "ff27ab24225d19bbaccc9c542807f476e6aa0e04f614bd4e2dbc9f27914b1cb3",
@@ -145,9 +145,9 @@
   },
   "identity": {
     "sourceIdentity": {
-      "run": 49023245956,
+      "run": 49042367352,
       "attempt": 1,
-      "head_sha": "a966692a8fd1a454d64ed45f836fac3aae930e6c",
+      "head_sha": "7072c4a5eef20525d86ffd07f54baf78d0d1b029",
       "s2arm_commit": "6b6a571553f7a687af46e03e2cdbf8ef4d77f335",
       "xcode": "Xcode 26.6",
       "patches": [
@@ -1770,11 +1770,19 @@
         {
           "name": "0407-scope-warm-restart-and-gpu-quarantine-to-the-loaded-pack.patch",
           "sha256": "814672e5c2e515fc3d929561ca07e061a8f5e309bf2cb6284a2877dcc1375df6"
+        },
+        {
+          "name": "0408-invalidate-sdk-driver-scan-caches-across-title-switch.patch",
+          "sha256": "f078eef68632a3f8c514e147f948665b6e2e9c05fd73421de0a6b2454725eafc"
+        },
+        {
+          "name": "0409-pause-bulk-prewarm-in-play-msl-lru-fast-feedback-and-30hz-rt-streak.patch",
+          "sha256": "e0874f82dde56a3cdf0b9c45518703ff81c3c366accdc2f4b83a47c56bf80654"
         }
       ],
       "files": {
-        "S2ArmEngine.framework.zip": "f70d484819a09cf15653ba1dfdb9072f1c1d525d2e6c4dcf35e31c4652c1ec19",
-        "NS2Pro.framework.zip": "c3cd04d523deed9acda769cc5d656a007672a0b4305f1ce911c2bfec92ddc8e2"
+        "S2ArmEngine.framework.zip": "79fb1a3d53a49ee1970da2bacf19ddd1bc2c145cbce87d46558b969edebbf07a",
+        "NS2Pro.framework.zip": "22956ccb1ced24a42e0536e1e2b73512250e195240ecb2991f469bb7f33f2150"
       },
       "licenses": {
         "manifest": "licenses/license-sources.json",
