@@ -692,7 +692,20 @@ class Armsx2SettingsService {
     }
   }
 
+  static Future<void> _saveQueue = Future<void>.value();
+
   static Future<void> save(
+    Armsx2GraphicsSettings settings, {
+    Directory? rootOverride,
+  }) {
+    final op = _saveQueue.then(
+      (_) => _writeIni(settings, rootOverride: rootOverride),
+    );
+    _saveQueue = op.catchError((Object _) {});
+    return op;
+  }
+
+  static Future<void> _writeIni(
     Armsx2GraphicsSettings settings, {
     Directory? rootOverride,
   }) async {

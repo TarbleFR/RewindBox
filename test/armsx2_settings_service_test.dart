@@ -166,21 +166,30 @@ void main() {
         ),
       ),
     );
-    Future<void> pumpRealIO() async {
+    Future<void> pumpUntilIdle({int maxHops = 40}) async {
       await tester.pump();
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 250)),
-      );
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 300));
+      for (var i = 0; i < maxHops; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 25)),
+        );
+        await tester.pump();
+        if (find.byType(CircularProgressIndicator).evaluate().isEmpty) {
+          break;
+        }
+      }
+      expect(find.byType(CircularProgressIndicator), findsNothing);
     }
 
-    await pumpRealIO();
+    await pumpUntilIdle();
 
     expect(find.text('PS2 · Paramètres Metal & Vulkan'), findsOneWidget);
     expect(find.text('Apple A18 Pro GPU'), findsOneWidget);
     final selector = find.byKey(const ValueKey('armsx2-renderer-selector'));
     expect(selector, findsOneWidget);
+    expect(
+      tester.widget<SegmentedButton<Armsx2Renderer>>(selector).selected,
+      {Armsx2Renderer.metal},
+    );
     final metalSeg = find.descendant(of: selector, matching: find.text('Metal (Défaut)'));
     final vulkanSeg = find.descendant(of: selector, matching: find.text('Vulkan'));
     final swSeg = find.descendant(of: selector, matching: find.text('Logiciel'));
@@ -190,7 +199,11 @@ void main() {
 
     await tester.ensureVisible(vulkanSeg);
     await tester.tap(vulkanSeg);
-    await pumpRealIO();
+    await pumpUntilIdle();
+    expect(
+      tester.widget<SegmentedButton<Armsx2Renderer>>(selector).selected,
+      {Armsx2Renderer.vulkan},
+    );
     final afterVulkan = await tester.runAsync(
       () => Armsx2SettingsService.load(rootOverride: temp),
     );
@@ -198,7 +211,11 @@ void main() {
 
     await tester.ensureVisible(metalSeg);
     await tester.tap(metalSeg);
-    await pumpRealIO();
+    await pumpUntilIdle();
+    expect(
+      tester.widget<SegmentedButton<Armsx2Renderer>>(selector).selected,
+      {Armsx2Renderer.metal},
+    );
     final afterMetal = await tester.runAsync(
       () => Armsx2SettingsService.load(rootOverride: temp),
     );

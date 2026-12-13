@@ -38,6 +38,7 @@ class _Armsx2MetalSettingsScreenState extends State<Armsx2MetalSettingsScreen> {
   Armsx2GraphicsAvailability _avail = Armsx2GraphicsAvailability.unknown;
   bool _loading = true;
   bool _saving = false;
+  int _pendingSaves = 0;
 
   bool get _fr => Localizations.localeOf(context)
       .languageCode
@@ -74,12 +75,17 @@ class _Armsx2MetalSettingsScreenState extends State<Armsx2MetalSettingsScreen> {
   Future<void> _update(Armsx2GraphicsSettings next) async {
     setState(() {
       _s = next;
+      _pendingSaves++;
       _saving = true;
     });
     try {
       await Armsx2SettingsService.save(next, rootOverride: widget.rootOverride);
     } finally {
-      if (mounted) setState(() => _saving = false);
+      _pendingSaves--;
+      if (mounted && _pendingSaves <= 0) {
+        _pendingSaves = 0;
+        setState(() => _saving = false);
+      }
     }
   }
 
@@ -269,12 +275,6 @@ class _Armsx2MetalSettingsScreenState extends State<Armsx2MetalSettingsScreen> {
                     ),
                   ),
                 ),
-                if (_saving)
-                  const SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  ),
               ],
             ),
             const SizedBox(height: 10),
@@ -396,6 +396,17 @@ class _Armsx2MetalSettingsScreenState extends State<Armsx2MetalSettingsScreen> {
           _tr('PS2 · Paramètres Metal & Vulkan', 'PS2 · Metal & Vulkan Settings'),
         ),
         actions: [
+          if (_saving)
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 12),
+              child: Center(
+                child: SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+              ),
+            ),
           IconButton(
             key: const ValueKey('armsx2-settings-reset'),
             tooltip: _tr('Réinitialiser par défaut', 'Reset to defaults'),
