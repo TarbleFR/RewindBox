@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:isolate';
 import 'package:archive/archive_io.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path/path.dart' as path;
 import 'package:flutter_7zip/flutter_7zip.dart' as f7z;
 import 'config_service.dart';
@@ -208,6 +209,13 @@ class ArchiveService {
       return null;
     }
   }
+
+  /// Test entry point for streaming ZIP extraction off the UI isolate.
+  @visibleForTesting
+  static Future<String?> extractZipForTesting(
+    String zipPath,
+    String tempDirPath,
+  ) => _extractZip(zipPath, tempDirPath);
 
   /// Recursively deletes the temporary folder created during extraction.
   ///

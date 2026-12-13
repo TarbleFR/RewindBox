@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:archive/archive.dart';
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -13,6 +14,7 @@ import 'package:neostation/l10n/app_locale.dart';
 import 'package:neostation/models/retro_achievements_session.dart';
 import 'package:neostation/models/game_model.dart';
 import 'package:neostation/screens/game_screen/game_details_card/tabs/ra_identity_note.dart';
+import 'package:neostation/services/archive_service.dart';
 import 'package:neostation/services/retro_achievements_helper.dart';
 import 'package:neostation/services/retro_achievements_identity.dart';
 import 'package:neostation/services/retro_achievements_session_service.dart';
@@ -294,5 +296,26 @@ void main() {
         expect(find.byType(Text), findsNothing, reason: match.name);
       }
     });
+  });
+
+  test('ArchiveService extracts largest valid ROM off UI isolate and skips path traversal', () async {
+    final workDir = Directory.systemTemp.createTempSync('ra-zip-extract-');
+    try {
+      final zipFile = File('${workDir.path}/game.zip');
+      final archive = Archive()
+        ..addFile(ArchiveFile('readme.txt', 5, utf8.encode('hello')))
+        ..addFile(ArchiveFile('../escape.nds', 256, List<int>.filled(256, 0x77)))
+        ..addFile(ArchiveFile('Game (EU).nds', 64, List<int>.filled(64, 0x42)));
+      zipFile.writeAsBytesSync(ZipEncoder().encode(archive));
+
+      final extractDir = Directory('${workDir.path}/out')..createSync();
+      final extracted = await ArchiveService.extractZipForTesting(zipFile.path, extractDir.path);
+      expect(extracted, isNotNull);
+      expect(extracted!.endsWith('Game (EU).nds'), isTrue);
+      expect(File(extracted).readAsBytesSync(), hasLength(64));
+      expect(File('${workDir.path}/escape.nds').existsSync(), isFalse);
+    } finally {
+      workDir.deleteSync(recursive: true);
+    }
   });
 }

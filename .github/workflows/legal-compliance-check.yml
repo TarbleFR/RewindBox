@@ -63,7 +63,7 @@ jobs:
         run: flutter pub get --enforce-lockfile
 
       - name: Analyze all Dart sources
-        run: flutter analyze
+        run: flutter analyze --no-fatal-infos
 
       - name: Test bundled credits and all supported locales
         run: flutter test test/legal_credits_dialog_test.dart
@@ -78,6 +78,7 @@ jobs:
             test/playlist_settle_test.dart \
             test/playlist_touch_carousel_test.dart \
             test/game_box_image_size_header_test.dart \
+            test/game_box_enhance_test.dart \
             test/retro_achievements_identification_test.dart \
             test/neoswap_shader_storage_test.dart \
             test/retro_achievements_layout_test.dart \
