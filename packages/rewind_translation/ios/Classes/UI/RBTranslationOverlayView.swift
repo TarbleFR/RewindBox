@@ -187,11 +187,15 @@ public final class RBTranslationOverlayView: UIView {
         //   (`▶`, icons) remain clearly visible beside the option.
         let isDialogueBox = block.lineCount >= 2 && block.overlayNormalizedBox.width >= 0.36
         let isMenuOption = block.menuGroupID != nil && block.lineCount <= 1
+        let isWideSingleLineButton = block.lineCount <= 1 && block.overlayNormalizedBox.width >= 0.14
         let padX: CGFloat
         let padY: CGFloat
         if isDialogueBox {
             padX = max(7.0, min(14.0, screenRect.width * 0.022))
             padY = max(4.0, min(9.0, raw.height * 0.14))
+        } else if isWideSingleLineButton {
+            padX = max(6.0, min(12.0, raw.height * 0.24))
+            padY = max(2.5, min(6.0, raw.height * 0.12))
         } else if isMenuOption {
             padX = max(3.5, min(7.0, raw.height * 0.16))
             padY = max(2.0, min(5.0, raw.height * 0.11))

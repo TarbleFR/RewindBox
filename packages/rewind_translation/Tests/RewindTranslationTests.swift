@@ -3062,4 +3062,254 @@ final class RewindTranslationTests: XCTestCase {
         let validStillIntact = await cache.lookup(sourceLanguage: "en", targetLanguage: "fr", text: "Welcome hero!")
         XCTAssertEqual(validStillIntact, "Bienvenue héros !", "Valid user cache entries must NEVER be purged")
     }
+
+    @MainActor
+    func testVisualProfileAutoInferenceFor2DAnd3DFramebuffers() {
+        // Classic 2D pixel-art consoles infer `.retroPixel2D` automatically from native framebuffer size.
+        XCTAssertEqual(RBTranslationVisualProfile.infer(nativeWidth: 256, nativeHeight: 224), .retroPixel2D) // SNES
+        XCTAssertEqual(RBTranslationVisualProfile.infer(nativeWidth: 512, nativeHeight: 224), .retroPixel2D) // SNES Hi-Res
+        XCTAssertEqual(RBTranslationVisualProfile.infer(nativeWidth: 256, nativeHeight: 240), .retroPixel2D) // NES / PCE
+        XCTAssertEqual(RBTranslationVisualProfile.infer(nativeWidth: 240, nativeHeight: 160), .retroPixel2D) // GBA
+        XCTAssertEqual(RBTranslationVisualProfile.infer(nativeWidth: 320, nativeHeight: 224), .retroPixel2D) // Mega Drive / Neo Geo
+        XCTAssertEqual(RBTranslationVisualProfile.infer(nativeWidth: 256, nativeHeight: 192), .retroPixel2D) // DS single
+        XCTAssertEqual(RBTranslationVisualProfile.infer(nativeWidth: 256, nativeHeight: 384), .retroPixel2D) // DS dual stacked
+
+        // 3D / polygonal / textured-UI / HD consoles infer `.textured3D`.
+        XCTAssertEqual(RBTranslationVisualProfile.infer(nativeWidth: 320, nativeHeight: 240), .textured3D) // N64 / PS1
+        XCTAssertEqual(RBTranslationVisualProfile.infer(nativeWidth: 400, nativeHeight: 240), .textured3D) // 3DS
+        XCTAssertEqual(RBTranslationVisualProfile.infer(nativeWidth: 480, nativeHeight: 272), .textured3D) // PSP
+        XCTAssertEqual(RBTranslationVisualProfile.infer(nativeWidth: 640, nativeHeight: 480), .textured3D) // GC / PS2
+        XCTAssertEqual(RBTranslationVisualProfile.infer(nativeWidth: 1280, nativeHeight: 720), .textured3D) // Switch / PS3
+    }
+
+    @MainActor
+    func testActRaiserWidePixelDialoguePreservedWithMixedHeightsAndSingleRetroTypo() async {
+        let full = CGRect(x: 0, y: 0, width: 1, height: 1)
+
+        // 1. Exact measured ActRaiser word geometry (wide pixel spaces 0.036..0.045 + mixed cap/x-height/descender
+        //    tight boxes: "I" h=0.034 vs "am" h=0.017) MUST remain intact as ONE single line, never shattered!
+        let actRaiserWordSamples: [RBTranslationVisionEngine.WordBoxSample] = [
+            .init(text: "I", screenNormalizedBox: CGRect(x: 0.155, y: 0.766, width: 0.020, height: 0.034)),
+            .init(text: "am", screenNormalizedBox: CGRect(x: 0.216, y: 0.781, width: 0.052, height: 0.017)),
+            .init(text: "the", screenNormalizedBox: CGRect(x: 0.309, y: 0.766, width: 0.075, height: 0.033)),
+            .init(text: "Angel", screenNormalizedBox: CGRect(x: 0.420, y: 0.766, width: 0.125, height: 0.036)),
+            .init(text: "sent", screenNormalizedBox: CGRect(x: 0.590, y: 0.769, width: 0.098, height: 0.030)),
+            .init(text: "to", screenNormalizedBox: CGRect(x: 0.730, y: 0.770, width: 0.048, height: 0.029)),
+        ]
+        for profile in [RBTranslationVisualProfile.retroPixel2D, RBTranslationVisualProfile.textured3D] {
+            let lines = RBTranslationVisionEngine.splitWordSamplesIntoLines(
+                actRaiserWordSamples,
+                confidence: 0.90,
+                screenIndex: 0,
+                screenOutputRect: full,
+                visualProfile: profile
+            )
+            XCTAssertEqual(lines.map(\.text), ["I am the Angel sent to"], "Wide retro pixel line must stay intact in profile \(profile)")
+        }
+
+        // 2. Lowercase prose words across multiple dialogue rows must NEVER be misclassified as a character portrait grid.
+        let fragmentedProse: [RBRecognizedLine] = [
+            RBRecognizedLine(text: "you", confidence: 0.90, screenNormalizedBox: CGRect(x: 0.25, y: 0.70, width: 0.07, height: 0.024), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "am", confidence: 0.90, screenNormalizedBox: CGRect(x: 0.20, y: 0.78, width: 0.06, height: 0.024), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "the", confidence: 0.90, screenNormalizedBox: CGRect(x: 0.32, y: 0.78, width: 0.07, height: 0.024), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "sent", confidence: 0.90, screenNormalizedBox: CGRect(x: 0.50, y: 0.78, width: 0.08, height: 0.024), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "help", confidence: 0.90, screenNormalizedBox: CGRect(x: 0.16, y: 0.85, width: 0.08, height: 0.024), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "recover", confidence: 0.90, screenNormalizedBox: CGRect(x: 0.32, y: 0.85, width: 0.13, height: 0.024), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "your", confidence: 0.90, screenNormalizedBox: CGRect(x: 0.50, y: 0.85, width: 0.08, height: 0.024), screenIndex: 0, screenOutputRect: full),
+        ]
+        let groupedProse = RBTranslationTextGrouper.group(lines: fragmentedProse)
+        XCTAssertFalse(groupedProse.isEmpty, "Lowercase dialogue prose must never be suppressed as a portrait grid")
+
+        // 3. Single 1-letter pixel-font typo inside a clean multi-word retro dialogue ("recorer" / "strensth")
+        //    must NOT hard-kill the dialogue, while multiple long typos ("recorer ... prosress") or unrecoverable
+        //    fused gibberish ("goosencefitten") STILL trigger `hasSevereCorruption = true`!
+        let diags = RBTranslationVisionEngine.evaluateSpellDiagnosticsOnMain(
+            texts: [
+                "I am the Angel sent to help you recorer your lost strength.",
+                "I am the Angel sent to help you recover your lost strensth.",
+                "Would you like to recorer the prosress your world has made?",
+                "press goosencefitten letter entry.",
+            ],
+            languageCode: "en",
+            visualProfile: .retroPixel2D
+        )
+        XCTAssertFalse(diags[0].hasSevereCorruption, "Single 1-char typo 'recorer' in long clean retro sentence must not hard-delete dialogue")
+        XCTAssertFalse(diags[1].hasSevereCorruption, "Single 1-char typo 'strensth' in long clean retro sentence must not hard-delete dialogue")
+        XCTAssertTrue(diags[2].hasSevereCorruption, "Two long typos ('recorer' + 'prosress') must still fail severe gate")
+        XCTAssertTrue(diags[3].hasSevereCorruption, "Unrecoverable fused gibberish ('goosencefitten') must still fail severe gate")
+
+        // 4. End-to-end real Apple Vision OCR on ActRaiser's 5-line black-box dialogue with top HUD intact!
+        let size = CGSize(width: 768, height: 672)
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = 1.0
+        fmt.opaque = true
+        let actRaiserImg = UIGraphicsImageRenderer(size: size, format: fmt).image { ctx in
+            UIColor(red: 0.20, green: 0.32, blue: 0.65, alpha: 1.0).setFill()
+            ctx.fill(CGRect(origin: .zero, size: size))
+            // Top HUD bar (FILLMORE + SP 020/020) — must stay untouched.
+            UIColor.black.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: size.width, height: 74))
+            let hudAttrs: [NSAttributedString.Key: Any] = [
+                .font: UIFont.monospacedSystemFont(ofSize: 24, weight: .bold),
+                .foregroundColor: UIColor.white,
+            ]
+            ("FILLMORE" as NSString).draw(at: CGPoint(x: 120, y: 12), withAttributes: hudAttrs)
+            ("SP 020/020" as NSString).draw(at: CGPoint(x: 540, y: 36), withAttributes: hudAttrs)
+
+            // Bottom dialogue box with crisp white monospace retro text.
+            ctx.fill(CGRect(x: 72, y: 446, width: 624, height: 196))
+            let dlgAttrs: [NSAttributedString.Key: Any] = [
+                .font: UIFont.monospacedSystemFont(ofSize: 25, weight: .bold),
+                .foregroundColor: UIColor.white,
+            ]
+            let lines = [
+                "Are you awake?",
+                "Sir COO",
+                "I am the Angel sent to",
+                "help you recover your",
+                "lost strength.",
+            ]
+            for (idx, line) in lines.enumerated() {
+                (line as NSString).draw(at: CGPoint(x: 112, y: 462 + CGFloat(idx) * 34), withAttributes: dlgAttrs)
+            }
+        }.cgImage!
+
+        var settings = RBTranslationSettings.defaultSettings
+        settings.enabled = true
+        settings.sourceLanguage = "en"
+        settings.targetLanguage = "fr"
+        let worker = RBTranslationPipelineWorker(
+            settings: settings,
+            translator: MockGameTranslator(prefix: "[FR] "),
+            cache: RBTranslationCache(useDiskPersistence: false),
+            metrics: RBTranslationMetricsJournal(engineId: "libretro", logURL: makeTempURL("actraiser_5line.log")),
+            gameId: "ACTRAISER",
+            gameTitle: "ActRaiser"
+        )
+        let out = await worker.processSingleFrame(
+            RBTranslationCapturedFrame(
+                cgImage: actRaiserImg,
+                screens: [.fullScreen],
+                capturedAtUptime: 1.0,
+                forceRefresh: true,
+                visualProfile: .retroPixel2D
+            )
+        ) ?? []
+        let combined = out.map(\.translatedText).joined(separator: "\n")
+        XCTAssertFalse(out.isEmpty, "ActRaiser 5-line dialogue MUST produce a translation")
+        XCTAssertTrue(combined.contains("Are you awake?"), "Expected first line translated, got: \(combined)")
+        XCTAssertTrue(combined.contains("Angel") && combined.contains("strength"), "Expected full dialogue translated, got: \(combined)")
+        XCTAssertFalse(combined.contains("FILLMORE") || combined.contains("020/020"), "Top HUD must remain untouched: \(combined)")
+    }
+
+    @MainActor
+    func testSmashBros1PGameModeStaticStaggeredSlideInDarkTextOnLavenderPillsAndBonus2() async {
+        // 1. Tightly kerned game numbering ("Bonus2", "Stage1", "World3", "Level12") must NOT trigger
+        //    `hasLowercaseDigitCorruption`, while real OCR corruptions ("y00", "0ne", "1e0/0c0", "o00000001000t",
+        //    "wi11", "sav0") remain strictly rejected!
+        for valid in ["Bonus1", "Bonus2", "Stage1", "World3", "Level12", "Player1"] {
+            XCTAssertFalse(RBTranslationVisionEngine.hasLowercaseDigitCorruption(valid), "'\(valid)' must be accepted")
+        }
+        for corrupt in ["y00", "0ne", "1et", "1e0/0c0", "o00000001000t", "wi11", "sav0"] {
+            XCTAssertTrue(RBTranslationVisionEngine.hasLowercaseDigitCorruption(corrupt), "'\(corrupt)' must be rejected")
+        }
+        XCTAssertEqual(RBTranslationTextGrouper.normalizeForTranslation("Bonus2 Practice"), "Bonus 2 Practice")
+        XCTAssertEqual(RBTranslationTextGrouper.normalizeForTranslation("PS2"), "PS2")
+        XCTAssertEqual(RBTranslationTextGrouper.normalizeForTranslation("Lv12"), "Lv12")
+
+        // 2. End-to-end real Apple Vision test reproducing Smash Bros `1P Game Mode`:
+        //    - t=1.0: `1P Game` (black text on bright red pill) lands first and locks as `Mode solo`.
+        //    - t=1.45 (within 0.75s outside cooldown): `Training Mode`, `Bonus 1 Practice`, `Bonus2 Practice`
+        //      (BLACK text on MEDIUM LAVENDER pills RGB(120,125,175)) finish sliding in -> throttled (`nil`).
+        //    - t=1.90 (100% STATIC screen — zero pixel change since t=1.45!): pending outside rescan fires and
+        //      translates ALL 4 buttons while keeping dim background `SMASH` watermark suppressed!
+        func renderSmash1PSubmenu(showLowerPills: Bool) -> CGImage {
+            let size = CGSize(width: 800, height: 600)
+            let fmt = UIGraphicsImageRendererFormat()
+            fmt.scale = 1.0
+            fmt.opaque = true
+            return UIGraphicsImageRenderer(size: size, format: fmt).image { ctx in
+                UIColor.black.setFill()
+                ctx.fill(CGRect(origin: .zero, size: size))
+                // Dim grey background watermark (must stay suppressed).
+                let wmAttrs: [NSAttributedString.Key: Any] = [
+                    .font: UIFont.systemFont(ofSize: 44, weight: .black),
+                    .foregroundColor: UIColor(white: 0.22, alpha: 1.0),
+                ]
+                ("SMASH" as NSString).draw(at: CGPoint(x: 40, y: 260), withAttributes: wmAttrs)
+
+                // Top red pill with crisp black text ("1P Game").
+                UIColor(red: 0.96, green: 0.06, blue: 0.20, alpha: 1.0).setFill()
+                UIBezierPath(roundedRect: CGRect(x: 380, y: 90, width: 340, height: 66), cornerRadius: 33).fill()
+                let redPillAttrs: [NSAttributedString.Key: Any] = [
+                    .font: UIFont.systemFont(ofSize: 38, weight: .heavy),
+                    .foregroundColor: UIColor.black,
+                ]
+                ("1P Game" as NSString).draw(at: CGPoint(x: 465, y: 100), withAttributes: redPillAttrs)
+
+                if showLowerPills {
+                    let lavender = UIColor(red: 120.0 / 255.0, green: 125.0 / 255.0, blue: 175.0 / 255.0, alpha: 1.0)
+                    let lavPillAttrs: [NSAttributedString.Key: Any] = [
+                        .font: UIFont.systemFont(ofSize: 34, weight: .heavy),
+                        .foregroundColor: UIColor.black,
+                    ]
+                    let lavSmallAttrs: [NSAttributedString.Key: Any] = [
+                        .font: UIFont.systemFont(ofSize: 30, weight: .heavy),
+                        .foregroundColor: UIColor.black,
+                    ]
+
+                    lavender.setFill()
+                    UIBezierPath(roundedRect: CGRect(x: 330, y: 215, width: 350, height: 62), cornerRadius: 31).fill()
+                    ("Training Mode" as NSString).draw(at: CGPoint(x: 375, y: 224), withAttributes: lavPillAttrs)
+
+                    lavender.setFill()
+                    UIBezierPath(roundedRect: CGRect(x: 280, y: 318, width: 360, height: 54), cornerRadius: 27).fill()
+                    ("Bonus 1 Practice" as NSString).draw(at: CGPoint(x: 330, y: 326), withAttributes: lavSmallAttrs)
+
+                    lavender.setFill()
+                    UIBezierPath(roundedRect: CGRect(x: 255, y: 392, width: 360, height: 54), cornerRadius: 27).fill()
+                    ("Bonus2 Practice" as NSString).draw(at: CGPoint(x: 305, y: 400), withAttributes: lavSmallAttrs)
+                }
+            }.cgImage!
+        }
+
+        var settings = RBTranslationSettings.defaultSettings
+        settings.enabled = true
+        settings.sourceLanguage = "en"
+        settings.targetLanguage = "fr"
+        let worker = RBTranslationPipelineWorker(
+            settings: settings,
+            translator: MockGameTranslator(prefix: "[FR] "),
+            cache: RBTranslationCache(useDiskPersistence: false),
+            metrics: RBTranslationMetricsJournal(engineId: "libretro", logURL: makeTempURL("smash_1p_submenu.log")),
+            outsideRescanIntervalSeconds: 0.75,
+            maxMotionWaitSeconds: 0.80,
+            gameId: "NALE",
+            gameTitle: "Super Smash Bros."
+        )
+
+        let fullMenuImg = renderSmash1PSubmenu(showLowerPills: true)
+        // t=1.0: Only `1P Game` has landed -> translates to `Mode solo` and locks.
+        let r1 = await worker.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: renderSmash1PSubmenu(showLowerPills: false), screens: [.fullScreen], capturedAtUptime: 1.0, forceRefresh: true)
+        ) ?? []
+        XCTAssertEqual(r1.map(\.translatedText), ["Mode solo"])
+
+        // t=1.45: All 3 lavender buttons land inside the 0.75s cooldown -> throttled (`nil`), but pending flag MUST be set!
+        let r2 = await worker.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: fullMenuImg, screens: [.fullScreen], capturedAtUptime: 1.45, forceRefresh: false)
+        )
+        XCTAssertNil(r2, "Outside scan during 0.75s cooldown should still be throttled")
+
+        // t=1.90: Exact same STATIC image (`eval.changed == false`) after cooldown elapsed -> MUST scan & translate all 3 new buttons!
+        let r3 = await worker.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: fullMenuImg, screens: [.fullScreen], capturedAtUptime: 1.90, forceRefresh: false)
+        ) ?? []
+        let texts3 = r3.map(\.translatedText)
+        XCTAssertTrue(texts3.contains("Mode solo"), "1P Game must remain translated: \(texts3)")
+        XCTAssertTrue(texts3.contains { $0.contains("Training Mode") }, "Training Mode on lavender pill MUST translate: \(texts3)")
+        XCTAssertTrue(texts3.contains { $0.contains("Bonus 1 Practice") }, "Bonus 1 Practice on lavender pill MUST translate: \(texts3)")
+        XCTAssertTrue(texts3.contains { $0.contains("Bonus 2 Practice") || $0.contains("Bonus2 Practice") }, "Bonus2 Practice on lavender pill MUST translate: \(texts3)")
+        XCTAssertFalse(texts3.contains { $0.localizedCaseInsensitiveContains("SMASH") }, "Dim SMASH watermark must stay suppressed: \(texts3)")
+    }
 }

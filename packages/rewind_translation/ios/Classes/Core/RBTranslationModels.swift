@@ -17,6 +17,37 @@ public enum RBTranslationAvailabilityState: String, Sendable, Equatable {
     case unknown
 }
 
+/// Automatic background visual rendering profile inferred from the native game framebuffer
+/// resolution before scaling so retro 2D pixel-art games (e.g. NES/SNES/GBA/MD/DS) and
+/// 3D / textured-UI games (e.g. N64/PS1/GC/Wii/PS2/PSP/3DS/Switch/PS3) each receive tailored
+/// OCR tolerances without manual configuration or per-game hardcoding.
+public enum RBTranslationVisualProfile: String, Sendable, Equatable, Codable {
+    /// Classic low-resolution 2D pixel-art framebuffers (e.g. GB/GBC/GBA, NES 256×240,
+    /// SNES 256×224 & 512×224, Mega Drive / Neo Geo 320×224, DS 256×192 / 256×384).
+    case retroPixel2D
+    /// 3D polygonal / textured-UI or higher-resolution framebuffers (N64/PS1 320×240+,
+    /// 3DS, PSP, GameCube, Wii, PS2, Switch, PS3, Xbox 360).
+    case textured3D
+
+    /// Automatically infers the rendering profile from the native pre-scale framebuffer dimensions.
+    public static func infer(nativeWidth: Int, nativeHeight: Int) -> RBTranslationVisualProfile {
+        guard nativeWidth > 0, nativeHeight > 0 else { return .textured3D }
+        // Classic 2D pixel-art consoles (excluding 320×240 shared with N64/PS1 3D):
+        if nativeWidth <= 320 && nativeHeight <= 240 && !(nativeWidth == 320 && nativeHeight == 240) {
+            return .retroPixel2D
+        }
+        // SNES Hi-Res / PC Engine 512×224..240 2D modes:
+        if nativeWidth == 512 && nativeHeight <= 240 {
+            return .retroPixel2D
+        }
+        // Nintendo DS stacked dual-screen native framebuffer (256×384):
+        if nativeWidth <= 256 && nativeHeight <= 384 {
+            return .retroPixel2D
+        }
+        return .textured3D
+    }
+}
+
 /// Persistent settings (global defaults or per-game override).
 public struct RBTranslationSettings: Codable, Sendable, Equatable {
     public var enabled: Bool

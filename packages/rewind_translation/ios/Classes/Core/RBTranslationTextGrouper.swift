@@ -843,16 +843,18 @@ public enum RBTranslationTextGrouper {
         return parts[0].allSatisfy(\.isNumber) && parts[1].allSatisfy(\.isNumber)
     }
 
-    /// Normalizes ALL-CAPS Latin retro game strings into natural Sentence Case before querying
-    /// Apple Translation so neural MT stops splitting compound proper nouns (e.g. `FILLMORE` ->
-    /// `Fillmore` instead of `REMPLIR PLUS`) or misinterpreting ALL-CAPS labels (`ACT-1` -> `Act-1`,
-    /// `ALL RIGHTS RESERVED` -> `All rights reserved`), while preserving acronyms (`HP`, `MP`, `OK`,
-    /// `RPG`, `3DS`, `III`) and controller button letters (`B`, `X`, `Y`, `L`, `R`).
+    /// Normalizes ALL-CAPS Latin retro game strings into natural Sentence Case AND gently separates
+    /// tightly kerned mixed-case game numbering (`Bonus2 Practice` -> `Bonus 2 Practice`) before
+    /// querying Apple Translation so neural MT stops splitting compound proper nouns (e.g. `FILLMORE` ->
+    /// `Fillmore` instead of `REMPLIR PLUS`) or leaving glued menu indices untranslated, while preserving
+    /// acronyms (`HP`, `MP`, `OK`, `RPG`, `3DS`, `PS2`, `Lv12`, `III`) and controller buttons (`B`, `X`, `Y`).
     public static func normalizeForTranslation(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return trimmed }
         guard !trimmed.unicodeScalars.contains(where: isCJKScalar) else { return trimmed }
-        guard isAllCapsLatin(trimmed) else { return trimmed }
+        if !isAllCapsLatin(trimmed) {
+            return splitGluedGameNumbering(in: trimmed)
+        }
 
         let tokens = trimmed.split(whereSeparator: \.isWhitespace).map(String.init)
         guard !tokens.isEmpty else { return trimmed }
@@ -882,6 +884,23 @@ public enum RBTranslationTextGrouper {
             }
         }
         return out.joined(separator: " ")
+    }
+
+    private static func splitGluedGameNumbering(in text: String) -> String {
+        let tokens = text.split(whereSeparator: \.isWhitespace).map(String.init)
+        var changed = false
+        let mapped: [String] = tokens.map { tok in
+            let prefix = tok.prefix(while: { $0.isASCII && $0.isLetter })
+            guard prefix.count >= 4, prefix.contains(where: \.isLowercase) else { return tok }
+            let rest = tok.dropFirst(prefix.count)
+            let digits = rest.prefix(while: \.isNumber)
+            guard (digits.count == 1 || digits.count == 2), digits.first != "0" else { return tok }
+            let tail = rest.dropFirst(digits.count)
+            guard tail.isEmpty || tail.allSatisfy({ ".,!?:;".contains($0) }) else { return tok }
+            changed = true
+            return "\(prefix) \(digits)\(tail)"
+        }
+        return changed ? mapped.joined(separator: " ") : text
     }
 
     private static func normalizeAllCapsToken(
@@ -1635,6 +1654,12 @@ public enum RBTranslationTextGrouper {
             guard box.width <= 0.20, box.height <= 0.065 else { return false }
             let words = trimmed.split(whereSeparator: \.isWhitespace)
             guard words.count >= 1 && words.count <= 2 else { return false }
+            // Portrait labels (Mario, DK, Link, Yoshi, Kirby, Fox, Pikachu, Ryu, Cloud) always start
+            // with an uppercase letter (or CJK); pure lowercase prose words ("you", "am", "the",
+            // "sent", "to", "recover", "your") are NEVER character portraits.
+            if let firstLatin = trimmed.first(where: { $0.isLetter && $0.isASCII }), !firstLatin.isUppercase {
+                return false
+            }
             for w in words {
                 let lower = String(w).trimmingCharacters(in: .punctuationCharacters).lowercased()
                 if rosterDisqualifyingUIWords.contains(lower) {
@@ -1674,28 +1699,37 @@ public enum RBTranslationTextGrouper {
         guard !wideRows.isEmpty else { return [] }
 
         var suppressed = Set<Int>()
-        // Case A: 2D portrait grid (>= 2 rows with >= 3 cells each, separated by tall portrait pitch >= 2.5× textH
-        //         and column X-alignment between rows).
+        // Case A: 2D portrait grid (>= 2 adjacent rows with >= 3 cells each, separated by tall portrait
+        //         pitch >= 2.5× textH with no intervening prose text between rows, and column X-alignment).
         if wideRows.count >= 2 {
             for i in 0..<(wideRows.count - 1) {
-                for j in (i + 1)..<wideRows.count {
-                    let top = wideRows[i]
-                    let bottom = wideRows[j]
-                    let pitch = bottom.avgY - top.avgY
-                    let avgH = max(0.01, (top.avgH + bottom.avgH) * 0.5)
-                    guard pitch >= avgH * 2.5, pitch <= 0.36 else { continue }
-                    // Verify at least 2 columns align vertically across the two portrait rows.
-                    var alignedCols = 0
-                    for ti in top.indices {
-                        let tMidX = lines[ti].screenNormalizedBox.midX
-                        if bottom.indices.contains(where: { abs(lines[$0].screenNormalizedBox.midX - tMidX) <= 0.08 }) {
-                            alignedCols += 1
-                        }
+                let top = wideRows[i]
+                let bottom = wideRows[i + 1]
+                let pitch = bottom.avgY - top.avgY
+                let avgH = max(0.01, (top.avgH + bottom.avgH) * 0.5)
+                guard pitch >= avgH * 2.5, pitch <= 0.36 else { continue }
+                let rowSet = Set(top.indices).union(bottom.indices)
+                let topMinX = top.indices.map { lines[$0].screenNormalizedBox.minX }.min() ?? 0
+                let topMaxX = top.indices.map { lines[$0].screenNormalizedBox.maxX }.max() ?? 1
+                let hasInterveningText = lines.indices.contains { idx in
+                    guard !rowSet.contains(idx) else { return false }
+                    let b = lines[idx].screenNormalizedBox
+                    let betweenY = b.midY > top.avgY + avgH * 0.65 && b.midY < bottom.avgY - avgH * 0.65
+                    let overlapsX = min(b.maxX, topMaxX) - max(b.minX, topMinX) > 0.04
+                    return betweenY && overlapsX
+                }
+                guard !hasInterveningText else { continue }
+                // Verify at least 2 columns align vertically across the two portrait rows.
+                var alignedCols = 0
+                for ti in top.indices {
+                    let tMidX = lines[ti].screenNormalizedBox.midX
+                    if bottom.indices.contains(where: { abs(lines[$0].screenNormalizedBox.midX - tMidX) <= 0.08 }) {
+                        alignedCols += 1
                     }
-                    if alignedCols >= 2 {
-                        suppressed.formUnion(top.indices)
-                        suppressed.formUnion(bottom.indices)
-                    }
+                }
+                if alignedCols >= 2 {
+                    suppressed.formUnion(top.indices)
+                    suppressed.formUnion(bottom.indices)
                 }
             }
         }
@@ -2389,11 +2423,13 @@ public enum RBTranslationTextGrouper {
             return false
         }
 
-        // Never glue an ALL-CAPS standalone menu command ("OPTION", "DATA", "BACK") onto a mixed-case
-        // background logo fragment ("Smash", "Super") across a visible gap.
+        // Never glue an ALL-CAPS standalone menu command ("OPTION", "DATA", "BACK") onto a Title-Case
+        // background logo fragment ("Smash", "Super") across a visible gap, while still allowing
+        // normal lowercase prose continuations after an ALL-CAPS word ("START to begin", "COO is awake").
         let leftAllCapsWord = isAllCapsLatin(leftTrim) && !leftTrim.contains(" ")
+        let rightStartsUpper = rightTrim.first(where: \.isLetter)?.isUppercase ?? false
         let rightHasLower = rightTrim.contains(where: { $0.isLetter && $0.isLowercase })
-        if leftAllCapsWord && rightHasLower && gapX > avgH * 0.35 {
+        if leftAllCapsWord && rightStartsUpper && rightHasLower && gapX > avgH * 0.65 {
             return false
         }
 
@@ -2447,7 +2483,7 @@ public enum RBTranslationTextGrouper {
             // from chaining together horizontally across portrait gutters.
             maxWordGap = min(0.017, avgH * 0.52)
         } else {
-            maxWordGap = min(0.062, max(avgH * 1.45, 0.036))
+            maxWordGap = min(0.068, max(avgH * 1.85, 0.048))
         }
         return gapX >= -minH * 0.35 && gapX <= maxWordGap
     }

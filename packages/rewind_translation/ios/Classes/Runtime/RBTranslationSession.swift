@@ -54,6 +54,9 @@ public actor RBTranslationPipelineWorker {
     private var pendingVacatedRetryROI: CGRect?
     private var vacatedRetryRemaining: Int = 0
     private var vacatedNeedsEnhancedRetry: Bool = false
+    private var pendingOutsideChangeSinceLastScan: Bool = false
+    private var staticRejectedRetryRemaining: Int = 0
+    private var pendingStaticRetryROI: CGRect?
     private var staticRetryCountForCurrentScene: Int = 0
     private var isAwaitingSettle: Bool = false
     private var lastPassWasProvisional: Bool = false
@@ -134,6 +137,9 @@ public actor RBTranslationPipelineWorker {
             pendingVacatedRetryROI = nil
             vacatedRetryRemaining = 0
             vacatedNeedsEnhancedRetry = false
+            pendingOutsideChangeSinceLastScan = false
+            staticRejectedRetryRemaining = 0
+            pendingStaticRetryROI = nil
             staticRetryCountForCurrentScene = 0
             isAwaitingSettle = false
             lastPassWasProvisional = false
@@ -157,6 +163,9 @@ public actor RBTranslationPipelineWorker {
         pendingVacatedRetryROI = nil
         vacatedRetryRemaining = 0
         vacatedNeedsEnhancedRetry = false
+        pendingOutsideChangeSinceLastScan = false
+        staticRejectedRetryRemaining = 0
+        pendingStaticRetryROI = nil
         staticRetryCountForCurrentScene = 0
         isAwaitingSettle = false
         lastPassWasProvisional = false
@@ -232,6 +241,9 @@ public actor RBTranslationPipelineWorker {
             pendingVacatedRetryROI = nil
             vacatedRetryRemaining = 0
             vacatedNeedsEnhancedRetry = false
+            pendingOutsideChangeSinceLastScan = false
+            staticRejectedRetryRemaining = 0
+            pendingStaticRetryROI = nil
             staticRetryCountForCurrentScene = 0
             isAwaitingSettle = false
             lastPassWasProvisional = false
@@ -257,6 +269,9 @@ public actor RBTranslationPipelineWorker {
                 pendingVacatedRetryROI = nil
                 vacatedRetryRemaining = 0
                 vacatedNeedsEnhancedRetry = false
+                pendingOutsideChangeSinceLastScan = false
+                staticRejectedRetryRemaining = 0
+                pendingStaticRetryROI = nil
                 staticRetryCountForCurrentScene = 0
                 isAwaitingSettle = false
                 lastPassWasProvisional = false
@@ -308,6 +323,10 @@ public actor RBTranslationPipelineWorker {
                     justSettled = true
                 } else if !eval.changed {
                     let hasPendingVacatedRetry = pendingVacatedRetryROI != nil && vacatedRetryRemaining > 0
+                    let duePendingOutsideRescan = pendingOutsideChangeSinceLastScan
+                        && (nowUptime - lastOutsideScanUptime) >= outsideRescanIntervalSeconds
+                    let dueStaticRejectedRetry = staticRejectedRetryRemaining > 0
+                        && (nowUptime - lastOutsideScanUptime) >= outsideRescanIntervalSeconds
                     if lastPassWasProvisional {
                         clearImmediatelyOnEmpty = true
                     } else if hasPendingVacatedRetry, let retryROI = pendingVacatedRetryROI {
@@ -321,6 +340,21 @@ public actor RBTranslationPipelineWorker {
                         localizedDirtyROI = retryROI
                         forceEnhancedLocalizedROI = true
                         metrics.recordRegionDiagnostics(uncertainRetry: 1)
+                    } else if duePendingOutsideRescan {
+                        // A staggered menu/popup finished landing during the previous outside-scan cooldown
+                        // (e.g. Smash Bros `Training Mode` / `Bonus 1 Practice` / `Bonus2 Practice` arriving
+                        // right after `1P Game` locked). Now that cooldown elapsed, rescan cleanly!
+                        pendingOutsideChangeSinceLastScan = false
+                    } else if dueStaticRejectedRetry {
+                        // One bounded recovery pass when a newly displayed static screen had text rejected
+                        // or hit a transient translation error on its first read.
+                        staticRejectedRetryRemaining -= 1
+                        if let retryROI = pendingStaticRetryROI {
+                            localizedDirtyROI = retryROI
+                            forceEnhancedLocalizedROI = true
+                            pendingStaticRetryROI = nil
+                        }
+                        metrics.recordRegionDiagnostics(uncertainRetry: 1)
                     } else {
                         consecutiveUnchangedPasses = min(consecutiveUnchangedPasses + 1, 20)
                         metrics.recordFrameSkippedUnchanged()
@@ -329,6 +363,8 @@ public actor RBTranslationPipelineWorker {
                     }
                 } else {
                     staticRetryCountForCurrentScene = 0
+                    staticRejectedRetryRemaining = 0
+                    pendingStaticRetryROI = nil
                 }
 
                 // Phase B: Per-block ROI pixel locks in source-buffer coordinates with blinking-cursor immunity
@@ -400,6 +436,9 @@ public actor RBTranslationPipelineWorker {
                     if unlocked.isEmpty {
                         let hasPendingRetry = localizedDirtyROI != nil
                         if !justSettled && !hasPendingRetry && (nowUptime - lastOutsideScanUptime) < outsideRescanIntervalSeconds {
+                            if eval.changed {
+                                pendingOutsideChangeSinceLastScan = true
+                            }
                             consecutiveUnchangedPasses = min(consecutiveUnchangedPasses + 1, 20)
                             metrics.recordFrameSkippedUnchanged()
                             cadenceHintHandler?(false, consecutiveUnchangedPasses)
@@ -483,6 +522,7 @@ public actor RBTranslationPipelineWorker {
             }
         }
         consecutiveUnchangedPasses = 0
+        pendingOutsideChangeSinceLastScan = false
         lastOutsideScanUptime = nowUptime
         if localizedDirtyROI == nil {
             lastFullOutsideScanUptime = nowUptime
@@ -564,7 +604,8 @@ public actor RBTranslationPipelineWorker {
                     targetLanguage: targetLang,
                     installedSourceLanguages: installedSourceLanguages,
                     sessionDominantLanguage: sessionHintLang,
-                    localizedSourceROI: localizedDirtyROI
+                    localizedSourceROI: localizedDirtyROI,
+                    visualProfile: frame.visualProfile
                 )
             case let .cgImage(img):
                 ocrResult = visionEngine.recognize(
@@ -576,7 +617,8 @@ public actor RBTranslationPipelineWorker {
                     targetLanguage: targetLang,
                     installedSourceLanguages: installedSourceLanguages,
                     sessionDominantLanguage: sessionHintLang,
-                    localizedSourceROI: localizedDirtyROI
+                    localizedSourceROI: localizedDirtyROI,
+                    visualProfile: frame.visualProfile
                 )
             }
         }
@@ -701,7 +743,8 @@ public actor RBTranslationPipelineWorker {
             var spellDiags = await MainActor.run {
                 RBTranslationVisionEngine.evaluateSpellDiagnosticsOnMain(
                     texts: blockTexts,
-                    languageCode: resolvedSource
+                    languageCode: resolvedSource,
+                    visualProfile: frame.visualProfile
                 )
             }
             func combinedBlockQuality(_ block: RBGroupedTextBlock, _ diag: RBTranslationVisionEngine.SpellDiagnostics) -> Double {
@@ -730,7 +773,8 @@ public actor RBTranslationPipelineWorker {
                         let segDiags = await MainActor.run {
                             RBTranslationVisionEngine.evaluateSpellDiagnosticsOnMain(
                                 texts: segTexts,
-                                languageCode: resolvedSource
+                                languageCode: resolvedSource,
+                                visualProfile: frame.visualProfile
                             )
                         }
                         if let badSegIdx = segDiags.firstIndex(where: { $0.hasSevereCorruption || $0.score < 0.60 }),
@@ -760,7 +804,8 @@ public actor RBTranslationPipelineWorker {
                             let refinedDiags = await MainActor.run {
                                 RBTranslationVisionEngine.evaluateSpellDiagnosticsOnMain(
                                     texts: refinedBlocks.map(\.text),
-                                    languageCode: resolvedSource
+                                    languageCode: resolvedSource,
+                                    visualProfile: frame.visualProfile
                                 )
                             }
                             let refinedQualities = zip(refinedBlocks, refinedDiags).map(combinedBlockQuality)
@@ -806,7 +851,8 @@ public actor RBTranslationPipelineWorker {
                                     let rebuiltDiag = await MainActor.run {
                                         RBTranslationVisionEngine.evaluateSpellDiagnosticsOnMain(
                                             texts: [rebuiltText],
-                                            languageCode: resolvedSource
+                                            languageCode: resolvedSource,
+                                            visualProfile: frame.visualProfile
                                         ).first ?? .clean
                                     }
                                     grouped[worstIdx] = rebuiltBlock
@@ -876,7 +922,8 @@ public actor RBTranslationPipelineWorker {
                         let segDiags = await MainActor.run {
                             RBTranslationVisionEngine.evaluateSpellDiagnosticsOnMain(
                                 texts: segTexts,
-                                languageCode: resolvedSource
+                                languageCode: resolvedSource,
+                                visualProfile: frame.visualProfile
                             )
                         }
                         let matchingScreen = frame.screens.first(where: { $0.screenIndex == block.screenIndex }) ?? frame.screens.first
@@ -888,7 +935,8 @@ public actor RBTranslationPipelineWorker {
                             let isoDiag = await MainActor.run {
                                 RBTranslationVisionEngine.evaluateSpellDiagnosticsOnMain(
                                     texts: [isolated.text],
-                                    languageCode: resolvedSource
+                                    languageCode: resolvedSource,
+                                    visualProfile: frame.visualProfile
                                 ).first ?? .clean
                             }
                             let isoQ = combinedBlockQuality(isolated, isoDiag)
@@ -938,9 +986,22 @@ public actor RBTranslationPipelineWorker {
             if stabilized.isEmpty {
                 lockedEntries = []
                 lastActiveROIs = []
+                if !capturedWhileStillMoving && !rawGrouped.isEmpty && groupDiag.rejectedLowQuality > 0 && staticRetryCountForCurrentScene < 2 {
+                    staticRetryCountForCurrentScene += 1
+                    staticRejectedRetryRemaining = 1
+                    var rejectedUnion = CGRect.null
+                    for b in rawGrouped {
+                        rejectedUnion = rejectedUnion.isNull ? b.sourceNormalizedBox : rejectedUnion.union(b.sourceNormalizedBox)
+                    }
+                    if !rejectedUnion.isNull {
+                        pendingStaticRetryROI = rejectedUnion.insetBy(dx: -0.04, dy: -0.03).intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+                    }
+                }
             } else {
                 lockedEntries = stillLockedEntries
                 lastActiveROIs = stabilized.map(\.sourceNormalizedBox)
+                staticRejectedRetryRemaining = 0
+                pendingStaticRetryROI = nil
             }
             if stabilized.isEmpty && rawGrouped.isEmpty && !capturedWhileStillMoving && !frame.forceRefresh && !wasMajorSceneCut && pendingVacatedRetryROI == nil {
                 consecutiveEmptyGameplayPasses = min(consecutiveEmptyGameplayPasses + 1, 20)
@@ -980,6 +1041,8 @@ public actor RBTranslationPipelineWorker {
             } else {
                 lockedEntries = stillLockedEntries
                 lastActiveROIs = stabilized.map(\.sourceNormalizedBox)
+                staticRejectedRetryRemaining = 0
+                pendingStaticRetryROI = nil
             }
             lastPassWasProvisional = capturedWhileStillMoving
             let totalMs = (ProcessInfo.processInfo.systemUptime - frame.capturedAtUptime) * 1000.0
@@ -1353,6 +1416,12 @@ public actor RBTranslationPipelineWorker {
         lastActiveROIs = stabilized.map(\.sourceNormalizedBox)
         if !stabilized.isEmpty {
             consecutiveEmptyGameplayPasses = 0
+            staticRejectedRetryRemaining = 0
+            pendingStaticRetryROI = nil
+        } else if !capturedWhileStillMoving && !uncachedItems.isEmpty && freshlyTranslated.isEmpty && notice == .none && staticRetryCountForCurrentScene < 2 {
+            staticRetryCountForCurrentScene += 1
+            staticRejectedRetryRemaining = 1
+            pendingStaticRetryROI = nil
         }
         if let signature, !capturedWhileStillMoving {
             let priorLockedByID = Dictionary(

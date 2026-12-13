@@ -29,7 +29,7 @@ public struct RBTranslationVisionEngine: Sendable {
         }
 
         public var isDimBackgroundWatermark: Bool {
-            p95MaxChannel < 104 || (p95MaxChannel < 135 && contrastSpan < 44)
+            p95MaxChannel < 100 || (p95MaxChannel < 130 && contrastSpan < 44)
         }
 
         public static let full = PixelProminence(p95MaxChannel: 255, contrastSpan: 255)
@@ -157,10 +157,14 @@ public struct RBTranslationVisionEngine: Sendable {
             }
             guard !tightValues.isEmpty else { return .full }
             tightValues.sort()
+            let p02Idx = min(tightValues.count - 1, max(0, (tightValues.count * 2) / 100))
             let peakIdx = min(tightValues.count - 1, max(0, (tightValues.count * 98) / 100))
+            let p02 = tightValues[p02Idx]
             let peak = tightValues[peakIdx]
+            let tightSpan = max(0, peak - p02)
 
-            // Sample padded neighborhood to measure the true local background floor (p15).
+            // Sample padded neighborhood to measure bi-directional local contrast (handles both
+            // bright text on dark boxes AND black/dark text on medium-toned colored button pills).
             let padded = bufRect
                 .insetBy(dx: -max(0.005, bufRect.width * 0.14), dy: -max(0.005, bufRect.height * 0.18))
                 .intersection(unit)
@@ -187,10 +191,12 @@ public struct RBTranslationVisionEngine: Sendable {
                 }
                 by += pStrideY
             }
-            guard !bgValues.isEmpty else { return PixelProminence(p95MaxChannel: peak, contrastSpan: peak) }
+            guard !bgValues.isEmpty else { return PixelProminence(p95MaxChannel: peak, contrastSpan: tightSpan) }
             bgValues.sort()
             let p15 = bgValues[min(bgValues.count - 1, max(0, (bgValues.count * 15) / 100))]
-            return PixelProminence(p95MaxChannel: peak, contrastSpan: max(0, peak - p15))
+            let p85 = bgValues[min(bgValues.count - 1, max(0, (bgValues.count * 85) / 100))]
+            let effectiveSpan = max(tightSpan, max(peak - p15, p85 - p02))
+            return PixelProminence(p95MaxChannel: peak, contrastSpan: max(0, effectiveSpan))
         }
     }
 
@@ -274,7 +280,8 @@ public struct RBTranslationVisionEngine: Sendable {
         targetLanguage: String = "fr",
         installedSourceLanguages: Set<String> = [],
         sessionDominantLanguage: String? = nil,
-        localizedSourceROI: CGRect? = nil
+        localizedSourceROI: CGRect? = nil,
+        visualProfile: RBTranslationVisualProfile = .textured3D
     ) -> OCRResult {
         let start = CFAbsoluteTimeGetCurrent()
         let activeScreens = screens.isEmpty ? [.fullScreen] : screens
@@ -308,7 +315,8 @@ public struct RBTranslationVisionEngine: Sendable {
                 targetLanguage: targetLanguage,
                 installedSourceLanguages: installedSourceLanguages,
                 sessionDominantLanguage: sessionDominantLanguage,
-                rgbGrid: rgbGrid
+                rgbGrid: rgbGrid,
+                visualProfile: visualProfile
             )
             allLines.append(contentsOf: lines)
         }
@@ -339,7 +347,8 @@ public struct RBTranslationVisionEngine: Sendable {
         targetLanguage: String = "fr",
         installedSourceLanguages: Set<String> = [],
         sessionDominantLanguage: String? = nil,
-        localizedSourceROI: CGRect? = nil
+        localizedSourceROI: CGRect? = nil,
+        visualProfile: RBTranslationVisualProfile = .textured3D
     ) -> OCRResult {
         let start = CFAbsoluteTimeGetCurrent()
         let activeScreens = screens.isEmpty ? [.fullScreen] : screens
@@ -373,7 +382,8 @@ public struct RBTranslationVisionEngine: Sendable {
                 targetLanguage: targetLanguage,
                 installedSourceLanguages: installedSourceLanguages,
                 sessionDominantLanguage: sessionDominantLanguage,
-                rgbGrid: rgbGrid
+                rgbGrid: rgbGrid,
+                visualProfile: visualProfile
             )
             allLines.append(contentsOf: lines)
         }
@@ -455,7 +465,8 @@ public struct RBTranslationVisionEngine: Sendable {
             targetLanguage: targetLanguage,
             installedSourceLanguages: installedSourceLanguages,
             sessionDominantLanguage: sessionDominantLanguage,
-            minimumTextHeightOverride: 0.03
+            minimumTextHeightOverride: 0.03,
+            visualProfile: frame.visualProfile
         )
 
         let remappedLines = rawLines.map { line -> RBRecognizedLine in
@@ -715,7 +726,8 @@ public struct RBTranslationVisionEngine: Sendable {
         installedSourceLanguages: Set<String>,
         sessionDominantLanguage: String?,
         minimumTextHeightOverride: Float? = nil,
-        rgbGrid: FrameRGBGrid? = nil
+        rgbGrid: FrameRGBGrid? = nil,
+        visualProfile: RBTranslationVisualProfile = .textured3D
     ) -> [RBRecognizedLine] {
         let request = VNRecognizeTextRequest()
         request.revision = VNRecognizeTextRequestRevision3
@@ -823,7 +835,8 @@ public struct RBTranslationVisionEngine: Sendable {
                         confidence: chosen.confidence,
                         screenIndex: screen.screenIndex,
                         screenOutputRect: screen.outputRect,
-                        screenSourceRect: screen.sourceRect
+                        screenSourceRect: screen.sourceRect,
+                        visualProfile: visualProfile
                     )
                     let stayedIntactSingleLine = splitLines.count == 1
                         && splitLines[0].text.split(whereSeparator: \.isWhitespace).count == samples.count
@@ -942,17 +955,21 @@ public struct RBTranslationVisionEngine: Sendable {
         confidence: Float,
         screenIndex: Int,
         screenOutputRect: CGRect,
-        screenSourceRect: CGRect = CGRect(x: 0, y: 0, width: 1, height: 1)
+        screenSourceRect: CGRect = CGRect(x: 0, y: 0, width: 1, height: 1),
+        visualProfile: RBTranslationVisualProfile = .textured3D
     ) -> [RBRecognizedLine] {
         guard !samples.isEmpty else { return [] }
 
         // 1. Separate bright foreground words from dim low-contrast background watermark words.
+        //    Relative sibling-contrast stripping applies strictly on `.textured3D` (3D/collage menus
+        //    such as Smash Bros `OPTION Smash P`), preserving shaded 2D retro glyphs intact.
         let maxContrast = samples.map(\.prominence.contrastSpan).max() ?? 255
         let filtered: [WordBoxSample] = samples.filter { sample in
             if sample.prominence.isDimBackgroundWatermark {
                 return false
             }
-            if maxContrast >= 120
+            if visualProfile == .textured3D
+                && maxContrast >= 120
                 && sample.prominence.p95MaxChannel < 118
                 && Double(sample.prominence.contrastSpan) < Double(maxContrast) * 0.52
             {
@@ -962,7 +979,10 @@ public struct RBTranslationVisionEngine: Sendable {
         }
         guard !filtered.isEmpty else { return [] }
 
-        // 2. Partition into horizontally contiguous sub-lines whenever word gaps indicate distinct grid cells/columns.
+        // 2. Partition into horizontally contiguous sub-lines ONLY when word gaps genuinely indicate
+        //    distinct grid cells/columns (`YOSHI  KIRBY  FOX`). Never shatter normal single-observation
+        //    prose on tight cap/x-height/descender height differences (`"I"` vs `"am"`, `"help"` vs `"you"`)
+        //    or wide retro monospace word spacing (`0.036..0.055` on SNES/GBA/MD bitmap fonts).
         var groups: [[WordBoxSample]] = [[filtered[0]]]
         for word in filtered.dropFirst() {
             guard let prev = groups[groups.count - 1].last else {
@@ -972,6 +992,7 @@ public struct RBTranslationVisionEngine: Sendable {
             let pb = prev.screenNormalizedBox
             let nb = word.screenNormalizedBox
             let avgH = (pb.height + nb.height) * 0.5
+            let maxH = max(pb.height, nb.height)
             let gapX = nb.minX - pb.maxX
             let bothShortAllCaps = isAllCapsSingleWord(prev.text) && isAllCapsSingleWord(word.text)
             let isKnownCapsCompound: Bool = {
@@ -980,14 +1001,18 @@ public struct RBTranslationVisionEngine: Sendable {
                 return [
                     "1p mode", "vs mode", "new game", "high score", "total high", "time attack",
                     "stage select", "mode select", "world map", "player select", "press start",
-                    "game over", "story mode", "action mode", "1p game",
+                    "game over", "story mode", "action mode", "1p game", "training mode",
                 ].contains(pair)
             }()
+            let proseGapThreshold: CGFloat = (visualProfile == .retroPixel2D)
+                ? max(avgH * 2.50, 0.080)
+                : max(avgH * 2.10, 0.068)
             let splitGap: CGFloat = (bothShortAllCaps && !isKnownCapsCompound)
                 ? max(avgH * 0.85, 0.024)
-                : max(avgH * 1.15, 0.036)
-            let sameRow = RBTranslationTextGrouper.areBoxesOnSameVisualRow(pb, nb)
-            if !sameRow || gapX > splitGap || gapX < -avgH * 0.6 {
+                : proseGapThreshold
+            let verticalOverlap = min(pb.maxY, nb.maxY) - max(pb.minY, nb.minY)
+            let sameObservationRow = abs(pb.midY - nb.midY) <= maxH * 0.90 || verticalOverlap >= 0
+            if !sameObservationRow || gapX > splitGap || gapX < -maxH * 0.65 {
                 groups.append([word])
             } else {
                 groups[groups.count - 1].append(word)
@@ -1160,7 +1185,8 @@ public struct RBTranslationVisionEngine: Sendable {
     @MainActor
     public static func evaluateSpellDiagnosticsOnMain(
         texts: [String],
-        languageCode: String?
+        languageCode: String?,
+        visualProfile: RBTranslationVisualProfile = .textured3D
     ) -> [SpellDiagnostics] {
         guard !texts.isEmpty else { return [] }
         guard let languageCode, !nonLatinGameCodes.contains(languageCode) else {
@@ -1179,7 +1205,7 @@ public struct RBTranslationVisionEngine: Sendable {
 
         let checker = UITextChecker()
         return texts.map { text in
-            spellDiagnostics(for: text, checker: checker, language: checkerLang)
+            spellDiagnostics(for: text, checker: checker, language: checkerLang, visualProfile: visualProfile)
         }
     }
 
@@ -1228,11 +1254,37 @@ public struct RBTranslationVisionEngine: Sendable {
         return bad.location != NSNotFound
     }
 
+    private static func boundedEditDistance(_ a: String, _ b: String, limit: Int = 3) -> Int {
+        let aChars = Array(a.lowercased())
+        let bChars = Array(b.lowercased())
+        let m = aChars.count
+        let n = bChars.count
+        if abs(m - n) > limit { return limit + 1 }
+        if m == 0 { return n }
+        if n == 0 { return m }
+        var prev = Array(0...n)
+        var curr = [Int](repeating: 0, count: n + 1)
+        for i in 1...m {
+            curr[0] = i
+            var rowMin = curr[0]
+            for j in 1...n {
+                let cost = (aChars[i - 1] == bChars[j - 1]) ? 0 : 1
+                let val = min(min(prev[j] + 1, curr[j - 1] + 1), prev[j - 1] + cost)
+                curr[j] = val
+                if val < rowMin { rowMin = val }
+            }
+            if rowMin > limit { return limit + 1 }
+            swap(&prev, &curr)
+        }
+        return prev[n]
+    }
+
     @MainActor
     private static func spellDiagnostics(
         for text: String,
         checker: UITextChecker,
-        language: String
+        language: String,
+        visualProfile: RBTranslationVisualProfile = .textured3D
     ) -> SpellDiagnostics {
         let tokens = text.split(whereSeparator: \.isWhitespace).map(String.init)
         guard !tokens.isEmpty else { return .clean }
@@ -1243,7 +1295,9 @@ public struct RBTranslationVisionEngine: Sendable {
         var maxConsecutiveBad = 0
         var severeDigitCorruptCount = 0
         var severeLongMisspelledCount = 0
+        var minorLongMisspelledCount = 0
         var severeMisspelledTokens: [String] = []
+        var minorMisspelledTokens: [String] = []
         var hasLeadingPunctArtifact = false
 
         for (idx, rawToken) in tokens.enumerated() {
@@ -1333,13 +1387,21 @@ public struct RBTranslationVisionEngine: Sendable {
                 misspelledWords += 1
                 consecutiveBad += 1
                 if consecutiveBad > maxConsecutiveBad { maxConsecutiveBad = consecutiveBad }
-                // A misspelled lowercase word of >= 7 chars ("goosencefitten", "prosress", "scrensch",
-                // "recorer") is never a proper noun and signals a severely corrupted OCR phrase.
+                // Distinguish genuinely unrecoverable fused OCR gibberish ("goosencefitten", "scrensch"
+                // with no close dictionary guess) from a minor 1-2 character retro pixel-font typo
+                // ("recorer" -> "recover", "strensth" -> "strength") inside an otherwise clean sentence.
                 if !startsUpper && baseWord.count >= 7 {
-                    severeLongMisspelledCount += 1
-                    severeMisspelledTokens.append(baseWord)
+                    let guesses = checker.guesses(forWordRange: range, in: probeWord, language: language) ?? []
+                    let minDist = guesses.prefix(6).map { boundedEditDistance(probeWord, $0, limit: 3) }.min() ?? 4
+                    if (baseWord.count >= 10 && minDist >= 3) || (baseWord.count >= 8 && minDist >= 3 && guesses.isEmpty) {
+                        severeLongMisspelledCount += 1
+                        severeMisspelledTokens.append(baseWord)
+                    } else {
+                        minorLongMisspelledCount += 1
+                        minorMisspelledTokens.append(baseWord)
+                    }
                 } else if baseWord.count >= 4 {
-                    severeMisspelledTokens.append(baseWord)
+                    minorMisspelledTokens.append(baseWord)
                 }
             } else {
                 consecutiveBad = 0
@@ -1353,8 +1415,20 @@ public struct RBTranslationVisionEngine: Sendable {
                 return c == "Se" || c == "se" || c == "uper" || c == "Oros"
             })
         let allCheckedMisspelled = checkedWords > 0 && misspelledWords == checkedWords
+        // Multiple minor long typos ("recorer ... prosress") or a long typo inside a short <= 4-word
+        // fragment stays severe, while a single 1-letter pixel-font typo inside a clean multi-word
+        // dialogue (`checkedWords >= 5`, or `>= 4` in `.retroPixel2D`) triggers Pass 2 refinement
+        // without hard-deleting the dialogue if Pass 2 keeps the same minor typo.
+        let minCleanSentenceWords = (visualProfile == .retroPixel2D) ? 4 : 5
+        let minorLongTriggersSevere = minorLongMisspelledCount >= 2
+            || (minorLongMisspelledCount >= 1 && checkedWords < minCleanSentenceWords)
+            || (minorLongMisspelledCount >= 1 && misspelledWords >= 2 && Double(misspelledWords) / Double(max(1, checkedWords)) >= 0.25)
+        if minorLongTriggersSevere {
+            severeMisspelledTokens.append(contentsOf: minorMisspelledTokens)
+        }
         let hasSevere = severeDigitCorruptCount >= 1
             || severeLongMisspelledCount >= 1
+            || minorLongTriggersSevere
             || maxConsecutiveBad >= 2
             || allCheckedMisspelled
             || hasLeadingPunctArtifact
@@ -1369,6 +1443,9 @@ public struct RBTranslationVisionEngine: Sendable {
             ratio = min(ratio, 0.20)
         } else if hasSevere {
             ratio = min(ratio, 0.35)
+        } else if minorLongMisspelledCount >= 1 {
+            // Mild penalty so Pass 2 localized enhanced ROI still tries to clean up the single typo.
+            ratio = min(ratio, 0.65)
         }
         return SpellDiagnostics(
             score: ratio,
@@ -1566,6 +1643,20 @@ public struct RBTranslationVisionEngine: Sendable {
         if !digitsPrefix.isEmpty {
             let suffix = String(lower.dropFirst(digitsPrefix.count))
             if legitimateDigitUnitSuffixes.contains(suffix) {
+                return false
+            }
+        }
+        // Allow tightly kerned game numbering suffixes where a clean >= 3-letter word ends with
+        // a 1-2 digit positive index (`Bonus1`, `Bonus2`, `Stage1`, `World2`, `Level12`, `Player1`),
+        // while keeping zero-substituted endings (`hell0`, `sav0`), short 1-2 letter corruptions
+        // (`y00`, `g0`, `t0`, `wi11`), embedded digits (`oe00le`, `1e0/0c0`), and glued scores (`o00000001000t`) rejected.
+        let letterPrefix = lower.prefix(while: { $0.isASCII && $0.isLetter })
+        if letterPrefix.count >= 3 {
+            let digitSuffix = lower.dropFirst(letterPrefix.count)
+            if (digitSuffix.count == 1 || digitSuffix.count == 2),
+               digitSuffix.allSatisfy(\.isNumber),
+               digitSuffix.first != "0"
+            {
                 return false
             }
         }

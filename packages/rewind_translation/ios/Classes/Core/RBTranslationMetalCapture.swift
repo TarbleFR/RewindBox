@@ -42,6 +42,7 @@ public struct RBTranslationCapturedFrame: @unchecked Sendable {
     public let verticallyFlipped: Bool
     public let capturedAtUptime: TimeInterval
     public let forceRefresh: Bool
+    public let visualProfile: RBTranslationVisualProfile
     private let bufferLease: RBTranslationBufferLease?
 
     public init(
@@ -49,13 +50,18 @@ public struct RBTranslationCapturedFrame: @unchecked Sendable {
         screens: [RBTranslationScreenRegion],
         verticallyFlipped: Bool = false,
         capturedAtUptime: TimeInterval = ProcessInfo.processInfo.systemUptime,
-        forceRefresh: Bool = false
+        forceRefresh: Bool = false,
+        visualProfile: RBTranslationVisualProfile? = nil
     ) {
         self.payload = .pixelBuffer(pixelBuffer)
         self.screens = screens.isEmpty ? [.fullScreen] : screens
         self.verticallyFlipped = verticallyFlipped
         self.capturedAtUptime = capturedAtUptime
         self.forceRefresh = forceRefresh
+        self.visualProfile = visualProfile ?? RBTranslationVisualProfile.infer(
+            nativeWidth: CVPixelBufferGetWidth(pixelBuffer),
+            nativeHeight: CVPixelBufferGetHeight(pixelBuffer)
+        )
         self.bufferLease = nil
     }
 
@@ -65,6 +71,7 @@ public struct RBTranslationCapturedFrame: @unchecked Sendable {
         verticallyFlipped: Bool,
         capturedAtUptime: TimeInterval,
         forceRefresh: Bool,
+        visualProfile: RBTranslationVisualProfile,
         bufferLease: RBTranslationBufferLease?
     ) {
         self.payload = .pixelBuffer(pixelBuffer)
@@ -72,6 +79,7 @@ public struct RBTranslationCapturedFrame: @unchecked Sendable {
         self.verticallyFlipped = verticallyFlipped
         self.capturedAtUptime = capturedAtUptime
         self.forceRefresh = forceRefresh
+        self.visualProfile = visualProfile
         self.bufferLease = bufferLease
     }
 
@@ -80,13 +88,18 @@ public struct RBTranslationCapturedFrame: @unchecked Sendable {
         screens: [RBTranslationScreenRegion],
         verticallyFlipped: Bool = false,
         capturedAtUptime: TimeInterval = ProcessInfo.processInfo.systemUptime,
-        forceRefresh: Bool = false
+        forceRefresh: Bool = false,
+        visualProfile: RBTranslationVisualProfile? = nil
     ) {
         self.payload = .cgImage(cgImage)
         self.screens = screens.isEmpty ? [.fullScreen] : screens
         self.verticallyFlipped = verticallyFlipped
         self.capturedAtUptime = capturedAtUptime
         self.forceRefresh = forceRefresh
+        self.visualProfile = visualProfile ?? RBTranslationVisualProfile.infer(
+            nativeWidth: cgImage.width,
+            nativeHeight: cgImage.height
+        )
         self.bufferLease = nil
     }
 }
@@ -523,6 +536,7 @@ public final class RBTranslationMetalCapture: @unchecked Sendable {
         encoder.endEncoding()
 
         let capturedAt = ProcessInfo.processInfo.systemUptime
+        let inferredProfile = RBTranslationVisualProfile.infer(nativeWidth: effW, nativeHeight: effH)
         // Vertical flip and active crop are already baked upright into the BGRA8 IOSurface buffer.
         let frame = RBTranslationCapturedFrame(
             pixelBuffer: prepared.buffer,
@@ -530,6 +544,7 @@ public final class RBTranslationMetalCapture: @unchecked Sendable {
             verticallyFlipped: false,
             capturedAtUptime: capturedAt,
             forceRefresh: forceRefresh,
+            visualProfile: inferredProfile,
             bufferLease: lease
         )
 
