@@ -51,26 +51,8 @@ target_link_libraries(ARMSX2Core PRIVATE PCSX2 SDL3::SDL3 librashader Zstd::Zstd
   "-framework CoreHaptics" "-framework OpenGLES")
 if(USE_VULKAN)
   target_compile_definitions(PCSX2_FLAGS INTERFACE ARMSX2_LINK_SHADERC)
-  if(TARGET shaderc_combined)
-    # Both librashader (Rust reflect-cross/glslang) and shaderc_combined embed
-    # glslang and SPIRV-Tools. Partial-link shaderc_combined into a single
-    # object exporting only the 15 C entry points VKShaderCache calls so zero
-    # internal C++ symbols can collide with librashader or leak CI debug paths.
-    set(_shaderc_isolated_o "${CMAKE_CURRENT_BINARY_DIR}/shaderc_isolated.o")
-    add_custom_command(
-      OUTPUT "${_shaderc_isolated_o}"
-      COMMAND xcrun ld -r -arch arm64
-        -platform_version ios ${ARMSX2_IOS_DEPLOYMENT_TARGET} ${ARMSX2_IOS_DEPLOYMENT_TARGET}
-        -S
-        -force_load $<TARGET_FILE:shaderc_combined>
-        -exported_symbols_list "${NEO_ARMSX2_ADAPTER_DIR}/core/shaderc-exports.txt"
-        -o "${_shaderc_isolated_o}"
-      DEPENDS shaderc_combined "${NEO_ARMSX2_ADAPTER_DIR}/core/shaderc-exports.txt"
-      COMMENT "Isolating shaderc symbols from librashader"
-      VERBATIM)
-    add_custom_target(armsx2_shaderc_isolated DEPENDS "${_shaderc_isolated_o}")
-    add_dependencies(ARMSX2Core armsx2_shaderc_isolated)
-    target_link_libraries(ARMSX2Core PRIVATE "${_shaderc_isolated_o}")
+  if(NEO_ARMSX2_SHADERC_OBJ)
+    target_link_libraries(ARMSX2Core PRIVATE "${NEO_ARMSX2_SHADERC_OBJ}")
   endif()
 endif()
 # Rust's prebuilt std objects carry debug metadata. ld records their absolute

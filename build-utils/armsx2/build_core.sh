@@ -41,6 +41,60 @@ fetch_shaderc_dep glslang https://github.com/KhronosGroup/glslang.git 09c541ee5b
 # across the upstream C/C++/Objective-C/Objective-C++ objects linked into Core.
 PREFIX_MAP_FLAGS="-ffile-prefix-map=$ROOT=/neostation -fdebug-prefix-map=$ROOT=/neostation -fmacro-prefix-map=$ROOT=/neostation -ffile-prefix-map=$SOURCE=/armsx2 -fdebug-prefix-map=$SOURCE=/armsx2 -fmacro-prefix-map=$SOURCE=/armsx2 -ffile-prefix-map=$BUILD=/build -fdebug-prefix-map=$BUILD=/build -fmacro-prefix-map=$BUILD=/build"
 
+# Build vendored shaderc statically for iOS arm64 with Unix Makefiles (avoids
+# Xcode new-build-system duplicate custom-command errors in SPIRV-Tools) and
+# partial-link it into a single object exporting only the 15 C symbols
+# VKShaderCache calls, so internal glslang/SPIRV-Tools symbols never collide
+# with librashader's embedded glslang or leak CI debug paths.
+SHADERC_SRC="$SOURCE/platforms/android/app/src/main/cpp/3rdparty/shaderc"
+SHADERC_BUILD="$BUILD/shaderc-build"
+SHADERC_ISOLATED="$BUILD/shaderc_isolated.o"
+IPHONEOS_SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+IPHONEOS_SDK_VER="$(xcrun --sdk iphoneos --show-sdk-version)"
+cmake -S "$SHADERC_SRC" -B "$SHADERC_BUILD" -G "Unix Makefiles" \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_SYSTEM_NAME=iOS \
+  -DCMAKE_OSX_SYSROOT="$IPHONEOS_SDK" \
+  -DCMAKE_OSX_ARCHITECTURES=arm64 \
+  -DCMAKE_OSX_DEPLOYMENT_TARGET=18.0 \
+  -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \
+  -DCMAKE_C_FLAGS="$PREFIX_MAP_FLAGS -fPIC" \
+  -DCMAKE_CXX_FLAGS="$PREFIX_MAP_FLAGS -fPIC -fno-exceptions -DSHADERC_SHAREDLIB -DSHADERC_IMPLEMENTATION" \
+  -DBUILD_SHARED_LIBS=OFF \
+  -DSHADERC_SKIP_INSTALL=ON \
+  -DSHADERC_SKIP_TESTS=ON \
+  -DSHADERC_SKIP_EXAMPLES=ON \
+  -DSHADERC_SKIP_EXECUTABLES=ON \
+  -DSHADERC_SKIP_COPYRIGHT_CHECK=ON \
+  -DSHADERC_ENABLE_WERROR_COMPILE=OFF \
+  -DSPIRV_SKIP_TESTS=ON \
+  -DSPIRV_SKIP_EXECUTABLES=ON \
+  -DSPIRV_TOOLS_ENABLE_INSTALL=OFF \
+  -DENABLE_GLSLANG_BINARIES=OFF \
+  -DSKIP_GLSLANG_INSTALL=ON \
+  -DSKIP_SPIRV_TOOLS_INSTALL=ON \
+  -DGLSLANG_ENABLE_INSTALL=OFF \
+  -DSHADERC_THIRD_PARTY_ROOT_DIR="$SHADERC_DEPS" \
+  -DSHADERC_SPIRV_TOOLS_DIR="$SHADERC_DEPS/spirv-tools" \
+  -DSHADERC_SPIRV_HEADERS_DIR="$SHADERC_DEPS/spirv-headers" \
+  -DSHADERC_GLSLANG_DIR="$SHADERC_DEPS/glslang" \
+  2>&1 | tee "$BUILD/shaderc-configure.log"
+cmake --build "$SHADERC_BUILD" --target shaderc_combined -- -j 4 \
+  2>&1 | tee "$BUILD/shaderc-compile.log"
+xcrun ld -r -arch arm64 -platform_version ios 18.0 "$IPHONEOS_SDK_VER" -S \
+  -force_load "$SHADERC_BUILD/libshaderc/libshaderc_combined.a" \
+  -exported_symbols_list "$ROOT/packages/armsx2_internal_bridge/core/shaderc-exports.txt" \
+  -o "$SHADERC_ISOLATED"
+python3 - "$SHADERC_ISOLATED" "$ROOT/packages/armsx2_internal_bridge/core/shaderc-exports.txt" <<'PY'
+import subprocess, sys
+from pathlib import Path
+obj, exports_file = Path(sys.argv[1]), Path(sys.argv[2])
+expected = {line.strip() for line in exports_file.read_text().splitlines() if line.strip()}
+defined = set(subprocess.check_output(['nm', '-gUj', str(obj)], text=True).splitlines())
+assert defined == expected, f'Isolated shaderc exports mismatch: extra={sorted(defined - expected)} missing={sorted(expected - defined)}'
+print(f'PASS: shaderc_isolated.o exports exact {len(defined)} C symbols')
+PY
+
 
 # librashader is compiled by cargo outside CMake's compiler flag propagation.
 # Apply the same path policy to Rust and the C/C++ objects built by its crates.
@@ -57,6 +111,7 @@ cmake -S "$SOURCE/platforms/ios" -B "$BUILD" -G Xcode \
   -DARMSX2_IOS_DEPLOYMENT_TARGET=18.0 -DARMSX2_REAL_DEVICE=ON -DLTO_PCSX2_CORE=OFF \
   -DNEO_ARMSX2_ADAPTER_DIR="$ROOT/packages/armsx2_internal_bridge" \
   -DNEO_ARMSX2_SOURCE_REVISION="$REVISION" \
+  -DNEO_ARMSX2_SHADERC_OBJ="$SHADERC_ISOLATED" \
   -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO \
   -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_REQUIRED=NO \
   2>&1 | tee "$BUILD/configure.log"

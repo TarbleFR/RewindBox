@@ -1,9 +1,32 @@
 import 'dart:io';
 
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:neostation/screens/armsx2/armsx2_metal_settings_screen.dart';
 import 'package:neostation/services/armsx2_settings_service.dart';
+
+class _AnyLocaleDelegate<T> extends LocalizationsDelegate<T> {
+  const _AnyLocaleDelegate(this._load);
+
+  final Future<T> Function(Locale locale) _load;
+
+  @override
+  bool isSupported(Locale locale) => true;
+
+  @override
+  Future<T> load(Locale locale) => _load(locale);
+
+  @override
+  bool shouldReload(covariant LocalizationsDelegate<T> old) => false;
+}
+
+const _materialTexts = _AnyLocaleDelegate<MaterialLocalizations>(
+  DefaultMaterialLocalizations.load,
+);
+const _cupertinoTexts = _AnyLocaleDelegate<CupertinoLocalizations>(
+  DefaultCupertinoLocalizations.load,
+);
 
 void main() {
   test('ARMSX2 defaults to Metal (17) and round-trips switching to Vulkan (14) and back', () async {
@@ -127,21 +150,18 @@ void main() {
 
     await tester.pumpWidget(
       MaterialApp(
-        home: Builder(
-          builder: (context) => Localizations.override(
-            context: context,
-            locale: const Locale('fr'),
-            child: Armsx2MetalSettingsScreen(
-              rootOverride: temp,
-              availabilityOverride: const Armsx2GraphicsAvailability(
-                corePresent: true,
-                metalAvailable: true,
-                gpuName: 'Apple A18 Pro GPU',
-                metalFXAvailable: true,
-                moltenVKAvailable: true,
-                defaultRenderer: Armsx2Renderer.metal,
-              ),
-            ),
+        locale: const Locale('fr'),
+        supportedLocales: const [Locale('fr'), Locale('en')],
+        localizationsDelegates: const [_materialTexts, _cupertinoTexts],
+        home: Armsx2MetalSettingsScreen(
+          rootOverride: temp,
+          availabilityOverride: const Armsx2GraphicsAvailability(
+            corePresent: true,
+            metalAvailable: true,
+            gpuName: 'Apple A18 Pro GPU',
+            metalFXAvailable: true,
+            moltenVKAvailable: true,
+            defaultRenderer: Armsx2Renderer.metal,
           ),
         ),
       ),

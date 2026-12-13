@@ -653,7 +653,7 @@ diff --git a/platforms/ios/cmake/SearchForStuff.cmake b/platforms/ios/cmake/Sear
 index 0000000..1111111 100644
 --- a/platforms/ios/cmake/SearchForStuff.cmake
 +++ b/platforms/ios/cmake/SearchForStuff.cmake
-@@ -156,8 +156,36 @@ add_subdirectory("${ARMSX2_ROOT}/3rdparty/rcheevos" "${CMAKE_BINARY_DIR}/3rdpart
+@@ -156,8 +156,12 @@ add_subdirectory("${ARMSX2_ROOT}/3rdparty/rcheevos" "${CMAKE_BINARY_DIR}/3rdpart
  add_subdirectory("${ARMSX2_ROOT}/3rdparty/discord-rpc" "${CMAKE_BINARY_DIR}/3rdparty/discord-rpc" EXCLUDE_FROM_ALL)
  add_subdirectory("${ARMSX2_ROOT}/3rdparty/freesurround" "${CMAKE_BINARY_DIR}/3rdparty/freesurround" EXCLUDE_FROM_ALL)
  
@@ -661,30 +661,6 @@ index 0000000..1111111 100644
  # CMakeLists.txt, so glad/vulkan/shaderc are NOT built here (unlike Android).
 +if(USE_VULKAN)
 +	add_subdirectory("${ARMSX2_ROOT}/3rdparty/vulkan" "${CMAKE_BINARY_DIR}/3rdparty/vulkan" EXCLUDE_FROM_ALL)
-+	set(SHADERC_SKIP_INSTALL ON CACHE BOOL "" FORCE)
-+	set(SHADERC_SKIP_TESTS ON CACHE BOOL "" FORCE)
-+	set(SHADERC_SKIP_EXAMPLES ON CACHE BOOL "" FORCE)
-+	set(SHADERC_SKIP_EXECUTABLES ON CACHE BOOL "" FORCE)
-+	set(SHADERC_SKIP_COPYRIGHT_CHECK ON CACHE BOOL "" FORCE)
-+	set(SHADERC_ENABLE_WERROR_COMPILE OFF CACHE BOOL "" FORCE)
-+	set(SPIRV_SKIP_TESTS ON CACHE BOOL "" FORCE)
-+	set(SPIRV_SKIP_EXECUTABLES ON CACHE BOOL "" FORCE)
-+	set(SPIRV_TOOLS_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
-+	set(ENABLE_GLSLANG_BINARIES OFF CACHE BOOL "" FORCE)
-+	set(SKIP_GLSLANG_INSTALL ON CACHE BOOL "" FORCE)
-+	set(SKIP_SPIRV_TOOLS_INSTALL ON CACHE BOOL "" FORCE)
-+	set(GLSLANG_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
-+	set(SHADERC_THIRD_PARTY_ROOT_DIR "${CMAKE_BINARY_DIR}/shaderc-deps" CACHE STRING "" FORCE)
-+	set(SHADERC_SPIRV_TOOLS_DIR "${SHADERC_THIRD_PARTY_ROOT_DIR}/spirv-tools" CACHE STRING "" FORCE)
-+	set(SHADERC_SPIRV_HEADERS_DIR "${SHADERC_THIRD_PARTY_ROOT_DIR}/spirv-headers" CACHE STRING "" FORCE)
-+	set(SHADERC_GLSLANG_DIR "${SHADERC_THIRD_PARTY_ROOT_DIR}/glslang" CACHE STRING "" FORCE)
-+	block()
-+		set(CMAKE_C_VISIBILITY_PRESET default)
-+		set(CMAKE_CXX_VISIBILITY_PRESET default)
-+		set(CMAKE_VISIBILITY_INLINES_HIDDEN OFF)
-+		add_subdirectory("${ARMSX2_ANDROID_VENDORED}/shaderc" "${CMAKE_BINARY_DIR}/3rdparty/shaderc" EXCLUDE_FROM_ALL)
-+	endblock()
-+	target_compile_definitions(shaderc PRIVATE SHADERC_SHAREDLIB SHADERC_IMPLEMENTATION)
 +	set(SHADERC_INCLUDE_DIR "${ARMSX2_ANDROID_VENDORED}/shaderc/libshaderc/include")
 +endif()
  
