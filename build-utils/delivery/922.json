@@ -429,8 +429,8 @@
       }
     ],
     "sourceOnly": [],
-    "freezeCommit": "32cbeb7faa17533cbdc41025e40b6119ee41419b",
-    "freezeTree": "58e8eeee99445539496fd30df87282b3f67768e9",
+    "freezeCommit": "655738eac914b94c2bb9cf80450c862512577e0d",
+    "freezeTree": "4dfcb80457aa3d620e766328b22d613bfbb178ae",
     "baseEffectiveDigest": "6019a7b045bab34de840b9aa1ba68a928c974c469bb7a0b1ce76afc6aa22b280",
     "inheritedDeferredPaths": [
       "build-utils/maintenance/actions-cleanup-2026-11-10-followup.json",
@@ -798,6 +798,18 @@
       {
         "commit": "32cbeb7faa17533cbdc41025e40b6119ee41419b",
         "subject": "chore(delivery): prepare private IPA 922 draft with all verified pinned cores [skip ci]",
+        "role": "recipe",
+        "productPaths": 0
+      },
+      {
+        "commit": "e9cc0a61720d14d738eff99758547300cf7dd523",
+        "subject": "[ipa-delivery:922] build(delivery): request private RewindBox 922 with all pinned cores, DolphinCore master 0678b22da67e, S2Arm 0408-0409, AzaharMetal rc8, RewindTranslation and PSP controller profiles",
+        "role": "recipe",
+        "productPaths": 0
+      },
+      {
+        "commit": "655738eac914b94c2bb9cf80450c862512577e0d",
+        "subject": "fix(delivery): re-anchor melonx helper_initialization baseline and contract test historical refs [skip ci]",
         "role": "recipe",
         "productPaths": 0
       }
@@ -2299,8 +2311,8 @@
     "melonx-dependencies"
   ],
   "frozen": {
-    "at": "2026-12-13T00:50:30Z",
-    "commit": "32cbeb7faa17533cbdc41025e40b6119ee41419b",
+    "at": "2026-12-13T00:59:40Z",
+    "commit": "655738eac914b94c2bb9cf80450c862512577e0d",
     "tool": "standard_delivery.py freeze",
     "inCI": false
   }
