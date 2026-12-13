@@ -90,6 +90,7 @@ def pre_metal_podspecs():
             (b"  s.dependency 'rewind_translation'\n", b''),
         ],
         'packages/dolphin_internal_bridge/ios/dolphin_internal_bridge.podspec': [
+            (b", 'Classes/TouchController/DolphinControllerProfiles.h'", b''),
             (b", 'Classes/DOLMetalFXCapabilities.h', 'Classes/RBLiveDiagnosticJournal.h'", b''),
             (b"  s.dependency 'rewind_translation'\n", b''),
         ],
