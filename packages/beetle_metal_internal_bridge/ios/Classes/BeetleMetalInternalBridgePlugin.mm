@@ -1965,13 +1965,15 @@ static const int kBeetleMetalStateSlots = 5;
     static constexpr float kRightDeadzone = 0.30f;
     switch (rsMode) {
         case RBBMRightStickL2R2:
-            if (rx < -kRightDeadzone)      mask |= NEO_PS1_BTN_L2;
-            else if (rx > kRightDeadzone)  mask |= NEO_PS1_BTN_R2;
+            // PS1 orbital L2/R2 cameras (Spyro, MediEvil, Tomb Raider, RPGs):
+            // R2 swings the view left, L2 swings the view right.
+            if (rx < -kRightDeadzone)      mask |= NEO_PS1_BTN_R2;
+            else if (rx > kRightDeadzone)  mask |= NEO_PS1_BTN_L2;
             outRx = 0.0f;
             break;
         case RBBMRightStickL2R2Inv:
-            if (rx < -kRightDeadzone)      mask |= NEO_PS1_BTN_R2;
-            else if (rx > kRightDeadzone)  mask |= NEO_PS1_BTN_L2;
+            if (rx < -kRightDeadzone)      mask |= NEO_PS1_BTN_L2;
+            else if (rx > kRightDeadzone)  mask |= NEO_PS1_BTN_R2;
             outRx = 0.0f;
             break;
         case RBBMRightStickL1R1:
@@ -2089,8 +2091,8 @@ static NSString* RightStickModeFullLabel(uint32_t mode) {
 static NSString* RightStickModeDetail(uint32_t mode) {
     switch (mode) {
         case RBBMRightStickAuto:    return @"Spyro→L2/R2 · SH→L1/R1 · GT→Natif";
-        case RBBMRightStickL2R2:    return @"Gauche = L2 · Droite = R2";
-        case RBBMRightStickL2R2Inv: return @"Gauche = R2 · Droite = L2";
+        case RBBMRightStickL2R2:    return @"Gauche = R2 · Droite = L2";
+        case RBBMRightStickL2R2Inv: return @"Gauche = L2 · Droite = R2";
         case RBBMRightStickL1R1:    return @"Gauche = L1 · Droite = R1";
         case RBBMRightStickL1R1Inv: return @"Gauche = R1 · Droite = L1";
         case RBBMRightStick4Axis:   return @"X = L1/R1 · Y = L2/R2";
