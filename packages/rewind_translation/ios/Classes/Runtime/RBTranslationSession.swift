@@ -418,6 +418,7 @@ public actor RBTranslationPipelineWorker {
                 // Phase B: Per-block ROI pixel locks in source-buffer coordinates with blinking-cursor immunity
                 // and immediate removal of genuinely changed/obsolete bubbles.
                 if eval.majorSceneCut {
+                    let hadExistingOverlay = !lockedEntries.isEmpty
                     lockedEntries = []
                     lastOutsideScannedSignature = nil
                     pendingVacatedRetryROI = nil
@@ -430,6 +431,43 @@ public actor RBTranslationPipelineWorker {
                     consecutiveEmptyGameplayPasses = 0
                     consecutiveEmptyOutsideScans = 0
                     clearImmediatelyOnEmpty = true
+
+                    // A brand-new dark dialogue window opening over bright sky/scenery (e.g. a 25%-area
+                    // black dialogue box opening over blue sky + moving clouds) exceeds `sceneCutThreshold`
+                    // (18.0)! Probe 1 fast settle tick on the newly opened localized high-contrast text
+                    // region so typewriter text finishes printing before OCR + translation run ONCE
+                    // (while immediately clearing any stale previous overlay if one existed).
+                    if maxMotionWaitSeconds > 0,
+                       !justSettled,
+                       !lastPassWasProvisional,
+                       let prevSig = previousCommittedSignature,
+                       let textBoxRegion = RBTranslationChangeDetector.changedHighContrastTextRegion(
+                           previous: prevSig,
+                           current: signature
+                       )
+                    {
+                        let unit = CGRect(x: 0, y: 0, width: 1, height: 1)
+                        let watch = CGRect(
+                            x: textBoxRegion.minX - 0.05,
+                            y: textBoxRegion.minY - 0.03,
+                            width: textBoxRegion.width + 0.10,
+                            height: max(textBoxRegion.height + 0.16, 0.26)
+                        ).intersection(unit)
+                        isAwaitingSettle = true
+                        sawMotionDuringSettle = false
+                        motionStartedUptime = nowUptime
+                        lastMotionObservedUptime = nowUptime
+                        motionWatchROIs = [watch.isNull ? textBoxRegion : watch]
+                        lastSettlingSignature = signature
+                        consecutiveUnchangedPasses = 0
+                        cadenceHintHandler?(true, 0)
+                        if hadExistingOverlay {
+                            let cleared = stabilizer.update(with: [], clearImmediatelyOnEmpty: true, forceReplace: true)
+                            return (cleared, .none)
+                        }
+                        metrics.recordFrameSkippedUnchanged()
+                        return nil
+                    }
                 } else if !lockedEntries.isEmpty {
                     var locked: [LockedBlockEntry] = []
                     var unlocked: [(entry: LockedBlockEntry, change: RBTranslationChangeDetector.ROIChange)] = []

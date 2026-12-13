@@ -230,12 +230,14 @@ public struct RBTranslationChangeDetector: Sendable {
         let spanX = maxX - minX + 1
         let centerMinX = minX + max(0, spanX / 4)
         let centerMaxX = maxX - max(0, spanX / 4)
+        // On a 32x32 luma grid, a tall dialogue box spans 6..13 rows and its blinking `▼` advance
+        // indicator sits 1-2 cells above the decorative bottom frame (and 1-2 cells inside the right
+        // border for JRPG bottom-right cursors), spanning up to 2x2..2x3 cells across grid boundaries.
+        let bottomRowSlack = spanY >= 6 ? 2 : (spanY >= 4 ? 1 : 0)
+        let rightCornerMinX = maxX - min(3, max(2, spanX / 8))
         for gy in minY...maxY {
             let rowStart = gy * gw
-            // For tall dialogue boxes (spanY >= 4), allow the blinking advance cursor (`▼`)
-            // on the bottom 2 rows so decorative bottom borders (e.g. SNES/PS1 frames) don't
-            // push the cursor onto `maxY - 1` when a watch box extends to the bottom edge.
-            let isBottomRow = (spanY >= 4 && gy >= maxY - 1) || (spanY >= 2 && gy == maxY)
+            let isBottomRow = spanY >= 2 && gy >= maxY - bottomRowSlack
             for gx in minX...maxX {
                 let idx = rowStart + gx
                 guard idx < count else { continue }
@@ -256,7 +258,7 @@ public struct RBTranslationChangeDetector: Sendable {
                     // Ignore isolated blinking RPG advance cursors (`▼`) at bottom-center (ActRaiser, Zelda)
                     // OR bottom-right corner (Final Fantasy, Pokémon, Dragon Quest).
                     let isBottomCenterCell = isBottomRow && gx >= centerMinX && gx <= centerMaxX
-                    let isBottomRightCell = isBottomRow && spanX >= 4 && gx >= maxX - 1
+                    let isBottomRightCell = isBottomRow && spanX >= 6 && gx >= rightCornerMinX
                     if !isBottomCenterCell && !isBottomRightCell {
                         interiorChangedCells += 1
                     }
@@ -266,9 +268,11 @@ public struct RBTranslationChangeDetector: Sendable {
         }
 
         let mean = samples > 0 ? Double(totalDiff) / Double(samples) : 0.0
+        let maxBlinkCells = spanY >= 6 ? 6 : (spanY >= 4 ? 4 : 3)
         let bottomBlinkOnly = samples >= 8
             && changedCells > 0
-            && changedCells <= 3
+            && changedCells <= maxBlinkCells
+            && (changedCells <= 3 || changedCells * 8 <= samples)
             && interiorChangedCells == 0
         return ROIChange(
             meanDiff: mean,
