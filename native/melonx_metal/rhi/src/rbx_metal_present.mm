@@ -132,6 +132,7 @@ rbx_metal_status_t rbx_metal_present(
         [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
         [enc endEncoding];
 
+#if !TARGET_OS_SIMULATOR
         [drawable addPresentedHandler:^(id<MTLDrawable> presented) {
             CFTimeInterval ts = [presented presentedTime];
             if (ts > 0.0) {
@@ -146,6 +147,9 @@ rbx_metal_status_t rbx_metal_present(
         } else {
             [cmd presentDrawable:drawable];
         }
+#else
+        [cmd presentDrawable:drawable];
+#endif
 
         uint64_t signalVal = 0;
         {
