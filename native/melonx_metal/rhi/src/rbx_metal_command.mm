@@ -250,7 +250,7 @@ rbx_metal_status_t rbx_metal_cmd_begin_render_pass(
             rp.renderTargetHeight = std::max(1u, pass_desc->render_height);
         }
 
-        if (pass_desc->visibility_buffer_enabled && ctx->visibilityBuffer) {
+        if ((pass_desc->visibility_buffer_enabled || ctx->activeQueryHandle != 0) && ctx->visibilityBuffer) {
             rp.visibilityResultBuffer = ctx->visibilityBuffer;
         }
 
@@ -258,6 +258,13 @@ rbx_metal_status_t rbx_metal_cmd_begin_render_pass(
         if (!enc) return RBX_METAL_ERR_INTERNAL;
         ctx->renderEnc = enc;
         ctx->boundRenderPso = nil;
+        if (ctx->activeQueryHandle != 0) {
+            auto qit = ctx->queries.find(ctx->activeQueryHandle);
+            if (qit != ctx->queries.end()) {
+                [enc setVisibilityResultMode:MTLVisibilityResultModeCounting
+                                      offset:static_cast<NSUInteger>(qit->second.slot) * sizeof(uint64_t)];
+            }
+        }
         return RBX_METAL_OK;
     }
 }
@@ -889,6 +896,7 @@ rbx_metal_status_t rbx_metal_query_begin(
     std::lock_guard<std::mutex> lock(ctx->mutex);
     auto it = ctx->queries.find(query);
     if (it == ctx->queries.end()) return RBX_METAL_ERR_INVALID_ARG;
+    ctx->activeQueryHandle = query;
     if (ctx->renderEnc) {
         [ctx->renderEnc setVisibilityResultMode:MTLVisibilityResultModeCounting
                                          offset:static_cast<NSUInteger>(it->second.slot) * sizeof(uint64_t)];
@@ -906,6 +914,9 @@ rbx_metal_status_t rbx_metal_query_end(
     if (it == ctx->queries.end()) return RBX_METAL_ERR_INVALID_ARG;
     if (ctx->renderEnc) {
         [ctx->renderEnc setVisibilityResultMode:MTLVisibilityResultModeDisabled offset:0];
+    }
+    if (ctx->activeQueryHandle == query) {
+        ctx->activeQueryHandle = 0;
     }
     it->second.ended = 1u;
     it->second.signalAtEnd = ctx->lastSubmittedSync.load(std::memory_order_acquire) + 1u;
@@ -953,6 +964,9 @@ void rbx_metal_query_destroy(
     std::lock_guard<std::mutex> lock(ctx->mutex);
     auto it = ctx->queries.find(query);
     if (it == ctx->queries.end()) return;
+    if (ctx->activeQueryHandle == query) {
+        ctx->activeQueryHandle = 0;
+    }
     if (it->second.slot < ctx->visibilitySlotInUse.size()) {
         ctx->visibilitySlotInUse[it->second.slot] = 0u;
     }

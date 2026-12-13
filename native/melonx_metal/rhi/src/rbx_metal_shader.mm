@@ -483,7 +483,9 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
 
         mslSource = compiler.compile();
         const auto &ep = compiler.entry_point();
-        entryName = compiler.get_cleansed_entry_point_name(ep.name, ep.model);
+        entryName = !ep.name.empty()
+            ? ep.name
+            : compiler.get_cleansed_entry_point_name(ep.orig_name, ep.model);
         if (entryName.empty()) entryName = "main0";
 
         needsBufSizes = compiler.needs_buffer_size_buffer() ? 1u : 0u;

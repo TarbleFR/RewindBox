@@ -137,6 +137,7 @@ struct DeviceContext {
     id<MTLBuffer> zeroBuffer = nil;
     id<MTLBuffer> visibilityBuffer = nil;
     std::vector<uint8_t> visibilitySlotInUse;
+    uint64_t activeQueryHandle = 0;
     std::unordered_map<uint64_t, id<MTLDepthStencilState>> depthStencilCache;
 
     // Internal fullscreen blit/present pipelines
