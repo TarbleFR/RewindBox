@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "build": 924,
-  "status": "draft",
+  "status": "frozen",
   "note": "Private RewindBox 924 delivery with all verified pinned engines on Claude. Includes S2Arm 0411-0413 (83422ff3b, run 49165676041, artifact 16698840725) + Switch 2 O(1) delete (d8e525fd3), DolphinCore f3af01aa3 drawable leak & portrait fix (run 49161547352, artifact 16695744016), AzaharMetalCore rc10 (d84bab85d, run 49162454920, artifact 16696423279), BeetleMetal portrait/overlays/controls (38c8cdbcb), and RewindTranslation typewriter/scene fixes. Reuses ARMSX2 ABI 10 (build 923 republished), Libretro Mupen64Plus-Next Lot C6, RPCS3 Core 966, MeloNX Lot 49, XeniOS 2.3.5, MeloNX dependencies, StikJIT and donor 527. Defers concurrent unverified MeloNX RHI commits (0356a0e99, f27245233, c8a2b1cbc, f6c34530b, 5d58a7d43) and UI/archive/gamepad PR (7ca8c2f19, 8eb9dae1e) as sourceOnly.",
   "base": {
     "build": 923,
@@ -670,6 +670,18 @@
         "subject": "fix(delivery): allow deferred sourceOnly melonx-core.yml changes during pinned melonx-evidence and refresh 924 draft [skip ci]",
         "role": "recipe",
         "productPaths": 0
+      },
+      {
+        "commit": "5d58a7d438a7f243f870a97ebddc53309e66c3a9",
+        "subject": "fix(melonx): use cleansed entry name after compile and persist active occlusion query across pass start",
+        "role": "sourceOnly",
+        "productPaths": 3
+      },
+      {
+        "commit": "d97b59905157239c91e289b0e37cb8cbbb50f2a8",
+        "subject": "chore(delivery): classify concurrent 5d58a7d43 in 924 draft sourceOnly [skip ci]",
+        "role": "recipe",
+        "productPaths": 0
       }
     ],
     "deferred": {
@@ -758,6 +770,11 @@
         "native/melonx_metal/tests/rbx_metal_rhi_probe.mm"
       ],
       "f6c34530b7dbf7b089c3e0f67611019bccbf17e0": [
+        "native/melonx_metal/rhi/src/rbx_metal_shader.mm"
+      ],
+      "5d58a7d438a7f243f870a97ebddc53309e66c3a9": [
+        "native/melonx_metal/rhi/src/rbx_metal_command.mm",
+        "native/melonx_metal/rhi/src/rbx_metal_internal.h",
         "native/melonx_metal/rhi/src/rbx_metal_shader.mm"
       ]
     },
@@ -1196,8 +1213,8 @@
       "docs/licenses/s2arm/sysdata/tzdata/LICENSE": "0613408568889f5739e5ae252b722a2659c02002839ad970a63dc5e9174b27cf",
       "docs/retroarch-rollback-2026-10-08.md": "0d76d77ba6e51bfeda4c84388cf0fa8eb25af3c221943a4d41999a6692eeea0c"
     },
-    "freezeCommit": "6d7aca7f3bc7f74a057cf9eb4e147b6078d607fd",
-    "freezeTree": "1cde0f32cb4d06892d544258b1086d3105413155",
+    "freezeCommit": "d97b59905157239c91e289b0e37cb8cbbb50f2a8",
+    "freezeTree": "fd2be497da9bbd928aca3e5acacb9844093d15b2",
     "baseEffectiveDigest": "e518aa596579b23a5771f059ee45df5a85253b43d4fc5a063c16c39a36cf8df9",
     "inheritedDeferredPaths": [
       "build-utils/maintenance/actions-cleanup-2026-11-10-followup.json",
@@ -1988,8 +2005,8 @@
     "melonx-dependencies"
   ],
   "frozen": {
-    "at": "2026-12-13T22:18:57Z",
-    "commit": "6d7aca7f3bc7f74a057cf9eb4e147b6078d607fd",
+    "at": "2026-12-13T22:20:20Z",
+    "commit": "d97b59905157239c91e289b0e37cb8cbbb50f2a8",
     "tool": "standard_delivery.py freeze",
     "inCI": false
   }
