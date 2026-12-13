@@ -5,6 +5,7 @@
 #include <mach/mach.h>
 #include <pthread.h>
 
+#include "common/settings.h"
 #include "core/core.h"
 #include "core/core_timing.h"
 #include "core/perf_stats.h"
@@ -101,6 +102,9 @@ void LiveDebugLogger::WriterLoop() {
                         bool sh_jit = false;
                         {
                             std::scoped_lock slock{snapshot_mutex};
+                            if (w.resolution_scale >= 1u && w.resolution_scale <= 10u) {
+                                resolution_scale = w.resolution_scale;
+                            }
                             snapshot.native_fps = w.game_fps;
                             snapshot.system_fps = w.sys_fps;
                             snapshot.presented_fps = w.pres_fps;
@@ -346,6 +350,8 @@ void LiveDebugLogger::RecordGuestFrame(double frame_ms, double cpu_ms, LiveMetri
     item.window.cur_pso_hits = cur_pso_hits;
     item.window.cur_pso_comp = cur_pso_comp;
     item.window.cur_arch_hits = cur_arch_hits;
+    item.window.resolution_scale =
+        std::clamp<u32>(Settings::values.resolution_factor.GetValue(), 1u, 10u);
     item.window.memoryless_depth = metrics.memoryless_depth_active.load(std::memory_order_relaxed);
 
     {

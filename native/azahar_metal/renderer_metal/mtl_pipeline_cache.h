@@ -297,6 +297,7 @@ private:
 
     std::string GetArchivePath() const;
     std::string GetDeltaArchivePath() const;
+    std::string GetShardArchivePath(u32 shard_idx) const;
     std::string GetManifestPath() const;
     void OpenBinaryArchive();
     void PrewarmFromManifest();
@@ -356,10 +357,11 @@ private:
     std::atomic<bool> manifest_dirty{false};
     std::atomic<u64> archive_dirty_count{0};
     std::atomic<bool> archive_save_queued{false};
+    static constexpr u32 kMaxArchiveShards = 16u;
     u64 last_observed_dirty_count{0};
     u64 last_saved_dirty_count{0};
-    u64 loaded_archive_bytes{0};
     u32 frames_since_archive_add{0};
+    std::string active_write_shard_path;
 
     // Strict lock hierarchy: mutex, archive_mutex, and manifest_mutex are NEVER nested.
     mutable std::mutex mutex;
@@ -396,8 +398,8 @@ private:
     id<MTLFunction> fallback_fs_fn{nil};
     id<MTLFunction> fallback_fs_notex_fn{nil};
     bool trivial_vs_archivable{false};
-    id<MTLBinaryArchive> binary_archive{nil};
-    id<MTLBinaryArchive> delta_archive{nil};
+    std::vector<id<MTLBinaryArchive>> read_archives;
+    id<MTLBinaryArchive> write_archive{nil};
     std::unordered_map<u64, id<MTLFunction>> vs_msl_fn_cache;
     std::unordered_map<u64, id<MTLDepthStencilState>> depth_stencil_cache;
 

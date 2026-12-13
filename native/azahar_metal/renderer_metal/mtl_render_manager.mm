@@ -34,6 +34,12 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
 
     Surface* color_surf = shadow_rendering ? nullptr : color_surf_in;
     Surface* depth_surf = shadow_rendering ? nullptr : depth_surf_in;
+    if (color_surf) {
+        color_surf->EnsureCurrentHandle();
+    }
+    if (depth_surf) {
+        depth_surf->EnsureCurrentHandle();
+    }
     id<MTLTexture> color_tex = color_surf ? color_surf->Texture() : nil;
     id<MTLTexture> depth_tex = depth_surf ? depth_surf->Texture() : nil;
     const u32 color_lvl = shadow_rendering ? 0u : framebuffer->ColorLevel();

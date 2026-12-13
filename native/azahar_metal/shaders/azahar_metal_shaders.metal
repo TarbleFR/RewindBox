@@ -288,6 +288,7 @@ struct PresentUniformData {
     int screen_id_r;
     int layer;
     int reverse_interlaced;
+    float4 uv_bounds;
 };
 
 struct PresentVertOut {
@@ -326,7 +327,8 @@ fragment float4 metal_present_frag(
     texture2d<float> screen1 [[texture(1)]],
     texture2d<float> screen2 [[texture(2)]],
     sampler smp [[sampler(0)]]) {
-    float4 c = SamplePresentScreen(u.screen_id_l, in.tex_coord, screen0, screen1, screen2, smp);
+    float2 uv = clamp(in.tex_coord, u.uv_bounds.xy, u.uv_bounds.zw);
+    float4 c = SamplePresentScreen(u.screen_id_l, uv, screen0, screen1, screen2, smp);
     return float4(c.rgb, 1.0f);
 }
 
@@ -341,10 +343,11 @@ static inline float4 CubicWeights(float v) {
     return float4(x, y, z, w) * (1.0f / 6.0f);
 }
 
-static inline float4 SampleBicubic(texture2d<float> tex, sampler smp, float2 uv) {
+static inline float4 SampleBicubic(texture2d<float> tex, sampler smp, float2 uv, float4 uv_bounds) {
+    float2 clamped_uv = clamp(uv, uv_bounds.xy, uv_bounds.zw);
     float2 texSize = float2(tex.get_width(), tex.get_height());
     float2 invTexSize = 1.0f / texSize;
-    float2 coords = uv * texSize - 0.5f;
+    float2 coords = clamped_uv * texSize - 0.5f;
     float2 fxy = fract(coords);
     coords -= fxy;
     float4 xcubic = CubicWeights(fxy.x);
@@ -353,10 +356,10 @@ static inline float4 SampleBicubic(texture2d<float> tex, sampler smp, float2 uv)
     float4 s = float4(xcubic.xz + xcubic.yw, ycubic.xz + ycubic.yw);
     float4 offset = c + float4(xcubic.yw, ycubic.yw) / s;
     offset *= invTexSize.xxyy;
-    float4 s0 = tex.sample(smp, offset.xz);
-    float4 s1 = tex.sample(smp, offset.yz);
-    float4 s2 = tex.sample(smp, offset.xw);
-    float4 s3 = tex.sample(smp, offset.yw);
+    float4 s0 = tex.sample(smp, clamp(offset.xz, uv_bounds.xy, uv_bounds.zw));
+    float4 s1 = tex.sample(smp, clamp(offset.yz, uv_bounds.xy, uv_bounds.zw));
+    float4 s2 = tex.sample(smp, clamp(offset.xw, uv_bounds.xy, uv_bounds.zw));
+    float4 s3 = tex.sample(smp, clamp(offset.yw, uv_bounds.xy, uv_bounds.zw));
     float sx = s.x / (s.x + s.y);
     float sy = s.z / (s.z + s.w);
     return mix(mix(s3, s2, sx), mix(s1, s0, sx), sy);
@@ -370,9 +373,9 @@ fragment float4 metal_present_bicubic_frag(
     texture2d<float> screen2 [[texture(2)]],
     sampler smp [[sampler(0)]]) {
     float4 c;
-    if (u.screen_id_l == 0) c = SampleBicubic(screen0, smp, in.tex_coord);
-    else if (u.screen_id_l == 1) c = SampleBicubic(screen1, smp, in.tex_coord);
-    else c = SampleBicubic(screen2, smp, in.tex_coord);
+    if (u.screen_id_l == 0) c = SampleBicubic(screen0, smp, in.tex_coord, u.uv_bounds);
+    else if (u.screen_id_l == 1) c = SampleBicubic(screen1, smp, in.tex_coord, u.uv_bounds);
+    else c = SampleBicubic(screen2, smp, in.tex_coord, u.uv_bounds);
     return float4(c.rgb, 1.0f);
 }
 
@@ -391,8 +394,9 @@ fragment float4 metal_present_anaglyph_frag(
         float3(-0.011f,  0.377f, -0.026f),
         float3(-0.032f,  0.761f, -0.093f),
         float3(-0.007f,  0.009f,  1.234f));
-    float4 cl = SamplePresentScreen(u.screen_id_l, in.tex_coord, screen0, screen1, screen2, smp);
-    float4 cr = SamplePresentScreen(u.screen_id_r, in.tex_coord, screen0, screen1, screen2, smp);
+    float2 uv = clamp(in.tex_coord, u.uv_bounds.xy, u.uv_bounds.zw);
+    float4 cl = SamplePresentScreen(u.screen_id_l, uv, screen0, screen1, screen2, smp);
+    float4 cr = SamplePresentScreen(u.screen_id_r, uv, screen0, screen1, screen2, smp);
     return float4(l * cl.rgb + r * cr.rgb, 1.0f);
 }
 
@@ -407,8 +411,9 @@ fragment float4 metal_present_interlaced_frag(
     // screen texcoords cover a sub-rectangle or scaled render target.
     int screen_row = int(floor(in.position.y));
     bool use_left = ((screen_row & 1) == u.reverse_interlaced);
+    float2 uv = clamp(in.tex_coord, u.uv_bounds.xy, u.uv_bounds.zw);
     float4 c = SamplePresentScreen(use_left ? u.screen_id_l : u.screen_id_r,
-                                   in.tex_coord, screen0, screen1, screen2, smp);
+                                   uv, screen0, screen1, screen2, smp);
     return float4(c.rgb, 1.0f);
 }
 

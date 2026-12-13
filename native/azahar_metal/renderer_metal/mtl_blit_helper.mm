@@ -532,7 +532,20 @@ bool BlitHelper::BlitTextures(Surface& source, Surface& dest, const VideoCore::T
         source.type == VideoCore::SurfaceType::DepthStencil) {
         return BlitDepthStencil(source, dest, blit);
     }
-    const bool linear = (dest.type == VideoCore::SurfaceType::Color);
+    const u32 src_w = blit.src_rect.right > blit.src_rect.left
+                          ? (blit.src_rect.right - blit.src_rect.left)
+                          : (blit.src_rect.left - blit.src_rect.right);
+    const u32 src_h = blit.src_rect.top > blit.src_rect.bottom
+                          ? (blit.src_rect.top - blit.src_rect.bottom)
+                          : (blit.src_rect.bottom - blit.src_rect.top);
+    const u32 dst_w = blit.dst_rect.right > blit.dst_rect.left
+                          ? (blit.dst_rect.right - blit.dst_rect.left)
+                          : 0u;
+    const u32 dst_h = blit.dst_rect.top > blit.dst_rect.bottom
+                          ? (blit.dst_rect.top - blit.dst_rect.bottom)
+                          : 0u;
+    const bool linear = (dest.type == VideoCore::SurfaceType::Color) &&
+                        (src_w != dst_w || src_h != dst_h);
     BlitColorTexture(source.Texture(), blit.src_level, blit.src_layer, dest.Texture(),
                      blit.dst_level, blit.dst_layer, blit, linear, 0);
     return true;

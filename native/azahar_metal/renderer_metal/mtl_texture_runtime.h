@@ -155,6 +155,24 @@ public:
     /// Releases retired Metal textures whose GPU timeline tick has completed.
     void ReleaseRetired();
 
+    /// Zero-copy deferred display-transfer pin keeping an upstream texture alive until Present/Blit finishes.
+    struct PinnedTexture {
+        TextureRuntime* runtime{nullptr};
+#ifdef __OBJC__
+        id<MTLTexture> texture{nil};
+#else
+        void* texture{nullptr};
+#endif
+        u32 width{0};
+        u32 height{0};
+        u64 last_read_tick{0};
+        bool detached{false};
+        ~PinnedTexture();
+    };
+
+    void DetachAndCopyForPartialWrite(Surface& surface);
+    bool PropagateClear(Surface& source, Surface& dest, u32 src_level, u32 src_layer);
+
 #ifdef __OBJC__
     void RetireTexture(id<MTLTexture> tex);
 #endif
@@ -224,6 +242,7 @@ public:
 
     /// Pending TBDR tile clear fusion
     bool HasPendingClear() const noexcept { return has_pending_clear; }
+    const VideoCore::ClearValue& PendingClearValue() const noexcept { return pending_clear_value; }
     VideoCore::ClearValue ConsumePendingClear() noexcept {
         has_pending_clear = false;
         return pending_clear_value;
@@ -232,6 +251,15 @@ public:
         has_pending_clear = true;
         pending_clear_value = val;
     }
+
+    /// Zero-copy deferred blit & ring slot helpers
+    bool HasDeferredBlit() const noexcept { return deferred_blit.pin != nullptr; }
+    void ClearDeferredBlit() noexcept { deferred_blit.pin.reset(); }
+    bool IsPinned() const noexcept { return current_pin && current_pin.use_count() > 1; }
+    void EnsureCurrentHandle();
+    void MaterializeDeferredBlit();
+    void RotateSlot();
+    void DetachAllPins() noexcept;
 
     /// Materializes a memoryless surface to MTLStorageModePrivate if needed for reads/copies
     /// and flushes any pending deferred clear before non-renderpass operations.
@@ -298,6 +326,21 @@ public:
     std::shared_ptr<TextureRuntime::PreStagedDepth> pre_staged_depth{};
     u64 last_pre_stage_tick{0};
     bool populated_by_copy{false};
+    // Zero-copy deferred display-transfer blit + pinned ring slots.
+    struct DeferredBlit {
+        std::shared_ptr<TextureRuntime::PinnedTexture> pin;
+        Common::Rectangle<u32> src_rect{};
+        Common::Rectangle<u32> dst_rect{};
+    };
+    struct RingSlot {
+        Handle handle;
+        std::shared_ptr<TextureRuntime::PinnedTexture> pin;
+        u32 gen{0};
+    };
+    std::shared_ptr<TextureRuntime::PinnedTexture> current_pin{};
+    std::vector<RingSlot> ring_slots;
+    u32 next_ring_gen{1};
+    DeferredBlit deferred_blit{};
 };
 
 class Framebuffer : public VideoCore::FramebufferParams {

@@ -73,8 +73,12 @@ RendererMetal::~RendererMetal() {
     live_debug.Close();
     @autoreleasepool {
         for (auto& info : screen_infos) {
+            info.active_pin.reset();
             for (auto& t : info.texture.textures) {
                 t = nil;
+            }
+            for (auto& st : info.solid_textures) {
+                st = nil;
             }
             info.display_texture = nil;
         }
@@ -432,6 +436,7 @@ void RendererMetal::PrepareRendertarget() {
         if ((i == 1 && skip_right_eye) || (i == 0 && skip_left_eye)) {
             continue;
         }
+        screen_infos[i].active_pin.reset();
         const u32 fb_id = (i == 2) ? 1u : 0u;
         const auto& framebuffer = pica.regs.framebuffer_config[fb_id];
         const auto& color_fill =
@@ -461,11 +466,13 @@ void RendererMetal::PrepareRendertarget() {
     // valid texture and texcoords if stereo or eye-selection toggles mid-session.
     if (skip_right_eye) {
         screen_infos[1].display_texture = screen_infos[0].display_texture;
+        screen_infos[1].active_pin = screen_infos[0].active_pin;
         screen_infos[1].texcoords = screen_infos[0].texcoords;
         screen_infos[1].texture.width = screen_infos[0].texture.width;
         screen_infos[1].texture.height = screen_infos[0].texture.height;
     } else if (skip_left_eye) {
         screen_infos[0].display_texture = screen_infos[1].display_texture;
+        screen_infos[0].active_pin = screen_infos[1].active_pin;
         screen_infos[0].texcoords = screen_infos[1].texcoords;
         screen_infos[0].texture.width = screen_infos[1].texture.width;
         screen_infos[0].texture.height = screen_infos[1].texture.height;
@@ -527,6 +534,19 @@ void RendererMetal::DrawSingleScreenStereo(id<MTLRenderCommandEncoder> enc, u32 
     // Match RendererVulkan o_resolution = {h, w, 1/h, 1/w} for the drawn screen rect.
     draw_info.o_resolution = Common::Vec4f{h, w, 1.0f / std::max(1.0f, h),
                                            1.0f / std::max(1.0f, w)};
+    // Clamp fragment sampling inside the exact source sub-rect (inset by 0.5 texels) so
+    // linear/bicubic filtering on zero-copy deferred blits never bleeds outside sub-rects.
+    const f32 u_min = std::min(tc.top, tc.bottom);
+    const f32 u_max = std::max(tc.top, tc.bottom);
+    const f32 v_min = std::min(tc.left, tc.right);
+    const f32 v_max = std::max(tc.left, tc.right);
+    const f32 hu = 0.5f / std::max(1.0f, iw);
+    const f32 hv = 0.5f / std::max(1.0f, ih);
+    const f32 u_lo = (u_min + hu <= u_max - hu) ? (u_min + hu) : (u_min + u_max) * 0.5f;
+    const f32 u_hi = (u_min + hu <= u_max - hu) ? (u_max - hu) : (u_min + u_max) * 0.5f;
+    const f32 v_lo = (v_min + hv <= v_max - hv) ? (v_min + hv) : (v_min + v_max) * 0.5f;
+    const f32 v_hi = (v_min + hv <= v_max - hv) ? (v_max - hv) : (v_min + v_max) * 0.5f;
+    draw_info.uv_bounds = Common::Vec4f{u_lo, v_lo, u_hi, v_hi};
 
     // Use setVertexBytes (64 bytes inline) instead of mapping a ring buffer inside an open
     // present render encoder — avoids mid-encoder scheduler.Flush() crash on ring wrap-around!
@@ -658,7 +678,11 @@ void RendererMetal::RenderToLayer(void* layer_ptr, const Layout::FramebufferLayo
         // so the CAMetalDrawable is held for the shortest possible duration (Apple Metal guideline).
         // Never fall back to another screen's live texture (which would mirror top onto bottom).
         std::array<id<MTLTexture>, 3> present_tex{};
+        const u64 read_tick = rasterizer.Runtime().GetResourceTick();
         for (u32 i = 0; i < 3; ++i) {
+            if (screen_infos[i].active_pin) {
+                screen_infos[i].active_pin->last_read_tick = read_tick;
+            }
             id<MTLTexture> cur = screen_infos[i].texture.CurrentTexture();
             present_tex[i] = screen_infos[i].display_texture
                                  ? screen_infos[i].display_texture

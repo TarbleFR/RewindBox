@@ -5,6 +5,7 @@
 #import <Metal/Metal.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <span>
 
@@ -35,9 +36,9 @@ using Pica::Shader::Generator::VSUniformData;
 using TriangleTopology = Pica::PipelineRegs::TriangleTopology;
 using VideoCore::SurfaceType;
 
-constexpr u64 STREAM_BUFFER_SIZE = 32_MiB;
-constexpr u64 UNIFORM_BUFFER_SIZE = 8_MiB;
-constexpr u64 LUT_BUFFER_SIZE = 2_MiB;
+constexpr u64 STREAM_BUFFER_SIZE = 16_MiB;
+constexpr u64 UNIFORM_BUFFER_SIZE = 6_MiB;
+constexpr u64 LUT_BUFFER_SIZE = 1_MiB;
 
 bool BlendFactorReadsSourceAlpha(Pica::FramebufferRegs::BlendFactor f) noexcept {
     using BF = Pica::FramebufferRegs::BlendFactor;
@@ -924,6 +925,33 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
         depth_surf =
             framebuffer->depth_id ? &res_cache.GetSurface(framebuffer->depth_id) : nullptr;
     }
+    if (color_surf) {
+        if (!shadow_rendering && color_surf->HasDeferredBlit() &&
+            !color_surf->HasPendingClear()) {
+            color_surf->MaterializeDeferredBlit();
+        }
+        if (color_surf->IsPinned()) {
+            if (!shadow_rendering && color_surf->HasPendingClear()) {
+                color_surf->RotateSlot();
+            } else {
+                runtime.DetachAndCopyForPartialWrite(*color_surf);
+            }
+        }
+        if (color_surf->view_generation != framebuffer->color_generation) {
+            framebuffer = res_cache.RefreshFramebuffer(*framebuffer);
+            if (framebuffer) {
+                fb_helper.SetFramebuffer(framebuffer);
+            }
+            if (!framebuffer || !framebuffer->IsValid()) {
+                vertex_batch.clear();
+                return true;
+            }
+            color_surf =
+                framebuffer->color_id ? &res_cache.GetSurface(framebuffer->color_id) : nullptr;
+            depth_surf =
+                framebuffer->depth_id ? &res_cache.GetSurface(framebuffer->depth_id) : nullptr;
+        }
+    }
     SyncAndUploadLUTs();
     SyncAndUploadLUTsLF();
     UploadUniforms(accelerate);
@@ -1233,6 +1261,71 @@ bool RasterizerMetal::AccelerateDisplay(const Pica::FramebufferConfig& config,
     }
 
     Surface& src = res_cache.GetSurface(src_id);
+    if (src.HasDeferredBlit()) {
+        if (Settings::values.render_3d.GetValue() == Settings::StereoRenderOption::Off) {
+            const auto& db = src.deferred_blit;
+            if (db.pin && db.pin->texture) {
+                const u32 u_left = (db.src_rect.left <= db.src_rect.right)
+                                       ? (db.src_rect.left + src_rect.left)
+                                       : (db.src_rect.left - src_rect.left);
+                const u32 u_right = (db.src_rect.left <= db.src_rect.right)
+                                        ? (db.src_rect.left + src_rect.right)
+                                        : (db.src_rect.left - src_rect.right);
+                const u32 v_bottom = (db.src_rect.bottom <= db.src_rect.top)
+                                         ? (db.src_rect.bottom + src_rect.bottom)
+                                         : (db.src_rect.bottom - src_rect.bottom);
+                const u32 v_top = (db.src_rect.bottom <= db.src_rect.top)
+                                      ? (db.src_rect.bottom + src_rect.top)
+                                      : (db.src_rect.bottom - src_rect.top);
+                const f32 pw = static_cast<f32>(std::max<u32>(1u, db.pin->width));
+                const f32 ph = static_cast<f32>(std::max<u32>(1u, db.pin->height));
+                screen_info.texcoords = Common::Rectangle<f32>{
+                    static_cast<f32>(v_bottom) / ph,
+                    static_cast<f32>(u_left) / pw,
+                    static_cast<f32>(v_top) / ph,
+                    static_cast<f32>(u_right) / pw,
+                };
+                screen_info.display_texture = db.pin->texture;
+                screen_info.active_pin = db.pin;
+                db.pin->last_read_tick = runtime.GetResourceTick();
+                return true;
+            }
+        }
+        src.MaterializeDeferredBlit();
+    }
+
+    if (src.HasPendingClear() && src.type == VideoCore::SurfaceType::Color) {
+        const u32 idx = screen_info.solid_ring_index % TextureInfo::RING_SIZE;
+        screen_info.solid_ring_index = (screen_info.solid_ring_index + 1u) % TextureInfo::RING_SIZE;
+        id<MTLTexture> solid = screen_info.solid_textures[idx];
+        if (!solid) {
+            MTLTextureDescriptor* desc =
+                [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                   width:1
+                                                                  height:1
+                                                               mipmapped:NO];
+            desc.storageMode = MTLStorageModeShared;
+            desc.usage = MTLTextureUsageShaderRead;
+            solid = [instance.GetDevice() newTextureWithDescriptor:desc];
+            screen_info.solid_textures[idx] = solid;
+        }
+        if (solid) {
+            const auto& c = src.PendingClearValue().color;
+            const auto to_u8 = [](f32 v) -> u8 {
+                return static_cast<u8>(std::clamp<s32>(
+                    static_cast<s32>(std::lround(std::clamp(v, 0.0f, 1.0f) * 255.0f)), 0, 255));
+            };
+            const std::array<u8, 4> px{to_u8(c[0]), to_u8(c[1]), to_u8(c[2]), to_u8(c[3])};
+            [solid replaceRegion:MTLRegionMake2D(0, 0, 1, 1)
+                     mipmapLevel:0
+                       withBytes:px.data()
+                     bytesPerRow:4u];
+            screen_info.texcoords = Common::Rectangle<f32>{0.0f, 0.0f, 1.0f, 1.0f};
+            screen_info.display_texture = solid;
+            return true;
+        }
+    }
+
     const u32 sw = src.GetScaledWidth();
     const u32 sh = src.GetScaledHeight();
 

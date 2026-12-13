@@ -103,6 +103,7 @@ private:
         u64 cur_pso_hits{0};
         u64 cur_pso_comp{0};
         u64 cur_arch_hits{0};
+        u32 resolution_scale{1};
         bool memoryless_depth{false};
     };
 

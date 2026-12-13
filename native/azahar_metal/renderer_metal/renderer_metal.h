@@ -56,6 +56,7 @@ std::unique_ptr<VideoCore::RendererBase> CreateRendererMetal(
 #include "video_core/renderer_metal/mtl_render_manager.h"
 #include "video_core/renderer_metal/mtl_scheduler.h"
 #include "video_core/renderer_metal/mtl_stream_buffer.h"
+#include "video_core/renderer_metal/mtl_texture_runtime.h"
 
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
@@ -83,10 +84,15 @@ struct TextureInfo {
 struct ScreenInfo {
     TextureInfo texture{};
     Common::Rectangle<f32> texcoords{0.0f, 0.0f, 1.0f, 1.0f};
+    std::shared_ptr<TextureRuntime::PinnedTexture> active_pin{};
 #ifdef __OBJC__
     id<MTLTexture> display_texture{nil};
+    std::array<id<MTLTexture>, TextureInfo::RING_SIZE> solid_textures{};
+    u32 solid_ring_index{0};
 #else
     void* display_texture{nullptr};
+    std::array<void*, TextureInfo::RING_SIZE> solid_textures{};
+    u32 solid_ring_index{0};
 #endif
 };
 
@@ -98,8 +104,9 @@ struct PresentUniformData {
     s32 screen_id_r{0};
     s32 layer{0};
     s32 reverse_interlaced{0};
+    Common::Vec4f uv_bounds{0.0f, 0.0f, 1.0f, 1.0f};
 };
-static_assert(sizeof(PresentUniformData) == 112, "PresentUniformData must match MSL struct");
+static_assert(sizeof(PresentUniformData) == 128, "PresentUniformData must match MSL struct");
 
 class RendererMetal : public VideoCore::RendererBase {
 public:

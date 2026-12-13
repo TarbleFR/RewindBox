@@ -5,6 +5,7 @@
 #import <Metal/Metal.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 #include "common/alignment.h"
@@ -31,8 +32,8 @@ using VideoCore::PixelFormat;
 using VideoCore::SurfaceType;
 using VideoCore::TextureType;
 
-constexpr u64 UPLOAD_BUFFER_SIZE = 32_MiB;
-constexpr u64 DOWNLOAD_BUFFER_SIZE = 16_MiB;
+constexpr u64 UPLOAD_BUFFER_SIZE = 12_MiB;
+constexpr u64 DOWNLOAD_BUFFER_SIZE = 4_MiB;
 
 bool IsDepthFormat(MTLPixelFormat fmt) {
     return fmt == MTLPixelFormatDepth16Unorm || fmt == MTLPixelFormatDepth32Float ||
@@ -379,6 +380,72 @@ void TextureRuntime::ReleaseRetired() {
     }
 }
 
+TextureRuntime::PinnedTexture::~PinnedTexture() {
+    if (detached && texture && runtime) {
+        runtime->RetireTexture(texture);
+        texture = nil;
+    }
+}
+
+bool TextureRuntime::PropagateClear(Surface& source, Surface& dest, u32 src_level, u32 src_layer) {
+    if (!source.HasPendingClear() || &source == &dest || src_level != 0 || src_layer != 0 ||
+        source.sample_count != 1 || dest.sample_count != 1 || source.IsCustom() ||
+        dest.IsCustom() || source.type != SurfaceType::Color || dest.type != SurfaceType::Color ||
+        source.traits.native != dest.traits.native || dest.levels != 1 ||
+        dest.texture_type != TextureType::Texture2D) {
+        return false;
+    }
+    dest.ClearPreStagedDepth();
+    dest.populated_by_copy = false;
+    dest.ClearDeferredBlit();
+    if (dest.IsPinned()) {
+        dest.RotateSlot();
+    }
+    dest.SetPendingClear(source.PendingClearValue());
+    return true;
+}
+
+void TextureRuntime::DetachAndCopyForPartialWrite(Surface& surface) {
+    if (!surface.IsPinned()) {
+        return;
+    }
+    auto old_pin = surface.current_pin;
+    surface.RotateSlot();
+    renderpass_cache.EndRendering();
+    @autoreleasepool {
+        id<MTLCommandBuffer> cmd = scheduler.CommandBuffer();
+        id<MTLTexture> src_tex = old_pin ? old_pin->texture : nil;
+        id<MTLTexture> dst_tex = surface.Texture();
+        if (cmd && src_tex && dst_tex && src_tex != dst_tex) {
+            id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
+            blit.label = @"AzaharMetal.DetachPartialCopy";
+            const u32 slices = (surface.texture_type == TextureType::CubeMap) ? 6u : 1u;
+            const u32 lvls =
+                static_cast<u32>(std::min(src_tex.mipmapLevelCount, dst_tex.mipmapLevelCount));
+            for (u32 slice = 0; slice < slices; ++slice) {
+                for (u32 lvl = 0; lvl < lvls; ++lvl) {
+                    const u32 mw = std::max<u32>(1u, static_cast<u32>(src_tex.width) >> lvl);
+                    const u32 mh = std::max<u32>(1u, static_cast<u32>(src_tex.height) >> lvl);
+                    [blit copyFromTexture:src_tex
+                              sourceSlice:slice
+                              sourceLevel:lvl
+                             sourceOrigin:MTLOriginMake(0, 0, 0)
+                               sourceSize:MTLSizeMake(mw, mh, 1)
+                                toTexture:dst_tex
+                         destinationSlice:slice
+                         destinationLevel:lvl
+                        destinationOrigin:MTLOriginMake(0, 0, 0)];
+                }
+            }
+            [blit endEncoding];
+            scheduler.NoteNonPassCommand();
+            if (old_pin) {
+                old_pin->last_read_tick = scheduler.CurrentTick();
+            }
+        }
+    }
+}
+
 VideoCore::StagingData TextureRuntime::FindStaging(u32 size, bool upload) {
     auto& buf = upload ? upload_buffer : download_buffer;
     auto [ptr, offset, _] = buf.Map(size, 16);
@@ -407,9 +474,13 @@ bool TextureRuntime::ClearTexture(Surface& surface, const VideoCore::TextureClea
                                clear.texture_rect.right >= w && clear.texture_rect.top >= h);
 
     // Apple Silicon TBDR optimization: fuse full-surface clears into the next render pass's
-    // MTLLoadActionClear, completely eliminating standalone clear passes & tile DRAM traffic!
+    // MTLLoadActionClear (and avoid allocating scaled handles for clear-only surfaces!).
     if (full_surface) {
-        if (renderpass_cache.UsesTexture(surface.Texture())) {
+        surface.ClearDeferredBlit();
+        if (surface.IsPinned()) {
+            surface.RotateSlot();
+        }
+        if (id<MTLTexture> tex = surface.Texture(); tex && renderpass_cache.UsesTexture(tex)) {
             renderpass_cache.EndRendering();
         }
         surface.SetPendingClear(clear.value);
@@ -420,6 +491,10 @@ bool TextureRuntime::ClearTexture(Surface& surface, const VideoCore::TextureClea
         return true;
     }
 
+    surface.MaterializeDeferredBlit();
+    if (surface.IsPinned()) {
+        DetachAndCopyForPartialWrite(surface);
+    }
     if (surface.pixel_format == PixelFormat::D24S8 && surface.stencil_virtual) {
         surface.EnsureStencilMaterialized();
     }
@@ -455,12 +530,26 @@ bool TextureRuntime::CopyTextures(Surface& source, Surface& dest,
 
     dest.ClearPreStagedDepth();
     dest.populated_by_copy = false;
-    if (whole_dest) {
-        dest.has_pending_clear = false;
+    if (whole_dest && copies.size() == 1 &&
+        PropagateClear(source, dest, copies[0].src_level, copies[0].src_layer)) {
+        return true;
     }
 
     source.EnsureMaterialized();
-    dest.EnsureMaterialized();
+    if (whole_dest) {
+        dest.ClearDeferredBlit();
+        dest.has_pending_clear = false;
+        if (dest.IsPinned()) {
+            dest.RotateSlot();
+        }
+        dest.EnsureCurrentHandle();
+    } else {
+        dest.MaterializeDeferredBlit();
+        if (dest.IsPinned()) {
+            DetachAndCopyForPartialWrite(dest);
+        }
+        dest.EnsureMaterialized();
+    }
     id<MTLTexture> src_tex = source.Texture();
     id<MTLTexture> dst_tex = dest.Texture();
     if (!src_tex || !dst_tex) return false;
@@ -574,11 +663,127 @@ bool TextureRuntime::CopyTextures(Surface& source, Surface& dest,
 
 bool TextureRuntime::BlitTextures(Surface& source, Surface& dest,
                                   const VideoCore::TextureBlit& blit) {
+    const auto& src = blit.src_rect;
+    const auto& dst = blit.dst_rect;
+    const u32 src_w = src.right > src.left ? (src.right - src.left) : (src.left - src.right);
+    const u32 src_h = src.top > src.bottom ? (src.top - src.bottom) : (src.bottom - src.top);
+    const u32 dst_w = dst.right > dst.left ? (dst.right - dst.left) : 0u;
+    const u32 dst_h = dst.top > dst.bottom ? (dst.top - dst.bottom) : 0u;
+    const bool whole_dest =
+        blit.dst_level == 0 && blit.dst_layer == 0 && dst.left == 0 && dst.bottom == 0 &&
+        dst_w == dest.GetScaledWidth() && dst_h == dest.GetScaledHeight() && dest.levels == 1 &&
+        dest.texture_type == TextureType::Texture2D;
+
+    // Tier 1: propagate pending whole-surface clear without materializing either surface.
+    if (whole_dest && PropagateClear(source, dest, blit.src_level, blit.src_layer)) {
+        return true;
+    }
+
+    // Tier 2: zero-copy deferred display-transfer blit (avoids full-res fragment blit passes
+    // and lazy-defers allocating destination Scaled textures used only for Present!).
+    const bool exact_color_copy =
+        source.sample_count == 1 && dest.sample_count == 1 && !source.IsCustom() &&
+        !dest.IsCustom() && &source != &dest &&
+        (source.type == SurfaceType::Color || source.type == SurfaceType::Texture) &&
+        dest.type == SurfaceType::Color && blit.src_level == 0 && blit.src_layer == 0 &&
+        source.texture_type == TextureType::Texture2D && src_w > 0 && src_h > 0 &&
+        src_w == dst_w && src_h == dst_h &&
+        std::max(src.left, src.right) <= source.GetScaledWidth() &&
+        std::max(src.bottom, src.top) <= source.GetScaledHeight();
+    if (exact_color_copy && whole_dest && source.traits.native == dest.traits.native &&
+        source.levels == 1) {
+        source.EnsureMaterialized();
+        id<MTLTexture> src_tex = source.Texture();
+        if (src_tex) {
+            if (renderpass_cache.UsesTexture(src_tex)) {
+                renderpass_cache.EndRendering();
+            }
+            dest.ClearPreStagedDepth();
+            dest.populated_by_copy = false;
+            dest.has_pending_clear = false;
+            dest.ClearDeferredBlit();
+            if (dest.IsPinned()) {
+                dest.RotateSlot();
+            }
+            if (!source.current_pin || source.current_pin->texture != src_tex) {
+                source.current_pin = std::make_shared<PinnedTexture>();
+                source.current_pin->runtime = this;
+                source.current_pin->texture = src_tex;
+                source.current_pin->width = source.GetScaledWidth();
+                source.current_pin->height = source.GetScaledHeight();
+            }
+            dest.deferred_blit = Surface::DeferredBlit{
+                .pin = source.current_pin,
+                .src_rect = src,
+                .dst_rect = dst,
+            };
+            return true;
+        }
+    }
+
+    if (whole_dest) {
+        dest.ClearPreStagedDepth();
+        dest.populated_by_copy = false;
+        dest.ClearDeferredBlit();
+        dest.has_pending_clear = false;
+        if (dest.IsPinned()) {
+            dest.RotateSlot();
+        }
+        dest.EnsureCurrentHandle();
+    } else {
+        dest.MaterializeDeferredBlit();
+        if (dest.IsPinned()) {
+            DetachAndCopyForPartialWrite(dest);
+        }
+        dest.EnsureMaterialized();
+    }
+
+    // Tier 3: unflipped 1:1 color copy uses native Metal DMA blit instead of a fragment pass.
+    if (source.sample_count == 1 && dest.sample_count == 1 && !source.IsCustom() &&
+        !dest.IsCustom() && &source != &dest && source.type != SurfaceType::Depth &&
+        source.type != SurfaceType::DepthStencil && dest.type != SurfaceType::Depth &&
+        dest.type != SurfaceType::DepthStencil && source.traits.native == dest.traits.native &&
+        src.right > src.left && src.top > src.bottom && dst.right > dst.left &&
+        dst.top > dst.bottom && src_w == dst_w && src_h == dst_h) {
+        const VideoCore::TextureCopy copy{
+            .src_level = blit.src_level,
+            .dst_level = blit.dst_level,
+            .src_layer = blit.src_layer,
+            .dst_layer = blit.dst_layer,
+            .src_offset = {src.left, src.bottom},
+            .dst_offset = {dst.left, dst.bottom},
+            .extent = {src_w, src_h},
+        };
+        return CopyTextures(source, dest, copy);
+    }
+
     return blit_helper.BlitTextures(source, dest, blit);
 }
 
 bool TextureRuntime::Reinterpret(Surface& source, Surface& dest,
                                  const VideoCore::TextureCopy& copy) {
+    const bool whole_dest =
+        copy.dst_level == 0 && copy.dst_layer == 0 && copy.dst_offset.x == 0 &&
+        copy.dst_offset.y == 0 && copy.extent.width >= dest.GetScaledWidth() &&
+        copy.extent.height >= dest.GetScaledHeight() && dest.levels == 1 &&
+        dest.texture_type == TextureType::Texture2D;
+    source.EnsureMaterialized();
+    if (whole_dest) {
+        dest.ClearPreStagedDepth();
+        dest.populated_by_copy = false;
+        dest.ClearDeferredBlit();
+        dest.has_pending_clear = false;
+        if (dest.IsPinned()) {
+            dest.RotateSlot();
+        }
+        dest.EnsureCurrentHandle();
+    } else {
+        dest.MaterializeDeferredBlit();
+        if (dest.IsPinned()) {
+            DetachAndCopyForPartialWrite(dest);
+        }
+        dest.EnsureMaterialized();
+    }
     if (source.pixel_format == PixelFormat::D24S8 && dest.pixel_format == PixelFormat::RGBA8) {
         return blit_helper.ConvertDS24S8ToRGBA8(source, dest, copy);
     }
@@ -639,14 +844,11 @@ Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceParams& param
         usage |= MTLTextureUsagePixelFormatView;
     }
 
-    // Lazily allocate the 1x Base texture only when res_scale == 1 (or later on Upload/Download/
-    // BlitScale/ScaleUp(1)) so scaled x10 render targets do not waste unused 1x GPU memory.
+    // Lazily allocate the scaled handle on first actual render/upload/blit use so clear-only or
+    // zero-copy deferred display-transfer targets (e.g. LCD double buffers at 10x) allocate 0 bytes!
     // Fidelity rule: persistent cache depth surfaces MUST use MTLStorageModePrivate because 3DS
     // titles resume depth passes (e.g. MK7 Pass 2), copy D24S8 probes, and reinterpret D24S8.
-    // TBDR stencil bandwidth is instead saved losslessly via `stencil_virtual`.
     if (res_scale != 1) {
-        handles[Type::Scaled].Create(GetScaledWidth(), GetScaledHeight(), levels, texture_type,
-                                     format, 1, usage, MTLStorageModePrivate);
         is_memoryless = false;
         current = Type::Scaled;
     } else {
@@ -678,11 +880,193 @@ Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceBase& surface
 
 Surface::~Surface() {
     ClearPreStagedDepth();
+    ClearDeferredBlit();
+    id<MTLTexture> pinned_current_tex = nil;
+    if (current_pin) {
+        if (current_pin.use_count() > 1) {
+            current_pin->detached = true;
+            pinned_current_tex = current_pin->texture;
+        }
+        current_pin.reset();
+    }
+    DetachAllPins();
     for (auto& h : handles) {
         if (id<MTLTexture> tex = h.Texture()) {
+            if (pinned_current_tex && tex == pinned_current_tex) {
+                continue;
+            }
             runtime.RetireTexture(tex);
         }
     }
+}
+
+void Surface::DetachAllPins() noexcept {
+    if (current_pin) {
+        if (current_pin.use_count() > 1) {
+            current_pin->detached = true;
+        }
+        current_pin.reset();
+    }
+    for (auto& slot : ring_slots) {
+        if (slot.pin && slot.pin.use_count() > 1) {
+            slot.pin->detached = true;
+        } else if (id<MTLTexture> tex = slot.handle.Texture()) {
+            runtime.RetireTexture(tex);
+        }
+    }
+    ring_slots.clear();
+}
+
+void Surface::EnsureCurrentHandle() {
+    if (handles[current].Texture() != nil || pixel_format == PixelFormat::Invalid ||
+        !traits.transfer_support) {
+        return;
+    }
+    if (current == Type::Base) {
+        EnsureBaseHandle();
+        return;
+    }
+    if (current == Type::Scaled) {
+        const MTLPixelFormat format = traits.native;
+        const bool is_depth = IsDepthFormat(format);
+        MTLTextureUsage usage = MTLTextureUsageShaderRead;
+        if (traits.attachment_support || !is_depth) {
+            usage |= MTLTextureUsageRenderTarget;
+        }
+        if (shader_storage && format == MTLPixelFormatRGBA8Unorm) {
+            usage |= MTLTextureUsagePixelFormatView | MTLTextureUsageShaderWrite;
+        } else if (HasStencilFormat(format) || texture_type == TextureType::CubeMap) {
+            usage |= MTLTextureUsagePixelFormatView;
+        }
+        handles[Type::Scaled].Create(GetScaledWidth(), GetScaledHeight(), levels, texture_type,
+                                     format, 1, usage, MTLStorageModePrivate);
+        is_memoryless = false;
+    }
+}
+
+void Surface::MaterializeDeferredBlit() {
+    if (!deferred_blit.pin) {
+        return;
+    }
+    auto pin = std::move(deferred_blit.pin);
+    const VideoCore::TextureBlit blit{
+        .src_level = 0,
+        .dst_level = 0,
+        .src_layer = 0,
+        .dst_layer = 0,
+        .src_rect = deferred_blit.src_rect,
+        .dst_rect = deferred_blit.dst_rect,
+    };
+    has_pending_clear = false;
+    EnsureCurrentHandle();
+    id<MTLTexture> dst_tex = handles[current].Texture();
+    if (pin->texture && dst_tex) {
+        const u32 sw = blit.src_rect.right > blit.src_rect.left
+                           ? (blit.src_rect.right - blit.src_rect.left)
+                           : (blit.src_rect.left - blit.src_rect.right);
+        const u32 sh = blit.src_rect.top > blit.src_rect.bottom
+                           ? (blit.src_rect.top - blit.src_rect.bottom)
+                           : (blit.src_rect.bottom - blit.src_rect.top);
+        const u32 dw = blit.dst_rect.right > blit.dst_rect.left
+                           ? (blit.dst_rect.right - blit.dst_rect.left)
+                           : 0u;
+        const u32 dh = blit.dst_rect.top > blit.dst_rect.bottom
+                           ? (blit.dst_rect.top - blit.dst_rect.bottom)
+                           : 0u;
+        const bool linear = (sw != dw || sh != dh);
+        runtime.blit_helper.BlitColorTexture(pin->texture, 0, 0, dst_tex, 0, 0, blit, linear, 0);
+        pin->last_read_tick = scheduler.CurrentTick();
+    }
+}
+
+void Surface::RotateSlot() {
+    EnsureCurrentHandle();
+    ClearPreStagedDepth();
+    constexpr std::size_t MaxRingSlots = 4;
+    constexpr std::size_t SteadyRingSlots = 2;
+    constexpr u64 IdleRetireTicks = 120;
+
+    const u64 free_tick = runtime.GetResourceFreeTick();
+    std::size_t reused_idx = ring_slots.size();
+    for (std::size_t i = 0; i < ring_slots.size(); ++i) {
+        const RingSlot& slot = ring_slots[i];
+        if ((!slot.pin || slot.pin.use_count() == 1) &&
+            (!slot.pin || slot.pin->last_read_tick == 0 || free_tick >= slot.pin->last_read_tick)) {
+            reused_idx = i;
+            break;
+        }
+    }
+    if (reused_idx < ring_slots.size()) {
+        RingSlot& slot = ring_slots[reused_idx];
+        Handle reused = std::move(slot.handle);
+        const u32 reused_gen = slot.gen;
+        slot.handle = std::move(handles[current]);
+        slot.gen = view_generation;
+        slot.pin = std::move(current_pin);
+        handles[current] = std::move(reused);
+        view_generation = reused_gen;
+        current_pin.reset();
+
+        if (ring_slots.size() > SteadyRingSlots) {
+            for (std::size_t i = ring_slots.size();
+                 i-- > 0 && ring_slots.size() > SteadyRingSlots;) {
+                if (i == reused_idx) {
+                    continue;
+                }
+                RingSlot& extra = ring_slots[i];
+                const bool unpinned = !extra.pin || extra.pin.use_count() == 1;
+                const bool idle_long =
+                    !extra.pin || extra.pin->last_read_tick == 0 ||
+                    (free_tick > extra.pin->last_read_tick &&
+                     free_tick - extra.pin->last_read_tick > IdleRetireTicks);
+                if (unpinned && idle_long) {
+                    if (id<MTLTexture> tex = extra.handle.Texture()) {
+                        runtime.RetireTexture(tex);
+                    }
+                    extra.pin.reset();
+                    ring_slots.erase(ring_slots.begin() + static_cast<std::ptrdiff_t>(i));
+                    if (i < reused_idx) {
+                        --reused_idx;
+                    }
+                }
+            }
+        }
+        return;
+    }
+
+    const MTLPixelFormat format = traits.native;
+    const bool is_depth = IsDepthFormat(format);
+    MTLTextureUsage usage = MTLTextureUsageShaderRead;
+    if (traits.attachment_support || !is_depth) {
+        usage |= MTLTextureUsageRenderTarget;
+    }
+    if (shader_storage && format == MTLPixelFormatRGBA8Unorm) {
+        usage |= MTLTextureUsagePixelFormatView | MTLTextureUsageShaderWrite;
+    } else if (HasStencilFormat(format) || texture_type == TextureType::CubeMap) {
+        usage |= MTLTextureUsagePixelFormatView;
+    }
+    Handle fresh{instance};
+    fresh.Create(handles[current].width, handles[current].height, handles[current].levels,
+                 texture_type, format, 1, usage, MTLStorageModePrivate);
+    if (!fresh.Texture()) {
+        return;
+    }
+    if (ring_slots.size() < MaxRingSlots) {
+        ring_slots.push_back(RingSlot{
+            .handle = std::move(handles[current]),
+            .pin = std::move(current_pin),
+            .gen = view_generation,
+        });
+    } else {
+        if (current_pin && current_pin.use_count() > 1) {
+            current_pin->detached = true;
+        } else if (id<MTLTexture> old_tex = handles[current].Texture()) {
+            runtime.RetireTexture(old_tex);
+        }
+        current_pin.reset();
+    }
+    handles[current] = std::move(fresh);
+    view_generation = ++next_ring_gen;
 }
 
 void Surface::ClearPreStagedDepth() noexcept {
@@ -696,6 +1080,16 @@ void Surface::ClearPreStagedDepth() noexcept {
 }
 
 bool Surface::CanRecycle() const noexcept {
+    if (IsPinned()) {
+        return false;
+    }
+    for (const auto& slot : ring_slots) {
+        if (slot.pin && (slot.pin.use_count() > 1 ||
+                         (slot.pin->last_read_tick != 0 &&
+                          !scheduler.IsFree(slot.pin->last_read_tick)))) {
+            return false;
+        }
+    }
     if (pre_staged_depth && pre_staged_depth->valid && !scheduler.IsFree(pre_staged_depth->tick)) {
         return false;
     }
@@ -707,16 +1101,19 @@ bool Surface::CanRecycle() const noexcept {
 
 void Surface::PrepareForRecycle() noexcept {
     ClearPreStagedDepth();
+    ClearDeferredBlit();
+    DetachAllPins();
     populated_by_copy = false;
     has_pending_clear = false;
     stencil_virtual = false;
     stencil_value = 0;
     stencil_write_frame = 0;
-    ++view_generation;
+    view_generation = ++next_ring_gen;
 }
 
 void Surface::FlushPendingClearIfAny() {
     if (!has_pending_clear) return;
+    EnsureCurrentHandle();
     const auto cv = ConsumePendingClear();
     const VideoCore::TextureClear tc{
         .texture_level = 0,
@@ -728,6 +1125,7 @@ void Surface::FlushPendingClearIfAny() {
 }
 
 void Surface::EnsureMaterialized() {
+    MaterializeDeferredBlit();
     if (is_memoryless && current == Type::Scaled) {
         runtime.renderpass_cache.EndRendering();
         const MTLPixelFormat format = traits.native;
@@ -741,7 +1139,7 @@ void Surface::EnsureMaterialized() {
         handles[Type::Scaled].Create(GetScaledWidth(), GetScaledHeight(), levels, texture_type,
                                      format, 1, usage, MTLStorageModePrivate);
         is_memoryless = false;
-        ++view_generation;
+        view_generation = ++next_ring_gen;
         if (!has_pending_clear) {
             VideoCore::ClearValue init_clear{};
             init_clear.depth = 1.0f;
@@ -749,6 +1147,7 @@ void Surface::EnsureMaterialized() {
             SetPendingClear(init_clear);
         }
     }
+    EnsureCurrentHandle();
     FlushPendingClearIfAny();
 }
 
@@ -792,6 +1191,12 @@ bool Surface::EnsureShaderStorage(bool preserve_contents) {
         return false;
     }
     runtime.NoteShaderStorage(addr, width, height);
+    if (preserve_contents) {
+        MaterializeDeferredBlit();
+    } else {
+        ClearDeferredBlit();
+    }
+    DetachAllPins();
     shader_storage = true;
 
     const bool copy_old = preserve_contents && !has_pending_clear;
@@ -840,7 +1245,7 @@ bool Surface::EnsureShaderStorage(bool preserve_contents) {
     if (handles[Type::Scaled]) {
         upgrade_handle(handles[Type::Scaled]);
     }
-    ++view_generation;
+    view_generation = ++next_ring_gen;
     return true;
 }
 
@@ -960,7 +1365,27 @@ void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
     ClearPreStagedDepth();
     populated_by_copy = false;
     stencil_virtual = false;
-    EnsureMaterialized();
+    const auto& rect = upload.texture_rect;
+    const bool full_level0_upload =
+        upload.texture_level == 0 && rect.left == 0 && rect.bottom == 0 &&
+        rect.right >= width && rect.top >= height && texture_type == TextureType::Texture2D;
+    if (full_level0_upload) {
+        ClearDeferredBlit();
+        has_pending_clear = false;
+        if (IsPinned()) {
+            RotateSlot();
+        }
+    } else {
+        MaterializeDeferredBlit();
+        if (IsPinned()) {
+            runtime.DetachAndCopyForPartialWrite(*this);
+        }
+    }
+    if (res_scale == 1) {
+        EnsureMaterialized();
+    } else {
+        FlushPendingClearIfAny();
+    }
     EnsureBaseHandle();
     id<MTLTexture> dst = handles[Type::Base].Texture();
     if (!dst) return;
@@ -969,7 +1394,6 @@ void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
 
     if (upload.texture_level >= dst.mipmapLevelCount) return;
 
-    const auto& rect = upload.texture_rect;
     const u32 mip_w = std::max<u32>(1u, static_cast<u32>(dst.width) >> upload.texture_level);
     const u32 mip_h = std::max<u32>(1u, static_cast<u32>(dst.height) >> upload.texture_level);
     if (rect.left >= mip_w || rect.bottom >= mip_h) return;
@@ -1034,16 +1458,19 @@ void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
         }
     }
 
-    if (res_scale != 1 && handles[Type::Scaled].Texture()) {
-        const VideoCore::TextureBlit blit_info{
-            .src_level = upload.texture_level,
-            .dst_level = upload.texture_level,
-            .src_layer = 0,
-            .dst_layer = 0,
-            .src_rect = rect,
-            .dst_rect = rect * res_scale,
-        };
-        BlitScale(blit_info, true);
+    if (res_scale != 1) {
+        EnsureCurrentHandle();
+        if (handles[Type::Scaled].Texture()) {
+            const VideoCore::TextureBlit blit_info{
+                .src_level = upload.texture_level,
+                .dst_level = upload.texture_level,
+                .src_layer = 0,
+                .dst_layer = 0,
+                .src_rect = rect,
+                .dst_rect = rect * res_scale,
+            };
+            BlitScale(blit_info, true);
+        }
     }
 }
 
@@ -1097,6 +1524,58 @@ void Surface::Download(const VideoCore::BufferTextureCopy& download,
     if (staging.mapped.empty()) {
         return;
     }
+
+    // Fast CPU path when the surface holds only an unrendered pending clear: synthesize the
+    // exact clear bytes into staging with zero GPU work, zero scaling, and zero FlushAndWait!
+    if (has_pending_clear && download.texture_level == 0 && !IsCustom()) {
+        const u32 w = download.texture_rect.GetWidth();
+        const u32 h = download.texture_rect.GetHeight();
+        const u32 px_count = w * h;
+        const auto to_u8 = [](f32 v) -> u8 {
+            return static_cast<u8>(std::clamp<s32>(
+                static_cast<s32>(std::lround(std::clamp(v, 0.0f, 1.0f) * 255.0f)), 0, 255));
+        };
+        if (pixel_format == PixelFormat::D16 && staging.size >= px_count * 2u) {
+            const u16 d16 = static_cast<u16>(std::clamp<s32>(
+                static_cast<s32>(std::lround(std::clamp(pending_clear_value.depth, 0.0f, 1.0f) *
+                                             65535.0f)),
+                0, 65535));
+            auto* dst16 = reinterpret_cast<u16*>(staging.mapped.data());
+            std::fill(dst16, dst16 + px_count, d16);
+            runtime.download_buffer.Commit(staging.size);
+            return;
+        }
+        if ((pixel_format == PixelFormat::D24 || pixel_format == PixelFormat::D24S8) &&
+            staging.size >= px_count * 4u) {
+            const u32 d24 = static_cast<u32>(std::clamp<s64>(
+                static_cast<s64>(std::lround(std::clamp(pending_clear_value.depth, 0.0f, 1.0f) *
+                                             16777215.0)),
+                0, 16777215));
+            const u32 s = (pixel_format == PixelFormat::D24S8)
+                              ? static_cast<u32>(pending_clear_value.stencil)
+                              : 0u;
+            const u32 packed = s | (d24 << 8u);
+            auto* dst32 = reinterpret_cast<u32*>(staging.mapped.data());
+            std::fill(dst32, dst32 + px_count, packed);
+            runtime.download_buffer.Commit(staging.size);
+            return;
+        }
+        if (traits.native == MTLPixelFormatRGBA8Unorm && staging.size >= px_count * 4u) {
+            const std::array<u8, 4> c{
+                to_u8(pending_clear_value.color[0]),
+                to_u8(pending_clear_value.color[1]),
+                to_u8(pending_clear_value.color[2]),
+                to_u8(pending_clear_value.color[3]),
+            };
+            u32 packed = 0;
+            std::memcpy(&packed, c.data(), sizeof(packed));
+            auto* dst32 = reinterpret_cast<u32*>(staging.mapped.data());
+            std::fill(dst32, dst32 + px_count, packed);
+            runtime.download_buffer.Commit(staging.size);
+            return;
+        }
+    }
+
     // Series 13 fast path: learned pre-staged small D24S8 readback (e.g. MK7 sun occlusion).
     // Waits ONLY for the pre-staged command buffer tick without ending an open render pass
     // or calling scheduler.Finish()!
@@ -1146,32 +1625,82 @@ void Surface::Download(const VideoCore::BufferTextureCopy& download,
         }
     });
 
-    EnsureMaterialized();
-    runtime.renderpass_cache.EndRendering();
-
-    if (pixel_format == PixelFormat::D24S8) {
-        if (populated_by_copy && runtime.CanPreStageD24S8(*this) && download.texture_level == 0 &&
-            download.texture_rect.left == 0 && download.texture_rect.bottom == 0 &&
-            download.texture_rect.right == width && download.texture_rect.top == height) {
-            runtime.LearnD24S8Readback(addr, true);
+    if (HasDeferredBlit() && pixel_format != PixelFormat::D24S8 && download.texture_level == 0) {
+        auto pin = deferred_blit.pin;
+        id<MTLTexture> pin_tex = pin ? pin->texture : nil;
+        if (pin_tex) {
+            EnsureBaseHandle();
+            id<MTLTexture> base_tex = handles[Type::Base].Texture();
+            if (base_tex) {
+                const auto& db = deferred_blit;
+                const auto req = download.texture_rect * res_scale;
+                const s32 s_left = (db.src_rect.left <= db.src_rect.right)
+                                       ? (static_cast<s32>(db.src_rect.left) +
+                                          static_cast<s32>(req.left))
+                                       : (static_cast<s32>(db.src_rect.left) -
+                                          static_cast<s32>(req.left));
+                const s32 s_right = (db.src_rect.left <= db.src_rect.right)
+                                        ? (static_cast<s32>(db.src_rect.left) +
+                                           static_cast<s32>(req.right))
+                                        : (static_cast<s32>(db.src_rect.left) -
+                                           static_cast<s32>(req.right));
+                const s32 s_bottom = (db.src_rect.bottom <= db.src_rect.top)
+                                         ? (static_cast<s32>(db.src_rect.bottom) +
+                                            static_cast<s32>(req.bottom))
+                                         : (static_cast<s32>(db.src_rect.bottom) -
+                                            static_cast<s32>(req.bottom));
+                const s32 s_top = (db.src_rect.bottom <= db.src_rect.top)
+                                      ? (static_cast<s32>(db.src_rect.bottom) +
+                                         static_cast<s32>(req.top))
+                                      : (static_cast<s32>(db.src_rect.bottom) -
+                                         static_cast<s32>(req.top));
+                const VideoCore::TextureBlit blit_info{
+                    .src_level = 0,
+                    .dst_level = 0,
+                    .src_layer = 0,
+                    .dst_layer = 0,
+                    .src_rect = Common::Rectangle<u32>{
+                        static_cast<u32>(std::max<s32>(0, s_left)),
+                        static_cast<u32>(std::max<s32>(0, s_top)),
+                        static_cast<u32>(std::max<s32>(0, s_right)),
+                        static_cast<u32>(std::max<s32>(0, s_bottom)),
+                    },
+                    .dst_rect = download.texture_rect,
+                };
+                runtime.blit_helper.BlitColorTexture(pin_tex, 0, 0, base_tex, 0, 0, blit_info,
+                                                     res_scale != 1, 0);
+                pin->last_read_tick = scheduler.CurrentTick();
+            }
         }
-        encoded = runtime.blit_helper.DepthToBuffer(
-            *this, runtime.download_buffer.Handle(), download.buffer_offset, download,
-            /*skip_stencil_materialize=*/patch_virtual_stencil);
-        return;
-    }
+    } else {
+        EnsureMaterialized();
+        runtime.renderpass_cache.EndRendering();
 
-    EnsureBaseHandle();
-    if (res_scale != 1 && handles[Type::Scaled].Texture()) {
-        const VideoCore::TextureBlit blit_info{
-            .src_level = download.texture_level,
-            .dst_level = download.texture_level,
-            .src_layer = 0,
-            .dst_layer = 0,
-            .src_rect = download.texture_rect * res_scale,
-            .dst_rect = download.texture_rect,
-        };
-        BlitScale(blit_info, false);
+        if (pixel_format == PixelFormat::D24S8) {
+            if (populated_by_copy && runtime.CanPreStageD24S8(*this) &&
+                download.texture_level == 0 && download.texture_rect.left == 0 &&
+                download.texture_rect.bottom == 0 && download.texture_rect.right == width &&
+                download.texture_rect.top == height) {
+                runtime.LearnD24S8Readback(addr, true);
+            }
+            encoded = runtime.blit_helper.DepthToBuffer(
+                *this, runtime.download_buffer.Handle(), download.buffer_offset, download,
+                /*skip_stencil_materialize=*/patch_virtual_stencil);
+            return;
+        }
+
+        EnsureBaseHandle();
+        if (res_scale != 1 && handles[Type::Scaled].Texture()) {
+            const VideoCore::TextureBlit blit_info{
+                .src_level = download.texture_level,
+                .dst_level = download.texture_level,
+                .src_layer = 0,
+                .dst_layer = 0,
+                .src_rect = download.texture_rect * res_scale,
+                .dst_rect = download.texture_rect,
+            };
+            BlitScale(blit_info, false);
+        }
     }
 
     id<MTLTexture> src = handles[Type::Base].Texture();
@@ -1212,6 +1741,7 @@ void Surface::ScaleUp(u32 new_scale, u8) {
     if (res_scale == new_scale) return;
     ClearPreStagedDepth();
     EnsureMaterialized();
+    DetachAllPins();
 
     const u32 old_scale = res_scale;
     res_scale = new_scale;
@@ -1229,7 +1759,7 @@ void Surface::ScaleUp(u32 new_scale, u8) {
             BlitScale(down_blit, false);
         }
         current = Type::Base;
-        ++view_generation;
+        view_generation = ++next_ring_gen;
         return;
     }
 
@@ -1247,7 +1777,7 @@ void Surface::ScaleUp(u32 new_scale, u8) {
     handles[Type::Scaled].Create(GetScaledWidth(), GetScaledHeight(), levels, texture_type, format,
                                  1, usage, MTLStorageModePrivate);
     is_memoryless = false;
-    ++view_generation;
+    view_generation = ++next_ring_gen;
 
     const VideoCore::TextureBlit blit_info{
         .src_level = 0,

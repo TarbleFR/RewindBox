@@ -346,7 +346,7 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
                              RenderManager& renderpass_cache_)
     : instance{instance_}, scheduler{scheduler_}, renderpass_cache{renderpass_cache_},
       archive_worker{1, "AzaharMetal.Archive", 4u * 1024u * 1024u},
-      workers{3, "AzaharMetal.PSO", 4u * 1024u * 1024u} {
+      workers{2, "AzaharMetal.PSO", 4u * 1024u * 1024u} {
     profile.has_separable_shaders = false;
     profile.has_clip_planes = true;
     profile.has_geometry_shader = false;
@@ -408,8 +408,8 @@ PipelineCache::~PipelineCache() {
     ClearMemoryCaches();
     @autoreleasepool {
         std::unique_lock lk{archive_mutex};
-        binary_archive = nil;
-        delta_archive = nil;
+        write_archive = nil;
+        read_archives.clear();
         trivial_vs_fn = nil;
         fallback_fs_fn = nil;
         fallback_fs_notex_fn = nil;
@@ -438,6 +438,17 @@ std::string PipelineCache::GetDeltaArchivePath() const {
     return arch + ".delta";
 }
 
+std::string PipelineCache::GetShardArchivePath(u32 shard_idx) const {
+    const std::string arch = GetArchivePath();
+    if (arch.empty()) {
+        return {};
+    }
+    if (shard_idx == 0) {
+        return arch;
+    }
+    return fmt::format("{}.s{}", arch, shard_idx);
+}
+
 std::string PipelineCache::GetManifestPath() const {
     const std::string arch = GetArchivePath();
     if (arch.empty()) {
@@ -447,22 +458,22 @@ std::string PipelineCache::GetManifestPath() const {
 }
 
 NSArray<id<MTLBinaryArchive>>* PipelineCache::ActiveBinaryArchivesLocked() const {
-    if (binary_archive && delta_archive) {
-        return @[ binary_archive, delta_archive ];
+    NSMutableArray<id<MTLBinaryArchive>>* list = [NSMutableArray array];
+    if (write_archive) {
+        [list addObject:write_archive];
     }
-    if (binary_archive) {
-        return @[ binary_archive ];
+    for (id<MTLBinaryArchive> arch : read_archives) {
+        if (arch) {
+            [list addObject:arch];
+        }
     }
-    if (delta_archive) {
-        return @[ delta_archive ];
-    }
-    return nil;
+    return list.count > 0 ? list : nil;
 }
 
 void PipelineCache::OpenBinaryArchive() {
     if (!instance.SupportsBinaryArchives()) return;
-    const std::string path = GetArchivePath();
-    if (path.empty()) return;
+    const std::string base_path = GetArchivePath();
+    if (base_path.empty()) return;
 
     stop_prewarm.store(true, std::memory_order_release);
     workers.WaitForRequests();
@@ -476,64 +487,78 @@ void PipelineCache::OpenBinaryArchive() {
         std::error_code ec;
         std::filesystem::create_directories(cache_dir, ec);
 
-        delta_archive = nil;
-        loaded_archive_bytes = 0;
+        read_archives.clear();
+        write_archive = nil;
+        active_write_shard_path.clear();
 
-        MTLBinaryArchiveDescriptor* desc = [[MTLBinaryArchiveDescriptor alloc] init];
-        NSString* nsPath = [NSString stringWithUTF8String:path.c_str()];
-        const bool had_file = [[NSFileManager defaultManager] fileExistsAtPath:nsPath];
-        if (had_file) {
-            desc.url = [NSURL fileURLWithPath:nsPath];
-        }
-        NSError* err = nil;
-        @try {
-            binary_archive = [dev newBinaryArchiveWithDescriptor:desc error:&err];
-        } @catch (NSException* ex) {
-            binary_archive = nil;
-            instance.EmitDiagnostic(
-                "rb-metal",
-                std::string("metal_nsexception op=open_archive name=") +
-                    (ex.name ? ex.name.UTF8String : "unknown") + " reason=" +
-                    (ex.reason ? ex.reason.UTF8String : "unknown"));
-        }
-        if (binary_archive && had_file) {
-            const auto sz = std::filesystem::file_size(path, ec);
-            if (!ec) {
-                loaded_archive_bytes = static_cast<u64>(sz);
+        auto try_load_readonly = [&](const std::string& shard_path, u64& out_bytes) -> bool {
+            out_bytes = 0;
+            NSString* nsPath = [NSString stringWithUTF8String:shard_path.c_str()];
+            if (![[NSFileManager defaultManager] fileExistsAtPath:nsPath]) {
+                return false;
             }
-        } else if (!binary_archive && desc.url != nil) {
+            const auto sz = std::filesystem::file_size(shard_path, ec);
+            if (!ec) {
+                out_bytes = static_cast<u64>(sz);
+            }
+            MTLBinaryArchiveDescriptor* desc = [[MTLBinaryArchiveDescriptor alloc] init];
+            desc.url = [NSURL fileURLWithPath:nsPath];
+            NSError* err = nil;
+            id<MTLBinaryArchive> loaded = nil;
+            @try {
+                loaded = [dev newBinaryArchiveWithDescriptor:desc error:&err];
+            } @catch (NSException* ex) {
+                loaded = nil;
+                instance.EmitDiagnostic(
+                    "rb-metal",
+                    std::string("metal_nsexception op=open_archive name=") +
+                        (ex.name ? ex.name.UTF8String : "unknown") + " reason=" +
+                        (ex.reason ? ex.reason.UTF8String : "unknown"));
+            }
+            if (loaded) {
+                read_archives.push_back(loaded);
+                return true;
+            }
             const char* err_desc = err ? err.localizedDescription.UTF8String : "unknown";
-            LOG_WARNING(Render, "Metal: failed opening MTLBinaryArchive {}: {}", path, err_desc);
+            LOG_WARNING(Render, "Metal: failed opening shard MTLBinaryArchive {}: {}", shard_path,
+                        err_desc);
             instance.EmitDiagnostic("rb-metal",
                                     std::string("binary_archive open_failed err=") + err_desc);
-            // Archive may be from an older iOS/Metal driver version; start fresh in memory.
-            desc.url = nil;
-            err = nil;
-            @try {
-                binary_archive = [dev newBinaryArchiveWithDescriptor:desc error:&err];
-            } @catch (NSException*) {
-                binary_archive = nil;
+            return false;
+        };
+
+        // Load all existing shard archives (0..kMaxArchiveShards-1) read-only so iOS
+        // serializeToURL: never drops previously archived PSOs, plus legacy .delta if present.
+        u64 smallest_shard_bytes = ~u64{0};
+        std::string smallest_shard_path = base_path;
+        for (u32 idx = 0; idx < kMaxArchiveShards; ++idx) {
+            const std::string shard = GetShardArchivePath(idx);
+            u64 shard_bytes = 0;
+            if (try_load_readonly(shard, shard_bytes)) {
+                if (shard_bytes < smallest_shard_bytes) {
+                    smallest_shard_bytes = shard_bytes;
+                    smallest_shard_path = shard;
+                }
+            } else if (active_write_shard_path.empty()) {
+                active_write_shard_path = shard;
             }
         }
+        if (active_write_shard_path.empty()) {
+            active_write_shard_path = smallest_shard_path;
+        }
+        const std::string legacy_delta = GetDeltaArchivePath();
+        if (!legacy_delta.empty()) {
+            u64 unused_bytes = 0;
+            try_load_readonly(legacy_delta, unused_bytes);
+        }
 
-        // Load optional preserved delta archive (created if a prior serializeToURL shrank the base
-        // archive instead of appending to it) so both base & delta PSOs stay warm!
-        const std::string delta_path = GetDeltaArchivePath();
-        if (!delta_path.empty()) {
-            NSString* nsDelta = [NSString stringWithUTF8String:delta_path.c_str()];
-            if ([[NSFileManager defaultManager] fileExistsAtPath:nsDelta]) {
-                MTLBinaryArchiveDescriptor* ddesc = [[MTLBinaryArchiveDescriptor alloc] init];
-                ddesc.url = [NSURL fileURLWithPath:nsDelta];
-                NSError* derr = nil;
-                delta_archive = [dev newBinaryArchiveWithDescriptor:ddesc error:&derr];
-                if (!delta_archive && derr) {
-                    instance.EmitDiagnostic(
-                        "rb-metal",
-                        std::string("binary_archive delta_open_failed err=") +
-                            (derr.localizedDescription ? derr.localizedDescription.UTF8String
-                                                       : "unknown"));
-                }
-            }
+        // Create a fresh empty session archive for new PSO compilations in this launch.
+        MTLBinaryArchiveDescriptor* wdesc = [[MTLBinaryArchiveDescriptor alloc] init];
+        NSError* werr = nil;
+        @try {
+            write_archive = [dev newBinaryArchiveWithDescriptor:wdesc error:&werr];
+        } @catch (NSException*) {
+            write_archive = nil;
         }
 
         archive_dirty.store(false, std::memory_order_release);
@@ -542,10 +567,8 @@ void PipelineCache::OpenBinaryArchive() {
         last_observed_dirty_count = 0;
         last_saved_dirty_count = 0;
         frames_since_archive_add = 0;
-        if (binary_archive) {
-            LOG_INFO(Render, "Metal: MTLBinaryArchive ready at {} (bytes={}, delta={})", path,
-                     loaded_archive_bytes, delta_archive != nil);
-        }
+        LOG_INFO(Render, "Metal: MTLBinaryArchive ready (read_shards={}, write_shard={})",
+                 read_archives.size(), active_write_shard_path);
     }
 }
 
@@ -899,20 +922,21 @@ void PipelineCache::SaveBinaryArchiveNow() {
     const bool need_archive = archive_dirty.load(std::memory_order_acquire);
     const bool need_manifest = manifest_dirty.load(std::memory_order_acquire);
     if (!need_archive && !need_manifest) return;
-    const std::string path = GetArchivePath();
+    const std::string path =
+        active_write_shard_path.empty() ? GetArchivePath() : active_write_shard_path;
     if (path.empty()) return;
 
     bool saved_archive = false;
     if (need_archive) {
         std::unique_lock lk{archive_mutex};
-        if (binary_archive && archive_dirty.load(std::memory_order_acquire)) {
+        if (write_archive && archive_dirty.load(std::memory_order_acquire)) {
             @autoreleasepool {
                 id<MTLDevice> dev = instance.GetDevice();
                 std::error_code ec;
                 std::filesystem::create_directories(cache_dir, ec);
-                // Atomic write via temporary sibling file + readability verification + rename so
-                // an iOS force-quit or Metal serialization quirk can never corrupt or shrink the
-                // persistent MTLBinaryArchive on disk.
+                // Write ONLY to the dedicated session shard (`active_write_shard_path`) so
+                // previously loaded shards remain untouched (iOS serializeToURL only exports
+                // pipelines added during the current archive instance).
                 const std::string tmp_path = path + ".tmp";
                 std::filesystem::remove(tmp_path, ec);
                 NSString* nsTmpPath = [NSString stringWithUTF8String:tmp_path.c_str()];
@@ -920,7 +944,7 @@ void PipelineCache::SaveBinaryArchiveNow() {
                 NSError* err = nil;
                 BOOL serialized = NO;
                 @try {
-                    serialized = [binary_archive serializeToURL:tmpUrl error:&err];
+                    serialized = [write_archive serializeToURL:tmpUrl error:&err];
                 } @catch (NSException* ex) {
                     serialized = NO;
                     instance.EmitDiagnostic(
@@ -935,16 +959,17 @@ void PipelineCache::SaveBinaryArchiveNow() {
                     const u64 tmp_size = sz_ec ? 0ULL : static_cast<u64>(raw_sz);
                     bool verified = (!sz_ec && tmp_size > 0 && dev != nil);
                     NSError* verifyErr = nil;
+                    id<MTLBinaryArchive> probe = nil;
                     if (verified) {
                         MTLBinaryArchiveDescriptor* vdesc =
                             [[MTLBinaryArchiveDescriptor alloc] init];
                         vdesc.url = tmpUrl;
                         @try {
-                            id<MTLBinaryArchive> probe =
-                                [dev newBinaryArchiveWithDescriptor:vdesc error:&verifyErr];
+                            probe = [dev newBinaryArchiveWithDescriptor:vdesc error:&verifyErr];
                             verified = (probe != nil);
                         } @catch (NSException*) {
                             verified = false;
+                            probe = nil;
                         }
                     }
                     if (!verified) {
@@ -956,30 +981,13 @@ void PipelineCache::SaveBinaryArchiveNow() {
                         instance.EmitDiagnostic(
                             "rb-metal",
                             std::string("binary_archive save_verify_failed err=") + vmsg);
-                    } else if (loaded_archive_bytes > 0 && tmp_size < loaded_archive_bytes) {
-                        // Guard against iOS serializeToURL dropping pre-loaded base entries:
-                        // preserve the larger base archive untouched and store the new session
-                        // archive in the companion .delta file (loaded alongside base next launch).
-                        const std::string delta_path = GetDeltaArchivePath();
-                        std::filesystem::rename(tmp_path, delta_path, ec);
-                        if (!ec) {
-                            archive_dirty.store(false, std::memory_order_release);
-                            saved_archive = true;
-                            instance.EmitDiagnostic(
-                                "rb-metal",
-                                "binary_archive preserved_base_saved_delta base_bytes=" +
-                                    std::to_string(loaded_archive_bytes) +
-                                    " delta_bytes=" + std::to_string(tmp_size));
-                        } else {
-                            std::filesystem::remove(tmp_path, ec);
-                        }
+                        archive_dirty.store(false, std::memory_order_release);
                     } else {
                         std::filesystem::rename(tmp_path, path, ec);
                         if (!ec) {
-                            loaded_archive_bytes = tmp_size;
                             archive_dirty.store(false, std::memory_order_release);
                             saved_archive = true;
-                            LOG_INFO(Render, "Metal: saved MTLBinaryArchive to {} ({} bytes)",
+                            LOG_INFO(Render, "Metal: saved shard MTLBinaryArchive to {} ({} bytes)",
                                      path, tmp_size);
                         } else {
                             std::filesystem::remove(tmp_path, ec);
@@ -990,9 +998,26 @@ void PipelineCache::SaveBinaryArchiveNow() {
                 } else {
                     std::filesystem::remove(tmp_path, ec);
                     const char* emsg = err ? err.localizedDescription.UTF8String : "unknown";
-                    LOG_WARNING(Render, "Metal: failed saving binary archive: {}", emsg);
+                    LOG_WARNING(Render, "Metal: failed saving binary archive shard: {}", emsg);
                     instance.EmitDiagnostic("rb-metal",
                                             std::string("binary_archive save_failed err=") + emsg);
+                    // Reset the poisoned in-memory write_archive to an empty archive so future
+                    // valid PSO compilations in this session can still serialize cleanly, and
+                    // advance to another shard if possible.
+                    if (dev) {
+                        if (id<MTLBinaryArchive> old_arch = write_archive) {
+                            read_archives.push_back(old_arch);
+                        }
+                        MTLBinaryArchiveDescriptor* emptyDesc =
+                            [[MTLBinaryArchiveDescriptor alloc] init];
+                        @try {
+                            write_archive = [dev newBinaryArchiveWithDescriptor:emptyDesc
+                                                                          error:nil];
+                        } @catch (NSException*) {
+                            write_archive = nil;
+                        }
+                    }
+                    archive_dirty.store(false, std::memory_order_release);
                 }
             }
         }
@@ -1593,6 +1618,22 @@ bool PipelineCache::CanArchivePipeline(const StaticPipelineInfo& st, MTLPixelFor
     if (mask == 0) {
         return false;
     }
+    // Exclude mathematically no-op destination-preserving blends (Add(Zero, One)), which Apple's
+    // AGX compiler can strip down to a stub without a fragment stage and fail gpuarchiver.
+    if (st.blending.blend_enable != 0 && st.blending.rgb_blend_emulation == 0 &&
+        st.blending.alpha_blend_emulation == 0) {
+        using BF = Pica::FramebufferRegs::BlendFactor;
+        using BE = Pica::FramebufferRegs::BlendEquation;
+        const bool noop_rgb = st.blending.color_blend_eq == BE::Add &&
+                              st.blending.src_color_blend_factor == BF::Zero &&
+                              st.blending.dst_color_blend_factor == BF::One;
+        const bool noop_a = st.blending.alpha_blend_eq == BE::Add &&
+                            st.blending.src_alpha_blend_factor == BF::Zero &&
+                            st.blending.dst_alpha_blend_factor == BF::One;
+        if (noop_rgb && noop_a) {
+            return false;
+        }
+    }
     if (fs_ref && (fs_ref->alpha_test_never || fs_ref->depth_only_noop)) {
         return false;
     }
@@ -1668,7 +1709,7 @@ id<MTLRenderPipelineState> PipelineCache::BuildRenderPipelineSync(const StaticPi
             std::shared_lock lk{archive_mutex, std::defer_lock};
             const bool locked = is_async ? (lk.lock(), true) : lk.try_lock();
             if (locked) {
-                local_archive = binary_archive;
+                local_archive = write_archive;
                 NSArray<id<MTLBinaryArchive>>* archives = ActiveBinaryArchivesLocked();
                 if (archives) {
                     @try {
@@ -1729,11 +1770,11 @@ id<MTLRenderPipelineState> PipelineCache::BuildRenderPipelineSync(const StaticPi
                 @autoreleasepool {
                     std::unique_lock lk{archive_mutex};
                     id<MTLBinaryArchive> target_archive =
-                        local_archive ? local_archive : binary_archive;
-                    if (target_archive && binary_archive == target_archive) {
+                        local_archive ? local_archive : write_archive;
+                    if (write_archive && write_archive == target_archive) {
                         NSError* archErr = nil;
                         @try {
-                            if ([binary_archive
+                            if ([write_archive
                                     addRenderPipelineFunctionsWithDescriptor:archive_desc
                                                                        error:&archErr]) {
                                 archive_dirty.store(true, std::memory_order_release);
