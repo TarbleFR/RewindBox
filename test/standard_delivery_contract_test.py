@@ -901,7 +901,9 @@ class Workflow(unittest.TestCase):
         self.assertNotIn('if', steps('application')[awaited])
 
     def test_test_jobs_come_from_the_fresh_610_jobs(self):
-        old = sd.load_yaml_subset(REPO.show('6d17e6d', '.github/workflows/rewind610-delivery.yml').decode())
+        # Rewritten Claude commit corresponding to pre-rewrite 6d17e6d (byte-identical rewind610-delivery.yml).
+        old = sd.load_yaml_subset(REPO.show('3c45749cfa3420d19d7392d4c274e62f2252f35e',
+                                            '.github/workflows/rewind610-delivery.yml').decode())
         for group in sd.TEST_GROUPS:
             before = {s['name']: s for s in old['jobs'][group]['steps']}
             after = {s['name']: s for s in steps(group)}
@@ -948,7 +950,8 @@ class Workflow(unittest.TestCase):
                            for argument in arguments
                            if argument.endswith('.py') and (ROOT / argument).is_file() and
                            PIL_IMPORT.search((ROOT / argument).read_text(encoding='utf-8'))})
-        failed = json.loads(REPO.show('b9a451fbf93ab0d4d4848770456e9aaebe8ce859', sd.manifest_path(718)))
+        # Rewritten Claude commit corresponding to pre-rewrite b9a451fb (byte-identical 718.json).
+        failed = json.loads(REPO.show('91163e21caa224883ce9e39520f5b97f8407c7f8', sd.manifest_path(718)))
         self.assertEqual(importers(failed), ['test/pocket_skin_input_chain_test.py'])
         self.assertNotIn('Provide the pinned Pillow of the skin verifiers', [s['name'] for s in steps('native')])
         for build, manifest in manifests().items():
@@ -2310,7 +2313,7 @@ class Groups(unittest.TestCase):
         same script in the other group stays allowed (another runner and toolchain)."""
         listing = lambda prefix: []
         for frozen in (sd.manifest_path(694), sd.manifest_path(718)):
-            old = json.loads(REPO.show('b9a451fbf93ab0d4d4848770456e9aaebe8ce859', frozen))
+            old = json.loads(REPO.show('91163e21caa224883ce9e39520f5b97f8407c7f8', frozen))
             with self.assertRaisesRegex(ValueError, 'rpcs3-timeline-616-foundation repeats the identical command '
                                                     'rpcs3-timeline-613-foundation'):
                 sd.expand_commands('native', old['tests']['native'], listing)
@@ -2808,6 +2811,11 @@ class HistoryReanchor20261213(unittest.TestCase):
                 rpcs3.git_show('fc9709204898c979057d84b99b8578587b7bb4c0', path)
             with self.assertRaisesRegex(ValueError, 'branding path'):
                 melonx_reads.original_bytes('8fec3ffdfc5a5042e46e6390febb337688366b4f', path)
+        import helper_initialization as helper_init
+        verified = helper_init.verify()
+        self.assertTrue(verified['exactBlockRelocation'])
+        self.assertEqual(verified['baseline'], 'd042eefbaf5544e58faac91bf1680f7ff2f6dc93')
+        self.assertEqual(verified['resolvedBaseline'], '780c0404bdd85c55b837d06c4807b442e8a12e91')
 
 
 @contextlib.contextmanager

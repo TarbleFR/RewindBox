@@ -196,6 +196,12 @@ HISTORY_REANCHOR_2026_12_13 = {
         originalTree='ec3d6bf01ed3f35826f44b5f88426a8050d79806',
         rewrittenTree='4360f32314b667c5cebbd11f7302f2927deb0c29',
     ),
+    'd042eefbaf5544e58faac91bf1680f7ff2f6dc93': dict(
+        role='melonx-helper-base',
+        rewrittenCommit='780c0404bdd85c55b837d06c4807b442e8a12e91',
+        originalTree='d694c3f508e8e4f8033ef89f37486f0e66d93411',
+        rewrittenTree='6ac5698871e52cda96af40cabdba3be0a158f61b',
+    ),
 }
 # Pinned engine components (components.<key>.mode == 'pinned-engine'; XeniaCore is the first). Closed allow-lists:
 # the verifier run on the artifact (`<verifier> verify <zip> --pin <pin>`), the scripts run on the embedded app, and
@@ -385,6 +391,29 @@ def reanchor_component_readers():
 
         armsx2_input_hashes.historyReanchored = True
         armsx2.input_hashes = armsx2_input_hashes
+
+    import helper_initialization as helper_init
+    if not getattr(helper_init.verify, 'historyReanchored', False):
+        orig_helper_verify = helper_init.verify
+
+        def helper_init_verify(original_digest=helper_init.ORIGINAL_SHA256):
+            orig_base = helper_init.BASE
+            if orig_base in HISTORY_REANCHOR_2026_12_13:
+                require(helper_init.SCRIPT not in REWRITE_BRANDING_ALL_PATHS,
+                        'Re-anchored read refused for branding path: ' + helper_init.SCRIPT)
+                resolved, _ = resolve_git_commit(Repo(), orig_base)
+                helper_init.BASE = resolved
+                try:
+                    result = orig_helper_verify(original_digest=original_digest)
+                finally:
+                    helper_init.BASE = orig_base
+                result['baseline'] = orig_base
+                result['resolvedBaseline'] = resolved
+                return result
+            return orig_helper_verify(original_digest=original_digest)
+
+        helper_init_verify.historyReanchored = True
+        helper_init.verify = helper_init_verify
 
 
 reanchor_component_readers()
