@@ -2686,11 +2686,59 @@ def component_runs():
     return save('standard-component-runs.json', runs)
 
 
+def melonx_deferred_workflow_inputs_match(manifest, melonx, original_inputs_match, repo=None, root=None, recorded=None):
+    """Wrap MeloNX inputs_match so deferred sourceOnly edits to the recipe workflow file pass when authenticated."""
+    import melonx_reads_core_component as melonx_reads
+    repo = repo or Repo()
+    root = Path(root or ROOT)
+    workflow = getattr(melonx, 'WORKFLOW', None)
+    deferred = {entry['commit'] for entry in manifest.get('product', {}).get('sourceOnly', [])}
+
+    def checked_inputs_match(inputs, source):
+        require(bool(inputs), 'Empty producer input inventory')
+        others = {path: digest for path, digest in inputs.items() if path != workflow}
+        if others:
+            original_inputs_match(others, source)
+        if workflow and workflow in inputs:
+            expected = inputs[workflow]
+            require(sha(melonx_reads.original_bytes(source, workflow)) == expected,
+                    'Producer input changed: ' + workflow)
+            current_bytes = (root / workflow).read_bytes()
+            current = sha(current_bytes)
+            if current != expected:
+                require(is_recipe(workflow), 'Producer input changed: ' + workflow)
+                source_git, _ = resolve_git_commit(repo, source)
+                require(current_bytes == repo.show('HEAD', workflow),
+                        'Producer input changed: ' + workflow)
+                touching = repo.text('rev-list', f'{source_git}..HEAD', '--', workflow).split()
+                require(bool(touching) and set(touching) <= deferred,
+                        'Producer input changed: ' + workflow)
+                if recorded is not None:
+                    recorded[workflow] = dict(producerSHA256=expected, headSHA256=current, commits=touching)
+
+    return checked_inputs_match
+
+
 def melonx_operation(operation):
-    melonx = melonx_component(ci_manifest())
+    manifest = ci_manifest()
+    melonx = melonx_component(manifest)
     if operation == 'download-melonx':
         return save('standard-melonx-download.json', melonx.download('core'))
-    return save('standard-melonx-evidence.json', melonx.engine_evidence())
+    import melonx_reads_core_component as melonx_reads
+    orig_melonx = melonx.inputs_match
+    orig_reads = melonx_reads.inputs_match
+    recorded = {}
+    wrapped = melonx_deferred_workflow_inputs_match(manifest, melonx, orig_melonx, recorded=recorded)
+    melonx.inputs_match = wrapped
+    melonx_reads.inputs_match = wrapped
+    try:
+        result = melonx.engine_evidence()
+    finally:
+        melonx.inputs_match = orig_melonx
+        melonx_reads.inputs_match = orig_reads
+    if recorded:
+        result = dict(result, deferredWorkflowChanges=recorded)
+    return save('standard-melonx-evidence.json', result)
 
 
 def native_producer(kind, spec):

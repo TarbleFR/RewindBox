@@ -567,6 +567,94 @@ class Components(unittest.TestCase):
         if CI_BUILD:
             sd.retained_inputs_unchanged(manifest, REPO, sd.worktree_listing, sd.read_worktree)
 
+    def test_melonx_evidence_allows_only_source_only_workflow_changes(self):
+        import types
+        import melonx_reads_core_component as melonx_reads
+
+        workflow = '.github/workflows/melonx-core.yml'
+        other = 'build-utils/melonx/build_core.sh'
+        producer_wf = b'workflow v1\n'
+        head_wf = b'workflow v2\n'
+        other_bytes = b'build script\n'
+        expected_wf = sha(producer_wf)
+        expected_other = sha(other_bytes)
+        source_sha = 'a' * 40
+        deferred_sha = 'b' * 40
+        other_commit = 'c' * 40
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / workflow).parent.mkdir(parents=True, exist_ok=True)
+            (root / workflow).write_bytes(head_wf)
+            (root / other).parent.mkdir(parents=True, exist_ok=True)
+            (root / other).write_bytes(other_bytes)
+
+            class FakeRepo:
+                def __init__(self, touching_commits):
+                    self.touching = list(touching_commits)
+
+                def tree_of(self, commit):
+                    return '1' * 40
+
+                def show(self, commit, path):
+                    if commit == 'HEAD' and path == workflow:
+                        return head_wf
+                    raise KeyError((commit, path))
+
+                def text(self, *args):
+                    if args[:2] == ('rev-list', f'{source_sha}..HEAD') and args[2:] == ('--', workflow):
+                        return '\n'.join(self.touching) + '\n'
+                    raise ValueError(args)
+
+            def orig_inputs_match(inputs, source):
+                for path, expected in inputs.items():
+                    if path == other and sha((root / path).read_bytes()) == expected:
+                        continue
+                    raise ValueError('Producer input changed: ' + path)
+
+            manifest = {'product': {'sourceOnly': [{'commit': deferred_sha, 'targetBuild': 925, 'note': 'test'}]}}
+            melonx = types.SimpleNamespace(WORKFLOW=workflow)
+
+            orig_bytes_fn = melonx_reads.original_bytes
+            try:
+                melonx_reads.original_bytes = lambda src, path: producer_wf if (src, path) == (source_sha, workflow) else other_bytes
+                recorded = {}
+                checker = sd.melonx_deferred_workflow_inputs_match(
+                    manifest, melonx, orig_inputs_match, repo=FakeRepo([deferred_sha]), root=root, recorded=recorded)
+                checker({workflow: expected_wf, other: expected_other}, source_sha)
+                self.assertEqual(recorded, {workflow: {
+                    'producerSHA256': expected_wf,
+                    'headSHA256': sha(head_wf),
+                    'commits': [deferred_sha],
+                }})
+
+                with self.assertRaisesRegex(ValueError, 'Producer input changed:'):
+                    sd.melonx_deferred_workflow_inputs_match(
+                        manifest, melonx, orig_inputs_match, repo=FakeRepo([deferred_sha, other_commit]),
+                        root=root)({workflow: expected_wf}, source_sha)
+
+                (root / workflow).write_bytes(b'dirty\n')
+                with self.assertRaisesRegex(ValueError, 'Producer input changed:'):
+                    sd.melonx_deferred_workflow_inputs_match(
+                        manifest, melonx, orig_inputs_match, repo=FakeRepo([deferred_sha]),
+                        root=root)({workflow: expected_wf}, source_sha)
+                (root / workflow).write_bytes(head_wf)
+
+                melonx_reads.original_bytes = lambda src, path: b'wrong producer\n'
+                with self.assertRaisesRegex(ValueError, 'Producer input changed:'):
+                    sd.melonx_deferred_workflow_inputs_match(
+                        manifest, melonx, orig_inputs_match, repo=FakeRepo([deferred_sha]),
+                        root=root)({workflow: expected_wf}, source_sha)
+
+                melonx_reads.original_bytes = lambda src, path: producer_wf
+                (root / other).write_bytes(b'modified script\n')
+                with self.assertRaisesRegex(ValueError, 'Producer input changed:'):
+                    sd.melonx_deferred_workflow_inputs_match(
+                        manifest, melonx, orig_inputs_match, repo=FakeRepo([deferred_sha]),
+                        root=root)({workflow: expected_wf, other: expected_other}, source_sha)
+            finally:
+                melonx_reads.original_bytes = orig_bytes_fn
+
 
 VERIFY_IPA = 'packages/dolphin_internal_bridge/ci/verify_ipa.py'
 DOLPHIN_CORE = 'packages/dolphin_internal_bridge/core/dolphin_core.cpp'

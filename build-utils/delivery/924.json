@@ -1,8 +1,8 @@
 {
   "schema": 1,
   "build": 924,
-  "status": "frozen",
-  "note": "Private RewindBox 924 delivery with all verified pinned engines on Claude. Includes S2Arm 0411-0413 (83422ff3b, run 49165676041, artifact 16698840725) + Switch 2 O(1) delete (d8e525fd3), DolphinCore f3af01aa3 drawable leak & portrait fix (run 49161547352, artifact 16695744016), AzaharMetalCore rc10 (d84bab85d, run 49162454920, artifact 16696423279), BeetleMetal portrait/overlays/controls (38c8cdbcb), and RewindTranslation typewriter/scene fixes. Reuses ARMSX2 ABI 10 (build 923 republished), Libretro Mupen64Plus-Next Lot C6, RPCS3 Core 966, MeloNX Lot 49, XeniOS 2.3.5, MeloNX dependencies, StikJIT and donor 527. Defers concurrent unverified MeloNX RHI 0-1 (0356a0e99) and UI/archive/gamepad PR (7ca8c2f19, 8eb9dae1e) as sourceOnly.",
+  "status": "draft",
+  "note": "Private RewindBox 924 delivery with all verified pinned engines on Claude. Includes S2Arm 0411-0413 (83422ff3b, run 49165676041, artifact 16698840725) + Switch 2 O(1) delete (d8e525fd3), DolphinCore f3af01aa3 drawable leak & portrait fix (run 49161547352, artifact 16695744016), AzaharMetalCore rc10 (d84bab85d, run 49162454920, artifact 16696423279), BeetleMetal portrait/overlays/controls (38c8cdbcb), and RewindTranslation typewriter/scene fixes. Reuses ARMSX2 ABI 10 (build 923 republished), Libretro Mupen64Plus-Next Lot C6, RPCS3 Core 966, MeloNX Lot 49, XeniOS 2.3.5, MeloNX dependencies, StikJIT and donor 527. Defers concurrent unverified MeloNX RHI commits (0356a0e99, f27245233, c8a2b1cbc, f6c34530b) and UI/archive/gamepad PR (7ca8c2f19, 8eb9dae1e) as sourceOnly.",
   "base": {
     "build": 923,
     "source": "406bedcaaee877b21691e40679b362df934952b9",
@@ -428,6 +428,21 @@
         "commit": "8eb9dae1e84a47aba9b32f39fdb715b0effc7ac7",
         "targetBuild": 925,
         "note": "Concurrent archive/test changes accompanying 7ca8c2f19f without iOS validation"
+      },
+      {
+        "commit": "f272452335a6501883466d0b89d00a1bfb4d54f8",
+        "targetBuild": 925,
+        "note": "Concurrent MeloNX native Metal RHI Phases 2-4 without rebuilt MeloNXCore; preserves pinned MeloNXCore contract"
+      },
+      {
+        "commit": "c8a2b1cbcc7105b5adfe316ab60c215e073a205e",
+        "targetBuild": 925,
+        "note": "Concurrent MeloNX Metal RHI SPIRV-Cross/probe follow-up without rebuilt MeloNXCore"
+      },
+      {
+        "commit": "f6c34530b7dbf7b089c3e0f67611019bccbf17e0",
+        "targetBuild": 925,
+        "note": "Concurrent MeloNX Metal RHI SPIR-V entry point fix without rebuilt MeloNXCore"
       }
     ],
     "recipeDefinitionSHA256": "bb612f4a43186a801232ffa15ad61fcd22e4df60e31a7392b69cd7ab094f2b2a",
