@@ -16,10 +16,12 @@
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
 #import <UIKit/UIKit.h>
+#import <objc/runtime.h>
 
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstdlib>
 #include <dlfcn.h>
 
 // ============================================================================
@@ -71,6 +73,216 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
 }
 
 // ============================================================================
+// Chain-Safe iOS Portrait Orientation Hook (matches LibretroOrientation / DOLOrientation)
+// ============================================================================
+
+typedef UIInterfaceOrientationMask (*AzaharMetalOrientationIMP)(
+    id, SEL, UIApplication*, UIWindow*);
+
+static UIInterfaceOrientationMask gAzaharGameOrientationMask = 0;
+static NSMutableSet<NSString*>* gAzaharOrientInstalledClasses = nil;
+static NSMutableSet<NSValue*>* gAzaharOrientInstalledIMPs = nil;
+static id<UIApplicationDelegate> gAzaharOrientRetainedDelegate = nil;
+
+static SEL AzaharMetalOrientationSelector(void) {
+    return @selector(application:supportedInterfaceOrientationsForWindow:);
+}
+
+static UIInterfaceOrientationMask AzaharMetalMaskFromNames(id names) {
+    if (![names isKindOfClass:[NSArray class]]) return 0;
+    UIInterfaceOrientationMask mask = 0;
+    for (id name in (NSArray*)names) {
+        if (![name isKindOfClass:[NSString class]]) continue;
+        if ([name isEqualToString:@"UIInterfaceOrientationPortrait"]) {
+            mask |= UIInterfaceOrientationMaskPortrait;
+        } else if ([name isEqualToString:@"UIInterfaceOrientationPortraitUpsideDown"]) {
+            mask |= UIInterfaceOrientationMaskPortraitUpsideDown;
+        } else if ([name isEqualToString:@"UIInterfaceOrientationLandscapeLeft"]) {
+            mask |= UIInterfaceOrientationMaskLandscapeLeft;
+        } else if ([name isEqualToString:@"UIInterfaceOrientationLandscapeRight"]) {
+            mask |= UIInterfaceOrientationMaskLandscapeRight;
+        }
+    }
+    return mask;
+}
+
+static UIInterfaceOrientationMask AzaharMetalInfoPlistMask(void) {
+    static UIInterfaceOrientationMask mask = 0;
+    static BOOL resolved = NO;
+    if (resolved) return mask;
+    NSDictionary<NSString*, id>* info = NSBundle.mainBundle.infoDictionary;
+    const BOOL iPad = (UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad);
+    UIInterfaceOrientationMask value = 0;
+    if (iPad) value = AzaharMetalMaskFromNames(info[@"UISupportedInterfaceOrientations~ipad"]);
+    if (value == 0) value = AzaharMetalMaskFromNames(info[@"UISupportedInterfaceOrientations"]);
+    if (value == 0) {
+        value = iPad ? UIInterfaceOrientationMaskAll
+                     : UIInterfaceOrientationMaskAllButUpsideDown;
+    }
+    mask = value;
+    resolved = YES;
+    return mask;
+}
+
+static void AzaharMetalRememberOrientationIMP(IMP implementation) {
+    if (implementation == NULL) return;
+    if (gAzaharOrientInstalledIMPs == nil) {
+        gAzaharOrientInstalledIMPs = [NSMutableSet set];
+    }
+    [gAzaharOrientInstalledIMPs addObject:[NSValue valueWithPointer:(const void*)implementation]];
+}
+
+static BOOL AzaharMetalIsOurOrientationIMP(IMP implementation) {
+    if (implementation == NULL || gAzaharOrientInstalledIMPs == nil) return NO;
+    return [gAzaharOrientInstalledIMPs
+        containsObject:[NSValue valueWithPointer:(const void*)implementation]];
+}
+
+/// Wraps `application:supportedInterfaceOrientationsForWindow:` on `cls` so Azahar Metal
+/// sessions can unlock portrait on landscape-only RewindBox without clobbering other bridges.
+static BOOL AzaharMetalInstallOrientationOnClass(Class cls) {
+    if (cls == Nil) return NO;
+    NSString* name = NSStringFromClass(cls);
+    if (gAzaharOrientInstalledClasses == nil) {
+        gAzaharOrientInstalledClasses = [NSMutableSet set];
+    }
+    if ([gAzaharOrientInstalledClasses containsObject:name]) return YES;
+    SEL selector = AzaharMetalOrientationSelector();
+    const char* types = "Q@:@@";
+    Method own = NULL;
+    unsigned int count = 0;
+    Method* methods = class_copyMethodList(cls, &count);
+    for (unsigned int i = 0; i < count; ++i) {
+        if (method_getName(methods[i]) == selector) {
+            own = methods[i];
+            break;
+        }
+    }
+    std::free(methods);
+
+    IMP replacement = NULL;
+    if (own != NULL) {
+        AzaharMetalOrientationIMP original =
+            reinterpret_cast<AzaharMetalOrientationIMP>(method_getImplementation(own));
+        if (AzaharMetalIsOurOrientationIMP(reinterpret_cast<IMP>(original))) {
+            [gAzaharOrientInstalledClasses addObject:name];
+            return YES;
+        }
+        replacement = imp_implementationWithBlock(^UIInterfaceOrientationMask(
+            id receiver, UIApplication* application, UIWindow* window) {
+            const UIInterfaceOrientationMask game = gAzaharGameOrientationMask;
+            if (game != 0) return game;
+            return original(receiver, selector, application, window);
+        });
+        method_setImplementation(own, replacement);
+    } else {
+        Method inherited = class_getInstanceMethod(cls, selector);
+        AzaharMetalOrientationIMP superImpl =
+            inherited != NULL
+                ? reinterpret_cast<AzaharMetalOrientationIMP>(method_getImplementation(inherited))
+                : NULL;
+        if (superImpl != NULL &&
+            AzaharMetalIsOurOrientationIMP(reinterpret_cast<IMP>(superImpl))) {
+            [gAzaharOrientInstalledClasses addObject:name];
+            return YES;
+        }
+        if (inherited != NULL && method_getTypeEncoding(inherited) != NULL) {
+            types = method_getTypeEncoding(inherited);
+        }
+        replacement = imp_implementationWithBlock(^UIInterfaceOrientationMask(
+            id receiver, UIApplication* application, UIWindow* window) {
+            const UIInterfaceOrientationMask game = gAzaharGameOrientationMask;
+            if (game != 0) return game;
+            if (superImpl != NULL) return superImpl(receiver, selector, application, window);
+            return AzaharMetalInfoPlistMask();
+        });
+        if (!class_addMethod(cls, selector, replacement, types)) {
+            imp_removeBlock(replacement);
+            return NO;
+        }
+    }
+    AzaharMetalRememberOrientationIMP(replacement);
+    [gAzaharOrientInstalledClasses addObject:name];
+    return YES;
+}
+
+@interface RBAzaharMetalOrientationLoader : NSObject
+@end
+
+@implementation RBAzaharMetalOrientationLoader
++ (void)load {
+    Class flutterDelegate = NSClassFromString(@"FlutterAppDelegate");
+    if (flutterDelegate != Nil) {
+        AzaharMetalInstallOrientationOnClass(flutterDelegate);
+    }
+}
+@end
+
+static void AzaharMetalOrientationInstall(void) {
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            AzaharMetalOrientationInstall();
+        });
+        return;
+    }
+    UIApplication* application = UIApplication.sharedApplication;
+    id<UIApplicationDelegate> delegate = application.delegate;
+    if (delegate == nil) return;
+    Class cls = [(NSObject*)delegate class];
+    SEL selector = AzaharMetalOrientationSelector();
+    IMP current = class_getMethodImplementation(cls, selector);
+    const BOOL answers = [(NSObject*)delegate respondsToSelector:selector];
+    if (answers && AzaharMetalIsOurOrientationIMP(current)) {
+        return;
+    }
+    if (!AzaharMetalInstallOrientationOnClass(cls)) return;
+    gAzaharOrientRetainedDelegate = delegate;
+    application.delegate = nil;
+    application.delegate = gAzaharOrientRetainedDelegate;
+}
+
+static void AzaharMetalRefreshSupportedOrientations(void) {
+    if (@available(iOS 16.0, *)) {
+        for (UIScene* scene in UIApplication.sharedApplication.connectedScenes) {
+            if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+            for (UIWindow* window in ((UIWindowScene*)scene).windows) {
+                UIViewController* root = window.rootViewController;
+                if (root == nil) continue;
+                [root setNeedsUpdateOfSupportedInterfaceOrientations];
+                UIViewController* presented = root.presentedViewController;
+                while (presented != nil) {
+                    [presented setNeedsUpdateOfSupportedInterfaceOrientations];
+                    presented = presented.presentedViewController;
+                }
+            }
+        }
+    }
+}
+
+static void AzaharMetalOrientationSetGameMask(UIInterfaceOrientationMask mask) {
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            AzaharMetalOrientationSetGameMask(mask);
+        });
+        return;
+    }
+    if (gAzaharGameOrientationMask == mask) return;
+    gAzaharGameOrientationMask = mask;
+    AzaharMetalRefreshSupportedOrientations();
+}
+
+static void AzaharMetalRestoreAppOrientations(UIViewController* _Nullable presenter) {
+    AzaharMetalOrientationSetGameMask(0);
+    if (@available(iOS 16.0, *)) {
+        UIViewController* root = presenter.view.window.rootViewController;
+        [root setNeedsUpdateOfSupportedInterfaceOrientations];
+        if (presenter != nil && presenter != root) {
+            [presenter setNeedsUpdateOfSupportedInterfaceOrientations];
+        }
+    }
+}
+
+// ============================================================================
 // Virtual 3DS Touch Overlay (D-Pad, Circle Pad, ABXY, L/R/ZL/ZR, Start/Select)
 // ============================================================================
 
@@ -78,7 +290,10 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
 @property(nonatomic, copy) void (^onButtonMaskChanged)(uint32_t mask);
 @property(nonatomic, copy) void (^onCirclePadChanged)(float x, float y);
 @property(nonatomic, copy) void (^onMenuPressed)(void);
+@property(nonatomic, copy) void (^onPerformanceTogglePressed)(void);
 @property(nonatomic, assign) BOOL controlsHidden;
+@property(nonatomic, assign) BOOL hudActive;
+- (void)releaseAllTouches;
 @end
 
 @implementation RBAzaharMetalOverlayView {
@@ -89,6 +304,7 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
     UITouch* _stickTouch;
     uint32_t _touchButtons;
     UIButton* _menuBtn;
+    UIButton* _perfBtn;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -113,6 +329,7 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
     }
     _menuBtn.tintColor = [UIColor whiteColor];
     [_menuBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    _menuBtn.accessibilityIdentifier = @"azahar-metal-menu-button";
     _menuBtn.accessibilityLabel = @"Menu RewindBox";
     _menuBtn.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.65];
     _menuBtn.layer.cornerRadius = 22;
@@ -120,6 +337,28 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
     _menuBtn.layer.borderWidth = 1.25;
     [_menuBtn addTarget:self action:@selector(menuTap) forControlEvents:UIControlEventTouchUpInside];
     [self addSubview:_menuBtn];
+
+    // Floating 1-tap performance HUD graph toggle button right beside _menuBtn (matches Libretro/Dolphin/RPCS3).
+    // Always visible & tappable even when a hardware controller hides touch controls.
+    _perfBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    if (@available(iOS 13.0, *)) {
+        UIImageSymbolConfiguration* symCfg =
+            [UIImageSymbolConfiguration configurationWithPointSize:17
+                                                            weight:UIImageSymbolWeightSemibold];
+        UIImage* icon = [UIImage systemImageNamed:@"chart.xyaxis.line" withConfiguration:symCfg];
+        [_perfBtn setImage:icon forState:UIControlStateNormal];
+    } else {
+        [_perfBtn setTitle:@"FPS" forState:UIControlStateNormal];
+        _perfBtn.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightBold];
+    }
+    _perfBtn.accessibilityIdentifier = @"azahar-metal-performance-button";
+    _perfBtn.accessibilityLabel = @"Graphique performances";
+    _perfBtn.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.65];
+    _perfBtn.layer.cornerRadius = 22;
+    _perfBtn.layer.borderWidth = 1.25;
+    [_perfBtn addTarget:self action:@selector(perfTap) forControlEvents:UIControlEventTouchUpInside];
+    [self addSubview:_perfBtn];
+    [self updatePerfButtonAppearance];
 
     // Virtual Circle Pad
     _stickBase = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 110, 110)];
@@ -173,10 +412,51 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
     if (self.onMenuPressed) self.onMenuPressed();
 }
 
+- (void)perfTap {
+    if (self.onPerformanceTogglePressed) self.onPerformanceTogglePressed();
+}
+
+- (void)updatePerfButtonAppearance {
+    const BOOL on = _hudActive;
+    UIColor* tint = on ? UIColor.systemGreenColor : [UIColor colorWithWhite:1.0 alpha:0.85];
+    _perfBtn.tintColor = tint;
+    [_perfBtn setTitleColor:tint forState:UIControlStateNormal];
+    _perfBtn.layer.borderColor =
+        (on ? [UIColor.systemGreenColor colorWithAlphaComponent:0.65]
+            : [[UIColor whiteColor] colorWithAlphaComponent:0.35])
+            .CGColor;
+    _perfBtn.accessibilityTraits =
+        on ? (UIAccessibilityTraitButton | UIAccessibilityTraitSelected)
+           : UIAccessibilityTraitButton;
+    _perfBtn.accessibilityValue = on ? @"Activé" : @"Désactivé";
+}
+
+- (void)setHudActive:(BOOL)hudActive {
+    _hudActive = hudActive;
+    [self updatePerfButtonAppearance];
+}
+
 - (void)setControlsHidden:(BOOL)controlsHidden {
     _controlsHidden = controlsHidden;
     for (UIView* v in _controlViews) {
         v.hidden = controlsHidden;
+    }
+    if (controlsHidden) {
+        [self releaseAllTouches];
+    }
+}
+
+- (void)releaseAllTouches {
+    const BOOL hadStick = (_stickTouch != nil);
+    _stickTouch = nil;
+    const CGFloat half = _stickBase.bounds.size.width * 0.5;
+    _stickThumb.center = CGPointMake(half, half);
+    if (hadStick && self.onCirclePadChanged) {
+        self.onCirclePadChanged(0.0f, 0.0f);
+    }
+    if (_touchButtons != 0) {
+        _touchButtons = 0;
+        if (self.onButtonMaskChanged) self.onButtonMaskChanged(0);
     }
 }
 
@@ -196,50 +476,132 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
     const CGFloat h = self.bounds.size.height;
     const BOOL landscape = (w > h);
 
-    _menuBtn.frame = CGRectMake(safe.left + 12, safe.top + 8, 44, 44);
+    const CGFloat topBtnY = landscape ? (safe.top + 8.0) : (safe.top + 6.0);
+    _menuBtn.frame = CGRectMake(safe.left + 12.0, topBtnY, 44.0, 44.0);
+    _perfBtn.frame = CGRectMake(safe.left + 64.0, topBtnY, 44.0, 44.0);
 
-    const CGFloat baseY = h - safe.bottom - (landscape ? 156 : 196);
-    const CGFloat leftX = safe.left + 20;
-    const CGFloat rightX = w - safe.right - 20;
+    if (landscape) {
+        const CGFloat baseY = h - safe.bottom - 156.0;
+        const CGFloat leftX = safe.left + 20.0;
+        const CGFloat rightX = w - safe.right - 20.0;
 
-    _stickBase.frame = CGRectMake(leftX, baseY, 110, 110);
-    if (!_stickTouch) {
-        _stickThumb.center = CGPointMake(55, 55);
+        _stickBase.frame = CGRectMake(leftX, baseY, 110.0, 110.0);
+        _stickBase.layer.cornerRadius = 55.0;
+        _stickThumb.bounds = CGRectMake(0.0, 0.0, 46.0, 46.0);
+        _stickThumb.layer.cornerRadius = 23.0;
+        if (!_stickTouch) {
+            _stickThumb.center = CGPointMake(55.0, 55.0);
+        }
+
+        // D-Pad beside stick
+        const CGFloat dpCx = leftX + 160.0;
+        const CGFloat dpCy = baseY + 75.0;
+        UIView* dpUp = [self viewForBit:NEO_N3DS_BTN_UP];
+        UIView* dpDown = [self viewForBit:NEO_N3DS_BTN_DOWN];
+        UIView* dpLeft = [self viewForBit:NEO_N3DS_BTN_LEFT];
+        UIView* dpRight = [self viewForBit:NEO_N3DS_BTN_RIGHT];
+        dpUp.frame = CGRectMake(dpCx - 16.0, dpCy - 46.0, 32.0, 32.0);
+        dpDown.frame = CGRectMake(dpCx - 16.0, dpCy + 14.0, 32.0, 32.0);
+        dpLeft.frame = CGRectMake(dpCx - 46.0, dpCy - 16.0, 32.0, 32.0);
+        dpRight.frame = CGRectMake(dpCx + 14.0, dpCy - 16.0, 32.0, 32.0);
+        dpUp.layer.cornerRadius = dpDown.layer.cornerRadius =
+            dpLeft.layer.cornerRadius = dpRight.layer.cornerRadius = 14.0;
+
+        // ABXY diamond on right
+        const CGFloat abCx = rightX - 64.0;
+        const CGFloat abCy = baseY + 55.0;
+        UIView* btnA = [self viewForBit:NEO_N3DS_BTN_A];
+        UIView* btnB = [self viewForBit:NEO_N3DS_BTN_B];
+        UIView* btnX = [self viewForBit:NEO_N3DS_BTN_X];
+        UIView* btnY = [self viewForBit:NEO_N3DS_BTN_Y];
+        btnA.frame = CGRectMake(abCx + 24.0, abCy - 24.0, 48.0, 48.0);
+        btnB.frame = CGRectMake(abCx - 24.0, abCy + 24.0, 48.0, 48.0);
+        btnX.frame = CGRectMake(abCx - 24.0, abCy - 72.0, 48.0, 48.0);
+        btnY.frame = CGRectMake(abCx - 72.0, abCy - 24.0, 48.0, 48.0);
+        btnA.layer.cornerRadius = btnB.layer.cornerRadius =
+            btnX.layer.cornerRadius = btnY.layer.cornerRadius = 24.0;
+
+        // Shoulders top (below the 44x44 menu & performance buttons)
+        const CGFloat shY = safe.top + 60.0;
+        [self viewForBit:NEO_N3DS_BTN_L].frame = CGRectMake(leftX, shY, 64.0, 32.0);
+        [self viewForBit:NEO_N3DS_BTN_ZL].frame = CGRectMake(leftX + 72.0, shY, 48.0, 28.0);
+        [self viewForBit:NEO_N3DS_BTN_R].frame = CGRectMake(rightX - 64.0, shY, 64.0, 32.0);
+        [self viewForBit:NEO_N3DS_BTN_ZR].frame = CGRectMake(rightX - 120.0, shY, 48.0, 28.0);
+
+        // Select & Start bottom center
+        const CGFloat ssY = h - safe.bottom - 34.0;
+        [self viewForBit:NEO_N3DS_BTN_SELECT].frame = CGRectMake(w * 0.5 - 64.0, ssY, 54.0, 24.0);
+        [self viewForBit:NEO_N3DS_BTN_START].frame = CGRectMake(w * 0.5 + 10.0, ssY, 54.0, 24.0);
+    } else {
+        // Portrait handheld deck below both stacked 3DS screens (never covering the top screen)
+        const CGFloat leftX = safe.left + 14.0;
+        const CGFloat rightX = w - safe.right - 14.0;
+        const CGFloat ssY = h - safe.bottom - 28.0;
+        const CGFloat deckCy = ssY - 68.0;
+
+        const CGFloat stickSize = 96.0;
+        const CGFloat stickHalf = stickSize * 0.5;
+        _stickBase.frame = CGRectMake(leftX, deckCy - stickHalf, stickSize, stickSize);
+        _stickBase.layer.cornerRadius = stickHalf;
+        _stickThumb.bounds = CGRectMake(0.0, 0.0, 40.0, 40.0);
+        _stickThumb.layer.cornerRadius = 20.0;
+        if (!_stickTouch) {
+            _stickThumb.center = CGPointMake(stickHalf, stickHalf);
+        }
+
+        // Compact D-Pad beside stick with clear horizontal gap before ABXY
+        const CGFloat dpSize = 28.0;
+        const CGFloat dpHalf = dpSize * 0.5;
+        const CGFloat dpCx = leftX + stickSize + 48.0;
+        const CGFloat dpCy = deckCy;
+        UIView* dpUp = [self viewForBit:NEO_N3DS_BTN_UP];
+        UIView* dpDown = [self viewForBit:NEO_N3DS_BTN_DOWN];
+        UIView* dpLeft = [self viewForBit:NEO_N3DS_BTN_LEFT];
+        UIView* dpRight = [self viewForBit:NEO_N3DS_BTN_RIGHT];
+        dpUp.frame = CGRectMake(dpCx - dpHalf, dpCy - dpHalf - 27.0, dpSize, dpSize);
+        dpDown.frame = CGRectMake(dpCx - dpHalf, dpCy - dpHalf + 27.0, dpSize, dpSize);
+        dpLeft.frame = CGRectMake(dpCx - dpHalf - 27.0, dpCy - dpHalf, dpSize, dpSize);
+        dpRight.frame = CGRectMake(dpCx - dpHalf + 27.0, dpCy - dpHalf, dpSize, dpSize);
+        dpUp.layer.cornerRadius = dpDown.layer.cornerRadius =
+            dpLeft.layer.cornerRadius = dpRight.layer.cornerRadius = 12.0;
+
+        // ABXY diamond on right of portrait deck
+        const CGFloat abSize = 40.0;
+        const CGFloat abHalf = abSize * 0.5;
+        const CGFloat abStep = 38.0;
+        const CGFloat abCx = rightX - 60.0;
+        const CGFloat abCy = deckCy;
+        UIView* btnA = [self viewForBit:NEO_N3DS_BTN_A];
+        UIView* btnB = [self viewForBit:NEO_N3DS_BTN_B];
+        UIView* btnX = [self viewForBit:NEO_N3DS_BTN_X];
+        UIView* btnY = [self viewForBit:NEO_N3DS_BTN_Y];
+        btnA.frame = CGRectMake(abCx + abStep - abHalf, abCy - abHalf, abSize, abSize);
+        btnB.frame = CGRectMake(abCx - abHalf, abCy + abStep - abHalf, abSize, abSize);
+        btnX.frame = CGRectMake(abCx - abHalf, abCy - abStep - abHalf, abSize, abSize);
+        btnY.frame = CGRectMake(abCx - abStep - abHalf, abCy - abHalf, abSize, abSize);
+        btnA.layer.cornerRadius = btnB.layer.cornerRadius =
+            btnX.layer.cornerRadius = btnY.layer.cornerRadius = abHalf;
+
+        // Shoulders directly above the portrait control deck (below the 3DS screens)
+        const CGFloat shY = deckCy - 96.0;
+        [self viewForBit:NEO_N3DS_BTN_L].frame = CGRectMake(leftX, shY, 60.0, 28.0);
+        [self viewForBit:NEO_N3DS_BTN_ZL].frame = CGRectMake(leftX + 66.0, shY + 1.0, 44.0, 26.0);
+        [self viewForBit:NEO_N3DS_BTN_R].frame = CGRectMake(rightX - 60.0, shY, 60.0, 28.0);
+        [self viewForBit:NEO_N3DS_BTN_ZR].frame = CGRectMake(rightX - 110.0, shY + 1.0, 44.0, 26.0);
+
+        // Select & Start bottom center
+        [self viewForBit:NEO_N3DS_BTN_SELECT].frame = CGRectMake(w * 0.5 - 60.0, ssY, 54.0, 24.0);
+        [self viewForBit:NEO_N3DS_BTN_START].frame = CGRectMake(w * 0.5 + 6.0, ssY, 54.0, 24.0);
     }
-
-    // D-Pad below/beside stick
-    const CGFloat dpCx = landscape ? (leftX + 160) : (leftX + 55);
-    const CGFloat dpCy = landscape ? (baseY + 75) : (baseY - 62);
-    [self viewForBit:NEO_N3DS_BTN_UP].frame = CGRectMake(dpCx - 16, dpCy - 46, 32, 32);
-    [self viewForBit:NEO_N3DS_BTN_DOWN].frame = CGRectMake(dpCx - 16, dpCy + 14, 32, 32);
-    [self viewForBit:NEO_N3DS_BTN_LEFT].frame = CGRectMake(dpCx - 46, dpCy - 16, 32, 32);
-    [self viewForBit:NEO_N3DS_BTN_RIGHT].frame = CGRectMake(dpCx + 14, dpCy - 16, 32, 32);
-
-    // ABXY diamond on right
-    const CGFloat abCx = rightX - 64;
-    const CGFloat abCy = baseY + 55;
-    [self viewForBit:NEO_N3DS_BTN_A].frame = CGRectMake(abCx + 24, abCy - 24, 48, 48);
-    [self viewForBit:NEO_N3DS_BTN_B].frame = CGRectMake(abCx - 24, abCy + 24, 48, 48);
-    [self viewForBit:NEO_N3DS_BTN_X].frame = CGRectMake(abCx - 24, abCy - 72, 48, 48);
-    [self viewForBit:NEO_N3DS_BTN_Y].frame = CGRectMake(abCx - 72, abCy - 24, 48, 48);
-
-    // Shoulders top (below the 44x44 menu button)
-    const CGFloat shY = safe.top + 60;
-    [self viewForBit:NEO_N3DS_BTN_L].frame = CGRectMake(leftX, shY, 64, 32);
-    [self viewForBit:NEO_N3DS_BTN_ZL].frame = CGRectMake(leftX + 72, shY, 48, 28);
-    [self viewForBit:NEO_N3DS_BTN_R].frame = CGRectMake(rightX - 64, shY, 64, 32);
-    [self viewForBit:NEO_N3DS_BTN_ZR].frame = CGRectMake(rightX - 120, shY, 48, 28);
-
-    // Select & Start bottom center
-    const CGFloat ssY = h - safe.bottom - 34;
-    [self viewForBit:NEO_N3DS_BTN_SELECT].frame = CGRectMake(w * 0.5 - 64, ssY, 54, 24);
-    [self viewForBit:NEO_N3DS_BTN_START].frame = CGRectMake(w * 0.5 + 10, ssY, 54, 24);
 }
 
 // Pass through any touch NOT landing on a control so the underlying 3DS bottom screen receives it!
 - (UIView*)hitTest:(CGPoint)point withEvent:(UIEvent*)event {
     if (CGRectContainsPoint(CGRectInset(_menuBtn.frame, -6, -6), point)) {
         return _menuBtn;
+    }
+    if (CGRectContainsPoint(CGRectInset(_perfBtn.frame, -6, -6), point)) {
+        return _perfBtn;
     }
     if (self.controlsHidden) return nil;
     if (CGRectContainsPoint(CGRectInset(_stickBase.frame, -14, -14), point)) {
@@ -257,6 +619,8 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
 - (void)recomputeTouches:(NSSet<UITouch*>*)allTouches {
     uint32_t mask = 0;
     BOOL stickActive = NO;
+    const CGFloat stickHalf = _stickBase.bounds.size.width * 0.5;
+    const CGFloat stickRadius = std::max<CGFloat>(24.0, stickHalf - 13.0);
     for (UITouch* t in allTouches) {
         if (t.phase == UITouchPhaseEnded || t.phase == UITouchPhaseCancelled) {
             if (t == _stickTouch) _stickTouch = nil;
@@ -270,15 +634,15 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
             const CGPoint c = _stickBase.center;
             CGFloat dx = pt.x - c.x;
             CGFloat dy = pt.y - c.y;
-            const CGFloat r = 42.0;
             const CGFloat dist = std::hypot(dx, dy);
-            if (dist > r) {
-                dx = dx * (r / dist);
-                dy = dy * (r / dist);
+            if (dist > stickRadius) {
+                dx = dx * (stickRadius / dist);
+                dy = dy * (stickRadius / dist);
             }
-            _stickThumb.center = CGPointMake(55 + dx, 55 + dy);
+            _stickThumb.center = CGPointMake(stickHalf + dx, stickHalf + dy);
             if (self.onCirclePadChanged) {
-                self.onCirclePadChanged(static_cast<float>(dx / r), static_cast<float>(-dy / r));
+                self.onCirclePadChanged(static_cast<float>(dx / stickRadius),
+                                        static_cast<float>(-dy / stickRadius));
             }
             continue;
         }
@@ -290,7 +654,7 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
         }
     }
     if (!stickActive) {
-        _stickThumb.center = CGPointMake(55, 55);
+        _stickThumb.center = CGPointMake(stickHalf, stickHalf);
         if (self.onCirclePadChanged) self.onCirclePadChanged(0.0f, 0.0f);
     }
     if (mask != _touchButtons) {
@@ -497,6 +861,29 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
     if (row.handler) row.handler();
 }
 
+- (BOOL)shouldAutorotate {
+    return YES;
+}
+
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations {
+    return UIInterfaceOrientationMaskAllButUpsideDown;
+}
+
+@end
+
+@interface RBAzaharMetalMenuNavigationController : UINavigationController
+@end
+
+@implementation RBAzaharMetalMenuNavigationController
+
+- (BOOL)shouldAutorotate {
+    return YES;
+}
+
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations {
+    return UIInterfaceOrientationMaskAllButUpsideDown;
+}
+
 @end
 
 // ============================================================================
@@ -506,6 +893,7 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
 @interface RBAzaharMetalSessionViewController
     : UIViewController <UIAdaptivePresentationControllerDelegate>
 @property(nonatomic, copy) void (^onSessionEnded)(NSString* reason);
+@property(nonatomic, copy, nullable) void (^onSettingsChanged)(NSDictionary<NSString*, id>* payload);
 @property(nonatomic, assign) uint32_t resolutionScale;
 @property(nonatomic, assign) uint32_t layoutMode;
 @property(nonatomic, assign) BOOL swapScreens;
@@ -513,6 +901,7 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
 - (instancetype)initWithCoreAPI:(const NeoAzaharMetalAPI*)api renderView:(UIView*)renderView;
 - (void)activateSessionInput;
 - (void)restoreGameControllersAndCleanup;
+- (void)restoreOrientationWithPresenter:(nullable UIViewController*)presenter;
 - (void)notifyCoreEvent:(NSString*)name detail:(NSString*)detail;
 @end
 
@@ -530,6 +919,7 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
     std::atomic<float> _padCircleY;
     std::atomic<bool> _closed;
     BOOL _inputActivated;
+    BOOL _orientationRestored;
     std::atomic<bool> _menuOpen;
     BOOL _appBackgroundPaused;
     BOOL _touchControlsForceShown;
@@ -567,6 +957,16 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
 
 - (void)dealloc {
     [self restoreGameControllersAndCleanup];
+    if (!_orientationRestored) {
+        _orientationRestored = YES;
+        AzaharMetalOrientationSetGameMask(0);
+    }
+}
+
+- (void)restoreOrientationWithPresenter:(nullable UIViewController*)presenter {
+    if (_orientationRestored) return;
+    _orientationRestored = YES;
+    AzaharMetalRestoreAppOrientations(presenter);
 }
 
 - (BOOL)prefersStatusBarHidden {
@@ -578,6 +978,12 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
 - (UIRectEdge)preferredScreenEdgesDeferringSystemGestures {
     return UIRectEdgeAll;
 }
+- (BOOL)shouldAutorotate {
+    return YES;
+}
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations {
+    return UIInterfaceOrientationMaskAllButUpsideDown;
+}
 
 - (void)viewDidLoad {
     [super viewDidLoad];
@@ -585,23 +991,27 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
     self.view.multipleTouchEnabled = YES;
 
     _renderView.frame = self.view.bounds;
-    _renderView.autoresizingMask =
-        UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    _renderView.autoresizingMask = UIViewAutoresizingNone;
     [self.view addSubview:_renderView];
 
     _overlayView = [[RBAzaharMetalOverlayView alloc] initWithFrame:self.view.bounds];
     _overlayView.autoresizingMask =
         UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    _overlayView.hudActive = self.showHud;
     __weak __typeof__(self) weakSelf = self;
     _overlayView.onButtonMaskChanged = ^(uint32_t mask) {
         __strong __typeof__(weakSelf) s = weakSelf;
-        if (!s) return;
+        if (!s || s->_closed.load(std::memory_order_acquire) ||
+            s->_menuOpen.load(std::memory_order_acquire))
+            return;
         s->_touchButtons.store(mask, std::memory_order_relaxed);
         s->_api->set_buttons(mask | s->_gamepadButtons.load(std::memory_order_relaxed));
     };
     _overlayView.onCirclePadChanged = ^(float x, float y) {
         __strong __typeof__(weakSelf) s = weakSelf;
-        if (!s) return;
+        if (!s || s->_closed.load(std::memory_order_acquire) ||
+            s->_menuOpen.load(std::memory_order_acquire))
+            return;
         s->_touchCircleX.store(x, std::memory_order_relaxed);
         s->_touchCircleY.store(y, std::memory_order_relaxed);
         s->_api->set_circle_pad(
@@ -610,6 +1020,9 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
     };
     _overlayView.onMenuPressed = ^{
         [weakSelf presentQuickMenu];
+    };
+    _overlayView.onPerformanceTogglePressed = ^{
+        [weakSelf togglePerformanceHud];
     };
     [self.view addSubview:_overlayView];
 
@@ -620,6 +1033,9 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
     _hudLabel.layer.cornerRadius = 8;
     _hudLabel.layer.masksToBounds = YES;
     _hudLabel.textAlignment = NSTextAlignmentCenter;
+    _hudLabel.adjustsFontSizeToFitWidth = YES;
+    _hudLabel.minimumScaleFactor = 0.72;
+    _hudLabel.userInteractionEnabled = NO;
     _hudLabel.text = @"Azahar Metal • démarrage...";
     _hudLabel.hidden = !self.showHud;
     [self.view addSubview:_hudLabel];
@@ -627,6 +1043,77 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
     // Hide virtual controls immediately when a hardware controller is already present,
     // without touching GCController.valueChangedHandler until Core_Boot succeeds.
     _overlayView.controlsHidden = ([GCController controllers].count > 0);
+}
+
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    // Allow an iPhone already held upright to rotate into portrait immediately.
+    if (@available(iOS 16.0, *)) {
+        [self setNeedsUpdateOfSupportedInterfaceOrientations];
+        UIViewController* root = self.view.window.rootViewController;
+        if (root != nil && root != self) {
+            [root setNeedsUpdateOfSupportedInterfaceOrientations];
+        }
+    }
+    [self.view setNeedsLayout];
+}
+
+- (void)viewSafeAreaInsetsDidChange {
+    [super viewSafeAreaInsetsDidChange];
+    [self.view setNeedsLayout];
+}
+
+- (void)viewWillTransitionToSize:(CGSize)size
+       withTransitionCoordinator:(id<UIViewControllerTransitionCoordinator>)coordinator {
+    [super viewWillTransitionToSize:size withTransitionCoordinator:coordinator];
+    [_overlayView releaseAllTouches];
+    if (!_closed.load(std::memory_order_acquire) && _api && _api->set_touch_view_point) {
+        _api->set_touch_view_point(0, 0, 1, 1, 0);
+    }
+    __weak __typeof__(self) weakSelf = self;
+    [coordinator animateAlongsideTransition:nil
+                                 completion:^(__unused id<UIViewControllerTransitionCoordinatorContext> ctx) {
+                                     [weakSelf.view setNeedsLayout];
+                                 }];
+}
+
+- (void)persistDisplaySettings {
+    NSUserDefaults* defaults = NSUserDefaults.standardUserDefaults;
+    [defaults setBool:self.showHud forKey:@"flutter.n3ds_metal_show_hud_v1"];
+    [defaults setInteger:(NSInteger)self.resolutionScale
+                  forKey:@"flutter.n3ds_metal_resolution_scale_v1"];
+    [defaults setInteger:(NSInteger)self.layoutMode forKey:@"flutter.n3ds_metal_layout_mode_v1"];
+    [defaults setBool:self.swapScreens forKey:@"flutter.n3ds_metal_swap_screens_v1"];
+    if (self.onSettingsChanged) {
+        self.onSettingsChanged(@{
+            @"event" : @"settingsChanged",
+            @"showHud" : @(self.showHud),
+            @"resolutionScale" : @(self.resolutionScale),
+            @"layoutMode" : @(self.layoutMode),
+            @"swapScreens" : @(self.swapScreens),
+        });
+    }
+}
+
+- (void)setPerformanceHudVisible:(BOOL)visible persist:(BOOL)persist {
+    self.showHud = visible;
+    _hudLabel.hidden = !visible;
+    _overlayView.hudActive = visible;
+    if (visible) {
+        [self refreshHud];
+    }
+    if (persist) {
+        [self persistDisplaySettings];
+    }
+    if (_menuOpen.load(std::memory_order_acquire)) {
+        [self reloadMenuData];
+    }
+}
+
+- (void)togglePerformanceHud {
+    if (_closed.load(std::memory_order_acquire) || _menuOpen.load(std::memory_order_acquire))
+        return;
+    [self setPerformanceHudVisible:!self.showHud persist:YES];
 }
 
 - (void)activateSessionInput {
@@ -700,16 +1187,44 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
     [super viewDidLayoutSubviews];
     const UIEdgeInsets safe = self.view.safeAreaInsets;
     const CGFloat w = self.view.bounds.size.width;
-    _hudLabel.frame = CGRectMake(w - safe.right - 260, safe.top + 8, 248, 24);
+    const CGFloat h = self.view.bounds.size.height;
+    const BOOL portrait = (h > w);
+
+    // In portrait, Azahar's PortraitTopFullFrameLayout starts top_screen flush at y=0 of the
+    // render view. Offset _renderView below the Dynamic Island + 44pt floating buttons bar so
+    // neither the notch nor the Menu/Graph buttons clip or cover the top 3DS screen.
+    const CGFloat renderTop = portrait ? (safe.top + 54.0) : 0.0;
+    const CGRect renderFrame = CGRectMake(0.0, renderTop, std::max<CGFloat>(1.0, w),
+                                          std::max<CGFloat>(1.0, h - renderTop));
+    if (!CGRectEqualToRect(_renderView.frame, renderFrame)) {
+        _renderView.frame = renderFrame;
+    }
+
+    // Position the performance HUD pill in the top-right safe area clear of _menuBtn & _perfBtn.
+    const CGFloat topBtnY = portrait ? (safe.top + 6.0) : (safe.top + 8.0);
+    const CGFloat minHudX = safe.left + 116.0;
+    const CGFloat maxHudRight = w - safe.right - 12.0;
+    const CGFloat availW = std::max<CGFloat>(120.0, maxHudRight - minHudX);
+    const CGFloat hudW = std::min<CGFloat>(268.0, availW);
+    _hudLabel.frame = CGRectMake(maxHudRight - hudW, topBtnY + 8.0, hudW, 28.0);
+
     const CGFloat scale = self.view.window.screen.nativeScale ?: [UIScreen mainScreen].nativeScale;
-    const uint32_t pw = static_cast<uint32_t>(std::max(1.0, self.view.bounds.size.width * scale));
-    const uint32_t ph = static_cast<uint32_t>(std::max(1.0, self.view.bounds.size.height * scale));
-    _api->resize(pw, ph, ph >= pw ? 1 : 0);
+    const uint32_t pw =
+        static_cast<uint32_t>(std::max(1.0, _renderView.bounds.size.width * scale));
+    const uint32_t ph =
+        static_cast<uint32_t>(std::max(1.0, _renderView.bounds.size.height * scale));
+    if (!_closed.load(std::memory_order_acquire) && _api && _api->resize) {
+        _api->resize(pw, ph, portrait ? 1 : 0);
+    }
 }
 
 // Direct 3DS bottom-screen touch mapping (for touches not consumed by overlay buttons)
 - (void)forwardTouch:(UITouch*)touch pressed:(BOOL)pressed {
-    if (!pressed) {
+    if (_closed.load(std::memory_order_acquire) || _menuOpen.load(std::memory_order_acquire) ||
+        !_api || !_api->set_touch_view_point) {
+        return;
+    }
+    if (!pressed || !touch) {
         _api->set_touch_view_point(0, 0, 1, 1, 0);
         return;
     }
@@ -861,6 +1376,10 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
 - (void)onAppWillResignActive:(NSNotification*)note {
     (void)note;
     if (_closed.load(std::memory_order_acquire) || !_api) return;
+    [_overlayView releaseAllTouches];
+    if (_api->set_touch_view_point) {
+        _api->set_touch_view_point(0, 0, 1, 1, 0);
+    }
     if (!_menuOpen.load(std::memory_order_acquire)) {
         _appBackgroundPaused = YES;
         // Core_SetPaused(1) also flushes MTLBinaryArchive to disk so force-quit never loses PSOs.
@@ -880,6 +1399,10 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
 - (void)onAppDidEnterBackground:(NSNotification*)note {
     (void)note;
     if (_closed.load(std::memory_order_acquire) || !_api) return;
+    [_overlayView releaseAllTouches];
+    if (_api->set_touch_view_point) {
+        _api->set_touch_view_point(0, 0, 1, 1, 0);
+    }
     if (!_menuOpen.load(std::memory_order_acquire)) {
         _appBackgroundPaused = YES;
     }
@@ -1031,6 +1554,7 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
                                       s.swapScreens = !s.swapScreens;
                                       s->_api->set_layout_mode(s.layoutMode,
                                                                s.swapScreens ? 1 : 0);
+                                      [s persistDisplaySettings];
                                       [s reloadMenuData];
                                   }];
     RBAzaharMetalMenuRow* hudRow =
@@ -1040,9 +1564,7 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
                                   handler:^{
                                       __strong __typeof__(weakSelf) s = weakSelf;
                                       if (!s || s->_closed) return;
-                                      s.showHud = !s.showHud;
-                                      s->_hudLabel.hidden = !s.showHud;
-                                      [s reloadMenuData];
+                                      [s setPerformanceHudVisible:!s.showHud persist:YES];
                                   }];
     RBAzaharMetalMenuRow* touchRow = [RBAzaharMetalMenuRow
         rowWithTitle:@"Contrôles tactiles"
@@ -1084,6 +1606,7 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
     _menuNavConfirmHeld = NO;
     _menuNavBackHeld = NO;
     // Clear live input when pausing via touch or gamepad so no held button sticks during menu
+    [_overlayView releaseAllTouches];
     _touchButtons.store(0, std::memory_order_relaxed);
     _gamepadButtons.store(0, std::memory_order_relaxed);
     _touchCircleX.store(0.0f, std::memory_order_relaxed);
@@ -1093,6 +1616,7 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
     _api->set_buttons(0);
     _api->set_circle_pad(0.0f, 0.0f);
     _api->set_c_stick(0.0f, 0.0f);
+    _api->set_touch_view_point(0, 0, 1, 1, 0);
     _api->set_paused(1);
 
     RBAzaharMetalMenuViewController* vc = [[RBAzaharMetalMenuViewController alloc] init];
@@ -1107,7 +1631,8 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
     };
     _menuVC = vc;
 
-    UINavigationController* nav = [[UINavigationController alloc] initWithRootViewController:vc];
+    RBAzaharMetalMenuNavigationController* nav =
+        [[RBAzaharMetalMenuNavigationController alloc] initWithRootViewController:vc];
     nav.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     nav.modalPresentationStyle = UIModalPresentationPageSheet;
     nav.presentationController.delegate = self;
@@ -1179,7 +1704,7 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
     sub.title = @"Résolution interne Metal";
     NSMutableArray<RBAzaharMetalMenuRow*>* rows = [NSMutableArray array];
     __weak __typeof__(self) weakSelf = self;
-    for (NSNumber* scale in @[ @1, @2, @3, @4, @5, @6, @8, @10 ]) {
+    for (NSNumber* scale in @[ @1, @2, @3, @4, @5, @6, @7, @8, @9, @10 ]) {
         const uint32_t sc = scale.unsignedIntValue;
         RBAzaharMetalMenuRow* r =
             [RBAzaharMetalMenuRow rowWithTitle:[NSString stringWithFormat:@"%u× natif", sc]
@@ -1190,6 +1715,7 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
                                           if (!s || s->_closed) return;
                                           s.resolutionScale = sc;
                                           s->_api->set_resolution_scale(sc);
+                                          [s persistDisplaySettings];
                                           if (s->_menuVC) {
                                               s->_menuVC.title = [NSString
                                                   stringWithFormat:@"Azahar Metal • %u×", sc];
@@ -1230,6 +1756,7 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
                                           if (!s || s->_closed) return;
                                           s.layoutMode = mode;
                                           s->_api->set_layout_mode(mode, s.swapScreens ? 1 : 0);
+                                          [s persistDisplaySettings];
                                           [s reloadMenuData];
                                           [s->_menuNav popViewControllerAnimated:YES];
                                       }];
@@ -1257,11 +1784,12 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
         dispatch_async(dispatch_get_main_queue(), ^{
             self->_api->release_render_view();
             azahar_metal_jit_arena_release();
-            void (^finishDismiss)(void) = ^{
-                if (self.onSessionEnded) self.onSessionEnded(reason);
-            };
             // Dismiss via presentingViewController so both _menuNav (if open) and self dismiss cleanly!
             UIViewController* presenter = self.presentingViewController;
+            void (^finishDismiss)(void) = ^{
+                [self restoreOrientationWithPresenter:presenter];
+                if (self.onSessionEnded) self.onSessionEnded(reason);
+            };
             if (presenter) {
                 [presenter dismissViewControllerAnimated:YES completion:finishDismiss];
             } else {
@@ -1293,6 +1821,8 @@ static void CoreEventTrampoline(void* context, uint64_t tx, const char* name, co
 }
 
 + (void)registerWithRegistrar:(NSObject<FlutterPluginRegistrar>*)registrar {
+    // Portrait for Azahar Metal sessions (normally already installed at +load on FlutterAppDelegate).
+    AzaharMetalOrientationInstall();
     AzaharMetalInternalBridgePlugin* instance = [[AzaharMetalInternalBridgePlugin alloc] init];
     FlutterMethodChannel* methodChannel =
         [FlutterMethodChannel methodChannelWithName:@"neostation/azahar_metal_internal"
@@ -1520,6 +2050,10 @@ static void CoreEventTrampoline(void* context, uint64_t tx, const char* name, co
             s->_activeVC = nil;
             [s emitEvent:@{@"event" : @"ended", @"reason" : reason ?: @"closed"}];
         };
+        vc.onSettingsChanged = ^(NSDictionary<NSString*, id>* payload) {
+            __strong __typeof__(weakSelf) s = weakSelf;
+            if (s && payload) [s emitEvent:payload];
+        };
 
         UIViewController* presenter = [self topPresentingViewController];
         if (!presenter) {
@@ -1532,6 +2066,10 @@ static void CoreEventTrampoline(void* context, uint64_t tx, const char* name, co
             return;
         }
         _activeVC = vc;
+
+        // Unlock portrait BEFORE presentation so a phone already held upright opens in portrait;
+        // restored back to the app's own landscape mask strictly inside dismissal completion.
+        AzaharMetalOrientationSetGameMask(UIInterfaceOrientationMaskAllButUpsideDown);
 
         [presenter presentViewController:vc
                                 animated:YES
@@ -1592,8 +2130,12 @@ static void CoreEventTrampoline(void* context, uint64_t tx, const char* name, co
                                           dispatch_async(dispatch_get_main_queue(), ^{
                                               if (rc != 0) {
                                                   [vc restoreGameControllersAndCleanup];
+                                                  UIViewController* failPresenter =
+                                                      vc.presentingViewController;
                                                   [vc dismissViewControllerAnimated:YES
                                                                          completion:^{
+                                                                             [vc restoreOrientationWithPresenter:
+                                                                                     failPresenter];
                                                                              gCoreAPI->release_render_view();
                                                                              azahar_metal_jit_arena_release();
                                                                              self->_activeVC = nil;

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui';
 
@@ -141,6 +142,42 @@ abstract final class AzaharMetalInternalService {
 
   static const int _jitArenaBytes = 128 * 1024 * 1024;
   static final _log = LoggerService.instance;
+  static StreamSubscription<Map<String, dynamic>>? _settingsSubscription;
+
+  static void _ensureSettingsPersistenceListener() {
+    if (!Platform.isIOS || _settingsSubscription != null) return;
+    _settingsSubscription = AzaharMetalInternalBridge.sessionEvents
+        .where((event) => event['event'] == 'settingsChanged')
+        .listen((event) {
+          unawaited(_persistNativeSettingsEvent(event));
+        });
+  }
+
+  static Future<void> _persistNativeSettingsEvent(
+    Map<String, dynamic> event,
+  ) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final showHud = event['showHud'];
+      if (showHud is bool) {
+        await prefs.setBool(_prefHud, showHud);
+      }
+      final resolutionScale = event['resolutionScale'];
+      if (resolutionScale is num) {
+        await prefs.setInt(_prefScale, resolutionScale.toInt().clamp(1, 10));
+      }
+      final layoutMode = event['layoutMode'];
+      if (layoutMode is num) {
+        await prefs.setInt(_prefLayout, layoutMode.toInt().clamp(0, 4));
+      }
+      final swapScreens = event['swapScreens'];
+      if (swapScreens is bool) {
+        await prefs.setBool(_prefSwap, swapScreens);
+      }
+    } catch (e) {
+      _log.w('[AzaharMetal] Failed to persist live in-game settings update: $e');
+    }
+  }
 
   static bool _parseEnabled(String? raw, {required bool fallback}) {
     if (raw == null) return fallback;
@@ -322,6 +359,16 @@ abstract final class AzaharMetalInternalService {
     await prefs.setBool(_prefHud, value);
   }
 
+  static Future<void> setLayoutMode(int mode) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt(_prefLayout, mode.clamp(0, 4));
+  }
+
+  static Future<void> setSwapScreens(bool value) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_prefSwap, value);
+  }
+
   static Future<void> setShadersAccurateMul(bool value) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_prefAccurateMul, value);
@@ -466,6 +513,7 @@ abstract final class AzaharMetalInternalService {
     }
 
     final settings = await loadSettings();
+    _ensureSettingsPersistenceListener();
     final userDir = await sharedUserDirectory();
     final cacheDir = await cacheDirectory();
     final statesDir = await statesDirectory();
