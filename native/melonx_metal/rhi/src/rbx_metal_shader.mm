@@ -348,8 +348,42 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
         compiler.set_msl_options(mslOpts);
 
         const spv::ExecutionModel execModel = ToSpvModel(desc->stage);
+        auto eps = compiler.get_entry_points_and_stages();
+        bool matchedEp = false;
         if (desc->entry_point && desc->entry_point[0] != '\0' && execModel != spv::ExecutionModelMax) {
-            compiler.set_entry_point(desc->entry_point, execModel);
+            for (const auto &epInfo : eps) {
+                if (epInfo.execution_model == execModel && epInfo.name == desc->entry_point) {
+                    compiler.set_entry_point(epInfo.name, epInfo.execution_model);
+                    matchedEp = true;
+                    break;
+                }
+            }
+            if (!matchedEp) {
+                for (const auto &epInfo : eps) {
+                    if (epInfo.execution_model == execModel) {
+                        compiler.set_entry_point(epInfo.name, epInfo.execution_model);
+                        matchedEp = true;
+                        break;
+                    }
+                }
+            }
+        } else if (execModel != spv::ExecutionModelMax) {
+            for (const auto &epInfo : eps) {
+                if (epInfo.execution_model == execModel) {
+                    compiler.set_entry_point(epInfo.name, epInfo.execution_model);
+                    matchedEp = true;
+                    break;
+                }
+            }
+        }
+        if (!matchedEp) {
+            std::string diag = "SPIR-V entry point not found (eps=" + std::to_string(eps.size());
+            for (const auto &epInfo : eps) {
+                diag += ", [" + epInfo.name + ":" + std::to_string(static_cast<int>(epInfo.execution_model)) + "]";
+            }
+            diag += ")";
+            CopyErrorMsg(out_error_buf, err_cap, diag.c_str());
+            return RBX_METAL_ERR_SHADER_COMPILE;
         }
 
         if (desc->allow_discrete_sets_0_to_3) {
