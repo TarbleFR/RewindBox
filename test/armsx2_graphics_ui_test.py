@@ -25,6 +25,9 @@ RA_STRINGS = ROOT / 'packages/retro_achievements_session/ios/Classes/RBRALocaliz
 
 APP = r'''
 #import <UIKit/UIKit.h>
+NSString* RBTranslationMenuTitle(NSString* locale) {
+  return [locale hasPrefix:@"fr"] ? @"Traduction" : @"Translation";
+}
 @interface ARMSX2GraphicsTestDelegate : UIResponder <UIApplicationDelegate>
 @property(nonatomic, strong) UIWindow* window;
 @end

@@ -65,7 +65,7 @@ jobs:
         if: env.ARMSX2_BUILD_ONLY != 'true'
         run: |
           mkdir -p "$RUNNER_TEMP/armsx2-host-source"
-          git archive HEAD | gzip > "$RUNNER_TEMP/armsx2-host-source/neostation.tar.gz"
+          git archive HEAD -- build-utils/armsx2 packages/armsx2_internal_bridge packages/armsx2_jit_helper .github/workflows/armsx2-core.yml .github/diagnostics/armsx2_core_component.py | gzip > "$RUNNER_TEMP/armsx2-host-source/neostation-armsx2.tar.gz"
           printf 'host=%s\narmsx2=%s\n' "$GITHUB_SHA" '${{ steps.source.outputs.revision }}' > "$RUNNER_TEMP/armsx2-host-source/identity.txt"
       - name: Upload host source snapshot for the full verification job
         if: env.ARMSX2_BUILD_ONLY != 'true'
