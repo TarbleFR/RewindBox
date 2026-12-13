@@ -39,6 +39,6 @@
 
 ## Compilation & CI
 
-- **Contrôle rapide macOS / iOS** : `.github/workflows/melonx-metal-rhi-checks.yml` (contrats Python + `SPIRV-Cross` épinglé + sonde GPU macOS Phases 0–4 + archives statiques 13 objets `libRewindBoxMetalRhi.a` pour `iphoneos` arm64 et `iphonesimulator` arm64 avec symboles cachés + compilation `.NET 10` de `Ryujinx.Library.csproj`). Dernier run vert : `49173169250` (`e877674b1`).
-- **Intégration moteur NativeAOT** : `build-utils/melonx/adapt_metal_rhi_foundation.py` + `build-utils/melonx/prepare_embedded.py` + `build-utils/melonx/build_core.sh` via `.github/workflows/melonx-core.yml` (`[melonx-dma-core]`).
+- **Contrôle rapide macOS / iOS** : `.github/workflows/melonx-metal-rhi-checks.yml` (contrats Python + `SPIRV-Cross` épinglé + sonde GPU macOS Phases 0–4 + archives statiques 13 objets `libRewindBoxMetalRhi.a` pour `iphoneos` arm64 et `iphonesimulator` arm64 avec symboles cachés + compilation `.NET 10` de `Ryujinx.Library.csproj`). Dernier run vert : `49175258716` (`a66d2366a`).
+- **Intégration moteur NativeAOT** : `build-utils/melonx/adapt_metal_rhi_foundation.py` + `build-utils/melonx/prepare_embedded.py` + `build-utils/melonx/build_core.sh` via `.github/workflows/melonx-core.yml` (`[melonx-dma-core]`). Dernier run vert : `49175258695` (`a66d2366a`, `13 min 08 s` : `ios-arm64` + `iossimulator-arm64` NativeAOT + `47` exports ABI + 2 sessions smoke simulateur ARM64, artefact `16702496336` `104 636 459` o).
 - **État sur iPhone physique : non mesuré.** Aucune IPA privée/publique ni mesure A18 Pro (FPS natifs, frametimes, RAM, thermique) n'est revendiquée à ce stade ; comparaison A/B requise avant toute promotion par défaut.
