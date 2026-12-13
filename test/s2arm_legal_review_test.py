@@ -87,6 +87,7 @@ def pre_metal_podspecs():
         return {}
     rewrites = {
         'packages/armsx2_internal_bridge/ios/armsx2_internal_bridge.podspec': [
+            (b", 'Classes/ARMSX2MetalSettings.h'", b''),
             (b"  s.dependency 'rewind_translation'\n", b''),
         ],
         'packages/dolphin_internal_bridge/ios/dolphin_internal_bridge.podspec': [
