@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "8fec3ffdfc5a5042e46e6390febb337688366b4f",
-  "run": 48889905224,
-  "job": 150353414924,
+  "source": "a66d2366ae0d2ce1cada22109f9ba11bb64e4940",
+  "run": 49175258695,
+  "job": 151275169728,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 16579140896,
-  "name": "MeloNX-engine-8fec3ffdfc5a5042e46e6390febb337688366b4f",
-  "bytes": 102646765,
-  "sha256": "cd6099183b13ec0ec6a0ca9bd3e5a88f4b4de5a17da2fe0202b2e53cc3545487",
-  "expiresAt": "2027-03-11T22:32:20Z",
+  "artifact": 16702496336,
+  "name": "MeloNX-engine-a66d2366ae0d2ce1cada22109f9ba11bb64e4940",
+  "bytes": 104636459,
+  "sha256": "e14f1422bd1a83244dc9ac42f24cfd9d54fbebd1f5888620d691251072fafdc7",
+  "expiresAt": "2027-03-13T22:53:34Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "2f07a24ed5a2e8f79b1ec0469f594e061111164eb0f6b92490aea266805adf28",
-      "bytes": 40033712
+      "sha256": "84a6b75b17e006f1f370ed5cc2e05dc64c976907f31ef68bd4e036bc4dbc99ce",
+      "bytes": 42214088
     },
     "iossimulator-arm64": {
-      "sha256": "3d6c8a261842bb6ec629bbde900bbd29341c78bc80921ca72b9c0559f0118127",
-      "bytes": 40363080
+      "sha256": "72abab2d4b6cd9fc287090a9fc2dd4d6db1456645bf02d40479723efce26007a",
+      "bytes": 42560456
     }
   },
   "identities": {
-    "ios-arm64": "85d312057cbf0716189c5c7b04690f4fc1b1599510c8ea78e42db91d54a50bba",
-    "iossimulator-arm64": "d69fde6d10d80ffc3a5e0149e2bb07d4b9da41401d45e34eed686746d2b63846"
+    "ios-arm64": "820afc88f05c6a212cb138ab2d91853b75e6f8d80c1d8532ea29e7056396891f",
+    "iossimulator-arm64": "dcd40d22719bd66673ed70731e74b1633b8fee227b71cb686a0075643b280bbf"
   },
-  "contractSha256": "9dd9b2d2efdd6b78510b697a0d87ccc616fbc0229f50cb354e03a5285e6d2520",
-  "resultSha256": "ada1e2a2d013a087fb05de55f98b389003ab7ef7e0f21d186a1d53cb06de73d6",
-  "packagedFingerprint": "7009d5db940bad72fe259a31fa15ae030bb727656b16a340bd8e895f41814953",
+  "contractSha256": "603285c674d1e0b9d9b7c777b42fe3ed48e93266cf4e22af7f622b8ea0baf263",
+  "resultSha256": "fbbf6f381329ff565aa2a123b3ed7b4981810415f709680b61cd88a17fb1b8bb",
+  "packagedFingerprint": "9c3caa0df7a7523e4eda2af32af8298b3c5f23f231e7a9cb70752a121bc28712",
   "replaces": {
-    "source": "addd10707983cfff8843958fb978c494a2dda392",
-    "run": 48831495613,
-    "artifact": 16551335189,
-    "packagedFingerprint": "c6bb85a3ddf6e790fb1e3479f24331ba520de1a98117c223ea22036a10d9924d",
-    "reason": "Lot 49 (verified build-smoke on 8fec3ffdf, replacing Lot 48 addd10707 / IPA 915): adapt_freeze_relief_async_checkpoint_memory_bounds_and_pacing (8 files already in productionChanges & preparedMembers, ORDER=239, 609 contract checks; preserves Lot 47/48 verified rendering, NanScrubCodeGenVersionStep=0x0002_0000, StrictSyncPacer, and shader/Metal caches untouched with zero cache invalidation and zero gameplay GC compaction): (Axis F1 P0 freezes) PipelineCacheManager.cs: offload CheckpointMainIfDue() off compile workers via QueueCheckpointMainIfDue/ThreadPool so Vulkan Pipeline Demand Compile never blocks on a 240 MiB mmap write (1,579 ms stall + VM storm observed in Seg 22 C79/S186/C84), keep pause/close persistence and 5-7 ms worker sidecars intact while gating active-play >128 MiB cache rewrites (especially under <=12% device RAM); PipelineBase.cs, ShaderCollection.cs & BackgroundCompilationScheduler.cs: reserve _demandQueue and Vulkan Pipeline Demand Compile exclusively for awaited blocking DispatchCompute and critical-target Draw (requiresCompletePipeline / waitForBackgroundGraphicsPipeline) by routing skippable graphics draws through PromoteBackgroundCompilationToHighPriority / PromotePipelineCompileToHighPriority into _highPriorityQueue, route journal-confirmed initial warm-up promotions to _lowPriorityQueue PreferWarmup instead of flooding _prebuildQueue unbounded past MaxInFlight=2 (eliminating 104,778 ms replay queue wait), and balance PrebuildBurst 8 -> 2 so proven-slow blocking _cachedSlowComputeWarmup shaders drain alongside true replays; (Axis M1 P0 memory pressure) BufferCache.cs: extend EvictCold tight-RAM age curve to 9-10% device RAM (<=5%: 15 s, <=8%: 20 s, <=10%: 30 s, else 60 s) and lower strictly-cold Trim floor to _maxCachedBufferBytes / 16 under <=10% device RAM without evicting active buffers; TextureBindingsArrayCache.cs: tighten buffer-backed bindless LRU under <=10% device RAM (512 entries / 40,000 touches vs 1,024 / 120,000 unconstrained); ParallelDiskCacheLoader.cs: reduce boot Vulkan validation window (64 -> 24, cushion 16 -> 8) and load-scoped HostCodePool retention (32 -> 8 per bucket) to curb 256 MiB / 184 MiB-free boot LOH fragmentation at source; (Axis C1 steady-state CPU submits) AutoFlushCounter.cs: raise voluntary paced auto-flush timers under SubmitPacing.Paced (_pacedFramebufferFlushTimer 6 -> 10 ms, _pacedDrawFlushTimer 12 -> 16 ms) without touching StrictSyncPacer or real SyncManager waits. Checked: _reverse round-trip parity (8 files), ORDER (239), contract checks (609), build-smoke NativeAOT ios-arm64 + iossimulator-arm64 + ABI + 2 ARM64 simulator sessions (run 48889905224), and melonx_dma_core_component.py authentication. Not yet delivered in a new IPA or measured on physical iPhone."
+    "source": "8fec3ffdfc5a5042e46e6390febb337688366b4f",
+    "run": 48889905224,
+    "artifact": 16579140896,
+    "packagedFingerprint": "7009d5db940bad72fe259a31fa15ae030bb727656b16a340bd8e895f41814953",
+    "reason": "Native Apple Metal RHI Phases 0-4 opt-in backend (graphicsBackend='metal', MoltenVK 'vulkan' preserved as default and automatic fallback): adapt_metal_rhi_foundation + libRewindBoxMetalRhi.a (74 C-ABI v2 functions, 7 ObjC++ .mm units + pinned Khronos SPIRV-Cross 6c09849fe88c with -DSPIRV_CROSS_NAMESPACE_OVERRIDE=rbx_spirv_cross, MTLHeap allocator, 16 KiB no-copy unified buffers, Memoryless TBDR targets, MTLBinaryArchive, bindless Tier 2 argument buffers + MTLResidencySet, direct encoder & CAMetalLayer present) + 14 managed GAL classes in Ryujinx.Library.Metal. Checked: 609 contract checks, ORDER=240, MeloNX Metal RHI checks (run 49175258716), build-smoke NativeAOT ios-arm64 + iossimulator-arm64 + ABI + 2 ARM64 simulator sessions (run 49175258695), and melonx_dma_core_component.py authentication. Not yet measured on physical iPhone."
   }
 }
