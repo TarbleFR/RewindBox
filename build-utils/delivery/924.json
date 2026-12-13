@@ -2,7 +2,7 @@
   "schema": 1,
   "build": 924,
   "status": "draft",
-  "note": "Private RewindBox 924 delivery with all verified pinned engines on Claude. Includes S2Arm 0411-0413 (83422ff3b, run 49165676041, artifact 16698840725) + Switch 2 O(1) delete (d8e525fd3), DolphinCore f3af01aa3 drawable leak & portrait fix (run 49161547352, artifact 16695744016), AzaharMetalCore rc10 (d84bab85d, run 49162454920, artifact 16696423279), BeetleMetal portrait/overlays/controls (38c8cdbcb), and RewindTranslation typewriter/scene fixes. Reuses ARMSX2 ABI 10 (build 923 republished), Libretro Mupen64Plus-Next Lot C6, RPCS3 Core 966, MeloNX Lot 49, XeniOS 2.3.5, MeloNX dependencies, StikJIT and donor 527. Defers concurrent unverified MeloNX RHI commits (0356a0e99, f27245233, c8a2b1cbc, f6c34530b) and UI/archive/gamepad PR (7ca8c2f19, 8eb9dae1e) as sourceOnly.",
+  "note": "Private RewindBox 924 delivery with all verified pinned engines on Claude. Includes S2Arm 0411-0413 (83422ff3b, run 49165676041, artifact 16698840725) + Switch 2 O(1) delete (d8e525fd3), DolphinCore f3af01aa3 drawable leak & portrait fix (run 49161547352, artifact 16695744016), AzaharMetalCore rc10 (d84bab85d, run 49162454920, artifact 16696423279), BeetleMetal portrait/overlays/controls (38c8cdbcb), and RewindTranslation typewriter/scene fixes. Reuses ARMSX2 ABI 10 (build 923 republished), Libretro Mupen64Plus-Next Lot C6, RPCS3 Core 966, MeloNX Lot 49, XeniOS 2.3.5, MeloNX dependencies, StikJIT and donor 527. Defers concurrent unverified MeloNX RHI commits (0356a0e99, f27245233, c8a2b1cbc, f6c34530b, 5d58a7d43) and UI/archive/gamepad PR (7ca8c2f19, 8eb9dae1e) as sourceOnly.",
   "base": {
     "build": 923,
     "source": "406bedcaaee877b21691e40679b362df934952b9",
@@ -443,6 +443,11 @@
         "commit": "f6c34530b7dbf7b089c3e0f67611019bccbf17e0",
         "targetBuild": 925,
         "note": "Concurrent MeloNX Metal RHI SPIR-V entry point fix without rebuilt MeloNXCore"
+      },
+      {
+        "commit": "5d58a7d438a7f243f870a97ebddc53309e66c3a9",
+        "targetBuild": 925,
+        "note": "Concurrent MeloNX Metal RHI shader/occlusion fix without rebuilt MeloNXCore"
       }
     ],
     "recipeDefinitionSHA256": "bb612f4a43186a801232ffa15ad61fcd22e4df60e31a7392b69cd7ab094f2b2a",
@@ -635,6 +640,36 @@
         "subject": "chore(delivery): prepare private IPA 924 draft with all verified pinned engines [skip ci]",
         "role": "recipe",
         "productPaths": 0
+      },
+      {
+        "commit": "800ec74d87f39e920128a5beefd9207967d778d0",
+        "subject": "[ipa-delivery:924] Private RewindBox 924 with S2Arm 0411-0413, DolphinCore f3af01aa3, AzaharMetalCore rc10, BeetleMetal portrait and RewindTranslation",
+        "role": "recipe",
+        "productPaths": 0
+      },
+      {
+        "commit": "f272452335a6501883466d0b89d00a1bfb4d54f8",
+        "subject": "feat(melonx): complete native Metal RHI Phases 2-4 with SPIRV-Cross and GAL backend",
+        "role": "sourceOnly",
+        "productPaths": 30
+      },
+      {
+        "commit": "c8a2b1cbcc7105b5adfe316ab60c215e073a205e",
+        "subject": "fix(melonx): fix SPIRV-Cross subclass access, probe enum, and clang -x none on macOS",
+        "role": "sourceOnly",
+        "productPaths": 2
+      },
+      {
+        "commit": "f6c34530b7dbf7b089c3e0f67611019bccbf17e0",
+        "subject": "fix(melonx): resolve SPIR-V entry point via get_entry_points_and_stages diagnostics",
+        "role": "sourceOnly",
+        "productPaths": 1
+      },
+      {
+        "commit": "6d7aca7f3bc7f74a057cf9eb4e147b6078d607fd",
+        "subject": "fix(delivery): allow deferred sourceOnly melonx-core.yml changes during pinned melonx-evidence and refresh 924 draft [skip ci]",
+        "role": "recipe",
+        "productPaths": 0
       }
     ],
     "deferred": {
@@ -685,6 +720,45 @@
       "8eb9dae1e84a47aba9b32f39fdb715b0effc7ac7": [
         "lib/services/archive_service.dart",
         "test/retro_achievements_identification_test.dart"
+      ],
+      "f272452335a6501883466d0b89d00a1bfb4d54f8": [
+        "build-utils/melonx/adapt_metal_rhi_foundation.py",
+        "build-utils/melonx/build_core.sh",
+        "build-utils/melonx/dma-core-contract.json",
+        "native/melonx_metal/managed/MetalBuffer.cs",
+        "native/melonx_metal/managed/MetalCapabilities.cs",
+        "native/melonx_metal/managed/MetalCounterEvent.cs",
+        "native/melonx_metal/managed/MetalFormatTable.cs",
+        "native/melonx_metal/managed/MetalMemoryAllocator.cs",
+        "native/melonx_metal/managed/MetalPipeline.cs",
+        "native/melonx_metal/managed/MetalRenderer.cs",
+        "native/melonx_metal/managed/MetalRendererFoundation.cs",
+        "native/melonx_metal/managed/MetalResourceArrays.cs",
+        "native/melonx_metal/managed/MetalRhiNative.cs",
+        "native/melonx_metal/managed/MetalSampler.cs",
+        "native/melonx_metal/managed/MetalShaderProgram.cs",
+        "native/melonx_metal/managed/MetalTexture.cs",
+        "native/melonx_metal/managed/MetalWindow.cs",
+        "native/melonx_metal/rhi/include/melonx_metal_rhi.h",
+        "native/melonx_metal/rhi/spirv-cross-LICENSE.txt",
+        "native/melonx_metal/rhi/src/rbx_metal_bindless.mm",
+        "native/melonx_metal/rhi/src/rbx_metal_command.mm",
+        "native/melonx_metal/rhi/src/rbx_metal_device.mm",
+        "native/melonx_metal/rhi/src/rbx_metal_internal.h",
+        "native/melonx_metal/rhi/src/rbx_metal_memory.mm",
+        "native/melonx_metal/rhi/src/rbx_metal_present.mm",
+        "native/melonx_metal/rhi/src/rbx_metal_shader.mm",
+        "native/melonx_metal/rhi/src/rbx_metal_telemetry.mm",
+        "native/melonx_metal/tests/rbx_metal_rhi_probe.mm",
+        "test/melonx_dma_core_contract_test.py",
+        "test/melonx_metal_rhi_contract_test.py"
+      ],
+      "c8a2b1cbcc7105b5adfe316ab60c215e073a205e": [
+        "native/melonx_metal/rhi/src/rbx_metal_shader.mm",
+        "native/melonx_metal/tests/rbx_metal_rhi_probe.mm"
+      ],
+      "f6c34530b7dbf7b089c3e0f67611019bccbf17e0": [
+        "native/melonx_metal/rhi/src/rbx_metal_shader.mm"
       ]
     },
     "effective": {
@@ -1122,8 +1196,8 @@
       "docs/licenses/s2arm/sysdata/tzdata/LICENSE": "0613408568889f5739e5ae252b722a2659c02002839ad970a63dc5e9174b27cf",
       "docs/retroarch-rollback-2026-10-08.md": "0d76d77ba6e51bfeda4c84388cf0fa8eb25af3c221943a4d41999a6692eeea0c"
     },
-    "freezeCommit": "f0b35710b6ad9e2bd745f4b6acc1ebd0cccf5dcc",
-    "freezeTree": "42ad7f48336977ba679ccb685f9f890fb70922ac",
+    "freezeCommit": "6d7aca7f3bc7f74a057cf9eb4e147b6078d607fd",
+    "freezeTree": "1cde0f32cb4d06892d544258b1086d3105413155",
     "baseEffectiveDigest": "e518aa596579b23a5771f059ee45df5a85253b43d4fc5a063c16c39a36cf8df9",
     "inheritedDeferredPaths": [
       "build-utils/maintenance/actions-cleanup-2026-11-10-followup.json",
@@ -1568,15 +1642,27 @@
       "native/melonx_metal/README.md": null,
       "native/melonx_metal/managed/MetalBuffer.cs": null,
       "native/melonx_metal/managed/MetalCapabilities.cs": null,
+      "native/melonx_metal/managed/MetalCounterEvent.cs": null,
       "native/melonx_metal/managed/MetalFormatTable.cs": null,
       "native/melonx_metal/managed/MetalMemoryAllocator.cs": null,
+      "native/melonx_metal/managed/MetalPipeline.cs": null,
+      "native/melonx_metal/managed/MetalRenderer.cs": null,
       "native/melonx_metal/managed/MetalRendererFoundation.cs": null,
+      "native/melonx_metal/managed/MetalResourceArrays.cs": null,
       "native/melonx_metal/managed/MetalRhiNative.cs": null,
+      "native/melonx_metal/managed/MetalSampler.cs": null,
+      "native/melonx_metal/managed/MetalShaderProgram.cs": null,
       "native/melonx_metal/managed/MetalTexture.cs": null,
+      "native/melonx_metal/managed/MetalWindow.cs": null,
       "native/melonx_metal/rhi/include/melonx_metal_rhi.h": null,
+      "native/melonx_metal/rhi/spirv-cross-LICENSE.txt": null,
+      "native/melonx_metal/rhi/src/rbx_metal_bindless.mm": null,
+      "native/melonx_metal/rhi/src/rbx_metal_command.mm": null,
       "native/melonx_metal/rhi/src/rbx_metal_device.mm": null,
       "native/melonx_metal/rhi/src/rbx_metal_internal.h": null,
       "native/melonx_metal/rhi/src/rbx_metal_memory.mm": null,
+      "native/melonx_metal/rhi/src/rbx_metal_present.mm": null,
+      "native/melonx_metal/rhi/src/rbx_metal_shader.mm": null,
       "native/melonx_metal/rhi/src/rbx_metal_telemetry.mm": null,
       "native/melonx_metal/tests/rbx_metal_rhi_probe.mm": null,
       "packages/gamepads_darwin/ios/Classes/GamepadsIosPlugin.swift": {
@@ -1902,8 +1988,8 @@
     "melonx-dependencies"
   ],
   "frozen": {
-    "at": "2026-12-13T22:04:24Z",
-    "commit": "f0b35710b6ad9e2bd745f4b6acc1ebd0cccf5dcc",
+    "at": "2026-12-13T22:18:57Z",
+    "commit": "6d7aca7f3bc7f74a057cf9eb4e147b6078d607fd",
     "tool": "standard_delivery.py freeze",
     "inCI": false
   }
