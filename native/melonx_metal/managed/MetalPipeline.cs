@@ -199,8 +199,9 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             maxW = Math.Max(maxW, rt.NativeWidth);
             maxH = Math.Max(maxH, rt.NativeHeight);
 
-            byte load = (clearColorIndex == i) ? (byte)2 : (rt.IsMemoryless ? (byte)0 : (byte)1);
-            byte store = rt.IsMemoryless ? (byte)0 : (byte)1;
+            // C-ABI contract (melonx_metal_rhi.h): load_action 0=Load, 1=Clear, 2=DontCare; store_action 0=Store, 1=DontCare.
+            byte load = (clearColorIndex == i) ? (byte)1 : (rt.IsMemoryless ? (byte)2 : (byte)0);
+            byte store = rt.IsMemoryless ? (byte)1 : (byte)0;
 
             RbxMetalDescHelpers.SetColorAttachment(ref pass, i, new RbxMetalColorAttachment
             {
@@ -230,14 +231,14 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             if (hasDepth)
             {
                 pass.DepthTexture = _depthStencilTarget.NativeHandle;
-                pass.DepthLoadAction = clearDepth ? (byte)2 : (_depthStencilTarget.IsMemoryless ? (byte)0 : (byte)1);
-                pass.DepthStoreAction = _depthStencilTarget.IsMemoryless ? (byte)0 : (byte)1;
+                pass.DepthLoadAction = clearDepth ? (byte)1 : (_depthStencilTarget.IsMemoryless ? (byte)2 : (byte)0);
+                pass.DepthStoreAction = _depthStencilTarget.IsMemoryless ? (byte)1 : (byte)0;
             }
             if (hasStencil)
             {
                 pass.StencilTexture = _depthStencilTarget.NativeHandle;
-                pass.StencilLoadAction = clearStencil ? (byte)2 : (_depthStencilTarget.IsMemoryless ? (byte)0 : (byte)1);
-                pass.StencilStoreAction = _depthStencilTarget.IsMemoryless ? (byte)0 : (byte)1;
+                pass.StencilLoadAction = clearStencil ? (byte)1 : (_depthStencilTarget.IsMemoryless ? (byte)2 : (byte)0);
+                pass.StencilStoreAction = _depthStencilTarget.IsMemoryless ? (byte)1 : (byte)0;
             }
         }
 

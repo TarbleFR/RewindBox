@@ -411,8 +411,8 @@ int main() {
     rbx_metal_render_pass_desc_t passDesc{};
     passDesc.color_count = 1;
     passDesc.colors[0].texture = rtTex;
-    passDesc.colors[0].load_action = 2;  // Clear
-    passDesc.colors[0].store_action = 1; // Store
+    passDesc.colors[0].load_action = 1;  // Clear
+    passDesc.colors[0].store_action = 0; // Store
     passDesc.render_width = 64;
     passDesc.render_height = 64;
     passDesc.visibility_buffer_enabled = 1;
@@ -438,6 +438,10 @@ int main() {
     CHECK(rbx_metal_texture_readback_2d(dev, blitTex, 0, 0, 32, 32, 32u * 4u, pixels.data(), pixels.size()) == RBX_METAL_OK,
           "texture_readback_2d failed");
     // Expected ~(64, 128, 191, 255)
+    if (std::abs(int(pixels[0]) - 64) > 2 || std::abs(int(pixels[1]) - 128) > 2 ||
+        std::abs(int(pixels[2]) - 191) > 2 || pixels[3] != 255) {
+        std::fprintf(stderr, "Rendered color got=(%u,%u,%u,%u)\n", pixels[0], pixels[1], pixels[2], pixels[3]);
+    }
     CHECK(std::abs(int(pixels[0]) - 64) <= 2 && std::abs(int(pixels[1]) - 128) <= 2 &&
           std::abs(int(pixels[2]) - 191) <= 2 && pixels[3] == 255,
           "Rendered color readback mismatch");
