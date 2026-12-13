@@ -42,7 +42,8 @@ public struct RBTranslationStabilizer: Sendable {
     public mutating func update(
         with incoming: [RBTranslatedTextBlock],
         clearImmediatelyOnEmpty: Bool = false,
-        forceReplace: Bool = false
+        forceReplace: Bool = false,
+        replaceProvisional: Bool = false
     ) -> [RBTranslatedTextBlock] {
         lastStableTranslationChanges = 0
         if incoming.isEmpty && clearImmediatelyOnEmpty {
@@ -64,14 +65,21 @@ public struct RBTranslationStabilizer: Sendable {
 
                 // Quality-gated stability lock:
                 // 1. Identical source text ALWAYS keeps the already-validated translation (zero churn).
-                // 2. On high-similarity OCR jitter (e.g. punctuation drift or single-char noise on the
+                // 2. When replacing a provisional mid-scroll pass (`replaceProvisional`), accept a
+                //    genuinely more complete or cleaner settled reading, but NEVER let a degraded/shorter
+                //    OCR pass overwrite a clean complete translation!
+                // 3. On high-similarity OCR jitter (e.g. punctuation drift or single-char noise on the
                 //    same static dialogue), keep the existing translation unless the new reading is
                 //    strictly more complete OR meaningfully higher quality/confidence.
-                // 3. Even when heavy OCR corruption drops similarity into [0.38, 0.78), NEVER let a
+                // 4. Even when heavy OCR corruption drops similarity into [0.35, 0.65), NEVER let a
                 //    low-quality corrupted pass overwrite a clean previously validated dialogue!
                 let keepPreviousText: Bool
                 if sameText && !forceReplace {
                     keepPreviousText = true
+                } else if replaceProvisional && !forceReplace {
+                    let degradedProvisionalFollowup = (candNorm.count + 4 < prevNorm.count && candidate.qualityScore <= previous.qualityScore + 0.04)
+                        || (previous.qualityScore >= 0.78 && candidate.qualityScore < previous.qualityScore - 0.10)
+                    keepPreviousText = degradedProvisionalFollowup
                 } else if !forceReplace && !sameText && similarity >= 0.65 {
                     let candidateMoreComplete = candNorm.count >= prevNorm.count + 4
                         && candidate.qualityScore + 0.06 >= previous.qualityScore

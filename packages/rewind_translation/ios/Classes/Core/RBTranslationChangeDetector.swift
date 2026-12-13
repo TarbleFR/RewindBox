@@ -232,7 +232,10 @@ public struct RBTranslationChangeDetector: Sendable {
         let centerMaxX = maxX - max(0, spanX / 4)
         for gy in minY...maxY {
             let rowStart = gy * gw
-            let isBottomRow = (spanY >= 3 && gy == maxY)
+            // For tall dialogue boxes (spanY >= 4), allow the blinking advance cursor (`▼`)
+            // on the bottom 2 rows so decorative bottom borders (e.g. SNES/PS1 frames) don't
+            // push the cursor onto `maxY - 1` when a watch box extends to the bottom edge.
+            let isBottomRow = (spanY >= 4 && gy >= maxY - 1) || (spanY >= 2 && gy == maxY)
             for gx in minX...maxX {
                 let idx = rowStart + gx
                 guard idx < count else { continue }
@@ -250,8 +253,11 @@ public struct RBTranslationChangeDetector: Sendable {
                 }
                 if delta >= Int(cellDeltaThreshold) {
                     changedCells += 1
+                    // Ignore isolated blinking RPG advance cursors (`▼`) at bottom-center (ActRaiser, Zelda)
+                    // OR bottom-right corner (Final Fantasy, Pokémon, Dragon Quest).
                     let isBottomCenterCell = isBottomRow && gx >= centerMinX && gx <= centerMaxX
-                    if !isBottomCenterCell {
+                    let isBottomRightCell = isBottomRow && spanX >= 4 && gx >= maxX - 1
+                    if !isBottomCenterCell && !isBottomRightCell {
                         interiorChangedCells += 1
                     }
                 }
@@ -260,7 +266,7 @@ public struct RBTranslationChangeDetector: Sendable {
         }
 
         let mean = samples > 0 ? Double(totalDiff) / Double(samples) : 0.0
-        let bottomBlinkOnly = samples >= 12
+        let bottomBlinkOnly = samples >= 8
             && changedCells > 0
             && changedCells <= 3
             && interiorChangedCells == 0
@@ -323,14 +329,140 @@ public struct RBTranslationChangeDetector: Sendable {
             .intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
     }
 
-    /// Returns true when pixels strictly inside `normalizedBox` changed meaningfully between two signatures.
+    /// Detects a newly appeared localized high-contrast text/dialogue window even when background
+    /// sky, clouds, or 3D scenery are scrolling simultaneously elsewhere on screen.
+    public static func changedHighContrastTextRegion(
+        previous: Signature,
+        current: Signature,
+        cellDeltaThreshold: UInt8 = 10
+    ) -> CGRect? {
+        if let globalDirty = changedBoundingBox(
+            previous: previous,
+            current: current,
+            cellDeltaThreshold: cellDeltaThreshold
+        ) {
+            let area = globalDirty.width * globalDirty.height
+            if globalDirty.width >= 0.12
+                && globalDirty.height >= 0.04
+                && globalDirty.height <= 0.52
+                && area <= 0.48
+            {
+                let luma = roiLumaRange(in: current, normalizedBox: globalDirty)
+                if luma.minLuma <= 42 && (Int(luma.maxPeak) - Int(luma.minLuma)) >= 140 {
+                    return globalDirty
+                }
+            }
+        }
+
+        // Fallback when moving clouds/water/background expand `globalDirty` beyond a single box:
+        // isolate changed cells that belong to a dark dialogue panel or sharp bright-on-dark glyphs.
+        let gw = current.gridWidth
+        let gh = current.gridHeight
+        let count = current.grid.count
+        guard gw > 0, gh > 0, count > 0,
+              previous.gridWidth == gw,
+              previous.gridHeight == gh,
+              previous.grid.count == count else {
+            return nil
+        }
+        let usePeaks = previous.peakGrid.count == count && current.peakGrid.count == count
+        var minX = gw
+        var minY = gh
+        var maxX = -1
+        var maxY = -1
+        var hits = 0
+        for gy in 0..<gh {
+            let rowStart = gy * gw
+            for gx in 0..<gw {
+                let idx = rowStart + gx
+                let curMean = current.grid[idx]
+                let prevMean = previous.grid[idx]
+                var delta = abs(Int(curMean) - Int(prevMean))
+                let curPeak = usePeaks ? current.peakGrid[idx] : curMean
+                if usePeaks {
+                    let peakDelta = abs(Int(curPeak) - Int(previous.peakGrid[idx]))
+                    if peakDelta >= 22 {
+                        delta = max(delta, peakDelta / 2)
+                    }
+                }
+                guard delta >= Int(cellDeltaThreshold) else { continue }
+                let isDarkPanelCell = curMean <= 48
+                let isSharpGlyphCell = curPeak >= 165 && (Int(curPeak) - Int(curMean)) >= 85
+                guard isDarkPanelCell || isSharpGlyphCell else { continue }
+                if gx < minX { minX = gx }
+                if gx > maxX { maxX = gx }
+                if gy < minY { minY = gy }
+                if gy > maxY { maxY = gy }
+                hits += 1
+            }
+        }
+        guard hits >= 4, maxX >= minX, maxY >= minY else { return nil }
+        let box = CGRect(
+            x: CGFloat(minX) / CGFloat(gw),
+            y: CGFloat(minY) / CGFloat(gh),
+            width: CGFloat(maxX - minX + 1) / CGFloat(gw),
+            height: CGFloat(maxY - minY + 1) / CGFloat(gh)
+        ).intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+        let area = box.width * box.height
+        guard box.width >= 0.12,
+              box.height >= 0.04,
+              box.height <= 0.52,
+              area <= 0.48 else {
+            return nil
+        }
+        let luma = roiLumaRange(in: current, normalizedBox: box)
+        guard luma.minLuma <= 42 && (Int(luma.maxPeak) - Int(luma.minLuma)) >= 140 else {
+            return nil
+        }
+        return box
+    }
+
+    /// Samples minimum cell mean luma and maximum cell peak luma inside `normalizedBox` so callers
+    /// can distinguish a newly opened high-contrast dialogue/menu box (e.g. white text on dark box or
+    /// dark text on bright/pastel box) from low-contrast scrolling gameplay terrain.
+    public static func roiLumaRange(
+        in signature: Signature,
+        normalizedBox: CGRect
+    ) -> (minLuma: UInt8, maxPeak: UInt8) {
+        let gw = signature.gridWidth
+        let gh = signature.gridHeight
+        let count = signature.grid.count
+        guard gw > 0, gh > 0, count > 0 else { return (255, 0) }
+        let clamped = normalizedBox.intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+        guard !clamped.isNull, clamped.width > 0.001, clamped.height > 0.001 else { return (255, 0) }
+
+        let minX = max(0, min(gw - 1, Int(floor(clamped.minX * CGFloat(gw)))))
+        let maxX = max(minX, min(gw - 1, Int(ceil(clamped.maxX * CGFloat(gw))) - 1))
+        let minY = max(0, min(gh - 1, Int(floor(clamped.minY * CGFloat(gh)))))
+        let maxY = max(minY, min(gh - 1, Int(ceil(clamped.maxY * CGFloat(gh))) - 1))
+        let usePeaks = signature.peakGrid.count == count
+
+        var minVal: UInt8 = 255
+        var maxVal: UInt8 = 0
+        for gy in minY...maxY {
+            let rowStart = gy * gw
+            for gx in minX...maxX {
+                let idx = rowStart + gx
+                guard idx < count else { continue }
+                let mean = signature.grid[idx]
+                let peak = usePeaks ? signature.peakGrid[idx] : mean
+                if mean < minVal { minVal = mean }
+                if peak > maxVal { maxVal = peak }
+            }
+        }
+        return (minVal, maxVal)
+    }
+
+    /// Returns true when pixels strictly inside `normalizedBox` changed meaningfully between two signatures,
+    /// automatically ignoring isolated bottom-center/bottom-right blinking RPG prompt arrows (`▼`).
     public static func hasROIChanged(
         previous: Signature,
         current: Signature,
         normalizedBox: CGRect,
         meanThreshold: Double = 2.6,
         cellDeltaThreshold: UInt8 = 10,
-        minChangedCells: Int = 2
+        minChangedCells: Int = 2,
+        ignoreBottomIndicatorBlink: Bool = true
     ) -> Bool {
         let change = measureROIChange(
             previous: previous,
@@ -339,6 +471,9 @@ public struct RBTranslationChangeDetector: Sendable {
             cellDeltaThreshold: cellDeltaThreshold
         )
         guard change.sampleCount > 0 else { return false }
+        if ignoreBottomIndicatorBlink && change.isIsolatedBottomIndicatorBlink {
+            return false
+        }
         if change.meanDiff >= meanThreshold {
             return true
         }

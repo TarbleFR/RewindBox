@@ -3313,4 +3313,223 @@ final class RewindTranslationTests: XCTestCase {
         XCTAssertTrue(texts3.contains { $0.contains("Bonus 2 Practice") || $0.contains("Bonus2 Practice") }, "Bonus2 Practice on lavender pill MUST translate: \(texts3)")
         XCTAssertFalse(texts3.contains { $0.localizedCaseInsensitiveContains("SMASH") }, "Dim SMASH watermark must stay suppressed: \(texts3)")
     }
+
+    @MainActor
+    func testTypewriterDialogueWaitsUntilCompleteAndTranslatesOnceDespiteScrollingSkyAndBlinkingArrow() async {
+        func renderActRaiserTypewriterScene(
+            skyOffset: CGFloat,
+            lines: [String],
+            showDialogueBox: Bool,
+            showBlinkArrow: Bool
+        ) -> CGImage {
+            let size = CGSize(width: 768, height: 672)
+            let fmt = UIGraphicsImageRendererFormat()
+            fmt.scale = 1.0
+            fmt.opaque = true
+            return UIGraphicsImageRenderer(size: size, format: fmt).image { ctx in
+                // Animated sky + scrolling clouds in upper 60% of frame.
+                UIColor(red: 0.22, green: 0.36, blue: 0.78, alpha: 1.0).setFill()
+                ctx.fill(CGRect(origin: .zero, size: size))
+                UIColor(white: 0.92, alpha: 1.0).setFill()
+                for i in 0..<5 {
+                    let x = (CGFloat(i) * 185.0 + skyOffset).truncatingRemainder(dividingBy: size.width)
+                    ctx.fill(CGRect(x: x, y: 120 + CGFloat(i % 2) * 85, width: 120, height: 48))
+                }
+                if showDialogueBox {
+                    UIColor.black.setFill()
+                    ctx.fill(CGRect(x: 72, y: 440, width: 624, height: 210))
+                    let attrs: [NSAttributedString.Key: Any] = [
+                        .font: UIFont.monospacedSystemFont(ofSize: 24, weight: .bold),
+                        .foregroundColor: UIColor.white,
+                    ]
+                    for (idx, line) in lines.enumerated() {
+                        (line as NSString).draw(at: CGPoint(x: 108, y: 454 + CGFloat(idx) * 32), withAttributes: attrs)
+                    }
+                    if showBlinkArrow {
+                        UIColor.white.setFill()
+                        ctx.fill(CGRect(x: 376, y: 626, width: 16, height: 12))
+                    }
+                }
+            }.cgImage!
+        }
+
+        let mockTranslator = MockGameTranslator(prefix: "[FR] ")
+        let cache = RBTranslationCache(useDiskPersistence: false)
+        let metrics = RBTranslationMetricsJournal(engineId: "libretro", logURL: makeTempURL("typewriter_once.log"))
+        var settings = RBTranslationSettings.defaultSettings
+        settings.enabled = true
+        settings.sourceLanguage = "en"
+        settings.targetLanguage = "fr"
+
+        // Production defaults (`maxMotionWaitSeconds = 3.60`, `requiredSettleQuietSeconds = 0.38`).
+        let worker = RBTranslationPipelineWorker(
+            settings: settings,
+            translator: mockTranslator,
+            cache: cache,
+            metrics: metrics,
+            outsideRescanIntervalSeconds: 0.75,
+            maxMotionWaitSeconds: 3.60,
+            gameId: "ACTRAISER",
+            gameTitle: "ActRaiser"
+        )
+
+        // Scenario A: Empty sky -> Brand-new 5-line typewriter dialogue taking 1.6s to print
+        // (longer than the old 1.15s timeout!) MUST NOT translate mid-scroll!
+        _ = await worker.processSingleFrame(
+            RBTranslationCapturedFrame(
+                cgImage: renderActRaiserTypewriterScene(skyOffset: 0, lines: [], showDialogueBox: false, showBlinkArrow: false),
+                screens: [.fullScreen],
+                capturedAtUptime: 1.0,
+                forceRefresh: true,
+                visualProfile: .retroPixel2D
+            )
+        )
+        XCTAssertEqual(mockTranslator.batchCalls, 0)
+
+        let progressiveSteps: [(Double, [String])] = [
+            (2.0, ["Are you awake?"]),
+            (2.4, ["Are you awake?", "Sir COO"]),
+            (2.8, ["Are you awake?", "Sir COO", "I am the Angel sent to"]),
+            (3.2, ["Are you awake?", "Sir COO", "I am the Angel sent to", "help you recover your"]),
+            (3.6, ["Are you awake?", "Sir COO", "I am the Angel sent to", "help you recover your", "lost strength."]),
+        ]
+        for (idx, step) in progressiveSteps.enumerated() {
+            let midRes = await worker.processSingleFrame(
+                RBTranslationCapturedFrame(
+                    cgImage: renderActRaiserTypewriterScene(skyOffset: CGFloat((idx + 1) * 40), lines: step.1, showDialogueBox: true, showBlinkArrow: false),
+                    screens: [.fullScreen],
+                    capturedAtUptime: step.0,
+                    forceRefresh: false,
+                    visualProfile: .retroPixel2D
+                )
+            )
+            XCTAssertNil(midRes, "Must not translate mid-typewriter at t=\(step.0)")
+            XCTAssertEqual(mockTranslator.batchCalls, 0, "Zero translator calls allowed while typewriter is still printing at t=\(step.0)")
+        }
+
+        let completeLines = progressiveSteps.last!.1
+        // t=3.80 (first quiet tick: dt = 0.20s < 0.38s) -> still confirming text truly stopped printing.
+        let confirm1 = await worker.processSingleFrame(
+            RBTranslationCapturedFrame(
+                cgImage: renderActRaiserTypewriterScene(skyOffset: 240, lines: completeLines, showDialogueBox: true, showBlinkArrow: false),
+                screens: [.fullScreen],
+                capturedAtUptime: 3.80,
+                forceRefresh: false,
+                visualProfile: .retroPixel2D
+            )
+        )
+        XCTAssertNil(confirm1, "First 200ms quiet tick after active typing should hold briefly to confirm completion")
+        XCTAssertEqual(mockTranslator.batchCalls, 0)
+
+        // t=4.05 (second quiet tick: dt = 0.45s >= 0.38s, WITH blinking arrow turning ON!) -> settles & translates ONCE!
+        let settled = await worker.processSingleFrame(
+            RBTranslationCapturedFrame(
+                cgImage: renderActRaiserTypewriterScene(skyOffset: 290, lines: completeLines, showDialogueBox: true, showBlinkArrow: true),
+                screens: [.fullScreen],
+                capturedAtUptime: 4.05,
+                forceRefresh: false,
+                visualProfile: .retroPixel2D
+            )
+        ) ?? []
+        XCTAssertEqual(settled.count, 1, "Complete settled dialogue must emit 1 unified block")
+        XCTAssertEqual(mockTranslator.batchCalls, 1, "Complete dialogue must translate in a single batch")
+        let settledText = settled.first?.translatedText ?? ""
+        XCTAssertTrue(settledText.contains("Are you awake?") && settledText.contains("strength"), "Must contain complete dialogue, got: \(settledText)")
+
+        // Scenario B: Static finished dialogue for 7 more seconds with continuously moving clouds AND
+        // blinking `▼` arrow toggling ON/OFF every frame -> ZERO re-translations, bounded OCR passes!
+        let ocrPassesBeforeStatic = metrics.snapshot().ocrPasses
+        for tick in 1...12 {
+            let t = 4.05 + Double(tick) * 0.55
+            let resStatic = await worker.processSingleFrame(
+                RBTranslationCapturedFrame(
+                    cgImage: renderActRaiserTypewriterScene(
+                        skyOffset: CGFloat(300 + tick * 55),
+                        lines: completeLines,
+                        showDialogueBox: true,
+                        showBlinkArrow: (tick % 2 == 0)
+                    ),
+                    screens: [.fullScreen],
+                    capturedAtUptime: t,
+                    forceRefresh: false,
+                    visualProfile: .retroPixel2D
+                )
+            )
+            if let blocks = resStatic {
+                XCTAssertEqual(blocks.first?.translatedText, settledText, "Static dialogue translation must never drift or re-translate at tick \(tick)")
+            }
+            XCTAssertEqual(mockTranslator.batchCalls, 1, "Static finished dialogue must NEVER trigger a second translation (tick \(tick))")
+        }
+        let ocrPassesDuringStatic = metrics.snapshot().ocrPasses - ocrPassesBeforeStatic
+        XCTAssertLessThanOrEqual(ocrPassesDuringStatic, 4, "Outside-scan backoff must prevent per-second full-screen OCR over moving clouds, got \(ocrPassesDuringStatic)")
+    }
+
+    @MainActor
+    func testStabilizerReplaceProvisionalRefusesDegradedFollowupAndBottomRightBlinkIgnored() {
+        let full = CGRect(x: 0, y: 0, width: 1, height: 1)
+
+        // 1. Bottom-right blinking `▼` cursor inside a dialogue box must be ignored by `hasROIChanged`.
+        let det = RBTranslationChangeDetector()
+        func renderBottomRightArrow(showArrow: Bool) -> CGImage {
+            let size = CGSize(width: 320, height: 240)
+            let fmt = UIGraphicsImageRendererFormat()
+            fmt.scale = 1.0
+            fmt.opaque = true
+            return UIGraphicsImageRenderer(size: size, format: fmt).image { ctx in
+                UIColor.black.setFill()
+                ctx.fill(CGRect(origin: .zero, size: size))
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: UIFont.systemFont(ofSize: 16, weight: .bold),
+                    .foregroundColor: UIColor.white,
+                ]
+                ("Press B Button to continue." as NSString).draw(at: CGPoint(x: 32, y: 168), withAttributes: attrs)
+                if showArrow {
+                    UIColor.white.setFill()
+                    ctx.fill(CGRect(x: 278, y: 212, width: 10, height: 10))
+                }
+            }.cgImage!
+        }
+        let sigOff = det.signature(from: renderBottomRightArrow(showArrow: false))!
+        let sigOn = det.signature(from: renderBottomRightArrow(showArrow: true))!
+        let box = CGRect(x: 0.08, y: 0.68, width: 0.84, height: 0.26)
+        let roiDelta = RBTranslationChangeDetector.measureROIChange(previous: sigOff, current: sigOn, normalizedBox: box)
+        XCTAssertTrue(roiDelta.isIsolatedBottomIndicatorBlink, "Bottom-right blinking indicator must be recognized")
+        XCTAssertFalse(RBTranslationChangeDetector.hasROIChanged(previous: sigOff, current: sigOn, normalizedBox: box))
+
+        // 2. `replaceProvisional: true` replaces a partial provisional read with a fuller settled read,
+        //    but NEVER lets a shorter degraded follow-up destroy a complete clean translation!
+        var stabilizer = RBTranslationStabilizer()
+        let fullClean = RBTranslatedTextBlock(
+            stableID: "d1",
+            sourceText: "Press B Button to enter any letter you select. Press Y Button to cancel any letter entry.",
+            translatedText: "Appuyez sur le bouton B pour saisir une lettre. Appuyez sur le bouton Y pour annuler.",
+            targetLanguage: "fr",
+            isRightToLeft: false,
+            overlayNormalizedBox: CGRect(x: 0.14, y: 0.66, width: 0.72, height: 0.24),
+            screenIndex: 0,
+            screenOutputRect: full,
+            lineCount: 6,
+            fromCache: false,
+            confidence: 0.90,
+            qualityScore: 0.90
+        )
+        _ = stabilizer.update(with: [fullClean])
+
+        let degradedShort = RBTranslatedTextBlock(
+            stableID: "d2",
+            sourceText: "Press B Button to enter any letter entry.",
+            translatedText: "Appuyez sur le bouton B pour entrer n'importe quelle entrée de lettre.",
+            targetLanguage: "fr",
+            isRightToLeft: false,
+            overlayNormalizedBox: CGRect(x: 0.14, y: 0.66, width: 0.72, height: 0.18),
+            screenIndex: 0,
+            screenOutputRect: full,
+            lineCount: 3,
+            fromCache: false,
+            confidence: 0.80,
+            qualityScore: 0.74
+        )
+        let afterDegraded = stabilizer.update(with: [degradedShort], replaceProvisional: true)
+        XCTAssertEqual(afterDegraded.first?.translatedText, fullClean.translatedText, "Degraded shorter follow-up must NEVER overwrite a complete clean translation")
+    }
 }
