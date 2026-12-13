@@ -123,6 +123,7 @@ public:
     void SetBicubicPresentation(bool enabled) noexcept { use_bicubic_present = enabled; }
     void SavePipelineCache();
     void OnEnterPause();
+    void OnLeavePause();
     void HandleMemoryWarning();
     void LogLifecycleEvent(const char* tag, const std::string& message);
 

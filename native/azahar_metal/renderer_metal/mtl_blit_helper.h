@@ -53,6 +53,7 @@ public:
     bool BlitDepthStencilRaw(id<MTLTexture> src_tex, id<MTLTexture> src_stencil,
                              id<MTLTexture> dst_tex, const VideoCore::TextureBlit& blit,
                              bool copy_stencil = true);
+    void ClearTextureRect(id<MTLTexture> tex, const VideoCore::TextureClear& clear, bool is_color);
 #endif
 
 private:
@@ -62,6 +63,8 @@ private:
                                                     bool with_stencil);
     id<MTLRenderPipelineState> GetStencilBitPipeline(MTLPixelFormat format, bool from_rgba8);
     id<MTLRenderPipelineState> GetPacked16Pipeline(MTLPixelFormat format);
+    id<MTLRenderPipelineState> GetClearColorPipeline(MTLPixelFormat format);
+    id<MTLRenderPipelineState> GetClearDepthPipeline(MTLPixelFormat format, bool with_stencil);
     id<MTLComputePipelineState> MakeComputePipeline(const char* name);
     void EnsureStencilStates();
 #endif
@@ -79,6 +82,8 @@ private:
     id<MTLFunction> rgba8_to_d24s8_depth_frag{nil};
     id<MTLFunction> rgba8_to_d24s8_stencil_frag{nil};
     id<MTLFunction> reinterpret_packed16_frag{nil};
+    id<MTLFunction> clear_color_frag{nil};
+    id<MTLFunction> clear_depth_frag{nil};
 
     id<MTLComputePipelineState> d24s8_to_rgba8_comp{nil};
     id<MTLComputePipelineState> depth_to_buffer_comp{nil};
@@ -86,6 +91,7 @@ private:
     id<MTLSamplerState> nearest_sampler{nil};
     id<MTLSamplerState> linear_sampler{nil};
     id<MTLDepthStencilState> depth_write_state{nil};
+    id<MTLDepthStencilState> depth_stencil_write_state{nil};
     std::array<id<MTLDepthStencilState>, 8> stencil_bit_states{};
     id<MTLTexture> dummy_uint_tex{nil};
 
@@ -93,6 +99,8 @@ private:
     std::unordered_map<u64, id<MTLRenderPipelineState>> depth_pipelines;
     std::unordered_map<u64, id<MTLRenderPipelineState>> stencil_pipelines;
     std::unordered_map<u64, id<MTLRenderPipelineState>> packed16_pipelines;
+    std::unordered_map<u64, id<MTLRenderPipelineState>> clear_color_pipelines;
+    std::unordered_map<u64, id<MTLRenderPipelineState>> clear_depth_pipelines;
 #endif
 };
 

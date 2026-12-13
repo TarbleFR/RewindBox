@@ -883,9 +883,22 @@ static BOOL AzaharMetalLoadCore(NSString* _Nullable* outError) {
     if (!_menuOpen.load(std::memory_order_acquire)) {
         _appBackgroundPaused = YES;
     }
-    // Always re-confirm pause on background entry so Core_SetPaused(1) drains in-flight Metal
-    // command buffers and persists MTLBinaryArchive before iOS suspends the process.
+    // Acquire a short UIBackgroundTask while Core_SetPaused(1) drains in-flight Metal command
+    // buffers and persists MTLBinaryArchive so iOS never suspends the process mid-GPU-drain.
+    UIApplication* app = [UIApplication sharedApplication];
+    __block UIBackgroundTaskIdentifier bgTask = UIBackgroundTaskInvalid;
+    bgTask = [app beginBackgroundTaskWithName:@"AzaharMetal.GPUDrain"
+                            expirationHandler:^{
+                                if (bgTask != UIBackgroundTaskInvalid) {
+                                    [app endBackgroundTask:bgTask];
+                                    bgTask = UIBackgroundTaskInvalid;
+                                }
+                            }];
     _api->set_paused(1);
+    if (bgTask != UIBackgroundTaskInvalid) {
+        [app endBackgroundTask:bgTask];
+        bgTask = UIBackgroundTaskInvalid;
+    }
 }
 
 - (void)onAppWillTerminate:(NSNotification*)note {

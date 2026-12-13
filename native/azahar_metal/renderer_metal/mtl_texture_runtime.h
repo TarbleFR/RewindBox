@@ -311,14 +311,14 @@ public:
     Framebuffer(Framebuffer&& other) noexcept = default;
     Framebuffer& operator=(Framebuffer&& other) noexcept = default;
 
-    bool IsValid() const noexcept { return color_surface != nullptr || depth_surface != nullptr; }
+    bool IsValid() const noexcept { return has_color || has_depth; }
+    bool HasColor() const noexcept { return has_color; }
+    bool HasDepth() const noexcept { return has_depth; }
 
     VideoCore::PixelFormat Format(VideoCore::SurfaceType type) const noexcept {
         return formats[Index(type)];
     }
 
-    Surface* ColorSurface() const noexcept { return color_surface; }
-    Surface* DepthSurface() const noexcept { return depth_surface; }
     u32 ColorLevel() const noexcept { return color_level; }
     u32 DepthLevel() const noexcept { return depth_level; }
     u32 Scale() const noexcept { return res_scale; }
@@ -326,18 +326,12 @@ public:
     u32 Width() const noexcept { return width; }
     u32 Height() const noexcept { return height; }
 
-#ifdef __OBJC__
-    id<MTLTexture> ColorTexture() const noexcept {
-        return color_surface ? color_surface->Texture() : nil;
-    }
-    id<MTLTexture> DepthTexture() const noexcept {
-        return depth_surface ? depth_surface->Texture() : nil;
-    }
-#endif
-
 private:
-    Surface* color_surface{nullptr};
-    Surface* depth_surface{nullptr};
+    // Never cache raw Surface* pointers into RasterizerCache::slot_surfaces:
+    // Common::SlotVector::Reserve() moves all Surfaces and delete[]s the old backing array
+    // whenever capacity doubles! Resolve live Surfaces via FramebufferParams::color_id / depth_id.
+    bool has_color{false};
+    bool has_depth{false};
     std::array<VideoCore::PixelFormat, 2> formats{
         VideoCore::PixelFormat::Invalid,
         VideoCore::PixelFormat::Invalid,

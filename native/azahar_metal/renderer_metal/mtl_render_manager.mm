@@ -18,13 +18,6 @@ RenderManager::~RenderManager() {
     EndRendering();
 }
 
-bool RenderManager::UsesSurface(const Surface* surface) const noexcept {
-    if (!active_encoder || !surface) {
-        return false;
-    }
-    return current_color_surface == surface || current_depth_surface == surface;
-}
-
 bool RenderManager::UsesTexture(id<MTLTexture> tex) const noexcept {
     if (!active_encoder || !tex) {
         return false;
@@ -32,16 +25,17 @@ bool RenderManager::UsesTexture(id<MTLTexture> tex) const noexcept {
     return current_color == tex || current_depth == tex;
 }
 
-void RenderManager::BeginRendering(const Framebuffer* framebuffer, Common::Rectangle<u32>,
+void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* color_surf_in,
+                                   Surface* depth_surf_in, Common::Rectangle<u32>,
                                    bool shadow_rendering, const StencilPlan& stencil_plan) {
     if (!framebuffer) {
         return;
     }
 
-    Surface* color_surf = shadow_rendering ? nullptr : framebuffer->ColorSurface();
-    Surface* depth_surf = shadow_rendering ? nullptr : framebuffer->DepthSurface();
-    id<MTLTexture> color_tex = shadow_rendering ? nil : framebuffer->ColorTexture();
-    id<MTLTexture> depth_tex = shadow_rendering ? nil : framebuffer->DepthTexture();
+    Surface* color_surf = shadow_rendering ? nullptr : color_surf_in;
+    Surface* depth_surf = shadow_rendering ? nullptr : depth_surf_in;
+    id<MTLTexture> color_tex = color_surf ? color_surf->Texture() : nil;
+    id<MTLTexture> depth_tex = depth_surf ? depth_surf->Texture() : nil;
     const u32 color_lvl = shadow_rendering ? 0u : framebuffer->ColorLevel();
     const u32 depth_lvl = shadow_rendering ? 0u : framebuffer->DepthLevel();
 
@@ -52,8 +46,8 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Common::Recta
         target_w = std::max<u32>(1u, framebuffer->Width());
         target_h = std::max<u32>(1u, framebuffer->Height());
         // Flush any pending clear on the shadow storage texture before binding it read/write.
-        if (Surface* shadow_surf = framebuffer->ColorSurface()) {
-            shadow_surf->EnsureMaterialized();
+        if (color_surf_in) {
+            color_surf_in->EnsureMaterialized();
         }
     } else if (color_tex && depth_tex) {
         const u32 cw = std::max<u32>(1u, static_cast<u32>(color_tex.width) >> color_lvl);
@@ -211,8 +205,6 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Common::Recta
         active_encoder.label = shadow_rendering ? @"AzaharMetal.ShadowPass" : @"AzaharMetal.PicaPass";
         current_color = color_tex;
         current_depth = depth_tex;
-        current_color_surface = color_surf;
-        current_depth_surface = depth_surf;
         current_color_level = color_lvl;
         current_depth_level = depth_lvl;
         current_width = std::max<u32>(1u, target_w);
@@ -240,8 +232,6 @@ void RenderManager::EndRendering() {
         active_encoder = nil;
         current_color = nil;
         current_depth = nil;
-        current_color_surface = nullptr;
-        current_depth_surface = nullptr;
         current_color_level = 0;
         current_depth_level = 0;
         current_width = 1;
@@ -253,6 +243,9 @@ void RenderManager::EndRendering() {
         current_stencil_format = MTLPixelFormatInvalid;
         pass_draws = 0;
         kept_open_frames = 0;
+        // Mark that this uncommitted command buffer now contains a completed prior render pass,
+        // so PresentWithoutEndingPass() can never present ahead of this pass's writes.
+        scheduler.NoteNonPassCommand();
         scheduler.MakeDirty(StateFlags::AllDirty);
     }
 }

@@ -409,7 +409,7 @@ bool TextureRuntime::ClearTexture(Surface& surface, const VideoCore::TextureClea
     // Apple Silicon TBDR optimization: fuse full-surface clears into the next render pass's
     // MTLLoadActionClear, completely eliminating standalone clear passes & tile DRAM traffic!
     if (full_surface) {
-        if (renderpass_cache.UsesSurface(&surface)) {
+        if (renderpass_cache.UsesTexture(surface.Texture())) {
             renderpass_cache.EndRendering();
         }
         surface.SetPendingClear(clear.value);
@@ -434,45 +434,12 @@ void TextureRuntime::ClearTextureImmediate(Surface& surface, const VideoCore::Te
     id<MTLTexture> tex = surface.Texture();
     if (!tex) return;
 
-    renderpass_cache.EndRendering();
-
-    @autoreleasepool {
-        id<MTLCommandBuffer> cmd = scheduler.CommandBuffer();
-        if (!cmd) return;
-
-        MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
-        if (surface.type == SurfaceType::Color || surface.type == SurfaceType::Texture) {
-            rp.colorAttachments[0].texture = tex;
-            rp.colorAttachments[0].level = clear.texture_level;
-            rp.colorAttachments[0].slice = clear.texture_layer;
-            rp.colorAttachments[0].loadAction = MTLLoadActionClear;
-            rp.colorAttachments[0].clearColor =
-                MTLClearColorMake(clear.value.color[0], clear.value.color[1],
-                                  clear.value.color[2], clear.value.color[3]);
-            rp.colorAttachments[0].storeAction = MTLStoreActionStore;
-        } else {
-            rp.depthAttachment.texture = tex;
-            rp.depthAttachment.level = clear.texture_level;
-            rp.depthAttachment.slice = clear.texture_layer;
-            rp.depthAttachment.loadAction = MTLLoadActionClear;
-            rp.depthAttachment.clearDepth = clear.value.depth;
-            rp.depthAttachment.storeAction = MTLStoreActionStore;
-            if (HasStencilFormat(tex.pixelFormat)) {
-                rp.stencilAttachment.texture = tex;
-                rp.stencilAttachment.level = clear.texture_level;
-                rp.stencilAttachment.slice = clear.texture_layer;
-                rp.stencilAttachment.loadAction = MTLLoadActionClear;
-                rp.stencilAttachment.clearStencil = clear.value.stencil;
-                rp.stencilAttachment.storeAction = MTLStoreActionStore;
-                surface.stencil_virtual = false;
-            }
-        }
-
-        id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:rp];
-        enc.label = @"AzaharMetal.ClearPass";
-        [enc endEncoding];
-        scheduler.NoteNonPassCommand();
+    const bool is_color =
+        (surface.type == SurfaceType::Color || surface.type == SurfaceType::Texture);
+    if (!is_color && HasStencilFormat(tex.pixelFormat)) {
+        surface.stencil_virtual = false;
     }
+    blit_helper.ClearTextureRect(tex, clear, is_color);
 }
 
 bool TextureRuntime::CopyTextures(Surface& source, Surface& dest,
@@ -546,7 +513,18 @@ bool TextureRuntime::CopyTextures(Surface& source, Surface& dest,
         if (!cmd) return false;
         id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
         blit.label = @"AzaharMetal.CopyTextures";
+        const u32 src_slices = (src_tex.textureType == MTLTextureTypeCube)
+                                   ? 6u
+                                   : static_cast<u32>(std::max<NSUInteger>(1u, src_tex.arrayLength));
+        const u32 dst_slices = (dst_tex.textureType == MTLTextureTypeCube)
+                                   ? 6u
+                                   : static_cast<u32>(std::max<NSUInteger>(1u, dst_tex.arrayLength));
         for (const auto& copy : copies) {
+            if (copy.src_level >= src_tex.mipmapLevelCount ||
+                copy.dst_level >= dst_tex.mipmapLevelCount || copy.src_layer >= src_slices ||
+                copy.dst_layer >= dst_slices) {
+                continue;
+            }
             const u32 sw = std::max<u32>(1u, static_cast<u32>(src_tex.width) >> copy.src_level);
             const u32 sh = std::max<u32>(1u, static_cast<u32>(src_tex.height) >> copy.src_level);
             const u32 dw = std::max<u32>(1u, static_cast<u32>(dst_tex.width) >> copy.dst_level);
@@ -953,7 +931,7 @@ id<MTLTexture> Surface::CopyImageView() noexcept {
 }
 
 void Surface::BlitScale(const VideoCore::TextureBlit& blit, bool up_scale) {
-    if (is_memoryless) {
+    if (is_memoryless || !up_scale) {
         EnsureMaterialized();
     }
     EnsureBaseHandle();
@@ -1291,7 +1269,8 @@ void Surface::ScaleUp(u32 new_scale, u8) {
 
 Framebuffer::Framebuffer(TextureRuntime&, const VideoCore::FramebufferParams& params,
                          Surface* color, Surface* depth_stencil)
-    : VideoCore::FramebufferParams{params}, color_surface{color}, depth_surface{depth_stencil} {
+    : VideoCore::FramebufferParams{params}, has_color{color != nullptr},
+      has_depth{depth_stencil != nullptr} {
     if (color) {
         formats[Index(SurfaceType::Color)] = color->pixel_format;
         width = color->GetScaledWidth();

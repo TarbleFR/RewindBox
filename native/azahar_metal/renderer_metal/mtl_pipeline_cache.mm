@@ -92,7 +92,7 @@ void CanonicalizePipelineState(StaticPipelineInfo& st) noexcept {
 }
 
 constexpr u32 kManifestMagic = 0x504D4252u; // "RBMP"
-constexpr u32 kManifestVersion = 5u;
+constexpr u32 kManifestVersion = 6u;
 constexpr u32 kMaxManifestVs = 4096u;
 constexpr u32 kMaxManifestFs = 8192u;
 constexpr u32 kMaxManifestPso = 16384u;
@@ -285,6 +285,11 @@ void MetalWorkerPool::WaitForRequests() {
     idle_cv.wait(lk, [this] { return queue.empty() && active_tasks == 0; });
 }
 
+bool MetalWorkerPool::IsIdle() const {
+    std::scoped_lock lk{queue_mutex};
+    return queue.empty() && active_tasks == 0;
+}
+
 void* MetalWorkerPool::WorkerEntry(void* arg) {
     static_cast<MetalWorkerPool*>(arg)->WorkerLoop();
     return nullptr;
@@ -420,7 +425,7 @@ std::string PipelineCache::GetArchivePath() const {
         return {};
     }
     const NSOperatingSystemVersion os_ver = [[NSProcessInfo processInfo] operatingSystemVersion];
-    return fmt::format("{}/{:016X}_{}_ios{}_{}_msl3_v5.metallibarchive", cache_dir, program_id,
+    return fmt::format("{}/{:016X}_{}_ios{}_{}_msl3_v6.metallibarchive", cache_dir, program_id,
                        instance.GetGPUFamilyName(), static_cast<long>(os_ver.majorVersion),
                        static_cast<long>(os_ver.minorVersion));
 }
@@ -589,6 +594,7 @@ void PipelineCache::PrewarmFromManifest() {
         r.uses_fb_fetch = (flags & 2u) != 0;
         r.is_shadow = (flags & 4u) != 0;
         r.alpha_test_never = (flags & 8u) != 0;
+        r.depth_only_noop = (flags & 16u) != 0;
         loaded_fs.push_back(std::move(r));
     }
 
@@ -677,6 +683,7 @@ void PipelineCache::PrewarmFromManifest() {
             entry->uses_fb_fetch = r.uses_fb_fetch;
             entry->is_shadow = r.is_shadow;
             entry->alpha_test_never = r.alpha_test_never;
+            entry->depth_only_noop = r.depth_only_noop;
             entry->used_tex_mask = r.used_tex_mask;
             entry->msl_source = std::move(r.msl_source);
             fs_cache.emplace(r.hash, entry);
@@ -755,10 +762,12 @@ void PipelineCache::PrewarmFromManifest() {
                                         ? trivial_vs_fn
                                         : (job.vs_ref ? job.vs_ref->function : nil);
             id<MTLFunction> fs_fn = job.fs_ref ? job.fs_ref->function : nil;
+            const auto cfmt = static_cast<MTLPixelFormat>(job.rec.color_fmt);
+            const bool archivable = CanArchivePipeline(job.rec.st, cfmt, job.fs_ref.get());
             id<MTLRenderPipelineState> built = BuildRenderPipelineSync(
-                job.rec.st, vs_fn, fs_fn, static_cast<MTLPixelFormat>(job.rec.color_fmt),
+                job.rec.st, vs_fn, fs_fn, cfmt,
                 static_cast<MTLPixelFormat>(job.rec.depth_fmt),
-                static_cast<MTLPixelFormat>(job.rec.stencil_fmt), true, true);
+                static_cast<MTLPixelFormat>(job.rec.stencil_fmt), archivable, true);
             if (built) {
                 job.pso_entry->pipeline = built;
             } else {
@@ -826,7 +835,8 @@ void PipelineCache::SaveManifestNow() {
             const u8 flags = static_cast<u8>((r.writes_depth ? 1u : 0u) |
                                              (r.uses_fb_fetch ? 2u : 0u) |
                                              (r.is_shadow ? 4u : 0u) |
-                                             (r.alpha_test_never ? 8u : 0u));
+                                             (r.alpha_test_never ? 8u : 0u) |
+                                             (r.depth_only_noop ? 16u : 0u));
             WritePod(out, flags);
             WritePod(out, r.used_tex_mask);
             WriteString(out, r.msl_source);
@@ -1019,19 +1029,20 @@ void PipelineCache::TickFrame() {
         frames_since_archive_add = 0;
         return;
     }
+    // Wait until background PSO compilation workers are idle so gpuarchiver never contends with
+    // MTLCompilerService during a cold boot or scene-transition compilation burst.
+    if (!workers.IsIdle()) {
+        frames_since_archive_add = 0;
+        return;
+    }
     const u64 cur_count = archive_dirty_count.load(std::memory_order_acquire);
     if (cur_count != last_observed_dirty_count) {
         last_observed_dirty_count = cur_count;
         frames_since_archive_add = 0;
-        // Flush promptly during large initial PSO bursts so even a short session persists cache.
-        if (cur_count - last_saved_dirty_count >= 16) {
-            last_saved_dirty_count = cur_count;
-            SaveBinaryArchiveAsync();
-        }
         return;
     }
-    // Debounce ~3 seconds (180 frames) after the last new pipeline before persisting to disk.
-    if (++frames_since_archive_add >= 180) {
+    // Debounce ~2 seconds (120 idle frames) after the last new pipeline before persisting to disk.
+    if (++frames_since_archive_add >= 120) {
         frames_since_archive_add = 0;
         last_saved_dirty_count = cur_count;
         SaveBinaryArchiveAsync();
@@ -1351,6 +1362,7 @@ void PipelineCache::UseFragmentShader(const Pica::RegsInternal& regs,
             entry->uses_fb_fetch = generated.uses_framebuffer_fetch;
             entry->is_shadow = generated.is_shadow_rendering;
             entry->alpha_test_never = generated.alpha_test_never;
+            entry->depth_only_noop = generated.depth_only_noop;
             entry->used_tex_mask = generated.used_tex_mask;
             entry->msl_source = std::move(generated.source);
             fs_cache.emplace(hash, entry);
@@ -1365,6 +1377,7 @@ void PipelineCache::UseFragmentShader(const Pica::RegsInternal& regs,
                                               .uses_fb_fetch = entry->uses_fb_fetch,
                                               .is_shadow = entry->is_shadow,
                                               .alpha_test_never = entry->alpha_test_never,
+                                              .depth_only_noop = entry->depth_only_noop,
                                               .used_tex_mask = entry->used_tex_mask,
                                               .msl_source = entry->msl_source,
                                           })
@@ -1560,11 +1573,36 @@ MTLRenderPipelineDescriptor* PipelineCache::MakeRenderPipelineDescriptor(
     return desc;
 }
 
+bool PipelineCache::CanArchivePipeline(const StaticPipelineInfo& st, MTLPixelFormat color_fmt,
+                                       const CompiledFunctionEntry* fs_ref) const noexcept {
+    // Exclude pipelines whose fragment stage Apple's AGX/LLVM compiler strips out as a no-op
+    // (attachmentless shadow, no color target, zero color write mask, alpha_test_never, or
+    // depth_only_noop), which otherwise causes gpuarchiver serializeToURL: to fail with
+    // "expecting 'fragment' stage in pipeline no. 'N'".
+    if (st.is_shadow_rendering || (st.is_trivial_vs && !trivial_vs_archivable)) {
+        return false;
+    }
+    if (color_fmt == MTLPixelFormatInvalid) {
+        return false;
+    }
+    u32 mask = st.blending.color_write_mask;
+    if (!st.blending.blend_enable &&
+        st.blending.logic_op == Pica::FramebufferRegs::LogicOp::NoOp) {
+        mask = 0;
+    }
+    if (mask == 0) {
+        return false;
+    }
+    if (fs_ref && (fs_ref->alpha_test_never || fs_ref->depth_only_noop)) {
+        return false;
+    }
+    return true;
+}
+
 id<MTLRenderPipelineState> PipelineCache::TryLookupBinaryArchive(
     const StaticPipelineInfo& st, id<MTLFunction> vs_fn, id<MTLFunction> fs_fn,
     MTLPixelFormat color_fmt, MTLPixelFormat depth_fmt, MTLPixelFormat stencil_fmt) {
-    if (!vs_fn || !fs_fn || st.is_shadow_rendering ||
-        (st.is_trivial_vs && !trivial_vs_archivable)) {
+    if (!vs_fn || !fs_fn || !CanArchivePipeline(st, color_fmt, nullptr)) {
         return nil;
     }
     @autoreleasepool {
@@ -1610,10 +1648,9 @@ id<MTLRenderPipelineState> PipelineCache::BuildRenderPipelineSync(const StaticPi
                                                                   bool is_async) {
     if (!vs_fn || !fs_fn) return nil;
 
-    // Attachmentless shadow pipelines and pipelines referencing offline default.metallib stages
-    // can poison MTLBinaryArchive serialization on iOS drivers; keep them in memory only.
-    const bool use_archive =
-        add_to_archive && !st.is_shadow_rendering && (!st.is_trivial_vs || trivial_vs_archivable);
+    // Attachmentless shadow, depth-only / zero-color-write, and non-archivable trivial-VS
+    // pipelines can poison MTLBinaryArchive serialization on iOS drivers; keep them in memory only.
+    const bool use_archive = add_to_archive && CanArchivePipeline(st, color_fmt, nullptr);
 
     @autoreleasepool {
         id<MTLDevice> dev = instance.GetDevice();
@@ -1827,8 +1864,9 @@ bool PipelineCache::BindPipeline(const PipelineInfo& info, bool wait_built) {
             wait_built || st.is_shadow_rendering || current_fs_writes_depth ||
             current_fs_uses_fb_fetch;
 
+        const bool archivable = CanArchivePipeline(st, color_fmt, fs_ref.get());
         auto finish_pso_build = [this, st, pso_entry, vs_ref, fs_ref, is_trivial, color_fmt,
-                                 depth_fmt, stencil_fmt](bool is_async) {
+                                 depth_fmt, stencil_fmt, archivable](bool is_async) {
             if (vs_ref && !is_trivial) {
                 EnsureVertexCompiled(vs_ref);
             }
@@ -1839,7 +1877,7 @@ bool PipelineCache::BindPipeline(const PipelineInfo& info, bool wait_built) {
                 is_trivial ? trivial_vs_fn : (vs_ref ? vs_ref->function : nil);
             id<MTLFunction> fs_fn = fs_ref ? fs_ref->function : nil;
             id<MTLRenderPipelineState> built = BuildRenderPipelineSync(
-                st, vs_fn, fs_fn, color_fmt, depth_fmt, stencil_fmt, true, is_async);
+                st, vs_fn, fs_fn, color_fmt, depth_fmt, stencil_fmt, archivable, is_async);
             if (built) {
                 pso_entry->pipeline = built;
             } else {
@@ -1878,7 +1916,7 @@ bool PipelineCache::BindPipeline(const PipelineInfo& info, bool wait_built) {
                                   : nil);
             id<MTLFunction> ready_fs =
                 (fs_ref && fs_ref->ready.load(std::memory_order_acquire)) ? fs_ref->function : nil;
-            if (ready_vs && ready_fs) {
+            if (archivable && ready_vs && ready_fs) {
                 if (id<MTLRenderPipelineState> archived = TryLookupBinaryArchive(
                         st, ready_vs, ready_fs, color_fmt, depth_fmt, stencil_fmt)) {
                     pso_entry->started.store(true, std::memory_order_release);
@@ -1953,7 +1991,7 @@ bool PipelineCache::BindPipeline(const PipelineInfo& info, bool wait_built) {
                 id<MTLFunction> ready_fs =
                     (fs_ref && fs_ref->ready.load(std::memory_order_acquire)) ? fs_ref->function
                                                                               : nil;
-                if (ready_vs && ready_fs) {
+                if (archivable && ready_vs && ready_fs) {
                     bool expected = false;
                     if (pso_entry->started.compare_exchange_strong(expected, true,
                                                                    std::memory_order_acq_rel)) {

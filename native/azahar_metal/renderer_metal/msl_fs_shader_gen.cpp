@@ -214,6 +214,7 @@ public:
         result.uses_framebuffer_fetch = use_fb_fetch && !depth_only_noop;
         result.is_shadow_rendering = is_shadow;
         result.alpha_test_never = alpha_never;
+        result.depth_only_noop = depth_only_noop;
 
         if (!alpha_never && !depth_only_noop) {
             AnalyzeUsage(is_shadow);

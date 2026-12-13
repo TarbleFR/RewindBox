@@ -38,8 +38,11 @@ public:
     RenderManager& operator=(const RenderManager&) = delete;
 
     /// Begins or continues an active render pass on `framebuffer`.
-    void BeginRendering(const Framebuffer* framebuffer, Common::Rectangle<u32> render_rect,
-                        bool shadow_rendering = false, const StencilPlan& stencil_plan = {});
+    /// `color_surf` and `depth_surf` must be freshly resolved from RasterizerCache after all
+    /// slot_surfaces insertions for this draw (never cached across SlotVector::Reserve()).
+    void BeginRendering(const Framebuffer* framebuffer, Surface* color_surf, Surface* depth_surf,
+                        Common::Rectangle<u32> render_rect, bool shadow_rendering = false,
+                        const StencilPlan& stencil_plan = {});
 
     /// Ends the active render command encoder, if any.
     void EndRendering();
@@ -53,9 +56,6 @@ public:
     /// Tracks how many Present boundaries the currently open pass has spanned.
     u32 KeptOpenFrames() const noexcept { return kept_open_frames; }
     void NoteKeptOpenFrame() noexcept { ++kept_open_frames; }
-
-    /// Returns true if `surface` is currently bound as an attachment in the open render pass.
-    bool UsesSurface(const Surface* surface) const noexcept;
 
 #ifdef __OBJC__
     /// Returns true if `tex` is bound as color or depth attachment of the open render pass.
@@ -94,8 +94,6 @@ private:
     void* current_depth{nullptr};
 #endif
 
-    const Surface* current_color_surface{nullptr};
-    const Surface* current_depth_surface{nullptr};
     u32 current_color_level{0};
     u32 current_depth_level{0};
     u32 current_width{1};

@@ -64,6 +64,7 @@ public:
 
     void QueueWork(std::function<void()> task);
     void WaitForRequests();
+    [[nodiscard]] bool IsIdle() const;
 
 private:
     static void* WorkerEntry(void* arg);
@@ -71,7 +72,7 @@ private:
 
     std::string pool_name;
     std::vector<pthread_t> threads;
-    std::mutex queue_mutex;
+    mutable std::mutex queue_mutex;
     std::condition_variable work_cv;
     std::condition_variable idle_cv;
     std::deque<std::function<void()>> queue;
@@ -197,6 +198,7 @@ struct CompiledFunctionEntry {
     bool uses_fb_fetch{false};
     bool is_shadow{false};
     bool alpha_test_never{false};
+    bool depth_only_noop{false};
     u8 used_tex_mask{0x0Fu};
     std::string msl_source;
 #ifdef __OBJC__
@@ -277,6 +279,7 @@ private:
         bool uses_fb_fetch{false};
         bool is_shadow{false};
         bool alpha_test_never{false};
+        bool depth_only_noop{false};
         u8 used_tex_mask{0x0Fu};
         std::string msl_source;
     };
@@ -313,6 +316,8 @@ private:
                                                               MTLPixelFormat depth_fmt,
                                                               MTLPixelFormat stencil_fmt) const;
     NSArray<id<MTLBinaryArchive>>* ActiveBinaryArchivesLocked() const;
+    bool CanArchivePipeline(const StaticPipelineInfo& st, MTLPixelFormat color_fmt,
+                            const CompiledFunctionEntry* fs_ref) const noexcept;
     id<MTLRenderPipelineState> TryLookupBinaryArchive(const StaticPipelineInfo& st,
                                                       id<MTLFunction> vs_fn,
                                                       id<MTLFunction> fs_fn,

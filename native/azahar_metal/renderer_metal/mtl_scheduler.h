@@ -107,6 +107,14 @@ public:
         return has_pre_pass_commands;
     }
 
+    void SetBackgrounded(bool bg) noexcept {
+        backgrounded.store(bg, std::memory_order_release);
+    }
+
+    [[nodiscard]] bool IsBackgrounded() const noexcept {
+        return backgrounded.load(std::memory_order_acquire);
+    }
+
 #ifdef __OBJC__
     /// Returns the active command buffer, allocating a new one lazily if needed.
     id<MTLCommandBuffer> CommandBuffer();
@@ -141,6 +149,7 @@ private:
     std::array<u64, 8> frame_ticks{};
     u32 frame_tick_count{0};
     bool has_pre_pass_commands{false};
+    std::atomic<bool> backgrounded{false};
     std::atomic<u32> present_error_log_count{0};
 
 #ifdef __OBJC__

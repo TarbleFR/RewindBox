@@ -866,6 +866,7 @@ void* AzaharMetalEmuThreadEntry(void* arg) {
     auto& system = *static_cast<Core::System*>(arg);
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
     pthread_setname_np("AzaharMetal.Emu");
+    system.RegisterCoreLoopThreadId();
     {
         std::scoped_lock plock{g_session.pause_mutex};
         g_session.emu_thread_id = std::this_thread::get_id();
@@ -894,6 +895,12 @@ void* AzaharMetalEmuThreadEntry(void* arg) {
                                g_session.stop_requested.load(std::memory_order_acquire);
                     });
                     g_session.emu_paused_ack.store(false, std::memory_order_release);
+                    plock.unlock();
+                    if (!g_session.stop_requested.load(std::memory_order_acquire)) {
+                        if (auto* renderer = g_session.ActiveMetalRenderer()) {
+                            renderer->OnLeavePause();
+                        }
+                    }
                     continue;
                 }
 
@@ -1280,7 +1287,7 @@ void Core_SetPaused(int paused) {
         // for AzaharMetal.Emu to finish its current frame and drain Metal GPU command buffers.
         if (p && g_session.running.load(std::memory_order_acquire) &&
             std::this_thread::get_id() != g_session.emu_thread_id) {
-            g_session.pause_cv.wait_for(lock, std::chrono::milliseconds(250), [] {
+            g_session.pause_cv.wait_for(lock, std::chrono::milliseconds(1500), [] {
                 return g_session.emu_paused_ack.load(std::memory_order_acquire) ||
                        !g_session.running.load(std::memory_order_acquire) ||
                        g_session.stop_requested.load(std::memory_order_acquire);
@@ -1298,9 +1305,10 @@ void Core_RequestStop(void) {
         std::scoped_lock lock{g_session.pause_mutex};
         g_session.pause_cv.notify_all();
     }
-    if (Core::System::GetInstance().IsPoweredOn()) {
-        Core::System::GetInstance().RequestShutdown();
-    }
+    // Do NOT call Core::System::GetInstance().RequestShutdown(): Core::System is a process-wide
+    // singleton whose `current_signal` is neither cleared by Shutdown() nor Load(). Calling
+    // RequestShutdown() after AzaharMetal.Emu exits on `stop_requested` leaves a stale
+    // Signal::Shutdown that immediately aborts the next launch's first RunLoop() call!
 }
 
 int Core_Shutdown(uint32_t, char*, size_t) {
@@ -1549,7 +1557,7 @@ const NeoAzaharMetalAPI g_api = {
     sizeof(NeoAzaharMetalAPI),
     NEO_AZAHAR_METAL_ABI_VERSION,
     NEO_AZAHAR_METAL_SOURCE_REVISION,
-    "Azahar-Metal-2127.0-rc8",
+    "Azahar-Metal-2127.0-rc9",
     &Core_CreateRenderView,
     &Core_ReleaseRenderView,
     &Core_SetExternalLayer,

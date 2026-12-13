@@ -4,6 +4,8 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 
+#include <algorithm>
+
 #include "common/logging/log.h"
 #include "video_core/renderer_metal/mtl_blit_helper.h"
 #include "video_core/renderer_metal/mtl_instance.h"
@@ -29,6 +31,14 @@ struct ComputeCopyInfo {
     s32 extent[2];
     u32 stride_pixels;
     u32 format_kind;
+};
+
+struct ClearPushConstants {
+    f32 color[4];
+    f32 depth;
+    f32 pad0;
+    f32 pad1;
+    f32 pad2;
 };
 
 u32 Packed16Code(VideoCore::PixelFormat fmt) {
@@ -61,6 +71,8 @@ BlitHelper::BlitHelper(const Instance& instance_, Scheduler& scheduler_,
         rgba8_to_d24s8_stencil_frag =
             [lib newFunctionWithName:@"metal_rgba8_to_d24s8_stencil_bit_frag"];
         reinterpret_packed16_frag = [lib newFunctionWithName:@"metal_reinterpret_packed16_frag"];
+        clear_color_frag = [lib newFunctionWithName:@"metal_clear_color_frag"];
+        clear_depth_frag = [lib newFunctionWithName:@"metal_clear_depth_frag"];
 
         d24s8_to_rgba8_comp = MakeComputePipeline("metal_d24s8_to_rgba8_comp");
         depth_to_buffer_comp = MakeComputePipeline("metal_depth_to_buffer_comp");
@@ -80,6 +92,20 @@ BlitHelper::BlitHelper(const Instance& instance_, Scheduler& scheduler_,
         dsd.depthCompareFunction = MTLCompareFunctionAlways;
         dsd.depthWriteEnabled = YES;
         depth_write_state = [dev newDepthStencilStateWithDescriptor:dsd];
+
+        MTLStencilDescriptor* clear_sd = [[MTLStencilDescriptor alloc] init];
+        clear_sd.stencilCompareFunction = MTLCompareFunctionAlways;
+        clear_sd.stencilFailureOperation = MTLStencilOperationReplace;
+        clear_sd.depthFailureOperation = MTLStencilOperationReplace;
+        clear_sd.depthStencilPassOperation = MTLStencilOperationReplace;
+        clear_sd.readMask = 0xFF;
+        clear_sd.writeMask = 0xFF;
+        MTLDepthStencilDescriptor* dsd_s = [[MTLDepthStencilDescriptor alloc] init];
+        dsd_s.depthCompareFunction = MTLCompareFunctionAlways;
+        dsd_s.depthWriteEnabled = YES;
+        dsd_s.frontFaceStencil = clear_sd;
+        dsd_s.backFaceStencil = clear_sd;
+        depth_stencil_write_state = [dev newDepthStencilStateWithDescriptor:dsd_s];
 
         // 1x1 R8Uint dummy texture so DepthToBuffer never binds a float depth texture
         // to texture2d<uint> stencil_tex [[texture(1)]] on D16/D24 surfaces.
@@ -111,11 +137,14 @@ BlitHelper::~BlitHelper() {
         depth_pipelines.clear();
         stencil_pipelines.clear();
         packed16_pipelines.clear();
+        clear_color_pipelines.clear();
+        clear_depth_pipelines.clear();
         for (auto& st : stencil_bit_states) {
             st = nil;
         }
         dummy_uint_tex = nil;
         depth_write_state = nil;
+        depth_stencil_write_state = nil;
         nearest_sampler = nil;
         linear_sampler = nil;
         d24s8_to_rgba8_comp = nil;
@@ -128,6 +157,8 @@ BlitHelper::~BlitHelper() {
         rgba8_to_d24s8_depth_frag = nil;
         rgba8_to_d24s8_stencil_frag = nil;
         reinterpret_packed16_frag = nil;
+        clear_color_frag = nil;
+        clear_depth_frag = nil;
     }
 }
 
@@ -253,6 +284,152 @@ id<MTLRenderPipelineState> BlitHelper::GetPacked16Pipeline(MTLPixelFormat format
     return pso;
 }
 
+id<MTLRenderPipelineState> BlitHelper::GetClearColorPipeline(MTLPixelFormat format) {
+    const u64 key = static_cast<u64>(format);
+    if (auto it = clear_color_pipelines.find(key); it != clear_color_pipelines.end()) {
+        return it->second;
+    }
+    if (!fullscreen_vert || !clear_color_frag) return nil;
+    MTLRenderPipelineDescriptor* desc = [[MTLRenderPipelineDescriptor alloc] init];
+    desc.vertexFunction = fullscreen_vert;
+    desc.fragmentFunction = clear_color_frag;
+    desc.colorAttachments[0].pixelFormat = format;
+    NSError* err = nil;
+    id<MTLRenderPipelineState> pso =
+        [instance.GetDevice() newRenderPipelineStateWithDescriptor:desc error:&err];
+    if (pso) {
+        clear_color_pipelines.emplace(key, pso);
+    }
+    return pso;
+}
+
+id<MTLRenderPipelineState> BlitHelper::GetClearDepthPipeline(MTLPixelFormat format,
+                                                             bool with_stencil) {
+    const bool attach_stencil =
+        with_stencil && (format == MTLPixelFormatDepth32Float_Stencil8);
+    const u64 key = (static_cast<u64>(format) << 1) | (attach_stencil ? 1ULL : 0ULL);
+    if (auto it = clear_depth_pipelines.find(key); it != clear_depth_pipelines.end()) {
+        return it->second;
+    }
+    if (!fullscreen_vert || !clear_depth_frag) return nil;
+    MTLRenderPipelineDescriptor* desc = [[MTLRenderPipelineDescriptor alloc] init];
+    desc.vertexFunction = fullscreen_vert;
+    desc.fragmentFunction = clear_depth_frag;
+    desc.depthAttachmentPixelFormat = format;
+    if (attach_stencil) {
+        desc.stencilAttachmentPixelFormat = format;
+    }
+    NSError* err = nil;
+    id<MTLRenderPipelineState> pso =
+        [instance.GetDevice() newRenderPipelineStateWithDescriptor:desc error:&err];
+    if (pso) {
+        clear_depth_pipelines.emplace(key, pso);
+    }
+    return pso;
+}
+
+void BlitHelper::ClearTextureRect(id<MTLTexture> tex, const VideoCore::TextureClear& clear,
+                                  bool is_color) {
+    if (!tex) return;
+    const u32 slices = (tex.textureType == MTLTextureTypeCube)
+                           ? 6u
+                           : static_cast<u32>(std::max<NSUInteger>(1u, tex.arrayLength));
+    if (clear.texture_level >= tex.mipmapLevelCount || clear.texture_layer >= slices) {
+        return;
+    }
+    const u32 mip_w = std::max<u32>(1u, static_cast<u32>(tex.width) >> clear.texture_level);
+    const u32 mip_h = std::max<u32>(1u, static_cast<u32>(tex.height) >> clear.texture_level);
+    const u32 left = std::min(clear.texture_rect.left, mip_w);
+    const u32 bottom = std::min(clear.texture_rect.bottom, mip_h);
+    const u32 right = std::min(clear.texture_rect.right, mip_w);
+    const u32 top = std::min(clear.texture_rect.top, mip_h);
+    if (right <= left || top <= bottom) {
+        return;
+    }
+
+    const bool full_mip_rect = (left == 0 && bottom == 0 && right == mip_w && top == mip_h);
+    renderpass_cache.EndRendering();
+
+    @autoreleasepool {
+        id<MTLCommandBuffer> cmd = scheduler.CommandBuffer();
+        if (!cmd) return;
+
+        const bool has_stencil =
+            !is_color && (tex.pixelFormat == MTLPixelFormatDepth32Float_Stencil8);
+        MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
+        if (is_color) {
+            rp.colorAttachments[0].texture = tex;
+            rp.colorAttachments[0].level = clear.texture_level;
+            rp.colorAttachments[0].slice = clear.texture_layer;
+            rp.colorAttachments[0].loadAction =
+                full_mip_rect ? MTLLoadActionClear : MTLLoadActionLoad;
+            rp.colorAttachments[0].clearColor =
+                MTLClearColorMake(clear.value.color[0], clear.value.color[1],
+                                  clear.value.color[2], clear.value.color[3]);
+            rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+        } else {
+            rp.depthAttachment.texture = tex;
+            rp.depthAttachment.level = clear.texture_level;
+            rp.depthAttachment.slice = clear.texture_layer;
+            rp.depthAttachment.loadAction =
+                full_mip_rect ? MTLLoadActionClear : MTLLoadActionLoad;
+            rp.depthAttachment.clearDepth = clear.value.depth;
+            rp.depthAttachment.storeAction = MTLStoreActionStore;
+            if (has_stencil) {
+                rp.stencilAttachment.texture = tex;
+                rp.stencilAttachment.level = clear.texture_level;
+                rp.stencilAttachment.slice = clear.texture_layer;
+                rp.stencilAttachment.loadAction =
+                    full_mip_rect ? MTLLoadActionClear : MTLLoadActionLoad;
+                rp.stencilAttachment.clearStencil = clear.value.stencil;
+                rp.stencilAttachment.storeAction = MTLStoreActionStore;
+            }
+        }
+
+        id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:rp];
+        if (!enc) return;
+        enc.label = full_mip_rect ? @"AzaharMetal.ClearPass" : @"AzaharMetal.ClearRectPass";
+        if (!full_mip_rect) {
+            id<MTLRenderPipelineState> pso =
+                is_color ? GetClearColorPipeline(tex.pixelFormat)
+                         : GetClearDepthPipeline(tex.pixelFormat, has_stencil);
+            if (pso) {
+                BlitPushConstants v_pc{};
+                v_pc.tex_scale[0] = 1.0f;
+                v_pc.tex_scale[1] = 1.0f;
+                ClearPushConstants f_pc{};
+                f_pc.color[0] = clear.value.color[0];
+                f_pc.color[1] = clear.value.color[1];
+                f_pc.color[2] = clear.value.color[2];
+                f_pc.color[3] = clear.value.color[3];
+                f_pc.depth = clear.value.depth;
+                [enc setRenderPipelineState:pso];
+                [enc setViewport:MTLViewport{
+                                     static_cast<double>(left),
+                                     static_cast<double>(bottom),
+                                     static_cast<double>(right - left),
+                                     static_cast<double>(top - bottom),
+                                     0.0,
+                                     1.0,
+                                 }];
+                [enc setScissorRect:MTLScissorRect{left, bottom, right - left, top - bottom}];
+                if (!is_color) {
+                    [enc setDepthStencilState:(has_stencil ? depth_stencil_write_state
+                                                           : depth_write_state)];
+                    if (has_stencil) {
+                        [enc setStencilReferenceValue:clear.value.stencil];
+                    }
+                }
+                [enc setVertexBytes:&v_pc length:sizeof(v_pc) atIndex:0];
+                [enc setFragmentBytes:&f_pc length:sizeof(f_pc) atIndex:0];
+                [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+            }
+        }
+        [enc endEncoding];
+        scheduler.NoteNonPassCommand();
+    }
+}
+
 void BlitHelper::BlitColorTexture(id<MTLTexture> src_tex, u32 src_level, u32 src_layer,
                                   id<MTLTexture> dst_tex, u32 dst_level, u32 dst_layer,
                                   const VideoCore::TextureBlit& blit, bool linear, u32 box_flags) {
@@ -267,7 +444,14 @@ void BlitHelper::BlitColorTexture(id<MTLTexture> src_tex, u32 src_level, u32 src
             GetColorBlitPipeline(dst_tex.pixelFormat, box_flags != 0);
         if (!pso) return;
 
-        if (src_level >= src_tex.mipmapLevelCount || dst_level >= dst_tex.mipmapLevelCount) {
+        const u32 src_slices = (src_tex.textureType == MTLTextureTypeCube)
+                                   ? 6u
+                                   : static_cast<u32>(std::max<NSUInteger>(1u, src_tex.arrayLength));
+        const u32 dst_slices = (dst_tex.textureType == MTLTextureTypeCube)
+                                   ? 6u
+                                   : static_cast<u32>(std::max<NSUInteger>(1u, dst_tex.arrayLength));
+        if (src_level >= src_tex.mipmapLevelCount || dst_level >= dst_tex.mipmapLevelCount ||
+            src_layer >= src_slices || dst_layer >= dst_slices) {
             return;
         }
         const u32 src_w = std::max<u32>(1u, static_cast<u32>(src_tex.width) >> src_level);

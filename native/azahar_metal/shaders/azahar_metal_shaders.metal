@@ -94,6 +94,27 @@ fragment DepthOnlyOut metal_blit_depth_frag(
     return out;
 }
 
+// Scissored partial-rect clear shaders (preserves pixels outside clear.texture_rect)
+struct ClearPushConstants {
+    float4 color;
+    float depth;
+    float pad0;
+    float pad1;
+    float pad2;
+};
+
+fragment float4 metal_clear_color_frag(
+    constant ClearPushConstants& pc [[buffer(0)]]) {
+    return pc.color;
+}
+
+fragment DepthOnlyOut metal_clear_depth_frag(
+    constant ClearPushConstants& pc [[buffer(0)]]) {
+    DepthOnlyOut out;
+    out.depth = pc.depth;
+    return out;
+}
+
 // Per-bit stencil copy: renders a single bit plane (pc.bit_mask = 1<<bit),
 // discarding fragments whose source stencil lacks that bit.
 fragment void metal_blit_stencil_bit_frag(

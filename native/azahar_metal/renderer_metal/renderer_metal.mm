@@ -114,9 +114,15 @@ void RendererMetal::SavePipelineCache() {
 
 void RendererMetal::OnEnterPause() {
     // Drain all in-flight GPU work (including kept-open-pass presents) before iOS background
-    // suspension so Metal never trips BackgroundExecutionNotPermitted, then persist PSO cache.
+    // suspension so Metal never trips BackgroundExecutionNotPermitted, gate any further GPU
+    // commits while paused/backgrounded, then persist the PSO cache.
     scheduler.Finish();
+    scheduler.SetBackgrounded(true);
     rasterizer.SavePipelineCache();
+}
+
+void RendererMetal::OnLeavePause() {
+    scheduler.SetBackgrounded(false);
 }
 
 void RendererMetal::HandleMemoryWarning() {

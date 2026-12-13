@@ -525,11 +525,16 @@ void RasterizerMetal::SyncAndUploadLUTs() {
     fs_data_dirty = true;
 }
 
-void RasterizerMetal::SyncTextureUnits(const Framebuffer* framebuffer, u8 used_tex_mask) {
+void RasterizerMetal::SyncTextureUnits(VideoCore::SurfaceId fb_color_id, bool shadow_rendering,
+                                       u8 used_tex_mask) {
     using TexType = Pica::TexturingRegs::TextureConfig::TextureType;
-    Surface& null_2d = res_cache.GetSurface(VideoCore::NULL_SURFACE_ID);
-    Surface& null_cube = res_cache.GetSurface(VideoCore::NULL_SURFACE_CUBE_ID);
-    Sampler& null_smp = res_cache.GetSampler(VideoCore::NULL_SAMPLER_ID);
+    // Snapshot ARC Metal handles up front instead of keeping Surface&/Sampler& references across
+    // GetTextureSurface()/GetTextureCube()/GetSampler(), which can trigger SlotVector::Reserve()!
+    id<MTLTexture> null_2d_view = res_cache.GetSurface(VideoCore::NULL_SURFACE_ID).SampleView();
+    id<MTLTexture> null_2d_storage = res_cache.GetSurface(VideoCore::NULL_SURFACE_ID).StorageView();
+    id<MTLTexture> null_cube_view =
+        res_cache.GetSurface(VideoCore::NULL_SURFACE_CUBE_ID).SampleView();
+    id<MTLSamplerState> null_smp_handle = res_cache.GetSampler(VideoCore::NULL_SAMPLER_ID).Handle();
 
     user_config.use_custom_normal.Assign(0);
     const auto pica_textures = regs.texturing.GetTextures();
@@ -537,8 +542,8 @@ void RasterizerMetal::SyncTextureUnits(const Framebuffer* framebuffer, u8 used_t
     // Always keep slot 0 valid for the precompiled async fallback shader even if the
     // specialized shader omits tex0; skip cache lookups for any unit unused by the FS.
     if ((used_tex_mask & 0x01u) == 0) {
-        bound_textures[TEXTURE_SLOT_TEX0] = null_2d.SampleView();
-        bound_samplers[0] = null_smp.Handle();
+        bound_textures[TEXTURE_SLOT_TEX0] = null_2d_view;
+        bound_samplers[0] = null_smp_handle;
     }
 
     for (u32 i = 0; i < pica_textures.size(); ++i) {
@@ -547,11 +552,11 @@ void RasterizerMetal::SyncTextureUnits(const Framebuffer* framebuffer, u8 used_t
         }
         const auto& tex = pica_textures[i];
         if (!tex.enabled) {
-            bound_textures[i] = null_2d.SampleView();
-            bound_samplers[i] = null_smp.Handle();
+            bound_textures[i] = null_2d_view;
+            bound_samplers[i] = null_smp_handle;
             if (i == 0) {
-                bound_textures[TEXTURE_SLOT_TEX_CUBE] = null_cube.SampleView();
-                bound_textures[TEXTURE_SLOT_SHADOW_2D] = null_2d.StorageView();
+                bound_textures[TEXTURE_SLOT_TEX_CUBE] = null_cube_view;
+                bound_textures[TEXTURE_SLOT_SHADOW_2D] = null_2d_storage;
             }
             continue;
         }
@@ -572,7 +577,7 @@ void RasterizerMetal::SyncTextureUnits(const Framebuffer* framebuffer, u8 used_t
             Surface& cube = res_cache.GetTextureCube(cube_cfg);
             Sampler& smp = res_cache.GetSampler(tex.config);
             bound_textures[TEXTURE_SLOT_TEX_CUBE] = cube.SampleView();
-            bound_textures[TEXTURE_SLOT_TEX0] = null_2d.SampleView();
+            bound_textures[TEXTURE_SLOT_TEX0] = null_2d_view;
             bound_samplers[0] = smp.Handle();
             continue;
         }
@@ -582,7 +587,7 @@ void RasterizerMetal::SyncTextureUnits(const Framebuffer* framebuffer, u8 used_t
             surf.flags |= VideoCore::SurfaceFlagBits::ShadowSource;
             Sampler& smp = res_cache.GetSampler(tex.config);
             bound_textures[TEXTURE_SLOT_SHADOW_2D] = surf.StorageView();
-            bound_textures[TEXTURE_SLOT_TEX0] = null_2d.SampleView();
+            bound_textures[TEXTURE_SLOT_TEX0] = null_2d_view;
             bound_samplers[0] = smp.Handle();
             continue;
         }
@@ -590,9 +595,9 @@ void RasterizerMetal::SyncTextureUnits(const Framebuffer* framebuffer, u8 used_t
         Surface& surf = res_cache.GetTextureSurface(tex);
         Sampler& smp = res_cache.GetSampler(tex.config);
         const bool is_feedback =
-            framebuffer && framebuffer->ColorSurface() && (framebuffer->ColorSurface() == &surf);
+            fb_color_id && (&res_cache.GetSurface(fb_color_id) == &surf);
         id<MTLTexture> view = is_feedback ? surf.CopyImageView() : surf.SampleView();
-        bound_textures[i] = view ? view : null_2d.SampleView();
+        bound_textures[i] = view ? view : null_2d_view;
         bound_samplers[i] = smp.Handle();
 
         if (i == 0 && surf.CustomNormalView() != nil) {
@@ -601,8 +606,8 @@ void RasterizerMetal::SyncTextureUnits(const Framebuffer* framebuffer, u8 used_t
         }
     }
 
-    if (regs.framebuffer.IsShadowRendering() && framebuffer && framebuffer->ColorSurface()) {
-        bound_shadow_rw = framebuffer->ColorSurface()->StorageView();
+    if (shadow_rendering && fb_color_id) {
+        bound_shadow_rw = res_cache.GetSurface(fb_color_id).StorageView();
     } else {
         bound_shadow_rw = nil;
     }
@@ -805,8 +810,8 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
         (write_depth_fb || regs.framebuffer.output_merger.depth_test_enable != 0 ||
          (has_stencil && pipeline_info.state.depth_stencil.stencil_test_enable));
 
-    const auto fb_helper = res_cache.GetFramebufferSurfaces(using_color_fb, using_depth_fb);
-    const Framebuffer* framebuffer = fb_helper.Framebuffer();
+    auto fb_helper = res_cache.GetFramebufferSurfaces(using_color_fb, using_depth_fb);
+    Framebuffer* framebuffer = fb_helper.Framebuffer();
     if (!framebuffer || !framebuffer->IsValid()) {
         vertex_batch.clear();
         return true;
@@ -878,7 +883,8 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
                     BlendFactorReadsSourceAlpha(ab.factor_source_a) ||
                     BlendFactorReadsSourceAlpha(ab.factor_dest_a);
             }
-            if (no_alpha_storage && !blend_reads_src_alpha) {
+            if (no_alpha_storage && !blend_reads_src_alpha &&
+                regs.texturing.fog_mode != Pica::TexturingRegs::FogMode::Gas) {
                 fs_overrides |= Pica::Shader::FSOverride::AlphaOutUnused;
             }
         }
@@ -891,20 +897,32 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
         vertex_batch.clear();
         return true;
     }
-    SyncTextureUnits(framebuffer, pipeline_cache.CurrentFSUsedTexMask());
+    SyncTextureUnits(framebuffer->color_id, shadow_rendering,
+                     pipeline_cache.CurrentFSUsedTexMask());
     if (user_config.use_custom_normal != 0) {
         pipeline_cache.UseFragmentShader(regs, user_config, fs_overrides);
     }
+    // Resolve live Surface* strictly AFTER SyncTextureUnits() so SlotVector::Reserve() during
+    // texture cache insertions can never leave dangling color_surf / depth_surf pointers!
+    Surface* color_surf =
+        framebuffer->color_id ? &res_cache.GetSurface(framebuffer->color_id) : nullptr;
+    Surface* depth_surf =
+        framebuffer->depth_id ? &res_cache.GetSurface(framebuffer->depth_id) : nullptr;
     // Refresh framebuffer if SyncTextureUnits upgraded a surface's backing handle (view_generation)
-    if ((framebuffer->ColorSurface() &&
-         framebuffer->ColorSurface()->view_generation != framebuffer->color_generation) ||
-        (framebuffer->DepthSurface() &&
-         framebuffer->DepthSurface()->view_generation != framebuffer->depth_generation)) {
+    if ((color_surf && color_surf->view_generation != framebuffer->color_generation) ||
+        (depth_surf && depth_surf->view_generation != framebuffer->depth_generation)) {
         framebuffer = res_cache.RefreshFramebuffer(*framebuffer);
+        if (framebuffer) {
+            fb_helper.SetFramebuffer(framebuffer);
+        }
         if (!framebuffer || !framebuffer->IsValid()) {
             vertex_batch.clear();
             return true;
         }
+        color_surf =
+            framebuffer->color_id ? &res_cache.GetSurface(framebuffer->color_id) : nullptr;
+        depth_surf =
+            framebuffer->depth_id ? &res_cache.GetSurface(framebuffer->depth_id) : nullptr;
     }
     SyncAndUploadLUTs();
     SyncAndUploadLUTsLF();
@@ -1022,7 +1040,7 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
 
     // Virtual stencil & Series 13 pre-staged depth invalidation on depth/stencil writes
     StencilPlan stencil_plan{};
-    if (Surface* depth_surf = framebuffer->DepthSurface(); depth_surf && !shadow_rendering) {
+    if (depth_surf && !shadow_rendering) {
         if (write_depth_fb || write_stencil_fb) {
             depth_surf->ClearPreStagedDepth();
             depth_surf->populated_by_copy = false;
@@ -1050,8 +1068,8 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
         }
     }
 
-    renderpass_cache.BeginRendering(framebuffer, fb_helper.FramebufferRect(), shadow_rendering,
-                                    stencil_plan);
+    renderpass_cache.BeginRendering(framebuffer, color_surf, depth_surf,
+                                    fb_helper.FramebufferRect(), shadow_rendering, stencil_plan);
     id<MTLRenderCommandEncoder> enc = renderpass_cache.ActiveEncoder();
     if (!enc) {
         vertex_batch.clear();
@@ -1072,7 +1090,9 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
     bool succeeded = true;
     if (accelerate) {
         const u32 num_vertices = regs.pipeline.num_vertices;
-        const bool wait_built = !async_shaders;
+        // Parity with Azahar Vulkan (vk_rasterizer.cpp): always wait on small quad/2D/UI/fade
+        // draws (<= 6 vertices) so 1-shot title/UI/render-to-texture draws are never dropped!
+        const bool wait_built = !async_shaders || num_vertices <= 6;
         if (pipeline_cache.BindPipeline(pipeline_info, wait_built)) {
             BindDrawResources(true);
             const u32 binding_count = pipeline_info.state.vertex_layout.binding_count;
@@ -1096,7 +1116,9 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
             instance.Metrics().draw_calls.fetch_add(1, std::memory_order_relaxed);
         }
     } else {
-        if (pipeline_cache.BindPipeline(pipeline_info, !async_shaders)) {
+        // Parity with Azahar Vulkan (vk_rasterizer.cpp): software-vertex batches (2D/GS/UI)
+        // are frequently 1-shot draws and must never be dropped while compiling asynchronously.
+        if (pipeline_cache.BindPipeline(pipeline_info, true)) {
             BindDrawResources(false);
             [enc setVertexBuffer:stream_buffer.Handle()
                           offset:sw_vertex_offset

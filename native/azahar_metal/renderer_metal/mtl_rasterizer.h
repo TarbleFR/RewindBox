@@ -78,7 +78,7 @@ private:
     void SyncDrawState();
     void SyncAndUploadLUTs();
     void SyncAndUploadLUTsLF();
-    void SyncTextureUnits(const Framebuffer* framebuffer, u8 used_tex_mask);
+    void SyncTextureUnits(VideoCore::SurfaceId fb_color_id, bool shadow_rendering, u8 used_tex_mask);
     void UploadUniforms(bool accelerate_draw);
     bool Draw(bool accelerate, bool is_indexed);
     bool SetupVertexArray();

@@ -22,6 +22,9 @@ Scheduler::~Scheduler() {
 }
 
 id<MTLCommandBuffer> Scheduler::CommandBuffer() {
+    if (backgrounded.load(std::memory_order_acquire)) {
+        return nil;
+    }
     if (!active_cmdbuf) {
         id<MTLCommandQueue> queue = instance.GetCommandQueue();
         if (queue) {
@@ -40,6 +43,12 @@ void Scheduler::Flush() {
     if (!active_cmdbuf) {
         return;
     }
+    if (backgrounded.load(std::memory_order_acquire)) {
+        active_cmdbuf = nil;
+        has_pre_pass_commands = false;
+        MakeDirty(StateFlags::AllDirty);
+        return;
+    }
     @autoreleasepool {
         const u64 tick = master_semaphore->CurrentTick();
         master_semaphore->EncodeSignal(active_cmdbuf, tick);
@@ -55,6 +64,12 @@ void Scheduler::Flush() {
 void Scheduler::FlushAndPresent(id<CAMetalDrawable> drawable) {
     std::scoped_lock lock{submit_mutex};
     EndActiveRenderPass();
+    if (backgrounded.load(std::memory_order_acquire)) {
+        active_cmdbuf = nil;
+        has_pre_pass_commands = false;
+        MakeDirty(StateFlags::AllDirty);
+        return;
+    }
     @autoreleasepool {
         id<MTLCommandBuffer> cmd = CommandBuffer();
         if (!cmd) {
@@ -78,6 +93,9 @@ void Scheduler::PresentWithoutEndingPass(
     id<CAMetalDrawable> drawable,
     const std::function<void(id<MTLCommandBuffer>)>& encode_present) {
     std::scoped_lock lock{submit_mutex};
+    if (backgrounded.load(std::memory_order_acquire)) {
+        return;
+    }
     @autoreleasepool {
         id<MTLCommandQueue> queue = instance.GetCommandQueue();
         if (!queue) {
@@ -136,15 +154,21 @@ void Scheduler::FlushAndWait() {
         std::scoped_lock lock{submit_mutex};
         EndActiveRenderPass();
         if (active_cmdbuf) {
-            @autoreleasepool {
-                const u64 tick = master_semaphore->CurrentTick();
-                master_semaphore->EncodeSignal(active_cmdbuf, tick);
-                [active_cmdbuf commit];
+            if (backgrounded.load(std::memory_order_acquire)) {
                 active_cmdbuf = nil;
                 has_pre_pass_commands = false;
-                last_submitted_tick = tick;
-                master_semaphore->NextTick();
                 MakeDirty(StateFlags::AllDirty);
+            } else {
+                @autoreleasepool {
+                    const u64 tick = master_semaphore->CurrentTick();
+                    master_semaphore->EncodeSignal(active_cmdbuf, tick);
+                    [active_cmdbuf commit];
+                    active_cmdbuf = nil;
+                    has_pre_pass_commands = false;
+                    last_submitted_tick = tick;
+                    master_semaphore->NextTick();
+                    MakeDirty(StateFlags::AllDirty);
+                }
             }
         }
         wait_tick = last_submitted_tick;
@@ -161,15 +185,21 @@ void Scheduler::Finish() {
         std::scoped_lock lock{submit_mutex};
         EndActiveRenderPass();
         if (active_cmdbuf) {
-            @autoreleasepool {
-                const u64 tick = master_semaphore->CurrentTick();
-                master_semaphore->EncodeSignal(active_cmdbuf, tick);
-                [active_cmdbuf commit];
+            if (backgrounded.load(std::memory_order_acquire)) {
                 active_cmdbuf = nil;
                 has_pre_pass_commands = false;
-                last_submitted_tick = tick;
-                master_semaphore->NextTick();
                 MakeDirty(StateFlags::AllDirty);
+            } else {
+                @autoreleasepool {
+                    const u64 tick = master_semaphore->CurrentTick();
+                    master_semaphore->EncodeSignal(active_cmdbuf, tick);
+                    [active_cmdbuf commit];
+                    active_cmdbuf = nil;
+                    has_pre_pass_commands = false;
+                    last_submitted_tick = tick;
+                    master_semaphore->NextTick();
+                    MakeDirty(StateFlags::AllDirty);
+                }
             }
         }
         pending_present = last_present_cmdbuf;
