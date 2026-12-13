@@ -308,9 +308,20 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
     uint8_t needsBufSizes = 0u;
 
     try {
+        class RbxCompilerMSL final : public SPIRV_CROSS_NAMESPACE::CompilerMSL {
+        public:
+            using SPIRV_CROSS_NAMESPACE::CompilerMSL::CompilerMSL;
+            void set_spec_const_u32(uint32_t id, uint32_t value) {
+                get<SPIRV_CROSS_NAMESPACE::SPIRConstant>(id).m.c[0].r[0].u32 = value;
+            }
+            const SPIRV_CROSS_NAMESPACE::SPIREntryPoint &entry_point() const {
+                return get_entry_point();
+            }
+        };
+
         const uint32_t *words = static_cast<const uint32_t *>(desc->spirv_bytes);
         size_t wordCount = desc->spirv_byte_length / sizeof(uint32_t);
-        SPIRV_CROSS_NAMESPACE::CompilerMSL compiler(words, wordCount);
+        RbxCompilerMSL compiler(words, wordCount);
 
         auto glslOpts = compiler.get_common_options();
         glslOpts.vertex.flip_vert_y = (desc->flip_vert_y != 0);
@@ -356,8 +367,7 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
             for (const auto &sc : specConsts) {
                 for (uint32_t k = 0; k < desc->spec_const_count; ++k) {
                     if (sc.constant_id == desc->spec_const_ids[k]) {
-                        compiler.get<SPIRV_CROSS_NAMESPACE::SPIRConstant>(sc.id).m.c[0].r[0].u32 =
-                            desc->spec_const_values[k];
+                        compiler.set_spec_const_u32(sc.id, desc->spec_const_values[k]);
                     }
                 }
             }
@@ -438,13 +448,11 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
         }
 
         mslSource = compiler.compile();
-        entryName = compiler.get_cleansed_entry_point_name(
-            compiler.get_entry_point().name,
-            compiler.get_entry_point().model);
+        const auto &ep = compiler.entry_point();
+        entryName = compiler.get_cleansed_entry_point_name(ep.name, ep.model);
         if (entryName.empty()) entryName = "main0";
 
         needsBufSizes = compiler.needs_buffer_size_buffer() ? 1u : 0u;
-        const auto &ep = compiler.get_entry_point();
         tgX = std::max(1u, ep.workgroup_size.x);
         tgY = std::max(1u, ep.workgroup_size.y);
         tgZ = std::max(1u, ep.workgroup_size.z);

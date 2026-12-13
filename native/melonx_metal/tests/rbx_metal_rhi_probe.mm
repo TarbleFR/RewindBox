@@ -385,7 +385,7 @@ int main() {
     psoDesc.blends[0].write_mask = 0xFu;
     psoDesc.color_count = 1;
     psoDesc.sample_count = 1;
-    psoDesc.topology_class = RBX_METAL_TOPOLOGY_TRIANGLE;
+    psoDesc.topology_class = RBX_METAL_TOPO_CLASS_TRIANGLE;
     psoDesc.rasterization_enabled = 1;
 
     rbx_metal_pipeline_t renderPso = 0;

@@ -80,7 +80,7 @@ jobs:
             native/melonx_metal/rhi/src/rbx_metal_present.mm \
             native/melonx_metal/rhi/src/rbx_metal_telemetry.mm \
             native/melonx_metal/tests/rbx_metal_rhi_probe.mm \
-            "${objs[@]}" \
+            -x none "${objs[@]}" \
             -framework Metal -framework QuartzCore -framework Foundation \
             -o build/melonx-metal-rhi-macos/rbx_metal_rhi_probe
           ./build/melonx-metal-rhi-macos/rbx_metal_rhi_probe
