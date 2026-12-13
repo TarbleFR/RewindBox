@@ -58,6 +58,8 @@ tar -xzf "$OPUS_ARCHIVE" -C "$OPUS_DIRECTORY"
 export REWINDBOX_OPUS_ROOT="$OPUS_DIRECTORY/opus-1.5.2"
 test -s "$REWINDBOX_OPUS_ROOT/include/opus.h"
 test -s "$REWINDBOX_OPUS_ROOT/COPYING"
+export REWINDBOX_METAL_RHI_ROOT="$TASK_ROOT/native/melonx_metal/rhi"
+test -s "$REWINDBOX_METAL_RHI_ROOT/include/melonx_metal_rhi.h"
 RUNTIME_TARGETS=(ios-arm64)
 if [ "${MELONX_BUILD_SIMULATOR:-0}" = '1' ]; then RUNTIME_TARGETS+=(iossimulator-arm64); fi
 for MELONX_RUNTIME in "${RUNTIME_TARGETS[@]}"; do
@@ -129,6 +131,20 @@ if grep -Eq '(^|[[:space:]])_opus_' "$TASK_ROOT/dist/melonx/exports.txt"; then
   exit 1
 fi
 echo "RewindBox native Opus: $MELONX_RUNTIME holds libopus 1.5.2, bound inside the image (no opus_ import or export)"
+# RewindBox (adapt_metal_rhi_foundation): native Apple Metal RHI static library (Phase 0-1), bound via DirectPInvoke.
+if ! grep -aq 'RewindBoxMetalRhi 1: native Metal RHI static library' "$CORE"; then
+  echo "RewindBox Metal RHI: the marker is missing from $MELONX_RUNTIME" >&2
+  exit 1
+fi
+if grep -Eq '(^|[[:space:]])_rbx_metal_' <<<"$YIELD_IMPORTS"; then
+  echo "RewindBox Metal RHI: $MELONX_RUNTIME imports an rbx_metal_ symbol" >&2
+  exit 1
+fi
+if grep -Eq '(^|[[:space:]])_rbx_metal_' "$TASK_ROOT/dist/melonx/exports.txt"; then
+  echo "RewindBox Metal RHI: $MELONX_RUNTIME exports an rbx_metal_ symbol" >&2
+  exit 1
+fi
+echo "RewindBox Metal RHI: $MELONX_RUNTIME holds libRewindBoxMetalRhi, bound inside the image (no rbx_metal_ import or export)"
 otool -L "$CORE" > "$TASK_ROOT/dist/melonx/dependencies.txt"
 xcrun vtool -show-build "$CORE" > "$TASK_ROOT/dist/melonx/platform.txt"
 cp LICENSE.txt "$TASK_ROOT/dist/melonx/MeloNX-LICENSE.txt"

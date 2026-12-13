@@ -1,0 +1,80 @@
+name: MeloNX Metal RHI checks
+run-name: MeloNX Metal RHI checks • ${{ github.sha }}
+
+on:
+  push:
+    branches:
+      - Claude
+    paths:
+      - .github/workflows/melonx-metal-rhi-checks.yml
+      - native/melonx_metal/**
+      - build-utils/melonx/adapt_metal_rhi_foundation.py
+      - test/melonx_metal_rhi_contract_test.py
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: melonx-metal-rhi-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  metal-rhi:
+    if: ${{ github.repository == 'TarbleFR/RewindBox' }}
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Run Python contract and IPA guard checks
+        run: |
+          python3 test/melonx_metal_rhi_contract_test.py
+          python3 test/melonx_dma_core_contract_test.py
+          python3 .github/ipa-protection/check_official_guard.py
+
+      - name: Compile and run native Metal RHI probe on macOS GPU
+        run: |
+          set -euo pipefail
+          mkdir -p build/melonx-metal-rhi-macos
+          clang++ -std=c++20 -fobjc-arc -O2 -Wall -Wextra -Werror \
+            -Inative/melonx_metal/rhi/include \
+            native/melonx_metal/rhi/src/rbx_metal_device.mm \
+            native/melonx_metal/rhi/src/rbx_metal_memory.mm \
+            native/melonx_metal/rhi/src/rbx_metal_telemetry.mm \
+            native/melonx_metal/tests/rbx_metal_rhi_probe.mm \
+            -framework Metal -framework Foundation -framework QuartzCore \
+            -o build/melonx-metal-rhi-macos/rbx_metal_rhi_probe
+          ./build/melonx-metal-rhi-macos/rbx_metal_rhi_probe
+
+      - name: Cross-compile static libRewindBoxMetalRhi.a for iphoneos and iphonesimulator (arm64)
+        run: |
+          set -euo pipefail
+          for spec in "iphoneos:-miphoneos-version-min=18.0:arm64-apple-ios18.0" "iphonesimulator:-mios-simulator-version-min=18.0:arm64-apple-ios18.0-simulator"; do
+            IFS=':' read -r sdk minflag target <<< "$spec"
+            outdir="build/melonx-metal-rhi-$sdk"
+            mkdir -p "$outdir"
+            sdk_path="$(xcrun --sdk "$sdk" --show-sdk-path)"
+            objs=()
+            for src in native/melonx_metal/rhi/src/*.mm; do
+              obj="$outdir/$(basename "${src%.mm}").o"
+              xcrun --sdk "$sdk" clang++ --target="$target" -isysroot "$sdk_path" \
+                -O2 -std=c++20 -fobjc-arc -fvisibility=hidden -Wall -Wextra -Werror "$minflag" \
+                -Inative/melonx_metal/rhi/include -c "$src" -o "$obj"
+              objs+=("$obj")
+            done
+            lib="$outdir/libRewindBoxMetalRhi.a"
+            xcrun libtool -static -no_warning_for_no_symbols -o "$lib" "${objs[@]}"
+            xcrun lipo "$lib" -verify_arch arm64
+            if ! grep -aq 'RewindBoxMetalRhi 1: native Metal RHI static library' "$lib"; then
+              echo "Missing marker in $sdk libRewindBoxMetalRhi.a" >&2
+              exit 1
+            fi
+            if xcrun nm -g --defined-only "$lib" | grep -Eq '_rbx_metal_'; then
+              echo "Unexpected external visibility _rbx_metal_ symbol in $sdk libRewindBoxMetalRhi.a" >&2
+              exit 1
+            fi
+            echo "Verified $sdk static archive ($lib): arm64, marker present, 0 external _rbx_metal_ exports."
+          done

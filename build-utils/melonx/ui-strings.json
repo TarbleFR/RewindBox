@@ -1385,6 +1385,62 @@
       "사설 IPv4 주소가 아닙니다.",
       "不是私有 IPv4 地址。",
       "不是私人 IPv4 位址。"
+    ],
+    "Graphics engine": [
+      "Graphics engine",
+      "Moteur graphique",
+      "Grafik-Engine",
+      "Motor gráfico",
+      "Motore grafico",
+      "Motor gráfico",
+      "Графический движок",
+      "Mesin grafis",
+      "グラフィックエンジン",
+      "그래픽 엔진",
+      "图形引擎",
+      "圖形引擎"
+    ],
+    "MoltenVK (default)": [
+      "MoltenVK (default)",
+      "MoltenVK (par défaut)",
+      "MoltenVK (Standard)",
+      "MoltenVK (predeterminado)",
+      "MoltenVK (predefinito)",
+      "MoltenVK (padrão)",
+      "MoltenVK (по умолчанию)",
+      "MoltenVK (default)",
+      "MoltenVK（デフォルト）",
+      "MoltenVK(기본값)",
+      "MoltenVK（默认）",
+      "MoltenVK（預設）"
+    ],
+    "Metal (experimental)": [
+      "Metal (experimental)",
+      "Metal (expérimental)",
+      "Metal (experimentell)",
+      "Metal (experimental)",
+      "Metal (sperimentale)",
+      "Metal (experimental)",
+      "Metal (экспериментальный)",
+      "Metal (eksperimental)",
+      "Metal（実験的）",
+      "Metal(실험적)",
+      "Metal（实验性）",
+      "Metal（實驗性）"
+    ],
+    "MoltenVK remains the default and automatic fallback if Metal is unavailable.": [
+      "MoltenVK remains the default and automatic fallback if Metal is unavailable.",
+      "MoltenVK reste le moteur par défaut et le secours automatique si Metal est indisponible.",
+      "MoltenVK bleibt die Standard-Engine und der automatische Fallback, wenn Metal nicht verfügbar ist.",
+      "MoltenVK sigue siendo el motor predeterminado y el respaldo automático si Metal no está disponible.",
+      "MoltenVK rimane il motore predefinito e il fallback automatico se Metal non è disponibile.",
+      "MoltenVK continua sendo o motor padrão e o fallback automático se Metal não estiver disponível.",
+      "MoltenVK остаётся движком по умолчанию и автоматическим резервом, если Metal недоступен.",
+      "MoltenVK tetap menjadi mesin default dan cadangan otomatis jika Metal tidak tersedia.",
+      "MoltenVK は引き続きデフォルトであり、Metal を利用できない場合の自動フォールバックです。",
+      "MoltenVK는 기본값이자 Metal을 사용할 수 없을 때의 자동 대체 엔진입니다.",
+      "MoltenVK 仍为默认引擎，并在 Metal 不可用时自动回退。",
+      "MoltenVK 仍為預設引擎，並在 Metal 無法使用時自動回退。"
     ]
   }
 }

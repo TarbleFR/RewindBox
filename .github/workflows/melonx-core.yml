@@ -8,6 +8,8 @@ run-name: MeloNX engine • ${{ github.sha }}
     paths:
     - build-utils/melonx/verify_dma_core.py
     - build-utils/melonx/freeze_dma_core.py
+    - build-utils/melonx/adapt_metal_rhi_foundation.py
+    - native/melonx_metal/**
     - build-utils/melonx/dma-core-plan.json
     - build-utils/melonx/dma-core-contract.json
     - test/melonx_dma_core_contract_test.py

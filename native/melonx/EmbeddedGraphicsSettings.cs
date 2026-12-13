@@ -65,6 +65,10 @@ internal sealed class EmbeddedGraphicsSettings
     // The GPU thread wakes the render thread once per batch of 32 queued commands instead of at every command that finds it
     // idle (every title; adapt_render_wake_batching). On by default; false wakes it at every 0 -> 1 transition, as before.
     internal bool RenderWakeBatching = true;
+    // Engine graphics backend selector: MoltenVK ("vulkan") remains the default and guaranteed automatic fallback.
+    // Selecting "metal" probes the native Metal RHI foundation (Phases 0-1) before Phases 2-3 draw readiness.
+    internal string GraphicsBackend = "vulkan";
+    internal bool PreferMetalBackend => string.Equals(GraphicsBackend, "metal", StringComparison.Ordinal);
 
     internal static EmbeddedGraphicsSettings Parse(string text)
     {
@@ -89,6 +93,12 @@ internal sealed class EmbeddedGraphicsSettings
                 case "constraintReleasePriority": settings.ConstraintReleasePriority = property.Value.GetBoolean(); break;
                 case "arrayBindDedup": settings.ArrayBindDedup = property.Value.GetBoolean(); break;
                 case "renderWakeBatching": settings.RenderWakeBatching = property.Value.GetBoolean(); break;
+                case "graphicsBackend":
+                    string backend = property.Value.GetString();
+                    if (backend != "vulkan" && backend != "metal")
+                        throw new ArgumentException("Unsupported graphics backend.");
+                    settings.GraphicsBackend = backend;
+                    break;
                 // Retired with adapt_readback_fence_queue (refuted on IPA 856): still a boolean, so a configuration that names
                 // it keeps loading; it changes nothing.
                 case "readBackFences": _ = property.Value.GetBoolean(); break;

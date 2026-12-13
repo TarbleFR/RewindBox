@@ -643,6 +643,16 @@ class _MelonxGraphicsDialogState extends State<_MelonxGraphicsDialog> {
                       ],
                       onChanged: (value) => setState(() => settings['aspectRatio'] = value),
                     ),
+                    DropdownButtonFormField<String>(
+                      initialValue: (settings['graphicsBackend'] as String?) == 'metal' ? 'metal' : 'vulkan',
+                      decoration: InputDecoration(labelText: _text('Graphics engine')),
+                      items: [
+                        DropdownMenuItem(value: 'vulkan', child: Text(_text('MoltenVK (default)'))),
+                        DropdownMenuItem(value: 'metal', child: Text(_text('Metal (experimental)'))),
+                      ],
+                      onChanged: (value) => setState(() => settings['graphicsBackend'] = value),
+                    ),
+                    Text(_text('MoltenVK remains the default and automatic fallback if Metal is unavailable.')),
                     SwitchListTile(
                       title: Text(_text('RAM graph')),
                       value: settings['showRamGraph'] as bool? ?? true,

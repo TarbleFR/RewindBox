@@ -339,6 +339,7 @@ from adapt_pool_restore_set2_cap_vb_elision_and_tex_fastpath import apply as ada
 from adapt_nan_scrub_r11g11b10_isnan_ftz_set2_compact_and_hotpaths import apply as adapt_nan_scrub_r11g11b10_isnan_ftz_set2_compact_and_hotpaths
 from adapt_epoch_single_barrier_layout_ids_vb_delta_and_trim_hotpaths import apply as adapt_epoch_single_barrier_layout_ids_vb_delta_and_trim_hotpaths
 from adapt_freeze_relief_async_checkpoint_memory_bounds_and_pacing import apply as adapt_freeze_relief_async_checkpoint_memory_bounds_and_pacing
+from adapt_metal_rhi_foundation import apply as adapt_metal_rhi_foundation
 
 
 def replace_once(path, old, new):
@@ -477,6 +478,12 @@ def main():
         shutil.copyfile(path, target)
         copied.append(target)
         inputs[str(path.relative_to(root))] = hashlib.sha256(path.read_bytes()).hexdigest()
+    for path in sorted((root / 'native/melonx_metal/managed').glob('*.cs')):
+        target = source / 'src/Ryujinx.Library/Metal' / path.name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, target)
+        copied.append(target)
+        inputs[path.relative_to(root).as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
     # Must follow the collector copy above: it appends its work row and counters to the prepared
     # collector. Its other files anchor on the text left by adapt_texture_pool (TexturePool.cs) and by
     # adapt_bindless_allocations, adapt_binding_lookup and adapt_binding_data_snapshots
@@ -979,6 +986,7 @@ def main():
     adapted += adapt_nan_scrub_r11g11b10_isnan_ftz_set2_compact_and_hotpaths(source)
     adapted += adapt_epoch_single_barrier_layout_ids_vb_delta_and_trim_hotpaths(source)
     adapted += adapt_freeze_relief_async_checkpoint_memory_bounds_and_pacing(source)
+    adapted += adapt_metal_rhi_foundation(source)
     inputs['build-utils/melonx/prepare_embedded.py'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     adapter = Path(__file__).with_name('adapt_session.py')
     inputs['build-utils/melonx/adapt_session.py'] = hashlib.sha256(adapter.read_bytes()).hexdigest()
@@ -1189,7 +1197,8 @@ def main():
                  'adapt_pool_restore_set2_cap_vb_elision_and_tex_fastpath.py',
                  'adapt_nan_scrub_r11g11b10_isnan_ftz_set2_compact_and_hotpaths.py',
                  'adapt_epoch_single_barrier_layout_ids_vb_delta_and_trim_hotpaths.py',
-                 'adapt_freeze_relief_async_checkpoint_memory_bounds_and_pacing.py']:
+                 'adapt_freeze_relief_async_checkpoint_memory_bounds_and_pacing.py',
+                 'adapt_metal_rhi_foundation.py']:
         adapter = Path(__file__).with_name(name)
         inputs['build-utils/melonx/' + name] = hashlib.sha256(adapter.read_bytes()).hexdigest()
     output = root / 'dist/melonx'

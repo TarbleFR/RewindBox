@@ -1,0 +1,92 @@
+// Copyright 2026 RewindBox
+// Licensed under GPLv3 or any later version.
+
+#include "rbx_metal_internal.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+
+extern "C" {
+
+rbx_metal_status_t rbx_metal_get_memory_stats(
+    rbx_metal_device_t device,
+    rbx_metal_memory_stats_t *out_stats) {
+    if (!out_stats) return RBX_METAL_ERR_INVALID_ARG;
+    rbx_metal::DeviceContext *ctx = rbx_metal::FromHandle(device);
+    if (!ctx) return RBX_METAL_ERR_NO_DEVICE;
+
+    rbx_metal::UpdatePeakAllocated(ctx);
+    std::lock_guard<std::mutex> lock(ctx->mutex);
+    rbx_metal_memory_stats_t stats{};
+    stats.device_current_allocated_bytes = static_cast<uint64_t>([ctx->device currentAllocatedSize]);
+    stats.device_recommended_max_bytes = ctx->caps.recommended_max_working_set_bytes;
+    stats.peak_allocated_bytes = ctx->peakAllocatedBytes.load(std::memory_order_relaxed);
+
+    uint64_t heapsTotal = 0;
+    uint64_t heapsUsed = 0;
+    for (const auto &[id, entry] : ctx->heaps) {
+        (void)id;
+        heapsTotal += entry.sizeBytes;
+        heapsUsed += static_cast<uint64_t>([entry.heap usedSize]);
+    }
+
+    stats.heaps_bytes = heapsTotal;
+    stats.heaps_used_bytes = heapsUsed;
+    stats.unified_nocopy_bytes = ctx->unifiedNoCopyBytes;
+    stats.shared_buffers_bytes = ctx->sharedBuffersBytes;
+    stats.private_buffers_bytes = ctx->privateBuffersBytes;
+    stats.textures_private_bytes = ctx->texturesPrivateBytes;
+    stats.textures_memoryless_virtual_bytes = ctx->texturesMemorylessVirtualBytes;
+    stats.argument_buffers_bytes = ctx->argumentBuffersBytes;
+    stats.heaps_count = static_cast<uint32_t>(ctx->heaps.size());
+    stats.unified_nocopy_count = ctx->unifiedNoCopyCount;
+    stats.shared_buffers_count = ctx->sharedBuffersCount;
+    stats.private_buffers_count = ctx->privateBuffersCount;
+    stats.textures_private_count = ctx->texturesPrivateCount;
+    stats.textures_memoryless_count = ctx->texturesMemorylessCount;
+    stats.trim_passes = ctx->trimPasses;
+    stats.trim_reclaimed_bytes = ctx->trimReclaimedBytes;
+
+    *out_stats = stats;
+    return RBX_METAL_OK;
+}
+
+int32_t rbx_metal_format_memory_summary(
+    rbx_metal_device_t device,
+    char *output,
+    int32_t capacity) {
+    rbx_metal_memory_stats_t s{};
+    if (rbx_metal_get_memory_stats(device, &s) != RBX_METAL_OK) {
+        return -1;
+    }
+
+    auto toMiB = [](uint64_t b) -> double { return static_cast<double>(b) / (1024.0 * 1024.0); };
+    char buf[512];
+    int written = std::snprintf(
+        buf, sizeof(buf),
+        "RewindBox MetalRHI memory: device %.1f MiB (peak %.1f MiB); "
+        "heaps %u (%.1f/%.1f MiB); unified %u (%.1f MiB); "
+        "buffers s=%u/%.1f MiB p=%u/%.1f MiB; "
+        "textures p=%u/%.1f MiB memoryless=%u (%.1f MiB saved); "
+        "trims=%u (%.1f MiB reclaimed)",
+        toMiB(s.device_current_allocated_bytes),
+        toMiB(s.peak_allocated_bytes),
+        s.heaps_count, toMiB(s.heaps_used_bytes), toMiB(s.heaps_bytes),
+        s.unified_nocopy_count, toMiB(s.unified_nocopy_bytes),
+        s.shared_buffers_count, toMiB(s.shared_buffers_bytes),
+        s.private_buffers_count, toMiB(s.private_buffers_bytes),
+        s.textures_private_count, toMiB(s.textures_private_bytes),
+        s.textures_memoryless_count, toMiB(s.textures_memoryless_virtual_bytes),
+        s.trim_passes, toMiB(s.trim_reclaimed_bytes));
+
+    if (written < 0) return -1;
+    if (output && capacity > 0) {
+        size_t copyLen = std::min(static_cast<size_t>(written), static_cast<size_t>(capacity - 1));
+        std::memcpy(output, buf, copyLen);
+        output[copyLen] = '\0';
+    }
+    return written;
+}
+
+} // extern "C"
