@@ -8,23 +8,23 @@
 
 namespace rbx_metal {
 
-void TrackResidencyResourceLocked(DeviceContext *ctx, id<MTLResource> resource) {
-    if (!resource) return;
+void TrackResidencyResourceLocked(DeviceContext *ctx, id allocation) {
+    if (!allocation) return;
     if (@available(iOS 18.0, macOS 15.0, *)) {
         if (ctx->residencySet) {
             id<MTLResidencySet> rset = (id<MTLResidencySet>)ctx->residencySet;
-            [rset addAllocation:resource];
+            [rset addAllocation:(id<MTLAllocation>)allocation];
             [rset commit];
         }
     }
 }
 
-void UntrackResidencyResourceLocked(DeviceContext *ctx, id<MTLResource> resource) {
-    if (!resource) return;
+void UntrackResidencyResourceLocked(DeviceContext *ctx, id allocation) {
+    if (!allocation) return;
     if (@available(iOS 18.0, macOS 15.0, *)) {
         if (ctx->residencySet) {
             id<MTLResidencySet> rset = (id<MTLResidencySet>)ctx->residencySet;
-            [rset removeAllocation:resource];
+            [rset removeAllocation:(id<MTLAllocation>)allocation];
             [rset commit];
         }
     }

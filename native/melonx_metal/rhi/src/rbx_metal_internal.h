@@ -291,8 +291,8 @@ id<MTLCommandBuffer> EnsureCommandBufferLocked(DeviceContext *ctx);
 id<MTLBlitCommandEncoder> EnsureBlitEncoderLocked(DeviceContext *ctx);
 id<MTLComputeCommandEncoder> EnsureComputeEncoderLocked(DeviceContext *ctx);
 rbx_metal_status_t CommitActiveCommandBufferLocked(DeviceContext *ctx, bool waitCompleted);
-void TrackResidencyResourceLocked(DeviceContext *ctx, id<MTLResource> resource);
-void UntrackResidencyResourceLocked(DeviceContext *ctx, id<MTLResource> resource);
+void TrackResidencyResourceLocked(DeviceContext *ctx, id allocation);
+void UntrackResidencyResourceLocked(DeviceContext *ctx, id allocation);
 void AttachArgRingRecycleLocked(DeviceContext *ctx, id<MTLCommandBuffer> cmd);
 id<MTLRenderPipelineState> GetOrCreateBlitPipelineLocked(DeviceContext *ctx, MTLPixelFormat colorFmt);
 
