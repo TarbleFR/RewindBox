@@ -74898,10 +74898,10 @@ index 0000000..f4f7bbc
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLCommandContext.cpp b/rpcs3/Emu/RSX/Metal/MTLCommandContext.cpp
 new file mode 100644
-index 0000000..20d3be3
+index 0000000..668b43a
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLCommandContext.cpp
-@@ -0,0 +1,435 @@
+@@ -0,0 +1,452 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE (M2.2): command recording, submission, residency and deferred release.
 +
@@ -75200,11 +75200,28 @@ index 0000000..20d3be3
 +
 +		m_counters.waits.fetch_add(1, std::memory_order_relaxed);
 +		u32 slow = 0;
-+		while (!wait_signaled_value(m_event, value, 5000))
++		while (true)
 +		{
++			const system_state state = Emu.GetStatus(false);
++			const bool stopping = (state == system_state::stopping || state == system_state::stopped);
++			const u64 timeout_ms = stopping ? 500 : 5000;
++			if (wait_signaled_value(m_event, value, timeout_ms))
++			{
++				break;
++			}
++			++slow;
++			if (stopping)
++			{
++				if (slow >= 2 || completed() >= value)
++				{
++					rsx_log.warning("Metal: abandoning GPU wait %llu during emulation stop (completed %llu)", value, completed());
++					return;
++				}
++				continue;
++			}
 +			m_counters.slow_waits.fetch_add(1, std::memory_order_relaxed);
-+			rsx_log.error("Metal: GPU work %llu not complete after %u s (completed %llu)", value, ++slow * 5, completed());
-+			if (Emu.IsStopped() || slow >= 4)
++			rsx_log.error("Metal: GPU work %llu not complete after %u s (completed %llu)", value, slow * 5, completed());
++			if (slow >= 4)
 +			{
 +				rsx_log.error("Metal: abandoning wait for GPU work %llu", value);
 +				return;
@@ -79481,10 +79498,10 @@ index 0000000..a44594c
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp b/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp
 new file mode 100644
-index 0000000..cee91b7
+index 0000000..21da009
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp
-@@ -0,0 +1,1144 @@
+@@ -0,0 +1,1180 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE: the native Metal 4 renderer (see MTLGSRender.h): device, frames, rings, presentation.
 +// The draw path is in MTLDraw.cpp, vertex and index uploads in MTLVertexBuffers.cpp.
@@ -79503,11 +79520,11 @@ index 0000000..cee91b7
 +#include "Emu/RSX/RSXOffload.h"
 +#include "Emu/RSX/gcm_enums.h"
 +#include "Emu/RSX/Utils/rsx_utils.h"
++#include "Emu/System.h"
 +#include "Emu/system_config.h"
 +#include "util/asm.hpp"
 +
 +#ifdef RPCS3_IOS
-+#include "Emu/System.h"
 +#include "ios/IOSGpuBackgroundGate.h"
 +#include "ios/IOSRsxIdlePark.h"
 +#endif
@@ -79615,6 +79632,15 @@ index 0000000..cee91b7
 +
 +void MTLGSRender::on_init_thread()
 +{
++	m_exiting.store(false, std::memory_order_release);
++#ifdef RPCS3_IOS
++	m_ios_armed_draws = 0;
++	m_ios_draws_since_submit = 0;
++	m_ios_early_submits_this_frame = 0;
++	m_ios_last_submit_fence = 0;
++	m_ios_early_armed_watched = false;
++	m_ios_early_armed_edge = false;
++#endif
 +	if (!m_device)
 +	{
 +		fmt::throw_exception("%s", m_initialization_error.empty() ? "No Metal device was created" : m_initialization_error);
@@ -79816,6 +79842,20 @@ index 0000000..cee91b7
 +
 +void MTLGSRender::on_exit()
 +{
++	m_exiting.store(true, std::memory_order_release);
++	m_offloader_deadlock = false;
++	{
++		std::lock_guard lock(m_flush_queue_guard);
++		for (auto& q : m_flush_queue)
++		{
++			if (!q.processed.load())
++			{
++				q.handled = false;
++				q.processed = true;
++			}
++		}
++	}
++
 +	mtl::shutdown_pipeline_workers();
 +	mtl::set_active_pipeline_archive(nullptr);
 +#ifdef RPCS3_IOS
@@ -80366,6 +80406,10 @@ index 0000000..cee91b7
 +{
 +	// VKGSRender: the offloader thread cannot wait for flush requests (the RSX thread may be waiting for it). The RSX
 +	// thread invalidates the range itself, flushing in place (flush_pending_requests), while the offloader spins.
++	if (m_exiting.load(std::memory_order_acquire) || Emu.IsStopped())
++	{
++		return false;
++	}
 +	ensure(!m_offloader_deadlock);
 +	m_offloader_fault_range = g_fxo->get<rsx::dma_manager>().get_fault_range(is_writing);
 +	m_offloader_fault_cause = is_writing ? rsx::invalidation_cause::write : rsx::invalidation_cause::read;
@@ -80378,17 +80422,22 @@ index 0000000..cee91b7
 +#endif
 +	mtl::counters().offloader_faults.fetch_add(1, std::memory_order_relaxed);
 +
-+	while (m_offloader_deadlock)
++	while (m_offloader_deadlock && !m_exiting.load(std::memory_order_acquire) && !Emu.IsStopped())
 +	{
 +		utils::pause();
 +	}
 +
 +	g_fxo->get<rsx::dma_manager>().clear_mem_fault_flag();
-+	return true;
++	return !m_exiting.load(std::memory_order_acquire) && !Emu.IsStopped();
 +}
 +
 +bool MTLGSRender::post_flush_request(flush_request&& request)
 +{
++	if (m_exiting.load(std::memory_order_acquire) || Emu.IsStopped())
++	{
++		return false;
++	}
++
 +	// VKGSRender::on_access_violation order: release this thread's vm lock before taking the queue guard. The RSX thread
 +	// holds the guard while it serves the queue (flush_pending_requests), so a guest thread must never wait for it with
 +	// its vm lock held (M4 review).
@@ -80397,6 +80446,10 @@ index 0000000..cee91b7
 +	flush_request* task;
 +	{
 +		std::lock_guard lock(m_flush_queue_guard);
++		if (m_exiting.load(std::memory_order_acquire) || Emu.IsStopped())
++		{
++			return false;
++		}
 +		task = &m_flush_queue.emplace_back();
 +		task->section_data = std::move(request.section_data);
 +		task->replay = request.replay;
@@ -80631,10 +80684,10 @@ index 0000000..cee91b7
 +
 diff --git a/rpcs3/Emu/RSX/Metal/MTLGSRender.h b/rpcs3/Emu/RSX/Metal/MTLGSRender.h
 new file mode 100644
-index 0000000..99e6941
+index 0000000..b2ff3c2
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLGSRender.h
-@@ -0,0 +1,481 @@
+@@ -0,0 +1,493 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#pragma once
 +
@@ -80670,6 +80723,10 @@ index 0000000..99e6941
 +#include "MTLResolve.h"
 +// M4 end
 +#include "MTLPipelineArchive.h"  // M5
++
++#ifdef RPCS3_IOS
++#include "ios/IOSZcullEdgeFlush954.h"  // REWINDBOX_ZCULL_EDGE_FLUSH_954
++#endif
 +
 +#include "Utilities/mutex.h"
 +
@@ -80778,6 +80835,7 @@ index 0000000..99e6941
 +	// buffer armed for a watched report.
 +	u64 ios_open_cb_serial(rsx::reports::occlusion_query_info* query) override;
 +	rpcs3::ios::zcull_watched::arm_result ios_arm_watched_submit(rsx::reports::occlusion_query_info* query) override;
++	void ios_arm_edge_zcull_submit(rsx::reports::occlusion_query_info* query) override;
 +	bool ios_is_renderpass_open() const override;
 +#endif
 +
@@ -80997,6 +81055,7 @@ index 0000000..99e6941
 +	shared_mutex m_flush_queue_guard;
 +	std::list<flush_request> m_flush_queue;
 +	atomic_t<bool> m_offloader_deadlock = false;
++	std::atomic<bool> m_exiting{false};
 +	utils::address_range32 m_offloader_fault_range;
 +	rsx::invalidation_cause m_offloader_fault_cause = rsx::invalidation_cause::read;
 +
@@ -81103,15 +81162,21 @@ index 0000000..99e6941
 +	void close_pipeline_caches();     // on_exit: the queued records, the last archive checkpoint
 +	void report_m5_counters();
 +#ifdef RPCS3_IOS
-+	// The armed watched submission (VKGSRender m_ios_early_armed_draws / _watched; Metal arms only watched ones):
++	// The armed early/watched/edge ZCULL submission (VKGSRender m_ios_early_armed_draws / _watched / _edge):
 +	// taken at a draw boundary with no render pass open, after max_deferred_draws draws at a draw end, or carried by
 +	// any other submission.
 +	u32 m_ios_armed_draws = 0;
++	u32 m_ios_draws_since_submit = 0;
 +	u32 m_ios_early_submits_this_frame = 0;
++	u64 m_ios_last_submit_fence = 0;
++	bool m_ios_early_armed_watched = false;
++	bool m_ios_early_armed_edge = false;
 +	rpcs3::ios::zcull_watched::frame_budget m_ios_watched_budget;
++	rpcs3::ios::zcull_edge_flush954::frame_state m_ios_edge_zcull_state;
++	void ios_sync_external_submit();
 +	void ios_watched_submit_at_boundary(bool after_textures);  // the start of a draw, after its textures
 +	void ios_watched_submit_at_draw_end();
-+	void ios_take_watched_submit();
++	void ios_take_early_submit();
 +	void ios_on_submit();  // every submission: carries an armed one
 +#endif
 +	// M5 end
@@ -82231,10 +82296,10 @@ index 0000000..2449a50
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLOverlays.cpp b/rpcs3/Emu/RSX/Metal/MTLOverlays.cpp
 new file mode 100644
-index 0000000..ebc3a41
+index 0000000..0b2e54f
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLOverlays.cpp
-@@ -0,0 +1,522 @@
+@@ -0,0 +1,523 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE (M4): native overlays of the native Metal 4 renderer (VKOverlays.cpp ui_overlay_renderer).
 +
@@ -82243,6 +82308,7 @@ index 0000000..ebc3a41
 +#include "MTLOverlayShaders.h"
 +
 +#include "MTLCommandContext.h"
++#include "MTLTexture.h"
 +#include "MTLCommonDecompiler.h"
 +#include "MTLDataHeap.h"
 +#include "MTLM4Counters.h"
@@ -85093,10 +85159,10 @@ index 0000000..4a2cbd0
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLQueries.cpp b/rpcs3/Emu/RSX/Metal/MTLQueries.cpp
 new file mode 100644
-index 0000000..3888376
+index 0000000..f64afa5
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLQueries.cpp
-@@ -0,0 +1,533 @@
+@@ -0,0 +1,685 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE (M4): ZCULL occlusion queries of the native Metal 4 renderer (see MTLQueries.h), and what the
 +// Vulkan renderer does around them: ZCULL sync hints, report pages, semaphore waits and native UI flips.
@@ -85537,12 +85603,37 @@ index 0000000..3888376
 +	return (m_commands.recording() && m_query_cb_fence == recording && record.has_data && record.last_fence == recording) ? recording : 0;
 +}
 +
++void MTLGSRender::ios_sync_external_submit()
++{
++	namespace early = rpcs3::ios::early_submit;
++	const u64 submitted = m_commands.last_submitted();
++	if (submitted == m_ios_last_submit_fence)
++	{
++		return;
++	}
++
++	m_ios_last_submit_fence = submitted;
++	m_ios_draws_since_submit = 0;
++	if (m_ios_armed_draws)
++	{
++		m_ios_armed_draws = 0;
++		const bool was_watched = m_ios_early_armed_watched;
++		m_ios_early_armed_watched = false;
++		m_ios_early_armed_edge = false;
++		early::disarmed.fetch_add(1, std::memory_order_relaxed);
++		if (was_watched)
++		{
++			rpcs3::ios::zcull_watched::counters().carried.fetch_add(1, std::memory_order_relaxed);
++		}
++	}
++}
++
 +rpcs3::ios::zcull_watched::arm_result MTLGSRender::ios_arm_watched_submit(rsx::reports::occlusion_query_info* query)
 +{
-+	// VKGSRender::ios_arm_watched_submit. Metal has no other early submission (CELL561), so an armed one is always
-+	// a watched one; the per-frame cap and the frame's watched budget are the same.
++	// VKGSRender::ios_arm_watched_submit (REWINDBOX_ZCULL_WATCHED_OWN_BUDGET_919): only the watched budget caps it.
 +	namespace early = rpcs3::ios::early_submit;
 +	namespace watched = rpcs3::ios::zcull_watched;
++	ios_sync_external_submit();
 +	if (!early::enabled.load(std::memory_order_relaxed) || !early::at_pass_boundary.load(std::memory_order_relaxed))
 +	{
 +		return watched::arm_result::off;
@@ -85558,75 +85649,202 @@ index 0000000..3888376
 +		return watched::arm_result::joined;
 +	}
 +
-+	if (m_ios_early_submits_this_frame >= early::max_per_frame || !m_ios_watched_budget.available(int_flip_index))
++	if (!m_ios_watched_budget.available(int_flip_index))
 +	{
 +		return watched::arm_result::capped;
 +	}
 +
 +	m_ios_armed_draws = 1;
++	m_ios_early_armed_watched = true;
 +	early::armed.fetch_add(1, std::memory_order_relaxed);
 +	return watched::arm_result::armed;
++}
++
++void MTLGSRender::ios_arm_edge_zcull_submit(rsx::reports::occlusion_query_info* query)
++{
++	// REWINDBOX_ZCULL_EDGE_FLUSH_954: EDGE-safe boundary early-submission for critical ZCULL reports.
++	namespace early = rpcs3::ios::early_submit;
++	namespace ef = rpcs3::ios::zcull_edge_flush954;
++	ios_sync_external_submit();
++	if (!early::enabled.load(std::memory_order_relaxed) || !early::at_pass_boundary.load(std::memory_order_relaxed))
++	{
++		return;
++	}
++
++	if (!ios_open_cb_serial(query) || m_ios_armed_draws)
++	{
++		return;
++	}
++
++	m_ios_edge_zcull_state.sync_frame(int_flip_index);
++	if (!ef::arm_on_report(m_ios_edge_zcull_state, m_ios_draws_since_submit))
++	{
++		return;
++	}
++
++	m_ios_armed_draws = 1;
++	m_ios_early_armed_edge = true;
++	early::armed.fetch_add(1, std::memory_order_relaxed);
 +}
 +
 +void MTLGSRender::ios_watched_submit_at_boundary(bool after_textures)
 +{
 +	// VKGSRender::ios_early_submit_at_boundary: taken when no render pass is open and the recording is interruptible.
 +	namespace early = rpcs3::ios::early_submit;
++	ios_sync_external_submit();
 +	if (!m_ios_armed_draws)
 +	{
 +		return;
 +	}
 +
-+	const bool pass_open = m_commands.kind() == mtl::command_context::encoder_kind::render;
++	const bool pass_open = ios_is_renderpass_open();
 +	if (!early::take_at_boundary(m_ios_armed_draws, pass_open, !m_offloader_deadlock))
 +	{
 +		return;
 +	}
 +
++	if (m_ios_early_armed_watched)
++	{
++		m_ios_watched_budget.consume();
++		auto& tally = rpcs3::ios::zcull_watched::counters();
++		(after_textures ? tally.taken_textures : tally.taken_start).fetch_add(1, std::memory_order_relaxed);
++	}
++	else if (m_ios_early_armed_edge)
++	{
++		m_ios_edge_zcull_state.sync_frame(int_flip_index);
++		if (!rpcs3::ios::zcull_edge_flush954::take_boundary(m_ios_edge_zcull_state, false, m_ios_armed_draws))
++		{
++			m_ios_early_armed_edge = false;
++			m_ios_armed_draws = 0;
++			return;
++		}
++	}
++
 +	(after_textures ? early::boundary_textures : early::boundary_starts).fetch_add(1, std::memory_order_relaxed);
-+	m_ios_watched_budget.consume();
-+	auto& tally = rpcs3::ios::zcull_watched::counters();
-+	(after_textures ? tally.taken_textures : tally.taken_start).fetch_add(1, std::memory_order_relaxed);
-+	ios_take_watched_submit();
++	ios_take_early_submit();
 +}
 +
 +void MTLGSRender::ios_watched_submit_at_draw_end()
 +{
-+	// VKGSRender::ios_early_submit, the armed part: after max_deferred_draws more draws, at the end of a draw.
++	// VKGSRender::ios_early_submit: EDGE boundary deferrals, armed boundary fallback, and idle-GPU 561 submits.
 +	namespace early = rpcs3::ios::early_submit;
-+	if (!m_ios_armed_draws || m_offloader_deadlock)
++	namespace ef = rpcs3::ios::zcull_edge_flush954;
++	ios_sync_external_submit();
++	const u32 draws_since_submit = ++m_ios_draws_since_submit;
++
++	if (m_ios_early_armed_edge && m_ios_armed_draws)
++	{
++		if (!m_offloader_deadlock && !ios_is_renderpass_open())
++		{
++			m_ios_edge_zcull_state.sync_frame(int_flip_index);
++			if (ef::take_boundary(m_ios_edge_zcull_state, false, m_ios_armed_draws))
++			{
++				ios_take_early_submit();
++				return;
++			}
++		}
++		if (++m_ios_armed_draws > ef::max_deferred_draws)
++		{
++			m_ios_early_armed_edge = false;
++			m_ios_armed_draws = 0;
++		}
++		else
++		{
++			return;
++		}
++	}
++
++	if (!early::enabled.load(std::memory_order_relaxed) || m_offloader_deadlock)
 +	{
 +		return;
 +	}
 +
-+	if (early::at_draw_end(++m_ios_armed_draws) != early::deferral::fallback)
++	if (m_ios_armed_draws)
++	{
++		switch (early::at_draw_end(++m_ios_armed_draws))
++		{
++		case early::deferral::wait:
++			return;
++		case early::deferral::fallback:
++			early::fallback_submits.fetch_add(1, std::memory_order_relaxed);
++			if (m_ios_early_armed_watched)
++			{
++				m_ios_watched_budget.consume();
++				rpcs3::ios::zcull_watched::counters().fallback.fetch_add(1, std::memory_order_relaxed);
++			}
++			ios_take_early_submit();
++			return;
++		case early::deferral::none:
++			break;
++		}
++	}
++
++	if (draws_since_submit < early::min_draws)
 +	{
 +		return;
 +	}
 +
-+	early::fallback_submits.fetch_add(1, std::memory_order_relaxed);
-+	m_ios_watched_budget.consume();
-+	rpcs3::ios::zcull_watched::counters().fallback.fetch_add(1, std::memory_order_relaxed);
-+	ios_take_watched_submit();
++	const bool gpu_idle = (m_commands.completed() >= m_commands.last_submitted());
++	switch (early::decide(true, draws_since_submit, m_ios_early_submits_this_frame, gpu_idle))
++	{
++	case early::verdict::submit:
++		if (early::arm_instead(early::at_pass_boundary.load(std::memory_order_relaxed), ios_is_renderpass_open()))
++		{
++			m_ios_armed_draws = 1;
++			early::armed.fetch_add(1, std::memory_order_relaxed);
++		}
++		else
++		{
++			ios_take_early_submit();
++		}
++		break;
++	case early::verdict::gpu_busy:
++		early::gpu_busy.fetch_add(1, std::memory_order_relaxed);
++		break;
++	case early::verdict::capped:
++		early::frame_capped.fetch_add(1, std::memory_order_relaxed);
++		break;
++	case early::verdict::keep:
++		break;
++	}
 +}
 +
-+void MTLGSRender::ios_take_watched_submit()
++void MTLGSRender::ios_take_early_submit()
 +{
 +	// VKGSRender::ios_take_early_submit
++	namespace early = rpcs3::ios::early_submit;
++	const u32 draws = m_ios_draws_since_submit;
++	const bool watched = m_ios_early_armed_watched;
++	const bool edge_zcull = m_ios_early_armed_edge;
 +	m_ios_armed_draws = 0;
++	m_ios_early_armed_watched = false;
++	m_ios_early_armed_edge = false;
++	m_ios_draws_since_submit = 0;
 +	flush_command_queue(false);
-+	m_ios_early_submits_this_frame++;
-+	rpcs3::ios::early_submit::submits.fetch_add(1, std::memory_order_relaxed);
++	if (!watched && !edge_zcull)
++	{
++		m_ios_early_submits_this_frame++;
++	}
++	early::submits.fetch_add(1, std::memory_order_relaxed);
++	early::submitted_draws.fetch_add(draws, std::memory_order_relaxed);
 +}
 +
 +void MTLGSRender::ios_on_submit()
 +{
 +	// VKGSRender::flush_command_queue: any other submission carries the armed draws, and with them a watched report.
++	m_ios_last_submit_fence = m_commands.last_submitted();
++	m_ios_draws_since_submit = 0;
 +	if (m_ios_armed_draws)
 +	{
 +		m_ios_armed_draws = 0;
++		const bool was_watched = m_ios_early_armed_watched;
++		m_ios_early_armed_watched = false;
++		m_ios_early_armed_edge = false;
 +		rpcs3::ios::early_submit::disarmed.fetch_add(1, std::memory_order_relaxed);
-+		rpcs3::ios::zcull_watched::counters().carried.fetch_add(1, std::memory_order_relaxed);
++		if (was_watched)
++		{
++			rpcs3::ios::zcull_watched::counters().carried.fetch_add(1, std::memory_order_relaxed);
++		}
 +	}
 +}
 +#endif
@@ -88900,10 +89118,10 @@ index 0000000..b4ceac3
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp b/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp
 new file mode 100644
-index 0000000..e280d37
+index 0000000..ff6b52b
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp
-@@ -0,0 +1,1480 @@
+@@ -0,0 +1,1485 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE (M3.1): the Metal 4 backend of the common texture cache (VKTextureCache.cpp counterpart).
 +
@@ -88915,6 +89133,8 @@ index 0000000..e280d37
 +#include "Emu/RSX/RSXThread.h"
 +#include "util/asm.hpp"
 +
++#include <algorithm>
++#include <bit>
 +#include <cstring>
 +
 +#ifdef RPCS3_IOS
@@ -90309,10 +90529,13 @@ index 0000000..e280d37
 +
 +	void texture_cache::cleanup_after_dma_transfers(command_context& cmd)
 +	{
-+		// The batch of hard-fault copies: submit and wait (VK submits its command buffer and waits on its fence).
++		// Submit the recorded hard-fault DMA copies once the outermost batch ends; finish_readback() waits on each section's fence.
 +		ensure(m_dma_batch_depth > 0);
 +		m_dma_batch_depth--;
-+		cmd.submit_and_wait();
++		if (m_dma_batch_depth == 0 && cmd.has_dma_transfer())
++		{
++			cmd.submit_and_continue();
++		}
 +	}
 +
 +	bool texture_cache::is_depth_texture(u32 rsx_address, u32 rsx_size)
@@ -102604,7 +102827,7 @@ index ab99381..9aa065a 100644
  
  	void user_command(context* ctx, u32, u32 arg)
 diff --git a/rpcs3/Emu/System.cpp b/rpcs3/Emu/System.cpp
-index 6eab393..8862544 100644
+index 6eab393..7df4fa7 100644
 --- a/rpcs3/Emu/System.cpp
 +++ b/rpcs3/Emu/System.cpp
 @@ -44,6 +44,10 @@
@@ -102891,7 +103114,46 @@ index 6eab393..8862544 100644
  	// REWINDBOX_TRANSITION_PHASES_610: phase 6 ends (state 3 = running). Never
  	// written from UIKit: RunPPU's direct call without a signalled PPU skips it.
  	if (thread_ctrl::get_current())
-@@ -4589,6 +4761,10 @@ void Emulator::Kill(bool allow_autoexit, bool savestate, savestate_stage* save_s
+@@ -3656,9 +3828,13 @@ void Emulator::GracefulShutdown(bool allow_autoexit, bool async_op, bool savesta
+ 		bool read_sysutil_signal = false;
+ 		std::vector<stx::shared_ptr<named_thread<ppu_thread>>> ppu_thread_list;
+ 
+-		// If EXITGAME signal is not read, force kill after a second.
++		// If EXITGAME signal is not read, force kill after a short grace window.
+ 		constexpr int loop_timeout_ms = 16;
++#ifdef RPCS3_IOS
++		int kill_timeout_ms = 500;
++#else
+ 		int kill_timeout_ms = 1000;
++#endif
+ 		int elapsed_ms = 0;
+ 
+ 		qt_events_aware_op(loop_timeout_ms, [&]()
+@@ -3680,7 +3856,11 @@ void Emulator::GracefulShutdown(bool allow_autoexit, bool async_op, bool savesta
+ 			if (!read_sysutil_signal && read_counter != get_sysutil_cb_manager_read_count() && rlock.try_lock())
+ 			{
+ 				sys_log.notice("The game received the exit request. Waiting for it to terminate itself...");
++#ifdef RPCS3_IOS
++				kill_timeout_ms += 1500;
++#else
+ 				kill_timeout_ms += 5000; // Grant a couple more seconds
++#endif
+ 				read_sysutil_signal = true;
+ 
+ 				// Observe PPU threads state since this stage
+@@ -3716,7 +3896,11 @@ void Emulator::GracefulShutdown(bool allow_autoexit, bool async_op, bool savesta
+ 				if (thread_exited_count)
+ 				{
+ 					// If some threads exited since last check, grant additional 250 miliseconds
++#ifdef RPCS3_IOS
++					kill_timeout_ms = std::min(kill_timeout_ms + 250, 2500);
++#else
+ 					kill_timeout_ms += 250;
++#endif
+ 					sys_log.notice("Threads were terminated.. increasing termination timeout (threads=%d)", thread_exited_count);
+ 				}
+ 			}
+@@ -4589,6 +4773,10 @@ void Emulator::Kill(bool allow_autoexit, bool savestate, savestate_stage* save_s
  
  			lv2_obj::cleanup();
  
@@ -102902,7 +103164,7 @@ index 6eab393..8862544 100644
  			g_fxo->reset();
  
  			sys_log.notice("Objects cleared...");
-@@ -4771,6 +4947,9 @@ bool Emulator::Quit(bool force_quit)
+@@ -4771,6 +4959,9 @@ bool Emulator::Quit(bool force_quit)
  
  void Emulator::CleanUp()
  {
