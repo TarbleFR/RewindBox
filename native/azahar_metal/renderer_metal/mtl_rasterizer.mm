@@ -1066,6 +1066,58 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
         }
     }
 
+    // Flush any deferred mid-pass D24S8 CopyTextures before a draw that writes depth/stencil into
+    // an overlapping source patch, or binds its destination as a render target or sampled texture.
+    if (runtime.HasPendingDeferredDepthCopy()) {
+        bool need_flush = false;
+        if (!shadow_rendering && depth_surf) {
+            if (id<MTLTexture> depth_tex = depth_surf->Texture()) {
+                if (runtime.IsDeferredDepthCopyDest(depth_tex)) {
+                    need_flush = true;
+                } else if (runtime.IsDeferredDepthCopySourceOverlapping(depth_tex, scissor)) {
+                    const auto& ds_state = pipeline_info.state.depth_stencil;
+                    using CF = Pica::FramebufferRegs::CompareFunc;
+                    using SA = Pica::FramebufferRegs::StencilAction;
+                    const bool depth_writes =
+                        ds_state.depth_write_enable &&
+                        (!ds_state.depth_test_enable || ds_state.depth_compare_op != CF::Never);
+                    const bool stencil_ops_modify =
+                        (ds_state.stencil_compare_op != CF::Always &&
+                         ds_state.stencil_fail_op != SA::Keep) ||
+                        (ds_state.stencil_compare_op != CF::Never &&
+                         (((!ds_state.depth_test_enable ||
+                            ds_state.depth_compare_op != CF::Never) &&
+                           ds_state.stencil_pass_op != SA::Keep) ||
+                          (ds_state.depth_test_enable &&
+                           ds_state.depth_compare_op != CF::Always &&
+                           ds_state.stencil_depth_fail_op != SA::Keep)));
+                    const bool stencil_writes =
+                        has_stencil && ds_state.stencil_test_enable &&
+                        pipeline_info.dynamic_info.stencil_write_mask != 0 && stencil_ops_modify;
+                    if (depth_writes || stencil_writes) {
+                        need_flush = true;
+                    }
+                }
+            }
+        }
+        if (!need_flush && !shadow_rendering && color_surf) {
+            if (runtime.IsDeferredDepthCopyDest(color_surf->Texture())) {
+                need_flush = true;
+            }
+        }
+        if (!need_flush) {
+            for (u32 slot = 0; slot <= TEXTURE_SLOT_NORMAL; ++slot) {
+                if (bound_textures[slot] && runtime.IsDeferredDepthCopyDest(bound_textures[slot])) {
+                    need_flush = true;
+                    break;
+                }
+            }
+        }
+        if (need_flush) {
+            runtime.FlushDeferredDepthCopies();
+        }
+    }
+
     // Virtual stencil & Series 13 pre-staged depth invalidation on depth/stencil writes
     StencilPlan stencil_plan{};
     if (depth_surf && !shadow_rendering) {

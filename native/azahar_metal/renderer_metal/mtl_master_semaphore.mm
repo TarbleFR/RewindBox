@@ -77,9 +77,7 @@ void MasterSemaphore::EncodeSignal(id<MTLCommandBuffer> cmdbuf, u64 tick) {
         const CFTimeInterval start = completed.GPUStartTime;
         const CFTimeInterval end = completed.GPUEndTime;
         if (end > start && start > 0.0) {
-            const u64 gpu_ns = static_cast<u64>((end - start) * 1.0e9);
-            self->instance.Metrics().gpu_time_ns.fetch_add(gpu_ns, std::memory_order_relaxed);
-            self->instance.Metrics().gpu_cmdbuf_count.fetch_add(1, std::memory_order_relaxed);
+            self->instance.Metrics().RecordGpuInterval(start, end);
         }
         self->in_flight_handlers.fetch_sub(1, std::memory_order_acq_rel);
         self->NotifyCompleted(tick);

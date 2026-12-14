@@ -137,10 +137,25 @@ public:
     };
 
     static constexpr u32 PRE_STAGE_SLOTS = 8;
-    static constexpr u32 PRE_STAGE_SLOT_SIZE = 16384;
+    static constexpr u32 PRE_STAGE_SLOT_SIZE = 32768;
 
     [[nodiscard]] bool CanPreStageD24S8(const Surface& dest) const noexcept;
     void LearnD24S8Readback(PAddr addr, bool needs_early_flush) noexcept;
+
+    [[nodiscard]] bool HasPendingDeferredDepthCopy() const noexcept {
+        return !pending_depth_copies.empty();
+    }
+    void FlushDeferredDepthCopies();
+#ifdef __OBJC__
+    [[nodiscard]] bool IsDeferredDepthCopySource(id<MTLTexture> tex) const noexcept;
+    [[nodiscard]] bool IsDeferredDepthCopySourceOverlapping(
+        id<MTLTexture> tex, const Common::Rectangle<u32>& rect) const noexcept;
+    [[nodiscard]] bool IsDeferredDepthCopyDest(id<MTLTexture> tex) const noexcept;
+    void FlushDeferredDepthCopiesForTexture(id<MTLTexture> tex);
+    void FlushDeferredDepthCopiesOverlapping(id<MTLTexture> src_tex,
+                                             const Common::Rectangle<u32>& rect);
+    void DiscardDeferredDepthCopiesForDest(id<MTLTexture> dst_tex) noexcept;
+#endif
 
     /// Apple GPU lossless compression hint: RGBA8 render targets only enable ShaderWrite +
     /// PixelFormatView when a surface actually needs R32 atomic shadow storage or compute write.
@@ -186,6 +201,13 @@ private:
     [[nodiscard]] LearnedD24S8Readback* FindLearnedD24S8(PAddr addr) noexcept;
     [[nodiscard]] std::optional<u32> AcquirePreStageSlot(
         u32 width, u32 height, const std::shared_ptr<PreStagedDepth>& state) noexcept;
+#ifdef __OBJC__
+    bool RecordPreStageDepthRaw(u32 slot, id<MTLTexture> depth_tex, id<MTLTexture> stencil_tex,
+                                u32 width, u32 height, PAddr dst_addr, bool patch_virtual_stencil,
+                                u8 virtual_stencil_val,
+                                const std::shared_ptr<PreStagedDepth>& state);
+    void ExecutePendingDeferredDepthCopies();
+#endif
     bool RecordPreStageDepth(u32 slot, Surface& dest, const std::shared_ptr<PreStagedDepth>& state);
     void ClearTextureImmediate(Surface& surface, const VideoCore::TextureClear& clear);
 
@@ -212,6 +234,22 @@ private:
     std::unordered_set<u64> storage_hints;
 
 #ifdef __OBJC__
+    struct DeferredDepthCopy {
+        id<MTLTexture> src_tex{nil};
+        id<MTLTexture> dst_tex{nil};
+        id<MTLTexture> dst_stencil_view{nil};
+        std::array<VideoCore::TextureCopy, 2> copies{};
+        u32 copy_count{0};
+        u32 dst_width{0};
+        u32 dst_height{0};
+        PAddr dst_addr{0};
+        bool dst_stencil_virtual{false};
+        u8 dst_stencil_value{0};
+        bool want_pre_stage{false};
+        std::weak_ptr<PreStagedDepth> dst_pre_stage;
+    };
+    std::vector<DeferredDepthCopy> pending_depth_copies;
+
     struct RetiredTexture {
         u64 tick;
         id<MTLTexture> texture;

@@ -386,6 +386,53 @@ endif()
         'DecodeADPCM odd-sample overrun guard',
     )
 
+    # 7c. src/video_core/shader/generator/pica_fs_config.cpp: treat WrapMode::ClampToBorder2
+    #     identically to WrapMode::ClampToBorder so MSL emulates border color on ClampToBorder2.
+    fs_config_cpp = src_dir / 'src' / 'video_core' / 'shader' / 'generator' / 'pica_fs_config.cpp'
+    replace_once(
+        fs_config_cpp,
+        '        requested_wrap[tex_index].s =\n'
+        '            pica_textures[tex_index].config.wrap_s == WrapMode::ClampToBorder\n'
+        '                ? WrapMode::ClampToBorder\n'
+        '                : WrapMode::ClampToEdge;\n'
+        '        requested_wrap[tex_index].t =\n'
+        '            pica_textures[tex_index].config.wrap_t == WrapMode::ClampToBorder\n'
+        '                ? WrapMode::ClampToBorder\n'
+        '                : WrapMode::ClampToEdge;',
+        '        const auto ws = pica_textures[tex_index].config.wrap_s.Value();\n'
+        '        const auto wt = pica_textures[tex_index].config.wrap_t.Value();\n'
+        '        requested_wrap[tex_index].s =\n'
+        '            (ws == WrapMode::ClampToBorder || ws == WrapMode::ClampToBorder2)\n'
+        '                ? WrapMode::ClampToBorder\n'
+        '                : WrapMode::ClampToEdge;\n'
+        '        requested_wrap[tex_index].t =\n'
+        '            (wt == WrapMode::ClampToBorder || wt == WrapMode::ClampToBorder2)\n'
+        '                ? WrapMode::ClampToBorder\n'
+        '                : WrapMode::ClampToEdge;',
+        'treat ClampToBorder2 as ClampToBorder in pica_fs_config',
+    )
+
+    # 7d. src/core/savestate.cpp: allow loading CST\x1B savestates created by Vulkan/Libretro
+    #     builds from the same Azahar 2127.0-rc5 series even if Common::g_scm_rev differs.
+    savestate_cpp = src_dir / 'src' / 'core' / 'savestate.cpp'
+    replace_once(
+        savestate_cpp,
+        '    std::string revision = fmt::format("{:02x}", fmt::join(header.revision, ""));\n'
+        '    if (revision != Common::g_scm_rev) {\n'
+        '        LOG_ERROR(Core,\n'
+        '                  "Save state file created from a different revision (core: {}, savestate: {})",\n'
+        '                  Common::g_scm_rev, revision);\n'
+        '        return false;\n'
+        '    }',
+        '    std::string revision = fmt::format("{:02x}", fmt::join(header.revision, ""));\n'
+        '    if (revision != Common::g_scm_rev) {\n'
+        '        LOG_WARNING(Core,\n'
+        '                    "Save state revision mismatch (core: {}, savestate: {}); continuing load",\n'
+        '                    Common::g_scm_rev, revision);\n'
+        '    }',
+        'allow cross-revision LoadStateBuffer for Vulkan/Metal savestate compatibility',
+    )
+
     # 8. src/common/apple_utils.mm: use UIKit UIScreen.maximumFramesPerSecond on iOS (no Cocoa/AppKit)
     apple_utils_mm = src_dir / 'src' / 'common' / 'apple_utils.mm'
     if apple_utils_mm.is_file():

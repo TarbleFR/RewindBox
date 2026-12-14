@@ -199,6 +199,7 @@ struct CompiledFunctionEntry {
     bool is_shadow{false};
     bool alpha_test_never{false};
     bool depth_only_noop{false};
+    bool gas_mode{false};
     u8 used_tex_mask{0x0Fu};
     std::string msl_source;
 #ifdef __OBJC__
@@ -280,6 +281,7 @@ private:
         bool is_shadow{false};
         bool alpha_test_never{false};
         bool depth_only_noop{false};
+        bool gas_mode{false};
         u8 used_tex_mask{0x0Fu};
         std::string msl_source;
     };
@@ -400,6 +402,7 @@ private:
     bool trivial_vs_archivable{false};
     std::vector<id<MTLBinaryArchive>> read_archives;
     id<MTLBinaryArchive> write_archive{nil};
+    std::vector<MTLRenderPipelineDescriptor*> session_archive_descriptors;
     std::unordered_map<u64, id<MTLFunction>> vs_msl_fn_cache;
     std::unordered_map<u64, id<MTLDepthStencilState>> depth_stencil_cache;
 

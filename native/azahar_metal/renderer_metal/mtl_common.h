@@ -3,9 +3,13 @@
 
 #pragma once
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
+#include <mutex>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "common/common_types.h"
 #include "common/vector_math.h"
@@ -89,6 +93,63 @@ struct LiveMetrics {
     std::atomic<u64> binary_archive_hits{0};
     std::atomic<u64> memory_warning_trims{0};
     std::atomic<bool> memoryless_depth_active{false};
+
+    /// Records a command buffer [GPUStartTime, GPUEndTime] interval without double-counting
+    /// overlapping command buffers executing concurrently on the GPU timeline.
+    void RecordGpuInterval(double start_s, double end_s) {
+        gpu_cmdbuf_count.fetch_add(1, std::memory_order_relaxed);
+        if (end_s <= start_s || start_s <= 0.0) {
+            return;
+        }
+        u64 newly_covered_ns = 0;
+        {
+            std::scoped_lock lock{gpu_span_mutex};
+            const double cutoff = start_s - 2.0;
+            std::erase_if(gpu_spans, [cutoff](const auto& span) { return span.second < cutoff; });
+            double uncovered = 0.0;
+            double cur = start_s;
+            for (const auto& span : gpu_spans) {
+                if (span.second <= cur) continue;
+                if (span.first >= end_s) break;
+                if (span.first > cur) {
+                    uncovered += (span.first - cur);
+                }
+                cur = std::max(cur, span.second);
+                if (cur >= end_s) break;
+            }
+            if (cur < end_s) {
+                uncovered += (end_s - cur);
+            }
+            newly_covered_ns = static_cast<u64>(uncovered * 1.0e9);
+
+            auto it = std::lower_bound(
+                gpu_spans.begin(), gpu_spans.end(), std::make_pair(start_s, end_s),
+                [](const auto& a, const auto& b) { return a.first < b.first; });
+            it = gpu_spans.insert(it, {start_s, end_s});
+            (void)it;
+            std::vector<std::pair<double, double>> merged;
+            merged.reserve(gpu_spans.size());
+            for (const auto& s : gpu_spans) {
+                if (merged.empty() || merged.back().second < s.first) {
+                    merged.push_back(s);
+                } else {
+                    merged.back().second = std::max(merged.back().second, s.second);
+                }
+            }
+            gpu_spans.swap(merged);
+            if (gpu_spans.size() > 64) {
+                gpu_spans.erase(gpu_spans.begin(),
+                                gpu_spans.begin() + static_cast<std::ptrdiff_t>(gpu_spans.size() - 64));
+            }
+        }
+        if (newly_covered_ns > 0) {
+            gpu_time_ns.fetch_add(newly_covered_ns, std::memory_order_relaxed);
+        }
+    }
+
+private:
+    std::mutex gpu_span_mutex;
+    std::vector<std::pair<double, double>> gpu_spans;
 };
 
 } // namespace Metal

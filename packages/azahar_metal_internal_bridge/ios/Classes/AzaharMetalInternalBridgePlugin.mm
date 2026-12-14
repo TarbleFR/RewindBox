@@ -19,10 +19,12 @@
 #import <objc/runtime.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstdlib>
 #include <dlfcn.h>
+#include <mach/mach.h>
 
 // ============================================================================
 // Lazy Framework Loader
@@ -887,6 +889,248 @@ static void AzaharMetalRestoreAppOrientations(UIViewController* _Nullable presen
 @end
 
 // ============================================================================
+// Live Metal Performance Graph HUD (FPS curve + GPU/p99 + RAM + Thermal)
+// ============================================================================
+
+static double AzaharMetalFallbackFootprintMB(void) {
+    task_vm_info_data_t vm_info{};
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&vm_info),
+                  &count) == KERN_SUCCESS) {
+        return static_cast<double>(vm_info.phys_footprint) / (1024.0 * 1024.0);
+    }
+    return 0.0;
+}
+
+static UIColor* AzaharMetalFpsColor(double fps) {
+    if (fps >= 57.0) {
+        return [UIColor colorWithRed:0.35 green:0.94 blue:0.54 alpha:1.0];
+    }
+    if (fps >= 45.0) {
+        return [UIColor colorWithRed:1.00 green:0.78 blue:0.26 alpha:1.0];
+    }
+    return [UIColor colorWithRed:1.00 green:0.34 blue:0.34 alpha:1.0];
+}
+
+@interface RBAzaharMetalPerfOverlayView : UIView
+- (void)reset;
+- (void)updateWithStats:(const NeoAzaharMetalStats*)stats;
+@end
+
+@implementation RBAzaharMetalPerfOverlayView {
+    UILabel* _primaryLabel;
+    UILabel* _timingLabel;
+    UILabel* _systemLabel;
+    std::array<double, 60> _fpsSamples;
+    NSUInteger _sampleHead;
+    NSUInteger _sampleCount;
+    double _lastFps;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (!self) return nil;
+    self.opaque = NO;
+    self.backgroundColor = [UIColor colorWithWhite:0.035 alpha:0.84];
+    self.layer.cornerRadius = 10.0;
+    self.layer.borderWidth = 0.75;
+    self.layer.borderColor = [[UIColor whiteColor] colorWithAlphaComponent:0.16].CGColor;
+    self.clipsToBounds = YES;
+    self.userInteractionEnabled = NO;
+    self.accessibilityIdentifier = @"azahar-metal-perf-overlay";
+
+    _primaryLabel = [self makeLabelWithSize:11.5 weight:UIFontWeightBold];
+    _timingLabel = [self makeLabelWithSize:10.0 weight:UIFontWeightMedium];
+    _timingLabel.textColor = [UIColor colorWithWhite:0.86 alpha:1.0];
+    _systemLabel = [self makeLabelWithSize:10.0 weight:UIFontWeightMedium];
+
+    [self reset];
+    return self;
+}
+
+- (UILabel*)makeLabelWithSize:(CGFloat)size weight:(UIFontWeight)weight {
+    UILabel* lbl = [[UILabel alloc] initWithFrame:CGRectZero];
+    lbl.font = [UIFont monospacedDigitSystemFontOfSize:size weight:weight];
+    lbl.textColor = [UIColor whiteColor];
+    lbl.adjustsFontSizeToFitWidth = YES;
+    lbl.minimumScaleFactor = 0.72;
+    [self addSubview:lbl];
+    return lbl;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    const CGFloat padX = 8.0;
+    const CGFloat availW = std::max<CGFloat>(1.0, self.bounds.size.width - padX * 2.0);
+    _primaryLabel.frame = CGRectMake(padX, 5.0, availW, 15.0);
+    _timingLabel.frame = CGRectMake(padX, 21.0, availW, 13.0);
+    _systemLabel.frame = CGRectMake(padX, 35.0, availW, 13.0);
+    [self setNeedsDisplay];
+}
+
+- (void)reset {
+    _sampleHead = 0;
+    _sampleCount = 0;
+    _lastFps = 0.0;
+    _primaryLabel.text = @"Azahar Metal · démarrage…";
+    _primaryLabel.textColor = [UIColor colorWithWhite:0.90 alpha:1.0];
+    _timingLabel.text = @"GPU — ms · p99 — ms";
+    _systemLabel.attributedText =
+        [[NSAttributedString alloc] initWithString:@"RAM — · Therm: —"
+                                        attributes:@{
+                                            NSForegroundColorAttributeName :
+                                                [UIColor colorWithWhite:0.78 alpha:1.0]
+                                        }];
+    [self setNeedsDisplay];
+}
+
+- (void)updateWithStats:(const NeoAzaharMetalStats*)stats {
+    if (!stats) return;
+
+    const char* mode = (stats->flags & NEO_N3DS_STAT_DYNARMIC_ACTIVE)
+                           ? "JIT"
+                           : ((stats->flags & NEO_N3DS_STAT_FASTINTERP_ACTIVE) ? "FI" : "INT");
+    const double fps = std::max(0.0, stats->native_fps);
+    const unsigned speedPct = static_cast<unsigned>(std::max(0.0, stats->emu_speed_pct));
+
+    _primaryLabel.text = [NSString stringWithFormat:@"%.1f FPS · %u%% · %u× · %s", fps, speedPct,
+                                                    stats->resolution_scale ?: 1u, mode];
+    _primaryLabel.textColor = (fps > 0.0) ? AzaharMetalFpsColor(fps)
+                                          : [UIColor colorWithWhite:0.90 alpha:1.0];
+    _timingLabel.text =
+        [NSString stringWithFormat:@"GPU %.1f ms · p99 %.1f ms", stats->gpu_ms, stats->frame_p99_ms];
+
+    const double ramMb =
+        (stats->ram_mb > 0.0) ? stats->ram_mb : AzaharMetalFallbackFootprintMB();
+    NSString* ramText = nil;
+    if (ramMb >= 1024.0) {
+        ramText = [NSString stringWithFormat:@"RAM %.2f Go", ramMb / 1024.0];
+    } else if (ramMb > 0.0) {
+        ramText = [NSString stringWithFormat:@"RAM %.0f Mo", ramMb];
+    } else {
+        ramText = @"RAM —";
+    }
+
+    int32_t thermalRaw = (stats->ram_mb > 0.0)
+                             ? stats->thermal_state
+                             : static_cast<int32_t>(NSProcessInfo.processInfo.thermalState);
+    const NSUInteger thermalIdx = static_cast<NSUInteger>(std::clamp<int32_t>(thermalRaw, 0, 3));
+    NSArray<NSString*>* thermalNames = @[ @"Nominal", @"Modéré", @"Élevé", @"Critique" ];
+    NSArray<UIColor*>* thermalColors = @[
+        [UIColor colorWithRed:0.35 green:0.92 blue:0.50 alpha:1.0],
+        [UIColor colorWithRed:1.00 green:0.84 blue:0.28 alpha:1.0],
+        [UIColor colorWithRed:1.00 green:0.56 blue:0.22 alpha:1.0],
+        [UIColor colorWithRed:1.00 green:0.30 blue:0.30 alpha:1.0],
+    ];
+    NSString* thermalText =
+        [NSString stringWithFormat:@"Therm: %@", thermalNames[thermalIdx]];
+
+    NSMutableAttributedString* sysAttr = [[NSMutableAttributedString alloc]
+        initWithString:[NSString stringWithFormat:@"%@ · ", ramText]
+            attributes:@{
+                NSForegroundColorAttributeName : [UIColor colorWithWhite:0.86 alpha:1.0]
+            }];
+    [sysAttr appendAttributedString:[[NSAttributedString alloc]
+                                        initWithString:thermalText
+                                            attributes:@{
+                                                NSForegroundColorAttributeName :
+                                                    thermalColors[thermalIdx]
+                                            }]];
+    _systemLabel.attributedText = sysAttr;
+
+    if (fps > 0.0) {
+        _fpsSamples[_sampleHead] = fps;
+        _sampleHead = (_sampleHead + 1u) % _fpsSamples.size();
+        if (_sampleCount < _fpsSamples.size()) {
+            _sampleCount++;
+        }
+        _lastFps = fps;
+    }
+    [self setNeedsDisplay];
+}
+
+- (void)drawRect:(CGRect)rect {
+    [super drawRect:rect];
+    CGContextRef ctx = UIGraphicsGetCurrentContext();
+    if (!ctx) return;
+
+    const CGRect graph =
+        CGRectMake(24.0, 52.0, std::max<CGFloat>(0.0, self.bounds.size.width - 32.0),
+                   std::max<CGFloat>(0.0, self.bounds.size.height - 58.0));
+    if (graph.size.width <= 4.0 || graph.size.height <= 4.0) return;
+
+    double peakFps = 65.0;
+    const NSUInteger cap = _fpsSamples.size();
+    const NSUInteger start = (_sampleHead + cap - _sampleCount) % cap;
+    for (NSUInteger i = 0; i < _sampleCount; ++i) {
+        peakFps = std::max(peakFps, _fpsSamples[(start + i) % cap]);
+    }
+    const double maxFps = std::ceil(peakFps / 5.0) * 5.0;
+
+    NSDictionary* axisAttrs = @{
+        NSFontAttributeName : [UIFont monospacedDigitSystemFontOfSize:8.5 weight:UIFontWeightRegular],
+        NSForegroundColorAttributeName : [UIColor colorWithWhite:0.65 alpha:1.0],
+    };
+
+    const CGFloat dashLengths[2] = {2.5, 2.5};
+    for (double refFps : {60.0, 30.0}) {
+        const CGFloat ratio = static_cast<CGFloat>(std::clamp(refFps / maxFps, 0.0, 1.0));
+        const CGFloat y = CGRectGetMaxY(graph) - graph.size.height * ratio;
+        CGContextSaveGState(ctx);
+        CGContextSetStrokeColorWithColor(ctx, [UIColor colorWithWhite:1.0 alpha:0.20].CGColor);
+        CGContextSetLineWidth(ctx, 0.5);
+        CGContextSetLineDash(ctx, 0.0, dashLengths, 2);
+        CGContextMoveToPoint(ctx, CGRectGetMinX(graph), y);
+        CGContextAddLineToPoint(ctx, CGRectGetMaxX(graph), y);
+        CGContextStrokePath(ctx);
+        CGContextRestoreGState(ctx);
+        [[NSString stringWithFormat:@"%.0f", refFps] drawAtPoint:CGPointMake(6.0, y - 5.0)
+                                                  withAttributes:axisAttrs];
+    }
+
+    if (_sampleCount < 2) {
+        if (_sampleCount == 1) {
+            const CGFloat r = static_cast<CGFloat>(std::clamp(_lastFps / maxFps, 0.0, 1.0));
+            const CGFloat y = CGRectGetMaxY(graph) - graph.size.height * r;
+            [AzaharMetalFpsColor(_lastFps) setFill];
+            [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(CGRectGetMaxX(graph) - 3.0, y - 2.0,
+                                                               4.0, 4.0)] fill];
+        }
+        return;
+    }
+
+    UIBezierPath* line = [UIBezierPath bezierPath];
+    UIBezierPath* fill = [UIBezierPath bezierPath];
+    for (NSUInteger i = 0; i < _sampleCount; ++i) {
+        const double val = _fpsSamples[(start + i) % cap];
+        const CGFloat t = static_cast<CGFloat>(i) / static_cast<CGFloat>(_sampleCount - 1u);
+        const CGFloat x = CGRectGetMinX(graph) + graph.size.width * t;
+        const CGFloat r = static_cast<CGFloat>(std::clamp(val / maxFps, 0.0, 1.0));
+        const CGFloat y = CGRectGetMaxY(graph) - graph.size.height * r;
+        if (i == 0) {
+            [line moveToPoint:CGPointMake(x, y)];
+            [fill moveToPoint:CGPointMake(x, CGRectGetMaxY(graph))];
+            [fill addLineToPoint:CGPointMake(x, y)];
+        } else {
+            [line addLineToPoint:CGPointMake(x, y)];
+            [fill addLineToPoint:CGPointMake(x, y)];
+        }
+    }
+    [fill addLineToPoint:CGPointMake(CGRectGetMaxX(graph), CGRectGetMaxY(graph))];
+    [fill closePath];
+
+    UIColor* curveColor = AzaharMetalFpsColor(_lastFps);
+    [[curveColor colorWithAlphaComponent:0.18] setFill];
+    [fill fill];
+    [curveColor setStroke];
+    line.lineWidth = 1.5;
+    line.lineJoinStyle = kCGLineJoinRound;
+    [line stroke];
+}
+
+@end
+
+// ============================================================================
 // Full-Screen Native Metal Session View Controller
 // ============================================================================
 
@@ -894,6 +1138,8 @@ static void AzaharMetalRestoreAppOrientations(UIViewController* _Nullable presen
     : UIViewController <UIAdaptivePresentationControllerDelegate>
 @property(nonatomic, copy) void (^onSessionEnded)(NSString* reason);
 @property(nonatomic, copy, nullable) void (^onSettingsChanged)(NSDictionary<NSString*, id>* payload);
+@property(nonatomic, copy, nullable) NSString* romPath;
+@property(nonatomic, copy, nullable) NSString* statesDir;
 @property(nonatomic, assign) uint32_t resolutionScale;
 @property(nonatomic, assign) uint32_t layoutMode;
 @property(nonatomic, assign) BOOL swapScreens;
@@ -909,7 +1155,8 @@ static void AzaharMetalRestoreAppOrientations(UIViewController* _Nullable presen
     const NeoAzaharMetalAPI* _api;
     UIView* _renderView;
     RBAzaharMetalOverlayView* _overlayView;
-    UILabel* _hudLabel;
+    RBAzaharMetalPerfOverlayView* _perfOverlay;
+    UILabel* _toastLabel;
     NSTimer* _hudTimer;
     std::atomic<uint32_t> _touchButtons;
     std::atomic<uint32_t> _gamepadButtons;
@@ -923,6 +1170,7 @@ static void AzaharMetalRestoreAppOrientations(UIViewController* _Nullable presen
     std::atomic<bool> _menuOpen;
     BOOL _appBackgroundPaused;
     BOOL _touchControlsForceShown;
+    BOOL _stateOpInFlight;
     uint32_t _selectedSaveSlot;
     BOOL _menuChordHeld;
     BOOL _menuNavUpHeld;
@@ -1026,19 +1274,25 @@ static void AzaharMetalRestoreAppOrientations(UIViewController* _Nullable presen
     };
     [self.view addSubview:_overlayView];
 
-    _hudLabel = [[UILabel alloc] initWithFrame:CGRectZero];
-    _hudLabel.font = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightMedium];
-    _hudLabel.textColor = [UIColor colorWithRed:0.65 green:1.0 blue:0.75 alpha:1.0];
-    _hudLabel.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.58];
-    _hudLabel.layer.cornerRadius = 8;
-    _hudLabel.layer.masksToBounds = YES;
-    _hudLabel.textAlignment = NSTextAlignmentCenter;
-    _hudLabel.adjustsFontSizeToFitWidth = YES;
-    _hudLabel.minimumScaleFactor = 0.72;
-    _hudLabel.userInteractionEnabled = NO;
-    _hudLabel.text = @"Azahar Metal • démarrage...";
-    _hudLabel.hidden = !self.showHud;
-    [self.view addSubview:_hudLabel];
+    _perfOverlay = [[RBAzaharMetalPerfOverlayView alloc] initWithFrame:CGRectZero];
+    _perfOverlay.hidden = !self.showHud;
+    [self.view addSubview:_perfOverlay];
+
+    _toastLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    _toastLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+    _toastLabel.textColor = [UIColor whiteColor];
+    _toastLabel.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.82];
+    _toastLabel.layer.cornerRadius = 10.0;
+    _toastLabel.layer.masksToBounds = YES;
+    _toastLabel.textAlignment = NSTextAlignmentCenter;
+    _toastLabel.userInteractionEnabled = NO;
+    _toastLabel.alpha = 0.0;
+    [self.view addSubview:_toastLabel];
+
+    if ([self stateModificationDateForSlot:1] == nil &&
+        [self stateModificationDateForSlot:0] != nil) {
+        _selectedSaveSlot = 0;
+    }
 
     // Hide virtual controls immediately when a hardware controller is already present,
     // without touching GCController.valueChangedHandler until Core_Boot succeeds.
@@ -1097,7 +1351,7 @@ static void AzaharMetalRestoreAppOrientations(UIViewController* _Nullable presen
 
 - (void)setPerformanceHudVisible:(BOOL)visible persist:(BOOL)persist {
     self.showHud = visible;
-    _hudLabel.hidden = !visible;
+    _perfOverlay.hidden = !visible;
     _overlayView.hudActive = visible;
     if (visible) {
         [self refreshHud];
@@ -1200,13 +1454,18 @@ static void AzaharMetalRestoreAppOrientations(UIViewController* _Nullable presen
         _renderView.frame = renderFrame;
     }
 
-    // Position the performance HUD pill in the top-right safe area clear of _menuBtn & _perfBtn.
+    // Position the performance graph HUD card in the top-right safe area clear of _menuBtn & _perfBtn.
     const CGFloat topBtnY = portrait ? (safe.top + 6.0) : (safe.top + 8.0);
     const CGFloat minHudX = safe.left + 116.0;
     const CGFloat maxHudRight = w - safe.right - 12.0;
-    const CGFloat availW = std::max<CGFloat>(120.0, maxHudRight - minHudX);
-    const CGFloat hudW = std::min<CGFloat>(268.0, availW);
-    _hudLabel.frame = CGRectMake(maxHudRight - hudW, topBtnY + 8.0, hudW, 28.0);
+    const CGFloat availW = std::max<CGFloat>(164.0, maxHudRight - minHudX);
+    const CGFloat cardW = std::min<CGFloat>(246.0, availW);
+    const CGFloat cardH = portrait ? 96.0 : 102.0;
+    _perfOverlay.frame = CGRectMake(maxHudRight - cardW, topBtnY, cardW, cardH);
+
+    const CGFloat toastW = std::min<CGFloat>(300.0, std::max<CGFloat>(180.0, w - 40.0));
+    _toastLabel.frame =
+        CGRectMake((w - toastW) * 0.5, h - safe.bottom - 52.0, toastW, 34.0);
 
     const CGFloat scale = self.view.window.screen.nativeScale ?: [UIScreen mainScreen].nativeScale;
     const uint32_t pw =
@@ -1436,18 +1695,12 @@ static void AzaharMetalRestoreAppOrientations(UIViewController* _Nullable presen
 }
 
 - (void)refreshHud {
-    if (_closed.load(std::memory_order_acquire) || _hudLabel.hidden || !_api || !_api->get_stats)
+    if (_closed.load(std::memory_order_acquire) || _perfOverlay.hidden || !_api || !_api->get_stats)
         return;
     NeoAzaharMetalStats st{};
     st.size = sizeof(NeoAzaharMetalStats);
     if (_api->get_stats(&st)) {
-        const char* mode = (st.flags & NEO_N3DS_STAT_DYNARMIC_ACTIVE)
-                               ? "JIT"
-                               : ((st.flags & NEO_N3DS_STAT_FASTINTERP_ACTIVE) ? "FI" : "INT");
-        _hudLabel.text = [NSString stringWithFormat:@"%.1f FPS (%u%%) %ux GPU:%.1fms %s",
-                                                    st.native_fps,
-                                                    static_cast<unsigned>(st.emu_speed_pct),
-                                                    st.resolution_scale, st.gpu_ms, mode];
+        [_perfOverlay updateWithStats:&st];
     }
 }
 
@@ -1470,9 +1723,119 @@ static void AzaharMetalRestoreAppOrientations(UIViewController* _Nullable presen
     }
 }
 
+- (NSString*)slotTitle:(uint32_t)slot {
+    return (slot == 0) ? @"Rapide (Slot 0)" : [NSString stringWithFormat:@"Slot %u", slot];
+}
+
+- (nullable NSDate*)stateModificationDateForSlot:(uint32_t)slot {
+    if (self.statesDir.length == 0 || self.romPath.length == 0) return nil;
+    NSString* romStem = self.romPath.lastPathComponent.stringByDeletingPathExtension;
+    if (romStem.length == 0) return nil;
+    NSArray<NSString*>* candidates =
+        (slot == 0)
+            ? @[
+                [self.statesDir stringByAppendingPathComponent:
+                                    [romStem stringByAppendingPathExtension:@"state"]],
+                [self.statesDir stringByAppendingPathComponent:
+                                    [romStem stringByAppendingPathExtension:@"state0"]],
+            ]
+            : @[ [self.statesDir
+                  stringByAppendingPathComponent:
+                      [romStem stringByAppendingPathExtension:
+                                   [NSString stringWithFormat:@"state%u", slot]]] ];
+    NSFileManager* fm = NSFileManager.defaultManager;
+    for (NSString* path in candidates) {
+        NSDictionary* attrs = [fm attributesOfItemAtPath:path error:nil];
+        if (attrs.fileModificationDate != nil) {
+            return attrs.fileModificationDate;
+        }
+    }
+    return nil;
+}
+
+- (NSString*)formattedDateForSlot:(uint32_t)slot {
+    NSDate* date = [self stateModificationDateForSlot:slot];
+    if (!date) return @"Vide";
+    static NSDateFormatter* formatter = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        formatter = [[NSDateFormatter alloc] init];
+        formatter.locale = [NSLocale localeWithLocaleIdentifier:@"fr_FR"];
+        formatter.dateStyle = NSDateFormatterShortStyle;
+        formatter.timeStyle = NSDateFormatterShortStyle;
+    });
+    return [formatter stringFromDate:date] ?: @"Disponible";
+}
+
+- (void)showToast:(NSString*)text isError:(BOOL)isError {
+    if (!text.length || _closed.load(std::memory_order_acquire)) return;
+    _toastLabel.text = text;
+    _toastLabel.backgroundColor =
+        isError ? [UIColor colorWithRed:0.62 green:0.12 blue:0.12 alpha:0.92]
+                : [[UIColor blackColor] colorWithAlphaComponent:0.82];
+    _toastLabel.alpha = 1.0;
+    __weak __typeof__(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, static_cast<int64_t>(2.2 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+                       __strong __typeof__(weakSelf) s = weakSelf;
+                       if (!s) return;
+                       [UIView animateWithDuration:0.25
+                                        animations:^{
+                                            s->_toastLabel.alpha = 0.0;
+                                        }];
+                   });
+}
+
+- (void)performSaveState:(BOOL)saving slot:(uint32_t)slot {
+    if (_closed.load(std::memory_order_acquire) || _stateOpInFlight || !_api) return;
+    _stateOpInFlight = YES;
+    const auto fn = saving ? _api->save_state_slot : _api->load_state_slot;
+    if (!fn) {
+        _stateOpInFlight = NO;
+        return;
+    }
+    __weak __typeof__(self) weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        char err[256] = {0};
+        const int rc = fn(slot, err, sizeof(err));
+        NSString* errStr = (rc != 0)
+                               ? ([NSString stringWithUTF8String:err]
+                                      ?: @"Échec de l'opération d'état")
+                               : nil;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong __typeof__(weakSelf) s = weakSelf;
+            if (!s) return;
+            s->_stateOpInFlight = NO;
+            if (s->_closed.load(std::memory_order_acquire)) return;
+            NSString* label = [s slotTitle:slot];
+            if (rc == 0) {
+                [s closeQuickMenuAndResume];
+                [s showToast:[NSString
+                                 stringWithFormat:@"%@ (%@)",
+                                                  saving ? @"État sauvegardé" : @"État chargé",
+                                                  label]
+                     isError:NO];
+            } else {
+                [s reloadMenuData];
+                UIViewController* anchor = s->_menuNav ?: s;
+                UIAlertController* alert = [UIAlertController
+                    alertControllerWithTitle:(saving ? @"Sauvegarde impossible"
+                                                     : @"Chargement impossible")
+                                     message:errStr
+                              preferredStyle:UIAlertControllerStyleAlert];
+                [alert addAction:[UIAlertAction actionWithTitle:@"OK"
+                                                          style:UIAlertActionStyleDefault
+                                                        handler:nil]];
+                [anchor presentViewController:alert animated:YES completion:nil];
+            }
+        });
+    });
+}
+
 - (NSArray<NSDictionary*>*)buildMenuSections {
     __weak __typeof__(self) weakSelf = self;
-    NSString* slotLabel = [NSString stringWithFormat:@"Slot %u", _selectedSaveSlot];
+    NSString* slotLabel = [self slotTitle:_selectedSaveSlot];
+    NSString* slotStateDetail = [self formattedDateForSlot:_selectedSaveSlot];
 
     RBAzaharMetalMenuRow* resumeRow =
         [RBAzaharMetalMenuRow rowWithTitle:@"Reprendre la partie"
@@ -1513,21 +1876,17 @@ static void AzaharMetalRestoreAppOrientations(UIViewController* _Nullable presen
          destructive:NO
              handler:^{
                  __strong __typeof__(weakSelf) s = weakSelf;
-                 if (!s || s->_closed) return;
-                 char err[128] = {0};
-                 s->_api->save_state_slot(s->_selectedSaveSlot, err, sizeof(err));
-                 [s closeQuickMenuAndResume];
+                 if (!s) return;
+                 [s performSaveState:YES slot:s->_selectedSaveSlot];
              }];
     RBAzaharMetalMenuRow* loadRow = [RBAzaharMetalMenuRow
         rowWithTitle:[NSString stringWithFormat:@"Charger (%@)", slotLabel]
-              detail:nil
+              detail:slotStateDetail
          destructive:NO
              handler:^{
                  __strong __typeof__(weakSelf) s = weakSelf;
-                 if (!s || s->_closed) return;
-                 char err[128] = {0};
-                 s->_api->load_state_slot(s->_selectedSaveSlot, err, sizeof(err));
-                 [s closeQuickMenuAndResume];
+                 if (!s) return;
+                 [s performSaveState:NO slot:s->_selectedSaveSlot];
              }];
 
     RBAzaharMetalMenuRow* resRow = [RBAzaharMetalMenuRow
@@ -1558,7 +1917,7 @@ static void AzaharMetalRestoreAppOrientations(UIViewController* _Nullable presen
                                       [s reloadMenuData];
                                   }];
     RBAzaharMetalMenuRow* hudRow =
-        [RBAzaharMetalMenuRow rowWithTitle:@"HUD performances Metal"
+        [RBAzaharMetalMenuRow rowWithTitle:@"Graphique performances Metal"
                                    detail:self.showHud ? @"Activé" : @"Masqué"
                               destructive:NO
                                   handler:^{
@@ -1676,10 +2035,13 @@ static void AzaharMetalRestoreAppOrientations(UIViewController* _Nullable presen
     sub.title = @"Emplacement de sauvegarde";
     NSMutableArray<RBAzaharMetalMenuRow*>* rows = [NSMutableArray array];
     __weak __typeof__(self) weakSelf = self;
-    for (uint32_t slot = 1; slot <= 5; ++slot) {
+    for (uint32_t slot = 0; slot <= 5; ++slot) {
+        NSString* title =
+            (slot == 0) ? @"Sauvegarde rapide (Slot 0)"
+                        : [NSString stringWithFormat:@"Emplacement %u", slot];
         RBAzaharMetalMenuRow* r = [RBAzaharMetalMenuRow
-            rowWithTitle:[NSString stringWithFormat:@"Emplacement %u", slot]
-                  detail:nil
+            rowWithTitle:title
+                  detail:[self formattedDateForSlot:slot]
              destructive:NO
                  handler:^{
                      __strong __typeof__(weakSelf) s = weakSelf;
@@ -2039,6 +2401,8 @@ static void CoreEventTrampoline(void* context, uint64_t tx, const char* name, co
         RBAzaharMetalSessionViewController* vc =
             [[RBAzaharMetalSessionViewController alloc] initWithCoreAPI:gCoreAPI
                                                              renderView:renderView];
+        vc.romPath = romPath;
+        vc.statesDir = statesDir;
         vc.resolutionScale = cfg.resolution_scale;
         vc.layoutMode = cfg.layout_mode;
         vc.swapScreens = (cfg.swap_screens != 0);

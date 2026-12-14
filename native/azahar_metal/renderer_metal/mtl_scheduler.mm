@@ -135,9 +135,7 @@ void Scheduler::PresentWithoutEndingPass(
             const CFTimeInterval start = completed.GPUStartTime;
             const CFTimeInterval end = completed.GPUEndTime;
             if (end > start && start > 0.0) {
-                const u64 gpu_ns = static_cast<u64>((end - start) * 1.0e9);
-                inst->Metrics().gpu_time_ns.fetch_add(gpu_ns, std::memory_order_relaxed);
-                inst->Metrics().gpu_cmdbuf_count.fetch_add(1, std::memory_order_relaxed);
+                inst->Metrics().RecordGpuInterval(start, end);
             }
             sem->EndExternalHandler();
         }];

@@ -4,6 +4,7 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 
+#include "common/scope_exit.h"
 #include "video_core/renderer_metal/mtl_instance.h"
 #include "video_core/renderer_metal/mtl_render_manager.h"
 #include "video_core/renderer_metal/mtl_scheduler.h"
@@ -139,9 +140,14 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
                 att.slice = 0;
                 if (color_needs_clear) {
                     const auto cv = color_surf->ConsumePendingClear();
+                    const double clear_alpha =
+                        (color_surf->pixel_format == VideoCore::PixelFormat::RGB565 ||
+                         color_surf->pixel_format == VideoCore::PixelFormat::RGB8)
+                            ? 1.0
+                            : static_cast<double>(cv.color[3]);
                     att.loadAction = MTLLoadActionClear;
-                    att.clearColor =
-                        MTLClearColorMake(cv.color[0], cv.color[1], cv.color[2], cv.color[3]);
+                    att.clearColor = MTLClearColorMake(cv.color[0], cv.color[1], cv.color[2],
+                                                       clear_alpha);
                 } else {
                     att.loadAction = MTLLoadActionLoad;
                 }
@@ -253,6 +259,11 @@ void RenderManager::EndRendering() {
         // so PresentWithoutEndingPass() can never present ahead of this pass's writes.
         scheduler.NoteNonPassCommand();
         scheduler.MakeDirty(StateFlags::AllDirty);
+    }
+    if (on_end_rendering && !in_end_rendering_callback) {
+        in_end_rendering_callback = true;
+        SCOPE_EXIT({ in_end_rendering_callback = false; });
+        on_end_rendering();
     }
 }
 

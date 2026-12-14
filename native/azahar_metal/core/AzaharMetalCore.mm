@@ -20,13 +20,17 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <iterator>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <shared_mutex>
+#include <span>
 #include <string>
 #include <thread>
+#include <vector>
+#include <zlib.h>
 
 #include <oaknut/code_block.hpp>
 
@@ -42,6 +46,7 @@
 #include "core/frontend/framebuffer_layout.h"
 #include "core/frontend/image_interface.h"
 #include "core/frontend/input.h"
+#include "core/hle/kernel/kernel.h"
 #include "core/hle/service/cfg/cfg.h"
 #include "core/hle/service/service.h"
 #include "core/loader/loader.h"
@@ -411,6 +416,20 @@ std::size_t LiveBlocks() {
     return g_live;
 }
 
+std::size_t MaxAppCodeCacheForCores(unsigned num_cores) {
+    std::lock_guard lock{g_mutex};
+    if (!g_installed || num_cores == 0) {
+        return 0;
+    }
+    constexpr std::size_t idle = 2 * kMiB;
+    constexpr std::size_t slack = 8 * kMiB;
+    const std::size_t fixed = num_cores * idle + slack;
+    if (g_shader_region_start <= fixed) {
+        return 0;
+    }
+    return std::min(32 * kMiB, ((g_shader_region_start - fixed) / num_cores / kMiB) * kMiB);
+}
+
 uint64_t CpuBlocksAllocated() { return g_cpu_blocks_total.load(std::memory_order_relaxed); }
 uint64_t CpuBlocksLive() { return g_cpu_blocks_live.load(std::memory_order_relaxed); }
 uint64_t CpuBytesAllocated() { return g_cpu_bytes_total.load(std::memory_order_relaxed); }
@@ -650,6 +669,11 @@ public:
         NotifyFramebufferLayoutChanged(CurrentLayout());
     }
 
+    void ForceNotifyLayout() {
+        layout_dirty.store(false, std::memory_order_release);
+        NotifyFramebufferLayoutChanged(CurrentLayout());
+    }
+
     Layout::FramebufferLayout CurrentLayout() const {
         std::scoped_lock lock{layout_mutex};
         return cached_layout;
@@ -736,12 +760,26 @@ struct CoreSession {
     NeoAzaharMetalEventFn event_cb{nullptr};
     void* event_ctx{nullptr};
     std::string states_dir;
+    std::string rom_stem;
+    std::string cache_dir;
+    bool memoryless_depth{true};
+    bool bicubic_present{false};
     uint32_t active_scale{1};
     std::atomic<bool> dynarmic_active{false};
     std::atomic<bool> fastinterp_active{false};
     std::atomic<bool> shader_jit_active{false};
     std::atomic<bool> is_new_3ds{false};
     std::atomic<bool> shaders_accurate_mul{true};
+
+    enum class StateOpKind : uint8_t { None = 0, Save = 1, Load = 2 };
+    std::mutex state_op_mutex;
+    std::condition_variable state_op_cv;
+    std::atomic<bool> state_op_pending{false};
+    StateOpKind pending_state_op{StateOpKind::None};
+    uint32_t pending_state_slot{0};
+    bool state_op_done{false};
+    bool state_op_ok{false};
+    std::string state_op_error;
 
     void AppendSessionLog(const char* tag, const std::string& line) const {
         std::scoped_lock lk{log_file_mutex};
@@ -862,6 +900,437 @@ int Core_InstallJit(const NeoAzaharMetalJitV1* jit) {
     return MetalJitAllocator::Install(jit);
 }
 
+// ============================================================================
+// Bidirectional Vulkan/Libretro (RASTATE\x01 / #RZIPv1#) <-> Metal Save States
+// ============================================================================
+
+constexpr size_t kRzipHeaderSize = 20;
+constexpr uint32_t kRzipMaxChunkSize = 64u * 1024u * 1024u;
+constexpr uint64_t kMaxStateFileBytes = 2ull * 1024ull * 1024ull * 1024ull;
+
+uint32_t ReadLE32(const uint8_t* bytes) {
+    return static_cast<uint32_t>(bytes[0]) | (static_cast<uint32_t>(bytes[1]) << 8) |
+           (static_cast<uint32_t>(bytes[2]) << 16) | (static_cast<uint32_t>(bytes[3]) << 24);
+}
+
+uint64_t ReadLE64(const uint8_t* bytes) {
+    return static_cast<uint64_t>(ReadLE32(bytes)) |
+           (static_cast<uint64_t>(ReadLE32(bytes + 4)) << 32);
+}
+
+void WriteLE32(uint8_t* bytes, uint32_t value) {
+    bytes[0] = static_cast<uint8_t>(value & 0xFFu);
+    bytes[1] = static_cast<uint8_t>((value >> 8) & 0xFFu);
+    bytes[2] = static_cast<uint8_t>((value >> 16) & 0xFFu);
+    bytes[3] = static_cast<uint8_t>((value >> 24) & 0xFFu);
+}
+
+long InflateRzipChunk(const uint8_t* input, uint32_t input_size, uint8_t* output,
+                      uint32_t output_size) {
+    constexpr int kWindowBits[2] = {MAX_WBITS + 32, -MAX_WBITS};
+    for (int wb : kWindowBits) {
+        z_stream stream{};
+        if (inflateInit2(&stream, wb) != Z_OK) {
+            continue;
+        }
+        stream.next_in = const_cast<Bytef*>(input);
+        stream.avail_in = input_size;
+        stream.next_out = output;
+        stream.avail_out = output_size;
+        const int rc = inflate(&stream, Z_FINISH);
+        const uLong produced = stream.total_out;
+        inflateEnd(&stream);
+        if (rc == Z_STREAM_END && produced > 0) {
+            return static_cast<long>(produced);
+        }
+    }
+    return -1;
+}
+
+bool ExtractCoreStateFromFileData(std::vector<uint8_t>&& raw, std::vector<uint8_t>& core_state,
+                                  std::string& err) {
+    std::vector<uint8_t> container;
+    const uint8_t* data = raw.data();
+    size_t length = raw.size();
+
+    if (length >= kRzipHeaderSize && std::memcmp(data, "#RZIPv", 6) == 0 && data[7] == '#') {
+        if (data[6] == 2) {
+            err = "Format RZIP/ZSTD non pris en charge";
+            return false;
+        }
+        if (data[6] != 1) {
+            err = "Version RZIP inconnue";
+            return false;
+        }
+        const uint32_t chunk_size = ReadLE32(data + 8);
+        const uint64_t total_size = ReadLE64(data + 12);
+        if (chunk_size == 0 || chunk_size > kRzipMaxChunkSize || total_size == 0 ||
+            total_size > kMaxStateFileBytes) {
+            err = "En-tête RZIP invalide";
+            return false;
+        }
+        container.reserve(static_cast<size_t>(total_size));
+        std::vector<uint8_t> chunk(chunk_size);
+        size_t offset = kRzipHeaderSize;
+        while (container.size() < total_size) {
+            if (offset + 4 > length) {
+                err = "Flux RZIP tronqué (bloc manquant)";
+                return false;
+            }
+            const uint32_t comp_size = ReadLE32(data + offset);
+            offset += 4;
+            if (comp_size == 0 || comp_size > chunk_size * 2u || comp_size > length - offset) {
+                err = "Taille de bloc RZIP invalide";
+                return false;
+            }
+            const long produced =
+                InflateRzipChunk(data + offset, comp_size, chunk.data(), chunk_size);
+            if (produced < 0) {
+                err = "Décompression RZIP échouée";
+                return false;
+            }
+            const uint64_t remaining = total_size - container.size();
+            const size_t copy_bytes =
+                static_cast<size_t>(std::min<uint64_t>(static_cast<uint64_t>(produced), remaining));
+            container.insert(container.end(), chunk.begin(), chunk.begin() + copy_bytes);
+            offset += comp_size;
+        }
+        raw.clear();
+        raw.shrink_to_fit();
+        data = container.data();
+        length = container.size();
+    }
+
+    if (length >= 8 && std::memcmp(data, "RASTATE", 7) == 0) {
+        size_t offset = 8;
+        while (offset + 8 <= length) {
+            const uint8_t* block_id = data + offset;
+            const uint32_t block_size = ReadLE32(data + offset + 4);
+            offset += 8;
+            if (std::memcmp(block_id, "END ", 4) == 0) {
+                break;
+            }
+            if (block_size > length - offset) {
+                err = "Bloc RASTATE tronqué";
+                return false;
+            }
+            if (std::memcmp(block_id, "MEM ", 4) == 0) {
+                core_state.assign(data + offset, data + offset + block_size);
+                return true;
+            }
+            const size_t aligned = (static_cast<size_t>(block_size) + 7u) & ~size_t{7u};
+            offset += std::min(aligned, length - offset);
+        }
+        err = "Bloc MEM absent du conteneur RASTATE";
+        return false;
+    }
+
+    if (!container.empty()) {
+        core_state = std::move(container);
+    } else {
+        core_state = std::move(raw);
+    }
+    return true;
+}
+
+std::vector<uint8_t> WrapCoreStateContainer(const std::vector<u8>& state) {
+    const size_t aligned = (state.size() + 7u) & ~size_t{7u};
+    std::vector<uint8_t> container(8 + 8 + aligned + 8, 0);
+    uint8_t* bytes = container.data();
+    std::memcpy(bytes, "RASTATE", 7);
+    bytes[7] = 1;
+    std::memcpy(bytes + 8, "MEM ", 4);
+    WriteLE32(bytes + 12, static_cast<uint32_t>(state.size()));
+    if (!state.empty()) {
+        std::memcpy(bytes + 16, state.data(), state.size());
+    }
+    std::memcpy(bytes + 16 + aligned, "END ", 4);
+    WriteLE32(bytes + 20 + aligned, 0);
+    return container;
+}
+
+std::string NativeCstPathForSlot(uint64_t program_id, uint32_t slot) {
+    std::string dir = FileUtil::GetUserPath(FileUtil::UserPath::StatesDir);
+    if (!dir.empty() && dir.back() != '/') {
+        dir.push_back('/');
+    }
+    char name[48] = {0};
+    std::snprintf(name, sizeof(name), "%016llX.%02u.cst",
+                  static_cast<unsigned long long>(program_id), slot);
+    return dir + name;
+}
+
+std::string ResolvePrimarySaveStatePath(uint32_t slot, uint64_t program_id) {
+    if (!g_session.states_dir.empty() && !g_session.rom_stem.empty()) {
+        const std::string ext = (slot == 0) ? ".state" : (".state" + std::to_string(slot));
+        return (std::filesystem::path(g_session.states_dir) / (g_session.rom_stem + ext)).string();
+    }
+    return NativeCstPathForSlot(program_id, slot);
+}
+
+std::string ResolveLoadSaveStatePath(uint32_t slot, uint64_t program_id) {
+    std::error_code ec;
+    const std::string primary = ResolvePrimarySaveStatePath(slot, program_id);
+    if (!primary.empty() && std::filesystem::is_regular_file(primary, ec)) {
+        return primary;
+    }
+    if (slot == 0 && !g_session.states_dir.empty() && !g_session.rom_stem.empty()) {
+        const std::string alt0 =
+            (std::filesystem::path(g_session.states_dir) / (g_session.rom_stem + ".state0")).string();
+        if (std::filesystem::is_regular_file(alt0, ec)) {
+            return alt0;
+        }
+    }
+    const std::string cst = NativeCstPathForSlot(program_id, slot);
+    if (!cst.empty() && std::filesystem::is_regular_file(cst, ec)) {
+        return cst;
+    }
+    return {};
+}
+
+bool ValidateCSTHeaderQuick(const std::vector<uint8_t>& core_state, uint64_t expected_program_id,
+                            std::string& err) {
+    constexpr std::array<uint8_t, 4> kMagic{{'C', 'S', 'T', 0x1B}};
+    if (core_state.size() < 256) {
+        err = "Fichier d'état trop petit";
+        return false;
+    }
+    if (std::memcmp(core_state.data(), kMagic.data(), kMagic.size()) != 0) {
+        err = "Format d'état Azahar invalide";
+        return false;
+    }
+    const uint64_t state_program_id = ReadLE64(core_state.data() + 4);
+    if (expected_program_id != 0 && state_program_id != expected_program_id) {
+        err = "Cet état appartient à un autre jeu 3DS";
+        return false;
+    }
+    return true;
+}
+
+bool DrainAsyncOperations(Core::System& system, std::string& err) {
+    if (!system.KernelRunning() || !system.Kernel().AreAsyncOperationsPending()) {
+        return true;
+    }
+    const auto start = std::chrono::steady_clock::now();
+    while (system.Kernel().AreAsyncOperationsPending()) {
+        if (g_session.stop_requested.load(std::memory_order_acquire)) {
+            err = "Session interrompue";
+            return false;
+        }
+        if (std::chrono::steady_clock::now() - start > std::chrono::seconds(3)) {
+            err = "Délai dépassé sur les opérations système";
+            return false;
+        }
+        const auto st = system.RunLoop();
+        if (st != Core::System::ResultStatus::Success) {
+            err = "Exécution système interrompue";
+            return false;
+        }
+    }
+    return true;
+}
+
+void ReconfigureMetalRendererLocked(Core::System& system, uint64_t program_id) {
+    const bool n3ds_now = (system.GetNumCores() >= 4u);
+    const bool dyn_ok =
+        Settings::values.use_cpu_jit.GetValue() && MetalJitAllocator::CpuBlocksLive() > 0;
+    const bool fi_ok = !dyn_ok && Settings::values.use_fastinterp.GetValue();
+    const bool sh_ok = g_session.shader_jit_active.load(std::memory_order_acquire);
+    const bool acc_mul = g_session.shaders_accurate_mul.load(std::memory_order_acquire);
+    g_session.is_new_3ds.store(n3ds_now, std::memory_order_release);
+    g_session.dynarmic_active.store(dyn_ok, std::memory_order_release);
+    g_session.fastinterp_active.store(fi_ok, std::memory_order_release);
+
+    std::string log_str;
+    {
+        std::scoped_lock lk{g_session.log_file_mutex};
+        log_str = g_session.log_path;
+    }
+    if (program_id != 0) {
+        system.GPU().ApplyPerProgramSettings(program_id);
+    }
+    if (auto* renderer = g_session.ActiveMetalRenderer()) {
+        if (!g_session.cache_dir.empty()) {
+            renderer->SetShaderCacheDirectory(g_session.cache_dir + "/shaders");
+        }
+        renderer->SetMemorylessDepthEnabled(g_session.memoryless_depth);
+        renderer->SetBicubicPresentation(g_session.bicubic_present);
+        renderer->ConfigureLiveDebug(log_str, g_session.active_scale, dyn_ok, fi_ok, sh_ok,
+                                     n3ds_now, acc_mul);
+        std::atomic_bool stop_load{false};
+        renderer->Rasterizer()->LoadDefaultDiskResources(stop_load, {});
+    }
+    if (auto win = g_session.MainWindowSnapshot()) {
+        win->ForceNotifyLayout();
+    }
+}
+
+void ExecutePendingStateOp(Core::System& system) {
+    CoreSession::StateOpKind op = CoreSession::StateOpKind::None;
+    uint32_t slot = 0;
+    {
+        std::scoped_lock lk{g_session.state_op_mutex};
+        if (g_session.pending_state_op == CoreSession::StateOpKind::None) {
+            g_session.state_op_pending.store(false, std::memory_order_release);
+            return;
+        }
+        op = g_session.pending_state_op;
+        slot = g_session.pending_state_slot;
+    }
+
+    bool ok = false;
+    std::string err;
+
+    @autoreleasepool {
+        u64 program_id = 0;
+        system.GetAppLoader().ReadProgramId(program_id);
+
+        if (op == CoreSession::StateOpKind::Save) {
+            if (system.GetAppLoader().SupportsSaveStates() &&
+                DrainAsyncOperations(system, err)) {
+                try {
+                    const std::string out_path = ResolvePrimarySaveStatePath(slot, program_id);
+                    const std::filesystem::path fs_path(out_path);
+                    std::error_code ec;
+                    if (!fs_path.parent_path().empty()) {
+                        std::filesystem::create_directories(fs_path.parent_path(), ec);
+                    }
+                    std::vector<u8> payload = system.SaveStateBuffer();
+                    std::vector<uint8_t> container = WrapCoreStateContainer(payload);
+                    payload.clear();
+                    payload.shrink_to_fit();
+
+                    const std::string tmp_path = out_path + ".tmp";
+                    {
+                        std::ofstream out(tmp_path, std::ios::binary | std::ios::trunc);
+                        if (!out.is_open()) {
+                            err = "Impossible d'ouvrir le fichier d'état en écriture";
+                        } else {
+                            out.write(reinterpret_cast<const char*>(container.data()),
+                                      static_cast<std::streamsize>(container.size()));
+                            out.flush();
+                            if (!out.good()) {
+                                err = "Échec d'écriture de l'état";
+                            }
+                        }
+                    }
+                    if (err.empty()) {
+                        std::filesystem::rename(tmp_path, fs_path, ec);
+                        if (ec) {
+                            err = "Impossible de finaliser l'état : " + ec.message();
+                            std::filesystem::remove(tmp_path, ec);
+                        } else {
+                            ok = true;
+                            g_session.AppendSessionLog(
+                                "rb-metal-state",
+                                "save ok slot=" + std::to_string(slot) +
+                                    " bytes=" + std::to_string(container.size()) +
+                                    " path=" + out_path);
+                        }
+                    }
+                } catch (const std::exception& e) {
+                    err = std::string("Erreur sauvegarde : ") + e.what();
+                } catch (...) {
+                    err = "Erreur inconnue pendant la sauvegarde";
+                }
+            } else if (err.empty()) {
+                err = "Ce jeu ne prend pas en charge les sauvegardes d'état";
+            }
+            if (!ok) {
+                g_session.AppendSessionLog(
+                    "rb-metal-state", "save fail slot=" + std::to_string(slot) + " err=" + err);
+            }
+        } else if (op == CoreSession::StateOpKind::Load) {
+            const std::string in_path = ResolveLoadSaveStatePath(slot, program_id);
+            if (in_path.empty()) {
+                err = (slot == 0)
+                          ? "Aucune sauvegarde rapide trouvée"
+                          : ("Aucun état dans l'emplacement " + std::to_string(slot));
+            } else {
+                std::vector<uint8_t> raw;
+                {
+                    std::ifstream in(in_path, std::ios::binary | std::ios::ate);
+                    if (!in.is_open()) {
+                        err = "Impossible d'ouvrir le fichier d'état";
+                    } else {
+                        const auto size = in.tellg();
+                        if (size <= 0 || static_cast<uint64_t>(size) > kMaxStateFileBytes) {
+                            err = "Taille du fichier d'état invalide";
+                        } else {
+                            raw.resize(static_cast<size_t>(size));
+                            in.seekg(0, std::ios::beg);
+                            if (!in.read(reinterpret_cast<char*>(raw.data()),
+                                         static_cast<std::streamsize>(raw.size()))) {
+                                err = "Lecture du fichier d'état échouée";
+                                raw.clear();
+                            }
+                        }
+                    }
+                }
+
+                std::vector<uint8_t> core_state;
+                if (err.empty() && ExtractCoreStateFromFileData(std::move(raw), core_state, err) &&
+                    ValidateCSTHeaderQuick(core_state, program_id, err) &&
+                    DrainAsyncOperations(system, err)) {
+                    if (auto* renderer = g_session.ActiveMetalRenderer()) {
+                        renderer->SavePipelineCache();
+                    }
+                    std::unique_lock rlk{g_session.renderer_mutex};
+                    g_session.renderer_ready.store(false, std::memory_order_release);
+
+                    const u64 prev_cache = Settings::values.dynarmic_code_cache_size;
+                    if (Settings::values.use_cpu_jit.GetValue()) {
+                        const size_t max_4c = MetalJitAllocator::MaxAppCodeCacheForCores(4u);
+                        if (max_4c >= 8u * MetalJitAllocator::kMiB) {
+                            Settings::values.dynarmic_code_cache_size =
+                                std::min<u64>(prev_cache, static_cast<u64>(max_4c));
+                        }
+                    }
+
+                    bool load_ok = false;
+                    try {
+                        load_ok = system.LoadStateBuffer(
+                            std::span<const u8>{core_state.data(), core_state.size()});
+                    } catch (const std::exception& e) {
+                        err = std::string("Erreur chargement : ") + e.what();
+                    } catch (...) {
+                        err = "Erreur inconnue pendant le chargement";
+                    }
+
+                    Settings::values.dynarmic_code_cache_size = prev_cache;
+                    ReconfigureMetalRendererLocked(system, program_id);
+                    g_session.renderer_ready.store(g_session.ActiveMetalRenderer() != nullptr,
+                                                   std::memory_order_release);
+                    if (load_ok) {
+                        ok = true;
+                        g_session.AppendSessionLog(
+                            "rb-metal-state",
+                            "load ok slot=" + std::to_string(slot) +
+                                " cores=" + std::to_string(system.GetNumCores()) +
+                                " path=" + in_path);
+                    } else if (err.empty()) {
+                        err = "État incompatible ou corrompu";
+                    }
+                }
+            }
+            if (!ok) {
+                g_session.AppendSessionLog(
+                    "rb-metal-state", "load fail slot=" + std::to_string(slot) + " err=" + err);
+            }
+        }
+    }
+
+    {
+        std::scoped_lock lk{g_session.state_op_mutex};
+        g_session.pending_state_op = CoreSession::StateOpKind::None;
+        g_session.state_op_pending.store(false, std::memory_order_release);
+        g_session.state_op_ok = ok;
+        g_session.state_op_error = std::move(err);
+        g_session.state_op_done = true;
+    }
+    g_session.state_op_cv.notify_all();
+}
+
 void* AzaharMetalEmuThreadEntry(void* arg) {
     auto& system = *static_cast<Core::System*>(arg);
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
@@ -892,7 +1361,8 @@ void* AzaharMetalEmuThreadEntry(void* arg) {
                     g_session.pause_cv.notify_all();
                     g_session.pause_cv.wait(plock, [] {
                         return !g_session.paused.load(std::memory_order_acquire) ||
-                               g_session.stop_requested.load(std::memory_order_acquire);
+                               g_session.stop_requested.load(std::memory_order_acquire) ||
+                               g_session.state_op_pending.load(std::memory_order_acquire);
                     });
                     g_session.emu_paused_ack.store(false, std::memory_order_release);
                     plock.unlock();
@@ -900,8 +1370,15 @@ void* AzaharMetalEmuThreadEntry(void* arg) {
                         if (auto* renderer = g_session.ActiveMetalRenderer()) {
                             renderer->OnLeavePause();
                         }
+                        if (g_session.state_op_pending.load(std::memory_order_acquire)) {
+                            ExecutePendingStateOp(system);
+                        }
                     }
                     continue;
+                }
+
+                if (g_session.state_op_pending.load(std::memory_order_acquire)) {
+                    ExecutePendingStateOp(system);
                 }
 
                 // Consume main-thread layout, memory warning & external display requests strictly
@@ -1015,6 +1492,19 @@ int Core_Boot(const char* rom_path, const NeoAzaharMetalConfig* cfg, char* error
     g_session.event_cb = cfg->event;
     g_session.event_ctx = cfg->context;
     g_session.states_dir = cfg->states_dir ? cfg->states_dir : "";
+    g_session.rom_stem = std::filesystem::path(rom_path).stem().string();
+    g_session.cache_dir = cfg->cache_dir ? cfg->cache_dir : "";
+    g_session.memoryless_depth = (cfg->memoryless_depth != 0);
+    g_session.bicubic_present = (cfg->bicubic_present != 0);
+    {
+        std::scoped_lock slk{g_session.state_op_mutex};
+        g_session.pending_state_op = CoreSession::StateOpKind::None;
+        g_session.pending_state_slot = 0;
+        g_session.state_op_done = false;
+        g_session.state_op_ok = false;
+        g_session.state_op_error.clear();
+        g_session.state_op_pending.store(false, std::memory_order_release);
+    }
     g_session.stop_requested.store(false, std::memory_order_release);
     g_session.paused.store(false, std::memory_order_release);
     g_session.emu_paused_ack.store(false, std::memory_order_release);
@@ -1305,6 +1795,7 @@ void Core_RequestStop(void) {
         std::scoped_lock lock{g_session.pause_mutex};
         g_session.pause_cv.notify_all();
     }
+    g_session.state_op_cv.notify_all();
     // Do NOT call Core::System::GetInstance().RequestShutdown(): Core::System is a process-wide
     // singleton whose `current_signal` is neither cleared by Shutdown() nor Load(). Calling
     // RequestShutdown() after AzaharMetal.Emu exits on `stop_requested` leaves a stale
@@ -1346,32 +1837,71 @@ int Core_Reset(char* error, size_t capacity) {
     return 0;
 }
 
-int Core_SaveStateSlot(uint32_t slot, char* error, size_t capacity) {
+int SubmitStateOp(CoreSession::StateOpKind kind, uint32_t slot, char* error, size_t capacity) {
     auto& sys = Core::System::GetInstance();
-    if (!sys.IsPoweredOn()) {
-        WriteError(error, capacity, "system not powered on");
+    if (!sys.IsPoweredOn() || !g_session.running.load(std::memory_order_acquire) ||
+        g_session.stop_requested.load(std::memory_order_acquire)) {
+        WriteError(error, capacity, "Session 3DS inactive");
         return -1;
     }
-    const bool ok = sys.SendSignal(Core::System::Signal::Save, slot);
+    if (std::this_thread::get_id() == g_session.emu_thread_id) {
+        WriteError(error, capacity, "Opération d'état réentrante interdite");
+        return -2;
+    }
+
+    std::unique_lock lk{g_session.state_op_mutex};
+    if (g_session.pending_state_op != CoreSession::StateOpKind::None) {
+        WriteError(error, capacity, "Une sauvegarde ou un chargement est déjà en cours");
+        return -2;
+    }
+    g_session.pending_state_op = kind;
+    g_session.pending_state_slot = slot;
+    g_session.state_op_done = false;
+    g_session.state_op_ok = false;
+    g_session.state_op_error.clear();
+    g_session.state_op_pending.store(true, std::memory_order_release);
+    lk.unlock();
+
+    {
+        std::scoped_lock plk{g_session.pause_mutex};
+        g_session.pause_cv.notify_all();
+    }
+
+    lk.lock();
+    const bool finished = g_session.state_op_cv.wait_for(lk, std::chrono::seconds(15), [] {
+        return g_session.state_op_done ||
+               g_session.stop_requested.load(std::memory_order_acquire) ||
+               !g_session.running.load(std::memory_order_acquire);
+    });
+    if (!finished) {
+        if (g_session.pending_state_op == kind && g_session.pending_state_slot == slot) {
+            g_session.pending_state_op = CoreSession::StateOpKind::None;
+            g_session.state_op_pending.store(false, std::memory_order_release);
+        }
+        WriteError(error, capacity, "Délai dépassé pour l'état de sauvegarde");
+        return -2;
+    }
+    if (!g_session.state_op_done) {
+        WriteError(error, capacity, "Session arrêtée pendant l'opération d'état");
+        return -2;
+    }
+    const bool ok = g_session.state_op_ok;
+    const std::string err = g_session.state_op_error;
+    lk.unlock();
+
     if (!ok) {
-        WriteError(error, capacity, "save state signal rejected");
+        WriteError(error, capacity, err.empty() ? "Échec de l'état de sauvegarde" : err);
         return -2;
     }
     return 0;
 }
 
+int Core_SaveStateSlot(uint32_t slot, char* error, size_t capacity) {
+    return SubmitStateOp(CoreSession::StateOpKind::Save, slot, error, capacity);
+}
+
 int Core_LoadStateSlot(uint32_t slot, char* error, size_t capacity) {
-    auto& sys = Core::System::GetInstance();
-    if (!sys.IsPoweredOn()) {
-        WriteError(error, capacity, "system not powered on");
-        return -1;
-    }
-    const bool ok = sys.SendSignal(Core::System::Signal::Load, slot);
-    if (!ok) {
-        WriteError(error, capacity, "load state signal rejected");
-        return -2;
-    }
-    return 0;
+    return SubmitStateOp(CoreSession::StateOpKind::Load, slot, error, capacity);
 }
 
 void Core_SetButtons(uint32_t mask) {
@@ -1557,7 +2087,7 @@ const NeoAzaharMetalAPI g_api = {
     sizeof(NeoAzaharMetalAPI),
     NEO_AZAHAR_METAL_ABI_VERSION,
     NEO_AZAHAR_METAL_SOURCE_REVISION,
-    "Azahar-Metal-2127.0-rc10",
+    "Azahar-Metal-2127.0-rc11",
     &Core_CreateRenderView,
     &Core_ReleaseRenderView,
     &Core_SetExternalLayer,

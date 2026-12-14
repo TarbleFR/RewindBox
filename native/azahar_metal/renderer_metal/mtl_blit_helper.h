@@ -46,6 +46,9 @@ public:
     bool DepthToBuffer(Surface& source, id<MTLBuffer> dst_buffer, u64 dst_offset,
                        const VideoCore::BufferTextureCopy& copy,
                        bool skip_stencil_materialize = false);
+    bool DepthToBufferRaw(id<MTLTexture> depth_tex, id<MTLTexture> stencil_tex, u32 src_w,
+                          u32 src_h, VideoCore::PixelFormat format, id<MTLBuffer> dst_buffer,
+                          u64 dst_offset, const VideoCore::BufferTextureCopy& copy);
     void GenerateMipmaps(id<MTLTexture> texture);
     void BlitColorTexture(id<MTLTexture> src_tex, u32 src_level, u32 src_layer,
                           id<MTLTexture> dst_tex, u32 dst_level, u32 dst_layer,

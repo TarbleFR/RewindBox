@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include <functional>
+
 #include "common/common_types.h"
 #include "common/math_util.h"
 #include "video_core/rasterizer_cache/pixel_format.h"
@@ -47,6 +49,9 @@ public:
     /// Ends the active render command encoder, if any.
     void EndRendering();
 
+    /// Registers a callback invoked immediately after a render encoder closes (outside submit_mutex).
+    void RegisterOnEndRendering(std::function<void()> cb) { on_end_rendering = std::move(cb); }
+
     /// Returns true if a render command encoder is currently open.
     bool IsRendering() const noexcept { return active_encoder != nil_ptr; }
 
@@ -70,6 +75,7 @@ public:
 
 #ifdef __OBJC__
     id<MTLRenderCommandEncoder> ActiveEncoder() const noexcept { return active_encoder; }
+    id<MTLTexture> ActiveDepthTexture() const noexcept { return current_depth; }
     MTLPixelFormat ActiveColorFormat() const noexcept { return current_color_format; }
     MTLPixelFormat ActiveDepthFormat() const noexcept { return current_depth_format; }
     MTLPixelFormat ActiveStencilFormat() const noexcept { return current_stencil_format; }
@@ -103,6 +109,8 @@ private:
     u32 pass_draws{0};
     u32 kept_open_frames{0};
     u64 pass_generation{0};
+    std::function<void()> on_end_rendering;
+    bool in_end_rendering_callback{false};
 };
 
 } // namespace Metal

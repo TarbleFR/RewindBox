@@ -150,12 +150,14 @@ void Instance::InitFormatTable() {
     };
 
     // Color & texture formats:
-    //  - Render targets RGB8 / RGB5A1 / RGB565 / RGBA4 back onto RGBA8Unorm with convert=true
-    //    (Azahar's UNSWIZZLE_TABLE_CONVERTED / LINEAR_DECODE_TABLE_CONVERTED convert them <-> RGBA8).
+    //  - Render targets / VRAM textures RGBA8 / RGB8 / RGB5A1 / RGB565 / RGBA4 back onto
+    //    RGBA8Unorm with convert=true (3DS VRAM RGBA8 is stored in [A, B, G, R] byte order,
+    //    so Azahar's UNSWIZZLE_TABLE_CONVERTED / LINEAR_DECODE_TABLE_CONVERTED byte-swap it <->
+    //    host [R, G, B, A] and unpack 16/24-bit formats <-> RGBA8).
     //  - Texture-only formats IA8 / RG8 / I8 / A8 / IA4 / I4 / A4 / ETC1 / ETC1A4 are ALWAYS
     //    implicitly decoded to 4-bpp RGBA8 by Azahar's UNSWIZZLE_TABLE, and their entries in
     //    UNSWIZZLE_TABLE_CONVERTED are nullptr! Therefore they MUST use RGBA8Unorm, bpp=4, convert=false.
-    set_fmt(PF::RGBA8, MTLPixelFormatRGBA8Unorm, 4, true, true, false);
+    set_fmt(PF::RGBA8, MTLPixelFormatRGBA8Unorm, 4, true, true, true);
     set_fmt(PF::RGB8, MTLPixelFormatRGBA8Unorm, 4, true, true, true);
     set_fmt(PF::RGB5A1, MTLPixelFormatRGBA8Unorm, 4, true, true, true);
     set_fmt(PF::RGB565, MTLPixelFormatRGBA8Unorm, 4, true, true, true);

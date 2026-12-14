@@ -215,6 +215,7 @@ public:
         result.is_shadow_rendering = is_shadow;
         result.alpha_test_never = alpha_never;
         result.depth_only_noop = depth_only_noop;
+        result.gas_mode = (config.texture.fog_mode == TexturingRegs::FogMode::Gas);
 
         if (!alpha_never && !depth_only_noop) {
             AnalyzeUsage(is_shadow);

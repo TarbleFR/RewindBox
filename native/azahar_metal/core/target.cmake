@@ -42,6 +42,7 @@ target_link_libraries(AzaharMetalCore PRIVATE
     network
     oaknut
     tsl::robin_map
+    "-lz"
     "-framework AudioToolbox"
     "-framework AVFoundation"
     "-framework CoreAudio"

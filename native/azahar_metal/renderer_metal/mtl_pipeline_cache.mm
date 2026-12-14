@@ -5,6 +5,8 @@
 #import <Metal/Metal.h>
 
 #include <algorithm>
+#include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <pthread.h>
@@ -63,6 +65,9 @@ void CanonicalizePipelineState(StaticPipelineInfo& st) noexcept {
     if (st.blending.blend_enable == 0 && st.blending.logic_op == LO::NoOp) {
         st.blending.color_write_mask = 0;
     }
+    if (st.attachments.color == VideoCore::PixelFormat::RGB565) {
+        st.blending.color_write_mask &= 0x7u;
+    }
     if (st.blending.color_write_mask == 0) {
         st.blending.blend_enable = 0;
     } else if (st.blending.blend_enable != 0) {
@@ -92,7 +97,7 @@ void CanonicalizePipelineState(StaticPipelineInfo& st) noexcept {
 }
 
 constexpr u32 kManifestMagic = 0x504D4252u; // "RBMP"
-constexpr u32 kManifestVersion = 6u;
+constexpr u32 kManifestVersion = 7u;
 constexpr u32 kMaxManifestVs = 4096u;
 constexpr u32 kMaxManifestFs = 8192u;
 constexpr u32 kMaxManifestPso = 16384u;
@@ -410,6 +415,7 @@ PipelineCache::~PipelineCache() {
         std::unique_lock lk{archive_mutex};
         write_archive = nil;
         read_archives.clear();
+        session_archive_descriptors.clear();
         trivial_vs_fn = nil;
         fallback_fs_fn = nil;
         fallback_fs_notex_fn = nil;
@@ -425,7 +431,7 @@ std::string PipelineCache::GetArchivePath() const {
         return {};
     }
     const NSOperatingSystemVersion os_ver = [[NSProcessInfo processInfo] operatingSystemVersion];
-    return fmt::format("{}/{:016X}_{}_ios{}_{}_msl3_v6.metallibarchive", cache_dir, program_id,
+    return fmt::format("{}/{:016X}_{}_ios{}_{}_msl3_v7.metallibarchive", cache_dir, program_id,
                        instance.GetGPUFamilyName(), static_cast<long>(os_ver.majorVersion),
                        static_cast<long>(os_ver.minorVersion));
 }
@@ -489,6 +495,7 @@ void PipelineCache::OpenBinaryArchive() {
 
         read_archives.clear();
         write_archive = nil;
+        session_archive_descriptors.clear();
         active_write_shard_path.clear();
 
         auto try_load_readonly = [&](const std::string& shard_path, u64& out_bytes) -> bool {
@@ -618,6 +625,7 @@ void PipelineCache::PrewarmFromManifest() {
         r.is_shadow = (flags & 4u) != 0;
         r.alpha_test_never = (flags & 8u) != 0;
         r.depth_only_noop = (flags & 16u) != 0;
+        r.gas_mode = (flags & 32u) != 0;
         loaded_fs.push_back(std::move(r));
     }
 
@@ -707,6 +715,7 @@ void PipelineCache::PrewarmFromManifest() {
             entry->is_shadow = r.is_shadow;
             entry->alpha_test_never = r.alpha_test_never;
             entry->depth_only_noop = r.depth_only_noop;
+            entry->gas_mode = r.gas_mode;
             entry->used_tex_mask = r.used_tex_mask;
             entry->msl_source = std::move(r.msl_source);
             fs_cache.emplace(r.hash, entry);
@@ -859,7 +868,8 @@ void PipelineCache::SaveManifestNow() {
                                              (r.uses_fb_fetch ? 2u : 0u) |
                                              (r.is_shadow ? 4u : 0u) |
                                              (r.alpha_test_never ? 8u : 0u) |
-                                             (r.depth_only_noop ? 16u : 0u));
+                                             (r.depth_only_noop ? 16u : 0u) |
+                                             (r.gas_mode ? 32u : 0u));
             WritePod(out, flags);
             WritePod(out, r.used_tex_mask);
             WriteString(out, r.msl_source);
@@ -953,6 +963,71 @@ void PipelineCache::SaveBinaryArchiveNow() {
                             (ex.name ? ex.name.UTF8String : "unknown") + " reason=" +
                             (ex.reason ? ex.reason.UTF8String : "unknown"));
                 }
+                for (int attempt = 0;
+                     attempt < 8 && !serialized && !session_archive_descriptors.empty() && dev != nil;
+                     ++attempt) {
+                    const char* emsg = err ? err.localizedDescription.UTF8String : "";
+                    const char* marker = emsg ? std::strstr(emsg, "pipeline no. '") : nullptr;
+                    if (!marker) {
+                        break;
+                    }
+                    char* endptr = nullptr;
+                    const unsigned long bad_idx = std::strtoul(marker + 14, &endptr, 10);
+                    if (endptr == marker + 14 || bad_idx >= session_archive_descriptors.size()) {
+                        break;
+                    }
+                    session_archive_descriptors.erase(session_archive_descriptors.begin() +
+                                                      static_cast<std::ptrdiff_t>(bad_idx));
+                    if (session_archive_descriptors.empty()) {
+                        break;
+                    }
+                    MTLBinaryArchiveDescriptor* rebuildDesc =
+                        [[MTLBinaryArchiveDescriptor alloc] init];
+                    NSError* rebuildErr = nil;
+                    id<MTLBinaryArchive> rebuilt = nil;
+                    @try {
+                        rebuilt = [dev newBinaryArchiveWithDescriptor:rebuildDesc error:&rebuildErr];
+                    } @catch (NSException*) {
+                        rebuilt = nil;
+                    }
+                    if (!rebuilt) {
+                        break;
+                    }
+                    for (auto it = session_archive_descriptors.begin();
+                         it != session_archive_descriptors.end();) {
+                        NSError* addErr = nil;
+                        BOOL added = NO;
+                        @try {
+                            added = [rebuilt addRenderPipelineFunctionsWithDescriptor:*it
+                                                                                error:&addErr];
+                        } @catch (NSException*) {
+                            added = NO;
+                        }
+                        if (added) {
+                            ++it;
+                        } else {
+                            it = session_archive_descriptors.erase(it);
+                        }
+                    }
+                    write_archive = rebuilt;
+                    if (session_archive_descriptors.empty()) {
+                        break;
+                    }
+                    std::filesystem::remove(tmp_path, ec);
+                    err = nil;
+                    @try {
+                        serialized = [write_archive serializeToURL:tmpUrl error:&err];
+                    } @catch (NSException*) {
+                        serialized = NO;
+                    }
+                    if (serialized) {
+                        instance.EmitDiagnostic(
+                            "rb-metal",
+                            "binary_archive recovered dropped=" + std::to_string(attempt + 1) +
+                                " remaining=" +
+                                std::to_string(session_archive_descriptors.size()));
+                    }
+                }
                 if (serialized) {
                     std::error_code sz_ec;
                     const auto raw_sz = std::filesystem::file_size(tmp_path, sz_ec);
@@ -1008,6 +1083,7 @@ void PipelineCache::SaveBinaryArchiveNow() {
                         if (id<MTLBinaryArchive> old_arch = write_archive) {
                             read_archives.push_back(old_arch);
                         }
+                        session_archive_descriptors.clear();
                         MTLBinaryArchiveDescriptor* emptyDesc =
                             [[MTLBinaryArchiveDescriptor alloc] init];
                         @try {
@@ -1016,6 +1092,8 @@ void PipelineCache::SaveBinaryArchiveNow() {
                         } @catch (NSException*) {
                             write_archive = nil;
                         }
+                    } else {
+                        session_archive_descriptors.clear();
                     }
                     archive_dirty.store(false, std::memory_order_release);
                 }
@@ -1083,6 +1161,10 @@ void PipelineCache::ClearMemoryCaches() {
         manifest_vs.clear();
         manifest_fs.clear();
         manifest_psos.clear();
+    }
+    {
+        std::unique_lock alk{archive_mutex};
+        session_archive_descriptors.clear();
     }
     std::scoped_lock lock{mutex};
     @autoreleasepool {
@@ -1388,6 +1470,7 @@ void PipelineCache::UseFragmentShader(const Pica::RegsInternal& regs,
             entry->is_shadow = generated.is_shadow_rendering;
             entry->alpha_test_never = generated.alpha_test_never;
             entry->depth_only_noop = generated.depth_only_noop;
+            entry->gas_mode = generated.gas_mode;
             entry->used_tex_mask = generated.used_tex_mask;
             entry->msl_source = std::move(generated.source);
             fs_cache.emplace(hash, entry);
@@ -1403,6 +1486,7 @@ void PipelineCache::UseFragmentShader(const Pica::RegsInternal& regs,
                                               .is_shadow = entry->is_shadow,
                                               .alpha_test_never = entry->alpha_test_never,
                                               .depth_only_noop = entry->depth_only_noop,
+                                              .gas_mode = entry->gas_mode,
                                               .used_tex_mask = entry->used_tex_mask,
                                               .msl_source = entry->msl_source,
                                           })
@@ -1559,6 +1643,9 @@ MTLRenderPipelineDescriptor* PipelineCache::MakeRenderPipelineDescriptor(
             st.blending.logic_op == Pica::FramebufferRegs::LogicOp::NoOp) {
             mask = 0;
         }
+        if (st.attachments.color == VideoCore::PixelFormat::RGB565) {
+            mask &= 0x7u;
+        }
         ca.writeMask = PicaToMTL::ColorWriteMask(mask);
 
         if (st.blending.blend_enable) {
@@ -1615,11 +1702,15 @@ bool PipelineCache::CanArchivePipeline(const StaticPipelineInfo& st, MTLPixelFor
         st.blending.logic_op == Pica::FramebufferRegs::LogicOp::NoOp) {
         mask = 0;
     }
+    if (st.attachments.color == VideoCore::PixelFormat::RGB565) {
+        mask &= 0x7u;
+    }
     if (mask == 0) {
         return false;
     }
-    // Exclude mathematically no-op destination-preserving blends (Add(Zero, One)), which Apple's
-    // AGX compiler can strip down to a stub without a fragment stage and fail gpuarchiver.
+    // Exclude mathematically no-op destination-preserving blends on all active color/alpha
+    // channels (Add(Zero, One)), which Apple's AGX compiler can strip down to a stub without a
+    // fragment stage and fail gpuarchiver.
     if (st.blending.blend_enable != 0 && st.blending.rgb_blend_emulation == 0 &&
         st.blending.alpha_blend_emulation == 0) {
         using BF = Pica::FramebufferRegs::BlendFactor;
@@ -1630,11 +1721,13 @@ bool PipelineCache::CanArchivePipeline(const StaticPipelineInfo& st, MTLPixelFor
         const bool noop_a = st.blending.alpha_blend_eq == BE::Add &&
                             st.blending.src_alpha_blend_factor == BF::Zero &&
                             st.blending.dst_alpha_blend_factor == BF::One;
-        if (noop_rgb && noop_a) {
+        const bool rgb_active = (mask & 0x7u) != 0;
+        const bool alpha_active = (mask & 0x8u) != 0;
+        if ((!rgb_active || noop_rgb) && (!alpha_active || noop_a)) {
             return false;
         }
     }
-    if (fs_ref && (fs_ref->alpha_test_never || fs_ref->depth_only_noop)) {
+    if (fs_ref && (fs_ref->alpha_test_never || fs_ref->depth_only_noop || fs_ref->gas_mode)) {
         return false;
     }
     return true;
@@ -1777,6 +1870,7 @@ id<MTLRenderPipelineState> PipelineCache::BuildRenderPipelineSync(const StaticPi
                             if ([write_archive
                                     addRenderPipelineFunctionsWithDescriptor:archive_desc
                                                                        error:&archErr]) {
+                                session_archive_descriptors.push_back(archive_desc);
                                 archive_dirty.store(true, std::memory_order_release);
                                 archive_dirty_count.fetch_add(1, std::memory_order_relaxed);
                             }

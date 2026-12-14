@@ -916,11 +916,18 @@ bool BlitHelper::DepthToBuffer(Surface& source, id<MTLBuffer> dst_buffer, u64 ds
     if (!skip_stencil_materialize) {
         source.EnsureStencilMaterialized();
     }
-    if (!depth_to_buffer_comp || !dst_buffer) return false;
     id<MTLTexture> depth_tex = source.Texture();
     id<MTLTexture> stencil_tex =
         skip_stencil_materialize ? source.RawStencilView() : source.StencilView();
-    if (!depth_tex) return false;
+    return DepthToBufferRaw(depth_tex, stencil_tex, source.GetWidth(), source.GetHeight(),
+                            source.pixel_format, dst_buffer, dst_offset, copy);
+}
+
+bool BlitHelper::DepthToBufferRaw(id<MTLTexture> depth_tex, id<MTLTexture> stencil_tex, u32 src_w,
+                                  u32 src_h, VideoCore::PixelFormat format,
+                                  id<MTLBuffer> dst_buffer, u64 dst_offset,
+                                  const VideoCore::BufferTextureCopy& copy) {
+    if (!depth_to_buffer_comp || !dst_buffer || !depth_tex) return false;
 
     renderpass_cache.EndRendering();
 
@@ -937,16 +944,16 @@ bool BlitHelper::DepthToBuffer(Surface& source, id<MTLBuffer> dst_buffer, u64 ds
         info.src_offset[0] = static_cast<s32>(copy.texture_rect.left);
         info.src_offset[1] = static_cast<s32>(copy.texture_rect.bottom);
         // dst_offset carries source full texture dimensions for normalized sampling
-        info.dst_offset[0] = static_cast<s32>(std::max<u32>(1u, source.GetWidth()));
-        info.dst_offset[1] = static_cast<s32>(std::max<u32>(1u, source.GetHeight()));
+        info.dst_offset[0] = static_cast<s32>(std::max<u32>(1u, src_w));
+        info.dst_offset[1] = static_cast<s32>(std::max<u32>(1u, src_h));
         info.extent[0] = static_cast<s32>(w);
         info.extent[1] = static_cast<s32>(h);
         info.stride_pixels = w;
         u32 elem_bytes = 4u;
-        if (source.pixel_format == VideoCore::PixelFormat::D16) {
+        if (format == VideoCore::PixelFormat::D16) {
             info.format_kind = 2u;
             elem_bytes = 2u;
-        } else if (source.pixel_format == VideoCore::PixelFormat::D24) {
+        } else if (format == VideoCore::PixelFormat::D24) {
             info.format_kind = 1u;
             elem_bytes = 4u;
         } else {
