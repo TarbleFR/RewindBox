@@ -1,0 +1,51 @@
+From: RewindBox <dev@rewindbox.local>
+Subject: [PATCH 0420] Broaden ShaderFlight/ParFlight low_qos detection and eliminate transitive QoS inversion
+
+---
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 2e150c85d..fd60fd586 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -13101,7 +13101,10 @@ static int rb_flight_is_low_qos(void) {
+     qos_class_t qc = QOS_CLASS_UNSPECIFIED;
+     int rp = 0;
+     pthread_get_qos_class_np(pthread_self(), &qc, &rp);
+-    return qc == QOS_CLASS_UTILITY || qc == QOS_CLASS_BACKGROUND;
++    return qc != QOS_CLASS_USER_INTERACTIVE && qc != QOS_CLASS_USER_INITIATED;
++}
++static int rb_flight_is_urgent(void) {
++    return on_sub_thread() || t_rb_msl_urgent || !rb_flight_is_low_qos();
+ }
+ @implementation ShaderFlight @end
+ static NSMutableDictionary<NSString *, ShaderFlight *> *g_shader_flights;
+@@ -14172,7 +14175,7 @@ static id<MTLLibrary> rb_source_library(NSString *src, int share, NSError **erro
+     }
+     ShaderFlight *flight = g_shader_flights[identity];
+     if (flight) {
+-        if (flight->low_qos && (on_sub_thread() || t_rb_msl_urgent) && rb_flight_hedge_on()) {
++        if (flight->low_qos && rb_flight_is_urgent() && rb_flight_hedge_on()) {
+             flight = nil;
+         } else {
+             int sub = on_sub_thread();
+@@ -14629,7 +14632,7 @@ static NvShader *rb_shader_load_depth(NSString *pc, int stage, int layer, int de
+     ShaderFlight *flight = g_shader_flights[identity];
+     if (flight) {
+         if (hint) { os_unfair_lock_unlock(&g_shader_lock); return nil; }
+-        if (flight->low_qos && (on_sub_thread() || t_rb_msl_urgent) && rb_flight_hedge_on()) {
++        if (flight->low_qos && rb_flight_is_urgent() && rb_flight_hedge_on()) {
+             flight = nil;
+         } else {
+             atomic_fetch_add_explicit(&g_shader_waits, 1, memory_order_relaxed);
+diff --git a/graphics/nvn/gfx/nvn/pso_archive.h b/graphics/nvn/gfx/nvn/pso_archive.h
+index 41655d759..973816783 100644
+--- a/graphics/nvn/gfx/nvn/pso_archive.h
++++ b/graphics/nvn/gfx/nvn/pso_archive.h
+@@ -999,7 +999,7 @@ static int rb_par_flight_hedge_on(void) {
+ }
+ static int rb_par_is_low_qos(void) {
+     qos_class_t qc = qos_class_self();
+-    return qc == QOS_CLASS_UTILITY || qc == QOS_CLASS_BACKGROUND;
++    return qc != QOS_CLASS_USER_INTERACTIVE && qc != QOS_CLASS_USER_INITIATED;
+ }
+ static int rb_par_is_urgent(void) {
+     if (RB_PAR_SUBMIT_THREAD() || RB_PAR_URGENT_THREAD()) return 1;
