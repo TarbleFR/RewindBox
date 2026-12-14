@@ -1608,6 +1608,7 @@ public enum RBTranslationTextGrouper {
         let topText = top.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let bottomText = bottom.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !topText.isEmpty, !bottomText.isEmpty else { return false }
+        guard !startsWithLowercaseContinuation(bottomText) else { return false }
         guard topText.count <= 22, bottomText.count <= 20 else { return false }
         guard extractLeadingMarker(topText) == nil, extractLeadingMarker(bottomText) == nil else { return false }
         guard !endsWithSentenceTerminator(topText), !endsWithSentenceTerminator(bottomText) else { return false }
@@ -2460,6 +2461,11 @@ public enum RBTranslationTextGrouper {
         let leftTrim = left.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let rightTrim = right.text.trimmingCharacters(in: .whitespacesAndNewlines)
 
+        // Never let watermark gibberish ("Super-", ", Oros") merge onto an adjacent clean label during Step 1.
+        if isLikelyOCRGibberish(leftTrim) || isLikelyOCRGibberish(rightTrim) {
+            return false
+        }
+
         // Never glue a key:value settings label ("LEVEL :", "STOCK :", "LEVEL ·") onto its separate value column ("EASY", "3").
         if (leftTrim.hasSuffix(":") || leftTrim.hasSuffix("：") || leftTrim.hasSuffix("·")
             || rightTrim.hasPrefix(":") || rightTrim.hasPrefix("：") || rightTrim.hasPrefix("·"))
@@ -2480,7 +2486,7 @@ public enum RBTranslationTextGrouper {
         let leftAllCapsCommand = isAllCapsLatin(leftTrim) && leftWordCount <= 2
         let rightStartsUpper = rightTrim.first(where: \.isLetter)?.isUppercase ?? false
         let rightHasLower = rightTrim.contains(where: { $0.isLetter && $0.isLowercase })
-        if leftAllCapsCommand && rightStartsUpper && rightHasLower && gapX > avgH * 0.65 {
+        if leftAllCapsCommand && rightStartsUpper && rightHasLower && gapX > avgH * 0.40 {
             return false
         }
 

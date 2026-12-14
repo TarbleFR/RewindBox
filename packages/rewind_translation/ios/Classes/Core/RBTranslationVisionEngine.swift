@@ -1090,6 +1090,9 @@ public struct RBTranslationVisionEngine: Sendable {
             let sameObservationRow =
                 (minH > 0 && abs(pb.midY - nb.midY) <= minH * 0.45 && verticalOverlap >= minH * 0.25)
                 || (minH > 0 && gapX <= avgH * 0.65 && abs(pb.midY - nb.midY) <= maxH * 0.48 && verticalOverlap >= minH * 0.15)
+            if isKeyValueColonSplit && isTrailingSettingIconNoise(prefix: currentGroup, trailing: word.text) {
+                continue
+            }
             if !sameObservationRow || isKeyValueColonSplit || gapX > splitGap || gapX < -maxH * 0.65 {
                 groups.append([word])
             } else {
