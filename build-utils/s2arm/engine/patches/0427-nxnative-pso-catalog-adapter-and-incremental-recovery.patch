@@ -1,0 +1,1420 @@
+From a2122ba337d2a3de2ced577d1ccfaa09ca22b798 Mon Sep 17 00:00:00 2001
+From: RewindBox <rewindbox@local>
+Date: Tue, 15 Dec 2026 00:31:31 +0100
+Subject: [PATCH] RewindBox: nxnative PSO catalog adapter and incremental
+ recovery
+
+---
+ graphics/nvn/gfx/nvn/nvn_mtl.m               |  17 +-
+ graphics/nvn/gfx/nvn/nvn_session.inc         |   1 +
+ graphics/nvn/gfx/nvn/rb_nxnative_catalog.inc | 571 +++++++++++++++++++
+ graphics/nvn/gfx/nvn/rb_nxnative_pso.h       | 316 ++++++++++
+ graphics/nvn/gfx/nvn/rb_registration.inc     |   1 +
+ graphics/nvn/host/rb_external_stages.inc     |  55 +-
+ graphics/nvn/host/rb_prepare_stages.inc      | 257 ++++++++-
+ 7 files changed, 1198 insertions(+), 20 deletions(-)
+ create mode 100644 graphics/nvn/gfx/nvn/rb_nxnative_catalog.inc
+ create mode 100644 graphics/nvn/gfx/nvn/rb_nxnative_pso.h
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index e48484936..e97b8787f 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -14954,6 +14954,7 @@ static inline void rb_prog_cache_put(const prog_t *p, __unsafe_unretained NvProg
+ }
+ static _Atomic unsigned g_recovered_pairs;
+ static void rb_recovered_program(NvShader *vs,NvShader *fs);
++static void rb_nxnative_program_bound(NvShader *vs, NvShader *fs);
+ // Bind keeps the original program for variants that need a live control section.
+ // If the guest recycles it before this delayed resolve, only use the immutable bind snapshot.
+ // A known map entry can be missing from a partial distribution while an exact
+@@ -15076,6 +15077,7 @@ static __unsafe_unretained NvProg *prog_get(const prog_t *cp) {   // Called only
+     if (o->sh[0]) warm_bump(o->sh[0]->key, o->sh[1] ? o->sh[1]->key : NULL);   // 预热还在跑：这对着色器的管线插到队头（warm_pick）
+     if (o->sh[4] && o->sh[4]->mesh_kind == 2) warm_bump_mesh(o->sh[4]->key, o->sh[1] ? o->sh[1]->key : NULL);
+     if (o->sh[0] && atomic_load_explicit(&g_recovered_pairs,memory_order_relaxed)) rb_recovered_program(o->sh[0],o->sh[1]);
++    if (o->sh[0]) rb_nxnative_program_bound(o->sh[0],o->sh[1]);
+     if (o->sh[4] && !o->sh[4]->mesh_kind) {   // S2Arm tessellation: 从domain shader解析曲面细分参数（NVN2 网格着色器也在 4 号位，不是域着色器）（prog_get时，首次使用该程序绘制前）
+         uint32_t dm = o->sh[4]->tess_mode;
+         o->tess_dom = dm & 3; o->tess_part = (dm >> 4) & 3;
+@@ -19191,6 +19193,7 @@ static int rb_code_set(const uint8_t *c, uint32_t n) { for (uint32_t i = 0; i <
+ static int rb_addr_mapped(uint64_t a, uint64_t len) { a = nvn_ga2ca(a); pthread_mutex_lock(&g_mu); int i = pool_find(a, len); pthread_mutex_unlock(&g_mu); return i >= 0; }   // nvn_be_addr's lookup, without making the pool resident
+ static int rb_ios_prewarm_headroom_ok(void);
+ extern int dm_shader_ahead_result(const char *, uint64_t, const void *) __attribute__((weak_import));
++#include "rb_nxnative_catalog.inc"
+ #include "rb_registration.inc"
+ // Bind hints use owned bytes. The guest never enters map/archive initialization,
+ // the runtime map mutex, a prewarm lane, or the pipeline promotion queue.
+@@ -19212,6 +19215,7 @@ static void rb_prepare_bound(NSArray<NSData *> *stages, unsigned nstage, int dz)
+         uint8_t md[8]; char hx[17];
+         if (!nvn2_key(ctl, shader, md)) continue;
+         for (int b = 0; b < 8; b++) snprintf(hx + 2 * b, 3, "%02x", md[b]);
++        rb_nxnative_observe_stage(ctl, (uint32_t)(shader - ctl), shader, nvn2_code_len(ctl), hx);
+         rb_ref_stage_hint(hx);
+         NSString *k = @(hx), *packed = g_shmap[k], *stage = packed ?: shmap_rt_get(k);
+         int st = stage ? stage_of(stage) : -1;
+@@ -20381,6 +20385,10 @@ static NSArray<NSString *> *warm_paths(int say) {
+         NSString *external=[user.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"pso_external.tsv"];
+         if ([NSFileManager.defaultManager fileExistsAtPath:external]) [all addObject:external];
+     }
++    if (rb_nxnative_pso_on() && user) {
++        NSString *nxn = [user.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"pso_nxnative.tsv"];
++        if ([NSFileManager.defaultManager fileExistsAtPath:nxn]) [all addObject:nxn];
++    }
+     if (have_user) [all addObject:user];
+     else if (say) MLOG("pipeline prewarm: this device's user list %s%s", user ? "does not exist yet: " : "has no path (neither DM_PSO_USER nor DM_SAVE is set)", user ? user.UTF8String : "");
+     int have_seed = !g_rb_capture_refused && [NSFileManager.defaultManager fileExistsAtPath:seed];
+@@ -20389,9 +20397,9 @@ static NSArray<NSString *> *warm_paths(int say) {
+     g_par_note_play = 1;
+     if (rb_startup_tiers() && !reference && !have_seed && all.count) return all;
+     if (!have_seed && !reference) {
+-        if (have_user && [[NSFileManager.defaultManager attributesOfItemAtPath:user error:nil] fileSize] > 0) {   // RewindBox (patch 0033): not an error, a plain line
+-            if (say) MLOG("pipeline prewarm: the package has no seed list (%s): this device's user list alone (%s)", seed.UTF8String, user.UTF8String);
+-            return @[user];
++        if (all.count && (have_user || rb_nxnative_pso_on())) {   // RewindBox (patch 0033 / 0427)
++            if (say) MLOG("pipeline prewarm: the package has no seed list (%s): using device/catalog lists (%lu files)", seed.UTF8String, (unsigned long)all.count);
++            return all;
+         }
+         if (say) MLOG("【红】 pipeline prewarm: seed list does not exist: %s", seed.UTF8String); return nil;
+     }
+@@ -20418,7 +20426,7 @@ static void warm_announce(void) {
+ }
+ static void rb_split_manifests(NSArray<NSString *> *paths, NSMutableArray *hot, NSMutableArray *cold) {
+     for (NSString *path in paths) {
+-        if ([path.lastPathComponent isEqual:@"pso_external.tsv"]) [cold addObject:path];
++        if ([path.lastPathComponent isEqual:@"pso_external.tsv"] || [path.lastPathComponent isEqual:@"pso_nxnative.tsv"]) [cold addObject:path];
+         else [hot addObject:path];
+     }
+     // Pack manifests can be as large as the external catalogue. Personal and
+@@ -20606,6 +20614,7 @@ static void warm_start_mode(int resumed) {
+         pthread_mutex_unlock(&g_pso_user_mu);
+     });   // the record's dedupe set, off the submit thread
+     rb_disk_launch(nil, YES);
++    rb_nxnative_runtime_load([pso_user_path() stringByDeletingLastPathComponent]);
+     NSArray<NSString *> *paths = warm_paths(1);
+     if (!paths) {
+         if (!resumed && prepare_on() && !rb_ref_path() && rb_startup_tiers()) {
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index 60ba93f8a..68698f6b6 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -515,6 +515,7 @@ void nvn_be_begin_session(void) {
+     atomic_store(&g_rb_pass_lookahead, 0);
+     atomic_store(&g_rb_pass_ahead, 0);
+     rb_registration_reset();   // RewindBox (patch 0311): the next session settles and reads its own stages
++    rb_nxnative_runtime_reset();
+     atomic_store(&g_shpre_stopping, 0);
+     os_unfair_lock_unlock(&g_shpre_mu);
+     atomic_store(&g_link_stop, 0); atomic_store(&g_present_discard, 0);
+diff --git a/graphics/nvn/gfx/nvn/rb_nxnative_catalog.inc b/graphics/nvn/gfx/nvn/rb_nxnative_catalog.inc
+new file mode 100644
+index 000000000..ba3c7369a
+--- /dev/null
++++ b/graphics/nvn/gfx/nvn/rb_nxnative_catalog.inc
+@@ -0,0 +1,571 @@
++// SPDX-License-Identifier: MIT
++// Copyright (c) 2026 seedds (catalog layout) / RewindBox contributors (adapter)
++// Runtime and offline adapter for seedds/nxnative Switch 2 PSO catalogs.
++// Materializes S2Arm-native pso_nxnative.tsv without modifying pso_external.tsv,
++// pso_reference.tsv, or pso_user.tsv, and resolves unmapped shaders dynamically on bind.
++#include "../../host/rb_external_key.h"
++#include "rb_nxnative_pso.h"
++#include <CommonCrypto/CommonDigest.h>
++#include <sys/stat.h>
++
++static int rb_nxnative_pso_on(void) {
++    static _Atomic int v = -1;
++    int r = atomic_load_explicit(&v, memory_order_relaxed);
++    if (r < 0) {
++        const char *e = getenv("S2A_RB_NXNATIVE_PSO");
++        r = !(e && !strcmp(e, "0"));
++        atomic_store_explicit(&v, r, memory_order_relaxed);
++    }
++    return r;
++}
++
++// 弱链接[nvntest]：rb_sync_nxnative_stages
++extern int rb_sync_nxnative_stages(const char *game, const char *wire_path, const char *catalog_path,
++                                   const char *gid, int (*cancel)(void *), void *ctx,
++                                   uint64_t stats[8], rb_inflate_fn inflate,
++                                   void (*progress)(void *, uint64_t, uint64_t),
++                                   rb_reference_spill spill) __attribute__((weak_import));
++
++static NSString *const kRBNxStageMapPrefix = @"# rb-external-stage-map-v2\t";
++
++static BOOL rb_nx_refl(NSString *shaders, NSString *pack, NSString *key, const char *suffix,
++                       int renderStage, const char *xfp, NSMutableDictionary *cache,
++                       struct rb_ext_reflection *out) {
++    NSString *name = [NSString stringWithFormat:@"%@%s:%d", key, suffix, renderStage];
++    NSData *cached = cache[name];
++    if (!cached) {
++        NSString *leaf = [key stringByAppendingFormat:@"%s.json", suffix];
++        NSString *mleaf = [key stringByAppendingFormat:@"%s.metal", suffix];
++        NSString *bleaf = [key stringByAppendingFormat:@"%s.metallib", suffix];
++        NSFileManager *fm = NSFileManager.defaultManager;
++        NSString *pdir = [pack stringByAppendingPathComponent:leaf];
++        NSString *sdir = [shaders stringByAppendingPathComponent:leaf];
++        BOOL inPack = [fm fileExistsAtPath:pdir] &&
++                      ([fm fileExistsAtPath:[pack stringByAppendingPathComponent:mleaf]] ||
++                       [fm fileExistsAtPath:[pack stringByAppendingPathComponent:bleaf]]);
++        BOOL inShaders = !inPack && [fm fileExistsAtPath:sdir] &&
++                         ([fm fileExistsAtPath:[shaders stringByAppendingPathComponent:mleaf]] ||
++                          [fm fileExistsAtPath:[shaders stringByAppendingPathComponent:bleaf]]);
++        NSData *data = inPack ? [NSData dataWithContentsOfFile:pdir]
++                              : (inShaders ? [NSData dataWithContentsOfFile:sdir] : nil);
++        NSDictionary *j = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
++        nvn_refl rf; char err[160]; struct rb_ext_reflection r = {.colors = -1};
++        BOOL stageOk = NO;
++        if ([j isKindOfClass:NSDictionary.class]) {
++            NSString *st = j[@"stage"];
++            if (renderStage == 0) stageOk = [st isEqual:@"vs"];
++            else if (renderStage == 1) stageOk = [st isEqual:@"fs"] || [st isEqual:@"ps"];
++            else if (renderStage == 3) stageOk = [st isEqual:@"ts"];
++            else if (renderStage == 4) stageOk = [st isEqual:@"ms"];
++            else if (renderStage == 5) stageOk = [st isEqual:@"cs"];
++        }
++        BOOL chainOk = [j[@"chain"] isEqual:@DMSH_CHAIN];
++        BOOL xfpOk = !xfp || [j[@"xfp"] isEqual:@(xfp)];
++        if (stageOk && chainOk && xfpOk && !nvn_refl_from_json(j, &rf, err, sizeof err)) {
++            r.attributes = (int)rb_read_vertex_mask(&rf);
++            if (rf.color_known) r.colors = rf.color_mask;
++            r.inputs = rf.user_in; r.outputs = rf.user_out; r.hasUser = rf.has_user;
++            free(rf.b); free(rf.c1);
++            cached = [NSData dataWithBytes:&r length:sizeof r];
++        } else {
++            cached = [NSData data];
++        }
++        cache[name] = cached;
++    }
++    if (cached.length != sizeof *out) return NO;
++    [cached getBytes:out length:sizeof *out];
++    return YES;
++}
++
++static NSMutableDictionary<NSString *, NSString *> *rb_nx_read_stage_map(NSString *path) {
++    NSMutableDictionary<NSString *, NSString *> *map = [NSMutableDictionary dictionary];
++    FILE *f = fopen(path.fileSystemRepresentation, "r");
++    if (!f) return map;
++    char line[256];
++    while (fgets(line, sizeof line, f)) {
++        size_t len = strcspn(line, "\r\n");
++        line[len] = 0;
++        if (len != 37 || line[0] != 'P' || line[1] != '\t' || line[18] != '\t' || line[20] != '\t') continue;
++        if (!strchr("01345", line[19])) continue;
++        char p16[17], s16[17];
++        memcpy(p16, line + 2, 16); p16[16] = 0;
++        memcpy(s16, line + 21, 16); s16[16] = 0;
++        if (!rb_nxnative_is_hex16(p16) || !rb_nxnative_is_hex16(s16)) continue;
++        @autoreleasepool {
++            map[[NSString stringWithFormat:@"%c%s", line[19], p16]] = @(s16);
++        }
++    }
++    fclose(f);
++    return map;
++}
++
++static NSData *rb_nx_row_sig(const char *s, size_t n) {
++    uint8_t md[CC_SHA256_DIGEST_LENGTH];
++    CC_SHA256(s, (CC_LONG)n, md);
++    return [NSData dataWithBytes:md length:16];
++}
++
++static NSMutableSet<NSData *> *rb_nx_read_row_sigs(NSString *path) {
++    NSMutableSet<NSData *> *sigs = [NSMutableSet set];
++    FILE *f = fopen(path.fileSystemRepresentation, "r");
++    if (!f) return sigs;
++    char line[2048];
++    unsigned n = 0;
++    while (fgets(line, sizeof line, f)) {
++        size_t len = strcspn(line, "\r\n");
++        line[len] = 0;
++        if (!len || line[0] == '#') continue;
++        if (!(++n & 511)) {
++            @autoreleasepool { [sigs addObject:rb_nx_row_sig(line, len)]; }
++        } else {
++            [sigs addObject:rb_nx_row_sig(line, len)];
++        }
++    }
++    fclose(f);
++    return sigs;
++}
++
++static int rb_nxnative_materialize_file(NSString *wire, NSString *pack, rb_stage_cancel cancel, void *ctx,
++                                        uint64_t stats[8]) {
++    NSString *catPath = [wire stringByAppendingPathComponent:@"nxnative_pso.tsv"];
++    NSString *mapPath = [wire stringByAppendingPathComponent:@"nxnative_stage_map.tsv"];
++    NSString *shaders = [wire stringByAppendingPathComponent:@"shaders"];
++    NSString *userPath = [wire stringByAppendingPathComponent:@"pso_user.tsv"];
++    NSString *outPath = [wire stringByAppendingPathComponent:@"pso_nxnative.tsv"];
++    NSString *tmpPath = [wire stringByAppendingPathComponent:@"pso_nxnative.tsv.tmp"];
++
++    FILE *cat = fopen(catPath.fileSystemRepresentation, "r");
++    if (!cat) return -1;
++    FILE *out = fopen(tmpPath.fileSystemRepresentation, "w");
++    if (!out) { fclose(cat); return -1; }
++
++    const char *xfp = fb_xfp();
++    fprintf(out, "# RewindBox nxnative catalog 1 %s %s\n", DMSH_CHAIN, xfp ?: "-");
++
++    NSMutableDictionary<NSString *, NSString *> *stageMap = rb_nx_read_stage_map(mapPath);
++    NSMutableSet<NSData *> *seen = rb_nx_read_row_sigs(userPath);
++    NSMutableDictionary *reflCache = [NSMutableDictionary dictionary];
++
++    char line[4096], outRow[1200];
++    uint64_t catRows = 0, compatRows = 0, materialized = 0;
++    unsigned lineNo = 0;
++    int cancelled = 0;
++
++    while (fgets(line, sizeof line, cat)) {
++        if (!(++lineNo & 255)) {
++            if (cancel && cancel(ctx)) { cancelled = 1; break; }
++        }
++        size_t len = strcspn(line, "\r\n");
++        line[len] = 0;
++        if (!len || line[0] == '#') continue;
++
++        rb_nxnative_row row;
++        rb_nxnative_reject rej = RB_NX_OK;
++        int parsed = rb_nxnative_parse_line(line, &row, &rej);
++        if (parsed <= 0) {
++            if (line[0] == 'R' || line[0] == 'M' || line[0] == 'C') catRows++;
++            continue;
++        }
++        if (row.kind == RB_NX_ROW_STAGE) continue;
++        catRows++;
++        compatRows++;
++
++        @autoreleasepool {
++            if (row.kind == RB_NX_ROW_COMPUTE) {
++                NSString *s2a = stageMap[[NSString stringWithFormat:@"5%s", row.key_a]];
++                if (!s2a) continue;
++                struct rb_ext_reflection c = {.colors = -1};
++                if (!rb_nx_refl(shaders, pack, s2a, "_b", 5, xfp, reflCache, &c)) continue;
++                int olen = rb_nxnative_format_s2arm_row(&row, s2a.UTF8String, NULL, NULL, outRow, sizeof outRow);
++                if (olen > 0) {
++                    NSData *sig = rb_nx_row_sig(outRow, (size_t)olen);
++                    if (![seen containsObject:sig]) {
++                        [seen addObject:sig];
++                        fprintf(out, "%s\n", outRow);
++                        materialized++;
++                    }
++                }
++                continue;
++            }
++            if (row.kind == RB_NX_ROW_RENDER || row.kind == RB_NX_ROW_MESH) {
++                int stA = row.kind == RB_NX_ROW_MESH ? 4 : 0;
++                NSString *s2a = stageMap[[NSString stringWithFormat:@"%d%s", stA, row.key_a]];
++                NSString *s2b = row.key_b[0] ? stageMap[[NSString stringWithFormat:@"1%s", row.key_b]] : @"";
++                NSString *s2c = (row.kind == RB_NX_ROW_MESH && row.key_c[0])
++                                    ? stageMap[[NSString stringWithFormat:@"3%s", row.key_c]]
++                                    : @"";
++                if (!s2a || !s2b || (row.kind == RB_NX_ROW_MESH && row.key_c[0] && !s2c)) continue;
++
++                struct rb_ext_reflection v = {.colors = -1}, f = {.colors = -1}, t = {.colors = -1};
++                const char *sfxA = row.vs_bgv ? "_bgv" : "_b";
++                if (!rb_nx_refl(shaders, pack, s2a, sfxA, stA, xfp, reflCache, &v)) continue;
++                if (row.key_b[0] && !rb_nx_refl(shaders, pack, s2b, "_b", 1, xfp, reflCache, &f)) continue;
++                if (row.kind == RB_NX_ROW_MESH && row.key_c[0] &&
++                    !rb_nx_refl(shaders, pack, s2c, "_b", 3, xfp, reflCache, &t)) continue;
++
++                pso_norm_masks(&row.sk.k, row.kind == RB_NX_ROW_MESH ? -1 : v.attributes,
++                               row.key_b[0] ? f.colors : -1, row.sk.merged);
++                int olen = rb_nxnative_format_s2arm_row(&row, s2a.UTF8String,
++                                                        row.key_b[0] ? s2b.UTF8String : NULL,
++                                                        (row.kind == RB_NX_ROW_MESH && row.key_c[0]) ? s2c.UTF8String : NULL,
++                                                        outRow, sizeof outRow);
++                if (olen > 0) {
++                    NSData *sig = rb_nx_row_sig(outRow, (size_t)olen);
++                    if (![seen containsObject:sig]) {
++                        [seen addObject:sig];
++                        fprintf(out, "%s\n", outRow);
++                        materialized++;
++                    }
++                }
++            }
++        }
++    }
++
++    int ioErr = ferror(cat) || ferror(out);
++    fclose(cat);
++    if (fclose(out)) ioErr = 1;
++    if (ioErr) {
++        unlink(tmpPath.fileSystemRepresentation);
++        return -1;
++    }
++    if (rename(tmpPath.fileSystemRepresentation, outPath.fileSystemRepresentation) != 0) {
++        unlink(tmpPath.fileSystemRepresentation);
++        return -1;
++    }
++    if (stats) {
++        stats[0] = catRows;
++        stats[1] = compatRows;
++        stats[7] = materialized;
++    }
++    MLOG("[rb-nxnative-catalog] materialized %llu rows (compat=%llu total=%llu)%s",
++         (unsigned long long)materialized, (unsigned long long)compatRows,
++         (unsigned long long)catRows, cancelled ? " [partial]" : "");
++    return cancelled ? 1 : 0;
++}
++
++__attribute__((visibility("default"), used)) int s2a_rb_guest_sync_catalog(
++        const char *gid, const char *data, const char *wire, rb_stage_cancel cancel,
++        void *ctx, uint64_t stats[8], rb_stage_inflate inflate,
++        rb_stage_progress progress, rb_reference_spill spill) {
++    if (!gid || strlen(gid) != 16 || !data || !*data || !wire || !*wire || !stats) return -1;
++    memset(stats, 0, 8 * sizeof *stats);
++    @autoreleasepool {
++        NSString *wireStr = @(wire);
++        NSString *catPath = [wireStr stringByAppendingPathComponent:@"nxnative_pso.tsv"];
++        if (![NSFileManager.defaultManager fileExistsAtPath:catPath]) return -1;
++        int rc = 0;
++        if (rb_sync_nxnative_stages) {
++            rc = rb_sync_nxnative_stages(data, wire, catPath.fileSystemRepresentation, gid,
++                                         cancel, ctx, stats, inflate, progress, spill);
++        }
++        if (rc < 0) return -1;
++        NSString *packDir = [[@(data) stringByAppendingPathComponent:@"shaders/direct"]
++            stringByAppendingPathComponent:@"b-" DMSH_CHAIN];
++        int mrc = rb_nxnative_materialize_file(wireStr, packDir, cancel, ctx, stats);
++        if (mrc < 0) return -1;
++        return rc ? rc : mrc;
++    }
++}
++
++// ---------- In-game runtime observer for dynamically unlocked/unmapped stages ----------
++typedef struct {
++    rb_nxnative_kind kind;
++    pso_skey sk;
++    char key_a[17];
++    char key_b[17];
++    char key_c[17];
++    char s2_a[17];
++    char s2_b[17];
++    char s2_c[17];
++    uint8_t vs_bgv;
++    uint8_t res_a, res_b, res_c;
++} rb_nx_rt_recipe;
++
++static os_unfair_lock g_nx_lock = OS_UNFAIR_LOCK_INIT;
++static _Atomic int g_nx_rt_ready;
++static _Atomic unsigned g_nx_ready_count;
++static _Atomic uint64_t g_nx_rt_unlocked, g_nx_rt_kicked;
++static NSString *g_nx_wire;
++static NSMutableDictionary<NSString *, NSString *> *g_nx_rt_map;
++static NSMutableSet<NSString *> *g_nx_s2_seen;
++static NSMutableData *g_nx_recipes;
++static NSMutableDictionary<NSString *, NSMutableArray<NSNumber *> *> *g_nx_stage_idx;
++static NSMutableDictionary<NSString *, NSMutableArray<NSData *> *> *g_nx_ready_pairs;
++static dispatch_queue_t g_nx_io_q;
++static uint64_t g_nx_epoch;
++
++static size_t rb_nx_max_bytes(void) {
++    const char *e = getenv("S2A_RB_NXNATIVE_MAX_MB");
++    long mb = (e && *e) ? atol(e) : 32;
++    if (mb < 1) mb = 1;
++    if (mb > 64) mb = 64;
++    return (size_t)mb << 20;
++}
++
++static void rb_nx_append_line_locked(NSString *path, NSString *line, NSString *header) {
++    if (!path || !line.length) return;
++    if (!g_nx_io_q) {
++        g_nx_io_q = dispatch_queue_create("s2a.nxnative.io",
++            dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
++    }
++    NSString *pCopy = [path copy], *lCopy = [line copy], *hCopy = [header copy];
++    dispatch_async(g_nx_io_q, ^{ @autoreleasepool {
++        BOOL fresh = ![NSFileManager.defaultManager fileExistsAtPath:pCopy];
++        FILE *f = fopen(pCopy.fileSystemRepresentation, "a");
++        if (!f) return;
++        if (fresh && hCopy.length) fprintf(f, "%s\n", hCopy.UTF8String);
++        fprintf(f, "%s\n", lCopy.UTF8String);
++        fclose(f);
++    } });
++}
++
++static void rb_nxnative_runtime_load(NSString *wire) {
++    if (!rb_nxnative_pso_on() || !wire.length) return;
++    NSString *catPath = [wire stringByAppendingPathComponent:@"nxnative_pso.tsv"];
++    if (![NSFileManager.defaultManager fileExistsAtPath:catPath]) return;
++
++    os_unfair_lock_lock(&g_nx_lock);
++    uint64_t myEpoch = ++g_nx_epoch;
++    g_nx_wire = [wire copy];
++    atomic_store_explicit(&g_nx_rt_ready, 0, memory_order_release);
++    os_unfair_lock_unlock(&g_nx_lock);
++
++    dispatch_block_t job = dispatch_block_create_with_qos_class(
++        DISPATCH_BLOCK_ENFORCE_QOS_CLASS, QOS_CLASS_UTILITY, 0, ^{ @autoreleasepool {
++        if (nvn_be_stopping()) return;
++        NSMutableDictionary<NSString *, NSString *> *map = rb_nx_read_stage_map(
++            [wire stringByAppendingPathComponent:@"nxnative_stage_map.tsv"]);
++        FILE *cat = fopen(catPath.fileSystemRepresentation, "r");
++        if (!cat) return;
++
++        size_t maxBytes = rb_nx_max_bytes();
++        NSMutableData *recipes = [NSMutableData data];
++        NSMutableDictionary<NSString *, NSMutableArray<NSNumber *> *> *stageIdx = [NSMutableDictionary dictionary];
++        char line[4096];
++        while (!nvn_be_stopping() && fgets(line, sizeof line, cat)) {
++            if (recipes.length + sizeof(rb_nx_rt_recipe) > maxBytes) break;
++            size_t len = strcspn(line, "\r\n"); line[len] = 0;
++            if (!len || line[0] == '#') continue;
++
++            rb_nxnative_row row; rb_nxnative_reject rej = RB_NX_OK;
++            if (rb_nxnative_parse_line(line, &row, &rej) <= 0) continue;
++            if (row.kind != RB_NX_ROW_RENDER && row.kind != RB_NX_ROW_MESH) continue;
++
++            @autoreleasepool {
++                int stA = row.kind == RB_NX_ROW_MESH ? 4 : 0;
++                NSString *alA = [NSString stringWithFormat:@"%d%s", stA, row.key_a];
++                NSString *alB = row.key_b[0] ? [NSString stringWithFormat:@"1%s", row.key_b] : nil;
++                NSString *alC = (row.kind == RB_NX_ROW_MESH && row.key_c[0])
++                                    ? [NSString stringWithFormat:@"3%s", row.key_c] : nil;
++                NSString *mA = map[alA];
++                NSString *mB = alB ? map[alB] : @"";
++                NSString *mC = alC ? map[alC] : @"";
++                if (mA && mB && mC) continue;   // Already materialized into pso_nxnative.tsv
++
++                rb_nx_rt_recipe rec;
++                memset(&rec, 0, sizeof rec);
++                rec.kind = row.kind;
++                rec.sk = row.sk;
++                memcpy(rec.key_a, row.key_a, sizeof rec.key_a);
++                memcpy(rec.key_b, row.key_b, sizeof rec.key_b);
++                memcpy(rec.key_c, row.key_c, sizeof rec.key_c);
++                rec.vs_bgv = row.vs_bgv;
++                if (mA) { strlcpy(rec.s2_a, mA.UTF8String, sizeof rec.s2_a); rec.res_a = 1; }
++                if (!alB || mB.length) {
++                    if (mB.length) strlcpy(rec.s2_b, mB.UTF8String, sizeof rec.s2_b);
++                    rec.res_b = 1;
++                }
++                if (!alC || mC.length) {
++                    if (mC.length) strlcpy(rec.s2_c, mC.UTF8String, sizeof rec.s2_c);
++                    rec.res_c = 1;
++                }
++
++                NSUInteger idx = recipes.length / sizeof(rb_nx_rt_recipe);
++                [recipes appendBytes:&rec length:sizeof rec];
++                if (!rec.res_a) {
++                    NSMutableArray *arr = stageIdx[alA];
++                    if (!arr) stageIdx[alA] = arr = [NSMutableArray array];
++                    [arr addObject:@(idx)];
++                }
++                if (!rec.res_b && alB) {
++                    NSMutableArray *arr = stageIdx[alB];
++                    if (!arr) stageIdx[alB] = arr = [NSMutableArray array];
++                    [arr addObject:@(idx)];
++                }
++                if (!rec.res_c && alC) {
++                    NSMutableArray *arr = stageIdx[alC];
++                    if (!arr) stageIdx[alC] = arr = [NSMutableArray array];
++                    [arr addObject:@(idx)];
++                }
++            }
++        }
++        fclose(cat);
++        if (nvn_be_stopping() || !stageIdx.count) return;
++
++        os_unfair_lock_lock(&g_nx_lock);
++        if (myEpoch == g_nx_epoch && !nvn_be_stopping()) {
++            g_nx_rt_map = map;
++            g_nx_s2_seen = [NSMutableSet set];
++            g_nx_recipes = recipes;
++            g_nx_stage_idx = stageIdx;
++            g_nx_ready_pairs = [NSMutableDictionary dictionary];
++            atomic_store_explicit(&g_nx_rt_ready, 1, memory_order_release);
++            MLOG("[rb-nxnative-catalog] runtime resolver armed: pending_recipes=%lu unmapped_stages=%lu",
++                 (unsigned long)(recipes.length / sizeof(rb_nx_rt_recipe)),
++                 (unsigned long)stageIdx.count);
++        }
++        os_unfair_lock_unlock(&g_nx_lock);
++    }});
++    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), job);
++#if !__has_feature(objc_arc)
++    Block_release(job);
++#endif
++}
++
++static inline int rb_nx_nvn2_render_stage(uint8_t hw) {
++    static const int map[8] = {0, 1, 2, -1, -1, 5, 3, 4};
++    return hw < 8 ? map[hw] : -1;
++}
++
++static void rb_nxnative_observe_stage(const uint8_t *ctl, uint32_t nctl, const uint8_t *code,
++                                      uint32_t ncode, const char *s2armHex) {
++    if (!atomic_load_explicit(&g_nx_rt_ready, memory_order_acquire) || !ctl || nctl < 0xd8 || !code || !s2armHex ||
++        nvn_be_stopping()) return;
++    int renderStage = rb_nx_nvn2_render_stage(ctl[0x56]);
++    if (renderStage < 0 || renderStage == 2) return;
++
++    NSString *seenKey = nil;
++    @autoreleasepool {
++        seenKey = [NSString stringWithFormat:@"%d%s", renderStage, s2armHex];
++        os_unfair_lock_lock(&g_nx_lock);
++        BOOL alreadySeen = !g_nx_stage_idx.count || [g_nx_s2_seen containsObject:seenKey];
++        if (!alreadySeen) [g_nx_s2_seen addObject:seenKey];
++        os_unfair_lock_unlock(&g_nx_lock);
++        if (alreadySeen) return;
++
++        char pHex[17];
++        if (!rb_external_key('P', ctl, nctl, code, ncode, pHex)) return;
++        NSString *alias = [NSString stringWithFormat:@"%d%s", renderStage, pHex];
++
++        os_unfair_lock_lock(&g_nx_lock);
++        if (!atomic_load_explicit(&g_nx_rt_ready, memory_order_relaxed)) {
++            os_unfair_lock_unlock(&g_nx_lock);
++            return;
++        }
++        NSMutableArray<NSNumber *> *indices = g_nx_stage_idx[alias];
++        if (!indices.count || g_nx_rt_map[alias]) {
++            os_unfair_lock_unlock(&g_nx_lock);
++            return;
++        }
++        g_nx_rt_map[alias] = @(s2armHex);
++        NSString *wire = g_nx_wire;
++        const char *gidC = s2a_nvn_game_id();
++        NSString *mapHeader = (gidC && *gidC) ? [kRBNxStageMapPrefix stringByAppendingString:@(gidC)] : nil;
++        rb_nx_append_line_locked([wire stringByAppendingPathComponent:@"nxnative_stage_map.tsv"],
++                                 [NSString stringWithFormat:@"P\t%s\t%d\t%s", pHex, renderStage, s2armHex],
++                                 mapHeader);
++
++        rb_nx_rt_recipe *recs = (rb_nx_rt_recipe *)g_nx_recipes.mutableBytes;
++        size_t nrec = g_nx_recipes.length / sizeof(rb_nx_rt_recipe);
++        NSString *psoHeader = [NSString stringWithFormat:@"# RewindBox nxnative catalog 1 %s -", DMSH_CHAIN];
++        NSString *psoPath = [wire stringByAppendingPathComponent:@"pso_nxnative.tsv"];
++
++        for (NSNumber *num in indices) {
++            size_t idx = num.unsignedLongValue;
++            if (idx >= nrec) continue;
++            rb_nx_rt_recipe *r = &recs[idx];
++            int stA = r->kind == RB_NX_ROW_MESH ? 4 : 0;
++            if (renderStage == stA && !strcmp(r->key_a, pHex) && !r->res_a) {
++                strlcpy(r->s2_a, s2armHex, sizeof r->s2_a);
++                r->res_a = 1;
++            }
++            if (renderStage == 1 && r->key_b[0] && !strcmp(r->key_b, pHex) && !r->res_b) {
++                strlcpy(r->s2_b, s2armHex, sizeof r->s2_b);
++                r->res_b = 1;
++            }
++            if (renderStage == 3 && r->key_c[0] && !strcmp(r->key_c, pHex) && !r->res_c) {
++                strlcpy(r->s2_c, s2armHex, sizeof r->s2_c);
++                r->res_c = 1;
++            }
++            if (r->res_a && r->res_b && r->res_c) {
++                rb_nxnative_row tmp = {.kind = r->kind, .sk = r->sk, .vs_bgv = r->vs_bgv};
++                memcpy(tmp.key_a, r->key_a, sizeof tmp.key_a);
++                memcpy(tmp.key_b, r->key_b, sizeof tmp.key_b);
++                memcpy(tmp.key_c, r->key_c, sizeof tmp.key_c);
++                char fmtRow[1200];
++                if (rb_nxnative_format_s2arm_row(&tmp, r->s2_a, r->key_b[0] ? r->s2_b : NULL,
++                                                 r->key_c[0] ? r->s2_c : NULL, fmtRow, sizeof fmtRow) > 0) {
++                    rb_nx_append_line_locked(psoPath, @(fmtRow), psoHeader);
++                }
++                if (r->kind == RB_NX_ROW_RENDER && !r->vs_bgv) {
++                    pso_skey sk = r->sk;
++                    memset(sk.vs, 0, sizeof sk.vs);
++                    memset(sk.fs, 0, sizeof sk.fs);
++                    snprintf(sk.vs, sizeof sk.vs, "%s_b", r->s2_a);
++                    if (r->key_b[0]) snprintf(sk.fs, sizeof sk.fs, "%s_b", r->s2_b);
++                    NSString *pair = [NSString stringWithFormat:@"%s_b|%s",
++                                      r->s2_a, r->key_b[0] ? r->s2_b : ""];
++                    if (r->key_b[0]) pair = [NSString stringWithFormat:@"%s_b|%s_b", r->s2_a, r->s2_b];
++                    NSMutableArray *list = g_nx_ready_pairs[pair];
++                    if (!list) g_nx_ready_pairs[pair] = list = [NSMutableArray array];
++                    if (list.count < 16) {
++                        [list addObject:[NSData dataWithBytes:&sk length:sizeof sk]];
++                        atomic_store_explicit(&g_nx_ready_count, (unsigned)g_nx_ready_pairs.count, memory_order_relaxed);
++                    }
++                }
++                atomic_fetch_add(&g_nx_rt_unlocked, 1);
++            }
++        }
++        [g_nx_stage_idx removeObjectForKey:alias];
++        os_unfair_lock_unlock(&g_nx_lock);
++    }
++}
++
++static void rb_nxnative_program_bound(NvShader *vs, NvShader *fs) {
++    if (!vs || !atomic_load_explicit(&g_nx_ready_count, memory_order_relaxed) ||
++        atomic_load(&g_fu_waiting) || rb_spec_level() != RB_SPEC_RUN || !rb_pso_lanes() || nvn_be_stopping())
++        return;
++    NSString *pair = [NSString stringWithFormat:@"%s|%s", vs->key, fs ? fs->key : ""];
++    NSArray *next = nil;
++    os_unfair_lock_lock(&g_nx_lock);
++    NSMutableArray *rows = g_nx_ready_pairs[pair];
++    if (rows.count) {
++        NSRange slice = NSMakeRange(0, MIN((NSUInteger)4, rows.count));
++        next = [rows subarrayWithRange:slice];
++        [rows removeObjectsInRange:slice];
++        if (!rows.count) [g_nx_ready_pairs removeObjectForKey:pair];
++        atomic_store_explicit(&g_nx_ready_count, (unsigned)g_nx_ready_pairs.count, memory_order_relaxed);
++    }
++    os_unfair_lock_unlock(&g_nx_lock);
++    for (NSData *row in next) {
++        pso_skey sk;
++        [row getBytes:&sk length:sizeof sk];
++        sk.k.vs = (__bridge void *)vs;
++        sk.k.fs = (__bridge void *)fs;
++        pso_key_norm(&sk.k, vs, fs, 0);
++        pso_pend_kick(&sk.k, vs, fs, 0);
++        atomic_fetch_add(&g_nx_rt_kicked, 1);
++    }
++}
++
++static void rb_nxnative_runtime_reset(void) {
++    dispatch_queue_t q = NULL;
++    os_unfair_lock_lock(&g_nx_lock);
++    ++g_nx_epoch;
++    atomic_store_explicit(&g_nx_rt_ready, 0, memory_order_release);
++    atomic_store_explicit(&g_nx_ready_count, 0, memory_order_relaxed);
++    uint64_t unlocked = atomic_exchange(&g_nx_rt_unlocked, 0);
++    uint64_t kicked = atomic_exchange(&g_nx_rt_kicked, 0);
++    g_nx_wire = nil;
++    g_nx_rt_map = nil;
++    g_nx_s2_seen = nil;
++    g_nx_recipes = nil;
++    g_nx_stage_idx = nil;
++    g_nx_ready_pairs = nil;
++    q = g_nx_io_q;
++    os_unfair_lock_unlock(&g_nx_lock);
++    if (q) dispatch_sync(q, ^{});
++    if (unlocked || kicked)
++        MLOG("[rb-nxnative-catalog] runtime session summary: unlocked=%llu kicked=%llu",
++             (unsigned long long)unlocked, (unsigned long long)kicked);
++}
+diff --git a/graphics/nvn/gfx/nvn/rb_nxnative_pso.h b/graphics/nvn/gfx/nvn/rb_nxnative_pso.h
+new file mode 100644
+index 000000000..f9ed781eb
+--- /dev/null
++++ b/graphics/nvn/gfx/nvn/rb_nxnative_pso.h
+@@ -0,0 +1,316 @@
++// SPDX-License-Identifier: MIT
++// Copyright (c) 2026 seedds (catalog layout) / RewindBox contributors (adapter)
++// Standalone parser and binary key adapter from seedds/nxnative PSO manifests to
++// S2Arm 432-byte pso_skey format. Pure C, safe for host tests and iOS targets.
++#pragma once
++#include <stddef.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <string.h>
++
++typedef enum {
++    RB_NX_OK = 0,
++    RB_NX_REJ_LEN,
++    RB_NX_REJ_HEX,
++    RB_NX_REJ_STAGE,
++    RB_NX_REJ_FZ,
++    RB_NX_REJ_A2C,
++    RB_NX_REJ_ATEST,
++    RB_NX_REJ_LOGIC,
++    RB_NX_REJ_ATTR_HI,
++    RB_NX_REJ_FORMAT
++} rb_nxnative_reject;
++
++typedef enum {
++    RB_NX_ROW_NONE = 0,
++    RB_NX_ROW_RENDER = 1,
++    RB_NX_ROW_MESH = 2,
++    RB_NX_ROW_COMPUTE = 3,
++    RB_NX_ROW_STAGE = 4
++} rb_nxnative_kind;
++
++static inline int rb_nxnative_hex_nibble(char c) {
++    if (c >= '0' && c <= '9') return c - '0';
++    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
++    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
++    return -1;
++}
++
++static inline int rb_nxnative_is_hex16(const char *s) {
++    if (!s) return 0;
++    for (int i = 0; i < 16; i++) {
++        char c = s[i];
++        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return 0;
++    }
++    return s[16] == '\0';
++}
++
++// Extracts 16-char lowercase hex from "<16hex>_b" (bgv=0) or "<16hex>_bgv" (bgv=1, if allow_bgv).
++static inline int rb_nxnative_extract_stage_key(const char *s, size_t n, int allow_bgv,
++                                                char out16[17], uint8_t *out_bgv) {
++    if (!s) return 0;
++    size_t len = strnlen(s, n);
++    int bgv = 0;
++    if (len == 18 && s[16] == '_' && s[17] == 'b') bgv = 0;
++    else if (allow_bgv && len == 20 && s[16] == '_' && s[17] == 'b' && s[18] == 'g' && s[19] == 'v') bgv = 1;
++    else return 0;
++    for (int i = 0; i < 16; i++) {
++        char c = s[i];
++        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return 0;
++    }
++    memcpy(out16, s, 16);
++    out16[16] = '\0';
++    if (out_bgv) *out_bgv = (uint8_t)bgv;
++    return 1;
++}
++
++#if defined(RB_NXNATIVE_WITH_SKEY) || defined(PSO_FOUT_DUAL)
++_Static_assert(sizeof(pso_skey) == 432 && offsetof(pso_skey, vs_stage) == 48 &&
++               offsetof(pso_skey, fz) == 51 && offsetof(pso_skey, k) == 88 &&
++               offsetof(pso_key, cfmt) == 16 && offsetof(pso_key, a2c) == 68 &&
++               offsetof(pso_key, fc) == 69 && offsetof(pso_key, at) == 70 &&
++               offsetof(pso_key, msoff) == 71 && offsetof(pso_key, blend) == 72 &&
++               offsetof(pso_key, attr) == 136 && offsetof(pso_key, stream) == 200 &&
++               offsetof(pso_key, lmap) == 328 && offsetof(pso_key, fsfn) == 336 &&
++               sizeof(blend_st) == 8,
++               "rb_nxnative_pso requires S2Arm 432-byte LP64 pso_skey ABI");
++
++typedef struct {
++    rb_nxnative_kind kind;
++    pso_skey sk;
++    char key_a[17];   // R: vs, M: mesh, C: cs, S: stage
++    char key_b[17];   // R/M: fs (empty if none)
++    char key_c[17];   // M: task (empty if '-')
++    uint8_t vs_bgv;
++    int stage;        // S: 0..5, M: 4, C: 5, R: 0
++} rb_nxnative_row;
++
++static inline uint32_t rb_nxnative_u32_le(const uint8_t *p) {
++    uint32_t v;
++    memcpy(&v, p, 4);
++    return v;
++}
++
++static inline int rb_nxnative_convert_skey(const char *hex, size_t hex_len,
++                                           pso_skey *out, rb_nxnative_reject *reason) {
++    if (reason) *reason = RB_NX_OK;
++    if (!hex || !out ||
++        (hex_len != 864 && hex_len != 880 && hex_len != 1008 && hex_len != 1024)) {
++        if (reason) *reason = RB_NX_REJ_LEN;
++        return -1;
++    }
++    uint8_t raw[512];
++    size_t nbytes = hex_len / 2;
++    for (size_t i = 0; i < nbytes; i++) {
++        int hi = rb_nxnative_hex_nibble(hex[i * 2]);
++        int lo = rb_nxnative_hex_nibble(hex[i * 2 + 1]);
++        if (hi < 0 || lo < 0) {
++            if (reason) *reason = RB_NX_REJ_HEX;
++            return -1;
++        }
++        raw[i] = (uint8_t)((hi << 4) | lo);
++    }
++    memcpy(out, raw, sizeof *out);
++    out->k.vs = NULL;
++    out->k.fs = NULL;
++    out->k.fsfn = NULL;
++    if (out->fz != 0) {
++        if (reason) *reason = RB_NX_REJ_FZ;
++        return -1;
++    }
++    uint32_t a2c_raw = rb_nxnative_u32_le(raw + 88 + 68);
++    if (a2c_raw > 1u) {
++        if (reason) *reason = RB_NX_REJ_A2C;
++        return -1;
++    }
++    out->k.a2c = (uint8_t)a2c_raw;
++    out->k.fc = 0;
++    out->k.at = 0;
++    out->k.msoff = 0;
++    for (int i = 0; i < 8; i++) {
++        uint64_t bv;
++        memcpy(&bv, &out->k.blend[i], sizeof bv);
++        bv &= ((1ull << 37) - 1ull);
++        memcpy(&out->k.blend[i], &bv, sizeof bv);
++    }
++    if (nbytes >= 436 && rb_nxnative_u32_le(raw + 432) != 0) {
++        if (reason) *reason = RB_NX_REJ_ATEST;
++        return -1;
++    }
++    if (nbytes >= 440 && rb_nxnative_u32_le(raw + 436) != 0) {
++        if (reason) *reason = RB_NX_REJ_LOGIC;
++        return -1;
++    }
++    if (nbytes >= 504) {
++        for (size_t i = 440; i < 504; i++) {
++            if (raw[i] != 0) {
++                if (reason) *reason = RB_NX_REJ_ATTR_HI;
++                return -1;
++            }
++        }
++    }
++    return 0;
++}
++
++static inline int rb_nxnative_parse_line(const char *line, rb_nxnative_row *out,
++                                         rb_nxnative_reject *reason) {
++    if (reason) *reason = RB_NX_OK;
++    if (!line || !out) {
++        if (reason) *reason = RB_NX_REJ_FORMAT;
++        return -1;
++    }
++    memset(out, 0, sizeof *out);
++    if (!line[0] || line[0] == '#') return 0;
++    if (line[1] != '\t') {
++        if (reason) *reason = RB_NX_REJ_FORMAT;
++        return -1;
++    }
++    const char *p = line + 2;
++    size_t plen = strcspn(p, "\r\n");
++    if (line[0] == 'R') {
++        const char *tab = memchr(p, '\t', plen);
++        size_t hlen = tab ? (size_t)(tab - p) : plen;
++        if (tab) {
++            if (reason) *reason = RB_NX_REJ_FORMAT;
++            return -1;
++        }
++        if (rb_nxnative_convert_skey(p, hlen, &out->sk, reason) != 0) return -1;
++        if (!rb_nxnative_extract_stage_key(out->sk.vs, sizeof out->sk.vs, 1, out->key_a, &out->vs_bgv)) {
++            if (reason) *reason = RB_NX_REJ_STAGE;
++            return -1;
++        }
++        if (out->sk.fs[0] != '\0' &&
++            !rb_nxnative_extract_stage_key(out->sk.fs, sizeof out->sk.fs, 0, out->key_b, NULL)) {
++            if (reason) *reason = RB_NX_REJ_STAGE;
++            return -1;
++        }
++        out->kind = RB_NX_ROW_RENDER;
++        out->stage = 0;
++        return 1;
++    }
++    if (line[0] == 'M') {
++        const char *tab = memchr(p, '\t', plen);
++        if (!tab) {
++            if (reason) *reason = RB_NX_REJ_FORMAT;
++            return -1;
++        }
++        size_t tlen = (size_t)(tab - p);
++        const char *hex = tab + 1;
++        size_t rest_len = plen - tlen - 1;
++        const char *tab2 = memchr(hex, '\t', rest_len);
++        if (tab2) {
++            if (reason) *reason = RB_NX_REJ_FORMAT;
++            return -1;
++        }
++        if (!(tlen == 1 && p[0] == '-')) {
++            char tbuf[24];
++            if (tlen >= sizeof tbuf) {
++                if (reason) *reason = RB_NX_REJ_STAGE;
++                return -1;
++            }
++            memcpy(tbuf, p, tlen);
++            tbuf[tlen] = '\0';
++            if (!rb_nxnative_extract_stage_key(tbuf, sizeof tbuf, 0, out->key_c, NULL)) {
++                if (reason) *reason = RB_NX_REJ_STAGE;
++                return -1;
++            }
++        }
++        if (rb_nxnative_convert_skey(hex, rest_len, &out->sk, reason) != 0) return -1;
++        if (!rb_nxnative_extract_stage_key(out->sk.vs, sizeof out->sk.vs, 0, out->key_a, NULL)) {
++            if (reason) *reason = RB_NX_REJ_STAGE;
++            return -1;
++        }
++        if (out->sk.fs[0] != '\0' &&
++            !rb_nxnative_extract_stage_key(out->sk.fs, sizeof out->sk.fs, 0, out->key_b, NULL)) {
++            if (reason) *reason = RB_NX_REJ_STAGE;
++            return -1;
++        }
++        out->kind = RB_NX_ROW_MESH;
++        out->stage = 4;
++        return 1;
++    }
++    if (line[0] == 'C') {
++        char cbuf[24];
++        if (plen >= sizeof cbuf) {
++            if (reason) *reason = RB_NX_REJ_STAGE;
++            return -1;
++        }
++        memcpy(cbuf, p, plen);
++        cbuf[plen] = '\0';
++        if (!rb_nxnative_extract_stage_key(cbuf, sizeof cbuf, 0, out->key_a, NULL)) {
++            if (reason) *reason = RB_NX_REJ_STAGE;
++            return -1;
++        }
++        out->kind = RB_NX_ROW_COMPUTE;
++        out->stage = 5;
++        return 1;
++    }
++    if (line[0] == 'S') {
++        const char *tab = memchr(p, '\t', plen);
++        if (!tab || plen - (size_t)(tab - p) - 1 != 1) {
++            if (reason) *reason = RB_NX_REJ_FORMAT;
++            return -1;
++        }
++        size_t klen = (size_t)(tab - p);
++        char sbuf[24];
++        if (klen >= sizeof sbuf) {
++            if (reason) *reason = RB_NX_REJ_STAGE;
++            return -1;
++        }
++        memcpy(sbuf, p, klen);
++        sbuf[klen] = '\0';
++        if (!rb_nxnative_extract_stage_key(sbuf, sizeof sbuf, 0, out->key_a, NULL)) {
++            if (reason) *reason = RB_NX_REJ_STAGE;
++            return -1;
++        }
++        char stc = tab[1];
++        if (stc < '0' || stc > '5') {
++            if (reason) *reason = RB_NX_REJ_STAGE;
++            return -1;
++        }
++        out->kind = RB_NX_ROW_STAGE;
++        out->stage = stc - '0';
++        return 1;
++    }
++    if (line[0] == 'G') {
++        return 0;   // Skip geometry compute hints quietly; S2Arm warm_parse_list has no G task kind.
++    }
++    if (reason) *reason = RB_NX_REJ_FORMAT;
++    return -1;
++}
++
++static inline void rb_nxnative_apply_stage_names(rb_nxnative_row *r, const char *s2_a, const char *s2_b) {
++    memset(r->sk.vs, 0, sizeof r->sk.vs);
++    memset(r->sk.fs, 0, sizeof r->sk.fs);
++    if (s2_a && *s2_a) snprintf(r->sk.vs, sizeof r->sk.vs, "%s%s", s2_a, r->vs_bgv ? "_bgv" : "_b");
++    if (s2_b && *s2_b) snprintf(r->sk.fs, sizeof r->sk.fs, "%s_b", s2_b);
++}
++
++static inline int rb_nxnative_format_s2arm_row(const rb_nxnative_row *r, const char *s2_a,
++                                               const char *s2_b, const char *s2_c,
++                                               char *buf, size_t cap) {
++    if (!r || !buf || cap < 32 || !rb_nxnative_is_hex16(s2_a)) return -1;
++    if (r->kind == RB_NX_ROW_COMPUTE) {
++        int n = snprintf(buf, cap, "C\t%s_b", s2_a);
++        return (n > 0 && (size_t)n < cap) ? n : -1;
++    }
++    if (r->kind != RB_NX_ROW_RENDER && r->kind != RB_NX_ROW_MESH) return -1;
++    if (r->key_b[0] && !rb_nxnative_is_hex16(s2_b)) return -1;
++    if (r->kind == RB_NX_ROW_MESH && r->key_c[0] && !rb_nxnative_is_hex16(s2_c)) return -1;
++    pso_skey sk = r->sk;
++    memset(sk.vs, 0, sizeof sk.vs);
++    memset(sk.fs, 0, sizeof sk.fs);
++    snprintf(sk.vs, sizeof sk.vs, "%s%s", s2_a, r->vs_bgv ? "_bgv" : "_b");
++    if (s2_b && *s2_b) snprintf(sk.fs, sizeof sk.fs, "%s_b", s2_b);
++    char hex[sizeof sk * 2 + 1];
++    pso_skey_hex(&sk, hex);
++    if (r->kind == RB_NX_ROW_RENDER) {
++        int n = snprintf(buf, cap, "R\t%s", hex);
++        return (n > 0 && (size_t)n < cap) ? n : -1;
++    }
++    char task_col[24] = "-";
++    if (s2_c && *s2_c) snprintf(task_col, sizeof task_col, "%s_b", s2_c);
++    int n = snprintf(buf, cap, "M\t%s\t%s\t0", hex, task_col);
++    return (n > 0 && (size_t)n < cap) ? n : -1;
++}
++#endif
+diff --git a/graphics/nvn/gfx/nvn/rb_registration.inc b/graphics/nvn/gfx/nvn/rb_registration.inc
+index 2b6eebb48..62fc0cd0b 100644
+--- a/graphics/nvn/gfx/nvn/rb_registration.inc
++++ b/graphics/nvn/gfx/nvn/rb_registration.inc
+@@ -200,6 +200,7 @@ static void rb_register_snapshot(NSData *snapshot, uint32_t nctl, const uint8_t
+     const uint64_t translation_id = rb_reg_identity(digest,0);
+     char hex[17];
+     for (int i=0;i<8;++i) snprintf(hex + 2*i,3,"%02x",digest[i]);
++    rb_nxnative_observe_stage(payload, nctl, payload + nctl, ncode, hex);
+     NSString *key = @(hex);
+     NSString *identity = [key stringByAppendingFormat:@"/%d",depth];
+     const uint64_t settled_id = rb_reg_identity(digest,depth);
+diff --git a/graphics/nvn/host/rb_external_stages.inc b/graphics/nvn/host/rb_external_stages.inc
+index cc68e4b4b..b13c7824d 100644
+--- a/graphics/nvn/host/rb_external_stages.inc
++++ b/graphics/nvn/host/rb_external_stages.inc
+@@ -2,8 +2,10 @@
+ // from the control and GPU bytes observed in the user's own imported game.
+ #include "rb_external_key.h"
+ #define RB_EXT_HEADER "# rb-external-stages-v1\t0400C3F00006E000\t9e244438c3d8ef1c703a6a85ef99c4f0"
++#define RB_EXT_V2_PREFIX "# rb-external-stages-v2\t"
+ #define RB_EXT_MAP_HEADER "# rb-external-stage-map-v1\t0400C3F00006E000\t9e244438c3d8ef1c703a6a85ef99c4f0"
+-enum { RB_EXT_MAX = 16384 };
++#define RB_EXT_MAP_V2_PREFIX "# rb-external-stage-map-v2\t"
++enum { RB_EXT_MAX = 16384, RB_EXT_MAX_V2 = 65536 };
+ @interface RBStageAliases : NSObject {
+ @public
+     NSMutableOrderedSet<NSString *> *requested;
+@@ -11,9 +13,9 @@ enum { RB_EXT_MAX = 16384 };
+     NSMutableDictionary<NSString *,NSNumber *> *inputStages;
+     NSMutableSet<NSString *> *conflicts;
+     NSMutableDictionary<NSString *,NSString *> *witnesses, *saved;
+-    NSString *indexName;
++    NSString *indexName, *v2Gid;
+     unsigned active[2];
+-    BOOL rejected;
++    BOOL rejected, v2;
+ }
+ @end
+ @implementation RBStageAliases @end
+@@ -21,21 +23,34 @@ enum { RB_EXT_MAX = 16384 };
+ static NSString *rb_alias_id(char src,int stage,const char *hex) {
+     return [NSString stringWithFormat:@"%c%d%s",src,stage,hex];
+ }
+-static BOOL rb_read_external(NSString *wire,RBStageAliases *a) {
+-    NSString *path=[wire stringByAppendingPathComponent:@"external-stages.tsv"];
++static BOOL rb_ext_valid_v2_header(const char *line, char gidOut[17]) {
++    const size_t pfx=sizeof(RB_EXT_V2_PREFIX)-1;
++    if (strncmp(line,RB_EXT_V2_PREFIX,pfx)) return NO;
++    const char *g=line+pfx;
++    if (strspn(g,"0123456789abcdefABCDEF")!=16 || g[16]!='\n' || g[17]!='\0') return NO;
++    for (int i=0;i<16;i++) gidOut[i]=(g[i]>='a' && g[i]<='f') ? (char)(g[i]-'a'+'A') : g[i];
++    gidOut[16]=0;
++    return YES;
++}
++static BOOL rb_read_external_at(NSString *path,RBStageAliases *a,BOOL allowV2) {
+     FILE *f=fopen(path.fileSystemRepresentation,"r");
+     if (!f) return errno==ENOENT;
+-    char line[128],hex[17]; unsigned size=0,expected=sizeof(RB_EXT_HEADER)-1;
++    char line[128],hex[17],v2gid[17]={0}; unsigned size=0,expected=sizeof(RB_EXT_HEADER)-1;
+     CC_SHA256_CTX hc; CC_SHA256_Init(&hc);
+     a->requested=[NSMutableOrderedSet orderedSet]; a->resolved=[NSMutableDictionary dictionary];
+     a->witnesses=[NSMutableDictionary dictionary]; a->saved=[NSMutableDictionary dictionary];
+     a->inputStages=[NSMutableDictionary dictionary]; a->conflicts=[NSMutableSet set];
+-    if (!fgets(line,sizeof line,f) || strncmp(line,RB_EXT_HEADER,expected) || strcmp(line+expected,"\n")) a->rejected=YES;
++    a->v2=NO; a->v2Gid=nil; a->rejected=NO; a->active[0]=a->active[1]=0; a->indexName=nil;
++    if (!fgets(line,sizeof line,f)) a->rejected=YES;
++    else if (!strncmp(line,RB_EXT_HEADER,expected) && !strcmp(line+expected,"\n")) a->v2=NO;
++    else if (allowV2 && rb_ext_valid_v2_header(line,v2gid)) { a->v2=YES; a->v2Gid=@(v2gid); }
++    else a->rejected=YES;
++    const NSUInteger cap=a->v2 ? RB_EXT_MAX_V2 : RB_EXT_MAX;
+     while (!a->rejected && fgets(line,sizeof line,f)) {
+         size=(unsigned)strlen(line);
+         if (size!=21 || (line[0]!='K' && line[0]!='P') || line[1]!='\t' || line[18]!='\t' ||
+             !strchr("01345",line[19]) || line[20]!='\n' || strspn(line+2,"0123456789abcdef")!=16 ||
+-            a->requested.count>=RB_EXT_MAX) { a->rejected=YES; break; }
++            a->requested.count>=cap) { a->rejected=YES; break; }
+         memcpy(hex,line+2,16); hex[16]=0;
+         [a->requested addObject:rb_alias_id(line[0],line[19]-'0',hex)];
+         a->active[line[0]=='P'] |= 1u << (line[19]-'0');
+@@ -50,6 +65,9 @@ static BOOL rb_read_external(NSString *wire,RBStageAliases *a) {
+     if (a->requested.count) a->indexName=[NSString stringWithFormat:@"stage-index-external-v1-%s.tsv",sha];
+     return YES;
+ }
++static BOOL rb_read_external(NSString *wire,RBStageAliases *a) {
++    return rb_read_external_at([wire stringByAppendingPathComponent:@"external-stages.tsv"],a,NO);
++}
+ static void rb_alias_record(RBStageAliases *a,NSString *alias,NSString *native) {
+     NSString *old=a->resolved[alias];
+     if (!old) a->resolved[alias]=native;
+@@ -102,7 +120,8 @@ static BOOL rb_alias_candidate(RBStageAliases *a,NSMutableOrderedSet *entries,NS
+         if (!witness) { witness=rb_alias_witness(ctl,nt,code,nc); rb_alias_expect(a,native,witness); }
+         rb_alias_record(a,alias,native);
+         NSString *entry=[NSString stringWithFormat:@"%@=%@:%@",alias,native,witness];
+-        if ([entries containsObject:entry] || entries.count<RB_EXT_MAX) [entries addObject:entry];
++        const NSUInteger cap=a->v2 ? RB_EXT_MAX_V2 : RB_EXT_MAX;
++        if ([entries containsObject:entry] || entries.count<cap) [entries addObject:entry];
+         else *overflow=1;
+         matched=YES;
+     }
+@@ -119,10 +138,11 @@ static int rb_cached_alias(RBStageAliases *a,char *token,NSMutableDictionary *as
+     rb_alias_expect(a,native,@(token+36));
+     return rb_alias_input(a,native,token[1]-'0',out);
+ }
+-static BOOL rb_alias_report(RBStageAliases *a,NSMutableSet *failed,NSString *wire) {
+-    NSString *p=[wire stringByAppendingPathComponent:@"external-stage-map.tsv"];
+-    if (!a->requested) { if (unlink(p.fileSystemRepresentation) && errno!=ENOENT) return NO; return YES; }
+-    NSMutableString *text=[NSMutableString stringWithString:[@(RB_EXT_MAP_HEADER) stringByAppendingString:@"\n"]];
++static BOOL rb_alias_report_at(RBStageAliases *a,NSMutableSet *failed,NSString *mapPath,NSString *countsPath) {
++    if (!a->requested) { if (unlink(mapPath.fileSystemRepresentation) && errno!=ENOENT) return NO; return YES; }
++    NSString *hdr=a->v2 && a->v2Gid ? [NSString stringWithFormat:@"%s%@\n",RB_EXT_MAP_V2_PREFIX,a->v2Gid]
++                                    : [@(RB_EXT_MAP_HEADER) stringByAppendingString:@"\n"];
++    NSMutableString *text=[NSMutableString stringWithString:hdr];
+     NSUInteger kept=0,missing=0,ambiguous=0,refused=0;
+     for (NSString *alias in a->requested) {
+         NSString *key=a->resolved[alias];
+@@ -135,8 +155,13 @@ static BOOL rb_alias_report(RBStageAliases *a,NSMutableSet *failed,NSString *wir
+     }
+     LOG("RewindBox: imported shader identities: %zu verified and ready, %zu unlocated in inspected resources, %zu ambiguous, %zu translation refusals, incompatible request %d",
+         (size_t)kept,(size_t)missing,(size_t)ambiguous,(size_t)refused,(int)a->rejected);
++    if (![text writeToFile:mapPath atomically:YES encoding:NSUTF8StringEncoding error:NULL]) return NO;
++    if (!countsPath) return YES;
+     NSDictionary *counts=@{@"verifiedReady":@(kept),@"unlocated":@(missing),@"ambiguous":@(ambiguous),
+                            @"translationRefused":@(refused),@"incompatibleRequest":@(a->rejected)};
+-    return [text writeToFile:p atomically:YES encoding:NSUTF8StringEncoding error:NULL] &&
+-        [counts writeToFile:[wire stringByAppendingPathComponent:@"external-stage-counts.plist"] atomically:YES];
++    return [counts writeToFile:countsPath atomically:YES];
++}
++static BOOL rb_alias_report(RBStageAliases *a,NSMutableSet *failed,NSString *wire) {
++    return rb_alias_report_at(a,failed,[wire stringByAppendingPathComponent:@"external-stage-map.tsv"],
++                              [wire stringByAppendingPathComponent:@"external-stage-counts.plist"]);
+ }
+diff --git a/graphics/nvn/host/rb_prepare_stages.inc b/graphics/nvn/host/rb_prepare_stages.inc
+index 22ac75e93..0b86fc802 100644
+--- a/graphics/nvn/host/rb_prepare_stages.inc
++++ b/graphics/nvn/host/rb_prepare_stages.inc
+@@ -2,6 +2,7 @@
+ // cancellation, thermal state and memory pressure. No render queue is touched.
+ #define RB_PREPARE_STAGES_V1 1
+ #include "rb_local_stage.h"
++#include "../gfx/nvn/rb_nxnative_pso.h"
+ #include <sys/mman.h>
+ #include <CommonCrypto/CommonDigest.h>
+ 
+@@ -180,7 +181,7 @@ static int rb_stage_assets(NSString *game,NSString *wire,rb_local_scan *scan,rb_
+     NSString *path=[wire stringByAppendingPathComponent:b->aliases->indexName ?: @"stage-index-v1.tsv"];
+     FILE *idx=fopen(path.fileSystemRepresentation,"r+");
+     if (!idx) idx=fopen(path.fileSystemRepresentation,"w+");
+-    int rowSize=b->aliases->indexName ? 4<<20 : RB_STAGE_ROW;
++    int rowSize=b->aliases->v2 ? (8<<20) : (b->aliases->indexName ? (4<<20) : RB_STAGE_ROW);
+     char *rec=malloc((size_t)rowSize);
+     if (!idx || !rec) { free(rec); if (idx) fclose(idx); fclose(manifest); return -1; }
+     char item[8192];
+@@ -460,3 +461,257 @@ int rb_prepare_stage_inputs(const char *game,const char *wire,const char *profil
+     @finally { if (saved) setenv("S2A_GAME_DATA",saved,1); else unsetenv("S2A_GAME_DATA"); free(saved); }
+     return rc;
+ }
++
++
++// ---------- Incremental seedds/nxnative catalog sync for already-installed & new games ----------
++typedef struct {
++    int (*cancel)(void *);
++    void (*progress)(void *, uint64_t, uint64_t);
++    void *ctx;
++} rb_nx_sync_ctx;
++
++static int rb_nx_sync_cancel(void *opaque) {
++    rb_nx_sync_ctx *s = opaque;
++    return s && s->cancel ? s->cancel(s->ctx) : 0;
++}
++
++static void rb_nx_sync_scan_tick(void *opaque, uint64_t done, uint64_t total) {
++    rb_nx_sync_ctx *s = opaque;
++    if (s && s->progress && total > 0) s->progress(s->ctx, done, total * 2);
++}
++
++static int rb_nx_hex48_stages(const char *hex, size_t len, char vs16[17], uint8_t *vs_bgv, char fs16[17]) {
++    if (len < 96) return 0;
++    uint8_t head[48];
++    for (size_t i = 0; i < 48; i++) {
++        int hi = rb_nxnative_hex_nibble(hex[i * 2]);
++        int lo = rb_nxnative_hex_nibble(hex[i * 2 + 1]);
++        if (hi < 0 || lo < 0) return 0;
++        head[i] = (uint8_t)((hi << 4) | lo);
++    }
++    char vbuf[25] = {0}, fbuf[25] = {0};
++    memcpy(vbuf, head, 24);
++    memcpy(fbuf, head + 24, 24);
++    if (!rb_nxnative_extract_stage_key(vbuf, sizeof vbuf, 1, vs16, vs_bgv)) return 0;
++    fs16[0] = 0;
++    if (fbuf[0] != '\0' && !rb_nxnative_extract_stage_key(fbuf, sizeof fbuf, 0, fs16, NULL)) return 0;
++    return 1;
++}
++
++static void rb_nx_add_alias(NSMutableOrderedSet<NSString *> *req, int stage, const char key16[17]) {
++    if (!key16 || !*key16 || !strchr("01345", '0' + stage)) return;
++    if (req.count >= RB_EXT_MAX_V2) return;
++    char line[24];
++    snprintf(line, sizeof line, "P\t%s\t%d", key16, stage);
++    NSString *s = @(line);
++    if (![req containsObject:s]) [req addObject:s];
++}
++
++static int rb_sync_nxnative_stages_body(const char *game, const char *wire_path, const char *catalog_path,
++                                        const char *gidUp, int (*cancel)(void *), void *ctx,
++                                        uint64_t stats[8], rb_inflate_fn inflate,
++                                        void (*progress)(void *, uint64_t, uint64_t), rb_stage_spill_fn spill) {
++    NSString *wire = @(wire_path), *out = [wire stringByAppendingPathComponent:@"shaders"];
++    if (![NSFileManager.defaultManager createDirectoryAtPath:out withIntermediateDirectories:YES attributes:nil error:NULL])
++        return -1;
++
++    FILE *cat = fopen(catalog_path, "r");
++    if (!cat) return -1;
++    NSMutableOrderedSet<NSString *> *req = [NSMutableOrderedSet orderedSet];
++    char line[4096];
++    unsigned lineNo = 0;
++    while (fgets(line, sizeof line, cat)) {
++        if (!(++lineNo & 255)) {
++            if (cancel && cancel(ctx)) { fclose(cat); return 1; }
++        }
++        size_t len = strcspn(line, "\r\n");
++        line[len] = 0;
++        if (len < 3 || line[0] == '#' || line[1] != '\t') continue;
++        @autoreleasepool {
++            char vs16[17], fs16[17]; uint8_t bgv = 0;
++            const char *p = line + 2;
++            size_t plen = len - 2;
++            if (line[0] == 'R') {
++                if (rb_nx_hex48_stages(p, plen, vs16, &bgv, fs16)) {
++                    rb_nx_add_alias(req, 0, vs16);
++                    if (fs16[0]) rb_nx_add_alias(req, 1, fs16);
++                }
++            } else if (line[0] == 'M') {
++                const char *tab = memchr(p, '\t', plen);
++                if (tab) {
++                    size_t tlen = (size_t)(tab - p);
++                    if (!(tlen == 1 && p[0] == '-')) {
++                        char tbuf[24], t16[17];
++                        if (tlen < sizeof tbuf) {
++                            memcpy(tbuf, p, tlen); tbuf[tlen] = 0;
++                            if (rb_nxnative_extract_stage_key(tbuf, sizeof tbuf, 0, t16, NULL))
++                                rb_nx_add_alias(req, 3, t16);
++                        }
++                    }
++                    if (rb_nx_hex48_stages(tab + 1, plen - tlen - 1, vs16, &bgv, fs16)) {
++                        rb_nx_add_alias(req, 4, vs16);
++                        if (fs16[0]) rb_nx_add_alias(req, 1, fs16);
++                    }
++                }
++            } else if (line[0] == 'C') {
++                char c16[17];
++                if (rb_nxnative_extract_stage_key(p, plen + 1, 0, c16, NULL))
++                    rb_nx_add_alias(req, 5, c16);
++            } else if (line[0] == 'S') {
++                const char *tab = memchr(p, '\t', plen);
++                if (tab && plen - (size_t)(tab - p) - 1 == 1 && strchr("01345", tab[1])) {
++                    char kbuf[24], s16[17];
++                    size_t klen = (size_t)(tab - p);
++                    if (klen < sizeof kbuf) {
++                        memcpy(kbuf, p, klen); kbuf[klen] = 0;
++                        if (rb_nxnative_extract_stage_key(kbuf, sizeof kbuf, 0, s16, NULL))
++                            rb_nx_add_alias(req, tab[1] - '0', s16);
++                    }
++                }
++            }
++        }
++    }
++    int catErr = ferror(cat);
++    fclose(cat);
++    if (catErr) return -1;
++
++    stats[2] = (uint64_t)req.count;
++    NSString *reqPath = [wire stringByAppendingPathComponent:@"nxnative-stages.tsv"];
++    NSMutableString *reqBody = [NSMutableString stringWithFormat:@"%s%s\n", RB_EXT_V2_PREFIX, gidUp];
++    for (NSString *entry in req) [reqBody appendFormat:@"%@\n", entry];
++    if (![reqBody writeToFile:reqPath atomically:YES encoding:NSUTF8StringEncoding error:NULL]) return -1;
++    reqBody = nil; req = nil;
++
++    NSString *mapPath = [wire stringByAppendingPathComponent:@"nxnative_stage_map.tsv"];
++    NSMutableDictionary<NSString *, NSString *> *priorMap = [NSMutableDictionary dictionary];
++    {
++        FILE *pm = fopen(mapPath.fileSystemRepresentation, "r");
++        if (pm) {
++            char rline[256];
++            while (fgets(rline, sizeof rline, pm)) {
++                size_t rl = strcspn(rline, "\r\n"); rline[rl] = 0;
++                if (rline[0] != 'P' || rl != 37 || rline[1] != '\t' || rline[18] != '\t' || rline[20] != '\t') continue;
++                char p16[17], s16[17]; memcpy(p16, rline + 2, 16); p16[16] = 0;
++                memcpy(s16, rline + 21, 16); s16[16] = 0;
++                if (strspn(p16, "0123456789abcdef") == 16 && strchr("01345", rline[19]) &&
++                    strspn(s16, "0123456789abcdef") == 16 && dsh_have(out.fileSystemRepresentation, s16)) {
++                    priorMap[rb_alias_id('P', rline[19] - '0', p16)] = @(s16);
++                }
++            }
++            fclose(pm);
++        }
++    }
++
++    __attribute__((objc_precise_lifetime)) RBStageAliases *aliases = [RBStageAliases new];
++    if (!rb_read_external_at(reqPath, aliases, YES)) return -1;
++    if (aliases->rejected) return -1;
++    if (!aliases->requested.count) {
++        NSString *empty = [NSString stringWithFormat:@"%s%s\n", RB_EXT_MAP_V2_PREFIX, gidUp];
++        return [empty writeToFile:mapPath atomically:YES encoding:NSUTF8StringEncoding error:NULL] ? 0 : -1;
++    }
++
++    __attribute__((objc_precise_lifetime)) NSMutableSet<NSString *> *need = [NSMutableSet set], *found = [NSMutableSet set];
++    rb_nx_sync_ctx syncCtx = {.cancel=cancel, .progress=progress, .ctx=ctx};
++    rb_stage_batch batch = {.need=need, .found=found, .aliases=aliases, .out=out.fileSystemRepresentation,
++                            .cancel=rb_nx_sync_cancel, .ctx=&syncCtx};
++    rb_local_scan scan = {.cancel=rb_batch_cancel, .stage=rb_local_found, .ctx=&batch, .inflate=inflate,
++                          .budget=8u<<20, .spill=spill, .scratch=wire_path, .disk_budget=2ull<<30};
++    uint64_t candidates = 0;
++    if (progress) progress(ctx, 0, aliases->requested.count * 2);
++    int rc = rb_stage_assets(@(game), wire, &scan, &batch, &candidates, progress ? rb_nx_sync_scan_tick : NULL);
++    if (rc && rc != 1) return rc;
++    if (rc == 1) {
++        // Persist whatever mappings were resolved before scan cancellation.
++        NSMutableSet<NSString *> *emptyRefused = [NSMutableSet set];
++        for (NSString *alias in aliases->requested) {
++            if (!aliases->resolved[alias] && priorMap[alias]) aliases->resolved[alias] = priorMap[alias];
++        }
++        rb_alias_report_at(aliases, emptyRefused, mapPath, nil);
++        return 1;
++    }
++
++    NSMutableOrderedSet<NSString *> *toCheck = [NSMutableOrderedSet orderedSet];
++    for (NSString *alias in aliases->requested) {
++        NSString *native = aliases->resolved[alias];
++        if (!native || [native isEqual:@"!"] || [aliases->conflicts containsObject:native]) {
++            NSString *kept = priorMap[alias];
++            if (kept) aliases->resolved[alias] = native = kept;
++            else continue;
++        }
++        [toCheck addObject:native];
++    }
++
++    NSMutableSet<NSString *> *refused = [NSMutableSet set];
++    uint64_t already = 0, built = 0, refusedCount = 0, done = 0;
++    uint64_t totalWork = toCheck.count ? toCheck.count : 1;
++    BOOL cancelled = NO;
++    dsh_comp_fn compile = dsh_comp();
++    for (NSString *native in toCheck) { @autoreleasepool {
++        if (cancel && cancel(ctx)) { cancelled = YES; break; }
++        while (NSProcessInfo.processInfo.thermalState >= NSProcessInfoThermalStateSerious) {
++            if (cancel && cancel(ctx)) { cancelled = YES; break; }
++            usleep(200000);
++        }
++        if (cancelled) break;
++        const char *k = native.UTF8String;
++        if (dsh_have(batch.out, k)) {
++            already++;
++        } else {
++            uint32_t h[4];
++            uint8_t *input = dsh_read_input(batch.out, k, h, 1);
++            int ok = 0;
++            if (input && compile) {
++                ok = !dsh_translate_locked(compile, k, (int)h[1], input + h[2], h[3], input, h[2], batch.out, 1) &&
++                     dsh_have(batch.out, k);
++            }
++            free(input);
++            if (ok) built++;
++            else { refusedCount++; [refused addObject:native]; }
++        }
++        done++;
++        if (progress && (!(done & 15) || done == toCheck.count))
++            progress(ctx, totalWork + done, totalWork * 2);
++    } }
++
++    uint64_t unlocated = 0;
++    for (NSString *alias in aliases->requested) {
++        NSString *native = aliases->resolved[alias];
++        if (!native || [native isEqual:@"!"] || [aliases->conflicts containsObject:native]) unlocated++;
++    }
++    stats[3] = already;
++    stats[4] = built;
++    stats[5] = unlocated;
++    stats[6] = refusedCount;
++
++    if (!rb_alias_report_at(aliases, refused, mapPath, nil)) return -1;
++    LOG("[rb-nxnative-catalog] stage sync: wanted=%llu current=%llu translated=%llu unlocated=%llu refused=%llu%s",
++        (unsigned long long)stats[2], (unsigned long long)stats[3], (unsigned long long)stats[4],
++        (unsigned long long)stats[5], (unsigned long long)stats[6], cancelled ? " (cancelled, partial map kept)" : "");
++    return cancelled ? 1 : 0;
++}
++
++int rb_sync_nxnative_stages(const char *game, const char *wire_path, const char *catalog_path,
++                            const char *gid, int (*cancel)(void *), void *ctx,
++                            uint64_t stats[8], rb_inflate_fn inflate,
++                            void (*progress)(void *, uint64_t, uint64_t), rb_stage_spill_fn spill) {
++    if (!game || !*game || !wire_path || !*wire_path || !catalog_path || !*catalog_path ||
++        !gid || strlen(gid) != 16 || !stats) return -1;
++    memset(stats, 0, 8 * sizeof *stats);
++    char gidUp[17];
++    for (int i = 0; i < 16; i++) {
++        char c = gid[i];
++        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) return -1;
++        gidUp[i] = (c >= 'a' && c <= 'f') ? (char)(c - 'a' + 'A') : c;
++    }
++    gidUp[16] = 0;
++
++    const char *old = getenv("S2A_GAME_DATA");
++    char *saved = old ? strdup(old) : NULL;
++    if ((old && !saved) || setenv("S2A_GAME_DATA", game, 1)) { free(saved); return -1; }
++    int rc = -1;
++    @try { @autoreleasepool {
++        rc = rb_sync_nxnative_stages_body(game, wire_path, catalog_path, gidUp, cancel, ctx, stats, inflate, progress, spill);
++    } }
++    @finally { if (saved) setenv("S2A_GAME_DATA", saved, 1); else unsetenv("S2A_GAME_DATA"); free(saved); }
++    return rc;
++}
+-- 
+2.55.0.windows.5
+

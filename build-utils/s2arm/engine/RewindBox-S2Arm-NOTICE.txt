@@ -194,3 +194,11 @@ submission cause counters (0329). These changes to the S2Arm sources are
 provided under Apache-2.0; the new header rb_link_lead.h carries the MIT
 license, like the other RewindBox headers. No new third-party dependency or
 Nintendo data is added.
+
+RewindBox patch 0427 adds an incremental seedds/nxnative (MIT, commit
+8e92abc30c206c247c2d53b14e30a29cea13e8fa) Switch 2 PSO recipe catalog adapter and runtime
+observer in graphics/nvn (rb_nxnative_pso.h, rb_nxnative_catalog.inc,
+rb_external_stages.inc, rb_prepare_stages.inc). RewindBox also distributes
+the pure recipe catalog manifests in native/s2arm/pso_catalog (LICENSE,
+index.json) under the same MIT license (Copyright (c) 2026 seedds), with no
+shaders, binaries, or game data.
