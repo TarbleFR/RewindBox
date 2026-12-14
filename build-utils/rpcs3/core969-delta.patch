@@ -80858,10 +80858,10 @@ index 0000000..a44594c
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp b/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp
 new file mode 100644
-index 0000000..4f03450
+index 0000000..aa6d057
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp
-@@ -0,0 +1,1332 @@
+@@ -0,0 +1,1329 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE: the native Metal 4 renderer (see MTLGSRender.h): device, frames, rings, presentation.
 +// The draw path is in MTLDraw.cpp, vertex and index uploads in MTLVertexBuffers.cpp.
@@ -81198,7 +81198,7 @@ index 0000000..4f03450
 +	m_frame_gen_last_present_us = 0;
 +	m_frame_gen_handoff_val = 0;
 +#ifdef RPCS3_IOS
-+	if (rpcs3::ios::experimental::current().metal_frame_gen)
++	if (rpcs3::ios::get_experimental_policy().metal_frame_gen)
 +	{
 +		std::string fg_error;
 +		m_frame_gen = mtl::frame_gen_create(m_device, m_compiler, m_queue, mtl::m4_shaders::framegen_library_source(), fg_error);
@@ -81776,11 +81776,8 @@ index 0000000..4f03450
 +		if (invalidated)
 +		{
 +			std::lock_guard lock(m_sampler_mutex);
-+			for (const auto context : { rsx::texture_upload_context::shader_read, rsx::texture_upload_context::blit_engine_src })
-+			{
-+				rsx::invalidate_sampler_context(fs_sampler_state, m_textures_dirty, context);
-+				rsx::invalidate_sampler_context(vs_sampler_state, m_vertex_textures_dirty, context);
-+			}
++			m_textures_dirty.fill(true);
++			m_vertex_textures_dirty.fill(true);
 +			m_samplers_dirty.store(true);
 +		}
 +	}
@@ -92402,10 +92399,10 @@ index 0000000..0eaac6f
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLTextureCache.h b/rpcs3/Emu/RSX/Metal/MTLTextureCache.h
 new file mode 100644
-index 0000000..fea730c
+index 0000000..a1e0719
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLTextureCache.h
-@@ -0,0 +1,215 @@
+@@ -0,0 +1,216 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#pragma once
 +
@@ -92438,6 +92435,7 @@ index 0000000..fea730c
 +#include <deque>
 +#include <memory>
 +#include <mutex>
++#include <set>
 +#include <utility>
 +#include <vector>
 +
