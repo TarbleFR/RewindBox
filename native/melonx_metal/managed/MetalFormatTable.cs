@@ -243,9 +243,14 @@ internal static class MetalFormatTable
     {
         RbxMetalPixelFormat.R8Unorm or RbxMetalPixelFormat.R8Snorm or RbxMetalPixelFormat.R8Uint
             or RbxMetalPixelFormat.R8Sint or RbxMetalPixelFormat.S8Uint => 8u,
-        RbxMetalPixelFormat.Rg8Unorm or RbxMetalPixelFormat.R16Float or RbxMetalPixelFormat.R16Unorm
-            or RbxMetalPixelFormat.D16Unorm or RbxMetalPixelFormat.B5G6R5Unorm => 16u,
-        RbxMetalPixelFormat.Rgba16Float or RbxMetalPixelFormat.Rgba16Unorm or RbxMetalPixelFormat.Rg32Float
+        RbxMetalPixelFormat.Rg8Unorm or RbxMetalPixelFormat.Rg8Snorm or RbxMetalPixelFormat.Rg8Uint
+            or RbxMetalPixelFormat.Rg8Sint or RbxMetalPixelFormat.R16Float or RbxMetalPixelFormat.R16Unorm
+            or RbxMetalPixelFormat.R16Snorm or RbxMetalPixelFormat.R16Uint or RbxMetalPixelFormat.R16Sint
+            or RbxMetalPixelFormat.D16Unorm or RbxMetalPixelFormat.B5G6R5Unorm or RbxMetalPixelFormat.Bgr5A1Unorm
+            or RbxMetalPixelFormat.A1Bgr5Unorm or RbxMetalPixelFormat.Abgr4Unorm => 16u,
+        RbxMetalPixelFormat.Rgba16Float or RbxMetalPixelFormat.Rgba16Unorm or RbxMetalPixelFormat.Rgba16Snorm
+            or RbxMetalPixelFormat.Rgba16Uint or RbxMetalPixelFormat.Rgba16Sint
+            or RbxMetalPixelFormat.Rg32Float or RbxMetalPixelFormat.Rg32Uint or RbxMetalPixelFormat.Rg32Sint
             or RbxMetalPixelFormat.D32FloatS8 => 64u,
         RbxMetalPixelFormat.Rgba32Float or RbxMetalPixelFormat.Rgba32Uint or RbxMetalPixelFormat.Rgba32Sint => 128u,
         _ when IsCompressedAstc(format) => 8u,

@@ -631,6 +631,12 @@ MTLTextureUsage SanitizeMetalTextureUsage(
     return out != 0 ? out : MTLTextureUsageShaderRead;
 }
 
+uint64_t ResourceIdToU64(MTLResourceID rid) {
+    uint64_t val = 0;
+    std::memcpy(&val, &rid, sizeof(val));
+    return val;
+}
+
 MTLTextureSwizzle ToMetalSwizzle(uint8_t s, MTLTextureSwizzle fallback) {
     switch (s) {
         case 0: return MTLTextureSwizzleZero;
@@ -757,6 +763,7 @@ rbx_metal_status_t rbx_metal_buffer_create(
         rbx_metal::BufferRecord rec;
         rec.buffer = buffer;
         rec.sizeBytes = size;
+        rec.gpuAddress = [buffer gpuAddress];
         rec.storage = storage;
         rec.usage = usage;
         rec.heapId = heapId;
@@ -833,6 +840,7 @@ rbx_metal_status_t rbx_metal_buffer_create_unified_nocopy(
         rbx_metal::BufferRecord rec;
         rec.buffer = buffer;
         rec.sizeBytes = size;
+        rec.gpuAddress = [buffer gpuAddress];
         rec.storage = RBX_METAL_STORAGE_UNIFIED_NOCOPY;
         rec.usage = usage;
         rec.heapId = 0;
@@ -859,7 +867,7 @@ void rbx_metal_buffer_destroy(rbx_metal_device_t device, rbx_metal_buffer_t buff
         }
         const auto &rec = it->second;
         if (rec.heapId == 0 && rec.buffer) {
-            rbx_metal::UntrackResidencyResourceLocked(ctx, rec.buffer);
+            rbx_metal::UntrackResidencyResourceLocked(ctx, rec.buffer, rec.sizeBytes);
         }
         if (rec.storage == RBX_METAL_STORAGE_UNIFIED_NOCOPY) {
             ctx->unifiedNoCopyBytes -= std::min(ctx->unifiedNoCopyBytes, rec.sizeBytes);
@@ -910,7 +918,9 @@ rbx_metal_status_t rbx_metal_buffer_write(
         if (it == ctx->buffers.end() || offset > it->second.sizeBytes || size > it->second.sizeBytes - offset) {
             return RBX_METAL_ERR_INVALID_ARG;
         }
-        if (it->second.hostPtr && !ctx->activeCmd) {
+        bool gpuIdle = (!ctx->activeCmd &&
+                        ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire) >= ctx->nextCmdSeq);
+        if (it->second.hostPtr && gpuIdle) {
             std::memcpy(static_cast<uint8_t *>(it->second.hostPtr) + offset, src, static_cast<size_t>(size));
             return RBX_METAL_OK;
         }
@@ -918,15 +928,24 @@ rbx_metal_status_t rbx_metal_buffer_write(
             return RBX_METAL_ERR_OOM;
         }
 
-        // Deferred ordered upload via shared staging buffer into active command buffer
-        id<MTLBuffer> staging = [ctx->device newBufferWithBytes:src
-                                                        length:static_cast<NSUInteger>(size)
-                                                       options:MTLResourceStorageModeShared];
-        if (!staging) return RBX_METAL_ERR_OOM;
+        // Deferred ordered upload via persistent write-combined ring or fallback staging buffer
+        id<MTLBuffer> staging = nil;
+        uint64_t stagingOff = 0ull;
+        if (size <= 1024ull * 1024ull &&
+            rbx_metal::AllocateUploadSpaceLocked(ctx, size, 16ull, &staging, &stagingOff) &&
+            staging) {
+            std::memcpy(static_cast<uint8_t *>([staging contents]) + stagingOff, src, static_cast<size_t>(size));
+        } else {
+            staging = [ctx->device newBufferWithBytes:src
+                                              length:static_cast<NSUInteger>(size)
+                                             options:MTLResourceStorageModeShared];
+            stagingOff = 0ull;
+            if (!staging) return RBX_METAL_ERR_OOM;
+        }
         id<MTLBlitCommandEncoder> blit = rbx_metal::EnsureBlitEncoderLocked(ctx);
         if (!blit) return RBX_METAL_ERR_INTERNAL;
         [blit copyFromBuffer:staging
-                sourceOffset:0
+                sourceOffset:static_cast<NSUInteger>(stagingOff)
                     toBuffer:it->second.buffer
            destinationOffset:static_cast<NSUInteger>(offset)
                         size:static_cast<NSUInteger>(size)];
@@ -950,8 +969,8 @@ rbx_metal_status_t rbx_metal_buffer_read(
         if (it == ctx->buffers.end() || offset > it->second.sizeBytes || size > it->second.sizeBytes - offset) {
             return RBX_METAL_ERR_INVALID_ARG;
         }
-        // Flush any open GPU work before CPU observes buffer contents.
-        if (ctx->activeCmd) {
+        // Flush and wait on any open OR async in-flight GPU work before CPU observes buffer contents.
+        if (ctx->activeCmd || ctx->lastSubmittedCmd) {
             rbx_metal_status_t fst = rbx_metal::CommitActiveCommandBufferLocked(ctx, true);
             if (fst != RBX_METAL_OK) return fst;
         }
@@ -1267,7 +1286,6 @@ rbx_metal_status_t rbx_metal_texture_create(
         bool canHeap = desc->allow_heap_suballoc &&
                        effectiveStorage == RBX_METAL_STORAGE_PRIVATE &&
                        effSamples == 1u &&
-                       (tdesc.usage & MTLTextureUsageRenderTarget) == 0 &&
                        !(effTexType == RBX_METAL_TEX_3D && rbx_metal::IsCompressedPixelFormat(desc->pixel_format)) &&
                        !rbx_metal::IsDepthOrStencilPixelFormat(desc->pixel_format);
         if (canHeap) {
@@ -1340,6 +1358,7 @@ rbx_metal_status_t rbx_metal_texture_create(
         rbx_metal::TextureRecord rec;
         rec.texture = texture;
         rec.estimatedBytes = estimatedBytes;
+        rec.gpuResourceId = (effectiveStorage == RBX_METAL_STORAGE_MEMORYLESS) ? 0ull : ResourceIdToU64([texture gpuResourceID]);
         rec.effectiveStorage = effectiveStorage;
         rec.width = desc->width;
         rec.height = desc->height;
@@ -1438,6 +1457,7 @@ rbx_metal_status_t rbx_metal_texture_create_view(
         rbx_metal::TextureRecord rec;
         rec.texture = view;
         rec.estimatedBytes = 0;
+        rec.gpuResourceId = ResourceIdToU64([view gpuResourceID]);
         rec.effectiveStorage = it->second.effectiveStorage;
         rec.width = static_cast<uint32_t>(std::max<NSUInteger>(1, [baseTex width] >> firstLevel));
         rec.height = static_cast<uint32_t>(std::max<NSUInteger>(1, [baseTex height] >> firstLevel));
@@ -1669,6 +1689,7 @@ rbx_metal_status_t rbx_metal_texture_create_from_buffer(
         rec.texture = tex;
         rec.backingBuffer = ownedBackingBuf;
         rec.estimatedBytes = isAlias ? 0 : static_cast<uint64_t>(bytes_per_row) * height;
+        rec.gpuResourceId = ResourceIdToU64([tex gpuResourceID]);
         rec.effectiveStorage = RBX_METAL_STORAGE_PRIVATE;
         rec.width = static_cast<uint32_t>([tex width]);
         rec.height = static_cast<uint32_t>([tex height]);
@@ -1696,9 +1717,9 @@ void rbx_metal_texture_destroy(rbx_metal_device_t device, rbx_metal_texture_t te
         if (it == ctx->textures.end()) return;
         const auto &rec = it->second;
         if (rec.backingBuffer) {
-            rbx_metal::UntrackResidencyResourceLocked(ctx, rec.backingBuffer);
+            rbx_metal::UntrackResidencyResourceLocked(ctx, rec.backingBuffer, rec.estimatedBytes);
         } else if (!rec.isAlias && rec.heapId == 0 && rec.effectiveStorage != RBX_METAL_STORAGE_MEMORYLESS && rec.texture) {
-            rbx_metal::UntrackResidencyResourceLocked(ctx, rec.texture);
+            rbx_metal::UntrackResidencyResourceLocked(ctx, rec.texture, rec.estimatedBytes);
         }
         if (rec.effectiveStorage == RBX_METAL_STORAGE_MEMORYLESS) {
             ctx->texturesMemorylessVirtualBytes -= std::min(ctx->texturesMemorylessVirtualBytes, rec.estimatedBytes);
@@ -1755,14 +1776,23 @@ rbx_metal_status_t rbx_metal_texture_upload_region(
             NSUInteger tbLen = [tbBuf length];
             if (tbOff >= tbLen) return RBX_METAL_ERR_INVALID_ARG;
             uint64_t span = std::min<uint64_t>(pixel_bytes, static_cast<uint64_t>(tbLen - tbOff));
-            id<MTLBuffer> staging = [ctx->device newBufferWithBytes:pixels
-                                                            length:static_cast<NSUInteger>(span)
-                                                           options:MTLResourceStorageModeShared];
-            if (!staging) return RBX_METAL_ERR_OOM;
+            id<MTLBuffer> staging = nil;
+            uint64_t stagingOff = 0ull;
+            if (span <= 1024ull * 1024ull &&
+                rbx_metal::AllocateUploadSpaceLocked(ctx, span, 16ull, &staging, &stagingOff) &&
+                staging) {
+                std::memcpy(static_cast<uint8_t *>([staging contents]) + stagingOff, pixels, static_cast<size_t>(span));
+            } else {
+                staging = [ctx->device newBufferWithBytes:pixels
+                                                  length:static_cast<NSUInteger>(span)
+                                                 options:MTLResourceStorageModeShared];
+                stagingOff = 0ull;
+                if (!staging) return RBX_METAL_ERR_OOM;
+            }
             id<MTLBlitCommandEncoder> blit = rbx_metal::EnsureBlitEncoderLocked(ctx);
             if (!blit) return RBX_METAL_ERR_INTERNAL;
             [blit copyFromBuffer:staging
-                    sourceOffset:0
+                    sourceOffset:static_cast<NSUInteger>(stagingOff)
                         toBuffer:tbBuf
                destinationOffset:tbOff
                             size:static_cast<NSUInteger>(span)];
@@ -1824,16 +1854,28 @@ rbx_metal_status_t rbx_metal_texture_upload_region(
             return RBX_METAL_ERR_OOM;
         }
 
-        id<MTLBuffer> staging = [ctx->device newBufferWithLength:static_cast<NSUInteger>(requiredBytes)
-                                                         options:MTLResourceStorageModeShared];
-        if (!staging) return RBX_METAL_ERR_OOM;
-        uint8_t *dstPtr = static_cast<uint8_t *>([staging contents]);
-        std::memset(dstPtr, 0, static_cast<size_t>(requiredBytes));
+        id<MTLBuffer> staging = nil;
+        uint64_t stagingOff = 0ull;
+        if (requiredBytes <= 1024ull * 1024ull &&
+            rbx_metal::AllocateUploadSpaceLocked(ctx, requiredBytes, std::max<uint64_t>(rowAlign, 16ull), &staging, &stagingOff) &&
+            staging) {
+            // Allocated inside persistent write-combined upload ring.
+        } else {
+            staging = [ctx->device newBufferWithLength:static_cast<NSUInteger>(requiredBytes)
+                                               options:MTLResourceStorageModeShared];
+            stagingOff = 0ull;
+            if (!staging) return RBX_METAL_ERR_OOM;
+        }
+        uint8_t *dstPtr = static_cast<uint8_t *>([staging contents]) + stagingOff;
 
         if (is1D || (effBpr == bytes_per_row && (effBpi == 0ull || effBpi == bytes_per_image))) {
             uint64_t copyLen = std::min<uint64_t>(pixel_bytes, requiredBytes);
             std::memcpy(dstPtr, pixels, static_cast<size_t>(copyLen));
+            if (copyLen < requiredBytes) {
+                std::memset(dstPtr + copyLen, 0, static_cast<size_t>(requiredBytes - copyLen));
+            }
         } else {
+            std::memset(dstPtr, 0, static_cast<size_t>(requiredBytes));
             const uint8_t *srcPtr = static_cast<const uint8_t *>(pixels);
             uint64_t srcRowBytes = bytes_per_row;
             uint64_t srcSliceStride = bytes_per_image > 0u ? static_cast<uint64_t>(bytes_per_image) : (srcRowBytes * numRows);
@@ -1869,7 +1911,7 @@ rbx_metal_status_t rbx_metal_texture_upload_region(
             blitOpts = MTLBlitOptionStencilFromDepthStencil;
         }
         [blit copyFromBuffer:staging
-                sourceOffset:0
+                sourceOffset:static_cast<NSUInteger>(stagingOff)
            sourceBytesPerRow:bpr
          sourceBytesPerImage:imgStride
                   sourceSize:MTLSizeMake(width, effH, depth)
@@ -2409,7 +2451,7 @@ rbx_metal_status_t rbx_metal_memory_trim(
                 }
                 reclaimed += it->second.sizeBytes;
                 if (it->second.heap) {
-                    rbx_metal::UntrackResidencyResourceLocked(ctx, it->second.heap);
+                    rbx_metal::UntrackResidencyResourceLocked(ctx, it->second.heap, it->second.sizeBytes);
                 }
                 it = ctx->heaps.erase(it);
             } else {
@@ -2428,14 +2470,26 @@ rbx_metal_status_t rbx_metal_memory_trim(
                         ctx->asyncState->argRingFree.pop_back();
                     }
                 }
-                for (id<MTLBuffer> b : evicted) {
-                    if (b) {
-                        reclaimed += static_cast<uint64_t>([b length]);
-                        rbx_metal::UntrackResidencyResourceLocked(ctx, b);
+                {
+                    std::lock_guard<std::mutex> upLock(ctx->asyncState->uploadRingPoolMutex);
+                    size_t keepCount = critical ? 0u : 1u;
+                    while (ctx->asyncState->uploadRingFree.size() > keepCount) {
+                        evicted.push_back(ctx->asyncState->uploadRingFree.back());
+                        ctx->asyncState->uploadRingFree.pop_back();
                     }
                 }
+                for (id<MTLBuffer> b : evicted) {
+                    if (b) {
+                        [b setPurgeableState:MTLPurgeableStateNonVolatile];
+                        uint64_t len = static_cast<uint64_t>([b length]);
+                        reclaimed += len;
+                        rbx_metal::UntrackResidencyResourceLocked(ctx, b, len);
+                    }
+                }
+                ctx->asyncState->pendingMemoryTrim.store(false, std::memory_order_release);
             }
         }
+        rbx_metal::CommitResidencyIfNeededLocked(ctx, true);
         ctx->trimPasses++;
         ctx->trimReclaimedBytes += reclaimed;
     }

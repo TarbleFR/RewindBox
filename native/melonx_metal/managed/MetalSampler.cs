@@ -10,13 +10,18 @@ namespace Ryujinx.Library.Metal;
 internal sealed class MetalSampler : ISampler
 {
     private readonly ulong _device;
+    private readonly Action _onDisposed;
     private ulong _handle;
 
     public ulong NativeHandle => Volatile.Read(ref _handle);
+    public bool IsLinear { get; }
 
-    public MetalSampler(ulong device, SamplerCreateInfo info)
+    public MetalSampler(ulong device, SamplerCreateInfo info, Action onDisposed = null)
     {
         _device = device;
+        _onDisposed = onDisposed;
+        IsLinear = info.MagFilter == MagFilter.Linear ||
+                   info.MinFilter is MinFilter.Linear or MinFilter.LinearMipmapNearest or MinFilter.LinearMipmapLinear;
         var desc = new RbxMetalSamplerDesc
         {
             MinFilter = info.MinFilter is MinFilter.Linear or MinFilter.LinearMipmapNearest or MinFilter.LinearMipmapLinear ? 1u : 0u,
@@ -67,5 +72,6 @@ internal sealed class MetalSampler : ISampler
         {
             MetalRhiNative.SamplerDestroy(_device, h);
         }
+        _onDisposed?.Invoke();
     }
 }

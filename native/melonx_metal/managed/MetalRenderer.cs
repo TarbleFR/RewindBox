@@ -60,7 +60,7 @@ internal sealed class MetalRenderer : IRenderer
         _compileScheduler = new MetalCompileScheduler();
         string titleId = PipelineCacheScope?.Invoke() ?? GraphicsConfig.TitleId;
         _shaderCache = new MetalShaderCache(device, titleId);
-        _counterPool = new MetalCounterPool(device);
+        _counterPool = new MetalCounterPool(this, device);
         _pipeline = new MetalPipeline(this, device);
         _window = new MetalWindow(this, device);
     }
@@ -96,7 +96,7 @@ internal sealed class MetalRenderer : IRenderer
 
     public BufferHandle CreateBuffer(nint pointer, int size)
     {
-        var buf = _allocator.CreateBufferFromImportToken(pointer, size, importToken: 0, fullGpuUsage: true);
+        var buf = _allocator.CreateSharedCopyBuffer(pointer, size);
         return buf != null ? MetalBuffer.ToGalHandle(buf.NativeHandle) : BufferHandle.Null;
     }
 
@@ -121,7 +121,7 @@ internal sealed class MetalRenderer : IRenderer
 
     public BufferHandle CreateUnifiedBuffer(nint pointer, int size, long importToken)
     {
-        var buf = _allocator.CreateBufferFromImportToken(pointer, size, importToken, fullGpuUsage: true);
+        var buf = _allocator.CreateBufferFromImportToken(pointer, size, importToken, fullGpuUsage: true, requireUnified: true);
         return buf != null ? MetalBuffer.ToGalHandle(buf.NativeHandle) : BufferHandle.Null;
     }
 
@@ -134,9 +134,11 @@ internal sealed class MetalRenderer : IRenderer
     public bool EnsureUnifiedBufferIdle(BufferHandle buffer, int offset, int size)
     {
         _ = offset; _ = size;
-        if (!_allocator.TryGetBuffer(buffer, out var buf)) return false;
+        if (Volatile.Read(ref _disposed) != 0 || !_allocator.TryGetBuffer(buffer, out var buf) || !buf.IsUnifiedNoCopy)
+        {
+            return false;
+        }
         MetalRhiNative.CmdFlush(_device, waitCompleted: 1);
-        buf.IsDemoted = true;
         return true;
     }
 
@@ -157,23 +159,22 @@ internal sealed class MetalRenderer : IRenderer
 
     private unsafe PinnedSpan<byte> ReadBufferInternal(BufferHandle buffer, int offset, int size, bool syncFlush)
     {
-        if (size <= 0 || !_allocator.TryGetBuffer(buffer, out var buf)) return default;
+        if (offset < 0 || size <= 0 || Volatile.Read(ref _disposed) != 0 || !_allocator.TryGetBuffer(buffer, out var buf))
+        {
+            return default;
+        }
+        if ((ulong)offset > buf.SizeBytes || (ulong)size > buf.SizeBytes - (ulong)offset)
+        {
+            return default;
+        }
         if (syncFlush)
         {
             _pipeline.EndActiveRenderPass();
         }
-        else if (buf.Storage is RbxMetalStorage.Shared or RbxMetalStorage.UnifiedNoCopy)
-        {
-            nint direct = buf.ContentsOrZero();
-            if (direct != nint.Zero)
-            {
-                return new PinnedSpan<byte>((byte*)direct + Math.Max(0, offset), size);
-            }
-        }
 
         nint raw = Marshal.AllocHGlobal(size);
         Span<byte> dst = new Span<byte>((void*)raw, size);
-        if (!buf.TryRead((ulong)Math.Max(0, offset), dst))
+        if (!buf.TryRead((ulong)offset, dst))
         {
             Marshal.FreeHGlobal(raw);
             return default;
@@ -216,7 +217,8 @@ internal sealed class MetalRenderer : IRenderer
 
     public ISampler CreateSampler(SamplerCreateInfo info)
     {
-        var sampler = new MetalSampler(_device, info);
+        MetalSampler sampler = null;
+        sampler = new MetalSampler(_device, info, () => { if (sampler != null) _samplers.TryRemove(sampler, out _); });
         _samplers[sampler] = 0;
         return sampler;
     }
@@ -275,7 +277,27 @@ internal sealed class MetalRenderer : IRenderer
             RegisterTexture(tex);
             return tex;
         }
-        return null;
+
+        Logger.Warning?.Print(LogClass.Gpu, $"Metal texture creation failed for {info.Target} {info.Format} {info.Width}x{info.Height}; substituting 1x1 fallback texture.");
+        if (_allocator.TryCreateTextureHandle(
+                1u,
+                1u,
+                1u,
+                1u,
+                1u,
+                RbxMetalTextureType.Tex2D,
+                RbxMetalPixelFormat.Rgba8Unorm,
+                RbxMetalTextureUsage.ShaderRead | RbxMetalTextureUsage.RenderTarget,
+                RbxMetalStorage.Private,
+                allowHeapSuballoc: true,
+                out ulong fbHandle,
+                out RbxMetalStorage fbStorage))
+        {
+            var fallbackTex = new MetalTexture(_device, fbHandle, 1u, 1u, RbxMetalPixelFormat.Rgba8Unorm, fbStorage);
+            RegisterTexture(fallbackTex);
+            return fallbackTex;
+        }
+        return new MetalTexture(_device, 0ul, 1u, 1u, RbxMetalPixelFormat.Rgba8Unorm, RbxMetalStorage.Private);
     }
 
     internal void RegisterTexture(ITexture tex)
@@ -295,7 +317,10 @@ internal sealed class MetalRenderer : IRenderer
     public void CreateSync(ulong id, bool strict)
     {
         if (Volatile.Read(ref _disposed) != 0) return;
-        _pipeline.EndActiveRenderPass();
+        if (strict)
+        {
+            _pipeline.EndActiveRenderPass();
+        }
         MetalRhiNative.SyncSignal(_device, id, strict ? (byte)1 : (byte)0);
     }
 
@@ -342,6 +367,7 @@ internal sealed class MetalRenderer : IRenderer
 
     public void CheckpointPipelineCacheOnPause()
     {
+        if (Volatile.Read(ref _disposed) != 0) return;
         _shaderCache.Checkpoint();
         int availPct = HostMemoryBudget.DeviceAvailablePercent;
         _allocator.TrimIfConstrained(availPct >= 0 ? availPct : 25);
@@ -349,6 +375,12 @@ internal sealed class MetalRenderer : IRenderer
 
     public bool CancelCompilesAtGuestStop(out int cancelledShaders, out int cancelledPipelines)
     {
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            cancelledShaders = 0;
+            cancelledPipelines = 0;
+            return false;
+        }
         MetalRhiNative.CancelPendingCompiles(_device, out _);
         cancelledShaders = _compileScheduler.DrainPendingBackgroundWork();
         cancelledPipelines = 0;
@@ -357,6 +389,7 @@ internal sealed class MetalRenderer : IRenderer
 
     public void BeginTeardown()
     {
+        if (Volatile.Read(ref _disposed) != 0) return;
         MetalRhiNative.CancelPendingCompiles(_device, out _);
         _compileScheduler.DrainPendingBackgroundWork();
     }

@@ -85,6 +85,8 @@ internal static unsafe class RbxMetalDescHelpers
 
 internal sealed class MetalCompileScheduler : IDisposable
 {
+    private const int CompileWorkerStackBytes = 4 * 1024 * 1024;
+
     private readonly BlockingCollection<Action> _demandQueue = new();
     private readonly BlockingCollection<Action> _backgroundQueue = new();
     private readonly Thread[] _demandThreads;
@@ -94,10 +96,10 @@ internal sealed class MetalCompileScheduler : IDisposable
 
     public MetalCompileScheduler()
     {
-        _demandThreads = new Thread[2];
+        _demandThreads = new Thread[1];
         for (int i = 0; i < _demandThreads.Length; i++)
         {
-            _demandThreads[i] = new Thread(() => RunLane(_demandQueue, "MetalCompileDemand"))
+            _demandThreads[i] = new Thread(() => RunLane(_demandQueue, "MetalCompileDemand"), CompileWorkerStackBytes)
             {
                 Name = $"Metal.DemandCompile.{i}",
                 IsBackground = true,
@@ -105,11 +107,11 @@ internal sealed class MetalCompileScheduler : IDisposable
             _demandThreads[i].Start();
         }
 
-        int bgCount = Math.Clamp(Environment.ProcessorCount - 2, 2, 4);
+        int bgCount = Math.Clamp(Environment.ProcessorCount / 3, 1, 2);
         _backgroundThreads = new Thread[bgCount];
         for (int i = 0; i < bgCount; i++)
         {
-            _backgroundThreads[i] = new Thread(() => RunLane(_backgroundQueue, "MetalCompileBackground"))
+            _backgroundThreads[i] = new Thread(() => RunLane(_backgroundQueue, "MetalCompileBackground"), CompileWorkerStackBytes)
             {
                 Name = $"Metal.BackgroundCompile.{i}",
                 IsBackground = true,
@@ -176,8 +178,14 @@ internal sealed class MetalCompileScheduler : IDisposable
         _shutdownCts.Cancel();
         _demandQueue.CompleteAdding();
         _backgroundQueue.CompleteAdding();
-        for (int i = 0; i < _demandThreads.Length; i++) _demandThreads[i].Join(millisecondsTimeout: 1000);
-        for (int i = 0; i < _backgroundThreads.Length; i++) _backgroundThreads[i].Join(millisecondsTimeout: 1000);
+        bool allJoined = true;
+        for (int i = 0; i < _demandThreads.Length; i++) allJoined &= _demandThreads[i].Join(millisecondsTimeout: 3000);
+        for (int i = 0; i < _backgroundThreads.Length; i++) allJoined &= _backgroundThreads[i].Join(millisecondsTimeout: 3000);
+        if (allJoined)
+        {
+            _demandQueue.Dispose();
+            _backgroundQueue.Dispose();
+        }
         _shutdownCts.Dispose();
     }
 }
@@ -189,6 +197,7 @@ internal sealed class MetalShaderCache : IDisposable
     private readonly object _sync = new();
     private ulong _archiveHandle;
     private int _dirtyCompiles;
+    private int _checkpointQueued;
     private bool _disposed;
 
     public ulong NativeHandle => Volatile.Read(ref _archiveHandle);
@@ -196,48 +205,72 @@ internal sealed class MetalShaderCache : IDisposable
     public unsafe MetalShaderCache(ulong device, string titleId)
     {
         _device = device;
-        string safeScope = string.IsNullOrWhiteSpace(titleId) ? "default" : titleId.Trim().ToLowerInvariant();
-        string baseDir = AppDataManager.GamesDirPath;
-        if (string.IsNullOrWhiteSpace(baseDir))
+        try
         {
-            baseDir = AppDataManager.BaseDirPath;
-        }
-
-        string cacheDir = Path.Combine(baseDir, safeScope, "cache", "metal");
-        Directory.CreateDirectory(cacheDir);
-        _archivePath = Path.Combine(cacheDir, "archive.mtlarchive");
-
-        byte[] utf8Path = Encoding.UTF8.GetBytes(_archivePath + "\0");
-        fixed (byte* p = utf8Path)
-        {
-            if (MetalRhiNative.ArchiveOpen(device, p, out ulong handle) == (int)RbxMetalStatus.Ok)
+            string safeScope = string.IsNullOrWhiteSpace(titleId) ? "default" : titleId.Trim().ToLowerInvariant();
+            string baseDir = AppDataManager.GamesDirPath;
+            if (string.IsNullOrWhiteSpace(baseDir))
             {
-                _archiveHandle = handle;
+                baseDir = AppDataManager.BaseDirPath;
             }
+
+            if (!string.IsNullOrWhiteSpace(baseDir))
+            {
+                string cacheDir = Path.Combine(baseDir, safeScope, "cache", "metal");
+                Directory.CreateDirectory(cacheDir);
+                _archivePath = Path.Combine(cacheDir, "archive_v2.mtlarchive");
+
+                byte[] utf8Path = Encoding.UTF8.GetBytes(_archivePath + "\0");
+                fixed (byte* p = utf8Path)
+                {
+                    if (MetalRhiNative.ArchiveOpen(device, p, out ulong handle) == (int)RbxMetalStatus.Ok)
+                    {
+                        _archiveHandle = handle;
+                    }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.Warning?.Print(LogClass.Gpu, $"Metal shader cache init skipped: {ex.Message}");
         }
     }
 
     public void NoteNewPipelineCompiled()
     {
+        if (_disposed || _archiveHandle == 0) return;
         int count = Interlocked.Increment(ref _dirtyCompiles);
-        if ((count % 16) == 0)
+        if (count >= 64 && Interlocked.CompareExchange(ref _checkpointQueued, 1, 0) == 0)
         {
-            Checkpoint();
+            ThreadPool.UnsafeQueueUserWorkItem(_ => Checkpoint(), null);
         }
     }
 
     public unsafe void Checkpoint()
     {
-        lock (_sync)
+        try
         {
-            if (_disposed || _archiveHandle == 0 || string.IsNullOrWhiteSpace(_archivePath)) return;
-            if (Interlocked.Exchange(ref _dirtyCompiles, 0) == 0) return;
-
-            byte[] utf8Path = Encoding.UTF8.GetBytes(_archivePath + "\0");
-            fixed (byte* p = utf8Path)
+            lock (_sync)
             {
-                MetalRhiNative.ArchiveSerialize(_device, _archiveHandle, p);
+                if (_disposed || _archiveHandle == 0 || string.IsNullOrWhiteSpace(_archivePath)) return;
+                int pending = Interlocked.Exchange(ref _dirtyCompiles, 0);
+                if (pending == 0) return;
+
+                byte[] utf8Path = Encoding.UTF8.GetBytes(_archivePath + "\0");
+                int status;
+                fixed (byte* p = utf8Path)
+                {
+                    status = MetalRhiNative.ArchiveSerialize(_device, _archiveHandle, p);
+                }
+                if (status != (int)RbxMetalStatus.Ok)
+                {
+                    Interlocked.Add(ref _dirtyCompiles, pending);
+                }
             }
+        }
+        finally
+        {
+            Volatile.Write(ref _checkpointQueued, 0);
         }
     }
 
@@ -246,7 +279,23 @@ internal sealed class MetalShaderCache : IDisposable
         lock (_sync)
         {
             if (_disposed) return;
-            Checkpoint();
+            if (Volatile.Read(ref _dirtyCompiles) > 0 && _archiveHandle != 0 && !string.IsNullOrWhiteSpace(_archivePath))
+            {
+                try
+                {
+                    byte[] utf8Path = Encoding.UTF8.GetBytes(_archivePath + "\0");
+                    unsafe
+                    {
+                        fixed (byte* p = utf8Path)
+                        {
+                            MetalRhiNative.ArchiveSerialize(_device, _archiveHandle, p);
+                        }
+                    }
+                }
+                catch
+                {
+                }
+            }
             _disposed = true;
             ulong handle = Interlocked.Exchange(ref _archiveHandle, 0);
             if (handle != 0)
@@ -267,7 +316,6 @@ internal sealed class MetalProgram : IProgram
     private readonly ShaderSource[] _sources;
     private readonly ShaderInfo _info;
     private readonly Action _onDisposed;
-    private readonly ManualResetEventSlim _doneEvent = new(false);
     private readonly bool _preciseMath;
     private readonly object _compileSync = new();
 
@@ -373,7 +421,13 @@ internal sealed class MetalProgram : IProgram
             }
             else
             {
-                _doneEvent.Wait();
+                lock (_compileSync)
+                {
+                    while (_status == ProgramLinkStatus.Incomplete && Volatile.Read(ref _disposed) == 0)
+                    {
+                        Monitor.Wait(_compileSync);
+                    }
+                }
             }
         }
         return _status;
@@ -440,24 +494,23 @@ internal sealed class MetalProgram : IProgram
 
     private void CompileSync()
     {
-        if (Volatile.Read(ref _disposed) != 0)
-        {
-            _status = ProgramLinkStatus.Failure;
-            _doneEvent.Set();
-            return;
-        }
-
         lock (_compileSync)
         {
-            if (_status != ProgramLinkStatus.Incomplete || Volatile.Read(ref _disposed) != 0)
+            if (Volatile.Read(ref _disposed) != 0)
             {
-                _doneEvent.Set();
+                _status = ProgramLinkStatus.Failure;
+                Monitor.PulseAll(_compileSync);
+                return;
+            }
+            if (_status != ProgramLinkStatus.Incomplete)
+            {
+                Monitor.PulseAll(_compileSync);
                 return;
             }
 
             try
             {
-                bool allOk = true;
+                bool allOk = _sources.Length > 0;
                 for (int i = 0; i < _sources.Length; i++)
                 {
                     ShaderSource src = _sources[i];
@@ -539,6 +592,13 @@ internal sealed class MetalProgram : IProgram
                     }
                 }
 
+                if (allOk && !_isCompute && _vertexShaderHandle == 0)
+                {
+                    allOk = false;
+                }
+
+                _status = allOk ? ProgramLinkStatus.Success : ProgramLinkStatus.Failure;
+
                 if (allOk && !_isCompute && _info.State.HasValue && _vertexShaderHandle != 0)
                 {
                     ProgramPipelineState st = _info.State.Value;
@@ -547,8 +607,6 @@ internal sealed class MetalProgram : IProgram
                     var key = BuildKeyFromDesc(in prewarmDesc, st.Topology);
                     GetOrCreateGraphicsPipeline(in prewarmDesc, in key);
                 }
-
-                _status = allOk ? ProgramLinkStatus.Success : ProgramLinkStatus.Failure;
             }
             catch (Exception ex)
             {
@@ -557,7 +615,7 @@ internal sealed class MetalProgram : IProgram
             }
             finally
             {
-                _doneEvent.Set();
+                Monitor.PulseAll(_compileSync);
             }
         }
     }
@@ -706,7 +764,7 @@ internal sealed class MetalProgram : IProgram
                 int idx = Math.Clamp(va.BufferIndex, 0, 31);
                 if (bufferSlotMap[idx] < 0)
                 {
-                    bufferSlotMap[idx] = (int)Math.Min(30u, nextCompactSlot++);
+                    bufferSlotMap[idx] = (int)Math.Min(28u, nextCompactSlot++);
                 }
                 mslVbSlot = (uint)bufferSlotMap[idx];
             }
@@ -769,6 +827,8 @@ internal sealed class MetalProgram : IProgram
         }
 
         ulong vtxHash = 14695981039346656037ul;
+        vtxHash = (vtxHash ^ desc.AttribCount) * 1099511628211ul;
+        vtxHash = (vtxHash ^ desc.VbLayoutCount) * 1099511628211ul;
         for (int i = 0; i < (int)Math.Min(desc.AttribCount, 32u); i++)
         {
             var va = RbxMetalDescHelpers.GetAttrib(in desc, i);
@@ -815,9 +875,9 @@ internal sealed class MetalProgram : IProgram
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
 
-        _doneEvent.Set();
         lock (_compileSync)
         {
+            Monitor.PulseAll(_compileSync);
             foreach (ulong pso in _graphicsPipelines.Values)
             {
                 if (pso != 0) MetalRhiNative.PipelineDestroy(_device, pso);
@@ -837,7 +897,6 @@ internal sealed class MetalProgram : IProgram
             if (cs != 0) MetalRhiNative.ShaderDestroy(_device, cs);
         }
 
-        _doneEvent.Dispose();
         _onDisposed?.Invoke();
     }
 }

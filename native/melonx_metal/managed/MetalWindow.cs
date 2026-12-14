@@ -53,12 +53,35 @@ internal sealed class MetalWindow : IWindow, IDisposable
             float srcY0 = 0f;
             float srcX1 = 1f;
             float srcY1 = 1f;
-            if (crop.Right > crop.Left && crop.Bottom > crop.Top)
+            bool flipX = crop.FlipX;
+            bool flipY = crop.FlipY;
+            if (crop.Left != crop.Right)
             {
-                srcX0 = Math.Clamp(crop.Left / tw, 0f, 1f);
-                srcX1 = Math.Clamp(crop.Right / tw, 0f, 1f);
-                srcY0 = Math.Clamp(crop.Top / th, 0f, 1f);
-                srcY1 = Math.Clamp(crop.Bottom / th, 0f, 1f);
+                if (crop.Right > crop.Left)
+                {
+                    srcX0 = Math.Clamp(crop.Left / tw, 0f, 1f);
+                    srcX1 = Math.Clamp(crop.Right / tw, 0f, 1f);
+                }
+                else
+                {
+                    srcX0 = Math.Clamp(crop.Right / tw, 0f, 1f);
+                    srcX1 = Math.Clamp(crop.Left / tw, 0f, 1f);
+                    flipX = !flipX;
+                }
+            }
+            if (crop.Top != crop.Bottom)
+            {
+                if (crop.Bottom > crop.Top)
+                {
+                    srcY0 = Math.Clamp(crop.Top / th, 0f, 1f);
+                    srcY1 = Math.Clamp(crop.Bottom / th, 0f, 1f);
+                }
+                else
+                {
+                    srcY0 = Math.Clamp(crop.Bottom / th, 0f, 1f);
+                    srcY1 = Math.Clamp(crop.Top / th, 0f, 1f);
+                    flipY = !flipY;
+                }
             }
 
             float dstX0 = 0f;
@@ -98,15 +121,17 @@ internal sealed class MetalWindow : IWindow, IDisposable
                 DstX1 = dstX1,
                 DstY1 = dstY1,
                 LinearFilter = _scalingFilter == ScalingFilter.Nearest ? (byte)0 : (byte)1,
-                FlipX = crop.FlipX ? (byte)1 : (byte)0,
+                FlipX = flipX ? (byte)1 : (byte)0,
                 // Vertex shaders compile with flip_vert_y = 1, matching Metal top-left origin unless crop.FlipY is set.
-                FlipY = crop.FlipY ? (byte)1 : (byte)0,
+                FlipY = flipY ? (byte)1 : (byte)0,
                 PassthroughColorspace = _colorSpacePassthrough ? (byte)1 : (byte)0,
             };
 
             if (MetalRhiNative.Present(_device, ref presentDesc, out ulong lastPresentedNs) == (int)RbxMetalStatus.Ok)
             {
-                _targetPresentNs = lastPresentedNs > 0 ? lastPresentedNs + 16_000_000ul : 0ul;
+                const ulong FrameIntervalNs = 16_666_667ul;
+                ulong anchor = Math.Max(lastPresentedNs, _targetPresentNs);
+                _targetPresentNs = anchor > 0 ? anchor + FrameIntervalNs : 0ul;
             }
         }
         else

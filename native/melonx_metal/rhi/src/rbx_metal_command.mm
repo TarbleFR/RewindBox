@@ -10,23 +10,86 @@
 namespace rbx_metal {
 
 void TrackResidencyResourceLocked(DeviceContext *ctx, id allocation) {
-    if (!allocation) return;
+    if (!ctx || !allocation) return;
     if (@available(iOS 18.0, macOS 15.0, *)) {
         if (ctx->residencySet) {
-            id<MTLResidencySet> rset = (id<MTLResidencySet>)ctx->residencySet;
-            [rset addAllocation:(id<MTLAllocation>)allocation];
-            [rset commit];
+            const void *key = (__bridge const void *)allocation;
+            uint32_t &refCount = ctx->residencyRefcounts[key];
+            refCount++;
+            if (refCount == 1u) {
+                id<MTLResidencySet> rset = (id<MTLResidencySet>)ctx->residencySet;
+                [rset addAllocation:(id<MTLAllocation>)allocation];
+                ctx->residencyHasAdditions = true;
+            }
         }
     }
 }
 
-void UntrackResidencyResourceLocked(DeviceContext *ctx, id allocation) {
-    if (!allocation) return;
+void UntrackResidencyResourceLocked(DeviceContext *ctx, id allocation, uint64_t bytes) {
+    if (!ctx || !allocation) return;
     if (@available(iOS 18.0, macOS 15.0, *)) {
         if (ctx->residencySet) {
-            id<MTLResidencySet> rset = (id<MTLResidencySet>)ctx->residencySet;
-            [rset removeAllocation:(id<MTLAllocation>)allocation];
+            const void *key = (__bridge const void *)allocation;
+            auto it = ctx->residencyRefcounts.find(key);
+            if (it != ctx->residencyRefcounts.end()) {
+                if (it->second > 1u) {
+                    it->second--;
+                    return;
+                }
+                ctx->residencyRefcounts.erase(it);
+            }
+            uint64_t retireSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
+            DeferredResidencyRemoval rem;
+            rem.allocation = allocation;
+            rem.bytes = bytes;
+            rem.retireSeq = retireSeq;
+            ctx->deferredResidencyRemovals.push_back(std::move(rem));
+        }
+    }
+}
+
+void CommitResidencyIfNeededLocked(DeviceContext *ctx, bool forceCommit) {
+    if (!ctx) return;
+    if (@available(iOS 18.0, macOS 15.0, *)) {
+        if (!ctx->residencySet) return;
+        id<MTLResidencySet> rset = (id<MTLResidencySet>)ctx->residencySet;
+        uint64_t completedSeq = ctx->asyncState
+            ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire)
+            : 0ull;
+        bool destroyed = ctx->asyncState && ctx->asyncState->destroyed.load(std::memory_order_acquire);
+
+        while (!ctx->deferredResidencyRemovals.empty()) {
+            const auto &front = ctx->deferredResidencyRemovals.front();
+            if (!forceCommit && !destroyed && front.retireSeq > completedSeq) {
+                break;
+            }
+            if (front.allocation) {
+                [rset removeAllocation:(id<MTLAllocation>)front.allocation];
+            }
+            ctx->residencyPendingRemovedBytes += front.bytes;
+            ctx->residencyPendingRemovedCount++;
+            ctx->deferredResidencyRemovals.pop_front();
+        }
+
+        constexpr uint64_t kRemovalCommitBytesThreshold = 2ull * 1024ull * 1024ull;
+        constexpr uint32_t kRemovalCommitCountThreshold = 48u;
+        constexpr uint32_t kRemovalCommitCadence = 60u;
+
+        bool needCommit =
+            forceCommit ||
+            ctx->residencyHasAdditions ||
+            ctx->residencyPendingRemovedBytes >= kRemovalCommitBytesThreshold ||
+            ctx->residencyPendingRemovedCount >= kRemovalCommitCountThreshold ||
+            (ctx->residencyPendingRemovedCount > 0u && ctx->residencyCommitsSinceRemoval >= kRemovalCommitCadence);
+
+        if (needCommit) {
             [rset commit];
+            ctx->residencyHasAdditions = false;
+            ctx->residencyPendingRemovedBytes = 0u;
+            ctx->residencyPendingRemovedCount = 0u;
+            ctx->residencyCommitsSinceRemoval = 0u;
+        } else if (ctx->residencyPendingRemovedCount > 0u) {
+            ctx->residencyCommitsSinceRemoval++;
         }
     }
 }
@@ -90,7 +153,8 @@ void AttachArgRingRecycleLocked(DeviceContext *ctx, id<MTLCommandBuffer> cmd) {
                 return;
             }
             for (id<MTLBuffer> b : recycleList) {
-                if (b && state->argRingFree.size() < 8u) {
+                if (b && state->argRingFree.size() < 4u) {
+                    [b setPurgeableState:MTLPurgeableStateVolatile];
                     state->argRingFree.push_back(b);
                 }
             }
@@ -117,12 +181,22 @@ bool AllocateArgSpaceLocked(
         alignedOff = 0u;
 
         id<MTLBuffer> chosen = nil;
-        for (size_t i = 0; i < ctx->asyncState->argRingFree.size(); ++i) {
-            if (static_cast<uint64_t>([ctx->asyncState->argRingFree[i] length]) >= sizeBytes) {
-                chosen = ctx->asyncState->argRingFree[i];
-                ctx->asyncState->argRingFree.erase(ctx->asyncState->argRingFree.begin() + static_cast<ptrdiff_t>(i));
+        while (!ctx->asyncState->argRingFree.empty()) {
+            size_t foundIdx = SIZE_MAX;
+            for (size_t i = 0; i < ctx->asyncState->argRingFree.size(); ++i) {
+                if (static_cast<uint64_t>([ctx->asyncState->argRingFree[i] length]) >= sizeBytes) {
+                    foundIdx = i;
+                    break;
+                }
+            }
+            if (foundIdx == SIZE_MAX) break;
+            id<MTLBuffer> cand = ctx->asyncState->argRingFree[foundIdx];
+            ctx->asyncState->argRingFree.erase(ctx->asyncState->argRingFree.begin() + static_cast<ptrdiff_t>(foundIdx));
+            if ([cand setPurgeableState:MTLPurgeableStateNonVolatile] != MTLPurgeableStateEmpty) {
+                chosen = cand;
                 break;
             }
+            UntrackResidencyResourceLocked(ctx, cand, static_cast<uint64_t>([cand length]));
         }
         if (!chosen) {
             uint64_t chunkLen = std::max<uint64_t>(kArgRingChunkBytes, sizeBytes);
@@ -138,6 +212,115 @@ bool AllocateArgSpaceLocked(
     *outOffset = alignedOff;
     ctx->argRingOffset = alignedOff + sizeBytes;
     return true;
+}
+
+void AttachUploadRingRecycleLocked(DeviceContext *ctx, id<MTLCommandBuffer> cmd) {
+    if (!ctx || !cmd || !ctx->asyncState) return;
+    std::vector<id<MTLBuffer>> retired;
+    {
+        std::lock_guard<std::mutex> ringLock(ctx->asyncState->uploadRingPoolMutex);
+        if (ctx->uploadRingActive) {
+            retired.push_back(ctx->uploadRingActive);
+            ctx->uploadRingActive = nil;
+            ctx->uploadRingOffset = 0;
+        }
+        if (!ctx->uploadRingInFlight.empty()) {
+            retired.insert(retired.end(), ctx->uploadRingInFlight.begin(), ctx->uploadRingInFlight.end());
+            ctx->uploadRingInFlight.clear();
+        }
+    }
+    if (!retired.empty()) {
+        std::shared_ptr<AsyncDeviceState> state = ctx->asyncState;
+        __block std::vector<id<MTLBuffer>> recycleList = std::move(retired);
+        [cmd addCompletedHandler:^(id<MTLCommandBuffer>) {
+            if (!state || state->destroyed.load(std::memory_order_acquire)) {
+                return;
+            }
+            std::lock_guard<std::mutex> ringLock(state->uploadRingPoolMutex);
+            if (state->destroyed.load(std::memory_order_acquire)) {
+                return;
+            }
+            for (id<MTLBuffer> b : recycleList) {
+                if (b && state->uploadRingFree.size() < 4u) {
+                    [b setPurgeableState:MTLPurgeableStateVolatile];
+                    state->uploadRingFree.push_back(b);
+                }
+            }
+        }];
+    }
+}
+
+bool AllocateUploadSpaceLocked(
+    DeviceContext *ctx,
+    uint64_t sizeBytes,
+    uint64_t alignBytes,
+    id<MTLBuffer> *outBuf,
+    uint64_t *outOffset) {
+    if (!ctx || !ctx->asyncState || !outBuf || !outOffset || sizeBytes == 0u) return false;
+    uint64_t align = std::max<uint64_t>(alignBytes, 16ull);
+    std::lock_guard<std::mutex> ringLock(ctx->asyncState->uploadRingPoolMutex);
+    uint64_t alignedOff = (ctx->uploadRingOffset + align - 1ull) & ~(align - 1ull);
+    if (!ctx->uploadRingActive || alignedOff + sizeBytes > static_cast<uint64_t>([ctx->uploadRingActive length])) {
+        if (ctx->uploadRingActive) {
+            ctx->uploadRingInFlight.push_back(ctx->uploadRingActive);
+            ctx->uploadRingActive = nil;
+        }
+        ctx->uploadRingOffset = 0u;
+        alignedOff = 0u;
+
+        id<MTLBuffer> chosen = nil;
+        while (!ctx->asyncState->uploadRingFree.empty()) {
+            size_t foundIdx = SIZE_MAX;
+            for (size_t i = 0; i < ctx->asyncState->uploadRingFree.size(); ++i) {
+                if (static_cast<uint64_t>([ctx->asyncState->uploadRingFree[i] length]) >= sizeBytes) {
+                    foundIdx = i;
+                    break;
+                }
+            }
+            if (foundIdx == SIZE_MAX) break;
+            id<MTLBuffer> cand = ctx->asyncState->uploadRingFree[foundIdx];
+            ctx->asyncState->uploadRingFree.erase(ctx->asyncState->uploadRingFree.begin() + static_cast<ptrdiff_t>(foundIdx));
+            if ([cand setPurgeableState:MTLPurgeableStateNonVolatile] != MTLPurgeableStateEmpty) {
+                chosen = cand;
+                break;
+            }
+            UntrackResidencyResourceLocked(ctx, cand, static_cast<uint64_t>([cand length]));
+        }
+        if (!chosen) {
+            uint64_t chunkLen = std::max<uint64_t>(kUploadRingChunkBytes, sizeBytes);
+            MTLResourceOptions opts = MTLResourceStorageModeShared |
+                                      MTLResourceCPUCacheModeWriteCombined |
+                                      MTLResourceHazardTrackingModeUntracked;
+            chosen = [ctx->device newBufferWithLength:static_cast<NSUInteger>(chunkLen)
+                                             options:opts];
+            if (!chosen) return false;
+            TrackResidencyResourceLocked(ctx, chosen);
+        }
+        ctx->uploadRingActive = chosen;
+    }
+
+    *outBuf = ctx->uploadRingActive;
+    *outOffset = alignedOff;
+    ctx->uploadRingOffset = alignedOff + sizeBytes;
+    return true;
+}
+
+void NoteCommandBufferErrorLockedOrAsync(
+    const std::shared_ptr<AsyncDeviceState> &state,
+    id<MTLCommandBuffer> completed,
+    const char *origin) {
+    if (!state || !completed || completed.status != MTLCommandBufferStatusError) {
+        return;
+    }
+    uint32_t errIdx = state->gpuErrorCount.fetch_add(1u, std::memory_order_relaxed);
+    if (errIdx < 16u) {
+        NSError *err = completed.error;
+        NSLog(@"[RewindBoxMetalRHI] %s GPU command buffer error #%u (%ld): %@",
+              origin ? origin : "cmd",
+              errIdx + 1u,
+              static_cast<long>(err ? err.code : -1),
+              err ? err.localizedDescription : @"unknown");
+    }
 }
 
 id<MTLCommandBuffer> EnsureCommandBufferLocked(DeviceContext *ctx) {
@@ -167,17 +350,30 @@ id<MTLComputeCommandEncoder> EnsureComputeEncoderLocked(DeviceContext *ctx) {
 
 rbx_metal_status_t CommitActiveCommandBufferLocked(DeviceContext *ctx, bool waitCompleted) {
     EndActiveEncodersLocked(ctx);
+    if (ctx->asyncState && ctx->asyncState->backgrounded.load(std::memory_order_acquire)) {
+        ctx->activeCmd = nil;
+        return RBX_METAL_OK;
+    }
     if (!ctx->activeCmd) {
-        if (waitCompleted && ctx->sharedEvent) {
-            uint64_t target = ctx->lastSubmittedSync.load(std::memory_order_acquire);
-            if ([ctx->sharedEvent signaledValue] < target) {
-                id<MTLCommandBuffer> fenceCmd = [ctx->queue commandBuffer];
-                if (fenceCmd) {
-                    [fenceCmd encodeSignalEvent:ctx->sharedEvent value:target];
-                    [fenceCmd commit];
-                    [fenceCmd waitUntilCompleted];
-                    if (ctx->asyncState) {
-                        ctx->asyncState->lastCompletedSync.store(target, std::memory_order_release);
+        if (waitCompleted) {
+            if (ctx->lastSubmittedCmd) {
+                [ctx->lastSubmittedCmd waitUntilCompleted];
+                if (ctx->lastSubmittedCmd.status == MTLCommandBufferStatusError) {
+                    NoteCommandBufferErrorLockedOrAsync(ctx->asyncState, ctx->lastSubmittedCmd, "flushWait");
+                }
+                ctx->lastSubmittedCmd = nil;
+            }
+            if (ctx->sharedEvent) {
+                uint64_t target = ctx->lastSubmittedSync.load(std::memory_order_acquire);
+                if ([ctx->sharedEvent signaledValue] < target) {
+                    id<MTLCommandBuffer> fenceCmd = [ctx->queue commandBuffer];
+                    if (fenceCmd) {
+                        [fenceCmd encodeSignalEvent:ctx->sharedEvent value:target];
+                        [fenceCmd commit];
+                        [fenceCmd waitUntilCompleted];
+                        if (ctx->asyncState) {
+                            ctx->asyncState->lastCompletedSync.store(target, std::memory_order_release);
+                        }
                     }
                 }
             }
@@ -185,9 +381,20 @@ rbx_metal_status_t CommitActiveCommandBufferLocked(DeviceContext *ctx, bool wait
         return RBX_METAL_OK;
     }
 
+    CommitResidencyIfNeededLocked(ctx, false);
+
     id<MTLCommandBuffer> cmd = ctx->activeCmd;
     ctx->activeCmd = nil;
     AttachArgRingRecycleLocked(ctx, cmd);
+    AttachUploadRingRecycleLocked(ctx, cmd);
+
+    uint64_t cmdSeq = ctx->lastCommittedCmdSeq.fetch_add(1u, std::memory_order_acq_rel) + 1u;
+    for (auto &[qid, qrec] : ctx->queries) {
+        (void)qid;
+        if (qrec.ended && qrec.submitSeq == 0u) {
+            qrec.submitSeq = cmdSeq;
+        }
+    }
 
     uint64_t signalVal = ctx->pendingSignalSync;
     if (signalVal > 0 && ctx->sharedEvent) {
@@ -196,19 +403,36 @@ rbx_metal_status_t CommitActiveCommandBufferLocked(DeviceContext *ctx, bool wait
         ctx->pendingSignalSync = 0;
     }
     std::shared_ptr<AsyncDeviceState> state = ctx->asyncState;
-    [cmd addCompletedHandler:^(id<MTLCommandBuffer>) {
-        if (signalVal > 0 && state) {
-            uint64_t prev = state->lastCompletedSync.load(std::memory_order_relaxed);
-            while (signalVal > prev &&
-                   !state->lastCompletedSync.compare_exchange_weak(
-                       prev, signalVal, std::memory_order_release)) {
+    if (state) {
+        state->inFlightHandlers.fetch_add(1u, std::memory_order_acq_rel);
+    }
+    [cmd addCompletedHandler:^(id<MTLCommandBuffer> completed) {
+        if (state) {
+            NoteCommandBufferErrorLockedOrAsync(state, completed, "cmdBuffer");
+            uint64_t cprev = state->completedCmdSeq.load(std::memory_order_relaxed);
+            while (cmdSeq > cprev &&
+                   !state->completedCmdSeq.compare_exchange_weak(
+                       cprev, cmdSeq, std::memory_order_release)) {
             }
+            if (signalVal > 0) {
+                uint64_t prev = state->lastCompletedSync.load(std::memory_order_relaxed);
+                while (signalVal > prev &&
+                       !state->lastCompletedSync.compare_exchange_weak(
+                           prev, signalVal, std::memory_order_release)) {
+                }
+            }
+            state->inFlightHandlers.fetch_sub(1u, std::memory_order_acq_rel);
         }
     }];
+    ctx->lastSubmittedCmd = cmd;
     [cmd commit];
     if (waitCompleted) {
         [cmd waitUntilCompleted];
+        if (ctx->lastSubmittedCmd == cmd) {
+            ctx->lastSubmittedCmd = nil;
+        }
         if (cmd.status != MTLCommandBufferStatusCompleted) {
+            NoteCommandBufferErrorLockedOrAsync(ctx->asyncState, cmd, "cmdCommitWait");
             return RBX_METAL_ERR_INTERNAL;
         }
     }
@@ -1180,6 +1404,7 @@ rbx_metal_status_t rbx_metal_cmd_commit_stage_args(
     auto &sa = ctx->activeStageArgs[stage];
     if (sa.shaderHandle == 0u) return RBX_METAL_OK;
 
+    bool wroteAnySetBufSizes = false;
     for (uint32_t s = 0u; s < 4u; ++s) {
         if (!sa.setUsed[s] || !sa.setBuf[s] || sa.setSlot[s] > 30u) continue;
 
@@ -1196,6 +1421,7 @@ rbx_metal_status_t rbx_metal_cmd_commit_stage_args(
                 if (!ctx->residencySet && sa.usedRes.size() < 256u) {
                     sa.usedRes.push_back(szBuf);
                 }
+                wroteAnySetBufSizes = true;
             }
         }
 
@@ -1217,6 +1443,26 @@ rbx_metal_status_t rbx_metal_cmd_commit_stage_args(
                                            offset:static_cast<NSUInteger>(sa.setOff[s])
                                           atIndex:sa.setSlot[s]];
                 ctx->boundFragmentBufMask |= (1u << sa.setSlot[s]);
+            }
+        }
+    }
+
+    if (!sa.pendingBufferSizes.empty() && !wroteAnySetBufSizes) {
+        NSUInteger szBytes = static_cast<NSUInteger>(std::min<size_t>(sa.pendingBufferSizes.size(), 64u) * sizeof(uint32_t));
+        if (szBytes > 0u) {
+            if (stage == RBX_METAL_STAGE_COMPUTE) {
+                if (ctx->computeEnc) {
+                    [ctx->computeEnc setBytes:sa.pendingBufferSizes.data() length:szBytes atIndex:rbx_metal::kBufferSizeSlot];
+                    ctx->boundComputeBufMask |= (1u << rbx_metal::kBufferSizeSlot);
+                }
+            } else if (ctx->renderEnc) {
+                if (stage == RBX_METAL_STAGE_VERTEX) {
+                    [ctx->renderEnc setVertexBytes:sa.pendingBufferSizes.data() length:szBytes atIndex:rbx_metal::kBufferSizeSlot];
+                    ctx->boundVertexBufMask |= (1u << rbx_metal::kBufferSizeSlot);
+                } else {
+                    [ctx->renderEnc setFragmentBytes:sa.pendingBufferSizes.data() length:szBytes atIndex:rbx_metal::kBufferSizeSlot];
+                    ctx->boundFragmentBufMask |= (1u << rbx_metal::kBufferSizeSlot);
+                }
             }
         }
     }
@@ -1415,11 +1661,27 @@ rbx_metal_status_t rbx_metal_cmd_memory_barrier(
 rbx_metal_status_t rbx_metal_cmd_flush(
     rbx_metal_device_t device,
     uint8_t wait_completed) {
-    rbx_metal::DeviceContext *ctx = rbx_metal::FromHandle(device);
+    std::shared_ptr<rbx_metal::DeviceContext> ctxSp = rbx_metal::AcquireDevice(device);
+    rbx_metal::DeviceContext *ctx = ctxSp.get();
     if (!ctx) return RBX_METAL_ERR_NO_DEVICE;
     @autoreleasepool {
-        std::lock_guard<std::mutex> lock(ctx->mutex);
-        return rbx_metal::CommitActiveCommandBufferLocked(ctx, wait_completed != 0);
+        id<MTLCommandBuffer> waitCmd = nil;
+        {
+            std::lock_guard<std::mutex> lock(ctx->mutex);
+            rbx_metal_status_t st = rbx_metal::CommitActiveCommandBufferLocked(ctx, false);
+            if (st != RBX_METAL_OK) return st;
+            if (wait_completed) {
+                waitCmd = ctx->lastSubmittedCmd;
+            }
+        }
+        if (waitCmd) {
+            [waitCmd waitUntilCompleted];
+            if (waitCmd.status != MTLCommandBufferStatusCompleted) {
+                rbx_metal::NoteCommandBufferErrorLockedOrAsync(ctx->asyncState, waitCmd, "flush");
+                return RBX_METAL_ERR_INTERNAL;
+            }
+        }
+        return RBX_METAL_OK;
     }
 }
 
@@ -1427,11 +1689,20 @@ rbx_metal_status_t rbx_metal_sync_signal(
     rbx_metal_device_t device,
     uint64_t sync_id,
     uint8_t flush_now) {
-    rbx_metal::DeviceContext *ctx = rbx_metal::FromHandle(device);
+    std::shared_ptr<rbx_metal::DeviceContext> ctxSp = rbx_metal::AcquireDevice(device);
+    rbx_metal::DeviceContext *ctx = ctxSp.get();
     if (!ctx) return RBX_METAL_ERR_NO_DEVICE;
     @autoreleasepool {
         std::lock_guard<std::mutex> lock(ctx->mutex);
         ctx->pendingSignalSync = std::max(ctx->pendingSignalSync, sync_id);
+        if (ctx->asyncState && ctx->asyncState->backgrounded.load(std::memory_order_acquire)) {
+            if (sync_id > 0 && ctx->sharedEvent) {
+                ctx->lastSubmittedSync.store(sync_id, std::memory_order_release);
+                ctx->asyncState->lastCompletedSync.store(sync_id, std::memory_order_release);
+                ctx->pendingSignalSync = 0;
+            }
+            return RBX_METAL_OK;
+        }
         if (flush_now || !ctx->activeCmd) {
             if (!ctx->activeCmd) {
                 id<MTLCommandBuffer> cmd = rbx_metal::EnsureCommandBufferLocked(ctx);
@@ -1447,7 +1718,8 @@ rbx_metal_status_t rbx_metal_sync_wait(
     rbx_metal_device_t device,
     uint64_t sync_id) {
     if (sync_id == 0u) return RBX_METAL_OK;
-    rbx_metal::DeviceContext *ctx = rbx_metal::FromHandle(device);
+    std::shared_ptr<rbx_metal::DeviceContext> ctxSp = rbx_metal::AcquireDevice(device);
+    rbx_metal::DeviceContext *ctx = ctxSp.get();
     if (!ctx) return RBX_METAL_ERR_NO_DEVICE;
 
     if (ctx->asyncState && ctx->asyncState->lastCompletedSync.load(std::memory_order_acquire) >= sync_id) {
@@ -1455,20 +1727,31 @@ rbx_metal_status_t rbx_metal_sync_wait(
     }
 
     id<MTLSharedEvent> ev = nil;
+    id<MTLCommandBuffer> waitCmd = nil;
     std::shared_ptr<rbx_metal::AsyncDeviceState> state;
     {
         std::lock_guard<std::mutex> lock(ctx->mutex);
         ev = ctx->sharedEvent;
         state = ctx->asyncState;
         if (ctx->activeCmd || ctx->pendingSignalSync >= sync_id) {
-            bool waitSyncNow = (ctx->pendingSignalSync >= sync_id);
-            rbx_metal_status_t st = rbx_metal::CommitActiveCommandBufferLocked(ctx, waitSyncNow);
-            if (st != RBX_METAL_OK) return st;
+            bool needCommit = true;
+            if (needCommit) {
+                rbx_metal_status_t st = rbx_metal::CommitActiveCommandBufferLocked(ctx, false);
+                if (st != RBX_METAL_OK) return st;
+                if (ctx->pendingSignalSync >= sync_id || ctx->lastSubmittedSync.load(std::memory_order_acquire) >= sync_id) {
+                    waitCmd = ctx->lastSubmittedCmd;
+                }
+            }
         }
     }
 
+    if (waitCmd) {
+        [waitCmd waitUntilCompleted];
+    }
     if (ev && [ev signaledValue] < sync_id) {
-        [ev waitUntilSignaledValue:sync_id timeoutMS:5000];
+        if (!state || !state->backgrounded.load(std::memory_order_acquire)) {
+            [ev waitUntilSignaledValue:sync_id timeoutMS:5000];
+        }
         uint64_t obs = [ev signaledValue];
         if (state) {
             uint64_t prev = state->lastCompletedSync.load(std::memory_order_relaxed);
@@ -1558,6 +1841,7 @@ rbx_metal_status_t rbx_metal_query_end(
     }
     it->second.ended = 1u;
     it->second.signalAtEnd = ctx->lastSubmittedSync.load(std::memory_order_acquire) + 1u;
+    it->second.submitSeq = ctx->activeCmd ? 0ull : ctx->lastCommittedCmdSeq.load(std::memory_order_acquire);
     return RBX_METAL_OK;
 }
 
@@ -1571,17 +1855,30 @@ rbx_metal_status_t rbx_metal_query_read(
     *out_value = 0u;
     if (out_ready) *out_ready = 0u;
 
-    rbx_metal::DeviceContext *ctx = rbx_metal::FromHandle(device);
+    std::shared_ptr<rbx_metal::DeviceContext> ctxSp = rbx_metal::AcquireDevice(device);
+    rbx_metal::DeviceContext *ctx = ctxSp.get();
     if (!ctx) return RBX_METAL_ERR_NO_DEVICE;
+
+    id<MTLCommandBuffer> waitCmd = nil;
+    {
+        std::lock_guard<std::mutex> lock(ctx->mutex);
+        auto it = ctx->queries.find(query);
+        if (it == ctx->queries.end()) return RBX_METAL_ERR_INVALID_ARG;
+        if (wait_ready) {
+            if (ctx->activeCmd) {
+                rbx_metal_status_t st = rbx_metal::CommitActiveCommandBufferLocked(ctx, false);
+                if (st != RBX_METAL_OK) return st;
+            }
+            waitCmd = ctx->lastSubmittedCmd;
+        }
+    }
+    if (waitCmd) {
+        [waitCmd waitUntilCompleted];
+    }
 
     std::lock_guard<std::mutex> lock(ctx->mutex);
     auto it = ctx->queries.find(query);
     if (it == ctx->queries.end()) return RBX_METAL_ERR_INVALID_ARG;
-
-    if (wait_ready && ctx->activeCmd) {
-        rbx_metal_status_t st = rbx_metal::CommitActiveCommandBufferLocked(ctx, true);
-        if (st != RBX_METAL_OK) return st;
-    }
 
     if (!ctx->visibilityBuffer || it->second.slot >= rbx_metal::kMaxOcclusionQuerySlots) {
         return RBX_METAL_ERR_INTERNAL;
@@ -1589,10 +1886,12 @@ rbx_metal_status_t rbx_metal_query_read(
     const uint64_t *slots = static_cast<const uint64_t *>([ctx->visibilityBuffer contents]);
     *out_value = slots[it->second.slot];
     if (out_ready) {
-        uint64_t completed = ctx->asyncState ? ctx->asyncState->lastCompletedSync.load(std::memory_order_acquire) : 0u;
-        *out_ready = (!ctx->activeCmd && completed >= ctx->lastSubmittedSync.load(std::memory_order_acquire))
-                         ? 1u
-                         : 0u;
+        uint64_t completedSeq = ctx->asyncState ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire) : 0u;
+        bool isEnded = (it->second.ended != 0u);
+        bool seqDone = (it->second.submitSeq > 0u)
+                           ? (it->second.submitSeq <= completedSeq)
+                           : (!ctx->activeCmd && completedSeq >= ctx->lastCommittedCmdSeq.load(std::memory_order_acquire));
+        *out_ready = (isEnded && seqDone) ? 1u : 0u;
     }
     return RBX_METAL_OK;
 }

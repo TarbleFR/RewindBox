@@ -136,14 +136,22 @@ internal sealed class MetalTextureArray : ITextureArray, IArrayRangeWriter<IText
     public ulong GetTextureHandle(int index)
     {
         if ((uint)index >= (uint)_size) return 0ul;
-        ITexture tex = _textures[index];
-        return tex != null ? GetTextureNativeHandle(tex) : _textureHandles[index];
+        lock (_sync)
+        {
+            if (_disposed) return 0ul;
+            ITexture tex = _textures[index];
+            return tex != null ? GetTextureNativeHandle(tex) : _textureHandles[index];
+        }
     }
 
     public ulong GetSamplerHandle(int index)
     {
-        if (_samplerHandles == null || (uint)index >= (uint)_size) return 0ul;
-        return _samplerHandles[index];
+        if (_samplers == null || (uint)index >= (uint)_size) return 0ul;
+        lock (_sync)
+        {
+            if (_disposed) return 0ul;
+            return _samplers[index]?.NativeHandle ?? _samplerHandles[index];
+        }
     }
 
     public unsafe ulong FlushAndGetHandle()
@@ -151,6 +159,32 @@ internal sealed class MetalTextureArray : ITextureArray, IArrayRangeWriter<IText
         lock (_sync)
         {
             if (_disposed || _nativeHandle == 0) return 0;
+
+            // Detect released/recreated textures or samplers even if SetRange wasn't called again (prevents freed GPU ResourceID UAF).
+            for (int i = 0; i < _size; i++)
+            {
+                ITexture tex = _textures[i];
+                if (tex != null)
+                {
+                    ulong cur = GetTextureNativeHandle(tex);
+                    if (cur != _textureHandles[i])
+                    {
+                        _dirtyTexStart = Math.Min(_dirtyTexStart, i);
+                        _dirtyTexEnd = Math.Max(_dirtyTexEnd, i + 1);
+                        _dirty = true;
+                    }
+                }
+                if (!_isBuffer && _samplers != null)
+                {
+                    MetalSampler samp = _samplers[i];
+                    if (samp != null && samp.NativeHandle != _samplerHandles[i])
+                    {
+                        _dirtySampStart = Math.Min(_dirtySampStart, i);
+                        _dirtySampEnd = Math.Max(_dirtySampEnd, i + 1);
+                        _dirty = true;
+                    }
+                }
+            }
 
             if (_dirty)
             {
@@ -191,7 +225,9 @@ internal sealed class MetalTextureArray : ITextureArray, IArrayRangeWriter<IText
                         int chunk = Math.Min(MaxPageEntries, end - offset);
                         for (int i = 0; i < chunk; i++)
                         {
-                            page[i] = _samplers[offset + i]?.NativeHandle ?? 0;
+                            ulong sh = _samplers[offset + i]?.NativeHandle ?? 0ul;
+                            _samplerHandles[offset + i] = sh;
+                            page[i] = sh;
                         }
 
                         fixed (ulong* ptr = page)
@@ -316,14 +352,18 @@ internal sealed class MetalImageArray : IImageArray, IArrayRangeWriter<ITexture>
     public ulong GetTextureHandle(int index)
     {
         if ((uint)index >= (uint)_size) return 0ul;
-        ITexture tex = _images[index];
-        if (tex is MetalTexture mt) return mt.NativeHandle;
-        if (tex is MetalTextureBuffer mtb)
+        lock (_sync)
         {
-            mtb.EnsureNativeBufferViewSynced();
-            return mtb.NativeHandle;
+            if (_disposed) return 0ul;
+            ITexture tex = _images[index];
+            if (tex is MetalTexture mt) return mt.NativeHandle;
+            if (tex is MetalTextureBuffer mtb)
+            {
+                mtb.EnsureNativeBufferViewSynced();
+                return mtb.NativeHandle;
+            }
+            return _imageHandles[index];
         }
-        return _imageHandles[index];
     }
 
     public unsafe ulong FlushAndGetHandle()
@@ -331,6 +371,22 @@ internal sealed class MetalImageArray : IImageArray, IArrayRangeWriter<ITexture>
         lock (_sync)
         {
             if (_disposed || _nativeHandle == 0) return 0;
+
+            for (int i = 0; i < _size; i++)
+            {
+                ITexture tex = _images[i];
+                if (tex != null)
+                {
+                    ulong cur = tex is MetalTexture mt ? mt.NativeHandle :
+                                (tex is MetalTextureBuffer mtb ? mtb.NativeHandle : 0ul);
+                    if (cur != _imageHandles[i])
+                    {
+                        _dirtyStart = Math.Min(_dirtyStart, i);
+                        _dirtyEnd = Math.Max(_dirtyEnd, i + 1);
+                        _dirty = true;
+                    }
+                }
+            }
 
             if (_dirty && _dirtyEnd > _dirtyStart)
             {
@@ -343,7 +399,9 @@ internal sealed class MetalImageArray : IImageArray, IArrayRangeWriter<ITexture>
                     int chunk = Math.Min(MaxPageEntries, end - offset);
                     for (int i = 0; i < chunk; i++)
                     {
-                        ulong h = GetTextureHandle(offset + i);
+                        ITexture tex = _images[offset + i];
+                        ulong h = tex is MetalTexture mt ? mt.NativeHandle :
+                                  (tex is MetalTextureBuffer mtb ? mtb.NativeHandle : _imageHandles[offset + i]);
                         _imageHandles[offset + i] = h;
                         page[i] = h;
                     }

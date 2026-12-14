@@ -127,6 +127,7 @@ final class MeloNXMetalSessionViewController: UIViewController {
     private var pauseReasons = Set<String>()
     private var lastAppliedPaused: Bool?
     private var observers: [NSObjectProtocol] = []
+    private var backgroundDrainTask: UIBackgroundTaskIdentifier = .invalid
     private let surface = MeloNXMetalSurface()
     private let spinner = UIActivityIndicatorView(style:.large)
     private let menuButton = UIButton(type:.system)
@@ -228,6 +229,11 @@ final class MeloNXMetalSessionViewController: UIViewController {
                                       (UIApplication.willEnterForegroundNotification,"background",false)] {
             observers.append(NotificationCenter.default.addObserver(forName:name,object:nil,queue:.main) { [weak self] _ in
                 guard let self, !self.closing else { return }
+                if name == UIApplication.didEnterBackgroundNotification {
+                    self.beginBackgroundDrainTask()
+                } else if name == UIApplication.willEnterForegroundNotification || name == UIApplication.didBecomeActiveNotification {
+                    self.endBackgroundDrainTask()
+                }
                 if name == UIApplication.didBecomeActiveNotification { self.pauseReasons.remove("background") }
                 self.setPause(reason,enabled:pause); self.updateMemoryGraph()
             })
@@ -600,8 +606,26 @@ final class MeloNXMetalSessionViewController: UIViewController {
         editor.closed = { [weak self] in self?.setPause("menu",enabled:false) }
         present(editor,animated:true)
     }
+    private func beginBackgroundDrainTask() {
+        endBackgroundDrainTask()
+        backgroundDrainTask = UIApplication.shared.beginBackgroundTask(withName: "MeloNX.GPUDrain") { [weak self] in
+            DispatchQueue.main.async { self?.endBackgroundDrainTask() }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+            self?.endBackgroundDrainTask()
+        }
+    }
+
+    private func endBackgroundDrainTask() {
+        let task = backgroundDrainTask
+        guard task != .invalid else { return }
+        backgroundDrainTask = .invalid
+        UIApplication.shared.endBackgroundTask(task)
+    }
+
     func requestClose() {
         guard !closing else { return }; closing = true
+        endBackgroundDrainTask()
         #if canImport(rewind_translation)
         surface.metalLayer.translationFrameTap = nil
         translationSession?.invalidate()
@@ -627,6 +651,11 @@ final class MeloNXMetalSessionViewController: UIViewController {
     }
     deinit {
         perf?.stop()
+        if backgroundDrainTask != .invalid {
+            let task = backgroundDrainTask
+            backgroundDrainTask = .invalid
+            UIApplication.shared.endBackgroundTask(task)
+        }
         #if canImport(rewind_translation)
         surface.metalLayer.translationFrameTap = nil
         translationSession?.invalidate()

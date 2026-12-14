@@ -112,6 +112,7 @@ internal sealed class MetalRendererFoundation : IDisposable
         ulong handle = Interlocked.Exchange(ref _device, 0);
         if (handle != 0)
         {
+            Allocator.Dispose();
             MetalRhiNative.DeviceDestroy(handle);
         }
     }

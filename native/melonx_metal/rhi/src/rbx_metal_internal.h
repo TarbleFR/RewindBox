@@ -13,6 +13,7 @@
 #include <TargetConditionals.h>
 #include <atomic>
 #include <cstdint>
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -30,6 +31,8 @@ inline constexpr uint64_t kAstcPrivateTextureHeapBytes  = 4ull * 1024ull * 1024u
 inline constexpr uint32_t kMaxOcclusionQuerySlots       = 2048u;
 inline constexpr uint32_t kBufferSizeSlot               = 29u;
 inline constexpr uint64_t kArgRingChunkBytes            = 4ull * 1024ull * 1024ull;
+inline constexpr uint64_t kUploadRingChunkBytes         = 2ull * 1024ull * 1024ull;
+inline constexpr uint32_t kMaxFramesInFlight            = 2u;
 inline constexpr size_t   kMaxCompiledShaderCache       = 2048u;
 
 enum class HeapClass : uint8_t {
@@ -48,6 +51,7 @@ struct HeapBucketEntry {
 struct BufferRecord {
     id<MTLBuffer> buffer = nil;
     uint64_t sizeBytes = 0;
+    uint64_t gpuAddress = 0;
     uint32_t storage = RBX_METAL_STORAGE_PRIVATE;
     uint32_t usage = RBX_METAL_BUF_DEFAULT;
     uint64_t heapId = 0; // 0 = dedicated allocation
@@ -58,6 +62,7 @@ struct TextureRecord {
     id<MTLTexture> texture = nil;
     id<MTLBuffer> backingBuffer = nil; // Owned fallback buffer for TextureBuffer alignment
     uint64_t estimatedBytes = 0;
+    uint64_t gpuResourceId = 0;
     uint32_t effectiveStorage = RBX_METAL_STORAGE_PRIVATE;
     uint32_t width = 0;
     uint32_t height = 0;
@@ -95,8 +100,9 @@ struct ShaderRecord {
     uint32_t tgSizeZ = 1u;
     uint8_t needsBufferSizes = 0;
     uint8_t preciseMath = 0;
+    uint8_t hasDualSourceOutput = 0;
+    uint64_t mslHash = 0;
     std::string entryName = "main0";
-    std::string mslSource;
     std::vector<rbx_metal_shader_binding_t> bindings;
     uint32_t setArgBufSlot[8]{ UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX };
     uint32_t setBufferSizesArgId[4]{ UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX };
@@ -117,18 +123,24 @@ struct CompiledShaderCacheEntry {
     uint32_t tgSizeZ = 1u;
     uint8_t needsBufferSizes = 0;
     uint8_t preciseMath = 0;
+    uint8_t hasDualSourceOutput = 0;
+    uint64_t mslHash = 0;
     std::string entryName = "main0";
-    std::string mslSource;
     std::vector<rbx_metal_shader_binding_t> bindings;
     uint32_t setArgBufSlot[8]{ UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX };
     uint32_t setBufferSizesArgId[4]{ UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX };
     std::vector<ArgSlotDefault> setDefaults[4];
     std::vector<ArgDescriptorItem> setArgDescs[4];
-    std::vector<uint8_t> keyBytes;
+    uint64_t spirvHashHi = 0;
+    uint64_t spirvHashLo = 0;
+    uint64_t spirvSize = 0;
+    uint32_t compileFlags = 0;
 };
 
 struct ArchiveRecord {
     id<MTLBinaryArchive> archive = nil;
+    std::shared_ptr<std::mutex> archiveMutex = std::make_shared<std::mutex>();
+    std::shared_ptr<std::atomic<uint32_t>> archivedCount = std::make_shared<std::atomic<uint32_t>>(0);
 };
 
 struct SharedPsoEntry {
@@ -192,14 +204,30 @@ struct ActiveStageArgs {
 struct QueryRecord {
     uint32_t slot = 0;
     uint64_t signalAtEnd = 0;
+    uint64_t submitSeq = 0;
     uint8_t ended = 0;
+};
+
+struct DeferredResidencyRemoval {
+    id allocation = nil;
+    uint64_t bytes = 0;
+    uint64_t retireSeq = 0;
 };
 
 struct AsyncDeviceState {
     std::atomic<uint64_t> lastCompletedSync{0};
+    std::atomic<uint64_t> completedCmdSeq{0};
     std::atomic<uint64_t> lastPresentedTimeNs{0};
+    std::atomic<uint32_t> inFlightHandlers{0};
+    std::atomic<uint32_t> gpuErrorCount{0};
+    std::atomic<bool> backgrounded{false};
+    std::atomic<bool> memoryWarningActive{false};
+    std::atomic<bool> pendingMemoryTrim{false};
     std::mutex argRingPoolMutex;
     std::vector<id<MTLBuffer>> argRingFree;
+    std::mutex uploadRingPoolMutex;
+    std::vector<id<MTLBuffer>> uploadRingFree;
+    dispatch_semaphore_t inFlightFramesSem = nil;
     std::atomic<bool> destroyed{false};
 };
 
@@ -214,8 +242,17 @@ struct DeviceContext {
     // Synchronization & iOS 18 residency
     id<MTLSharedEvent> sharedEvent = nil;
     id residencySet = nil; // MTLResidencySet (iOS 18+ / macOS 15+)
+    std::unordered_map<const void *, uint32_t> residencyRefcounts;
+    std::deque<DeferredResidencyRemoval> deferredResidencyRemovals;
+    bool residencyHasAdditions = false;
+    uint64_t residencyPendingRemovedBytes = 0;
+    uint32_t residencyPendingRemovedCount = 0;
+    uint32_t residencyCommitsSinceRemoval = 0;
     std::atomic<uint64_t> lastSubmittedSync{0};
+    std::atomic<uint64_t> lastCommittedCmdSeq{0};
     uint64_t pendingSignalSync = 0;
+    id<MTLCommandBuffer> lastSubmittedCmd = nil;
+    std::vector<id> notificationObservers;
 
     // Dummy / internal resources
     id<MTLTexture> dummyTexture = nil; // 2D
@@ -285,6 +322,9 @@ struct DeviceContext {
     id<MTLBuffer> argRingActive = nil;
     uint64_t argRingOffset = 0;
     std::vector<id<MTLBuffer>> argRingInFlight;
+    id<MTLBuffer> uploadRingActive = nil;
+    uint64_t uploadRingOffset = 0;
+    std::vector<id<MTLBuffer>> uploadRingInFlight;
     ActiveStageArgs activeStageArgs[3];
     std::atomic<uint32_t> compileCancelEpoch{0};
 
@@ -314,6 +354,7 @@ struct DeviceContext {
 };
 
 DeviceContext *FromHandle(rbx_metal_device_t handle);
+std::shared_ptr<DeviceContext> AcquireDevice(rbx_metal_device_t handle);
 void UpdatePeakAllocated(DeviceContext *ctx);
 MTLPixelFormat ToMetalPixelFormat(uint32_t fmt);
 MTLTextureType ToMetalTextureType(uint32_t texType);
@@ -336,8 +377,26 @@ id<MTLBlitCommandEncoder> EnsureBlitEncoderLocked(DeviceContext *ctx);
 id<MTLComputeCommandEncoder> EnsureComputeEncoderLocked(DeviceContext *ctx);
 rbx_metal_status_t CommitActiveCommandBufferLocked(DeviceContext *ctx, bool waitCompleted);
 void TrackResidencyResourceLocked(DeviceContext *ctx, id allocation);
-void UntrackResidencyResourceLocked(DeviceContext *ctx, id allocation);
+void UntrackResidencyResourceLocked(DeviceContext *ctx, id allocation, uint64_t bytes = 0);
+void CommitResidencyIfNeededLocked(DeviceContext *ctx, bool forceCommit = false);
 void AttachArgRingRecycleLocked(DeviceContext *ctx, id<MTLCommandBuffer> cmd);
+bool AllocateArgSpaceLocked(
+    DeviceContext *ctx,
+    uint64_t sizeBytes,
+    uint64_t alignBytes,
+    id<MTLBuffer> *outBuf,
+    uint64_t *outOffset);
+void AttachUploadRingRecycleLocked(DeviceContext *ctx, id<MTLCommandBuffer> cmd);
+bool AllocateUploadSpaceLocked(
+    DeviceContext *ctx,
+    uint64_t sizeBytes,
+    uint64_t alignBytes,
+    id<MTLBuffer> *outBuf,
+    uint64_t *outOffset);
+void NoteCommandBufferErrorLockedOrAsync(
+    const std::shared_ptr<AsyncDeviceState> &state,
+    id<MTLCommandBuffer> completed,
+    const char *origin);
 id<MTLRenderPipelineState> GetOrCreateBlitPipelineLocked(DeviceContext *ctx, MTLPixelFormat colorFmt);
 
 } // namespace rbx_metal

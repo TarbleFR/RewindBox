@@ -190,8 +190,12 @@ internal sealed class MetalTexture : ITexture, IDisposable
             return view;
         }
 
-        // Fallback standalone texture if Metal rejects incompatible view cast (e.g., Memoryless or cross-family).
-        return _renderer != null ? _renderer.CreateTexture(info) : this;
+        // Fallback standalone texture if Metal rejects incompatible view cast (never return `this` or caller double-releases parent).
+        if (_renderer != null)
+        {
+            return _renderer.CreateTexture(info);
+        }
+        return new MetalTexture(_device, 0ul, 1u, 1u, viewFmt, EffectiveStorage);
     }
 
     public PinnedSpan<byte> GetData() => GetData(0, 0);
@@ -234,16 +238,17 @@ internal sealed class MetalTexture : ITexture, IDisposable
             if (IsMemoryless || NativeHandle == 0 || data.Length == 0) return;
             int offset = 0;
             int layers = Math.Max(1, Info.GetLayers());
-            for (int level = 0; level < Math.Max(1, Info.Levels); level++)
+            int levels = Math.Max(1, Info.Levels);
+            for (int layer = 0; layer < layers; layer++)
             {
-                int w = Math.Max(1, Info.Width >> level);
-                int h = Math.Max(1, Info.Height >> level);
-                int d = Info.Target == Target.Texture3D ? Math.Max(1, Info.Depth >> level) : 1;
-                int bpr = Info.Width > 0 ? Info.GetMipStride(level) : w * 4;
-                int sliceSize = Info.Width > 0 ? Info.GetMipSize2D(level) : bpr * h;
-
-                for (int layer = 0; layer < layers; layer++)
+                for (int level = 0; level < levels; level++)
                 {
+                    int w = Math.Max(1, Info.Width >> level);
+                    int h = Math.Max(1, Info.Height >> level);
+                    int d = Info.Target == Target.Texture3D ? Math.Max(1, Info.Depth >> level) : 1;
+                    int bpr = Info.Width > 0 ? Info.GetMipStride(level) : w * 4;
+                    int sliceSize = Info.Width > 0 ? Info.GetMipSize2D(level) : bpr * h;
+
                     int chunk = sliceSize * d;
                     if (offset + chunk > data.Length) chunk = data.Length - offset;
                     if (chunk <= 0) return;
@@ -286,10 +291,10 @@ internal sealed class MetalTexture : ITexture, IDisposable
             int bpp = Info.BytesPerPixel > 0 ? Info.BytesPerPixel : 4;
             int rowBlocks = Info.BlockWidth > 1 ? Math.Max(1, (w + Info.BlockWidth - 1) / Info.BlockWidth) : w;
             int rows = Info.BlockHeight > 1 ? Math.Max(1, (h + Info.BlockHeight - 1) / Info.BlockHeight) : h;
-            int bpr = Math.Max(4, rowBlocks * bpp);
+            int bpr = Math.Max(1, rowBlocks * bpp);
             if (data.Length < bpr * rows && rows > 0)
             {
-                bpr = Math.Max(4, data.Length / rows);
+                bpr = Math.Max(1, data.Length / rows);
             }
             SetRegionSpan(data.Span, layer, level, region.X, region.Y, 0, w, h, 1, bpr, data.Length);
         }

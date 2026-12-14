@@ -49,7 +49,8 @@ rbx_metal_status_t rbx_metal_present(
     const rbx_metal_present_desc_t *desc,
     uint64_t *out_last_presented_ns) {
     if (!desc) return RBX_METAL_ERR_INVALID_ARG;
-    rbx_metal::DeviceContext *ctx = rbx_metal::FromHandle(device);
+    std::shared_ptr<rbx_metal::DeviceContext> ctxSp = rbx_metal::AcquireDevice(device);
+    rbx_metal::DeviceContext *ctx = ctxSp.get();
     if (!ctx) return RBX_METAL_ERR_NO_DEVICE;
 
     if (out_last_presented_ns) {
@@ -59,11 +60,23 @@ rbx_metal_status_t rbx_metal_present(
     }
 
     @autoreleasepool {
+        if (ctx->asyncState && ctx->asyncState->pendingMemoryTrim.exchange(false, std::memory_order_acq_rel)) {
+            rbx_metal_memory_trim(device, 5, nullptr);
+        }
+
+        if (ctx->asyncState && ctx->asyncState->backgrounded.load(std::memory_order_acquire)) {
+            std::lock_guard<std::mutex> lock(ctx->mutex);
+            rbx_metal::EndActiveEncodersLocked(ctx);
+            ctx->activeCmd = nil;
+            return RBX_METAL_ERR_LAYER;
+        }
+
         CAMetalLayer *layer = nil;
         id<MTLTexture> srcTex = nil;
         id<MTLSamplerState> samp = nil;
         id<MTLRenderPipelineState> pso = nil;
         id<MTLCommandBuffer> cmd = nil;
+        MTLPixelFormat layerPixelFmt = MTLPixelFormatBGRA8Unorm;
         std::shared_ptr<rbx_metal::AsyncDeviceState> state;
 
         {
@@ -102,23 +115,69 @@ rbx_metal_status_t rbx_metal_present(
             }
             if (!srcTex) srcTex = ctx->dummyTexture;
             samp = desc->linear_filter ? ctx->linearSampler : ctx->nearestSampler;
+            MTLPixelFormat lfmt = [layer pixelFormat];
+            if (lfmt != MTLPixelFormatInvalid) layerPixelFmt = lfmt;
+            pso = rbx_metal::GetOrCreateBlitPipelineLocked(ctx, layerPixelFmt);
+            rbx_metal::EndActiveEncodersLocked(ctx);
+        }
+
+        if (state && state->backgrounded.load(std::memory_order_acquire)) {
+            return RBX_METAL_ERR_LAYER;
+        }
+
+        bool acquiredInFlightSem = false;
+        dispatch_semaphore_t frameSem = state ? state->inFlightFramesSem : nil;
+        if (frameSem) {
+            if (dispatch_semaphore_wait(frameSem, dispatch_time(DISPATCH_TIME_NOW, 200ll * NSEC_PER_MSEC)) == 0) {
+                acquiredInFlightSem = true;
+            }
+        }
+        auto releaseSemIfHeld = [&]() {
+            if (acquiredInFlightSem && frameSem) {
+                dispatch_semaphore_signal(frameSem);
+                acquiredInFlightSem = false;
+            }
+        };
+
+        if (state && state->backgrounded.load(std::memory_order_acquire)) {
+            releaseSemIfHeld();
+            return RBX_METAL_ERR_LAYER;
         }
 
         id<CAMetalDrawable> drawable = [layer nextDrawable];
         if (!drawable || !drawable.texture) {
+            releaseSemIfHeld();
             std::lock_guard<std::mutex> lock(ctx->mutex);
             rbx_metal::CommitActiveCommandBufferLocked(ctx, false);
             return RBX_METAL_ERR_LAYER;
         }
 
         uint64_t signalVal = 0;
+        uint64_t cmdSeq = 0;
         {
             std::lock_guard<std::mutex> lock(ctx->mutex);
-            pso = rbx_metal::GetOrCreateBlitPipelineLocked(ctx, [drawable.texture pixelFormat]);
+            if (state && state->backgrounded.load(std::memory_order_acquire)) {
+                ctx->activeCmd = nil;
+                releaseSemIfHeld();
+                return RBX_METAL_ERR_LAYER;
+            }
+            MTLPixelFormat drawFmt = [drawable.texture pixelFormat];
+            if (drawFmt != layerPixelFmt || !pso) {
+                pso = rbx_metal::GetOrCreateBlitPipelineLocked(ctx, drawFmt);
+            }
             rbx_metal::EndActiveEncodersLocked(ctx);
+            rbx_metal::CommitResidencyIfNeededLocked(ctx, false);
             cmd = rbx_metal::EnsureCommandBufferLocked(ctx);
             if (cmd) {
                 rbx_metal::AttachArgRingRecycleLocked(ctx, cmd);
+                rbx_metal::AttachUploadRingRecycleLocked(ctx, cmd);
+                cmdSeq = ctx->lastCommittedCmdSeq.fetch_add(1u, std::memory_order_acq_rel) + 1u;
+                for (auto &[qid, qrec] : ctx->queries) {
+                    (void)qid;
+                    if (qrec.ended && qrec.submitSeq == 0u) {
+                        qrec.submitSeq = cmdSeq;
+                    }
+                }
                 if (ctx->pendingSignalSync > 0 && ctx->sharedEvent) {
                     signalVal = ctx->pendingSignalSync;
                     [cmd encodeSignalEvent:ctx->sharedEvent value:signalVal];
@@ -129,16 +188,40 @@ rbx_metal_status_t rbx_metal_present(
             ctx->activeCmd = nil;
         }
 
-        if (!cmd) return RBX_METAL_ERR_INTERNAL;
-        [cmd addCompletedHandler:^(id<MTLCommandBuffer>) {
-            if (signalVal > 0 && state) {
-                uint64_t prev = state->lastCompletedSync.load(std::memory_order_relaxed);
-                while (signalVal > prev &&
-                       !state->lastCompletedSync.compare_exchange_weak(
-                           prev, signalVal, std::memory_order_release)) {
+        if (!cmd) {
+            releaseSemIfHeld();
+            return RBX_METAL_ERR_INTERNAL;
+        }
+        bool semOwnedByHandler = acquiredInFlightSem;
+        acquiredInFlightSem = false;
+        if (state) {
+            state->inFlightHandlers.fetch_add(1u, std::memory_order_acq_rel);
+        }
+        [cmd addCompletedHandler:^(id<MTLCommandBuffer> completed) {
+            if (semOwnedByHandler && frameSem) {
+                dispatch_semaphore_signal(frameSem);
+            }
+            if (state) {
+                rbx_metal::NoteCommandBufferErrorLockedOrAsync(state, completed, "present");
+                uint64_t cprev = state->completedCmdSeq.load(std::memory_order_relaxed);
+                while (cmdSeq > cprev &&
+                       !state->completedCmdSeq.compare_exchange_weak(
+                           cprev, cmdSeq, std::memory_order_release)) {
                 }
+                if (signalVal > 0) {
+                    uint64_t prev = state->lastCompletedSync.load(std::memory_order_relaxed);
+                    while (signalVal > prev &&
+                           !state->lastCompletedSync.compare_exchange_weak(
+                               prev, signalVal, std::memory_order_release)) {
+                    }
+                }
+                state->inFlightHandlers.fetch_sub(1u, std::memory_order_acq_rel);
             }
         }];
+        {
+            std::lock_guard<std::mutex> lock(ctx->mutex);
+            ctx->lastSubmittedCmd = cmd;
+        }
         if (!pso) {
             [cmd commit];
             return RBX_METAL_ERR_INTERNAL;

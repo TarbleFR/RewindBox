@@ -33,7 +33,7 @@ extern "C" __attribute__((used)) const char kRewindBoxMetalRhiMarker[] =
 namespace {
 
 std::mutex g_devicesMutex;
-std::unordered_map<uint64_t, rbx_metal::DeviceContext *> g_devices;
+std::unordered_map<uint64_t, std::shared_ptr<rbx_metal::DeviceContext>> g_devices;
 uint64_t g_nextDeviceId = 1;
 
 static NSString *const kInternalBlitMsl =
@@ -122,14 +122,10 @@ uint32_t DetectAppleGpuFamily(id<MTLDevice> device) {
     return 0;
 }
 
-void ConfigureLayerLocked(rbx_metal::DeviceContext *ctx, void *caMetalLayer) {
-    if (!caMetalLayer) {
-        ctx->layer = nil;
-        return;
-    }
-    CAMetalLayer *layer = (__bridge CAMetalLayer *)caMetalLayer;
-    if (!layer.device) {
-        layer.device = ctx->device;
+void ApplyLayerConfigOnMain(CAMetalLayer *layer, id<MTLDevice> dev) {
+    if (!layer) return;
+    if (!layer.device && dev) {
+        layer.device = dev;
     }
     if (layer.pixelFormat == MTLPixelFormatInvalid) {
         layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
@@ -139,7 +135,28 @@ void ConfigureLayerLocked(rbx_metal::DeviceContext *ctx, void *caMetalLayer) {
         layer.maximumDrawableCount = 3;
     }
 #endif
+#if TARGET_OS_IOS
+    if ([layer respondsToSelector:@selector(setAllowsNextDrawableTimeout:)]) {
+        layer.allowsNextDrawableTimeout = YES;
+    }
+#endif
+}
+
+void ConfigureLayerLocked(rbx_metal::DeviceContext *ctx, void *caMetalLayer) {
+    if (!caMetalLayer) {
+        ctx->layer = nil;
+        return;
+    }
+    CAMetalLayer *layer = (__bridge CAMetalLayer *)caMetalLayer;
     ctx->layer = layer;
+    id<MTLDevice> dev = ctx->device;
+    if ([NSThread isMainThread]) {
+        ApplyLayerConfigOnMain(layer, dev);
+    } else {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            ApplyLayerConfigOnMain(layer, dev);
+        });
+    }
 }
 
 bool InitializeInternalResourcesLocked(rbx_metal::DeviceContext *ctx) {
@@ -327,6 +344,15 @@ DeviceContext *FromHandle(rbx_metal_device_t handle) {
     }
     std::lock_guard<std::mutex> lock(g_devicesMutex);
     auto it = g_devices.find(handle);
+    return it != g_devices.end() ? it->second.get() : nullptr;
+}
+
+std::shared_ptr<DeviceContext> AcquireDevice(rbx_metal_device_t handle) {
+    if (handle == 0) {
+        return nullptr;
+    }
+    std::lock_guard<std::mutex> lock(g_devicesMutex);
+    auto it = g_devices.find(handle);
     return it != g_devices.end() ? it->second : nullptr;
 }
 
@@ -370,9 +396,11 @@ rbx_metal_status_t rbx_metal_device_create(
             return RBX_METAL_ERR_INTERNAL;
         }
 
-        auto *ctx = new rbx_metal::DeviceContext();
+        auto ctxSp = std::make_shared<rbx_metal::DeviceContext>();
+        rbx_metal::DeviceContext *ctx = ctxSp.get();
         ctx->device = device;
         ctx->queue = queue;
+        ctx->asyncState->inFlightFramesSem = dispatch_semaphore_create(rbx_metal::kMaxFramesInFlight);
 
         long osPage = sysconf(_SC_PAGESIZE);
         uint32_t pageSize = osPage > 0 ? static_cast<uint32_t>(osPage) : 16384u;
@@ -413,17 +441,75 @@ rbx_metal_status_t rbx_metal_device_create(
         ctx->caps = caps;
         ConfigureLayerLocked(ctx, ca_metal_layer);
         if (!InitializeInternalResourcesLocked(ctx)) {
-            delete ctx;
             return RBX_METAL_ERR_INTERNAL;
+        }
+        {
+            std::lock_guard<std::mutex> lock(ctx->mutex);
+            rbx_metal::CommitResidencyIfNeededLocked(ctx, true);
         }
         caps = ctx->caps;
         rbx_metal::UpdatePeakAllocated(ctx);
+
+        {
+            std::weak_ptr<rbx_metal::DeviceContext> weakCtx = ctxSp;
+            std::shared_ptr<rbx_metal::AsyncDeviceState> asyncState = ctx->asyncState;
+            NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+            id obsBg = [nc addObserverForName:@"UIApplicationDidEnterBackgroundNotification"
+                                       object:nil
+                                        queue:nil
+                                   usingBlock:^(NSNotification *) {
+                if (!asyncState || asyncState->destroyed.load(std::memory_order_acquire)) return;
+                asyncState->backgrounded.store(true, std::memory_order_release);
+                std::shared_ptr<rbx_metal::DeviceContext> lockedCtx = weakCtx.lock();
+                if (!lockedCtx) return;
+                id<MTLCommandBuffer> pendingCmd = nil;
+                {
+                    std::lock_guard<std::mutex> lk(lockedCtx->mutex);
+                    if (lockedCtx->activeCmd) {
+                        rbx_metal::EndActiveEncodersLocked(lockedCtx.get());
+                        lockedCtx->activeCmd = nil;
+                    }
+                    pendingCmd = lockedCtx->lastSubmittedCmd;
+                    lockedCtx->lastSubmittedCmd = nil;
+                }
+                if (pendingCmd) {
+                    [pendingCmd waitUntilCompleted];
+                }
+            }];
+            id obsFg = [nc addObserverForName:@"UIApplicationWillEnterForegroundNotification"
+                                       object:nil
+                                        queue:nil
+                                   usingBlock:^(NSNotification *) {
+                if (!asyncState || asyncState->destroyed.load(std::memory_order_acquire)) return;
+                asyncState->backgrounded.store(false, std::memory_order_release);
+                asyncState->memoryWarningActive.store(false, std::memory_order_release);
+            }];
+            id obsAct = [nc addObserverForName:@"UIApplicationDidBecomeActiveNotification"
+                                        object:nil
+                                         queue:nil
+                                    usingBlock:^(NSNotification *) {
+                if (!asyncState || asyncState->destroyed.load(std::memory_order_acquire)) return;
+                asyncState->backgrounded.store(false, std::memory_order_release);
+            }];
+            id obsMem = [nc addObserverForName:@"UIApplicationDidReceiveMemoryWarningNotification"
+                                        object:nil
+                                         queue:nil
+                                    usingBlock:^(NSNotification *) {
+                if (!asyncState || asyncState->destroyed.load(std::memory_order_acquire)) return;
+                asyncState->memoryWarningActive.store(true, std::memory_order_release);
+                asyncState->pendingMemoryTrim.store(true, std::memory_order_release);
+            }];
+            if (obsBg) ctx->notificationObservers.push_back(obsBg);
+            if (obsFg) ctx->notificationObservers.push_back(obsFg);
+            if (obsAct) ctx->notificationObservers.push_back(obsAct);
+            if (obsMem) ctx->notificationObservers.push_back(obsMem);
+        }
 
         uint64_t id = 0;
         {
             std::lock_guard<std::mutex> lock(g_devicesMutex);
             id = g_nextDeviceId++;
-            g_devices.emplace(id, ctx);
+            g_devices.emplace(id, std::move(ctxSp));
         }
 
         *out_device = id;
@@ -435,28 +521,79 @@ rbx_metal_status_t rbx_metal_device_create(
 }
 
 void rbx_metal_device_destroy(rbx_metal_device_t device) {
-    rbx_metal::DeviceContext *ctx = nullptr;
+    std::shared_ptr<rbx_metal::DeviceContext> ctxSp;
     {
         std::lock_guard<std::mutex> lock(g_devicesMutex);
         auto it = g_devices.find(device);
         if (it == g_devices.end()) {
             return;
         }
-        ctx = it->second;
+        ctxSp = std::move(it->second);
         g_devices.erase(it);
     }
+    rbx_metal::DeviceContext *ctx = ctxSp.get();
+    if (!ctx) return;
 
     @autoreleasepool {
-        std::lock_guard<std::mutex> lock(ctx->mutex);
-        ctx->compileCancelEpoch.fetch_add(1u, std::memory_order_relaxed);
-        rbx_metal::CommitActiveCommandBufferLocked(ctx, true);
+        {
+            NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+            std::vector<id> observers;
+            {
+                std::lock_guard<std::mutex> lock(ctx->mutex);
+                observers.swap(ctx->notificationObservers);
+            }
+            for (id obs : observers) {
+                if (obs) [nc removeObserver:obs];
+            }
+        }
+
+        id<MTLCommandBuffer> pendingLastCmd = nil;
+        {
+            std::lock_guard<std::mutex> lock(ctx->mutex);
+            ctx->compileCancelEpoch.fetch_add(1u, std::memory_order_relaxed);
+            rbx_metal::CommitActiveCommandBufferLocked(ctx, true);
+            pendingLastCmd = ctx->lastSubmittedCmd;
+            ctx->lastSubmittedCmd = nil;
+        }
+        if (pendingLastCmd) {
+            [pendingLastCmd waitUntilCompleted];
+            pendingLastCmd = nil;
+        }
         if (ctx->asyncState) {
             ctx->asyncState->destroyed.store(true, std::memory_order_release);
-            std::lock_guard<std::mutex> ringLock(ctx->asyncState->argRingPoolMutex);
-            for (id<MTLBuffer> b : ctx->asyncState->argRingFree) {
-                if (b) rbx_metal::UntrackResidencyResourceLocked(ctx, b);
+            for (int i = 0; i < 2000 && ctx->asyncState->inFlightHandlers.load(std::memory_order_acquire) > 0u; ++i) {
+                usleep(1000);
             }
-            ctx->asyncState->argRingFree.clear();
+        }
+
+        std::lock_guard<std::mutex> lock(ctx->mutex);
+        if (ctx->asyncState) {
+            {
+                std::lock_guard<std::mutex> ringLock(ctx->asyncState->argRingPoolMutex);
+                for (id<MTLBuffer> b : ctx->asyncState->argRingFree) {
+                    if (b) {
+                        [b setPurgeableState:MTLPurgeableStateNonVolatile];
+                        rbx_metal::UntrackResidencyResourceLocked(ctx, b);
+                    }
+                }
+                ctx->asyncState->argRingFree.clear();
+            }
+            {
+                std::lock_guard<std::mutex> upLock(ctx->asyncState->uploadRingPoolMutex);
+                for (id<MTLBuffer> b : ctx->asyncState->uploadRingFree) {
+                    if (b) {
+                        [b setPurgeableState:MTLPurgeableStateNonVolatile];
+                        rbx_metal::UntrackResidencyResourceLocked(ctx, b);
+                    }
+                }
+                ctx->asyncState->uploadRingFree.clear();
+            }
+            if (ctx->asyncState->inFlightFramesSem) {
+                for (uint32_t k = 0u; k < rbx_metal::kMaxFramesInFlight; ++k) {
+                    dispatch_semaphore_signal(ctx->asyncState->inFlightFramesSem);
+                }
+                ctx->asyncState->inFlightFramesSem = nil;
+            }
         }
         for (id<MTLBuffer> b : ctx->argRingInFlight) {
             if (b) rbx_metal::UntrackResidencyResourceLocked(ctx, b);
@@ -467,6 +604,16 @@ void rbx_metal_device_destroy(rbx_metal_device_t device) {
             ctx->argRingActive = nil;
         }
         ctx->argRingOffset = 0;
+
+        for (id<MTLBuffer> b : ctx->uploadRingInFlight) {
+            if (b) rbx_metal::UntrackResidencyResourceLocked(ctx, b);
+        }
+        ctx->uploadRingInFlight.clear();
+        if (ctx->uploadRingActive) {
+            rbx_metal::UntrackResidencyResourceLocked(ctx, ctx->uploadRingActive);
+            ctx->uploadRingActive = nil;
+        }
+        ctx->uploadRingOffset = 0;
 
         ctx->queries.clear();
         ctx->resourceArrays.clear();
@@ -480,6 +627,8 @@ void rbx_metal_device_destroy(rbx_metal_device_t device) {
         ctx->buffers.clear();
         ctx->depthStencilCache.clear();
         ctx->blitPipelines.clear();
+        ctx->deferredResidencyRemovals.clear();
+        ctx->residencyRefcounts.clear();
         rbx_metal::ReleaseAllHeapsLocked(ctx);
 
         if (@available(iOS 18.0, macOS 15.0, *)) {
@@ -514,13 +663,13 @@ void rbx_metal_device_destroy(rbx_metal_device_t device) {
         ctx->queue = nil;
         ctx->device = nil;
     }
-    delete ctx;
 }
 
 rbx_metal_status_t rbx_metal_device_set_layer(
     rbx_metal_device_t device,
     void *ca_metal_layer) {
-    rbx_metal::DeviceContext *ctx = rbx_metal::FromHandle(device);
+    std::shared_ptr<rbx_metal::DeviceContext> ctxSp = rbx_metal::AcquireDevice(device);
+    rbx_metal::DeviceContext *ctx = ctxSp.get();
     if (!ctx) {
         return RBX_METAL_ERR_NO_DEVICE;
     }
@@ -537,17 +686,37 @@ rbx_metal_status_t rbx_metal_device_resize_layer(
     if (width == 0 || height == 0 || !std::isfinite(contents_scale) || contents_scale <= 0.0f) {
         return RBX_METAL_ERR_INVALID_ARG;
     }
-    rbx_metal::DeviceContext *ctx = rbx_metal::FromHandle(device);
+    std::shared_ptr<rbx_metal::DeviceContext> ctxSp = rbx_metal::AcquireDevice(device);
+    rbx_metal::DeviceContext *ctx = ctxSp.get();
     if (!ctx) {
         return RBX_METAL_ERR_NO_DEVICE;
     }
-    std::lock_guard<std::mutex> lock(ctx->mutex);
-    CAMetalLayer *layer = ctx->layer;
+    CAMetalLayer *layer = nil;
+    {
+        std::lock_guard<std::mutex> lock(ctx->mutex);
+        layer = ctx->layer;
+    }
     if (!layer) {
         return RBX_METAL_ERR_LAYER;
     }
-    layer.contentsScale = static_cast<CGFloat>(contents_scale);
-    layer.drawableSize = CGSizeMake(static_cast<CGFloat>(width), static_cast<CGFloat>(height));
+    CGFloat targetW = static_cast<CGFloat>(width);
+    CGFloat targetH = static_cast<CGFloat>(height);
+    CGFloat targetScale = static_cast<CGFloat>(contents_scale);
+    auto applyResize = ^{
+        if (std::fabs(static_cast<double>(layer.contentsScale - targetScale)) > 0.01) {
+            layer.contentsScale = targetScale;
+        }
+        CGSize cur = layer.drawableSize;
+        if (std::fabs(static_cast<double>(cur.width - targetW)) >= 0.5 ||
+            std::fabs(static_cast<double>(cur.height - targetH)) >= 0.5) {
+            layer.drawableSize = CGSizeMake(targetW, targetH);
+        }
+    };
+    if ([NSThread isMainThread]) {
+        applyResize();
+    } else {
+        dispatch_async(dispatch_get_main_queue(), applyResize);
+    }
     return RBX_METAL_OK;
 }
 

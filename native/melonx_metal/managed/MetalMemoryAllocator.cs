@@ -38,6 +38,9 @@ internal sealed class MetalMemoryAllocator : IDisposable
                 callback();
             }
         }
+        catch
+        {
+        }
         finally
         {
             handle.Free();
@@ -133,12 +136,38 @@ internal sealed class MetalMemoryAllocator : IDisposable
         return true;
     }
 
-    public MetalBuffer CreateBufferFromImportToken(nint pointer, int size, long importToken, bool fullGpuUsage)
+    public MetalBuffer CreateSharedCopyBuffer(nint pointer, int size)
+    {
+        if (size <= 0) return null;
+        const RbxMetalBufferUsage usage =
+            RbxMetalBufferUsage.Uniform | RbxMetalBufferUsage.Vertex | RbxMetalBufferUsage.Index |
+            RbxMetalBufferUsage.Storage | RbxMetalBufferUsage.Indirect;
+        if (!TryCreateBuffer((ulong)Math.Max(16, size), RbxMetalStorage.Shared, usage, allowHeapSuballoc: size <= 512 * 1024, out var shared))
+        {
+            return null;
+        }
+        if (pointer != 0 && size > 0)
+        {
+            unsafe
+            {
+                shared.TryWrite(0, new ReadOnlySpan<byte>((void*)pointer, size));
+            }
+        }
+        return shared;
+    }
+
+    public MetalBuffer CreateBufferFromImportToken(nint pointer, int size, long importToken, bool fullGpuUsage, bool requireUnified = false)
     {
         Action onReleased = null;
         if (importToken != 0 && _preparedMappings.TryRemove(importToken, out var mapping))
         {
             onReleased = mapping.OnReleased;
+        }
+
+        if (size <= 0)
+        {
+            onReleased?.Invoke();
+            return null;
         }
 
         var usage = fullGpuUsage
@@ -150,7 +179,13 @@ internal sealed class MetalMemoryAllocator : IDisposable
             return unified;
         }
 
-        // Clean fallback: allocate shared Metal buffer, copy initial guest bytes, and fire release callback immediately.
+        if (requireUnified)
+        {
+            onReleased?.Invoke();
+            return null;
+        }
+
+        // Clean fallback for imported buffers: allocate shared Metal buffer, copy initial guest bytes, and fire release callback.
         TryCreateBuffer((ulong)Math.Max(16, size), RbxMetalStorage.Shared, usage, allowHeapSuballoc: size <= 512 * 1024, out var shared);
         if (shared != null && pointer != 0 && size > 0)
         {

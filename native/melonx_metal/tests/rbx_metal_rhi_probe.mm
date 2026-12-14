@@ -9,6 +9,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -1226,6 +1228,113 @@ int main() {
     rbx_metal_shader_destroy(dev, deadSet0Fs);
     rbx_metal_shader_destroy(dev, liveSet0Fs);
     rbx_metal_shader_destroy(dev, unusedSet0Fs);
+
+    // 10. Deep introspection regression suite: deferred residency, corrupt/concurrent binary archive,
+    //     upload-ring async write readback, set_samplers-before-set_textures bindless, non-zero-slot constant VB,
+    //     and Tier-2 OpArrayLength buffer-size constant readback.
+    {
+        // 10a. Deferred residency batching + memory_trim
+        std::vector<rbx_metal_buffer_t> resChurn(64, 0);
+        for (size_t i = 0; i < resChurn.size(); ++i) {
+            CHECK(rbx_metal_buffer_create(dev, 4096, RBX_METAL_STORAGE_SHARED, RBX_METAL_BUF_UNIFORM, 0, &resChurn[i]) == RBX_METAL_OK,
+                  "residency churn buffer_create failed");
+        }
+        for (size_t i = 0; i < resChurn.size(); ++i) {
+            rbx_metal_buffer_destroy(dev, resChurn[i]);
+        }
+        CHECK(rbx_metal_cmd_flush(dev, 1) == RBX_METAL_OK, "residency churn flush failed");
+        uint64_t trim10 = 0;
+        CHECK(rbx_metal_memory_trim(dev, 10, &trim10) == RBX_METAL_OK, "residency trim failed");
+
+        // 10b. Hardened MTLBinaryArchive: corrupt file recovery + concurrent add_pipeline + serialize
+        std::string recPath = (std::filesystem::temp_directory_path() / "rbx_probe_corrupt_recovery.mtlarchive").string();
+        std::filesystem::remove(recPath);
+        {
+            std::ofstream ofs(recPath, std::ios::binary);
+            const char corrupt[] = "CORRUPT_ARCHIVE_BYTES_1234567890";
+            ofs.write(corrupt, sizeof(corrupt) - 1);
+        }
+        rbx_metal_archive_t recArchive = 0;
+        CHECK(rbx_metal_archive_open(dev, recPath.c_str(), &recArchive) == RBX_METAL_OK && recArchive != 0,
+              "corrupt binary archive recovery failed");
+
+        rbx_metal_status_t stA = RBX_METAL_ERR_INTERNAL;
+        rbx_metal_status_t stB = RBX_METAL_ERR_INTERNAL;
+        std::thread tA([&]() { stA = rbx_metal_archive_add_pipeline(dev, recArchive, hdPso); });
+        std::thread tB([&]() { stB = rbx_metal_archive_add_pipeline(dev, recArchive, lenPso); });
+        tA.join();
+        tB.join();
+        CHECK(stA == RBX_METAL_OK && stB == RBX_METAL_OK, "concurrent archive_add_pipeline failed");
+        CHECK(rbx_metal_archive_serialize(dev, recArchive, recPath.c_str()) == RBX_METAL_OK, "recArchive serialize failed");
+        rbx_metal_archive_destroy(dev, recArchive);
+        recArchive = 0;
+        CHECK(std::filesystem::exists(recPath), "recArchive serialized file missing");
+        CHECK(rbx_metal_archive_open(dev, recPath.c_str(), &recArchive) == RBX_METAL_OK && recArchive != 0,
+              "recArchive reopen failed");
+        rbx_metal_archive_destroy(dev, recArchive);
+        std::filesystem::remove(recPath);
+
+        // 10c. Upload ring + async-commit write/read consistency (gpuIdle == false staging path)
+        uint32_t patA[16];
+        uint32_t patB[16];
+        for (uint32_t i = 0; i < 16u; ++i) {
+            patA[i] = 0x11110000u + i;
+            patB[i] = 0x22220000u + i;
+        }
+        CHECK(rbx_metal_buffer_write(dev, sharedBuf, 1024, patA, sizeof(patA)) == RBX_METAL_OK, "patA write failed");
+        CHECK(rbx_metal_buffer_fill(dev, sharedBuf, 2048, 64, 0x55555555u) == RBX_METAL_OK, "fill before async flush failed");
+        CHECK(rbx_metal_cmd_flush(dev, 0) == RBX_METAL_OK, "async cmd_flush(0) failed");
+        CHECK(rbx_metal_buffer_write(dev, sharedBuf, 1024, patB, sizeof(patB)) == RBX_METAL_OK, "patB async staged write failed");
+        uint32_t patOut[16]{};
+        CHECK(rbx_metal_buffer_read(dev, sharedBuf, 1024, patOut, sizeof(patOut)) == RBX_METAL_OK, "patB readback failed");
+        for (uint32_t i = 0; i < 16u; ++i) {
+            CHECK(patOut[i] == patB[i], "upload ring async overwrite readback mismatch");
+        }
+
+        // 10d. Bindless set_samplers BEFORE set_textures must allocate combinedArgBuffer cleanly
+        rbx_metal_resource_array_t revArr = 0;
+        CHECK(rbx_metal_resource_array_create(dev, 4, 0, 0, &revArr) == RBX_METAL_OK && revArr != 0, "revArr create failed");
+        CHECK(rbx_metal_resource_array_set_samplers(dev, revArr, 0, 2, arrSamp) == RBX_METAL_OK, "revArr set_samplers first failed");
+        CHECK(rbx_metal_resource_array_set_textures(dev, revArr, 0, 2, arrTex) == RBX_METAL_OK, "revArr set_textures second failed");
+        rbx_metal_render_pass_desc_t revPass = passDesc;
+        revPass.visibility_buffer_enabled = 0;
+        CHECK(rbx_metal_cmd_begin_render_pass(dev, &revPass) == RBX_METAL_OK, "revArr pass begin failed");
+        CHECK(rbx_metal_cmd_set_render_pipeline(dev, hdPso) == RBX_METAL_OK, "revArr set_pso failed");
+        CHECK(rbx_metal_cmd_bind_resource_array(dev, RBX_METAL_STAGE_FRAGMENT, 0u, revArr) == RBX_METAL_OK,
+              "revArr bind_resource_array failed");
+        CHECK(rbx_metal_cmd_end_render_pass(dev) == RBX_METAL_OK, "revArr pass end failed");
+        CHECK(rbx_metal_cmd_flush(dev, 1) == RBX_METAL_OK, "revArr flush failed");
+        rbx_metal_resource_array_destroy(dev, revArr);
+
+        // 10e. Real constant VB (slot 17 != vsFirstVbSlot, non-zero offset = 32)
+        rbx_metal_render_pipeline_desc_t constVbDesc = psoDesc;
+        constVbDesc.binary_archive = 0;
+        constVbDesc.attrib_count = 1;
+        constVbDesc.attribs[0] = {0u, 17u, 32u, RBX_METAL_VFMT_FLOAT4};
+        constVbDesc.vb_layout_count = 1;
+        constVbDesc.vb_layouts[0] = {17u, 16u, 2u, 0u};
+        rbx_metal_pipeline_t constVbPso = 0;
+        CHECK(rbx_metal_render_pipeline_create(dev, &constVbDesc, &constVbPso, errBuf, sizeof(errBuf)) == RBX_METAL_OK && constVbPso != 0,
+              errBuf);
+        rbx_metal_pipeline_destroy(dev, constVbPso);
+
+        // 10f. Tier-2 OpArrayLength (spvBufferSizeConstants) re-dispatch verification
+        uint32_t zeroLen = 0u;
+        CHECK(rbx_metal_buffer_write(dev, sharedBuf, 0, &zeroLen, sizeof(zeroLen)) == RBX_METAL_OK, "zeroLen write failed");
+        CHECK(rbx_metal_cmd_set_compute_pipeline(dev, lenPso) == RBX_METAL_OK, "len10 set_compute_pipeline failed");
+        CHECK(rbx_metal_cmd_begin_stage_args(dev, RBX_METAL_STAGE_COMPUTE, lenCs) == RBX_METAL_OK, "len10 begin_stage_args failed");
+        CHECK(rbx_metal_cmd_set_stage_arg_buffer(dev, RBX_METAL_STAGE_COMPUTE, 1u, lenBindings[0].msl_slot, sharedBuf, 0) == RBX_METAL_OK,
+              "len10 set_stage_arg_buffer failed");
+        uint32_t ssboSizes10[8]{};
+        ssboSizes10[lenBindings[0].msl_slot] = 1028u; // 4 byte header + 256 uint32s
+        CHECK(rbx_metal_cmd_push_buffer_sizes(dev, RBX_METAL_STAGE_COMPUTE, ssboSizes10, lenBindings[0].msl_slot + 1u) == RBX_METAL_OK,
+              "len10 push_buffer_sizes failed");
+        CHECK(rbx_metal_cmd_commit_stage_args(dev, RBX_METAL_STAGE_COMPUTE) == RBX_METAL_OK, "len10 commit_stage_args failed");
+        CHECK(rbx_metal_cmd_dispatch_compute(dev, 1, 1, 1, 1, 1, 1) == RBX_METAL_OK, "len10 dispatch failed");
+        uint32_t lenOut10 = 0u;
+        CHECK(rbx_metal_buffer_read(dev, sharedBuf, 0, &lenOut10, sizeof(lenOut10)) == RBX_METAL_OK && lenOut10 == 256u,
+              "Tier-2 OpArrayLength 256-element readback mismatch");
+    }
 
     rbx_metal_memory_stats_t statsBeforeDedup{};
     CHECK(rbx_metal_get_memory_stats(dev, &statsBeforeDedup) == RBX_METAL_OK, "get_memory_stats failed");

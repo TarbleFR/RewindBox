@@ -25,6 +25,7 @@ internal sealed class MetalCounterEvent : ICounterEvent
     public CounterType Type => _type;
     public ulong NativeQueryHandle => Volatile.Read(ref _queryHandle);
     internal bool ClearRequested { get; set; }
+    internal bool IsHostReserved => _hostReserved;
 
     internal MetalCounterEvent(
         MetalCounterPool pool,
@@ -33,7 +34,8 @@ internal sealed class MetalCounterEvent : ICounterEvent
         EventHandler<ulong> resultHandler,
         double divisor,
         bool hostReserved,
-        ulong queryHandle)
+        ulong queryHandle,
+        bool alreadyEnded = false)
     {
         _pool = pool;
         _device = device;
@@ -42,6 +44,7 @@ internal sealed class MetalCounterEvent : ICounterEvent
         _divisor = divisor <= 0.0 ? 1.0 : divisor;
         _hostReserved = hostReserved;
         _queryHandle = queryHandle;
+        _ended = alreadyEnded;
     }
 
     public bool ReserveForHostAccess()
@@ -68,9 +71,14 @@ internal sealed class MetalCounterEvent : ICounterEvent
         }
     }
 
-    internal bool TryConsume(ref ulong accumulator, bool waitReady)
+    internal bool TryConsumeNoCallback(ref ulong accumulator, bool waitReady, out ulong resultValue, out bool shouldInvoke)
     {
-        if (_consumed || Volatile.Read(ref _disposed) != 0) return true;
+        resultValue = 0;
+        shouldInvoke = false;
+        if (_consumed || Volatile.Read(ref _disposed) != 0)
+        {
+            return true;
+        }
 
         if (ClearRequested)
         {
@@ -81,15 +89,22 @@ internal sealed class MetalCounterEvent : ICounterEvent
         ulong qh = Volatile.Read(ref _queryHandle);
         if (qh != 0 && _type == CounterType.SamplesPassed)
         {
-            if (MetalRhiNative.QueryRead(_device, qh, waitReady ? (byte)1 : (byte)0, out ulong rawValue, out byte ready) != (int)RbxMetalStatus.Ok)
+            int status = MetalRhiNative.QueryRead(_device, qh, waitReady ? (byte)1 : (byte)0, out ulong rawValue, out byte ready);
+            if (status != (int)RbxMetalStatus.Ok)
+            {
+                if (!waitReady)
+                {
+                    return false;
+                }
+            }
+            else if (ready == 0)
             {
                 return false;
             }
-            if (ready == 0)
+            else
             {
-                return false;
+                delta = rawValue;
             }
-            delta = rawValue;
         }
 
         if (_divisor > 1.0 && delta != 0)
@@ -102,13 +117,22 @@ internal sealed class MetalCounterEvent : ICounterEvent
         }
 
         _consumed = true;
-        _resultHandler?.Invoke(this, Invalid ? 0ul : accumulator);
+        resultValue = Invalid ? 0ul : accumulator;
+        shouldInvoke = true;
 
         if (!_hostReserved)
         {
             ReleaseQueryHandle();
         }
         return true;
+    }
+
+    internal void InvokeResult(ulong value)
+    {
+        if (Volatile.Read(ref _disposed) == 0)
+        {
+            _resultHandler?.Invoke(this, value);
+        }
     }
 
     internal void ReleaseQueryHandle()
@@ -130,20 +154,32 @@ internal sealed class MetalCounterEvent : ICounterEvent
 
 internal sealed class MetalCounterPool : IDisposable
 {
+    private readonly MetalRenderer _renderer;
     private readonly ulong _device;
     private readonly object _sync = new();
     private readonly Dictionary<CounterType, ulong> _accumulators = new();
     private readonly List<MetalCounterEvent> _pending = new();
     private readonly HashSet<CounterType> _pendingResets = new();
-    private readonly Dictionary<CounterType, MetalCounterEvent> _activeByType = new();
+    private ulong _openSamplesQuery;
     private bool _disposed;
 
-    public MetalCounterPool(ulong device)
+    public MetalCounterPool(MetalRenderer renderer, ulong device)
     {
+        _renderer = renderer;
         _device = device;
         _accumulators[CounterType.SamplesPassed] = 0;
         _accumulators[CounterType.PrimitivesGenerated] = 0;
         _accumulators[CounterType.TransformFeedbackPrimitivesWritten] = 0;
+    }
+
+    private void EnsureOpenSamplesQueryLocked()
+    {
+        if (_disposed || _openSamplesQuery != 0) return;
+        if (MetalRhiNative.QueryCreate(_device, out ulong created) == (int)RbxMetalStatus.Ok && created != 0)
+        {
+            _openSamplesQuery = created;
+            MetalRhiNative.QueryBegin(_device, created);
+        }
     }
 
     public bool HasActiveOcclusionQuery
@@ -152,7 +188,7 @@ internal sealed class MetalCounterPool : IDisposable
         {
             lock (_sync)
             {
-                return _activeByType.TryGetValue(CounterType.SamplesPassed, out var evt) && evt.NativeQueryHandle != 0;
+                return _openSamplesQuery != 0;
             }
         }
     }
@@ -166,26 +202,25 @@ internal sealed class MetalCounterPool : IDisposable
                 return new MetalCounterEvent(this, _device, type, resultHandler, divisor, hostReserved, 0);
             }
 
-            if (_activeByType.TryGetValue(type, out MetalCounterEvent previous))
-            {
-                previous.MarkEnded();
-            }
-
             ulong qh = 0;
-            if (type == CounterType.SamplesPassed &&
-                MetalRhiNative.QueryCreate(_device, out ulong created) == (int)RbxMetalStatus.Ok)
+            if (type == CounterType.SamplesPassed)
             {
-                qh = created;
-                MetalRhiNative.QueryBegin(_device, qh);
+                if (_openSamplesQuery != 0)
+                {
+                    MetalRhiNative.QueryEnd(_device, _openSamplesQuery);
+                    qh = _openSamplesQuery;
+                    _openSamplesQuery = 0;
+                }
+                // Re-open continuously so subsequent draws continue accumulating samples until Reset or another Report.
+                EnsureOpenSamplesQueryLocked();
             }
 
-            var evt = new MetalCounterEvent(this, _device, type, resultHandler, divisor, hostReserved, qh);
+            var evt = new MetalCounterEvent(this, _device, type, resultHandler, divisor, hostReserved, qh, alreadyEnded: qh != 0);
             if (_pendingResets.Remove(type))
             {
                 evt.ClearRequested = true;
             }
 
-            _activeByType[type] = evt;
             _pending.Add(evt);
             return evt;
         }
@@ -197,37 +232,39 @@ internal sealed class MetalCounterPool : IDisposable
         {
             _accumulators[type] = 0;
             _pendingResets.Add(type);
-            if (_activeByType.TryGetValue(type, out var evt))
+            if (type == CounterType.SamplesPassed)
             {
-                evt.MarkEnded();
-                _activeByType.Remove(type);
+                if (_openSamplesQuery != 0)
+                {
+                    MetalRhiNative.QueryEnd(_device, _openSamplesQuery);
+                    MetalRhiNative.QueryDestroy(_device, _openSamplesQuery);
+                    _openSamplesQuery = 0;
+                }
+                EnsureOpenSamplesQueryLocked();
             }
         }
     }
 
     public void FlushEvent(MetalCounterEvent target)
     {
+        _renderer?.PipelineImpl.EndActiveRenderPass();
         lock (_sync)
         {
             target.MarkEnded();
         }
-        MetalRhiNative.CmdFlush(_device, waitCompleted: 1);
-        Update(waitAll: true);
+        bool waitNow = _renderer == null || !_renderer.RelaxQueryFlushing || target.IsHostReserved;
+        MetalRhiNative.CmdFlush(_device, waitCompleted: waitNow ? (byte)1 : (byte)0);
+        Update(waitAll: waitNow);
     }
 
     public void OnEventDisposed(MetalCounterEvent evt)
     {
-        lock (_sync)
-        {
-            if (_activeByType.TryGetValue(evt.Type, out var current) && ReferenceEquals(current, evt))
-            {
-                _activeByType.Remove(evt.Type);
-            }
-        }
+        _ = evt;
     }
 
     public void Update(bool waitAll = false)
     {
+        List<(MetalCounterEvent Evt, ulong Value)> readyCallbacks = null;
         lock (_sync)
         {
             if (_disposed || _pending.Count == 0) return;
@@ -235,21 +272,29 @@ internal sealed class MetalCounterPool : IDisposable
             for (int i = 0; i < _pending.Count;)
             {
                 MetalCounterEvent evt = _pending[i];
-                evt.MarkEnded();
                 ulong accum = _accumulators.GetValueOrDefault(evt.Type, 0ul);
-                if (evt.TryConsume(ref accum, waitReady: waitAll))
+                if (evt.TryConsumeNoCallback(ref accum, waitReady: waitAll, out ulong resultVal, out bool shouldInvoke))
                 {
                     _accumulators[evt.Type] = accum;
                     _pending.RemoveAt(i);
-                    if (_activeByType.TryGetValue(evt.Type, out var cur) && ReferenceEquals(cur, evt))
+                    if (shouldInvoke)
                     {
-                        _activeByType.Remove(evt.Type);
+                        readyCallbacks ??= new List<(MetalCounterEvent, ulong)>(4);
+                        readyCallbacks.Add((evt, resultVal));
                     }
                 }
                 else
                 {
                     i++;
                 }
+            }
+        }
+
+        if (readyCallbacks != null)
+        {
+            for (int i = 0; i < readyCallbacks.Count; i++)
+            {
+                readyCallbacks[i].Evt.InvokeResult(readyCallbacks[i].Value);
             }
         }
     }
@@ -260,12 +305,17 @@ internal sealed class MetalCounterPool : IDisposable
         {
             if (_disposed) return;
             _disposed = true;
+            if (_openSamplesQuery != 0)
+            {
+                MetalRhiNative.QueryEnd(_device, _openSamplesQuery);
+                MetalRhiNative.QueryDestroy(_device, _openSamplesQuery);
+                _openSamplesQuery = 0;
+            }
             foreach (var evt in _pending)
             {
                 evt.ReleaseQueryHandle();
             }
             _pending.Clear();
-            _activeByType.Clear();
         }
     }
 }

@@ -188,6 +188,21 @@ rbx_metal_status_t rbx_metal_resource_array_set_textures(
     }
 
     rec.hasTextures = 1u;
+    if (!rec.isImage && rec.hasSamplers && !rec.combinedArgBuffer) {
+        uint64_t cBytes = static_cast<uint64_t>(rec.count) * 2ull * sizeof(uint64_t);
+        rec.combinedArgBuffer = [ctx->device newBufferWithLength:static_cast<NSUInteger>(cBytes)
+                                                        options:MTLResourceStorageModeShared];
+        if (rec.combinedArgBuffer) {
+            uint64_t *cw = static_cast<uint64_t *>([rec.combinedArgBuffer contents]);
+            for (uint32_t k = 0; k < rec.count; ++k) {
+                cw[k] = rec.textureResourceIds[k];
+                cw[rec.count + k] = rec.samplerResourceIds[k];
+            }
+            rbx_metal::TrackResidencyResourceLocked(ctx, rec.combinedArgBuffer);
+            rec.bufferBytes += cBytes;
+            ctx->argumentBuffersBytes += cBytes;
+        }
+    }
     uint64_t dummyId = ResourceIdToU64([ctx->dummyTexture gpuResourceID]);
     uint64_t *texWords = static_cast<uint64_t *>([rec.texArgBuffer contents]);
     uint64_t *combWords = rec.combinedArgBuffer ? static_cast<uint64_t *>([rec.combinedArgBuffer contents]) : nullptr;
@@ -200,7 +215,9 @@ rbx_metal_status_t rbx_metal_resource_array_set_textures(
             if (tit != ctx->textures.end() && tit->second.texture &&
                 tit->second.effectiveStorage != RBX_METAL_STORAGE_MEMORYLESS &&
                 ([tit->second.texture usage] & (MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite)) != 0) {
-                rid = ResourceIdToU64([tit->second.texture gpuResourceID]);
+                rid = tit->second.gpuResourceId != 0ull
+                          ? tit->second.gpuResourceId
+                          : ResourceIdToU64([tit->second.texture gpuResourceID]);
                 if (!ctx->residencySet && rec.trackedResources.size() < 4096u) {
                     rec.trackedResources.push_back(tit->second.texture);
                 }
@@ -289,13 +306,13 @@ void rbx_metal_resource_array_destroy(
     auto it = ctx->resourceArrays.find(array);
     if (it == ctx->resourceArrays.end()) return;
     if (it->second.texArgBuffer) {
-        rbx_metal::UntrackResidencyResourceLocked(ctx, it->second.texArgBuffer);
+        rbx_metal::UntrackResidencyResourceLocked(ctx, it->second.texArgBuffer, [it->second.texArgBuffer length]);
     }
     if (it->second.sampArgBuffer) {
-        rbx_metal::UntrackResidencyResourceLocked(ctx, it->second.sampArgBuffer);
+        rbx_metal::UntrackResidencyResourceLocked(ctx, it->second.sampArgBuffer, [it->second.sampArgBuffer length]);
     }
     if (it->second.combinedArgBuffer) {
-        rbx_metal::UntrackResidencyResourceLocked(ctx, it->second.combinedArgBuffer);
+        rbx_metal::UntrackResidencyResourceLocked(ctx, it->second.combinedArgBuffer, [it->second.combinedArgBuffer length]);
     }
     ctx->argumentBuffersBytes -= std::min(ctx->argumentBuffersBytes, it->second.bufferBytes);
     ctx->resourceArrays.erase(it);

@@ -50,9 +50,11 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     private bool _primitiveRestart;
     private int _primitiveRestartIndex;
 
-    private VertexAttribDescriptor[] _vertexAttribs = Array.Empty<VertexAttribDescriptor>();
+    private readonly VertexAttribDescriptor[] _vertexAttribs = new VertexAttribDescriptor[32];
+    private int _vertexAttribCount;
     private readonly VertexBufferDescriptor[] _vertexBuffers = new VertexBufferDescriptor[32];
     private int _vertexBufferCount;
+    private readonly CompactVbBind[] _compactVbBinds = new CompactVbBind[32];
     private BufferRange _indexBuffer;
     private IndexType _indexType = IndexType.UShort;
 
@@ -74,15 +76,20 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     private uint _pendingClearLayer;
 
     private bool _stateDirty = true;
+    private bool _vertexBuffersDirty = true;
     private bool _depthStencilDirty = true;
     private bool _rasterizerDirty = true;
     private bool _viewportsDirty = true;
     private bool _scissorsDirty = true;
+    private bool _primaryScissorEmpty;
     private bool _blendColorDirty = true;
     private ColorF _blendColor;
 
     private ulong _scratchIndexHandle;
     private ulong _scratchIndexCapacity;
+    private byte[] _scratchRawBytes;
+    private uint[] _scratchSrcIdx;
+    private uint[] _scratchExpIdx;
     private int _disposed;
 
     public MetalPipeline(MetalRenderer renderer, ulong device)
@@ -104,7 +111,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             MetalRhiNative.CmdEndRenderPass(_device);
             _renderPassActive = false;
         }
-        BeginRenderPassInternal();
+        BeginRenderPassInternal(allowAttachmentless: false);
         if (_renderPassActive)
         {
             MetalRhiNative.CmdEndRenderPass(_device);
@@ -126,6 +133,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     public void Barrier()
     {
         MetalRhiNative.CmdMemoryBarrier(_device, 3u);
+        _renderPassActive = false;
     }
 
     public void CommandBufferBarrier()
@@ -137,11 +145,13 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     public void TextureBarrier()
     {
         MetalRhiNative.CmdMemoryBarrier(_device, 2u);
+        _renderPassActive = false;
     }
 
     public void TextureBarrierTiled()
     {
         MetalRhiNative.CmdMemoryBarrier(_device, 2u);
+        _renderPassActive = false;
     }
 
     public void BeginTransformFeedback(PrimitiveTopology topology) => _ = topology;
@@ -167,19 +177,34 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
 
     public void ClearRenderTargetColor(int index, int layer, int layerCount, uint componentMask, ColorF color)
     {
-        _ = layerCount;
         _ = componentMask;
-        if ((uint)index >= MaxColorTargets || _colorTargets[index] == null || _colorTargets[index].NativeHandle == 0)
+        MetalTexture rt = (uint)index < MaxColorTargets ? _colorTargets[index] : null;
+        if (rt == null || rt.NativeHandle == 0)
         {
             return;
         }
 
+        int maxLayers = rt.Info.Target == Target.Texture3D ? Math.Max(1, rt.Info.Depth) : Math.Max(1, rt.Info.GetLayers());
         uint targetLayer = (uint)Math.Max(0, layer);
-        if (_renderPassActive || (HasPendingClears && _pendingClearLayer != targetLayer))
+        int layers = Math.Clamp(layerCount, 1, Math.Max(1, maxLayers - (int)targetLayer));
+        if (targetLayer > 0u || layers > 1)
+        {
+            EndActiveRenderPass();
+            for (int l = 0; l < layers; l++)
+            {
+                _pendingClearLayer = targetLayer + (uint)l;
+                _pendingColorClearMask |= 1u << index;
+                _pendingColorClearValues[index] = color;
+                FlushPendingClears();
+            }
+            return;
+        }
+
+        if (_renderPassActive || (HasPendingClears && _pendingClearLayer != 0u))
         {
             EndActiveRenderPass();
         }
-        _pendingClearLayer = targetLayer;
+        _pendingClearLayer = 0u;
         _pendingColorClearMask |= 1u << index;
         _pendingColorClearValues[index] = color;
     }
@@ -192,18 +217,42 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         int stencilValue,
         int stencilMask)
     {
-        _ = layerCount;
         if (_depthStencilTarget == null || _depthStencilTarget.NativeHandle == 0 || (!depthMask && stencilMask == 0))
         {
             return;
         }
 
+        int maxLayers = _depthStencilTarget.Info.Target == Target.Texture3D
+            ? Math.Max(1, _depthStencilTarget.Info.Depth)
+            : Math.Max(1, _depthStencilTarget.Info.GetLayers());
         uint targetLayer = (uint)Math.Max(0, layer);
-        if (_renderPassActive || (HasPendingClears && _pendingClearLayer != targetLayer))
+        int layers = Math.Clamp(layerCount, 1, Math.Max(1, maxLayers - (int)targetLayer));
+        if (targetLayer > 0u || layers > 1)
+        {
+            EndActiveRenderPass();
+            for (int l = 0; l < layers; l++)
+            {
+                _pendingClearLayer = targetLayer + (uint)l;
+                if (depthMask)
+                {
+                    _pendingDepthClear = true;
+                    _pendingDepthClearVal = depthValue;
+                }
+                if (stencilMask != 0)
+                {
+                    _pendingStencilClear = true;
+                    _pendingStencilClearVal = (uint)stencilValue;
+                }
+                FlushPendingClears();
+            }
+            return;
+        }
+
+        if (_renderPassActive || (HasPendingClears && _pendingClearLayer != 0u))
         {
             EndActiveRenderPass();
         }
-        _pendingClearLayer = targetLayer;
+        _pendingClearLayer = 0u;
         if (depthMask)
         {
             _pendingDepthClear = true;
@@ -216,7 +265,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         }
     }
 
-    private void BeginRenderPassInternal()
+    private void BeginRenderPassInternal(bool allowAttachmentless = false)
     {
         uint colorClearMask = _pendingColorClearMask;
         bool clearDepth = _pendingDepthClear;
@@ -298,7 +347,20 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
 
         if (pass.ColorCount == 0 && pass.DepthTexture == 0 && pass.StencilTexture == 0)
         {
-            return;
+            if (!allowAttachmentless)
+            {
+                return;
+            }
+            if (_viewportCount > 0)
+            {
+                maxW = (uint)Math.Clamp((int)Math.Ceiling(_viewports[0].X + _viewports[0].Width), 1, 16384);
+                maxH = (uint)Math.Clamp((int)Math.Ceiling(_viewports[0].Y + _viewports[0].Height), 1, 16384);
+            }
+            else
+            {
+                maxW = 1280u;
+                maxH = 720u;
+            }
         }
 
         pass.RenderWidth = maxW;
@@ -308,6 +370,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         {
             _renderPassActive = true;
             _stateDirty = true;
+            _vertexBuffersDirty = true;
             _depthStencilDirty = true;
             _rasterizerDirty = true;
             _viewportsDirty = true;
@@ -331,31 +394,49 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         MetalRhiNative.CmdDispatchCompute(_device, (uint)groupsX, (uint)groupsY, (uint)groupsZ, 0u, 0u, 0u);
     }
 
+    private static bool IsPointOrLineTopology(PrimitiveTopology topology) => topology is
+        PrimitiveTopology.Points or PrimitiveTopology.Lines or PrimitiveTopology.LineLoop
+        or PrimitiveTopology.LineStrip or PrimitiveTopology.LinesAdjacency or PrimitiveTopology.LineStripAdjacency;
+
+    private bool ShouldSkipCulledDraw()
+    {
+        if (_scissorCount == 1 && _primaryScissorEmpty)
+        {
+            return true;
+        }
+        if (_cullEnable && _cullFace == Face.FrontAndBack && !IsPointOrLineTopology(_topology))
+        {
+            return true;
+        }
+        return false;
+    }
+
     public void Draw(int vertexCount, int instanceCount, int firstVertex, int firstInstance)
     {
-        if (vertexCount <= 0 || instanceCount <= 0) return;
-        if (!PrepareGraphicsDraw(out uint firstVbSlot)) return;
+        if (vertexCount <= 0 || instanceCount <= 0 || ShouldSkipCulledDraw()) return;
 
         if (NeedsTopologyExpansion(_topology))
         {
-            int expandedCount = GetExpandedIndexCount(_topology, vertexCount);
-            if (expandedCount > 0 && EnsureExpandedNonIndexedBuffer(_topology, firstVertex, vertexCount, out ulong expBuf))
+            EndActiveRenderPass();
+            if (!EnsureExpandedNonIndexedBuffer(_topology, firstVertex, vertexCount, out ulong expBuf, out int expandedCount, out RbxMetalPrimitive expPrim))
             {
-                MetalRhiNative.CmdDrawIndexed(
-                    _device,
-                    (uint)RbxMetalPrimitive.Triangle,
-                    1u,
-                    expBuf,
-                    0ul,
-                    (uint)expandedCount,
-                    (uint)instanceCount,
-                    0,
-                    (uint)Math.Max(0, firstInstance));
+                return;
             }
-            _ = firstVbSlot;
+            if (!PrepareGraphicsDraw(out _)) return;
+            MetalRhiNative.CmdDrawIndexed(
+                _device,
+                (uint)expPrim,
+                1u,
+                expBuf,
+                0ul,
+                (uint)expandedCount,
+                (uint)instanceCount,
+                0,
+                (uint)Math.Max(0, firstInstance));
             return;
         }
 
+        if (!PrepareGraphicsDraw(out _)) return;
         MetalRhiNative.CmdDraw(
             _device,
             (uint)ToMetalPrimitive(_topology),
@@ -367,29 +448,32 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
 
     public void DrawIndexed(int indexCount, int instanceCount, int firstIndex, int firstVertex, int firstInstance)
     {
-        if (indexCount <= 0 || instanceCount <= 0 || _indexBuffer.Handle == BufferHandle.Null) return;
+        if (indexCount <= 0 || instanceCount <= 0 || _indexBuffer.Handle == BufferHandle.Null || ShouldSkipCulledDraw()) return;
         ulong ibHandle = MetalBuffer.FromGalHandle(_indexBuffer.Handle);
         if (ibHandle == 0) return;
-        if (!PrepareGraphicsDraw(out _)) return;
 
         if (_indexType == IndexType.UByte || NeedsTopologyExpansion(_topology))
         {
-            if (EnsureConvertedIndexBuffer(ibHandle, _indexBuffer.Offset, _indexType, _topology, firstIndex, indexCount, out ulong convBuf, out int outCount, out RbxMetalPrimitive outPrim, out bool isUInt32))
+            EndActiveRenderPass();
+            if (!EnsureConvertedIndexBuffer(ibHandle, _indexBuffer.Offset, _indexType, _topology, firstIndex, indexCount, out ulong convBuf, out int outCount, out RbxMetalPrimitive outPrim, out bool isUInt32))
             {
-                MetalRhiNative.CmdDrawIndexed(
-                    _device,
-                    (uint)outPrim,
-                    isUInt32 ? 1u : 0u,
-                    convBuf,
-                    0ul,
-                    (uint)outCount,
-                    (uint)instanceCount,
-                    firstVertex,
-                    (uint)Math.Max(0, firstInstance));
+                return;
             }
+            if (!PrepareGraphicsDraw(out _)) return;
+            MetalRhiNative.CmdDrawIndexed(
+                _device,
+                (uint)outPrim,
+                isUInt32 ? 1u : 0u,
+                convBuf,
+                0ul,
+                (uint)outCount,
+                (uint)instanceCount,
+                firstVertex,
+                (uint)Math.Max(0, firstInstance));
             return;
         }
 
+        if (!PrepareGraphicsDraw(out _)) return;
         uint elemSize = _indexType == IndexType.UInt ? 4u : 2u;
         ulong offset = (ulong)Math.Max(0, _indexBuffer.Offset) + (ulong)Math.Max(0, firstIndex) * elemSize;
         MetalRhiNative.CmdDrawIndexed(
@@ -406,6 +490,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
 
     public void DrawIndirect(BufferRange indirectBuffer)
     {
+        if (ShouldSkipCulledDraw()) return;
         ulong ind = MetalBuffer.FromGalHandle(indirectBuffer.Handle);
         if (ind == 0 || !PrepareGraphicsDraw(out _)) return;
         MetalRhiNative.CmdDrawIndirect(_device, (uint)ToMetalPrimitive(_topology), ind, (ulong)Math.Max(0, indirectBuffer.Offset));
@@ -421,6 +506,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
 
     public void DrawIndexedIndirect(BufferRange indirectBuffer)
     {
+        if (ShouldSkipCulledDraw()) return;
         ulong ind = MetalBuffer.FromGalHandle(indirectBuffer.Handle);
         ulong ib = MetalBuffer.FromGalHandle(_indexBuffer.Handle);
         if (ind == 0 || ib == 0 || _indexType == IndexType.UByte || !PrepareGraphicsDraw(out _)) return;
@@ -444,7 +530,6 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
 
     public void DrawTexture(ITexture texture, ISampler sampler, Extents2DF srcRegion, Extents2DF dstRegion)
     {
-        _ = sampler;
         if (texture is not MetalTexture srcTex || srcTex.NativeHandle == 0 || srcTex.IsMemoryless) return;
         MetalTexture dstTex = _colorTargets[0];
         if (dstTex == null || dstTex.NativeHandle == 0 || dstTex.IsMemoryless) return;
@@ -462,7 +547,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             srcRegion.X1 / sw, srcRegion.Y1 / sh, srcRegion.X2 / sw, srcRegion.Y2 / sh,
             dstTex.NativeHandle, 0u, 0u,
             dstRegion.X1 / dw, dstRegion.Y1 / dh, dstRegion.X2 / dw, dstRegion.Y2 / dh,
-            linearFilter: 1);
+            linearFilter: (sampler is MetalSampler ms && !ms.IsLinear) ? (byte)0 : (byte)1);
     }
 
     private bool PrepareGraphicsDraw(out uint firstVbSlot)
@@ -478,13 +563,13 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         }
         if (!_renderPassActive)
         {
-            BeginRenderPassInternal();
+            BeginRenderPassInternal(allowAttachmentless: true);
             if (!_renderPassActive) return false;
         }
 
         if (_stateDirty)
         {
-            var desc = BuildCurrentRenderPipelineDesc(firstVbSlot, out var vbBindings, out int vbBindCount);
+            var desc = BuildCurrentRenderPipelineDesc(firstVbSlot, out int vbBindCount);
             var key = MetalProgram.BuildKeyFromDesc(in desc, _topology);
             ulong pso = _program.GetOrCreateGraphicsPipeline(in desc, in key);
             if (pso == 0) return false;
@@ -492,14 +577,16 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             if (MetalRhiNative.CmdSetRenderPipeline(_device, pso) != (int)RbxMetalStatus.Ok) return false;
             for (int i = 0; i < vbBindCount; i++)
             {
-                var b = vbBindings[i];
+                var b = _compactVbBinds[i];
                 MetalRhiNative.CmdBindVertexBuffer(_device, b.Slot, b.Buffer, b.Offset);
             }
             _stateDirty = false;
+            _vertexBuffersDirty = false;
         }
-        else
+        else if (_vertexBuffersDirty)
         {
             BindCompactedVertexBuffers(firstVbSlot);
+            _vertexBuffersDirty = false;
         }
 
         if (_depthStencilDirty)
@@ -590,6 +677,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         MetalRhiNative.CmdBeginStageArgs(_device, stageId, shaderHandle);
 
         uint* ssboSizes = stackalloc uint[128];
+        new Span<uint>(ssboSizes, 128).Clear();
         uint maxSsboIndex = 0;
 
         for (int i = 0; i < bindings.Length; i++)
@@ -749,10 +837,8 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
 
     private unsafe RbxMetalRenderPipelineDesc BuildCurrentRenderPipelineDesc(
         uint firstVbSlot,
-        out CompactVbBind[] bindsOut,
         out int bindCount)
     {
-        var tempBinds = new CompactVbBind[32];
         bindCount = 0;
 
         int maxSample = 1;
@@ -819,7 +905,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         uint nextCompactSlot = firstVbSlot + 1u;
         bool usesZeroSlot = false;
 
-        int attribCount = Math.Min(_vertexAttribs.Length, 32);
+        int attribCount = Math.Min(_vertexAttribCount, 32);
         for (int i = 0; i < attribCount; i++)
         {
             VertexAttribDescriptor va = _vertexAttribs[i];
@@ -834,7 +920,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 int idx = Math.Clamp(va.BufferIndex, 0, 31);
                 if (slotMap[idx] < 0)
                 {
-                    slotMap[idx] = (int)Math.Min(30u, nextCompactSlot++);
+                    slotMap[idx] = (int)Math.Min(28u, nextCompactSlot++);
                 }
                 mslSlot = (uint)slotMap[idx];
             }
@@ -859,7 +945,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 StepFunction = 2u,
                 StepRate = 0u,
             });
-            tempBinds[bindCount++] = new CompactVbBind { Slot = firstVbSlot, Buffer = 0ul, Offset = 0ul };
+            _compactVbBinds[bindCount++] = new CompactVbBind { Slot = firstVbSlot, Buffer = 0ul, Offset = 0ul };
         }
 
         int vbLimit = Math.Min(_vertexBufferCount, 32);
@@ -877,7 +963,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 StepFunction = stepFn,
                 StepRate = stepRate,
             });
-            tempBinds[bindCount++] = new CompactVbBind
+            _compactVbBinds[bindCount++] = new CompactVbBind
             {
                 Slot = (uint)slotMap[i],
                 Buffer = i < vbLimit ? MetalBuffer.FromGalHandle(vb.Buffer.Handle) : 0ul,
@@ -885,7 +971,6 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             };
         }
         desc.VbLayoutCount = layoutCount;
-        bindsOut = tempBinds;
         return desc;
     }
 
@@ -896,7 +981,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         uint nextCompactSlot = firstVbSlot + 1u;
         bool usesZeroSlot = false;
 
-        int attribCount = Math.Min(_vertexAttribs.Length, 32);
+        int attribCount = Math.Min(_vertexAttribCount, 32);
         for (int i = 0; i < attribCount; i++)
         {
             VertexAttribDescriptor va = _vertexAttribs[i];
@@ -909,7 +994,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 int idx = Math.Clamp(va.BufferIndex, 0, 31);
                 if (slotMap[idx] < 0)
                 {
-                    slotMap[idx] = (int)Math.Min(30u, nextCompactSlot++);
+                    slotMap[idx] = (int)Math.Min(28u, nextCompactSlot++);
                 }
             }
         }
@@ -933,21 +1018,21 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     private RbxMetalDepthStencilDesc BuildDepthStencilDesc() => new()
     {
         DepthTestEnable = _depthTest.TestEnable ? (byte)1 : (byte)0,
-        DepthWriteEnable = _depthTest.WriteEnable ? (byte)1 : (byte)0,
+        DepthWriteEnable = (_depthTest.TestEnable && _depthTest.WriteEnable) ? (byte)1 : (byte)0,
         DepthCompare = MetalFormatTable.ConvertCompareOp(_depthTest.Func),
         StencilEnable = _stencilTest.TestEnable ? (byte)1 : (byte)0,
-        FrontCompare = MetalFormatTable.ConvertCompareOp(_stencilTest.FrontFunc),
-        FrontFailOp = MetalFormatTable.ConvertStencilOp(_stencilTest.FrontSFail),
-        FrontDepthFailOp = MetalFormatTable.ConvertStencilOp(_stencilTest.FrontDpFail),
-        FrontPassOp = MetalFormatTable.ConvertStencilOp(_stencilTest.FrontDpPass),
-        BackCompare = MetalFormatTable.ConvertCompareOp(_stencilTest.BackFunc),
-        BackFailOp = MetalFormatTable.ConvertStencilOp(_stencilTest.BackSFail),
-        BackDepthFailOp = MetalFormatTable.ConvertStencilOp(_stencilTest.BackDpFail),
-        BackPassOp = MetalFormatTable.ConvertStencilOp(_stencilTest.BackDpPass),
-        FrontReadMask = (uint)_stencilTest.FrontFuncMask,
-        FrontWriteMask = (uint)_stencilTest.FrontMask,
-        BackReadMask = (uint)_stencilTest.BackFuncMask,
-        BackWriteMask = (uint)_stencilTest.BackMask,
+        FrontCompare = _stencilTest.TestEnable ? MetalFormatTable.ConvertCompareOp(_stencilTest.FrontFunc) : 0u,
+        FrontFailOp = _stencilTest.TestEnable ? MetalFormatTable.ConvertStencilOp(_stencilTest.FrontSFail) : 0u,
+        FrontDepthFailOp = _stencilTest.TestEnable ? MetalFormatTable.ConvertStencilOp(_stencilTest.FrontDpFail) : 0u,
+        FrontPassOp = _stencilTest.TestEnable ? MetalFormatTable.ConvertStencilOp(_stencilTest.FrontDpPass) : 0u,
+        BackCompare = _stencilTest.TestEnable ? MetalFormatTable.ConvertCompareOp(_stencilTest.BackFunc) : 0u,
+        BackFailOp = _stencilTest.TestEnable ? MetalFormatTable.ConvertStencilOp(_stencilTest.BackSFail) : 0u,
+        BackDepthFailOp = _stencilTest.TestEnable ? MetalFormatTable.ConvertStencilOp(_stencilTest.BackDpFail) : 0u,
+        BackPassOp = _stencilTest.TestEnable ? MetalFormatTable.ConvertStencilOp(_stencilTest.BackDpPass) : 0u,
+        FrontReadMask = _stencilTest.TestEnable ? (uint)_stencilTest.FrontFuncMask : 0u,
+        FrontWriteMask = _stencilTest.TestEnable ? (uint)_stencilTest.FrontMask : 0u,
+        BackReadMask = _stencilTest.TestEnable ? (uint)_stencilTest.BackFuncMask : 0u,
+        BackWriteMask = _stencilTest.TestEnable ? (uint)_stencilTest.BackMask : 0u,
     };
 
     private static bool NeedsTopologyExpansion(PrimitiveTopology topology) => topology is
@@ -990,16 +1075,54 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         return false;
     }
 
-    private unsafe bool EnsureExpandedNonIndexedBuffer(PrimitiveTopology topology, int firstVertex, int vertexCount, out ulong outBuffer)
+    private byte[] EnsureScratchRaw(int minBytes)
+    {
+        if (_scratchRawBytes == null || _scratchRawBytes.Length < minBytes)
+        {
+            _scratchRawBytes = new byte[minBytes];
+        }
+        return _scratchRawBytes;
+    }
+
+    private uint[] EnsureScratchSrc(int minCount)
+    {
+        if (_scratchSrcIdx == null || _scratchSrcIdx.Length < minCount)
+        {
+            _scratchSrcIdx = new uint[minCount];
+        }
+        return _scratchSrcIdx;
+    }
+
+    private uint[] EnsureScratchExp(int minCount)
+    {
+        if (_scratchExpIdx == null || _scratchExpIdx.Length < minCount)
+        {
+            _scratchExpIdx = new uint[minCount];
+        }
+        return _scratchExpIdx;
+    }
+
+    private unsafe bool EnsureExpandedNonIndexedBuffer(
+        PrimitiveTopology topology,
+        int firstVertex,
+        int vertexCount,
+        out ulong outBuffer,
+        out int outCount,
+        out RbxMetalPrimitive outPrim)
     {
         outBuffer = 0;
-        int outCount = GetExpandedIndexCount(topology, vertexCount);
-        if (outCount <= 0) return false;
-        ulong bytes = (ulong)outCount * 4ul;
-        if (!EnsureScratchIndexBuffer(bytes)) return false;
+        outPrim = topology == PrimitiveTopology.LineLoop ? RbxMetalPrimitive.Line : RbxMetalPrimitive.Triangle;
+        int maxCount = GetExpandedIndexCount(topology, vertexCount);
+        outCount = 0;
+        if (maxCount <= 0) return false;
+        ulong maxBytes = (ulong)maxCount * 4ul;
+        if (!EnsureScratchIndexBuffer(maxBytes)) return false;
 
-        uint[] indices = new uint[outCount];
-        FillExpandedIndices(topology, null, firstVertex, vertexCount, indices);
+        uint[] indices = EnsureScratchExp(maxCount);
+        outCount = FillExpandedIndices(topology, null, firstVertex, vertexCount, false, 0u, indices);
+        if (outCount <= 0) return false;
+
+        ulong bytes = (ulong)outCount * 4ul;
         fixed (uint* p = indices)
         {
             MetalRhiNative.BufferWrite(_device, _scratchIndexHandle, 0ul, (nint)p, bytes);
@@ -1033,7 +1156,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         };
         ulong srcByteOffset = (ulong)Math.Max(0, baseOffset) + (ulong)Math.Max(0, firstIndex) * srcElemSize;
         ulong srcBytes = (ulong)indexCount * srcElemSize;
-        byte[] raw = new byte[srcBytes];
+        byte[] raw = EnsureScratchRaw((int)srcBytes);
         fixed (byte* rp = raw)
         {
             if (MetalRhiNative.BufferRead(_device, srcBuffer, srcByteOffset, (nint)rp, srcBytes) != (int)RbxMetalStatus.Ok)
@@ -1042,15 +1165,28 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             }
         }
 
-        uint[] srcIdx = new uint[indexCount];
+        bool hasRestart = _primitiveRestart;
+        uint restartKey = srcType switch
+        {
+            IndexType.UByte => (uint)_primitiveRestartIndex & 0xFFu,
+            IndexType.UShort => (uint)_primitiveRestartIndex & 0xFFFFu,
+            _ => (uint)_primitiveRestartIndex,
+        };
+
+        uint[] srcIdx = EnsureScratchSrc(indexCount);
         for (int i = 0; i < indexCount; i++)
         {
-            srcIdx[i] = srcType switch
+            uint val = srcType switch
             {
                 IndexType.UByte => raw[i],
                 IndexType.UShort => BitConverter.ToUInt16(raw, i * 2),
                 _ => BitConverter.ToUInt32(raw, i * 4),
             };
+            if (hasRestart && !NeedsTopologyExpansion(topology) && val == restartKey)
+            {
+                val = 0xFFFFFFFFu;
+            }
+            srcIdx[i] = val;
         }
 
         if (!NeedsTopologyExpansion(topology))
@@ -1067,13 +1203,16 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         }
 
         outPrim = topology == PrimitiveTopology.LineLoop ? RbxMetalPrimitive.Line : RbxMetalPrimitive.Triangle;
-        outCount = GetExpandedIndexCount(topology, indexCount);
-        if (outCount <= 0) return false;
-        ulong expBytes = (ulong)outCount * 4ul;
-        if (!EnsureScratchIndexBuffer(expBytes)) return false;
+        int maxCount = GetExpandedIndexCount(topology, indexCount);
+        if (maxCount <= 0) return false;
+        ulong maxBytes = (ulong)maxCount * 4ul;
+        if (!EnsureScratchIndexBuffer(maxBytes)) return false;
 
-        uint[] expanded = new uint[outCount];
-        FillExpandedIndices(topology, srcIdx, 0, indexCount, expanded);
+        uint[] expanded = EnsureScratchExp(maxCount);
+        outCount = FillExpandedIndices(topology, srcIdx, 0, indexCount, hasRestart, restartKey, expanded);
+        if (outCount <= 0) return false;
+
+        ulong expBytes = (ulong)outCount * 4ul;
         fixed (uint* p = expanded)
         {
             MetalRhiNative.BufferWrite(_device, _scratchIndexHandle, 0ul, (nint)p, expBytes);
@@ -1082,40 +1221,78 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         return true;
     }
 
-    private static void FillExpandedIndices(PrimitiveTopology topology, uint[] src, int baseVertex, int count, uint[] dst)
+    private static int FillExpandedIndices(
+        PrimitiveTopology topology,
+        uint[] src,
+        int baseVertex,
+        int count,
+        bool hasRestart,
+        uint restartKey,
+        uint[] dst)
     {
-        uint At(int idx) => src != null ? src[idx] : (uint)(baseVertex + idx);
         int w = 0;
-        switch (topology)
+
+        if (!hasRestart || src == null)
         {
-            case PrimitiveTopology.Quads:
-                for (int i = 0; i + 3 < count; i += 4)
-                {
-                    dst[w++] = At(i); dst[w++] = At(i + 1); dst[w++] = At(i + 2);
-                    dst[w++] = At(i); dst[w++] = At(i + 2); dst[w++] = At(i + 3);
-                }
-                break;
-            case PrimitiveTopology.QuadStrip:
-                for (int i = 0; i + 3 < count; i += 2)
-                {
-                    dst[w++] = At(i); dst[w++] = At(i + 1); dst[w++] = At(i + 3);
-                    dst[w++] = At(i); dst[w++] = At(i + 3); dst[w++] = At(i + 2);
-                }
-                break;
-            case PrimitiveTopology.TriangleFan:
-            case PrimitiveTopology.Polygon:
-                for (int i = 1; i + 1 < count; i++)
-                {
-                    dst[w++] = At(0); dst[w++] = At(i); dst[w++] = At(i + 1);
-                }
-                break;
-            case PrimitiveTopology.LineLoop:
-                for (int i = 0; i < count; i++)
-                {
-                    dst[w++] = At(i);
-                    dst[w++] = At((i + 1) % count);
-                }
-                break;
+            EmitExpandedSegment(topology, src, baseVertex, 0, count, dst, ref w);
+            return w;
+        }
+
+        int segStart = 0;
+        while (segStart < count)
+        {
+            while (segStart < count && src[segStart] == restartKey)
+            {
+                segStart++;
+            }
+            if (segStart >= count) break;
+            int segEnd = segStart;
+            while (segEnd < count && src[segEnd] != restartKey)
+            {
+                segEnd++;
+            }
+            EmitExpandedSegment(topology, src, baseVertex, segStart, segEnd - segStart, dst, ref w);
+            segStart = segEnd + 1;
+        }
+        return w;
+
+        static void EmitExpandedSegment(PrimitiveTopology topo, uint[] srcArr, int baseV, int segStart, int segLen, uint[] outArr, ref int writePos)
+        {
+            uint SegAt(int localIdx) => srcArr != null ? srcArr[segStart + localIdx] : (uint)(baseV + segStart + localIdx);
+            switch (topo)
+            {
+                case PrimitiveTopology.Quads:
+                    for (int i = 0; i + 3 < segLen && writePos + 6 <= outArr.Length; i += 4)
+                    {
+                        outArr[writePos++] = SegAt(i); outArr[writePos++] = SegAt(i + 1); outArr[writePos++] = SegAt(i + 2);
+                        outArr[writePos++] = SegAt(i); outArr[writePos++] = SegAt(i + 2); outArr[writePos++] = SegAt(i + 3);
+                    }
+                    break;
+                case PrimitiveTopology.QuadStrip:
+                    for (int i = 0; i + 3 < segLen && writePos + 6 <= outArr.Length; i += 2)
+                    {
+                        outArr[writePos++] = SegAt(i); outArr[writePos++] = SegAt(i + 1); outArr[writePos++] = SegAt(i + 3);
+                        outArr[writePos++] = SegAt(i); outArr[writePos++] = SegAt(i + 3); outArr[writePos++] = SegAt(i + 2);
+                    }
+                    break;
+                case PrimitiveTopology.TriangleFan:
+                case PrimitiveTopology.Polygon:
+                    for (int i = 1; i + 1 < segLen && writePos + 3 <= outArr.Length; i++)
+                    {
+                        outArr[writePos++] = SegAt(0); outArr[writePos++] = SegAt(i); outArr[writePos++] = SegAt(i + 1);
+                    }
+                    break;
+                case PrimitiveTopology.LineLoop:
+                    if (segLen > 1)
+                    {
+                        for (int i = 0; i < segLen && writePos + 2 <= outArr.Length; i++)
+                        {
+                            outArr[writePos++] = SegAt(i);
+                            outArr[writePos++] = SegAt((i + 1) % segLen);
+                        }
+                    }
+                    break;
+            }
         }
     }
 
@@ -1125,10 +1302,29 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     public void SetBlendState(int index, BlendDescriptor blend)
     {
         if ((uint)index >= MaxColorTargets) return;
-        _blends[index] = blend;
-        _blendColor = blend.BlendConstant;
-        _stateDirty = true;
-        _blendColorDirty = true;
+        ref BlendDescriptor prev = ref _blends[index];
+        bool pipeChanged = prev.Enable != blend.Enable ||
+                           prev.ColorOp != blend.ColorOp ||
+                           prev.ColorSrcFactor != blend.ColorSrcFactor ||
+                           prev.ColorDstFactor != blend.ColorDstFactor ||
+                           prev.AlphaOp != blend.AlphaOp ||
+                           prev.AlphaSrcFactor != blend.AlphaSrcFactor ||
+                           prev.AlphaDstFactor != blend.AlphaDstFactor;
+        if (pipeChanged)
+        {
+            prev = blend;
+            _stateDirty = true;
+        }
+        if (index == 0)
+        {
+            ColorF c = blend.BlendConstant;
+            if (_blendColor.Red != c.Red || _blendColor.Green != c.Green ||
+                _blendColor.Blue != c.Blue || _blendColor.Alpha != c.Alpha)
+            {
+                _blendColor = c;
+                _blendColorDirty = true;
+            }
+        }
     }
 
     public void SetDepthBias(PolygonModeMask enables, float factor, float units, float clamp)
@@ -1174,6 +1370,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         if ((uint)binding < MaxImageSlots)
         {
             _images[binding] = texture;
+            _imageArrays[binding] = null;
         }
     }
 
@@ -1189,10 +1386,12 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     public void SetImageArraySeparate(ShaderStage stage, int setIndex, IImageArray array)
     {
         _ = stage;
-        int slot = setIndex >= 4 ? setIndex - 4 : setIndex;
+        if (setIndex < 4) return;
+        int slot = setIndex - 4;
         if ((uint)slot < 8u)
         {
             _separateImageArrays[slot] = array as MetalImageArray;
+            _separateTextureArrays[slot] = null;
         }
     }
 
@@ -1241,8 +1440,10 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
 
     public void SetProgram(IProgram program)
     {
+        if (ReferenceEquals(_program, program)) return;
         _program = program as MetalProgram;
         _stateDirty = true;
+        _vertexBuffersDirty = true;
     }
 
     public void SetRasterizerDiscard(bool discard)
@@ -1298,15 +1499,30 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         if (n <= 0) return;
         for (int i = 0; i < n; i++)
         {
+            int x = regions[i].X;
+            int y = regions[i].Y;
+            int w = regions[i].Width;
+            int h = regions[i].Height;
+            if (x < 0)
+            {
+                w += x;
+                x = 0;
+            }
+            if (y < 0)
+            {
+                h += y;
+                y = 0;
+            }
             _scissors[i] = new RbxMetalScissor
             {
-                X = (uint)Math.Max(0, regions[i].X),
-                Y = (uint)Math.Max(0, regions[i].Y),
-                Width = (uint)Math.Max(1, regions[i].Width),
-                Height = (uint)Math.Max(1, regions[i].Height),
+                X = (uint)x,
+                Y = (uint)y,
+                Width = (uint)Math.Max(0, w),
+                Height = (uint)Math.Max(0, h),
             };
         }
         _scissorCount = n;
+        _primaryScissorEmpty = _scissors[0].Width == 0u || _scissors[0].Height == 0u;
         _scissorsDirty = true;
     }
 
@@ -1333,6 +1549,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         if ((uint)binding < MaxTextureSlots)
         {
             _textures[binding] = (texture, sampler as MetalSampler);
+            _textureArrays[binding] = null;
         }
     }
 
@@ -1348,10 +1565,12 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     public void SetTextureArraySeparate(ShaderStage stage, int setIndex, ITextureArray array)
     {
         _ = stage;
-        int slot = setIndex >= 4 ? setIndex - 4 : setIndex;
+        if (setIndex < 4) return;
+        int slot = setIndex - 4;
         if ((uint)slot < 8u)
         {
             _separateTextureArrays[slot] = array as MetalTextureArray;
+            _separateImageArrays[slot] = null;
         }
     }
 
@@ -1370,19 +1589,59 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
 
     public void SetVertexAttribs(ReadOnlySpan<VertexAttribDescriptor> vertexAttribs)
     {
-        _vertexAttribs = vertexAttribs.ToArray();
+        int n = Math.Min(vertexAttribs.Length, _vertexAttribs.Length);
+        bool changed = n != _vertexAttribCount;
+        if (!changed)
+        {
+            for (int i = 0; i < n; i++)
+            {
+                ref readonly VertexAttribDescriptor a = ref vertexAttribs[i];
+                ref readonly VertexAttribDescriptor b = ref _vertexAttribs[i];
+                if (a.BufferIndex != b.BufferIndex || a.Offset != b.Offset || a.IsZero != b.IsZero || a.Format != b.Format)
+                {
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        if (!changed) return;
+
+        for (int i = 0; i < n; i++)
+        {
+            _vertexAttribs[i] = vertexAttribs[i];
+        }
+        _vertexAttribCount = n;
         _stateDirty = true;
     }
 
     public void SetVertexBuffers(ReadOnlySpan<VertexBufferDescriptor> vertexBuffers)
     {
         int n = Math.Min(vertexBuffers.Length, _vertexBuffers.Length);
+        bool layoutChanged = n != _vertexBufferCount;
+        bool bindingChanged = layoutChanged;
+
+        int overlap = Math.Min(n, _vertexBufferCount);
+        for (int i = 0; i < overlap; i++)
+        {
+            ref readonly VertexBufferDescriptor next = ref vertexBuffers[i];
+            ref readonly VertexBufferDescriptor prev = ref _vertexBuffers[i];
+            if (next.Stride != prev.Stride || next.Divisor != prev.Divisor)
+            {
+                layoutChanged = true;
+                bindingChanged = true;
+            }
+            else if (next.Buffer.Handle != prev.Buffer.Handle || next.Buffer.Offset != prev.Buffer.Offset)
+            {
+                bindingChanged = true;
+            }
+        }
         for (int i = 0; i < n; i++)
         {
             _vertexBuffers[i] = vertexBuffers[i];
         }
         _vertexBufferCount = n;
-        _stateDirty = true;
+        if (layoutChanged) _stateDirty = true;
+        if (bindingChanged) _vertexBuffersDirty = true;
     }
 
     public void SetViewports(ReadOnlySpan<Viewport> viewports)
@@ -1392,10 +1651,12 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         for (int i = 0; i < n; i++)
         {
             var r = viewports[i].Region;
+            float vx = r.Width < 0f ? r.X + r.Width : r.X;
+            float vy = r.Height < 0f ? r.Y + r.Height : r.Y;
             _viewports[i] = new RbxMetalViewport
             {
-                X = r.X,
-                Y = r.Y,
+                X = vx,
+                Y = vy,
                 Width = Math.Max(1f, Math.Abs(r.Width)),
                 Height = Math.Max(1f, Math.Abs(r.Height)),
                 ZNear = viewports[i].DepthNear,
