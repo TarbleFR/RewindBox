@@ -14,6 +14,7 @@
 #import "S2ArmNupImport.h"
 
 #import <UIKit/UIKit.h>
+#import <copyfile.h>
 #import <dlfcn.h>
 #import <errno.h>
 #import <mach/mach.h>
@@ -21,6 +22,7 @@
 #import <os/proc.h>
 #import <sys/clonefile.h>
 #import <sys/mount.h>
+#import <sys/stat.h>
 
 static NSString *const kChannel = @"neostation/s2arm_internal";
 static NSString *const kProgressMethod = @"prepareProgress";
