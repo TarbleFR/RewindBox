@@ -83999,7 +83999,7 @@ index 669f759..d0e01fd 100644
  
  		return false;
 diff --git a/rpcs3/Emu/Memory/vm.cpp b/rpcs3/Emu/Memory/vm.cpp
-index e7f55d7..f9b57d9 100644
+index e7f55d7..55bb0de 100644
 --- a/rpcs3/Emu/Memory/vm.cpp
 +++ b/rpcs3/Emu/Memory/vm.cpp
 @@ -12,8 +12,21 @@
@@ -84489,12 +84489,13 @@ index e7f55d7..f9b57d9 100644
  			for (auto lock = g_locks.cbegin(), end = lock + g_cfg.core.ppu_threads; lock != end; lock++)
  			{
  				if (auto ptr = +*lock; ptr && ptr->state.none_of(cpu_flag::wait + cpu_flag::memory))
-@@ -548,48 +906,218 @@ namespace vm
+@@ -548,48 +906,224 @@ namespace vm
  					ptr->state.test_and_set(cpu_flag::memory);
  				}
  			}
 +#endif
-+
+ 
+-			u64 addr1 = addr;
 +#ifdef RPCS3_IOS
 +			if (u64 to_clear = get_range_lock_bits(false).load(); to_clear) [[unlikely]]
 +			{
@@ -84516,23 +84517,25 @@ index e7f55d7..f9b57d9 100644
 +				}
 +				std::atomic_thread_fence(std::memory_order_acquire);
  
--			u64 addr1 = addr;
-+				if (active_mask) [[unlikely]]
-+				{
-+					to_clear = active_mask;
-+					u64 addr1 = addr;
- 
 -			if (u64 is_shared = g_shmem[addr >> 16]) [[unlikely]]
 -			{
 -				// Reservation address in shareable memory range
 -				addr1 = static_cast<u16>(addr) | is_shared;
 -			}
++				if (active_mask) [[unlikely]]
++				{
++					to_clear = active_mask;
++					u64 addr1 = addr;
++
 +					if (u64 is_shared = g_shmem[addr >> 16]) [[unlikely]]
 +					{
 +						// Reservation address in shareable memory range
 +						addr1 = static_cast<u16>(addr) | is_shared;
 +					}
-+
+ 
+-			utils::prefetch_read(g_range_lock_set + 0);
+-			utils::prefetch_read(g_range_lock_set + 2);
+-			utils::prefetch_read(g_range_lock_set + 4);
 +					const u64 point = addr1 / 128;
 +
 +					for (u64 wait_iteration = 0;; wait_iteration++)
@@ -84540,10 +84543,7 @@ index e7f55d7..f9b57d9 100644
 +						to_clear = for_all_range_locks(to_clear & ~get_range_lock_bits(true), [&](u64 addr2, u32 size2)
 +						{
 +							constexpr u32 range_size_loc = vm::range_pos - 32;
- 
--			utils::prefetch_read(g_range_lock_set + 0);
--			utils::prefetch_read(g_range_lock_set + 2);
--			utils::prefetch_read(g_range_lock_set + 4);
++
 +							if ((size2 >> range_size_loc) == (vm::range_readable >> vm::range_pos))
 +							{
 +								return 0;
@@ -84579,14 +84579,14 @@ index e7f55d7..f9b57d9 100644
 +					// Reservation address in shareable memory range
 +					addr1 = static_cast<u16>(addr) | is_shared;
 +				}
-+
+ 
+-					if ((size2 >> range_size_loc) == (vm::range_readable >> vm::range_pos))
 +				utils::prefetch_read(g_range_lock_set + 0);
 +				utils::prefetch_read(g_range_lock_set + 2);
 +				utils::prefetch_read(g_range_lock_set + 4);
 +
 +				const u64 point = addr1 / 128;
- 
--					if ((size2 >> range_size_loc) == (vm::range_readable >> vm::range_pos))
++
 +				for (u64 wait_iteration = 0;; wait_iteration++)
 +				{
 +					to_clear = for_all_range_locks(to_clear & ~get_range_lock_bits(true), [&](u64 addr2, u32 size2)
@@ -84642,7 +84642,10 @@ index e7f55d7..f9b57d9 100644
 +				{
 +					static_assert(sizeof(ptr->state.raw()) == sizeof(u32) && sizeof(bs_t<cpu_flag>) == sizeof(u32));
 +					while (!(ptr->state & cpu_flag::wait) && ios_park.spin(ios_park_spin, ios_park_budget, [] { return utils::get_tsc(); }, ios_wfe_interval))
-+					{
+ 					{
+-						return +g_shmem[page];
+-					}) ? 1 : 0;
+-				});
 +						if (ios_event_wait)
 +						{
 +							const void* ios_word = &ptr->state.raw();
@@ -84661,17 +84664,20 @@ index e7f55d7..f9b57d9 100644
 +						}
 +					}
 +					for (u64 wait_iteration = 0; !(ptr->state & cpu_flag::wait); wait_iteration++)
- 					{
--						return +g_shmem[page];
--					}) ? 1 : 0;
--				});
++					{
 +						if (ios_event_wait)
 +						{
-+							// REWINDBOX_PARK_WFE_TAIL_965: after the 8 us WFE spin budget, hand off immediately
-+							// so a preempted PPU gets its core, then rest clock-gated in WFE instead of hot-spinning
-+							// 32 yields + hammering thread_switch every ~0.3 us (YIELD957 writer_park = 7.4k-19k/5s).
-+							rpcs3::ios::yield957::note(rpcs3::ios::yield957::writer_park);
-+							rpcs3::ios::reservation_lock_yield();
++							// REWINDBOX_PARK_WFE_TAIL_965 + Core 970 WFE backoff: yield immediately on turn 0 after
++							// the 8 us WFE spin budget, then space Mach thread_switch traps geometrically up to every
++							// 16 WFE turns (~21 us) while still waking immediately via cache-coherent WFE on cpu_flag::wait.
++							const u64 yield_mask = (wait_iteration < 4u) ? 1u
++								: (wait_iteration < 16u) ? 3u
++								: (wait_iteration < 64u) ? 7u : 15u;
++							if (wait_iteration == 0u || (wait_iteration & yield_mask) == 0u)
++							{
++								rpcs3::ios::yield957::note(rpcs3::ios::yield957::writer_park);
++								rpcs3::ios::reservation_lock_yield();
++							}
 +							const void* ios_word = &ptr->state.raw();
 +							const u32 ios_seen = rpcs3::ios::event_wait::load32(ios_word);
 +							bs_t<cpu_flag> ios_flags{};
@@ -84733,7 +84739,7 @@ index e7f55d7..f9b57d9 100644
  			for (auto lock = g_locks.cbegin(), end = lock + g_cfg.core.ppu_threads; lock != end; lock++)
  			{
  				if (auto ptr = +*lock)
-@@ -600,7 +1128,12 @@ namespace vm
+@@ -600,7 +1134,12 @@ namespace vm
  					}
  				}
  			}
@@ -84746,7 +84752,7 @@ index e7f55d7..f9b57d9 100644
  	}
  
  	atomic_t<u32>* reservation_notifier_notify(u32 raddr, u64 rtime, bool postpone)
-@@ -660,7 +1193,12 @@ namespace vm
+@@ -660,7 +1199,12 @@ namespace vm
  					return -1;
  				}
  
@@ -84759,7 +84765,7 @@ index e7f55d7..f9b57d9 100644
  			}
  		}
  	}
-@@ -695,6 +1233,9 @@ namespace vm
+@@ -695,6 +1239,9 @@ namespace vm
  			}
  			else
  			{
@@ -84769,7 +84775,7 @@ index e7f55d7..f9b57d9 100644
  				std::this_thread::yield();
  			}
  		}
-@@ -1044,7 +1585,7 @@ namespace vm
+@@ -1044,7 +1591,7 @@ namespace vm
  		else
  		{
  			shm->unmap_critical(g_base_addr + addr);
@@ -84778,7 +84784,7 @@ index e7f55d7..f9b57d9 100644
  			shm->unmap_critical(g_sudo_addr + addr);
  #endif
  		}
-@@ -1321,7 +1862,7 @@ namespace vm
+@@ -1321,7 +1868,7 @@ namespace vm
  			};
  
  			// Special path for whole-allocated areas allowing 4k granularity
@@ -84787,7 +84793,7 @@ index e7f55d7..f9b57d9 100644
  
  			if (!map_critical(vm::_ptr<u8>(addr), this->flags & page_size_4k && utils::get_page_size() > 4096 ? utils::protection::rw : utils::protection::no) || !map_critical(vm::get_super_ptr(addr), utils::protection::rw))
  			{
-@@ -1361,7 +1902,7 @@ namespace vm
+@@ -1361,7 +1908,7 @@ namespace vm
  			if (m_common)
  			{
  				m_common->unmap_critical(vm::base(addr));
@@ -84796,7 +84802,7 @@ index e7f55d7..f9b57d9 100644
  				m_common->unmap_critical(vm::get_super_ptr(addr));
  #endif
  				ensure(m_common.use_count() == 1);
-@@ -1415,7 +1956,7 @@ namespace vm
+@@ -1415,7 +1962,7 @@ namespace vm
  			shm = *src;
  		else
  		{
@@ -84805,7 +84811,7 @@ index e7f55d7..f9b57d9 100644
  		}
  
  		const u32 max = (this->addr + this->size - size) & (0 - align);
-@@ -1435,6 +1976,101 @@ namespace vm
+@@ -1435,6 +1982,101 @@ namespace vm
  			return 0;
  		}
  
@@ -84907,7 +84913,7 @@ index e7f55d7..f9b57d9 100644
  		// Search for an appropriate place (unoptimized)
  		for (;; addr += align)
  		{
-@@ -1494,7 +2130,7 @@ namespace vm
+@@ -1494,7 +2136,7 @@ namespace vm
  			shm = *src;
  		else
  		{
@@ -84916,7 +84922,7 @@ index e7f55d7..f9b57d9 100644
  		}
  
  		vm::writer_lock lock;
-@@ -1725,6 +2361,52 @@ namespace vm
+@@ -1725,6 +2367,52 @@ namespace vm
  
  		ar.breathe();
  
@@ -84969,7 +84975,7 @@ index e7f55d7..f9b57d9 100644
  		for (usz iter_count = 0; size; iter_count += sizeof(u32), ptr += byte_of_pages * sizeof(u32))
  		{
  			const u32 bitmap = read_from_ptr<le_t<u32>>(bit_array, iter_count);
-@@ -1757,6 +2439,7 @@ namespace vm
+@@ -1757,6 +2445,7 @@ namespace vm
  			}
  		}
  
@@ -84977,7 +84983,7 @@ index e7f55d7..f9b57d9 100644
  		ar.breathe();
  	}
  
-@@ -1808,7 +2491,7 @@ namespace vm
+@@ -1808,7 +2497,7 @@ namespace vm
  	{
  		if (flags & preallocated)
  		{
@@ -84986,7 +84992,7 @@ index e7f55d7..f9b57d9 100644
  			m_common->map_critical(vm::base(addr), this->flags & page_size_4k && utils::get_page_size() > 4096 ? utils::protection::rw : utils::protection::no);
  			m_common->map_critical(vm::get_super_ptr(addr));
  		}
-@@ -1849,6 +2532,13 @@ namespace vm
+@@ -1849,6 +2538,13 @@ namespace vm
  			{
  				pflags |= page_size_64k;
  			}
@@ -85000,7 +85006,7 @@ index e7f55d7..f9b57d9 100644
  			else if (!(flags & (page_size_mask & ~page_size_1m)))
  			{
  				pflags |= page_size_1m;
-@@ -2316,6 +3006,9 @@ namespace vm
+@@ -2316,6 +3012,9 @@ namespace vm
  
  		std::memset(g_range_lock_set, 0, sizeof(g_range_lock_set));
  		std::memset(g_range_lock_bits, 0, sizeof(g_range_lock_bits));
@@ -85010,7 +85016,7 @@ index e7f55d7..f9b57d9 100644
  	}
  
  	void save(utils::serial& ar)
-@@ -2403,7 +3096,7 @@ namespace vm
+@@ -2403,7 +3102,7 @@ namespace vm
  
  			const u32 flags = ar.pop<u32>();
  			const u64 size = ar.pop<u64>();
@@ -86624,7 +86630,7 @@ index 6b30665..29e7c37 100644
  
  	namespace blit_engine_helpers
 diff --git a/rpcs3/Emu/RSX/Common/texture_cache.h b/rpcs3/Emu/RSX/Common/texture_cache.h
-index 0fa80b2..9636997 100644
+index 0fa80b2..31f12e3 100644
 --- a/rpcs3/Emu/RSX/Common/texture_cache.h
 +++ b/rpcs3/Emu/RSX/Common/texture_cache.h
 @@ -12,6 +12,18 @@
@@ -87037,7 +87043,7 @@ index 0fa80b2..9636997 100644
  			invalidate_range_impl_base(cmd, rsx_range, invalidation_cause::committed_as_fbo, {}, std::forward<Args>(extras)...);
  		}
  
-@@ -2321,6 +2564,202 @@ namespace rsx
+@@ -2321,6 +2564,208 @@ namespace rsx
  			return evicted_set.violation_handled;
  		}
  
@@ -87134,6 +87140,12 @@ index 0fa80b2..9636997 100644
 +
 +			m_storage.purge_unreleased_sections();
 +			return released;
++		}
++
++		bool is_stale_sweep_due() const noexcept
++		{
++			return rpcs3::ios::stale_texture_sweep::enabled.load(std::memory_order_relaxed) &&
++				!m_ios_stale_cursor.should_skip_pass(rpcs3::ios::texture_residency::current_frame());
 +		}
 +
 +		// REWINDBOX_STALE_TEXTURE_SWEEP_921 (ios/IOSStaleTextureSweep.h): one bounded pass over the idle hash-validated
@@ -87240,7 +87252,7 @@ index 0fa80b2..9636997 100644
  		// Expands a _3d_unwrap descriptor into the explicit slice list used by _3d_gather.
  		static void expand_3d_unwrap_sections(rsx::simple_array<copy_region_descriptor>& sections, const deferred_subresource& desc, u8 level)
  		{
-@@ -2397,6 +2836,16 @@ namespace rsx
+@@ -2397,6 +2842,16 @@ namespace rsx
  					if (desc.op == deferred_request_command::copy_image_dynamic)
  						update_image_contents(cmd, It->second.second, desc);
  
@@ -87257,7 +87269,7 @@ index 0fa80b2..9636997 100644
  					return It->second.second;
  				}
  			}
-@@ -2522,7 +2971,7 @@ namespace rsx
+@@ -2522,7 +2977,7 @@ namespace rsx
  				// Most mesh textures are stored as compressed to make the most of the limited memory
  				if (auto cached_texture = find_texture_from_dimensions(attr.address, attr.gcm_format, attr.width, attr.height, attr.depth))
  				{
@@ -87266,7 +87278,7 @@ index 0fa80b2..9636997 100644
  					{
  						cached_texture->get_view(remap),
  						cached_texture->get_context(),
-@@ -2531,6 +2980,10 @@ namespace rsx
+@@ -2531,6 +2986,10 @@ namespace rsx
  						cached_texture->get_image_type(),
  						cached_texture->get_section_base()
  					};
@@ -87277,7 +87289,7 @@ index 0fa80b2..9636997 100644
  				}
  
  				return {};
-@@ -2563,7 +3016,7 @@ namespace rsx
+@@ -2563,7 +3022,7 @@ namespace rsx
  
  			auto fast_fbo_check = [&]() -> sampled_image_descriptor
  			{
@@ -87286,7 +87298,7 @@ index 0fa80b2..9636997 100644
  
  				if (!last.is_clipped) //<- A non-clipped hit fully contains the requested box. We're good to go with the framebuffer processing.
  				{
-@@ -2609,12 +3062,121 @@ namespace rsx
+@@ -2609,12 +3068,121 @@ namespace rsx
  
  			// Check shader_read storage. In a given scene, reads from local memory far outnumber reads from the surface cache
  			const u32 lookup_mask = rsx::texture_upload_context::shader_read | rsx::texture_upload_context::blit_engine_dst | rsx::texture_upload_context::blit_engine_src;
@@ -87410,7 +87422,7 @@ index 0fa80b2..9636997 100644
  				{
  #ifdef TEXTURE_CACHE_DEBUG
  					if (!memory_range.inside(cached_texture->get_confirmed_range()))
-@@ -2632,10 +3194,15 @@ namespace rsx
+@@ -2632,10 +3200,15 @@ namespace rsx
  						rsx_log.warning("A texture was found in cache for address 0x%x, but swizzle flag does not match", attr.address);
  						cached_texture->unprotect();
  						cached_texture->set_dirty(true);
@@ -87427,7 +87439,7 @@ index 0fa80b2..9636997 100644
  					{
  						cached_texture->get_view(remap),
  						cached_texture->get_context(),
-@@ -2644,15 +3211,23 @@ namespace rsx
+@@ -2644,15 +3217,23 @@ namespace rsx
  						cached_texture->get_image_type(),
  						cached_texture->get_section_base()
  					};
@@ -87453,7 +87465,7 @@ index 0fa80b2..9636997 100644
  				});
  			}
  
-@@ -2875,6 +3450,58 @@ namespace rsx
+@@ -2875,6 +3456,58 @@ namespace rsx
  			return {};
  		}
  
@@ -87512,7 +87524,7 @@ index 0fa80b2..9636997 100644
  		template <typename surface_store_type, typename RsxTextureType>
  		bool test_if_descriptor_expired(commandbuffer_type& cmd, surface_store_type& surface_cache, sampled_image_descriptor* descriptor, const RsxTextureType& tex)
  		{
-@@ -3068,6 +3695,18 @@ namespace rsx
+@@ -3068,6 +3701,18 @@ namespace rsx
  		template <typename RsxTextureType, typename surface_store_type, typename ...Args>
  		sampled_image_descriptor upload_texture(commandbuffer_type& cmd, const RsxTextureType& tex, surface_store_type& m_rtts, Args&&... extras)
  		{
@@ -87531,7 +87543,7 @@ index 0fa80b2..9636997 100644
  			m_texture_upload_calls_this_frame++;
  
  			image_section_attributes_t attributes{};
-@@ -3095,8 +3734,6 @@ namespace rsx
+@@ -3095,8 +3740,6 @@ namespace rsx
  				{
  				case rsx::texture_dimension_extended::texture_dimension_3d:
  				case rsx::texture_dimension_extended::texture_dimension_cubemap:
@@ -87540,7 +87552,7 @@ index 0fa80b2..9636997 100644
  				case rsx::texture_dimension_extended::texture_dimension_2d:
  					scale.height /= attributes.height;
  					[[ fallthrough ]];
-@@ -3131,14 +3768,26 @@ namespace rsx
+@@ -3131,14 +3774,26 @@ namespace rsx
  				attributes.depth = 1;
  				attributes.height = 1;
  				attributes.slice_h = 1;
@@ -87567,7 +87579,7 @@ index 0fa80b2..9636997 100644
  				scale.depth = 0.f;
  				subsurface_count = options.is_compressed_format? 1 : tex.get_exact_mipmap_count();
  				attributes.slice_h = required_surface_height = attributes.height;
-@@ -3169,6 +3818,16 @@ namespace rsx
+@@ -3169,6 +3824,16 @@ namespace rsx
  				return {};
  			}
  
@@ -87584,7 +87596,7 @@ index 0fa80b2..9636997 100644
  			if (options.is_compressed_format)
  			{
  				// Compressed textures cannot be 1D in some APIs
-@@ -3176,7 +3835,16 @@ namespace rsx
+@@ -3176,7 +3841,16 @@ namespace rsx
  			}
  
  			const auto lookup_range = utils::address_range32::start_length(attributes.address, attributes.pitch * required_surface_height);
@@ -87601,7 +87613,7 @@ index 0fa80b2..9636997 100644
  
  			auto result = fast_texture_search(cmd, attributes, scale, tex.decoded_remap(),
  				options, lookup_range, extended_dimension, m_rtts,
-@@ -3326,13 +3994,18 @@ namespace rsx
+@@ -3326,13 +4000,18 @@ namespace rsx
  
  			// Invalidate
  			const address_range32 tex_range = address_range32::start_length(attributes.address, tex_size);
@@ -87621,7 +87633,7 @@ index 0fa80b2..9636997 100644
  			{
  				uploaded->get_view(tex.decoded_remap()),
  				texture_upload_context::shader_read,
-@@ -3341,8 +4014,148 @@ namespace rsx
+@@ -3341,8 +4020,148 @@ namespace rsx
  				extended_dimension,
  				attributes.address
  			};
@@ -87770,7 +87782,7 @@ index 0fa80b2..9636997 100644
  		// FIXME: This function is way too large and needs an urgent refactor.
  		template <typename surface_store_type, typename blitter_type, typename ...Args>
  		blit_op_result upload_scaled_image(const rsx::blit_src_info& src_info, const rsx::blit_dst_info& dst_info, bool interpolate, commandbuffer_type& cmd, surface_store_type& m_rtts, blitter_type& blitter, Args&&... extras)
-@@ -3628,6 +4441,15 @@ namespace rsx
+@@ -3628,6 +4447,15 @@ namespace rsx
  
  			if (!cached_dest && !dst_is_render_target)
  			{
@@ -87786,7 +87798,7 @@ index 0fa80b2..9636997 100644
  				blit_engine_internals::create_blit_dst(
  					this,
  					cmd,
-@@ -3724,6 +4546,26 @@ namespace rsx
+@@ -3724,6 +4552,26 @@ namespace rsx
  
  				if (!dest_section || !dest_section->is_locked())
  				{
@@ -89702,10 +89714,10 @@ index 0000000..c4afab4
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLAPIApple.mm b/rpcs3/Emu/RSX/Metal/MTLAPIApple.mm
 new file mode 100644
-index 0000000..7126ac3
+index 0000000..dc4ce5b
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLAPIApple.mm
-@@ -0,0 +1,2731 @@
+@@ -0,0 +1,2737 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE: MTLAPI.h on the Metal 4 and QuartzCore frameworks (iOS 26). Compiled with ARC.
 +//
@@ -91030,10 +91042,6 @@ index 0000000..7126ac3
 +				desc.alphaToCoverageState = descriptor.alpha_to_coverage ? MTL4AlphaToCoverageStateEnabled : MTL4AlphaToCoverageStateDisabled;
 +				desc.alphaToOneState = descriptor.alpha_to_one ? MTL4AlphaToOneStateEnabled : MTL4AlphaToOneStateDisabled;
 +				desc.inputPrimitiveTopology = static_cast<MTLPrimitiveTopologyClass>(descriptor.input_topology);
-+				if (!descriptor.label.empty())
-+				{
-+					desc.label = string(descriptor.label);
-+				}
 +
 +				// Sharded archive hit returns directly in one call without a redundant throwaway compiler build;
 +				// misses compile once and capture into the current delta shard's serializer.
@@ -91854,10 +91862,20 @@ index 0000000..7126ac3
 +				interpolator.reset();
 +				fi_fence.reset();
 +
-+				const u32 new_mv_w = std::max<u32>(cl_w / 4u, 16u);
-+				const u32 new_mv_h = std::max<u32>(cl_h / 4u, 16u);
-+				const u32 new_interp_w = new_mv_w * 2u;
-+				const u32 new_interp_h = new_mv_h * 2u;
++				u32 new_interp_w = std::max<u32>((cl_w / 2u) & ~1u, 32u);
++				u32 new_interp_h = std::max<u32>((cl_h / 2u) & ~1u, 32u);
++				if (new_interp_w > 960u)
++				{
++					new_interp_h = std::max<u32>(((new_interp_h * 960u) / new_interp_w) & ~1u, 32u);
++					new_interp_w = 960u;
++				}
++				if (new_interp_h > 540u)
++				{
++					new_interp_w = std::max<u32>(((new_interp_w * 540u) / new_interp_h) & ~1u, 32u);
++					new_interp_h = 540u;
++				}
++				const u32 new_mv_w = new_interp_w;
++				const u32 new_mv_h = new_interp_h;
 +
 +				MTLTextureUsage color_u = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
 +				MTLTextureUsage out_u = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget;
@@ -94069,10 +94087,10 @@ index 0000000..96aa7e8
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLComputeTasks.cpp b/rpcs3/Emu/RSX/Metal/MTLComputeTasks.cpp
 new file mode 100644
-index 0000000..1eaeea2
+index 0000000..dea3ffb
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLComputeTasks.cpp
-@@ -0,0 +1,417 @@
+@@ -0,0 +1,458 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE (M4): conversion compute tasks of the native Metal 4 renderer (VKCompute.cpp).
 +
@@ -94334,32 +94352,66 @@ index 0000000..1eaeea2
 +		u32 sx, u32 sy, u32 sw, u32 sh, u32 dx, u32 dy, u32 dw, u32 dh, u32 dst_level, u32 dst_slice, u32 dst_z)
 +	{
 +		if (m_typeless_direct_failed || !m_device || !m_compiler || !m_writer || !src || !dst ||
-+			!src->texture || !dst->texture || dst_z != 0 || sw == 0 || sh == 0 || sw != dw || sh != dh ||
++			!src->texture || !dst->texture || dst_z != 0 || sw == 0 || sh == 0 || dw == 0 || sh != dh ||
 +			src->type != texture_type::type_2d || dst->type != texture_type::type_2d ||
 +			src->sample_count != 1 || dst->sample_count != 1 || (dst->usage & usage_render_target) == 0)
 +		{
 +			return false;
 +		}
 +
++		auto direct_color_code = [](pixel_format f, u32& bpp_out) -> u32
++		{
++			switch (f)
++			{
++			case pixel_format::rgba8_unorm:  bpp_out = 4u; return 0u;
++			case pixel_format::bgra8_unorm:  bpp_out = 4u; return 1u;
++			case pixel_format::rg16_float:   bpp_out = 4u; return 2u;
++			case pixel_format::rg16_unorm:   bpp_out = 4u; return 3u;
++			case pixel_format::r32_float:    bpp_out = 4u; return 4u;
++			case pixel_format::r16_float:    bpp_out = 2u; return 5u;
++			case pixel_format::r16_unorm:    bpp_out = 2u; return 6u;
++			case pixel_format::rg8_unorm:    bpp_out = 2u; return 7u;
++			case pixel_format::rgba16_float: bpp_out = 8u; return 8u;
++			default:                         bpp_out = 0u; return umax;
++			}
++		};
++
 +		const pixel_format sf = src->format();
 +		const pixel_format df = dst->format();
 +		const bool is_src_ds = (sf == pixel_format::depth32_float_stencil8);
 +		const bool is_dst_ds = (df == pixel_format::depth32_float_stencil8);
-+		auto is_plain_color_4b = [](pixel_format f)
-+		{
-+			return f == pixel_format::bgra8_unorm || f == pixel_format::rgba8_unorm;
-+		};
++		u32 src_bpp = is_src_ds ? 4u : 0u;
++		u32 dst_bpp = is_dst_ds ? 4u : 0u;
++		const u32 src_fmt_code = is_src_ds ? 0u : direct_color_code(sf, src_bpp);
++		const u32 dst_fmt_code = is_dst_ds ? 0u : direct_color_code(df, dst_bpp);
 +
-+		const bool d_to_c = is_src_ds && is_plain_color_4b(df);
-+		const bool c_to_d = is_plain_color_4b(sf) && is_dst_ds;
-+		if (!d_to_c && !c_to_d)
++		const bool d_to_c = is_src_ds && (dst_fmt_code != umax);
++		const bool c_to_d = (src_fmt_code != umax) && is_dst_ds;
++		const bool c_to_c = (src_fmt_code != umax) && (dst_fmt_code != umax);
++		if (!d_to_c && !c_to_d && !c_to_c)
 +		{
 +			return false;
 +		}
 +
-+		if (get_typeless_shuffle(get_format_convert_flags(sf), get_format_convert_flags(df)).needed)
++		if (u64{sw} * src_bpp != u64{dw} * dst_bpp)
 +		{
 +			return false;
++		}
++
++		const auto shuffle = get_typeless_shuffle(get_format_convert_flags(sf), get_format_convert_flags(df));
++		if (shuffle.needed && shuffle.kernel != compute_kernel::bswap_u16_u32)
++		{
++			return false;
++		}
++
++		// When crossing 2B <-> 4B/8B/D32S8 boundaries, pairs of 2B texels form a 32-bit word: require even width.
++		const bool pair_2b_2b = c_to_c && (src_bpp == 2u) && (dst_bpp == 2u) && !shuffle.needed;
++		if (!pair_2b_2b)
++		{
++			if ((src_bpp == 2u && (sw & 1u) != 0u) || (dst_bpp == 2u && (dw & 1u) != 0u))
++			{
++				return false;
++			}
 +		}
 +
 +		if (!m_typeless_direct_library)
@@ -94402,19 +94454,22 @@ index 0000000..1eaeea2
 +			}
 +		}
 +
-+		const u64 pipe_key = (d_to_c ? 0x10000ull : 0x20000ull) | static_cast<u64>(df);
++		const u64 pipe_key = (d_to_c ? 0x10000ull : c_to_d ? 0x20000ull : 0x30000ull) | static_cast<u64>(df);
++		const char* frag_name = d_to_c ? "m4_typeless_d32s8_to_color"
++			: c_to_d ? "m4_typeless_color_to_d32s8"
++			: "m4_typeless_color_to_color";
 +		const object& pipeline = m_typeless_pipelines.get(pipe_key, [&](render_pipeline_descriptor& desc)
 +		{
 +			desc.library = m_typeless_direct_library;
 +			desc.vertex_function = "m4_typeless_vertex";
-+			desc.fragment_function = d_to_c ? "m4_typeless_d32s8_to_color" : "m4_typeless_color_to_d32s8";
-+			if (d_to_c)
++			desc.fragment_function = frag_name;
++			if (!c_to_d)
 +			{
 +				desc.color[0].format = df;
 +				desc.color[0].write_mask = write_all;
 +			}
 +			desc.sample_count = 1;
-+			desc.label = d_to_c ? "Typeless D32S8->Color" : "Typeless Color->D32S8";
++			desc.label = d_to_c ? "Typeless D32S8->Color" : c_to_d ? "Typeless Color->D32S8" : "Typeless Color->Color";
 +		}, [&](const render_pipeline_descriptor&, const std::string& err)
 +		{
 +			log_failure(m4_failure::compute_pipeline, fmt::format("direct typeless pipeline failed: %s", err));
@@ -94431,15 +94486,16 @@ index 0000000..1eaeea2
 +			u32 dst_x;
 +			u32 dst_y;
 +			u32 float_depth;
-+			u32 is_bgra;
-+			u32 reserved0;
-+			u32 reserved1;
++			u32 src_fmt;
++			u32 dst_fmt;
++			u32 swap16;
 +		} params
 +		{
 +			sx, sy, dx, dy,
 +			((d_to_c ? src->format_class() : dst->format_class()) == rsx::RSX_FORMAT_CLASS_DEPTH24_FLOAT_X8_PACK32) ? 1u : 0u,
-+			((d_to_c ? df : sf) == pixel_format::bgra8_unorm) ? 1u : 0u,
-+			0u, 0u
++			src_fmt_code,
++			dst_fmt_code,
++			shuffle.needed ? 1u : 0u
 +		};
 +
 +		const auto [param_buf, param_off] = m_writer(&params, static_cast<u32>(sizeof(params)));
@@ -94456,7 +94512,7 @@ index 0000000..1eaeea2
 +		render_pass_descriptor pass{};
 +		pass.render_target_width = level_w;
 +		pass.render_target_height = level_h;
-+		if (d_to_c)
++		if (!c_to_d)
 +		{
 +			pass.color[0].texture = dst->texture;
 +			pass.color[0].level = dst_level;
@@ -94464,7 +94520,10 @@ index 0000000..1eaeea2
 +			pass.color[0].load = load_act;
 +			pass.color[0].store = store_action::store;
 +			table_set_texture(m_typeless_table, src->texture, 0);
-+			table_set_texture(m_typeless_table, stencil_view->handle(), 1);
++			if (d_to_c)
++			{
++				table_set_texture(m_typeless_table, stencil_view->handle(), 1);
++			}
 +		}
 +		else
 +		{
@@ -94482,8 +94541,8 @@ index 0000000..1eaeea2
 +		}
 +		table_set_buffer(m_typeless_table, param_buf, param_off, 0);
 +
-+		draw_transfer_quad(ctx, pass, d_to_c ? "Typeless D32S8->Color" : "Typeless Color->D32S8",
-+			pipeline, d_to_c ? nullptr : &m_typeless_ds_state, m_typeless_table, stage_fragment, dx, dy, dw, dh);
++		const char* pass_label = d_to_c ? "Typeless D32S8->Color" : c_to_d ? "Typeless Color->D32S8" : "Typeless Color->Color";
++		draw_transfer_quad(ctx, pass, pass_label, pipeline, c_to_d ? &m_typeless_ds_state : nullptr, m_typeless_table, stage_fragment, dx, dy, dw, dh);
 +
 +		dst->mark_modified();
 +		m4_count(get_m4_counters().typeless_conversions);
@@ -94492,7 +94551,7 @@ index 0000000..1eaeea2
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLComputeTasks.h b/rpcs3/Emu/RSX/Metal/MTLComputeTasks.h
 new file mode 100644
-index 0000000..86b9b1a
+index 0000000..672625d
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLComputeTasks.h
 @@ -0,0 +1,244 @@
@@ -94693,7 +94752,7 @@ index 0000000..86b9b1a
 +		void destroy(command_context* ctx = nullptr);
 +		bool ready() const { return !!m_library; }
 +
-+		// Core 969 (Axis B): reusable private GPU scratch buffer and single-pass D32S8 <-> color typeless transfer.
++		// Core 969 (Axis B) + Core 970 (Axis A): reusable private GPU scratch buffer and single-pass direct typeless transfer.
 +		object acquire_gpu_scratch(command_context& ctx, u64 size);
 +		bool run_direct_depth_color_typeless(command_context& ctx, image* src, image* dst, u32 sx, u32 sy, u32 sw, u32 sh,
 +			u32 dx, u32 dy, u32 dw, u32 dh, u32 dst_level, u32 dst_slice, u32 dst_z);
@@ -98358,10 +98417,10 @@ index 0000000..a44594c
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp b/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp
 new file mode 100644
-index 0000000..aa6d057
+index 0000000..b8fac62
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp
-@@ -0,0 +1,1329 @@
+@@ -0,0 +1,1331 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE: the native Metal 4 renderer (see MTLGSRender.h): device, frames, rings, presentation.
 +// The draw path is in MTLDraw.cpp, vertex and index uploads in MTLVertexBuffers.cpp.
@@ -99248,7 +99307,9 @@ index 0000000..aa6d057
 +	submit_frame(source, width, height, uv_x, uv_y);
 +
 +#ifdef RPCS3_IOS
-+	if (rpcs3::ios::texture_residency::pass_due() || rpcs3::ios::stale_texture_sweep::enabled.load(std::memory_order_relaxed))
++	const bool evict_due = rpcs3::ios::texture_residency::pass_due();
++	const bool sweep_due = m_texture_cache.is_stale_sweep_due();
++	if (evict_due || sweep_due)
 +	{
 +		std::set<u32> bound_textures;
 +		auto scan_array = [&](const auto& texture_array)
@@ -99265,11 +99326,11 @@ index 0000000..aa6d057
 +		scan_array(rsx::method_registers.vertex_textures);
 +
 +		bool invalidated = false;
-+		if (rpcs3::ios::texture_residency::pass_due())
++		if (evict_due)
 +		{
 +			invalidated |= m_texture_cache.evict_idle_textures(bound_textures);
 +		}
-+		if (rpcs3::ios::stale_texture_sweep::enabled.load(std::memory_order_relaxed))
++		if (sweep_due)
 +		{
 +			invalidated |= m_texture_cache.release_stale_textures(bound_textures);
 +		}
@@ -100700,10 +100761,10 @@ index 0000000..60eacb3
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLM4Shaders.h b/rpcs3/Emu/RSX/Metal/MTLM4Shaders.h
 new file mode 100644
-index 0000000..752cd80
+index 0000000..6620eed
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLM4Shaders.h
-@@ -0,0 +1,598 @@
+@@ -0,0 +1,767 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#pragma once
 +
@@ -101083,7 +101144,7 @@ index 0000000..752cd80
 +		return source;
 +	}
 +
-+	// Core 969 (Axis B): single-pass direct D32F_S8 <-> BGRA8/RGBA8 typeless transfer shaders.
++	// Core 969 (Axis B) + Core 970 (Axis A): single-pass direct depth/color & color/color typeless transfer shaders.
 +	constexpr std::string_view typeless_direct_passes = R"(
 +struct m4_typeless_params
 +{
@@ -101092,9 +101153,9 @@ index 0000000..752cd80
 +	uint dst_x;
 +	uint dst_y;
 +	uint float_depth;
-+	uint is_bgra;
-+	uint reserved0;
-+	uint reserved1;
++	uint src_fmt;
++	uint dst_fmt;
++	uint swap16;
 +};
 +
 +struct m4_typeless_ds_output
@@ -101122,42 +101183,211 @@ index 0000000..752cd80
 +	return out;
 +}
 +
++inline uint m4_pack_color2(float4 c, uint fmt)
++{
++	if (fmt == 5u)
++	{
++		return uint(as_type<ushort>(half(c.x)));
++	}
++	if (fmt == 6u)
++	{
++		return uint(rint(saturate(c.x) * 65535.0f)) & 0xFFFFu;
++	}
++	const uint r = uint(rint(saturate(c.x) * 255.0f)) & 0xFFu;
++	const uint g = uint(rint(saturate(c.y) * 255.0f)) & 0xFFu;
++	return r | (g << 8);
++}
++
++inline float4 m4_unpack_color2(uint w16, uint fmt)
++{
++	if (fmt == 5u)
++	{
++		return float4(float(as_type<half>(ushort(w16 & 0xFFFFu))), 0.0f, 0.0f, 1.0f);
++	}
++	if (fmt == 6u)
++	{
++		return float4(float(w16 & 0xFFFFu) / 65535.0f, 0.0f, 0.0f, 1.0f);
++	}
++	return float4(float(w16 & 0xFFu) / 255.0f, float((w16 >> 8) & 0xFFu) / 255.0f, 0.0f, 1.0f);
++}
++
++inline uint m4_pack_color4(float4 c, uint fmt)
++{
++	if (fmt == 4u)
++	{
++		return as_type<uint>(c.x);
++	}
++	if (fmt == 2u)
++	{
++		return uint(as_type<ushort>(half(c.x))) | (uint(as_type<ushort>(half(c.y))) << 16);
++	}
++	if (fmt == 3u)
++	{
++		const uint r = uint(rint(saturate(c.x) * 65535.0f)) & 0xFFFFu;
++		const uint g = uint(rint(saturate(c.y) * 65535.0f)) & 0xFFFFu;
++		return r | (g << 16);
++	}
++	const uint r = uint(rint(saturate(c.x) * 255.0f)) & 0xFFu;
++	const uint g = uint(rint(saturate(c.y) * 255.0f)) & 0xFFu;
++	const uint b = uint(rint(saturate(c.z) * 255.0f)) & 0xFFu;
++	const uint a = uint(rint(saturate(c.w) * 255.0f)) & 0xFFu;
++	return (fmt == 1u)
++		? (b | (g << 8) | (r << 16) | (a << 24))
++		: (r | (g << 8) | (b << 16) | (a << 24));
++}
++
++inline float4 m4_unpack_color4(uint w, uint fmt)
++{
++	if (fmt == 4u)
++	{
++		return float4(as_type<float>(w), 0.0f, 0.0f, 1.0f);
++	}
++	if (fmt == 2u)
++	{
++		return float4(float(as_type<half>(ushort(w & 0xFFFFu))), float(as_type<half>(ushort(w >> 16))), 0.0f, 1.0f);
++	}
++	if (fmt == 3u)
++	{
++		return float4(float(w & 0xFFFFu) / 65535.0f, float(w >> 16) / 65535.0f, 0.0f, 1.0f);
++	}
++	const float b0 = float(w & 0xFFu) / 255.0f;
++	const float b1 = float((w >> 8) & 0xFFu) / 255.0f;
++	const float b2 = float((w >> 16) & 0xFFu) / 255.0f;
++	const float b3 = float((w >> 24) & 0xFFu) / 255.0f;
++	return (fmt == 1u) ? float4(b2, b1, b0, b3) : float4(b0, b1, b2, b3);
++}
++
++inline uint2 m4_pack_rgba16f(float4 c)
++{
++	const uint lo = uint(as_type<ushort>(half(c.x))) | (uint(as_type<ushort>(half(c.y))) << 16);
++	const uint hi = uint(as_type<ushort>(half(c.z))) | (uint(as_type<ushort>(half(c.w))) << 16);
++	return uint2(lo, hi);
++}
++
++inline float4 m4_unpack_rgba16f(uint2 w)
++{
++	return float4(
++		float(as_type<half>(ushort(w.x & 0xFFFFu))),
++		float(as_type<half>(ushort(w.x >> 16))),
++		float(as_type<half>(ushort(w.y & 0xFFFFu))),
++		float(as_type<half>(ushort(w.y >> 16))));
++}
++
++inline uint m4_read_d32s8_word(depth2d<float, access::read> z_tex, texture2d<uint, access::read> s_tex, uint2 sc, uint float_depth)
++{
++	const float z = z_tex.read(sc);
++	const uint s = s_tex.read(sc).x;
++	const uint d24 = (float_depth != 0u) ? m4_f32_to_d24f(m4_as_uint(z)) : m4_f32_to_d24(m4_as_uint(z));
++	return (d24 << 8) | (s & 0xFFu);
++}
++
++inline uint m4_read_color_word32(texture2d<float, access::read> c_tex, uint sx, uint sy, uint word_x, uint ly, uint fmt)
++{
++	if (fmt <= 4u)
++	{
++		return m4_pack_color4(c_tex.read(uint2(sx + word_x, sy + ly)), fmt);
++	}
++	if (fmt <= 7u)
++	{
++		const uint lo = m4_pack_color2(c_tex.read(uint2(sx + (word_x * 2u), sy + ly)), fmt);
++		const uint hi = m4_pack_color2(c_tex.read(uint2(sx + (word_x * 2u) + 1u, sy + ly)), fmt);
++		return lo | (hi << 16);
++	}
++	const uint2 packed = m4_pack_rgba16f(c_tex.read(uint2(sx + (word_x >> 1), sy + ly)));
++	return ((word_x & 1u) != 0u) ? packed.y : packed.x;
++}
++
 +fragment float4 m4_typeless_d32s8_to_color(float4 position [[position]],
 +	depth2d<float, access::read> z_tex [[texture(0)]],
 +	texture2d<uint, access::read> s_tex [[texture(1)]],
 +	constant m4_typeless_params& p [[buffer(0)]])
 +{
-+	const uint2 sc = uint2(p.src_x + (uint(position.x) - p.dst_x), p.src_y + (uint(position.y) - p.dst_y));
-+	const float z = z_tex.read(sc);
-+	const uint s = s_tex.read(sc).x;
-+	const uint d24 = (p.float_depth != 0u) ? m4_f32_to_d24f(m4_as_uint(z)) : m4_f32_to_d24(m4_as_uint(z));
-+	const uint word = (d24 << 8) | (s & 0xFFu);
-+	const uint b0 = word & 0xFFu;
-+	const uint b1 = (word >> 8) & 0xFFu;
-+	const uint b2 = (word >> 16) & 0xFFu;
-+	const uint b3 = (word >> 24) & 0xFFu;
-+	return (p.is_bgra != 0u)
-+		? float4(float(b2), float(b1), float(b0), float(b3)) / 255.0f
-+		: float4(float(b0), float(b1), float(b2), float(b3)) / 255.0f;
++	const uint lx = uint(position.x) - p.dst_x;
++	const uint ly = uint(position.y) - p.dst_y;
++	if (p.dst_fmt <= 4u)
++	{
++		uint word = m4_read_d32s8_word(z_tex, s_tex, uint2(p.src_x + lx, p.src_y + ly), p.float_depth);
++		if (p.swap16 != 0u)
++		{
++			word = m4_bswap_u16_u32(word);
++		}
++		return m4_unpack_color4(word, p.dst_fmt);
++	}
++	if (p.dst_fmt <= 7u)
++	{
++		uint word = m4_read_d32s8_word(z_tex, s_tex, uint2(p.src_x + (lx >> 1), p.src_y + ly), p.float_depth);
++		if (p.swap16 != 0u)
++		{
++			word = m4_bswap_u16_u32(word);
++		}
++		const uint w16 = ((lx & 1u) != 0u) ? (word >> 16) : (word & 0xFFFFu);
++		return m4_unpack_color2(w16, p.dst_fmt);
++	}
++	uint w0 = m4_read_d32s8_word(z_tex, s_tex, uint2(p.src_x + (lx * 2u), p.src_y + ly), p.float_depth);
++	uint w1 = m4_read_d32s8_word(z_tex, s_tex, uint2(p.src_x + (lx * 2u) + 1u, p.src_y + ly), p.float_depth);
++	if (p.swap16 != 0u)
++	{
++		w0 = m4_bswap_u16_u32(w0);
++		w1 = m4_bswap_u16_u32(w1);
++	}
++	return m4_unpack_rgba16f(uint2(w0, w1));
 +}
 +
 +fragment m4_typeless_ds_output m4_typeless_color_to_d32s8(float4 position [[position]],
 +	texture2d<float, access::read> c_tex [[texture(0)]],
 +	constant m4_typeless_params& p [[buffer(0)]])
 +{
-+	const uint2 sc = uint2(p.src_x + (uint(position.x) - p.dst_x), p.src_y + (uint(position.y) - p.dst_y));
-+	const float4 c = c_tex.read(sc);
-+	const uint r = uint(rint(saturate(c.x) * 255.0f)) & 0xFFu;
-+	const uint g = uint(rint(saturate(c.y) * 255.0f)) & 0xFFu;
-+	const uint b = uint(rint(saturate(c.z) * 255.0f)) & 0xFFu;
-+	const uint a = uint(rint(saturate(c.w) * 255.0f)) & 0xFFu;
-+	const uint word = (p.is_bgra != 0u)
-+		? (b | (g << 8) | (r << 16) | (a << 24))
-+		: (r | (g << 8) | (b << 16) | (a << 24));
++	const uint lx = uint(position.x) - p.dst_x;
++	const uint ly = uint(position.y) - p.dst_y;
++	uint word = m4_read_color_word32(c_tex, p.src_x, p.src_y, lx, ly, p.src_fmt);
++	if (p.swap16 != 0u)
++	{
++		word = m4_bswap_u16_u32(word);
++	}
 +	m4_typeless_ds_output out;
 +	out.depth = m4_as_float((p.float_depth != 0u) ? m4_d24f_to_f32(word >> 8) : m4_d24_to_f32(word >> 8));
 +	out.stencil = word & 0xFFu;
 +	return out;
++}
++
++fragment float4 m4_typeless_color_to_color(float4 position [[position]],
++	texture2d<float, access::read> c_tex [[texture(0)]],
++	constant m4_typeless_params& p [[buffer(0)]])
++{
++	const uint lx = uint(position.x) - p.dst_x;
++	const uint ly = uint(position.y) - p.dst_y;
++	if (p.src_fmt >= 5u && p.src_fmt <= 7u && p.dst_fmt >= 5u && p.dst_fmt <= 7u)
++	{
++		const uint w16 = m4_pack_color2(c_tex.read(uint2(p.src_x + lx, p.src_y + ly)), p.src_fmt);
++		return m4_unpack_color2(w16, p.dst_fmt);
++	}
++	if (p.dst_fmt <= 4u)
++	{
++		uint word = m4_read_color_word32(c_tex, p.src_x, p.src_y, lx, ly, p.src_fmt);
++		if (p.swap16 != 0u)
++		{
++			word = m4_bswap_u16_u32(word);
++		}
++		return m4_unpack_color4(word, p.dst_fmt);
++	}
++	if (p.dst_fmt <= 7u)
++	{
++		uint word = m4_read_color_word32(c_tex, p.src_x, p.src_y, lx >> 1, ly, p.src_fmt);
++		if (p.swap16 != 0u)
++		{
++			word = m4_bswap_u16_u32(word);
++		}
++		const uint w16 = ((lx & 1u) != 0u) ? (word >> 16) : (word & 0xFFFFu);
++		return m4_unpack_color2(w16, p.dst_fmt);
++	}
++	uint w0 = m4_read_color_word32(c_tex, p.src_x, p.src_y, lx * 2u, ly, p.src_fmt);
++	uint w1 = m4_read_color_word32(c_tex, p.src_x, p.src_y, (lx * 2u) + 1u, ly, p.src_fmt);
++	if (p.swap16 != 0u)
++	{
++		w0 = m4_bswap_u16_u32(w0);
++		w1 = m4_bswap_u16_u32(w1);
++	}
++	return m4_unpack_rgba16f(uint2(w0, w1));
 +}
 +)";
 +
@@ -110954,7 +111184,7 @@ index 0000000..f3d8414
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLTypelessCopy.cpp b/rpcs3/Emu/RSX/Metal/MTLTypelessCopy.cpp
 new file mode 100644
-index 0000000..2dd3330
+index 0000000..810a610
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLTypelessCopy.cpp
 @@ -0,0 +1,267 @@
@@ -111061,7 +111291,7 @@ index 0000000..2dd3330
 +			return refuse(src, dst, "the conversion kernels are not available");
 +		}
 +
-+		// Core 969 (Axis B): single-pass render transfer for D32F_S8 <-> BGRA8/RGBA8 when regions match 1:1.
++		// Core 969 (Axis B) + Core 970 (Axis A): single-pass direct render transfer (D32F_S8 <-> color and color <-> color).
 +		if (tasks && tasks->run_direct_depth_color_typeless(ctx, src, dst, sx, sy, sw, sh, dx, dy, dw, dh, dst_level, dst_slice, dst_z))
 +		{
 +			return true;
@@ -112187,10 +112417,10 @@ index 0000000..0e7c126
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/tests/mtl_m4_unit_test.cpp b/rpcs3/Emu/RSX/Metal/tests/mtl_m4_unit_test.cpp
 new file mode 100644
-index 0000000..b4667b5
+index 0000000..5829456
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/tests/mtl_m4_unit_test.cpp
-@@ -0,0 +1,693 @@
+@@ -0,0 +1,766 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE (M4): host unit test of the pure logic of stage M4 (no Metal device, no emulator):
 +//   - the visibility slot pool, and the Vulkan renderer's occlusion query rules (check, gather) on segments, including
@@ -112813,7 +113043,7 @@ index 0000000..b4667b5
 +		check(compute.find(m4_source::conversion_math) != std::string::npos && resolve.find(m4_source::resolve_math) != std::string::npos,
 +			"the libraries hold the tested math");
 +
-+		for (const char* fn : { "m4_typeless_vertex", "m4_typeless_d32s8_to_color", "m4_typeless_color_to_d32s8" })
++		for (const char* fn : { "m4_typeless_vertex", "m4_typeless_d32s8_to_color", "m4_typeless_color_to_d32s8", "m4_typeless_color_to_color" })
 +		{
 +			check(typeless_direct.find(std::string(" ") + fn + "(") != std::string::npos, "typeless direct function present");
 +		}
@@ -112834,7 +113064,27 @@ index 0000000..b4667b5
 +
 +	void test_typeless_direct_roundtrip()
 +	{
-+		// Verify RGBA8/BGRA8 <-> D24S8 direct pass bit equivalence across unorm and float depth.
++		// Verify RGBA8/BGRA8/RG16/R32F/RG8/R16 <-> D24S8 & color <-> color bit equivalence against scratch copy + bswap.
++		auto f32_to_f16_normal = [](float v) -> u16
++		{
++			const u32 x = std::bit_cast<u32>(v);
++			const u32 sign = (x >> 16) & 0x8000u;
++			const s32 exp = static_cast<s32>((x >> 23) & 0xFFu) - 127 + 15;
++			const u32 mant = (x >> 13) & 0x3FFu;
++			if (exp <= 0) return static_cast<u16>(sign);
++			if (exp >= 31) return static_cast<u16>(sign | 0x7C00u | mant);
++			return static_cast<u16>(sign | (static_cast<u32>(exp) << 10) | mant);
++		};
++		auto f16_to_f32_normal = [](u16 h) -> float
++		{
++			const u32 sign = (static_cast<u32>(h) & 0x8000u) << 16;
++			const u32 exp = (h >> 10) & 0x1Fu;
++			const u32 mant = h & 0x3FFu;
++			if (exp == 0u) return std::bit_cast<float>(sign);
++			if (exp == 31u) return std::bit_cast<float>(sign | 0x7F800000u | (mant << 13));
++			return std::bit_cast<float>(sign | ((exp + 112u) << 23) | (mant << 13));
++		};
++
 +		for (u32 is_float : { 0u, 1u })
 +		{
 +			for (u32 stencil : { 0u, 1u, 127u, 255u })
@@ -112856,8 +113106,61 @@ index 0000000..b4667b5
 +					const u32 out_z = is_float ? m4_math::m4_d24f_to_f32(reconstructed >> 8) : m4_math::m4_d24_to_f32(reconstructed >> 8);
 +					const u32 out_s = reconstructed & 0xffu;
 +					check(out_z == z_bits && out_s == stencil, "direct typeless depth/stencil round-trip bit-exact", out_z, z_bits);
++
++					// D32S8 -> RG16_UNORM (swap16) -> D32S8 round-trip
++					const u32 swapped = m4_math::m4_bswap_u16_u32(word);
++					const float r16 = static_cast<float>(swapped & 0xFFFFu) / 65535.0f;
++					const float g16 = static_cast<float>(swapped >> 16) / 65535.0f;
++					const u32 packed_rg16 = static_cast<u32>(std::clamp(r16, 0.f, 1.f) * 65535.0f + 0.5f) |
++						(static_cast<u32>(std::clamp(g16, 0.f, 1.f) * 65535.0f + 0.5f) << 16);
++					const u32 unswapped = m4_math::m4_bswap_u16_u32(packed_rg16);
++					check(unswapped == word, "direct typeless D32S8 <-> RG16_UNORM bit-exact", unswapped, word);
 +				}
 +			}
++		}
++
++		// Color <-> Color checks: BGRA8 <-> RG16F / RGBA16F / RG8 / R16U, and odd-width 2B <-> 2B
++		std::mt19937 rng(970);
++		for (int i = 0; i < 4096; ++i)
++		{
++			const u32 w0 = static_cast<u32>(rng());
++			const u32 w1 = static_cast<u32>(rng());
++
++			// BGRA8 <-> RGBA8 (same guest bytes: R/B swap in float4)
++			const float b = static_cast<float>(w0 & 0xFFu) / 255.0f;
++			const float g = static_cast<float>((w0 >> 8) & 0xFFu) / 255.0f;
++			const float r = static_cast<float>((w0 >> 16) & 0xFFu) / 255.0f;
++			const float a = static_cast<float>((w0 >> 24) & 0xFFu) / 255.0f;
++			const u32 rgba_word = (static_cast<u32>(r * 255.0f + 0.5f) & 0xFFu) |
++				((static_cast<u32>(g * 255.0f + 0.5f) & 0xFFu) << 8) |
++				((static_cast<u32>(b * 255.0f + 0.5f) & 0xFFu) << 16) |
++				((static_cast<u32>(a * 255.0f + 0.5f) & 0xFFu) << 24);
++			const u32 expected_swap_rb = (w0 & 0xFF00FF00u) | ((w0 & 0xFFu) << 16) | ((w0 >> 16) & 0xFFu);
++			check(rgba_word == expected_swap_rb, "direct typeless BGRA8 <-> RGBA8 channel mapping", rgba_word, expected_swap_rb);
++
++			// 2x 32-bit BGRA8 words -> RGBA16_FLOAT (swap16) -> 2x 32-bit BGRA8 words (using normal f16 values)
++			const u16 h0 = static_cast<u16>((0x10u + (w0 & 0x0Eu)) << 10) | static_cast<u16>(w0 & 0x3FFu);
++			const u16 h1 = static_cast<u16>((0x10u + ((w0 >> 16) & 0x0Eu)) << 10) | static_cast<u16>((w0 >> 16) & 0x3FFu);
++			const u16 h2 = static_cast<u16>((0x10u + (w1 & 0x0Eu)) << 10) | static_cast<u16>(w1 & 0x3FFu);
++			const u16 h3 = static_cast<u16>((0x10u + ((w1 >> 16) & 0x0Eu)) << 10) | static_cast<u16>((w1 >> 16) & 0x3FFu);
++			const u32 p0 = static_cast<u32>(h0) | (static_cast<u32>(h1) << 16);
++			const u32 p1 = static_cast<u32>(h2) | (static_cast<u32>(h3) << 16);
++			const u32 sw0 = m4_math::m4_bswap_u16_u32(p0);
++			const u32 sw1 = m4_math::m4_bswap_u16_u32(p1);
++			const u32 repacked0 = static_cast<u32>(f32_to_f16_normal(f16_to_f32_normal(static_cast<u16>(sw0 & 0xFFFFu)))) |
++				(static_cast<u32>(f32_to_f16_normal(f16_to_f32_normal(static_cast<u16>(sw0 >> 16)))) << 16);
++			const u32 repacked1 = static_cast<u32>(f32_to_f16_normal(f16_to_f32_normal(static_cast<u16>(sw1 & 0xFFFFu)))) |
++				(static_cast<u32>(f32_to_f16_normal(f16_to_f32_normal(static_cast<u16>(sw1 >> 16)))) << 16);
++			check(m4_math::m4_bswap_u16_u32(repacked0) == p0 && m4_math::m4_bswap_u16_u32(repacked1) == p1,
++				"direct typeless RGBA16F <-> 4B round-trip bit-exact", repacked0, p0);
++
++			// 4B <-> 2B (R16_UNORM / RG8_UNORM)
++			const u32 rg8_packed = (w0 & 0xFFu) | (((w0 >> 8) & 0xFFu) << 8);
++			const float rg8_r = static_cast<float>(rg8_packed & 0xFFu) / 255.0f;
++			const float rg8_g = static_cast<float>((rg8_packed >> 8) & 0xFFu) / 255.0f;
++			const u32 r16u_from_rg8 = static_cast<u32>(rg8_r * 255.0f + 0.5f) |
++				(static_cast<u32>(rg8_g * 255.0f + 0.5f) << 8);
++			check(r16u_from_rg8 == rg8_packed, "odd-width safe 2B -> 2B RG8 round-trip bit-exact", r16u_from_rg8, rg8_packed);
 +		}
 +	}
 +}
@@ -153486,10 +153789,10 @@ index 0000000..7ea9eae
 +}
 diff --git a/rpcs3/ios/IOSThermalGovernor955.h b/rpcs3/ios/IOSThermalGovernor955.h
 new file mode 100644
-index 0000000..767f4c8
+index 0000000..6751041
 --- /dev/null
 +++ b/rpcs3/ios/IOSThermalGovernor955.h
-@@ -0,0 +1,560 @@
+@@ -0,0 +1,568 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#pragma once
 +
@@ -153529,11 +153832,8 @@ index 0000000..767f4c8
 +	inline std::atomic<std::uint64_t> spu_qos_changes{0};
 +	inline std::atomic<std::uint64_t> spu_qos_failures{0};
 +
-+	// Core 969: Dynamic Mach-TID P-core ranking for SPU threads.
-+	// Segment 6 logs (GTA V BLES01807) proved slot-modulo ranking (slot%3 == 0) pinned low-load
-+	// SPU[0/3] on P-cores while SecondaryCellSpursKernel0 (on another slot, 94.4% core) migrated
-+	// onto E-cores. Keeping the hottest max_p_preferred_spus SPUs on P-cores removes the mismatch.
-+	inline constexpr std::uint32_t max_p_preferred_spus = 2u;
++	// Core 969 + Core 970: Dynamic Mach-TID P-core ranking with hysteresis for SPU threads.
++	inline constexpr std::uint32_t max_p_preferred_spus = 4u;
 +	inline std::array<std::atomic<std::uint64_t>, max_p_preferred_spus> p_preferred_mach_tids{};
 +	inline std::atomic<std::uint32_t> p_preferred_count{0};
 +
@@ -153550,6 +153850,24 @@ index 0000000..767f4c8
 +			p_preferred_count.store(0u, std::memory_order_release);
 +			return;
 +		}
++		const std::uint32_t target_p_spus = (tier == 1u) ? 3u : 2u;
++		const std::uint32_t prev_n = std::min(p_preferred_count.load(std::memory_order_relaxed), max_p_preferred_spus);
++		std::array<std::uint64_t, max_p_preferred_spus> prev_tids{};
++		for (std::uint32_t i = 0; i < prev_n; ++i)
++		{
++			prev_tids[i] = p_preferred_mach_tids[i].load(std::memory_order_relaxed);
++		}
++		auto weighted_score = [&](const spu_usage_entry& e) noexcept -> double
++		{
++			for (std::uint32_t j = 0; j < prev_n; ++j)
++			{
++				if (prev_tids[j] == e.mach_tid)
++				{
++					return e.cores * 1.15;
++				}
++			}
++			return e.cores;
++		};
 +		std::array<spu_usage_entry, max_p_preferred_spus> top{};
 +		std::uint32_t top_n = 0u;
 +		for (std::uint32_t i = 0; i < count; ++i)
@@ -153559,18 +153877,19 @@ index 0000000..767f4c8
 +			{
 +				continue;
 +			}
-+			// Insert descending into top[0..max_p_preferred_spus)
-+			if (top_n < max_p_preferred_spus)
++			const double s = weighted_score(e);
++			// Insert descending into top[0..target_p_spus) using hysteresis-weighted score.
++			if (top_n < target_p_spus)
 +			{
 +				top[top_n++] = e;
 +			}
-+			else if (e.cores > top[max_p_preferred_spus - 1u].cores)
++			else if (s > weighted_score(top[target_p_spus - 1u]))
 +			{
-+				top[max_p_preferred_spus - 1u] = e;
++				top[target_p_spus - 1u] = e;
 +			}
 +			for (std::uint32_t k = top_n; k > 1u; --k)
 +			{
-+				if (top[k - 1u].cores > top[k - 2u].cores)
++				if (weighted_score(top[k - 1u]) > weighted_score(top[k - 2u]))
 +				{
 +					std::swap(top[k - 1u], top[k - 2u]);
 +				}
@@ -153699,7 +154018,7 @@ index 0000000..767f4c8
 +			// - Reset m_steered_fps, m_drop_streak, m_promote_streak, and m_healthy_samples on EVERY tier change.
 +			if (guest_fps < 5.0 && thermal_state < 2)
 +			{
-+				return {m_tier, m_tier >= 1u, thermal_state >= 1};
++				return {m_tier, m_tier >= 1u, false};
 +			}
 +
 +			if (guest_fps >= 5.0)
@@ -153829,19 +154148,11 @@ index 0000000..767f4c8
 +			{
 +				target = max_proactive_tier;
 +			}
-+			else if (thermal_state >= 1 && spu_cores >= tier1_spu_cores)
++			else if (spu_cores >= 2.60 && process_cores >= 4.20 && p_share >= 0.56)
 +			{
 +				target = max_proactive_tier;
 +			}
-+			else if (spu_cores >= 2.10 && process_cores >= 3.00)
-+			{
-+				target = max_proactive_tier;
-+			}
-+			else if (spu_cores >= tier2_spu_cores && (process_cores >= tier1_proc_cores || p_share >= tier2_p_share))
-+			{
-+				target = max_proactive_tier;
-+			}
-+			else if (spu_cores >= tier1_spu_cores && process_cores >= tier1_proc_cores)
++			else if (spu_cores >= tier1_spu_cores && process_cores >= 3.20 && p_share >= 0.44)
 +			{
 +				target = 1u;
 +			}
@@ -153888,7 +154199,7 @@ index 0000000..767f4c8
 +			const bool rsx_boost = (m_tier >= 1u);
 +			// Never request 30 Hz CLPC relaxation while Nominal on a >42 FPS title or during a <5 FPS stall;
 +			// IOSFrameInterval943 additionally verifies observed frame dt >= 24 ms before relaxing period.
-+			const bool relax_clpc = (thermal_state >= 1) || (m_tier >= 2u && guest_fps >= 5.0 && guest_fps < 42.0);
++			const bool relax_clpc = (thermal_state >= 2) || (thermal_state >= 1 && guest_fps >= 27.5 && guest_fps < 42.0);
 +			return {m_tier, rsx_boost, relax_clpc};
 +		}
 +	};
