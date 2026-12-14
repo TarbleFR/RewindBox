@@ -92,26 +92,24 @@ static UIViewController* ARMSX2RootViewController(void) {
 @end
 
 static NSString* ARMSX2ThermalBadgeText(NSProcessInfoThermalState state, NSString* _Nullable localeIdentifier) {
-  NSString* prefix = ARMSX2LocalizedText(@"Therm", @"Therm", localeIdentifier);
-  NSString* level = nil;
-  switch (state) {
-    case NSProcessInfoThermalStateNominal:
-      level = ARMSX2LocalizedText(@"Nominal", @"Normal", localeIdentifier);
-      break;
-    case NSProcessInfoThermalStateFair:
-      level = ARMSX2LocalizedText(@"Fair", @"Modéré", localeIdentifier);
-      break;
-    case NSProcessInfoThermalStateSerious:
-      level = ARMSX2LocalizedText(@"Hot", @"Chaud", localeIdentifier);
-      break;
-    case NSProcessInfoThermalStateCritical:
-      level = ARMSX2LocalizedText(@"Critical", @"Critique", localeIdentifier);
-      break;
-    default:
-      level = @"—";
-      break;
-  }
-  return [NSString stringWithFormat:@"  %@: %@  ", prefix, level];
+  NSString* lang = ARMSX2CanonicalLocale(localeIdentifier);
+  NSDictionary<NSString*, NSArray<NSString*>*>* table = @{
+    @"en" : @[ @"Nominal", @"Fair", @"Hot", @"Critical" ],
+    @"fr" : @[ @"Normal", @"Modéré", @"Chaud", @"Critique" ],
+    @"de" : @[ @"Normal", @"Warm", @"Heiß", @"Kritisch" ],
+    @"es" : @[ @"Normal", @"Templado", @"Caliente", @"Crítico" ],
+    @"it" : @[ @"Normale", @"Tiepido", @"Caldo", @"Critico" ],
+    @"pt" : @[ @"Normal", @"Morno", @"Quente", @"Crítico" ],
+    @"id" : @[ @"Normal", @"Hangat", @"Panas", @"Kritis" ],
+    @"ru" : @[ @"Норма", @"Тёплый", @"Горячий", @"Критич." ],
+    @"ja" : @[ @"通常", @"やや高い", @"高温", @"危険" ],
+    @"ko" : @[ @"정상", @"약간 높음", @"높음", @"위험" ],
+    @"zh" : @[ @"正常", @"温热", @"过热", @"严重" ],
+    @"zh_Hant" : @[ @"正常", @"溫熱", @"過熱", @"嚴重" ],
+  };
+  NSArray<NSString*>* labels = table[lang] ?: table[@"en"];
+  const NSInteger clamped = (NSInteger)state < 0 ? 0 : ((NSInteger)state > 3 ? 3 : (NSInteger)state);
+  return [NSString stringWithFormat:@"  Therm: %@  ", labels[(NSUInteger)clamped]];
 }
 
 static UIColor* ARMSX2ThermalBadgeColor(NSProcessInfoThermalState state) {
@@ -463,6 +461,11 @@ static UIColor* ARMSX2ThermalBadgeColor(NSProcessInfoThermalState state) {
 }
 
 - (void)refreshThermalBadge {
+  if (!NSThread.isMainThread) {
+    __weak Armsx2GameViewController* weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf refreshThermalBadge]; });
+    return;
+  }
   if (!self.thermalBadgeLabel || self.performanceOverlayPreset <= 0) return;
   const NSProcessInfoThermalState state = NSProcessInfo.processInfo.thermalState;
   self.thermalBadgeLabel.text = ARMSX2ThermalBadgeText(state, self.uiLocale);
