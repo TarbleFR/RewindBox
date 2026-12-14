@@ -121,6 +121,9 @@ void RasterizerMetal::HandleMemoryWarning() {
     // Never trigger binary archive serialization during a memory emergency.
     res_cache.ClearAll(true);
     runtime.Finish();
+    res_cache.TickFrame();
+    runtime.ReleaseRetired();
+    instance.CommitResidencyIfNeeded();
     pipeline_cache.TrimTransientMemory();
 }
 
@@ -144,13 +147,16 @@ void RasterizerMetal::TickFrame() {
     }
 
     const u32 ram_x10 = instance.Metrics().last_ram_mb_x10.load(std::memory_order_relaxed);
-    if (consecutive_zero_draw_frames == 20u && ram_x10 >= 21000u &&
+    if (consecutive_zero_draw_frames == 20u && ram_x10 >= 19000u &&
         frame_counter >= last_inter_race_trim_frame + 180u) {
         last_inter_race_trim_frame = frame_counter;
         LOG_INFO(Render, "Metal: proactive inter-scene RAM trim ({:.1f} MiB)",
                  static_cast<double>(ram_x10) / 10.0);
         res_cache.ClearAll(true);
         runtime.Finish();
+        res_cache.TickFrame();
+        runtime.ReleaseRetired();
+        instance.CommitResidencyIfNeeded();
         pipeline_cache.TrimTransientMemory();
     }
 }
@@ -1497,7 +1503,7 @@ bool RasterizerMetal::AccelerateDisplay(const Pica::FramebufferConfig& config,
                 };
                 screen_info.display_texture = db.pin->texture;
                 screen_info.active_pin = db.pin;
-                db.pin->last_read_tick = runtime.GetResourceTick();
+                db.pin->last_read_tick = scheduler.CurrentTick();
                 return true;
             }
         }

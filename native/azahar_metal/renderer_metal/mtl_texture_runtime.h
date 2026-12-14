@@ -213,6 +213,7 @@ private:
     };
 
     [[nodiscard]] LearnedD24S8Readback* FindLearnedD24S8(PAddr addr) noexcept;
+    u64 KnownCompletedTick();
     [[nodiscard]] std::optional<u32> AcquirePreStageSlot(
         u32 width, u32 height, const std::shared_ptr<PreStagedDepth>& state) noexcept;
 #ifdef __OBJC__

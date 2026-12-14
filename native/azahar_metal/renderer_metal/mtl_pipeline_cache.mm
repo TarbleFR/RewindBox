@@ -62,12 +62,6 @@ void EnsureWorkerUtilityQoS() noexcept {
     SetWorkerQoS(QOS_CLASS_UTILITY);
 }
 
-void EnsureWorkerBackgroundQoS() noexcept {
-    // Boot manifest pre-warming runs strictly at background QoS on Apple Silicon E-cores
-    // so Dynarmic JIT compilation & UI never get preempted during startup.
-    SetWorkerQoS(QOS_CLASS_BACKGROUND);
-}
-
 void CanonicalizePipelineState(StaticPipelineInfo& st) noexcept {
     if (st.is_shadow_rendering) {
         st.blending = BlendingState{};
@@ -338,12 +332,12 @@ void MetalWorkerPool::WorkerLoop() {
             std::unique_lock lk{queue_mutex};
             work_cv.wait(lk, [this] {
                 return stop || !high_queue.empty() ||
-                       (!low_queue.empty() && active_low_tasks == 0);
+                       (!low_queue.empty() && active_low_tasks < 2);
             });
             if (!high_queue.empty()) {
                 task = std::move(high_queue.front());
                 high_queue.pop_front();
-            } else if (!low_queue.empty() && active_low_tasks == 0) {
+            } else if (!low_queue.empty() && active_low_tasks < 2) {
                 task = std::move(low_queue.front());
                 low_queue.pop_front();
                 is_low = true;
@@ -926,21 +920,21 @@ void PipelineCache::PrewarmFromManifest() {
 
     for (auto& vs_e : standalone_vs) {
         workers.QueueLowPriority([this, entry = std::move(vs_e)]() {
-            EnsureWorkerBackgroundQoS();
+            EnsureWorkerUtilityQoS();
             if (stop_prewarm.load(std::memory_order_acquire)) return;
             EnsureVertexCompiled(entry);
         });
     }
     for (auto& fs_e : standalone_fs) {
         workers.QueueLowPriority([this, entry = std::move(fs_e)]() {
-            EnsureWorkerBackgroundQoS();
+            EnsureWorkerUtilityQoS();
             if (stop_prewarm.load(std::memory_order_acquire)) return;
             EnsureFragmentCompiled(entry);
         });
     }
     for (auto& job : pso_jobs) {
         workers.QueueLowPriority([this, job = std::move(job)]() {
-            EnsureWorkerBackgroundQoS();
+            EnsureWorkerUtilityQoS();
             if (stop_prewarm.load(std::memory_order_acquire)) return;
             bool expected = false;
             if (!job.pso_entry->started.compare_exchange_strong(expected, true,

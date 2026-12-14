@@ -250,9 +250,8 @@ TextureRuntime::~TextureRuntime() {
 bool TextureRuntime::CanPreStageD24S8(const Surface& dest) const noexcept {
     return pre_stage_buffer != nil && pre_stage_mapped != nullptr && !dest.IsCustom() &&
            dest.levels == 1 && dest.texture_type == TextureType::Texture2D &&
-           dest.pixel_format == PixelFormat::D24S8 && dest.sample_count == 1 && dest.width >= 8 &&
-           dest.height >= 8 && dest.width <= 512 && dest.height <= 512 && (dest.width % 8) == 0 &&
-           (dest.height % 8) == 0 &&
+           dest.pixel_format == PixelFormat::D24S8 && dest.sample_count == 1 && dest.width >= 1 &&
+           dest.height >= 1 && dest.width <= 512 && dest.height <= 512 &&
            static_cast<u64>(dest.width) * static_cast<u64>(dest.height) * 4ULL <=
                PRE_STAGE_SLOT_SIZE;
 }
@@ -293,8 +292,7 @@ void TextureRuntime::LearnD24S8Readback(PAddr addr, bool needs_early_flush) noex
 
 std::optional<u32> TextureRuntime::AcquirePreStageSlot(
     u32 width, u32 height, const std::shared_ptr<PreStagedDepth>& state) noexcept {
-    if (!pre_stage_buffer || !pre_stage_mapped || !state || width < 8 || height < 8 ||
-        (width % 8) != 0 || (height % 8) != 0) {
+    if (!pre_stage_buffer || !pre_stage_mapped || !state || width == 0 || height == 0) {
         return std::nullopt;
     }
     const u32 byte_size = width * height * 4u;
@@ -663,12 +661,12 @@ void TextureRuntime::TrimIdleResources(u64 frame_number) {
         }
     }
 
-    const u64 idle_frames = ram_pressure ? 20u : 60u;
-    const u64 extra_slot_frames = ram_pressure ? 45u : 180u;
+    const u64 idle_frames = ram_pressure ? 30u : 60u;
+    const u64 extra_slot_frames = ram_pressure ? 180u : 300u;
     const u64 copy_idle_frames = ram_pressure ? 20u : 60u;
     const u64 base_idle_frames = ram_pressure ? 30u : 120u;
 
-    const u64 free_tick = GetResourceFreeTick();
+    const u64 free_tick = KnownCompletedTick();
     @autoreleasepool {
         for (Surface* s : live_surfaces) {
             if (!s) continue;
@@ -713,18 +711,24 @@ void TextureRuntime::TrimIdleResources(u64 frame_number) {
 }
 
 u64 TextureRuntime::GetResourceTick() {
-    return scheduler.CurrentTick();
+    return scheduler.HasActiveCommandBuffer() ? scheduler.CurrentTick()
+                                              : scheduler.LastSubmittedTick();
+}
+
+u64 TextureRuntime::KnownCompletedTick() {
+    scheduler.GetMasterSemaphore()->Refresh();
+    return scheduler.GetMasterSemaphore()->KnownGpuTick();
 }
 
 u64 TextureRuntime::GetResourceFreeTick() {
-    scheduler.GetMasterSemaphore()->Refresh();
-    return scheduler.GetMasterSemaphore()->KnownGpuTick();
+    return KnownCompletedTick() + 1u;
 }
 
 void TextureRuntime::Finish() {
     FlushDeferredDepthCopies();
     scheduler.Finish();
     ReleaseRetired();
+    instance.CommitResidencyIfNeeded();
 }
 
 void TextureRuntime::RetireTexture(id<MTLTexture> tex) {
@@ -741,8 +745,9 @@ void TextureRuntime::RetireTexture(id<MTLTexture> tex) {
 }
 
 void TextureRuntime::ReleaseRetired() {
+    const u64 free_tick = KnownCompletedTick();
+    blit_helper.PruneRetiredViews();
     if (retired_textures.empty()) return;
-    const u64 free_tick = GetResourceFreeTick();
     @autoreleasepool {
         auto it = std::remove_if(retired_textures.begin(), retired_textures.end(),
                                  [&](const RetiredTexture& r) {
@@ -1589,10 +1594,10 @@ void Surface::RotateSlot() {
     ClearPreStagedDepth();
     constexpr std::size_t MaxRingSlots = 2;
     constexpr std::size_t SteadyRingSlots = 1;
-    constexpr u64 IdleRetireTicks = 60;
+    constexpr u64 IdleRetireTicks = 1200;
     last_used_frame = runtime.CurrentFrame();
 
-    u64 free_tick = runtime.GetResourceFreeTick();
+    u64 free_tick = runtime.KnownCompletedTick();
     std::size_t reused_idx = ring_slots.size();
     for (std::size_t i = 0; i < ring_slots.size(); ++i) {
         const RingSlot& slot = ring_slots[i];
@@ -1632,7 +1637,7 @@ void Surface::RotateSlot() {
                     scheduler.WaitPresent4(ring_slots[best_idx].pin->last_present_tick);
                 }
             }
-            free_tick = runtime.GetResourceFreeTick();
+            free_tick = runtime.KnownCompletedTick();
             reused_idx = best_idx;
         }
     }

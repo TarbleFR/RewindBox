@@ -59,6 +59,7 @@ public:
                              id<MTLTexture> dst_tex, const VideoCore::TextureBlit& blit,
                              bool copy_stencil = true);
     void ClearTextureRect(id<MTLTexture> tex, const VideoCore::TextureClear& clear, bool is_color);
+    void PruneRetiredViews();
 #endif
 
 private:
@@ -72,7 +73,6 @@ private:
     id<MTLRenderPipelineState> GetClearDepthPipeline(MTLPixelFormat format, bool with_stencil);
     id<MTLRenderPipelineState> BuildRenderPSO(NSString* frag_name, MTLPixelFormat color_fmt,
                                               MTLPixelFormat depth_fmt, MTLPixelFormat stencil_fmt);
-    void PruneRetiredViews();
     id<MTLComputePipelineState> MakeComputePipeline(const char* name);
     void EnsureStencilStates();
 #endif

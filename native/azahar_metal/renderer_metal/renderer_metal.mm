@@ -793,16 +793,18 @@ void RendererMetal::RenderToLayer(void* layer_ptr, const Layout::FramebufferLayo
 
         // Series 16 Metal native equivalent: keep an active render pass open across Present
         // (up to 1 frame boundary) whenever the uncommitted command buffer contains no prior
-        // transfers and none of the presented textures are attached to the open pass.
+        // transfers, no deferred D24S8 copies await pass end, and none of the presented
+        // textures are attached to the open pass.
         const bool can_keep_pass_open =
             renderpass_cache.IsRendering() && renderpass_cache.KeptOpenFrames() < 1 &&
             !scheduler.HasPrePassCommands() &&
+            !rasterizer.Runtime().HasPendingDeferredDepthCopy() &&
             !renderpass_cache.UsesTexture(present_tex[0]) &&
             !renderpass_cache.UsesTexture(present_tex[1]) &&
             !renderpass_cache.UsesTexture(present_tex[2]);
 
         const u64 read_tick = can_keep_pass_open ? scheduler.LastSubmittedTick()
-                                                 : rasterizer.Runtime().GetResourceTick();
+                                                 : scheduler.CurrentTick();
         const u64 present_tick = (can_keep_pass_open && is_m4) ? scheduler.NextPresentTick4() : 0u;
         for (u32 i = 0; i < 3; ++i) {
             if (screen_infos[i].active_pin) {
@@ -991,7 +993,8 @@ void RendererMetal::SwapBuffers() {
     } else {
         instance.Metrics().duplicate_frames.fetch_add(1, std::memory_order_relaxed);
         if (renderpass_cache.IsRendering() && renderpass_cache.KeptOpenFrames() < 1 &&
-            !scheduler.HasPrePassCommands()) {
+            !scheduler.HasPrePassCommands() &&
+            !rasterizer.Runtime().HasPendingDeferredDepthCopy()) {
             renderpass_cache.NoteKeptOpenFrame();
         } else {
             scheduler.Flush();

@@ -175,9 +175,9 @@ void Scheduler::CommitSlot4(int slot_idx, u64 tick, id<CAMetalDrawable> drawable
         if (drawable) {
             [q4 signalDrawable:drawable];
             if (pace_60hz) {
-                // Avoid ProMotion 120Hz single-refresh (8.33ms) early flips that create 3:1
-                // frame-time sawtooth jitter on 60 FPS games, while keeping 16.67ms cadence intact.
-                [drawable presentAfterMinimumDuration:0.014];
+                // Keep minimum present duration at 10 ms (> 1 ProMotion 120 Hz refresh of 8.33 ms)
+                // with 6.67 ms headroom under 16.67 ms so frames do not slip to 3 refreshes (25 ms).
+                [drawable presentAfterMinimumDuration:0.010];
             } else {
                 [drawable present];
             }
@@ -415,7 +415,7 @@ void Scheduler::FlushAndPresent(id<CAMetalDrawable> drawable, bool pace_60hz) {
         }
         if (drawable) {
             if (pace_60hz) {
-                [cmd presentDrawable:drawable afterMinimumDuration:0.014];
+                [cmd presentDrawable:drawable afterMinimumDuration:0.010];
             } else {
                 [cmd presentDrawable:drawable];
             }
@@ -470,7 +470,7 @@ void Scheduler::PresentWithoutEndingPass(id<CAMetalDrawable> drawable,
         }
         if (drawable) {
             if (pace_60hz) {
-                [present_cmd presentDrawable:drawable afterMinimumDuration:0.014];
+                [present_cmd presentDrawable:drawable afterMinimumDuration:0.010];
             } else {
                 [present_cmd presentDrawable:drawable];
             }
