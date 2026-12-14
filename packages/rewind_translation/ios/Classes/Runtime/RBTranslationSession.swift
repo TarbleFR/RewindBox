@@ -750,7 +750,6 @@ public actor RBTranslationPipelineWorker {
                         }
                     } else if maxMotionWaitSeconds > 0 {
                         let maxDiff = unlocked.map(\.change.meanDiff).max() ?? 0.0
-                        let maxCellDiff = unlocked.map(\.change.maxCellDiff).max() ?? 0
                         let isCompactMenuOnly = unlocked.allSatisfy {
                             $0.entry.block.lineCount == 1 && $0.entry.block.sourceNormalizedBox.height < 0.11
                         }

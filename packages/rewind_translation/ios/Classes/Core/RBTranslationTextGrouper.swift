@@ -3079,7 +3079,6 @@ public enum RBTranslationTextGrouper {
         "START", "SELECT", "HOME", "OPTIONS", "SHARE", "PLUS", "MINUS",
         "L1", "L2", "R1", "R2", "ZL", "ZR",
     ]
-    private static let digitUnsafeButtons: Set<String> = ["L1", "L2", "R1", "R2", "ZL", "ZR", "PLUS", "MINUS"]
     private static let singleLetterButtons: Set<String> = ["A", "B", "X", "Y", "L", "R", "Z"]
 
     private static func buttonPlaceholderSentinel(for upperButton: String) -> String {
