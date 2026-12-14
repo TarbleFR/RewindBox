@@ -64,6 +64,15 @@ public struct RBTranslationStabilizer: Sendable {
                 let similarity = sameText ? 1.0 : Self.textSimilarity(prevNorm, candNorm)
                 let iouScore = Self.iou(previous.overlayNormalizedBox, candidate.overlayNormalizedBox)
 
+                let prevDigits = Self.digitSequences(in: prevNorm)
+                let candDigits = Self.digitSequences(in: candNorm)
+                let isCleanNumericLabelChange = previous.lineCount <= 1
+                    && candidate.lineCount <= 1
+                    && !prevDigits.isEmpty
+                    && !candDigits.isEmpty
+                    && prevDigits != candDigits
+                    && candidate.qualityScore >= max(0.72, previous.qualityScore - 0.04)
+
                 // Quality-gated stability lock:
                 // 1. Identical source text ALWAYS keeps the already-validated translation (zero churn).
                 // 2. Never let a shorter partial/truncated OCR subset overwrite a clean complete translation.
@@ -75,7 +84,7 @@ public struct RBTranslationStabilizer: Sendable {
                 //    OCR pass overwrite a clean complete translation!
                 // 6. On high-similarity OCR jitter (e.g. punctuation drift or single-char noise on the
                 //    same static dialogue), keep the existing translation unless the new reading is
-                //    strictly more complete OR meaningfully higher quality/confidence.
+                //    strictly more complete, a clean numeric label switch (`Slot 1` -> `Slot 2`), OR meaningfully higher quality/confidence.
                 // 7. Even when heavy OCR corruption drops similarity into [0.35, 0.65), NEVER let a
                 //    low-quality corrupted pass overwrite a clean previously validated dialogue!
                 let keepPreviousText: Bool
@@ -110,9 +119,7 @@ public struct RBTranslationStabilizer: Sendable {
                     let degradedProvisionalFollowup = (candNorm.count + 4 < prevNorm.count && candidate.qualityScore <= previous.qualityScore + 0.04)
                         || (previous.qualityScore >= 0.78 && candidate.qualityScore < previous.qualityScore - 0.10)
                     keepPreviousText = degradedProvisionalFollowup || nearIdenticalStableLock
-                } else if !forceReplace && !sameText && similarity >= 0.65
-                    && !(candidate.qualityScore >= 0.72 && Self.digitSequences(in: prevNorm) != Self.digitSequences(in: candNorm))
-                {
+                } else if !forceReplace && !sameText && similarity >= 0.65 && !isCleanNumericLabelChange {
                     let isSingleNameOrGlyphDrift = similarity >= 0.85 && abs(candNorm.count - prevNorm.count) <= 2
                     let candidateMoreComplete = candNorm.count >= prevNorm.count + 4
                         && candidate.qualityScore + 0.06 >= previous.qualityScore
