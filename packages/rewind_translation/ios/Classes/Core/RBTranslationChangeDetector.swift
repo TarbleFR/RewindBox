@@ -164,9 +164,65 @@ public struct RBTranslationChangeDetector: Sendable {
         return Double(total) / Double(count)
     }
 
+    /// Detects a full menu/layout switch between two dark-background screens (e.g. Option -> Language,
+    /// Dialogue -> Keyboard) using per-cell peak luma deltas where global mean luma stays below `sceneCutThreshold`.
+    public static func hasDarkToDarkLayoutShift(
+        previous: Signature,
+        current: Signature,
+        peakCellDelta: Int = 40,
+        minPeakChangedFraction: Double = 0.34,
+        minMeanPeakDiff: Double = 18.0
+    ) -> Bool {
+        let count = min(previous.grid.count, current.grid.count)
+        guard count > 0 else { return false }
+
+        var prevDarkCells = 0
+        var curDarkCells = 0
+        var totalMeanDelta = 0
+        var meanChangedCells = 0
+        for index in 0..<count {
+            let p = Int(previous.grid[index])
+            let c = Int(current.grid[index])
+            if p <= 55 { prevDarkCells += 1 }
+            if c <= 55 { curDarkCells += 1 }
+            let delta = abs(c - p)
+            totalMeanDelta += delta
+            if delta >= 12 {
+                meanChangedCells += 1
+            }
+        }
+        // Only treat as a dark-to-dark menu/screen shift when both frames are predominantly dark;
+        // bright sky/overworld water with scrolling clouds will stay false here.
+        let bothPredominantlyDark = Double(prevDarkCells) / Double(count) >= 0.50
+            && Double(curDarkCells) / Double(count) >= 0.50
+        guard bothPredominantlyDark else { return false }
+
+        let meanDiff = Double(totalMeanDelta) / Double(count)
+        let meanChangedFraction = Double(meanChangedCells) / Double(count)
+        if meanDiff >= 14.0 && meanChangedFraction >= 0.42 {
+            return true
+        }
+
+        guard previous.peakGrid.count == count, current.peakGrid.count == count else {
+            return false
+        }
+        var peakChangedCells = 0
+        var totalPeakDelta = 0
+        for index in 0..<count {
+            let pDelta = abs(Int(current.peakGrid[index]) - Int(previous.peakGrid[index]))
+            totalPeakDelta += pDelta
+            if pDelta >= peakCellDelta {
+                peakChangedCells += 1
+            }
+        }
+        let peakFraction = Double(peakChangedCells) / Double(count)
+        let meanPeakDiff = Double(totalPeakDelta) / Double(count)
+        return peakFraction >= minPeakChangedFraction && meanPeakDiff >= minMeanPeakDiff
+    }
+
     /// Returns true only when a genuine full-screen scene switch occurred between `previous` and `current`
-    /// (both high global mean delta AND a majority of grid cells changed), so localized moving sky/clouds
-    /// never unlock a static dialogue box while screen transitions (e.g. keyboard -> overworld) always do.
+    /// (both high global mean delta AND a majority of grid cells changed, OR a dark-to-dark layout shift),
+    /// so localized moving sky/clouds never unlock a static dialogue box while screen transitions always do.
     public static func hasMajorSceneShift(
         previous: Signature,
         current: Signature,
@@ -187,7 +243,8 @@ public struct RBTranslationChangeDetector: Sendable {
         }
         let mean = Double(total) / Double(count)
         let fraction = Double(changed) / Double(count)
-        return mean >= meanThreshold && fraction >= minChangedFraction
+        return (mean >= meanThreshold && fraction >= minChangedFraction)
+            || hasDarkToDarkLayoutShift(previous: previous, current: current)
     }
 
     /// Measures exact luma change strictly inside a single normalized ROI box (top-left coordinates).

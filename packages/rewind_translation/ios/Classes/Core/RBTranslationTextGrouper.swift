@@ -235,7 +235,7 @@ public enum RBTranslationTextGrouper {
         }
 
         // Leading comma or semicolon glued directly to or separated by a space from a short word
-        // (",Oros", ", Oros", ";foo") or standalone trailing-hyphen watermark fragments ("Super-") are OCR noise.
+        // (",Oros", ", Oros", ";foo") or standalone trailing-hyphen/dot watermark fragments ("Super-", "NIVEAU-.") are OCR noise.
         let tokens = trimmed.split(whereSeparator: \.isWhitespace)
         guard !tokens.isEmpty else { return true }
         if RBTranslationVisionEngine.hasLeadingStrayPunctuationPhrase(trimmed) {
@@ -244,9 +244,23 @@ public enum RBTranslationTextGrouper {
         if tokens.count == 1 && trimmed.hasSuffix("-") && !trimmed.hasSuffix("--") {
             return true
         }
+        if tokens.count <= 3 && (trimmed.hasSuffix("-.") || trimmed.hasSuffix(".-")) {
+            return true
+        }
 
-        // Slash-corrupted HUD counters ("1e0/0c0") or long altered score numbers ("o00000001000t")
-        // where lowercase letters are glued directly onto digits.
+        // Dense semicolon/asterisk/bullet OCR garbage inside short labels ("Langue;; ; ;;", "Language;; ; '*", "CK : i•••'I").
+        if trimmed.count <= 32 {
+            let heavyArtifactCount = trimmed.filter { $0 == ";" || $0 == "*" || $0 == "•" }.count
+            if heavyArtifactCount >= 3 {
+                return true
+            }
+            if heavyArtifactCount >= 2 && trimmed.contains("'") {
+                return true
+            }
+        }
+
+        // Slash-corrupted HUD counters ("1e0/0c0") or long altered score numbers ("o00000001000t",
+        // "HIGK-CDIIE OOOOOOOOTOOOI_") where lowercase/underscore letters are glued onto 0/O score digits.
         for tok in tokens {
             let s = String(tok).trimmingCharacters(in: CharacterSet(charactersIn: ".,!?'\"()"))
             if s.contains("/") && RBTranslationVisionEngine.hasLowercaseDigitCorruption(s) {
@@ -254,6 +268,19 @@ public enum RBTranslationTextGrouper {
             }
             let digitsInTok = s.unicodeScalars.filter { CharacterSet.decimalDigits.contains($0) }.count
             if digitsInTok >= 4 && RBTranslationVisionEngine.hasLowercaseDigitCorruption(s) {
+                return true
+            }
+            var zeroORun = 0
+            var maxZeroORun = 0
+            for ch in s {
+                if ch == "O" || ch == "o" || ch == "0" {
+                    zeroORun += 1
+                    if zeroORun > maxZeroORun { maxZeroORun = zeroORun }
+                } else {
+                    zeroORun = 0
+                }
+            }
+            if maxZeroORun >= 5 && s.contains(where: { ($0.isLetter && $0 != "O" && $0 != "o") || $0 == "_" }) {
                 return true
             }
         }
@@ -1845,6 +1872,53 @@ public enum RBTranslationTextGrouper {
             }
         }
 
+        // Case C: Secondary portrait row partially occluded by a hand cursor (e.g. only 1-2 cells like "FOX"
+        //         remaining readable directly beneath a confirmed >=3 ALL-CAPS portrait Row 1 in upper screen).
+        let rowMeta: [(avgY: CGFloat, avgH: CGFloat, indices: [Int])] = rows.compactMap { row in
+            guard !row.isEmpty else { return nil }
+            let sorted = row.sorted { lines[$0].screenNormalizedBox.minX < lines[$1].screenNormalizedBox.minX }
+            let avgY = sorted.map { lines[$0].screenNormalizedBox.midY }.reduce(0, +) / CGFloat(sorted.count)
+            let avgH = sorted.map { lines[$0].screenNormalizedBox.height }.reduce(0, +) / CGFloat(sorted.count)
+            return (avgY, avgH, sorted)
+        }
+        let anchorRows = wideRows.filter { row in
+            let allCapsCount = row.indices.filter { idx in
+                let t = lines[idx].text.trimmingCharacters(in: .whitespacesAndNewlines)
+                return t.allSatisfy { !$0.isLetter || $0.isUppercase }
+            }.count
+            return row.avgY <= 0.48 && (suppressed.contains(row.indices[0]) || allCapsCount >= 3)
+        }
+        for anchor in anchorRows {
+            let anchorMinX = anchor.indices.map { lines[$0].screenNormalizedBox.minX }.min() ?? 0
+            let anchorMaxX = anchor.indices.map { lines[$0].screenNormalizedBox.maxX }.max() ?? 1
+            for secondary in rowMeta {
+                let pitch = secondary.avgY - anchor.avgY
+                let avgH = max(0.01, (anchor.avgH + secondary.avgH) * 0.5)
+                guard pitch >= avgH * 1.8, pitch <= 0.36, secondary.avgY <= 0.62 else { continue }
+                let withinAnchorX = secondary.indices.allSatisfy { idx in
+                    let b = lines[idx].screenNormalizedBox
+                    return b.minX >= anchorMinX - 0.06 && b.maxX <= anchorMaxX + 0.06
+                }
+                guard withinAnchorX else { continue }
+                let rowSet = Set(anchor.indices).union(secondary.indices)
+                let hasInterveningText = lines.indices.contains { idx in
+                    guard !rowSet.contains(idx) else { return false }
+                    let b = lines[idx].screenNormalizedBox
+                    let betweenY = b.midY > anchor.avgY + avgH * 0.65 && b.midY < secondary.avgY - avgH * 0.65
+                    let overlapsX = min(b.maxX, anchorMaxX) - max(b.minX, anchorMinX) > 0.04
+                    return betweenY && overlapsX
+                }
+                guard !hasInterveningText else { continue }
+                let secAllCaps = secondary.indices.contains { idx in
+                    let t = lines[idx].text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return t.allSatisfy { !$0.isLetter || $0.isUppercase }
+                }
+                guard secAllCaps else { continue }
+                suppressed.formUnion(anchor.indices)
+                suppressed.formUnion(secondary.indices)
+            }
+        }
+
         return suppressed
     }
 
@@ -1866,9 +1940,16 @@ public enum RBTranslationTextGrouper {
         var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return raw }
 
-        // Strip spurious ASCII `- ` cursor artifact on colon-terminated keys (`- LEVEL :` -> `LEVEL :`,
-        // `- STOCK :` -> `STOCK :`) or on an isolated single-line UI menu cursor (`- New Game` -> `New Game`),
+        // Strip spurious ASCII `- ` or `*` cursor artifacts on colon-terminated keys (`- LEVEL :`, `*STOCK :`)
+        // or isolated menu cursors (`- New Game`), and trailing icon bullet specks (`Backup Clear •`),
         // without touching genuine multi-item bulleted lists (`- Item A\n- Item B`).
+        if text.hasPrefix("*") && !text.hasPrefix("**") {
+            let afterStar = String(text.dropFirst()).trimmingCharacters(in: .whitespaces)
+            let isColonKey = afterStar.hasSuffix(":") || afterStar.hasSuffix("：")
+            if isColonKey {
+                text = afterStar
+            }
+        }
         if text.hasPrefix("- ") {
             let afterDash = String(text.dropFirst(2)).trimmingCharacters(in: .whitespaces)
             let isColonKey = afterDash.hasSuffix(":") || afterDash.hasSuffix("：")
@@ -1879,6 +1960,12 @@ public enum RBTranslationTextGrouper {
                 && !endsWithSentenceTerminator(afterDash)
             if isColonKey || isIsolatedMenuCursor {
                 text = afterDash
+            }
+        }
+        if (text.hasSuffix(" •") || text.hasSuffix(" ·")), text.count <= 36 {
+            let stripped = String(text.dropLast(2)).trimmingCharacters(in: .whitespaces)
+            if stripped.count >= 3 {
+                text = stripped
             }
         }
 
@@ -1985,6 +2072,13 @@ public enum RBTranslationTextGrouper {
 
         if out.contains(":...") {
             out = out.replacingOccurrences(of: ":...", with: " : ...")
+        }
+        if out.contains(": . . .") {
+            out = out.replacingOccurrences(of: ": . . .", with: ": ... ")
+        } else if out.contains(": . .") {
+            out = out.replacingOccurrences(of: ": . .", with: ": ... ")
+        } else if out.contains(": ..") {
+            out = out.replacingOccurrences(of: ": ..", with: ": ... ")
         }
         if out.hasSuffix(".?") {
             out = String(out.dropLast(2)) + (srcEndsEllipsisQuestion ? "...?" : "?")
@@ -2825,7 +2919,7 @@ public enum RBTranslationTextGrouper {
             // from chaining together horizontally across portrait gutters.
             maxWordGap = min(0.017, avgH * 0.52)
         } else {
-            maxWordGap = min(0.068, max(avgH * 1.85, 0.048))
+            maxWordGap = min(0.082, max(avgH * 2.25, 0.056))
         }
         return gapX >= -minH * 0.35 && gapX <= maxWordGap
     }

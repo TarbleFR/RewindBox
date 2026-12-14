@@ -4264,4 +4264,249 @@ final class RewindTranslationTests: XCTestCase {
         ]
         XCTAssertEqual(RBTranslationTextGrouper.group(lines: normalComputerDialogue).count, 1)
     }
+
+    @MainActor
+    func testSeriousThermalPreservesAccurateOCRAndResponsiveCadence() {
+        // 1. Serious thermal pressure must keep `.accurate` OCR enabled (dropping to `.fast` only at `.critical`).
+        XCTAssertFalse(RBTranslationPipelineWorker.shouldUseFastOCR(thermalState: .nominal, forceRefresh: false))
+        XCTAssertFalse(RBTranslationPipelineWorker.shouldUseFastOCR(thermalState: .fair, forceRefresh: false))
+        XCTAssertFalse(RBTranslationPipelineWorker.shouldUseFastOCR(thermalState: .serious, forceRefresh: false))
+        XCTAssertTrue(RBTranslationPipelineWorker.shouldUseFastOCR(thermalState: .critical, forceRefresh: false))
+        XCTAssertFalse(RBTranslationPipelineWorker.shouldUseFastOCR(thermalState: .critical, forceRefresh: true))
+
+        // 2. Active settle probes under `.serious` and `.fair` must stay sub-250ms (no 840ms stall),
+        //    and idle RPG scanning must stay responsive so static windows translate well under 1 second.
+        let seriousSettle = RBTranslationSwiftSession.adaptiveIntervalSeconds(
+            thermalState: .serious,
+            usesDirectMetal: true,
+            unchangedStreak: 0,
+            awaitingSettle: true,
+            hasActiveOverlay: true
+        )
+        XCTAssertLessThanOrEqual(seriousSettle, 0.25)
+
+        let seriousIdle = RBTranslationSwiftSession.adaptiveIntervalSeconds(
+            thermalState: .serious,
+            usesDirectMetal: true,
+            unchangedStreak: 0,
+            awaitingSettle: false,
+            hasActiveOverlay: false
+        )
+        XCTAssertLessThanOrEqual(seriousIdle, 0.40)
+
+        let fairBackoffNoOverlay = RBTranslationSwiftSession.adaptiveIntervalSeconds(
+            thermalState: .fair,
+            usesDirectMetal: false,
+            unchangedStreak: 6,
+            awaitingSettle: false,
+            hasActiveOverlay: false
+        )
+        XCTAssertLessThanOrEqual(fairBackoffNoOverlay, 0.65)
+    }
+
+    @MainActor
+    func testMenuTranslationsStayFrozenAcrossCursorMovesAndClearOnDarkScreenSwitch() async {
+        let size = CGSize(width: 640, height: 360)
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = 1.0
+        fmt.opaque = true
+
+        func renderPillMenu(selectedIdx: Int) -> CGImage {
+            let titles = ["1P Game", "Training Mode", "Bonus 1 Practice", "Bonus2 Practice"]
+            return UIGraphicsImageRenderer(size: size, format: fmt).image { ctx in
+                UIColor(red: 0.05, green: 0.05, blue: 0.08, alpha: 1.0).setFill()
+                ctx.fill(CGRect(origin: .zero, size: size))
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: UIFont.systemFont(ofSize: 22, weight: .bold),
+                    .foregroundColor: UIColor.white,
+                ]
+                for (idx, title) in titles.enumerated() {
+                    let y: CGFloat = 50.0 + CGFloat(idx) * 72.0
+                    let pillRect = CGRect(x: 240, y: y, width: 320, height: 36)
+                    let bg = (idx == selectedIdx)
+                        ? UIColor(red: 0.85, green: 0.08, blue: 0.14, alpha: 1.0)
+                        : UIColor(red: 0.46, green: 0.48, blue: 0.72, alpha: 1.0)
+                    bg.setFill()
+                    UIBezierPath(roundedRect: pillRect, cornerRadius: 14).fill()
+                    (title as NSString).draw(at: CGPoint(x: 264, y: y + 4), withAttributes: attrs)
+                }
+            }.cgImage!
+        }
+
+        func renderSecondDarkScreen() -> CGImage {
+            UIGraphicsImageRenderer(size: size, format: fmt).image { ctx in
+                UIColor(red: 0.02, green: 0.03, blue: 0.05, alpha: 1.0).setFill()
+                ctx.fill(CGRect(origin: .zero, size: size))
+                let titleAttrs: [NSAttributedString.Key: Any] = [
+                    .font: UIFont.systemFont(ofSize: 26, weight: .bold),
+                    .foregroundColor: UIColor(red: 0.25, green: 0.85, blue: 0.35, alpha: 1.0),
+                ]
+                let itemAttrs: [NSAttributedString.Key: Any] = [
+                    .font: UIFont.systemFont(ofSize: 22, weight: .bold),
+                    .foregroundColor: UIColor(red: 0.90, green: 0.88, blue: 0.30, alpha: 1.0),
+                ]
+                ("Language" as NSString).draw(at: CGPoint(x: 80, y: 40), withAttributes: titleAttrs)
+                ("English" as NSString).draw(at: CGPoint(x: 80, y: 120), withAttributes: itemAttrs)
+                ("French" as NSString).draw(at: CGPoint(x: 80, y: 185), withAttributes: itemAttrs)
+                ("German" as NSString).draw(at: CGPoint(x: 80, y: 250), withAttributes: itemAttrs)
+            }.cgImage!
+        }
+
+        let detector = RBTranslationChangeDetector()
+        let sigSel0 = detector.signature(from: renderPillMenu(selectedIdx: 0))!
+        let sigSel1 = detector.signature(from: renderPillMenu(selectedIdx: 1))!
+        let sigSecondMenu = detector.signature(from: renderSecondDarkScreen())!
+        XCTAssertFalse(
+            RBTranslationChangeDetector.hasDarkToDarkLayoutShift(previous: sigSel0, current: sigSel1),
+            "Moving cursor pill between sibling items must NOT trigger a full screen switch"
+        )
+        XCTAssertTrue(
+            RBTranslationChangeDetector.hasDarkToDarkLayoutShift(previous: sigSel1, current: sigSecondMenu),
+            "Switching between two distinct dark-background menus must be detected via peak/cell deltas"
+        )
+
+        let mockTranslator = MockGameTranslator(prefix: "[FR] ")
+        let cache = RBTranslationCache(useDiskPersistence: false)
+        let metrics = RBTranslationMetricsJournal(engineId: "mupen", logURL: makeTempURL("menu_cursor_freeze.log"))
+        var settings = RBTranslationSettings.defaultSettings
+        settings.enabled = true
+        settings.sourceLanguage = "en"
+        settings.targetLanguage = "fr"
+
+        let worker = RBTranslationPipelineWorker(
+            settings: settings,
+            translator: mockTranslator,
+            cache: cache,
+            metrics: metrics,
+            outsideRescanIntervalSeconds: 0.4,
+            maxMotionWaitSeconds: 2.20,
+            requiredSettleQuietSeconds: 0.14
+        )
+
+        let imgSel0 = renderPillMenu(selectedIdx: 0)
+        let initial = await worker.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: imgSel0, screens: [.fullScreen], capturedAtUptime: 1.0, forceRefresh: true, visualProfile: .textured3D)
+        )
+        XCTAssertEqual(initial?.count, 4, "All 4 menu items must translate initially, got: \(initial?.map(\.translatedText) ?? [])")
+
+        // Cursor moves from item 0 to item 1: must NEVER erase/drop existing menu translations on the move frame.
+        let imgSel1 = renderPillMenu(selectedIdx: 1)
+        let onCursorMove = await worker.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: imgSel1, screens: [.fullScreen], capturedAtUptime: 2.0, forceRefresh: false, visualProfile: .textured3D)
+        )
+        XCTAssertNil(onCursorMove, "Same-screen highlight move must freeze existing overlay without clearing")
+
+        // Settled frame keeps all 4 menu translations present without disappearing.
+        let afterSettle = await worker.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: imgSel1, screens: [.fullScreen], capturedAtUptime: 2.25, forceRefresh: false, visualProfile: .textured3D)
+        )
+        XCTAssertEqual(afterSettle?.count, 4, "All 4 menu bubbles must stay intact after cursor move, got: \(afterSettle?.map(\.translatedText) ?? [])")
+
+        // Actual dark-to-dark menu switch replaces previous menu immediately.
+        let imgSecond = renderSecondDarkScreen()
+        let onDarkSwitch = await worker.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: imgSecond, screens: [.fullScreen], capturedAtUptime: 4.0, forceRefresh: false, visualProfile: .textured3D)
+        )
+        let onDarkSwitchSettled = await worker.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: imgSecond, screens: [.fullScreen], capturedAtUptime: 4.25, forceRefresh: false, visualProfile: .textured3D)
+        )
+        let finalTexts = (onDarkSwitchSettled ?? onDarkSwitch)?.map(\.sourceText) ?? []
+        XCTAssertFalse(finalTexts.contains("1P Game"), "Old menu bubbles must clear on dark-to-dark menu switch, got: \(finalTexts)")
+        XCTAssertFalse(finalTexts.contains("Training Mode"))
+    }
+
+    @MainActor
+    func testPartialPortraitRow2SuppressionThreeLetterUnknownCapsGibberishGlossaryAndStabilizer() {
+        let full = CGRect(x: 0, y: 0, width: 1, height: 1)
+
+        // 1. Secondary portrait row partially obscured by 1P cursor (`FOX` alone below `MARIO / DK / LINK / SAMUS`)
+        //    must still be suppressed as a portrait grid cell so `FOX` -> `Renard` never appears.
+        let partialRoster = [
+            RBRecognizedLine(text: "MARIO", confidence: 0.94, screenNormalizedBox: CGRect(x: 0.30, y: 0.16, width: 0.08, height: 0.03), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "DK", confidence: 0.92, screenNormalizedBox: CGRect(x: 0.42, y: 0.16, width: 0.05, height: 0.03), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "LINK", confidence: 0.94, screenNormalizedBox: CGRect(x: 0.54, y: 0.16, width: 0.07, height: 0.03), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "SAMUS", confidence: 0.94, screenNormalizedBox: CGRect(x: 0.66, y: 0.16, width: 0.08, height: 0.03), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "FOX", confidence: 0.92, screenNormalizedBox: CGRect(x: 0.55, y: 0.34, width: 0.06, height: 0.03), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "1 Player Game", confidence: 0.95, screenNormalizedBox: CGRect(x: 0.25, y: 0.06, width: 0.22, height: 0.045), screenIndex: 0, screenOutputRect: full),
+        ]
+        let groupedPartialRoster = RBTranslationTextGrouper.group(lines: partialRoster)
+        XCTAssertEqual(groupedPartialRoster.map(\.text), ["1 Player Game"], "Partial Row-2 portrait cell FOX must stay suppressed")
+
+        // 2. 3-letter unknown ALL-CAPS OCR noise ("POU") is treated as unknown/non-translatable,
+        //    while genuine 3-letter English UI words ("YES", "OFF", "NEW") stay translatable.
+        XCTAssertTrue(RBTranslationVisionEngine.isUnknownAllCapsProperNounOnMain("POU", languageCode: "en"))
+        XCTAssertFalse(RBTranslationVisionEngine.isUnknownAllCapsProperNounOnMain("YES", languageCode: "en"))
+        XCTAssertFalse(RBTranslationVisionEngine.isUnknownAllCapsProperNounOnMain("OFF", languageCode: "en"))
+        XCTAssertFalse(RBTranslationVisionEngine.isUnknownAllCapsProperNounOnMain("NEW", languageCode: "en"))
+
+        // 3. OCR garbage tokens & cursor artifacts observed in Segment 16 must reject or strip cleanly.
+        XCTAssertTrue(RBTranslationTextGrouper.isLikelyOCRGibberish("HIGK-CDIIE OOOOOOOOTOOOI_"))
+        XCTAssertTrue(RBTranslationTextGrouper.isLikelyOCRGibberish("Langue;; ; ;;"))
+        XCTAssertTrue(RBTranslationTextGrouper.isLikelyOCRGibberish("Language;; ; '*"))
+        XCTAssertTrue(RBTranslationTextGrouper.isLikelyOCRGibberish("CK : i•••'I"))
+        XCTAssertTrue(RBTranslationTextGrouper.isLikelyOCRGibberish("NIVEAU-."))
+
+        let noisyStockSamples: [RBTranslationVisionEngine.WordBoxSample] = [
+            .init(text: "*STOCK", screenNormalizedBox: CGRect(x: 0.52, y: 0.72, width: 0.11, height: 0.04)),
+            .init(text: ":", screenNormalizedBox: CGRect(x: 0.635, y: 0.72, width: 0.015, height: 0.04)),
+            .init(text: "i•••'I", screenNormalizedBox: CGRect(x: 0.68, y: 0.72, width: 0.12, height: 0.04)),
+        ]
+        let cleanedStockLines = RBTranslationVisionEngine.splitWordSamplesIntoLines(
+            noisyStockSamples, confidence: 0.90, screenIndex: 0, screenOutputRect: full, visualProfile: .textured3D
+        )
+        let groupedStock = RBTranslationTextGrouper.group(lines: cleanedStockLines)
+        XCTAssertEqual(groupedStock.map(\.text), ["STOCK :"])
+
+        let backupLines = [
+            RBRecognizedLine(text: "Backup Clear •", confidence: 0.92, screenNormalizedBox: CGRect(x: 0.28, y: 0.52, width: 0.34, height: 0.045), screenIndex: 0, screenOutputRect: full),
+        ]
+        XCTAssertEqual(RBTranslationTextGrouper.group(lines: backupLines).map(\.text), ["Backup Clear"])
+
+        // 4. Typography polish (`Cecil : . .D'accord.` -> `Cecil : ... D'accord.`) & universal gaming UI glossary.
+        XCTAssertEqual(
+            RBTranslationTextGrouper.polishTranslatedTypography(source: "Cecil:...Alright.", translated: "Cecil : . .D'accord.", targetLanguage: "fr"),
+            "Cecil : ... D'accord."
+        )
+        let uiCtx = RBTranslationGlossary.Context(isMenuOrShortLabel: true)
+        XCTAssertEqual(RBTranslationGlossary.lookupContextualUI(text: "Characters", sourceLanguage: "en", targetLanguage: "fr", context: uiCtx), "Personnages")
+        XCTAssertEqual(RBTranslationGlossary.lookupContextualUI(text: "Backup Clear", sourceLanguage: "en", targetLanguage: "fr", context: uiCtx), "Effacer sauvegarde")
+        XCTAssertEqual(RBTranslationGlossary.lookupContextualUI(text: "VS Record", sourceLanguage: "en", targetLanguage: "fr", context: uiCtx), "Records VS")
+        XCTAssertEqual(RBTranslationGlossary.lookupContextualUI(text: "Save Info", sourceLanguage: "en", targetLanguage: "fr", context: uiCtx), "Infos sauvegarde")
+        XCTAssertEqual(RBTranslationGlossary.lookupContextualUI(text: "Memo", sourceLanguage: "en", targetLanguage: "fr", context: uiCtx), "Mémo")
+
+        // 5. Stabilizer anti-truncation: a higher-scoring single-line truncated OCR read must NEVER replace
+        //    an already-validated complete multi-line dialogue translation.
+        var stabilizer = RBTranslationStabilizer()
+        let fullDlg = RBTranslatedTextBlock(
+            stableID: "act_dlg",
+            sourceText: "Celui qui a scellé votre pouvoir. Afin de restaurer votre pouvoir, vous devez raviver la foi du peuple.",
+            translatedText: "Celui qui a scellé votre pouvoir. Afin de restaurer votre pouvoir, vous devez raviver la foi du peuple.",
+            targetLanguage: "fr",
+            isRightToLeft: false,
+            overlayNormalizedBox: CGRect(x: 0.10, y: 0.65, width: 0.80, height: 0.25),
+            screenIndex: 0,
+            screenOutputRect: full,
+            lineCount: 4,
+            fromCache: false,
+            confidence: 0.84,
+            qualityScore: 0.82
+        )
+        let truncatedSub = RBTranslatedTextBlock(
+            stableID: "act_dlg",
+            sourceText: "Celui qui a scellé votre pouvoir.",
+            translatedText: "Celui qui a scellé votre pouvoir.",
+            targetLanguage: "fr",
+            isRightToLeft: false,
+            overlayNormalizedBox: CGRect(x: 0.10, y: 0.65, width: 0.80, height: 0.08),
+            screenIndex: 0,
+            screenOutputRect: full,
+            lineCount: 1,
+            fromCache: false,
+            confidence: 0.99,
+            qualityScore: 0.95
+        )
+        _ = stabilizer.update(with: [fullDlg], clearImmediatelyOnEmpty: false, forceReplace: false)
+        let afterTrunc = stabilizer.update(with: [truncatedSub], clearImmediatelyOnEmpty: false, forceReplace: false, replaceProvisional: true)
+        XCTAssertEqual(afterTrunc.first?.translatedText, fullDlg.translatedText)
+    }
 }

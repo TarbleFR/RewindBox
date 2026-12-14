@@ -80,9 +80,8 @@ public struct RBTranslationStabilizer: Sendable {
                 if sameText && !forceReplace {
                     keepPreviousText = true
                 } else if !forceReplace
-                    && previous.qualityScore >= 0.72
+                    && previous.qualityScore >= 0.65
                     && Self.isTruncatedSubsetOfPrevious(previous: prevNorm, candidate: candNorm)
-                    && candidate.qualityScore <= previous.qualityScore + 0.05
                 {
                     keepPreviousText = true
                 } else if !forceReplace

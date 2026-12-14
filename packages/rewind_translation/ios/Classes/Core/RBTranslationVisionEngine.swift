@@ -1017,13 +1017,20 @@ public struct RBTranslationVisionEngine: Sendable {
             return false
         }
         let cleaned = trailing.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleaned.isEmpty, cleaned.count <= 2 else { return false }
+        guard !cleaned.isEmpty, cleaned.count <= 8 else { return false }
         let lower = cleaned.lowercased()
         if legitimateShortColonSettingValues.contains(lower) {
             return false
         }
-        let iconOrNoiseChars = Set("<>•●▪▫○◆◇@*_~^-+=|/\\!?ocOlIx")
-        return cleaned.allSatisfy { $0.isNumber || iconOrNoiseChars.contains($0) }
+        let iconOrNoiseChars = Set("<>•●▪▫○◆◇@*_~^-+=|/\\!?ocOlIxi'\"`")
+        guard cleaned.allSatisfy({ $0.isNumber || iconOrNoiseChars.contains($0) }) else {
+            return false
+        }
+        if cleaned.count <= 2 {
+            return true
+        }
+        // Longer multi-char tails (e.g. "i•••'I" from life/stock spheres) must contain at least one symbol/glyph.
+        return cleaned.contains(where: { !"ocOlIxi".contains($0) && !$0.isNumber })
     }
 
     /// Pure testable helper splitting a multi-word Vision observation using exact per-word bounding boxes
@@ -1384,7 +1391,7 @@ public struct RBTranslationVisionEngine: Sendable {
             return false
         }
         let core = trimmed.trimmingCharacters(in: CharacterSet(charactersIn: ".,!?;:'\"()[]{}"))
-        guard core.count >= 4, core.allSatisfy({ $0.isASCII && $0.isLetter && $0.isUppercase }) else {
+        guard core.count >= 3, core.allSatisfy({ $0.isASCII && $0.isLetter && $0.isUppercase }) else {
             return false
         }
 
