@@ -1,4 +1,4 @@
-From a2122ba337d2a3de2ced577d1ccfaa09ca22b798 Mon Sep 17 00:00:00 2001
+From 74a4fcad3ffa19b238bd4208dba9e84dc3e857b3 Mon Sep 17 00:00:00 2001
 From: RewindBox <rewindbox@local>
 Date: Tue, 15 Dec 2026 00:31:31 +0100
 Subject: [PATCH] RewindBox: nxnative PSO catalog adapter and incremental
@@ -107,7 +107,7 @@ index 60ba93f8a..68698f6b6 100644
      atomic_store(&g_link_stop, 0); atomic_store(&g_present_discard, 0);
 diff --git a/graphics/nvn/gfx/nvn/rb_nxnative_catalog.inc b/graphics/nvn/gfx/nvn/rb_nxnative_catalog.inc
 new file mode 100644
-index 000000000..ba3c7369a
+index 000000000..7a576697e
 --- /dev/null
 +++ b/graphics/nvn/gfx/nvn/rb_nxnative_catalog.inc
 @@ -0,0 +1,571 @@
@@ -135,7 +135,7 @@ index 000000000..ba3c7369a
 +// 弱链接[nvntest]：rb_sync_nxnative_stages
 +extern int rb_sync_nxnative_stages(const char *game, const char *wire_path, const char *catalog_path,
 +                                   const char *gid, int (*cancel)(void *), void *ctx,
-+                                   uint64_t stats[8], rb_inflate_fn inflate,
++                                   uint64_t stats[8], rb_stage_inflate inflate,
 +                                   void (*progress)(void *, uint64_t, uint64_t),
 +                                   rb_reference_spill spill) __attribute__((weak_import));
 +
