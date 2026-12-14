@@ -2,8 +2,8 @@
  "schema": 1,
  "status": "verified",
  "component": "rpcs3",
- "build": 968,
- "note": "RPCS3 Core 968 = Core 967 + Metal 4 compilation fix, quit/shutdown hang fix, and ZCULL/DMA/Metal 4 pipeline fixes (30 already-carried LF files in core968-from-967.patch, 0 new files, 0 newly carried upstream files, 538 postimages; MoltenVK dep run 49210882595 for host bridge 222f9344 unchanged) from LiveDebug capture 8a4a426d/seg6 of IPA 929 / Core 967 on GTA V (BLES01807, iPhone 16 Pro Max, A18 Pro, iOS 26; Metal 4 native: OOM/R-B swap resolved and wfe_verdict=1 restored, but 10.9-17.1 FPS with frame_p99_ms up to 1746.425 ms, gpu_waits=8359/5s, hint_flushes=10051/5s, rsx_fifo_busy=98%, 73k transient images/views, +4 draw_pipelines -> 2.8 FPS stall, plus game quit/exit hang reported by user). (1) Metal 4 build & quit/shutdown hang fix: MTLOverlays.cpp includes MTLTexture.h; MTLGSRender::{on_init_thread,on_exit,wait_for_offloader_recovery,post_flush_request} sets m_exiting + resets m_offloader_deadlock + resolves queued m_flush_queue before command wait_idle; MTLCommandContext::wait() uses 500 ms bounded wait after 2 slow intervals when stopping; System.cpp Emulator::GracefulShutdown caps RPCS3_IOS force-kill timeout (500 ms initial, +1500 ms sysutil read, 2500 ms max). (2) Metal 4 ZCULL edge flush & DMA wait removal: MTLQueries.cpp + MTLGSRender.{h,cpp} port IOSZcullEdgeFlush954 & CELL561/659 pass-boundary early submit (targets 8359 gpu_waits / 10051 hint_flushes / 98% rsx_fifo_busy); MTLTextureCache::cleanup_after_dma_transfers() replaces unconditional submit_and_wait() with conditional submit_and_continue() and includes <algorithm>/<bit>. (3) Metal 4 pipeline/resource hardening across Metal backend files & RPCS3IOSPlatform.mm: async/warm PSO and transient buffer/texture improvements already packaged in Core 968 patch closure. (4) Compilation & verification: rpcs3-metal-checks run 49327261103 (all 12 steps green including iOS 26 SDK Metal 4 and macOS GPU probe) and rpcs3-core610 run 49327261515 (source 0fd6fd3f8, job 151786401930, 0 new counters, build-only; hostTests: not-run). Codegen identities unchanged (PPU a987639e9f838d1c, SPU 477a3fa442d27917). Not run on an iPhone.",
+ "build": 969,
+ "note": "RPCS3 Core 969 = Core 968 + 6-axis GTA V BLES01807 / Metal 4 optimization and default MetalFX 4 Frame Generation (22 already-carried LF files in core969-from-968.patch, 0 new files, 0 newly carried upstream files, 538 postimages; MoltenVK dep run 49210882595 for host bridge 222f9344 unchanged). Axes: (A) scoped RSX guest-memory write revalidation (ios_rsx_wrote_guest_memory) + periodic texture residency eviction & stale texture sweep in MTLTextureCache/MTLGSRender; (B) single-pass D32F_S8 <-> BGRA8/RGBA8 typeless transfer render pass + reusable MTLStorageModePrivate GPU scratch (MTLM4Shaders.h, MTLComputeTasks, MTLTypelessCopy, MTLBlit) + unit tests & iOS AIR compile (m4_typeless_direct.metal, m4_framegen.metal); (C) TBDR read-only attachment direct sampling with cross-tile WAR guards, hardware MTLLoadActionClear via try_clear_as_load_op(), and prepare_rtts() DMA batching in MTLDraw.cpp; (D) 32-byte static zero push-constants, split VS/FS table rebinds, and 1-entry DS MRU in MTLDraw.cpp; (E) dynamic Mach-TID SPU P-core ranking keeping hottest SPUs (e.g. SecondaryCellSpursKernel0) on P-cores in IOSThermalGovernor955 / RPCS3IOSPerformance; (F) native Metal 4 Frame Generation enabled by default via experimental.metal_frame_gen=Automatic (weak-loaded MTLFXFrameInterpolator + 1/4-res optical flow with dt 12..110 ms, thermal < 2, overlay/pause/quit/background safety in MTLAPIApple.mm / MTLGSRender.cpp / MTLCommandContext.cpp). Compilation & verification: rpcs3-metal-checks run 49351793739 (12/12 steps green including iOS 26 SDK Metal 4, MSL air, UBSan host tests, macOS GPU probe) and rpcs3-core610 run 49351793747 (source a6a1bd247, job 151874778324, build-only; hostTests: not-run). Codegen identities unchanged (PPU a987639e9f838d1c, SPU 477a3fa442d27917). Nothing measured on an iPhone.",
  "producer": {
   "workflow": ".github/workflows/rpcs3-core610.yml",
   "validationMode": "build-only",
@@ -16,43 +16,43 @@
     "Read the declared Core build",
     "Select the retained Core toolchain",
     "Restore compiler objects of the same frozen recipe",
-    "Authenticate the Core 968 source closure and the native dependency",
+    "Authenticate the Core 969 source closure and the native dependency",
     "Preserve the authenticated preflight",
-    "Compile and link the actual iPhone Core 968",
-    "Verify the actual binary and write its Core 968 identity",
+    "Compile and link the actual iPhone Core 969",
+    "Verify the actual binary and write its Core 969 identity",
     "Preserve an unverified binary and actual inputs after metadata failure",
     "Record observed compiler-cache counters and compile duration",
-    "Upload the verified Core 968 without an application delivery",
+    "Upload the verified Core 969 without an application delivery",
     "Preserve compiler objects for the same recipe",
     "Preserve real diagnostics including partial failures",
     "Post Checkout immutable candidate and retained source history",
     "Complete job"
    ],
-   "source": "0fd6fd3f8de929b8e4b994f803bb15c031f842e2",
-   "run": 49327261515,
+   "source": "a6a1bd2472beb9f2b3053de2ab8cc99deb882195",
+   "run": 49351793747,
    "attempt": 1,
-   "job": 151786401930,
-   "artifact": 16777008442,
-   "name": "RPCS3Core-968-0fd6fd3f8de929b8e4b994f803bb15c031f842e2",
-   "bytes": 30712064,
-   "sha256": "3403220a098eb6239faf9445ea6da10b7e306a597a7fcca21c6fe387bfbddb9c",
-   "expiresAt": "2027-01-13T16:14:19Z"
+   "job": 151874778324,
+   "artifact": 16789518884,
+   "name": "RPCS3Core-969-a6a1bd2472beb9f2b3053de2ab8cc99deb882195",
+   "bytes": 30737134,
+   "sha256": "0c693dfa663fa7b75142389ff050ecea8bfe39d331fa7bccf6afd8ca9638d287",
+   "expiresAt": "2027-01-13T18:00:27Z"
   },
   "hostTests": {
    "mode": "not-run"
   }
  },
  "core": {
-  "type": "rpcs3-ios-core968",
-  "dylibBytes": 81418432,
-  "dylibSha256": "f731b11733fd735cf9ac116cd8d0c40563349ee1a25743647b8786789dcf1b38",
-  "identitySha256": "1636351a247c2079ac17d3ad07847db91d00dd632a1858a1390bdb4a9816c4b0",
+  "type": "rpcs3-ios-core969",
+  "dylibBytes": 81474336,
+  "dylibSha256": "5c1d751944775c4382148a19a484cd1f168288c381974c75200271f0d8c4c68b",
+  "identitySha256": "9617170be4417a502a4e56b22e99826d8502c0cfde6d01fed6799b5b927695ac",
   "proofMember": "core610-proof.json",
-  "proofSha256": "74284fdc05294580d12a110a48f48d6df0999a6226f32f93c77cc822f241da50",
-  "payloadFingerprint": "7fc0d01dc34ea86dc1f0178cda911800b88a8d7bf00d48b7a428599db0c345dd"
+  "proofSha256": "eab0f0d80832ef036ff633bcc11b1f3209b67d297b32c57c9ed6e70921ef51df",
+  "payloadFingerprint": "a3ec0b695adecfc0af4f918a126c4ee752d7a61f9e3c19cf988f85d37960151a"
  },
  "canonical": {
-  "patchSha256": "a1146550dc54ec46b445737fe71753c8e21e96626f0daabaf924133f3b7f1ce6",
+  "patchSha256": "835df3728d9c20bf7dff29c1e7588cbf4ab4a857cfac3d3774ebd38e5e747a94",
   "postimages": 538,
   "upstreamCommit": "22f1152783cef1f7e04af7b1c895173e28fd5b03"
  },
@@ -312,9 +312,9 @@
  ],
  "cachePath": "build/rpcs3-core-component",
  "replaces": {
-  "source": "8e32117dad15e84c29564a7122a3cdb25f2fa23d",
-  "run": 49212631573,
-  "artifact": 16722088515,
-  "payloadFingerprint": "c7f02c5d75c3b296285ee4548b13218361a7044c4725e3aec484464736749d42"
+  "source": "0fd6fd3f8de929b8e4b994f803bb15c031f842e2",
+  "run": 49327261515,
+  "artifact": 16777008442,
+  "payloadFingerprint": "7fc0d01dc34ea86dc1f0178cda911800b88a8d7bf00d48b7a428599db0c345dd"
  }
 }
