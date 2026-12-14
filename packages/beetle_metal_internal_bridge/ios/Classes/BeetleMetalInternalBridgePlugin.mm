@@ -2007,6 +2007,10 @@ static const int kBeetleMetalStateSlots = 5;
     NeoBeetleMetalMetrics m{};
     self.api->get_metrics(self.instance, &m);
     const char* therm = (m.thermal_state == 0) ? "Nom" : (m.thermal_state == 1 ? "Fair" : (m.thermal_state == 2 ? "Hot!" : "Crit!"));
+    const BOOL isM4 = (std::strstr(m.gpu_name, "Metal 4") != nullptr);
+    const char* apiTag = m.metalfx_spatial_active
+        ? (isM4 ? "MetalFX 4" : "MetalFX")
+        : (m.hdr_active ? (isM4 ? "HDR M4" : "HDR") : (isM4 ? "Metal 4" : "Metal 3"));
     _hudLabel.text = [NSString stringWithFormat:
         @" Nat %.1f | Pres %.1f | Dup %.0f | FI %.0f | Spd %.0f%% | %ux%u %s\n"
          " CPU %.1fms GPU %.1fms p95 %.1fms | %.0fMB | %s | %s",
@@ -2014,8 +2018,7 @@ static const int kBeetleMetalStateSlots = 5;
         m.emulation_speed_pct, m.internal_width, m.internal_height,
         m.jit_active ? "JIT" : "Interp",
         m.cpu_ms, m.gpu_ms, m.frametime_p95_ms,
-        m.resident_memory_mb, therm,
-        m.metalfx_spatial_active ? "MetalFX" : (m.hdr_active ? "HDR" : "Metal")];
+        m.resident_memory_mb, therm, apiTag];
 }
 
 static NSString* ControllerModeShortLabel(uint32_t mode) {
@@ -2581,11 +2584,17 @@ static NSString* AspectModeLabel(uint32_t m) {
         }],
     ];
 
+    BOOL isM4Menu = NO;
+    if (self.api && self.instance) {
+        NeoBeetleMetalMetrics mm{};
+        self.api->get_metrics(self.instance, &mm);
+        isM4Menu = (std::strstr(mm.gpu_name, "Metal 4") != nullptr);
+    }
     NSMutableArray* sections = [@[
         @{ @"title" : @"Session", @"rows" : sessionRows },
         @{ @"title" : @"Manettes (ce jeu)", @"rows" : ctrlRows },
         @{ @"title" : @"Sauvegardes", @"rows" : stateRows },
-        @{ @"title" : @"Rendu Metal 3.0", @"rows" : gfxRows },
+        @{ @"title" : (isM4Menu ? @"Rendu Metal 4" : @"Rendu Metal 3.0"), @"rows" : gfxRows },
         @{ @"title" : @"Système", @"rows" : sysRows },
     ] mutableCopy];
 
@@ -2863,6 +2872,12 @@ static NSString* AspectModeLabel(uint32_t m) {
         NSString* fwPath = BeetleMetalFrameworkPath();
         BOOL fwPresent = (fwPath.length > 0 && [NSFileManager.defaultManager isReadableFileAtPath:fwPath]);
         id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
+        BOOL metal4Supported = NO;
+#if defined(__IPHONE_26_0) && (__IPHONE_OS_VERSION_MAX_ALLOWED >= __IPHONE_26_0)
+        if (@available(iOS 26.0, *)) {
+            metal4Supported = (dev != nil && dev.hasUnifiedMemory && [dev supportsFamily:MTLGPUFamilyMetal4]);
+        }
+#endif
         BOOL mfxSpatial = NO;
         if (@available(iOS 16.0, *)) {
             mfxSpatial = (dev != nil && [MTLFXSpatialScalerDescriptor supportsDevice:dev]);
@@ -2874,6 +2889,7 @@ static NSString* AspectModeLabel(uint32_t m) {
             @"available" : @(fwPresent && dev != nil),
             @"frameworkPresent" : @(fwPresent),
             @"metalDevice" : dev.name ?: @"",
+            @"metal4Supported" : @(metal4Supported),
             @"jitHelperPresent" : @(BeetleMetalJitFindHelperBundleIdentifier().length > 0),
             @"abiVersion" : @(NEO_BEETLE_METAL_ABI_VERSION),
             @"metalfxSpatialSupported" : @(mfxSpatial),

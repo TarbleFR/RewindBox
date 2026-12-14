@@ -1,9 +1,10 @@
 // Copyright 2026 RewindBox
 // Licensed under GPLv3 or any later version.
 //
-// Native Metal 3.0 Presentation, Post-Processing (FSR1 MIT, CAS, FXAA, SMAA MIT,
-// Anime4K, CRT, Bloom, Full Color Grading, HDR/EDR), MetalFX Spatial,
-// NeoSlangRenderer hook, and opt-in iOS 26 Frame Interpolation (MTLFX / VideoToolbox).
+// Native Metal 4 Presentation, Post-Processing (FSR1 MIT, CAS, FXAA, SMAA MIT,
+// Anime4K, CRT, Bloom, Full Color Grading, HDR/EDR), MetalFX 4 Spatial,
+// NeoSlangRenderer hook (cross-queue bridged on Metal 4), and opt-in iOS 26
+// Frame Interpolation (MTLFX / VideoToolbox), with clean Metal 3 fallback on iOS < 26.
 
 #ifndef BEETLE_METAL_PRESENTATION_H
 #define BEETLE_METAL_PRESENTATION_H
@@ -14,6 +15,7 @@
 
 #include <cstdint>
 #include "BeetleMetalCoreABI.h"
+#include "rhi_metal/mtl4_context.h"
 
 namespace BeetleMetal {
 
@@ -48,7 +50,7 @@ struct PresentStats {
 
 class MetalPresenter {
 public:
-    MetalPresenter(id<MTLDevice> device, id<MTLLibrary> library, id<MTLBinaryArchive> archive);
+    MetalPresenter(MetalRuntime* runtime, id<MTLLibrary> library, id<MTLBinaryArchive> archive);
     ~MetalPresenter();
 
     void SetMainLayer(CAMetalLayer* layer, uint32_t width, uint32_t height);
@@ -58,16 +60,14 @@ public:
     void EvictTransientTargets();
 
     // Encodes post-processing, optional MetalFX Spatial, optional SMAA, optional
-    // NeoSlangRenderer hook, optional bloom, color grading + HDR, and presents to
-    // main (and optional AirPlay) CAMetalLayer.
-    void Present(id<MTLCommandBuffer> cmd,
-                 id<MTLCommandQueue> queue,
-                 const PresentFrameInput& input,
+    // NeoSlangRenderer hook, optional bloom, color grading + HDR, and queues
+    // drawables for main (and optional AirPlay) CAMetalLayer presentation.
+    void Present(const PresentFrameInput& input,
                  double lastGpuMs,
                  PresentStats& outStats);
 
     // Copy last presented image into CPU RGBA8 buffer for screenshots
-    int CaptureLastRGBA(id<MTLCommandQueue> queue, uint8_t** outRgba, uint32_t* outW, uint32_t* outH);
+    int CaptureLastRGBA(uint8_t** outRgba, uint32_t* outW, uint32_t* outH);
 
 private:
     id<MTLRenderPipelineState> BuildPostPSO(NSString* vertName,
@@ -78,13 +78,13 @@ private:
     void EnsureMetalFXSpatial(uint32_t inW, uint32_t inH, uint32_t outW, uint32_t outH, MTLPixelFormat fmt);
     void ConfigureLayerPixelFormat(CAMetalLayer* layer, bool wantHdr);
     void ComputeViewportRect(uint32_t drawW, uint32_t drawH, float contentAspect, float outRect[4]) const;
-    void TryEmitInterpolatedFrame(id<MTLCommandQueue> queue,
-                                  id<MTLTexture> prevTex,
+    void TryEmitInterpolatedFrame(id<MTLTexture> prevTex,
                                   id<MTLTexture> curTex,
                                   const PresentFrameInput& input,
                                   double lastGpuMs,
                                   PresentStats& stats);
 
+    MetalRuntime* rt_ = nullptr;
     id<MTLDevice> device_ = nil;
     id<MTLLibrary> library_ = nil;
     id<MTLBinaryArchive> archive_ = nil;

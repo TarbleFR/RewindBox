@@ -20,5 +20,5 @@
   "minimum_ios": "18.0",
   "jit_arena_bytes": 16777216,
   "license": "GPL-3.0-or-later",
-  "notes": "Standalone native Apple Metal 3.0 PlayStation Core for RewindBox. Preserves Lightrec ARM64 16 MiB RW/RX JIT, SMC fix, interpreter fallback, and Lot 30 CPU/GTE/SPU/PGXP/rhi_tt optimizations. Zero Vulkan, zero MoltenVK, zero OpenGL, zero Libretro runtime."
+  "notes": "Standalone native Apple Metal 4 PlayStation Core for RewindBox (automatic Metal 3 fallback on iOS 18-25). Preserves Lightrec ARM64 16 MiB RW/RX JIT, SMC fix, interpreter fallback, and Lot 30 CPU/GTE/SPU/PGXP/rhi_tt optimizations. Zero Vulkan, zero MoltenVK, zero OpenGL, zero Libretro runtime."
 }

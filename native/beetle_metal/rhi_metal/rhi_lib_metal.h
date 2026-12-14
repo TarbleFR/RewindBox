@@ -1,7 +1,7 @@
 // Copyright 2026 RewindBox
 // Licensed under GPLv3 or any later version.
 //
-// Native Apple Metal 3.0 RHI interface for BeetleMetalCore.
+// Native Apple Metal 4 RHI interface for BeetleMetalCore (with Metal 3 fallback on iOS < 26).
 // Plugs directly into Beetle PSX's rhi_intf.c with ZERO Vulkan, MoltenVK, or OpenGL.
 
 #ifndef BEETLE_METAL_RHI_LIB_METAL_H
@@ -143,6 +143,7 @@ void rhi_metal_host_record_frame_phases(const RhiMetalHostPhaseStats* phases);
 void rhi_metal_host_reset_metrics_window(void);
 void rhi_metal_host_get_metrics(NeoBeetleMetalMetrics* out_metrics);
 int  rhi_metal_host_capture_screenshot(uint8_t** out_rgba, uint32_t* out_w, uint32_t* out_h);
+bool rhi_metal_host_is_metal4_active(void);
 
 #ifdef __cplusplus
 }

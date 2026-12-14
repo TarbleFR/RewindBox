@@ -22,7 +22,7 @@ import 'retroachievements_hash_service.dart';
 /// PlayStation 1 emulation engine choice during Metal-native coexistence.
 /// Never falls back silently between engines without explicit user choice.
 enum Ps1EngineBackend {
-  /// New standalone Apple Metal 3.0 native engine (`BeetleMetalCore.framework`).
+  /// Standalone Apple Metal 4 native engine (`BeetleMetalCore.framework`, with Metal 3 fallback on iOS < 26).
   metalNative,
 
   /// Existing Libretro Beetle PSX HW core (Vulkan / MoltenVK).
@@ -914,11 +914,11 @@ abstract final class BeetleMetalInternalService {
     try {
       await LocalDevVpnRouteService.ensureReachable();
     } catch (e) {
-      _log.i('[BeetleMetal] LocalDevVPN unavailable ($e); launching in Interpreter + Metal 3.0 mode.');
+      _log.i('[BeetleMetal] LocalDevVPN unavailable ($e); launching in Interpreter + Metal 4 mode.');
       return false;
     }
     if (!await PairingFileService.hasStoredPairingFile()) {
-      _log.i('[BeetleMetal] No stored pairing file; launching in Interpreter + Metal 3.0 mode.');
+      _log.i('[BeetleMetal] No stored pairing file; launching in Interpreter + Metal 4 mode.');
       return false;
     }
     try {

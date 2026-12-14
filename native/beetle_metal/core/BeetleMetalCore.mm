@@ -679,9 +679,10 @@ static void RefreshDiscInfoAndSessionMetaLocked(NeoBeetleMetalInstance* inst) {
     inst->discSerial = serialBuf[0] ? serialBuf : "unknown";
     inst->discTitle = titleBuf;
     inst->discCompatFlags = compatFlags;
+    const char* coreVer = rhi_metal_host_is_metal4_active() ? "2.0-metal4" : "2.0-metal3";
     rhi_metal_host_set_session_info(
         inst->sessionId.c_str(),
-        "1.0-metal",
+        coreVer,
         inst->discSerial.c_str(),
         inst->discTitle.c_str(),
         inst->discCompatFlags);
@@ -999,7 +1000,9 @@ static void EmulationLoop(NeoBeetleMetalInstance* inst) {
 // ============================================================================
 
 static const char* ApiCoreVersion(void) {
-    return "BeetleMetalCore 1.0 (Beetle PSX 10e4b0c6 + Lot30 + Metal 3.0)";
+    return rhi_metal_host_is_metal4_active()
+        ? "BeetleMetalCore 2.0 (Beetle PSX 10e4b0c6 + Lot30 + Metal 4)"
+        : "BeetleMetalCore 2.0 (Beetle PSX 10e4b0c6 + Lot30 + Metal 3.0)";
 }
 
 static const char* ApiSourceRevision(void) {
@@ -1158,7 +1161,10 @@ static int ApiLoadGame(NeoBeetleMetalInstance* inst, const NeoBeetleMetalLaunchC
     rhi_metal_host_set_cache_dir(inst->cacheDir.c_str());
     rhi_metal_host_set_content_paths(inst->savesDir.c_str(), inst->romPath.c_str());
     rhi_metal_host_set_log_path(inst->logPath.c_str());
-    rhi_metal_host_set_session_info(inst->sessionId.c_str(), "1.0-metal", "unknown", "", 0);
+    rhi_metal_host_set_session_info(
+        inst->sessionId.c_str(),
+        rhi_metal_host_is_metal4_active() ? "2.0-metal4" : "2.0-metal3",
+        "unknown", "", 0);
     rhi_metal_host_apply_config(&inst->graphics);
 
     gActive = inst;
@@ -1216,12 +1222,16 @@ static int ApiLoadGame(NeoBeetleMetalInstance* inst, const NeoBeetleMetalLaunchC
     ApplyPortControllerTypeLocked(inst, 0, inst->pads[0].deviceType.load(std::memory_order_relaxed), true);
     ApplyPortControllerTypeLocked(inst, 1, inst->pads[1].deviceType.load(std::memory_order_relaxed), true);
 
+    const bool isMetal4 = rhi_metal_host_is_metal4_active();
     WriteSessionLogLine(
         inst,
-        "[beetle-metal] startup confirmed engine=BeetleMetalCore core_ver=1.0-metal backend=%s "
+        "[beetle-metal] startup confirmed engine=BeetleMetalCore core_ver=%s backend=%s "
         "serial=%s title=\"%s\" compat=0x%x scale=%.2fx jit_requested=%d jit_installed=%d "
         "target_fps=%.3f ls_dpad=%u",
-        (inst->graphics.renderer_mode == NEO_PS1_RENDERER_METAL) ? "metal" : "software",
+        isMetal4 ? "2.0-metal4" : "2.0-metal3",
+        (inst->graphics.renderer_mode == NEO_PS1_RENDERER_METAL)
+            ? (isMetal4 ? "metal4" : "metal3")
+            : "software",
         inst->discSerial.c_str(),
         inst->discTitle.c_str(),
         inst->discCompatFlags,

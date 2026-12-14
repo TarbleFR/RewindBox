@@ -1,11 +1,12 @@
 // Copyright 2026 RewindBox
 // Licensed under GPLv3 or any later version.
 //
-// Native Metal 3.0 Presentation & Post-Processing Pipeline for BeetleMetalCore.
+// Native Metal 4 Presentation & Post-Processing Pipeline for BeetleMetalCore
+// (with automatic Metal 3 fallback on iOS < 26).
 // - Precompiled default.metallib + persistent MTLBinaryArchive.
 // - MIT SMAA 3-pass (AreaTex + SearchTex), AMD FSR 1 (EASU+RCAS), CAS, FXAA,
 //   Anime4K, CRT, Bloom, Full Color Grading, HDR/EDR, NeoSlangRenderer hook.
-// - Genuine MetalFX Spatial (MTLFXSpatialScaler, iOS 16+).
+// - Genuine MetalFX Spatial (MTL4FXSpatialScaler on Metal 4 / MTLFXSpatialScaler on Metal 3).
 // - MetalFX Temporal is intentionally NOT faked with zero motion vectors.
 // - Opt-in iOS 26 Frame Interpolation (MTLFXFrameInterpolator / VideoToolbox
 //   VTLowLatencyFrameInterpolation), OFF by default, with strict scene-cut,
@@ -29,7 +30,7 @@
 
 namespace BeetleMetal {
 
-static id<MTLTexture> CreateTargetTex(id<MTLDevice> dev, uint32_t w, uint32_t h,
+static id<MTLTexture> CreateTargetTex(MetalRuntime* rt, id<MTLDevice> dev, uint32_t w, uint32_t h,
                                       MTLPixelFormat fmt, MTLTextureUsage usage,
                                       MTLStorageMode storage = MTLStorageModePrivate) {
     w = std::max(1u, std::min(w, 8192u));
@@ -40,13 +41,16 @@ static id<MTLTexture> CreateTargetTex(id<MTLDevice> dev, uint32_t w, uint32_t h,
                                                                                 mipmapped:NO];
     desc.storageMode = storage;
     desc.usage = usage;
-    return [dev newTextureWithDescriptor:desc];
+    id<MTLTexture> tex = [dev newTextureWithDescriptor:desc];
+    if (rt && tex) rt->TrackAllocation(tex);
+    return tex;
 }
 
-MetalPresenter::MetalPresenter(id<MTLDevice> device, id<MTLLibrary> library, id<MTLBinaryArchive> archive)
-    : device_(device), library_(library), archive_(archive) {
+MetalPresenter::MetalPresenter(MetalRuntime* runtime, id<MTLLibrary> library, id<MTLBinaryArchive> archive)
+    : rt_(runtime), device_(runtime ? runtime->Device() : nil), library_(library), archive_(archive) {
     psoCache_ = [NSMutableDictionary dictionary];
     sadScratchBuf_ = [device_ newBufferWithLength:sizeof(uint32_t) options:MTLResourceStorageModeShared];
+    if (rt_ && sadScratchBuf_) rt_->TrackAllocation(sadScratchBuf_);
 
     id<MTLFunction> diffFn = [library_ newFunctionWithName:@"psx_frame_diff_comp"];
     if (diffFn) {
@@ -69,7 +73,16 @@ MetalPresenter::MetalPresenter(id<MTLDevice> device, id<MTLLibrary> library, id<
 }
 
 MetalPresenter::~MetalPresenter() {
+    if (rt_) {
+        if (mainLayer_) rt_->DetachLayerResidency(mainLayer_);
+        if (externalLayer_) rt_->DetachLayerResidency(externalLayer_);
+    }
     EvictTransientTargets();
+    if (rt_) {
+        if (smaaAreaTex_) rt_->RetireAllocation(smaaAreaTex_);
+        if (smaaSearchTex_) rt_->RetireAllocation(smaaSearchTex_);
+        if (sadScratchBuf_) rt_->RetireAllocation(sadScratchBuf_);
+    }
     smaaAreaTex_ = nil;
     smaaSearchTex_ = nil;
     psoCache_ = nil;
@@ -79,6 +92,9 @@ MetalPresenter::~MetalPresenter() {
 
 void MetalPresenter::SetMainLayer(CAMetalLayer* layer, uint32_t width, uint32_t height) {
     const bool layerChanged = (mainLayer_ != layer);
+    if (layerChanged && mainLayer_ && rt_) {
+        rt_->DetachLayerResidency(mainLayer_);
+    }
     mainLayer_ = layer;
     surfaceW_ = std::max(1u, width);
     surfaceH_ = std::max(1u, height);
@@ -90,6 +106,7 @@ void MetalPresenter::SetMainLayer(CAMetalLayer* layer, uint32_t width, uint32_t 
             // Set framebufferOnly only on initial attach so RewindTranslation's temporary
             // framebufferOnly=NO override survives orientation and skin layout resizes.
             mainLayer_.framebufferOnly = YES;
+            if (rt_) rt_->AttachLayerResidency(mainLayer_);
         }
         if (mainLayer_.drawableSize.width <= 0 || mainLayer_.drawableSize.height <= 0) {
             mainLayer_.drawableSize = CGSizeMake(surfaceW_, surfaceH_);
@@ -102,12 +119,16 @@ void MetalPresenter::SetMainLayer(CAMetalLayer* layer, uint32_t width, uint32_t 
 
 void MetalPresenter::SetExternalLayer(CAMetalLayer* layer) {
     const bool layerChanged = (externalLayer_ != layer);
+    if (layerChanged && externalLayer_ && rt_) {
+        rt_->DetachLayerResidency(externalLayer_);
+    }
     externalLayer_ = layer;
     configGen_++;
     if (externalLayer_ && layerChanged) {
         externalLayer_.device = device_;
         externalLayer_.maximumDrawableCount = 3;
         externalLayer_.framebufferOnly = YES;
+        if (rt_) rt_->AttachLayerResidency(externalLayer_);
         ConfigureLayerPixelFormat(externalLayer_, cfg_.hdr_enabled != 0);
     }
 }
@@ -150,6 +171,16 @@ void MetalPresenter::ConfigureLayerPixelFormat(CAMetalLayer* layer, bool wantHdr
 }
 
 void MetalPresenter::EvictTransientTargets() {
+    if (rt_) {
+        if (pingTex_) rt_->RetireAllocation(pingTex_);
+        if (pongTex_) rt_->RetireAllocation(pongTex_);
+        if (smaaEdgeTex_) rt_->RetireAllocation(smaaEdgeTex_);
+        if (smaaWeightTex_) rt_->RetireAllocation(smaaWeightTex_);
+        if (bloomA_) rt_->RetireAllocation(bloomA_);
+        if (bloomB_) rt_->RetireAllocation(bloomB_);
+        if (prevNativeTex_) rt_->RetireAllocation(prevNativeTex_);
+        if (metalfxSpatial_) rt_->RetireAllocation(metalfxSpatial_);
+    }
     pingTex_ = nil;
     pongTex_ = nil;
     smaaEdgeTex_ = nil;
@@ -215,6 +246,7 @@ void MetalPresenter::EnsureSmaaLuts() {
                         mipmapLevel:0
                           withBytes:areaTexBytes
                         bytesPerRow:AREATEX_PITCH];
+        if (rt_ && smaaAreaTex_) rt_->TrackAllocation(smaaAreaTex_);
     }
     if (!smaaSearchTex_) {
         MTLTextureDescriptor* d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR8Unorm
@@ -228,6 +260,7 @@ void MetalPresenter::EnsureSmaaLuts() {
                           mipmapLevel:0
                             withBytes:searchTexBytes
                           bytesPerRow:SEARCHTEX_PITCH];
+        if (rt_ && smaaSearchTex_) rt_->TrackAllocation(smaaSearchTex_);
     }
 }
 
@@ -235,8 +268,17 @@ void MetalPresenter::EnsureIntermediateTargets(uint32_t w, uint32_t h, MTLPixelF
                                                bool needSmaa, bool needBloom) {
     const MTLTextureUsage rw = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
     if (cachedW_ != w || cachedH_ != h || cachedFmt_ != fmt) {
-        pingTex_ = CreateTargetTex(device_, w, h, fmt, rw);
-        pongTex_ = CreateTargetTex(device_, w, h, fmt, rw);
+        if (rt_) {
+            if (pingTex_) rt_->RetireAllocation(pingTex_);
+            if (pongTex_) rt_->RetireAllocation(pongTex_);
+            if (smaaEdgeTex_) rt_->RetireAllocation(smaaEdgeTex_);
+            if (smaaWeightTex_) rt_->RetireAllocation(smaaWeightTex_);
+            if (bloomA_) rt_->RetireAllocation(bloomA_);
+            if (bloomB_) rt_->RetireAllocation(bloomB_);
+            if (prevNativeTex_) rt_->RetireAllocation(prevNativeTex_);
+        }
+        pingTex_ = CreateTargetTex(rt_, device_, w, h, fmt, rw);
+        pongTex_ = CreateTargetTex(rt_, device_, w, h, fmt, rw);
         smaaEdgeTex_ = nil;
         smaaWeightTex_ = nil;
         bloomA_ = nil;
@@ -249,49 +291,46 @@ void MetalPresenter::EnsureIntermediateTargets(uint32_t w, uint32_t h, MTLPixelF
     }
     if (needSmaa && (!smaaEdgeTex_ || !smaaWeightTex_)) {
         EnsureSmaaLuts();
-        smaaEdgeTex_ = CreateTargetTex(device_, w, h, MTLPixelFormatRG8Unorm,
+        smaaEdgeTex_ = CreateTargetTex(rt_, device_, w, h, MTLPixelFormatRG8Unorm,
                                        MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
-        smaaWeightTex_ = CreateTargetTex(device_, w, h, MTLPixelFormatRGBA8Unorm,
+        smaaWeightTex_ = CreateTargetTex(rt_, device_, w, h, MTLPixelFormatRGBA8Unorm,
                                          MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
     } else if (!needSmaa && (smaaEdgeTex_ || smaaWeightTex_)) {
+        if (rt_) {
+            if (smaaEdgeTex_) rt_->RetireAllocation(smaaEdgeTex_);
+            if (smaaWeightTex_) rt_->RetireAllocation(smaaWeightTex_);
+        }
         smaaEdgeTex_ = nil;
         smaaWeightTex_ = nil;
     }
     if (needBloom && (!bloomA_ || !bloomB_)) {
         uint32_t bw = std::max(1u, w / 4u);
         uint32_t bh = std::max(1u, h / 4u);
-        bloomA_ = CreateTargetTex(device_, bw, bh, fmt, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
-        bloomB_ = CreateTargetTex(device_, bw, bh, fmt, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
+        bloomA_ = CreateTargetTex(rt_, device_, bw, bh, fmt, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
+        bloomB_ = CreateTargetTex(rt_, device_, bw, bh, fmt, MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead);
     } else if (!needBloom && (bloomA_ || bloomB_)) {
+        if (rt_) {
+            if (bloomA_) rt_->RetireAllocation(bloomA_);
+            if (bloomB_) rt_->RetireAllocation(bloomB_);
+        }
         bloomA_ = nil;
         bloomB_ = nil;
     }
 }
 
 void MetalPresenter::EnsureMetalFXSpatial(uint32_t inW, uint32_t inH, uint32_t outW, uint32_t outH, MTLPixelFormat fmt) {
-    if (@available(iOS 16.0, *)) {
-        if (![MTLFXSpatialScalerDescriptor supportsDevice:device_]) {
-            metalfxSpatial_ = nil;
-            return;
-        }
-        if (metalfxSpatial_ && mfxInW_ == inW && mfxInH_ == inH && mfxOutW_ == outW && mfxOutH_ == outH && mfxFmt_ == fmt) {
-            return;
-        }
-        MTLFXSpatialScalerDescriptor* desc = [MTLFXSpatialScalerDescriptor new];
-        desc.inputWidth = inW;
-        desc.inputHeight = inH;
-        desc.outputWidth = outW;
-        desc.outputHeight = outH;
-        desc.colorTextureFormat = fmt;
-        desc.outputTextureFormat = fmt;
-        desc.colorProcessingMode = (cfg_.hdr_enabled != 0)
-            ? MTLFXSpatialScalerColorProcessingModeHDR
-            : MTLFXSpatialScalerColorProcessingModePerceptual;
-        id<MTLFXSpatialScaler> scaler = [desc newSpatialScalerWithDevice:device_];
-        metalfxSpatial_ = scaler;
-        if (scaler) {
-            mfxInW_ = inW; mfxInH_ = inH; mfxOutW_ = outW; mfxOutH_ = outH; mfxFmt_ = fmt;
-        }
+    if (!rt_) return;
+    if (metalfxSpatial_ && mfxInW_ == inW && mfxInH_ == inH && mfxOutW_ == outW && mfxOutH_ == outH && mfxFmt_ == fmt) {
+        return;
+    }
+    if (metalfxSpatial_) {
+        rt_->RetireAllocation(metalfxSpatial_);
+        metalfxSpatial_ = nil;
+    }
+    id scaler = rt_->CreateMetalFXSpatialScaler(inW, inH, outW, outH, fmt, cfg_.hdr_enabled != 0);
+    metalfxSpatial_ = scaler;
+    if (scaler) {
+        mfxInW_ = inW; mfxInH_ = inH; mfxOutW_ = outW; mfxOutH_ = outH; mfxFmt_ = fmt;
     }
 }
 
@@ -341,30 +380,20 @@ void MetalPresenter::ComputeViewportRect(uint32_t drawW, uint32_t drawH, float c
     }
 }
 
-static void EncodeFullscreenPass(id<MTLCommandBuffer> cmd,
+static void EncodeFullscreenPass(MetalRuntime* rt,
                                  id<MTLRenderPipelineState> pso,
                                  id<MTLTexture> dst,
                                  id<MTLTexture> t0,
                                  id<MTLTexture> t1,
                                  id<MTLTexture> t2,
                                  const PSXPostUniforms& u) {
-    if (!pso || !dst) return;
-    MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
-    rp.colorAttachments[0].texture = dst;
-    rp.colorAttachments[0].loadAction = MTLLoadActionDontCare;
-    rp.colorAttachments[0].storeAction = MTLStoreActionStore;
-    id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:rp];
-    [enc setRenderPipelineState:pso];
-    [enc setFragmentBytes:&u length:sizeof(u) atIndex:0];
-    if (t0) [enc setFragmentTexture:t0 atIndex:0];
-    if (t1) [enc setFragmentTexture:t1 atIndex:1];
-    if (t2) [enc setFragmentTexture:t2 atIndex:2];
-    [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
-    [enc endEncoding];
+    if (!rt || !pso || !dst) return;
+    rt->EncodeFullscreenPass(pso, dst, MTLLoadActionDontCare, MTLClearColorMake(0, 0, 0, 1),
+                             t0, t1, t2, &u, sizeof(u), false,
+                             MTLPrimitiveTypeTriangle, 3u, false);
 }
 
-void MetalPresenter::TryEmitInterpolatedFrame(id<MTLCommandQueue> queue,
-                                              id<MTLTexture> prevTex,
+void MetalPresenter::TryEmitInterpolatedFrame(id<MTLTexture> prevTex,
                                               id<MTLTexture> curTex,
                                               const PresentFrameInput& input,
                                               double lastGpuMs,
@@ -426,19 +455,16 @@ void MetalPresenter::TryEmitInterpolatedFrame(id<MTLCommandQueue> queue,
     // iOS 26+ hardware optical-flow interpolation is ready & within thermal/GPU budget.
     // Report active backend status; actual intermediate submission occurs only when the
     // iOS 26 VTFrameProcessor / MTLFXFrameInterpolator runtime instance produces a valid mid-frame.
-    (void)queue;
     stats.fiActive = true;
     std::strncpy(stats.fiStatus, wantMfx ? "active:metalfx_ios26" : "active:videotoolbox_ios26",
                  sizeof(stats.fiStatus) - 1);
 }
 
-void MetalPresenter::Present(id<MTLCommandBuffer> cmd,
-                             id<MTLCommandQueue> queue,
-                             const PresentFrameInput& input,
+void MetalPresenter::Present(const PresentFrameInput& input,
                              double lastGpuMs,
                              PresentStats& outStats) {
     outStats = PresentStats{};
-    if (!mainLayer_ || !cmd) return;
+    if (!mainLayer_ || !rt_) return;
     if (!input.blankDisplay && !input.sourceTexture) return;
 
     const CGSize ds = mainLayer_.drawableSize;
@@ -461,14 +487,8 @@ void MetalPresenter::Present(id<MTLCommandBuffer> cmd,
             if (!layer) return;
             id<CAMetalDrawable> drawable = [layer nextDrawable];
             if (!drawable || !drawable.texture) return;
-            MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
-            rp.colorAttachments[0].texture = drawable.texture;
-            rp.colorAttachments[0].loadAction = MTLLoadActionClear;
-            rp.colorAttachments[0].clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 1.0);
-            rp.colorAttachments[0].storeAction = MTLStoreActionStore;
-            id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:rp];
-            [enc endEncoding];
-            [cmd presentDrawable:drawable];
+            rt_->EncodeClearTexture(drawable.texture, MTLClearColorMake(0.0, 0.0, 0.0, 1.0), true);
+            rt_->QueuePendingDrawable(drawable);
             if (countPrimary) outStats.presentedCount++;
         };
         clearLayer(mainLayer_, true);
@@ -521,6 +541,14 @@ void MetalPresenter::Present(id<MTLCommandBuffer> cmd,
         // Reclaim ~100-175 MiB of unused SMAA/post-filter targets within 4 frames (~80 ms)
         // instead of holding them for 120 frames after disabling post-processing.
         if (++workTargetIdleFrames_ > 4u) {
+            if (pingTex_) rt_->RetireAllocation(pingTex_);
+            if (pongTex_) rt_->RetireAllocation(pongTex_);
+            if (smaaEdgeTex_) rt_->RetireAllocation(smaaEdgeTex_);
+            if (smaaWeightTex_) rt_->RetireAllocation(smaaWeightTex_);
+            if (bloomA_) rt_->RetireAllocation(bloomA_);
+            if (bloomB_) rt_->RetireAllocation(bloomB_);
+            if (prevNativeTex_) rt_->RetireAllocation(prevNativeTex_);
+            if (metalfxSpatial_) rt_->RetireAllocation(metalfxSpatial_);
             pingTex_ = nil; pongTex_ = nil;
             smaaEdgeTex_ = nil; smaaWeightTex_ = nil;
             bloomA_ = nil; bloomB_ = nil;
@@ -574,16 +602,12 @@ void MetalPresenter::Present(id<MTLCommandBuffer> cmd,
         return dst;
     };
 
-    // Pass A: MetalFX Spatial Upscaling (iOS 16+) OR AMD FSR 1 EASU+RCAS
+    // Pass A: MetalFX Spatial Upscaling (MTL4FXSpatialScaler on Metal 4 / MTLFX on Metal 3) OR AMD FSR 1 EASU+RCAS
     if (wantMetalFx) {
         EnsureMetalFXSpatial(input.srcWidth, input.srcHeight, workW, workH, workFmt);
         if (metalfxSpatial_) {
-            if (@available(iOS 16.0, *)) {
-                id<MTLFXSpatialScaler> scaler = (id<MTLFXSpatialScaler>)metalfxSpatial_;
-                id<MTLTexture> dst = nextDst();
-                scaler.colorTexture = cur;
-                scaler.outputTexture = dst;
-                [scaler encodeToCommandBuffer:cmd];
+            id<MTLTexture> dst = nextDst();
+            if (rt_->EncodeMetalFXSpatial(metalfxSpatial_, cur, dst)) {
                 cur = dst;
                 outStats.metalfxSpatialActive = true;
                 u.src_size = u.dst_size;
@@ -592,14 +616,14 @@ void MetalPresenter::Present(id<MTLCommandBuffer> cmd,
     } else if (wantFsr1) {
         id<MTLRenderPipelineState> easuPso = BuildPostPSO(@"psx_quad_vert", @"psx_fsr1_easu_frag", workFmt);
         id<MTLTexture> easuDst = nextDst();
-        EncodeFullscreenPass(cmd, easuPso, easuDst, cur, nil, nil, u);
+        EncodeFullscreenPass(rt_, easuPso, easuDst, cur, nil, nil, u);
         cur = easuDst;
         u.src_size = u.dst_size;
 
         if (cfg_.sharpness > 0.01f) {
             id<MTLRenderPipelineState> rcasPso = BuildPostPSO(@"psx_quad_vert", @"psx_rcas_cas_frag", workFmt);
             id<MTLTexture> rcasDst = nextDst();
-            EncodeFullscreenPass(cmd, rcasPso, rcasDst, cur, nil, nil, u);
+            EncodeFullscreenPass(rt_, rcasPso, rcasDst, cur, nil, nil, u);
             cur = rcasDst;
         }
     }
@@ -612,7 +636,7 @@ void MetalPresenter::Present(id<MTLCommandBuffer> cmd,
         if (cfg_.post_filter == NEO_PS1_POST_CRT)     frag = @"psx_crt_frag";
         id<MTLRenderPipelineState> pso = BuildPostPSO(@"psx_quad_vert", frag, workFmt);
         id<MTLTexture> dst = nextDst();
-        EncodeFullscreenPass(cmd, pso, dst, cur, nil, nil, u);
+        EncodeFullscreenPass(rt_, pso, dst, cur, nil, nil, u);
         cur = dst;
     }
 
@@ -621,18 +645,17 @@ void MetalPresenter::Present(id<MTLCommandBuffer> cmd,
         id<MTLRenderPipelineState> edgePso   = BuildPostPSO(@"psx_quad_vert", @"psx_smaa_edge_frag", MTLPixelFormatRG8Unorm);
         id<MTLRenderPipelineState> weightPso = BuildPostPSO(@"psx_quad_vert", @"psx_smaa_weight_frag", MTLPixelFormatRGBA8Unorm);
         id<MTLRenderPipelineState> blendPso  = BuildPostPSO(@"psx_quad_vert", @"psx_smaa_blend_frag", workFmt);
-        EncodeFullscreenPass(cmd, edgePso, smaaEdgeTex_, cur, nil, nil, u);
-        EncodeFullscreenPass(cmd, weightPso, smaaWeightTex_, smaaEdgeTex_, smaaAreaTex_, smaaSearchTex_, u);
+        EncodeFullscreenPass(rt_, edgePso, smaaEdgeTex_, cur, nil, nil, u);
+        EncodeFullscreenPass(rt_, weightPso, smaaWeightTex_, smaaEdgeTex_, smaaAreaTex_, smaaSearchTex_, u);
         id<MTLTexture> smaaDst = nextDst();
-        EncodeFullscreenPass(cmd, blendPso, smaaDst, cur, smaaWeightTex_, nil, u);
+        EncodeFullscreenPass(rt_, blendPso, smaaDst, cur, smaaWeightTex_, nil, u);
         cur = smaaDst;
     }
 
-    // Pass D: Optional RewindBox NeoSlangRenderer hook (Libretro Slang shaders on Metal!)
+    // Pass D: Optional RewindBox NeoSlangRenderer hook (cross-queue MTLSharedEvent bridged on Metal 4)
     if (slangHook_) {
         id<MTLTexture> slangDst = nextDst();
-        if (slangHook_(slangUserData_, (__bridge void*)device_, (__bridge void*)cmd,
-                       (__bridge void*)cur, (__bridge void*)slangDst, input.frameIndex) != 0) {
+        if (rt_->RunSlangBridgePass(slangHook_, slangUserData_, cur, slangDst, input.frameIndex)) {
             cur = slangDst;
         }
     }
@@ -642,44 +665,38 @@ void MetalPresenter::Present(id<MTLCommandBuffer> cmd,
     if (wantBloom && bloomA_ && bloomB_) {
         id<MTLRenderPipelineState> extPso  = BuildPostPSO(@"psx_quad_vert", @"psx_bloom_extract_frag", workFmt);
         id<MTLRenderPipelineState> blurPso = BuildPostPSO(@"psx_quad_vert", @"psx_bloom_blur_frag", workFmt);
-        EncodeFullscreenPass(cmd, extPso, bloomA_, cur, nil, nil, u);
+        EncodeFullscreenPass(rt_, extPso, bloomA_, cur, nil, nil, u);
 
         PSXPostUniforms bu = u;
         bu.src_size = { float(bloomA_.width), float(bloomA_.height),
                         1.0f / float(bloomA_.width), 1.0f / float(bloomA_.height) };
         bu.flags.x = 0u; // Horizontal blur
-        EncodeFullscreenPass(cmd, blurPso, bloomB_, bloomA_, nil, nil, bu);
+        EncodeFullscreenPass(rt_, blurPso, bloomB_, bloomA_, nil, nil, bu);
         bu.flags.x = 1u; // Vertical blur
-        EncodeFullscreenPass(cmd, blurPso, bloomA_, bloomB_, nil, nil, bu);
+        EncodeFullscreenPass(rt_, blurPso, bloomA_, bloomB_, nil, nil, bu);
         bloomSrc = bloomA_;
     }
 
     // Pass F: Scene-cut / duplicate SAD metric & optional Frame Interpolation gate
     if (cfg_.frame_interp_mode != NEO_PS1_FI_OFF && frameDiffComp_ && sadScratchBuf_) {
         lastSadValue_ = *reinterpret_cast<uint32_t*>(sadScratchBuf_.contents);
-        TryEmitInterpolatedFrame(queue, prevNativeTex_, cur, input, lastGpuMs, outStats);
+        TryEmitInterpolatedFrame(prevNativeTex_, cur, input, lastGpuMs, outStats);
 
         if (!prevNativeTex_ || prevNativeTex_.width != cur.width || prevNativeTex_.height != cur.height) {
-            prevNativeTex_ = CreateTargetTex(device_, (uint32_t)cur.width, (uint32_t)cur.height,
+            if (prevNativeTex_) rt_->RetireAllocation(prevNativeTex_);
+            prevNativeTex_ = CreateTargetTex(rt_, device_, (uint32_t)cur.width, (uint32_t)cur.height,
                                              cur.pixelFormat, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite);
         }
         if (hasPrevFrame_ && prevNativeTex_) {
             *reinterpret_cast<uint32_t*>(sadScratchBuf_.contents) = 0u;
-            id<MTLComputeCommandEncoder> ce = [cmd computeCommandEncoder];
-            [ce setComputePipelineState:frameDiffComp_];
-            [ce setTexture:cur atIndex:0];
-            [ce setTexture:prevNativeTex_ atIndex:1];
-            [ce setBuffer:sadScratchBuf_ offset:0 atIndex:0];
-            [ce dispatchThreads:MTLSizeMake(16, 16, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
-            [ce endEncoding];
+            rt_->EncodeComputeDispatch(frameDiffComp_, cur, prevNativeTex_, nil,
+                                       nullptr, 0u, sadScratchBuf_, 16u, 16u, 8u, 8u);
         }
         if (prevNativeTex_) {
-            id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
-            [blit copyFromTexture:cur sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
-                       sourceSize:MTLSizeMake(cur.width, cur.height, 1)
-                        toTexture:prevNativeTex_ destinationSlice:0 destinationLevel:0
-                destinationOrigin:MTLOriginMake(0, 0, 0)];
-            [blit endEncoding];
+            TexToTexCopyItem ci{};
+            ci.w = (uint32_t)cur.width;
+            ci.h = (uint32_t)cur.height;
+            rt_->EncodeCopyTextureToTexture(cur, prevNativeTex_, &ci, 1u);
             hasPrevFrame_ = true;
         }
     } else {
@@ -749,22 +766,11 @@ void MetalPresenter::Present(id<MTLCommandBuffer> cmd,
             BuildPostPSO(@"psx_present_vert", @"psx_present_grade_frag", drawable.texture.pixelFormat);
         if (!presentPso) return;
 
-        MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
-        rp.colorAttachments[0].texture = drawable.texture;
-        rp.colorAttachments[0].loadAction = MTLLoadActionClear;
-        rp.colorAttachments[0].clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 1.0);
-        rp.colorAttachments[0].storeAction = MTLStoreActionStore;
-
-        id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:rp];
-        [enc setRenderPipelineState:presentPso];
-        [enc setVertexBytes:&pu length:sizeof(pu) atIndex:0];
-        [enc setFragmentBytes:&pu length:sizeof(pu) atIndex:0];
-        [enc setFragmentTexture:cur atIndex:0];
-        [enc setFragmentTexture:bloomSrc atIndex:1];
-        [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
-        [enc endEncoding];
-
-        [cmd presentDrawable:drawable];
+        rt_->EncodeFullscreenPass(presentPso, drawable.texture,
+                                  MTLLoadActionClear, MTLClearColorMake(0.0, 0.0, 0.0, 1.0),
+                                  cur, bloomSrc, nil, &pu, sizeof(pu), true,
+                                  MTLPrimitiveTypeTriangleStrip, 4u, true);
+        rt_->QueuePendingDrawable(drawable);
         if (countPrimary) outStats.presentedCount++;
     };
 
@@ -774,8 +780,8 @@ void MetalPresenter::Present(id<MTLCommandBuffer> cmd,
     }
 }
 
-int MetalPresenter::CaptureLastRGBA(id<MTLCommandQueue> queue, uint8_t** outRgba, uint32_t* outW, uint32_t* outH) {
-    if (!lastPresentedTex_ || !outRgba || !outW || !outH) return -1;
+int MetalPresenter::CaptureLastRGBA(uint8_t** outRgba, uint32_t* outW, uint32_t* outH) {
+    if (!rt_ || !lastPresentedTex_ || !outRgba || !outW || !outH) return -1;
     uint32_t w = std::max(1u, uint32_t(std::round(float(lastPresentedTex_.width) * lastPresentedUvRect_[2])));
     uint32_t h = std::max(1u, uint32_t(std::round(float(lastPresentedTex_.height) * lastPresentedUvRect_[3])));
     const uint32_t maxCap = std::max(w, h);
@@ -783,12 +789,13 @@ int MetalPresenter::CaptureLastRGBA(id<MTLCommandQueue> queue, uint8_t** outRgba
         w = std::max(1u, uint32_t((uint64_t(w) * 2048u) / maxCap));
         h = std::max(1u, uint32_t((uint64_t(h) * 2048u) / maxCap));
     }
-    id<MTLTexture> staging = CreateTargetTex(device_, w, h, MTLPixelFormatRGBA8Unorm,
+    // Note: do NOT track staging persistently via CreateTargetTex; EncodeAndWaitSyncCopy
+    // tracks and removes staging cleanly around the synchronous GPU copy.
+    id<MTLTexture> staging = CreateTargetTex(nullptr, device_, w, h, MTLPixelFormatRGBA8Unorm,
                                              MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead,
                                              MTLStorageModeShared);
     if (!staging) return -1;
 
-    id<MTLCommandBuffer> cmd = [queue commandBuffer];
     id<MTLRenderPipelineState> copyPso = BuildPostPSO(@"psx_present_vert", @"psx_present_grade_frag", MTLPixelFormatRGBA8Unorm);
     PSXPostUniforms u{};
     u.src_size = { float(lastPresentedTex_.width), float(lastPresentedTex_.height),
@@ -801,20 +808,9 @@ int MetalPresenter::CaptureLastRGBA(id<MTLCommandQueue> queue, uint8_t** outRgba
     u.grade_a = { 0.0f, 0.0f, 1.0f, 1.0f };
     u.grade_b = { 1.0f, 0.0f, 0.0f, 0.0f };
 
-    MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
-    rp.colorAttachments[0].texture = staging;
-    rp.colorAttachments[0].loadAction = MTLLoadActionDontCare;
-    rp.colorAttachments[0].storeAction = MTLStoreActionStore;
-    id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:rp];
-    [enc setRenderPipelineState:copyPso];
-    [enc setVertexBytes:&u length:sizeof(u) atIndex:0];
-    [enc setFragmentBytes:&u length:sizeof(u) atIndex:0];
-    [enc setFragmentTexture:lastPresentedTex_ atIndex:0];
-    [enc setFragmentTexture:lastPresentedTex_ atIndex:1];
-    [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
-    [enc endEncoding];
-    [cmd commit];
-    [cmd waitUntilCompleted];
+    if (!rt_->EncodeAndWaitSyncCopy(copyPso, staging, lastPresentedTex_, &u, sizeof(u))) {
+        return -1;
+    }
 
     const size_t rowBytes = size_t(w) * 4u;
     uint8_t* pixels = static_cast<uint8_t*>(malloc(rowBytes * h));
