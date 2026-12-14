@@ -55,6 +55,7 @@ struct BufferRecord {
 
 struct TextureRecord {
     id<MTLTexture> texture = nil;
+    id<MTLBuffer> backingBuffer = nil; // Owned fallback buffer for TextureBuffer alignment
     uint64_t estimatedBytes = 0;
     uint32_t effectiveStorage = RBX_METAL_STORAGE_PRIVATE;
     uint32_t width = 0;
@@ -278,6 +279,10 @@ id<MTLTexture> GetDummyTextureForType(DeviceContext *ctx, uint32_t texType);
 bool IsAstcPixelFormat(uint32_t fmt);
 bool IsDepthOrStencilPixelFormat(uint32_t fmt);
 bool IsCompressedPixelFormat(uint32_t fmt);
+uint32_t PixelFormatBytesPerTexel(uint32_t fmt);
+bool IsIntegerPixelFormat(uint32_t fmt);
+bool HasDepthAspect(uint32_t fmt);
+bool HasStencilAspect(uint32_t fmt);
 uint64_t EstimateTextureBytes(const rbx_metal_texture_desc_t &desc);
 void ReleaseAllHeapsLocked(DeviceContext *ctx);
 

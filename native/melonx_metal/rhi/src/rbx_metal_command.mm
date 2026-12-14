@@ -272,6 +272,8 @@ rbx_metal_status_t rbx_metal_cmd_begin_render_pass(
         id<MTLCommandBuffer> cmd = rbx_metal::EnsureCommandBufferLocked(ctx);
         if (!cmd) return RBX_METAL_ERR_INTERNAL;
 
+        bool hasAnyAttachment = false;
+        NSUInteger passSampleCount = 0u;
         uint32_t rtW = 0u;
         uint32_t rtH = 0u;
         MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
@@ -281,34 +283,58 @@ rbx_metal_status_t rbx_metal_cmd_begin_render_pass(
             if (c.texture == 0) continue;
             auto it = ctx->textures.find(c.texture);
             if (it == ctx->textures.end() || !it->second.texture) continue;
+            id<MTLTexture> cTex = it->second.texture;
+            if (([cTex usage] & MTLTextureUsageRenderTarget) == 0 ||
+                rbx_metal::IsDepthOrStencilPixelFormat(it->second.pixelFormat) ||
+                c.mip_level >= [cTex mipmapLevelCount]) {
+                continue;
+            }
+            NSUInteger cSlices = [cTex arrayLength] * (([cTex textureType] == MTLTextureTypeCube || [cTex textureType] == MTLTextureTypeCubeArray) ? 6u : 1u);
+            if (c.slice >= std::max<NSUInteger>(1u, cSlices)) continue;
+            NSUInteger cSamples = std::max<NSUInteger>(1u, [cTex sampleCount]);
+            if (passSampleCount == 0u) passSampleCount = cSamples;
+            else if (cSamples != passSampleCount) continue;
+
             bool memoryless = (it->second.effectiveStorage == RBX_METAL_STORAGE_MEMORYLESS);
             MTLRenderPassColorAttachmentDescriptor *ca = rp.colorAttachments[i];
-            ca.texture = it->second.texture;
+            ca.texture = cTex;
             ca.level = c.mip_level;
             ca.slice = c.slice;
             ca.loadAction = memoryless && c.load_action == 0 ? MTLLoadActionDontCare : ToMetalLoadAction(c.load_action);
             ca.storeAction = memoryless ? MTLStoreActionDontCare : ToMetalStoreAction(c.store_action);
             ca.clearColor = MTLClearColorMake(c.clear_r, c.clear_g, c.clear_b, c.clear_a);
+            hasAnyAttachment = true;
             if (rtW == 0u) {
-                rtW = static_cast<uint32_t>(std::max<NSUInteger>(1u, [it->second.texture width] >> c.mip_level));
-                rtH = static_cast<uint32_t>(std::max<NSUInteger>(1u, [it->second.texture height] >> c.mip_level));
+                rtW = static_cast<uint32_t>(std::max<NSUInteger>(1u, [cTex width] >> c.mip_level));
+                rtH = static_cast<uint32_t>(std::max<NSUInteger>(1u, [cTex height] >> c.mip_level));
             }
         }
 
         if (pass_desc->depth_texture != 0) {
             auto dit = ctx->textures.find(pass_desc->depth_texture);
             if (dit != ctx->textures.end() && dit->second.texture) {
-                bool memoryless = (dit->second.effectiveStorage == RBX_METAL_STORAGE_MEMORYLESS);
-                rp.depthAttachment.texture = dit->second.texture;
-                rp.depthAttachment.level = pass_desc->depth_mip;
-                rp.depthAttachment.slice = pass_desc->depth_slice;
-                rp.depthAttachment.loadAction =
-                    memoryless && pass_desc->depth_load_action == 0 ? MTLLoadActionDontCare : ToMetalLoadAction(pass_desc->depth_load_action);
-                rp.depthAttachment.storeAction = memoryless ? MTLStoreActionDontCare : ToMetalStoreAction(pass_desc->depth_store_action);
-                rp.depthAttachment.clearDepth = pass_desc->clear_depth;
-                if (rtW == 0u) {
-                    rtW = static_cast<uint32_t>(std::max<NSUInteger>(1u, [dit->second.texture width] >> pass_desc->depth_mip));
-                    rtH = static_cast<uint32_t>(std::max<NSUInteger>(1u, [dit->second.texture height] >> pass_desc->depth_mip));
+                id<MTLTexture> dTex = dit->second.texture;
+                NSUInteger dSlices = [dTex arrayLength] * (([dTex textureType] == MTLTextureTypeCube || [dTex textureType] == MTLTextureTypeCubeArray) ? 6u : 1u);
+                NSUInteger dSamples = std::max<NSUInteger>(1u, [dTex sampleCount]);
+                if (rbx_metal::HasDepthAspect(dit->second.pixelFormat) &&
+                    ([dTex usage] & MTLTextureUsageRenderTarget) != 0 &&
+                    pass_desc->depth_mip < [dTex mipmapLevelCount] &&
+                    pass_desc->depth_slice < std::max<NSUInteger>(1u, dSlices) &&
+                    (passSampleCount == 0u || dSamples == passSampleCount)) {
+                    if (passSampleCount == 0u) passSampleCount = dSamples;
+                    bool memoryless = (dit->second.effectiveStorage == RBX_METAL_STORAGE_MEMORYLESS);
+                    rp.depthAttachment.texture = dTex;
+                    rp.depthAttachment.level = pass_desc->depth_mip;
+                    rp.depthAttachment.slice = pass_desc->depth_slice;
+                    rp.depthAttachment.loadAction =
+                        memoryless && pass_desc->depth_load_action == 0 ? MTLLoadActionDontCare : ToMetalLoadAction(pass_desc->depth_load_action);
+                    rp.depthAttachment.storeAction = memoryless ? MTLStoreActionDontCare : ToMetalStoreAction(pass_desc->depth_store_action);
+                    rp.depthAttachment.clearDepth = pass_desc->clear_depth;
+                    hasAnyAttachment = true;
+                    if (rtW == 0u) {
+                        rtW = static_cast<uint32_t>(std::max<NSUInteger>(1u, [dTex width] >> pass_desc->depth_mip));
+                        rtH = static_cast<uint32_t>(std::max<NSUInteger>(1u, [dTex height] >> pass_desc->depth_mip));
+                    }
                 }
             }
         }
@@ -316,17 +342,28 @@ rbx_metal_status_t rbx_metal_cmd_begin_render_pass(
         if (pass_desc->stencil_texture != 0) {
             auto sit = ctx->textures.find(pass_desc->stencil_texture);
             if (sit != ctx->textures.end() && sit->second.texture) {
-                bool memoryless = (sit->second.effectiveStorage == RBX_METAL_STORAGE_MEMORYLESS);
-                rp.stencilAttachment.texture = sit->second.texture;
-                rp.stencilAttachment.level = pass_desc->stencil_mip;
-                rp.stencilAttachment.slice = pass_desc->stencil_slice;
-                rp.stencilAttachment.loadAction =
-                    memoryless && pass_desc->stencil_load_action == 0 ? MTLLoadActionDontCare : ToMetalLoadAction(pass_desc->stencil_load_action);
-                rp.stencilAttachment.storeAction = memoryless ? MTLStoreActionDontCare : ToMetalStoreAction(pass_desc->stencil_store_action);
-                rp.stencilAttachment.clearStencil = pass_desc->clear_stencil;
-                if (rtW == 0u) {
-                    rtW = static_cast<uint32_t>(std::max<NSUInteger>(1u, [sit->second.texture width] >> pass_desc->stencil_mip));
-                    rtH = static_cast<uint32_t>(std::max<NSUInteger>(1u, [sit->second.texture height] >> pass_desc->stencil_mip));
+                id<MTLTexture> sTex = sit->second.texture;
+                NSUInteger sSlices = [sTex arrayLength] * (([sTex textureType] == MTLTextureTypeCube || [sTex textureType] == MTLTextureTypeCubeArray) ? 6u : 1u);
+                NSUInteger sSamples = std::max<NSUInteger>(1u, [sTex sampleCount]);
+                if (rbx_metal::HasStencilAspect(sit->second.pixelFormat) &&
+                    ([sTex usage] & MTLTextureUsageRenderTarget) != 0 &&
+                    pass_desc->stencil_mip < [sTex mipmapLevelCount] &&
+                    pass_desc->stencil_slice < std::max<NSUInteger>(1u, sSlices) &&
+                    (passSampleCount == 0u || sSamples == passSampleCount)) {
+                    if (passSampleCount == 0u) passSampleCount = sSamples;
+                    bool memoryless = (sit->second.effectiveStorage == RBX_METAL_STORAGE_MEMORYLESS);
+                    rp.stencilAttachment.texture = sTex;
+                    rp.stencilAttachment.level = pass_desc->stencil_mip;
+                    rp.stencilAttachment.slice = pass_desc->stencil_slice;
+                    rp.stencilAttachment.loadAction =
+                        memoryless && pass_desc->stencil_load_action == 0 ? MTLLoadActionDontCare : ToMetalLoadAction(pass_desc->stencil_load_action);
+                    rp.stencilAttachment.storeAction = memoryless ? MTLStoreActionDontCare : ToMetalStoreAction(pass_desc->stencil_store_action);
+                    rp.stencilAttachment.clearStencil = pass_desc->clear_stencil;
+                    hasAnyAttachment = true;
+                    if (rtW == 0u) {
+                        rtW = static_cast<uint32_t>(std::max<NSUInteger>(1u, [sTex width] >> pass_desc->stencil_mip));
+                        rtH = static_cast<uint32_t>(std::max<NSUInteger>(1u, [sTex height] >> pass_desc->stencil_mip));
+                    }
                 }
             }
         }
@@ -336,7 +373,7 @@ rbx_metal_status_t rbx_metal_cmd_begin_render_pass(
         if (pass_desc->render_width > 0u) rtW = std::min(rtW, pass_desc->render_width);
         if (pass_desc->render_height > 0u) rtH = std::min(rtH, pass_desc->render_height);
 
-        if (colorCount == 0 && pass_desc->depth_texture == 0 && pass_desc->stencil_texture == 0) {
+        if (!hasAnyAttachment) {
             rp.defaultRasterSampleCount = 1;
             rp.renderTargetWidth = std::max(1u, rtW);
             rp.renderTargetHeight = std::max(1u, rtH);
@@ -605,9 +642,9 @@ rbx_metal_status_t rbx_metal_cmd_bind_buffer(
     NSUInteger effOffset = 0;
     if (buffer != 0u) {
         auto it = ctx->buffers.find(buffer);
-        if (it != ctx->buffers.end() && it->second.buffer) {
+        if (it != ctx->buffers.end() && it->second.buffer && offset < it->second.sizeBytes) {
             mtlBuf = it->second.buffer;
-            effOffset = static_cast<NSUInteger>(std::min(offset, it->second.sizeBytes));
+            effOffset = static_cast<NSUInteger>(offset);
         }
     }
 
@@ -759,9 +796,9 @@ rbx_metal_status_t rbx_metal_cmd_bind_vertex_buffer(
     NSUInteger effOffset = 0;
     if (buffer != 0u) {
         auto it = ctx->buffers.find(buffer);
-        if (it != ctx->buffers.end() && it->second.buffer) {
+        if (it != ctx->buffers.end() && it->second.buffer && offset < it->second.sizeBytes) {
             mtlBuf = it->second.buffer;
-            effOffset = static_cast<NSUInteger>(std::min(offset, it->second.sizeBytes));
+            effOffset = static_cast<NSUInteger>(offset);
         }
     }
     [ctx->renderEnc setVertexBuffer:mtlBuf offset:effOffset atIndex:slot];
@@ -893,9 +930,9 @@ rbx_metal_status_t rbx_metal_cmd_set_stage_arg_buffer(
     NSUInteger effOffset = 0u;
     if (buffer != 0u) {
         auto bit = ctx->buffers.find(buffer);
-        if (bit != ctx->buffers.end() && bit->second.buffer) {
+        if (bit != ctx->buffers.end() && bit->second.buffer && offset < bit->second.sizeBytes) {
             mtlBuf = bit->second.buffer;
-            effOffset = static_cast<NSUInteger>(std::min(offset, bit->second.sizeBytes));
+            effOffset = static_cast<NSUInteger>(offset);
         }
     }
     [sa.setEnc[set] setBuffer:mtlBuf offset:effOffset atIndex:arg_id];
@@ -1059,6 +1096,10 @@ rbx_metal_status_t rbx_metal_cmd_draw_indexed(
     if (!ctx->renderEnc || !ctx->boundRenderPso) return RBX_METAL_ERR_INVALID_ARG;
     auto it = ctx->buffers.find(index_buffer);
     if (it == ctx->buffers.end() || !it->second.buffer) return RBX_METAL_ERR_INVALID_ARG;
+    uint64_t idxAlign = (index_type != 0u) ? 4ull : 2ull;
+    if (index_offset >= it->second.sizeBytes || (index_offset % idxAlign) != 0ull) {
+        return RBX_METAL_ERR_INVALID_ARG;
+    }
 
     MTLIndexType mType = (index_type != 0u) ? MTLIndexTypeUInt32 : MTLIndexTypeUInt16;
     [ctx->renderEnc drawIndexedPrimitives:ToMetalPrimitive(primitive_type)
@@ -1107,6 +1148,11 @@ rbx_metal_status_t rbx_metal_cmd_draw_indexed_indirect(
     auto indIt = ctx->buffers.find(indirect_buffer);
     if (ibIt == ctx->buffers.end() || !ibIt->second.buffer ||
         indIt == ctx->buffers.end() || !indIt->second.buffer) {
+        return RBX_METAL_ERR_INVALID_ARG;
+    }
+    uint64_t idxAlign = (index_type != 0u) ? 4ull : 2ull;
+    if (index_offset >= ibIt->second.sizeBytes || (index_offset % idxAlign) != 0ull ||
+        indirect_offset >= indIt->second.sizeBytes || (indirect_offset % 4ull) != 0ull) {
         return RBX_METAL_ERR_INVALID_ARG;
     }
     MTLIndexType mType = (index_type != 0u) ? MTLIndexTypeUInt32 : MTLIndexTypeUInt16;

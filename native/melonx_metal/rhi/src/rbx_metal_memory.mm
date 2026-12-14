@@ -144,6 +144,107 @@ bool IsCompressedPixelFormat(uint32_t fmt) {
            (fmt >= RBX_METAL_FMT_BC4_SNORM && fmt <= RBX_METAL_FMT_BC6H_SF16);
 }
 
+uint32_t PixelFormatBytesPerTexel(uint32_t fmt) {
+    switch (fmt) {
+        case RBX_METAL_FMT_R8_UNORM:
+        case RBX_METAL_FMT_R8_SNORM:
+        case RBX_METAL_FMT_R8_UINT:
+        case RBX_METAL_FMT_R8_SINT:
+            return 1u;
+        case RBX_METAL_FMT_RG8_UNORM:
+        case RBX_METAL_FMT_RG8_SNORM:
+        case RBX_METAL_FMT_RG8_UINT:
+        case RBX_METAL_FMT_RG8_SINT:
+        case RBX_METAL_FMT_R16_UNORM:
+        case RBX_METAL_FMT_R16_SNORM:
+        case RBX_METAL_FMT_R16_UINT:
+        case RBX_METAL_FMT_R16_SINT:
+        case RBX_METAL_FMT_R16_FLOAT:
+        case RBX_METAL_FMT_B5G6R5_UNORM:
+        case RBX_METAL_FMT_BGR5A1_UNORM:
+        case RBX_METAL_FMT_A1BGR5_UNORM:
+        case RBX_METAL_FMT_ABGR4_UNORM:
+            return 2u;
+        case RBX_METAL_FMT_RGBA8_UNORM:
+        case RBX_METAL_FMT_RGBA8_SNORM:
+        case RBX_METAL_FMT_RGBA8_UINT:
+        case RBX_METAL_FMT_RGBA8_SINT:
+        case RBX_METAL_FMT_RGBA8_SRGB:
+        case RBX_METAL_FMT_BGRA8_UNORM:
+        case RBX_METAL_FMT_BGRA8_SRGB:
+        case RBX_METAL_FMT_RG16_UNORM:
+        case RBX_METAL_FMT_RG16_SNORM:
+        case RBX_METAL_FMT_RG16_UINT:
+        case RBX_METAL_FMT_RG16_SINT:
+        case RBX_METAL_FMT_RG16_FLOAT:
+        case RBX_METAL_FMT_R32_FLOAT:
+        case RBX_METAL_FMT_R32_UINT:
+        case RBX_METAL_FMT_R32_SINT:
+        case RBX_METAL_FMT_R11G11B10_FLOAT:
+        case RBX_METAL_FMT_RGB9E5_FLOAT:
+        case RBX_METAL_FMT_RGB10A2_UNORM:
+        case RBX_METAL_FMT_RGB10A2_UINT:
+        case RBX_METAL_FMT_BGR10A2_UNORM:
+            return 4u;
+        case RBX_METAL_FMT_RGBA16_UNORM:
+        case RBX_METAL_FMT_RGBA16_SNORM:
+        case RBX_METAL_FMT_RGBA16_UINT:
+        case RBX_METAL_FMT_RGBA16_SINT:
+        case RBX_METAL_FMT_RGBA16_FLOAT:
+        case RBX_METAL_FMT_RG32_FLOAT:
+        case RBX_METAL_FMT_RG32_UINT:
+        case RBX_METAL_FMT_RG32_SINT:
+            return 8u;
+        case RBX_METAL_FMT_RGBA32_FLOAT:
+        case RBX_METAL_FMT_RGBA32_UINT:
+        case RBX_METAL_FMT_RGBA32_SINT:
+            return 16u;
+        default:
+            return 0u;
+    }
+}
+
+bool IsIntegerPixelFormat(uint32_t fmt) {
+    switch (fmt) {
+        case RBX_METAL_FMT_R8_UINT:
+        case RBX_METAL_FMT_R8_SINT:
+        case RBX_METAL_FMT_RG8_UINT:
+        case RBX_METAL_FMT_RG8_SINT:
+        case RBX_METAL_FMT_RGBA8_UINT:
+        case RBX_METAL_FMT_RGBA8_SINT:
+        case RBX_METAL_FMT_R16_UINT:
+        case RBX_METAL_FMT_R16_SINT:
+        case RBX_METAL_FMT_RG16_UINT:
+        case RBX_METAL_FMT_RG16_SINT:
+        case RBX_METAL_FMT_RGBA16_UINT:
+        case RBX_METAL_FMT_RGBA16_SINT:
+        case RBX_METAL_FMT_R32_UINT:
+        case RBX_METAL_FMT_R32_SINT:
+        case RBX_METAL_FMT_RG32_UINT:
+        case RBX_METAL_FMT_RG32_SINT:
+        case RBX_METAL_FMT_RGBA32_UINT:
+        case RBX_METAL_FMT_RGBA32_SINT:
+        case RBX_METAL_FMT_RGB10A2_UINT:
+            return true;
+        default:
+            return false;
+    }
+}
+
+bool HasDepthAspect(uint32_t fmt) {
+    return fmt == RBX_METAL_FMT_D16_UNORM ||
+           fmt == RBX_METAL_FMT_D24_UNORM_S8 ||
+           fmt == RBX_METAL_FMT_D32_FLOAT ||
+           fmt == RBX_METAL_FMT_D32_FLOAT_S8;
+}
+
+bool HasStencilAspect(uint32_t fmt) {
+    return fmt == RBX_METAL_FMT_S8_UINT ||
+           fmt == RBX_METAL_FMT_D24_UNORM_S8 ||
+           fmt == RBX_METAL_FMT_D32_FLOAT_S8 ||
+           fmt == RBX_METAL_FMT_X32_S8;
+}
+
 MTLTextureType ToMetalTextureType(uint32_t type) {
     switch (type) {
         case RBX_METAL_TEX_1D:          return MTLTextureType1D;
@@ -234,6 +335,11 @@ uint64_t EstimateTextureBytes(const rbx_metal_texture_desc_t &desc) {
 }
 
 void ReleaseAllHeapsLocked(DeviceContext *ctx) {
+    for (const auto &kv : ctx->heaps) {
+        if (kv.second.heap) {
+            UntrackResidencyResourceLocked(ctx, kv.second.heap);
+        }
+    }
     ctx->heaps.clear();
 }
 
@@ -291,6 +397,96 @@ bool IsPacked16PixelFormat(uint32_t fmt) {
            fmt == RBX_METAL_FMT_ABGR4_UNORM;
 }
 
+bool IsValidTextureBufferFormat(uint32_t fmt) {
+    return rbx_metal::PixelFormatBytesPerTexel(fmt) > 0u &&
+           !rbx_metal::IsCompressedPixelFormat(fmt) &&
+           !rbx_metal::IsDepthOrStencilPixelFormat(fmt) &&
+           !IsSrgbPixelFormat(fmt) &&
+           !IsPacked16PixelFormat(fmt) &&
+           fmt != RBX_METAL_FMT_RGB9E5_FLOAT;
+}
+
+uint64_t AlignUpU64(uint64_t val, uint64_t align) {
+    if (align <= 1ull) return val;
+    uint64_t rem = val % align;
+    return rem == 0ull ? val : (val + (align - rem));
+}
+
+NSUInteger MaxSlicesForTexture(id<MTLTexture> tex) {
+    if (!tex) return 1u;
+    NSUInteger slices = [tex arrayLength];
+    MTLTextureType tt = [tex textureType];
+    if (tt == MTLTextureTypeCube || tt == MTLTextureTypeCubeArray) {
+        slices *= 6u;
+    }
+    return std::max<NSUInteger>(1u, slices);
+}
+
+bool IsCompatibleViewType(MTLTextureType baseType, MTLTextureType viewType, NSUInteger sliceCount) {
+    if (baseType == MTLTextureTypeTextureBuffer || viewType == MTLTextureTypeTextureBuffer) {
+        return false;
+    }
+    if (baseType == MTLTextureType3D) {
+        return viewType == MTLTextureType3D && sliceCount == 1u;
+    }
+    if (viewType == MTLTextureType3D) {
+        return false;
+    }
+    if (baseType == MTLTextureType1D || baseType == MTLTextureType1DArray) {
+        if (viewType == MTLTextureType1D) return sliceCount == 1u;
+        if (viewType == MTLTextureType1DArray) return sliceCount >= 1u;
+        return false;
+    }
+    if (baseType == MTLTextureType2DMultisample || baseType == MTLTextureType2DMultisampleArray) {
+        if (viewType == MTLTextureType2DMultisample) return sliceCount == 1u;
+        if (viewType == MTLTextureType2DMultisampleArray) return sliceCount >= 1u;
+        return false;
+    }
+    switch (viewType) {
+        case MTLTextureType2D:        return sliceCount == 1u;
+        case MTLTextureType2DArray:   return sliceCount >= 1u;
+        case MTLTextureTypeCube:      return sliceCount == 6u;
+        case MTLTextureTypeCubeArray: return sliceCount >= 6u && (sliceCount % 6u) == 0u;
+        default:                      return false;
+    }
+}
+
+bool IsCompatibleViewPixelFormat(uint32_t srcFmt, MTLPixelFormat baseMtlFmt, uint32_t viewFmt, MTLPixelFormat viewMtlFmt) {
+    if (baseMtlFmt == viewMtlFmt) {
+        return true;
+    }
+    if (baseMtlFmt == MTLPixelFormatDepth32Float_Stencil8 && viewMtlFmt == MTLPixelFormatX32_Stencil8) {
+        return true;
+    }
+    if (rbx_metal::IsDepthOrStencilPixelFormat(srcFmt) || rbx_metal::IsDepthOrStencilPixelFormat(viewFmt)) {
+        return false;
+    }
+    if (rbx_metal::IsAstcPixelFormat(srcFmt) || rbx_metal::IsAstcPixelFormat(viewFmt)) {
+        return rbx_metal::IsAstcPixelFormat(srcFmt) && rbx_metal::IsAstcPixelFormat(viewFmt) &&
+               ((srcFmt - RBX_METAL_FMT_ASTC_4X4_LDR) / 2u) == ((viewFmt - RBX_METAL_FMT_ASTC_4X4_LDR) / 2u);
+    }
+    if (rbx_metal::IsCompressedPixelFormat(srcFmt) || rbx_metal::IsCompressedPixelFormat(viewFmt)) {
+        if ((srcFmt == RBX_METAL_FMT_ETC2_RGB8 || srcFmt == RBX_METAL_FMT_ETC2_RGB8_SRGB) &&
+            (viewFmt == RBX_METAL_FMT_ETC2_RGB8 || viewFmt == RBX_METAL_FMT_ETC2_RGB8_SRGB)) return true;
+        if ((srcFmt == RBX_METAL_FMT_ETC2_RGB8A1 || srcFmt == RBX_METAL_FMT_ETC2_RGB8A1_SRGB) &&
+            (viewFmt == RBX_METAL_FMT_ETC2_RGB8A1 || viewFmt == RBX_METAL_FMT_ETC2_RGB8A1_SRGB)) return true;
+        if ((srcFmt == RBX_METAL_FMT_EAC_RGBA8 || srcFmt == RBX_METAL_FMT_EAC_RGBA8_SRGB) &&
+            (viewFmt == RBX_METAL_FMT_EAC_RGBA8 || viewFmt == RBX_METAL_FMT_EAC_RGBA8_SRGB)) return true;
+        if ((srcFmt == RBX_METAL_FMT_BC1_RGBA_UNORM || srcFmt == RBX_METAL_FMT_BC1_RGBA_SRGB) &&
+            (viewFmt == RBX_METAL_FMT_BC1_RGBA_UNORM || viewFmt == RBX_METAL_FMT_BC1_RGBA_SRGB)) return true;
+        if ((srcFmt == RBX_METAL_FMT_BC2_UNORM || srcFmt == RBX_METAL_FMT_BC2_SRGB) &&
+            (viewFmt == RBX_METAL_FMT_BC2_UNORM || viewFmt == RBX_METAL_FMT_BC2_SRGB)) return true;
+        if ((srcFmt == RBX_METAL_FMT_BC3_UNORM || srcFmt == RBX_METAL_FMT_BC3_SRGB) &&
+            (viewFmt == RBX_METAL_FMT_BC3_UNORM || viewFmt == RBX_METAL_FMT_BC3_SRGB)) return true;
+        if ((srcFmt == RBX_METAL_FMT_BC7_UNORM || srcFmt == RBX_METAL_FMT_BC7_SRGB) &&
+            (viewFmt == RBX_METAL_FMT_BC7_UNORM || viewFmt == RBX_METAL_FMT_BC7_SRGB)) return true;
+        return false;
+    }
+    uint32_t sb = rbx_metal::PixelFormatBytesPerTexel(srcFmt);
+    uint32_t vb = rbx_metal::PixelFormatBytesPerTexel(viewFmt);
+    return sb != 0u && sb == vb;
+}
+
 MTLTextureUsage SanitizeMetalTextureUsage(
     uint32_t fmt,
     uint32_t texType,
@@ -319,6 +515,8 @@ MTLTextureUsage SanitizeMetalTextureUsage(
             !IsSrgbPixelFormat(fmt) &&
             !IsPacked16PixelFormat(fmt) &&
             fmt != RBX_METAL_FMT_RGB9E5_FLOAT &&
+            fmt != RBX_METAL_FMT_BGRA8_UNORM &&
+            fmt != RBX_METAL_FMT_BGR10A2_UNORM &&
             sampleCount <= 1u) {
             out |= MTLTextureUsageShaderWrite;
         }
@@ -373,6 +571,7 @@ id<MTLHeap> EnsureHeapLocked(
         *outHeapId = 0;
         return nil;
     }
+    rbx_metal::TrackResidencyResourceLocked(ctx, heap);
 
     uint64_t heapId = ctx->nextHandle++;
     rbx_metal::HeapBucketEntry entry;
@@ -756,6 +955,14 @@ rbx_metal_status_t rbx_metal_texture_create(
         return RBX_METAL_ERR_INVALID_ARG;
     }
     *out_texture = 0;
+    if (desc->texture_type == RBX_METAL_TEX_BUFFER ||
+        desc->pixel_format == RBX_METAL_FMT_X32_S8) {
+        return RBX_METAL_ERR_UNSUPPORTED;
+    }
+    if ((desc->texture_type == RBX_METAL_TEX_CUBE || desc->texture_type == RBX_METAL_TEX_CUBE_ARRAY) &&
+        desc->width != desc->height) {
+        return RBX_METAL_ERR_INVALID_ARG;
+    }
 
     MTLPixelFormat mtlFmt = rbx_metal::ToMetalPixelFormat(desc->pixel_format);
     if (mtlFmt == MTLPixelFormatInvalid) {
@@ -768,6 +975,56 @@ rbx_metal_status_t rbx_metal_texture_create(
     @autoreleasepool {
         std::lock_guard<std::mutex> lock(ctx->mutex);
 
+        uint32_t effTexType = desc->texture_type;
+        uint32_t effW = desc->width;
+        uint32_t effH = (effTexType == RBX_METAL_TEX_1D || effTexType == RBX_METAL_TEX_1D_ARRAY)
+                            ? 1u
+                            : desc->height;
+        uint32_t layersOrDepth = std::max(1u, desc->depth_or_layers);
+        uint32_t max2D = std::max(1u, ctx->caps.max_texture_2d_size);
+        uint32_t max3D = std::max(1u, ctx->caps.max_texture_3d_size);
+        uint32_t maxLayers = std::max(1u, ctx->caps.max_texture_layers);
+        if (effTexType == RBX_METAL_TEX_3D) {
+            if (effW > max3D || effH > max3D || layersOrDepth > max3D) {
+                return RBX_METAL_ERR_UNSUPPORTED;
+            }
+        } else if (effTexType == RBX_METAL_TEX_CUBE_ARRAY) {
+            if (effW > max2D || effH > max2D || std::max(1u, layersOrDepth / 6u) > maxLayers) {
+                return RBX_METAL_ERR_UNSUPPORTED;
+            }
+        } else if (effW > max2D || effH > max2D || layersOrDepth > maxLayers) {
+            return RBX_METAL_ERR_UNSUPPORTED;
+        }
+
+        uint32_t effSamples = (effTexType == RBX_METAL_TEX_2D_MS || effTexType == RBX_METAL_TEX_2D_MS_ARRAY)
+                                  ? std::max(1u, desc->sample_count)
+                                  : 1u;
+        if (effTexType == RBX_METAL_TEX_2D_MS || effTexType == RBX_METAL_TEX_2D_MS_ARRAY) {
+            if (effSamples > 1u && ![ctx->device supportsTextureSampleCount:effSamples]) {
+                if (effSamples > 4u && [ctx->device supportsTextureSampleCount:4u]) {
+                    effSamples = 4u;
+                } else if (effSamples > 2u && [ctx->device supportsTextureSampleCount:2u]) {
+                    effSamples = 2u;
+                } else {
+                    effSamples = 1u;
+                }
+            }
+            if (effSamples <= 1u) {
+                effSamples = 1u;
+                effTexType = (effTexType == RBX_METAL_TEX_2D_MS_ARRAY)
+                                 ? RBX_METAL_TEX_2D_ARRAY
+                                 : RBX_METAL_TEX_2D;
+            }
+        }
+
+        bool memorylessEligible =
+            ctx->caps.supports_memoryless_rt &&
+            !rbx_metal::IsCompressedPixelFormat(desc->pixel_format) &&
+            desc->pixel_format != RBX_METAL_FMT_RGB9E5_FLOAT &&
+            effTexType != RBX_METAL_TEX_1D &&
+            effTexType != RBX_METAL_TEX_1D_ARRAY &&
+            effTexType != RBX_METAL_TEX_BUFFER;
+
         bool wantsMemoryless =
             (desc->storage_hint == RBX_METAL_STORAGE_MEMORYLESS) ||
             ((desc->usage & RBX_METAL_TEX_USAGE_TRANSIENT_RT) != 0 &&
@@ -777,44 +1034,59 @@ rbx_metal_status_t rbx_metal_texture_create(
         if (effectiveStorage == RBX_METAL_STORAGE_UNIFIED_NOCOPY) {
             effectiveStorage = RBX_METAL_STORAGE_PRIVATE;
         }
-        if (wantsMemoryless && ctx->caps.supports_memoryless_rt) {
+        if (wantsMemoryless && memorylessEligible) {
             effectiveStorage = RBX_METAL_STORAGE_MEMORYLESS;
         } else if (effectiveStorage == RBX_METAL_STORAGE_MEMORYLESS) {
             effectiveStorage = RBX_METAL_STORAGE_PRIVATE;
         }
+        if (effectiveStorage == RBX_METAL_STORAGE_SHARED &&
+            (rbx_metal::IsDepthOrStencilPixelFormat(desc->pixel_format) ||
+             rbx_metal::IsCompressedPixelFormat(desc->pixel_format) ||
+             effSamples > 1u)) {
+            effectiveStorage = RBX_METAL_STORAGE_PRIVATE;
+        }
+
+        uint32_t maxMipLevels = 1u;
+        if (effTexType != RBX_METAL_TEX_1D &&
+            effTexType != RBX_METAL_TEX_1D_ARRAY &&
+            effTexType != RBX_METAL_TEX_2D_MS &&
+            effTexType != RBX_METAL_TEX_2D_MS_ARRAY) {
+            uint32_t maxDim = std::max(effW, effH);
+            if (effTexType == RBX_METAL_TEX_3D) {
+                maxDim = std::max(maxDim, layersOrDepth);
+            }
+            while (maxDim > 1u) {
+                maxDim >>= 1u;
+                maxMipLevels++;
+            }
+        }
 
         MTLTextureDescriptor *tdesc = [[MTLTextureDescriptor alloc] init];
-        tdesc.textureType = rbx_metal::ToMetalTextureType(desc->texture_type);
+        tdesc.textureType = rbx_metal::ToMetalTextureType(effTexType);
         tdesc.pixelFormat = mtlFmt;
-        tdesc.width = desc->width;
-        tdesc.height = (desc->texture_type == RBX_METAL_TEX_1D || desc->texture_type == RBX_METAL_TEX_1D_ARRAY)
-                           ? 1
-                           : desc->height;
-        uint32_t layersOrDepth = std::max(1u, desc->depth_or_layers);
-        if (desc->texture_type == RBX_METAL_TEX_3D) {
+        tdesc.width = effW;
+        tdesc.height = effH;
+        if (effTexType == RBX_METAL_TEX_3D) {
             tdesc.depth = layersOrDepth;
             tdesc.arrayLength = 1;
-        } else if (desc->texture_type == RBX_METAL_TEX_CUBE_ARRAY) {
+        } else if (effTexType == RBX_METAL_TEX_CUBE_ARRAY) {
             tdesc.depth = 1;
             tdesc.arrayLength = std::max(1u, layersOrDepth / 6u);
-        } else if (desc->texture_type == RBX_METAL_TEX_1D_ARRAY ||
-                   desc->texture_type == RBX_METAL_TEX_2D_ARRAY ||
-                   desc->texture_type == RBX_METAL_TEX_2D_MS_ARRAY) {
+        } else if (effTexType == RBX_METAL_TEX_1D_ARRAY ||
+                   effTexType == RBX_METAL_TEX_2D_ARRAY ||
+                   effTexType == RBX_METAL_TEX_2D_MS_ARRAY) {
             tdesc.depth = 1;
             tdesc.arrayLength = layersOrDepth;
         } else {
             tdesc.depth = 1;
             tdesc.arrayLength = 1;
         }
-        tdesc.mipmapLevelCount = std::max(1u, desc->mip_levels);
-        uint32_t effSamples = (desc->texture_type == RBX_METAL_TEX_2D_MS || desc->texture_type == RBX_METAL_TEX_2D_MS_ARRAY)
-                                  ? std::max(1u, desc->sample_count)
-                                  : 1u;
+        tdesc.mipmapLevelCount = std::clamp(std::max(1u, desc->mip_levels), 1u, maxMipLevels);
         tdesc.sampleCount = effSamples;
         tdesc.storageMode = StorageToMetalMode(effectiveStorage);
         tdesc.usage = SanitizeMetalTextureUsage(
             desc->pixel_format,
-            desc->texture_type,
+            effTexType,
             effSamples,
             desc->usage,
             effectiveStorage == RBX_METAL_STORAGE_MEMORYLESS);
@@ -937,24 +1209,45 @@ rbx_metal_status_t rbx_metal_texture_create_view(
             return RBX_METAL_ERR_INVALID_ARG;
         }
         id<MTLTexture> baseTex = it->second.texture;
+        MTLTextureType viewType = rbx_metal::ToMetalTextureType(desc->texture_type);
+        if ([baseTex storageMode] == MTLStorageModeMemoryless ||
+            [baseTex textureType] == MTLTextureTypeTextureBuffer ||
+            viewType == MTLTextureTypeTextureBuffer) {
+            return RBX_METAL_ERR_UNSUPPORTED;
+        }
+        if (viewFmt != [baseTex pixelFormat] &&
+            ([baseTex usage] & MTLTextureUsagePixelFormatView) == 0) {
+            return RBX_METAL_ERR_UNSUPPORTED;
+        }
+        if (!IsCompatibleViewPixelFormat(it->second.pixelFormat, [baseTex pixelFormat], desc->pixel_format, viewFmt)) {
+            return RBX_METAL_ERR_UNSUPPORTED;
+        }
+
         MTLTextureSwizzleChannels swizzle = MTLTextureSwizzleChannelsMake(
             ToMetalSwizzle(desc->swizzle.r, MTLTextureSwizzleRed),
             ToMetalSwizzle(desc->swizzle.g, MTLTextureSwizzleGreen),
             ToMetalSwizzle(desc->swizzle.b, MTLTextureSwizzleBlue),
             ToMetalSwizzle(desc->swizzle.a, MTLTextureSwizzleAlpha));
         NSUInteger maxLevels = [baseTex mipmapLevelCount];
-        NSUInteger maxSlices = [baseTex arrayLength] * ([baseTex textureType] == MTLTextureTypeCube || [baseTex textureType] == MTLTextureTypeCubeArray ? 6u : 1u);
-        NSUInteger firstLevel = std::min<NSUInteger>(desc->first_level, maxLevels > 0 ? maxLevels - 1 : 0);
+        NSUInteger maxSlices = MaxSlicesForTexture(baseTex);
+        if (desc->first_level >= maxLevels || desc->first_layer >= maxSlices) {
+            return RBX_METAL_ERR_INVALID_ARG;
+        }
+        NSUInteger firstLevel = desc->first_level;
         NSUInteger levelCount = std::min<NSUInteger>(desc->level_count, maxLevels - firstLevel);
-        NSUInteger firstSlice = std::min<NSUInteger>(desc->first_layer, maxSlices > 0 ? maxSlices - 1 : 0);
+        NSUInteger firstSlice = desc->first_layer;
         NSUInteger sliceCount = std::min<NSUInteger>(desc->layer_count, maxSlices - firstSlice);
+        if (levelCount == 0 || sliceCount == 0 ||
+            !IsCompatibleViewType([baseTex textureType], viewType, sliceCount)) {
+            return RBX_METAL_ERR_UNSUPPORTED;
+        }
 
         id<MTLTexture> view = nil;
         @try {
             view = [baseTex newTextureViewWithPixelFormat:viewFmt
-                                              textureType:rbx_metal::ToMetalTextureType(desc->texture_type)
-                                                   levels:NSMakeRange(firstLevel, std::max<NSUInteger>(1, levelCount))
-                                                   slices:NSMakeRange(firstSlice, std::max<NSUInteger>(1, sliceCount))
+                                              textureType:viewType
+                                                   levels:NSMakeRange(firstLevel, levelCount)
+                                                   slices:NSMakeRange(firstSlice, sliceCount)
                                                   swizzle:swizzle];
         } @catch (NSException *) {
             view = nil;
@@ -962,7 +1255,6 @@ rbx_metal_status_t rbx_metal_texture_create_view(
         if (!view) {
             return RBX_METAL_ERR_UNSUPPORTED;
         }
-        rbx_metal::TrackResidencyResourceLocked(ctx, view);
 
         uint64_t handle = ctx->nextHandle++;
         rbx_metal::TextureRecord rec;
@@ -1009,6 +1301,7 @@ rbx_metal_status_t rbx_metal_texture_create_from_buffer(
         }
         id<MTLBuffer> mtlBuf = it->second.buffer;
         id<MTLTexture> tex = nil;
+        id<MTLBuffer> ownedBackingBuf = nil;
         uint8_t isAlias = 0;
         MTLTextureUsage tbUsage = SanitizeMetalTextureUsage(
             pixel_format,
@@ -1018,12 +1311,32 @@ rbx_metal_status_t rbx_metal_texture_create_from_buffer(
             false);
 
         if (height <= 1u) {
-            NSUInteger tbAlign = std::max<NSUInteger>(16u, [ctx->device minimumTextureBufferAlignmentForPixelFormat:mtlFmt]);
+            if (!IsValidTextureBufferFormat(pixel_format)) {
+                return RBX_METAL_ERR_UNSUPPORTED;
+            }
+            uint64_t texelBytes = rbx_metal::PixelFormatBytesPerTexel(pixel_format);
+            NSUInteger tbMinAlign = [ctx->device minimumTextureBufferAlignmentForPixelFormat:mtlFmt];
+            NSUInteger linMinAlign = [ctx->device minimumLinearTextureAlignmentForPixelFormat:mtlFmt];
+            NSUInteger tbAlign = std::max<NSUInteger>(16u, std::max(tbMinAlign, linMinAlign));
             uint32_t texelCount = std::max<uint32_t>(1u, width);
-            uint64_t byteSpan = std::max<uint64_t>(bytes_per_row, 4ull);
-            byteSpan = std::min<uint64_t>(byteSpan, it->second.sizeBytes - offset);
+            uint64_t maxBufLen = static_cast<uint64_t>([ctx->device maxBufferLength]);
+            uint64_t minRowBytes = static_cast<uint64_t>(texelCount) * texelBytes;
+            if (minRowBytes == 0ull || minRowBytes > maxBufLen) {
+                return RBX_METAL_ERR_UNSUPPORTED;
+            }
+            uint64_t rawBpr = std::max<uint64_t>(bytes_per_row, minRowBytes);
+            uint64_t alignedBpr = AlignUpU64(rawBpr, static_cast<uint64_t>(tbAlign));
+            if (alignedBpr == 0ull || alignedBpr > maxBufLen) {
+                return RBX_METAL_ERR_UNSUPPORTED;
+            }
+            uint64_t availSpan = it->second.sizeBytes - offset;
+            uint64_t copySpan = std::min<uint64_t>(
+                std::max<uint64_t>(minRowBytes, static_cast<uint64_t>(bytes_per_row)),
+                availSpan);
 
-            if ((offset % tbAlign) == 0 && (offset + byteSpan <= it->second.sizeBytes)) {
+            if ([mtlBuf storageMode] != MTLStorageModeMemoryless &&
+                (offset % tbAlign) == 0 &&
+                alignedBpr <= availSpan) {
                 @try {
                     MTLTextureDescriptor *tbd =
                         [MTLTextureDescriptor textureBufferDescriptorWithPixelFormat:mtlFmt
@@ -1032,24 +1345,30 @@ rbx_metal_status_t rbx_metal_texture_create_from_buffer(
                                                                                usage:tbUsage];
                     tex = [mtlBuf newTextureWithDescriptor:tbd
                                                     offset:static_cast<NSUInteger>(offset)
-                                               bytesPerRow:0];
+                                               bytesPerRow:static_cast<NSUInteger>(alignedBpr)];
                     if (tex) isAlias = 1;
                 } @catch (NSException *) {
                     tex = nil;
                 }
             }
             if (!tex) {
-                uint64_t alignedSize = std::max<uint64_t>(byteSpan, 256ull);
+                uint64_t alignedSize = std::max<uint64_t>(alignedBpr, 256ull);
+                if (alignedSize > maxBufLen) {
+                    return RBX_METAL_ERR_OOM;
+                }
                 id<MTLBuffer> alignedBuf = [ctx->device newBufferWithLength:static_cast<NSUInteger>(alignedSize)
                                                                     options:MTLResourceStorageModePrivate];
                 if (alignedBuf) {
-                    id<MTLBlitCommandEncoder> blit = rbx_metal::EnsureBlitEncoderLocked(ctx);
+                    uint64_t byteSpan = std::min<uint64_t>(copySpan, alignedSize);
+                    if (byteSpan > 0ull) {
+                        id<MTLBlitCommandEncoder> blit = rbx_metal::EnsureBlitEncoderLocked(ctx);
                     if (blit) {
                         [blit copyFromBuffer:mtlBuf
                                 sourceOffset:static_cast<NSUInteger>(offset)
                                     toBuffer:alignedBuf
                            destinationOffset:0
                                         size:static_cast<NSUInteger>(byteSpan)];
+                        }
                     }
                     @try {
                         MTLTextureDescriptor *tbd =
@@ -1057,20 +1376,30 @@ rbx_metal_status_t rbx_metal_texture_create_from_buffer(
                                                                                    width:texelCount
                                                                          resourceOptions:MTLResourceStorageModePrivate
                                                                                    usage:tbUsage];
-                        tex = [alignedBuf newTextureWithDescriptor:tbd offset:0 bytesPerRow:0];
+                        tex = [alignedBuf newTextureWithDescriptor:tbd offset:0 bytesPerRow:static_cast<NSUInteger>(alignedBpr)];
                     } @catch (NSException *) {
                         tex = nil;
+                    }
+                    if (tex) {
+                        ownedBackingBuf = alignedBuf;
                     }
                 }
             }
         } else {
+            uint64_t texelBytes = rbx_metal::PixelFormatBytesPerTexel(pixel_format);
             NSUInteger align = std::max<NSUInteger>(16u, [ctx->device minimumLinearTextureAlignmentForPixelFormat:mtlFmt]);
             NSUInteger max2D = ctx->caps.max_texture_2d_size;
 
             bool canAliasDirect =
+                !rbx_metal::IsCompressedPixelFormat(pixel_format) &&
+                !rbx_metal::IsDepthOrStencilPixelFormat(pixel_format) &&
+                texelBytes > 0u &&
+                [mtlBuf storageMode] != MTLStorageModeMemoryless &&
                 (width <= max2D && height <= max2D) &&
                 (offset % align == 0) &&
                 (bytes_per_row % align == 0) &&
+                (bytes_per_row >= align) &&
+                (static_cast<uint64_t>(bytes_per_row) >= static_cast<uint64_t>(width) * texelBytes) &&
                 (offset + static_cast<uint64_t>(bytes_per_row) * height <= it->second.sizeBytes);
 
             if (canAliasDirect) {
@@ -1079,8 +1408,8 @@ rbx_metal_status_t rbx_metal_texture_create_from_buffer(
                                                                                                        width:width
                                                                                                       height:height
                                                                                                    mipmapped:NO];
-                    tdesc.usage = tbUsage;
-                    tdesc.storageMode = [mtlBuf storageMode];
+                    tdesc.usage = tbUsage & ~(MTLTextureUsageRenderTarget | MTLTextureUsagePixelFormatView);
+                    tdesc.resourceOptions = [mtlBuf resourceOptions];
                     tex = [mtlBuf newTextureWithDescriptor:tdesc offset:static_cast<NSUInteger>(offset) bytesPerRow:bytes_per_row];
                     if (tex) {
                         isAlias = 1;
@@ -1109,7 +1438,12 @@ rbx_metal_status_t rbx_metal_texture_create_from_buffer(
                 }
                 uint64_t availBytes = it->second.sizeBytes - offset;
                 uint64_t neededBytes = static_cast<uint64_t>(bytes_per_row) * effH;
-                if (availBytes >= neededBytes) {
+                uint64_t minRow = texelBytes > 0u ? static_cast<uint64_t>(effW) * texelBytes : 4ull;
+                if (!rbx_metal::HasDepthAspect(pixel_format) &&
+                    !rbx_metal::HasStencilAspect(pixel_format) &&
+                    !rbx_metal::IsCompressedPixelFormat(pixel_format) &&
+                    bytes_per_row >= minRow &&
+                    availBytes >= neededBytes) {
                     id<MTLBlitCommandEncoder> blit = rbx_metal::EnsureBlitEncoderLocked(ctx);
                     if (blit) {
                         [blit copyFromBuffer:mtlBuf
@@ -1129,11 +1463,16 @@ rbx_metal_status_t rbx_metal_texture_create_from_buffer(
             return RBX_METAL_ERR_UNSUPPORTED;
         }
 
-        rbx_metal::TrackResidencyResourceLocked(ctx, tex);
+        if (ownedBackingBuf) {
+            rbx_metal::TrackResidencyResourceLocked(ctx, ownedBackingBuf);
+        } else if (!isAlias) {
+            rbx_metal::TrackResidencyResourceLocked(ctx, tex);
+        }
 
         uint64_t handle = ctx->nextHandle++;
         rbx_metal::TextureRecord rec;
         rec.texture = tex;
+        rec.backingBuffer = ownedBackingBuf;
         rec.estimatedBytes = isAlias ? 0 : static_cast<uint64_t>(bytes_per_row) * height;
         rec.effectiveStorage = RBX_METAL_STORAGE_PRIVATE;
         rec.width = static_cast<uint32_t>([tex width]);
@@ -1161,7 +1500,9 @@ void rbx_metal_texture_destroy(rbx_metal_device_t device, rbx_metal_texture_t te
         auto it = ctx->textures.find(texture);
         if (it == ctx->textures.end()) return;
         const auto &rec = it->second;
-        if (rec.heapId == 0 && rec.effectiveStorage != RBX_METAL_STORAGE_MEMORYLESS && rec.texture) {
+        if (rec.backingBuffer) {
+            rbx_metal::UntrackResidencyResourceLocked(ctx, rec.backingBuffer);
+        } else if (!rec.isAlias && rec.heapId == 0 && rec.effectiveStorage != RBX_METAL_STORAGE_MEMORYLESS && rec.texture) {
             rbx_metal::UntrackResidencyResourceLocked(ctx, rec.texture);
         }
         if (rec.effectiveStorage == RBX_METAL_STORAGE_MEMORYLESS) {
@@ -1210,6 +1551,47 @@ rbx_metal_status_t rbx_metal_texture_upload_region(
             return RBX_METAL_ERR_UNSUPPORTED;
         }
 
+        id<MTLTexture> dstTex = it->second.texture;
+        MTLTextureType dstType = [dstTex textureType];
+        if (dstType == MTLTextureTypeTextureBuffer) {
+            id<MTLBuffer> tbBuf = [dstTex buffer];
+            if (!tbBuf) return RBX_METAL_ERR_UNSUPPORTED;
+            NSUInteger tbOff = [dstTex bufferOffset];
+            NSUInteger tbLen = [tbBuf length];
+            if (tbOff >= tbLen) return RBX_METAL_ERR_INVALID_ARG;
+            uint64_t span = std::min<uint64_t>(pixel_bytes, static_cast<uint64_t>(tbLen - tbOff));
+            id<MTLBuffer> staging = [ctx->device newBufferWithBytes:pixels
+                                                            length:static_cast<NSUInteger>(span)
+                                                           options:MTLResourceStorageModeShared];
+            if (!staging) return RBX_METAL_ERR_OOM;
+            id<MTLBlitCommandEncoder> blit = rbx_metal::EnsureBlitEncoderLocked(ctx);
+            if (!blit) return RBX_METAL_ERR_INTERNAL;
+            [blit copyFromBuffer:staging
+                    sourceOffset:0
+                        toBuffer:tbBuf
+               destinationOffset:tbOff
+                            size:static_cast<NSUInteger>(span)];
+            return RBX_METAL_OK;
+        }
+
+        if (mip_level >= [dstTex mipmapLevelCount] || slice >= MaxSlicesForTexture(dstTex)) {
+            return RBX_METAL_ERR_INVALID_ARG;
+        }
+        NSUInteger mipW = std::max<NSUInteger>(1u, [dstTex width] >> mip_level);
+        NSUInteger mipH = (dstType == MTLTextureType1D || dstType == MTLTextureType1DArray)
+                              ? 1u
+                              : std::max<NSUInteger>(1u, [dstTex height] >> mip_level);
+        NSUInteger mipD = (dstType == MTLTextureType3D)
+                              ? std::max<NSUInteger>(1u, [dstTex depth] >> mip_level)
+                              : 1u;
+        uint32_t effY = (dstType == MTLTextureType1D || dstType == MTLTextureType1DArray) ? 0u : y;
+        uint32_t effH = (dstType == MTLTextureType1D || dstType == MTLTextureType1DArray) ? 1u : height;
+        if (static_cast<NSUInteger>(x) + width > mipW ||
+            static_cast<NSUInteger>(effY) + effH > mipH ||
+            static_cast<NSUInteger>(z) + depth > mipD) {
+            return RBX_METAL_ERR_INVALID_ARG;
+        }
+
         id<MTLBuffer> staging = [ctx->device newBufferWithBytes:pixels
                                                         length:static_cast<NSUInteger>(pixel_bytes)
                                                        options:MTLResourceStorageModeShared];
@@ -1218,21 +1600,32 @@ rbx_metal_status_t rbx_metal_texture_upload_region(
         id<MTLBlitCommandEncoder> blit = rbx_metal::EnsureBlitEncoderLocked(ctx);
         if (!blit) return RBX_METAL_ERR_INTERNAL;
 
-        MTLTextureType dstType = [it->second.texture textureType];
         NSUInteger bpr = (dstType == MTLTextureType1D || dstType == MTLTextureType1DArray) ? 0u : bytes_per_row;
         NSUInteger imgStride = 0u;
         if (dstType == MTLTextureType3D || depth > 1u) {
             imgStride = bytes_per_image != 0 ? bytes_per_image : static_cast<NSUInteger>(pixel_bytes / std::max(1u, depth));
         }
+        MTLBlitOption blitOpts = MTLBlitOptionNone;
+        MTLPixelFormat mtlFmt = [dstTex pixelFormat];
+        if (mtlFmt == MTLPixelFormatDepth32Float_Stencil8
+#if TARGET_OS_OSX
+            || mtlFmt == MTLPixelFormatDepth24Unorm_Stencil8
+#endif
+        ) {
+            blitOpts = MTLBlitOptionDepthFromDepthStencil;
+        } else if (mtlFmt == MTLPixelFormatX32_Stencil8) {
+            blitOpts = MTLBlitOptionStencilFromDepthStencil;
+        }
         [blit copyFromBuffer:staging
                 sourceOffset:0
            sourceBytesPerRow:bpr
          sourceBytesPerImage:imgStride
-                  sourceSize:MTLSizeMake(width, (dstType == MTLTextureType1D || dstType == MTLTextureType1DArray) ? 1u : height, depth)
-                   toTexture:it->second.texture
+                  sourceSize:MTLSizeMake(width, effH, depth)
+                   toTexture:dstTex
             destinationSlice:slice
             destinationLevel:mip_level
-           destinationOrigin:MTLOriginMake(x, (dstType == MTLTextureType1D || dstType == MTLTextureType1DArray) ? 0u : y, z)];
+           destinationOrigin:MTLOriginMake(x, effY, z)
+                     options:blitOpts];
         return RBX_METAL_OK;
     }
 }
@@ -1278,6 +1671,21 @@ rbx_metal_status_t rbx_metal_texture_readback_2d(
         if (it->second.effectiveStorage == RBX_METAL_STORAGE_MEMORYLESS) {
             return RBX_METAL_ERR_UNSUPPORTED;
         }
+        id<MTLTexture> srcTex = it->second.texture;
+        MTLTextureType srcType = [srcTex textureType];
+        if (srcType == MTLTextureTypeTextureBuffer ||
+            mip_level >= [srcTex mipmapLevelCount] ||
+            slice >= MaxSlicesForTexture(srcTex)) {
+            return RBX_METAL_ERR_UNSUPPORTED;
+        }
+        NSUInteger mipW = std::max<NSUInteger>(1u, [srcTex width] >> mip_level);
+        NSUInteger mipH = (srcType == MTLTextureType1D || srcType == MTLTextureType1DArray)
+                              ? 1u
+                              : std::max<NSUInteger>(1u, [srcTex height] >> mip_level);
+        uint32_t effH = (srcType == MTLTextureType1D || srcType == MTLTextureType1DArray) ? 1u : height;
+        if (width > mipW || effH > mipH) {
+            return RBX_METAL_ERR_INVALID_ARG;
+        }
 
         id<MTLBuffer> staging = [ctx->device newBufferWithLength:static_cast<NSUInteger>(dst_bytes)
                                                          options:MTLResourceStorageModeShared];
@@ -1285,15 +1693,28 @@ rbx_metal_status_t rbx_metal_texture_readback_2d(
 
         id<MTLBlitCommandEncoder> blit = rbx_metal::EnsureBlitEncoderLocked(ctx);
         if (!blit) return RBX_METAL_ERR_INTERNAL;
-        [blit copyFromTexture:it->second.texture
+        NSUInteger bpr = (srcType == MTLTextureType1D || srcType == MTLTextureType1DArray) ? 0u : bytes_per_row;
+        MTLBlitOption blitOpts = MTLBlitOptionNone;
+        MTLPixelFormat mtlFmt = [srcTex pixelFormat];
+        if (mtlFmt == MTLPixelFormatDepth32Float_Stencil8
+#if TARGET_OS_OSX
+            || mtlFmt == MTLPixelFormatDepth24Unorm_Stencil8
+#endif
+        ) {
+            blitOpts = MTLBlitOptionDepthFromDepthStencil;
+        } else if (mtlFmt == MTLPixelFormatX32_Stencil8) {
+            blitOpts = MTLBlitOptionStencilFromDepthStencil;
+        }
+        [blit copyFromTexture:srcTex
                   sourceSlice:slice
                   sourceLevel:mip_level
                  sourceOrigin:MTLOriginMake(0, 0, 0)
-                   sourceSize:MTLSizeMake(width, height, 1)
+                   sourceSize:MTLSizeMake(width, effH, 1)
                      toBuffer:staging
             destinationOffset:0
-       destinationBytesPerRow:bytes_per_row
-     destinationBytesPerImage:static_cast<NSUInteger>(dst_bytes)];
+       destinationBytesPerRow:bpr
+     destinationBytesPerImage:static_cast<NSUInteger>(dst_bytes)
+                      options:blitOpts];
 
         rbx_metal_status_t cst = rbx_metal::CommitActiveCommandBufferLocked(ctx, true);
         if (cst != RBX_METAL_OK) return cst;
@@ -1331,14 +1752,48 @@ rbx_metal_status_t rbx_metal_texture_copy(
             !sit->second.texture || !dit->second.texture) {
             return RBX_METAL_ERR_INVALID_ARG;
         }
+        id<MTLTexture> sTex = sit->second.texture;
+        id<MTLTexture> dTex = dit->second.texture;
+        if ([sTex storageMode] == MTLStorageModeMemoryless ||
+            [dTex storageMode] == MTLStorageModeMemoryless ||
+            [sTex textureType] == MTLTextureTypeTextureBuffer ||
+            [dTex textureType] == MTLTextureTypeTextureBuffer) {
+            return RBX_METAL_ERR_UNSUPPORTED;
+        }
+        if (src_level >= [sTex mipmapLevelCount] || dst_level >= [dTex mipmapLevelCount] ||
+            src_slice >= MaxSlicesForTexture(sTex) || dst_slice >= MaxSlicesForTexture(dTex) ||
+            [sTex sampleCount] != [dTex sampleCount]) {
+            return RBX_METAL_ERR_INVALID_ARG;
+        }
+        if ([sTex pixelFormat] != [dTex pixelFormat]) {
+            uint32_t sb = rbx_metal::PixelFormatBytesPerTexel(sit->second.pixelFormat);
+            uint32_t db = rbx_metal::PixelFormatBytesPerTexel(dit->second.pixelFormat);
+            if (sb == 0u || sb != db) {
+                return RBX_METAL_ERR_UNSUPPORTED;
+            }
+        }
+        NSUInteger sW = std::max<NSUInteger>(1u, [sTex width] >> src_level);
+        NSUInteger sH = std::max<NSUInteger>(1u, [sTex height] >> src_level);
+        NSUInteger sD = ([sTex textureType] == MTLTextureType3D) ? std::max<NSUInteger>(1u, [sTex depth] >> src_level) : 1u;
+        NSUInteger dW = std::max<NSUInteger>(1u, [dTex width] >> dst_level);
+        NSUInteger dH = std::max<NSUInteger>(1u, [dTex height] >> dst_level);
+        NSUInteger dD = ([dTex textureType] == MTLTextureType3D) ? std::max<NSUInteger>(1u, [dTex depth] >> dst_level) : 1u;
+        if (static_cast<NSUInteger>(src_x) + width > sW ||
+            static_cast<NSUInteger>(src_y) + height > sH ||
+            static_cast<NSUInteger>(src_z) + depth > sD ||
+            static_cast<NSUInteger>(dst_x) + width > dW ||
+            static_cast<NSUInteger>(dst_y) + height > dH ||
+            static_cast<NSUInteger>(dst_z) + depth > dD) {
+            return RBX_METAL_ERR_INVALID_ARG;
+        }
         id<MTLBlitCommandEncoder> blit = rbx_metal::EnsureBlitEncoderLocked(ctx);
         if (!blit) return RBX_METAL_ERR_INTERNAL;
-        [blit copyFromTexture:sit->second.texture
+        [blit copyFromTexture:sTex
                   sourceSlice:src_slice
                   sourceLevel:src_level
                  sourceOrigin:MTLOriginMake(src_x, src_y, src_z)
                    sourceSize:MTLSizeMake(width, height, depth)
-                    toTexture:dit->second.texture
+                    toTexture:dTex
              destinationSlice:dst_slice
              destinationLevel:dst_level
             destinationOrigin:MTLOriginMake(dst_x, dst_y, dst_z)];
@@ -1376,8 +1831,26 @@ rbx_metal_status_t rbx_metal_texture_blit_scaled(
         }
         id<MTLTexture> srcTex = sit->second.texture;
         id<MTLTexture> dstTex = dit->second.texture;
+        MTLTextureType sType = [srcTex textureType];
+        if ([srcTex storageMode] == MTLStorageModeMemoryless ||
+            [dstTex storageMode] == MTLStorageModeMemoryless ||
+            sType == MTLTextureTypeTextureBuffer ||
+            sType == MTLTextureType3D ||
+            sType == MTLTextureType1D ||
+            sType == MTLTextureType1DArray ||
+            sType == MTLTextureType2DMultisample ||
+            sType == MTLTextureType2DMultisampleArray ||
+            [dstTex textureType] == MTLTextureTypeTextureBuffer ||
+            ([dstTex usage] & MTLTextureUsageRenderTarget) == 0 ||
+            rbx_metal::IsDepthOrStencilPixelFormat(dit->second.pixelFormat) ||
+            src_level >= [srcTex mipmapLevelCount] ||
+            dst_level >= [dstTex mipmapLevelCount] ||
+            src_slice >= MaxSlicesForTexture(srcTex) ||
+            dst_slice >= MaxSlicesForTexture(dstTex)) {
+            return RBX_METAL_ERR_UNSUPPORTED;
+        }
 
-        if (src_level != 0 || src_slice != 0) {
+        if (src_level != 0 || src_slice != 0 || sType != MTLTextureType2D) {
             srcTex = [srcTex newTextureViewWithPixelFormat:[srcTex pixelFormat]
                                                textureType:MTLTextureType2D
                                                     levels:NSMakeRange(src_level, 1)
@@ -1455,21 +1928,50 @@ rbx_metal_status_t rbx_metal_texture_copy_to_buffer(
             !sit->second.texture || !dit->second.buffer) {
             return RBX_METAL_ERR_INVALID_ARG;
         }
-        uint64_t totalBytes = static_cast<uint64_t>(bytes_per_row) * height;
+        id<MTLTexture> sTex = sit->second.texture;
+        MTLTextureType sType = [sTex textureType];
+        if (sit->second.effectiveStorage == RBX_METAL_STORAGE_MEMORYLESS ||
+            sType == MTLTextureTypeTextureBuffer ||
+            level >= [sTex mipmapLevelCount] ||
+            slice >= MaxSlicesForTexture(sTex)) {
+            return RBX_METAL_ERR_UNSUPPORTED;
+        }
+        NSUInteger mipW = std::max<NSUInteger>(1u, [sTex width] >> level);
+        NSUInteger mipH = (sType == MTLTextureType1D || sType == MTLTextureType1DArray)
+                              ? 1u
+                              : std::max<NSUInteger>(1u, [sTex height] >> level);
+        uint32_t effH = (sType == MTLTextureType1D || sType == MTLTextureType1DArray) ? 1u : height;
+        if (width > mipW || effH > mipH) {
+            return RBX_METAL_ERR_INVALID_ARG;
+        }
+        uint64_t totalBytes = static_cast<uint64_t>(bytes_per_row) * effH;
         if (dst_offset > dit->second.sizeBytes || totalBytes > dit->second.sizeBytes - dst_offset) {
             return RBX_METAL_ERR_INVALID_ARG;
         }
         id<MTLBlitCommandEncoder> blit = rbx_metal::EnsureBlitEncoderLocked(ctx);
         if (!blit) return RBX_METAL_ERR_INTERNAL;
-        [blit copyFromTexture:sit->second.texture
+        NSUInteger bpr = (sType == MTLTextureType1D || sType == MTLTextureType1DArray) ? 0u : bytes_per_row;
+        MTLBlitOption blitOpts = MTLBlitOptionNone;
+        MTLPixelFormat mtlFmt = [sTex pixelFormat];
+        if (mtlFmt == MTLPixelFormatDepth32Float_Stencil8
+#if TARGET_OS_OSX
+            || mtlFmt == MTLPixelFormatDepth24Unorm_Stencil8
+#endif
+        ) {
+            blitOpts = MTLBlitOptionDepthFromDepthStencil;
+        } else if (mtlFmt == MTLPixelFormatX32_Stencil8) {
+            blitOpts = MTLBlitOptionStencilFromDepthStencil;
+        }
+        [blit copyFromTexture:sTex
                   sourceSlice:slice
                   sourceLevel:level
                  sourceOrigin:MTLOriginMake(0, 0, 0)
-                   sourceSize:MTLSizeMake(width, height, 1)
+                   sourceSize:MTLSizeMake(width, effH, 1)
                      toBuffer:dit->second.buffer
             destinationOffset:static_cast<NSUInteger>(dst_offset)
-       destinationBytesPerRow:bytes_per_row
-     destinationBytesPerImage:static_cast<NSUInteger>(totalBytes)];
+       destinationBytesPerRow:bpr
+     destinationBytesPerImage:static_cast<NSUInteger>(totalBytes)
+                      options:blitOpts];
         return RBX_METAL_OK;
     }
 }
@@ -1498,6 +2000,9 @@ rbx_metal_status_t rbx_metal_memory_trim(
                     continue;
                 }
                 reclaimed += it->second.sizeBytes;
+                if (it->second.heap) {
+                    rbx_metal::UntrackResidencyResourceLocked(ctx, it->second.heap);
+                }
                 it = ctx->heaps.erase(it);
             } else {
                 ++it;

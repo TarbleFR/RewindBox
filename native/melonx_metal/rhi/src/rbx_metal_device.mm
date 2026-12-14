@@ -257,9 +257,16 @@ bool InitializeInternalResourcesLocked(rbx_metal::DeviceContext *ctx) {
     linDesc.supportArgumentBuffers = YES;
     ctx->linearSampler = [ctx->device newSamplerStateWithDescriptor:linDesc];
 
-    // 256-byte zero buffer for IsZero vertex attributes / fallback bindings + dummy texture buffer
-    uint8_t zeros[256]{};
-    ctx->zeroBuffer = [ctx->device newBufferWithBytes:zeros length:sizeof(zeros) options:MTLResourceStorageModeShared];
+    // Zero buffer (>= 256 bytes, aligned for TextureBuffer) for IsZero attributes / fallback bindings + dummy texture buffer
+    NSUInteger tbMinAlign = [ctx->device minimumTextureBufferAlignmentForPixelFormat:MTLPixelFormatRGBA8Unorm];
+    NSUInteger linMinAlign = [ctx->device minimumLinearTextureAlignmentForPixelFormat:MTLPixelFormatRGBA8Unorm];
+    NSUInteger tbAlign = std::max<NSUInteger>(16u, std::max(tbMinAlign, linMinAlign));
+    NSUInteger dummyBpr = ((16u * 4u + tbAlign - 1u) / tbAlign) * tbAlign;
+    NSUInteger zeroBufLen = std::max<NSUInteger>(256u, dummyBpr);
+    std::vector<uint8_t> zeros(zeroBufLen, 0u);
+    ctx->zeroBuffer = [ctx->device newBufferWithBytes:zeros.data()
+                                               length:zeroBufLen
+                                              options:MTLResourceStorageModeShared];
     if (ctx->zeroBuffer) {
         @try {
             MTLTextureDescriptor *tbd =
@@ -267,7 +274,7 @@ bool InitializeInternalResourcesLocked(rbx_metal::DeviceContext *ctx) {
                                                                        width:16
                                                              resourceOptions:MTLResourceStorageModeShared
                                                                        usage:MTLTextureUsageShaderRead];
-            ctx->dummyTexBuffer = [ctx->zeroBuffer newTextureWithDescriptor:tbd offset:0 bytesPerRow:0];
+            ctx->dummyTexBuffer = [ctx->zeroBuffer newTextureWithDescriptor:tbd offset:0 bytesPerRow:dummyBpr];
         } @catch (NSException *) {
             ctx->dummyTexBuffer = nil;
         }
@@ -295,7 +302,6 @@ bool InitializeInternalResourcesLocked(rbx_metal::DeviceContext *ctx) {
     if (ctx->dummyTexCube) rbx_metal::TrackResidencyResourceLocked(ctx, ctx->dummyTexCube);
     if (ctx->dummyTexCubeArray) rbx_metal::TrackResidencyResourceLocked(ctx, ctx->dummyTexCubeArray);
     if (ctx->dummyTex2DMs) rbx_metal::TrackResidencyResourceLocked(ctx, ctx->dummyTex2DMs);
-    if (ctx->dummyTexBuffer) rbx_metal::TrackResidencyResourceLocked(ctx, ctx->dummyTexBuffer);
     if (ctx->zeroBuffer) rbx_metal::TrackResidencyResourceLocked(ctx, ctx->zeroBuffer);
     if (ctx->visibilityBuffer) rbx_metal::TrackResidencyResourceLocked(ctx, ctx->visibilityBuffer);
     return ctx->dummyTexture && ctx->dummySampler && ctx->zeroBuffer && ctx->visibilityBuffer;

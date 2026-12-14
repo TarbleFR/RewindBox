@@ -95,6 +95,71 @@ MTLVertexFormat ToMetalVertexFormat(uint32_t fmt) {
     }
 }
 
+uint32_t VertexFormatByteSize(uint32_t fmt) {
+    switch (fmt) {
+        case RBX_METAL_VFMT_UCHAR:
+        case RBX_METAL_VFMT_CHAR:
+        case RBX_METAL_VFMT_UCHAR_NORM:
+        case RBX_METAL_VFMT_CHAR_NORM:
+            return 1u;
+        case RBX_METAL_VFMT_UCHAR2:
+        case RBX_METAL_VFMT_CHAR2:
+        case RBX_METAL_VFMT_UCHAR2_NORM:
+        case RBX_METAL_VFMT_CHAR2_NORM:
+        case RBX_METAL_VFMT_USHORT:
+        case RBX_METAL_VFMT_SHORT:
+        case RBX_METAL_VFMT_USHORT_NORM:
+        case RBX_METAL_VFMT_SHORT_NORM:
+        case RBX_METAL_VFMT_HALF:
+            return 2u;
+        case RBX_METAL_VFMT_UCHAR3:
+        case RBX_METAL_VFMT_CHAR3:
+        case RBX_METAL_VFMT_UCHAR3_NORM:
+        case RBX_METAL_VFMT_CHAR3_NORM:
+            return 3u;
+        case RBX_METAL_VFMT_UCHAR4:
+        case RBX_METAL_VFMT_CHAR4:
+        case RBX_METAL_VFMT_UCHAR4_NORM:
+        case RBX_METAL_VFMT_CHAR4_NORM:
+        case RBX_METAL_VFMT_USHORT2:
+        case RBX_METAL_VFMT_SHORT2:
+        case RBX_METAL_VFMT_USHORT2_NORM:
+        case RBX_METAL_VFMT_SHORT2_NORM:
+        case RBX_METAL_VFMT_HALF2:
+        case RBX_METAL_VFMT_FLOAT:
+        case RBX_METAL_VFMT_UINT:
+        case RBX_METAL_VFMT_INT:
+        case RBX_METAL_VFMT_INT1010102_NORM:
+        case RBX_METAL_VFMT_UINT1010102_NORM:
+        case RBX_METAL_VFMT_BGRA8_NORM:
+            return 4u;
+        case RBX_METAL_VFMT_USHORT3:
+        case RBX_METAL_VFMT_SHORT3:
+        case RBX_METAL_VFMT_USHORT3_NORM:
+        case RBX_METAL_VFMT_SHORT3_NORM:
+        case RBX_METAL_VFMT_HALF3:
+            return 6u;
+        case RBX_METAL_VFMT_USHORT4:
+        case RBX_METAL_VFMT_SHORT4:
+        case RBX_METAL_VFMT_USHORT4_NORM:
+        case RBX_METAL_VFMT_SHORT4_NORM:
+        case RBX_METAL_VFMT_HALF4:
+        case RBX_METAL_VFMT_FLOAT2:
+        case RBX_METAL_VFMT_UINT2:
+        case RBX_METAL_VFMT_INT2:
+            return 8u;
+        case RBX_METAL_VFMT_FLOAT3:
+        case RBX_METAL_VFMT_UINT3:
+        case RBX_METAL_VFMT_INT3:
+            return 12u;
+        case RBX_METAL_VFMT_FLOAT4:
+        case RBX_METAL_VFMT_UINT4:
+        case RBX_METAL_VFMT_INT4:
+        default:
+            return 16u;
+    }
+}
+
 MTLBlendOperation ToMetalBlendOp(uint8_t op) {
     switch (op) {
         case 1: return MTLBlendOperationSubtract;
@@ -1199,21 +1264,32 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
         rp.vertexFunction = vsFn;
         rp.fragmentFunction = desc->rasterization_enabled ? fsFn : nil;
         rp.rasterizationEnabled = desc->rasterization_enabled ? YES : NO;
-        rp.rasterSampleCount = std::max(1u, desc->sample_count);
+        NSUInteger sampleCount = std::max(1u, desc->sample_count);
+        if (sampleCount > 1u && ![mtlDev supportsTextureSampleCount:sampleCount]) {
+            if (sampleCount > 4u && [mtlDev supportsTextureSampleCount:4u]) sampleCount = 4u;
+            else if (sampleCount > 2u && [mtlDev supportsTextureSampleCount:2u]) sampleCount = 2u;
+            else sampleCount = 1u;
+        }
+        rp.rasterSampleCount = sampleCount;
         rp.alphaToCoverageEnabled = desc->alpha_to_coverage ? YES : NO;
         rp.alphaToOneEnabled = desc->alpha_to_one ? YES : NO;
         rp.inputPrimitiveTopology = ToMetalTopologyClass(desc->topology_class);
 
         uint32_t colorCount = std::min(desc->color_count, 8u);
         for (uint32_t i = 0; i < colorCount; ++i) {
-            MTLPixelFormat cf = rbx_metal::ToMetalPixelFormat(desc->color_formats[i]);
+            uint32_t rawCf = desc->color_formats[i];
+            if (rbx_metal::IsCompressedPixelFormat(rawCf) || rbx_metal::IsDepthOrStencilPixelFormat(rawCf)) {
+                continue;
+            }
+            MTLPixelFormat cf = rbx_metal::ToMetalPixelFormat(rawCf);
             if (cf == MTLPixelFormatInvalid) continue;
             MTLRenderPipelineColorAttachmentDescriptor *ca = rp.colorAttachments[i];
             ca.pixelFormat = cf;
             const auto &b = desc->blends[i];
             ca.writeMask = ToMetalColorMask(b.write_mask);
-            ca.blendingEnabled = b.enable ? YES : NO;
-            if (b.enable) {
+            bool allowBlend = !rbx_metal::IsIntegerPixelFormat(rawCf);
+            ca.blendingEnabled = (b.enable && allowBlend) ? YES : NO;
+            if (ca.blendingEnabled) {
                 ca.rgbBlendOperation = ToMetalBlendOp(b.rgb_op);
                 ca.alphaBlendOperation = ToMetalBlendOp(b.alpha_op);
                 ca.sourceRGBBlendFactor = ToMetalBlendFactor(b.src_rgb);
@@ -1223,13 +1299,13 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
             }
         }
 
-        if (desc->depth_format != RBX_METAL_FMT_INVALID) {
+        if (desc->depth_format != RBX_METAL_FMT_INVALID && rbx_metal::HasDepthAspect(desc->depth_format)) {
             MTLPixelFormat df = rbx_metal::ToMetalPixelFormat(desc->depth_format);
             if (df != MTLPixelFormatInvalid) {
                 rp.depthAttachmentPixelFormat = df;
             }
         }
-        if (desc->stencil_format != RBX_METAL_FMT_INVALID) {
+        if (desc->stencil_format != RBX_METAL_FMT_INVALID && rbx_metal::HasStencilAspect(desc->stencil_format)) {
             MTLPixelFormat sf = rbx_metal::ToMetalPixelFormat(desc->stencil_format);
             if (sf != MTLPixelFormatInvalid) {
                 rp.stencilAttachmentPixelFormat = sf;
@@ -1239,6 +1315,7 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
         MTLVertexDescriptor *vd = [MTLVertexDescriptor vertexDescriptor];
         uint32_t attribCount = std::min(desc->attrib_count, 32u);
         uint32_t vbCount = std::min(desc->vb_layout_count, 32u);
+        uint32_t minSlotStride[31]{};
         for (uint32_t i = 0; i < attribCount; ++i) {
             const auto &a = desc->attribs[i];
             if (a.location >= 31u || a.buffer_slot >= 31u) continue;
@@ -1246,19 +1323,29 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
             ad.format = ToMetalVertexFormat(a.vertex_format);
             ad.offset = a.offset;
             ad.bufferIndex = a.buffer_slot;
+            uint32_t need = a.offset + VertexFormatByteSize(a.vertex_format);
+            uint32_t alignedNeed = (need + 3u) & ~3u;
+            minSlotStride[a.buffer_slot] = std::max(minSlotStride[a.buffer_slot], alignedNeed);
         }
         for (uint32_t i = 0; i < vbCount; ++i) {
             const auto &l = desc->vb_layouts[i];
             if (l.slot >= 31u) continue;
             MTLVertexBufferLayoutDescriptor *ld = vd.layouts[l.slot];
-            ld.stride = l.stride;
-            if (l.step_function == 2u) {
+            uint32_t minReq = std::max(16u, minSlotStride[l.slot]);
+            if (l.stride == 0u) {
+                ld.stride = minReq;
+                ld.stepFunction = MTLVertexStepFunctionConstant;
+                ld.stepRate = 0;
+            } else if (l.step_function == 2u) {
+                ld.stride = std::max(l.stride, minReq);
                 ld.stepFunction = MTLVertexStepFunctionConstant;
                 ld.stepRate = 0;
             } else if (l.step_function == 1u) {
+                ld.stride = l.stride;
                 ld.stepFunction = MTLVertexStepFunctionPerInstance;
                 ld.stepRate = std::max(1u, l.step_rate);
             } else {
+                ld.stride = l.stride;
                 ld.stepFunction = MTLVertexStepFunctionPerVertex;
                 ld.stepRate = 1u;
             }

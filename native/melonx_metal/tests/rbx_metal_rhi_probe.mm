@@ -772,11 +772,59 @@ int main() {
           "OpArrayLength result mismatch");
 
     // 7. TextureBuffer (height=1), ETC2, X32_S8 stencil view, CubeArray (layers=12 -> 2), 1D upload, separate sampler array, SPIR-V dedup
-    rbx_metal_texture_t tbAligned = 0, tbUnaligned = 0;
+    rbx_metal_texture_t tbAligned = 0, tbUnaligned = 0, tbTightBpr = 0, tbSubAligned = 0, tbInvalidFmt = 0;
     CHECK(rbx_metal_texture_create_from_buffer(dev, sharedBuf, 0, 64, 1, 256, RBX_METAL_FMT_RGBA8_UNORM, &tbAligned) == RBX_METAL_OK,
           "TextureBuffer aligned failed");
     CHECK(rbx_metal_texture_create_from_buffer(dev, sharedBuf, 4, 64, 1, 256, RBX_METAL_FMT_RGBA8_UNORM, &tbUnaligned) == RBX_METAL_OK,
           "TextureBuffer unaligned failed");
+    CHECK(rbx_metal_texture_create_from_buffer(dev, sharedBuf, 0, 16, 1, 64, RBX_METAL_FMT_RGBA8_UNORM, &tbTightBpr) == RBX_METAL_OK,
+          "TextureBuffer 16x1 bytesPerRow=64 failed");
+    CHECK(rbx_metal_texture_create_from_buffer(dev, sharedBuf, 4, 16, 1, 16, RBX_METAL_FMT_RGBA8_UNORM, &tbSubAligned) == RBX_METAL_OK,
+          "TextureBuffer sub-aligned bytesPerRow fallback failed");
+    CHECK(rbx_metal_texture_create_from_buffer(dev, sharedBuf, 0, 16, 1, 64, RBX_METAL_FMT_ETC2_RGB8, &tbInvalidFmt) == RBX_METAL_ERR_UNSUPPORTED,
+          "Compressed TextureBuffer must fail cleanly with UNSUPPORTED");
+
+    // Hardened validation paths: 1D mip clamping, non-square Cube rejection, empty attachmentless pass, stride=0 PSO, heap trim
+    rbx_metal_texture_desc_t tex1dClampedDesc{};
+    tex1dClampedDesc.width = 16; tex1dClampedDesc.height = 1; tex1dClampedDesc.depth_or_layers = 1;
+    tex1dClampedDesc.mip_levels = 4; tex1dClampedDesc.sample_count = 1;
+    tex1dClampedDesc.texture_type = RBX_METAL_TEX_1D; tex1dClampedDesc.pixel_format = RBX_METAL_FMT_RGBA8_UNORM;
+    tex1dClampedDesc.usage = RBX_METAL_TEX_USAGE_SHADER_READ; tex1dClampedDesc.storage_hint = RBX_METAL_STORAGE_PRIVATE;
+    rbx_metal_texture_t tex1dClamped = 0;
+    CHECK(rbx_metal_texture_create(dev, &tex1dClampedDesc, &tex1dClamped, nullptr) == RBX_METAL_OK && tex1dClamped != 0,
+          "1D mip-clamped texture create failed");
+
+    rbx_metal_texture_desc_t badCubeDesc = rtDesc;
+    badCubeDesc.width = 16; badCubeDesc.height = 32; badCubeDesc.depth_or_layers = 6;
+    badCubeDesc.texture_type = RBX_METAL_TEX_CUBE;
+    rbx_metal_texture_t badCube = 0;
+    CHECK(rbx_metal_texture_create(dev, &badCubeDesc, &badCube, nullptr) == RBX_METAL_ERR_INVALID_ARG,
+          "Non-square cube texture must return INVALID_ARG");
+
+    rbx_metal_render_pass_desc_t emptySlotPass{};
+    emptySlotPass.color_count = 1;
+    emptySlotPass.colors[0].texture = 0;
+    emptySlotPass.render_width = 16;
+    emptySlotPass.render_height = 16;
+    CHECK(rbx_metal_cmd_begin_render_pass(dev, &emptySlotPass) == RBX_METAL_OK,
+          "Attachmentless pass with zeroed color slot failed");
+    CHECK(rbx_metal_cmd_end_render_pass(dev) == RBX_METAL_OK, "Attachmentless pass end failed");
+
+    rbx_metal_render_pipeline_desc_t strideZeroPsoDesc = psoDesc;
+    strideZeroPsoDesc.binary_archive = 0;
+    strideZeroPsoDesc.vb_layout_count = 1;
+    strideZeroPsoDesc.vb_layouts[0] = {0u, 0u, 0u, 1u};
+    rbx_metal_pipeline_t strideZeroPso = 0;
+    CHECK(rbx_metal_render_pipeline_create(dev, &strideZeroPsoDesc, &strideZeroPso, errBuf, sizeof(errBuf)) == RBX_METAL_OK && strideZeroPso != 0,
+          errBuf);
+    rbx_metal_pipeline_destroy(dev, strideZeroPso);
+
+    uint64_t trimmedBytes = 0;
+    CHECK(rbx_metal_memory_trim(dev, 5, &trimmedBytes) == RBX_METAL_OK, "memory_trim critical failed");
+
+    rbx_metal_texture_destroy(dev, tex1dClamped);
+    rbx_metal_texture_destroy(dev, tbSubAligned);
+    rbx_metal_texture_destroy(dev, tbTightBpr);
 
     rbx_metal_texture_desc_t etcDesc{};
     etcDesc.width = 16; etcDesc.height = 16; etcDesc.depth_or_layers = 1; etcDesc.mip_levels = 1; etcDesc.sample_count = 1;
