@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "a66d2366ae0d2ce1cada22109f9ba11bb64e4940",
-  "run": 49175258695,
-  "job": 151275169728,
+  "source": "fd727f9390c3102530f4aac31b7bc0023e53fe71",
+  "run": 49208333928,
+  "job": 151381891522,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 16702496336,
-  "name": "MeloNX-engine-a66d2366ae0d2ce1cada22109f9ba11bb64e4940",
-  "bytes": 104636459,
-  "sha256": "e14f1422bd1a83244dc9ac42f24cfd9d54fbebd1f5888620d691251072fafdc7",
-  "expiresAt": "2027-03-13T22:53:34Z",
+  "artifact": 16716785263,
+  "name": "MeloNX-engine-fd727f9390c3102530f4aac31b7bc0023e53fe71",
+  "bytes": 104700143,
+  "sha256": "b2b163ea780ed6bc7c047d99a832ec5d7c0e2f68778671f39a5403d408f2abe7",
+  "expiresAt": "2027-03-14T03:52:37Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "84a6b75b17e006f1f370ed5cc2e05dc64c976907f31ef68bd4e036bc4dbc99ce",
-      "bytes": 42214088
+      "sha256": "8805cda4ce14eb2d74adbbc351dc0d49567d2717fef9727088688d33127c75e5",
+      "bytes": 42263400
     },
     "iossimulator-arm64": {
-      "sha256": "72abab2d4b6cd9fc287090a9fc2dd4d6db1456645bf02d40479723efce26007a",
-      "bytes": 42560456
+      "sha256": "1089960869f5dadaea79237ae245bcb2b4774b41a129a40749f295f829b60e02",
+      "bytes": 42610072
     }
   },
   "identities": {
-    "ios-arm64": "820afc88f05c6a212cb138ab2d91853b75e6f8d80c1d8532ea29e7056396891f",
-    "iossimulator-arm64": "dcd40d22719bd66673ed70731e74b1633b8fee227b71cb686a0075643b280bbf"
+    "ios-arm64": "d17c29d880bcd3177d344f717538820c2d9539755aebf7ded7cf5f67ad14170f",
+    "iossimulator-arm64": "cd092e81db3f47f424ef560b8e4027e2a7586d2abe85f57be375419f5da3c908"
   },
-  "contractSha256": "603285c674d1e0b9d9b7c777b42fe3ed48e93266cf4e22af7f622b8ea0baf263",
-  "resultSha256": "fbbf6f381329ff565aa2a123b3ed7b4981810415f709680b61cd88a17fb1b8bb",
-  "packagedFingerprint": "9c3caa0df7a7523e4eda2af32af8298b3c5f23f231e7a9cb70752a121bc28712",
+  "contractSha256": "fd43d3537f46330d0bc92a29b357107cf9e4784d33cbe5f045a496f8fae28730",
+  "resultSha256": "06044f118785a037122ac5d3f887ad3baefb46748ab367f38d7a2627ebd9f11f",
+  "packagedFingerprint": "cc5e7a955b2bfe94f19ec78765796c6b6277787ae195e9f2de1914b684df289b",
   "replaces": {
-    "source": "8fec3ffdfc5a5042e46e6390febb337688366b4f",
-    "run": 48889905224,
-    "artifact": 16579140896,
-    "packagedFingerprint": "7009d5db940bad72fe259a31fa15ae030bb727656b16a340bd8e895f41814953",
-    "reason": "Native Apple Metal RHI Phases 0-4 opt-in backend (graphicsBackend='metal', MoltenVK 'vulkan' preserved as default and automatic fallback): adapt_metal_rhi_foundation + libRewindBoxMetalRhi.a (74 C-ABI v2 functions, 7 ObjC++ .mm units + pinned Khronos SPIRV-Cross 6c09849fe88c with -DSPIRV_CROSS_NAMESPACE_OVERRIDE=rbx_spirv_cross, MTLHeap allocator, 16 KiB no-copy unified buffers, Memoryless TBDR targets, MTLBinaryArchive, bindless Tier 2 argument buffers + MTLResidencySet, direct encoder & CAMetalLayer present) + 14 managed GAL classes in Ryujinx.Library.Metal. Checked: 609 contract checks, ORDER=240, MeloNX Metal RHI checks (run 49175258716), build-smoke NativeAOT ios-arm64 + iossimulator-arm64 + ABI + 2 ARM64 simulator sessions (run 49175258695), and melonx_dma_core_component.py authentication. Not yet measured on physical iPhone."
+    "source": "a66d2366ae0d2ce1cada22109f9ba11bb64e4940",
+    "run": 49175258695,
+    "artifact": 16702496336,
+    "packagedFingerprint": "9c3caa0df7a7523e4eda2af32af8298b3c5f23f231e7a9cb70752a121bc28712",
+    "reason": "Native Apple Metal RHI Switch compatibility fixes (verified build-smoke on fd727f939, replacing IPA 925 core a66d2366a / run 49175258695): Tier 2 argument buffers across all descriptor sets 0..7 with SPIRV-Cross spvBufferSizeConstants (OpArrayLength opcode 68) and typed dummy fallbacks resolving sampler > 15 / texture > 127 MSL failures; flat GAL binding tables fixing dropped fragment textures >= 64; TextureBuffer height<=1 creation & X32_S8/Bgra8Norm/CubeArray/1D formats; render pass sync, scissor clamping, coalesced clears, FlipVertY, and multi-worker Metal shader compile scheduler (MoltenVK 'vulkan' preserved as default and automatic fallback). Checked: melonx_metal_rhi_contract_test (80 C-ABI functions), 609 contract checks, ORDER=240, MeloNX Metal RHI checks (run 49206964314), build-smoke NativeAOT ios-arm64 + iossimulator-arm64 + ABI + 2 ARM64 simulator sessions (run 49208333928), and melonx_dma_core_component.py authentication. Not yet measured on physical iPhone."
   }
 }
