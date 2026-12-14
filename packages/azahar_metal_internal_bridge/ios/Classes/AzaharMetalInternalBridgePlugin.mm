@@ -1686,12 +1686,19 @@ static UIColor* AzaharMetalFpsColor(double fps) {
 
 - (void)onAppWillTerminate:(NSNotification*)note {
     (void)note;
-    if (_closed.load(std::memory_order_acquire) || !_api) return;
+    if (_closed.exchange(true, std::memory_order_acq_rel) || !_api) return;
     if (_api->set_paused) {
         _api->set_paused(1);
     }
     if (_api->request_stop) {
         _api->request_stop();
+    }
+    if (_api->shutdown) {
+        char err[256] = {0};
+        _api->shutdown(2000, err, sizeof(err));
+    }
+    if (_api->release_render_view) {
+        _api->release_render_view();
     }
 }
 

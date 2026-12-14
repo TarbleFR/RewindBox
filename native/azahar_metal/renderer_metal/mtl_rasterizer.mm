@@ -36,8 +36,8 @@ using Pica::Shader::Generator::VSUniformData;
 using TriangleTopology = Pica::PipelineRegs::TriangleTopology;
 using VideoCore::SurfaceType;
 
-constexpr u64 STREAM_BUFFER_SIZE = 16_MiB;
-constexpr u64 UNIFORM_BUFFER_SIZE = 6_MiB;
+constexpr u64 STREAM_BUFFER_SIZE = 8_MiB;
+constexpr u64 UNIFORM_BUFFER_SIZE = 4_MiB;
 constexpr u64 LUT_BUFFER_SIZE = 1_MiB;
 
 bool BlendFactorReadsSourceAlpha(Pica::FramebufferRegs::BlendFactor f) noexcept {
@@ -126,6 +126,7 @@ void RasterizerMetal::HandleMemoryWarning() {
 void RasterizerMetal::TickFrame() {
     ++frame_counter;
     res_cache.TickFrame();
+    runtime.TrimIdleResources(frame_counter);
     runtime.ReleaseRetired();
     pipeline_cache.TickFrame();
 }

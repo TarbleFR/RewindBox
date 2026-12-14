@@ -131,10 +131,14 @@ public:
     id PresentFsArgTable() const noexcept { return present_fs_arg_table; }
     std::pair<u64, void*> AllocateInline4(u32 size, u32 align = 16);
 
-    /// Unified Metal 4 compute/blit encoder helpers with explicit device-memory barriers.
+    /// Unified Metal 4 compute/blit encoder helpers with granular queue-stage barriers.
     id BeginComputeOrBlit4(NSString* label);
     void EndComputeOrBlit4(id encoder);
-    void MarkGpuWrite4() noexcept { pending_gpu_write_barrier4 = true; }
+    void MarkRenderWrite4() noexcept { pending_write_stages4 |= kWriteStageFragment4; }
+    void MarkComputeOrBlitWrite4() noexcept { pending_write_stages4 |= kWriteStageComputeBlit4; }
+    void MarkGpuWrite4() noexcept {
+        pending_write_stages4 |= (kWriteStageFragment4 | kWriteStageComputeBlit4);
+    }
     void EmitRenderPassEntryBarrier4(id render_encoder);
 
     /// Commits the current command buffer after scheduling drawable presentation.
@@ -170,9 +174,11 @@ private:
     std::atomic<bool> backgrounded{false};
     std::atomic<u32> present_error_log_count{0};
 
-    static constexpr u32 kCmdSlotCount4 = 8;
-    static constexpr u32 kPresentSlotCount4 = 4;
+    static constexpr u32 kCmdSlotCount4 = 5;
+    static constexpr u32 kPresentSlotCount4 = 3;
     static constexpr u32 kInlineRingSize4 = 2u * 1024u * 1024u;
+    static constexpr u32 kWriteStageFragment4 = 1u << 0;
+    static constexpr u32 kWriteStageComputeBlit4 = 1u << 1;
     int active_slot4_idx{-1};
     u32 slot4_cursor{0};
     u32 present_slot4_cursor{0};
@@ -180,7 +186,7 @@ private:
     u32 inline_cursor4{0};
     std::array<u64, 2> inline_half_ticks4{0, 0};
     u8* inline_mapped4{nullptr};
-    bool pending_gpu_write_barrier4{false};
+    u32 pending_write_stages4{0};
 
 #ifdef __OBJC__
     struct CmdSlot4 {

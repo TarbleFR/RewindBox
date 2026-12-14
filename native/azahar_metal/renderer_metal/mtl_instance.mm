@@ -63,15 +63,39 @@ Instance::Instance(Frontend::EmuWindow&) {
             if ([device supportsFamily:MTLGPUFamilyMetal4]) {
                 NSError* m4_err = nil;
                 id<MTL4CommandQueue> q4 = [device newMTL4CommandQueue];
-                MTLResidencySetDescriptor* rdesc = [[MTLResidencySetDescriptor alloc] init];
-                rdesc.initialCapacity = 512;
-                rdesc.label = @"AzaharMetal.ResidencySet";
-                id<MTLResidencySet> rset =
-                    [device newResidencySetWithDescriptor:rdesc error:&m4_err];
+                if (!q4) {
+                    LOG_CRITICAL(Render, "Metal 4: newMTL4CommandQueue returned nil on '{}'",
+                                 device_name);
+                    EmitDiagnostic("rb-metal", "metal4_init_fail stage=queue");
+                }
+                id<MTLResidencySet> rset = nil;
+                for (NSUInteger cap : {NSUInteger{512}, NSUInteger{256}, NSUInteger{128}}) {
+                    MTLResidencySetDescriptor* rdesc = [[MTLResidencySetDescriptor alloc] init];
+                    rdesc.initialCapacity = cap;
+                    rdesc.label = @"AzaharMetal.ResidencySet";
+                    NSError* rset_err = nil;
+                    rset = [device newResidencySetWithDescriptor:rdesc error:&rset_err];
+                    if (rset) {
+                        break;
+                    }
+                    m4_err = rset_err;
+                }
+                if (!rset) {
+                    LOG_CRITICAL(Render, "Metal 4: newResidencySetWithDescriptor failed: {}",
+                                 m4_err ? m4_err.localizedDescription.UTF8String : "nil");
+                    EmitDiagnostic("rb-metal", "metal4_init_fail stage=residency_set");
+                }
                 MTL4CompilerDescriptor* cdesc = [[MTL4CompilerDescriptor alloc] init];
                 cdesc.label = @"AzaharMetal.BaseCompiler4";
+                NSError* comp_err = nil;
                 id<MTL4Compiler> c4 =
-                    [device newCompilerWithDescriptor:cdesc error:&m4_err];
+                    [device newCompilerWithDescriptor:cdesc error:&comp_err];
+                if (!c4) {
+                    m4_err = comp_err;
+                    LOG_CRITICAL(Render, "Metal 4: newCompilerWithDescriptor failed: {}",
+                                 comp_err ? comp_err.localizedDescription.UTF8String : "nil");
+                    EmitDiagnostic("rb-metal", "metal4_init_fail stage=compiler");
+                }
                 if (q4 && rset && c4) {
                     [rset commit];
                     [q4 addResidencySet:rset];

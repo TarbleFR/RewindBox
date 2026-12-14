@@ -144,7 +144,7 @@ void Scheduler::DiscardActiveSlot4() {
     }
 #endif
     has_pre_pass_commands = false;
-    pending_gpu_write_barrier4 = false;
+    pending_write_stages4 = 0;
     MakeDirty(StateFlags::AllDirty);
 }
 
@@ -235,11 +235,20 @@ id Scheduler::BeginComputeOrBlit4(NSString* label) {
         if (label) {
             enc.label = label;
         }
-        if (pending_gpu_write_barrier4) {
-            [enc barrierAfterQueueStages:MTLStageAll
-                            beforeStages:(MTLStageDispatch | MTLStageBlit)
-                       visibilityOptions:MTL4VisibilityOptionDevice];
-            pending_gpu_write_barrier4 = false;
+        if (pending_write_stages4 != 0) {
+            MTLStages after_stages = 0;
+            if (pending_write_stages4 & kWriteStageFragment4) {
+                after_stages |= MTLStageFragment;
+            }
+            if (pending_write_stages4 & kWriteStageComputeBlit4) {
+                after_stages |= (MTLStageDispatch | MTLStageBlit);
+            }
+            if (after_stages != 0) {
+                [enc barrierAfterQueueStages:after_stages
+                                beforeStages:(MTLStageDispatch | MTLStageBlit)
+                           visibilityOptions:MTL4VisibilityOptionDevice];
+            }
+            pending_write_stages4 = 0;
         }
         return enc;
     }
@@ -254,7 +263,7 @@ void Scheduler::EndComputeOrBlit4(id encoder) {
     if (@available(iOS 26.0, *)) {
         if (encoder) {
             [(id<MTL4ComputeCommandEncoder>)encoder endEncoding];
-            pending_gpu_write_barrier4 = true;
+            MarkComputeOrBlitWrite4();
             NoteNonPassCommand();
         }
     }
@@ -266,12 +275,24 @@ void Scheduler::EndComputeOrBlit4(id encoder) {
 void Scheduler::EmitRenderPassEntryBarrier4(id render_encoder) {
 #if RB_HAS_METAL4_SDK
     if (@available(iOS 26.0, *)) {
-        if (render_encoder && pending_gpu_write_barrier4) {
-            [(id<MTL4CommandEncoder>)render_encoder
-                barrierAfterQueueStages:MTLStageAll
-                           beforeStages:(MTLStageVertex | MTLStageFragment)
-                      visibilityOptions:MTL4VisibilityOptionDevice];
-            pending_gpu_write_barrier4 = false;
+        if (render_encoder && pending_write_stages4 != 0) {
+            MTLStages after_stages = 0;
+            if (pending_write_stages4 & kWriteStageFragment4) {
+                after_stages |= MTLStageFragment;
+            }
+            if (pending_write_stages4 & kWriteStageComputeBlit4) {
+                after_stages |= (MTLStageDispatch | MTLStageBlit);
+            }
+            if (after_stages != 0) {
+                // PICA vertex shaders only read CPU-written shared vertex/uniform buffers,
+                // allowing A18 Pro Vertex + Tiler stages of the next pass to overlap with prior
+                // Fragment/Blit stages while ensuring L1/L2 visibility before Fragment runs.
+                [(id<MTL4CommandEncoder>)render_encoder
+                    barrierAfterQueueStages:after_stages
+                               beforeStages:MTLStageFragment
+                          visibilityOptions:MTL4VisibilityOptionDevice];
+            }
+            pending_write_stages4 = 0;
         }
     }
 #else

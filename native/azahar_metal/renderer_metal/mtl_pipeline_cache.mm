@@ -350,8 +350,8 @@ void MetalWorkerPool::WorkerLoop() {
 PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
                              RenderManager& renderpass_cache_)
     : instance{instance_}, scheduler{scheduler_}, renderpass_cache{renderpass_cache_},
-      archive_worker{1, "AzaharMetal.Archive", 4u * 1024u * 1024u},
-      workers{2, "AzaharMetal.PSO", 4u * 1024u * 1024u} {
+      archive_worker{1, "AzaharMetal.Archive", 2u * 1024u * 1024u},
+      workers{2, "AzaharMetal.PSO", 2u * 1024u * 1024u} {
     profile.has_separable_shaders = false;
     profile.has_clip_planes = true;
     profile.has_geometry_shader = false;
@@ -1444,6 +1444,7 @@ void PipelineCache::EnsureVertexCompiled(const std::shared_ptr<CompiledFunctionE
                 std::scoped_lock lk{entry->compile_mutex};
                 entry->ready.store(true, std::memory_order_release);
             }
+            std::string().swap(entry->msl_source);
             entry->compile_cv.notify_all();
             return;
         }
@@ -1498,6 +1499,9 @@ void PipelineCache::EnsureVertexCompiled(const std::shared_ptr<CompiledFunctionE
             {
                 std::scoped_lock lk{entry->compile_mutex};
                 entry->ready.store(true, std::memory_order_release);
+            }
+            if (entry->library != nil || entry->function != nil) {
+                std::string().swap(entry->msl_source);
             }
             entry->compile_cv.notify_all();
         }
@@ -1559,7 +1563,8 @@ bool PipelineCache::UseProgrammableVertexShader(const Pica::RegsInternal& regs,
         }
     }
 
-    if (entry->msl_source.empty()) {
+    if (entry->failed.load(std::memory_order_acquire) ||
+        (entry->msl_source.empty() && !entry->ready.load(std::memory_order_acquire))) {
         entry->failed.store(true, std::memory_order_release);
         return false;
     }
@@ -1657,6 +1662,9 @@ void PipelineCache::EnsureFragmentCompiled(const std::shared_ptr<CompiledFunctio
             {
                 std::scoped_lock lk{entry->compile_mutex};
                 entry->ready.store(true, std::memory_order_release);
+            }
+            if (entry->library != nil || entry->function != nil) {
+                std::string().swap(entry->msl_source);
             }
             entry->compile_cv.notify_all();
         }

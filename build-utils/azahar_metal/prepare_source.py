@@ -433,6 +433,232 @@ endif()
         'allow cross-revision LoadStateBuffer for Vulkan/Metal savestate compatibility',
     )
 
+    # 7e. src/common/file_util.{h,cpp} + 7 Core::FileSys archives: remap stale iOS sandbox
+    #     container UUID host paths serialized inside save states back to the active RewindBox
+    #     user paths (preserves CST binary format and allows in-game saves to persist after
+    #     loading Vulkan or older-IPA save states).
+    file_util_h = src_dir / 'src' / 'common' / 'file_util.h'
+    replace_once(
+        file_util_h,
+        '// Replaces install-specific paths with standard placeholders, and back again\n'
+        'std::string SerializePath(const std::string& input, bool is_saving);',
+        '// Replaces install-specific paths with standard placeholders, and back again\n'
+        'std::string SerializePath(const std::string& input, bool is_saving);\n\n'
+        '// Remaps stale sandbox/container host paths (e.g. from loaded save states) to the\n'
+        '// current UserPath sub-directories while preserving relative save/NAND paths.\n'
+        'void RemapHostPath(std::string& path, bool is_directory = false);',
+        'declare FileUtil::RemapHostPath',
+    )
+
+    file_util_cpp = src_dir / 'src' / 'common' / 'file_util.cpp'
+    replace_once(
+        file_util_cpp,
+        'std::string SerializePath(const std::string& input, bool is_saving) {\n'
+        '    auto result = input;\n'
+        '    StringReplace(result, "%CITRA_ROM_FILE%", g_currentRomPath, is_saving);\n'
+        '    StringReplace(result, "%CITRA_USER_DIR%", GetUserPath(UserPath::UserDir), is_saving);\n'
+        '    StringReplace(result, "%CITRA_USER_SDMC%", GetUserPath(UserPath::SDMCDir), is_saving);\n'
+        '    StringReplace(result, "%CITRA_USER_NAND%", GetUserPath(UserPath::NANDDir), is_saving);\n'
+        '    return result;\n'
+        '}',
+        'void RemapHostPath(std::string& path, bool is_directory) {\n'
+        '    if (path.empty()) {\n'
+        '        return;\n'
+        '    }\n'
+        '    std::string normalized = path;\n'
+        '    for (char& ch : normalized) {\n'
+        '        if (ch == \'\\\\\') {\n'
+        '            ch = \'/\';\n'
+        '        }\n'
+        '    }\n'
+        '    struct Mapping {\n'
+        '        std::string_view marker;\n'
+        '        std::string_view exact_suffix;\n'
+        '        UserPath user_path;\n'
+        '    };\n'
+        '    static constexpr std::array<Mapping, 6> kMappings{{\n'
+        '        {"/sdmc/", "/sdmc", UserPath::SDMCDir},\n'
+        '        {"/nand/", "/nand", UserPath::NANDDir},\n'
+        '        {"/sysdata/", "/sysdata", UserPath::SysDataDir},\n'
+        '        {"/cheats/", "/cheats", UserPath::CheatsDir},\n'
+        '        {"/load/", "/load", UserPath::LoadDir},\n'
+        '        {"/states/", "/states", UserPath::StatesDir},\n'
+        '    }};\n'
+        '    auto ensure_trailing_sep = [](std::string s) -> std::string {\n'
+        '        if (!s.empty() && s.back() != \'/\' && s.back() != \'\\\\\') {\n'
+        '            s.push_back(DIR_SEP_CHR);\n'
+        '        }\n'
+        '        return s;\n'
+        '    };\n'
+        '    std::string remapped;\n'
+        '    for (const auto& m : kMappings) {\n'
+        '        const auto pos = normalized.find(m.marker);\n'
+        '        if (pos != std::string::npos) {\n'
+        '            remapped = ensure_trailing_sep(GetUserPath(m.user_path));\n'
+        '            remapped.append(std::string_view(normalized).substr(pos + m.marker.size()));\n'
+        '            break;\n'
+        '        }\n'
+        '        if (normalized.size() >= m.exact_suffix.size() &&\n'
+        '            normalized.compare(normalized.size() - m.exact_suffix.size(),\n'
+        '                               m.exact_suffix.size(), m.exact_suffix) == 0) {\n'
+        '            remapped = ensure_trailing_sep(GetUserPath(m.user_path));\n'
+        '            break;\n'
+        '        }\n'
+        '    }\n'
+        '    if (remapped.empty()) {\n'
+        '        static constexpr std::string_view kAzaharMarker = "/Azahar/Azahar/";\n'
+        '        const auto az_pos = normalized.find(kAzaharMarker);\n'
+        '        if (az_pos != std::string::npos) {\n'
+        '            remapped = ensure_trailing_sep(GetUserPath(UserPath::UserDir));\n'
+        '            remapped.append(std::string_view(normalized).substr(az_pos + kAzaharMarker.size()));\n'
+        '        }\n'
+        '    }\n'
+        '    if (remapped.empty()) {\n'
+        '        static constexpr std::string_view kDocsAzahar = "/Documents/Libretro/Saves/Azahar/Azahar/";\n'
+        '        const auto dpos = normalized.find(kDocsAzahar);\n'
+        '        if (dpos != std::string::npos) {\n'
+        '            remapped = ensure_trailing_sep(GetUserPath(UserPath::UserDir));\n'
+        '            remapped.append(std::string_view(normalized).substr(dpos + kDocsAzahar.size()));\n'
+        '        }\n'
+        '    }\n'
+        '    if (!remapped.empty() && remapped != path) {\n'
+        '        if (is_directory) {\n'
+        '            CreateFullPath(ensure_trailing_sep(remapped));\n'
+        '        } else {\n'
+        '            const auto last_sep = remapped.find_last_of(\'/\');\n'
+        '            if (last_sep != std::string::npos) {\n'
+        '                CreateFullPath(remapped.substr(0, last_sep + 1));\n'
+        '            }\n'
+        '        }\n'
+        '        path = std::move(remapped);\n'
+        '    }\n'
+        '}\n\n'
+        'std::string SerializePath(const std::string& input, bool is_saving) {\n'
+        '    auto result = input;\n'
+        '    StringReplace(result, "%CITRA_ROM_FILE%", g_currentRomPath, is_saving);\n'
+        '    StringReplace(result, "%CITRA_USER_DIR%", GetUserPath(UserPath::UserDir), is_saving);\n'
+        '    StringReplace(result, "%CITRA_USER_SDMC%", GetUserPath(UserPath::SDMCDir), is_saving);\n'
+        '    StringReplace(result, "%CITRA_USER_NAND%", GetUserPath(UserPath::NANDDir), is_saving);\n'
+        '    if (!is_saving) {\n'
+        '        RemapHostPath(result, false);\n'
+        '    }\n'
+        '    return result;\n'
+        '}',
+        'implement FileUtil::RemapHostPath and use in SerializePath',
+    )
+
+    for rel_path, inc_anchor, ser_old, ser_new, label in (
+        (
+            'src/core/file_sys/archive_source_sd_savedata.h',
+            '#include "common/file_util.h"\n#include "core/file_sys/archive_backend.h"',
+            '        ar& boost::serialization::base_object<ArticCacheProvider>(*this);\n'
+            '        ar & mount_point;',
+            '        ar& boost::serialization::base_object<ArticCacheProvider>(*this);\n'
+            '        ar & mount_point;\n'
+            '        if (Archive::is_loading::value) {\n'
+            '            FileUtil::RemapHostPath(mount_point, true);\n'
+            '        }',
+            'remap ArchiveSource_SDSaveData::mount_point',
+        ),
+        (
+            'src/core/file_sys/savedata_archive.h',
+            '#include "common/file_util.h"\n#include "core/file_sys/archive_backend.h"',
+            '        ar& boost::serialization::base_object<ArchiveBackend>(*this);\n'
+            '        ar & mount_point;\n'
+            '        ar & allow_zero_size_create;',
+            '        ar& boost::serialization::base_object<ArchiveBackend>(*this);\n'
+            '        ar & mount_point;\n'
+            '        ar & allow_zero_size_create;\n'
+            '        if (Archive::is_loading::value) {\n'
+            '            FileUtil::RemapHostPath(mount_point, true);\n'
+            '        }',
+            'remap SaveDataArchive::mount_point',
+        ),
+        (
+            'src/core/file_sys/archive_extsavedata.h',
+            '#include "common/file_util.h"\n#include "core/file_sys/archive_backend.h"',
+            '        ar & type;\n'
+            '        ar & mount_point;',
+            '        ar & type;\n'
+            '        ar & mount_point;\n'
+            '        if (Archive::is_loading::value) {\n'
+            '            FileUtil::RemapHostPath(mount_point, true);\n'
+            '        }',
+            'remap ArchiveFactory_ExtSaveData::mount_point',
+        ),
+        (
+            'src/core/file_sys/archive_sdmc.h',
+            '#include "common/file_util.h"\n#include "core/file_sys/archive_backend.h"',
+            '        ar& boost::serialization::base_object<ArchiveBackend>(*this);\n'
+            '        ar & mount_point;',
+            '        ar& boost::serialization::base_object<ArchiveBackend>(*this);\n'
+            '        ar & mount_point;\n'
+            '        if (Archive::is_loading::value) {\n'
+            '            FileUtil::RemapHostPath(mount_point, true);\n'
+            '        }',
+            'remap SDMCArchive::mount_point',
+        ),
+        (
+            'src/core/file_sys/archive_sdmc.h',
+            None,
+            '        ar& boost::serialization::base_object<ArchiveFactory>(*this);\n'
+            '        ar & sdmc_directory;',
+            '        ar& boost::serialization::base_object<ArchiveFactory>(*this);\n'
+            '        ar & sdmc_directory;\n'
+            '        if (Archive::is_loading::value) {\n'
+            '            FileUtil::RemapHostPath(sdmc_directory, true);\n'
+            '        }',
+            'remap ArchiveFactory_SDMC::sdmc_directory',
+        ),
+        (
+            'src/core/file_sys/archive_sdmcwriteonly.h',
+            None,
+            '        ar& boost::serialization::base_object<ArchiveFactory>(*this);\n'
+            '        ar & sdmc_directory;',
+            '        ar& boost::serialization::base_object<ArchiveFactory>(*this);\n'
+            '        ar & sdmc_directory;\n'
+            '        if (Archive::is_loading::value) {\n'
+            '            FileUtil::RemapHostPath(sdmc_directory, true);\n'
+            '        }',
+            'remap ArchiveFactory_SDMCWriteOnly::sdmc_directory',
+        ),
+        (
+            'src/core/file_sys/archive_systemsavedata.h',
+            '#include "common/file_util.h"\n#include "core/file_sys/archive_backend.h"',
+            '        ar& boost::serialization::base_object<ArchiveFactory>(*this);\n'
+            '        ar & base_path;',
+            '        ar& boost::serialization::base_object<ArchiveFactory>(*this);\n'
+            '        ar & base_path;\n'
+            '        if (Archive::is_loading::value) {\n'
+            '            FileUtil::RemapHostPath(base_path, true);\n'
+            '        }',
+            'remap ArchiveFactory_SystemSaveData::base_path',
+        ),
+    ):
+        fpath = src_dir / rel_path
+        if inc_anchor is not None:
+            replace_once(
+                fpath,
+                '#include "core/file_sys/archive_backend.h"',
+                inc_anchor,
+                f'include file_util.h in {rel_path}',
+            )
+        replace_once(fpath, ser_old, ser_new, label)
+
+    # 7f. src/video_core/rasterizer_cache/rasterizer_cache.h: bound Metal texture recycle budget
+    #     at 48 MiB to reflect Metal Depth32Float_Stencil8 (8 B/px) and reduce steady-state RAM.
+    rc_h = src_dir / 'src' / 'video_core' / 'rasterizer_cache' / 'rasterizer_cache.h'
+    replace_once(
+        rc_h,
+        '    constexpr u64 recycle_budget = 96ull * 1024 * 1024;',
+        '#ifdef ENABLE_METAL\n'
+        '    constexpr u64 recycle_budget = 48ull * 1024 * 1024;\n'
+        '#else\n'
+        '    constexpr u64 recycle_budget = 96ull * 1024 * 1024;\n'
+        '#endif',
+        'set 48 MiB recycle_budget for Metal',
+    )
+
     # 8. src/common/apple_utils.mm: use UIKit UIScreen.maximumFramesPerSecond on iOS (no Cocoa/AppKit)
     apple_utils_mm = src_dir / 'src' / 'common' / 'apple_utils.mm'
     if apple_utils_mm.is_file():

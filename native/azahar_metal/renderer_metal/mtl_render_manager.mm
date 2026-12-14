@@ -78,9 +78,9 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
 
     const bool color_needs_clear = color_surf && color_surf->HasPendingClear();
     const bool depth_needs_clear = depth_surf && depth_surf->HasPendingClear();
-    const bool has_stencil_att =
+    bool has_stencil_att =
         depth_tex != nil && depth_tex.pixelFormat == MTLPixelFormatDepth32Float_Stencil8;
-    const bool want_stencil_store = !has_stencil_att || !stencil_plan.virtual_plane || stencil_plan.store;
+    bool want_stencil_store = !has_stencil_att || !stencil_plan.virtual_plane || stencil_plan.store;
     // If the open pass discarded stencil writes (virtual stencil) and this draw now writes stencil,
     // restart the pass with stencil store enabled (zero data lost because prior draws didn't touch
     // stencil and depth is preserved via Store/Load).
@@ -114,6 +114,43 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
     }
 
     @autoreleasepool {
+        if (depth_surf) {
+            depth_surf->last_used_frame = depth_surf->runtime.CurrentFrame();
+        }
+        if (color_surf) {
+            color_surf->last_used_frame = color_surf->runtime.CurrentFrame();
+        }
+        // Only count a new render pass after the fast-path merge above returns!
+        if (depth_surf) {
+            ++depth_surf->depth_pass_count_in_frame;
+            if (!depth_needs_clear) {
+                depth_surf->depth_loaded_in_frame = true;
+                depth_surf->single_pass_clear_streak = 0;
+                depth_surf->runtime.MarkPersistentDepth(depth_surf->addr, depth_surf->width,
+                                                        depth_surf->height);
+                if (depth_surf->is_memoryless) {
+                    depth_surf->EnsureMaterialized();
+                    depth_tex = depth_surf->Texture();
+                    if (color_tex && depth_tex) {
+                        const u32 cw = std::max<u32>(1u, static_cast<u32>(color_tex.width) >> color_lvl);
+                        const u32 ch = std::max<u32>(1u, static_cast<u32>(color_tex.height) >> color_lvl);
+                        const u32 dw = std::max<u32>(1u, static_cast<u32>(depth_tex.width) >> depth_lvl);
+                        const u32 dh = std::max<u32>(1u, static_cast<u32>(depth_tex.height) >> depth_lvl);
+                        target_w = std::min(cw, dw);
+                        target_h = std::min(ch, dh);
+                        mismatched_dims = (cw != dw || ch != dh);
+                    } else if (depth_tex) {
+                        target_w = std::max<u32>(1u, static_cast<u32>(depth_tex.width) >> depth_lvl);
+                        target_h = std::max<u32>(1u, static_cast<u32>(depth_tex.height) >> depth_lvl);
+                    }
+                    has_stencil_att =
+                        depth_tex != nil &&
+                        depth_tex.pixelFormat == MTLPixelFormatDepth32Float_Stencil8;
+                    want_stencil_store =
+                        !has_stencil_att || !stencil_plan.virtual_plane || stencil_plan.store;
+                }
+            }
+        }
         if (!shadow_rendering && !color_tex && !depth_tex) {
             return;
         }
@@ -282,7 +319,7 @@ void RenderManager::EndRendering() {
             }
 #endif
             active_encoder4 = nil;
-            scheduler.MarkGpuWrite4();
+            scheduler.MarkRenderWrite4();
         }
         if (active_encoder) {
             [active_encoder endEncoding];

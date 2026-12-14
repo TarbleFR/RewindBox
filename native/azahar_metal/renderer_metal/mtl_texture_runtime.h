@@ -162,10 +162,19 @@ public:
     void NoteShaderStorage(PAddr addr, u32 width, u32 height);
     [[nodiscard]] bool WantsShaderStorage(PAddr addr, u32 width, u32 height) const;
 
-    /// Retained for host API compatibility; persistent cache depth surfaces always use
-    /// MTLStorageModePrivate to preserve depth across resumed passes and D24S8 readbacks.
+    /// Fidelity-safe memoryless depth tracking: single-pass clear-only scaled depth targets
+    /// promote to MTLStorageModeMemoryless only when never read back or resumed across passes.
+    void MarkPersistentDepth(PAddr addr, u32 width, u32 height);
+    [[nodiscard]] bool IsPersistentDepth(PAddr addr, u32 width, u32 height) const;
+    [[nodiscard]] u64 CurrentFrame() const noexcept { return current_frame; }
+    void RegisterSurface(Surface* surface);
+    void UnregisterSurface(Surface* surface);
+    void TrimIdleResources(u64 frame_number);
+
     void SetMemorylessDepthEnabled(bool enabled) noexcept { memoryless_depth_enabled = enabled; }
-    bool IsMemorylessDepthEnabled() const noexcept { return false; }
+    bool IsMemorylessDepthEnabled() const noexcept {
+        return memoryless_depth_enabled && instance.SupportsMemorylessTargets();
+    }
 
     /// Releases retired Metal textures whose GPU timeline tick has completed.
     void ReleaseRetired();
@@ -232,6 +241,9 @@ private:
     u32 learned_d24s8_count{0};
     u32 learned_d24s8_next{0};
     std::unordered_set<u64> storage_hints;
+    std::unordered_set<u64> persistent_depth_hints;
+    std::unordered_set<Surface*> live_surfaces;
+    u64 current_frame{0};
 
 #ifdef __OBJC__
     struct DeferredDepthCopy {
@@ -270,7 +282,7 @@ public:
 
     Surface(const Surface&) = delete;
     Surface& operator=(const Surface&) = delete;
-    Surface(Surface&& other) noexcept = default;
+    Surface(Surface&& other) noexcept;
     Surface& operator=(Surface&& other) noexcept = default;
 
     u32 GetWidth() const noexcept { return width; }
@@ -302,6 +314,7 @@ public:
     /// Materializes a memoryless surface to MTLStorageModePrivate if needed for reads/copies
     /// and flushes any pending deferred clear before non-renderpass operations.
     void EnsureMaterialized();
+    bool TryPromoteToMemoryless();
 
     /// Materializes a virtual stencil plane into the GPU texture without disturbing depth.
     void EnsureStencilMaterialized();
@@ -379,6 +392,12 @@ public:
     std::vector<RingSlot> ring_slots;
     u32 next_ring_gen{1};
     DeferredBlit deferred_blit{};
+    bool registered_in_runtime{false};
+    u64 last_used_frame{0};
+    u64 copy_handle_last_used_frame{0};
+    u32 depth_pass_count_in_frame{0};
+    bool depth_loaded_in_frame{false};
+    u32 single_pass_clear_streak{0};
 };
 
 class Framebuffer : public VideoCore::FramebufferParams {

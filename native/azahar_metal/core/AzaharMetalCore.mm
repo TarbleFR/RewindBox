@@ -748,6 +748,12 @@ struct CoreSession {
     std::atomic<bool> memory_warning_pending{false};
     std::atomic<bool> external_surface_dirty{false};
     std::atomic<bool> first_frame_sent{false};
+    std::atomic<bool> reset_pending{false};
+
+    int32_t requested_language{-1};
+    int32_t requested_region{-1};
+    uint64_t active_program_id{0};
+    bool nand_config_existed_before_load{false};
 
     std::mutex pause_mutex;
     std::condition_variable pause_cv;
@@ -1130,6 +1136,31 @@ bool DrainAsyncOperations(Core::System& system, std::string& err) {
     return true;
 }
 
+void ApplySystemLanguageLocked(Core::System& system, const char* context_tag) {
+    auto cfg_mod = Service::CFG::GetModule(system);
+    if (!cfg_mod) {
+        return;
+    }
+    const int before_lang = static_cast<int>(cfg_mod->GetSystemLanguage());
+    const int32_t req_lang = g_session.requested_language;
+    const int32_t region = g_session.requested_region;
+    const bool region_allows_lang = (region == -1 || region == 1 || region == 2 || region == 3);
+    if (req_lang >= 0 && req_lang <= 11 && region_allows_lang) {
+        if (before_lang != req_lang || !g_session.nand_config_existed_before_load) {
+            cfg_mod->SetSystemLanguage(static_cast<Service::CFG::SystemLanguage>(req_lang));
+            cfg_mod->UpdateConfigNANDSavegame();
+        }
+    }
+    const int effective_lang = static_cast<int>(cfg_mod->GetSystemLanguage());
+    g_session.AppendSessionLog(
+        "rb-metal-boot",
+        std::string("lang ctx=") + (context_tag ? context_tag : "unknown") +
+            " nand_existed=" + (g_session.nand_config_existed_before_load ? "1" : "0") +
+            " req_lang=" + std::to_string(req_lang) + " req_region=" + std::to_string(region) +
+            " before_lang=" + std::to_string(before_lang) +
+            " effective_lang=" + std::to_string(effective_lang));
+}
+
 void ReconfigureMetalRendererLocked(Core::System& system, uint64_t program_id) {
     const bool n3ds_now = (system.GetNumCores() >= 4u);
     const bool dyn_ok =
@@ -1331,6 +1362,40 @@ void ExecutePendingStateOp(Core::System& system) {
     g_session.state_op_cv.notify_all();
 }
 
+bool ExecutePendingReset(Core::System& system) {
+    if (!g_session.reset_pending.exchange(false, std::memory_order_acq_rel)) {
+        return true;
+    }
+    if (auto* renderer = g_session.ActiveMetalRenderer()) {
+        renderer->SavePipelineCache();
+    }
+    Core::System::ResultStatus reset_res = Core::System::ResultStatus::ErrorUnknown;
+    {
+        std::unique_lock rlk{g_session.renderer_mutex};
+        g_session.renderer_ready.store(false, std::memory_order_release);
+        reset_res = system.Reset();
+        if (reset_res == Core::System::ResultStatus::Success) {
+            u64 pid = g_session.active_program_id;
+            system.GetAppLoader().ReadProgramId(pid);
+            g_session.active_program_id = pid;
+            system.GPU().ApplyPerProgramSettings(pid);
+            ApplySystemLanguageLocked(system, "reset");
+            ReconfigureMetalRendererLocked(system, pid);
+            g_session.renderer_ready.store(g_session.ActiveMetalRenderer() != nullptr,
+                                           std::memory_order_release);
+        }
+    }
+    if (reset_res == Core::System::ResultStatus::Success) {
+        g_session.AppendSessionLog("rb-metal-emu", "lifecycle=reset_done");
+        return true;
+    }
+    const std::string msg =
+        "system.Reset failed with status " + std::to_string(static_cast<uint32_t>(reset_res));
+    g_session.AppendSessionLog("rb-metal-emu", msg);
+    g_session.EmitEvent("error", msg.c_str());
+    return false;
+}
+
 void* AzaharMetalEmuThreadEntry(void* arg) {
     auto& system = *static_cast<Core::System*>(arg);
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
@@ -1362,7 +1427,8 @@ void* AzaharMetalEmuThreadEntry(void* arg) {
                     g_session.pause_cv.wait(plock, [] {
                         return !g_session.paused.load(std::memory_order_acquire) ||
                                g_session.stop_requested.load(std::memory_order_acquire) ||
-                               g_session.state_op_pending.load(std::memory_order_acquire);
+                               g_session.state_op_pending.load(std::memory_order_acquire) ||
+                               g_session.reset_pending.load(std::memory_order_acquire);
                     });
                     g_session.emu_paused_ack.store(false, std::memory_order_release);
                     plock.unlock();
@@ -1373,12 +1439,24 @@ void* AzaharMetalEmuThreadEntry(void* arg) {
                         if (g_session.state_op_pending.load(std::memory_order_acquire)) {
                             ExecutePendingStateOp(system);
                         }
+                        if (g_session.reset_pending.load(std::memory_order_acquire)) {
+                            if (!ExecutePendingReset(system)) {
+                                exit_reason = "reset_failed";
+                                break;
+                            }
+                        }
                     }
                     continue;
                 }
 
                 if (g_session.state_op_pending.load(std::memory_order_acquire)) {
                     ExecutePendingStateOp(system);
+                }
+                if (g_session.reset_pending.load(std::memory_order_acquire)) {
+                    if (!ExecutePendingReset(system)) {
+                        exit_reason = "reset_failed";
+                        break;
+                    }
                 }
 
                 // Consume main-thread layout, memory warning & external display requests strictly
@@ -1511,17 +1589,38 @@ int Core_Boot(const char* rom_path, const NeoAzaharMetalConfig* cfg, char* error
     g_session.memory_warning_pending.store(false, std::memory_order_release);
     g_session.external_surface_dirty.store(false, std::memory_order_release);
     g_session.first_frame_sent.store(false, std::memory_order_release);
+    g_session.reset_pending.store(false, std::memory_order_release);
     g_session.dynarmic_active.store(false, std::memory_order_release);
     g_session.fastinterp_active.store(false, std::memory_order_release);
     g_session.shader_jit_active.store(false, std::memory_order_release);
 
     // Ensure shared 3DS user root (sdmc/nand/sysdata/cheats/load) matches RewindBox's canonical 3DS path
+    g_session.nand_config_existed_before_load = false;
     if (cfg->user_dir && cfg->user_dir[0] != '\0') {
         std::string udir(cfg->user_dir);
         if (udir.back() != '/') udir.push_back('/');
         std::error_code ec;
         std::filesystem::create_directories(udir, ec);
         FileUtil::SetUserPath(udir);
+        auto ensure_user_subdir = [&](FileUtil::UserPath key, const char* sub) {
+            const std::string p = udir + sub + "/";
+            std::filesystem::create_directories(p, ec);
+            FileUtil::UpdateUserPath(key, p);
+        };
+        std::filesystem::create_directories(udir, ec);
+        FileUtil::UpdateUserPath(FileUtil::UserPath::UserDir, udir);
+        ensure_user_subdir(FileUtil::UserPath::ConfigDir, "config");
+        ensure_user_subdir(FileUtil::UserPath::CacheDir, "cache");
+        ensure_user_subdir(FileUtil::UserPath::SDMCDir, "sdmc");
+        ensure_user_subdir(FileUtil::UserPath::NANDDir, "nand");
+        ensure_user_subdir(FileUtil::UserPath::SysDataDir, "sysdata");
+        ensure_user_subdir(FileUtil::UserPath::CheatsDir, "cheats");
+        ensure_user_subdir(FileUtil::UserPath::LoadDir, "load");
+        ensure_user_subdir(FileUtil::UserPath::StatesDir, "states");
+        const std::string nand_cfg_path =
+            udir + "nand/data/00000000000000000000000000000000/sysdata/00010017/00000000/config";
+        g_session.nand_config_existed_before_load =
+            std::filesystem::is_regular_file(nand_cfg_path, ec);
     }
 
     const std::string log_str = cfg->log_path ? cfg->log_path : "";
@@ -1575,6 +1674,7 @@ int Core_Boot(const char* rom_path, const NeoAzaharMetalConfig* cfg, char* error
     Settings::values.use_limit_frames_ahead_of_gpu.SetValue(true);
     Settings::values.is_new_3ds.SetValue(is_new_3ds);
     Settings::values.region_value.SetValue(static_cast<s32>(region_value));
+    Settings::values.use_virtual_sd.SetValue(true);
     Settings::values.frame_limit.SetValue(
         cfg->frame_limit_pct > 0 ? static_cast<double>(cfg->frame_limit_pct) : 0.0);
     Settings::values.output_type.SetValue(AudioCore::SinkType::CoreAudio);
@@ -1623,6 +1723,8 @@ int Core_Boot(const char* rom_path, const NeoAzaharMetalConfig* cfg, char* error
     const bool memless = cfg->memoryless_depth != 0;
     const bool bicubic = cfg->bicubic_present != 0;
     const int32_t lang = cfg->language;
+    g_session.requested_language = lang;
+    g_session.requested_region = region_value;
 
     append_boot_log("engine=azahar_metal starting load scale=" +
                     std::to_string(g_session.active_scale) + "x model=" +
@@ -1712,14 +1814,11 @@ int Core_Boot(const char* rom_path, const NeoAzaharMetalConfig* cfg, char* error
     // Apply per-title GPU accuracy overrides matching citra_libretro.
     u64 program_id = 0;
     system.GetAppLoader().ReadProgramId(program_id);
+    g_session.active_program_id = program_id;
     system.GPU().ApplyPerProgramSettings(program_id);
 
-    // Apply system language only when region is Auto (-1), matching Libretro3dsSystemScreen contract
-    if (region_value == -1 && lang >= 0 && lang <= 11) {
-        if (auto cfg_mod = Service::CFG::GetModule(system)) {
-            cfg_mod->SetSystemLanguage(static_cast<Service::CFG::SystemLanguage>(lang));
-        }
-    }
+    // Preserve imported 3DS NAND language (lang < 0) or persist chosen language across resets.
+    ApplySystemLanguageLocked(system, "boot");
 
     if (auto* renderer = g_session.ActiveMetalRenderer()) {
         if (!cache_str.empty()) {
@@ -1829,11 +1928,16 @@ int Core_Shutdown(uint32_t, char*, size_t) {
 }
 
 int Core_Reset(char* error, size_t capacity) {
-    if (!Core::System::GetInstance().IsPoweredOn()) {
+    if (!Core::System::GetInstance().IsPoweredOn() ||
+        !g_session.running.load(std::memory_order_acquire)) {
         WriteError(error, capacity, "system not powered on");
         return -1;
     }
-    Core::System::GetInstance().RequestReset();
+    g_session.reset_pending.store(true, std::memory_order_release);
+    {
+        std::scoped_lock lock{g_session.pause_mutex};
+        g_session.pause_cv.notify_all();
+    }
     return 0;
 }
 
@@ -2052,8 +2156,13 @@ int Core_GetStats(NeoAzaharMetalStats* out) {
     }
 
     const auto snap = renderer->LatestPerfSnapshot();
-    if (snap.memoryless_depth) flags |= NEO_N3DS_STAT_MEMORYLESS_DEPTH;
-    if (snap.metal4_active) flags |= NEO_N3DS_STAT_METAL4_ACTIVE;
+    if (snap.memoryless_depth ||
+        renderer->GetInstance().Metrics().memoryless_depth_active.load(std::memory_order_relaxed)) {
+        flags |= NEO_N3DS_STAT_MEMORYLESS_DEPTH;
+    }
+    if (snap.metal4_active || renderer->GetInstance().IsMetal4Active()) {
+        flags |= NEO_N3DS_STAT_METAL4_ACTIVE;
+    }
     out->resolution_scale = snap.resolution_scale ? snap.resolution_scale : g_session.active_scale;
     out->native_fps = snap.native_fps;
     out->emu_speed_pct = snap.emu_speed_pct;
@@ -2088,7 +2197,7 @@ const NeoAzaharMetalAPI g_api = {
     sizeof(NeoAzaharMetalAPI),
     NEO_AZAHAR_METAL_ABI_VERSION,
     NEO_AZAHAR_METAL_SOURCE_REVISION,
-    "Azahar-Metal-2127.0-rc12",
+    "Azahar-Metal-2127.0-rc13",
     &Core_CreateRenderView,
     &Core_ReleaseRenderView,
     &Core_SetExternalLayer,

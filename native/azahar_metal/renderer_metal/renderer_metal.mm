@@ -859,9 +859,10 @@ void RendererMetal::RenderToLayer(void* layer_ptr, const Layout::FramebufferLayo
                         return;
                     }
                     enc4.label = @"AzaharMetal.Present4";
-                    // Mandatory barrier in Metal 4 (untracked hazards): wait for prior passes/blits
-                    // that wrote `present_tex[0..2]` before fragment sampling begins.
-                    [enc4 barrierAfterQueueStages:MTLStageAll
+                    // Granular barrier in Metal 4: wait only for Fragment/Blit/Dispatch writes on
+                    // `present_tex[0..2]` before Present fragment sampling begins.
+                    [enc4 barrierAfterQueueStages:(MTLStageFragment | MTLStageBlit |
+                                                   MTLStageDispatch)
                                      beforeStages:MTLStageFragment
                                 visibilityOptions:MTL4VisibilityOptionDevice];
 
@@ -892,7 +893,7 @@ void RendererMetal::RenderToLayer(void* layer_ptr, const Layout::FramebufferLayo
                     }
                     [enc4 endEncoding];
                     if (!can_keep_pass_open) {
-                        scheduler.MarkGpuWrite4();
+                        scheduler.MarkRenderWrite4();
                     }
                 }
 #endif
@@ -949,9 +950,9 @@ void RendererMetal::RenderToLayer(void* layer_ptr, const Layout::FramebufferLayo
 }
 
 void RendererMetal::LimitFramesAheadOfGpu() {
-    // Allow up to 3 command buffers in flight so mid-frame major-pass flushes
-    // (Pass 1 + Pass 2/Present) keep ~1.5-2 frames overlapped without stalling mid-frame.
-    scheduler.LimitFramesInFlight(3);
+    // Classic 2-in-flight over 3 CAMetalLayer drawables (1 presented, 1 GPU rendering, 1 CPU
+    // encoding) prevents nextDrawable VSync stalls (p95/p99 spikes) and trims pinned RAM.
+    scheduler.LimitFramesInFlight(2);
 }
 
 void RendererMetal::SwapBuffers() {

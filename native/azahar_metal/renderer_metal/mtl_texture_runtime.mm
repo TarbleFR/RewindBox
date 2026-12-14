@@ -32,7 +32,7 @@ using VideoCore::PixelFormat;
 using VideoCore::SurfaceType;
 using VideoCore::TextureType;
 
-constexpr u64 UPLOAD_BUFFER_SIZE = 12_MiB;
+constexpr u64 UPLOAD_BUFFER_SIZE = 8_MiB;
 constexpr u64 DOWNLOAD_BUFFER_SIZE = 4_MiB;
 
 bool IsDepthFormat(MTLPixelFormat fmt) {
@@ -224,6 +224,12 @@ TextureRuntime::~TextureRuntime() {
     renderpass_cache.RegisterOnEndRendering({});
     FlushDeferredDepthCopies();
     Finish();
+    for (Surface* s : live_surfaces) {
+        if (s) {
+            s->registered_in_runtime = false;
+        }
+    }
+    live_surfaces.clear();
     @autoreleasepool {
         pending_depth_copies.clear();
         if (pre_stage_buffer) {
@@ -543,6 +549,102 @@ bool TextureRuntime::WantsShaderStorage(PAddr addr, u32 width, u32 height) const
     return addr != 0 && storage_hints.contains(StorageHintKey(addr, width, height));
 }
 
+void TextureRuntime::MarkPersistentDepth(PAddr addr, u32 width, u32 height) {
+    if (addr == 0 || persistent_depth_hints.size() >= 1024) {
+        return;
+    }
+    persistent_depth_hints.insert(StorageHintKey(addr, width, height));
+}
+
+bool TextureRuntime::IsPersistentDepth(PAddr addr, u32 width, u32 height) const {
+    return addr != 0 && persistent_depth_hints.contains(StorageHintKey(addr, width, height));
+}
+
+void TextureRuntime::RegisterSurface(Surface* surface) {
+    if (surface) {
+        live_surfaces.insert(surface);
+    }
+}
+
+void TextureRuntime::UnregisterSurface(Surface* surface) {
+    if (surface) {
+        live_surfaces.erase(surface);
+    }
+}
+
+void TextureRuntime::TrimIdleResources(u64 frame_number) {
+    current_frame = frame_number;
+    const bool memless_enabled = IsMemorylessDepthEnabled();
+    u32 active_memoryless = 0;
+
+    for (Surface* s : live_surfaces) {
+        if (!s) continue;
+        if (IsDepthFormat(s->traits.native)) {
+            if (s->depth_pass_count_in_frame > 0) {
+                const bool eligible =
+                    memless_enabled && s->depth_pass_count_in_frame == 1 &&
+                    !s->depth_loaded_in_frame && s->res_scale > 1 &&
+                    s->current == Type::Scaled && s->levels == 1 &&
+                    s->texture_type == TextureType::Texture2D && !s->populated_by_copy &&
+                    !IsPersistentDepth(s->addr, s->width, s->height);
+                if (eligible) {
+                    if (s->single_pass_clear_streak < 16u) {
+                        ++s->single_pass_clear_streak;
+                    }
+                    if (!s->is_memoryless && s->single_pass_clear_streak >= 8u) {
+                        s->TryPromoteToMemoryless();
+                    }
+                } else {
+                    s->single_pass_clear_streak = 0;
+                }
+                s->depth_pass_count_in_frame = 0;
+                s->depth_loaded_in_frame = false;
+            }
+            if (s->is_memoryless) {
+                ++active_memoryless;
+            }
+        }
+    }
+    instance.Metrics().memoryless_depth_active.store(active_memoryless > 0,
+                                                     std::memory_order_relaxed);
+
+    if ((frame_number % 60u) != 0u || live_surfaces.empty()) {
+        return;
+    }
+
+    const u64 free_tick = GetResourceFreeTick();
+    @autoreleasepool {
+        for (Surface* s : live_surfaces) {
+            if (!s) continue;
+            const bool is_idle = (frame_number >= s->last_used_frame + 60u);
+            const std::size_t keep_slots = is_idle ? 0u : 1u;
+            for (std::size_t i = s->ring_slots.size();
+                 i-- > 0 && s->ring_slots.size() > keep_slots;) {
+                auto& slot = s->ring_slots[i];
+                const bool unpinned = !slot.pin || slot.pin.use_count() == 1;
+                const bool gpu_done =
+                    !slot.pin || slot.pin->last_read_tick == 0 ||
+                    free_tick >= slot.pin->last_read_tick;
+                id<MTLTexture> tex = slot.handle.Texture();
+                if (unpinned && gpu_done && (!tex || !renderpass_cache.UsesTexture(tex))) {
+                    if (tex) {
+                        RetireTexture(tex);
+                    }
+                    slot.pin.reset();
+                    s->ring_slots.erase(s->ring_slots.begin() + static_cast<std::ptrdiff_t>(i));
+                }
+            }
+            if (id<MTLTexture> copy_tex = s->handles[Type::Copy].Texture()) {
+                if (frame_number >= s->copy_handle_last_used_frame + 120u &&
+                    !renderpass_cache.UsesTexture(copy_tex)) {
+                    RetireTexture(copy_tex);
+                    s->handles[Type::Copy].Destroy();
+                }
+            }
+        }
+    }
+}
+
 u64 TextureRuntime::GetResourceTick() {
     return scheduler.CurrentTick();
 }
@@ -798,6 +900,14 @@ bool TextureRuntime::CopyTextures(Surface& source, Surface& dest,
     });
     const bool both_d24s8 =
         (source.pixel_format == PixelFormat::D24S8 && dest.pixel_format == PixelFormat::D24S8);
+    if (source.type == SurfaceType::Depth || source.type == SurfaceType::DepthStencil) {
+        MarkPersistentDepth(source.addr, source.width, source.height);
+        source.single_pass_clear_streak = 0;
+    }
+    if (dest.type == SurfaceType::Depth || dest.type == SurfaceType::DepthStencil) {
+        MarkPersistentDepth(dest.addr, dest.width, dest.height);
+        dest.single_pass_clear_streak = 0;
+    }
 
     // Defer whole-dest D24S8 copy out of an open render pass's depth attachment until pass end
     // or hazard, eliminating mid-pass TBDR store/reload splits on sun-occlusion probes.
@@ -1030,6 +1140,10 @@ bool TextureRuntime::CopyTextures(Surface& source, Surface& dest,
 
 bool TextureRuntime::BlitTextures(Surface& source, Surface& dest,
                                   const VideoCore::TextureBlit& blit) {
+    if (source.type == SurfaceType::Depth || source.type == SurfaceType::DepthStencil) {
+        MarkPersistentDepth(source.addr, source.width, source.height);
+        source.single_pass_clear_streak = 0;
+    }
     FlushDeferredDepthCopiesForTexture(source.Texture());
     FlushDeferredDepthCopiesForTexture(dest.Texture());
     const auto& src = blit.src_rect;
@@ -1132,6 +1246,10 @@ bool TextureRuntime::BlitTextures(Surface& source, Surface& dest,
 
 bool TextureRuntime::Reinterpret(Surface& source, Surface& dest,
                                  const VideoCore::TextureCopy& copy) {
+    if (source.type == SurfaceType::Depth || source.type == SurfaceType::DepthStencil) {
+        MarkPersistentDepth(source.addr, source.width, source.height);
+        source.single_pass_clear_streak = 0;
+    }
     FlushDeferredDepthCopiesForTexture(source.Texture());
     FlushDeferredDepthCopiesForTexture(dest.Texture());
     const bool whole_dest =
@@ -1187,8 +1305,14 @@ Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceParams& param
       handles{Handle(instance), Handle(instance), Handle(instance), Handle(instance),
               Handle(instance)} {
     if (pixel_format == PixelFormat::Invalid || !traits.transfer_support) {
+        runtime.RegisterSurface(this);
+        registered_in_runtime = true;
+        last_used_frame = runtime.CurrentFrame();
         return;
     }
+    runtime.RegisterSurface(this);
+    registered_in_runtime = true;
+    last_used_frame = runtime.CurrentFrame();
 
     if (True(flags & VideoCore::SurfaceFlagBits::ShadowSource) &&
         traits.native != MTLPixelFormatRGBA8Unorm) {
@@ -1236,6 +1360,9 @@ Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceBase& surface
       scheduler{runtime_.GetScheduler()}, traits{instance.GetTraits(mat->format)},
       handles{Handle(instance), Handle(instance), Handle(instance), Handle(instance),
               Handle(instance)} {
+    runtime.RegisterSurface(this);
+    registered_in_runtime = true;
+    last_used_frame = runtime.CurrentFrame();
     if (!traits.transfer_support || !mat) {
         return;
     }
@@ -1250,7 +1377,43 @@ Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceBase& surface
     current = Type::Base;
 }
 
+Surface::Surface(Surface&& other) noexcept
+    : SurfaceBase{std::move(other)}, runtime{other.runtime}, instance{other.instance},
+      scheduler{other.scheduler}, traits{std::move(other.traits)},
+      handles{std::move(other.handles)}, current{std::exchange(other.current, Type::Base)},
+      is_framebuffer{std::exchange(other.is_framebuffer, false)},
+      is_storage{std::exchange(other.is_storage, false)},
+      shader_storage{std::exchange(other.shader_storage, false)},
+      is_memoryless{std::exchange(other.is_memoryless, false)},
+      has_pending_clear{std::exchange(other.has_pending_clear, false)},
+      pending_clear_value{std::exchange(other.pending_clear_value, VideoCore::ClearValue{})},
+      stencil_virtual{std::exchange(other.stencil_virtual, false)},
+      stencil_value{std::exchange(other.stencil_value, 0)},
+      stencil_write_frame{std::exchange(other.stencil_write_frame, 0)},
+      pre_staged_depth{std::move(other.pre_staged_depth)},
+      last_pre_stage_tick{std::exchange(other.last_pre_stage_tick, 0)},
+      populated_by_copy{std::exchange(other.populated_by_copy, false)},
+      current_pin{std::move(other.current_pin)}, ring_slots{std::move(other.ring_slots)},
+      next_ring_gen{std::exchange(other.next_ring_gen, 1u)},
+      deferred_blit{std::move(other.deferred_blit)},
+      last_used_frame{std::exchange(other.last_used_frame, 0)},
+      copy_handle_last_used_frame{std::exchange(other.copy_handle_last_used_frame, 0)},
+      depth_pass_count_in_frame{std::exchange(other.depth_pass_count_in_frame, 0)},
+      depth_loaded_in_frame{std::exchange(other.depth_loaded_in_frame, false)},
+      single_pass_clear_streak{std::exchange(other.single_pass_clear_streak, 0)} {
+    if (other.registered_in_runtime) {
+        runtime.UnregisterSurface(&other);
+        other.registered_in_runtime = false;
+    }
+    runtime.RegisterSurface(this);
+    registered_in_runtime = true;
+}
+
 Surface::~Surface() {
+    if (registered_in_runtime) {
+        runtime.UnregisterSurface(this);
+        registered_in_runtime = false;
+    }
     ClearPreStagedDepth();
     ClearDeferredBlit();
     id<MTLTexture> pinned_current_tex = nil;
@@ -1355,9 +1518,10 @@ void Surface::RotateSlot() {
     runtime.FlushDeferredDepthCopiesForTexture(Texture());
     EnsureCurrentHandle();
     ClearPreStagedDepth();
-    constexpr std::size_t MaxRingSlots = 4;
-    constexpr std::size_t SteadyRingSlots = 3;
-    constexpr u64 IdleRetireTicks = 600;
+    constexpr std::size_t MaxRingSlots = 2;
+    constexpr std::size_t SteadyRingSlots = 1;
+    constexpr u64 IdleRetireTicks = 60;
+    last_used_frame = runtime.CurrentFrame();
 
     const u64 free_tick = runtime.GetResourceFreeTick();
     std::size_t reused_idx = ring_slots.size();
@@ -1482,6 +1646,10 @@ void Surface::PrepareForRecycle() noexcept {
     stencil_virtual = false;
     stencil_value = 0;
     stencil_write_frame = 0;
+    depth_pass_count_in_frame = 0;
+    depth_loaded_in_frame = false;
+    single_pass_clear_streak = 0;
+    last_used_frame = runtime.CurrentFrame();
     view_generation = ++next_ring_gen;
 }
 
@@ -1498,11 +1666,47 @@ void Surface::FlushPendingClearIfAny() {
     runtime.ClearTextureImmediate(*this, tc);
 }
 
+bool Surface::TryPromoteToMemoryless() {
+    if (is_memoryless || res_scale <= 1 || current != Type::Scaled || levels != 1 ||
+        texture_type != TextureType::Texture2D || !instance.SupportsMemorylessTargets()) {
+        return false;
+    }
+    const MTLPixelFormat format = traits.native;
+    if (!IsDepthFormat(format)) {
+        return false;
+    }
+    id<MTLTexture> old = handles[Type::Scaled].Texture();
+    if (old) {
+        if (runtime.renderpass_cache.UsesTexture(old) ||
+            runtime.IsDeferredDepthCopySource(old) || runtime.IsDeferredDepthCopyDest(old)) {
+            return false;
+        }
+    }
+    Handle fresh{instance};
+    fresh.Create(GetScaledWidth(), GetScaledHeight(), levels, texture_type, format, 1,
+                 MTLTextureUsageRenderTarget, MTLStorageModeMemoryless,
+                 "AzaharMetal.MemorylessDepth");
+    if (!fresh.Texture()) {
+        return false;
+    }
+    if (old) {
+        runtime.RetireTexture(old);
+    }
+    handles[Type::Scaled] = std::move(fresh);
+    is_memoryless = true;
+    view_generation = ++next_ring_gen;
+    return true;
+}
+
 void Surface::EnsureMaterialized() {
     runtime.FlushDeferredDepthCopiesForTexture(Texture());
     MaterializeDeferredBlit();
     if (is_memoryless && current == Type::Scaled) {
         runtime.renderpass_cache.EndRendering();
+        if (IsDepthFormat(traits.native)) {
+            runtime.MarkPersistentDepth(addr, width, height);
+            single_pass_clear_streak = 0;
+        }
         const MTLPixelFormat format = traits.native;
         MTLTextureUsage usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
         if (HasStencilFormat(format)) {
@@ -1684,23 +1888,31 @@ void Surface::EnsureBaseHandle() {
                                MTLStorageModePrivate);
 }
 
-id<MTLTexture> Surface::SampleView(Type type) noexcept {
+id<MTLTexture> Surface::SampleView(Type view_type) noexcept {
+    if (this->type == SurfaceType::Depth || this->type == SurfaceType::DepthStencil) {
+        runtime.MarkPersistentDepth(addr, width, height);
+        single_pass_clear_streak = 0;
+    }
     EnsureMaterialized();
-    if (type == Type::Base) {
+    if (view_type == Type::Base) {
         EnsureBaseHandle();
     }
-    id<MTLTexture> tex = Texture(type);
+    id<MTLTexture> tex = Texture(view_type);
     runtime.FlushDeferredDepthCopiesForTexture(tex);
     return tex;
 }
 
 id<MTLTexture> Surface::StencilView() noexcept {
+    runtime.MarkPersistentDepth(addr, width, height);
+    single_pass_clear_streak = 0;
     EnsureMaterialized();
     EnsureStencilMaterialized();
     return handles[current].StencilView();
 }
 
 id<MTLTexture> Surface::RawStencilView() noexcept {
+    runtime.MarkPersistentDepth(addr, width, height);
+    single_pass_clear_streak = 0;
     EnsureMaterialized();
     return handles[current].StencilView();
 }
@@ -1713,6 +1925,7 @@ id<MTLTexture> Surface::StorageView() noexcept {
 }
 
 id<MTLTexture> Surface::CopyImageView() noexcept {
+    copy_handle_last_used_frame = runtime.CurrentFrame();
     EnsureMaterialized();
     id<MTLTexture> src = Texture();
     if (!src) return nil;
@@ -1883,6 +2096,10 @@ void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
         EnsureMaterialized();
     } else {
         FlushPendingClearIfAny();
+    }
+    if (IsDepthFormat(traits.native)) {
+        runtime.MarkPersistentDepth(addr, width, height);
+        single_pass_clear_streak = 0;
     }
     EnsureBaseHandle();
     id<MTLTexture> dst = handles[Type::Base].Texture();
@@ -2074,6 +2291,10 @@ void Surface::Download(const VideoCore::BufferTextureCopy& download,
 
     if (pixel_format == PixelFormat::D24S8) {
         runtime.FlushDeferredDepthCopiesForTexture(Texture());
+        if (!has_pending_clear) {
+            runtime.MarkPersistentDepth(addr, width, height);
+            single_pass_clear_streak = 0;
+        }
     }
 
     // Fast CPU path when the surface holds only an unrendered pending clear: synthesize the

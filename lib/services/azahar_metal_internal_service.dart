@@ -459,11 +459,19 @@ abstract final class AzaharMetalInternalService {
     }
   }
 
-  static int _resolveLanguageCode(AzaharMetalSettings settings, Locale locale) {
-    // Matches Libretro3dsSystemScreen contract: explicit `citra_language_value` wins;
-    // otherwise follow app locale. Core applies language when region is Auto (-1).
+  static int _resolveLanguageCode(
+    AzaharMetalSettings settings,
+    Locale locale, {
+    required bool hasNandConfig,
+  }) {
+    // Explicit `citra_language_value` in Config/Azahar.json always wins;
+    // when a real 3DS NAND config already exists (e.g. imported French 3DS NAND)
+    // and no explicit override was set, pass -1 so the core preserves NAND language.
     if (settings.languageValue != null) {
       return _languageCodeFromName(settings.languageValue!);
+    }
+    if (hasNandConfig) {
+      return -1;
     }
     return _languageCodeFromName(Libretro3dsLanguage.forAppLocale(locale));
   }
@@ -518,6 +526,19 @@ abstract final class AzaharMetalInternalService {
     final cacheDir = await cacheDirectory();
     final statesDir = await statesDirectory();
     final logFile = await liveDebugLogFile();
+    final nandConfigFile = File(
+      p.join(
+        userDir.path,
+        'nand',
+        'data',
+        '00000000000000000000000000000000',
+        'sysdata',
+        '00010017',
+        '00000000',
+        'config',
+      ),
+    );
+    final hasNandConfig = await nandConfigFile.exists();
 
     final jitPrepared = (settings.useCpuJit || settings.useShaderJit)
         ? await _tryPrepareJit()
@@ -544,7 +565,11 @@ abstract final class AzaharMetalInternalService {
         'memorylessDepth': settings.memorylessDepth,
         'bicubicPresent': settings.bicubicPresent,
         'frameLimitPct': 100,
-        'language': _resolveLanguageCode(settings, locale),
+        'language': _resolveLanguageCode(
+          settings,
+          locale,
+          hasNandConfig: hasNandConfig,
+        ),
         'showHud': settings.showHud,
       });
 
