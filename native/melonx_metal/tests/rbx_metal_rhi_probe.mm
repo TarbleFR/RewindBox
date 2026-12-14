@@ -1088,6 +1088,138 @@ int main() {
           std::abs(int(argPixels[2]) - 64) <= 2 && argPixels[3] == 255,
           "deadSet0 color mismatch");
 
+    // 9. Hardening regression suite (Pass 2): compressed/depth from-buffer, short upload & unaligned copy_to_buffer,
+    //    unsupported 1D/3D/view/blit rejections, RGBA32F blend + IsZero offset + missing layout PSO, PSO/RP mismatch rejection,
+    //    over-sized drawIndexed clamping, slot bounds, intra-render-pass barrier, NaN sampler, 3D RT slice.
+    {
+        const uint32_t compFmt = caps.supports_astc ? RBX_METAL_FMT_ASTC_4X4_LDR : RBX_METAL_FMT_ETC2_RGB8;
+        const uint32_t compBlockBytes = caps.supports_astc ? 16u : 8u;
+
+        // 9a. texture_create_from_buffer height > 1 on compressed & depth formats (must not call minimumLinearTextureAlignment)
+        rbx_metal_texture_t fbComp = 0, fbDepth = 0;
+        CHECK(rbx_metal_texture_create_from_buffer(dev, sharedBuf, 0, 16, 16, 64, compFmt, &fbComp) == RBX_METAL_OK && fbComp != 0,
+              "from_buffer compressed height>1 failed");
+        CHECK(rbx_metal_texture_create_from_buffer(dev, sharedBuf, 0, 16, 16, 64, RBX_METAL_FMT_D32_FLOAT, &fbDepth) == RBX_METAL_OK && fbDepth != 0,
+              "from_buffer D32_FLOAT height>1 failed");
+
+        // 9b. Short upload_region & ASTC/ETC2 unaligned copy_to_buffer
+        uint8_t shortPixels[32]{ 0xAAu, 0x55u, 0xCCu, 0xFFu };
+        CHECK(rbx_metal_texture_upload_region(dev, copyTex, 0, 0, 0, 0, 0, 64, 64, 1, 64, 0, shortPixels, sizeof(shortPixels)) == RBX_METAL_OK,
+              "short RGBA8 upload_region failed");
+        CHECK(rbx_metal_texture_upload_region(dev, fbComp, 0, 0, 0, 0, 0, 16, 16, 1, compBlockBytes, 0, shortPixels, sizeof(shortPixels)) == RBX_METAL_OK,
+              "short compressed upload_region failed");
+        CHECK(rbx_metal_texture_copy_to_buffer(dev, fbComp, 0, 0, 16, 16, 4u * compBlockBytes, sharedBuf, 2u) == RBX_METAL_OK,
+              "unaligned-offset compressed copy_to_buffer failed");
+
+        // 9c. Unsupported 1D compressed, 3D depth, incompatible BGRA->R32Uint view, integer blit_scaled rejections
+        rbx_metal_texture_desc_t bad1dComp = tex1dDesc;
+        bad1dComp.pixel_format = compFmt;
+        rbx_metal_texture_t badTex = 0;
+        CHECK(rbx_metal_texture_create(dev, &bad1dComp, &badTex, nullptr) == RBX_METAL_ERR_UNSUPPORTED,
+              "1D compressed must return UNSUPPORTED");
+        rbx_metal_texture_desc_t bad3dDepth = rtDesc;
+        bad3dDepth.texture_type = RBX_METAL_TEX_3D;
+        bad3dDepth.depth_or_layers = 4;
+        bad3dDepth.pixel_format = RBX_METAL_FMT_D32_FLOAT;
+        CHECK(rbx_metal_texture_create(dev, &bad3dDepth, &badTex, nullptr) == RBX_METAL_ERR_UNSUPPORTED,
+              "3D depth must return UNSUPPORTED");
+
+        rbx_metal_texture_desc_t bgraDesc = rtDesc;
+        bgraDesc.pixel_format = RBX_METAL_FMT_BGRA8_UNORM;
+        bgraDesc.usage = RBX_METAL_TEX_USAGE_SHADER_READ | RBX_METAL_TEX_USAGE_RENDER_TARGET | RBX_METAL_TEX_USAGE_PIXEL_VIEW;
+        rbx_metal_texture_t bgraTex = 0;
+        CHECK(rbx_metal_texture_create(dev, &bgraDesc, &bgraTex, nullptr) == RBX_METAL_OK && bgraTex != 0, "BGRA create failed");
+        rbx_metal_texture_view_desc_t badView{bgraTex, RBX_METAL_TEX_2D, RBX_METAL_FMT_R32_UINT, 0, 1, 0, 1, {2, 3, 4, 5}, 0};
+        CHECK(rbx_metal_texture_create_view(dev, &badView, &badTex) == RBX_METAL_ERR_UNSUPPORTED,
+              "BGRA8->R32Uint view must return UNSUPPORTED");
+
+        rbx_metal_texture_desc_t uintDesc = rtDesc;
+        uintDesc.pixel_format = RBX_METAL_FMT_RGBA8_UINT;
+        rbx_metal_texture_t uintTex = 0;
+        CHECK(rbx_metal_texture_create(dev, &uintDesc, &uintTex, nullptr) == RBX_METAL_OK && uintTex != 0, "RGBA8_UINT create failed");
+        CHECK(rbx_metal_texture_blit_scaled(dev, rtTex, 0, 0, 0.f, 0.f, 1.f, 1.f,
+                                            uintTex, 0, 0, 0.f, 0.f, 1.f, 1.f, 0) == RBX_METAL_ERR_UNSUPPORTED,
+              "blit_scaled to integer target must return UNSUPPORTED");
+
+        // 9d. RGBA32_FLOAT PSO + blending + IsZero offset=512 + missing layout + RP mismatch rejection
+        rbx_metal_texture_desc_t f32Desc = rtDesc;
+        f32Desc.pixel_format = RBX_METAL_FMT_RGBA32_FLOAT;
+        rbx_metal_texture_t f32Tex = 0;
+        CHECK(rbx_metal_texture_create(dev, &f32Desc, &f32Tex, nullptr) == RBX_METAL_OK && f32Tex != 0, "RGBA32_FLOAT create failed");
+
+        rbx_metal_render_pipeline_desc_t f32PsoDesc = psoDesc;
+        f32PsoDesc.binary_archive = 0;
+        f32PsoDesc.color_formats[0] = RBX_METAL_FMT_RGBA32_FLOAT;
+        f32PsoDesc.blends[0].enable = 1;
+        f32PsoDesc.blends[0].src_rgb = 15; // Src1Color without [[index(1)]] must sanitize cleanly
+        f32PsoDesc.blends[0].dst_rgb = 16;
+        f32PsoDesc.attrib_count = 1;
+        f32PsoDesc.attribs[0] = {0u, 16u, 512u, RBX_METAL_VFMT_FLOAT4};
+        f32PsoDesc.vb_layout_count = 1;
+        f32PsoDesc.vb_layouts[0] = {16u, 16u, 2u, 0u}; // Constant / IsZero slot with leftover offset 512
+        rbx_metal_pipeline_t f32Pso = 0;
+        CHECK(rbx_metal_render_pipeline_create(dev, &f32PsoDesc, &f32Pso, errBuf, sizeof(errBuf)) == RBX_METAL_OK && f32Pso != 0,
+              errBuf);
+
+        CHECK(rbx_metal_cmd_begin_render_pass(dev, &noVisPass) == RBX_METAL_OK, "RP mismatch check pass failed");
+        CHECK(rbx_metal_cmd_set_render_pipeline(dev, f32Pso) == RBX_METAL_ERR_PIPELINE,
+              "Mismatched RGBA32F PSO on RGBA8 RP must return ERR_PIPELINE cleanly");
+        CHECK(rbx_metal_cmd_set_render_pipeline(dev, unusedSet0Pso) == RBX_METAL_OK, "restore valid PSO failed");
+        CHECK(rbx_metal_cmd_set_viewports(dev, &vp, 1) == RBX_METAL_OK, "restore vp failed");
+        CHECK(rbx_metal_cmd_set_scissors(dev, &sc, 1) == RBX_METAL_OK, "restore sc failed");
+        // Intra-render-pass barrier must close tile pass cleanly without Apple TBDR SIGABRT
+        CHECK(rbx_metal_cmd_memory_barrier(dev, 3u) == RBX_METAL_OK, "intra-pass memory_barrier failed");
+        CHECK(rbx_metal_cmd_is_render_pass_active(dev) == 0u, "intra-pass memory_barrier must close render pass");
+
+        // 9e. Oversized drawIndexed clamping + bind slot bounds + NaN sampler + 3D RT slice
+        CHECK(rbx_metal_cmd_begin_render_pass(dev, &noVisPass) == RBX_METAL_OK, "drawIndexed check pass failed");
+        CHECK(rbx_metal_cmd_set_render_pipeline(dev, renderPso) == RBX_METAL_OK, "renderPso bind failed");
+        CHECK(rbx_metal_cmd_set_viewports(dev, &vp, 1) == RBX_METAL_OK, "vp bind failed");
+        CHECK(rbx_metal_cmd_set_scissors(dev, &sc, 1) == RBX_METAL_OK, "sc bind failed");
+        CHECK(rbx_metal_cmd_bind_texture(dev, RBX_METAL_STAGE_FRAGMENT, 128u, rtTex) == RBX_METAL_ERR_INVALID_ARG,
+              "bind_texture slot 128 must return INVALID_ARG");
+        CHECK(rbx_metal_cmd_bind_sampler(dev, RBX_METAL_STAGE_FRAGMENT, 16u, sampler) == RBX_METAL_ERR_INVALID_ARG,
+              "bind_sampler slot 16 must return INVALID_ARG");
+        uint16_t idxData[3]{ 0u, 1u, 2u };
+        CHECK(rbx_metal_buffer_write(dev, sharedBuf, 512, idxData, sizeof(idxData)) == RBX_METAL_OK, "idx upload failed");
+        CHECK(rbx_metal_cmd_draw_indexed(dev, RBX_METAL_PRIM_TRIANGLE, 0u, sharedBuf, 512u, 999999u, 1u, 0, 0u) == RBX_METAL_OK,
+              "oversized draw_indexed clamping failed");
+        CHECK(rbx_metal_cmd_end_render_pass(dev) == RBX_METAL_OK, "drawIndexed pass end failed");
+
+        rbx_metal_sampler_desc_t nanSampDesc = sDesc;
+        nanSampDesc.max_anisotropy = NAN;
+        nanSampDesc.min_lod = NAN;
+        nanSampDesc.max_lod = -INFINITY;
+        rbx_metal_sampler_t nanSamp = 0;
+        CHECK(rbx_metal_sampler_create(dev, &nanSampDesc, &nanSamp) == RBX_METAL_OK && nanSamp != 0,
+              "NaN sampler sanitization failed");
+
+        rbx_metal_texture_desc_t rt3dDesc = rtDesc;
+        rt3dDesc.width = 16; rt3dDesc.height = 16; rt3dDesc.depth_or_layers = 4;
+        rt3dDesc.texture_type = RBX_METAL_TEX_3D;
+        rbx_metal_texture_t rt3d = 0;
+        CHECK(rbx_metal_texture_create(dev, &rt3dDesc, &rt3d, nullptr) == RBX_METAL_OK && rt3d != 0, "3D RT create failed");
+        rbx_metal_render_pass_desc_t pass3d{};
+        pass3d.color_count = 1;
+        pass3d.colors[0].texture = rt3d;
+        pass3d.colors[0].slice = 2; // depthPlane = 2
+        pass3d.colors[0].load_action = 1;
+        pass3d.render_width = 16;
+        pass3d.render_height = 16;
+        CHECK(rbx_metal_cmd_begin_render_pass(dev, &pass3d) == RBX_METAL_OK, "3D RT depthPlane pass failed");
+        CHECK(rbx_metal_cmd_end_render_pass(dev) == RBX_METAL_OK, "3D RT pass end failed");
+
+        CHECK(rbx_metal_cmd_flush(dev, 1) == RBX_METAL_OK, "section 9 cmd flush failed");
+        rbx_metal_texture_destroy(dev, rt3d);
+        rbx_metal_sampler_destroy(dev, nanSamp);
+        rbx_metal_pipeline_destroy(dev, f32Pso);
+        rbx_metal_texture_destroy(dev, f32Tex);
+        rbx_metal_texture_destroy(dev, uintTex);
+        rbx_metal_texture_destroy(dev, bgraTex);
+        rbx_metal_texture_destroy(dev, fbDepth);
+        rbx_metal_texture_destroy(dev, fbComp);
+    }
+
     rbx_metal_pipeline_destroy(dev, deadSet0Pso);
     rbx_metal_pipeline_destroy(dev, liveSet0Pso);
     rbx_metal_pipeline_destroy(dev, unusedSet0Pso);

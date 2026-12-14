@@ -4,6 +4,8 @@
 #include "rbx_metal_internal.h"
 
 #include <algorithm>
+#include <cfloat>
+#include <cmath>
 #include <cstring>
 
 static_assert(sizeof(MTLResourceID) == sizeof(uint64_t), "MTLResourceID must be 64-bit");
@@ -83,13 +85,21 @@ rbx_metal_status_t rbx_metal_sampler_create(
         sd.tAddressMode = ToMetalAddress(desc->address_v);
         sd.rAddressMode = ToMetalAddress(desc->address_w);
         sd.borderColor = ToMetalBorderColor(desc->border_color);
-        sd.maxAnisotropy = std::clamp<NSUInteger>(static_cast<NSUInteger>(desc->max_anisotropy + 0.5f), 1u, 16u);
-        sd.lodMinClamp = std::max(0.0f, desc->min_lod);
-        sd.lodMaxClamp = desc->max_lod > desc->min_lod ? desc->max_lod : FLT_MAX;
+        float aniso = std::isfinite(desc->max_anisotropy) ? desc->max_anisotropy : 1.0f;
+        sd.maxAnisotropy = std::clamp<NSUInteger>(static_cast<NSUInteger>(std::clamp(aniso, 1.0f, 16.0f) + 0.5f), 1u, 16u);
+        float minLod = std::isfinite(desc->min_lod) ? std::max(0.0f, desc->min_lod) : 0.0f;
+        float maxLod = (std::isfinite(desc->max_lod) && desc->max_lod >= minLod) ? desc->max_lod : FLT_MAX;
+        sd.lodMinClamp = minLod;
+        sd.lodMaxClamp = maxLod;
         sd.compareFunction = desc->compare_enable ? ToMetalCompare(desc->compare_func) : MTLCompareFunctionNever;
         sd.supportArgumentBuffers = YES;
 
-        id<MTLSamplerState> sampler = [ctx->device newSamplerStateWithDescriptor:sd];
+        id<MTLSamplerState> sampler = nil;
+        @try {
+            sampler = [ctx->device newSamplerStateWithDescriptor:sd];
+        } @catch (NSException *) {
+            sampler = nil;
+        }
         if (!sampler) return RBX_METAL_ERR_OOM;
 
         uint64_t handle = ctx->nextHandle++;
@@ -188,7 +198,8 @@ rbx_metal_status_t rbx_metal_resource_array_set_textures(
         if (h != 0u) {
             auto tit = ctx->textures.find(h);
             if (tit != ctx->textures.end() && tit->second.texture &&
-                tit->second.effectiveStorage != RBX_METAL_STORAGE_MEMORYLESS) {
+                tit->second.effectiveStorage != RBX_METAL_STORAGE_MEMORYLESS &&
+                ([tit->second.texture usage] & (MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite)) != 0) {
                 rid = ResourceIdToU64([tit->second.texture gpuResourceID]);
                 if (!ctx->residencySet && rec.trackedResources.size() < 4096u) {
                     rec.trackedResources.push_back(tit->second.texture);

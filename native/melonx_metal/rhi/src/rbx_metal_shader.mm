@@ -251,7 +251,7 @@ uint8_t InferMetalTextureType(const SPIRV_CROSS_NAMESPACE::SPIRType &t) {
         case spv::Dim1D:
             return t.image.arrayed ? RBX_METAL_TEX_1D_ARRAY : RBX_METAL_TEX_1D;
         case spv::Dim2D:
-            if (t.image.ms) return RBX_METAL_TEX_2D_MS;
+            if (t.image.ms) return t.image.arrayed ? RBX_METAL_TEX_2D_MS_ARRAY : RBX_METAL_TEX_2D_MS;
             return t.image.arrayed ? RBX_METAL_TEX_2D_ARRAY : RBX_METAL_TEX_2D;
         case spv::Dim3D:
             return RBX_METAL_TEX_3D;
@@ -362,8 +362,9 @@ MTLTextureType ToMetalArgTextureType(uint8_t texType) {
         case RBX_METAL_TEX_1D:         return MTLTextureType1D;
         case RBX_METAL_TEX_1D_ARRAY:   return MTLTextureType1DArray;
         case RBX_METAL_TEX_2D_ARRAY:   return MTLTextureType2DArray;
-        case RBX_METAL_TEX_2D_MS:      return MTLTextureType2DMultisample;
-        case RBX_METAL_TEX_3D:         return MTLTextureType3D;
+        case RBX_METAL_TEX_2D_MS:       return MTLTextureType2DMultisample;
+        case RBX_METAL_TEX_2D_MS_ARRAY: return MTLTextureType2DMultisampleArray;
+        case RBX_METAL_TEX_3D:          return MTLTextureType3D;
         case RBX_METAL_TEX_CUBE:       return MTLTextureTypeCube;
         case RBX_METAL_TEX_CUBE_ARRAY: return MTLTextureTypeCubeArray;
         case RBX_METAL_TEX_BUFFER:     return MTLTextureTypeTextureBuffer;
@@ -388,11 +389,21 @@ void BuildArgEncodersForDevice(
         }
         NSMutableArray<MTLArgumentDescriptor *> *argDescs =
             [NSMutableArray arrayWithCapacity:setArgDescs[s].size()];
+        uint32_t nextFreeId = 0u;
         for (const auto &item : setArgDescs[s]) {
+            if (item.baseId < nextFreeId) {
+                continue;
+            }
+            uint32_t cnt = std::max(1u, item.count);
+            nextFreeId = item.baseId + cnt;
+            bool canWrite = (item.isWritable != 0u) &&
+                            (item.kind != 2u) &&
+                            !(item.kind == 1u &&
+                              (item.texType == RBX_METAL_TEX_2D_MS || item.texType == RBX_METAL_TEX_2D_MS_ARRAY));
             MTLArgumentDescriptor *ad = [MTLArgumentDescriptor argumentDescriptor];
             ad.index = item.baseId;
             ad.arrayLength = item.count > 1u ? item.count : 0u;
-            ad.access = item.isWritable ? MTLArgumentAccessReadWrite : MTLArgumentAccessReadOnly;
+            ad.access = canWrite ? MTLBindingAccessReadWrite : MTLBindingAccessReadOnly;
             if (item.kind == 0u) {
                 ad.dataType = MTLDataTypePointer;
             } else if (item.kind == 1u) {
@@ -402,6 +413,9 @@ void BuildArgEncodersForDevice(
                 ad.dataType = MTLDataTypeSampler;
             }
             [argDescs addObject:ad];
+        }
+        if ([argDescs count] == 0u) {
+            continue;
         }
         id<MTLArgumentEncoder> enc = nil;
         @try {
@@ -447,12 +461,19 @@ rbx_metal_status_t rbx_metal_archive_open(
             }
         }
         NSError *err = nil;
-        id<MTLBinaryArchive> archive = [mtlDev newBinaryArchiveWithDescriptor:bdesc error:&err];
-        if (!archive && bdesc.url != nil) {
-            // Corrupt or incompatible existing archive: fall back cleanly to an empty writable archive.
-            bdesc.url = nil;
-            err = nil;
+        id<MTLLibrary> archiveBase = nil;
+        (void)archiveBase;
+        id<MTLBinaryArchive> archive = nil;
+        @try {
             archive = [mtlDev newBinaryArchiveWithDescriptor:bdesc error:&err];
+            if (!archive && bdesc.url != nil) {
+                // Corrupt or incompatible existing archive: fall back cleanly to an empty writable archive.
+                bdesc.url = nil;
+                err = nil;
+                archive = [mtlDev newBinaryArchiveWithDescriptor:bdesc error:&err];
+            }
+        } @catch (NSException *) {
+            archive = nil;
         }
         if (!archive) {
             return RBX_METAL_ERR_ARCHIVE;
@@ -496,7 +517,13 @@ rbx_metal_status_t rbx_metal_archive_serialize(
         NSString *tmpPath = [dstPath stringByAppendingString:@".tmp"];
         NSURL *tmpUrl = [NSURL fileURLWithPath:tmpPath];
         NSError *err = nil;
-        if (![mtlArchive serializeToURL:tmpUrl error:&err]) {
+        BOOL serialized = NO;
+        @try {
+            serialized = [mtlArchive serializeToURL:tmpUrl error:&err];
+        } @catch (NSException *) {
+            serialized = NO;
+        }
+        if (!serialized) {
             [fm removeItemAtPath:tmpPath error:nil];
             return RBX_METAL_ERR_ARCHIVE;
         }
@@ -1356,20 +1383,44 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
     id<MTLFunction> vsFn = nil;
     id<MTLFunction> fsFn = nil;
     id<MTLBinaryArchive> archive = nil;
+    uint32_t vsFirstVbSlot = 16u;
+    uint32_t vsSetArgBufSlot[8]{ UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX };
+    uint32_t fsSetArgBufSlot[8]{ UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX };
+    bool vsNeedsBufSizes = false;
+    bool vsHasSetBufSizes = false;
+    bool fsNeedsBufSizes = false;
+    bool fsHasSetBufSizes = false;
+    bool fsHasDualSource = false;
     uint64_t psoHash = 0;
-    id<MTLRenderPipelineState> cachedSharedPso = nil;
+    rbx_metal::SharedPsoEntry cachedShared{};
 
     {
         std::lock_guard<std::mutex> lock(ctx->mutex);
         auto vit = ctx->shaders.find(desc->vertex_shader);
         if (vit == ctx->shaders.end()) return RBX_METAL_ERR_INVALID_ARG;
         vsFn = vit->second.function;
+        vsFirstVbSlot = vit->second.firstVbSlot;
+        vsNeedsBufSizes = (vit->second.needsBufferSizes != 0u);
+        for (uint32_t s = 0u; s < 8u; ++s) {
+            vsSetArgBufSlot[s] = vit->second.setArgBufSlot[s];
+            if (s < 4u && vit->second.setBufferSizesArgId[s] != UINT32_MAX) {
+                vsHasSetBufSizes = true;
+            }
+        }
         const rbx_metal::ShaderRecord *fsRec = nullptr;
         if (desc->fragment_shader != 0) {
             auto fit = ctx->shaders.find(desc->fragment_shader);
             if (fit == ctx->shaders.end()) return RBX_METAL_ERR_INVALID_ARG;
             fsRec = &fit->second;
             fsFn = fsRec->function;
+            fsNeedsBufSizes = (fsRec->needsBufferSizes != 0u);
+            fsHasDualSource = (fsRec->mslSource.find("[[index(1)]]") != std::string::npos);
+            for (uint32_t s = 0u; s < 8u; ++s) {
+                fsSetArgBufSlot[s] = fsRec->setArgBufSlot[s];
+                if (s < 4u && fsRec->setBufferSizesArgId[s] != UINT32_MAX) {
+                    fsHasSetBufSizes = true;
+                }
+            }
         }
         if (desc->binary_archive != 0) {
             auto ait = ctx->archives.find(desc->binary_archive);
@@ -1381,21 +1432,27 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
         psoHash = ComputeRenderPsoHash(*desc, vit->second, fsRec);
         auto sit = ctx->sharedRenderPsos.find(psoHash);
         if (sit != ctx->sharedRenderPsos.end() && sit->second.pso) {
-            cachedSharedPso = sit->second.pso;
+            cachedShared = sit->second;
         }
     }
 
     if (!mtlDev || !vsFn) return RBX_METAL_ERR_INVALID_ARG;
 
-    if (cachedSharedPso) {
+    if (cachedShared.pso) {
         std::lock_guard<std::mutex> lock(ctx->mutex);
         ctx->sharedRenderPsos[psoHash].refCount++;
         uint64_t handle = ctx->nextHandle++;
         rbx_metal::PipelineRecord rec;
-        rec.renderPso = cachedSharedPso;
+        rec.renderPso = cachedShared.pso;
         rec.psoKeyHash = psoHash;
         rec.isCompute = 0;
         rec.sharedKey = 1;
+        for (uint32_t i = 0u; i < 8u; ++i) rec.colorFormats[i] = cachedShared.colorFormats[i];
+        rec.depthFormat = cachedShared.depthFormat;
+        rec.stencilFormat = cachedShared.stencilFormat;
+        rec.sampleCount = cachedShared.sampleCount;
+        rec.requiredVertexBufMask = cachedShared.requiredVertexBufMask;
+        rec.requiredFragmentBufMask = cachedShared.requiredFragmentBufMask;
         ctx->pipelines.emplace(handle, std::move(rec));
         ctx->pipelinesShared.fetch_add(1u, std::memory_order_relaxed);
         *out_pipeline = handle;
@@ -1411,7 +1468,19 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
         rp.vertexFunction = vsFn;
         rp.fragmentFunction = desc->rasterization_enabled ? fsFn : nil;
         rp.rasterizationEnabled = desc->rasterization_enabled ? YES : NO;
+        uint32_t colorCount = std::min(desc->color_count, 8u);
         NSUInteger sampleCount = std::max(1u, desc->sample_count);
+#if !TARGET_OS_OSX
+        if (sampleCount > 1u) {
+            for (uint32_t i = 0u; i < colorCount; ++i) {
+                if (desc->color_formats[i] != RBX_METAL_FMT_INVALID &&
+                    rbx_metal::Is32BitPerChannelFormat(desc->color_formats[i])) {
+                    sampleCount = 1u;
+                    break;
+                }
+            }
+        }
+#endif
         if (sampleCount > 1u && ![mtlDev supportsTextureSampleCount:sampleCount]) {
             if (sampleCount > 4u && [mtlDev supportsTextureSampleCount:4u]) sampleCount = 4u;
             else if (sampleCount > 2u && [mtlDev supportsTextureSampleCount:2u]) sampleCount = 2u;
@@ -1422,7 +1491,30 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
         rp.alphaToOneEnabled = desc->alpha_to_one ? YES : NO;
         rp.inputPrimitiveTopology = ToMetalTopologyClass(desc->topology_class);
 
-        uint32_t colorCount = std::min(desc->color_count, 8u);
+        uint32_t activeColors = 0u;
+        for (uint32_t i = 0u; i < colorCount; ++i) {
+            uint32_t rawCf = desc->color_formats[i];
+            if (rawCf == RBX_METAL_FMT_INVALID ||
+                rbx_metal::IsCompressedPixelFormat(rawCf) ||
+                rbx_metal::IsDepthOrStencilPixelFormat(rawCf)) {
+                continue;
+            }
+            if (rbx_metal::ToMetalPixelFormat(rawCf) != MTLPixelFormatInvalid) {
+                activeColors++;
+            }
+        }
+        bool allowDualSrc = (desc->rasterization_enabled != 0u) && fsHasDualSource && activeColors <= 1u;
+        auto sanitizeBlendFactor = [allowDualSrc](uint8_t f) -> MTLBlendFactor {
+            if (!allowDualSrc) {
+                if (f == 15u) f = 2u;
+                else if (f == 16u) f = 3u;
+                else if (f == 17u) f = 4u;
+                else if (f == 18u) f = 5u;
+            }
+            return ToMetalBlendFactor(f);
+        };
+
+        MTLPixelFormat psoColorFormats[8]{};
         for (uint32_t i = 0; i < colorCount; ++i) {
             uint32_t rawCf = desc->color_formats[i];
             if (rbx_metal::IsCompressedPixelFormat(rawCf) || rbx_metal::IsDepthOrStencilPixelFormat(rawCf)) {
@@ -1432,72 +1524,180 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
             if (cf == MTLPixelFormatInvalid) continue;
             MTLRenderPipelineColorAttachmentDescriptor *ca = rp.colorAttachments[i];
             ca.pixelFormat = cf;
+            psoColorFormats[i] = cf;
             const auto &b = desc->blends[i];
             ca.writeMask = ToMetalColorMask(b.write_mask);
-            bool allowBlend = !rbx_metal::IsIntegerPixelFormat(rawCf);
+            bool allowBlend = !rbx_metal::IsIntegerPixelFormat(rawCf) &&
+                              rawCf != RBX_METAL_FMT_RGB9E5_FLOAT;
+#if !TARGET_OS_OSX
+            if (rawCf == RBX_METAL_FMT_R32_FLOAT ||
+                rawCf == RBX_METAL_FMT_RG32_FLOAT ||
+                rawCf == RBX_METAL_FMT_RGBA32_FLOAT) {
+                allowBlend = false;
+            }
+#endif
             ca.blendingEnabled = (b.enable && allowBlend) ? YES : NO;
             if (ca.blendingEnabled) {
                 ca.rgbBlendOperation = ToMetalBlendOp(b.rgb_op);
                 ca.alphaBlendOperation = ToMetalBlendOp(b.alpha_op);
-                ca.sourceRGBBlendFactor = ToMetalBlendFactor(b.src_rgb);
-                ca.destinationRGBBlendFactor = ToMetalBlendFactor(b.dst_rgb);
-                ca.sourceAlphaBlendFactor = ToMetalBlendFactor(b.src_alpha);
-                ca.destinationAlphaBlendFactor = ToMetalBlendFactor(b.dst_alpha);
+                ca.sourceRGBBlendFactor = sanitizeBlendFactor(b.src_rgb);
+                ca.destinationRGBBlendFactor = sanitizeBlendFactor(b.dst_rgb);
+                ca.sourceAlphaBlendFactor = sanitizeBlendFactor(b.src_alpha);
+                ca.destinationAlphaBlendFactor = sanitizeBlendFactor(b.dst_alpha);
             }
         }
 
+        MTLPixelFormat psoDepthFormat = MTLPixelFormatInvalid;
         if (desc->depth_format != RBX_METAL_FMT_INVALID && rbx_metal::HasDepthAspect(desc->depth_format)) {
             MTLPixelFormat df = rbx_metal::ToMetalPixelFormat(desc->depth_format);
             if (df != MTLPixelFormatInvalid) {
                 rp.depthAttachmentPixelFormat = df;
+                psoDepthFormat = df;
             }
         }
+        MTLPixelFormat psoStencilFormat = MTLPixelFormatInvalid;
         if (desc->stencil_format != RBX_METAL_FMT_INVALID && rbx_metal::HasStencilAspect(desc->stencil_format)) {
             MTLPixelFormat sf = rbx_metal::ToMetalPixelFormat(desc->stencil_format);
             if (sf != MTLPixelFormatInvalid) {
                 rp.stencilAttachmentPixelFormat = sf;
+                psoStencilFormat = sf;
             }
         }
 
         MTLVertexDescriptor *vd = [MTLVertexDescriptor vertexDescriptor];
         uint32_t attribCount = std::min(desc->attrib_count, 32u);
         uint32_t vbCount = std::min(desc->vb_layout_count, 32u);
+        bool isZeroSlot[31]{};
+        for (uint32_t i = 0u; i < vbCount; ++i) {
+            const auto &l = desc->vb_layouts[i];
+            if (l.slot < 31u && l.step_function == 2u &&
+                (l.stride == 0u || l.stride == 16u || l.slot == vsFirstVbSlot)) {
+                isZeroSlot[l.slot] = true;
+            }
+        }
+
         uint32_t minSlotStride[31]{};
+        bool attribWritten[31]{};
+        bool slotHasAttrib[31]{};
+        bool layoutWritten[31]{};
         for (uint32_t i = 0; i < attribCount; ++i) {
             const auto &a = desc->attribs[i];
             if (a.location >= 31u || a.buffer_slot >= 31u) continue;
+            uint32_t effOffset = isZeroSlot[a.buffer_slot] ? 0u : std::min(a.offset, 32752u);
             MTLVertexAttributeDescriptor *ad = vd.attributes[a.location];
             ad.format = ToMetalVertexFormat(a.vertex_format);
-            ad.offset = a.offset;
+            ad.offset = effOffset;
             ad.bufferIndex = a.buffer_slot;
-            uint32_t need = a.offset + VertexFormatByteSize(a.vertex_format);
+            attribWritten[a.location] = true;
+            slotHasAttrib[a.buffer_slot] = true;
+            uint32_t need = effOffset + VertexFormatByteSize(a.vertex_format);
             uint32_t alignedNeed = (need + 3u) & ~3u;
             minSlotStride[a.buffer_slot] = std::max(minSlotStride[a.buffer_slot], alignedNeed);
         }
+
+        uint32_t zeroFallbackSlot = std::min(vsFirstVbSlot, 30u);
+        for (MTLVertexAttribute *va in [vsFn vertexAttributes]) {
+            if (!va.active) continue;
+            NSUInteger loc = va.attributeIndex;
+            if (loc >= 31u || attribWritten[loc]) continue;
+            MTLVertexFormat fallbackFmt = MTLVertexFormatFloat4;
+            switch (va.attributeType) {
+                case MTLDataTypeInt:
+                case MTLDataTypeInt2:
+                case MTLDataTypeInt3:
+                case MTLDataTypeInt4:    fallbackFmt = MTLVertexFormatInt4; break;
+                case MTLDataTypeUInt:
+                case MTLDataTypeUInt2:
+                case MTLDataTypeUInt3:
+                case MTLDataTypeUInt4:   fallbackFmt = MTLVertexFormatUInt4; break;
+                case MTLDataTypeShort:
+                case MTLDataTypeShort2:
+                case MTLDataTypeShort3:
+                case MTLDataTypeShort4:  fallbackFmt = MTLVertexFormatShort4; break;
+                case MTLDataTypeUShort:
+                case MTLDataTypeUShort2:
+                case MTLDataTypeUShort3:
+                case MTLDataTypeUShort4: fallbackFmt = MTLVertexFormatUShort4; break;
+                case MTLDataTypeChar:
+                case MTLDataTypeChar2:
+                case MTLDataTypeChar3:
+                case MTLDataTypeChar4:   fallbackFmt = MTLVertexFormatChar4; break;
+                case MTLDataTypeUChar:
+                case MTLDataTypeUChar2:
+                case MTLDataTypeUChar3:
+                case MTLDataTypeUChar4:  fallbackFmt = MTLVertexFormatUChar4; break;
+                case MTLDataTypeHalf:
+                case MTLDataTypeHalf2:
+                case MTLDataTypeHalf3:
+                case MTLDataTypeHalf4:   fallbackFmt = MTLVertexFormatHalf4; break;
+                default:                 fallbackFmt = MTLVertexFormatFloat4; break;
+            }
+            MTLVertexAttributeDescriptor *ad = vd.attributes[loc];
+            ad.format = fallbackFmt;
+            ad.offset = 0u;
+            ad.bufferIndex = zeroFallbackSlot;
+            attribWritten[loc] = true;
+            slotHasAttrib[zeroFallbackSlot] = true;
+            minSlotStride[zeroFallbackSlot] = std::max(minSlotStride[zeroFallbackSlot], 16u);
+        }
+
         for (uint32_t i = 0; i < vbCount; ++i) {
             const auto &l = desc->vb_layouts[i];
             if (l.slot >= 31u) continue;
+            layoutWritten[l.slot] = true;
             MTLVertexBufferLayoutDescriptor *ld = vd.layouts[l.slot];
             uint32_t minReq = std::max(16u, minSlotStride[l.slot]);
-            if (l.stride == 0u) {
-                ld.stride = minReq;
+            if (l.stride == 0u || l.step_function == 2u) {
+                uint32_t effStride = (std::max(l.stride, minReq) + 3u) & ~3u;
+                ld.stride = std::min(effStride, 32768u);
                 ld.stepFunction = MTLVertexStepFunctionConstant;
                 ld.stepRate = 0;
-            } else if (l.step_function == 2u) {
-                ld.stride = std::max(l.stride, minReq);
-                ld.stepFunction = MTLVertexStepFunctionConstant;
-                ld.stepRate = 0;
-            } else if (l.step_function == 1u) {
-                ld.stride = l.stride;
-                ld.stepFunction = MTLVertexStepFunctionPerInstance;
-                ld.stepRate = std::max(1u, l.step_rate);
             } else {
-                ld.stride = l.stride;
-                ld.stepFunction = MTLVertexStepFunctionPerVertex;
-                ld.stepRate = 1u;
+                uint32_t effStride = std::max(l.stride, minSlotStride[l.slot]);
+                if (effStride == 0u) effStride = 16u;
+                effStride = std::min((effStride + 3u) & ~3u, 32768u);
+                ld.stride = effStride;
+                if (l.step_function == 1u) {
+                    ld.stepFunction = MTLVertexStepFunctionPerInstance;
+                    ld.stepRate = std::max(1u, l.step_rate);
+                } else {
+                    ld.stepFunction = MTLVertexStepFunctionPerVertex;
+                    ld.stepRate = 1u;
+                }
+            }
+        }
+        for (uint32_t s = 0u; s < 31u; ++s) {
+            if (slotHasAttrib[s] && !layoutWritten[s]) {
+                layoutWritten[s] = true;
+                MTLVertexBufferLayoutDescriptor *ld = vd.layouts[s];
+                uint32_t effStride = std::min((std::max(16u, minSlotStride[s]) + 3u) & ~3u, 32768u);
+                ld.stride = effStride;
+                ld.stepFunction = MTLVertexStepFunctionConstant;
+                ld.stepRate = 0u;
             }
         }
         rp.vertexDescriptor = vd;
+
+        uint32_t reqVertMask = 0u;
+        for (uint32_t s = 0u; s < 8u; ++s) {
+            if (vsSetArgBufSlot[s] <= 30u) reqVertMask |= (1u << vsSetArgBufSlot[s]);
+        }
+        for (uint32_t s = 0u; s < 31u; ++s) {
+            if (layoutWritten[s]) reqVertMask |= (1u << s);
+        }
+        if (vsNeedsBufSizes && !vsHasSetBufSizes) {
+            reqVertMask |= (1u << rbx_metal::kBufferSizeSlot);
+        }
+
+        uint32_t reqFragMask = 0u;
+        if (desc->rasterization_enabled && fsFn) {
+            for (uint32_t s = 0u; s < 8u; ++s) {
+                if (fsSetArgBufSlot[s] <= 30u) reqFragMask |= (1u << fsSetArgBufSlot[s]);
+            }
+            if (fsNeedsBufSizes && !fsHasSetBufSizes) {
+                reqFragMask |= (1u << rbx_metal::kBufferSizeSlot);
+            }
+        }
 
         if (archive) {
             rp.binaryArchives = @[archive];
@@ -1546,6 +1746,12 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
         auto &sharedEntry = ctx->sharedRenderPsos[psoHash];
         if (!sharedEntry.pso) {
             sharedEntry.pso = pso;
+            for (uint32_t i = 0u; i < 8u; ++i) sharedEntry.colorFormats[i] = psoColorFormats[i];
+            sharedEntry.depthFormat = psoDepthFormat;
+            sharedEntry.stencilFormat = psoStencilFormat;
+            sharedEntry.sampleCount = static_cast<uint32_t>(sampleCount);
+            sharedEntry.requiredVertexBufMask = reqVertMask;
+            sharedEntry.requiredFragmentBufMask = reqFragMask;
         } else {
             pso = sharedEntry.pso;
         }
@@ -1557,6 +1763,12 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
         rec.psoKeyHash = psoHash;
         rec.isCompute = 0;
         rec.sharedKey = 1;
+        for (uint32_t i = 0u; i < 8u; ++i) rec.colorFormats[i] = sharedEntry.colorFormats[i];
+        rec.depthFormat = sharedEntry.depthFormat;
+        rec.stencilFormat = sharedEntry.stencilFormat;
+        rec.sampleCount = sharedEntry.sampleCount;
+        rec.requiredVertexBufMask = sharedEntry.requiredVertexBufMask;
+        rec.requiredFragmentBufMask = sharedEntry.requiredFragmentBufMask;
         ctx->pipelines.emplace(handle, std::move(rec));
         ctx->pipelinesCompiled.fetch_add(1u, std::memory_order_relaxed);
         *out_pipeline = handle;
@@ -1582,6 +1794,7 @@ rbx_metal_status_t rbx_metal_compute_pipeline_create(
     id<MTLFunction> csFn = nil;
     id<MTLBinaryArchive> archive = nil;
     uint32_t tgX = 1u, tgY = 1u, tgZ = 1u;
+    uint32_t reqCompMask = 0u;
     {
         std::lock_guard<std::mutex> lock(ctx->mutex);
         auto sit = ctx->shaders.find(compute_shader);
@@ -1590,6 +1803,18 @@ rbx_metal_status_t rbx_metal_compute_pipeline_create(
         tgX = sit->second.tgSizeX;
         tgY = sit->second.tgSizeY;
         tgZ = sit->second.tgSizeZ;
+        bool hasSetBufSizes = false;
+        for (uint32_t s = 0u; s < 8u; ++s) {
+            if (sit->second.setArgBufSlot[s] <= 30u) {
+                reqCompMask |= (1u << sit->second.setArgBufSlot[s]);
+            }
+            if (s < 4u && sit->second.setBufferSizesArgId[s] != UINT32_MAX) {
+                hasSetBufSizes = true;
+            }
+        }
+        if (sit->second.needsBufferSizes && !hasSetBufSizes) {
+            reqCompMask |= (1u << rbx_metal::kBufferSizeSlot);
+        }
         if (archive_handle != 0) {
             auto ait = ctx->archives.find(archive_handle);
             if (ait != ctx->archives.end()) archive = ait->second.archive;
@@ -1639,6 +1864,7 @@ rbx_metal_status_t rbx_metal_compute_pipeline_create(
         rec.tgSizeZ = tgZ;
         rec.isCompute = 1;
         rec.sharedKey = 0;
+        rec.requiredComputeBufMask = reqCompMask;
         ctx->pipelines.emplace(handle, std::move(rec));
         ctx->pipelinesCompiled.fetch_add(1u, std::memory_order_relaxed);
         *out_pipeline = handle;

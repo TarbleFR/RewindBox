@@ -13,6 +13,7 @@
 #include <TargetConditionals.h>
 #include <atomic>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -133,6 +134,12 @@ struct ArchiveRecord {
 struct SharedPsoEntry {
     id<MTLRenderPipelineState> pso = nil;
     uint32_t refCount = 0;
+    MTLPixelFormat colorFormats[8]{};
+    MTLPixelFormat depthFormat = MTLPixelFormatInvalid;
+    MTLPixelFormat stencilFormat = MTLPixelFormatInvalid;
+    uint32_t sampleCount = 1u;
+    uint32_t requiredVertexBufMask = 0u;
+    uint32_t requiredFragmentBufMask = 0u;
 };
 
 struct PipelineRecord {
@@ -144,6 +151,13 @@ struct PipelineRecord {
     uint32_t tgSizeZ = 1u;
     uint8_t isCompute = 0;
     uint8_t sharedKey = 0;
+    MTLPixelFormat colorFormats[8]{};
+    MTLPixelFormat depthFormat = MTLPixelFormatInvalid;
+    MTLPixelFormat stencilFormat = MTLPixelFormatInvalid;
+    uint32_t sampleCount = 1u;
+    uint32_t requiredVertexBufMask = 0u;
+    uint32_t requiredFragmentBufMask = 0u;
+    uint32_t requiredComputeBufMask = 0u;
 };
 
 struct ResourceArrayRecord {
@@ -181,18 +195,26 @@ struct QueryRecord {
     uint8_t ended = 0;
 };
 
+struct AsyncDeviceState {
+    std::atomic<uint64_t> lastCompletedSync{0};
+    std::atomic<uint64_t> lastPresentedTimeNs{0};
+    std::mutex argRingPoolMutex;
+    std::vector<id<MTLBuffer>> argRingFree;
+    std::atomic<bool> destroyed{false};
+};
+
 struct DeviceContext {
     std::mutex mutex;
     id<MTLDevice> device = nil;
     id<MTLCommandQueue> queue = nil;
     __weak CAMetalLayer *layer = nil;
     rbx_metal_caps_t caps{};
+    std::shared_ptr<AsyncDeviceState> asyncState = std::make_shared<AsyncDeviceState>();
 
     // Synchronization & iOS 18 residency
     id<MTLSharedEvent> sharedEvent = nil;
     id residencySet = nil; // MTLResidencySet (iOS 18+ / macOS 15+)
     std::atomic<uint64_t> lastSubmittedSync{0};
-    std::atomic<uint64_t> lastCompletedSync{0};
     uint64_t pendingSignalSync = 0;
 
     // Dummy / internal resources
@@ -204,6 +226,7 @@ struct DeviceContext {
     id<MTLTexture> dummyTexCube = nil;
     id<MTLTexture> dummyTexCubeArray = nil;
     id<MTLTexture> dummyTex2DMs = nil;
+    id<MTLTexture> dummyTex2DMsArray = nil;
     id<MTLTexture> dummyTexBuffer = nil;
     id<MTLSamplerState> dummySampler = nil;
     id<MTLBuffer> zeroBuffer = nil;
@@ -249,13 +272,20 @@ struct DeviceContext {
     uint32_t activeRenderWidth = 0;
     uint32_t activeRenderHeight = 0;
     bool activeRenderPassHasVisibilityBuffer = false;
-    std::mutex argRingPoolMutex;
-    std::vector<id<MTLBuffer>> argRingFree;
+    MTLPixelFormat activeColorFormats[8]{};
+    MTLPixelFormat activeDepthFormat = MTLPixelFormatInvalid;
+    MTLPixelFormat activeStencilFormat = MTLPixelFormatInvalid;
+    uint32_t activeSampleCount = 1u;
+    uint32_t boundRenderReqVertMask = 0u;
+    uint32_t boundRenderReqFragMask = 0u;
+    uint32_t boundVertexBufMask = 0u;
+    uint32_t boundFragmentBufMask = 0u;
+    uint32_t boundComputeReqBufMask = 0u;
+    uint32_t boundComputeBufMask = 0u;
     id<MTLBuffer> argRingActive = nil;
     uint64_t argRingOffset = 0;
     std::vector<id<MTLBuffer>> argRingInFlight;
     ActiveStageArgs activeStageArgs[3];
-    std::atomic<uint64_t> lastPresentedTimeNs{0};
     std::atomic<uint32_t> compileCancelEpoch{0};
 
     // Telemetry counters
@@ -293,6 +323,8 @@ bool IsDepthOrStencilPixelFormat(uint32_t fmt);
 bool IsCompressedPixelFormat(uint32_t fmt);
 uint32_t PixelFormatBytesPerTexel(uint32_t fmt);
 bool IsIntegerPixelFormat(uint32_t fmt);
+bool Is32BitPerChannelFormat(uint32_t fmt);
+bool GetPixelFormatBlockLayout(uint32_t fmt, uint32_t &blockW, uint32_t &blockH, uint32_t &blockBytes);
 bool HasDepthAspect(uint32_t fmt);
 bool HasStencilAspect(uint32_t fmt);
 uint64_t EstimateTextureBytes(const rbx_metal_texture_desc_t &desc);

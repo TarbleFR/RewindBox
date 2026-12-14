@@ -3,6 +3,7 @@
 
 #include "rbx_metal_internal.h"
 
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
@@ -127,11 +128,14 @@ void ConfigureLayerLocked(rbx_metal::DeviceContext *ctx, void *caMetalLayer) {
         return;
     }
     CAMetalLayer *layer = (__bridge CAMetalLayer *)caMetalLayer;
-    layer.device = ctx->device;
-    layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
-    layer.framebufferOnly = YES;
+    if (!layer.device) {
+        layer.device = ctx->device;
+    }
+    if (layer.pixelFormat == MTLPixelFormatInvalid) {
+        layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
+    }
 #if TARGET_OS_IOS || TARGET_OS_OSX
-    if ([layer respondsToSelector:@selector(setMaximumDrawableCount:)]) {
+    if ([layer respondsToSelector:@selector(setMaximumDrawableCount:)] && layer.maximumDrawableCount < 2) {
         layer.maximumDrawableCount = 3;
     }
 #endif
@@ -230,6 +234,10 @@ bool InitializeInternalResourcesLocked(rbx_metal::DeviceContext *ctx) {
             dms.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
             dms.storageMode = MTLStorageModePrivate;
             ctx->dummyTex2DMs = [ctx->device newTextureWithDescriptor:dms];
+
+            dms.textureType = MTLTextureType2DMultisampleArray;
+            dms.arrayLength = 1;
+            ctx->dummyTex2DMsArray = [ctx->device newTextureWithDescriptor:dms];
         }
     } @catch (NSException *) {
         // Keep best-effort dummy fallbacks
@@ -257,12 +265,12 @@ bool InitializeInternalResourcesLocked(rbx_metal::DeviceContext *ctx) {
     linDesc.supportArgumentBuffers = YES;
     ctx->linearSampler = [ctx->device newSamplerStateWithDescriptor:linDesc];
 
-    // Zero buffer (>= 256 bytes, aligned for TextureBuffer) for IsZero attributes / fallback bindings + dummy texture buffer
+    // Zero buffer (>= 64 KiB, aligned for TextureBuffer) for IsZero attributes / fallback bindings + dummy texture buffer
     NSUInteger tbMinAlign = [ctx->device minimumTextureBufferAlignmentForPixelFormat:MTLPixelFormatRGBA8Unorm];
     NSUInteger linMinAlign = [ctx->device minimumLinearTextureAlignmentForPixelFormat:MTLPixelFormatRGBA8Unorm];
     NSUInteger tbAlign = std::max<NSUInteger>(16u, std::max(tbMinAlign, linMinAlign));
     NSUInteger dummyBpr = ((16u * 4u + tbAlign - 1u) / tbAlign) * tbAlign;
-    NSUInteger zeroBufLen = std::max<NSUInteger>(256u, dummyBpr);
+    NSUInteger zeroBufLen = std::max<NSUInteger>(65536u, dummyBpr);
     std::vector<uint8_t> zeros(zeroBufLen, 0u);
     ctx->zeroBuffer = [ctx->device newBufferWithBytes:zeros.data()
                                                length:zeroBufLen
@@ -302,6 +310,8 @@ bool InitializeInternalResourcesLocked(rbx_metal::DeviceContext *ctx) {
     if (ctx->dummyTexCube) rbx_metal::TrackResidencyResourceLocked(ctx, ctx->dummyTexCube);
     if (ctx->dummyTexCubeArray) rbx_metal::TrackResidencyResourceLocked(ctx, ctx->dummyTexCubeArray);
     if (ctx->dummyTex2DMs) rbx_metal::TrackResidencyResourceLocked(ctx, ctx->dummyTex2DMs);
+    if (ctx->dummyTex2DMsArray) rbx_metal::TrackResidencyResourceLocked(ctx, ctx->dummyTex2DMsArray);
+    if (ctx->dummyTexBuffer) rbx_metal::TrackResidencyResourceLocked(ctx, ctx->dummyTexBuffer);
     if (ctx->zeroBuffer) rbx_metal::TrackResidencyResourceLocked(ctx, ctx->zeroBuffer);
     if (ctx->visibilityBuffer) rbx_metal::TrackResidencyResourceLocked(ctx, ctx->visibilityBuffer);
     return ctx->dummyTexture && ctx->dummySampler && ctx->zeroBuffer && ctx->visibilityBuffer;
@@ -440,6 +450,23 @@ void rbx_metal_device_destroy(rbx_metal_device_t device) {
         std::lock_guard<std::mutex> lock(ctx->mutex);
         ctx->compileCancelEpoch.fetch_add(1u, std::memory_order_relaxed);
         rbx_metal::CommitActiveCommandBufferLocked(ctx, true);
+        if (ctx->asyncState) {
+            ctx->asyncState->destroyed.store(true, std::memory_order_release);
+            std::lock_guard<std::mutex> ringLock(ctx->asyncState->argRingPoolMutex);
+            for (id<MTLBuffer> b : ctx->asyncState->argRingFree) {
+                if (b) rbx_metal::UntrackResidencyResourceLocked(ctx, b);
+            }
+            ctx->asyncState->argRingFree.clear();
+        }
+        for (id<MTLBuffer> b : ctx->argRingInFlight) {
+            if (b) rbx_metal::UntrackResidencyResourceLocked(ctx, b);
+        }
+        ctx->argRingInFlight.clear();
+        if (ctx->argRingActive) {
+            rbx_metal::UntrackResidencyResourceLocked(ctx, ctx->argRingActive);
+            ctx->argRingActive = nil;
+        }
+        ctx->argRingOffset = 0;
 
         ctx->queries.clear();
         ctx->resourceArrays.clear();
@@ -453,13 +480,6 @@ void rbx_metal_device_destroy(rbx_metal_device_t device) {
         ctx->buffers.clear();
         ctx->depthStencilCache.clear();
         ctx->blitPipelines.clear();
-        {
-            std::lock_guard<std::mutex> ringLock(ctx->argRingPoolMutex);
-            ctx->argRingFree.clear();
-            ctx->argRingInFlight.clear();
-            ctx->argRingActive = nil;
-            ctx->argRingOffset = 0;
-        }
         rbx_metal::ReleaseAllHeapsLocked(ctx);
 
         if (@available(iOS 18.0, macOS 15.0, *)) {
@@ -485,6 +505,7 @@ void rbx_metal_device_destroy(rbx_metal_device_t device) {
         ctx->dummyTexCube = nil;
         ctx->dummyTexCubeArray = nil;
         ctx->dummyTex2DMs = nil;
+        ctx->dummyTex2DMsArray = nil;
         ctx->dummyTexBuffer = nil;
         ctx->zeroBuffer = nil;
         ctx->visibilityBuffer = nil;
@@ -513,7 +534,7 @@ rbx_metal_status_t rbx_metal_device_resize_layer(
     uint32_t width,
     uint32_t height,
     float contents_scale) {
-    if (width == 0 || height == 0 || contents_scale <= 0.0f) {
+    if (width == 0 || height == 0 || !std::isfinite(contents_scale) || contents_scale <= 0.0f) {
         return RBX_METAL_ERR_INVALID_ARG;
     }
     rbx_metal::DeviceContext *ctx = rbx_metal::FromHandle(device);

@@ -5,11 +5,15 @@
 #import <QuartzCore/QuartzCore.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 namespace rbx_metal {
 
 id<MTLRenderPipelineState> GetOrCreateBlitPipelineLocked(DeviceContext *ctx, MTLPixelFormat colorFmt) {
+    if (colorFmt == MTLPixelFormatInvalid) {
+        return nil;
+    }
     uint32_t key = static_cast<uint32_t>(colorFmt);
     auto it = ctx->blitPipelines.find(key);
     if (it != ctx->blitPipelines.end() && it->second) {
@@ -24,7 +28,12 @@ id<MTLRenderPipelineState> GetOrCreateBlitPipelineLocked(DeviceContext *ctx, MTL
     rp.colorAttachments[0].pixelFormat = colorFmt;
     rp.colorAttachments[0].blendingEnabled = NO;
     NSError *err = nil;
-    id<MTLRenderPipelineState> pso = [ctx->device newRenderPipelineStateWithDescriptor:rp error:&err];
+    id<MTLRenderPipelineState> pso = nil;
+    @try {
+        pso = [ctx->device newRenderPipelineStateWithDescriptor:rp error:&err];
+    } @catch (NSException *) {
+        pso = nil;
+    }
     if (pso) {
         ctx->blitPipelines.emplace(key, pso);
     }
@@ -44,7 +53,9 @@ rbx_metal_status_t rbx_metal_present(
     if (!ctx) return RBX_METAL_ERR_NO_DEVICE;
 
     if (out_last_presented_ns) {
-        *out_last_presented_ns = ctx->lastPresentedTimeNs.load(std::memory_order_acquire);
+        *out_last_presented_ns = ctx->asyncState
+            ? ctx->asyncState->lastPresentedTimeNs.load(std::memory_order_acquire)
+            : 0ull;
     }
 
     @autoreleasepool {
@@ -53,10 +64,12 @@ rbx_metal_status_t rbx_metal_present(
         id<MTLSamplerState> samp = nil;
         id<MTLRenderPipelineState> pso = nil;
         id<MTLCommandBuffer> cmd = nil;
+        std::shared_ptr<rbx_metal::AsyncDeviceState> state;
 
         {
             std::lock_guard<std::mutex> lock(ctx->mutex);
             layer = ctx->layer;
+            state = ctx->asyncState;
             if (!layer) {
                 // Headless or offscreen mode without a layer: flush pending GPU work cleanly.
                 rbx_metal::CommitActiveCommandBufferLocked(ctx, false);
@@ -67,36 +80,68 @@ rbx_metal_status_t rbx_metal_present(
             if (desc->texture != 0u) {
                 auto tit = ctx->textures.find(desc->texture);
                 if (tit != ctx->textures.end() && tit->second.texture &&
-                    tit->second.effectiveStorage != RBX_METAL_STORAGE_MEMORYLESS) {
-                    srcTex = tit->second.texture;
+                    tit->second.effectiveStorage != RBX_METAL_STORAGE_MEMORYLESS &&
+                    ([tit->second.texture usage] & MTLTextureUsageShaderRead) != 0 &&
+                    !rbx_metal::IsIntegerPixelFormat(tit->second.pixelFormat) &&
+                    !rbx_metal::IsDepthOrStencilPixelFormat(tit->second.pixelFormat)) {
+                    id<MTLTexture> cand = tit->second.texture;
+                    MTLTextureType tt = [cand textureType];
+                    if (tt == MTLTextureType2D) {
+                        srcTex = cand;
+                    } else if (tt == MTLTextureType2DArray || tt == MTLTextureTypeCube || tt == MTLTextureTypeCubeArray) {
+                        @try {
+                            srcTex = [cand newTextureViewWithPixelFormat:[cand pixelFormat]
+                                                             textureType:MTLTextureType2D
+                                                                  levels:NSMakeRange(0, 1)
+                                                                  slices:NSMakeRange(0, 1)];
+                        } @catch (NSException *) {
+                            srcTex = nil;
+                        }
+                    }
                 }
             }
             if (!srcTex) srcTex = ctx->dummyTexture;
-
-            if (desc->passthrough_colorspace &&
-                layer.pixelFormat != MTLPixelFormatBGRA8Unorm) {
-                layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
-            }
-            if (!layer.framebufferOnly) {
-                layer.framebufferOnly = YES;
-            }
-
-            pso = rbx_metal::GetOrCreateBlitPipelineLocked(ctx, layer.pixelFormat);
             samp = desc->linear_filter ? ctx->linearSampler : ctx->nearestSampler;
+        }
+
+        id<CAMetalDrawable> drawable = [layer nextDrawable];
+        if (!drawable || !drawable.texture) {
+            std::lock_guard<std::mutex> lock(ctx->mutex);
+            rbx_metal::CommitActiveCommandBufferLocked(ctx, false);
+            return RBX_METAL_ERR_LAYER;
+        }
+
+        uint64_t signalVal = 0;
+        {
+            std::lock_guard<std::mutex> lock(ctx->mutex);
+            pso = rbx_metal::GetOrCreateBlitPipelineLocked(ctx, [drawable.texture pixelFormat]);
             rbx_metal::EndActiveEncodersLocked(ctx);
             cmd = rbx_metal::EnsureCommandBufferLocked(ctx);
             if (cmd) {
                 rbx_metal::AttachArgRingRecycleLocked(ctx, cmd);
+                if (ctx->pendingSignalSync > 0 && ctx->sharedEvent) {
+                    signalVal = ctx->pendingSignalSync;
+                    [cmd encodeSignalEvent:ctx->sharedEvent value:signalVal];
+                    ctx->lastSubmittedSync.store(signalVal, std::memory_order_release);
+                    ctx->pendingSignalSync = 0;
+                }
             }
             ctx->activeCmd = nil;
         }
 
-        if (!cmd || !pso) return RBX_METAL_ERR_INTERNAL;
-
-        id<CAMetalDrawable> drawable = [layer nextDrawable];
-        if (!drawable) {
+        if (!cmd) return RBX_METAL_ERR_INTERNAL;
+        [cmd addCompletedHandler:^(id<MTLCommandBuffer>) {
+            if (signalVal > 0 && state) {
+                uint64_t prev = state->lastCompletedSync.load(std::memory_order_relaxed);
+                while (signalVal > prev &&
+                       !state->lastCompletedSync.compare_exchange_weak(
+                           prev, signalVal, std::memory_order_release)) {
+                }
+            }
+        }];
+        if (!pso) {
             [cmd commit];
-            return RBX_METAL_ERR_LAYER;
+            return RBX_METAL_ERR_INTERNAL;
         }
 
         MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
@@ -116,14 +161,17 @@ rbx_metal_status_t rbx_metal_present(
             float dstRect[4];
             uint32_t flags[2];
         } uniforms{};
-        uniforms.srcRect[0] = desc->src_x0;
-        uniforms.srcRect[1] = desc->src_y0;
-        uniforms.srcRect[2] = desc->src_x1;
-        uniforms.srcRect[3] = desc->src_y1;
-        uniforms.dstRect[0] = desc->dst_x0;
-        uniforms.dstRect[1] = desc->dst_y0;
-        uniforms.dstRect[2] = desc->dst_x1;
-        uniforms.dstRect[3] = desc->dst_y1;
+        auto finiteRect = [](float v, float fallback) -> float {
+            return std::isfinite(v) ? v : fallback;
+        };
+        uniforms.srcRect[0] = finiteRect(desc->src_x0, 0.0f);
+        uniforms.srcRect[1] = finiteRect(desc->src_y0, 0.0f);
+        uniforms.srcRect[2] = finiteRect(desc->src_x1, 1.0f);
+        uniforms.srcRect[3] = finiteRect(desc->src_y1, 1.0f);
+        uniforms.dstRect[0] = finiteRect(desc->dst_x0, 0.0f);
+        uniforms.dstRect[1] = finiteRect(desc->dst_y0, 0.0f);
+        uniforms.dstRect[2] = finiteRect(desc->dst_x1, 1.0f);
+        uniforms.dstRect[3] = finiteRect(desc->dst_y1, 1.0f);
         uniforms.flags[0] = desc->flip_x ? 1u : 0u;
         uniforms.flags[1] = desc->flip_y ? 1u : 0u;
 
@@ -141,9 +189,9 @@ rbx_metal_status_t rbx_metal_present(
 #if !TARGET_OS_SIMULATOR
         [drawable addPresentedHandler:^(id<MTLDrawable> presented) {
             CFTimeInterval ts = [presented presentedTime];
-            if (ts > 0.0) {
+            if (ts > 0.0 && state) {
                 uint64_t ns = static_cast<uint64_t>(ts * 1000000000.0);
-                ctx->lastPresentedTimeNs.store(ns, std::memory_order_release);
+                state->lastPresentedTimeNs.store(ns, std::memory_order_release);
             }
         }];
 
@@ -162,25 +210,6 @@ rbx_metal_status_t rbx_metal_present(
         [cmd presentDrawable:drawable];
 #endif
 
-        uint64_t signalVal = 0;
-        {
-            std::lock_guard<std::mutex> lock(ctx->mutex);
-            if (ctx->pendingSignalSync > 0 && ctx->sharedEvent) {
-                signalVal = ctx->pendingSignalSync;
-                [cmd encodeSignalEvent:ctx->sharedEvent value:signalVal];
-                ctx->lastSubmittedSync.store(signalVal, std::memory_order_release);
-                ctx->pendingSignalSync = 0;
-            }
-        }
-        [cmd addCompletedHandler:^(id<MTLCommandBuffer>) {
-            if (signalVal > 0) {
-                uint64_t prev = ctx->lastCompletedSync.load(std::memory_order_relaxed);
-                while (signalVal > prev &&
-                       !ctx->lastCompletedSync.compare_exchange_weak(
-                           prev, signalVal, std::memory_order_release)) {
-                }
-            }
-        }];
         [cmd commit];
         ctx->presentsCount.fetch_add(1u, std::memory_order_relaxed);
         rbx_metal::UpdatePeakAllocated(ctx);
