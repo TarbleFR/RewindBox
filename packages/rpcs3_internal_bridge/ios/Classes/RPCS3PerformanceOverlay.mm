@@ -74,13 +74,13 @@ constexpr uint32_t kCPUValid = 1U << 1; // rpcs3_ios_performance_cpu (Rpcs3CoreA
   self.memoryFormatter.usesGroupingSeparator = NO;
   self.memoryFormatter.minimumFractionDigits = 2;
   self.memoryFormatter.maximumFractionDigits = 2;
-  __weak typeof(self) weakSelf = self;
+  __weak RPCS3PerformanceOverlay* weakSelf = self;
   self.thermalObserver = [NSNotificationCenter.defaultCenter
       addObserverForName:NSProcessInfoThermalStateDidChangeNotification
                   object:nil
                    queue:NSOperationQueue.mainQueue
               usingBlock:^(__unused NSNotification* note) {
-                typeof(self) strongSelf = weakSelf;
+                RPCS3PerformanceOverlay* strongSelf = weakSelf;
                 if (!strongSelf || strongSelf.hidden) return;
                 [strongSelf updateThermal];
                 [strongSelf updateAccessibility];
