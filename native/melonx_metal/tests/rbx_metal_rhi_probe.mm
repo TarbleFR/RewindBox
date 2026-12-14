@@ -316,7 +316,7 @@ std::vector<uint32_t> BuildSsboLengthComputeSpirv() {
 
     b.pushOp(54, {tVoid, fnMain, 0, tFn});
     b.pushOp(248, {lbl});
-    b.pushOp(231, {tUint, arrLen, varSsbo, 1}); // OpArrayLength member 1
+    b.pushOp(68, {tUint, arrLen, varSsbo, 1}); // OpArrayLength member 1
     b.pushOp(65, {ptrUint, elemPtr, varSsbo, cInt0});
     b.pushOp(62, {elemPtr, arrLen});
     b.pushOp(253, {});
