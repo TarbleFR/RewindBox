@@ -130,9 +130,10 @@ int main() { @autoreleasepool {
   dispatch_queue_set_specific(s_runtime, &s_runtimeMarker, &s_runtimeMarker, nullptr);
   [NSUserDefaults.standardUserDefaults removeObjectForKey:@"NeoStation.Dolphin.ControllerProfile.PerGame"];
   [NSUserDefaults.standardUserDefaults removeObjectForKey:@"NeoStation.Dolphin.ControllerProfile.AutoPreloaded"];
+  [NSUserDefaults.standardUserDefaults removeObjectForKey:@"NeoStation.Dolphin.ControllerProfile.MigrationVersion"];
 
   // 1. Auto-switches BOTH Wii and GameCube from Touch to MFi, attaches Nunchuk when extension was None,
-  //    applies generic Mario Kart Wii bindings with RB + RT (>0.35) drift and LT (>0.35) item, preserves IR & touch shake.
+  //    applies generic Mario Kart Wii bindings with RB + RT + LT (>0.25) drift and LB/X item, preserves IR & touch shake.
   s_requests = [NSMutableArray new]; s_failApply = 0;
   s_wiiSnapshot = MakeWiiSnapshot(@"iOS/4/Touchscreen", YES, 0);
   s_gcSnapshot = MakeGCSnapshot(@"iOS/0/Touchscreen", YES);
@@ -140,17 +141,17 @@ int main() { @autoreleasepool {
   assert([s_wiiSnapshot[@"device"] isEqual:@"MFi/0/Xbox Wireless Controller"]);
   assert([s_gcSnapshot[@"device"] isEqual:@"MFi/0/Xbox Wireless Controller"]);
   assert([s_wiiSnapshot[@"extensions"][1][@"selected"] boolValue]);
-  assert([Expr(s_wiiSnapshot, @"Buttons/B") isEqual:@"`R Shoulder` | (`R Trigger` > 0.35) | `Button B`"]);
+  assert([Expr(s_wiiSnapshot, @"Buttons/B") isEqual:@"`R Shoulder` | (`R Trigger` > 0.25) | (`L Trigger` > 0.25) | `Button B`"]);
   assert([Expr(s_wiiSnapshot, @"Buttons/-") isEqual:@"`L Stick`"]);
   assert([Expr(s_wiiSnapshot, @"Shake/X") isEqual:@"(`Options`) | `iOS/4/Touchscreen:Button 132`"]);
-  assert([Expr(s_wiiSnapshot, @"Extension/Nunchuk/Buttons/Z") isEqual:@"`L Trigger` > 0.35"]);
-  assert([Expr(s_wiiSnapshot, @"Extension/Classic/Triggers/R") isEqual:@"`R Shoulder` | (`R Trigger` > 0.35)"]);
+  assert([Expr(s_wiiSnapshot, @"Extension/Nunchuk/Buttons/Z") isEqual:@"`L Shoulder` | `Button X`"]);
+  assert([Expr(s_wiiSnapshot, @"Extension/Classic/Triggers/R") isEqual:@"`R Shoulder` | (`R Trigger` > 0.25) | (`L Trigger` > 0.25)"]);
   assert([Expr(s_wiiSnapshot, @"Extension/Classic/D-Pad/Up") isEqual:@"`D-Pad Up` | `Options`"]);
   assert([Expr(s_wiiSnapshot, @"IR/Up") isEqual:@"(`R Stick Y+`) | `iOS/4/Touchscreen:Axis 112`"]);
-  assert([Expr(s_gcSnapshot, @"Triggers/R") isEqual:@"`R Shoulder` | (`R Trigger` > 0.35)"]);
-  assert([Expr(s_gcSnapshot, @"Triggers/L") isEqual:@"`L Trigger` > 0.35"]);
+  assert([Expr(s_gcSnapshot, @"Triggers/R") isEqual:@"`R Shoulder` | (`R Trigger` > 0.25) | (`L Trigger` > 0.25)"]);
+  assert([Expr(s_gcSnapshot, @"Triggers/L") isEqual:@"`L Shoulder` | `Button X`"]);
   assert([Expr(s_gcSnapshot, @"D-Pad/Up") isEqual:@"`D-Pad Up` | `Options`"]);
-  assert([Expr(s_gcSnapshot, @"Buttons/Z") isEqual:@"`L Shoulder`"]);
+  assert([Expr(s_gcSnapshot, @"Buttons/Z") isEqual:@"`Button Y` | `R Stick`"]);
   assert(DOLDetectControllerProfileFromSnapshot(s_wiiSnapshot, 0) == DolphinControllerProfiles::ProfileId::MarioKartWii);
   assert(DOLDetectControllerProfileFromSnapshot(s_gcSnapshot, 0) == DolphinControllerProfiles::ProfileId::MarioKartWii);
 
@@ -205,8 +206,22 @@ int main() { @autoreleasepool {
   assert(DOLDetectControllerProfileFromSnapshot(s_wiiSnapshot, 0) == DolphinControllerProfiles::ProfileId::StandardPhysical);
   assert(DOLDetectControllerProfileFromSnapshot(s_gcSnapshot, 0) == DolphinControllerProfiles::ProfileId::StandardPhysical);
 
+  // 6. One-time v1 -> v2 migration upgrades Mario Kart Wii even if v1 recorded "custom", then honors subsequent "custom".
+  [NSUserDefaults.standardUserDefaults removeObjectForKey:@"NeoStation.Dolphin.ControllerProfile.MigrationVersion"];
+  DOLRecordExplicitControllerProfileChoice(@"RMCP01", @"Mario Kart Wii", @"custom");
+  s_wiiSnapshot = MakeWiiSnapshot(@"MFi/0/Xbox Wireless Controller", YES, 1);
+  s_gcSnapshot = MakeGCSnapshot(@"MFi/0/Xbox Wireless Controller", YES);
+  assert(ApplyPreload(@"RMCP01", @"Mario Kart Wii"));
+  assert(DOLDetectControllerProfileFromSnapshot(s_wiiSnapshot, 0) == DolphinControllerProfiles::ProfileId::MarioKartWii);
+  assert(DOLDetectControllerProfileFromSnapshot(s_gcSnapshot, 0) == DolphinControllerProfiles::ProfileId::MarioKartWii);
+  // Subsequent explicit "custom" on v2 is respected and never overwritten.
+  DOLRecordExplicitControllerProfileChoice(@"RMCP01", @"Mario Kart Wii", @"custom");
+  s_wiiSnapshot = MakeWiiSnapshot(@"MFi/0/Xbox Wireless Controller", YES, 1);
+  assert(!ApplyPreload(@"RMCP01", @"Mario Kart Wii"));
+
   [NSUserDefaults.standardUserDefaults removeObjectForKey:@"NeoStation.Dolphin.ControllerProfile.PerGame"];
   [NSUserDefaults.standardUserDefaults removeObjectForKey:@"NeoStation.Dolphin.ControllerProfile.AutoPreloaded"];
-  std::cout << "PASS: DolphinControllerProfiles dual GC+Wii transaction, Classic preservation, preloading, and rollback\n";
+  [NSUserDefaults.standardUserDefaults removeObjectForKey:@"NeoStation.Dolphin.ControllerProfile.MigrationVersion"];
+  std::cout << "PASS: DolphinControllerProfiles dual GC+Wii transaction, Classic preservation, preloading, migration, and rollback\n";
   return 0;
 } }

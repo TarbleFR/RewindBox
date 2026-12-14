@@ -1152,8 +1152,8 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
       if (pad.buttonY.pressed) [pressed addObject:@"Button Y"];
       if (pad.leftShoulder.pressed) [pressed addObject:@"L Shoulder"];
       if (pad.rightShoulder.pressed) [pressed addObject:@"R Shoulder"];
-      if (pad.leftTrigger.value > 0.55f) [pressed addObject:@"L Trigger"];
-      if (pad.rightTrigger.value > 0.55f) [pressed addObject:@"R Trigger"];
+      if (pad.leftTrigger.value > 0.35f) [pressed addObject:@"L Trigger"];
+      if (pad.rightTrigger.value > 0.35f) [pressed addObject:@"R Trigger"];
       if (pad.dpad.up.pressed) [pressed addObject:@"D-Pad Up"];
       if (pad.dpad.down.pressed) [pressed addObject:@"D-Pad Down"];
       if (pad.dpad.left.pressed) [pressed addObject:@"D-Pad Left"];
@@ -1214,9 +1214,11 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
   }
   const BOOL isDigitalTrigger =
       [controlId isEqual:@"Triggers/L"] || [controlId isEqual:@"Triggers/R"] ||
-      [controlId isEqual:@"Extension/Classic/Triggers/L"] || [controlId isEqual:@"Extension/Classic/Triggers/R"];
+      [controlId isEqual:@"Extension/Classic/Triggers/L"] || [controlId isEqual:@"Extension/Classic/Triggers/R"] ||
+      [controlId hasPrefix:@"Buttons/"] || [controlId hasPrefix:@"Extension/Nunchuk/Buttons/"] ||
+      [controlId hasPrefix:@"Extension/Classic/Buttons/"];
   if (isDigitalTrigger && ([inputName isEqual:@"L Trigger"] || [inputName isEqual:@"R Trigger"])) {
-    return [NSString stringWithFormat:@"%@ > 0.35", token];
+    return [NSString stringWithFormat:@"%@ > 0.25", token];
   }
   return token;
 }

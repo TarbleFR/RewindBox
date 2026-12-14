@@ -59,6 +59,7 @@ jobs:
           git diff --check
           python3 -m py_compile build-utils/patch_dolphin_internal_core_v2.py
           python3 test/dolphin_cheat_manager_test.py
+          python3 test/dolphin_controller_profile_test.py
           python3 test/dolphin_https_resource_test.py
           python3 test/dolphin_memory_permissions_test.py
           python3 test/dolphin_netplay_contract_test.py
@@ -148,6 +149,8 @@ jobs:
           grep -Fq 'OBJC_CLASS_$_MTL4ArgumentTableDescriptor' build/dolphin-core-diagnostics/symbols.txt
           grep -q "___copy_helper_block_.*FGWorkCompletedState" build/dolphin-core-diagnostics/symbols.txt
           grep -q "___destroy_helper_block_.*FGWorkCompletedState" build/dolphin-core-diagnostics/symbols.txt
+          strings "$CORE" | grep -Fq "Dolphin/2609.0"
+          ! strings "$CORE" | grep -Fq "Dolphin/7cac5416"
           ! grep -q " _neostation_dolphin_wiimmfi_" build/dolphin-core-diagnostics/exports.txt
           for symbol in             _neostation_dolphin_initialize             _neostation_dolphin_launch             _neostation_dolphin_menu_snapshot             _neostation_dolphin_cheats_snapshot             _neostation_dolphin_set_cheats_enabled             _neostation_dolphin_set_cheat_enabled             _neostation_dolphin_download_gecko_codes             _neostation_dolphin_set_achievement_presenter             _neostation_dolphin_netplay_abi             _neostation_dolphin_netplay_version             _neostation_dolphin_netplay_set_library_roots             _neostation_dolphin_netplay_list_local_games             _neostation_dolphin_netplay_index_list             _neostation_dolphin_netplay_decrypt_session_id             _neostation_dolphin_netplay_host             _neostation_dolphin_netplay_join             _neostation_dolphin_netplay_state             _neostation_dolphin_netplay_command             _neostation_dolphin_netplay_commit_boot             _neostation_dolphin_netplay_leave; do
             grep -q " $symbol$" build/dolphin-core-diagnostics/exports.txt

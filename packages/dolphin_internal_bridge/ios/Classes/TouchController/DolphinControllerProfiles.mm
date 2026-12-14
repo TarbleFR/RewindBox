@@ -280,6 +280,8 @@ bool DOLApplyControllerProfileRequestOnRuntime(id _Nullable request) {
 
 static NSString* const kDOLControllerProfilePerGameKey = @"NeoStation.Dolphin.ControllerProfile.PerGame";
 static NSString* const kDOLControllerProfileAutoPreloadedKey = @"NeoStation.Dolphin.ControllerProfile.AutoPreloaded";
+static NSString* const kDOLControllerProfileMigrationVersionKey = @"NeoStation.Dolphin.ControllerProfile.MigrationVersion";
+static const NSInteger kDOLControllerProfileCurrentMigrationVersion = 2;
 
 static NSString* DOLGameProfileStorageKey(NSString* _Nullable gameId, NSString* _Nullable gameTitle) {
   const std::string idStr =
@@ -332,6 +334,42 @@ bool DOLApplyPreloadedControllerProfileIfNeededOnRuntime(NSString* _Nullable gam
 
     NSUserDefaults* defaults = NSUserDefaults.standardUserDefaults;
     NSString* gameKey = DOLGameProfileStorageKey(gameId, gameTitle);
+    const std::string idStr =
+        ([gameId isKindOfClass:NSString.class] && gameId.UTF8String) ? std::string(gameId.UTF8String) : std::string();
+    const std::string titleStr =
+        ([gameTitle isKindOfClass:NSString.class] && gameTitle.UTF8String) ? std::string(gameTitle.UTF8String) : std::string();
+    const auto recommended = DolphinControllerProfiles::RecommendedProfileForGame(idStr, titleStr);
+
+    // One-time migration v1 -> v2 for Mario Kart Wii: older builds omitted LT from drift and
+    // recorded "custom" when players opened/retried bindings trying to make LT/RT work.
+    // Upgrade once if Mario Kart Wii still lacks L Trigger on drift, preserving any explicit
+    // Standard choice and any future user customizations made on v2+.
+    const NSInteger migrationVersion = [defaults integerForKey:kDOLControllerProfileMigrationVersionKey];
+    if (recommended == DolphinControllerProfiles::ProfileId::MarioKartWii &&
+        migrationVersion < kDOLControllerProfileCurrentMigrationVersion) {
+      NSDictionary* existingPerGame = [defaults dictionaryForKey:kDOLControllerProfilePerGameKey];
+      id existingStored = gameKey.length ? existingPerGame[gameKey] : nil;
+      const auto existingChoice = ([existingStored isKindOfClass:NSString.class] && [(NSString*)existingStored UTF8String])
+          ? DolphinControllerProfiles::ParseProfileKey([(NSString*)existingStored UTF8String])
+          : DolphinControllerProfiles::ProfileId::MarioKartWii;
+      if (existingChoice != DolphinControllerProfiles::ProfileId::StandardPhysical && !allMatch(recommended)) {
+        NSString* key = [NSString stringWithUTF8String:DolphinControllerProfiles::ProfileKey(recommended)];
+        const bool upgraded = key && DOLApplyControllerProfileForTargetOnRuntime(primaryWii, 0, key);
+        if (upgraded) {
+          [defaults setInteger:kDOLControllerProfileCurrentMigrationVersion forKey:kDOLControllerProfileMigrationVersionKey];
+          if (gameKey.length && existingStored != nil &&
+              existingChoice == DolphinControllerProfiles::ProfileId::Custom) {
+            NSMutableDictionary* updated = existingPerGame ? [existingPerGame mutableCopy] : [NSMutableDictionary dictionary];
+            [updated removeObjectForKey:gameKey];
+            [defaults setObject:updated forKey:kDOLControllerProfilePerGameKey];
+          }
+          [defaults setBool:YES forKey:kDOLControllerProfileAutoPreloadedKey];
+        }
+        return upgraded;
+      }
+      [defaults setInteger:kDOLControllerProfileCurrentMigrationVersion forKey:kDOLControllerProfileMigrationVersionKey];
+    }
+
     NSDictionary* perGame = [defaults dictionaryForKey:kDOLControllerProfilePerGameKey];
     id stored = gameKey.length ? perGame[gameKey] : nil;
 
@@ -342,12 +380,6 @@ bool DOLApplyPreloadedControllerProfileIfNeededOnRuntime(NSString* _Nullable gam
       NSString* key = [NSString stringWithUTF8String:DolphinControllerProfiles::ProfileKey(wanted)];
       return key && DOLApplyControllerProfileForTargetOnRuntime(primaryWii, 0, key);
     }
-
-    const std::string idStr =
-        ([gameId isKindOfClass:NSString.class] && gameId.UTF8String) ? std::string(gameId.UTF8String) : std::string();
-    const std::string titleStr =
-        ([gameTitle isKindOfClass:NSString.class] && gameTitle.UTF8String) ? std::string(gameTitle.UTF8String) : std::string();
-    const auto recommended = DolphinControllerProfiles::RecommendedProfileForGame(idStr, titleStr);
 
     if (recommended != DolphinControllerProfiles::ProfileId::Custom) {
       if (allMatch(recommended)) {
@@ -368,5 +400,50 @@ bool DOLApplyPreloadedControllerProfileIfNeededOnRuntime(NSString* _Nullable gam
       return restored;
     }
     return false;
+  }
+}
+
+NSDictionary* _Nullable DOLReadControllerBindingsDiagnosticsOnRuntime(int32_t slot) {
+  @autoreleasepool {
+    if (!DolphinShakeAssignment::ValidSlot(slot)) return nil;
+    NSDictionary* wiiSnap = DOLReadControllerSnapshot(true, slot);
+    NSDictionary* gcSnap = DOLReadControllerSnapshot(false, slot);
+    auto extractExpr = ^NSString*(NSDictionary* snap, NSString* cid) {
+      id controls = snap[@"controls"];
+      if (![controls isKindOfClass:NSArray.class]) return @"";
+      for (id item in (NSArray*)controls) {
+        if ([item isKindOfClass:NSDictionary.class] && [((NSDictionary*)item)[@"id"] isEqual:cid]) {
+          id expr = ((NSDictionary*)item)[@"expression"];
+          return [expr isKindOfClass:NSString.class] ? (NSString*)expr : @"";
+        }
+      }
+      return @"";
+    };
+    NSString* extName = @"";
+    id extensions = wiiSnap[@"extensions"];
+    if ([extensions isKindOfClass:NSArray.class]) {
+      for (id item in (NSArray*)extensions) {
+        if ([item isKindOfClass:NSDictionary.class] && [((NSDictionary*)item)[@"selected"] boolValue]) {
+          id n = ((NSDictionary*)item)[@"name"];
+          if ([n isKindOfClass:NSString.class]) extName = (NSString*)n;
+          break;
+        }
+      }
+    }
+    const auto wiiProf = DOLDetectControllerProfileFromSnapshot(wiiSnap, slot);
+    const auto gcProf = DOLDetectControllerProfileFromSnapshot(gcSnap, slot);
+    return @{
+      @"slot": @(slot),
+      @"wiiDevice": [wiiSnap[@"device"] isKindOfClass:NSString.class] ? wiiSnap[@"device"] : @"",
+      @"wiiExtension": extName,
+      @"wiiProfile": [NSString stringWithUTF8String:DolphinControllerProfiles::ProfileKey(wiiProf)],
+      @"wiiDriftB": extractExpr(wiiSnap, @"Buttons/B"),
+      @"wiiNunchukZ": extractExpr(wiiSnap, @"Extension/Nunchuk/Buttons/Z"),
+      @"wiiClassicR": extractExpr(wiiSnap, @"Extension/Classic/Triggers/R"),
+      @"gcDevice": [gcSnap[@"device"] isKindOfClass:NSString.class] ? gcSnap[@"device"] : @"",
+      @"gcProfile": [NSString stringWithUTF8String:DolphinControllerProfiles::ProfileKey(gcProf)],
+      @"gcTriggerR": extractExpr(gcSnap, @"Triggers/R"),
+      @"gcTriggerL": extractExpr(gcSnap, @"Triggers/L"),
+    };
   }
 }

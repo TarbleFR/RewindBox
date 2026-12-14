@@ -2256,11 +2256,17 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
 
     if (self.wiiSession && !wiiMenu) {
       @try {
-        if (DOLApplyPreloadedControllerProfileIfNeededOnRuntime(self.activeDisplayGameId, self.activeGameTitle)) {
+        const bool preloaded = DOLApplyPreloadedControllerProfileIfNeededOnRuntime(self.activeDisplayGameId, self.activeGameTitle);
+        NSDictionary* diag = DOLReadControllerBindingsDiagnosticsOnRuntime(0);
+        if (preloaded) {
           DOLAppendJSONLog(logPath, @"input.controller_profile_preloaded",
                            @"Preloaded Wii controller profile for this game.",
-                           @{ @"gameId": self.activeDisplayGameId ?: @"",
-                              @"gameTitle": self.activeGameTitle ?: @"" });
+                           diag ?: @{ @"gameId": self.activeDisplayGameId ?: @"",
+                                      @"gameTitle": self.activeGameTitle ?: @"" });
+        } else if (diag) {
+          DOLAppendJSONLog(logPath, @"input.controller_bindings",
+                           @"Active Wii/GC physical controller bindings at launch.",
+                           diag);
         }
       } @catch (NSException* exception) {
       }
@@ -3095,8 +3101,16 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
         const double inputMs=refreshInput ? (CACurrentMediaTime()-inputStart)*1000 : 0;
         if (controllersChanged && strongSelf.wiiSession && !strongSelf.systemMenuSession && !strongSelf.stopInProgress) {
           @try {
-            DOLApplyPreloadedControllerProfileIfNeededOnRuntime(strongSelf.activeDisplayGameId,
-                                                                strongSelf.activeGameTitle);
+            const bool preloaded = DOLApplyPreloadedControllerProfileIfNeededOnRuntime(
+                strongSelf.activeDisplayGameId, strongSelf.activeGameTitle);
+            NSDictionary* diag = DOLReadControllerBindingsDiagnosticsOnRuntime(0);
+            if (diag && strongSelf.activeLogPath.length) {
+              DOLAppendJSONLog(strongSelf.activeLogPath,
+                               preloaded ? @"input.controller_profile_preloaded" : @"input.controller_bindings",
+                               preloaded ? @"Preloaded Wii controller profile on controller change."
+                                         : @"Active Wii/GC controller bindings after controller change.",
+                               diag);
+            }
           } @catch (NSException* exception) {
           }
         }

@@ -21,14 +21,16 @@ def check_wiring() -> None:
     header = (TOUCH / 'DolphinControllerProfiles.h').read_text(encoding='utf-8')
     for locale in ('en', 'fr', 'de', 'es', 'it', 'pt', 'ru', 'id', 'ja', 'ko', 'zh', 'zh_Hant'):
         assert f'@"{locale}": @{{' in header, f'missing locale {locale} in DOLControllerProfileText'
-    assert '`R Shoulder` | (`R Trigger` > 0.35) | `Button B`' in header, \
-        'Mario Kart Wii profile must map RB/R1 and RT/R2 (>0.35) to Wii Buttons/B (drift)'
+    assert '`R Shoulder` | (`R Trigger` > 0.25) | (`L Trigger` > 0.25) | `Button B`' in header, \
+        'Mario Kart Wii profile must map RB/R1, RT/R2 (>0.25) and LT/L2 (>0.25) to Wii Buttons/B (drift)'
     assert 'GCBindingsForProfile' in header, \
         'Mario Kart Wii profile must also apply to GameCube Port 1 (GCPad)'
-    assert '`R Shoulder` | (`R Trigger` > 0.35)' in header, \
-        'GameCube and Classic drift triggers must use explicit > 0.35 threshold'
-    assert '`L Trigger` > 0.35' in header, \
-        'LT/L2 trigger bindings must use explicit > 0.35 threshold'
+    assert '`R Shoulder` | (`R Trigger` > 0.25) | (`L Trigger` > 0.25)' in header, \
+        'GameCube and Classic drift triggers must bind RB, RT (>0.25) and LT (>0.25)'
+    assert '`L Shoulder` | `Button X`' in header, \
+        'Mario Kart Wii item trigger must stay bound to LB / X without conflicting with LT/RT drift'
+    assert 'DOLReadControllerBindingsDiagnosticsOnRuntime' in header, \
+        'Controller bindings diagnostic snapshot must be declared for structured session logs'
     assert 'DolphinShakeAssignment::Compose("`Options`"' in header, \
         'Mario Kart Wii profile must map Select (Options) to Shake X/Y/Z'
     assert 'TargetExtensionForProfile' in header, 'profile must preserve active Nunchuk/Classic extension mid-game'

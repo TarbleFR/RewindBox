@@ -436,6 +436,30 @@ int32_t neostation_dolphin_initialize(const char* user_directory, const char* sy
 }
 
 extern "C" __attribute__((visibility("default")))
+void neostation_dolphin_record_achievement_event(int32_t is_load_game, int32_t result,
+                                                 uint32_t game_id, uint32_t console_id,
+                                                 const char* detail)
+{
+  if (is_load_game)
+  {
+    g_achievement_load_error.store(result == 0 ? 0 : result, std::memory_order_relaxed);
+    if (result == 0 && game_id != 0)
+      g_achievement_game_id.store(game_id, std::memory_order_relaxed);
+  }
+  else if (result != 0)
+  {
+    g_achievement_login_error.store(result, std::memory_order_relaxed);
+  }
+  std::string msg = "result=" + std::to_string(result) +
+                    " gameId=" + std::to_string(game_id) +
+                    " consoleId=" + std::to_string(console_id) +
+                    " ua=" + Common::GetUserAgentStr();
+  if (detail && detail[0] != '\0')
+    msg += std::string(" detail=") + detail;
+  Log(is_load_game ? "achievements.load_game" : "achievements.login", msg);
+}
+
+extern "C" __attribute__((visibility("default")))
 int32_t neostation_dolphin_configure_achievements_session(int32_t enabled, int32_t hardcore,
     int32_t notifications, const char* username, const char* api_token)
 {
@@ -667,7 +691,21 @@ static int32_t DOLLaunch(const char* game_path, const char* expected_system,
   {
     flags |= 0x2;
     Log("metal.initialized", "Dolphin Metal presenter initialized on NeoStation CAMetalLayer.");
-    Log("metal.backend_active", neostation_dolphin_is_metal4_active() ? "Metal4" : "Metal3");
+    {
+      auto& sys = Core::System::GetInstance();
+      const std::string summary =
+          std::string("api=") + (neostation_dolphin_is_metal4_active() ? "Metal4" : "Metal3") +
+          " dualCore=" + (sys.IsDualCoreMode() ? "1" : "0") +
+          " ua=" + Common::GetUserAgentStr() +
+          " efbScale=" + std::to_string(Config::Get(Config::GFX_EFB_SCALE)) +
+          " anisotropy=" + std::to_string(static_cast<int>(Config::Get(Config::GFX_ENHANCE_MAX_ANISOTROPY))) +
+          " gpuTexDecode=" + (Config::Get(Config::GFX_ENABLE_GPU_TEXTURE_DECODING) ? "1" : "0") +
+          " metalFxUpscaling=" + (Config::Get(Config::GFX_MTL_METALFX_UPSCALING) ? "1" : "0") +
+          " metalFxFrameGen=" + (Config::Get(Config::GFX_MTL_METALFX_FRAME_INTERPOLATION) ? "1" : "0") +
+          " raEnabled=" + (g_achievement_configuration.enabled ? "1" : "0") +
+          " raHardcore=" + (g_achievement_configuration.hardcore ? "1" : "0");
+      Log("metal.backend_active", summary);
+    }
   }
   else Log("metal.initialize_failed", "Dolphin did not create a Metal presenter.");
   if ((flags & 0x3) == 0x3 && Core::IsRunning(Core::System::GetInstance()))
@@ -3351,9 +3389,15 @@ def patch_metal_modernization(root: Path) -> None:
           '      if (cenc)\n'
           '      {\n'
           '        [cenc setLabel:@"M4 Texture Copy"];\n'
-          '        [cenc barrierAfterQueueStages:MTLStageAll\n'
-          '                         beforeStages:MTLStageBlit\n'
-          '                    visibilityOptions:MTL4VisibilityOptionDevice];\n'
+          '        const u32 blit_after = g_state_tracker->ConsumeMetal4ComputeBarrierStages();\n'
+          '        if (blit_after != 0)\n'
+          '        {\n'
+          '          [cenc barrierAfterQueueStages:static_cast<MTLStages>(blit_after)\n'
+          '                           beforeStages:MTLStageBlit\n'
+          '                      visibilityOptions:MTL4VisibilityOptionDevice];\n'
+          '          Metal::Metal4RecordBarrier();\n'
+          '        }\n'
+          '        Metal::Metal4RecordComputePass();\n'
           '        [cenc copyFromTexture:msrc\n'
           '                  sourceSlice:src_layer\n'
           '                  sourceLevel:src_level\n'
@@ -3364,6 +3408,7 @@ def patch_metal_modernization(root: Path) -> None:
           '             destinationLevel:dst_level\n'
           '            destinationOrigin:MTLOriginMake(dst_rect.left, dst_rect.top, 0)];\n'
           '        [cenc endEncoding];\n'
+          '        g_state_tracker->MarkMetal4StageWritten(MTLStageBlit, false);\n'
           '      }\n'
           '      ExpandValidBounds(dst_rect);\n'
           '      return;\n'
@@ -3488,9 +3533,15 @@ def patch_metal_modernization(root: Path) -> None:
           '        if (dl4)\n'
           '        {\n'
           '          [dl4 setLabel:@"M4 Texture Download"];\n'
-          '          [dl4 barrierAfterQueueStages:MTLStageAll\n'
-          '                          beforeStages:MTLStageBlit\n'
-          '                     visibilityOptions:MTL4VisibilityOptionDevice];\n'
+          '          const u32 blit_after = g_state_tracker->ConsumeMetal4ComputeBarrierStages();\n'
+          '          if (blit_after != 0)\n'
+          '          {\n'
+          '            [dl4 barrierAfterQueueStages:static_cast<MTLStages>(blit_after)\n'
+          '                            beforeStages:MTLStageBlit\n'
+          '                       visibilityOptions:MTL4VisibilityOptionDevice];\n'
+          '            Metal::Metal4RecordBarrier();\n'
+          '          }\n'
+          '          Metal::Metal4RecordComputePass();\n'
           '          [dl4 copyFromTexture:src_mtl\n'
           '                   sourceSlice:src_layer\n'
           '                   sourceLevel:src_level\n'
@@ -3554,9 +3605,15 @@ def patch_metal_modernization(root: Path) -> None:
           '        if (ul4)\n'
           '        {\n'
           '          [ul4 setLabel:@"M4 Texture Upload"];\n'
-          '          [ul4 barrierAfterQueueStages:MTLStageAll\n'
-          '                          beforeStages:MTLStageBlit\n'
-          '                     visibilityOptions:MTL4VisibilityOptionDevice];\n'
+          '          const u32 blit_after = g_state_tracker->ConsumeMetal4ComputeBarrierStages();\n'
+          '          if (blit_after != 0)\n'
+          '          {\n'
+          '            [ul4 barrierAfterQueueStages:static_cast<MTLStages>(blit_after)\n'
+          '                            beforeStages:MTLStageBlit\n'
+          '                       visibilityOptions:MTL4VisibilityOptionDevice];\n'
+          '            Metal::Metal4RecordBarrier();\n'
+          '          }\n'
+          '          Metal::Metal4RecordComputePass();\n'
           '          [ul4 copyFromBuffer:m_buffer\n'
           '                 sourceOffset:offset\n'
           '            sourceBytesPerRow:stride\n'
@@ -3567,6 +3624,7 @@ def patch_metal_modernization(root: Path) -> None:
           '             destinationLevel:dst_level\n'
           '            destinationOrigin:MTLOriginMake(dst_rect.left, dst_rect.top, 0)];\n'
           '          [ul4 endEncoding];\n'
+          '          g_state_tracker->MarkMetal4StageWritten(MTLStageBlit, false);\n'
           '        }\n'
           '        m_wait_draw4 = g_state_tracker->GetCurrentDraw4();\n'
           '        m_wait_buffer = nullptr;\n'
@@ -3675,15 +3733,22 @@ def patch_metal_modernization(root: Path) -> None:
           '          if (upload4)\n'
           '          {\n'
           '            [upload4 setLabel:@"M4 BBox Upload"];\n'
-          '            [upload4 barrierAfterQueueStages:MTLStageAll\n'
-          '                                beforeStages:MTLStageBlit\n'
-          '                           visibilityOptions:MTL4VisibilityOptionDevice];\n'
+          '            const u32 blit_after = g_state_tracker->ConsumeMetal4ComputeBarrierStages();\n'
+          '            if (blit_after != 0)\n'
+          '            {\n'
+          '              [upload4 barrierAfterQueueStages:static_cast<MTLStages>(blit_after)\n'
+          '                                  beforeStages:MTLStageBlit\n'
+          '                             visibilityOptions:MTL4VisibilityOptionDevice];\n'
+          '              Metal::Metal4RecordBarrier();\n'
+          '            }\n'
+          '            Metal::Metal4RecordComputePass();\n'
           '            [upload4 copyFromBuffer:map.gpu_buffer\n'
           '                       sourceOffset:map.gpu_offset\n'
           '                           toBuffer:m_gpu_buffer\n'
           '                  destinationOffset:index * sizeof(BBoxType)\n'
           '                               size:size];\n'
           '            [upload4 endEncoding];\n'
+          '            g_state_tracker->MarkMetal4StageWritten(MTLStageBlit, false);\n'
           '          }\n'
           '          return;\n'
           '        }\n'
@@ -3823,7 +3888,12 @@ def patch_metal_modernization(root: Path) -> None:
           '  id<MTLCommandBuffer> GetRenderCmdBuf();\n'
           '  id GetRenderCmdBuf4();\n'
           '  u64 GetCurrentDraw4() const { return m_current_draw; }\n'
-          '  void WaitForDraw4(u64 draw);',
+          '  u64 PollLastFinishedDraw4();\n'
+          '  void WaitForDraw4(u64 draw);\n'
+          '  void MarkMetal4StageWritten(u32 stages, bool affects_vertex);\n'
+          '  u32 ConsumeMetal4VertexBarrierStages();\n'
+          '  u32 ConsumeMetal4FragmentBarrierStages();\n'
+          '  u32 ConsumeMetal4ComputeBarrierStages();',
           'declare Metal 4 encoders, cmdbufs, draw waits, and upload-cmdbuf texture decode helpers in MTLStateTracker.h')
     patch(st_h,
           '    std::vector<UsageEntry> m_usage;\n'
@@ -3900,6 +3970,11 @@ def patch_metal_modernization(root: Path) -> None:
           '  MRCOwned<id> m_current_compute_encoder4;\n'
           '  std::vector<std::shared_ptr<PerfQueryTracker>> m_pending_perf_queries4;\n'
           '  std::unordered_map<u64, u64> m_draw_to_tick4;\n'
+          '  u32 m_m4_dirty_for_vertex = 0;\n'
+          '  u32 m_m4_dirty_for_fragment = 0;\n'
+          '  u32 m_m4_dirty_for_compute = 0;\n'
+          '  bool m_m4_cb_synced_vertex_uploads = false;\n'
+          '  bool m_m4_cb_synced_uploads = false;\n'
           '  id m_pending_wait_event4 = nil;\n'
           '  u64 m_pending_wait_val4 = 0;\n'
           '  std::vector<std::pair<const void*, u32>> m_render_used_table;\n'
@@ -4097,6 +4172,8 @@ def patch_metal_modernization(root: Path) -> None:
           '  constexpr size_t kInitialTexUpload = 2 * 1024 * 1024;\n'
           '  constexpr size_t kShrinkThreshold = 8 * 1024 * 1024;\n'
           '  constexpr u64 kShrinkIdleDraws = 300;\n'
+          '  if (Metal::IsMetal4Active())\n'
+          '    last_draw = PollLastFinishedDraw4();\n'
           '  bool needs_new = buffer.usage.PrepareForAllocation(last_draw, amt);\n'
           '  if (needs_new || buffer.usage.Pos() + amt > kInitialTexUpload)\n'
           '    buffer.last_large_use_draw = m_current_draw;\n'
@@ -4149,6 +4226,11 @@ def patch_metal_modernization(root: Path) -> None:
           '      ASSERT_MSG(VIDEO, buffer.gpubuffer, "Failed to allocate MTLBuffer (out of memory?)");\n'
           '    }\n'
           '  }',
+          '  if (needs_new && Metal::IsMetal4Active())\n'
+          '  {\n'
+          '    last_draw = PollLastFinishedDraw4();\n'
+          '    needs_new = buffer.usage.PrepareForAllocation(last_draw, amt);\n'
+          '  }\n'
           '  auto initial_ring_size = [](UploadBuffer idx) -> size_t {\n'
           '    switch (idx)\n'
           '    {\n'
@@ -4385,6 +4467,7 @@ def patch_metal_modernization(root: Path) -> None:
           '        {\n'
           '          [enc setLabel:@"M4 Vertex Upload"];\n'
           '          m_upload_enc4 = MRCRetain(static_cast<id>(enc));\n'
+          '          MarkMetal4StageWritten(MTLStageBlit, true);\n'
           '        }\n'
           '      }\n'
           '    }\n'
@@ -4412,6 +4495,7 @@ def patch_metal_modernization(root: Path) -> None:
           '          [enc setArgumentTable:static_cast<id<MTL4ArgumentTable>>(Metal::Metal4TexCsArgTable())];\n'
           '          m_tex_upload_enc4 = MRCRetain(static_cast<id>(enc));\n'
           '          m_tex_decode_used_blit4 = false;\n'
+          '          MarkMetal4StageWritten(MTLStageBlit | MTLStageDispatch, false);\n'
           '        }\n'
           '      }\n'
           '    }\n'
@@ -4424,24 +4508,117 @@ def patch_metal_modernization(root: Path) -> None:
           '{\n'
           '#if DOL_HAS_METAL4_SDK\n'
           '  if (m_render_slot4 < 0)\n'
+          '  {\n'
           '    m_render_slot4 = Metal::Metal4AcquireSlot(&m_render_cb4, @"M4 Draw");\n'
+          '    m_m4_cb_synced_vertex_uploads = false;\n'
+          '    m_m4_cb_synced_uploads = false;\n'
+          '  }\n'
           '  return m_render_cb4;\n'
           '#else\n'
           '  return nil;\n'
           '#endif\n'
           '}\n\n'
+          'u64 Metal::StateTracker::PollLastFinishedDraw4()\n'
+          '{\n'
+          '  u64 done_draw = m_last_finished_draw.load(std::memory_order_acquire);\n'
+          '  if (!m_draw_to_tick4.empty())\n'
+          '  {\n'
+          '    const u64 done_tick = Metal::Metal4CompletedTick();\n'
+          '    u64 max_done = done_draw;\n'
+          '    for (auto it = m_draw_to_tick4.begin(); it != m_draw_to_tick4.end();)\n'
+          '    {\n'
+          '      if (it->second <= done_tick)\n'
+          '      {\n'
+          '        if (it->first > max_done)\n'
+          '          max_done = it->first;\n'
+          '        it = m_draw_to_tick4.erase(it);\n'
+          '      }\n'
+          '      else\n'
+          '      {\n'
+          '        ++it;\n'
+          '      }\n'
+          '    }\n'
+          '    if (max_done > done_draw)\n'
+          '    {\n'
+          '      m_last_finished_draw.store(max_done, std::memory_order_release);\n'
+          '      done_draw = max_done;\n'
+          '    }\n'
+          '  }\n'
+          '  return done_draw;\n'
+          '}\n\n'
+          'void Metal::StateTracker::MarkMetal4StageWritten(u32 stages, bool affects_vertex)\n'
+          '{\n'
+          '  if (affects_vertex)\n'
+          '    m_m4_dirty_for_vertex |= stages;\n'
+          '  m_m4_dirty_for_fragment |= stages;\n'
+          '  m_m4_dirty_for_compute |= stages;\n'
+          '}\n\n'
+          'u32 Metal::StateTracker::ConsumeMetal4VertexBarrierStages()\n'
+          '{\n'
+          '  u32 stages = m_m4_dirty_for_vertex;\n'
+          '  m_m4_dirty_for_vertex = 0;\n'
+          '#if DOL_HAS_METAL4_SDK\n'
+          '  if (@available(iOS 26.0, macOS 26.0, *))\n'
+          '  {\n'
+          '    if (!m_m4_cb_synced_vertex_uploads)\n'
+          '    {\n'
+          '      stages |= static_cast<u32>(MTLStageBlit);\n'
+          '      m_m4_cb_synced_vertex_uploads = true;\n'
+          '    }\n'
+          '  }\n'
+          '#endif\n'
+          '  return stages;\n'
+          '}\n\n'
+          'u32 Metal::StateTracker::ConsumeMetal4FragmentBarrierStages()\n'
+          '{\n'
+          '  u32 stages = m_m4_dirty_for_fragment;\n'
+          '  m_m4_dirty_for_fragment = 0;\n'
+          '#if DOL_HAS_METAL4_SDK\n'
+          '  if (@available(iOS 26.0, macOS 26.0, *))\n'
+          '  {\n'
+          '    if (!m_m4_cb_synced_uploads)\n'
+          '    {\n'
+          '      stages |= static_cast<u32>(MTLStageBlit | MTLStageDispatch);\n'
+          '      m_m4_cb_synced_uploads = true;\n'
+          '    }\n'
+          '  }\n'
+          '#endif\n'
+          '  return stages;\n'
+          '}\n\n'
+          'u32 Metal::StateTracker::ConsumeMetal4ComputeBarrierStages()\n'
+          '{\n'
+          '  u32 stages = m_m4_dirty_for_compute;\n'
+          '  m_m4_dirty_for_compute = 0;\n'
+          '#if DOL_HAS_METAL4_SDK\n'
+          '  if (@available(iOS 26.0, macOS 26.0, *))\n'
+          '  {\n'
+          '    if (!m_m4_cb_synced_uploads)\n'
+          '    {\n'
+          '      stages |= static_cast<u32>(MTLStageBlit | MTLStageDispatch);\n'
+          '      m_m4_cb_synced_uploads = true;\n'
+          '    }\n'
+          '  }\n'
+          '#endif\n'
+          '  return stages;\n'
+          '}\n\n'
           'void Metal::StateTracker::WaitForDraw4(u64 draw)\n'
           '{\n'
+          '  if (draw <= PollLastFinishedDraw4())\n'
+          '    return;\n'
           '  auto it = m_draw_to_tick4.find(draw);\n'
           '  if (it != m_draw_to_tick4.end())\n'
           '  {\n'
           '    const u64 tick = it->second;\n'
           '    m_draw_to_tick4.erase(it);\n'
           '    Metal::Metal4WaitTick(tick);\n'
+          '    PollLastFinishedDraw4();\n'
           '    return;\n'
           '  }\n'
           '  if (draw > m_last_finished_draw.load(std::memory_order_acquire))\n'
+          '  {\n'
           '    Metal::Metal4WaitIdle();\n'
+          '    PollLastFinishedDraw4();\n'
+          '  }\n'
           '}\n\n'
           'void Metal::StateTracker::SetPendingWaitEvent4(id shared_event, u64 wait_value)\n'
           '{\n'
@@ -4862,8 +5039,11 @@ def patch_metal_modernization(root: Path) -> None:
           '    if (@available(iOS 26.0, macOS 26.0, *))\n'
           '    {\n'
           '      id<MTLBuffer> vis_buf = m_current_perf_query ? m_current_perf_query->buffer.Get() : nil;\n'
+          '      id cb4 = GetRenderCmdBuf4();\n'
+          '      const u32 vs_after = ConsumeMetal4VertexBarrierStages();\n'
+          '      const u32 fs_after = ConsumeMetal4FragmentBarrierStages();\n'
           '      m_current_render_encoder4 = Metal::Metal4CreateRenderEncoder(\n'
-          '          GetRenderCmdBuf4(), descriptor, vis_buf, nil);\n'
+          '          cb4, descriptor, vis_buf, nil, vs_after, fs_after);\n'
           '      if (m_current_render_encoder4)\n'
           '      {\n'
           '        id<MTL4RenderCommandEncoder> enc4 =\n'
@@ -4935,9 +5115,15 @@ def patch_metal_modernization(root: Path) -> None:
           '        if (enc4)\n'
           '        {\n'
           '          [enc4 setLabel:@"M4 Compute"];\n'
-          '          [enc4 barrierAfterQueueStages:MTLStageAll\n'
-          '                           beforeStages:(MTLStageDispatch | MTLStageBlit)\n'
-          '                      visibilityOptions:MTL4VisibilityOptionDevice];\n'
+          '          const u32 cs_after = ConsumeMetal4ComputeBarrierStages();\n'
+          '          if (cs_after != 0)\n'
+          '          {\n'
+          '            [enc4 barrierAfterQueueStages:static_cast<MTLStages>(cs_after)\n'
+          '                             beforeStages:(MTLStageDispatch | MTLStageBlit)\n'
+          '                        visibilityOptions:MTL4VisibilityOptionDevice];\n'
+          '            Metal::Metal4RecordBarrier();\n'
+          '          }\n'
+          '          Metal::Metal4RecordComputePass();\n'
           '          [enc4 setArgumentTable:static_cast<id<MTL4ArgumentTable>>(Metal::Metal4CsArgTable())];\n'
           '          m_current_compute_encoder4 = MRCRetain(static_cast<id>(enc4));\n'
           '        }\n'
@@ -4994,10 +5180,8 @@ def patch_metal_modernization(root: Path) -> None:
           '        [enc4 setStencilStoreAction:m_discard_depth_on_end ? MTLStoreActionDontCare :\n'
           '                                                             MTLStoreActionStore];\n'
           '      }\n'
-          '      [enc4 barrierAfterStages:(MTLStageVertex | MTLStageFragment)\n'
-          '             beforeQueueStages:MTLStageAll\n'
-          '             visibilityOptions:MTL4VisibilityOptionDevice];\n'
           '      [enc4 endEncoding];\n'
+          '      MarkMetal4StageWritten(MTLStageFragment, false);\n'
           '    }\n'
           '    m_current_render_encoder4 = nullptr;\n'
           '    if (!m_current_pass_depth_free && m_depth_free_load_cooldown > 0)\n'
@@ -5009,10 +5193,8 @@ def patch_metal_modernization(root: Path) -> None:
           '    {\n'
           '      id<MTL4ComputeCommandEncoder> cenc4 =\n'
           '          static_cast<id<MTL4ComputeCommandEncoder>>(m_current_compute_encoder4.Get());\n'
-          '      [cenc4 barrierAfterStages:(MTLStageDispatch | MTLStageBlit)\n'
-          '              beforeQueueStages:MTLStageAll\n'
-          '              visibilityOptions:MTL4VisibilityOptionDevice];\n'
           '      [cenc4 endEncoding];\n'
+          '      MarkMetal4StageWritten(MTLStageDispatch | MTLStageBlit, false);\n'
           '    }\n'
           '    m_current_compute_encoder4 = nullptr;\n'
           '  }\n'
@@ -5140,9 +5322,6 @@ def patch_metal_modernization(root: Path) -> None:
           '      {\n'
           '        id<MTL4ComputeCommandEncoder> tenc =\n'
           '            static_cast<id<MTL4ComputeCommandEncoder>>(m_tex_upload_enc4.Get());\n'
-          '        [tenc barrierAfterStages:(MTLStageDispatch | MTLStageBlit)\n'
-          '               beforeQueueStages:MTLStageAll\n'
-          '               visibilityOptions:MTL4VisibilityOptionDevice];\n'
           '        [tenc endEncoding];\n'
           '      }\n'
           '      m_tex_upload_enc4 = nullptr;\n'
@@ -5194,61 +5373,67 @@ def patch_metal_modernization(root: Path) -> None:
           '    m_gx_vs_uniform_dirty = true;\n'
           '    m_gx_ps_uniform_dirty = true;\n'
           '    const u64 draw = m_current_draw;\n'
-          '    auto queries = std::make_shared<std::vector<std::shared_ptr<PerfQueryTracker>>>(\n'
-          '        std::move(m_pending_perf_queries4));\n'
-          '    m_pending_perf_queries4.clear();\n'
-          '    if (m_current_perf_query)\n'
-          '      queries->push_back(std::move(m_current_perf_query));\n'
-          '    m_current_perf_query = nullptr;\n'
-          '    auto backref = m_backref;\n'
-          '    const u64 tick = Metal::Metal4CommitBatch(\n'
-          '        slots, nslots, drawable,\n'
-          '        [backref, draw, queries](bool, double, double) {\n'
-          '          std::lock_guard<std::mutex> guard(backref->mtx);\n'
-          '          if (StateTracker* tracker = backref->state_tracker)\n'
-          '          {\n'
-          '            const u64 newval =\n'
-          '                std::max(draw, tracker->m_last_finished_draw.load(std::memory_order_relaxed));\n'
-          '            tracker->m_last_finished_draw.store(newval, std::memory_order_release);\n'
-          '            for (auto& q : *queries)\n'
+          '    const bool has_queries = !m_pending_perf_queries4.empty() || m_current_perf_query != nullptr;\n'
+          '    u64 tick = 0;\n'
+          '    if (has_queries)\n'
+          '    {\n'
+          '      auto queries = std::make_shared<std::vector<std::shared_ptr<PerfQueryTracker>>>(\n'
+          '          std::move(m_pending_perf_queries4));\n'
+          '      m_pending_perf_queries4.clear();\n'
+          '      if (m_current_perf_query)\n'
+          '        queries->push_back(std::move(m_current_perf_query));\n'
+          '      m_current_perf_query = nullptr;\n'
+          '      auto backref = m_backref;\n'
+          '      tick = Metal::Metal4CommitBatch(\n'
+          '          slots, nslots, drawable,\n'
+          '          [backref, draw, queries](bool, double, double) {\n'
+          '            std::lock_guard<std::mutex> guard(backref->mtx);\n'
+          '            if (StateTracker* tracker = backref->state_tracker)\n'
           '            {\n'
-          '              if (q)\n'
+          '              const u64 newval =\n'
+          '                  std::max(draw, tracker->m_last_finished_draw.load(std::memory_order_relaxed));\n'
+          '              tracker->m_last_finished_draw.store(newval, std::memory_order_release);\n'
+          '              for (auto& q : *queries)\n'
           '              {\n'
-          '                if (PerfQuery* query = static_cast<PerfQuery*>(g_perf_query.get()))\n'
-          '                  query->ReturnResults(q->contents, q->groups.data(), q->groups.size(), q->query_id);\n'
-          '                tracker->m_perf_query_tracker_cache.emplace_back(std::move(q));\n'
+          '                if (q)\n'
+          '                {\n'
+          '                  if (PerfQuery* query = static_cast<PerfQuery*>(g_perf_query.get()))\n'
+          '                    query->ReturnResults(q->contents, q->groups.data(), q->groups.size(), q->query_id);\n'
+          '                  tracker->m_perf_query_tracker_cache.emplace_back(std::move(q));\n'
+          '                }\n'
           '              }\n'
           '            }\n'
-          '          }\n'
-          '        },\n'
-          '        wait_ev, wait_val, signal_shared_event, signal_value);\n'
-          '    if (tick > 0)\n'
-          '    {\n'
-          '      m_draw_to_tick4[draw] = tick;\n'
-          '      if (m_draw_to_tick4.size() > 64)\n'
+          '          },\n'
+          '          wait_ev, wait_val, signal_shared_event, signal_value);\n'
+          '      if (tick == 0)\n'
           '      {\n'
-          '        const u64 done_draw = m_last_finished_draw.load(std::memory_order_acquire);\n'
-          '        for (auto it = m_draw_to_tick4.begin(); it != m_draw_to_tick4.end();)\n'
+          '        std::lock_guard<std::mutex> guard(m_backref->mtx);\n'
+          '        for (auto& q : *queries)\n'
           '        {\n'
-          '          if (it->first <= done_draw)\n'
-          '            it = m_draw_to_tick4.erase(it);\n'
-          '          else\n'
-          '            ++it;\n'
+          '          if (q)\n'
+          '          {\n'
+          '            if (PerfQuery* query = static_cast<PerfQuery*>(g_perf_query.get()))\n'
+          '              query->ReturnResults(q->contents, q->groups.data(), q->groups.size(), q->query_id);\n'
+          '            m_perf_query_tracker_cache.emplace_back(std::move(q));\n'
+          '          }\n'
           '        }\n'
           '      }\n'
           '    }\n'
           '    else\n'
           '    {\n'
-          '      std::lock_guard<std::mutex> guard(m_backref->mtx);\n'
-          '      for (auto& q : *queries)\n'
-          '      {\n'
-          '        if (q)\n'
-          '        {\n'
-          '          if (PerfQuery* query = static_cast<PerfQuery*>(g_perf_query.get()))\n'
-          '            query->ReturnResults(q->contents, q->groups.data(), q->groups.size(), q->query_id);\n'
-          '          m_perf_query_tracker_cache.emplace_back(std::move(q));\n'
-          '        }\n'
-          '      }\n'
+          '      // Fast path (99.9% of commits): zero MTL4CommitOptions / feedback block allocation;\n'
+          '      // GPU completion is tracked lock-free via timeline_event4 signaledValue.\n'
+          '      tick = Metal::Metal4CommitBatch(slots, nslots, drawable, nullptr, wait_ev, wait_val,\n'
+          '                                      signal_shared_event, signal_value);\n'
+          '    }\n'
+          '    if (tick > 0)\n'
+          '    {\n'
+          '      m_draw_to_tick4[draw] = tick;\n'
+          '      if (m_draw_to_tick4.size() > 32)\n'
+          '        PollLastFinishedDraw4();\n'
+          '    }\n'
+          '    else\n'
+          '    {\n'
           '      const u64 newval =\n'
           '          std::max(draw, m_last_finished_draw.load(std::memory_order_relaxed));\n'
           '      m_last_finished_draw.store(newval, std::memory_order_release);\n'
@@ -6366,6 +6551,7 @@ def patch_metal_modernization(root: Path) -> None:
           '          drawPrimitives:m_state.render_pipeline->Prim()\n'
           '             vertexStart:base_vertex\n'
           '             vertexCount:num_vertices];\n'
+          '      Metal::Metal4RecordDrawCall();\n'
           '    }\n'
           '    return;\n'
           '  }\n'
@@ -6396,6 +6582,7 @@ def patch_metal_modernization(root: Path) -> None:
           '                  instanceCount:1\n'
           '                     baseVertex:base_vertex\n'
           '                   baseInstance:0];\n'
+          '      Metal::Metal4RecordDrawCall();\n'
           '    }\n'
           '    return;\n'
           '  }\n'
@@ -6466,10 +6653,15 @@ def patch_metal_modernization(root: Path) -> None:
           '  {\n'
           '    if (@available(iOS 26.0, macOS 26.0, *))\n'
           '    {\n'
+          '      id cb4 = GetRenderCmdBuf4();\n'
+          '      const u32 fs_after = ConsumeMetal4FragmentBarrierStages();\n'
           '      auto enc4 = Metal::Metal4CreateRenderEncoder(\n'
-          '          GetRenderCmdBuf4(), m_resolve_pass_desc, nil, @"M4 Multisample Resolve");\n'
+          '          cb4, m_resolve_pass_desc, nil, @"M4 Multisample Resolve", 0, fs_after);\n'
           '      if (enc4)\n'
+          '      {\n'
           '        [static_cast<id<MTL4RenderCommandEncoder>>(enc4.Get()) endEncoding];\n'
+          '        MarkMetal4StageWritten(MTLStageFragment, false);\n'
+          '      }\n'
           '    }\n'
           '    return;\n'
           '  }\n'
@@ -7297,6 +7489,60 @@ def patch_achievement_presentation(root: Path) -> None:
     replace_once(path, '  OSD::AddMessage(fmt::format("{} {}", client_event->achievement->title,\n                              client_event->achievement->measured_progress),\n                  OSD::Duration::SHORT, OSD::Color::GREEN,\n                  &instance.GetAchievementBadge(client_event->achievement->id, false));\n', '  if (!neostation_dolphin_present_achievement(client_event->achievement->id,\n        client_event->achievement->title, client_event->achievement->description,\n        client_event->achievement->points, client_event->achievement->measured_progress, 2))\n  {\n    OSD::AddMessage(fmt::format("{} {}", client_event->achievement->title,\n                                client_event->achievement->measured_progress),\n                    OSD::Duration::SHORT, OSD::Color::GREEN,\n                    &instance.GetAchievementBadge(client_event->achievement->id, false));\n  }\n', 'achievement progress presentation')
 
 
+def patch_achievement_diagnostics(root: Path) -> None:
+    """Log RetroAchievements login and load-game status without exposing credentials."""
+    path = root / 'Source/Core/Core/AchievementManager.cpp'
+    decl = 'extern "C" void neostation_dolphin_record_achievement_event(int32_t, int32_t, uint32_t, uint32_t, const char*);\n'
+    text = path.read_text(encoding='utf-8')
+    if decl not in text:
+        marker = 'AchievementManager& AchievementManager::GetInstance()'
+        assert text.count(marker) == 1, 'Pinned AchievementManager::GetInstance changed'
+        text = text.replace(marker, decl + '\n' + marker, 1)
+        path.write_text(text, encoding='utf-8')
+    login_new = (
+        'void AchievementManager::LoginCallback(int result, const char* error_message, rc_client_t* client,\n'
+        '                                       void* userdata)\n'
+        '{\n'
+        '  neostation_dolphin_record_achievement_event(0, result, 0, 0, error_message ? error_message : "");\n'
+        '  auto& instance = AchievementManager::GetInstance();'
+    )
+    if login_new not in path.read_text(encoding='utf-8'):
+        replace_once(
+            path,
+            'void AchievementManager::LoginCallback(int result, const char* error_message, rc_client_t* client,\n'
+            '                                       void* userdata)\n'
+            '{\n'
+            '  auto& instance = AchievementManager::GetInstance();',
+            login_new,
+            'log RetroAchievements login result',
+        )
+    load_new = (
+        'void AchievementManager::LoadGameCallback(int result, const char* error_message,\n'
+        '                                          rc_client_t* client, void* userdata)\n'
+        '{\n'
+        '  auto& instance = AchievementManager::GetInstance();\n'
+        '  instance.m_loading_volume.reset(nullptr);\n'
+        '  {\n'
+        '    auto* loaded_game = (result == RC_OK && client) ? rc_client_get_game_info(client) : nullptr;\n'
+        '    neostation_dolphin_record_achievement_event(\n'
+        '        1, result, loaded_game ? loaded_game->id : 0u,\n'
+        '        loaded_game ? loaded_game->console_id : 0u,\n'
+        '        error_message ? error_message : "");\n'
+        '  }'
+    )
+    if load_new not in path.read_text(encoding='utf-8'):
+        replace_once(
+            path,
+            'void AchievementManager::LoadGameCallback(int result, const char* error_message,\n'
+            '                                          rc_client_t* client, void* userdata)\n'
+            '{\n'
+            '  auto& instance = AchievementManager::GetInstance();\n'
+            '  instance.m_loading_volume.reset(nullptr);',
+            load_new,
+            'log RetroAchievements load-game result and error code',
+        )
+
+
 def resolve_upstream_dolphin_merge(root: Path, engine_sha: str) -> None:
     """Deterministically resolve the 5 git merge conflicts between DolphiniOS 7cac5416 and Dolphin master."""
     import re
@@ -7461,6 +7707,19 @@ def patch_ios_upstream_compat(root: Path) -> None:
           '  ASSERT(!s_is_host_queue_thread);',
           'replace removed Core::IsHostThread in DOLHostQueueRunAsync')
 
+    # Ensure SCM_DESC_STR / Common::GetUserAgentStr() reports the real merged Dolphin
+    # release version (e.g. "Dolphin/2609.0") rather than a detached shallow git hash
+    # ("Dolphin/7cac5416") which RetroAchievements rejects as an outdated Dolphin build.
+    scmrev_cmake = root / 'CMake/ScmRevGen.cmake'
+    if scmrev_cmake.is_file():
+        patch(scmrev_cmake,
+              'set(DOLPHIN_VERSION_PATCH ${DOLPHIN_WC_REVISION})',
+              'set(DOLPHIN_VERSION_PATCH ${DOLPHIN_WC_REVISION})\n'
+              'if(NOT DOLPHIN_WC_DESCRIBE MATCHES "^[0-9]{4}")\n'
+              '  set(DOLPHIN_WC_DESCRIBE "${DOLPHIN_VERSION_MAJOR}.${DOLPHIN_VERSION_MINOR}")\n'
+              'endif()',
+              'report upstream numeric Dolphin version in SCM_DESC_STR for RetroAchievements User-Agent')
+
     # Stock DolphiniOS GCPad Physical Controller.ini leaves digital Triggers/L and Triggers/R
     # blank with Threshold=90, breaking LT/RT digital triggers in Mario Kart Wii & GC titles.
     gc_phys = root / 'Data/Sys/Profiles/GCPad/Physical Controller.ini'
@@ -7471,8 +7730,8 @@ def patch_ios_upstream_compat(root: Path) -> None:
               'Triggers/L-Analog = `L Trigger`\n'
               'Triggers/R-Analog = `R Trigger`\n'
               'Triggers/Threshold = 90,000000',
-              'Triggers/L = `L Trigger` > 0.35\n'
-              'Triggers/R = `R Trigger` > 0.35\n'
+              'Triggers/L = `L Trigger` > 0.25\n'
+              'Triggers/R = `R Trigger` > 0.25\n'
               'Triggers/L-Analog = `L Trigger`\n'
               'Triggers/R-Analog = `R Trigger`\n'
               'Triggers/Threshold = 50,000000',
@@ -7516,6 +7775,7 @@ def main() -> None:
     patch_cheat_ini_resolution(root)
     patch_achievement_session_storage(root)
     patch_achievement_presentation(root)
+    patch_achievement_diagnostics(root)
     bridge.write_text(BRIDGE_SOURCE, encoding='utf-8')
     updated = memory.read_text()
     required = ('brk #0x69', '"mov x0, %0\\n"', '"mov x1, %1\\n"', 'if (rx_ptr == MAP_FAILED)')

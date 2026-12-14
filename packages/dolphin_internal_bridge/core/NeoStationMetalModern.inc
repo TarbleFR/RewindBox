@@ -82,10 +82,18 @@ void Metal4WaitIdle();
 // 4 MiB shared write-combined resident inline uniform ring replacing setVertexBytes/setFragmentBytes/setBytes.
 std::pair<u64, void*> Metal4AllocateInline(u32 size, u32 align = 16);
 
-// Converts a Metal 3 MTLRenderPassDescriptor into a fresh MTL4RenderPassDescriptor,
-// creates a MTL4RenderCommandEncoder, and emits the pass-entry queue barrier.
+// Converts a Metal 3 MTLRenderPassDescriptor into a reusable MTL4RenderPassDescriptor,
+// creates a MTL4RenderCommandEncoder, and emits targeted pass-entry consumer barriers
+// (preserving Vertex/Tiler overlap with prior Fragment shading when vertex_after_stages == 0).
 MRCOwned<id> Metal4CreateRenderEncoder(id cb4, MTLRenderPassDescriptor* m3_desc,
-                                       id<MTLBuffer> visibility_buffer, NSString* label = nil);
+                                       id<MTLBuffer> visibility_buffer, NSString* label = nil,
+                                       u32 after_stages_for_vertex = 0,
+                                       u32 after_stages_for_fragment = 0);
+
+// Lock-free Metal 4 diagnostic counters (zero locks on hot path; sampled at 2 Hz).
+void Metal4RecordComputePass();
+void Metal4RecordBarrier();
+void Metal4RecordDrawCall();
 
 // Safe CAMetalLayer helpers: avoid redundant CoreAnimation surface reconfigurations
 // when device, pixel format, and drawable size already match.
@@ -950,9 +958,19 @@ struct Metal4ContextState
   MRCOwned<id> fs_arg_table;
   MRCOwned<id> cs_arg_table;
   MRCOwned<id> tex_cs_arg_table;
+  MRCOwned<id> cached_rp_desc;
 
   Slot slots[kSlotCount];
   int slot_cursor = 0;
+
+  // Lock-free Metal 4 telemetry counters (read passively at 2 Hz by NeoStationPerformance).
+  std::atomic<u64> stats_render_passes{0};
+  std::atomic<u64> stats_compute_passes{0};
+  std::atomic<u64> stats_commits{0};
+  std::atomic<u64> stats_barriers{0};
+  std::atomic<u64> stats_slot_waits{0};
+  std::atomic<u64> stats_residency_commits{0};
+  std::atomic<u64> stats_draw_calls{0};
 
   // 4 MiB shared write-combined resident inline uniform ring (replaces set*Bytes).
   MRCOwned<id<MTLBuffer>> inline_ring_buf;
@@ -1017,6 +1035,37 @@ void DrainDeferredResidencyRemovalsLocked(Metal4ContextState& ctx, u64 done_tick
 extern "C" bool neostation_dolphin_is_metal4_active(void)
 {
   return GetMetal4().active.load(std::memory_order_acquire);
+}
+
+extern "C" void neostation_dolphin_metal4_stats_snapshot(
+    uint64_t* render_passes, uint64_t* compute_passes, uint64_t* commits,
+    uint64_t* barriers, uint64_t* slot_waits, uint64_t* residency_commits,
+    uint64_t* draw_calls)
+{
+  const auto& ctx = GetMetal4();
+  if (render_passes) *render_passes = ctx.stats_render_passes.load(std::memory_order_relaxed);
+  if (compute_passes) *compute_passes = ctx.stats_compute_passes.load(std::memory_order_relaxed);
+  if (commits) *commits = ctx.stats_commits.load(std::memory_order_relaxed);
+  if (barriers) *barriers = ctx.stats_barriers.load(std::memory_order_relaxed);
+  if (slot_waits) *slot_waits = ctx.stats_slot_waits.load(std::memory_order_relaxed);
+  if (residency_commits)
+    *residency_commits = ctx.stats_residency_commits.load(std::memory_order_relaxed);
+  if (draw_calls) *draw_calls = ctx.stats_draw_calls.load(std::memory_order_relaxed);
+}
+
+void Metal::Metal4RecordComputePass()
+{
+  GetMetal4().stats_compute_passes.fetch_add(1, std::memory_order_relaxed);
+}
+
+void Metal::Metal4RecordBarrier()
+{
+  GetMetal4().stats_barriers.fetch_add(1, std::memory_order_relaxed);
+}
+
+void Metal::Metal4RecordDrawCall()
+{
+  GetMetal4().stats_draw_calls.fetch_add(1, std::memory_order_relaxed);
 }
 
 bool Metal::IsMetal4Active()
@@ -1096,6 +1145,14 @@ bool Metal::Metal4Init(id<MTLDevice> device)
       ctx.fs_arg_table = make_arg_table(8, 16, 16);
       ctx.cs_arg_table = make_arg_table(8, 16, 16);
       ctx.tex_cs_arg_table = make_arg_table(8, 16, 0);
+      ctx.cached_rp_desc = MRCTransfer(static_cast<id>([MTL4RenderPassDescriptor new]));
+      ctx.stats_render_passes.store(0, std::memory_order_relaxed);
+      ctx.stats_compute_passes.store(0, std::memory_order_relaxed);
+      ctx.stats_commits.store(0, std::memory_order_relaxed);
+      ctx.stats_barriers.store(0, std::memory_order_relaxed);
+      ctx.stats_slot_waits.store(0, std::memory_order_relaxed);
+      ctx.stats_residency_commits.store(0, std::memory_order_relaxed);
+      ctx.stats_draw_calls.store(0, std::memory_order_relaxed);
 
       bool slots_ok = true;
       for (int i = 0; i < Metal4ContextState::kSlotCount; ++i)
@@ -1202,6 +1259,7 @@ void Metal::Metal4Shutdown()
     ctx.fs_arg_table = nullptr;
     ctx.cs_arg_table = nullptr;
     ctx.tex_cs_arg_table = nullptr;
+    ctx.cached_rp_desc = nullptr;
     ctx.timeline_event4 = nullptr;
     ctx.compiler4 = nullptr;
     ctx.attached_layer_rs = nullptr;
@@ -1330,6 +1388,7 @@ void Metal::Metal4CommitResidencyIfNeeded()
     {
       [static_cast<id<MTLResidencySet>>(ctx.residency_set.Get()) commit];
       ctx.residency_dirty = false;
+      ctx.stats_residency_commits.fetch_add(1, std::memory_order_relaxed);
     }
   }
 #endif
@@ -1374,7 +1433,7 @@ void Metal::Metal4WaitTick(u64 target_tick)
   {
     if (std::chrono::steady_clock::now() >= deadline)
       break;
-    ctx.wait_cv.wait_for(lk, std::chrono::milliseconds(1));
+    ctx.wait_cv.wait_for(lk, std::chrono::microseconds(200));
   }
 }
 
@@ -1441,7 +1500,10 @@ int Metal::Metal4AcquireSlot(id* out_cb4, NSString* label)
       if (chosen < 0)
         return -1;
       if (oldest_tick > 0 && oldest_tick != UINT64_MAX)
+      {
+        ctx.stats_slot_waits.fetch_add(1, std::memory_order_relaxed);
         Metal4WaitTick(oldest_tick);
+      }
     }
 
     auto& slot = ctx.slots[chosen];
@@ -1511,7 +1573,9 @@ std::pair<u64, void*> Metal::Metal4AllocateInline(u32 size, u32 align)
 }
 
 MRCOwned<id> Metal::Metal4CreateRenderEncoder(id cb4, MTLRenderPassDescriptor* m3_desc,
-                                              id<MTLBuffer> visibility_buffer, NSString* label)
+                                              id<MTLBuffer> visibility_buffer, NSString* label,
+                                              u32 after_stages_for_vertex,
+                                              u32 after_stages_for_fragment)
 {
 #if DOL_HAS_METAL4_SDK
   if (!cb4 || !m3_desc)
@@ -1520,13 +1584,33 @@ MRCOwned<id> Metal::Metal4CreateRenderEncoder(id cb4, MTLRenderPassDescriptor* m
   {
     @autoreleasepool
     {
-      auto d4 = MRCTransfer([MTL4RenderPassDescriptor new]);
+      auto& ctx = GetMetal4();
+      MTL4RenderPassDescriptor* d4 =
+          static_cast<MTL4RenderPassDescriptor*>(ctx.cached_rp_desc.Get());
+      MRCOwned<id> temp_rp_desc;
+      if (!d4)
+      {
+        temp_rp_desc = MRCTransfer(static_cast<id>([MTL4RenderPassDescriptor new]));
+        d4 = static_cast<MTL4RenderPassDescriptor*>(temp_rp_desc.Get());
+      }
       for (NSUInteger i = 0; i < 4; ++i)
       {
         MTLRenderPassColorAttachmentDescriptor* sc = m3_desc.colorAttachments[i];
+        MTLRenderPassColorAttachmentDescriptor* dc = d4.colorAttachments[i];
         if (!sc || !sc.texture)
+        {
+          if (dc.texture != nil || dc.resolveTexture != nil)
+          {
+            dc.texture = nil;
+            dc.resolveTexture = nil;
+            dc.level = 0;
+            dc.slice = 0;
+            dc.depthPlane = 0;
+            dc.loadAction = MTLLoadActionDontCare;
+            dc.storeAction = MTLStoreActionDontCare;
+          }
           continue;
-        MTLRenderPassColorAttachmentDescriptor* dc = d4.Get().colorAttachments[i];
+        }
         dc.texture = sc.texture;
         dc.level = sc.level;
         dc.slice = sc.slice;
@@ -1538,10 +1622,10 @@ MRCOwned<id> Metal::Metal4CreateRenderEncoder(id cb4, MTLRenderPassDescriptor* m
         dc.storeAction = sc.storeAction;
         dc.clearColor = sc.clearColor;
       }
+      MTLRenderPassDepthAttachmentDescriptor* dd = d4.depthAttachment;
       if (m3_desc.depthAttachment && m3_desc.depthAttachment.texture)
       {
         MTLRenderPassDepthAttachmentDescriptor* sd = m3_desc.depthAttachment;
-        MTLRenderPassDepthAttachmentDescriptor* dd = d4.Get().depthAttachment;
         dd.texture = sd.texture;
         dd.level = sd.level;
         dd.slice = sd.slice;
@@ -1549,10 +1633,18 @@ MRCOwned<id> Metal::Metal4CreateRenderEncoder(id cb4, MTLRenderPassDescriptor* m
         dd.storeAction = sd.storeAction;
         dd.clearDepth = sd.clearDepth;
       }
+      else if (dd.texture != nil)
+      {
+        dd.texture = nil;
+        dd.level = 0;
+        dd.slice = 0;
+        dd.loadAction = MTLLoadActionDontCare;
+        dd.storeAction = MTLStoreActionDontCare;
+      }
+      MTLRenderPassStencilAttachmentDescriptor* ds = d4.stencilAttachment;
       if (m3_desc.stencilAttachment && m3_desc.stencilAttachment.texture)
       {
         MTLRenderPassStencilAttachmentDescriptor* ss = m3_desc.stencilAttachment;
-        MTLRenderPassStencilAttachmentDescriptor* ds = d4.Get().stencilAttachment;
         ds.texture = ss.texture;
         ds.level = ss.level;
         ds.slice = ss.slice;
@@ -1560,18 +1652,68 @@ MRCOwned<id> Metal::Metal4CreateRenderEncoder(id cb4, MTLRenderPassDescriptor* m
         ds.storeAction = ss.storeAction;
         ds.clearStencil = ss.clearStencil;
       }
-      if (visibility_buffer)
-        d4.Get().visibilityResultBuffer = visibility_buffer;
+      else if (ds.texture != nil)
+      {
+        ds.texture = nil;
+        ds.level = 0;
+        ds.slice = 0;
+        ds.loadAction = MTLLoadActionDontCare;
+        ds.storeAction = MTLStoreActionDontCare;
+      }
+      d4.visibilityResultBuffer = visibility_buffer;
 
       id<MTL4RenderCommandEncoder> enc4 =
-          [static_cast<id<MTL4CommandBuffer>>(cb4) renderCommandEncoderWithDescriptor:d4.Get()];
+          [static_cast<id<MTL4CommandBuffer>>(cb4) renderCommandEncoderWithDescriptor:d4];
+      // Immediately release texture/buffer references from the reusable descriptor so it never
+      // retains a CAMetalDrawable texture or EFB attachment across passes or frame boundaries.
+      for (NSUInteger i = 0; i < 4; ++i)
+      {
+        MTLRenderPassColorAttachmentDescriptor* dc = d4.colorAttachments[i];
+        if (dc.texture != nil)
+          dc.texture = nil;
+        if (dc.resolveTexture != nil)
+          dc.resolveTexture = nil;
+      }
+      if (dd.texture != nil)
+        dd.texture = nil;
+      if (ds.texture != nil)
+        ds.texture = nil;
+      if (d4.visibilityResultBuffer != nil)
+        d4.visibilityResultBuffer = nil;
       if (!enc4)
         return nullptr;
+      ctx.stats_render_passes.fetch_add(1, std::memory_order_relaxed);
       if (label)
         [enc4 setLabel:label];
-      [enc4 barrierAfterQueueStages:MTLStageAll
-                       beforeStages:(MTLStageVertex | MTLStageFragment)
-                  visibilityOptions:MTL4VisibilityOptionDevice];
+      // Targeted consumer-only barriers: avoid blocking MTLStageVertex when only
+      // Fragment consumers read prior Fragment/Blit/Dispatch writes so Apple Silicon
+      // TBDR Geometry/Tiler runs in parallel with the previous pass's Fragment shading.
+      const MTLStages vs_after = static_cast<MTLStages>(after_stages_for_vertex);
+      const MTLStages fs_after = static_cast<MTLStages>(after_stages_for_fragment);
+      if (vs_after != 0 && vs_after == fs_after)
+      {
+        [enc4 barrierAfterQueueStages:vs_after
+                         beforeStages:(MTLStageVertex | MTLStageFragment)
+                    visibilityOptions:MTL4VisibilityOptionDevice];
+        ctx.stats_barriers.fetch_add(1, std::memory_order_relaxed);
+      }
+      else
+      {
+        if (vs_after != 0)
+        {
+          [enc4 barrierAfterQueueStages:vs_after
+                           beforeStages:MTLStageVertex
+                      visibilityOptions:MTL4VisibilityOptionDevice];
+          ctx.stats_barriers.fetch_add(1, std::memory_order_relaxed);
+        }
+        if (fs_after != 0)
+        {
+          [enc4 barrierAfterQueueStages:fs_after
+                           beforeStages:MTLStageFragment
+                      visibilityOptions:MTL4VisibilityOptionDevice];
+          ctx.stats_barriers.fetch_add(1, std::memory_order_relaxed);
+        }
+      }
       return MRCRetain(static_cast<id>(enc4));
     }
   }
@@ -1580,6 +1722,8 @@ MRCOwned<id> Metal::Metal4CreateRenderEncoder(id cb4, MTLRenderPassDescriptor* m
   (void)m3_desc;
   (void)visibility_buffer;
   (void)label;
+  (void)after_stages_for_vertex;
+  (void)after_stages_for_fragment;
 #endif
   return nullptr;
 }
@@ -1842,15 +1986,19 @@ u64 Metal::Metal4CommitBatch(
       Metal4CommitResidencyIfNeeded();
 
       const u64 tick = ctx.timeline_seq.fetch_add(1, std::memory_order_acq_rel) + 1;
-      auto opts = MRCTransfer([MTL4CommitOptions new]);
-      auto fb_state = std::make_shared<Metal4CommitFeedbackState>();
-      fb_state->user_cb = std::move(on_done);
-      fb_state->inflight_feedbacks = &ctx.inflight_feedbacks;
-      fb_state->completed_tick = &ctx.completed_tick;
-      fb_state->wait_mtx = &ctx.wait_mtx;
-      fb_state->wait_cv = &ctx.wait_cv;
-      fb_state->tick = tick;
-      AttachMetal4CommitFeedback(opts.Get(), fb_state);
+      MRCOwned<MTL4CommitOptions*> opts;
+      if (on_done)
+      {
+        opts = MRCTransfer([MTL4CommitOptions new]);
+        auto fb_state = std::make_shared<Metal4CommitFeedbackState>();
+        fb_state->user_cb = std::move(on_done);
+        fb_state->inflight_feedbacks = &ctx.inflight_feedbacks;
+        fb_state->completed_tick = &ctx.completed_tick;
+        fb_state->wait_mtx = &ctx.wait_mtx;
+        fb_state->wait_cv = &ctx.wait_cv;
+        fb_state->tick = tick;
+        AttachMetal4CommitFeedback(opts.Get(), fb_state);
+      }
 
       id<MTL4CommandQueue> q4 = static_cast<id<MTL4CommandQueue>>(ctx.queue4.Get());
       if (wait_shared_event && wait_value > 0)
@@ -1862,6 +2010,7 @@ u64 Metal::Metal4CommitBatch(
         [q4 waitForDrawable:drawable];
       }
       [q4 commit:cbs count:valid options:opts.Get()];
+      ctx.stats_commits.fetch_add(1, std::memory_order_relaxed);
       if (drawable)
       {
         [q4 signalDrawable:drawable];

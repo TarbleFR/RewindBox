@@ -261,8 +261,20 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         ):
             self.assertIn(token, modern)
         self.assertIn('metalApi', perf)
+        self.assertIn('dualCore', perf)
+        self.assertIn('m4RenderPasses', perf)
+        self.assertIn('m4Barriers', perf)
+        self.assertIn('raGameId', perf)
         self.assertIn("xcode-version: '26.3'", workflow)
         self.assertIn('-DDEPLOYMENT_TARGET=17.4', workflow)
+        self.assertIn('Dolphin/2609.0', workflow)
+        # Ensure Metal 4 render/compute end-of-pass producer barriers were removed (consumer-only).
+        patch_src = (ROOT / 'build-utils/patch_dolphin_internal_core_v2.py').read_text(encoding='utf-8')
+        self.assertNotIn('beforeQueueStages:MTLStageAll', patch_src)
+        self.assertIn('ConsumeMetal4FragmentBarrierStages()', patch_src)
+        self.assertIn('PollLastFinishedDraw4()', patch_src)
+        self.assertIn('NOT DOLPHIN_WC_DESCRIBE MATCHES "^[0-9]{4}"', patch_src)
+        self.assertIn('cached_rp_desc', modern)
 
 
 if __name__ == '__main__':

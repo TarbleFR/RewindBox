@@ -8,6 +8,10 @@ extern "C" void neostation_dolphin_present_metrics_snapshot(double* presented_fp
                                                             bool* metalfx_upscaling,
                                                             bool* frame_gen_active);
 extern "C" bool neostation_dolphin_is_metal4_active(void);
+extern "C" void neostation_dolphin_metal4_stats_snapshot(
+    uint64_t* render_passes, uint64_t* compute_passes, uint64_t* commits,
+    uint64_t* barriers, uint64_t* slot_waits, uint64_t* residency_commits,
+    uint64_t* draw_calls);
 
 namespace
 {
@@ -15,6 +19,18 @@ namespace
 // dereference a renderer, texture, or mutable VideoConfig from the host queue.
 // Packing both dimensions into one atomic prevents a mixed old/new size.
 std::atomic<uint64_t> g_performance_render_size{0};
+struct DOLMetal4LastCounters
+{
+  uint64_t render_passes = 0;
+  uint64_t compute_passes = 0;
+  uint64_t commits = 0;
+  uint64_t barriers = 0;
+  uint64_t slot_waits = 0;
+  uint64_t residency_commits = 0;
+  uint64_t draw_calls = 0;
+  bool initialized = false;
+};
+DOLMetal4LastCounters g_m4_last_counters;
 
 id DOLPerformanceNumber(double value)
 {
@@ -45,7 +61,28 @@ char* neostation_dolphin_performance_snapshot(void)
     bool frame_gen_active = false;
     neostation_dolphin_present_metrics_snapshot(&presented_fps, &interpolated_fps,
                                                 &metalfx_upscaling, &frame_gen_active);
-    const auto& perf = Core::System::GetInstance().GetPerfMetrics();
+    uint64_t rp = 0, cp = 0, cm = 0, br = 0, sw = 0, rc = 0, dc = 0;
+    neostation_dolphin_metal4_stats_snapshot(&rp, &cp, &cm, &br, &sw, &rc, &dc);
+    auto delta = [](uint64_t cur, uint64_t& prev, bool init) -> uint64_t {
+      const uint64_t d = (init && cur >= prev) ? (cur - prev) : 0;
+      prev = cur;
+      return d;
+    };
+    const bool init = g_m4_last_counters.initialized;
+    const uint64_t d_rp = delta(rp, g_m4_last_counters.render_passes, init);
+    const uint64_t d_cp = delta(cp, g_m4_last_counters.compute_passes, init);
+    const uint64_t d_cm = delta(cm, g_m4_last_counters.commits, init);
+    const uint64_t d_br = delta(br, g_m4_last_counters.barriers, init);
+    const uint64_t d_sw = delta(sw, g_m4_last_counters.slot_waits, init);
+    const uint64_t d_rc = delta(rc, g_m4_last_counters.residency_commits, init);
+    const uint64_t d_dc = delta(dc, g_m4_last_counters.draw_calls, init);
+    g_m4_last_counters.initialized = true;
+
+    auto& sys = Core::System::GetInstance();
+    const auto& perf = sys.GetPerfMetrics();
+    const int ra_err = g_achievement_login_error.load(std::memory_order_relaxed) != 0
+                           ? g_achievement_login_error.load(std::memory_order_relaxed)
+                           : g_achievement_load_error.load(std::memory_order_relaxed);
     NSDictionary* snapshot = @{
       @"timestampMs": @(timestamp),
       @"fps": DOLPerformanceNumber(perf.GetFPS()),
@@ -61,6 +98,20 @@ char* neostation_dolphin_performance_snapshot(void)
       @"metalFxUpscalingActive": @(metalfx_upscaling),
       @"metalFxFrameGenActive": @(frame_gen_active),
       @"metalApi": neostation_dolphin_is_metal4_active() ? @"Metal4" : @"Metal3",
+      @"dualCore": @(sys.IsDualCoreMode()),
+      @"raEnabled": @(g_achievement_configuration.enabled),
+      @"raGameLoaded": @(g_achievement_game_loaded_cached.load(std::memory_order_relaxed)),
+      @"raActive": @(g_achievement_active_cached.load(std::memory_order_relaxed)),
+      @"raHardcore": @(g_achievement_hardcore_cached.load(std::memory_order_relaxed)),
+      @"raError": @(ra_err),
+      @"raGameId": @(g_achievement_game_id.load(std::memory_order_relaxed)),
+      @"m4RenderPasses": @(d_rp),
+      @"m4ComputePasses": @(d_cp),
+      @"m4Commits": @(d_cm),
+      @"m4Barriers": @(d_br),
+      @"m4SlotWaits": @(d_sw),
+      @"m4ResidencyCommits": @(d_rc),
+      @"m4DrawCalls": @(d_dc),
     };
     NSData* encoded = [NSJSONSerialization dataWithJSONObject:snapshot options:0 error:nil];
     NSString* json = encoded ? [[NSString alloc] initWithData:encoded encoding:NSUTF8StringEncoding] : nil;

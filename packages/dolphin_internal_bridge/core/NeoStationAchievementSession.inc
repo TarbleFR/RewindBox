@@ -22,6 +22,11 @@ struct DOLAchievementRuntimeState
 
 DOLAchievementConfiguration g_achievement_configuration;
 std::atomic<int> g_achievement_login_error{0};
+std::atomic<int> g_achievement_load_error{0};
+std::atomic<uint32_t> g_achievement_game_id{0};
+std::atomic<bool> g_achievement_active_cached{false};
+std::atomic<bool> g_achievement_game_loaded_cached{false};
+std::atomic<bool> g_achievement_hardcore_cached{false};
 #ifdef USE_RETRO_ACHIEVEMENTS
 Common::EventHook g_achievement_update_hook;
 #endif
@@ -123,6 +128,11 @@ void DOLConfigureAchievementSession(int32_t enabled, int32_t hardcore, int32_t n
   }
   g_achievement_configuration = std::move(session);
   g_achievement_login_error = 0;
+  g_achievement_load_error = 0;
+  g_achievement_game_id = 0;
+  g_achievement_active_cached = false;
+  g_achievement_game_loaded_cached = false;
+  g_achievement_hardcore_cached = false;
   DOLApplyAchievementConfiguration();
 #ifdef USE_RETRO_ACHIEVEMENTS
   if (g_achievement_configuration.enabled)
@@ -148,6 +158,11 @@ void DOLClearAchievementSession()
   DOLClearAchievementOverrides();
   g_achievement_configuration = {};
   g_achievement_login_error = 0;
+  g_achievement_load_error = 0;
+  g_achievement_game_id = 0;
+  g_achievement_active_cached = false;
+  g_achievement_game_loaded_cached = false;
+  g_achievement_hardcore_cached = false;
   DOLApplyAchievementConfiguration();
 }
 
@@ -164,7 +179,12 @@ DOLAchievementRuntimeState DOLReadAchievementRuntimeState()
   // A signed-in account is not a recognized/usable achievement set.
   state.active = state.game_loaded && rc_client_is_processing_required(client);
   state.hardcore_active = state.active && achievements.IsHardcoreModeActive();
-  state.login_error = authenticated ? 0 : g_achievement_login_error.load();
+  const int login_err = authenticated ? 0 : g_achievement_login_error.load();
+  const int load_err = state.game_loaded ? 0 : g_achievement_load_error.load();
+  state.login_error = login_err ? login_err : load_err;
+  g_achievement_game_loaded_cached.store(state.game_loaded, std::memory_order_relaxed);
+  g_achievement_active_cached.store(state.active, std::memory_order_relaxed);
+  g_achievement_hardcore_cached.store(state.hardcore_active, std::memory_order_relaxed);
 #endif
   return state;
 }

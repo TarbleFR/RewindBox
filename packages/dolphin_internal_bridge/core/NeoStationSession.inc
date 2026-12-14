@@ -222,8 +222,8 @@ bool DOLHealEmptyGCTriggers(Common::IniFile::Section& section, bool only_if_both
   // Stock DolphiniOS GCPad Physical Controller.ini leaves digital Triggers/L and Triggers/R
   // blank with Threshold=90, making LT/RT digital clicks (e.g. drift/item in Mario Kart Wii)
   // unreachable. Populate crisp digital thresholds without overwriting non-empty user bindings.
-  ensure_gc_trigger("Triggers/L", "`L Trigger` > 0.35");
-  ensure_gc_trigger("Triggers/R", "`R Trigger` > 0.35");
+  ensure_gc_trigger("Triggers/L", "`L Trigger` > 0.25");
+  ensure_gc_trigger("Triggers/R", "`R Trigger` > 0.25");
   ensure_gc_trigger("Triggers/L-Analog", "`L Trigger`");
   ensure_gc_trigger("Triggers/R-Analog", "`R Trigger`");
   return changed;
@@ -293,7 +293,7 @@ bool SelectInputProfile(bool wii, int slot, const std::string& device_name)
     for (const char* side : {"L", "R"})
     {
       selected.Set(std::string("Classic/Triggers/") + side,
-                   "`" + std::string(side) + " Trigger` > 0.35");
+                   "`" + std::string(side) + " Trigger` > 0.25");
       selected.Set(std::string("Classic/Triggers/") + side + "-Analog",
                    "`" + std::string(side) + " Trigger`");
     }
