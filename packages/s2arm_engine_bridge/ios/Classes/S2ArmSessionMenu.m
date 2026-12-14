@@ -410,9 +410,8 @@ static UIView *FindView(UIView *view, NSString *identifier) {
                                             S2ArmSettingsSetPerformanceOverlay(gid, !overlayOn);   // the game's profile, else global
                                             [weakSelf applyOverlay];
                                           }]];
-  [sheet addAction:[UIAlertAction actionWithTitle:[self text:@"menu.settings"]
-                                            style:UIAlertActionStyleDefault
-                                          handler:^(UIAlertAction *action) { [weakSelf showSettings]; }]];
+  // Graphics settings are hidden in this pull-down menu (S2Arm already exposes game graphics settings);
+  // keep the menu focused on returning to RewindBox, overlay, translation, and benchmark.
 #if RB_S2ARM_HAS_TRANSLATION
   if (self.translationSession) {
     NSString *trTitle = RBTranslationMenuTitle(nil);
