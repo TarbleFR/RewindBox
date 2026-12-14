@@ -53,6 +53,19 @@ extern "C" void neostation_dolphin_record_render_size(uint32_t width, uint32_t h
 }
 
 extern "C" __attribute__((visibility("default")))
+int32_t neostation_dolphin_last_frame_sample(double* out_last_frame_ms, double* out_fps)
+{
+  // Lock-free zero-allocation 10 Hz frame-time sampler (no JSON, malloc, or ObjC churn).
+  if (!g_initialized || !g_running || g_cleanup_started) return 0;
+  const auto& perf = Core::System::GetInstance().GetPerfMetrics();
+  const double last_ms = perf.GetLastFrameTimeMs();
+  const double fps = perf.GetFPS();
+  if (out_last_frame_ms) *out_last_frame_ms = std::isfinite(last_ms) && last_ms >= 0.0 ? last_ms : -1.0;
+  if (out_fps) *out_fps = std::isfinite(fps) && fps >= 0.0 ? fps : 0.0;
+  return 1;
+}
+
+extern "C" __attribute__((visibility("default")))
 char* neostation_dolphin_performance_snapshot(void)
 {
   // The bridge calls this on its serial runtime queue only while visible.

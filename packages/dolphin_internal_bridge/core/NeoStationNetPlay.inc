@@ -13,6 +13,7 @@ std::string g_netplay_gc_dir;
 std::string g_netplay_wii_dir;
 std::unique_ptr<NetPlay::NetPlayServer> g_netplay_server;
 std::unique_ptr<NetPlay::NetPlayClient> g_netplay_client;
+std::atomic<bool> g_netplay_active_fast{false};
 bool g_netplay_use_traversal = true;
 bool g_netplay_golf_mode = false;
 
@@ -650,6 +651,7 @@ void DOLNetPlayResetSessionLocked()
   // Destroy client before server (exact upstream MainWindow::NetPlayQuit order).
   g_netplay_client.reset();
   g_netplay_server.reset();
+  g_netplay_active_fast.store(false, std::memory_order_release);
   g_netplay_golf_mode = false;
   g_netplay_ui.Reset(false);
 }
@@ -904,6 +906,7 @@ char* neostation_dolphin_netplay_host(const char* config_json)
       g_netplay_ui.host_input_authority = host_input_authority;
       ++g_netplay_ui.revision_counter;
     }
+    g_netplay_active_fast.store(true, std::memory_order_release);
     Log("netplay.host_started", "NetPlay room created for " + game->netplay_name);
     return DOLNetPlayEncodeJSON(@{@"ok": @YES, @"error": @"", @"port": @(g_netplay_server->GetPort())});
   }
@@ -958,9 +961,16 @@ char* neostation_dolphin_netplay_join(const char* config_json)
       DOLNetPlayResetSessionLocked();
       return DOLNetPlayEncodeJSON(@{@"ok": @NO, @"error": err.empty() ? @"connect_failed" : DOLNSString(err)});
     }
+    g_netplay_active_fast.store(true, std::memory_order_release);
     Log("netplay.join_connected", "Joined NetPlay room: " + address);
     return DOLNetPlayEncodeJSON(@{@"ok": @YES, @"error": @""});
   }
+}
+
+extern "C" __attribute__((visibility("default")))
+int32_t neostation_dolphin_netplay_is_active(void)
+{
+  return g_netplay_active_fast.load(std::memory_order_acquire) ? 1 : 0;
 }
 
 extern "C" __attribute__((visibility("default")))

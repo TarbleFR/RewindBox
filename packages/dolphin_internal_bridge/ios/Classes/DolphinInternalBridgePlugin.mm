@@ -232,6 +232,29 @@ static NSDictionary* _Nullable DOLNetPlayState(void) {
   return fn ? DOLDecodeNetPlayJSON(fn()) : nil;
 }
 
+static BOOL DOLNetPlayIsActiveFast(void) {
+  typedef int32_t (*Fn)(void);
+  static Fn fn = nullptr;
+  static BOOL resolved = NO;
+  if (!resolved) {
+    fn = reinterpret_cast<Fn>(dlsym(RTLD_DEFAULT, "neostation_dolphin_netplay_is_active"));
+    resolved = YES;
+  }
+  // Legacy cores without the lock-free flag fall back to polling DOLNetPlayState.
+  return fn ? (fn() != 0) : YES;
+}
+
+static BOOL DOLLastFrameSampleFast(double* outLastMs, double* outFps) {
+  typedef int32_t (*Fn)(double*, double*);
+  static Fn fn = nullptr;
+  static BOOL resolved = NO;
+  if (!resolved) {
+    fn = reinterpret_cast<Fn>(dlsym(RTLD_DEFAULT, "neostation_dolphin_last_frame_sample"));
+    resolved = YES;
+  }
+  return fn ? (fn(outLastMs, outFps) != 0) : NO;
+}
+
 static NSDictionary* _Nullable DOLNetPlayCommand(NSDictionary* command) {
   typedef char* (*Fn)(const char*);
   Fn fn = reinterpret_cast<Fn>(dlsym(RTLD_DEFAULT, "neostation_dolphin_netplay_command"));
@@ -972,6 +995,7 @@ static void DOLReceiveAchievement(uint64_t session, uint32_t achievementID, cons
   if (hidden && !self.touchOverlay.hidden) {
     [self.touchOverlay cancelTouchInteractions];
     [self releaseTouchInput];
+    if (self.controllerMonitor.connected) [DOLSkinOverlay clearImageCache];
   }
   self.touchOverlay.hidden = hidden;
   if (self.skinOverlay != nil) {
@@ -3099,7 +3123,10 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
           });
           return;
         }
-        NSDictionary* npState = DOLNetPlayABI() > 0 ? DOLNetPlayState() : nil;
+        const BOOL pollNetPlay = DOLNetPlayABI() > 0 &&
+                                 (strongSelf.netplaySheet != nil || strongSelf.netplayBootTransition ||
+                                  owner.netplayActive || DOLNetPlayIsActiveFast());
+        NSDictionary* npState = pollNetPlay ? DOLNetPlayState() : nil;
         const BOOL npActive = [npState[@"active"] boolValue];
         const BOOL npBootPending = [npState[@"bootPending"] boolValue];
         if (npBootPending && !strongSelf.netplayBootTransition) {
@@ -3265,6 +3292,15 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
     if (!owner) return;
     DolphinFramePacing* pacing = owner.framePacing;
     if (!pacing || !(pacing.traceEnabled || owner.showingPerformance)) return;
+    double frameMs = -1.0;
+    double fpsVal = 0.0;
+    if (DOLLastFrameSampleFast(&frameMs, &fpsVal)) {
+      // Lock-free zero-alloc path: no JSON serialization, malloc, or ObjC dictionary churn.
+      if (fpsVal <= 0.0 || frameMs < 0.0 || frameMs == previousFrameMs) return;
+      previousFrameMs = frameMs;
+      [pacing recordFrameTimeMs:frameMs];
+      return;
+    }
     @autoreleasepool {
       char* json = neostation_dolphin_performance_snapshot();
       if (!json) return;
@@ -3274,7 +3310,7 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
       if (![value isKindOfClass:NSDictionary.class]) return;
       id last = value[@"lastFrameTimeMs"], fps = value[@"fps"];
       if (![last isKindOfClass:NSNumber.class] || ![fps isKindOfClass:NSNumber.class]) return;
-      const double frameMs = [last doubleValue];
+      frameMs = [last doubleValue];
       // A paused core repeats its last frame; FPS decays to zero there.
       if ([fps doubleValue] <= 0 || frameMs == previousFrameMs) return;
       previousFrameMs = frameMs;

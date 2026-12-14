@@ -278,9 +278,24 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         self.assertIn('AchievementManager::MemoryPeeker', patch_src)
         self.assertIn('cached_rp_desc', modern)
         self.assertIn('MTLSharedEventListener', modern)
-        self.assertIn('kSlotCount = 16', modern)
+        self.assertIn('kSlotCount = 6', modern)
+        self.assertIn('kInlineRingSize = 2u * 1024u * 1024u', modern)
+        self.assertIn('residency_add_dirty', modern)
         self.assertIn('residency_work_pending', modern)
+        self.assertIn('if (++m_consec_healthy < 60)', modern)
+        self.assertIn('ConsumeMetal4RenderPassBarrierStages(', patch_src)
+        self.assertIn('ConsumeMetal4ComputeBarrierFor(', patch_src)
+        self.assertIn('RotateDepthFreeLearningFrame()', patch_src)
+        self.assertIn('GetSampler4WithID(', patch_src)
+        self.assertIn('m_state_indices_gpu_addr', patch_src)
+        self.assertIn('kSmallPoolBudgetBytes', patch_src)
+        self.assertIn('ClearCodeSpaceUpTo(', patch_src)
+        self.assertIn('if (need_depth_free && !Core::IsCPUThread()', patch_src)
         self.assertIn('last_window_ms', perf)
+        self.assertIn('neostation_dolphin_last_frame_sample', perf)
+        netplay = (ROOT / 'packages/dolphin_internal_bridge/core/NeoStationNetPlay.inc').read_text(
+            encoding='utf-8')
+        self.assertIn('neostation_dolphin_netplay_is_active', netplay)
 
 
 if __name__ == '__main__':

@@ -65,7 +65,7 @@ id Metal4TexCsArgTable();
 void Metal4RegisterResource(id alloc);
 void Metal4UnregisterResource(id alloc);
 void Metal4AttachLayerResidencySet(CAMetalLayer* layer);
-void Metal4CommitResidencyIfNeeded();
+void Metal4CommitResidencyIfNeeded(bool force_removals = false);
 
 // Pooled (MTL4CommandAllocator, MTL4CommandBuffer) slot management and timeline sync.
 int Metal4AcquireSlot(id* out_cb4, NSString* label);
@@ -930,8 +930,11 @@ static void AttachMetal4CommitFeedback(MTL4CommitOptions* opts,
 
 struct Metal4ContextState
 {
-  static constexpr int kSlotCount = 16;
-  static constexpr u32 kInlineRingSize = 4u * 1024u * 1024u;
+  static constexpr int kSlotCount = 6;
+  static constexpr u32 kInlineRingSize = 2u * 1024u * 1024u;
+  static constexpr size_t kRemovalCommitBytesThreshold = 2u * 1024u * 1024u;
+  static constexpr u32 kRemovalCommitCountThreshold = 48u;
+  static constexpr u32 kRemovalCommitCadence = 60u;
 
   struct Slot
   {
@@ -945,6 +948,7 @@ struct Metal4ContextState
   {
     MRCOwned<id> alloc;
     u64 retire_tick = 0;
+    size_t alloc_bytes = 0;
   };
 
   std::atomic<bool> active{false};
@@ -991,7 +995,11 @@ struct Metal4ContextState
   std::mutex res_mtx;
   std::unordered_map<const void*, int> res_refcounts;
   std::deque<DeferredRemoval> deferred_removals;
-  bool residency_dirty = false;
+  bool residency_add_dirty = false;
+  bool residency_remove_dirty = false;
+  size_t pending_removal_bytes = 0;
+  u32 pending_removal_count = 0;
+  u32 commits_since_removal_commit = 0;
   std::atomic<bool> residency_work_pending{false};
 };
 
@@ -1046,7 +1054,9 @@ void DrainDeferredResidencyRemovalsLocked(Metal4ContextState& ctx, u64 done_tick
           if (rset && item.alloc)
           {
             [rset removeAllocation:static_cast<id<MTLAllocation>>(item.alloc.Get())];
-            ctx.residency_dirty = true;
+            ctx.residency_remove_dirty = true;
+            ctx.pending_removal_bytes += item.alloc_bytes;
+            ++ctx.pending_removal_count;
           }
         }
       }
@@ -1280,7 +1290,11 @@ void Metal::Metal4Shutdown()
       std::lock_guard<std::mutex> lk(ctx.res_mtx);
       ctx.deferred_removals.clear();
       ctx.res_refcounts.clear();
-      ctx.residency_dirty = false;
+      ctx.residency_add_dirty = false;
+      ctx.residency_remove_dirty = false;
+      ctx.pending_removal_bytes = 0;
+      ctx.pending_removal_count = 0;
+      ctx.commits_since_removal_commit = 0;
       ctx.residency_work_pending.store(false, std::memory_order_release);
     }
     for (int i = 0; i < Metal4ContextState::kSlotCount; ++i)
@@ -1370,7 +1384,7 @@ void Metal::Metal4RegisterResource(id alloc)
     {
       [static_cast<id<MTLResidencySet>>(ctx.residency_set.Get())
           addAllocation:static_cast<id<MTLAllocation>>(alloc)];
-      ctx.residency_dirty = true;
+      ctx.residency_add_dirty = true;
       ctx.residency_work_pending.store(true, std::memory_order_release);
     }
     ++count;
@@ -1389,8 +1403,10 @@ void Metal::Metal4UnregisterResource(id alloc)
   if (@available(iOS 26.0, macOS 26.0, *))
   {
     const u64 retire_tick = ctx.timeline_seq.load(std::memory_order_acquire) + 1;
+    const size_t bytes =
+        static_cast<size_t>([static_cast<id<MTLAllocation>>(alloc) allocatedSize]);
     std::lock_guard<std::mutex> lk(ctx.res_mtx);
-    ctx.deferred_removals.push_back({MRCRetain(alloc), retire_tick});
+    ctx.deferred_removals.push_back({MRCRetain(alloc), retire_tick, bytes});
     ctx.residency_work_pending.store(true, std::memory_order_release);
   }
 #else
@@ -1423,28 +1439,47 @@ void Metal::Metal4AttachLayerResidencySet(CAMetalLayer* layer)
 #endif
 }
 
-void Metal::Metal4CommitResidencyIfNeeded()
+void Metal::Metal4CommitResidencyIfNeeded(bool force_removals)
 {
 #if DOL_HAS_METAL4_SDK
   auto& ctx = GetMetal4();
   if (!ctx.active.load(std::memory_order_acquire) || !ctx.residency_set)
     return;
-  if (!ctx.residency_work_pending.load(std::memory_order_acquire))
+  if (!force_removals && !ctx.residency_work_pending.load(std::memory_order_acquire))
     return;
   if (@available(iOS 26.0, macOS 26.0, *))
   {
     const u64 done_tick = Metal4CompletedTick();
     std::lock_guard<std::mutex> lk(ctx.res_mtx);
     DrainDeferredResidencyRemovalsLocked(ctx, done_tick);
-    if (ctx.residency_dirty)
+    if (ctx.residency_remove_dirty)
+      ++ctx.commits_since_removal_commit;
+    // Additions MUST commit before GPU submission; small removals are batched so transient
+    // textures never trigger 7-22 [MTLResidencySet commit]/s page-table rebuilds, while large
+    // (>= 2 MiB, e.g. 4x EFB/XFB) retirements commit immediately to keep RAM low.
+    const bool must_commit =
+        ctx.residency_add_dirty ||
+        (ctx.residency_remove_dirty &&
+         (force_removals ||
+          ctx.pending_removal_bytes >= Metal4ContextState::kRemovalCommitBytesThreshold ||
+          ctx.pending_removal_count >= Metal4ContextState::kRemovalCommitCountThreshold ||
+          ctx.commits_since_removal_commit >= Metal4ContextState::kRemovalCommitCadence));
+    if (must_commit)
     {
       [static_cast<id<MTLResidencySet>>(ctx.residency_set.Get()) commit];
-      ctx.residency_dirty = false;
+      ctx.residency_add_dirty = false;
+      ctx.residency_remove_dirty = false;
+      ctx.pending_removal_bytes = 0;
+      ctx.pending_removal_count = 0;
+      ctx.commits_since_removal_commit = 0;
       ctx.stats_residency_commits.fetch_add(1, std::memory_order_relaxed);
     }
-    ctx.residency_work_pending.store(ctx.residency_dirty || !ctx.deferred_removals.empty(),
-                                     std::memory_order_release);
+    ctx.residency_work_pending.store(
+        ctx.residency_add_dirty || ctx.residency_remove_dirty || !ctx.deferred_removals.empty(),
+        std::memory_order_release);
   }
+#else
+  (void)force_removals;
 #endif
 }
 
@@ -1531,7 +1566,7 @@ void Metal::Metal4WaitIdle()
     ctx.wait_cv.wait_for(lk, std::chrono::milliseconds(1));
   }
   lk.unlock();
-  Metal4CommitResidencyIfNeeded();
+  Metal4CommitResidencyIfNeeded(true);
 }
 
 int Metal::Metal4AcquireSlot(id* out_cb4, NSString* label)
@@ -3159,10 +3194,10 @@ void Metal::MetalFXFrameInterpolator::EnterBackoffCooldown()
   m_consec_healthy = 0;
   m_consec_nil_drawables = 0;
   m_metrics->ema_gpu_ms.store(0.0, std::memory_order_relaxed);
-  if (m_backoff_tier >= 2u)
+  if (m_backoff_tier >= 1u)
   {
-    // Release the ~30 MB offscreen history/pyramid/MetalFX allocation pool during sustained
-    // slowdowns so native 4x emulation reclaims VRAM and avoids repeated wakeup allocations.
+    // Release the ~45 MB offscreen history/pyramid/MetalFX allocation pool immediately on
+    // slowdown backoff so native 4x emulation reclaims VRAM without menu/cut sawtooth spikes.
     ReleaseResources();
   }
   else
@@ -3266,9 +3301,9 @@ bool Metal::MetalFXFrameInterpolator::ShouldUseOffscreenTarget(id<MTLDevice> dev
   m_consec_slow_native = 0;
   if (!m_has_prev)
   {
-    // Require 15 consecutive frames (~0.25s) of sustained headroom before allocating offscreen
-    // history buffers so brief menu/pause transitions never ambush a saturated race.
-    if (++m_consec_healthy < 15)
+    // Require 60 consecutive frames (~1.0s) of sustained headroom before allocating the ~45 MB
+    // offscreen history pool so brief menu/loading/pause transitions never churn VRAM or thermal.
+    if (++m_consec_healthy < 60)
       return false;
     m_consec_healthy = 0;
   }
