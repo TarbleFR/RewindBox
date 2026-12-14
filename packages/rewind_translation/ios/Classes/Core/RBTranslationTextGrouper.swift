@@ -1376,6 +1376,10 @@ public enum RBTranslationTextGrouper {
 
             // Step 4: materialize structured blocks preserving paragraph breaks, leading markers,
             // horizontal alignment, quality scores, menu group IDs, and source-buffer ROI boxes.
+            let hasActiveMultiLineDialogue = clusters.contains { entry in
+                guard entry.menuGroupID == nil, entry.lines.count >= 2 else { return false }
+                return clusterBoundingBox(entry.lines).width >= 0.40
+            }
             var screenBlocks: [RBGroupedTextBlock] = []
             for clusterEntry in clusters {
                 guard screenBlocks.count < options.maxBlocksPerScreen else { break }
@@ -1412,7 +1416,8 @@ public enum RBTranslationTextGrouper {
                     lineCount: ordered.count,
                     averageConfidence: avgConf,
                     screenBox: unionBox,
-                    isMenuOption: clusterEntry.menuGroupID != nil
+                    isMenuOption: clusterEntry.menuGroupID != nil,
+                    hasActiveMultiLineDialogue: hasActiveMultiLineDialogue
                 ) {
                     if isGameplayHUD(text, overlayBox: unionBox, lineCount: ordered.count, averageConfidence: avgConf) {
                         diag.rejectedHUD += 1
@@ -1657,8 +1662,8 @@ public enum RBTranslationTextGrouper {
         return false
     }
 
-    /// True only when two boxes share the exact same visual text row (strict co-linear centers OR
-    /// smaller lowercase fragment contained along the same baseline), preventing tight-pitched retro
+    /// True only when two boxes share the exact same visual text row (strict co-linear centers,
+    /// baseline containment, or descender/ascender alignment), preventing tight-pitched retro
     /// dialogue lines from stealing horizontally disjoint right-edge words from the next line down.
     public static func areBoxesOnSameVisualRow(_ a: CGRect, _ b: CGRect) -> Bool {
         let minH = min(a.height, b.height)
@@ -1670,7 +1675,9 @@ public enum RBTranslationTextGrouper {
         let baselineContained = overlapY >= minH * 0.68
             && abs(a.maxY - b.maxY) <= maxH * 0.22
             && abs(a.midY - b.midY) <= minH * 0.44
-        return centerAligned || baselineContained
+        let ascenderAligned = overlapY >= minH * 0.62
+            && abs(a.midY - b.midY) <= maxH * 0.45
+        return centerAligned || baselineContained || ascenderAligned
     }
 
     /// Detects a compact 2-line right-staggered title header (e.g. `"Sky Palace" / "  Movement"`,
@@ -2067,6 +2074,19 @@ public enum RBTranslationTextGrouper {
         let targetNorm = RBTranslationSettings.normalizeLanguageCode(targetLanguage, allowAuto: false)
         guard targetNorm == "fr" else { return out }
 
+        if out.contains("S'il-vous-plaît") {
+            out = out.replacingOccurrences(of: "S'il-vous-plaît", with: "S'il vous plaît")
+        }
+        if out.contains("s'il-vous-plaît") {
+            out = out.replacingOccurrences(of: "s'il-vous-plaît", with: "s'il vous plaît")
+        }
+        if out.contains("S'il-vous-plait") {
+            out = out.replacingOccurrences(of: "S'il-vous-plait", with: "S'il vous plaît")
+        }
+        if out.contains("s'il-vous-plait") {
+            out = out.replacingOccurrences(of: "s'il-vous-plait", with: "s'il vous plaît")
+        }
+
         let srcEndsEllipsisQuestion = src.hasSuffix("...?") || src.hasSuffix("…?")
         let srcEndsEllipsis = src.hasSuffix("...") || src.hasSuffix("…")
 
@@ -2252,19 +2272,26 @@ public enum RBTranslationTextGrouper {
         return clusters
     }
 
+    private static let preservedSingleWordUIAllowlist: Set<String> = rosterDisqualifyingUIWords.union([
+        "menu", "close", "next", "prev", "pause", "settings", "skip", "retry", "resume",
+        "continue", "cancel", "confirm", "accept", "decline", "memo", "characters", "character",
+        "language", "back", "yes", "no", "ok", "start", "normal", "easy", "hard", "expert", "beginner",
+    ])
+
     private static func shouldSuppressNoisyBlock(
         text: String,
         lineCount: Int,
         averageConfidence: Float,
         screenBox: CGRect,
-        isMenuOption: Bool
+        isMenuOption: Bool,
+        hasActiveMultiLineDialogue: Bool = false
     ) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let hasCJK = trimmed.unicodeScalars.contains(where: isCJKScalar)
         let words = trimmed.split(whereSeparator: \.isWhitespace)
 
         // 1. Suppress isolated tiny low-confidence sprite/cloud hallucinations (e.g. "Demi-cadrati",
-        //    or tiny isolated single-word "Demi" floating over an open-sky character sprite)
+        //    or tiny isolated single-word "Half" / "Demi" floating over an open-sky character sprite)
         //    without touching detected menu options ("Beginner", "Fight", "No", "Yes", "Other").
         if !isMenuOption && lineCount == 1 && !hasCJK && words.count <= 2 && trimmed.count <= 14 {
             if averageConfidence < 0.48 {
@@ -2274,16 +2301,24 @@ public enum RBTranslationTextGrouper {
             if hasSuspiciousSpritePunct && screenBox.width <= 0.12 && screenBox.height <= 0.045 && averageConfidence < 0.65 {
                 return true
             }
-            if words.count == 1
-                && trimmed.count <= 8
-                && !trimmed.hasSuffix("!") && !trimmed.hasSuffix("?") && !trimmed.hasSuffix(".")
-                && screenBox.width <= 0.09
-                && screenBox.height <= 0.042
-                && screenBox.minY >= 0.18
-                && screenBox.maxY <= 0.85
-                && averageConfidence < 0.82
-            {
-                return true
+            if words.count == 1 && trimmed.count <= 8 && !endsWithSentenceTerminator(trimmed) {
+                let cleanLower = trimmed.trimmingCharacters(in: CharacterSet(charactersIn: ".,!?;:'\"()[]{}")).lowercased()
+                if !preservedSingleWordUIAllowlist.contains(cleanLower) {
+                    let compactMidScreen = screenBox.width <= 0.12
+                        && screenBox.height <= 0.060
+                        && screenBox.minY >= 0.18
+                        && screenBox.maxY <= 0.85
+                        && averageConfidence < 0.88
+                    let spriteGhostDuringDialogue = hasActiveMultiLineDialogue
+                        && screenBox.width <= 0.14
+                        && screenBox.height <= 0.070
+                        && screenBox.minY >= 0.18
+                        && screenBox.maxY <= 0.68
+                        && averageConfidence < 0.96
+                    if compactMidScreen || spriteGhostDuringDialogue {
+                        return true
+                    }
+                }
             }
         }
 
@@ -2602,6 +2637,27 @@ public enum RBTranslationTextGrouper {
                 if isStaggeredTitlePair(previousLine, nextLine) || isCompoundTopTitlePair(previousLine, nextLine) {
                     return false
                 }
+                // Keep multi-line button/control instructions (e.g. "Press B Button" above "To enter any letter")
+                // together inside the same dialogue instruction block instead of detaching the lead line.
+                let instructionLeadVerbs: Set<String> = [
+                    "press", "hold", "push", "tap", "hit", "release", "use", "select", "choose", "enter", "move",
+                ]
+                let continuationConnectorsLower = [
+                    "to ", "for ", "once ", "when ", "before ", "after ", "until ", "while ",
+                    "so ", "that ", "and ", "or ", "if ", "with ", "from ",
+                ]
+                let prevFirstWord = prevText
+                    .split(whereSeparator: \.isWhitespace)
+                    .first
+                    .map { String($0).trimmingCharacters(in: .punctuationCharacters).lowercased() } ?? ""
+                let nextLowerTrim = nextText.lowercased()
+                let isLeftAlignedInstructionContinuation = !bothCentered
+                    && abs(pb.minX - nb.minX) <= 0.045
+                    && (instructionLeadVerbs.contains(prevFirstWord)
+                        || continuationConnectorsLower.contains(where: { nextLowerTrim.hasPrefix($0) }))
+                if isLeftAlignedInstructionContinuation {
+                    return false
+                }
                 let nextWords = nextText.split(whereSeparator: \.isWhitespace).count
                 let isDialogueSpeakerAboveProse = !bothCentered
                     && pb.width <= 0.28
@@ -2687,6 +2743,11 @@ public enum RBTranslationTextGrouper {
             let prevWithoutTrailingComma = prevTrim.hasSuffix(",")
                 ? String(prevTrim.dropLast()).trimmingCharacters(in: .whitespaces)
                 : prevTrim
+            let prevWithoutTrailingCommaWords = prevWithoutTrailingComma.split(whereSeparator: \.isWhitespace)
+            let prevAllWordsStartUppercase = !prevWithoutTrailingCommaWords.isEmpty
+                && prevWithoutTrailingCommaWords.allSatisfy { w in
+                    w.first(where: \.isLetter)?.isUppercase ?? false
+                }
             let separator: String?
             if ordered.count >= 3, medianGap > 0.002, gap >= max(medianGap * 1.65, maxH * 0.55) {
                 separator = "\n\n"
@@ -2702,13 +2763,15 @@ public enum RBTranslationTextGrouper {
             {
                 separator = "\n"
             } else if !currLowerCont,
+                      prevAllWordsStartUppercase,
                       !endsWithContinuationCue(prevWithoutTrailingComma),
                       !isAllCapsLatin(prevTrim),
                       prevTrim.count <= 16,
-                      prevTrim.split(whereSeparator: \.isWhitespace).count <= 2,
+                      prevWithoutTrailingCommaWords.count <= 2,
                       pb.width < blockMaxWidth * 0.48
             {
-                // Short speaker / addressee heading line inside a dialogue box (e.g. "Sir COO" / "Sir COO,").
+                // Short speaker / addressee heading line inside a dialogue box (e.g. "Sir COO" / "Sir COO,"),
+                // never misclassifying clause openers like "But first," as a separate heading.
                 separator = "\n"
             } else if let firstCurr = currTrim.unicodeScalars.first,
                       (firstCurr == "「" || firstCurr == "『" || firstCurr == "—")
@@ -3004,6 +3067,432 @@ public enum RBTranslationTextGrouper {
             return a + b
         }
         return "\(a) \(b)"
+    }
+
+    private static let buttonProtectVerbs: Set<String> = [
+        "press", "hold", "push", "tap", "hit", "release", "use",
+    ]
+    private static let buttonFollowerNouns: Set<String> = [
+        "button", "key", "pad",
+    ]
+    private static let protectedMultiLetterButtons: Set<String> = [
+        "START", "SELECT", "HOME", "OPTIONS", "SHARE", "PLUS", "MINUS",
+        "L1", "L2", "R1", "R2", "ZL", "ZR",
+    ]
+    private static let digitUnsafeButtons: Set<String> = ["L1", "L2", "R1", "R2", "ZL", "ZR", "PLUS", "MINUS"]
+    private static let singleLetterButtons: Set<String> = ["A", "B", "X", "Y", "L", "R", "Z"]
+
+    private static func buttonPlaceholderSentinel(for upperButton: String) -> String {
+        switch upperButton {
+        case "L1": return "QLONEQ"
+        case "L2": return "QLTWOQ"
+        case "R1": return "QRONEQ"
+        case "R2": return "QRTWOQ"
+        default: return "Q\(upperButton)Q"
+        }
+    }
+
+    private static func splitWordPunctuation(_ token: String) -> (leading: String, core: String, trailing: String) {
+        let punct = CharacterSet.punctuationCharacters
+        var start = token.startIndex
+        while start < token.endIndex, token[start].unicodeScalars.allSatisfy({ punct.contains($0) }) {
+            start = token.index(after: start)
+        }
+        var end = token.endIndex
+        while end > start {
+            let prev = token.index(before: end)
+            if token[prev].unicodeScalars.allSatisfy({ punct.contains($0) }) {
+                end = prev
+            } else {
+                break
+            }
+        }
+        return (String(token[..<start]), String(token[start..<end]), String(token[end...]))
+    }
+
+    /// Protects controller button names (`START`, `SELECT`, `B Button`, `Y Button`, etc.) before
+    /// neural machine translation so Apple Translation never translates `"START Button"` as
+    /// `"DÉMARRER Bouton"` or `"Y Button"` as `"la lettre Y Bouton"`.
+    public static func protectButtonPromptsForTranslation(
+        _ text: String,
+        sourceLanguage: String?,
+        targetLanguage: String
+    ) -> (query: String, tokens: [(placeholder: String, original: String)]) {
+        let targetNorm = RBTranslationSettings.normalizeLanguageCode(targetLanguage, allowAuto: false)
+        guard targetNorm != "en" else { return (text, []) }
+        if let sourceLanguage {
+            let srcNorm = RBTranslationSettings.normalizeLanguageCode(sourceLanguage, allowAuto: true)
+            guard srcNorm == "en" || srcNorm == "auto" else { return (text, []) }
+        }
+
+        let rawWords = text.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard !rawWords.isEmpty else { return (text, []) }
+
+        var parts = rawWords.map(splitWordPunctuation)
+        var protectedTokens: [(placeholder: String, original: String)] = []
+        var seenPlaceholders = Set<String>()
+
+        for i in parts.indices {
+            let core = parts[i].core
+            guard !core.isEmpty else { continue }
+            let upper = core.uppercased()
+            guard protectedMultiLetterButtons.contains(upper) else { continue }
+
+            let nextCoreLower = (i + 1 < parts.count) ? parts[i + 1].core.lowercased() : ""
+            let prevCoreLower = (i > 0) ? parts[i - 1].core.lowercased() : ""
+            let prevTwoLower = (i >= 2) ? parts[i - 2].core.lowercased() : ""
+
+            let followedByButtonNoun = parts[i].trailing.isEmpty && buttonFollowerNouns.contains(nextCoreLower)
+            let precededByVerb = buttonProtectVerbs.contains(prevCoreLower)
+                || (prevCoreLower == "the" && buttonProtectVerbs.contains(prevTwoLower))
+            let isUnambiguousButton = ["START", "SELECT", "L1", "L2", "R1", "R2", "ZL", "ZR"].contains(upper)
+            let wasUppercase = (core == upper)
+
+            if followedByButtonNoun || (precededByVerb && (wasUppercase || isUnambiguousButton)) {
+                let sentinel = buttonPlaceholderSentinel(for: upper)
+                parts[i] = (parts[i].leading, sentinel, parts[i].trailing)
+                if seenPlaceholders.insert(sentinel).inserted {
+                    protectedTokens.append((placeholder: sentinel, original: upper))
+                }
+            }
+        }
+
+        // Rebuild words while inserting "the" in "<verb> <BUTTON> button" -> "<verb> the <BUTTON> button"
+        // so Apple Translation outputs natural French ("Appuyez sur le bouton B" instead of "la lettre Y Bouton").
+        var rebuilt: [String] = []
+        rebuilt.reserveCapacity(parts.count + 2)
+        var idx = 0
+        while idx < parts.count {
+            let curr = parts[idx]
+            let currLower = curr.core.lowercased()
+            if idx + 2 < parts.count,
+               curr.trailing.isEmpty,
+               buttonProtectVerbs.contains(currLower)
+            {
+                let mid = parts[idx + 1]
+                let nxt = parts[idx + 2]
+                let isPlaceholderButton = seenPlaceholders.contains(mid.core)
+                let isSingleBtn = singleLetterButtons.contains(mid.core)
+                if mid.leading.isEmpty, mid.trailing.isEmpty,
+                   (isPlaceholderButton || isSingleBtn),
+                   nxt.leading.isEmpty,
+                   nxt.core.lowercased() == "button"
+                {
+                    rebuilt.append("\(curr.leading)\(curr.core)\(curr.trailing)")
+                    rebuilt.append("the")
+                    rebuilt.append(mid.core)
+                    rebuilt.append("button\(nxt.trailing)")
+                    idx += 3
+                    continue
+                }
+            }
+            rebuilt.append("\(curr.leading)\(curr.core)\(curr.trailing)")
+            idx += 1
+        }
+
+        return (rebuilt.joined(separator: " "), protectedTokens)
+    }
+
+    /// Restores protected controller button placeholders after translation and fixes residual
+    /// English noun-before-headword order in French (`"le START bouton"` -> `"le bouton START"`,
+    /// `"sur la lettre Y Bouton"` -> `"sur le bouton Y"`).
+    public static func restoreProtectedButtonTokens(
+        in translated: String,
+        tokens: [(placeholder: String, original: String)],
+        targetLanguage: String
+    ) -> String {
+        var out = translated
+        for pair in tokens {
+            if let regex = try? NSRegularExpression(
+                pattern: NSRegularExpression.escapedPattern(for: pair.placeholder),
+                options: [.caseInsensitive]
+            ) {
+                let nsRange = NSRange(out.startIndex..<out.endIndex, in: out)
+                out = regex.stringByReplacingMatches(
+                    in: out,
+                    options: [],
+                    range: nsRange,
+                    withTemplate: pair.original
+                )
+            }
+        }
+
+        let targetNorm = RBTranslationSettings.normalizeLanguageCode(targetLanguage, allowAuto: false)
+        if targetNorm == "fr" {
+            let buttonUnion = (Array(protectedMultiLetterButtons) + Array(singleLetterButtons))
+                .sorted { $0.count > $1.count }
+                .joined(separator: "|")
+
+            // Fix "sur la lettre Y Bouton" / "de la lettre B bouton" -> "sur le bouton Y" / "du bouton B".
+            if let rxSurLettre = try? NSRegularExpression(
+                pattern: "\\b(sur|dans|avec|sans|pour|par)\\s+la\\s+lettre\\s+(\(buttonUnion))\\s+[Bb]outon\\b"
+            ) {
+                let range = NSRange(out.startIndex..<out.endIndex, in: out)
+                out = rxSurLettre.stringByReplacingMatches(in: out, range: range, withTemplate: "$1 le bouton $2")
+            }
+            if let rxDeLaLettre = try? NSRegularExpression(
+                pattern: "\\bde\\s+la\\s+lettre\\s+(\(buttonUnion))\\s+[Bb]outon\\b"
+            ) {
+                let range = NSRange(out.startIndex..<out.endIndex, in: out)
+                out = rxDeLaLettre.stringByReplacingMatches(in: out, range: range, withTemplate: "du bouton $1")
+            }
+            if let rxALaLettre = try? NSRegularExpression(
+                pattern: "\\bà\\s+la\\s+lettre\\s+(\(buttonUnion))\\s+[Bb]outon\\b"
+            ) {
+                let range = NSRange(out.startIndex..<out.endIndex, in: out)
+                out = rxALaLettre.stringByReplacingMatches(in: out, range: range, withTemplate: "au bouton $1")
+            }
+            if let rxLaLettreAlone = try? NSRegularExpression(
+                pattern: "\\bla\\s+lettre\\s+(\(buttonUnion))\\s+[Bb]outon\\b"
+            ) {
+                let range = NSRange(out.startIndex..<out.endIndex, in: out)
+                out = rxLaLettreAlone.stringByReplacingMatches(in: out, range: range, withTemplate: "le bouton $1")
+            }
+            // Fix "le START bouton" / "du B bouton" / "au Y bouton" -> "le bouton START" / "du bouton B".
+            if let rxArticleBtn = try? NSRegularExpression(
+                pattern: "\\b(le|du|au|un)\\s+(\(buttonUnion))\\s+[Bb]outon\\b",
+                options: [.caseInsensitive]
+            ) {
+                let range = NSRange(out.startIndex..<out.endIndex, in: out)
+                out = rxArticleBtn.stringByReplacingMatches(in: out, range: range, withTemplate: "$1 bouton $2")
+            }
+            // Fix remaining "<BTN> Bouton" (without "bouton " immediately before) -> "bouton <BTN>".
+            if let rxBareBtn = try? NSRegularExpression(
+                pattern: "(?<!bouton\\s)\\b(\(buttonUnion))\\s+[Bb]outon\\b"
+            ) {
+                let range = NSRange(out.startIndex..<out.endIndex, in: out)
+                out = rxBareBtn.stringByReplacingMatches(in: out, range: range, withTemplate: "bouton $1")
+            }
+        }
+
+        while out.contains("  ") {
+            out = out.replacingOccurrences(of: "  ", with: " ")
+        }
+        return out.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static let frenchFormalMarkers: Set<String> = [
+        "vous", "votre", "vos", "monsieur", "madame", "mademoiselle",
+        "seigneur", "maître", "capitaine", "messire",
+    ]
+    private static let englishFormalHonorifics: Set<String> = [
+        "sir", "lord", "lady", "master", "mistress", "madam", "captain", "general", "commander", "elder",
+    ]
+    private static let tutoiementToVouvoiementPairs: [(tu: String, vous: String)] = [
+        ("Es-tu ", "Êtes-vous "), ("es-tu ", "êtes-vous "),
+        ("As-tu ", "Avez-vous "), ("as-tu ", "avez-vous "),
+        ("Veux-tu ", "Voulez-vous "), ("veux-tu ", "voulez-vous "),
+        ("Peux-tu ", "Pouvez-vous "), ("peux-tu ", "pouvez-vous "),
+        ("Vas-tu ", "Allez-vous "), ("vas-tu ", "allez-vous "),
+        ("Sais-tu ", "Savez-vous "), ("sais-tu ", "savez-vous "),
+        ("Dois-tu ", "Devez-vous "), ("dois-tu ", "devez-vous "),
+        ("Viens-tu ", "Venez-vous "), ("viens-tu ", "venez-vous "),
+        ("Comprends-tu ", "Comprenez-vous "), ("comprends-tu ", "comprenez-vous "),
+    ]
+
+    /// Harmonizes tutoiement/vouvoiement register across segments inside the same French dialogue
+    /// block when sibling segments explicitly use formal address (`"Monsieur"`, `"vous"`, `"votre"`,
+    /// `"Sir"`), eliminating jarring register switches like `"Es-tu réveillé ? / Monsieur ... pour vous aider"`.
+    public static func harmonizeDialogueBlockRegister(
+        sourceSegments: [String],
+        translatedSegments: [String],
+        targetLanguage: String
+    ) -> [String] {
+        let targetNorm = RBTranslationSettings.normalizeLanguageCode(targetLanguage, allowAuto: false)
+        guard targetNorm == "fr",
+              translatedSegments.count >= 2,
+              sourceSegments.count == translatedSegments.count
+        else {
+            return translatedSegments
+        }
+
+        func words(in text: String) -> [String] {
+            text.lowercased().split { !$0.isLetter }.map(String.init)
+        }
+
+        let hasFormalContext = zip(sourceSegments, translatedSegments).contains { src, tr in
+            let trWords = words(in: tr)
+            if trWords.contains(where: { frenchFormalMarkers.contains($0) }) {
+                return true
+            }
+            let srcWords = words(in: src)
+            return srcWords.contains(where: { englishFormalHonorifics.contains($0) })
+        }
+        guard hasFormalContext else { return translatedSegments }
+
+        return zip(sourceSegments, translatedSegments).map { src, tr in
+            let srcWords = words(in: src)
+            guard srcWords.contains("you") || srcWords.contains("your") else {
+                return tr
+            }
+            var out = tr
+            for pair in tutoiementToVouvoiementPairs {
+                if out.hasPrefix(pair.tu) {
+                    out = pair.vous + out.dropFirst(pair.tu.count)
+                }
+                for sep in [". ", "! ", "? ", "\n"] {
+                    let needle = sep + pair.tu
+                    if out.contains(needle) {
+                        out = out.replacingOccurrences(of: needle, with: sep + pair.vous)
+                    }
+                }
+            }
+            return out
+        }
+    }
+
+    private static let knownValidShortTwoLetterWords: Set<String> = [
+        "to", "in", "on", "at", "of", "or", "is", "be", "go", "do", "no", "up",
+        "by", "my", "we", "he", "me", "us", "so", "it", "if", "as", "an", "am", "ok",
+    ]
+    private static let knownPartialWordStubs: Set<String> = [
+        "al", "yo", "fir", "recov", "recove", "stren", "streng", "peopl", "mons",
+        "crea", "ent", "can", "estab", "peac", "destr",
+    ]
+
+    /// Trims trailing unfinished typewriter fragments ONLY when a dialogue frame was captured while
+    /// actively typing (`capturedWhileStillMoving == true`), keeping complete settled clauses clean
+    /// and never chopping static dialogue or comma-terminated pages.
+    public static func trimUnfinishedTypewriterTail(in block: RBGroupedTextBlock) -> RBGroupedTextBlock? {
+        func isClosedSegment(_ text: String) -> Bool {
+            let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !t.isEmpty else { return false }
+            if endsWithSentenceTerminator(t) || t.hasSuffix(":") || t.hasSuffix("：") {
+                return true
+            }
+            return false
+        }
+
+        if block.segments.count >= 2 {
+            var kept = block.segments
+            while let last = kept.last, !isClosedSegment(last.text) {
+                kept.removeLast()
+            }
+            if !kept.isEmpty && kept.count < block.segments.count {
+                let normalizedSegments = kept.enumerated().map { idx, seg in
+                    RBStructuredTextSegment(
+                        leadingMarker: seg.leadingMarker,
+                        text: seg.text,
+                        trailingSeparator: (idx < kept.count - 1) ? seg.trailingSeparator : "",
+                        screenNormalizedBox: seg.screenNormalizedBox
+                    )
+                }
+                let rebuiltText = normalizedSegments.map { $0.leadingMarker + $0.text + $0.trailingSeparator }.joined()
+                var unionScreenBox = CGRect.null
+                for seg in normalizedSegments {
+                    if let sb = seg.screenNormalizedBox {
+                        unionScreenBox = unionScreenBox.isNull ? sb : unionScreenBox.union(sb)
+                    }
+                }
+                let finalScreenBox = unionScreenBox.isNull ? block.screenNormalizedBox : unionScreenBox
+                let finalOverlayBox = mapScreenBoxToOverlay(screenBox: finalScreenBox, screenOutputRect: block.screenOutputRect)
+                let srcScaleX = block.screenNormalizedBox.width > 0.001
+                    ? block.sourceNormalizedBox.width / block.screenNormalizedBox.width
+                    : 1.0
+                let srcScaleY = block.screenNormalizedBox.height > 0.001
+                    ? block.sourceNormalizedBox.height / block.screenNormalizedBox.height
+                    : 1.0
+                let finalSourceBox = unionScreenBox.isNull ? block.sourceNormalizedBox : CGRect(
+                    x: block.sourceNormalizedBox.minX + (finalScreenBox.minX - block.screenNormalizedBox.minX) * srcScaleX,
+                    y: block.sourceNormalizedBox.minY + (finalScreenBox.minY - block.screenNormalizedBox.minY) * srcScaleY,
+                    width: finalScreenBox.width * srcScaleX,
+                    height: finalScreenBox.height * srcScaleY
+                )
+                return RBGroupedTextBlock(
+                    id: block.id,
+                    text: rebuiltText,
+                    averageConfidence: block.averageConfidence,
+                    screenNormalizedBox: finalScreenBox,
+                    overlayNormalizedBox: finalOverlayBox,
+                    screenIndex: block.screenIndex,
+                    screenOutputRect: block.screenOutputRect,
+                    lineCount: max(1, normalizedSegments.count),
+                    sourceNormalizedBox: finalSourceBox,
+                    segments: normalizedSegments,
+                    textAlignment: block.textAlignment,
+                    qualityScore: block.qualityScore,
+                    menuGroupID: block.menuGroupID
+                )
+            } else if kept.isEmpty {
+                // Fall through to single-string check on the original text so a completely unclosed
+                // multi-line typewriter fragment like "Now, al" returns nil rather than junk.
+                let fallbackSingle = RBGroupedTextBlock(
+                    id: block.id,
+                    text: block.text,
+                    averageConfidence: block.averageConfidence,
+                    screenNormalizedBox: block.screenNormalizedBox,
+                    overlayNormalizedBox: block.overlayNormalizedBox,
+                    screenIndex: block.screenIndex,
+                    screenOutputRect: block.screenOutputRect,
+                    lineCount: block.lineCount,
+                    sourceNormalizedBox: block.sourceNormalizedBox,
+                    segments: [RBStructuredTextSegment(text: block.text, screenNormalizedBox: block.screenNormalizedBox)],
+                    textAlignment: block.textAlignment,
+                    qualityScore: block.qualityScore,
+                    menuGroupID: block.menuGroupID
+                )
+                return trimUnfinishedTypewriterTail(in: fallbackSingle)
+            }
+        }
+
+        let trimmed = block.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if endsWithSentenceTerminator(trimmed) || trimmed.hasSuffix(":") || trimmed.hasSuffix("：") {
+            return block
+        }
+
+        // Find the last complete sentence boundary followed by trailing partial typewriter text
+        // (e.g. "...faith in you. But fir" -> "...faith in you.").
+        var lastBoundaryCut: String.Index?
+        let terminators: Set<Character> = [".", "!", "?", "。", "！", "？", "…"]
+        var idx = trimmed.startIndex
+        while idx < trimmed.endIndex {
+            let ch = trimmed[idx]
+            if terminators.contains(ch) {
+                let nextIdx = trimmed.index(after: idx)
+                if nextIdx < trimmed.endIndex, trimmed[nextIdx].isWhitespace {
+                    let prefixCandidate = String(trimmed[...idx])
+                    if !endsWithEllipsisOrAbbreviation(prefixCandidate) || ch == "…" {
+                        lastBoundaryCut = idx
+                    }
+                }
+            }
+            idx = trimmed.index(after: idx)
+        }
+        if let cut = lastBoundaryCut {
+            let prefix = String(trimmed[...cut]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !prefix.isEmpty {
+                return RBGroupedTextBlock(
+                    id: block.id,
+                    text: prefix,
+                    averageConfidence: block.averageConfidence,
+                    screenNormalizedBox: block.screenNormalizedBox,
+                    overlayNormalizedBox: block.overlayNormalizedBox,
+                    screenIndex: block.screenIndex,
+                    screenOutputRect: block.screenOutputRect,
+                    lineCount: max(1, block.lineCount - 1),
+                    sourceNormalizedBox: block.sourceNormalizedBox,
+                    segments: [RBStructuredTextSegment(text: prefix, screenNormalizedBox: block.screenNormalizedBox)],
+                    textAlignment: block.textAlignment,
+                    qualityScore: block.qualityScore,
+                    menuGroupID: block.menuGroupID
+                )
+            }
+        }
+
+        // No closed sentence yet: drop obvious mid-word/short typewriter stubs (`"Please"`, `"Now, al"`, `"so that we m"`).
+        let words = trimmed.split(whereSeparator: \.isWhitespace).map(String.init)
+        let lastCleanLower = (words.last ?? trimmed)
+            .trimmingCharacters(in: CharacterSet(charactersIn: ".,!?;:'\"()[]{}"))
+            .lowercased()
+        let isMidWordStub = (lastCleanLower.count == 1 && !["i", "a"].contains(lastCleanLower))
+            || (lastCleanLower.count == 2 && !knownValidShortTwoLetterWords.contains(lastCleanLower))
+            || knownPartialWordStubs.contains(lastCleanLower)
+        let isTinyDialogueOpener = words.count <= 2 && trimmed.count <= 14 && block.screenNormalizedBox.minY >= 0.45 && block.menuGroupID == nil
+        if isMidWordStub || isTinyDialogueOpener {
+            return nil
+        }
+        return block
     }
 
     public static func isCJKScalar(_ scalar: UnicodeScalar) -> Bool {

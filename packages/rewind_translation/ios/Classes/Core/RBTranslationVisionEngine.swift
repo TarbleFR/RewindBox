@@ -525,7 +525,9 @@ public struct RBTranslationVisionEngine: Sendable {
                 screenNormalizedBox: mapped.isNull ? clampedROI : mapped,
                 screenIndex: screen.screenIndex,
                 screenOutputRect: screen.outputRect,
-                screenSourceRect: screen.sourceRect
+                screenSourceRect: screen.sourceRect,
+                foregroundProminence: line.foregroundProminence,
+                alternativeTexts: line.alternativeTexts
             )
         }
 
@@ -1124,9 +1126,11 @@ public struct RBTranslationVisionEngine: Sendable {
                 continue
             }
             let verticalOverlap = min(pb.maxY, nb.maxY) - max(pb.minY, nb.minY)
-            let sameObservationRow =
-                (minH > 0 && abs(pb.midY - nb.midY) <= minH * 0.45 && verticalOverlap >= minH * 0.25)
-                || (minH > 0 && gapX <= avgH * 0.65 && abs(pb.midY - nb.midY) <= maxH * 0.48 && verticalOverlap >= minH * 0.15)
+            let horizontallyAdvancing = nb.minX >= pb.minX - maxH * 0.25
+            let sameObservationRow = horizontallyAdvancing
+                && minH > 0
+                && verticalOverlap >= minH * 0.42
+                && abs(pb.midY - nb.midY) <= maxH * 0.58
             if isKeyValueColonSplit && isTrailingSettingIconNoise(prefix: currentGroup, trailing: word.text) {
                 continue
             }
@@ -1232,7 +1236,11 @@ public struct RBTranslationVisionEngine: Sendable {
     /// Thread-safe orthographic & structural OCR quality score in `[0.0, 1.0]` combining Vision
     /// confidence with generic corruption signals (internal mixed-case mutations like `StarART`/`nEt`,
     /// embedded digits inside lowercase words, vowel-starved non-acronym tokens, and gibberish).
-    public static func structuralOCRQualityScore(text: String, confidence: Float) -> Double {
+    public static func structuralOCRQualityScore(
+        text: String,
+        confidence: Float,
+        languageCode: String? = nil
+    ) -> Double {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return 0.0 }
         var score = Double(min(max(confidence, 0.0), 1.0))
@@ -1277,7 +1285,11 @@ public struct RBTranslationVisionEngine: Sendable {
             let cleaned = rawToken.trimmingCharacters(in: CharacterSet(charactersIn: ".,!?;:'\"()[]{}"))
             guard !cleaned.isEmpty else { continue }
 
-            if hasTrailingSlashArtifact(rawToken) || hasLowercaseDigitCorruption(cleaned) {
+            if hasUnexpectedExtendedLatinDiacritic(cleaned, expectedLanguage: languageCode) {
+                severeCorruptTokens += 1
+            } else if isDigitForVerbProseArtifact(at: idx, in: tokens) {
+                severeCorruptTokens += 1
+            } else if hasTrailingSlashArtifact(rawToken) || hasLowercaseDigitCorruption(cleaned) {
                 severeCorruptTokens += 1
             } else if isLeadingZeroProseArtifact(at: idx, in: tokens) {
                 severeCorruptTokens += 1
@@ -1505,6 +1517,21 @@ public struct RBTranslationVisionEngine: Sendable {
             }
             let trimmed = rawToken.trimmingCharacters(in: CharacterSet(charactersIn: ".,!?;:\"()[]{}▶►•—–"))
             guard !trimmed.isEmpty else { continue }
+
+            // Catch out-of-alphabet extended Latin OCR glitches (e.g. "wệ") and digit-for-verb artifacts
+            // (e.g. "us 90 down") BEFORE the short-word (< 3 char) skip so short corrupted tokens never evade
+            // candidate disambiguation or Pass 2 refinement.
+            if hasUnexpectedExtendedLatinDiacritic(trimmed, expectedLanguage: language)
+                || isDigitForVerbProseArtifact(at: idx, in: tokens)
+            {
+                checkedWords += 1
+                misspelledWords += 1
+                severeDigitCorruptCount += 1
+                severeMisspelledTokens.append(trimmed)
+                consecutiveBad += 1
+                if consecutiveBad > maxConsecutiveBad { maxConsecutiveBad = consecutiveBad }
+                continue
+            }
 
             // Catch localized OCR digit/slash corruption inside prose (e.g. "y00 011 leed", "ACT-/",
             // "1e0/0c0", "o00000001000t") BEFORE numeric skip so long sentences never dilute gibberish!
@@ -1826,9 +1853,23 @@ public struct RBTranslationVisionEngine: Sendable {
             return false
         }
 
-        // Guard against untranslated English pronoun/word leakage inside French translation ("que we peut").
+        // Reject unexpected extended-Latin diacritics (e.g. Vietnamese "wệ" leaked into French/English)
+        // and literal digit-for-verb artifacts carried over from OCR ("let us 90 down" -> "90").
         let normTarget = targetLanguage.map { RBTranslationSettings.normalizeLanguageCode($0, allowAuto: false) }
         let normSource = sourceLanguage.map { RBTranslationSettings.normalizeLanguageCode($0, allowAuto: true) }
+        if hasUnexpectedExtendedLatinDiacritic(trimmedOut, expectedLanguage: normTarget) {
+            return false
+        }
+
+        let sourceTokens = source.split(whereSeparator: \.isWhitespace).map(String.init)
+        for idx in sourceTokens.indices where isDigitForVerbProseArtifact(at: idx, in: sourceTokens) {
+            let badDigit = sourceTokens[idx].trimmingCharacters(in: CharacterSet(charactersIn: ".,!?;:'\"()[]{}"))
+            if !badDigit.isEmpty && outWordSet.contains(badDigit.lowercased()) {
+                return false
+            }
+        }
+
+        // Guard against untranslated English pronoun/word leakage inside French translation ("que we peut").
         let crossLanguage = (normSource == nil || normSource == "auto" || normTarget == nil || normSource != normTarget)
         if crossLanguage && (normTarget == "fr" || normTarget == nil) {
             if outWordSet.contains("we") && outTokens.count >= 3 && (outWordSet.contains("que") || outWordSet.contains("peut") || outWordSet.contains("nous")) {
@@ -1920,6 +1961,67 @@ public struct RBTranslationVisionEngine: Sendable {
             return tokens[1].contains(where: \.isLetter)
         }
         return false
+    }
+
+    private static let extendedLatinAllowedPrimaryCodes: Set<String> = [
+        "vi", "pl", "cs", "sk", "tr", "ro", "hu", "lt", "lv", "hr", "sl", "sr", "az", "et",
+    ]
+
+    /// Rejects unexpected Latin Extended-A / Extended-B / Latin Extended Additional diacritics
+    /// (such as Vietnamese `"wệ"`, `U+1E00...U+1EFF`) when the expected game or target language is
+    /// a Western European language (`en`, `fr`, `es`, `de`, `it`, `pt`, `nl`), preventing Vision OCR
+    /// cross-script artifacts from leaking into translations.
+    public static func hasUnexpectedExtendedLatinDiacritic(_ text: String, expectedLanguage: String?) -> Bool {
+        if let expectedLanguage {
+            let norm = RBTranslationSettings.normalizeLanguageCode(expectedLanguage, allowAuto: true)
+            if norm != "auto" {
+                let primary = norm.lowercased().split(separator: "-").first.map(String.init) ?? norm.lowercased()
+                if nonLatinGameCodes.contains(norm) || extendedLatinAllowedPrimaryCodes.contains(primary) {
+                    return false
+                }
+            }
+        }
+        for scalar in text.unicodeScalars {
+            let v = scalar.value
+            if v >= 0x1E00 && v <= 0x1EFF {
+                return true
+            }
+            if v >= 0x0100 && v <= 0x017F {
+                if v != 0x0152 && v != 0x0153 && v != 0x0178 { // Allow French Œ / œ / Ÿ
+                    return true
+                }
+            }
+            if v >= 0x0180 && v <= 0x024F {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static let digitVerbLeftWords: Set<String> = [
+        "us", "to", "will", "shall", "must", "can", "could", "should", "would",
+        "may", "might", "let's", "lets", "i", "we", "you", "they", "he", "she",
+        "not", "don't", "dont", "please", "just", "now",
+    ]
+    private static let digitVerbRightWords: Set<String> = [
+        "down", "up", "back", "out", "in", "into", "on", "off", "to", "away",
+        "home", "there", "here", "forth", "through", "ahead", "over", "now",
+    ]
+
+    /// Detects a short digit token (`"90"` for `"go"`, `"00"` for `"do"`) mistakenly read inside an
+    /// English verb slot (e.g. `"let us 90 down to earth"`), while leaving genuine numeric phrases
+    /// (`"Find 90 coins"`, `"Level 90 now"`, `"500 gold"`, `"floor 3/5"`) completely untouched.
+    public static func isDigitForVerbProseArtifact(at index: Int, in tokens: [String]) -> Bool {
+        guard index > 0, index + 1 < tokens.count else { return false }
+        let curr = tokens[index].trimmingCharacters(in: CharacterSet(charactersIn: ".,!?;:'\"()[]{}"))
+        guard curr == "90" || curr == "00" else { return false }
+        let prev = tokens[index - 1]
+            .trimmingCharacters(in: CharacterSet(charactersIn: ".,!?;:'\"()[]{}:"))
+            .lowercased()
+        let next = tokens[index + 1]
+            .trimmingCharacters(in: CharacterSet(charactersIn: ".,!?;:'\"()[]{}:"))
+            .lowercased()
+        return digitVerbLeftWords.contains(prev) && digitVerbRightWords.contains(next)
     }
 
     private static let validSingleLetterFollowers: Set<String> = [

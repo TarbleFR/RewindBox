@@ -4509,4 +4509,424 @@ final class RewindTranslationTests: XCTestCase {
         let afterTrunc = stabilizer.update(with: [truncatedSub], clearImmediatelyOnEmpty: false, forceReplace: false, replaceProvisional: true)
         XCTAssertEqual(afterTrunc.first?.translatedText, fullDlg.translatedText)
     }
+
+    @MainActor
+    func testSegment17WordOrderAscenderDescenderLeadLineAndIntroClause() {
+        let full = CGRect(x: 0, y: 0, width: 1, height: 1)
+
+        // 1. Mixed ascender/descender word heights on the same visual line ("to cancel any letter",
+        //    "so that we may establish", "a peaceful land for", "Press START Button") MUST stay intact in order.
+        let samplesCancel: [RBTranslationVisionEngine.WordBoxSample] = [
+            .init(text: "to", screenNormalizedBox: CGRect(x: 0.16, y: 0.720, width: 0.04, height: 0.026)),
+            .init(text: "cancel", screenNormalizedBox: CGRect(x: 0.21, y: 0.716, width: 0.11, height: 0.030)),
+            .init(text: "any", screenNormalizedBox: CGRect(x: 0.34, y: 0.724, width: 0.07, height: 0.032)),
+            .init(text: "letter", screenNormalizedBox: CGRect(x: 0.43, y: 0.714, width: 0.11, height: 0.032)),
+        ]
+        XCTAssertEqual(
+            RBTranslationVisionEngine.splitWordSamplesIntoLines(samplesCancel, confidence: 0.92, screenIndex: 0, screenOutputRect: full, visualProfile: .retroPixel2D).map(\.text),
+            ["to cancel any letter"]
+        )
+
+        let samplesEstablish: [RBTranslationVisionEngine.WordBoxSample] = [
+            .init(text: "so", screenNormalizedBox: CGRect(x: 0.16, y: 0.725, width: 0.04, height: 0.022)),
+            .init(text: "that", screenNormalizedBox: CGRect(x: 0.21, y: 0.716, width: 0.07, height: 0.031)),
+            .init(text: "we", screenNormalizedBox: CGRect(x: 0.29, y: 0.725, width: 0.05, height: 0.022)),
+            .init(text: "may", screenNormalizedBox: CGRect(x: 0.35, y: 0.724, width: 0.07, height: 0.032)),
+            .init(text: "establish", screenNormalizedBox: CGRect(x: 0.44, y: 0.714, width: 0.16, height: 0.033)),
+        ]
+        XCTAssertEqual(
+            RBTranslationVisionEngine.splitWordSamplesIntoLines(samplesEstablish, confidence: 0.92, screenIndex: 0, screenOutputRect: full, visualProfile: .retroPixel2D).map(\.text),
+            ["so that we may establish"]
+        )
+
+        let samplesStart: [RBTranslationVisionEngine.WordBoxSample] = [
+            .init(text: "Press", screenNormalizedBox: CGRect(x: 0.16, y: 0.790, width: 0.10, height: 0.030)),
+            .init(text: "START", screenNormalizedBox: CGRect(x: 0.28, y: 0.786, width: 0.12, height: 0.034)),
+            .init(text: "Button", screenNormalizedBox: CGRect(x: 0.42, y: 0.787, width: 0.12, height: 0.033)),
+        ]
+        XCTAssertEqual(
+            RBTranslationVisionEngine.splitWordSamplesIntoLines(samplesStart, confidence: 0.92, screenIndex: 0, screenOutputRect: full, visualProfile: .retroPixel2D).map(\.text),
+            ["Press START Button"]
+        )
+
+        // 2. Lead instruction line ("Press B Button") MUST NEVER be dropped or detached above "To enter any letter".
+        let sixLineInstructions = [
+            RBRecognizedLine(text: "Press B Button", confidence: 0.92, screenNormalizedBox: CGRect(x: 0.16, y: 0.680, width: 0.34, height: 0.032), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "To enter any letter", confidence: 0.91, screenNormalizedBox: CGRect(x: 0.16, y: 0.720, width: 0.44, height: 0.032), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "you select.", confidence: 0.91, screenNormalizedBox: CGRect(x: 0.16, y: 0.752, width: 0.24, height: 0.032), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "Press Y Button", confidence: 0.92, screenNormalizedBox: CGRect(x: 0.16, y: 0.790, width: 0.34, height: 0.032), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "to cancel any letter", confidence: 0.91, screenNormalizedBox: CGRect(x: 0.16, y: 0.822, width: 0.46, height: 0.032), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "entry.", confidence: 0.91, screenNormalizedBox: CGRect(x: 0.16, y: 0.854, width: 0.14, height: 0.032), screenIndex: 0, screenOutputRect: full),
+        ]
+        let groupedInstructions = RBTranslationTextGrouper.group(lines: sixLineInstructions)
+        XCTAssertEqual(groupedInstructions.count, 1)
+        XCTAssertEqual(
+            groupedInstructions[0].text,
+            "Press B Button To enter any letter you select.\nPress Y Button to cancel any letter entry."
+        )
+
+        // 3. Clause opener "But first," must stay merged with "let us go down to earth", unlike "Sir COO".
+        let butFirstLines = [
+            RBRecognizedLine(text: "But first,", confidence: 0.92, screenNormalizedBox: CGRect(x: 0.16, y: 0.720, width: 0.22, height: 0.032), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "let us go down to earth", confidence: 0.92, screenNormalizedBox: CGRect(x: 0.16, y: 0.756, width: 0.56, height: 0.032), screenIndex: 0, screenOutputRect: full),
+        ]
+        let groupedButFirst = RBTranslationTextGrouper.group(lines: butFirstLines)
+        XCTAssertEqual(groupedButFirst.count, 1)
+        XCTAssertEqual(groupedButFirst[0].segments.count, 1)
+        XCTAssertEqual(groupedButFirst[0].text, "But first, let us go down to earth")
+
+        let sirCooLines = [
+            RBRecognizedLine(text: "Sir COO", confidence: 0.92, screenNormalizedBox: CGRect(x: 0.16, y: 0.720, width: 0.18, height: 0.032), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "I am the Angel sent to help you.", confidence: 0.92, screenNormalizedBox: CGRect(x: 0.16, y: 0.756, width: 0.62, height: 0.032), screenIndex: 0, screenOutputRect: full),
+        ]
+        let groupedSir = RBTranslationTextGrouper.group(lines: sirCooLines)
+        XCTAssertEqual(groupedSir.count, 1)
+        XCTAssertEqual(groupedSir[0].segments.count, 2, "Capitalized addressee heading 'Sir COO' must keep its newline break")
+    }
+
+    @MainActor
+    func testSegment17ButtonProtectionRegisterHarmonizationTypographyAndGlossary() {
+        // 1. Preserve existing normalizeForTranslation contract.
+        XCTAssertEqual(RBTranslationTextGrouper.normalizeForTranslation("PRESS B BUTTON"), "Press B button")
+
+        // 2. Protect START/SELECT & button syntax before/after neural translation.
+        let pStart = RBTranslationTextGrouper.protectButtonPromptsForTranslation(
+            "Press START Button once you have created your name.",
+            sourceLanguage: "en",
+            targetLanguage: "fr"
+        )
+        XCTAssertTrue(pStart.query.contains("the QSTARTQ button"))
+        XCTAssertEqual(
+            RBTranslationTextGrouper.restoreProtectedButtonTokens(
+                in: "Appuyez sur le QSTARTQ bouton une fois que vous avez créé votre nom.",
+                tokens: pStart.tokens,
+                targetLanguage: "fr"
+            ),
+            "Appuyez sur le bouton START une fois que vous avez créé votre nom."
+        )
+
+        let pSelect = RBTranslationTextGrouper.protectButtonPromptsForTranslation(
+            "Press SELECT to open map.",
+            sourceLanguage: "en",
+            targetLanguage: "fr"
+        )
+        XCTAssertEqual(
+            RBTranslationTextGrouper.restoreProtectedButtonTokens(
+                in: "Appuyez sur qselectq pour ouvrir la carte.",
+                tokens: pSelect.tokens,
+                targetLanguage: "fr"
+            ),
+            "Appuyez sur SELECT pour ouvrir la carte."
+        )
+
+        let pY = RBTranslationTextGrouper.protectButtonPromptsForTranslation(
+            "Press Y Button to cancel any letter entry.",
+            sourceLanguage: "en",
+            targetLanguage: "fr"
+        )
+        XCTAssertEqual(pY.query, "Press the Y button to cancel any letter entry.")
+        XCTAssertEqual(
+            RBTranslationTextGrouper.restoreProtectedButtonTokens(
+                in: "Appuyez sur la lettre Y Bouton pour annuler toute saisie.",
+                tokens: pY.tokens,
+                targetLanguage: "fr"
+            ),
+            "Appuyez sur le bouton Y pour annuler toute saisie."
+        )
+
+        // 3. French typography fix for hyphenated "S'il-vous-plaît".
+        XCTAssertEqual(
+            RBTranslationTextGrouper.polishTranslatedTypography(source: "Please", translated: "S'il-vous-plaît", targetLanguage: "fr"),
+            "S'il vous plaît"
+        )
+
+        // 4. Register consistency inside formal dialogue vs informal counter-example.
+        let harmonizedFormal = RBTranslationTextGrouper.harmonizeDialogueBlockRegister(
+            sourceSegments: ["Are you awake?", "Sir COO", "I am the Angel sent to help you recover your lost strength."],
+            translatedSegments: ["Es-tu réveillé ?", "Monsieur COO", "Je suis l'ange envoyé pour vous aider à retrouver votre force perdue."],
+            targetLanguage: "fr"
+        )
+        XCTAssertEqual(harmonizedFormal[0], "Êtes-vous réveillé ?")
+
+        let unharmonizedInformal = RBTranslationTextGrouper.harmonizeDialogueBlockRegister(
+            sourceSegments: ["Are you ready?", "Let's go!"],
+            translatedSegments: ["Es-tu prêt ?", "Allons-y !"],
+            targetLanguage: "fr"
+        )
+        XCTAssertEqual(unharmonizedInformal[0], "Es-tu prêt ?")
+
+        // 5. Universal menu glossary additions.
+        let uiCtx = RBTranslationGlossary.Context(isMenuOrShortLabel: true)
+        XCTAssertEqual(RBTranslationGlossary.lookupContextualUI(text: "Action mode", sourceLanguage: "en", targetLanguage: "fr", context: uiCtx), "Mode action")
+        XCTAssertEqual(RBTranslationGlossary.lookupContextualUI(text: "Story mode", sourceLanguage: "en", targetLanguage: "fr", context: uiCtx), "Mode histoire")
+    }
+
+    @MainActor
+    func testSegment17ExtendedLatinDiacriticAndDigitForVerbFiltering() {
+        // 1. Out-of-alphabet Vietnamese diacritic ("wệ") must fail both OCR diagnostics and trustworthiness gate.
+        let diacriticDiag = RBTranslationVisionEngine.evaluateSpellDiagnosticsOnMain(
+            texts: [
+                "so that wệ may establish a peaceful land",
+                "Cœur d'été déjà prêt",
+            ],
+            languageCode: "en",
+            visualProfile: .retroPixel2D
+        )
+        XCTAssertTrue(diacriticDiag[0].hasSevereCorruption)
+        XCTAssertFalse(
+            RBTranslationVisionEngine.isTranslationOutputTrustworthy(
+                source: "so that we may establish a peaceful land",
+                translated: "établissent que wệ ma terre est un peuple pacifique",
+                sourceLanguage: "en",
+                targetLanguage: "fr"
+            )
+        )
+        XCTAssertTrue(
+            RBTranslationVisionEngine.isTranslationOutputTrustworthy(
+                source: "Summer heart already ready",
+                translated: "Cœur d'été déjà prêt",
+                sourceLanguage: "en",
+                targetLanguage: "fr"
+            )
+        )
+        // Legitimate Vietnamese source/target must remain allowed.
+        XCTAssertFalse(RBTranslationVisionEngine.hasUnexpectedExtendedLatinDiacritic("tiếng Việt", expectedLanguage: "vi"))
+
+        // 2. Digit-for-verb ("let us 90 down to earth") must reject while genuine counts ("Find 90 coins", "500 gold") pass!
+        let digitVerbDiags = RBTranslationVisionEngine.evaluateSpellDiagnosticsOnMain(
+            texts: [
+                "But first, let us 90 down to earth.",
+                "Find 90 coins in 10 seconds.",
+                "Pay 500 gold on floor 3/5.",
+            ],
+            languageCode: "en",
+            visualProfile: .retroPixel2D
+        )
+        XCTAssertTrue(digitVerbDiags[0].hasSevereCorruption)
+        XCTAssertFalse(digitVerbDiags[1].hasSevereCorruption)
+        XCTAssertFalse(digitVerbDiags[2].hasSevereCorruption)
+        XCTAssertFalse(
+            RBTranslationVisionEngine.isTranslationOutputTrustworthy(
+                source: "But first, let us 90 down to earth.",
+                translated: "Mais d'abord, descendons 90 sur terre.",
+                sourceLanguage: "en",
+                targetLanguage: "fr"
+            )
+        )
+        XCTAssertTrue(
+            RBTranslationVisionEngine.isTranslationOutputTrustworthy(
+                source: "Find 90 coins.",
+                translated: "Trouvez 90 pièces.",
+                sourceLanguage: "en",
+                targetLanguage: "fr"
+            )
+        )
+    }
+
+    @MainActor
+    func testSegment17SpriteGhostSuppressionAndExtendedBlinkingArrowImmunity() async {
+        let full = CGRect(x: 0, y: 0, width: 1, height: 1)
+
+        // 1. Isolated short sprite hallucination in open sky ("Half" / "Demi") next to an active
+        //    multi-line dialogue box is suppressed, while standalone menu commands ("To Move", "Yes", "No", "Back") stay intact.
+        let sceneWithSpriteGhost = [
+            RBRecognizedLine(text: "Half", confidence: 0.90, screenNormalizedBox: CGRect(x: 0.45, y: 0.38, width: 0.07, height: 0.04), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "Press B Button to enter", confidence: 0.94, screenNormalizedBox: CGRect(x: 0.14, y: 0.70, width: 0.56, height: 0.036), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "any letter you select.", confidence: 0.94, screenNormalizedBox: CGRect(x: 0.14, y: 0.74, width: 0.50, height: 0.036), screenIndex: 0, screenOutputRect: full),
+        ]
+        let groupedNoGhost = RBTranslationTextGrouper.group(lines: sceneWithSpriteGhost)
+        XCTAssertEqual(groupedNoGhost.count, 1)
+        XCTAssertFalse(groupedNoGhost[0].text.contains("Half"))
+
+        let legitimateButtons = [
+            RBRecognizedLine(text: "To Move", confidence: 0.85, screenNormalizedBox: CGRect(x: 0.68, y: 0.12, width: 0.12, height: 0.045), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "Yes", confidence: 0.85, screenNormalizedBox: CGRect(x: 0.42, y: 0.44, width: 0.07, height: 0.040), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "No", confidence: 0.85, screenNormalizedBox: CGRect(x: 0.42, y: 0.52, width: 0.06, height: 0.040), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "Back", confidence: 0.85, screenNormalizedBox: CGRect(x: 0.76, y: 0.30, width: 0.08, height: 0.040), screenIndex: 0, screenOutputRect: full),
+        ]
+        let groupedValidUI = RBTranslationTextGrouper.group(lines: legitimateButtons)
+        XCTAssertEqual(groupedValidUI.count, 4, "Legitimate short UI words must remain translated: \(groupedValidUI.map(\.text))")
+
+        // 2. Blinking `▼` cursor positioned 3 grid rows above the bottom edge of a tall dark dialogue box
+        //    must STILL be classified as `isIsolatedBottomIndicatorBlink == true`, AND a static 3-segment
+        //    dialogue with moving sky + blinking `▼` must NEVER vanish across 10 consecutive ticks.
+        var gA = [UInt8](repeating: 18, count: 32 * 32)
+        var pA = [UInt8](repeating: 18, count: 32 * 32)
+        for gy in 18...30 {
+            for gx in 4...27 {
+                gA[gy * 32 + gx] = 62
+                pA[gy * 32 + gx] = 225
+            }
+        }
+        var gB = gA
+        var pB = pA
+        // Toggle 2 cells at gy == 27 (3 rows above maxY == 30) in bottom-center.
+        gB[27 * 32 + 15] = 210
+        pB[27 * 32 + 15] = 255
+        gB[27 * 32 + 16] = 210
+        pB[27 * 32 + 16] = 255
+        let sigBlinkA = RBTranslationChangeDetector.Signature(grid: gA, peakGrid: pA, gridWidth: 32, gridHeight: 32)
+        let sigBlinkB = RBTranslationChangeDetector.Signature(grid: gB, peakGrid: pB, gridWidth: 32, gridHeight: 32)
+        let tallBox = CGRect(x: 4.0 / 32.0, y: 18.0 / 32.0, width: 24.0 / 32.0, height: 13.0 / 32.0)
+        let blinkEval = RBTranslationChangeDetector.measureROIChange(previous: sigBlinkA, current: sigBlinkB, normalizedBox: tallBox)
+        XCTAssertTrue(blinkEval.isIsolatedBottomIndicatorBlink)
+
+        // Pipeline stability check across cyclic A -> B -> A arrow blink + scrolling sky.
+        func renderStaticWithBlink(skyX: CGFloat, showArrow: Bool) -> CGImage {
+            let size = CGSize(width: 768, height: 672)
+            let fmt = UIGraphicsImageRendererFormat()
+            fmt.scale = 1.0
+            fmt.opaque = true
+            return UIGraphicsImageRenderer(size: size, format: fmt).image { ctx in
+                UIColor(red: 0.22, green: 0.36, blue: 0.78, alpha: 1.0).setFill()
+                ctx.fill(CGRect(origin: .zero, size: size))
+                UIColor(white: 0.92, alpha: 1.0).setFill()
+                ctx.fill(CGRect(x: skyX.truncatingRemainder(dividingBy: 620), y: 140, width: 120, height: 48))
+
+                UIColor.black.setFill()
+                ctx.fill(CGRect(x: 72, y: 440, width: 624, height: 210))
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: UIFont.monospacedSystemFont(ofSize: 24, weight: .bold),
+                    .foregroundColor: UIColor.white,
+                ]
+                let lines = [
+                    "Are you awake?",
+                    "Sir COO",
+                    "I am the Angel sent to",
+                    "help you recover your",
+                    "lost strength.",
+                ]
+                for (i, line) in lines.enumerated() {
+                    (line as NSString).draw(at: CGPoint(x: 108, y: 454 + CGFloat(i) * 32), withAttributes: attrs)
+                }
+                if showArrow {
+                    UIColor.white.setFill()
+                    ctx.fill(CGRect(x: 374, y: 616, width: 16, height: 14))
+                }
+            }.cgImage!
+        }
+
+        let mock = MockGameTranslator(prefix: "[FR] ")
+        var settings = RBTranslationSettings.defaultSettings
+        settings.enabled = true
+        settings.sourceLanguage = "en"
+        settings.targetLanguage = "fr"
+        let worker = RBTranslationPipelineWorker(
+            settings: settings,
+            translator: mock,
+            cache: RBTranslationCache(useDiskPersistence: false),
+            metrics: RBTranslationMetricsJournal(engineId: "libretro", logURL: makeTempURL("blink_zero_drop.log")),
+            outsideRescanIntervalSeconds: 0.40,
+            maxMotionWaitSeconds: 2.20,
+            requiredSettleQuietSeconds: 0.20
+        )
+        let first = await worker.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: renderStaticWithBlink(skyX: 0, showArrow: false), screens: [.fullScreen], capturedAtUptime: 1.0, forceRefresh: true, visualProfile: .retroPixel2D)
+        ) ?? []
+        XCTAssertEqual(first.count, 1)
+
+        for step in 1...10 {
+            let res = await worker.processSingleFrame(
+                RBTranslationCapturedFrame(
+                    cgImage: renderStaticWithBlink(skyX: CGFloat(step * 45), showArrow: step % 2 == 1),
+                    screens: [.fullScreen],
+                    capturedAtUptime: 1.0 + Double(step) * 0.25,
+                    forceRefresh: false,
+                    visualProfile: .retroPixel2D
+                )
+            )
+            if let blocks = res {
+                XCTAssertEqual(blocks.count, 1, "Static dialogue with blinking arrow must NEVER disappear at step \(step)")
+            }
+        }
+        XCTAssertEqual(mock.batchCalls, 1, "Static dialogue with blinking arrow must never trigger extra translation calls")
+    }
+
+    @MainActor
+    func testSegment17TypewriterTailTrimmingAndPass2NonDuplication() async {
+        let full = CGRect(x: 0, y: 0, width: 1, height: 1)
+
+        // 1. Mid-typing fragment after completed sentence trims cleanly to the closed sentence.
+        let midFragBlock = RBGroupedTextBlock(
+            id: "s0_b0",
+            text: "In order to restore your power, you will need to rekindle the people's faith in you. But fir",
+            averageConfidence: 0.90,
+            screenNormalizedBox: CGRect(x: 0.14, y: 0.68, width: 0.72, height: 0.16),
+            overlayNormalizedBox: CGRect(x: 0.14, y: 0.68, width: 0.72, height: 0.16),
+            screenIndex: 0,
+            screenOutputRect: full,
+            lineCount: 4
+        )
+        let trimmedMid = RBTranslationTextGrouper.trimUnfinishedTypewriterTail(in: midFragBlock)
+        XCTAssertEqual(trimmedMid?.text, "In order to restore your power, you will need to rekindle the people's faith in you.")
+
+        // Incomplete short typewriter lead ("Now, al") drops to nil while typing.
+        let tinyStubBlock = RBGroupedTextBlock(
+            id: "s0_b0",
+            text: "Now, al",
+            averageConfidence: 0.88,
+            screenNormalizedBox: CGRect(x: 0.14, y: 0.70, width: 0.22, height: 0.04),
+            overlayNormalizedBox: CGRect(x: 0.14, y: 0.70, width: 0.22, height: 0.04),
+            screenIndex: 0,
+            screenOutputRect: full,
+            lineCount: 1
+        )
+        XCTAssertNil(RBTranslationTextGrouper.trimUnfinishedTypewriterTail(in: tinyStubBlock))
+
+        // Comma-terminated settled RPG clause must NOT be discarded.
+        let commaClause = RBGroupedTextBlock(
+            id: "s0_b0",
+            text: "Mysidians, who know much about the Crystals,",
+            averageConfidence: 0.92,
+            screenNormalizedBox: CGRect(x: 0.10, y: 0.05, width: 0.78, height: 0.08),
+            overlayNormalizedBox: CGRect(x: 0.10, y: 0.05, width: 0.78, height: 0.08),
+            screenIndex: 0,
+            screenOutputRect: full,
+            lineCount: 2
+        )
+        XCTAssertEqual(RBTranslationTextGrouper.trimUnfinishedTypewriterTail(in: commaClause)?.text, commaClause.text)
+
+        // 2. End-to-end Pass 2 localized retry on a 2-segment dialogue ("power.\nIn order to restore...")
+        //    must NEVER duplicate the first segment's ending word inside segment 2.
+        let size = CGSize(width: 768, height: 672)
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = 1.0
+        fmt.opaque = true
+        let twoSegImg = UIGraphicsImageRenderer(size: size, format: fmt).image { ctx in
+            UIColor.black.setFill()
+            ctx.fill(CGRect(origin: .zero, size: size))
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: UIFont.monospacedSystemFont(ofSize: 22, weight: .bold),
+                .foregroundColor: UIColor.white,
+            ]
+            let lines = [
+                "the one who sealed your",
+                "power.",
+                "In order to restore",
+                "your power, you must go.",
+            ]
+            for (i, line) in lines.enumerated() {
+                (line as NSString).draw(at: CGPoint(x: 96, y: 450 + CGFloat(i) * 38), withAttributes: attrs)
+            }
+        }.cgImage!
+
+        let mock = MockGameTranslator(prefix: "[FR] ")
+        var settings = RBTranslationSettings.defaultSettings
+        settings.enabled = true
+        settings.sourceLanguage = "en"
+        settings.targetLanguage = "fr"
+        let worker = RBTranslationPipelineWorker(
+            settings: settings,
+            translator: mock,
+            cache: RBTranslationCache(useDiskPersistence: false),
+            metrics: RBTranslationMetricsJournal(engineId: "libretro", logURL: makeTempURL("pass2_nodup.log"))
+        )
+        let res = await worker.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: twoSegImg, screens: [.fullScreen], capturedAtUptime: 1.0, forceRefresh: true, visualProfile: .retroPixel2D)
+        ) ?? []
+        let combined = res.map(\.translatedText).joined(separator: "\n")
+        XCTAssertFalse(combined.isEmpty)
+        let occurrences = combined.components(separatedBy: "the one who sealed your").count - 1
+        XCTAssertLessThanOrEqual(occurrences, 1, "Pass 2 segment replacement must never duplicate prior segment text: \(combined)")
+    }
 }

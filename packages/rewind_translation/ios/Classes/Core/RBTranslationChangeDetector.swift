@@ -298,6 +298,10 @@ public struct RBTranslationChangeDetector: Sendable {
         var maxDelta: UInt8 = 0
         var changedCells = 0
         var interiorChangedCells = 0
+        var changedMinX = gw
+        var changedMaxX = -1
+        var changedMinY = gh
+        var changedMaxY = -1
         var samples = 0
         let spanY = maxY - minY + 1
         let spanX = maxX - minX + 1
@@ -328,6 +332,10 @@ public struct RBTranslationChangeDetector: Sendable {
                 }
                 if delta >= Int(cellDeltaThreshold) {
                     changedCells += 1
+                    if gx < changedMinX { changedMinX = gx }
+                    if gx > changedMaxX { changedMaxX = gx }
+                    if gy < changedMinY { changedMinY = gy }
+                    if gy > changedMaxY { changedMaxY = gy }
                     // Ignore isolated blinking RPG advance cursors (`▼`) at bottom-center (ActRaiser, Zelda)
                     // OR bottom-right corner (Final Fantasy, Pokémon, Dragon Quest).
                     let isBottomCenterCell = isBottomRow && gx >= centerMinX && gx <= centerMaxX
@@ -342,11 +350,24 @@ public struct RBTranslationChangeDetector: Sendable {
 
         let mean = samples > 0 ? Double(totalDiff) / Double(samples) : 0.0
         let maxBlinkCells = spanY >= 6 ? 6 : (spanY >= 4 ? 4 : 3)
+        let changedSpanX = changedMaxX >= changedMinX ? (changedMaxX - changedMinX + 1) : 0
+        let changedSpanY = changedMaxY >= changedMinY ? (changedMaxY - changedMinY + 1) : 0
+        let isCompactLowerClusterBlink = samples >= 12
+            && spanY >= 4
+            && changedCells > 0
+            && changedCells <= 4
+            && changedSpanX <= 3
+            && changedSpanY <= 2
+            && (changedCells * 8 <= samples)
+            && changedMinY >= minY + spanY / 2
+            && ((changedMinX >= centerMinX && changedMaxX <= centerMaxX)
+                || (spanX >= 6 && changedMinX >= rightCornerMinX))
         let bottomBlinkOnly = samples >= 8
             && changedCells > 0
-            && changedCells <= maxBlinkCells
-            && (changedCells <= 3 || changedCells * 8 <= samples)
-            && interiorChangedCells == 0
+            && ((changedCells <= maxBlinkCells
+                && (changedCells <= 3 || changedCells * 8 <= samples)
+                && interiorChangedCells == 0)
+                || isCompactLowerClusterBlink)
         return ROIChange(
             meanDiff: mean,
             maxCellDiff: maxDelta,
