@@ -399,7 +399,8 @@
         "commit": "f7e16a7a2c8a66832034a554860cdb2901448f29",
         "note": "s2arm: pin engine 0423-0426 (run 49397873884) and record seg 30 [skip ci]"
       }
-    ]
+    ],
+    "sourceOnly": []
   },
   "images": {
     "mustChange": [
