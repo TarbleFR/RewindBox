@@ -1,8 +1,9 @@
 // Copyright 2026 RewindBox
 // Licensed under GPLv3 or any later version.
 //
-// Complete Native Apple Metal 3.0 PlayStation 1 GPU RHI Backend for BeetleMetalCore.
-// Transposes Beetle PSX HW Lots 1-30 into native Apple Silicon TBDR Metal 3.0:
+// Complete Native Apple Metal 4 PlayStation 1 GPU RHI Backend for BeetleMetalCore
+// (with automatic Metal 3 fallback on iOS < 26).
+// Transposes Beetle PSX HW Lots 1-30 into native Apple Silicon TBDR Metal 4:
 //   - Direct 16-bit MTLPixelFormatA1BGR5Unorm (RGB555 + 1-bit STP/Mask, 64 MiB at 8192x4096
 //     vs 128 MiB RGBA8) with exact 8/255 raw texture fidelity, post-blend 4-op ALU Bayer
 //     dithering, Apple GPU LCC, and seamless in-place upgrade to RGBA8Unorm for HD textures
@@ -24,6 +25,7 @@
 //     supersampling, PS1-scale edge-preserving adaptive smoothing, and unchanged-frame skip.
 
 #import "rhi_lib_metal.h"
+#import "mtl4_context.h"
 #import "mtl_presentation.h"
 #import "psx_shader_common.h"
 
@@ -458,7 +460,7 @@ struct MetalRHIState {
     bool a1bgr5Renderable = false;
 
     id<MTLDevice> device = nil;
-    id<MTLCommandQueue> queue = nil;
+    BeetleMetal::MetalRuntime rt;
     id<MTLLibrary> library = nil;
     id<MTLBinaryArchive> binaryArchive = nil;
     NSString* archivePath = nil;
@@ -473,7 +475,6 @@ struct MetalRHIState {
     uint32_t vramUploadCursor = 0;
     id<MTLBuffer> vramReadbackBuf = nil;
     std::vector<PendingVramBlit> pendingVramBlits;
-    id<MTLCommandBuffer> activeFrameCmd = nil;
     double frameMidGpuMs = 0.0;
 
     // Exact 16x16 FBAtlas provenance & O(1) texel-classification version counters
@@ -747,7 +748,8 @@ static void OpenBinaryArchive() {
                               withIntermediateDirectories:YES
                                                attributes:nil
                                                     error:nil];
-    gMtl.archivePath = [dir stringByAppendingPathComponent:@"beetle_metal_pso_v3.metallib"];
+    gMtl.archivePath = [dir stringByAppendingPathComponent:
+        gMtl.rt.IsMetal4Active() ? @"beetle_metal4_pso_v4.metallib" : @"beetle_metal_pso_v3.metallib"];
     MTLBinaryArchiveDescriptor* desc = [MTLBinaryArchiveDescriptor new];
     if ([[NSFileManager defaultManager] isReadableFileAtPath:gMtl.archivePath]) {
         desc.url = [NSURL fileURLWithPath:gMtl.archivePath];
@@ -992,6 +994,7 @@ static TTGpuImage* MtlTTUploadLevels(void*, const LoadedLevels* levels) {
     desc.usage = MTLTextureUsageShaderRead;
     id<MTLTexture> tex = [gMtl.device newTextureWithDescriptor:desc];
     if (!tex) return nullptr;
+    gMtl.rt.TrackAllocation(tex);
 
     size_t totalBytes = 0;
     for (int i = 0; i < levels->count; ++i) {
@@ -1023,6 +1026,7 @@ static void MtlTTRelease(void*, TTGpuImage* img) {
     if (!img) return;
     auto* h = reinterpret_cast<MetalHdImage*>(img);
     if (h->refCount.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+        if (h->texture) gMtl.rt.RetireAllocation(h->texture);
         h->texture = nil;
         delete h;
         if (gMtl.hdActiveCount > 0) gMtl.hdActiveCount--;
@@ -1041,6 +1045,8 @@ static size_t MtlTTVramBytes(void*, TTGpuImage* img) {
     return img ? reinterpret_cast<MetalHdImage*>(img)->vramBytes : 0u;
 }
 
+static void EnsureFrameSlotAcquired();
+
 static TTGpuImage* MtlTTPageBegin(void*, TTGpuImage* reuse, int width, int height, int mipLevels) {
     if (!gMtl.device || width <= 0 || height <= 0) return nullptr;
     mipLevels = std::max(1, mipLevels);
@@ -1055,26 +1061,22 @@ static TTGpuImage* MtlTTPageBegin(void*, TTGpuImage* reuse, int width, int heigh
         desc.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
         id<MTLTexture> tex = [gMtl.device newTextureWithDescriptor:desc];
         if (!tex) return nullptr;
+        gMtl.rt.TrackAllocation(tex);
         h = new MetalHdImage();
         h->texture = tex;
         h->width = (uint32_t)width;
         h->height = (uint32_t)height;
         h->vramBytes = size_t(width) * size_t(height) * 4u * 4u / 3u;
     }
-    id<MTLCommandBuffer> cmd = [gMtl.queue commandBuffer];
-    MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
-    rp.colorAttachments[0].texture = h->texture;
-    rp.colorAttachments[0].loadAction = MTLLoadActionClear;
-    rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0);
-    rp.colorAttachments[0].storeAction = MTLStoreActionStore;
-    id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:rp];
-    [enc endEncoding];
-    [cmd commit];
+    if (!gMtl.frameSlotAcquired) {
+        EnsureFrameSlotAcquired();
+    }
+    gMtl.rt.EncodeClearTexture(h->texture, MTLClearColorMake(0, 0, 0, 0), false);
     return reinterpret_cast<TTGpuImage*>(h);
 }
 
 static void MtlTTPageBlit(void*, TTGpuImage* page, TTGpuImage* src, const TTPageBlit* b) {
-    if (!page || !src || !b || !gMtl.queue) return;
+    if (!page || !src || !b || !gMtl.initialized) return;
     auto* dstH = reinterpret_cast<MetalHdImage*>(page);
     auto* srcH = reinterpret_cast<MetalHdImage*>(src);
     if (!dstH->texture || !srcH->texture) return;
@@ -1087,30 +1089,27 @@ static void MtlTTPageBlit(void*, TTGpuImage* page, TTGpuImage* src, const TTPage
                                           srcH->height - std::min(srcH->height, (uint32_t)std::max(0, b->src_y))));
     if (cw == 0 || ch == 0) return;
 
-    id<MTLCommandBuffer> cmd = [gMtl.queue commandBuffer];
-    id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
-    [blit copyFromTexture:srcH->texture
-              sourceSlice:0
-              sourceLevel:0
-             sourceOrigin:MTLOriginMake((NSUInteger)std::max(0, b->src_x), (NSUInteger)std::max(0, b->src_y), 0)
-               sourceSize:MTLSizeMake(cw, ch, 1)
-                toTexture:dstH->texture
-         destinationSlice:0
-         destinationLevel:0
-        destinationOrigin:MTLOriginMake((NSUInteger)std::max(0, b->dst_x), (NSUInteger)std::max(0, b->dst_y), 0)];
-    [blit endEncoding];
-    [cmd commit];
+    if (!gMtl.frameSlotAcquired) {
+        EnsureFrameSlotAcquired();
+    }
+    BeetleMetal::TexToTexCopyItem ci{};
+    ci.srcX = (uint32_t)std::max(0, b->src_x);
+    ci.srcY = (uint32_t)std::max(0, b->src_y);
+    ci.dstX = (uint32_t)std::max(0, b->dst_x);
+    ci.dstY = (uint32_t)std::max(0, b->dst_y);
+    ci.w = cw;
+    ci.h = ch;
+    gMtl.rt.EncodeCopyTextureToTexture(srcH->texture, dstH->texture, &ci, 1u);
 }
 
 static void MtlTTPageEnd(void*, TTGpuImage* page) {
-    if (!page || !gMtl.queue) return;
+    if (!page || !gMtl.initialized) return;
     auto* h = reinterpret_cast<MetalHdImage*>(page);
     if (h->texture && h->texture.mipmapLevelCount > 1) {
-        id<MTLCommandBuffer> cmd = [gMtl.queue commandBuffer];
-        id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
-        [blit generateMipmapsForTexture:h->texture];
-        [blit endEncoding];
-        [cmd commit];
+        if (!gMtl.frameSlotAcquired) {
+            EnsureFrameSlotAcquired();
+        }
+        gMtl.rt.EncodeGenerateMipmaps(h->texture);
     }
 }
 
@@ -1278,10 +1277,10 @@ static void SyncTextureTrackerOnEmuThread(bool reloadFromDisk) {
 // ============================================================================
 
 // Forward declarations
-static void EncodeBatchesToCommandBuffer(id<MTLCommandBuffer> cmd, bool isEndOfFrame);
-static void ResolveSurfaceRectToVram16(id<MTLCommandBuffer> cmd, int surfIdx,
+static void EncodeBatchesToCommandBuffer(bool isEndOfFrame);
+static void ResolveSurfaceRectToVram16(int surfIdx,
                                        uint32_t ix, uint32_t iy, uint32_t iw, uint32_t ih);
-static void ResolveDirtyBlocksOfSurface(id<MTLCommandBuffer> cmd, int surfIdx, const BlockMask& reqMask);
+static void ResolveDirtyBlocksOfSurface(int surfIdx, const BlockMask& reqMask);
 static void ResolveHiResToVram16(uint16_t x, uint16_t y, uint16_t w, uint16_t h, bool syncCpu,
                                  MetalSyncReason reason = MetalSyncReason::CpuReadback);
 
@@ -1321,47 +1320,41 @@ static void EnsureFrameSlotAcquired() {
     gMtl.ringIndex = (gMtl.ringIndex + 1u) % kMaxInFlight;
     gMtl.vertexRingCursor = 0;
     gMtl.vramUploadCursor = 0;
+    gMtl.rt.BeginSlot(gMtl.ringIndex);
 }
 
-static id<MTLCommandBuffer> EnsureFrameCmd() {
-    if (!gMtl.activeFrameCmd && gMtl.queue) {
-        gMtl.activeFrameCmd = [gMtl.queue commandBuffer];
-        gMtl.activeFrameCmd.label = @"BeetleMetalFrame";
-    }
-    return gMtl.activeFrameCmd;
-}
-
-static void FlushPendingVramBlitsToCmd(id<MTLCommandBuffer> cmd) {
-    if (gMtl.pendingVramBlits.empty() || !cmd || !gMtl.vram16Tex) return;
-    id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
+static void FlushPendingVramBlitsToCmd() {
+    if (gMtl.pendingVramBlits.empty() || !gMtl.vram16Tex) return;
+    std::vector<BeetleMetal::BufferToTexCopyItem> items;
+    items.reserve(gMtl.pendingVramBlits.size());
     for (const auto& b : gMtl.pendingVramBlits) {
         id<MTLBuffer> srcBuf = gMtl.vramUploadRing[b.ringSlot];
         if (!srcBuf || b.w == 0 || b.h == 0) continue;
-        [blit copyFromBuffer:srcBuf
-                sourceOffset:b.srcOffset
-           sourceBytesPerRow:b.bytesPerRow
-         sourceBytesPerImage:size_t(b.bytesPerRow) * size_t(b.h)
-                  sourceSize:MTLSizeMake(b.w, b.h, 1)
-                   toTexture:gMtl.vram16Tex
-            destinationSlice:0
-            destinationLevel:0
-           destinationOrigin:MTLOriginMake(b.dstX, b.dstY, 0)];
+        BeetleMetal::BufferToTexCopyItem ci{};
+        ci.srcBuf = srcBuf;
+        ci.srcOffset = b.srcOffset;
+        ci.bytesPerRow = b.bytesPerRow;
+        ci.dstX = b.dstX;
+        ci.dstY = b.dstY;
+        ci.w = b.w;
+        ci.h = b.h;
+        items.push_back(ci);
     }
-    [blit endEncoding];
+    if (!items.empty()) {
+        gMtl.rt.EncodeCopyBuffersToTexture(items.data(), items.size(), gMtl.vram16Tex);
+    }
     gMtl.pendingVramBlits.clear();
 }
 
 static void CommitActiveFrameCmdSync(MetalSyncReason reason) {
-    if (!gMtl.activeFrameCmd) return;
-    id<MTLCommandBuffer> cb = gMtl.activeFrameCmd;
-    gMtl.activeFrameCmd = nil;
+    if (!gMtl.rt.IsFrameCmdOpen()) return;
     const double t0 = NowMs();
-    [cb commit];
-    [cb waitUntilCompleted];
+    double gpuMs = 0.0;
+    gMtl.rt.CommitFrameSync(gpuMs);
     const double waitMs = NowMs() - t0;
     RecordSyncWait(reason, waitMs);
-    if (cb.GPUEndTime > cb.GPUStartTime) {
-        gMtl.frameMidGpuMs += (cb.GPUEndTime - cb.GPUStartTime) * 1000.0;
+    if (gpuMs > 0.0) {
+        gMtl.frameMidGpuMs += gpuMs;
     }
 }
 
@@ -1386,7 +1379,7 @@ static bool StageMaskedUploadAsyncToVram16(uint16_t x, uint16_t y, uint16_t w, u
 
     gMtl.vramUploadCursor = (gMtl.vramUploadCursor + 15u) & ~15u;
     if (size_t(gMtl.vramUploadCursor) + needed > kVramUploadRingBytes) {
-        EncodeBatchesToCommandBuffer(EnsureFrameCmd(), false);
+        EncodeBatchesToCommandBuffer(false);
         CommitActiveFrameCmdSync(MetalSyncReason::StagingRingFull);
         gMtl.vramUploadCursor = 0;
     }
@@ -1408,35 +1401,28 @@ static bool StageMaskedUploadAsyncToVram16(uint16_t x, uint16_t y, uint16_t w, u
         gMtl.vramUploadCursor = off + rb * sr.h;
     }
 
-    id<MTLCommandBuffer> cmd = EnsureFrameCmd();
-    FlushPendingVramBlitsToCmd(cmd);
+    FlushPendingVramBlitsToCmd();
 
-    id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
+    BeetleMetal::BufferToTexCopyItem copies[4] = {};
     for (int r = 0; r < nSub; ++r) {
         const auto& sr = subs[r];
-        [blit copyFromBuffer:ringBuf
-                sourceOffset:offsets[r]
-           sourceBytesPerRow:rowBytesArr[r]
-         sourceBytesPerImage:size_t(rowBytesArr[r]) * size_t(sr.h)
-                  sourceSize:MTLSizeMake(sr.w, sr.h, 1)
-                   toTexture:gMtl.vramCopyScratchTex
-            destinationSlice:0
-            destinationLevel:0
-           destinationOrigin:MTLOriginMake(sr.x, sr.y, 0)];
+        copies[r].srcBuf = ringBuf;
+        copies[r].srcOffset = offsets[r];
+        copies[r].bytesPerRow = rowBytesArr[r];
+        copies[r].dstX = sr.x;
+        copies[r].dstY = sr.y;
+        copies[r].w = sr.w;
+        copies[r].h = sr.h;
     }
-    [blit endEncoding];
-
     PSXVramOpParams cp{};
     cp.src_rect = { x, y, w, h };
     cp.dst_rect = { x, y, w, h };
     cp.flags = { (1u << 6) | (set_mask ? (1u << 7) : 0u), 0u, 0u, 0u };
-    id<MTLComputeCommandEncoder> ce = [cmd computeCommandEncoder];
-    [ce setComputePipelineState:gMtl.vramCopyPso];
-    [ce setTexture:gMtl.vramCopyScratchTex atIndex:0];
-    [ce setTexture:gMtl.vram16Tex atIndex:1];
-    [ce setBytes:&cp length:sizeof(cp) atIndex:0];
-    [ce dispatchThreads:MTLSizeMake(w, h, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
-    [ce endEncoding];
+    // Metal 4 fuses Buffer->ScratchTex copy + intra-encoder barrier + vramCopy compute into ONE encoder!
+    gMtl.rt.EncodeFusedBufferCopyAndCompute(
+        copies, size_t(nSub), gMtl.vramCopyScratchTex,
+        gMtl.vramCopyPso, gMtl.vramCopyScratchTex, gMtl.vram16Tex,
+        &cp, sizeof(cp), w, h);
     return true;
 }
 
@@ -1457,8 +1443,8 @@ static void StageVramRectUpload(uint32_t x, uint32_t y, uint32_t w, uint32_t h) 
 
     gMtl.vramUploadCursor = (gMtl.vramUploadCursor + 15u) & ~15u;
     if (size_t(gMtl.vramUploadCursor) + needed > kVramUploadRingBytes) {
-        // Ring full (>4 MiB CPU VRAM uploads in one frame): flush cleanly on activeFrameCmd
-        EncodeBatchesToCommandBuffer(EnsureFrameCmd(), false);
+        // Ring full (>4 MiB CPU VRAM uploads in one frame): flush cleanly on active frame CB
+        EncodeBatchesToCommandBuffer(false);
         CommitActiveFrameCmdSync(MetalSyncReason::StagingRingFull);
         gMtl.vramUploadCursor = 0;
     }
@@ -1556,14 +1542,24 @@ static id<MTLTexture> BorrowOrAllocSurfaceTex(uint32_t tw, uint32_t th, MTLPixel
     cd.storageMode = MTLStorageModePrivate;
     // Note: intentionally omit MTLTextureUsageShaderWrite so Apple GPU Lossless Color Compression (LCC) stays active!
     cd.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
-    return [gMtl.device newTextureWithDescriptor:cd];
+    id<MTLTexture> tex = [gMtl.device newTextureWithDescriptor:cd];
+    if (tex) gMtl.rt.TrackAllocation(tex);
+    return tex;
 }
 
 static void ReturnSurfaceTexToPool(id<MTLTexture> tex, uint32_t tw, uint32_t th,
                                    MTLPixelFormat fmt, bool immediateRelease) {
-    if (!tex || immediateRelease) return;
+    if (!tex) return;
+    if (immediateRelease) {
+        gMtl.rt.RetireAllocation(tex);
+        return;
+    }
     const size_t bytes = EstimateTexBytes(tw, th, fmt);
-    if (bytes > kMaxSingleRecycledBytes) return; // Never pin giant 480i/16x textures (>96 MiB) in pool
+    if (bytes > kMaxSingleRecycledBytes) {
+        // Never pin giant 480i/16x textures (>96 MiB) in pool; defer-release safely on Metal 4
+        gMtl.rt.RetireAllocation(tex);
+        return;
+    }
 
     size_t totalBytes = 0;
     for (const auto& r : gMtl.recycledPool) {
@@ -1580,6 +1576,7 @@ static void ReturnSurfaceTexToPool(id<MTLTexture> tex, uint32_t tw, uint32_t th,
         }
         if (evictIdx < 0) break;
         totalBytes -= gMtl.recycledPool[evictIdx].bytes;
+        if (gMtl.recycledPool[evictIdx].tex) gMtl.rt.RetireAllocation(gMtl.recycledPool[evictIdx].tex);
         gMtl.recycledPool[evictIdx] = RecycledSurfaceTex{};
     }
 
@@ -1593,7 +1590,10 @@ static void ReturnSurfaceTexToPool(id<MTLTexture> tex, uint32_t tw, uint32_t th,
         }
     }
     if (slot >= 0) {
+        if (gMtl.recycledPool[slot].tex) gMtl.rt.RetireAllocation(gMtl.recycledPool[slot].tex);
         gMtl.recycledPool[slot] = { tex, tw, th, fmt, gMtl.frameCounter, bytes };
+    } else {
+        gMtl.rt.RetireAllocation(tex);
     }
 }
 
@@ -1606,23 +1606,23 @@ static bool SurfaceReferencedByPendingBatches(int surfIdx) {
 
 // Safely evict a surface: ALWAYS asynchronously resolves any dirty VRAM blocks back into
 // 1x vram16Tex BEFORE releasing colorTex so VRAM data is never lost, with ZERO global CPU stall!
-static void EvictSurfaceSafe(int idx, id<MTLCommandBuffer> asyncCmd, bool immediateRelease) {
+static void EvictSurfaceSafe(int idx, bool immediateRelease) {
     if (idx < 0 || idx >= (int)kMaxSurfaces) return;
     MetalVramSurface& s = gMtl.surfaces[idx];
     if (!s.active) return;
 
-    if (s.colorTex && BlockMaskAny(s.dirtyBlocks) && gMtl.queue) {
-        id<MTLCommandBuffer> cmd = asyncCmd ? asyncCmd : EnsureFrameCmd();
+    if (s.colorTex && BlockMaskAny(s.dirtyBlocks) && gMtl.initialized) {
         if (SurfaceReferencedByPendingBatches(idx)) {
-            EncodeBatchesToCommandBuffer(cmd, false);
+            EncodeBatchesToCommandBuffer(false);
         } else {
-            FlushPendingVramBlitsToCmd(cmd);
+            FlushPendingVramBlitsToCmd();
         }
         const BlockMask allDirty = s.dirtyBlocks;
-        ResolveDirtyBlocksOfSurface(cmd, idx, allDirty);
+        ResolveDirtyBlocksOfSurface(idx, allDirty);
     }
 
     ReturnSurfaceTexToPool(s.colorTex, s.texW, s.texH, s.format, immediateRelease);
+    if (s.depthTex) gMtl.rt.RetireAllocation(s.depthTex);
     s = MetalVramSurface{};
     if (gMtl.lastClipSurfIdx == idx) gMtl.lastClipSurfIdx = -1;
     if (gMtl.lastDispSurfIdx == idx) gMtl.lastDispSurfIdx = -1;
@@ -1632,7 +1632,7 @@ static void EvictSurfaceSafe(int idx, id<MTLCommandBuffer> asyncCmd, bool immedi
     }
 }
 
-static void ReclaimIdleResources(id<MTLCommandBuffer> cmd, int activeDispIdx) {
+static void ReclaimIdleResources(int activeDispIdx) {
     uint32_t dispW = 320, dispH = 240;
     CurrentDisplayDimensions(dispW, dispH);
 
@@ -1643,6 +1643,7 @@ static void ReclaimIdleResources(id<MTLCommandBuffer> cmd, int activeDispIdx) {
         if (!s.active || !s.colorTex) continue;
         if (gMtl.cfg.memoryless_depth != 0 && s.depthStoragePrivate &&
             gMtl.frameCounter > s.lastDepthSplitFrame + kDepthDemoteFrames) {
+            if (s.depthTex) gMtl.rt.RetireAllocation(s.depthTex);
             s.depthTex = nil;
             s.depthStoragePrivate = false;
             s.pendingDepthClear = true;
@@ -1652,17 +1653,19 @@ static void ReclaimIdleResources(id<MTLCommandBuffer> cmd, int activeDispIdx) {
         const bool isOversized = (s.vramW > dispW + 64u) || (s.vramH > dispH + 64u);
         const uint64_t threshold = isOversized ? kIdleOversizedEvictFrames : kIdleSurfaceEvictFrames;
         if (gMtl.frameCounter > s.lastUsedFrame + threshold) {
-            EvictSurfaceSafe(i, cmd, isOversized);
+            EvictSurfaceSafe(i, isOversized);
         }
     }
     // 2. Release pooled textures untouched for > kIdlePoolEvictFrames
     for (auto& r : gMtl.recycledPool) {
         if (r.tex && gMtl.frameCounter > r.freedFrame + kIdlePoolEvictFrames) {
+            gMtl.rt.RetireAllocation(r.tex);
             r = RecycledSurfaceTex{};
         }
     }
     // 3. Release idle scanoutTex after kIdlePoolEvictFrames on direct present path
     if (gMtl.scanoutTex && gMtl.frameCounter > gMtl.scanoutLastUsedFrame + kIdlePoolEvictFrames) {
+        gMtl.rt.RetireAllocation(gMtl.scanoutTex);
         gMtl.scanoutTex = nil;
         gMtl.scanoutW = gMtl.scanoutH = 0;
         gMtl.scanoutFmt = MTLPixelFormatInvalid;
@@ -1671,13 +1674,12 @@ static void ReclaimIdleResources(id<MTLCommandBuffer> cmd, int activeDispIdx) {
 }
 
 // GPU cross-format surface copy (e.g., A1BGR5Unorm -> RGBA8Unorm upgrade or cross-format GP0 80h)
-static void EncodeCrossFormatBlit(id<MTLCommandBuffer> cmd,
-                                  id<MTLTexture> srcTex,
+static void EncodeCrossFormatBlit(id<MTLTexture> srcTex,
                                   const float srcUv[4],
                                   id<MTLTexture> dstTex,
                                   const float dstVp[4],
                                   bool clearDstFirst) {
-    if (!cmd || !srcTex || !dstTex) return;
+    if (!srcTex || !dstTex) return;
     id<MTLRenderPipelineState> pso = GetOrBuildBlitPSO(dstTex.pixelFormat);
     if (!pso) return;
 
@@ -1694,25 +1696,19 @@ static void EncodeCrossFormatBlit(id<MTLCommandBuffer> cmd,
     u.grade_b = { 1.0f, 0.0f, 0.0f, 0.0f };
     u.grade_d = { 0.0f, 1.0f, 1.0f, 1.0f };
 
-    MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
-    rp.colorAttachments[0].texture = dstTex;
-    rp.colorAttachments[0].loadAction = clearDstFirst ? MTLLoadActionClear : MTLLoadActionLoad;
-    rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0);
-    rp.colorAttachments[0].storeAction = MTLStoreActionStore;
-
-    id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:rp];
-    [enc setRenderPipelineState:pso];
-    [enc setVertexBytes:&u length:sizeof(u) atIndex:0];
-    [enc setFragmentBytes:&u length:sizeof(u) atIndex:0];
-    [enc setFragmentTexture:srcTex atIndex:0];
-    [enc setFragmentTexture:srcTex atIndex:1];
-    [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
-    [enc endEncoding];
+    gMtl.rt.EncodeFullscreenPass(
+        pso, dstTex,
+        clearDstFirst ? MTLLoadActionClear : MTLLoadActionLoad,
+        MTLClearColorMake(0, 0, 0, 0),
+        srcTex, srcTex, nil,
+        &u, sizeof(u), true,
+        MTLPrimitiveTypeTriangleStrip, 4u, false);
 }
 
 static void EnsureDepthTexture(MetalVramSurface& s, bool forcePrivate) {
     const bool needDepth = (gMtl.cfg.pgxp_depth_buffer != 0);
     if (!needDepth) {
+        if (s.depthTex) gMtl.rt.RetireAllocation(s.depthTex);
         s.depthTex = nil;
         s.depthStoragePrivate = false;
         s.pendingDepthClear = true;
@@ -1723,6 +1719,7 @@ static void EnsureDepthTexture(MetalVramSurface& s, bool forcePrivate) {
         (!wantPrivate || s.depthStoragePrivate)) {
         return;
     }
+    if (s.depthTex) gMtl.rt.RetireAllocation(s.depthTex);
     MTLTextureDescriptor* dd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float
                                                                                   width:s.texW
                                                                                  height:s.texH
@@ -1730,6 +1727,7 @@ static void EnsureDepthTexture(MetalVramSurface& s, bool forcePrivate) {
     dd.storageMode = wantPrivate ? MTLStorageModePrivate : MTLStorageModeMemoryless;
     dd.usage = MTLTextureUsageRenderTarget;
     s.depthTex = [gMtl.device newTextureWithDescriptor:dd];
+    if (wantPrivate && s.depthTex) gMtl.rt.TrackAllocation(s.depthTex);
     s.depthStoragePrivate = wantPrivate;
     s.pendingDepthClear = true;
 }
@@ -1748,8 +1746,8 @@ static bool AllocateSurfaceTextures(MetalVramSurface& s, bool preserveOnFormatCh
     const MTLPixelFormat oldFmt = s.format;
     const bool hadPixels = (oldTex != nil && !s.pendingClear && preserveOnFormatChange);
 
-    if (hadPixels && !gMtl.batches.empty() && gMtl.queue) {
-        EncodeBatchesToCommandBuffer(EnsureFrameCmd(), false);
+    if (hadPixels && !gMtl.batches.empty() && gMtl.initialized) {
+        EncodeBatchesToCommandBuffer(false);
     }
 
     id<MTLTexture> newTex = BorrowOrAllocSurfaceTex(tw, th, fmt);
@@ -1761,9 +1759,9 @@ static bool AllocateSurfaceTextures(MetalVramSurface& s, bool preserveOnFormatCh
     s.format = fmt;
     EnsureDepthTexture(s, false);
 
-    if (hadPixels && gMtl.queue) {
+    if (hadPixels && gMtl.initialized) {
         const float full[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
-        EncodeCrossFormatBlit(EnsureFrameCmd(), oldTex, full, s.colorTex, full, true);
+        EncodeCrossFormatBlit(oldTex, full, s.colorTex, full, true);
         s.pendingClear = false;
     } else {
         s.pendingClear = true;
@@ -1858,7 +1856,7 @@ static int AcquireSurfaceForRect(uint32_t x0, uint32_t y0, uint32_t w, uint32_t 
             if (s.vramX <= x0 && s.vramY <= y0 &&
                 (s.vramX + s.vramW) >= (x0 + w) && (s.vramY + s.vramH) >= (y0 + h) &&
                 ((s.vramW > refW + 64u) || (s.vramH > refH + 64u))) {
-                EvictSurfaceSafe(i, EnsureFrameCmd(), true);
+                EvictSurfaceSafe(i, true);
             }
         }
     }
@@ -1893,8 +1891,8 @@ static int AcquireSurfaceForRect(uint32_t x0, uint32_t y0, uint32_t w, uint32_t 
         const MTLPixelFormat oldFmt = s.format;
         const bool hadPixels = (oldTex != nil && !s.pendingClear);
 
-        if (!gMtl.batches.empty() && gMtl.queue) {
-            EncodeBatchesToCommandBuffer(EnsureFrameCmd(), false);
+        if (!gMtl.batches.empty() && gMtl.initialized) {
+            EncodeBatchesToCommandBuffer(false);
         }
 
         uint32_t nw = w, nh = h;
@@ -1904,13 +1902,13 @@ static int AcquireSurfaceForRect(uint32_t x0, uint32_t y0, uint32_t w, uint32_t 
         s.vramW = nw;
         s.vramH = nh;
         s.colorTex = nil;
+        if (s.depthTex) gMtl.rt.RetireAllocation(s.depthTex);
         s.depthTex = nil;
         s.depthStoragePrivate = false;
         s.lastUsedFrame = gMtl.frameCounter;
         AllocateSurfaceTextures(s, false);
 
-        if (hadPixels && s.colorTex && gMtl.queue) {
-            id<MTLCommandBuffer> cmd = EnsureFrameCmd();
+        if (hadPixels && s.colorTex && gMtl.initialized) {
             if (s.format == oldFmt) {
                 const float sx = float(s.texW) / float(s.vramW);
                 const float sy = float(s.texH) / float(s.vramH);
@@ -1919,20 +1917,13 @@ static int AcquireSurfaceForRect(uint32_t x0, uint32_t y0, uint32_t w, uint32_t 
                 const uint32_t cw = std::min(oldTexW, s.texW - std::min(s.texW, dstOx));
                 const uint32_t ch = std::min(oldTexH, s.texH - std::min(s.texH, dstOy));
                 if (cw > 0 && ch > 0) {
-                    MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
-                    rp.colorAttachments[0].texture = s.colorTex;
-                    rp.colorAttachments[0].loadAction = MTLLoadActionClear;
-                    rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0);
-                    rp.colorAttachments[0].storeAction = MTLStoreActionStore;
-                    id<MTLRenderCommandEncoder> ce = [cmd renderCommandEncoderWithDescriptor:rp];
-                    [ce endEncoding];
-
-                    id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
-                    [blit copyFromTexture:oldTex sourceSlice:0 sourceLevel:0
-                             sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(cw, ch, 1)
-                                toTexture:s.colorTex destinationSlice:0 destinationLevel:0
-                        destinationOrigin:MTLOriginMake(dstOx, dstOy, 0)];
-                    [blit endEncoding];
+                    gMtl.rt.EncodeClearTexture(s.colorTex, MTLClearColorMake(0, 0, 0, 0), false);
+                    BeetleMetal::TexToTexCopyItem ci{};
+                    ci.dstX = dstOx;
+                    ci.dstY = dstOy;
+                    ci.w = cw;
+                    ci.h = ch;
+                    gMtl.rt.EncodeCopyTextureToTexture(oldTex, s.colorTex, &ci, 1u);
                 }
             } else {
                 const float full[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
@@ -1942,7 +1933,7 @@ static int AcquireSurfaceForRect(uint32_t x0, uint32_t y0, uint32_t w, uint32_t 
                     float(oldW) / float(s.vramW),
                     float(oldH) / float(s.vramH),
                 };
-                EncodeCrossFormatBlit(cmd, oldTex, full, s.colorTex, vp, true);
+                EncodeCrossFormatBlit(oldTex, full, s.colorTex, vp, true);
             }
             s.pendingClear = false;
         }
@@ -1973,7 +1964,7 @@ static int AcquireSurfaceForRect(uint32_t x0, uint32_t y0, uint32_t w, uint32_t 
         }
     }
     if (gMtl.surfaces[pick].active) {
-        EvictSurfaceSafe(pick, EnsureFrameCmd(), false);
+        EvictSurfaceSafe(pick, false);
     }
 
     uint32_t nw = w, nh = h;
@@ -2197,9 +2188,9 @@ static bool BatchReadBlocksOverlap(uint32_t x, uint32_t y, uint32_t w, uint32_t 
 // Asynchronous WAR hazard resolution: encodes pending draw batches onto activeFrameCmd
 // BEFORE the subsequent VRAM upload blit — ZERO [cmd commit] and ZERO [cmd waitUntilCompleted]!
 static void FlushPendingBatchesIfVramOverlap(uint16_t x, uint16_t y, uint16_t w, uint16_t h) {
-    if (gMtl.batches.empty() || !gMtl.batchReadsVram || !gMtl.queue || !w || !h) return;
+    if (gMtl.batches.empty() || !gMtl.batchReadsVram || !gMtl.initialized || !w || !h) return;
     if (!BatchReadBlocksOverlap(x, y, w, h)) return;
-    EncodeBatchesToCommandBuffer(EnsureFrameCmd(), false);
+    EncodeBatchesToCommandBuffer(false);
 }
 
 static void ReleaseBatchResources() {
@@ -2220,18 +2211,25 @@ static void ReleaseBatchResources() {
     }
 }
 
-static void EncodeBatchesToCommandBuffer(id<MTLCommandBuffer> cmd, bool isEndOfFrame) {
+static void EncodeBatchesToCommandBuffer(bool isEndOfFrame) {
     const uint64_t encT0 = NowUptimeNs();
-    FlushPendingVramBlitsToCmd(cmd);
+    FlushPendingVramBlitsToCmd();
     if (gMtl.batches.empty()) {
+        gMtl.winEncodeNs += (NowUptimeNs() - encT0);
+        return;
+    }
+    if (!gMtl.rt.EnsureFrameCommandBuffer()) {
+        ReleaseBatchResources();
         gMtl.winEncodeNs += (NowUptimeNs() - encT0);
         return;
     }
 
     id<MTLBuffer> vbuf = gMtl.vertexRing[gMtl.ringIndex];
+    const bool useM4 = gMtl.rt.IsMetal4Active();
     int activeSurface = -1;
     bool activeHasDepth = false;
-    id<MTLRenderCommandEncoder> enc = nil;
+    id enc4 = nil;
+    id<MTLRenderCommandEncoder> enc3 = nil;
     id<MTLRenderPipelineState> boundPso = nil;
     uint64_t boundPsoMapKey = 0;
     bool hasBoundPsoKey = false;
@@ -2244,19 +2242,31 @@ static void EncodeBatchesToCommandBuffer(id<MTLCommandBuffer> cmd, bool isEndOfF
     PSXDrawUniforms boundUniforms{};
 
     auto closeEncoder = [&]() {
-        if (enc) {
-            [enc endEncoding];
-            enc = nil;
-            boundPso = nil;
-            hasBoundPsoKey = false;
-            vramBound = false;
-            boundHdTex = nil;
-            boundFbTex = nil;
-            hasBoundScissor = false;
-            hasBoundUniforms = false;
-            activeSurface = -1;
-            activeHasDepth = false;
+        if (enc4) {
+#if BEETLE_HAVE_MTL4_SDK
+            if (@available(iOS 26.0, *)) {
+                id<MTL4RenderCommandEncoder> e4 = (id<MTL4RenderCommandEncoder>)enc4;
+                [e4 barrierAfterStages:MTLStageFragment
+                     beforeQueueStages:(MTLStageVertex | MTLStageFragment | MTLStageDispatch | MTLStageBlit)
+                     visibilityOptions:MTL4VisibilityOptionDevice];
+                [e4 endEncoding];
+            }
+#endif
+            enc4 = nil;
         }
+        if (enc3) {
+            [enc3 endEncoding];
+            enc3 = nil;
+        }
+        boundPso = nil;
+        hasBoundPsoKey = false;
+        vramBound = false;
+        boundHdTex = nil;
+        boundFbTex = nil;
+        hasBoundScissor = false;
+        hasBoundUniforms = false;
+        activeSurface = -1;
+        activeHasDepth = false;
     };
 
     for (const auto& b : gMtl.batches) {
@@ -2275,40 +2285,81 @@ static void EncodeBatchesToCommandBuffer(id<MTLCommandBuffer> cmd, bool isEndOfF
         }
         const bool surfHasDepth = (wantDepth && surf.depthTex != nil);
 
-        if (activeSurface != b.surfaceIndex || activeHasDepth != surfHasDepth || !enc) {
+        if (activeSurface != b.surfaceIndex || activeHasDepth != surfHasDepth || (!enc4 && !enc3)) {
             closeEncoder();
-            MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
-            rp.colorAttachments[0].texture = surf.colorTex;
+
+            MTLLoadAction colorLoad = MTLLoadActionLoad;
             if (surf.pendingClear) {
-                rp.colorAttachments[0].loadAction = MTLLoadActionClear;
-                rp.colorAttachments[0].clearColor = surf.clearColor;
+                colorLoad = MTLLoadActionClear;
                 surf.pendingClear = false;
             } else if (surf.passHasFullOpaqueCover) {
                 // Lot 5/11/14: Full-surface opaque sky/bg draws cover 100% -> skip 64-128 MiB DRAM load!
-                rp.colorAttachments[0].loadAction = MTLLoadActionDontCare;
-            } else {
-                rp.colorAttachments[0].loadAction = MTLLoadActionLoad;
+                colorLoad = MTLLoadActionDontCare;
             }
-            rp.colorAttachments[0].storeAction = MTLStoreActionStore;
             surf.passHasFullOpaqueCover = false;
 
+            MTLLoadAction depthLoad = MTLLoadActionClear;
+            MTLStoreAction depthStore = MTLStoreActionDontCare;
             if (surfHasDepth) {
-                rp.depthAttachment.texture = surf.depthTex;
                 const bool canLoadDepth = surf.depthStoragePrivate && !surf.pendingDepthClear;
-                rp.depthAttachment.loadAction = canLoadDepth ? MTLLoadActionLoad : MTLLoadActionClear;
-                rp.depthAttachment.clearDepth = 1.0;
-                // Store PGXP depth ONLY across mid-frame splits; DontCare at end of frame (0 DRAM traffic!)
+                depthLoad = canLoadDepth ? MTLLoadActionLoad : MTLLoadActionClear;
                 const bool needStoreDepth = (!isEndOfFrame && surf.depthStoragePrivate);
-                rp.depthAttachment.storeAction = needStoreDepth ? MTLStoreActionStore : MTLStoreActionDontCare;
+                depthStore = needStoreDepth ? MTLStoreActionStore : MTLStoreActionDontCare;
                 surf.pendingDepthClear = !needStoreDepth;
             }
 
-            enc = [cmd renderCommandEncoderWithDescriptor:rp];
-            if (surfHasDepth) {
-                [enc setDepthStencilState:gMtl.depthLessEqualWrite];
+            if (useM4) {
+#if BEETLE_HAVE_MTL4_SDK
+                if (@available(iOS 26.0, *)) {
+                    MTL4RenderPassDescriptor* rp = [MTL4RenderPassDescriptor new];
+                    rp.colorAttachments[0].texture = surf.colorTex;
+                    rp.colorAttachments[0].loadAction = colorLoad;
+                    rp.colorAttachments[0].clearColor = surf.clearColor;
+                    rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+                    if (surfHasDepth) {
+                        rp.depthAttachment.texture = surf.depthTex;
+                        rp.depthAttachment.loadAction = depthLoad;
+                        rp.depthAttachment.clearDepth = 1.0;
+                        rp.depthAttachment.storeAction = depthStore;
+                    }
+                    id<MTL4RenderCommandEncoder> e4 =
+                        [(id<MTL4CommandBuffer>)gMtl.rt.ActiveCb4() renderCommandEncoderWithDescriptor:rp];
+                    if (gMtl.rt.ConsumeNeedConsumerBarrier()) {
+                        [e4 barrierAfterQueueStages:MTLStageAll
+                                       beforeStages:(MTLStageVertex | MTLStageFragment)
+                                  visibilityOptions:MTL4VisibilityOptionDevice];
+                    }
+                    if (surfHasDepth) {
+                        [e4 setDepthStencilState:gMtl.depthLessEqualWrite];
+                    }
+                    id<MTL4ArgumentTable> vt = (id<MTL4ArgumentTable>)gMtl.rt.VertArgTable();
+                    id<MTL4ArgumentTable> ft = (id<MTL4ArgumentTable>)gMtl.rt.FragArgTable();
+                    [vt setAddress:vbuf.gpuAddress atIndex:0];
+                    [ft setSamplerState:gMtl.linearSampler.gpuResourceID atIndex:0];
+                    [e4 setArgumentTable:vt atStages:MTLRenderStageVertex];
+                    [e4 setArgumentTable:ft atStages:MTLRenderStageFragment];
+                    enc4 = e4;
+                }
+#endif
+            } else {
+                MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
+                rp.colorAttachments[0].texture = surf.colorTex;
+                rp.colorAttachments[0].loadAction = colorLoad;
+                rp.colorAttachments[0].clearColor = surf.clearColor;
+                rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+                if (surfHasDepth) {
+                    rp.depthAttachment.texture = surf.depthTex;
+                    rp.depthAttachment.loadAction = depthLoad;
+                    rp.depthAttachment.clearDepth = 1.0;
+                    rp.depthAttachment.storeAction = depthStore;
+                }
+                enc3 = [gMtl.rt.ActiveCb3() renderCommandEncoderWithDescriptor:rp];
+                if (surfHasDepth) {
+                    [enc3 setDepthStencilState:gMtl.depthLessEqualWrite];
+                }
+                [enc3 setVertexBuffer:vbuf offset:0 atIndex:0];
+                [enc3 setFragmentSamplerState:gMtl.linearSampler atIndex:0];
             }
-            [enc setVertexBuffer:vbuf offset:0 atIndex:0];
-            [enc setFragmentSamplerState:gMtl.linearSampler atIndex:0];
             activeSurface = b.surfaceIndex;
             activeHasDepth = surfHasDepth;
             gMtl.frameRenderPasses++;
@@ -2335,7 +2386,15 @@ static void EncodeBatchesToCommandBuffer(id<MTLCommandBuffer> cmd, bool isEndOfF
             }
             if (!pso) continue;
             if (pso != boundPso) {
-                [enc setRenderPipelineState:pso];
+                if (useM4) {
+#if BEETLE_HAVE_MTL4_SDK
+                    if (@available(iOS 26.0, *)) {
+                        [(id<MTL4RenderCommandEncoder>)enc4 setRenderPipelineState:pso];
+                    }
+#endif
+                } else {
+                    [enc3 setRenderPipelineState:pso];
+                }
                 boundPso = pso;
             }
             boundPsoMapKey = mapKey;
@@ -2354,42 +2413,85 @@ static void EncodeBatchesToCommandBuffer(id<MTLCommandBuffer> cmd, bool isEndOfF
         MTLScissorRect sc{ (NSUInteger)rx0, (NSUInteger)ry0, (NSUInteger)(rx1 - rx0), (NSUInteger)(ry1 - ry0) };
         if (!hasBoundScissor || sc.x != boundScissor.x || sc.y != boundScissor.y ||
             sc.width != boundScissor.width || sc.height != boundScissor.height) {
-            [enc setScissorRect:sc];
+            if (useM4) {
+#if BEETLE_HAVE_MTL4_SDK
+                if (@available(iOS 26.0, *)) {
+                    [(id<MTL4RenderCommandEncoder>)enc4 setScissorRect:sc];
+                }
+#endif
+            } else {
+                [enc3 setScissorRect:sc];
+            }
             boundScissor = sc;
             hasBoundScissor = true;
         }
 
-        if (!hasBoundUniforms || std::memcmp(&b.uniforms, &boundUniforms, sizeof(boundUniforms)) != 0) {
-            [enc setVertexBytes:&b.uniforms length:sizeof(b.uniforms) atIndex:1];
-            [enc setFragmentBytes:&b.uniforms length:sizeof(b.uniforms) atIndex:1];
-            boundUniforms = b.uniforms;
-            hasBoundUniforms = true;
-        }
-
-        // Lot 28 L12: omit dead texture bindings on untextured/non-HD/non-feedback batches
-        if ((b.psoKey & (1u << 0)) != 0u && !vramBound) {
-            [enc setFragmentTexture:gMtl.vram16Tex atIndex:0];
-            vramBound = true;
-        }
-        if ((b.psoKey & (1u << 4)) != 0u) {
-            id<MTLTexture> hdTex = (b.hdImage && b.hdImage->texture) ? b.hdImage->texture : gMtl.dummyTex;
-            if (hdTex != boundHdTex) {
-                [enc setFragmentTexture:hdTex atIndex:1];
-                boundHdTex = hdTex;
-            }
-        }
-        if ((b.psoKey & (1u << 5)) != 0u) {
-            id<MTLTexture> fbTex = (b.feedbackSurfaceIndex >= 0 && gMtl.surfaces[b.feedbackSurfaceIndex].colorTex)
-                                       ? gMtl.surfaces[b.feedbackSurfaceIndex].colorTex
-                                       : gMtl.dummyTex;
-            if (fbTex != boundFbTex) {
-                [enc setFragmentTexture:fbTex atIndex:2];
-                boundFbTex = fbTex;
-            }
-        }
-
         const MTLPrimitiveType pt = (b.primitiveType == 1u) ? MTLPrimitiveTypeLine : MTLPrimitiveTypeTriangle;
-        [enc drawPrimitives:pt vertexStart:b.firstVertex vertexCount:b.vertexCount];
+        if (useM4) {
+#if BEETLE_HAVE_MTL4_SDK
+            if (@available(iOS 26.0, *)) {
+                id<MTL4ArgumentTable> vt = (id<MTL4ArgumentTable>)gMtl.rt.VertArgTable();
+                id<MTL4ArgumentTable> ft = (id<MTL4ArgumentTable>)gMtl.rt.FragArgTable();
+                if (!hasBoundUniforms || std::memcmp(&b.uniforms, &boundUniforms, sizeof(boundUniforms)) != 0) {
+                    const uint64_t uAddr = gMtl.rt.AllocUniform(&b.uniforms, sizeof(b.uniforms));
+                    [vt setAddress:uAddr atIndex:1];
+                    [ft setAddress:uAddr atIndex:1];
+                    boundUniforms = b.uniforms;
+                    hasBoundUniforms = true;
+                }
+                if ((b.psoKey & (1u << 0)) != 0u && !vramBound) {
+                    [ft setTexture:gMtl.vram16Tex.gpuResourceID atIndex:0];
+                    vramBound = true;
+                }
+                if ((b.psoKey & (1u << 4)) != 0u) {
+                    id<MTLTexture> hdTex = (b.hdImage && b.hdImage->texture) ? b.hdImage->texture : gMtl.dummyTex;
+                    if (hdTex != boundHdTex) {
+                        [ft setTexture:hdTex.gpuResourceID atIndex:1];
+                        boundHdTex = hdTex;
+                    }
+                }
+                if ((b.psoKey & (1u << 5)) != 0u) {
+                    id<MTLTexture> fbTex = (b.feedbackSurfaceIndex >= 0 && gMtl.surfaces[b.feedbackSurfaceIndex].colorTex)
+                                               ? gMtl.surfaces[b.feedbackSurfaceIndex].colorTex
+                                               : gMtl.dummyTex;
+                    if (fbTex != boundFbTex) {
+                        [ft setTexture:fbTex.gpuResourceID atIndex:2];
+                        boundFbTex = fbTex;
+                    }
+                }
+                [(id<MTL4RenderCommandEncoder>)enc4 drawPrimitives:pt vertexStart:b.firstVertex vertexCount:b.vertexCount];
+            }
+#endif
+        } else {
+            if (!hasBoundUniforms || std::memcmp(&b.uniforms, &boundUniforms, sizeof(boundUniforms)) != 0) {
+                [enc3 setVertexBytes:&b.uniforms length:sizeof(b.uniforms) atIndex:1];
+                [enc3 setFragmentBytes:&b.uniforms length:sizeof(b.uniforms) atIndex:1];
+                boundUniforms = b.uniforms;
+                hasBoundUniforms = true;
+            }
+            // Lot 28 L12: omit dead texture bindings on untextured/non-HD/non-feedback batches
+            if ((b.psoKey & (1u << 0)) != 0u && !vramBound) {
+                [enc3 setFragmentTexture:gMtl.vram16Tex atIndex:0];
+                vramBound = true;
+            }
+            if ((b.psoKey & (1u << 4)) != 0u) {
+                id<MTLTexture> hdTex = (b.hdImage && b.hdImage->texture) ? b.hdImage->texture : gMtl.dummyTex;
+                if (hdTex != boundHdTex) {
+                    [enc3 setFragmentTexture:hdTex atIndex:1];
+                    boundHdTex = hdTex;
+                }
+            }
+            if ((b.psoKey & (1u << 5)) != 0u) {
+                id<MTLTexture> fbTex = (b.feedbackSurfaceIndex >= 0 && gMtl.surfaces[b.feedbackSurfaceIndex].colorTex)
+                                           ? gMtl.surfaces[b.feedbackSurfaceIndex].colorTex
+                                           : gMtl.dummyTex;
+                if (fbTex != boundFbTex) {
+                    [enc3 setFragmentTexture:fbTex atIndex:2];
+                    boundFbTex = fbTex;
+                }
+            }
+            [enc3 drawPrimitives:pt vertexStart:b.firstVertex vertexCount:b.vertexCount];
+        }
         gMtl.frameDrawCalls++;
     }
 
@@ -2402,9 +2504,9 @@ static void EncodeBatchesToCommandBuffer(id<MTLCommandBuffer> cmd, bool isEndOfF
 // Multi-Surface Provenance-Ordered Async Resolve High-Res -> Private R16Uint VRAM
 // ============================================================================
 
-static void ResolveSurfaceRectToVram16(id<MTLCommandBuffer> cmd, int surfIdx,
+static void ResolveSurfaceRectToVram16(int surfIdx,
                                        uint32_t ix, uint32_t iy, uint32_t iw, uint32_t ih) {
-    if (!cmd || surfIdx < 0 || surfIdx >= (int)kMaxSurfaces || !iw || !ih) return;
+    if (surfIdx < 0 || surfIdx >= (int)kMaxSurfaces || !iw || !ih) return;
     MetalVramSurface& s = gMtl.surfaces[surfIdx];
     if (!gMtl.resolveToVram16Pso || !s.colorTex || !gMtl.vram16Tex) return;
 
@@ -2413,13 +2515,9 @@ static void ResolveSurfaceRectToVram16(id<MTLCommandBuffer> cmd, int surfIdx,
     p.surface_rect = { float(s.vramX), float(s.vramY), float(s.vramW), float(s.vramH) };
     p.flags = { (s.format == MTLPixelFormatA1BGR5Unorm) ? (1u << 8) : 0u, 0u, 0u, 0u };
 
-    id<MTLComputeCommandEncoder> ce = [cmd computeCommandEncoder];
-    [ce setComputePipelineState:gMtl.resolveToVram16Pso];
-    [ce setTexture:s.colorTex atIndex:0];
-    [ce setTexture:gMtl.vram16Tex atIndex:1];
-    [ce setBytes:&p length:sizeof(p) atIndex:0];
-    [ce dispatchThreads:MTLSizeMake(iw, ih, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
-    [ce endEncoding];
+    gMtl.rt.EncodeComputeDispatch(
+        gMtl.resolveToVram16Pso, s.colorTex, gMtl.vram16Tex, nil,
+        &p, sizeof(p), nil, iw, ih);
 
     // Clear every 16x16 block where [ix..ix+iw, iy..iy+ih] covers 100% of surface s's pixels
     // (handles unaligned surface edges like 512x216 cleanly without leaving phantom dirty bits!).
@@ -2448,8 +2546,8 @@ static void ResolveSurfaceRectToVram16(id<MTLCommandBuffer> cmd, int surfIdx,
 // Resolve ONLY blocks that are BOTH dirty on surfIdx AND set in reqMask, merging contiguous
 // runs into minimal rectangles so every resolved block is guaranteed cleared (no re-resolve loop!)
 // while non-dirty neighboring blocks are never overwritten.
-static void ResolveDirtyBlocksOfSurface(id<MTLCommandBuffer> cmd, int surfIdx, const BlockMask& reqMask) {
-    if (!cmd || surfIdx < 0 || surfIdx >= (int)kMaxSurfaces) return;
+static void ResolveDirtyBlocksOfSurface(int surfIdx, const BlockMask& reqMask) {
+    if (surfIdx < 0 || surfIdx >= (int)kMaxSurfaces) return;
     MetalVramSurface& s = gMtl.surfaces[surfIdx];
     if (!s.active || !s.colorTex) return;
 
@@ -2490,7 +2588,7 @@ static void ResolveDirtyBlocksOfSurface(id<MTLCommandBuffer> cmd, int surfIdx, c
             const uint32_t rx1 = std::min(sX1, (bx0 + runLen) << 4);
             const uint32_t ry1 = std::min(sY1, byEnd << 4);
             if (rx1 > rx0 && ry1 > ry0) {
-                ResolveSurfaceRectToVram16(cmd, surfIdx, rx0, ry0, rx1 - rx0, ry1 - ry0);
+                ResolveSurfaceRectToVram16(surfIdx, rx0, ry0, rx1 - rx0, ry1 - ry0);
             }
         }
     }
@@ -2513,7 +2611,7 @@ static bool AnySurfaceDirtyInRect(uint32_t x, uint32_t y, uint32_t w, uint32_t h
 
 static void ResolveHiResToVram16(uint16_t x, uint16_t y, uint16_t w, uint16_t h, bool syncCpu,
                                  MetalSyncReason reason) {
-    if (!w || !h || !gMtl.queue) return;
+    if (!w || !h || !gMtl.initialized) return;
 
     VramRect subRects[4];
     const int nSub = SplitVramRect(x, y, w, h, subRects);
@@ -2541,15 +2639,14 @@ static void ResolveHiResToVram16(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
             return a.writeGen < b.writeGen;
         });
 
-        id<MTLCommandBuffer> cmd = EnsureFrameCmd();
         if (anyCandInBatches) {
-            EncodeBatchesToCommandBuffer(cmd, false);
+            EncodeBatchesToCommandBuffer(false);
         } else {
-            FlushPendingVramBlitsToCmd(cmd);
+            FlushPendingVramBlitsToCmd();
         }
 
         for (int c = 0; c < nCands; ++c) {
-            ResolveDirtyBlocksOfSurface(cmd, cands[c].idx, reqMask);
+            ResolveDirtyBlocksOfSurface(cands[c].idx, reqMask);
         }
         InvalidateClutRect(x, y, w, h);
         BumpVramVersions(x, y, w, h);
@@ -2571,16 +2668,16 @@ static void ResolveHiResToVram16(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
 
     if (gMtl.vramShadow.empty() || !gMtl.vram16Tex || !gMtl.vramReadbackBuf) return;
 
-    id<MTLCommandBuffer> cmd = EnsureFrameCmd();
-    FlushPendingVramBlitsToCmd(cmd);
+    FlushPendingVramBlitsToCmd();
 
     // Snap each readback sub-rect to 16x16 blocks so gpuResolvedBlocks clears cleanly
     // (safe because vram16Tex always contains all prior CPU uploads in exact chronological order!).
     VramRect snapRects[4];
     uint32_t offsets[4] = {};
     uint32_t rowBytesArr[4] = {};
+    BeetleMetal::TexToBufCopyItem rbCopies[4] = {};
+    size_t nRbCopies = 0;
     uint32_t cursor = 0;
-    id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
     for (int r = 0; r < nSub; ++r) {
         const uint32_t sx0 = subRects[r].x & ~15u;
         const uint32_t sy0 = subRects[r].y & ~15u;
@@ -2601,18 +2698,18 @@ static void ResolveHiResToVram16(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
         }
         offsets[r] = cursor;
         rowBytesArr[r] = rb;
-        [blit copyFromTexture:gMtl.vram16Tex
-                  sourceSlice:0
-                  sourceLevel:0
-                 sourceOrigin:MTLOriginMake(snapRects[r].x, snapRects[r].y, 0)
-                   sourceSize:MTLSizeMake(snapRects[r].w, snapRects[r].h, 1)
-                     toBuffer:gMtl.vramReadbackBuf
-            destinationOffset:offsets[r]
-       destinationBytesPerRow:rb
-     destinationBytesPerImage:size_t(rb) * size_t(snapRects[r].h)];
+        rbCopies[nRbCopies].srcX = snapRects[r].x;
+        rbCopies[nRbCopies].srcY = snapRects[r].y;
+        rbCopies[nRbCopies].w = snapRects[r].w;
+        rbCopies[nRbCopies].h = snapRects[r].h;
+        rbCopies[nRbCopies].dstOffset = offsets[r];
+        rbCopies[nRbCopies].dstBytesPerRow = rb;
+        nRbCopies++;
         cursor += rb * snapRects[r].h;
     }
-    [blit endEncoding];
+    if (nRbCopies > 0) {
+        gMtl.rt.EncodeCopyTextureToBuffer(gMtl.vram16Tex, gMtl.vramReadbackBuf, rbCopies, nRbCopies);
+    }
 
     CommitActiveFrameCmdSync(reason);
 
@@ -2770,8 +2867,9 @@ static void AppendPrimitive(
     }
     MetalVramSurface& surf = gMtl.surfaces[surfIdx];
 
-    if (gMtl.vertexRingCursor + vcount > kMaxVerticesPerFrame) {
-        EncodeBatchesToCommandBuffer(EnsureFrameCmd(), false);
+    if (gMtl.vertexRingCursor + vcount > kMaxVerticesPerFrame ||
+        !gMtl.rt.HasUniformSpace(sizeof(PSXDrawUniforms) * 4u)) {
+        EncodeBatchesToCommandBuffer(false);
         CommitActiveFrameCmdSync(MetalSyncReason::VertexRingFull);
         gMtl.vertexRingCursor = 0;
     }
@@ -3229,7 +3327,9 @@ static void UpdateMetricsAndLog(const BeetleMetal::PresentStats& pStats,
     m.hdr_active = pStats.hdrActive ? 1 : 0;
     std::strncpy(m.fi_status, pStats.fiStatus, sizeof(m.fi_status) - 1);
     if (gMtl.device && gMtl.device.name) {
-        std::strncpy(m.gpu_name, gMtl.device.name.UTF8String, sizeof(m.gpu_name) - 1);
+        std::snprintf(m.gpu_name, sizeof(m.gpu_name), "%s (%s)",
+                      gMtl.device.name.UTF8String,
+                      gMtl.rt.IsMetal4Active() ? "Metal 4" : "Metal 3");
     }
 
     const double elapsedSec = (now - double(gMtl.winStartMs)) / 1000.0;
@@ -3259,7 +3359,9 @@ static void UpdateMetricsAndLog(const BeetleMetal::PresentStats& pStats,
             const char* fmtTag = (ActiveSurfaceFormat() == MTLPixelFormatA1BGR5Unorm)
                                      ? "a1bgr5"
                                      : (gMtl.cfg.hdr_enabled ? "rgba16f" : "rgba8");
-            const char* backendTag = (m.renderer_mode == NEO_PS1_RENDERER_METAL) ? "metal" : "software";
+            const char* backendTag = (m.renderer_mode == NEO_PS1_RENDERER_METAL)
+                                         ? (gMtl.rt.IsMetal4Active() ? "metal4" : "metal3")
+                                         : "software";
             const char* jitModeTag = (gMtl.lastJitStatus == 2)
                                          ? "lightrec_arm64"
                                          : (gMtl.lastJitStatus == 1 ? "warmup_interp" : "interpreter");
@@ -3373,8 +3475,7 @@ static bool EnsureMetalInitialized() {
     }
     gMtl.device = MTLCreateSystemDefaultDevice();
     if (!gMtl.device) return false;
-    gMtl.queue = [gMtl.device newCommandQueue];
-    if (!gMtl.queue) return false;
+    if (!gMtl.rt.Init(gMtl.device)) return false;
     gMtl.library = LoadCoreMetallib(gMtl.device);
     if (!gMtl.library) return false;
 
@@ -3398,23 +3499,29 @@ static bool EnsureMetalInitialized() {
     vd.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
     gMtl.vram16Tex = [gMtl.device newTextureWithDescriptor:vd];
     if (!gMtl.vram16Tex) return false;
+    gMtl.rt.TrackAllocation(gMtl.vram16Tex);
     gMtl.vramCopyScratchTex = [gMtl.device newTextureWithDescriptor:vd];
     if (!gMtl.vramCopyScratchTex) return false;
+    gMtl.rt.TrackAllocation(gMtl.vramCopyScratchTex);
 
     for (uint32_t i = 0; i < kMaxInFlight; ++i) {
         gMtl.vramUploadRing[i] = [gMtl.device newBufferWithLength:kVramUploadRingBytes
                                                           options:MTLResourceStorageModeShared];
         if (!gMtl.vramUploadRing[i]) return false;
+        gMtl.rt.TrackAllocation(gMtl.vramUploadRing[i]);
     }
     gMtl.vramReadbackBuf = [gMtl.device newBufferWithLength:kVramReadbackBufBytes
                                                     options:MTLResourceStorageModeShared];
     if (!gMtl.vramReadbackBuf) return false;
+    gMtl.rt.TrackAllocation(gMtl.vramReadbackBuf);
     gMtl.pendingVramBlits.reserve(128);
 
     // Triple-buffered persistent shared vertex ring
     const size_t ringBytes = kMaxVerticesPerFrame * sizeof(PSXMetalVertex);
     for (uint32_t i = 0; i < kMaxInFlight; ++i) {
         gMtl.vertexRing[i] = [gMtl.device newBufferWithLength:ringBytes options:MTLResourceStorageModeShared];
+        if (!gMtl.vertexRing[i]) return false;
+        gMtl.rt.TrackAllocation(gMtl.vertexRing[i]);
     }
 
     // Samplers & 1x1 dummy texture
@@ -3440,6 +3547,7 @@ static bool EnsureMetalInitialized() {
     gMtl.dummyTex = [gMtl.device newTextureWithDescriptor:dd];
     uint32_t zeroPx = 0;
     [gMtl.dummyTex replaceRegion:MTLRegionMake2D(0, 0, 1, 1) mipmapLevel:0 withBytes:&zeroPx bytesPerRow:4];
+    gMtl.rt.TrackAllocation(gMtl.dummyTex);
 
     // Depth stencil states
     MTLDepthStencilDescriptor* dsdA = [MTLDepthStencilDescriptor new];
@@ -3462,8 +3570,8 @@ static bool EnsureMetalInitialized() {
     gMtl.vramCopyPso        = buildComp(@"psx_vram_copy_comp");
     gMtl.scanoutComposePso  = buildComp(@"psx_scanout_compose_comp");
 
-    // Presentation engine
-    gMtl.presenter = std::make_unique<BeetleMetal::MetalPresenter>(gMtl.device, gMtl.library, gMtl.binaryArchive);
+    // Presentation engine (shared Metal 4 / Metal 3 runtime)
+    gMtl.presenter = std::make_unique<BeetleMetal::MetalPresenter>(&gMtl.rt, gMtl.library, gMtl.binaryArchive);
     gMtl.presenter->ApplyConfig(gMtl.cfg);
     if (gMtl.pendingMainLayer) {
         gMtl.presenter->SetMainLayer(gMtl.pendingMainLayer, gMtl.pendingSurfaceW, gMtl.pendingSurfaceH);
@@ -3515,7 +3623,6 @@ bool rhi_metal_open(bool is_pal) {
     gMtl.totalReadbacks = 0;
     gMtl.totalReadbacksSkipped = 0;
     gMtl.vramWriteGen = 1;
-    gMtl.activeFrameCmd = nil;
     gMtl.frameMidGpuMs = 0.0;
     gMtl.vramUploadCursor = 0;
     gMtl.pendingVramBlits.clear();
@@ -3569,11 +3676,7 @@ void rhi_metal_close(void) {
     gMtl.open = false;
     ReleaseBatchResources();
     gMtl.pendingVramBlits.clear();
-    if (gMtl.activeFrameCmd) {
-        [gMtl.activeFrameCmd commit];
-        [gMtl.activeFrameCmd waitUntilCompleted];
-        gMtl.activeFrameCmd = nil;
-    }
+    gMtl.rt.WaitIdleSync();
 
     if (gMtl.frameSlotAcquired && gMtl.inflightSem) {
         dispatch_semaphore_signal(gMtl.inflightSem);
@@ -3607,20 +3710,25 @@ void rhi_metal_close(void) {
 #endif
 
     for (auto& s : gMtl.surfaces) {
+        if (s.colorTex) gMtl.rt.RetireAllocation(s.colorTex);
+        if (s.depthTex) gMtl.rt.RetireAllocation(s.depthTex);
         s = MetalVramSurface{};
     }
     for (auto& r : gMtl.recycledPool) {
+        if (r.tex) gMtl.rt.RetireAllocation(r.tex);
         r = RecycledSurfaceTex{};
     }
     gMtl.lastClipSurfIdx = -1;
     gMtl.lastDispSurfIdx = -1;
     std::memset(gMtl.psoFastCache, 0, sizeof(gMtl.psoFastCache));
+    if (gMtl.scanoutTex) gMtl.rt.RetireAllocation(gMtl.scanoutTex);
     gMtl.scanoutTex = nil;
     gMtl.scanoutW = 0;
     gMtl.scanoutH = 0;
     gMtl.scanoutFmt = MTLPixelFormatInvalid;
     gMtl.scanoutValid = false;
     gMtl.scanoutSurfIdx = -1;
+    if (gMtl.swUploadTex) gMtl.rt.RetireAllocation(gMtl.swUploadTex);
     gMtl.swUploadTex = nil;
     gMtl.swW = 0;
     gMtl.swH = 0;
@@ -3656,6 +3764,8 @@ void rhi_metal_close(void) {
     if (gMtl.presenter) {
         gMtl.presenter->EvictTransientTargets();
     }
+    // Drain retired allocations from residency set immediately now that session is idle
+    gMtl.rt.WaitIdleSync();
     if (gMtl.logFile) {
         std::fclose(gMtl.logFile);
         gMtl.logFile = nullptr;
@@ -3705,7 +3815,7 @@ void rhi_metal_prepare_frame(void) {
     // VRAM uploads/batches, encode them first onto activeFrameCmd without discarding them!
     if (gMtl.frameSlotAcquired) {
         if (!gMtl.pendingVramBlits.empty() || !gMtl.batches.empty()) {
-            EncodeBatchesToCommandBuffer(EnsureFrameCmd(), false);
+            EncodeBatchesToCommandBuffer(false);
         }
     } else {
         EnsureFrameSlotAcquired();
@@ -3724,8 +3834,10 @@ void rhi_metal_prepare_frame(void) {
     // Thread-safe flush of pooled/scanout/resized textures on scale, HDR, dither, or depth change
     if (gMtl.pendingPoolFlush.exchange(false, std::memory_order_acq_rel)) {
         for (auto& r : gMtl.recycledPool) {
+            if (r.tex) gMtl.rt.RetireAllocation(r.tex);
             r = RecycledSurfaceTex{};
         }
+        if (gMtl.scanoutTex) gMtl.rt.RetireAllocation(gMtl.scanoutTex);
         gMtl.scanoutTex = nil;
         gMtl.scanoutW = gMtl.scanoutH = 0;
         gMtl.scanoutFmt = MTLPixelFormatInvalid;
@@ -3736,8 +3848,9 @@ void rhi_metal_prepare_frame(void) {
                 AllocateSurfaceTextures(s, true);
             }
         }
-        // Also drop old-scale textures returned during AllocateSurfaceTextures immediately!
+        // Also drop old-scale textures returned during AllocateSurfaceTextures safely!
         for (auto& r : gMtl.recycledPool) {
+            if (r.tex) gMtl.rt.RetireAllocation(r.tex);
             r = RecycledSurfaceTex{};
         }
         gMtl.lastClipSurfIdx = -1;
@@ -3757,13 +3870,14 @@ void rhi_metal_prepare_frame(void) {
     const uint32_t memPressure = gMtl.pendingMemoryPressure.exchange(0u, std::memory_order_acq_rel);
     if (memPressure >= 1u) {
         for (auto& r : gMtl.recycledPool) {
+            if (r.tex) gMtl.rt.RetireAllocation(r.tex);
             r = RecycledSurfaceTex{};
         }
         for (int i = 0; i < (int)kMaxSurfaces; ++i) {
             auto& s = gMtl.surfaces[i];
             if (!s.active || i == gMtl.lastDispSurfIdx) continue;
             if (gMtl.frameCounter > s.lastUsedFrame + 30u) {
-                EvictSurfaceSafe(i, EnsureFrameCmd(), true);
+                EvictSurfaceSafe(i, true);
             }
         }
         if (gMtl.presenter) {
@@ -4185,49 +4299,28 @@ void rhi_metal_copy_rect(uint16_t src_x, uint16_t src_y, uint16_t dst_x, uint16_
                 const uint32_t cw = std::min(uint32_t(w * sx), std::min(ss.texW - ox, ds.texW - tx));
                 const uint32_t ch = std::min(uint32_t(h * sy), std::min(ss.texH - oy, ds.texH - ty));
                 if (cw > 0 && ch > 0) {
-                    id<MTLCommandBuffer> cmd = EnsureFrameCmd();
-                    EncodeBatchesToCommandBuffer(cmd, false);
+                    EncodeBatchesToCommandBuffer(false);
                     if (ss.pendingClear) {
-                        MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
-                        rp.colorAttachments[0].texture = ss.colorTex;
-                        rp.colorAttachments[0].loadAction = MTLLoadActionClear;
-                        rp.colorAttachments[0].clearColor = ss.clearColor;
-                        rp.colorAttachments[0].storeAction = MTLStoreActionStore;
-                        id<MTLRenderCommandEncoder> ce = [cmd renderCommandEncoderWithDescriptor:rp];
-                        [ce endEncoding];
+                        gMtl.rt.EncodeClearTexture(ss.colorTex, ss.clearColor, false);
                         ss.pendingClear = false;
                     }
                     if (ds.pendingClear) {
-                        MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
-                        rp.colorAttachments[0].texture = ds.colorTex;
-                        rp.colorAttachments[0].loadAction = MTLLoadActionClear;
-                        rp.colorAttachments[0].clearColor = ds.clearColor;
-                        rp.colorAttachments[0].storeAction = MTLStoreActionStore;
-                        id<MTLRenderCommandEncoder> ce = [cmd renderCommandEncoderWithDescriptor:rp];
-                        [ce endEncoding];
+                        gMtl.rt.EncodeClearTexture(ds.colorTex, ds.clearColor, false);
                         ds.pendingClear = false;
                     }
-                    id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
-                    [blit copyFromTexture:ss.colorTex sourceSlice:0 sourceLevel:0
-                             sourceOrigin:MTLOriginMake(ox, oy, 0) sourceSize:MTLSizeMake(cw, ch, 1)
-                                toTexture:ds.colorTex destinationSlice:0 destinationLevel:0
-                        destinationOrigin:MTLOriginMake(tx, ty, 0)];
-                    [blit endEncoding];
+                    BeetleMetal::TexToTexCopyItem ci{};
+                    ci.srcX = ox; ci.srcY = oy;
+                    ci.dstX = tx; ci.dstY = ty;
+                    ci.w = cw; ci.h = ch;
+                    gMtl.rt.EncodeCopyTextureToTexture(ss.colorTex, ds.colorTex, &ci, 1u);
                     didHiResBlit = true;
                     dIdxUsed = dIdx;
                 }
             } else if (sIdx != dIdx) {
-                // Cross-format (e.g. A1BGR5Unorm <-> RGBA8Unorm) GPU blit on activeFrameCmd without CPU stall!
-                id<MTLCommandBuffer> cmd = EnsureFrameCmd();
-                EncodeBatchesToCommandBuffer(cmd, false);
+                // Cross-format (e.g. A1BGR5Unorm <-> RGBA8Unorm) GPU blit without CPU stall!
+                EncodeBatchesToCommandBuffer(false);
                 if (ss.pendingClear) {
-                    MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
-                    rp.colorAttachments[0].texture = ss.colorTex;
-                    rp.colorAttachments[0].loadAction = MTLLoadActionClear;
-                    rp.colorAttachments[0].clearColor = ss.clearColor;
-                    rp.colorAttachments[0].storeAction = MTLStoreActionStore;
-                    id<MTLRenderCommandEncoder> ce = [cmd renderCommandEncoderWithDescriptor:rp];
-                    [ce endEncoding];
+                    gMtl.rt.EncodeClearTexture(ss.colorTex, ss.clearColor, false);
                     ss.pendingClear = false;
                 }
                 const float srcUv[4] = {
@@ -4242,7 +4335,7 @@ void rhi_metal_copy_rect(uint16_t src_x, uint16_t src_y, uint16_t dst_x, uint16_
                     float(w) / float(ds.vramW),
                     float(h) / float(ds.vramH),
                 };
-                EncodeCrossFormatBlit(cmd, ss.colorTex, srcUv, ds.colorTex, dstVp, ds.pendingClear);
+                EncodeCrossFormatBlit(ss.colorTex, srcUv, ds.colorTex, dstVp, ds.pendingClear);
                 ds.pendingClear = false;
                 didHiResBlit = true;
                 dIdxUsed = dIdx;
@@ -4280,56 +4373,41 @@ void rhi_metal_copy_rect(uint16_t src_x, uint16_t src_y, uint16_t dst_x, uint16_
         if (mask_test && dstHasHiResDirty) {
             ResolveHiResToVram16(dst_x, dst_y, w, h, false, MetalSyncReason::OverlapCopy);
         }
-        id<MTLCommandBuffer> cmd = EnsureFrameCmd();
-        FlushPendingVramBlitsToCmd(cmd);
+        FlushPendingVramBlitsToCmd();
 
         const bool nonWrap = (src_x + w <= kVramW) && (src_y + h <= kVramH) &&
                              (dst_x + w <= kVramW) && (dst_y + h <= kVramH);
         if (rectsDisjoint && !mask_test && !set_mask && nonWrap) {
-            id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
-            [blit copyFromTexture:gMtl.vram16Tex
-                      sourceSlice:0
-                      sourceLevel:0
-                     sourceOrigin:MTLOriginMake(src_x, src_y, 0)
-                       sourceSize:MTLSizeMake(w, h, 1)
-                        toTexture:gMtl.vram16Tex
-                 destinationSlice:0
-                 destinationLevel:0
-                destinationOrigin:MTLOriginMake(dst_x, dst_y, 0)];
-            [blit endEncoding];
+            BeetleMetal::TexToTexCopyItem ci{};
+            ci.srcX = src_x; ci.srcY = src_y;
+            ci.dstX = dst_x; ci.dstY = dst_y;
+            ci.w = w; ci.h = h;
+            gMtl.rt.EncodeCopyTextureToTexture(gMtl.vram16Tex, gMtl.vram16Tex, &ci, 1u);
             didAsyncGpuVramCopy = true;
         } else if (gMtl.vramCopyPso) {
-            id<MTLTexture> srcTex = gMtl.vram16Tex;
-            if (!rectsDisjoint) {
-                VramRect srcSubs[4];
-                const int nSrc = SplitVramRect(src_x, src_y, w, h, srcSubs);
-                id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
-                for (int r = 0; r < nSrc; ++r) {
-                    const auto& sr = srcSubs[r];
-                    [blit copyFromTexture:gMtl.vram16Tex
-                              sourceSlice:0
-                              sourceLevel:0
-                             sourceOrigin:MTLOriginMake(sr.x, sr.y, 0)
-                               sourceSize:MTLSizeMake(sr.w, sr.h, 1)
-                                toTexture:gMtl.vramCopyScratchTex
-                         destinationSlice:0
-                         destinationLevel:0
-                        destinationOrigin:MTLOriginMake(sr.x, sr.y, 0)];
-                }
-                [blit endEncoding];
-                srcTex = gMtl.vramCopyScratchTex;
-            }
             PSXVramOpParams cp{};
             cp.src_rect = { src_x, src_y, w, h };
             cp.dst_rect = { dst_x, dst_y, w, h };
             cp.flags = { (mask_test ? (1u << 6) : 0u) | (set_mask ? (1u << 7) : 0u), 0u, 0u, 0u };
-            id<MTLComputeCommandEncoder> ce = [cmd computeCommandEncoder];
-            [ce setComputePipelineState:gMtl.vramCopyPso];
-            [ce setTexture:srcTex atIndex:0];
-            [ce setTexture:gMtl.vram16Tex atIndex:1];
-            [ce setBytes:&cp length:sizeof(cp) atIndex:0];
-            [ce dispatchThreads:MTLSizeMake(w, h, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
-            [ce endEncoding];
+            if (!rectsDisjoint) {
+                VramRect srcSubs[4];
+                const int nSrc = SplitVramRect(src_x, src_y, w, h, srcSubs);
+                BeetleMetal::TexToTexCopyItem copies[4] = {};
+                for (int r = 0; r < nSrc; ++r) {
+                    copies[r].srcX = srcSubs[r].x; copies[r].srcY = srcSubs[r].y;
+                    copies[r].dstX = srcSubs[r].x; copies[r].dstY = srcSubs[r].y;
+                    copies[r].w = srcSubs[r].w;    copies[r].h = srcSubs[r].h;
+                }
+                // Metal 4 fuses Tex->ScratchTex copy + intra-encoder barrier + vramCopy compute into ONE encoder!
+                gMtl.rt.EncodeFusedTexCopyAndCompute(
+                    gMtl.vram16Tex, gMtl.vramCopyScratchTex, copies, size_t(nSrc),
+                    gMtl.vramCopyPso, gMtl.vramCopyScratchTex, gMtl.vram16Tex,
+                    &cp, sizeof(cp), w, h);
+            } else {
+                gMtl.rt.EncodeComputeDispatch(
+                    gMtl.vramCopyPso, gMtl.vram16Tex, gMtl.vram16Tex, nil,
+                    &cp, sizeof(cp), nil, w, h);
+            }
             didAsyncGpuVramCopy = true;
         }
 
@@ -4415,7 +4493,7 @@ void rhi_metal_copy_rect(uint16_t src_x, uint16_t src_y, uint16_t dst_x, uint16_
 
 void rhi_metal_finalize_frame(const void* fb, unsigned width, unsigned height, unsigned pitch) {
     (void)fb; (void)height; (void)pitch;
-    if (!gMtl.open || !gMtl.queue) return;
+    if (!gMtl.open || !gMtl.initialized) return;
 
     // Determine active PS1 display rectangle
     uint32_t dispW = 320, dispH = 240;
@@ -4470,22 +4548,13 @@ void rhi_metal_finalize_frame(const void* fb, unsigned width, unsigned height, u
         gMtl.displayEnabled && hasHiRes && (dispFullyInsideSurf || palBlackBordersDirect) &&
         !bobDeint && !needsIntermediatePost;
 
-    id<MTLCommandBuffer> cmd = EnsureFrameCmd();
-    gMtl.activeFrameCmd = nil;
-
     // 1. Flush pending VRAM upload blits & encode all coalesced PS1 GPU render batches (isEndOfFrame=true!)
-    EncodeBatchesToCommandBuffer(cmd, true);
+    EncodeBatchesToCommandBuffer(true);
 
     // Ensure a full-surface GP0(02h) clear is applied even on frames with zero polygons on top
     if (dispSurfIdx >= 0 && gMtl.surfaces[dispSurfIdx].pendingClear && gMtl.surfaces[dispSurfIdx].colorTex) {
         auto& ds = gMtl.surfaces[dispSurfIdx];
-        MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
-        rp.colorAttachments[0].texture = ds.colorTex;
-        rp.colorAttachments[0].loadAction = MTLLoadActionClear;
-        rp.colorAttachments[0].clearColor = ds.clearColor;
-        rp.colorAttachments[0].storeAction = MTLStoreActionStore;
-        id<MTLRenderCommandEncoder> ce = [cmd renderCommandEncoderWithDescriptor:rp];
-        [ce endEncoding];
+        gMtl.rt.EncodeClearTexture(ds.colorTex, ds.clearColor, false);
         ds.pendingClear = false;
         gMtl.frameRenderPasses++;
     }
@@ -4533,11 +4602,13 @@ void rhi_metal_finalize_frame(const void* fb, unsigned width, unsigned height, u
 
         const MTLPixelFormat scanFmt = (gMtl.cfg.hdr_enabled != 0) ? MTLPixelFormatRGBA16Float : MTLPixelFormatBGRA8Unorm;
         if (!gMtl.scanoutTex || gMtl.scanoutW != outW || gMtl.scanoutH != outH || gMtl.scanoutFmt != scanFmt) {
+            if (gMtl.scanoutTex) gMtl.rt.RetireAllocation(gMtl.scanoutTex);
             MTLTextureDescriptor* sd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:scanFmt
                                                                                           width:outW height:outH mipmapped:NO];
             sd.storageMode = MTLStorageModePrivate;
             sd.usage = MTLTextureUsageShaderWrite | MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
             gMtl.scanoutTex = [gMtl.device newTextureWithDescriptor:sd];
+            if (gMtl.scanoutTex) gMtl.rt.TrackAllocation(gMtl.scanoutTex);
             gMtl.scanoutW = outW;
             gMtl.scanoutH = outH;
             gMtl.scanoutFmt = scanFmt;
@@ -4567,14 +4638,12 @@ void rhi_metal_finalize_frame(const void* fb, unsigned width, unsigned height, u
             }
             sp.flags = { sflags, outW, outH, gMtl.cfg.resolution_scale_x100 };
 
-            id<MTLComputeCommandEncoder> ce = [cmd computeCommandEncoder];
-            [ce setComputePipelineState:gMtl.scanoutComposePso];
-            [ce setTexture:(hasHiRes ? gMtl.surfaces[dispSurfIdx].colorTex : gMtl.dummyTex) atIndex:0];
-            [ce setTexture:gMtl.vram16Tex atIndex:1];
-            [ce setTexture:gMtl.scanoutTex atIndex:2];
-            [ce setBytes:&sp length:sizeof(sp) atIndex:0];
-            [ce dispatchThreads:MTLSizeMake(outW, outH, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
-            [ce endEncoding];
+            gMtl.rt.EncodeComputeDispatch(
+                gMtl.scanoutComposePso,
+                hasHiRes ? gMtl.surfaces[dispSurfIdx].colorTex : gMtl.dummyTex,
+                gMtl.vram16Tex,
+                gMtl.scanoutTex,
+                &sp, sizeof(sp), nil, outW, outH);
 
             gMtl.scanoutValid = true;
             gMtl.scanoutDispX = gMtl.dispVramX; gMtl.scanoutDispY = gMtl.dispVramY;
@@ -4591,29 +4660,16 @@ void rhi_metal_finalize_frame(const void* fb, unsigned width, unsigned height, u
 
     BeetleMetal::PresentStats pStats{};
     if (gMtl.presenter) {
-        gMtl.presenter->Present(cmd, gMtl.queue, pIn, gMtl.lastGpuMs.load(std::memory_order_relaxed), pStats);
+        gMtl.presenter->Present(pIn, gMtl.lastGpuMs.load(std::memory_order_relaxed), pStats);
     }
 
-    // 3. Safe asynchronous reclamation of idle surfaces (resolves dirty VRAM on cmd before drop!)
-    ReclaimIdleResources(cmd, dispSurfIdx);
+    // 3. Safe asynchronous reclamation of idle surfaces (resolves dirty VRAM before drop!)
+    ReclaimIdleResources(dispSurfIdx);
 
-    dispatch_semaphore_t sem = gMtl.inflightSem;
     const bool releaseSlot = gMtl.frameSlotAcquired;
     gMtl.frameSlotAcquired = false;
     const double midGpuMs = gMtl.frameMidGpuMs;
-    [cmd addCompletedHandler:^(id<MTLCommandBuffer> cb) {
-        double totalGpu = midGpuMs;
-        if (cb.GPUEndTime > cb.GPUStartTime) {
-            totalGpu += (cb.GPUEndTime - cb.GPUStartTime) * 1000.0;
-        }
-        if (totalGpu > 0.0) {
-            gMtl.lastGpuMs.store(totalGpu, std::memory_order_relaxed);
-        }
-        if (releaseSlot) {
-            dispatch_semaphore_signal(sem);
-        }
-    }];
-    [cmd commit];
+    gMtl.rt.CommitFrameAsync(gMtl.inflightSem, releaseSlot, midGpuMs, &gMtl.lastGpuMs);
 
 #ifdef TEXTURE_DUMPING_ENABLED
     if (ShouldRunTextureTracker()) {
@@ -4738,13 +4794,17 @@ void rhi_metal_host_present_software_frame(const void* fb, unsigned width, unsig
     const double t0 = NowMs();
     dispatch_semaphore_wait(gMtl.inflightSem, DISPATCH_TIME_FOREVER);
     gMtl.lastGpuWaitMs = NowMs() - t0;
+    gMtl.ringIndex = (gMtl.ringIndex + 1u) % kMaxInFlight;
+    gMtl.rt.BeginSlot(gMtl.ringIndex);
 
     if (!gMtl.swUploadTex || gMtl.swW != width || gMtl.swH != height) {
+        if (gMtl.swUploadTex) gMtl.rt.RetireAllocation(gMtl.swUploadTex);
         MTLTextureDescriptor* d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
                                                                                      width:width height:height mipmapped:NO];
         d.storageMode = MTLStorageModeShared;
         d.usage = MTLTextureUsageShaderRead;
         gMtl.swUploadTex = [gMtl.device newTextureWithDescriptor:d];
+        if (gMtl.swUploadTex) gMtl.rt.TrackAllocation(gMtl.swUploadTex);
         gMtl.swW = width;
         gMtl.swH = height;
     }
@@ -4753,7 +4813,6 @@ void rhi_metal_host_present_software_frame(const void* fb, unsigned width, unsig
                           withBytes:fb
                         bytesPerRow:pitch];
 
-    id<MTLCommandBuffer> cmd = [gMtl.queue commandBuffer];
     BeetleMetal::PresentFrameInput pIn{};
     pIn.sourceTexture = gMtl.swUploadTex;
     pIn.srcWidth = width;
@@ -4763,16 +4822,8 @@ void rhi_metal_host_present_software_frame(const void* fb, unsigned width, unsig
     pIn.frameIndex = (uint32_t)(++gMtl.frameCounter);
 
     BeetleMetal::PresentStats pStats{};
-    gMtl.presenter->Present(cmd, gMtl.queue, pIn, gMtl.lastGpuMs.load(std::memory_order_relaxed), pStats);
-
-    dispatch_semaphore_t sem = gMtl.inflightSem;
-    [cmd addCompletedHandler:^(id<MTLCommandBuffer> cb) {
-        if (cb.GPUEndTime > cb.GPUStartTime) {
-            gMtl.lastGpuMs.store((cb.GPUEndTime - cb.GPUStartTime) * 1000.0, std::memory_order_relaxed);
-        }
-        dispatch_semaphore_signal(sem);
-    }];
-    [cmd commit];
+    gMtl.presenter->Present(pIn, gMtl.lastGpuMs.load(std::memory_order_relaxed), pStats);
+    gMtl.rt.CommitFrameAsync(gMtl.inflightSem, true, 0.0, &gMtl.lastGpuMs);
 
     UpdateMetricsAndLog(pStats, width, height, true, true);
 }
@@ -4836,8 +4887,21 @@ void rhi_metal_host_get_metrics(NeoBeetleMetalMetrics* out_metrics) {
 }
 
 int rhi_metal_host_capture_screenshot(uint8_t** out_rgba, uint32_t* out_w, uint32_t* out_h) {
-    if (!gMtl.presenter || !gMtl.queue) return -1;
-    return gMtl.presenter->CaptureLastRGBA(gMtl.queue, out_rgba, out_w, out_h);
+    if (!gMtl.presenter || !gMtl.initialized) return -1;
+    return gMtl.presenter->CaptureLastRGBA(out_rgba, out_w, out_h);
+}
+
+bool rhi_metal_host_is_metal4_active(void) {
+    if (gMtl.initialized) {
+        return gMtl.rt.IsMetal4Active();
+    }
+#if BEETLE_HAVE_MTL4_SDK
+    if (@available(iOS 26.0, *)) {
+        id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
+        return (dev != nil && dev.hasUnifiedMemory && [dev supportsFamily:MTLGPUFamilyMetal4]);
+    }
+#endif
+    return false;
 }
 
 } // extern "C"

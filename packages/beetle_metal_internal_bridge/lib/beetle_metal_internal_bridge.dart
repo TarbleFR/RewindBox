@@ -10,6 +10,7 @@ class BeetleMetalAvailability {
     required this.available,
     required this.frameworkPresent,
     required this.metalDevice,
+    this.metal4Supported = false,
     required this.jitHelperPresent,
     required this.abiVersion,
     required this.metalfxSpatialSupported,
@@ -21,6 +22,7 @@ class BeetleMetalAvailability {
   final bool available;
   final bool frameworkPresent;
   final String metalDevice;
+  final bool metal4Supported;
   final bool jitHelperPresent;
   final int abiVersion;
   final bool metalfxSpatialSupported;
@@ -32,6 +34,7 @@ class BeetleMetalAvailability {
     available: false,
     frameworkPresent: false,
     metalDevice: '',
+    metal4Supported: false,
     jitHelperPresent: false,
     abiVersion: 0,
     metalfxSpatialSupported: false,
@@ -74,6 +77,7 @@ abstract final class BeetleMetalInternalBridge {
         available: raw['available'] == true,
         frameworkPresent: raw['frameworkPresent'] == true,
         metalDevice: raw['metalDevice']?.toString() ?? '',
+        metal4Supported: raw['metal4Supported'] == true,
         jitHelperPresent: raw['jitHelperPresent'] == true,
         abiVersion: (raw['abiVersion'] as num?)?.toInt() ?? 0,
         metalfxSpatialSupported: raw['metalfxSpatialSupported'] == true,

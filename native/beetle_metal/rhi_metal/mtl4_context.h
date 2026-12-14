@@ -1,0 +1,1333 @@
+// Copyright 2026 RewindBox
+// Licensed under GPLv3 or any later version.
+//
+// Shared Native Apple Metal 4 Runtime (iOS 26+ / MTLGPUFamilyMetal4) with clean
+// runtime Metal 3 fallback (iOS 18–25) for BeetleMetalCore (RHI + Presentation).
+//
+// Metal 4 architecture:
+//   - MTL4CommandQueue + dedicated high-QoS feedbackQueue + MTLResidencySet
+//   - Triple-buffered reusable MTL4CommandAllocator + MTL4CommandBuffer
+//   - Triple-buffered 256B-aligned Uniform Ring Buffer (replaces set*Bytes)
+//   - Persistent MTL4ArgumentTable (vertex, fragment, compute + dedicated sync tables)
+//   - Unified MTL4ComputeCommandEncoder for compute, copy/blit, and mipmaps
+//   - Explicit MTL4VisibilityOptionDevice stage barriers (inter-encoder & intra-encoder)
+//   - MTL4Compiler + MTL4FXSpatialScaler with dedicated MTLFence
+//   - Deferred resource retirement tied to FIFO MTL4CommitFeedback completion
+//   - Exact Metal 4 drawable lifecycle: waitForDrawable -> commit -> signalDrawable -> present
+//   - Clean MTLSharedEvent cross-queue bridge for optional NeoSlangRenderer (Metal 3) hook
+
+#ifndef BEETLE_METAL_MTL4_CONTEXT_H
+#define BEETLE_METAL_MTL4_CONTEXT_H
+
+#import <Availability.h>
+#import <Foundation/Foundation.h>
+#import <Metal/Metal.h>
+#import <MetalFX/MetalFX.h>
+#import <QuartzCore/CAMetalLayer.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cstring>
+#include <mutex>
+
+#include "BeetleMetalCoreABI.h"
+
+#if defined(__IPHONE_26_0) && (__IPHONE_OS_VERSION_MAX_ALLOWED >= __IPHONE_26_0)
+#define BEETLE_HAVE_MTL4_SDK 1
+#else
+#define BEETLE_HAVE_MTL4_SDK 0
+#endif
+
+namespace BeetleMetal {
+
+static constexpr uint32_t kRuntimeInFlight     = 3u;
+static constexpr size_t   kUniformRingBytes    = 2u * 1024u * 1024u; // 2 MiB per slot (8192 x 256B uniforms)
+static constexpr size_t   kSyncUniformBytes    = 256u * 1024u;
+static constexpr size_t   kUniformAlign        = 256u;
+static constexpr uint32_t kMaxPendingDrawables = 4u;
+
+struct BufferToTexCopyItem {
+    id<MTLBuffer> srcBuf = nil;
+    uint32_t srcOffset = 0;
+    uint32_t bytesPerRow = 0;
+    uint32_t dstX = 0;
+    uint32_t dstY = 0;
+    uint32_t w = 0;
+    uint32_t h = 0;
+};
+
+struct TexToTexCopyItem {
+    uint32_t srcX = 0;
+    uint32_t srcY = 0;
+    uint32_t dstX = 0;
+    uint32_t dstY = 0;
+    uint32_t w = 0;
+    uint32_t h = 0;
+};
+
+struct TexToBufCopyItem {
+    uint32_t srcX = 0;
+    uint32_t srcY = 0;
+    uint32_t w = 0;
+    uint32_t h = 0;
+    uint32_t dstOffset = 0;
+    uint32_t dstBytesPerRow = 0;
+};
+
+class MetalRuntime {
+public:
+    bool Init(id<MTLDevice> dev) {
+        if (!dev) return false;
+        device_ = dev;
+        useMetal4_ = false;
+        pendingRetire_ = [NSMutableArray array];
+
+#if BEETLE_HAVE_MTL4_SDK
+        if (@available(iOS 26.0, *)) {
+            if (dev.hasUnifiedMemory && [dev supportsFamily:MTLGPUFamilyMetal4]) {
+                if (InitMetal4Locked(dev)) {
+                    useMetal4_ = true;
+                    return true;
+                }
+                CleanupMetal4Partial();
+            }
+        }
+#endif
+
+        // Clean fallback for iOS 18–25 or GPUs without MTLGPUFamilyMetal4
+        queue3_ = [dev newCommandQueue];
+        return queue3_ != nil;
+    }
+
+    bool IsMetal4Active() const { return useMetal4_; }
+    id<MTLDevice> Device() const { return device_; }
+    id<MTLCommandQueue> Queue3() { return EnsureQueue3(); }
+    id Compiler4() const { return compiler4_; }
+    id ActiveCb4() const { return activeCb4_; }
+    id<MTLCommandBuffer> ActiveCb3() const { return activeCb3_; }
+    bool IsFrameCmdOpen() const { return frameCmdOpen_; }
+    id VertArgTable() const { return vertArgTable_; }
+    id FragArgTable() const { return fragArgTable_; }
+    id CompArgTable() const { return compArgTable_; }
+
+    void MarkConsumerBarrierNeeded() { needConsumerBarrier_ = true; }
+    bool ConsumeNeedConsumerBarrier() {
+        bool v = needConsumerBarrier_;
+        needConsumerBarrier_ = false;
+        return v;
+    }
+
+    // ------------------------------------------------------------------------
+    // Explicit Metal 4 Residency & Deferred Lifetime Tracking
+    // ------------------------------------------------------------------------
+
+    void TrackAllocation(id obj) {
+        if (!useMetal4_ || !obj || !resSet_) return;
+#if BEETLE_HAVE_MTL4_SDK
+        if (@available(iOS 26.0, *)) {
+            if ([obj conformsToProtocol:@protocol(MTLTexture)]) {
+                if ([(id<MTLTexture>)obj storageMode] == MTLStorageModeMemoryless) {
+                    return;
+                }
+            }
+            if ([obj conformsToProtocol:@protocol(MTLAllocation)]) {
+                std::lock_guard<std::mutex> lk(resMutex_);
+                [(id<MTLResidencySet>)resSet_ addAllocation:(id<MTLAllocation>)obj];
+                resDirty_ = true;
+            }
+        }
+#endif
+    }
+
+    // Keep evicted/resized textures alive AND resident until the next FIFO commit completes.
+    void RetireAllocation(id obj) {
+        if (!useMetal4_ || !obj) return;
+        std::lock_guard<std::mutex> lk(resMutex_);
+        if (!pendingRetire_) pendingRetire_ = [NSMutableArray array];
+        [pendingRetire_ addObject:obj];
+    }
+
+    void AttachLayerResidency(CAMetalLayer* layer) {
+        if (!useMetal4_ || !layer || !q4_) return;
+#if BEETLE_HAVE_MTL4_SDK
+        if (@available(iOS 26.0, *)) {
+            if ([layer respondsToSelector:@selector(residencySet)]) {
+                id<MTLResidencySet> lrs = layer.residencySet;
+                if (lrs) {
+                    std::lock_guard<std::mutex> lk(commitMutex_);
+                    [(id<MTL4CommandQueue>)q4_ addResidencySet:lrs];
+                }
+            }
+        }
+#endif
+    }
+
+    void DetachLayerResidency(CAMetalLayer* layer) {
+        if (!useMetal4_ || !layer || !q4_) return;
+#if BEETLE_HAVE_MTL4_SDK
+        if (@available(iOS 26.0, *)) {
+            if ([layer respondsToSelector:@selector(residencySet)]) {
+                id<MTLResidencySet> lrs = layer.residencySet;
+                if (lrs) {
+                    std::lock_guard<std::mutex> lk(commitMutex_);
+                    [(id<MTL4CommandQueue>)q4_ removeResidencySet:lrs];
+                }
+            }
+        }
+#endif
+    }
+
+    // ------------------------------------------------------------------------
+    // Frame Slot, Uniform Ring, and Command Buffer Lifecycle
+    // ------------------------------------------------------------------------
+
+    void BeginSlot(uint32_t slotIndex) {
+        activeSlot_ = slotIndex % kRuntimeInFlight;
+        uniformCursor_ = 0;
+        pendingDrawableCount_ = 0;
+        frameUsingCont_ = false;
+        needConsumerBarrier_ = false;
+    }
+
+    bool HasUniformSpace(size_t bytes) const {
+        if (!useMetal4_) return true;
+        const size_t aligned = (bytes + (kUniformAlign - 1u)) & ~(kUniformAlign - 1u);
+        return (size_t(uniformCursor_) + aligned) <= kUniformRingBytes;
+    }
+
+    uint64_t AllocUniform(const void* data, size_t bytes) {
+        if (!useMetal4_ || !data || bytes == 0) return 0;
+        id<MTLBuffer> buf = uniformRing_[activeSlot_];
+        if (!buf) return 0;
+        const uint32_t aligned = uint32_t((bytes + (kUniformAlign - 1u)) & ~(kUniformAlign - 1u));
+        if (size_t(uniformCursor_) + aligned > kUniformRingBytes) {
+            // Defensive wrap (caller checks HasUniformSpace in FlushBatch before overflowing)
+            uniformCursor_ = 0;
+        }
+        const uint32_t off = uniformCursor_;
+        std::memcpy(reinterpret_cast<uint8_t*>(buf.contents) + off, data, bytes);
+        uniformCursor_ = off + aligned;
+        return buf.gpuAddress + uint64_t(off);
+    }
+
+    bool EnsureFrameCommandBuffer() {
+        if (frameCmdOpen_) return true;
+        if (useMetal4_) {
+#if BEETLE_HAVE_MTL4_SDK
+            if (@available(iOS 26.0, *)) {
+                id<MTL4CommandAllocator> alloc = (id<MTL4CommandAllocator>)(
+                    frameUsingCont_ ? slotContAlloc_[activeSlot_] : slotAlloc_[activeSlot_]);
+                id<MTL4CommandBuffer> cb = (id<MTL4CommandBuffer>)(
+                    frameUsingCont_ ? slotContCb_[activeSlot_] : slotCb_[activeSlot_]);
+                if (!alloc || !cb) return false;
+                [alloc reset];
+                [cb beginCommandBufferWithAllocator:alloc];
+                activeCb4_ = cb;
+                frameCmdOpen_ = true;
+                return true;
+            }
+#endif
+            return false;
+        }
+        if (!queue3_) return false;
+        activeCb3_ = [queue3_ commandBuffer];
+        activeCb3_.label = @"BeetleMetalFrame";
+        frameCmdOpen_ = (activeCb3_ != nil);
+        return frameCmdOpen_;
+    }
+
+    void QueuePendingDrawable(id<CAMetalDrawable> drawable) {
+        if (!drawable) return;
+        if (useMetal4_) {
+            if (pendingDrawableCount_ < kMaxPendingDrawables) {
+                pendingDrawables_[pendingDrawableCount_++] = drawable;
+            }
+        } else if (activeCb3_) {
+            [activeCb3_ presentDrawable:drawable];
+        }
+    }
+
+    // Commit current frame command buffer synchronously (CPU readback / ring flush / close)
+    void CommitFrameSync(double& outGpuMs) {
+        outGpuMs = 0.0;
+        if (!frameCmdOpen_) return;
+
+        if (useMetal4_) {
+#if BEETLE_HAVE_MTL4_SDK
+            if (@available(iOS 26.0, *)) {
+                id<MTL4CommandBuffer> cb = (id<MTL4CommandBuffer>)activeCb4_;
+                activeCb4_ = nil;
+                frameCmdOpen_ = false;
+                frameUsingCont_ = false;
+                needConsumerBarrier_ = false;
+                [cb endCommandBuffer];
+
+                NSArray* retireBatch = TakePendingRetireBatch();
+                dispatch_semaphore_t doneSem = syncSem_;
+                __block double gpuMs = 0.0;
+                MTL4CommitOptions* opts = [MTL4CommitOptions new];
+                [opts addFeedbackHandler:^(id<MTL4CommitFeedback> fb) {
+                    if (fb.GPUEndTime > fb.GPUStartTime) {
+                        gpuMs = (fb.GPUEndTime - fb.GPUStartTime) * 1000.0;
+                    }
+                    if (retireBatch.count > 0) {
+                        RemoveRetiredAllocations(retireBatch);
+                    }
+                    dispatch_semaphore_signal(doneSem);
+                }];
+
+                {
+                    std::lock_guard<std::mutex> lk(commitMutex_);
+                    CommitResidencyIfDirtyLocked();
+                    id<MTL4CommandBuffer> cbs[1] = { cb };
+                    [(id<MTL4CommandQueue>)q4_ commit:cbs count:1 options:opts];
+                }
+                dispatch_semaphore_wait(doneSem, DISPATCH_TIME_FOREVER);
+                outGpuMs = gpuMs;
+                uniformCursor_ = 0;
+                return;
+            }
+#endif
+            return;
+        }
+
+        id<MTLCommandBuffer> cb = activeCb3_;
+        activeCb3_ = nil;
+        frameCmdOpen_ = false;
+        [cb commit];
+        [cb waitUntilCompleted];
+        if (cb.GPUEndTime > cb.GPUStartTime) {
+            outGpuMs = (cb.GPUEndTime - cb.GPUStartTime) * 1000.0;
+        }
+    }
+
+    // Commit current frame command buffer asynchronously & present any queued drawables
+    void CommitFrameAsync(dispatch_semaphore_t inflightSem,
+                          bool releaseSlot,
+                          double midGpuMs,
+                          std::atomic<double>* lastGpuMsOut) {
+        if (!frameCmdOpen_) {
+            if (releaseSlot && inflightSem) {
+                dispatch_semaphore_signal(inflightSem);
+            }
+            return;
+        }
+
+        if (useMetal4_) {
+#if BEETLE_HAVE_MTL4_SDK
+            if (@available(iOS 26.0, *)) {
+                id<MTL4CommandBuffer> cb = (id<MTL4CommandBuffer>)activeCb4_;
+                activeCb4_ = nil;
+                frameCmdOpen_ = false;
+                frameUsingCont_ = false;
+                needConsumerBarrier_ = false;
+                [cb endCommandBuffer];
+
+                id<CAMetalDrawable> drawables[kMaxPendingDrawables] = {};
+                const uint32_t nDrawables = pendingDrawableCount_;
+                for (uint32_t i = 0; i < nDrawables; ++i) {
+                    drawables[i] = pendingDrawables_[i];
+                    pendingDrawables_[i] = nil;
+                }
+                pendingDrawableCount_ = 0;
+
+                NSArray* retireBatch = TakePendingRetireBatch();
+                MTL4CommitOptions* opts = [MTL4CommitOptions new];
+                [opts addFeedbackHandler:^(id<MTL4CommitFeedback> fb) {
+                    double totalGpu = midGpuMs;
+                    if (fb.GPUEndTime > fb.GPUStartTime) {
+                        totalGpu += (fb.GPUEndTime - fb.GPUStartTime) * 1000.0;
+                    }
+                    if (totalGpu > 0.0 && lastGpuMsOut) {
+                        lastGpuMsOut->store(totalGpu, std::memory_order_relaxed);
+                    }
+                    if (retireBatch.count > 0) {
+                        RemoveRetiredAllocations(retireBatch);
+                    }
+                    if (releaseSlot && inflightSem) {
+                        dispatch_semaphore_signal(inflightSem);
+                    }
+                }];
+
+                {
+                    std::lock_guard<std::mutex> lk(commitMutex_);
+                    CommitResidencyIfDirtyLocked();
+                    id<MTL4CommandQueue> q = (id<MTL4CommandQueue>)q4_;
+                    for (uint32_t i = 0; i < nDrawables; ++i) {
+                        [q waitForDrawable:drawables[i]];
+                    }
+                    id<MTL4CommandBuffer> cbs[1] = { cb };
+                    [q commit:cbs count:1 options:opts];
+                    for (uint32_t i = 0; i < nDrawables; ++i) {
+                        [q signalDrawable:drawables[i]];
+                    }
+                }
+                for (uint32_t i = 0; i < nDrawables; ++i) {
+                    [drawables[i] present];
+                    drawables[i] = nil;
+                }
+                return;
+            }
+#endif
+            return;
+        }
+
+        id<MTLCommandBuffer> cb = activeCb3_;
+        activeCb3_ = nil;
+        frameCmdOpen_ = false;
+        [cb addCompletedHandler:^(id<MTLCommandBuffer> doneCb) {
+            double totalGpu = midGpuMs;
+            if (doneCb.GPUEndTime > doneCb.GPUStartTime) {
+                totalGpu += (doneCb.GPUEndTime - doneCb.GPUStartTime) * 1000.0;
+            }
+            if (totalGpu > 0.0 && lastGpuMsOut) {
+                lastGpuMsOut->store(totalGpu, std::memory_order_relaxed);
+            }
+            if (releaseSlot && inflightSem) {
+                dispatch_semaphore_signal(inflightSem);
+            }
+        }];
+        [cb commit];
+    }
+
+    // Drain any open work & wait for all in-flight FIFO Metal 4 commits before teardown
+    void WaitIdleSync() {
+        double dummyMs = 0.0;
+        if (frameCmdOpen_) {
+            CommitFrameSync(dummyMs);
+        }
+        if (!useMetal4_) return;
+#if BEETLE_HAVE_MTL4_SDK
+        if (@available(iOS 26.0, *)) {
+            std::lock_guard<std::mutex> opLk(syncOpMutex_);
+            id<MTL4CommandAllocator> alloc = (id<MTL4CommandAllocator>)syncAlloc_;
+            id<MTL4CommandBuffer> cb = (id<MTL4CommandBuffer>)syncCb_;
+            if (!alloc || !cb || !q4_) return;
+            [alloc reset];
+            [cb beginCommandBufferWithAllocator:alloc];
+            [cb endCommandBuffer];
+
+            NSArray* retireBatch = TakePendingRetireBatch();
+            dispatch_semaphore_t doneSem = syncOpSem_;
+            MTL4CommitOptions* opts = [MTL4CommitOptions new];
+            [opts addFeedbackHandler:^(id<MTL4CommitFeedback> fb) {
+                (void)fb;
+                if (retireBatch.count > 0) {
+                    RemoveRetiredAllocations(retireBatch);
+                }
+                dispatch_semaphore_signal(doneSem);
+            }];
+            {
+                std::lock_guard<std::mutex> lk(commitMutex_);
+                CommitResidencyIfDirtyLocked();
+                id<MTL4CommandBuffer> cbs[1] = { cb };
+                [(id<MTL4CommandQueue>)q4_ commit:cbs count:1 options:opts];
+            }
+            dispatch_semaphore_wait(doneSem, DISPATCH_TIME_FOREVER);
+        }
+#endif
+    }
+
+    // ------------------------------------------------------------------------
+    // Cross-Queue MTLSharedEvent Bridge for Optional Metal 3 NeoSlangRenderer
+    // ------------------------------------------------------------------------
+
+    bool RunSlangBridgePass(NeoBeetleMetalSlangHookFn hookFn,
+                            void* userData,
+                            id<MTLTexture> srcTex,
+                            id<MTLTexture> dstTex,
+                            uint32_t frameIndex) {
+        if (!hookFn || !srcTex || !dstTex) return false;
+        if (!EnsureFrameCommandBuffer()) return false;
+
+        if (!useMetal4_) {
+            return hookFn(userData, (__bridge void*)device_, (__bridge void*)activeCb3_,
+                          (__bridge void*)srcTex, (__bridge void*)dstTex, frameIndex) != 0;
+        }
+
+#if BEETLE_HAVE_MTL4_SDK
+        if (@available(iOS 26.0, *)) {
+            id<MTLCommandQueue> q3 = EnsureQueue3();
+            if (!q3 || !bridgeEvent_ || !q4_) return false;
+
+            // 1. Submit all Metal 4 passes encoded so far on q4 and signal bridgeEvent=v1
+            id<MTL4CommandBuffer> primaryCb = (id<MTL4CommandBuffer>)activeCb4_;
+            activeCb4_ = nil;
+            frameCmdOpen_ = false;
+            [primaryCb endCommandBuffer];
+
+            const uint64_t v1 = bridgeEventVal_.fetch_add(2u, std::memory_order_relaxed) + 1u;
+            const uint64_t v2 = v1 + 1u;
+            NSArray* retireBatch = TakePendingRetireBatch();
+            MTL4CommitOptions* opts = nil;
+            if (retireBatch.count > 0) {
+                opts = [MTL4CommitOptions new];
+                [opts addFeedbackHandler:^(id<MTL4CommitFeedback> fb) {
+                    (void)fb;
+                    RemoveRetiredAllocations(retireBatch);
+                }];
+            }
+
+            {
+                std::lock_guard<std::mutex> lk(commitMutex_);
+                CommitResidencyIfDirtyLocked();
+                id<MTL4CommandQueue> q = (id<MTL4CommandQueue>)q4_;
+                id<MTL4CommandBuffer> cbs[1] = { primaryCb };
+                [q commit:cbs count:1 options:opts];
+                [q signalEvent:bridgeEvent_ value:v1];
+            }
+
+            // 2. Run NeoSlangRenderer on Metal 3 command buffer synchronized via MTLSharedEvent
+            id<MTLCommandBuffer> cb3 = [q3 commandBuffer];
+            if (!cb3) return false;
+            [cb3 encodeWaitForEvent:bridgeEvent_ value:v1];
+            const int handled = hookFn(userData, (__bridge void*)device_, (__bridge void*)cb3,
+                                       (__bridge void*)srcTex, (__bridge void*)dstTex, frameIndex);
+            [cb3 encodeSignalEvent:bridgeEvent_ value:v2];
+            [cb3 commit];
+
+            // 3. Make Metal 4 queue wait for v2 and open continuation CB (never resets primary alloc!)
+            {
+                std::lock_guard<std::mutex> lk(commitMutex_);
+                [(id<MTL4CommandQueue>)q4_ waitForEvent:bridgeEvent_ value:v2];
+            }
+            frameUsingCont_ = true;
+            needConsumerBarrier_ = true;
+            EnsureFrameCommandBuffer();
+            return handled != 0;
+        }
+#endif
+        return false;
+    }
+
+    // ------------------------------------------------------------------------
+    // Unified Metal 4 / Metal 3 Encoding Primitives (Frame Thread)
+    // ------------------------------------------------------------------------
+
+    void EncodeClearTexture(id<MTLTexture> tex, MTLClearColor color, bool isDisplayDrawable = false) {
+        if (!tex || !EnsureFrameCommandBuffer()) return;
+        if (useMetal4_) {
+#if BEETLE_HAVE_MTL4_SDK
+            if (@available(iOS 26.0, *)) {
+                MTL4RenderPassDescriptor* rp = [MTL4RenderPassDescriptor new];
+                rp.colorAttachments[0].texture = tex;
+                rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+                rp.colorAttachments[0].clearColor = color;
+                rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+                id<MTL4RenderCommandEncoder> enc =
+                    [(id<MTL4CommandBuffer>)activeCb4_ renderCommandEncoderWithDescriptor:rp];
+                if (!isDisplayDrawable) {
+                    [enc barrierAfterStages:MTLStageFragment
+                          beforeQueueStages:(MTLStageVertex | MTLStageFragment | MTLStageDispatch | MTLStageBlit)
+                          visibilityOptions:MTL4VisibilityOptionDevice];
+                }
+                [enc endEncoding];
+                return;
+            }
+#endif
+            return;
+        }
+
+        MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
+        rp.colorAttachments[0].texture = tex;
+        rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+        rp.colorAttachments[0].clearColor = color;
+        rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+        id<MTLRenderCommandEncoder> enc = [activeCb3_ renderCommandEncoderWithDescriptor:rp];
+        [enc endEncoding];
+    }
+
+    void EncodeCopyBuffersToTexture(const BufferToTexCopyItem* items, size_t count, id<MTLTexture> dstTex) {
+        if (!items || count == 0 || !dstTex || !EnsureFrameCommandBuffer()) return;
+        if (useMetal4_) {
+#if BEETLE_HAVE_MTL4_SDK
+            if (@available(iOS 26.0, *)) {
+                id<MTL4ComputeCommandEncoder> ce = [(id<MTL4CommandBuffer>)activeCb4_ computeCommandEncoder];
+                if (needConsumerBarrier_) {
+                    [ce barrierAfterQueueStages:MTLStageAll
+                                   beforeStages:(MTLStageBlit | MTLStageDispatch)
+                              visibilityOptions:MTL4VisibilityOptionDevice];
+                    needConsumerBarrier_ = false;
+                }
+                for (size_t i = 0; i < count; ++i) {
+                    const auto& b = items[i];
+                    if (!b.srcBuf || b.w == 0 || b.h == 0) continue;
+                    [ce copyFromBuffer:b.srcBuf
+                          sourceOffset:b.srcOffset
+                     sourceBytesPerRow:b.bytesPerRow
+                   sourceBytesPerImage:size_t(b.bytesPerRow) * size_t(b.h)
+                            sourceSize:MTLSizeMake(b.w, b.h, 1)
+                             toTexture:dstTex
+                      destinationSlice:0
+                      destinationLevel:0
+                     destinationOrigin:MTLOriginMake(b.dstX, b.dstY, 0)];
+                }
+                [ce barrierAfterStages:MTLStageBlit
+                     beforeQueueStages:(MTLStageVertex | MTLStageFragment | MTLStageDispatch | MTLStageBlit)
+                     visibilityOptions:MTL4VisibilityOptionDevice];
+                [ce endEncoding];
+                return;
+            }
+#endif
+            return;
+        }
+
+        id<MTLBlitCommandEncoder> blit = [activeCb3_ blitCommandEncoder];
+        for (size_t i = 0; i < count; ++i) {
+            const auto& b = items[i];
+            if (!b.srcBuf || b.w == 0 || b.h == 0) continue;
+            [blit copyFromBuffer:b.srcBuf
+                    sourceOffset:b.srcOffset
+               sourceBytesPerRow:b.bytesPerRow
+             sourceBytesPerImage:size_t(b.bytesPerRow) * size_t(b.h)
+                      sourceSize:MTLSizeMake(b.w, b.h, 1)
+                       toTexture:dstTex
+                destinationSlice:0
+                destinationLevel:0
+               destinationOrigin:MTLOriginMake(b.dstX, b.dstY, 0)];
+        }
+        [blit endEncoding];
+    }
+
+    void EncodeCopyTextureToTexture(id<MTLTexture> srcTex, id<MTLTexture> dstTex,
+                                    const TexToTexCopyItem* items, size_t count) {
+        if (!srcTex || !dstTex || !items || count == 0 || !EnsureFrameCommandBuffer()) return;
+        if (useMetal4_) {
+#if BEETLE_HAVE_MTL4_SDK
+            if (@available(iOS 26.0, *)) {
+                id<MTL4ComputeCommandEncoder> ce = [(id<MTL4CommandBuffer>)activeCb4_ computeCommandEncoder];
+                if (needConsumerBarrier_) {
+                    [ce barrierAfterQueueStages:MTLStageAll
+                                   beforeStages:(MTLStageBlit | MTLStageDispatch)
+                              visibilityOptions:MTL4VisibilityOptionDevice];
+                    needConsumerBarrier_ = false;
+                }
+                for (size_t i = 0; i < count; ++i) {
+                    const auto& c = items[i];
+                    if (c.w == 0 || c.h == 0) continue;
+                    [ce copyFromTexture:srcTex
+                            sourceSlice:0
+                            sourceLevel:0
+                           sourceOrigin:MTLOriginMake(c.srcX, c.srcY, 0)
+                             sourceSize:MTLSizeMake(c.w, c.h, 1)
+                              toTexture:dstTex
+                       destinationSlice:0
+                       destinationLevel:0
+                      destinationOrigin:MTLOriginMake(c.dstX, c.dstY, 0)];
+                }
+                [ce barrierAfterStages:MTLStageBlit
+                     beforeQueueStages:(MTLStageVertex | MTLStageFragment | MTLStageDispatch | MTLStageBlit)
+                     visibilityOptions:MTL4VisibilityOptionDevice];
+                [ce endEncoding];
+                return;
+            }
+#endif
+            return;
+        }
+
+        id<MTLBlitCommandEncoder> blit = [activeCb3_ blitCommandEncoder];
+        for (size_t i = 0; i < count; ++i) {
+            const auto& c = items[i];
+            if (c.w == 0 || c.h == 0) continue;
+            [blit copyFromTexture:srcTex
+                      sourceSlice:0
+                      sourceLevel:0
+                     sourceOrigin:MTLOriginMake(c.srcX, c.srcY, 0)
+                       sourceSize:MTLSizeMake(c.w, c.h, 1)
+                        toTexture:dstTex
+                 destinationSlice:0
+                 destinationLevel:0
+                destinationOrigin:MTLOriginMake(c.dstX, c.dstY, 0)];
+        }
+        [blit endEncoding];
+    }
+
+    void EncodeCopyTextureToBuffer(id<MTLTexture> srcTex, id<MTLBuffer> dstBuf,
+                                   const TexToBufCopyItem* items, size_t count) {
+        if (!srcTex || !dstBuf || !items || count == 0 || !EnsureFrameCommandBuffer()) return;
+        if (useMetal4_) {
+#if BEETLE_HAVE_MTL4_SDK
+            if (@available(iOS 26.0, *)) {
+                id<MTL4ComputeCommandEncoder> ce = [(id<MTL4CommandBuffer>)activeCb4_ computeCommandEncoder];
+                if (needConsumerBarrier_) {
+                    [ce barrierAfterQueueStages:MTLStageAll
+                                   beforeStages:MTLStageBlit
+                              visibilityOptions:MTL4VisibilityOptionDevice];
+                    needConsumerBarrier_ = false;
+                }
+                for (size_t i = 0; i < count; ++i) {
+                    const auto& c = items[i];
+                    if (c.w == 0 || c.h == 0) continue;
+                    [ce copyFromTexture:srcTex
+                            sourceSlice:0
+                            sourceLevel:0
+                           sourceOrigin:MTLOriginMake(c.srcX, c.srcY, 0)
+                             sourceSize:MTLSizeMake(c.w, c.h, 1)
+                               toBuffer:dstBuf
+                      destinationOffset:c.dstOffset
+                 destinationBytesPerRow:c.dstBytesPerRow
+               destinationBytesPerImage:size_t(c.dstBytesPerRow) * size_t(c.h)];
+                }
+                [ce barrierAfterStages:MTLStageBlit
+                     beforeQueueStages:(MTLStageVertex | MTLStageFragment | MTLStageDispatch | MTLStageBlit)
+                     visibilityOptions:MTL4VisibilityOptionDevice];
+                [ce endEncoding];
+                return;
+            }
+#endif
+            return;
+        }
+
+        id<MTLBlitCommandEncoder> blit = [activeCb3_ blitCommandEncoder];
+        for (size_t i = 0; i < count; ++i) {
+            const auto& c = items[i];
+            if (c.w == 0 || c.h == 0) continue;
+            [blit copyFromTexture:srcTex
+                      sourceSlice:0
+                      sourceLevel:0
+                     sourceOrigin:MTLOriginMake(c.srcX, c.srcY, 0)
+                       sourceSize:MTLSizeMake(c.w, c.h, 1)
+                         toBuffer:dstBuf
+                destinationOffset:c.dstOffset
+           destinationBytesPerRow:c.dstBytesPerRow
+         destinationBytesPerImage:size_t(c.dstBytesPerRow) * size_t(c.h)];
+        }
+        [blit endEncoding];
+    }
+
+    void EncodeGenerateMipmaps(id<MTLTexture> tex) {
+        if (!tex || tex.mipmapLevelCount <= 1 || !EnsureFrameCommandBuffer()) return;
+        if (useMetal4_) {
+#if BEETLE_HAVE_MTL4_SDK
+            if (@available(iOS 26.0, *)) {
+                id<MTL4ComputeCommandEncoder> ce = [(id<MTL4CommandBuffer>)activeCb4_ computeCommandEncoder];
+                [ce generateMipmapsForTexture:tex];
+                [ce barrierAfterStages:MTLStageBlit
+                     beforeQueueStages:(MTLStageVertex | MTLStageFragment | MTLStageDispatch | MTLStageBlit)
+                     visibilityOptions:MTL4VisibilityOptionDevice];
+                [ce endEncoding];
+                return;
+            }
+#endif
+            return;
+        }
+        id<MTLBlitCommandEncoder> blit = [activeCb3_ blitCommandEncoder];
+        [blit generateMipmapsForTexture:tex];
+        [blit endEncoding];
+    }
+
+    // Fused Metal 4 single-encoder Buffer->ScratchTex copy + intra-encoder barrier + Compute!
+    void EncodeFusedBufferCopyAndCompute(const BufferToTexCopyItem* copies, size_t copyCount,
+                                         id<MTLTexture> scratchTex,
+                                         id<MTLComputePipelineState> pso,
+                                         id<MTLTexture> t0, id<MTLTexture> t1,
+                                         const void* uniformData, size_t uniformBytes,
+                                         uint32_t gridW, uint32_t gridH) {
+        if (!copies || copyCount == 0 || !scratchTex || !pso || !EnsureFrameCommandBuffer()) return;
+        const MTLSize tg = MTLSizeMake(8, 8, 1);
+        const MTLSize groups = MTLSizeMake((gridW + 7u) / 8u, (gridH + 7u) / 8u, 1);
+
+        if (useMetal4_) {
+#if BEETLE_HAVE_MTL4_SDK
+            if (@available(iOS 26.0, *)) {
+                id<MTL4ComputeCommandEncoder> ce = [(id<MTL4CommandBuffer>)activeCb4_ computeCommandEncoder];
+                if (needConsumerBarrier_) {
+                    [ce barrierAfterQueueStages:MTLStageAll
+                                   beforeStages:(MTLStageBlit | MTLStageDispatch)
+                              visibilityOptions:MTL4VisibilityOptionDevice];
+                    needConsumerBarrier_ = false;
+                }
+                for (size_t i = 0; i < copyCount; ++i) {
+                    const auto& b = copies[i];
+                    if (!b.srcBuf || b.w == 0 || b.h == 0) continue;
+                    [ce copyFromBuffer:b.srcBuf
+                          sourceOffset:b.srcOffset
+                     sourceBytesPerRow:b.bytesPerRow
+                   sourceBytesPerImage:size_t(b.bytesPerRow) * size_t(b.h)
+                            sourceSize:MTLSizeMake(b.w, b.h, 1)
+                             toTexture:scratchTex
+                      destinationSlice:0
+                      destinationLevel:0
+                     destinationOrigin:MTLOriginMake(b.dstX, b.dstY, 0)];
+                }
+                [ce barrierAfterEncoderStages:MTLStageBlit
+                          beforeEncoderStages:MTLStageDispatch
+                            visibilityOptions:MTL4VisibilityOptionDevice];
+
+                id<MTL4ArgumentTable> ct = (id<MTL4ArgumentTable>)compArgTable_;
+                if (t0) [ct setTexture:t0.gpuResourceID atIndex:0];
+                if (t1) [ct setTexture:t1.gpuResourceID atIndex:1];
+                if (uniformData && uniformBytes > 0) {
+                    [ct setAddress:AllocUniform(uniformData, uniformBytes) atIndex:0];
+                }
+                [ce setArgumentTable:ct];
+                [ce setComputePipelineState:pso];
+                [ce dispatchThreadgroups:groups threadsPerThreadgroup:tg];
+                [ce barrierAfterStages:(MTLStageBlit | MTLStageDispatch)
+                     beforeQueueStages:(MTLStageVertex | MTLStageFragment | MTLStageDispatch | MTLStageBlit)
+                     visibilityOptions:MTL4VisibilityOptionDevice];
+                [ce endEncoding];
+                return;
+            }
+#endif
+            return;
+        }
+
+        EncodeCopyBuffersToTexture(copies, copyCount, scratchTex);
+        EncodeComputeDispatch(pso, t0, t1, nil, uniformData, uniformBytes, nil, gridW, gridH);
+    }
+
+    // Fused Metal 4 single-encoder Tex->ScratchTex copy + intra-encoder barrier + Compute!
+    void EncodeFusedTexCopyAndCompute(id<MTLTexture> srcTex, id<MTLTexture> scratchTex,
+                                      const TexToTexCopyItem* copies, size_t copyCount,
+                                      id<MTLComputePipelineState> pso,
+                                      id<MTLTexture> t0, id<MTLTexture> t1,
+                                      const void* uniformData, size_t uniformBytes,
+                                      uint32_t gridW, uint32_t gridH) {
+        if (!srcTex || !scratchTex || !copies || copyCount == 0 || !pso || !EnsureFrameCommandBuffer()) return;
+        const MTLSize tg = MTLSizeMake(8, 8, 1);
+        const MTLSize groups = MTLSizeMake((gridW + 7u) / 8u, (gridH + 7u) / 8u, 1);
+
+        if (useMetal4_) {
+#if BEETLE_HAVE_MTL4_SDK
+            if (@available(iOS 26.0, *)) {
+                id<MTL4ComputeCommandEncoder> ce = [(id<MTL4CommandBuffer>)activeCb4_ computeCommandEncoder];
+                if (needConsumerBarrier_) {
+                    [ce barrierAfterQueueStages:MTLStageAll
+                                   beforeStages:(MTLStageBlit | MTLStageDispatch)
+                              visibilityOptions:MTL4VisibilityOptionDevice];
+                    needConsumerBarrier_ = false;
+                }
+                for (size_t i = 0; i < copyCount; ++i) {
+                    const auto& c = copies[i];
+                    if (c.w == 0 || c.h == 0) continue;
+                    [ce copyFromTexture:srcTex
+                            sourceSlice:0
+                            sourceLevel:0
+                           sourceOrigin:MTLOriginMake(c.srcX, c.srcY, 0)
+                             sourceSize:MTLSizeMake(c.w, c.h, 1)
+                              toTexture:scratchTex
+                       destinationSlice:0
+                       destinationLevel:0
+                      destinationOrigin:MTLOriginMake(c.dstX, c.dstY, 0)];
+                }
+                [ce barrierAfterEncoderStages:MTLStageBlit
+                          beforeEncoderStages:MTLStageDispatch
+                            visibilityOptions:MTL4VisibilityOptionDevice];
+
+                id<MTL4ArgumentTable> ct = (id<MTL4ArgumentTable>)compArgTable_;
+                if (t0) [ct setTexture:t0.gpuResourceID atIndex:0];
+                if (t1) [ct setTexture:t1.gpuResourceID atIndex:1];
+                if (uniformData && uniformBytes > 0) {
+                    [ct setAddress:AllocUniform(uniformData, uniformBytes) atIndex:0];
+                }
+                [ce setArgumentTable:ct];
+                [ce setComputePipelineState:pso];
+                [ce dispatchThreadgroups:groups threadsPerThreadgroup:tg];
+                [ce barrierAfterStages:(MTLStageBlit | MTLStageDispatch)
+                     beforeQueueStages:(MTLStageVertex | MTLStageFragment | MTLStageDispatch | MTLStageBlit)
+                     visibilityOptions:MTL4VisibilityOptionDevice];
+                [ce endEncoding];
+                return;
+            }
+#endif
+            return;
+        }
+
+        EncodeCopyTextureToTexture(srcTex, scratchTex, copies, copyCount);
+        EncodeComputeDispatch(pso, t0, t1, nil, uniformData, uniformBytes, nil, gridW, gridH);
+    }
+
+    void EncodeComputeDispatch(id<MTLComputePipelineState> pso,
+                               id<MTLTexture> t0,
+                               id<MTLTexture> t1,
+                               id<MTLTexture> t2,
+                               const void* uniformData,
+                               size_t uniformBytes,
+                               id<MTLBuffer> directBuf0,
+                               uint32_t gridW,
+                               uint32_t gridH,
+                               uint32_t tgW = 8u,
+                               uint32_t tgH = 8u) {
+        if (!pso || gridW == 0 || gridH == 0 || !EnsureFrameCommandBuffer()) return;
+        const MTLSize tg = MTLSizeMake(tgW, tgH, 1);
+        const MTLSize groups = MTLSizeMake((gridW + tgW - 1u) / tgW, (gridH + tgH - 1u) / tgH, 1);
+
+        if (useMetal4_) {
+#if BEETLE_HAVE_MTL4_SDK
+            if (@available(iOS 26.0, *)) {
+                id<MTL4ComputeCommandEncoder> ce = [(id<MTL4CommandBuffer>)activeCb4_ computeCommandEncoder];
+                if (needConsumerBarrier_) {
+                    [ce barrierAfterQueueStages:MTLStageAll
+                                   beforeStages:MTLStageDispatch
+                              visibilityOptions:MTL4VisibilityOptionDevice];
+                    needConsumerBarrier_ = false;
+                }
+                id<MTL4ArgumentTable> ct = (id<MTL4ArgumentTable>)compArgTable_;
+                if (t0) [ct setTexture:t0.gpuResourceID atIndex:0];
+                if (t1) [ct setTexture:t1.gpuResourceID atIndex:1];
+                if (t2) [ct setTexture:t2.gpuResourceID atIndex:2];
+                if (directBuf0) {
+                    [ct setAddress:directBuf0.gpuAddress atIndex:0];
+                } else if (uniformData && uniformBytes > 0) {
+                    [ct setAddress:AllocUniform(uniformData, uniformBytes) atIndex:0];
+                }
+                [ce setArgumentTable:ct];
+                [ce setComputePipelineState:pso];
+                [ce dispatchThreadgroups:groups threadsPerThreadgroup:tg];
+                [ce barrierAfterStages:MTLStageDispatch
+                     beforeQueueStages:(MTLStageVertex | MTLStageFragment | MTLStageDispatch | MTLStageBlit)
+                     visibilityOptions:MTL4VisibilityOptionDevice];
+                [ce endEncoding];
+                return;
+            }
+#endif
+            return;
+        }
+
+        id<MTLComputeCommandEncoder> ce = [activeCb3_ computeCommandEncoder];
+        [ce setComputePipelineState:pso];
+        if (t0) [ce setTexture:t0 atIndex:0];
+        if (t1) [ce setTexture:t1 atIndex:1];
+        if (t2) [ce setTexture:t2 atIndex:2];
+        if (directBuf0) {
+            [ce setBuffer:directBuf0 offset:0 atIndex:0];
+        } else if (uniformData && uniformBytes > 0) {
+            [ce setBytes:uniformData length:uniformBytes atIndex:0];
+        }
+        [ce dispatchThreadgroups:groups threadsPerThreadgroup:tg];
+        [ce endEncoding];
+    }
+
+    void EncodeFullscreenPass(id<MTLRenderPipelineState> pso,
+                              id<MTLTexture> dst,
+                              MTLLoadAction loadAction,
+                              MTLClearColor clearColor,
+                              id<MTLTexture> t0,
+                              id<MTLTexture> t1,
+                              id<MTLTexture> t2,
+                              const void* uniformData,
+                              size_t uniformBytes,
+                              bool bindVertexUniform,
+                              MTLPrimitiveType primType,
+                              uint32_t vertCount,
+                              bool isFinalDrawable) {
+        if (!pso || !dst || !EnsureFrameCommandBuffer()) return;
+
+        if (useMetal4_) {
+#if BEETLE_HAVE_MTL4_SDK
+            if (@available(iOS 26.0, *)) {
+                MTL4RenderPassDescriptor* rp = [MTL4RenderPassDescriptor new];
+                rp.colorAttachments[0].texture = dst;
+                rp.colorAttachments[0].loadAction = loadAction;
+                rp.colorAttachments[0].clearColor = clearColor;
+                rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+
+                id<MTL4RenderCommandEncoder> enc =
+                    [(id<MTL4CommandBuffer>)activeCb4_ renderCommandEncoderWithDescriptor:rp];
+                if (needConsumerBarrier_) {
+                    [enc barrierAfterQueueStages:MTLStageAll
+                                    beforeStages:(MTLStageVertex | MTLStageFragment)
+                               visibilityOptions:MTL4VisibilityOptionDevice];
+                    needConsumerBarrier_ = false;
+                }
+                [enc setRenderPipelineState:pso];
+
+                const uint64_t uAddr = (uniformData && uniformBytes > 0)
+                                           ? AllocUniform(uniformData, uniformBytes)
+                                           : 0ull;
+                id<MTL4ArgumentTable> vt = (id<MTL4ArgumentTable>)vertArgTable_;
+                id<MTL4ArgumentTable> ft = (id<MTL4ArgumentTable>)fragArgTable_;
+                if (bindVertexUniform && uAddr != 0ull) {
+                    [vt setAddress:uAddr atIndex:0];
+                    [enc setArgumentTable:vt atStages:MTLRenderStageVertex];
+                }
+                if (uAddr != 0ull) [ft setAddress:uAddr atIndex:0];
+                if (t0) [ft setTexture:t0.gpuResourceID atIndex:0];
+                if (t1) [ft setTexture:t1.gpuResourceID atIndex:1];
+                if (t2) [ft setTexture:t2.gpuResourceID atIndex:2];
+                [enc setArgumentTable:ft atStages:MTLRenderStageFragment];
+
+                [enc drawPrimitives:primType vertexStart:0 vertexCount:vertCount];
+                if (!isFinalDrawable) {
+                    [enc barrierAfterStages:MTLStageFragment
+                          beforeQueueStages:(MTLStageVertex | MTLStageFragment | MTLStageDispatch | MTLStageBlit)
+                          visibilityOptions:MTL4VisibilityOptionDevice];
+                }
+                [enc endEncoding];
+                return;
+            }
+#endif
+            return;
+        }
+
+        MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
+        rp.colorAttachments[0].texture = dst;
+        rp.colorAttachments[0].loadAction = loadAction;
+        rp.colorAttachments[0].clearColor = clearColor;
+        rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+
+        id<MTLRenderCommandEncoder> enc = [activeCb3_ renderCommandEncoderWithDescriptor:rp];
+        [enc setRenderPipelineState:pso];
+        if (uniformData && uniformBytes > 0) {
+            if (bindVertexUniform) {
+                [enc setVertexBytes:uniformData length:uniformBytes atIndex:0];
+            }
+            [enc setFragmentBytes:uniformData length:uniformBytes atIndex:0];
+        }
+        if (t0) [enc setFragmentTexture:t0 atIndex:0];
+        if (t1) [enc setFragmentTexture:t1 atIndex:1];
+        if (t2) [enc setFragmentTexture:t2 atIndex:2];
+        [enc drawPrimitives:primType vertexStart:0 vertexCount:vertCount];
+        [enc endEncoding];
+    }
+
+    // MetalFX Spatial Scaler (MTL4FXSpatialScaler on Metal 4, MTLFXSpatialScaler on Metal 3)
+    id CreateMetalFXSpatialScaler(uint32_t inW, uint32_t inH, uint32_t outW, uint32_t outH,
+                                  MTLPixelFormat fmt, bool hdr) {
+        if (@available(iOS 16.0, *)) {
+            if (![MTLFXSpatialScalerDescriptor supportsDevice:device_]) return nil;
+            MTLFXSpatialScalerDescriptor* desc = [MTLFXSpatialScalerDescriptor new];
+            desc.inputWidth = inW;
+            desc.inputHeight = inH;
+            desc.outputWidth = outW;
+            desc.outputHeight = outH;
+            desc.colorTextureFormat = fmt;
+            desc.outputTextureFormat = fmt;
+            desc.colorProcessingMode = hdr
+                ? MTLFXSpatialScalerColorProcessingModeHDR
+                : MTLFXSpatialScalerColorProcessingModePerceptual;
+
+            if (useMetal4_) {
+#if BEETLE_HAVE_MTL4_SDK
+                if (@available(iOS 26.0, *)) {
+                    if (!compiler4_) return nil;
+                    id<MTL4FXSpatialScaler> sc4 =
+                        [desc newSpatialScalerWithDevice:device_ compiler:(id<MTL4Compiler>)compiler4_];
+                    if (sc4) {
+                        id<MTLFence> fence = [device_ newFence];
+                        if (!fence) return nil;
+                        sc4.fence = fence;
+                    }
+                    return sc4;
+                }
+#endif
+                return nil;
+            }
+            return [desc newSpatialScalerWithDevice:device_];
+        }
+        return nil;
+    }
+
+    bool EncodeMetalFXSpatial(id scaler, id<MTLTexture> srcTex, id<MTLTexture> dstTex) {
+        if (!scaler || !srcTex || !dstTex || !EnsureFrameCommandBuffer()) return false;
+        if (useMetal4_) {
+#if BEETLE_HAVE_MTL4_SDK
+            if (@available(iOS 26.0, *)) {
+                id<MTL4FXSpatialScaler> sc4 = (id<MTL4FXSpatialScaler>)scaler;
+                sc4.colorTexture = srcTex;
+                sc4.outputTexture = dstTex;
+                [sc4 encodeToCommandBuffer:(id<MTL4CommandBuffer>)activeCb4_];
+                needConsumerBarrier_ = true;
+                return true;
+            }
+#endif
+            return false;
+        }
+        if (@available(iOS 16.0, *)) {
+            id<MTLFXSpatialScaler> sc3 = (id<MTLFXSpatialScaler>)scaler;
+            sc3.colorTexture = srcTex;
+            sc3.outputTexture = dstTex;
+            [sc3 encodeToCommandBuffer:activeCb3_];
+            return true;
+        }
+        return false;
+    }
+
+    // Thread-safe synchronous copy pass for screenshots / RewindTranslation OCR (may run on UI thread!)
+    bool EncodeAndWaitSyncCopy(id<MTLRenderPipelineState> pso,
+                               id<MTLTexture> stagingDst,
+                               id<MTLTexture> srcTex,
+                               const void* uniformData,
+                               size_t uniformBytes) {
+        if (!pso || !stagingDst || !srcTex || !uniformData || uniformBytes == 0) return false;
+
+        if (useMetal4_) {
+#if BEETLE_HAVE_MTL4_SDK
+            if (@available(iOS 26.0, *)) {
+                std::lock_guard<std::mutex> opLk(syncOpMutex_);
+                id<MTL4CommandAllocator> alloc = (id<MTL4CommandAllocator>)syncAlloc_;
+                id<MTL4CommandBuffer> cb = (id<MTL4CommandBuffer>)syncCb_;
+                if (!alloc || !cb || !syncUniformBuf_ || !q4_) return false;
+                if (uniformBytes > kSyncUniformBytes) return false;
+
+                TrackAllocation(stagingDst);
+                std::memcpy(syncUniformBuf_.contents, uniformData, uniformBytes);
+                const uint64_t uAddr = syncUniformBuf_.gpuAddress;
+
+                [alloc reset];
+                [cb beginCommandBufferWithAllocator:alloc];
+
+                MTL4RenderPassDescriptor* rp = [MTL4RenderPassDescriptor new];
+                rp.colorAttachments[0].texture = stagingDst;
+                rp.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+                rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+
+                id<MTL4RenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
+                [enc barrierAfterQueueStages:MTLStageAll
+                                beforeStages:(MTLStageVertex | MTLStageFragment)
+                           visibilityOptions:MTL4VisibilityOptionDevice];
+                [enc setRenderPipelineState:pso];
+
+                id<MTL4ArgumentTable> vt = (id<MTL4ArgumentTable>)syncVertArgTable_;
+                id<MTL4ArgumentTable> ft = (id<MTL4ArgumentTable>)syncFragArgTable_;
+                [vt setAddress:uAddr atIndex:0];
+                [ft setAddress:uAddr atIndex:0];
+                [ft setTexture:srcTex.gpuResourceID atIndex:0];
+                [ft setTexture:srcTex.gpuResourceID atIndex:1];
+                [enc setArgumentTable:vt atStages:MTLRenderStageVertex];
+                [enc setArgumentTable:ft atStages:MTLRenderStageFragment];
+                [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+                [enc endEncoding];
+                [cb endCommandBuffer];
+
+                dispatch_semaphore_t doneSem = syncOpSem_;
+                MTL4CommitOptions* opts = [MTL4CommitOptions new];
+                [opts addFeedbackHandler:^(id<MTL4CommitFeedback> fb) {
+                    (void)fb;
+                    dispatch_semaphore_signal(doneSem);
+                }];
+                {
+                    std::lock_guard<std::mutex> lk(commitMutex_);
+                    CommitResidencyIfDirtyLocked();
+                    id<MTL4CommandBuffer> cbs[1] = { cb };
+                    [(id<MTL4CommandQueue>)q4_ commit:cbs count:1 options:opts];
+                }
+                dispatch_semaphore_wait(doneSem, DISPATCH_TIME_FOREVER);
+
+                // Safe to remove temporary staging texture from residency set now that GPU completed
+                RemoveRetiredAllocations(@[ stagingDst ]);
+                return true;
+            }
+#endif
+            return false;
+        }
+
+        id<MTLCommandQueue> q3 = EnsureQueue3();
+        if (!q3) return false;
+        id<MTLCommandBuffer> cmd = [q3 commandBuffer];
+        if (!cmd) return false;
+        MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
+        rp.colorAttachments[0].texture = stagingDst;
+        rp.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+        rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+        id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:rp];
+        [enc setRenderPipelineState:pso];
+        [enc setVertexBytes:uniformData length:uniformBytes atIndex:0];
+        [enc setFragmentBytes:uniformData length:uniformBytes atIndex:0];
+        [enc setFragmentTexture:srcTex atIndex:0];
+        [enc setFragmentTexture:srcTex atIndex:1];
+        [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+        [enc endEncoding];
+        [cmd commit];
+        [cmd waitUntilCompleted];
+        return true;
+    }
+
+private:
+    id<MTLCommandQueue> EnsureQueue3() {
+        std::lock_guard<std::mutex> lk(queue3Mutex_);
+        if (!queue3_ && device_) {
+            queue3_ = [device_ newCommandQueue];
+        }
+        return queue3_;
+    }
+
+#if BEETLE_HAVE_MTL4_SDK
+    API_AVAILABLE(ios(26.0))
+    bool InitMetal4Locked(id<MTLDevice> dev) {
+        NSError* err = nil;
+
+        dispatch_queue_attr_t qAttr = dispatch_queue_attr_make_with_qos_class(
+            DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0);
+        feedbackQueue_ = dispatch_queue_create("com.rewindbox.beetlemetal.m4fb", qAttr);
+
+        MTL4CommandQueueDescriptor* q4d = [MTL4CommandQueueDescriptor new];
+        q4d.feedbackQueue = feedbackQueue_;
+        id<MTL4CommandQueue> q = [dev newMTL4CommandQueueWithDescriptor:q4d error:&err];
+        if (!q) return false;
+        q4_ = q;
+
+        MTLResidencySetDescriptor* rd = [MTLResidencySetDescriptor new];
+        rd.initialCapacity = 256;
+        id<MTLResidencySet> rs = [dev newResidencySetWithDescriptor:rd error:&err];
+        if (!rs) return false;
+        resSet_ = rs;
+        [q addResidencySet:rs];
+
+        compiler4_ = [dev newCompilerWithDescriptor:[MTL4CompilerDescriptor new] error:&err];
+        if (!compiler4_) return false;
+
+        auto makeAlloc = [&]() -> id<MTL4CommandAllocator> {
+            MTL4CommandAllocatorDescriptor* ad = [MTL4CommandAllocatorDescriptor new];
+            NSError* ae = nil;
+            return [dev newCommandAllocatorWithDescriptor:ad error:&ae];
+        };
+
+        for (uint32_t i = 0; i < kRuntimeInFlight; ++i) {
+            slotAlloc_[i] = makeAlloc();
+            slotContAlloc_[i] = makeAlloc();
+            slotCb_[i] = [dev newCommandBuffer];
+            slotContCb_[i] = [dev newCommandBuffer];
+            uniformRing_[i] = [dev newBufferWithLength:kUniformRingBytes options:MTLResourceStorageModeShared];
+            if (!slotAlloc_[i] || !slotContAlloc_[i] || !slotCb_[i] || !slotContCb_[i] || !uniformRing_[i]) {
+                return false;
+            }
+            [rs addAllocation:uniformRing_[i]];
+        }
+
+        syncAlloc_ = makeAlloc();
+        syncCb_ = [dev newCommandBuffer];
+        syncUniformBuf_ = [dev newBufferWithLength:kSyncUniformBytes options:MTLResourceStorageModeShared];
+        if (!syncAlloc_ || !syncCb_ || !syncUniformBuf_) return false;
+        [rs addAllocation:syncUniformBuf_];
+
+        auto makeTable = [&](NSUInteger nBuf, NSUInteger nTex, NSUInteger nSamp) -> id<MTL4ArgumentTable> {
+            MTL4ArgumentTableDescriptor* atd = [MTL4ArgumentTableDescriptor new];
+            atd.maxBufferBindCount = nBuf;
+            atd.maxTextureBindCount = nTex;
+            atd.maxSamplerStateBindCount = nSamp;
+            atd.initializeBindings = YES;
+            NSError* te = nil;
+            return [dev newArgumentTableWithDescriptor:atd error:&te];
+        };
+
+        vertArgTable_     = makeTable(4, 0, 0);
+        fragArgTable_     = makeTable(4, 4, 2);
+        compArgTable_     = makeTable(4, 4, 0);
+        syncVertArgTable_ = makeTable(4, 0, 0);
+        syncFragArgTable_ = makeTable(4, 4, 2);
+        if (!vertArgTable_ || !fragArgTable_ || !compArgTable_ || !syncVertArgTable_ || !syncFragArgTable_) {
+            return false;
+        }
+
+        syncSem_ = dispatch_semaphore_create(0);
+        syncOpSem_ = dispatch_semaphore_create(0);
+        bridgeEvent_ = [dev newSharedEvent];
+        [rs commit];
+        resDirty_ = false;
+        return true;
+    }
+
+    void CleanupMetal4Partial() {
+        q4_ = nil;
+        compiler4_ = nil;
+        resSet_ = nil;
+        for (uint32_t i = 0; i < kRuntimeInFlight; ++i) {
+            slotAlloc_[i] = nil;
+            slotContAlloc_[i] = nil;
+            slotCb_[i] = nil;
+            slotContCb_[i] = nil;
+            uniformRing_[i] = nil;
+        }
+        syncAlloc_ = nil;
+        syncCb_ = nil;
+        syncUniformBuf_ = nil;
+        vertArgTable_ = nil;
+        fragArgTable_ = nil;
+        compArgTable_ = nil;
+        syncVertArgTable_ = nil;
+        syncFragArgTable_ = nil;
+        bridgeEvent_ = nil;
+    }
+#endif
+
+    void CommitResidencyIfDirtyLocked() {
+#if BEETLE_HAVE_MTL4_SDK
+        if (@available(iOS 26.0, *)) {
+            std::lock_guard<std::mutex> lk(resMutex_);
+            if (resDirty_ && resSet_) {
+                [(id<MTLResidencySet>)resSet_ commit];
+                resDirty_ = false;
+            }
+        }
+#endif
+    }
+
+    NSArray* TakePendingRetireBatch() {
+        std::lock_guard<std::mutex> lk(resMutex_);
+        if (!pendingRetire_ || pendingRetire_.count == 0) return @[];
+        NSArray* batch = [pendingRetire_ copy];
+        [pendingRetire_ removeAllObjects];
+        return batch;
+    }
+
+    void RemoveRetiredAllocations(NSArray* batch) {
+        if (!useMetal4_ || !batch || batch.count == 0 || !resSet_) return;
+#if BEETLE_HAVE_MTL4_SDK
+        if (@available(iOS 26.0, *)) {
+            std::lock_guard<std::mutex> lk(resMutex_);
+            id<MTLResidencySet> rs = (id<MTLResidencySet>)resSet_;
+            for (id obj in batch) {
+                if ([obj conformsToProtocol:@protocol(MTLAllocation)]) {
+                    [rs removeAllocation:(id<MTLAllocation>)obj];
+                    resDirty_ = true;
+                }
+            }
+        }
+#endif
+    }
+
+    id<MTLDevice> device_ = nil;
+    bool useMetal4_ = false;
+
+    std::mutex queue3Mutex_;
+    id<MTLCommandQueue> queue3_ = nil;
+
+    // Metal 4 handles (typed as id to keep minimum_ios=18.0 builds warning-free)
+    id q4_ = nil;
+    id compiler4_ = nil;
+    id resSet_ = nil;
+    id slotAlloc_[kRuntimeInFlight] = {nil, nil, nil};
+    id slotContAlloc_[kRuntimeInFlight] = {nil, nil, nil};
+    id slotCb_[kRuntimeInFlight] = {nil, nil, nil};
+    id slotContCb_[kRuntimeInFlight] = {nil, nil, nil};
+    id syncAlloc_ = nil;
+    id syncCb_ = nil;
+    id vertArgTable_ = nil;
+    id fragArgTable_ = nil;
+    id compArgTable_ = nil;
+    id syncVertArgTable_ = nil;
+    id syncFragArgTable_ = nil;
+
+    id<MTLBuffer> uniformRing_[kRuntimeInFlight] = {nil, nil, nil};
+    uint32_t uniformCursor_ = 0;
+    id<MTLBuffer> syncUniformBuf_ = nil;
+
+    dispatch_queue_t feedbackQueue_ = nil;
+    dispatch_semaphore_t syncSem_ = nil;
+    dispatch_semaphore_t syncOpSem_ = nil;
+    id<MTLSharedEvent> bridgeEvent_ = nil;
+    std::atomic<uint64_t> bridgeEventVal_{0};
+
+    std::mutex resMutex_;
+    bool resDirty_ = false;
+    NSMutableArray* pendingRetire_ = nil;
+
+    std::mutex commitMutex_;
+    std::mutex syncOpMutex_;
+
+    // Active frame recording state (emulation thread only)
+    uint32_t activeSlot_ = 0;
+    bool frameCmdOpen_ = false;
+    bool frameUsingCont_ = false;
+    bool needConsumerBarrier_ = false;
+    id activeCb4_ = nil;
+    id<MTLCommandBuffer> activeCb3_ = nil;
+    id<CAMetalDrawable> pendingDrawables_[kMaxPendingDrawables] = {};
+    uint32_t pendingDrawableCount_ = 0;
+};
+
+} // namespace BeetleMetal
+
+#endif // BEETLE_METAL_MTL4_CONTEXT_H

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Copyright 2026 RewindBox
-# Builds BeetleMetalCore.framework (iOS arm64, Metal 3.0 native, CoreAudio, Lightrec ARM64 16 MiB RW/RX JIT).
+# Builds BeetleMetalCore.framework (iOS arm64, Metal 4 native + Metal 3 fallback, CoreAudio, Lightrec ARM64 16 MiB RW/RX JIT).
 # Zero Vulkan, zero MoltenVK, zero OpenGL, zero Libretro runtime.
 set -euo pipefail
 
@@ -68,8 +68,8 @@ make -C "$SRC_DIR" -j"$NCPU" libbeetle_core.a \
     LIGHTREC_CODEBUFFER_SIZE=16777216 \
     EXTRA_FLAGS="$PREFIX_FLAGS -I$SRC_DIR/beetle_metal"
 
-# 4. Compile native Apple Metal 3.0 ObjC++ backend, Presentation, CoreAudio, and Core ABI facade
-echo "[beetle-metal] Compiling native Metal 3.0 ObjC++ components..."
+# 4. Compile native Apple Metal 4 ObjC++ backend, Presentation, CoreAudio, and Core ABI facade
+echo "[beetle-metal] Compiling native Metal 4 ObjC++ components..."
 OBJCXX_FLAGS=(
     -arch arm64
     -isysroot "$SDK_PATH"

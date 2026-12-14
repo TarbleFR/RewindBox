@@ -10,7 +10,7 @@ import 'package:path_provider/path_provider.dart';
 import '../../services/beetle_metal_internal_service.dart';
 import '../../services/libretro_internal_service.dart';
 
-/// PlayStation 1 Native Metal 3.0 Settings & Offline Upscale Studio Screen.
+/// PlayStation 1 Native Metal 4 Settings & Offline Upscale Studio Screen.
 /// Supports English & French localization directly from the active Locale.
 class LibretroPs1MetalSettingsScreen extends StatefulWidget {
   const LibretroPs1MetalSettingsScreen({super.key});
@@ -252,12 +252,17 @@ class _LibretroPs1MetalSettingsScreenState
               ListTile(
                 title: Text(_tr('Moteur actif', 'Active Engine')),
                 subtitle: Text(_avail.available
-                    ? 'Metal: ${_avail.metalDevice} (ABI v${_avail.abiVersion})'
+                    ? '${_avail.metal4Supported ? 'Metal 4' : 'Metal 3'}: ${_avail.metalDevice} (ABI v${_avail.abiVersion})'
                     : _tr('BeetleMetalCore.framework non embarqué dans cette build', 'BeetleMetalCore.framework not bundled in this build')),
               ),
               SegmentedButton<Ps1EngineBackend>(
                 segments: [
-                  ButtonSegment(value: Ps1EngineBackend.metalNative, label: Text(_tr('Metal Natif', 'Metal Native'))),
+                  ButtonSegment(
+                    value: Ps1EngineBackend.metalNative,
+                    label: Text(_avail.metal4Supported
+                        ? _tr('Metal 4 Natif', 'Metal 4 Native')
+                        : _tr('Metal Natif', 'Metal Native')),
+                  ),
                   const ButtonSegment(value: Ps1EngineBackend.libretroVulkan, label: Text('Vulkan HW')),
                   ButtonSegment(value: Ps1EngineBackend.libretroSoftware, label: Text(_tr('Logiciel', 'Software'))),
                 ],
@@ -349,7 +354,9 @@ class _LibretroPs1MetalSettingsScreenState
           // 3. Internal Resolution & PS1 Accuracy
           _sectionCard(
             theme,
-            _tr('Rendu Metal 3.0 & Précision PS1', 'Metal 3.0 Rendering & PS1 Accuracy'),
+            _avail.metal4Supported
+                ? _tr('Rendu Metal 4 & Précision PS1', 'Metal 4 Rendering & PS1 Accuracy')
+                : _tr('Rendu Metal 3.0 & Précision PS1', 'Metal 3.0 Rendering & PS1 Accuracy'),
             [
               DropdownButtonFormField<int>(
                 initialValue: scales.containsKey(_s.resolutionScaleX100) ? _s.resolutionScaleX100 : 400,
