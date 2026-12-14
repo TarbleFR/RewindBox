@@ -174,6 +174,7 @@ internal enum RbxMetalPixelFormat : uint
     Bc4Snorm = 103,
     Bc5Snorm = 104,
     Bc6hSf16 = 105,
+    X32S8 = 106,
 }
 
 internal enum RbxMetalVertexFormat : uint
@@ -229,6 +230,7 @@ internal enum RbxMetalVertexFormat : uint
     Int4 = 48,
     Int1010102Norm = 49,
     UInt1010102Norm = 50,
+    Bgra8Norm = 51,
 }
 
 internal enum RbxMetalShaderStage : uint
@@ -867,6 +869,24 @@ internal static unsafe class MetalRhiNative
 
     [DllImport(LibraryName, EntryPoint = "rbx_metal_cmd_push_buffer_sizes", CallingConvention = CallingConvention.Cdecl)]
     internal static extern int CmdPushBufferSizes(ulong device, uint stage, uint* sizes, uint count);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_cmd_begin_stage_args", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int CmdBeginStageArgs(ulong device, uint stage, ulong shader);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_cmd_set_stage_arg_buffer", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int CmdSetStageArgBuffer(ulong device, uint stage, uint set, uint argId, ulong buffer, ulong offset);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_cmd_set_stage_arg_texture", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int CmdSetStageArgTexture(ulong device, uint stage, uint set, uint argId, ulong texture);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_cmd_set_stage_arg_sampler", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int CmdSetStageArgSampler(ulong device, uint stage, uint set, uint argId, ulong sampler);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_cmd_commit_stage_args", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int CmdCommitStageArgs(ulong device, uint stage);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_cmd_is_render_pass_active", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern uint CmdIsRenderPassActive(ulong device);
 
     [DllImport(LibraryName, EntryPoint = "rbx_metal_cmd_draw", CallingConvention = CallingConvention.Cdecl)]
     internal static extern int CmdDraw(ulong device, uint primitiveType, uint vertexStart, uint vertexCount, uint instanceCount, uint baseInstance);

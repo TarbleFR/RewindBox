@@ -68,6 +68,7 @@ internal sealed class MetalTexture : ITexture, IDisposable
     {
         ulong h = Volatile.Read(ref _handle);
         if (h == 0 || IsMemoryless || pixels.IsEmpty) return false;
+        _renderer?.PipelineImpl.EndActiveRenderPass();
         fixed (byte* ptr = pixels)
         {
             return MetalRhiNative.TextureUpload2D(_device, h, mipLevel, slice, x, y, width, height, bytesPerRow, (nint)ptr, (ulong)pixels.Length) == (int)RbxMetalStatus.Ok;
@@ -85,12 +86,13 @@ internal sealed class MetalTexture : ITexture, IDisposable
         ulong srcH = NativeHandle;
         ulong dstH = dstTex.NativeHandle;
         if (srcH == 0 || dstH == 0 || IsMemoryless || dstTex.IsMemoryless) return;
+        _renderer?.PipelineImpl.EndActiveRenderPass();
 
         int levels = Math.Min(Math.Max(1, Info.Levels - srcLevel), Math.Max(1, dstTex.Info.Levels - dstLevel));
         int layers = Math.Min(Math.Max(1, Info.GetLayers() - srcLayer), Math.Max(1, dstTex.Info.GetLayers() - dstLayer));
         bool is3D = Info.Target == Target.Texture3D && dstTex.Info.Target == Target.Texture3D;
 
-        if (Format == dstTex.Format && !Info.Format.IsDepthOrStencil)
+        if (Format == dstTex.Format)
         {
             for (int lvl = 0; lvl < levels; lvl++)
             {
@@ -124,6 +126,7 @@ internal sealed class MetalTexture : ITexture, IDisposable
         ulong srcH = NativeHandle;
         ulong dstH = dstTex.NativeHandle;
         if (srcH == 0 || dstH == 0 || IsMemoryless || dstTex.IsMemoryless) return;
+        _renderer?.PipelineImpl.EndActiveRenderPass();
 
         float sw = Math.Max(1f, Width);
         float sh = Math.Max(1f, Height);
@@ -144,6 +147,7 @@ internal sealed class MetalTexture : ITexture, IDisposable
         ulong srcH = NativeHandle;
         ulong bufH = MetalBuffer.FromGalHandle(range.Handle);
         if (srcH == 0 || bufH == 0 || IsMemoryless) return;
+        _renderer?.PipelineImpl.EndActiveRenderPass();
         uint w = (uint)Math.Max(1, Info.Width >> level);
         uint h = (uint)Math.Max(1, Info.Height >> level);
         uint bpr = stride > 0 ? (uint)stride : (uint)Math.Max(4, Info.GetMipStride(level));
@@ -156,6 +160,11 @@ internal sealed class MetalTexture : ITexture, IDisposable
         if (srcH == 0) throw new TextureReleasedException();
 
         RbxMetalPixelFormat viewFmt = MetalFormatTable.ToPixelFormat(info.Format);
+        if (info.DepthStencilMode == DepthStencilMode.Stencil &&
+            viewFmt is RbxMetalPixelFormat.D24UnormS8 or RbxMetalPixelFormat.D32FloatS8)
+        {
+            viewFmt = RbxMetalPixelFormat.X32S8;
+        }
         var viewDesc = new RbxMetalTextureViewDesc
         {
             SourceTexture = srcH,
@@ -198,6 +207,7 @@ internal sealed class MetalTexture : ITexture, IDisposable
         {
             return default;
         }
+        _renderer?.PipelineImpl.EndActiveRenderPass();
 
         uint w = (uint)Math.Max(1, Width >> level);
         uint hPx = (uint)Math.Max(1, Height >> level);
@@ -275,10 +285,11 @@ internal sealed class MetalTexture : ITexture, IDisposable
             int h = Math.Max(1, region.Height);
             int bpp = Info.BytesPerPixel > 0 ? Info.BytesPerPixel : 4;
             int rowBlocks = Info.BlockWidth > 1 ? Math.Max(1, (w + Info.BlockWidth - 1) / Info.BlockWidth) : w;
+            int rows = Info.BlockHeight > 1 ? Math.Max(1, (h + Info.BlockHeight - 1) / Info.BlockHeight) : h;
             int bpr = Math.Max(4, rowBlocks * bpp);
-            if (data.Length < bpr * h && h > 0)
+            if (data.Length < bpr * rows && rows > 0)
             {
-                bpr = Math.Max(4, data.Length / h);
+                bpr = Math.Max(4, data.Length / rows);
             }
             SetRegionSpan(data.Span, layer, level, region.X, region.Y, 0, w, h, 1, bpr, data.Length);
         }
@@ -303,6 +314,7 @@ internal sealed class MetalTexture : ITexture, IDisposable
     {
         ulong texH = NativeHandle;
         if (texH == 0 || pixels.IsEmpty) return;
+        _renderer?.PipelineImpl.EndActiveRenderPass();
         fixed (byte* ptr = pixels)
         {
             MetalRhiNative.TextureUploadRegion(
@@ -423,6 +435,7 @@ internal sealed class MetalTextureBuffer : ITexture, IDisposable
         {
             return;
         }
+        _renderer.PipelineImpl.EndActiveRenderPass();
 
         ulong old = Interlocked.Exchange(ref _textureHandle, 0);
         if (old != 0)

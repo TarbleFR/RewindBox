@@ -190,7 +190,8 @@ typedef enum rbx_metal_pixel_format_t : uint32_t {
     RBX_METAL_FMT_EAC_RG11_SNORM   = 102u,
     RBX_METAL_FMT_BC4_SNORM        = 103u,
     RBX_METAL_FMT_BC5_SNORM        = 104u,
-    RBX_METAL_FMT_BC6H_SF16        = 105u
+    RBX_METAL_FMT_BC6H_SF16        = 105u,
+    RBX_METAL_FMT_X32_S8           = 106u
 } rbx_metal_pixel_format_t;
 
 typedef enum rbx_metal_vertex_format_t : uint32_t {
@@ -244,7 +245,8 @@ typedef enum rbx_metal_vertex_format_t : uint32_t {
     RBX_METAL_VFMT_UINT4        = 47u,
     RBX_METAL_VFMT_INT4         = 48u,
     RBX_METAL_VFMT_INT1010102_NORM  = 49u,
-    RBX_METAL_VFMT_UINT1010102_NORM = 50u
+    RBX_METAL_VFMT_UINT1010102_NORM = 50u,
+    RBX_METAL_VFMT_BGRA8_NORM       = 51u
 } rbx_metal_vertex_format_t;
 
 typedef enum rbx_metal_shader_stage_t : uint32_t {
@@ -924,6 +926,40 @@ rbx_metal_status_t rbx_metal_cmd_push_buffer_sizes(
     uint32_t stage,
     const uint32_t *sizes,
     uint32_t count);
+
+rbx_metal_status_t rbx_metal_cmd_begin_stage_args(
+    rbx_metal_device_t device,
+    uint32_t stage,
+    rbx_metal_shader_t shader);
+
+rbx_metal_status_t rbx_metal_cmd_set_stage_arg_buffer(
+    rbx_metal_device_t device,
+    uint32_t stage,
+    uint32_t set,
+    uint32_t arg_id,
+    rbx_metal_buffer_t buffer,
+    uint64_t offset);
+
+rbx_metal_status_t rbx_metal_cmd_set_stage_arg_texture(
+    rbx_metal_device_t device,
+    uint32_t stage,
+    uint32_t set,
+    uint32_t arg_id,
+    rbx_metal_texture_t texture);
+
+rbx_metal_status_t rbx_metal_cmd_set_stage_arg_sampler(
+    rbx_metal_device_t device,
+    uint32_t stage,
+    uint32_t set,
+    uint32_t arg_id,
+    rbx_metal_sampler_t sampler);
+
+rbx_metal_status_t rbx_metal_cmd_commit_stage_args(
+    rbx_metal_device_t device,
+    uint32_t stage);
+
+uint32_t rbx_metal_cmd_is_render_pass_active(
+    rbx_metal_device_t device);
 
 rbx_metal_status_t rbx_metal_cmd_draw(
     rbx_metal_device_t device,

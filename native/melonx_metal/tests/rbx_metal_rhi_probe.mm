@@ -273,6 +273,180 @@ std::vector<uint32_t> BuildComputeWriteSpirv() {
     return b.finish();
 }
 
+// Switch-like Compute shader testing Set 1 SSBO (binding 16) + OpArrayLength (spvBufferSizeConstants).
+std::vector<uint32_t> BuildSsboLengthComputeSpirv() {
+    SpirvBuilder b;
+    uint32_t fnMain = b.id();
+    uint32_t varSsbo = b.id();
+    uint32_t tVoid = b.id();
+    uint32_t tFn = b.id();
+    uint32_t tUint = b.id();
+    uint32_t tInt = b.id();
+    uint32_t tRtArr = b.id();
+    uint32_t tBlock = b.id();
+    uint32_t ptrBlock = b.id();
+    uint32_t ptrUint = b.id();
+    uint32_t cInt0 = b.id();
+    uint32_t lbl = b.id();
+    uint32_t arrLen = b.id();
+    uint32_t elemPtr = b.id();
+
+    b.pushOp(17, {1}); // OpCapability Shader
+    b.pushOp(14, {0, 1}); // OpMemoryModel Logical GLSL450
+    b.pushEntryPoint(5, fnMain, "main", {varSsbo});
+    b.pushOp(16, {fnMain, 17, 1, 1, 1}); // LocalSize 1 1 1
+
+    b.pushOp(71, {tRtArr, 6, 4});    // ArrayStride 4
+    b.pushOp(71, {tBlock, 3});       // BufferBlock
+    b.pushOp(72, {tBlock, 0, 35, 0}); // Offset 0 (length out)
+    b.pushOp(72, {tBlock, 1, 35, 4}); // Offset 4 (runtime array)
+    b.pushOp(71, {varSsbo, 34, 1});  // DescriptorSet 1
+    b.pushOp(71, {varSsbo, 33, 16}); // Binding 16
+
+    b.pushOp(19, {tVoid});
+    b.pushOp(33, {tFn, tVoid});
+    b.pushOp(21, {tUint, 32, 0});
+    b.pushOp(21, {tInt, 32, 1});
+    b.pushOp(29, {tRtArr, tUint});
+    b.pushOp(30, {tBlock, tUint, tRtArr});
+    b.pushOp(32, {ptrBlock, 2, tBlock});
+    b.pushOp(32, {ptrUint, 2, tUint});
+    b.pushOp(43, {tInt, cInt0, 0});
+    b.pushOp(59, {ptrBlock, varSsbo, 2});
+
+    b.pushOp(54, {tVoid, fnMain, 0, tFn});
+    b.pushOp(248, {lbl});
+    b.pushOp(231, {tUint, arrLen, varSsbo, 1}); // OpArrayLength member 1
+    b.pushOp(65, {ptrUint, elemPtr, varSsbo, cInt0});
+    b.pushOp(62, {elemPtr, arrLen});
+    b.pushOp(253, {});
+    b.pushOp(56, {});
+    return b.finish();
+}
+
+// Switch-like Fragment shader testing >128 textures (4x36 = 144) + >16 samplers (20) in Set 2 Argument Buffer.
+std::vector<uint32_t> BuildHighDensitySet2FragmentSpirv() {
+    SpirvBuilder b;
+    uint32_t fnMain = b.id();
+    uint32_t varOut = b.id();
+    uint32_t varTexArr[4] = { b.id(), b.id(), b.id(), b.id() };
+    uint32_t varSampArr = b.id();
+    uint32_t tVoid = b.id();
+    uint32_t tFn = b.id();
+    uint32_t tFloat = b.id();
+    uint32_t tUint = b.id();
+    uint32_t tInt = b.id();
+    uint32_t tVec2 = b.id();
+    uint32_t tVec4 = b.id();
+    uint32_t tImg2D = b.id();
+    uint32_t tImgArr36 = b.id();
+    uint32_t tSamp = b.id();
+    uint32_t tSampArr20 = b.id();
+    uint32_t tSampledImg = b.id();
+    uint32_t ptrOutVec4 = b.id();
+    uint32_t ptrImgArr = b.id();
+    uint32_t ptrImg = b.id();
+    uint32_t ptrSampArr = b.id();
+    uint32_t ptrSamp = b.id();
+    uint32_t cUint36 = b.id();
+    uint32_t cUint20 = b.id();
+    uint32_t cInt5 = b.id();
+    uint32_t cInt17 = b.id();
+    uint32_t cInt35 = b.id();
+    uint32_t cZero = b.id();
+    uint32_t cHalf = b.id();
+    uint32_t cUv = b.id();
+    uint32_t cZeroVec4 = b.id();
+    uint32_t lbl = b.id();
+
+    auto fbits = [](float f) {
+        uint32_t u = 0;
+        std::memcpy(&u, &f, sizeof(u));
+        return u;
+    };
+
+    b.pushOp(17, {1}); // OpCapability Shader
+    b.pushOp(14, {0, 1}); // OpMemoryModel Logical GLSL450
+    b.pushEntryPoint(4, fnMain, "main", {varOut}); // Fragment
+    b.pushOp(16, {fnMain, 7}); // OriginUpperLeft
+    b.pushOp(71, {varOut, 30, 0}); // Location 0
+
+    for (uint32_t i = 0; i < 4; ++i) {
+        b.pushOp(71, {varTexArr[i], 34, 2});       // DescriptorSet 2
+        b.pushOp(71, {varTexArr[i], 33, 64u + i}); // Binding 64..67
+    }
+    b.pushOp(71, {varSampArr, 34, 2}); // DescriptorSet 2
+    b.pushOp(71, {varSampArr, 33, 0}); // Binding 0
+
+    b.pushOp(19, {tVoid});
+    b.pushOp(33, {tFn, tVoid});
+    b.pushOp(22, {tFloat, 32});
+    b.pushOp(21, {tUint, 32, 0});
+    b.pushOp(21, {tInt, 32, 1});
+    b.pushOp(23, {tVec2, tFloat, 2});
+    b.pushOp(23, {tVec4, tFloat, 4});
+    b.pushOp(43, {tUint, cUint36, 36});
+    b.pushOp(43, {tUint, cUint20, 20});
+    b.pushOp(43, {tInt, cInt5, 5});
+    b.pushOp(43, {tInt, cInt17, 17});
+    b.pushOp(43, {tInt, cInt35, 35});
+    b.pushOp(43, {tFloat, cZero, fbits(0.0f)});
+    b.pushOp(43, {tFloat, cHalf, fbits(0.5f)});
+    b.pushOp(44, {tVec2, cUv, cHalf, cHalf});
+    b.pushOp(44, {tVec4, cZeroVec4, cZero, cZero, cZero, cZero});
+
+    b.pushOp(25, {tImg2D, tFloat, 1, 0, 0, 0, 1, 0}); // OpTypeImage 2D sampled
+    b.pushOp(28, {tImgArr36, tImg2D, cUint36});
+    b.pushOp(26, {tSamp});
+    b.pushOp(28, {tSampArr20, tSamp, cUint20});
+    b.pushOp(27, {tSampledImg, tImg2D});
+    b.pushOp(32, {ptrOutVec4, 3, tVec4});
+    b.pushOp(32, {ptrImgArr, 0, tImgArr36});
+    b.pushOp(32, {ptrImg, 0, tImg2D});
+    b.pushOp(32, {ptrSampArr, 0, tSampArr20});
+    b.pushOp(32, {ptrSamp, 0, tSamp});
+
+    b.pushOp(59, {ptrOutVec4, varOut, 3});
+    for (uint32_t i = 0; i < 4; ++i) {
+        b.pushOp(59, {ptrImgArr, varTexArr[i], 0});
+    }
+    b.pushOp(59, {ptrSampArr, varSampArr, 0});
+
+    b.pushOp(54, {tVoid, fnMain, 0, tFn});
+    b.pushOp(248, {lbl});
+
+    uint32_t sampPtr = b.id();
+    uint32_t sampVal = b.id();
+    b.pushOp(65, {ptrSamp, sampPtr, varSampArr, cInt17});
+    b.pushOp(61, {tSamp, sampVal, sampPtr});
+
+    uint32_t sumCol = 0;
+    for (uint32_t i = 0; i < 4; ++i) {
+        uint32_t imgPtr = b.id();
+        uint32_t imgVal = b.id();
+        uint32_t si = b.id();
+        uint32_t col = b.id();
+        uint32_t nextSum = b.id();
+        b.pushOp(65, {ptrImg, imgPtr, varTexArr[i], (i == 0 ? cInt5 : cInt35)});
+        b.pushOp(61, {tImg2D, imgVal, imgPtr});
+        b.pushOp(86, {tSampledImg, si, imgVal, sampVal});
+        b.pushOp(87, {tVec4, col, si, cUv}); // OpImageSampleImplicitLod
+        if (i == 0) {
+            sumCol = col;
+        } else {
+            // Multiply extra arrays by 0 and add so all 4x36 textures stay live without altering texArr[0][5] color.
+            uint32_t masked = b.id();
+            b.pushOp(133, {tVec4, masked, col, cZeroVec4}); // OpFMul
+            b.pushOp(129, {tVec4, nextSum, sumCol, masked}); // OpFAdd
+            sumCol = nextSum;
+        }
+    }
+    b.pushOp(62, {varOut, sumCol});
+    b.pushOp(253, {});
+    b.pushOp(56, {});
+    return b.finish();
+}
+
 } // namespace
 
 int main() {
@@ -498,14 +672,178 @@ int main() {
     CHECK(rbx_metal_resource_array_set_textures(dev, resArr, 0, 2, arrTex) == RBX_METAL_OK, "set_textures failed");
     CHECK(rbx_metal_resource_array_set_samplers(dev, resArr, 0, 2, arrSamp) == RBX_METAL_OK, "set_samplers failed");
 
+    // 6. Switch Argument Buffers (allow_discrete_sets_0_to_3 = 0):
+    // 6a. High-density Set 2 fragment (>128 textures, >16 samplers) + flip_vert_y = 1 vertex + draw & readback
+    std::vector<uint32_t> hdFsSpv = BuildHighDensitySet2FragmentSpirv();
+    rbx_metal_shader_t vsArg = 0, hdFs = 0;
+    rbx_metal_shader_compile_desc_t vsArgDesc{};
+    vsArgDesc.spirv_bytes = vsSpv.data();
+    vsArgDesc.entry_point = "main";
+    vsArgDesc.spirv_byte_length = static_cast<uint32_t>(vsSpv.size() * 4);
+    vsArgDesc.stage = RBX_METAL_STAGE_VERTEX;
+    vsArgDesc.flip_vert_y = 1;
+    vsArgDesc.allow_discrete_sets_0_to_3 = 0;
+    CHECK(rbx_metal_shader_create_spirv(dev, &vsArgDesc, &vsArg, errBuf, sizeof(errBuf)) == RBX_METAL_OK, errBuf);
+
+    rbx_metal_shader_compile_desc_t hdFsDesc{};
+    hdFsDesc.spirv_bytes = hdFsSpv.data();
+    hdFsDesc.entry_point = "main";
+    hdFsDesc.spirv_byte_length = static_cast<uint32_t>(hdFsSpv.size() * 4);
+    hdFsDesc.stage = RBX_METAL_STAGE_FRAGMENT;
+    hdFsDesc.allow_discrete_sets_0_to_3 = 0;
+    CHECK(rbx_metal_shader_create_spirv(dev, &hdFsDesc, &hdFs, errBuf, sizeof(errBuf)) == RBX_METAL_OK, errBuf);
+
+    rbx_metal_shader_binding_t hdBindings[64]{};
+    uint32_t hdBindCount = 0, hdFirstVb = 0;
+    CHECK(rbx_metal_shader_get_bindings(dev, hdFs, hdBindings, 64, &hdBindCount, &hdFirstVb, nullptr) == RBX_METAL_OK,
+          "hdFs get_bindings failed");
+    CHECK(hdBindCount == 5u && hdFirstVb <= 8u, "Expected 5 Set-2 argument bindings and firstVb <= 8");
+
+    rbx_metal_render_pipeline_desc_t hdPsoDesc = psoDesc;
+    hdPsoDesc.vertex_shader = vsArg;
+    hdPsoDesc.fragment_shader = hdFs;
+    rbx_metal_pipeline_t hdPso = 0;
+    CHECK(rbx_metal_render_pipeline_create(dev, &hdPsoDesc, &hdPso, errBuf, sizeof(errBuf)) == RBX_METAL_OK, errBuf);
+
+    CHECK(rbx_metal_cmd_begin_render_pass(dev, &passDesc) == RBX_METAL_OK, "hd begin_render_pass failed");
+    CHECK(rbx_metal_cmd_is_render_pass_active(dev) == 1u, "Expected render pass active = 1");
+    CHECK(rbx_metal_cmd_set_render_pipeline(dev, hdPso) == RBX_METAL_OK, "hd set_render_pipeline failed");
+    CHECK(rbx_metal_cmd_set_viewports(dev, &vp, 1) == RBX_METAL_OK, "hd set_viewports failed");
+    rbx_metal_scissor_t hugeScissor{0u, 0u, 16384u, 16384u};
+    CHECK(rbx_metal_cmd_set_scissors(dev, &hugeScissor, 1) == RBX_METAL_OK, "unclamped scissor clamp failed");
+    CHECK(rbx_metal_cmd_begin_stage_args(dev, RBX_METAL_STAGE_FRAGMENT, hdFs) == RBX_METAL_OK, "begin_stage_args failed");
+    for (uint32_t i = 0; i < hdBindCount; ++i) {
+        if (hdBindings[i].kind == RBX_METAL_BIND_SAMPLER) {
+            CHECK(rbx_metal_cmd_set_stage_arg_sampler(dev, RBX_METAL_STAGE_FRAGMENT, 2u, hdBindings[i].msl_slot + 17u, sampler) == RBX_METAL_OK,
+                  "set_stage_arg_sampler failed");
+        } else if (hdBindings[i].binding == 64u) {
+            CHECK(rbx_metal_cmd_set_stage_arg_texture(dev, RBX_METAL_STAGE_FRAGMENT, 2u, hdBindings[i].msl_slot + 5u, copyTex) == RBX_METAL_OK,
+                  "set_stage_arg_texture failed");
+        }
+    }
+    CHECK(rbx_metal_cmd_commit_stage_args(dev, RBX_METAL_STAGE_FRAGMENT) == RBX_METAL_OK, "commit_stage_args failed");
+    CHECK(rbx_metal_cmd_draw(dev, RBX_METAL_PRIM_TRIANGLE, 0, 3, 1, 0) == RBX_METAL_OK, "hd cmd_draw failed");
+
+    // Mid-pass blit copy must cleanly end render pass and expose IsRenderPassActive == 0
+    CHECK(rbx_metal_texture_copy(dev, rtTex, 0, 0, 0, 0, 0, copyTex, 0, 0, 0, 0, 0, 64, 64, 1) == RBX_METAL_OK,
+          "mid-pass texture_copy failed");
+    CHECK(rbx_metal_cmd_is_render_pass_active(dev) == 0u, "Expected render pass inactive after blit");
+
+    std::vector<uint8_t> hdPixels(64u * 64u * 4u, 0u);
+    CHECK(rbx_metal_texture_readback_2d(dev, copyTex, 0, 0, 64, 64, 64u * 4u, hdPixels.data(), hdPixels.size()) == RBX_METAL_OK,
+          "hd readback failed");
+    CHECK(std::abs(int(hdPixels[0]) - 64) <= 2 && std::abs(int(hdPixels[1]) - 128) <= 2 &&
+          std::abs(int(hdPixels[2]) - 191) <= 2 && hdPixels[3] == 255,
+          "High-density Set 2 sampled color mismatch");
+
+    // 6b. Compute SSBO OpArrayLength (spvBufferSizeConstants inside spvDescriptorSetBuffer1)
+    std::vector<uint32_t> lenCsSpv = BuildSsboLengthComputeSpirv();
+    rbx_metal_shader_t lenCs = 0;
+    rbx_metal_shader_compile_desc_t lenCsDesc{};
+    lenCsDesc.spirv_bytes = lenCsSpv.data();
+    lenCsDesc.entry_point = "main";
+    lenCsDesc.spirv_byte_length = static_cast<uint32_t>(lenCsSpv.size() * 4);
+    lenCsDesc.stage = RBX_METAL_STAGE_COMPUTE;
+    lenCsDesc.allow_discrete_sets_0_to_3 = 0;
+    CHECK(rbx_metal_shader_create_spirv(dev, &lenCsDesc, &lenCs, errBuf, sizeof(errBuf)) == RBX_METAL_OK, errBuf);
+
+    rbx_metal_shader_binding_t lenBindings[8]{};
+    uint32_t lenBindCount = 0;
+    uint8_t lenNeedsSizes = 0;
+    CHECK(rbx_metal_shader_get_bindings(dev, lenCs, lenBindings, 8, &lenBindCount, nullptr, &lenNeedsSizes) == RBX_METAL_OK,
+          "lenCs get_bindings failed");
+    CHECK(lenBindCount == 1u && lenBindings[0].binding == 16u && lenNeedsSizes == 1u, "Expected OpArrayLength needs_buffer_sizes = 1");
+
+    rbx_metal_pipeline_t lenPso = 0;
+    CHECK(rbx_metal_compute_pipeline_create(dev, lenCs, archive, &lenPso, errBuf, sizeof(errBuf)) == RBX_METAL_OK, errBuf);
+    CHECK(rbx_metal_cmd_set_compute_pipeline(dev, lenPso) == RBX_METAL_OK, "len set_compute_pipeline failed");
+    CHECK(rbx_metal_cmd_begin_stage_args(dev, RBX_METAL_STAGE_COMPUTE, lenCs) == RBX_METAL_OK, "len begin_stage_args failed");
+    CHECK(rbx_metal_cmd_set_stage_arg_buffer(dev, RBX_METAL_STAGE_COMPUTE, 1u, lenBindings[0].msl_slot, sharedBuf, 0) == RBX_METAL_OK,
+          "len set_stage_arg_buffer failed");
+    uint32_t ssboSizes[8]{};
+    ssboSizes[lenBindings[0].msl_slot] = 260u; // 4 byte header + 64 uint32s -> .length() == 64
+    CHECK(rbx_metal_cmd_push_buffer_sizes(dev, RBX_METAL_STAGE_COMPUTE, ssboSizes, lenBindings[0].msl_slot + 1u) == RBX_METAL_OK,
+          "len push_buffer_sizes failed");
+    CHECK(rbx_metal_cmd_commit_stage_args(dev, RBX_METAL_STAGE_COMPUTE) == RBX_METAL_OK, "len commit_stage_args failed");
+    CHECK(rbx_metal_cmd_dispatch_compute(dev, 1, 1, 1, 1, 1, 1) == RBX_METAL_OK, "len dispatch failed");
+
+    uint32_t lenOut = 0u;
+    CHECK(rbx_metal_buffer_read(dev, sharedBuf, 0, &lenOut, sizeof(lenOut)) == RBX_METAL_OK && lenOut == 64u,
+          "OpArrayLength result mismatch");
+
+    // 7. TextureBuffer (height=1), ETC2, X32_S8 stencil view, CubeArray (layers=12 -> 2), 1D upload, separate sampler array, SPIR-V dedup
+    rbx_metal_texture_t tbAligned = 0, tbUnaligned = 0;
+    CHECK(rbx_metal_texture_create_from_buffer(dev, sharedBuf, 0, 64, 1, 256, RBX_METAL_FMT_RGBA8_UNORM, &tbAligned) == RBX_METAL_OK,
+          "TextureBuffer aligned failed");
+    CHECK(rbx_metal_texture_create_from_buffer(dev, sharedBuf, 4, 64, 1, 256, RBX_METAL_FMT_RGBA8_UNORM, &tbUnaligned) == RBX_METAL_OK,
+          "TextureBuffer unaligned failed");
+
+    rbx_metal_texture_desc_t etcDesc{};
+    etcDesc.width = 16; etcDesc.height = 16; etcDesc.depth_or_layers = 1; etcDesc.mip_levels = 1; etcDesc.sample_count = 1;
+    etcDesc.texture_type = RBX_METAL_TEX_2D;
+    etcDesc.pixel_format = RBX_METAL_FMT_ETC2_RGB8;
+    etcDesc.usage = RBX_METAL_TEX_USAGE_SHADER_READ | RBX_METAL_TEX_USAGE_RENDER_TARGET | RBX_METAL_TEX_USAGE_SHADER_WRITE;
+    etcDesc.storage_hint = RBX_METAL_STORAGE_PRIVATE;
+    rbx_metal_texture_t etcTex = 0;
+    CHECK(rbx_metal_texture_create(dev, &etcDesc, &etcTex, nullptr) == RBX_METAL_OK && etcTex != 0, "ETC2 sanitized create failed");
+
+    rbx_metal_texture_desc_t dsDesc = rtDesc;
+    dsDesc.pixel_format = RBX_METAL_FMT_D32_FLOAT_S8;
+    dsDesc.usage = RBX_METAL_TEX_USAGE_SHADER_READ | RBX_METAL_TEX_USAGE_RENDER_TARGET | RBX_METAL_TEX_USAGE_PIXEL_VIEW;
+    rbx_metal_texture_t dsTex = 0, x32s8View = 0;
+    CHECK(rbx_metal_texture_create(dev, &dsDesc, &dsTex, nullptr) == RBX_METAL_OK && dsTex != 0, "D32_S8 create failed");
+    rbx_metal_texture_view_desc_t stViewDesc{dsTex, RBX_METAL_TEX_2D, RBX_METAL_FMT_X32_S8, 0, 1, 0, 1, {2, 3, 4, 5}, 0};
+    CHECK(rbx_metal_texture_create_view(dev, &stViewDesc, &x32s8View) == RBX_METAL_OK && x32s8View != 0, "X32_S8 stencil view failed");
+
+    rbx_metal_texture_desc_t cubeArrDesc = rtDesc;
+    cubeArrDesc.width = 16; cubeArrDesc.height = 16; cubeArrDesc.depth_or_layers = 12;
+    cubeArrDesc.texture_type = RBX_METAL_TEX_CUBE_ARRAY;
+    rbx_metal_texture_t cubeArrTex = 0;
+    CHECK(rbx_metal_texture_create(dev, &cubeArrDesc, &cubeArrTex, nullptr) == RBX_METAL_OK && cubeArrTex != 0, "CubeArray 12-face failed");
+
+    rbx_metal_texture_desc_t tex1dDesc{};
+    tex1dDesc.width = 16; tex1dDesc.height = 1; tex1dDesc.depth_or_layers = 1; tex1dDesc.mip_levels = 1; tex1dDesc.sample_count = 1;
+    tex1dDesc.texture_type = RBX_METAL_TEX_1D; tex1dDesc.pixel_format = RBX_METAL_FMT_RGBA8_UNORM;
+    tex1dDesc.usage = RBX_METAL_TEX_USAGE_SHADER_READ; tex1dDesc.storage_hint = RBX_METAL_STORAGE_PRIVATE;
+    rbx_metal_texture_t tex1d = 0;
+    CHECK(rbx_metal_texture_create(dev, &tex1dDesc, &tex1d, nullptr) == RBX_METAL_OK && tex1d != 0, "1D texture create failed");
+    uint8_t row1d[16 * 4]{};
+    CHECK(rbx_metal_texture_upload_region(dev, tex1d, 0, 0, 0, 0, 0, 16, 1, 1, 64, 64, row1d, sizeof(row1d)) == RBX_METAL_OK,
+          "1D upload bytesPerRow=0 fix failed");
+
+    rbx_metal_resource_array_t sampOnlyArr = 0;
+    CHECK(rbx_metal_resource_array_create(dev, 4, 0, 0, &sampOnlyArr) == RBX_METAL_OK && sampOnlyArr != 0, "sampOnlyArr create failed");
+    CHECK(rbx_metal_resource_array_set_samplers(dev, sampOnlyArr, 0, 2, arrSamp) == RBX_METAL_OK, "sampOnlyArr set_samplers failed");
+
+    rbx_metal_memory_stats_t statsBeforeDedup{};
+    CHECK(rbx_metal_get_memory_stats(dev, &statsBeforeDedup) == RBX_METAL_OK, "get_memory_stats failed");
+    rbx_metal_shader_t dupFs = 0;
+    CHECK(rbx_metal_shader_create_spirv(dev, &hdFsDesc, &dupFs, errBuf, sizeof(errBuf)) == RBX_METAL_OK && dupFs != 0,
+          "SPIR-V dedup compile failed");
+
     rbx_metal_memory_stats_t stats{};
     CHECK(rbx_metal_get_memory_stats(dev, &stats) == RBX_METAL_OK, "get_memory_stats failed");
-    CHECK(stats.shaders_compiled >= 3u && stats.draw_calls >= 1u && stats.compute_dispatches >= 1u,
-          "Telemetry counters did not increment");
+    CHECK(stats.shaders_compiled == statsBeforeDedup.shaders_compiled && stats.draw_calls >= 2u && stats.compute_dispatches >= 2u,
+          "Telemetry / SPIR-V dedup check mismatch");
 
     char summary[512]{};
     CHECK(rbx_metal_format_memory_summary(dev, summary, sizeof(summary)) > 0, "format_memory_summary failed");
     std::printf("[rbx_metal_rhi_probe] PASS (%s): %s\n", caps.device_name, summary);
+
+    rbx_metal_shader_destroy(dev, dupFs);
+    rbx_metal_resource_array_destroy(dev, sampOnlyArr);
+    rbx_metal_texture_destroy(dev, tex1d);
+    rbx_metal_texture_destroy(dev, cubeArrTex);
+    rbx_metal_texture_destroy(dev, x32s8View);
+    rbx_metal_texture_destroy(dev, dsTex);
+    rbx_metal_texture_destroy(dev, etcTex);
+    rbx_metal_texture_destroy(dev, tbUnaligned);
+    rbx_metal_texture_destroy(dev, tbAligned);
+    rbx_metal_pipeline_destroy(dev, lenPso);
+    rbx_metal_shader_destroy(dev, lenCs);
+    rbx_metal_pipeline_destroy(dev, hdPso);
+    rbx_metal_shader_destroy(dev, hdFs);
+    rbx_metal_shader_destroy(dev, vsArg);
 
     rbx_metal_resource_array_destroy(dev, resArr);
     rbx_metal_sampler_destroy(dev, sampler);

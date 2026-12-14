@@ -28,6 +28,8 @@ inline constexpr uint64_t kAstcPrivateTextureMaxBytes   = 1024ull * 1024ull;
 inline constexpr uint64_t kAstcPrivateTextureHeapBytes  = 4ull * 1024ull * 1024ull;
 inline constexpr uint32_t kMaxOcclusionQuerySlots       = 2048u;
 inline constexpr uint32_t kBufferSizeSlot               = 29u;
+inline constexpr uint64_t kArgRingChunkBytes            = 4ull * 1024ull * 1024ull;
+inline constexpr size_t   kMaxCompiledShaderCache       = 2048u;
 
 enum class HeapClass : uint8_t {
     SmallSharedBuffer = 0,
@@ -67,6 +69,12 @@ struct SamplerRecord {
     uint64_t resourceId = 0;
 };
 
+struct ArgSlotDefault {
+    uint32_t argId = 0;
+    uint8_t kind = 0;    // 0 = buffer, 1 = texture, 2 = sampler
+    uint8_t texType = RBX_METAL_TEX_2D;
+};
+
 struct ShaderRecord {
     id<MTLLibrary> library = nil;
     id<MTLFunction> function = nil;
@@ -80,6 +88,31 @@ struct ShaderRecord {
     std::string entryName = "main0";
     std::string mslSource;
     std::vector<rbx_metal_shader_binding_t> bindings;
+    uint32_t setArgBufSlot[8]{ UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX };
+    uint32_t setBufferSizesArgId[4]{ UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX };
+    id<MTLArgumentEncoder> setArgEncoders[4]{ nil, nil, nil, nil };
+    uint64_t setArgEncodedLength[4]{ 0, 0, 0, 0 };
+    uint64_t setArgAlignment[4]{ 256, 256, 256, 256 };
+    std::vector<ArgSlotDefault> setDefaults[4];
+};
+
+struct CompiledShaderCacheEntry {
+    id<MTLLibrary> library = nil;
+    id<MTLFunction> function = nil;
+    uint32_t stage = RBX_METAL_STAGE_VERTEX;
+    uint32_t firstVbSlot = 16u;
+    uint32_t tgSizeX = 1u;
+    uint32_t tgSizeY = 1u;
+    uint32_t tgSizeZ = 1u;
+    uint8_t needsBufferSizes = 0;
+    uint8_t preciseMath = 0;
+    std::string entryName = "main0";
+    std::string mslSource;
+    std::vector<rbx_metal_shader_binding_t> bindings;
+    uint32_t setArgBufSlot[8]{ UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX };
+    uint32_t setBufferSizesArgId[4]{ UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX };
+    std::vector<ArgSlotDefault> setDefaults[4];
+    std::vector<uint8_t> keyBytes;
 };
 
 struct ArchiveRecord {
@@ -103,12 +136,31 @@ struct PipelineRecord {
 };
 
 struct ResourceArrayRecord {
-    id<MTLBuffer> argBuffer = nil;
+    id<MTLBuffer> texArgBuffer = nil;
+    id<MTLBuffer> sampArgBuffer = nil;
+    id<MTLBuffer> combinedArgBuffer = nil;
     uint32_t count = 0;
     uint8_t isImage = 0;
     uint8_t isBuffer = 0;
+    uint8_t hasTextures = 0;
+    uint8_t hasSamplers = 0;
     uint64_t bufferBytes = 0;
     std::vector<id<MTLResource>> trackedResources;
+    std::vector<uint64_t> textureResourceIds;
+    std::vector<uint64_t> samplerResourceIds;
+};
+
+struct ActiveStageArgs {
+    uint64_t shaderHandle = 0;
+    id<MTLBuffer> setBuf[4]{ nil, nil, nil, nil };
+    uint64_t setOff[4]{ 0, 0, 0, 0 };
+    uint32_t setSlot[4]{ UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX };
+    uint32_t setBufSizesId[4]{ UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX };
+    id<MTLArgumentEncoder> setEnc[4]{ nil, nil, nil, nil };
+    bool setUsed[4]{ false, false, false, false };
+    uint8_t discreteFallback = 0;
+    std::vector<uint32_t> pendingBufferSizes;
+    std::vector<id<MTLResource>> usedRes;
 };
 
 struct QueryRecord {
@@ -132,7 +184,15 @@ struct DeviceContext {
     uint64_t pendingSignalSync = 0;
 
     // Dummy / internal resources
-    id<MTLTexture> dummyTexture = nil;
+    id<MTLTexture> dummyTexture = nil; // 2D
+    id<MTLTexture> dummyTex1D = nil;
+    id<MTLTexture> dummyTex1DArray = nil;
+    id<MTLTexture> dummyTex2DArray = nil;
+    id<MTLTexture> dummyTex3D = nil;
+    id<MTLTexture> dummyTexCube = nil;
+    id<MTLTexture> dummyTexCubeArray = nil;
+    id<MTLTexture> dummyTex2DMs = nil;
+    id<MTLTexture> dummyTexBuffer = nil;
     id<MTLSamplerState> dummySampler = nil;
     id<MTLBuffer> zeroBuffer = nil;
     id<MTLBuffer> visibilityBuffer = nil;
@@ -154,6 +214,7 @@ struct DeviceContext {
     std::unordered_map<uint64_t, TextureRecord> textures;
     std::unordered_map<uint64_t, SamplerRecord> samplers;
     std::unordered_map<uint64_t, ShaderRecord> shaders;
+    std::unordered_map<uint64_t, std::vector<CompiledShaderCacheEntry>> compiledShaderCache;
     std::unordered_map<uint64_t, ArchiveRecord> archives;
     std::unordered_map<uint64_t, PipelineRecord> pipelines;
     std::unordered_map<uint64_t, SharedPsoEntry> sharedRenderPsos;
@@ -173,6 +234,14 @@ struct DeviceContext {
     uint32_t boundTgZ = 1u;
     std::vector<id<MTLResource>> pendingUseResources;
     std::vector<MTLRenderStages> pendingUseStages;
+    uint32_t activeRenderWidth = 0;
+    uint32_t activeRenderHeight = 0;
+    std::mutex argRingPoolMutex;
+    std::vector<id<MTLBuffer>> argRingFree;
+    id<MTLBuffer> argRingActive = nil;
+    uint64_t argRingOffset = 0;
+    std::vector<id<MTLBuffer>> argRingInFlight;
+    ActiveStageArgs activeStageArgs[3];
     std::atomic<uint64_t> lastPresentedTimeNs{0};
     std::atomic<uint32_t> compileCancelEpoch{0};
 
@@ -204,8 +273,11 @@ struct DeviceContext {
 DeviceContext *FromHandle(rbx_metal_device_t handle);
 void UpdatePeakAllocated(DeviceContext *ctx);
 MTLPixelFormat ToMetalPixelFormat(uint32_t fmt);
+MTLTextureType ToMetalTextureType(uint32_t texType);
+id<MTLTexture> GetDummyTextureForType(DeviceContext *ctx, uint32_t texType);
 bool IsAstcPixelFormat(uint32_t fmt);
 bool IsDepthOrStencilPixelFormat(uint32_t fmt);
+bool IsCompressedPixelFormat(uint32_t fmt);
 uint64_t EstimateTextureBytes(const rbx_metal_texture_desc_t &desc);
 void ReleaseAllHeapsLocked(DeviceContext *ctx);
 
@@ -216,6 +288,7 @@ id<MTLComputeCommandEncoder> EnsureComputeEncoderLocked(DeviceContext *ctx);
 rbx_metal_status_t CommitActiveCommandBufferLocked(DeviceContext *ctx, bool waitCompleted);
 void TrackResidencyResourceLocked(DeviceContext *ctx, id<MTLResource> resource);
 void UntrackResidencyResourceLocked(DeviceContext *ctx, id<MTLResource> resource);
+void AttachArgRingRecycleLocked(DeviceContext *ctx, id<MTLCommandBuffer> cmd);
 id<MTLRenderPipelineState> GetOrCreateBlitPipelineLocked(DeviceContext *ctx, MTLPixelFormat colorFmt);
 
 } // namespace rbx_metal

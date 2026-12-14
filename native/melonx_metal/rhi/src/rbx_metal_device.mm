@@ -160,15 +160,80 @@ bool InitializeInternalResourcesLocked(rbx_metal::DeviceContext *ctx) {
         }
     }
 
-    // 1x1 dummy RGBA8 texture
+    // 1x1 dummy textures across all Metal texture types so unbound slots match MSL types
     MTLTextureDescriptor *dummyTexDesc =
         [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
                                                            width:1
                                                           height:1
                                                        mipmapped:NO];
-    dummyTexDesc.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+    dummyTexDesc.usage = MTLTextureUsageShaderRead;
     dummyTexDesc.storageMode = MTLStorageModePrivate;
     ctx->dummyTexture = [ctx->device newTextureWithDescriptor:dummyTexDesc];
+
+    @try {
+        MTLTextureDescriptor *d1 = [[MTLTextureDescriptor alloc] init];
+        d1.textureType = MTLTextureType1D;
+        d1.pixelFormat = MTLPixelFormatRGBA8Unorm;
+        d1.width = 1;
+        d1.height = 1;
+        d1.depth = 1;
+        d1.mipmapLevelCount = 1;
+        d1.usage = MTLTextureUsageShaderRead;
+        d1.storageMode = MTLStorageModePrivate;
+        ctx->dummyTex1D = [ctx->device newTextureWithDescriptor:d1];
+
+        d1.textureType = MTLTextureType1DArray;
+        d1.arrayLength = 1;
+        ctx->dummyTex1DArray = [ctx->device newTextureWithDescriptor:d1];
+
+        MTLTextureDescriptor *d2a = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                                       width:1
+                                                                                      height:1
+                                                                                   mipmapped:NO];
+        d2a.textureType = MTLTextureType2DArray;
+        d2a.arrayLength = 1;
+        d2a.usage = MTLTextureUsageShaderRead;
+        d2a.storageMode = MTLStorageModePrivate;
+        ctx->dummyTex2DArray = [ctx->device newTextureWithDescriptor:d2a];
+
+        MTLTextureDescriptor *d3 = [[MTLTextureDescriptor alloc] init];
+        d3.textureType = MTLTextureType3D;
+        d3.pixelFormat = MTLPixelFormatRGBA8Unorm;
+        d3.width = 1;
+        d3.height = 1;
+        d3.depth = 1;
+        d3.mipmapLevelCount = 1;
+        d3.usage = MTLTextureUsageShaderRead;
+        d3.storageMode = MTLStorageModePrivate;
+        ctx->dummyTex3D = [ctx->device newTextureWithDescriptor:d3];
+
+        MTLTextureDescriptor *dc = [MTLTextureDescriptor textureCubeDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                                         size:1
+                                                                                    mipmapped:NO];
+        dc.usage = MTLTextureUsageShaderRead;
+        dc.storageMode = MTLStorageModePrivate;
+        ctx->dummyTexCube = [ctx->device newTextureWithDescriptor:dc];
+
+        dc.textureType = MTLTextureTypeCubeArray;
+        dc.arrayLength = 1;
+        ctx->dummyTexCubeArray = [ctx->device newTextureWithDescriptor:dc];
+
+        NSUInteger msSamples = [ctx->device supportsTextureSampleCount:4] ? 4 :
+                               ([ctx->device supportsTextureSampleCount:2] ? 2 : 0);
+        if (msSamples >= 2) {
+            MTLTextureDescriptor *dms = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                                           width:1
+                                                                                          height:1
+                                                                                       mipmapped:NO];
+            dms.textureType = MTLTextureType2DMultisample;
+            dms.sampleCount = msSamples;
+            dms.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
+            dms.storageMode = MTLStorageModePrivate;
+            ctx->dummyTex2DMs = [ctx->device newTextureWithDescriptor:dms];
+        }
+    } @catch (NSException *) {
+        // Keep best-effort dummy fallbacks
+    }
 
     // Dummy nearest + linear samplers
     MTLSamplerDescriptor *nearDesc = [[MTLSamplerDescriptor alloc] init];
@@ -192,9 +257,21 @@ bool InitializeInternalResourcesLocked(rbx_metal::DeviceContext *ctx) {
     linDesc.supportArgumentBuffers = YES;
     ctx->linearSampler = [ctx->device newSamplerStateWithDescriptor:linDesc];
 
-    // 256-byte zero buffer for IsZero vertex attributes / fallback bindings
+    // 256-byte zero buffer for IsZero vertex attributes / fallback bindings + dummy texture buffer
     uint8_t zeros[256]{};
     ctx->zeroBuffer = [ctx->device newBufferWithBytes:zeros length:sizeof(zeros) options:MTLResourceStorageModeShared];
+    if (ctx->zeroBuffer) {
+        @try {
+            MTLTextureDescriptor *tbd =
+                [MTLTextureDescriptor textureBufferDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                       width:16
+                                                             resourceOptions:MTLResourceStorageModeShared
+                                                                       usage:MTLTextureUsageShaderRead];
+            ctx->dummyTexBuffer = [ctx->zeroBuffer newTextureWithDescriptor:tbd offset:0 bytesPerRow:0];
+        } @catch (NSException *) {
+            ctx->dummyTexBuffer = nil;
+        }
+    }
 
     // Shared visibilityResultBuffer for hardware occlusion queries
     ctx->visibilityBuffer = [ctx->device newBufferWithLength:rbx_metal::kMaxOcclusionQuerySlots * sizeof(uint64_t)
@@ -211,6 +288,14 @@ bool InitializeInternalResourcesLocked(rbx_metal::DeviceContext *ctx) {
     }
 
     if (ctx->dummyTexture) rbx_metal::TrackResidencyResourceLocked(ctx, ctx->dummyTexture);
+    if (ctx->dummyTex1D) rbx_metal::TrackResidencyResourceLocked(ctx, ctx->dummyTex1D);
+    if (ctx->dummyTex1DArray) rbx_metal::TrackResidencyResourceLocked(ctx, ctx->dummyTex1DArray);
+    if (ctx->dummyTex2DArray) rbx_metal::TrackResidencyResourceLocked(ctx, ctx->dummyTex2DArray);
+    if (ctx->dummyTex3D) rbx_metal::TrackResidencyResourceLocked(ctx, ctx->dummyTex3D);
+    if (ctx->dummyTexCube) rbx_metal::TrackResidencyResourceLocked(ctx, ctx->dummyTexCube);
+    if (ctx->dummyTexCubeArray) rbx_metal::TrackResidencyResourceLocked(ctx, ctx->dummyTexCubeArray);
+    if (ctx->dummyTex2DMs) rbx_metal::TrackResidencyResourceLocked(ctx, ctx->dummyTex2DMs);
+    if (ctx->dummyTexBuffer) rbx_metal::TrackResidencyResourceLocked(ctx, ctx->dummyTexBuffer);
     if (ctx->zeroBuffer) rbx_metal::TrackResidencyResourceLocked(ctx, ctx->zeroBuffer);
     if (ctx->visibilityBuffer) rbx_metal::TrackResidencyResourceLocked(ctx, ctx->visibilityBuffer);
     return ctx->dummyTexture && ctx->dummySampler && ctx->zeroBuffer && ctx->visibilityBuffer;
@@ -355,12 +440,20 @@ void rbx_metal_device_destroy(rbx_metal_device_t device) {
         ctx->pipelines.clear();
         ctx->sharedRenderPsos.clear();
         ctx->shaders.clear();
+        ctx->compiledShaderCache.clear();
         ctx->archives.clear();
         ctx->samplers.clear();
         ctx->textures.clear();
         ctx->buffers.clear();
         ctx->depthStencilCache.clear();
         ctx->blitPipelines.clear();
+        {
+            std::lock_guard<std::mutex> ringLock(ctx->argRingPoolMutex);
+            ctx->argRingFree.clear();
+            ctx->argRingInFlight.clear();
+            ctx->argRingActive = nil;
+            ctx->argRingOffset = 0;
+        }
         rbx_metal::ReleaseAllHeapsLocked(ctx);
 
         if (@available(iOS 18.0, macOS 15.0, *)) {
@@ -379,6 +472,14 @@ void rbx_metal_device_destroy(rbx_metal_device_t device) {
         ctx->linearSampler = nil;
         ctx->dummySampler = nil;
         ctx->dummyTexture = nil;
+        ctx->dummyTex1D = nil;
+        ctx->dummyTex1DArray = nil;
+        ctx->dummyTex2DArray = nil;
+        ctx->dummyTex3D = nil;
+        ctx->dummyTexCube = nil;
+        ctx->dummyTexCubeArray = nil;
+        ctx->dummyTex2DMs = nil;
+        ctx->dummyTexBuffer = nil;
         ctx->zeroBuffer = nil;
         ctx->visibilityBuffer = nil;
         ctx->sharedEvent = nil;

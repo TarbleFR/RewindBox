@@ -87,26 +87,36 @@ internal sealed class MetalCompileScheduler : IDisposable
 {
     private readonly BlockingCollection<Action> _demandQueue = new();
     private readonly BlockingCollection<Action> _backgroundQueue = new();
-    private readonly Thread _demandThread;
-    private readonly Thread _backgroundThread;
+    private readonly Thread[] _demandThreads;
+    private readonly Thread[] _backgroundThreads;
     private readonly CancellationTokenSource _shutdownCts = new();
     private volatile bool _disposed;
 
     public MetalCompileScheduler()
     {
-        _demandThread = new Thread(() => RunLane(_demandQueue, "MetalCompileDemand"))
+        _demandThreads = new Thread[2];
+        for (int i = 0; i < _demandThreads.Length; i++)
         {
-            Name = "Metal.DemandCompile",
-            IsBackground = true,
-        };
-        _backgroundThread = new Thread(() => RunLane(_backgroundQueue, "MetalCompileBackground"))
+            _demandThreads[i] = new Thread(() => RunLane(_demandQueue, "MetalCompileDemand"))
+            {
+                Name = $"Metal.DemandCompile.{i}",
+                IsBackground = true,
+            };
+            _demandThreads[i].Start();
+        }
+
+        int bgCount = Math.Clamp(Environment.ProcessorCount - 2, 2, 4);
+        _backgroundThreads = new Thread[bgCount];
+        for (int i = 0; i < bgCount; i++)
         {
-            Name = "Metal.BackgroundCompile",
-            IsBackground = true,
-            Priority = ThreadPriority.BelowNormal,
-        };
-        _demandThread.Start();
-        _backgroundThread.Start();
+            _backgroundThreads[i] = new Thread(() => RunLane(_backgroundQueue, "MetalCompileBackground"))
+            {
+                Name = $"Metal.BackgroundCompile.{i}",
+                IsBackground = true,
+                Priority = ThreadPriority.BelowNormal,
+            };
+            _backgroundThreads[i].Start();
+        }
     }
 
     public void Enqueue(Action work, bool demand)
@@ -166,8 +176,8 @@ internal sealed class MetalCompileScheduler : IDisposable
         _shutdownCts.Cancel();
         _demandQueue.CompleteAdding();
         _backgroundQueue.CompleteAdding();
-        _demandThread.Join(millisecondsTimeout: 1000);
-        _backgroundThread.Join(millisecondsTimeout: 1000);
+        for (int i = 0; i < _demandThreads.Length; i++) _demandThreads[i].Join(millisecondsTimeout: 1000);
+        for (int i = 0; i < _backgroundThreads.Length; i++) _backgroundThreads[i].Join(millisecondsTimeout: 1000);
         _shutdownCts.Dispose();
     }
 }
@@ -275,11 +285,15 @@ internal sealed class MetalProgram : IProgram
     private RbxMetalShaderBinding[] _computeBindings = Array.Empty<RbxMetalShaderBinding>();
     private readonly ConcurrentDictionary<GraphicsPipelineKey, ulong> _graphicsPipelines = new();
     private readonly bool _isCompute;
+    private int _compileClaimed;
     private int _disposed;
 
     public bool CanBindWhileIncomplete => !_isCompute;
     public bool IsCompute => _isCompute;
     public uint FirstVbSlot => _firstVbSlot;
+    public ulong VertexShaderHandle => Volatile.Read(ref _vertexShaderHandle);
+    public ulong FragmentShaderHandle => Volatile.Read(ref _fragmentShaderHandle);
+    public ulong ComputeShaderHandle => Volatile.Read(ref _computeShaderHandle);
     public bool NeedsVertexBufferSizes => _needsVertexBufferSizes;
     public bool NeedsFragmentBufferSizes => _needsFragmentBufferSizes;
     public bool NeedsComputeBufferSizes => _needsComputeBufferSizes;
@@ -328,13 +342,24 @@ internal sealed class MetalProgram : IProgram
             }
         }
 
-        if (!info.EnableAsyncCompile || info.State.HasValue)
+        if (!info.EnableAsyncCompile)
         {
-            CompileSync();
+            if (Interlocked.CompareExchange(ref _compileClaimed, 1, 0) == 0)
+            {
+                CompileSync();
+            }
         }
         else
         {
-            _scheduler.Enqueue(CompileSync, demand: false);
+            _scheduler.Enqueue(RunClaimedCompile, demand: false);
+        }
+    }
+
+    private void RunClaimedCompile()
+    {
+        if (Interlocked.CompareExchange(ref _compileClaimed, 1, 0) == 0)
+        {
+            CompileSync();
         }
     }
 
@@ -342,7 +367,14 @@ internal sealed class MetalProgram : IProgram
     {
         if (blocking && _status == ProgramLinkStatus.Incomplete && Volatile.Read(ref _disposed) == 0)
         {
-            _doneEvent.Wait();
+            if (Interlocked.CompareExchange(ref _compileClaimed, 1, 0) == 0)
+            {
+                CompileSync();
+            }
+            else
+            {
+                _doneEvent.Wait();
+            }
         }
         return _status;
     }
@@ -392,10 +424,13 @@ internal sealed class MetalProgram : IProgram
                         return pso;
                     }
 
-                    string msg = ReadUtf8(err);
-                    if (!string.IsNullOrEmpty(msg))
+                    if (localDesc.ArchiveOnlyFastLookup == 0)
                     {
-                        Logger.Warning?.Print(LogClass.Gpu, $"Metal render pipeline create failed ({st}): {msg}");
+                        string msg = ReadUtf8(err);
+                        if (!string.IsNullOrEmpty(msg))
+                        {
+                            Logger.Warning?.Print(LogClass.Gpu, $"Metal render pipeline create failed ({st}): {msg}");
+                        }
                     }
                 }
             }
@@ -508,6 +543,7 @@ internal sealed class MetalProgram : IProgram
                 {
                     ProgramPipelineState st = _info.State.Value;
                     var prewarmDesc = BuildPipelineDescFromProgramState(in st, _firstVbSlot);
+                    prewarmDesc.ArchiveOnlyFastLookup = 1;
                     var key = BuildKeyFromDesc(in prewarmDesc, st.Topology);
                     GetOrCreateGraphicsPipeline(in prewarmDesc, in key);
                 }
@@ -556,8 +592,8 @@ internal sealed class MetalProgram : IProgram
                 Stage = (uint)stage,
                 SpecConstCount = 0,
                 PreciseMath = _preciseMath ? (byte)1 : (byte)0,
-                FlipVertY = 0,
-                AllowDiscreteSets0To3 = 1,
+                FlipVertY = stage == RbxMetalShaderStage.Vertex ? (byte)1 : (byte)0,
+                AllowDiscreteSets0To3 = 0,
                 Reserved0 = 0,
             };
 
@@ -699,16 +735,19 @@ internal sealed class MetalProgram : IProgram
         }
 
         int vbCount = Math.Min(st.VertexBufferCount, 32);
-        for (int i = 0; i < vbCount && layoutCount < 32u; i++)
+        for (int i = 0; i < 32 && layoutCount < 32u; i++)
         {
             if (bufferSlotMap[i] < 0) continue;
-            BufferPipelineDescriptor vb = st.VertexBuffers[i];
+            BufferPipelineDescriptor vb = i < vbCount ? st.VertexBuffers[i] : default;
+            uint stride = (uint)Math.Max(0, vb.Stride);
+            uint stepFn = vb.Divisor > 0 ? 1u : (stride == 0u ? 2u : 0u);
+            uint stepRate = vb.Divisor > 0 ? (uint)vb.Divisor : (stepFn == 2u ? 0u : 1u);
             RbxMetalDescHelpers.SetVbLayout(ref desc, (int)layoutCount++, new RbxMetalVertexBufferLayout
             {
                 Slot = (uint)bufferSlotMap[i],
-                Stride = (uint)Math.Max(0, vb.Stride),
-                StepFunction = vb.Divisor > 0 ? 1u : 0u,
-                StepRate = vb.Divisor > 0 ? (uint)vb.Divisor : 1u,
+                Stride = stride,
+                StepFunction = stepFn,
+                StepRate = stepRate,
             });
         }
         desc.VbLayoutCount = layoutCount;

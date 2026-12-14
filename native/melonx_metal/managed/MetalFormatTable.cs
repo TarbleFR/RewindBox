@@ -171,6 +171,7 @@ internal static class MetalFormatTable
         Format.R32G32B32A32Sint => RbxMetalVertexFormat.Int4,
         Format.R10G10B10A2Unorm => RbxMetalVertexFormat.UInt1010102Norm,
         Format.R10G10B10A2Snorm => RbxMetalVertexFormat.Int1010102Norm,
+        Format.B8G8R8A8Unorm => RbxMetalVertexFormat.Bgra8Norm,
         _ => RbxMetalVertexFormat.Float4,
     };
 
@@ -202,7 +203,27 @@ internal static class MetalFormatTable
 
     public static bool IsDepthOrStencil(RbxMetalPixelFormat format) =>
         (format >= RbxMetalPixelFormat.D16Unorm && format <= RbxMetalPixelFormat.D32FloatS8) ||
-        format == RbxMetalPixelFormat.S8Uint;
+        format == RbxMetalPixelFormat.S8Uint ||
+        format == RbxMetalPixelFormat.X32S8;
+
+    public static bool IsCompressed(RbxMetalPixelFormat format) =>
+        IsCompressedAstc(format) ||
+        (format >= RbxMetalPixelFormat.Bc1RgbaUnorm && format <= RbxMetalPixelFormat.Bc7Srgb) ||
+        (format >= RbxMetalPixelFormat.Etc2Rgb8 && format <= RbxMetalPixelFormat.EacRg11Snorm) ||
+        (format >= RbxMetalPixelFormat.Bc4Snorm && format <= RbxMetalPixelFormat.Bc6hSf16);
+
+    public static bool IsSrgb(RbxMetalPixelFormat format) => format switch
+    {
+        RbxMetalPixelFormat.Rgba8Srgb or RbxMetalPixelFormat.Bgra8Srgb or RbxMetalPixelFormat.Etc2Rgb8Srgb
+            or RbxMetalPixelFormat.Etc2Rgb8A1Srgb or RbxMetalPixelFormat.EacRgba8Srgb
+            or RbxMetalPixelFormat.Bc1RgbaSrgb or RbxMetalPixelFormat.Bc2Srgb
+            or RbxMetalPixelFormat.Bc3Srgb or RbxMetalPixelFormat.Bc7Srgb => true,
+        _ => IsCompressedAstc(format) && (((uint)format - (uint)RbxMetalPixelFormat.Astc4x4Ldr) % 2u == 1u),
+    };
+
+    public static bool IsPacked16(RbxMetalPixelFormat format) => format is
+        RbxMetalPixelFormat.B5G6R5Unorm or RbxMetalPixelFormat.Bgr5A1Unorm
+        or RbxMetalPixelFormat.A1Bgr5Unorm or RbxMetalPixelFormat.Abgr4Unorm;
 
     public static bool IsCompressedAstc(RbxMetalPixelFormat format) =>
         format >= RbxMetalPixelFormat.Astc4x4Ldr && format <= RbxMetalPixelFormat.Astc12x12Srgb;

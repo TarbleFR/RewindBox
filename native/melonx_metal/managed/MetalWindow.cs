@@ -99,8 +99,8 @@ internal sealed class MetalWindow : IWindow, IDisposable
                 DstY1 = dstY1,
                 LinearFilter = _scalingFilter == ScalingFilter.Nearest ? (byte)0 : (byte)1,
                 FlipX = crop.FlipX ? (byte)1 : (byte)0,
-                // Vulkan Window.cs flips Y when !crop.FlipY because Switch guest Y points opposite of NDC top-left.
-                FlipY = crop.FlipY ? (byte)0 : (byte)1,
+                // Vertex shaders compile with flip_vert_y = 1, matching Metal top-left origin unless crop.FlipY is set.
+                FlipY = crop.FlipY ? (byte)1 : (byte)0,
                 PassthroughColorspace = _colorSpacePassthrough ? (byte)1 : (byte)0,
             };
 
@@ -132,7 +132,7 @@ internal sealed class MetalWindow : IWindow, IDisposable
                 isBgra,
                 copy,
                 crop.FlipX,
-                !crop.FlipY));
+                crop.FlipY));
         }
         catch
         {
@@ -144,7 +144,6 @@ internal sealed class MetalWindow : IWindow, IDisposable
         if (Volatile.Read(ref _disposed) != 0) return;
         _width = Math.Max(1, width);
         _height = Math.Max(1, height);
-        MetalRhiNative.DeviceResizeLayer(_device, (uint)_width, (uint)_height, 1.0f);
     }
 
     public void ChangeVSyncMode(VSyncMode vSyncMode)

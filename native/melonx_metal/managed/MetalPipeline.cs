@@ -13,9 +13,10 @@ namespace Ryujinx.Library.Metal;
 internal sealed class MetalPipeline : IPipeline, IDisposable
 {
     private const int MaxColorTargets = 8;
-    private const int MaxUniformSlots = 64;
-    private const int MaxStorageSlots = 64;
-    private const int MaxStageResources = 64;
+    private const int MaxUniformSlots = 128;
+    private const int MaxStorageSlots = 128;
+    private const int MaxTextureSlots = 1024;
+    private const int MaxImageSlots = 512;
 
     private readonly MetalRenderer _renderer;
     private readonly ulong _device;
@@ -57,12 +58,20 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
 
     private readonly BufferRange[] _uniformBuffers = new BufferRange[MaxUniformSlots];
     private readonly BufferRange[] _storageBuffers = new BufferRange[MaxStorageSlots];
-    private readonly (MetalTexture Texture, MetalSampler Sampler)[,] _textures = new (MetalTexture, MetalSampler)[(int)ShaderStage.Count, MaxStageResources];
-    private readonly MetalTexture[,] _images = new MetalTexture[(int)ShaderStage.Count, MaxStageResources];
-    private readonly MetalTextureArray[,] _textureArrays = new MetalTextureArray[(int)ShaderStage.Count, MaxStageResources];
-    private readonly MetalImageArray[,] _imageArrays = new MetalImageArray[(int)ShaderStage.Count, MaxStageResources];
-    private readonly MetalTextureArray[,] _separateTextureArrays = new MetalTextureArray[(int)ShaderStage.Count, 8];
-    private readonly MetalImageArray[,] _separateImageArrays = new MetalImageArray[(int)ShaderStage.Count, 8];
+    private readonly (ITexture Texture, MetalSampler Sampler)[] _textures = new (ITexture, MetalSampler)[MaxTextureSlots];
+    private readonly ITexture[] _images = new ITexture[MaxImageSlots];
+    private readonly MetalTextureArray[] _textureArrays = new MetalTextureArray[MaxTextureSlots];
+    private readonly MetalImageArray[] _imageArrays = new MetalImageArray[MaxImageSlots];
+    private readonly MetalTextureArray[] _separateTextureArrays = new MetalTextureArray[8];
+    private readonly MetalImageArray[] _separateImageArrays = new MetalImageArray[8];
+
+    private uint _pendingColorClearMask;
+    private readonly ColorF[] _pendingColorClearValues = new ColorF[MaxColorTargets];
+    private bool _pendingDepthClear;
+    private float _pendingDepthClearVal = 1.0f;
+    private bool _pendingStencilClear;
+    private uint _pendingStencilClearVal;
+    private uint _pendingClearLayer;
 
     private bool _stateDirty = true;
     private bool _depthStencilDirty = true;
@@ -85,11 +94,33 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         _scissors[0] = new RbxMetalScissor { X = 0u, Y = 0u, Width = 16384u, Height = 16384u };
     }
 
+    private bool HasPendingClears => _pendingColorClearMask != 0u || _pendingDepthClear || _pendingStencilClear;
+
+    private void FlushPendingClears()
+    {
+        if (!HasPendingClears) return;
+        if (_renderPassActive)
+        {
+            MetalRhiNative.CmdEndRenderPass(_device);
+            _renderPassActive = false;
+        }
+        BeginRenderPassInternal();
+        if (_renderPassActive)
+        {
+            MetalRhiNative.CmdEndRenderPass(_device);
+            _renderPassActive = false;
+        }
+    }
+
     public void EndActiveRenderPass()
     {
-        if (!_renderPassActive) return;
-        MetalRhiNative.CmdEndRenderPass(_device);
-        _renderPassActive = false;
+        if (_renderPassActive)
+        {
+            MetalRhiNative.CmdEndRenderPass(_device);
+            _renderPassActive = false;
+            return;
+        }
+        FlushPendingClears();
     }
 
     public void Barrier()
@@ -136,7 +167,6 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
 
     public void ClearRenderTargetColor(int index, int layer, int layerCount, uint componentMask, ColorF color)
     {
-        _ = layer;
         _ = layerCount;
         _ = componentMask;
         if ((uint)index >= MaxColorTargets || _colorTargets[index] == null || _colorTargets[index].NativeHandle == 0)
@@ -144,8 +174,14 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             return;
         }
 
-        EndActiveRenderPass();
-        BeginRenderPassInternal(clearColorIndex: index, clearColor: color, clearDepth: false, 1.0f, clearStencil: false, 0u);
+        uint targetLayer = (uint)Math.Max(0, layer);
+        if (_renderPassActive || (HasPendingClears && _pendingClearLayer != targetLayer))
+        {
+            EndActiveRenderPass();
+        }
+        _pendingClearLayer = targetLayer;
+        _pendingColorClearMask |= 1u << index;
+        _pendingColorClearValues[index] = color;
     }
 
     public void ClearRenderTargetDepthStencil(
@@ -156,31 +192,44 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         int stencilValue,
         int stencilMask)
     {
-        _ = layer;
         _ = layerCount;
-        if (_depthStencilTarget == null || _depthStencilTarget.NativeHandle == 0)
+        if (_depthStencilTarget == null || _depthStencilTarget.NativeHandle == 0 || (!depthMask && stencilMask == 0))
         {
             return;
         }
 
-        EndActiveRenderPass();
-        BeginRenderPassInternal(
-            clearColorIndex: -1,
-            clearColor: default,
-            clearDepth: depthMask,
-            depthVal: depthValue,
-            clearStencil: stencilMask != 0,
-            stencilVal: (uint)stencilValue);
+        uint targetLayer = (uint)Math.Max(0, layer);
+        if (_renderPassActive || (HasPendingClears && _pendingClearLayer != targetLayer))
+        {
+            EndActiveRenderPass();
+        }
+        _pendingClearLayer = targetLayer;
+        if (depthMask)
+        {
+            _pendingDepthClear = true;
+            _pendingDepthClearVal = depthValue;
+        }
+        if (stencilMask != 0)
+        {
+            _pendingStencilClear = true;
+            _pendingStencilClearVal = (uint)stencilValue;
+        }
     }
 
-    private void BeginRenderPassInternal(
-        int clearColorIndex,
-        ColorF clearColor,
-        bool clearDepth,
-        float depthVal,
-        bool clearStencil,
-        uint stencilVal)
+    private void BeginRenderPassInternal()
     {
+        uint colorClearMask = _pendingColorClearMask;
+        bool clearDepth = _pendingDepthClear;
+        float depthVal = _pendingDepthClearVal;
+        bool clearStencil = _pendingStencilClear;
+        uint stencilVal = _pendingStencilClearVal;
+        uint clearSlice = _pendingClearLayer;
+
+        _pendingColorClearMask = 0u;
+        _pendingDepthClear = false;
+        _pendingStencilClear = false;
+        _pendingClearLayer = 0u;
+
         uint maxW = 1u;
         uint maxH = 1u;
         int lastColor = -1;
@@ -199,19 +248,22 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             maxW = Math.Max(maxW, rt.NativeWidth);
             maxH = Math.Max(maxH, rt.NativeHeight);
 
+            bool doClear = (colorClearMask & (1u << i)) != 0u;
+            ColorF cc = doClear ? _pendingColorClearValues[i] : default;
+
             // C-ABI contract (melonx_metal_rhi.h): load_action 0=Load, 1=Clear, 2=DontCare; store_action 0=Store, 1=DontCare.
-            byte load = (clearColorIndex == i) ? (byte)1 : (rt.IsMemoryless ? (byte)2 : (byte)0);
+            byte load = doClear ? (byte)1 : (rt.IsMemoryless ? (byte)2 : (byte)0);
             byte store = rt.IsMemoryless ? (byte)1 : (byte)0;
 
             RbxMetalDescHelpers.SetColorAttachment(ref pass, i, new RbxMetalColorAttachment
             {
                 Texture = rt.NativeHandle,
                 MipLevel = 0u,
-                Slice = 0u,
-                ClearR = clearColorIndex == i ? clearColor.Red : 0f,
-                ClearG = clearColorIndex == i ? clearColor.Green : 0f,
-                ClearB = clearColorIndex == i ? clearColor.Blue : 0f,
-                ClearA = clearColorIndex == i ? clearColor.Alpha : 1f,
+                Slice = doClear ? clearSlice : 0u,
+                ClearR = doClear ? cc.Red : 0f,
+                ClearG = doClear ? cc.Green : 0f,
+                ClearB = doClear ? cc.Blue : 0f,
+                ClearA = doClear ? cc.Alpha : 1f,
                 LoadAction = load,
                 StoreAction = store,
             });
@@ -231,12 +283,14 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             if (hasDepth)
             {
                 pass.DepthTexture = _depthStencilTarget.NativeHandle;
+                pass.DepthSlice = clearDepth ? clearSlice : 0u;
                 pass.DepthLoadAction = clearDepth ? (byte)1 : (_depthStencilTarget.IsMemoryless ? (byte)2 : (byte)0);
                 pass.DepthStoreAction = _depthStencilTarget.IsMemoryless ? (byte)1 : (byte)0;
             }
             if (hasStencil)
             {
                 pass.StencilTexture = _depthStencilTarget.NativeHandle;
+                pass.StencilSlice = clearStencil ? clearSlice : 0u;
                 pass.StencilLoadAction = clearStencil ? (byte)1 : (_depthStencilTarget.IsMemoryless ? (byte)2 : (byte)0);
                 pass.StencilStoreAction = _depthStencilTarget.IsMemoryless ? (byte)1 : (byte)0;
             }
@@ -273,7 +327,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         EndActiveRenderPass();
         if (MetalRhiNative.CmdSetComputePipeline(_device, pso) != (int)RbxMetalStatus.Ok) return;
 
-        BindStageResources(ShaderStage.Compute, _program.ComputeBindings, _program.NeedsComputeBufferSizes);
+        BindStageResources(ShaderStage.Compute, _program.ComputeShaderHandle, _program.ComputeBindings, _program.NeedsComputeBufferSizes);
         MetalRhiNative.CmdDispatchCompute(_device, (uint)groupsX, (uint)groupsY, (uint)groupsZ, 0u, 0u, 0u);
     }
 
@@ -418,9 +472,13 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         if (_program.CheckProgramLink(blocking: true) != ProgramLinkStatus.Success) return false;
 
         firstVbSlot = _program.FirstVbSlot;
+        if (_renderPassActive && MetalRhiNative.CmdIsRenderPassActive(_device) == 0u)
+        {
+            _renderPassActive = false;
+        }
         if (!_renderPassActive)
         {
-            BeginRenderPassInternal(-1, default, false, 1.0f, false, 0u);
+            BeginRenderPassInternal();
             if (!_renderPassActive) return false;
         }
 
@@ -503,101 +561,172 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             _scissorsDirty = false;
         }
 
-        BindStageResources(ShaderStage.Vertex, _program.VertexBindings, _program.NeedsVertexBufferSizes);
-        BindStageResources(ShaderStage.Fragment, _program.FragmentBindings, _program.NeedsFragmentBufferSizes);
+        BindStageResources(ShaderStage.Vertex, _program.VertexShaderHandle, _program.VertexBindings, _program.NeedsVertexBufferSizes);
+        BindStageResources(ShaderStage.Fragment, _program.FragmentShaderHandle, _program.FragmentBindings, _program.NeedsFragmentBufferSizes);
         return true;
     }
 
-    private unsafe void BindStageResources(ShaderStage stage, RbxMetalShaderBinding[] bindings, bool pushBufferSizes)
+    private static ulong GetTextureHandle(ITexture tex)
     {
-        if (bindings == null || bindings.Length == 0) return;
+        if (tex is MetalTexture mt) return mt.NativeHandle;
+        if (tex is MetalTextureBuffer mtb)
+        {
+            mtb.EnsureNativeBufferViewSynced();
+            return mtb.NativeHandle;
+        }
+        return 0ul;
+    }
+
+    private unsafe void BindStageResources(ShaderStage stage, ulong shaderHandle, RbxMetalShaderBinding[] bindings, bool pushBufferSizes)
+    {
+        if (shaderHandle == 0ul || bindings == null || bindings.Length == 0) return;
         uint stageId = stage switch
         {
             ShaderStage.Vertex => (uint)RbxMetalShaderStage.Vertex,
             ShaderStage.Fragment => (uint)RbxMetalShaderStage.Fragment,
             _ => (uint)RbxMetalShaderStage.Compute,
         };
-        int stIdx = (int)stage;
 
-        uint* ssboSizes = stackalloc uint[32];
+        MetalRhiNative.CmdBeginStageArgs(_device, stageId, shaderHandle);
+
+        uint* ssboSizes = stackalloc uint[128];
         uint maxSsboIndex = 0;
 
         for (int i = 0; i < bindings.Length; i++)
         {
             ref readonly RbxMetalShaderBinding b = ref bindings[i];
             var kind = (RbxMetalBindingKind)b.Kind;
+            if (kind == RbxMetalBindingKind.ArgBuffer)
+            {
+                ulong arrHandle = 0;
+                if (b.Set >= 4u)
+                {
+                    int extraIdx = (int)(b.Set - 4u);
+                    if ((uint)extraIdx < 8u)
+                    {
+                        MetalTextureArray sepTex = _separateTextureArrays[extraIdx];
+                        MetalImageArray sepImg = _separateImageArrays[extraIdx];
+                        if (sepTex != null) arrHandle = sepTex.FlushAndGetHandle();
+                        else if (sepImg != null) arrHandle = sepImg.FlushAndGetHandle();
+                    }
+                }
+                MetalRhiNative.CmdBindResourceArray(_device, stageId, b.MslSlot, arrHandle);
+                continue;
+            }
+
+            if (b.Set >= 4u) continue;
+            uint count = Math.Max(1u, b.ArraySize);
+
             switch (kind)
             {
                 case RbxMetalBindingKind.Ubo:
                 {
-                    BufferRange r = b.Binding < MaxUniformSlots ? _uniformBuffers[b.Binding] : default;
-                    ulong h = MetalBuffer.FromGalHandle(r.Handle);
-                    MetalRhiNative.CmdBindBuffer(_device, stageId, b.MslSlot, h, (ulong)Math.Max(0, r.Offset), (ulong)Math.Max(0, r.Size));
+                    for (uint k = 0; k < count; k++)
+                    {
+                        uint slot = b.Binding + k;
+                        BufferRange r = slot < MaxUniformSlots ? _uniformBuffers[slot] : default;
+                        ulong h = MetalBuffer.FromGalHandle(r.Handle);
+                        MetalRhiNative.CmdSetStageArgBuffer(_device, stageId, b.Set, b.MslSlot + k, h, (ulong)Math.Max(0, r.Offset));
+                    }
                     break;
                 }
                 case RbxMetalBindingKind.Ssbo:
                 {
-                    BufferRange r = b.Binding < MaxStorageSlots ? _storageBuffers[b.Binding] : default;
-                    ulong h = MetalBuffer.FromGalHandle(r.Handle);
-                    MetalRhiNative.CmdBindBuffer(_device, stageId, b.MslSlot, h, (ulong)Math.Max(0, r.Offset), (ulong)Math.Max(0, r.Size));
-                    if (b.Binding < 32u)
+                    for (uint k = 0; k < count; k++)
                     {
-                        ssboSizes[b.Binding] = (uint)Math.Max(0, r.Size);
-                        maxSsboIndex = Math.Max(maxSsboIndex, b.Binding + 1u);
+                        uint slot = b.Binding + k;
+                        BufferRange r = slot < MaxStorageSlots ? _storageBuffers[slot] : default;
+                        ulong h = MetalBuffer.FromGalHandle(r.Handle);
+                        uint argId = b.MslSlot + k;
+                        MetalRhiNative.CmdSetStageArgBuffer(_device, stageId, b.Set, argId, h, (ulong)Math.Max(0, r.Offset));
+                        if (argId < 128u)
+                        {
+                            ssboSizes[argId] = (uint)Math.Max(0, r.Size);
+                            maxSsboIndex = Math.Max(maxSsboIndex, argId + 1u);
+                        }
                     }
                     break;
                 }
                 case RbxMetalBindingKind.Texture:
                 case RbxMetalBindingKind.BufferTexture:
                 {
-                    ulong th = b.Binding < MaxStageResources ? _textures[stIdx, b.Binding].Texture?.NativeHandle ?? 0ul : 0ul;
-                    MetalRhiNative.CmdBindTexture(_device, stageId, b.MslSlot, th);
+                    if (b.Set == 3u)
+                    {
+                        MetalImageArray imgArr = b.Binding < MaxImageSlots ? _imageArrays[b.Binding] : null;
+                        for (uint k = 0; k < count; k++)
+                        {
+                            ulong th = imgArr != null
+                                ? imgArr.GetTextureHandle((int)k)
+                                : ((b.Binding + k) < MaxImageSlots ? GetTextureHandle(_images[b.Binding + k]) : 0ul);
+                            MetalRhiNative.CmdSetStageArgTexture(_device, stageId, b.Set, b.MslSlot + k, th);
+                        }
+                    }
+                    else
+                    {
+                        MetalTextureArray texArr = b.Binding < MaxTextureSlots ? _textureArrays[b.Binding] : null;
+                        for (uint k = 0; k < count; k++)
+                        {
+                            ulong th = texArr != null
+                                ? texArr.GetTextureHandle((int)k)
+                                : ((b.Binding + k) < MaxTextureSlots ? GetTextureHandle(_textures[b.Binding + k].Texture) : 0ul);
+                            MetalRhiNative.CmdSetStageArgTexture(_device, stageId, b.Set, b.MslSlot + k, th);
+                        }
+                    }
                     break;
                 }
                 case RbxMetalBindingKind.Sampler:
                 {
-                    ulong sh = b.Binding < MaxStageResources ? _textures[stIdx, b.Binding].Sampler?.NativeHandle ?? 0ul : 0ul;
-                    MetalRhiNative.CmdBindSampler(_device, stageId, b.MslSlot, sh);
+                    MetalTextureArray texArr = b.Binding < MaxTextureSlots ? _textureArrays[b.Binding] : null;
+                    for (uint k = 0; k < count; k++)
+                    {
+                        ulong sh = texArr != null
+                            ? texArr.GetSamplerHandle((int)k)
+                            : ((b.Binding + k) < MaxTextureSlots ? _textures[b.Binding + k].Sampler?.NativeHandle ?? 0ul : 0ul);
+                        MetalRhiNative.CmdSetStageArgSampler(_device, stageId, b.Set, b.MslSlot + k, sh);
+                    }
                     break;
                 }
                 case RbxMetalBindingKind.SampledImage:
                 {
-                    var entry = b.Binding < MaxStageResources ? _textures[stIdx, b.Binding] : default;
-                    MetalRhiNative.CmdBindTexture(_device, stageId, b.MslSlot, entry.Texture?.NativeHandle ?? 0ul);
-                    if (b.MslSecondarySlot != uint.MaxValue)
+                    MetalTextureArray texArr = b.Binding < MaxTextureSlots ? _textureArrays[b.Binding] : null;
+                    for (uint k = 0; k < count; k++)
                     {
-                        MetalRhiNative.CmdBindSampler(_device, stageId, b.MslSecondarySlot, entry.Sampler?.NativeHandle ?? 0ul);
+                        ulong th;
+                        ulong sh;
+                        if (texArr != null)
+                        {
+                            th = texArr.GetTextureHandle((int)k);
+                            sh = texArr.GetSamplerHandle((int)k);
+                        }
+                        else if ((b.Binding + k) < MaxTextureSlots)
+                        {
+                            var entry = _textures[b.Binding + k];
+                            th = GetTextureHandle(entry.Texture);
+                            sh = entry.Sampler?.NativeHandle ?? 0ul;
+                        }
+                        else
+                        {
+                            th = 0ul;
+                            sh = 0ul;
+                        }
+                        MetalRhiNative.CmdSetStageArgTexture(_device, stageId, b.Set, b.MslSlot + k, th);
+                        if (b.MslSecondarySlot != uint.MaxValue)
+                        {
+                            MetalRhiNative.CmdSetStageArgSampler(_device, stageId, b.Set, b.MslSecondarySlot + k, sh);
+                        }
                     }
                     break;
                 }
                 case RbxMetalBindingKind.Image:
                 {
-                    ulong ih = b.Binding < MaxStageResources ? _images[stIdx, b.Binding]?.NativeHandle ?? 0ul : 0ul;
-                    MetalRhiNative.CmdBindTexture(_device, stageId, b.MslSlot, ih);
-                    break;
-                }
-                case RbxMetalBindingKind.ArgBuffer:
-                {
-                    ulong arrHandle = 0;
-                    if (b.Set >= 4u)
+                    MetalImageArray imgArr = b.Binding < MaxImageSlots ? _imageArrays[b.Binding] : null;
+                    for (uint k = 0; k < count; k++)
                     {
-                        int extraIdx = (int)(b.Set - 4u);
-                        if (extraIdx < 8)
-                        {
-                            MetalTextureArray sepTex = _separateTextureArrays[stIdx, extraIdx];
-                            MetalImageArray sepImg = _separateImageArrays[stIdx, extraIdx];
-                            if (sepTex != null) arrHandle = sepTex.FlushAndGetHandle();
-                            else if (sepImg != null) arrHandle = sepImg.FlushAndGetHandle();
-                        }
+                        ulong ih = imgArr != null
+                            ? imgArr.GetTextureHandle((int)k)
+                            : ((b.Binding + k) < MaxImageSlots ? GetTextureHandle(_images[b.Binding + k]) : 0ul);
+                        MetalRhiNative.CmdSetStageArgTexture(_device, stageId, b.Set, b.MslSlot + k, ih);
                     }
-                    else if (b.Binding < MaxStageResources)
-                    {
-                        MetalTextureArray texArr = _textureArrays[stIdx, b.Binding];
-                        MetalImageArray imgArr = _imageArrays[stIdx, b.Binding];
-                        if (texArr != null) arrHandle = texArr.FlushAndGetHandle();
-                        else if (imgArr != null) arrHandle = imgArr.FlushAndGetHandle();
-                    }
-                    MetalRhiNative.CmdBindResourceArray(_device, stageId, b.MslSlot, arrHandle);
                     break;
                 }
             }
@@ -607,6 +736,8 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         {
             MetalRhiNative.CmdPushBufferSizes(_device, stageId, ssboSizes, maxSsboIndex);
         }
+
+        MetalRhiNative.CmdCommitStageArgs(_device, stageId);
     }
 
     private struct CompactVbBind
@@ -732,22 +863,25 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         }
 
         int vbLimit = Math.Min(_vertexBufferCount, 32);
-        for (int i = 0; i < vbLimit && layoutCount < 32u; i++)
+        for (int i = 0; i < 32 && layoutCount < 32u; i++)
         {
             if (slotMap[i] < 0) continue;
-            VertexBufferDescriptor vb = _vertexBuffers[i];
+            VertexBufferDescriptor vb = i < vbLimit ? _vertexBuffers[i] : default;
+            uint stride = (uint)Math.Max(0, vb.Stride);
+            uint stepFn = vb.Divisor > 0 ? 1u : (stride == 0u ? 2u : 0u);
+            uint stepRate = vb.Divisor > 0 ? (uint)vb.Divisor : (stepFn == 2u ? 0u : 1u);
             RbxMetalDescHelpers.SetVbLayout(ref desc, (int)layoutCount++, new RbxMetalVertexBufferLayout
             {
                 Slot = (uint)slotMap[i],
-                Stride = (uint)Math.Max(0, vb.Stride),
-                StepFunction = vb.Divisor > 0 ? 1u : 0u,
-                StepRate = vb.Divisor > 0 ? (uint)vb.Divisor : 1u,
+                Stride = stride,
+                StepFunction = stepFn,
+                StepRate = stepRate,
             });
             tempBinds[bindCount++] = new CompactVbBind
             {
                 Slot = (uint)slotMap[i],
-                Buffer = MetalBuffer.FromGalHandle(vb.Buffer.Handle),
-                Offset = (ulong)Math.Max(0, vb.Buffer.Offset),
+                Buffer = i < vbLimit ? MetalBuffer.FromGalHandle(vb.Buffer.Handle) : 0ul,
+                Offset = i < vbLimit ? (ulong)Math.Max(0, vb.Buffer.Offset) : 0ul,
             };
         }
         desc.VbLayoutCount = layoutCount;
@@ -786,11 +920,13 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         }
 
         int vbLimit = Math.Min(_vertexBufferCount, 32);
-        for (int i = 0; i < vbLimit; i++)
+        for (int i = 0; i < 32; i++)
         {
             if (slotMap[i] < 0) continue;
-            VertexBufferDescriptor vb = _vertexBuffers[i];
-            MetalRhiNative.CmdBindVertexBuffer(_device, (uint)slotMap[i], MetalBuffer.FromGalHandle(vb.Buffer.Handle), (ulong)Math.Max(0, vb.Buffer.Offset));
+            VertexBufferDescriptor vb = i < vbLimit ? _vertexBuffers[i] : default;
+            ulong bufH = i < vbLimit ? MetalBuffer.FromGalHandle(vb.Buffer.Handle) : 0ul;
+            ulong off = i < vbLimit ? (ulong)Math.Max(0, vb.Buffer.Offset) : 0ul;
+            MetalRhiNative.CmdBindVertexBuffer(_device, (uint)slotMap[i], bufH, off);
         }
     }
 
@@ -1034,26 +1170,29 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
 
     public void SetImage(ShaderStage stage, int binding, ITexture texture)
     {
-        if ((uint)binding < MaxStageResources && (uint)stage < (uint)ShaderStage.Count)
+        _ = stage;
+        if ((uint)binding < MaxImageSlots)
         {
-            _images[(int)stage, binding] = texture as MetalTexture;
+            _images[binding] = texture;
         }
     }
 
     public void SetImageArray(ShaderStage stage, int binding, IImageArray array)
     {
-        if ((uint)binding < MaxStageResources && (uint)stage < (uint)ShaderStage.Count)
+        _ = stage;
+        if ((uint)binding < MaxImageSlots)
         {
-            _imageArrays[(int)stage, binding] = array as MetalImageArray;
+            _imageArrays[binding] = array as MetalImageArray;
         }
     }
 
     public void SetImageArraySeparate(ShaderStage stage, int setIndex, IImageArray array)
     {
+        _ = stage;
         int slot = setIndex >= 4 ? setIndex - 4 : setIndex;
-        if ((uint)slot < 8u && (uint)stage < (uint)ShaderStage.Count)
+        if ((uint)slot < 8u)
         {
-            _separateImageArrays[(int)stage, slot] = array as MetalImageArray;
+            _separateImageArrays[slot] = array as MetalImageArray;
         }
     }
 
@@ -1130,6 +1269,10 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
 
     public void SetRenderTargets(Span<ITexture> colors, ITexture depthStencil)
     {
+        if (HasPendingClears)
+        {
+            FlushPendingClears();
+        }
         bool changed = !ReferenceEquals(_depthStencilTarget, depthStencil);
         for (int i = 0; i < MaxColorTargets; i++)
         {
@@ -1186,26 +1329,29 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
 
     public void SetTextureAndSampler(ShaderStage stage, int binding, ITexture texture, ISampler sampler)
     {
-        if ((uint)binding < MaxStageResources && (uint)stage < (uint)ShaderStage.Count)
+        _ = stage;
+        if ((uint)binding < MaxTextureSlots)
         {
-            _textures[(int)stage, binding] = (texture as MetalTexture, sampler as MetalSampler);
+            _textures[binding] = (texture, sampler as MetalSampler);
         }
     }
 
     public void SetTextureArray(ShaderStage stage, int binding, ITextureArray array)
     {
-        if ((uint)binding < MaxStageResources && (uint)stage < (uint)ShaderStage.Count)
+        _ = stage;
+        if ((uint)binding < MaxTextureSlots)
         {
-            _textureArrays[(int)stage, binding] = array as MetalTextureArray;
+            _textureArrays[binding] = array as MetalTextureArray;
         }
     }
 
     public void SetTextureArraySeparate(ShaderStage stage, int setIndex, ITextureArray array)
     {
+        _ = stage;
         int slot = setIndex >= 4 ? setIndex - 4 : setIndex;
-        if ((uint)slot < 8u && (uint)stage < (uint)ShaderStage.Count)
+        if ((uint)slot < 8u)
         {
-            _separateTextureArrays[(int)stage, slot] = array as MetalTextureArray;
+            _separateTextureArrays[slot] = array as MetalTextureArray;
         }
     }
 

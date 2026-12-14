@@ -184,6 +184,7 @@ internal sealed class MetalRenderer : IRenderer
     public void SetBufferData(BufferHandle buffer, int offset, ReadOnlySpan<byte> data)
     {
         if (data.IsEmpty || !_allocator.TryGetBuffer(buffer, out var buf)) return;
+        _pipeline.EndActiveRenderPass();
         buf.TryWrite((ulong)Math.Max(0, offset), data);
     }
 
@@ -231,10 +232,28 @@ internal sealed class MetalRenderer : IRenderer
 
         RbxMetalPixelFormat fmt = MetalFormatTable.ToPixelFormat(info.Format);
         RbxMetalTextureType texType = MetalFormatTable.ToTextureType(info.Target);
-        RbxMetalTextureUsage usage = RbxMetalTextureUsage.ShaderRead | RbxMetalTextureUsage.RenderTarget;
-        if (!info.IsCompressed && !MetalFormatTable.IsDepthOrStencil(fmt))
+        RbxMetalTextureUsage usage = RbxMetalTextureUsage.ShaderRead;
+        if (!MetalFormatTable.IsCompressed(fmt) &&
+            fmt != RbxMetalPixelFormat.Rgb9E5Float &&
+            texType != RbxMetalTextureType.Tex1D &&
+            texType != RbxMetalTextureType.Tex1DArray &&
+            texType != RbxMetalTextureType.TexBuffer)
+        {
+            usage |= RbxMetalTextureUsage.RenderTarget;
+        }
+        if (!MetalFormatTable.IsCompressed(fmt) &&
+            !MetalFormatTable.IsDepthOrStencil(fmt) &&
+            !MetalFormatTable.IsSrgb(fmt) &&
+            !MetalFormatTable.IsPacked16(fmt) &&
+            fmt != RbxMetalPixelFormat.Rgb9E5Float &&
+            info.Samples <= 1)
         {
             usage |= RbxMetalTextureUsage.ShaderWrite;
+        }
+        if (texType != RbxMetalTextureType.TexBuffer &&
+            fmt is not (RbxMetalPixelFormat.D16Unorm or RbxMetalPixelFormat.D32Float or RbxMetalPixelFormat.S8Uint))
+        {
+            usage |= RbxMetalTextureUsage.PixelView;
         }
 
         RbxMetalStorage storage = RbxMetalStorage.Private;

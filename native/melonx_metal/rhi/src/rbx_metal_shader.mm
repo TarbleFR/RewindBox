@@ -89,7 +89,8 @@ MTLVertexFormat ToMetalVertexFormat(uint32_t fmt) {
         case RBX_METAL_VFMT_INT4:          return MTLVertexFormatInt4;
         case RBX_METAL_VFMT_INT1010102_NORM:  return MTLVertexFormatInt1010102Normalized;
         case RBX_METAL_VFMT_UINT1010102_NORM: return MTLVertexFormatUInt1010102Normalized;
-        default:                           return MTLVertexFormatFloat4;
+        case RBX_METAL_VFMT_BGRA8_NORM:       return MTLVertexFormatUChar4Normalized_BGRA;
+        default:                              return MTLVertexFormatFloat4;
     }
 }
 
@@ -165,6 +166,134 @@ uint64_t ComputeRenderPsoHash(
     const size_t tailEnd = offsetof(rbx_metal_render_pipeline_desc_t, archive_only_fast_lookup);
     h = HashBytesFnv1a(reinterpret_cast<const uint8_t *>(&d) + tailStart, tailEnd - tailStart, h);
     return h;
+}
+
+uint32_t ComputeArrayLength(const SPIRV_CROSS_NAMESPACE::SPIRType &t) {
+    if (t.array.empty()) return 1u;
+    uint32_t total = 1u;
+    for (size_t i = 0; i < t.array.size(); ++i) {
+        if (!t.array_size_literal[i] || t.array[i] == 0u) {
+            return 1u;
+        }
+        total *= t.array[i];
+    }
+    return std::max(1u, total);
+}
+
+uint8_t InferMetalTextureType(const SPIRV_CROSS_NAMESPACE::SPIRType &t) {
+    switch (t.image.dim) {
+        case spv::Dim1D:
+            return t.image.arrayed ? RBX_METAL_TEX_1D_ARRAY : RBX_METAL_TEX_1D;
+        case spv::Dim2D:
+            if (t.image.ms) return RBX_METAL_TEX_2D_MS;
+            return t.image.arrayed ? RBX_METAL_TEX_2D_ARRAY : RBX_METAL_TEX_2D;
+        case spv::Dim3D:
+            return RBX_METAL_TEX_3D;
+        case spv::DimCube:
+            return t.image.arrayed ? RBX_METAL_TEX_CUBE_ARRAY : RBX_METAL_TEX_CUBE;
+        case spv::DimBuffer:
+            return RBX_METAL_TEX_BUFFER;
+        default:
+            return RBX_METAL_TEX_2D;
+    }
+}
+
+std::vector<uint8_t> BuildShaderCacheKey(const rbx_metal_shader_compile_desc_t *desc) {
+    std::vector<uint8_t> key;
+    const char *ep = desc->entry_point ? desc->entry_point : "";
+    uint32_t epLen = static_cast<uint32_t>(std::strlen(ep));
+    key.reserve(24u + epLen + desc->spec_const_count * 8u + desc->spirv_byte_length);
+
+    auto appendPod = [&](const auto &v) {
+        const uint8_t *p = reinterpret_cast<const uint8_t *>(&v);
+        key.insert(key.end(), p, p + sizeof(v));
+    };
+
+    appendPod(desc->stage);
+    appendPod(desc->precise_math);
+    appendPod(desc->flip_vert_y);
+    appendPod(desc->allow_discrete_sets_0_to_3);
+    appendPod(epLen);
+    if (epLen > 0u) {
+        key.insert(key.end(), reinterpret_cast<const uint8_t *>(ep), reinterpret_cast<const uint8_t *>(ep) + epLen);
+    }
+    appendPod(desc->spec_const_count);
+    if (desc->spec_const_count > 0u && desc->spec_const_ids && desc->spec_const_values) {
+        for (uint32_t i = 0u; i < desc->spec_const_count; ++i) {
+            appendPod(desc->spec_const_ids[i]);
+            appendPod(desc->spec_const_values[i]);
+        }
+    }
+    appendPod(desc->spirv_byte_length);
+    const uint8_t *spv = static_cast<const uint8_t *>(desc->spirv_bytes);
+    key.insert(key.end(), spv, spv + desc->spirv_byte_length);
+    return key;
+}
+
+std::vector<uint32_t> ExtractPresentArgIdsForSet(const std::string &mslSource, uint32_t descSet) {
+    std::vector<uint32_t> presentIds;
+    std::string needle = "struct spvDescriptorSetBuffer" + std::to_string(descSet) + "\n";
+    size_t start = mslSource.find(needle);
+    if (start == std::string::npos) {
+        needle = "struct spvDescriptorSetBuffer" + std::to_string(descSet) + " ";
+        start = mslSource.find(needle);
+        if (start == std::string::npos) return presentIds;
+    }
+    size_t braceOpen = mslSource.find('{', start);
+    if (braceOpen == std::string::npos) return presentIds;
+    size_t braceClose = mslSource.find("};", braceOpen);
+    if (braceClose == std::string::npos) return presentIds;
+
+    std::string block = mslSource.substr(braceOpen, braceClose - braceOpen);
+    size_t pos = 0;
+    while ((pos = block.find("[[id(", pos)) != std::string::npos) {
+        pos += 5;
+        uint32_t val = 0;
+        bool hasDigits = false;
+        while (pos < block.size() && block[pos] >= '0' && block[pos] <= '9') {
+            hasDigits = true;
+            val = val * 10u + static_cast<uint32_t>(block[pos] - '0');
+            pos++;
+        }
+        if (hasDigits) {
+            presentIds.push_back(val);
+        }
+    }
+    std::sort(presentIds.begin(), presentIds.end());
+    presentIds.erase(std::unique(presentIds.begin(), presentIds.end()), presentIds.end());
+    return presentIds;
+}
+
+bool SetStructHasBufferSizeConstants(const std::string &mslSource, uint32_t descSet) {
+    std::string needle = "struct spvDescriptorSetBuffer" + std::to_string(descSet);
+    size_t start = mslSource.find(needle);
+    if (start == std::string::npos) return false;
+    size_t braceOpen = mslSource.find('{', start);
+    if (braceOpen == std::string::npos) return false;
+    size_t braceClose = mslSource.find("};", braceOpen);
+    if (braceClose == std::string::npos) return false;
+    return mslSource.find("spvBufferSizeConstants", braceOpen) < braceClose;
+}
+
+void BuildArgEncodersForShader(
+    id<MTLFunction> fn,
+    const uint32_t setArgBufSlot[8],
+    id<MTLArgumentEncoder> outEncoders[4],
+    uint64_t outLengths[4],
+    uint64_t outAlignments[4]) {
+    for (uint32_t s = 0u; s < 4u; ++s) {
+        outEncoders[s] = nil;
+        outLengths[s] = 0;
+        outAlignments[s] = 256u;
+        if (fn && setArgBufSlot[s] != UINT32_MAX) {
+            id<MTLArgumentEncoder> enc = [fn newArgumentEncoderWithBufferIndex:setArgBufSlot[s]];
+            if (enc) {
+                outEncoders[s] = enc;
+                outLengths[s] = static_cast<uint64_t>(enc.encodedLength);
+                outAlignments[s] = std::max<uint64_t>(static_cast<uint64_t>(enc.alignment), 256ull);
+            }
+        }
+    }
 }
 
 } // namespace
@@ -294,15 +423,58 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
 
     id<MTLDevice> mtlDev = nil;
     uint32_t epochStart = ctx->compileCancelEpoch.load(std::memory_order_acquire);
+    const std::vector<uint8_t> cacheKey = BuildShaderCacheKey(desc);
+    const uint64_t cacheHash = HashBytesFnv1a(cacheKey.data(), cacheKey.size());
     {
         std::lock_guard<std::mutex> lock(ctx->mutex);
         mtlDev = ctx->device;
+        auto cit = ctx->compiledShaderCache.find(cacheHash);
+        if (cit != ctx->compiledShaderCache.end()) {
+            for (const auto &entry : cit->second) {
+                if (entry.keyBytes == cacheKey && entry.library && entry.function) {
+                    id<MTLArgumentEncoder> encs[4]{ nil, nil, nil, nil };
+                    uint64_t encLens[4]{ 0, 0, 0, 0 };
+                    uint64_t encAligns[4]{ 256, 256, 256, 256 };
+                    BuildArgEncodersForShader(entry.function, entry.setArgBufSlot, encs, encLens, encAligns);
+
+                    uint64_t handle = ctx->nextHandle++;
+                    rbx_metal::ShaderRecord rec;
+                    rec.library = entry.library;
+                    rec.function = entry.function;
+                    rec.stage = entry.stage;
+                    rec.firstVbSlot = entry.firstVbSlot;
+                    rec.tgSizeX = entry.tgSizeX;
+                    rec.tgSizeY = entry.tgSizeY;
+                    rec.tgSizeZ = entry.tgSizeZ;
+                    rec.needsBufferSizes = entry.needsBufferSizes;
+                    rec.preciseMath = entry.preciseMath;
+                    rec.entryName = entry.entryName;
+                    rec.mslSource = entry.mslSource;
+                    rec.bindings = entry.bindings;
+                    for (uint32_t s = 0u; s < 8u; ++s) rec.setArgBufSlot[s] = entry.setArgBufSlot[s];
+                    for (uint32_t s = 0u; s < 4u; ++s) {
+                        rec.setBufferSizesArgId[s] = entry.setBufferSizesArgId[s];
+                        rec.setArgEncoders[s] = encs[s];
+                        rec.setArgEncodedLength[s] = encLens[s];
+                        rec.setArgAlignment[s] = encAligns[s];
+                        rec.setDefaults[s] = entry.setDefaults[s];
+                    }
+                    ctx->shaders.emplace(handle, std::move(rec));
+                    *out_shader = handle;
+                    return RBX_METAL_OK;
+                }
+            }
+        }
     }
     if (!mtlDev) return RBX_METAL_ERR_NO_DEVICE;
 
     std::string mslSource;
     std::string entryName = "main0";
     std::vector<rbx_metal_shader_binding_t> bindings;
+    uint32_t setArgBufSlot[8]{ UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX };
+    uint32_t setBufferSizesArgId[4]{ UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX };
+    uint32_t candidateBufSizesId[4]{ UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX };
+    std::vector<rbx_metal::ArgSlotDefault> setDefaults[4];
     uint32_t firstVbSlot = 0u;
     uint32_t tgX = 1u, tgY = 1u, tgZ = 1u;
     uint8_t needsBufSizes = 0u;
@@ -393,6 +565,10 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
             for (uint32_t s = 4u; s < 8u; ++s) {
                 compiler.set_argument_buffer_device_address_space(s, true);
             }
+        } else {
+            for (uint32_t s = 0u; s < 8u; ++s) {
+                compiler.set_argument_buffer_device_address_space(s, true);
+            }
         }
 
         // Apply optional SPIR-V specialization constants if provided.
@@ -409,16 +585,14 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
 
         auto res = compiler.get_shader_resources();
 
-        // Assign compact deterministic [[buffer(N)]] slots for argument buffer sets >= 4 before compile(),
-        // and compact [[id(N)]] slots inside each argument buffer so Tier 2 buffers match MetalResourceArray.
-        bool extraSetUsed[8]{};
-        auto markExtra = [&](const SPIRV_CROSS_NAMESPACE::SmallVector<SPIRV_CROSS_NAMESPACE::Resource> &list) {
-            for (const auto &r : list) {
-                uint32_t s = compiler.get_decoration(r.id, spv::DecorationDescriptorSet);
-                if (s >= 4u && s < 8u) extraSetUsed[s] = true;
-            }
-        };
         if (desc->allow_discrete_sets_0_to_3) {
+            bool extraSetUsed[8]{};
+            auto markExtra = [&](const SPIRV_CROSS_NAMESPACE::SmallVector<SPIRV_CROSS_NAMESPACE::Resource> &list) {
+                for (const auto &r : list) {
+                    uint32_t s = compiler.get_decoration(r.id, spv::DecorationDescriptorSet);
+                    if (s >= 4u && s < 8u) extraSetUsed[s] = true;
+                }
+            };
             markExtra(res.sampled_images);
             markExtra(res.separate_images);
             markExtra(res.separate_samplers);
@@ -426,37 +600,36 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
             markExtra(res.uniform_buffers);
             markExtra(res.storage_buffers);
 
-            uint32_t argBufferSlotMap[8]{};
             uint32_t nextArgBufSlot = 0u;
             for (uint32_t s = 4u; s < 8u; ++s) {
                 if (!extraSetUsed[s]) continue;
-                argBufferSlotMap[s] = nextArgBufSlot++;
+                setArgBufSlot[s] = nextArgBufSlot++;
                 SPIRV_CROSS_NAMESPACE::MSLResourceBinding abBind{};
                 abBind.stage = execModel;
                 abBind.desc_set = s;
                 abBind.binding = SPIRV_CROSS_NAMESPACE::kArgumentBufferBinding;
                 abBind.count = 1u;
-                abBind.msl_buffer = argBufferSlotMap[s];
+                abBind.msl_buffer = setArgBufSlot[s];
                 compiler.add_msl_resource_binding(abBind);
 
                 rbx_metal_shader_binding_t rb{};
                 rb.set = s;
                 rb.binding = 0u;
                 rb.kind = RBX_METAL_BIND_ARG_BUFFER;
-                rb.msl_slot = argBufferSlotMap[s];
+                rb.msl_slot = setArgBufSlot[s];
                 rb.msl_secondary_slot = 0u;
                 rb.array_size = 1u;
                 bindings.push_back(rb);
             }
 
             uint32_t nextIdInSet[8]{};
-            auto assignArgIds = [&](const SPIRV_CROSS_NAMESPACE::SmallVector<SPIRV_CROSS_NAMESPACE::Resource> &list, bool isSampledImg) {
+            auto assignExtraArgIds = [&](const SPIRV_CROSS_NAMESPACE::SmallVector<SPIRV_CROSS_NAMESPACE::Resource> &list, bool isSampledImg) {
                 for (const auto &r : list) {
                     uint32_t s = compiler.get_decoration(r.id, spv::DecorationDescriptorSet);
                     if (s < 4u || s >= 8u) continue;
                     uint32_t b = compiler.get_decoration(r.id, spv::DecorationBinding);
                     const auto &t = compiler.get_type(r.type_id);
-                    uint32_t arrLen = (!t.array.empty() && t.array_size_literal[0]) ? std::max(1u, t.array[0]) : 1u;
+                    uint32_t arrLen = ComputeArrayLength(t);
                     SPIRV_CROSS_NAMESPACE::MSLResourceBinding rb{};
                     rb.stage = execModel;
                     rb.desc_set = s;
@@ -471,76 +644,344 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
                     compiler.add_msl_resource_binding(rb);
                 }
             };
-            assignArgIds(res.sampled_images, true);
-            assignArgIds(res.separate_images, false);
-            assignArgIds(res.separate_samplers, false);
-            assignArgIds(res.storage_images, false);
-        }
+            assignExtraArgIds(res.sampled_images, true);
+            assignExtraArgIds(res.separate_images, false);
+            assignExtraArgIds(res.separate_samplers, false);
+            assignExtraArgIds(res.storage_images, false);
 
-        if (ctx->compileCancelEpoch.load(std::memory_order_acquire) != epochStart) {
-            return RBX_METAL_ERR_CANCELLED;
-        }
-
-        mslSource = compiler.compile();
-        const auto &ep = compiler.entry_point();
-        entryName = !ep.name.empty()
-            ? ep.name
-            : compiler.get_cleansed_entry_point_name(ep.orig_name, ep.model);
-        if (entryName.empty()) entryName = "main0";
-
-        needsBufSizes = compiler.needs_buffer_size_buffer() ? 1u : 0u;
-        tgX = std::max(1u, ep.workgroup_size.x);
-        tgY = std::max(1u, ep.workgroup_size.y);
-        tgZ = std::max(1u, ep.workgroup_size.z);
-
-        uint32_t maxUsedBufSlotPlusOne = 0u;
-        for (const auto &ab : bindings) {
-            if (ab.kind == RBX_METAL_BIND_ARG_BUFFER) {
-                maxUsedBufSlotPlusOne = std::max(maxUsedBufSlotPlusOne, ab.msl_slot + 1u);
+            if (ctx->compileCancelEpoch.load(std::memory_order_acquire) != epochStart) {
+                return RBX_METAL_ERR_CANCELLED;
             }
-        }
 
-        auto collect = [&](const SPIRV_CROSS_NAMESPACE::SmallVector<SPIRV_CROSS_NAMESPACE::Resource> &list, uint32_t kind, bool checkDimBuffer) {
-            for (const auto &r : list) {
-                uint32_t s = compiler.get_decoration(r.id, spv::DecorationDescriptorSet);
-                if (desc->allow_discrete_sets_0_to_3 && s >= 4u) continue;
-                uint32_t mslSlot = compiler.get_automatic_msl_resource_binding(r.id);
-                if (mslSlot == ~0u) continue;
+            mslSource = compiler.compile();
+            const auto &ep = compiler.entry_point();
+            entryName = !ep.name.empty()
+                ? ep.name
+                : compiler.get_cleansed_entry_point_name(ep.orig_name, ep.model);
+            if (entryName.empty()) entryName = "main0";
 
-                const auto &t = compiler.get_type(r.type_id);
-                uint32_t effKind = kind;
-                if (checkDimBuffer && t.image.dim == spv::DimBuffer) {
-                    effKind = RBX_METAL_BIND_BUFFER_TEXTURE;
+            needsBufSizes = compiler.needs_buffer_size_buffer() ? 1u : 0u;
+            tgX = std::max(1u, ep.workgroup_size.x);
+            tgY = std::max(1u, ep.workgroup_size.y);
+            tgZ = std::max(1u, ep.workgroup_size.z);
+
+            uint32_t maxUsedBufSlotPlusOne = nextArgBufSlot;
+            auto collect = [&](const SPIRV_CROSS_NAMESPACE::SmallVector<SPIRV_CROSS_NAMESPACE::Resource> &list, uint32_t kind, bool checkDimBuffer) {
+                for (const auto &r : list) {
+                    uint32_t s = compiler.get_decoration(r.id, spv::DecorationDescriptorSet);
+                    if (s >= 4u) continue;
+                    uint32_t mslSlot = compiler.get_automatic_msl_resource_binding(r.id);
+                    if (mslSlot == ~0u) continue;
+
+                    const auto &t = compiler.get_type(r.type_id);
+                    uint32_t effKind = kind;
+                    if (checkDimBuffer && t.image.dim == spv::DimBuffer) {
+                        effKind = RBX_METAL_BIND_BUFFER_TEXTURE;
+                    }
+                    uint32_t secSlot = 0u;
+                    if (kind == RBX_METAL_BIND_SAMPLED_IMAGE && effKind == RBX_METAL_BIND_SAMPLED_IMAGE) {
+                        uint32_t sSlot = compiler.get_automatic_msl_resource_binding_secondary(r.id);
+                        if (sSlot != ~0u) secSlot = sSlot;
+                    }
+                    uint32_t arrLen = ComputeArrayLength(t);
+                    rbx_metal_shader_binding_t rb{};
+                    rb.set = s;
+                    rb.binding = compiler.get_decoration(r.id, spv::DecorationBinding);
+                    rb.kind = effKind;
+                    rb.msl_slot = mslSlot;
+                    rb.msl_secondary_slot = secSlot;
+                    rb.array_size = arrLen;
+                    bindings.push_back(rb);
+
+                    if ((effKind == RBX_METAL_BIND_UBO || effKind == RBX_METAL_BIND_SSBO) && mslSlot < 29u) {
+                        maxUsedBufSlotPlusOne = std::max(maxUsedBufSlotPlusOne, mslSlot + arrLen);
+                    }
                 }
-                uint32_t secSlot = 0u;
-                if (kind == RBX_METAL_BIND_SAMPLED_IMAGE && effKind == RBX_METAL_BIND_SAMPLED_IMAGE) {
-                    uint32_t sSlot = compiler.get_automatic_msl_resource_binding_secondary(r.id);
-                    if (sSlot != ~0u) secSlot = sSlot;
-                }
-                uint32_t arrLen = (!t.array.empty() && t.array_size_literal[0]) ? std::max(1u, t.array[0]) : 1u;
-                rbx_metal_shader_binding_t rb{};
-                rb.set = s;
-                rb.binding = compiler.get_decoration(r.id, spv::DecorationBinding);
-                rb.kind = effKind;
-                rb.msl_slot = mslSlot;
-                rb.msl_secondary_slot = secSlot;
-                rb.array_size = arrLen;
-                bindings.push_back(rb);
+            };
 
-                if ((effKind == RBX_METAL_BIND_UBO || effKind == RBX_METAL_BIND_SSBO) && mslSlot < 29u) {
-                    maxUsedBufSlotPlusOne = std::max(maxUsedBufSlotPlusOne, mslSlot + arrLen);
+            collect(res.uniform_buffers, RBX_METAL_BIND_UBO, false);
+            collect(res.storage_buffers, RBX_METAL_BIND_SSBO, false);
+            collect(res.sampled_images, RBX_METAL_BIND_SAMPLED_IMAGE, true);
+            collect(res.separate_images, RBX_METAL_BIND_TEXTURE, true);
+            collect(res.separate_samplers, RBX_METAL_BIND_SAMPLER, false);
+            collect(res.storage_images, RBX_METAL_BIND_IMAGE, false);
+
+            firstVbSlot = std::min(maxUsedBufSlotPlusOne, 28u);
+        } else {
+            // Tier 2 Argument Buffers for ALL descriptor sets 0..7:
+            // Eliminates Metal discrete limits (sampler 0..15, texture 0..127) and guarantees firstVbSlot <= 8.
+            struct RawBindingItem {
+                uint32_t set;
+                uint32_t binding;
+                uint32_t kind;
+                uint32_t arrLen;
+                uint8_t texType;
+                uint32_t id;
+            };
+            std::vector<RawBindingItem> rawItems;
+            bool setUsed[8]{};
+
+            auto pushItems = [&](const SPIRV_CROSS_NAMESPACE::SmallVector<SPIRV_CROSS_NAMESPACE::Resource> &list, uint32_t kind, bool checkDimBuffer) {
+                for (const auto &r : list) {
+                    uint32_t s = compiler.get_decoration(r.id, spv::DecorationDescriptorSet);
+                    if (s >= 8u) continue;
+                    setUsed[s] = true;
+                    const auto &t = compiler.get_type(r.type_id);
+                    uint32_t effKind = kind;
+                    if (checkDimBuffer && t.image.dim == spv::DimBuffer) {
+                        effKind = RBX_METAL_BIND_BUFFER_TEXTURE;
+                    }
+                    RawBindingItem item{};
+                    item.set = s;
+                    item.binding = compiler.get_decoration(r.id, spv::DecorationBinding);
+                    item.kind = effKind;
+                    item.arrLen = ComputeArrayLength(t);
+                    item.texType = (kind == RBX_METAL_BIND_UBO || kind == RBX_METAL_BIND_SSBO || kind == RBX_METAL_BIND_SAMPLER)
+                        ? RBX_METAL_TEX_2D
+                        : InferMetalTextureType(t);
+                    item.id = r.id;
+                    rawItems.push_back(item);
+                }
+            };
+
+            pushItems(res.uniform_buffers, RBX_METAL_BIND_UBO, false);
+            pushItems(res.storage_buffers, RBX_METAL_BIND_SSBO, false);
+            pushItems(res.sampled_images, RBX_METAL_BIND_SAMPLED_IMAGE, true);
+            pushItems(res.separate_images, RBX_METAL_BIND_TEXTURE, true);
+            pushItems(res.separate_samplers, RBX_METAL_BIND_SAMPLER, false);
+            pushItems(res.storage_images, RBX_METAL_BIND_IMAGE, false);
+
+            uint32_t nextArgBufSlot = 0u;
+            for (uint32_t s = 0u; s < 8u; ++s) {
+                if (!setUsed[s]) continue;
+                setArgBufSlot[s] = nextArgBufSlot++;
+                SPIRV_CROSS_NAMESPACE::MSLResourceBinding abBind{};
+                abBind.stage = execModel;
+                abBind.desc_set = s;
+                abBind.binding = SPIRV_CROSS_NAMESPACE::kArgumentBufferBinding;
+                abBind.count = 1u;
+                abBind.msl_buffer = setArgBufSlot[s];
+                compiler.add_msl_resource_binding(abBind);
+
+                if (s >= 4u) {
+                    rbx_metal_shader_binding_t rb{};
+                    rb.set = s;
+                    rb.binding = 0u;
+                    rb.kind = RBX_METAL_BIND_ARG_BUFFER;
+                    rb.msl_slot = setArgBufSlot[s];
+                    rb.msl_secondary_slot = 0u;
+                    rb.array_size = 1u;
+                    bindings.push_back(rb);
                 }
             }
-        };
 
-        collect(res.uniform_buffers, RBX_METAL_BIND_UBO, false);
-        collect(res.storage_buffers, RBX_METAL_BIND_SSBO, false);
-        collect(res.sampled_images, RBX_METAL_BIND_SAMPLED_IMAGE, true);
-        collect(res.separate_images, RBX_METAL_BIND_TEXTURE, true);
-        collect(res.separate_samplers, RBX_METAL_BIND_SAMPLER, false);
-        collect(res.storage_images, RBX_METAL_BIND_IMAGE, false);
+            std::sort(rawItems.begin(), rawItems.end(), [](const RawBindingItem &a, const RawBindingItem &b) {
+                if (a.set != b.set) return a.set < b.set;
+                if (a.binding != b.binding) return a.binding < b.binding;
+                if (a.kind != b.kind) return a.kind < b.kind;
+                return a.id < b.id;
+            });
 
-        firstVbSlot = std::min(maxUsedBufSlotPlusOne, 28u);
+            uint32_t nextIdInSet[8]{};
+            struct PendingDefaultItem {
+                uint32_t set;
+                uint32_t baseId;
+                uint32_t count;
+                uint8_t kind;
+                uint8_t texType;
+            };
+            std::vector<PendingDefaultItem> pendingDefaults;
+
+            // Process sets 0..3 grouped by (set, binding) so MSLResourceBinding keys never collide.
+            for (size_t idx = 0; idx < rawItems.size();) {
+                if (rawItems[idx].set >= 4u) {
+                    const auto &it = rawItems[idx];
+                    uint32_t s = it.set;
+                    uint32_t n = it.arrLen;
+                    SPIRV_CROSS_NAMESPACE::MSLResourceBinding rb{};
+                    rb.stage = execModel;
+                    rb.desc_set = s;
+                    rb.binding = it.binding;
+                    rb.count = n;
+                    if (it.kind == RBX_METAL_BIND_SAMPLER) {
+                        rb.msl_sampler = nextIdInSet[s];
+                        nextIdInSet[s] += n;
+                    } else if (it.kind == RBX_METAL_BIND_SAMPLED_IMAGE) {
+                        rb.msl_texture = nextIdInSet[s];
+                        nextIdInSet[s] += n;
+                        rb.msl_sampler = nextIdInSet[s];
+                        nextIdInSet[s] += n;
+                    } else if (it.kind == RBX_METAL_BIND_UBO || it.kind == RBX_METAL_BIND_SSBO) {
+                        rb.msl_buffer = nextIdInSet[s];
+                        nextIdInSet[s] += n;
+                    } else {
+                        rb.msl_texture = nextIdInSet[s];
+                        nextIdInSet[s] += n;
+                    }
+                    compiler.add_msl_resource_binding(rb);
+                    idx++;
+                    continue;
+                }
+
+                uint32_t s = rawItems[idx].set;
+                uint32_t b = rawItems[idx].binding;
+                size_t end = idx + 1;
+                while (end < rawItems.size() && rawItems[end].set == s && rawItems[end].binding == b) {
+                    end++;
+                }
+
+                SPIRV_CROSS_NAMESPACE::MSLResourceBinding mslRb{};
+                mslRb.stage = execModel;
+                mslRb.desc_set = s;
+                mslRb.binding = b;
+                mslRb.count = 1u;
+
+                for (size_t j = idx; j < end; ++j) {
+                    const auto &it = rawItems[j];
+                    uint32_t n = it.arrLen;
+                    mslRb.count = std::max(mslRb.count, n);
+                    if (it.kind == RBX_METAL_BIND_UBO || it.kind == RBX_METAL_BIND_SSBO) {
+                        uint32_t baseId = nextIdInSet[s];
+                        nextIdInSet[s] += n;
+                        mslRb.msl_buffer = baseId;
+
+                        rbx_metal_shader_binding_t rb{};
+                        rb.set = s;
+                        rb.binding = b;
+                        rb.kind = it.kind;
+                        rb.msl_slot = baseId;
+                        rb.msl_secondary_slot = 0u;
+                        rb.array_size = n;
+                        bindings.push_back(rb);
+                        pendingDefaults.push_back({s, baseId, n, 0u, RBX_METAL_TEX_2D});
+                    } else if (it.kind == RBX_METAL_BIND_SAMPLED_IMAGE) {
+                        uint32_t texBase = nextIdInSet[s];
+                        nextIdInSet[s] += n;
+                        uint32_t sampBase = nextIdInSet[s];
+                        nextIdInSet[s] += n;
+                        mslRb.msl_texture = texBase;
+                        mslRb.msl_sampler = sampBase;
+
+                        rbx_metal_shader_binding_t rb{};
+                        rb.set = s;
+                        rb.binding = b;
+                        rb.kind = RBX_METAL_BIND_SAMPLED_IMAGE;
+                        rb.msl_slot = texBase;
+                        rb.msl_secondary_slot = sampBase;
+                        rb.array_size = n;
+                        bindings.push_back(rb);
+                        pendingDefaults.push_back({s, texBase, n, 1u, it.texType});
+                        pendingDefaults.push_back({s, sampBase, n, 2u, RBX_METAL_TEX_2D});
+                    } else if (it.kind == RBX_METAL_BIND_SAMPLER) {
+                        uint32_t sampBase = nextIdInSet[s];
+                        nextIdInSet[s] += n;
+                        mslRb.msl_sampler = sampBase;
+
+                        rbx_metal_shader_binding_t rb{};
+                        rb.set = s;
+                        rb.binding = b;
+                        rb.kind = RBX_METAL_BIND_SAMPLER;
+                        rb.msl_slot = sampBase;
+                        rb.msl_secondary_slot = 0u;
+                        rb.array_size = n;
+                        bindings.push_back(rb);
+                        pendingDefaults.push_back({s, sampBase, n, 2u, RBX_METAL_TEX_2D});
+                    } else {
+                        uint32_t texBase = nextIdInSet[s];
+                        nextIdInSet[s] += n;
+                        mslRb.msl_texture = texBase;
+
+                        rbx_metal_shader_binding_t rb{};
+                        rb.set = s;
+                        rb.binding = b;
+                        rb.kind = it.kind;
+                        rb.msl_slot = texBase;
+                        rb.msl_secondary_slot = 0u;
+                        rb.array_size = n;
+                        bindings.push_back(rb);
+                        pendingDefaults.push_back({s, texBase, n, 1u, it.texType});
+                    }
+                }
+
+                compiler.add_msl_resource_binding(mslRb);
+                idx = end;
+            }
+
+            // Reserve kBufferSizeBufferBinding inside used sets 0..3 (specifically SSBO set 1)
+            // in case OpArrayLength emits `spvBufferSizeConstants` inside spvDescriptorSetBufferS.
+            for (uint32_t s = 0u; s < 4u; ++s) {
+                if (!setUsed[s]) continue;
+                uint32_t szId = nextIdInSet[s]++;
+                candidateBufSizesId[s] = szId;
+                SPIRV_CROSS_NAMESPACE::MSLResourceBinding szBind{};
+                szBind.stage = execModel;
+                szBind.desc_set = s;
+                szBind.binding = SPIRV_CROSS_NAMESPACE::kBufferSizeBufferBinding;
+                szBind.count = 1u;
+                szBind.msl_buffer = szId;
+                compiler.add_msl_resource_binding(szBind);
+            }
+
+            if (ctx->compileCancelEpoch.load(std::memory_order_acquire) != epochStart) {
+                return RBX_METAL_ERR_CANCELLED;
+            }
+
+            mslSource = compiler.compile();
+            const auto &ep = compiler.entry_point();
+            entryName = !ep.name.empty()
+                ? ep.name
+                : compiler.get_cleansed_entry_point_name(ep.orig_name, ep.model);
+            if (entryName.empty()) entryName = "main0";
+
+            needsBufSizes = compiler.needs_buffer_size_buffer() ? 1u : 0u;
+            tgX = std::max(1u, ep.workgroup_size.x);
+            tgY = std::max(1u, ep.workgroup_size.y);
+            tgZ = std::max(1u, ep.workgroup_size.z);
+
+            std::vector<uint32_t> presentIdsBySet[4];
+            for (uint32_t s = 0u; s < 4u; ++s) {
+                if (!setUsed[s]) continue;
+                presentIdsBySet[s] = ExtractPresentArgIdsForSet(mslSource, s);
+                if (needsBufSizes && SetStructHasBufferSizeConstants(mslSource, s)) {
+                    setBufferSizesArgId[s] = candidateBufSizesId[s];
+                    if (std::binary_search(presentIdsBySet[s].begin(), presentIdsBySet[s].end(), candidateBufSizesId[s])) {
+                        setDefaults[s].push_back({candidateBufSizesId[s], 0u, RBX_METAL_TEX_2D});
+                    }
+                }
+            }
+            for (const auto &pd : pendingDefaults) {
+                const auto &pids = presentIdsBySet[pd.set];
+                if (!std::binary_search(pids.begin(), pids.end(), pd.baseId)) {
+                    continue; // Dead-stripped by SPIRV-Cross from spvDescriptorSetBufferS
+                }
+                for (uint32_t k = 0u; k < pd.count; ++k) {
+                    setDefaults[pd.set].push_back({pd.baseId + k, pd.kind, pd.texType});
+                }
+            }
+
+            // Filter reflected bindings against actual [[id(N)]] members emitted in spvDescriptorSetBufferS.
+            std::vector<rbx_metal_shader_binding_t> liveBindings;
+            liveBindings.reserve(bindings.size());
+            for (auto b : bindings) {
+                if (b.set >= 4u) {
+                    liveBindings.push_back(b);
+                    continue;
+                }
+                const auto &pids = presentIdsBySet[b.set];
+                if (!std::binary_search(pids.begin(), pids.end(), b.msl_slot)) {
+                    continue;
+                }
+                if (b.kind == RBX_METAL_BIND_SAMPLED_IMAGE &&
+                    !std::binary_search(pids.begin(), pids.end(), b.msl_secondary_slot)) {
+                    b.kind = RBX_METAL_BIND_TEXTURE;
+                    b.msl_secondary_slot = 0u;
+                }
+                liveBindings.push_back(b);
+            }
+            bindings = std::move(liveBindings);
+
+            firstVbSlot = std::min(nextArgBufSlot, 28u);
+        }
     } catch (const std::exception &e) {
         CopyErrorMsg(out_error_buf, err_cap, e.what());
         return RBX_METAL_ERR_SHADER_COMPILE;
@@ -588,6 +1029,13 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
             return RBX_METAL_ERR_SHADER_COMPILE;
         }
 
+        id<MTLArgumentEncoder> encs[4]{ nil, nil, nil, nil };
+        uint64_t encLens[4]{ 0, 0, 0, 0 };
+        uint64_t encAligns[4]{ 256, 256, 256, 256 };
+        if (!desc->allow_discrete_sets_0_to_3) {
+            BuildArgEncodersForShader(fn, setArgBufSlot, encs, encLens, encAligns);
+        }
+
         std::lock_guard<std::mutex> lock(ctx->mutex);
         uint64_t handle = ctx->nextHandle++;
         rbx_metal::ShaderRecord rec;
@@ -600,9 +1048,41 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
         rec.tgSizeZ = tgZ;
         rec.needsBufferSizes = needsBufSizes;
         rec.preciseMath = desc->precise_math;
-        rec.entryName = std::move(entryName);
-        rec.mslSource = std::move(mslSource);
-        rec.bindings = std::move(bindings);
+        rec.entryName = entryName;
+        rec.mslSource = mslSource;
+        rec.bindings = bindings;
+        for (uint32_t s = 0u; s < 8u; ++s) rec.setArgBufSlot[s] = setArgBufSlot[s];
+        for (uint32_t s = 0u; s < 4u; ++s) {
+            rec.setBufferSizesArgId[s] = setBufferSizesArgId[s];
+            rec.setArgEncoders[s] = encs[s];
+            rec.setArgEncodedLength[s] = encLens[s];
+            rec.setArgAlignment[s] = encAligns[s];
+            rec.setDefaults[s] = setDefaults[s];
+        }
+
+        if (ctx->compiledShaderCache.size() < rbx_metal::kMaxCompiledShaderCache) {
+            rbx_metal::CompiledShaderCacheEntry ce;
+            ce.library = library;
+            ce.function = fn;
+            ce.stage = desc->stage;
+            ce.firstVbSlot = firstVbSlot;
+            ce.tgSizeX = tgX;
+            ce.tgSizeY = tgY;
+            ce.tgSizeZ = tgZ;
+            ce.needsBufferSizes = needsBufSizes;
+            ce.preciseMath = desc->precise_math;
+            ce.entryName = std::move(entryName);
+            ce.mslSource = std::move(mslSource);
+            ce.bindings = std::move(bindings);
+            for (uint32_t s = 0u; s < 8u; ++s) ce.setArgBufSlot[s] = setArgBufSlot[s];
+            for (uint32_t s = 0u; s < 4u; ++s) {
+                ce.setBufferSizesArgId[s] = setBufferSizesArgId[s];
+                ce.setDefaults[s] = std::move(setDefaults[s]);
+            }
+            ce.keyBytes = cacheKey;
+            ctx->compiledShaderCache[cacheHash].push_back(std::move(ce));
+        }
+
         ctx->shaders.emplace(handle, std::move(rec));
         ctx->shadersCompiled.fetch_add(1u, std::memory_order_relaxed);
         *out_shader = handle;

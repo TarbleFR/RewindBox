@@ -2,6 +2,7 @@
 // Licensed under GPLv3 or any later version.
 
 #include "rbx_metal_internal.h"
+#import <QuartzCore/QuartzCore.h>
 
 #include <algorithm>
 #include <cstring>
@@ -82,6 +83,9 @@ rbx_metal_status_t rbx_metal_present(
             samp = desc->linear_filter ? ctx->linearSampler : ctx->nearestSampler;
             rbx_metal::EndActiveEncodersLocked(ctx);
             cmd = rbx_metal::EnsureCommandBufferLocked(ctx);
+            if (cmd) {
+                rbx_metal::AttachArgRingRecycleLocked(ctx, cmd);
+            }
             ctx->activeCmd = nil;
         }
 
@@ -143,7 +147,12 @@ rbx_metal_status_t rbx_metal_present(
 
         if (desc->target_present_ns > 0) {
             CFTimeInterval targetSec = static_cast<double>(desc->target_present_ns) / 1000000000.0;
-            [cmd presentDrawable:drawable atTime:targetSec];
+            CFTimeInterval nowSec = CACurrentMediaTime();
+            if (targetSec > nowSec + 0.0005 && targetSec < nowSec + 0.1) {
+                [cmd presentDrawable:drawable atTime:targetSec];
+            } else {
+                [cmd presentDrawable:drawable];
+            }
         } else {
             [cmd presentDrawable:drawable];
         }

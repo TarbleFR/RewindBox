@@ -124,37 +124,33 @@ rbx_metal_status_t rbx_metal_resource_array_create(
 
     @autoreleasepool {
         std::lock_guard<std::mutex> lock(ctx->mutex);
-        uint64_t slots = is_image ? static_cast<uint64_t>(count) : static_cast<uint64_t>(count) * 2ull;
+        uint64_t slots = static_cast<uint64_t>(count);
         uint64_t bufBytes = slots * sizeof(uint64_t);
         if (bufBytes > static_cast<uint64_t>([ctx->device maxBufferLength])) {
             return RBX_METAL_ERR_OOM;
         }
 
-        id<MTLBuffer> argBuf = [ctx->device newBufferWithLength:static_cast<NSUInteger>(bufBytes)
-                                                       options:MTLResourceStorageModeShared];
-        if (!argBuf) return RBX_METAL_ERR_OOM;
+        id<MTLBuffer> texArgBuf = [ctx->device newBufferWithLength:static_cast<NSUInteger>(bufBytes)
+                                                          options:MTLResourceStorageModeShared];
+        if (!texArgBuf) return RBX_METAL_ERR_OOM;
 
         uint64_t dummyTexId = ResourceIdToU64([ctx->dummyTexture gpuResourceID]);
-        uint64_t dummySampId = ResourceIdToU64([ctx->dummySampler gpuResourceID]);
-        uint64_t *words = static_cast<uint64_t *>([argBuf contents]);
+        uint64_t *words = static_cast<uint64_t *>([texArgBuf contents]);
         for (uint32_t i = 0; i < count; ++i) {
             words[i] = dummyTexId;
         }
-        if (!is_image) {
-            for (uint32_t i = 0; i < count; ++i) {
-                words[count + i] = dummySampId;
-            }
-        }
 
-        rbx_metal::TrackResidencyResourceLocked(ctx, argBuf);
+        rbx_metal::TrackResidencyResourceLocked(ctx, texArgBuf);
 
         uint64_t handle = ctx->nextHandle++;
         rbx_metal::ResourceArrayRecord rec;
-        rec.argBuffer = argBuf;
+        rec.texArgBuffer = texArgBuf;
         rec.count = count;
         rec.isImage = is_image;
         rec.isBuffer = is_buffer;
         rec.bufferBytes = bufBytes;
+        rec.textureResourceIds.assign(count, dummyTexId);
+        rec.samplerResourceIds.assign(count, ResourceIdToU64([ctx->dummySampler gpuResourceID]));
         ctx->resourceArrays.emplace(handle, std::move(rec));
         ctx->argumentBuffersBytes += bufBytes;
         rbx_metal::UpdatePeakAllocated(ctx);
@@ -175,30 +171,33 @@ rbx_metal_status_t rbx_metal_resource_array_set_textures(
 
     std::lock_guard<std::mutex> lock(ctx->mutex);
     auto it = ctx->resourceArrays.find(array);
-    if (it == ctx->resourceArrays.end() || !it->second.argBuffer) return RBX_METAL_ERR_INVALID_ARG;
+    if (it == ctx->resourceArrays.end() || !it->second.texArgBuffer) return RBX_METAL_ERR_INVALID_ARG;
     auto &rec = it->second;
     if (start_index > rec.count || count > rec.count - start_index) {
         return RBX_METAL_ERR_INVALID_ARG;
     }
 
+    rec.hasTextures = 1u;
     uint64_t dummyId = ResourceIdToU64([ctx->dummyTexture gpuResourceID]);
-    uint64_t *words = static_cast<uint64_t *>([rec.argBuffer contents]);
+    uint64_t *texWords = static_cast<uint64_t *>([rec.texArgBuffer contents]);
+    uint64_t *combWords = rec.combinedArgBuffer ? static_cast<uint64_t *>([rec.combinedArgBuffer contents]) : nullptr;
+
     for (uint32_t i = 0; i < count; ++i) {
         rbx_metal_texture_t h = textures[i];
-        if (h == 0u) {
-            words[start_index + i] = dummyId;
-            continue;
-        }
-        auto tit = ctx->textures.find(h);
-        if (tit != ctx->textures.end() && tit->second.texture &&
-            tit->second.effectiveStorage != RBX_METAL_STORAGE_MEMORYLESS) {
-            words[start_index + i] = ResourceIdToU64([tit->second.texture gpuResourceID]);
-            if (!ctx->residencySet && rec.trackedResources.size() < 4096u) {
-                rec.trackedResources.push_back(tit->second.texture);
+        uint64_t rid = dummyId;
+        if (h != 0u) {
+            auto tit = ctx->textures.find(h);
+            if (tit != ctx->textures.end() && tit->second.texture &&
+                tit->second.effectiveStorage != RBX_METAL_STORAGE_MEMORYLESS) {
+                rid = ResourceIdToU64([tit->second.texture gpuResourceID]);
+                if (!ctx->residencySet && rec.trackedResources.size() < 4096u) {
+                    rec.trackedResources.push_back(tit->second.texture);
+                }
             }
-        } else {
-            words[start_index + i] = dummyId;
         }
+        rec.textureResourceIds[start_index + i] = rid;
+        texWords[start_index + i] = rid;
+        if (combWords) combWords[start_index + i] = rid;
     }
     return RBX_METAL_OK;
 }
@@ -215,23 +214,56 @@ rbx_metal_status_t rbx_metal_resource_array_set_samplers(
 
     std::lock_guard<std::mutex> lock(ctx->mutex);
     auto it = ctx->resourceArrays.find(array);
-    if (it == ctx->resourceArrays.end() || !it->second.argBuffer) return RBX_METAL_ERR_INVALID_ARG;
+    if (it == ctx->resourceArrays.end()) return RBX_METAL_ERR_INVALID_ARG;
     auto &rec = it->second;
     if (rec.isImage || start_index > rec.count || count > rec.count - start_index) {
         return RBX_METAL_ERR_INVALID_ARG;
     }
 
     uint64_t dummyId = ResourceIdToU64([ctx->dummySampler gpuResourceID]);
-    uint64_t *words = static_cast<uint64_t *>([rec.argBuffer contents]);
+    if (!rec.sampArgBuffer) {
+        uint64_t sBytes = static_cast<uint64_t>(rec.count) * sizeof(uint64_t);
+        rec.sampArgBuffer = [ctx->device newBufferWithLength:static_cast<NSUInteger>(sBytes)
+                                                    options:MTLResourceStorageModeShared];
+        if (!rec.sampArgBuffer) return RBX_METAL_ERR_OOM;
+        uint64_t *sw = static_cast<uint64_t *>([rec.sampArgBuffer contents]);
+        for (uint32_t k = 0; k < rec.count; ++k) sw[k] = dummyId;
+        rbx_metal::TrackResidencyResourceLocked(ctx, rec.sampArgBuffer);
+        rec.bufferBytes += sBytes;
+        ctx->argumentBuffersBytes += sBytes;
+    }
+    if (rec.hasTextures && !rec.combinedArgBuffer) {
+        uint64_t cBytes = static_cast<uint64_t>(rec.count) * 2ull * sizeof(uint64_t);
+        rec.combinedArgBuffer = [ctx->device newBufferWithLength:static_cast<NSUInteger>(cBytes)
+                                                        options:MTLResourceStorageModeShared];
+        if (rec.combinedArgBuffer) {
+            uint64_t *cw = static_cast<uint64_t *>([rec.combinedArgBuffer contents]);
+            for (uint32_t k = 0; k < rec.count; ++k) {
+                cw[k] = rec.textureResourceIds[k];
+                cw[rec.count + k] = rec.samplerResourceIds[k];
+            }
+            rbx_metal::TrackResidencyResourceLocked(ctx, rec.combinedArgBuffer);
+            rec.bufferBytes += cBytes;
+            ctx->argumentBuffersBytes += cBytes;
+        }
+    }
+
+    rec.hasSamplers = 1u;
+    uint64_t *sampWords = static_cast<uint64_t *>([rec.sampArgBuffer contents]);
+    uint64_t *combWords = rec.combinedArgBuffer ? static_cast<uint64_t *>([rec.combinedArgBuffer contents]) : nullptr;
+
     for (uint32_t i = 0; i < count; ++i) {
         rbx_metal_sampler_t h = samplers[i];
-        if (h == 0u) {
-            words[rec.count + start_index + i] = dummyId;
-            continue;
+        uint64_t rid = dummyId;
+        if (h != 0u) {
+            auto sit = ctx->samplers.find(h);
+            if (sit != ctx->samplers.end() && sit->second.sampler) {
+                rid = sit->second.resourceId;
+            }
         }
-        auto sit = ctx->samplers.find(h);
-        words[rec.count + start_index + i] =
-            (sit != ctx->samplers.end() && sit->second.sampler) ? sit->second.resourceId : dummyId;
+        rec.samplerResourceIds[start_index + i] = rid;
+        sampWords[start_index + i] = rid;
+        if (combWords) combWords[rec.count + start_index + i] = rid;
     }
     return RBX_METAL_OK;
 }
@@ -245,8 +277,14 @@ void rbx_metal_resource_array_destroy(
     std::lock_guard<std::mutex> lock(ctx->mutex);
     auto it = ctx->resourceArrays.find(array);
     if (it == ctx->resourceArrays.end()) return;
-    if (it->second.argBuffer) {
-        rbx_metal::UntrackResidencyResourceLocked(ctx, it->second.argBuffer);
+    if (it->second.texArgBuffer) {
+        rbx_metal::UntrackResidencyResourceLocked(ctx, it->second.texArgBuffer);
+    }
+    if (it->second.sampArgBuffer) {
+        rbx_metal::UntrackResidencyResourceLocked(ctx, it->second.sampArgBuffer);
+    }
+    if (it->second.combinedArgBuffer) {
+        rbx_metal::UntrackResidencyResourceLocked(ctx, it->second.combinedArgBuffer);
     }
     ctx->argumentBuffersBytes -= std::min(ctx->argumentBuffersBytes, it->second.bufferBytes);
     ctx->resourceArrays.erase(it);
