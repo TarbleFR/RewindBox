@@ -1,20 +1,20 @@
 {
   "status": "verified",
-  "packagedFingerprint": "e18901f424e5b36ede41f6acaee70ca179236c4c45a8df048a2760b67fd4a0a8",
+  "packagedFingerprint": "16d400f3a118d021dfa6991e5dd5bd026885fe3b72e61f7b82c26a5022f12c1f",
   "producers": {
     "engine": {
-      "run": 49235809328,
+      "run": 49291415173,
       "attempt": 1,
-      "artifact": 16726833792,
-      "name": "s2arm-engine-framework-d4c53ea1e6a06fb04018368204b11875ccd6cc25",
-      "bytes": 25820996,
-      "sha256": "35cf7c80ceeb4dd7423ef0b24909473c96f1f2feac542067aea912f82c7bd502",
-      "headSha": "d4c53ea1e6a06fb04018368204b11875ccd6cc25",
+      "artifact": 16754756042,
+      "name": "s2arm-engine-framework-e1d62b4ba5ed33726f36ee9d11dcc4b1b2ac2ca1",
+      "bytes": 25828874,
+      "sha256": "fd918ed301e6ce624219971f2171279f5a6e4b340bcc19d67caac8e01b7805f5",
+      "headSha": "e1d62b4ba5ed33726f36ee9d11dcc4b1b2ac2ca1",
       "headBranch": "Claude",
-      "expiresAt": "2027-01-13T07:45:25Z",
+      "expiresAt": "2027-01-13T13:11:41Z",
       "members": {
-        "S2ArmEngine.framework.zip": "402832d528b89474a132a5de675a4b8aa66d3cc49bd41f5c9747abb01ed60345",
-        "NS2Pro.framework.zip": "238b836ec84aba3fc5e7cf3a3153c6a73c1fe794f20a318aa1fdcc19332b66dd"
+        "S2ArmEngine.framework.zip": "f8c4fcb3f1d5fbd363153acffe714e844216c2b67f74727d4515dd92bdbb7427",
+        "NS2Pro.framework.zip": "9df0642405ab072d0713463419e6629cd420225886939a65c126d2c24f54602c"
       },
       "unpack": [
         "S2ArmEngine.framework.zip",
@@ -59,7 +59,7 @@
     }
   },
   "zips": {
-    "engine": "35cf7c80ceeb4dd7423ef0b24909473c96f1f2feac542067aea912f82c7bd502",
+    "engine": "fd918ed301e6ce624219971f2171279f5a6e4b340bcc19d67caac8e01b7805f5",
     "prepare": "272aad12a61c0431ee02762acfc325709fb8569bfd44036d32d7a7e25ea4fde3",
     "sysdata": "10e565503c4ff9601dd75ef4d9f7bff4e701a6aabc4b1b2af4c0f9ef6081daf3"
   },
@@ -106,9 +106,9 @@
       "bytes": 13
     },
     "S2ArmEngine.framework/S2ArmEngine": {
-      "sha256": "5735eaf0ad5e4eb8040736b995f20edb1576b499e99fc1017c05e6f0dff58804",
-      "bytes": 117080264,
-      "fingerprint": "e18901f424e5b36ede41f6acaee70ca179236c4c45a8df048a2760b67fd4a0a8"
+      "sha256": "3582a51aea3eba8057de7abc9443ab78c7df69e3d8f4de61a087520a0678e64a",
+      "bytes": 117097280,
+      "fingerprint": "16d400f3a118d021dfa6991e5dd5bd026885fe3b72e61f7b82c26a5022f12c1f"
     },
     "S2ArmEngine.framework/S2ArmShaderXfp.txt": {
       "sha256": "ff27ab24225d19bbaccc9c542807f476e6aa0e04f614bd4e2dbc9f27914b1cb3",
@@ -145,9 +145,9 @@
   },
   "identity": {
     "sourceIdentity": {
-      "run": 49235809328,
+      "run": 49291415173,
       "attempt": 1,
-      "head_sha": "d4c53ea1e6a06fb04018368204b11875ccd6cc25",
+      "head_sha": "e1d62b4ba5ed33726f36ee9d11dcc4b1b2ac2ca1",
       "s2arm_commit": "6b6a571553f7a687af46e03e2cdbf8ef4d77f335",
       "xcode": "Xcode 26.6",
       "patches": [
@@ -1806,11 +1806,19 @@
         {
           "name": "0416-resolve-bindless-ubo-handles-in-lazy-clear-check.patch",
           "sha256": "12204b563f0675cf070b81e3dd93df2f23a0598ce1e2b2905727275f8f1e033b"
+        },
+        {
+          "name": "0417-selective-lazy-clears-and-orphan-lock-contention.patch",
+          "sha256": "bf5e153a4431aad33c5b719ef2ea006ab252e2f7d5d3bcb5dbee635c3b672585"
+        },
+        {
+          "name": "0418-display-crop-render-area-and-drawtex-rpa.patch",
+          "sha256": "51a8b75fa8de0c25285a7d9725b1756519ea85eab0d9e08d413ea61392721186"
         }
       ],
       "files": {
-        "S2ArmEngine.framework.zip": "402832d528b89474a132a5de675a4b8aa66d3cc49bd41f5c9747abb01ed60345",
-        "NS2Pro.framework.zip": "238b836ec84aba3fc5e7cf3a3153c6a73c1fe794f20a318aa1fdcc19332b66dd"
+        "S2ArmEngine.framework.zip": "f8c4fcb3f1d5fbd363153acffe714e844216c2b67f74727d4515dd92bdbb7427",
+        "NS2Pro.framework.zip": "9df0642405ab072d0713463419e6629cd420225886939a65c126d2c24f54602c"
       },
       "licenses": {
         "manifest": "licenses/license-sources.json",
