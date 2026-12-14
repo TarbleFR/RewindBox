@@ -982,10 +982,16 @@ bool TextureRuntime::CopyTextures(Surface& source, Surface& dest,
     }
 
     // Defer whole-dest D24S8 copy out of an open render pass's depth attachment until pass end
-    // or hazard, eliminating mid-pass TBDR store/reload splits on sun-occlusion probes.
-    if (whole_dest && (copies.size() == 1 || copies.size() == 2) && all_src_level0 &&
-        &source != &dest && both_d24s8 && source.sample_count == 1 && dest.sample_count == 1 &&
-        !source.HasPendingClear() && !source.is_memoryless && !source.HasDeferredBlit()) {
+    // or hazard, EXCEPT when a learned small D24S8 readback already proved needs_early_flush:
+    // executing it + pre-staging + Flush() immediately overlaps GPU depth copy/conversion with
+    // the next pass so Download() finds the result ready without blocking ~10 ms!
+    const auto* learned_d24s8 = both_d24s8 ? FindLearnedD24S8(dest.addr) : nullptr;
+    const bool force_immediate_prestage =
+        learned_d24s8 != nullptr && learned_d24s8->needs_early_flush && CanPreStageD24S8(dest);
+    if (!force_immediate_prestage && whole_dest && (copies.size() == 1 || copies.size() == 2) &&
+        all_src_level0 && &source != &dest && both_d24s8 && source.sample_count == 1 &&
+        dest.sample_count == 1 && !source.HasPendingClear() && !source.is_memoryless &&
+        !source.HasDeferredBlit()) {
         source.EnsureCurrentHandle();
         id<MTLTexture> src_tex = source.Texture();
         id<MTLTexture> cur_dst_tex = dest.Texture();
@@ -1313,7 +1319,23 @@ bool TextureRuntime::BlitTextures(Surface& source, Surface& dest,
         return CopyTextures(source, dest, copy);
     }
 
-    return blit_helper.BlitTextures(source, dest, blit);
+    const bool ok = blit_helper.BlitTextures(source, dest, blit);
+    if (ok && whole_dest && &source != &dest && dest.pixel_format == PixelFormat::D24S8) {
+        dest.populated_by_copy = true;
+        if (CanPreStageD24S8(dest) && FindLearnedD24S8(dest.addr) != nullptr) {
+            auto state = std::make_shared<PreStagedDepth>();
+            if (auto slot = AcquirePreStageSlot(dest.width, dest.height, state)) {
+                const bool early_flush = RecordPreStageDepth(*slot, dest, state);
+                if (state->valid) {
+                    dest.pre_staged_depth = std::move(state);
+                    if (early_flush) {
+                        scheduler.Flush();
+                    }
+                }
+            }
+        }
+    }
+    return ok;
 }
 
 bool TextureRuntime::Reinterpret(Surface& source, Surface& dest,
@@ -1642,7 +1664,18 @@ void Surface::RotateSlot() {
         }
     }
     if (reused_idx < ring_slots.size()) {
-        if (reused_idx > 0) {
+        bool any_other_slot_busy = false;
+        if (ring_slots.size() >= 2) {
+            for (std::size_t i = 0; i < ring_slots.size(); ++i) {
+                if (i == reused_idx) continue;
+                const RingSlot& other = ring_slots[i];
+                if ((other.pin && other.pin.use_count() > 1) || !runtime.IsPinGpuDone(other.pin, free_tick)) {
+                    any_other_slot_busy = true;
+                    break;
+                }
+            }
+        }
+        if (reused_idx > 0 || any_other_slot_busy) {
             last_slot_alloc_frame = last_used_frame;
         }
         RingSlot& slot = ring_slots[reused_idx];

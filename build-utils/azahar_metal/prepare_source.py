@@ -659,6 +659,71 @@ endif()
         'set 24 MiB recycle_budget for Metal',
     )
 
+    # 7g. src/video_core/rasterizer_cache/rasterizer_cache.h: make ClearAll() actually unregister
+    #     and destroy every cached Surface / TextureCube instead of clearing page_table alone
+    #     and permanently orphaning hundreds of MiB per race transition in slot_surfaces.
+    replace_once(
+        rc_h,
+        'template <class T>\n'
+        'void RasterizerCache<T>::ClearAll(bool flush) {\n'
+        '    const auto flush_interval = PageMap::interval_type::right_open(0x0, 0xFFFFFFFF);\n'
+        '    // Force flush all surfaces from the cache\n'
+        '    if (flush) {\n'
+        '        FlushRegion(0x0, 0xFFFFFFFF);\n'
+        '    }\n'
+        '    // Unmark all of the marked pages\n'
+        '    for (auto& pair : RangeFromInterval(cached_pages, flush_interval)) {\n'
+        '        const auto interval = pair.first & flush_interval;\n\n'
+        '        const PAddr interval_start_addr = boost::icl::first(interval) << Memory::CITRA_PAGE_BITS;\n'
+        '        const PAddr interval_end_addr = boost::icl::last_next(interval) << Memory::CITRA_PAGE_BITS;\n'
+        '        const u32 interval_size = interval_end_addr - interval_start_addr;\n\n'
+        '        memory.RasterizerMarkRegionCached(interval_start_addr, interval_size, false);\n'
+        '    }\n\n'
+        '    // Remove the whole cache without really looking at it.\n'
+        '    cached_pages -= flush_interval;\n'
+        '    dirty_regions.clear();\n'
+        '    page_table.clear();\n'
+        '    ++cache_epoch;\n'
+        '}',
+        'template <class T>\n'
+        'void RasterizerCache<T>::ClearAll(bool flush) {\n'
+        '    const auto flush_interval = PageMap::interval_type::right_open(0x0, 0xFFFFFFFF);\n'
+        '    // Force flush all surfaces from the cache\n'
+        '    if (flush) {\n'
+        '        FlushRegion(0x0, 0xFFFFFFFF);\n'
+        '    }\n'
+        '    // Unregister every cached surface so slot_surfaces / framebuffers / texture_cube_cache\n'
+        '    // destroy and release their GPU textures instead of orphaning them permanently!\n'
+        '    for (auto& [page, surfaces] : page_table) {\n'
+        '        while (!surfaces.empty()) {\n'
+        '            UnregisterSurface(surfaces.back());\n'
+        '        }\n'
+        '    }\n'
+        '    for (auto it = texture_cube_cache.begin(); it != texture_cube_cache.end();) {\n'
+        '        SentenceSurface(it->second.surface_id);\n'
+        '        it = texture_cube_cache.erase(it);\n'
+        '    }\n'
+        '    // Unmark any residual marked pages\n'
+        '    for (auto& pair : RangeFromInterval(cached_pages, flush_interval)) {\n'
+        '        const auto interval = pair.first & flush_interval;\n\n'
+        '        const PAddr interval_start_addr = boost::icl::first(interval) << Memory::CITRA_PAGE_BITS;\n'
+        '        const PAddr interval_end_addr = boost::icl::last_next(interval) << Memory::CITRA_PAGE_BITS;\n'
+        '        const u32 interval_size = interval_end_addr - interval_start_addr;\n\n'
+        '        memory.RasterizerMarkRegionCached(interval_start_addr, interval_size, false);\n'
+        '    }\n\n'
+        '    cached_pages -= flush_interval;\n'
+        '    dirty_regions.clear();\n'
+        '    page_table.clear();\n'
+        '    ++cache_epoch;\n'
+        '    // Drain GPU, destroy all sentenced surfaces immediately (no recycling), then release\n'
+        '    // all textures retired by ~Surface() and commit MTLResidencySet right away.\n'
+        '    runtime.Finish();\n'
+        '    RunGarbageCollector(false);\n'
+        '    runtime.Finish();\n'
+        '}',
+        'make RasterizerCache::ClearAll unregister and destroy surfaces instead of leaking them',
+    )
+
     # 8. src/common/apple_utils.mm: use UIKit UIScreen.maximumFramesPerSecond on iOS (no Cocoa/AppKit)
     apple_utils_mm = src_dir / 'src' / 'common' / 'apple_utils.mm'
     if apple_utils_mm.is_file():

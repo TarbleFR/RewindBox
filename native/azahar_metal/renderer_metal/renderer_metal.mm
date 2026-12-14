@@ -147,7 +147,16 @@ void RendererMetal::OnLeavePause() {
     live_debug.ResetWindow(instance.Metrics(), system);
 }
 
+void RendererMetal::ClearDisplayPins() {
+    for (auto& info : screen_infos) {
+        info.active_pin.reset();
+        info.display_texture = nil;
+    }
+}
+
 void RendererMetal::HandleMemoryWarning() {
+    scheduler.Finish();
+    ClearDisplayPins();
     rasterizer.HandleMemoryWarning();
     double ram_mb = 0.0;
     task_vm_info_data_t vm_info{};
@@ -791,17 +800,11 @@ void RendererMetal::RenderToLayer(void* layer_ptr, const Layout::FramebufferLayo
                                  : (cur ? cur : blank_screen_texture);
         }
 
-        // Series 16 Metal native equivalent: keep an active render pass open across Present
-        // (up to 1 frame boundary) whenever the uncommitted command buffer contains no prior
-        // transfers, no deferred D24S8 copies await pass end, and none of the presented
-        // textures are attached to the open pass.
-        const bool can_keep_pass_open =
-            renderpass_cache.IsRendering() && renderpass_cache.KeptOpenFrames() < 1 &&
-            !scheduler.HasPrePassCommands() &&
-            !rasterizer.Runtime().HasPendingDeferredDepthCopy() &&
-            !renderpass_cache.UsesTexture(present_tex[0]) &&
-            !renderpass_cache.UsesTexture(present_tex[1]) &&
-            !renderpass_cache.UsesTexture(present_tex[2]);
+        // Commit each frame's encoded pass before acquiring and presenting the drawable. Keeping
+        // passes open across Present bundles two frames (~15.5+ ms GPU) into alternating command
+        // buffers, tripping ProMotion 120 Hz 3-refresh stalls (25-30 ms p95/p99), RingSlot waits,
+        // and extra latency ahead of D24S8 readbacks.
+        const bool can_keep_pass_open = false;
 
         const u64 read_tick = can_keep_pass_open ? scheduler.LastSubmittedTick()
                                                  : scheduler.CurrentTick();
@@ -992,16 +995,14 @@ void RendererMetal::SwapBuffers() {
         Core::PerfStats::game_frames_updated = false;
     } else {
         instance.Metrics().duplicate_frames.fetch_add(1, std::memory_order_relaxed);
-        if (renderpass_cache.IsRendering() && renderpass_cache.KeptOpenFrames() < 1 &&
-            !scheduler.HasPrePassCommands() &&
-            !rasterizer.Runtime().HasPendingDeferredDepthCopy()) {
-            renderpass_cache.NoteKeptOpenFrame();
-        } else {
-            scheduler.Flush();
-        }
+        scheduler.Flush();
     }
 
-    rasterizer.TickFrame();
+    if (rasterizer.TickFrame()) {
+        ClearDisplayPins();
+        rasterizer.Runtime().ReleaseRetired();
+        instance.CommitResidencyIfNeeded();
+    }
 
     // Measure actual CPU render/present submission work BEFORE EndFrame() sleeps inside
     // frame_limiter.DoFrameLimiting(), excluding CAMetalLayer nextDrawable VSync pacing wait,

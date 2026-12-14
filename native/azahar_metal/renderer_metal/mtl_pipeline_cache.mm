@@ -552,6 +552,7 @@ void PipelineCache::OpenBinaryArchive() {
     workers.WaitForRequests();
     archive_worker.WaitForRequests();
     stop_prewarm.store(false, std::memory_order_release);
+    std::scoped_lock c4_lk{compile4_mutex};
     std::unique_lock lk{archive_mutex};
     std::unique_lock clk{serializer4_mutex};
     @autoreleasepool {
@@ -1159,6 +1160,9 @@ void PipelineCache::SaveBinaryArchiveNow() {
                                 probe = nil;
                             }
                             if (probe) {
+                                // Release verification probe before renaming/reopening the shard so
+                                // iOS does not keep two identical MTL4Archive mappings in RAM.
+                                probe = nil;
                                 std::filesystem::rename(tmp_path, path, ec);
                                 if (!ec) {
                                     NSURL* permUrl = [NSURL
@@ -1166,11 +1170,13 @@ void PipelineCache::SaveBinaryArchiveNow() {
                                             isDirectory:NO];
                                     id<MTL4Archive> perm_arch = [dev newArchiveWithURL:permUrl
                                                                                error:&verifyErr];
-                                    loaded_shard = perm_arch ? perm_arch : probe;
+                                    loaded_shard = perm_arch;
                                     archive_dirty.store(false, std::memory_order_release);
-                                    saved_archive = true;
-                                    LOG_INFO(Render, "Metal 4: saved MTL4Archive shard to {}",
-                                             path);
+                                    saved_archive = (perm_arch != nil);
+                                    if (saved_archive) {
+                                        LOG_INFO(Render, "Metal 4: saved MTL4Archive shard to {}",
+                                                 path);
+                                    }
                                 } else {
                                     std::filesystem::remove(tmp_path, ec);
                                 }
@@ -1509,11 +1515,33 @@ void PipelineCache::ClearMemoryCaches() {
 }
 
 void PipelineCache::TrimTransientMemory() {
-    std::scoped_lock lock{mutex};
-    @autoreleasepool {
-        vs_msl_fn_cache.clear();
-        vs_msl_lib_cache.clear();
+    {
+        std::scoped_lock lock{mutex};
+        @autoreleasepool {
+            vs_msl_fn_cache.clear();
+            vs_msl_lib_cache.clear();
+        }
     }
+#if RB_HAS_METAL4_SDK
+    if (instance.IsMetal4Active() && workers.IsIdle()) {
+        if (@available(iOS 26.0, *)) {
+            std::unique_lock c4_lk{compile4_mutex, std::try_to_lock};
+            if (c4_lk.owns_lock()) {
+                @autoreleasepool {
+                    if (id<MTLDevice> dev = instance.GetDevice()) {
+                        MTL4CompilerDescriptor* twin_desc = [[MTL4CompilerDescriptor alloc] init];
+                        twin_desc.label = @"AzaharMetal.PsoTwinCompiler4";
+                        NSError* cerr = nil;
+                        id fresh_twin = [dev newCompilerWithDescriptor:twin_desc error:&cerr];
+                        if (fresh_twin) {
+                            compiler4_twin = fresh_twin;
+                        }
+                    }
+                }
+            }
+        }
+    }
+#endif
 }
 
 void PipelineCache::ResetBoundState() noexcept {
@@ -1545,6 +1573,7 @@ id<MTLLibrary> PipelineCache::CompileLibrary4(NSString* source, bool safe_math,
         if (!source) {
             return nil;
         }
+        std::scoped_lock c4_lk{compile4_mutex};
         id compiler_obj = compiler4_twin ? compiler4_twin : instance.GetCompiler4();
         id<MTL4Compiler> comp4 = (id<MTL4Compiler>)compiler_obj;
         if (!comp4) {
@@ -2511,6 +2540,9 @@ id<MTLRenderPipelineState> PipelineCache::BuildRenderPipeline4(
                 topts.lookupArchives = arch_list;
             }
 
+            // Serialize cold Metal 4 LLVM/AGX PSO compilations outside archive lookups so concurrent
+            // workers never spike process LLVM heap or contend inside MTL4PipelineDataSetSerializer.
+            std::scoped_lock c4_lk{compile4_mutex};
             std::shared_lock cap_lk{serializer4_mutex, std::try_to_lock};
             id comp_obj = (add_to_archive && cap_lk.owns_lock() && compiler4_capturing)
                               ? compiler4_capturing
@@ -2719,8 +2751,7 @@ bool PipelineCache::BindPipeline(const PipelineInfo& info, bool wait_built) {
         const bool is_trivial = current_is_trivial_vs;
         const bool must_wait = wait_built || st.is_shadow_rendering;
 
-        const bool archivable = is_m4 ? !st.is_shadow_rendering
-                                      : CanArchivePipeline(st, color_fmt, fs_ref.get());
+        const bool archivable = CanArchivePipeline(st, color_fmt, fs_ref.get());
         auto finish_pso_build = [this, is_m4, st, pso_entry, vs_ref, fs_ref, is_trivial, color_fmt,
                                  depth_fmt, stencil_fmt, archivable](bool is_async) {
             if (vs_ref && !is_trivial) {

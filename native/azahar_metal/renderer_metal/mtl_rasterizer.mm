@@ -116,18 +116,17 @@ void RasterizerMetal::SavePipelineCache() {
 void RasterizerMetal::HandleMemoryWarning() {
     LOG_WARNING(Render, "Metal: memory warning received, trimming caches");
     instance.Metrics().memory_warning_trims.fetch_add(1, std::memory_order_relaxed);
-    // ClearAll(true) flushes dirty surfaces and retires their MTLTextures; call runtime.Finish()
-    // AFTER ClearAll so every evicted x10 texture is immediately released back to iOS!
+    // ClearAll(true) flushes dirty surfaces, unregisters/destroys every cached Surface,
+    // drains the GPU, and releases all retired textures back to iOS.
     // Never trigger binary archive serialization during a memory emergency.
     res_cache.ClearAll(true);
-    runtime.Finish();
     res_cache.TickFrame();
     runtime.ReleaseRetired();
     instance.CommitResidencyIfNeeded();
     pipeline_cache.TrimTransientMemory();
 }
 
-void RasterizerMetal::TickFrame() {
+bool RasterizerMetal::TickFrame() {
     ++frame_counter;
     res_cache.TickFrame();
     runtime.TrimIdleResources(frame_counter);
@@ -147,18 +146,19 @@ void RasterizerMetal::TickFrame() {
     }
 
     const u32 ram_x10 = instance.Metrics().last_ram_mb_x10.load(std::memory_order_relaxed);
-    if (consecutive_zero_draw_frames == 20u && ram_x10 >= 19000u &&
+    if (consecutive_zero_draw_frames == 20u && ram_x10 >= 12000u &&
         frame_counter >= last_inter_race_trim_frame + 180u) {
         last_inter_race_trim_frame = frame_counter;
         LOG_INFO(Render, "Metal: proactive inter-scene RAM trim ({:.1f} MiB)",
                  static_cast<double>(ram_x10) / 10.0);
         res_cache.ClearAll(true);
-        runtime.Finish();
         res_cache.TickFrame();
         runtime.ReleaseRetired();
         instance.CommitResidencyIfNeeded();
         pipeline_cache.TrimTransientMemory();
+        return true;
     }
+    return false;
 }
 
 void RasterizerMetal::LoadDefaultDiskResources(

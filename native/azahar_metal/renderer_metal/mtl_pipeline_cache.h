@@ -382,9 +382,10 @@ private:
     u32 frames_since_archive_add{0};
     std::string active_write_shard_path;
 
-    // Strict lock hierarchy: mutex, archive_mutex, and manifest_mutex are NEVER nested.
+    // Strict lock hierarchy: compile4_mutex -> serializer4_mutex; never nested with mutex/archive_mutex.
     mutable std::mutex mutex;
     mutable std::shared_mutex archive_mutex;
+    mutable std::mutex compile4_mutex;
     mutable std::shared_mutex serializer4_mutex;
     mutable std::mutex manifest_mutex;
     tsl::robin_map<u64, std::shared_ptr<CompiledFunctionEntry>> vs_cache;

@@ -132,6 +132,7 @@ public:
     void OnEnterPause();
     void OnLeavePause();
     void HandleMemoryWarning();
+    void ClearDisplayPins();
     void LogLifecycleEvent(const char* tag, const std::string& message);
 
     PerfSnapshot LatestPerfSnapshot() const { return live_debug.LatestSnapshot(); }

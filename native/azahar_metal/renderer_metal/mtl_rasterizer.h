@@ -46,7 +46,7 @@ public:
                              RenderManager& renderpass_cache);
     ~RasterizerMetal() override;
 
-    void TickFrame();
+    bool TickFrame();
     void SetShaderCacheDirectory(const std::string& dir);
     void SetMemorylessDepthEnabled(bool enabled);
     void SavePipelineCache();
