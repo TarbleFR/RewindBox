@@ -1502,17 +1502,6 @@ void PipelineCache::ClearMemoryCaches() {
         vs_msl_fn_cache.clear();
         vs_msl_lib_cache.clear();
         depth_stencil_cache.clear();
-        ResetBoundState();
-    }
-}
-
-void PipelineCache::TrimTransientMemory() {
-    std::scoped_lock lock{mutex};
-    @autoreleasepool {
-        vs_msl_fn_cache.clear();
-        vs_msl_lib_cache.clear();
-    }
-}
         current_vs.reset();
         current_fs.reset();
         current_vs_hash = 0;
@@ -1522,6 +1511,14 @@ void PipelineCache::TrimTransientMemory() {
         current_fs_used_tex_mask = 0x0Fu;
         current_fs_alpha_test_never = false;
         ResetBoundState();
+    }
+}
+
+void PipelineCache::TrimTransientMemory() {
+    std::scoped_lock lock{mutex};
+    @autoreleasepool {
+        vs_msl_fn_cache.clear();
+        vs_msl_lib_cache.clear();
     }
 }
 
