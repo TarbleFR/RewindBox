@@ -12,26 +12,26 @@
   "upstreamRevision": "7cac54161659421ed95c2cd1c0b0746539a4cd38",
   "dolphinEngineRepository": "https://github.com/dolphin-emu/dolphin.git",
   "dolphinEngineRevision": "0678b22da67efe193456c79b27a3922a826d7047",
-  "payloadFingerprint": "ba7fb6dfd5aa23ec5064128f669bd88f8505ceec8e7e957c3d96487e08759f87",
+  "payloadFingerprint": "30138428f0650c4a941b612ff1ec3befd9c303a35257f98d093f0b0b2c672e2f",
   "origin": {
-    "run": 49161547352,
+    "run": 49212368121,
     "attempt": 1,
-    "artifact": 16695744016,
-    "name": "DolphinCore-AchievementTranslation-f3af01aa375bbd2a90f7f5b6b4f74f31b6dc6a83",
-    "bytes": 11739821,
-    "sha256": "36bf423a1746f5f11eddbfc4fe04e73069dd53a5e48d3dccfb4b0aa75dc06500",
-    "expiresAt": "2026-12-27T20:48:37Z",
+    "artifact": 16716659125,
+    "name": "DolphinCore-AchievementTranslation-a0effb86f64cc1d33483d0db837a69778c764200",
+    "bytes": 11791525,
+    "sha256": "b354ecadc16c859ef0618c9a386ccc8f81b37770dafcca7d282bbc58e2262e95",
+    "expiresAt": "2026-12-28T04:32:16Z",
     "workflow": ".github/workflows/achievement-translation-dolphin.yml",
-    "job": 151231394792,
+    "job": 151394798858,
     "jobName": "Build Dolphin Core arm64",
-    "source": "f3af01aa375bbd2a90f7f5b6b4f74f31b6dc6a83",
-    "tree": "f967e13c73f288c6248ed160b6ad8d95fc7c57d0"
+    "source": "a0effb86f64cc1d33483d0db837a69778c764200",
+    "tree": "6957570f80ad96257de9a51dfc337e3ef9de59d3"
   },
   "binary": {
     "architecture": "arm64",
     "minimumOS": "17.4.0",
-    "bytes": 23319168,
-    "sha256": "1136b107e99196a087c99f3e73fe5748159271c7d7246e98e5f52231154b109f",
+    "bytes": 23471312,
+    "sha256": "e6fe6599a0a9f8ce11f260b66aafc352f2ef7a861bf82d4dc721595f003ec39b",
     "weakFrameworks": [
       "/System/Library/Frameworks/MetalFX.framework/MetalFX"
     ],
@@ -40,21 +40,21 @@
     "useRetroAchievements": true
   },
   "sourceInputs": {
-    "build-utils/patch_dolphin_internal_core_v2.py": "3cec6a093fa173de3397ef80ace7ecb36bae6e6bbc7bcdc7b6e3573ebcb72be8",
+    "build-utils/patch_dolphin_internal_core_v2.py": "28585e86ad7fae0ab6a858654fdead6f940c046f2a995f04fdefb58889de37e0",
     "packages/dolphin_internal_bridge/core/NeoStationAchievementPresentation.inc": "8402b3b8600a6b95ac71582023257eca506f223933ff4ca8994ace7560228980",
     "packages/dolphin_internal_bridge/core/NeoStationAchievementSession.inc": "c17470bfedc4b54c75396109c90432569e74fd00a1cc41fc1fea24990ff653d2",
-    "packages/dolphin_internal_bridge/core/NeoStationMetalModern.inc": "e55fd2c9820d70d0ac35279db467f86a64250b7569d7c2586b03439c276f564d",
+    "packages/dolphin_internal_bridge/core/NeoStationMetalModern.inc": "b77423c90cdee26e7118329035c2c6d4e39e63279213d3a82bead05434fdef4a",
     "packages/dolphin_internal_bridge/core/NeoStationNetPlay.inc": "774ff019aecab310a25b06428cfc437a1dcfdc2ec563bcd689b904cc7f85fad5",
-    "packages/dolphin_internal_bridge/core/NeoStationPerformance.inc": "716dd19a93d8e24ed1d5265f6ef6015967d5e93b22db94c03a4a2a5de8cb1e61",
+    "packages/dolphin_internal_bridge/core/NeoStationPerformance.inc": "08689b451db07b44088c7d14d3bb3083837ae24ea7d3e19a9afd71aa283503c2",
     "packages/dolphin_internal_bridge/core/NeoStationSavestates.inc": "b65ffe87f347d579314316d09980a7d9ee6a3a016045c839f71eb8cd7637df20",
     "packages/dolphin_internal_bridge/core/NeoStationSession.inc": "d6252ead3417a27f8d4bb264a1dbf202eba27f47416d55916aa1774be93c9f22",
     "packages/dolphin_internal_bridge/core/NeoStationStateCompression.inc": "99810629d90591bbd0dd614e77b283a75c2f3332e29ab0d1a938e34305d61780"
   },
   "replaces": {
-    "source": "646037bf80a76df90db56b67fe26f47f23029a3c",
-    "run": 49158389481,
-    "artifact": 16695161590,
-    "payloadFingerprint": "e42d90d933e9e485c8dd8e3d8311288d231df87613847f3e2318ff7dfba8b9c8"
+    "source": "f3af01aa375bbd2a90f7f5b6b4f74f31b6dc6a83",
+    "run": 49161547352,
+    "artifact": 16695744016,
+    "payloadFingerprint": "ba7fb6dfd5aa23ec5064128f669bd88f8505ceec8e7e957c3d96487e08759f87"
   },
-  "note": "DolphiniOS master 0678b22da67e + Apple Silicon 4x TBDR/DMA/FrameGen + GC CAMetalDrawable leak fix (Segment 11): (1) Atomic Metal::CommitCommandBufferWithActions & StateTracker::FlushEncodersAndPresent so presentDrawable:/handlers/events are attached strictly under submit_mtx when !backgrounded right before [cmdbuf commit], eliminating permanent CAMetalDrawable leaks on cancelled FrameGen follow-ups or background transitions (fixed 0.97 FPS / 1023-1039 ms nextDrawable timeout freeze on GALP01); (2) Single-threaded non-blocking drawable_mtx serialization between video thread and FrameGen follow-up queue, bounded speed [0.96,1.25] + native FPS>=24 / frame<=45ms headroom gate defeating GameCube SI-poll >1s window-eviction artifact, nil-drawable circuit breaker, and accurate present metrics only on committed drawables; (3) Retains TBDR FB Fetch RGB8<->RGBA6, 1:1 opaque XFB DMA blit, GCPad/Wii trigger fixes, 4x IR, EFB accuracy, NetPlay ABI 1, RetroAchievements, StikJIT, and 0 Wiimmfi. Verified offline via dolphin_core_component; physical iPhone 16 Pro Max runtime/FPS NON MESURE until next authorized IPA."
+  "note": "DolphiniOS master 0678b22da67e + Segment 12 launch UAF crash fix + native Apple Metal 4 backend (Xcode 26.3 / iOS 26.2 SDK, minos 17.4): (1) Fixed 100% reproducible Segment 12 launch SIGSEGV in MetalFXFrameInterpolator (IPA 925 / f3af01aa3, Frame 16 during Compiling shaders) by hoisting CompletedCapture into FGWorkCompletedState + static helpers AttachFGWorkCompletedHandler / AttachFGWorkFeedbackHandler4 outside capture-by-ref [&] lambdas (verified ___copy_helper_block & ___destroy_helper_block emitted in arm64 binary) and gating FrameGen off during idle shader-compilation screens (native_speed <= 0.05); (2) Installed native Apple Metal 4 runtime (MTL4CommandQueue, MTLResidencySet + CAMetalLayer.residencySet + GPU-tick deferred removal, MTL4Compiler, MTLSharedEvent timeline + MTL4CommitOptions feedback handler, 8 pooled MTL4CommandAllocator/MTL4CommandBuffer slots, 4 reusable MTL4ArgumentTable, 4 MiB shared resident inline uniform ring, Metal4CreateRenderEncoder + single-commit batch + DepthFree + LOD-baked GetSampler4, MTL4FXSpatialScaler Encode4 & MTL4FXFrameInterpolator dedicated m_fg_queue4, metalApi telemetry + metal.backend_active log) with weak-linked MTL4* classes and automatic Metal 3 fallback on iOS 17.4-25; (3) Retains TBDR FB Fetch RGB8<->RGBA6, 1:1 opaque XFB DMA blit, CAMetalDrawable atomic submission, GCPad/Wii trigger fixes, 4x IR, EFB accuracy, NetPlay ABI 1, RetroAchievements, StikJIT, and 0 Wiimmfi. Verified offline via dolphin_core_component; physical iPhone 16 Pro Max runtime/crash/FPS NON MESURE until next authorized IPA."
 }
