@@ -2428,7 +2428,7 @@ MRCOwned<id<MTLRenderPipelineState>> Metal::PipelineBinaryArchive::CreateRenderP
     id<MTLDevice> device, MTLRenderPipelineDescriptor* desc,
     MTLRenderPipelineReflection** out_reflection, NSError** out_error)
 {
-  static constexpr u32 kMaxArchivedPipelines = 1024;
+  static constexpr u32 kMaxArchivedPipelines = 2048;
 
   if (@available(iOS 14.0, macOS 11.0, *))
   {
@@ -2525,7 +2525,7 @@ MRCOwned<id<MTLComputePipelineState>> Metal::PipelineBinaryArchive::CreateComput
     id<MTLDevice> device, MTLComputePipelineDescriptor* desc,
     MTLComputePipelineReflection** out_reflection, NSError** out_error)
 {
-  static constexpr u32 kMaxArchivedPipelines = 1024;
+  static constexpr u32 kMaxArchivedPipelines = 2048;
 
   if (@available(iOS 14.0, macOS 11.0, *))
   {
