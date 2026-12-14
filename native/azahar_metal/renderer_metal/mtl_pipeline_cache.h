@@ -63,20 +63,24 @@ public:
     MetalWorkerPool& operator=(const MetalWorkerPool&) = delete;
 
     void QueueWork(std::function<void()> task);
+    void QueueLowPriority(std::function<void()> task);
     void WaitForRequests();
     [[nodiscard]] bool IsIdle() const;
 
 private:
     static void* WorkerEntry(void* arg);
     void WorkerLoop();
+    void EnqueueTask(std::deque<std::function<void()>>& target_queue, std::function<void()> task);
 
     std::string pool_name;
     std::vector<pthread_t> threads;
     mutable std::mutex queue_mutex;
     std::condition_variable work_cv;
     std::condition_variable idle_cv;
-    std::deque<std::function<void()>> queue;
+    std::deque<std::function<void()>> high_queue;
+    std::deque<std::function<void()>> low_queue;
     std::size_t active_tasks{0};
+    std::size_t active_low_tasks{0};
     bool stop{false};
 };
 
@@ -245,6 +249,7 @@ public:
     void SaveBinaryArchiveAsync();
     void TickFrame();
     void ClearMemoryCaches();
+    void TrimTransientMemory();
 
     Pica::Shader::Generator::ExtraVSConfig CalcExtraConfig(
         const Pica::Shader::Generator::PicaVSConfig& config) const;
@@ -417,7 +422,11 @@ private:
     id serializer4{nil};
     id compiler4_capturing{nil};
     id compiler4_twin{nil};
-    std::vector<id> read_archives4;
+    struct ReadArchive4Entry {
+        std::string path;
+        id archive{nil};
+    };
+    std::vector<ReadArchive4Entry> read_archives4;
     std::vector<id<MTLBinaryArchive>> read_archives;
     id<MTLBinaryArchive> write_archive{nil};
     std::vector<MTLRenderPipelineDescriptor*> session_archive_descriptors;

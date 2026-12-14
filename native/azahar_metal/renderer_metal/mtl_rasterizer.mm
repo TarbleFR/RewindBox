@@ -118,9 +118,10 @@ void RasterizerMetal::HandleMemoryWarning() {
     instance.Metrics().memory_warning_trims.fetch_add(1, std::memory_order_relaxed);
     // ClearAll(true) flushes dirty surfaces and retires their MTLTextures; call runtime.Finish()
     // AFTER ClearAll so every evicted x10 texture is immediately released back to iOS!
+    // Never trigger binary archive serialization during a memory emergency.
     res_cache.ClearAll(true);
     runtime.Finish();
-    pipeline_cache.SaveBinaryArchive();
+    pipeline_cache.TrimTransientMemory();
 }
 
 void RasterizerMetal::TickFrame() {
@@ -129,6 +130,29 @@ void RasterizerMetal::TickFrame() {
     runtime.TrimIdleResources(frame_counter);
     runtime.ReleaseRetired();
     pipeline_cache.TickFrame();
+
+    const u64 cur_passes = instance.Metrics().render_passes.load(std::memory_order_relaxed);
+    const u64 cur_draws = instance.Metrics().draw_calls.load(std::memory_order_relaxed);
+    if (cur_passes == last_tick_passes && cur_draws == last_tick_draws) {
+        if (consecutive_zero_draw_frames < 1000u) {
+            ++consecutive_zero_draw_frames;
+        }
+    } else {
+        consecutive_zero_draw_frames = 0;
+        last_tick_passes = cur_passes;
+        last_tick_draws = cur_draws;
+    }
+
+    const u32 ram_x10 = instance.Metrics().last_ram_mb_x10.load(std::memory_order_relaxed);
+    if (consecutive_zero_draw_frames == 20u && ram_x10 >= 21000u &&
+        frame_counter >= last_inter_race_trim_frame + 180u) {
+        last_inter_race_trim_frame = frame_counter;
+        LOG_INFO(Render, "Metal: proactive inter-scene RAM trim ({:.1f} MiB)",
+                 static_cast<double>(ram_x10) / 10.0);
+        res_cache.ClearAll(true);
+        runtime.Finish();
+        pipeline_cache.TrimTransientMemory();
+    }
 }
 
 void RasterizerMetal::LoadDefaultDiskResources(
@@ -1247,12 +1271,20 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
     pipeline_info.dynamic_info.depth_clamp =
         !shadow_rendering && Pica::Shader::FramebufferConfig::IsCustomDepthMap(regs);
 
+    bool is_display_fb = false;
+    if (!shadow_rendering && color_surf) {
+        const u32 cw = color_surf->width;
+        const u32 ch = color_surf->height;
+        is_display_fb = (cw == 240u && (ch == 320u || ch == 400u || ch == 480u || ch == 800u)) ||
+                        (ch == 240u && (cw == 320u || cw == 400u || cw == 480u || cw == 800u));
+    }
+
     bool succeeded = true;
     if (accelerate) {
         const u32 num_vertices = regs.pipeline.num_vertices;
-        // Parity with Azahar Vulkan (vk_rasterizer.cpp): always wait on small quad/2D/UI/fade
-        // draws (<= 6 vertices) so 1-shot title/UI/render-to-texture draws are never dropped!
-        const bool wait_built = !async_shaders || num_vertices <= 6;
+        // Wait synchronously only for offscreen/non-LCD small draws (e.g. baked emblems/RTT) so
+        // 60 Hz display framebuffers compile PSOs asynchronously with zero 0.1-1.0s freeze.
+        const bool wait_built = !async_shaders || (!is_display_fb && num_vertices <= 6);
         if (pipeline_cache.BindPipeline(pipeline_info, wait_built)) {
             BindDrawResources(true);
             const u32 binding_count = pipeline_info.state.vertex_layout.binding_count;
@@ -1305,9 +1337,10 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
             instance.Metrics().draw_calls.fetch_add(1, std::memory_order_relaxed);
         }
     } else {
-        // Parity with Azahar Vulkan (vk_rasterizer.cpp): software-vertex batches (2D/GS/UI)
-        // are frequently 1-shot draws and must never be dropped while compiling asynchronously.
-        if (pipeline_cache.BindPipeline(pipeline_info, true)) {
+        // Software-vertex batches (2D/GS/UI): wait synchronously only for offscreen/non-LCD
+        // targets; live display framebuffers redraw at 60 Hz so compile high-priority async.
+        const bool wait_built = !async_shaders || !is_display_fb;
+        if (pipeline_cache.BindPipeline(pipeline_info, wait_built)) {
             BindDrawResources(false);
             id<MTLBuffer> sbuf = stream_buffer.Handle();
             if (is_m4) {

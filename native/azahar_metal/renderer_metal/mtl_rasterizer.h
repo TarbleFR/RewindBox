@@ -122,6 +122,10 @@ private:
     bool vs_pica_uploaded{false};
     bool async_shaders{true};
     u64 frame_counter{1};
+    u64 last_tick_passes{0};
+    u64 last_tick_draws{0};
+    u32 consecutive_zero_draw_frames{0};
+    u64 last_inter_race_trim_frame{0};
 
 #ifdef __OBJC__
     std::array<id<MTLTexture>, 7> bound_textures{};

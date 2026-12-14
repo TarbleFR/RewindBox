@@ -966,9 +966,9 @@ void RendererMetal::RenderToLayer(void* layer_ptr, const Layout::FramebufferLayo
 }
 
 void RendererMetal::LimitFramesAheadOfGpu() {
-    // 3 in-flight frames match CAMetalLayer's 3 drawables and Scheduler's 12 Metal 4 slots,
-    // allowing full CPU/GPU pipelining at 10x (~14-16ms GPU time) without premature Wait stalls.
-    scheduler.LimitFramesInFlight(3);
+    // Keep 2 in-flight frames aligned with Surface::MaxRingSlots = 2: cuts 1 frame of GPU
+    // queue depth ahead of D24S8 readbacks and prevents +300..500 MiB RAM / ring-slot exhaustion.
+    scheduler.LimitFramesInFlight(2);
 }
 
 void RendererMetal::SwapBuffers() {

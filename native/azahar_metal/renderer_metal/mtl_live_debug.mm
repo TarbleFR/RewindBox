@@ -93,6 +93,12 @@ void LiveDebugLogger::WriterLoop() {
                         // Run Mach VM footprint walk & NSProcessInfo thermal query off the
                         // emulation thread.
                         const double ram_mb = QueryPhysFootprintMB();
+                        if (item.window.ram_mb_x10_out != nullptr && ram_mb > 0.0) {
+                            const u32 clamped_x10 =
+                                static_cast<u32>(std::clamp(ram_mb * 10.0, 0.0, 1000000.0));
+                            item.window.ram_mb_x10_out->store(clamped_x10,
+                                                              std::memory_order_relaxed);
+                        }
                         const int thermal = QueryThermalState();
                         const auto& w = item.window;
 
@@ -381,6 +387,7 @@ void LiveDebugLogger::RecordGuestFrame(double frame_ms, double cpu_ms, LiveMetri
     item.window.resolution_scale =
         std::clamp<u32>(Settings::values.resolution_factor.GetValue(), 1u, 10u);
     item.window.memoryless_depth = metrics.memoryless_depth_active.load(std::memory_order_relaxed);
+    item.window.ram_mb_x10_out = &metrics.last_ram_mb_x10;
 
     {
         std::scoped_lock lock{io_mutex};

@@ -647,7 +647,10 @@ void TextureRuntime::TrimIdleResources(u64 frame_number) {
     instance.Metrics().memoryless_depth_active.store(active_memoryless > 0,
                                                      std::memory_order_relaxed);
 
-    if ((frame_number % 60u) != 0u || live_surfaces.empty()) {
+    const u32 ram_x10 = instance.Metrics().last_ram_mb_x10.load(std::memory_order_relaxed);
+    const bool ram_pressure = (ram_x10 >= 22000u);
+    const u64 trim_interval = ram_pressure ? 30u : 60u;
+    if ((frame_number % trim_interval) != 0u || live_surfaces.empty()) {
         return;
     }
 
@@ -660,13 +663,18 @@ void TextureRuntime::TrimIdleResources(u64 frame_number) {
         }
     }
 
+    const u64 idle_frames = ram_pressure ? 20u : 60u;
+    const u64 extra_slot_frames = ram_pressure ? 45u : 180u;
+    const u64 copy_idle_frames = ram_pressure ? 20u : 60u;
+    const u64 base_idle_frames = ram_pressure ? 30u : 120u;
+
     const u64 free_tick = GetResourceFreeTick();
     @autoreleasepool {
         for (Surface* s : live_surfaces) {
             if (!s) continue;
-            const bool is_idle = (frame_number >= s->last_used_frame + 60u);
+            const bool is_idle = (frame_number >= s->last_used_frame + idle_frames);
             const bool trim_extra_slots =
-                is_idle || (frame_number >= s->last_slot_alloc_frame + 180u);
+                is_idle || (frame_number >= s->last_slot_alloc_frame + extra_slot_frames);
             if (trim_extra_slots) {
                 const std::size_t keep_slots = is_idle ? 0u : 1u;
                 for (std::size_t i = s->ring_slots.size();
@@ -685,7 +693,7 @@ void TextureRuntime::TrimIdleResources(u64 frame_number) {
                 }
             }
             if (id<MTLTexture> copy_tex = s->handles[Type::Copy].Texture()) {
-                if (frame_number >= s->copy_handle_last_used_frame + 60u &&
+                if (frame_number >= s->copy_handle_last_used_frame + copy_idle_frames &&
                     !renderpass_cache.UsesTexture(copy_tex)) {
                     RetireTexture(copy_tex);
                     s->handles[Type::Copy].Destroy();
@@ -693,7 +701,7 @@ void TextureRuntime::TrimIdleResources(u64 frame_number) {
             }
             if (s->current == Type::Scaled) {
                 if (id<MTLTexture> base_tex = s->handles[Type::Base].Texture()) {
-                    if (frame_number >= s->base_handle_last_used_frame + 120u &&
+                    if (frame_number >= s->base_handle_last_used_frame + base_idle_frames &&
                         !renderpass_cache.UsesTexture(base_tex)) {
                         RetireTexture(base_tex);
                         s->handles[Type::Base].Destroy();
@@ -1584,13 +1592,48 @@ void Surface::RotateSlot() {
     constexpr u64 IdleRetireTicks = 60;
     last_used_frame = runtime.CurrentFrame();
 
-    const u64 free_tick = runtime.GetResourceFreeTick();
+    u64 free_tick = runtime.GetResourceFreeTick();
     std::size_t reused_idx = ring_slots.size();
     for (std::size_t i = 0; i < ring_slots.size(); ++i) {
         const RingSlot& slot = ring_slots[i];
         if ((!slot.pin || slot.pin.use_count() == 1) && runtime.IsPinGpuDone(slot.pin, free_tick)) {
             reused_idx = i;
             break;
+        }
+    }
+    if (reused_idx == ring_slots.size() && ring_slots.size() >= MaxRingSlots) {
+        std::size_t best_idx = ring_slots.size();
+        u64 best_read = ~u64{0};
+        u64 best_present = ~u64{0};
+        for (std::size_t i = 0; i < ring_slots.size(); ++i) {
+            const RingSlot& slot = ring_slots[i];
+            if (slot.pin && slot.pin.use_count() > 1) {
+                continue;
+            }
+            id<MTLTexture> tex = slot.handle.Texture();
+            if (tex && runtime.GetRenderpassCache().UsesTexture(tex)) {
+                continue;
+            }
+            const u64 r_tick = slot.pin ? slot.pin->last_read_tick : 0u;
+            const u64 p_tick = slot.pin ? slot.pin->last_present_tick : 0u;
+            if (best_idx == ring_slots.size() || r_tick < best_read ||
+                (r_tick == best_read && p_tick < best_present)) {
+                best_idx = i;
+                best_read = r_tick;
+                best_present = p_tick;
+            }
+        }
+        if (best_idx < ring_slots.size()) {
+            if (ring_slots[best_idx].pin) {
+                if (ring_slots[best_idx].pin->last_read_tick != 0) {
+                    scheduler.Wait(ring_slots[best_idx].pin->last_read_tick);
+                }
+                if (ring_slots[best_idx].pin->last_present_tick != 0) {
+                    scheduler.WaitPresent4(ring_slots[best_idx].pin->last_present_tick);
+                }
+            }
+            free_tick = runtime.GetResourceFreeTick();
+            reused_idx = best_idx;
         }
     }
     if (reused_idx < ring_slots.size()) {
@@ -2418,12 +2461,6 @@ void Surface::Download(const VideoCore::BufferTextureCopy& download,
     }
 
     // Series 13 fast path: learned pre-staged small D24S8 readback (e.g. MK7 sun occlusion).
-    // If a deferred depth copy targeting this surface is still queued with pre-stage requested,
-    // flush it now so `pre_staged_depth->valid` becomes true and skips the duplicate Dispatch!
-    if (pixel_format == PixelFormat::D24S8 && pre_staged_depth && !pre_staged_depth->valid &&
-        download.texture_level == 0) {
-        runtime.FlushDeferredDepthCopiesForTexture(Texture());
-    }
     const auto& drect = download.texture_rect;
     const u32 drw = drect.GetWidth();
     const u32 drh = drect.GetHeight();

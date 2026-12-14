@@ -44,24 +44,28 @@ u64 HashBytes(const void* data, std::size_t size, u64 seed = 1469598103934665603
     return h;
 }
 
-void EnsureWorkerUtilityQoS() noexcept {
-    thread_local int cur_qos = -1;
-    if (cur_qos != QOS_CLASS_UTILITY) {
-        // Keep async shader builds and binary archive serialization on utility QoS so they
-        // do not contend with AzaharMetal.Emu P-cores.
-        pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
-        cur_qos = QOS_CLASS_UTILITY;
+void SetWorkerQoS(qos_class_t qos) noexcept {
+    thread_local qos_class_t cur_qos = QOS_CLASS_UNSPECIFIED;
+    if (cur_qos != qos) {
+        pthread_set_qos_class_self_np(qos, 0);
+        cur_qos = qos;
     }
 }
 
+void EnsureWorkerUserInitiatedQoS() noexcept {
+    SetWorkerQoS(QOS_CLASS_USER_INITIATED);
+}
+
+void EnsureWorkerUtilityQoS() noexcept {
+    // Keep async shader builds and binary archive serialization on utility QoS so they
+    // do not contend with AzaharMetal.Emu P-cores.
+    SetWorkerQoS(QOS_CLASS_UTILITY);
+}
+
 void EnsureWorkerBackgroundQoS() noexcept {
-    thread_local int cur_qos = -1;
-    if (cur_qos != QOS_CLASS_BACKGROUND) {
-        // Boot manifest pre-warming runs strictly at background QoS on Apple Silicon E-cores
-        // so Dynarmic JIT compilation & UI never get preempted during startup.
-        pthread_set_qos_class_self_np(QOS_CLASS_BACKGROUND, 0);
-        cur_qos = QOS_CLASS_BACKGROUND;
-    }
+    // Boot manifest pre-warming runs strictly at background QoS on Apple Silicon E-cores
+    // so Dynarmic JIT compilation & UI never get preempted during startup.
+    SetWorkerQoS(QOS_CLASS_BACKGROUND);
 }
 
 void CanonicalizePipelineState(StaticPipelineInfo& st) noexcept {
@@ -267,7 +271,8 @@ MetalWorkerPool::~MetalWorkerPool() {
     threads.clear();
 }
 
-void MetalWorkerPool::QueueWork(std::function<void()> task) {
+void MetalWorkerPool::EnqueueTask(std::deque<std::function<void()>>& target_queue,
+                                  std::function<void()> task) {
     if (!task) return;
     if (threads.empty()) {
         @autoreleasepool {
@@ -291,19 +296,29 @@ void MetalWorkerPool::QueueWork(std::function<void()> task) {
     {
         std::scoped_lock lk{queue_mutex};
         if (stop) return;
-        queue.push_back(std::move(task));
+        target_queue.push_back(std::move(task));
     }
     work_cv.notify_one();
 }
 
+void MetalWorkerPool::QueueWork(std::function<void()> task) {
+    EnqueueTask(high_queue, std::move(task));
+}
+
+void MetalWorkerPool::QueueLowPriority(std::function<void()> task) {
+    EnqueueTask(low_queue, std::move(task));
+}
+
 void MetalWorkerPool::WaitForRequests() {
     std::unique_lock lk{queue_mutex};
-    idle_cv.wait(lk, [this] { return queue.empty() && active_tasks == 0; });
+    idle_cv.wait(lk, [this] {
+        return high_queue.empty() && low_queue.empty() && active_tasks == 0;
+    });
 }
 
 bool MetalWorkerPool::IsIdle() const {
     std::scoped_lock lk{queue_mutex};
-    return queue.empty() && active_tasks == 0;
+    return high_queue.empty() && low_queue.empty() && active_tasks == 0;
 }
 
 void* MetalWorkerPool::WorkerEntry(void* arg) {
@@ -318,14 +333,27 @@ void MetalWorkerPool::WorkerLoop() {
     }
     for (;;) {
         std::function<void()> task;
+        bool is_low = false;
         {
             std::unique_lock lk{queue_mutex};
-            work_cv.wait(lk, [this] { return stop || !queue.empty(); });
-            if (queue.empty() && stop) {
-                break;
+            work_cv.wait(lk, [this] {
+                return stop || !high_queue.empty() ||
+                       (!low_queue.empty() && active_low_tasks == 0);
+            });
+            if (!high_queue.empty()) {
+                task = std::move(high_queue.front());
+                high_queue.pop_front();
+            } else if (!low_queue.empty() && active_low_tasks == 0) {
+                task = std::move(low_queue.front());
+                low_queue.pop_front();
+                is_low = true;
+                ++active_low_tasks;
+            } else {
+                if (stop) {
+                    break;
+                }
+                continue;
             }
-            task = std::move(queue.front());
-            queue.pop_front();
             ++active_tasks;
         }
         @autoreleasepool {
@@ -351,7 +379,13 @@ void MetalWorkerPool::WorkerLoop() {
         {
             std::scoped_lock lk{queue_mutex};
             --active_tasks;
-            if (queue.empty() && active_tasks == 0) {
+            if (is_low) {
+                --active_low_tasks;
+                if (!low_queue.empty()) {
+                    work_cv.notify_one();
+                }
+            }
+            if (high_queue.empty() && low_queue.empty() && active_tasks == 0) {
                 idle_cv.notify_all();
             }
         }
@@ -361,8 +395,8 @@ void MetalWorkerPool::WorkerLoop() {
 PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
                              RenderManager& renderpass_cache_)
     : instance{instance_}, scheduler{scheduler_}, renderpass_cache{renderpass_cache_},
-      archive_worker{1, "AzaharMetal.Archive", 2u * 1024u * 1024u},
-      workers{2, "AzaharMetal.PSO", 2u * 1024u * 1024u} {
+      archive_worker{1, "AzaharMetal.Archive", 4u * 1024u * 1024u},
+      workers{2, "AzaharMetal.PSO", 4u * 1024u * 1024u} {
     profile.has_separable_shaders = false;
     profile.has_clip_planes = true;
     profile.has_geometry_shader = false;
@@ -582,7 +616,7 @@ void PipelineCache::OpenBinaryArchive() {
                         loaded = nil;
                     }
                     if (loaded) {
-                        read_archives4.push_back(loaded);
+                        read_archives4.push_back(ReadArchive4Entry{shard, loaded});
                         if (shard_bytes < smallest_shard_bytes) {
                             smallest_shard_bytes = shard_bytes;
                             smallest_shard_path = shard;
@@ -891,21 +925,21 @@ void PipelineCache::PrewarmFromManifest() {
     }
 
     for (auto& vs_e : standalone_vs) {
-        workers.QueueWork([this, entry = std::move(vs_e)]() {
+        workers.QueueLowPriority([this, entry = std::move(vs_e)]() {
             EnsureWorkerBackgroundQoS();
             if (stop_prewarm.load(std::memory_order_acquire)) return;
             EnsureVertexCompiled(entry);
         });
     }
     for (auto& fs_e : standalone_fs) {
-        workers.QueueWork([this, entry = std::move(fs_e)]() {
+        workers.QueueLowPriority([this, entry = std::move(fs_e)]() {
             EnsureWorkerBackgroundQoS();
             if (stop_prewarm.load(std::memory_order_acquire)) return;
             EnsureFragmentCompiled(entry);
         });
     }
     for (auto& job : pso_jobs) {
-        workers.QueueWork([this, job = std::move(job)]() {
+        workers.QueueLowPriority([this, job = std::move(job)]() {
             EnsureWorkerBackgroundQoS();
             if (stop_prewarm.load(std::memory_order_acquire)) return;
             bool expected = false;
@@ -1181,7 +1215,17 @@ void PipelineCache::SaveBinaryArchiveNow() {
             }
             if (loaded_shard) {
                 std::unique_lock alk{archive_mutex};
-                read_archives4.push_back(loaded_shard);
+                bool replaced_shard = false;
+                for (auto& existing : read_archives4) {
+                    if (existing.path == path) {
+                        existing.archive = loaded_shard;
+                        replaced_shard = true;
+                        break;
+                    }
+                }
+                if (!replaced_shard) {
+                    read_archives4.push_back(ReadArchive4Entry{path, loaded_shard});
+                }
                 std::error_code ec;
                 std::string next_shard;
                 u64 smallest_bytes = ~u64{0};
@@ -1458,6 +1502,17 @@ void PipelineCache::ClearMemoryCaches() {
         vs_msl_fn_cache.clear();
         vs_msl_lib_cache.clear();
         depth_stencil_cache.clear();
+        ResetBoundState();
+    }
+}
+
+void PipelineCache::TrimTransientMemory() {
+    std::scoped_lock lock{mutex};
+    @autoreleasepool {
+        vs_msl_fn_cache.clear();
+        vs_msl_lib_cache.clear();
+    }
+}
         current_vs.reset();
         current_fs.reset();
         current_vs_hash = 0;
@@ -1714,7 +1769,7 @@ bool PipelineCache::UseProgrammableVertexShader(const Pica::RegsInternal& regs,
         if (!entry->ready.load(std::memory_order_acquire) &&
             !entry->started.load(std::memory_order_acquire)) {
             workers.QueueWork([this, vs_entry = entry]() {
-                EnsureWorkerUtilityQoS();
+                EnsureWorkerUserInitiatedQoS();
                 EnsureVertexCompiled(vs_entry);
             });
         }
@@ -2266,7 +2321,12 @@ id<MTLRenderPipelineState> PipelineCache::TryLookupArchive4(
                 if (!alk.owns_lock() || read_archives4.empty()) {
                     return nil;
                 }
-                archives_snap = read_archives4;
+                archives_snap.reserve(read_archives4.size());
+                for (const auto& entry : read_archives4) {
+                    if (entry.archive) {
+                        archives_snap.push_back(entry.archive);
+                    }
+                }
             }
             MTL4LibraryFunctionDescriptor* vs_fd = [[MTL4LibraryFunctionDescriptor alloc] init];
             vs_fd.library = vs_lib;
@@ -2423,7 +2483,12 @@ id<MTLRenderPipelineState> PipelineCache::BuildRenderPipeline4(
                     alk.try_lock();
                 }
                 if (alk.owns_lock() && !read_archives4.empty()) {
-                    archives_snap = read_archives4;
+                    archives_snap.reserve(read_archives4.size());
+                    for (const auto& entry : read_archives4) {
+                        if (entry.archive) {
+                            archives_snap.push_back(entry.archive);
+                        }
+                    }
                 }
             }
 
@@ -2762,7 +2827,7 @@ bool PipelineCache::BindPipeline(const PipelineInfo& info, bool wait_built) {
             if (!archive_resolved) {
                 if (async_shaders && !must_wait) {
                     workers.QueueWork([pso_entry, finish_pso_build = std::move(finish_pso_build)]() {
-                        EnsureWorkerUtilityQoS();
+                        EnsureWorkerUserInitiatedQoS();
                         bool expected = false;
                         if (!pso_entry->started.compare_exchange_strong(
                                 expected, true, std::memory_order_acq_rel)) {
@@ -2819,7 +2884,7 @@ bool PipelineCache::BindPipeline(const PipelineInfo& info, bool wait_built) {
                         pso_mru_cursor = (pso_mru_cursor + 1u) % PSO_MRU_SIZE;
                     } else {
                         workers.QueueWork([finish_pso_build = std::move(finish_pso_build)]() {
-                            EnsureWorkerUtilityQoS();
+                            EnsureWorkerUserInitiatedQoS();
                             finish_pso_build(true);
                         });
                     }

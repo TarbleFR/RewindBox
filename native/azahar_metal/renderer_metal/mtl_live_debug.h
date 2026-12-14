@@ -107,6 +107,7 @@ private:
         u64 cur_arch_hits{0};
         u32 resolution_scale{1};
         bool memoryless_depth{false};
+        std::atomic<u32>* ram_mb_x10_out{nullptr};
     };
 
     struct PendingLogItem {

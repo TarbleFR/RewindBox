@@ -60,10 +60,11 @@ public:
 
     /// Checks if a Metal 4 present-queue event tick has completed on GPU.
     [[nodiscard]] bool IsPresentFree(u64 ptick) const noexcept;
+    void WaitPresent4(u64 ptick);
     [[nodiscard]] u64 NextPresentTick4() const noexcept { return present_seq4 + 1u; }
 
     /// Limits frames in flight to prevent GPU queue bloat and high input latency.
-    void LimitFramesInFlight(u32 max_in_flight = 3);
+    void LimitFramesInFlight(u32 max_in_flight = 2);
 
     /// Registers a hook invoked right before command buffer submission (e.g. EndRendering).
     void RegisterOnSubmit(std::function<void()>&& func) {
@@ -179,8 +180,8 @@ private:
     std::atomic<bool> backgrounded{false};
     std::atomic<u32> present_error_log_count{0};
 
-    static constexpr u32 kCmdSlotCount4 = 12;
-    static constexpr u32 kPresentSlotCount4 = 4;
+    static constexpr u32 kCmdSlotCount4 = 8;
+    static constexpr u32 kPresentSlotCount4 = 3;
     static constexpr u32 kInlineRingSize4 = 2u * 1024u * 1024u;
     static constexpr u32 kWriteStageFragment4 = 1u << 0;
     static constexpr u32 kWriteStageComputeBlit4 = 1u << 1;

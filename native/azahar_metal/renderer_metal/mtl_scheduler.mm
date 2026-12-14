@@ -6,6 +6,7 @@
 #import <QuartzCore/CAMetalLayer.h>
 
 #include <algorithm>
+#include <chrono>
 #include <string>
 
 #include "common/alignment.h"
@@ -628,6 +629,27 @@ void Scheduler::Wait(u64 tick) {
         Flush();
     }
     master_semaphore->Wait(tick);
+}
+
+void Scheduler::WaitPresent4(u64 ptick) {
+    if (ptick == 0 || ptick > present_seq4 || !present_event4) {
+        return;
+    }
+    if (present_event4.signaledValue >= ptick) {
+        return;
+    }
+#if RB_HAS_METAL4_SDK
+    if (@available(iOS 15.0, *)) {
+        const auto t0 = std::chrono::steady_clock::now();
+        [present_event4 waitUntilSignaledValue:ptick timeoutMS:5000];
+        const auto dt_ns = static_cast<u64>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now() - t0)
+                .count());
+        instance.Metrics().sync_waits.fetch_add(1, std::memory_order_relaxed);
+        instance.Metrics().sync_wait_ns.fetch_add(dt_ns, std::memory_order_relaxed);
+    }
+#endif
 }
 
 void Scheduler::LimitFramesInFlight(u32 max_in_flight) {
