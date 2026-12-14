@@ -1457,7 +1457,7 @@
     "native/melonx_metal/managed/MetalRenderer.cs": "dc3eb63fdb6c337584371014f954981591131d42b36c9368597104a62233454a",
     "native/melonx_metal/managed/MetalResourceArrays.cs": "2f6e8c617ffe4560bee485ad1ee92805d42d33c22eaa1d5571976e16bd1e5ba5",
     "native/melonx_metal/managed/MetalSampler.cs": "31c7743e0b6474aa167f25a5e618b2b5ab0569020873616f7d3c5840d689c071",
-    "native/melonx_metal/managed/MetalShaderProgram.cs": "34089e90a34e8b6603d5cf25a9e7a33aa8eef04cfae5ae35a0f75e46db36bc8d",
+    "native/melonx_metal/managed/MetalShaderProgram.cs": "29babc63af333e82de67ec5116d2f066aab2e857869785d3dd5d4aab7909dfb9",
     "native/melonx_metal/managed/MetalWindow.cs": "2a0262d26ee6f6deea53dbd174ea3d4e986cb72bb4dae003d4764c6fee0a6358"
   },
   "preparedMembers": {
@@ -1763,7 +1763,7 @@
     "src/Ryujinx.Library/Metal/MetalRenderer.cs": "dc3eb63fdb6c337584371014f954981591131d42b36c9368597104a62233454a",
     "src/Ryujinx.Library/Metal/MetalResourceArrays.cs": "2f6e8c617ffe4560bee485ad1ee92805d42d33c22eaa1d5571976e16bd1e5ba5",
     "src/Ryujinx.Library/Metal/MetalSampler.cs": "31c7743e0b6474aa167f25a5e618b2b5ab0569020873616f7d3c5840d689c071",
-    "src/Ryujinx.Library/Metal/MetalShaderProgram.cs": "34089e90a34e8b6603d5cf25a9e7a33aa8eef04cfae5ae35a0f75e46db36bc8d",
+    "src/Ryujinx.Library/Metal/MetalShaderProgram.cs": "29babc63af333e82de67ec5116d2f066aab2e857869785d3dd5d4aab7909dfb9",
     "src/Ryujinx.Library/Metal/MetalWindow.cs": "2a0262d26ee6f6deea53dbd174ea3d4e986cb72bb4dae003d4764c6fee0a6358"
   },
   "untouchedFixtureMembers": {

@@ -824,6 +824,7 @@ internal sealed class MetalProgram : IProgram
             if (_disposed == 0 && _vertexPointAttempted == 0 && _pointVertexEntry != null)
             {
                 byte[] spv = MetalDeferredStagePool.Decompress(_pointVertexEntry);
+                int status = (int)RbxMetalStatus.ErrInvalidArg;
                 if (spv.Length >= 20 &&
                     CompileSingleStage(
                         spv,
@@ -833,7 +834,7 @@ internal sealed class MetalProgram : IProgram
                         out var ptBindings,
                         out uint ptFirstVb,
                         out bool ptNeedsSizes,
-                        out int status))
+                        out status))
                 {
                     _vertexPointBindings = ptBindings;
                     _vertexPointFirstVbSlot = ptFirstVb;
