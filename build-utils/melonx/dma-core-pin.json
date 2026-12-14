@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "39aa3e40ef0fac45149b882c6772ce9e803552eb",
-  "run": 49345817714,
-  "job": 151857535861,
+  "source": "34ab68085401a8d8e0034174a5f779a48d57e0ac",
+  "run": 49387195451,
+  "job": 152001331133,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 16790236281,
-  "name": "MeloNX-engine-39aa3e40ef0fac45149b882c6772ce9e803552eb",
-  "bytes": 104773152,
-  "sha256": "95926d99b20835504404cea3f5e09c47e4176530bbd76c9cb86ca4e423ad0575",
-  "expiresAt": "2027-03-14T17:17:38Z",
+  "artifact": 16809910128,
+  "name": "MeloNX-engine-34ab68085401a8d8e0034174a5f779a48d57e0ac",
+  "bytes": 104841097,
+  "sha256": "564610dcb9a26eaa4b0f2821308e58c795282eb6574e1619a092b9c179a34ff0",
+  "expiresAt": "2027-03-14T20:38:23Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "c1e1fec4f871a2d5a598fb3d019ff605dcbc19084d75de2d6858b846390e7c61",
-      "bytes": 42314344
+      "sha256": "4003339ad7138f59ad8f5c3d9d9bc5c623f06ae62c8dd1ef41f76284fae339ec",
+      "bytes": 42363816
     },
     "iossimulator-arm64": {
-      "sha256": "a28e1a363b1362792805ec015696e80a7e7e70d177592cda0bc4e5cac51e3dda",
-      "bytes": 42661416
+      "sha256": "147d2ede3c5118d0a7ee6a19d7f3b7b212b084cd08dae26a67c25536b051e120",
+      "bytes": 42711272
     }
   },
   "identities": {
-    "ios-arm64": "b274740433810b05ae00caa377a836f87b76e10d0522c7a3d4c26d974cd45703",
-    "iossimulator-arm64": "89b4201e532c603a441400d673891b8a5a5b893d794f142f8a8b7fe98880c793"
+    "ios-arm64": "4c3b261645a7b0d43c629582dc73b5d1139d558b5f22a7453960c8f0b331bb02",
+    "iossimulator-arm64": "421cbeb5e38cea7a13e4d8dcfa58730e3d2755823d69fffaf72ebe40522acb5b"
   },
-  "contractSha256": "63b278ee146256b1991fbe3984485a401b7dbb279576b561090a4588e19f6401",
-  "resultSha256": "ce5d6d63253c36f8d63b1c5730bdedf4e8a99735d2accf0916207026823daab2",
-  "packagedFingerprint": "04b2ef30b1074d34f8311d5d182d661c82c832a1aaa0527c563a345a84eeab26",
+  "contractSha256": "86db0e23d0537eab2527a5c9f45b1518e81aeba574bbc77307788a87252a5d2a",
+  "resultSha256": "3893b85c89e6444fbab89ed9695248a3bc8c6820c3ac96abc84c92ad8b4c233a",
+  "packagedFingerprint": "7540203700e37856ff0042372240de04c527f2421beb6648cb3b229c3badd0d2",
   "replaces": {
-    "source": "0a8a6ab92cd1846b434b5839b0adfa050594ba58",
-    "run": 49321918521,
-    "artifact": 16773793211,
-    "packagedFingerprint": "4066cf3ea5338bef44581e12dc0354ea2d8b3d487f488c9518154d6c0dcc7bfb",
-    "reason": "Deep Metal engine introspection & hardening across native RHI + managed C# GAL + iOS host (39aa3e40e, building on Pass 2 eb71c61ee / dd4809962 / 16a9f74cb): native RHI AcquireDevice shared_ptr lifecycle, peer-Metal (Dolphin/Azahar/Beetle) refcounted deferred MTLResidencySet removals + batched commits, zero-alloc write-combined upload ring with GPU timeline guard, hardened MTLBinaryArchive (per-archive mutex, corrupt-file recovery, memory-warning bypass, .tmp verification), OpArrayLength kBufferSizeSlot=29 fallback, NSNotificationCenter UIApplication background drain + memory warning; managed C# 4 MiB compiler worker stacks (fixing iOS 512 KiB stack overflow), Monitor.Wait/PulseAll replacing ObjectDisposedException, archive_v2 async checkpoint every 64 PSOs, dead prewarm fix, OnNativeUnifiedRelease exception guard, CreateSharedCopyBuffer/strict CreateUnifiedBuffer, safe owned ReadBufferInternal, fixed occlusion query Reset/Report lifecycle, pre-render-pass UByte/topology expansion + LineLoop/primitive-restart + slice clears + ssboSizes clear + DepthWriteEnable/scissor/cull/state-elision + stale resource-array handle detection + 16ms frame pacing; keeps MoltenVK vulkan default & fallback and C-ABI v2 intact. Checked: melonx_metal_rhi_contract_test, 609 contract checks, MeloNX Metal RHI checks (run 49345817386, macOS GPU probe Sections 1-10 + iOS/sim archives + .NET 10), MeloNX native session host Step 5 (run 49343415982), MeloNX embedded engine (run 49345817714, NativeAOT ios-arm64 + iossimulator-arm64 + ABI + 2 ARM64 simulator sessions). Not delivered in an IPA and not measured on physical iPhone."
+    "source": "39aa3e40ef0fac45149b882c6772ce9e803552eb",
+    "run": 49345817714,
+    "artifact": 16790236281,
+    "packagedFingerprint": "04b2ef30b1074d34f8311d5d182d661c82c832a1aaa0527c563a345a84eeab26",
+    "reason": "Fix Metal black screen and multi-minute FromCache shader-cache startup stall observed on IPA 930 Segment 30 (34ab68085, building on 39aa3e40e + c5915d4a0): native RHI defaults mslOpts.enable_point_size_builtin=false unless RBX_METAL_SHADER_FLAG_ENABLE_POINT_SIZE is set on Vertex shaders (resolving MTLPrimitiveTopologyClassTriangle PSO failure repeated 131072x in FFT Ivalice), raises kMaxCompiledShaderCache & MTLBinaryArchive caps from 2048/1024 to 4096; managed C# GAL adds MetalDeferredStagePool (deduplicated Deflate-compressed SPIR-V deferred compilation for info.FromCache + immediate _sources release cutting up to 267 MiB retained LOH on Hogwarts Legacy and unblocking 2,451/13,543-program startup stalls), on-demand Point-topology vertex variant, bounded 256-entry negative graphics PSO cache, 2 demand + 2..4 background compile workers, and teardown RBX_METAL_ERR_CANCELLED log suppression; keeps MoltenVK vulkan default & fallback and C-ABI v2 intact. Checked: melonx_metal_rhi_contract_test, 609 contract checks, MeloNX Metal RHI checks (run 49387195379, macOS GPU probe Sections 1-11 + iOS/sim archives + .NET 10), MeloNX embedded engine (run 49387195451, NativeAOT ios-arm64 + iossimulator-arm64 + ABI + 2 ARM64 simulator sessions). Not delivered in an IPA and not measured on physical iPhone."
   }
 }
