@@ -919,7 +919,8 @@ rbx_metal_status_t rbx_metal_buffer_write(
             return RBX_METAL_ERR_INVALID_ARG;
         }
         bool gpuIdle = (!ctx->activeCmd &&
-                        ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire) >= ctx->nextCmdSeq);
+                        ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire) >=
+                            ctx->lastCommittedCmdSeq.load(std::memory_order_acquire));
         if (it->second.hostPtr && gpuIdle) {
             std::memcpy(static_cast<uint8_t *>(it->second.hostPtr) + offset, src, static_cast<size_t>(size));
             return RBX_METAL_OK;

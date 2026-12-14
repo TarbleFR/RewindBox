@@ -1258,14 +1258,24 @@ int main() {
         CHECK(rbx_metal_archive_open(dev, recPath.c_str(), &recArchive) == RBX_METAL_OK && recArchive != 0,
               "corrupt binary archive recovery failed");
 
+        rbx_metal_render_pipeline_desc_t recPsoDesc = psoDesc;
+        recPsoDesc.binary_archive = recArchive;
+        recPsoDesc.blends[0].write_mask = 0x7u;
+        rbx_metal_pipeline_t recRenderPso = 0;
+        rbx_metal_pipeline_t recComputePso = 0;
         rbx_metal_status_t stA = RBX_METAL_ERR_INTERNAL;
         rbx_metal_status_t stB = RBX_METAL_ERR_INTERNAL;
-        std::thread tA([&]() { stA = rbx_metal_archive_add_pipeline(dev, recArchive, hdPso); });
-        std::thread tB([&]() { stB = rbx_metal_archive_add_pipeline(dev, recArchive, lenPso); });
+        char errA[512]{};
+        char errB[512]{};
+        std::thread tA([&]() { stA = rbx_metal_render_pipeline_create(dev, &recPsoDesc, &recRenderPso, errA, sizeof(errA)); });
+        std::thread tB([&]() { stB = rbx_metal_compute_pipeline_create(dev, lenCs, recArchive, &recComputePso, errB, sizeof(errB)); });
         tA.join();
         tB.join();
-        CHECK(stA == RBX_METAL_OK && stB == RBX_METAL_OK, "concurrent archive_add_pipeline failed");
+        CHECK(stA == RBX_METAL_OK && recRenderPso != 0, errA);
+        CHECK(stB == RBX_METAL_OK && recComputePso != 0, errB);
         CHECK(rbx_metal_archive_serialize(dev, recArchive, recPath.c_str()) == RBX_METAL_OK, "recArchive serialize failed");
+        rbx_metal_pipeline_destroy(dev, recRenderPso);
+        rbx_metal_pipeline_destroy(dev, recComputePso);
         rbx_metal_archive_destroy(dev, recArchive);
         recArchive = 0;
         CHECK(std::filesystem::exists(recPath), "recArchive serialized file missing");
