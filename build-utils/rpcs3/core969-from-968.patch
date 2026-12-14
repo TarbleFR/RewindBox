@@ -1,0 +1,3002 @@
+diff --git a/rpcs3/Emu/RSX/Metal/MTLAPI.h b/rpcs3/Emu/RSX/Metal/MTLAPI.h
+index b7fe06e..c4afab4 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLAPI.h
++++ b/rpcs3/Emu/RSX/Metal/MTLAPI.h
+@@ -505,6 +505,7 @@ namespace mtl
+ 	// GPU progress: the queue signals the event once the work committed before the signal completed.
+ 	object new_shared_event(const object& device);
+ 	void signal_event(const object& queue, const object& event, u64 value);
++	void wait_event(const object& queue, const object& event, u64 value);
+ 	u64 signaled_value(const object& event);
+ 	bool wait_signaled_value(const object& event, u64 value, u64 timeout_ms);
+ 
+@@ -660,4 +661,12 @@ namespace mtl
+ 	void wait_for_drawable(const object& queue, const object& drawable);
+ 	void signal_drawable(const object& queue, const object& drawable);
+ 	void present(const object& drawable);
++
++	// Core 969 (Axis F): native Metal 4 Frame Generation via MTLFXFrameInterpolator (weak-loaded at runtime).
++	object frame_gen_create(const object& device, const object& compiler, const object& queue, std::string_view msl_source, std::string& error);
++	void frame_gen_destroy(object& fg);
++	bool frame_gen_record_real_frame(const object& fg, const object& command_buffer, const object& source_texture, u32 dst_width, u32 dst_height, f32 uv_scale_x, f32 uv_scale_y, bool reset_history);
++	void frame_gen_schedule_interpolated(const object& fg, void* layer, const object& queue, const object& handoff_event, u64 handoff_value,
++		u32 dst_width, u32 dst_height, f32 vp_x, f32 vp_y, f32 vp_w, f32 vp_h, f64 real_dt_ms, s32 thermal_state, bool allow_interpolate);
++	void frame_gen_settle_for_ios();
+ }
+diff --git a/rpcs3/Emu/RSX/Metal/MTLAPIApple.mm b/rpcs3/Emu/RSX/Metal/MTLAPIApple.mm
+index 8c59d9b..6c96abe 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLAPIApple.mm
++++ b/rpcs3/Emu/RSX/Metal/MTLAPIApple.mm
+@@ -13,18 +13,65 @@
+ #import <Foundation/Foundation.h>
+ #import <Metal/Metal.h>
+ #import <QuartzCore/CAMetalLayer.h>
++#import <objc/message.h>
+ 
+ #if !__has_feature(objc_arc)
+ #error "MTLAPIApple.mm must be compiled with -fobjc-arc"
+ #endif
+ 
+ #include <algorithm>
++#include <atomic>
++#include <cmath>
++#include <cstring>
++#include <dlfcn.h>
++#include <memory>
+ #include <mutex>
+ #include <shared_mutex>
+ #include <utility>
+ 
+ #define RBX_METAL4 API_AVAILABLE(ios(26.0), macos(26.0))
+ 
++// Core 969 (Axis F): Runtime Objective-C protocol declarations for MetalFX FrameInterpolator
++// (resolved dynamically via dlopen + NSClassFromString so targets lacking MetalFX link cleanly).
++API_AVAILABLE(ios(26.0), macos(26.0))
++@protocol RBXMTLFXFrameInterpolator <NSObject>
++@property(nonatomic, readonly) MTLTextureUsage colorTextureUsage;
++@property(nonatomic, readonly) MTLTextureUsage outputTextureUsage;
++@property(nonatomic, readonly) MTLTextureUsage depthTextureUsage;
++@property(nonatomic, readonly) MTLTextureUsage motionTextureUsage;
++@property(nonatomic, retain) id<MTLTexture> colorTexture;
++@property(nonatomic, retain) id<MTLTexture> prevColorTexture;
++@property(nonatomic, retain) id<MTLTexture> depthTexture;
++@property(nonatomic, retain) id<MTLTexture> motionTexture;
++@property(nonatomic, retain) id<MTLTexture> outputTexture;
++@property(nonatomic) float motionVectorScaleX;
++@property(nonatomic) float motionVectorScaleY;
++@property(nonatomic) float deltaTime;
++@property(nonatomic) float nearPlane;
++@property(nonatomic) float farPlane;
++@property(nonatomic) float fieldOfView;
++@property(nonatomic) float aspectRatio;
++@property(nonatomic) float jitterOffsetX;
++@property(nonatomic) float jitterOffsetY;
++@property(nonatomic, getter=isDepthReversed) BOOL depthReversed;
++@property(nonatomic) BOOL shouldResetHistory;
++@property(nonatomic, retain) id<MTLFence> fence;
++- (void)encodeToCommandBuffer:(id<MTL4CommandBuffer>)commandBuffer;
++@end
++
++API_AVAILABLE(ios(26.0), macos(26.0))
++@protocol RBXMTLFXFrameInterpolatorDescriptor <NSObject>
++@property(nonatomic) MTLPixelFormat colorTextureFormat;
++@property(nonatomic) MTLPixelFormat outputTextureFormat;
++@property(nonatomic) MTLPixelFormat depthTextureFormat;
++@property(nonatomic) MTLPixelFormat motionTextureFormat;
++@property(nonatomic) NSUInteger inputWidth;
++@property(nonatomic) NSUInteger inputHeight;
++@property(nonatomic) NSUInteger outputWidth;
++@property(nonatomic) NSUInteger outputHeight;
++- (nullable id<RBXMTLFXFrameInterpolator>)newFrameInterpolatorWithDevice:(id<MTLDevice>)device compiler:(id<MTL4Compiler>)compiler;
++@end
++
+ namespace mtl
+ {
+ 	// The enumerators of MTLAPI.h carry the numeric values of their Metal constants.
+@@ -530,6 +577,24 @@ namespace mtl
+ 		}
+ 	}
+ 
++	RBX_METAL4 void wait_event(const object& queue, const object& event, u64 value)
++	{
++		@autoreleasepool
++		{
++			if (!queue || !event)
++			{
++				return;
++			}
++			@try
++			{
++				[as<id<MTL4CommandQueue>>(queue) waitForEvent:as<id<MTLSharedEvent>>(event) value:value];
++			}
++			@catch (NSException*)
++			{
++			}
++		}
++	}
++
+ 	u64 signaled_value(const object& event)
+ 	{
+ 		return event ? as<id<MTLSharedEvent>>(event).signaledValue : 0;
+@@ -1855,4 +1920,810 @@ namespace mtl
+ 			}
+ 		}
+ 	}
++
++	// ---------------------------------------------------------------------------------------------------------------
++	// Core 969 (Axis F): Metal 4 Frame Generation (MTLFXFrameInterpolator + 1/4-res optical flow)
++	// ---------------------------------------------------------------------------------------------------------------
++	namespace
++	{
++		struct FrameGenState;
++
++		static bool ensure_metalfx_loaded() noexcept
++		{
++			static std::once_flag s_once;
++			static bool s_loaded = false;
++			std::call_once(s_once, []()
++			{
++				if (NSClassFromString(@"MTLFXFrameInterpolatorDescriptor") != Nil)
++				{
++					s_loaded = true;
++					return;
++				}
++				void* h = dlopen("/System/Library/Frameworks/MetalFX.framework/MetalFX", RTLD_LAZY | RTLD_LOCAL);
++				if (!h)
++				{
++					h = dlopen("/System/Library/PrivateFrameworks/MetalFX.framework/MetalFX", RTLD_LAZY | RTLD_LOCAL);
++				}
++				(void)h;
++				s_loaded = (NSClassFromString(@"MTLFXFrameInterpolatorDescriptor") != Nil);
++			});
++			return s_loaded;
++		}
++
++		struct FrameGenPendingParams
++		{
++			void* layer = nullptr;
++			object queue;
++			object handoff_event;
++			u64 handoff_value = 0;
++			u32 dst_width = 0;
++			u32 dst_height = 0;
++			f32 vp_x = 0.f;
++			f32 vp_y = 0.f;
++			f32 vp_w = 0.f;
++			f32 vp_h = 0.f;
++			f32 dt_s = 0.033f;
++			u32 curr_slot = 0;
++			u32 prev_slot = 1;
++			bool reset_history = true;
++		};
++
++		struct FrameGenState
++		{
++			object device;
++			object compiler;
++			object queue;
++			object library;
++			object pso_luma;
++			object pso_flow;
++			object pso_blit;
++			object pso_blit_present;
++			object table_compute;
++			object table_render;
++			object sampler;
++			object param_buf_capture[2];
++			object param_buf_present;
++
++			object residency;
++			std::array<object, 2> half_color;
++			std::array<object, 2> luma;
++			object motion_tex;
++			object depth_tex;
++			object output_tex;
++			object interpolator;
++			object fi_fence;
++
++			std::array<object, 2> follow_allocs;
++			object follow_cb;
++			object follow_event;
++
++			u32 dim_dst_w = 0;
++			u32 dim_dst_h = 0;
++			u32 interp_w = 0;
++			u32 interp_h = 0;
++			u32 mv_w = 0;
++			u32 mv_h = 0;
++			bool depth_cleared = false;
++
++			u32 curr_slot = 0;
++			u32 capture_seq = 0;
++			u64 history_count = 0;
++			bool reset_next = true;
++
++			dispatch_queue_t serial_q = nullptr;
++			std::mutex mtx;
++			std::atomic<u64> generation{0};
++			std::atomic<bool> paused{false};
++			std::atomic<bool> shutting_down{false};
++			u64 follow_submitted = 0;
++			FrameGenPendingParams pending{};
++
++			RBX_METAL4 bool create_base(const object& dev, const object& comp, const object& q, std::string_view msl_source, std::string& error)
++			{
++				if (!dev || !comp || !q || !ensure_metalfx_loaded())
++				{
++					error = "MetalFX FrameInterpolator unavailable";
++					return false;
++				}
++				if (@available(iOS 26.0, macOS 26.0, *))
++				{
++					Class cls = NSClassFromString(@"MTLFXFrameInterpolatorDescriptor");
++					id<MTLDevice> mdev = as<id<MTLDevice>>(dev);
++					if (!cls || !mdev)
++					{
++						error = "MTLFXFrameInterpolatorDescriptor missing";
++						return false;
++					}
++					SEL sup_m4 = NSSelectorFromString(@"supportsMetal4FX:");
++					if (![(id)cls respondsToSelector:sup_m4])
++					{
++						error = "supportsMetal4FX selector missing";
++						return false;
++					}
++					using FnBoolDev = BOOL (*)(id, SEL, id<MTLDevice>);
++					if (!((FnBoolDev)objc_msgSend)((id)cls, sup_m4, mdev))
++					{
++						error = "device does not support Metal4FX FrameInterpolator";
++						return false;
++					}
++				}
++				else
++				{
++					error = "requires iOS 26 / macOS 26";
++					return false;
++				}
++
++				library = compile_library(comp, msl_source, library_options{}, error);
++				if (!library)
++				{
++					return false;
++				}
++
++				pso_luma = new_compute_pipeline(comp, library, "fg_downsample_luma", "FG Luma", error);
++				if (!pso_luma) return false;
++				pso_flow = new_compute_pipeline(comp, library, "fg_optical_flow_5x5", "FG Flow", error);
++				if (!pso_flow) return false;
++
++				render_pipeline_descriptor rdesc{};
++				rdesc.library = library;
++				rdesc.vertex_function = "fg_blit_vertex";
++				rdesc.fragment_function = "fg_blit_fragment";
++				rdesc.color[0].format = pixel_format::bgra8_unorm;
++				rdesc.color[0].write_mask = write_all;
++				rdesc.sample_count = 1;
++				rdesc.label = "FG Blit";
++				pso_blit = new_render_pipeline(comp, rdesc, error);
++				if (!pso_blit) return false;
++				pso_blit_present = pso_blit;
++
++				table_compute = new_argument_table(dev, 1, 3, 1);
++				table_render = new_argument_table(dev, 1, 1, 1);
++				sampler_descriptor sdesc{};
++				sdesc.min_filter = sampler_min_mag_filter::linear;
++				sdesc.mag_filter = sampler_min_mag_filter::linear;
++				sdesc.address_s = sampler_address_mode::clamp_to_edge;
++				sdesc.address_t = sampler_address_mode::clamp_to_edge;
++				sampler = new_sampler(dev, sdesc);
++
++				param_buf_capture[0] = new_buffer(dev, 64, storage_mode::shared);
++				param_buf_capture[1] = new_buffer(dev, 64, storage_mode::shared);
++				param_buf_present = new_buffer(dev, 64, storage_mode::shared);
++				follow_allocs[0] = new_command_allocator(dev);
++				follow_allocs[1] = new_command_allocator(dev);
++				follow_cb = new_command_buffer(dev);
++				follow_event = new_shared_event(dev);
++				residency = new_residency_set(dev, 64);
++
++				if (!table_compute || !table_render || !sampler || !param_buf_capture[0] || !param_buf_capture[1] ||
++					!param_buf_present || !follow_allocs[0] || !follow_allocs[1] || !follow_cb || !follow_event || !residency)
++				{
++					error = "FrameGen resource creation failed";
++					return false;
++				}
++
++				residency_add(residency, param_buf_capture[0]);
++				residency_add(residency, param_buf_capture[1]);
++				residency_add(residency, param_buf_present);
++				residency_commit(residency);
++				queue_add_residency_set(q, residency);
++
++				device = dev;
++				compiler = comp;
++				queue = q;
++				serial_q = dispatch_queue_create("com.rewindbox.rpcs3.metal4.framegen", DISPATCH_QUEUE_SERIAL);
++				return serial_q != nullptr;
++			}
++
++			RBX_METAL4 bool ensure_targets(u32 dst_w, u32 dst_h)
++			{
++				const u32 cl_w = std::clamp(dst_w, 128u, 3840u);
++				const u32 cl_h = std::clamp(dst_h, 128u, 2160u);
++				if (interpolator && dim_dst_w == cl_w && dim_dst_h == cl_h)
++				{
++					return true;
++				}
++
++				// Wait for any in-flight follow-up GPU work before replacing MetalFX / textures.
++				if (follow_event && follow_submitted > 0)
++				{
++					wait_signaled_value(follow_event, follow_submitted, 500);
++				}
++
++				auto remove_tex = [&](object& o)
++				{
++					if (o && residency)
++					{
++						residency_remove(residency, o);
++					}
++					o.reset();
++				};
++				remove_tex(half_color[0]);
++				remove_tex(half_color[1]);
++				remove_tex(luma[0]);
++				remove_tex(luma[1]);
++				remove_tex(motion_tex);
++				remove_tex(depth_tex);
++				remove_tex(output_tex);
++				interpolator.reset();
++				fi_fence.reset();
++
++				const u32 new_mv_w = std::max<u32>(cl_w / 4u, 16u);
++				const u32 new_mv_h = std::max<u32>(cl_h / 4u, 16u);
++				const u32 new_interp_w = new_mv_w * 2u;
++				const u32 new_interp_h = new_mv_h * 2u;
++
++				MTLTextureUsage color_u = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
++				MTLTextureUsage out_u = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget;
++				MTLTextureUsage depth_u = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
++				MTLTextureUsage motion_u = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
++
++				if (@available(iOS 26.0, macOS 26.0, *))
++				{
++					@try
++					{
++						Class cls = NSClassFromString(@"MTLFXFrameInterpolatorDescriptor");
++						id<MTLDevice> mdev = as<id<MTLDevice>>(device);
++						id<MTL4Compiler> mcomp = as<id<MTL4Compiler>>(compiler);
++						if (!cls || !mdev || !mcomp)
++						{
++							return false;
++						}
++						id<RBXMTLFXFrameInterpolatorDescriptor> desc = (id<RBXMTLFXFrameInterpolatorDescriptor>)[[cls alloc] init];
++						if (!desc || ![(id)desc respondsToSelector:@selector(newFrameInterpolatorWithDevice:compiler:)])
++						{
++							return false;
++						}
++						desc.colorTextureFormat = MTLPixelFormatBGRA8Unorm;
++						desc.outputTextureFormat = MTLPixelFormatBGRA8Unorm;
++						desc.depthTextureFormat = MTLPixelFormatR32Float;
++						desc.motionTextureFormat = MTLPixelFormatRG16Float;
++						desc.inputWidth = new_mv_w;
++						desc.inputHeight = new_mv_h;
++						desc.outputWidth = new_interp_w;
++						desc.outputHeight = new_interp_h;
++
++						id<RBXMTLFXFrameInterpolator> fi4 = [desc newFrameInterpolatorWithDevice:mdev compiler:mcomp];
++						if (!fi4)
++						{
++							return false;
++						}
++						id<MTLFence> fence = [mdev newFence];
++						if (fence && [fi4 respondsToSelector:@selector(setFence:)])
++						{
++							fi4.fence = fence;
++						}
++						color_u |= [fi4 colorTextureUsage];
++						out_u |= [fi4 outputTextureUsage];
++						depth_u |= [fi4 depthTextureUsage];
++						motion_u |= [fi4 motionTextureUsage];
++
++						interpolator = keep(fi4);
++						fi_fence = keep(fence);
++					}
++					@catch (NSException*)
++					{
++						return false;
++					}
++				}
++				else
++				{
++					return false;
++				}
++
++				auto make_tex = [&](MTLPixelFormat pf, u32 tw, u32 th, MTLTextureUsage u) -> object
++				{
++					@try
++					{
++						MTLTextureDescriptor* td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:pf width:tw height:th mipmapped:NO];
++						td.storageMode = MTLStorageModePrivate;
++						td.usage = u;
++						id<MTLTexture> t = [as<id<MTLDevice>>(device) newTextureWithDescriptor:td];
++						object obj = keep(t);
++						if (obj && residency)
++						{
++							residency_add(residency, obj);
++						}
++						return obj;
++					}
++					@catch (NSException*)
++					{
++						return {};
++					}
++				};
++
++				half_color[0] = make_tex(MTLPixelFormatBGRA8Unorm, new_interp_w, new_interp_h, color_u);
++				half_color[1] = make_tex(MTLPixelFormatBGRA8Unorm, new_interp_w, new_interp_h, color_u);
++				luma[0] = make_tex(MTLPixelFormatR16Float, new_mv_w, new_mv_h, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite);
++				luma[1] = make_tex(MTLPixelFormatR16Float, new_mv_w, new_mv_h, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite);
++				motion_tex = make_tex(MTLPixelFormatRG16Float, new_mv_w, new_mv_h, motion_u);
++				depth_tex = make_tex(MTLPixelFormatR32Float, new_mv_w, new_mv_h, depth_u);
++				output_tex = make_tex(MTLPixelFormatBGRA8Unorm, new_interp_w, new_interp_h, out_u);
++
++				if (!half_color[0] || !half_color[1] || !luma[0] || !luma[1] || !motion_tex || !depth_tex || !output_tex)
++				{
++					residency_commit(residency);
++					return false;
++				}
++
++				residency_commit(residency);
++				dim_dst_w = cl_w;
++				dim_dst_h = cl_h;
++				mv_w = new_mv_w;
++				mv_h = new_mv_h;
++				interp_w = new_interp_w;
++				interp_h = new_interp_h;
++				depth_cleared = false;
++				history_count = 0;
++				reset_next = true;
++				return true;
++			}
++
++			RBX_METAL4 void run_follow_up(u64 expected_gen)
++			{
++				@autoreleasepool
++				{
++					FrameGenPendingParams job{};
++					{
++						std::lock_guard lk(mtx);
++						if (shutting_down.load(std::memory_order_acquire) || paused.load(std::memory_order_acquire) ||
++							generation.load(std::memory_order_acquire) != expected_gen)
++						{
++							return;
++						}
++						job = pending;
++					}
++
++					if (!job.layer || !job.queue || !interpolator || !half_color[0] || !half_color[1] || !output_tex)
++					{
++						return;
++					}
++
++					// Drain older follow-up work using the ping-pong allocator slot.
++					const u64 slot = follow_submitted % 2u;
++					if (follow_submitted >= 2u)
++					{
++						wait_signaled_value(follow_event, follow_submitted - 1u, 30);
++					}
++
++					// Re-check cancellation right before touching layer/drawable.
++					if (shutting_down.load(std::memory_order_acquire) || paused.load(std::memory_order_acquire) ||
++						generation.load(std::memory_order_acquire) != expected_gen)
++					{
++						return;
++					}
++
++					object drawable = next_drawable(job.layer);
++					if (!drawable)
++					{
++						return;
++					}
++					object drawable_tex = drawable_texture(drawable);
++					if (!drawable_tex)
++					{
++						return;
++					}
++
++					if (shutting_down.load(std::memory_order_acquire) || paused.load(std::memory_order_acquire) ||
++						generation.load(std::memory_order_acquire) != expected_gen)
++					{
++						return;
++					}
++
++					const object& alloc = follow_allocs[slot];
++					reset_command_allocator(alloc);
++					begin_command_buffer(follow_cb, alloc, "Metal4 FrameGen");
++
++					// Initialize dummy R32Float depth texture once in GPU-private memory.
++					if (!depth_cleared)
++					{
++						render_pass_descriptor dp{};
++						dp.color[0].texture = depth_tex;
++						dp.color[0].load = load_action::clear;
++						dp.color[0].store = store_action::store;
++						dp.color[0].clear = { 0.5, 0.0, 0.0, 1.0 };
++						dp.render_target_width = mv_w;
++						dp.render_target_height = mv_h;
++						if (object denc = begin_render_pass(follow_cb, dp, "FG Depth Init"))
++						{
++							end_encoding(denc);
++						}
++						depth_cleared = true;
++					}
++
++					// Compute pass: 1/4-res luma for prev + curr, then 5x5 Lucas-Kanade optical flow.
++					if (object cenc = begin_compute(follow_cb, "FG Luma & Motion"))
++					{
++						barrier_after_queue_stages(cenc, barrier_all, barrier_dispatch);
++						const size3 luma_threads{ 16, 16, 1 };
++						const size3 luma_groups{ (mv_w + 15u) / 16u, (mv_h + 15u) / 16u, 1 };
++
++						set_compute_pipeline(cenc, pso_luma);
++						table_set_texture(table_compute, half_color[job.prev_slot], 0);
++						table_set_texture(table_compute, luma[job.prev_slot], 1);
++						set_compute_argument_table(cenc, table_compute);
++						dispatch_threadgroups(cenc, luma_groups, luma_threads);
++
++						table_set_texture(table_compute, half_color[job.curr_slot], 0);
++						table_set_texture(table_compute, luma[job.curr_slot], 1);
++						set_compute_argument_table(cenc, table_compute);
++						dispatch_threadgroups(cenc, luma_groups, luma_threads);
++
++						barrier_after_encoder_stages(cenc, barrier_dispatch, barrier_dispatch);
++
++						set_compute_pipeline(cenc, pso_flow);
++						table_set_texture(table_compute, luma[job.prev_slot], 0);
++						table_set_texture(table_compute, luma[job.curr_slot], 1);
++						table_set_texture(table_compute, motion_tex, 2);
++						set_compute_argument_table(cenc, table_compute);
++						dispatch_threadgroups(cenc, luma_groups, luma_threads);
++
++						end_encoding(cenc);
++					}
++
++					// MetalFX 4 interpolation pass.
++					if (@available(iOS 26.0, macOS 26.0, *))
++					{
++						id<RBXMTLFXFrameInterpolator> fi4 = as<id<RBXMTLFXFrameInterpolator>>(interpolator);
++						id<MTL4CommandBuffer> mcb = as<id<MTL4CommandBuffer>>(follow_cb);
++						if (fi4 && mcb)
++						{
++							fi4.colorTexture = as<id<MTLTexture>>(half_color[job.curr_slot]);
++							fi4.prevColorTexture = as<id<MTLTexture>>(half_color[job.prev_slot]);
++							fi4.depthTexture = as<id<MTLTexture>>(depth_tex);
++							fi4.motionTexture = as<id<MTLTexture>>(motion_tex);
++							fi4.outputTexture = as<id<MTLTexture>>(output_tex);
++							fi4.motionVectorScaleX = 1.0f;
++							fi4.motionVectorScaleY = 1.0f;
++							fi4.deltaTime = job.dt_s;
++							fi4.nearPlane = 0.1f;
++							fi4.farPlane = 1000.0f;
++							fi4.fieldOfView = 60.0f;
++							fi4.aspectRatio = static_cast<float>(interp_w) / static_cast<float>(std::max(interp_h, 1u));
++							fi4.jitterOffsetX = 0.0f;
++							fi4.jitterOffsetY = 0.0f;
++							fi4.depthReversed = NO;
++							fi4.shouldResetHistory = job.reset_history ? YES : NO;
++							[fi4 encodeToCommandBuffer:mcb];
++							fi4.colorTexture = nil;
++							fi4.prevColorTexture = nil;
++							fi4.depthTexture = nil;
++							fi4.motionTexture = nil;
++							fi4.outputTexture = nil;
++						}
++					}
++
++					// Present interpolated frame into drawable with matching aspect viewport.
++					render_pass_descriptor rp{};
++					rp.color[0].texture = drawable_tex;
++					rp.color[0].load = load_action::clear;
++					rp.color[0].store = store_action::store;
++					rp.color[0].clear = { 0.0, 0.0, 0.0, 1.0 };
++					rp.render_target_width = job.dst_width;
++					rp.render_target_height = job.dst_height;
++					if (object renc = begin_render_pass(follow_cb, rp, "FG Present"))
++					{
++						barrier_after_queue_stages(renc, barrier_all, barrier_vertex | barrier_fragment);
++						const f32 uv_sb[4] = { 1.0f, 1.0f, 0.0f, 0.0f };
++						if (void* ptr = buffer_contents(param_buf_present))
++						{
++							std::memcpy(ptr, uv_sb, sizeof(uv_sb));
++						}
++						set_render_pipeline(renc, pso_blit_present);
++						set_cull_mode(renc, cull_mode::none);
++						set_viewport(renc, { job.vp_x, job.vp_y, job.vp_w, job.vp_h, 0.0, 1.0 });
++						set_scissor(renc, { 0, 0, job.dst_width, job.dst_height });
++						table_set_buffer(table_render, param_buf_present, 0, 0);
++						table_set_texture(table_render, output_tex, 0);
++						table_set_sampler(table_render, sampler, 0);
++						set_argument_table(renc, table_render, stage_vertex | stage_fragment);
++						draw_primitives(renc, primitive_type::triangle_strip, 0, 4);
++						end_encoding(renc);
++					}
++
++					end_command_buffer(follow_cb);
++
++					// Sync against the real frame's handoff signal on the queue before committing.
++					if (job.handoff_event && job.handoff_value != 0)
++					{
++						wait_event(job.queue, job.handoff_event, job.handoff_value);
++					}
++					wait_for_drawable(job.queue, drawable);
++					commit(job.queue, follow_cb);
++					++follow_submitted;
++					signal_event(job.queue, follow_event, follow_submitted);
++					signal_drawable(job.queue, drawable);
++					present(drawable);
++				}
++			}
++
++			RBX_METAL4 void settle()
++			{
++				paused.store(true, std::memory_order_release);
++				generation.fetch_add(1, std::memory_order_acq_rel);
++				if (serial_q)
++				{
++					dispatch_sync_f(serial_q, nullptr, [](void*) {});
++				}
++				if (follow_event && follow_submitted > 0)
++				{
++					wait_signaled_value(follow_event, follow_submitted, 500);
++				}
++			}
++
++			RBX_METAL4 void shutdown()
++			{
++				shutting_down.store(true, std::memory_order_release);
++				settle();
++				if (queue && residency)
++				{
++					// Note: MTL4CommandQueue removeResidencySet if selector present, else residency stays harmless until queue dies.
++					id<MTL4CommandQueue> mq = as<id<MTL4CommandQueue>>(queue);
++					id<MTLResidencySet> mr = as<id<MTLResidencySet>>(residency);
++					SEL rem = NSSelectorFromString(@"removeResidencySet:");
++					if (mq && mr && [(id)mq respondsToSelector:rem])
++					{
++						using FnRem = void (*)(id, SEL, id);
++						((FnRem)objc_msgSend)((id)mq, rem, (id)mr);
++					}
++				}
++				interpolator.reset();
++				fi_fence.reset();
++				half_color[0].reset();
++				half_color[1].reset();
++				luma[0].reset();
++				luma[1].reset();
++				motion_tex.reset();
++				depth_tex.reset();
++				output_tex.reset();
++				follow_cb.reset();
++				follow_allocs[0].reset();
++				follow_allocs[1].reset();
++				follow_event.reset();
++				residency.reset();
++				param_buf_capture[0].reset();
++				param_buf_capture[1].reset();
++				param_buf_present.reset();
++				sampler.reset();
++				table_render.reset();
++				table_compute.reset();
++				pso_blit.reset();
++				pso_flow.reset();
++				pso_luma.reset();
++				library.reset();
++				compiler.reset();
++				queue.reset();
++				device.reset();
++				serial_q = nullptr;
++			}
++		};
++
++		struct FrameGenDispatchToken
++		{
++			std::weak_ptr<FrameGenState> state;
++			u64 expected_gen = 0;
++		};
++
++		RBX_METAL4 void framegen_timer_trampoline(void* ctx)
++		{
++			std::unique_ptr<FrameGenDispatchToken> tok(static_cast<FrameGenDispatchToken*>(ctx));
++			if (tok)
++			{
++				if (auto st = tok->state.lock())
++				{
++					st->run_follow_up(tok->expected_gen);
++				}
++			}
++		}
++	}
++}
++
++@interface RBXMTL4FrameGenHolder : NSObject
++{
++@public
++	std::shared_ptr<mtl::FrameGenState> cpp;
++}
++@end
++
++@implementation RBXMTL4FrameGenHolder
++- (void)dealloc
++{
++	if (@available(iOS 26.0, macOS 26.0, *))
++	{
++		if (cpp)
++		{
++			cpp->shutdown();
++		}
++	}
++}
++@end
++
++namespace mtl
++{
++	namespace
++	{
++		std::mutex g_active_fg_mtx;
++		__weak RBXMTL4FrameGenHolder* g_active_fg_holder = nil;
++	}
++
++	RBX_METAL4 object frame_gen_create(const object& device, const object& compiler, const object& queue, std::string_view msl_source, std::string& error)
++	{
++		@autoreleasepool
++		{
++			auto st = std::make_shared<FrameGenState>();
++			if (!st->create_base(device, compiler, queue, msl_source, error))
++			{
++				return {};
++			}
++			RBXMTL4FrameGenHolder* holder = [[RBXMTL4FrameGenHolder alloc] init];
++			holder->cpp = std::move(st);
++			{
++				std::lock_guard lk(g_active_fg_mtx);
++				g_active_fg_holder = holder;
++			}
++			return keep(holder);
++		}
++	}
++
++	RBX_METAL4 void frame_gen_destroy(object& fg)
++	{
++		@autoreleasepool
++		{
++			if (!fg)
++			{
++				return;
++			}
++			RBXMTL4FrameGenHolder* holder = as<RBXMTL4FrameGenHolder*>(fg);
++			{
++				std::lock_guard lk(g_active_fg_mtx);
++				if (g_active_fg_holder == holder)
++				{
++					g_active_fg_holder = nil;
++				}
++			}
++			if (holder && holder->cpp)
++			{
++				holder->cpp->shutdown();
++			}
++			fg.reset();
++		}
++	}
++
++	RBX_METAL4 bool frame_gen_record_real_frame(const object& fg, const object& command_buffer, const object& source_texture,
++		u32 dst_width, u32 dst_height, f32 uv_scale_x, f32 uv_scale_y, bool reset_history)
++	{
++		@autoreleasepool
++		{
++			if (!fg || !command_buffer || !source_texture || !dst_width || !dst_height)
++			{
++				return false;
++			}
++			RBXMTL4FrameGenHolder* holder = as<RBXMTL4FrameGenHolder*>(fg);
++			if (!holder || !holder->cpp)
++			{
++				return false;
++			}
++			FrameGenState& st = *holder->cpp;
++			if (st.shutting_down.load(std::memory_order_acquire))
++			{
++				return false;
++			}
++
++			// Cancel any stale scheduled follow-up from the previous real frame.
++			st.generation.fetch_add(1, std::memory_order_acq_rel);
++			st.paused.store(false, std::memory_order_release);
++
++			if (!st.ensure_targets(dst_width, dst_height))
++			{
++				return false;
++			}
++
++			if (reset_history)
++			{
++				st.reset_next = true;
++			}
++
++			const u32 slot = st.curr_slot ^ 1u;
++			st.curr_slot = slot;
++			st.history_count = reset_history ? 1u : (st.history_count + 1u);
++
++			const f32 uv_sb[4] = { uv_scale_x, uv_scale_y, 0.0f, 0.0f };
++			const object& pbuf = st.param_buf_capture[st.capture_seq & 1u];
++			++st.capture_seq;
++			if (void* ptr = buffer_contents(pbuf))
++			{
++				std::memcpy(ptr, uv_sb, sizeof(uv_sb));
++			}
++
++			render_pass_descriptor rp{};
++			rp.color[0].texture = st.half_color[slot];
++			rp.color[0].load = load_action::dont_care;
++			rp.color[0].store = store_action::store;
++			rp.render_target_width = st.interp_w;
++			rp.render_target_height = st.interp_h;
++			if (object enc = begin_render_pass(command_buffer, rp, "FG Capture"))
++			{
++				set_render_pipeline(enc, st.pso_blit);
++				set_cull_mode(enc, cull_mode::none);
++				set_viewport(enc, { 0.0, 0.0, static_cast<f64>(st.interp_w), static_cast<f64>(st.interp_h), 0.0, 1.0 });
++				set_scissor(enc, { 0, 0, st.interp_w, st.interp_h });
++				table_set_buffer(st.table_render, pbuf, 0, 0);
++				table_set_texture(st.table_render, source_texture, 0);
++				table_set_sampler(st.table_render, st.sampler, 0);
++				set_argument_table(enc, st.table_render, stage_vertex | stage_fragment);
++				draw_primitives(enc, primitive_type::triangle_strip, 0, 4);
++				end_encoding(enc);
++				return true;
++			}
++			return false;
++		}
++	}
++
++	RBX_METAL4 void frame_gen_schedule_interpolated(const object& fg, void* layer, const object& queue,
++		const object& handoff_event, u64 handoff_value, u32 dst_width, u32 dst_height,
++		f32 vp_x, f32 vp_y, f32 vp_w, f32 vp_h, f64 real_dt_ms, s32 thermal_state, bool allow_interpolate)
++	{
++		@autoreleasepool
++		{
++			if (!fg || !layer || !queue)
++			{
++				return;
++			}
++			RBXMTL4FrameGenHolder* holder = as<RBXMTL4FrameGenHolder*>(fg);
++			if (!holder || !holder->cpp)
++			{
++				return;
++			}
++			FrameGenState& st = *holder->cpp;
++			if (!allow_interpolate || st.shutting_down.load(std::memory_order_acquire) ||
++				st.paused.load(std::memory_order_acquire) || st.history_count < 2 ||
++				thermal_state >= 2 || real_dt_ms < 12.0 || real_dt_ms > 110.0)
++			{
++				return;
++			}
++
++			const u64 gen = st.generation.fetch_add(1, std::memory_order_acq_rel) + 1u;
++			{
++				std::lock_guard lk(st.mtx);
++				st.pending.layer = layer;
++				st.pending.queue = queue;
++				st.pending.handoff_event = handoff_event;
++				st.pending.handoff_value = handoff_value;
++				st.pending.dst_width = dst_width;
++				st.pending.dst_height = dst_height;
++				st.pending.vp_x = vp_x;
++				st.pending.vp_y = vp_y;
++				st.pending.vp_w = vp_w;
++				st.pending.vp_h = vp_h;
++				st.pending.dt_s = static_cast<float>(std::clamp(real_dt_ms * 0.001, 0.004, 0.120));
++				st.pending.curr_slot = st.curr_slot;
++				st.pending.prev_slot = st.curr_slot ^ 1u;
++				st.pending.reset_history = st.reset_next;
++				st.reset_next = false;
++			}
++
++			const f64 delay_ms = std::clamp(real_dt_ms * 0.5, 6.0, 55.0);
++			const int64_t delay_ns = static_cast<int64_t>(delay_ms * 1'000'000.0);
++			auto* tok = new FrameGenDispatchToken{ holder->cpp, gen };
++			dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, delay_ns), st.serial_q, tok, &framegen_timer_trampoline);
++		}
++	}
++
++	void frame_gen_settle_for_ios()
++	{
++		@autoreleasepool
++		{
++			RBXMTL4FrameGenHolder* holder = nil;
++			{
++				std::lock_guard lk(g_active_fg_mtx);
++				holder = g_active_fg_holder;
++			}
++			if (holder && holder->cpp)
++			{
++				if (@available(iOS 26.0, macOS 26.0, *))
++				{
++					holder->cpp->settle();
++				}
++			}
++		}
++	}
+ }
+diff --git a/rpcs3/Emu/RSX/Metal/MTLBlit.cpp b/rpcs3/Emu/RSX/Metal/MTLBlit.cpp
+index 2848f5a..1e18122 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLBlit.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLBlit.cpp
+@@ -553,7 +553,18 @@ fragment int4 blit_nearest_sint(blit_vertex_out in [[stage_in]], texture2d<int,
+ 			const u32 src_row = s.w * pl.bpp;
+ 			const u32 dst_row = d.w * pl.bpp;
+ 			const u64 src_bytes = utils::align<u64>(u64{src_row} * s.h, 256);
+-			auto staging = allocate_staging(ctx, staging_heap(), src_bytes + u64{dst_row} * d.h);
++			const u64 total_bytes = src_bytes + u64{dst_row} * d.h;
++			staging_allocation staging{};
++			object private_scratch = get_compute_tasks() ? get_compute_tasks()->acquire_gpu_scratch(ctx, total_bytes) : object{};
++			if (private_scratch)
++			{
++				staging.buffer = private_scratch;
++				staging.offset = 0;
++			}
++			else
++			{
++				staging = allocate_staging(ctx, staging_heap(), total_bytes);
++			}
+ 			{
+ 				// 1. The plane's bits into the source carrier.
+ 				transfer_scope scope(ctx, "depth blit (in)");
+diff --git a/rpcs3/Emu/RSX/Metal/MTLCommandContext.cpp b/rpcs3/Emu/RSX/Metal/MTLCommandContext.cpp
+index 668b43a..14c8d4a 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLCommandContext.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLCommandContext.cpp
+@@ -207,6 +207,11 @@ namespace mtl
+ 	}
+ 
+ 	u64 command_context::submit(bool early, const object& drawable)
++	{
++		return submit(early, drawable, {}, 0);
++	}
++
++	u64 command_context::submit(bool early, const object& drawable, const object& signal_ev, u64 signal_val)
+ 	{
+ 		if (!recording())
+ 		{
+@@ -229,6 +234,10 @@ namespace mtl
+ 			commit(m_queue, m_command_buffer);
+ 			fence_value = ++m_last_submitted;
+ 			signal_event(m_queue, m_event, fence_value);
++			if (signal_ev && signal_val != 0)
++			{
++				signal_event(m_queue, signal_ev, signal_val);
++			}
+ 			if (drawable)
+ 			{
+ 				signal_drawable(m_queue, drawable);
+@@ -420,6 +429,7 @@ namespace mtl
+ #ifdef RPCS3_IOS
+ 	bool command_context::settle_for_ios(std::chrono::milliseconds limit)
+ 	{
++		frame_gen_settle_for_ios();
+ 		if (!m_event)
+ 		{
+ 			return true;
+diff --git a/rpcs3/Emu/RSX/Metal/MTLCommandContext.h b/rpcs3/Emu/RSX/Metal/MTLCommandContext.h
+index 697515a..a12765e 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLCommandContext.h
++++ b/rpcs3/Emu/RSX/Metal/MTLCommandContext.h
+@@ -68,6 +68,7 @@ namespace mtl
+ 		// Submission: ends the open encoder and the command buffer, commits it and signals the next event value.
+ 		// With a drawable, the queue waits for it before the work and signals it after (Metal 4 presentation).
+ 		u64 submit(bool early, const object& drawable = {});
++		u64 submit(bool early, const object& drawable, const object& signal_ev, u64 signal_val);
+ 		// An early submission within the frame, waited for, then recording resumes on the same allocator (texture
+ 		// readbacks, VK's cleanup_after_dma_transfers). The open encoder, if any, is ended.
+ 		void submit_and_wait();
+diff --git a/rpcs3/Emu/RSX/Metal/MTLComputeTasks.cpp b/rpcs3/Emu/RSX/Metal/MTLComputeTasks.cpp
+index 44f64e1..1eaeea2 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLComputeTasks.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLComputeTasks.cpp
+@@ -7,6 +7,9 @@
+ #include "MTLCommandContext.h"
+ #include "MTLM4Counters.h"
+ #include "MTLM4Shaders.h"
++#include "MTLTexture.h"
++#include "MTLTypelessCopy.h"
++#include "util/asm.hpp"
+ 
+ 
+ namespace mtl
+@@ -65,11 +68,29 @@ namespace mtl
+ 			log_failure(m4_failure::tiling_library, fmt::format("the tile decoder does not compile (tiled loads detile on the CPU): %s", tiling_error));
+ 		}
+ 
++		m_typeless_pipelines.init(compiler);
+ 		return true;
+ 	}
+ 
+-	void compute_tasks::destroy()
++	void compute_tasks::destroy(command_context* ctx)
+ 	{
++		if (m_gpu_scratch)
++		{
++			if (ctx)
++			{
++				ctx->dispose(std::move(m_gpu_scratch), true);
++			}
++			else
++			{
++				m_gpu_scratch.reset();
++			}
++		}
++		m_gpu_scratch_size = 0;
++		m_typeless_pipelines.clear();
++		m_typeless_ds_state.reset();
++		m_typeless_table.reset();
++		m_typeless_direct_library.reset();
++		m_typeless_direct_failed = false;
+ 		m_tile_decode_pipeline.reset();
+ 		m_tile_decode_failed = false;
+ 		m_tiling_library.reset();
+@@ -203,4 +224,194 @@ namespace mtl
+ 		const auto params = fconvert_params(kernel, src_offset, src_length, dst_offset, bound_offset);
+ 		return dispatch(ctx, kernel, data, bound_offset, params, compute_shuffle_workgroups(src_length), reuse_open_encoder);
+ 	}
++
++	object compute_tasks::acquire_gpu_scratch(command_context& ctx, u64 size)
++	{
++		if (!m_device || !size)
++		{
++			return {};
++		}
++
++		const u64 aligned = utils::align<u64>(std::max<u64>(size, 65536ull), 65536ull);
++		if (m_gpu_scratch && m_gpu_scratch_size >= aligned)
++		{
++			return m_gpu_scratch;
++		}
++
++		if (m_gpu_scratch)
++		{
++			ctx.dispose(std::move(m_gpu_scratch), true);
++			m_gpu_scratch_size = 0;
++		}
++
++		m_gpu_scratch = new_buffer(ctx.device(), aligned, storage_mode::private_);
++		if (!m_gpu_scratch)
++		{
++			return {};
++		}
++
++		ctx.make_resident(m_gpu_scratch);
++		m_gpu_scratch_size = aligned;
++		return m_gpu_scratch;
++	}
++
++	bool compute_tasks::run_direct_depth_color_typeless(command_context& ctx, image* src, image* dst,
++		u32 sx, u32 sy, u32 sw, u32 sh, u32 dx, u32 dy, u32 dw, u32 dh, u32 dst_level, u32 dst_slice, u32 dst_z)
++	{
++		if (m_typeless_direct_failed || !m_device || !m_compiler || !m_writer || !src || !dst ||
++			!src->texture || !dst->texture || dst_z != 0 || sw == 0 || sh == 0 || sw != dw || sh != dh ||
++			src->type != texture_type::type_2d || dst->type != texture_type::type_2d ||
++			src->sample_count != 1 || dst->sample_count != 1 || (dst->usage & usage_render_target) == 0)
++		{
++			return false;
++		}
++
++		const pixel_format sf = src->format();
++		const pixel_format df = dst->format();
++		const bool is_src_ds = (sf == pixel_format::depth32_float_stencil8);
++		const bool is_dst_ds = (df == pixel_format::depth32_float_stencil8);
++		auto is_plain_color_4b = [](pixel_format f)
++		{
++			return f == pixel_format::bgra8_unorm || f == pixel_format::rgba8_unorm;
++		};
++
++		const bool d_to_c = is_src_ds && is_plain_color_4b(df);
++		const bool c_to_d = is_plain_color_4b(sf) && is_dst_ds;
++		if (!d_to_c && !c_to_d)
++		{
++			return false;
++		}
++
++		if (get_typeless_shuffle(get_format_convert_flags(sf), get_format_convert_flags(df)).needed)
++		{
++			return false;
++		}
++
++		if (!m_typeless_direct_library)
++		{
++			std::string err;
++			m_typeless_direct_library = compile_library(m_compiler, m4_shaders::typeless_direct_library_source(), library_options{}, err);
++			if (!m_typeless_direct_library)
++			{
++				m_typeless_direct_failed = true;
++				log_failure(m4_failure::compute_library, fmt::format("direct typeless shader library failed: %s", err));
++				return false;
++			}
++			m_typeless_table = new_argument_table(m_device, 1, 2, 1);
++			depth_stencil_descriptor ds_desc{};
++			ds_desc.depth_compare = compare_function::always;
++			ds_desc.depth_write = true;
++			ds_desc.stencil = true;
++			ds_desc.front.compare = compare_function::always;
++			ds_desc.front.stencil_fail = stencil_operation::replace;
++			ds_desc.front.depth_fail = stencil_operation::replace;
++			ds_desc.front.depth_stencil_pass = stencil_operation::replace;
++			ds_desc.front.read_mask = 0xff;
++			ds_desc.front.write_mask = 0xff;
++			ds_desc.back = ds_desc.front;
++			m_typeless_ds_state = new_depth_stencil_state(m_device, ds_desc);
++			if (!m_typeless_table || !m_typeless_ds_state)
++			{
++				m_typeless_direct_failed = true;
++				return false;
++			}
++		}
++
++		image_view* stencil_view = nullptr;
++		if (d_to_c)
++		{
++			stencil_view = src->get_view(rsx::default_remap_vector, aspect_stencil);
++			if (!stencil_view || !stencil_view->handle())
++			{
++				return false;
++			}
++		}
++
++		const u64 pipe_key = (d_to_c ? 0x10000ull : 0x20000ull) | static_cast<u64>(df);
++		const object& pipeline = m_typeless_pipelines.get(pipe_key, [&](render_pipeline_descriptor& desc)
++		{
++			desc.library = m_typeless_direct_library;
++			desc.vertex_function = "m4_typeless_vertex";
++			desc.fragment_function = d_to_c ? "m4_typeless_d32s8_to_color" : "m4_typeless_color_to_d32s8";
++			if (d_to_c)
++			{
++				desc.color[0].format = df;
++				desc.color[0].write_mask = write_all;
++			}
++			desc.sample_count = 1;
++			desc.label = d_to_c ? "Typeless D32S8->Color" : "Typeless Color->D32S8";
++		}, [&](const render_pipeline_descriptor&, const std::string& err)
++		{
++			log_failure(m4_failure::compute_pipeline, fmt::format("direct typeless pipeline failed: %s", err));
++		});
++		if (!pipeline)
++		{
++			return false;
++		}
++
++		struct
++		{
++			u32 src_x;
++			u32 src_y;
++			u32 dst_x;
++			u32 dst_y;
++			u32 float_depth;
++			u32 is_bgra;
++			u32 reserved0;
++			u32 reserved1;
++		} params
++		{
++			sx, sy, dx, dy,
++			((d_to_c ? src->format_class() : dst->format_class()) == rsx::RSX_FORMAT_CLASS_DEPTH24_FLOAT_X8_PACK32) ? 1u : 0u,
++			((d_to_c ? df : sf) == pixel_format::bgra8_unorm) ? 1u : 0u,
++			0u, 0u
++		};
++
++		const auto [param_buf, param_off] = m_writer(&params, static_cast<u32>(sizeof(params)));
++		if (!param_buf)
++		{
++			return false;
++		}
++
++		const u32 level_w = std::max(dst->width() >> dst_level, 1u);
++		const u32 level_h = std::max(dst->height() >> dst_level, 1u);
++		const bool full_rect = (dx == 0 && dy == 0 && dw == level_w && dh == level_h);
++		const load_action load_act = full_rect ? load_action::dont_care : load_action::load;
++
++		render_pass_descriptor pass{};
++		pass.render_target_width = level_w;
++		pass.render_target_height = level_h;
++		if (d_to_c)
++		{
++			pass.color[0].texture = dst->texture;
++			pass.color[0].level = dst_level;
++			pass.color[0].slice = dst_slice;
++			pass.color[0].load = load_act;
++			pass.color[0].store = store_action::store;
++			table_set_texture(m_typeless_table, src->texture, 0);
++			table_set_texture(m_typeless_table, stencil_view->handle(), 1);
++		}
++		else
++		{
++			pass.depth.texture = dst->texture;
++			pass.depth.level = dst_level;
++			pass.depth.slice = dst_slice;
++			pass.depth.load = load_act;
++			pass.depth.store = store_action::store;
++			pass.stencil.texture = dst->texture;
++			pass.stencil.level = dst_level;
++			pass.stencil.slice = dst_slice;
++			pass.stencil.load = load_act;
++			pass.stencil.store = store_action::store;
++			table_set_texture(m_typeless_table, src->texture, 0);
++		}
++		table_set_buffer(m_typeless_table, param_buf, param_off, 0);
++
++		draw_transfer_quad(ctx, pass, d_to_c ? "Typeless D32S8->Color" : "Typeless Color->D32S8",
++			pipeline, d_to_c ? nullptr : &m_typeless_ds_state, m_typeless_table, stage_fragment, dx, dy, dw, dh);
++
++		dst->mark_modified();
++		m4_count(get_m4_counters().typeless_conversions);
++		return true;
++	}
+ }
+diff --git a/rpcs3/Emu/RSX/Metal/MTLComputeTasks.h b/rpcs3/Emu/RSX/Metal/MTLComputeTasks.h
+index 672b3e6..86b9b1a 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLComputeTasks.h
++++ b/rpcs3/Emu/RSX/Metal/MTLComputeTasks.h
+@@ -17,6 +17,7 @@
+ // conditional-render aggregator (no hardware conditional rendering on Metal).
+ 
+ #include "MTLAPI.h"
++#include "MTLTransferPass.h"
+ 
+ #include <array>
+ #include <functional>
+@@ -26,6 +27,7 @@
+ namespace mtl
+ {
+ 	class command_context;
++	class image;
+ 
+ 	enum class compute_kernel : u32
+ 	{
+@@ -190,9 +192,14 @@ namespace mtl
+ 		using param_writer = std::function<std::pair<object, u64>(const void* data, u32 size)>;
+ 
+ 		bool create(const object& device, const object& compiler, param_writer writer, std::string& error);
+-		void destroy();
++		void destroy(command_context* ctx = nullptr);
+ 		bool ready() const { return !!m_library; }
+ 
++		// Core 969 (Axis B): reusable private GPU scratch buffer and single-pass D32S8 <-> color typeless transfer.
++		object acquire_gpu_scratch(command_context& ctx, u64 size);
++		bool run_direct_depth_color_typeless(command_context& ctx, image* src, image* dst, u32 sx, u32 sy, u32 sw, u32 sh,
++			u32 dx, u32 dy, u32 dw, u32 dh, u32 dst_level, u32 dst_slice, u32 dst_z);
++
+ 		// VK cs_shuffle_base::run(cmd, data, data_length, data_offset)
+ 		bool run_shuffle(command_context& ctx, compute_kernel kernel, const object& data, u32 data_length, u32 data_offset = 0, bool reuse_open_encoder = false);
+ 		// VK cs_interleave_task::run(cmd, data, data_offset, data_length, zeta_offset, stencil_offset)
+@@ -220,6 +227,15 @@ namespace mtl
+ 		object m_tiling_library;
+ 		object m_tile_decode_pipeline;
+ 		bool m_tile_decode_failed = false;
++
++		object m_gpu_scratch;
++		u64 m_gpu_scratch_size = 0;
++
++		object m_typeless_direct_library;
++		transfer_pipeline_cache m_typeless_pipelines;
++		object m_typeless_table;
++		object m_typeless_ds_state;
++		bool m_typeless_direct_failed = false;
+ 	};
+ 
+ 	// The tasks the surface and texture paths use (set by the renderer).
+diff --git a/rpcs3/Emu/RSX/Metal/MTLDraw.cpp b/rpcs3/Emu/RSX/Metal/MTLDraw.cpp
+index 05fdbc0..a7f39c5 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLDraw.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLDraw.cpp
+@@ -23,6 +23,7 @@
+ #include "Emu/RSX/NV47/HW/context_accessors.define.h"
+ 
+ #ifdef RPCS3_IOS
++#include "ios/IOSDeferredCommit.h"
+ #include "ios/IOSRenderTargetReadOnly954.h"
+ #include "ios/IOSTextureLookupMemo.h" // REWINDBOX_TEXTURE_LOOKUP_MEMO_660
+ #endif
+@@ -284,39 +285,64 @@ void MTLGSRender::prepare_rtts(rsx::framebuffer_creation_context context)
+ 	const auto color_bpp = get_format_block_size_in_bytes(m_framebuffer_layout.color_format);
+ 	const auto samples = get_format_sample_count(m_framebuffer_layout.aa_mode);
+ 
+-	for (u8 i = 0; i < rsx::limits::color_buffers_count; ++i)
++	const u64 pre_batch_fence = m_commands.last_submitted();
+ 	{
+-		// Flush old address if we keep missing it
+-		if (m_surface_info[i].pitch && g_cfg.video.write_color_buffers)
++		struct dma_batch_guard
+ 		{
+-			const utils::address_range32 rsx_range = m_surface_info[i].get_memory_range();
+-			m_texture_cache.set_memory_read_flags(rsx_range, rsx::memory_read_flags::flush_once);
+-			m_texture_cache.flush_if_cache_miss_likely(m_commands, rsx_range);
+-		}
+-
+-		m_surface_info[i].address = m_surface_info[i].pitch = 0;
+-		m_surface_info[i].width = m_framebuffer_layout.width;
+-		m_surface_info[i].height = m_framebuffer_layout.height;
+-		m_surface_info[i].color_format = m_framebuffer_layout.color_format;
+-		m_surface_info[i].bpp = color_bpp;
+-		m_surface_info[i].samples = samples;
+-	}
++			mtl::texture_cache& tc;
++			mtl::command_context& cmd;
++			dma_batch_guard(mtl::texture_cache& t, mtl::command_context& c) : tc(t), cmd(c) { tc.begin_dma_batch(cmd); }
++			~dma_batch_guard() { tc.end_dma_batch(cmd); }
++		} batch_guard(m_texture_cache, m_commands);
+ 
+-	// Process depth surface as well
+-	{
+-		if (m_depth_surface_info.pitch && g_cfg.video.write_depth_buffer)
++		for (u8 i = 0; i < rsx::limits::color_buffers_count; ++i)
+ 		{
+-			const utils::address_range32 surface_range = m_depth_surface_info.get_memory_range();
+-			m_texture_cache.set_memory_read_flags(surface_range, rsx::memory_read_flags::flush_once);
+-			m_texture_cache.flush_if_cache_miss_likely(m_commands, surface_range);
++			// Flush old address if we keep missing it
++			if (m_surface_info[i].pitch && g_cfg.video.write_color_buffers)
++			{
++				const utils::address_range32 rsx_range = m_surface_info[i].get_memory_range();
++				m_texture_cache.set_memory_read_flags(rsx_range, rsx::memory_read_flags::flush_once);
++				m_texture_cache.flush_if_cache_miss_likely(m_commands, rsx_range);
++			}
++
++			m_surface_info[i].address = m_surface_info[i].pitch = 0;
++			m_surface_info[i].width = m_framebuffer_layout.width;
++			m_surface_info[i].height = m_framebuffer_layout.height;
++			m_surface_info[i].color_format = m_framebuffer_layout.color_format;
++			m_surface_info[i].bpp = color_bpp;
++			m_surface_info[i].samples = samples;
+ 		}
+ 
+-		m_depth_surface_info.address = m_depth_surface_info.pitch = 0;
+-		m_depth_surface_info.width = m_framebuffer_layout.width;
+-		m_depth_surface_info.height = m_framebuffer_layout.height;
+-		m_depth_surface_info.depth_format = m_framebuffer_layout.depth_format;
+-		m_depth_surface_info.bpp = get_format_block_size_in_bytes(m_framebuffer_layout.depth_format);
+-		m_depth_surface_info.samples = samples;
++		// Process depth surface as well
++		{
++			if (m_depth_surface_info.pitch && g_cfg.video.write_depth_buffer)
++			{
++				const utils::address_range32 surface_range = m_depth_surface_info.get_memory_range();
++				m_texture_cache.set_memory_read_flags(surface_range, rsx::memory_read_flags::flush_once);
++				m_texture_cache.flush_if_cache_miss_likely(m_commands, surface_range);
++			}
++
++			m_depth_surface_info.address = m_depth_surface_info.pitch = 0;
++			m_depth_surface_info.width = m_framebuffer_layout.width;
++			m_depth_surface_info.height = m_framebuffer_layout.height;
++			m_depth_surface_info.depth_format = m_framebuffer_layout.depth_format;
++			m_depth_surface_info.bpp = get_format_block_size_in_bytes(m_framebuffer_layout.depth_format);
++			m_depth_surface_info.samples = samples;
++		}
++	}
++	if (m_commands.last_submitted() != pre_batch_fence)
++	{
++		m_commands.collect();
++		invalidate_environment();
++		m_render_pass_dirty = true;
++		m_depth_written_in_pass = false;
++		m_color_written_in_pass = false;
++		m_depth_sampled_directly_in_pass = false;
++		m_color_sampled_directly_in_pass = false;
++#ifdef RPCS3_IOS
++		ios_on_submit();
++		rpcs3::ios::deferred_commit::submits.fetch_add(1, std::memory_order_relaxed);
++#endif
+ 	}
+ 
+ 	const auto draw_buffers = rsx::utility::get_rtt_indexes(m_framebuffer_layout.target);
+@@ -542,6 +568,10 @@ void MTLGSRender::open_render_pass(bool vertex_reads_gpu)
+ 	m_pass_vertex_barrier_done = vertex_reads_gpu;
+ 	m_render_pass_dirty = false;
+ 	m_encoder_state_dirty = true;
++	m_depth_written_in_pass = false;
++	m_color_written_in_pass = false;
++	m_depth_sampled_directly_in_pass = m_pending_depth_direct_sample;
++	m_color_sampled_directly_in_pass = m_pending_color_direct_sample;
+ 	m_bound_state.reset();
+ 	m_vertex_table_cache.reset();
+ 	m_fragment_table_cache.reset();
+@@ -1009,17 +1039,18 @@ mtl::image_view* MTLGSRender::snapshot_if_attachment(mtl::image_view* view)
+ 	// is ended (stored), the attachment is copied after a queue barrier, and the unit samples the copy: it sees
+ 	// every write made before this draw, which is what the RSX texture barrier guarantees.
+ 	mtl::image* source = view->image();
+-	bool attached = false;
++	bool attached_rt = false;
+ 	for (const auto& [address, surface] : m_rtts.m_bound_render_targets)
+ 	{
+-		attached = attached || (surface && static_cast<mtl::image*>(surface) == source);
++		attached_rt = attached_rt || (surface && static_cast<mtl::image*>(surface) == source);
+ 	}
++	bool attached_ds = false;
+ 	if (auto ds = std::get<1>(m_rtts.m_bound_depth_stencil); ds && static_cast<mtl::image*>(ds) == source)
+ 	{
+-		attached = true;
++		attached_ds = true;
+ 	}
+ 
+-	if (!attached)
++	if (!attached_rt && !attached_ds)
+ 	{
+ 		return view;
+ 	}
+@@ -1034,6 +1065,28 @@ mtl::image_view* MTLGSRender::snapshot_if_attachment(mtl::image_view* view)
+ 	}
+ 	// M4 end
+ 
++	// Core 969 (Axis C): TBDR read-only direct sampling when this draw does not write the sampled attachment.
++	const bool ro_depth = attached_ds && draw_is_depth_read_only();
++	const bool ro_color = attached_rt && !ro_depth && draw_is_color_read_only();
++	if (ro_depth || ro_color)
++	{
++		if (m_commands.kind() == mtl::command_context::encoder_kind::render &&
++			((ro_depth && m_depth_written_in_pass) || (ro_color && m_color_written_in_pass)))
++		{
++			m_commands.end_encoder();
++			m_render_pass_dirty = true;
++		}
++		if (ro_depth)
++		{
++			m_pending_depth_direct_sample = true;
++		}
++		if (ro_color)
++		{
++			m_pending_color_direct_sample = true;
++		}
++		return view;
++	}
++
+ 	mtl::image* copy = nullptr;
+ 	for (const auto& [from, to] : m_draw_snapshots)
+ 	{
+@@ -1168,6 +1221,8 @@ void MTLGSRender::prepare_texture_bindings()
+ 	m_fs_stencil_views = {};
+ 	m_vs_views = {};
+ 	m_frag_depth_view = nullptr;
++	m_pending_depth_direct_sample = false;
++	m_pending_color_direct_sample = false;
+ 
+ 	for (u32 textures_ref = current_fp_metadata.referenced_textures_mask; textures_ref; textures_ref &= textures_ref - 1)
+ 	{
+@@ -1258,12 +1313,13 @@ void MTLGSRender::prepare_texture_bindings()
+ 	}
+ }
+ 
+-bool MTLGSRender::bind_textures_cached()
++std::pair<bool, bool> MTLGSRender::bind_textures_cached()
+ {
+ 	const auto& slots = *m_program;
+-	bool changed = false;
++	bool vs_changed = false;
++	bool fs_changed = false;
+ 
+-	const auto set_tex = [&](const mtl::object& table, table_slot_cache& cache, u32 slot, const mtl::object& tex)
++	const auto set_tex = [&](const mtl::object& table, table_slot_cache& cache, u32 slot, const mtl::object& tex, bool& stage_changed)
+ 	{
+ 		const void* ptr = tex.get();
+ 		if (slot < mtl::max_texture_slots)
+@@ -1275,10 +1331,10 @@ bool MTLGSRender::bind_textures_cached()
+ 			cache.textures[slot] = ptr;
+ 		}
+ 		mtl::table_set_texture(table, tex, slot);
+-		changed = true;
++		stage_changed = true;
+ 	};
+ 
+-	const auto set_smp = [&](const mtl::object& table, table_slot_cache& cache, u32 slot, const mtl::object& smp)
++	const auto set_smp = [&](const mtl::object& table, table_slot_cache& cache, u32 slot, const mtl::object& smp, bool& stage_changed)
+ 	{
+ 		const void* ptr = smp.get();
+ 		if (slot < mtl::max_sampler_slots)
+@@ -1290,7 +1346,7 @@ bool MTLGSRender::bind_textures_cached()
+ 			cache.samplers[slot] = ptr;
+ 		}
+ 		mtl::table_set_sampler(table, smp, slot);
+-		changed = true;
++		stage_changed = true;
+ 	};
+ 
+ 	const auto null_for = [&](rsx::texture_dimension_extended dimension) -> const mtl::object&
+@@ -1317,11 +1373,11 @@ bool MTLGSRender::bind_textures_cached()
+ 		if (const u32 slot = slots.fragment_texture_slot(location); slot != umax)
+ 		{
+ 			set_tex(m_fragment_table, m_fragment_table_cache, slot, view ? view->handle() :
+-				(shadow ? m_null_depth_texture : null_for(current_fragment_program.get_texture_dimension(i))));
++				(shadow ? m_null_depth_texture : null_for(current_fragment_program.get_texture_dimension(i))), fs_changed);
+ 		}
+ 		if (const u32 slot = slots.fragment_sampler_slot(location); slot != umax)
+ 		{
+-			set_smp(m_fragment_table, m_fragment_table_cache, slot, (view && m_fs_sampler_handles[i]) ? m_fs_sampler_handles[i] : m_null_sampler);
++			set_smp(m_fragment_table, m_fragment_table_cache, slot, (view && m_fs_sampler_handles[i]) ? m_fs_sampler_handles[i] : m_null_sampler, fs_changed);
+ 		}
+ 
+ 		if (current_fragment_program.texture_state.redirected_textures & (1 << i))
+@@ -1329,7 +1385,7 @@ bool MTLGSRender::bind_textures_cached()
+ 			const u32 stencil_location = m_fragment_prog->binding_table.ftex_stencil_location[i];
+ 			if (const u32 slot = stencil_location != umax ? slots.fragment_texture_slot(stencil_location) : umax; slot != umax)
+ 			{
+-				set_tex(m_fragment_table, m_fragment_table_cache, slot, m_fs_stencil_views[i] ? m_fs_stencil_views[i]->handle() : m_null_stencil_texture);
++				set_tex(m_fragment_table, m_fragment_table_cache, slot, m_fs_stencil_views[i] ? m_fs_stencil_views[i]->handle() : m_null_stencil_texture, fs_changed);
+ 			}
+ 		}
+ 	}
+@@ -1346,11 +1402,11 @@ bool MTLGSRender::bind_textures_cached()
+ 		const auto view = m_vs_views[i];
+ 		if (const u32 slot = slots.vertex_texture_slot(location); slot != umax)
+ 		{
+-			set_tex(m_vertex_table, m_vertex_table_cache, slot, view ? view->handle() : null_for(current_vertex_program.get_texture_dimension(i)));
++			set_tex(m_vertex_table, m_vertex_table_cache, slot, view ? view->handle() : null_for(current_vertex_program.get_texture_dimension(i)), vs_changed);
+ 		}
+ 		if (const u32 slot = slots.vertex_sampler_slot(location); slot != umax)
+ 		{
+-			set_smp(m_vertex_table, m_vertex_table_cache, slot, (view && m_vs_sampler_handles[i]) ? m_vs_sampler_handles[i] : m_null_sampler);
++			set_smp(m_vertex_table, m_vertex_table_cache, slot, (view && m_vs_sampler_handles[i]) ? m_vs_sampler_handles[i] : m_null_sampler, vs_changed);
+ 		}
+ 	}
+ 
+@@ -1359,11 +1415,11 @@ bool MTLGSRender::bind_textures_cached()
+ 		const u32 location = m_fragment_prog->binding_table.frag_depth_input_location;
+ 		if (const u32 slot = location != umax ? slots.fragment_texture_slot(location) : umax; slot != umax)
+ 		{
+-			set_tex(m_fragment_table, m_fragment_table_cache, slot, m_frag_depth_view ? m_frag_depth_view->handle() : m_null_depth_texture);
++			set_tex(m_fragment_table, m_fragment_table_cache, slot, m_frag_depth_view ? m_frag_depth_view->handle() : m_null_depth_texture, fs_changed);
+ 		}
+ 	}
+ 
+-	return changed;
++	return { vs_changed, fs_changed };
+ }
+ 
+ bool MTLGSRender::load_program()
+@@ -1584,30 +1640,41 @@ void MTLGSRender::update_vertex_env(u32 id, const mtl::vertex_upload_info& verte
+ 
+ 	// Push constants (one 32-byte block for both stages, as Vulkan's push constant range):
+ 	// [0] draw_parameters_offset (vertex), [1..7] blend configuration (fragment, programmable blending).
+-	m_push_constants_offset = m_rings[ring_push_constants].alloc<32>(32);
+-	auto push = m_rings[ring_push_constants].map<u32>(m_push_constants_offset);
+-	push[0] = id;
+-
+-	if (current_fragment_program.ctrl & RSX_SHADER_CONTROL_PROGRAMMABLE_BLENDING)
++	const bool prog_blend = !!(current_fragment_program.ctrl & RSX_SHADER_CONTROL_PROGRAMMABLE_BLENDING);
++	if (id == 0 && !prog_blend && m_static_push_constants)
+ 	{
+-		push[1] = REGS(m_ctx)->registers[NV4097_SET_BLEND_EQUATION];
+-		push[2] = REGS(m_ctx)->registers[NV4097_SET_BLEND_FUNC_SFACTOR];
+-		push[3] = REGS(m_ctx)->registers[NV4097_SET_BLEND_FUNC_DFACTOR];
++		m_push_constants_buf = &m_static_push_constants;
++		m_push_constants_offset = 0;
++	}
++	else
++	{
++		m_push_constants_buf = &m_rings[ring_push_constants].buffer;
++		m_push_constants_offset = m_rings[ring_push_constants].alloc<32>(32);
++		auto push = m_rings[ring_push_constants].map<u32>(m_push_constants_offset);
++		push[0] = id;
++
++		if (prog_blend)
++		{
++			push[1] = REGS(m_ctx)->registers[NV4097_SET_BLEND_EQUATION];
++			push[2] = REGS(m_ctx)->registers[NV4097_SET_BLEND_FUNC_SFACTOR];
++			push[3] = REGS(m_ctx)->registers[NV4097_SET_BLEND_FUNC_DFACTOR];
+ 
+-		const auto blend_colors = rsx::get_constant_blend_colors();
+-		push[4] = std::bit_cast<u32>(blend_colors[0]);
+-		push[5] = std::bit_cast<u32>(blend_colors[1]);
+-		push[6] = std::bit_cast<u32>(blend_colors[2]);
+-		push[7] = std::bit_cast<u32>(blend_colors[3]);
++			const auto blend_colors = rsx::get_constant_blend_colors();
++			push[4] = std::bit_cast<u32>(blend_colors[0]);
++			push[5] = std::bit_cast<u32>(blend_colors[1]);
++			push[6] = std::bit_cast<u32>(blend_colors[2]);
++			push[7] = std::bit_cast<u32>(blend_colors[3]);
++		}
+ 	}
+ }
+ 
+-bool MTLGSRender::bind_vertex_streams_cached(const mtl::vertex_upload_info& info)
++std::pair<bool, bool> MTLGSRender::bind_vertex_streams_cached(const mtl::vertex_upload_info& info)
+ {
+ 	const auto& slots = *m_program;
+ 	const auto& table = m_vertex_table;
+ 	const auto& binding = m_vertex_prog->binding_table;
+-	bool changed = false;
++	bool vs_changed = false;
++	bool fs_changed = false;
+ 
+ 	// Streams (texel buffers over the attribute ring windows)
+ 	const auto bind_stream = [&](u32 location, const texel_window& window, u32 base)
+@@ -1626,13 +1693,13 @@ bool MTLGSRender::bind_vertex_streams_cached(const mtl::vertex_upload_info& info
+ 				m_vertex_table_cache.textures[slot] = ptr;
+ 			}
+ 			mtl::table_set_texture(table, tex, slot);
+-			changed = true;
++			vs_changed = true;
+ 		}
+ 	};
+ 	bind_stream(binding.vertex_buffers_location, m_persistent_window, info.persistent_window_offset);
+ 	bind_stream(binding.vertex_buffers_location + 1, m_volatile_window, info.volatile_window_offset);
+ 
+-	const auto bind_ring_slot = [&](const mtl::object& target_table, table_slot_cache& cache, u32 slot, const mtl::object& buf, usz offset)
++	const auto bind_ring_slot = [&](const mtl::object& target_table, table_slot_cache& cache, u32 slot, const mtl::object& buf, usz offset, bool& stage_changed)
+ 	{
+ 		if (slot == umax)
+ 		{
+@@ -1649,49 +1716,57 @@ bool MTLGSRender::bind_vertex_streams_cached(const mtl::vertex_upload_info& info
+ 			cache.buffer_offsets[slot] = offset;
+ 		}
+ 		mtl::table_set_buffer(target_table, buf, offset, slot);
+-		changed = true;
++		stage_changed = true;
+ 	};
+ 
+-	const auto bind_ring = [&](const mtl::object& target_table, table_slot_cache& cache, u32 slot, ring_id ring, usz offset)
++	const auto bind_ring = [&](const mtl::object& target_table, table_slot_cache& cache, u32 slot, ring_id ring, usz offset, bool& stage_changed)
+ 	{
+-		bind_ring_slot(target_table, cache, slot, m_rings[ring].buffer, offset);
++		bind_ring_slot(target_table, cache, slot, m_rings[ring].buffer, offset, stage_changed);
+ 	};
+ 
++	const mtl::object& push_buf = m_push_constants_buf ? *m_push_constants_buf : m_rings[ring_push_constants].buffer;
++
+ 	// Vertex stage buffers
+-	bind_ring(table, m_vertex_table_cache, slots.vertex_buffer_slot(binding.vertex_buffers_location + 2), ring_vertex_layout, m_vertex_layout_offset);
+-	bind_ring(table, m_vertex_table_cache, slots.vertex_buffer_slot(binding.context_buffer_location), ring_vertex_env, m_vertex_env_offset);
++	bind_ring(table, m_vertex_table_cache, slots.vertex_buffer_slot(binding.vertex_buffers_location + 2), ring_vertex_layout, m_vertex_layout_offset, vs_changed);
++	bind_ring(table, m_vertex_table_cache, slots.vertex_buffer_slot(binding.context_buffer_location), ring_vertex_env, m_vertex_env_offset, vs_changed);
+ 	if (binding.cbuf_location != umax)
+ 	{
+-		bind_ring(table, m_vertex_table_cache, slots.vertex_buffer_slot(binding.cbuf_location), ring_transform_constants, m_xform_constants_offset);
++		bind_ring(table, m_vertex_table_cache, slots.vertex_buffer_slot(binding.cbuf_location), ring_transform_constants, m_xform_constants_offset, vs_changed);
+ 	}
+ 	if (binding.instanced_lut_buffer_location != umax)
+ 	{
+-		bind_ring(table, m_vertex_table_cache, slots.vertex_buffer_slot(binding.instanced_lut_buffer_location), ring_instancing, m_instancing_lut_offset);
+-		bind_ring(table, m_vertex_table_cache, slots.vertex_buffer_slot(binding.instanced_cbuf_location), ring_instancing, m_instancing_constants_offset);
++		bind_ring(table, m_vertex_table_cache, slots.vertex_buffer_slot(binding.instanced_lut_buffer_location), ring_instancing, m_instancing_lut_offset, vs_changed);
++		bind_ring(table, m_vertex_table_cache, slots.vertex_buffer_slot(binding.instanced_cbuf_location), ring_instancing, m_instancing_constants_offset, vs_changed);
+ 	}
+-	bind_ring_slot(table, m_vertex_table_cache, mtl::push_constant_buffer_slot, m_rings[ring_push_constants].buffer, m_push_constants_offset);
++	bind_ring_slot(table, m_vertex_table_cache, mtl::push_constant_buffer_slot, push_buf, m_push_constants_offset, vs_changed);
+ 
+ 	// Fragment stage buffers
+ 	const auto& fragment = m_fragment_prog->binding_table;
+-	bind_ring(m_fragment_table, m_fragment_table_cache, slots.fragment_buffer_slot(fragment.context_buffer_location), ring_fragment_env, m_fragment_env_offset);
+-	bind_ring(m_fragment_table, m_fragment_table_cache, slots.fragment_buffer_slot(fragment.tex_param_location), ring_fragment_texture_params, m_texture_parameters_offset);
+-	bind_ring(m_fragment_table, m_fragment_table_cache, slots.fragment_buffer_slot(fragment.polygon_stipple_params_location), ring_raster_env, m_stipple_offset);
++	bind_ring(m_fragment_table, m_fragment_table_cache, slots.fragment_buffer_slot(fragment.context_buffer_location), ring_fragment_env, m_fragment_env_offset, fs_changed);
++	bind_ring(m_fragment_table, m_fragment_table_cache, slots.fragment_buffer_slot(fragment.tex_param_location), ring_fragment_texture_params, m_texture_parameters_offset, fs_changed);
++	bind_ring(m_fragment_table, m_fragment_table_cache, slots.fragment_buffer_slot(fragment.polygon_stipple_params_location), ring_raster_env, m_stipple_offset, fs_changed);
+ 	if (fragment.cbuf_location != umax)
+ 	{
+-		bind_ring(m_fragment_table, m_fragment_table_cache, slots.fragment_buffer_slot(fragment.cbuf_location), ring_fragment_constants, m_fragment_constants_offset);
++		bind_ring(m_fragment_table, m_fragment_table_cache, slots.fragment_buffer_slot(fragment.cbuf_location), ring_fragment_constants, m_fragment_constants_offset, fs_changed);
+ 	}
+-	bind_ring_slot(m_fragment_table, m_fragment_table_cache, mtl::push_constant_buffer_slot, m_rings[ring_push_constants].buffer, m_push_constants_offset);
+-	return changed;
++	bind_ring_slot(m_fragment_table, m_fragment_table_cache, mtl::push_constant_buffer_slot, push_buf, m_push_constants_offset, fs_changed);
++	return { vs_changed, fs_changed };
+ }
+ 
+ const mtl::object& MTLGSRender::get_depth_stencil_state(const mtl::depth_stencil_key& key)
+ {
+ 	const u64 hash = rpcs3::hash_struct(key);
++	if (m_last_ds_state && m_last_ds_hash == hash)
++	{
++		return *m_last_ds_state;
++	}
+ 	auto [it, inserted] = m_depth_stencil_states.try_emplace(hash);
+ 	if (inserted)
+ 	{
+ 		it->second = mtl::new_depth_stencil_state(m_device, key.descriptor());
+ 	}
++	m_last_ds_hash = hash;
++	m_last_ds_state = &it->second;
+ 	return it->second;
+ }
+ 
+@@ -1833,6 +1908,8 @@ void MTLGSRender::emit_geometry(u32 sub_index)
+ 
+ 	// Uploads may have submitted (full ring): reopen the pass and reset the encoder state if needed.
+ 	open_render_pass(current_vp_metadata.referenced_textures_mask != 0);
++	m_depth_sampled_directly_in_pass = m_depth_sampled_directly_in_pass || m_pending_depth_direct_sample;
++	m_color_sampled_directly_in_pass = m_color_sampled_directly_in_pass || m_pending_color_direct_sample;
+ 	const auto& encoder = m_commands.encoder();
+ 	if (!encoder)
+ 	{
+@@ -1872,14 +1949,14 @@ void MTLGSRender::emit_geometry(u32 sub_index)
+ 	}
+ 	update_draw_state(raster);
+ 
+-	const bool streams_changed = bind_vertex_streams_cached(upload_info);
+-	const bool textures_changed = bind_textures_cached();
+-	if (streams_changed || textures_changed || !m_bound_state.vertex_table_bound)
++	const auto [vs_streams, fs_streams] = bind_vertex_streams_cached(upload_info);
++	const auto [vs_tex, fs_tex] = bind_textures_cached();
++	if (vs_streams || vs_tex || !m_bound_state.vertex_table_bound)
+ 	{
+ 		mtl::set_argument_table(encoder, m_vertex_table, mtl::stage_vertex);
+ 		m_bound_state.vertex_table_bound = true;
+ 	}
+-	if (streams_changed || textures_changed || !m_bound_state.fragment_table_bound)
++	if (fs_streams || fs_tex || !m_bound_state.fragment_table_bound)
+ 	{
+ 		mtl::set_argument_table(encoder, m_fragment_table, mtl::stage_fragment);
+ 		m_bound_state.fragment_table_bound = true;
+@@ -1938,6 +2015,7 @@ void MTLGSRender::emit_geometry(u32 sub_index)
+ 
+ 	if (!draw_is_depth_read_only())
+ 	{
++		m_depth_written_in_pass = true;
+ 		if (auto ds = std::get<1>(m_rtts.m_bound_depth_stencil))
+ 		{
+ 			ds->mark_modified();
+@@ -1945,6 +2023,7 @@ void MTLGSRender::emit_geometry(u32 sub_index)
+ 	}
+ 	if (!draw_is_color_read_only())
+ 	{
++		m_color_written_in_pass = true;
+ 		for (u8 index : m_draw_buffers)
+ 		{
+ 			if (auto surface = std::get<1>(m_rtts.m_bound_render_targets[index]))
+@@ -2009,6 +2088,13 @@ void MTLGSRender::end()
+ 		// A barrier above encoded copies or clears: the render pass must be reopened after them.
+ 		m_render_pass_dirty = true;
+ 	}
++	else if ((!draw_is_depth_read_only() && m_depth_sampled_directly_in_pass) ||
++		(!draw_is_color_read_only() && m_color_sampled_directly_in_pass))
++	{
++		// Cross-tile WAR guard: an earlier read-only draw sampled the attachment directly inside this open pass.
++		m_commands.end_encoder();
++		m_render_pass_dirty = true;
++	}
+ 
+ 	m_subdraw_id = 0;
+ 	auto& draw_call = rsx::method_registers.current_draw_clause;
+@@ -2082,6 +2168,136 @@ const mtl::object& MTLGSRender::get_clear_pipeline(u32 color_write_mask)
+ 	return it->second;
+ }
+ 
++bool MTLGSRender::try_clear_as_load_op(u32 color_write_mask, bool clear_depth, bool clear_stencil, f32 depth, u8 stencil,
++	u8 stencil_write_mask, const std::array<f32, 4>& color)
++{
++	if (m_commands.kind() == mtl::command_context::encoder_kind::render && !m_render_pass_dirty)
++	{
++		return false;
++	}
++	if ((color_write_mask != 0 && color_write_mask != mtl::write_all) || (clear_stencil && stencil_write_mask != 0xff))
++	{
++		return false;
++	}
++
++	auto ds = std::get<1>(m_rtts.m_bound_depth_stencil);
++	if (m_draw_buffers.empty() && (!ds || !ds->texture))
++	{
++		return false;
++	}
++
++	u32 width = umax, height = umax;
++	u32 max_w = 0, max_h = 0;
++	for (u8 index : m_draw_buffers)
++	{
++		if (auto surface = std::get<1>(m_rtts.m_bound_render_targets[index]); surface && surface->texture)
++		{
++			width = std::min(width, surface->width());
++			height = std::min(height, surface->height());
++			max_w = std::max(max_w, surface->width());
++			max_h = std::max(max_h, surface->height());
++		}
++	}
++	if (ds && ds->texture)
++	{
++		width = std::min(width, ds->width());
++		height = std::min(height, ds->height());
++		max_w = std::max(max_w, ds->width());
++		max_h = std::max(max_h, ds->height());
++	}
++	if (width == umax || width == 0 || height == 0 || width != max_w || height != max_h)
++	{
++		return false;
++	}
++	if (m_scissor.x != 0 || m_scissor.y != 0 || m_scissor.width < width || m_scissor.height < height)
++	{
++		return false;
++	}
++
++	if (m_commands.kind() == mtl::command_context::encoder_kind::render)
++	{
++		m_commands.end_encoder();
++	}
++
++	mtl::render_pass_descriptor pass{};
++	u32 attachment = 0;
++	for (u8 index : m_draw_buffers)
++	{
++		if (auto surface = std::get<1>(m_rtts.m_bound_render_targets[index]); surface && surface->texture)
++		{
++			auto& ca = pass.color[attachment++];
++			ca.texture = surface->texture;
++			if (color_write_mask == mtl::write_all)
++			{
++				ca.load = mtl::load_action::clear;
++				ca.clear = { color[0], color[1], color[2], color[3] };
++				surface->mark_modified();
++			}
++			else
++			{
++				ca.load = mtl::load_action::load;
++			}
++			ca.store = mtl::store_action::store;
++		}
++	}
++	if (ds && ds->texture)
++	{
++		pass.depth.texture = ds->texture;
++		if (clear_depth)
++		{
++			pass.depth.load = mtl::load_action::clear;
++			pass.depth.clear_depth = depth;
++		}
++		else
++		{
++			pass.depth.load = mtl::load_action::load;
++		}
++		pass.depth.store = mtl::store_action::store;
++
++		if (mtl::has_stencil(ds->native_format))
++		{
++			pass.stencil.texture = ds->texture;
++			if (clear_stencil)
++			{
++				pass.stencil.load = mtl::load_action::clear;
++				pass.stencil.clear_stencil = stencil;
++			}
++			else
++			{
++				pass.stencil.load = mtl::load_action::load;
++			}
++			pass.stencil.store = mtl::store_action::store;
++		}
++		if (clear_depth || clear_stencil)
++		{
++			ds->mark_modified();
++		}
++	}
++
++	pass.render_target_width = width;
++	pass.render_target_height = height;
++	pass.default_raster_sample_count = current_attachment_layout().samples;
++	pass.visibility_result_buffer = m_query_buffer;
++	pass.visibility_accumulate = true;
++	m_render_pass_size = { width, height };
++
++	m_commands.begin_render(pass, ++m_render_pass_serial, "RSX pass (clear)", false);
++	m_pass_vertex_barrier_done = false;
++	m_render_pass_dirty = false;
++	m_encoder_state_dirty = true;
++	m_depth_written_in_pass = (clear_depth || clear_stencil);
++	m_color_written_in_pass = (color_write_mask != 0);
++	m_depth_sampled_directly_in_pass = false;
++	m_color_sampled_directly_in_pass = false;
++	m_pending_depth_direct_sample = false;
++	m_pending_color_direct_sample = false;
++	m_bound_state.reset();
++	m_vertex_table_cache.reset();
++	m_fragment_table_cache.reset();
++	mtl::counters().clears.fetch_add(1, std::memory_order_relaxed);
++	return true;
++}
++
+ void MTLGSRender::clear_attachments(u32 color_write_mask, bool clear_depth, bool clear_stencil, f32 depth, u8 stencil,
+ 	u8 stencil_write_mask, const std::array<f32, 4>& color)
+ {
+@@ -2150,6 +2366,7 @@ void MTLGSRender::clear_attachments(u32 color_write_mask, bool clear_depth, bool
+ 
+ 	if (clear_depth || clear_stencil)
+ 	{
++		m_depth_written_in_pass = true;
+ 		if (auto ds_surface = std::get<1>(m_rtts.m_bound_depth_stencil))
+ 		{
+ 			ds_surface->mark_modified();
+@@ -2157,6 +2374,7 @@ void MTLGSRender::clear_attachments(u32 color_write_mask, bool clear_depth, bool
+ 	}
+ 	if (color_write_mask != 0)
+ 	{
++		m_color_written_in_pass = true;
+ 		for (u8 index : m_draw_buffers)
+ 		{
+ 			if (auto surface = std::get<1>(m_rtts.m_bound_render_targets[index]))
+@@ -2281,11 +2499,20 @@ void MTLGSRender::clear_surface(u32 mask)
+ 	{
+ 		m_render_pass_dirty = true;
+ 	}
++	else if ((update_z && m_depth_sampled_directly_in_pass) || (update_color && m_color_sampled_directly_in_pass))
++	{
++		m_commands.end_encoder();
++		m_render_pass_dirty = true;
++	}
+ 
+ 	if (update_color || update_z)
+ 	{
+-		clear_attachments(color_write_mask, clear_depth, clear_stencil, depth_clear, stencil_clear,
+-			rsx::method_registers.stencil_mask(), color);
++		if (!try_clear_as_load_op(color_write_mask, clear_depth, clear_stencil, depth_clear, stencil_clear,
++			rsx::method_registers.stencil_mask(), color))
++		{
++			clear_attachments(color_write_mask, clear_depth, clear_stencil, depth_clear, stencil_clear,
++				rsx::method_registers.stencil_mask(), color);
++		}
+ 		m_rtts.on_write({ update_color, update_color, update_color, update_color }, update_z);
+ 	}
+ }
+diff --git a/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp b/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp
+index 21da009..4f03450 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp
+@@ -4,6 +4,7 @@
+ 
+ #include "stdafx.h"
+ #include "MTLGSRender.h"
++#include "MTLM4Shaders.h"
+ #include "MTLPresent.h"
+ 
+ #include "Emu/Cell/Modules/cellVideoOut.h"
+@@ -11,6 +12,7 @@
+ #include "Emu/Memory/vm.h"
+ #include "Emu/Memory/vm_locking.h"
+ #include "Emu/RSX/Host/MM.h"
++#include "Emu/RSX/Overlays/overlay_manager.h"
+ #include "Emu/RSX/Program/SPIRVCommon.h"
+ #include "Emu/RSX/rsx_cache.h"  // M5: the program cache on disk (MTLM5Renderer.cpp)
+ #include "Emu/RSX/RSXOffload.h"
+@@ -23,10 +25,15 @@
+ #ifdef RPCS3_IOS
+ #include "ios/IOSGpuBackgroundGate.h"
+ #include "ios/IOSRsxIdlePark.h"
++#include "ios/IOSStaleTextureSweep.h"
++#include "ios/IOSTextureResidency.h"
++#include "ios/IOSThermalPolicy931.h"
++#include "ios/RPCS3IOSExperimentalPolicy.h"
+ #endif
+ 
+ #include <algorithm>
+ #include <cstring>
++#include <set>
+ 
+ namespace mtl
+ {
+@@ -263,6 +270,14 @@ void MTLGSRender::on_init_thread()
+ 		mtl::sampler_descriptor sampler{};
+ 		m_null_sampler = mtl::new_sampler(m_device, sampler);
+ 		ensure(m_null_texture_buffer && m_null_sampler, "Metal neutral resources");
++
++		m_static_push_constants = mtl::new_buffer(m_device, 32, mtl::storage_mode::shared);
++		if (m_static_push_constants)
++		{
++			std::memset(mtl::buffer_contents(m_static_push_constants), 0, 32);
++			m_commands.make_resident(m_static_push_constants);
++			m_push_constants_buf = &m_static_push_constants;
++		}
+ 	}
+ 
+ 	m_present_table = mtl::new_argument_table(m_device, 1, 1, 1);
+@@ -314,6 +329,35 @@ void MTLGSRender::on_init_thread()
+ 
+ 	init_m4();  // M4: occlusion queries, MSAA resolve passes, conversion kernels, overlays
+ 
++	// Core 969 (Axis F): enable native Metal 4 Frame Generation when policy allows (Automatic = ON on iOS 26+ Metal 4).
++	m_frame_gen_enabled = false;
++	m_frame_gen_last_present_us = 0;
++	m_frame_gen_handoff_val = 0;
++#ifdef RPCS3_IOS
++	if (rpcs3::ios::experimental::current().metal_frame_gen)
++	{
++		std::string fg_error;
++		m_frame_gen = mtl::frame_gen_create(m_device, m_compiler, m_queue, mtl::m4_shaders::framegen_library_source(), fg_error);
++		if (m_frame_gen)
++		{
++			m_frame_gen_handoff_event = mtl::new_shared_event(m_device);
++			m_frame_gen_enabled = static_cast<bool>(m_frame_gen_handoff_event);
++			if (m_frame_gen_enabled)
++			{
++				rsx_log.notice("Metal 4 Frame Generation enabled (MTLFXFrameInterpolator + 1/4-res optical flow)");
++			}
++			else
++			{
++				mtl::frame_gen_destroy(m_frame_gen);
++			}
++		}
++		else
++		{
++			rsx_log.warning("Metal 4 Frame Generation unavailable: %s", fg_error);
++		}
++	}
++#endif
++
+ 	begin_frame();
+ 
+ 	// The neutral depth texture holds depth 1.0 (a cleared depth attachment).
+@@ -354,6 +398,10 @@ void MTLGSRender::on_exit()
+ 
+ 	mtl::shutdown_pipeline_workers();
+ 	mtl::set_active_pipeline_archive(nullptr);
++	mtl::frame_gen_settle_for_ios();
++	mtl::frame_gen_destroy(m_frame_gen);
++	m_frame_gen_handoff_event.reset();
++	m_frame_gen_enabled = false;
+ #ifdef RPCS3_IOS
+ 	rpcs3::ios::gpu_gate::gate::instance().set_settle(nullptr);
+ 	mtl::set_active_command_context_for_ios(nullptr);
+@@ -383,7 +431,11 @@ void MTLGSRender::on_exit()
+ 	mtl::set_pipeline_environment({});
+ 	m_clear_pipelines.clear();
+ 	m_clear_library.reset();
++	m_last_ds_state = nullptr;
++	m_last_ds_hash = 0;
+ 	m_depth_stencil_states.clear();
++	m_push_constants_buf = nullptr;
++	m_static_push_constants.reset();
+ 	m_persistent_window = {};
+ 	m_volatile_window = {};
+ 
+@@ -586,11 +638,31 @@ void MTLGSRender::submit_frame(const mtl::object& source, u32 display_width, u32
+ 		drawable = mtl::next_drawable(m_layer);
+ 	}
+ 
++	const bool has_image = (source && display_width && display_height && m_drawable_width && m_drawable_height);
++	const auto rect = has_image
++		? mtl::present_pass::place(display_width, display_height, m_drawable_width, m_drawable_height, g_cfg.video.stretch_to_display_area.get())
++		: mtl::present_pass::rectangle{};
++
++	f32 fg_vp_x = 0.f, fg_vp_y = 0.f, fg_vp_w = 0.f, fg_vp_h = 0.f;
++	if (has_image)
++	{
++		fg_vp_x = std::clamp((rect.left + 1.f) * 0.5f * m_drawable_width, 0.f, static_cast<f32>(m_drawable_width));
++		fg_vp_y = std::clamp((1.f - rect.top) * 0.5f * m_drawable_height, 0.f, static_cast<f32>(m_drawable_height));
++		const f32 x2 = std::clamp((rect.right + 1.f) * 0.5f * m_drawable_width, fg_vp_x, static_cast<f32>(m_drawable_width));
++		const f32 y2 = std::clamp((1.f - rect.bottom) * 0.5f * m_drawable_height, fg_vp_y, static_cast<f32>(m_drawable_height));
++		fg_vp_w = x2 - fg_vp_x;
++		fg_vp_h = y2 - fg_vp_y;
++	}
++
++	const u64 fg_now_us = get_system_time();
++	const f64 fg_dt_ms = m_frame_gen_last_present_us ? static_cast<f64>(fg_now_us - m_frame_gen_last_present_us) / 1000.0 : 0.0;
++	const bool overlay_visible = (m_overlay_manager && m_overlay_manager->has_visible());
++	bool fg_captured = false;
++
+ 	if (drawable)
+ 	{
+ 		// M4: the native overlays are prepared before the pass opens (their uploads may submit), over the image area.
+ 		{
+-			const auto rect = mtl::present_pass::place(display_width, display_height, m_drawable_width, m_drawable_height, g_cfg.video.stretch_to_display_area.get());  // REWINDBOX_METAL_STRETCH_934
+ 			areau image_area{ 0, 0, m_drawable_width, m_drawable_height };
+ 			if (rect.right > rect.left && rect.top > rect.bottom)
+ 			{
+@@ -603,6 +675,14 @@ void MTLGSRender::submit_frame(const mtl::object& source, u32 display_width, u32
+ 		}
+ 		// M4 end
+ 
++		if (has_image && m_frame_gen_enabled && m_frame_gen && !overlay_visible && !m_exiting.load(std::memory_order_acquire) && !Emu.IsStopped())
++		{
++			m_commands.end_encoder();
++			const bool reset_hist = (m_frame_gen_last_present_us == 0 || fg_dt_ms > 200.0);
++			fg_captured = mtl::frame_gen_record_real_frame(m_frame_gen, m_commands.command_buffer(), source,
++				m_drawable_width, m_drawable_height, uv_scale_x, uv_scale_y, reset_hist);
++		}
++
+ 		mtl::render_pass_descriptor pass{};
+ 		pass.color[0].texture = mtl::drawable_texture(drawable);
+ 		pass.color[0].load = mtl::load_action::clear;
+@@ -610,11 +690,11 @@ void MTLGSRender::submit_frame(const mtl::object& source, u32 display_width, u32
+ 		pass.color[0].clear = {0., 0., 0., 1.};
+ 		const mtl::object& encoder = m_commands.begin_render(pass, 0, "RSX present");
+ 
+-		if (source && display_width && display_height && m_drawable_width && m_drawable_height)
++		if (has_image)
+ 		{
+ 			// Fit the display buffer in the drawable, keeping its aspect ratio unless Stretch To Display Area is on.
+ 			mtl::present_pass::parameters params{};
+-			params.rect = mtl::present_pass::place(display_width, display_height, m_drawable_width, m_drawable_height, g_cfg.video.stretch_to_display_area.get());  // REWINDBOX_METAL_STRETCH_934
++			params.rect = rect;  // REWINDBOX_METAL_STRETCH_934
+ 			params.uv_scale[0] = uv_scale_x;
+ 			params.uv_scale[1] = uv_scale_y;
+ 			std::memcpy(mtl::buffer_contents(slot.constants), &params, sizeof(params));
+@@ -634,7 +714,10 @@ void MTLGSRender::submit_frame(const mtl::object& source, u32 display_width, u32
+ 		mtl::counters().drawable_misses.fetch_add(1, std::memory_order_relaxed);
+ 	}
+ 
+-	slot.fence = m_commands.submit(false, drawable);
++	const u64 fg_handoff = fg_captured ? ++m_frame_gen_handoff_val : 0;
++	slot.fence = fg_captured
++		? m_commands.submit(false, drawable, m_frame_gen_handoff_event, fg_handoff)
++		: m_commands.submit(false, drawable);
+ #ifdef RPCS3_IOS
+ 	ios_on_submit();                     // M5
+ 	m_ios_early_submits_this_frame = 0;  // M5: VKPresent.cpp, per frame
+@@ -648,6 +731,19 @@ void MTLGSRender::submit_frame(const mtl::object& source, u32 display_width, u32
+ 			mtl::present(drawable);
+ 		}
+ 		mtl::counters().frames_presented.fetch_add(1, std::memory_order_relaxed);
++
++		if (fg_captured)
++		{
++			m_frame_gen_last_present_us = fg_now_us;
++			s32 therm = 0;
++#ifdef RPCS3_IOS
++			therm = rpcs3::ios::thermal::state.load(std::memory_order_relaxed);
++#endif
++			const bool allow_interp = !overlay_visible && !m_exiting.load(std::memory_order_acquire) &&
++				!Emu.IsStopped() && fg_vp_w >= 16.f && fg_vp_h >= 16.f;
++			mtl::frame_gen_schedule_interpolated(m_frame_gen, m_layer, m_queue, m_frame_gen_handoff_event, fg_handoff,
++				m_drawable_width, m_drawable_height, fg_vp_x, fg_vp_y, fg_vp_w, fg_vp_h, fg_dt_ms, therm, allow_interp);
++		}
+ 	}
+ 
+ 	// Ring space written by this frame is reclaimed when the slot is reused.
+@@ -787,6 +883,45 @@ void MTLGSRender::flip(const rsx::display_flip_info_t& info)
+ 
+ 	submit_frame(source, width, height, uv_x, uv_y);
+ 
++#ifdef RPCS3_IOS
++	if (rpcs3::ios::texture_residency::pass_due() || rpcs3::ios::stale_texture_sweep::enabled.load(std::memory_order_relaxed))
++	{
++		std::set<u32> bound_textures;
++		auto scan_array = [&](const auto& texture_array)
++		{
++			for (const auto& tex : texture_array)
++			{
++				if (tex.enabled())
++				{
++					bound_textures.insert(rsx::get_address(tex.offset(), tex.location()));
++				}
++			}
++		};
++		scan_array(rsx::method_registers.fragment_textures);
++		scan_array(rsx::method_registers.vertex_textures);
++
++		bool invalidated = false;
++		if (rpcs3::ios::texture_residency::pass_due())
++		{
++			invalidated |= m_texture_cache.evict_idle_textures(bound_textures);
++		}
++		if (rpcs3::ios::stale_texture_sweep::enabled.load(std::memory_order_relaxed))
++		{
++			invalidated |= m_texture_cache.release_stale_textures(bound_textures);
++		}
++		if (invalidated)
++		{
++			std::lock_guard lock(m_sampler_mutex);
++			for (const auto context : { rsx::texture_upload_context::shader_read, rsx::texture_upload_context::blit_engine_src })
++			{
++				rsx::invalidate_sampler_context(fs_sampler_state, m_textures_dirty, context);
++				rsx::invalidate_sampler_context(vs_sampler_state, m_vertex_textures_dirty, context);
++			}
++			m_samplers_dirty.store(true);
++		}
++	}
++#endif
++
+ 	// VKPresent.cpp: the texture cache ends its frame (temporary subresources, trimming, predictions), every
+ 	// sampler is looked up again.
+ 	m_texture_cache.on_frame_end();
+@@ -1178,3 +1313,20 @@ void MTLGSRender::notify_tile_unbound(u32 /*tile*/)
+ 	m_samplers_dirty.store(true);
+ }
+ 
++#ifdef RPCS3_IOS
++void MTLGSRender::ios_rsx_wrote_guest_memory(u32 address, u32 length, u8 epoch_source)
++{
++	if (length && u64{address} + length <= (1ull << 32) &&
++		rpcs3::ios::texture_validation_scope::enabled.load(std::memory_order_relaxed) &&
++		rpcs3::ios::texture_validation::current_epoch())
++	{
++		m_texture_cache.ios_revalidate_rsx_write(utils::address_range32::start_length(address, length));
++		rpcs3::ios::texture_validation::scoped_rsx_writes.fetch_add(1, std::memory_order_relaxed);
++		rpcs3::ios::texture_validation::scoped_rsx_write_bytes.fetch_add(length, std::memory_order_relaxed);
++		return;
++	}
++
++	rsx::thread::ios_rsx_wrote_guest_memory(address, length, epoch_source);
++}
++#endif
++
+diff --git a/rpcs3/Emu/RSX/Metal/MTLGSRender.h b/rpcs3/Emu/RSX/Metal/MTLGSRender.h
+index b2ff3c2..bf7f3a1 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLGSRender.h
++++ b/rpcs3/Emu/RSX/Metal/MTLGSRender.h
+@@ -35,6 +35,7 @@
+ #include "MTLPipelineArchive.h"  // M5
+ 
+ #ifdef RPCS3_IOS
++#include "ios/IOSTextureValidationProfile.h"
+ #include "ios/IOSZcullEdgeFlush954.h"  // REWINDBOX_ZCULL_EDGE_FLUSH_954
+ #endif
+ 
+@@ -147,6 +148,7 @@ protected:
+ 	rpcs3::ios::zcull_watched::arm_result ios_arm_watched_submit(rsx::reports::occlusion_query_info* query) override;
+ 	void ios_arm_edge_zcull_submit(rsx::reports::occlusion_query_info* query) override;
+ 	bool ios_is_renderpass_open() const override;
++	void ios_rsx_wrote_guest_memory(u32 address, u32 length, u8 epoch_source) override;
+ #endif
+ 
+ private:
+@@ -233,9 +235,11 @@ private:
+ 	void emit_geometry(u32 sub_index) override;
+ 	const mtl::object& get_depth_stencil_state(const mtl::depth_stencil_key& key);
+ 
+-	// Clears: a full-surface triangle within the scissor (as MoltenVK implements vkCmdClearAttachments)
++	// Clears: hardware load-op when covering the full surface, otherwise a full-surface triangle within the scissor
+ 	bool create_clear_library(std::string& error);
+ 	const mtl::object& get_clear_pipeline(u32 color_write_mask);
++	bool try_clear_as_load_op(u32 color_write_mask, bool clear_depth, bool clear_stencil, f32 depth, u8 stencil,
++		u8 stencil_write_mask, const std::array<f32, 4>& color);
+ 	void clear_attachments(u32 color_write_mask, bool clear_depth, bool clear_stencil, f32 depth, u8 stencil,
+ 		u8 stencil_write_mask, const std::array<f32, 4>& color);
+ 
+@@ -253,6 +257,13 @@ private:
+ 	u32 m_drawable_width = 0;
+ 	u32 m_drawable_height = 0;
+ 
++	// Core 969 (Axis F): Metal 4 Frame Generation
++	mtl::object m_frame_gen;
++	mtl::object m_frame_gen_handoff_event;
++	u64 m_frame_gen_handoff_val = 0;
++	u64 m_frame_gen_last_present_us = 0;
++	bool m_frame_gen_enabled = false;
++
+ 	std::array<frame_slot, frames_in_flight> m_frames{};
+ 	u64 m_frame_index = 0;
+ 	frame_slot* m_current_frame = nullptr;
+@@ -345,8 +356,8 @@ private:
+ 	};
+ 	table_slot_cache m_vertex_table_cache;
+ 	table_slot_cache m_fragment_table_cache;
+-	bool bind_vertex_streams_cached(const mtl::vertex_upload_info& info);
+-	bool bind_textures_cached();
++	std::pair<bool, bool> bind_vertex_streams_cached(const mtl::vertex_upload_info& info);
++	std::pair<bool, bool> bind_textures_cached();
+ 
+ 	// Guest-thread faults that need a flush are served by the RSX thread (GLGSRender work queue).
+ 	struct flush_request
+@@ -378,6 +389,10 @@ private:
+ 	const mtl::fragment_program* m_fragment_prog = nullptr;
+ 	mtl::pipeline_props m_pipeline_properties{};
+ 	std::unordered_map<u64, mtl::object> m_depth_stencil_states;
++	u64 m_last_ds_hash = 0;
++	const mtl::object* m_last_ds_state = nullptr;
++	mtl::object m_static_push_constants;
++	const mtl::object* m_push_constants_buf = nullptr;
+ 	rsx::vertex_input_layout m_vertex_layout;
+ 	std::vector<u8> m_draw_buffers;
+ 
+@@ -390,6 +405,12 @@ private:
+ 	bool m_draw_buffers_stale = true;
+ 	bool m_encoder_state_dirty = true;
+ 	bool m_pass_vertex_barrier_done = false;
++	bool m_depth_written_in_pass = false;
++	bool m_color_written_in_pass = false;
++	bool m_depth_sampled_directly_in_pass = false;
++	bool m_color_sampled_directly_in_pass = false;
++	bool m_pending_depth_direct_sample = false;
++	bool m_pending_color_direct_sample = false;
+ 	u64 m_render_pass_serial = 0;
+ 	struct { u32 width = 0, height = 0; } m_render_pass_size;
+ 	u32 m_subdraw_id = 0;
+diff --git a/rpcs3/Emu/RSX/Metal/MTLM4Renderer.cpp b/rpcs3/Emu/RSX/Metal/MTLM4Renderer.cpp
+index 94573e6..60eacb3 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLM4Renderer.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLM4Renderer.cpp
+@@ -116,7 +116,7 @@ void MTLGSRender::destroy_m4()
+ 	m_overlay_renderer.destroy(m_commands);
+ 
+ 	mtl::set_compute_tasks(nullptr);
+-	m_compute_tasks.destroy();
++	m_compute_tasks.destroy(&m_commands);
+ 
+ 	mtl::set_msaa_resolver(nullptr);
+ 	m_resolver.destroy(m_commands);
+diff --git a/rpcs3/Emu/RSX/Metal/MTLM4Shaders.h b/rpcs3/Emu/RSX/Metal/MTLM4Shaders.h
+index 9ae45eb..4a29ff4 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLM4Shaders.h
++++ b/rpcs3/Emu/RSX/Metal/MTLM4Shaders.h
+@@ -376,4 +376,210 @@ fragment m4_depth_stencil_output m4_depth_stencil_unresolve(float4 position [[po
+ 		source += resolve_passes;
+ 		return source;
+ 	}
++
++	// Core 969 (Axis B): single-pass direct D32F_S8 <-> BGRA8/RGBA8 typeless transfer shaders.
++	constexpr std::string_view typeless_direct_passes = R"(
++struct m4_typeless_params
++{
++	uint src_x;
++	uint src_y;
++	uint dst_x;
++	uint dst_y;
++	uint float_depth;
++	uint is_bgra;
++	uint reserved0;
++	uint reserved1;
++};
++
++struct m4_typeless_ds_output
++{
++	float depth [[depth(any)]];
++	uint stencil [[stencil]];
++};
++
++vertex float4 m4_typeless_vertex(uint vertex_id [[vertex_id]])
++{
++	constexpr float2 positions[4] = {
++		float2(-1.0f,  1.0f),
++		float2( 1.0f,  1.0f),
++		float2(-1.0f, -1.0f),
++		float2( 1.0f, -1.0f),
++	};
++	return float4(positions[vertex_id], 0.0f, 1.0f);
++}
++
++fragment float4 m4_typeless_d32s8_to_color(float4 position [[position]],
++	depth2d<float, access::read> z_tex [[texture(0)]],
++	texture2d<uint, access::read> s_tex [[texture(1)]],
++	constant m4_typeless_params& p [[buffer(0)]])
++{
++	const uint2 sc = uint2(p.src_x + (uint(position.x) - p.dst_x), p.src_y + (uint(position.y) - p.dst_y));
++	const float z = z_tex.read(sc);
++	const uint s = s_tex.read(sc).x;
++	const uint d24 = (p.float_depth != 0u) ? m4_f32_to_d24f(m4_as_uint(z)) : m4_f32_to_d24(m4_as_uint(z));
++	const uint word = (d24 << 8) | (s & 0xFFu);
++	const uint b0 = word & 0xFFu;
++	const uint b1 = (word >> 8) & 0xFFu;
++	const uint b2 = (word >> 16) & 0xFFu;
++	const uint b3 = (word >> 24) & 0xFFu;
++	return (p.is_bgra != 0u)
++		? float4(float(b2), float(b1), float(b0), float(b3)) / 255.0f
++		: float4(float(b0), float(b1), float(b2), float(b3)) / 255.0f;
++}
++
++fragment m4_typeless_ds_output m4_typeless_color_to_d32s8(float4 position [[position]],
++	texture2d<float, access::read> c_tex [[texture(0)]],
++	constant m4_typeless_params& p [[buffer(0)]])
++{
++	const uint2 sc = uint2(p.src_x + (uint(position.x) - p.dst_x), p.src_y + (uint(position.y) - p.dst_y));
++	const float4 c = c_tex.read(sc);
++	const uint r = uint(rint(saturate(c.x) * 255.0f)) & 0xFFu;
++	const uint g = uint(rint(saturate(c.y) * 255.0f)) & 0xFFu;
++	const uint b = uint(rint(saturate(c.z) * 255.0f)) & 0xFFu;
++	const uint a = uint(rint(saturate(c.w) * 255.0f)) & 0xFFu;
++	const uint word = (p.is_bgra != 0u)
++		? (b | (g << 8) | (r << 16) | (a << 24))
++		: (r | (g << 8) | (b << 16) | (a << 24));
++	m4_typeless_ds_output out;
++	out.depth = m4_as_float((p.float_depth != 0u) ? m4_d24f_to_f32(word >> 8) : m4_d24_to_f32(word >> 8));
++	out.stencil = word & 0xFFu;
++	return out;
++}
++)";
++
++	inline std::string typeless_direct_library_source()
++	{
++		std::string source(prelude);
++		source += m4_source::bit_casts;
++		source += m4_source::conversion_math;
++		source += "\n";
++		source += typeless_direct_passes;
++		return source;
++	}
++
++	// Core 969 (Axis F): 1/4-res Rec.709 luma downsample, 5x5 Lucas-Kanade optical flow, and texture blit for MetalFX Frame Generation.
++	constexpr std::string_view framegen_kernels = R"(
++kernel void fg_downsample_luma(
++	texture2d<half, access::read> color_tex [[texture(0)]],
++	texture2d<half, access::write> luma_tex [[texture(1)]],
++	uint2 gid [[thread_position_in_grid]])
++{
++	const uint w = luma_tex.get_width();
++	const uint h = luma_tex.get_height();
++	if (gid.x >= w || gid.y >= h)
++	{
++		return;
++	}
++	const uint cw = color_tex.get_width();
++	const uint ch = color_tex.get_height();
++	if (cw == 0u || ch == 0u)
++	{
++		luma_tex.write(half4(0.0h), gid);
++		return;
++	}
++	const uint stride_x = clamp(cw / max(w, 1u), 1u, 4u);
++	const uint stride_y = clamp(ch / max(h, 1u), 1u, 4u);
++	const uint2 base = gid * uint2(stride_x, stride_y);
++	const half3 weights = half3(0.2126h, 0.7152h, 0.0722h);
++	half sum = 0.0h;
++	for (uint dy = 0u; dy < stride_y; ++dy)
++	{
++		for (uint dx = 0u; dx < stride_x; ++dx)
++		{
++			const uint2 coord = min(base + uint2(dx, dy), uint2(cw - 1u, ch - 1u));
++			sum += dot(color_tex.read(coord).rgb, weights);
++		}
++	}
++	luma_tex.write(half4(sum / half(stride_x * stride_y), 0.0h, 0.0h, 1.0h), gid);
++}
++
++kernel void fg_optical_flow_5x5(
++	texture2d<half, access::read> prev_luma [[texture(0)]],
++	texture2d<half, access::read> curr_luma [[texture(1)]],
++	texture2d<half, access::write> flow_tex [[texture(2)]],
++	uint2 gid [[thread_position_in_grid]])
++{
++	const uint w = flow_tex.get_width();
++	const uint h = flow_tex.get_height();
++	if (gid.x >= w || gid.y >= h)
++	{
++		return;
++	}
++	float ixx = 0.0f;
++	float iyy = 0.0f;
++	float ixy = 0.0f;
++	float ixt = 0.0f;
++	float iyt = 0.0f;
++	const int iw = int(w);
++	const int ih = int(h);
++	for (int dy = -2; dy <= 2; ++dy)
++	{
++		for (int dx = -2; dx <= 2; ++dx)
++		{
++			const int sx = clamp(int(gid.x) + dx, 1, max(iw - 2, 1));
++			const int sy = clamp(int(gid.y) + dy, 1, max(ih - 2, 1));
++			const uint2 c0 = uint2(uint(sx), uint(sy));
++			const float gx = 0.5f * (float(curr_luma.read(uint2(uint(sx + 1), uint(sy))).r) -
++				float(curr_luma.read(uint2(uint(sx - 1), uint(sy))).r));
++			const float gy = 0.5f * (float(curr_luma.read(uint2(uint(sx), uint(sy + 1))).r) -
++				float(curr_luma.read(uint2(uint(sx), uint(sy - 1))).r));
++			const float gt = float(curr_luma.read(c0).r) - float(prev_luma.read(c0).r);
++			ixx += gx * gx;
++			iyy += gy * gy;
++			ixy += gx * gy;
++			ixt += gx * gt;
++			iyt += gy * gt;
++		}
++	}
++	const float det = ixx * iyy - ixy * ixy + 1e-4f;
++	float vx = clamp((-iyy * ixt + ixy * iyt) / det, -8.0f, 8.0f);
++	float vy = clamp((ixy * ixt - ixx * iyt) / det, -8.0f, 8.0f);
++	if (abs(curr_luma.read(gid).r - prev_luma.read(gid).r) < 0.006h)
++	{
++		vx = 0.0f;
++		vy = 0.0f;
++	}
++	flow_tex.write(half4(half(vx), half(vy), 0.0h, 0.0h), gid);
++}
++
++struct fg_blit_vout
++{
++	float4 position [[position]];
++	float2 uv;
++};
++
++vertex fg_blit_vout fg_blit_vertex(uint vertex_id [[vertex_id]], constant float4& uv_scale_bias [[buffer(0)]])
++{
++	constexpr float2 pos[4] = {
++		float2(-1.0f,  1.0f),
++		float2( 1.0f,  1.0f),
++		float2(-1.0f, -1.0f),
++		float2( 1.0f, -1.0f),
++	};
++	constexpr float2 tc[4] = {
++		float2(0.0f, 0.0f),
++		float2(1.0f, 0.0f),
++		float2(0.0f, 1.0f),
++		float2(1.0f, 1.0f),
++	};
++	fg_blit_vout out;
++	out.position = float4(pos[vertex_id], 0.0f, 1.0f);
++	out.uv = tc[vertex_id] * uv_scale_bias.xy + uv_scale_bias.zw;
++	return out;
++}
++
++fragment float4 fg_blit_fragment(fg_blit_vout in [[stage_in]],
++	texture2d<float, access::sample> tex [[texture(0)]],
++	sampler smp [[sampler(0)]])
++{
++	return tex.sample(smp, in.uv);
++}
++)";
++
++	inline std::string framegen_library_source()
++	{
++		std::string source(prelude);
++		source += framegen_kernels;
++		return source;
++	}
+ }
+diff --git a/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp b/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp
+index ff6b52b..0eaac6f 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp
+@@ -15,6 +15,8 @@
+ 
+ #ifdef RPCS3_IOS
+ #include "ios/IOSDeferredCommit.h"
++#include "ios/IOSStaleTextureSweep.h"
++#include "ios/IOSTextureResidency.h"
+ #endif
+ 
+ namespace mtl
+@@ -674,6 +676,14 @@ namespace mtl
+ 	{
+ 		if (tex.is_managed() && tex.exists())
+ 		{
++			if (const auto& img = tex.get_texture())
++			{
++				const u64 sz = img->estimated_byte_size();
++				u64 cur = m_live_texture_bytes.load(std::memory_order_relaxed);
++				while (sz && !m_live_texture_bytes.compare_exchange_weak(cur, cur > sz ? cur - sz : 0, std::memory_order_relaxed))
++				{
++				}
++			}
+ 			// ~image releases the texture and its views once the work recorded so far has completed.
+ 			tex.get_texture().reset();
+ 		}
+@@ -693,6 +703,7 @@ namespace mtl
+ 		discarded_in_flight.clear();
+ 		discarded_ready.clear();
+ 		baseclass::clear();
++		m_live_texture_bytes.store(0, std::memory_order_relaxed);
+ 	}
+ 
+ 	void texture_cache::drain_recycled_images(u64 completed_fence)
+@@ -1222,6 +1233,7 @@ namespace mtl
+ 			region.set_gcm_format(gcm_format);
+ 			region.set_image_type(type);
+ 			region.create(width, height, section_depth, mipmaps, image, pitch, true, gcm_format);
++			m_live_texture_bytes.fetch_add(image->estimated_byte_size(), std::memory_order_relaxed);
+ 		}
+ 
+ 		region.set_view_flags(swizzle_flags);
+@@ -1482,4 +1494,33 @@ namespace mtl
+ 
+ 		baseclass::on_frame_end();
+ 	}
++
++#ifdef RPCS3_IOS
++	bool texture_cache::evict_idle_textures(const std::set<u32>& exclusion_list)
++	{
++		namespace residency = rpcs3::ios::texture_residency;
++
++		const u64 live_bytes = m_live_texture_bytes.load(std::memory_order_relaxed);
++		if (live_bytes <= residency::soft_cap_bytes)
++		{
++			return false;
++		}
++
++		return evict_idle_sections(exclusion_list, live_bytes - residency::soft_cap_bytes, [](mtl::cached_texture_section& section) -> u64
++		{
++			const auto image = section.get_raw_texture();
++			return image ? image->estimated_byte_size() : 0;
++		}) != 0;
++	}
++
++	bool texture_cache::release_stale_textures(const std::set<u32>& exclusion_list)
++	{
++		// REWINDBOX_STALE_TEXTURE_SWEEP_921: release hashed idle CPU sections whose guest memory no longer matches.
++		return release_stale_idle_sections(exclusion_list, [](mtl::cached_texture_section& section) -> u64
++		{
++			const auto image = section.get_raw_texture();
++			return image ? image->estimated_byte_size() : 0;
++		}).released != 0;
++	}
++#endif
+ }
+diff --git a/rpcs3/Emu/RSX/Metal/MTLTextureCache.h b/rpcs3/Emu/RSX/Metal/MTLTextureCache.h
+index 6be91d3..fea730c 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLTextureCache.h
++++ b/rpcs3/Emu/RSX/Metal/MTLTextureCache.h
+@@ -147,6 +147,7 @@ namespace mtl
+ 		data_heap* m_upload_heap = nullptr;
+ 		bool m_supports_bc = false;
+ 		u32 m_dma_batch_depth = 0;   // inside prepare_for_dma_transfers .. cleanup_after_dma_transfers (lock held)
++		std::atomic<u64> m_live_texture_bytes{0};
+ 		std::mutex m_recycle_mutex;
+ 		std::deque<std::pair<u64, std::unique_ptr<mtl::image>>> m_in_flight_recycled;
+ 		std::vector<std::unique_ptr<mtl::image>> m_recycled_images;
+@@ -204,5 +205,11 @@ namespace mtl
+ 		// The blit engine (VKTextureCache.cpp texture_cache::blit).
+ 		bool blit(const rsx::blit_src_info& src, const rsx::blit_dst_info& dst, bool interpolate, mtl::surface_cache& m_rtts, command_context& cmd);
+ 		bool in_dma_batch() const { return m_dma_batch_depth != 0; }
++		void begin_dma_batch(command_context& cmd) { prepare_for_dma_transfers(cmd); }
++		void end_dma_batch(command_context& cmd) { cleanup_after_dma_transfers(cmd); }
++#ifdef RPCS3_IOS
++		bool evict_idle_textures(const std::set<u32>& exclusion_list);
++		bool release_stale_textures(const std::set<u32>& exclusion_list);
++#endif
+ 	};
+ }
+diff --git a/rpcs3/Emu/RSX/Metal/MTLTypelessCopy.cpp b/rpcs3/Emu/RSX/Metal/MTLTypelessCopy.cpp
+index 386509f..2dd3330 100644
+--- a/rpcs3/Emu/RSX/Metal/MTLTypelessCopy.cpp
++++ b/rpcs3/Emu/RSX/Metal/MTLTypelessCopy.cpp
+@@ -101,14 +101,14 @@ namespace mtl
+ 			return refuse(src, dst, "the conversion kernels are not available");
+ 		}
+ 
+-		data_heap* const heap = get_upload_heap();
+-		if (!heap)
++		// Core 969 (Axis B): single-pass render transfer for D32F_S8 <-> BGRA8/RGBA8 when regions match 1:1.
++		if (tasks && tasks->run_direct_depth_color_typeless(ctx, src, dst, sx, sy, sw, sh, dx, dy, dw, dh, dst_level, dst_slice, dst_z))
+ 		{
+-			return refuse(src, dst, "no transfer heap");
++			return true;
+ 		}
+ 
+-		// Scratch memory (VK calculate_working_buffer_size: three times the data when a depth aspect is involved), taken
+-		// before any encoder opens: the ring may make room by submitting.
++		// Scratch memory (VK calculate_working_buffer_size: three times the data when a depth aspect is involved).
++		// Core 969 (Axis B): allocate GPU-only scratch in private storage first so GPU typeless copies never pressure ring_texture_upload.
+ 		const u64 src_n = u64{sw} * sh;
+ 		const u64 dst_n = u64{dw} * dh;
+ 		const u64 length = src_n * src_texel;  // the guest bytes: the same on both sides
+@@ -119,7 +119,23 @@ namespace mtl
+ 		}
+ 
+ 		const bool depth_involved = src->is_depth() || dst->is_depth();
+-		const auto staging = allocate_staging(ctx, *heap, (depth_involved ? length * 3 : length) + 1024);
++		const u64 scratch_bytes = (depth_involved ? length * 3 : length) + 1024;
++		object private_scratch = tasks ? tasks->acquire_gpu_scratch(ctx, scratch_bytes) : object{};
++		staging_allocation staging{};
++		if (!private_scratch)
++		{
++			data_heap* const heap = get_upload_heap();
++			if (!heap)
++			{
++				return refuse(src, dst, "no transfer heap");
++			}
++			staging = allocate_staging(ctx, *heap, scratch_bytes);
++		}
++		else
++		{
++			staging.buffer = private_scratch;
++			staging.offset = 0;
++		}
+ 
+ 		const object& buffer = staging.buffer;
+ 		const u64 base = staging.offset;
+diff --git a/rpcs3/Emu/RSX/Metal/tests/mtl_m4_unit_test.cpp b/rpcs3/Emu/RSX/Metal/tests/mtl_m4_unit_test.cpp
+index 98707e3..b4667b5 100644
+--- a/rpcs3/Emu/RSX/Metal/tests/mtl_m4_unit_test.cpp
++++ b/rpcs3/Emu/RSX/Metal/tests/mtl_m4_unit_test.cpp
+@@ -593,6 +593,8 @@ namespace
+ 		const std::string compute = m4_shaders::compute_library_source();
+ 		const std::string resolve = m4_shaders::resolve_library_source();
+ 		const std::string tiling = m4_shaders::tiling_library_source();
++		const std::string typeless_direct = m4_shaders::typeless_direct_library_source();
++		const std::string framegen = m4_shaders::framegen_library_source();
+ 		check(tiling.find(m4_source::tiling_math) != std::string::npos && tiling.find(std::string("kernel void ") + std::string(m4_shaders::tile_decode_kernel_name) + "(") != std::string::npos,
+ 			"the tile decoder library holds the tested math and its kernel");
+ 		check(compute.find("m4_tile_decode_kernel") == std::string::npos, "the conversion kernels do not depend on the tile decoder");
+@@ -618,11 +620,51 @@ namespace
+ 		check(compute.find(m4_source::conversion_math) != std::string::npos && resolve.find(m4_source::resolve_math) != std::string::npos,
+ 			"the libraries hold the tested math");
+ 
++		for (const char* fn : { "m4_typeless_vertex", "m4_typeless_d32s8_to_color", "m4_typeless_color_to_d32s8" })
++		{
++			check(typeless_direct.find(std::string(" ") + fn + "(") != std::string::npos, "typeless direct function present");
++		}
++		for (const char* fn : { "fg_downsample_luma", "fg_optical_flow_5x5", "fg_blit_vertex", "fg_blit_fragment" })
++		{
++			check(framegen.find(std::string(" ") + fn + "(") != std::string::npos, "framegen function present");
++		}
++
+ 		if (directory)
+ 		{
+ 			std::ofstream(std::string(directory) + "/m4_compute.metal", std::ios::binary) << compute;
+ 			std::ofstream(std::string(directory) + "/m4_resolve.metal", std::ios::binary) << resolve;
+ 			std::ofstream(std::string(directory) + "/m4_tiling.metal", std::ios::binary) << tiling;
++			std::ofstream(std::string(directory) + "/m4_typeless_direct.metal", std::ios::binary) << typeless_direct;
++			std::ofstream(std::string(directory) + "/m4_framegen.metal", std::ios::binary) << framegen;
++		}
++	}
++
++	void test_typeless_direct_roundtrip()
++	{
++		// Verify RGBA8/BGRA8 <-> D24S8 direct pass bit equivalence across unorm and float depth.
++		for (u32 is_float : { 0u, 1u })
++		{
++			for (u32 stencil : { 0u, 1u, 127u, 255u })
++			{
++				for (u32 d24 : { 0u, 1u, 0x7fffffu, 0xffffffu })
++				{
++					if (is_float && ((d24 << 7) & 0x7f800000u) == 0x7f800000u)
++					{
++						continue;
++					}
++					const u32 z_bits = is_float ? m4_math::m4_d24f_to_f32(d24) : m4_math::m4_d24_to_f32(d24);
++					const u32 gathered_d24 = is_float ? m4_math::m4_f32_to_d24f(z_bits) : m4_math::m4_f32_to_d24(z_bits);
++					const u32 word = (gathered_d24 << 8) | stencil;
++					const u32 b0 = word & 0xffu;
++					const u32 b1 = (word >> 8) & 0xffu;
++					const u32 b2 = (word >> 16) & 0xffu;
++					const u32 b3 = (word >> 24) & 0xffu;
++					const u32 reconstructed = b0 | (b1 << 8) | (b2 << 16) | (b3 << 24);
++					const u32 out_z = is_float ? m4_math::m4_d24f_to_f32(reconstructed >> 8) : m4_math::m4_d24_to_f32(reconstructed >> 8);
++					const u32 out_s = reconstructed & 0xffu;
++					check(out_z == z_bits && out_s == stencil, "direct typeless depth/stencil round-trip bit-exact", out_z, z_bits);
++				}
++			}
+ 		}
+ 	}
+ }
+@@ -637,6 +679,7 @@ int main(int argc, char** argv)
+ 	test_dispatch_params();
+ 	test_typeless_selection();
+ 	test_tiling_math();
++	test_typeless_direct_roundtrip();
+ 	test_msl_text(argc > 1 ? argv[1] : nullptr);
+ 
+ 	if (g_failures)
+diff --git a/rpcs3/Emu/system_config.h b/rpcs3/Emu/system_config.h
+index 6fcbda6..2a8b000 100644
+--- a/rpcs3/Emu/system_config.h
++++ b/rpcs3/Emu/system_config.h
+@@ -149,6 +149,8 @@ struct cfg_root : cfg::node
+ 		cfg::_enum<ios_experimental_mode> ppu_grace{ this, "PPU Grace After Starvation", ios_experimental_mode::automatic };
+ 		// REWINDBOX_METAL_NATIVE: the native Metal 4 renderer; Automatic keeps Vulkan while it is incomplete.
+ 		cfg::_enum<ios_experimental_mode> metal_renderer{ this, "Native Metal Renderer", ios_experimental_mode::automatic };
++		// REWINDBOX_METAL_FRAMEGEN: native Metal 4 MTLFXFrameInterpolator presentation pacing; Automatic enables it on Metal 4 iOS 26+.
++		cfg::_enum<ios_experimental_mode> metal_frame_gen{ this, "Metal 4 Frame Generation", ios_experimental_mode::automatic };
+ 		// CELL573_TEXTURE_RESIDENCY / CELL573_SCOPED_RSX_WRITES: Automatic enables them for God of War III.
+ 		cfg::_enum<ios_experimental_mode> texture_residency{ this, "Texture Residency Cap", ios_experimental_mode::automatic };
+ 		cfg::_enum<ios_experimental_mode> scoped_texture_revalidation{ this, "Scoped Texture Revalidation", ios_experimental_mode::automatic };
+diff --git a/rpcs3/ios/IOSThermalGovernor955.h b/rpcs3/ios/IOSThermalGovernor955.h
+index 3576997..767f4c8 100644
+--- a/rpcs3/ios/IOSThermalGovernor955.h
++++ b/rpcs3/ios/IOSThermalGovernor955.h
+@@ -2,6 +2,7 @@
+ #pragma once
+ 
+ #include <algorithm>
++#include <array>
+ #include <atomic>
+ #include <cstdint>
+ #include <type_traits>
+@@ -36,6 +37,81 @@ namespace rpcs3::ios::thermal_governor955
+ 	inline std::atomic<std::uint64_t> spu_qos_changes{0};
+ 	inline std::atomic<std::uint64_t> spu_qos_failures{0};
+ 
++	// Core 969: Dynamic Mach-TID P-core ranking for SPU threads.
++	// Segment 6 logs (GTA V BLES01807) proved slot-modulo ranking (slot%3 == 0) pinned low-load
++	// SPU[0/3] on P-cores while SecondaryCellSpursKernel0 (on another slot, 94.4% core) migrated
++	// onto E-cores. Keeping the hottest max_p_preferred_spus SPUs on P-cores removes the mismatch.
++	inline constexpr std::uint32_t max_p_preferred_spus = 2u;
++	inline std::array<std::atomic<std::uint64_t>, max_p_preferred_spus> p_preferred_mach_tids{};
++	inline std::atomic<std::uint32_t> p_preferred_count{0};
++
++	struct spu_usage_entry
++	{
++		std::uint64_t mach_tid = 0;
++		double cores = 0.0;
++	};
++
++	inline void update_spu_p_core_ranking(std::uint32_t tier, const spu_usage_entry* entries, std::uint32_t count) noexcept
++	{
++		if (tier == 0u || tier >= 3u || !entries || count == 0u)
++		{
++			p_preferred_count.store(0u, std::memory_order_release);
++			return;
++		}
++		std::array<spu_usage_entry, max_p_preferred_spus> top{};
++		std::uint32_t top_n = 0u;
++		for (std::uint32_t i = 0; i < count; ++i)
++		{
++			const auto& e = entries[i];
++			if (e.mach_tid == 0u || e.cores < 0.05)
++			{
++				continue;
++			}
++			// Insert descending into top[0..max_p_preferred_spus)
++			if (top_n < max_p_preferred_spus)
++			{
++				top[top_n++] = e;
++			}
++			else if (e.cores > top[max_p_preferred_spus - 1u].cores)
++			{
++				top[max_p_preferred_spus - 1u] = e;
++			}
++			for (std::uint32_t k = top_n; k > 1u; --k)
++			{
++				if (top[k - 1u].cores > top[k - 2u].cores)
++				{
++					std::swap(top[k - 1u], top[k - 2u]);
++				}
++			}
++		}
++		for (std::uint32_t i = 0; i < top_n; ++i)
++		{
++			p_preferred_mach_tids[i].store(top[i].mach_tid, std::memory_order_relaxed);
++		}
++		for (std::uint32_t i = top_n; i < max_p_preferred_spus; ++i)
++		{
++			p_preferred_mach_tids[i].store(0u, std::memory_order_relaxed);
++		}
++		p_preferred_count.store(top_n, std::memory_order_release);
++	}
++
++	inline bool is_spu_p_preferred(std::uint64_t mach_tid) noexcept
++	{
++		if (mach_tid == 0u)
++		{
++			return false;
++		}
++		const std::uint32_t n = std::min(p_preferred_count.load(std::memory_order_acquire), max_p_preferred_spus);
++		for (std::uint32_t i = 0; i < n; ++i)
++		{
++			if (p_preferred_mach_tids[i].load(std::memory_order_relaxed) == mach_tid)
++			{
++				return true;
++			}
++		}
++		return false;
++	}
++
+ 	inline constexpr double tier1_spu_cores = 1.80;
+ 	inline constexpr double tier1_proc_cores = 2.80;
+ 	inline constexpr double tier2_spu_cores = 2.50;
+@@ -357,6 +433,7 @@ namespace rpcs3::ios::thermal_governor955
+ 
+ 	struct tls_spu_qos_state
+ 	{
++		std::uint64_t mach_tid = 0;
+ 		std::uint32_t seen_home_epoch = 0;
+ 		std::uint8_t applied_ecore = 0; // 0=home QoS, 1=UTILITY E-core
+ 	};
+@@ -412,7 +489,28 @@ namespace rpcs3::ios::thermal_governor955
+ 
+ 		const std::uint32_t ll_want = light_load::wanted.load(std::memory_order_relaxed);
+ 		const std::uint32_t tier = active_spu_tier.load(std::memory_order_relaxed);
+-		const std::uint8_t want_ecore = spu_slot_prefers_ecore(tier, thread_id) ? 1u : 0u;
++#if defined(__APPLE__)
++		if (t_spu_qos.mach_tid == 0u) [[unlikely]]
++		{
++			pthread_threadid_np(nullptr, &t_spu_qos.mach_tid);
++		}
++#endif
++		std::uint8_t want_ecore = 0u;
++		if (tier >= 3u)
++		{
++			want_ecore = 1u;
++		}
++		else if (tier != 0u)
++		{
++			if (p_preferred_count.load(std::memory_order_acquire) > 0u && t_spu_qos.mach_tid != 0u)
++			{
++				want_ecore = is_spu_p_preferred(t_spu_qos.mach_tid) ? 0u : 1u;
++			}
++			else
++			{
++				want_ecore = spu_slot_prefers_ecore(tier, thread_id) ? 1u : 0u;
++			}
++		}
+ 
+ 		// Hand off UTILITY seamlessly when light_load turns off while thermal governor still wants E-core.
+ 		if (ll_want == 0u && light_load::t_class.applied != 0u && want_ecore != 0u) [[unlikely]]
+diff --git a/rpcs3/ios/RPCS3IOSExperimentalPolicy.cpp b/rpcs3/ios/RPCS3IOSExperimentalPolicy.cpp
+index 6004c27..b3d2103 100644
+--- a/rpcs3/ios/RPCS3IOSExperimentalPolicy.cpp
++++ b/rpcs3/ios/RPCS3IOSExperimentalPolicy.cpp
+@@ -248,6 +248,7 @@ void resolve_experimental_policy() noexcept
+ 	resolved.ppu_grace = resolved.passive_lock_fairness && resolve_mode(g_cfg.ios_experimental.ppu_grace, true);
+ 	// REWINDBOX_METAL_NATIVE: Automatic is off until the renderer shows games; the device check is at renderer creation.
+ 	resolved.metal_renderer = resolve_mode(g_cfg.ios_experimental.metal_renderer, false);
++	resolved.metal_frame_gen = resolve_mode(g_cfg.ios_experimental.metal_frame_gen, true);
+ 	rpcs3::ios::passive_gate::grace_until.store(0, std::memory_order_relaxed);
+ 	rpcs3::ios::passive_gate::grace_enabled.store(resolved.ppu_grace, std::memory_order_relaxed);
+ 	// CELL579_WRITER_YIELD: Automatic is every title. Resolved before the emulation threads start.
+@@ -617,7 +618,7 @@ void resolve_experimental_policy() noexcept
+ 	ios_experimental_log.notice("Resolved title policy 664: ppu_grace=%d passive_lock_fairness=%d grace_window_us=%u writer_deferral_us=%u starving_after=%u",
+ 		resolved.ppu_grace, resolved.passive_lock_fairness, static_cast<u32>(rpcs3::ios::passive_gate::grace_window.count()),
+ 		static_cast<u32>(rpcs3::ios::passive_gate::writer_deferral.count()), static_cast<u32>(rpcs3::ios::passive_gate::starving_after));
+-	ios_experimental_log.notice("Resolved title policy metal: metal_renderer=%d", resolved.metal_renderer);
++	ios_experimental_log.notice("Resolved title policy metal: metal_renderer=%d metal_frame_gen=%d", resolved.metal_renderer, resolved.metal_frame_gen);
+ 	// REWINDBOX_WRITER_PARK_SPIN_917: its own line.
+ 	ios_experimental_log.notice("Resolved title policy 917: writer_park_spin=%d spin_budget_us=%u compare_in_storm=%d", resolved.writer_park_spin,
+ 		static_cast<u32>(rpcs3::ios::writer_park::spin_budget_ns / 1000), resolved.writer_park_compare);
+diff --git a/rpcs3/ios/RPCS3IOSExperimentalPolicy.h b/rpcs3/ios/RPCS3IOSExperimentalPolicy.h
+index ef5020e..9cee29d 100644
+--- a/rpcs3/ios/RPCS3IOSExperimentalPolicy.h
++++ b/rpcs3/ios/RPCS3IOSExperimentalPolicy.h
+@@ -31,6 +31,8 @@ struct experimental_policy
+ 	bool ppu_grace = false;
+ 	// REWINDBOX_METAL_NATIVE: the RSX is drawn by the native Metal 4 renderer instead of Vulkan on MoltenVK.
+ 	bool metal_renderer = false;
++	// REWINDBOX_METAL_FRAMEGEN: native Metal 4 MTLFXFrameInterpolator enabled on Metal 4 iOS 26+ when Automatic/Enabled.
++	bool metal_frame_gen = false;
+ 	// CELL573_TEXTURE_RESIDENCY: idle textures above a soft cap are released.
+ 	bool texture_residency = false;
+ 	// REWINDBOX_STALE_TEXTURE_SWEEP_921: idle textures whose guest bytes changed are released.
+diff --git a/rpcs3/ios/RPCS3IOSPerformance.cpp b/rpcs3/ios/RPCS3IOSPerformance.cpp
+index 99e6719..ce135a0 100644
+--- a/rpcs3/ios/RPCS3IOSPerformance.cpp
++++ b/rpcs3/ios/RPCS3IOSPerformance.cpp
+@@ -162,6 +162,7 @@ struct thread_usage_sample
+ 	// pass (only threads with CPU time), the transient compile workers apart from
+ 	// the permanent JIT threads, and the single RSX puller thread.
+ 	std::vector<rpcs3::ios::profiler::thread_cores> detail;
++	std::vector<rpcs3::ios::thermal_governor955::spu_usage_entry> spu_entries;
+ 	double compile_cores = 0.0;
+ 	u32 compile_threads = 0;
+ 	double rsx_main_cores = 0.0;
+@@ -221,9 +222,11 @@ thread_usage_sample sample_core_threads()
+ 		{
+ 			result.compile_threads++;
+ 		}
++		double sampled_cores = 0.0;
+ 		if (!(info.pth_flags & TH_FLAGS_IDLE))
+ 		{
+ 			const double cores = static_cast<double>(info.pth_cpu_usage) / TH_USAGE_SCALE;
++			sampled_cores = cores;
+ 			result.cores[group] += cores;
+ 			if (transient_compile)
+ 			{
+@@ -238,6 +241,16 @@ thread_usage_sample sample_core_threads()
+ 				result.detail.push_back({std::string(info.pth_name), cores});
+ 			}
+ 		}
++		if (group == static_cast<usz>(core_group::spu) && sampled_cores > 0.0)
++		{
++			thread_identifier_info_data_t ident{};
++			mach_msg_type_number_t ident_count = THREAD_IDENTIFIER_INFO_COUNT;
++			if (thread_info(threads[index], THREAD_IDENTIFIER_INFO,
++				reinterpret_cast<thread_info_t>(&ident), &ident_count) == KERN_SUCCESS)
++			{
++				result.spu_entries.push_back({ident.thread_id, sampled_cores});
++			}
++		}
+ 		mach_port_deallocate(mach_task_self(), threads[index]);
+ 	}
+ 
+@@ -1170,6 +1183,7 @@ private:
+ 				{
+ 					m_light_load.reset();
+ 					m_thermal_gov.reset();
++					rpcs3::ios::thermal_governor955::update_spu_p_core_ranking(0u, nullptr, 0u);
+ 					m_thermal_gov_last_frames = 0;
+ 					m_thermal_gov_last_ms = 0;
+ 					m_thermal_gov_p_share = 0.0;
+@@ -1198,11 +1212,16 @@ private:
+ 					const auto ios_gov_dec = m_thermal_gov.observe(
+ 						ios_process_cores, ios_spu_cores, ios_p_share, ios_thermal_state, ios_sample_fps, ios_now_ms);
+ 					rpcs3::ios::thermal_governor955::publish(ios_gov_dec);
++					rpcs3::ios::thermal_governor955::update_spu_p_core_ranking(
++						rpcs3::ios::thermal_governor955::active_spu_tier.load(std::memory_order_relaxed),
++						usage.spu_entries.data(),
++						static_cast<std::uint32_t>(usage.spu_entries.size()));
+ 				}
+ 				else
+ 				{
+ 					m_thermal_gov.reset();
+ 					rpcs3::ios::thermal_governor955::publish({});
++					rpcs3::ios::thermal_governor955::update_spu_p_core_ranking(0u, nullptr, 0u);
+ 				}
+ 			}
+ 			const auto process_memory = sample_process_memory();
+diff --git a/rpcs3/ios/RPCS3IOSSettings.cpp b/rpcs3/ios/RPCS3IOSSettings.cpp
+index 8c9f76f..cbb7cf9 100644
+--- a/rpcs3/ios/RPCS3IOSSettings.cpp
++++ b/rpcs3/ios/RPCS3IOSSettings.cpp
+@@ -156,6 +156,7 @@ const std::array catalog{
+ 	SETTING("experimental.rsx_thread_priority", "Experimental", "FPS Experiments", "RSX thread priority", "Gives the RSX thread and the audio threads precedence over the PPU and SPU threads when the game asks for more CPU than the performance cores provide, as RPCS3 intends; iOS otherwise treats them alike. Automatic enables it for every title; Disabled gives every emulation thread the same priority as before. Takes effect on the next boot.", kind::RPCS3_IOS_SETTING_CHOICE, g_cfg.ios_experimental.rsx_thread_priority, 0, 0, 0),
+ 	SETTING("experimental.passive_lock_fairness", "Experimental", "FPS Experiments", "Passive lock fairness", "When a PPU or SPU thread has waited a long time to resume guest memory access while SPUs keep taking reservation write locks, new write locks briefly let it through first. No lock is skipped. Automatic enables it for every title; Disabled restores the previous lock order. Takes effect on the next boot.", kind::RPCS3_IOS_SETTING_CHOICE, g_cfg.ios_experimental.passive_lock_fairness, 0, 0, 0),
+ 	GAME_SETTING("experimental.metal_renderer", "Experimental", "Renderer", "Native Metal 4 renderer", "Draws the PlayStation 3 graphics with the native Metal 4 renderer instead of Vulkan on MoltenVK: textures, render-to-texture and readback, exact occlusion queries, MSAA and native overlays run on Metal 4; paths still missing are counted in the log. Needs iOS 26 and a Metal 4 GPU, otherwise Vulkan is used. Automatic keeps Vulkan. Takes effect on the next boot.", kind::RPCS3_IOS_SETTING_CHOICE, g_cfg.ios_experimental.metal_renderer, 0, 0, 0),
++	GAME_SETTING("experimental.metal_frame_gen", "Experimental", "Renderer", "Metal 4 frame generation", "Synthesizes an intermediate presented frame on Apple MetalFX MTLFXFrameInterpolator when the native Metal 4 renderer is active on iOS 26+. Automatic enables it by default for testing; Disabled turns off frame generation without affecting native RSX rendering. Takes effect on the next boot.", kind::RPCS3_IOS_SETTING_CHOICE, g_cfg.ios_experimental.metal_frame_gen, 0, 0, 0),
+ 	GAME_SETTING("experimental.ppu_grace", "Experimental", "FPS Experiments", "PPU grace after starvation", "When a PPU or SPU thread finally resumes guest memory access after starving behind SPU reservation write locks, new write locks wait about 100 us more before stopping the PPU threads again, so the thread runs before the next one. Every write lock is still taken and parks every PPU thread; it is only taken later, within the same bound. Automatic enables it for every title, with Passive lock fairness. Takes effect on the next boot.", kind::RPCS3_IOS_SETTING_CHOICE, g_cfg.ios_experimental.ppu_grace, 0, 0, 0),
+ 	SETTING("experimental.writer_yield_no_depress", "Experimental", "FPS Experiments", "Writer lock yield without depression", "When an SPU or PPU atomic write that holds the reservation write lock waits for other threads, it yields its CPU core without iOS lowering its priority for a whole scheduling quantum (about 10 ms), so the PPU threads it keeps waiting resume sooner. No lock is skipped. Automatic enables it for every title; Disabled yields as before. Takes effect on the next boot.", kind::RPCS3_IOS_SETTING_CHOICE, g_cfg.ios_experimental.writer_yield_no_depress, 0, 0, 0),
+ 	SETTING("experimental.writer_park_spin", "Experimental", "FPS Experiments", "Writer lock park spin", "When an SPU or PPU atomic write takes the reservation write lock, it waits for every PPU thread to stop at its next check. It used to hand its CPU core off with a system call after a fraction of a microsecond, although the PPU thread it waits for is usually running and stops within about two microseconds; it now spins for 8 microseconds before the first hand-off. Every write lock is still taken and stops every PPU thread before the write. Automatic enables it for every title; Disabled hands off as before. Takes effect on the next boot.", kind::RPCS3_IOS_SETTING_CHOICE, g_cfg.ios_experimental.writer_park_spin, 0, 0, 0),
