@@ -12,26 +12,26 @@
   "upstreamRevision": "7cac54161659421ed95c2cd1c0b0746539a4cd38",
   "dolphinEngineRepository": "https://github.com/dolphin-emu/dolphin.git",
   "dolphinEngineRevision": "0678b22da67efe193456c79b27a3922a826d7047",
-  "payloadFingerprint": "30138428f0650c4a941b612ff1ec3befd9c303a35257f98d093f0b0b2c672e2f",
+  "payloadFingerprint": "e60861c8e43ecdbb9c47b5cf0d26cd95eed6637f99b9a84e2cc14b50d31a1179",
   "origin": {
-    "run": 49212368121,
+    "run": 49234286266,
     "attempt": 1,
-    "artifact": 16716659125,
-    "name": "DolphinCore-AchievementTranslation-a0effb86f64cc1d33483d0db837a69778c764200",
-    "bytes": 11791525,
-    "sha256": "b354ecadc16c859ef0618c9a386ccc8f81b37770dafcca7d282bbc58e2262e95",
-    "expiresAt": "2026-12-28T04:32:16Z",
+    "artifact": 16725414457,
+    "name": "DolphinCore-AchievementTranslation-281855680632070de92c6cb2ae8178638ac17f42",
+    "bytes": 11796078,
+    "sha256": "03c434ab0a6df1c442adc8b46a4e44cfddfc3e17153ade8a6dcacba6dfbe39f5",
+    "expiresAt": "2026-12-28T07:25:40Z",
     "workflow": ".github/workflows/achievement-translation-dolphin.yml",
-    "job": 151394798858,
+    "job": 151465326073,
     "jobName": "Build Dolphin Core arm64",
-    "source": "a0effb86f64cc1d33483d0db837a69778c764200",
-    "tree": "6957570f80ad96257de9a51dfc337e3ef9de59d3"
+    "source": "281855680632070de92c6cb2ae8178638ac17f42",
+    "tree": "57b8a9b2b23524a7e6a252ac4f50e83c720d895d"
   },
   "binary": {
     "architecture": "arm64",
     "minimumOS": "17.4.0",
-    "bytes": 23471312,
-    "sha256": "e6fe6599a0a9f8ce11f260b66aafc352f2ef7a861bf82d4dc721595f003ec39b",
+    "bytes": 23489432,
+    "sha256": "f38e3abad94213e5550b0aabe51478967343b266172e80bf05a327e85733a6be",
     "weakFrameworks": [
       "/System/Library/Frameworks/MetalFX.framework/MetalFX"
     ],
@@ -40,21 +40,21 @@
     "useRetroAchievements": true
   },
   "sourceInputs": {
-    "build-utils/patch_dolphin_internal_core_v2.py": "28585e86ad7fae0ab6a858654fdead6f940c046f2a995f04fdefb58889de37e0",
+    "build-utils/patch_dolphin_internal_core_v2.py": "63513574f03846f97c62400d6e9c842d058ff731f903c0f900e8dadb29f55693",
     "packages/dolphin_internal_bridge/core/NeoStationAchievementPresentation.inc": "8402b3b8600a6b95ac71582023257eca506f223933ff4ca8994ace7560228980",
-    "packages/dolphin_internal_bridge/core/NeoStationAchievementSession.inc": "c17470bfedc4b54c75396109c90432569e74fd00a1cc41fc1fea24990ff653d2",
-    "packages/dolphin_internal_bridge/core/NeoStationMetalModern.inc": "b77423c90cdee26e7118329035c2c6d4e39e63279213d3a82bead05434fdef4a",
+    "packages/dolphin_internal_bridge/core/NeoStationAchievementSession.inc": "0755f10ec5acd3890c5b3b48f806d50e12563df6481c68efc919ccea64bb4a2b",
+    "packages/dolphin_internal_bridge/core/NeoStationMetalModern.inc": "c50ab1fbfc30713d79dd2a00305c3aad7639a5f1c1cdc2a4c475eb9df4a695d1",
     "packages/dolphin_internal_bridge/core/NeoStationNetPlay.inc": "774ff019aecab310a25b06428cfc437a1dcfdc2ec563bcd689b904cc7f85fad5",
-    "packages/dolphin_internal_bridge/core/NeoStationPerformance.inc": "08689b451db07b44088c7d14d3bb3083837ae24ea7d3e19a9afd71aa283503c2",
+    "packages/dolphin_internal_bridge/core/NeoStationPerformance.inc": "bd1d5d40aa7c7dab56981fa5c6d88c728eb2dcd350ab0c8e05fa8cf45476073e",
     "packages/dolphin_internal_bridge/core/NeoStationSavestates.inc": "b65ffe87f347d579314316d09980a7d9ee6a3a016045c839f71eb8cd7637df20",
-    "packages/dolphin_internal_bridge/core/NeoStationSession.inc": "d6252ead3417a27f8d4bb264a1dbf202eba27f47416d55916aa1774be93c9f22",
+    "packages/dolphin_internal_bridge/core/NeoStationSession.inc": "a94837cec4799e524047a63da6dc261457bba16a52f7f5b5e06b12e71fd353a9",
     "packages/dolphin_internal_bridge/core/NeoStationStateCompression.inc": "99810629d90591bbd0dd614e77b283a75c2f3332e29ab0d1a938e34305d61780"
   },
   "replaces": {
-    "source": "f3af01aa375bbd2a90f7f5b6b4f74f31b6dc6a83",
-    "run": 49161547352,
-    "artifact": 16695744016,
-    "payloadFingerprint": "ba7fb6dfd5aa23ec5064128f669bd88f8505ceec8e7e957c3d96487e08759f87"
+    "source": "a0effb86f64cc1d33483d0db837a69778c764200",
+    "run": 49212368121,
+    "artifact": 16716659125,
+    "payloadFingerprint": "30138428f0650c4a941b612ff1ec3befd9c303a35257f98d093f0b0b2c672e2f"
   },
-  "note": "DolphiniOS master 0678b22da67e + Segment 12 launch UAF crash fix + native Apple Metal 4 backend (Xcode 26.3 / iOS 26.2 SDK, minos 17.4): (1) Fixed 100% reproducible Segment 12 launch SIGSEGV in MetalFXFrameInterpolator (IPA 925 / f3af01aa3, Frame 16 during Compiling shaders) by hoisting CompletedCapture into FGWorkCompletedState + static helpers AttachFGWorkCompletedHandler / AttachFGWorkFeedbackHandler4 outside capture-by-ref [&] lambdas (verified ___copy_helper_block & ___destroy_helper_block emitted in arm64 binary) and gating FrameGen off during idle shader-compilation screens (native_speed <= 0.05); (2) Installed native Apple Metal 4 runtime (MTL4CommandQueue, MTLResidencySet + CAMetalLayer.residencySet + GPU-tick deferred removal, MTL4Compiler, MTLSharedEvent timeline + MTL4CommitOptions feedback handler, 8 pooled MTL4CommandAllocator/MTL4CommandBuffer slots, 4 reusable MTL4ArgumentTable, 4 MiB shared resident inline uniform ring, Metal4CreateRenderEncoder + single-commit batch + DepthFree + LOD-baked GetSampler4, MTL4FXSpatialScaler Encode4 & MTL4FXFrameInterpolator dedicated m_fg_queue4, metalApi telemetry + metal.backend_active log) with weak-linked MTL4* classes and automatic Metal 3 fallback on iOS 17.4-25; (3) Retains TBDR FB Fetch RGB8<->RGBA6, 1:1 opaque XFB DMA blit, CAMetalDrawable atomic submission, GCPad/Wii trigger fixes, 4x IR, EFB accuracy, NetPlay ABI 1, RetroAchievements, StikJIT, and 0 Wiimmfi. Verified offline via dolphin_core_component; physical iPhone 16 Pro Max runtime/crash/FPS NON MESURE until next authorized IPA."
+  "note": "DolphiniOS master 0678b22da67e + native Apple Metal 4 (Xcode 26.3 / iOS 26.2 SDK, minos 17.4) \u2014 RetroAchievements 2609.0 User-Agent, Mario Kart Wii LT/RT/RB drift v2, Metal 4 targeted barriers & enriched telemetry: (1) RetroAchievements: patched CMake/ScmRevGen.cmake so detached shallow checkouts report Dolphin/2609.0 instead of Dolphin/7cac5416 (fixes RC_API_FAILURE 'RetroAchievements no longer supports this version of Dolphin'; verified Dolphin/2609.0 present and Dolphin/7cac5416 absent in arm64 binary) plus structured achievements.login / achievements.load_game session logs (zero credentials) and RA runtime fields in Dolphin-performance.jsonl; (2) Controls: Mario Kart Wii profile v2 maps RB, RT (>0.25), LT (>0.25) and B to drift across Wiimote+Nunchuk, Wii Classic and GameCube Port 1, keeps LB/X for item use, adds one-time v1->v2 migration even from prior v1 'custom', and lowers stock GCPad/Visual Mapper trigger thresholds to 0.25; (3) Metal 4 performance: replaced double MTLStageAll entry+exit barriers with targeted consumer-only barriers (restoring Apple Silicon TBDR Vertex/Tiler overlap while keeping MTL4VisibilityOptionDevice), fast-pathed zero-callback commits when PerfQueries are empty, and reused MTL4RenderPassDescriptor (clearing attachment refs immediately after encoder creation); (4) Diagnostics: lock-free dualCore, RA state/error/gameId, and per-window Metal 4 pass/commit/barrier/slot-wait/residency/draw counters in Dolphin-performance.jsonl plus controller binding snapshots. Retains 4x IR, EFB accuracy, TBDR FB Fetch, DMA XFB, RetroAchievements Single-Core/Hardcore integrity, NetPlay ABI 1, StikJIT, and 0 Wiimmfi. Verified offline via dolphin_core_component; physical iPhone 16 Pro Max gains/RA login/LT+RT drift NON MESURE until next authorized IPA."
 }
