@@ -932,17 +932,26 @@ index 8c59d9b..7126ac3 100644
 +	}
  }
 diff --git a/rpcs3/Emu/RSX/Metal/MTLBlit.cpp b/rpcs3/Emu/RSX/Metal/MTLBlit.cpp
-index 2848f5a..1e18122 100644
+index 2848f5a..1023722 100644
 --- a/rpcs3/Emu/RSX/Metal/MTLBlit.cpp
 +++ b/rpcs3/Emu/RSX/Metal/MTLBlit.cpp
-@@ -553,7 +553,18 @@ fragment int4 blit_nearest_sint(blit_vertex_out in [[stage_in]], texture2d<int,
+@@ -5,6 +5,7 @@
+ #include "stdafx.h"
+ #include "MTLBlit.h"
+ #include "MTLCommandContext.h"
++#include "MTLComputeTasks.h"
+ #include "MTLRenderTargets.h"
+ 
+ #include "util/asm.hpp"
+@@ -553,7 +554,19 @@ fragment int4 blit_nearest_sint(blit_vertex_out in [[stage_in]], texture2d<int,
  			const u32 src_row = s.w * pl.bpp;
  			const u32 dst_row = d.w * pl.bpp;
  			const u64 src_bytes = utils::align<u64>(u64{src_row} * s.h, 256);
 -			auto staging = allocate_staging(ctx, staging_heap(), src_bytes + u64{dst_row} * d.h);
 +			const u64 total_bytes = src_bytes + u64{dst_row} * d.h;
 +			staging_allocation staging{};
-+			object private_scratch = get_compute_tasks() ? get_compute_tasks()->acquire_gpu_scratch(ctx, total_bytes) : object{};
++			compute_tasks* const tasks = get_compute_tasks();
++			object private_scratch = tasks ? tasks->acquire_gpu_scratch(ctx, total_bytes) : object{};
 +			if (private_scratch)
 +			{
 +				staging.buffer = private_scratch;

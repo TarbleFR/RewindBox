@@ -5,7 +5,7 @@
   "upstream_commit": "22f1152783cef1f7e04af7b1c895173e28fd5b03",
   "base_canonical_patch_sha256": "a63b964354acb157f99fa9ba4787e18e19faf2473eb90b5710134bf9a88cdaaf",
   "patch": "build-utils/rpcs3/core969-delta.patch",
-  "patch_sha256": "bcd194be8c0d6dc0e5aae6b62c03ed50838876cf8c767502cc14343ec80de7bf",
+  "patch_sha256": "66f7cee8ddc7426610e4660b9253e80c38187b94b70ede66ca28ecd5bb8f3f7a",
   "abi_version": 30,
   "abi_version_changed": false,
   "exports_added": [
@@ -194,7 +194,7 @@
     "rpcs3/Emu/RSX/Host/MM.cpp": "052c4c1d008de62f3c7399db5a66a625d6e57a11d5d9501059fe9ef1365b631e",
     "rpcs3/Emu/RSX/Metal/MTLAPI.h": "61522ff9ec36569b1913fcf66176eaece92055b8c24aa1f690aef93e1c4fddc6",
     "rpcs3/Emu/RSX/Metal/MTLAPIApple.mm": "e8a24dfa496a401b661ff07fa8230ac1c2b660238c0d988e3597a73f4ba8ef8f",
-    "rpcs3/Emu/RSX/Metal/MTLBlit.cpp": "3f333aaa951a29703bb4f02fc1ed54c3dc6c2ffe465f6fd1383c23c9c7a891d9",
+    "rpcs3/Emu/RSX/Metal/MTLBlit.cpp": "223e369ba00c808260d54b1eae6b1e1d79b51a020546b1c0702392a6fa1a3368",
     "rpcs3/Emu/RSX/Metal/MTLBlit.h": "97eeaacb7c893327b098940d4ca848c55c8018cd691a5620690e30115aa136ec",
     "rpcs3/Emu/RSX/Metal/MTLCommandContext.cpp": "bc17e3991ceb477098da9950b6bb4528a4bff4f4d12f709190f1200180f0f5f3",
     "rpcs3/Emu/RSX/Metal/MTLCommandContext.h": "2af0e9b2fd5100351b4f43aae04c5db20d87e704a877110d1f31cfc38fad7296",
@@ -1029,7 +1029,7 @@
   "iphone_validation_run": false,
   "increment_from_core968": {
     "patch": "build-utils/rpcs3/core969-from-968.patch",
-    "patch_sha256": "973637dd43ba3e3ec65930eab3a7ec4e62318574fab8235697f61a963eae0c63",
+    "patch_sha256": "eb31c22ea8e8786b808eb8bddf0da107e56233655c87f09a2d74512882039eaa",
     "review": "Core 969 6-axis GTA V optimization & Metal 4 FrameGen across 22 already-carried LF files (0 new files, 0 newly carried upstream files, ABI 30/92 unchanged, Rpcs3InternalBridgePlugin untouched): scoped RSX write + residency/stale sweep, 1-pass typeless D32S8<->RGBA8/BGRA8 + private GPU scratch, TBDR direct RO sampling + WAR guards + load_action::clear + prepare_rtts DMA batch, static push-constants + split VS/FS tables + DS MRU, dynamic Mach-TID SPU P-core ranking, and weak-loaded MetalFX 4 MTLFXFrameInterpolator FrameGen enabled by default; nothing measured on device.",
     "files_modified": [
       "rpcs3/Emu/RSX/Metal/MTLAPI.h",
@@ -1058,7 +1058,7 @@
     "files_after_sha256": {
       "rpcs3/Emu/RSX/Metal/MTLAPI.h": "61522ff9ec36569b1913fcf66176eaece92055b8c24aa1f690aef93e1c4fddc6",
       "rpcs3/Emu/RSX/Metal/MTLAPIApple.mm": "e8a24dfa496a401b661ff07fa8230ac1c2b660238c0d988e3597a73f4ba8ef8f",
-      "rpcs3/Emu/RSX/Metal/MTLBlit.cpp": "3f333aaa951a29703bb4f02fc1ed54c3dc6c2ffe465f6fd1383c23c9c7a891d9",
+      "rpcs3/Emu/RSX/Metal/MTLBlit.cpp": "223e369ba00c808260d54b1eae6b1e1d79b51a020546b1c0702392a6fa1a3368",
       "rpcs3/Emu/RSX/Metal/MTLCommandContext.cpp": "bc17e3991ceb477098da9950b6bb4528a4bff4f4d12f709190f1200180f0f5f3",
       "rpcs3/Emu/RSX/Metal/MTLCommandContext.h": "2af0e9b2fd5100351b4f43aae04c5db20d87e704a877110d1f31cfc38fad7296",
       "rpcs3/Emu/RSX/Metal/MTLComputeTasks.cpp": "5171eb3f379284da3b0f64d68baea37bbb813e4e405dd6b990a88ef7c73f343f",

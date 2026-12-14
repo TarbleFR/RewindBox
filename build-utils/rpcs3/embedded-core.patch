@@ -92439,10 +92439,10 @@ index 0000000..7126ac3
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLBlit.cpp b/rpcs3/Emu/RSX/Metal/MTLBlit.cpp
 new file mode 100644
-index 0000000..1e18122
+index 0000000..1023722
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLBlit.cpp
-@@ -0,0 +1,736 @@
+@@ -0,0 +1,738 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE (M3.2): image transfers (VKTexture.cpp copy_image / copy_image_typeless / copy_scaled_image,
 +// vk::blitter::scale_image counterparts). See MTLBlit.h.
@@ -92450,6 +92450,7 @@ index 0000000..1e18122
 +#include "stdafx.h"
 +#include "MTLBlit.h"
 +#include "MTLCommandContext.h"
++#include "MTLComputeTasks.h"
 +#include "MTLRenderTargets.h"
 +
 +#include "util/asm.hpp"
@@ -93000,7 +93001,8 @@ index 0000000..1e18122
 +			const u64 src_bytes = utils::align<u64>(u64{src_row} * s.h, 256);
 +			const u64 total_bytes = src_bytes + u64{dst_row} * d.h;
 +			staging_allocation staging{};
-+			object private_scratch = get_compute_tasks() ? get_compute_tasks()->acquire_gpu_scratch(ctx, total_bytes) : object{};
++			compute_tasks* const tasks = get_compute_tasks();
++			object private_scratch = tasks ? tasks->acquire_gpu_scratch(ctx, total_bytes) : object{};
 +			if (private_scratch)
 +			{
 +				staging.buffer = private_scratch;
