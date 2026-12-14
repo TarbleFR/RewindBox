@@ -1882,19 +1882,30 @@ public enum RBTranslationTextGrouper {
             }
         }
 
-        // Strip flanking selector chevrons / OCR-mangled triangles (`◀ EASY ▶`, `4 EASY >`, `< ON >` -> `EASY`, `ON`).
+        // Strip flanking selector chevrons / OCR-mangled triangles (`◀ EASY ▶`, `4 EASY >`, `< ON >` -> `EASY`, `ON`)
+        // without ever removing genuine vertical list cursors (`▶ Normal`, `> Attack`).
         let coreTokens = text.split(whereSeparator: \.isWhitespace).map(String.init)
         if coreTokens.count >= 2 && coreTokens.count <= 4 {
-            let edgeNoise: Set<String> = ["◀", "▶", "◄", "►", "<", ">", "«", "»", "4", "|", "[", "]"]
+            let leftOnlySelectorTokens: Set<String> = ["◀", "◄", "<", "«", "4", "|", "["]
+            let rightEdgeNoise: Set<String> = ["◀", "▶", "◄", "►", "<", ">", "«", "»", "|", "]"]
             var start = 0
             var end = coreTokens.count
-            while start < end && (edgeNoise.contains(coreTokens[start]) || coreTokens[start].allSatisfy({ "◀▶◄►<>«»|[]".contains($0) })) {
-                start += 1
-            }
-            while end > start && (edgeNoise.contains(coreTokens[end - 1]) || coreTokens[end - 1].allSatisfy({ "◀▶◄►<>«»|[]".contains($0) })) {
+            while end > start && (rightEdgeNoise.contains(coreTokens[end - 1]) || coreTokens[end - 1].allSatisfy({ "◀▶◄►<>«»|[]".contains($0) })) {
                 end -= 1
             }
-            if start < end && (start > 0 || end < coreTokens.count) {
+            let hasRightEdgeNoise = end < coreTokens.count
+            while start < end {
+                let tok = coreTokens[start]
+                let allowLeft = hasRightEdgeNoise
+                    ? (leftOnlySelectorTokens.contains(tok) || rightEdgeNoise.contains(tok) || tok.allSatisfy({ "◀▶◄►<>«»|[]".contains($0) }))
+                    : leftOnlySelectorTokens.contains(tok)
+                if allowLeft {
+                    start += 1
+                } else {
+                    break
+                }
+            }
+            if start < end && (hasRightEdgeNoise || start > 0) && (start > 0 || end < coreTokens.count) {
                 let candidate = coreTokens[start..<end].joined(separator: " ")
                 if knownSelectorValueWords.contains(candidate.lowercased()) {
                     text = candidate
@@ -2273,13 +2284,6 @@ public enum RBTranslationTextGrouper {
         // A majority-uppercase UI command prefixed by a tiny dim watermark fragment ("se VS MODE")
         // is NOT a lowercase prose continuation.
         if upperASCII > lowerASCII && upperASCII >= 2 {
-            return false
-        }
-        let tokens = trimmed.split(whereSeparator: \.isWhitespace)
-        if tokens.contains(where: { tok in
-            let letters = tok.filter { $0.isLetter && $0.isASCII }
-            return letters.count >= 2 && letters.allSatisfy(\.isUppercase)
-        }) {
             return false
         }
         for ch in trimmed {

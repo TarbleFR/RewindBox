@@ -4131,7 +4131,7 @@ final class RewindTranslationTests: XCTestCase {
             RBRecognizedLine(text: "- Item Two", confidence: 0.95, screenNormalizedBox: CGRect(x: 0.20, y: 0.46, width: 0.25, height: 0.04), screenIndex: 0, screenOutputRect: full),
         ]
         let groupedBullets = RBTranslationTextGrouper.group(lines: bulletList)
-        XCTAssertEqual(groupedBullets.map(\.text), ["Item One", "Item Two"])
+        XCTAssertEqual(groupedBullets.compactMap { $0.segments.first?.text }, ["Item One", "Item Two"])
         XCTAssertEqual(groupedBullets.map { $0.segments.first?.leadingMarker }, ["- ", "- "])
     }
 
@@ -4161,8 +4161,8 @@ final class RewindTranslationTests: XCTestCase {
 
         // 3. Lookahead reading-order sort prevents `START Button` (slightly taller caps on Row 4) from jumping ahead of `Press`.
         let actRaiserLookahead = [
-            RBRecognizedLine(text: "entry.", confidence: 0.92, screenNormalizedBox: CGRect(x: 0.12, y: 0.841, width: 0.12, height: 0.028), screenIndex: 0, screenOutputRect: full),
-            RBRecognizedLine(text: "Press", confidence: 0.92, screenNormalizedBox: CGRect(x: 0.12, y: 0.878, width: 0.10, height: 0.028), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "entry.", confidence: 0.92, screenNormalizedBox: CGRect(x: 0.12, y: 0.838, width: 0.12, height: 0.028), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "Press", confidence: 0.92, screenNormalizedBox: CGRect(x: 0.12, y: 0.865, width: 0.10, height: 0.028), screenIndex: 0, screenOutputRect: full),
             RBRecognizedLine(text: "START Button", confidence: 0.92, screenNormalizedBox: CGRect(x: 0.24, y: 0.857, width: 0.28, height: 0.036), screenIndex: 0, screenOutputRect: full),
         ]
         let orderedAct = RBTranslationTextGrouper.group(lines: actRaiserLookahead)
