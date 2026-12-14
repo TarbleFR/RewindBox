@@ -341,9 +341,41 @@ bool SetStructHasBufferSizeConstants(const std::string &mslSource, uint32_t desc
     return mslSource.find("spvBufferSizeConstants", braceOpen) < braceClose;
 }
 
-void BuildArgEncodersForShader(
-    id<MTLFunction> fn,
+bool HasArgBufferParamForSet(const std::string &mslSource, uint32_t descSet) {
+    std::string needle = "spvDescriptorSet" + std::to_string(descSet);
+    size_t pos = 0;
+    while ((pos = mslSource.find(needle, pos)) != std::string::npos) {
+        size_t after = pos + needle.size();
+        if (after < mslSource.size()) {
+            char c = mslSource[after];
+            if (c == ' ' || c == '\t' || c == '[' || c == ',' || c == ')') {
+                return true;
+            }
+        }
+        pos = after;
+    }
+    return false;
+}
+
+MTLTextureType ToMetalArgTextureType(uint8_t texType) {
+    switch (texType) {
+        case RBX_METAL_TEX_1D:         return MTLTextureType1D;
+        case RBX_METAL_TEX_1D_ARRAY:   return MTLTextureType1DArray;
+        case RBX_METAL_TEX_2D_ARRAY:   return MTLTextureType2DArray;
+        case RBX_METAL_TEX_2D_MS:      return MTLTextureType2DMultisample;
+        case RBX_METAL_TEX_3D:         return MTLTextureType3D;
+        case RBX_METAL_TEX_CUBE:       return MTLTextureTypeCube;
+        case RBX_METAL_TEX_CUBE_ARRAY: return MTLTextureTypeCubeArray;
+        case RBX_METAL_TEX_BUFFER:     return MTLTextureTypeTextureBuffer;
+        case RBX_METAL_TEX_2D:
+        default:                       return MTLTextureType2D;
+    }
+}
+
+void BuildArgEncodersForDevice(
+    id<MTLDevice> mtlDev,
     const uint32_t setArgBufSlot[8],
+    const std::vector<rbx_metal::ArgDescriptorItem> setArgDescs[4],
     std::array<id<MTLArgumentEncoder>, 4> &outEncoders,
     uint64_t outLengths[4],
     uint64_t outAlignments[4]) {
@@ -351,13 +383,36 @@ void BuildArgEncodersForShader(
         outEncoders[s] = nil;
         outLengths[s] = 0;
         outAlignments[s] = 256u;
-        if (fn && setArgBufSlot[s] != UINT32_MAX) {
-            id<MTLArgumentEncoder> enc = [fn newArgumentEncoderWithBufferIndex:setArgBufSlot[s]];
-            if (enc) {
-                outEncoders[s] = enc;
-                outLengths[s] = static_cast<uint64_t>(enc.encodedLength);
-                outAlignments[s] = std::max<uint64_t>(static_cast<uint64_t>(enc.alignment), 256ull);
+        if (!mtlDev || setArgBufSlot[s] == UINT32_MAX || setArgDescs[s].empty()) {
+            continue;
+        }
+        NSMutableArray<MTLArgumentDescriptor *> *argDescs =
+            [NSMutableArray arrayWithCapacity:setArgDescs[s].size()];
+        for (const auto &item : setArgDescs[s]) {
+            MTLArgumentDescriptor *ad = [MTLArgumentDescriptor argumentDescriptor];
+            ad.index = item.baseId;
+            ad.arrayLength = item.count > 1u ? item.count : 0u;
+            ad.access = item.isWritable ? MTLArgumentAccessReadWrite : MTLArgumentAccessReadOnly;
+            if (item.kind == 0u) {
+                ad.dataType = MTLDataTypePointer;
+            } else if (item.kind == 1u) {
+                ad.dataType = MTLDataTypeTexture;
+                ad.textureType = ToMetalArgTextureType(item.texType);
+            } else {
+                ad.dataType = MTLDataTypeSampler;
             }
+            [argDescs addObject:ad];
+        }
+        id<MTLArgumentEncoder> enc = nil;
+        @try {
+            enc = [mtlDev newArgumentEncoderWithArguments:argDescs];
+        } @catch (NSException *) {
+            enc = nil;
+        }
+        if (enc) {
+            outEncoders[s] = enc;
+            outLengths[s] = static_cast<uint64_t>(enc.encodedLength);
+            outAlignments[s] = std::max<uint64_t>(static_cast<uint64_t>(enc.alignment), 256ull);
         }
     }
 }
@@ -501,7 +556,9 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
                     std::array<id<MTLArgumentEncoder>, 4> encs{ nil, nil, nil, nil };
                     uint64_t encLens[4]{ 0, 0, 0, 0 };
                     uint64_t encAligns[4]{ 256, 256, 256, 256 };
-                    BuildArgEncodersForShader(entry.function, entry.setArgBufSlot, encs, encLens, encAligns);
+                    if (!desc->allow_discrete_sets_0_to_3) {
+                        BuildArgEncodersForDevice(mtlDev, entry.setArgBufSlot, entry.setArgDescs, encs, encLens, encAligns);
+                    }
 
                     uint64_t handle = ctx->nextHandle++;
                     rbx_metal::ShaderRecord rec;
@@ -524,6 +581,7 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
                         rec.setArgEncodedLength[s] = encLens[s];
                         rec.setArgAlignment[s] = encAligns[s];
                         rec.setDefaults[s] = entry.setDefaults[s];
+                        rec.setArgDescs[s] = entry.setArgDescs[s];
                     }
                     ctx->shaders.emplace(handle, std::move(rec));
                     *out_shader = handle;
@@ -541,6 +599,7 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
     uint32_t setBufferSizesArgId[4]{ UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX };
     uint32_t candidateBufSizesId[4]{ UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX };
     std::vector<rbx_metal::ArgSlotDefault> setDefaults[4];
+    std::vector<rbx_metal::ArgDescriptorItem> setArgDescs[4];
     uint32_t firstVbSlot = 0u;
     uint32_t tgX = 1u, tgY = 1u, tgZ = 1u;
     uint8_t needsBufSizes = 0u;
@@ -649,7 +708,9 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
             }
         }
 
-        auto res = compiler.get_shader_resources();
+        auto activeVars = compiler.get_active_interface_variables();
+        compiler.set_enabled_interface_variables(activeVars);
+        auto res = compiler.get_shader_resources(activeVars);
 
         if (desc->allow_discrete_sets_0_to_3) {
             bool extraSetUsed[8]{};
@@ -772,6 +833,19 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
             collect(res.separate_samplers, RBX_METAL_BIND_SAMPLER, false);
             collect(res.storage_images, RBX_METAL_BIND_IMAGE, false);
 
+            for (uint32_t s = 4u; s < 8u; ++s) {
+                if (setArgBufSlot[s] != UINT32_MAX && !HasArgBufferParamForSet(mslSource, s)) {
+                    setArgBufSlot[s] = UINT32_MAX;
+                }
+            }
+            bindings.erase(
+                std::remove_if(bindings.begin(), bindings.end(), [&](const rbx_metal_shader_binding_t &b) {
+                    return b.kind == RBX_METAL_BIND_ARG_BUFFER && b.set >= 4u && b.set < 8u &&
+                           setArgBufSlot[b.set] == UINT32_MAX;
+                }),
+                bindings.end());
+
+            maxUsedBufSlotPlusOne += static_cast<uint32_t>(res.push_constant_buffers.size());
             firstVbSlot = std::min(maxUsedBufSlotPlusOne, 28u);
         } else {
             // Tier 2 Argument Buffers for ALL descriptor sets 0..7:
@@ -782,6 +856,7 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
                 uint32_t kind;
                 uint32_t arrLen;
                 uint8_t texType;
+                uint8_t isWritable;
                 uint32_t id;
             };
             std::vector<RawBindingItem> rawItems;
@@ -805,6 +880,7 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
                     item.texType = (kind == RBX_METAL_BIND_UBO || kind == RBX_METAL_BIND_SSBO || kind == RBX_METAL_BIND_SAMPLER)
                         ? RBX_METAL_TEX_2D
                         : InferMetalTextureType(t);
+                    item.isWritable = (effKind == RBX_METAL_BIND_SSBO || effKind == RBX_METAL_BIND_IMAGE) ? 1u : 0u;
                     item.id = r.id;
                     rawItems.push_back(item);
                 }
@@ -855,6 +931,7 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
                 uint32_t count;
                 uint8_t kind;
                 uint8_t texType;
+                uint8_t isWritable;
             };
             std::vector<PendingDefaultItem> pendingDefaults;
 
@@ -896,77 +973,90 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
                     end++;
                 }
 
+                bool needBuf = false, needTex = false, needSamp = false;
+                uint32_t maxBufArr = 0u, maxTexArr = 0u, maxSampArr = 0u;
+                uint8_t bufWritable = 0u, texWritable = 0u;
+                uint8_t firstTexType = RBX_METAL_TEX_2D;
+                bool hasTexType = false;
+                for (size_t j = idx; j < end; ++j) {
+                    const auto &it = rawItems[j];
+                    if (it.kind == RBX_METAL_BIND_UBO || it.kind == RBX_METAL_BIND_SSBO) {
+                        needBuf = true;
+                        maxBufArr = std::max(maxBufArr, it.arrLen);
+                        if (it.isWritable) bufWritable = 1u;
+                    } else if (it.kind == RBX_METAL_BIND_SAMPLED_IMAGE) {
+                        needTex = true;
+                        needSamp = true;
+                        maxTexArr = std::max(maxTexArr, it.arrLen);
+                        maxSampArr = std::max(maxSampArr, it.arrLen);
+                        if (!hasTexType) { firstTexType = it.texType; hasTexType = true; }
+                    } else if (it.kind == RBX_METAL_BIND_SAMPLER) {
+                        needSamp = true;
+                        maxSampArr = std::max(maxSampArr, it.arrLen);
+                    } else {
+                        needTex = true;
+                        maxTexArr = std::max(maxTexArr, it.arrLen);
+                        if (it.isWritable) texWritable = 1u;
+                        if (!hasTexType) { firstTexType = it.texType; hasTexType = true; }
+                    }
+                }
+
+                uint32_t grpBufBase = 0u, grpTexBase = 0u, grpSampBase = 0u;
                 SPIRV_CROSS_NAMESPACE::MSLResourceBinding mslRb{};
                 mslRb.stage = execModel;
                 mslRb.desc_set = s;
                 mslRb.binding = b;
-                mslRb.count = 1u;
+                mslRb.count = std::max({1u, maxBufArr, maxTexArr, maxSampArr});
+
+                if (needBuf) {
+                    grpBufBase = nextIdInSet[s];
+                    nextIdInSet[s] += maxBufArr;
+                    mslRb.msl_buffer = grpBufBase;
+                    pendingDefaults.push_back({s, grpBufBase, maxBufArr, 0u, RBX_METAL_TEX_2D, bufWritable});
+                }
+                if (needTex) {
+                    grpTexBase = nextIdInSet[s];
+                    nextIdInSet[s] += maxTexArr;
+                    mslRb.msl_texture = grpTexBase;
+                    pendingDefaults.push_back({s, grpTexBase, maxTexArr, 1u, firstTexType, texWritable});
+                }
+                if (needSamp) {
+                    grpSampBase = nextIdInSet[s];
+                    nextIdInSet[s] += maxSampArr;
+                    mslRb.msl_sampler = grpSampBase;
+                    pendingDefaults.push_back({s, grpSampBase, maxSampArr, 2u, RBX_METAL_TEX_2D, 0u});
+                }
 
                 for (size_t j = idx; j < end; ++j) {
                     const auto &it = rawItems[j];
-                    uint32_t n = it.arrLen;
-                    mslRb.count = std::max(mslRb.count, n);
-                    if (it.kind == RBX_METAL_BIND_UBO || it.kind == RBX_METAL_BIND_SSBO) {
-                        uint32_t baseId = nextIdInSet[s];
-                        nextIdInSet[s] += n;
-                        mslRb.msl_buffer = baseId;
-
-                        rbx_metal_shader_binding_t rb{};
-                        rb.set = s;
-                        rb.binding = b;
-                        rb.kind = it.kind;
-                        rb.msl_slot = baseId;
-                        rb.msl_secondary_slot = 0u;
-                        rb.array_size = n;
-                        bindings.push_back(rb);
-                        pendingDefaults.push_back({s, baseId, n, 0u, RBX_METAL_TEX_2D});
-                    } else if (it.kind == RBX_METAL_BIND_SAMPLED_IMAGE) {
-                        uint32_t texBase = nextIdInSet[s];
-                        nextIdInSet[s] += n;
-                        uint32_t sampBase = nextIdInSet[s];
-                        nextIdInSet[s] += n;
-                        mslRb.msl_texture = texBase;
-                        mslRb.msl_sampler = sampBase;
-
-                        rbx_metal_shader_binding_t rb{};
-                        rb.set = s;
-                        rb.binding = b;
-                        rb.kind = RBX_METAL_BIND_SAMPLED_IMAGE;
-                        rb.msl_slot = texBase;
-                        rb.msl_secondary_slot = sampBase;
-                        rb.array_size = n;
-                        bindings.push_back(rb);
-                        pendingDefaults.push_back({s, texBase, n, 1u, it.texType});
-                        pendingDefaults.push_back({s, sampBase, n, 2u, RBX_METAL_TEX_2D});
-                    } else if (it.kind == RBX_METAL_BIND_SAMPLER) {
-                        uint32_t sampBase = nextIdInSet[s];
-                        nextIdInSet[s] += n;
-                        mslRb.msl_sampler = sampBase;
-
-                        rbx_metal_shader_binding_t rb{};
-                        rb.set = s;
-                        rb.binding = b;
-                        rb.kind = RBX_METAL_BIND_SAMPLER;
-                        rb.msl_slot = sampBase;
-                        rb.msl_secondary_slot = 0u;
-                        rb.array_size = n;
-                        bindings.push_back(rb);
-                        pendingDefaults.push_back({s, sampBase, n, 2u, RBX_METAL_TEX_2D});
-                    } else {
-                        uint32_t texBase = nextIdInSet[s];
-                        nextIdInSet[s] += n;
-                        mslRb.msl_texture = texBase;
-
-                        rbx_metal_shader_binding_t rb{};
-                        rb.set = s;
-                        rb.binding = b;
-                        rb.kind = it.kind;
-                        rb.msl_slot = texBase;
-                        rb.msl_secondary_slot = 0u;
-                        rb.array_size = n;
-                        bindings.push_back(rb);
-                        pendingDefaults.push_back({s, texBase, n, 1u, it.texType});
+                    bool dupKind = false;
+                    for (size_t p = idx; p < j; ++p) {
+                        if (rawItems[p].kind == it.kind) {
+                            dupKind = true;
+                            break;
+                        }
                     }
+                    if (dupKind) continue;
+
+                    rbx_metal_shader_binding_t rb{};
+                    rb.set = s;
+                    rb.binding = b;
+                    rb.kind = it.kind;
+                    rb.array_size = it.arrLen;
+                    if (it.kind == RBX_METAL_BIND_UBO || it.kind == RBX_METAL_BIND_SSBO) {
+                        rb.msl_slot = grpBufBase;
+                        rb.msl_secondary_slot = 0u;
+                    } else if (it.kind == RBX_METAL_BIND_SAMPLED_IMAGE) {
+                        rb.msl_slot = grpTexBase;
+                        rb.msl_secondary_slot = grpSampBase;
+                    } else if (it.kind == RBX_METAL_BIND_SAMPLER) {
+                        rb.msl_slot = grpSampBase;
+                        rb.msl_secondary_slot = 0u;
+                    } else {
+                        rb.msl_slot = grpTexBase;
+                        rb.msl_secondary_slot = 0u;
+                    }
+                    bindings.push_back(rb);
                 }
 
                 compiler.add_msl_resource_binding(mslRb);
@@ -1008,20 +1098,52 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
             for (uint32_t s = 0u; s < 4u; ++s) {
                 if (!setUsed[s]) continue;
                 presentIdsBySet[s] = ExtractPresentArgIdsForSet(mslSource, s);
+                if (presentIdsBySet[s].empty() || !HasArgBufferParamForSet(mslSource, s)) {
+                    setUsed[s] = false;
+                    setArgBufSlot[s] = UINT32_MAX;
+                    setBufferSizesArgId[s] = UINT32_MAX;
+                    presentIdsBySet[s].clear();
+                    continue;
+                }
                 if (needsBufSizes && SetStructHasBufferSizeConstants(mslSource, s)) {
                     setBufferSizesArgId[s] = candidateBufSizesId[s];
                     if (std::binary_search(presentIdsBySet[s].begin(), presentIdsBySet[s].end(), candidateBufSizesId[s])) {
                         setDefaults[s].push_back({candidateBufSizesId[s], 0u, RBX_METAL_TEX_2D});
+                        setArgDescs[s].push_back({candidateBufSizesId[s], 1u, 0u, RBX_METAL_TEX_2D, 0u});
                     }
                 }
             }
+            for (uint32_t s = 4u; s < 8u; ++s) {
+                if (setArgBufSlot[s] != UINT32_MAX && !HasArgBufferParamForSet(mslSource, s)) {
+                    setArgBufSlot[s] = UINT32_MAX;
+                }
+            }
             for (const auto &pd : pendingDefaults) {
+                if (!setUsed[pd.set]) continue;
                 const auto &pids = presentIdsBySet[pd.set];
                 if (!std::binary_search(pids.begin(), pids.end(), pd.baseId)) {
                     continue; // Dead-stripped by SPIRV-Cross from spvDescriptorSetBufferS
                 }
+                setArgDescs[pd.set].push_back({pd.baseId, pd.count, pd.kind, pd.texType, pd.isWritable});
                 for (uint32_t k = 0u; k < pd.count; ++k) {
                     setDefaults[pd.set].push_back({pd.baseId + k, pd.kind, pd.texType});
+                }
+            }
+            for (uint32_t s = 0u; s < 4u; ++s) {
+                if (!setArgDescs[s].empty()) {
+                    std::sort(setArgDescs[s].begin(), setArgDescs[s].end(), [](const auto &a, const auto &b) {
+                        return a.baseId < b.baseId;
+                    });
+                    setArgDescs[s].erase(
+                        std::unique(setArgDescs[s].begin(), setArgDescs[s].end(), [](const auto &a, const auto &b) {
+                            return a.baseId == b.baseId;
+                        }),
+                        setArgDescs[s].end());
+                }
+                if (setArgDescs[s].empty()) {
+                    setArgBufSlot[s] = UINT32_MAX;
+                    setBufferSizesArgId[s] = UINT32_MAX;
+                    setDefaults[s].clear();
                 }
             }
 
@@ -1030,7 +1152,13 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
             liveBindings.reserve(bindings.size());
             for (auto b : bindings) {
                 if (b.set >= 4u) {
+                    if (b.set < 8u && setArgBufSlot[b.set] == UINT32_MAX) {
+                        continue;
+                    }
                     liveBindings.push_back(b);
+                    continue;
+                }
+                if (setArgBufSlot[b.set] == UINT32_MAX) {
                     continue;
                 }
                 const auto &pids = presentIdsBySet[b.set];
@@ -1046,7 +1174,7 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
             }
             bindings = std::move(liveBindings);
 
-            firstVbSlot = std::min(nextArgBufSlot, 28u);
+            firstVbSlot = std::min(nextArgBufSlot + static_cast<uint32_t>(res.push_constant_buffers.size()), 28u);
         }
     } catch (const std::exception &e) {
         CopyErrorMsg(out_error_buf, err_cap, e.what());
@@ -1078,9 +1206,18 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
         }
 
         NSError *err = nil;
-        id<MTLLibrary> library = [mtlDev newLibraryWithSource:nsSource options:opts error:&err];
+        id<MTLLibrary> library = nil;
+        NSException *libEx = nil;
+        @try {
+            library = [mtlDev newLibraryWithSource:nsSource options:opts error:&err];
+        } @catch (NSException *ex) {
+            libEx = ex;
+            library = nil;
+        }
         if (!library) {
-            const char *msg = err ? [[err localizedDescription] UTF8String] : "newLibraryWithSource failed";
+            const char *msg = err
+                ? [[err localizedDescription] UTF8String]
+                : (libEx ? [[libEx reason] UTF8String] : "newLibraryWithSource failed");
             CopyErrorMsg(out_error_buf, err_cap, msg);
             return RBX_METAL_ERR_SHADER_COMPILE;
         }
@@ -1089,9 +1226,17 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
             return RBX_METAL_ERR_CANCELLED;
         }
 
-        id<MTLFunction> fn = [library newFunctionWithName:nsEntry];
+        id<MTLFunction> fn = nil;
+        NSException *fnEx = nil;
+        @try {
+            fn = [library newFunctionWithName:nsEntry];
+        } @catch (NSException *ex) {
+            fnEx = ex;
+            fn = nil;
+        }
         if (!fn) {
-            CopyErrorMsg(out_error_buf, err_cap, "MTLFunction entry point not found");
+            const char *msg = fnEx ? [[fnEx reason] UTF8String] : "MTLFunction entry point not found";
+            CopyErrorMsg(out_error_buf, err_cap, msg);
             return RBX_METAL_ERR_SHADER_COMPILE;
         }
 
@@ -1099,7 +1244,7 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
         uint64_t encLens[4]{ 0, 0, 0, 0 };
         uint64_t encAligns[4]{ 256, 256, 256, 256 };
         if (!desc->allow_discrete_sets_0_to_3) {
-            BuildArgEncodersForShader(fn, setArgBufSlot, encs, encLens, encAligns);
+            BuildArgEncodersForDevice(mtlDev, setArgBufSlot, setArgDescs, encs, encLens, encAligns);
         }
 
         std::lock_guard<std::mutex> lock(ctx->mutex);
@@ -1124,6 +1269,7 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
             rec.setArgEncodedLength[s] = encLens[s];
             rec.setArgAlignment[s] = encAligns[s];
             rec.setDefaults[s] = setDefaults[s];
+            rec.setArgDescs[s] = setArgDescs[s];
         }
 
         if (ctx->compiledShaderCache.size() < rbx_metal::kMaxCompiledShaderCache) {
@@ -1144,6 +1290,7 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
             for (uint32_t s = 0u; s < 4u; ++s) {
                 ce.setBufferSizesArgId[s] = setBufferSizesArgId[s];
                 ce.setDefaults[s] = std::move(setDefaults[s]);
+                ce.setArgDescs[s] = std::move(setArgDescs[s]);
             }
             ce.keyBytes = cacheKey;
             ctx->compiledShaderCache[cacheHash].push_back(std::move(ce));
@@ -1360,7 +1507,11 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
         NSError *err = nil;
         if (archive && desc->archive_only_fast_lookup) {
             MTLPipelineOption opt = MTLPipelineOptionFailOnBinaryArchiveMiss;
-            pso = [mtlDev newRenderPipelineStateWithDescriptor:rp options:opt reflection:nil error:&err];
+            @try {
+                pso = [mtlDev newRenderPipelineStateWithDescriptor:rp options:opt reflection:nil error:&err];
+            } @catch (NSException *) {
+                pso = nil;
+            }
             if (pso) {
                 ctx->binaryArchiveHits.fetch_add(1u, std::memory_order_relaxed);
             } else {
@@ -1368,15 +1519,26 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
                 return RBX_METAL_ERR_PIPELINE;
             }
         } else {
-            pso = [mtlDev newRenderPipelineStateWithDescriptor:rp error:&err];
+            NSException *psoEx = nil;
+            @try {
+                pso = [mtlDev newRenderPipelineStateWithDescriptor:rp error:&err];
+            } @catch (NSException *ex) {
+                psoEx = ex;
+                pso = nil;
+            }
             if (!pso) {
-                const char *msg = err ? [[err localizedDescription] UTF8String] : "newRenderPipelineState failed";
+                const char *msg = err
+                    ? [[err localizedDescription] UTF8String]
+                    : (psoEx ? [[psoEx reason] UTF8String] : "newRenderPipelineState failed");
                 CopyErrorMsg(out_error_buf, err_cap, msg);
                 return RBX_METAL_ERR_PIPELINE;
             }
             if (archive) {
                 NSError *addErr = nil;
-                [archive addRenderPipelineFunctionsWithDescriptor:rp error:&addErr];
+                @try {
+                    [archive addRenderPipelineFunctionsWithDescriptor:rp error:&addErr];
+                } @catch (NSException *) {
+                }
             }
         }
 
@@ -1442,18 +1604,30 @@ rbx_metal_status_t rbx_metal_compute_pipeline_create(
             cp.binaryArchives = @[archive];
         }
         NSError *err = nil;
-        id<MTLComputePipelineState> pso = [mtlDev newComputePipelineStateWithDescriptor:cp
-                                                                                options:MTLPipelineOptionNone
-                                                                             reflection:nil
-                                                                                  error:&err];
+        id<MTLComputePipelineState> pso = nil;
+        NSException *cpsoEx = nil;
+        @try {
+            pso = [mtlDev newComputePipelineStateWithDescriptor:cp
+                                                        options:MTLPipelineOptionNone
+                                                     reflection:nil
+                                                          error:&err];
+        } @catch (NSException *ex) {
+            cpsoEx = ex;
+            pso = nil;
+        }
         if (!pso) {
-            const char *msg = err ? [[err localizedDescription] UTF8String] : "newComputePipelineState failed";
+            const char *msg = err
+                ? [[err localizedDescription] UTF8String]
+                : (cpsoEx ? [[cpsoEx reason] UTF8String] : "newComputePipelineState failed");
             CopyErrorMsg(out_error_buf, err_cap, msg);
             return RBX_METAL_ERR_PIPELINE;
         }
         if (archive) {
             NSError *addErr = nil;
-            [archive addComputePipelineFunctionsWithDescriptor:cp error:&addErr];
+            @try {
+                [archive addComputePipelineFunctionsWithDescriptor:cp error:&addErr];
+            } @catch (NSException *) {
+            }
         }
 
         std::lock_guard<std::mutex> lock(ctx->mutex);

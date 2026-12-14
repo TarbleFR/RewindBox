@@ -76,6 +76,14 @@ struct ArgSlotDefault {
     uint8_t texType = RBX_METAL_TEX_2D;
 };
 
+struct ArgDescriptorItem {
+    uint32_t baseId = 0;
+    uint32_t count = 1;
+    uint8_t kind = 0;    // 0 = buffer (pointer), 1 = texture, 2 = sampler
+    uint8_t texType = RBX_METAL_TEX_2D;
+    uint8_t isWritable = 0;
+};
+
 struct ShaderRecord {
     id<MTLLibrary> library = nil;
     id<MTLFunction> function = nil;
@@ -95,6 +103,7 @@ struct ShaderRecord {
     uint64_t setArgEncodedLength[4]{ 0, 0, 0, 0 };
     uint64_t setArgAlignment[4]{ 256, 256, 256, 256 };
     std::vector<ArgSlotDefault> setDefaults[4];
+    std::vector<ArgDescriptorItem> setArgDescs[4];
 };
 
 struct CompiledShaderCacheEntry {
@@ -113,6 +122,7 @@ struct CompiledShaderCacheEntry {
     uint32_t setArgBufSlot[8]{ UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX };
     uint32_t setBufferSizesArgId[4]{ UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX };
     std::vector<ArgSlotDefault> setDefaults[4];
+    std::vector<ArgDescriptorItem> setArgDescs[4];
     std::vector<uint8_t> keyBytes;
 };
 
@@ -160,6 +170,7 @@ struct ActiveStageArgs {
     id<MTLArgumentEncoder> setEnc[4]{ nil, nil, nil, nil };
     bool setUsed[4]{ false, false, false, false };
     uint8_t discreteFallback = 0;
+    std::vector<ArgSlotDefault> setValidSlots[4];
     std::vector<uint32_t> pendingBufferSizes;
     std::vector<id<MTLResource>> usedRes;
 };
@@ -237,6 +248,7 @@ struct DeviceContext {
     std::vector<MTLRenderStages> pendingUseStages;
     uint32_t activeRenderWidth = 0;
     uint32_t activeRenderHeight = 0;
+    bool activeRenderPassHasVisibilityBuffer = false;
     std::mutex argRingPoolMutex;
     std::vector<id<MTLBuffer>> argRingFree;
     id<MTLBuffer> argRingActive = nil;

@@ -324,6 +324,95 @@ std::vector<uint32_t> BuildSsboLengthComputeSpirv() {
     return b.finish();
 }
 
+// Switch-like Fragment shader testing Tier-2 Argument Buffers for UBOs:
+// - withUnusedSet0: declares an unused Set 0 UBO alongside live Set `liveSet` UBO
+// - deadStripByZeroFactor: loads Set 0 UBO, multiplies by 0.0f and adds constant color so Metal LLVM dead-strips Set 0
+std::vector<uint32_t> BuildSetUboFragmentSpirv(uint32_t liveSet, bool withUnusedSet0, bool deadStripByZeroFactor) {
+    SpirvBuilder b;
+    uint32_t fnMain = b.id();
+    uint32_t varOut = b.id();
+    uint32_t varUbo = b.id();
+    uint32_t varUnusedUbo = withUnusedSet0 ? b.id() : 0u;
+    uint32_t tVoid = b.id();
+    uint32_t tFn = b.id();
+    uint32_t tInt = b.id();
+    uint32_t tFloat = b.id();
+    uint32_t tVec4 = b.id();
+    uint32_t tBlock = b.id();
+    uint32_t ptrOutVec4 = b.id();
+    uint32_t ptrUboBlock = b.id();
+    uint32_t ptrUboVec4 = b.id();
+    uint32_t cInt0 = b.id();
+    uint32_t cZero = b.id();
+    uint32_t cR = b.id();
+    uint32_t cG = b.id();
+    uint32_t cB = b.id();
+    uint32_t cA = b.id();
+    uint32_t cConstCol = b.id();
+    uint32_t lbl = b.id();
+    uint32_t elemPtr = b.id();
+    uint32_t loadedCol = b.id();
+    uint32_t scaledCol = deadStripByZeroFactor ? b.id() : 0u;
+    uint32_t finalCol = deadStripByZeroFactor ? b.id() : loadedCol;
+
+    auto fbits = [](float f) {
+        uint32_t u = 0;
+        std::memcpy(&u, &f, sizeof(u));
+        return u;
+    };
+
+    b.pushOp(17, {1}); // OpCapability Shader
+    b.pushOp(14, {0, 1}); // OpMemoryModel Logical GLSL450
+    b.pushEntryPoint(4, fnMain, "main", {varOut});
+    b.pushOp(16, {fnMain, 7}); // OriginUpperLeft
+    b.pushOp(71, {varOut, 30, 0}); // Location 0
+    b.pushOp(71, {tBlock, 2});     // Block
+    b.pushOp(72, {tBlock, 0, 35, 0}); // Offset 0
+    if (withUnusedSet0) {
+        b.pushOp(71, {varUnusedUbo, 34, 0}); // DescriptorSet 0
+        b.pushOp(71, {varUnusedUbo, 33, 0}); // Binding 0
+    }
+    b.pushOp(71, {varUbo, 34, liveSet}); // DescriptorSet liveSet
+    b.pushOp(71, {varUbo, 33, 0});       // Binding 0
+
+    b.pushOp(19, {tVoid});
+    b.pushOp(33, {tFn, tVoid});
+    b.pushOp(21, {tInt, 32, 1});
+    b.pushOp(22, {tFloat, 32});
+    b.pushOp(23, {tVec4, tFloat, 4});
+    b.pushOp(30, {tBlock, tVec4});
+    b.pushOp(32, {ptrOutVec4, 3, tVec4});
+    b.pushOp(32, {ptrUboBlock, 2, tBlock});
+    b.pushOp(32, {ptrUboVec4, 2, tVec4});
+
+    b.pushOp(43, {tInt, cInt0, 0});
+    b.pushOp(43, {tFloat, cZero, fbits(0.0f)});
+    b.pushOp(43, {tFloat, cR, fbits(0.50f)});
+    b.pushOp(43, {tFloat, cG, fbits(0.75f)});
+    b.pushOp(43, {tFloat, cB, fbits(0.25f)});
+    b.pushOp(43, {tFloat, cA, fbits(1.00f)});
+    b.pushOp(44, {tVec4, cConstCol, cR, cG, cB, cA});
+
+    b.pushOp(59, {ptrOutVec4, varOut, 3});
+    b.pushOp(59, {ptrUboBlock, varUbo, 2});
+    if (withUnusedSet0) {
+        b.pushOp(59, {ptrUboBlock, varUnusedUbo, 2});
+    }
+
+    b.pushOp(54, {tVoid, fnMain, 0, tFn});
+    b.pushOp(248, {lbl});
+    b.pushOp(65, {ptrUboVec4, elemPtr, varUbo, cInt0});
+    b.pushOp(61, {tVec4, loadedCol, elemPtr});
+    if (deadStripByZeroFactor) {
+        b.pushOp(142, {tVec4, scaledCol, loadedCol, cZero}); // OpVectorTimesScalar
+        b.pushOp(129, {tVec4, finalCol, scaledCol, cConstCol}); // OpFAdd
+    }
+    b.pushOp(62, {varOut, finalCol});
+    b.pushOp(253, {});
+    b.pushOp(56, {});
+    return b.finish();
+}
+
 // Switch-like Fragment shader testing >128 textures (4x36 = 144) + >16 samplers (20) in Set 2 Argument Buffer.
 std::vector<uint32_t> BuildHighDensitySet2FragmentSpirv() {
     SpirvBuilder b;
@@ -859,6 +948,152 @@ int main() {
     rbx_metal_resource_array_t sampOnlyArr = 0;
     CHECK(rbx_metal_resource_array_create(dev, 4, 0, 0, &sampOnlyArr) == RBX_METAL_OK && sampOnlyArr != 0, "sampOnlyArr create failed");
     CHECK(rbx_metal_resource_array_set_samplers(dev, sampOnlyArr, 0, 2, arrSamp) == RBX_METAL_OK, "sampOnlyArr set_samplers failed");
+
+    // 8. Argument-buffer regression suite: unused Set 0, live Set 0 UBO readback, LLVM dead-stripped Set 0, mid-pass occlusion + NaN viewport
+    std::vector<uint32_t> unusedSet0Spv = BuildSetUboFragmentSpirv(2u, true, false);
+    std::vector<uint32_t> liveSet0Spv = BuildSetUboFragmentSpirv(0u, false, false);
+    std::vector<uint32_t> deadSet0Spv = BuildSetUboFragmentSpirv(0u, false, true);
+
+    auto makeArgFrag = [&](const std::vector<uint32_t> &spv, uint32_t preciseMath, rbx_metal_shader_t *outSh) -> int {
+        rbx_metal_shader_compile_desc_t d{};
+        d.spirv_bytes = spv.data();
+        d.entry_point = "main";
+        d.spirv_byte_length = static_cast<uint32_t>(spv.size() * 4);
+        d.stage = RBX_METAL_STAGE_FRAGMENT;
+        d.precise_math = static_cast<uint8_t>(preciseMath);
+        d.allow_discrete_sets_0_to_3 = 0;
+        CHECK(rbx_metal_shader_create_spirv(dev, &d, outSh, errBuf, sizeof(errBuf)) == RBX_METAL_OK && *outSh != 0, errBuf);
+        return 0;
+    };
+
+    rbx_metal_shader_t unusedSet0Fs = 0, liveSet0Fs = 0, deadSet0Fs = 0;
+    if (makeArgFrag(unusedSet0Spv, 1u, &unusedSet0Fs) != 0) return 1;
+    if (makeArgFrag(liveSet0Spv, 1u, &liveSet0Fs) != 0) return 1;
+    if (makeArgFrag(deadSet0Spv, 0u, &deadSet0Fs) != 0) return 1;
+
+    rbx_metal_shader_binding_t uBindings[8]{};
+    uint32_t uBindCount = 0u;
+    CHECK(rbx_metal_shader_get_bindings(dev, unusedSet0Fs, uBindings, 8, &uBindCount, nullptr, nullptr) == RBX_METAL_OK,
+          "unusedSet0 get_bindings failed");
+    CHECK(uBindCount == 1u && uBindings[0].set == 2u && uBindings[0].kind == RBX_METAL_BIND_UBO,
+          "unusedSet0 must prune Set 0 and keep Set 2 UBO");
+
+    rbx_metal_shader_binding_t lBindings[8]{};
+    uint32_t lBindCount = 0u;
+    CHECK(rbx_metal_shader_get_bindings(dev, liveSet0Fs, lBindings, 8, &lBindCount, nullptr, nullptr) == RBX_METAL_OK,
+          "liveSet0 get_bindings failed");
+    CHECK(lBindCount == 1u && lBindings[0].set == 0u && lBindings[0].kind == RBX_METAL_BIND_UBO,
+          "liveSet0 must expose Set 0 UBO");
+
+    rbx_metal_shader_binding_t dBindings[8]{};
+    uint32_t dBindCount = 0u;
+    CHECK(rbx_metal_shader_get_bindings(dev, deadSet0Fs, dBindings, 8, &dBindCount, nullptr, nullptr) == RBX_METAL_OK,
+          "deadSet0 get_bindings failed");
+
+    auto makeArgPso = [&](rbx_metal_shader_t fragSh, rbx_metal_pipeline_t *outPso) -> int {
+        rbx_metal_render_pipeline_desc_t pd = psoDesc;
+        pd.vertex_shader = vsArg;
+        pd.fragment_shader = fragSh;
+        pd.binary_archive = 0;
+        CHECK(rbx_metal_render_pipeline_create(dev, &pd, outPso, errBuf, sizeof(errBuf)) == RBX_METAL_OK && *outPso != 0, errBuf);
+        return 0;
+    };
+    rbx_metal_pipeline_t unusedSet0Pso = 0, liveSet0Pso = 0, deadSet0Pso = 0;
+    if (makeArgPso(unusedSet0Fs, &unusedSet0Pso) != 0) return 1;
+    if (makeArgPso(liveSet0Fs, &liveSet0Pso) != 0) return 1;
+    if (makeArgPso(deadSet0Fs, &deadSet0Pso) != 0) return 1;
+
+    float set2Color[4]{ 0.75f, 0.25f, 0.50f, 1.0f };
+    float set0Color[4]{ 0.25f, 0.50f, 0.75f, 1.0f };
+    CHECK(rbx_metal_buffer_upload(dev, sharedBuf, 0, set2Color, sizeof(set2Color)) == RBX_METAL_OK, "set2 UBO upload failed");
+    CHECK(rbx_metal_buffer_upload(dev, sharedBuf, 256, set0Color, sizeof(set0Color)) == RBX_METAL_OK, "set0 UBO upload failed");
+
+    // 8a. Unused Set 0 + Live Set 2 UBO + NaN viewport sanitization + mid-pass occlusion query (visibility_buffer_enabled = 0)
+    rbx_metal_query_t midQuery = 0;
+    CHECK(rbx_metal_query_create(dev, &midQuery) == RBX_METAL_OK && midQuery != 0, "midQuery create failed");
+
+    rbx_metal_render_pass_desc_t noVisPass = passDesc;
+    noVisPass.visibility_buffer_enabled = 0;
+    CHECK(rbx_metal_cmd_begin_render_pass(dev, &noVisPass) == RBX_METAL_OK, "noVisPass begin failed");
+    CHECK(rbx_metal_cmd_set_render_pipeline(dev, unusedSet0Pso) == RBX_METAL_OK, "unusedSet0 set_pso failed");
+    rbx_metal_viewport_t nanVp{NAN, 0.f, 64.f, 64.f, 0.f, 1.f};
+    CHECK(rbx_metal_cmd_set_viewports(dev, &nanVp, 1) == RBX_METAL_OK, "NaN viewport sanitization failed");
+    CHECK(rbx_metal_cmd_set_viewports(dev, &vp, 1) == RBX_METAL_OK, "restore valid viewport failed");
+    CHECK(rbx_metal_cmd_set_scissors(dev, &sc, 1) == RBX_METAL_OK, "unusedSet0 scissors failed");
+    CHECK(rbx_metal_cmd_begin_stage_args(dev, RBX_METAL_STAGE_FRAGMENT, unusedSet0Fs) == RBX_METAL_OK,
+          "unusedSet0 begin_stage_args failed");
+    CHECK(rbx_metal_cmd_set_stage_arg_buffer(dev, RBX_METAL_STAGE_FRAGMENT, 0u, 0u, sharedBuf, 0) == RBX_METAL_OK,
+          "unusedSet0 ignored Set 0 write must succeed cleanly");
+    CHECK(rbx_metal_cmd_set_stage_arg_buffer(dev, RBX_METAL_STAGE_FRAGMENT, 2u, uBindings[0].msl_slot, sharedBuf, 0) == RBX_METAL_OK,
+          "unusedSet0 set_stage_arg_buffer Set 2 failed");
+    CHECK(rbx_metal_cmd_commit_stage_args(dev, RBX_METAL_STAGE_FRAGMENT) == RBX_METAL_OK, "unusedSet0 commit failed");
+    CHECK(rbx_metal_query_begin(dev, midQuery) == RBX_METAL_OK, "mid-pass query_begin failed");
+    CHECK(rbx_metal_cmd_draw(dev, RBX_METAL_PRIM_TRIANGLE, 0, 3, 1, 0) == RBX_METAL_OK, "unusedSet0 draw failed");
+    CHECK(rbx_metal_query_end(dev, midQuery) == RBX_METAL_OK, "mid-pass query_end failed");
+    CHECK(rbx_metal_cmd_end_render_pass(dev) == RBX_METAL_OK, "unusedSet0 end_pass failed");
+
+    std::vector<uint8_t> argPixels(64u * 64u * 4u, 0u);
+    CHECK(rbx_metal_texture_readback_2d(dev, rtTex, 0, 0, 64, 64, 64u * 4u, argPixels.data(), argPixels.size()) == RBX_METAL_OK,
+          "unusedSet0 readback failed");
+    CHECK(std::abs(int(argPixels[0]) - 191) <= 2 && std::abs(int(argPixels[1]) - 64) <= 2 &&
+          std::abs(int(argPixels[2]) - 128) <= 2 && argPixels[3] == 255,
+          "unusedSet0 Set 2 UBO color mismatch");
+
+    uint64_t midSamples = 0;
+    uint8_t midReady = 0;
+    CHECK(rbx_metal_query_read(dev, midQuery, 1, &midSamples, &midReady) == RBX_METAL_OK && midReady == 1,
+          "mid-pass query_read failed");
+    CHECK(midSamples > 0, "Expected mid-pass occlusion query samples > 0");
+    rbx_metal_query_destroy(dev, midQuery);
+
+    // 8b. Live Set 0 UBO (0.25, 0.50, 0.75, 1.0) + out-of-range arg_id guard
+    CHECK(rbx_metal_cmd_begin_render_pass(dev, &noVisPass) == RBX_METAL_OK, "liveSet0 begin_pass failed");
+    CHECK(rbx_metal_cmd_set_render_pipeline(dev, liveSet0Pso) == RBX_METAL_OK, "liveSet0 set_pso failed");
+    CHECK(rbx_metal_cmd_set_viewports(dev, &vp, 1) == RBX_METAL_OK, "liveSet0 viewport failed");
+    CHECK(rbx_metal_cmd_set_scissors(dev, &sc, 1) == RBX_METAL_OK, "liveSet0 scissor failed");
+    CHECK(rbx_metal_cmd_begin_stage_args(dev, RBX_METAL_STAGE_FRAGMENT, liveSet0Fs) == RBX_METAL_OK,
+          "liveSet0 begin_stage_args failed");
+    CHECK(rbx_metal_cmd_set_stage_arg_buffer(dev, RBX_METAL_STAGE_FRAGMENT, 0u, lBindings[0].msl_slot, sharedBuf, 256) == RBX_METAL_OK,
+          "liveSet0 set_stage_arg_buffer failed");
+    CHECK(rbx_metal_cmd_set_stage_arg_buffer(dev, RBX_METAL_STAGE_FRAGMENT, 0u, 999u, sharedBuf, 0) == RBX_METAL_OK,
+          "liveSet0 out-of-range arg_id must be ignored cleanly");
+    CHECK(rbx_metal_cmd_commit_stage_args(dev, RBX_METAL_STAGE_FRAGMENT) == RBX_METAL_OK, "liveSet0 commit failed");
+    CHECK(rbx_metal_cmd_draw(dev, RBX_METAL_PRIM_TRIANGLE, 0, 3, 1, 0) == RBX_METAL_OK, "liveSet0 draw failed");
+    CHECK(rbx_metal_cmd_end_render_pass(dev) == RBX_METAL_OK, "liveSet0 end_pass failed");
+
+    CHECK(rbx_metal_texture_readback_2d(dev, rtTex, 0, 0, 64, 64, 64u * 4u, argPixels.data(), argPixels.size()) == RBX_METAL_OK,
+          "liveSet0 readback failed");
+    CHECK(std::abs(int(argPixels[0]) - 64) <= 2 && std::abs(int(argPixels[1]) - 128) <= 2 &&
+          std::abs(int(argPixels[2]) - 191) <= 2 && argPixels[3] == 255,
+          "liveSet0 UBO color mismatch");
+
+    // 8c. LLVM dead-stripped Set 0 UBO (fast-math zero factor)
+    CHECK(rbx_metal_cmd_begin_render_pass(dev, &noVisPass) == RBX_METAL_OK, "deadSet0 begin_pass failed");
+    CHECK(rbx_metal_cmd_set_render_pipeline(dev, deadSet0Pso) == RBX_METAL_OK, "deadSet0 set_pso failed");
+    CHECK(rbx_metal_cmd_set_viewports(dev, &vp, 1) == RBX_METAL_OK, "deadSet0 viewport failed");
+    CHECK(rbx_metal_cmd_set_scissors(dev, &sc, 1) == RBX_METAL_OK, "deadSet0 scissor failed");
+    CHECK(rbx_metal_cmd_begin_stage_args(dev, RBX_METAL_STAGE_FRAGMENT, deadSet0Fs) == RBX_METAL_OK,
+          "deadSet0 begin_stage_args failed");
+    if (dBindCount > 0u) {
+        CHECK(rbx_metal_cmd_set_stage_arg_buffer(dev, RBX_METAL_STAGE_FRAGMENT, 0u, dBindings[0].msl_slot, sharedBuf, 256) == RBX_METAL_OK,
+              "deadSet0 set_stage_arg_buffer failed");
+    }
+    CHECK(rbx_metal_cmd_commit_stage_args(dev, RBX_METAL_STAGE_FRAGMENT) == RBX_METAL_OK, "deadSet0 commit failed");
+    CHECK(rbx_metal_cmd_draw(dev, RBX_METAL_PRIM_TRIANGLE, 0, 3, 1, 0) == RBX_METAL_OK, "deadSet0 draw failed");
+    CHECK(rbx_metal_cmd_end_render_pass(dev) == RBX_METAL_OK, "deadSet0 end_pass failed");
+
+    CHECK(rbx_metal_texture_readback_2d(dev, rtTex, 0, 0, 64, 64, 64u * 4u, argPixels.data(), argPixels.size()) == RBX_METAL_OK,
+          "deadSet0 readback failed");
+    CHECK(std::abs(int(argPixels[0]) - 128) <= 2 && std::abs(int(argPixels[1]) - 191) <= 2 &&
+          std::abs(int(argPixels[2]) - 64) <= 2 && argPixels[3] == 255,
+          "deadSet0 color mismatch");
+
+    rbx_metal_pipeline_destroy(dev, deadSet0Pso);
+    rbx_metal_pipeline_destroy(dev, liveSet0Pso);
+    rbx_metal_pipeline_destroy(dev, unusedSet0Pso);
+    rbx_metal_shader_destroy(dev, deadSet0Fs);
+    rbx_metal_shader_destroy(dev, liveSet0Fs);
+    rbx_metal_shader_destroy(dev, unusedSet0Fs);
 
     rbx_metal_memory_stats_t statsBeforeDedup{};
     CHECK(rbx_metal_get_memory_stats(dev, &statsBeforeDedup) == RBX_METAL_OK, "get_memory_stats failed");

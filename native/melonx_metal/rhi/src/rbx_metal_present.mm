@@ -77,7 +77,9 @@ rbx_metal_status_t rbx_metal_present(
                 layer.pixelFormat != MTLPixelFormatBGRA8Unorm) {
                 layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
             }
-            layer.framebufferOnly = YES;
+            if (!layer.framebufferOnly) {
+                layer.framebufferOnly = YES;
+            }
 
             pso = rbx_metal::GetOrCreateBlitPipelineLocked(ctx, layer.pixelFormat);
             samp = desc->linear_filter ? ctx->linearSampler : ctx->nearestSampler;
