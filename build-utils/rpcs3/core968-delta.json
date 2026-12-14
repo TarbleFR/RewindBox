@@ -5,7 +5,7 @@
   "upstream_commit": "22f1152783cef1f7e04af7b1c895173e28fd5b03",
   "base_canonical_patch_sha256": "a63b964354acb157f99fa9ba4787e18e19faf2473eb90b5710134bf9a88cdaaf",
   "patch": "build-utils/rpcs3/core968-delta.patch",
-  "patch_sha256": "03f766983c9c6187f0e01809c5dff49e44acb4b126d26a7593d37efe799897cf",
+  "patch_sha256": "9356d0e6600e28d395b339456a2d36881e3c614d00351492ddd8e766f4212d20",
   "abi_version": 30,
   "abi_version_changed": false,
   "exports_added": [
@@ -193,7 +193,7 @@
     "rpcs3/Emu/RSX/Common/texture_cache_utils.h": "08f5c121c935d0ea1fe2ca4caea0326bbcf384aa2b3c145904af875152717702",
     "rpcs3/Emu/RSX/Host/MM.cpp": "052c4c1d008de62f3c7399db5a66a625d6e57a11d5d9501059fe9ef1365b631e",
     "rpcs3/Emu/RSX/Metal/MTLAPI.h": "b76ea7673ca8c4942153ae329fe3a97f7ffc31dd2e60768e5d841b3199443053",
-    "rpcs3/Emu/RSX/Metal/MTLAPIApple.mm": "525092b672adf5bdddca17aff0602b233e024cb9f65c286572c9719e03237314",
+    "rpcs3/Emu/RSX/Metal/MTLAPIApple.mm": "c999dd678109a253e2e4ae0c6abd61eaaeee88b1c0e70b40d125a1fdf96493b0",
     "rpcs3/Emu/RSX/Metal/MTLBlit.cpp": "8e008d150ef557e1f4b00f87be70582c13b019cf44d1cf9f847995fe4a834096",
     "rpcs3/Emu/RSX/Metal/MTLBlit.h": "97eeaacb7c893327b098940d4ca848c55c8018cd691a5620690e30115aa136ec",
     "rpcs3/Emu/RSX/Metal/MTLCommandContext.cpp": "01945b10191f4e48ada0b64fa53c47a933616e333215c345624feb48c18510fb",
@@ -1027,7 +1027,7 @@
   "iphone_validation_run": false,
   "increment_from_core967": {
     "patch": "build-utils/rpcs3/core968-from-967.patch",
-    "patch_sha256": "6da12f9881d9d0fce93ad63a2868d6d4c28d16f285919994c0db71ec672df82c",
+    "patch_sha256": "680d27fb52998e4fc7df0d2de06c13cf501036c0fcd19ca074e92bfe6074e2bc",
     "review": "Line-by-line review & post-audit hardening across all 29 modified LF files (28 Metal files + RPCS3IOSPlatform.mm, 0 new files, 0 newly carried upstream files): fixed nested gpu_gate::pass deadlock in MTLGSRender::submit_frame, scoped g_serializer_capture_lock strictly around capturing MTL4PipelineDataSetSerializer calls while keeping glslang/SPIRV-Cross/archive hits parallel, guarded recyclable temp pool under m_recycle_mutex with off-lock disposal, and added flush_vertex_barrier() + rt_readonly954 hazard tracking in MTLDraw.cpp. Nothing measured on device.",
     "files_modified": [
       "rpcs3/Emu/RSX/Metal/MTLAPI.h",
@@ -1062,7 +1062,7 @@
     ],
     "files_after_sha256": {
       "rpcs3/Emu/RSX/Metal/MTLAPI.h": "b76ea7673ca8c4942153ae329fe3a97f7ffc31dd2e60768e5d841b3199443053",
-      "rpcs3/Emu/RSX/Metal/MTLAPIApple.mm": "525092b672adf5bdddca17aff0602b233e024cb9f65c286572c9719e03237314",
+      "rpcs3/Emu/RSX/Metal/MTLAPIApple.mm": "c999dd678109a253e2e4ae0c6abd61eaaeee88b1c0e70b40d125a1fdf96493b0",
       "rpcs3/Emu/RSX/Metal/MTLBlit.cpp": "8e008d150ef557e1f4b00f87be70582c13b019cf44d1cf9f847995fe4a834096",
       "rpcs3/Emu/RSX/Metal/MTLCommandContext.cpp": "01945b10191f4e48ada0b64fa53c47a933616e333215c345624feb48c18510fb",
       "rpcs3/Emu/RSX/Metal/MTLCommandContext.h": "565753225055748dccb1eef389ec190ec16e13f4393f941e7ec9e04473a68b31",

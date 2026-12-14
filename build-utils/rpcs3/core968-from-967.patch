@@ -27,7 +27,7 @@ index ecd7943..b7fe06e 100644
  	void end_pipeline_capture();
  	// Every pipeline created through new_render_pipeline / new_compute_pipeline is a hit (the lookup archive held its
 diff --git a/rpcs3/Emu/RSX/Metal/MTLAPIApple.mm b/rpcs3/Emu/RSX/Metal/MTLAPIApple.mm
-index 038c14c..e868cc7 100644
+index 038c14c..8c59d9b 100644
 --- a/rpcs3/Emu/RSX/Metal/MTLAPIApple.mm
 +++ b/rpcs3/Emu/RSX/Metal/MTLAPIApple.mm
 @@ -18,6 +18,7 @@
@@ -1119,7 +1119,7 @@ index 038c14c..e868cc7 100644
  		}
  	}
  
-@@ -965,68 +1339,110 @@ namespace mtl
+@@ -965,68 +1339,114 @@ namespace mtl
  	{
  		@autoreleasepool
  		{
@@ -1230,7 +1230,7 @@ index 038c14c..e868cc7 100644
 -			}
 -			if (descriptor.render_target_width && descriptor.render_target_height)
 -			{
-+				desc.visibilityResultType = descriptor.visibility_accumulate ? MTLVisibilityResultTypeAccumulate : MTLVisibilityResultTypeDisabled;
++				desc.visibilityResultType = descriptor.visibility_accumulate ? MTLVisibilityResultTypeAccumulate : MTLVisibilityResultTypeReset;
  				desc.renderTargetWidth = descriptor.render_target_width;
  				desc.renderTargetHeight = descriptor.render_target_height;
 +				desc.defaultRasterSampleCount = descriptor.default_raster_sample_count;
@@ -1271,13 +1271,17 @@ index 038c14c..e868cc7 100644
 +					desc.stencilAttachment.loadAction = MTLLoadActionDontCare;
 +					desc.stencilAttachment.storeAction = MTLStoreActionDontCare;
 +					desc.visibilityResultBuffer = nil;
++					desc.visibilityResultType = MTLVisibilityResultTypeReset;
++					desc.renderTargetWidth = 0;
++					desc.renderTargetHeight = 0;
++					desc.defaultRasterSampleCount = 0;
 +				}
  			}
 -			return keep(encoder);
  		}
  	}
  
-@@ -1113,12 +1529,23 @@ namespace mtl
+@@ -1113,12 +1533,23 @@ namespace mtl
  	{
  		@autoreleasepool
  		{
@@ -1305,7 +1309,7 @@ index 038c14c..e868cc7 100644
  		}
  	}
  
-@@ -1159,15 +1586,39 @@ namespace mtl
+@@ -1159,15 +1590,39 @@ namespace mtl
  
  	RBX_METAL4 void barrier_after_queue_stages(const object& encoder, u64 after, u64 before)
  	{
@@ -1346,7 +1350,7 @@ index 038c14c..e868cc7 100644
  		}
  	}
  
-@@ -1176,38 +1627,54 @@ namespace mtl
+@@ -1176,38 +1631,54 @@ namespace mtl
  	{
  		@autoreleasepool
  		{
@@ -1426,7 +1430,7 @@ index 038c14c..e868cc7 100644
  		}
  	}
  
-@@ -1244,13 +1711,38 @@ namespace mtl
+@@ -1244,13 +1715,38 @@ namespace mtl
  	{
  		@autoreleasepool
  		{
@@ -1471,7 +1475,7 @@ index 038c14c..e868cc7 100644
  			}
  		}
  	}
-@@ -1259,7 +1751,23 @@ namespace mtl
+@@ -1259,7 +1755,23 @@ namespace mtl
  	{
  		@autoreleasepool
  		{
@@ -1496,7 +1500,7 @@ index 038c14c..e868cc7 100644
  		}
  	}
  
-@@ -1267,7 +1775,18 @@ namespace mtl
+@@ -1267,7 +1779,18 @@ namespace mtl
  	{
  		@autoreleasepool
  		{
@@ -1516,7 +1520,7 @@ index 038c14c..e868cc7 100644
  		}
  	}
  
-@@ -1275,7 +1794,7 @@ namespace mtl
+@@ -1275,7 +1798,7 @@ namespace mtl
  	{
  		@autoreleasepool
  		{
@@ -1525,7 +1529,7 @@ index 038c14c..e868cc7 100644
  		}
  	}
  
-@@ -1283,7 +1802,17 @@ namespace mtl
+@@ -1283,7 +1806,17 @@ namespace mtl
  	{
  		@autoreleasepool
  		{
@@ -1544,7 +1548,7 @@ index 038c14c..e868cc7 100644
  		}
  	}
  
-@@ -1291,7 +1820,17 @@ namespace mtl
+@@ -1291,7 +1824,17 @@ namespace mtl
  	{
  		@autoreleasepool
  		{
@@ -1563,7 +1567,7 @@ index 038c14c..e868cc7 100644
  		}
  	}
  
-@@ -1299,7 +1838,17 @@ namespace mtl
+@@ -1299,7 +1842,17 @@ namespace mtl
  	{
  		@autoreleasepool
  		{

@@ -89693,10 +89693,10 @@ index 0000000..b7fe06e
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLAPIApple.mm b/rpcs3/Emu/RSX/Metal/MTLAPIApple.mm
 new file mode 100644
-index 0000000..e868cc7
+index 0000000..8c59d9b
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLAPIApple.mm
-@@ -0,0 +1,1854 @@
+@@ -0,0 +1,1858 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE: MTLAPI.h on the Metal 4 and QuartzCore frameworks (iOS 26). Compiled with ARC.
 +//
@@ -91105,7 +91105,7 @@ index 0000000..e868cc7
 +
 +				desc.visibilityResultBuffer = as<id<MTLBuffer>>(descriptor.visibility_result_buffer);
 +				// M4: occlusion query slots are zeroed by the CPU before use and each holds one query segment.
-+				desc.visibilityResultType = descriptor.visibility_accumulate ? MTLVisibilityResultTypeAccumulate : MTLVisibilityResultTypeDisabled;
++				desc.visibilityResultType = descriptor.visibility_accumulate ? MTLVisibilityResultTypeAccumulate : MTLVisibilityResultTypeReset;
 +				desc.renderTargetWidth = descriptor.render_target_width;
 +				desc.renderTargetHeight = descriptor.render_target_height;
 +				desc.defaultRasterSampleCount = descriptor.default_raster_sample_count;
@@ -91140,6 +91140,10 @@ index 0000000..e868cc7
 +					desc.stencilAttachment.loadAction = MTLLoadActionDontCare;
 +					desc.stencilAttachment.storeAction = MTLStoreActionDontCare;
 +					desc.visibilityResultBuffer = nil;
++					desc.visibilityResultType = MTLVisibilityResultTypeReset;
++					desc.renderTargetWidth = 0;
++					desc.renderTargetHeight = 0;
++					desc.defaultRasterSampleCount = 0;
 +				}
 +			}
 +		}
