@@ -76184,7 +76184,7 @@ index 0000000..bb306e9
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLDraw.cpp b/rpcs3/Emu/RSX/Metal/MTLDraw.cpp
 new file mode 100644
-index 0000000..f769914
+index 0000000..05fdbc0
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLDraw.cpp
 @@ -0,0 +1,2291 @@
@@ -77590,7 +77590,7 @@ index 0000000..f769914
 +	}
 +
 +	// Load current program from cache (async when enabled in config).
-+	const bool compile_async = (shadermode != shader_mode::recompiler);
++	const bool compile_async = (g_cfg.video.shadermode.get() != shader_mode::recompiler);
 +	std::tie(m_program, m_vertex_prog, m_fragment_prog) = m_prog_buffer->get_graphics_pipeline(
 +		&m_program_cache_hint,
 +		current_vertex_program,

@@ -2222,7 +2222,7 @@ index 5681680..672b3e6 100644
  		object m_device;
  		object m_compiler;
 diff --git a/rpcs3/Emu/RSX/Metal/MTLDraw.cpp b/rpcs3/Emu/RSX/Metal/MTLDraw.cpp
-index 22afa50..f769914 100644
+index 22afa50..05fdbc0 100644
 --- a/rpcs3/Emu/RSX/Metal/MTLDraw.cpp
 +++ b/rpcs3/Emu/RSX/Metal/MTLDraw.cpp
 @@ -23,6 +23,7 @@
@@ -2559,7 +2559,7 @@ index 22afa50..f769914 100644
  
 -	// Load current program from cache (synchronous compilation in stage M2.2)
 +	// Load current program from cache (async when enabled in config).
-+	const bool compile_async = (shadermode != shader_mode::recompiler);
++	const bool compile_async = (g_cfg.video.shadermode.get() != shader_mode::recompiler);
  	std::tie(m_program, m_vertex_prog, m_fragment_prog) = m_prog_buffer->get_graphics_pipeline(
  		&m_program_cache_hint,
  		current_vertex_program,
