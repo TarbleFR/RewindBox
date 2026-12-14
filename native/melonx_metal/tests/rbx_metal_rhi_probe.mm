@@ -1005,8 +1005,8 @@ int main() {
 
     float set2Color[4]{ 0.75f, 0.25f, 0.50f, 1.0f };
     float set0Color[4]{ 0.25f, 0.50f, 0.75f, 1.0f };
-    CHECK(rbx_metal_buffer_upload(dev, sharedBuf, 0, set2Color, sizeof(set2Color)) == RBX_METAL_OK, "set2 UBO upload failed");
-    CHECK(rbx_metal_buffer_upload(dev, sharedBuf, 256, set0Color, sizeof(set0Color)) == RBX_METAL_OK, "set0 UBO upload failed");
+    CHECK(rbx_metal_buffer_write(dev, sharedBuf, 0, set2Color, sizeof(set2Color)) == RBX_METAL_OK, "set2 UBO upload failed");
+    CHECK(rbx_metal_buffer_write(dev, sharedBuf, 256, set0Color, sizeof(set0Color)) == RBX_METAL_OK, "set0 UBO upload failed");
 
     // 8a. Unused Set 0 + Live Set 2 UBO + NaN viewport sanitization + mid-pass occlusion query (visibility_buffer_enabled = 0)
     rbx_metal_query_t midQuery = 0;
