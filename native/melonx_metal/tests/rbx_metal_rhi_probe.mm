@@ -819,9 +819,6 @@ int main() {
           errBuf);
     rbx_metal_pipeline_destroy(dev, strideZeroPso);
 
-    uint64_t trimmedBytes = 0;
-    CHECK(rbx_metal_memory_trim(dev, 5, &trimmedBytes) == RBX_METAL_OK, "memory_trim critical failed");
-
     rbx_metal_texture_destroy(dev, tex1dClamped);
     rbx_metal_texture_destroy(dev, tbSubAligned);
     rbx_metal_texture_destroy(dev, tbTightBpr);
@@ -873,6 +870,9 @@ int main() {
     CHECK(rbx_metal_get_memory_stats(dev, &stats) == RBX_METAL_OK, "get_memory_stats failed");
     CHECK(stats.shaders_compiled == statsBeforeDedup.shaders_compiled && stats.draw_calls >= 2u && stats.compute_dispatches >= 2u,
           "Telemetry / SPIR-V dedup check mismatch");
+
+    uint64_t trimmedBytes = 0;
+    CHECK(rbx_metal_memory_trim(dev, 5, &trimmedBytes) == RBX_METAL_OK, "memory_trim critical failed");
 
     char summary[512]{};
     CHECK(rbx_metal_format_memory_summary(dev, summary, sizeof(summary)) > 0, "format_memory_summary failed");
