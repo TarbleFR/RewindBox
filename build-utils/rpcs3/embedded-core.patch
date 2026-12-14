@@ -89024,10 +89024,10 @@ index 2533f93..e5481f0 100644
  		u32 count = 0;
 diff --git a/rpcs3/Emu/RSX/Metal/MTLAPI.h b/rpcs3/Emu/RSX/Metal/MTLAPI.h
 new file mode 100644
-index 0000000..ecd7943
+index 0000000..b7fe06e
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLAPI.h
-@@ -0,0 +1,660 @@
+@@ -0,0 +1,663 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#pragma once
 +
@@ -89046,6 +89046,7 @@ index 0000000..ecd7943
 +#include <functional>
 +#include <string>
 +#include <string_view>
++#include <vector>
 +
 +namespace mtl
 +{
@@ -89630,6 +89631,7 @@ index 0000000..ecd7943
 +		barrier_all = 0x7fffffffffffffffull,
 +	};
 +	void barrier_after_queue_stages(const object& encoder, u64 after, u64 before);
++	void barrier_after_encoder_stages(const object& encoder, u64 after, u64 before);
 +
 +	void end_encoding(const object& encoder);
 +
@@ -89663,6 +89665,7 @@ index 0000000..ecd7943
 +	// lookupArchives); empty for none. A pipeline it does not hold is compiled exactly as without it. Set before the
 +	// first pipeline of a session and cleared after the last.
 +	void set_pipeline_lookup_archive(const object& archive);
++	void set_pipeline_lookup_archives(const std::vector<object>& archives);
 +	// The end of a session's capture (after its last archive write): the capturing compiler and its twin are released.
 +	void end_pipeline_capture();
 +	// Every pipeline created through new_render_pipeline / new_compute_pipeline is a hit (the lookup archive held its
@@ -89690,10 +89693,10 @@ index 0000000..ecd7943
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLAPIApple.mm b/rpcs3/Emu/RSX/Metal/MTLAPIApple.mm
 new file mode 100644
-index 0000000..038c14c
+index 0000000..e868cc7
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLAPIApple.mm
-@@ -0,0 +1,1305 @@
+@@ -0,0 +1,1854 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE: MTLAPI.h on the Metal 4 and QuartzCore frameworks (iOS 26). Compiled with ARC.
 +//
@@ -89714,6 +89717,7 @@ index 0000000..038c14c
 +#error "MTLAPIApple.mm must be compiled with -fobjc-arc"
 +#endif
 +
++#include <algorithm>
 +#include <mutex>
 +#include <shared_mutex>
 +#include <utility>
@@ -89918,6 +89922,22 @@ index 0000000..038c14c
 +			return text ? text : "unknown Metal error";
 +		}
 +
++		std::string describe_exception(NSException* exception)
++		{
++			if (!exception)
++			{
++				return "unknown Objective-C exception";
++			}
++
++			const char* name = exception.name.UTF8String;
++			const char* reason = exception.reason.UTF8String;
++			if (name && reason)
++			{
++				return std::string(name) + ": " + reason;
++			}
++			return name ? name : (reason ? reason : "Objective-C exception");
++		}
++
 +		MTLRegion metal_region(const region& area)
 +		{
 +			return MTLRegionMake3D(area.at.x, area.at.y, area.at.z, area.size.width, area.size.height, area.size.depth);
@@ -90041,7 +90061,18 @@ index 0000000..038c14c
 +	{
 +		@autoreleasepool
 +		{
-+			return keep([as<id<MTLDevice>>(device) newMTL4CommandQueue]);
++			if (!device)
++			{
++				return {};
++			}
++			@try
++			{
++				return keep([as<id<MTLDevice>>(device) newMTL4CommandQueue]);
++			}
++			@catch (NSException*)
++			{
++				return {};
++			}
 +		}
 +	}
 +
@@ -90049,7 +90080,18 @@ index 0000000..038c14c
 +	{
 +		@autoreleasepool
 +		{
-+			return keep([as<id<MTLDevice>>(device) newCommandAllocator]);
++			if (!device)
++			{
++				return {};
++			}
++			@try
++			{
++				return keep([as<id<MTLDevice>>(device) newCommandAllocator]);
++			}
++			@catch (NSException*)
++			{
++				return {};
++			}
 +		}
 +	}
 +
@@ -90057,7 +90099,17 @@ index 0000000..038c14c
 +	{
 +		@autoreleasepool
 +		{
-+			[as<id<MTL4CommandAllocator>>(allocator) reset];
++			if (!allocator)
++			{
++				return;
++			}
++			@try
++			{
++				[as<id<MTL4CommandAllocator>>(allocator) reset];
++			}
++			@catch (NSException*)
++			{
++			}
 +		}
 +	}
 +
@@ -90065,7 +90117,18 @@ index 0000000..038c14c
 +	{
 +		@autoreleasepool
 +		{
-+			return keep([as<id<MTLDevice>>(device) newCommandBuffer]);
++			if (!device)
++			{
++				return {};
++			}
++			@try
++			{
++				return keep([as<id<MTLDevice>>(device) newCommandBuffer]);
++			}
++			@catch (NSException*)
++			{
++				return {};
++			}
 +		}
 +	}
 +
@@ -90073,11 +90136,21 @@ index 0000000..038c14c
 +	{
 +		@autoreleasepool
 +		{
-+			const id<MTL4CommandBuffer> buffer = as<id<MTL4CommandBuffer>>(command_buffer);
-+			[buffer beginCommandBufferWithAllocator:as<id<MTL4CommandAllocator>>(allocator)];
-+			if (!label.empty())
++			if (!command_buffer || !allocator)
 +			{
-+				buffer.label = string(label);
++				return;
++			}
++			@try
++			{
++				const id<MTL4CommandBuffer> buffer = as<id<MTL4CommandBuffer>>(command_buffer);
++				[buffer beginCommandBufferWithAllocator:as<id<MTL4CommandAllocator>>(allocator)];
++				if (!label.empty())
++				{
++					buffer.label = string(label);
++				}
++			}
++			@catch (NSException*)
++			{
 +			}
 +		}
 +	}
@@ -90086,7 +90159,17 @@ index 0000000..038c14c
 +	{
 +		@autoreleasepool
 +		{
-+			[as<id<MTL4CommandBuffer>>(command_buffer) endCommandBuffer];
++			if (!command_buffer)
++			{
++				return;
++			}
++			@try
++			{
++				[as<id<MTL4CommandBuffer>>(command_buffer) endCommandBuffer];
++			}
++			@catch (NSException*)
++			{
++			}
 +		}
 +	}
 +
@@ -90094,8 +90177,18 @@ index 0000000..038c14c
 +	{
 +		@autoreleasepool
 +		{
-+			id<MTL4CommandBuffer> buffers[1] = {as<id<MTL4CommandBuffer>>(command_buffer)};
-+			[as<id<MTL4CommandQueue>>(queue) commit:buffers count:1];
++			if (!queue || !command_buffer)
++			{
++				return;
++			}
++			@try
++			{
++				id<MTL4CommandBuffer> buffers[1] = {as<id<MTL4CommandBuffer>>(command_buffer)};
++				[as<id<MTL4CommandQueue>>(queue) commit:buffers count:1];
++			}
++			@catch (NSException*)
++			{
++			}
 +		}
 +	}
 +
@@ -90103,7 +90196,18 @@ index 0000000..038c14c
 +	{
 +		@autoreleasepool
 +		{
-+			return keep([as<id<MTLDevice>>(device) newSharedEvent]);
++			if (!device)
++			{
++				return {};
++			}
++			@try
++			{
++				return keep([as<id<MTLDevice>>(device) newSharedEvent]);
++			}
++			@catch (NSException*)
++			{
++				return {};
++			}
 +		}
 +	}
 +
@@ -90111,20 +90215,41 @@ index 0000000..038c14c
 +	{
 +		@autoreleasepool
 +		{
-+			[as<id<MTL4CommandQueue>>(queue) signalEvent:as<id<MTLSharedEvent>>(event) value:value];
++			if (!queue || !event)
++			{
++				return;
++			}
++			@try
++			{
++				[as<id<MTL4CommandQueue>>(queue) signalEvent:as<id<MTLSharedEvent>>(event) value:value];
++			}
++			@catch (NSException*)
++			{
++			}
 +		}
 +	}
 +
 +	u64 signaled_value(const object& event)
 +	{
-+		return as<id<MTLSharedEvent>>(event).signaledValue;
++		return event ? as<id<MTLSharedEvent>>(event).signaledValue : 0;
 +	}
 +
 +	RBX_METAL4 bool wait_signaled_value(const object& event, u64 value, u64 timeout_ms)
 +	{
 +		@autoreleasepool
 +		{
-+			return [as<id<MTLSharedEvent>>(event) waitUntilSignaledValue:value timeoutMS:timeout_ms];
++			if (!event)
++			{
++				return false;
++			}
++			@try
++			{
++				return [as<id<MTLSharedEvent>>(event) waitUntilSignaledValue:value timeoutMS:timeout_ms];
++			}
++			@catch (NSException*)
++			{
++				return false;
++			}
 +		}
 +	}
 +
@@ -90132,10 +90257,41 @@ index 0000000..038c14c
 +	{
 +		@autoreleasepool
 +		{
-+			MTLResidencySetDescriptor* desc = [[MTLResidencySetDescriptor alloc] init];
-+			desc.initialCapacity = initial_capacity;
-+			NSError* failure = nil;
-+			return keep([as<id<MTLDevice>>(device) newResidencySetWithDescriptor:desc error:&failure]);
++			const id<MTLDevice> dev = as<id<MTLDevice>>(device);
++			if (!dev)
++			{
++				return {};
++			}
++
++			const u32 capacities[4] = {
++				std::max(initial_capacity, 1u),
++				512u,
++				256u,
++				128u,
++			};
++			u32 last_tried = ~0u;
++			for (u32 i = 0; i < 4; ++i)
++			{
++				if (capacities[i] >= last_tried)
++				{
++					continue;
++				}
++				last_tried = capacities[i];
++				@try
++				{
++					MTLResidencySetDescriptor* desc = [[MTLResidencySetDescriptor alloc] init];
++					desc.initialCapacity = capacities[i];
++					NSError* failure = nil;
++					if (id<MTLResidencySet> set = [dev newResidencySetWithDescriptor:desc error:&failure])
++					{
++						return keep(set);
++					}
++				}
++				@catch (NSException*)
++				{
++				}
++			}
++			return {};
 +		}
 +	}
 +
@@ -90143,7 +90299,23 @@ index 0000000..038c14c
 +	{
 +		@autoreleasepool
 +		{
-+			[as<id<MTLResidencySet>>(set) addAllocation:as<id<MTLAllocation>>(allocation)];
++			if (!set || !allocation)
++			{
++				return;
++			}
++			@try
++			{
++				const id<MTLAllocation> alloc = as<id<MTLAllocation>>(allocation);
++				if ([alloc conformsToProtocol:@protocol(MTLTexture)] &&
++					as<id<MTLTexture>>(allocation).storageMode == MTLStorageModeMemoryless)
++				{
++					return;
++				}
++				[as<id<MTLResidencySet>>(set) addAllocation:alloc];
++			}
++			@catch (NSException*)
++			{
++			}
 +		}
 +	}
 +
@@ -90151,7 +90323,23 @@ index 0000000..038c14c
 +	{
 +		@autoreleasepool
 +		{
-+			[as<id<MTLResidencySet>>(set) removeAllocation:as<id<MTLAllocation>>(allocation)];
++			if (!set || !allocation)
++			{
++				return;
++			}
++			@try
++			{
++				const id<MTLAllocation> alloc = as<id<MTLAllocation>>(allocation);
++				if ([alloc conformsToProtocol:@protocol(MTLTexture)] &&
++					as<id<MTLTexture>>(allocation).storageMode == MTLStorageModeMemoryless)
++				{
++					return;
++				}
++				[as<id<MTLResidencySet>>(set) removeAllocation:alloc];
++			}
++			@catch (NSException*)
++			{
++			}
 +		}
 +	}
 +
@@ -90159,7 +90347,17 @@ index 0000000..038c14c
 +	{
 +		@autoreleasepool
 +		{
-+			[as<id<MTLResidencySet>>(set) commit];
++			if (!set)
++			{
++				return;
++			}
++			@try
++			{
++				[as<id<MTLResidencySet>>(set) commit];
++			}
++			@catch (NSException*)
++			{
++			}
 +		}
 +	}
 +
@@ -90167,7 +90365,17 @@ index 0000000..038c14c
 +	{
 +		@autoreleasepool
 +		{
-+			[as<id<MTL4CommandQueue>>(queue) addResidencySet:as<id<MTLResidencySet>>(set)];
++			if (!queue || !set)
++			{
++				return;
++			}
++			@try
++			{
++				[as<id<MTL4CommandQueue>>(queue) addResidencySet:as<id<MTLResidencySet>>(set)];
++			}
++			@catch (NSException*)
++			{
++			}
 +		}
 +	}
 +
@@ -90175,19 +90383,30 @@ index 0000000..038c14c
 +	{
 +		@autoreleasepool
 +		{
-+			const MTLResourceOptions options = static_cast<MTLResourceOptions>(static_cast<NSUInteger>(storage) << MTLResourceStorageModeShift);
-+			return keep([as<id<MTLDevice>>(device) newBufferWithLength:length options:options]);
++			if (!device || !length)
++			{
++				return {};
++			}
++			@try
++			{
++				const MTLResourceOptions options = static_cast<MTLResourceOptions>(static_cast<NSUInteger>(storage) << MTLResourceStorageModeShift);
++				return keep([as<id<MTLDevice>>(device) newBufferWithLength:length options:options]);
++			}
++			@catch (NSException*)
++			{
++				return {};
++			}
 +		}
 +	}
 +
 +	void* buffer_contents(const object& buffer)
 +	{
-+		return [as<id<MTLBuffer>>(buffer) contents];
++		return buffer ? [as<id<MTLBuffer>>(buffer) contents] : nullptr;
 +	}
 +
 +	u64 buffer_length(const object& buffer)
 +	{
-+		return as<id<MTLBuffer>>(buffer).length;
++		return buffer ? as<id<MTLBuffer>>(buffer).length : 0;
 +	}
 +
 +	object new_texture_buffer(const object& buffer, pixel_format format, u64 offset, u64 length)
@@ -90198,38 +90417,73 @@ index 0000000..038c14c
 +			const MTLPixelFormat metal_format = static_cast<MTLPixelFormat>(format);
 +			// The vertex streams are byte buffers (R8Uint, as the Vulkan renderer's VK_FORMAT_R8_UINT views).
 +			const NSUInteger texel_size = (format == pixel_format::r8_uint) ? 1 : (format == pixel_format::r32_uint ? 4 : 0);
-+			if (!source || !texel_size || !length)
++			if (!source || !texel_size || !length || (length % texel_size) != 0)
 +			{
 +				return {};
 +			}
 +
-+			MTLTextureDescriptor* desc = [MTLTextureDescriptor textureBufferDescriptorWithPixelFormat:metal_format
-+				width:static_cast<NSUInteger>(length / texel_size) resourceOptions:source.resourceOptions usage:MTLTextureUsageShaderRead];
-+			return keep([source newTextureWithDescriptor:desc offset:static_cast<NSUInteger>(offset) bytesPerRow:static_cast<NSUInteger>(length)]);
++			const u64 buf_len = source.length;
++			if (offset >= buf_len || length > buf_len - offset)
++			{
++				return {};
++			}
++
++			const u64 min_align = std::max<u64>([source.device minimumTextureBufferAlignmentForPixelFormat:metal_format], 1);
++			const u64 aligned_bpr = ((length + min_align - 1) / min_align) * min_align;
++			if (aligned_bpr > buf_len - offset)
++			{
++				return {};
++			}
++
++			@try
++			{
++				MTLTextureDescriptor* desc = [MTLTextureDescriptor textureBufferDescriptorWithPixelFormat:metal_format
++					width:static_cast<NSUInteger>(length / texel_size) resourceOptions:source.resourceOptions usage:MTLTextureUsageShaderRead];
++				if (!desc)
++				{
++					return {};
++				}
++				return keep([source newTextureWithDescriptor:desc offset:static_cast<NSUInteger>(offset) bytesPerRow:static_cast<NSUInteger>(aligned_bpr)]);
++			}
++			@catch (NSException*)
++			{
++				return {};
++			}
 +		}
 +	}
 +
 +	u64 texture_buffer_alignment(const object& device, pixel_format format)
 +	{
-+		return [as<id<MTLDevice>>(device) minimumTextureBufferAlignmentForPixelFormat:static_cast<MTLPixelFormat>(format)];
++		return device ? [as<id<MTLDevice>>(device) minimumTextureBufferAlignmentForPixelFormat:static_cast<MTLPixelFormat>(format)] : 0;
 +	}
 +
 +	object new_texture(const object& device, const texture_descriptor& descriptor)
 +	{
 +		@autoreleasepool
 +		{
-+			MTLTextureDescriptor* desc = [[MTLTextureDescriptor alloc] init];
-+			desc.textureType = static_cast<MTLTextureType>(descriptor.type);
-+			desc.pixelFormat = static_cast<MTLPixelFormat>(descriptor.format);
-+			desc.width = descriptor.width;
-+			desc.height = descriptor.height;
-+			desc.depth = descriptor.depth;
-+			desc.mipmapLevelCount = descriptor.mip_levels;
-+			desc.arrayLength = descriptor.array_length;
-+			desc.sampleCount = descriptor.sample_count;
-+			desc.usage = static_cast<MTLTextureUsage>(descriptor.usage);
-+			desc.storageMode = static_cast<MTLStorageMode>(descriptor.storage);
-+			return keep([as<id<MTLDevice>>(device) newTextureWithDescriptor:desc]);
++			if (!device || !descriptor.width || !descriptor.height || !descriptor.depth)
++			{
++				return {};
++			}
++			@try
++			{
++				MTLTextureDescriptor* desc = [[MTLTextureDescriptor alloc] init];
++				desc.textureType = static_cast<MTLTextureType>(descriptor.type);
++				desc.pixelFormat = static_cast<MTLPixelFormat>(descriptor.format);
++				desc.width = descriptor.width;
++				desc.height = descriptor.height;
++				desc.depth = descriptor.depth;
++				desc.mipmapLevelCount = std::max(descriptor.mip_levels, 1u);
++				desc.arrayLength = std::max(descriptor.array_length, 1u);
++				desc.sampleCount = std::max(descriptor.sample_count, 1u);
++				desc.usage = static_cast<MTLTextureUsage>(descriptor.usage);
++				desc.storageMode = static_cast<MTLStorageMode>(descriptor.storage);
++				return keep([as<id<MTLDevice>>(device) newTextureWithDescriptor:desc]);
++			}
++			@catch (NSException*)
++			{
++				return {};
++			}
 +		}
 +	}
 +
@@ -90237,7 +90491,18 @@ index 0000000..038c14c
 +	{
 +		@autoreleasepool
 +		{
-+			return keep([as<id<MTLTexture>>(texture) newTextureViewWithPixelFormat:static_cast<MTLPixelFormat>(format)]);
++			if (!texture)
++			{
++				return {};
++			}
++			@try
++			{
++				return keep([as<id<MTLTexture>>(texture) newTextureViewWithPixelFormat:static_cast<MTLPixelFormat>(format)]);
++			}
++			@catch (NSException*)
++			{
++				return {};
++			}
 +		}
 +	}
 +
@@ -90245,14 +90510,25 @@ index 0000000..038c14c
 +	{
 +		@autoreleasepool
 +		{
-+			const MTLTextureSwizzleChannels channels = MTLTextureSwizzleChannelsMake(
-+				static_cast<MTLTextureSwizzle>(descriptor.swizzle[0]), static_cast<MTLTextureSwizzle>(descriptor.swizzle[1]),
-+				static_cast<MTLTextureSwizzle>(descriptor.swizzle[2]), static_cast<MTLTextureSwizzle>(descriptor.swizzle[3]));
-+			return keep([as<id<MTLTexture>>(texture) newTextureViewWithPixelFormat:static_cast<MTLPixelFormat>(descriptor.format)
-+				textureType:static_cast<MTLTextureType>(descriptor.type)
-+				levels:NSMakeRange(descriptor.base_level, descriptor.level_count)
-+				slices:NSMakeRange(descriptor.base_slice, descriptor.slice_count)
-+				swizzle:channels]);
++			if (!texture)
++			{
++				return {};
++			}
++			@try
++			{
++				const MTLTextureSwizzleChannels channels = MTLTextureSwizzleChannelsMake(
++					static_cast<MTLTextureSwizzle>(descriptor.swizzle[0]), static_cast<MTLTextureSwizzle>(descriptor.swizzle[1]),
++					static_cast<MTLTextureSwizzle>(descriptor.swizzle[2]), static_cast<MTLTextureSwizzle>(descriptor.swizzle[3]));
++				return keep([as<id<MTLTexture>>(texture) newTextureViewWithPixelFormat:static_cast<MTLPixelFormat>(descriptor.format)
++					textureType:static_cast<MTLTextureType>(descriptor.type)
++					levels:NSMakeRange(descriptor.base_level, descriptor.level_count)
++					slices:NSMakeRange(descriptor.base_slice, descriptor.slice_count)
++					swizzle:channels]);
++			}
++			@catch (NSException*)
++			{
++				return {};
++			}
 +		}
 +	}
 +
@@ -90353,7 +90629,7 @@ index 0000000..038c14c
 +	namespace
 +	{
 +		std::mutex g_lookup_lock;
-+		object g_lookup_archive;
++		std::vector<object> g_lookup_archives;
 +		pipeline_archive_counters g_archive_counters;
 +
 +		// A serializer is never written while a pipeline is being captured into it (MTL4PipelineDataSetSerializer is not
@@ -90361,33 +90637,48 @@ index 0000000..038c14c
 +		// that finds the writer at work never waits: it uses the capturing compiler's twin, a compiler of the same device
 +		// without the serializer (counted as uncaptured; the next session's boot precompile captures that pipeline).
 +		std::shared_mutex g_capture;
++		std::mutex g_serializer_capture_lock;
++		std::atomic<void*> g_capturing_compiler_ptr{nullptr};
 +		object g_capturing_compiler;  // guarded by g_lookup_lock
 +		object g_twin_compiler;       // guarded by g_lookup_lock
 +
-+		object lookup_archive()
++		std::vector<object> lookup_archives()
 +		{
 +			std::lock_guard lock(g_lookup_lock);
-+			return g_lookup_archive;
++			return g_lookup_archives;
 +		}
 +
-+		// The compiler a pipeline creation uses, holding the shared capture lock when it is the capturing one.
++		// The compiler a pipeline creation uses: shared g_capture against flush, plus g_serializer_capture_lock
++		// when hitting the capturing compiler because MTL4PipelineDataSetSerializer is not thread-safe under concurrent
++		// captures across worker threads (Apple Metal 4 best practice).
 +		struct capture_guard
 +		{
 +			std::shared_lock<std::shared_mutex> lock{ g_capture, std::try_to_lock };
++			std::unique_lock<std::mutex> serializer_lock;
 +			object compiler;
 +
 +			explicit capture_guard(const object& requested)
 +				: compiler(requested)
 +			{
++				if (requested.get() != g_capturing_compiler_ptr.load(std::memory_order_acquire))
++				{
++					if (lock.owns_lock())
++					{
++						lock.unlock();
++					}
++					return;  // a compiler without a serializer: nothing to order
++				}
++
 +				if (lock.owns_lock())
 +				{
++					serializer_lock = std::unique_lock<std::mutex>(g_serializer_capture_lock);
 +					return;
 +				}
 +
 +				std::unique_lock twins(g_lookup_lock);
 +				if (!g_capturing_compiler || requested.get() != g_capturing_compiler.get())
 +				{
-+					return;  // a compiler without a serializer: nothing to order
++					return;
 +				}
 +
 +				if (g_twin_compiler)
@@ -90397,45 +90688,34 @@ index 0000000..038c14c
 +					return;
 +				}
 +
-+				// No twin (its creation failed): the creation waits for the writer rather than race it.
++				// No twin (its creation failed): wait for the writer rather than race it, and serialize captures.
 +				twins.unlock();
 +				lock.lock();
++				serializer_lock = std::unique_lock<std::mutex>(g_serializer_capture_lock);
 +			}
 +		};
 +
-+		// The lookup of a pipeline creation: whether the archive holds the binary (counted as a hit, or a miss when
-+		// the pipeline is compiled), and the task options handing the archive to the compiler.
-+		struct archive_lookup
-+		{
-+			object archive;
-+			bool hit = false;
-+
-+			void count() const
-+			{
-+				(hit ? g_archive_counters.hits : g_archive_counters.misses).fetch_add(1, std::memory_order_relaxed);
-+			}
-+		};
-+
-+		RBX_METAL4 MTL4CompilerTaskOptions* lookup_options(const archive_lookup& lookup)
-+		{
-+			if (!lookup.archive)
-+			{
-+				return nil;
-+			}
-+
-+			MTL4CompilerTaskOptions* options = [[MTL4CompilerTaskOptions alloc] init];
-+			options.lookupArchives = @[ as<id<MTL4Archive>>(lookup.archive) ];
-+			return options;
-+		}
++		// Lookup helper types for single-call sharded pipeline archive lookup.
 +	}
 +
 +	RBX_METAL4 object new_pipeline_serializer(const object& device)
 +	{
 +		@autoreleasepool
 +		{
-+			MTL4PipelineDataSetSerializerDescriptor* desc = [[MTL4PipelineDataSetSerializerDescriptor alloc] init];
-+			desc.configuration = MTL4PipelineDataSetSerializerConfigurationCaptureBinaries;
-+			return keep([as<id<MTLDevice>>(device) newPipelineDataSetSerializerWithDescriptor:desc]);
++			if (!device)
++			{
++				return {};
++			}
++			@try
++			{
++				MTL4PipelineDataSetSerializerDescriptor* desc = [[MTL4PipelineDataSetSerializerDescriptor alloc] init];
++				desc.configuration = MTL4PipelineDataSetSerializerConfigurationCaptureBinaries;
++				return keep([as<id<MTLDevice>>(device) newPipelineDataSetSerializerWithDescriptor:desc]);
++			}
++			@catch (NSException*)
++			{
++				return {};
++			}
 +		}
 +	}
 +
@@ -90443,22 +90723,34 @@ index 0000000..038c14c
 +	{
 +		@autoreleasepool
 +		{
-+			MTL4CompilerDescriptor* desc = [[MTL4CompilerDescriptor alloc] init];
-+			NSError* failure = nil;
-+			if (!serializer)
++			if (!device)
 +			{
-+				return keep([as<id<MTLDevice>>(device) newCompilerWithDescriptor:desc error:&failure]);
++				return {};
 +			}
++			@try
++			{
++				MTL4CompilerDescriptor* desc = [[MTL4CompilerDescriptor alloc] init];
++				NSError* failure = nil;
++				if (!serializer)
++				{
++					return keep([as<id<MTLDevice>>(device) newCompilerWithDescriptor:desc error:&failure]);
++				}
 +
-+			// The twin first (no serializer), then the capturing compiler.
-+			object twin = keep([as<id<MTLDevice>>(device) newCompilerWithDescriptor:desc error:&failure]);
-+			desc.pipelineDataSetSerializer = as<id<MTL4PipelineDataSetSerializer>>(serializer);
-+			object compiler = keep([as<id<MTLDevice>>(device) newCompilerWithDescriptor:desc error:&failure]);
++				// The twin first (no serializer), then the capturing compiler.
++				object twin = keep([as<id<MTLDevice>>(device) newCompilerWithDescriptor:desc error:&failure]);
++				desc.pipelineDataSetSerializer = as<id<MTL4PipelineDataSetSerializer>>(serializer);
++				object compiler = keep([as<id<MTLDevice>>(device) newCompilerWithDescriptor:desc error:&failure]);
 +
-+			std::lock_guard lock(g_lookup_lock);
-+			g_capturing_compiler = compiler;
-+			g_twin_compiler = std::move(twin);
-+			return compiler;
++				std::lock_guard lock(g_lookup_lock);
++				g_capturing_compiler = compiler;
++				g_capturing_compiler_ptr.store(compiler.get(), std::memory_order_release);
++				g_twin_compiler = std::move(twin);
++				return compiler;
++			}
++			@catch (NSException*)
++			{
++				return {};
++			}
 +		}
 +	}
 +
@@ -90466,14 +90758,27 @@ index 0000000..038c14c
 +	{
 +		@autoreleasepool
 +		{
-+			NSURL* url = [NSURL fileURLWithPath:string(path) isDirectory:NO];
-+			NSError* failure = nil;
-+			const id<MTL4Archive> archive = [as<id<MTLDevice>>(device) newArchiveWithURL:url error:&failure];
-+			if (!archive)
++			if (!device || path.empty())
 +			{
-+				error = describe(failure);
++				error = "invalid device or path";
++				return {};
 +			}
-+			return keep(archive);
++			@try
++			{
++				NSURL* url = [NSURL fileURLWithPath:string(path) isDirectory:NO];
++				NSError* failure = nil;
++				const id<MTL4Archive> archive = [as<id<MTLDevice>>(device) newArchiveWithURL:url error:&failure];
++				if (!archive)
++				{
++					error = describe(failure);
++				}
++				return keep(archive);
++			}
++			@catch (NSException* e)
++			{
++				error = describe_exception(e);
++				return {};
++			}
 +		}
 +	}
 +
@@ -90481,28 +90786,59 @@ index 0000000..038c14c
 +	{
 +		@autoreleasepool
 +		{
-+			NSURL* url = [NSURL fileURLWithPath:string(path) isDirectory:NO];
-+			NSError* failure = nil;
-+			// Every capturing creation in flight ends first; later ones use the twin compiler meanwhile.
-+			std::unique_lock capture(g_capture);
-+			if (![as<id<MTL4PipelineDataSetSerializer>>(serializer) serializeAsArchiveAndFlushToURL:url error:&failure])
++			if (!serializer || path.empty())
 +			{
-+				error = describe(failure);
++				error = "invalid serializer or path";
 +				return false;
 +			}
-+			return true;
++			@try
++			{
++				NSURL* url = [NSURL fileURLWithPath:string(path) isDirectory:NO];
++				NSError* failure = nil;
++				// Every capturing creation in flight ends first; later ones use the twin compiler meanwhile.
++				std::unique_lock capture(g_capture);
++				if (![as<id<MTL4PipelineDataSetSerializer>>(serializer) serializeAsArchiveAndFlushToURL:url error:&failure])
++				{
++					error = describe(failure);
++					return false;
++				}
++				return true;
++			}
++			@catch (NSException* e)
++			{
++				error = describe_exception(e);
++				return false;
++			}
 +		}
 +	}
 +
 +	void set_pipeline_lookup_archive(const object& archive)
 +	{
 +		std::lock_guard lock(g_lookup_lock);
-+		g_lookup_archive = archive;
++		g_lookup_archives.clear();
++		if (archive)
++		{
++			g_lookup_archives.push_back(archive);
++		}
++	}
++
++	void set_pipeline_lookup_archives(const std::vector<object>& archives)
++	{
++		std::lock_guard lock(g_lookup_lock);
++		g_lookup_archives.clear();
++		for (const object& archive : archives)
++		{
++			if (archive)
++			{
++				g_lookup_archives.push_back(archive);
++			}
++		}
 +	}
 +
 +	void end_pipeline_capture()
 +	{
 +		std::lock_guard lock(g_lookup_lock);
++		g_capturing_compiler_ptr.store(nullptr, std::memory_order_release);
 +		g_capturing_compiler.reset();
 +		g_twin_compiler.reset();
 +	}
@@ -90526,30 +90862,43 @@ index 0000000..038c14c
 +	{
 +		@autoreleasepool
 +		{
-+			MTLCompileOptions* compile = [[MTLCompileOptions alloc] init];
-+			if (options.fast_math)
++			if (!compiler)
 +			{
-+				// MoltenVK's choice for SPIR-V without float controls (MVKDevice::getMTLCompileOptions).
-+				compile.mathMode = MTLMathModeFast;
-+				compile.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsFast;
++				error = "no Metal compiler";
++				return {};
 +			}
-+			else
++			@try
 +			{
-+				compile.mathMode = MTLMathModeSafe;
-+				compile.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsPrecise;
-+			}
-+			compile.preserveInvariance = options.preserve_invariance;
++				MTLCompileOptions* compile = [[MTLCompileOptions alloc] init];
++				if (options.fast_math)
++				{
++					// MoltenVK's choice for SPIR-V without float controls (MVKDevice::getMTLCompileOptions).
++					compile.mathMode = MTLMathModeFast;
++					compile.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsFast;
++				}
++				else
++				{
++					compile.mathMode = MTLMathModeSafe;
++					compile.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsPrecise;
++				}
++				compile.preserveInvariance = options.preserve_invariance;
 +
-+			MTL4LibraryDescriptor* desc = [[MTL4LibraryDescriptor alloc] init];
-+			desc.source = string(source);
-+			desc.options = compile;
-+			NSError* failure = nil;
-+			const id<MTLLibrary> library = [as<id<MTL4Compiler>>(compiler) newLibraryWithDescriptor:desc error:&failure];
-+			if (!library)
-+			{
-+				error = describe(failure);
++				MTL4LibraryDescriptor* desc = [[MTL4LibraryDescriptor alloc] init];
++				desc.source = string(source);
++				desc.options = compile;
++				NSError* failure = nil;
++				const id<MTLLibrary> library = [as<id<MTL4Compiler>>(compiler) newLibraryWithDescriptor:desc error:&failure];
++				if (!library)
++				{
++					error = describe(failure);
++				}
++				return keep(library);
 +			}
-+			return keep(library);
++			@catch (NSException* e)
++			{
++				error = describe_exception(e);
++				return {};
++			}
 +		}
 +	}
 +
@@ -90563,70 +90912,87 @@ index 0000000..038c14c
 +	{
 +		@autoreleasepool
 +		{
-+			const auto function = [&](const object& library, const std::string& name) -> MTL4LibraryFunctionDescriptor*
++			if (!compiler)
 +			{
-+				if (name.empty())
++				error = "no Metal compiler";
++				return {};
++			}
++			@try
++			{
++				const auto function = [&](const object& library, const std::string& name) -> MTL4LibraryFunctionDescriptor*
 +				{
-+					return nil;
++					if (!library || name.empty())
++					{
++						return nil;
++					}
++
++					MTL4LibraryFunctionDescriptor* result = [[MTL4LibraryFunctionDescriptor alloc] init];
++					result.library = as<id<MTLLibrary>>(library);
++					result.name = string(name);
++					return result;
++				};
++
++				const object& vertex_library = descriptor.vertex_library ? descriptor.vertex_library : descriptor.library;
++				const object& fragment_library = descriptor.fragment_library ? descriptor.fragment_library : descriptor.library;
++
++				MTL4RenderPipelineDescriptor* desc = [[MTL4RenderPipelineDescriptor alloc] init];
++				desc.vertexFunctionDescriptor = function(vertex_library, descriptor.vertex_function);
++				desc.fragmentFunctionDescriptor = function(fragment_library, descriptor.fragment_function);
++				for (u32 index = 0; index < descriptor.color.size(); ++index)
++				{
++					const color_attachment_state& state = descriptor.color[index];
++					MTL4RenderPipelineColorAttachmentDescriptor* color = desc.colorAttachments[index];
++					color.pixelFormat = static_cast<MTLPixelFormat>(state.format);
++					color.blendingState = state.blending ? MTL4BlendStateEnabled : MTL4BlendStateDisabled;
++					color.sourceRGBBlendFactor = static_cast<MTLBlendFactor>(state.source_rgb);
++					color.destinationRGBBlendFactor = static_cast<MTLBlendFactor>(state.destination_rgb);
++					color.rgbBlendOperation = static_cast<MTLBlendOperation>(state.rgb_operation);
++					color.sourceAlphaBlendFactor = static_cast<MTLBlendFactor>(state.source_alpha);
++					color.destinationAlphaBlendFactor = static_cast<MTLBlendFactor>(state.destination_alpha);
++					color.alphaBlendOperation = static_cast<MTLBlendOperation>(state.alpha_operation);
++					color.writeMask = static_cast<MTLColorWriteMask>(state.write_mask);
++				}
++				desc.rasterSampleCount = descriptor.sample_count;
++				desc.alphaToCoverageState = descriptor.alpha_to_coverage ? MTL4AlphaToCoverageStateEnabled : MTL4AlphaToCoverageStateDisabled;
++				desc.alphaToOneState = descriptor.alpha_to_one ? MTL4AlphaToOneStateEnabled : MTL4AlphaToOneStateDisabled;
++				desc.inputPrimitiveTopology = static_cast<MTLPrimitiveTopologyClass>(descriptor.input_topology);
++				if (!descriptor.label.empty())
++				{
++					desc.label = string(descriptor.label);
 +				}
 +
-+				MTL4LibraryFunctionDescriptor* result = [[MTL4LibraryFunctionDescriptor alloc] init];
-+				result.library = as<id<MTLLibrary>>(library);
-+				result.name = string(name);
-+				return result;
-+			};
++				// Sharded archive hit returns directly in one call without a redundant throwaway compiler build;
++				// misses compile once and capture into the current delta shard's serializer.
++				const std::vector<object> archives = lookup_archives();
++				for (const object& arch : archives)
++				{
++					NSError* absent = nil;
++					if (const id<MTLRenderPipelineState> hit = [as<id<MTL4Archive>>(arch) newRenderPipelineStateWithDescriptor:desc error:&absent])
++					{
++						g_archive_counters.hits.fetch_add(1, std::memory_order_relaxed);
++						return keep(hit);
++					}
++				}
 +
-+			const object& vertex_library = descriptor.vertex_library ? descriptor.vertex_library : descriptor.library;
-+			const object& fragment_library = descriptor.fragment_library ? descriptor.fragment_library : descriptor.library;
-+
-+			MTL4RenderPipelineDescriptor* desc = [[MTL4RenderPipelineDescriptor alloc] init];
-+			desc.vertexFunctionDescriptor = function(vertex_library, descriptor.vertex_function);
-+			desc.fragmentFunctionDescriptor = function(fragment_library, descriptor.fragment_function);
-+			for (u32 index = 0; index < descriptor.color.size(); ++index)
-+			{
-+				const color_attachment_state& state = descriptor.color[index];
-+				MTL4RenderPipelineColorAttachmentDescriptor* color = desc.colorAttachments[index];
-+				color.pixelFormat = static_cast<MTLPixelFormat>(state.format);
-+				color.blendingState = state.blending ? MTL4BlendStateEnabled : MTL4BlendStateDisabled;
-+				color.sourceRGBBlendFactor = static_cast<MTLBlendFactor>(state.source_rgb);
-+				color.destinationRGBBlendFactor = static_cast<MTLBlendFactor>(state.destination_rgb);
-+				color.rgbBlendOperation = static_cast<MTLBlendOperation>(state.rgb_operation);
-+				color.sourceAlphaBlendFactor = static_cast<MTLBlendFactor>(state.source_alpha);
-+				color.destinationAlphaBlendFactor = static_cast<MTLBlendFactor>(state.destination_alpha);
-+				color.alphaBlendOperation = static_cast<MTLBlendOperation>(state.alpha_operation);
-+				color.writeMask = static_cast<MTLColorWriteMask>(state.write_mask);
++				NSError* failure = nil;
++				const capture_guard capture(compiler);
++				const id<MTLRenderPipelineState> pipeline = [as<id<MTL4Compiler>>(capture.compiler) newRenderPipelineStateWithDescriptor:desc
++					compilerTaskOptions:nil error:&failure];
++				if (!pipeline)
++				{
++					error = describe(failure);
++				}
++				else
++				{
++					g_archive_counters.misses.fetch_add(1, std::memory_order_relaxed);
++				}
++				return keep(pipeline);
 +			}
-+			desc.rasterSampleCount = descriptor.sample_count;
-+			desc.alphaToCoverageState = descriptor.alpha_to_coverage ? MTL4AlphaToCoverageStateEnabled : MTL4AlphaToCoverageStateDisabled;
-+			desc.alphaToOneState = descriptor.alpha_to_one ? MTL4AlphaToOneStateEnabled : MTL4AlphaToOneStateDisabled;
-+			desc.inputPrimitiveTopology = static_cast<MTLPrimitiveTopologyClass>(descriptor.input_topology);
-+			if (!descriptor.label.empty())
++			@catch (NSException* e)
 +			{
-+				desc.label = string(descriptor.label);
++				error = describe_exception(e);
++				return {};
 +			}
-+
-+			// M5: the archive is probed for the binary (counted as a hit), then handed to the compiler, which builds
-+			// the pipeline from it or compiles it (a miss): either way the compiler's serializer captures it.
-+			archive_lookup lookup{ lookup_archive() };
-+			if (lookup.archive)
-+			{
-+				NSError* absent = nil;
-+				lookup.hit = [as<id<MTL4Archive>>(lookup.archive) newRenderPipelineStateWithDescriptor:desc error:&absent] != nil;
-+			}
-+
-+			NSError* failure = nil;
-+			const capture_guard capture(compiler);
-+			const id<MTLRenderPipelineState> pipeline = [as<id<MTL4Compiler>>(capture.compiler) newRenderPipelineStateWithDescriptor:desc
-+				compilerTaskOptions:lookup_options(lookup) error:&failure];
-+			if (!pipeline)
-+			{
-+				error = describe(failure);
-+			}
-+			else
-+			{
-+				lookup.count();
-+			}
-+			return keep(pipeline);
 +		}
 +	}
 +
@@ -90634,26 +91000,37 @@ index 0000000..038c14c
 +	{
 +		@autoreleasepool
 +		{
-+			MTLDepthStencilDescriptor* desc = [[MTLDepthStencilDescriptor alloc] init];
-+			desc.depthCompareFunction = static_cast<MTLCompareFunction>(descriptor.depth_compare);
-+			desc.depthWriteEnabled = descriptor.depth_write;
-+			if (descriptor.stencil)
++			if (!device)
 +			{
-+				const auto stencil = [](const stencil_state& state)
-+				{
-+					MTLStencilDescriptor* result = [[MTLStencilDescriptor alloc] init];
-+					result.stencilCompareFunction = static_cast<MTLCompareFunction>(state.compare);
-+					result.stencilFailureOperation = static_cast<MTLStencilOperation>(state.stencil_fail);
-+					result.depthFailureOperation = static_cast<MTLStencilOperation>(state.depth_fail);
-+					result.depthStencilPassOperation = static_cast<MTLStencilOperation>(state.depth_stencil_pass);
-+					result.readMask = state.read_mask;
-+					result.writeMask = state.write_mask;
-+					return result;
-+				};
-+				desc.frontFaceStencil = stencil(descriptor.front);
-+				desc.backFaceStencil = stencil(descriptor.back);
++				return {};
 +			}
-+			return keep([as<id<MTLDevice>>(device) newDepthStencilStateWithDescriptor:desc]);
++			@try
++			{
++				MTLDepthStencilDescriptor* desc = [[MTLDepthStencilDescriptor alloc] init];
++				desc.depthCompareFunction = static_cast<MTLCompareFunction>(descriptor.depth_compare);
++				desc.depthWriteEnabled = descriptor.depth_write;
++				if (descriptor.stencil)
++				{
++					const auto stencil = [](const stencil_state& state)
++					{
++						MTLStencilDescriptor* result = [[MTLStencilDescriptor alloc] init];
++						result.stencilCompareFunction = static_cast<MTLCompareFunction>(state.compare);
++						result.stencilFailureOperation = static_cast<MTLStencilOperation>(state.stencil_fail);
++						result.depthFailureOperation = static_cast<MTLStencilOperation>(state.depth_fail);
++						result.depthStencilPassOperation = static_cast<MTLStencilOperation>(state.depth_stencil_pass);
++						result.readMask = state.read_mask;
++						result.writeMask = state.write_mask;
++						return result;
++					};
++					desc.frontFaceStencil = stencil(descriptor.front);
++					desc.backFaceStencil = stencil(descriptor.back);
++				}
++				return keep([as<id<MTLDevice>>(device) newDepthStencilStateWithDescriptor:desc]);
++			}
++			@catch (NSException*)
++			{
++				return {};
++			}
 +		}
 +	}
 +
@@ -90661,68 +91038,110 @@ index 0000000..038c14c
 +	{
 +		@autoreleasepool
 +		{
-+			MTL4RenderPassDescriptor* desc = [[MTL4RenderPassDescriptor alloc] init];
-+			for (u32 index = 0; index < descriptor.color.size(); ++index)
++			if (!command_buffer)
 +			{
-+				const render_pass_color_attachment& source = descriptor.color[index];
-+				if (!source.texture)
++				return {};
++			}
++			MTL4RenderPassDescriptor* desc = nil;
++			@try
++			{
++				// Reuse a per-thread descriptor and clear all object references immediately after creating the encoder.
++				NSMutableDictionary* thread_dict = NSThread.currentThread.threadDictionary;
++				desc = thread_dict[@"RBXMTL4RenderPassDescriptor"];
++				if (!desc)
 +				{
-+					continue;
++					desc = [[MTL4RenderPassDescriptor alloc] init];
++					thread_dict[@"RBXMTL4RenderPassDescriptor"] = desc;
 +				}
 +
-+				MTLRenderPassColorAttachmentDescriptor* color = desc.colorAttachments[index];
-+				color.texture = as<id<MTLTexture>>(source.texture);
-+				color.level = source.level;
-+				color.slice = source.slice;
-+				color.depthPlane = source.depth_plane;
-+				color.resolveTexture = as<id<MTLTexture>>(source.resolve_texture);
-+				color.loadAction = static_cast<MTLLoadAction>(source.load);
-+				color.storeAction = static_cast<MTLStoreAction>(source.store);
-+				color.clearColor = MTLClearColorMake(source.clear.red, source.clear.green, source.clear.blue, source.clear.alpha);
-+			}
++				for (u32 index = 0; index < descriptor.color.size(); ++index)
++				{
++					const render_pass_color_attachment& source = descriptor.color[index];
++					MTLRenderPassColorAttachmentDescriptor* color = desc.colorAttachments[index];
++					if (!source.texture)
++					{
++						color.texture = nil;
++						color.resolveTexture = nil;
++						continue;
++					}
 +
-+			if (descriptor.depth.texture)
-+			{
-+				desc.depthAttachment.texture = as<id<MTLTexture>>(descriptor.depth.texture);
-+				desc.depthAttachment.level = descriptor.depth.level;
-+				desc.depthAttachment.slice = descriptor.depth.slice;
-+				desc.depthAttachment.loadAction = static_cast<MTLLoadAction>(descriptor.depth.load);
-+				desc.depthAttachment.storeAction = static_cast<MTLStoreAction>(descriptor.depth.store);
-+				desc.depthAttachment.clearDepth = descriptor.depth.clear_depth;
-+			}
++					color.texture = as<id<MTLTexture>>(source.texture);
++					color.level = source.level;
++					color.slice = source.slice;
++					color.depthPlane = source.depth_plane;
++					color.resolveTexture = as<id<MTLTexture>>(source.resolve_texture);
++					color.loadAction = static_cast<MTLLoadAction>(source.load);
++					color.storeAction = static_cast<MTLStoreAction>(source.store);
++					color.clearColor = MTLClearColorMake(source.clear.red, source.clear.green, source.clear.blue, source.clear.alpha);
++				}
 +
-+			if (descriptor.stencil.texture)
-+			{
-+				desc.stencilAttachment.texture = as<id<MTLTexture>>(descriptor.stencil.texture);
-+				desc.stencilAttachment.level = descriptor.stencil.level;
-+				desc.stencilAttachment.slice = descriptor.stencil.slice;
-+				desc.stencilAttachment.loadAction = static_cast<MTLLoadAction>(descriptor.stencil.load);
-+				desc.stencilAttachment.storeAction = static_cast<MTLStoreAction>(descriptor.stencil.store);
-+				desc.stencilAttachment.clearStencil = descriptor.stencil.clear_stencil;
-+			}
++				if (descriptor.depth.texture)
++				{
++					desc.depthAttachment.texture = as<id<MTLTexture>>(descriptor.depth.texture);
++					desc.depthAttachment.level = descriptor.depth.level;
++					desc.depthAttachment.slice = descriptor.depth.slice;
++					desc.depthAttachment.loadAction = static_cast<MTLLoadAction>(descriptor.depth.load);
++					desc.depthAttachment.storeAction = static_cast<MTLStoreAction>(descriptor.depth.store);
++					desc.depthAttachment.clearDepth = descriptor.depth.clear_depth;
++				}
++				else
++				{
++					desc.depthAttachment.texture = nil;
++				}
 +
-+			desc.visibilityResultBuffer = as<id<MTLBuffer>>(descriptor.visibility_result_buffer);
-+			if (descriptor.visibility_accumulate)
-+			{
++				if (descriptor.stencil.texture)
++				{
++					desc.stencilAttachment.texture = as<id<MTLTexture>>(descriptor.stencil.texture);
++					desc.stencilAttachment.level = descriptor.stencil.level;
++					desc.stencilAttachment.slice = descriptor.stencil.slice;
++					desc.stencilAttachment.loadAction = static_cast<MTLLoadAction>(descriptor.stencil.load);
++					desc.stencilAttachment.storeAction = static_cast<MTLStoreAction>(descriptor.stencil.store);
++					desc.stencilAttachment.clearStencil = descriptor.stencil.clear_stencil;
++				}
++				else
++				{
++					desc.stencilAttachment.texture = nil;
++				}
++
++				desc.visibilityResultBuffer = as<id<MTLBuffer>>(descriptor.visibility_result_buffer);
 +				// M4: occlusion query slots are zeroed by the CPU before use and each holds one query segment.
-+				desc.visibilityResultType = MTLVisibilityResultTypeAccumulate;
-+			}
-+			if (descriptor.render_target_width && descriptor.render_target_height)
-+			{
++				desc.visibilityResultType = descriptor.visibility_accumulate ? MTLVisibilityResultTypeAccumulate : MTLVisibilityResultTypeDisabled;
 +				desc.renderTargetWidth = descriptor.render_target_width;
 +				desc.renderTargetHeight = descriptor.render_target_height;
-+			}
-+			if (descriptor.default_raster_sample_count)
-+			{
 +				desc.defaultRasterSampleCount = descriptor.default_raster_sample_count;
-+			}
 +
-+			const id<MTL4RenderCommandEncoder> encoder = [as<id<MTL4CommandBuffer>>(command_buffer) renderCommandEncoderWithDescriptor:desc];
-+			if (encoder && !label.empty())
-+			{
-+				encoder.label = string(label);
++				const id<MTL4RenderCommandEncoder> encoder = [as<id<MTL4CommandBuffer>>(command_buffer) renderCommandEncoderWithDescriptor:desc];
++				if (encoder && !label.empty())
++				{
++					encoder.label = string(label);
++				}
++				return keep(encoder);
 +			}
-+			return keep(encoder);
++			@catch (NSException*)
++			{
++				return {};
++			}
++			@finally
++			{
++				if (desc)
++				{
++					for (u32 index = 0; index < descriptor.color.size(); ++index)
++					{
++						MTLRenderPassColorAttachmentDescriptor* color = desc.colorAttachments[index];
++						color.texture = nil;
++						color.resolveTexture = nil;
++						color.loadAction = MTLLoadActionDontCare;
++						color.storeAction = MTLStoreActionDontCare;
++					}
++					desc.depthAttachment.texture = nil;
++					desc.depthAttachment.loadAction = MTLLoadActionDontCare;
++					desc.depthAttachment.storeAction = MTLStoreActionDontCare;
++					desc.stencilAttachment.texture = nil;
++					desc.stencilAttachment.loadAction = MTLLoadActionDontCare;
++					desc.stencilAttachment.storeAction = MTLStoreActionDontCare;
++					desc.visibilityResultBuffer = nil;
++				}
++			}
 +		}
 +	}
 +
@@ -90809,12 +91228,23 @@ index 0000000..038c14c
 +	{
 +		@autoreleasepool
 +		{
-+			const id<MTL4ComputeCommandEncoder> encoder = [as<id<MTL4CommandBuffer>>(command_buffer) computeCommandEncoder];
-+			if (encoder && !label.empty())
++			if (!command_buffer)
 +			{
-+				encoder.label = string(label);
++				return {};
 +			}
-+			return keep(encoder);
++			@try
++			{
++				const id<MTL4ComputeCommandEncoder> encoder = [as<id<MTL4CommandBuffer>>(command_buffer) computeCommandEncoder];
++				if (encoder && !label.empty())
++				{
++					encoder.label = string(label);
++				}
++				return keep(encoder);
++			}
++			@catch (NSException*)
++			{
++				return {};
++			}
 +		}
 +	}
 +
@@ -90855,7 +91285,21 @@ index 0000000..038c14c
 +
 +	RBX_METAL4 void barrier_after_queue_stages(const object& encoder, u64 after, u64 before)
 +	{
++		if (!encoder || !after || !before)
++		{
++			return;
++		}
 +		[as<id<MTL4CommandEncoder>>(encoder) barrierAfterQueueStages:static_cast<MTLStages>(after) beforeStages:static_cast<MTLStages>(before)
++			visibilityOptions:MTL4VisibilityOptionDevice];
++	}
++
++	RBX_METAL4 void barrier_after_encoder_stages(const object& encoder, u64 after, u64 before)
++	{
++		if (!encoder || !after || !before)
++		{
++			return;
++		}
++		[as<id<MTL4CommandEncoder>>(encoder) barrierAfterEncoderStages:static_cast<MTLStages>(after) beforeEncoderStages:static_cast<MTLStages>(before)
 +			visibilityOptions:MTL4VisibilityOptionDevice];
 +	}
 +
@@ -90863,7 +91307,17 @@ index 0000000..038c14c
 +	{
 +		@autoreleasepool
 +		{
-+			[as<id<MTL4CommandEncoder>>(encoder) endEncoding];
++			if (!encoder)
++			{
++				return;
++			}
++			@try
++			{
++				[as<id<MTL4CommandEncoder>>(encoder) endEncoding];
++			}
++			@catch (NSException*)
++			{
++			}
 +		}
 +	}
 +
@@ -90872,38 +91326,54 @@ index 0000000..038c14c
 +	{
 +		@autoreleasepool
 +		{
-+			MTL4LibraryFunctionDescriptor* entry = [[MTL4LibraryFunctionDescriptor alloc] init];
-+			entry.library = as<id<MTLLibrary>>(library);
-+			entry.name = string(function);
++			if (!compiler || !library)
++			{
++				error = "no Metal compiler or library";
++				return {};
++			}
++			@try
++			{
++				MTL4LibraryFunctionDescriptor* entry = [[MTL4LibraryFunctionDescriptor alloc] init];
++				entry.library = as<id<MTLLibrary>>(library);
++				entry.name = string(function);
 +
-+			MTL4ComputePipelineDescriptor* desc = [[MTL4ComputePipelineDescriptor alloc] init];
-+			desc.computeFunctionDescriptor = entry;
-+			if (!label.empty())
-+			{
-+				desc.label = string(label);
-+			}
++				MTL4ComputePipelineDescriptor* desc = [[MTL4ComputePipelineDescriptor alloc] init];
++				desc.computeFunctionDescriptor = entry;
++				if (!label.empty())
++				{
++					desc.label = string(label);
++				}
 +
-+			// M5: as new_render_pipeline (the archive probed, then handed to the compiler)
-+			archive_lookup lookup{ lookup_archive() };
-+			if (lookup.archive)
-+			{
-+				NSError* absent = nil;
-+				lookup.hit = [as<id<MTL4Archive>>(lookup.archive) newComputePipelineStateWithDescriptor:desc error:&absent] != nil;
-+			}
++				const std::vector<object> archives = lookup_archives();
++				for (const object& arch : archives)
++				{
++					NSError* absent = nil;
++					if (const id<MTLComputePipelineState> hit = [as<id<MTL4Archive>>(arch) newComputePipelineStateWithDescriptor:desc error:&absent])
++					{
++						g_archive_counters.hits.fetch_add(1, std::memory_order_relaxed);
++						return keep(hit);
++					}
++				}
 +
-+			NSError* failure = nil;
-+			const capture_guard capture(compiler);
-+			const id<MTLComputePipelineState> pipeline = [as<id<MTL4Compiler>>(capture.compiler) newComputePipelineStateWithDescriptor:desc
-+				compilerTaskOptions:lookup_options(lookup) error:&failure];
-+			if (!pipeline)
-+			{
-+				error = describe(failure);
++				NSError* failure = nil;
++				const capture_guard capture(compiler);
++				const id<MTLComputePipelineState> pipeline = [as<id<MTL4Compiler>>(capture.compiler) newComputePipelineStateWithDescriptor:desc
++					compilerTaskOptions:nil error:&failure];
++				if (!pipeline)
++				{
++					error = describe(failure);
++				}
++				else
++				{
++					g_archive_counters.misses.fetch_add(1, std::memory_order_relaxed);
++				}
++				return keep(pipeline);
 +			}
-+			else
++			@catch (NSException* e)
 +			{
-+				lookup.count();
++				error = describe_exception(e);
++				return {};
 +			}
-+			return keep(pipeline);
 +		}
 +	}
 +
@@ -90940,13 +91410,38 @@ index 0000000..038c14c
 +	{
 +		@autoreleasepool
 +		{
-+			CAMetalLayer* metal_layer = (__bridge CAMetalLayer*)layer;
-+			metal_layer.device = as<id<MTLDevice>>(device);
-+			metal_layer.pixelFormat = static_cast<MTLPixelFormat>(format);
-+			metal_layer.framebufferOnly = YES;
-+			if (width && height)
++			if (!layer || !device)
 +			{
-+				metal_layer.drawableSize = CGSizeMake(width, height);
++				return;
++			}
++			@try
++			{
++				CAMetalLayer* metal_layer = (__bridge CAMetalLayer*)layer;
++				const id<MTLDevice> dev = as<id<MTLDevice>>(device);
++				const MTLPixelFormat pf = static_cast<MTLPixelFormat>(format);
++				if (metal_layer.device != dev)
++				{
++					metal_layer.device = dev;
++				}
++				if (metal_layer.pixelFormat != pf)
++				{
++					metal_layer.pixelFormat = pf;
++				}
++				if (!metal_layer.framebufferOnly)
++				{
++					metal_layer.framebufferOnly = YES;
++				}
++				if (width && height)
++				{
++					const CGSize size = CGSizeMake(width, height);
++					if (!CGSizeEqualToSize(metal_layer.drawableSize, size))
++					{
++						metal_layer.drawableSize = size;
++					}
++				}
++			}
++			@catch (NSException*)
++			{
 +			}
 +		}
 +	}
@@ -90955,7 +91450,23 @@ index 0000000..038c14c
 +	{
 +		@autoreleasepool
 +		{
-+			return object::retain((__bridge void*)((__bridge CAMetalLayer*)layer).residencySet);
++			if (!layer)
++			{
++				return {};
++			}
++			@try
++			{
++				CAMetalLayer* metal_layer = (__bridge CAMetalLayer*)layer;
++				if (![metal_layer respondsToSelector:@selector(residencySet)])
++				{
++					return {};
++				}
++				return object::retain((__bridge void*)metal_layer.residencySet);
++			}
++			@catch (NSException*)
++			{
++				return {};
++			}
 +		}
 +	}
 +
@@ -90963,7 +91474,18 @@ index 0000000..038c14c
 +	{
 +		@autoreleasepool
 +		{
-+			return keep([(__bridge CAMetalLayer*)layer nextDrawable]);
++			if (!layer)
++			{
++				return {};
++			}
++			@try
++			{
++				return keep([(__bridge CAMetalLayer*)layer nextDrawable]);
++			}
++			@catch (NSException*)
++			{
++				return {};
++			}
 +		}
 +	}
 +
@@ -90971,7 +91493,7 @@ index 0000000..038c14c
 +	{
 +		@autoreleasepool
 +		{
-+			return keep([as<id<CAMetalDrawable>>(drawable) texture]);
++			return drawable ? keep([as<id<CAMetalDrawable>>(drawable) texture]) : object{};
 +		}
 +	}
 +
@@ -90979,7 +91501,17 @@ index 0000000..038c14c
 +	{
 +		@autoreleasepool
 +		{
-+			[as<id<MTL4CommandQueue>>(queue) waitForDrawable:as<id<MTLDrawable>>(drawable)];
++			if (!queue || !drawable)
++			{
++				return;
++			}
++			@try
++			{
++				[as<id<MTL4CommandQueue>>(queue) waitForDrawable:as<id<MTLDrawable>>(drawable)];
++			}
++			@catch (NSException*)
++			{
++			}
 +		}
 +	}
 +
@@ -90987,7 +91519,17 @@ index 0000000..038c14c
 +	{
 +		@autoreleasepool
 +		{
-+			[as<id<MTL4CommandQueue>>(queue) signalDrawable:as<id<MTLDrawable>>(drawable)];
++			if (!queue || !drawable)
++			{
++				return;
++			}
++			@try
++			{
++				[as<id<MTL4CommandQueue>>(queue) signalDrawable:as<id<MTLDrawable>>(drawable)];
++			}
++			@catch (NSException*)
++			{
++			}
 +		}
 +	}
 +
@@ -90995,16 +91537,26 @@ index 0000000..038c14c
 +	{
 +		@autoreleasepool
 +		{
-+			[as<id<MTLDrawable>>(drawable) present];
++			if (!drawable)
++			{
++				return;
++			}
++			@try
++			{
++				[as<id<MTLDrawable>>(drawable) present];
++			}
++			@catch (NSException*)
++			{
++			}
 +		}
 +	}
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLBlit.cpp b/rpcs3/Emu/RSX/Metal/MTLBlit.cpp
 new file mode 100644
-index 0000000..4154ac2
+index 0000000..2848f5a
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLBlit.cpp
-@@ -0,0 +1,722 @@
+@@ -0,0 +1,725 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE (M3.2): image transfers (VKTexture.cpp copy_image / copy_image_typeless / copy_scaled_image,
 +// vk::blitter::scale_image counterparts). See MTLBlit.h.
@@ -91331,6 +91883,7 @@ index 0000000..4154ac2
 +		table_set_texture(m_table, src.texture, 0);
 +		draw_transfer_quad(ctx, pass, "RSX blit", pipeline, nullptr, m_table, stage_vertex | stage_fragment, d.x, d.y, d.w, d.h);  // M4
 +
++		dst.mark_modified();
 +		counters.scaled_copies++;
 +		return true;
 +	}
@@ -91400,6 +91953,7 @@ index 0000000..4154ac2
 +			const auto& encoder = scope.encoder(&src->texture, texture_box::make(0, 0, s.x, s.y, 0, s.w, s.h),
 +				&dst->texture, texture_box::make(dst_level, dst_slice, d.x, d.y, dst_z, d.w, d.h));
 +			copy_texture(encoder, *source, 0, 0, { { s.x, s.y, 0 }, { s.w, s.h, 1 } }, dst->texture, dst_slice, dst_level, { d.x, d.y, dst_z });
++			dst->mark_modified();
 +			counters.copies++;
 +			if (!same)
 +			{
@@ -91586,6 +92140,7 @@ index 0000000..4154ac2
 +			}
 +		}
 +
++		dst->mark_modified();
 +		counters.depth_scaled_copies++;
 +		return true;
 +	}
@@ -91839,26 +92394,44 @@ index 0000000..f4f7bbc
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLCommandContext.cpp b/rpcs3/Emu/RSX/Metal/MTLCommandContext.cpp
 new file mode 100644
-index 0000000..40df596
+index 0000000..20d3be3
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLCommandContext.cpp
-@@ -0,0 +1,232 @@
+@@ -0,0 +1,435 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE (M2.2): command recording, submission, residency and deferred release.
 +
 +#include "stdafx.h"
 +#include "MTLCommandContext.h"
 +
++#include "Emu/System.h"
++#ifdef RPCS3_IOS
++#include "ios/IOSGpuBackgroundGate.h"
++#endif
++
++#include <algorithm>
 +#include <vector>
 +
 +namespace mtl
 +{
++	namespace
++	{
++		constexpr usz max_command_buffer_pool = 16;
++
++#ifdef RPCS3_IOS
++		std::atomic<command_context*> g_ios_active_ctx{nullptr};
++#endif
++	}
++
 +	void command_context::create(const object& device, const object& queue, const object& event, const object& residency)
 +	{
 +		m_device = device;
 +		m_queue = queue;
 +		m_event = event;
 +		m_residency = residency;
++		m_pending_for_vertex = 0;
++		m_pending_for_fragment = 0;
++		m_pending_for_compute = 0;
 +	}
 +
 +	void command_context::destroy()
@@ -91874,6 +92447,14 @@ index 0000000..40df596
 +			std::lock_guard lock(m_release_lock);
 +			m_releases.clear();
 +		}
++		{
++			std::lock_guard lock(m_residency_lock);
++			m_residency_dirty.store(false, std::memory_order_release);
++		}
++		m_command_buffer_pool.clear();
++		m_pending_for_vertex = 0;
++		m_pending_for_fragment = 0;
++		m_pending_for_compute = 0;
 +		m_encoder.reset();
 +		m_command_buffer.reset();
 +		m_allocator.reset();
@@ -91885,21 +92466,75 @@ index 0000000..40df596
 +
 +	void command_context::begin(const object& allocator, std::string_view label)
 +	{
-+		ensure(!recording());
-+		m_command_buffer = new_command_buffer(m_device);
-+		ensure(m_command_buffer, "Metal: command buffer creation failed");
++		if (recording())
++		{
++			rsx_log.warning("Metal: begin() called while already recording");
++			return;
++		}
++
++		object cb;
++		if (!m_command_buffer_pool.empty())
++		{
++			const u64 done = completed();
++			for (auto it = m_command_buffer_pool.begin(); it != m_command_buffer_pool.end(); ++it)
++			{
++				if (it->first <= done)
++				{
++					cb = std::move(it->second);
++					m_command_buffer_pool.erase(it);
++					break;
++				}
++			}
++		}
++
++		if (!cb)
++		{
++			cb = new_command_buffer(m_device);
++		}
++
++		if (!cb)
++		{
++			rsx_log.error("Metal: command buffer creation failed");
++			return;
++		}
++
++		m_command_buffer = std::move(cb);
 +		m_allocator = allocator;
 +		begin_command_buffer(m_command_buffer, allocator, label);
 +	}
 +
-+	const object& command_context::begin_render(const render_pass_descriptor& pass, u64 pass_id, std::string_view label)
++	const object& command_context::begin_render(const render_pass_descriptor& pass, u64 pass_id, std::string_view label, bool vertex_reads_gpu)
 +	{
-+		ensure(recording());
++		if (!recording())
++		{
++			return m_encoder;
++		}
++
 +		end_encoder();
 +
 +		m_encoder = begin_render_pass(m_command_buffer, pass, label);
-+		ensure(m_encoder, "Metal: render encoder creation failed");
-+		barrier_after_queue_stages(m_encoder, barrier_all, barrier_all);
++		if (!m_encoder)
++		{
++			rsx_log.error("Metal: render encoder creation failed");
++			return m_encoder;
++		}
++
++		if (vertex_reads_gpu)
++		{
++			const u64 after = m_pending_for_vertex | m_pending_for_fragment;
++			if (after)
++			{
++				barrier_after_queue_stages(m_encoder, after, barrier_vertex | barrier_fragment);
++				m_pending_for_vertex = 0;
++				m_pending_for_fragment = 0;
++			}
++		}
++		else if (m_pending_for_fragment)
++		{
++			barrier_after_queue_stages(m_encoder, m_pending_for_fragment, barrier_fragment);
++			m_pending_for_fragment = 0;
++		}
++
 +		m_kind = encoder_kind::render;
 +		m_render_pass_id = pass_id;
 +		m_counters.encoders_render.fetch_add(1, std::memory_order_relaxed);
@@ -91908,7 +92543,11 @@ index 0000000..40df596
 +
 +	const object& command_context::compute(std::string_view label)
 +	{
-+		ensure(recording());
++		if (!recording())
++		{
++			return m_encoder;
++		}
++
 +		if (m_kind == encoder_kind::compute)
 +		{
 +			return m_encoder;
@@ -91916,11 +92555,38 @@ index 0000000..40df596
 +
 +		end_encoder();
 +		m_encoder = begin_compute(m_command_buffer, label);
-+		ensure(m_encoder, "Metal: compute encoder creation failed");
-+		barrier_after_queue_stages(m_encoder, barrier_all, barrier_all);
++		if (!m_encoder)
++		{
++			rsx_log.error("Metal: compute encoder creation failed");
++			return m_encoder;
++		}
++
++		if (m_pending_for_compute)
++		{
++			barrier_after_queue_stages(m_encoder, m_pending_for_compute, barrier_blit | barrier_dispatch);
++			m_pending_for_compute = 0;
++		}
++
 +		m_kind = encoder_kind::compute;
 +		m_counters.encoders_compute.fetch_add(1, std::memory_order_relaxed);
 +		return m_encoder;
++	}
++
++	void command_context::intra_compute_barrier(u64 after, u64 before)
++	{
++		if (m_kind == encoder_kind::compute && m_encoder && after && before)
++		{
++			barrier_after_encoder_stages(m_encoder, after, before);
++		}
++	}
++
++	void command_context::flush_vertex_barrier()
++	{
++		if (m_kind == encoder_kind::render && m_encoder && m_pending_for_vertex)
++		{
++			barrier_after_queue_stages(m_encoder, m_pending_for_vertex, barrier_vertex);
++			m_pending_for_vertex = 0;
++		}
 +	}
 +
 +	void command_context::end_encoder()
@@ -91929,6 +92595,11 @@ index 0000000..40df596
 +		{
 +			end_encoding(m_encoder);
 +			m_encoder.reset();
++
++			const u64 produced = (m_kind == encoder_kind::render) ? barrier_fragment : (barrier_blit | barrier_dispatch);
++			m_pending_for_vertex |= produced;
++			m_pending_for_fragment |= produced;
++			m_pending_for_compute |= produced;
 +		}
 +
 +		m_kind = encoder_kind::none;
@@ -91945,17 +92616,33 @@ index 0000000..40df596
 +		end_encoder();
 +		commit_residency();
 +		end_command_buffer(m_command_buffer);
-+		if (drawable)
++
++		u64 fence_value = 0;
 +		{
-+			wait_for_drawable(m_queue, drawable);
++#ifdef RPCS3_IOS
++			const rpcs3::ios::gpu_gate::pass ios_gpu_pass;
++#endif
++			if (drawable)
++			{
++				wait_for_drawable(m_queue, drawable);
++			}
++			commit(m_queue, m_command_buffer);
++			fence_value = ++m_last_submitted;
++			signal_event(m_queue, m_event, fence_value);
++			if (drawable)
++			{
++				signal_drawable(m_queue, drawable);
++			}
 +		}
-+		commit(m_queue, m_command_buffer);
-+		signal_event(m_queue, m_event, ++m_last_submitted);
-+		if (drawable)
++
++		if (m_command_buffer_pool.size() < max_command_buffer_pool)
 +		{
-+			signal_drawable(m_queue, drawable);
++			m_command_buffer_pool.emplace_back(fence_value, std::move(m_command_buffer));
 +		}
-+		m_command_buffer.reset();
++		else
++		{
++			m_command_buffer.reset();
++		}
 +		m_has_dma_transfer = false;
 +
 +		m_counters.submissions.fetch_add(1, std::memory_order_relaxed);
@@ -91964,19 +92651,25 @@ index 0000000..40df596
 +			m_counters.early_submissions.fetch_add(1, std::memory_order_relaxed);
 +		}
 +
-+		return m_last_submitted;
++		return fence_value;
 +	}
 +
 +	void command_context::submit_and_continue()
 +	{
-+		ensure(m_allocator);
++		if (!m_allocator)
++		{
++			return;
++		}
 +		submit(true);
 +		begin(m_allocator, "RSX frame (after readback)");
 +	}
 +
 +	void command_context::submit_and_wait()
 +	{
-+		ensure(m_allocator);
++		if (!m_allocator)
++		{
++			return;
++		}
 +		const u64 value = submit(true);
 +		wait(value);
 +		collect();
@@ -91992,6 +92685,12 @@ index 0000000..40df596
 +	{
 +		if (!m_event || completed() >= value)
 +		{
++			if (value >= m_last_submitted.load(std::memory_order_relaxed))
++			{
++				m_pending_for_vertex = 0;
++				m_pending_for_fragment = 0;
++				m_pending_for_compute = 0;
++			}
 +			return;
 +		}
 +
@@ -91999,9 +92698,20 @@ index 0000000..40df596
 +		u32 slow = 0;
 +		while (!wait_signaled_value(m_event, value, 5000))
 +		{
-+			// Never abandoned: the frame's results are needed. Counted and logged so a GPU hang is visible.
 +			m_counters.slow_waits.fetch_add(1, std::memory_order_relaxed);
 +			rsx_log.error("Metal: GPU work %llu not complete after %u s (completed %llu)", value, ++slow * 5, completed());
++			if (Emu.IsStopped() || slow >= 4)
++			{
++				rsx_log.error("Metal: abandoning wait for GPU work %llu", value);
++				return;
++			}
++		}
++
++		if (value >= m_last_submitted.load(std::memory_order_relaxed))
++		{
++			m_pending_for_vertex = 0;
++			m_pending_for_fragment = 0;
++			m_pending_for_compute = 0;
 +		}
 +	}
 +
@@ -92014,17 +92724,24 @@ index 0000000..40df596
 +	{
 +		if (allocation && m_residency)
 +		{
++			std::lock_guard lock(m_residency_lock);
 +			residency_add(m_residency, allocation);
-+			m_residency_dirty = true;
++			m_residency_dirty.store(true, std::memory_order_release);
 +		}
 +	}
 +
 +	void command_context::commit_residency()
 +	{
-+		if (m_residency_dirty && m_residency)
++		if (!m_residency || !m_residency_dirty.load(std::memory_order_acquire))
++		{
++			return;
++		}
++
++		std::lock_guard lock(m_residency_lock);
++		if (m_residency_dirty.load(std::memory_order_relaxed))
 +		{
 +			residency_commit(m_residency);
-+			m_residency_dirty = false;
++			m_residency_dirty.store(false, std::memory_order_release);
 +		}
 +	}
 +
@@ -92045,6 +92762,7 @@ index 0000000..40df596
 +	void command_context::collect()
 +	{
 +		std::vector<object> to_release;
++		std::vector<object> to_unresident;
 +		{
 +			std::lock_guard lock(m_release_lock);
 +			if (m_releases.empty())
@@ -92058,29 +92776,69 @@ index 0000000..40df596
 +				auto& entry = m_releases.front();
 +				if (entry.resident && m_residency)
 +				{
-+					residency_remove(m_residency, entry.resource);
-+					m_residency_dirty = true;
++					to_unresident.push_back(entry.resource);
 +				}
 +				to_release.push_back(std::move(entry.resource));
 +				m_releases.pop_front();
 +			}
 +		}
 +
-+		if (!to_release.empty())
++		if (!to_unresident.empty())
 +		{
-+			// Commit residency removals while the Metal allocations are still alive so the residency set drops its
-+			// references before CFRelease runs on to_release.
-+			commit_residency();
-+			to_release.clear();
++			std::lock_guard lock(m_residency_lock);
++			for (const object& res : to_unresident)
++			{
++				residency_remove(m_residency, res);
++			}
++			residency_commit(m_residency);
++			m_residency_dirty.store(false, std::memory_order_release);
 +		}
++
++		// Commit residency removals while the Metal allocations are still alive so the residency set drops its
++		// references before CFRelease runs on to_release / to_unresident.
++		to_unresident.clear();
++		to_release.clear();
 +	}
++
++#ifdef RPCS3_IOS
++	bool command_context::settle_for_ios(std::chrono::milliseconds limit)
++	{
++		if (!m_event)
++		{
++			return true;
++		}
++
++		const u64 target = m_last_submitted.load(std::memory_order_acquire);
++		if (completed() >= target)
++		{
++			return true;
++		}
++
++		const u64 timeout_ms = static_cast<u64>(std::max<s64>(limit.count(), 1));
++		return wait_signaled_value(m_event, target, timeout_ms) || completed() >= target;
++	}
++
++	void set_active_command_context_for_ios(command_context* ctx)
++	{
++		g_ios_active_ctx.store(ctx, std::memory_order_release);
++	}
++
++	bool ios_settle_queues(std::chrono::milliseconds limit, bool /*resume*/)
++	{
++		if (command_context* ctx = g_ios_active_ctx.load(std::memory_order_acquire))
++		{
++			return ctx->settle_for_ios(limit);
++		}
++		return true;
++	}
++#endif
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLCommandContext.h b/rpcs3/Emu/RSX/Metal/MTLCommandContext.h
 new file mode 100644
-index 0000000..76e844c
+index 0000000..697515a
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLCommandContext.h
-@@ -0,0 +1,117 @@
+@@ -0,0 +1,137 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#pragma once
 +
@@ -92096,10 +92854,13 @@ index 0000000..76e844c
 +#include "MTLAPI.h"
 +
 +#include <atomic>
++#include <chrono>
 +#include <deque>
 +#include <mutex>
 +#include <string>
 +#include <string_view>
++#include <utility>
++#include <vector>
 +
 +namespace mtl
 +{
@@ -92138,8 +92899,11 @@ index 0000000..76e844c
 +		encoder_kind kind() const { return m_kind; }
 +		const object& encoder() const { return m_encoder; }
 +		u64 render_pass_id() const { return m_render_pass_id; }
-+		const object& begin_render(const render_pass_descriptor& pass, u64 pass_id, std::string_view label);
++		const object& begin_render(const render_pass_descriptor& pass, u64 pass_id, std::string_view label, bool vertex_reads_gpu = false);
 +		const object& compute(std::string_view label);
++		void intra_compute_barrier(u64 after, u64 before);
++		bool has_pending_vertex_barrier() const { return m_pending_for_vertex != 0; }
++		void flush_vertex_barrier();
 +		void end_encoder();
 +
 +		// Submission: ends the open encoder and the command buffer, commits it and signals the next event value.
@@ -92173,6 +92937,10 @@ index 0000000..76e844c
 +
 +		const counters_t& counters() const { return m_counters; }
 +
++#ifdef RPCS3_IOS
++		bool settle_for_ios(std::chrono::milliseconds limit);
++#endif
++
 +	private:
 +		struct pending_release
 +		{
@@ -92190,13 +92958,23 @@ index 0000000..76e844c
 +		object m_encoder;
 +		encoder_kind m_kind = encoder_kind::none;
 +		u64 m_render_pass_id = 0;
++		u64 m_pending_for_vertex = 0;
++		u64 m_pending_for_fragment = 0;
++		u64 m_pending_for_compute = 0;
 +		std::atomic<u64> m_last_submitted{0};
-+		bool m_residency_dirty = false;
++		std::atomic<bool> m_residency_dirty{false};
 +		std::atomic<bool> m_has_dma_transfer{false};
++		std::vector<std::pair<u64, object>> m_command_buffer_pool;
 +		std::deque<pending_release> m_releases;
 +		std::mutex m_release_lock;
++		std::mutex m_residency_lock;
 +		counters_t m_counters{};
 +	};
++
++#ifdef RPCS3_IOS
++	void set_active_command_context_for_ios(command_context* ctx);
++	bool ios_settle_queues(std::chrono::milliseconds limit, bool resume);
++#endif
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLCommonDecompiler.cpp b/rpcs3/Emu/RSX/Metal/MTLCommonDecompiler.cpp
 new file mode 100644
@@ -92364,10 +93142,10 @@ index 0000000..96aa7e8
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLComputeTasks.cpp b/rpcs3/Emu/RSX/Metal/MTLComputeTasks.cpp
 new file mode 100644
-index 0000000..2c0be18
+index 0000000..44f64e1
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLComputeTasks.cpp
-@@ -0,0 +1,198 @@
+@@ -0,0 +1,206 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE (M4): conversion compute tasks of the native Metal 4 renderer (VKCompute.cpp).
 +
@@ -92470,11 +93248,11 @@ index 0000000..2c0be18
 +		return pipeline;
 +	}
 +
-+	bool compute_tasks::dispatch(command_context& ctx, compute_kernel kernel, const object& data, u64 data_offset, const std::array<u32, 4>& params, u32 workgroups)
++	bool compute_tasks::dispatch(command_context& ctx, compute_kernel kernel, const object& data, u64 data_offset, const std::array<u32, 4>& params, u32 workgroups, bool reuse_open_encoder)
 +	{
 +		// The Vulkan dispatch covers workgroups * 256 invocations; a smaller pipeline limit only regroups them.
 +		return dispatch_pipeline(ctx, get_pipeline(kernel), data, data_offset, params.data(), static_cast<u32>(sizeof(params)),
-+			workgroups * compute_optimal_group_size);
++			workgroups * compute_optimal_group_size, reuse_open_encoder);
 +	}
 +
 +	bool compute_tasks::run_tile_decode(command_context& ctx, const object& data, u64 data_offset, const tile_decode_params& params)
@@ -92502,7 +93280,7 @@ index 0000000..2c0be18
 +	}
 +
 +	bool compute_tasks::dispatch_pipeline(command_context& ctx, const object& pipeline, const object& data, u64 data_offset, const void* params,
-+		u32 params_size, u32 invocations)
++		u32 params_size, u32 invocations, bool reuse_open_encoder)
 +	{
 +		if (!pipeline || !data || !m_writer || (data_offset % 4) != 0)
 +		{
@@ -92515,7 +93293,7 @@ index 0000000..2c0be18
 +			return true;
 +		}
 +
-+		// Parameters first: the writer may submit to make room, which must not happen with the encoder open.
++		// Parameters first: the writer may submit to make room, which must not happen with an incompatible encoder open.
 +		const auto [param_buffer, param_offset] = m_writer(params, params_size);
 +		if (!param_buffer)
 +		{
@@ -92526,49 +93304,57 @@ index 0000000..2c0be18
 +		const u32 limit = query_compute_pipeline(pipeline).max_threads_per_threadgroup;
 +		const dispatch_size size = get_dispatch_size(invocations, std::min(compute_optimal_group_size, std::max(limit, 1u)));
 +
-+		// A fresh encoder: commands of one Metal 4 encoder may overlap, the queue barrier of a new one orders this task
-+		// after everything encoded before it; ending it orders what follows after the task.
-+		ctx.end_encoder();
++		if (!reuse_open_encoder && ctx.kind() != command_context::encoder_kind::none)
++		{
++			ctx.end_encoder();
++		}
++		else if (reuse_open_encoder && ctx.kind() != command_context::encoder_kind::compute)
++		{
++			ctx.end_encoder();
++		}
 +		const object& encoder = ctx.compute("RSX conversion");
 +		set_compute_pipeline(encoder, pipeline);
 +		table_set_buffer(m_table, data, data_offset, 0);
 +		table_set_buffer(m_table, param_buffer, param_offset, 1);
 +		set_compute_argument_table(encoder, m_table);
 +		dispatch_threadgroups(encoder, size.groups, size.threads);
-+		ctx.end_encoder();
++		if (!reuse_open_encoder)
++		{
++			ctx.end_encoder();
++		}
 +
 +		m4_count(get_m4_counters().compute_dispatches);
 +		return true;
 +	}
 +
-+	bool compute_tasks::run_shuffle(command_context& ctx, compute_kernel kernel, const object& data, u32 data_length, u32 data_offset)
++	bool compute_tasks::run_shuffle(command_context& ctx, compute_kernel kernel, const object& data, u32 data_length, u32 data_offset, bool reuse_open_encoder)
 +	{
 +		ensure(get_kernel_family(kernel) == compute_kernel_family::shuffle);
-+		return dispatch(ctx, kernel, data, data_offset, shuffle_params(data_length), compute_shuffle_workgroups(data_length));
++		return dispatch(ctx, kernel, data, data_offset, shuffle_params(data_length), compute_shuffle_workgroups(data_length), reuse_open_encoder);
 +	}
 +
-+	bool compute_tasks::run_interleave(command_context& ctx, compute_kernel kernel, const object& data, u32 data_offset, u32 data_length, u32 zeta_offset, u32 stencil_offset)
++	bool compute_tasks::run_interleave(command_context& ctx, compute_kernel kernel, const object& data, u32 data_offset, u32 data_length, u32 zeta_offset, u32 stencil_offset, bool reuse_open_encoder)
 +	{
 +		ensure(get_kernel_family(kernel) == compute_kernel_family::interleave);
 +		ensure(stencil_offset > data_offset);
 +
 +		u32 bound_offset = 0;
 +		const auto params = interleave_params(data_offset, data_length, zeta_offset, stencil_offset, bound_offset);
-+		return dispatch(ctx, kernel, data, bound_offset, params, compute_shuffle_workgroups(data_length));
++		return dispatch(ctx, kernel, data, bound_offset, params, compute_shuffle_workgroups(data_length), reuse_open_encoder);
 +	}
 +
-+	bool compute_tasks::run_fconvert(command_context& ctx, compute_kernel kernel, const object& data, u32 src_offset, u32 src_length, u32 dst_offset)
++	bool compute_tasks::run_fconvert(command_context& ctx, compute_kernel kernel, const object& data, u32 src_offset, u32 src_length, u32 dst_offset, bool reuse_open_encoder)
 +	{
 +		ensure(get_kernel_family(kernel) == compute_kernel_family::fconvert);
 +
 +		u32 bound_offset = 0;
 +		const auto params = fconvert_params(kernel, src_offset, src_length, dst_offset, bound_offset);
-+		return dispatch(ctx, kernel, data, bound_offset, params, compute_shuffle_workgroups(src_length));
++		return dispatch(ctx, kernel, data, bound_offset, params, compute_shuffle_workgroups(src_length), reuse_open_encoder);
 +	}
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLComputeTasks.h b/rpcs3/Emu/RSX/Metal/MTLComputeTasks.h
 new file mode 100644
-index 0000000..5681680
+index 0000000..672b3e6
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLComputeTasks.h
 @@ -0,0 +1,228 @@
@@ -92768,11 +93554,11 @@ index 0000000..5681680
 +		bool ready() const { return !!m_library; }
 +
 +		// VK cs_shuffle_base::run(cmd, data, data_length, data_offset)
-+		bool run_shuffle(command_context& ctx, compute_kernel kernel, const object& data, u32 data_length, u32 data_offset = 0);
++		bool run_shuffle(command_context& ctx, compute_kernel kernel, const object& data, u32 data_length, u32 data_offset = 0, bool reuse_open_encoder = false);
 +		// VK cs_interleave_task::run(cmd, data, data_offset, data_length, zeta_offset, stencil_offset)
-+		bool run_interleave(command_context& ctx, compute_kernel kernel, const object& data, u32 data_offset, u32 data_length, u32 zeta_offset, u32 stencil_offset);
++		bool run_interleave(command_context& ctx, compute_kernel kernel, const object& data, u32 data_offset, u32 data_length, u32 zeta_offset, u32 stencil_offset, bool reuse_open_encoder = false);
 +		// VK cs_fconvert_task::run(cmd, data, src_offset, src_length, dst_offset)
-+		bool run_fconvert(command_context& ctx, compute_kernel kernel, const object& data, u32 src_offset, u32 src_length, u32 dst_offset);
++		bool run_fconvert(command_context& ctx, compute_kernel kernel, const object& data, u32 src_offset, u32 src_length, u32 dst_offset, bool reuse_open_encoder = false);
 +
 +		// VK cs_tile_memcpy<decode>::run: the tiled bytes and the linear output both in `data`, bound at data_offset.
 +		bool tiling_ready() const { return m_tiling_library && !m_tile_decode_failed; }
@@ -92780,9 +93566,9 @@ index 0000000..5681680
 +
 +	private:
 +		const object& get_pipeline(compute_kernel kernel);
-+		bool dispatch(command_context& ctx, compute_kernel kernel, const object& data, u64 data_offset, const std::array<u32, 4>& params, u32 workgroups);
++		bool dispatch(command_context& ctx, compute_kernel kernel, const object& data, u64 data_offset, const std::array<u32, 4>& params, u32 workgroups, bool reuse_open_encoder = false);
 +		bool dispatch_pipeline(command_context& ctx, const object& pipeline, const object& data, u64 data_offset, const void* params, u32 params_size,
-+			u32 invocations);
++			u32 invocations, bool reuse_open_encoder = false);
 +
 +		object m_device;
 +		object m_compiler;
@@ -92894,10 +93680,10 @@ index 0000000..bb306e9
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLDraw.cpp b/rpcs3/Emu/RSX/Metal/MTLDraw.cpp
 new file mode 100644
-index 0000000..22afa50
+index 0000000..f769914
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLDraw.cpp
-@@ -0,0 +1,1975 @@
+@@ -0,0 +1,2291 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE (M2.2): the draw path of the native Metal 4 renderer (VKDraw.cpp and the draw parts of
 +// VKGSRender.cpp ported to Metal 4 argument tables and render encoders).
@@ -92923,6 +93709,7 @@ index 0000000..22afa50
 +#include "Emu/RSX/NV47/HW/context_accessors.define.h"
 +
 +#ifdef RPCS3_IOS
++#include "ios/IOSRenderTargetReadOnly954.h"
 +#include "ios/IOSTextureLookupMemo.h" // REWINDBOX_TEXTURE_LOOKUP_MEMO_660
 +#endif
 +
@@ -93052,6 +93839,67 @@ index 0000000..22afa50
 +			((rsx_mask & RSX_GCM_CLEAR_GREEN_BIT) ? mtl::write_green : 0) |
 +			((rsx_mask & RSX_GCM_CLEAR_BLUE_BIT) ? mtl::write_blue : 0) |
 +			((rsx_mask & RSX_GCM_CLEAR_ALPHA_BIT) ? mtl::write_alpha : 0));
++	}
++
++#ifdef RPCS3_IOS
++	rpcs3::ios::rt_readonly954::state make_readonly_base_state(bool is_depth)
++	{
++		const auto& regs = rsx::method_registers;
++		rpcs3::ios::rt_readonly954::state st{};
++		st.is_depth = is_depth;
++		st.depth_test = regs.depth_test_enabled();
++		st.depth_write = regs.depth_write_enabled();
++		if (st.depth_test) st.depth_func = static_cast<u32>(regs.depth_func());
++		st.stencil_test = regs.stencil_test_enabled();
++		st.two_sided_stencil = regs.two_sided_stencil_test_enabled();
++		if (st.stencil_test)
++		{
++			st.front_stencil_func = static_cast<u32>(regs.stencil_func());
++			st.front_stencil_mask = regs.stencil_mask();
++			st.front_sfail = static_cast<u32>(regs.stencil_op_fail());
++			st.front_zfail = static_cast<u32>(regs.stencil_op_zfail());
++			st.front_zpass = static_cast<u32>(regs.stencil_op_zpass());
++			if (st.two_sided_stencil)
++			{
++				st.back_stencil_func = static_cast<u32>(regs.back_stencil_func());
++				st.back_stencil_mask = regs.back_stencil_mask();
++				st.back_sfail = static_cast<u32>(regs.back_stencil_op_fail());
++				st.back_zfail = static_cast<u32>(regs.back_stencil_op_zfail());
++				st.back_zpass = static_cast<u32>(regs.back_stencil_op_zpass());
++			}
++		}
++		const bool is_polygon = regs.current_draw_clause.primitive >= rsx::primitive_type::triangles;
++		st.cull_enabled = is_polygon && regs.cull_face_enabled();
++		if (st.cull_enabled) st.cull_face = static_cast<u32>(regs.cull_face_mode());
++		return st;
++	}
++#endif
++
++	bool draw_is_depth_read_only()
++	{
++#ifdef RPCS3_IOS
++		return rpcs3::ios::rt_readonly954::is_attachment_read_only(make_readonly_base_state(true));
++#else
++		return false;
++#endif
++	}
++
++	bool draw_is_color_read_only()
++	{
++#ifdef RPCS3_IOS
++		auto st = make_readonly_base_state(false);
++		const auto& regs = rsx::method_registers;
++		st.color_target_mask = regs.surface_color_target_mask();
++		u32 cw = 0;
++		for (int ci = 0; ci < 4; ++ci)
++		{
++			if ((st.color_target_mask & (1u << ci)) && regs.color_write_enabled(ci)) cw |= (1u << ci);
++		}
++		st.color_write_mask = cw;
++		return rpcs3::ios::rt_readonly954::is_attachment_read_only(st);
++#else
++		return false;
++#endif
 +	}
 +}
 +
@@ -93315,11 +94163,16 @@ index 0000000..22afa50
 +	return layout;
 +}
 +
-+void MTLGSRender::open_render_pass()
++void MTLGSRender::open_render_pass(bool vertex_reads_gpu)
 +{
 +	if (!m_render_pass_dirty && m_commands.kind() == mtl::command_context::encoder_kind::render &&
 +		m_commands.render_pass_id() == m_render_pass_serial)
 +	{
++		if (vertex_reads_gpu && m_commands.has_pending_vertex_barrier())
++		{
++			m_commands.flush_vertex_barrier();
++			m_pass_vertex_barrier_done = true;
++		}
 +		return;
 +	}
 +
@@ -93371,9 +94224,13 @@ index 0000000..22afa50
 +	// M4 end
 +	m_render_pass_size = { pass.render_target_width, pass.render_target_height };
 +
-+	m_commands.begin_render(pass, ++m_render_pass_serial, "RSX pass");
++	m_commands.begin_render(pass, ++m_render_pass_serial, "RSX pass", vertex_reads_gpu);
++	m_pass_vertex_barrier_done = vertex_reads_gpu;
 +	m_render_pass_dirty = false;
 +	m_encoder_state_dirty = true;
++	m_bound_state.reset();
++	m_vertex_table_cache.reset();
++	m_fragment_table_cache.reset();
 +}
 +
 +void MTLGSRender::load_texture_env()
@@ -93869,23 +94726,66 @@ index 0000000..22afa50
 +		if (from == source)
 +		{
 +			copy = to;
++			break;
 +		}
 +	}
 +
 +	if (!copy)
 +	{
-+		// A pool image of the same format and size that this draw does not use yet.
-+		for (auto& candidate : m_snapshot_pool)
++		const u64 source_uid = source->uid();
++		const u64 source_gen = source->write_generation();
++		usz matched_idx = umax;
++		u64 oldest_used = umax;
++		bool need_copy = true;
++
++		const auto in_draw_use = [&](const mtl::image* img)
 +		{
-+			const bool in_use = std::any_of(m_draw_snapshots.begin(), m_draw_snapshots.end(), [&](const auto& entry) { return entry.second == candidate.get(); });
-+			if (!in_use && candidate->format() == source->format() && candidate->width() == source->width() && candidate->height() == source->height())
++			return std::any_of(m_draw_snapshots.begin(), m_draw_snapshots.end(), [&](const auto& entry)
 +			{
-+				copy = candidate.get();
++				return entry.second == img;
++			});
++		};
++
++		// First try an exact (uid, write_generation) snapshot hit already holding up-to-date contents.
++		for (usz idx = 0; idx < m_snapshot_pool.size(); ++idx)
++		{
++			const auto& entry = m_snapshot_pool[idx];
++			if (!entry.image || in_draw_use(entry.image.get()))
++			{
++				continue;
++			}
++			if (entry.source_uid == source_uid && entry.source_gen == source_gen &&
++				entry.image->format() == source->format() && entry.image->width() == source->width() &&
++				entry.image->height() == source->height())
++			{
++				matched_idx = idx;
++				copy = entry.image.get();
++				need_copy = false;
 +				break;
 +			}
 +		}
 +
-+		if (!copy)
++		// Otherwise reuse the least-recently-used pool image of matching format and dimensions.
++		if (matched_idx == umax)
++		{
++			for (usz idx = 0; idx < m_snapshot_pool.size(); ++idx)
++			{
++				const auto& entry = m_snapshot_pool[idx];
++				if (!entry.image || in_draw_use(entry.image.get()))
++				{
++					continue;
++				}
++				if (entry.image->format() == source->format() && entry.image->width() == source->width() &&
++					entry.image->height() == source->height() && entry.last_used < oldest_used)
++				{
++					oldest_used = entry.last_used;
++					matched_idx = idx;
++					copy = entry.image.get();
++				}
++			}
++		}
++
++		if (matched_idx == umax)
 +		{
 +			mtl::texture_descriptor desc{};
 +			desc.type = mtl::texture_type::type_2d;
@@ -93901,17 +94801,32 @@ index 0000000..22afa50
 +				return view;
 +			}
 +			created->set_name("feedback snapshot");
-+			copy = created.get();
-+			m_snapshot_pool.push_back(std::move(created));
++			snapshot_entry entry{};
++			entry.image = std::move(created);
++			entry.source_uid = source_uid;
++			entry.source_gen = source_gen;
++			entry.last_used = ++m_snapshot_use_clock;
++			copy = entry.image.get();
++			matched_idx = m_snapshot_pool.size();
++			m_snapshot_pool.push_back(std::move(entry));
++		}
++		else
++		{
++			m_snapshot_pool[matched_idx].source_uid = source_uid;
++			m_snapshot_pool[matched_idx].source_gen = source_gen;
++			m_snapshot_pool[matched_idx].last_used = ++m_snapshot_use_clock;
 +		}
 +
 +		copy->image_format_class = source->format_class();
 +		copy->set_native_component_layout(source->native_component_map);
-+		mtl::copy_texture(m_commands.compute("feedback snapshot"), source->texture, 0, 0, { { 0, 0, 0 }, { source->width(), source->height(), 1 } },
-+			copy->texture, 0, 0, {});
-+		m_commands.end_encoder();
++		if (need_copy)
++		{
++			mtl::copy_texture(m_commands.compute("feedback snapshot"), source->texture, 0, 0, { { 0, 0, 0 }, { source->width(), source->height(), 1 } },
++				copy->texture, 0, 0, {});
++			m_commands.end_encoder();
++			mtl::get_texture_counters().feedback_snapshots++;
++		}
 +		m_draw_snapshots.emplace_back(source, copy);
-+		mtl::get_texture_counters().feedback_snapshots++;
 +	}
 +
 +	// The same view (format, swizzle, aspect) of the copy.
@@ -94019,17 +94934,50 @@ index 0000000..22afa50
 +	if (current_fragment_program.ctrl & RSX_SHADER_CONTROL_EMULATE_DEPTH_COMPARE)
 +	{
 +		// The bound depth buffer read by the shader (a snapshot: it is the attachment of this pass).
-+		auto ds = ensure(std::get<1>(m_rtts.m_bound_depth_stencil), "Invalid FS export configuration.");
-+		if (auto view = ds->get_view(rsx::default_remap_vector, mtl::aspect_depth))
++		if (auto ds = std::get<1>(m_rtts.m_bound_depth_stencil))
 +		{
-+			m_frag_depth_view = snapshot_if_attachment(view);
++			if (auto view = ds->get_view(rsx::default_remap_vector, mtl::aspect_depth))
++			{
++				m_frag_depth_view = snapshot_if_attachment(view);
++			}
 +		}
 +	}
 +}
 +
-+void MTLGSRender::bind_textures()
++bool MTLGSRender::bind_textures_cached()
 +{
 +	const auto& slots = *m_program;
++	bool changed = false;
++
++	const auto set_tex = [&](const mtl::object& table, table_slot_cache& cache, u32 slot, const mtl::object& tex)
++	{
++		const void* ptr = tex.get();
++		if (slot < mtl::max_texture_slots)
++		{
++			if (cache.textures[slot] == ptr)
++			{
++				return;
++			}
++			cache.textures[slot] = ptr;
++		}
++		mtl::table_set_texture(table, tex, slot);
++		changed = true;
++	};
++
++	const auto set_smp = [&](const mtl::object& table, table_slot_cache& cache, u32 slot, const mtl::object& smp)
++	{
++		const void* ptr = smp.get();
++		if (slot < mtl::max_sampler_slots)
++		{
++			if (cache.samplers[slot] == ptr)
++			{
++				return;
++			}
++			cache.samplers[slot] = ptr;
++		}
++		mtl::table_set_sampler(table, smp, slot);
++		changed = true;
++	};
 +
 +	const auto null_for = [&](rsx::texture_dimension_extended dimension) -> const mtl::object&
 +	{
@@ -94054,12 +95002,12 @@ index 0000000..22afa50
 +		const bool shadow = !!(current_fragment_program.texture_state.shadow_textures & (1 << i));
 +		if (const u32 slot = slots.fragment_texture_slot(location); slot != umax)
 +		{
-+			mtl::table_set_texture(m_fragment_table, view ? view->handle() :
-+				(shadow ? m_null_depth_texture : null_for(current_fragment_program.get_texture_dimension(i))), slot);
++			set_tex(m_fragment_table, m_fragment_table_cache, slot, view ? view->handle() :
++				(shadow ? m_null_depth_texture : null_for(current_fragment_program.get_texture_dimension(i))));
 +		}
 +		if (const u32 slot = slots.fragment_sampler_slot(location); slot != umax)
 +		{
-+			mtl::table_set_sampler(m_fragment_table, (view && m_fs_sampler_handles[i]) ? m_fs_sampler_handles[i] : m_null_sampler, slot);
++			set_smp(m_fragment_table, m_fragment_table_cache, slot, (view && m_fs_sampler_handles[i]) ? m_fs_sampler_handles[i] : m_null_sampler);
 +		}
 +
 +		if (current_fragment_program.texture_state.redirected_textures & (1 << i))
@@ -94067,7 +95015,7 @@ index 0000000..22afa50
 +			const u32 stencil_location = m_fragment_prog->binding_table.ftex_stencil_location[i];
 +			if (const u32 slot = stencil_location != umax ? slots.fragment_texture_slot(stencil_location) : umax; slot != umax)
 +			{
-+				mtl::table_set_texture(m_fragment_table, m_fs_stencil_views[i] ? m_fs_stencil_views[i]->handle() : m_null_stencil_texture, slot);
++				set_tex(m_fragment_table, m_fragment_table_cache, slot, m_fs_stencil_views[i] ? m_fs_stencil_views[i]->handle() : m_null_stencil_texture);
 +			}
 +		}
 +	}
@@ -94084,11 +95032,11 @@ index 0000000..22afa50
 +		const auto view = m_vs_views[i];
 +		if (const u32 slot = slots.vertex_texture_slot(location); slot != umax)
 +		{
-+			mtl::table_set_texture(m_vertex_table, view ? view->handle() : null_for(current_vertex_program.get_texture_dimension(i)), slot);
++			set_tex(m_vertex_table, m_vertex_table_cache, slot, view ? view->handle() : null_for(current_vertex_program.get_texture_dimension(i)));
 +		}
 +		if (const u32 slot = slots.vertex_sampler_slot(location); slot != umax)
 +		{
-+			mtl::table_set_sampler(m_vertex_table, (view && m_vs_sampler_handles[i]) ? m_vs_sampler_handles[i] : m_null_sampler, slot);
++			set_smp(m_vertex_table, m_vertex_table_cache, slot, (view && m_vs_sampler_handles[i]) ? m_vs_sampler_handles[i] : m_null_sampler);
 +		}
 +	}
 +
@@ -94097,9 +95045,11 @@ index 0000000..22afa50
 +		const u32 location = m_fragment_prog->binding_table.frag_depth_input_location;
 +		if (const u32 slot = location != umax ? slots.fragment_texture_slot(location) : umax; slot != umax)
 +		{
-+			mtl::table_set_texture(m_fragment_table, m_frag_depth_view ? m_frag_depth_view->handle() : m_null_depth_texture, slot);
++			set_tex(m_fragment_table, m_fragment_table_cache, slot, m_frag_depth_view ? m_frag_depth_view->handle() : m_null_depth_texture);
 +		}
 +	}
++
++	return changed;
 +}
 +
 +bool MTLGSRender::load_program()
@@ -94135,13 +95085,14 @@ index 0000000..22afa50
 +		mtl::counters().logic_ops_not_applied.fetch_add(1, std::memory_order_relaxed);
 +	}
 +
-+	// Load current program from cache (synchronous compilation in stage M2.2)
++	// Load current program from cache (async when enabled in config).
++	const bool compile_async = (shadermode != shader_mode::recompiler);
 +	std::tie(m_program, m_vertex_prog, m_fragment_prog) = m_prog_buffer->get_graphics_pipeline(
 +		&m_program_cache_hint,
 +		current_vertex_program,
 +		current_fragment_program,
 +		m_pipeline_properties,
-+		false, true);
++		compile_async, true);
 +
 +	m_encoder_state_dirty = true;
 +	return m_program && m_program->valid();
@@ -94337,11 +95288,12 @@ index 0000000..22afa50
 +	}
 +}
 +
-+void MTLGSRender::bind_vertex_streams(const mtl::vertex_upload_info& info)
++bool MTLGSRender::bind_vertex_streams_cached(const mtl::vertex_upload_info& info)
 +{
 +	const auto& slots = *m_program;
 +	const auto& table = m_vertex_table;
 +	const auto& binding = m_vertex_prog->binding_table;
++	bool changed = false;
 +
 +	// Streams (texel buffers over the attribute ring windows)
 +	const auto bind_stream = [&](u32 location, const texel_window& window, u32 base)
@@ -94349,44 +95301,73 @@ index 0000000..22afa50
 +		const u32 slot = slots.vertex_texture_slot(location);
 +		if (slot != umax)
 +		{
-+			mtl::table_set_texture(table, (base != umax && window.view) ? window.view : m_null_texture_buffer, slot);
++			const mtl::object& tex = (base != umax && window.view) ? window.view : m_null_texture_buffer;
++			const void* ptr = tex.get();
++			if (slot < mtl::max_texture_slots)
++			{
++				if (m_vertex_table_cache.textures[slot] == ptr)
++				{
++					return;
++				}
++				m_vertex_table_cache.textures[slot] = ptr;
++			}
++			mtl::table_set_texture(table, tex, slot);
++			changed = true;
 +		}
 +	};
 +	bind_stream(binding.vertex_buffers_location, m_persistent_window, info.persistent_window_offset);
 +	bind_stream(binding.vertex_buffers_location + 1, m_volatile_window, info.volatile_window_offset);
 +
-+	const auto bind_ring = [&](const mtl::object& target_table, u32 slot, ring_id ring, usz offset)
++	const auto bind_ring_slot = [&](const mtl::object& target_table, table_slot_cache& cache, u32 slot, const mtl::object& buf, usz offset)
 +	{
-+		if (slot != umax)
++		if (slot == umax)
 +		{
-+			mtl::table_set_buffer(target_table, m_rings[ring].buffer, offset, slot);
++			return;
 +		}
++		const void* ptr = buf.get();
++		if (slot < mtl::max_buffer_slots)
++		{
++			if (cache.buffers[slot] == ptr && cache.buffer_offsets[slot] == offset)
++			{
++				return;
++			}
++			cache.buffers[slot] = ptr;
++			cache.buffer_offsets[slot] = offset;
++		}
++		mtl::table_set_buffer(target_table, buf, offset, slot);
++		changed = true;
++	};
++
++	const auto bind_ring = [&](const mtl::object& target_table, table_slot_cache& cache, u32 slot, ring_id ring, usz offset)
++	{
++		bind_ring_slot(target_table, cache, slot, m_rings[ring].buffer, offset);
 +	};
 +
 +	// Vertex stage buffers
-+	bind_ring(table, slots.vertex_buffer_slot(binding.vertex_buffers_location + 2), ring_vertex_layout, m_vertex_layout_offset);
-+	bind_ring(table, slots.vertex_buffer_slot(binding.context_buffer_location), ring_vertex_env, m_vertex_env_offset);
++	bind_ring(table, m_vertex_table_cache, slots.vertex_buffer_slot(binding.vertex_buffers_location + 2), ring_vertex_layout, m_vertex_layout_offset);
++	bind_ring(table, m_vertex_table_cache, slots.vertex_buffer_slot(binding.context_buffer_location), ring_vertex_env, m_vertex_env_offset);
 +	if (binding.cbuf_location != umax)
 +	{
-+		bind_ring(table, slots.vertex_buffer_slot(binding.cbuf_location), ring_transform_constants, m_xform_constants_offset);
++		bind_ring(table, m_vertex_table_cache, slots.vertex_buffer_slot(binding.cbuf_location), ring_transform_constants, m_xform_constants_offset);
 +	}
 +	if (binding.instanced_lut_buffer_location != umax)
 +	{
-+		bind_ring(table, slots.vertex_buffer_slot(binding.instanced_lut_buffer_location), ring_instancing, m_instancing_lut_offset);
-+		bind_ring(table, slots.vertex_buffer_slot(binding.instanced_cbuf_location), ring_instancing, m_instancing_constants_offset);
++		bind_ring(table, m_vertex_table_cache, slots.vertex_buffer_slot(binding.instanced_lut_buffer_location), ring_instancing, m_instancing_lut_offset);
++		bind_ring(table, m_vertex_table_cache, slots.vertex_buffer_slot(binding.instanced_cbuf_location), ring_instancing, m_instancing_constants_offset);
 +	}
-+	mtl::table_set_buffer(table, m_rings[ring_push_constants].buffer, m_push_constants_offset, mtl::push_constant_buffer_slot);
++	bind_ring_slot(table, m_vertex_table_cache, mtl::push_constant_buffer_slot, m_rings[ring_push_constants].buffer, m_push_constants_offset);
 +
 +	// Fragment stage buffers
 +	const auto& fragment = m_fragment_prog->binding_table;
-+	bind_ring(m_fragment_table, slots.fragment_buffer_slot(fragment.context_buffer_location), ring_fragment_env, m_fragment_env_offset);
-+	bind_ring(m_fragment_table, slots.fragment_buffer_slot(fragment.tex_param_location), ring_fragment_texture_params, m_texture_parameters_offset);
-+	bind_ring(m_fragment_table, slots.fragment_buffer_slot(fragment.polygon_stipple_params_location), ring_raster_env, m_stipple_offset);
++	bind_ring(m_fragment_table, m_fragment_table_cache, slots.fragment_buffer_slot(fragment.context_buffer_location), ring_fragment_env, m_fragment_env_offset);
++	bind_ring(m_fragment_table, m_fragment_table_cache, slots.fragment_buffer_slot(fragment.tex_param_location), ring_fragment_texture_params, m_texture_parameters_offset);
++	bind_ring(m_fragment_table, m_fragment_table_cache, slots.fragment_buffer_slot(fragment.polygon_stipple_params_location), ring_raster_env, m_stipple_offset);
 +	if (fragment.cbuf_location != umax)
 +	{
-+		bind_ring(m_fragment_table, slots.fragment_buffer_slot(fragment.cbuf_location), ring_fragment_constants, m_fragment_constants_offset);
++		bind_ring(m_fragment_table, m_fragment_table_cache, slots.fragment_buffer_slot(fragment.cbuf_location), ring_fragment_constants, m_fragment_constants_offset);
 +	}
-+	mtl::table_set_buffer(m_fragment_table, m_rings[ring_push_constants].buffer, m_push_constants_offset, mtl::push_constant_buffer_slot);
++	bind_ring_slot(m_fragment_table, m_fragment_table_cache, mtl::push_constant_buffer_slot, m_rings[ring_push_constants].buffer, m_push_constants_offset);
++	return changed;
 +}
 +
 +const mtl::object& MTLGSRender::get_depth_stencil_state(const mtl::depth_stencil_key& key)
@@ -94407,7 +95388,15 @@ index 0000000..22afa50
 +	// The scale_offset matrix already has the viewport transform factored in (VKGSRender::set_viewport).
 +	const auto [clip_width, clip_height] = rsx::apply_resolution_scale<true>(
 +		resolution_scaling_config, rsx::method_registers.surface_clip_width(), rsx::method_registers.surface_clip_height());
-+	mtl::set_viewport(encoder, { 0., 0., static_cast<f64>(clip_width), static_cast<f64>(clip_height), 0., 1. });
++	const mtl::viewport vp{ 0., 0., static_cast<f64>(clip_width), static_cast<f64>(clip_height), 0., 1. };
++	if (!m_bound_state.has_viewport || vp.x != m_bound_state.viewport.x || vp.y != m_bound_state.viewport.y ||
++		vp.width != m_bound_state.viewport.width || vp.height != m_bound_state.viewport.height ||
++		vp.znear != m_bound_state.viewport.znear || vp.zfar != m_bound_state.viewport.zfar)
++	{
++		mtl::set_viewport(encoder, vp);
++		m_bound_state.viewport = vp;
++		m_bound_state.has_viewport = true;
++	}
 +
 +	// Metal requires the scissor inside the render target.
 +	mtl::scissor_rect scissor = m_scissor;
@@ -94415,14 +95404,55 @@ index 0000000..22afa50
 +	scissor.y = std::min(scissor.y, m_render_pass_size.height);
 +	scissor.width = std::min(scissor.width, m_render_pass_size.width - scissor.x);
 +	scissor.height = std::min(scissor.height, m_render_pass_size.height - scissor.y);
-+	mtl::set_scissor(encoder, scissor);
++	if (!m_bound_state.has_scissor || scissor.x != m_bound_state.scissor.x || scissor.y != m_bound_state.scissor.y ||
++		scissor.width != m_bound_state.scissor.width || scissor.height != m_bound_state.scissor.height)
++	{
++		mtl::set_scissor(encoder, scissor);
++		m_bound_state.scissor = scissor;
++		m_bound_state.has_scissor = true;
++	}
 +
-+	mtl::set_cull_mode(encoder, raster.cull);
-+	mtl::set_front_facing(encoder, raster.front);
-+	mtl::set_depth_clip_mode(encoder, raster.depth_clip);
-+	mtl::set_depth_bias(encoder, raster.depth_bias, raster.depth_bias_slope, raster.depth_bias_clamp);
-+	mtl::set_stencil_reference(encoder, raster.stencil_front_reference, raster.stencil_back_reference);
-+	mtl::set_blend_color(encoder, raster.blend_color[0], raster.blend_color[1], raster.blend_color[2], raster.blend_color[3]);
++	if (!m_bound_state.has_cull || m_bound_state.cull != raster.cull)
++	{
++		mtl::set_cull_mode(encoder, raster.cull);
++		m_bound_state.cull = raster.cull;
++		m_bound_state.has_cull = true;
++	}
++	if (!m_bound_state.has_front || m_bound_state.front != raster.front)
++	{
++		mtl::set_front_facing(encoder, raster.front);
++		m_bound_state.front = raster.front;
++		m_bound_state.has_front = true;
++	}
++	if (!m_bound_state.has_depth_clip || m_bound_state.depth_clip != raster.depth_clip)
++	{
++		mtl::set_depth_clip_mode(encoder, raster.depth_clip);
++		m_bound_state.depth_clip = raster.depth_clip;
++		m_bound_state.has_depth_clip = true;
++	}
++	if (!m_bound_state.has_depth_bias || m_bound_state.depth_bias != raster.depth_bias ||
++		m_bound_state.depth_bias_slope != raster.depth_bias_slope || m_bound_state.depth_bias_clamp != raster.depth_bias_clamp)
++	{
++		mtl::set_depth_bias(encoder, raster.depth_bias, raster.depth_bias_slope, raster.depth_bias_clamp);
++		m_bound_state.depth_bias = raster.depth_bias;
++		m_bound_state.depth_bias_slope = raster.depth_bias_slope;
++		m_bound_state.depth_bias_clamp = raster.depth_bias_clamp;
++		m_bound_state.has_depth_bias = true;
++	}
++	if (!m_bound_state.has_stencil_ref || m_bound_state.stencil_front != raster.stencil_front_reference ||
++		m_bound_state.stencil_back != raster.stencil_back_reference)
++	{
++		mtl::set_stencil_reference(encoder, raster.stencil_front_reference, raster.stencil_back_reference);
++		m_bound_state.stencil_front = raster.stencil_front_reference;
++		m_bound_state.stencil_back = raster.stencil_back_reference;
++		m_bound_state.has_stencil_ref = true;
++	}
++	if (!m_bound_state.has_blend_color || m_bound_state.blend_color != raster.blend_color)
++	{
++		mtl::set_blend_color(encoder, raster.blend_color[0], raster.blend_color[1], raster.blend_color[2], raster.blend_color[3]);
++		m_bound_state.blend_color = raster.blend_color;
++		m_bound_state.has_blend_color = true;
++	}
 +}
 +
 +void MTLGSRender::emit_geometry(u32 sub_index)
@@ -94482,11 +95512,23 @@ index 0000000..22afa50
 +	update_vertex_env(sub_index, upload_info);
 +
 +	// M4: an occlusion query that needs a new segment has a free visibility slot (this may submit, as uploads can).
-+	ensure(reserve_query_slot());
++	if (!reserve_query_slot())
++	{
++		return;
++	}
 +
 +	// Uploads may have submitted (full ring): reopen the pass and reset the encoder state if needed.
-+	open_render_pass();
++	open_render_pass(current_vp_metadata.referenced_textures_mask != 0);
 +	const auto& encoder = m_commands.encoder();
++	if (!encoder)
++	{
++		return;
++	}
++	if (m_encoder_state_dirty)
++	{
++		m_bound_state.reset();
++		m_encoder_state_dirty = false;
++	}
 +
 +	// M4: the active query counts this draw (VK begins its host query before the draw, culled or not).
 +	begin_query_segment(encoder);
@@ -94500,17 +95542,34 @@ index 0000000..22afa50
 +		return;
 +	}
 +
-+	mtl::set_render_pipeline(encoder, m_program->pipeline);
++	if (m_bound_state.pipeline != m_program->pipeline.get())
++	{
++		mtl::set_render_pipeline(encoder, m_program->pipeline);
++		m_bound_state.pipeline = m_program->pipeline.get();
++	}
 +	// Without a depth attachment the depth and stencil tests have no effect (Vulkan); Metal is given no test.
 +	const auto attachments = current_attachment_layout();
 +	const auto ds_key = attachments.depth ? mtl::decode_depth_stencil(rsx::method_registers, attachments.stencil) : mtl::depth_stencil_key{};
-+	mtl::set_depth_stencil_state(encoder, get_depth_stencil_state(ds_key));
++	const auto& ds_state = get_depth_stencil_state(ds_key);
++	if (m_bound_state.depth_stencil != ds_state.get())
++	{
++		mtl::set_depth_stencil_state(encoder, ds_state);
++		m_bound_state.depth_stencil = ds_state.get();
++	}
 +	update_draw_state(raster);
 +
-+	bind_vertex_streams(upload_info);
-+	bind_textures();
-+	mtl::set_argument_table(encoder, m_vertex_table, mtl::stage_vertex);
-+	mtl::set_argument_table(encoder, m_fragment_table, mtl::stage_fragment);
++	const bool streams_changed = bind_vertex_streams_cached(upload_info);
++	const bool textures_changed = bind_textures_cached();
++	if (streams_changed || textures_changed || !m_bound_state.vertex_table_bound)
++	{
++		mtl::set_argument_table(encoder, m_vertex_table, mtl::stage_vertex);
++		m_bound_state.vertex_table_bound = true;
++	}
++	if (streams_changed || textures_changed || !m_bound_state.fragment_table_bound)
++	{
++		mtl::set_argument_table(encoder, m_fragment_table, mtl::stage_fragment);
++		m_bound_state.fragment_table_bound = true;
++	}
 +
 +	if (!upload_info.index_info)
 +	{
@@ -94559,6 +95618,24 @@ index 0000000..22afa50
 +				mtl::draw_indexed_primitives(encoder, upload_info.primitive, count, type, index_buffer,
 +					offset + static_cast<u64>(first_index) * index_size, static_cast<u64>(count) * index_size, 1);
 +				first_index += count;
++			}
++		}
++	}
++
++	if (!draw_is_depth_read_only())
++	{
++		if (auto ds = std::get<1>(m_rtts.m_bound_depth_stencil))
++		{
++			ds->mark_modified();
++		}
++	}
++	if (!draw_is_color_read_only())
++	{
++		for (u8 index : m_draw_buffers)
++		{
++			if (auto surface = std::get<1>(m_rtts.m_bound_render_targets[index]))
++			{
++				surface->mark_modified();
 +			}
 +		}
 +	}
@@ -94710,8 +95787,12 @@ index 0000000..22afa50
 +	const usz offset = m_rings[ring_push_constants].alloc<32>(sizeof(params));
 +	std::memcpy(m_rings[ring_push_constants].map(offset), &params, sizeof(params));
 +
-+	open_render_pass();
++	open_render_pass(false);
 +	const auto& encoder = m_commands.encoder();
++	if (!encoder)
++	{
++		return;
++	}
 +
 +	// M4: clears are not counted by occlusion queries (vkCmdClearAttachments is not a draw); the next draw opens a new
 +	// segment.
@@ -94753,6 +95834,27 @@ index 0000000..22afa50
 +	mtl::set_argument_table(encoder, m_fragment_table, mtl::stage_fragment);
 +	mtl::draw_primitives(encoder, mtl::primitive_type::triangle, 0, 3);
 +
++	if (clear_depth || clear_stencil)
++	{
++		if (auto ds_surface = std::get<1>(m_rtts.m_bound_depth_stencil))
++		{
++			ds_surface->mark_modified();
++		}
++	}
++	if (color_write_mask != 0)
++	{
++		for (u8 index : m_draw_buffers)
++		{
++			if (auto surface = std::get<1>(m_rtts.m_bound_render_targets[index]))
++			{
++				surface->mark_modified();
++			}
++		}
++	}
++
++	m_bound_state.reset();
++	m_vertex_table_cache.reset();
++	m_fragment_table_cache.reset();
 +	m_encoder_state_dirty = true;
 +	mtl::counters().clears.fetch_add(1, std::memory_order_relaxed);
 +}
@@ -95076,10 +96178,10 @@ index 0000000..01da0b9
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLFragmentProgram.cpp b/rpcs3/Emu/RSX/Metal/MTLFragmentProgram.cpp
 new file mode 100644
-index 0000000..f810155
+index 0000000..ac73364
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLFragmentProgram.cpp
-@@ -0,0 +1,665 @@
+@@ -0,0 +1,666 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE (M2): RSX fragment program decompiler for the native Metal 4 renderer.
 +// The generated GLSL follows VKFragmentProgram.cpp line for line; only the device queries differ.
@@ -95698,13 +96800,14 @@ index 0000000..f810155
 +
 +		constant_offsets = std::move(decompiler.properties.constant_offsets);
 +		glsl_source = std::move(source);
-+		spirv.clear();
 +
 +		std::lock_guard lock(translation_lock);
++		spirv.clear();
++		compile_error.clear();
 +		variants.clear();
 +	}
 +
-+	bool fragment_program::Compile()
++	bool fragment_program::Compile() const
 +	{
 +		if (g_cfg.video.log_programs)
 +		{
@@ -95747,7 +96850,7 @@ index 0000000..f810155
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLFragmentProgram.h b/rpcs3/Emu/RSX/Metal/MTLFragmentProgram.h
 new file mode 100644
-index 0000000..438c533
+index 0000000..a44594c
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLFragmentProgram.h
 @@ -0,0 +1,121 @@
@@ -95837,8 +96940,8 @@ index 0000000..438c533
 +		std::array<u32, 4> output_color_masks{ {} };
 +
 +		std::string glsl_source;
-+		std::vector<u32> spirv;
-+		std::string compile_error;
++		mutable std::vector<u32> spirv;
++		mutable std::string compile_error;
 +
 +		// Translations by render-pass variant and the Metal libraries compiled from them, under the lock.
 +		struct variant
@@ -95865,7 +96968,7 @@ index 0000000..438c533
 +		void Decompile(const RSXFragmentProgram& prog, const shader_device_caps& caps);
 +
 +		// GLSL -> SPIR-V (glslang). False with compile_error set when glslang refuses the source.
-+		bool Compile();
++		bool Compile() const;
 +
 +		// SPIR-V -> MSL for one variant, translated once and kept. Caller holds translation_lock.
 +		variant& get_variant(const fragment_variant_key& key) const;
@@ -95874,10 +96977,10 @@ index 0000000..438c533
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp b/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp
 new file mode 100644
-index 0000000..52fc3ca
+index 0000000..cee91b7
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLGSRender.cpp
-@@ -0,0 +1,1105 @@
+@@ -0,0 +1,1144 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE: the native Metal 4 renderer (see MTLGSRender.h): device, frames, rings, presentation.
 +// The draw path is in MTLDraw.cpp, vertex and index uploads in MTLVertexBuffers.cpp.
@@ -95900,6 +97003,8 @@ index 0000000..52fc3ca
 +#include "util/asm.hpp"
 +
 +#ifdef RPCS3_IOS
++#include "Emu/System.h"
++#include "ios/IOSGpuBackgroundGate.h"
 +#include "ios/IOSRsxIdlePark.h"
 +#endif
 +
@@ -95930,7 +97035,7 @@ index 0000000..52fc3ca
 +			16, // transform constants
 +			16, // raster env (stipple)
 +			16, // instancing
-+			4,  // push constants
++			8,  // push constants
 +			64, // texture upload (VK_TEXTURE_UPLOAD_RING_BUFFER_SIZE_M)
 +		};
 +
@@ -96037,6 +97142,17 @@ index 0000000..52fc3ca
 +
 +	m_commands.create(m_device, m_queue, m_event, m_residency);
 +	mtl::set_command_context(&m_commands);
++#ifdef RPCS3_IOS
++	rpcs3::ios::gpu_gate::install_application_observers();
++	rpcs3::ios::gpu_gate::gate::instance().set_bypass([]() -> bool
++	{
++		const system_state state = Emu.GetStatus(false);
++		return state == system_state::stopping || state == system_state::stopped;
++	});
++	mtl::set_active_command_context_for_ios(&m_commands);
++	rpcs3::ios::gpu_gate::gate::instance().set_settle(&mtl::ios_settle_queues);
++#endif
++	mtl::set_active_pipeline_archive(&m_pipeline_archive);
 +
 +	update_drawable_size();
 +
@@ -96063,13 +97179,17 @@ index 0000000..52fc3ca
 +	m_vertex_table = mtl::new_argument_table(m_device, mtl::max_buffer_slots, mtl::max_texture_slots, mtl::max_sampler_slots);
 +	m_fragment_table = mtl::new_argument_table(m_device, mtl::max_buffer_slots, mtl::max_texture_slots, mtl::max_sampler_slots);
 +	ensure(m_vertex_table && m_fragment_table, "Metal 4 argument tables");
++	m_vertex_table_cache.reset();
++	m_fragment_table_cache.reset();
++	m_bound_state.reset();
 +
 +	// Neutral resources: an empty texel buffer and one zeroed texture per dimension (until the texture cache).
 +	{
-+		const mtl::object zeros = mtl::new_buffer(m_device, 4096, mtl::storage_mode::shared);
-+		std::memset(mtl::buffer_contents(zeros), 0, 4096);
-+		m_commands.make_resident(zeros);
-+		m_null_texture_buffer = mtl::new_texture_buffer(zeros, mtl::pixel_format::r8_uint, 0, 4096);
++		m_null_zeros_buffer = mtl::new_buffer(m_device, 4096, mtl::storage_mode::shared);
++		ensure(m_null_zeros_buffer, "Metal neutral zeros buffer");
++		std::memset(mtl::buffer_contents(m_null_zeros_buffer), 0, 4096);
++		m_commands.make_resident(m_null_zeros_buffer);
++		m_null_texture_buffer = mtl::new_texture_buffer(m_null_zeros_buffer, mtl::pixel_format::r8_uint, 0, 4096);
 +		m_commands.make_resident(m_null_texture_buffer);
 +		// The buffer stays alive through the texture view.
 +
@@ -96152,6 +97272,7 @@ index 0000000..52fc3ca
 +	environment.caps.has_native_half_support = true;
 +	environment.fast_math = !g_cfg.video.disable_msl_fast_math;
 +	mtl::set_pipeline_environment(environment);
++	mtl::init_pipeline_workers();
 +	// The program cache calls this after every link (allow_notification): the program is stored in the disk shader
 +	// cache there, as in the Vulkan renderer (M5).
 +	m_prog_buffer = std::make_unique<mtl::program_cache>(
@@ -96191,6 +97312,13 @@ index 0000000..52fc3ca
 +
 +void MTLGSRender::on_exit()
 +{
++	mtl::shutdown_pipeline_workers();
++	mtl::set_active_pipeline_archive(nullptr);
++#ifdef RPCS3_IOS
++	rpcs3::ios::gpu_gate::gate::instance().set_settle(nullptr);
++	mtl::set_active_command_context_for_ios(nullptr);
++#endif
++
 +	if (m_commands.recording())
 +	{
 +		m_commands.submit(false);
@@ -96212,6 +97340,7 @@ index 0000000..52fc3ca
 +	mtl::set_upload_heap(nullptr);
 +	destroy_m4();  // M4
 +	m_prog_buffer.reset();
++	mtl::set_pipeline_environment({});
 +	m_clear_pipelines.clear();
 +	m_clear_library.reset();
 +	m_depth_stencil_states.clear();
@@ -96237,6 +97366,7 @@ index 0000000..52fc3ca
 +	m_null_stencil_texture.reset();
 +	m_null_depth_texture.reset();
 +	m_null_texture_buffer.reset();
++	m_null_zeros_buffer.reset();
 +	m_null_sampler.reset();
 +	m_vertex_table.reset();
 +	m_fragment_table.reset();
@@ -96408,7 +97538,13 @@ index 0000000..52fc3ca
 +void MTLGSRender::submit_frame(const mtl::object& source, u32 display_width, u32 display_height, f32 uv_scale_x, f32 uv_scale_y)
 +{
 +	frame_slot& slot = *m_current_frame;
-+	const mtl::object drawable = mtl::next_drawable(m_layer);
++	mtl::object drawable;
++	{
++#ifdef RPCS3_IOS
++		const rpcs3::ios::gpu_gate::pass ios_gpu_pass;
++#endif
++		drawable = mtl::next_drawable(m_layer);
++	}
 +
 +	if (drawable)
 +	{
@@ -96465,7 +97601,12 @@ index 0000000..52fc3ca
 +#endif
 +	if (drawable)
 +	{
-+		mtl::present(drawable);
++		{
++#ifdef RPCS3_IOS
++			const rpcs3::ios::gpu_gate::pass ios_gpu_pass;
++#endif
++			mtl::present(drawable);
++		}
 +		mtl::counters().frames_presented.fetch_add(1, std::memory_order_relaxed);
 +	}
 +
@@ -96610,10 +97751,11 @@ index 0000000..52fc3ca
 +	// sampler is looked up again.
 +	m_texture_cache.on_frame_end();
 +	m_samplers_dirty.store(true);
-+	if (m_snapshot_pool.size() > 16)
++	while (m_snapshot_pool.size() > 16)
 +	{
-+		// ~image releases them once the GPU no longer reads them.
-+		m_snapshot_pool.erase(m_snapshot_pool.begin(), m_snapshot_pool.begin() + (m_snapshot_pool.size() - 16));
++		auto lru = std::min_element(m_snapshot_pool.begin(), m_snapshot_pool.end(),
++			[](const auto& a, const auto& b) { return a.last_used < b.last_used; });
++		m_snapshot_pool.erase(lru);
 +	}
 +
 +	m_last_flip_us = get_system_time();
@@ -96985,10 +98127,10 @@ index 0000000..52fc3ca
 +
 diff --git a/rpcs3/Emu/RSX/Metal/MTLGSRender.h b/rpcs3/Emu/RSX/Metal/MTLGSRender.h
 new file mode 100644
-index 0000000..51f47ec
+index 0000000..99e6941
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLGSRender.h
-@@ -0,0 +1,427 @@
+@@ -0,0 +1,481 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#pragma once
 +
@@ -97132,6 +98274,7 @@ index 0000000..51f47ec
 +	// buffer armed for a watched report.
 +	u64 ios_open_cb_serial(rsx::reports::occlusion_query_info* query) override;
 +	rpcs3::ios::zcull_watched::arm_result ios_arm_watched_submit(rsx::reports::occlusion_query_info* query) override;
++	bool ios_is_renderpass_open() const override;
 +#endif
 +
 +private:
@@ -97198,7 +98341,7 @@ index 0000000..51f47ec
 +	// Render targets and passes
 +	void init_buffers(rsx::framebuffer_creation_context context);
 +	void prepare_rtts(rsx::framebuffer_creation_context context);
-+	void open_render_pass();
++	void open_render_pass(bool vertex_reads_gpu = false);
 +	mtl::attachment_layout current_attachment_layout() const;
 +
 +	// Draws
@@ -97209,9 +98352,7 @@ index 0000000..51f47ec
 +	void upload_transform_constants(const rsx::io_buffer& buffer);
 +	mtl::vertex_upload_info upload_vertex_data();
 +	void update_texel_window(texel_window& window, u32& range_base, u64 required);
-+	void bind_vertex_streams(const mtl::vertex_upload_info& info);
 +	void prepare_texture_bindings();
-+	void bind_textures();
 +	mtl::image_view* snapshot_if_attachment(mtl::image_view* view);
 +	const mtl::object& get_sampler(mtl::sampler_descriptor desc);
 +	bool flush_pending_requests();          // true when a request or the offloader deadlock was pending
@@ -97254,6 +98395,7 @@ index 0000000..51f47ec
 +
 +	mtl::object m_vertex_table;
 +	mtl::object m_fragment_table;
++	mtl::object m_null_zeros_buffer;
 +	mtl::object m_null_texture_buffer;
 +	std::array<mtl::object, 4> m_null_textures;  // by rsx::texture_dimension_extended: 1D (as 2D), 2D, cube, 3D
 +	mtl::object m_null_stencil_texture;          // R8Uint, for stencil mirrors (usampler2D) of units without a texture
@@ -97277,10 +98419,62 @@ index 0000000..51f47ec
 +	std::array<mtl::image_view*, rsx::limits::vertex_textures_count> m_vs_views{};
 +	mtl::image_view* m_frag_depth_view = nullptr;
 +
-+	// Copies of bound attachments a draw samples (same-pass feedback), reused across draws: each copy encoder
-+	// starts with a queue barrier after all earlier work, so a reuse never overtakes a draw still reading it.
-+	std::vector<std::unique_ptr<mtl::image>> m_snapshot_pool;
++	// Copies of bound attachments a draw samples (same-pass feedback), cached by (source uid, write generation)
++	// and reused across read-only / unmodified draws without breaking the render pass or copying again.
++	struct snapshot_entry
++	{
++		std::unique_ptr<mtl::image> image;
++		u64 source_uid = 0;
++		u64 source_gen = 0;
++		u64 last_used = 0;
++	};
++	std::vector<snapshot_entry> m_snapshot_pool;
 +	std::vector<std::pair<mtl::image*, mtl::image*>> m_draw_snapshots;   // this draw: attachment -> copy
++	u64 m_snapshot_use_clock = 0;
++
++	struct encoder_bound_state
++	{
++		const void* pipeline = nullptr;
++		const void* depth_stencil = nullptr;
++		mtl::viewport viewport{};
++		bool has_viewport = false;
++		mtl::scissor_rect scissor{};
++		bool has_scissor = false;
++		mtl::cull_mode cull = mtl::cull_mode::none;
++		bool has_cull = false;
++		mtl::winding front = mtl::winding::counter_clockwise;
++		bool has_front = false;
++		mtl::depth_clip_mode depth_clip = mtl::depth_clip_mode::clip;
++		bool has_depth_clip = false;
++		f32 depth_bias = 0.f;
++		f32 depth_bias_slope = 0.f;
++		f32 depth_bias_clamp = 0.f;
++		bool has_depth_bias = false;
++		u32 stencil_front = 0;
++		u32 stencil_back = 0;
++		bool has_stencil_ref = false;
++		std::array<f32, 4> blend_color{};
++		bool has_blend_color = false;
++		bool vertex_table_bound = false;
++		bool fragment_table_bound = false;
++
++		void reset() { *this = {}; }
++	};
++	encoder_bound_state m_bound_state;
++
++	struct table_slot_cache
++	{
++		std::array<const void*, mtl::max_buffer_slots> buffers{};
++		std::array<u64, mtl::max_buffer_slots> buffer_offsets{};
++		std::array<const void*, mtl::max_texture_slots> textures{};
++		std::array<const void*, mtl::max_sampler_slots> samplers{};
++
++		void reset() { *this = {}; }
++	};
++	table_slot_cache m_vertex_table_cache;
++	table_slot_cache m_fragment_table_cache;
++	bool bind_vertex_streams_cached(const mtl::vertex_upload_info& info);
++	bool bind_textures_cached();
 +
 +	// Guest-thread faults that need a flush are served by the RSX thread (GLGSRender work queue).
 +	struct flush_request
@@ -97322,6 +98516,7 @@ index 0000000..51f47ec
 +	bool m_render_pass_dirty = true;
 +	bool m_draw_buffers_stale = true;
 +	bool m_encoder_state_dirty = true;
++	bool m_pass_vertex_barrier_done = false;
 +	u64 m_render_pass_serial = 0;
 +	struct { u32 width = 0, height = 0; } m_render_pass_size;
 +	u32 m_subdraw_id = 0;
@@ -97352,6 +98547,7 @@ index 0000000..51f47ec
 +	// M4: ZCULL occlusion queries (MTLQueries.cpp)
 +	static constexpr u32 query_slot_count = 32768;  // VK OCCLUSION_MAX_POOL_SIZE (DESCRIPTOR_MAX_DRAW_CALLS)
 +	mtl::object m_query_buffer;                     // the visibility result buffer of every RSX pass, 8 bytes per slot
++	u64* m_query_buffer_ptr = nullptr;
 +	mtl::visibility_slot_pool m_query_slots;
 +	std::vector<mtl::occlusion_record> m_query_records;  // by occlusion_query_info::driver_handle
 +	rsx::reports::occlusion_query_info* m_active_query_info = nullptr;
@@ -98531,10 +99727,10 @@ index 0000000..2449a50
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLOverlays.cpp b/rpcs3/Emu/RSX/Metal/MTLOverlays.cpp
 new file mode 100644
-index 0000000..5cf8a14
+index 0000000..ebc3a41
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLOverlays.cpp
-@@ -0,0 +1,517 @@
+@@ -0,0 +1,522 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE (M4): native overlays of the native Metal 4 renderer (VKOverlays.cpp ui_overlay_renderer).
 +
@@ -98690,6 +99886,11 @@ index 0000000..5cf8a14
 +		const u32 zero = 0;
 +		texture_replace_region(m_null_2d, {{0, 0, 0}, {1, 1, 1}}, 0, 0, &zero, 4, 4);
 +		texture_replace_region(m_null_2d_array, {{0, 0, 0}, {1, 1, 1}}, 0, 0, &zero, 4, 4);
++		if (command_context* ctx = get_command_context())
++		{
++			ctx->make_resident(m_null_2d);
++			ctx->make_resident(m_null_2d_array);
++		}
 +		return true;
 +	}
 +
@@ -99169,10 +100370,10 @@ index 0000000..499f9af
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLPipelineArchive.cpp b/rpcs3/Emu/RSX/Metal/MTLPipelineArchive.cpp
 new file mode 100644
-index 0000000..bdd1c5d
+index 0000000..9f2a622
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLPipelineArchive.cpp
-@@ -0,0 +1,393 @@
+@@ -0,0 +1,533 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE (M5): the title's Metal 4 pipeline binaries (see MTLPipelineArchive.h, MTLPipelineCache.h).
 +
@@ -99195,6 +100396,8 @@ index 0000000..bdd1c5d
 +	namespace
 +	{
 +		pipeline_cache_counters g_cache_counters{};
++		std::mutex g_active_archive_lock;
++		pipeline_archive* g_active_archive = nullptr;
 +
 +		u64 now_us()
 +		{
@@ -99273,11 +100476,38 @@ index 0000000..bdd1c5d
 +			log_once("archive-rejected", fmt::format("Metal 4 pipeline archive %s rejected (%s): removed, rebuilt from this session's pipelines", path, why));
 +			fs::remove_file(path);
 +		}
++
++		pipeline_cache::archive_paths make_shard_paths(const std::string& shards_dir, const std::string& base, u32 index)
++		{
++			const std::string stem = shards_dir + base + ".s" + std::to_string(index);
++			pipeline_cache::archive_paths paths;
++			paths.archive = stem + std::string(pipeline_cache::archive_extension);
++			paths.archive_temp = stem + std::string(pipeline_cache::partial_infix) + std::string(pipeline_cache::archive_extension);
++			paths.identity = stem + std::string(pipeline_cache::identity_extension);
++			paths.identity_temp = stem + std::string(pipeline_cache::partial_infix) + std::string(pipeline_cache::identity_extension);
++			return paths;
++		}
 +	}
 +
 +	pipeline_cache_counters& get_pipeline_cache_counters()
 +	{
 +		return g_cache_counters;
++	}
++
++	void set_active_pipeline_archive(pipeline_archive* archive)
++	{
++		std::lock_guard lock(g_active_archive_lock);
++		g_active_archive = archive;
++	}
++
++	bool background_checkpoint_pipeline_archive() noexcept
++	{
++		std::lock_guard lock(g_active_archive_lock);
++		if (!g_active_archive)
++		{
++			return false;
++		}
++		return g_active_archive->checkpoint_now();
 +	}
 +
 +	pipeline_archive::~pipeline_archive()
@@ -99299,8 +100529,9 @@ index 0000000..bdd1c5d
 +
 +	void pipeline_archive::open(const object& device, const std::string& directory, const pipeline_cache::archive_identity& identity)
 +	{
-+		ensure(!m_worker.joinable());
++		ensure(!m_worker_started);
 +		m_state = state::off;
++		m_lookup_archives.clear();
 +		if (directory.empty())
 +		{
 +			rsx_log.notice("Metal 4 pipeline archive: off (the on-disk shader cache is disabled or the title has no cache directory)");
@@ -99315,12 +100546,14 @@ index 0000000..bdd1c5d
 +		}
 +
 +		m_paths = pipeline_cache::make_archive_paths(directory, identity);
++		m_write_paths = m_paths;
 +		m_identity_text = pipeline_cache::identity_text(identity);
 +		const std::string base = pipeline_cache::archive_base_name(identity);
 +
 +		// Every archive file of the directory: another identity's is rejected, an interrupted checkpoint's removed.
 +		bool archive_exists = false;
 +		bool identity_exists = false;
++		bool purge_shards = false;
 +		std::vector<std::string> stale;
 +		for (const auto& entry : fs::dir(directory))
 +		{
@@ -99334,7 +100567,10 @@ index 0000000..bdd1c5d
 +			case pipeline_cache::file_role::unrelated: break;
 +			case pipeline_cache::file_role::current_archive: archive_exists = true; break;
 +			case pipeline_cache::file_role::current_identity: identity_exists = true; break;
-+			case pipeline_cache::file_role::other_archive: reject(directory + entry.name, "another GPU, system or archive version"); break;
++			case pipeline_cache::file_role::other_archive:
++				reject(directory + entry.name, "another GPU, system or archive version");
++				purge_shards = true;
++				break;
 +			case pipeline_cache::file_role::other_identity:
 +			case pipeline_cache::file_role::leftover_temp: stale.push_back(directory + entry.name); break;
 +			}
@@ -99352,15 +100588,21 @@ index 0000000..bdd1c5d
 +			identity_on_disk = file ? file.to_string() : std::string{};
 +		}
 +
++		object base_archive;
 +		switch (pipeline_cache::check_archive(archive_exists, identity_exists, identity_on_disk, m_identity_text))
 +		{
 +		case pipeline_cache::archive_state::usable:
 +		{
 +			std::string error;
-+			m_archive = open_pipeline_archive(device, m_paths.archive, error);
-+			if (!m_archive)
++			base_archive = open_pipeline_archive(device, m_paths.archive, error);
++			if (!base_archive)
 +			{
 +				reject(m_paths.archive, fmt::format("Metal cannot open it: %s", error));
++				purge_shards = true;
++			}
++			else
++			{
++				m_lookup_archives.push_back(base_archive);
 +			}
 +			break;
 +		}
@@ -99368,11 +100610,88 @@ index 0000000..bdd1c5d
 +			break;
 +		case pipeline_cache::archive_state::no_identity:
 +			reject(m_paths.archive, "no identity sidecar");
++			purge_shards = true;
 +			break;
 +		case pipeline_cache::archive_state::identity_mismatch:
 +			reject(m_paths.archive, "its identity differs");
 +			fs::remove_file(m_paths.identity);
++			purge_shards = true;
 +			break;
++		}
++
++		// Delta shards live under shards/ so MTLPipelineCache::classify_file on the root directory stays unaltered.
++		constexpr u32 max_shards = 15;
++		const std::string shards_dir = directory + "shards/";
++		if (fs::is_dir(shards_dir))
++		{
++			for (const auto& entry : fs::dir(shards_dir))
++			{
++				if (entry.is_directory)
++				{
++					continue;
++				}
++				const std::string path = shards_dir + entry.name;
++				if (purge_shards || !entry.name.starts_with(base + ".s") || entry.name.find(".partial.") != std::string::npos)
++				{
++					fs::remove_file(path);
++				}
++			}
++		}
++
++		u32 free_shard = 0;
++		u32 smallest_shard = 1;
++		u64 smallest_bytes = umax;
++		for (u32 idx = 1; idx <= max_shards; ++idx)
++		{
++			const auto shard_paths = make_shard_paths(shards_dir, base, idx);
++			const bool s_arch = fs::is_file(shard_paths.archive);
++			const bool s_id = fs::is_file(shard_paths.identity);
++			std::string s_id_text;
++			if (s_id)
++			{
++				fs::file f(shard_paths.identity);
++				s_id_text = f ? f.to_string() : std::string{};
++			}
++
++			if (pipeline_cache::check_archive(s_arch, s_id, s_id_text, m_identity_text) == pipeline_cache::archive_state::usable)
++			{
++				std::string error;
++				if (object shard = open_pipeline_archive(device, shard_paths.archive, error))
++				{
++					fs::stat_t st{};
++					const u64 sz = fs::get_stat(shard_paths.archive, st) ? st.size : umax;
++					if (sz < smallest_bytes)
++					{
++						smallest_bytes = sz;
++						smallest_shard = idx;
++					}
++					m_lookup_archives.push_back(std::move(shard));
++					continue;
++				}
++				fs::remove_file(shard_paths.archive);
++			}
++
++			if (s_arch)
++			{
++				fs::remove_file(shard_paths.archive);
++			}
++			if (s_id)
++			{
++				fs::remove_file(shard_paths.identity);
++			}
++			if (!free_shard)
++			{
++				free_shard = idx;
++			}
++		}
++
++		if (!m_lookup_archives.empty())
++		{
++			const u32 write_idx = free_shard ? free_shard : smallest_shard;
++			if (fs::create_path(shards_dir))
++			{
++				m_write_paths = make_shard_paths(shards_dir, base, write_idx);
++			}
 +		}
 +
 +		m_serializer = new_pipeline_serializer(device);
@@ -99385,24 +100704,39 @@ index 0000000..bdd1c5d
 +		}
 +		else
 +		{
-+			m_state = m_archive ? state::loaded : state::fresh;
++			m_state = !m_lookup_archives.empty() ? state::loaded : state::fresh;
 +		}
 +
-+		set_pipeline_lookup_archive(m_archive);
++		set_pipeline_lookup_archives(m_lookup_archives);
 +		m_checkpoint_misses = get_pipeline_archive_counters().misses.load();
 +		m_last_checkpoint_us = now_us();
 +		m_forced_pending = false;
-+		m_keep_loaded = false;
 +
 +		if (m_serializer)
 +		{
 +			m_stop = false;
 +			m_request = false;
 +			m_busy = false;
-+			m_worker = std::thread([this]() { worker_main(); });
++			pthread_attr_t attr;
++			if (pthread_attr_init(&attr) == 0)
++			{
++				pthread_attr_setstacksize(&attr, 4u << 20);
++				m_worker_started = (pthread_create(&m_worker, &attr, &pipeline_archive::worker_entry, this) == 0);
++				pthread_attr_destroy(&attr);
++			}
++			else
++			{
++				m_worker_started = (pthread_create(&m_worker, nullptr, &pipeline_archive::worker_entry, this) == 0);
++			}
 +		}
 +
-+		rsx_log.notice("Metal 4 pipeline archive: %s (%s)", state_name(), m_paths.archive);
++		rsx_log.notice("Metal 4 pipeline archive: %s (shards=%zu, write=%s)", state_name(), m_lookup_archives.size(), m_write_paths.archive);
++	}
++
++	void* pipeline_archive::worker_entry(void* arg)
++	{
++		static_cast<pipeline_archive*>(arg)->worker_main();
++		return nullptr;
 +	}
 +
 +	u64 pipeline_archive::new_pipelines() const
@@ -99417,25 +100751,16 @@ index 0000000..bdd1c5d
 +		m_boot = true;
 +	}
 +
-+	void pipeline_archive::end_boot(bool completed)
++	void pipeline_archive::end_boot(bool /*completed*/)
 +	{
 +		m_boot = false;
-+		if (!completed && m_archive)
-+		{
-+			// The serializer holds only the records rebuilt before the stop: writing it would replace the complete
-+			// archive with a part of it.
-+			m_keep_loaded = true;
-+			rsx_log.notice("Metal 4 pipeline archive: the boot precompile was interrupted, the loaded archive is kept unchanged");
-+			return;
-+		}
-+
 +		m_forced_pending = true;
 +		tick();
 +	}
 +
 +	void pipeline_archive::tick()
 +	{
-+		if (!m_worker.joinable() || m_keep_loaded)
++		if (!m_worker_started)
 +		{
 +			return;
 +		}
@@ -99509,15 +100834,29 @@ index 0000000..bdd1c5d
 +		}
 +	}
 +
-+	void pipeline_archive::write()
++	bool pipeline_archive::checkpoint_now()
 +	{
++		if (!m_serializer || !new_pipelines())
++		{
++			return true;
++		}
++
++		m_previous_misses = m_checkpoint_misses.load();
++		m_checkpoint_misses = get_pipeline_archive_counters().misses.load();
++		m_last_checkpoint_us = now_us();
++		return write();
++	}
++
++	bool pipeline_archive::write()
++	{
++		std::lock_guard write_lock(m_write_mutex);
 +		disk_ops ops(m_serializer);
-+		const auto result = pipeline_cache::write_checkpoint(ops, m_paths, m_identity_text);
++		const auto result = pipeline_cache::write_checkpoint(ops, m_write_paths, m_identity_text);
 +		if (result.ok())
 +		{
 +			g_cache_counters.checkpoints++;
 +			g_cache_counters.checkpoint_bytes += result.bytes;
-+			return;
++			return true;
 +		}
 +
 +		// The pipelines of the failed checkpoint stay new: a later one (rate-limited from now) writes them again.
@@ -99526,15 +100865,16 @@ index 0000000..bdd1c5d
 +		m_last_checkpoint_us = now_us();
 +		log_once("archive-checkpoint", fmt::format("Metal 4 pipeline archive checkpoint failed at its %s step: the previous archive stays",
 +			pipeline_cache::checkpoint_step_name(result.failed)));
++		return false;
 +	}
 +
 +	void pipeline_archive::close()
 +	{
-+		if (!m_worker.joinable())
++		if (!m_worker_started)
 +		{
 +			end_pipeline_capture();
-+			set_pipeline_lookup_archive({});
-+			m_archive.reset();
++			set_pipeline_lookup_archives({});
++			m_lookup_archives.clear();
 +			m_serializer.reset();
 +			return;
 +		}
@@ -99546,7 +100886,7 @@ index 0000000..bdd1c5d
 +		}
 +
 +		m_boot = false;
-+		if (new_pipelines() && !m_keep_loaded)
++		if (new_pipelines())
 +		{
 +			dispatch(true);
 +		}
@@ -99557,21 +100897,22 @@ index 0000000..bdd1c5d
 +			m_stop = true;
 +		}
 +		m_wake.notify_one();
-+		m_worker.join();
++		pthread_join(m_worker, nullptr);
++		m_worker_started = false;
 +
 +		end_pipeline_capture();
-+		set_pipeline_lookup_archive({});
-+		m_archive.reset();
++		set_pipeline_lookup_archives({});
++		m_lookup_archives.clear();
 +		m_serializer.reset();
 +		m_state = state::off;
 +	}
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLPipelineArchive.h b/rpcs3/Emu/RSX/Metal/MTLPipelineArchive.h
 new file mode 100644
-index 0000000..bb01940
+index 0000000..3e9e1c4
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLPipelineArchive.h
-@@ -0,0 +1,93 @@
+@@ -0,0 +1,101 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#pragma once
 +
@@ -99591,7 +100932,9 @@ index 0000000..bb01940
 +#include <condition_variable>
 +#include <mutex>
 +#include <string>
-+#include <thread>
++#include <vector>
++
++#include <pthread.h>
 +
 +namespace mtl
 +{
@@ -99629,22 +100972,24 @@ index 0000000..bb01940
 +		const char* state_name() const;
 +
 +		void begin_boot();  // the boot precompile starts: no checkpoint until end_boot()
-+		// The boot precompile ended: a forced checkpoint of what it compiled. An interrupted one (the emulation stopped)
-+		// rebuilt only part of the records: a loaded archive is then kept as it is for the whole session.
++		// The boot precompile ended: a forced checkpoint of what it compiled. Shards preserve base archives across restarts.
 +		void end_boot(bool completed);
 +		void tick();        // RSX thread, once per frame: never blocks, never writes
++		bool checkpoint_now();
 +		void close();       // the final checkpoint, then the worker stops (blocking)
 +
 +	private:
 +		u64 new_pipelines() const;
 +		void dispatch(bool forced);
++		static void* worker_entry(void* arg);
 +		void worker_main();
-+		void write();
++		bool write();
 +
 +		state m_state = state::off;
 +		object m_serializer;
-+		object m_archive;
++		std::vector<object> m_lookup_archives;
 +		pipeline_cache::archive_paths m_paths;
++		pipeline_cache::archive_paths m_write_paths;
 +		std::string m_identity_text;
 +		pipeline_cache::checkpoint_policy m_policy{};
 +
@@ -99653,17 +100998,21 @@ index 0000000..bb01940
 +		std::atomic<u64> m_previous_misses{0};
 +		std::atomic<u64> m_last_checkpoint_us{0};
 +		std::atomic<bool> m_boot{false};
-+		bool m_keep_loaded = false;     // an interrupted boot over a loaded archive: no checkpoint this session
 +		bool m_forced_pending = false;  // RSX thread only
 +
-+		std::thread m_worker;
++		pthread_t m_worker{};
++		bool m_worker_started = false;
 +		std::mutex m_mutex;
++		std::mutex m_write_mutex;
 +		std::condition_variable m_wake;
 +		std::condition_variable m_idle;
 +		bool m_request = false;   // guarded by m_mutex
 +		bool m_busy = false;      // guarded by m_mutex
 +		bool m_stop = false;      // guarded by m_mutex
 +	};
++
++	void set_active_pipeline_archive(pipeline_archive* archive);
++	bool background_checkpoint_pipeline_archive() noexcept;
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLPipelineCache.h b/rpcs3/Emu/RSX/Metal/MTLPipelineCache.h
 new file mode 100644
@@ -100630,15 +101979,22 @@ index 0000000..4973e36
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLProgramBuffer.cpp b/rpcs3/Emu/RSX/Metal/MTLProgramBuffer.cpp
 new file mode 100644
-index 0000000..e0144d4
+index 0000000..d5a8797
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLProgramBuffer.cpp
-@@ -0,0 +1,248 @@
+@@ -0,0 +1,436 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE (M2.2): program cache traits and pipeline builds of the native Metal 4 renderer.
 +
 +#include "stdafx.h"
 +#include "MTLProgramBuffer.h"
++
++#include "Utilities/Thread.h"
++
++#include <condition_variable>
++#include <deque>
++#include <mutex>
++#include <pthread.h>
 +
 +namespace mtl
 +{
@@ -100647,6 +102003,22 @@ index 0000000..e0144d4
 +		pipeline_environment g_environment{};
 +		pipeline_counters g_counters{};
 +		std::atomic<pipeline_build_origin> g_build_origin{ pipeline_build_origin::draw };  // M5
++
++		struct async_compile_job
++		{
++			const vertex_program* vp = nullptr;
++			const fragment_program* fp = nullptr;
++			pipeline_props props{};
++			std::function<program*(std::unique_ptr<program>&)> callback;
++		};
++
++		constexpr usz pipeline_worker_count = 2;
++		std::mutex g_worker_mutex;
++		std::condition_variable g_worker_cv;
++		std::deque<async_compile_job> g_worker_queue;
++		std::array<pthread_t, pipeline_worker_count> g_worker_threads{};
++		usz g_workers_running = 0;
++		bool g_workers_stopping = false;
 +
 +		u32 find_slot(const std::vector<resource_slot>& slots, u32 location, u32 resource_slot::*member)
 +		{
@@ -100659,6 +102031,258 @@ index 0000000..e0144d4
 +			}
 +			return umax;
 +		}
++
++		std::unique_ptr<program> build_pipeline_impl(
++			const vertex_program& vertexProgramData,
++			const fragment_program& fragmentProgramData,
++			const pipeline_props& props)
++		{
++			auto result = std::make_unique<program>();
++
++			object vertex_library;
++			object fragment_library;
++			std::string vertex_entry;
++			std::string fragment_entry;
++
++			// Vertex stage: glslang SPIR-V compile (deferred on first use) + SPIRV-Cross MSL + Metal 4 library.
++			{
++				const bool points = props.topology == static_cast<u8>(topology_class::point);
++				const u32 variant = points ? 1 : 0;
++
++				std::lock_guard lock(vertexProgramData.translation_lock);
++				if (vertexProgramData.spirv.empty() && vertexProgramData.compile_error.empty())
++				{
++					if (!vertexProgramData.Compile())
++					{
++						g_counters.glsl_failures++;
++						rsx_log.error("Metal: vertex program %u: %s", vertexProgramData.id, vertexProgramData.compile_error);
++					}
++				}
++
++				if (vertexProgramData.spirv.empty())
++				{
++					result->error = fmt::format("vertex program %u has no SPIR-V (%s)", vertexProgramData.id, vertexProgramData.compile_error);
++				}
++				else if (const auto& msl = vertexProgramData.get_msl(points); !msl.ok)
++				{
++					g_counters.translation_failures++;
++					result->error = fmt::format("vertex program %u: %s", vertexProgramData.id, msl.error);
++				}
++				else
++				{
++					auto& library = vertexProgramData.library[variant];
++					auto& library_error = vertexProgramData.library_error[variant];
++					if (!library && library_error.empty())
++					{
++						library = compile_library(g_environment.compiler, msl.msl, { g_environment.fast_math, msl.position_invariant }, library_error);
++						if (!library)
++						{
++							g_counters.library_failures++;
++							rsx_log.error("Metal: vertex program %u does not compile: %s", vertexProgramData.id, library_error);
++						}
++					}
++
++					if (library)
++					{
++						vertex_library = library;
++						vertex_entry = msl.entry_point;
++						result->vertex_slots = msl.slots;
++					}
++					else
++					{
++						result->error = fmt::format("vertex program %u: %s", vertexProgramData.id, library_error);
++					}
++				}
++			}
++
++			// Fragment stage: glslang SPIR-V compile (deferred on first use) + SPIRV-Cross MSL + Metal 4 library.
++			if (result->error.empty())
++			{
++				fragment_variant_key key{};
++				key.depth_attachment = !!props.depth_attachment;
++				key.stencil_attachment = !!props.stencil_attachment;
++				// Only outputs with a colour attachment (MoltenVK's enable_frag_output_mask); alpha-to-coverage needs output 0.
++				key.color_output_mask = props.color_count ? ((1u << props.color_count) - 1) : (props.alpha_to_coverage ? 1u : 0u);
++				// M4: MSAA sample mask and per-sample shading (pipeline_props, VK set_multisample_state)
++				key.sample_mask = (props.sample_mask == 0xffff) ? 0xffffffffu : props.sample_mask;
++				key.sample_rate_shading = !!props.sample_shading;
++
++				std::lock_guard lock(fragmentProgramData.translation_lock);
++				if (fragmentProgramData.spirv.empty() && fragmentProgramData.compile_error.empty())
++				{
++					if (!fragmentProgramData.Compile())
++					{
++						g_counters.glsl_failures++;
++						rsx_log.error("Metal: fragment program %u: %s", fragmentProgramData.id, fragmentProgramData.compile_error);
++					}
++				}
++
++				if (fragmentProgramData.spirv.empty())
++				{
++					result->error = fmt::format("fragment program %u has no SPIR-V (%s)", fragmentProgramData.id, fragmentProgramData.compile_error);
++				}
++				else if (auto& variant = fragmentProgramData.get_variant(key); !variant.msl.ok)
++				{
++					g_counters.translation_failures++;
++					result->error = fmt::format("fragment program %u: %s", fragmentProgramData.id, variant.msl.error);
++				}
++				else
++				{
++					if (!variant.library && variant.library_error.empty())
++					{
++						variant.library = compile_library(g_environment.compiler, variant.msl.msl, { g_environment.fast_math, false }, variant.library_error);
++						if (!variant.library)
++						{
++							g_counters.library_failures++;
++							rsx_log.error("Metal: fragment program %u does not compile: %s", fragmentProgramData.id, variant.library_error);
++						}
++					}
++
++					if (variant.library)
++					{
++						fragment_library = variant.library;
++						fragment_entry = variant.msl.entry_point;
++						result->fragment_slots = variant.msl.slots;
++					}
++					else
++					{
++						result->error = fmt::format("fragment program %u: %s", fragmentProgramData.id, variant.library_error);
++					}
++				}
++			}
++
++			if (result->error.empty())
++			{
++				render_pipeline_descriptor desc{};
++				desc.vertex_library = vertex_library;
++				desc.fragment_library = fragment_library;
++				desc.vertex_function = vertex_entry;
++				desc.fragment_function = fragment_entry;
++				for (u32 index = 0; index < props.color_count && index < props.color.size(); ++index)
++				{
++					desc.color[index] = props.color[index].attachment_state();
++				}
++				desc.sample_count = props.sample_count;
++				desc.alpha_to_coverage = !!props.alpha_to_coverage;
++				desc.alpha_to_one = !!props.alpha_to_one;
++				desc.input_topology = props.topology;
++				desc.label = fmt::format("RSX vp%u fp%u", vertexProgramData.id, fragmentProgramData.id);
++
++				std::string error;
++				result->pipeline = new_render_pipeline(g_environment.compiler, desc, error);
++				if (result->pipeline)
++				{
++					g_counters.pipelines++;
++					// M5
++					(g_build_origin.load(std::memory_order_relaxed) == pipeline_build_origin::boot ? g_counters.boot_pipelines : g_counters.draw_pipelines)++;
++				}
++				else
++				{
++					result->error = fmt::format("pipeline vp%u fp%u: %s", vertexProgramData.id, fragmentProgramData.id, error);
++				}
++			}
++
++			result->build_slot_tables();
++
++			if (!result->error.empty())
++			{
++				g_counters.pipeline_failures++;
++				rsx_log.error("Metal: %s", result->error);
++			}
++
++			return result;
++		}
++
++		void* pipeline_worker_entry(void*)
++		{
++			while (true)
++			{
++				async_compile_job job;
++				{
++					std::unique_lock lock(g_worker_mutex);
++					g_worker_cv.wait(lock, []() { return !g_worker_queue.empty() || g_workers_stopping; });
++					if (g_workers_stopping && g_worker_queue.empty())
++					{
++						break;
++					}
++					if (g_workers_stopping)
++					{
++						g_worker_queue.clear();
++						break;
++					}
++
++					job = std::move(g_worker_queue.front());
++					g_worker_queue.pop_front();
++				}
++
++				if (job.vp && job.fp && job.callback)
++				{
++					auto result = build_pipeline_impl(*job.vp, *job.fp, job.props);
++					job.callback(result);
++				}
++			}
++			return nullptr;
++		}
++	}
++
++	void init_pipeline_workers()
++	{
++		std::lock_guard lock(g_worker_mutex);
++		if (g_workers_running > 0)
++		{
++			return;
++		}
++
++		g_workers_stopping = false;
++		g_worker_queue.clear();
++
++		pthread_attr_t attr;
++		const bool has_attr = (pthread_attr_init(&attr) == 0);
++		if (has_attr)
++		{
++			pthread_attr_setstacksize(&attr, 4u << 20);
++		}
++
++		for (usz i = 0; i < pipeline_worker_count; ++i)
++		{
++			if (pthread_create(&g_worker_threads[i], has_attr ? &attr : nullptr, &pipeline_worker_entry, nullptr) == 0)
++			{
++				++g_workers_running;
++			}
++		}
++
++		if (has_attr)
++		{
++			pthread_attr_destroy(&attr);
++		}
++	}
++
++	void shutdown_pipeline_workers()
++	{
++		usz count = 0;
++		std::array<pthread_t, pipeline_worker_count> threads{};
++		{
++			std::lock_guard lock(g_worker_mutex);
++			if (g_workers_running == 0)
++			{
++				g_worker_queue.clear();
++				return;
++			}
++			g_workers_stopping = true;
++			g_worker_queue.clear();
++			count = g_workers_running;
++			threads = g_worker_threads;
++		}
++		g_worker_cv.notify_all();
++
++		for (usz i = 0; i < count; ++i)
++		{
++			pthread_join(threads[i], nullptr);
++		}
++
++		std::lock_guard lock(g_worker_mutex);
++		g_workers_running = 0;
++		g_workers_stopping = false;
 +	}
 +
 +	void set_pipeline_environment(const pipeline_environment& environment)
@@ -100681,23 +102305,70 @@ index 0000000..e0144d4
 +		g_build_origin.store(origin, std::memory_order_relaxed);  // M5
 +	}
 +
-+	u32 program::vertex_buffer_slot(u32 location) const { return find_slot(vertex_slots, location, &resource_slot::buffer); }
-+	u32 program::vertex_texture_slot(u32 location) const { return find_slot(vertex_slots, location, &resource_slot::texture); }
-+	u32 program::vertex_sampler_slot(u32 location) const { return find_slot(vertex_slots, location, &resource_slot::sampler); }
-+	u32 program::fragment_buffer_slot(u32 location) const { return find_slot(fragment_slots, location, &resource_slot::buffer); }
-+	u32 program::fragment_texture_slot(u32 location) const { return find_slot(fragment_slots, location, &resource_slot::texture); }
-+	u32 program::fragment_sampler_slot(u32 location) const { return find_slot(fragment_slots, location, &resource_slot::sampler); }
-+
-+	bool program::fragment_reads_push_constants() const
++	void program::build_slot_tables()
 +	{
++		m_vs_buf_slots.fill(umax);
++		m_vs_tex_slots.fill(umax);
++		m_vs_smp_slots.fill(umax);
++		m_fs_buf_slots.fill(umax);
++		m_fs_tex_slots.fill(umax);
++		m_fs_smp_slots.fill(umax);
++		m_fs_reads_push_constants = false;
++
++		for (const auto& slot : vertex_slots)
++		{
++			if (slot.type != glsl::input_type_push_constant && slot.location < fast_slot_count)
++			{
++				if (slot.buffer != umax) m_vs_buf_slots[slot.location] = slot.buffer;
++				if (slot.texture != umax) m_vs_tex_slots[slot.location] = slot.texture;
++				if (slot.sampler != umax) m_vs_smp_slots[slot.location] = slot.sampler;
++			}
++		}
++
 +		for (const auto& slot : fragment_slots)
 +		{
 +			if (slot.type == glsl::input_type_push_constant)
 +			{
-+				return slot.used;
++				if (slot.used) m_fs_reads_push_constants = true;
++				continue;
++			}
++			if (slot.location < fast_slot_count)
++			{
++				if (slot.buffer != umax) m_fs_buf_slots[slot.location] = slot.buffer;
++				if (slot.texture != umax) m_fs_tex_slots[slot.location] = slot.texture;
++				if (slot.sampler != umax) m_fs_smp_slots[slot.location] = slot.sampler;
 +			}
 +		}
-+		return false;
++	}
++
++	u32 program::vertex_buffer_slot(u32 location) const
++	{
++		return location < fast_slot_count ? m_vs_buf_slots[location] : find_slot(vertex_slots, location, &resource_slot::buffer);
++	}
++
++	u32 program::vertex_texture_slot(u32 location) const
++	{
++		return location < fast_slot_count ? m_vs_tex_slots[location] : find_slot(vertex_slots, location, &resource_slot::texture);
++	}
++
++	u32 program::vertex_sampler_slot(u32 location) const
++	{
++		return location < fast_slot_count ? m_vs_smp_slots[location] : find_slot(vertex_slots, location, &resource_slot::sampler);
++	}
++
++	u32 program::fragment_buffer_slot(u32 location) const
++	{
++		return location < fast_slot_count ? m_fs_buf_slots[location] : find_slot(fragment_slots, location, &resource_slot::buffer);
++	}
++
++	u32 program::fragment_texture_slot(u32 location) const
++	{
++		return location < fast_slot_count ? m_fs_tex_slots[location] : find_slot(fragment_slots, location, &resource_slot::texture);
++	}
++
++	u32 program::fragment_sampler_slot(u32 location) const
++	{
++		return location < fast_slot_count ? m_fs_smp_slots[location] : find_slot(fragment_slots, location, &resource_slot::sampler);
 +	}
 +
 +	void MTLTraits::recompile_fragment_program(const RSXFragmentProgram& RSXFP, fragment_program_type& fragmentProgramData, usz ID)
@@ -100705,12 +102376,6 @@ index 0000000..e0144d4
 +		fragmentProgramData.Decompile(RSXFP, g_environment.caps);
 +		fragmentProgramData.id = static_cast<u32>(ID);
 +		g_counters.fragment_programs++;
-+
-+		if (!fragmentProgramData.Compile())
-+		{
-+			g_counters.glsl_failures++;
-+			rsx_log.error("Metal: fragment program %u: %s", fragmentProgramData.id, fragmentProgramData.compile_error);
-+		}
 +	}
 +
 +	void MTLTraits::recompile_vertex_program(const RSXVertexProgram& RSXVP, vertex_program_type& vertexProgramData, usz ID)
@@ -100718,12 +102383,6 @@ index 0000000..e0144d4
 +		vertexProgramData.Decompile(RSXVP, g_environment.caps);
 +		vertexProgramData.id = static_cast<u32>(ID);
 +		g_counters.vertex_programs++;
-+
-+		if (!vertexProgramData.Compile())
-+		{
-+			g_counters.glsl_failures++;
-+			rsx_log.error("Metal: vertex program %u: %s", vertexProgramData.id, vertexProgramData.compile_error);
-+		}
 +	}
 +
 +	void MTLTraits::validate_pipeline_properties(const vertex_program_type&, const fragment_program_type& fp, pipeline_properties& properties)
@@ -100742,152 +102401,30 @@ index 0000000..e0144d4
 +		const vertex_program_type& vertexProgramData,
 +		const fragment_program_type& fragmentProgramData,
 +		const pipeline_properties& pipelineProperties,
-+		bool /*compile_async*/,
++		bool compile_async,
 +		std::function<pipeline_type*(pipeline_storage_type&)> callback)
 +	{
-+		auto result = std::make_unique<program>();
-+		const auto& props = pipelineProperties;
-+
-+		object vertex_library;
-+		object fragment_library;
-+		std::string vertex_entry;
-+		std::string fragment_entry;
-+
-+		// Vertex stage: one translation per primitive class, one library per translation.
++		if (compile_async)
 +		{
-+			const bool points = props.topology == static_cast<u8>(topology_class::point);
-+			const u32 variant = points ? 1 : 0;
-+
-+			std::lock_guard lock(vertexProgramData.translation_lock);
-+			if (vertexProgramData.spirv.empty())
++			std::lock_guard lock(g_worker_mutex);
++			if (g_workers_running > 0 && !g_workers_stopping)
 +			{
-+				result->error = fmt::format("vertex program %u has no SPIR-V (%s)", vertexProgramData.id, vertexProgramData.compile_error);
-+			}
-+			else if (const auto& msl = vertexProgramData.get_msl(points); !msl.ok)
-+			{
-+				g_counters.translation_failures++;
-+				result->error = fmt::format("vertex program %u: %s", vertexProgramData.id, msl.error);
-+			}
-+			else
-+			{
-+				auto& library = vertexProgramData.library[variant];
-+				auto& library_error = vertexProgramData.library_error[variant];
-+				if (!library && library_error.empty())
-+				{
-+					library = compile_library(g_environment.compiler, msl.msl, { g_environment.fast_math, msl.position_invariant }, library_error);
-+					if (!library)
-+					{
-+						g_counters.library_failures++;
-+						rsx_log.error("Metal: vertex program %u does not compile: %s", vertexProgramData.id, library_error);
-+					}
-+				}
-+
-+				if (library)
-+				{
-+					vertex_library = library;
-+					vertex_entry = msl.entry_point;
-+					result->vertex_slots = msl.slots;
-+				}
-+				else
-+				{
-+					result->error = fmt::format("vertex program %u: %s", vertexProgramData.id, library_error);
-+				}
++				g_worker_queue.push_back({ &vertexProgramData, &fragmentProgramData, pipelineProperties, std::move(callback) });
++				g_worker_cv.notify_one();
++				return nullptr;
 +			}
 +		}
 +
-+		// Fragment stage: one translation per render-pass variant.
-+		if (result->error.empty())
-+		{
-+			fragment_variant_key key{};
-+			key.depth_attachment = !!props.depth_attachment;
-+			key.stencil_attachment = !!props.stencil_attachment;
-+			// Only outputs with a colour attachment (MoltenVK's enable_frag_output_mask); alpha-to-coverage needs output 0.
-+			key.color_output_mask = props.color_count ? ((1u << props.color_count) - 1) : (props.alpha_to_coverage ? 1u : 0u);
-+			// M4: MSAA sample mask and per-sample shading (pipeline_props, VK set_multisample_state)
-+			key.sample_mask = (props.sample_mask == 0xffff) ? 0xffffffffu : props.sample_mask;
-+			key.sample_rate_shading = !!props.sample_shading;
-+
-+			std::lock_guard lock(fragmentProgramData.translation_lock);
-+			if (fragmentProgramData.spirv.empty())
-+			{
-+				result->error = fmt::format("fragment program %u has no SPIR-V (%s)", fragmentProgramData.id, fragmentProgramData.compile_error);
-+			}
-+			else if (auto& variant = fragmentProgramData.get_variant(key); !variant.msl.ok)
-+			{
-+				g_counters.translation_failures++;
-+				result->error = fmt::format("fragment program %u: %s", fragmentProgramData.id, variant.msl.error);
-+			}
-+			else
-+			{
-+				if (!variant.library && variant.library_error.empty())
-+				{
-+					variant.library = compile_library(g_environment.compiler, variant.msl.msl, { g_environment.fast_math, false }, variant.library_error);
-+					if (!variant.library)
-+					{
-+						g_counters.library_failures++;
-+						rsx_log.error("Metal: fragment program %u does not compile: %s", fragmentProgramData.id, variant.library_error);
-+					}
-+				}
-+
-+				if (variant.library)
-+				{
-+					fragment_library = variant.library;
-+					fragment_entry = variant.msl.entry_point;
-+					result->fragment_slots = variant.msl.slots;
-+				}
-+				else
-+				{
-+					result->error = fmt::format("fragment program %u: %s", fragmentProgramData.id, variant.library_error);
-+				}
-+			}
-+		}
-+
-+		if (result->error.empty())
-+		{
-+			render_pipeline_descriptor desc{};
-+			desc.vertex_library = vertex_library;
-+			desc.fragment_library = fragment_library;
-+			desc.vertex_function = vertex_entry;
-+			desc.fragment_function = fragment_entry;
-+			for (u32 index = 0; index < props.color_count && index < props.color.size(); ++index)
-+			{
-+				desc.color[index] = props.color[index].attachment_state();
-+			}
-+			desc.sample_count = props.sample_count;
-+			desc.alpha_to_coverage = !!props.alpha_to_coverage;
-+			desc.alpha_to_one = !!props.alpha_to_one;
-+			desc.input_topology = props.topology;
-+			desc.label = fmt::format("RSX vp%u fp%u", vertexProgramData.id, fragmentProgramData.id);
-+
-+			std::string error;
-+			result->pipeline = new_render_pipeline(g_environment.compiler, desc, error);
-+			if (result->pipeline)
-+			{
-+				g_counters.pipelines++;
-+				// M5
-+				(g_build_origin.load(std::memory_order_relaxed) == pipeline_build_origin::boot ? g_counters.boot_pipelines : g_counters.draw_pipelines)++;
-+			}
-+			else
-+			{
-+				result->error = fmt::format("pipeline vp%u fp%u: %s", vertexProgramData.id, fragmentProgramData.id, error);
-+			}
-+		}
-+
-+		if (!result->error.empty())
-+		{
-+			g_counters.pipeline_failures++;
-+			rsx_log.error("Metal: %s", result->error);
-+		}
-+
++		auto result = build_pipeline_impl(vertexProgramData, fragmentProgramData, pipelineProperties);
 +		return callback(result);
 +	}
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLProgramBuffer.h b/rpcs3/Emu/RSX/Metal/MTLProgramBuffer.h
 new file mode 100644
-index 0000000..6c61986
+index 0000000..4a2cbd0
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLProgramBuffer.h
-@@ -0,0 +1,145 @@
+@@ -0,0 +1,162 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#pragma once
 +
@@ -100907,6 +102444,7 @@ index 0000000..6c61986
 +#include "MTLShaderTranslator.h"
 +#include "MTLVertexProgram.h"
 +
++#include <array>
 +#include <atomic>
 +#include <functional>
 +#include <memory>
@@ -100951,15 +102489,22 @@ index 0000000..6c61986
 +	};
 +	void set_pipeline_build_origin(pipeline_build_origin origin);
 +
++	// Dedicated async pipeline compiler worker pool (4 MiB Darwin stack per worker).
++	void init_pipeline_workers();
++	void shutdown_pipeline_workers();
++
 +	// A linked program: the render pipeline state for one key, with both stages' argument-table slots.
 +	class program
 +	{
 +	public:
++		static constexpr u32 fast_slot_count = 64;
++
 +		object pipeline;
 +		std::vector<resource_slot> vertex_slots;
 +		std::vector<resource_slot> fragment_slots;
 +		std::string error;
 +
++		void build_slot_tables();
 +		bool valid() const { return !!pipeline; }
 +
 +		// The Metal slot of a GLSL (set, binding) of each stage, or umax when the stage does not declare it.
@@ -100969,7 +102514,16 @@ index 0000000..6c61986
 +		u32 fragment_buffer_slot(u32 location) const;
 +		u32 fragment_texture_slot(u32 location) const;
 +		u32 fragment_sampler_slot(u32 location) const;
-+		bool fragment_reads_push_constants() const;
++		bool fragment_reads_push_constants() const { return m_fs_reads_push_constants; }
++
++	private:
++		std::array<u32, fast_slot_count> m_vs_buf_slots{};
++		std::array<u32, fast_slot_count> m_vs_tex_slots{};
++		std::array<u32, fast_slot_count> m_vs_smp_slots{};
++		std::array<u32, fast_slot_count> m_fs_buf_slots{};
++		std::array<u32, fast_slot_count> m_fs_tex_slots{};
++		std::array<u32, fast_slot_count> m_fs_smp_slots{};
++		bool m_fs_reads_push_constants = false;
 +	};
 +
 +	struct MTLTraits
@@ -101035,10 +102589,10 @@ index 0000000..6c61986
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLQueries.cpp b/rpcs3/Emu/RSX/Metal/MTLQueries.cpp
 new file mode 100644
-index 0000000..c0c9077
+index 0000000..3888376
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLQueries.cpp
-@@ -0,0 +1,522 @@
+@@ -0,0 +1,533 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE (M4): ZCULL occlusion queries of the native Metal 4 renderer (see MTLQueries.h), and what the
 +// Vulkan renderer does around them: ZCULL sync hints, report pages, semaphore waits and native UI flips.
@@ -101067,7 +102621,9 @@ index 0000000..c0c9077
 +{
 +	m_query_buffer = mtl::new_buffer(m_device, static_cast<u64>(query_slot_count) * sizeof(u64), mtl::storage_mode::shared);
 +	ensure(m_query_buffer, "Metal visibility result buffer");
-+	std::memset(mtl::buffer_contents(m_query_buffer), 0, static_cast<usz>(query_slot_count) * sizeof(u64));
++	m_query_buffer_ptr = static_cast<u64*>(mtl::buffer_contents(m_query_buffer));
++	ensure(m_query_buffer_ptr, "Metal visibility result buffer contents");
++	std::memset(m_query_buffer_ptr, 0, static_cast<usz>(query_slot_count) * sizeof(u64));
 +	m_commands.make_resident(m_query_buffer);
 +
 +	m_query_slots.reset(query_slot_count);
@@ -101084,6 +102640,7 @@ index 0000000..c0c9077
 +{
 +	m_query_records.clear();
 +	m_query_slots.reset(0);
++	m_query_buffer_ptr = nullptr;
 +	m_commands.dispose(std::move(m_query_buffer), true);
 +	m_active_query_info = nullptr;
 +	m_occlusion_query_active = false;
@@ -101093,7 +102650,7 @@ index 0000000..c0c9077
 +u64 MTLGSRender::query_slot_value(u32 slot) const
 +{
 +	// Read after the submission that writes the slot has signalled (an acquire fence follows every completion read).
-+	return static_cast<const volatile u64*>(mtl::buffer_contents(m_query_buffer))[slot];
++	return m_query_buffer_ptr ? static_cast<const volatile u64*>(m_query_buffer_ptr)[slot] : 0;
 +}
 +
 +bool MTLGSRender::query_segment_open() const
@@ -101206,7 +102763,10 @@ index 0000000..c0c9077
 +	ensure(slot != umax, "Metal: no visibility slot after reserve_query_slot");
 +
 +	// Not written by the GPU any more (its submission completed): zeroed, then accumulated into by this encoder.
-+	static_cast<volatile u64*>(mtl::buffer_contents(m_query_buffer))[slot] = 0;
++	if (m_query_buffer_ptr)
++	{
++		static_cast<volatile u64*>(m_query_buffer_ptr)[slot] = 0;
++	}
 +
 +	record.segments.push_back({ slot, fence });
 +	record.has_data = true;
@@ -101457,6 +103017,11 @@ index 0000000..c0c9077
 +
 +#ifdef RPCS3_IOS
 +// M5: the iOS ZCULL hooks of VKGSRender (RSXZCULL.h, ios/IOSZcullWatched.h).
++
++bool MTLGSRender::ios_is_renderpass_open() const
++{
++	return m_commands.kind() == mtl::command_context::encoder_kind::render;
++}
 +
 +u64 MTLGSRender::ios_open_cb_serial(rsx::reports::occlusion_query_info* query)
 +{
@@ -101804,10 +103369,10 @@ index 0000000..813a77e
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLRenderTargets.cpp b/rpcs3/Emu/RSX/Metal/MTLRenderTargets.cpp
 new file mode 100644
-index 0000000..37a96c8
+index 0000000..6251fc8
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLRenderTargets.cpp
-@@ -0,0 +1,765 @@
+@@ -0,0 +1,766 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE (M2.2): render targets of the native Metal 4 renderer (VKRenderTargets.cpp counterpart).
 +
@@ -102123,6 +103688,7 @@ index 0000000..37a96c8
 +		ctx.begin_render(pass, 0, "surface clear");
 +		ctx.end_encoder();
 +
++		mark_modified();
 +		state_flags &= ~rsx::surface_state_flags::erase_bkgnd;
 +		g_surface_counters.cleared++;
 +	}
@@ -102907,10 +104473,10 @@ index 0000000..98890ef
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLResolve.cpp b/rpcs3/Emu/RSX/Metal/MTLResolve.cpp
 new file mode 100644
-index 0000000..e4dd48b
+index 0000000..b80a0d5
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLResolve.cpp
-@@ -0,0 +1,370 @@
+@@ -0,0 +1,379 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE (M4): MSAA resolve and unresolve (VKResolveHelper.cpp, VKRenderTargets.cpp resolve/unresolve).
 +
@@ -103145,6 +104711,14 @@ index 0000000..e4dd48b
 +		const object* depth_stencil = depth ? (stencil ? &m_depth_stencil_state : &m_depth_state) : nullptr;
 +		draw_transfer_quad(ctx, pass_desc, unresolve ? "MSAA unresolve" : "MSAA resolve", pipeline, depth_stencil, m_table, stage_fragment,
 +			0, 0, width, height);
++		if (unresolve)
++		{
++			surface.mark_modified();
++		}
++		else
++		{
++			resolved->mark_modified();
++		}
 +		m4_count(unresolve ? get_m4_counters().unresolves : get_m4_counters().resolves);
 +		return true;
 +	}
@@ -103265,6 +104839,7 @@ index 0000000..e4dd48b
 +
 +		ctx.begin_render(pass, 0, "surface resolve clear");
 +		ctx.end_encoder();
++		resolved->mark_modified();
 +	}
 +
 +	const object& render_target::texture_for(rsx::surface_access access) const
@@ -103788,10 +105363,10 @@ index 0000000..d6fb3a1
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLTexture.cpp b/rpcs3/Emu/RSX/Metal/MTLTexture.cpp
 new file mode 100644
-index 0000000..abd9090
+index 0000000..5edc978
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLTexture.cpp
-@@ -0,0 +1,719 @@
+@@ -0,0 +1,754 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE (M3.1): images, views and the CPU upload path of the native Metal 4 renderer
 +// (vkutils/image.cpp and VKTexture.cpp upload_image counterparts).
@@ -103818,6 +105393,7 @@ index 0000000..abd9090
 +	{
 +		command_context* g_command_context = nullptr;
 +		texture_counters g_texture_counters{};
++		std::atomic<u64> g_next_image_uid{1};
 +
 +		texture_view_descriptor make_view_descriptor(const image& img, pixel_format format, const component_map& swizzle)
 +		{
@@ -103929,14 +105505,45 @@ index 0000000..abd9090
 +		texture_width = desc.width;
 +		texture_height = desc.height;
 +		texture_depth = desc.depth;
-+		mip_count = desc.mip_levels;
-+		layer_count = (desc.type == texture_type::type_cube) ? 6 : desc.array_length;
-+		sample_count = static_cast<u8>(desc.sample_count);
++		mip_count = std::max(desc.mip_levels, 1u);
++		layer_count = (desc.type == texture_type::type_cube) ? 6 : std::max(desc.array_length, 1u);
++		sample_count = static_cast<u8>(std::max(desc.sample_count, 1u));
 +		usage = desc.usage;
 +		image_format_class = format_class;
++		m_storage = desc.storage;
++		m_uid = g_next_image_uid.fetch_add(1, std::memory_order_relaxed);
++		m_write_generation = 1;
++		{
++			const bool compressed = is_compressed_format(native_format);
++			const u64 unit = compressed ? get_block_size(native_format) : std::max(get_texel_size(native_format), 4u);
++			const u64 rw = compressed ? utils::aligned_div<u64>(texture_width, 4) : texture_width;
++			const u64 rh = compressed ? utils::aligned_div<u64>(texture_height, 4) : texture_height;
++			u64 bytes = rw * unit * rh * std::max<u64>(texture_depth, 1) * std::max<u64>(layer_count, 1) * std::max<u64>(sample_count, 1);
++			if (mip_count > 1)
++			{
++				bytes += bytes / 3;
++			}
++			m_estimated_bytes = std::max<u64>(bytes, 4096);
++		}
 +		ctx.make_resident(texture);
 +		g_texture_counters.images_created++;
 +		return true;
++	}
++
++	bool image::matches_descriptor(const texture_descriptor& d) const noexcept
++	{
++		const u32 d_layers = (d.type == texture_type::type_cube) ? 6u : std::max(d.array_length, 1u);
++		return texture &&
++			type == d.type &&
++			native_format == d.format &&
++			texture_width == d.width &&
++			texture_height == d.height &&
++			texture_depth == d.depth &&
++			mip_count == std::max(d.mip_levels, 1u) &&
++			layer_count == d_layers &&
++			sample_count == static_cast<u8>(std::max(d.sample_count, 1u)) &&
++			usage == d.usage &&
++			m_storage == d.storage;
 +	}
 +
 +	u32 image::aspect() const
@@ -104232,6 +105839,7 @@ index 0000000..abd9090
 +
 +		// The scope ends the encoder: the next user of this texture opens a new one, whose queue barrier waits for
 +		// these copies.
++		dst->mark_modified();
 +	}
 +
 +	bool upload_tiled_image(command_context& ctx, data_heap& heap, image* dst, u32 tile_base, u32 tile_size, u32 tile_pitch, u8 tile_bank,
@@ -104374,6 +105982,7 @@ index 0000000..abd9090
 +		g_texture_counters.uploads++;
 +		g_texture_counters.upload_bytes += linear_length;
 +		m4_count(get_m4_counters().tile_decodes);
++		dst->mark_modified();
 +		return true;
 +	}
 +
@@ -104381,6 +105990,7 @@ index 0000000..abd9090
 +	{
 +		ensure(dst && dst->texture);
 +		g_texture_counters.clears++;
++		dst->mark_modified();
 +
 +		if (dst->is_depth())
 +		{
@@ -104513,10 +106123,10 @@ index 0000000..abd9090
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLTexture.h b/rpcs3/Emu/RSX/Metal/MTLTexture.h
 new file mode 100644
-index 0000000..2a1e893
+index 0000000..b4ceac3
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLTexture.h
-@@ -0,0 +1,257 @@
+@@ -0,0 +1,267 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#pragma once
 +
@@ -104671,6 +106281,12 @@ index 0000000..2a1e893
 +		u8 samples() const { return sample_count; }
 +		pixel_format format() const { return native_format; }
 +		rsx::format_class format_class() const { return image_format_class; }
++		storage_mode storage() const noexcept { return m_storage; }
++		u64 uid() const noexcept { return m_uid; }
++		u64 write_generation() const noexcept { return m_write_generation; }
++		void mark_modified() const noexcept { ++m_write_generation; }
++		u64 estimated_byte_size() const noexcept { return m_estimated_bytes; }
++		bool matches_descriptor(const texture_descriptor& d) const noexcept;
 +		u32 aspect() const;
 +		bool is_depth() const { return is_depth_format(native_format); }
 +		bool has_stencil_aspect() const { return has_stencil(native_format); }
@@ -104694,6 +106310,10 @@ index 0000000..2a1e893
 +		std::unordered_map<u64, std::unique_ptr<image_view>> m_views;
 +		image_view* m_last_view = nullptr;
 +		u64 m_last_view_key = 0;
++		u64 m_uid = 0;
++		mutable u64 m_write_generation = 1;
++		storage_mode m_storage = storage_mode::private_;
++		u64 m_estimated_bytes = 0;
 +	};
 +
 +	// Uploads guest subresources (rsx::get_subresources_layout) into an image, in the compute encoder of ctx.
@@ -104776,10 +106396,10 @@ index 0000000..2a1e893
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp b/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp
 new file mode 100644
-index 0000000..f819f2a
+index 0000000..e280d37
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp
-@@ -0,0 +1,1369 @@
+@@ -0,0 +1,1480 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE (M3.1): the Metal 4 backend of the common texture cache (VKTextureCache.cpp counterpart).
 +
@@ -105461,7 +107081,90 @@ index 0000000..f819f2a
 +
 +	void texture_cache::clear()
 +	{
++		std::deque<std::pair<u64, std::unique_ptr<mtl::image>>> discarded_in_flight;
++		std::vector<std::unique_ptr<mtl::image>> discarded_ready;
++		{
++			std::lock_guard lock(m_recycle_mutex);
++			discarded_in_flight = std::move(m_in_flight_recycled);
++			discarded_ready = std::move(m_recycled_images);
++			m_recycled_bytes = 0;
++		}
++		// Destroy outside m_recycle_mutex so ~image() -> m_commands.dispose(...) never runs under it.
++		discarded_in_flight.clear();
++		discarded_ready.clear();
 +		baseclass::clear();
++	}
++
++	void texture_cache::drain_recycled_images(u64 completed_fence)
++	{
++		constexpr usz max_recycled_count = 128;
++		constexpr u64 max_recycled_bytes = 96ull << 20;
++
++		std::vector<std::unique_ptr<mtl::image>> evicted;
++		{
++			std::lock_guard lock(m_recycle_mutex);
++			while (!m_in_flight_recycled.empty() && m_in_flight_recycled.front().first <= completed_fence)
++			{
++				auto img = std::move(m_in_flight_recycled.front().second);
++				m_in_flight_recycled.pop_front();
++				if (img && img->texture)
++				{
++					m_recycled_bytes += img->estimated_byte_size();
++					m_recycled_images.push_back(std::move(img));
++				}
++			}
++
++			while ((m_recycled_images.size() > max_recycled_count || m_recycled_bytes > max_recycled_bytes) && !m_recycled_images.empty())
++			{
++				const u64 sz = m_recycled_images.front()->estimated_byte_size();
++				m_recycled_bytes = (m_recycled_bytes >= sz) ? (m_recycled_bytes - sz) : 0;
++				evicted.push_back(std::move(m_recycled_images.front()));
++				m_recycled_images.erase(m_recycled_images.begin());
++			}
++		}
++		evicted.clear();
++	}
++
++	std::unique_ptr<mtl::image> texture_cache::acquire_recycled_image(command_context& cmd, u32 gcm_format, texture_type type, u16 width, u16 height, u16 depth, u8 mips)
++	{
++		const pixel_format format = get_compatible_sampler_format(gcm_format, m_supports_bc);
++		if (format == pixel_format::invalid)
++		{
++			return create_image(cmd, gcm_format, type, width, height, depth, mips);
++		}
++
++		texture_descriptor desc{};
++		desc.type = type;
++		desc.format = format;
++		desc.width = std::max<u32>(width, 1);
++		desc.height = std::max<u32>(height, 1);
++		desc.depth = (type == texture_type::type_3d) ? std::max<u32>(depth, 1) : 1;
++		desc.array_length = 1;
++		const u32 largest = std::max({ desc.width, desc.height, desc.depth });
++		const u32 full_chain = 32 - std::countl_zero(largest);
++		desc.mip_levels = std::clamp<u32>(mips, 1, full_chain);
++		desc.usage = usage_shader_read | usage_pixel_format_view | (is_compressed_format(format) ? 0 : usage_render_target);
++		desc.storage = storage_mode::private_;
++
++		drain_recycled_images(cmd.completed());
++		{
++			std::lock_guard lock(m_recycle_mutex);
++			for (auto it = m_recycled_images.rbegin(); it != m_recycled_images.rend(); ++it)
++			{
++				if ((*it)->matches_descriptor(desc))
++				{
++					auto img = std::move(*it);
++					m_recycled_images.erase(std::next(it).base());
++					const u64 sz = img->estimated_byte_size();
++					m_recycled_bytes = (m_recycled_bytes >= sz) ? (m_recycled_bytes - sz) : 0;
++					img->image_format_class = rsx::classify_format(gcm_format);
++					img->mark_modified();
++					return img;
++				}
++			}
++		}
++
++		return create_image(cmd, gcm_format, type, width, height, depth, mips);
 +	}
 +
 +	void texture_cache::destroy()
@@ -105691,7 +107394,7 @@ index 0000000..f819f2a
 +	image_view* texture_cache::create_temporary_subresource_view_impl(command_context& cmd, mtl::image* source, texture_type type,
 +		u32 gcm_format, u16 w, u16 h, u16 d, u8 mips, const rsx::texture_channel_remap_t& remap_vector, const copy_region_descriptor* copy)
 +	{
-+		auto image = create_image(cmd, gcm_format, type, w, h, d, mips);
++		auto image = acquire_recycled_image(cmd, gcm_format, type, w, h, d, mips);
 +		if (!image)
 +		{
 +			// OOM, bail
@@ -105774,8 +107477,18 @@ index 0000000..f819f2a
 +		}
 +		else
 +		{
-+			// VK skips the clear when the copies are proven to cover every texel; a copy refused here (counted)
-+			// would then leave the pool image's previous contents, so the image is always cleared.
++			const bool single_full_2d = (type == texture_type::type_2d && image->mipmaps() == 1 && image->layers() == 1 &&
++				desc.sections_to_copy.size() == 1 &&
++				desc.sections_to_copy.front().dst_x == 0 && desc.sections_to_copy.front().dst_y == 0 &&
++				desc.sections_to_copy.front().dst_w == image->width() && desc.sections_to_copy.front().dst_h == image->height());
++			if (single_full_2d)
++			{
++				if (!copy_transfer_regions_impl(cmd, image, desc.sections_to_copy))
++				{
++					clear_image(cmd, *m_upload_heap, image);
++				}
++				return result;
++			}
 +			clear_image(cmd, *m_upload_heap, image);
 +		}
 +
@@ -105806,8 +107519,21 @@ index 0000000..f819f2a
 +
 +	void texture_cache::release_temporary_subresource(image_view* view)
 +	{
-+		// ~image hands the texture and its views to the deferred release.
-+		std::unique_ptr<mtl::image> image(ensure(view->image()));
++		if (!view || !view->image())
++		{
++			return;
++		}
++		std::unique_ptr<mtl::image> image(view->image());
++		if (command_context* ctx = get_command_context(); ctx &&
++			image->texture &&
++			image->storage() == storage_mode::private_ &&
++			image->samples() == 1 &&
++			image->estimated_byte_size() > 0 &&
++			image->estimated_byte_size() <= (16ull << 20))
++		{
++			std::lock_guard lock(m_recycle_mutex);
++			m_in_flight_recycled.emplace_back(ctx->recording_value(), std::move(image));
++		}
 +	}
 +
 +	void texture_cache::initialize_subresource_from_memory(command_context& cmd, mtl::image* dst, const deferred_subresource& desc, rsx::texture_dimension_extended type) const
@@ -106139,6 +107865,11 @@ index 0000000..f819f2a
 +
 +	void texture_cache::on_frame_end()
 +	{
++		if (command_context* ctx = get_command_context())
++		{
++			drain_recycled_images(ctx->completed());
++		}
++
 +		trim_sections();
 +
 +		if (m_storage.m_unreleased_texture_objects >= m_max_zombie_objects)
@@ -106151,10 +107882,10 @@ index 0000000..f819f2a
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLTextureCache.h b/rpcs3/Emu/RSX/Metal/MTLTextureCache.h
 new file mode 100644
-index 0000000..9e866cf
+index 0000000..6be91d3
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLTextureCache.h
-@@ -0,0 +1,199 @@
+@@ -0,0 +1,208 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#pragma once
 +
@@ -106184,7 +107915,10 @@ index 0000000..9e866cf
 +
 +#include "Emu/RSX/Common/texture_cache.h"
 +
++#include <deque>
 +#include <memory>
++#include <mutex>
++#include <utility>
 +#include <vector>
 +
 +namespace mtl
@@ -106301,8 +108035,14 @@ index 0000000..9e866cf
 +		data_heap* m_upload_heap = nullptr;
 +		bool m_supports_bc = false;
 +		u32 m_dma_batch_depth = 0;   // inside prepare_for_dma_transfers .. cleanup_after_dma_transfers (lock held)
++		std::mutex m_recycle_mutex;
++		std::deque<std::pair<u64, std::unique_ptr<mtl::image>>> m_in_flight_recycled;
++		std::vector<std::unique_ptr<mtl::image>> m_recycled_images;
++		u64 m_recycled_bytes = 0;
 +
 +		void clear();
++		void drain_recycled_images(u64 completed_fence);
++		std::unique_ptr<mtl::image> acquire_recycled_image(command_context& cmd, u32 gcm_format, texture_type type, u16 width, u16 height, u16 depth, u8 mips);
 +
 +		component_map apply_component_mapping_flags(u32 gcm_format, rsx::component_order flags, const rsx::texture_channel_remap_t& remap) const;
 +
@@ -107189,10 +108929,10 @@ index 0000000..f3d8414
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLTypelessCopy.cpp b/rpcs3/Emu/RSX/Metal/MTLTypelessCopy.cpp
 new file mode 100644
-index 0000000..eaef04e
+index 0000000..386509f
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLTypelessCopy.cpp
-@@ -0,0 +1,229 @@
+@@ -0,0 +1,251 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE (M4): the renderer's typeless image copy, VKTexture.cpp vk::copy_image_typeless (declared in
 +// MTLBlit.h; the kernel selection and the steps are described in MTLTypelessCopy.h).
@@ -107318,23 +109058,28 @@ index 0000000..eaef04e
 +
 +		const object& buffer = staging.buffer;
 +		const u64 base = staging.offset;
-+		transfer_scope scope(ctx, "typeless copy");
++		if (ctx.kind() != command_context::encoder_kind::compute)
++		{
++			ctx.end_encoder();
++		}
 +
-+		// 1. vk::copy_image_to_buffer (no byte swap)
++		// 1. vk::copy_image_to_buffer (no byte swap) — fused single compute encoder with intra-encoder barriers
 +		const region src_region{ { sx, sy, 0 }, { sw, sh, 1 } };
-+		const auto src_box = texture_box::make(0, 0, sx, sy, 0, sw, sh);
++		bool last_was_dispatch = false;
 +		switch (src_format)
 +		{
 +		case pixel_format::depth32_float:
 +		{
 +			// D32F -> D16F (e4m12): the depth plane after the packed output, then cs_fconvert_task<f32, f16>
 +			const u64 z32_offset = align256(base + src_n * 2);
-+			copy_texture_to_buffer(scope.for_read(src->texture, src_box), src->texture, 0, 0, src_region, buffer, z32_offset, sw * 4, 0);
-+			scope.split();
-+			if (!tasks->run_fconvert(ctx, compute_kernel::f32_to_f16, buffer, static_cast<u32>(z32_offset), static_cast<u32>(src_n * 4), static_cast<u32>(base)))
++			copy_texture_to_buffer(ctx.compute("typeless copy"), src->texture, 0, 0, src_region, buffer, z32_offset, sw * 4, 0);
++			ctx.intra_compute_barrier(barrier_blit, barrier_dispatch);
++			if (!tasks->run_fconvert(ctx, compute_kernel::f32_to_f16, buffer, static_cast<u32>(z32_offset), static_cast<u32>(src_n * 4), static_cast<u32>(base), true))
 +			{
++				ctx.end_encoder();
 +				return refuse(src, dst, "conversion kernel failure (counted)");
 +			}
++			last_was_dispatch = true;
 +			break;
 +		}
 +		case pixel_format::depth32_float_stencil8:
@@ -107343,33 +109088,41 @@ index 0000000..eaef04e
 +			const u64 packed_length = src_n * 4;
 +			const u64 z_offset = align256(base + packed_length);
 +			const u64 s_offset = align256(z_offset + packed_length);
-+			copy_texture_to_buffer(scope.for_read(src->texture, src_box), src->texture, 0, 0, src_region, buffer, z_offset, sw * 4, 0, blit_depth_from_depth_stencil);
-+			copy_texture_to_buffer(scope.for_read(src->texture, src_box), src->texture, 0, 0, src_region, buffer, s_offset, sw, 0, blit_stencil_from_depth_stencil);
-+			scope.split();
++			copy_texture_to_buffer(ctx.compute("typeless copy"), src->texture, 0, 0, src_region, buffer, z_offset, sw * 4, 0, blit_depth_from_depth_stencil);
++			ctx.intra_compute_barrier(barrier_blit, barrier_blit);
++			copy_texture_to_buffer(ctx.compute("typeless copy"), src->texture, 0, 0, src_region, buffer, s_offset, sw, 0, blit_stencil_from_depth_stencil);
++			ctx.intra_compute_barrier(barrier_blit, barrier_dispatch);
 +
 +			const auto kernel = get_depth_gather_kernel(src->format_class() == rsx::RSX_FORMAT_CLASS_DEPTH24_FLOAT_X8_PACK32);
-+			if (!tasks->run_interleave(ctx, kernel, buffer, static_cast<u32>(base), static_cast<u32>(packed_length), static_cast<u32>(z_offset), static_cast<u32>(s_offset)))
++			if (!tasks->run_interleave(ctx, kernel, buffer, static_cast<u32>(base), static_cast<u32>(packed_length), static_cast<u32>(z_offset), static_cast<u32>(s_offset), true))
 +			{
++				ctx.end_encoder();
 +				return refuse(src, dst, "conversion kernel failure (counted)");
 +			}
++			last_was_dispatch = true;
 +			break;
 +		}
 +		default:
-+			copy_texture_to_buffer(scope.for_read(src->texture, src_box), src->texture, 0, 0, src_region, buffer, base, sw * src_texel, 0);
-+			scope.split();
++			copy_texture_to_buffer(ctx.compute("typeless copy"), src->texture, 0, 0, src_region, buffer, base, sw * src_texel, 0);
++			last_was_dispatch = false;
 +			break;
 +		}
 +
 +		// 2. The byte shuffle between the two layouts
-+		if (shuffle.needed && !tasks->run_shuffle(ctx, shuffle.kernel, buffer, static_cast<u32>(length), static_cast<u32>(base)))
++		if (shuffle.needed)
 +		{
-+			return refuse(src, dst, "conversion kernel failure (counted)");
++			ctx.intra_compute_barrier(last_was_dispatch ? barrier_dispatch : barrier_blit, barrier_dispatch);
++			if (!tasks->run_shuffle(ctx, shuffle.kernel, buffer, static_cast<u32>(length), static_cast<u32>(base), true))
++			{
++				ctx.end_encoder();
++				return refuse(src, dst, "conversion kernel failure (counted)");
++			}
++			last_was_dispatch = true;
 +		}
 +
 +		// 3. vk::copy_buffer_to_image
 +		const size3 dst_size{ dw, dh, 1 };
 +		const origin dst_origin{ dx, dy, dst_z };
-+		const auto dst_box = texture_box::make(dst_level, dst_slice, dx, dy, dst_z, dw, dh);
 +		switch (dst_format)
 +		{
 +		case pixel_format::depth32_float:
@@ -107377,39 +109130,47 @@ index 0000000..eaef04e
 +			// D16F (e4m12) -> D32F through cs_fconvert_task<f16, f32>, then the depth plane
 +			const u64 packed16_length = dst_n * 2;
 +			const u64 z32_offset = align256(base + packed16_length);
-+			if (!tasks->run_fconvert(ctx, compute_kernel::f16_to_f32, buffer, static_cast<u32>(base), static_cast<u32>(packed16_length), static_cast<u32>(z32_offset)))
++			ctx.intra_compute_barrier(last_was_dispatch ? barrier_dispatch : barrier_blit, barrier_dispatch);
++			if (!tasks->run_fconvert(ctx, compute_kernel::f16_to_f32, buffer, static_cast<u32>(base), static_cast<u32>(packed16_length), static_cast<u32>(z32_offset), true))
 +			{
++				ctx.end_encoder();
 +				return refuse(src, dst, "conversion kernel failure (counted)");
 +			}
-+			copy_buffer_to_texture(scope.for_write(dst->texture, dst_box), buffer, z32_offset, dw * 4, 0, dst_size, dst->texture, dst_slice, dst_level, dst_origin);
++			ctx.intra_compute_barrier(barrier_dispatch, barrier_blit);
++			copy_buffer_to_texture(ctx.compute("typeless copy"), buffer, z32_offset, dw * 4, 0, dst_size, dst->texture, dst_slice, dst_level, dst_origin);
 +			break;
 +		}
 +		case pixel_format::depth32_float_stencil8:
 +		{
-+			// The stencil block is cleared, the packed words scattered (cs_scatter_d32x8), then both planes copied in (the
-+			// scope orders the second plane after the first: planes of one image count as one region)
 +			const u64 packed_length = dst_n * 4;
 +			const u64 z_offset = align256(base + packed_length);
 +			const u64 s_offset = align256(z_offset + packed_length);
-+			fill_buffer(scope.encoder(nullptr, {}, nullptr, {}), buffer, s_offset, utils::align<u64>(dst_n, 4), 0);
-+			scope.split();
++			ctx.intra_compute_barrier(last_was_dispatch ? barrier_dispatch : barrier_blit, barrier_blit);
++			fill_buffer(ctx.compute("typeless copy"), buffer, s_offset, utils::align<u64>(dst_n, 4), 0);
++			ctx.intra_compute_barrier((last_was_dispatch ? barrier_dispatch : 0) | barrier_blit, barrier_dispatch);
 +
 +			const auto kernel = get_depth_scatter_kernel(dst->format_class() == rsx::RSX_FORMAT_CLASS_DEPTH24_FLOAT_X8_PACK32);
-+			if (!tasks->run_interleave(ctx, kernel, buffer, static_cast<u32>(base), static_cast<u32>(packed_length), static_cast<u32>(z_offset), static_cast<u32>(s_offset)))
++			if (!tasks->run_interleave(ctx, kernel, buffer, static_cast<u32>(base), static_cast<u32>(packed_length), static_cast<u32>(z_offset), static_cast<u32>(s_offset), true))
 +			{
++				ctx.end_encoder();
 +				return refuse(src, dst, "conversion kernel failure (counted)");
 +			}
 +
-+			copy_buffer_to_texture(scope.for_write(dst->texture, dst_box), buffer, z_offset, dw * 4, 0, dst_size, dst->texture, dst_slice, dst_level, dst_origin,
++			ctx.intra_compute_barrier(barrier_dispatch, barrier_blit);
++			copy_buffer_to_texture(ctx.compute("typeless copy"), buffer, z_offset, dw * 4, 0, dst_size, dst->texture, dst_slice, dst_level, dst_origin,
 +				blit_depth_from_depth_stencil);
-+			copy_buffer_to_texture(scope.for_write(dst->texture, dst_box), buffer, s_offset, dw, 0, dst_size, dst->texture, dst_slice, dst_level, dst_origin,
++			ctx.intra_compute_barrier(barrier_blit, barrier_blit);
++			copy_buffer_to_texture(ctx.compute("typeless copy"), buffer, s_offset, dw, 0, dst_size, dst->texture, dst_slice, dst_level, dst_origin,
 +				blit_stencil_from_depth_stencil);
 +			break;
 +		}
 +		default:
-+			copy_buffer_to_texture(scope.for_write(dst->texture, dst_box), buffer, base, dw * dst_texel, 0, dst_size, dst->texture, dst_slice, dst_level, dst_origin);
++			ctx.intra_compute_barrier(last_was_dispatch ? barrier_dispatch : barrier_blit, barrier_blit);
++			copy_buffer_to_texture(ctx.compute("typeless copy"), buffer, base, dw * dst_texel, 0, dst_size, dst->texture, dst_slice, dst_level, dst_origin);
 +			break;
 +		}
++
++		ctx.end_encoder();
 +
 +		if (uses_kernels)
 +		{
@@ -107419,6 +109180,7 @@ index 0000000..eaef04e
 +		{
 +			get_texture_counters().buffer_bitcasts++;
 +		}
++		dst->mark_modified();
 +		return true;
 +	}
 +}
@@ -107502,10 +109264,10 @@ index 0000000..9dfdff8
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLVertexBuffers.cpp b/rpcs3/Emu/RSX/Metal/MTLVertexBuffers.cpp
 new file mode 100644
-index 0000000..cd2b2e2
+index 0000000..0dc2568
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLVertexBuffers.cpp
-@@ -0,0 +1,221 @@
+@@ -0,0 +1,231 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE (M2.2): vertex and index uploads of the native Metal 4 renderer (VKVertexBuffers.cpp).
 +// The same RSX helpers write the same bytes; only the destination (shared Metal rings, read by the GPU in place)
@@ -107656,10 +109418,20 @@ index 0000000..cd2b2e2
 +	const u64 ring_size = m_rings[ring_attrib].size();
 +	const u64 base = (range_base / m_texel_buffer_alignment) * m_texel_buffer_alignment;
 +	const u64 length = std::min(m_texel_window_size, ring_size - base);
-+	ensure(length >= (range_base - base) + required, "Metal: a vertex stream does not fit in a texel-buffer window");
++	if (length < (range_base - base) + required)
++	{
++		rsx_log.error("Metal: a vertex stream does not fit in a texel-buffer window");
++		range_base = umax;
++		return;
++	}
 +
 +	window.view = mtl::new_texture_buffer(m_rings[ring_attrib].buffer, mtl::pixel_format::r8_uint, base, length);
-+	ensure(window.view, "Metal: texel-buffer view creation failed");
++	if (!window.view)
++	{
++		rsx_log.error("Metal: texel-buffer view creation failed");
++		range_base = umax;
++		return;
++	}
 +	m_commands.make_resident(window.view);
 +	window.base = base;
 +	window.length = length;
@@ -107729,10 +109501,10 @@ index 0000000..cd2b2e2
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLVertexProgram.cpp b/rpcs3/Emu/RSX/Metal/MTLVertexProgram.cpp
 new file mode 100644
-index 0000000..cb36150
+index 0000000..226e68d
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLVertexProgram.cpp
-@@ -0,0 +1,526 @@
+@@ -0,0 +1,533 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// REWINDBOX_METAL_NATIVE (M2): RSX vertex program decompiler for the native Metal 4 renderer.
 +// The generated GLSL follows VKVertexProgram.cpp line for line; only the device queries differ.
@@ -108202,18 +109974,25 @@ index 0000000..cb36150
 +{
 +	void vertex_program::Decompile(const RSXVertexProgram& prog, const shader_device_caps& caps)
 +	{
-+		use_last_provoking_vertex = !!(prog.ctrl & RSX_SHADER_CONTROL_FLAT_SHADING);
++		has_indexed_constants = false;
++		constant_ids.clear();
++		glsl_source.clear();
++		parr = {};
++		inputs.clear();
++		id = 0;
 +
 +		std::string source;
 +		MTLVertexDecompilerThread decompiler(prog, source, *this, caps);
 +		decompiler.Task();
 +
++		use_last_provoking_vertex = !!(prog.ctrl & RSX_SHADER_CONTROL_FLAT_SHADING);
 +		has_indexed_constants = decompiler.properties.has_indexed_constants;
 +		constant_ids = std::vector<u16>(decompiler.m_constant_ids.begin(), decompiler.m_constant_ids.end());
 +		glsl_source = std::move(source);
-+		spirv.clear();
 +
 +		std::lock_guard lock(translation_lock);
++		spirv.clear();
++		compile_error.clear();
 +		for (u32 i = 0; i < 2; ++i)
 +		{
 +			msl[i] = {};
@@ -108222,7 +110001,7 @@ index 0000000..cb36150
 +		}
 +	}
 +
-+	bool vertex_program::Compile()
++	bool vertex_program::Compile() const
 +	{
 +		if (g_cfg.video.log_programs)
 +		{
@@ -108261,7 +110040,7 @@ index 0000000..cb36150
 +}
 diff --git a/rpcs3/Emu/RSX/Metal/MTLVertexProgram.h b/rpcs3/Emu/RSX/Metal/MTLVertexProgram.h
 new file mode 100644
-index 0000000..100c9c9
+index 0000000..0e7c126
 --- /dev/null
 +++ b/rpcs3/Emu/RSX/Metal/MTLVertexProgram.h
 @@ -0,0 +1,100 @@
@@ -108335,8 +110114,8 @@ index 0000000..100c9c9
 +		bool use_last_provoking_vertex = false;
 +
 +		std::string glsl_source;
-+		std::vector<u32> spirv;
-+		std::string compile_error;
++		mutable std::vector<u32> spirv;
++		mutable std::string compile_error;
 +
 +		// Translations by primitive class: [0] everything but points, [1] points ([[point_size]] written), and the
 +		// Metal libraries compiled from them. Filled on first use by any pipeline build, under the lock.
@@ -108359,7 +110138,7 @@ index 0000000..100c9c9
 +		void Decompile(const RSXVertexProgram& prog, const shader_device_caps& caps);
 +
 +		// GLSL -> SPIR-V (glslang). False with compile_error set when glslang refuses the source.
-+		bool Compile();
++		bool Compile() const;
 +
 +		// SPIR-V -> MSL for one primitive class, translated once and kept. Caller holds translation_lock.
 +		const translation_result& get_msl(bool point_primitives) const;
@@ -165322,10 +167101,10 @@ index 1568bfe..3032784 100644
 +bool background_checkpoint_pipeline_cache() noexcept;
  }
 diff --git a/rpcs3/ios/RPCS3IOSPlatform.mm b/rpcs3/ios/RPCS3IOSPlatform.mm
-index 41559b0..ee48c33 100644
+index 41559b0..0f8ae55 100644
 --- a/rpcs3/ios/RPCS3IOSPlatform.mm
 +++ b/rpcs3/ios/RPCS3IOSPlatform.mm
-@@ -8,9 +8,196 @@
+@@ -8,9 +8,201 @@
  #include <TargetConditionals.h>
  
  #include <dispatch/dispatch.h>
@@ -165347,6 +167126,11 @@ index 41559b0..ee48c33 100644
 +#include "IOSLightLoad941.h" // REWINDBOX_LIGHT_LOAD_941
 +#include "IOSBackgroundPause931.h" // REWINDBOX_BACKGROUND_PAUSE_931
 +#include "RPCS3IOS.h"
++
++namespace mtl
++{
++bool background_checkpoint_pipeline_archive() noexcept;
++}
 +
 +// REWINDBOX_MOLTENVK_COMPILE_QOS_V1: MoltenVK 1.4.2 builds every Metal library
 +// and pipeline with dispatch_async(dispatch_get_global_queue(
@@ -165522,7 +167306,7 @@ index 41559b0..ee48c33 100644
  namespace
  {
  #if !TARGET_OS_VISION
-@@ -47,6 +234,23 @@ void enable_display_sleep(bool enable) noexcept
+@@ -47,6 +239,23 @@ void enable_display_sleep(bool enable) noexcept
  #endif
  }
  
@@ -165546,7 +167330,7 @@ index 41559b0..ee48c33 100644
  std::string preferred_language_identifier()
  {
  	@autoreleasepool
-@@ -99,3 +303,176 @@ std::string localized_application_string(
+@@ -99,3 +308,178 @@ std::string localized_application_string(
  	}
  }
  }
@@ -165605,6 +167389,7 @@ index 41559b0..ee48c33 100644
 +	{
 +		dispatch_async(pipeline_cache_checkpoint_queue(), ^{
 +			vk::background_checkpoint_pipeline_cache();
++			mtl::background_checkpoint_pipeline_archive();
 +		});
 +		return;
 +	}
@@ -165621,6 +167406,7 @@ index 41559b0..ee48c33 100644
 +		expirationHandler:end_bg_task], std::memory_order_release);
 +	dispatch_async(pipeline_cache_checkpoint_queue(), ^{
 +		vk::background_checkpoint_pipeline_cache();
++		mtl::background_checkpoint_pipeline_archive();
 +		end_bg_task();
 +	});
 +}
