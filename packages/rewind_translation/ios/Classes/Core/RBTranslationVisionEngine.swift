@@ -226,13 +226,31 @@ public struct RBTranslationVisionEngine: Sendable {
         public let misspelledWords: Int
         public let hasSevereCorruption: Bool
         public let severeMisspelledTokens: [String]
+        public let allMisspelledTokens: [String]
+
+        public init(
+            score: Double,
+            checkedWords: Int,
+            misspelledWords: Int,
+            hasSevereCorruption: Bool,
+            severeMisspelledTokens: [String],
+            allMisspelledTokens: [String] = []
+        ) {
+            self.score = score
+            self.checkedWords = checkedWords
+            self.misspelledWords = misspelledWords
+            self.hasSevereCorruption = hasSevereCorruption
+            self.severeMisspelledTokens = severeMisspelledTokens
+            self.allMisspelledTokens = allMisspelledTokens.isEmpty ? severeMisspelledTokens : allMisspelledTokens
+        }
 
         public static let clean = SpellDiagnostics(
             score: 1.0,
             checkedWords: 0,
             misspelledWords: 0,
             hasSevereCorruption: false,
-            severeMisspelledTokens: []
+            severeMisspelledTokens: [],
+            allMisspelledTokens: []
         )
     }
 
@@ -1078,14 +1096,26 @@ public struct RBTranslationVisionEngine: Sendable {
             let proseGapThreshold: CGFloat = (visualProfile == .retroPixel2D)
                 ? max(avgH * 2.50, 0.080)
                 : max(avgH * 2.10, 0.068)
-            let splitGap: CGFloat = (bothShortAllCaps && !isKnownCapsCompound)
-                ? max(avgH * 0.85, 0.024)
-                : proseGapThreshold
+            let splitGap: CGFloat
+            if isKnownCapsCompound {
+                splitGap = max(avgH * 2.50, 0.088)
+            } else if bothShortAllCaps {
+                splitGap = max(avgH * 0.85, 0.024)
+            } else {
+                splitGap = proseGapThreshold
+            }
             let isKeyValueColonSplit = (prev.text.hasSuffix(":")
                 || prev.text.hasSuffix("：")
                 || ((prev.text == ":" || prev.text == "：" || prev.text == "·")
                     && (prevGroupPrevText.map(isAllCapsSingleWord) ?? false)))
                 && gapX > avgH * 0.50
+            let wordTrim = word.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let isStandalonePunctuationToken = wordTrim.count == 1
+                && "!.:;,·".contains(wordTrim)
+            if isStandalonePunctuationToken && gapX > avgH * 0.45 {
+                // Never glue a far-off trailing punctuation speck left over from a stripped watermark ("OPTION" ... "!").
+                continue
+            }
             let verticalOverlap = min(pb.maxY, nb.maxY) - max(pb.minY, nb.minY)
             let sameObservationRow =
                 (minH > 0 && abs(pb.midY - nb.midY) <= minH * 0.45 && verticalOverlap >= minH * 0.25)
@@ -1106,6 +1136,20 @@ public struct RBTranslationVisionEngine: Sendable {
         var output: [RBRecognizedLine] = []
         output.reserveCapacity(groups.count)
         for var group in groups {
+            if visualProfile == .textured3D, group.count >= 2 {
+                while group.count >= 2 {
+                    let firstTrim = group[0].text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let restLower = group.dropFirst().map(\.text).joined(separator: " ").lowercased()
+                    let isStrayLowerPrefix = firstTrim.count >= 1 && firstTrim.count <= 3
+                        && firstTrim.allSatisfy({ $0.isASCII && $0.isLetter && $0.isLowercase })
+                    let knownFollowingCommand = ["vs mode", "1p mode", "1p game", "option", "data", "back"].contains(restLower)
+                    if isStrayLowerPrefix && knownFollowingCommand {
+                        group.removeFirst()
+                    } else {
+                        break
+                    }
+                }
+            }
             while group.count >= 2, let last = group.last {
                 let prefixSamples = Array(group.dropLast())
                 if isTrailingSettingIconNoise(prefix: prefixSamples, trailing: last.text) {
@@ -1480,6 +1524,38 @@ public struct RBTranslationVisionEngine: Sendable {
                 consecutiveBad = 0
                 continue
             }
+            // Detect malformed internal apostrophe OCR corruption (e.g. "po'erder") while allowing valid
+            // contractions/elisions ('s, 't, 're, 've, 'll, 'd, 'm, 'n, o'clock, l'/d'/c'/j'/n'/s'/t'/m'/qu').
+            let normalizedApos = trimmed.replacingOccurrences(of: "’", with: "'")
+            if normalizedApos.contains("'") {
+                let lowerApos = normalizedApos.lowercased()
+                let isValidEnglishContraction = lowerApos.hasSuffix("'s")
+                    || lowerApos.hasSuffix("n't")
+                    || lowerApos.hasSuffix("'re")
+                    || lowerApos.hasSuffix("'ve")
+                    || lowerApos.hasSuffix("'ll")
+                    || lowerApos.hasSuffix("'d")
+                    || lowerApos.hasSuffix("'m")
+                    || lowerApos == "o'clock"
+                    || lowerApos.hasPrefix("l'") || lowerApos.hasPrefix("d'")
+                    || lowerApos.hasPrefix("c'") || lowerApos.hasPrefix("j'")
+                    || lowerApos.hasPrefix("n'") || lowerApos.hasPrefix("s'")
+                    || lowerApos.hasPrefix("t'") || lowerApos.hasPrefix("m'")
+                    || lowerApos.hasPrefix("qu'")
+                if !isValidEnglishContraction && normalizedApos.count >= 4 {
+                    let apostropheOnlyLetters = normalizedApos.allSatisfy { $0.isLetter || $0 == "'" }
+                    if apostropheOnlyLetters {
+                        checkedWords += 1
+                        misspelledWords += 1
+                        severeLongMisspelledCount += 1
+                        severeMisspelledTokens.append(trimmed)
+                        consecutiveBad += 1
+                        if consecutiveBad > maxConsecutiveBad { maxConsecutiveBad = consecutiveBad }
+                        continue
+                    }
+                }
+            }
+
             // Strip possessive "'s" before checking base word ("Master's" -> "Master").
             let baseWord: String
             if trimmed.lowercased().hasSuffix("'s") || trimmed.lowercased().hasSuffix("’s") {
@@ -1602,12 +1678,14 @@ public struct RBTranslationVisionEngine: Sendable {
             // Mild penalty so Pass 2 localized enhanced ROI still tries to clean up the single typo.
             ratio = min(ratio, 0.65)
         }
+        let allMisspelled = severeMisspelledTokens + minorMisspelledTokens.filter { !severeMisspelledTokens.contains($0) }
         return SpellDiagnostics(
             score: ratio,
             checkedWords: checkedWords,
             misspelledWords: misspelledWords,
             hasSevereCorruption: hasSevere,
-            severeMisspelledTokens: severeMisspelledTokens
+            severeMisspelledTokens: severeMisspelledTokens,
+            allMisspelledTokens: allMisspelled
         )
     }
 
@@ -1698,7 +1776,10 @@ public struct RBTranslationVisionEngine: Sendable {
     public static func isTranslationOutputTrustworthy(
         source: String,
         translated: String,
-        severeSourceTokens: [String] = []
+        severeSourceTokens: [String] = [],
+        minorSourceTokens: [String] = [],
+        sourceLanguage: String? = nil,
+        targetLanguage: String? = nil
     ) -> Bool {
         let trimmedOut = translated.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedOut.isEmpty else { return false }
@@ -1724,13 +1805,44 @@ public struct RBTranslationVisionEngine: Sendable {
             if hasLowercaseDigitCorruption(cleaned) {
                 return false
             }
+            if hasTrailingSingleUppercaseGlitch(cleaned) {
+                return false
+            }
         }
-        // Reject when a severe corrupted lowercase token from source OCR ("goosencefitten", "scrensch",
-        // "uper") leaked verbatim into the translated output.
         let lowerOut = trimmedOut.lowercased()
+        let outWordSet = Set(outTokens.map {
+            $0.trimmingCharacters(in: CharacterSet(charactersIn: ".,!?;:'\"()[]{}")).lowercased()
+        })
+
+        // Guard against fused 3D watermark commands ("Mode 1P se mode VS" / "Mode 1P pré mode VS").
+        if lowerOut.contains("mode 1p se mode vs") || lowerOut.contains("mode 1p pré mode vs") {
+            return false
+        }
+
+        // Guard against untranslated English pronoun/word leakage inside French translation ("que we peut").
+        let normTarget = targetLanguage.map { RBTranslationSettings.normalizeLanguageCode($0, allowAuto: false) }
+        let normSource = sourceLanguage.map { RBTranslationSettings.normalizeLanguageCode($0, allowAuto: true) }
+        let crossLanguage = (normSource == nil || normSource == "auto" || normTarget == nil || normSource != normTarget)
+        if crossLanguage && (normTarget == "fr" || normTarget == nil) {
+            if outWordSet.contains("we") && outTokens.count >= 3 && (outWordSet.contains("que") || outWordSet.contains("peut") || outWordSet.contains("nous")) {
+                return false
+            }
+        }
+
+        // Reject when any severe OR minor OCR-misspelled token (>= 5 chars, e.g. "rekindy", "recorer",
+        // "prosress", "goosencefitten", "Peeple") leaked verbatim into a cross-language translation.
         for badToken in severeSourceTokens where badToken.count >= 6 {
             if lowerOut.contains(badToken.lowercased()) {
                 return false
+            }
+        }
+        if crossLanguage {
+            for badToken in (severeSourceTokens + minorSourceTokens) {
+                let cleanBad = badToken.trimmingCharacters(in: CharacterSet(charactersIn: ".,!?;:'\"()[]{}")).lowercased()
+                guard cleanBad.count >= 5 else { continue }
+                if outWordSet.contains(cleanBad) || (cleanBad.count >= 7 && lowerOut.contains(cleanBad)) {
+                    return false
+                }
             }
         }
         // Also guard cached legacy translations containing known broken OCR tokens even without `severeSourceTokens`.
@@ -1969,12 +2081,25 @@ public struct RBTranslationVisionEngine: Sendable {
         return prevHasLetter && nextHasLowercase
     }
 
+    /// Detects an isolated stray uppercase ASCII glyph glued onto the end of a lowercase word
+    /// (e.g. `"CapitaineT"` from a misread `?`) while preserving short acronyms and standard CamelCase names.
+    private static func hasTrailingSingleUppercaseGlitch(_ token: String) -> Bool {
+        let letters = token.filter { $0.isLetter && $0.isASCII }
+        guard letters.count >= 5 else { return false }
+        let chars = Array(letters)
+        guard let last = chars.last, last.isUppercase else { return false }
+        return chars[1..<(chars.count - 1)].allSatisfy(\.isLowercase)
+    }
+
     /// Detects anomalous internal case transitions typical of retro OCR corruption (`StarART`, `nEt`,
-    /// `ButtOn`, `aBcD`) while allowing legitimate proper names (`iPhone`, `iOS`, `McDonald`, `ActRaiser`).
+    /// `ButtOn`, `aBcD`, `CaptainT`) while allowing legitimate proper names (`iPhone`, `iOS`, `McDonald`, `ActRaiser`).
     public static func hasSuspiciousInternalCasing(_ token: String) -> Bool {
         let letters = token.filter { $0.isLetter && $0.isASCII }
         guard letters.count >= 3 else { return false }
         let chars = Array(letters)
+        if hasTrailingSingleUppercaseGlitch(token) {
+            return true
+        }
         // Lowercase letter followed immediately by 2+ consecutive uppercase letters (`StarART`, `aBC`).
         for i in 0..<(chars.count - 2) {
             if chars[i].isLowercase && chars[i + 1].isUppercase && chars[i + 2].isUppercase {

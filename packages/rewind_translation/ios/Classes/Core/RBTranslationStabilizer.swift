@@ -91,14 +91,21 @@ public struct RBTranslationStabilizer: Sendable {
                 {
                     keepPreviousText = false
                 } else if replaceProvisional && !forceReplace {
+                    let nearIdenticalStableLock = similarity >= 0.85
+                        && abs(candNorm.count - prevNorm.count) <= 3
+                        && previous.qualityScore >= 0.74
+                        && candidate.qualityScore <= previous.qualityScore + 0.05
                     let degradedProvisionalFollowup = (candNorm.count + 4 < prevNorm.count && candidate.qualityScore <= previous.qualityScore + 0.04)
                         || (previous.qualityScore >= 0.78 && candidate.qualityScore < previous.qualityScore - 0.10)
-                    keepPreviousText = degradedProvisionalFollowup
+                    keepPreviousText = degradedProvisionalFollowup || nearIdenticalStableLock
                 } else if !forceReplace && !sameText && similarity >= 0.65 {
+                    let isSingleNameOrGlyphDrift = similarity >= 0.85 && abs(candNorm.count - prevNorm.count) <= 2
                     let candidateMoreComplete = candNorm.count >= prevNorm.count + 4
                         && candidate.qualityScore + 0.06 >= previous.qualityScore
-                    let candidateStrictlyBetter = candidate.qualityScore > previous.qualityScore + 0.06
-                        || candidate.confidence > previous.confidence + 0.08
+                    let candidateStrictlyBetter = isSingleNameOrGlyphDrift
+                        ? (candidate.qualityScore > previous.qualityScore + 0.08)
+                        : (candidate.qualityScore > previous.qualityScore + 0.06
+                            || candidate.confidence > previous.confidence + 0.08)
                     keepPreviousText = !candidateMoreComplete && !candidateStrictlyBetter
                 } else if !forceReplace && !sameText && similarity >= 0.35
                     && previous.qualityScore >= 0.75 && candidate.qualityScore < 0.60

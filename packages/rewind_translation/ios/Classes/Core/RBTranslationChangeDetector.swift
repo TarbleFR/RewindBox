@@ -447,6 +447,74 @@ public struct RBTranslationChangeDetector: Sendable {
         return bestBox
     }
 
+    /// Expands an initial dialogue/menu region downward strictly across contiguous dark panel rows
+    /// (empty lower half of an actively typing dialogue box) while stopping immediately at bright
+    /// gameplay sky/clouds/terrain so scrolling scenery below a top dialogue box NEVER keeps settle waiting.
+    public static func expandDarkDialoguePanelBounds(
+        in signature: Signature,
+        from initialBox: CGRect,
+        maxExtraHeight: CGFloat = 0.22
+    ) -> CGRect {
+        let unit = CGRect(x: 0, y: 0, width: 1, height: 1)
+        let base = initialBox.intersection(unit)
+        guard !base.isNull, base.width > 0.001, base.height > 0.001 else {
+            return initialBox
+        }
+        let gw = signature.gridWidth
+        let gh = signature.gridHeight
+        let count = signature.grid.count
+        guard gw > 0, gh > 0, count == gw * gh else {
+            return base
+        }
+
+        let usePeaks = signature.peakGrid.count == count
+        let minX = max(0, min(gw - 1, Int(floor(base.minX * CGFloat(gw)))))
+        let maxX = max(minX, min(gw - 1, Int(ceil(base.maxX * CGFloat(gw))) - 1))
+        let minY = max(0, min(gh - 1, Int(floor(base.minY * CGFloat(gh)))))
+        let maxY = max(minY, min(gh - 1, Int(ceil(base.maxY * CGFloat(gh))) - 1))
+        let rowSpan = max(1, maxX - minX + 1)
+        let extraRows = max(0, Int(ceil(maxExtraHeight * CGFloat(gh))))
+
+        func isDarkPanelRow(_ gy: Int) -> Bool {
+            guard gy >= 0, gy < gh else { return false }
+            let rowStart = gy * gw
+            var darkCells = 0
+            for gx in minX...maxX {
+                let idx = rowStart + gx
+                let curMean = signature.grid[idx]
+                let curPeak = usePeaks ? signature.peakGrid[idx] : curMean
+                if curMean <= 52 || (curMean <= 76 && curPeak >= 180) {
+                    darkCells += 1
+                }
+            }
+            return darkCells * 100 >= rowSpan * 35
+        }
+
+        var expandedMinY = minY
+        if expandedMinY > 0 && isDarkPanelRow(expandedMinY - 1) {
+            expandedMinY -= 1
+        }
+        var expandedMaxY = maxY
+        if extraRows > 0 && expandedMaxY + 1 < gh {
+            let limitY = min(gh - 1, expandedMaxY + extraRows)
+            for gy in (expandedMaxY + 1)...limitY {
+                if isDarkPanelRow(gy) {
+                    expandedMaxY = gy
+                } else {
+                    break
+                }
+            }
+        }
+
+        let panelRect = CGRect(
+            x: CGFloat(minX) / CGFloat(gw),
+            y: CGFloat(expandedMinY) / CGFloat(gh),
+            width: CGFloat(maxX - minX + 1) / CGFloat(gw),
+            height: CGFloat(expandedMaxY - expandedMinY + 1) / CGFloat(gh)
+        ).intersection(unit)
+        return panelRect.isNull ? base : base.union(panelRect).intersection(unit)
+    }
+
     /// Samples minimum cell mean luma and maximum cell peak luma inside `normalizedBox` so callers
     /// can distinguish a newly opened high-contrast dialogue/menu box (e.g. white text on dark box or
     /// dark text on bright/pastel box) from low-contrast scrolling gameplay terrain.

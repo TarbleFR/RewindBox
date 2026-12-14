@@ -62,9 +62,10 @@ public actor RBTranslationPipelineWorker {
     private var pendingStaticRetryROI: CGRect?
     private var staticRetryCountForCurrentScene: Int = 0
     private var isAwaitingSettle: Bool = false
-    private var activeSettleMaxWaitSeconds: TimeInterval = 5.50
-    private var activeSettleQuietSeconds: TimeInterval = 0.40
+    private var activeSettleMaxWaitSeconds: TimeInterval = 3.50
+    private var activeSettleQuietSeconds: TimeInterval = 0.26
     private var lastPassWasProvisional: Bool = false
+    private var hasVisibleOverlayBlocks: Bool = false
     private var confirmedSessionSourceLanguage: String?
     private var confirmedSessionLanguageStreak: Int = 0
     private var recentConfirmedSentences: [ConfirmedSentenceMemory] = []
@@ -86,7 +87,7 @@ public actor RBTranslationPipelineWorker {
         cache: RBTranslationCache = .shared,
         metrics: RBTranslationMetricsJournal,
         outsideRescanIntervalSeconds: TimeInterval = 0.75,
-        maxMotionWaitSeconds: TimeInterval = 5.50,
+        maxMotionWaitSeconds: TimeInterval = 3.50,
         requiredSettleQuietSeconds: TimeInterval? = nil,
         gameId: String? = nil,
         gameTitle: String? = nil
@@ -104,7 +105,7 @@ public actor RBTranslationPipelineWorker {
         self.maxMotionWaitSeconds = clampedMotion
         let quietSeconds = max(
             0.0,
-            requiredSettleQuietSeconds ?? (clampedMotion >= 1.5 ? 0.40 : 0.18)
+            requiredSettleQuietSeconds ?? (clampedMotion >= 1.5 ? 0.26 : 0.16)
         )
         self.requiredSettleQuietSeconds = quietSeconds
         self.activeSettleMaxWaitSeconds = clampedMotion
@@ -162,6 +163,7 @@ public actor RBTranslationPipelineWorker {
             activeSettleMaxWaitSeconds = maxMotionWaitSeconds
             activeSettleQuietSeconds = requiredSettleQuietSeconds
             lastPassWasProvisional = false
+            hasVisibleOverlayBlocks = false
             consecutiveUnchangedPasses = 0
             consecutiveEmptyGameplayPasses = 0
             consecutiveEmptyOutsideScans = 0
@@ -193,6 +195,7 @@ public actor RBTranslationPipelineWorker {
         activeSettleMaxWaitSeconds = maxMotionWaitSeconds
         activeSettleQuietSeconds = requiredSettleQuietSeconds
         lastPassWasProvisional = false
+        hasVisibleOverlayBlocks = false
         pendingFrame = nil
         consecutiveUnchangedPasses = 0
         consecutiveEmptyGameplayPasses = 0
@@ -312,6 +315,7 @@ public actor RBTranslationPipelineWorker {
                 consecutiveEmptyOutsideScans = 0
                 cadenceHintHandler?(false, 0)
                 let cleared = stabilizer.update(with: [], clearImmediatelyOnEmpty: true, forceReplace: true)
+                hasVisibleOverlayBlocks = false
                 return (cleared, frame.forceRefresh ? .noTextDetected : .none)
             }
 
@@ -326,19 +330,11 @@ public actor RBTranslationPipelineWorker {
                     let stillMoving: Bool
                     if let prevSettle {
                         if !motionWatchROIs.isEmpty {
-                            let unit = CGRect(x: 0, y: 0, width: 1, height: 1)
                             stillMoving = motionWatchROIs.contains { roi in
-                                let expandedWatch = CGRect(
-                                    x: roi.minX,
-                                    y: roi.minY,
-                                    width: roi.width,
-                                    height: max(roi.height, min(1.0 - roi.minY, roi.height + 0.14))
-                                ).intersection(unit)
-                                let watchBox = expandedWatch.isNull ? roi : expandedWatch
-                                return RBTranslationChangeDetector.hasROIChanged(
+                                RBTranslationChangeDetector.hasROIChanged(
                                     previous: prevSettle,
                                     current: signature,
-                                    normalizedBox: watchBox,
+                                    normalizedBox: roi,
                                     ignoreBottomIndicatorBlink: true
                                 )
                             }
@@ -460,11 +456,16 @@ public actor RBTranslationPipelineWorker {
                        )
                     {
                         let unit = CGRect(x: 0, y: 0, width: 1, height: 1)
+                        let panelWatch = RBTranslationChangeDetector.expandDarkDialoguePanelBounds(
+                            in: signature,
+                            from: textBoxRegion,
+                            maxExtraHeight: 0.22
+                        )
                         let watch = CGRect(
-                            x: textBoxRegion.minX - 0.05,
-                            y: textBoxRegion.minY - 0.03,
-                            width: textBoxRegion.width + 0.10,
-                            height: max(textBoxRegion.height + 0.16, 0.26)
+                            x: panelWatch.minX - 0.02,
+                            y: panelWatch.minY,
+                            width: panelWatch.width + 0.04,
+                            height: panelWatch.height
                         ).intersection(unit)
                         isAwaitingSettle = true
                         activeSettleMaxWaitSeconds = maxMotionWaitSeconds
@@ -472,12 +473,13 @@ public actor RBTranslationPipelineWorker {
                         sawMotionDuringSettle = false
                         motionStartedUptime = nowUptime
                         lastMotionObservedUptime = nowUptime
-                        motionWatchROIs = [watch.isNull ? textBoxRegion : watch]
+                        motionWatchROIs = [watch.isNull ? panelWatch : watch]
                         lastSettlingSignature = signature
                         consecutiveUnchangedPasses = 0
                         cadenceHintHandler?(true, 0)
-                        if hadExistingOverlay {
+                        if hadExistingOverlay || hasVisibleOverlayBlocks {
                             let cleared = stabilizer.update(with: [], clearImmediatelyOnEmpty: true, forceReplace: true)
+                            hasVisibleOverlayBlocks = false
                             return (cleared, .none)
                         }
                         metrics.recordFrameSkippedUnchanged()
@@ -485,6 +487,7 @@ public actor RBTranslationPipelineWorker {
                     }
                     if hadExistingOverlay && !frame.forceRefresh {
                         let cleared = stabilizer.update(with: [], clearImmediatelyOnEmpty: true, forceReplace: true)
+                        hasVisibleOverlayBlocks = false
                         resultHandler?(cleared, settings, .none, false)
                     }
                 } else if !lockedEntries.isEmpty {
@@ -691,12 +694,16 @@ public actor RBTranslationPipelineWorker {
                                     width: box.width + 0.03,
                                     height: box.height + 0.02
                                 ).intersection(unitBounds)
-                                : CGRect(
-                                    x: box.minX - 0.03,
-                                    y: box.minY - 0.02,
-                                    width: box.width + 0.06,
-                                    height: box.height + 0.12
-                                ).intersection(unitBounds)
+                                : RBTranslationChangeDetector.expandDarkDialoguePanelBounds(
+                                    in: signature,
+                                    from: CGRect(
+                                        x: max(0.0, box.minX - 0.02),
+                                        y: max(0.0, box.minY - 0.01),
+                                        width: min(1.0, box.width + 0.04),
+                                        height: box.height
+                                    ),
+                                    maxExtraHeight: 0.14
+                                )
                             return expanded.isNull ? box : expanded
                         }
                         if !vacatedUnion.isNull {
@@ -725,6 +732,7 @@ public actor RBTranslationPipelineWorker {
                                 clearImmediatelyOnEmpty: true,
                                 forceReplace: true
                             )
+                            hasVisibleOverlayBlocks = !stabilized.isEmpty
                             return (stabilized, .none)
                         }
                         metrics.recordFrameSkippedUnchanged()
@@ -747,11 +755,16 @@ public actor RBTranslationPipelineWorker {
                     // the complete window finishes printing before translating ONCE! Low-contrast scrolling
                     // gameplay terrain is skipped so gameplay backoff continues uninterrupted.
                     let unit = CGRect(x: 0, y: 0, width: 1, height: 1)
+                    let panelWatch = RBTranslationChangeDetector.expandDarkDialoguePanelBounds(
+                        in: signature,
+                        from: textBoxRegion,
+                        maxExtraHeight: 0.22
+                    )
                     let watch = CGRect(
-                        x: textBoxRegion.minX - 0.05,
-                        y: textBoxRegion.minY - 0.03,
-                        width: textBoxRegion.width + 0.10,
-                        height: max(textBoxRegion.height + 0.16, 0.26)
+                        x: panelWatch.minX - 0.02,
+                        y: panelWatch.minY,
+                        width: panelWatch.width + 0.04,
+                        height: panelWatch.height
                     ).intersection(unit)
                     isAwaitingSettle = true
                     activeSettleMaxWaitSeconds = maxMotionWaitSeconds
@@ -759,10 +772,15 @@ public actor RBTranslationPipelineWorker {
                     sawMotionDuringSettle = false
                     motionStartedUptime = nowUptime
                     lastMotionObservedUptime = nowUptime
-                    motionWatchROIs = [watch.isNull ? textBoxRegion : watch]
+                    motionWatchROIs = [watch.isNull ? panelWatch : watch]
                     lastSettlingSignature = signature
                     consecutiveUnchangedPasses = 0
                     cadenceHintHandler?(true, 0)
+                    if hasVisibleOverlayBlocks {
+                        let cleared = stabilizer.update(with: [], clearImmediatelyOnEmpty: true, forceReplace: true)
+                        hasVisibleOverlayBlocks = false
+                        return (cleared, .none)
+                    }
                     metrics.recordFrameSkippedUnchanged()
                     return nil
                 }
@@ -1029,6 +1047,7 @@ public actor RBTranslationPipelineWorker {
         //     box) — never rescanning the full screen and never inventing missing text!
         var blockQualities: [Double] = []
         var blockSevereTokens: [[String]] = []
+        var blockAllMisspelledTokens: [[String]] = []
         var blockSpellDiags: [RBTranslationVisionEngine.SpellDiagnostics] = []
         if !grouped.isEmpty {
             let blockTexts = grouped.map(\.text)
@@ -1048,6 +1067,7 @@ public actor RBTranslationPipelineWorker {
             }
             blockQualities = zip(grouped, spellDiags).map(combinedBlockQuality)
             blockSevereTokens = spellDiags.map(\.severeMisspelledTokens)
+            blockAllMisspelledTokens = spellDiags.map(\.allMisspelledTokens)
 
             // Perform at most 1 bounded localized enhanced retry on the most uncertain block (or its
             // specific corrupted sub-segment when a dialogue box has one clean + one corrupted sentence,
@@ -1152,6 +1172,7 @@ public actor RBTranslationPipelineWorker {
                                     spellDiags[worstIdx] = rebuiltDiag
                                     blockQualities[worstIdx] = combinedBlockQuality(rebuiltBlock, rebuiltDiag)
                                     blockSevereTokens[worstIdx] = rebuiltDiag.severeMisspelledTokens
+                                    blockAllMisspelledTokens[worstIdx] = rebuiltDiag.allMisspelledTokens
                                 }
                             } else if avgRefinedQuality > blockQualities[worstIdx] + 0.04 {
                                 // Preserve menu group membership when replacing a single uncertain sibling option.
@@ -1183,10 +1204,12 @@ public actor RBTranslationPipelineWorker {
                                 spellDiags.remove(at: worstIdx)
                                 blockQualities.remove(at: worstIdx)
                                 blockSevereTokens.remove(at: worstIdx)
+                                blockAllMisspelledTokens.remove(at: worstIdx)
                                 grouped.insert(contentsOf: patchedRefined, at: worstIdx)
                                 spellDiags.insert(contentsOf: refinedDiags, at: worstIdx)
                                 blockQualities.insert(contentsOf: refinedQualities, at: worstIdx)
                                 blockSevereTokens.insert(contentsOf: refinedDiags.map(\.severeMisspelledTokens), at: worstIdx)
+                                blockAllMisspelledTokens.insert(contentsOf: refinedDiags.map(\.allMisspelledTokens), at: worstIdx)
                             }
                         }
                     }
@@ -1203,10 +1226,12 @@ public actor RBTranslationPipelineWorker {
             var cleanBlocks: [RBGroupedTextBlock] = []
             var cleanQualities: [Double] = []
             var cleanSevereTokens: [[String]] = []
+            var cleanAllMisspelledTokens: [[String]] = []
             var cleanSpellDiags: [RBTranslationVisionEngine.SpellDiagnostics] = []
             cleanBlocks.reserveCapacity(grouped.count)
             cleanQualities.reserveCapacity(grouped.count)
             cleanSevereTokens.reserveCapacity(grouped.count)
+            cleanAllMisspelledTokens.reserveCapacity(grouped.count)
             cleanSpellDiags.reserveCapacity(grouped.count)
             for (idx, block) in grouped.enumerated() {
                 let q = blockQualities[idx]
@@ -1239,6 +1264,7 @@ public actor RBTranslationPipelineWorker {
                                 cleanBlocks.append(isolated)
                                 cleanQualities.append(isoQ)
                                 cleanSevereTokens.append(isoDiag.severeMisspelledTokens)
+                                cleanAllMisspelledTokens.append(isoDiag.allMisspelledTokens)
                                 cleanSpellDiags.append(isoDiag)
                                 continue
                             }
@@ -1250,11 +1276,13 @@ public actor RBTranslationPipelineWorker {
                 cleanBlocks.append(block)
                 cleanQualities.append(q)
                 cleanSevereTokens.append(diag.severeMisspelledTokens)
+                cleanAllMisspelledTokens.append(diag.allMisspelledTokens)
                 cleanSpellDiags.append(diag)
             }
             grouped = cleanBlocks
             blockQualities = cleanQualities
             blockSevereTokens = cleanSevereTokens
+            blockAllMisspelledTokens = cleanAllMisspelledTokens
             blockSpellDiags = cleanSpellDiags
         }
 
@@ -1273,6 +1301,7 @@ public actor RBTranslationPipelineWorker {
                 clearImmediatelyOnEmpty: clearImmediatelyOnEmpty,
                 forceReplace: shouldForceEmptyReplace
             )
+            hasVisibleOverlayBlocks = !stabilized.isEmpty
             if stabilizer.lastStableTranslationChanges > 0 {
                 metrics.recordRegionDiagnostics(stableTranslationChanges: stabilizer.lastStableTranslationChanges)
             }
@@ -1331,6 +1360,7 @@ public actor RBTranslationPipelineWorker {
                 clearImmediatelyOnEmpty: clearImmediatelyOnEmpty,
                 forceReplace: shouldForceSameLangReplace
             )
+            hasVisibleOverlayBlocks = !stabilized.isEmpty
             finalizeVacatedRetryTracking(
                 stabilized: stabilized,
                 activeVacatedROI: activeVacatedROIForThisPass,
@@ -1403,6 +1433,7 @@ public actor RBTranslationPipelineWorker {
             let quality: Double
             let contextScope: String
             let severeTokens: [String]
+            let allMisspelledTokens: [String]
         }
 
         var cachedTexts: [String: String] = [:]
@@ -1414,9 +1445,16 @@ public actor RBTranslationPipelineWorker {
         for (blockIdx, block) in grouped.enumerated() {
             let blockQuality = blockQualities[blockIdx]
             let severeTokens = blockSevereTokens[blockIdx]
+            let allMisspelledTokens = blockIdx < blockAllMisspelledTokens.count ? blockAllMisspelledTokens[blockIdx] : severeTokens
             let isUnknownProperBanner = unknownProperNounFlags[blockIdx]
             let wordCount = block.text.split(whereSeparator: \.isWhitespace).count
-            let isShortStandaloneUI = (block.segments.count == 1 && wordCount <= 4 && !block.text.contains(where: { ".!?。！？".contains($0) }))
+            let trimmedForUI = block.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let bodyWithoutFinalPunct = trimmedForUI.last.map({ ".!?。！？".contains($0) }) == true
+                ? String(trimmedForUI.dropLast())
+                : trimmedForUI
+            let hasOnlyAllowedFinalUIPunct = !bodyWithoutFinalPunct.contains(where: { ".!?。！？".contains($0) })
+                && (bodyWithoutFinalPunct == trimmedForUI || wordCount <= 2)
+            let isShortStandaloneUI = (block.segments.count == 1 && wordCount <= 4 && hasOnlyAllowedFinalUIPunct)
             let glossaryContext = RBTranslationGlossary.Context(
                 gameId: gameId,
                 gameTitle: gameTitle,
@@ -1480,7 +1518,10 @@ public actor RBTranslationPipelineWorker {
                     if RBTranslationVisionEngine.isTranslationOutputTrustworthy(
                         source: segText,
                         translated: hit,
-                        severeSourceTokens: severeTokens
+                        severeSourceTokens: severeTokens,
+                        minorSourceTokens: allMisspelledTokens,
+                        sourceLanguage: resolvedSource,
+                        targetLanguage: targetLang
                     ) {
                         cachedTexts[segID] = hit
                         hits += 1
@@ -1502,7 +1543,10 @@ public actor RBTranslationPipelineWorker {
                 ), RBTranslationVisionEngine.isTranslationOutputTrustworthy(
                     source: segText,
                     translated: carried,
-                    severeSourceTokens: severeTokens
+                    severeSourceTokens: severeTokens,
+                    minorSourceTokens: allMisspelledTokens,
+                    sourceLanguage: resolvedSource,
+                    targetLanguage: targetLang
                 ) {
                     // Reuse confirmed translation when a scrolled RPG dialogue line carries over
                     // from the previous page with minor 1-char OCR noise (eliminates drift/typos).
@@ -1516,7 +1560,8 @@ public actor RBTranslationPipelineWorker {
                             queryText: queryText,
                             quality: blockQuality,
                             contextScope: contextScope,
-                            severeTokens: severeTokens
+                            severeTokens: severeTokens,
+                            allMisspelledTokens: allMisspelledTokens
                         )
                     )
                     misses += 1
@@ -1551,7 +1596,10 @@ public actor RBTranslationPipelineWorker {
                     guard RBTranslationVisionEngine.isTranslationOutputTrustworthy(
                         source: item.sourceText,
                         translated: cleaned,
-                        severeSourceTokens: item.severeTokens
+                        severeSourceTokens: item.severeTokens,
+                        minorSourceTokens: item.allMisspelledTokens,
+                        sourceLanguage: resolvedSource,
+                        targetLanguage: targetLang
                     ) else {
                         groupDiag.rejectedLowQuality += 1
                         continue
@@ -1626,6 +1674,11 @@ public actor RBTranslationPipelineWorker {
                 if let suffix = honorificSuffixes[segID] {
                     segmentBody += suffix
                 }
+                segmentBody = RBTranslationTextGrouper.polishTranslatedTypography(
+                    source: segText,
+                    translated: segmentBody,
+                    targetLanguage: targetLang
+                )
                 assembledParts.append(segment.leadingMarker + segmentBody + segment.trailingSeparator)
             }
 
@@ -1718,6 +1771,7 @@ public actor RBTranslationPipelineWorker {
             forceReplace: frame.forceRefresh,
             replaceProvisional: shouldReplaceProvisional
         )
+        hasVisibleOverlayBlocks = !stabilized.isEmpty
         if !grouped.isEmpty {
             consecutiveEmptyOutsideScans = 0
         }
@@ -2032,6 +2086,8 @@ public final class RBTranslationSwiftSession: NSObject, @unchecked Sendable {
     @MainActor private var renderViewProvider: (() -> UIView?)?
     @MainActor private var screenDescriptorsProvider: (() -> [RBTranslationScreenRegion])?
     @MainActor private var pollTimer: Timer?
+    @MainActor private var currentPollInterval: TimeInterval = 0
+    @MainActor private var hasActiveOverlayBlocks: Bool = false
     @MainActor private var settings: RBTranslationSettings
     @MainActor private var isPaused: Bool = false
     @MainActor private var isInvalidated: Bool = false
@@ -2351,6 +2407,8 @@ public final class RBTranslationSwiftSession: NSObject, @unchecked Sendable {
             self.manualRetryWork = nil
             self.pollTimer?.invalidate()
             self.pollTimer = nil
+            self.currentPollInterval = 0
+            self.hasActiveOverlayBlocks = false
             self.restoreTrackedMetalLayers()
             self.overlayView?.clear()
             self.overlayView?.removeFromSuperview()
@@ -2434,8 +2492,10 @@ public final class RBTranslationSwiftSession: NSObject, @unchecked Sendable {
             manualFallbackWork = nil
             manualRetryWork?.cancel()
             manualRetryWork = nil
-            pollTimer?.invalidate()
-            pollTimer = nil
+            self.pollTimer?.invalidate()
+            self.pollTimer = nil
+            self.currentPollInterval = 0
+            self.hasActiveOverlayBlocks = false
             restoreTrackedMetalLayers()
             metalCapture.releaseResources()
             overlayView?.clear()
@@ -2554,21 +2614,22 @@ public final class RBTranslationSwiftSession: NSObject, @unchecked Sendable {
         thermalState: ProcessInfo.ThermalState,
         usesDirectMetal: Bool,
         unchangedStreak: Int,
-        awaitingSettle: Bool = false
+        awaitingSettle: Bool = false,
+        hasActiveOverlay: Bool = false
     ) -> TimeInterval {
         if awaitingSettle {
             switch thermalState {
             case .nominal:
-                return usesDirectMetal ? 0.20 : 0.28
+                return usesDirectMetal ? 0.18 : 0.20
             case .fair:
-                return usesDirectMetal ? 0.26 : 0.35
+                return usesDirectMetal ? 0.24 : 0.28
             case .serious, .critical:
                 break
             @unknown default:
-                return 0.25
+                return 0.22
             }
         }
-        var base: TimeInterval = usesDirectMetal ? 0.45 : 0.65
+        var base: TimeInterval = usesDirectMetal ? 0.35 : 0.40
         switch thermalState {
         case .nominal:
             break
@@ -2581,9 +2642,14 @@ public final class RBTranslationSwiftSession: NSObject, @unchecked Sendable {
         @unknown default:
             base *= 1.50
         }
-        // Back off gently when the screen or locked dialogue has been visually static for several consecutive checks.
+        // Back off gently when the screen or locked dialogue has been visually static for several consecutive checks,
+        // while staying responsive when an active overlay is on screen so menu switches & page advances clear fast.
         if unchangedStreak >= 3 {
-            base = min(base * 1.80, 2.20)
+            if hasActiveOverlay {
+                base = min(base * 1.45, 0.55)
+            } else {
+                base = min(base * 1.80, 1.50)
+            }
         }
         return base
     }
@@ -2591,11 +2657,13 @@ public final class RBTranslationSwiftSession: NSObject, @unchecked Sendable {
     @MainActor
     private func applyAdaptiveCadenceHint(awaitingSettle: Bool, unchangedStreak: Int) {
         guard !isInvalidated, settings.enabled else { return }
+        let overlayActive = hasActiveOverlayBlocks || (overlayView?.hasActiveBlocks ?? false)
         let nextInterval = Self.adaptiveIntervalSeconds(
             thermalState: ProcessInfo.processInfo.thermalState,
             usesDirectMetal: receivedDirectMetalFrames,
             unchangedStreak: unchangedStreak,
-            awaitingSettle: awaitingSettle
+            awaitingSettle: awaitingSettle,
+            hasActiveOverlay: overlayActive
         )
         gate.configure(
             enabled: settings.enabled,
@@ -2609,15 +2677,45 @@ public final class RBTranslationSwiftSession: NSObject, @unchecked Sendable {
             cadenceMs: Int((nextInterval * 1000.0).rounded()),
             offlineReady: metrics.snapshot().offlineReady
         )
+        reschedulePollTimerIfNeeded(interval: nextInterval)
+    }
+
+    @MainActor
+    private func reschedulePollTimerIfNeeded(interval: TimeInterval) {
+        guard !receivedDirectMetalFrames,
+              settings.enabled,
+              settings.continuousMode,
+              !isPaused,
+              !isInvalidated,
+              renderViewProvider != nil
+        else {
+            return
+        }
+        guard abs(interval - currentPollInterval) >= 0.04 || pollTimer == nil else {
+            return
+        }
+        pollTimer?.invalidate()
+        currentPollInterval = interval
+        let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, !self.receivedDirectMetalFrames else { return }
+                self.captureRenderViewIfNeeded(forceRefresh: false)
+            }
+        }
+        timer.tolerance = min(0.05, interval * 0.12)
+        RunLoop.main.add(timer, forMode: .common)
+        pollTimer = timer
     }
 
     @MainActor
     private func updateGateAndScheduler() {
         let thermal = ProcessInfo.processInfo.thermalState
+        let overlayActive = hasActiveOverlayBlocks || (overlayView?.hasActiveBlocks ?? false)
         let interval = Self.adaptiveIntervalSeconds(
             thermalState: thermal,
             usesDirectMetal: receivedDirectMetalFrames,
-            unchangedStreak: 0
+            unchangedStreak: 0,
+            hasActiveOverlay: overlayActive
         )
         gate.configure(
             enabled: settings.enabled && !isInvalidated,
@@ -2634,6 +2732,7 @@ public final class RBTranslationSwiftSession: NSObject, @unchecked Sendable {
 
         pollTimer?.invalidate()
         pollTimer = nil
+        currentPollInterval = 0
 
         // Only run the isolated renderView timer when enabled, continuous, unpaused, and a renderViewProvider exists.
         guard settings.enabled,
@@ -2645,13 +2744,14 @@ public final class RBTranslationSwiftSession: NSObject, @unchecked Sendable {
             return
         }
 
+        currentPollInterval = interval
         let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, !self.receivedDirectMetalFrames else { return }
                 self.captureRenderViewIfNeeded(forceRefresh: false)
             }
         }
-        timer.tolerance = interval * 0.25
+        timer.tolerance = min(0.05, interval * 0.12)
         RunLoop.main.add(timer, forMode: .common)
         pollTimer = timer
     }
@@ -2685,6 +2785,7 @@ public final class RBTranslationSwiftSession: NSObject, @unchecked Sendable {
         wasManual: Bool
     ) {
         guard !isInvalidated, self.settings.enabled else { return }
+        hasActiveOverlayBlocks = !blocks.isEmpty
         ensureOverlayInstalled()
         overlayView?.alpha = isPaused ? 0.0 : 1.0
         overlayView?.update(blocks: blocks, settings: snapshotSettings)

@@ -3940,4 +3940,328 @@ final class RewindTranslationTests: XCTestCase {
             "Compact single-line menu must complete settle by <= 0.70s even with adjacent UI pulse, got: \(String(describing: afterCompactCap?.map(\.translatedText)))"
         )
     }
+
+    @MainActor
+    func testTopRPGDialogueOverMovingCloudsSettlesFastWithoutStallingAndClearsStaleBubble() async {
+        // 1. FF4-style top navy dialogue box above scrolling white clouds must confine its watch ROI
+        //    to the dark box and NEVER bleed downward into moving clouds (eliminating the 4-6s settle stall).
+        func renderTopDialogueOverClouds(skyOffset: CGFloat, lines: [String], showBox: Bool) -> CGImage {
+            let size = CGSize(width: 640, height: 360)
+            let fmt = UIGraphicsImageRendererFormat()
+            fmt.scale = 1.0
+            fmt.opaque = true
+            return UIGraphicsImageRenderer(size: size, format: fmt).image { ctx in
+                UIColor(red: 0.14, green: 0.44, blue: 0.88, alpha: 1.0).setFill()
+                ctx.fill(CGRect(origin: .zero, size: size))
+                UIColor(white: 0.96, alpha: 1.0).setFill()
+                for i in 0..<6 {
+                    let x = (CGFloat(i) * 150.0 + skyOffset).truncatingRemainder(dividingBy: size.width)
+                    ctx.fill(CGRect(x: x, y: 150 + CGFloat(i % 2) * 70, width: 110, height: 42))
+                }
+                if showBox {
+                    UIColor(red: 0.0, green: 0.0, blue: 0.25, alpha: 1.0).setFill()
+                    ctx.fill(CGRect(x: 24, y: 12, width: 592, height: 92))
+                    let attrs: [NSAttributedString.Key: Any] = [
+                        .font: UIFont.monospacedSystemFont(ofSize: 20, weight: .bold),
+                        .foregroundColor: UIColor.white,
+                    ]
+                    for (idx, line) in lines.enumerated() {
+                        (line as NSString).draw(at: CGPoint(x: 42, y: 20 + CGFloat(idx) * 26), withAttributes: attrs)
+                    }
+                }
+            }.cgImage!
+        }
+
+        let detector = RBTranslationChangeDetector()
+        let imgEmpty = renderTopDialogueOverClouds(skyOffset: 0, lines: [], showBox: false)
+        let imgBox = renderTopDialogueOverClouds(skyOffset: 60, lines: ["Crew: Captain, we will", "arrive at Baron shortly."], showBox: true)
+        let sigEmpty = detector.signature(from: imgEmpty)!
+        let sigBox = detector.signature(from: imgBox)!
+        let textRegion = RBTranslationChangeDetector.changedHighContrastTextRegion(previous: sigEmpty, current: sigBox)!
+        let boundedPanel = RBTranslationChangeDetector.expandDarkDialoguePanelBounds(in: sigBox, from: textRegion, maxExtraHeight: 0.22)
+        XCTAssertLessThanOrEqual(boundedPanel.maxY, 0.36, "Watch ROI must stay inside the top dark box (not extend into clouds below y=0.40)")
+
+        let mockTranslator = MockGameTranslator(prefix: "[FR] ")
+        let cache = RBTranslationCache(useDiskPersistence: false)
+        let metrics = RBTranslationMetricsJournal(engineId: "beetle_metal", logURL: makeTempURL("ff4_top_settle.log"))
+        var settings = RBTranslationSettings.defaultSettings
+        settings.enabled = true
+        settings.sourceLanguage = "en"
+        settings.targetLanguage = "fr"
+
+        let worker = RBTranslationPipelineWorker(
+            settings: settings,
+            translator: mockTranslator,
+            cache: cache,
+            metrics: metrics,
+            outsideRescanIntervalSeconds: 0.40,
+            maxMotionWaitSeconds: 3.50,
+            requiredSettleQuietSeconds: 0.24
+        )
+        _ = await worker.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: imgEmpty, screens: [.fullScreen], capturedAtUptime: 1.0, forceRefresh: true, visualProfile: .retroPixel2D)
+        )
+        // Page opens in full at t=2.0 -> enters settle probe, then clouds scroll below at t=2.25 while box is static!
+        let probe = await worker.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: imgBox, screens: [.fullScreen], capturedAtUptime: 2.0, forceRefresh: false, visualProfile: .retroPixel2D)
+        )
+        XCTAssertNil(probe)
+        let settled = await worker.processSingleFrame(
+            RBTranslationCapturedFrame(
+                cgImage: renderTopDialogueOverClouds(skyOffset: 140, lines: ["Crew: Captain, we will", "arrive at Baron shortly."], showBox: true),
+                screens: [.fullScreen],
+                capturedAtUptime: 2.25,
+                forceRefresh: false,
+                visualProfile: .retroPixel2D
+            )
+        )
+        XCTAssertEqual(settled?.count, 1, "Static top dialogue over moving clouds must translate immediately at t=2.25 instead of stalling 3.5-5.5s")
+        XCTAssertLessThan(RBTranslationSwiftSession.adaptiveIntervalSeconds(thermalState: .nominal, usesDirectMetal: false, unchangedStreak: 5, awaitingSettle: false, hasActiveOverlay: true), 0.60)
+    }
+
+    @MainActor
+    func testOverlayBackdropOpacityMaskingAndTranslucentSettingRespect() {
+        XCTAssertEqual(RBTranslationSettings.defaultSettings.backdropOpacity, 0.94, accuracy: 0.001)
+
+        let overlay = RBTranslationOverlayView(frame: CGRect(x: 0, y: 0, width: 640, height: 360))
+        let block = RBTranslatedTextBlock(
+            stableID: "b1",
+            sourceText: "Crew: Captain!",
+            translatedText: "Équipage : Capitaine !",
+            targetLanguage: "fr",
+            isRightToLeft: false,
+            overlayNormalizedBox: CGRect(x: 0.08, y: 0.05, width: 0.60, height: 0.12),
+            screenIndex: 0,
+            screenOutputRect: CGRect(x: 0, y: 0, width: 1, height: 1),
+            lineCount: 1,
+            fromCache: false
+        )
+
+        var opaquePref = RBTranslationSettings.defaultSettings
+        opaquePref.enabled = true
+        opaquePref.backdropOpacity = 0.78
+        overlay.update(blocks: [block], settings: opaquePref)
+        overlay.layoutIfNeeded()
+        let boostedAlpha = overlay.subviews.first(where: { !$0.isHidden && $0.backgroundColor != nil })?.backgroundColor?.cgColor.alpha ?? 0.0
+        XCTAssertGreaterThanOrEqual(boostedAlpha, 0.90, "Legacy 0.78 preference must mask bright underlying text cleanly")
+        XCTAssertTrue(overlay.hasActiveBlocks)
+
+        var translucentPref = opaquePref
+        translucentPref.backdropOpacity = 0.35
+        overlay.update(blocks: [block], settings: translucentPref)
+        let lowAlpha = overlay.subviews.first(where: { !$0.isHidden && $0.backgroundColor != nil })?.backgroundColor?.cgColor.alpha ?? 1.0
+        XCTAssertEqual(lowAlpha, 0.35, accuracy: 0.02, "Explicit translucent <0.55 setting must remain translucent")
+    }
+
+    @MainActor
+    func testSmashModeSelectPrePrefixPunctuationAndCharacterSelectArtifacts() {
+        let full = CGRect(x: 0, y: 0, width: 1, height: 1)
+
+        // 1. `"1P MODE"` above `"se VS MODE"` / `"pre VS MODE"` must NOT fuse together (`Mode 1P se mode VS`),
+        //    and far-right watermark punctuation speck (`"OPTION" ... "!"`) must stay `"OPTION"` -> `"Options"`.
+        let modeLines = [
+            RBRecognizedLine(text: "1P MODE", confidence: 0.95, screenNormalizedBox: CGRect(x: 0.72, y: 0.18, width: 0.18, height: 0.05), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "se VS MODE", confidence: 0.90, screenNormalizedBox: CGRect(x: 0.56, y: 0.32, width: 0.22, height: 0.05), screenIndex: 0, screenOutputRect: full),
+        ]
+        let groupedMode = RBTranslationTextGrouper.group(lines: modeLines)
+        XCTAssertEqual(groupedMode.count, 2, "Stray lowercase prefix on ALL-CAPS command must never merge 1P MODE + VS MODE")
+
+        let seVSSamples: [RBTranslationVisionEngine.WordBoxSample] = [
+            .init(text: "pre", screenNormalizedBox: CGRect(x: 0.52, y: 0.32, width: 0.04, height: 0.04)),
+            .init(text: "VS", screenNormalizedBox: CGRect(x: 0.57, y: 0.32, width: 0.06, height: 0.05)),
+            .init(text: "MODE", screenNormalizedBox: CGRect(x: 0.64, y: 0.32, width: 0.11, height: 0.05)),
+        ]
+        let cleanVS = RBTranslationVisionEngine.splitWordSamplesIntoLines(
+            seVSSamples, confidence: 0.92, screenIndex: 0, screenOutputRect: full, visualProfile: .textured3D
+        )
+        XCTAssertEqual(cleanVS.map(\.text), ["VS MODE"])
+
+        let optionPunctSamples: [RBTranslationVisionEngine.WordBoxSample] = [
+            .init(text: "OPTION", screenNormalizedBox: CGRect(x: 0.53, y: 0.48, width: 0.14, height: 0.05)),
+            .init(text: "!", screenNormalizedBox: CGRect(x: 0.86, y: 0.48, width: 0.02, height: 0.05)),
+        ]
+        let cleanOption = RBTranslationVisionEngine.splitWordSamplesIntoLines(
+            optionPunctSamples, confidence: 0.94, screenIndex: 0, screenOutputRect: full, visualProfile: .textured3D
+        )
+        XCTAssertEqual(cleanOption.map(\.text), ["OPTION"])
+        XCTAssertLessThan(cleanOption[0].screenNormalizedBox.width, 0.16)
+        XCTAssertEqual(
+            RBTranslationGlossary.lookupContextualUI(
+                text: "OPTION!",
+                sourceLanguage: "en",
+                targetLanguage: "fr",
+                context: RBTranslationGlossary.Context(isMenuOrShortLabel: true)
+            ),
+            "Options"
+        )
+
+        // 2. Character select & FF4 cursor/selector artifacts (`- LEVEL :`, `4 EASY >`, `TOTAL` + `HIGH SCORE`, `- New Game`)
+        //    must clean up cleanly while preserving genuine multi-item bullet lists (`- Item A`, `- Item B`).
+        let charSelectLines = [
+            RBRecognizedLine(text: "- LEVEL :", confidence: 0.92, screenNormalizedBox: CGRect(x: 0.54, y: 0.63, width: 0.12, height: 0.04), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "4 EASY >", confidence: 0.88, screenNormalizedBox: CGRect(x: 0.70, y: 0.63, width: 0.12, height: 0.04), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "TOTAL", confidence: 0.92, screenNormalizedBox: CGRect(x: 0.44, y: 0.83, width: 0.09, height: 0.04), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "HIGH SCORE", confidence: 0.92, screenNormalizedBox: CGRect(x: 0.59, y: 0.83, width: 0.16, height: 0.04), screenIndex: 0, screenOutputRect: full),
+        ]
+        let groupedChar = RBTranslationTextGrouper.group(lines: charSelectLines)
+        let charTexts = Set(groupedChar.map(\.text))
+        XCTAssertTrue(charTexts.contains("LEVEL :"), "Expected LEVEL :, got: \(charTexts)")
+        XCTAssertTrue(charTexts.contains("EASY"), "Expected EASY, got: \(charTexts)")
+        XCTAssertTrue(charTexts.contains("TOTAL HIGH SCORE"), "TOTAL + HIGH SCORE must join, got: \(charTexts)")
+
+        let ff4Menu = [
+            RBRecognizedLine(text: "Load", confidence: 0.95, screenNormalizedBox: CGRect(x: 0.42, y: 0.04, width: 0.16, height: 0.04), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "- New Game", confidence: 0.92, screenNormalizedBox: CGRect(x: 0.32, y: 0.15, width: 0.24, height: 0.04), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "Memo", confidence: 0.92, screenNormalizedBox: CGRect(x: 0.34, y: 0.21, width: 0.18, height: 0.04), screenIndex: 0, screenOutputRect: full),
+        ]
+        let groupedFF4Menu = RBTranslationTextGrouper.group(lines: ff4Menu)
+        XCTAssertTrue(groupedFF4Menu.contains { $0.text == "New Game" }, "Isolated cursor `- New Game` should strip spurious dash")
+        XCTAssertEqual(
+            RBTranslationGlossary.lookupContextualUI(
+                text: "Load",
+                sourceLanguage: "en",
+                targetLanguage: "fr",
+                context: RBTranslationGlossary.Context(isMenuOrShortLabel: true)
+            ),
+            "Charger"
+        )
+
+        let bulletList = [
+            RBRecognizedLine(text: "- Item One", confidence: 0.95, screenNormalizedBox: CGRect(x: 0.20, y: 0.40, width: 0.25, height: 0.04), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "- Item Two", confidence: 0.95, screenNormalizedBox: CGRect(x: 0.20, y: 0.46, width: 0.25, height: 0.04), screenIndex: 0, screenOutputRect: full),
+        ]
+        let groupedBullets = RBTranslationTextGrouper.group(lines: bulletList)
+        XCTAssertEqual(groupedBullets.map(\.text), ["Item One", "Item Two"])
+        XCTAssertEqual(groupedBullets.map { $0.segments.first?.leadingMarker }, ["- ", "- "])
+    }
+
+    @MainActor
+    func testFF4DialoguesActRaiserLookaheadOrderAndTypographyPolish() {
+        let full = CGRect(x: 0, y: 0, width: 1, height: 1)
+
+        // 1. FF4 multi-line sentence ending with "was imperative. His" must stay joined with "Majesty and his council" (no orphan block).
+        let ff4Dialogue = [
+            RBRecognizedLine(text: "Cecil: All of you, listen", confidence: 0.94, screenNormalizedBox: CGRect(x: 0.10, y: 0.04, width: 0.62, height: 0.04), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "well. The raid on Mysidia", confidence: 0.94, screenNormalizedBox: CGRect(x: 0.10, y: 0.09, width: 0.65, height: 0.04), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "was imperative. His", confidence: 0.94, screenNormalizedBox: CGRect(x: 0.10, y: 0.14, width: 0.56, height: 0.04), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "Majesty and his council", confidence: 0.94, screenNormalizedBox: CGRect(x: 0.10, y: 0.19, width: 0.60, height: 0.04), screenIndex: 0, screenOutputRect: full),
+        ]
+        let groupedDialogue = RBTranslationTextGrouper.group(lines: ff4Dialogue)
+        XCTAssertEqual(groupedDialogue.count, 1, "Dialogue broken mid-clause at `His / Majesty` must remain 1 coherent block, got: \(groupedDialogue.map(\.text))")
+
+        // 2. Two back-to-back FF4 speaker lines (`Crew: But, Captain !` / `Crew: Surely you don't`) stay separate segments with `\n`.
+        let speakerLines = [
+            RBRecognizedLine(text: "Crew: But, Captain !", confidence: 0.94, screenNormalizedBox: CGRect(x: 0.10, y: 0.04, width: 0.52, height: 0.04), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "Crew: Surely you don't", confidence: 0.94, screenNormalizedBox: CGRect(x: 0.10, y: 0.09, width: 0.58, height: 0.04), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "mean...", confidence: 0.94, screenNormalizedBox: CGRect(x: 0.10, y: 0.14, width: 0.22, height: 0.04), screenIndex: 0, screenOutputRect: full),
+        ]
+        let groupedSpeakers = RBTranslationTextGrouper.group(lines: speakerLines)
+        XCTAssertEqual(groupedSpeakers.count, 1)
+        XCTAssertEqual(groupedSpeakers[0].segments.count, 2, "Second speaker `Crew:` must start its own segment")
+
+        // 3. Lookahead reading-order sort prevents `START Button` (slightly taller caps on Row 4) from jumping ahead of `Press`.
+        let actRaiserLookahead = [
+            RBRecognizedLine(text: "entry.", confidence: 0.92, screenNormalizedBox: CGRect(x: 0.12, y: 0.841, width: 0.12, height: 0.028), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "Press", confidence: 0.92, screenNormalizedBox: CGRect(x: 0.12, y: 0.878, width: 0.10, height: 0.028), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "START Button", confidence: 0.92, screenNormalizedBox: CGRect(x: 0.24, y: 0.857, width: 0.28, height: 0.036), screenIndex: 0, screenOutputRect: full),
+        ]
+        let orderedAct = RBTranslationTextGrouper.group(lines: actRaiserLookahead)
+        XCTAssertTrue(orderedAct.contains { $0.text.contains("entry.\nPress START Button") } || orderedAct.first?.text.contains("Press START Button") == true, "Got: \(orderedAct.map(\.text))")
+
+        // 4. French typography polish (`".?"` -> `"...?"`, `":..."` -> `" : ..."`, spurious `":"` on comma-ended clause).
+        XCTAssertEqual(
+            RBTranslationTextGrouper.polishTranslatedTypography(source: "Crystals...?", translated: "Cristaux.?", targetLanguage: "fr"),
+            "Cristaux...?"
+        )
+        XCTAssertEqual(
+            RBTranslationTextGrouper.polishTranslatedTypography(source: "Cecil:...Alright.", translated: "Cecil:...D'accord.", targetLanguage: "fr"),
+            "Cecil : ...D'accord."
+        )
+        XCTAssertEqual(
+            RBTranslationTextGrouper.polishTranslatedTypography(source: "Mysidians, who know much about the Crystals,", translated: "Les Mysidiens, qui en savent beaucoup sur les cristaux :", targetLanguage: "fr"),
+            "Les Mysidiens, qui en savent beaucoup sur les cristaux,"
+        )
+    }
+
+    @MainActor
+    func testOrthographicLeakGuardStabilizerAndBIOSLogoSuppression() {
+        let full = CGRect(x: 0, y: 0, width: 1, height: 1)
+
+        // 1. Apostrophe corruption (`po'erder`), misspelled verbatim leak (`rekindy`), English pronoun leak (`que we`),
+        //    trailing uppercase glitch (`CapitaineT`), and Smash command collision (`Mode 1P se mode VS`).
+        let diags = RBTranslationVisionEngine.evaluateSpellDiagnosticsOnMain(
+            texts: ["We will po'erder the land", "Need to rekindy faith in you!"],
+            languageCode: "en",
+            visualProfile: .retroPixel2D
+        )
+        XCTAssertTrue(diags[0].hasSevereCorruption, "`po'erder` must be flagged as severe OCR apostrophe corruption")
+        XCTAssertTrue(diags[1].allMisspelledTokens.contains("rekindy"))
+        XCTAssertFalse(
+            RBTranslationVisionEngine.isTranslationOutputTrustworthy(
+                source: "Need to rekindy faith in you!",
+                translated: "Besoin de rekindy la foi en toi !",
+                minorSourceTokens: diags[1].allMisspelledTokens,
+                sourceLanguage: "en",
+                targetLanguage: "fr"
+            )
+        )
+        XCTAssertFalse(RBTranslationVisionEngine.isTranslationOutputTrustworthy(source: "But, Captain?", translated: "Mais, CapitaineT", targetLanguage: "fr"))
+        XCTAssertFalse(RBTranslationVisionEngine.isTranslationOutputTrustworthy(source: "so that we may", translated: "afin que we peut", sourceLanguage: "en", targetLanguage: "fr"))
+        XCTAssertFalse(RBTranslationVisionEngine.isTranslationOutputTrustworthy(source: "1P MODE se VS MODE", translated: "Mode 1P se mode VS", sourceLanguage: "en", targetLanguage: "fr"))
+
+        // 2. Stabilizer preserves settled "Baron" against single-glyph drift to "Saron" on provisional follow-up.
+        var stabilizer = RBTranslationStabilizer()
+        let settledBaron = RBTranslatedTextBlock(
+            stableID: "dlg",
+            sourceText: "Crew: Captain, we will arrive at Baron shortly.",
+            translatedText: "Équipage : Capitaine, nous arriverons bientôt à Baron.",
+            targetLanguage: "fr",
+            isRightToLeft: false,
+            overlayNormalizedBox: CGRect(x: 0.06, y: 0.03, width: 0.80, height: 0.18),
+            screenIndex: 0,
+            screenOutputRect: full,
+            lineCount: 2,
+            fromCache: false,
+            confidence: 0.90,
+            qualityScore: 0.92
+        )
+        let driftedSaron = RBTranslatedTextBlock(
+            stableID: "dlg",
+            sourceText: "Crew: Captain, we will arrive at Saron shortly.",
+            translatedText: "Équipage : Capitaine, nous arriverons bientôt à Saron.",
+            targetLanguage: "fr",
+            isRightToLeft: false,
+            overlayNormalizedBox: CGRect(x: 0.06, y: 0.03, width: 0.80, height: 0.18),
+            screenIndex: 0,
+            screenOutputRect: full,
+            lineCount: 2,
+            fromCache: false,
+            confidence: 0.99,
+            qualityScore: 0.92
+        )
+        _ = stabilizer.update(with: [settledBaron], clearImmediatelyOnEmpty: false, forceReplace: false)
+        let afterDrift = stabilizer.update(with: [driftedSaron], clearImmediatelyOnEmpty: false, forceReplace: false, replaceProvisional: true)
+        XCTAssertEqual(afterDrift.first?.translatedText, settledBaron.translatedText)
+
+        // 3. PS1 BIOS / hardware brand logos (`SONY / COMPUTER / ENTERTAINMENT`, `Licensed by Sony Computer Entertainment Europe`)
+        //    must stay suppressed, while real dialogue containing "computer" or "licensed" stays intact!
+        let ps1BIOS = [
+            RBRecognizedLine(text: "SONY", confidence: 0.95, screenNormalizedBox: CGRect(x: 0.28, y: 0.22, width: 0.44, height: 0.07), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "COMPUTER", confidence: 0.95, screenNormalizedBox: CGRect(x: 0.30, y: 0.65, width: 0.40, height: 0.05), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "ENTERTAINMENT", confidence: 0.95, screenNormalizedBox: CGRect(x: 0.24, y: 0.72, width: 0.52, height: 0.05), screenIndex: 0, screenOutputRect: full),
+        ]
+        XCTAssertTrue(RBTranslationTextGrouper.group(lines: ps1BIOS).isEmpty, "PS1 hardware boot logo must not translate COMPUTER -> Ordinateur")
+
+        let ps1License = [
+            RBRecognizedLine(text: "Licensed by", confidence: 0.92, screenNormalizedBox: CGRect(x: 0.26, y: 0.62, width: 0.48, height: 0.04), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "Sony Computer Entertainment Europe", confidence: 0.92, screenNormalizedBox: CGRect(x: 0.16, y: 0.68, width: 0.68, height: 0.05), screenIndex: 0, screenOutputRect: full),
+        ]
+        XCTAssertTrue(RBTranslationTextGrouper.group(lines: ps1License).isEmpty, "BIOS licensing screen must stay suppressed")
+
+        let normalComputerDialogue = [
+            RBRecognizedLine(text: "Please check the computer", confidence: 0.95, screenNormalizedBox: CGRect(x: 0.12, y: 0.72, width: 0.65, height: 0.045), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "before entering the tower.", confidence: 0.95, screenNormalizedBox: CGRect(x: 0.12, y: 0.78, width: 0.65, height: 0.045), screenIndex: 0, screenOutputRect: full),
+        ]
+        XCTAssertEqual(RBTranslationTextGrouper.group(lines: normalComputerDialogue).count, 1)
+    }
 }

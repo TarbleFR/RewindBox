@@ -133,6 +133,11 @@ public final class RBTranslationOverlayView: UIView {
         statusBannerView.isHidden ? nil : statusBannerView.currentText
     }
 
+    /// True while at least one translated overlay/subtitle block is currently active.
+    public var hasActiveBlocks: Bool {
+        !blocks.isEmpty
+    }
+
     public override func layoutSubviews() {
         super.layoutSubviews()
         if !blocks.isEmpty {
@@ -584,7 +589,12 @@ private final class RBTranslationBubbleView: UIView {
         currentIsSubtitleBar = isSubtitleBar
         currentMaxFontSizeOverride = maxFontSizeOverride
 
-        let alpha = CGFloat(min(max(backdropOpacity, 0.25), 1.0))
+        let baseAlpha = CGFloat(min(max(backdropOpacity, 0.25), 1.0))
+        // Overlay cards sit directly on top of high-contrast bright game text; boost opacity into a clean
+        // masking range (~0.91..0.97) unless the user deliberately chose a translucent look (< 0.55).
+        let alpha = (!isSubtitleBar && baseAlpha >= 0.55)
+            ? min(1.0, baseAlpha + (1.0 - baseAlpha) * 0.58)
+            : baseAlpha
         backgroundColor = UIColor(red: 0.04, green: 0.04, blue: 0.07, alpha: alpha)
         layer.cornerRadius = isSubtitleBar ? 12.0 : 7.0
 

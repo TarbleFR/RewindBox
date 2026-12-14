@@ -72,7 +72,7 @@ public struct RBTranslationSettings: Codable, Sendable, Equatable {
         targetLanguage: "fr",
         continuousMode: true,
         displayStyle: .overlay,
-        backdropOpacity: 0.88,
+        backdropOpacity: 0.94,
         textScale: 1.0,
         showQuickTranslateButton: true
     )
@@ -83,7 +83,7 @@ public struct RBTranslationSettings: Codable, Sendable, Equatable {
         targetLanguage: String = "fr",
         continuousMode: Bool = true,
         displayStyle: RBTranslationDisplayStyle = .overlay,
-        backdropOpacity: Double = 0.88,
+        backdropOpacity: Double = 0.94,
         textScale: Double = 1.0,
         showQuickTranslateButton: Bool = true
     ) {

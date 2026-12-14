@@ -55,8 +55,8 @@ public enum RBTranslationGlossary {
 
     private static func normalizeLookupKey(_ raw: String) -> String {
         var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        // Strip leading cursor/chevron symbols and trailing label colons (`STOCK :`, `LEVEL :`, `◀◀ BACK`).
-        let trimSet = CharacterSet(charactersIn: ":：▶►▸▷▻•●○◆◇<>◀◄«» ")
+        // Strip leading cursor/chevron symbols and trailing label colons/OCR specks (`STOCK :`, `LEVEL :`, `◀◀ BACK`, `OPTION!`).
+        let trimSet = CharacterSet(charactersIn: ":：.!?;▶►▸▷▻•●○◆◇<>◀◄«» ")
         trimmed = trimmed.trimmingCharacters(in: trimSet)
         let collapsed = RBTranslationCache.normalizeTextForKey(trimmed)
         return collapsed.lowercased()
@@ -130,6 +130,7 @@ public enum RBTranslationGlossary {
         "option": "Options",
         "data": "Données",
         "back": "Retour",
+        "load": "Charger",
         "total high score": "Meilleur score total",
         "high score": "Meilleur score",
     ]
@@ -152,9 +153,17 @@ public enum RBTranslationGlossary {
 
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed.count <= 32 else { return nil }
-        if trimmed.contains(where: { ".!?。！？".contains($0) }) { return nil }
         let words = trimmed.split(whereSeparator: \.isWhitespace)
         guard words.count >= 1 && words.count <= 4 else { return nil }
+        let bodyBeforeFinalPunct = trimmed.last.map({ ".!?。！？".contains($0) }) == true
+            ? String(trimmed.dropLast())
+            : trimmed
+        if bodyBeforeFinalPunct.contains(where: { ".!?。！？".contains($0) }) {
+            return nil
+        }
+        if bodyBeforeFinalPunct != trimmed && words.count > 2 {
+            return nil
+        }
 
         let key = normalizeLookupKey(trimmed)
         guard !key.isEmpty else { return nil }
