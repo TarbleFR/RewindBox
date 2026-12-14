@@ -1172,6 +1172,8 @@ int main() {
         CHECK(rbx_metal_cmd_is_render_pass_active(dev) == 0u, "intra-pass memory_barrier must close render pass");
 
         // 9e. Oversized drawIndexed clamping + bind slot bounds + NaN sampler + 3D RT slice
+        uint16_t idxData[4]{ 0u, 1u, 2u, 0u };
+        CHECK(rbx_metal_buffer_write(dev, sharedBuf, 4088, idxData, sizeof(idxData)) == RBX_METAL_OK, "idx upload failed");
         CHECK(rbx_metal_cmd_begin_render_pass(dev, &noVisPass) == RBX_METAL_OK, "drawIndexed check pass failed");
         CHECK(rbx_metal_cmd_set_render_pipeline(dev, renderPso) == RBX_METAL_OK, "renderPso bind failed");
         CHECK(rbx_metal_cmd_set_viewports(dev, &vp, 1) == RBX_METAL_OK, "vp bind failed");
@@ -1180,9 +1182,7 @@ int main() {
               "bind_texture slot 128 must return INVALID_ARG");
         CHECK(rbx_metal_cmd_bind_sampler(dev, RBX_METAL_STAGE_FRAGMENT, 16u, sampler) == RBX_METAL_ERR_INVALID_ARG,
               "bind_sampler slot 16 must return INVALID_ARG");
-        uint16_t idxData[3]{ 0u, 1u, 2u };
-        CHECK(rbx_metal_buffer_write(dev, sharedBuf, 512, idxData, sizeof(idxData)) == RBX_METAL_OK, "idx upload failed");
-        CHECK(rbx_metal_cmd_draw_indexed(dev, RBX_METAL_PRIM_TRIANGLE, 0u, sharedBuf, 512u, 999999u, 1u, 0, 0u) == RBX_METAL_OK,
+        CHECK(rbx_metal_cmd_draw_indexed(dev, RBX_METAL_PRIM_TRIANGLE, 0u, sharedBuf, 4088u, 999999u, 1u, 0, 0u) == RBX_METAL_OK,
               "oversized draw_indexed clamping failed");
         CHECK(rbx_metal_cmd_end_render_pass(dev) == RBX_METAL_OK, "drawIndexed pass end failed");
 
