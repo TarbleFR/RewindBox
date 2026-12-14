@@ -342,13 +342,65 @@ public struct RBTranslationStabilizer: Sendable {
 
     private static func normalizedWordTokens(_ text: String) -> [String] {
         let norm = RBTranslationCache.normalizeTextForKey(text).lowercased()
-        let rawTokens = norm.split { ch in
-            !(ch.isLetter || ch.isNumber)
+        let hasCJK = norm.unicodeScalars.contains(where: RBTranslationTextGrouper.isCJKScalar)
+        if !hasCJK {
+            let rawTokens = norm.split { ch in
+                !(ch.isLetter || ch.isNumber)
+            }
+            return rawTokens.compactMap { sub in
+                let s = String(sub)
+                return s.count >= 2 ? s : nil
+            }
         }
-        return rawTokens.compactMap { sub in
-            let s = String(sub)
-            return s.count >= 2 ? s : nil
+
+        // Script-aware tokenization for Japanese / Chinese / Korean dialogues without spaces:
+        // emit 2-char overlapping CJK shingles alongside any Latin/numeric runs so scrolled CJK
+        // dialogue pages and truncated carry-over detection work accurately.
+        var tokens: [String] = []
+        var cjkRun: [Character] = []
+        var latinRun = ""
+
+        func flushCJKRun() {
+            guard !cjkRun.isEmpty else { return }
+            if cjkRun.count == 1 {
+                tokens.append(String(cjkRun[0]))
+            } else {
+                for i in 0..<(cjkRun.count - 1) {
+                    tokens.append(String([cjkRun[i], cjkRun[i + 1]]))
+                }
+            }
+            cjkRun.removeAll(keepingCapacity: true)
         }
+
+        func flushLatinRun() {
+            if latinRun.count >= 2 {
+                tokens.append(latinRun)
+            }
+            latinRun.removeAll(keepingCapacity: true)
+        }
+
+        for ch in norm {
+            let scalars = ch.unicodeScalars
+            if scalars.count == 1, let s = scalars.first, RBTranslationTextGrouper.isCJKScalar(s) {
+                flushLatinRun()
+                // Ignore CJK punctuation marks so only semantic characters form dialogue shingles.
+                let isPunct = (s.value >= 0x3000 && s.value <= 0x303F) || (s.value >= 0xFF01 && s.value <= 0xFF0F)
+                if !isPunct {
+                    cjkRun.append(ch)
+                } else {
+                    flushCJKRun()
+                }
+            } else if ch.isLetter || ch.isNumber {
+                flushCJKRun()
+                latinRun.append(ch)
+            } else {
+                flushCJKRun()
+                flushLatinRun()
+            }
+        }
+        flushCJKRun()
+        flushLatinRun()
+        return tokens
     }
 
     private static func boundedEditDistance(_ a: String, _ b: String, limit: Int = 2) -> Int {

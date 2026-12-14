@@ -158,6 +158,8 @@ public enum RBTranslationLocale {
             "status_no_text": "No text detected on screen",
             "status_model_required": "Model %@ → %@ required — download in Auto Translation",
             "status_same_language": "Text is already in the target language",
+            "model_quick_setup_row": "Download",
+            "auto_detected_format": "Auto (%@)",
         ],
         "fr": [
             "menu_title": "Traduction automatique",
@@ -210,6 +212,8 @@ public enum RBTranslationLocale {
             "status_no_text": "Aucun texte détecté à l’écran",
             "status_model_required": "Modèle %@ → %@ requis — téléchargez-le dans Traduction automatique",
             "status_same_language": "Le texte est déjà dans la langue cible",
+            "model_quick_setup_row": "Télécharger",
+            "auto_detected_format": "Auto (%@)",
         ],
         "de": [
             "menu_title": "Automatische Übersetzung",
@@ -262,6 +266,8 @@ public enum RBTranslationLocale {
             "status_no_text": "Kein Text auf dem Bildschirm erkannt",
             "status_model_required": "Modell %@ → %@ erforderlich — in Automatische Übersetzung laden",
             "status_same_language": "Text ist bereits in der Zielsprache",
+            "model_quick_setup_row": "Herunterladen",
+            "auto_detected_format": "Auto (%@)",
         ],
         "es": [
             "menu_title": "Traducción automática",
@@ -314,6 +320,8 @@ public enum RBTranslationLocale {
             "status_no_text": "No se detectó texto en pantalla",
             "status_model_required": "Se requiere modelo %@ → %@ — descárgalo en Traducción automática",
             "status_same_language": "El texto ya está en el idioma de destino",
+            "model_quick_setup_row": "Descargar",
+            "auto_detected_format": "Auto (%@)",
         ],
         "it": [
             "menu_title": "Traduzione automatica",
@@ -366,6 +374,8 @@ public enum RBTranslationLocale {
             "status_no_text": "Nessun testo rilevato sullo schermo",
             "status_model_required": "Modello %@ → %@ richiesto — scaricalo in Traduzione automatica",
             "status_same_language": "Il testo è già nella lingua di destinazione",
+            "model_quick_setup_row": "Scarica",
+            "auto_detected_format": "Auto (%@)",
         ],
         "pt": [
             "menu_title": "Tradução automática",
@@ -418,6 +428,8 @@ public enum RBTranslationLocale {
             "status_no_text": "Nenhum texto detectado na tela",
             "status_model_required": "Modelo %@ → %@ necessário — baixe em Tradução automática",
             "status_same_language": "O texto já está no idioma de destino",
+            "model_quick_setup_row": "Baixar",
+            "auto_detected_format": "Auto (%@)",
         ],
         "ru": [
             "menu_title": "Автоперевод",
@@ -470,6 +482,8 @@ public enum RBTranslationLocale {
             "status_no_text": "Текст на экране не найден",
             "status_model_required": "Нужна модель %@ → %@ — загрузите в Автопереводе",
             "status_same_language": "Текст уже на целевом языке",
+            "model_quick_setup_row": "Загрузить",
+            "auto_detected_format": "Авто (%@)",
         ],
         "id": [
             "menu_title": "Terjemahan Otomatis",
@@ -522,6 +536,8 @@ public enum RBTranslationLocale {
             "status_no_text": "Tidak ada teks terdeteksi di layar",
             "status_model_required": "Model %@ → %@ diperlukan — unduh di Terjemahan Otomatis",
             "status_same_language": "Teks sudah dalam bahasa target",
+            "model_quick_setup_row": "Unduh",
+            "auto_detected_format": "Auto (%@)",
         ],
         "ja": [
             "menu_title": "自動翻訳",
@@ -574,6 +590,8 @@ public enum RBTranslationLocale {
             "status_no_text": "画面上にテキストが検出されませんでした",
             "status_model_required": "%@ → %@ のモデルが必要です（自動翻訳メニューから取得）",
             "status_same_language": "すでに翻訳先の言語です",
+            "model_quick_setup_row": "ダウンロード",
+            "auto_detected_format": "自動（%@）",
         ],
         "ko": [
             "menu_title": "자동 번역",
@@ -626,6 +644,8 @@ public enum RBTranslationLocale {
             "status_no_text": "화면에서 텍스트를 찾지 못했습니다",
             "status_model_required": "%@ → %@ 모델 필요 — 자동 번역 메뉴에서 다운로드",
             "status_same_language": "이미 대상 언어입니다",
+            "model_quick_setup_row": "다운로드",
+            "auto_detected_format": "자동 (%@)",
         ],
         "zh": [
             "menu_title": "自动翻译",
@@ -678,6 +698,8 @@ public enum RBTranslationLocale {
             "status_no_text": "未在画面中检测到文字",
             "status_model_required": "需要 %@ → %@ 模型 — 请在自动翻译菜单中下载",
             "status_same_language": "文本已是目标语言",
+            "model_quick_setup_row": "下载",
+            "auto_detected_format": "自动（%@）",
         ],
         "zh_Hant": [
             "menu_title": "自動翻譯",
@@ -730,6 +752,8 @@ public enum RBTranslationLocale {
             "status_no_text": "畫面中未偵測到文字",
             "status_model_required": "需要 %@ → %@ 模型 — 請於自動翻譯選單下載",
             "status_same_language": "文字已是目標語言",
+            "model_quick_setup_row": "下載",
+            "auto_detected_format": "自動（%@）",
         ],
     ]
 }

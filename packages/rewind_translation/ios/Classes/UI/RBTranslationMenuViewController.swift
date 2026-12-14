@@ -19,6 +19,8 @@ public final class RBTranslationMenuViewController: UITableViewController {
     private let store: RBTranslationSettingsStore
     private let translator: any RBTextTranslating
     private let metricsProvider: (() -> RBTranslationMetricsSnapshot)?
+    private let detectedSourceProvider: (() -> String?)?
+    private let missingModelPairProvider: (() -> (source: String, target: String)?)?
     private let onSettingsChanged: (RBTranslationSettings) -> Void
     private let onManualTranslateRequested: () -> Void
     private let onClearCacheRequested: () -> Void
@@ -46,6 +48,8 @@ public final class RBTranslationMenuViewController: UITableViewController {
         store: RBTranslationSettingsStore = .shared,
         translator: any RBTextTranslating = RBTranslationAppleEngine.shared,
         metricsProvider: (() -> RBTranslationMetricsSnapshot)? = nil,
+        detectedSourceProvider: (() -> String?)? = nil,
+        missingModelPairProvider: (() -> (source: String, target: String)?)? = nil,
         onSettingsChanged: @escaping (RBTranslationSettings) -> Void,
         onManualTranslateRequested: @escaping () -> Void,
         onClearCacheRequested: @escaping () -> Void,
@@ -58,13 +62,15 @@ public final class RBTranslationMenuViewController: UITableViewController {
         self.store = store
         self.translator = translator
         self.metricsProvider = metricsProvider
+        self.detectedSourceProvider = detectedSourceProvider
+        self.missingModelPairProvider = missingModelPairProvider
         self.onSettingsChanged = onSettingsChanged
         self.onManualTranslateRequested = onManualTranslateRequested
         self.onClearCacheRequested = onClearCacheRequested
         self.onDismiss = onDismiss
         self.onCloseAndResume = onCloseAndResume
         self.settings = store.settings(forGameId: gameId)
-        self.saveForThisGameOnly = store.hasOverride(forGameId: gameId) || (self.gameId != nil)
+        self.saveForThisGameOnly = store.hasOverride(forGameId: gameId)
         super.init(style: .insetGrouped)
     }
 
@@ -137,9 +143,56 @@ public final class RBTranslationMenuViewController: UITableViewController {
         RBTranslationLocale.string(key, locale: uiLocale)
     }
 
+    private func resolvedDetectedSourceCode() -> String? {
+        if let missing = missingModelPairProvider?()?.source, !missing.isEmpty, missing.lowercased() != "auto" {
+            return RBTranslationSettings.normalizeLanguageCode(missing, allowAuto: false)
+        }
+        if let detected = detectedSourceProvider?(), !detected.isEmpty, detected.lowercased() != "auto" {
+            return RBTranslationSettings.normalizeLanguageCode(detected, allowAuto: false)
+        }
+        return nil
+    }
+
     private func activeQuickPreloadSources() -> [String] {
         let targetNorm = RBTranslationSettings.normalizeLanguageCode(settings.targetLanguage, allowAuto: false)
-        return Self.quickPreloadSources.filter { $0 != targetNorm }
+        var ordered: [String] = []
+        if let detected = resolvedDetectedSourceCode(), detected != targetNorm {
+            ordered.append(detected)
+        }
+        for code in Self.quickPreloadSources where code != targetNorm && !ordered.contains(code) {
+            ordered.append(code)
+        }
+        return ordered
+    }
+
+    private func recommendedQuickDownloadPair() -> (source: String, target: String)? {
+        guard settings.enabled, !isCheckingModel else { return nil }
+        let targetNorm = RBTranslationSettings.normalizeLanguageCode(settings.targetLanguage, allowAuto: false)
+        if settings.sourceLanguage != "auto" {
+            let srcNorm = RBTranslationSettings.normalizeLanguageCode(settings.sourceLanguage, allowAuto: false)
+            guard srcNorm != targetNorm else { return nil }
+            if modelStatus == .supported || (isPreparingModel && preparingSourceCode == srcNorm) {
+                return (source: srcNorm, target: targetNorm)
+            }
+            return nil
+        }
+
+        if let detected = resolvedDetectedSourceCode(), detected != targetNorm {
+            let status = quickPairStatuses[detected] ?? .unknown
+            if status == .supported || (isPreparingModel && preparingSourceCode == detected) {
+                return (source: detected, target: targetNorm)
+            }
+        }
+        let installedCount = quickPairStatuses.values.filter { $0 == .installed }.count
+        if installedCount == 0 {
+            let fallbackSource = (targetNorm == "en") ? "ja" : "en"
+            if quickPairStatuses[fallbackSource] == .supported
+                || (isPreparingModel && preparingSourceCode == fallbackSource)
+            {
+                return (source: fallbackSource, target: targetNorm)
+            }
+        }
+        return nil
     }
 
     private func persistAndNotify() {
@@ -158,7 +211,10 @@ public final class RBTranslationMenuViewController: UITableViewController {
 
     private func refreshLanguageCatalogAndStatus() {
         isCheckingModel = true
-        tableView.reloadSections(IndexSet(integer: Section.models.rawValue), with: .none)
+        tableView.reloadSections(
+            IndexSet([Section.general.rawValue, Section.languages.rawValue, Section.models.rawValue]),
+            with: .none
+        )
 
         let source = settings.sourceLanguage
         let target = settings.targetLanguage
@@ -184,7 +240,10 @@ public final class RBTranslationMenuViewController: UITableViewController {
             self.modelStatus = availability
             self.quickPairStatuses = statuses
             self.isCheckingModel = false
-            self.tableView.reloadSections(IndexSet(integer: Section.models.rawValue), with: .none)
+            self.tableView.reloadSections(
+                IndexSet([Section.general.rawValue, Section.languages.rawValue, Section.models.rawValue]),
+                with: .none
+            )
         }
     }
 
@@ -193,7 +252,7 @@ public final class RBTranslationMenuViewController: UITableViewController {
         isPreparingModel = true
         preparingSourceCode = source
         statusBanner = nil
-        tableView.reloadSections(IndexSet(integer: Section.models.rawValue), with: .none)
+        tableView.reloadSections(IndexSet([Section.general.rawValue, Section.models.rawValue]), with: .none)
 
         Task { [weak self] in
             guard let self else { return }
@@ -263,7 +322,7 @@ public final class RBTranslationMenuViewController: UITableViewController {
         guard let sec = Section(rawValue: section) else { return 0 }
         switch sec {
         case .general:
-            return 1
+            return recommendedQuickDownloadPair() != nil ? 2 : 1
         case .languages:
             return 2
         case .mode:
@@ -285,14 +344,32 @@ public final class RBTranslationMenuViewController: UITableViewController {
 
         switch sec {
         case .general:
-            return makeSwitchCell(
-                title: t("enable_translation"),
-                isOn: settings.enabled
-            ) { [weak self] isOn in
-                guard let self else { return }
-                self.settings.enabled = isOn
-                self.persistAndNotify()
+            if indexPath.row == 0 {
+                return makeSwitchCell(
+                    title: t("enable_translation"),
+                    isOn: settings.enabled
+                ) { [weak self] isOn in
+                    guard let self else { return }
+                    self.settings.enabled = isOn
+                    self.persistAndNotify()
+                    self.tableView.reloadSections(IndexSet(integer: Section.general.rawValue), with: .automatic)
+                }
             }
+            let cell = UITableViewCell(style: .value1, reuseIdentifier: nil)
+            styleCell(cell)
+            if let pair = recommendedQuickDownloadPair() {
+                let srcName = RBTranslationLocale.localizedLanguageName(for: pair.source, uiLocale: uiLocale)
+                let dstName = RBTranslationLocale.localizedLanguageName(for: pair.target, uiLocale: uiLocale)
+                let isThisPreparing = isPreparingModel && preparingSourceCode == pair.source
+                cell.textLabel?.text = "\(t("model_quick_setup_row")) \(srcName) → \(dstName)"
+                cell.textLabel?.textColor = isPreparingModel ? .secondaryLabel : Self.accentColor
+                cell.textLabel?.font = UIFont.systemFont(ofSize: 16, weight: .semibold)
+                cell.detailTextLabel?.text = isThisPreparing ? t("model_preparing") : nil
+                cell.imageView?.image = UIImage(systemName: "arrow.down.circle.fill")
+                cell.imageView?.tintColor = isPreparingModel ? .secondaryLabel : Self.accentColor
+                cell.selectionStyle = isPreparingModel ? .none : .default
+            }
+            return cell
 
         case .languages:
             let cell = UITableViewCell(style: .value1, reuseIdentifier: nil)
@@ -300,10 +377,15 @@ public final class RBTranslationMenuViewController: UITableViewController {
             cell.accessoryType = .disclosureIndicator
             if indexPath.row == 0 {
                 cell.textLabel?.text = t("source_language")
-                cell.detailTextLabel?.text = RBTranslationLocale.localizedLanguageName(
-                    for: settings.sourceLanguage,
-                    uiLocale: uiLocale
-                )
+                if settings.sourceLanguage == "auto", let detected = resolvedDetectedSourceCode() {
+                    let detectedName = RBTranslationLocale.localizedLanguageName(for: detected, uiLocale: uiLocale)
+                    cell.detailTextLabel?.text = String(format: t("auto_detected_format"), detectedName)
+                } else {
+                    cell.detailTextLabel?.text = RBTranslationLocale.localizedLanguageName(
+                        for: settings.sourceLanguage,
+                        uiLocale: uiLocale
+                    )
+                }
             } else {
                 cell.textLabel?.text = t("target_language")
                 cell.detailTextLabel?.text = RBTranslationLocale.localizedLanguageName(
@@ -509,7 +591,9 @@ public final class RBTranslationMenuViewController: UITableViewController {
 
         switch sec {
         case .general:
-            break
+            if indexPath.row == 1, !isPreparingModel, let pair = recommendedQuickDownloadPair() {
+                preparePair(source: pair.source, target: pair.target)
+            }
 
         case .languages:
             let isSource = indexPath.row == 0

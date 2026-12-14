@@ -927,6 +927,100 @@ public enum RBTranslationTextGrouper {
         return parts[0].allSatisfy(\.isNumber) && parts[1].allSatisfy(\.isNumber)
     }
 
+    private static let nonTranslatableStandaloneTokens: Set<String> = [
+        "1p", "2p", "3p", "4p", "p1", "p2", "p3", "p4", "vs", "ok", "ko", "k.o",
+        "hp", "mp", "sp", "ep", "xp", "exp", "lv", "lvl", "max", "min",
+        "fps", "hd", "sd", "tv", "pc", "cpu", "gpu", "ram", "rom",
+        "bgm", "sfx", "hud", "ui", "ai", "tm", "sm",
+    ]
+
+    /// Returns true for standalone hardware/stat/player acronyms (`1P`, `OK`, `HP`, `K.O.`) that
+    /// should never trigger an Apple Translation batch call when isolated as their own segment.
+    public static func isNonTranslatableStandaloneToken(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: CharacterSet(charactersIn: ".:!?()[]{}<>•▶► "))
+        guard !trimmed.isEmpty, trimmed.count <= 8 else { return false }
+        return nonTranslatableStandaloneTokens.contains(trimmed.lowercased())
+    }
+
+    private static let sessionNameExcludedUppercase: Set<String> = [
+        "OK", "HP", "MP", "SP", "EP", "XP", "EXP", "LV", "VS", "KO", "TM", "SM",
+        "PC", "TV", "UI", "HUD", "AI", "FPS", "BGM", "SFX", "RAM", "ROM", "CPU", "GPU",
+        "HD", "SD", "NES", "SNES", "N64", "GBA", "GBC", "NDS", "3DS", "PSP", "PS1", "PS2", "PS3",
+        "START", "SELECT", "HOME", "PLUS", "MINUS", "CTRL", "ALT", "TAB", "ESC",
+        "ON", "OFF", "NO", "YES", "ALL", "NOT", "NOW", "NEW", "END", "THE", "AND", "FOR", "BUT", "OUT",
+        "OR", "IN", "TO", "OF", "AS", "AT", "BY", "IF", "IS", "IT", "BE", "DO", "GO", "SO", "UP", "MY", "WE", "HE", "ME", "US",
+        "ONE", "TWO", "USA", "EUR", "JPN", "PAL", "NTSC",
+    ]
+
+    /// Extracts `<Honorific> <2..8 UPPERCASE ASCII NAME>` occurrences inside multi-word sentences
+    /// (e.g. `"Thank you, Sir COO!"` -> `["COO"]`) so player/character names stay shielded later in the session.
+    public static func extractInlineHonorificAllCapsNames(from text: String) -> [String] {
+        let rawWords = text.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard rawWords.count >= 2 else { return [] }
+        var found: [String] = []
+        for i in 0..<(rawWords.count - 1) {
+            let h = splitWordPunctuation(rawWords[i]).core.lowercased()
+            guard standaloneHonorifics.contains(h) || standaloneHonorifics.contains("\(h).") else {
+                continue
+            }
+            let cand = splitWordPunctuation(rawWords[i + 1]).core
+            guard cand.count >= 2 && cand.count <= 8,
+                  cand.allSatisfy({ $0.isASCII && $0.isLetter && $0.isUppercase }),
+                  !sessionNameExcludedUppercase.contains(cand)
+            else {
+                continue
+            }
+            if !found.contains(cand) {
+                found.append(cand)
+            }
+        }
+        return found
+    }
+
+    /// Protects previously confirmed ALL-CAPS player/character names inside multi-word prose sentences
+    /// (e.g. `"COO, restore peace!"`) using opaque placeholders restored by `restoreProtectedButtonTokens`.
+    public static func protectSessionProperNames(
+        _ text: String,
+        protectedNames: Set<String>,
+        existingTokens: [(placeholder: String, original: String)] = []
+    ) -> (query: String, tokens: [(placeholder: String, original: String)]) {
+        guard !protectedNames.isEmpty else { return (text, existingTokens) }
+        let rawWords = text.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard rawWords.count >= 2 else { return (text, existingTokens) }
+
+        var tokens = existingTokens
+        var assignedByName: [String: String] = [:]
+        var nextIndex = 0
+        var changed = false
+
+        let rebuilt: [String] = rawWords.map { rawWord in
+            let parts = splitWordPunctuation(rawWord)
+            let core = parts.core
+            guard !core.isEmpty,
+                  core.count >= 2 && core.count <= 10,
+                  core.allSatisfy({ $0.isASCII && $0.isLetter && $0.isUppercase }),
+                  protectedNames.contains(core),
+                  !sessionNameExcludedUppercase.contains(core)
+            else {
+                return rawWord
+            }
+            let placeholder: String
+            if let existing = assignedByName[core] {
+                placeholder = existing
+            } else {
+                placeholder = "QNAME\(nextIndex)Q"
+                nextIndex += 1
+                assignedByName[core] = placeholder
+                tokens.append((placeholder: placeholder, original: core))
+            }
+            changed = true
+            return "\(parts.leading)\(placeholder)\(parts.trailing)"
+        }
+
+        guard changed else { return (text, existingTokens) }
+        return (rebuilt.joined(separator: " "), tokens)
+    }
+
     /// Normalizes ALL-CAPS Latin retro game strings into natural Sentence Case AND gently separates
     /// tightly kerned mixed-case game numbering (`Bonus2 Practice` -> `Bonus 2 Practice`) before
     /// querying Apple Translation so neural MT stops splitting compound proper nouns (e.g. `FILLMORE` ->
@@ -935,7 +1029,13 @@ public enum RBTranslationTextGrouper {
     public static func normalizeForTranslation(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return trimmed }
-        guard !trimmed.unicodeScalars.contains(where: isCJKScalar) else { return trimmed }
+        if trimmed.unicodeScalars.contains(where: isCJKScalar) {
+            var normalizedCJK = trimmed.replacingOccurrences(of: "\u{3000}", with: " ")
+            while normalizedCJK.contains("  ") {
+                normalizedCJK = normalizedCJK.replacingOccurrences(of: "  ", with: " ")
+            }
+            return normalizedCJK.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
         if !isAllCapsLatin(trimmed) {
             return splitGluedGameNumbering(in: normalizeGluedSpeakerColon(trimmed))
         }
@@ -2468,12 +2568,13 @@ public enum RBTranslationTextGrouper {
 
     private static func startsWithDialogueSpeakerPrefix(_ raw: String) -> Bool {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let colonIdx = trimmed.firstIndex(of: ":") else { return false }
+        let colonIdx = trimmed.firstIndex(of: ":") ?? trimmed.firstIndex(of: "：")
+        guard let colonIdx else { return false }
         let prefix = trimmed[..<colonIdx].trimmingCharacters(in: .whitespaces)
         guard !prefix.isEmpty,
               prefix.count <= 14,
               prefix.filter(\.isLetter).count >= 2,
-              !prefix.contains(where: { ".!?/\\".contains($0) })
+              !prefix.contains(where: { ".!?。！？/\\".contains($0) })
         else {
             return false
         }

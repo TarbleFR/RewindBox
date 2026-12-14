@@ -10,6 +10,7 @@ public final class RBTranslationSettingsStore: @unchecked Sendable {
         var appLocale: String
         var globalDefaults: RBTranslationSettings
         var perGame: [String: RBTranslationSettings]
+        var hasCustomizedGlobalDefaults: Bool?
     }
 
     private let lock = NSLock()
@@ -38,15 +39,25 @@ public final class RBTranslationSettingsStore: @unchecked Sendable {
                 version: max(decoded.version, 1),
                 appLocale: decoded.appLocale,
                 globalDefaults: decoded.globalDefaults.clamped(),
-                perGame: decoded.perGame.mapValues { $0.clamped() }
+                perGame: decoded.perGame.mapValues { $0.clamped() },
+                hasCustomizedGlobalDefaults: decoded.hasCustomizedGlobalDefaults ?? true
             )
         }
         return StorageEnvelope(
             version: 1,
             appLocale: RBTranslationLocale.normalizedAppLocale(nil),
             globalDefaults: .defaultSettings,
-            perGame: [:]
+            perGame: [:],
+            hasCustomizedGlobalDefaults: false
         )
+    }
+
+    private static func defaultTargetLanguage(forAppLocale locale: String) -> String {
+        switch locale {
+        case "zh": return "zh-Hans"
+        case "zh_Hant": return "zh-Hant"
+        default: return RBTranslationSettings.normalizeLanguageCode(locale, allowAuto: false)
+        }
     }
 
     private func persistLocked() {
@@ -72,8 +83,19 @@ public final class RBTranslationSettingsStore: @unchecked Sendable {
     public func setAppLocale(_ locale: String?) {
         let normalized = RBTranslationLocale.normalizedAppLocale(locale)
         lock.withLock {
-            guard envelope.appLocale != normalized else { return }
-            envelope.appLocale = normalized
+            var changed = false
+            if envelope.appLocale != normalized {
+                envelope.appLocale = normalized
+                changed = true
+            }
+            if envelope.hasCustomizedGlobalDefaults != true {
+                let syncedTarget = Self.defaultTargetLanguage(forAppLocale: normalized)
+                if envelope.globalDefaults.targetLanguage != syncedTarget {
+                    envelope.globalDefaults.targetLanguage = syncedTarget
+                    changed = true
+                }
+            }
+            guard changed else { return }
             persistLocked()
         }
     }
@@ -101,6 +123,7 @@ public final class RBTranslationSettingsStore: @unchecked Sendable {
         let clamped = settings.clamped()
         lock.withLock {
             envelope.globalDefaults = clamped
+            envelope.hasCustomizedGlobalDefaults = true
             persistLocked()
         }
     }

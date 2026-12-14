@@ -68,8 +68,15 @@ public actor RBTranslationPipelineWorker {
     private var activeSettleQuietSeconds: TimeInterval = 0.24
     private var lastPassWasProvisional: Bool = false
     private var hasVisibleOverlayBlocks: Bool = false
+    private static let nonLatinGameCodes: Set<String> = [
+        "ja", "zh-Hans", "zh-Hant", "ko", "ru", "ar", "uk", "th", "hi", "he",
+    ]
+
     private var confirmedSessionSourceLanguage: String?
     private var confirmedSessionLanguageStreak: Int = 0
+    private var lastDetectedSourceLanguage: String?
+    private var lastScriptSwitchProbeUptime: TimeInterval = 0
+    private var sessionProtectedProperNames: Set<String> = []
     private var recentConfirmedSentences: [ConfirmedSentenceMemory] = []
     private var pendingFrame: RBTranslationCapturedFrame?
     private var isProcessing: Bool = false
@@ -78,6 +85,7 @@ public actor RBTranslationPipelineWorker {
     private var installedLanguagesTarget: String?
     private var resultHandler: (@Sendable ([RBTranslatedTextBlock], RBTranslationSettings, RBTranslationPipelineNotice, Bool) -> Void)?
     private var cadenceHintHandler: (@Sendable (Bool, Int) -> Void)?
+    private var detectedLanguageHandler: (@Sendable (String?) -> Void)?
     private var consecutiveUnchangedPasses: Int = 0
     private var consecutiveEmptyGameplayPasses: Int = 0
     private var consecutiveEmptyOutsideScans: Int = 0
@@ -126,6 +134,16 @@ public actor RBTranslationPipelineWorker {
         cadenceHintHandler = handler
     }
 
+    public func setDetectedLanguageHandler(
+        _ handler: (@Sendable (String?) -> Void)?
+    ) {
+        detectedLanguageHandler = handler
+    }
+
+    public func detectedSourceLanguage() -> String? {
+        lastDetectedSourceLanguage
+    }
+
     public func updateInstalledSourceLanguages(_ installed: Set<String>, forTarget targetLanguage: String) {
         installedSourceLanguages = installed
         installedLanguagesTarget = RBTranslationSettings.normalizeLanguageCode(targetLanguage, allowAuto: false)
@@ -140,7 +158,11 @@ public actor RBTranslationPipelineWorker {
             installedLanguagesTarget = nil
             confirmedSessionSourceLanguage = nil
             confirmedSessionLanguageStreak = 0
+            lastDetectedSourceLanguage = nil
+            lastScriptSwitchProbeUptime = 0
+            sessionProtectedProperNames.removeAll()
             recentConfirmedSentences.removeAll()
+            detectedLanguageHandler?(nil)
             changeDetector.reset()
             stabilizer.reset()
             lastCommittedSignature = nil
@@ -941,7 +963,7 @@ public actor RBTranslationPipelineWorker {
         }
 
         var totalOCRMs: Double = 0
-        let ocrResult: RBTranslationVisionEngine.OCRResult
+        var ocrResult: RBTranslationVisionEngine.OCRResult
         if forceEnhancedLocalizedROI, let retryROI = localizedDirtyROI {
             let activeScreens = frame.screens.isEmpty ? [RBTranslationScreenRegion.fullScreen] : frame.screens
             var enhancedLines: [RBRecognizedLine] = []
@@ -1024,6 +1046,81 @@ public actor RBTranslationPipelineWorker {
             disambiguatedLines = ocrResult.lines
         }
         var (rawGrouped, groupDiag) = RBTranslationTextGrouper.groupDetailed(lines: disambiguatedLines)
+
+        // 3a. Bounded EN/Latin -> non-Latin (JA/ZH/KO/RU/AR) script-switch probe:
+        //     If a Japanese/Asian game had an English title screen (`confirmedSessionSourceLanguage == "en"`)
+        //     and later displays a high-contrast dark dialogue box in Japanese/Chinese/Korean, re-probe once
+        //     with non-Latin locales so the Latin lock never blinds subsequent foreign dialogue!
+        if settings.sourceLanguage == "auto",
+           !capturedWhileStillMoving,
+           rawGrouped.isEmpty,
+           stillLockedEntries.isEmpty,
+           let hint = sessionHintLang,
+           !Self.nonLatinGameCodes.contains(hint),
+           (wasMajorSceneCut || frame.forceRefresh || (nowUptime - lastScriptSwitchProbeUptime) >= 2.5)
+        {
+            let looksHighContrastTextFrame: Bool = {
+                guard let sig = signature else { return frame.forceRefresh }
+                if frame.forceRefresh { return true }
+                let peaks = sig.peakGrid.count == sig.grid.count ? sig.peakGrid : sig.grid
+                let brightPeakCells = peaks.reduce(into: 0) { count, v in if v >= 120 { count += 1 } }
+                let hasDarkBoxFloor = sig.grid.contains { $0 <= 80 }
+                return brightPeakCells >= 10 && hasDarkBoxFloor
+            }()
+            if looksHighContrastTextFrame {
+                lastScriptSwitchProbeUptime = nowUptime
+                let probeOCR: RBTranslationVisionEngine.OCRResult
+                switch frame.payload {
+                case let .pixelBuffer(pb):
+                    probeOCR = visionEngine.recognize(
+                        pixelBuffer: pb,
+                        screens: frame.screens,
+                        preferredSourceLanguage: settings.sourceLanguage,
+                        useFastRecognition: useFastOCR,
+                        verticallyFlipped: frame.verticallyFlipped,
+                        targetLanguage: targetLang,
+                        installedSourceLanguages: installedSourceLanguages,
+                        sessionDominantLanguage: nil,
+                        localizedSourceROI: nil,
+                        visualProfile: frame.visualProfile,
+                        forceNonLatinProbe: true
+                    )
+                case let .cgImage(img):
+                    probeOCR = visionEngine.recognize(
+                        cgImage: img,
+                        screens: frame.screens,
+                        preferredSourceLanguage: settings.sourceLanguage,
+                        useFastRecognition: useFastOCR,
+                        verticallyFlipped: frame.verticallyFlipped,
+                        targetLanguage: targetLang,
+                        installedSourceLanguages: installedSourceLanguages,
+                        sessionDominantLanguage: nil,
+                        localizedSourceROI: nil,
+                        visualProfile: frame.visualProfile,
+                        forceNonLatinProbe: true
+                    )
+                }
+                totalOCRMs += probeOCR.elapsedMs
+                if !probeOCR.lines.isEmpty {
+                    let (probeGrouped, probeDiag) = RBTranslationTextGrouper.groupDetailed(lines: probeOCR.lines)
+                    if !probeGrouped.isEmpty,
+                       let detectedScript = probeOCR.detectedLanguage,
+                       Self.nonLatinGameCodes.contains(detectedScript)
+                    {
+                        ocrResult = probeOCR
+                        rawGrouped = probeGrouped
+                        groupDiag.rejectedHUD += probeDiag.rejectedHUD
+                        groupDiag.rejectedLowQuality += probeDiag.rejectedLowQuality
+                        groupDiag.mergedCount += probeDiag.mergedCount
+                        groupDiag.menuItemsSeparated += probeDiag.menuItemsSeparated
+                        confirmedSessionSourceLanguage = detectedScript
+                        confirmedSessionLanguageStreak = 1
+                        lastDetectedSourceLanguage = detectedScript
+                        detectedLanguageHandler?(detectedScript)
+                    }
+                }
+            }
+        }
 
         // Bounded targeted localized retry when a recently vacated text region came back empty
         // (e.g. wide-spaced retro menu options like `Beginner / Normal / Expert` missed on Pass 1).
@@ -1554,6 +1651,73 @@ public actor RBTranslationPipelineWorker {
             menuSeparated: groupDiag.menuItemsSeparated
         )
 
+        // Target-language sanity guard in Auto mode: prevent false translation on native French/target-language
+        // short screens or mixed French+symbol overlays verified via on-device UITextChecker dictionaries.
+        if settings.sourceLanguage == "auto",
+           let detectedSrc = resolvedSource,
+           detectedSrc != targetLang,
+           !grouped.isEmpty,
+           !Self.nonLatinGameCodes.contains(targetLang)
+        {
+            let allTexts = grouped.map(\.text)
+            let screenIsAlreadyTarget = await MainActor.run {
+                RBTranslationVisionEngine.isAlreadyInTargetLanguageOnMain(
+                    texts: allTexts,
+                    sourceLanguage: detectedSrc,
+                    targetLanguage: targetLang
+                )
+            }
+            if screenIsAlreadyTarget {
+                lastDetectedSourceLanguage = targetLang
+                detectedLanguageHandler?(targetLang)
+                grouped = []
+                blockQualities = []
+                blockSevereTokens = []
+                blockAllMisspelledTokens = []
+                blockSpellDiags = []
+            } else {
+                let candidateIndices = grouped.indices.filter {
+                    grouped[$0].text.split(whereSeparator: \.isWhitespace).count >= 2
+                }
+                if !candidateIndices.isEmpty {
+                    let flags = await MainActor.run {
+                        candidateIndices.map { idx in
+                            RBTranslationVisionEngine.isAlreadyInTargetLanguageOnMain(
+                                texts: [grouped[idx].text],
+                                sourceLanguage: detectedSrc,
+                                targetLanguage: targetLang
+                            )
+                        }
+                    }
+                    var dropSet = Set<Int>()
+                    for (idx, isTarget) in zip(candidateIndices, flags) where isTarget {
+                        dropSet.insert(idx)
+                    }
+                    if !dropSet.isEmpty {
+                        var nextGrouped: [RBGroupedTextBlock] = []
+                        var nextQualities: [Double] = []
+                        var nextSevere: [[String]] = []
+                        var nextAllMisspelled: [[String]] = []
+                        var nextDiags: [RBTranslationVisionEngine.SpellDiagnostics] = []
+                        for i in grouped.indices where !dropSet.contains(i) {
+                            nextGrouped.append(grouped[i])
+                            nextQualities.append(blockQualities[i])
+                            nextSevere.append(blockSevereTokens[i])
+                            nextAllMisspelled.append(blockAllMisspelledTokens[i])
+                            if i < blockSpellDiags.count {
+                                nextDiags.append(blockSpellDiags[i])
+                            }
+                        }
+                        grouped = nextGrouped
+                        blockQualities = nextQualities
+                        blockSevereTokens = nextSevere
+                        blockAllMisspelledTokens = nextAllMisspelled
+                        blockSpellDiags = nextDiags
+                    }
+                }
+            }
+        }
+
         guard !grouped.isEmpty else {
             if !wasMajorSceneCut, let signature {
                 for softLocked in softlyReplacedLockedEntries {
@@ -1651,6 +1815,8 @@ public actor RBTranslationPipelineWorker {
 
         // If the recognized text is genuinely already in the user's target language, skip translating.
         if let resolvedSource, resolvedSource == targetLang {
+            lastDetectedSourceLanguage = targetLang
+            detectedLanguageHandler?(targetLang)
             let shouldForceSameLangReplace = frame.forceRefresh || (!capturedWhileStillMoving && lastPassWasProvisional)
             let reconciled = reconcilePreservedHighlightEntries(
                 baseBlocks: stillLockedEntries.map(\.block),
@@ -1706,17 +1872,27 @@ public actor RBTranslationPipelineWorker {
             return (stabilized, (frame.forceRefresh && stabilized.isEmpty) ? .alreadyInTargetLanguage : .none)
         }
 
-        // Update session-level dominant foreign source language memory once confirmed by clean multi-word text.
-        if let resolvedSource, resolvedSource != targetLang {
-            let totalCleanWords = grouped.reduce(into: 0) { count, block in
-                count += block.text.split(whereSeparator: \.isWhitespace).count
+        // Update session-level dominant foreign source language memory once confirmed by clean multi-word
+        // OR CJK text, and expose the active detected source language to the menu UI.
+        if let resolvedSource {
+            if lastDetectedSourceLanguage != resolvedSource {
+                lastDetectedSourceLanguage = resolvedSource
+                detectedLanguageHandler?(resolvedSource)
             }
-            if totalCleanWords >= 3 {
-                if confirmedSessionSourceLanguage == resolvedSource {
-                    confirmedSessionLanguageStreak = min(confirmedSessionLanguageStreak + 1, 10)
-                } else if confirmedSessionSourceLanguage == nil || totalCleanWords >= 5 {
-                    confirmedSessionSourceLanguage = resolvedSource
-                    confirmedSessionLanguageStreak = 1
+            if resolvedSource != targetLang {
+                let totalCleanWords = grouped.reduce(into: 0) { count, block in
+                    count += block.text.split(whereSeparator: \.isWhitespace).count
+                }
+                let totalCJKScalars = grouped.reduce(into: 0) { count, block in
+                    count += block.text.unicodeScalars.filter { RBTranslationTextGrouper.isCJKScalar($0) }.count
+                }
+                if totalCleanWords >= 3 || totalCJKScalars >= 4 {
+                    if confirmedSessionSourceLanguage == resolvedSource {
+                        confirmedSessionLanguageStreak = min(confirmedSessionLanguageStreak + 1, 10)
+                    } else if confirmedSessionSourceLanguage == nil || totalCleanWords >= 5 || totalCJKScalars >= 6 {
+                        confirmedSessionSourceLanguage = resolvedSource
+                        confirmedSessionLanguageStreak = 1
+                    }
                 }
             }
         }
@@ -1767,6 +1943,15 @@ public actor RBTranslationPipelineWorker {
             let severeTokens = blockSevereTokens[blockIdx]
             let allMisspelledTokens = blockIdx < blockAllMisspelledTokens.count ? blockAllMisspelledTokens[blockIdx] : severeTokens
             let isUnknownProperBanner = unknownProperNounFlags[blockIdx]
+            if isUnknownProperBanner {
+                let core = block.text.trimmingCharacters(in: CharacterSet(charactersIn: ".,!?;:'\"()[]{} "))
+                if core.count >= 2 && core.count <= 10,
+                   core.allSatisfy({ $0.isASCII && $0.isLetter && $0.isUppercase }),
+                   sessionProtectedProperNames.count < 16
+                {
+                    sessionProtectedProperNames.insert(core)
+                }
+            }
             let wordCount = block.text.split(whereSeparator: \.isWhitespace).count
             let trimmedForUI = block.text.trimmingCharacters(in: .whitespacesAndNewlines)
             let bodyWithoutFinalPunct = trimmedForUI.last.map({ ".!?。！？".contains($0) }) == true
@@ -1796,7 +1981,7 @@ public actor RBTranslationPipelineWorker {
                 guard !segText.isEmpty else { continue }
                 let segID = "g\(blockIdx)#\(segIdx)"
 
-                if isUnknownProperBanner {
+                if isUnknownProperBanner || RBTranslationTextGrouper.isNonTranslatableStandaloneToken(segText) {
                     cachedTexts[segID] = segText
                     continue
                 }
@@ -1820,9 +2005,17 @@ public actor RBTranslationPipelineWorker {
                     baseQueryText = RBTranslationTextGrouper.normalizeForTranslation(split.honorific)
                     honorificSuffixes[segID] = " \(split.name)\(split.trailingPunctuation)"
                     isHonorificSplit = true
+                    if sessionProtectedProperNames.count < 16 {
+                        sessionProtectedProperNames.insert(split.name)
+                    }
                 } else {
                     baseQueryText = RBTranslationTextGrouper.normalizeForTranslation(segText)
                     isHonorificSplit = false
+                    for inlineName in RBTranslationTextGrouper.extractInlineHonorificAllCapsNames(from: segText) {
+                        if sessionProtectedProperNames.count < 16 {
+                            sessionProtectedProperNames.insert(inlineName)
+                        }
+                    }
                 }
 
                 let segWords = segText.split(whereSeparator: \.isWhitespace).count
@@ -1876,13 +2069,20 @@ public actor RBTranslationPipelineWorker {
                     cachedTexts[segID] = carried
                     hits += 1
                 } else {
-                    let protected = isHonorificSplit
+                    var protected = isHonorificSplit
                         ? (query: baseQueryText, tokens: [(placeholder: String, original: String)]())
                         : RBTranslationTextGrouper.protectButtonPromptsForTranslation(
                             baseQueryText,
                             sourceLanguage: resolvedSource,
                             targetLanguage: targetLang
                         )
+                    if !isHonorificSplit && !sessionProtectedProperNames.isEmpty {
+                        protected = RBTranslationTextGrouper.protectSessionProperNames(
+                            protected.query,
+                            protectedNames: sessionProtectedProperNames,
+                            existingTokens: protected.tokens
+                        )
+                    }
                     uncachedItems.append(
                         PendingTranslationItem(
                             id: segID,
@@ -2575,6 +2775,8 @@ public final class RBTranslationSwiftSession: NSObject, @unchecked Sendable {
     @MainActor private var trackedMetalLayers: [RBTrackedMetalLayer] = []
     @MainActor private var lastModelNoticeKey: String?
     @MainActor private var lastModelNoticeUptime: TimeInterval = 0
+    @MainActor private var detectedSourceLanguage: String?
+    @MainActor private var missingModelPair: (source: String, target: String)?
     @MainActor private var manualFallbackWork: DispatchWorkItem?
     @MainActor private var manualRetryWork: DispatchWorkItem?
 
@@ -2635,6 +2837,11 @@ public final class RBTranslationSwiftSession: NSObject, @unchecked Sendable {
                         awaitingSettle: awaitingSettle,
                         unchangedStreak: unchangedStreak
                     )
+                }
+            }
+            await worker.setDetectedLanguageHandler { [weak self] detectedLang in
+                Task { @MainActor [weak self] in
+                    self?.detectedSourceLanguage = detectedLang
                 }
             }
         }
@@ -2830,6 +3037,8 @@ public final class RBTranslationSwiftSession: NSObject, @unchecked Sendable {
             store: store,
             translator: translator,
             metricsProvider: { [metrics] in metrics.snapshot() },
+            detectedSourceProvider: { [weak self] in self?.detectedSourceLanguage },
+            missingModelPairProvider: { [weak self] in self?.missingModelPair },
             onSettingsChanged: { [weak self] updated in
                 self?.applySettingsOnMain(updated)
             },
@@ -3274,6 +3483,7 @@ public final class RBTranslationSwiftSession: NSObject, @unchecked Sendable {
         switch notice {
         case .none:
             if !blocks.isEmpty {
+                missingModelPair = nil
                 overlayView?.hideStatusBanner(animated: true)
             }
         case .noTextDetected:
@@ -3284,6 +3494,7 @@ public final class RBTranslationSwiftSession: NSObject, @unchecked Sendable {
                 )
             }
         case .alreadyInTargetLanguage:
+            missingModelPair = nil
             if wasManual {
                 overlayView?.showStatusBanner(
                     RBTranslationLocale.string("status_same_language", locale: uiLocale),
@@ -3291,6 +3502,8 @@ public final class RBTranslationSwiftSession: NSObject, @unchecked Sendable {
                 )
             }
         case let .modelNotInstalled(missingSrc, missingDst):
+            detectedSourceLanguage = missingSrc
+            missingModelPair = (source: missingSrc, target: missingDst)
             let noticeKey = "\(missingSrc)->\(missingDst)"
             let now = ProcessInfo.processInfo.systemUptime
             if wasManual || lastModelNoticeKey != noticeKey || (now - lastModelNoticeUptime) >= 30.0 {

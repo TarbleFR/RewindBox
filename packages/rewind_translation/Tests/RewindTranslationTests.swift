@@ -4929,4 +4929,404 @@ final class RewindTranslationTests: XCTestCase {
         let occurrences = combined.components(separatedBy: "the one who sealed your").count - 1
         XCTAssertLessThanOrEqual(occurrences, 1, "Pass 2 segment replacement must never duplicate prior segment text: \(combined)")
     }
+
+    @MainActor
+    func testZeroWrongLanguageDetectionForFrenchMenusGermanSpanishAndEnglishCognates() async {
+        let full = CGRect(x: 0, y: 0, width: 1, height: 1)
+
+        // 1. Short native French game menu (e.g. PAL French ROM) with target == "fr" and "en" installed:
+        //    must NEVER falsely fall back to "en -> fr"!
+        let frenchShortMenu = [
+            RBRecognizedLine(text: "Nouvelle partie", confidence: 0.96, screenNormalizedBox: CGRect(x: 0.32, y: 0.35, width: 0.36, height: 0.05), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "Continuer", confidence: 0.96, screenNormalizedBox: CGRect(x: 0.38, y: 0.44, width: 0.24, height: 0.05), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "Paramètres", confidence: 0.96, screenNormalizedBox: CGRect(x: 0.36, y: 0.53, width: 0.28, height: 0.05), screenIndex: 0, screenOutputRect: full),
+        ]
+        XCTAssertEqual(
+            RBTranslationVisionEngine.detectDominantLanguage(
+                from: frenchShortMenu,
+                preferredSourceLanguage: "auto",
+                targetLanguage: "fr",
+                installedSourceLanguages: ["en"]
+            ),
+            "fr"
+        )
+        XCTAssertTrue(
+            RBTranslationVisionEngine.isAlreadyInTargetLanguageOnMain(
+                texts: ["Nouvelle partie", "Continuer", "Paramètres"],
+                sourceLanguage: "en",
+                targetLanguage: "fr"
+            )
+        )
+
+        // 2. Authentic French menu without accents ("Nouvelle partie" / "Continuer" / "Sauvegarder"):
+        //    confirmed via UITextChecker dictionary guard without false-triggering English cognates.
+        XCTAssertTrue(
+            RBTranslationVisionEngine.isAlreadyInTargetLanguageOnMain(
+                texts: ["Nouvelle partie", "Continuer", "Sauvegarder"],
+                sourceLanguage: "en",
+                targetLanguage: "fr"
+            )
+        )
+        XCTAssertFalse(
+            RBTranslationVisionEngine.isAlreadyInTargetLanguageOnMain(
+                texts: ["Beginner", "Normal", "Expert"],
+                sourceLanguage: "en",
+                targetLanguage: "fr"
+            )
+        )
+        XCTAssertFalse(
+            RBTranslationVisionEngine.isAlreadyInTargetLanguageOnMain(
+                texts: ["Pleassurseite a name"],
+                sourceLanguage: "en",
+                targetLanguage: "fr"
+            )
+        )
+
+        // 3. English cognate menus and Story mode MUST continue resolving to "en".
+        let englishDifficulty = [
+            RBRecognizedLine(text: "Beginner", confidence: 0.95, screenNormalizedBox: CGRect(x: 0.38, y: 0.32, width: 0.24, height: 0.05), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "Normal", confidence: 0.95, screenNormalizedBox: CGRect(x: 0.40, y: 0.41, width: 0.20, height: 0.05), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "Expert", confidence: 0.95, screenNormalizedBox: CGRect(x: 0.40, y: 0.50, width: 0.20, height: 0.05), screenIndex: 0, screenOutputRect: full),
+        ]
+        XCTAssertEqual(
+            RBTranslationVisionEngine.detectDominantLanguage(
+                from: englishDifficulty,
+                preferredSourceLanguage: "auto",
+                targetLanguage: "fr",
+                installedSourceLanguages: ["en"]
+            ),
+            "en"
+        )
+
+        // 4. Genuine uninstalled German / Spanish games must NEVER silently misroute to "en".
+        let germanDialogue = [
+            RBRecognizedLine(text: "Möchtest du dein aktuelles Spiel wirklich fortsetzen?", confidence: 0.95, screenNormalizedBox: CGRect(x: 0.14, y: 0.72, width: 0.72, height: 0.08), screenIndex: 0, screenOutputRect: full),
+        ]
+        XCTAssertEqual(
+            RBTranslationVisionEngine.detectDominantLanguage(
+                from: germanDialogue,
+                preferredSourceLanguage: "auto",
+                targetLanguage: "fr",
+                installedSourceLanguages: ["en"]
+            ),
+            "de"
+        )
+        let spanishDialogue = [
+            RBRecognizedLine(text: "¿Deseas guardar tu progreso antes de continuar?", confidence: 0.95, screenNormalizedBox: CGRect(x: 0.14, y: 0.72, width: 0.72, height: 0.08), screenIndex: 0, screenOutputRect: full),
+        ]
+        XCTAssertEqual(
+            RBTranslationVisionEngine.detectDominantLanguage(
+                from: spanishDialogue,
+                preferredSourceLanguage: "auto",
+                targetLanguage: "fr",
+                installedSourceLanguages: ["en"]
+            ),
+            "es"
+        )
+
+        // 5. End-to-end French screen in Auto mode with only "en" installed: 0 translation calls!
+        let frScreen = renderSyntheticDialogueImage(lines: ["Nouvelle partie", "Sauvegarder et quitter"])
+        let mock = MockGameTranslator(prefix: "[FR] ")
+        var settings = RBTranslationSettings.defaultSettings
+        settings.enabled = true
+        settings.sourceLanguage = "auto"
+        settings.targetLanguage = "fr"
+        let worker = RBTranslationPipelineWorker(
+            settings: settings,
+            translator: mock,
+            cache: RBTranslationCache(useDiskPersistence: false),
+            metrics: RBTranslationMetricsJournal(engineId: "libretro", logURL: makeTempURL("fr_native_skip.log"))
+        )
+        await worker.updateInstalledSourceLanguages(["en"], forTarget: "fr")
+        let blocks = await worker.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: frScreen, screens: [.fullScreen], capturedAtUptime: 1.0, forceRefresh: true)
+        ) ?? []
+        XCTAssertTrue(blocks.isEmpty, "Native French game UI must stay untouched without EN->FR translation: \(blocks.map(\.translatedText))")
+        XCTAssertEqual(mock.batchCalls, 0)
+    }
+
+    func testAutoScriptSwitchFromEnglishTitleToJapaneseDialogue() async {
+        // Frame 1: Pure English title menu (locks confirmedSessionSourceLanguage = "en").
+        let enTitle = renderSyntheticDialogueImage(
+            lines: ["Start New Adventure", "Continue Saved Game", "Configuration Options"],
+            size: CGSize(width: 768, height: 576)
+        )
+        // Frame 2: Japanese dialogue box rendered with clear Hiragana/Katakana + Kanji.
+        let size = CGSize(width: 768, height: 576)
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = 1.0
+        fmt.opaque = true
+        let jaDialogue = UIGraphicsImageRenderer(size: size, format: fmt).image { ctx in
+            UIColor.black.setFill()
+            ctx.fill(CGRect(origin: .zero, size: size))
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: UIFont.systemFont(ofSize: 42, weight: .bold),
+                .foregroundColor: UIColor.white,
+            ]
+            ("こんにちは ゆうしゃさま" as NSString).draw(at: CGPoint(x: 64, y: 340), withAttributes: attrs)
+            ("つぎの まちへ いこう！" as NSString).draw(at: CGPoint(x: 64, y: 404), withAttributes: attrs)
+        }.cgImage!
+
+        let mock = MockGameTranslator(prefix: "[FR] ")
+        var settings = RBTranslationSettings.defaultSettings
+        settings.enabled = true
+        settings.sourceLanguage = "auto"
+        settings.targetLanguage = "fr"
+        let worker = RBTranslationPipelineWorker(
+            settings: settings,
+            translator: mock,
+            cache: RBTranslationCache(useDiskPersistence: false),
+            metrics: RBTranslationMetricsJournal(engineId: "libretro", logURL: makeTempURL("en_to_ja_switch.log"))
+        )
+        await worker.updateInstalledSourceLanguages(["en", "ja"], forTarget: "fr")
+
+        let titleBlocks = await worker.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: enTitle, screens: [.fullScreen], capturedAtUptime: 1.0, forceRefresh: false)
+        ) ?? []
+        XCTAssertFalse(titleBlocks.isEmpty)
+        let detected1 = await worker.detectedSourceLanguage()
+        XCTAssertEqual(detected1, "en")
+
+        // Switch immediately to Japanese dialogue: non-Latin probe must unlock "ja" automatically!
+        let jaBlocks = await worker.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: jaDialogue, screens: [.fullScreen], capturedAtUptime: 4.0, forceRefresh: false)
+        ) ?? []
+        XCTAssertFalse(jaBlocks.isEmpty, "EN title lock must never blind subsequent Japanese dialogue")
+        let detected2 = await worker.detectedSourceLanguage()
+        XCTAssertEqual(detected2, "ja")
+    }
+
+    func testPass2EnhancedROIBorderPaddingPolarityInversionAndExactRemap() {
+        let size = CGSize(width: 640, height: 360)
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = 1.0
+        fmt.opaque = true
+        // Tight white-on-black box with edge characters near the ROI perimeter.
+        let tightImg = UIGraphicsImageRenderer(size: size, format: fmt).image { ctx in
+            UIColor.black.setFill()
+            ctx.fill(CGRect(origin: .zero, size: size))
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: UIFont.monospacedSystemFont(ofSize: 22, weight: .bold),
+                .foregroundColor: UIColor.white,
+            ]
+            ("Press Y Button to cancel entry." as NSString).draw(at: CGPoint(x: 96, y: 242), withAttributes: attrs)
+        }.cgImage!
+
+        let targetROI = CGRect(x: 0.14, y: 0.65, width: 0.72, height: 0.14)
+        let enhanced = RBTranslationVisionEngine.makeContrastEnhancedROICropWithInsets(
+            from: .cgImage(tightImg),
+            normalizedBufferROI: targetROI,
+            verticallyFlipped: false,
+            verticalAspectBoost: 1.32
+        )
+        XCTAssertNotNil(enhanced)
+        if let enhanced {
+            XCTAssertTrue(enhanced.wasInvertedToDarkOnLight, "Bright text on dark box must invert to dark-on-light canvas")
+            XCTAssertGreaterThanOrEqual(enhanced.borderFillLuma, 220)
+            XCTAssertLessThan(enhanced.contentNormalizedRect.width, 0.90, "Generous border padding must surround content")
+        }
+
+        let engine = RBTranslationVisionEngine()
+        let ocr = engine.recognizeEnhancedROI(
+            frame: RBTranslationCapturedFrame(cgImage: tightImg, screens: [.fullScreen], visualProfile: .retroPixel2D),
+            screen: .fullScreen,
+            screenROI: targetROI,
+            preferredSourceLanguage: "en",
+            targetLanguage: "fr",
+            installedSourceLanguages: ["en"],
+            sessionDominantLanguage: "en"
+        )
+        let recognized = ocr.lines.map(\.text).joined(separator: " ")
+        XCTAssertTrue(recognized.contains("Press") && recognized.contains("Button") && recognized.contains("entry"), "Got: \(recognized)")
+        if let firstBox = ocr.lines.first?.screenNormalizedBox {
+            XCTAssertGreaterThanOrEqual(firstBox.minX, targetROI.minX - 0.03)
+            XCTAssertLessThanOrEqual(firstBox.maxX, targetROI.maxX + 0.03)
+            XCTAssertGreaterThanOrEqual(firstBox.minY, targetROI.minY - 0.03)
+            XCTAssertLessThanOrEqual(firstBox.maxY, targetROI.maxY + 0.03)
+        }
+    }
+
+    func testCJKScrolledDialogueDetectionSpeakerPrefixAndFullwidthSpaces() async {
+        // 1. Japanese RPG scrolled dialogue detection via CJK 2-char shingles (no spaces).
+        XCTAssertTrue(
+            RBTranslationStabilizer.isScrolledOrDifferentDialogue(
+                previous: "勇者よ、目を覚ますのだ。闇の魔王が世界を滅ぼそうとしている。",
+                candidate: "闇の魔王が世界を滅ぼそうとしている。今すぐ剣を取って旅立つのだ。"
+            )
+        )
+        XCTAssertFalse(
+            RBTranslationStabilizer.isScrolledOrDifferentDialogue(
+                previous: "勇者よ、目を覚ますのだ。今すぐ剣を取って旅立つのだ。",
+                candidate: "勇者よ、目を覚ますのだ。今すぐ剣を取って旅立つのだ。"
+            )
+        )
+
+        // 2. Fullwidth Japanese speaker colon separation and ideographic space normalization.
+        let full = CGRect(x: 0, y: 0, width: 1, height: 1)
+        let jaLines = [
+            RBRecognizedLine(text: "セシル：よし、みんな", confidence: 0.95, screenNormalizedBox: CGRect(x: 0.14, y: 0.72, width: 0.50, height: 0.045), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "カイン：いよいよ出発だな！", confidence: 0.95, screenNormalizedBox: CGRect(x: 0.14, y: 0.78, width: 0.58, height: 0.045), screenIndex: 0, screenOutputRect: full),
+        ]
+        let jaBlocks = RBTranslationTextGrouper.group(lines: jaLines)
+        XCTAssertEqual(jaBlocks.count, 1)
+        XCTAssertEqual(jaBlocks[0].segments.count, 2)
+        XCTAssertEqual(jaBlocks[0].text, "セシル：よし、みんな\nカイン：いよいよ出発だな！")
+        XCTAssertEqual(
+            RBTranslationTextGrouper.normalizeForTranslation("セシル：\u{3000}よし\u{3000}\u{3000}行こう！"),
+            "セシル： よし 行こう！"
+        )
+    }
+
+    func testSessionProperNameProtectionAcrossSentencesAndStandaloneTokenSkip() async {
+        let full = CGRect(x: 0, y: 0, width: 1, height: 1)
+
+        // 1. Standalone non-translatable hardware/UI tokens skip translateBatch directly.
+        XCTAssertTrue(RBTranslationTextGrouper.isNonTranslatableStandaloneToken("1P"))
+        XCTAssertTrue(RBTranslationTextGrouper.isNonTranslatableStandaloneToken("OK"))
+        XCTAssertTrue(RBTranslationTextGrouper.isNonTranslatableStandaloneToken("HP"))
+        XCTAssertFalse(RBTranslationTextGrouper.isNonTranslatableStandaloneToken("Continue"))
+
+        // 2. Inline honorific learns session proper name and shields it in subsequent prose.
+        XCTAssertEqual(
+            RBTranslationTextGrouper.extractInlineHonorificAllCapsNames(from: "Thank you, Sir COO!"),
+            ["COO"]
+        )
+        let shielded = RBTranslationTextGrouper.protectSessionProperNames(
+            "COO must defeat Tanzra!",
+            protectedNames: ["COO"]
+        )
+        XCTAssertEqual(shielded.query, "QNAME0Q must defeat Tanzra!")
+        XCTAssertEqual(
+            RBTranslationTextGrouper.restoreProtectedButtonTokens(
+                in: "QNAME0Q doit vaincre Tanzra !",
+                tokens: shielded.tokens,
+                targetLanguage: "fr"
+            ),
+            "COO doit vaincre Tanzra !"
+        )
+
+        // 3. End-to-end standalone token ("OK") skip + inline honorific learning + follow-up prose shielding.
+        final class ProperNameHostileTranslator: RBTextTranslating, @unchecked Sendable {
+            private let lock = NSLock()
+            private var _sentQueries: [String] = []
+            var sentQueries: [String] { lock.withLock { _sentQueries } }
+
+            func translateBatch(
+                _ items: [(id: String, text: String)],
+                sourceLanguage: String?,
+                targetLanguage: String
+            ) async throws -> [String: String] {
+                lock.withLock {
+                    _sentQueries.append(contentsOf: items.map(\.text))
+                }
+                var out: [String: String] = [:]
+                for item in items {
+                    var result = item.text
+                    // Hostile MT simulation: would corrupt unshielded "COO" into "Directeur général"!
+                    if result.contains("COO") {
+                        result = result.replacingOccurrences(of: "COO", with: "Directeur général")
+                    }
+                    out[item.id] = result
+                        .replacingOccurrences(of: "Thank you, Sir", with: "Merci, Monsieur")
+                        .replacingOccurrences(of: "will protect Fillmore.", with: "protégera Fillmore.")
+                }
+                return out
+            }
+
+            func checkAvailability(sourceLanguage: String?, targetLanguage: String) async -> RBTranslationAvailabilityState { .installed }
+            func prepareLanguagePair(sourceLanguage: String, targetLanguage: String) async throws {}
+            func supportedLanguageCodes() async -> [String] { ["en", "fr"] }
+        }
+
+        let hostileMock = ProperNameHostileTranslator()
+        var settings = RBTranslationSettings.defaultSettings
+        settings.enabled = true
+        settings.sourceLanguage = "en"
+        settings.targetLanguage = "fr"
+        let worker = RBTranslationPipelineWorker(
+            settings: settings,
+            translator: hostileMock,
+            cache: RBTranslationCache(useDiskPersistence: false),
+            metrics: RBTranslationMetricsJournal(engineId: "libretro", logURL: makeTempURL("proper_name_mem.log"))
+        )
+        let frame1 = renderSyntheticDialogueImage(lines: ["Thank you, Sir COO!"])
+        _ = await worker.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: frame1, screens: [.fullScreen], capturedAtUptime: 1.0, forceRefresh: true)
+        )
+        XCTAssertGreaterThanOrEqual(hostileMock.sentQueries.count, 1)
+
+        let frame2 = renderSyntheticDialogueImage(lines: ["COO will protect Fillmore."])
+        let res2 = await worker.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: frame2, screens: [.fullScreen], capturedAtUptime: 4.0, forceRefresh: true)
+        ) ?? []
+        XCTAssertTrue(res2.contains(where: { $0.translatedText.contains("COO") && !$0.translatedText.contains("Directeur") }), "Protected player name COO must stay intact: \(res2.map(\.translatedText))")
+
+        // Verify standalone "1P" / "OK" never trigger translator calls.
+        let callsBeforeOK = hostileMock.sentQueries.count
+        let okFrame = renderSyntheticDialogueImage(lines: ["OK"])
+        _ = await worker.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: okFrame, screens: [.fullScreen], capturedAtUptime: 7.0, forceRefresh: true)
+        )
+        XCTAssertEqual(hostileMock.sentQueries.count, callsBeforeOK, "Standalone OK must not hit translator")
+
+        let groupedStandalone = RBTranslationTextGrouper.group(lines: [
+            RBRecognizedLine(text: "OK", confidence: 0.96, screenNormalizedBox: CGRect(x: 0.45, y: 0.45, width: 0.10, height: 0.05), screenIndex: 0, screenOutputRect: full),
+        ])
+        XCTAssertEqual(groupedStandalone.count, 1)
+    }
+
+    @MainActor
+    func testZeroFrictionMenuGlobalDefaultDetectedLanguageQuickPreloadAndLocaleTargetSync() async {
+        // 1. Fresh store preserves defaultSettings ("fr"), then syncs targetLanguage once setAppLocale("es")
+        //    is called before any explicit user customization, without overriding customized defaults.
+        let store = RBTranslationSettingsStore(fileURL: makeTempURL("zero_friction.json"))
+        XCTAssertEqual(store.settings(forGameId: "ANY_GAME").targetLanguage, "fr")
+        store.setAppLocale("es")
+        XCTAssertEqual(store.settings(forGameId: "ANY_GAME").targetLanguage, "es")
+        var customized = store.globalDefaults()
+        customized.targetLanguage = "fr"
+        customized.enabled = true
+        store.saveGlobalDefaults(customized)
+        store.setAppLocale("de")
+        XCTAssertEqual(store.globalDefaults().targetLanguage, "fr")
+
+        // 2. Menu defaults to global persistence (unless game already has override), shows auto-detected
+        //    language, prepends it in Models quick-preload, and surfaces 1-tap download row in Section 0!
+        final class SpanishSupportedTranslator: RBTextTranslating, @unchecked Sendable {
+            func translateBatch(_ items: [(id: String, text: String)], sourceLanguage: String?, targetLanguage: String) async throws -> [String: String] { [:] }
+            func checkAvailability(sourceLanguage: String?, targetLanguage: String) async -> RBTranslationAvailabilityState {
+                sourceLanguage == "auto" ? .unknown : .supported
+            }
+            func prepareLanguagePair(sourceLanguage: String, targetLanguage: String) async throws {}
+            func supportedLanguageCodes() async -> [String] { ["fr", "en", "es", "ja"] }
+        }
+        let menu = RBTranslationMenuViewController(
+            gameId: "GAME_GLOBAL_TEST",
+            gameTitle: "Test Game",
+            locale: "fr",
+            store: store,
+            translator: SpanishSupportedTranslator(),
+            detectedSourceProvider: { "es" },
+            missingModelPairProvider: { (source: "es", target: "fr") },
+            onSettingsChanged: { _ in },
+            onManualTranslateRequested: {},
+            onClearCacheRequested: {}
+        )
+        menu.loadViewIfNeeded()
+        try? await Task.sleep(for: .milliseconds(80))
+
+        let generalRows = menu.tableView(menu.tableView, numberOfRowsInSection: 0)
+        XCTAssertEqual(generalRows, 2, "Section 0 must surface 1-tap download row when enabled and detected model is missing")
+        let quickDownloadTitle = menu.tableView(menu.tableView, cellForRowAt: IndexPath(row: 1, section: 0)).textLabel?.text ?? ""
+        XCTAssertTrue(quickDownloadTitle.contains("Télécharger") && quickDownloadTitle.contains("→"), "Unexpected row 1 title: \(quickDownloadTitle)")
+
+        let langDetail = menu.tableView(menu.tableView, cellForRowAt: IndexPath(row: 0, section: 1)).detailTextLabel?.text
+        XCTAssertTrue(langDetail?.contains("Auto (") == true, "Expected auto-detected label, got: \(langDetail ?? "nil")")
+
+        let firstQuickModelText = menu.tableView(menu.tableView, cellForRowAt: IndexPath(row: 1, section: 4)).textLabel?.text ?? ""
+        XCTAssertTrue(firstQuickModelText.contains("Espagnol"), "Detected language must be prepended to Models quick-preload, got: \(firstQuickModelText)")
+
+        let scopeFooter = menu.tableView(menu.tableView, titleForFooterInSection: 5) ?? ""
+        XCTAssertTrue(scopeFooter.contains(RBTranslationLocale.string("scope_global_hint", locale: "fr")), "Fresh game must default to global settings: \(scopeFooter)")
+    }
 }

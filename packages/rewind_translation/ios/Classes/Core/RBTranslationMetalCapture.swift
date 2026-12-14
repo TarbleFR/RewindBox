@@ -147,14 +147,26 @@ public final class RBTranslationMetalCapture: @unchecked Sendable {
         uint bicubicUpscale;
     };
 
-    inline float4 rb_catmull_rom(float f) {
-        float f2 = f * f;
-        float f3 = f2 * f;
+    inline float rb_mitchell_weight(float x) {
+        float ax = fabs(x);
+        if (ax < 1.0) {
+            float ax2 = ax * ax;
+            float ax3 = ax2 * ax;
+            return (7.0 * ax3 - 12.0 * ax2 + (16.0 / 3.0)) / 6.0;
+        } else if (ax < 2.0) {
+            float ax2 = ax * ax;
+            float ax3 = ax2 * ax;
+            return ((-7.0 / 3.0) * ax3 + 12.0 * ax2 - 20.0 * ax + (32.0 / 3.0)) / 6.0;
+        }
+        return 0.0;
+    }
+
+    inline float4 rb_mitchell_netravali(float f) {
         return float4(
-            -0.5 * f + f2 - 0.5 * f3,
-            1.0 - 2.5 * f2 + 1.5 * f3,
-            0.5 * f + 2.0 * f2 - 1.5 * f3,
-            -0.5 * f2 + 0.5 * f3
+            rb_mitchell_weight(1.0 + f),
+            rb_mitchell_weight(f),
+            rb_mitchell_weight(1.0 - f),
+            rb_mitchell_weight(2.0 - f)
         );
     }
 
@@ -180,8 +192,9 @@ public final class RBTranslationMetalCapture: @unchecked Sendable {
             : (u.cropOrigin.y + st.y * u.cropSize.y);
         float2 uv = float2(uCoord, vCoord);
         if (u.bicubicUpscale != 0u && u.srcTexSize.x > 4.0 && u.srcTexSize.y > 4.0) {
-            // Smooth Catmull-Rom bicubic upscale: converts jagged 8x8 / 16x8 retro bitmap glyphs into
-            // continuous antialiased curves optimal for Apple Vision neural OCR without staircase noise.
+            // Ringing-free Mitchell-Netravali (B=1/3, C=1/3) 16-tap bicubic upscale: converts jagged
+            // 8x8 / 16x8 retro bitmap glyphs into continuous antialiased curves optimal for Apple Vision
+            // without dark-halo undershoot around 1px strokes.
             float2 invSize = 1.0 / u.srcTexSize;
             float2 halfTexel = 0.5 * invSize;
             float2 minUV = u.cropOrigin + halfTexel;
@@ -190,8 +203,8 @@ public final class RBTranslationMetalCapture: @unchecked Sendable {
             float2 texel = uv * u.srcTexSize - 0.5;
             float2 base = floor(texel);
             float2 f = texel - base;
-            float4 wx = rb_catmull_rom(f.x);
-            float4 wy = rb_catmull_rom(f.y);
+            float4 wx = rb_mitchell_netravali(f.x);
+            float4 wy = rb_mitchell_netravali(f.y);
 
             half3 accum = half3(0.0);
             for (int j = -1; j <= 2; ++j) {

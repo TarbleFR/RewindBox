@@ -211,7 +211,10 @@ public final class RBTranslationOverlayView: UIView {
         raw = raw.insetBy(dx: -padX, dy: -padY)
 
         // Guarantee a readable minimum width/height for short translated words.
-        let minWidth = min(screenRect.width - 8.0, max(44.0, raw.width))
+        var minWidth = min(screenRect.width - 8.0, max(44.0, raw.width))
+        if block.lineCount <= 1, raw.width < 92.0, block.translatedText.count > block.sourceText.count + 1 {
+            minWidth = min(screenRect.width - 8.0, max(minWidth, min(raw.width * 1.28, raw.width + 22.0)))
+        }
         let minHeight = min(screenRect.height - 8.0, max(24.0, raw.height))
         raw.size.width = min(max(raw.width, minWidth), max(1, screenRect.width - 6.0))
         raw.size.height = min(max(raw.height, minHeight), max(1, screenRect.height - 6.0))
@@ -628,7 +631,11 @@ private final class RBTranslationBubbleView: UIView {
             baseSize = 15.5 * CGFloat(currentTextScale)
         } else {
             let lineHeightBudget = availableHeight / CGFloat(effectiveLineHint)
-            let estimated = min(max(lineHeightBudget * 0.84, 12.5), 24.0)
+            let headroomEstimated = min(
+                max(availableHeight * (explicitLineCount == 1 ? 0.78 : 0.65), 14.0),
+                23.0
+            )
+            let estimated = min(max(max(lineHeightBudget * 0.84, headroomEstimated), 12.5), 24.0)
             baseSize = estimated * CGFloat(currentTextScale)
         }
 

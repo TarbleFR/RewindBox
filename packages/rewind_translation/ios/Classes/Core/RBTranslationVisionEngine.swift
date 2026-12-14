@@ -312,6 +312,25 @@ public struct RBTranslationVisionEngine: Sendable {
     /// Recognizes text inside a `CVPixelBuffer` across one or more normalized screen regions (e.g. DS/3DS dual screens).
     /// When `localizedSourceROI` is provided, restricts Vision OCR to the intersecting dirty sub-region
     /// (cutting latency on localized dialogue/menu updates) and remaps boxes back to full screen coordinates.
+    public struct EnhancedROICrop: @unchecked Sendable {
+        public let image: CGImage
+        public let contentNormalizedRect: CGRect
+        public let wasInvertedToDarkOnLight: Bool
+        public let borderFillLuma: UInt8
+
+        public init(
+            image: CGImage,
+            contentNormalizedRect: CGRect,
+            wasInvertedToDarkOnLight: Bool,
+            borderFillLuma: UInt8
+        ) {
+            self.image = image
+            self.contentNormalizedRect = contentNormalizedRect
+            self.wasInvertedToDarkOnLight = wasInvertedToDarkOnLight
+            self.borderFillLuma = borderFillLuma
+        }
+    }
+
     public func recognize(
         pixelBuffer: CVPixelBuffer,
         screens: [RBTranslationScreenRegion],
@@ -322,7 +341,8 @@ public struct RBTranslationVisionEngine: Sendable {
         installedSourceLanguages: Set<String> = [],
         sessionDominantLanguage: String? = nil,
         localizedSourceROI: CGRect? = nil,
-        visualProfile: RBTranslationVisualProfile = .textured3D
+        visualProfile: RBTranslationVisualProfile = .textured3D,
+        forceNonLatinProbe: Bool = false
     ) -> OCRResult {
         let start = CFAbsoluteTimeGetCurrent()
         let activeScreens = screens.isEmpty ? [.fullScreen] : screens
@@ -357,7 +377,8 @@ public struct RBTranslationVisionEngine: Sendable {
                 installedSourceLanguages: installedSourceLanguages,
                 sessionDominantLanguage: sessionDominantLanguage,
                 rgbGrid: rgbGrid,
-                visualProfile: visualProfile
+                visualProfile: visualProfile,
+                forceNonLatinProbe: forceNonLatinProbe
             )
             allLines.append(contentsOf: lines)
         }
@@ -389,7 +410,8 @@ public struct RBTranslationVisionEngine: Sendable {
         installedSourceLanguages: Set<String> = [],
         sessionDominantLanguage: String? = nil,
         localizedSourceROI: CGRect? = nil,
-        visualProfile: RBTranslationVisualProfile = .textured3D
+        visualProfile: RBTranslationVisualProfile = .textured3D,
+        forceNonLatinProbe: Bool = false
     ) -> OCRResult {
         let start = CFAbsoluteTimeGetCurrent()
         let activeScreens = screens.isEmpty ? [.fullScreen] : screens
@@ -424,7 +446,8 @@ public struct RBTranslationVisionEngine: Sendable {
                 installedSourceLanguages: installedSourceLanguages,
                 sessionDominantLanguage: sessionDominantLanguage,
                 rgbGrid: rgbGrid,
-                visualProfile: visualProfile
+                visualProfile: visualProfile,
+                forceNonLatinProbe: forceNonLatinProbe
             )
             allLines.append(contentsOf: lines)
         }
@@ -448,10 +471,11 @@ public struct RBTranslationVisionEngine: Sendable {
     /// Performs a targeted, high-precision second-pass OCR strictly on one uncertain or unrecognized
     /// region (`screenROI` in screen-local `[0, 1] x [0, 1]` top-left coordinates):
     /// 1. Crops ONLY the uncertain ROI from the already-captured frame (zero GPU stall).
-    /// 2. Applies local luminance contrast stretching (separating retro foreground text from dark/shaded
-    ///    backgrounds and reducing drop-shadow interference) + gentle vertical aspect expansion (`1.24×`)
-    ///    and high-quality bicubic scaling so wide flat pixel fonts recover crisp standard proportions.
-    /// 3. Runs `.accurate` Vision OCR on the small enhanced crop and remaps boxes to screen coordinates.
+    /// 2. Applies local luminance contrast stretching, polarity normalization (converting bright text
+    ///    on dark dialogue boxes into crisp dark-on-light canvas optimal for Apple Vision), uniform
+    ///    solid border padding to eliminate edge glyph clipping, and gentle vertical aspect expansion.
+    /// 3. Runs `.accurate` Vision OCR on the enhanced crop and remaps boxes through the padded inset
+    ///    cleanly back to screen coordinates.
     public func recognizeEnhancedROI(
         frame: RBTranslationCapturedFrame,
         screen: RBTranslationScreenRegion,
@@ -478,7 +502,7 @@ public struct RBTranslationVisionEngine: Sendable {
             return OCRResult(lines: [], detectedLanguage: sessionDominantLanguage, elapsedMs: 0, isLocalizedROI: true)
         }
 
-        guard let enhancedCrop = Self.makeContrastEnhancedROICrop(
+        guard let enhanced = Self.makeContrastEnhancedROICropWithInsets(
             from: frame.payload,
             normalizedBufferROI: bufferROI,
             verticallyFlipped: frame.verticallyFlipped,
@@ -491,7 +515,7 @@ public struct RBTranslationVisionEngine: Sendable {
             forRotationSteps: screen.rotationSteps,
             verticallyFlipped: false
         )
-        let handler = VNImageRequestHandler(cgImage: enhancedCrop, orientation: orientation, options: [:])
+        let handler = VNImageRequestHandler(cgImage: enhanced.image, orientation: orientation, options: [:])
         let cropScreen = RBTranslationScreenRegion(
             screenIndex: screen.screenIndex,
             sourceRect: unit,
@@ -511,13 +535,20 @@ public struct RBTranslationVisionEngine: Sendable {
             visualProfile: frame.visualProfile
         )
 
+        let cr = enhanced.contentNormalizedRect
+        let cw = max(0.01, cr.width)
+        let ch = max(0.01, cr.height)
         let remappedLines = rawLines.map { line -> RBRecognizedLine in
             let b = line.screenNormalizedBox
+            let ux = min(max((b.origin.x - cr.origin.x) / cw, 0.0), 1.0)
+            let uy = min(max((b.origin.y - cr.origin.y) / ch, 0.0), 1.0)
+            let uw = min(max(b.width / cw, 0.005), 1.0 - ux)
+            let uh = min(max(b.height / ch, 0.008), 1.0 - uy)
             let mapped = CGRect(
-                x: clampedROI.origin.x + b.origin.x * clampedROI.width,
-                y: clampedROI.origin.y + b.origin.y * clampedROI.height,
-                width: b.width * clampedROI.width,
-                height: b.height * clampedROI.height
+                x: clampedROI.origin.x + ux * clampedROI.width,
+                y: clampedROI.origin.y + uy * clampedROI.height,
+                width: uw * clampedROI.width,
+                height: uh * clampedROI.height
             ).intersection(unit)
             return RBRecognizedLine(
                 text: line.text,
@@ -548,14 +579,15 @@ public struct RBTranslationVisionEngine: Sendable {
     }
 
     /// Crops a normalized ROI from a BGRA8 `CVPixelBuffer` or `CGImage`, stretches local contrast
-    /// using robust p10/p95 luma bounds to separate bright retro text from background/shadows, and
-    /// upscales smoothly with a gentle vertical aspect boost (`1.24×`) for wide retro bitmap fonts.
-    public static func makeContrastEnhancedROICrop(
+    /// using robust p12/p96 luma bounds, normalizes bright-on-dark into crisp dark-on-light canvas,
+    /// adds uniform background-matched border padding to prevent edge glyph clipping, and returns
+    /// both the padded grayscale `CGImage` and its normalized content inset rect.
+    public static func makeContrastEnhancedROICropWithInsets(
         from payload: RBTranslationCapturedFrame.Payload,
         normalizedBufferROI: CGRect,
         verticallyFlipped: Bool = false,
         verticalAspectBoost: CGFloat = 1.24
-    ) -> CGImage? {
+    ) -> EnhancedROICrop? {
         let sourceCG: CGImage?
         switch payload {
         case let .cgImage(img):
@@ -589,7 +621,7 @@ public struct RBTranslationVisionEngine: Sendable {
         guard srcW >= 8, srcH >= 8 else { return nil }
 
         // Compute smooth target dimensions: keep text tall enough for Vision while boosting
-        // wide flat retro glyphs gently vertically (`1.24×`), capped to stay fast (< 50 ms OCR).
+        // wide flat retro glyphs gently vertically (`1.24×..1.32×`), capped to stay fast (< 50 ms OCR).
         let minTargetH: CGFloat = 180.0
         let maxTargetDim: CGFloat = 768.0
         let rawScale = max(1.0, minTargetH / CGFloat(srcH))
@@ -638,20 +670,24 @@ public struct RBTranslationVisionEngine: Sendable {
         }
         let total = gray.count
         let lowTarget = max(1, (total * 12) / 100)
+        let medianTarget = max(1, total / 2)
         let highTarget = max(lowTarget + 1, (total * 96) / 100)
         var acc = 0
         var lowVal = 0
+        var medianVal = 128
         var highVal = 255
+        var foundLow = false
+        var foundMedian = false
         for v in 0..<256 {
             acc += hist[v]
-            if acc >= lowTarget {
+            if !foundLow && acc >= lowTarget {
                 lowVal = v
-                break
+                foundLow = true
             }
-        }
-        acc = 0
-        for v in 0..<256 {
-            acc += hist[v]
+            if !foundMedian && acc >= medianTarget {
+                medianVal = v
+                foundMedian = true
+            }
             if acc >= highTarget {
                 highVal = v
                 break
@@ -672,23 +708,106 @@ public struct RBTranslationVisionEngine: Sendable {
             for i in 0..<gray.count {
                 gray[i] = lut[Int(gray[i])]
             }
+            // Recompute post-stretch median accurately.
+            medianVal = max(0, min(255, span > 0 ? ((medianVal - lowVal) * 255) / span : medianVal))
         }
 
-        let data = Data(gray)
-        guard let provider = CGDataProvider(data: data as CFData) else { return nil }
-        return CGImage(
-            width: outW,
-            height: outH,
-            bitsPerComponent: 8,
-            bitsPerPixel: 8,
-            bytesPerRow: outW,
-            space: grayCS,
-            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue),
-            provider: provider,
-            decode: nil,
-            shouldInterpolate: true,
-            intent: .defaultIntent
+        // Measure perimeter luminance to detect background polarity and match border padding cleanly.
+        var borderSum = 0
+        var borderCount = 0
+        let edgeRows = min(2, outH)
+        for y in 0..<edgeRows {
+            let topOff = y * outW
+            let botOff = (outH - 1 - y) * outW
+            for x in 0..<outW {
+                borderSum += Int(gray[topOff + x]) + Int(gray[botOff + x])
+                borderCount += 2
+            }
+        }
+        let edgeCols = min(2, outW)
+        if outH > edgeRows * 2 {
+            for y in edgeRows..<(outH - edgeRows) {
+                let rowOff = y * outW
+                for x in 0..<edgeCols {
+                    borderSum += Int(gray[rowOff + x]) + Int(gray[rowOff + (outW - 1 - x)])
+                    borderCount += 2
+                }
+            }
+        }
+        let borderMean = borderCount > 0 ? (borderSum / borderCount) : medianVal
+
+        // Polarity normalization: invert bright-on-dark retro/dialogue crops to crisp dark-ink on
+        // light background (Apple Vision's highest-accuracy domain), leaving light-bg UI unchanged.
+        let invertedToDarkOnLight = (borderMean < 96 && medianVal < 110)
+        if invertedToDarkOnLight {
+            for i in 0..<gray.count {
+                gray[i] = 255 &- gray[i]
+            }
+        }
+        let rawFill = invertedToDarkOnLight ? (255 - borderMean) : borderMean
+        let borderFill = UInt8(clamping: rawFill >= 232 ? 255 : rawFill)
+
+        // Add generous uniform solid border padding so edge glyphs never clip against image boundaries.
+        let padPx = max(16, min(32, min(outW, outH) / 6)) & ~1
+        let paddedW = outW + padPx * 2
+        let paddedH = outH + padPx * 2
+        var paddedGray = [UInt8](repeating: borderFill, count: paddedW * paddedH)
+        gray.withUnsafeBufferPointer { srcBuf in
+            paddedGray.withUnsafeMutableBufferPointer { dstBuf in
+                guard let sBase = srcBuf.baseAddress, let dBase = dstBuf.baseAddress else { return }
+                for y in 0..<outH {
+                    let sPtr = sBase + y * outW
+                    let dPtr = dBase + (y + padPx) * paddedW + padPx
+                    memcpy(dPtr, sPtr, outW)
+                }
+            }
+        }
+
+        let data = Data(paddedGray)
+        guard let provider = CGDataProvider(data: data as CFData),
+              let cgOut = CGImage(
+                  width: paddedW,
+                  height: paddedH,
+                  bitsPerComponent: 8,
+                  bitsPerPixel: 8,
+                  bytesPerRow: paddedW,
+                  space: grayCS,
+                  bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue),
+                  provider: provider,
+                  decode: nil,
+                  shouldInterpolate: true,
+                  intent: .defaultIntent
+              )
+        else {
+            return nil
+        }
+
+        let contentRect = CGRect(
+            x: CGFloat(padPx) / CGFloat(paddedW),
+            y: CGFloat(padPx) / CGFloat(paddedH),
+            width: CGFloat(outW) / CGFloat(paddedW),
+            height: CGFloat(outH) / CGFloat(paddedH)
         )
+        return EnhancedROICrop(
+            image: cgOut,
+            contentNormalizedRect: contentRect,
+            wasInvertedToDarkOnLight: invertedToDarkOnLight,
+            borderFillLuma: borderFill
+        )
+    }
+
+    public static func makeContrastEnhancedROICrop(
+        from payload: RBTranslationCapturedFrame.Payload,
+        normalizedBufferROI: CGRect,
+        verticallyFlipped: Bool = false,
+        verticalAspectBoost: CGFloat = 1.24
+    ) -> CGImage? {
+        makeContrastEnhancedROICropWithInsets(
+            from: payload,
+            normalizedBufferROI: normalizedBufferROI,
+            verticallyFlipped: verticallyFlipped,
+            verticalAspectBoost: verticalAspectBoost
+        )?.image
     }
 
     private static func makeCGImageCrop(
@@ -771,7 +890,8 @@ public struct RBTranslationVisionEngine: Sendable {
         sessionDominantLanguage: String?,
         minimumTextHeightOverride: Float? = nil,
         rgbGrid: FrameRGBGrid? = nil,
-        visualProfile: RBTranslationVisualProfile = .textured3D
+        visualProfile: RBTranslationVisualProfile = .textured3D,
+        forceNonLatinProbe: Bool = false
     ) -> [RBRecognizedLine] {
         let request = VNRecognizeTextRequest()
         request.revision = VNRecognizeTextRequestRevision3
@@ -806,7 +926,8 @@ public struct RBTranslationVisionEngine: Sendable {
             preferredSourceLanguage: preferredSourceLanguage,
             targetLanguage: targetLanguage,
             installedSourceLanguages: installedSourceLanguages,
-            sessionDominantLanguage: sessionDominantLanguage
+            sessionDominantLanguage: sessionDominantLanguage,
+            forceNonLatinProbe: forceNonLatinProbe
         )
 
         do {
@@ -2264,7 +2385,8 @@ public struct RBTranslationVisionEngine: Sendable {
         preferredSourceLanguage: String,
         targetLanguage: String,
         installedSourceLanguages: Set<String>,
-        sessionDominantLanguage: String?
+        sessionDominantLanguage: String?,
+        forceNonLatinProbe: Bool = false
     ) {
         let normalized = RBTranslationSettings.normalizeLanguageCode(preferredSourceLanguage, allowAuto: true)
         guard let supported = try? request.supportedRecognitionLanguages(), !supported.isEmpty else {
@@ -2282,19 +2404,52 @@ public struct RBTranslationVisionEngine: Sendable {
             }
         }
 
+        if forceNonLatinProbe {
+            let nonLatinOrder = ["ja", "zh-Hans", "zh-Hant", "ko", "ru", "ar", "th", "uk"]
+            var probeLocales: [String] = []
+            for code in nonLatinOrder where installedSourceLanguages.contains(code) {
+                for loc in resolveVisionLocales(for: code) where !probeLocales.contains(loc) {
+                    probeLocales.append(loc)
+                }
+            }
+            if probeLocales.isEmpty {
+                for code in ["ja", "zh-Hans", "zh-Hant", "ko", "ru"] {
+                    for loc in resolveVisionLocales(for: code) where !probeLocales.contains(loc) {
+                        probeLocales.append(loc)
+                    }
+                }
+            }
+            if !probeLocales.isEmpty {
+                request.recognitionLanguages = probeLocales
+                request.automaticallyDetectsLanguage = false
+            } else {
+                request.automaticallyDetectsLanguage = true
+            }
+            return
+        }
+
         if normalized == "auto" {
-            // Once the game's dominant source language is firmly confirmed in this session (e.g. "en"),
-            // focus Vision on that language first without multi-script wildcard overhead (slashing OCR latency
+            // Once the game's dominant source language is firmly confirmed in this session (e.g. "en" or "ja"),
+            // focus Vision on that script first without multi-script wildcard overhead (slashing OCR latency
             // and preventing cross-script hallucinations on retro pixel fonts).
-            if let sessionLang = sessionDominantLanguage,
-               sessionLang != targetLanguage,
-               !Self.nonLatinGameCodes.contains(sessionLang)
-            {
-                let focused = resolveVisionLocales(for: sessionLang)
-                if !focused.isEmpty {
-                    request.recognitionLanguages = focused
-                    request.automaticallyDetectsLanguage = false
-                    return
+            if let sessionLang = sessionDominantLanguage, sessionLang != targetLanguage {
+                if Self.nonLatinGameCodes.contains(sessionLang) {
+                    var focused = resolveVisionLocales(for: sessionLang)
+                    if let en = supported.first(where: { $0.lowercased().hasPrefix("en") }), !focused.contains(en) {
+                        focused.append(en)
+                    }
+                    if !focused.isEmpty {
+                        request.recognitionLanguages = focused
+                        request.automaticallyDetectsLanguage = false
+                        return
+                    }
+                } else {
+                    let focused = resolveVisionLocales(for: sessionLang)
+                    if !focused.isEmpty {
+                        request.recognitionLanguages = focused
+                        request.automaticallyDetectsLanguage = false
+                        return
+                    }
                 }
             }
 
@@ -2339,6 +2494,111 @@ public struct RBTranslationVisionEngine: Sendable {
         } else {
             request.automaticallyDetectsLanguage = true
         }
+    }
+
+    private static let languageSpecificDiacritics: [String: CharacterSet] = [
+        "fr": CharacterSet(charactersIn: "éèêëàâçùûôîïœÉÈÊËÀÂÇÙÛÔÎÏŒ"),
+        "es": CharacterSet(charactersIn: "ñáéíóúü¿¡ÑÁÉÍÓÚÜ"),
+        "de": CharacterSet(charactersIn: "äöüßÄÖÜ"),
+        "pt": CharacterSet(charactersIn: "ãõçáéíóúâêôÃÕÇÁÉÍÓÚÂÊÔ"),
+        "it": CharacterSet(charactersIn: "àèéìòùÀÈÉÌÒÙ"),
+    ]
+
+    private static func hasTargetSpecificDiacritic(_ text: String, language: String) -> Bool {
+        let primary = language.lowercased().split(separator: "-").first.map(String.init) ?? language.lowercased()
+        guard let set = languageSpecificDiacritics[primary] else { return false }
+        return text.unicodeScalars.contains { set.contains($0) }
+    }
+
+    @MainActor
+    private static func resolveUITextCheckerLanguage(for languageCode: String) -> String? {
+        let available = UITextChecker.availableLanguages
+        let primary = languageCode.lowercased().split(separator: "-").first.map(String.init) ?? languageCode.lowercased()
+        return available.first(where: {
+            $0.lowercased() == languageCode.lowercased()
+                || $0.lowercased().hasPrefix(primary + "_")
+                || $0.lowercased().hasPrefix(primary + "-")
+                || $0.lowercased() == primary
+        })
+    }
+
+    /// Verifies on `@MainActor` via Apple's offline `UITextChecker` dictionaries whether Latin text
+    /// is genuinely already written in `targetLanguage` (e.g. a French game's `"Nouvelle partie"` /
+    /// `"Continuer"` / `"Paramètres"`), preventing false cross-language translation on short menus
+    /// while NEVER rejecting English menus (`"Beginner Normal Expert"`).
+    @MainActor
+    public static func isAlreadyInTargetLanguageOnMain(
+        texts: [String],
+        sourceLanguage: String?,
+        targetLanguage: String
+    ) -> Bool {
+        let targetNorm = RBTranslationSettings.normalizeLanguageCode(targetLanguage, allowAuto: false)
+        guard !nonLatinGameCodes.contains(targetNorm) else { return false }
+        if let sourceLanguage {
+            let srcNorm = RBTranslationSettings.normalizeLanguageCode(sourceLanguage, allowAuto: true)
+            if srcNorm == targetNorm { return true }
+            if nonLatinGameCodes.contains(srcNorm) { return false }
+        }
+        guard let targetCheckerLang = resolveUITextCheckerLanguage(for: targetNorm) else {
+            return false
+        }
+        let compareSourceCode = (sourceLanguage.flatMap {
+            let n = RBTranslationSettings.normalizeLanguageCode($0, allowAuto: true)
+            return (n == "auto" || nonLatinGameCodes.contains(n)) ? nil : n
+        }) ?? (targetNorm == "en" ? "fr" : "en")
+        guard compareSourceCode != targetNorm,
+              let sourceCheckerLang = resolveUITextCheckerLanguage(for: compareSourceCode)
+        else {
+            return false
+        }
+
+        let joined = texts.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !joined.isEmpty else { return false }
+        let hasDiacritic = hasTargetSpecificDiacritic(joined, language: targetNorm)
+        let tokens = joined.split(whereSeparator: \.isWhitespace).map(String.init)
+        let checker = UITextChecker()
+
+        func isSpelledValid(_ word: String, language: String) -> Bool {
+            let ns = word as NSString
+            let bad = checker.rangeOfMisspelledWord(
+                in: word,
+                range: NSRange(location: 0, length: ns.length),
+                startingAt: 0,
+                wrap: false,
+                language: language
+            )
+            return bad.location == NSNotFound
+        }
+
+        var validTargetOnly = 0
+        var validSourceOnly = 0
+        var totalValidTarget = 0
+        var invalidBoth = 0
+
+        for rawTok in tokens {
+            let trimmed = rawTok.trimmingCharacters(in: CharacterSet(charactersIn: ".,!?;:\"()[]{}▶►•—–"))
+            guard trimmed.count >= 3 else { continue }
+            guard trimmed.allSatisfy({ $0.isLetter || $0 == "-" }) else { continue }
+            // Skip standalone ALL-CAPS acronyms/proper banners (`FILLMORE`, `START`).
+            if trimmed.allSatisfy({ !$0.isLetter || $0.isUppercase }) { continue }
+
+            let lower = trimmed.lowercased()
+            let okTarget = isSpelledValid(lower, language: targetCheckerLang) || isSpelledValid(trimmed, language: targetCheckerLang)
+            let okSource = isSpelledValid(lower, language: sourceCheckerLang) || isSpelledValid(trimmed, language: sourceCheckerLang)
+            if okTarget { totalValidTarget += 1 }
+            if okTarget && !okSource {
+                validTargetOnly += 1
+            } else if okSource && !okTarget {
+                validSourceOnly += 1
+            } else if !okTarget && !okSource {
+                invalidBoth += 1
+            }
+        }
+
+        guard validTargetOnly >= 1, validSourceOnly == 0, invalidBoth == 0 else {
+            return false
+        }
+        return validTargetOnly >= 2 || totalValidTarget >= 2 || hasDiacritic
     }
 
     /// Identifies the dominant language of recognized lines using script cues + Apple `NLLanguageRecognizer`.
@@ -2427,26 +2687,40 @@ public struct RBTranslationVisionEngine: Sendable {
                 return (code, prob)
             }
 
+        let targetDiacriticCue = targetNorm.map { hasTargetSpecificDiacritic(combined, language: $0) } ?? false
+        let competingThreshold = targetDiacriticCue ? 0.14 : 0.06
         let hasCompetingInstalledForeign = hypotheses.contains {
             installedSourceLanguages.contains($0.code)
                 && $0.code != targetNorm
-                && $0.prob >= 0.06
+                && $0.prob >= competingThreshold
                 && (latinCount == 0 || !Self.nonLatinGameCodes.contains($0.code))
         }
 
-        // Only declare the screen "already in target language" when there is genuine multi-word
-        // prose evidence (>= 4 words, >= 20 chars, >= 0.93 confidence, zero competing foreign hypothesis).
-        // Short cognate menus like "Beginner Normal Expert" or "Continue Options" MUST NEVER abort translation!
-        let strongTargetEvidence = words.count >= 4
-            && combined.count >= 20
-            && !hasCompetingInstalledForeign
-            && (hypotheses.first.map { $0.code == targetNorm && $0.prob >= 0.93 } ?? false)
+        // Only declare the screen "already in target language" when there is genuine evidence and no
+        // competing foreign language hypothesis:
+        // - Short cognate menus ("Beginner Normal Expert", "Continue Options") stay translatable, while
+        //   unmistakably native target-language screens ("Nouvelle partie Continuer", "Paramètres")
+        //   do NOT fall back to "en -> fr".
+        let topHypothesis = hypotheses.first
+        let topIsTarget = topHypothesis.map { $0.code == targetNorm } ?? false
+        let topProb = topHypothesis?.prob ?? 0.0
+        let strongTargetProse = words.count >= 4 && combined.count >= 20 && topProb >= 0.93
+        let clearTargetDiacriticMenu = targetDiacriticCue && topIsTarget && topProb >= 0.72 && words.count >= 1
+        let clearTargetShortMenu = !hasCompetingInstalledForeign
+            && topIsTarget
+            && topProb >= 0.88
+            && words.count >= 2
+            && combined.count >= 12
+            && (sessionDominantLanguage == nil || sessionDominantLanguage == targetNorm)
+        let strongTargetEvidence = !hasCompetingInstalledForeign
+            && topIsTarget
+            && (strongTargetProse || clearTargetDiacriticMenu || clearTargetShortMenu)
 
         if strongTargetEvidence, let targetNorm {
             // Even when strong target evidence exists, if the session already established a foreign
             // Latin language (e.g. an English game), require >= 0.97 confidence to flip to targetLang.
             if let sessionLang = sessionDominantLanguage, sessionLang != targetNorm {
-                if let top = hypotheses.first, top.prob >= 0.97 && words.count >= 6 {
+                if topProb >= 0.97 && (words.count >= 6 || targetDiacriticCue) {
                     return targetNorm
                 }
             } else {
@@ -2462,6 +2736,24 @@ public struct RBTranslationVisionEngine: Sendable {
            words.count <= 6
         {
             return sessionLang
+        }
+
+        // Preserve strong genuine foreign Latin languages (e.g. German/Spanish/Italian) instead of
+        // blindly misrouting them to "en" just because only "en" is installed — surface `.modelNotInstalled`
+        // for the real language rather than gibberish cross-language translation!
+        if let top = topHypothesis,
+           top.code != targetNorm,
+           top.code != "en",
+           !Self.nonLatinGameCodes.contains(top.code),
+           !installedSourceLanguages.contains(top.code)
+        {
+            let enProb = hypotheses.first(where: { $0.code == "en" })?.prob ?? 0.0
+            let hasForeignDiacritic = hasTargetSpecificDiacritic(combined, language: top.code)
+            let strongForeign = (top.prob >= 0.78 && words.count >= 3 && combined.count >= 16)
+                || (hasForeignDiacritic && top.prob >= 0.70 && words.count >= 2)
+            if strongForeign && enProb < 0.08 {
+                return top.code
+            }
         }
 
         if !installedSourceLanguages.isEmpty {
