@@ -38,17 +38,44 @@ template<class T> T Get(const Info<T>& info) { return info.current.value_or(info
 template<class T, class V> void SetCurrent(const Info<T>& info, const V& value) { info.current = value; }
 template<class T> void DeleteKey(LayerType, const Info<T>& info) { info.current.reset(); }
 }
-struct Client { bool logged_in=false, game_loaded=false, hardcore=false, processing=false; };
+namespace Common {
+struct EventHook {
+  std::function<void()> on_reset;
+  void reset() { if (on_reset) { auto fn = std::move(on_reset); fn(); } }
+};
+}
+struct rc_client_game_t { uint32_t id = 0; };
+struct rc_client_user_game_summary_t {
+  uint32_t num_core_achievements = 0;
+  uint32_t num_unlocked_achievements = 0;
+};
+struct Client {
+  bool logged_in=false, game_loaded=false, hardcore=false, processing=false;
+  rc_client_game_t game{0};
+  rc_client_user_game_summary_t summary{0, 0};
+};
 const void* rc_client_get_user_info(Client* client) {
   return client && client->logged_in ? client : nullptr;
 }
 bool rc_client_is_processing_required(Client* client) { return client && client->processing; }
+const rc_client_game_t* rc_client_get_game_info(Client* client) {
+  return client && client->game_loaded && client->game.id > 0 ? &client->game : nullptr;
+}
+void rc_client_get_user_game_summary(Client* client, rc_client_user_game_summary_t* out) {
+  if (client && out) *out = client->summary;
+}
 class AchievementManager {
 public:
   struct UpdatedItems { int failed_login_code=0; };
   using Update = std::function<void(const UpdatedItems&)>;
+  struct UpdateEvent {
+    Update callback;
+    Common::EventHook Register(Update fn) {
+      callback = std::move(fn);
+      return Common::EventHook{[this] { callback = nullptr; }};
+    }
+  } update_event;
   static AchievementManager& GetInstance() { static AchievementManager instance; return instance; }
-  void SetUpdateCallback(Update callback) { update=std::move(callback); }
   void Shutdown() { client=nullptr; }
   void Init(void*) {
     assert(Config::Get(Config::RA_HOST_URL)=="https://retroachievements.org");
@@ -59,7 +86,6 @@ public:
   bool IsGameLoaded() { return client && client->game_loaded; }
   bool IsHardcoreModeActive() { return client && client->hardcore; }
   int login_attempts=0;
-  Update update;
   Client storage;
 private:
   Client* client=nullptr;
@@ -92,17 +118,27 @@ int main() {
   assert(Config::Get(Config::MAIN_EMULATION_SPEED)==1.5f); // fast-forward preserved
   assert(!DOLReadAchievementRuntimeState().active); // preference is not login success
   assert(DOLHardcorePolicyBlocksUnsafeActions()); // block load/cheats while login is pending
-  manager.update({-7});
+  manager.update_event.callback({-7});
   assert(DOLReadAchievementRuntimeState().login_error==-7);
   assert(DOLHardcorePolicyBlocksUnsafeActions()); // failed login does not lift requested restrictions
   assert(!DOLReadAchievementRuntimeState().hardcore_active);
   manager.storage.logged_in=true;
+  assert(DOLReadAchievementRuntimeState().logged_in);
   assert(!DOLReadAchievementRuntimeState().active); // logged-in alone is not a usable set
   assert(!DOLReadAchievementRuntimeState().game_loaded);
   manager.storage.game_loaded=true;
+  manager.storage.game.id=11071;
+  manager.storage.summary={252, 3};
   assert(!DOLReadAchievementRuntimeState().active); // recognized game, no processing set yet
   manager.storage.processing=true;
-  assert(DOLReadAchievementRuntimeState().active);
+  {
+    const auto active_state = DOLReadAchievementRuntimeState();
+    assert(active_state.active);
+    assert(active_state.logged_in);
+    assert(active_state.game_id == 11071);
+    assert(active_state.unlocked_count == 3);
+    assert(active_state.total_count == 252);
+  }
   assert(!DOLReadAchievementRuntimeState().hardcore_active); // native mode still false
   manager.storage.hardcore=true;
   assert(DOLReadAchievementRuntimeState().hardcore_active && DOLHardcoreModeActive());
@@ -166,9 +202,14 @@ def source_contracts(upstream):
     assert 'neostation_dolphin_configure_achievements(const char* username, const char* api_token)' in patch.BRIDGE_SOURCE
     assert 'return neostation_dolphin_configure_achievements_session(0, 0, 0, nullptr, nullptr);' in patch.BRIDGE_SOURCE
     assert 'char* neostation_dolphin_achievements_snapshot(void)' in patch.BRIDGE_SOURCE
-    assert 'if (DOLHardcorePolicyBlocksUnsafeActions()) return;' in patch.BRIDGE_SOURCE
+    assert 'char* neostation_dolphin_calculate_ra_hash(const char* game_path)' in patch.BRIDGE_SOURCE
+    assert '[call.method isEqualToString:@"retroAchievementsHash"]' in host
+    assert 'contentPath: wiiSystemMenu ? null : gamePath' in (ROOT / 'lib/services/dolphin_internal_v2_service.dart').read_text(encoding='utf-8')
+    assert '"retroachievements": 19' in (ROOT / 'assets/systems/wii.json').read_text(encoding='utf-8')
+    savestates = (ROOT / 'packages/dolphin_internal_bridge/core/NeoStationSavestates.inc').read_text(encoding='utf-8')
+    assert 'if (DOLHardcorePolicyBlocksUnsafeActions()) return;' in patch.BRIDGE_SOURCE + savestates
     assert patch.BRIDGE_SOURCE.count('if (requested && DOLHardcorePolicyBlocksUnsafeActions()) return;') == 2
-    assert 'State::SaveAs(system, path, true)' in patch.BRIDGE_SOURCE
+    assert 'State::NeoStationSaveAsSync(system, path)' in savestates
     assert "s.dependency 'retro_achievements_session'" in (ROOT / 'packages/dolphin_internal_bridge/ios/dolphin_internal_bridge.podspec').read_text()
     if upstream:
         original = (upstream / 'Source/Core/Core/AchievementManager.cpp').read_text()

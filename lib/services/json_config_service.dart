@@ -82,6 +82,16 @@ class JsonConfigService {
           if (jsonMap.containsKey('system')) {
             final systemData = jsonMap['system'];
 
+            final systemId = systemData['id']?.toString().toLowerCase();
+            final rawRaId = systemData['ids']?['retroachievements'];
+            // Preserve Wii RetroAchievements console ID (19) even when an older
+            // upstream systems cache file still reports null.
+            final resolvedRaId =
+                (rawRaId == null || rawRaId.toString() == '0' || rawRaId.toString().isEmpty) &&
+                    systemId == 'wii'
+                ? 19
+                : rawRaId;
+
             final flatMap = <String, dynamic>{
               'id': _generateId(systemData['id']),
               'folderName': systemData['id'],
@@ -92,7 +102,7 @@ class JsonConfigService {
               'manufacturer': systemData['details']?['manufacturer'],
               'type': systemData['details']?['type'],
               'screenscraperId': systemData['ids']?['screenscraper'],
-              'raId': systemData['ids']?['retroachievements'],
+              'raId': resolvedRaId,
               'iconImage': 'assets/images/systems/${systemData['id']}-icon.png',
               'backgroundImage':
                   'assets/images/systems/${systemData['id']}-bg.jpg',
@@ -119,9 +129,19 @@ class JsonConfigService {
 
             if (emulatorsKey != null) {
               final playersList = jsonMap[emulatorsKey] as List;
-              emulators = playersList
-                  .map((e) => EmulatorDefinition.fromJson(e))
-                  .toList();
+              emulators = playersList.map((e) {
+                if (e is Map<String, dynamic>) {
+                  final uid = e['unique_id']?.toString();
+                  if ((uid == 'gc.ios.dolphinios' || uid == 'wii.ios.dolphinios') &&
+                      e['is_retroachievements_compatible'] != true) {
+                    return EmulatorDefinition.fromJson({
+                      ...e,
+                      'is_retroachievements_compatible': true,
+                    });
+                  }
+                }
+                return EmulatorDefinition.fromJson(e);
+              }).toList();
             }
 
             systems.add(

@@ -114,6 +114,18 @@ static NSDictionary* DOLReadCheatSnapshot(void) {
   return [decoded isKindOfClass:NSDictionary.class]?decoded:nil;
 }
 
+static NSString* _Nullable DOLCalculateRAHash(NSString* path) {
+  if (!path.length) return nil;
+  using Fn = char* (*)(const char*);
+  Fn fn = reinterpret_cast<Fn>(dlsym(RTLD_DEFAULT, "neostation_dolphin_calculate_ra_hash"));
+  if (!fn) return nil;
+  char* raw = fn(path.fileSystemRepresentation);
+  if (!raw) return nil;
+  NSString* value = [NSString stringWithUTF8String:raw];
+  free(raw);
+  return value.length == 32 ? value.lowercaseString : nil;
+}
+
 static NSDictionary* DOLReadAchievementState(void) {
   char* text = neostation_dolphin_achievements_snapshot();
   if (!text) return nil;
@@ -1471,9 +1483,23 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
   // final status, not an initialization still in progress.
   self.achievementIdlePolls = (code.length == 0 && gameLoaded && !active) ? self.achievementIdlePolls + 1 : 0;
   if (self.achievementIdlePolls >= 2 && [configuration[@"enabled"] boolValue]) code = @"RA_NO_ACHIEVEMENTS";
-  NSDictionary* state = @{@"active": @(active),
+  const BOOL loggedIn = [native[@"loggedIn"] boolValue];
+  const uint32_t gameId = [native[@"gameId"] isKindOfClass:NSNumber.class]
+                              ? [native[@"gameId"] unsignedIntValue]
+                              : 0u;
+  const uint32_t unlockedCount = [native[@"unlockedCount"] isKindOfClass:NSNumber.class]
+                                     ? [native[@"unlockedCount"] unsignedIntValue]
+                                     : 0u;
+  const uint32_t totalCount = [native[@"totalCount"] isKindOfClass:NSNumber.class]
+                                  ? [native[@"totalCount"] unsignedIntValue]
+                                  : 0u;
+  NSDictionary* state = @{@"loggedIn": @(loggedIn),
+      @"active": @(active),
       @"gameLoaded": @(gameLoaded),
       @"hardcoreActive": @([native[@"hardcoreActive"] boolValue]),
+      @"gameId": @(gameLoaded ? gameId : 0u),
+      @"unlockedCount": @(unlockedCount),
+      @"totalCount": @(totalCount),
       @"errorCode": code};
   if ([self.lastAchievementState isEqual:state]) return;
   self.lastAchievementState = state;
@@ -1696,6 +1722,34 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
 }
 
 - (void)handleMethodCall:(FlutterMethodCall*)call result:(FlutterResult)result {
+  if ([call.method isEqualToString:@"retroAchievementsHash"]) {
+    NSDictionary* args = [call.arguments isKindOfClass:NSDictionary.class] ? call.arguments : @{};
+    NSString* path = [args[@"path"] isKindOfClass:NSString.class] ? args[@"path"] : nil;
+    NSNumber* console = [args[@"consoleId"] isKindOfClass:NSNumber.class] ? args[@"consoleId"] : nil;
+    const NSInteger consoleId = console ? console.integerValue : 0;
+    if (path.length == 0 || (consoleId != 16 && consoleId != 19)) {
+      result([FlutterError errorWithCode:@"RA_HASH_INPUT" message:nil details:nil]);
+      return;
+    }
+    NSString* file = [path copy];
+    dispatch_async(_runtimeQueue, ^{
+      NSString* hash = nil;
+      if (self.dolphinController == nil && !self.launchInProgress && !self.stopInProgress &&
+          neostation_dolphin_is_running() == 0) {
+        @autoreleasepool {
+          @try {
+            hash = DOLCalculateRAHash(file);
+          } @catch (NSException*) {
+            hash = nil;
+          }
+        }
+      }
+      dispatch_async(dispatch_get_main_queue(), ^{
+        result(hash.length == 32 ? hash : NSNull.null);
+      });
+    });
+    return;
+  }
   if ([call.method isEqualToString:@"saveIdentity"]) {
     NSDictionary* args = [call.arguments isKindOfClass:NSDictionary.class] ? call.arguments : @{};
     NSString* gamePath = [args[@"gamePath"] isKindOfClass:NSString.class] ? args[@"gamePath"] : @"";

@@ -176,7 +176,7 @@
       "default_standalone": true,
       "unique_id": "gc.ios.dolphinios",
       "description": "DolphiniOS GameCube Core embedded in NeoStation iOS.",
-      "is_retroachievements_compatible": false,
+      "is_retroachievements_compatible": true,
       "platforms": {
         "ios": {
           "embedded": true

@@ -714,7 +714,8 @@ class DolphinInternalV2Service {
       if (Platform.isIOS && !netplayBoot) {
         raLaunch = await raService.prepareLaunch(engine: 'dolphin', system: system,
           systemMenu: wiiSystemMenu,
-          language: FlutterLocalization.instance.currentLocale?.toLanguageTag() ?? 'en');
+          language: FlutterLocalization.instance.currentLocale?.toLanguageTag() ?? 'en',
+          contentPath: wiiSystemMenu ? null : gamePath);
       }
       final raw = await _channel.invokeMapMethod<String, dynamic>(
         'launchGame',

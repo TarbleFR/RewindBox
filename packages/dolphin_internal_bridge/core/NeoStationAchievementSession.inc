@@ -14,9 +14,13 @@ struct DOLAchievementConfiguration
 
 struct DOLAchievementRuntimeState
 {
+  bool logged_in = false;
   bool active = false;
   bool game_loaded = false;
   bool hardcore_active = false;
+  uint32_t game_id = 0;
+  uint32_t unlocked_count = 0;
+  uint32_t total_count = 0;
   int login_error = 0;
 };
 
@@ -175,10 +179,22 @@ DOLAchievementRuntimeState DOLReadAchievementRuntimeState()
   auto* client = achievements.GetClient();
   const bool authenticated = g_achievement_configuration.enabled && client &&
       rc_client_get_user_info(client) != nullptr;
+  state.logged_in = authenticated;
   state.game_loaded = authenticated && achievements.IsGameLoaded();
   // A signed-in account is not a recognized/usable achievement set.
   state.active = state.game_loaded && rc_client_is_processing_required(client);
   state.hardcore_active = state.active && achievements.IsHardcoreModeActive();
+  if (state.game_loaded)
+  {
+    const auto* game_info = rc_client_get_game_info(client);
+    state.game_id = (game_info && game_info->id > 0)
+                        ? game_info->id
+                        : g_achievement_game_id.load(std::memory_order_relaxed);
+    rc_client_user_game_summary_t summary{};
+    rc_client_get_user_game_summary(client, &summary);
+    state.unlocked_count = summary.num_unlocked_achievements;
+    state.total_count = summary.num_core_achievements;
+  }
   const int login_err = authenticated ? 0 : g_achievement_login_error.load();
   const int load_err = state.game_loaded ? 0 : g_achievement_load_error.load();
   state.login_error = login_err ? login_err : load_err;

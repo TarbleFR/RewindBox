@@ -497,8 +497,14 @@ char* neostation_dolphin_achievements_snapshot(void)
       const auto state = g_initialized ? DOLReadAchievementRuntimeState() : DOLAchievementRuntimeState{};
       NSString* error = state.login_error
           ? [NSString stringWithFormat:@"login_failed_%d", state.login_error] : @"";
-      NSDictionary* snapshot = @{@"active": @(state.active), @"gameLoaded": @(state.game_loaded),
-          @"hardcoreActive": @(state.hardcore_active), @"errorCode": error,
+      NSDictionary* snapshot = @{
+          @"loggedIn": @(state.logged_in),
+          @"active": @(state.active), @"gameLoaded": @(state.game_loaded),
+          @"hardcoreActive": @(state.hardcore_active),
+          @"gameId": @(state.game_id),
+          @"unlockedCount": @(state.unlocked_count),
+          @"totalCount": @(state.total_count),
+          @"errorCode": error,
           @"hardcoreEnforced": @(g_initialized && DOLHardcorePolicyBlocksUnsafeActions())};
       NSData* json = [NSJSONSerialization dataWithJSONObject:snapshot options:0 error:nil];
       NSString* text = json ? [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding] : nil;
@@ -506,6 +512,37 @@ char* neostation_dolphin_achievements_snapshot(void)
     }
   });
   return result;
+}
+
+extern "C" __attribute__((visibility("default")))
+char* neostation_dolphin_calculate_ra_hash(const char* game_path)
+{
+#ifdef USE_RETRO_ACHIEVEMENTS
+  static std::mutex s_ra_hash_mutex;
+  std::lock_guard<std::mutex> lock(s_ra_hash_mutex);
+  if (!game_path || !*game_path || g_running || g_cleanup_started)
+    return nullptr;
+  const std::string raw = AchievementManager::CalculateHash(std::string(game_path));
+  if (raw.size() != 32)
+    return nullptr;
+  std::string normalized;
+  normalized.reserve(32);
+  for (char ch : raw)
+  {
+    if (ch >= '0' && ch <= '9')
+      normalized.push_back(ch);
+    else if (ch >= 'a' && ch <= 'f')
+      normalized.push_back(ch);
+    else if (ch >= 'A' && ch <= 'F')
+      normalized.push_back(static_cast<char>(ch - 'A' + 'a'));
+    else
+      return nullptr;
+  }
+  return strdup(normalized.c_str());
+#else
+  (void)game_path;
+  return nullptr;
+#endif
 }
 
 extern "C" __attribute__((visibility("default")))
@@ -7607,6 +7644,64 @@ def patch_achievement_diagnostics(root: Path) -> None:
             '  instance.m_loading_volume.reset(nullptr);',
             load_new,
             'log RetroAchievements load-game result and error code',
+        )
+    calc_hash_new = (
+        'std::string AchievementManager::CalculateHash(const std::string& file_path)\n'
+        '{\n'
+        '  char hash_result[33] = "0";\n'
+        '  auto& instance = GetInstance();\n'
+        '  std::lock_guard lg{instance.m_filereader_lock};\n'
+        '  {\n'
+        '    std::lock_guard lock{instance.GetLock()};\n'
+        '    instance.m_loading_volume = DiscIO::CreateVolume(file_path);\n'
+        '  }\n'
+        '  if (!instance.m_loading_volume)\n'
+        '    return std::string(hash_result);\n'
+        '  u32 console_id = FindConsoleID(instance.m_loading_volume->GetVolumeType());\n'
+        '  if (console_id == RC_CONSOLE_UNKNOWN)\n'
+        '  {\n'
+        '    std::lock_guard lock{instance.GetLock()};\n'
+        '    instance.m_loading_volume.reset();\n'
+        '    return std::string(hash_result);\n'
+        '  }\n'
+        '  rc_hash_filereader volume_reader{\n'
+        '      .open = &AchievementManager::FilereaderOpen,\n'
+        '      .seek = &AchievementManager::FilereaderSeek,\n'
+        '      .tell = &AchievementManager::FilereaderTell,\n'
+        '      .read = &AchievementManager::FilereaderRead,\n'
+        '      .close = &AchievementManager::FilereaderClose,\n'
+        '  };\n'
+        '  rc_hash_init_custom_filereader(&volume_reader);\n'
+        '  rc_hash_generate_from_file(hash_result, console_id, file_path.c_str());\n'
+        '  {\n'
+        '    std::lock_guard lock{instance.GetLock()};\n'
+        '    instance.m_loading_volume.reset();\n'
+        '  }\n'
+        '  return std::string(hash_result);\n'
+        '}'
+    )
+    if calc_hash_new not in path.read_text(encoding='utf-8'):
+        replace_once(
+            path,
+            'std::string AchievementManager::CalculateHash(const std::string& file_path)\n'
+            '{\n'
+            '  char hash_result[33] = "0";\n'
+            '  GetInstance().m_loading_volume = DiscIO::CreateVolume(file_path);\n'
+            '  rc_hash_filereader volume_reader{\n'
+            '      .open = &AchievementManager::FilereaderOpen,\n'
+            '      .seek = &AchievementManager::FilereaderSeek,\n'
+            '      .tell = &AchievementManager::FilereaderTell,\n'
+            '      .read = &AchievementManager::FilereaderRead,\n'
+            '      .close = &AchievementManager::FilereaderClose,\n'
+            '  };\n'
+            '  rc_hash_init_custom_filereader(&volume_reader);\n'
+            '  u32 console_id = FindConsoleID(GetInstance().m_loading_volume->GetVolumeType());\n'
+            '  rc_hash_generate_from_file(hash_result, console_id, file_path.c_str());\n'
+            '\n'
+            '  return std::string(hash_result);\n'
+            '}',
+            calc_hash_new,
+            'guard AchievementManager::CalculateHash null volume, filereader lock, and cleanup',
         )
     # Single-core CPU fast-path for AchievementManager::MemoryPeeker:
     # rcheevos evaluates hundreds of memory reads every frame (e.g. 252 achievements on RMCP01).

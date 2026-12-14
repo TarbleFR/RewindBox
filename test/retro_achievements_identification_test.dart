@@ -75,6 +75,7 @@ void main() {
   tearDown(() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel, null);
     RetroAchievementsNativeHash.channelOverride = null;
+    RetroAchievementsNativeHash.dolphinChannelOverride = null;
     RetroAchievementsNativeHash.availableOverride = null;
     RetroAchievementsHashService.identityStore = const SqlRetroAchievementsIdentityStore();
     RetroAchievementsHashService.consoleIdOverride = null;
@@ -106,6 +107,36 @@ void main() {
       expect(store.roms, isEmpty);
       nativeAnswer = 'not-a-hash';
       expect(await RetroAchievementsHashService.generateHashForGame(disc), isNull);
+    });
+
+    test('GameCube and Wii discs hash through Dolphin bridge with fallback', () async {
+      const dolphinChannel = MethodChannel('test/neostation/dolphin-hash');
+      final dolphinCalls = <MethodCall>[];
+      String? dolphinAnswer = hashA;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(dolphinChannel, (call) async {
+        dolphinCalls.add(call);
+        return dolphinAnswer;
+      });
+      addTearDown(() => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(dolphinChannel, null));
+      RetroAchievementsNativeHash.dolphinChannelOverride = dolphinChannel;
+      RetroAchievementsHashService.consoleIdOverride =
+          (folder) async => folder == 'wii' ? 19 : (folder == 'gc' ? 16 : 12);
+
+      final wiiGame = game('MarioKartWii.rvz', system: 'wii');
+      expect(await RetroAchievementsHashService.generateHashForGame(wiiGame), hashA);
+      expect(dolphinCalls.single.method, 'retroAchievementsHash');
+      expect(dolphinCalls.single.arguments, {'path': wiiGame.romPath, 'consoleId': 19});
+      expect(nativeCalls, isEmpty);
+
+      // Fallback to libretro rcheevos if Dolphin returns null (e.g. plain GC ISO on older core).
+      dolphinAnswer = null;
+      nativeAnswer = hashB;
+      final gcGame = game('Melee.iso', system: 'gc');
+      expect(await RetroAchievementsHashService.generateHashForGame(gcGame), hashB);
+      expect(dolphinCalls, hasLength(2));
+      expect(nativeCalls.single.arguments, {'path': gcGame.romPath, 'consoleId': 16});
     });
 
     test('without the native hash (desktop), the cached Dart hash is kept', () async {
