@@ -12,26 +12,26 @@
   "upstreamRevision": "7cac54161659421ed95c2cd1c0b0746539a4cd38",
   "dolphinEngineRepository": "https://github.com/dolphin-emu/dolphin.git",
   "dolphinEngineRevision": "0678b22da67efe193456c79b27a3922a826d7047",
-  "payloadFingerprint": "e60861c8e43ecdbb9c47b5cf0d26cd95eed6637f99b9a84e2cc14b50d31a1179",
+  "payloadFingerprint": "e41fdd7758949504911c38739aef63bed71aedabef59e6e88d2302336d579249",
   "origin": {
-    "run": 49234286266,
+    "run": 49284710277,
     "attempt": 1,
-    "artifact": 16725414457,
-    "name": "DolphinCore-AchievementTranslation-281855680632070de92c6cb2ae8178638ac17f42",
-    "bytes": 11796078,
-    "sha256": "03c434ab0a6df1c442adc8b46a4e44cfddfc3e17153ade8a6dcacba6dfbe39f5",
-    "expiresAt": "2026-12-28T07:25:40Z",
+    "artifact": 16751121247,
+    "name": "DolphinCore-AchievementTranslation-eb194f4e8b484a3f0d2de99da20b8404fd0153d7",
+    "bytes": 11797514,
+    "sha256": "ee98fa95af6e4f99a80eceea9b3f407967228e1cb71301be00880587e9784c48",
+    "expiresAt": "2026-12-28T12:24:23Z",
     "workflow": ".github/workflows/achievement-translation-dolphin.yml",
-    "job": 151465326073,
+    "job": 151636258156,
     "jobName": "Build Dolphin Core arm64",
-    "source": "281855680632070de92c6cb2ae8178638ac17f42",
-    "tree": "57b8a9b2b23524a7e6a252ac4f50e83c720d895d"
+    "source": "eb194f4e8b484a3f0d2de99da20b8404fd0153d7",
+    "tree": "8ec6efb06985849d3b9c39ee2ba3154c7f78abd4"
   },
   "binary": {
     "architecture": "arm64",
     "minimumOS": "17.4.0",
-    "bytes": 23489432,
-    "sha256": "f38e3abad94213e5550b0aabe51478967343b266172e80bf05a327e85733a6be",
+    "bytes": 23491240,
+    "sha256": "37a8319b1f964caaca235eb7537c2aedef1d110a8fc485245f71e630e49b9899",
     "weakFrameworks": [
       "/System/Library/Frameworks/MetalFX.framework/MetalFX"
     ],
@@ -40,21 +40,21 @@
     "useRetroAchievements": true
   },
   "sourceInputs": {
-    "build-utils/patch_dolphin_internal_core_v2.py": "63513574f03846f97c62400d6e9c842d058ff731f903c0f900e8dadb29f55693",
+    "build-utils/patch_dolphin_internal_core_v2.py": "c6d429a925b9421ef776d93a41b97a91c94a1c9a8b621082f6f7dfd2e6d7ce04",
     "packages/dolphin_internal_bridge/core/NeoStationAchievementPresentation.inc": "8402b3b8600a6b95ac71582023257eca506f223933ff4ca8994ace7560228980",
     "packages/dolphin_internal_bridge/core/NeoStationAchievementSession.inc": "0755f10ec5acd3890c5b3b48f806d50e12563df6481c68efc919ccea64bb4a2b",
-    "packages/dolphin_internal_bridge/core/NeoStationMetalModern.inc": "c50ab1fbfc30713d79dd2a00305c3aad7639a5f1c1cdc2a4c475eb9df4a695d1",
+    "packages/dolphin_internal_bridge/core/NeoStationMetalModern.inc": "0d795c22d3ccd959b8538f56366c281ad6af9225f5e533a73281927c03810b4c",
     "packages/dolphin_internal_bridge/core/NeoStationNetPlay.inc": "774ff019aecab310a25b06428cfc437a1dcfdc2ec563bcd689b904cc7f85fad5",
-    "packages/dolphin_internal_bridge/core/NeoStationPerformance.inc": "bd1d5d40aa7c7dab56981fa5c6d88c728eb2dcd350ab0c8e05fa8cf45476073e",
+    "packages/dolphin_internal_bridge/core/NeoStationPerformance.inc": "a2b11fe740e58955dccab4d0da6c82d28bef3920cbbd639b084d554a54203d2a",
     "packages/dolphin_internal_bridge/core/NeoStationSavestates.inc": "b65ffe87f347d579314316d09980a7d9ee6a3a016045c839f71eb8cd7637df20",
     "packages/dolphin_internal_bridge/core/NeoStationSession.inc": "a94837cec4799e524047a63da6dc261457bba16a52f7f5b5e06b12e71fd353a9",
     "packages/dolphin_internal_bridge/core/NeoStationStateCompression.inc": "99810629d90591bbd0dd614e77b283a75c2f3332e29ab0d1a938e34305d61780"
   },
   "replaces": {
-    "source": "a0effb86f64cc1d33483d0db837a69778c764200",
-    "run": 49212368121,
-    "artifact": 16716659125,
-    "payloadFingerprint": "30138428f0650c4a941b612ff1ec3befd9c303a35257f98d093f0b0b2c672e2f"
+    "source": "281855680632070de92c6cb2ae8178638ac17f42",
+    "run": 49234286266,
+    "artifact": 16725414457,
+    "payloadFingerprint": "e60861c8e43ecdbb9c47b5cf0d26cd95eed6637f99b9a84e2cc14b50d31a1179"
   },
-  "note": "DolphiniOS master 0678b22da67e + native Apple Metal 4 (Xcode 26.3 / iOS 26.2 SDK, minos 17.4) \u2014 RetroAchievements 2609.0 User-Agent, Mario Kart Wii LT/RT/RB drift v2, Metal 4 targeted barriers & enriched telemetry: (1) RetroAchievements: patched CMake/ScmRevGen.cmake so detached shallow checkouts report Dolphin/2609.0 instead of Dolphin/7cac5416 (fixes RC_API_FAILURE 'RetroAchievements no longer supports this version of Dolphin'; verified Dolphin/2609.0 present and Dolphin/7cac5416 absent in arm64 binary) plus structured achievements.login / achievements.load_game session logs (zero credentials) and RA runtime fields in Dolphin-performance.jsonl; (2) Controls: Mario Kart Wii profile v2 maps RB, RT (>0.25), LT (>0.25) and B to drift across Wiimote+Nunchuk, Wii Classic and GameCube Port 1, keeps LB/X for item use, adds one-time v1->v2 migration even from prior v1 'custom', and lowers stock GCPad/Visual Mapper trigger thresholds to 0.25; (3) Metal 4 performance: replaced double MTLStageAll entry+exit barriers with targeted consumer-only barriers (restoring Apple Silicon TBDR Vertex/Tiler overlap while keeping MTL4VisibilityOptionDevice), fast-pathed zero-callback commits when PerfQueries are empty, and reused MTL4RenderPassDescriptor (clearing attachment refs immediately after encoder creation); (4) Diagnostics: lock-free dualCore, RA state/error/gameId, and per-window Metal 4 pass/commit/barrier/slot-wait/residency/draw counters in Dolphin-performance.jsonl plus controller binding snapshots. Retains 4x IR, EFB accuracy, TBDR FB Fetch, DMA XFB, RetroAchievements Single-Core/Hardcore integrity, NetPlay ABI 1, StikJIT, and 0 Wiimmfi. Verified offline via dolphin_core_component; physical iPhone 16 Pro Max gains/RA login/LT+RT drift NON MESURE until next authorized IPA."
+  "note": "DolphiniOS master 0678b22da67e + native Apple Metal 4 (Xcode 26.3 / iOS 26.2 SDK, minos 17.4) \u2014 Segment 15 follow-up: Xbox Series X visual mapper, MKWii Nunchuk Z migration v3, Metal 4 hardware tick listener/16 slots/ArgTable cache & RA MemoryPeeker fast-path: (1) Metal 4 performance (NeoStationMetalModern.inc, MTLStateTracker.{h,mm}): MTLSharedEventListener hardware interrupt wakeup in Metal4WaitTick (replaces 200us timer polling; Metal4TickWaitState copy/destroy block helpers verified), 16 command-buffer slots (up from 8), residency_work_pending atomic fast-path, and per-command-buffer MTL4ArgumentTable address/texture/sampler binding cache eliminating redundant ObjC rebinds across render passes; (2) Single-core RetroAchievements CPU win (AchievementManager::MemoryPeeker): direct MEM1/MEM2 memcpy fast-path when on CPU thread with dcache disabled (zero per-byte HostTryRead / CPUThreadGuard overhead across 252 achievements on RMCP01; Dolphin/2609.0 User-Agent already physically verified on Segment 15 IPA 928); (3) Telemetry: latch Metal 4 m4* counters on a >=450 ms window so 60 Hz HUD polling never zeroes JSONL stats; (4) Companion iOS bridge (9abd347f6): Xbox Series X interactive visual controller mapper with live 20 Hz pressed highlight, reverse Wii/GC/Mario Kart Wii action mapping, 12-locale Manual-drift tip, and migration v3 cleaning stale Nunchuk Z = L Trigger conflicts. Retains 4x IR, EFB accuracy, TBDR FB Fetch, DMA XFB, RetroAchievements Single-Core/Hardcore integrity, NetPlay ABI 1, StikJIT, and 0 Wiimmfi. Verified offline via dolphin_core_component; physical iPhone 16 Pro Max gains/Xbox mapper NON MESURE until next authorized IPA."
 }
