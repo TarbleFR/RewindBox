@@ -8,21 +8,279 @@
 #include <algorithm>
 #include <string>
 
+#include "common/alignment.h"
 #include "common/logging/log.h"
+#include "video_core/renderer_metal/mtl_common.h"
 #include "video_core/renderer_metal/mtl_instance.h"
 #include "video_core/renderer_metal/mtl_scheduler.h"
 
 namespace Metal {
 
 Scheduler::Scheduler(const Instance& instance_)
-    : instance{instance_}, master_semaphore{std::make_unique<MasterSemaphore>(instance_)} {}
+    : instance{instance_}, master_semaphore{std::make_unique<MasterSemaphore>(instance_)} {
+#if RB_HAS_METAL4_SDK
+    if (instance.IsMetal4Active()) {
+        if (@available(iOS 26.0, *)) {
+            @autoreleasepool {
+                id<MTLDevice> dev = instance.GetDevice();
+                if (dev) {
+                    for (u32 i = 0; i < kCmdSlotCount4; ++i) {
+                        slots4[i].allocator = [dev newCommandAllocator];
+                        slots4[i].cmdbuf = [dev newCommandBuffer];
+                    }
+                    for (u32 i = 0; i < kPresentSlotCount4; ++i) {
+                        present_slots4[i].allocator = [dev newCommandAllocator];
+                        present_slots4[i].cmdbuf = [dev newCommandBuffer];
+                    }
+                    present_event4 = [dev newSharedEvent];
+                    present_event4.label = @"AzaharMetal.PresentTimeline4";
+                    present_event4.signaledValue = 0;
+
+                    auto make_table = [&](NSUInteger bufs, NSUInteger texs, NSUInteger smps) -> id {
+                        MTL4ArgumentTableDescriptor* desc =
+                            [[MTL4ArgumentTableDescriptor alloc] init];
+                        desc.maxBufferBindCount = bufs;
+                        desc.maxTextureBindCount = texs;
+                        desc.maxSamplerStateBindCount = smps;
+                        NSError* err = nil;
+                        return [dev newArgumentTableWithDescriptor:desc error:&err];
+                    };
+                    vs_arg_table = make_table(20, 0, 0);
+                    fs_arg_table = make_table(8, 8, 4);
+                    cs_arg_table = make_table(4, 4, 2);
+                    present_vs_arg_table = make_table(4, 0, 0);
+                    present_fs_arg_table = make_table(4, 4, 2);
+
+                    inline_ring_buf4 =
+                        [dev newBufferWithLength:kInlineRingSize4
+                                         options:MTLResourceStorageModeShared |
+                                                 MTLResourceCPUCacheModeWriteCombined];
+                    if (inline_ring_buf4) {
+                        inline_ring_buf4.label = @"AzaharMetal.InlineUniformRing4";
+                        inline_mapped4 = static_cast<u8*>(inline_ring_buf4.contents);
+                        instance.RegisterAllocation(inline_ring_buf4);
+                    }
+                }
+            }
+        }
+    }
+#endif
+}
 
 Scheduler::~Scheduler() {
     Finish();
+    @autoreleasepool {
+        if (inline_ring_buf4) {
+            instance.UnregisterAllocation(inline_ring_buf4);
+            instance.CommitResidencyIfNeeded();
+            inline_ring_buf4 = nil;
+            inline_mapped4 = nullptr;
+        }
+        present_fs_arg_table = nil;
+        present_vs_arg_table = nil;
+        cs_arg_table = nil;
+        fs_arg_table = nil;
+        vs_arg_table = nil;
+        present_event4 = nil;
+        for (auto& s : slots4) {
+            s.cmdbuf = nil;
+            s.allocator = nil;
+        }
+        for (auto& s : present_slots4) {
+            s.cmdbuf = nil;
+            s.allocator = nil;
+        }
+    }
+}
+
+int Scheduler::AcquireSlot4() {
+#if RB_HAS_METAL4_SDK
+    if (@available(iOS 26.0, *)) {
+        const int idx = static_cast<int>(slot4_cursor++ % kCmdSlotCount4);
+        auto& slot = slots4[idx];
+        if (slot.tick > 0 && !master_semaphore->IsFree(slot.tick)) {
+            master_semaphore->Wait(slot.tick);
+        }
+        if (slot.allocator && slot.cmdbuf) {
+            [(id<MTL4CommandAllocator>)slot.allocator reset];
+            [(id<MTL4CommandBuffer>)slot.cmdbuf
+                beginCommandBufferWithAllocator:(id<MTL4CommandAllocator>)slot.allocator];
+            return idx;
+        }
+    }
+#endif
+    return -1;
+}
+
+int Scheduler::AcquirePresentSlot4() {
+#if RB_HAS_METAL4_SDK
+    if (@available(iOS 26.0, *)) {
+        const int idx = static_cast<int>(present_slot4_cursor++ % kPresentSlotCount4);
+        auto& slot = present_slots4[idx];
+        if (slot.tick > 0 && present_event4 && present_event4.signaledValue < slot.tick) {
+            [present_event4 waitUntilSignaledValue:slot.tick timeoutMS:5000];
+        }
+        if (slot.allocator && slot.cmdbuf) {
+            [(id<MTL4CommandAllocator>)slot.allocator reset];
+            [(id<MTL4CommandBuffer>)slot.cmdbuf
+                beginCommandBufferWithAllocator:(id<MTL4CommandAllocator>)slot.allocator];
+            return idx;
+        }
+    }
+#endif
+    return -1;
+}
+
+void Scheduler::DiscardActiveSlot4() {
+#if RB_HAS_METAL4_SDK
+    if (@available(iOS 26.0, *)) {
+        if (active_slot4_idx >= 0) {
+            id cb = slots4[active_slot4_idx].cmdbuf;
+            if (cb) {
+                [(id<MTL4CommandBuffer>)cb endCommandBuffer];
+            }
+            active_slot4_idx = -1;
+        }
+    }
+#endif
+    has_pre_pass_commands = false;
+    pending_gpu_write_barrier4 = false;
+    MakeDirty(StateFlags::AllDirty);
+}
+
+void Scheduler::CommitSlot4(int slot_idx, u64 tick, id<CAMetalDrawable> drawable) {
+#if RB_HAS_METAL4_SDK
+    if (@available(iOS 26.0, *)) {
+        if (slot_idx < 0) return;
+        id cb = (tick > 0) ? slots4[slot_idx].cmdbuf : present_slots4[slot_idx].cmdbuf;
+        id<MTL4CommandQueue> q4 = (id<MTL4CommandQueue>)instance.GetCommandQueue4();
+        if (!cb || !q4) return;
+        [(id<MTL4CommandBuffer>)cb endCommandBuffer];
+        instance.CommitResidencyIfNeeded();
+        MTL4CommitOptions* opts =
+            static_cast<MTL4CommitOptions*>(master_semaphore->MakeCommitOptions4(tick));
+        if (drawable) {
+            [q4 waitForDrawable:drawable];
+        }
+        id<MTL4CommandBuffer> cbs[1] = {(id<MTL4CommandBuffer>)cb};
+        [q4 commit:cbs count:1 options:opts];
+        if (drawable) {
+            [q4 signalDrawable:drawable];
+            [drawable present];
+        }
+        if (tick > 0) {
+            master_semaphore->SignalOnQueue4(q4, tick);
+            slots4[slot_idx].tick = tick;
+        } else if (present_event4) {
+            const u64 ptick = ++present_seq4;
+            [q4 signalEvent:present_event4 value:ptick];
+            present_slots4[slot_idx].tick = ptick;
+        }
+    }
+#else
+    (void)slot_idx;
+    (void)tick;
+    (void)drawable;
+#endif
+}
+
+id Scheduler::CommandBuffer4() {
+    if (!instance.IsMetal4Active() || backgrounded.load(std::memory_order_acquire)) {
+        return nil;
+    }
+    if (active_slot4_idx < 0) {
+        active_slot4_idx = AcquireSlot4();
+        if (active_slot4_idx >= 0) {
+            id cb = slots4[active_slot4_idx].cmdbuf;
+#if RB_HAS_METAL4_SDK
+            if (@available(iOS 26.0, *)) {
+                ((id<MTL4CommandBuffer>)cb).label = @"AzaharMetal.FrameCmdBuf4";
+            }
+#endif
+        }
+    }
+    return (active_slot4_idx >= 0) ? slots4[active_slot4_idx].cmdbuf : nil;
+}
+
+std::pair<u64, void*> Scheduler::AllocateInline4(u32 size, u32 align) {
+    if (!inline_ring_buf4 || !inline_mapped4 || size == 0 || size > (kInlineRingSize4 / 2)) {
+        return {0, nullptr};
+    }
+    const u32 alignment = std::max<u32>(16u, align);
+    u32 off = static_cast<u32>(Common::AlignUp<u64>(inline_cursor4, alignment));
+    const u32 half_size = kInlineRingSize4 / 2;
+    const u32 prev_half = (inline_cursor4 < half_size) ? 0u : 1u;
+    if (off + size > kInlineRingSize4) {
+        off = 0;
+    }
+    const u32 next_half = (off < half_size) ? 0u : 1u;
+    if (next_half != prev_half || (off == 0 && inline_cursor4 > 0)) {
+        const u64 protect_tick = inline_half_ticks4[next_half];
+        if (protect_tick > 0 && !master_semaphore->IsFree(protect_tick)) {
+            master_semaphore->Wait(protect_tick);
+        }
+    }
+    inline_cursor4 = off + size;
+    inline_half_ticks4[next_half] = CurrentTick();
+    return {static_cast<u64>(inline_ring_buf4.gpuAddress) + off, inline_mapped4 + off};
+}
+
+id Scheduler::BeginComputeOrBlit4(NSString* label) {
+#if RB_HAS_METAL4_SDK
+    if (@available(iOS 26.0, *)) {
+        id cb = CommandBuffer4();
+        if (!cb) return nil;
+        id<MTL4ComputeCommandEncoder> enc = [(id<MTL4CommandBuffer>)cb computeCommandEncoder];
+        if (!enc) return nil;
+        if (label) {
+            enc.label = label;
+        }
+        if (pending_gpu_write_barrier4) {
+            [enc barrierAfterQueueStages:MTLStageAll
+                            beforeStages:(MTLStageDispatch | MTLStageBlit)
+                       visibilityOptions:MTL4VisibilityOptionDevice];
+            pending_gpu_write_barrier4 = false;
+        }
+        return enc;
+    }
+#else
+    (void)label;
+#endif
+    return nil;
+}
+
+void Scheduler::EndComputeOrBlit4(id encoder) {
+#if RB_HAS_METAL4_SDK
+    if (@available(iOS 26.0, *)) {
+        if (encoder) {
+            [(id<MTL4ComputeCommandEncoder>)encoder endEncoding];
+            pending_gpu_write_barrier4 = true;
+            NoteNonPassCommand();
+        }
+    }
+#else
+    (void)encoder;
+#endif
+}
+
+void Scheduler::EmitRenderPassEntryBarrier4(id render_encoder) {
+#if RB_HAS_METAL4_SDK
+    if (@available(iOS 26.0, *)) {
+        if (render_encoder && pending_gpu_write_barrier4) {
+            [(id<MTL4CommandEncoder>)render_encoder
+                barrierAfterQueueStages:MTLStageAll
+                           beforeStages:(MTLStageVertex | MTLStageFragment)
+                      visibilityOptions:MTL4VisibilityOptionDevice];
+            pending_gpu_write_barrier4 = false;
+        }
+    }
+#else
+    (void)render_encoder;
+#endif
 }
 
 id<MTLCommandBuffer> Scheduler::CommandBuffer() {
-    if (backgrounded.load(std::memory_order_acquire)) {
+    if (instance.IsMetal4Active() || backgrounded.load(std::memory_order_acquire)) {
         return nil;
     }
     if (!active_cmdbuf) {
@@ -40,6 +298,25 @@ id<MTLCommandBuffer> Scheduler::CommandBuffer() {
 void Scheduler::Flush() {
     std::scoped_lock lock{submit_mutex};
     EndActiveRenderPass();
+    if (instance.IsMetal4Active()) {
+        if (active_slot4_idx < 0) {
+            return;
+        }
+        if (backgrounded.load(std::memory_order_acquire)) {
+            DiscardActiveSlot4();
+            return;
+        }
+        @autoreleasepool {
+            const u64 tick = master_semaphore->CurrentTick();
+            CommitSlot4(active_slot4_idx, tick, nil);
+            active_slot4_idx = -1;
+            has_pre_pass_commands = false;
+            last_submitted_tick = tick;
+            master_semaphore->NextTick();
+            MakeDirty(StateFlags::AllDirty);
+        }
+        return;
+    }
     if (!active_cmdbuf) {
         return;
     }
@@ -64,6 +341,25 @@ void Scheduler::Flush() {
 void Scheduler::FlushAndPresent(id<CAMetalDrawable> drawable) {
     std::scoped_lock lock{submit_mutex};
     EndActiveRenderPass();
+    if (instance.IsMetal4Active()) {
+        if (backgrounded.load(std::memory_order_acquire)) {
+            DiscardActiveSlot4();
+            return;
+        }
+        @autoreleasepool {
+            if (!CommandBuffer4()) {
+                return;
+            }
+            const u64 tick = master_semaphore->CurrentTick();
+            CommitSlot4(active_slot4_idx, tick, drawable);
+            active_slot4_idx = -1;
+            has_pre_pass_commands = false;
+            last_submitted_tick = tick;
+            master_semaphore->NextTick();
+            MakeDirty(StateFlags::AllDirty);
+        }
+        return;
+    }
     if (backgrounded.load(std::memory_order_acquire)) {
         active_cmdbuf = nil;
         has_pre_pass_commands = false;
@@ -89,11 +385,27 @@ void Scheduler::FlushAndPresent(id<CAMetalDrawable> drawable) {
     }
 }
 
-void Scheduler::PresentWithoutEndingPass(
-    id<CAMetalDrawable> drawable,
-    const std::function<void(id<MTLCommandBuffer>)>& encode_present) {
+void Scheduler::PresentWithoutEndingPass(id<CAMetalDrawable> drawable,
+                                         const std::function<void(id)>& encode_present) {
     std::scoped_lock lock{submit_mutex};
     if (backgrounded.load(std::memory_order_acquire)) {
+        return;
+    }
+    if (instance.IsMetal4Active()) {
+        @autoreleasepool {
+            const int p_idx = AcquirePresentSlot4();
+            if (p_idx < 0) return;
+            id p_cb = present_slots4[p_idx].cmdbuf;
+#if RB_HAS_METAL4_SDK
+            if (@available(iOS 26.0, *)) {
+                ((id<MTL4CommandBuffer>)p_cb).label = @"AzaharMetal.PresentCmdBuf4";
+            }
+#endif
+            if (encode_present) {
+                encode_present(p_cb);
+            }
+            CommitSlot4(p_idx, 0, drawable);
+        }
         return;
     }
     @autoreleasepool {
@@ -151,25 +463,44 @@ void Scheduler::FlushAndWait() {
     {
         std::scoped_lock lock{submit_mutex};
         EndActiveRenderPass();
-        if (active_cmdbuf) {
-            if (backgrounded.load(std::memory_order_acquire)) {
-                active_cmdbuf = nil;
-                has_pre_pass_commands = false;
-                MakeDirty(StateFlags::AllDirty);
-            } else {
-                @autoreleasepool {
-                    const u64 tick = master_semaphore->CurrentTick();
-                    master_semaphore->EncodeSignal(active_cmdbuf, tick);
-                    [active_cmdbuf commit];
-                    active_cmdbuf = nil;
-                    has_pre_pass_commands = false;
-                    last_submitted_tick = tick;
-                    master_semaphore->NextTick();
-                    MakeDirty(StateFlags::AllDirty);
+        if (instance.IsMetal4Active()) {
+            if (active_slot4_idx >= 0) {
+                if (backgrounded.load(std::memory_order_acquire)) {
+                    DiscardActiveSlot4();
+                } else {
+                    @autoreleasepool {
+                        const u64 tick = master_semaphore->CurrentTick();
+                        CommitSlot4(active_slot4_idx, tick, nil);
+                        active_slot4_idx = -1;
+                        has_pre_pass_commands = false;
+                        last_submitted_tick = tick;
+                        master_semaphore->NextTick();
+                        MakeDirty(StateFlags::AllDirty);
+                    }
                 }
             }
+            wait_tick = last_submitted_tick;
+        } else {
+            if (active_cmdbuf) {
+                if (backgrounded.load(std::memory_order_acquire)) {
+                    active_cmdbuf = nil;
+                    has_pre_pass_commands = false;
+                    MakeDirty(StateFlags::AllDirty);
+                } else {
+                    @autoreleasepool {
+                        const u64 tick = master_semaphore->CurrentTick();
+                        master_semaphore->EncodeSignal(active_cmdbuf, tick);
+                        [active_cmdbuf commit];
+                        active_cmdbuf = nil;
+                        has_pre_pass_commands = false;
+                        last_submitted_tick = tick;
+                        master_semaphore->NextTick();
+                        MakeDirty(StateFlags::AllDirty);
+                    }
+                }
+            }
+            wait_tick = last_submitted_tick;
         }
-        wait_tick = last_submitted_tick;
     }
     if (wait_tick > 0) {
         master_semaphore->Wait(wait_tick);
@@ -178,34 +509,60 @@ void Scheduler::FlushAndWait() {
 
 void Scheduler::Finish() {
     u64 wait_tick = 0;
+    u64 wait_present4 = 0;
     id<MTLCommandBuffer> pending_present = nil;
     {
         std::scoped_lock lock{submit_mutex};
         EndActiveRenderPass();
-        if (active_cmdbuf) {
-            if (backgrounded.load(std::memory_order_acquire)) {
-                active_cmdbuf = nil;
-                has_pre_pass_commands = false;
-                MakeDirty(StateFlags::AllDirty);
-            } else {
-                @autoreleasepool {
-                    const u64 tick = master_semaphore->CurrentTick();
-                    master_semaphore->EncodeSignal(active_cmdbuf, tick);
-                    [active_cmdbuf commit];
-                    active_cmdbuf = nil;
-                    has_pre_pass_commands = false;
-                    last_submitted_tick = tick;
-                    master_semaphore->NextTick();
-                    MakeDirty(StateFlags::AllDirty);
+        if (instance.IsMetal4Active()) {
+            if (active_slot4_idx >= 0) {
+                if (backgrounded.load(std::memory_order_acquire)) {
+                    DiscardActiveSlot4();
+                } else {
+                    @autoreleasepool {
+                        const u64 tick = master_semaphore->CurrentTick();
+                        CommitSlot4(active_slot4_idx, tick, nil);
+                        active_slot4_idx = -1;
+                        has_pre_pass_commands = false;
+                        last_submitted_tick = tick;
+                        master_semaphore->NextTick();
+                        MakeDirty(StateFlags::AllDirty);
+                    }
                 }
             }
+            wait_present4 = present_seq4;
+            wait_tick = last_submitted_tick;
+        } else {
+            if (active_cmdbuf) {
+                if (backgrounded.load(std::memory_order_acquire)) {
+                    active_cmdbuf = nil;
+                    has_pre_pass_commands = false;
+                    MakeDirty(StateFlags::AllDirty);
+                } else {
+                    @autoreleasepool {
+                        const u64 tick = master_semaphore->CurrentTick();
+                        master_semaphore->EncodeSignal(active_cmdbuf, tick);
+                        [active_cmdbuf commit];
+                        active_cmdbuf = nil;
+                        has_pre_pass_commands = false;
+                        last_submitted_tick = tick;
+                        master_semaphore->NextTick();
+                        MakeDirty(StateFlags::AllDirty);
+                    }
+                }
+            }
+            pending_present = last_present_cmdbuf;
+            last_present_cmdbuf = nil;
+            wait_tick = last_submitted_tick;
         }
-        pending_present = last_present_cmdbuf;
-        last_present_cmdbuf = nil;
-        wait_tick = last_submitted_tick;
     }
     if (wait_tick > 0) {
         master_semaphore->Wait(wait_tick);
+    }
+    if (wait_present4 > 0 && present_event4 && present_event4.signaledValue < wait_present4) {
+        if (@available(iOS 15.0, *)) {
+            [present_event4 waitUntilSignaledValue:wait_present4 timeoutMS:5000];
+        }
     }
     if (pending_present != nil) {
         [pending_present waitUntilCompleted];

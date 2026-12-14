@@ -100,6 +100,7 @@ void LiveDebugLogger::WriterLoop() {
                         bool jit = false;
                         bool fi = false;
                         bool sh_jit = false;
+                        bool m4 = false;
                         {
                             std::scoped_lock slock{snapshot_mutex};
                             if (w.resolution_scale >= 1u && w.resolution_scale <= 10u) {
@@ -132,10 +133,12 @@ void LiveDebugLogger::WriterLoop() {
                             snapshot.is_new_3ds = is_new_3ds;
                             snapshot.shaders_accurate_mul = shaders_accurate_mul;
                             snapshot.memoryless_depth = w.memoryless_depth;
+                            snapshot.metal4_active = metal4_active;
                             res_scale = resolution_scale;
                             jit = jit_active;
                             fi = fastinterp_active;
                             sh_jit = shader_jit_active;
+                            m4 = metal4_active;
                         }
 
                         const char* cpu_label =
@@ -149,7 +152,7 @@ void LiveDebugLogger::WriterLoop() {
                                 "p99=%.2fms cpu=%.2fms gpu=%.2fms passes=%.1f draws=%.1f "
                                 "waits=%llu(%.2fms) pso_hit=%llu pso_comp=%llu arch_hit=%llu "
                                 "ram=%.1fMB thermal=%d scale=%ux memless=%d cpu_mode=%s "
-                                "shader_jit=%d\n",
+                                "shader_jit=%d api=%s\n",
                                 w.game_fps, w.sys_fps, w.pres_fps,
                                 static_cast<unsigned long long>(w.d_dup), w.emu_pct, w.p50, w.p95,
                                 w.p99, w.avg_cpu_ms, w.avg_gpu_ms, w.avg_passes, w.avg_draws,
@@ -157,7 +160,8 @@ void LiveDebugLogger::WriterLoop() {
                                 static_cast<unsigned long long>(w.d_pso_hits),
                                 static_cast<unsigned long long>(w.d_pso_comp),
                                 static_cast<unsigned long long>(w.d_arch_hits), ram_mb, thermal,
-                                res_scale, w.memoryless_depth ? 1 : 0, cpu_label, sh_jit ? 1 : 0);
+                                res_scale, w.memoryless_depth ? 1 : 0, cpu_label, sh_jit ? 1 : 0,
+                                m4 ? "metal4" : "metal3");
                             std::fflush(file);
                         }
                     }
@@ -170,7 +174,7 @@ void LiveDebugLogger::WriterLoop() {
 }
 
 void LiveDebugLogger::Open(const std::string& log_path, u32 scale, bool jit, bool fastinterp,
-                           bool shader_jit, bool new_3ds, bool accurate_mul,
+                           bool shader_jit, bool new_3ds, bool accurate_mul, bool metal4,
                            const std::string& gpu_name, const std::string& gpu_family) {
     Close();
     {
@@ -181,6 +185,7 @@ void LiveDebugLogger::Open(const std::string& log_path, u32 scale, bool jit, boo
         shader_jit_active = shader_jit;
         is_new_3ds = new_3ds;
         shaders_accurate_mul = accurate_mul;
+        metal4_active = metal4;
         snapshot = {};
         snapshot.resolution_scale = resolution_scale;
         snapshot.jit_active = jit_active;
@@ -188,6 +193,7 @@ void LiveDebugLogger::Open(const std::string& log_path, u32 scale, bool jit, boo
         snapshot.shader_jit_active = shader_jit_active;
         snapshot.is_new_3ds = is_new_3ds;
         snapshot.shaders_accurate_mul = shaders_accurate_mul;
+        snapshot.metal4_active = metal4_active;
     }
 
     window_start = std::chrono::steady_clock::now();
@@ -213,9 +219,9 @@ void LiveDebugLogger::Open(const std::string& log_path, u32 scale, bool jit, boo
         file = std::fopen(log_path.c_str(), "a");
         if (file != nullptr) {
             std::fprintf(file,
-                         "[rb-metal] engine=azahar_metal backend=Metal-Native gpu=\"%s\" "
+                         "[rb-metal] engine=azahar_metal backend=Metal-Native api=%s gpu=\"%s\" "
                          "family=%s scale=%ux model=%s cpu=%s shader_jit=%d accurate_mul=%d\n",
-                         gpu_name.c_str(), gpu_family.c_str(), scale,
+                         metal4 ? "metal4" : "metal3", gpu_name.c_str(), gpu_family.c_str(), scale,
                          new_3ds ? "N3DS" : "O3DS", cpu_label, shader_jit ? 1 : 0,
                          accurate_mul ? 1 : 0);
             std::fflush(file);

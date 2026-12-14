@@ -16,8 +16,16 @@
 #include "video_core/rasterizer_cache/pixel_format.h"
 
 #ifdef __OBJC__
+#import <Availability.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
+#if defined(__IPHONE_26_0) && (__IPHONE_OS_VERSION_MAX_ALLOWED >= __IPHONE_26_0)
+#define RB_HAS_METAL4_SDK 1
+#else
+#define RB_HAS_METAL4_SDK 0
+#endif
+#else
+#define RB_HAS_METAL4_SDK 0
 #endif
 
 namespace Metal {
@@ -93,6 +101,7 @@ struct LiveMetrics {
     std::atomic<u64> binary_archive_hits{0};
     std::atomic<u64> memory_warning_trims{0};
     std::atomic<bool> memoryless_depth_active{false};
+    std::atomic<bool> metal4_active{false};
 
     /// Records a command buffer [GPUStartTime, GPUEndTime] interval without double-counting
     /// overlapping command buffers executing concurrently on the GPU timeline.

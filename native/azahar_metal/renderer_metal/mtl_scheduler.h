@@ -11,6 +11,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <utility>
 
 #include "common/common_funcs.h"
 #include "common/common_types.h"
@@ -86,7 +87,7 @@ public:
     }
 
     [[nodiscard]] bool HasActiveCommandBuffer() const noexcept {
-        return active_cmdbuf != nil;
+        return active_cmdbuf != nil || active_slot4_idx >= 0;
     }
 
     [[nodiscard]] bool IsFree(u64 tick) const noexcept {
@@ -119,6 +120,23 @@ public:
     /// Returns the active command buffer, allocating a new one lazily if needed.
     id<MTLCommandBuffer> CommandBuffer();
 
+    /// Returns the active Metal 4 command buffer, beginning a pooled allocator/cmdbuf if needed.
+    id CommandBuffer4();
+
+    /// Reusable Metal 4 argument tables & inline shared buffer ring (replaces set*Bytes).
+    id VsArgTable() const noexcept { return vs_arg_table; }
+    id FsArgTable() const noexcept { return fs_arg_table; }
+    id CsArgTable() const noexcept { return cs_arg_table; }
+    id PresentVsArgTable() const noexcept { return present_vs_arg_table; }
+    id PresentFsArgTable() const noexcept { return present_fs_arg_table; }
+    std::pair<u64, void*> AllocateInline4(u32 size, u32 align = 16);
+
+    /// Unified Metal 4 compute/blit encoder helpers with explicit device-memory barriers.
+    id BeginComputeOrBlit4(NSString* label);
+    void EndComputeOrBlit4(id encoder);
+    void MarkGpuWrite4() noexcept { pending_gpu_write_barrier4 = true; }
+    void EmitRenderPassEntryBarrier4(id render_encoder);
+
     /// Commits the current command buffer after scheduling drawable presentation.
     void FlushAndPresent(id<CAMetalDrawable> drawable);
 
@@ -128,7 +146,7 @@ public:
     /// Caller MUST guarantee `!HasPrePassCommands()` and that no presented texture is attached
     /// to the open render pass.
     void PresentWithoutEndingPass(id<CAMetalDrawable> drawable,
-                                  const std::function<void(id<MTLCommandBuffer>)>& encode_present);
+                                  const std::function<void(id)>& encode_present);
 #endif
 
     /// Invokes on_submit (closes open render pass) before blit/compute encoders start.
@@ -152,9 +170,40 @@ private:
     std::atomic<bool> backgrounded{false};
     std::atomic<u32> present_error_log_count{0};
 
+    static constexpr u32 kCmdSlotCount4 = 8;
+    static constexpr u32 kPresentSlotCount4 = 4;
+    static constexpr u32 kInlineRingSize4 = 2u * 1024u * 1024u;
+    int active_slot4_idx{-1};
+    u32 slot4_cursor{0};
+    u32 present_slot4_cursor{0};
+    u64 present_seq4{0};
+    u32 inline_cursor4{0};
+    std::array<u64, 2> inline_half_ticks4{0, 0};
+    u8* inline_mapped4{nullptr};
+    bool pending_gpu_write_barrier4{false};
+
 #ifdef __OBJC__
+    struct CmdSlot4 {
+        id allocator{nil};
+        id cmdbuf{nil};
+        u64 tick{0};
+    };
+    int AcquireSlot4();
+    int AcquirePresentSlot4();
+    void CommitSlot4(int slot_idx, u64 tick, id<CAMetalDrawable> drawable);
+    void DiscardActiveSlot4();
+
     id<MTLCommandBuffer> active_cmdbuf{nil};
     id<MTLCommandBuffer> last_present_cmdbuf{nil};
+    std::array<CmdSlot4, kCmdSlotCount4> slots4{};
+    std::array<CmdSlot4, kPresentSlotCount4> present_slots4{};
+    id<MTLSharedEvent> present_event4{nil};
+    id vs_arg_table{nil};
+    id fs_arg_table{nil};
+    id cs_arg_table{nil};
+    id present_vs_arg_table{nil};
+    id present_fs_arg_table{nil};
+    id<MTLBuffer> inline_ring_buf4{nil};
 #else
     void* active_cmdbuf{nullptr};
     void* last_present_cmdbuf{nullptr};

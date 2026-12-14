@@ -8,6 +8,7 @@
 #include <string>
 
 #include "common/logging/log.h"
+#include "video_core/renderer_metal/mtl_common.h"
 #include "video_core/renderer_metal/mtl_instance.h"
 #include "video_core/renderer_metal/mtl_master_semaphore.h"
 
@@ -79,9 +80,65 @@ void MasterSemaphore::EncodeSignal(id<MTLCommandBuffer> cmdbuf, u64 tick) {
         if (end > start && start > 0.0) {
             self->instance.Metrics().RecordGpuInterval(start, end);
         }
-        self->in_flight_handlers.fetch_sub(1, std::memory_order_acq_rel);
+        if (self->in_flight_handlers.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+            std::scoped_lock lock{self->wait_mutex};
+            self->wait_cv.notify_all();
+        }
         self->NotifyCompleted(tick);
     }];
+}
+
+id MasterSemaphore::MakeCommitOptions4(u64 tick) {
+#if RB_HAS_METAL4_SDK
+    if (@available(iOS 26.0, *)) {
+        MTL4CommitOptions* opts = [[MTL4CommitOptions alloc] init];
+        MasterSemaphore* self = this;
+        in_flight_handlers.fetch_add(1, std::memory_order_acq_rel);
+        [opts addFeedbackHandler:^(id<MTL4CommitFeedback> fb) {
+            if (fb.error) {
+                NSError* err = fb.error;
+                const char* desc = err.localizedDescription ? err.localizedDescription.UTF8String : "unknown";
+                const long code = static_cast<long>(err.code);
+                LOG_ERROR(Render, "Metal 4 command buffer error (tick={}, code={}): {}", tick, code,
+                          desc);
+                if (self->gpu_error_log_count.fetch_add(1, std::memory_order_relaxed) < 16) {
+                    self->instance.EmitDiagnostic(
+                        "rb-metal", "gpu4_cmdbuf_error tick=" + std::to_string(tick) +
+                                        " code=" + std::to_string(code) + " desc=" + desc);
+                }
+            }
+            const CFTimeInterval start = fb.GPUStartTime;
+            const CFTimeInterval end = fb.GPUEndTime;
+            if (end > start && start > 0.0) {
+                self->instance.Metrics().RecordGpuInterval(start, end);
+            }
+            if (self->in_flight_handlers.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+                std::scoped_lock lock{self->wait_mutex};
+                self->wait_cv.notify_all();
+            }
+            if (tick > 0) {
+                self->NotifyCompleted(tick);
+            }
+        }];
+        return opts;
+    }
+#else
+    (void)tick;
+#endif
+    return nil;
+}
+
+void MasterSemaphore::SignalOnQueue4(id queue4, u64 tick) {
+#if RB_HAS_METAL4_SDK
+    if (@available(iOS 26.0, *)) {
+        if (queue4 && shared_event && tick > 0) {
+            [(id<MTL4CommandQueue>)queue4 signalEvent:shared_event value:tick];
+        }
+    }
+#else
+    (void)queue4;
+    (void)tick;
+#endif
 }
 
 void MasterSemaphore::Wait(u64 tick) {
@@ -94,11 +151,21 @@ void MasterSemaphore::Wait(u64 tick) {
     }
 
     const auto start = std::chrono::steady_clock::now();
-    std::unique_lock lock{wait_mutex};
-    wait_cv.wait_for(lock, std::chrono::seconds(5), [&] {
-        Refresh();
-        return IsFree(tick);
-    });
+    bool waited_native = false;
+    if (shared_event) {
+        if (@available(iOS 15.0, *)) {
+            [shared_event waitUntilSignaledValue:tick timeoutMS:5000];
+            Refresh();
+            waited_native = true;
+        }
+    }
+    if (!waited_native) {
+        std::unique_lock lock{wait_mutex};
+        wait_cv.wait_for(lock, std::chrono::seconds(5), [&] {
+            Refresh();
+            return IsFree(tick);
+        });
+    }
     const auto end = std::chrono::steady_clock::now();
     const u64 wait_ns =
         static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(end - start).count());

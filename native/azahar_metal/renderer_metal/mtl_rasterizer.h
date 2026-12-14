@@ -129,7 +129,7 @@ private:
     id<MTLTexture> bound_shadow_rw{nil};
 
     // Per-encoder binding cache to eliminate redundant Metal encoder calls
-    id<MTLRenderCommandEncoder> last_bind_encoder{nil};
+    id last_bind_encoder{nil};
     u64 last_bind_pass_gen{0};
     u32 bound_vs_pica_off{0xFFFFFFFFu};
     u32 bound_vs_data_off{0xFFFFFFFFu};

@@ -53,7 +53,7 @@ public:
     void RegisterOnEndRendering(std::function<void()> cb) { on_end_rendering = std::move(cb); }
 
     /// Returns true if a render command encoder is currently open.
-    bool IsRendering() const noexcept { return active_encoder != nil_ptr; }
+    bool IsRendering() const noexcept { return active_encoder != nil_ptr || active_encoder4 != nil; }
 
     /// Records a draw call on the active render pass (for LiveDebug metrics).
     void NoteDrawCall() noexcept { ++pass_draws; }
@@ -75,6 +75,7 @@ public:
 
 #ifdef __OBJC__
     id<MTLRenderCommandEncoder> ActiveEncoder() const noexcept { return active_encoder; }
+    id ActiveEncoder4() const noexcept { return active_encoder4; }
     id<MTLTexture> ActiveDepthTexture() const noexcept { return current_depth; }
     MTLPixelFormat ActiveColorFormat() const noexcept { return current_color_format; }
     MTLPixelFormat ActiveDepthFormat() const noexcept { return current_depth_format; }
@@ -88,6 +89,7 @@ private:
 #ifdef __OBJC__
     static constexpr id<MTLRenderCommandEncoder> nil_ptr = nil;
     id<MTLRenderCommandEncoder> active_encoder{nil};
+    id active_encoder4{nil};
     id<MTLTexture> current_color{nil};
     id<MTLTexture> current_depth{nil};
     MTLPixelFormat current_color_format{MTLPixelFormatInvalid};
@@ -96,6 +98,7 @@ private:
 #else
     static constexpr void* nil_ptr = nullptr;
     void* active_encoder{nullptr};
+    void* active_encoder4{nullptr};
     void* current_color{nullptr};
     void* current_depth{nullptr};
 #endif

@@ -31,8 +31,6 @@ Instance::Instance(Frontend::EmuWindow&) {
         }
 
         device_name = device.name ? std::string(device.name.UTF8String) : "Apple GPU";
-        command_queue = [device newCommandQueue];
-        command_queue.label = @"AzaharMetal.MainQueue";
 
         if (@available(iOS 17.0, *)) {
             if ([device supportsFamily:MTLGPUFamilyApple9]) {
@@ -60,6 +58,47 @@ Instance::Instance(Frontend::EmuWindow&) {
             supports_binary_archives = YES;
         }
 
+#if RB_HAS_METAL4_SDK
+        if (@available(iOS 26.0, *)) {
+            if ([device supportsFamily:MTLGPUFamilyMetal4]) {
+                NSError* m4_err = nil;
+                id<MTL4CommandQueue> q4 = [device newMTL4CommandQueue];
+                if (q4) {
+                    q4.label = @"AzaharMetal.MainQueue4";
+                }
+                MTLResidencySetDescriptor* rdesc = [[MTLResidencySetDescriptor alloc] init];
+                rdesc.initialCapacity = 512;
+                rdesc.label = @"AzaharMetal.ResidencySet";
+                id<MTLResidencySet> rset =
+                    [device newResidencySetWithDescriptor:rdesc error:&m4_err];
+                MTL4CompilerDescriptor* cdesc = [[MTL4CompilerDescriptor alloc] init];
+                cdesc.label = @"AzaharMetal.BaseCompiler4";
+                id<MTL4Compiler> c4 =
+                    [device newCompilerWithDescriptor:cdesc error:&m4_err];
+                if (q4 && rset && c4) {
+                    [rset commit];
+                    [q4 addResidencySet:rset];
+                    queue4 = q4;
+                    residency_set = rset;
+                    compiler4 = c4;
+                    metal4_active = true;
+                    metrics.metal4_active.store(true, std::memory_order_relaxed);
+                    gpu_family_name += "+Metal4";
+                    LOG_INFO(Render, "Apple Metal 4 activated on '{}'", device_name);
+                } else {
+                    LOG_WARNING(Render,
+                                "Metal 4 supported but initialization fell back to Metal 3 ({})",
+                                m4_err ? m4_err.localizedDescription.UTF8String : "nil");
+                }
+            }
+        }
+#endif
+
+        if (!metal4_active) {
+            command_queue = [device newCommandQueue];
+            command_queue.label = @"AzaharMetal.MainQueue";
+        }
+
 #if AZAHAR_METAL_HAS_METALFX
         if (@available(iOS 16.0, *)) {
             supports_metalfx_spatial = [MTLFXSpatialScalerDescriptor supportsDevice:device];
@@ -75,19 +114,133 @@ Instance::Instance(Frontend::EmuWindow&) {
         LoadDefaultShaderLibrary();
 
         LOG_INFO(Render,
-                 "Metal native backend initialized: gpu='{}' family={} fb_fetch={} memoryless={} "
-                 "binary_archive={} metalfx={} align={}",
-                 device_name, gpu_family_name, supports_fb_fetch, supports_memoryless,
-                 supports_binary_archives, supports_metalfx_spatial, uniform_alignment);
+                 "Metal native backend initialized: api={} gpu='{}' family={} fb_fetch={} "
+                 "memoryless={} binary_archive={} metalfx={} align={}",
+                 metal4_active ? "Metal4" : "Metal3", device_name, gpu_family_name,
+                 supports_fb_fetch, supports_memoryless, supports_binary_archives,
+                 supports_metalfx_spatial, uniform_alignment);
     }
 }
 
 Instance::~Instance() {
     @autoreleasepool {
+#if RB_HAS_METAL4_SDK
+        if (@available(iOS 26.0, *)) {
+            if (queue4) {
+                id<MTL4CommandQueue> q4 = (id<MTL4CommandQueue>)queue4;
+                if (attached_layer_residency_set) {
+                    [q4 removeResidencySet:(id<MTLResidencySet>)attached_layer_residency_set];
+                }
+                if (residency_set) {
+                    [q4 removeResidencySet:(id<MTLResidencySet>)residency_set];
+                }
+            }
+            if (residency_set) {
+                [(id<MTLResidencySet>)residency_set removeAllAllocations];
+            }
+        }
+#endif
+        {
+            std::scoped_lock lock{residency_mutex};
+            residency_refcounts.clear();
+            residency_dirty.store(false, std::memory_order_relaxed);
+        }
+        attached_layer_residency_set = nil;
+        compiler4 = nil;
+        residency_set = nil;
+        queue4 = nil;
         default_library = nil;
         command_queue = nil;
         device = nil;
     }
+}
+
+void Instance::RegisterAllocation(id allocation) const {
+    if (!metal4_active || !allocation) {
+        return;
+    }
+#if RB_HAS_METAL4_SDK
+    if (@available(iOS 26.0, *)) {
+        const void* key = (__bridge const void*)allocation;
+        std::scoped_lock lock{residency_mutex};
+        u32& rc = residency_refcounts[key];
+        ++rc;
+        if (rc == 1 && residency_set) {
+            [(id<MTLResidencySet>)residency_set addAllocation:(id<MTLAllocation>)allocation];
+            residency_dirty.store(true, std::memory_order_release);
+        }
+    }
+#else
+    (void)allocation;
+#endif
+}
+
+void Instance::UnregisterAllocation(id allocation) const {
+    if (!metal4_active || !allocation) {
+        return;
+    }
+#if RB_HAS_METAL4_SDK
+    if (@available(iOS 26.0, *)) {
+        const void* key = (__bridge const void*)allocation;
+        std::scoped_lock lock{residency_mutex};
+        auto it = residency_refcounts.find(key);
+        if (it == residency_refcounts.end()) {
+            return;
+        }
+        if (it->second > 1) {
+            --it->second;
+            return;
+        }
+        residency_refcounts.erase(it);
+        if (residency_set) {
+            [(id<MTLResidencySet>)residency_set removeAllocation:(id<MTLAllocation>)allocation];
+            residency_dirty.store(true, std::memory_order_release);
+        }
+    }
+#else
+    (void)allocation;
+#endif
+}
+
+void Instance::CommitResidencyIfNeeded() const {
+    if (!metal4_active || !residency_dirty.load(std::memory_order_acquire)) {
+        return;
+    }
+#if RB_HAS_METAL4_SDK
+    if (@available(iOS 26.0, *)) {
+        std::scoped_lock lock{residency_mutex};
+        if (residency_dirty.load(std::memory_order_relaxed) && residency_set) {
+            [(id<MTLResidencySet>)residency_set commit];
+            residency_dirty.store(false, std::memory_order_release);
+        }
+    }
+#endif
+}
+
+void Instance::AttachLayerResidencySet(CAMetalLayer* layer) const {
+    if (!metal4_active || !layer || !queue4) {
+        return;
+    }
+#if RB_HAS_METAL4_SDK
+    if (@available(iOS 26.0, *)) {
+        id<MTLResidencySet> lrs = layer.residencySet;
+        if (!lrs) {
+            return;
+        }
+        std::scoped_lock lock{residency_mutex};
+        if (attached_layer_residency_set == lrs) {
+            return;
+        }
+        id<MTL4CommandQueue> q4 = (id<MTL4CommandQueue>)queue4;
+        if (attached_layer_residency_set) {
+            [q4 removeResidencySet:(id<MTLResidencySet>)attached_layer_residency_set];
+        }
+        [q4 addResidencySet:lrs];
+        attached_layer_residency_set = lrs;
+    }
+#else
+    (void)layer;
+#endif
 }
 
 void Instance::LoadDefaultShaderLibrary() {

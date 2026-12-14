@@ -5,6 +5,7 @@
 #import <Metal/Metal.h>
 
 #include "common/scope_exit.h"
+#include "video_core/renderer_metal/mtl_common.h"
 #include "video_core/renderer_metal/mtl_instance.h"
 #include "video_core/renderer_metal/mtl_render_manager.h"
 #include "video_core/renderer_metal/mtl_scheduler.h"
@@ -20,7 +21,7 @@ RenderManager::~RenderManager() {
 }
 
 bool RenderManager::UsesTexture(id<MTLTexture> tex) const noexcept {
-    if (!active_encoder || !tex) {
+    if ((!active_encoder && !active_encoder4) || !tex) {
         return false;
     }
     return current_color == tex || current_depth == tex;
@@ -87,7 +88,7 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
 
     // Fast path: merge into the already-open TBDR render pass if attachments match
     // and neither a pending clear nor a virtual-stencil upgrade requires starting a fresh pass!
-    if (active_encoder && current_shadow_pass == shadow_rendering &&
+    if ((active_encoder || active_encoder4) && current_shadow_pass == shadow_rendering &&
         current_color == color_tex && current_depth == depth_tex &&
         current_color_level == color_lvl && current_depth_level == depth_lvl &&
         (!shadow_rendering || (current_width == target_w && current_height == target_h)) &&
@@ -99,7 +100,8 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
     // submit it non-blockingly so the Apple Silicon GPU overlaps rasterizing Pass 1 while the CPU
     // emulates Pass 2. Called here (never inside EndRendering) to stay outside submit_mutex.
     const bool flush_major_pass =
-        active_encoder != nil && !current_shadow_pass && pass_draws >= 4 &&
+        (active_encoder != nil || active_encoder4 != nil) && !current_shadow_pass &&
+        pass_draws >= 4 &&
         (static_cast<u64>(current_width) * static_cast<u64>(current_height) >= 1'500'000ULL);
     EndRendering();
     if (flush_major_pass) {
@@ -112,23 +114,23 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
     }
 
     @autoreleasepool {
-        id<MTLCommandBuffer> cmd = scheduler.CommandBuffer();
-        if (!cmd) {
+        if (!shadow_rendering && !color_tex && !depth_tex) {
             return;
         }
 
-        MTLRenderPassDescriptor* desc = [MTLRenderPassDescriptor renderPassDescriptor];
         MTLPixelFormat color_fmt = MTLPixelFormatInvalid;
         MTLPixelFormat depth_fmt = MTLPixelFormatInvalid;
         MTLPixelFormat stencil_fmt = MTLPixelFormatInvalid;
 
-        if (shadow_rendering) {
-            // Attachmentless shadow pass: fragment shader writes shadow_buffer [[texture(7)]]
-            // via raster_order_group(0), avoiding simultaneous color-attachment/storage hazard.
-            desc.renderTargetWidth = target_w;
-            desc.renderTargetHeight = target_h;
-            desc.defaultRasterSampleCount = 1;
-        } else {
+        const auto fill_descriptor = [&](auto* desc) {
+            if (shadow_rendering) {
+                // Attachmentless shadow pass: fragment shader writes shadow_buffer [[texture(7)]]
+                // via raster_order_group(0), avoiding simultaneous color-attachment/storage hazard.
+                desc.renderTargetWidth = target_w;
+                desc.renderTargetHeight = target_h;
+                desc.defaultRasterSampleCount = 1;
+                return;
+            }
             if (mismatched_dims) {
                 desc.renderTargetWidth = target_w;
                 desc.renderTargetHeight = target_h;
@@ -204,17 +206,50 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
                     stencil_fmt = depth_tex.pixelFormat;
                 }
             }
+        };
 
-            if (!color_tex && !depth_tex) {
+        if (instance.IsMetal4Active()) {
+#if RB_HAS_METAL4_SDK
+            if (@available(iOS 26.0, *)) {
+                id cb4 = scheduler.CommandBuffer4();
+                if (!cb4) {
+                    return;
+                }
+                MTL4RenderPassDescriptor* desc4 = [[MTL4RenderPassDescriptor alloc] init];
+                fill_descriptor(desc4);
+                id<MTL4RenderCommandEncoder> enc4 =
+                    [(id<MTL4CommandBuffer>)cb4 renderCommandEncoderWithDescriptor:desc4];
+                if (!enc4) {
+                    return;
+                }
+                enc4.label = shadow_rendering ? @"AzaharMetal.ShadowPass4"
+                                              : @"AzaharMetal.PicaPass4";
+                scheduler.EmitRenderPassEntryBarrier4(enc4);
+                [enc4 setArgumentTable:(id<MTL4ArgumentTable>)scheduler.VsArgTable()
+                              atStages:MTLRenderStageVertex];
+                [enc4 setArgumentTable:(id<MTL4ArgumentTable>)scheduler.FsArgTable()
+                              atStages:MTLRenderStageFragment];
+                active_encoder4 = enc4;
+            }
+#endif
+        } else {
+            id<MTLCommandBuffer> cmd = scheduler.CommandBuffer();
+            if (!cmd) {
                 return;
             }
+            MTLRenderPassDescriptor* desc = [MTLRenderPassDescriptor renderPassDescriptor];
+            fill_descriptor(desc);
+            active_encoder = [cmd renderCommandEncoderWithDescriptor:desc];
+            if (!active_encoder) {
+                return;
+            }
+            active_encoder.label =
+                shadow_rendering ? @"AzaharMetal.ShadowPass" : @"AzaharMetal.PicaPass";
         }
 
-        active_encoder = [cmd renderCommandEncoderWithDescriptor:desc];
-        if (!active_encoder) {
+        if (!active_encoder && !active_encoder4) {
             return;
         }
-        active_encoder.label = shadow_rendering ? @"AzaharMetal.ShadowPass" : @"AzaharMetal.PicaPass";
         current_color = color_tex;
         current_depth = depth_tex;
         current_color_level = color_lvl;
@@ -236,12 +271,23 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
 }
 
 void RenderManager::EndRendering() {
-    if (!active_encoder) {
+    if (!active_encoder && !active_encoder4) {
         return;
     }
     @autoreleasepool {
-        [active_encoder endEncoding];
-        active_encoder = nil;
+        if (active_encoder4) {
+#if RB_HAS_METAL4_SDK
+            if (@available(iOS 26.0, *)) {
+                [(id<MTL4RenderCommandEncoder>)active_encoder4 endEncoding];
+            }
+#endif
+            active_encoder4 = nil;
+            scheduler.MarkGpuWrite4();
+        }
+        if (active_encoder) {
+            [active_encoder endEncoding];
+            active_encoder = nil;
+        }
         current_color = nil;
         current_depth = nil;
         current_color_level = 0;

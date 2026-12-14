@@ -5,9 +5,11 @@
 #import <Metal/Metal.h>
 
 #include <algorithm>
+#include <cstring>
 
 #include "common/logging/log.h"
 #include "video_core/renderer_metal/mtl_blit_helper.h"
+#include "video_core/renderer_metal/mtl_common.h"
 #include "video_core/renderer_metal/mtl_instance.h"
 #include "video_core/renderer_metal/mtl_render_manager.h"
 #include "video_core/renderer_metal/mtl_scheduler.h"
@@ -82,6 +84,7 @@ BlitHelper::BlitHelper(const Instance& instance_, Scheduler& scheduler_,
         smp.tAddressMode = MTLSamplerAddressModeClampToEdge;
         smp.minFilter = MTLSamplerMinMagFilterNearest;
         smp.magFilter = MTLSamplerMinMagFilterNearest;
+        smp.supportArgumentBuffers = YES;
         nearest_sampler = [dev newSamplerStateWithDescriptor:smp];
 
         smp.minFilter = MTLSamplerMinMagFilterLinear;
@@ -117,6 +120,7 @@ BlitHelper::BlitHelper(const Instance& instance_, Scheduler& scheduler_,
         udesc.storageMode = MTLStorageModePrivate;
         udesc.usage = MTLTextureUsageShaderRead;
         dummy_uint_tex = [dev newTextureWithDescriptor:udesc];
+        instance.RegisterAllocation(dummy_uint_tex);
 
         // Pre-warm standard 3DS blit PSOs & stencil states from default.metallib at init
         // so first upload/upscale/display-transfer/depth-blit never compiles synchronously mid-frame.
@@ -133,6 +137,16 @@ BlitHelper::BlitHelper(const Instance& instance_, Scheduler& scheduler_,
 
 BlitHelper::~BlitHelper() {
     @autoreleasepool {
+        if (dummy_uint_tex) {
+            instance.UnregisterAllocation(dummy_uint_tex);
+            dummy_uint_tex = nil;
+        }
+        for (auto& [_, tex] : retired_views) {
+            if (tex) {
+                instance.UnregisterAllocation(tex);
+            }
+        }
+        retired_views.clear();
         color_pipelines.clear();
         depth_pipelines.clear();
         stencil_pipelines.clear();
@@ -142,7 +156,6 @@ BlitHelper::~BlitHelper() {
         for (auto& st : stencil_bit_states) {
             st = nil;
         }
-        dummy_uint_tex = nil;
         depth_write_state = nil;
         depth_stencil_write_state = nil;
         nearest_sampler = nil;
@@ -162,22 +175,104 @@ BlitHelper::~BlitHelper() {
     }
 }
 
+void BlitHelper::PruneRetiredViews() {
+    if (retired_views.empty()) return;
+    std::erase_if(retired_views, [&](const auto& entry) {
+        if (scheduler.IsFree(entry.first)) {
+            if (entry.second) {
+                instance.UnregisterAllocation(entry.second);
+            }
+            return true;
+        }
+        return false;
+    });
+}
+
 id<MTLComputePipelineState> BlitHelper::MakeComputePipeline(const char* name) {
     id<MTLDevice> dev = instance.GetDevice();
     id<MTLLibrary> lib = instance.GetDefaultLibrary();
     if (!dev || !lib) return nil;
-    id<MTLFunction> fn = [lib newFunctionWithName:[NSString stringWithUTF8String:name]];
-    if (!fn) {
-        LOG_ERROR(Render, "Metal BlitHelper: missing compute function {}", name);
-        return nil;
-    }
+    NSString* fn_name = [NSString stringWithUTF8String:name];
     NSError* err = nil;
-    id<MTLComputePipelineState> pso = [dev newComputePipelineStateWithFunction:fn error:&err];
+    id<MTLComputePipelineState> pso = nil;
+    if (instance.IsMetal4Active()) {
+#if RB_HAS_METAL4_SDK
+        if (@available(iOS 26.0, *)) {
+            id<MTL4Compiler> comp4 = (id<MTL4Compiler>)instance.GetCompiler4();
+            if (comp4) {
+                MTL4LibraryFunctionDescriptor* fd = [[MTL4LibraryFunctionDescriptor alloc] init];
+                fd.library = lib;
+                fd.name = fn_name;
+                MTL4ComputePipelineDescriptor* desc4 =
+                    [[MTL4ComputePipelineDescriptor alloc] init];
+                desc4.computeFunctionDescriptor = fd;
+                pso = [comp4 newComputePipelineStateWithDescriptor:desc4
+                                               compilerTaskOptions:nil
+                                                             error:&err];
+            }
+        }
+#endif
+    } else {
+        id<MTLFunction> fn = [lib newFunctionWithName:fn_name];
+        if (!fn) {
+            LOG_ERROR(Render, "Metal BlitHelper: missing compute function {}", name);
+            return nil;
+        }
+        pso = [dev newComputePipelineStateWithFunction:fn error:&err];
+    }
     if (!pso) {
         LOG_ERROR(Render, "Metal BlitHelper: failed compute PSO {}: {}", name,
                   err ? err.localizedDescription.UTF8String : "unknown");
     }
     return pso;
+}
+
+id<MTLRenderPipelineState> BlitHelper::BuildRenderPSO(NSString* frag_name, MTLPixelFormat color_fmt,
+                                                      MTLPixelFormat depth_fmt,
+                                                      MTLPixelFormat stencil_fmt) {
+    id<MTLLibrary> lib = instance.GetDefaultLibrary();
+    id<MTLDevice> dev = instance.GetDevice();
+    if (!lib || !dev || !frag_name) return nil;
+    NSError* err = nil;
+    if (instance.IsMetal4Active()) {
+#if RB_HAS_METAL4_SDK
+        if (@available(iOS 26.0, *)) {
+            id<MTL4Compiler> comp4 = (id<MTL4Compiler>)instance.GetCompiler4();
+            if (!comp4) return nil;
+            MTL4LibraryFunctionDescriptor* vfd = [[MTL4LibraryFunctionDescriptor alloc] init];
+            vfd.library = lib;
+            vfd.name = @"metal_full_screen_triangle_vert";
+            MTL4LibraryFunctionDescriptor* ffd = [[MTL4LibraryFunctionDescriptor alloc] init];
+            ffd.library = lib;
+            ffd.name = frag_name;
+            MTL4RenderPipelineDescriptor* desc4 = [[MTL4RenderPipelineDescriptor alloc] init];
+            desc4.vertexFunctionDescriptor = vfd;
+            desc4.fragmentFunctionDescriptor = ffd;
+            if (color_fmt != MTLPixelFormatInvalid) {
+                desc4.colorAttachments[0].pixelFormat = color_fmt;
+            }
+            return [comp4 newRenderPipelineStateWithDescriptor:desc4
+                                           compilerTaskOptions:nil
+                                                         error:&err];
+        }
+#endif
+        return nil;
+    }
+
+    MTLRenderPipelineDescriptor* desc = [[MTLRenderPipelineDescriptor alloc] init];
+    desc.vertexFunction = fullscreen_vert;
+    desc.fragmentFunction = [lib newFunctionWithName:frag_name];
+    if (!desc.vertexFunction || !desc.fragmentFunction) return nil;
+    if (color_fmt != MTLPixelFormatInvalid) {
+        desc.colorAttachments[0].pixelFormat = color_fmt;
+    }
+    if (depth_fmt != MTLPixelFormatInvalid) {
+        desc.depthAttachmentPixelFormat = depth_fmt;
+    }
+    if (stencil_fmt != MTLPixelFormatInvalid) {
+        desc.stencilAttachmentPixelFormat = stencil_fmt;
+    }
+    return [dev newRenderPipelineStateWithDescriptor:desc error:&err];
 }
 
 void BlitHelper::EnsureStencilStates() {
@@ -208,13 +303,9 @@ id<MTLRenderPipelineState> BlitHelper::GetColorBlitPipeline(MTLPixelFormat forma
     if (auto it = color_pipelines.find(key); it != color_pipelines.end()) {
         return it->second;
     }
-    MTLRenderPipelineDescriptor* desc = [[MTLRenderPipelineDescriptor alloc] init];
-    desc.vertexFunction = fullscreen_vert;
-    desc.fragmentFunction = box_filter ? display_transfer_box_frag : blit_color_frag;
-    desc.colorAttachments[0].pixelFormat = format;
-    NSError* err = nil;
-    id<MTLRenderPipelineState> pso =
-        [instance.GetDevice() newRenderPipelineStateWithDescriptor:desc error:&err];
+    id<MTLRenderPipelineState> pso = BuildRenderPSO(
+        box_filter ? @"metal_display_transfer_box_frag" : @"metal_blit_color_frag", format,
+        MTLPixelFormatInvalid, MTLPixelFormatInvalid);
     if (pso) {
         color_pipelines.emplace(key, pso);
     }
@@ -225,21 +316,16 @@ id<MTLRenderPipelineState> BlitHelper::GetDepthBlitPipeline(MTLPixelFormat forma
                                                             bool from_rgba8, bool with_stencil) {
     const bool attach_stencil =
         with_stencil && (format == MTLPixelFormatDepth32Float_Stencil8);
-    const u64 key = (static_cast<u64>(format) << 2) | (from_rgba8 ? 2ULL : 0ULL) |
-                    (attach_stencil ? 1ULL : 0ULL);
+    const MTLPixelFormat key_fmt = instance.IsMetal4Active() ? MTLPixelFormatDepth32Float : format;
+    const bool key_stencil = instance.IsMetal4Active() ? false : attach_stencil;
+    const u64 key = (static_cast<u64>(key_fmt) << 2) | (from_rgba8 ? 2ULL : 0ULL) |
+                    (key_stencil ? 1ULL : 0ULL);
     if (auto it = depth_pipelines.find(key); it != depth_pipelines.end()) {
         return it->second;
     }
-    MTLRenderPipelineDescriptor* desc = [[MTLRenderPipelineDescriptor alloc] init];
-    desc.vertexFunction = fullscreen_vert;
-    desc.fragmentFunction = from_rgba8 ? rgba8_to_d24s8_depth_frag : blit_depth_frag;
-    desc.depthAttachmentPixelFormat = format;
-    if (attach_stencil) {
-        desc.stencilAttachmentPixelFormat = format;
-    }
-    NSError* err = nil;
-    id<MTLRenderPipelineState> pso =
-        [instance.GetDevice() newRenderPipelineStateWithDescriptor:desc error:&err];
+    id<MTLRenderPipelineState> pso = BuildRenderPSO(
+        from_rgba8 ? @"metal_rgba8_to_d24s8_depth_frag" : @"metal_blit_depth_frag",
+        MTLPixelFormatInvalid, format, attach_stencil ? format : MTLPixelFormatInvalid);
     if (pso) {
         depth_pipelines.emplace(key, pso);
     }
@@ -248,18 +334,14 @@ id<MTLRenderPipelineState> BlitHelper::GetDepthBlitPipeline(MTLPixelFormat forma
 
 id<MTLRenderPipelineState> BlitHelper::GetStencilBitPipeline(MTLPixelFormat format,
                                                              bool from_rgba8) {
-    const u64 key = (static_cast<u64>(format) << 1) | (from_rgba8 ? 1ULL : 0ULL);
+    const MTLPixelFormat key_fmt = instance.IsMetal4Active() ? MTLPixelFormatDepth32Float : format;
+    const u64 key = (static_cast<u64>(key_fmt) << 1) | (from_rgba8 ? 1ULL : 0ULL);
     if (auto it = stencil_pipelines.find(key); it != stencil_pipelines.end()) {
         return it->second;
     }
-    MTLRenderPipelineDescriptor* desc = [[MTLRenderPipelineDescriptor alloc] init];
-    desc.vertexFunction = fullscreen_vert;
-    desc.fragmentFunction = from_rgba8 ? rgba8_to_d24s8_stencil_frag : blit_stencil_bit_frag;
-    desc.depthAttachmentPixelFormat = format;
-    desc.stencilAttachmentPixelFormat = format;
-    NSError* err = nil;
-    id<MTLRenderPipelineState> pso =
-        [instance.GetDevice() newRenderPipelineStateWithDescriptor:desc error:&err];
+    id<MTLRenderPipelineState> pso = BuildRenderPSO(
+        from_rgba8 ? @"metal_rgba8_to_d24s8_stencil_bit_frag" : @"metal_blit_stencil_bit_frag",
+        MTLPixelFormatInvalid, format, format);
     if (pso) {
         stencil_pipelines.emplace(key, pso);
     }
@@ -271,13 +353,9 @@ id<MTLRenderPipelineState> BlitHelper::GetPacked16Pipeline(MTLPixelFormat format
     if (auto it = packed16_pipelines.find(key); it != packed16_pipelines.end()) {
         return it->second;
     }
-    MTLRenderPipelineDescriptor* desc = [[MTLRenderPipelineDescriptor alloc] init];
-    desc.vertexFunction = fullscreen_vert;
-    desc.fragmentFunction = reinterpret_packed16_frag;
-    desc.colorAttachments[0].pixelFormat = format;
-    NSError* err = nil;
     id<MTLRenderPipelineState> pso =
-        [instance.GetDevice() newRenderPipelineStateWithDescriptor:desc error:&err];
+        BuildRenderPSO(@"metal_reinterpret_packed16_frag", format, MTLPixelFormatInvalid,
+                       MTLPixelFormatInvalid);
     if (pso) {
         packed16_pipelines.emplace(key, pso);
     }
@@ -289,14 +367,8 @@ id<MTLRenderPipelineState> BlitHelper::GetClearColorPipeline(MTLPixelFormat form
     if (auto it = clear_color_pipelines.find(key); it != clear_color_pipelines.end()) {
         return it->second;
     }
-    if (!fullscreen_vert || !clear_color_frag) return nil;
-    MTLRenderPipelineDescriptor* desc = [[MTLRenderPipelineDescriptor alloc] init];
-    desc.vertexFunction = fullscreen_vert;
-    desc.fragmentFunction = clear_color_frag;
-    desc.colorAttachments[0].pixelFormat = format;
-    NSError* err = nil;
-    id<MTLRenderPipelineState> pso =
-        [instance.GetDevice() newRenderPipelineStateWithDescriptor:desc error:&err];
+    id<MTLRenderPipelineState> pso = BuildRenderPSO(
+        @"metal_clear_color_frag", format, MTLPixelFormatInvalid, MTLPixelFormatInvalid);
     if (pso) {
         clear_color_pipelines.emplace(key, pso);
     }
@@ -307,21 +379,15 @@ id<MTLRenderPipelineState> BlitHelper::GetClearDepthPipeline(MTLPixelFormat form
                                                              bool with_stencil) {
     const bool attach_stencil =
         with_stencil && (format == MTLPixelFormatDepth32Float_Stencil8);
-    const u64 key = (static_cast<u64>(format) << 1) | (attach_stencil ? 1ULL : 0ULL);
+    const MTLPixelFormat key_fmt = instance.IsMetal4Active() ? MTLPixelFormatDepth32Float : format;
+    const bool key_stencil = instance.IsMetal4Active() ? false : attach_stencil;
+    const u64 key = (static_cast<u64>(key_fmt) << 1) | (key_stencil ? 1ULL : 0ULL);
     if (auto it = clear_depth_pipelines.find(key); it != clear_depth_pipelines.end()) {
         return it->second;
     }
-    if (!fullscreen_vert || !clear_depth_frag) return nil;
-    MTLRenderPipelineDescriptor* desc = [[MTLRenderPipelineDescriptor alloc] init];
-    desc.vertexFunction = fullscreen_vert;
-    desc.fragmentFunction = clear_depth_frag;
-    desc.depthAttachmentPixelFormat = format;
-    if (attach_stencil) {
-        desc.stencilAttachmentPixelFormat = format;
-    }
-    NSError* err = nil;
-    id<MTLRenderPipelineState> pso =
-        [instance.GetDevice() newRenderPipelineStateWithDescriptor:desc error:&err];
+    id<MTLRenderPipelineState> pso = BuildRenderPSO(
+        @"metal_clear_depth_frag", MTLPixelFormatInvalid, format,
+        attach_stencil ? format : MTLPixelFormatInvalid);
     if (pso) {
         clear_depth_pipelines.emplace(key, pso);
     }
@@ -351,40 +417,118 @@ void BlitHelper::ClearTextureRect(id<MTLTexture> tex, const VideoCore::TextureCl
     renderpass_cache.EndRendering();
 
     @autoreleasepool {
+        const bool is_m4 = instance.IsMetal4Active();
+        const bool has_stencil =
+            !is_color && (tex.pixelFormat == MTLPixelFormatDepth32Float_Stencil8);
+        const auto fill_clear_rp = [&](auto* rp) {
+            if (is_color) {
+                rp.colorAttachments[0].texture = tex;
+                rp.colorAttachments[0].level = clear.texture_level;
+                rp.colorAttachments[0].slice = clear.texture_layer;
+                rp.colorAttachments[0].loadAction =
+                    full_mip_rect ? MTLLoadActionClear : MTLLoadActionLoad;
+                rp.colorAttachments[0].clearColor =
+                    MTLClearColorMake(clear.value.color[0], clear.value.color[1],
+                                      clear.value.color[2], clear.value.color[3]);
+                rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+            } else {
+                rp.depthAttachment.texture = tex;
+                rp.depthAttachment.level = clear.texture_level;
+                rp.depthAttachment.slice = clear.texture_layer;
+                rp.depthAttachment.loadAction =
+                    full_mip_rect ? MTLLoadActionClear : MTLLoadActionLoad;
+                rp.depthAttachment.clearDepth = clear.value.depth;
+                rp.depthAttachment.storeAction = MTLStoreActionStore;
+                if (has_stencil) {
+                    rp.stencilAttachment.texture = tex;
+                    rp.stencilAttachment.level = clear.texture_level;
+                    rp.stencilAttachment.slice = clear.texture_layer;
+                    rp.stencilAttachment.loadAction =
+                        full_mip_rect ? MTLLoadActionClear : MTLLoadActionLoad;
+                    rp.stencilAttachment.clearStencil = clear.value.stencil;
+                    rp.stencilAttachment.storeAction = MTLStoreActionStore;
+                }
+            }
+        };
+
+        if (is_m4) {
+#if RB_HAS_METAL4_SDK
+            if (@available(iOS 26.0, *)) {
+                id cb4 = scheduler.CommandBuffer4();
+                if (!cb4) return;
+                MTL4RenderPassDescriptor* rp = [[MTL4RenderPassDescriptor alloc] init];
+                fill_clear_rp(rp);
+                id<MTL4RenderCommandEncoder> enc4 =
+                    [(id<MTL4CommandBuffer>)cb4 renderCommandEncoderWithDescriptor:rp];
+                if (!enc4) return;
+                enc4.label = full_mip_rect ? @"AzaharMetal.ClearPass4" : @"AzaharMetal.ClearRectPass4";
+                scheduler.EmitRenderPassEntryBarrier4(enc4);
+                if (!full_mip_rect) {
+                    id<MTLRenderPipelineState> pso =
+                        is_color ? GetClearColorPipeline(tex.pixelFormat)
+                                 : GetClearDepthPipeline(tex.pixelFormat, has_stencil);
+                    if (pso) {
+                        BlitPushConstants v_pc{};
+                        v_pc.tex_scale[0] = 1.0f;
+                        v_pc.tex_scale[1] = 1.0f;
+                        ClearPushConstants f_pc{};
+                        f_pc.color[0] = clear.value.color[0];
+                        f_pc.color[1] = clear.value.color[1];
+                        f_pc.color[2] = clear.value.color[2];
+                        f_pc.color[3] = clear.value.color[3];
+                        f_pc.depth = clear.value.depth;
+                        auto [v_addr, v_ptr] = scheduler.AllocateInline4(sizeof(v_pc));
+                        auto [f_addr, f_ptr] = scheduler.AllocateInline4(sizeof(f_pc));
+                        if (v_ptr && f_ptr) {
+                            std::memcpy(v_ptr, &v_pc, sizeof(v_pc));
+                            std::memcpy(f_ptr, &f_pc, sizeof(f_pc));
+                            id<MTL4ArgumentTable> vs_tbl =
+                                (id<MTL4ArgumentTable>)scheduler.VsArgTable();
+                            id<MTL4ArgumentTable> fs_tbl =
+                                (id<MTL4ArgumentTable>)scheduler.FsArgTable();
+                            [vs_tbl setAddress:v_addr atIndex:0];
+                            [fs_tbl setAddress:f_addr atIndex:0];
+                            [enc4 setArgumentTable:vs_tbl atStages:MTLRenderStageVertex];
+                            [enc4 setArgumentTable:fs_tbl atStages:MTLRenderStageFragment];
+                            [enc4 setRenderPipelineState:pso];
+                            [enc4 setViewport:MTLViewport{
+                                                  static_cast<double>(left),
+                                                  static_cast<double>(bottom),
+                                                  static_cast<double>(right - left),
+                                                  static_cast<double>(top - bottom),
+                                                  0.0,
+                                                  1.0,
+                                              }];
+                            [enc4 setScissorRect:MTLScissorRect{left, bottom, right - left,
+                                                                top - bottom}];
+                            if (!is_color) {
+                                [enc4 setDepthStencilState:(has_stencil ? depth_stencil_write_state
+                                                                        : depth_write_state)];
+                                if (has_stencil) {
+                                    [enc4 setStencilFrontReferenceValue:clear.value.stencil
+                                                     backReferenceValue:clear.value.stencil];
+                                }
+                            }
+                            [enc4 drawPrimitives:MTLPrimitiveTypeTriangle
+                                     vertexStart:0
+                                     vertexCount:3
+                                   instanceCount:1];
+                        }
+                    }
+                }
+                [enc4 endEncoding];
+                scheduler.MarkGpuWrite4();
+                scheduler.NoteNonPassCommand();
+            }
+#endif
+            return;
+        }
+
         id<MTLCommandBuffer> cmd = scheduler.CommandBuffer();
         if (!cmd) return;
 
-        const bool has_stencil =
-            !is_color && (tex.pixelFormat == MTLPixelFormatDepth32Float_Stencil8);
         MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
-        if (is_color) {
-            rp.colorAttachments[0].texture = tex;
-            rp.colorAttachments[0].level = clear.texture_level;
-            rp.colorAttachments[0].slice = clear.texture_layer;
-            rp.colorAttachments[0].loadAction =
-                full_mip_rect ? MTLLoadActionClear : MTLLoadActionLoad;
-            rp.colorAttachments[0].clearColor =
-                MTLClearColorMake(clear.value.color[0], clear.value.color[1],
-                                  clear.value.color[2], clear.value.color[3]);
-            rp.colorAttachments[0].storeAction = MTLStoreActionStore;
-        } else {
-            rp.depthAttachment.texture = tex;
-            rp.depthAttachment.level = clear.texture_level;
-            rp.depthAttachment.slice = clear.texture_layer;
-            rp.depthAttachment.loadAction =
-                full_mip_rect ? MTLLoadActionClear : MTLLoadActionLoad;
-            rp.depthAttachment.clearDepth = clear.value.depth;
-            rp.depthAttachment.storeAction = MTLStoreActionStore;
-            if (has_stencil) {
-                rp.stencilAttachment.texture = tex;
-                rp.stencilAttachment.level = clear.texture_level;
-                rp.stencilAttachment.slice = clear.texture_layer;
-                rp.stencilAttachment.loadAction =
-                    full_mip_rect ? MTLLoadActionClear : MTLLoadActionLoad;
-                rp.stencilAttachment.clearStencil = clear.value.stencil;
-                rp.stencilAttachment.storeAction = MTLStoreActionStore;
-            }
-        }
+        fill_clear_rp(rp);
 
         id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:rp];
         if (!enc) return;
@@ -436,10 +580,9 @@ void BlitHelper::BlitColorTexture(id<MTLTexture> src_tex, u32 src_level, u32 src
     if (!src_tex || !dst_tex) return;
     renderpass_cache.EndRendering();
 
-    @autoreleasepool {
-        id<MTLCommandBuffer> cmd = scheduler.CommandBuffer();
-        if (!cmd) return;
+    PruneRetiredViews();
 
+    @autoreleasepool {
         id<MTLRenderPipelineState> pso =
             GetColorBlitPipeline(dst_tex.pixelFormat, box_flags != 0);
         if (!pso) return;
@@ -468,6 +611,85 @@ void BlitHelper::BlitColorTexture(id<MTLTexture> src_tex, u32 src_level, u32 src
         const bool full_dst =
             (dst_left == 0 && dst_bottom == 0 && dst_right == dst_w && dst_top == dst_h);
 
+        const s32 src_dx = static_cast<s32>(blit.src_rect.right) - static_cast<s32>(blit.src_rect.left);
+        const s32 src_dy = static_cast<s32>(blit.src_rect.top) - static_cast<s32>(blit.src_rect.bottom);
+        BlitPushConstants pc{};
+        pc.tex_offset[0] = static_cast<f32>(blit.src_rect.left) / static_cast<f32>(src_w);
+        pc.tex_offset[1] = static_cast<f32>(blit.src_rect.bottom) / static_cast<f32>(src_h);
+        pc.tex_scale[0] = static_cast<f32>(src_dx) / static_cast<f32>(src_w);
+        pc.tex_scale[1] = static_cast<f32>(src_dy) / static_cast<f32>(src_h);
+        pc.flags = box_flags;
+        pc.texel_size[0] = 1.0f / static_cast<f32>(src_w);
+        pc.texel_size[1] = 1.0f / static_cast<f32>(src_h);
+
+        id<MTLTexture> sample_src = src_tex;
+        if (src_level != 0 || src_layer != 0) {
+            sample_src = [src_tex newTextureViewWithPixelFormat:src_tex.pixelFormat
+                                                    textureType:MTLTextureType2D
+                                                         levels:NSMakeRange(src_level, 1)
+                                                         slices:NSMakeRange(src_layer, 1)];
+            if (sample_src && instance.IsMetal4Active()) {
+                instance.RegisterAllocation(sample_src);
+                retired_views.emplace_back(scheduler.CurrentTick(), sample_src);
+            }
+        }
+        id<MTLSamplerState> smp = linear ? linear_sampler : nearest_sampler;
+
+        if (instance.IsMetal4Active()) {
+#if RB_HAS_METAL4_SDK
+            if (@available(iOS 26.0, *)) {
+                id cb4 = scheduler.CommandBuffer4();
+                if (!cb4) return;
+                MTL4RenderPassDescriptor* rp = [[MTL4RenderPassDescriptor alloc] init];
+                rp.colorAttachments[0].texture = dst_tex;
+                rp.colorAttachments[0].level = dst_level;
+                rp.colorAttachments[0].slice = dst_layer;
+                rp.colorAttachments[0].loadAction =
+                    full_dst ? MTLLoadActionDontCare : MTLLoadActionLoad;
+                rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+                id<MTL4RenderCommandEncoder> enc4 =
+                    [(id<MTL4CommandBuffer>)cb4 renderCommandEncoderWithDescriptor:rp];
+                if (!enc4) return;
+                enc4.label = @"AzaharMetal.ColorBlit4";
+                scheduler.EmitRenderPassEntryBarrier4(enc4);
+                auto [pc_addr, pc_ptr] = scheduler.AllocateInline4(sizeof(pc));
+                if (pc_ptr) {
+                    std::memcpy(pc_ptr, &pc, sizeof(pc));
+                    id<MTL4ArgumentTable> vs_tbl = (id<MTL4ArgumentTable>)scheduler.VsArgTable();
+                    id<MTL4ArgumentTable> fs_tbl = (id<MTL4ArgumentTable>)scheduler.FsArgTable();
+                    [vs_tbl setAddress:pc_addr atIndex:0];
+                    [fs_tbl setAddress:pc_addr atIndex:0];
+                    [fs_tbl setTexture:sample_src.gpuResourceID atIndex:0];
+                    [fs_tbl setSamplerState:smp.gpuResourceID atIndex:0];
+                    [enc4 setArgumentTable:vs_tbl atStages:MTLRenderStageVertex];
+                    [enc4 setArgumentTable:fs_tbl atStages:MTLRenderStageFragment];
+                    [enc4 setRenderPipelineState:pso];
+                    [enc4 setViewport:MTLViewport{
+                                          static_cast<double>(dst_left),
+                                          static_cast<double>(dst_bottom),
+                                          static_cast<double>(dst_right - dst_left),
+                                          static_cast<double>(dst_top - dst_bottom),
+                                          0.0,
+                                          1.0,
+                                      }];
+                    [enc4 setScissorRect:MTLScissorRect{dst_left, dst_bottom, dst_right - dst_left,
+                                                        dst_top - dst_bottom}];
+                    [enc4 drawPrimitives:MTLPrimitiveTypeTriangle
+                             vertexStart:0
+                             vertexCount:3
+                           instanceCount:1];
+                }
+                [enc4 endEncoding];
+                scheduler.MarkGpuWrite4();
+                scheduler.NoteNonPassCommand();
+            }
+#endif
+            return;
+        }
+
+        id<MTLCommandBuffer> cmd = scheduler.CommandBuffer();
+        if (!cmd) return;
+
         MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
         rp.colorAttachments[0].texture = dst_tex;
         rp.colorAttachments[0].level = dst_level;
@@ -494,29 +716,10 @@ void BlitHelper::BlitColorTexture(id<MTLTexture> src_tex, u32 src_level, u32 src
                                 dst_top - dst_bottom,
                             }];
 
-        const s32 src_dx = static_cast<s32>(blit.src_rect.right) - static_cast<s32>(blit.src_rect.left);
-        const s32 src_dy = static_cast<s32>(blit.src_rect.top) - static_cast<s32>(blit.src_rect.bottom);
-        BlitPushConstants pc{};
-        pc.tex_offset[0] = static_cast<f32>(blit.src_rect.left) / static_cast<f32>(src_w);
-        pc.tex_offset[1] = static_cast<f32>(blit.src_rect.bottom) / static_cast<f32>(src_h);
-        pc.tex_scale[0] = static_cast<f32>(src_dx) / static_cast<f32>(src_w);
-        pc.tex_scale[1] = static_cast<f32>(src_dy) / static_cast<f32>(src_h);
-        pc.flags = box_flags;
-        pc.texel_size[0] = 1.0f / static_cast<f32>(src_w);
-        pc.texel_size[1] = 1.0f / static_cast<f32>(src_h);
-
-        id<MTLTexture> sample_src = src_tex;
-        if (src_level != 0 || src_layer != 0) {
-            sample_src = [src_tex newTextureViewWithPixelFormat:src_tex.pixelFormat
-                                                    textureType:MTLTextureType2D
-                                                         levels:NSMakeRange(src_level, 1)
-                                                         slices:NSMakeRange(src_layer, 1)];
-        }
-
         [enc setVertexBytes:&pc length:sizeof(pc) atIndex:0];
         [enc setFragmentBytes:&pc length:sizeof(pc) atIndex:0];
         [enc setFragmentTexture:sample_src atIndex:0];
-        [enc setFragmentSamplerState:(linear ? linear_sampler : nearest_sampler) atIndex:0];
+        [enc setFragmentSamplerState:smp atIndex:0];
         [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
         [enc endEncoding];
         scheduler.NoteNonPassCommand();
@@ -604,9 +807,6 @@ bool BlitHelper::BlitDepthStencilRaw(id<MTLTexture> src_tex, id<MTLTexture> src_
     renderpass_cache.EndRendering();
 
     @autoreleasepool {
-        id<MTLCommandBuffer> cmd = scheduler.CommandBuffer();
-        if (!cmd) return false;
-
         if (blit.src_level >= src_tex.mipmapLevelCount ||
             blit.dst_level >= dst_tex.mipmapLevelCount) {
             return true;
@@ -635,6 +835,97 @@ bool BlitHelper::BlitDepthStencilRaw(id<MTLTexture> src_tex, id<MTLTexture> src_
                                  (src_tex.pixelFormat == MTLPixelFormatDepth32Float_Stencil8);
         const bool full_dst =
             (dst_left == 0 && dst_bottom == 0 && dst_right == dst_w && dst_top == dst_h);
+
+        if (instance.IsMetal4Active()) {
+#if RB_HAS_METAL4_SDK
+            if (@available(iOS 26.0, *)) {
+                id cb4 = scheduler.CommandBuffer4();
+                if (!cb4) return false;
+                MTL4RenderPassDescriptor* rp = [[MTL4RenderPassDescriptor alloc] init];
+                rp.depthAttachment.texture = dst_tex;
+                rp.depthAttachment.level = blit.dst_level;
+                rp.depthAttachment.slice = blit.dst_layer;
+                rp.depthAttachment.loadAction = full_dst ? MTLLoadActionDontCare : MTLLoadActionLoad;
+                rp.depthAttachment.storeAction = MTLStoreActionStore;
+                if (has_stencil) {
+                    rp.stencilAttachment.texture = dst_tex;
+                    rp.stencilAttachment.level = blit.dst_level;
+                    rp.stencilAttachment.slice = blit.dst_layer;
+                    rp.stencilAttachment.loadAction =
+                        full_dst ? MTLLoadActionClear : MTLLoadActionLoad;
+                    rp.stencilAttachment.clearStencil = 0;
+                    rp.stencilAttachment.storeAction = MTLStoreActionStore;
+                }
+                id<MTL4RenderCommandEncoder> enc4 =
+                    [(id<MTL4CommandBuffer>)cb4 renderCommandEncoderWithDescriptor:rp];
+                if (!enc4) return false;
+                enc4.label = @"AzaharMetal.DepthStencilBlit4";
+                scheduler.EmitRenderPassEntryBarrier4(enc4);
+                id<MTL4ArgumentTable> vs_tbl = (id<MTL4ArgumentTable>)scheduler.VsArgTable();
+                id<MTL4ArgumentTable> fs_tbl = (id<MTL4ArgumentTable>)scheduler.FsArgTable();
+                [enc4 setArgumentTable:vs_tbl atStages:MTLRenderStageVertex];
+                [enc4 setArgumentTable:fs_tbl atStages:MTLRenderStageFragment];
+                [enc4 setViewport:MTLViewport{
+                                      static_cast<double>(dst_left),
+                                      static_cast<double>(dst_bottom),
+                                      static_cast<double>(dst_right - dst_left),
+                                      static_cast<double>(dst_top - dst_bottom),
+                                      0.0,
+                                      1.0,
+                                  }];
+                [enc4 setScissorRect:MTLScissorRect{dst_left, dst_bottom, dst_right - dst_left,
+                                                    dst_top - dst_bottom}];
+
+                if (id<MTLRenderPipelineState> depth_pso =
+                        GetDepthBlitPipeline(dst_tex.pixelFormat, false, has_stencil)) {
+                    auto [v_addr, v_ptr] = scheduler.AllocateInline4(sizeof(pc));
+                    if (v_ptr) {
+                        std::memcpy(v_ptr, &pc, sizeof(pc));
+                        [vs_tbl setAddress:v_addr atIndex:0];
+                        [fs_tbl setTexture:src_tex.gpuResourceID atIndex:0];
+                        [fs_tbl setSamplerState:nearest_sampler.gpuResourceID atIndex:0];
+                        [enc4 setRenderPipelineState:depth_pso];
+                        [enc4 setDepthStencilState:depth_write_state];
+                        [enc4 drawPrimitives:MTLPrimitiveTypeTriangle
+                                 vertexStart:0
+                                 vertexCount:3
+                               instanceCount:1];
+                    }
+                }
+                if (has_stencil) {
+                    EnsureStencilStates();
+                    id<MTLTexture> stencil_view = src_stencil;
+                    id<MTLRenderPipelineState> stencil_pso =
+                        GetStencilBitPipeline(dst_tex.pixelFormat, false);
+                    if (stencil_view && stencil_pso) {
+                        [enc4 setRenderPipelineState:stencil_pso];
+                        [fs_tbl setTexture:stencil_view.gpuResourceID atIndex:0];
+                        [enc4 setStencilFrontReferenceValue:0xFF backReferenceValue:0xFF];
+                        for (u32 bit = 0; bit < 8; ++bit) {
+                            pc.bit_mask = (1u << bit);
+                            auto [f_addr, f_ptr] = scheduler.AllocateInline4(sizeof(pc));
+                            if (f_ptr) {
+                                std::memcpy(f_ptr, &pc, sizeof(pc));
+                                [fs_tbl setAddress:f_addr atIndex:0];
+                                [enc4 setDepthStencilState:stencil_bit_states[bit]];
+                                [enc4 drawPrimitives:MTLPrimitiveTypeTriangle
+                                         vertexStart:0
+                                         vertexCount:3
+                                       instanceCount:1];
+                            }
+                        }
+                    }
+                }
+                [enc4 endEncoding];
+                scheduler.MarkGpuWrite4();
+                scheduler.NoteNonPassCommand();
+            }
+#endif
+            return true;
+        }
+
+        id<MTLCommandBuffer> cmd = scheduler.CommandBuffer();
+        if (!cmd) return false;
 
         MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
         rp.depthAttachment.texture = dst_tex;
@@ -723,9 +1014,6 @@ bool BlitHelper::ConvertDS24S8ToRGBA8(Surface& source, Surface& dest,
     renderpass_cache.EndRendering();
 
     @autoreleasepool {
-        id<MTLCommandBuffer> cmd = scheduler.CommandBuffer();
-        if (!cmd) return false;
-
         ComputeCopyInfo info{};
         info.src_offset[0] = static_cast<s32>(copy.src_offset.x);
         info.src_offset[1] = static_cast<s32>(copy.src_offset.y);
@@ -734,6 +1022,37 @@ bool BlitHelper::ConvertDS24S8ToRGBA8(Surface& source, Surface& dest,
         info.extent[0] = static_cast<s32>(copy.extent.width);
         info.extent[1] = static_cast<s32>(copy.extent.height);
 
+        MTLSize tg = MTLSizeMake(8, 8, 1);
+        MTLSize grid = MTLSizeMake((copy.extent.width + 7) / 8, (copy.extent.height + 7) / 8, 1);
+
+        if (instance.IsMetal4Active()) {
+#if RB_HAS_METAL4_SDK
+            if (@available(iOS 26.0, *)) {
+                id<MTL4ComputeCommandEncoder> enc4 =
+                    (id<MTL4ComputeCommandEncoder>)scheduler.BeginComputeOrBlit4(
+                        @"AzaharMetal.D24S8ToRGBA8_4");
+                if (!enc4) return false;
+                auto [i_addr, i_ptr] = scheduler.AllocateInline4(sizeof(info));
+                if (i_ptr) {
+                    std::memcpy(i_ptr, &info, sizeof(info));
+                    id<MTL4ArgumentTable> cs_tbl = (id<MTL4ArgumentTable>)scheduler.CsArgTable();
+                    [cs_tbl setTexture:depth_tex.gpuResourceID atIndex:0];
+                    [cs_tbl setTexture:stencil_tex.gpuResourceID atIndex:1];
+                    [cs_tbl setTexture:dst_tex.gpuResourceID atIndex:2];
+                    [cs_tbl setAddress:i_addr atIndex:0];
+                    [enc4 setComputePipelineState:d24s8_to_rgba8_comp];
+                    [enc4 setArgumentTable:cs_tbl];
+                    [enc4 dispatchThreadgroups:grid threadsPerThreadgroup:tg];
+                }
+                scheduler.EndComputeOrBlit4(enc4);
+            }
+#endif
+            return true;
+        }
+
+        id<MTLCommandBuffer> cmd = scheduler.CommandBuffer();
+        if (!cmd) return false;
+
         id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
         enc.label = @"AzaharMetal.D24S8ToRGBA8";
         [enc setComputePipelineState:d24s8_to_rgba8_comp];
@@ -741,9 +1060,6 @@ bool BlitHelper::ConvertDS24S8ToRGBA8(Surface& source, Surface& dest,
         [enc setTexture:stencil_tex atIndex:1];
         [enc setTexture:dst_tex atIndex:2];
         [enc setBytes:&info length:sizeof(info) atIndex:0];
-
-        MTLSize tg = MTLSizeMake(8, 8, 1);
-        MTLSize grid = MTLSizeMake((copy.extent.width + 7) / 8, (copy.extent.height + 7) / 8, 1);
         [enc dispatchThreadgroups:grid threadsPerThreadgroup:tg];
         [enc endEncoding];
         scheduler.NoteNonPassCommand();
@@ -765,9 +1081,6 @@ bool BlitHelper::ConvertRGBA8ToD24S8(Surface& source, Surface& dest,
     renderpass_cache.EndRendering();
 
     @autoreleasepool {
-        id<MTLCommandBuffer> cmd = scheduler.CommandBuffer();
-        if (!cmd) return false;
-
         const u32 dst_w = static_cast<u32>(dst_tex.width);
         const u32 dst_h = static_cast<u32>(dst_tex.height);
         if (copy.dst_offset.x >= dst_w || copy.dst_offset.y >= dst_h) return true;
@@ -784,6 +1097,88 @@ bool BlitHelper::ConvertRGBA8ToD24S8(Surface& source, Surface& dest,
         pc.tex_scale[1] = static_cast<f32>(ch) / static_cast<f32>(src_h);
 
         const bool has_stencil = (dst_tex.pixelFormat == MTLPixelFormatDepth32Float_Stencil8);
+
+        if (instance.IsMetal4Active()) {
+#if RB_HAS_METAL4_SDK
+            if (@available(iOS 26.0, *)) {
+                id cb4 = scheduler.CommandBuffer4();
+                if (!cb4) return false;
+                MTL4RenderPassDescriptor* rp = [[MTL4RenderPassDescriptor alloc] init];
+                rp.depthAttachment.texture = dst_tex;
+                rp.depthAttachment.loadAction = MTLLoadActionLoad;
+                rp.depthAttachment.storeAction = MTLStoreActionStore;
+                if (has_stencil) {
+                    rp.stencilAttachment.texture = dst_tex;
+                    rp.stencilAttachment.loadAction = MTLLoadActionClear;
+                    rp.stencilAttachment.clearStencil = 0;
+                    rp.stencilAttachment.storeAction = MTLStoreActionStore;
+                }
+                id<MTL4RenderCommandEncoder> enc4 =
+                    [(id<MTL4CommandBuffer>)cb4 renderCommandEncoderWithDescriptor:rp];
+                if (!enc4) return false;
+                enc4.label = @"AzaharMetal.RGBA8ToD24S8_4";
+                scheduler.EmitRenderPassEntryBarrier4(enc4);
+                id<MTL4ArgumentTable> vs_tbl = (id<MTL4ArgumentTable>)scheduler.VsArgTable();
+                id<MTL4ArgumentTable> fs_tbl = (id<MTL4ArgumentTable>)scheduler.FsArgTable();
+                [enc4 setArgumentTable:vs_tbl atStages:MTLRenderStageVertex];
+                [enc4 setArgumentTable:fs_tbl atStages:MTLRenderStageFragment];
+                [enc4 setViewport:MTLViewport{
+                                      static_cast<double>(copy.dst_offset.x),
+                                      static_cast<double>(copy.dst_offset.y),
+                                      static_cast<double>(cw),
+                                      static_cast<double>(ch),
+                                      0.0,
+                                      1.0,
+                                  }];
+                [enc4 setScissorRect:MTLScissorRect{copy.dst_offset.x, copy.dst_offset.y, cw, ch}];
+                if (id<MTLRenderPipelineState> depth_pso =
+                        GetDepthBlitPipeline(dst_tex.pixelFormat, true, has_stencil)) {
+                    auto [v_addr, v_ptr] = scheduler.AllocateInline4(sizeof(pc));
+                    if (v_ptr) {
+                        std::memcpy(v_ptr, &pc, sizeof(pc));
+                        [vs_tbl setAddress:v_addr atIndex:0];
+                        [fs_tbl setTexture:src_tex.gpuResourceID atIndex:0];
+                        [enc4 setRenderPipelineState:depth_pso];
+                        [enc4 setDepthStencilState:depth_write_state];
+                        [enc4 drawPrimitives:MTLPrimitiveTypeTriangle
+                                 vertexStart:0
+                                 vertexCount:3
+                               instanceCount:1];
+                    }
+                }
+                if (has_stencil) {
+                    EnsureStencilStates();
+                    if (id<MTLRenderPipelineState> stencil_pso =
+                            GetStencilBitPipeline(dst_tex.pixelFormat, true)) {
+                        [enc4 setRenderPipelineState:stencil_pso];
+                        [fs_tbl setTexture:src_tex.gpuResourceID atIndex:0];
+                        [enc4 setStencilFrontReferenceValue:0xFF backReferenceValue:0xFF];
+                        for (u32 bit = 0; bit < 8; ++bit) {
+                            pc.bit_mask = (1u << bit);
+                            auto [f_addr, f_ptr] = scheduler.AllocateInline4(sizeof(pc));
+                            if (f_ptr) {
+                                std::memcpy(f_ptr, &pc, sizeof(pc));
+                                [fs_tbl setAddress:f_addr atIndex:0];
+                                [enc4 setDepthStencilState:stencil_bit_states[bit]];
+                                [enc4 drawPrimitives:MTLPrimitiveTypeTriangle
+                                         vertexStart:0
+                                         vertexCount:3
+                                       instanceCount:1];
+                            }
+                        }
+                    }
+                }
+                [enc4 endEncoding];
+                scheduler.MarkGpuWrite4();
+                scheduler.NoteNonPassCommand();
+            }
+#endif
+            return true;
+        }
+
+        id<MTLCommandBuffer> cmd = scheduler.CommandBuffer();
+        if (!cmd) return false;
+
         MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
         rp.depthAttachment.texture = dst_tex;
         rp.depthAttachment.loadAction = MTLLoadActionLoad;
@@ -855,9 +1250,6 @@ bool BlitHelper::ReinterpretPacked16(Surface& source, Surface& dest,
     renderpass_cache.EndRendering();
 
     @autoreleasepool {
-        id<MTLCommandBuffer> cmd = scheduler.CommandBuffer();
-        if (!cmd) return false;
-
         id<MTLRenderPipelineState> pso = GetPacked16Pipeline(dst_tex.pixelFormat);
         if (!pso) return false;
 
@@ -876,6 +1268,57 @@ bool BlitHelper::ReinterpretPacked16(Surface& source, Surface& dest,
         pc.tex_scale[0] = static_cast<f32>(cw) / static_cast<f32>(src_w);
         pc.tex_scale[1] = static_cast<f32>(ch) / static_cast<f32>(src_h);
         pc.flags = Packed16Code(source.pixel_format) | (Packed16Code(dest.pixel_format) << 4u);
+
+        if (instance.IsMetal4Active()) {
+#if RB_HAS_METAL4_SDK
+            if (@available(iOS 26.0, *)) {
+                id cb4 = scheduler.CommandBuffer4();
+                if (!cb4) return false;
+                MTL4RenderPassDescriptor* rp = [[MTL4RenderPassDescriptor alloc] init];
+                rp.colorAttachments[0].texture = dst_tex;
+                rp.colorAttachments[0].loadAction = MTLLoadActionLoad;
+                rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+                id<MTL4RenderCommandEncoder> enc4 =
+                    [(id<MTL4CommandBuffer>)cb4 renderCommandEncoderWithDescriptor:rp];
+                if (!enc4) return false;
+                enc4.label = @"AzaharMetal.ReinterpretPacked16_4";
+                scheduler.EmitRenderPassEntryBarrier4(enc4);
+                auto [pc_addr, pc_ptr] = scheduler.AllocateInline4(sizeof(pc));
+                if (pc_ptr) {
+                    std::memcpy(pc_ptr, &pc, sizeof(pc));
+                    id<MTL4ArgumentTable> vs_tbl = (id<MTL4ArgumentTable>)scheduler.VsArgTable();
+                    id<MTL4ArgumentTable> fs_tbl = (id<MTL4ArgumentTable>)scheduler.FsArgTable();
+                    [vs_tbl setAddress:pc_addr atIndex:0];
+                    [fs_tbl setAddress:pc_addr atIndex:0];
+                    [fs_tbl setTexture:src_tex.gpuResourceID atIndex:0];
+                    [enc4 setArgumentTable:vs_tbl atStages:MTLRenderStageVertex];
+                    [enc4 setArgumentTable:fs_tbl atStages:MTLRenderStageFragment];
+                    [enc4 setRenderPipelineState:pso];
+                    [enc4 setViewport:MTLViewport{
+                                          static_cast<double>(copy.dst_offset.x),
+                                          static_cast<double>(copy.dst_offset.y),
+                                          static_cast<double>(cw),
+                                          static_cast<double>(ch),
+                                          0.0,
+                                          1.0,
+                                      }];
+                    [enc4 setScissorRect:MTLScissorRect{copy.dst_offset.x, copy.dst_offset.y, cw,
+                                                        ch}];
+                    [enc4 drawPrimitives:MTLPrimitiveTypeTriangle
+                             vertexStart:0
+                             vertexCount:3
+                           instanceCount:1];
+                }
+                [enc4 endEncoding];
+                scheduler.MarkGpuWrite4();
+                scheduler.NoteNonPassCommand();
+            }
+#endif
+            return true;
+        }
+
+        id<MTLCommandBuffer> cmd = scheduler.CommandBuffer();
+        if (!cmd) return false;
 
         MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
         rp.colorAttachments[0].texture = dst_tex;
@@ -932,9 +1375,6 @@ bool BlitHelper::DepthToBufferRaw(id<MTLTexture> depth_tex, id<MTLTexture> stenc
     renderpass_cache.EndRendering();
 
     @autoreleasepool {
-        id<MTLCommandBuffer> cmd = scheduler.CommandBuffer();
-        if (!cmd) return false;
-
         const u32 w = copy.texture_rect.GetWidth();
         const u32 h = copy.texture_rect.GetHeight();
         if (w == 0 || h == 0) {
@@ -973,6 +1413,37 @@ bool BlitHelper::DepthToBufferRaw(id<MTLTexture> depth_tex, id<MTLTexture> stenc
         if (!bound_stencil) {
             return false;
         }
+        MTLSize tg = MTLSizeMake(8, 8, 1);
+        MTLSize grid = MTLSizeMake((info.extent[0] + 7) / 8, (info.extent[1] + 7) / 8, 1);
+
+        if (instance.IsMetal4Active()) {
+#if RB_HAS_METAL4_SDK
+            if (@available(iOS 26.0, *)) {
+                id<MTL4ComputeCommandEncoder> enc4 =
+                    (id<MTL4ComputeCommandEncoder>)scheduler.BeginComputeOrBlit4(
+                        @"AzaharMetal.DepthToBuffer4");
+                if (!enc4) return false;
+                auto [i_addr, i_ptr] = scheduler.AllocateInline4(sizeof(info));
+                if (i_ptr) {
+                    std::memcpy(i_ptr, &info, sizeof(info));
+                    id<MTL4ArgumentTable> cs_tbl = (id<MTL4ArgumentTable>)scheduler.CsArgTable();
+                    [cs_tbl setTexture:depth_tex.gpuResourceID atIndex:0];
+                    [cs_tbl setTexture:bound_stencil.gpuResourceID atIndex:1];
+                    [cs_tbl setAddress:(dst_buffer.gpuAddress + dst_offset) atIndex:0];
+                    [cs_tbl setAddress:i_addr atIndex:1];
+                    [enc4 setComputePipelineState:depth_to_buffer_comp];
+                    [enc4 setArgumentTable:cs_tbl];
+                    [enc4 dispatchThreadgroups:grid threadsPerThreadgroup:tg];
+                }
+                scheduler.EndComputeOrBlit4(enc4);
+            }
+#endif
+            return true;
+        }
+
+        id<MTLCommandBuffer> cmd = scheduler.CommandBuffer();
+        if (!cmd) return false;
+
         id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
         enc.label = @"AzaharMetal.DepthToBuffer";
         [enc setComputePipelineState:depth_to_buffer_comp];
@@ -980,9 +1451,6 @@ bool BlitHelper::DepthToBufferRaw(id<MTLTexture> depth_tex, id<MTLTexture> stenc
         [enc setTexture:bound_stencil atIndex:1];
         [enc setBuffer:dst_buffer offset:static_cast<NSUInteger>(dst_offset) atIndex:0];
         [enc setBytes:&info length:sizeof(info) atIndex:1];
-
-        MTLSize tg = MTLSizeMake(8, 8, 1);
-        MTLSize grid = MTLSizeMake((info.extent[0] + 7) / 8, (info.extent[1] + 7) / 8, 1);
         [enc dispatchThreadgroups:grid threadsPerThreadgroup:tg];
         [enc endEncoding];
         scheduler.NoteNonPassCommand();
@@ -995,6 +1463,19 @@ void BlitHelper::GenerateMipmaps(id<MTLTexture> texture) {
     renderpass_cache.EndRendering();
 
     @autoreleasepool {
+        if (instance.IsMetal4Active()) {
+#if RB_HAS_METAL4_SDK
+            if (@available(iOS 26.0, *)) {
+                id<MTL4ComputeCommandEncoder> enc4 =
+                    (id<MTL4ComputeCommandEncoder>)scheduler.BeginComputeOrBlit4(
+                        @"AzaharMetal.GenerateMipmaps4");
+                if (!enc4) return;
+                [enc4 generateMipmapsForTexture:texture];
+                scheduler.EndComputeOrBlit4(enc4);
+            }
+#endif
+            return;
+        }
         id<MTLCommandBuffer> cmd = scheduler.CommandBuffer();
         if (!cmd) return;
         id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];

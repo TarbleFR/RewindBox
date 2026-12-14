@@ -689,13 +689,16 @@ void RasterizerMetal::UploadUniforms(bool accelerate_draw) {
 }
 
 void RasterizerMetal::BindDrawResources(bool accelerate_draw) {
-    id<MTLRenderCommandEncoder> enc = renderpass_cache.ActiveEncoder();
-    if (!enc) return;
+    const bool is_m4 = instance.IsMetal4Active();
+    id<MTLRenderCommandEncoder> enc = is_m4 ? nil : renderpass_cache.ActiveEncoder();
+    id enc4_obj = is_m4 ? renderpass_cache.ActiveEncoder4() : nil;
+    if (!enc && !enc4_obj) return;
+    id any_enc = enc4_obj ? enc4_obj : static_cast<id>(enc);
 
     const u64 pass_gen = renderpass_cache.PassGeneration();
-    const bool new_enc = (enc != last_bind_encoder) || (pass_gen != last_bind_pass_gen);
+    const bool new_enc = (any_enc != last_bind_encoder) || (pass_gen != last_bind_pass_gen);
     if (new_enc) {
-        last_bind_encoder = enc;
+        last_bind_encoder = any_enc;
         last_bind_pass_gen = pass_gen;
         bound_vs_pica_off = 0xFFFFFFFFu;
         bound_vs_data_off = 0xFFFFFFFFu;
@@ -709,6 +712,81 @@ void RasterizerMetal::BindDrawResources(bool accelerate_draw) {
     }
 
     id<MTLBuffer> ubuf = uniform_buffer.Handle();
+    const u8 used_mask = pipeline_cache.CurrentFSUsedTexMask();
+
+    if (is_m4) {
+#if RB_HAS_METAL4_SDK
+        if (@available(iOS 26.0, *)) {
+            id<MTL4ArgumentTable> vs_tbl = (id<MTL4ArgumentTable>)scheduler.VsArgTable();
+            id<MTL4ArgumentTable> fs_tbl = (id<MTL4ArgumentTable>)scheduler.FsArgTable();
+            if (!vs_tbl || !fs_tbl) return;
+
+            const u64 u_gpu = ubuf ? ubuf.gpuAddress : 0ULL;
+            if (accelerate_draw && bound_vs_pica_off != vs_pica_offset && ubuf) {
+                [vs_tbl setAddress:(u_gpu + vs_pica_offset) atIndex:BUFFER_SLOT_VS_PICA];
+                bound_vs_pica_off = vs_pica_offset;
+            }
+            if (bound_vs_data_off != vs_data_offset && ubuf) {
+                [vs_tbl setAddress:(u_gpu + vs_data_offset) atIndex:BUFFER_SLOT_VS_DATA];
+                bound_vs_data_off = vs_data_offset;
+            }
+
+            if (bound_fs_data_off != fs_data_offset && ubuf) {
+                [fs_tbl setAddress:(u_gpu + fs_data_offset) atIndex:BUFFER_SLOT_FS_DATA];
+                bound_fs_data_off = fs_data_offset;
+            }
+            if (bound_lut_lf_off != lut_lf_offset && texture_lf_buffer.Handle()) {
+                [fs_tbl setAddress:(texture_lf_buffer.Handle().gpuAddress + lut_lf_offset)
+                           atIndex:BUFFER_SLOT_LUT_LF];
+                bound_lut_lf_off = lut_lf_offset;
+            }
+            if (bound_lut_rg_off != lut_rg_offset && texture_rg_buffer.Handle()) {
+                [fs_tbl setAddress:(texture_rg_buffer.Handle().gpuAddress + lut_rg_offset)
+                           atIndex:BUFFER_SLOT_LUT_RG];
+                bound_lut_rg_off = lut_rg_offset;
+            }
+            if (bound_lut_rgba_off != lut_rgba_offset && texture_rgba_buffer.Handle()) {
+                [fs_tbl setAddress:(texture_rgba_buffer.Handle().gpuAddress + lut_rgba_offset)
+                           atIndex:BUFFER_SLOT_LUT_RGBA];
+                bound_lut_rgba_off = lut_rgba_offset;
+            }
+
+            for (u32 i = 0; i < 3; ++i) {
+                if (i != 0 && (used_mask & static_cast<u8>(1u << i)) == 0) {
+                    continue;
+                }
+                if (bound_textures[i] && bound_enc_textures[i] != bound_textures[i]) {
+                    [fs_tbl setTexture:bound_textures[i].gpuResourceID atIndex:i];
+                    bound_enc_textures[i] = bound_textures[i];
+                }
+                if (bound_samplers[i] && bound_enc_samplers[i] != bound_samplers[i]) {
+                    [fs_tbl setSamplerState:bound_samplers[i].gpuResourceID atIndex:i];
+                    bound_enc_samplers[i] = bound_samplers[i];
+                }
+            }
+            if ((used_mask & 0x01u) != 0) {
+                for (u32 slot : {TEXTURE_SLOT_TEX_CUBE, TEXTURE_SLOT_SHADOW_2D}) {
+                    if (bound_textures[slot] && bound_enc_textures[slot] != bound_textures[slot]) {
+                        [fs_tbl setTexture:bound_textures[slot].gpuResourceID atIndex:slot];
+                        bound_enc_textures[slot] = bound_textures[slot];
+                    }
+                }
+            }
+            if (user_config.use_custom_normal != 0 && bound_textures[TEXTURE_SLOT_NORMAL] &&
+                bound_enc_textures[TEXTURE_SLOT_NORMAL] != bound_textures[TEXTURE_SLOT_NORMAL]) {
+                [fs_tbl setTexture:bound_textures[TEXTURE_SLOT_NORMAL].gpuResourceID
+                           atIndex:TEXTURE_SLOT_NORMAL];
+                bound_enc_textures[TEXTURE_SLOT_NORMAL] = bound_textures[TEXTURE_SLOT_NORMAL];
+            }
+            if (bound_shadow_rw && bound_enc_shadow_rw != bound_shadow_rw) {
+                [fs_tbl setTexture:bound_shadow_rw.gpuResourceID atIndex:7];
+                bound_enc_shadow_rw = bound_shadow_rw;
+            }
+        }
+#endif
+        return;
+    }
+
     if (accelerate_draw && bound_vs_pica_off != vs_pica_offset) {
         [enc setVertexBuffer:ubuf offset:vs_pica_offset atIndex:BUFFER_SLOT_VS_PICA];
         bound_vs_pica_off = vs_pica_offset;
@@ -741,7 +819,6 @@ void RasterizerMetal::BindDrawResources(bool accelerate_draw) {
         bound_lut_rgba_off = lut_rgba_offset;
     }
 
-    const u8 used_mask = pipeline_cache.CurrentFSUsedTexMask();
     // Always bind slot 0 (fallback shader reads texture(0) & sampler(0)); bind 1..2 only if live
     for (u32 i = 0; i < 3; ++i) {
         if (i != 0 && (used_mask & static_cast<u8>(1u << i)) == 0) {
@@ -1150,8 +1227,10 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
 
     renderpass_cache.BeginRendering(framebuffer, color_surf, depth_surf,
                                     fb_helper.FramebufferRect(), shadow_rendering, stencil_plan);
-    id<MTLRenderCommandEncoder> enc = renderpass_cache.ActiveEncoder();
-    if (!enc) {
+    const bool is_m4 = instance.IsMetal4Active();
+    id<MTLRenderCommandEncoder> enc = is_m4 ? nil : renderpass_cache.ActiveEncoder();
+    id enc4_obj = is_m4 ? renderpass_cache.ActiveEncoder4() : nil;
+    if (!enc && !enc4_obj) {
         vertex_batch.clear();
         return true;
     }
@@ -1176,21 +1255,50 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
         if (pipeline_cache.BindPipeline(pipeline_info, wait_built)) {
             BindDrawResources(true);
             const u32 binding_count = pipeline_info.state.vertex_layout.binding_count;
-            for (u32 i = 0; i < binding_count; ++i) {
-                [enc setVertexBuffer:stream_buffer.Handle()
-                              offset:binding_offsets[i]
-                             atIndex:VERTEX_BUFFER_BASE_SLOT + i];
-            }
             const MTLPrimitiveType mtl_topo =
                 PicaToMTL::PrimitiveTopology(regs.pipeline.triangle_topology.Value());
-            if (hw_use_indices) {
-                [enc drawIndexedPrimitives:mtl_topo
-                                indexCount:hw_index_count
-                                 indexType:MTLIndexTypeUInt16
-                               indexBuffer:stream_buffer.Handle()
-                         indexBufferOffset:hw_index_offset];
+            id<MTLBuffer> sbuf = stream_buffer.Handle();
+            if (is_m4) {
+#if RB_HAS_METAL4_SDK
+                if (@available(iOS 26.0, *)) {
+                    id<MTL4RenderCommandEncoder> enc4 = (id<MTL4RenderCommandEncoder>)enc4_obj;
+                    id<MTL4ArgumentTable> vs_tbl = (id<MTL4ArgumentTable>)scheduler.VsArgTable();
+                    const u64 s_gpu = sbuf.gpuAddress;
+                    for (u32 i = 0; i < binding_count; ++i) {
+                        [vs_tbl setAddress:(s_gpu + binding_offsets[i])
+                                   atIndex:(VERTEX_BUFFER_BASE_SLOT + i)];
+                    }
+                    if (hw_use_indices) {
+                        [enc4 drawIndexedPrimitives:mtl_topo
+                                         indexCount:hw_index_count
+                                          indexType:MTLIndexTypeUInt16
+                                        indexBuffer:(s_gpu + hw_index_offset)
+                                  indexBufferLength:(static_cast<NSUInteger>(hw_index_count) *
+                                                     sizeof(u16))
+                                      instanceCount:1];
+                    } else {
+                        [enc4 drawPrimitives:mtl_topo
+                                 vertexStart:0
+                                 vertexCount:num_vertices
+                               instanceCount:1];
+                    }
+                }
+#endif
             } else {
-                [enc drawPrimitives:mtl_topo vertexStart:0 vertexCount:num_vertices];
+                for (u32 i = 0; i < binding_count; ++i) {
+                    [enc setVertexBuffer:sbuf
+                                  offset:binding_offsets[i]
+                                 atIndex:VERTEX_BUFFER_BASE_SLOT + i];
+                }
+                if (hw_use_indices) {
+                    [enc drawIndexedPrimitives:mtl_topo
+                                    indexCount:hw_index_count
+                                     indexType:MTLIndexTypeUInt16
+                                   indexBuffer:sbuf
+                             indexBufferOffset:hw_index_offset];
+                } else {
+                    [enc drawPrimitives:mtl_topo vertexStart:0 vertexCount:num_vertices];
+                }
             }
             renderpass_cache.NoteDrawCall();
             instance.Metrics().draw_calls.fetch_add(1, std::memory_order_relaxed);
@@ -1200,12 +1308,28 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
         // are frequently 1-shot draws and must never be dropped while compiling asynchronously.
         if (pipeline_cache.BindPipeline(pipeline_info, true)) {
             BindDrawResources(false);
-            [enc setVertexBuffer:stream_buffer.Handle()
-                          offset:sw_vertex_offset
-                         atIndex:VERTEX_BUFFER_BASE_SLOT];
-            [enc drawPrimitives:MTLPrimitiveTypeTriangle
-                    vertexStart:0
-                    vertexCount:sw_vertex_count];
+            id<MTLBuffer> sbuf = stream_buffer.Handle();
+            if (is_m4) {
+#if RB_HAS_METAL4_SDK
+                if (@available(iOS 26.0, *)) {
+                    id<MTL4RenderCommandEncoder> enc4 = (id<MTL4RenderCommandEncoder>)enc4_obj;
+                    id<MTL4ArgumentTable> vs_tbl = (id<MTL4ArgumentTable>)scheduler.VsArgTable();
+                    [vs_tbl setAddress:(sbuf.gpuAddress + sw_vertex_offset)
+                               atIndex:VERTEX_BUFFER_BASE_SLOT];
+                    [enc4 drawPrimitives:MTLPrimitiveTypeTriangle
+                             vertexStart:0
+                             vertexCount:sw_vertex_count
+                           instanceCount:1];
+                }
+#endif
+            } else {
+                [enc setVertexBuffer:sbuf
+                              offset:sw_vertex_offset
+                             atIndex:VERTEX_BUFFER_BASE_SLOT];
+                [enc drawPrimitives:MTLPrimitiveTypeTriangle
+                        vertexStart:0
+                        vertexCount:sw_vertex_count];
+            }
             renderpass_cache.NoteDrawCall();
             instance.Metrics().draw_calls.fetch_add(1, std::memory_order_relaxed);
         }
@@ -1360,6 +1484,7 @@ bool RasterizerMetal::AccelerateDisplay(const Pica::FramebufferConfig& config,
             desc.usage = MTLTextureUsageShaderRead;
             solid = [instance.GetDevice() newTextureWithDescriptor:desc];
             screen_info.solid_textures[idx] = solid;
+            instance.RegisterAllocation(solid);
         }
         if (solid) {
             const auto& c = src.PendingClearValue().color;

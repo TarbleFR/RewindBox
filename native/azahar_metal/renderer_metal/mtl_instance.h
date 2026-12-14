@@ -4,9 +4,11 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <functional>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 
 #include "video_core/custom_textures/custom_format.h"
 #include "video_core/rasterizer_cache/pixel_format.h"
@@ -30,11 +32,19 @@ public:
     id<MTLDevice> GetDevice() const noexcept { return device; }
     id<MTLCommandQueue> GetCommandQueue() const noexcept { return command_queue; }
     id<MTLLibrary> GetDefaultLibrary() const noexcept { return default_library; }
+    id GetCommandQueue4() const noexcept { return queue4; }
+    id GetCompiler4() const noexcept { return compiler4; }
+    id GetResidencySet() const noexcept { return residency_set; }
+    void RegisterAllocation(id allocation) const;
+    void UnregisterAllocation(id allocation) const;
+    void CommitResidencyIfNeeded() const;
+    void AttachLayerResidencySet(CAMetalLayer* layer) const;
 #endif
 
     const std::string& GetDeviceName() const noexcept { return device_name; }
     const std::string& GetGPUFamilyName() const noexcept { return gpu_family_name; }
 
+    bool IsMetal4Active() const noexcept { return metal4_active; }
     bool SupportsFramebufferFetch() const noexcept { return supports_fb_fetch; }
     bool SupportsMemorylessTargets() const noexcept { return supports_memoryless; }
     bool SupportsBinaryArchives() const noexcept { return supports_binary_archives; }
@@ -75,14 +85,23 @@ private:
     id<MTLDevice> device{nil};
     id<MTLCommandQueue> command_queue{nil};
     id<MTLLibrary> default_library{nil};
+    id queue4{nil};
+    id residency_set{nil};
+    id compiler4{nil};
+    mutable id attached_layer_residency_set{nil};
 #else
     void* device{nullptr};
     void* command_queue{nullptr};
     void* default_library{nullptr};
+    void* queue4{nullptr};
+    void* residency_set{nullptr};
+    void* compiler4{nullptr};
+    void* attached_layer_residency_set{nullptr};
 #endif
 
     std::string device_name;
     std::string gpu_family_name;
+    bool metal4_active{false};
     bool supports_fb_fetch{true};
     bool supports_memoryless{true};
     bool supports_binary_archives{true};
@@ -95,6 +114,9 @@ private:
     std::array<FormatTraits, VideoCore::PIXEL_FORMAT_COUNT> format_table{};
     std::array<FormatTraits, 16> custom_format_table{};
     mutable LiveMetrics metrics{};
+    mutable std::mutex residency_mutex;
+    mutable std::unordered_map<const void*, u32> residency_refcounts;
+    mutable std::atomic<bool> residency_dirty{false};
     mutable std::mutex diag_mutex;
     mutable DiagnosticCallback diag_callback;
 };

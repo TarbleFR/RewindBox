@@ -8,6 +8,8 @@
 
 #include <array>
 #include <unordered_map>
+#include <utility>
+#include <vector>
 
 #include "common/common_types.h"
 #include "video_core/rasterizer_cache/pixel_format.h"
@@ -68,6 +70,9 @@ private:
     id<MTLRenderPipelineState> GetPacked16Pipeline(MTLPixelFormat format);
     id<MTLRenderPipelineState> GetClearColorPipeline(MTLPixelFormat format);
     id<MTLRenderPipelineState> GetClearDepthPipeline(MTLPixelFormat format, bool with_stencil);
+    id<MTLRenderPipelineState> BuildRenderPSO(NSString* frag_name, MTLPixelFormat color_fmt,
+                                              MTLPixelFormat depth_fmt, MTLPixelFormat stencil_fmt);
+    void PruneRetiredViews();
     id<MTLComputePipelineState> MakeComputePipeline(const char* name);
     void EnsureStencilStates();
 #endif
@@ -104,6 +109,7 @@ private:
     std::unordered_map<u64, id<MTLRenderPipelineState>> packed16_pipelines;
     std::unordered_map<u64, id<MTLRenderPipelineState>> clear_color_pipelines;
     std::unordered_map<u64, id<MTLRenderPipelineState>> clear_depth_pipelines;
+    std::vector<std::pair<u64, id<MTLTexture>>> retired_views;
 #endif
 };
 

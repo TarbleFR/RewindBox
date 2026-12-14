@@ -990,11 +990,12 @@ static UIColor* AzaharMetalFpsColor(double fps) {
     const char* mode = (stats->flags & NEO_N3DS_STAT_DYNARMIC_ACTIVE)
                            ? "JIT"
                            : ((stats->flags & NEO_N3DS_STAT_FASTINTERP_ACTIVE) ? "FI" : "INT");
+    const char* metalApi = (stats->flags & NEO_N3DS_STAT_METAL4_ACTIVE) ? "M4" : "M3";
     const double fps = std::max(0.0, stats->native_fps);
     const unsigned speedPct = static_cast<unsigned>(std::max(0.0, stats->emu_speed_pct));
 
-    _primaryLabel.text = [NSString stringWithFormat:@"%.1f FPS · %u%% · %u× · %s", fps, speedPct,
-                                                    stats->resolution_scale ?: 1u, mode];
+    _primaryLabel.text = [NSString stringWithFormat:@"%.1f FPS · %u%% · %u× · %s · %s", fps, speedPct,
+                                                    stats->resolution_scale ?: 1u, mode, metalApi];
     _primaryLabel.textColor = (fps > 0.0) ? AzaharMetalFpsColor(fps)
                                           : [UIColor colorWithWhite:0.90 alpha:1.0];
     _timingLabel.text =

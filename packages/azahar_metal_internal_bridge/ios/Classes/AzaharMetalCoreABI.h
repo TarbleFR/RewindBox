@@ -102,6 +102,7 @@ enum NeoAzaharMetalStatFlags {
   NEO_N3DS_STAT_DYNARMIC_FLUSHED     = 1u << 4, /* Dynarmic icache flush observed (blocks emitted) */
   NEO_N3DS_STAT_NEW_3DS              = 1u << 5, /* New 3DS 4-core model active */
   NEO_N3DS_STAT_SHADERS_ACCURATE_MUL = 1u << 6, /* shaders_accurate_mul enabled */
+  NEO_N3DS_STAT_METAL4_ACTIVE        = 1u << 7, /* Apple Metal 4 native pipeline active (iOS 26+) */
 };
 
 typedef struct NeoAzaharMetalStats {

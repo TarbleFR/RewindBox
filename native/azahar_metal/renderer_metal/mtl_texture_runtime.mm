@@ -149,6 +149,7 @@ void Handle::Create(u32 w, u32 h, u32 lvls, TextureType type, MTLPixelFormat for
         height = static_cast<u32>(texture.height);
         levels = static_cast<u32>(texture.mipmapLevelCount);
         layers = is_cube ? 6u : 1u;
+        instance.RegisterAllocation(texture);
     }
 }
 
@@ -158,6 +159,7 @@ id<MTLTexture> Handle::StencilView() noexcept {
     }
     if (!stencil_view && texture.storageMode != MTLStorageModeMemoryless) {
         stencil_view = [texture newTextureViewWithPixelFormat:MTLPixelFormatX32_Stencil8];
+        instance.RegisterAllocation(stencil_view);
     }
     return stencil_view;
 }
@@ -168,15 +170,25 @@ id<MTLTexture> Handle::StorageView() noexcept {
     }
     if (!storage_view && texture.pixelFormat == MTLPixelFormatRGBA8Unorm) {
         storage_view = [texture newTextureViewWithPixelFormat:MTLPixelFormatR32Uint];
+        instance.RegisterAllocation(storage_view);
     }
     return storage_view ? storage_view : texture;
 }
 
 void Handle::Destroy() {
     @autoreleasepool {
-        storage_view = nil;
-        stencil_view = nil;
-        texture = nil;
+        if (storage_view) {
+            instance.UnregisterAllocation(storage_view);
+            storage_view = nil;
+        }
+        if (stencil_view) {
+            instance.UnregisterAllocation(stencil_view);
+            stencil_view = nil;
+        }
+        if (texture) {
+            instance.UnregisterAllocation(texture);
+            texture = nil;
+        }
         width = 0;
         height = 0;
         levels = 0;
@@ -202,6 +214,7 @@ TextureRuntime::TextureRuntime(const Instance& instance_, Scheduler& scheduler_,
             if (pre_stage_buffer) {
                 pre_stage_buffer.label = @"AzaharMetal.D24S8PreStageRing";
                 pre_stage_mapped = static_cast<u8*>([pre_stage_buffer contents]);
+                instance.RegisterAllocation(pre_stage_buffer);
             }
         }
     }
@@ -213,9 +226,18 @@ TextureRuntime::~TextureRuntime() {
     Finish();
     @autoreleasepool {
         pending_depth_copies.clear();
+        if (pre_stage_buffer) {
+            instance.UnregisterAllocation(pre_stage_buffer);
+            pre_stage_buffer = nil;
+        }
         pre_stage_mapped = nullptr;
-        pre_stage_buffer = nil;
+        for (const auto& r : retired_textures) {
+            if (r.tex) {
+                instance.UnregisterAllocation(r.tex);
+            }
+        }
         retired_textures.clear();
+        instance.CommitResidencyIfNeeded();
     }
 }
 
@@ -427,54 +449,70 @@ void TextureRuntime::ExecutePendingDeferredDepthCopies() {
     for (const DeferredDepthCopy& item : batch) {
         if (!item.src_tex || !item.dst_tex) continue;
         @autoreleasepool {
-            id<MTLCommandBuffer> cmd = scheduler.CommandBuffer();
-            if (!cmd) continue;
-            id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
-            blit.label = @"AzaharMetal.DeferredDepthCopy";
-            const u32 src_slices = (item.src_tex.textureType == MTLTextureTypeCube)
-                                       ? 6u
-                                       : static_cast<u32>(std::max<NSUInteger>(
-                                             1u, item.src_tex.arrayLength));
-            const u32 dst_slices = (item.dst_tex.textureType == MTLTextureTypeCube)
-                                       ? 6u
-                                       : static_cast<u32>(std::max<NSUInteger>(
-                                             1u, item.dst_tex.arrayLength));
-            for (u32 k = 0; k < item.copy_count; ++k) {
-                const auto& copy = item.copies[k];
-                if (copy.src_level >= item.src_tex.mipmapLevelCount ||
-                    copy.dst_level >= item.dst_tex.mipmapLevelCount ||
-                    copy.src_layer >= src_slices || copy.dst_layer >= dst_slices) {
-                    continue;
+            const auto encode_deferred_copy = [&](auto enc) {
+                const u32 src_slices = (item.src_tex.textureType == MTLTextureTypeCube)
+                                           ? 6u
+                                           : static_cast<u32>(std::max<NSUInteger>(
+                                                 1u, item.src_tex.arrayLength));
+                const u32 dst_slices = (item.dst_tex.textureType == MTLTextureTypeCube)
+                                           ? 6u
+                                           : static_cast<u32>(std::max<NSUInteger>(
+                                                 1u, item.dst_tex.arrayLength));
+                for (u32 k = 0; k < item.copy_count; ++k) {
+                    const auto& copy = item.copies[k];
+                    if (copy.src_level >= item.src_tex.mipmapLevelCount ||
+                        copy.dst_level >= item.dst_tex.mipmapLevelCount ||
+                        copy.src_layer >= src_slices || copy.dst_layer >= dst_slices) {
+                        continue;
+                    }
+                    const u32 sw =
+                        std::max<u32>(1u, static_cast<u32>(item.src_tex.width) >> copy.src_level);
+                    const u32 sh =
+                        std::max<u32>(1u, static_cast<u32>(item.src_tex.height) >> copy.src_level);
+                    const u32 dw =
+                        std::max<u32>(1u, static_cast<u32>(item.dst_tex.width) >> copy.dst_level);
+                    const u32 dh =
+                        std::max<u32>(1u, static_cast<u32>(item.dst_tex.height) >> copy.dst_level);
+                    if (copy.src_offset.x >= sw || copy.src_offset.y >= sh ||
+                        copy.dst_offset.x >= dw || copy.dst_offset.y >= dh) {
+                        continue;
+                    }
+                    const u32 cw = std::min(
+                        {copy.extent.width, sw - copy.src_offset.x, dw - copy.dst_offset.x});
+                    const u32 ch = std::min(
+                        {copy.extent.height, sh - copy.src_offset.y, dh - copy.dst_offset.y});
+                    if (cw == 0 || ch == 0) continue;
+                    [enc copyFromTexture:item.src_tex
+                             sourceSlice:copy.src_layer
+                             sourceLevel:copy.src_level
+                            sourceOrigin:MTLOriginMake(copy.src_offset.x, copy.src_offset.y, 0)
+                              sourceSize:MTLSizeMake(cw, ch, 1)
+                               toTexture:item.dst_tex
+                        destinationSlice:copy.dst_layer
+                        destinationLevel:copy.dst_level
+                       destinationOrigin:MTLOriginMake(copy.dst_offset.x, copy.dst_offset.y, 0)];
                 }
-                const u32 sw =
-                    std::max<u32>(1u, static_cast<u32>(item.src_tex.width) >> copy.src_level);
-                const u32 sh =
-                    std::max<u32>(1u, static_cast<u32>(item.src_tex.height) >> copy.src_level);
-                const u32 dw =
-                    std::max<u32>(1u, static_cast<u32>(item.dst_tex.width) >> copy.dst_level);
-                const u32 dh =
-                    std::max<u32>(1u, static_cast<u32>(item.dst_tex.height) >> copy.dst_level);
-                if (copy.src_offset.x >= sw || copy.src_offset.y >= sh ||
-                    copy.dst_offset.x >= dw || copy.dst_offset.y >= dh) {
-                    continue;
+            };
+            if (instance.IsMetal4Active()) {
+#if RB_HAS_METAL4_SDK
+                if (@available(iOS 26.0, *)) {
+                    id<MTL4ComputeCommandEncoder> enc4 =
+                        (id<MTL4ComputeCommandEncoder>)scheduler.BeginComputeOrBlit4(
+                            @"AzaharMetal.DeferredDepthCopy4");
+                    if (!enc4) continue;
+                    encode_deferred_copy(enc4);
+                    scheduler.EndComputeOrBlit4(enc4);
                 }
-                const u32 cw = std::min(
-                    {copy.extent.width, sw - copy.src_offset.x, dw - copy.dst_offset.x});
-                const u32 ch = std::min(
-                    {copy.extent.height, sh - copy.src_offset.y, dh - copy.dst_offset.y});
-                if (cw == 0 || ch == 0) continue;
-                [blit copyFromTexture:item.src_tex
-                          sourceSlice:copy.src_layer
-                          sourceLevel:copy.src_level
-                         sourceOrigin:MTLOriginMake(copy.src_offset.x, copy.src_offset.y, 0)
-                           sourceSize:MTLSizeMake(cw, ch, 1)
-                            toTexture:item.dst_tex
-                     destinationSlice:copy.dst_layer
-                     destinationLevel:copy.dst_level
-                    destinationOrigin:MTLOriginMake(copy.dst_offset.x, copy.dst_offset.y, 0)];
+#endif
+            } else {
+                id<MTLCommandBuffer> cmd = scheduler.CommandBuffer();
+                if (!cmd) continue;
+                id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
+                blit.label = @"AzaharMetal.DeferredDepthCopy";
+                encode_deferred_copy(blit);
+                [blit endEncoding];
+                scheduler.NoteNonPassCommand();
             }
-            [blit endEncoding];
-            scheduler.NoteNonPassCommand();
         }
         if (item.want_pre_stage) {
             if (auto state = item.dst_pre_stage.lock()) {
@@ -522,6 +560,8 @@ void TextureRuntime::Finish() {
 
 void TextureRuntime::RetireTexture(id<MTLTexture> tex) {
     if (!tex) return;
+    // Retain residency across retirement until `retire_tick <= free_tick`.
+    instance.RegisterAllocation(tex);
     // Tag with CurrentTick() only when an uncommitted command buffer is open (it may reference
     // `tex`, or a kept-open PresentWithoutEndingPass may precede it on the serial queue). When
     // idle, only ticks <= LastSubmittedTick() can reference `tex`, so ClearAll/HandleMemoryWarning
@@ -536,14 +576,25 @@ void TextureRuntime::ReleaseRetired() {
     const u64 free_tick = GetResourceFreeTick();
     @autoreleasepool {
         auto it = std::remove_if(retired_textures.begin(), retired_textures.end(),
-                                 [free_tick](const RetiredTexture& r) { return r.tick <= free_tick; });
+                                 [&](const RetiredTexture& r) {
+                                     if (r.tick <= free_tick) {
+                                         if (r.tex) {
+                                             instance.UnregisterAllocation(r.tex);
+                                         }
+                                         return true;
+                                     }
+                                     return false;
+                                 });
         retired_textures.erase(it, retired_textures.end());
     }
 }
 
 TextureRuntime::PinnedTexture::~PinnedTexture() {
-    if (detached && texture && runtime) {
-        runtime->RetireTexture(texture);
+    if (texture && runtime) {
+        if (detached) {
+            runtime->RetireTexture(texture);
+        }
+        runtime->GetInstance().UnregisterAllocation(texture);
         texture = nil;
     }
 }
@@ -574,33 +625,51 @@ void TextureRuntime::DetachAndCopyForPartialWrite(Surface& surface) {
     surface.RotateSlot();
     renderpass_cache.EndRendering();
     @autoreleasepool {
-        id<MTLCommandBuffer> cmd = scheduler.CommandBuffer();
         id<MTLTexture> src_tex = old_pin ? old_pin->texture : nil;
         id<MTLTexture> dst_tex = surface.Texture();
-        if (cmd && src_tex && dst_tex && src_tex != dst_tex) {
-            id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
-            blit.label = @"AzaharMetal.DetachPartialCopy";
-            const u32 slices = (surface.texture_type == TextureType::CubeMap) ? 6u : 1u;
-            const u32 lvls =
-                static_cast<u32>(std::min(src_tex.mipmapLevelCount, dst_tex.mipmapLevelCount));
-            for (u32 slice = 0; slice < slices; ++slice) {
-                for (u32 lvl = 0; lvl < lvls; ++lvl) {
-                    const u32 mw = std::max<u32>(1u, static_cast<u32>(src_tex.width) >> lvl);
-                    const u32 mh = std::max<u32>(1u, static_cast<u32>(src_tex.height) >> lvl);
-                    [blit copyFromTexture:src_tex
-                              sourceSlice:slice
-                              sourceLevel:lvl
-                             sourceOrigin:MTLOriginMake(0, 0, 0)
-                               sourceSize:MTLSizeMake(mw, mh, 1)
-                                toTexture:dst_tex
-                         destinationSlice:slice
-                         destinationLevel:lvl
-                        destinationOrigin:MTLOriginMake(0, 0, 0)];
+        if (src_tex && dst_tex && src_tex != dst_tex) {
+            const auto encode_partial = [&](auto enc) {
+                const u32 slices = (surface.texture_type == TextureType::CubeMap) ? 6u : 1u;
+                const u32 lvls =
+                    static_cast<u32>(std::min(src_tex.mipmapLevelCount, dst_tex.mipmapLevelCount));
+                for (u32 slice = 0; slice < slices; ++slice) {
+                    for (u32 lvl = 0; lvl < lvls; ++lvl) {
+                        const u32 mw = std::max<u32>(1u, static_cast<u32>(src_tex.width) >> lvl);
+                        const u32 mh = std::max<u32>(1u, static_cast<u32>(src_tex.height) >> lvl);
+                        [enc copyFromTexture:src_tex
+                                 sourceSlice:slice
+                                 sourceLevel:lvl
+                                sourceOrigin:MTLOriginMake(0, 0, 0)
+                                  sourceSize:MTLSizeMake(mw, mh, 1)
+                                   toTexture:dst_tex
+                            destinationSlice:slice
+                            destinationLevel:lvl
+                           destinationOrigin:MTLOriginMake(0, 0, 0)];
+                    }
                 }
+            };
+            bool copied = false;
+            if (instance.IsMetal4Active()) {
+#if RB_HAS_METAL4_SDK
+                if (@available(iOS 26.0, *)) {
+                    if (id<MTL4ComputeCommandEncoder> enc4 =
+                            (id<MTL4ComputeCommandEncoder>)scheduler.BeginComputeOrBlit4(
+                                @"AzaharMetal.DetachPartialCopy4")) {
+                        encode_partial(enc4);
+                        scheduler.EndComputeOrBlit4(enc4);
+                        copied = true;
+                    }
+                }
+#endif
+            } else if (id<MTLCommandBuffer> cmd = scheduler.CommandBuffer()) {
+                id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
+                blit.label = @"AzaharMetal.DetachPartialCopy";
+                encode_partial(blit);
+                [blit endEncoding];
+                scheduler.NoteNonPassCommand();
+                copied = true;
             }
-            [blit endEncoding];
-            scheduler.NoteNonPassCommand();
-            if (old_pin) {
+            if (copied && old_pin) {
                 old_pin->last_read_tick = scheduler.CurrentTick();
             }
         }
@@ -874,47 +943,69 @@ bool TextureRuntime::CopyTextures(Surface& source, Surface& dest,
     }
 
     @autoreleasepool {
-        id<MTLCommandBuffer> cmd = scheduler.CommandBuffer();
-        if (!cmd) return false;
-        id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
-        blit.label = @"AzaharMetal.CopyTextures";
-        const u32 src_slices = (src_tex.textureType == MTLTextureTypeCube)
-                                   ? 6u
-                                   : static_cast<u32>(std::max<NSUInteger>(1u, src_tex.arrayLength));
-        const u32 dst_slices = (dst_tex.textureType == MTLTextureTypeCube)
-                                   ? 6u
-                                   : static_cast<u32>(std::max<NSUInteger>(1u, dst_tex.arrayLength));
-        for (const auto& copy : copies) {
-            if (copy.src_level >= src_tex.mipmapLevelCount ||
-                copy.dst_level >= dst_tex.mipmapLevelCount || copy.src_layer >= src_slices ||
-                copy.dst_layer >= dst_slices) {
-                continue;
+        const auto encode_copies = [&](auto enc) {
+            const u32 src_slices =
+                (src_tex.textureType == MTLTextureTypeCube)
+                    ? 6u
+                    : static_cast<u32>(std::max<NSUInteger>(1u, src_tex.arrayLength));
+            const u32 dst_slices =
+                (dst_tex.textureType == MTLTextureTypeCube)
+                    ? 6u
+                    : static_cast<u32>(std::max<NSUInteger>(1u, dst_tex.arrayLength));
+            for (const auto& copy : copies) {
+                if (copy.src_level >= src_tex.mipmapLevelCount ||
+                    copy.dst_level >= dst_tex.mipmapLevelCount || copy.src_layer >= src_slices ||
+                    copy.dst_layer >= dst_slices) {
+                    continue;
+                }
+                const u32 sw =
+                    std::max<u32>(1u, static_cast<u32>(src_tex.width) >> copy.src_level);
+                const u32 sh =
+                    std::max<u32>(1u, static_cast<u32>(src_tex.height) >> copy.src_level);
+                const u32 dw =
+                    std::max<u32>(1u, static_cast<u32>(dst_tex.width) >> copy.dst_level);
+                const u32 dh =
+                    std::max<u32>(1u, static_cast<u32>(dst_tex.height) >> copy.dst_level);
+                if (copy.src_offset.x >= sw || copy.src_offset.y >= sh ||
+                    copy.dst_offset.x >= dw || copy.dst_offset.y >= dh) {
+                    continue;
+                }
+                const u32 cw = std::min(
+                    {copy.extent.width, sw - copy.src_offset.x, dw - copy.dst_offset.x});
+                const u32 ch = std::min(
+                    {copy.extent.height, sh - copy.src_offset.y, dh - copy.dst_offset.y});
+                if (cw == 0 || ch == 0) continue;
+                [enc copyFromTexture:src_tex
+                         sourceSlice:copy.src_layer
+                         sourceLevel:copy.src_level
+                        sourceOrigin:MTLOriginMake(copy.src_offset.x, copy.src_offset.y, 0)
+                          sourceSize:MTLSizeMake(cw, ch, 1)
+                           toTexture:dst_tex
+                    destinationSlice:copy.dst_layer
+                    destinationLevel:copy.dst_level
+                   destinationOrigin:MTLOriginMake(copy.dst_offset.x, copy.dst_offset.y, 0)];
             }
-            const u32 sw = std::max<u32>(1u, static_cast<u32>(src_tex.width) >> copy.src_level);
-            const u32 sh = std::max<u32>(1u, static_cast<u32>(src_tex.height) >> copy.src_level);
-            const u32 dw = std::max<u32>(1u, static_cast<u32>(dst_tex.width) >> copy.dst_level);
-            const u32 dh = std::max<u32>(1u, static_cast<u32>(dst_tex.height) >> copy.dst_level);
-            if (copy.src_offset.x >= sw || copy.src_offset.y >= sh ||
-                copy.dst_offset.x >= dw || copy.dst_offset.y >= dh) {
-                continue;
+        };
+        if (instance.IsMetal4Active()) {
+#if RB_HAS_METAL4_SDK
+            if (@available(iOS 26.0, *)) {
+                id<MTL4ComputeCommandEncoder> enc4 =
+                    (id<MTL4ComputeCommandEncoder>)scheduler.BeginComputeOrBlit4(
+                        @"AzaharMetal.CopyTextures4");
+                if (!enc4) return false;
+                encode_copies(enc4);
+                scheduler.EndComputeOrBlit4(enc4);
             }
-            const u32 cw = std::min({copy.extent.width, sw - copy.src_offset.x,
-                                     dw - copy.dst_offset.x});
-            const u32 ch = std::min({copy.extent.height, sh - copy.src_offset.y,
-                                     dh - copy.dst_offset.y});
-            if (cw == 0 || ch == 0) continue;
-            [blit copyFromTexture:src_tex
-                      sourceSlice:copy.src_layer
-                      sourceLevel:copy.src_level
-                     sourceOrigin:MTLOriginMake(copy.src_offset.x, copy.src_offset.y, 0)
-                       sourceSize:MTLSizeMake(cw, ch, 1)
-                        toTexture:dst_tex
-                 destinationSlice:copy.dst_layer
-                 destinationLevel:copy.dst_level
-                destinationOrigin:MTLOriginMake(copy.dst_offset.x, copy.dst_offset.y, 0)];
+#endif
+        } else {
+            id<MTLCommandBuffer> cmd = scheduler.CommandBuffer();
+            if (!cmd) return false;
+            id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
+            blit.label = @"AzaharMetal.CopyTextures";
+            encode_copies(blit);
+            [blit endEncoding];
+            scheduler.NoteNonPassCommand();
         }
-        [blit endEncoding];
-        scheduler.NoteNonPassCommand();
     }
 
     // Series 13: asynchronously pre-stage learned small D24S8 readbacks (<= 64x64) into our
@@ -989,6 +1080,7 @@ bool TextureRuntime::BlitTextures(Surface& source, Surface& dest,
                 source.current_pin->texture = src_tex;
                 source.current_pin->width = source.GetScaledWidth();
                 source.current_pin->height = source.GetScaledHeight();
+                instance.RegisterAllocation(src_tex);
             }
             dest.deferred_blit = Surface::DeferredBlit{
                 .pin = source.current_pin,
@@ -1453,6 +1545,30 @@ void Surface::EnsureStencilMaterialized() {
     }
     runtime.renderpass_cache.EndRendering();
     @autoreleasepool {
+        if (instance.IsMetal4Active()) {
+#if RB_HAS_METAL4_SDK
+            if (@available(iOS 26.0, *)) {
+                id cb4 = scheduler.CommandBuffer4();
+                if (!cb4) return;
+                MTL4RenderPassDescriptor* rp = [[MTL4RenderPassDescriptor alloc] init];
+                rp.stencilAttachment.texture = tex;
+                rp.stencilAttachment.level = 0;
+                rp.stencilAttachment.slice = 0;
+                rp.stencilAttachment.loadAction = MTLLoadActionClear;
+                rp.stencilAttachment.clearStencil = clear_val;
+                rp.stencilAttachment.storeAction = MTLStoreActionStore;
+                id<MTL4RenderCommandEncoder> enc4 =
+                    [(id<MTL4CommandBuffer>)cb4 renderCommandEncoderWithDescriptor:rp];
+                if (!enc4) return;
+                enc4.label = @"AzaharMetal.MaterializeStencil4";
+                scheduler.EmitRenderPassEntryBarrier4(enc4);
+                [enc4 endEncoding];
+                scheduler.MarkGpuWrite4();
+                scheduler.NoteNonPassCommand();
+            }
+#endif
+            return;
+        }
         id<MTLCommandBuffer> cmd = scheduler.CommandBuffer();
         if (!cmd) return;
         // Stencil-only render pass: leaves the depth plane completely untouched!
@@ -1500,25 +1616,39 @@ bool Surface::EnsureShaderStorage(bool preserve_contents) {
         id<MTLTexture> new_tex = h.Texture();
         if (copy_old && new_tex) {
             @autoreleasepool {
-                if (id<MTLCommandBuffer> cmd = scheduler.CommandBuffer()) {
-                    id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
-                    blit.label = @"AzaharMetal.UpgradeShaderStorage";
+                const auto encode_upgrade = [&](auto enc) {
                     const u32 slices = (texture_type == TextureType::CubeMap) ? 6u : 1u;
                     for (u32 slice = 0; slice < slices; ++slice) {
                         for (u32 lvl = 0; lvl < lvls; ++lvl) {
                             const u32 mw = std::max<u32>(1u, w >> lvl);
                             const u32 mh = std::max<u32>(1u, hh >> lvl);
-                            [blit copyFromTexture:old_tex
-                                      sourceSlice:slice
-                                      sourceLevel:lvl
-                                     sourceOrigin:MTLOriginMake(0, 0, 0)
-                                       sourceSize:MTLSizeMake(mw, mh, 1)
-                                        toTexture:new_tex
-                                 destinationSlice:slice
-                                 destinationLevel:lvl
-                                destinationOrigin:MTLOriginMake(0, 0, 0)];
+                            [enc copyFromTexture:old_tex
+                                     sourceSlice:slice
+                                     sourceLevel:lvl
+                                    sourceOrigin:MTLOriginMake(0, 0, 0)
+                                      sourceSize:MTLSizeMake(mw, mh, 1)
+                                       toTexture:new_tex
+                                destinationSlice:slice
+                                destinationLevel:lvl
+                               destinationOrigin:MTLOriginMake(0, 0, 0)];
                         }
                     }
+                };
+                if (instance.IsMetal4Active()) {
+#if RB_HAS_METAL4_SDK
+                    if (@available(iOS 26.0, *)) {
+                        if (id<MTL4ComputeCommandEncoder> enc4 =
+                                (id<MTL4ComputeCommandEncoder>)scheduler.BeginComputeOrBlit4(
+                                    @"AzaharMetal.UpgradeShaderStorage4")) {
+                            encode_upgrade(enc4);
+                            scheduler.EndComputeOrBlit4(enc4);
+                        }
+                    }
+#endif
+                } else if (id<MTLCommandBuffer> cmd = scheduler.CommandBuffer()) {
+                    id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
+                    blit.label = @"AzaharMetal.UpgradeShaderStorage";
+                    encode_upgrade(blit);
                     [blit endEncoding];
                     scheduler.NoteNonPassCommand();
                 }
@@ -1603,21 +1733,41 @@ id<MTLTexture> Surface::CopyImageView() noexcept {
     id<MTLTexture> dst = handles[Type::Copy].Texture();
     runtime.renderpass_cache.EndRendering();
     @autoreleasepool {
-        id<MTLCommandBuffer> cmd = scheduler.CommandBuffer();
-        if (cmd && dst) {
-            id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
-            blit.label = @"AzaharMetal.FeedbackCopy";
-            [blit copyFromTexture:src
-                      sourceSlice:0
-                      sourceLevel:0
-                     sourceOrigin:MTLOriginMake(0, 0, 0)
-                       sourceSize:MTLSizeMake(src.width, src.height, 1)
-                        toTexture:dst
-                 destinationSlice:0
-                 destinationLevel:0
-                destinationOrigin:MTLOriginMake(0, 0, 0)];
-            [blit endEncoding];
-            scheduler.NoteNonPassCommand();
+        if (dst) {
+            if (instance.IsMetal4Active()) {
+#if RB_HAS_METAL4_SDK
+                if (@available(iOS 26.0, *)) {
+                    if (id<MTL4ComputeCommandEncoder> enc4 =
+                            (id<MTL4ComputeCommandEncoder>)scheduler.BeginComputeOrBlit4(
+                                @"AzaharMetal.FeedbackCopy4")) {
+                        [enc4 copyFromTexture:src
+                                  sourceSlice:0
+                                  sourceLevel:0
+                                 sourceOrigin:MTLOriginMake(0, 0, 0)
+                                   sourceSize:MTLSizeMake(src.width, src.height, 1)
+                                    toTexture:dst
+                             destinationSlice:0
+                             destinationLevel:0
+                            destinationOrigin:MTLOriginMake(0, 0, 0)];
+                        scheduler.EndComputeOrBlit4(enc4);
+                    }
+                }
+#endif
+            } else if (id<MTLCommandBuffer> cmd = scheduler.CommandBuffer()) {
+                id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
+                blit.label = @"AzaharMetal.FeedbackCopy";
+                [blit copyFromTexture:src
+                          sourceSlice:0
+                          sourceLevel:0
+                         sourceOrigin:MTLOriginMake(0, 0, 0)
+                           sourceSize:MTLSizeMake(src.width, src.height, 1)
+                            toTexture:dst
+                     destinationSlice:0
+                     destinationLevel:0
+                    destinationOrigin:MTLOriginMake(0, 0, 0)];
+                [blit endEncoding];
+                scheduler.NoteNonPassCommand();
+            }
         }
     }
     return dst;
@@ -1751,58 +1901,91 @@ void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
     if (rw == 0 || rh == 0) return;
 
     @autoreleasepool {
-        id<MTLCommandBuffer> cmd = scheduler.CommandBuffer();
-        if (!cmd) return;
-
         if (pixel_format == PixelFormat::D24S8) {
             const u64 required_bytes = static_cast<u64>(src_row_pixels) * rect.GetHeight() * 5u;
             if (staging.size < required_bytes) {
                 return;
             }
             const u32 stencil_rel = UnpackD24S8ToD32FS8(staging);
-            id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
-            blit.label = @"AzaharMetal.Upload";
-            [blit copyFromBuffer:runtime.upload_buffer.Handle()
-                    sourceOffset:upload.buffer_offset
-               sourceBytesPerRow:src_row_pixels * 4u
-             sourceBytesPerImage:src_row_pixels * rect.GetHeight() * 4u
-                      sourceSize:MTLSizeMake(rw, rh, 1)
-                       toTexture:dst
-                destinationSlice:0
-                destinationLevel:upload.texture_level
-               destinationOrigin:MTLOriginMake(rect.left, rect.bottom, 0)
-                         options:MTLBlitOptionDepthFromDepthStencil];
-            [blit copyFromBuffer:runtime.upload_buffer.Handle()
-                    sourceOffset:upload.buffer_offset + stencil_rel
-               sourceBytesPerRow:src_row_pixels
-             sourceBytesPerImage:src_row_pixels * rect.GetHeight()
-                      sourceSize:MTLSizeMake(rw, rh, 1)
-                       toTexture:dst
-                destinationSlice:0
-                destinationLevel:upload.texture_level
-               destinationOrigin:MTLOriginMake(rect.left, rect.bottom, 0)
-                         options:MTLBlitOptionStencilFromDepthStencil];
-            [blit endEncoding];
-            scheduler.NoteNonPassCommand();
+            const auto encode_d24s8_upload = [&](auto enc) {
+                [enc copyFromBuffer:runtime.upload_buffer.Handle()
+                        sourceOffset:upload.buffer_offset
+                   sourceBytesPerRow:src_row_pixels * 4u
+                 sourceBytesPerImage:src_row_pixels * rect.GetHeight() * 4u
+                          sourceSize:MTLSizeMake(rw, rh, 1)
+                           toTexture:dst
+                    destinationSlice:0
+                    destinationLevel:upload.texture_level
+                   destinationOrigin:MTLOriginMake(rect.left, rect.bottom, 0)
+                             options:MTLBlitOptionDepthFromDepthStencil];
+                [enc copyFromBuffer:runtime.upload_buffer.Handle()
+                        sourceOffset:upload.buffer_offset + stencil_rel
+                   sourceBytesPerRow:src_row_pixels
+                 sourceBytesPerImage:src_row_pixels * rect.GetHeight()
+                          sourceSize:MTLSizeMake(rw, rh, 1)
+                           toTexture:dst
+                    destinationSlice:0
+                    destinationLevel:upload.texture_level
+                   destinationOrigin:MTLOriginMake(rect.left, rect.bottom, 0)
+                             options:MTLBlitOptionStencilFromDepthStencil];
+            };
+            if (instance.IsMetal4Active()) {
+#if RB_HAS_METAL4_SDK
+                if (@available(iOS 26.0, *)) {
+                    id<MTL4ComputeCommandEncoder> enc4 =
+                        (id<MTL4ComputeCommandEncoder>)scheduler.BeginComputeOrBlit4(
+                            @"AzaharMetal.Upload4");
+                    if (!enc4) return;
+                    encode_d24s8_upload(enc4);
+                    scheduler.EndComputeOrBlit4(enc4);
+                }
+#endif
+            } else {
+                id<MTLCommandBuffer> cmd = scheduler.CommandBuffer();
+                if (!cmd) return;
+                id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
+                blit.label = @"AzaharMetal.Upload";
+                encode_d24s8_upload(blit);
+                [blit endEncoding];
+                scheduler.NoteNonPassCommand();
+            }
         } else {
             const u32 bpp = GetInternalBytesPerPixel();
             const u64 required_bytes = static_cast<u64>(src_row_pixels) * rh * bpp;
             if (staging.size < required_bytes) {
                 return;
             }
-            id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
-            blit.label = @"AzaharMetal.Upload";
-            [blit copyFromBuffer:runtime.upload_buffer.Handle()
-                    sourceOffset:upload.buffer_offset
-               sourceBytesPerRow:src_row_pixels * bpp
-             sourceBytesPerImage:src_row_pixels * rh * bpp
-                      sourceSize:MTLSizeMake(rw, rh, 1)
-                       toTexture:dst
-                destinationSlice:0
-                destinationLevel:upload.texture_level
-               destinationOrigin:MTLOriginMake(rect.left, rect.bottom, 0)];
-            [blit endEncoding];
-            scheduler.NoteNonPassCommand();
+            const auto encode_upload = [&](auto enc) {
+                [enc copyFromBuffer:runtime.upload_buffer.Handle()
+                        sourceOffset:upload.buffer_offset
+                   sourceBytesPerRow:src_row_pixels * bpp
+                 sourceBytesPerImage:src_row_pixels * rh * bpp
+                          sourceSize:MTLSizeMake(rw, rh, 1)
+                           toTexture:dst
+                    destinationSlice:0
+                    destinationLevel:upload.texture_level
+                   destinationOrigin:MTLOriginMake(rect.left, rect.bottom, 0)];
+            };
+            if (instance.IsMetal4Active()) {
+#if RB_HAS_METAL4_SDK
+                if (@available(iOS 26.0, *)) {
+                    id<MTL4ComputeCommandEncoder> enc4 =
+                        (id<MTL4ComputeCommandEncoder>)scheduler.BeginComputeOrBlit4(
+                            @"AzaharMetal.Upload4");
+                    if (!enc4) return;
+                    encode_upload(enc4);
+                    scheduler.EndComputeOrBlit4(enc4);
+                }
+#endif
+            } else {
+                id<MTLCommandBuffer> cmd = scheduler.CommandBuffer();
+                if (!cmd) return;
+                id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
+                blit.label = @"AzaharMetal.Upload";
+                encode_upload(blit);
+                [blit endEncoding];
+                scheduler.NoteNonPassCommand();
+            }
         }
     }
 
@@ -1842,22 +2025,38 @@ void Surface::UploadCustom(const VideoCore::Material* material, u32 level) {
         runtime.upload_buffer.Commit(sz);
 
         @autoreleasepool {
-            id<MTLCommandBuffer> cmd = scheduler.CommandBuffer();
-            if (!cmd) return;
-            id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
-            blit.label = @"AzaharMetal.UploadCustom";
             const u32 bytes_per_row = (h > 0) ? (sz / h) : sz;
-            [blit copyFromBuffer:runtime.upload_buffer.Handle()
-                    sourceOffset:offset
-               sourceBytesPerRow:bytes_per_row
-             sourceBytesPerImage:sz
-                      sourceSize:MTLSizeMake(w, h, 1)
-                       toTexture:dst
-                destinationSlice:0
-                destinationLevel:level
-               destinationOrigin:MTLOriginMake(0, 0, 0)];
-            [blit endEncoding];
-            scheduler.NoteNonPassCommand();
+            const auto encode_custom = [&](auto enc) {
+                [enc copyFromBuffer:runtime.upload_buffer.Handle()
+                        sourceOffset:offset
+                   sourceBytesPerRow:bytes_per_row
+                 sourceBytesPerImage:sz
+                          sourceSize:MTLSizeMake(w, h, 1)
+                           toTexture:dst
+                    destinationSlice:0
+                    destinationLevel:level
+                   destinationOrigin:MTLOriginMake(0, 0, 0)];
+            };
+            if (instance.IsMetal4Active()) {
+#if RB_HAS_METAL4_SDK
+                if (@available(iOS 26.0, *)) {
+                    id<MTL4ComputeCommandEncoder> enc4 =
+                        (id<MTL4ComputeCommandEncoder>)scheduler.BeginComputeOrBlit4(
+                            @"AzaharMetal.UploadCustom4");
+                    if (!enc4) return;
+                    encode_custom(enc4);
+                    scheduler.EndComputeOrBlit4(enc4);
+                }
+#endif
+            } else {
+                id<MTLCommandBuffer> cmd = scheduler.CommandBuffer();
+                if (!cmd) return;
+                id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
+                blit.label = @"AzaharMetal.UploadCustom";
+                encode_custom(blit);
+                [blit endEncoding];
+                scheduler.NoteNonPassCommand();
+            }
         }
     };
 
@@ -2085,22 +2284,39 @@ void Surface::Download(const VideoCore::BufferTextureCopy& download,
     if (staging.size < static_cast<u64>(dst_row_pixels) * rh * bpp) return;
 
     @autoreleasepool {
-        id<MTLCommandBuffer> cmd = scheduler.CommandBuffer();
-        if (!cmd) return;
-        id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
-        blit.label = @"AzaharMetal.Download";
-        [blit copyFromTexture:src
-                  sourceSlice:0
-                  sourceLevel:download.texture_level
-                 sourceOrigin:MTLOriginMake(rect.left, rect.bottom, 0)
-                   sourceSize:MTLSizeMake(rw, rh, 1)
-                     toBuffer:runtime.download_buffer.Handle()
-            destinationOffset:download.buffer_offset
-       destinationBytesPerRow:dst_row_pixels * bpp
-     destinationBytesPerImage:dst_row_pixels * rh * bpp];
-        [blit endEncoding];
-        scheduler.NoteNonPassCommand();
-        encoded = true;
+        const auto encode_download = [&](auto enc) {
+            [enc copyFromTexture:src
+                      sourceSlice:0
+                      sourceLevel:download.texture_level
+                     sourceOrigin:MTLOriginMake(rect.left, rect.bottom, 0)
+                       sourceSize:MTLSizeMake(rw, rh, 1)
+                         toBuffer:runtime.download_buffer.Handle()
+                destinationOffset:download.buffer_offset
+           destinationBytesPerRow:dst_row_pixels * bpp
+         destinationBytesPerImage:dst_row_pixels * rh * bpp];
+        };
+        if (instance.IsMetal4Active()) {
+#if RB_HAS_METAL4_SDK
+            if (@available(iOS 26.0, *)) {
+                id<MTL4ComputeCommandEncoder> enc4 =
+                    (id<MTL4ComputeCommandEncoder>)scheduler.BeginComputeOrBlit4(
+                        @"AzaharMetal.Download4");
+                if (!enc4) return;
+                encode_download(enc4);
+                scheduler.EndComputeOrBlit4(enc4);
+                encoded = true;
+            }
+#endif
+        } else {
+            id<MTLCommandBuffer> cmd = scheduler.CommandBuffer();
+            if (!cmd) return;
+            id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
+            blit.label = @"AzaharMetal.Download";
+            encode_download(blit);
+            [blit endEncoding];
+            scheduler.NoteNonPassCommand();
+            encoded = true;
+        }
     }
 }
 
@@ -2207,6 +2423,7 @@ Sampler::Sampler(TextureRuntime& runtime, const VideoCore::SamplerParams& params
         desc.lodMaxClamp = lod_max;
         desc.normalizedCoordinates = YES;
         desc.maxAnisotropy = 1;
+        desc.supportArgumentBuffers = YES;
         sampler = [dev newSamplerStateWithDescriptor:desc];
     }
 }

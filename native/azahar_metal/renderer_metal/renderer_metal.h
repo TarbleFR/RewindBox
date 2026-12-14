@@ -150,14 +150,13 @@ private:
     void LimitFramesAheadOfGpu() override;
 
 #ifdef __OBJC__
-    void DrawSingleScreen(id<MTLRenderCommandEncoder> enc, u32 screen_id, float x, float y,
-                          float w, float h, Layout::DisplayOrientation orientation);
-    void DrawSingleScreenStereo(id<MTLRenderCommandEncoder> enc, u32 screen_id_l, u32 screen_id_r,
-                                float x, float y, float w, float h,
-                                Layout::DisplayOrientation orientation);
-    void DrawTopScreen(id<MTLRenderCommandEncoder> enc, const Layout::FramebufferLayout& layout,
+    void DrawSingleScreen(id enc, u32 screen_id, float x, float y, float w, float h,
+                          Layout::DisplayOrientation orientation);
+    void DrawSingleScreenStereo(id enc, u32 screen_id_l, u32 screen_id_r, float x, float y, float w,
+                                float h, Layout::DisplayOrientation orientation);
+    void DrawTopScreen(id enc, const Layout::FramebufferLayout& layout,
                        const Common::Rectangle<u32>& top_screen);
-    void DrawBottomScreen(id<MTLRenderCommandEncoder> enc, const Layout::FramebufferLayout& layout,
+    void DrawBottomScreen(id enc, const Layout::FramebufferLayout& layout,
                           const Common::Rectangle<u32>& bottom_screen);
 #endif
 

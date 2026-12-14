@@ -56,6 +56,7 @@ struct PerfSnapshot {
     bool is_new_3ds{false};
     bool shaders_accurate_mul{true};
     bool memoryless_depth{false};
+    bool metal4_active{false};
 };
 
 class LiveDebugLogger {
@@ -65,7 +66,7 @@ public:
 
     void Open(const std::string& log_path, u32 resolution_scale, bool jit_active,
               bool fastinterp_active, bool shader_jit_active, bool is_new_3ds,
-              bool shaders_accurate_mul, const std::string& gpu_name,
+              bool shaders_accurate_mul, bool metal4_active, const std::string& gpu_name,
               const std::string& gpu_family);
     void Close();
 
@@ -136,6 +137,7 @@ private:
     bool shader_jit_active{false};
     bool is_new_3ds{false};
     bool shaders_accurate_mul{true};
+    bool metal4_active{false};
 
     // Owned exclusively by AzaharMetal.Emu (zero mutex lock on the per-frame fast path)
     std::chrono::steady_clock::time_point window_start{};

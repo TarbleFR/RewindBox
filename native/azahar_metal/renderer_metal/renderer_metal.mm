@@ -75,12 +75,22 @@ RendererMetal::~RendererMetal() {
         for (auto& info : screen_infos) {
             info.active_pin.reset();
             for (auto& t : info.texture.textures) {
-                t = nil;
+                if (t) {
+                    instance.UnregisterAllocation(t);
+                    t = nil;
+                }
             }
             for (auto& st : info.solid_textures) {
-                st = nil;
+                if (st) {
+                    instance.UnregisterAllocation(st);
+                    st = nil;
+                }
             }
             info.display_texture = nil;
+        }
+        if (blank_screen_texture) {
+            instance.UnregisterAllocation(blank_screen_texture);
+            blank_screen_texture = nil;
         }
         present_pso_normal = nil;
         present_pso_bicubic = nil;
@@ -88,9 +98,9 @@ RendererMetal::~RendererMetal() {
         present_pso_interlaced = nil;
         present_sampler_linear = nil;
         present_sampler_nearest = nil;
-        blank_screen_texture = nil;
         main_layer = nil;
         secondary_layer = nil;
+        instance.CommitResidencyIfNeeded();
     }
 }
 
@@ -98,7 +108,8 @@ void RendererMetal::ConfigureLiveDebug(const std::string& log_path, u32 scale, b
                                        bool fastinterp_active, bool shader_jit_active,
                                        bool is_new_3ds, bool shaders_accurate_mul) {
     live_debug.Open(log_path, scale, jit_active, fastinterp_active, shader_jit_active, is_new_3ds,
-                    shaders_accurate_mul, instance.GetDeviceName(), instance.GetGPUFamilyName());
+                    shaders_accurate_mul, instance.IsMetal4Active(), instance.GetDeviceName(),
+                    instance.GetGPUFamilyName());
     instance.SetDiagnosticCallback([this](const char* tag, const std::string& message) {
         live_debug.LogEvent(tag, message);
     });
@@ -171,6 +182,7 @@ void RendererMetal::ConfigureLayer(bool secondary) {
         } else {
             dispatch_sync(dispatch_get_main_queue(), apply_layer_props);
         }
+        instance.AttachLayerResidencySet(layer);
 
         if (secondary) {
             secondary_layer = layer;
@@ -191,13 +203,6 @@ void RendererMetal::BuildPipelines() {
         id<MTLLibrary> lib = instance.GetDefaultLibrary();
         if (!dev || !lib) return;
 
-        id<MTLFunction> vert = [lib newFunctionWithName:@"metal_present_vert"];
-        id<MTLFunction> frag_normal = [lib newFunctionWithName:@"metal_present_frag"];
-        id<MTLFunction> frag_bicubic = [lib newFunctionWithName:@"metal_present_bicubic_frag"];
-        id<MTLFunction> frag_anaglyph = [lib newFunctionWithName:@"metal_present_anaglyph_frag"];
-        id<MTLFunction> frag_interlaced =
-            [lib newFunctionWithName:@"metal_present_interlaced_frag"];
-
         MTLVertexDescriptor* vd = [MTLVertexDescriptor vertexDescriptor];
         vd.layouts[0].stride = sizeof(ScreenRectVertex);
         vd.attributes[0].format = MTLVertexFormatFloat2;
@@ -207,27 +212,69 @@ void RendererMetal::BuildPipelines() {
         vd.attributes[1].offset = offsetof(ScreenRectVertex, tex_coord);
         vd.attributes[1].bufferIndex = 0;
 
-        auto make_pso = [&](id<MTLFunction> frag) -> id<MTLRenderPipelineState> {
-            if (!vert || !frag) return nil;
-            MTLRenderPipelineDescriptor* desc = [[MTLRenderPipelineDescriptor alloc] init];
-            desc.vertexFunction = vert;
-            desc.fragmentFunction = frag;
-            desc.vertexDescriptor = vd;
-            desc.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
-            NSError* err = nil;
-            return [dev newRenderPipelineStateWithDescriptor:desc error:&err];
-        };
+        if (instance.IsMetal4Active()) {
+#if RB_HAS_METAL4_SDK
+            if (@available(iOS 26.0, *)) {
+                id<MTL4Compiler> comp4 = (id<MTL4Compiler>)instance.GetCompiler4();
+                auto make_pso4 = [&](NSString* frag_name) -> id<MTLRenderPipelineState> {
+                    if (!comp4 || !frag_name) return nil;
+                    MTL4LibraryFunctionDescriptor* vfd =
+                        [[MTL4LibraryFunctionDescriptor alloc] init];
+                    vfd.library = lib;
+                    vfd.name = @"metal_present_vert";
+                    MTL4LibraryFunctionDescriptor* ffd =
+                        [[MTL4LibraryFunctionDescriptor alloc] init];
+                    ffd.library = lib;
+                    ffd.name = frag_name;
+                    MTL4RenderPipelineDescriptor* desc4 =
+                        [[MTL4RenderPipelineDescriptor alloc] init];
+                    desc4.vertexFunctionDescriptor = vfd;
+                    desc4.fragmentFunctionDescriptor = ffd;
+                    desc4.vertexDescriptor = vd;
+                    desc4.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+                    NSError* err = nil;
+                    return [comp4 newRenderPipelineStateWithDescriptor:desc4
+                                                   compilerTaskOptions:nil
+                                                                 error:&err];
+                };
+                present_pso_normal = make_pso4(@"metal_present_frag");
+                present_pso_bicubic = make_pso4(@"metal_present_bicubic_frag");
+                present_pso_anaglyph = make_pso4(@"metal_present_anaglyph_frag");
+                present_pso_interlaced = make_pso4(@"metal_present_interlaced_frag");
+            }
+#endif
+        } else {
+            id<MTLFunction> vert = [lib newFunctionWithName:@"metal_present_vert"];
+            id<MTLFunction> frag_normal = [lib newFunctionWithName:@"metal_present_frag"];
+            id<MTLFunction> frag_bicubic = [lib newFunctionWithName:@"metal_present_bicubic_frag"];
+            id<MTLFunction> frag_anaglyph =
+                [lib newFunctionWithName:@"metal_present_anaglyph_frag"];
+            id<MTLFunction> frag_interlaced =
+                [lib newFunctionWithName:@"metal_present_interlaced_frag"];
 
-        present_pso_normal = make_pso(frag_normal);
-        present_pso_bicubic = make_pso(frag_bicubic);
-        present_pso_anaglyph = make_pso(frag_anaglyph);
-        present_pso_interlaced = make_pso(frag_interlaced);
+            auto make_pso = [&](id<MTLFunction> frag) -> id<MTLRenderPipelineState> {
+                if (!vert || !frag) return nil;
+                MTLRenderPipelineDescriptor* desc = [[MTLRenderPipelineDescriptor alloc] init];
+                desc.vertexFunction = vert;
+                desc.fragmentFunction = frag;
+                desc.vertexDescriptor = vd;
+                desc.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+                NSError* err = nil;
+                return [dev newRenderPipelineStateWithDescriptor:desc error:&err];
+            };
+
+            present_pso_normal = make_pso(frag_normal);
+            present_pso_bicubic = make_pso(frag_bicubic);
+            present_pso_anaglyph = make_pso(frag_anaglyph);
+            present_pso_interlaced = make_pso(frag_interlaced);
+        }
 
         MTLSamplerDescriptor* smp = [[MTLSamplerDescriptor alloc] init];
         smp.sAddressMode = MTLSamplerAddressModeClampToEdge;
         smp.tAddressMode = MTLSamplerAddressModeClampToEdge;
         smp.minFilter = MTLSamplerMinMagFilterLinear;
         smp.magFilter = MTLSamplerMinMagFilterLinear;
+        smp.supportArgumentBuffers = YES;
         present_sampler_linear = [dev newSamplerStateWithDescriptor:smp];
 
         smp.minFilter = MTLSamplerMinMagFilterNearest;
@@ -250,6 +297,7 @@ void RendererMetal::BuildPipelines() {
                                     mipmapLevel:0
                                       withBytes:&black_px
                                     bytesPerRow:4u];
+            instance.RegisterAllocation(blank_screen_texture);
         }
     }
 }
@@ -272,7 +320,11 @@ void RendererMetal::ConfigureFramebufferTexture(TextureInfo& texture,
         // Triple-buffer fallback CPU upload textures to match 3 frames in flight and eliminate
         // CPU replaceRegion / GPU Present read hazards!
         for (auto& slot : texture.textures) {
+            if (slot) {
+                instance.UnregisterAllocation(slot);
+            }
             slot = [dev newTextureWithDescriptor:desc];
+            instance.RegisterAllocation(slot);
         }
         texture.ring_index = 0;
         texture.width = w;
@@ -286,13 +338,36 @@ void RendererMetal::FillScreen(Common::Vec3<u8> color, TextureInfo& texture) {
     if (!dst) return;
     renderpass_cache.EndRendering();
     @autoreleasepool {
+        const MTLClearColor cc =
+            MTLClearColorMake(color.r() / 255.0, color.g() / 255.0, color.b() / 255.0, 1.0);
+        if (instance.IsMetal4Active()) {
+#if RB_HAS_METAL4_SDK
+            if (@available(iOS 26.0, *)) {
+                id cb4 = scheduler.CommandBuffer4();
+                if (!cb4) return;
+                MTL4RenderPassDescriptor* rp = [[MTL4RenderPassDescriptor alloc] init];
+                rp.colorAttachments[0].texture = dst;
+                rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+                rp.colorAttachments[0].clearColor = cc;
+                rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+                id<MTL4RenderCommandEncoder> enc4 =
+                    [(id<MTL4CommandBuffer>)cb4 renderCommandEncoderWithDescriptor:rp];
+                if (!enc4) return;
+                enc4.label = @"AzaharMetal.FillScreen4";
+                scheduler.EmitRenderPassEntryBarrier4(enc4);
+                [enc4 endEncoding];
+                scheduler.MarkGpuWrite4();
+                scheduler.NoteNonPassCommand();
+            }
+#endif
+            return;
+        }
         id<MTLCommandBuffer> cmd = scheduler.CommandBuffer();
         if (!cmd) return;
         MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
         rp.colorAttachments[0].texture = dst;
         rp.colorAttachments[0].loadAction = MTLLoadActionClear;
-        rp.colorAttachments[0].clearColor =
-            MTLClearColorMake(color.r() / 255.0, color.g() / 255.0, color.b() / 255.0, 1.0);
+        rp.colorAttachments[0].clearColor = cc;
         rp.colorAttachments[0].storeAction = MTLStoreActionStore;
         id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:rp];
         enc.label = @"AzaharMetal.FillScreen";
@@ -479,14 +554,13 @@ void RendererMetal::PrepareRendertarget() {
     }
 }
 
-void RendererMetal::DrawSingleScreen(id<MTLRenderCommandEncoder> enc, u32 screen_id, float x,
-                                     float y, float w, float h,
+void RendererMetal::DrawSingleScreen(id enc, u32 screen_id, float x, float y, float w, float h,
                                      Layout::DisplayOrientation orientation) {
     DrawSingleScreenStereo(enc, screen_id, screen_id, x, y, w, h, orientation);
 }
 
-void RendererMetal::DrawSingleScreenStereo(id<MTLRenderCommandEncoder> enc, u32 screen_id_l,
-                                           u32 screen_id_r, float x, float y, float w, float h,
+void RendererMetal::DrawSingleScreenStereo(id enc, u32 screen_id_l, u32 screen_id_r, float x,
+                                           float y, float w, float h,
                                            Layout::DisplayOrientation orientation) {
     const auto& info = screen_infos[screen_id_l];
     const auto& tc = info.texcoords;
@@ -548,16 +622,41 @@ void RendererMetal::DrawSingleScreenStereo(id<MTLRenderCommandEncoder> enc, u32 
     const f32 v_hi = (v_min + hv <= v_max - hv) ? (v_max - hv) : (v_min + v_max) * 0.5f;
     draw_info.uv_bounds = Common::Vec4f{u_lo, v_lo, u_hi, v_hi};
 
+    if (instance.IsMetal4Active()) {
+#if RB_HAS_METAL4_SDK
+        if (@available(iOS 26.0, *)) {
+            auto [v_addr, v_ptr] = scheduler.AllocateInline4(sizeof(verts));
+            auto [u_addr, u_ptr] = scheduler.AllocateInline4(sizeof(draw_info));
+            if (v_ptr && u_ptr) {
+                std::memcpy(v_ptr, verts.data(), sizeof(verts));
+                std::memcpy(u_ptr, &draw_info, sizeof(draw_info));
+                id<MTL4ArgumentTable> vs_tbl =
+                    (id<MTL4ArgumentTable>)scheduler.PresentVsArgTable();
+                id<MTL4ArgumentTable> fs_tbl =
+                    (id<MTL4ArgumentTable>)scheduler.PresentFsArgTable();
+                [vs_tbl setAddress:v_addr atIndex:0];
+                [vs_tbl setAddress:u_addr atIndex:1];
+                [fs_tbl setAddress:u_addr atIndex:1];
+                [(id<MTL4RenderCommandEncoder>)enc drawPrimitives:MTLPrimitiveTypeTriangleStrip
+                                                      vertexStart:0
+                                                      vertexCount:4
+                                                    instanceCount:1];
+            }
+        }
+#endif
+        return;
+    }
+
     // Use setVertexBytes (64 bytes inline) instead of mapping a ring buffer inside an open
     // present render encoder — avoids mid-encoder scheduler.Flush() crash on ring wrap-around!
-    [enc setVertexBytes:verts.data() length:sizeof(verts) atIndex:0];
-    [enc setVertexBytes:&draw_info length:sizeof(draw_info) atIndex:1];
-    [enc setFragmentBytes:&draw_info length:sizeof(draw_info) atIndex:1];
-    [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+    id<MTLRenderCommandEncoder> enc3 = (id<MTLRenderCommandEncoder>)enc;
+    [enc3 setVertexBytes:verts.data() length:sizeof(verts) atIndex:0];
+    [enc3 setVertexBytes:&draw_info length:sizeof(draw_info) atIndex:1];
+    [enc3 setFragmentBytes:&draw_info length:sizeof(draw_info) atIndex:1];
+    [enc3 drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
 }
 
-void RendererMetal::DrawTopScreen(id<MTLRenderCommandEncoder> enc,
-                                  const Layout::FramebufferLayout& layout,
+void RendererMetal::DrawTopScreen(id enc, const Layout::FramebufferLayout& layout,
                                   const Common::Rectangle<u32>& top) {
     if (!layout.top_screen_enabled || top.GetWidth() == 0 || top.GetHeight() == 0) {
         return;
@@ -615,8 +714,7 @@ void RendererMetal::DrawTopScreen(id<MTLRenderCommandEncoder> enc,
     }
 }
 
-void RendererMetal::DrawBottomScreen(id<MTLRenderCommandEncoder> enc,
-                                     const Layout::FramebufferLayout& layout,
+void RendererMetal::DrawBottomScreen(id enc, const Layout::FramebufferLayout& layout,
                                      const Common::Rectangle<u32>& bottom) {
     if (!layout.bottom_screen_enabled || bottom.GetWidth() == 0 || bottom.GetHeight() == 0) {
         return;
@@ -725,8 +823,83 @@ void RendererMetal::RenderToLayer(void* layer_ptr, const Layout::FramebufferLayo
             return;
         }
 
-        auto encode_present = [&](id<MTLCommandBuffer> cmd) {
-            if (!cmd) return;
+        auto encode_present = [&](id cmd_obj) {
+            if (!cmd_obj) return;
+
+            const auto stereo = layout.render_3d_mode;
+            id<MTLRenderPipelineState> pso =
+                use_bicubic_present ? present_pso_bicubic : present_pso_normal;
+            if (stereo == Settings::StereoRenderOption::Anaglyph && present_pso_anaglyph) {
+                pso = present_pso_anaglyph;
+            } else if ((stereo == Settings::StereoRenderOption::Interlaced ||
+                        stereo == Settings::StereoRenderOption::ReverseInterlaced) &&
+                       present_pso_interlaced) {
+                pso = present_pso_interlaced;
+            }
+
+            id<MTLSamplerState> smp = Settings::values.filter_mode.GetValue()
+                                          ? present_sampler_linear
+                                          : present_sampler_nearest;
+
+            if (instance.IsMetal4Active()) {
+#if RB_HAS_METAL4_SDK
+                if (@available(iOS 26.0, *)) {
+                    id<MTL4CommandBuffer> cb4 = (id<MTL4CommandBuffer>)cmd_obj;
+                    MTL4RenderPassDescriptor* rp = [[MTL4RenderPassDescriptor alloc] init];
+                    rp.colorAttachments[0].texture = drawable.texture;
+                    rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+                    rp.colorAttachments[0].clearColor = MTLClearColorMake(
+                        Settings::values.bg_red.GetValue(), Settings::values.bg_green.GetValue(),
+                        Settings::values.bg_blue.GetValue(), 1.0);
+                    rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+
+                    id<MTL4RenderCommandEncoder> enc4 =
+                        [cb4 renderCommandEncoderWithDescriptor:rp];
+                    if (!enc4) {
+                        return;
+                    }
+                    enc4.label = @"AzaharMetal.Present4";
+                    // Mandatory barrier in Metal 4 (untracked hazards): wait for prior passes/blits
+                    // that wrote `present_tex[0..2]` before fragment sampling begins.
+                    [enc4 barrierAfterQueueStages:MTLStageAll
+                                     beforeStages:MTLStageFragment
+                                visibilityOptions:MTL4VisibilityOptionDevice];
+
+                    if (pso) {
+                        id<MTL4ArgumentTable> vs_tbl =
+                            (id<MTL4ArgumentTable>)scheduler.PresentVsArgTable();
+                        id<MTL4ArgumentTable> fs_tbl =
+                            (id<MTL4ArgumentTable>)scheduler.PresentFsArgTable();
+                        [enc4 setRenderPipelineState:pso];
+                        [enc4 setViewport:MTLViewport{0.0, 0.0, static_cast<double>(dw),
+                                                      static_cast<double>(dh), 0.0, 1.0}];
+                        [enc4 setScissorRect:MTLScissorRect{0, 0, dw, dh}];
+                        [enc4 setArgumentTable:vs_tbl atStages:MTLRenderStageVertex];
+                        [enc4 setArgumentTable:fs_tbl atStages:MTLRenderStageFragment];
+
+                        for (u32 i = 0; i < 3; ++i) {
+                            if (present_tex[i]) {
+                                [fs_tbl setTexture:present_tex[i].gpuResourceID atIndex:i];
+                            }
+                        }
+                        if (smp) {
+                            [fs_tbl setSamplerState:smp.gpuResourceID atIndex:0];
+                        }
+
+                        draw_info.modelview = MakeOrthographicMatrix(layout.width, layout.height);
+                        DrawTopScreen(enc4, layout, layout.top_screen);
+                        DrawBottomScreen(enc4, layout, layout.bottom_screen);
+                    }
+                    [enc4 endEncoding];
+                    if (!can_keep_pass_open) {
+                        scheduler.MarkGpuWrite4();
+                    }
+                }
+#endif
+                return;
+            }
+
+            id<MTLCommandBuffer> cmd = (id<MTLCommandBuffer>)cmd_obj;
             MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
             rp.colorAttachments[0].texture = drawable.texture;
             rp.colorAttachments[0].loadAction = MTLLoadActionClear;
@@ -741,17 +914,6 @@ void RendererMetal::RenderToLayer(void* layer_ptr, const Layout::FramebufferLayo
             }
             enc.label = @"AzaharMetal.Present";
 
-            const auto stereo = layout.render_3d_mode;
-            id<MTLRenderPipelineState> pso =
-                use_bicubic_present ? present_pso_bicubic : present_pso_normal;
-            if (stereo == Settings::StereoRenderOption::Anaglyph && present_pso_anaglyph) {
-                pso = present_pso_anaglyph;
-            } else if ((stereo == Settings::StereoRenderOption::Interlaced ||
-                        stereo == Settings::StereoRenderOption::ReverseInterlaced) &&
-                       present_pso_interlaced) {
-                pso = present_pso_interlaced;
-            }
-
             if (pso) {
                 [enc setRenderPipelineState:pso];
                 [enc setViewport:MTLViewport{0.0, 0.0, static_cast<double>(dw),
@@ -763,9 +925,6 @@ void RendererMetal::RenderToLayer(void* layer_ptr, const Layout::FramebufferLayo
                         [enc setFragmentTexture:present_tex[i] atIndex:i];
                     }
                 }
-                id<MTLSamplerState> smp = Settings::values.filter_mode.GetValue()
-                                              ? present_sampler_linear
-                                              : present_sampler_nearest;
                 [enc setFragmentSamplerState:smp atIndex:0];
 
                 draw_info.modelview = MakeOrthographicMatrix(layout.width, layout.height);
@@ -779,7 +938,8 @@ void RendererMetal::RenderToLayer(void* layer_ptr, const Layout::FramebufferLayo
             scheduler.PresentWithoutEndingPass(drawable, encode_present);
             renderpass_cache.NoteKeptOpenFrame();
         } else {
-            id<MTLCommandBuffer> cmd = scheduler.CommandBuffer();
+            id cmd = instance.IsMetal4Active() ? scheduler.CommandBuffer4()
+                                               : static_cast<id>(scheduler.CommandBuffer());
             if (!cmd) return;
             encode_present(cmd);
             scheduler.FlushAndPresent(drawable);

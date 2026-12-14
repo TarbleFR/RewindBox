@@ -204,8 +204,10 @@ struct CompiledFunctionEntry {
     std::string msl_source;
 #ifdef __OBJC__
     id<MTLFunction> function{nil};
+    id<MTLLibrary> library{nil};
 #else
     void* function{nullptr};
+    void* library{nullptr};
 #endif
 };
 
@@ -341,6 +343,16 @@ private:
                                                            MTLPixelFormat stencil_fmt,
                                                            bool uses_tex0,
                                                            bool allow_sync_compile);
+    id<MTLLibrary> CompileLibrary4(NSString* source, bool safe_math, NSError** error_out);
+    id<MTLRenderPipelineState> TryLookupArchive4(const StaticPipelineInfo& st,
+                                                 id<MTLLibrary> vs_lib, NSString* vs_name,
+                                                 id<MTLLibrary> fs_lib, NSString* fs_name,
+                                                 MTLPixelFormat color_fmt);
+    id<MTLRenderPipelineState> BuildRenderPipeline4(const StaticPipelineInfo& st,
+                                                    id<MTLLibrary> vs_lib, NSString* vs_name,
+                                                    id<MTLLibrary> fs_lib, NSString* fs_name,
+                                                    MTLPixelFormat color_fmt, bool add_to_archive,
+                                                    bool is_async);
 #endif
 
     const Instance& instance;
@@ -368,6 +380,7 @@ private:
     // Strict lock hierarchy: mutex, archive_mutex, and manifest_mutex are NEVER nested.
     mutable std::mutex mutex;
     mutable std::shared_mutex archive_mutex;
+    mutable std::shared_mutex serializer4_mutex;
     mutable std::mutex manifest_mutex;
     tsl::robin_map<u64, std::shared_ptr<CompiledFunctionEntry>> vs_cache;
     tsl::robin_map<u64, std::shared_ptr<CompiledFunctionEntry>> fs_cache;
@@ -397,17 +410,23 @@ private:
     std::size_t pso_mru_cursor{0};
 
     id<MTLFunction> trivial_vs_fn{nil};
+    id<MTLLibrary> trivial_vs_lib{nil};
     id<MTLFunction> fallback_fs_fn{nil};
     id<MTLFunction> fallback_fs_notex_fn{nil};
     bool trivial_vs_archivable{false};
+    id serializer4{nil};
+    id compiler4_capturing{nil};
+    id compiler4_twin{nil};
+    id archive4{nil};
     std::vector<id<MTLBinaryArchive>> read_archives;
     id<MTLBinaryArchive> write_archive{nil};
     std::vector<MTLRenderPipelineDescriptor*> session_archive_descriptors;
     std::unordered_map<u64, id<MTLFunction>> vs_msl_fn_cache;
+    std::unordered_map<u64, id<MTLLibrary>> vs_msl_lib_cache;
     std::unordered_map<u64, id<MTLDepthStencilState>> depth_stencil_cache;
 
     // Bound encoder state cache to avoid redundant Metal calls
-    id<MTLRenderCommandEncoder> last_encoder{nil};
+    id last_encoder{nil};
     id<MTLRenderPipelineState> bound_pso{nil};
     id<MTLDepthStencilState> bound_ds{nil};
     Common::Rectangle<s32> bound_viewport{};

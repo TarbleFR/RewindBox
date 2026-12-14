@@ -31,7 +31,11 @@ StreamBuffer::StreamBuffer(const Instance& instance_, Scheduler& scheduler_, u64
 
 StreamBuffer::~StreamBuffer() {
     @autoreleasepool {
-        buffer = nil;
+        if (buffer) {
+            instance.UnregisterAllocation(buffer);
+            instance.CommitResidencyIfNeeded();
+            buffer = nil;
+        }
         mapped = nullptr;
     }
 }
@@ -69,6 +73,7 @@ void StreamBuffer::CreateBuffers(u64 preferred_size) {
             break;
         }
         mapped = static_cast<u8*>(buffer.contents);
+        instance.RegisterAllocation(buffer);
     }
 }
 

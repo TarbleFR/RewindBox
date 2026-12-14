@@ -2053,6 +2053,7 @@ int Core_GetStats(NeoAzaharMetalStats* out) {
 
     const auto snap = renderer->LatestPerfSnapshot();
     if (snap.memoryless_depth) flags |= NEO_N3DS_STAT_MEMORYLESS_DEPTH;
+    if (snap.metal4_active) flags |= NEO_N3DS_STAT_METAL4_ACTIVE;
     out->resolution_scale = snap.resolution_scale ? snap.resolution_scale : g_session.active_scale;
     out->native_fps = snap.native_fps;
     out->emu_speed_pct = snap.emu_speed_pct;
@@ -2087,7 +2088,7 @@ const NeoAzaharMetalAPI g_api = {
     sizeof(NeoAzaharMetalAPI),
     NEO_AZAHAR_METAL_ABI_VERSION,
     NEO_AZAHAR_METAL_SOURCE_REVISION,
-    "Azahar-Metal-2127.0-rc11",
+    "Azahar-Metal-2127.0-rc12",
     &Core_CreateRenderView,
     &Core_ReleaseRenderView,
     &Core_SetExternalLayer,
