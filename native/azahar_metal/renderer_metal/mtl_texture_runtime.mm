@@ -232,8 +232,8 @@ TextureRuntime::~TextureRuntime() {
         }
         pre_stage_mapped = nullptr;
         for (const auto& r : retired_textures) {
-            if (r.tex) {
-                instance.UnregisterAllocation(r.tex);
+            if (r.texture) {
+                instance.UnregisterAllocation(r.texture);
             }
         }
         retired_textures.clear();
@@ -578,8 +578,8 @@ void TextureRuntime::ReleaseRetired() {
         auto it = std::remove_if(retired_textures.begin(), retired_textures.end(),
                                  [&](const RetiredTexture& r) {
                                      if (r.tick <= free_tick) {
-                                         if (r.tex) {
-                                             instance.UnregisterAllocation(r.tex);
+                                         if (r.texture) {
+                                             instance.UnregisterAllocation(r.texture);
                                          }
                                          return true;
                                      }

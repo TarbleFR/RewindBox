@@ -2818,3 +2818,5 @@ bool PipelineCache::BindPipeline(const PipelineInfo& info, bool wait_built) {
 
     return true;
 }
+
+} // namespace Metal

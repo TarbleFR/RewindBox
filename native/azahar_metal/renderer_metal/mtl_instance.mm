@@ -63,9 +63,6 @@ Instance::Instance(Frontend::EmuWindow&) {
             if ([device supportsFamily:MTLGPUFamilyMetal4]) {
                 NSError* m4_err = nil;
                 id<MTL4CommandQueue> q4 = [device newMTL4CommandQueue];
-                if (q4) {
-                    q4.label = @"AzaharMetal.MainQueue4";
-                }
                 MTLResidencySetDescriptor* rdesc = [[MTLResidencySetDescriptor alloc] init];
                 rdesc.initialCapacity = 512;
                 rdesc.label = @"AzaharMetal.ResidencySet";
