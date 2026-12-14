@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "577a0ecdea18ec138d56718d3e641d86563ddf44",
-  "run": 49232145271,
-  "job": 151458327134,
+  "source": "0a8a6ab92cd1846b434b5839b0adfa050594ba58",
+  "run": 49321918521,
+  "job": 151767274374,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 16726257375,
-  "name": "MeloNX-engine-577a0ecdea18ec138d56718d3e641d86563ddf44",
-  "bytes": 104705554,
-  "sha256": "c8ef3423653ed25d5cda9b27e577df64c4aead8048a8f24a78373e66bda3eb30",
-  "expiresAt": "2027-03-14T07:04:27Z",
+  "artifact": 16773793211,
+  "name": "MeloNX-engine-0a8a6ab92cd1846b434b5839b0adfa050594ba58",
+  "bytes": 104720301,
+  "sha256": "32ec1c75db9e85b1499ad33ade1a3a13f6d307f53fb30a8fffd38b7ac8dea654",
+  "expiresAt": "2027-03-14T15:27:44Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "2e8c080644b3b0f3d12765314721619993319d109a31249bf797ba9bddeba355",
-      "bytes": 42279864
+      "sha256": "1a0839ecdcabf68c9474017de4e6149db4cb673c4c621e2297843051949cb730",
+      "bytes": 42280136
     },
     "iossimulator-arm64": {
-      "sha256": "2c4b1abb669d703c498ab4a2410fc0a05a0e66a31af2d59954471685a78afa3f",
-      "bytes": 42610152
+      "sha256": "72bc62fe00a0ee2708d8abc9c9048e8114046ba1d15113370084ea0de3b04ea9",
+      "bytes": 42626936
     }
   },
   "identities": {
-    "ios-arm64": "8db17de03d7e7d4796390852c313f31cb5421567f40826587bb7ed504bd63e45",
-    "iossimulator-arm64": "76d2548b5de973c48419ea57e914390920af2905df67ccb4b104ae595e0f3e22"
+    "ios-arm64": "565f619129fd85affa0e97e3147ec66adfda3c1ce0deed1edf3c15e6f811189b",
+    "iossimulator-arm64": "760a371ba231bb494b9b5a2ad61fc0c7dbe85c07be7e1c4caeaa9fb77bf7e718"
   },
   "contractSha256": "fd43d3537f46330d0bc92a29b357107cf9e4784d33cbe5f045a496f8fae28730",
-  "resultSha256": "5f919babbed9ba1826386624216b53b73fb30bea60b4b90fa6f0732382d0a6fb",
-  "packagedFingerprint": "1af782a6e4a554bd08fa66d34f36278f9ddd0924af27ac9b9a61493d4530fb81",
+  "resultSha256": "2e4998df8c1606d9e336c0d81cf8ce478d3faf912ed2f64359198b8b6408726f",
+  "packagedFingerprint": "4066cf3ea5338bef44581e12dc0354ea2d8b3d487f488c9518154d6c0dcc7bfb",
   "replaces": {
-    "source": "fd727f9390c3102530f4aac31b7bc0023e53fe71",
-    "run": 49208333928,
-    "artifact": 16716785263,
-    "packagedFingerprint": "cc5e7a955b2bfe94f19ec78765796c6b6277787ae195e9f2de1914b684df289b",
-    "reason": "Native Apple Metal RHI iOS launch SIGABRT fix & AGXMetalG17P hardening (3e4d14471, 51fd7ddf7, 577a0ecde; replaces IPA 927/928 core fd727f939 / run 49208333928): fixes _mtlValidateStrideTextureParameters bytesPerRow (0) SIGABRT observed across Hogwarts Legacy, SSBU, and Final Fantasy Tactics on physical iPhone (Seg 25 IPA 927 and Seg 27 IPA 928) in rbx_metal_device.mm (dummy TextureBuffer aligned bytesPerRow) and rbx_metal_memory.mm (aligned bytesPerRow for height <= 1 direct alias & fallback Buffer); tracks MTLHeap via id<MTLAllocation> in MTLResidencySet and skips aliased views/textures; hardens texture/view/copy/readback, render pass attachment, buffer offset, draw bounds, and zero-stride vertex layout validation; keeps MoltenVK 'vulkan' as default and automatic fallback. Checked: melonx_metal_rhi_contract_test, 609 contract checks, ORDER=240, MeloNX Metal RHI checks (run 49232145187), build-smoke NativeAOT ios-arm64 + iossimulator-arm64 + ABI + 2 ARM64 simulator sessions (run 49232145271), and melonx_dma_core_component.py authentication. Not yet measured on physical iPhone."
+    "source": "577a0ecdea18ec138d56718d3e641d86563ddf44",
+    "run": 49232145271,
+    "artifact": 16726257375,
+    "packagedFingerprint": "1af782a6e4a554bd08fa66d34f36278f9ddd0924af27ac9b9a61493d4530fb81",
+    "reason": "Native Apple Metal RHI argument-buffer SIGABRT fix & encoder/command hardening (0a8a6ab92; GPU probe update 7a6645ebd; replaces IPA 929 core 577a0ecde / run 49232145271): fixes -[MTLFunction newArgumentEncoderWithBufferIndex:] failed assertion bufferIndex 0 does not identify an argument buffer observed across SSBU, Hogwarts Legacy, and Final Fantasy Tactics on physical iPhone (Seg 28 IPA 929) via BuildArgEncodersForDevice ([MTLDevice newArgumentEncoderWithArguments:]) under @try/@catch, SPIRV-Cross get_active_interface_variables filtering, same-kind (set, binding) deduplication, post-compile ExtractPresentArgIdsForSet + HasArgBufferParamForSet pruning, push constant firstVbSlot reservation, and @try/@catch around Metal shader/PSO compilation; hardens rbx_metal_command.mm (min render target bounds, always-attached visibilityResultBuffer with activeRenderPassHasVisibilityBuffer + bounds check, std::isfinite viewport sanitization, stage arg slot/kind validation, indirect draw alignment/size checks, compute threadgroup clamping) and rbx_metal_present.mm (framebufferOnly property guard); keeps MoltenVK vulkan default and fallback intact. Checked: melonx_metal_rhi_contract_test, 609 contract checks, MeloNX Metal RHI checks (run 49323412740, macOS GPU probe + iOS/sim archives + .NET 10), MeloNX embedded engine (run 49321918521, NativeAOT ios-arm64 + iossimulator-arm64 + ABI + 2 ARM64 simulator sessions). Not delivered in an IPA and not measured on physical iPhone."
   }
 }
