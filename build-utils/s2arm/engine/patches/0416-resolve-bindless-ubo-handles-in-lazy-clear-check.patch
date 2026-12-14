@@ -1,0 +1,51 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index cddc33dfd..a53044099 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -27885,9 +27885,46 @@ static void lc_push(void) {
+     g_nlc++;
+     memset(R.clear_c, 0, sizeof R.clear_c); R.clear_d = R.clear_s = 0;
+ }
++// RewindBox (patch 0416): resolve static bindless UBO/array texture handles in lc_sampled()
++// via rb_cont_reads_att() instead of forcing lc_land() on every shader with sh->rf.bindless
++// (Fire Emblem seg. 27 logged 7.0-9.0 forced draw_bindless clear-only passes/frame, ~35 MB/frame).
++// True dynamic/pool-indexed shaders (sh->rf.dyn, NVN_RB_TEXP, !rb_explicit_bindings) stay
++// conservatively landed (return 2). S2A_RB_LC_BINDLESS_RESOLVE=0 restores legacy behavior.
++static int rb_lc_bindless_resolve_on(void) {
++    static int v = -1;
++    if (v < 0) {
++        const char *e = getenv("S2A_RB_LC_BINDLESS_RESOLVE");
++        v = !(e && !strcmp(e, "0"));
++        MLOG("RewindBox (patch 0416): lazy-clear bindless UBO handle resolution: %s (S2A_RB_LC_BINDLESS_RESOLVE%s)",
++             v ? "on" : "off", v ? "=0 disables" : "=0");
++    }
++    return v;
++}
+ // Whether the program samples a texture with a waiting clear (a program with bindless or dynamic handles counts as sampling)
+ static int lc_sampled(NvProg *pr) {
+     if (!pr) return 1;
++    if (g_nlc <= 0) return 0;
++    if (rb_lc_bindless_resolve_on()) {
++        for (int st = 0; st < 5; st++) {
++            __unsafe_unretained NvShader *sh = pr->sh[st];
++            if (sh && sh->stage < 6 && sh->rf.dyn) return 2;
++        }
++        rb_cont_tex att[LC_MAX * 9];
++        int na = 0;
++        for (int gi = 0; gi < g_nlc; gi++) {
++            const lc_group *g = &g_lc[gi];
++            for (int k = 0; k < 8; k++)
++                if (g->clear_c[k] && g->rt.color[k] && na < LC_MAX * 9)
++                    att[na++] = (rb_cont_tex){g->rt.color[k]->serial, g->rt.color[k]->mem};
++            if ((g->clear_d || g->clear_s) && g->rt.depth && na < LC_MAX * 9)
++                att[na++] = (rb_cont_tex){g->rt.depth->serial, g->rt.depth->mem};
++        }
++        if (!na) return 0;
++        int unknown = 0;
++        int hit = rb_cont_reads_att(pr, att, na, &unknown);
++        if (unknown) return 2;
++        return hit ? 3 : 0;
++    }
+     for (int st = 0; st < 5; st++) { __unsafe_unretained NvShader *sh = pr->sh[st]; if (!sh || sh->stage >= 6) continue;
+         if (sh->rf.bindless || sh->rf.dyn) return 2;   // RewindBox (lean 0329): 1 no program, 2 bindless / dynamic handles, 3 a texture with a waiting clear (lc_take tests only for 0)
+         for (int i = 0; i < sh->rf.nb; i++) { const nvn_rbind *b = &sh->rf.b[i]; uint64_t h;
