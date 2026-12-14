@@ -4,6 +4,7 @@
 using System;
 using System.Runtime.InteropServices;
 using System.Threading;
+using Ryujinx.Common.Logging;
 using Ryujinx.Common.Memory;
 using Ryujinx.Graphics.GAL;
 
@@ -11,9 +12,12 @@ namespace Ryujinx.Library.Metal;
 
 internal sealed class MetalTexture : ITexture, IDisposable
 {
+    private static int _viewFallbackWarnCount;
+
     private readonly MetalRenderer _renderer;
     private readonly ulong _device;
     private ulong _handle;
+    private ulong _backingHandle;
     private readonly bool _isAlias;
     private bool _released;
 
@@ -51,11 +55,13 @@ internal sealed class MetalTexture : ITexture, IDisposable
         TextureCreateInfo info,
         RbxMetalPixelFormat format,
         RbxMetalStorage effectiveStorage,
-        bool isAlias = false)
+        bool isAlias = false,
+        ulong backingHandle = 0)
     {
         _renderer = renderer;
         _device = device;
         _handle = handle;
+        _backingHandle = backingHandle;
         Info = info;
         NativeWidth = (uint)Math.Max(1, info.Width);
         NativeHeight = (uint)Math.Max(1, info.Height);
@@ -156,7 +162,8 @@ internal sealed class MetalTexture : ITexture, IDisposable
 
     public ITexture CreateView(TextureCreateInfo info, int firstLayer, int firstLevel)
     {
-        ulong srcH = NativeHandle;
+        ulong backingH = Volatile.Read(ref _backingHandle);
+        ulong srcH = (backingH != 0 && info.DepthStencilMode != DepthStencilMode.Stencil) ? backingH : NativeHandle;
         if (srcH == 0) throw new TextureReleasedException();
 
         RbxMetalPixelFormat viewFmt = MetalFormatTable.ToPixelFormat(info.Format);
@@ -183,11 +190,19 @@ internal sealed class MetalTexture : ITexture, IDisposable
             },
         };
 
-        if (MetalRhiNative.TextureCreateView(_device, ref viewDesc, out ulong viewHandle) == (int)RbxMetalStatus.Ok && viewHandle != 0)
+        int viewStatus = MetalRhiNative.TextureCreateView(_device, ref viewDesc, out ulong viewHandle);
+        if (viewStatus == (int)RbxMetalStatus.Ok && viewHandle != 0)
         {
             var view = new MetalTexture(_renderer, _device, viewHandle, info, viewFmt, EffectiveStorage, isAlias: true);
             _renderer?.RegisterTexture(view);
             return view;
+        }
+
+        if (Interlocked.Increment(ref _viewFallbackWarnCount) <= 16)
+        {
+            Logger.Warning?.Print(
+                LogClass.Gpu,
+                $"Metal TextureCreateView failed (status={viewStatus}, src={Format}, view={viewFmt}, target={info.Target}, layers={firstLayer}+{info.GetLayers()}, levels={firstLevel}+{info.Levels}); falling back to standalone texture.");
         }
 
         // Fallback standalone texture if Metal rejects incompatible view cast (never return `this` or caller double-releases parent).
@@ -359,6 +374,11 @@ internal sealed class MetalTexture : ITexture, IDisposable
         if (handle != 0)
         {
             MetalRhiNative.TextureDestroy(_device, handle);
+        }
+        ulong backingHandle = Interlocked.Exchange(ref _backingHandle, 0);
+        if (backingHandle != 0)
+        {
+            MetalRhiNative.TextureDestroy(_device, backingHandle);
         }
     }
 }

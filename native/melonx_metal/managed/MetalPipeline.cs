@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Threading;
+using Ryujinx.Common.Logging;
 using Ryujinx.Graphics.GAL;
 using Ryujinx.Graphics.Shader;
 
@@ -17,6 +18,8 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     private const int MaxStorageSlots = 128;
     private const int MaxTextureSlots = 1024;
     private const int MaxImageSlots = 512;
+
+    private static int _psoMismatchWarnCount;
 
     private readonly MetalRenderer _renderer;
     private readonly ulong _device;
@@ -80,6 +83,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     private bool _depthStencilDirty = true;
     private bool _rasterizerDirty = true;
     private bool _viewportsDirty = true;
+    private bool _viewportFlippedY;
     private bool _scissorsDirty = true;
     private bool _primaryScissorEmpty;
     private bool _blendColorDirty = true;
@@ -177,7 +181,11 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
 
     public void ClearRenderTargetColor(int index, int layer, int layerCount, uint componentMask, ColorF color)
     {
-        _ = componentMask;
+        uint mask4 = componentMask & 0xFu;
+        if (mask4 == 0u || _primaryScissorEmpty)
+        {
+            return;
+        }
         MetalTexture rt = (uint)index < MaxColorTargets ? _colorTargets[index] : null;
         if (rt == null || rt.NativeHandle == 0)
         {
@@ -187,6 +195,34 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         int maxLayers = rt.Info.Target == Target.Texture3D ? Math.Max(1, rt.Info.Depth) : Math.Max(1, rt.Info.GetLayers());
         uint targetLayer = (uint)Math.Max(0, layer);
         int layers = Math.Clamp(layerCount, 1, Math.Max(1, maxLayers - (int)targetLayer));
+
+        bool fullMask = mask4 == 0xFu;
+        bool fullScissor = _scissors[0].X == 0u &&
+                           _scissors[0].Y == 0u &&
+                           _scissors[0].Width >= rt.NativeWidth &&
+                           _scissors[0].Height >= rt.NativeHeight;
+        if (!rt.IsMemoryless && (!fullMask || !fullScissor))
+        {
+            EndActiveRenderPass();
+            for (int l = 0; l < layers; l++)
+            {
+                MetalRhiNative.CmdClearColorRect(
+                    _device,
+                    rt.NativeHandle,
+                    targetLayer + (uint)l,
+                    _scissors[0].X,
+                    _scissors[0].Y,
+                    _scissors[0].Width,
+                    _scissors[0].Height,
+                    mask4,
+                    color.Red,
+                    color.Green,
+                    color.Blue,
+                    color.Alpha);
+            }
+            return;
+        }
+
         if (targetLayer > 0u || layers > 1)
         {
             EndActiveRenderPass();
@@ -556,8 +592,10 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         if (_program == null || _program.IsCompute) return false;
         if (!_program.EnsureNativeReady(blocking: true)) return false;
 
-        ulong vsHandle = _program.GetVertexShaderForTopology(
+        bool flipVertY = !_viewportFlippedY;
+        ulong vsHandle = _program.GetVertexShaderForState(
             _topology,
+            flipVertY,
             out RbxMetalShaderBinding[] vsBindings,
             out firstVbSlot,
             out bool vsNeedsSizes);
@@ -576,11 +614,21 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         if (_stateDirty)
         {
             var desc = BuildCurrentRenderPipelineDesc(firstVbSlot, out int vbBindCount);
-            var key = MetalProgram.BuildKeyFromDesc(in desc, _topology);
+            var key = MetalProgram.BuildKeyFromDesc(in desc, _topology, flipVertY);
             ulong pso = _program.GetOrCreateGraphicsPipeline(in desc, in key);
             if (pso == 0) return false;
 
-            if (MetalRhiNative.CmdSetRenderPipeline(_device, pso) != (int)RbxMetalStatus.Ok) return false;
+            int setSt = MetalRhiNative.CmdSetRenderPipeline(_device, pso);
+            if (setSt != (int)RbxMetalStatus.Ok)
+            {
+                if (Interlocked.Increment(ref _psoMismatchWarnCount) <= 16)
+                {
+                    Logger.Warning?.Print(
+                        LogClass.Gpu,
+                        $"Metal CmdSetRenderPipeline rejected draw (status={setSt}, samples={desc.SampleCount}, depth={desc.DepthFormat}, stencil={desc.StencilFormat}, colors={desc.ColorCount}).");
+                }
+                return false;
+            }
             for (int i = 0; i < vbBindCount; i++)
             {
                 var b = _compactVbBinds[i];
@@ -841,34 +889,65 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         public ulong Offset;
     }
 
+    private static int GetEffectiveAttachmentSamples(MetalTexture tex)
+    {
+        if (tex == null || tex.Info.Width <= 0) return 1;
+        int samples = Math.Max(1, tex.Info.Samples);
+        if (samples <= 1) return 1;
+        if (MetalFormatTable.IsCompressed(tex.Format) ||
+            tex.Format == RbxMetalPixelFormat.Rgb9E5Float ||
+            tex.Info.Target is Target.Texture1D or Target.Texture1DArray or Target.Texture3D or Target.Cubemap or Target.CubemapArray or Target.TextureBuffer)
+        {
+            return 1;
+        }
+        if ((OperatingSystem.IsIOS() || OperatingSystem.IsTvOS()) &&
+            tex.Format is RbxMetalPixelFormat.R32Float or RbxMetalPixelFormat.R32Uint or RbxMetalPixelFormat.R32Sint
+                or RbxMetalPixelFormat.Rg32Float or RbxMetalPixelFormat.Rg32Uint or RbxMetalPixelFormat.Rg32Sint
+                or RbxMetalPixelFormat.Rgba32Float or RbxMetalPixelFormat.Rgba32Uint or RbxMetalPixelFormat.Rgba32Sint)
+        {
+            return 1;
+        }
+        return samples;
+    }
+
+    private static bool IsColorAttachmentEligible(MetalTexture rt)
+    {
+        if (rt == null || rt.NativeHandle == 0) return false;
+        if (MetalFormatTable.IsCompressed(rt.Format) ||
+            MetalFormatTable.IsDepthOrStencil(rt.Format) ||
+            rt.Format == RbxMetalPixelFormat.Rgb9E5Float)
+        {
+            return false;
+        }
+        if (rt.Info.Width > 0 &&
+            rt.Info.Target is Target.TextureBuffer or Target.Texture1D or Target.Texture1DArray)
+        {
+            return false;
+        }
+        return true;
+    }
+
+    private static bool IsDepthStencilAttachmentEligible(MetalTexture ds)
+    {
+        if (ds == null || ds.NativeHandle == 0) return false;
+        if (ds.Info.Width > 0 &&
+            ds.Info.Target is Target.Texture3D or Target.TextureBuffer or Target.Texture1D or Target.Texture1DArray)
+        {
+            return false;
+        }
+        return true;
+    }
+
     private unsafe RbxMetalRenderPipelineDesc BuildCurrentRenderPipelineDesc(
         uint firstVbSlot,
         out int bindCount)
     {
         bindCount = 0;
 
-        int maxSample = 1;
-        uint depthFmt = 0u;
-        uint stencilFmt = 0u;
-        if (_depthStencilTarget != null && _depthStencilTarget.NativeHandle != 0)
-        {
-            maxSample = Math.Max(maxSample, _depthStencilTarget.Info.Samples);
-            if (_depthStencilTarget.Format is RbxMetalPixelFormat.D16Unorm or RbxMetalPixelFormat.D32Float
-                or RbxMetalPixelFormat.D24UnormS8 or RbxMetalPixelFormat.D32FloatS8)
-            {
-                depthFmt = (uint)_depthStencilTarget.Format;
-            }
-            if (_depthStencilTarget.Format is RbxMetalPixelFormat.S8Uint or RbxMetalPixelFormat.D24UnormS8
-                or RbxMetalPixelFormat.D32FloatS8)
-            {
-                stencilFmt = (uint)_depthStencilTarget.Format;
-            }
-        }
-
+        // Match rbx_metal_cmd_begin_render_pass exact sampleCount & eligibility rules so PSO matches RP formats/samples 1:1.
+        int passSampleCount = 0;
         var desc = new RbxMetalRenderPipelineDesc
         {
-            DepthFormat = depthFmt,
-            StencilFormat = stencilFmt,
             TopologyClass = (uint)MetalProgram.ToTopologyClass(_topology),
             AlphaToCoverage = _multisample.AlphaToCoverageEnable ? (byte)1 : (byte)0,
             AlphaToOne = _multisample.AlphaToOneEnable ? (byte)1 : (byte)0,
@@ -879,11 +958,19 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         for (int i = 0; i < MaxColorTargets; i++)
         {
             MetalTexture rt = _colorTargets[i];
-            if (rt != null && rt.NativeHandle != 0)
+            if (IsColorAttachmentEligible(rt))
             {
-                lastColor = i;
-                desc.ColorFormats[i] = (uint)rt.Format;
-                maxSample = Math.Max(maxSample, rt.Info.Samples);
+                int cSamples = GetEffectiveAttachmentSamples(rt);
+                if (passSampleCount == 0) passSampleCount = cSamples;
+                if (cSamples == passSampleCount)
+                {
+                    lastColor = i;
+                    desc.ColorFormats[i] = (uint)rt.Format;
+                }
+                else
+                {
+                    desc.ColorFormats[i] = 0u;
+                }
             }
             else
             {
@@ -904,7 +991,30 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             });
         }
         desc.ColorCount = (uint)(lastColor + 1);
-        desc.SampleCount = (uint)Math.Max(1, maxSample);
+
+        if (IsDepthStencilAttachmentEligible(_depthStencilTarget))
+        {
+            int dSamples = GetEffectiveAttachmentSamples(_depthStencilTarget);
+            if (_depthStencilTarget.Format is RbxMetalPixelFormat.D16Unorm or RbxMetalPixelFormat.D32Float
+                or RbxMetalPixelFormat.D24UnormS8 or RbxMetalPixelFormat.D32FloatS8)
+            {
+                if (passSampleCount == 0) passSampleCount = dSamples;
+                if (dSamples == passSampleCount)
+                {
+                    desc.DepthFormat = (uint)_depthStencilTarget.Format;
+                }
+            }
+            if (_depthStencilTarget.Format is RbxMetalPixelFormat.S8Uint or RbxMetalPixelFormat.D24UnormS8
+                or RbxMetalPixelFormat.D32FloatS8)
+            {
+                if (passSampleCount == 0) passSampleCount = dSamples;
+                if (dSamples == passSampleCount)
+                {
+                    desc.StencilFormat = (uint)_depthStencilTarget.Format;
+                }
+            }
+        }
+        desc.SampleCount = (uint)(passSampleCount > 0 ? passSampleCount : 1);
 
         Span<int> slotMap = stackalloc int[32];
         slotMap.Fill(-1);
@@ -1448,6 +1558,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     {
         if (ReferenceEquals(_program, program)) return;
         _program = program as MetalProgram;
+        _program?.EnsureNativeReady(blocking: false);
         _stateDirty = true;
         _vertexBuffersDirty = true;
     }
@@ -1654,6 +1765,12 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     {
         int n = Math.Min(viewports.Length, _viewports.Length);
         if (n <= 0) return;
+        bool flippedY = viewports[0].Region.Height < 0f;
+        if (flippedY != _viewportFlippedY)
+        {
+            _viewportFlippedY = flippedY;
+            _stateDirty = true;
+        }
         for (int i = 0; i < n; i++)
         {
             var r = viewports[i].Region;

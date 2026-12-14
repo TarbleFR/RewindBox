@@ -824,6 +824,21 @@ internal static unsafe class MetalRhiNative
     [DllImport(LibraryName, EntryPoint = "rbx_metal_cmd_end_render_pass", CallingConvention = CallingConvention.Cdecl)]
     internal static extern int CmdEndRenderPass(ulong device);
 
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_cmd_clear_color_rect", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int CmdClearColorRect(
+        ulong device,
+        ulong texture,
+        uint slice,
+        uint x,
+        uint y,
+        uint width,
+        uint height,
+        uint writeMask,
+        float r,
+        float g,
+        float b,
+        float a);
+
     [DllImport(LibraryName, EntryPoint = "rbx_metal_cmd_set_render_pipeline", CallingConvention = CallingConvention.Cdecl)]
     internal static extern int CmdSetRenderPipeline(ulong device, ulong pipeline);
 

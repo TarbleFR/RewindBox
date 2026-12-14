@@ -4,6 +4,7 @@
 
 #include "melonx_metal_rhi.h"
 
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -623,6 +624,161 @@ std::vector<uint32_t> BuildHighDensitySet2FragmentSpirv() {
         }
     }
     b.pushOp(62, {varOut, sumCol});
+    b.pushOp(253, {});
+    b.pushOp(56, {});
+    return b.finish();
+}
+
+// Triangle covering ONLY upper NDC half (y in [0, +1]) with CCW winding in NDC:
+// v0=(-1, 0), v1=(+1, 0), v2=(0, +1).
+std::vector<uint32_t> BuildUpperHalfTriangleVertexSpirv() {
+    SpirvBuilder b;
+    uint32_t fnMain = b.id();
+    uint32_t varVtxIdx = b.id();
+    uint32_t varOutBlock = b.id();
+    uint32_t tVoid = b.id();
+    uint32_t tFn = b.id();
+    uint32_t tInt = b.id();
+    uint32_t tFloat = b.id();
+    uint32_t tBool = b.id();
+    uint32_t tVec4 = b.id();
+    uint32_t tPerVertex = b.id();
+    uint32_t ptrInInt = b.id();
+    uint32_t ptrOutBlock = b.id();
+    uint32_t ptrOutVec4 = b.id();
+    uint32_t cInt0 = b.id();
+    uint32_t cInt1 = b.id();
+    uint32_t cInt2 = b.id();
+    uint32_t cNeg1 = b.id();
+    uint32_t cPos1 = b.id();
+    uint32_t cZero = b.id();
+    uint32_t lbl = b.id();
+    uint32_t idxVal = b.id();
+    uint32_t cmp0 = b.id();
+    uint32_t cmp1 = b.id();
+    uint32_t cmp2 = b.id();
+    uint32_t x12 = b.id();
+    uint32_t xVal = b.id();
+    uint32_t yVal = b.id();
+    uint32_t posVec = b.id();
+    uint32_t posPtr = b.id();
+
+    auto fbits = [](float f) {
+        uint32_t u = 0;
+        std::memcpy(&u, &f, sizeof(u));
+        return u;
+    };
+
+    b.pushOp(17, {1}); // OpCapability Shader
+    b.pushOp(14, {0, 1}); // OpMemoryModel Logical GLSL450
+    b.pushEntryPoint(0, fnMain, "main", {varVtxIdx, varOutBlock}); // Vertex = 0
+    b.pushOp(71, {varVtxIdx, 11, 42}); // BuiltIn VertexIndex
+    b.pushOp(71, {tPerVertex, 2});     // Block
+    b.pushOp(72, {tPerVertex, 0, 11, 0}); // BuiltIn Position
+
+    b.pushOp(19, {tVoid});
+    b.pushOp(33, {tFn, tVoid});
+    b.pushOp(21, {tInt, 32, 1});
+    b.pushOp(22, {tFloat, 32});
+    b.pushOp(20, {tBool});
+    b.pushOp(23, {tVec4, tFloat, 4});
+    b.pushOp(30, {tPerVertex, tVec4});
+    b.pushOp(32, {ptrInInt, 1, tInt});
+    b.pushOp(32, {ptrOutBlock, 3, tPerVertex});
+    b.pushOp(32, {ptrOutVec4, 3, tVec4});
+
+    b.pushOp(43, {tInt, cInt0, 0});
+    b.pushOp(43, {tInt, cInt1, 1});
+    b.pushOp(43, {tInt, cInt2, 2});
+    b.pushOp(43, {tFloat, cNeg1, fbits(-1.0f)});
+    b.pushOp(43, {tFloat, cPos1, fbits(1.0f)});
+    b.pushOp(43, {tFloat, cZero, fbits(0.0f)});
+
+    b.pushOp(59, {ptrInInt, varVtxIdx, 1});
+    b.pushOp(59, {ptrOutBlock, varOutBlock, 3});
+
+    b.pushOp(54, {tVoid, fnMain, 0, tFn});
+    b.pushOp(248, {lbl});
+    b.pushOp(61, {tInt, idxVal, varVtxIdx});
+    b.pushOp(170, {tBool, cmp0, idxVal, cInt0});
+    b.pushOp(170, {tBool, cmp1, idxVal, cInt1});
+    b.pushOp(170, {tBool, cmp2, idxVal, cInt2});
+    b.pushOp(169, {tFloat, x12, cmp1, cPos1, cZero});
+    b.pushOp(169, {tFloat, xVal, cmp0, cNeg1, x12});
+    b.pushOp(169, {tFloat, yVal, cmp2, cPos1, cZero});
+    b.pushOp(80, {tVec4, posVec, xVal, yVal, cZero, cPos1});
+    b.pushOp(65, {ptrOutVec4, posPtr, varOutBlock, cInt0});
+    b.pushOp(62, {posPtr, posVec});
+    b.pushOp(253, {});
+    b.pushOp(56, {});
+    return b.finish();
+}
+
+// Vertex shader taking location=0 vec3 position attribute (to verify vertex stride < attrib offset).
+std::vector<uint32_t> BuildPositionAttribVertexSpirv() {
+    SpirvBuilder b;
+    uint32_t fnMain = b.id();
+    uint32_t varInPos = b.id();
+    uint32_t varOutBlock = b.id();
+    uint32_t tVoid = b.id();
+    uint32_t tFn = b.id();
+    uint32_t tInt = b.id();
+    uint32_t tFloat = b.id();
+    uint32_t tVec3 = b.id();
+    uint32_t tVec4 = b.id();
+    uint32_t tPerVertex = b.id();
+    uint32_t ptrInVec3 = b.id();
+    uint32_t ptrOutBlock = b.id();
+    uint32_t ptrOutVec4 = b.id();
+    uint32_t cInt0 = b.id();
+    uint32_t cOne = b.id();
+    uint32_t lbl = b.id();
+    uint32_t inPos = b.id();
+    uint32_t px = b.id();
+    uint32_t py = b.id();
+    uint32_t pz = b.id();
+    uint32_t posVec = b.id();
+    uint32_t posPtr = b.id();
+
+    auto fbits = [](float f) {
+        uint32_t u = 0;
+        std::memcpy(&u, &f, sizeof(u));
+        return u;
+    };
+
+    b.pushOp(17, {1}); // OpCapability Shader
+    b.pushOp(14, {0, 1}); // OpMemoryModel Logical GLSL450
+    b.pushEntryPoint(0, fnMain, "main", {varInPos, varOutBlock});
+    b.pushOp(71, {varInPos, 30, 0}); // Location 0
+    b.pushOp(71, {tPerVertex, 2});
+    b.pushOp(72, {tPerVertex, 0, 11, 0});
+
+    b.pushOp(19, {tVoid});
+    b.pushOp(33, {tFn, tVoid});
+    b.pushOp(21, {tInt, 32, 1});
+    b.pushOp(22, {tFloat, 32});
+    b.pushOp(23, {tVec3, tFloat, 3});
+    b.pushOp(23, {tVec4, tFloat, 4});
+    b.pushOp(30, {tPerVertex, tVec4});
+    b.pushOp(32, {ptrInVec3, 1, tVec3});
+    b.pushOp(32, {ptrOutBlock, 3, tPerVertex});
+    b.pushOp(32, {ptrOutVec4, 3, tVec4});
+
+    b.pushOp(43, {tInt, cInt0, 0});
+    b.pushOp(43, {tFloat, cOne, fbits(1.0f)});
+
+    b.pushOp(59, {ptrInVec3, varInPos, 1});
+    b.pushOp(59, {ptrOutBlock, varOutBlock, 3});
+
+    b.pushOp(54, {tVoid, fnMain, 0, tFn});
+    b.pushOp(248, {lbl});
+    b.pushOp(61, {tVec3, inPos, varInPos});
+    b.pushOp(81, {tFloat, px, inPos, 0});
+    b.pushOp(81, {tFloat, py, inPos, 1});
+    b.pushOp(81, {tFloat, pz, inPos, 2});
+    b.pushOp(80, {tVec4, posVec, px, py, pz, cOne});
+    b.pushOp(65, {ptrOutVec4, posPtr, varOutBlock, cInt0});
+    b.pushOp(62, {posPtr, posVec});
     b.pushOp(253, {});
     b.pushOp(56, {});
     return b.finish();
@@ -1503,6 +1659,230 @@ int main() {
         rbx_metal_pipeline_destroy(dev, psoPsTri);
         rbx_metal_shader_destroy(dev, vsPsPoint);
         rbx_metal_shader_destroy(dev, vsPsTri);
+    }
+
+    // 12. Segment-31 root-cause regressions:
+    //     12a. Occlusion query immediate wait_ready=1 without prior flush (no completedCmdSeq race)
+    //     12b. SyncSignal(flush_now=0) + SyncWait without 5000ms timeout
+    //     12c. flip_vert_y=0 vs flip_vert_y=1 pixel Y direction + back-face culling winding
+    //     12d. Swizzled TextureCreateView retains RenderTarget usage AND applies swizzle on sampling
+    //     12e. Vertex stride < attrib offset (stride=12, offset=24) must not inflate ld.stride
+    //     12f. rbx_metal_cmd_clear_color_rect partial scissor + write_mask preserves exterior/masked channels
+    {
+        // 12a. Immediate occlusion query readback right after QueryEnd without CmdFlush
+        rbx_metal_query_t immQ = 0;
+        CHECK(rbx_metal_query_create(dev, &immQ) == RBX_METAL_OK && immQ != 0, "12a query_create failed");
+        rbx_metal_render_pass_desc_t immPass = passDesc;
+        immPass.visibility_buffer_enabled = 1;
+        immPass.colors[0].load_action = 1;
+        CHECK(rbx_metal_query_begin(dev, immQ) == RBX_METAL_OK, "12a query_begin failed");
+        CHECK(rbx_metal_cmd_begin_render_pass(dev, &immPass) == RBX_METAL_OK, "12a begin_pass failed");
+        CHECK(rbx_metal_cmd_set_render_pipeline(dev, renderPso) == RBX_METAL_OK, "12a set_pso failed");
+        CHECK(rbx_metal_cmd_set_viewports(dev, &vp, 1) == RBX_METAL_OK, "12a set_vp failed");
+        CHECK(rbx_metal_cmd_set_scissors(dev, &sc, 1) == RBX_METAL_OK, "12a set_sc failed");
+        CHECK(rbx_metal_cmd_draw(dev, RBX_METAL_PRIM_TRIANGLE, 0, 3, 1, 0) == RBX_METAL_OK, "12a draw failed");
+        CHECK(rbx_metal_cmd_end_render_pass(dev) == RBX_METAL_OK, "12a end_pass failed");
+        CHECK(rbx_metal_query_end(dev, immQ) == RBX_METAL_OK, "12a query_end failed");
+        uint64_t immSamples = 0;
+        uint8_t immReady = 0;
+        CHECK(rbx_metal_query_read(dev, immQ, 1, &immSamples, &immReady) == RBX_METAL_OK && immReady == 1,
+              "12a QueryRead(wait_ready=1) without prior flush must return ready=1 immediately");
+        CHECK(immSamples > 0, "12a Expected samples > 0");
+        rbx_metal_query_destroy(dev, immQ);
+
+        // 12b. SyncSignal(flush_now=0) on empty activeCmd + SyncWait must complete well under 500ms
+        auto tStart = std::chrono::steady_clock::now();
+        const uint64_t fastSyncId = 8888u;
+        CHECK(rbx_metal_sync_signal(dev, fastSyncId, 0) == RBX_METAL_OK, "12b sync_signal(0) failed");
+        CHECK(rbx_metal_sync_wait(dev, fastSyncId) == RBX_METAL_OK, "12b sync_wait failed");
+        auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - tStart).count();
+        CHECK(rbx_metal_sync_current(dev) >= fastSyncId, "12b sync_current must reach fastSyncId");
+        CHECK(elapsedMs < 1000, "12b sync_wait stalled instead of committing pendingSignalSync");
+
+        // 12c. flip_vert_y=1 vs flip_vert_y=0 + back-face culling winding check
+        std::vector<uint32_t> upVsSpv = BuildUpperHalfTriangleVertexSpirv();
+        rbx_metal_shader_t upVsFlip1 = 0, upVsFlip0 = 0;
+        rbx_metal_shader_compile_desc_t upDesc{};
+        upDesc.spirv_bytes = upVsSpv.data();
+        upDesc.entry_point = "main";
+        upDesc.spirv_byte_length = static_cast<uint32_t>(upVsSpv.size() * 4);
+        upDesc.stage = RBX_METAL_STAGE_VERTEX;
+        upDesc.allow_discrete_sets_0_to_3 = 1;
+        upDesc.flip_vert_y = 1;
+        CHECK(rbx_metal_shader_create_spirv(dev, &upDesc, &upVsFlip1, errBuf, sizeof(errBuf)) == RBX_METAL_OK && upVsFlip1 != 0, errBuf);
+        upDesc.flip_vert_y = 0;
+        CHECK(rbx_metal_shader_create_spirv(dev, &upDesc, &upVsFlip0, errBuf, sizeof(errBuf)) == RBX_METAL_OK && upVsFlip0 != 0, errBuf);
+
+        rbx_metal_render_pipeline_desc_t upPsoDesc = psoDesc;
+        upPsoDesc.binary_archive = 0;
+        upPsoDesc.fragment_shader = fs;
+        upPsoDesc.vertex_shader = upVsFlip1;
+        rbx_metal_pipeline_t upPsoFlip1 = 0, upPsoFlip0 = 0;
+        CHECK(rbx_metal_render_pipeline_create(dev, &upPsoDesc, &upPsoFlip1, errBuf, sizeof(errBuf)) == RBX_METAL_OK && upPsoFlip1 != 0, errBuf);
+        upPsoDesc.vertex_shader = upVsFlip0;
+        CHECK(rbx_metal_render_pipeline_create(dev, &upPsoDesc, &upPsoFlip0, errBuf, sizeof(errBuf)) == RBX_METAL_OK && upPsoFlip0 != 0, errBuf);
+
+        rbx_metal_render_pass_desc_t halfPass = passDesc;
+        halfPass.visibility_buffer_enabled = 0;
+        halfPass.colors[0].load_action = 1; // Clear to (0,0,0,1)
+
+        // flip_vert_y=1: NDC y in [0,+1] -> screen BOTTOM half, CW winding
+        CHECK(rbx_metal_cmd_begin_render_pass(dev, &halfPass) == RBX_METAL_OK, "12c flip1 begin_pass failed");
+        CHECK(rbx_metal_cmd_set_render_pipeline(dev, upPsoFlip1) == RBX_METAL_OK, "12c flip1 set_pso failed");
+        CHECK(rbx_metal_cmd_set_rasterizer_state(dev, 2u, 0u, 0u, 0u, 0.f, 0.f, 0.f) == RBX_METAL_OK, "12c flip1 rast failed");
+        CHECK(rbx_metal_cmd_set_viewports(dev, &vp, 1) == RBX_METAL_OK, "12c flip1 vp failed");
+        CHECK(rbx_metal_cmd_set_scissors(dev, &sc, 1) == RBX_METAL_OK, "12c flip1 sc failed");
+        CHECK(rbx_metal_cmd_draw(dev, RBX_METAL_PRIM_TRIANGLE, 0, 3, 1, 0) == RBX_METAL_OK, "12c flip1 draw failed");
+        CHECK(rbx_metal_cmd_end_render_pass(dev) == RBX_METAL_OK, "12c flip1 end_pass failed");
+
+        std::vector<uint8_t> halfPx(64u * 64u * 4u, 0u);
+        CHECK(rbx_metal_texture_readback_2d(dev, rtTex, 0, 0, 64, 64, 64u * 4u, halfPx.data(), halfPx.size()) == RBX_METAL_OK, "12c flip1 readback failed");
+        size_t topIdx = (16u * 64u + 32u) * 4u;
+        size_t botIdx = (48u * 64u + 32u) * 4u;
+        CHECK(halfPx[topIdx + 0] == 0 && halfPx[botIdx + 0] >= 60, "12c flip_vert_y=1 must draw bottom half only");
+
+        // flip_vert_y=0 + CCW front-face (Vulkan negative viewport): NDC y in [0,+1] -> screen TOP half, NOT culled!
+        CHECK(rbx_metal_cmd_begin_render_pass(dev, &halfPass) == RBX_METAL_OK, "12c flip0 begin_pass failed");
+        CHECK(rbx_metal_cmd_set_render_pipeline(dev, upPsoFlip0) == RBX_METAL_OK, "12c flip0 set_pso failed");
+        CHECK(rbx_metal_cmd_set_rasterizer_state(dev, 2u, 1u, 0u, 0u, 0.f, 0.f, 0.f) == RBX_METAL_OK, "12c flip0 rast failed");
+        CHECK(rbx_metal_cmd_set_viewports(dev, &vp, 1) == RBX_METAL_OK, "12c flip0 vp failed");
+        CHECK(rbx_metal_cmd_set_scissors(dev, &sc, 1) == RBX_METAL_OK, "12c flip0 sc failed");
+        CHECK(rbx_metal_cmd_draw(dev, RBX_METAL_PRIM_TRIANGLE, 0, 3, 1, 0) == RBX_METAL_OK, "12c flip0 draw failed");
+        CHECK(rbx_metal_cmd_end_render_pass(dev) == RBX_METAL_OK, "12c flip0 end_pass failed");
+
+        CHECK(rbx_metal_texture_readback_2d(dev, rtTex, 0, 0, 64, 64, 64u * 4u, halfPx.data(), halfPx.size()) == RBX_METAL_OK, "12c flip0 readback failed");
+        CHECK(halfPx[topIdx + 0] >= 60 && halfPx[botIdx + 0] == 0,
+              "12c flip_vert_y=0 with CCW + back-face culling must render top half without culling");
+
+        rbx_metal_pipeline_destroy(dev, upPsoFlip0);
+        rbx_metal_pipeline_destroy(dev, upPsoFlip1);
+        rbx_metal_shader_destroy(dev, upVsFlip0);
+        rbx_metal_shader_destroy(dev, upVsFlip1);
+
+        // 12d. Swizzled TextureCreateView: (B, G, R, One) bound BOTH as RenderTarget AND sampled in shader
+        rbx_metal_texture_view_desc_t swViewDesc{};
+        swViewDesc.source_texture = rtTex;
+        swViewDesc.texture_type = RBX_METAL_TEX_2D;
+        swViewDesc.pixel_format = RBX_METAL_FMT_RGBA8_UNORM;
+        swViewDesc.level_count = 1;
+        swViewDesc.layer_count = 1;
+        swViewDesc.swizzle = {4, 3, 2, 1}; // (B, G, R, 1)
+        rbx_metal_texture_t swTex = 0;
+        CHECK(rbx_metal_texture_create_view(dev, &swViewDesc, &swTex) == RBX_METAL_OK && swTex != 0, "12d swizzled view create failed");
+
+        rbx_metal_render_pass_desc_t swRtPass = halfPass;
+        swRtPass.colors[0].texture = swTex;
+        swRtPass.colors[0].load_action = 1;
+        swRtPass.colors[0].clear_r = 1.0f; // R=255
+        swRtPass.colors[0].clear_g = 0.5f; // G=128
+        swRtPass.colors[0].clear_b = 0.0f; // B=0
+        swRtPass.colors[0].clear_a = 0.0f; // A=0 -> swizzle forces A=1 (255) on sample!
+        CHECK(rbx_metal_cmd_begin_render_pass(dev, &swRtPass) == RBX_METAL_OK,
+              "12d swizzled view as RenderTarget must preserve MTLTextureUsageRenderTarget");
+        CHECK(rbx_metal_cmd_end_render_pass(dev) == RBX_METAL_OK, "12d swRtPass end failed");
+
+        // Sample swTex into copyTex via hdFs/hdPso
+        rbx_metal_render_pass_desc_t sampleSwPass = halfPass;
+        sampleSwPass.colors[0].texture = copyTex;
+        sampleSwPass.colors[0].load_action = 2; // DontCare
+        CHECK(rbx_metal_cmd_begin_render_pass(dev, &sampleSwPass) == RBX_METAL_OK, "12d sampleSwPass begin failed");
+        CHECK(rbx_metal_cmd_set_render_pipeline(dev, hdPso) == RBX_METAL_OK, "12d hdPso bind failed");
+        CHECK(rbx_metal_cmd_set_viewports(dev, &vp, 1) == RBX_METAL_OK, "12d vp failed");
+        CHECK(rbx_metal_cmd_set_scissors(dev, &sc, 1) == RBX_METAL_OK, "12d sc failed");
+        CHECK(rbx_metal_cmd_begin_stage_args(dev, RBX_METAL_STAGE_FRAGMENT, hdFs) == RBX_METAL_OK, "12d begin_stage_args failed");
+        for (uint32_t i = 0; i < hdBindCount; ++i) {
+            if (hdBindings[i].kind == RBX_METAL_BIND_SAMPLER) {
+                CHECK(rbx_metal_cmd_set_stage_arg_sampler(dev, RBX_METAL_STAGE_FRAGMENT, 2u, hdBindings[i].msl_slot + 17u, sampler) == RBX_METAL_OK,
+                      "12d set_sampler failed");
+            } else if (hdBindings[i].binding == 64u) {
+                CHECK(rbx_metal_cmd_set_stage_arg_texture(dev, RBX_METAL_STAGE_FRAGMENT, 2u, hdBindings[i].msl_slot + 5u, swTex) == RBX_METAL_OK,
+                      "12d set_texture(swTex) failed");
+            }
+        }
+        CHECK(rbx_metal_cmd_commit_stage_args(dev, RBX_METAL_STAGE_FRAGMENT) == RBX_METAL_OK, "12d commit_stage_args failed");
+        CHECK(rbx_metal_cmd_draw(dev, RBX_METAL_PRIM_TRIANGLE, 0, 3, 1, 0) == RBX_METAL_OK, "12d draw failed");
+        CHECK(rbx_metal_cmd_end_render_pass(dev) == RBX_METAL_OK, "12d sampleSwPass end failed");
+
+        std::vector<uint8_t> swOut(64u * 64u * 4u, 0u);
+        CHECK(rbx_metal_texture_readback_2d(dev, copyTex, 0, 0, 64, 64, 64u * 4u, swOut.data(), swOut.size()) == RBX_METAL_OK, "12d readback failed");
+        CHECK(swOut[0] == 0 && std::abs(int(swOut[1]) - 128) <= 2 && swOut[2] == 255 && swOut[3] == 255,
+              "12d swizzled view must preserve RenderTarget write (255,128,0,0) and apply (B,G,R,1)->(0,128,255,255) on sample");
+        rbx_metal_texture_destroy(dev, swTex);
+
+        // 12e. Vertex stride < attrib offset (stride=12, offset=24) must render full triangle without stride inflation
+        std::vector<uint32_t> posVsSpv = BuildPositionAttribVertexSpirv();
+        rbx_metal_shader_t posVs = 0;
+        rbx_metal_shader_compile_desc_t posDesc{};
+        posDesc.spirv_bytes = posVsSpv.data();
+        posDesc.entry_point = "main";
+        posDesc.spirv_byte_length = static_cast<uint32_t>(posVsSpv.size() * 4);
+        posDesc.stage = RBX_METAL_STAGE_VERTEX;
+        posDesc.flip_vert_y = 1;
+        posDesc.allow_discrete_sets_0_to_3 = 0;
+        CHECK(rbx_metal_shader_create_spirv(dev, &posDesc, &posVs, errBuf, sizeof(errBuf)) == RBX_METAL_OK && posVs != 0, errBuf);
+
+        uint32_t posFirstVb = 0u;
+        CHECK(rbx_metal_shader_get_bindings(dev, posVs, nullptr, 0u, nullptr, &posFirstVb, nullptr) == RBX_METAL_OK, "12e posVs bindings failed");
+        uint32_t vbSlot = posFirstVb + 1u;
+        rbx_metal_render_pipeline_desc_t posPsoDesc = psoDesc;
+        posPsoDesc.binary_archive = 0;
+        posPsoDesc.vertex_shader = posVs;
+        posPsoDesc.fragment_shader = fs;
+        posPsoDesc.attrib_count = 1;
+        posPsoDesc.attribs[0] = {0u, vbSlot, 24u, RBX_METAL_VFMT_FLOAT3};
+        posPsoDesc.vb_layout_count = 1;
+        posPsoDesc.vb_layouts[0] = {vbSlot, 12u, 0u, 1u}; // PerVertex stride=12 < attrib offset=24!
+        rbx_metal_pipeline_t posPso = 0;
+        CHECK(rbx_metal_render_pipeline_create(dev, &posPsoDesc, &posPso, errBuf, sizeof(errBuf)) == RBX_METAL_OK && posPso != 0, errBuf);
+
+        // 24 bytes zero header + 3 packed vec3 vertices (3 * 12 = 36 bytes) at offsets 24, 36, 48
+        float vbData[15]{};
+        vbData[6] = -1.0f; vbData[7] = -1.0f; vbData[8] = 0.0f;
+        vbData[9] =  3.0f; vbData[10] = -1.0f; vbData[11] = 0.0f;
+        vbData[12] = -1.0f; vbData[13] = 3.0f; vbData[14] = 0.0f;
+        CHECK(rbx_metal_buffer_write(dev, sharedBuf, 512, vbData, sizeof(vbData)) == RBX_METAL_OK, "12e vb write failed");
+
+        CHECK(rbx_metal_cmd_begin_render_pass(dev, &halfPass) == RBX_METAL_OK, "12e begin_pass failed");
+        CHECK(rbx_metal_cmd_set_render_pipeline(dev, posPso) == RBX_METAL_OK, "12e set_pso failed");
+        CHECK(rbx_metal_cmd_set_rasterizer_state(dev, 0u, 0u, 0u, 0u, 0.f, 0.f, 0.f) == RBX_METAL_OK, "12e set_rast failed");
+        CHECK(rbx_metal_cmd_set_viewports(dev, &vp, 1) == RBX_METAL_OK, "12e vp failed");
+        CHECK(rbx_metal_cmd_set_scissors(dev, &sc, 1) == RBX_METAL_OK, "12e sc failed");
+        CHECK(rbx_metal_cmd_bind_vertex_buffer(dev, vbSlot, sharedBuf, 512u) == RBX_METAL_OK, "12e bind_vb failed");
+        CHECK(rbx_metal_cmd_draw(dev, RBX_METAL_PRIM_TRIANGLE, 0, 3, 1, 0) == RBX_METAL_OK, "12e draw failed");
+        CHECK(rbx_metal_cmd_end_render_pass(dev) == RBX_METAL_OK, "12e end_pass failed");
+
+        std::vector<uint8_t> posPx(64u * 64u * 4u, 0u);
+        CHECK(rbx_metal_texture_readback_2d(dev, rtTex, 0, 0, 64, 64, 64u * 4u, posPx.data(), posPx.size()) == RBX_METAL_OK, "12e readback failed");
+        CHECK(std::abs(int(posPx[0]) - 64) <= 2 && std::abs(int(posPx[1]) - 128) <= 2 &&
+              std::abs(int(posPx[2]) - 191) <= 2 && posPx[3] == 255,
+              "12e stride=12 < offset=24 triangle render mismatch");
+
+        rbx_metal_pipeline_destroy(dev, posPso);
+        rbx_metal_shader_destroy(dev, posVs);
+
+        // 12f. rbx_metal_cmd_clear_color_rect partial scissor (16,16,32,32) + R-only write_mask (0x1)
+        rbx_metal_render_pass_desc_t clrBase = halfPass;
+        clrBase.colors[0].load_action = 1;
+        clrBase.colors[0].clear_r = 0.2f; // ~51
+        clrBase.colors[0].clear_g = 0.4f; // ~102
+        clrBase.colors[0].clear_b = 0.6f; // ~153
+        clrBase.colors[0].clear_a = 1.0f; // 255
+        CHECK(rbx_metal_cmd_begin_render_pass(dev, &clrBase) == RBX_METAL_OK, "12f base clear pass failed");
+        CHECK(rbx_metal_cmd_end_render_pass(dev) == RBX_METAL_OK, "12f base clear end failed");
+        CHECK(rbx_metal_cmd_clear_color_rect(dev, rtTex, 0u, 16u, 16u, 32u, 32u, 0x1u, 1.0f, 0.0f, 0.0f, 0.0f) == RBX_METAL_OK,
+              "12f cmd_clear_color_rect failed");
+
+        std::vector<uint8_t> clrPx(64u * 64u * 4u, 0u);
+        CHECK(rbx_metal_texture_readback_2d(dev, rtTex, 0, 0, 64, 64, 64u * 4u, clrPx.data(), clrPx.size()) == RBX_METAL_OK, "12f readback failed");
+        size_t extIdx = (4u * 64u + 4u) * 4u;
+        size_t inIdx = (24u * 64u + 24u) * 4u;
+        CHECK(std::abs(int(clrPx[extIdx + 0]) - 51) <= 2 && std::abs(int(clrPx[extIdx + 1]) - 102) <= 2 &&
+              std::abs(int(clrPx[extIdx + 2]) - 153) <= 2 && clrPx[extIdx + 3] == 255,
+              "12f exterior pixel must remain intact");
+        CHECK(clrPx[inIdx + 0] == 255 && std::abs(int(clrPx[inIdx + 1]) - 102) <= 2 &&
+              std::abs(int(clrPx[inIdx + 2]) - 153) <= 2 && clrPx[inIdx + 3] == 255,
+              "12f interior pixel must update ONLY masked Red channel");
     }
 
     rbx_metal_memory_stats_t statsBeforeDedup{};

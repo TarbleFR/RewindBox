@@ -61,6 +61,24 @@ static NSString *const kInternalBlitMsl =
 "}\n"
 "fragment float4 rbx_blit_frag(BlitOut in [[stage_in]], texture2d<float> tex [[texture(0)]], sampler samp [[sampler(0)]]) {\n"
 "    return tex.sample(samp, in.uv);\n"
+"}\n"
+"struct ClearUniforms {\n"
+"    float4 rect01;\n"
+"    float4 color;\n"
+"};\n"
+"vertex float4 rbx_clear_vert(uint vid [[vertex_id]], constant ClearUniforms& u [[buffer(0)]]) {\n"
+"    float2 corner = float2((vid == 1 || vid == 3) ? 1.0f : 0.0f, (vid >= 2) ? 1.0f : 0.0f);\n"
+"    float2 pos01 = mix(u.rect01.xy, u.rect01.zw, corner);\n"
+"    return float4(pos01.x * 2.0f - 1.0f, 1.0f - pos01.y * 2.0f, 0.0f, 1.0f);\n"
+"}\n"
+"fragment float4 rbx_clear_frag_float(constant ClearUniforms& u [[buffer(0)]]) {\n"
+"    return u.color;\n"
+"}\n"
+"fragment uint4 rbx_clear_frag_uint(constant ClearUniforms& u [[buffer(0)]]) {\n"
+"    return uint4(u.color);\n"
+"}\n"
+"fragment int4 rbx_clear_frag_sint(constant ClearUniforms& u [[buffer(0)]]) {\n"
+"    return int4(u.color);\n"
 "}\n";
 
 bool ProbeNoCopyPageAligned(id<MTLDevice> device, uint32_t pageSize) {
@@ -317,6 +335,10 @@ bool InitializeInternalResourcesLocked(rbx_metal::DeviceContext *ctx) {
     if (ctx->internalLib) {
         ctx->blitVertFn = [ctx->internalLib newFunctionWithName:@"rbx_blit_vert"];
         ctx->blitFragFn = [ctx->internalLib newFunctionWithName:@"rbx_blit_frag"];
+        ctx->clearVertFn = [ctx->internalLib newFunctionWithName:@"rbx_clear_vert"];
+        ctx->clearFragFloatFn = [ctx->internalLib newFunctionWithName:@"rbx_clear_frag_float"];
+        ctx->clearFragUintFn = [ctx->internalLib newFunctionWithName:@"rbx_clear_frag_uint"];
+        ctx->clearFragSintFn = [ctx->internalLib newFunctionWithName:@"rbx_clear_frag_sint"];
     }
 
     if (ctx->dummyTexture) rbx_metal::TrackResidencyResourceLocked(ctx, ctx->dummyTexture);

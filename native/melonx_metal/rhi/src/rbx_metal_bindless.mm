@@ -212,14 +212,21 @@ rbx_metal_status_t rbx_metal_resource_array_set_textures(
         uint64_t rid = dummyId;
         if (h != 0u) {
             auto tit = ctx->textures.find(h);
-            if (tit != ctx->textures.end() && tit->second.texture &&
-                tit->second.effectiveStorage != RBX_METAL_STORAGE_MEMORYLESS &&
-                ([tit->second.texture usage] & (MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite)) != 0) {
-                rid = tit->second.gpuResourceId != 0ull
-                          ? tit->second.gpuResourceId
-                          : ResourceIdToU64([tit->second.texture gpuResourceID]);
-                if (!ctx->residencySet && rec.trackedResources.size() < 4096u) {
-                    rec.trackedResources.push_back(tit->second.texture);
+            if (tit != ctx->textures.end() && tit->second.effectiveStorage != RBX_METAL_STORAGE_MEMORYLESS) {
+                id<MTLTexture> useTex = rec.isImage
+                    ? tit->second.texture
+                    : (tit->second.sampledTexture ? tit->second.sampledTexture : tit->second.texture);
+                MTLTextureUsage reqMask = rec.isImage
+                    ? (MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite)
+                    : MTLTextureUsageShaderRead;
+                if (useTex && ([useTex usage] & reqMask) != 0) {
+                    uint64_t recRid = rec.isImage
+                        ? tit->second.gpuResourceId
+                        : (tit->second.sampledGpuResourceId != 0ull ? tit->second.sampledGpuResourceId : tit->second.gpuResourceId);
+                    rid = recRid != 0ull ? recRid : ResourceIdToU64([useTex gpuResourceID]);
+                    if (!ctx->residencySet && rec.trackedResources.size() < 4096u) {
+                        rec.trackedResources.push_back(useTex);
+                    }
                 }
             }
         }

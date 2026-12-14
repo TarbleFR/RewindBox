@@ -1041,37 +1041,8 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
             };
             std::vector<PendingDefaultItem> pendingDefaults;
 
-            // Process sets 0..3 grouped by (set, binding) so MSLResourceBinding keys never collide.
+            // Process sets 0..7 grouped by (set, binding) so MSLResourceBinding keys never collide.
             for (size_t idx = 0; idx < rawItems.size();) {
-                if (rawItems[idx].set >= 4u) {
-                    const auto &it = rawItems[idx];
-                    uint32_t s = it.set;
-                    uint32_t n = it.arrLen;
-                    SPIRV_CROSS_NAMESPACE::MSLResourceBinding rb{};
-                    rb.stage = execModel;
-                    rb.desc_set = s;
-                    rb.binding = it.binding;
-                    rb.count = n;
-                    if (it.kind == RBX_METAL_BIND_SAMPLER) {
-                        rb.msl_sampler = nextIdInSet[s];
-                        nextIdInSet[s] += n;
-                    } else if (it.kind == RBX_METAL_BIND_SAMPLED_IMAGE) {
-                        rb.msl_texture = nextIdInSet[s];
-                        nextIdInSet[s] += n;
-                        rb.msl_sampler = nextIdInSet[s];
-                        nextIdInSet[s] += n;
-                    } else if (it.kind == RBX_METAL_BIND_UBO || it.kind == RBX_METAL_BIND_SSBO) {
-                        rb.msl_buffer = nextIdInSet[s];
-                        nextIdInSet[s] += n;
-                    } else {
-                        rb.msl_texture = nextIdInSet[s];
-                        nextIdInSet[s] += n;
-                    }
-                    compiler.add_msl_resource_binding(rb);
-                    idx++;
-                    continue;
-                }
-
                 uint32_t s = rawItems[idx].set;
                 uint32_t b = rawItems[idx].binding;
                 size_t end = idx + 1;
@@ -1105,6 +1076,29 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
                         if (it.isWritable) texWritable = 1u;
                         if (!hasTexType) { firstTexType = it.texType; hasTexType = true; }
                     }
+                }
+
+                if (s >= 4u) {
+                    SPIRV_CROSS_NAMESPACE::MSLResourceBinding rb{};
+                    rb.stage = execModel;
+                    rb.desc_set = s;
+                    rb.binding = b;
+                    rb.count = std::max({1u, maxBufArr, maxTexArr, maxSampArr});
+                    if (needBuf) {
+                        rb.msl_buffer = nextIdInSet[s];
+                        nextIdInSet[s] += maxBufArr;
+                    }
+                    if (needTex) {
+                        rb.msl_texture = nextIdInSet[s];
+                        nextIdInSet[s] += maxTexArr;
+                    }
+                    if (needSamp) {
+                        rb.msl_sampler = nextIdInSet[s];
+                        nextIdInSet[s] += maxSampArr;
+                    }
+                    compiler.add_msl_resource_binding(rb);
+                    idx = end;
+                    continue;
                 }
 
                 uint32_t grpBufBase = 0u, grpTexBase = 0u, grpSampBase = 0u;
@@ -1744,9 +1738,8 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
                 ld.stepFunction = MTLVertexStepFunctionConstant;
                 ld.stepRate = 0;
             } else {
-                uint32_t effStride = std::max(l.stride, minSlotStride[l.slot]);
-                if (effStride == 0u) effStride = 16u;
-                effStride = std::min((effStride + 3u) & ~3u, 32768u);
+                uint32_t effStride = std::min((l.stride + 3u) & ~3u, 32768u);
+                if (effStride == 0u) effStride = 4u;
                 ld.stride = effStride;
                 if (l.step_function == 1u) {
                     ld.stepFunction = MTLVertexStepFunctionPerInstance;

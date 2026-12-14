@@ -92,23 +92,24 @@ rbx_metal_status_t rbx_metal_present(
 
             if (desc->texture != 0u) {
                 auto tit = ctx->textures.find(desc->texture);
-                if (tit != ctx->textures.end() && tit->second.texture &&
+                if (tit != ctx->textures.end() &&
                     tit->second.effectiveStorage != RBX_METAL_STORAGE_MEMORYLESS &&
-                    ([tit->second.texture usage] & MTLTextureUsageShaderRead) != 0 &&
                     !rbx_metal::IsIntegerPixelFormat(tit->second.pixelFormat) &&
                     !rbx_metal::IsDepthOrStencilPixelFormat(tit->second.pixelFormat)) {
-                    id<MTLTexture> cand = tit->second.texture;
-                    MTLTextureType tt = [cand textureType];
-                    if (tt == MTLTextureType2D) {
-                        srcTex = cand;
-                    } else if (tt == MTLTextureType2DArray || tt == MTLTextureTypeCube || tt == MTLTextureTypeCubeArray) {
-                        @try {
-                            srcTex = [cand newTextureViewWithPixelFormat:[cand pixelFormat]
-                                                             textureType:MTLTextureType2D
-                                                                  levels:NSMakeRange(0, 1)
-                                                                  slices:NSMakeRange(0, 1)];
-                        } @catch (NSException *) {
-                            srcTex = nil;
+                    id<MTLTexture> cand = tit->second.sampledTexture ? tit->second.sampledTexture : tit->second.texture;
+                    if (cand && ([cand usage] & MTLTextureUsageShaderRead) != 0) {
+                        MTLTextureType tt = [cand textureType];
+                        if (tt == MTLTextureType2D) {
+                            srcTex = cand;
+                        } else if (tt == MTLTextureType2DArray || tt == MTLTextureTypeCube || tt == MTLTextureTypeCubeArray) {
+                            @try {
+                                srcTex = [cand newTextureViewWithPixelFormat:[cand pixelFormat]
+                                                                 textureType:MTLTextureType2D
+                                                                      levels:NSMakeRange(0, 1)
+                                                                      slices:NSMakeRange(0, 1)];
+                            } @catch (NSException *) {
+                                srcTex = nil;
+                            }
                         }
                     }
                 }
@@ -221,6 +222,7 @@ rbx_metal_status_t rbx_metal_present(
         {
             std::lock_guard<std::mutex> lock(ctx->mutex);
             ctx->lastSubmittedCmd = cmd;
+            ctx->lastSubmittedCmdSeq = cmdSeq;
         }
         if (!pso) {
             [cmd commit];

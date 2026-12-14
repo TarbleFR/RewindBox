@@ -1358,8 +1358,10 @@ rbx_metal_status_t rbx_metal_texture_create(
         uint64_t handle = ctx->nextHandle++;
         rbx_metal::TextureRecord rec;
         rec.texture = texture;
+        rec.sampledTexture = texture;
         rec.estimatedBytes = estimatedBytes;
         rec.gpuResourceId = (effectiveStorage == RBX_METAL_STORAGE_MEMORYLESS) ? 0ull : ResourceIdToU64([texture gpuResourceID]);
+        rec.sampledGpuResourceId = rec.gpuResourceId;
         rec.effectiveStorage = effectiveStorage;
         rec.width = desc->width;
         rec.height = desc->height;
@@ -1440,25 +1442,57 @@ rbx_metal_status_t rbx_metal_texture_create_view(
             return RBX_METAL_ERR_UNSUPPORTED;
         }
 
-        id<MTLTexture> view = nil;
-        @try {
-            view = [baseTex newTextureViewWithPixelFormat:viewFmt
-                                              textureType:viewType
-                                                   levels:NSMakeRange(firstLevel, levelCount)
-                                                   slices:NSMakeRange(firstSlice, sliceCount)
-                                                  swizzle:swizzle];
-        } @catch (NSException *) {
-            view = nil;
+        bool sameSubresource =
+            (viewFmt == [baseTex pixelFormat]) &&
+            (viewType == [baseTex textureType]) &&
+            (firstLevel == 0u) &&
+            (levelCount == maxLevels) &&
+            (firstSlice == 0u) &&
+            (sliceCount == maxSlices);
+
+        id<MTLTexture> identityView = nil;
+        if (sameSubresource) {
+            identityView = baseTex;
+        } else {
+            @try {
+                identityView = [baseTex newTextureViewWithPixelFormat:viewFmt
+                                                          textureType:viewType
+                                                               levels:NSMakeRange(firstLevel, levelCount)
+                                                               slices:NSMakeRange(firstSlice, sliceCount)];
+            } @catch (NSException *) {
+                identityView = nil;
+            }
         }
-        if (!view) {
+        if (!identityView) {
             return RBX_METAL_ERR_UNSUPPORTED;
+        }
+
+        bool nonIdentitySwizzle =
+            (swizzle.red != MTLTextureSwizzleRed) ||
+            (swizzle.green != MTLTextureSwizzleGreen) ||
+            (swizzle.blue != MTLTextureSwizzleBlue) ||
+            (swizzle.alpha != MTLTextureSwizzleAlpha);
+
+        id<MTLTexture> swizzledView = nil;
+        if (nonIdentitySwizzle && ([identityView usage] & MTLTextureUsageShaderRead) != 0) {
+            @try {
+                swizzledView = [identityView newTextureViewWithPixelFormat:viewFmt
+                                                               textureType:viewType
+                                                                    levels:NSMakeRange(0, [identityView mipmapLevelCount])
+                                                                    slices:NSMakeRange(0, MaxSlicesForTexture(identityView))
+                                                                   swizzle:swizzle];
+            } @catch (NSException *) {
+                swizzledView = nil;
+            }
         }
 
         uint64_t handle = ctx->nextHandle++;
         rbx_metal::TextureRecord rec;
-        rec.texture = view;
+        rec.texture = identityView;
+        rec.sampledTexture = swizzledView ? swizzledView : identityView;
         rec.estimatedBytes = 0;
-        rec.gpuResourceId = ResourceIdToU64([view gpuResourceID]);
+        rec.gpuResourceId = ResourceIdToU64([identityView gpuResourceID]);
+        rec.sampledGpuResourceId = ResourceIdToU64([rec.sampledTexture gpuResourceID]);
         rec.effectiveStorage = it->second.effectiveStorage;
         rec.width = static_cast<uint32_t>(std::max<NSUInteger>(1, [baseTex width] >> firstLevel));
         rec.height = static_cast<uint32_t>(std::max<NSUInteger>(1, [baseTex height] >> firstLevel));
@@ -1688,9 +1722,11 @@ rbx_metal_status_t rbx_metal_texture_create_from_buffer(
         uint64_t handle = ctx->nextHandle++;
         rbx_metal::TextureRecord rec;
         rec.texture = tex;
+        rec.sampledTexture = tex;
         rec.backingBuffer = ownedBackingBuf;
         rec.estimatedBytes = isAlias ? 0 : static_cast<uint64_t>(bytes_per_row) * height;
         rec.gpuResourceId = ResourceIdToU64([tex gpuResourceID]);
+        rec.sampledGpuResourceId = rec.gpuResourceId;
         rec.effectiveStorage = RBX_METAL_STORAGE_PRIVATE;
         rec.width = static_cast<uint32_t>([tex width]);
         rec.height = static_cast<uint32_t>([tex height]);
@@ -2187,7 +2223,7 @@ rbx_metal_status_t rbx_metal_texture_blit_scaled(
             !sit->second.texture || !dit->second.texture) {
             return RBX_METAL_ERR_INVALID_ARG;
         }
-        id<MTLTexture> srcTex = sit->second.texture;
+        id<MTLTexture> srcTex = sit->second.sampledTexture ? sit->second.sampledTexture : sit->second.texture;
         id<MTLTexture> dstTex = dit->second.texture;
         MTLTextureType sType = [srcTex textureType];
         MTLTextureType dType = [dstTex textureType];
@@ -2227,7 +2263,8 @@ rbx_metal_status_t rbx_metal_texture_blit_scaled(
                 viewTex = [srcTex newTextureViewWithPixelFormat:[srcTex pixelFormat]
                                                    textureType:MTLTextureType2D
                                                         levels:NSMakeRange(src_level, 1)
-                                                        slices:NSMakeRange(src_slice, 1)];
+                                                        slices:NSMakeRange(src_slice, 1)
+                                                       swizzle:[srcTex swizzle]];
             } @catch (NSException *) {
                 viewTex = nil;
             }

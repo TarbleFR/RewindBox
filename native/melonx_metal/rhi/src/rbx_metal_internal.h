@@ -32,7 +32,7 @@ inline constexpr uint32_t kMaxOcclusionQuerySlots       = 2048u;
 inline constexpr uint32_t kBufferSizeSlot               = 29u;
 inline constexpr uint64_t kArgRingChunkBytes            = 4ull * 1024ull * 1024ull;
 inline constexpr uint64_t kUploadRingChunkBytes         = 2ull * 1024ull * 1024ull;
-inline constexpr uint32_t kMaxFramesInFlight            = 2u;
+inline constexpr uint32_t kMaxFramesInFlight            = 3u;
 inline constexpr size_t   kMaxCompiledShaderCache       = 4096u;
 
 enum class HeapClass : uint8_t {
@@ -60,9 +60,11 @@ struct BufferRecord {
 
 struct TextureRecord {
     id<MTLTexture> texture = nil;
+    id<MTLTexture> sampledTexture = nil;
     id<MTLBuffer> backingBuffer = nil; // Owned fallback buffer for TextureBuffer alignment
     uint64_t estimatedBytes = 0;
     uint64_t gpuResourceId = 0;
+    uint64_t sampledGpuResourceId = 0;
     uint32_t effectiveStorage = RBX_METAL_STORAGE_PRIVATE;
     uint32_t width = 0;
     uint32_t height = 0;
@@ -217,6 +219,7 @@ struct DeferredResidencyRemoval {
 struct AsyncDeviceState {
     std::atomic<uint64_t> lastCompletedSync{0};
     std::atomic<uint64_t> completedCmdSeq{0};
+    std::atomic<uint64_t> waitingSyncTarget{0};
     std::atomic<uint64_t> lastPresentedTimeNs{0};
     std::atomic<uint32_t> inFlightHandlers{0};
     std::atomic<uint32_t> gpuErrorCount{0};
@@ -252,6 +255,7 @@ struct DeviceContext {
     std::atomic<uint64_t> lastCommittedCmdSeq{0};
     uint64_t pendingSignalSync = 0;
     id<MTLCommandBuffer> lastSubmittedCmd = nil;
+    uint64_t lastSubmittedCmdSeq = 0;
     std::vector<id> notificationObservers;
 
     // Dummy / internal resources
@@ -272,13 +276,18 @@ struct DeviceContext {
     uint64_t activeQueryHandle = 0;
     std::unordered_map<uint64_t, id<MTLDepthStencilState>> depthStencilCache;
 
-    // Internal fullscreen blit/present pipelines
+    // Internal fullscreen blit/present/clear pipelines
     id<MTLLibrary> internalLib = nil;
     id<MTLFunction> blitVertFn = nil;
     id<MTLFunction> blitFragFn = nil;
+    id<MTLFunction> clearVertFn = nil;
+    id<MTLFunction> clearFragFloatFn = nil;
+    id<MTLFunction> clearFragUintFn = nil;
+    id<MTLFunction> clearFragSintFn = nil;
     id<MTLSamplerState> nearestSampler = nil;
     id<MTLSamplerState> linearSampler = nil;
     std::unordered_map<uint32_t, id<MTLRenderPipelineState>> blitPipelines;
+    std::unordered_map<uint64_t, id<MTLRenderPipelineState>> clearPipelines;
 
     // Handle tables
     uint64_t nextHandle = 1;
@@ -397,6 +406,8 @@ void NoteCommandBufferErrorLockedOrAsync(
     const std::shared_ptr<AsyncDeviceState> &state,
     id<MTLCommandBuffer> completed,
     const char *origin);
+void AdvanceCompletedSeq(const std::shared_ptr<AsyncDeviceState> &state, uint64_t seq);
+void AdvanceCompletedSync(const std::shared_ptr<AsyncDeviceState> &state, uint64_t syncVal);
 id<MTLRenderPipelineState> GetOrCreateBlitPipelineLocked(DeviceContext *ctx, MTLPixelFormat colorFmt);
 
 } // namespace rbx_metal

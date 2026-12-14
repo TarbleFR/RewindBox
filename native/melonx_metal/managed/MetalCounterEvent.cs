@@ -99,7 +99,10 @@ internal sealed class MetalCounterEvent : ICounterEvent
             }
             else if (ready == 0)
             {
-                return false;
+                if (!waitReady)
+                {
+                    return false;
+                }
             }
             else
             {
@@ -252,9 +255,10 @@ internal sealed class MetalCounterPool : IDisposable
         {
             target.MarkEnded();
         }
-        bool waitNow = _renderer == null || !_renderer.RelaxQueryFlushing || target.IsHostReserved;
-        MetalRhiNative.CmdFlush(_device, waitCompleted: waitNow ? (byte)1 : (byte)0);
-        Update(waitAll: waitNow);
+        // Always wait synchronously on explicit Flush() (like Vulkan CounterQueue.FlushTo); RelaxQueryFlushing only defers non-blocking UpdateCounters().
+        _ = _renderer;
+        MetalRhiNative.CmdFlush(_device, waitCompleted: 1);
+        Update(waitAll: true);
     }
 
     public void OnEventDisposed(MetalCounterEvent evt)

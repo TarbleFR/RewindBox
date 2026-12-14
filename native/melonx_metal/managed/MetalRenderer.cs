@@ -273,6 +273,51 @@ internal sealed class MetalRenderer : IRenderer
                 out ulong texHandle,
                 out RbxMetalStorage effectiveStorage))
         {
+            bool needsSwizzle = info.SwizzleR != SwizzleComponent.Red ||
+                                info.SwizzleG != SwizzleComponent.Green ||
+                                info.SwizzleB != SwizzleComponent.Blue ||
+                                info.SwizzleA != SwizzleComponent.Alpha;
+            bool needsStencilView = info.DepthStencilMode == DepthStencilMode.Stencil &&
+                                    fmt is RbxMetalPixelFormat.D24UnormS8 or RbxMetalPixelFormat.D32FloatS8;
+            if ((needsSwizzle || needsStencilView) &&
+                effectiveStorage != RbxMetalStorage.Memoryless &&
+                texType != RbxMetalTextureType.TexBuffer)
+            {
+                RbxMetalPixelFormat viewFmt = needsStencilView ? RbxMetalPixelFormat.X32S8 : fmt;
+                var viewDesc = new RbxMetalTextureViewDesc
+                {
+                    SourceTexture = texHandle,
+                    TextureType = (uint)texType,
+                    PixelFormat = (uint)viewFmt,
+                    FirstLevel = 0u,
+                    LevelCount = (uint)Math.Max(1, info.Levels),
+                    FirstLayer = 0u,
+                    LayerCount = (uint)(info.Target == Target.Texture3D ? 1 : Math.Max(1, info.GetLayers())),
+                    Swizzle = new RbxMetalSwizzle
+                    {
+                        R = MetalFormatTable.ToSwizzle(info.SwizzleR),
+                        G = MetalFormatTable.ToSwizzle(info.SwizzleG),
+                        B = MetalFormatTable.ToSwizzle(info.SwizzleB),
+                        A = MetalFormatTable.ToSwizzle(info.SwizzleA),
+                    },
+                };
+                if (MetalRhiNative.TextureCreateView(_device, ref viewDesc, out ulong viewHandle) == (int)RbxMetalStatus.Ok &&
+                    viewHandle != 0)
+                {
+                    var viewTex = new MetalTexture(
+                        this,
+                        _device,
+                        viewHandle,
+                        info,
+                        viewFmt,
+                        effectiveStorage,
+                        isAlias: false,
+                        backingHandle: texHandle);
+                    RegisterTexture(viewTex);
+                    return viewTex;
+                }
+            }
+
             var tex = new MetalTexture(this, _device, texHandle, info, fmt, effectiveStorage);
             RegisterTexture(tex);
             return tex;
