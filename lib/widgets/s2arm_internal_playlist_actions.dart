@@ -13,6 +13,7 @@ import '../repositories/game_repository.dart';
 import '../repositories/scraper_repository.dart';
 import '../services/logger_service.dart';
 import '../services/s2arm_internal_service.dart';
+import '../services/s2arm_pso_catalog_service.dart';
 import '../services/screenscraper_service.dart';
 import '../services/storage/storage_import_activity.dart';
 import '../services/switch2_export_content.dart';
@@ -131,6 +132,7 @@ class _S2ArmInternalPlaylistActionsState
     if (result.imported > 0) {
       _notice(_tf('imported', {'count': result.imported}));
       unawaited(_scrapeImportedGames(result));
+      unawaited(_prefetchCatalogs(result));
     }
     final duplicates = result.items
         .where((item) => item.reason == 'duplicate')
@@ -141,6 +143,70 @@ class _S2ArmInternalPlaylistActionsState
         '${item.name}: ${S2ArmInternalService.localizedError(locale, item.reason)}'
         '${item.detail == null ? '' : '\n(${item.detail})'}',
       );
+    }
+  }
+
+  Future<void> _prefetchCatalogs(S2ArmImportResult result) async {
+    for (final item in result.items) {
+      if (!item.imported || item.destination == null) continue;
+      final gid = await S2ArmInternalService.gameIdFor(item.destination!);
+      if (gid != null) unawaited(S2ArmPsoCatalogService.ensureCatalogForGame(gid));
+    }
+  }
+
+  Future<void> _syncShaders() async {
+    final romPath = widget.romPath;
+    if (romPath == null) return;
+    final exportFolder = Switch2ExportContent.exportFolder(romPath);
+    final progress = ValueNotifier<S2ArmImportProgress?>(null);
+    final navigator = Navigator.of(context, rootNavigator: true);
+    DialogRoute<void>? dialog;
+    void showProgress() {
+      if (dialog != null || !mounted) return;
+      final route = DialogRoute<void>(
+        context: context,
+        barrierDismissible: false,
+        themes: InheritedTheme.capture(from: context, to: navigator.context),
+        builder: (context) => _S2ArmImportDialog(
+          progress: progress,
+          onCancel: () => unawaited(S2ArmInternalService.cancelPrepare()),
+        ),
+      );
+      dialog = route;
+      navigator.push(route);
+    }
+
+    S2ArmCatalogSyncOutcome outcome;
+    try {
+      showProgress();
+      outcome = await S2ArmInternalService.syncShaderCatalog(
+        exportFolder,
+        onProgress: (value) {
+          progress.value = value;
+          showProgress();
+        },
+      );
+    } finally {
+      final route = dialog;
+      if (route != null) {
+        if (navigator.mounted && route.isActive) navigator.removeRoute(route);
+        await route.completed;
+      }
+      progress.dispose();
+    }
+    if (!mounted) return;
+    if (outcome.cancelled) {
+      _notice(_t('cancelled'));
+    } else if (outcome.success) {
+      _notice(_tf('syncShadersDone', {
+        'translated': outcome.stagesNewlyTranslated,
+        'current': outcome.stagesAlreadyCurrent,
+        'pso': outcome.psoRowsMaterialized,
+      }));
+    } else if (outcome.error == 'catalogUnavailable') {
+      _notice(_t('syncShadersNone'));
+    } else {
+      _notice(_tf('syncShadersFailed', {'code': outcome.error ?? 'unknown'}));
     }
   }
 
@@ -358,6 +424,7 @@ class _S2ArmInternalPlaylistActionsState
       if (action == 'delete') await _delete();
       if (action == 'settings') await _openSettings();
       if (action == 'gameSettings') await _openGameSettings();
+      if (action == 'syncShaders') await _syncShaders();
       if (action == 'importSave') await _importSave();
       if (action == 'openSaves') await _openSaves();
     } finally {
@@ -557,6 +624,18 @@ class _S2ArmInternalPlaylistActionsState
             ),
           ),
         ],
+        if (widget.romPath != null) ...[
+          const PopupMenuDivider(),
+          PopupMenuItem(
+            key: const ValueKey('s2arm-sync-shaders'),
+            value: 'syncShaders',
+            child: _item(
+              Icons.auto_fix_high_outlined,
+              _t('syncShaders'),
+              _t('syncShadersHint'),
+            ),
+          ),
+        ],
         if (widget.romPath != null && widget.appSystemId != null) ...[
           const PopupMenuDivider(),
           PopupMenuItem(
@@ -616,6 +695,7 @@ class _S2ArmImportDialog extends StatelessWidget {
                     'nup' => 'unpacking',
                     'scan' => 'preparing',
                     'clone' => 'cloningFolder',
+                    'catalog' => 'syncShadersProgress',
                     _ => 'importing',
                   },
                   {'name': value?.name ?? ''},

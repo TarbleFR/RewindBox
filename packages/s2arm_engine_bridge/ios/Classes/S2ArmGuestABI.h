@@ -77,6 +77,10 @@ typedef int (*s2arm_graphics_prepare_fn)(const char *gid, const char *build_id, 
 typedef int (*s2arm_graphics_status_fn)(uint64_t stats[6]);
 #define S2ARM_GRAPHICS_PREPARE "s2a_rb_guest_prepare_graphics"
 #define S2ARM_GRAPHICS_STATUS "s2a_rb_guest_prepare_gpu_status"
+typedef int (*s2arm_catalog_sync_fn)(const char *gid, const char *game_data, const char *wire,
+    int (*cancel)(void *), void *context, uint64_t stats[8], s2arm_graphics_inflate_fn inflate,
+    void (*progress)(void *, uint64_t, uint64_t), s2arm_graphics_spill_fn spill);
+#define S2ARM_CATALOG_SYNC "s2a_rb_guest_sync_catalog"
 
 // session_ended codes (rb_guest.h): 0 normal end, 1 the session could not start, 86 watchdog or GPU stop,
 // 134 fatal engine error (the process aborts after the call).

@@ -12,6 +12,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:neostation/l10n/s2arm_engine_locale.dart';
 import 'package:neostation/l10n/switch2_settings_locale.dart';
 import 'package:neostation/l10n/switch2_library_locale.dart';
+import 's2arm_pso_catalog_service.dart';
 import 's2arm_settings.dart';
 import 'logger_service.dart';
 import 'storage/storage_import_activity.dart';
@@ -152,6 +153,33 @@ class S2ArmImportControl {
 }
 
 class _Cancelled implements Exception {}
+
+/// Result of syncing and rebuilding missing shaders/pipelines from the bundled PSO catalog.
+class S2ArmCatalogSyncOutcome {
+  const S2ArmCatalogSyncOutcome({
+    required this.success,
+    this.cancelled = false,
+    this.error,
+    this.gid,
+    this.stagesWanted = 0,
+    this.stagesAlreadyCurrent = 0,
+    this.stagesNewlyTranslated = 0,
+    this.stagesUnlocated = 0,
+    this.stagesRefused = 0,
+    this.psoRowsMaterialized = 0,
+  });
+
+  final bool success;
+  final bool cancelled;
+  final String? error;
+  final String? gid;
+  final int stagesWanted;
+  final int stagesAlreadyCurrent;
+  final int stagesNewlyTranslated;
+  final int stagesUnlocated;
+  final int stagesRefused;
+  final int psoRowsMaterialized;
+}
 
 /// Result of a launch request; [error] is an S2ArmEngineLocale key.
 class S2ArmLaunchOutcome {
@@ -1111,6 +1139,7 @@ abstract final class S2ArmInternalService {
 
   static bool _launching = false;
   static bool _importingSave = false;
+  static bool _syncingCatalog = false;
 
   /// True from a successful launch until the native `sessionEnded` event.
   static bool _sessionRunning = false;
@@ -1118,7 +1147,7 @@ abstract final class S2ArmInternalService {
   static int _sessionEndSerial = 0;
 
   /// A game is being prepared, launched or running: its files must not be deleted.
-  static bool get busy => _preparing || _launching || _sessionRunning || _importingSave;
+  static bool get busy => _preparing || _launching || _sessionRunning || _importingSave || _syncingCatalog;
 
   @visibleForTesting
   static set sessionRunningForTesting(bool value) => _sessionRunning = value;
@@ -1170,6 +1199,8 @@ abstract final class S2ArmInternalService {
       if (prepared['success'] != true) {
         return S2ArmLaunchOutcome.failure((prepared['code'] ?? 'prepareFailed').toString(), prepared['diagnostic']?.toString());
       }
+      final gidStr = prepared['gid']?.toString() ?? '';
+      final catalogPath = gidStr.isEmpty ? null : await S2ArmPsoCatalogService.ensureCatalogForGame(gidStr);
       final saveFolder = await saveFolderFor(detectedFolder);
       final endSerial = _sessionEndSerial;
       _activePrepareProgress = onPrepareProgress;
@@ -1186,6 +1217,7 @@ abstract final class S2ArmInternalService {
         'menuStrings': Switch2SettingsLocale.menuStrings(uiLocale),
         'graphicsLabel': Switch2LibraryLocale.forLocale(graphicsLocale, 'graphicsRebuild'),
         'graphicsIncomplete': Switch2LibraryLocale.forLocale(graphicsLocale, 'graphicsIncomplete'),
+        if (catalogPath != null) 'nxnativeCatalogPath': catalogPath,
         if (saveFolder != null) 'saveFolder': saveFolder.path,
       });
       if (report?['success'] == true) {
@@ -1203,6 +1235,81 @@ abstract final class S2ArmInternalService {
     } finally {
       _activePrepareProgress = null;
       _launching = false;
+    }
+  }
+
+  /// Ensures the catalog for [exportFolder] is cached locally, reuses/runs preparation without
+  /// wiping existing shader/pipeline caches, and incrementally compiles only missing stages/PSO recipes.
+  static Future<S2ArmCatalogSyncOutcome> syncShaderCatalog(
+    String exportFolder, {
+    void Function(S2ArmImportProgress progress)? onProgress,
+  }) async {
+    final runtime = await availability();
+    if (!runtime.ready) return S2ArmCatalogSyncOutcome(success: false, error: runtime.state.name);
+    if (busy) return const S2ArmCatalogSyncOutcome(success: false, error: 'busy');
+    _installHandler();
+    _syncingCatalog = true;
+    _activePrepareProgress = onProgress;
+    try {
+      final now = await status();
+      if (flag(now['melonxCoreLoaded'])) {
+        return const S2ArmCatalogSyncOutcome(success: false, error: 'switch1EngineLoaded');
+      }
+      final detected = await detectExport(exportFolder);
+      if (detected['success'] != true) {
+        return S2ArmCatalogSyncOutcome(success: false, error: (detected['code'] ?? 'notExportFolder').toString());
+      }
+      final gid = (detected['gid'] ?? '').toString().toUpperCase();
+      final detectedFolder = (detected['exportDir'] ?? exportFolder).toString();
+      final entry = await S2ArmPsoCatalogService.entryFor(gid);
+      if (entry == null) {
+        return S2ArmCatalogSyncOutcome(success: false, error: 'catalogUnavailable', gid: gid);
+      }
+      onProgress?.call(S2ArmImportProgress(
+        name: gid,
+        index: 0,
+        count: 1,
+        done: 0,
+        total: 1000,
+        step: 'catalog',
+      ));
+      final catalogPath = await S2ArmPsoCatalogService.ensureCatalogForGame(
+        gid,
+        timeout: const Duration(seconds: 30),
+      );
+      if (catalogPath == null) {
+        return S2ArmCatalogSyncOutcome(success: false, error: 'catalogDownloadFailed', gid: gid);
+      }
+      final prepared = await prepare(exportFolder: detectedFolder, onProgress: onProgress);
+      if (prepared['success'] != true) {
+        return S2ArmCatalogSyncOutcome(success: false, error: (prepared['code'] ?? 'prepareFailed').toString(), gid: gid);
+      }
+      _activePrepareProgress = onProgress;
+      final report = await channel.invokeMapMethod<String, dynamic>('syncShaderCatalog', {
+        'exportFolder': detectedFolder,
+        'nxnativeCatalogPath': catalogPath,
+      });
+      final ok = report?['success'] == true;
+      final cancelled = report?['cancelled'] == true;
+      return S2ArmCatalogSyncOutcome(
+        success: ok,
+        cancelled: cancelled,
+        error: ok ? null : (report?['code'] ?? 'catalogSyncFailed').toString(),
+        gid: gid,
+        stagesWanted: (report?['stagesWanted'] as num?)?.toInt() ?? 0,
+        stagesAlreadyCurrent: (report?['stagesAlreadyCurrent'] as num?)?.toInt() ?? 0,
+        stagesNewlyTranslated: (report?['stagesNewlyTranslated'] as num?)?.toInt() ?? 0,
+        stagesUnlocated: (report?['stagesUnlocated'] as num?)?.toInt() ?? 0,
+        stagesRefused: (report?['stagesRefused'] as num?)?.toInt() ?? 0,
+        psoRowsMaterialized: (report?['psoRowsMaterialized'] as num?)?.toInt() ?? 0,
+      );
+    } on MissingPluginException {
+      return const S2ArmCatalogSyncOutcome(success: false, error: 'unavailable');
+    } on PlatformException catch (error) {
+      return S2ArmCatalogSyncOutcome(success: false, error: error.code);
+    } finally {
+      _activePrepareProgress = null;
+      _syncingCatalog = false;
     }
   }
 

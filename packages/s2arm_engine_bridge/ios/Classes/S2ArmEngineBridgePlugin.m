@@ -327,6 +327,8 @@ static NSString *S2ArmEnginePath(void) {
 @property(nonatomic, strong, nullable) S2ArmNupImport *nupImport;   // NUP containers for the import (main thread)
 @property(atomic, assign) BOOL engineLoaded;      // the engine was dlopen'd: one per process, no retry after this
 @property(atomic, assign) BOOL launchInProgress;  // a launch attempt is running now
+@property(atomic, assign) BOOL catalogSyncInProgress;
+@property(atomic, assign, nullable) void *unconfiguredEngine;
 @property(nonatomic, copy, nullable) NSDictionary<NSString *, NSString *> *menuStrings;   // from Dart, for the in-game menu
 @property(nonatomic, strong, nullable) UIViewController *engineViewController;   // presented while a game runs (main thread)
 @property(nonatomic, strong, nullable) S2ArmSessionMenu *sessionMenu;             // RewindBox's in-game menu (main thread)
@@ -507,6 +509,10 @@ static BOOL S2ArmFrameGenerationLegacy(void) { const char *value = getenv("S2A_R
     result(@YES);
     return;
   }
+  if ([call.method isEqualToString:@"syncShaderCatalog"]) {
+    [self syncShaderCatalog:call.arguments result:result];
+    return;
+  }
   if ([call.method isEqualToString:@"launchGame"]) {
     [self launchGame:call.arguments result:result];
     return;
@@ -638,7 +644,7 @@ static BOOL S2ArmFrameGenerationLegacy(void) { const char *value = getenv("S2A_R
     result(@{@"success" : @NO, @"code" : S2ArmErrorInvalidArguments});
     return;
   }
-  if (self.activePreparation || self.launchInProgress || self.runningGameId.length) {
+  if (self.activePreparation || self.launchInProgress || self.catalogSyncInProgress || self.runningGameId.length) {
     result(@{@"success" : @NO, @"code" : @"prepareBusy"});
     return;
   }
@@ -681,6 +687,7 @@ static BOOL S2ArmFrameGenerationLegacy(void) { const char *value = getenv("S2A_R
   NSString *gameData = args[@"gameData"];
   NSString *docs = args[@"docs"];
   NSString *pairing = args[@"pairingFilePath"];
+  NSString *nxnativeCatalogPath = [args[@"nxnativeCatalogPath"] isKindOfClass:NSString.class] ? args[@"nxnativeCatalogPath"] : nil;
   NSString *displayTitle = [args[@"displayTitle"] isKindOfClass:NSString.class] ? args[@"displayTitle"] : nil;
   NSDictionary *menuStrings = [args[@"menuStrings"] isKindOfClass:NSDictionary.class] ? args[@"menuStrings"] : @{};
   NSString *saveFolder = [args[@"saveFolder"] isKindOfClass:NSString.class] ? args[@"saveFolder"] : nil;
@@ -698,6 +705,10 @@ static BOOL S2ArmFrameGenerationLegacy(void) { const char *value = getenv("S2A_R
       result(@{@"success" : @NO, @"error" : @"busy"});
       return;
     }
+    if (self.catalogSyncInProgress) {
+      result(@{@"success" : @NO, @"error" : @"busy"});
+      return;
+    }
     if (self.runningGameId.length) {   // even after the engine stopped, UIKit can still be closing its view
       result(@{@"success" : @NO, @"error" : @"busy"});
       return;
@@ -705,8 +716,8 @@ static BOOL S2ArmFrameGenerationLegacy(void) { const char *value = getenv("S2A_R
     if (self.engineLoaded || rb_s2arm_engine_loaded() != 0) {
       // A new title needs a clean park and the optional engine extension.
       resume = self.parkedGameId && [self.parkedGameId caseInsensitiveCompare:gid] == NSOrderedSame;
-      retryEngine = [self.graphicsRetry engineForGame:gid paths:graphicsPaths];
-      switching = !resume && self.parkedGameId.length && !self.graphicsRetry && S2ArmCanSwitchTitle();
+      retryEngine = self.unconfiguredEngine ?: [self.graphicsRetry engineForGame:gid paths:graphicsPaths];
+      switching = !resume && !self.unconfiguredEngine && self.parkedGameId.length && !self.graphicsRetry && S2ArmCanSwitchTitle();
       if (!resume && !retryEngine && !switching) {
         result(@{@"success" : @NO, @"error" : @"engineRestartRequired", @"diagnostic" : @"A Switch 2 game already ran in this process."});
         return;
@@ -741,7 +752,7 @@ static BOOL S2ArmFrameGenerationLegacy(void) { const char *value = getenv("S2A_R
     if (resume) S2ArmPrepareSaveFolder(saveFolder, docs);
     NSDictionary *report = resume ? [self resumeParkedGame:gid]
                                   : [self runLaunchWithGid:gid images:images moduleDir:moduleDir gameData:gameData docs:docs pairing:pairing
-                                            retryEngine:retryEngine paths:graphicsPaths switching:switching];
+                                            retryEngine:retryEngine paths:graphicsPaths switching:switching catalogPath:nxnativeCatalogPath];
     if (switching) {
       BOOL accepted = [report[@"success"] boolValue];
       if (!accepted) {
@@ -922,6 +933,37 @@ static void graphicsProgress(void *ctx, uint64_t done, uint64_t total) {
   }];
 }
 
+static NSString *S2ArmActiveWireDirectory(NSString *gid, NSString *docs, S2ArmGraphicsGeneration *_Nullable generation) {
+  if (generation && generation.wire.length) return generation.wire;
+  return [docs stringByAppendingPathComponent:[NSString stringWithFormat:@"wire/%@", gid.uppercaseString]];
+}
+
+static BOOL S2ArmStageNxnativeCatalog(NSString *_Nullable catalogPath, NSString *wire) {
+  if (!catalogPath.length || !catalogPath.isAbsolutePath || !wire.length) return NO;
+  NSString *catalogRoot = [S2ArmLibraryRoot() stringByAppendingPathComponent:@"Catalog"];
+  if (!S2ArmPathInside(catalogPath, catalogRoot)) return NO;
+  struct stat srcSt;
+  if (stat(catalogPath.fileSystemRepresentation, &srcSt) != 0 || !S_ISREG(srcSt.st_mode) || srcSt.st_size <= 0) return NO;
+  NSFileManager *fm = NSFileManager.defaultManager;
+  if (![fm createDirectoryAtPath:wire withIntermediateDirectories:YES attributes:nil error:NULL]) return NO;
+  NSString *dest = [wire stringByAppendingPathComponent:@"nxnative_pso.tsv"];
+  struct stat dstSt;
+  if (stat(dest.fileSystemRepresentation, &dstSt) == 0 && S_ISREG(dstSt.st_mode) &&
+      dstSt.st_size == srcSt.st_size &&
+      dstSt.st_mtimespec.tv_sec == srcSt.st_mtimespec.tv_sec &&
+      dstSt.st_mtimespec.tv_nsec == srcSt.st_mtimespec.tv_nsec) {
+    return YES;
+  }
+  NSString *tmp = [wire stringByAppendingPathComponent:@"nxnative_pso.tsv.tmp"];
+  unlink(tmp.fileSystemRepresentation);
+  if (copyfile(catalogPath.fileSystemRepresentation, tmp.fileSystemRepresentation, NULL, COPYFILE_DATA) != 0 ||
+      rename(tmp.fileSystemRepresentation, dest.fileSystemRepresentation) != 0) {
+    unlink(tmp.fileSystemRepresentation);
+    return NO;
+  }
+  return YES;
+}
+
 - (NSDictionary *)runLaunchWithGid:(NSString *)gid
                             images:(NSString *)images
                          moduleDir:(NSString *)moduleDir
@@ -930,7 +972,8 @@ static void graphicsProgress(void *ctx, uint64_t done, uint64_t total) {
                            pairing:(NSString *)pairing
                        retryEngine:(void *)retryEngine
                              paths:(NSArray<NSString *> *)graphicsPaths
-                         switching:(BOOL)switching {
+                         switching:(BOOL)switching
+                       catalogPath:(nullable NSString *)nxnativeCatalogPath {
   s2arm_journal("launch", "begin", "\"gid\":\"%s\"", gid.UTF8String);
   NSString *enginePath = S2ArmEnginePath();
   if (enginePath.length == 0 || ![NSFileManager.defaultManager fileExistsAtPath:enginePath]) {
@@ -1171,6 +1214,12 @@ static void graphicsProgress(void *ctx, uint64_t done, uint64_t total) {
   [self.graphicsRetry consume];
   self.graphicsRetry = nil;   // even a failed configure is not replayable
   if (switching) {
+    if (nxnativeCatalogPath.length) {
+      NSString *activeWire = S2ArmActiveWireDirectory(gid, docs, generation);
+      BOOL catalogStaged = S2ArmStageNxnativeCatalog(nxnativeCatalogPath, activeWire);
+      s2arm_journal("catalog", "staged", "\"present\":%s", catalogStaged ? "true" : "false");
+    }
+    self.unconfiguredEngine = NULL;
     s2a_rb_stage_title_fn stage = (s2a_rb_stage_title_fn)dlsym(engine, S2A_RB_GUEST_STAGE_TITLE);
     if (!stage || stage(&config, configError, sizeof configError))
       return launchFail(@"engineRestartRequired", @"titleSwitch", @(configError));
@@ -1178,6 +1227,12 @@ static void graphicsProgress(void *ctx, uint64_t done, uint64_t total) {
     if (universal && [report[@"success"] boolValue]) [self detachAfterBootServed:&plan];
     return report;
   }
+  if (nxnativeCatalogPath.length) {
+    NSString *activeWire = S2ArmActiveWireDirectory(gid, docs, generation);
+    BOOL catalogStaged = S2ArmStageNxnativeCatalog(nxnativeCatalogPath, activeWire);
+    s2arm_journal("catalog", "staged", "\"present\":%s", catalogStaged ? "true" : "false");
+  }
+  self.unconfiguredEngine = NULL;
   s2arm_journal("configure", "begin", NULL);
   if (configure(&config, configError, sizeof configError) != 0) {
     return launchFail(@"engineConfigureFailed", @"configure", @(configError));
@@ -1229,6 +1284,130 @@ static void graphicsProgress(void *ctx, uint64_t done, uint64_t total) {
   s2arm_code_stats_get(&finalStats);
   s2arm_journal("launch", "running", "\"servedBlocks\":%u,\"afterDetach\":%u", finalStats.served_blocks, finalStats.after_detach_blocks);
   return @{@"success" : @YES, @"gid" : gid, @"stage" : @"running"};
+}
+
+static void catalogProgress(void *ctx, uint64_t done, uint64_t total) {
+  S2ArmEngineBridgePlugin *plugin = (__bridge S2ArmEngineBridgePlugin *)ctx;
+  uint64_t now = s2arm_code_now_ns();
+  @synchronized(plugin) {
+    if (done != total && plugin.graphicsLastProgress && now - plugin.graphicsLastProgress < 200000000) return;
+    plugin.graphicsLastProgress = now;
+  }
+  double fraction = total ? (double)done / (double)total : 0;
+  NSDictionary *event = @{@"step":@"catalog", @"index":@0, @"count":@1, @"phase":@"sync",
+                          @"fraction":@(fraction), @"done":@(done), @"total":@(total)};
+  dispatch_async(dispatch_get_main_queue(), ^{ [plugin.channel invokeMethod:kProgressMethod arguments:event]; });
+}
+
+- (void)syncShaderCatalog:(id)arguments result:(FlutterResult)result {
+  NSDictionary *args = [arguments isKindOfClass:NSDictionary.class] ? arguments : @{};
+  NSString *exportFolder = [args[@"exportFolder"] isKindOfClass:NSString.class] ? args[@"exportFolder"] : nil;
+  NSString *nxnativeCatalogPath = [args[@"nxnativeCatalogPath"] isKindOfClass:NSString.class] ? args[@"nxnativeCatalogPath"] : nil;
+  if (!exportFolder.length) {
+    result(@{@"success" : @NO, @"code" : S2ArmErrorInvalidArguments});
+    return;
+  }
+  if (S2ArmMeloNXCoreLoaded()) {
+    result(@{@"success" : @NO, @"code" : @"switch1EngineLoaded"});
+    return;
+  }
+  @synchronized(self) {
+    if (self.activePreparation || self.launchInProgress || self.catalogSyncInProgress || self.runningGameId.length) {
+      result(@{@"success" : @NO, @"code" : @"busy"});
+      return;
+    }
+    if ((self.engineLoaded || rb_s2arm_engine_loaded() != 0) && !self.unconfiguredEngine) {
+      result(@{@"success" : @NO, @"code" : @"engineRestartRequired"});
+      return;
+    }
+    self.catalogSyncInProgress = YES;
+  }
+  self.graphicsCancelled = NO;
+  self.graphicsLastProgress = 0;
+  dispatch_async(self.workQueue, ^{
+    NSDictionary *outcome = nil;
+    @try { do {
+      NSDictionary *detected = S2ArmDetectExport(exportFolder);
+      if (![detected[@"success"] boolValue]) {
+        outcome = @{@"success" : @NO, @"code" : detected[@"code"] ?: S2ArmErrorNotExportFolder};
+        break;
+      }
+      NSString *gid = detected[@"gid"];
+      NSString *gameDir = S2ArmGameDirectory(gid);
+      NSString *gameData = [gameDir stringByAppendingPathComponent:@"pack"];
+      NSString *docs = [gameDir stringByAppendingPathComponent:@"docs"];
+      NSString *root = [gameDir stringByAppendingPathComponent:@"root"];
+      NSFileManager *fm = NSFileManager.defaultManager;
+      if (![fm fileExistsAtPath:[gameData stringByAppendingPathComponent:@"index.tsv"]] ||
+          ![fm fileExistsAtPath:docs]) {
+        outcome = @{@"success" : @NO, @"code" : @"notPrepared"};
+        break;
+      }
+      S2ArmGraphicsGeneration *generation = [S2ArmGraphicsGeneration planForGame:gid directory:gameDir root:root
+                                                                            chain:S2ArmShippedDirectChain() reused:YES error:NULL];
+      NSString *activeWire = S2ArmActiveWireDirectory(gid, docs, generation);
+      if (nxnativeCatalogPath.length) (void)S2ArmStageNxnativeCatalog(nxnativeCatalogPath, activeWire);
+      if (![fm fileExistsAtPath:[activeWire stringByAppendingPathComponent:@"nxnative_pso.tsv"]]) {
+        outcome = @{@"success" : @NO, @"code" : @"catalogMissing"};
+        break;
+      }
+      NSString *enginePath = S2ArmEnginePath();
+      if (!enginePath.length || ![fm fileExistsAtPath:enginePath]) {
+        outcome = @{@"success" : @NO, @"code" : @"engineMissing"};
+        break;
+      }
+      void *engine = self.unconfiguredEngine;
+      if (!engine) {
+        setenv("DOTNET_GCSegmentSize", kGcSegmentSize.UTF8String, 0);
+        setenv("MTL_SHADER_CACHE_SIZE", kShaderCacheSize.UTF8String, 0);
+        rb_s2arm_engine_mark_loading();
+        self.engineLoaded = YES;
+        engine = dlopen(enginePath.fileSystemRepresentation, RTLD_NOW | RTLD_GLOBAL);
+        if (!engine) {
+          outcome = @{@"success" : @NO, @"code" : @"engineLoadFailed", @"diagnostic" : @(dlerror() ?: "dlopen failed")};
+          break;
+        }
+        self.unconfiguredEngine = engine;
+      }
+      s2arm_catalog_sync_fn syncFn = (s2arm_catalog_sync_fn)dlsym(engine, S2ARM_CATALOG_SYNC);
+      if (!syncFn) {
+        outcome = @{@"success" : @NO, @"code" : @"engineAbiMissing"};
+        break;
+      }
+      uint64_t stats[8] = {0};
+      NSTimeInterval t0 = NSProcessInfo.processInfo.systemUptime;
+      int rc = syncFn(gid.UTF8String, gameData.fileSystemRepresentation, activeWire.fileSystemRepresentation,
+                      graphicsCancelled, (__bridge void *)self, stats,
+                      rb_s2arm_shader_inflate, catalogProgress, rb_s2arm_shader_inflate_fd);
+      uint64_t elapsedMs = (uint64_t)((NSProcessInfo.processInfo.systemUptime - t0) * 1000);
+      s2arm_journal("catalog", rc == 0 ? "synced" : rc == 1 ? "cancelled" : "failed",
+                    "\"gid\":\"%s\",\"wanted\":%llu,\"current\":%llu,\"translated\":%llu,\"unlocated\":%llu,\"refused\":%llu,\"pso\":%llu,\"ms\":%llu",
+                    gid.UTF8String, (unsigned long long)stats[2], (unsigned long long)stats[3],
+                    (unsigned long long)stats[4], (unsigned long long)stats[5], (unsigned long long)stats[6],
+                    (unsigned long long)stats[7], (unsigned long long)elapsedMs);
+      BOOL ok = rc == 0;
+      BOOL cancelled = rc == 1;
+      outcome = @{
+        @"success" : @(ok),
+        @"cancelled" : @(cancelled),
+        @"code" : rc == 0 ? @"ok" : rc == 1 ? @"cancelled" : @"catalogSyncFailed",
+        @"gid" : gid,
+        @"catalogRows" : @(stats[0]),
+        @"compatRows" : @(stats[1]),
+        @"stagesWanted" : @(stats[2]),
+        @"stagesAlreadyCurrent" : @(stats[3]),
+        @"stagesNewlyTranslated" : @(stats[4]),
+        @"stagesUnlocated" : @(stats[5]),
+        @"stagesRefused" : @(stats[6]),
+        @"psoRowsMaterialized" : @(stats[7]),
+        @"elapsedMs" : @(elapsedMs),
+      };
+    } while (0); } @finally {
+      self.catalogSyncInProgress = NO;
+      NSDictionary *finalOutcome = outcome ?: @{@"success" : @NO, @"code" : @"catalogSyncFailed"};
+      dispatch_async(dispatch_get_main_queue(), ^{ result(finalOutcome); });
+    }
+  });
 }
 
 // Waits until the boot code blocks have been served, then detaches the helper and completes the JIT transaction.
