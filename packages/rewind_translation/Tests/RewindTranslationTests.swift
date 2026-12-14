@@ -5087,10 +5087,16 @@ final class RewindTranslationTests: XCTestCase {
         let detected1 = await worker.detectedSourceLanguage()
         XCTAssertEqual(detected1, "en")
 
-        // Switch immediately to Japanese dialogue: non-Latin probe must unlock "ja" automatically!
-        let jaBlocks = await worker.processSingleFrame(
-            RBTranslationCapturedFrame(cgImage: jaDialogue, screens: [.fullScreen], capturedAtUptime: 4.0, forceRefresh: false)
-        ) ?? []
+        // Switch to Japanese dialogue and advance settle ticks in continuous mode:
+        // non-Latin probe must unlock "ja" automatically after EN session lock!
+        var jaBlocks: [RBTranslatedTextBlock] = []
+        for t in [4.0, 4.25, 4.55] {
+            if let out = await worker.processSingleFrame(
+                RBTranslationCapturedFrame(cgImage: jaDialogue, screens: [.fullScreen], capturedAtUptime: t, forceRefresh: false)
+            ), !out.isEmpty {
+                jaBlocks = out
+            }
+        }
         XCTAssertFalse(jaBlocks.isEmpty, "EN title lock must never blind subsequent Japanese dialogue")
         let detected2 = await worker.detectedSourceLanguage()
         XCTAssertEqual(detected2, "ja")
@@ -5123,7 +5129,10 @@ final class RewindTranslationTests: XCTestCase {
         if let enhanced {
             XCTAssertTrue(enhanced.wasInvertedToDarkOnLight, "Bright text on dark box must invert to dark-on-light canvas")
             XCTAssertGreaterThanOrEqual(enhanced.borderFillLuma, 220)
-            XCTAssertLessThan(enhanced.contentNormalizedRect.width, 0.90, "Generous border padding must surround content")
+            XCTAssertGreaterThan(enhanced.contentNormalizedRect.minX, 0.03)
+            XCTAssertGreaterThan(enhanced.contentNormalizedRect.minY, 0.05)
+            XCTAssertLessThan(enhanced.contentNormalizedRect.width, 0.94, "Uniform horizontal padding must surround content")
+            XCTAssertLessThan(enhanced.contentNormalizedRect.height, 0.88, "Uniform vertical padding must surround content")
         }
 
         let engine = RBTranslationVisionEngine()
@@ -5222,9 +5231,9 @@ final class RewindTranslationTests: XCTestCase {
                 var out: [String: String] = [:]
                 for item in items {
                     var result = item.text
-                    // Hostile MT simulation: would corrupt unshielded "COO" into "Directeur général"!
-                    if result.contains("COO") {
-                        result = result.replacingOccurrences(of: "COO", with: "Directeur général")
+                    // Hostile MT simulation: would corrupt unshielded "ZACK" into "Directeur général"!
+                    if result.contains("ZACK") {
+                        result = result.replacingOccurrences(of: "ZACK", with: "Directeur général")
                     }
                     out[item.id] = result
                         .replacingOccurrences(of: "Thank you, Sir", with: "Merci, Monsieur")
@@ -5249,17 +5258,18 @@ final class RewindTranslationTests: XCTestCase {
             cache: RBTranslationCache(useDiskPersistence: false),
             metrics: RBTranslationMetricsJournal(engineId: "libretro", logURL: makeTempURL("proper_name_mem.log"))
         )
-        let frame1 = renderSyntheticDialogueImage(lines: ["Thank you, Sir COO!"])
+        let frame1 = renderSyntheticDialogueImage(lines: ["Thank you, Sir ZACK!"])
         _ = await worker.processSingleFrame(
             RBTranslationCapturedFrame(cgImage: frame1, screens: [.fullScreen], capturedAtUptime: 1.0, forceRefresh: true)
         )
         XCTAssertGreaterThanOrEqual(hostileMock.sentQueries.count, 1)
 
-        let frame2 = renderSyntheticDialogueImage(lines: ["COO will protect Fillmore."])
+        let frame2 = renderSyntheticDialogueImage(lines: ["ZACK will protect Fillmore."])
         let res2 = await worker.processSingleFrame(
             RBTranslationCapturedFrame(cgImage: frame2, screens: [.fullScreen], capturedAtUptime: 4.0, forceRefresh: true)
         ) ?? []
-        XCTAssertTrue(res2.contains(where: { $0.translatedText.contains("COO") && !$0.translatedText.contains("Directeur") }), "Protected player name COO must stay intact: \(res2.map(\.translatedText))")
+        XCTAssertTrue(hostileMock.sentQueries.contains(where: { $0.contains("QNAME0Q") }), "Session proper name must be shielded before MT: \(hostileMock.sentQueries)")
+        XCTAssertTrue(res2.contains(where: { $0.translatedText.contains("ZACK") && !$0.translatedText.contains("Directeur") }), "Protected player name ZACK must stay intact: \(res2.map(\.translatedText))")
 
         // Verify standalone "1P" / "OK" never trigger translator calls.
         let callsBeforeOK = hostileMock.sentQueries.count

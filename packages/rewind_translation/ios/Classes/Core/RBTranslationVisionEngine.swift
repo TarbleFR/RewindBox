@@ -748,16 +748,17 @@ public struct RBTranslationVisionEngine: Sendable {
         let borderFill = UInt8(clamping: rawFill >= 232 ? 255 : rawFill)
 
         // Add generous uniform solid border padding so edge glyphs never clip against image boundaries.
-        let padPx = max(16, min(32, min(outW, outH) / 6)) & ~1
-        let paddedW = outW + padPx * 2
-        let paddedH = outH + padPx * 2
+        let padX = max(20, min(40, outW / 12)) & ~1
+        let padY = max(16, min(32, outH / 6)) & ~1
+        let paddedW = outW + padX * 2
+        let paddedH = outH + padY * 2
         var paddedGray = [UInt8](repeating: borderFill, count: paddedW * paddedH)
         gray.withUnsafeBufferPointer { srcBuf in
             paddedGray.withUnsafeMutableBufferPointer { dstBuf in
                 guard let sBase = srcBuf.baseAddress, let dBase = dstBuf.baseAddress else { return }
                 for y in 0..<outH {
                     let sPtr = sBase + y * outW
-                    let dPtr = dBase + (y + padPx) * paddedW + padPx
+                    let dPtr = dBase + (y + padY) * paddedW + padX
                     memcpy(dPtr, sPtr, outW)
                 }
             }
@@ -783,8 +784,8 @@ public struct RBTranslationVisionEngine: Sendable {
         }
 
         let contentRect = CGRect(
-            x: CGFloat(padPx) / CGFloat(paddedW),
-            y: CGFloat(padPx) / CGFloat(paddedH),
+            x: CGFloat(padX) / CGFloat(paddedW),
+            y: CGFloat(padY) / CGFloat(paddedH),
             width: CGFloat(outW) / CGFloat(paddedW),
             height: CGFloat(outH) / CGFloat(paddedH)
         )
