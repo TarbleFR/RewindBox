@@ -110,7 +110,9 @@ public struct RBTranslationStabilizer: Sendable {
                     let degradedProvisionalFollowup = (candNorm.count + 4 < prevNorm.count && candidate.qualityScore <= previous.qualityScore + 0.04)
                         || (previous.qualityScore >= 0.78 && candidate.qualityScore < previous.qualityScore - 0.10)
                     keepPreviousText = degradedProvisionalFollowup || nearIdenticalStableLock
-                } else if !forceReplace && !sameText && similarity >= 0.65 {
+                } else if !forceReplace && !sameText && similarity >= 0.65
+                    && !(candidate.qualityScore >= 0.72 && Self.digitSequences(in: prevNorm) != Self.digitSequences(in: candNorm))
+                {
                     let isSingleNameOrGlyphDrift = similarity >= 0.85 && abs(candNorm.count - prevNorm.count) <= 2
                     let candidateMoreComplete = candNorm.count >= prevNorm.count + 4
                         && candidate.qualityScore + 0.06 >= previous.qualityScore
@@ -360,6 +362,23 @@ public struct RBTranslationStabilizer: Sendable {
         RBTranslationCache.normalizeTextForKey(text).lowercased()
     }
 
+    private static func digitSequences(in text: String) -> [String] {
+        var result: [String] = []
+        var current = ""
+        for ch in text {
+            if ch.isNumber {
+                current.append(ch)
+            } else if !current.isEmpty {
+                result.append(current)
+                current.removeAll(keepingCapacity: true)
+            }
+        }
+        if !current.isEmpty {
+            result.append(current)
+        }
+        return result
+    }
+
     private static func normalizedSingleWordToken(_ normalized: String) -> String? {
         let trimmed = normalized
             .trimmingCharacters(in: CharacterSet.punctuationCharacters.union(.whitespacesAndNewlines))
@@ -383,13 +402,15 @@ public struct RBTranslationStabilizer: Sendable {
               candidate.lineCount == 1,
               previous.qualityScore >= 0.78,
               iouScore >= 0.55,
-              similarity >= 0.50,
               candidate.confidence <= previous.confidence + 0.04,
               candidate.qualityScore <= previous.qualityScore + 0.04,
               let prevWord = normalizedSingleWordToken(prevNorm),
               let candWord = normalizedSingleWordToken(candNorm),
               prevWord != candWord
         else {
+            return false
+        }
+        guard max(similarity, Self.textSimilarity(prevWord, candWord)) >= 0.50 else {
             return false
         }
         return zip(prevWord, candWord).prefix { $0 == $1 }.count >= 3

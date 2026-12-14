@@ -2094,9 +2094,11 @@ public enum RBTranslationTextGrouper {
 
         // Strip flanking selector chevrons / OCR-mangled triangles (`◀ EASY ▶`, `4 EASY >`, `a -EASY`, `-EASY`, `< ON >` -> `EASY`, `ON`)
         // without ever removing genuine vertical list cursors (`▶ Normal`, `> Attack`) or English prose ("a normal").
-        let singleClean = text.trimmingCharacters(in: CharacterSet(charactersIn: "-◀▶◄►<>«»|[] "))
-        if !singleClean.isEmpty && singleClean != text && knownSelectorValueWords.contains(singleClean.lowercased()) {
-            return singleClean
+        if extractLeadingMarker(text) == nil {
+            let singleClean = text.trimmingCharacters(in: CharacterSet(charactersIn: "-◀▶◄►<>«»|[] "))
+            if !singleClean.isEmpty && singleClean != text && knownSelectorValueWords.contains(singleClean.lowercased()) {
+                return singleClean
+            }
         }
         let coreTokens = text.split(whereSeparator: \.isWhitespace).map(String.init)
         if coreTokens.count >= 2 && coreTokens.count <= 4 {
