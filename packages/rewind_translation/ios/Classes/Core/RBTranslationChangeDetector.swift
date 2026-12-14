@@ -208,16 +208,32 @@ public struct RBTranslationChangeDetector: Sendable {
         }
         var peakChangedCells = 0
         var totalPeakDelta = 0
+        var activeCells = 0
+        var replacedCells = 0
         for index in 0..<count {
-            let pDelta = abs(Int(current.peakGrid[index]) - Int(previous.peakGrid[index]))
+            let prevPeak = Int(previous.peakGrid[index])
+            let curPeak = Int(current.peakGrid[index])
+            let pDelta = abs(curPeak - prevPeak)
             totalPeakDelta += pDelta
             if pDelta >= peakCellDelta {
                 peakChangedCells += 1
             }
+            if prevPeak >= 55 || curPeak >= 55 {
+                activeCells += 1
+                if (prevPeak >= 75 && curPeak <= 38) || (curPeak >= 75 && prevPeak <= 38) {
+                    replacedCells += 1
+                }
+            }
         }
         let peakFraction = Double(peakChangedCells) / Double(count)
         let meanPeakDiff = Double(totalPeakDelta) / Double(count)
-        return peakFraction >= minPeakChangedFraction && meanPeakDiff >= minMeanPeakDiff
+        if peakFraction >= minPeakChangedFraction && meanPeakDiff >= minMeanPeakDiff {
+            return true
+        }
+        if activeCells >= max(16, count / 16) && Double(replacedCells) / Double(activeCells) >= 0.65 {
+            return true
+        }
+        return false
     }
 
     /// Returns true only when a genuine full-screen scene switch occurred between `previous` and `current`

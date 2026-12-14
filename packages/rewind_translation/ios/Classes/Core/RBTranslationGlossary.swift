@@ -124,7 +124,6 @@ public enum RBTranslationGlossary {
         "1 player game": "Mode solo",
         "1playergame": "Mode solo",
         "1p game": "Mode solo",
-        "training mode": "Mode entraînement",
         "vs mode": "Mode VS",
         "vs. mode": "Mode VS",
         "versus mode": "Mode VS",

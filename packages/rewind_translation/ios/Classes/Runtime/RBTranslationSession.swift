@@ -64,7 +64,7 @@ public actor RBTranslationPipelineWorker {
     private var staticRetryCountForCurrentScene: Int = 0
     private var isAwaitingSettle: Bool = false
     private var activeSettleMaxWaitSeconds: TimeInterval = 2.20
-    private var activeSettleQuietSeconds: TimeInterval = 0.14
+    private var activeSettleQuietSeconds: TimeInterval = 0.24
     private var lastPassWasProvisional: Bool = false
     private var hasVisibleOverlayBlocks: Bool = false
     private var confirmedSessionSourceLanguage: String?
@@ -106,7 +106,7 @@ public actor RBTranslationPipelineWorker {
         self.maxMotionWaitSeconds = clampedMotion
         let quietSeconds = max(
             0.0,
-            requiredSettleQuietSeconds ?? (clampedMotion >= 1.5 ? 0.14 : 0.12)
+            requiredSettleQuietSeconds ?? (clampedMotion >= 1.5 ? 0.24 : 0.12)
         )
         self.requiredSettleQuietSeconds = quietSeconds
         self.activeSettleMaxWaitSeconds = clampedMotion

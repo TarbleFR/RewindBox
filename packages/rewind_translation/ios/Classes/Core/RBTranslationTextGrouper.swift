@@ -2077,7 +2077,7 @@ public enum RBTranslationTextGrouper {
             out = out.replacingOccurrences(of: ": . . .", with: ": ... ")
         } else if out.contains(": . .") {
             out = out.replacingOccurrences(of: ": . .", with: ": ... ")
-        } else if out.contains(": ..") {
+        } else if !out.contains(": ..."), out.contains(": ..") {
             out = out.replacingOccurrences(of: ": ..", with: ": ... ")
         }
         if out.hasSuffix(".?") {
@@ -2919,7 +2919,7 @@ public enum RBTranslationTextGrouper {
             // from chaining together horizontally across portrait gutters.
             maxWordGap = min(0.017, avgH * 0.52)
         } else {
-            maxWordGap = min(0.082, max(avgH * 2.25, 0.056))
+            maxWordGap = min(0.068, max(avgH * 1.85, 0.048))
         }
         return gapX >= -minH * 0.35 && gapX <= maxWordGap
     }
