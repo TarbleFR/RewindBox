@@ -17,6 +17,7 @@ KEYS = (
     "swapActive",
 )
 MEMORY_KEYS = ("memoryDevice", "memoryUnitGB", "memoryNeoSwap")
+THERMAL_KEYS = ("thermal", "thermalNominal", "thermalFair", "thermalSerious", "thermalCritical")
 LOCALES = {"en", "es", "ru", "zh", "zh_Hant", "pt", "fr", "de", "it", "id", "ja", "ko"}
 ENGLISH = (
     "RPCS3", "Shared", "Target", "Resident", "Compressed", "Donors",
@@ -51,10 +52,15 @@ def catalogues() -> dict:
         assert 'swapReserved' not in values, f"Obsolete virtual-reserve label: {locale}"
         assert set(KEYS) <= values.keys(), (locale, set(KEYS) - values.keys())
         assert set(MEMORY_KEYS) <= values.keys(), locale
+        assert set(THERMAL_KEYS) <= values.keys(), (locale, set(THERMAL_KEYS) - values.keys())
         selected = {key: values[key] for key in KEYS + MEMORY_KEYS}
         for key, value in selected.items():
             assert value.strip() and value != key, (locale, key)
             # These short status labels introduce no interpolation parameters.
+            assert not re.findall(r"\{\w+\}|%(?:\d+\$)?[-+.#\d]*[a-zA-Z@]", value), (locale, key)
+        for key in THERMAL_KEYS:
+            value = values[key]
+            assert value.strip() and value != key, (locale, key)
             assert not re.findall(r"\{\w+\}|%(?:\d+\$)?[-+.#\d]*[a-zA-Z@]", value), (locale, key)
         catalogues[locale] = selected
     assert tuple(catalogues["en"][key] for key in KEYS) == ENGLISH
@@ -85,6 +91,7 @@ def catalogues() -> dict:
     assert 'self.ramValue.text = [self memoryText:point.footprint valid:point.footprintValid];' in overlay
     assert 'self.neoswapValue.text = [self memoryText:point.donated valid:point.donatedValid];' in overlay
     assert 'systemCyanColor' not in overlay and 'systemOrangeColor' in overlay and 'systemGreenColor' in overlay
+    assert 'thermalValue' in overlay and 'NSProcessInfoThermalStateDidChangeNotification' in overlay
     assert 'memoryMicroprocess' not in overlay and 'memoryPhysical' not in overlay
     assert 'allocationLine' not in overlay and 'residentLine' not in overlay
     assert 'memoryMicroprocess' not in source and 'memoryPhysical' not in source

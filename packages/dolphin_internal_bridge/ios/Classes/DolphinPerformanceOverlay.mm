@@ -93,20 +93,54 @@ bool ReadMetric(NSDictionary* snapshot, NSString* key, double* value) {
 }
 
 // Build 442: worst sampled frame of the session, thermal state and memory.
+- (NSString*)thermalLabelForIndex:(NSUInteger)thermalIndex {
+  NSString* key = @[@"thermalNominal", @"thermalFair", @"thermalSerious", @"thermalCritical"][thermalIndex];
+  NSString* fallback = @[@"nominal", @"fair", @"serious", @"critical"][thermalIndex];
+  return [NSString stringWithFormat:@"%@ %@", [self label:@"thermalState" fallback:@"Thermal"],
+      [self label:key fallback:fallback]];
+}
+
+- (UIColor*)thermalColorForIndex:(NSUInteger)thermalIndex {
+  switch (thermalIndex) {
+    case 0: return [UIColor colorWithRed:0.35 green:0.92 blue:0.50 alpha:1.0];
+    case 1: return [UIColor colorWithRed:1.00 green:0.84 blue:0.28 alpha:1.0];
+    case 2: return [UIColor colorWithRed:1.00 green:0.56 blue:0.22 alpha:1.0];
+    default: return [UIColor colorWithRed:1.00 green:0.30 blue:0.30 alpha:1.0];
+  }
+}
+
 - (NSString*)healthText:(NSDictionary*)snapshot {
   double worst = 0, thermal = 0, memory = 0;
   NSMutableArray* parts = [NSMutableArray array];
   if (ReadMetric(snapshot, @"worstFrameTimeMs", &worst) && worst > 0)
     [parts addObject:[NSString stringWithFormat:@"%@ %.0f ms", [self label:@"peakFrameTime" fallback:@"Peak"], worst]];
   if (ReadMetric(snapshot, @"thermalState", &thermal)) {
-    NSString* key = @[@"thermalNominal", @"thermalFair", @"thermalSerious", @"thermalCritical"][MIN(3, (NSUInteger)thermal)];
-    NSString* fallback = @[@"nominal", @"fair", @"serious", @"critical"][MIN(3, (NSUInteger)thermal)];
-    [parts addObject:[NSString stringWithFormat:@"%@ %@", [self label:@"thermalState" fallback:@"Thermal"],
-        [self label:key fallback:fallback]]];
+    const NSUInteger index = (thermal >= 3.0) ? 3 : (NSUInteger)thermal;
+    [parts addObject:[self thermalLabelForIndex:index]];
   }
   if (ReadMetric(snapshot, @"memoryFootprintMB", &memory) && memory > 0)
     [parts addObject:[NSString stringWithFormat:@"%@ %.0f MB", [self label:@"memoryFootprint" fallback:@"Memory"], memory]];
   return parts.count ? [parts componentsJoinedByString:@" · "] : @"—";
+}
+
+- (void)updateHealthLabel:(NSDictionary*)snapshot {
+  NSString* text = [self healthText:snapshot];
+  double thermal = 0;
+  if (!ReadMetric(snapshot, @"thermalState", &thermal)) {
+    self.healthLabel.attributedText = nil;
+    self.healthLabel.text = text;
+    return;
+  }
+  const NSUInteger index = (thermal >= 3.0) ? 3 : (NSUInteger)thermal;
+  NSString* thermalPart = [self thermalLabelForIndex:index];
+  NSMutableAttributedString* attr = [[NSMutableAttributedString alloc]
+      initWithString:text
+          attributes:@{NSFontAttributeName: self.healthLabel.font, NSForegroundColorAttributeName: UIColor.whiteColor}];
+  const NSRange range = [text rangeOfString:thermalPart];
+  if (range.location != NSNotFound) {
+    [attr addAttribute:NSForegroundColorAttributeName value:[self thermalColorForIndex:index] range:range];
+  }
+  self.healthLabel.attributedText = attr;
 }
 
 - (void)reset {
@@ -118,6 +152,7 @@ bool ReadMetric(NSDictionary* snapshot, NSString* key, double* value) {
       [self label:@"frameTime" fallback:@"Frame time"]];
   self.resolutionLabel.text = [NSString stringWithFormat:@"%@: —",
       [self label:@"resolution" fallback:@"Internal resolution"]];
+  self.healthLabel.attributedText = nil;
   self.healthLabel.text = @"—";
   [self updateAccessibilityValue];
   [self setNeedsDisplay];
@@ -157,7 +192,7 @@ bool ReadMetric(NSDictionary* snapshot, NSString* key, double* value) {
           [self label:@"resolution" fallback:@"Internal resolution"], width, height] :
       [NSString stringWithFormat:@"%@: —", [self label:@"resolution" fallback:@"Internal resolution"]];
 
-  self.healthLabel.text = [self healthText:snapshot];
+  [self updateHealthLabel:snapshot];
 
   // Zero means no completed frame yet at startup. Keep the graph empty.
   if (last > 0 && fps > 0) {

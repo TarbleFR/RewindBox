@@ -2002,23 +2002,73 @@ static const int kBeetleMetalStateSlots = 5;
     self.api->set_pad_state(self.instance, port, mask, lx, ly, outRx, outRy);
 }
 
+static NSString* BeetleMetalThermalLabel(int32_t thermalState, NSString* _Nullable localeIdentifier) {
+    NSString* raw = [(localeIdentifier ?: NSLocale.preferredLanguages.firstObject ?: @"en") lowercaseString];
+    raw = [raw stringByReplacingOccurrencesOfString:@"-" withString:@"_"];
+    NSString* lang = [raw hasPrefix:@"zh"]
+        ? (([raw containsString:@"hant"] || [raw hasSuffix:@"_tw"] || [raw hasSuffix:@"_hk"] || [raw hasSuffix:@"_mo"])
+               ? @"zh_Hant"
+               : @"zh")
+        : ([raw componentsSeparatedByString:@"_"].firstObject ?: @"en");
+    NSDictionary<NSString*, NSArray<NSString*>*>* table = @{
+        @"en" : @[ @"Nominal", @"Fair", @"Hot", @"Critical" ],
+        @"fr" : @[ @"Normal", @"Modéré", @"Chaud", @"Critique" ],
+        @"de" : @[ @"Normal", @"Warm", @"Heiß", @"Kritisch" ],
+        @"es" : @[ @"Normal", @"Templado", @"Caliente", @"Crítico" ],
+        @"it" : @[ @"Normale", @"Tiepido", @"Caldo", @"Critico" ],
+        @"pt" : @[ @"Normal", @"Morno", @"Quente", @"Crítico" ],
+        @"id" : @[ @"Normal", @"Hangat", @"Panas", @"Kritis" ],
+        @"ru" : @[ @"Норма", @"Тёплый", @"Горячий", @"Критич." ],
+        @"ja" : @[ @"通常", @"やや高い", @"高温", @"危険" ],
+        @"ko" : @[ @"정상", @"약간 높음", @"높음", @"위험" ],
+        @"zh" : @[ @"正常", @"温热", @"过热", @"严重" ],
+        @"zh_Hant" : @[ @"正常", @"溫熱", @"過熱", @"嚴重" ],
+    };
+    NSArray<NSString*>* labels = table[lang] ?: table[@"en"];
+    const NSUInteger idx = static_cast<NSUInteger>(std::clamp<int32_t>(thermalState, 0, 3));
+    return [NSString stringWithFormat:@"Therm: %@", labels[idx]];
+}
+
+static UIColor* BeetleMetalThermalColor(int32_t thermalState) {
+    switch (std::clamp<int32_t>(thermalState, 0, 3)) {
+        case 0: return [UIColor colorWithRed:0.35 green:0.92 blue:0.50 alpha:1.0];
+        case 1: return [UIColor colorWithRed:1.00 green:0.84 blue:0.28 alpha:1.0];
+        case 2: return [UIColor colorWithRed:1.00 green:0.56 blue:0.22 alpha:1.0];
+        default: return [UIColor colorWithRed:1.00 green:0.30 blue:0.30 alpha:1.0];
+    }
+}
+
 - (void)refreshHud {
     if (_hudLabel.hidden || !self.api || !self.instance) return;
     NeoBeetleMetalMetrics m{};
     self.api->get_metrics(self.instance, &m);
-    const char* therm = (m.thermal_state == 0) ? "Nom" : (m.thermal_state == 1 ? "Fair" : (m.thermal_state == 2 ? "Hot!" : "Crit!"));
+    NSString* therm = BeetleMetalThermalLabel(m.thermal_state, [self translationLocale]);
     const BOOL isM4 = (std::strstr(m.gpu_name, "Metal 4") != nullptr);
     const char* apiTag = m.metalfx_spatial_active
         ? (isM4 ? "MetalFX 4" : "MetalFX")
         : (m.hdr_active ? (isM4 ? "HDR M4" : "HDR") : (isM4 ? "Metal 4" : "Metal 3"));
-    _hudLabel.text = [NSString stringWithFormat:
+    NSString* prefix = [NSString stringWithFormat:
         @" Nat %.1f | Pres %.1f | Dup %.0f | FI %.0f | Spd %.0f%% | %ux%u %s\n"
-         " CPU %.1fms GPU %.1fms p95 %.1fms | %.0fMB | %s | %s",
+         " CPU %.1fms GPU %.1fms p95 %.1fms | %.0fMB | ",
         m.native_fps, m.presented_fps, m.duplicated_fps, m.interpolated_fps,
         m.emulation_speed_pct, m.internal_width, m.internal_height,
         m.jit_active ? "JIT" : "Interp",
         m.cpu_ms, m.gpu_ms, m.frametime_p95_ms,
-        m.resident_memory_mb, therm, apiTag];
+        m.resident_memory_mb];
+    NSString* suffix = [NSString stringWithFormat:@" | %s", apiTag];
+    NSDictionary<NSAttributedStringKey, id>* baseAttrs = @{
+        NSFontAttributeName : _hudLabel.font,
+        NSForegroundColorAttributeName : [UIColor colorWithRed:0.85 green:1.0 blue:0.85 alpha:0.95],
+    };
+    NSMutableAttributedString* attr = [[NSMutableAttributedString alloc] initWithString:prefix attributes:baseAttrs];
+    [attr appendAttributedString:[[NSAttributedString alloc]
+        initWithString:therm
+            attributes:@{
+                NSFontAttributeName : _hudLabel.font,
+                NSForegroundColorAttributeName : BeetleMetalThermalColor(m.thermal_state),
+            }]];
+    [attr appendAttributedString:[[NSAttributedString alloc] initWithString:suffix attributes:baseAttrs]];
+    _hudLabel.attributedText = attr;
 }
 
 static NSString* ControllerModeShortLabel(uint32_t mode) {

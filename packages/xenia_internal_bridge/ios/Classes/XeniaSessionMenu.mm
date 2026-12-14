@@ -381,6 +381,7 @@ typedef NS_ENUM(NSInteger, RBXeniaGameRow) {
   BOOL _hasRate;
   double _fps;
   double _frameMilliseconds;
+  id _thermalObserver;
 }
 
 - (instancetype)initWithTexts:(NSDictionary<NSString*, NSString*>*)texts locale:(NSString*)locale {
@@ -410,9 +411,22 @@ typedef NS_ENUM(NSInteger, RBXeniaGameRow) {
     _decimal.minimumFractionDigits = 1;
     _decimal.maximumFractionDigits = 1;
     _decimal.locale = [NSLocale localeWithLocaleIdentifier:_locale.length ? _locale : @"en"];
+    __weak RBXeniaPerformanceOverlay* weakSelf = self;
+    _thermalObserver = [NSNotificationCenter.defaultCenter
+        addObserverForName:NSProcessInfoThermalStateDidChangeNotification
+                    object:nil
+                     queue:NSOperationQueue.mainQueue
+                usingBlock:^(__unused NSNotification* note) {
+                  RBXeniaPerformanceOverlay* strongSelf = weakSelf;
+                  if (strongSelf && !strongSelf.hidden) [strongSelf render];
+                }];
     [self render];
   }
   return self;
+}
+
+- (void)dealloc {
+  if (_thermalObserver) [NSNotificationCenter.defaultCenter removeObserver:_thermalObserver];
 }
 
 - (void)setLevel:(NSString*)level {
@@ -457,6 +471,16 @@ typedef NS_ENUM(NSInteger, RBXeniaGameRow) {
   return @"–";
 }
 
+- (UIColor*)thermalColor {
+  switch (NSProcessInfo.processInfo.thermalState) {
+    case NSProcessInfoThermalStateNominal: return [UIColor colorWithRed:0.35 green:0.92 blue:0.50 alpha:1.0];
+    case NSProcessInfoThermalStateFair: return [UIColor colorWithRed:1.00 green:0.84 blue:0.28 alpha:1.0];
+    case NSProcessInfoThermalStateSerious: return [UIColor colorWithRed:1.00 green:0.56 blue:0.22 alpha:1.0];
+    case NSProcessInfoThermalStateCritical: return [UIColor colorWithRed:1.00 green:0.30 blue:0.30 alpha:1.0];
+  }
+  return UIColor.whiteColor;
+}
+
 // The process footprint (what iOS counts against the memory limit).
 static long long RBXeniaFootprintBytes(void) {
   task_vm_info_data_t info;
@@ -469,8 +493,22 @@ static long long RBXeniaFootprintBytes(void) {
   if (self.hidden) return;
   NSString* fps = _hasRate ? [NSString stringWithFormat:@"%.0f", _fps] : @"–";
   NSString* fpsLabel = [self text:@"fps" fallback:@"FPS"];
+  NSString* thermal = [self thermalText];
+  UIColor* thermalColor = [self thermalColor];
+  NSDictionary<NSAttributedStringKey, id>* baseAttrs = @{
+    NSFontAttributeName : _label.font,
+    NSForegroundColorAttributeName : UIColor.whiteColor,
+  };
+  NSDictionary<NSAttributedStringKey, id>* thermAttrs = @{
+    NSFontAttributeName : _label.font,
+    NSForegroundColorAttributeName : thermalColor,
+  };
+  NSMutableAttributedString* attr = nil;
   if ([_level isEqualToString:@"simple"]) {
-    _label.text = [NSString stringWithFormat:@"%@ %@", fps, fpsLabel];
+    attr = [[NSMutableAttributedString alloc]
+        initWithString:[NSString stringWithFormat:@"%@ %@ · ", fps, fpsLabel]
+            attributes:baseAttrs];
+    [attr appendAttributedString:[[NSAttributedString alloc] initWithString:thermal attributes:thermAttrs]];
   } else {
     NSString* frame = _hasRate && _frameMilliseconds > 0
                           ? [NSString stringWithFormat:@"%@ ms", [_decimal stringFromNumber:@(_frameMilliseconds)]]
@@ -479,11 +517,14 @@ static long long RBXeniaFootprintBytes(void) {
     NSString* memory = footprint >= 0 ? [NSByteCountFormatter stringFromByteCount:footprint
                                                                        countStyle:NSByteCountFormatterCountStyleMemory]
                                       : @"–";
-    _label.text = [NSString stringWithFormat:@"%@ %@\n%@ %@\n%@ %@\n%@ %@", fpsLabel, fps,
+    NSString* body = [NSString stringWithFormat:@"%@ %@\n%@ %@\n%@ %@\n%@ ", fpsLabel, fps,
                    [self text:@"frameTime" fallback:@"Frame time"], frame,
                    [self text:@"memory" fallback:@"Memory"], memory,
-                   [self text:@"thermal" fallback:@"Temperature"], [self thermalText]];
+                   [self text:@"thermal" fallback:@"Temperature"]];
+    attr = [[NSMutableAttributedString alloc] initWithString:body attributes:baseAttrs];
+    [attr appendAttributedString:[[NSAttributedString alloc] initWithString:thermal attributes:thermAttrs]];
   }
+  _label.attributedText = attr;
 }
 
 @end

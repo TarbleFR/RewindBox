@@ -1441,6 +1441,76 @@
       "MoltenVK는 기본값이자 Metal을 사용할 수 없을 때의 자동 대체 엔진입니다.",
       "MoltenVK 仍为默认引擎，并在 Metal 不可用时自动回退。",
       "MoltenVK 仍為預設引擎，並在 Metal 無法使用時自動回退。"
+    ],
+    "Thermal": [
+      "Thermal",
+      "Thermique",
+      "Wärme",
+      "Térmica",
+      "Termico",
+      "Térmico",
+      "Нагрев",
+      "Termal",
+      "温度",
+      "발열",
+      "温度",
+      "溫度"
+    ],
+    "Nominal": [
+      "Nominal",
+      "Normal",
+      "Normal",
+      "Normal",
+      "Normale",
+      "Normal",
+      "Норма",
+      "Normal",
+      "通常",
+      "정상",
+      "正常",
+      "正常"
+    ],
+    "Fair": [
+      "Fair",
+      "Modéré",
+      "Warm",
+      "Templado",
+      "Tiepido",
+      "Morno",
+      "Тёплый",
+      "Hangat",
+      "やや高い",
+      "약간 높음",
+      "温热",
+      "溫熱"
+    ],
+    "Hot": [
+      "Hot",
+      "Chaud",
+      "Heiß",
+      "Caliente",
+      "Caldo",
+      "Quente",
+      "Горячий",
+      "Panas",
+      "高温",
+      "높음",
+      "过热",
+      "過熱"
+    ],
+    "Critical": [
+      "Critical",
+      "Critique",
+      "Kritisch",
+      "Crítico",
+      "Critico",
+      "Crítico",
+      "Критич.",
+      "Kritis",
+      "危険",
+      "위험",
+      "严重",
+      "嚴重"
     ]
   }
 }

@@ -129,13 +129,52 @@ static NSArray *Choices(NSString *setting) {
   return S2ArmSettingsValues(setting);
 }
 
+static NSString *S2ArmThermalText(NSProcessInfoThermalState state) {
+  NSString *preferred = NSLocale.preferredLanguages.firstObject.lowercaseString ?: @"en";
+  NSString *raw = [preferred stringByReplacingOccurrencesOfString:@"-" withString:@"_"];
+  NSString *lang = [raw hasPrefix:@"zh"]
+      ? (([raw containsString:@"hant"] || [raw hasSuffix:@"_tw"] || [raw hasSuffix:@"_hk"] || [raw hasSuffix:@"_mo"])
+             ? @"zh_Hant"
+             : @"zh")
+      : ([raw componentsSeparatedByString:@"_"].firstObject ?: @"en");
+  NSDictionary<NSString *, NSArray<NSString *> *> *table = @{
+    @"en" : @[ @"Nominal", @"Fair", @"Hot", @"Critical" ],
+    @"fr" : @[ @"Normal", @"Modéré", @"Chaud", @"Critique" ],
+    @"de" : @[ @"Normal", @"Warm", @"Heiß", @"Kritisch" ],
+    @"es" : @[ @"Normal", @"Templado", @"Caliente", @"Crítico" ],
+    @"it" : @[ @"Normale", @"Tiepido", @"Caldo", @"Critico" ],
+    @"pt" : @[ @"Normal", @"Morno", @"Quente", @"Crítico" ],
+    @"id" : @[ @"Normal", @"Hangat", @"Panas", @"Kritis" ],
+    @"ru" : @[ @"Норма", @"Тёплый", @"Горячий", @"Критич." ],
+    @"ja" : @[ @"通常", @"やや高い", @"高温", @"危険" ],
+    @"ko" : @[ @"정상", @"약간 높음", @"높음", @"위험" ],
+    @"zh" : @[ @"正常", @"温热", @"过热", @"严重" ],
+    @"zh_Hant" : @[ @"正常", @"溫熱", @"過熱", @"嚴重" ],
+  };
+  NSArray<NSString *> *labels = table[lang] ?: table[@"en"];
+  NSUInteger index = (NSUInteger)MAX(0, MIN(3, (NSInteger)state));
+  return [NSString stringWithFormat:@"  Therm: %@  ", labels[index]];
+}
+
+static UIColor *S2ArmThermalColor(NSProcessInfoThermalState state) {
+  switch (state) {
+    case NSProcessInfoThermalStateNominal: return [UIColor colorWithRed:0.35 green:0.92 blue:0.50 alpha:1.0];
+    case NSProcessInfoThermalStateFair: return [UIColor colorWithRed:1.00 green:0.84 blue:0.28 alpha:1.0];
+    case NSProcessInfoThermalStateSerious: return [UIColor colorWithRed:1.00 green:0.56 blue:0.22 alpha:1.0];
+    case NSProcessInfoThermalStateCritical: return [UIColor colorWithRed:1.00 green:0.30 blue:0.30 alpha:1.0];
+  }
+  return UIColor.whiteColor;
+}
+
 @interface S2ArmSessionMenu ()
 @property(nonatomic, weak) UIViewController *viewController;
 @property(nonatomic, copy) NSDictionary<NSString *, NSString *> *strings;
 @property(nonatomic, copy) void (^stop)(void);
 @property(nonatomic, strong, nullable) UIButton *button;
+@property(nonatomic, strong, nullable) UILabel *thermalBadge;
 @property(nonatomic, strong, nullable) NSTimer *timer;
 @property(nonatomic, strong, nullable) id controllerConnected;
+@property(nonatomic, strong, nullable) id thermalObserver;
 @property(nonatomic, weak, nullable) UIView *overlay;
 @property(nonatomic, weak, nullable) UIViewController *presented;
 @property(nonatomic, assign) BOOL comboHeld;
@@ -143,6 +182,7 @@ static NSArray *Choices(NSString *setting) {
 #if RB_S2ARM_HAS_TRANSLATION
 @property(nonatomic, strong, nullable) RBTranslationSessionHandle *translationSession;
 #endif
+- (void)refreshThermalBadge;
 @end
 
 @implementation S2ArmSessionMenu
@@ -200,9 +240,30 @@ static UIView *_Nullable S2ArmFindMetalSubview(UIView *view) {
     [button.trailingAnchor constraintEqualToAnchor:root.safeAreaLayoutGuide.trailingAnchor constant:-8],
   ]];
   self.button = button;
+  UILabel *thermalBadge = [UILabel new];
+  thermalBadge.translatesAutoresizingMaskIntoConstraints = NO;
+  thermalBadge.accessibilityIdentifier = @"rewindbox.s2arm.thermal";
+  thermalBadge.accessibilityElementsHidden = YES;
+  thermalBadge.userInteractionEnabled = NO;
+  thermalBadge.font = [UIFont monospacedDigitSystemFontOfSize:11 weight:UIFontWeightSemibold];
+  thermalBadge.textAlignment = NSTextAlignmentCenter;
+  thermalBadge.backgroundColor = [UIColor colorWithWhite:0 alpha:0.55];
+  thermalBadge.layer.cornerRadius = 6;
+  thermalBadge.clipsToBounds = YES;
+  thermalBadge.layer.zPosition = 10000;
+  thermalBadge.hidden = YES;
+  [root addSubview:thermalBadge];
+  [NSLayoutConstraint activateConstraints:@[
+    [thermalBadge.topAnchor constraintEqualToAnchor:root.safeAreaLayoutGuide.topAnchor constant:6],
+    [thermalBadge.leadingAnchor constraintEqualToAnchor:root.safeAreaLayoutGuide.leadingAnchor constant:8],
+    [thermalBadge.heightAnchor constraintEqualToConstant:20],
+  ]];
+  self.thermalBadge = thermalBadge;
   __weak S2ArmSessionMenu *weakSelf = self;
   self.controllerConnected = [NSNotificationCenter.defaultCenter addObserverForName:GCControllerDidConnectNotification
       object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) { [weakSelf watchControllerCombo]; }];
+  self.thermalObserver = [NSNotificationCenter.defaultCenter addObserverForName:NSProcessInfoThermalStateDidChangeNotification
+      object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *note) { [weakSelf refreshThermalBadge]; }];
   [self watchControllerCombo];
   [self applyOverlay];
 #if RB_S2ARM_HAS_TRANSLATION
@@ -232,10 +293,14 @@ static UIView *_Nullable S2ArmFindMetalSubview(UIView *view) {
 #endif
   if (self.controllerConnected) [NSNotificationCenter.defaultCenter removeObserver:self.controllerConnected];
   self.controllerConnected = nil;
+  if (self.thermalObserver) [NSNotificationCenter.defaultCenter removeObserver:self.thermalObserver];
+  self.thermalObserver = nil;
   [self.timer invalidate];
   self.timer = nil;
   self.comboHeld = NO;
   self.overlay = nil;
+  [self.thermalBadge removeFromSuperview];
+  self.thermalBadge = nil;
   [self.button removeFromSuperview];
   self.button = nil;
   if (self.presented && self.presented.presentingViewController) [self.presented dismissViewControllerAnimated:NO completion:nil];
@@ -291,10 +356,21 @@ static UIView *FindView(UIView *view, NSString *identifier) {
   return scope ? overlay : nil;
 }
 
+- (void)refreshThermalBadge {
+  if (!self.thermalBadge || self.thermalBadge.hidden) return;
+  const NSProcessInfoThermalState state = NSProcessInfo.processInfo.thermalState;
+  self.thermalBadge.text = S2ArmThermalText(state);
+  self.thermalBadge.textColor = S2ArmThermalColor(state);
+}
+
 - (void)applyOverlay {
   UIView *overlay = [self engineOverlay];
   BOOL hidden = !S2ArmSettingsPerformanceOverlay(self.gameId);   // the game's profile when it has one
   if (overlay && overlay.hidden != hidden) overlay.hidden = hidden;
+  if (self.thermalBadge) {
+    self.thermalBadge.hidden = hidden;
+    if (!hidden) [self refreshThermalBadge];
+  }
 }
 
 #pragma mark - menus

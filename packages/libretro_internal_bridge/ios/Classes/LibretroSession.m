@@ -542,13 +542,41 @@ static NSString *LibretroThreadPlace(mach_port_t thread) {
                                             now - _stallSince, (unsigned long long)frames, _menuPausePending, place]];
 }
 
+/// Localized short thermal load label for the Libretro performance overlay.
+static NSString *LibretroThermalLabel(NSProcessInfoThermalState state, NSString *localeIdentifier) {
+  NSString *raw = [(localeIdentifier ?: NSLocale.preferredLanguages.firstObject ?: @"en") lowercaseString];
+  raw = [raw stringByReplacingOccurrencesOfString:@"-" withString:@"_"];
+  NSString *lang = [raw hasPrefix:@"zh"]
+      ? (([raw containsString:@"hant"] || [raw hasSuffix:@"_tw"] || [raw hasSuffix:@"_hk"] || [raw hasSuffix:@"_mo"])
+             ? @"zh_Hant"
+             : @"zh")
+      : ([raw componentsSeparatedByString:@"_"].firstObject ?: @"en");
+  NSDictionary<NSString *, NSArray<NSString *> *> *table = @{
+    @"en" : @[ @"Nominal", @"Fair", @"Hot", @"Critical" ],
+    @"fr" : @[ @"Normal", @"Modéré", @"Chaud", @"Critique" ],
+    @"de" : @[ @"Normal", @"Warm", @"Heiß", @"Kritisch" ],
+    @"es" : @[ @"Normal", @"Templado", @"Caliente", @"Crítico" ],
+    @"it" : @[ @"Normale", @"Tiepido", @"Caldo", @"Critico" ],
+    @"pt" : @[ @"Normal", @"Morno", @"Quente", @"Crítico" ],
+    @"id" : @[ @"Normal", @"Hangat", @"Panas", @"Kritis" ],
+    @"ru" : @[ @"Норма", @"Тёплый", @"Горячий", @"Критич." ],
+    @"ja" : @[ @"通常", @"やや高い", @"高温", @"危険" ],
+    @"ko" : @[ @"정상", @"약간 높음", @"높음", @"위험" ],
+    @"zh" : @[ @"正常", @"温热", @"过热", @"严重" ],
+    @"zh_Hant" : @[ @"正常", @"溫熱", @"過熱", @"嚴重" ],
+  };
+  NSArray<NSString *> *labels = table[lang] ?: table[@"en"];
+  NSUInteger index = (NSUInteger)MAX(0, MIN(3, (NSInteger)state));
+  return labels[index];
+}
+
 /// Main thread, twice a second while the overlay shows (game view's display
 /// link). Technical lines, not translated: frames the core ran per second and
 /// that rate against the core's own, the time the emulation thread spent on a
 /// frame ("EMU": retro_run and its presentation, the wait for the previous
 /// OpenGL frame included), the GPU time of a presented frame,
-/// the app's memory footprint, the battery and the CPU engine the core
-/// reported (LibretroCoreHost.jitReportedEngine).
+/// the app's memory footprint, the battery, the device thermal state and the
+/// CPU engine the core reported (LibretroCoreHost.jitReportedEngine).
 - (NSArray<NSString *> *)performanceLines {
   static mach_timebase_info_data_t timebase;
   if (timebase.denom == 0) mach_timebase_info(&timebase);
@@ -583,6 +611,7 @@ static NSString *LibretroThreadPlace(mach_port_t thread) {
   }
   const float battery = UIDevice.currentDevice.batteryLevel;
   if (battery >= 0) [lines addObject:[NSString stringWithFormat:@"BAT %.0f %%", battery * 100.0f]];
+  [lines addObject:[@"THM " stringByAppendingString:LibretroThermalLabel(NSProcessInfo.processInfo.thermalState, [self uiLocale])]];
   [lines addObject:[@"JIT " stringByAppendingString:[self jitOverlayValue]]];
   _perfLines = [lines copy];
   return _perfLines;

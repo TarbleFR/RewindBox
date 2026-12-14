@@ -91,6 +91,39 @@ static UIViewController* ARMSX2RootViewController(void) {
 }
 @end
 
+static NSString* ARMSX2ThermalBadgeText(NSProcessInfoThermalState state, NSString* _Nullable localeIdentifier) {
+  NSString* prefix = ARMSX2LocalizedText(@"Therm", @"Therm", localeIdentifier);
+  NSString* level = nil;
+  switch (state) {
+    case NSProcessInfoThermalStateNominal:
+      level = ARMSX2LocalizedText(@"Nominal", @"Normal", localeIdentifier);
+      break;
+    case NSProcessInfoThermalStateFair:
+      level = ARMSX2LocalizedText(@"Fair", @"Modéré", localeIdentifier);
+      break;
+    case NSProcessInfoThermalStateSerious:
+      level = ARMSX2LocalizedText(@"Hot", @"Chaud", localeIdentifier);
+      break;
+    case NSProcessInfoThermalStateCritical:
+      level = ARMSX2LocalizedText(@"Critical", @"Critique", localeIdentifier);
+      break;
+    default:
+      level = @"—";
+      break;
+  }
+  return [NSString stringWithFormat:@"  %@: %@  ", prefix, level];
+}
+
+static UIColor* ARMSX2ThermalBadgeColor(NSProcessInfoThermalState state) {
+  switch (state) {
+    case NSProcessInfoThermalStateNominal: return [UIColor colorWithRed:0.35 green:0.92 blue:0.50 alpha:1.0];
+    case NSProcessInfoThermalStateFair: return [UIColor colorWithRed:1.00 green:0.84 blue:0.28 alpha:1.0];
+    case NSProcessInfoThermalStateSerious: return [UIColor colorWithRed:1.00 green:0.56 blue:0.22 alpha:1.0];
+    case NSProcessInfoThermalStateCritical: return [UIColor colorWithRed:1.00 green:0.30 blue:0.30 alpha:1.0];
+  }
+  return UIColor.whiteColor;
+}
+
 @interface Armsx2GameViewController : UIViewController
 /// The skin's orientations, or every one while a controller hides the skin.
 - (UIInterfaceOrientationMask)skinOrientationMask;
@@ -106,6 +139,8 @@ static UIViewController* ARMSX2RootViewController(void) {
 @property(nonatomic, strong, nullable) ARMSX2SkinOverlay* skinOverlay;
 @property(nonatomic, strong) UIButton* menuButton;
 @property(nonatomic, strong) UILabel* statusLabel;
+@property(nonatomic, strong) UILabel* thermalBadgeLabel;
+@property(nonatomic, assign) NSInteger performanceOverlayPreset;
 /// The Touch Controls switch of the in-game Controls page.
 @property(nonatomic, assign) BOOL touchControlsVisible;
 // Build 484: controller policy, stored layout and on-screen editor.
@@ -128,6 +163,8 @@ static UIViewController* ARMSX2RootViewController(void) {
 - (void)resetInput;
 - (void)applyTouchVisibility;
 - (void)beginTouchLayoutEditing:(dispatch_block_t)completion;
+- (void)updatePerformanceOverlayPreset:(NSInteger)preset;
+- (void)refreshThermalBadge;
 @end
 
 @implementation Armsx2GameViewController
@@ -238,6 +275,24 @@ static UIViewController* ARMSX2RootViewController(void) {
   self.statusLabel.alpha = 0;
   [root addSubview:self.statusLabel];
 
+  self.thermalBadgeLabel = [UILabel new];
+  self.thermalBadgeLabel.translatesAutoresizingMaskIntoConstraints = NO;
+  self.thermalBadgeLabel.backgroundColor = [UIColor colorWithWhite:0 alpha:0.65];
+  self.thermalBadgeLabel.font = [UIFont monospacedDigitSystemFontOfSize:11.5 weight:UIFontWeightSemibold];
+  self.thermalBadgeLabel.textAlignment = NSTextAlignmentCenter;
+  self.thermalBadgeLabel.layer.cornerRadius = 6;
+  self.thermalBadgeLabel.clipsToBounds = YES;
+  self.thermalBadgeLabel.userInteractionEnabled = NO;
+  self.thermalBadgeLabel.accessibilityElementsHidden = YES;
+  self.thermalBadgeLabel.accessibilityIdentifier = @"armsx2-thermal-overlay";
+  self.thermalBadgeLabel.hidden = YES;
+  [root addSubview:self.thermalBadgeLabel];
+
+  [NSNotificationCenter.defaultCenter addObserver:self
+                                         selector:@selector(refreshThermalBadge)
+                                             name:NSProcessInfoThermalStateDidChangeNotification
+                                           object:nil];
+
   [NSLayoutConstraint activateConstraints:@[
     [self.menuButton.leadingAnchor constraintEqualToAnchor:root.safeAreaLayoutGuide.leadingAnchor constant:12],
     [self.menuButton.topAnchor constraintEqualToAnchor:root.safeAreaLayoutGuide.topAnchor constant:12],
@@ -246,6 +301,9 @@ static UIViewController* ARMSX2RootViewController(void) {
     [self.statusLabel.centerXAnchor constraintEqualToAnchor:root.centerXAnchor],
     [self.statusLabel.topAnchor constraintEqualToAnchor:root.safeAreaLayoutGuide.topAnchor constant:14],
     [self.statusLabel.widthAnchor constraintLessThanOrEqualToAnchor:root.widthAnchor multiplier:0.62],
+    [self.thermalBadgeLabel.trailingAnchor constraintEqualToAnchor:root.safeAreaLayoutGuide.trailingAnchor constant:-12],
+    [self.thermalBadgeLabel.topAnchor constraintEqualToAnchor:root.safeAreaLayoutGuide.topAnchor constant:12],
+    [self.thermalBadgeLabel.heightAnchor constraintGreaterThanOrEqualToConstant:24],
   ]];
   [self refreshMenu];
   [self applyTouchVisibility];
@@ -396,6 +454,19 @@ static UIViewController* ARMSX2RootViewController(void) {
   if (self.closing || !self.menuReady || self.touchEditing) return;
   [self resetInput];
   if (self.menuHandler) self.menuHandler();
+}
+
+- (void)updatePerformanceOverlayPreset:(NSInteger)preset {
+  self.performanceOverlayPreset = preset;
+  self.thermalBadgeLabel.hidden = (preset <= 0);
+  if (!self.thermalBadgeLabel.hidden) [self refreshThermalBadge];
+}
+
+- (void)refreshThermalBadge {
+  if (!self.thermalBadgeLabel || self.performanceOverlayPreset <= 0) return;
+  const NSProcessInfoThermalState state = NSProcessInfo.processInfo.thermalState;
+  self.thermalBadgeLabel.text = ARMSX2ThermalBadgeText(state, self.uiLocale);
+  self.thermalBadgeLabel.textColor = ARMSX2ThermalBadgeColor(state);
 }
 
 - (void)refreshMenu {
@@ -1087,6 +1158,7 @@ static UIViewController* ARMSX2RootViewController(void) {
       id decoded = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
       if ([decoded isKindOfClass:NSDictionary.class]) assets = decoded;
     }
+    id overlayValue = [assets[@"overlay"] isKindOfClass:NSNumber.class] ? assets[@"overlay"] : nil;
     // ABI 7: blending accuracy layers of the running game (Build 482).
     NSDictionary* blending = nil;
     char blendingJSON[2048] = {};
@@ -1100,6 +1172,7 @@ static UIViewController* ARMSX2RootViewController(void) {
         if (completion) completion(nil);
         return;
       }
+      if (overlayValue) [controller updatePerformanceOverlayPreset:[overlayValue integerValue]];
       if (completion) completion(@{
         @"upscale": @(upscale),
         @"aspect": @(aspect),
@@ -1242,7 +1315,13 @@ static UIViewController* ARMSX2RootViewController(void) {
       ok = [value isKindOfClass:NSString.class] && self.api->set_shader_preset([value UTF8String], error, sizeof(error));
       success = [controller en:@"Shader selection saved for this game." fr:@"Shader enregistré pour ce jeu."];
     } else if ([command isEqualToString:@"overlay"]) {
-      ok = self.api->set_performance_overlay([value unsignedIntValue], error, sizeof(error)) != 0;
+      const uint32_t preset = [value unsignedIntValue];
+      ok = self.api->set_performance_overlay(preset, error, sizeof(error)) != 0;
+      if (ok) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+          if (self.gameController == controller) [controller updatePerformanceOverlayPreset:(NSInteger)preset];
+        });
+      }
       success = [controller en:@"Performance overlay updated for this game." fr:@"Overlay de performances mis à jour pour ce jeu."];
     } else if ([command isEqualToString:@"blending"]) {
       // This game's INI: -1 removes the game's choice (default + GameDB apply again).
@@ -1738,11 +1817,23 @@ static UIViewController* ARMSX2RootViewController(void) {
 
     self.operationBusy = NO;
     if (kind == NEO_ARMSX2_BOOT_DISC) [self.textures recordBootForAPI:self.api gamePath:gamePath dataPath:dataPath];
+    NSNumber* bootOverlay = nil;
+    if (self.api->get_graphics_assets_json) {
+      std::vector<char> assetJSON(2 * 1024 * 1024);
+      if (self.api->get_graphics_assets_json(assetJSON.data(), assetJSON.size())) {
+        NSData* data = [[NSString stringWithUTF8String:assetJSON.data()] dataUsingEncoding:NSUTF8StringEncoding];
+        id decoded = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+        if ([decoded isKindOfClass:NSDictionary.class] && [decoded[@"overlay"] isKindOfClass:NSNumber.class]) {
+          bootOverlay = decoded[@"overlay"];
+        }
+      }
+    }
     [self publishMenuStateForController:controller message:
         [controller en:@"ARMSX2 ready." fr:@"ARMSX2 prêt."]];
     NSString* revision = self.api->source_revision
         ? [NSString stringWithUTF8String:self.api->source_revision] : @"";
     dispatch_async(dispatch_get_main_queue(), ^{
+      if (bootOverlay) [controller updatePerformanceOverlayPreset:[bootOverlay integerValue]];
       // Presented earlier and booted with the surface the Core sized for the
       // iPhone: from here the render view may be shown on the TV.
       [self attachExternalDisplayForController:controller];
