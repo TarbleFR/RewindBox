@@ -1,0 +1,266 @@
+From b55525013e00e50293355c579a229ff5f1cd9df5 Mon Sep 17 00:00:00 2001
+From: RewindBox <rewindbox@local>
+Date: Mon, 14 Dec 2026 22:09:32 +0100
+Subject: [PATCH] RewindBox (patch 0423): reduce clear-only passes across
+ draw_tex, dispatch, fence carry, and MRT clear batching
+
+---
+ graphics/nvn/gfx/nvn/nvn_mtl.m      | 127 +++++++++++++++++++++-------
+ graphics/nvn/gfx/nvn/nvn_xqueue.inc |   2 +-
+ 2 files changed, 98 insertions(+), 31 deletions(-)
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 5e7a7aeed..6ea865850 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -4191,6 +4191,7 @@ static void alias_dead_views(void);
+ static void snp_maint(void);   // RewindBox (patch 0071 review): the snapshot pools' sweep and pressure release (defined with fb_prepare)
+ static const char *cctx_snap(void);   // What is in this submission (printed into the failure line on error; defined before nvn_be_exec)
+ static void lc_land(void); static int g_nlc;   // lazy clears waiting (lc_push; fb_prepare lands them before a feedback read)
++static void rb_lc_flush_pending(void);
+ static int g_lc_carry_sub;
+ static int g_lc_take_kept;   // draw_impl's lc_take kept non-conflicting foreign clears queued for later passes
+ static void lc_land_tex(const tex_t *t1, const tex_t *t2, uint32_t why);
+@@ -5434,10 +5435,10 @@ void mtl_present_flush(void);
+ // nvnQueueFinish waits for the GPU work submitted so far, not for queued presents to reach the screen: with a window, the display link takes one present per tick, so waiting for them
+ // made every QueueFinish cost one or two display frames. Fire Emblem: Three Houses' loader submits a copy and calls QueueFinish for each resource it uploads, and its first loading screen
+ // took 78 s on the iPhone (5 s windowless on the Mac). A swapchain texture is not handed back before its previous present is processed (AcquireTexture waits for that ticket)
+-void nvn_be_finish(void) { mtl_finish_gpu(); }
++void nvn_be_finish(void) { if (on_sub_thread() && g_nlc && !g_cb) rb_lc_flush_pending(); mtl_finish_gpu(); }
+ // nvnQueueFinish 分两段（hle_nvn.c queue_finish）：持提交锁只做「冲掉本线程的上传批 + 记下要等的栅栏」，放锁后再等 GPU——
+ //   等 GPU 期间别的线程照常提交（直连线 11-02 建议：FE 风花雪月加载线程每个资源 Finish 一次，持锁等会把渲染线程的提交全挡住）
+-uint64_t nvn_be_finish_publish(void) { if (on_sub_thread()) { up_flush(); rec_drain(); } return g_fence; }
++uint64_t nvn_be_finish_publish(void) { if (on_sub_thread()) { if (g_nlc && !g_cb) rb_lc_flush_pending(); up_flush(); rec_drain(); } return g_fence; }
+ void nvn_be_finish_wait(uint64_t fence) { if (fence) nvn_be_wait(fence, UINT64_MAX); up_wait_zero(&g_up_pending); }
+ static void present_drop_for_suspend(void);
+ static void rb_pso_user_flush(void);
+@@ -27702,6 +27703,16 @@ static int rb_lc_cross_sub_on(void) {
+     }
+     return v;
+ }
++static int rb_lc_cross_fence_on(void) {
++    static int v = -1;
++    if (v < 0) {
++        const char *e = getenv("S2A_RB_LC_CROSS_FENCE");
++        v = !(e && !strcmp(e, "0"));
++        MLOG("RewindBox (patch 0423): carry CPU_NO_ACCESS lazy clears across OP_FENCE_SYNC on same queue: %s (S2A_RB_LC_CROSS_FENCE%s)",
++             v ? "on" : "off", v ? "=0 disables" : "=0");
++    }
++    return v;
++}
+ static inline int lc_ptr_in_pool(const tex_t *t) {
+     return t >= &g_lc_kept_pool[0][0] && t < &g_lc_kept_pool[LC_MAX * 2][0];
+ }
+@@ -27933,11 +27944,33 @@ static int rb_clear_active_elsewhere(const tex_t *t, const lc_group *other) {
+         if (other->clear_c[i] && rb_clear_recorded_plane(t,other->rt.color[i])) return 1;
+     return 0;
+ }
++static int rb_clear_project_relax_on(void) {
++    static int v = -1;
++    if (v < 0) {
++        const char *e = getenv("S2A_RB_CLEAR_PROJECT_RELAX");
++        v = !(e && !strcmp(e, "0"));
++        MLOG("RewindBox (patch 0423): relaxed clear-only MRT projection (inactive slots + combined DS clears): %s (S2A_RB_CLEAR_PROJECT_RELAX%s)",
++             v ? "on" : "off", v ? "=0 disables" : "=0");
++    }
++    return v;
++}
++static int rb_clear_color_ready(const tex_t *t) {
++    if (!t) return 1;
++    if (t->magic != MAGIC('T','E','X',0) || !t->serial) return 0;
++    pthread_mutex_lock(&g_smu);
++    id obj = hm_get_id(&g_by_serial, &t->serial);
++    pthread_mutex_unlock(&g_smu);
++    if (![obj conformsToProtocol:@protocol(MTLTexture)]) return 0;
++    id<MTLTexture> mt = obj;
++    return (mt.usage & MTLTextureUsageRenderTarget) != 0;
++}
+ static int rb_clear_project(const lc_group *src, const lc_group *other, lc_group *out) {
+-    if (src->rt.n < 0 || src->rt.n > 8 || other->rt.n < 0 || other->rt.n > 8 || src->clear_s) return 0;
++    const int relax = rb_clear_project_relax_on();
++    if (src->rt.n < 0 || src->rt.n > 8 || other->rt.n < 0 || other->rt.n > 8 ||
++        (src->clear_s && (!relax || !src->clear_d))) return 0;
+     *out = *src;
+-    if (!src->clear_d) {
+-        if (!rb_clear_active_elsewhere(src->rt.depth,other)) return 0;
++    if (!src->clear_d && !src->clear_s) {
++        if (!relax && !rb_clear_active_elsewhere(src->rt.depth,other)) return 0;
+         out->rt.depth = NULL;
+     }
+     else if (!rb_discard_unique(src->rt.depth, &src->rt, 8)) return 0;
+@@ -27945,8 +27978,9 @@ static int rb_clear_project(const lc_group *src, const lc_group *other, lc_group
+         if (!src->clear_c[i]) {
+             // Even a bound inactive color may need tex_mtl preparation. Only
+             // omit it here when the combined encoder prepares that identical
+-            // recorded plane among its own active attachments.
+-            if (!rb_clear_active_elsewhere(src->rt.color[i],other)) return 0;
++            // recorded plane among its own active attachments or it already has RenderTarget usage.
++            if (!rb_clear_active_elsewhere(src->rt.color[i],other) &&
++                (!relax || !rb_clear_color_ready(src->rt.color[i]))) return 0;
+             out->rt.color[i] = NULL;
+         }
+         else if (!rb_discard_unique(src->rt.color[i], &src->rt, i)) return 0;
+@@ -28010,22 +28044,31 @@ static int rb_clear_combine_run(const lc_group *groups, int start, int count) {
+         return 0;
+     }
+     int merged = 2;
++    const int relax_proj = projected && rb_clear_project_relax_on();
+     // Greedily fold additional consecutive same-size disjoint clear groups into the same MRT pass (up to 8 colors + 1 depth / 32B tile budget).
+-    if (!same && !projected) {
++    if ((!same && !projected) || relax_proj) {
+         while (start + merged < count) {
+             const lc_group *next = &groups[start + merged];
+             if (!rb_tile_scale_safe(&first->rt, &next->rt)) break;
+             RBClearPlan try_plan = plan;
+-            if (!rb_clear_include(&try_plan, next, 0)) break;
++            lc_group next_proj;
++            const lc_group *cand = next;
++            if (relax_proj) {
++                if (!rb_clear_project(next, first, &next_proj)) break;
++                cand = &next_proj;
++            }
++            if (!rb_clear_include(&try_plan, cand, 0)) break;
+             plan = try_plan;
+             merged++;
+         }
+     }
+     if (rb_clear_execute_plan(&plan)) {
+         if (projected) {
+-            for (int i = 0; i < first->rt.n; ++i) rt_seen_mark(first->rt.color[i]);
+-            for (int i = 0; i < second->rt.n; ++i) rt_seen_mark(second->rt.color[i]);
+-            rt_seen_mark(first->rt.depth); rt_seen_mark(second->rt.depth);
++            for (int k = 0; k < merged; ++k) {
++                const lc_group *mg = &groups[start + k];
++                for (int i = 0; i < mg->rt.n; ++i) rt_seen_mark(mg->rt.color[i]);
++                rt_seen_mark(mg->rt.depth);
++            }
+             atomic_fetch_add_explicit(&g_rb_mrt_batch,1,memory_order_relaxed);
+         }
+         if (same) atomic_fetch_add_explicit(&g_rb_clear_same,1,memory_order_relaxed);
+@@ -28217,11 +28260,12 @@ static void rb_lc_feedback_settle(void) {
+ // Selectively land waiting clear groups whose texture serial or backing range can be read/written by this compute dispatch;
+ // fall back conservatively on bindless/dynamic/unknown bindings, builtin/tensor kernels, or unbounded ranges.
+ static int rb_lc_bindless_resolve_on(void);
++static void lc_mark_tid_hit(int tid, uint8_t hit[LC_MAX], int *any);
+ static int lc_mark_range_hit(uint64_t addr, uint64_t sz, uint8_t hit[LC_MAX], int *any);
+ static void lc_land_dispatch(NvShader *cs, uint64_t ind_addr) {
+     if (!g_nlc) return;
+     const uint32_t why = (uint32_t)RB_LC_WHY_OP | ((uint32_t)OP_DISPATCH << 8);
+-    if (!cs || cs->builtin || cs->tensor == 1 || cs->rf.dyn || cs->rf.pool || (cs->rf.bindless && !rb_lc_bindless_resolve_on())) { lc_land_why(why); return; }
++    if (!cs || cs->builtin || cs->tensor == 1 || cs->rf.dyn || (cs->rf.bindless && !rb_lc_bindless_resolve_on())) { lc_land_why(why); return; }
+     uint8_t hit[LC_MAX] = {0}; int any = 0;
+     if (ind_addr) {
+         if (ind_addr > UINT64_MAX - 12ull) { lc_land_why(why); return; }
+@@ -28265,15 +28309,28 @@ static void lc_land_dispatch(NvShader *cs, uint64_t ind_addr) {
+             }
+             case NVN_RB_IMG: case NVN_RB_IMGU: {
+                 if (b->kind == NVN_RB_IMG && b->reg >= 32) { lc_land_why(why); return; }
+-                if (b->kind == NVN_RB_IMGU && b->n) { lc_land_why(why); return; }
++                if (b->kind == NVN_RB_IMGU && b->n) {
++                    if (b->n > 128) { lc_land_why(why); return; }
++                    for (int k = 0; k < b->n; k++)
++                        lc_mark_tid_hit(ubo_tex_id(ubo_handle(5, b->reg, 8 * k)), hit, &any);
++                    break;
++                }
+                 const int tid = img_tid(b, 5);
+-                pthread_mutex_lock(&g_rmu);
+-                const tex_t *tt = tid > 0 && tid < g_ntreg && g_treg[tid].ok ? &g_treg[tid].t : NULL;
+-                if (tt) {
+-                    for (int gi = 0; gi < g_nlc; gi++)
+-                        if (!hit[gi] && lc_group_hits_tex(&g_lc[gi], tt)) { hit[gi] = 1; any = 1; }
++                lc_mark_tid_hit(tid, hit, &any);
++                break;
++            }
++            case NVN_RB_TEXA: {
++                if (b->n > 128) { lc_land_why(why); return; }
++                for (int k = 0; k < b->n; k++)
++                    lc_mark_tid_hit((int)(c2_handle(5, b->off + 8u * (unsigned)k) & 0xfffff), hit, &any);
++                break;
++            }
++            case NVN_RB_TEXD: {
++                if (b->n > 128) { lc_land_why(why); return; }
++                for (int k = 0; k < b->n; k++) {
++                    uint64_t hk = S.tex[5][k] ? S.tex[5][k] : S.tex[5][NVN_SEPTEX_SLOT0 + k];
++                    lc_mark_tid_hit((int)(hk & 0xfffff), hit, &any);
+                 }
+-                pthread_mutex_unlock(&g_rmu);
+                 break;
+             }
+             case NVN_RB_CBUF: case NVN_RB_UBOP: case NVN_RB_SBUFP: {
+@@ -28532,16 +28589,7 @@ static void lc_land_prog_writes(NvProg *pr) {
+     }
+     if (any) lc_land_selected(hit, RB_LC_WHY_SAMPLED);
+ }
+-static void lc_take(NvProg *pr) {
+-    if (rb_lc_selective_on() && rb_lc_bindless_resolve_on()) {
+-        lc_land_prog_sampled(pr);
+-        if (!g_nlc) return;
+-        lc_land_prog_writes(pr);
+-        if (!g_nlc) return;
+-    } else {
+-        { const int rb_s = lc_sampled(pr); if (rb_s) { if (rb_pass_why_on()) rb_lc_sampled_note(rb_s); lc_land(); return; } }   // RewindBox (lean 0329): why, for [rb-lc-why]
+-        if (lc_pr_writes_mem(pr)) { lc_land_why(RB_LC_WHY_SAMPLED); return; }
+-    }
++static void lc_take_matching_rt(void) {
+     for (int gi = g_nlc - 1; gi >= 0; gi--) { lc_group *g = &g_lc[gi];
+         for (int i = 0; i < 8; i++) if (g->clear_c[i])
+             for (int j = 0; j < R.rt.n && j < 8; j++) if (R.rt.color[j] && !rt_dup_slot(&R.rt, j) && !nvn_fmt_bc(R.rt.color[j]->d.format) && lc_same(&g->rt, i, &R.rt, j)) {
+@@ -28560,6 +28608,18 @@ static void lc_take(NvProg *pr) {
+     }
+     lc_land_why(RB_LC_WHY_FOREIGN);   // RewindBox (lean 0329): clears of other subresources, for [rb-lc-why]
+ }
++static void lc_take(NvProg *pr) {
++    if (rb_lc_selective_on() && rb_lc_bindless_resolve_on()) {
++        lc_land_prog_sampled(pr);
++        if (!g_nlc) return;
++        lc_land_prog_writes(pr);
++        if (!g_nlc) return;
++    } else {
++        { const int rb_s = lc_sampled(pr); if (rb_s) { if (rb_pass_why_on()) rb_lc_sampled_note(rb_s); lc_land(); return; } }   // RewindBox (lean 0329): why, for [rb-lc-why]
++        if (lc_pr_writes_mem(pr)) { lc_land_why(RB_LC_WHY_SAMPLED); return; }
++    }
++    lc_take_matching_rt();
++}
+ // The operations a waiting clear can wait across: they neither read nor write textures
+ static int lc_keeps(uint32_t op) {
+     switch (op) {
+@@ -28932,9 +28992,11 @@ static void draw_tex(const p_draw_tex *t) {
+         g_dt_vs = v; g_dt_fs = f; psos = [NSMutableDictionary dictionary];
+     }
+     int tid = (int)(t->handle & 0xfffff), sid = (int)(t->handle >> 20);
++    int has_src_t = 0; tex_t src_t = {0};
+     pthread_mutex_lock(&g_rmu);
+     id<MTLTexture> tx = tex_by_id(tid); id<MTLSamplerState> sp = samp_by_id(sid);
+     float gw = tid >= 0 && tid < g_ntreg ? (float)g_treg[tid].t.d.width : 0, gh = tid >= 0 && tid < g_ntreg ? (float)g_treg[tid].t.d.height : 0;
++    if (tx && tid >= 0 && tid < g_ntreg && g_treg[tid].ok) { src_t = g_treg[tid].t; has_src_t = 1; }
+     pthread_mutex_unlock(&g_rmu);
+     if (!once[0]++) MLOG("DrawTexture: first call: texture %d sampler %d, destination %g,%g → %g,%g, source %g,%g → %g,%g (texture %gx%g)", tid, sid, t->dst[0], t->dst[1], t->dst[2], t->dst[3],
+                          t->src[0], t->src[1], t->src[2], t->src[3], gw, gh);
+@@ -28957,6 +29019,11 @@ static void draw_tex(const p_draw_tex *t) {
+         if (sy1 < dy1) dy1 = sy1;
+     }
+     if (g_enc && (g_pass.layered || (g_rp_aw && (!rb_disp_crop_rpa_on() || !isfinite(dx1) || !isfinite(dy1) || dx1 < 1.0 || dy1 < 1.0 || dx1 > (double)g_rp_aw || dy1 > (double)g_rp_ah)))) rp_end();
++    if (!g_enc && g_nlc && rb_lc_selective_on()) {
++        if (has_src_t) lc_land_tex(&src_t, NULL, RB_LC_WHY_SAMPLED);
++        else lc_land_why(RB_LC_WHY_PASS);
++        if (g_nlc) lc_take_matching_rt();
++    }
+     id en = nil;
+     if (!g_enc && rb_disp_crop_rpa_on() && isfinite(dx1) && isfinite(dy1) && dx1 >= 1.0 && dy1 >= 1.0) {
+         g_rb_dt_rpa_w = (NSUInteger)dx1; g_rb_dt_rpa_h = (NSUInteger)dy1;
+diff --git a/graphics/nvn/gfx/nvn/nvn_xqueue.inc b/graphics/nvn/gfx/nvn/nvn_xqueue.inc
+index 86014c685..cefa6c4e6 100644
+--- a/graphics/nvn/gfx/nvn/nvn_xqueue.inc
++++ b/graphics/nvn/gfx/nvn/nvn_xqueue.inc
+@@ -344,7 +344,7 @@ static int xq_piece(void *q, const uint64_t *h, int n, const void *state) {
+ #ifdef RB_XQ_TEST_DEVICE
+     uint64_t fence = rb_test_xq_commit();
+ #else
+-    if (g_nlc && !g_xq_unwind && g_rb_fsync_n == f0 && rb_lc_cross_sub_on() && lc_can_cross_sub()) {
++    if (g_nlc && !g_xq_unwind && (g_rb_fsync_n == f0 || rb_lc_cross_fence_on()) && rb_lc_cross_sub_on() && lc_can_cross_sub()) {
+         lc_keep_state(); g_lc_queue = q; g_lc_carry_sub = 1;
+     } else {
+         g_lc_carry_sub = 0; g_lc_queue = NULL;
+-- 
+2.55.0.windows.5
+
