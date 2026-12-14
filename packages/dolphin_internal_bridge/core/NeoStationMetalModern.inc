@@ -1,9 +1,12 @@
-// NeoStation Apple Silicon Metal modernization:
+// NeoStation Apple Silicon Metal modernization (Metal 4 native on iOS 26 / A18 Pro + Metal 3 fallback):
+// - Native Apple Metal 4 backend (MTL4CommandQueue, MTLResidencySet with GPU-tick deferred
+//   unregistration, MTL4Compiler, MTL4ArgumentTable, pooled MTL4CommandAllocator/Buffer slots,
+//   unified MTL4ComputeCommandEncoder for compute+blit, 4 MiB inline uniform ring, MTLSharedEvent)
 // - Persistent per-game/OS MTLBinaryArchive pipeline cache (bounded, atomic save)
 // - Safe CAMetalLayer configuration and nil-safe drawable acquisition
-// - Apple MetalFX Spatial Upscaling (iOS 16+, weak-linked MetalFX)
-// - Apple MetalFX Frame Interpolation (iOS 26+) with clean-room MSL optical flow,
-//   GPU scene-cut fallback, fullscreen copy pipeline, and thermal/overload/memory guardrails
+// - Apple MetalFX Spatial Upscaling (Metal 4 MTL4FXSpatialScaler + Metal 3 fallback)
+// - Apple MetalFX Frame Interpolation (Metal 4 MTL4FXFrameInterpolator + Metal 3 fallback)
+//   with clean-room MSL optical flow, GPU scene-cut fallback, and active-gameplay guardrails
 // - Passive lock-free telemetry strictly separating native FPS from presented/interpolated FPS
 // SPDX-License-Identifier: GPL-2.0-or-later
 
@@ -14,7 +17,15 @@
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
 #import <QuartzCore/QuartzCore.h>
+#include <Availability.h>
 #include <dispatch/dispatch.h>
+
+#if (defined(__IPHONE_26_0) && (__IPHONE_OS_VERSION_MAX_ALLOWED >= __IPHONE_26_0)) || \
+    (defined(__MAC_26_0) && (__MAC_OS_X_VERSION_MAX_ALLOWED >= __MAC_26_0))
+#define DOL_HAS_METAL4_SDK 1
+#else
+#define DOL_HAS_METAL4_SDK 0
+#endif
 
 #include <atomic>
 #include <cstdint>
@@ -22,6 +33,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <utility>
 
 #include "Common/CommonTypes.h"
 #include "Common/MathUtil.h"
@@ -30,6 +42,50 @@
 namespace Metal
 {
 class Texture;
+
+// ============================================================================
+// Native Apple Metal 4 Core Runtime (iOS 26.0+ / MTLGPUFamilyMetal4)
+// Automatically falls back to Metal 3 on older OS versions or non-Metal-4 GPUs.
+// ============================================================================
+bool Metal4Init(id<MTLDevice> device);
+void Metal4Shutdown();
+bool IsMetal4Active();
+
+id Metal4CommandQueue();
+id Metal4ResidencySet();
+id Metal4Compiler();
+id Metal4VsArgTable();
+id Metal4FsArgTable();
+id Metal4CsArgTable();
+id Metal4TexCsArgTable();
+
+// Residency management: every buffer/texture used by Metal 4 encoders MUST be registered.
+// Unregistration is deferred until the GPU signals completion of all in-flight command buffers,
+// retaining the allocation alive in the meantime to prevent GPU page faults and UAFs.
+void Metal4RegisterResource(id alloc);
+void Metal4UnregisterResource(id alloc);
+void Metal4AttachLayerResidencySet(CAMetalLayer* layer);
+void Metal4CommitResidencyIfNeeded();
+
+// Pooled (MTL4CommandAllocator, MTL4CommandBuffer) slot management and timeline sync.
+int Metal4AcquireSlot(id* out_cb4, NSString* label);
+void Metal4DiscardSlot(int slot_idx);
+u64 Metal4CommitBatch(const int* slot_indices, size_t count, id<MTLDrawable> drawable,
+                      std::function<void(bool had_error, double gpu_start, double gpu_end)> on_done,
+                      id wait_shared_event = nil, u64 wait_value = 0,
+                      id signal_extra_shared_event = nil, u64 signal_extra_value = 0);
+u64 Metal4LastSubmittedTick();
+u64 Metal4CompletedTick();
+void Metal4WaitTick(u64 target_tick);
+void Metal4WaitIdle();
+
+// 4 MiB shared write-combined resident inline uniform ring replacing setVertexBytes/setFragmentBytes/setBytes.
+std::pair<u64, void*> Metal4AllocateInline(u32 size, u32 align = 16);
+
+// Converts a Metal 3 MTLRenderPassDescriptor into a fresh MTL4RenderPassDescriptor,
+// creates a MTL4RenderCommandEncoder, and emits the pass-entry queue barrier.
+MRCOwned<id> Metal4CreateRenderEncoder(id cb4, MTLRenderPassDescriptor* m3_desc,
+                                       id<MTLBuffer> visibility_buffer, NSString* label = nil);
 
 // Safe CAMetalLayer helpers: avoid redundant CoreAnimation surface reconfigurations
 // when device, pixel format, and drawable size already match.
@@ -102,13 +158,20 @@ public:
                         u32 src_layer, const MathUtil::Rectangle<int>& dst_rect,
                         MathUtil::Rectangle<int>* out_src_rect);
 
+  // Metal 4 path: encodes MTL4FXSpatialScaler directly into an active MTL4CommandBuffer.
+  const Texture* Encode4(id<MTLDevice> device, id cb4, id<MTLTexture> src_mtl,
+                         const MathUtil::Rectangle<int>& src_rect, u32 src_layer,
+                         const MathUtil::Rectangle<int>& dst_rect,
+                         MathUtil::Rectangle<int>* out_src_rect);
+
   void ReleaseResources();
 
 private:
   bool EnsureScaler(id<MTLDevice> device, u32 in_w, u32 in_h, u32 out_w, u32 out_h,
-                    MTLPixelFormat format);
+                    MTLPixelFormat format, bool use_metal4);
 
   MRCOwned<id> m_scaler;
+  MRCOwned<id<MTLFence>> m_fence;
   MRCOwned<id<MTLTexture>> m_in_tex;
   MRCOwned<id<MTLTexture>> m_out_tex;
   std::unique_ptr<Texture> m_out_wrapper;
@@ -117,6 +180,7 @@ private:
   u32 m_out_w = 0;
   u32 m_out_h = 0;
   MTLPixelFormat m_format = MTLPixelFormatInvalid;
+  bool m_is_metal4 = false;
   id m_memory_observer = nullptr;
   std::atomic<bool> m_memory_warning{false};
 };
@@ -148,12 +212,17 @@ public:
   // so the dedicated FrameGen queue waits strictly for the finished m_history[m_slot] frame.
   u64 EncodeSignalForHandoff(id<MTLCommandBuffer> render_cb);
 
+  // Metal 4 handoff helpers (MTLSharedEvent on queue4 <-> m_fg_queue4).
+  bool IsUsingMetal4() const { return m_use_metal4; }
+  bool GetWaitForSlotReady4(id* out_shared_event, u64* out_wait_value);
+  bool GetSignalForHandoff4(id* out_shared_event, u64* out_signal_value);
+
   // Encodes presentation for the just-rendered native frame on a dedicated concurrent
-  // MTLCommandQueue (m_fg_queue) synchronized with g_queue via MTLEvent:
-  // - Overlaps optical flow + MetalFX compute with Dolphin's next frame on g_queue instead of
+  // command queue (Metal 4 m_fg_queue4 or Metal 3 m_fg_queue) synchronized with the render queue:
+  // - Overlaps optical flow + MetalFX compute with Dolphin's next frame instead of
   //   serializing Dolphin's render queue.
-  // - Gates activation on native emulation speed headroom and exponential cooldown so FrameGen
-  //   never steals GPU cycles from a game running below target speed.
+  // - Gates activation on active native emulation speed headroom and exponential cooldown so
+  //   FrameGen never steals GPU cycles during shader compilation or below-target gameplay.
   // - Acquires CAMetalDrawables completely outside layer_mtx so follow-ups never stall Dolphin.
   bool EncodePresentOnDedicatedCmdBuf(id<MTLDevice> device, CAMetalLayer* layer,
                                       bool use_present_drawable, bool metalfx_upscaled,
@@ -170,12 +239,59 @@ private:
                             id<MTLTexture> dst_drawable_tex);
   void EncodeLumaPyramid(id<MTLCommandBuffer> cmdbuf, u32 slot);
   void EncodeMotionSearch(id<MTLCommandBuffer> cmdbuf, u32 curr_slot, u32 prev_slot);
+  void EnsureLayerResidency4(CAMetalLayer* layer);
+  int AcquireFGSlot4(id* out_cb4, NSString* label);
+  void EncodeLumaAndMotion4(id cb4, int slot_idx, u32 curr_slot, u32 prev_slot,
+                            bool build_prev_luma, bool do_motion);
+  bool EncodeCopyToDrawable4(id cb4, id fs_tbl, id<MTLTexture> primary_tex,
+                             id<MTLTexture> fallback_tex, id<MTLBuffer> cut_flag_buf,
+                             id<MTLTexture> dst_drawable_tex);
+  bool EncodePresentOnDedicatedCmdBuf4(id<MTLDevice> device, CAMetalLayer* layer,
+                                       bool metalfx_upscaled, u64 handoff_signal_value,
+                                       bool* out_interpolated);
+  struct SharedMetrics;
+  struct FGWorkCompletedState
+  {
+    std::shared_ptr<SharedMetrics> metrics;
+    MRCOwned<id<MTLBuffer>> cut_buf;
+    bool measure_ema = false;
+  };
+  static void AttachFGWorkCompletedHandler(id<MTLCommandBuffer> cb,
+                                           std::shared_ptr<FGWorkCompletedState> ccap);
+  static void AttachFGWorkFeedbackHandler4(id opts4, std::shared_ptr<FGWorkCompletedState> ccap);
+
   void EnterBackoffCooldown();
 
   MRCOwned<id> m_interpolator;
+  MRCOwned<id<MTLFence>> m_fi_fence;
   MRCOwned<id<MTLCommandQueue>> m_fg_queue;
   MRCOwned<id<MTLEvent>> m_render_done_event;
   MRCOwned<id<MTLEvent>> m_fg_read_done_event;
+
+  // Metal 4 dedicated FrameGen queue, pooled slots, argument tables, and shared events.
+  static constexpr int kFGSlotCount4 = 3;
+  struct FGSlot4
+  {
+    MRCOwned<id> allocator;
+    MRCOwned<id> cmdbuf;
+    u64 tick = 0;
+  };
+  bool m_use_metal4 = false;
+  MRCOwned<id> m_fg_queue4;
+  MRCOwned<id> m_fg_layer_rs4;
+  MRCOwned<id> m_render_done_shared_event4;
+  MRCOwned<id> m_fg_read_done_shared_event4;
+  MRCOwned<id> m_fg_timeline_event4;
+  FGSlot4 m_fg_slots4[kFGSlotCount4];
+  int m_fg_slot_cursor4 = 0;
+  MRCOwned<id> m_fg_followup_alloc4;
+  MRCOwned<id> m_fg_followup_cb4;
+  MRCOwned<id> m_fg_cs_tbl4;
+  MRCOwned<id> m_fg_fs_tbl4;
+  MRCOwned<id> m_fg_followup_fs_tbl4;
+  MRCOwned<id<MTLBuffer>> m_fg_params_buf4;
+  u8* m_fg_params_ptr4 = nullptr;
+
   u64 m_render_done_seq = 0;
   MRCOwned<id<MTLTexture>> m_history[2];
   MRCOwned<id<MTLTexture>> m_half_color[2];
@@ -237,10 +353,13 @@ private:
     // Serializes CAMetalLayer nextDrawable calls between the video thread and m_present_queue
     // (m_present_queue uses try_to_lock so it never blocks the video thread).
     std::mutex drawable_mtx;
-    // Guarded by layer_mtx (microsecond critical section around m_fg_queue commits only;
+    // Guarded by layer_mtx (microsecond critical section around FG queue commits only;
     // NEVER held across blocking NextDrawable calls).
     u64 fg_read_done_seq = 0;
     u64 slot_busy_val[2] = {0, 0};
+    u64 fg_timeline_seq4 = 0;
+    u64 fg_followup_tick4 = 0;
+    MRCOwned<id> fg_timeline_event4;
     std::mutex layer_mtx;
   };
   std::shared_ptr<SharedMetrics> m_metrics;
@@ -261,6 +380,7 @@ void neostation_dolphin_reset_present_metrics(void);
 void neostation_dolphin_present_metrics_snapshot(double* presented_fps, double* interpolated_fps,
                                                  bool* metalfx_upscaling, bool* frame_gen_active);
 void neostation_dolphin_metal_set_backgrounded(int32_t backgrounded);
+bool neostation_dolphin_is_metal4_active(void);
 }
 
 #endif  // NEOSTATION_METAL_MODERN_H
@@ -278,8 +398,12 @@ void neostation_dolphin_metal_set_backgrounded(int32_t backgrounded);
 #include <algorithm>
 #include <chrono>
 #include <cmath>
-#include <vector>
+#include <condition_variable>
 #include <cstring>
+#include <deque>
+#include <thread>
+#include <unordered_map>
+#include <vector>
 
 #include "Common/FileUtil.h"
 #include "Common/Logging/Log.h"
@@ -743,8 +867,722 @@ extern "C" void neostation_dolphin_present_metrics_snapshot(double* presented_fp
 }
 
 // ============================================================================
-// Layer & Drawable Helpers
+// Native Apple Metal 4 Core Runtime (iOS 26.0+ / MTLGPUFamilyMetal4)
 // ============================================================================
+
+namespace
+{
+#if DOL_HAS_METAL4_SDK
+struct Metal4CommitFeedbackState
+{
+  std::function<void(bool had_error, double gpu_start, double gpu_end)> user_cb;
+  std::atomic<int>* inflight_feedbacks = nullptr;
+  std::atomic<u64>* completed_tick = nullptr;
+  std::mutex* wait_mtx = nullptr;
+  std::condition_variable* wait_cv = nullptr;
+  u64 tick = 0;
+};
+
+// Free function (NOT inside any [&] C++ lambda) so Clang ObjC++ ALWAYS generates
+// ___copy_helper_block and ___destroy_helper_block for std::shared_ptr<Metal4CommitFeedbackState>.
+API_AVAILABLE(ios(26.0), macos(26.0))
+static void AttachMetal4CommitFeedback(MTL4CommitOptions* opts,
+                                       std::shared_ptr<Metal4CommitFeedbackState> state)
+{
+  if (!opts || !state)
+    return;
+  if (state->inflight_feedbacks)
+    state->inflight_feedbacks->fetch_add(1, std::memory_order_acq_rel);
+  [opts addFeedbackHandler:^(id<MTL4CommitFeedback> fb) {
+    const bool had_error = (fb && [fb error] != nil);
+    const double g_start = fb ? [fb GPUStartTime] : 0.0;
+    const double g_end = fb ? [fb GPUEndTime] : 0.0;
+    if (state->user_cb)
+      state->user_cb(had_error, g_start, g_end);
+    if (state->completed_tick && state->tick > 0)
+    {
+      u64 cur = state->completed_tick->load(std::memory_order_relaxed);
+      while (cur < state->tick &&
+             !state->completed_tick->compare_exchange_weak(cur, state->tick,
+                                                           std::memory_order_release,
+                                                           std::memory_order_relaxed))
+      {
+      }
+    }
+    if (state->inflight_feedbacks)
+      state->inflight_feedbacks->fetch_sub(1, std::memory_order_acq_rel);
+    if (state->wait_mtx && state->wait_cv)
+    {
+      std::lock_guard<std::mutex> lk(*state->wait_mtx);
+      state->wait_cv->notify_all();
+    }
+  }];
+}
+#endif
+
+struct Metal4ContextState
+{
+  static constexpr int kSlotCount = 8;
+  static constexpr u32 kInlineRingSize = 4u * 1024u * 1024u;
+
+  struct Slot
+  {
+    MRCOwned<id> allocator;
+    MRCOwned<id> cmdbuf;
+    u64 tick = 0;
+    bool in_use = false;
+  };
+
+  struct DeferredRemoval
+  {
+    MRCOwned<id> alloc;
+    u64 retire_tick = 0;
+  };
+
+  std::atomic<bool> active{false};
+  MRCOwned<id<MTLDevice>> device;
+  MRCOwned<id> queue4;
+  MRCOwned<id> residency_set;
+  MRCOwned<id> attached_layer_rs;
+  MRCOwned<id> compiler4;
+  MRCOwned<id> timeline_event4;
+  MRCOwned<id> vs_arg_table;
+  MRCOwned<id> fs_arg_table;
+  MRCOwned<id> cs_arg_table;
+  MRCOwned<id> tex_cs_arg_table;
+
+  Slot slots[kSlotCount];
+  int slot_cursor = 0;
+
+  // 4 MiB shared write-combined resident inline uniform ring (replaces set*Bytes).
+  MRCOwned<id<MTLBuffer>> inline_ring_buf;
+  u8* inline_ring_ptr = nullptr;
+  u64 inline_ring_gpu_addr = 0;
+  u32 inline_cursor = 0;
+  u64 inline_half_ticks[2] = {0, 0};
+
+  // Timeline and deferred residency removal tracking.
+  std::atomic<u64> timeline_seq{0};
+  std::atomic<u64> completed_tick{0};
+  std::atomic<int> inflight_feedbacks{0};
+  std::mutex wait_mtx;
+  std::condition_variable wait_cv;
+
+  std::mutex res_mtx;
+  std::unordered_map<const void*, int> res_refcounts;
+  std::deque<DeferredRemoval> deferred_removals;
+  bool residency_dirty = false;
+};
+
+Metal4ContextState& GetMetal4()
+{
+  static Metal4ContextState s_ctx;
+  return s_ctx;
+}
+
+void DrainDeferredResidencyRemovalsLocked(Metal4ContextState& ctx, u64 done_tick)
+{
+#if DOL_HAS_METAL4_SDK
+  if (@available(iOS 26.0, macOS 26.0, *))
+  {
+    id<MTLResidencySet> rset = static_cast<id<MTLResidencySet>>(ctx.residency_set.Get());
+    while (!ctx.deferred_removals.empty() && ctx.deferred_removals.front().retire_tick <= done_tick)
+    {
+      auto item = std::move(ctx.deferred_removals.front());
+      ctx.deferred_removals.pop_front();
+      const void* key = static_cast<const void*>(item.alloc.Get());
+      auto it = ctx.res_refcounts.find(key);
+      if (it != ctx.res_refcounts.end())
+      {
+        if (--it->second <= 0)
+        {
+          ctx.res_refcounts.erase(it);
+          if (rset && item.alloc)
+          {
+            [rset removeAllocation:static_cast<id<MTLAllocation>>(item.alloc.Get())];
+            ctx.residency_dirty = true;
+          }
+        }
+      }
+      // item.alloc released automatically here once GPU has passed retire_tick.
+    }
+  }
+#else
+  (void)ctx;
+  (void)done_tick;
+#endif
+}
+}  // namespace
+
+extern "C" bool neostation_dolphin_is_metal4_active(void)
+{
+  return GetMetal4().active.load(std::memory_order_acquire);
+}
+
+bool Metal::IsMetal4Active()
+{
+  return GetMetal4().active.load(std::memory_order_acquire);
+}
+
+bool Metal::Metal4Init(id<MTLDevice> device)
+{
+  Metal4Shutdown();
+#if DOL_HAS_METAL4_SDK
+  if (!device)
+    return false;
+  if (@available(iOS 26.0, macOS 26.0, *))
+  {
+    if (![device supportsFamily:MTLGPUFamilyMetal4])
+      return false;
+
+    @autoreleasepool
+    {
+      auto& ctx = GetMetal4();
+      NSError* err = nil;
+
+      id<MTL4CommandQueue> q4 = [device newMTL4CommandQueue];
+      if (!q4)
+        return false;
+
+      auto rdesc = MRCTransfer([MTLResidencySetDescriptor new]);
+      [rdesc setInitialCapacity:512];
+      [rdesc setLabel:@"Dolphin Metal4 Residency"];
+      id<MTLResidencySet> rset = [device newResidencySetWithDescriptor:rdesc error:&err];
+      if (!rset)
+      {
+        [q4 release];
+        return false;
+      }
+      [rset commit];
+      [q4 addResidencySet:rset];
+
+      auto cdesc = MRCTransfer([MTL4CompilerDescriptor new]);
+      [cdesc setLabel:@"Dolphin Metal4 Compiler"];
+      id<MTL4Compiler> comp4 = [device newCompilerWithDescriptor:cdesc error:&err];
+      if (!comp4)
+      {
+        [rset release];
+        [q4 release];
+        return false;
+      }
+
+      id<MTLSharedEvent> ev4 = [device newSharedEvent];
+      if (!ev4)
+      {
+        [comp4 release];
+        [rset release];
+        [q4 release];
+        return false;
+      }
+      [ev4 setLabel:@"Dolphin Metal4 Timeline"];
+
+      auto make_arg_table = [&](NSUInteger max_bufs, NSUInteger max_texs,
+                                NSUInteger max_samps) -> MRCOwned<id> {
+        auto td = MRCTransfer([MTL4ArgumentTableDescriptor new]);
+        [td setMaxBufferBindCount:max_bufs];
+        [td setMaxTextureBindCount:max_texs];
+        [td setMaxSamplerStateBindCount:max_samps];
+        NSError* terr = nil;
+        id<MTL4ArgumentTable> tbl = [device newArgumentTableWithDescriptor:td error:&terr];
+        return tbl ? MRCTransfer(static_cast<id>(tbl)) : nullptr;
+      };
+
+      ctx.device = MRCRetain(device);
+      ctx.queue4 = MRCTransfer(static_cast<id>(q4));
+      ctx.residency_set = MRCTransfer(static_cast<id>(rset));
+      ctx.compiler4 = MRCTransfer(static_cast<id>(comp4));
+      ctx.timeline_event4 = MRCTransfer(static_cast<id>(ev4));
+      ctx.vs_arg_table = make_arg_table(8, 0, 0);
+      ctx.fs_arg_table = make_arg_table(8, 16, 16);
+      ctx.cs_arg_table = make_arg_table(8, 16, 16);
+      ctx.tex_cs_arg_table = make_arg_table(8, 16, 0);
+
+      bool slots_ok = true;
+      for (int i = 0; i < Metal4ContextState::kSlotCount; ++i)
+      {
+        id<MTL4CommandAllocator> alloc = [device newCommandAllocator];
+        id<MTL4CommandBuffer> cb = [device newCommandBuffer];
+        if (!alloc || !cb)
+        {
+          [alloc release];
+          [cb release];
+          slots_ok = false;
+          break;
+        }
+        ctx.slots[i].allocator = MRCTransfer(static_cast<id>(alloc));
+        ctx.slots[i].cmdbuf = MRCTransfer(static_cast<id>(cb));
+        ctx.slots[i].tick = 0;
+        ctx.slots[i].in_use = false;
+      }
+
+      const MTLResourceOptions ring_opts = MTLResourceStorageModeShared |
+                                           MTLResourceCPUCacheModeWriteCombined |
+                                           MTLResourceHazardTrackingModeUntracked;
+      ctx.inline_ring_buf = MRCTransfer([device
+          newBufferWithLength:Metal4ContextState::kInlineRingSize
+                      options:ring_opts]);
+      if (ctx.inline_ring_buf)
+      {
+        [ctx.inline_ring_buf setLabel:@"Dolphin M4 Inline Uniform Ring"];
+        ctx.inline_ring_ptr = static_cast<u8*>([ctx.inline_ring_buf contents]);
+        ctx.inline_ring_gpu_addr = [ctx.inline_ring_buf gpuAddress];
+      }
+
+      if (!slots_ok || !ctx.vs_arg_table || !ctx.fs_arg_table || !ctx.cs_arg_table ||
+          !ctx.tex_cs_arg_table || !ctx.inline_ring_buf || !ctx.inline_ring_ptr)
+      {
+        Metal4Shutdown();
+        return false;
+      }
+
+      ctx.slot_cursor = 0;
+      ctx.inline_cursor = 0;
+      ctx.inline_half_ticks[0] = 0;
+      ctx.inline_half_ticks[1] = 0;
+      ctx.timeline_seq.store(0, std::memory_order_release);
+      ctx.completed_tick.store(0, std::memory_order_release);
+      ctx.inflight_feedbacks.store(0, std::memory_order_release);
+      ctx.active.store(true, std::memory_order_release);
+
+      Metal4RegisterResource(ctx.inline_ring_buf.Get());
+      Metal4CommitResidencyIfNeeded();
+      return true;
+    }
+  }
+#else
+  (void)device;
+#endif
+  return false;
+}
+
+void Metal::Metal4Shutdown()
+{
+  auto& ctx = GetMetal4();
+  if (ctx.active.load(std::memory_order_acquire))
+    Metal4WaitIdle();
+  ctx.active.store(false, std::memory_order_release);
+
+  @autoreleasepool
+  {
+#if DOL_HAS_METAL4_SDK
+    if (@available(iOS 26.0, macOS 26.0, *))
+    {
+      if (ctx.queue4 && ctx.attached_layer_rs)
+      {
+        [static_cast<id<MTL4CommandQueue>>(ctx.queue4.Get())
+            removeResidencySet:static_cast<id<MTLResidencySet>>(ctx.attached_layer_rs.Get())];
+      }
+      if (ctx.queue4 && ctx.residency_set)
+      {
+        [static_cast<id<MTL4CommandQueue>>(ctx.queue4.Get())
+            removeResidencySet:static_cast<id<MTLResidencySet>>(ctx.residency_set.Get())];
+      }
+    }
+#endif
+    {
+      std::lock_guard<std::mutex> lk(ctx.res_mtx);
+      ctx.deferred_removals.clear();
+      ctx.res_refcounts.clear();
+      ctx.residency_dirty = false;
+    }
+    for (int i = 0; i < Metal4ContextState::kSlotCount; ++i)
+    {
+      ctx.slots[i].cmdbuf = nullptr;
+      ctx.slots[i].allocator = nullptr;
+      ctx.slots[i].tick = 0;
+      ctx.slots[i].in_use = false;
+    }
+    ctx.inline_ring_buf = nullptr;
+    ctx.inline_ring_ptr = nullptr;
+    ctx.inline_ring_gpu_addr = 0;
+    ctx.inline_cursor = 0;
+    ctx.inline_half_ticks[0] = 0;
+    ctx.inline_half_ticks[1] = 0;
+    ctx.vs_arg_table = nullptr;
+    ctx.fs_arg_table = nullptr;
+    ctx.cs_arg_table = nullptr;
+    ctx.tex_cs_arg_table = nullptr;
+    ctx.timeline_event4 = nullptr;
+    ctx.compiler4 = nullptr;
+    ctx.attached_layer_rs = nullptr;
+    ctx.residency_set = nullptr;
+    ctx.queue4 = nullptr;
+    ctx.device = nullptr;
+    ctx.timeline_seq.store(0, std::memory_order_release);
+    ctx.completed_tick.store(0, std::memory_order_release);
+    ctx.inflight_feedbacks.store(0, std::memory_order_release);
+  }
+}
+
+id Metal::Metal4CommandQueue()
+{
+  return GetMetal4().queue4.Get();
+}
+
+id Metal::Metal4ResidencySet()
+{
+  return GetMetal4().residency_set.Get();
+}
+
+id Metal::Metal4Compiler()
+{
+  return GetMetal4().compiler4.Get();
+}
+
+id Metal::Metal4VsArgTable()
+{
+  return GetMetal4().vs_arg_table.Get();
+}
+
+id Metal::Metal4FsArgTable()
+{
+  return GetMetal4().fs_arg_table.Get();
+}
+
+id Metal::Metal4CsArgTable()
+{
+  return GetMetal4().cs_arg_table.Get();
+}
+
+id Metal::Metal4TexCsArgTable()
+{
+  return GetMetal4().tex_cs_arg_table.Get();
+}
+
+void Metal::Metal4RegisterResource(id alloc)
+{
+#if DOL_HAS_METAL4_SDK
+  auto& ctx = GetMetal4();
+  if (!alloc || !ctx.active.load(std::memory_order_acquire) || !ctx.residency_set)
+    return;
+  if (@available(iOS 26.0, macOS 26.0, *))
+  {
+    std::lock_guard<std::mutex> lk(ctx.res_mtx);
+    const void* key = static_cast<const void*>(alloc);
+    int& count = ctx.res_refcounts[key];
+    if (count == 0)
+    {
+      [static_cast<id<MTLResidencySet>>(ctx.residency_set.Get())
+          addAllocation:static_cast<id<MTLAllocation>>(alloc)];
+      ctx.residency_dirty = true;
+    }
+    ++count;
+  }
+#else
+  (void)alloc;
+#endif
+}
+
+void Metal::Metal4UnregisterResource(id alloc)
+{
+#if DOL_HAS_METAL4_SDK
+  auto& ctx = GetMetal4();
+  if (!alloc || !ctx.active.load(std::memory_order_acquire) || !ctx.residency_set)
+    return;
+  if (@available(iOS 26.0, macOS 26.0, *))
+  {
+    const u64 retire_tick = ctx.timeline_seq.load(std::memory_order_acquire) + 1;
+    std::lock_guard<std::mutex> lk(ctx.res_mtx);
+    ctx.deferred_removals.push_back({MRCRetain(alloc), retire_tick});
+  }
+#else
+  (void)alloc;
+#endif
+}
+
+void Metal::Metal4AttachLayerResidencySet(CAMetalLayer* layer)
+{
+#if DOL_HAS_METAL4_SDK
+  auto& ctx = GetMetal4();
+  if (!layer || !ctx.active.load(std::memory_order_acquire) || !ctx.queue4)
+    return;
+  if (@available(iOS 26.0, macOS 26.0, *))
+  {
+    @autoreleasepool
+    {
+      id<MTLResidencySet> layer_rs = [layer residencySet];
+      if (!layer_rs || layer_rs == ctx.attached_layer_rs.Get())
+        return;
+      id<MTL4CommandQueue> q4 = static_cast<id<MTL4CommandQueue>>(ctx.queue4.Get());
+      if (ctx.attached_layer_rs)
+        [q4 removeResidencySet:static_cast<id<MTLResidencySet>>(ctx.attached_layer_rs.Get())];
+      [q4 addResidencySet:layer_rs];
+      ctx.attached_layer_rs = MRCRetain(static_cast<id>(layer_rs));
+    }
+  }
+#else
+  (void)layer;
+#endif
+}
+
+void Metal::Metal4CommitResidencyIfNeeded()
+{
+#if DOL_HAS_METAL4_SDK
+  auto& ctx = GetMetal4();
+  if (!ctx.active.load(std::memory_order_acquire) || !ctx.residency_set)
+    return;
+  if (@available(iOS 26.0, macOS 26.0, *))
+  {
+    const u64 done_tick = Metal4CompletedTick();
+    std::lock_guard<std::mutex> lk(ctx.res_mtx);
+    DrainDeferredResidencyRemovalsLocked(ctx, done_tick);
+    if (ctx.residency_dirty)
+    {
+      [static_cast<id<MTLResidencySet>>(ctx.residency_set.Get()) commit];
+      ctx.residency_dirty = false;
+    }
+  }
+#endif
+}
+
+u64 Metal::Metal4LastSubmittedTick()
+{
+  return GetMetal4().timeline_seq.load(std::memory_order_acquire);
+}
+
+u64 Metal::Metal4CompletedTick()
+{
+  auto& ctx = GetMetal4();
+  u64 done = ctx.completed_tick.load(std::memory_order_acquire);
+#if DOL_HAS_METAL4_SDK
+  if (ctx.timeline_event4)
+  {
+    if (@available(iOS 26.0, macOS 26.0, *))
+    {
+      const u64 ev_val = [static_cast<id<MTLSharedEvent>>(ctx.timeline_event4.Get()) signaledValue];
+      if (ev_val > done)
+        done = ev_val;
+    }
+  }
+#endif
+  return done;
+}
+
+void Metal::Metal4WaitTick(u64 target_tick)
+{
+  if (target_tick == 0)
+    return;
+  auto& ctx = GetMetal4();
+  if (!ctx.active.load(std::memory_order_acquire))
+    return;
+  if (Metal4CompletedTick() >= target_tick)
+    return;
+
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  std::unique_lock<std::mutex> lk(ctx.wait_mtx);
+  while (Metal4CompletedTick() < target_tick)
+  {
+    if (std::chrono::steady_clock::now() >= deadline)
+      break;
+    ctx.wait_cv.wait_for(lk, std::chrono::milliseconds(1));
+  }
+}
+
+void Metal::Metal4WaitIdle()
+{
+  auto& ctx = GetMetal4();
+  if (!ctx.active.load(std::memory_order_acquire))
+    return;
+  const u64 target = ctx.timeline_seq.load(std::memory_order_acquire);
+  if (target > 0)
+    Metal4WaitTick(target);
+
+  // Also wait until all in-flight Metal 4 commit feedback handlers have returned
+  // (mirrors [MTLCommandBuffer waitUntilCompleted] semantics for PrepareForShutdown).
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  std::unique_lock<std::mutex> lk(ctx.wait_mtx);
+  while (ctx.inflight_feedbacks.load(std::memory_order_acquire) > 0)
+  {
+    if (std::chrono::steady_clock::now() >= deadline)
+      break;
+    ctx.wait_cv.wait_for(lk, std::chrono::milliseconds(1));
+  }
+  lk.unlock();
+  Metal4CommitResidencyIfNeeded();
+}
+
+int Metal::Metal4AcquireSlot(id* out_cb4, NSString* label)
+{
+  if (out_cb4)
+    *out_cb4 = nil;
+#if DOL_HAS_METAL4_SDK
+  auto& ctx = GetMetal4();
+  if (!ctx.active.load(std::memory_order_acquire))
+    return -1;
+  if (@available(iOS 26.0, macOS 26.0, *))
+  {
+    const u64 done_tick = Metal4CompletedTick();
+    int chosen = -1;
+    // Prefer an already-completed free slot before waiting.
+    for (int k = 0; k < Metal4ContextState::kSlotCount; ++k)
+    {
+      const int idx = (ctx.slot_cursor + k) % Metal4ContextState::kSlotCount;
+      auto& s = ctx.slots[idx];
+      if (!s.in_use && s.tick <= done_tick)
+      {
+        chosen = idx;
+        break;
+      }
+    }
+    if (chosen < 0)
+    {
+      // All non-in-use slots are still in flight on GPU; wait for the oldest one.
+      u64 oldest_tick = UINT64_MAX;
+      for (int k = 0; k < Metal4ContextState::kSlotCount; ++k)
+      {
+        const int idx = (ctx.slot_cursor + k) % Metal4ContextState::kSlotCount;
+        auto& s = ctx.slots[idx];
+        if (!s.in_use && s.tick < oldest_tick)
+        {
+          oldest_tick = s.tick;
+          chosen = idx;
+        }
+      }
+      if (chosen < 0)
+        return -1;
+      if (oldest_tick > 0 && oldest_tick != UINT64_MAX)
+        Metal4WaitTick(oldest_tick);
+    }
+
+    auto& slot = ctx.slots[chosen];
+    slot.in_use = true;
+    ctx.slot_cursor = (chosen + 1) % Metal4ContextState::kSlotCount;
+    id<MTL4CommandAllocator> alloc = static_cast<id<MTL4CommandAllocator>>(slot.allocator.Get());
+    id<MTL4CommandBuffer> cb = static_cast<id<MTL4CommandBuffer>>(slot.cmdbuf.Get());
+    [alloc reset];
+    [cb beginCommandBufferWithAllocator:alloc];
+    if (label)
+      [cb setLabel:label];
+    if (out_cb4)
+      *out_cb4 = static_cast<id>(cb);
+    return chosen;
+  }
+#else
+  (void)label;
+#endif
+  return -1;
+}
+
+void Metal::Metal4DiscardSlot(int slot_idx)
+{
+#if DOL_HAS_METAL4_SDK
+  auto& ctx = GetMetal4();
+  if (slot_idx < 0 || slot_idx >= Metal4ContextState::kSlotCount)
+    return;
+  auto& slot = ctx.slots[slot_idx];
+  if (!slot.in_use)
+    return;
+  if (@available(iOS 26.0, macOS 26.0, *))
+  {
+    if (slot.cmdbuf)
+      [static_cast<id<MTL4CommandBuffer>>(slot.cmdbuf.Get()) endCommandBuffer];
+  }
+  slot.tick = 0;
+  slot.in_use = false;
+#else
+  (void)slot_idx;
+#endif
+}
+
+std::pair<u64, void*> Metal::Metal4AllocateInline(u32 size, u32 align)
+{
+  auto& ctx = GetMetal4();
+  if (!ctx.inline_ring_buf || !ctx.inline_ring_ptr || size == 0 ||
+      size > (Metal4ContextState::kInlineRingSize / 2u))
+  {
+    return {0, nullptr};
+  }
+  const u32 alignment = std::max<u32>(16u, align);
+  u32 off = (ctx.inline_cursor + alignment - 1u) & ~(alignment - 1u);
+  const u32 half = Metal4ContextState::kInlineRingSize / 2u;
+  const u32 prev_half = (ctx.inline_cursor < half) ? 0u : 1u;
+  if (off + size > Metal4ContextState::kInlineRingSize)
+    off = 0;
+  const u32 next_half = (off < half) ? 0u : 1u;
+  if (next_half != prev_half || (off == 0 && ctx.inline_cursor > 0))
+  {
+    const u64 protect_tick = ctx.inline_half_ticks[next_half];
+    if (protect_tick > 0)
+      Metal4WaitTick(protect_tick);
+  }
+  ctx.inline_cursor = off + size;
+  ctx.inline_half_ticks[next_half] = ctx.timeline_seq.load(std::memory_order_acquire) + 1;
+  return {ctx.inline_ring_gpu_addr + off, ctx.inline_ring_ptr + off};
+}
+
+MRCOwned<id> Metal::Metal4CreateRenderEncoder(id cb4, MTLRenderPassDescriptor* m3_desc,
+                                              id<MTLBuffer> visibility_buffer, NSString* label)
+{
+#if DOL_HAS_METAL4_SDK
+  if (!cb4 || !m3_desc)
+    return nullptr;
+  if (@available(iOS 26.0, macOS 26.0, *))
+  {
+    @autoreleasepool
+    {
+      auto d4 = MRCTransfer([MTL4RenderPassDescriptor new]);
+      for (NSUInteger i = 0; i < 4; ++i)
+      {
+        MTLRenderPassColorAttachmentDescriptor* sc = m3_desc.colorAttachments[i];
+        if (!sc || !sc.texture)
+          continue;
+        MTLRenderPassColorAttachmentDescriptor* dc = d4.Get().colorAttachments[i];
+        dc.texture = sc.texture;
+        dc.level = sc.level;
+        dc.slice = sc.slice;
+        dc.depthPlane = sc.depthPlane;
+        dc.resolveTexture = sc.resolveTexture;
+        dc.resolveLevel = sc.resolveLevel;
+        dc.resolveSlice = sc.resolveSlice;
+        dc.loadAction = sc.loadAction;
+        dc.storeAction = sc.storeAction;
+        dc.clearColor = sc.clearColor;
+      }
+      if (m3_desc.depthAttachment && m3_desc.depthAttachment.texture)
+      {
+        MTLRenderPassDepthAttachmentDescriptor* sd = m3_desc.depthAttachment;
+        MTLRenderPassDepthAttachmentDescriptor* dd = d4.Get().depthAttachment;
+        dd.texture = sd.texture;
+        dd.level = sd.level;
+        dd.slice = sd.slice;
+        dd.loadAction = sd.loadAction;
+        dd.storeAction = sd.storeAction;
+        dd.clearDepth = sd.clearDepth;
+      }
+      if (m3_desc.stencilAttachment && m3_desc.stencilAttachment.texture)
+      {
+        MTLRenderPassStencilAttachmentDescriptor* ss = m3_desc.stencilAttachment;
+        MTLRenderPassStencilAttachmentDescriptor* ds = d4.Get().stencilAttachment;
+        ds.texture = ss.texture;
+        ds.level = ss.level;
+        ds.slice = ss.slice;
+        ds.loadAction = ss.loadAction;
+        ds.storeAction = ss.storeAction;
+        ds.clearStencil = ss.clearStencil;
+      }
+      if (visibility_buffer)
+        d4.Get().visibilityResultBuffer = visibility_buffer;
+
+      id<MTL4RenderCommandEncoder> enc4 =
+          [static_cast<id<MTL4CommandBuffer>>(cb4) renderCommandEncoderWithDescriptor:d4.Get()];
+      if (!enc4)
+        return nullptr;
+      if (label)
+        [enc4 setLabel:label];
+      [enc4 barrierAfterQueueStages:MTLStageAll
+                       beforeStages:(MTLStageVertex | MTLStageFragment)
+                  visibilityOptions:MTL4VisibilityOptionDevice];
+      return MRCRetain(static_cast<id>(enc4));
+    }
+  }
+#else
+  (void)cb4;
+  (void)m3_desc;
+  (void)visibility_buffer;
+  (void)label;
+#endif
+  return nullptr;
+}
 
 bool Metal::LayerMatchesConfiguration(CAMetalLayer* layer, id<MTLDevice> device,
                                       MTLPixelFormat format, CGSize drawable_size)
@@ -955,6 +1793,110 @@ void Metal::SetBackgrounded(bool backgrounded)
   {
     [last_fg_cb waitUntilCompleted];
   }
+  if (Metal::IsMetal4Active())
+  {
+    Metal::Metal4WaitIdle();
+  }
+}
+
+u64 Metal::Metal4CommitBatch(
+    const int* slot_indices, size_t count, id<MTLDrawable> drawable,
+    std::function<void(bool had_error, double gpu_start, double gpu_end)> on_done,
+    id wait_shared_event, u64 wait_value, id signal_extra_shared_event, u64 signal_extra_value)
+{
+#if DOL_HAS_METAL4_SDK
+  auto& ctx = GetMetal4();
+  if (!ctx.active.load(std::memory_order_acquire) || !ctx.queue4 || !slot_indices || count == 0 ||
+      count > 4)
+  {
+    return 0;
+  }
+  if (@available(iOS 26.0, macOS 26.0, *))
+  {
+    auto& life = GetMetalLifecycle();
+    std::lock_guard<std::mutex> lk(life.submit_mtx);
+    if (life.backgrounded.load(std::memory_order_acquire))
+    {
+      for (size_t i = 0; i < count; ++i)
+        Metal4DiscardSlot(slot_indices[i]);
+      return 0;
+    }
+
+    @autoreleasepool
+    {
+      id<MTL4CommandBuffer> cbs[4];
+      size_t valid = 0;
+      for (size_t i = 0; i < count; ++i)
+      {
+        const int idx = slot_indices[i];
+        if (idx < 0 || idx >= Metal4ContextState::kSlotCount || !ctx.slots[idx].in_use)
+          continue;
+        id<MTL4CommandBuffer> cb =
+            static_cast<id<MTL4CommandBuffer>>(ctx.slots[idx].cmdbuf.Get());
+        [cb endCommandBuffer];
+        cbs[valid++] = cb;
+      }
+      if (valid == 0)
+        return 0;
+
+      Metal4CommitResidencyIfNeeded();
+
+      const u64 tick = ctx.timeline_seq.fetch_add(1, std::memory_order_acq_rel) + 1;
+      auto opts = MRCTransfer([MTL4CommitOptions new]);
+      auto fb_state = std::make_shared<Metal4CommitFeedbackState>();
+      fb_state->user_cb = std::move(on_done);
+      fb_state->inflight_feedbacks = &ctx.inflight_feedbacks;
+      fb_state->completed_tick = &ctx.completed_tick;
+      fb_state->wait_mtx = &ctx.wait_mtx;
+      fb_state->wait_cv = &ctx.wait_cv;
+      fb_state->tick = tick;
+      AttachMetal4CommitFeedback(opts.Get(), fb_state);
+
+      id<MTL4CommandQueue> q4 = static_cast<id<MTL4CommandQueue>>(ctx.queue4.Get());
+      if (wait_shared_event && wait_value > 0)
+      {
+        [q4 waitForEvent:static_cast<id<MTLSharedEvent>>(wait_shared_event) value:wait_value];
+      }
+      if (drawable)
+      {
+        [q4 waitForDrawable:drawable];
+      }
+      [q4 commit:cbs count:valid options:opts.Get()];
+      if (drawable)
+      {
+        [q4 signalDrawable:drawable];
+        [drawable present];
+      }
+      [q4 signalEvent:static_cast<id<MTLSharedEvent>>(ctx.timeline_event4.Get()) value:tick];
+      if (signal_extra_shared_event && signal_extra_value > 0)
+      {
+        [q4 signalEvent:static_cast<id<MTLSharedEvent>>(signal_extra_shared_event)
+                  value:signal_extra_value];
+      }
+
+      for (size_t i = 0; i < count; ++i)
+      {
+        const int idx = slot_indices[i];
+        if (idx >= 0 && idx < Metal4ContextState::kSlotCount)
+        {
+          ctx.slots[idx].tick = tick;
+          ctx.slots[idx].in_use = false;
+        }
+      }
+      return tick;
+    }
+  }
+#else
+  (void)slot_indices;
+  (void)count;
+  (void)drawable;
+  (void)on_done;
+  (void)wait_shared_event;
+  (void)wait_value;
+  (void)signal_extra_shared_event;
+  (void)signal_extra_value;
+#endif
+  return 0;
 }
 
 extern "C" void neostation_dolphin_metal_set_backgrounded(int32_t backgrounded)
@@ -1437,22 +2379,31 @@ bool Metal::MetalFXSpatialUpscaler::IsSupported(id<MTLDevice> device)
 
 void Metal::MetalFXSpatialUpscaler::ReleaseResources()
 {
+  if (m_out_wrapper)
+    Metal4UnregisterResource(m_out_wrapper->GetMTLTexture());
+  if (m_out_tex)
+    Metal4UnregisterResource(m_out_tex.Get());
+  if (m_in_tex)
+    Metal4UnregisterResource(m_in_tex.Get());
   m_out_wrapper.reset();
   m_out_tex = nullptr;
   m_in_tex = nullptr;
+  m_fence = nullptr;
   m_scaler = nullptr;
   m_in_w = m_in_h = m_out_w = m_out_h = 0;
   m_format = MTLPixelFormatInvalid;
+  m_is_metal4 = false;
 }
 
 bool Metal::MetalFXSpatialUpscaler::EnsureScaler(id<MTLDevice> device, u32 in_w, u32 in_h,
-                                                 u32 out_w, u32 out_h, MTLPixelFormat format)
+                                                 u32 out_w, u32 out_h, MTLPixelFormat format,
+                                                 bool use_metal4)
 {
   if (m_memory_warning.exchange(false, std::memory_order_acq_rel))
     ReleaseResources();
 
   if (m_scaler && m_in_w == in_w && m_in_h == in_h && m_out_w == out_w && m_out_h == out_h &&
-      m_format == format)
+      m_format == format && m_is_metal4 == use_metal4)
   {
     return true;
   }
@@ -1476,9 +2427,49 @@ bool Metal::MetalFXSpatialUpscaler::EnsureScaler(id<MTLDevice> device, u32 in_w,
       [desc setOutputTextureFormat:format];
       [desc setColorProcessingMode:MTLFXSpatialScalerColorProcessingModePerceptual];
 
-      id<MTLFXSpatialScaler> scaler = [desc newSpatialScalerWithDevice:device];
-      if (!scaler)
-        return false;
+      id scaler_obj = nil;
+      MRCOwned<id<MTLFence>> fence;
+      MTLTextureUsage color_usage = MTLTextureUsageShaderRead;
+      MTLTextureUsage output_usage = MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget;
+      bool built_m4 = false;
+
+#if DOL_HAS_METAL4_SDK
+      if (use_metal4)
+      {
+        if (@available(iOS 26.0, macOS 26.0, *))
+        {
+          id<MTL4Compiler> comp4 = static_cast<id<MTL4Compiler>>(Metal4Compiler());
+          const BOOL ok4 =
+              comp4 && [cls respondsToSelector:@selector(supportsMetal4FX:)] &&
+              [cls supportsMetal4FX:device];
+          if (ok4)
+          {
+            id<MTL4FXSpatialScaler> s4 = [desc newSpatialScalerWithDevice:device compiler:comp4];
+            if (s4)
+            {
+              fence = MRCTransfer([device newFence]);
+              if (fence)
+                [s4 setFence:fence.Get()];
+              color_usage = [s4 colorTextureUsage];
+              output_usage = [s4 outputTextureUsage];
+              scaler_obj = static_cast<id>(s4);
+              built_m4 = true;
+            }
+          }
+        }
+        if (!built_m4)
+          return false;
+      }
+      else
+#endif
+      {
+        id<MTLFXSpatialScaler> s3 = [desc newSpatialScalerWithDevice:device];
+        if (!s3)
+          return false;
+        color_usage = [s3 colorTextureUsage];
+        output_usage = [s3 outputTextureUsage];
+        scaler_obj = static_cast<id>(s3);
+      }
 
       MTLTextureDescriptor* in_desc =
           [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format
@@ -1486,7 +2477,7 @@ bool Metal::MetalFXSpatialUpscaler::EnsureScaler(id<MTLDevice> device, u32 in_w,
                                                             height:in_h
                                                          mipmapped:NO];
       [in_desc setStorageMode:MTLStorageModePrivate];
-      [in_desc setUsage:[scaler colorTextureUsage] | MTLTextureUsageShaderRead];
+      [in_desc setUsage:color_usage | MTLTextureUsageShaderRead];
       id<MTLTexture> in_tex = [device newTextureWithDescriptor:in_desc];
 
       MTLTextureDescriptor* out_desc =
@@ -1495,7 +2486,7 @@ bool Metal::MetalFXSpatialUpscaler::EnsureScaler(id<MTLDevice> device, u32 in_w,
                                                             height:out_h
                                                          mipmapped:NO];
       [out_desc setStorageMode:MTLStorageModePrivate];
-      [out_desc setUsage:[scaler outputTextureUsage] | MTLTextureUsageShaderRead];
+      [out_desc setUsage:output_usage | MTLTextureUsageShaderRead];
       id<MTLTexture> out_tex = [device newTextureWithDescriptor:out_desc];
       id<MTLTexture> out_view =
           out_tex ? [out_tex newTextureViewWithPixelFormat:format
@@ -1509,24 +2500,33 @@ bool Metal::MetalFXSpatialUpscaler::EnsureScaler(id<MTLDevice> device, u32 in_w,
         [out_view release];
         [out_tex release];
         [in_tex release];
-        [scaler release];
+        [scaler_obj release];
         return false;
       }
 
       [in_tex setLabel:@"NeoStation MetalFX Spatial In"];
       [out_tex setLabel:@"NeoStation MetalFX Spatial Out"];
 
-      m_scaler = MRCTransfer(static_cast<id>(scaler));
+      m_scaler = MRCTransfer(scaler_obj);
+      m_fence = std::move(fence);
       m_in_tex = MRCTransfer(in_tex);
       m_out_tex = MRCTransfer(out_tex);
+      auto owned_view = MRCTransfer(out_view);
+      if (built_m4)
+      {
+        Metal4RegisterResource(m_in_tex.Get());
+        Metal4RegisterResource(m_out_tex.Get());
+        Metal4RegisterResource(owned_view.Get());
+      }
       TextureConfig cfg(out_w, out_h, 1, 1, 1, Util::ToAbstract(format), 0,
                         AbstractTextureType::Texture_2DArray);
-      m_out_wrapper = std::make_unique<Texture>(MRCTransfer(out_view), cfg);
+      m_out_wrapper = std::make_unique<Texture>(std::move(owned_view), cfg);
       m_in_w = in_w;
       m_in_h = in_h;
       m_out_w = out_w;
       m_out_h = out_h;
       m_format = format;
+      m_is_metal4 = built_m4;
       return true;
     }
   }
@@ -1563,7 +2563,7 @@ const Metal::Texture* Metal::MetalFXSpatialUpscaler::Encode(
   const u32 out_w = std::min<u32>(std::min<u32>(static_cast<u32>(dw), in_w * 3u), 8192u);
   const u32 out_h = std::min<u32>(std::min<u32>(static_cast<u32>(dh), in_h * 3u), 8192u);
 
-  if (!EnsureScaler(device, in_w, in_h, out_w, out_h, fmt))
+  if (!EnsureScaler(device, in_w, in_h, out_w, out_h, fmt, false))
     return nullptr;
 
   if (@available(iOS 16.0, macOS 13.0, *))
@@ -1630,6 +2630,126 @@ const Metal::Texture* Metal::MetalFXSpatialUpscaler::Encode(
   return nullptr;
 }
 
+const Metal::Texture* Metal::MetalFXSpatialUpscaler::Encode4(
+    id<MTLDevice> device, id cb4, id<MTLTexture> src_mtl,
+    const MathUtil::Rectangle<int>& src_rect, u32 src_layer,
+    const MathUtil::Rectangle<int>& dst_rect, MathUtil::Rectangle<int>* out_src_rect)
+{
+#if DOL_HAS_METAL4_SDK
+  if (!device || !cb4 || !src_mtl || !Metal::IsMetal4Active())
+    return nullptr;
+
+  const int sw = src_rect.GetWidth();
+  const int sh = src_rect.GetHeight();
+  const int dw = dst_rect.GetWidth();
+  const int dh = dst_rect.GetHeight();
+  if (sw < 16 || sh < 16 || dw < sw || dh < sh)
+    return nullptr;
+  if (static_cast<double>(dw) < static_cast<double>(sw) * 1.05 &&
+      static_cast<double>(dh) < static_cast<double>(sh) * 1.05)
+  {
+    return nullptr;
+  }
+
+  const MTLPixelFormat fmt = [src_mtl pixelFormat];
+  if (fmt != MTLPixelFormatRGBA8Unorm && fmt != MTLPixelFormatBGRA8Unorm)
+    return nullptr;
+
+  const u32 in_w = static_cast<u32>(sw);
+  const u32 in_h = static_cast<u32>(sh);
+  const u32 out_w = std::min<u32>(std::min<u32>(static_cast<u32>(dw), in_w * 3u), 8192u);
+  const u32 out_h = std::min<u32>(std::min<u32>(static_cast<u32>(dh), in_h * 3u), 8192u);
+
+  if (!EnsureScaler(device, in_w, in_h, out_w, out_h, fmt, true))
+    return nullptr;
+
+  if (@available(iOS 26.0, macOS 26.0, *))
+  {
+    @autoreleasepool
+    {
+      id<MTL4CommandBuffer> m4cb = static_cast<id<MTL4CommandBuffer>>(cb4);
+      id<MTL4FXSpatialScaler> s4 = static_cast<id<MTL4FXSpatialScaler>>(m_scaler.Get());
+      id<MTLTexture> input_for_scaler = nil;
+      MRCOwned<id<MTLTexture>> temp_view;
+
+      const bool full_rect = src_rect.left == 0 && src_rect.top == 0 &&
+                             in_w == [src_mtl width] && in_h == [src_mtl height];
+      const MTLTextureUsage req = [s4 colorTextureUsage];
+      if (full_rect && ([src_mtl usage] & req) == req)
+      {
+        if ([src_mtl textureType] == MTLTextureType2D)
+        {
+          input_for_scaler = src_mtl;
+        }
+        else if ([src_mtl textureType] == MTLTextureType2DArray)
+        {
+          temp_view = MRCTransfer([src_mtl newTextureViewWithPixelFormat:fmt
+                                                             textureType:MTLTextureType2D
+                                                                  levels:NSMakeRange(0, 1)
+                                                                  slices:NSMakeRange(src_layer, 1)]);
+          if (temp_view)
+          {
+            Metal4RegisterResource(temp_view.Get());
+            input_for_scaler = temp_view.Get();
+          }
+        }
+      }
+
+      if (!input_for_scaler)
+      {
+        id<MTL4ComputeCommandEncoder> cenc = [m4cb computeCommandEncoder];
+        if (!cenc)
+          return nullptr;
+        [cenc setLabel:@"MetalFX4 Spatial Input Copy"];
+        [cenc barrierAfterQueueStages:MTLStageAll
+                         beforeStages:MTLStageBlit
+                    visibilityOptions:MTL4VisibilityOptionDevice];
+        [cenc copyFromTexture:src_mtl
+                  sourceSlice:src_layer
+                  sourceLevel:0
+                 sourceOrigin:MTLOriginMake(static_cast<NSUInteger>(src_rect.left),
+                                            static_cast<NSUInteger>(src_rect.top), 0)
+                   sourceSize:MTLSizeMake(in_w, in_h, 1)
+                    toTexture:m_in_tex
+             destinationSlice:0
+             destinationLevel:0
+            destinationOrigin:MTLOriginMake(0, 0, 0)];
+        [cenc barrierAfterStages:MTLStageBlit
+               beforeQueueStages:MTLStageAll
+               visibilityOptions:MTL4VisibilityOptionDevice];
+        [cenc endEncoding];
+        input_for_scaler = m_in_tex.Get();
+      }
+
+      [s4 setColorTexture:input_for_scaler];
+      [s4 setInputContentWidth:in_w];
+      [s4 setInputContentHeight:in_h];
+      [s4 setOutputTexture:m_out_tex];
+      [s4 encodeToCommandBuffer:m4cb];
+      [s4 setColorTexture:nil];
+      [s4 setOutputTexture:nil];
+
+      if (temp_view)
+        Metal4UnregisterResource(temp_view.Get());
+
+      if (out_src_rect)
+        *out_src_rect = MathUtil::Rectangle<int>(0, 0, static_cast<int>(out_w),
+                                                 static_cast<int>(out_h));
+      return m_out_wrapper.get();
+    }
+  }
+#else
+  (void)device;
+  (void)cb4;
+  (void)src_mtl;
+  (void)src_rect;
+  (void)src_layer;
+  (void)dst_rect;
+  (void)out_src_rect;
+#endif
+  return nullptr;
+}
+
 // ============================================================================
 // Native Apple MetalFX Frame Interpolation (iOS 26.0+) + Optical Flow & Copy
 // ============================================================================
@@ -1641,8 +2761,29 @@ Metal::MetalFXFrameInterpolator::MetalFXFrameInterpolator()
     auto* m = static_cast<SharedMetrics*>(raw);
     m->followup_gen.fetch_add(1, std::memory_order_acq_rel);
     m->background_release.store(true, std::memory_order_release);
-    // Synchronize with any in-flight follow-up block holding layer_mtx.
-    std::lock_guard<std::mutex> lk(m->layer_mtx);
+    // Synchronize with any in-flight follow-up block holding layer_mtx and snapshot M4 timeline.
+    MRCOwned<id> fg_ev4;
+    u64 wait_tick4 = 0;
+    {
+      std::lock_guard<std::mutex> lk(m->layer_mtx);
+      fg_ev4 = m->fg_timeline_event4;
+      wait_tick4 = m->fg_timeline_seq4;
+    }
+#if DOL_HAS_METAL4_SDK
+    if (fg_ev4 && wait_tick4 > 0)
+    {
+      if (@available(iOS 26.0, macOS 26.0, *))
+      {
+        id<MTLSharedEvent> ev = static_cast<id<MTLSharedEvent>>(fg_ev4.Get());
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while ([ev signaledValue] < wait_tick4 && std::chrono::steady_clock::now() < deadline)
+          std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+    }
+#else
+    (void)fg_ev4;
+    (void)wait_tick4;
+#endif
   });
   dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(
       DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0);
@@ -1698,6 +2839,91 @@ bool Metal::MetalFXFrameInterpolator::IsSupported(id<MTLDevice> device)
            [cls supportsDevice:device];
   }
   return false;
+}
+
+void Metal::MetalFXFrameInterpolator::AttachFGWorkCompletedHandler(
+    id<MTLCommandBuffer> cb, std::shared_ptr<FGWorkCompletedState> ccap)
+{
+  if (!cb || !ccap || !ccap->metrics)
+    return;
+  ccap->metrics->inflight.fetch_add(1, std::memory_order_acq_rel);
+  // IMPORTANT: This Objective-C block MUST live outside any C++ [&] lambda so Clang generates
+  // ___copy_helper_block / ___destroy_helper_block for std::shared_ptr<FGWorkCompletedState>.
+  [cb addCompletedHandler:^(id<MTLCommandBuffer> done_cb) {
+    ccap->metrics->inflight.fetch_sub(1, std::memory_order_acq_rel);
+    if ([done_cb status] == MTLCommandBufferStatusError)
+    {
+      ccap->metrics->gpu_failed.store(true, std::memory_order_release);
+    }
+    else
+    {
+      if (ccap->measure_ema)
+      {
+        const double g_start = [done_cb GPUStartTime];
+        const double g_end = [done_cb GPUEndTime];
+        if (g_end > g_start)
+        {
+          const double ms = (g_end - g_start) * 1000.0;
+          const double prev_ema = ccap->metrics->ema_gpu_ms.load(std::memory_order_relaxed);
+          const double next_ema = prev_ema > 0.0 ? (prev_ema * 0.8 + ms * 0.2) : ms;
+          ccap->metrics->ema_gpu_ms.store(next_ema, std::memory_order_relaxed);
+          ccap->metrics->ema_gen.fetch_add(1, std::memory_order_release);
+        }
+      }
+      if (ccap->cut_buf)
+      {
+        const u32 cut_flag = *static_cast<const volatile u32*>([ccap->cut_buf contents]);
+        if (cut_flag != 0u)
+          ccap->metrics->last_cut.store(true, std::memory_order_release);
+      }
+    }
+  }];
+}
+
+void Metal::MetalFXFrameInterpolator::AttachFGWorkFeedbackHandler4(
+    id opts4, std::shared_ptr<FGWorkCompletedState> ccap)
+{
+#if DOL_HAS_METAL4_SDK
+  if (!opts4 || !ccap || !ccap->metrics)
+    return;
+  if (@available(iOS 26.0, macOS 26.0, *))
+  {
+    ccap->metrics->inflight.fetch_add(1, std::memory_order_acq_rel);
+    MTL4CommitOptions* opts = static_cast<MTL4CommitOptions*>(opts4);
+    [opts addFeedbackHandler:^(id<MTL4CommitFeedback> fb) {
+      ccap->metrics->inflight.fetch_sub(1, std::memory_order_acq_rel);
+      if (fb && [fb error] != nil)
+      {
+        ccap->metrics->gpu_failed.store(true, std::memory_order_release);
+      }
+      else
+      {
+        if (ccap->measure_ema && fb)
+        {
+          const double g_start = [fb GPUStartTime];
+          const double g_end = [fb GPUEndTime];
+          if (g_end > g_start)
+          {
+            const double ms = (g_end - g_start) * 1000.0;
+            const double prev_ema = ccap->metrics->ema_gpu_ms.load(std::memory_order_relaxed);
+            const double next_ema = prev_ema > 0.0 ? (prev_ema * 0.8 + ms * 0.2) : ms;
+            ccap->metrics->ema_gpu_ms.store(next_ema, std::memory_order_relaxed);
+            ccap->metrics->ema_gen.fetch_add(1, std::memory_order_release);
+          }
+        }
+        if (ccap->cut_buf)
+        {
+          const u32 cut_flag = *static_cast<const volatile u32*>([ccap->cut_buf contents]);
+          if (cut_flag != 0u)
+            ccap->metrics->last_cut.store(true, std::memory_order_release);
+        }
+      }
+    }];
+  }
+#else
+  (void)opts4;
+  (void)ccap;
+#endif
 }
 
 void Metal::MetalFXFrameInterpolator::EnterBackoffCooldown()
@@ -1781,21 +3007,28 @@ bool Metal::MetalFXFrameInterpolator::ShouldUseOffscreenTarget(id<MTLDevice> dev
     return false;
   }
 
-  // Native headroom gate: FrameGen must enhance an already smooth native game with genuine spare
-  // GPU/CPU headroom (speed in [96%, 125%], unconstrained max_speed >= 125%, real native FPS >= 24
-  // and frame time <= 45 ms). Checking native FPS and frame time guards against Dolphin's GameCube
-  // SI-poll Throttle artifact, where >1s stalls evict the 1s speed window and briefly report >150%
-  // speed while native FPS is collapsed.
+  // Native headroom gate: FrameGen must ONLY activate during live, smooth emulation with genuine
+  // spare GPU/CPU headroom (speed in [96%, 125%], unconstrained max_speed >= 125%, real native
+  // FPS >= 24, and positive frame time <= 45 ms).
+  // Idle boot screens such as "Compiling shaders" report native_speed == 0 and native_fps == 0:
+  // skip cleanly without allocating resources and without entering a slowdown backoff.
   const auto& perf = Core::System::GetInstance().GetPerfMetrics();
   const double native_speed = perf.GetSpeed();
   const double max_speed = perf.GetMaxSpeed();
   const double native_fps = perf.GetFPS();
   const double frame_ms = perf.GetFrameTimeMs();
-  const bool speed_ok = (native_speed <= 0.05) || (native_speed >= 0.96 && native_speed <= 1.25);
+  if (!std::isfinite(native_speed) || native_speed <= 0.05 || !std::isfinite(native_fps) ||
+      native_fps <= 0.05)
+  {
+    m_consec_healthy = 0;
+    m_consec_slow_native = 0;
+    ResetHistory();
+    return false;
+  }
+  const bool speed_ok = (native_speed >= 0.96 && native_speed <= 1.25);
   const bool headroom_ok = !std::isfinite(max_speed) || (max_speed <= 0.05) || (max_speed >= 1.25);
   const bool pacing_ok =
-      (!std::isfinite(native_fps) || native_fps <= 0.05 || native_fps >= 24.0) &&
-      (!std::isfinite(frame_ms) || frame_ms <= 0.05 || frame_ms <= 45.0);
+      (native_fps >= 24.0) && (std::isfinite(frame_ms) && frame_ms > 0.05 && frame_ms <= 45.0);
   if (!speed_ok || !headroom_ok || !pacing_ok)
   {
     m_consec_healthy = 0;
@@ -1834,12 +3067,85 @@ void Metal::MetalFXFrameInterpolator::ResetHistory()
 void Metal::MetalFXFrameInterpolator::ReleaseResources()
 {
   ResetHistory();
+  MRCOwned<id> fg_ev4;
+  u64 wait_tick4 = 0;
   {
     std::lock_guard<std::mutex> lk(m_metrics->layer_mtx);
+    fg_ev4 = m_metrics->fg_timeline_event4;
+    wait_tick4 = m_metrics->fg_timeline_seq4;
     m_metrics->fg_read_done_seq = 0;
     m_metrics->slot_busy_val[0] = 0;
     m_metrics->slot_busy_val[1] = 0;
+    m_metrics->fg_timeline_seq4 = 0;
+    m_metrics->fg_followup_tick4 = 0;
+    m_metrics->fg_timeline_event4 = nullptr;
   }
+#if DOL_HAS_METAL4_SDK
+  if (fg_ev4 && wait_tick4 > 0)
+  {
+    if (@available(iOS 26.0, macOS 26.0, *))
+    {
+      id<MTLSharedEvent> ev = static_cast<id<MTLSharedEvent>>(fg_ev4.Get());
+      const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+      while ([ev signaledValue] < wait_tick4 && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+  }
+  if (@available(iOS 26.0, macOS 26.0, *))
+  {
+    if (m_fg_queue4)
+    {
+      id<MTL4CommandQueue> q4 = static_cast<id<MTL4CommandQueue>>(m_fg_queue4.Get());
+      if (m_fg_layer_rs4)
+        [q4 removeResidencySet:static_cast<id<MTLResidencySet>>(m_fg_layer_rs4.Get())];
+      if (id rset = Metal4ResidencySet())
+        [q4 removeResidencySet:static_cast<id<MTLResidencySet>>(rset)];
+    }
+  }
+#else
+  (void)fg_ev4;
+  (void)wait_tick4;
+#endif
+  if (m_use_metal4)
+  {
+    for (int i = 0; i < 2; ++i)
+    {
+      Metal4UnregisterResource(m_history[i].Get());
+      Metal4UnregisterResource(m_half_color[i].Get());
+      Metal4UnregisterResource(m_luma4[i].Get());
+      Metal4UnregisterResource(m_luma16[i].Get());
+      Metal4UnregisterResource(m_scene_cut_flag[i].Get());
+    }
+    Metal4UnregisterResource(m_mid_tex.Get());
+    Metal4UnregisterResource(m_depth_tex.Get());
+    Metal4UnregisterResource(m_motion_tex.Get());
+    Metal4UnregisterResource(m_coarse_mv.Get());
+    Metal4UnregisterResource(m_fine_mv.Get());
+    Metal4UnregisterResource(m_cut_counter.Get());
+    Metal4UnregisterResource(m_fg_params_buf4.Get());
+  }
+  m_use_metal4 = false;
+  m_fg_layer_rs4 = nullptr;
+  m_fg_queue4 = nullptr;
+  m_render_done_shared_event4 = nullptr;
+  m_fg_read_done_shared_event4 = nullptr;
+  m_fg_timeline_event4 = nullptr;
+  for (int i = 0; i < kFGSlotCount4; ++i)
+  {
+    m_fg_slots4[i].cmdbuf = nullptr;
+    m_fg_slots4[i].allocator = nullptr;
+    m_fg_slots4[i].tick = 0;
+  }
+  m_fg_slot_cursor4 = 0;
+  m_fg_followup_alloc4 = nullptr;
+  m_fg_followup_cb4 = nullptr;
+  m_fg_cs_tbl4 = nullptr;
+  m_fg_fs_tbl4 = nullptr;
+  m_fg_followup_fs_tbl4 = nullptr;
+  m_fg_params_buf4 = nullptr;
+  m_fg_params_ptr4 = nullptr;
+  m_fi_fence = nullptr;
+
   m_render_done_seq = 0;
   m_fg_read_done_event = nullptr;
   m_render_done_event = nullptr;
@@ -1975,9 +3281,50 @@ bool Metal::MetalFXFrameInterpolator::EnsureResources(id<MTLDevice> device, u32 
       [desc setOutputWidth:interp_w];
       [desc setOutputHeight:interp_h];
 
-      DOL_FI_PROTO fi = [desc newFrameInterpolatorWithDevice:device];
-      if (!fi)
-        return false;
+      const bool want_m4 = Metal::IsMetal4Active();
+      id fi_obj = nil;
+      MRCOwned<id<MTLFence>> fi_fence;
+      MTLTextureUsage color_u = MTLTextureUsageShaderRead;
+      MTLTextureUsage out_u_base = MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget;
+      MTLTextureUsage depth_u_base = MTLTextureUsageShaderRead;
+      MTLTextureUsage motion_u_base = MTLTextureUsageShaderRead;
+      bool built_m4 = false;
+
+#if DOL_HAS_METAL4_SDK
+      if (want_m4)
+      {
+        id<MTL4Compiler> comp4 = static_cast<id<MTL4Compiler>>(Metal4Compiler());
+        const BOOL ok4 =
+            comp4 && [cls respondsToSelector:@selector(supportsMetal4FX:)] &&
+            [cls supportsMetal4FX:device];
+        if (!ok4)
+          return false;
+        id<MTL4FXFrameInterpolator> fi4 =
+            [desc newFrameInterpolatorWithDevice:device compiler:comp4];
+        if (!fi4)
+          return false;
+        fi_fence = MRCTransfer([device newFence]);
+        if (fi_fence)
+          [fi4 setFence:fi_fence.Get()];
+        color_u = [fi4 colorTextureUsage];
+        out_u_base = [fi4 outputTextureUsage];
+        depth_u_base = [fi4 depthTextureUsage];
+        motion_u_base = [fi4 motionTextureUsage];
+        fi_obj = static_cast<id>(fi4);
+        built_m4 = true;
+      }
+      else
+#endif
+      {
+        DOL_FI_PROTO fi3 = [desc newFrameInterpolatorWithDevice:device];
+        if (!fi3)
+          return false;
+        color_u = [fi3 colorTextureUsage];
+        out_u_base = [fi3 outputTextureUsage];
+        depth_u_base = [fi3 depthTextureUsage];
+        motion_u_base = [fi3 motionTextureUsage];
+        fi_obj = static_cast<id>(fi3);
+      }
 
       auto make_tex = [&](MTLPixelFormat pf, u32 tw, u32 th, MTLTextureUsage usage,
                           NSString* label) -> MRCOwned<id<MTLTexture>> {
@@ -1996,25 +3343,26 @@ bool Metal::MetalFXFrameInterpolator::EnsureResources(id<MTLDevice> device, u32 
 
       const MTLTextureUsage native_u = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
       const MTLTextureUsage half_color_u =
-          [fi colorTextureUsage] | MTLTextureUsageShaderWrite | MTLTextureUsageShaderRead;
-      const MTLTextureUsage out_u = [fi outputTextureUsage] | MTLTextureUsageShaderRead;
-      const MTLTextureUsage depth_u = [fi depthTextureUsage] | MTLTextureUsageRenderTarget;
-      const MTLTextureUsage motion_u = [fi motionTextureUsage] | MTLTextureUsageShaderWrite |
+          color_u | MTLTextureUsageShaderWrite | MTLTextureUsageShaderRead;
+      const MTLTextureUsage out_u = out_u_base | MTLTextureUsageShaderRead;
+      const MTLTextureUsage depth_u = depth_u_base | MTLTextureUsageRenderTarget;
+      const MTLTextureUsage motion_u = motion_u_base | MTLTextureUsageShaderWrite |
                                        MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
 
-      m_interpolator = MRCTransfer(static_cast<id>(fi));
-      m_fg_queue = MRCTransfer([device newCommandQueue]);
-      if (m_fg_queue)
-        [m_fg_queue setLabel:@"Dolphin FrameGen Queue"];
-      m_render_done_event = MRCTransfer([device newEvent]);
-      m_fg_read_done_event = MRCTransfer([device newEvent]);
+      m_interpolator = MRCTransfer(fi_obj);
+      m_fi_fence = std::move(fi_fence);
+      m_use_metal4 = built_m4;
       m_render_done_seq = 0;
       {
         std::lock_guard<std::mutex> lk(m_metrics->layer_mtx);
         m_metrics->fg_read_done_seq = 0;
         m_metrics->slot_busy_val[0] = 0;
         m_metrics->slot_busy_val[1] = 0;
+        m_metrics->fg_timeline_seq4 = 0;
+        m_metrics->fg_followup_tick4 = 0;
+        m_metrics->fg_timeline_event4 = nullptr;
       }
+
       for (int i = 0; i < 2; ++i)
       {
         m_history[i] = make_tex(format, width, height, native_u,
@@ -2050,32 +3398,167 @@ bool Metal::MetalFXFrameInterpolator::EnsureResources(id<MTLDevice> device, u32 
       m_scene_cut_flag[0] = MRCTransfer([device newBufferWithLength:16 options:shared_opts]);
       m_scene_cut_flag[1] = MRCTransfer([device newBufferWithLength:16 options:shared_opts]);
 
-      if (!m_fg_queue || !m_render_done_event || !m_fg_read_done_event || !m_history[0] ||
-          !m_history[1] || !m_half_color[0] || !m_half_color[1] || !m_mid_tex || !m_depth_tex ||
-          !m_motion_tex || !m_luma4[0] || !m_luma4[1] || !m_luma16[0] || !m_luma16[1] ||
-          !m_coarse_mv || !m_fine_mv || !m_cut_counter || !m_scene_cut_flag[0] ||
+      if (!m_history[0] || !m_history[1] || !m_half_color[0] || !m_half_color[1] || !m_mid_tex ||
+          !m_depth_tex || !m_motion_tex || !m_luma4[0] || !m_luma4[1] || !m_luma16[0] ||
+          !m_luma16[1] || !m_coarse_mv || !m_fine_mv || !m_cut_counter || !m_scene_cut_flag[0] ||
           !m_scene_cut_flag[1])
       {
         ReleaseResources();
         return false;
       }
 
-      // Initialize constant depth (1.0) and zero motion once on the dedicated FrameGen queue.
-      auto init_cb = MRCRetain([m_fg_queue commandBuffer]);
-      if (init_cb)
+#if DOL_HAS_METAL4_SDK
+      if (built_m4)
       {
-        auto rp = MRCTransfer([MTLRenderPassDescriptor new]);
-        [rp colorAttachments][0].texture = m_depth_tex;
-        [rp colorAttachments][0].loadAction = MTLLoadActionClear;
-        [rp colorAttachments][0].storeAction = MTLStoreActionStore;
-        [rp colorAttachments][0].clearColor = MTLClearColorMake(1.0, 0.0, 0.0, 0.0);
-        [rp colorAttachments][1].texture = m_motion_tex;
-        [rp colorAttachments][1].loadAction = MTLLoadActionClear;
-        [rp colorAttachments][1].storeAction = MTLStoreActionStore;
-        [rp colorAttachments][1].clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 0.0);
-        id<MTLRenderCommandEncoder> enc = [init_cb renderCommandEncoderWithDescriptor:rp];
-        [enc endEncoding];
-        Metal::CommitCommandBuffer(init_cb, true);
+        id<MTL4CommandQueue> fq4 = [device newMTL4CommandQueue];
+        if (fq4)
+        {
+          if (id rset = Metal4ResidencySet())
+            [fq4 addResidencySet:static_cast<id<MTLResidencySet>>(rset)];
+        }
+        m_fg_queue4 = fq4 ? MRCTransfer(static_cast<id>(fq4)) : nullptr;
+        m_render_done_shared_event4 = MRCTransfer(static_cast<id>([device newSharedEvent]));
+        m_fg_read_done_shared_event4 = MRCTransfer(static_cast<id>([device newSharedEvent]));
+        m_fg_timeline_event4 = MRCTransfer(static_cast<id>([device newSharedEvent]));
+
+        bool slots_ok = true;
+        for (int i = 0; i < kFGSlotCount4; ++i)
+        {
+          id<MTL4CommandAllocator> alloc = [device newCommandAllocator];
+          id<MTL4CommandBuffer> cb = [device newCommandBuffer];
+          if (!alloc || !cb)
+          {
+            [alloc release];
+            [cb release];
+            slots_ok = false;
+            break;
+          }
+          m_fg_slots4[i].allocator = MRCTransfer(static_cast<id>(alloc));
+          m_fg_slots4[i].cmdbuf = MRCTransfer(static_cast<id>(cb));
+          m_fg_slots4[i].tick = 0;
+        }
+        m_fg_slot_cursor4 = 0;
+        m_fg_followup_alloc4 = MRCTransfer(static_cast<id>([device newCommandAllocator]));
+        m_fg_followup_cb4 = MRCTransfer(static_cast<id>([device newCommandBuffer]));
+
+        auto make_fg_tbl = [&](NSUInteger bufs, NSUInteger texs) -> MRCOwned<id> {
+          auto td = MRCTransfer([MTL4ArgumentTableDescriptor new]);
+          [td setMaxBufferBindCount:bufs];
+          [td setMaxTextureBindCount:texs];
+          [td setMaxSamplerStateBindCount:0];
+          NSError* terr = nil;
+          id<MTL4ArgumentTable> tbl = [device newArgumentTableWithDescriptor:td error:&terr];
+          return tbl ? MRCTransfer(static_cast<id>(tbl)) : nullptr;
+        };
+        m_fg_cs_tbl4 = make_fg_tbl(8, 8);
+        m_fg_fs_tbl4 = make_fg_tbl(4, 4);
+        m_fg_followup_fs_tbl4 = make_fg_tbl(4, 4);
+
+        m_fg_params_buf4 = MRCTransfer([device
+            newBufferWithLength:static_cast<NSUInteger>(kFGSlotCount4) * 256u
+                        options:MTLResourceStorageModeShared |
+                                MTLResourceCPUCacheModeWriteCombined |
+                                MTLResourceHazardTrackingModeUntracked]);
+        if (m_fg_params_buf4)
+        {
+          [m_fg_params_buf4 setLabel:@"Dolphin FG M4 Params"];
+          m_fg_params_ptr4 = static_cast<u8*>([m_fg_params_buf4 contents]);
+        }
+
+        if (!m_fg_queue4 || !m_render_done_shared_event4 || !m_fg_read_done_shared_event4 ||
+            !m_fg_timeline_event4 || !slots_ok || !m_fg_followup_alloc4 || !m_fg_followup_cb4 ||
+            !m_fg_cs_tbl4 || !m_fg_fs_tbl4 || !m_fg_followup_fs_tbl4 || !m_fg_params_buf4 ||
+            !m_fg_params_ptr4)
+        {
+          ReleaseResources();
+          return false;
+        }
+
+        for (int i = 0; i < 2; ++i)
+        {
+          Metal4RegisterResource(m_history[i].Get());
+          Metal4RegisterResource(m_half_color[i].Get());
+          Metal4RegisterResource(m_luma4[i].Get());
+          Metal4RegisterResource(m_luma16[i].Get());
+          Metal4RegisterResource(m_scene_cut_flag[i].Get());
+        }
+        Metal4RegisterResource(m_mid_tex.Get());
+        Metal4RegisterResource(m_depth_tex.Get());
+        Metal4RegisterResource(m_motion_tex.Get());
+        Metal4RegisterResource(m_coarse_mv.Get());
+        Metal4RegisterResource(m_fine_mv.Get());
+        Metal4RegisterResource(m_cut_counter.Get());
+        Metal4RegisterResource(m_fg_params_buf4.Get());
+        Metal4CommitResidencyIfNeeded();
+
+        {
+          std::lock_guard<std::mutex> lk(m_metrics->layer_mtx);
+          m_metrics->fg_timeline_event4 = m_fg_timeline_event4;
+        }
+
+        // Initialize constant depth (1.0) and zero motion once on m_fg_queue4.
+        id init_cb4 = nil;
+        const int init_slot = AcquireFGSlot4(&init_cb4, @"Dolphin FG M4 Init");
+        if (init_slot >= 0 && init_cb4)
+        {
+          auto rp4 = MRCTransfer([MTL4RenderPassDescriptor new]);
+          rp4.Get().colorAttachments[0].texture = m_depth_tex;
+          rp4.Get().colorAttachments[0].loadAction = MTLLoadActionClear;
+          rp4.Get().colorAttachments[0].storeAction = MTLStoreActionStore;
+          rp4.Get().colorAttachments[0].clearColor = MTLClearColorMake(1.0, 0.0, 0.0, 0.0);
+          rp4.Get().colorAttachments[1].texture = m_motion_tex;
+          rp4.Get().colorAttachments[1].loadAction = MTLLoadActionClear;
+          rp4.Get().colorAttachments[1].storeAction = MTLStoreActionStore;
+          rp4.Get().colorAttachments[1].clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 0.0);
+          id<MTL4RenderCommandEncoder> enc4 =
+              [static_cast<id<MTL4CommandBuffer>>(init_cb4)
+                  renderCommandEncoderWithDescriptor:rp4.Get()];
+          [enc4 endEncoding];
+          [static_cast<id<MTL4CommandBuffer>>(init_cb4) endCommandBuffer];
+          if (!Metal::IsBackgrounded())
+          {
+            std::lock_guard<std::mutex> lk(m_metrics->layer_mtx);
+            id<MTL4CommandBuffer> cbs[1] = {static_cast<id<MTL4CommandBuffer>>(init_cb4)};
+            id<MTL4CommandQueue> q4 = static_cast<id<MTL4CommandQueue>>(m_fg_queue4.Get());
+            [q4 commit:cbs count:1];
+            const u64 tick = ++m_metrics->fg_timeline_seq4;
+            [q4 signalEvent:static_cast<id<MTLSharedEvent>>(m_fg_timeline_event4.Get())
+                      value:tick];
+            m_fg_slots4[init_slot].tick = tick;
+          }
+        }
+      }
+      else
+#endif
+      {
+        m_fg_queue = MRCTransfer([device newCommandQueue]);
+        if (m_fg_queue)
+          [m_fg_queue setLabel:@"Dolphin FrameGen Queue"];
+        m_render_done_event = MRCTransfer([device newEvent]);
+        m_fg_read_done_event = MRCTransfer([device newEvent]);
+        if (!m_fg_queue || !m_render_done_event || !m_fg_read_done_event)
+        {
+          ReleaseResources();
+          return false;
+        }
+
+        // Initialize constant depth (1.0) and zero motion once on the dedicated FrameGen queue.
+        auto init_cb = MRCRetain([m_fg_queue commandBuffer]);
+        if (init_cb)
+        {
+          auto rp = MRCTransfer([MTLRenderPassDescriptor new]);
+          [rp colorAttachments][0].texture = m_depth_tex;
+          [rp colorAttachments][0].loadAction = MTLLoadActionClear;
+          [rp colorAttachments][0].storeAction = MTLStoreActionStore;
+          [rp colorAttachments][0].clearColor = MTLClearColorMake(1.0, 0.0, 0.0, 0.0);
+          [rp colorAttachments][1].texture = m_motion_tex;
+          [rp colorAttachments][1].loadAction = MTLLoadActionClear;
+          [rp colorAttachments][1].storeAction = MTLStoreActionStore;
+          [rp colorAttachments][1].clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 0.0);
+          id<MTLRenderCommandEncoder> enc = [init_cb renderCommandEncoderWithDescriptor:rp];
+          [enc endEncoding];
+          Metal::CommitCommandBuffer(init_cb, true);
+        }
       }
 
       m_width = width;
@@ -2128,6 +3611,272 @@ u64 Metal::MetalFXFrameInterpolator::EncodeSignalForHandoff(id<MTLCommandBuffer>
   const u64 val = ++m_render_done_seq;
   [render_cb encodeSignalEvent:m_render_done_event value:val];
   return val;
+}
+
+bool Metal::MetalFXFrameInterpolator::GetWaitForSlotReady4(id* out_shared_event, u64* out_wait_value)
+{
+  if (!m_frame_active || !m_use_metal4 || !m_fg_read_done_shared_event4)
+    return false;
+  u64 wait_val = 0;
+  {
+    std::lock_guard<std::mutex> lk(m_metrics->layer_mtx);
+    wait_val = m_metrics->slot_busy_val[m_slot];
+  }
+  if (wait_val == 0)
+    return false;
+  if (out_shared_event)
+    *out_shared_event = m_fg_read_done_shared_event4.Get();
+  if (out_wait_value)
+    *out_wait_value = wait_val;
+  return true;
+}
+
+bool Metal::MetalFXFrameInterpolator::GetSignalForHandoff4(id* out_shared_event,
+                                                           u64* out_signal_value)
+{
+  if (!m_frame_active || !m_use_metal4 || !m_render_done_shared_event4)
+    return false;
+  const u64 val = ++m_render_done_seq;
+  if (out_shared_event)
+    *out_shared_event = m_render_done_shared_event4.Get();
+  if (out_signal_value)
+    *out_signal_value = val;
+  return true;
+}
+
+void Metal::MetalFXFrameInterpolator::EnsureLayerResidency4(CAMetalLayer* layer)
+{
+#if DOL_HAS_METAL4_SDK
+  if (!m_use_metal4 || !layer || !m_fg_queue4)
+    return;
+  if (@available(iOS 26.0, macOS 26.0, *))
+  {
+    id<MTLResidencySet> lrs = [layer residencySet];
+    if (!lrs || lrs == m_fg_layer_rs4.Get())
+      return;
+    id<MTL4CommandQueue> q4 = static_cast<id<MTL4CommandQueue>>(m_fg_queue4.Get());
+    if (m_fg_layer_rs4)
+      [q4 removeResidencySet:static_cast<id<MTLResidencySet>>(m_fg_layer_rs4.Get())];
+    [q4 addResidencySet:lrs];
+    m_fg_layer_rs4 = MRCRetain(static_cast<id>(lrs));
+  }
+#else
+  (void)layer;
+#endif
+}
+
+int Metal::MetalFXFrameInterpolator::AcquireFGSlot4(id* out_cb4, NSString* label)
+{
+  if (out_cb4)
+    *out_cb4 = nil;
+#if DOL_HAS_METAL4_SDK
+  if (!m_use_metal4 || !m_fg_timeline_event4)
+    return -1;
+  if (@available(iOS 26.0, macOS 26.0, *))
+  {
+    id<MTLSharedEvent> ev = static_cast<id<MTLSharedEvent>>(m_fg_timeline_event4.Get());
+    const int idx = m_fg_slot_cursor4;
+    m_fg_slot_cursor4 = (m_fg_slot_cursor4 + 1) % kFGSlotCount4;
+    auto& slot = m_fg_slots4[idx];
+    if (slot.tick > 0 && [ev signaledValue] < slot.tick)
+    {
+      const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+      while ([ev signaledValue] < slot.tick && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    id<MTL4CommandAllocator> alloc = static_cast<id<MTL4CommandAllocator>>(slot.allocator.Get());
+    id<MTL4CommandBuffer> cb = static_cast<id<MTL4CommandBuffer>>(slot.cmdbuf.Get());
+    [alloc reset];
+    [cb beginCommandBufferWithAllocator:alloc];
+    if (label)
+      [cb setLabel:label];
+    if (out_cb4)
+      *out_cb4 = static_cast<id>(cb);
+    return idx;
+  }
+#else
+  (void)label;
+#endif
+  return -1;
+}
+
+void Metal::MetalFXFrameInterpolator::EncodeLumaAndMotion4(id cb4, int slot_idx, u32 curr_slot,
+                                                           u32 prev_slot, bool build_prev_luma,
+                                                           bool do_motion)
+{
+#if DOL_HAS_METAL4_SDK
+  if (!cb4 || slot_idx < 0 || !m_fg_cs_tbl4 || !m_fg_params_buf4 || !m_fg_params_ptr4)
+    return;
+  if (@available(iOS 26.0, macOS 26.0, *))
+  {
+    id<MTL4CommandBuffer> m4cb = static_cast<id<MTL4CommandBuffer>>(cb4);
+    id<MTL4ComputeCommandEncoder> enc = [m4cb computeCommandEncoder];
+    if (!enc)
+      return;
+    [enc setLabel:@"Dolphin FG M4 Luma + Flow"];
+    [enc barrierAfterQueueStages:MTLStageAll
+                    beforeStages:(MTLStageDispatch | MTLStageBlit)
+               visibilityOptions:MTL4VisibilityOptionDevice];
+    id<MTL4ArgumentTable> tbl = static_cast<id<MTL4ArgumentTable>>(m_fg_cs_tbl4.Get());
+    [enc setArgumentTable:tbl];
+
+    auto encode_luma = [&](u32 s) {
+      [enc setComputePipelineState:m_pso_luma];
+      [tbl setTexture:[m_history[s] gpuResourceID] atIndex:0];
+      [tbl setTexture:[m_luma4[s] gpuResourceID] atIndex:1];
+      [tbl setTexture:[m_luma16[s] gpuResourceID] atIndex:2];
+      [tbl setTexture:[m_half_color[s] gpuResourceID] atIndex:3];
+      const NSUInteger gx = (m_mv_w + 15u) / 16u;
+      const NSUInteger gy = (m_mv_h + 15u) / 16u;
+      [enc dispatchThreadgroups:MTLSizeMake(gx, gy, 1)
+          threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+      m_luma_valid[s] = true;
+    };
+
+    if (build_prev_luma)
+      encode_luma(prev_slot);
+    encode_luma(curr_slot);
+
+    if (do_motion)
+    {
+      struct FGMatchParams
+      {
+        u32 cur_w, cur_h;
+        u32 bx, by;
+        u32 pred_bx, pred_by;
+        u32 pred_stride;
+        u32 pad0;
+      };
+      const u64 base_off = static_cast<u64>(slot_idx) * 256u;
+      u8* pbase = m_fg_params_ptr4 + base_off;
+      const u64 paddr = [m_fg_params_buf4 gpuAddress] + base_off;
+
+      FGMatchParams coarse_p = {
+          static_cast<u32>([m_luma16[curr_slot] width]),
+          static_cast<u32>([m_luma16[curr_slot] height]),
+          m_coarse_bx, m_coarse_by, 0u, 0u, 1u, 0u,
+      };
+      FGMatchParams fine_p = {
+          m_mv_w, m_mv_h, m_fine_bx, m_fine_by, m_coarse_bx, m_coarse_by, 4u, 0u,
+      };
+      u32 dims[4] = {m_mv_w, m_mv_h, m_fine_bx, m_fine_by};
+      memcpy(pbase + 0, &coarse_p, sizeof(coarse_p));
+      memcpy(pbase + 64, &fine_p, sizeof(fine_p));
+      memcpy(pbase + 128, dims, sizeof(dims));
+
+      [enc fillBuffer:m_cut_counter range:NSMakeRange(0, 16) value:0];
+      [enc barrierAfterEncoderStages:(MTLStageDispatch | MTLStageBlit)
+                 beforeEncoderStages:MTLStageDispatch
+                   visibilityOptions:MTL4VisibilityOptionDevice];
+
+      // Pass 1: Coarse 1/16 search
+      [enc setComputePipelineState:m_pso_match_coarse];
+      [tbl setTexture:[m_luma16[curr_slot] gpuResourceID] atIndex:0];
+      [tbl setTexture:[m_luma16[prev_slot] gpuResourceID] atIndex:1];
+      [tbl setAddress:(paddr + 0) atIndex:0];
+      [tbl setAddress:[m_coarse_mv gpuAddress] atIndex:1];
+      [enc dispatchThreadgroups:MTLSizeMake(m_coarse_bx, m_coarse_by, 1)
+          threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+      [enc barrierAfterEncoderStages:MTLStageDispatch
+                 beforeEncoderStages:MTLStageDispatch
+                   visibilityOptions:MTL4VisibilityOptionDevice];
+
+      // Pass 2: Fine 1/4 refinement
+      [enc setComputePipelineState:m_pso_match_fine];
+      [tbl setTexture:[m_luma4[curr_slot] gpuResourceID] atIndex:0];
+      [tbl setTexture:[m_luma4[prev_slot] gpuResourceID] atIndex:1];
+      [tbl setAddress:(paddr + 64) atIndex:0];
+      [tbl setAddress:[m_coarse_mv gpuAddress] atIndex:1];
+      [tbl setAddress:[m_fine_mv gpuAddress] atIndex:2];
+      [tbl setAddress:[m_cut_counter gpuAddress] atIndex:3];
+      [enc dispatchThreadgroups:MTLSizeMake(m_fine_bx, m_fine_by, 1)
+          threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+      [enc barrierAfterEncoderStages:MTLStageDispatch
+                 beforeEncoderStages:MTLStageDispatch
+                   visibilityOptions:MTL4VisibilityOptionDevice];
+
+      // Pass 3: Upsample MV + scene-cut flag
+      [enc setComputePipelineState:m_pso_upsample_mv];
+      [tbl setAddress:[m_fine_mv gpuAddress] atIndex:0];
+      [tbl setAddress:[m_cut_counter gpuAddress] atIndex:1];
+      [tbl setAddress:[m_scene_cut_flag[curr_slot] gpuAddress] atIndex:2];
+      [tbl setAddress:(paddr + 128) atIndex:3];
+      [tbl setTexture:[m_motion_tex gpuResourceID] atIndex:0];
+      [tbl setTexture:[m_luma4[curr_slot] gpuResourceID] atIndex:1];
+      [tbl setTexture:[m_luma4[prev_slot] gpuResourceID] atIndex:2];
+      [enc dispatchThreadgroups:MTLSizeMake((m_mv_w + 15u) / 16u, (m_mv_h + 15u) / 16u, 1)
+          threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+    }
+
+    [enc barrierAfterStages:(MTLStageDispatch | MTLStageBlit)
+          beforeQueueStages:MTLStageAll
+          visibilityOptions:MTL4VisibilityOptionDevice];
+    [enc endEncoding];
+  }
+#else
+  (void)cb4;
+  (void)slot_idx;
+  (void)curr_slot;
+  (void)prev_slot;
+  (void)build_prev_luma;
+  (void)do_motion;
+#endif
+}
+
+bool Metal::MetalFXFrameInterpolator::EncodeCopyToDrawable4(id cb4, id fs_tbl,
+                                                            id<MTLTexture> primary_tex,
+                                                            id<MTLTexture> fallback_tex,
+                                                            id<MTLBuffer> cut_flag_buf,
+                                                            id<MTLTexture> dst_drawable_tex)
+{
+#if DOL_HAS_METAL4_SDK
+  if (!cb4 || !fs_tbl || !primary_tex || !dst_drawable_tex)
+    return false;
+  if (@available(iOS 26.0, macOS 26.0, *))
+  {
+    @autoreleasepool
+    {
+      auto rp4 = MRCTransfer([MTL4RenderPassDescriptor new]);
+      rp4.Get().colorAttachments[0].texture = dst_drawable_tex;
+      rp4.Get().colorAttachments[0].loadAction = MTLLoadActionDontCare;
+      rp4.Get().colorAttachments[0].storeAction = MTLStoreActionStore;
+      id<MTL4RenderCommandEncoder> enc =
+          [static_cast<id<MTL4CommandBuffer>>(cb4)
+              renderCommandEncoderWithDescriptor:rp4.Get()];
+      if (!enc)
+        return false;
+      [enc setLabel:@"Dolphin FG M4 Copy"];
+      [enc barrierAfterQueueStages:MTLStageAll
+                      beforeStages:(MTLStageVertex | MTLStageFragment)
+                 visibilityOptions:MTL4VisibilityOptionDevice];
+      id<MTL4ArgumentTable> tbl = static_cast<id<MTL4ArgumentTable>>(fs_tbl);
+      [enc setArgumentTable:tbl atStages:MTLRenderStageFragment];
+      if (fallback_tex && cut_flag_buf)
+      {
+        [enc setRenderPipelineState:m_pso_copy_cut];
+        [tbl setTexture:[primary_tex gpuResourceID] atIndex:0];
+        [tbl setTexture:[fallback_tex gpuResourceID] atIndex:1];
+        [tbl setAddress:[cut_flag_buf gpuAddress] atIndex:0];
+      }
+      else
+      {
+        [enc setRenderPipelineState:m_pso_copy];
+        [tbl setTexture:[primary_tex gpuResourceID] atIndex:0];
+      }
+      [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+      [enc endEncoding];
+      return true;
+    }
+  }
+#else
+  (void)cb4;
+  (void)fs_tbl;
+  (void)primary_tex;
+  (void)fallback_tex;
+  (void)cut_flag_buf;
+  (void)dst_drawable_tex;
+#endif
+  return false;
 }
 
 void Metal::MetalFXFrameInterpolator::EncodeLumaPyramid(id<MTLCommandBuffer> cmdbuf, u32 slot)
@@ -2256,10 +4005,451 @@ bool Metal::MetalFXFrameInterpolator::EncodeCopyToDrawable(id<MTLCommandBuffer> 
   }
 }
 
+bool Metal::MetalFXFrameInterpolator::EncodePresentOnDedicatedCmdBuf4(
+    id<MTLDevice> device, CAMetalLayer* layer, bool metalfx_upscaled, u64 handoff_signal_value,
+    bool* out_interpolated)
+{
+  (void)device;
+  *out_interpolated = false;
+#if DOL_HAS_METAL4_SDK
+  if (!m_frame_active || !layer || !m_use_metal4 || !m_fg_queue4)
+    return false;
+  m_frame_active = false;
+
+  const u64 my_gen = m_metrics->followup_gen.fetch_add(1, std::memory_order_acq_rel) + 1;
+  if (Metal::IsBackgrounded())
+  {
+    m_has_prev = true;
+    m_reset_next = true;
+    m_slot ^= 1u;
+    return false;
+  }
+
+  EnsureLayerResidency4(layer);
+
+  const u32 curr = m_slot;
+  const u32 prev = curr ^ 1u;
+  const double now = CACurrentMediaTime();
+  const double dt = (m_last_native_time > 0.0) ? (now - m_last_native_time) : 0.0;
+  m_last_native_time = now;
+
+  const auto& perf = Core::System::GetInstance().GetPerfMetrics();
+  const double native_speed = perf.GetSpeed();
+  const double max_speed = perf.GetMaxSpeed();
+  const double native_fps = perf.GetFPS();
+  const double frame_ms = perf.GetFrameTimeMs();
+  const bool native_headroom_ok =
+      std::isfinite(native_speed) && (native_speed >= 0.96 && native_speed <= 1.25) &&
+      (!std::isfinite(max_speed) || (max_speed <= 0.05) || (max_speed >= 1.25)) &&
+      std::isfinite(native_fps) && (native_fps >= 24.0) &&
+      std::isfinite(frame_ms) && (frame_ms > 0.05 && frame_ms <= 45.0);
+  const bool steady_dt = dt >= 0.012 && dt <= 0.042;
+  const bool timing_ready = m_has_prev && steady_dt && native_headroom_ok;
+  const bool thermal_ok = !IsThermalOrPowerConstrained();
+  const int inflight = m_metrics->inflight.load(std::memory_order_acquire);
+  const u64 cur_ema_gen = m_metrics->ema_gen.load(std::memory_order_acquire);
+  const bool fresh_ema = (cur_ema_gen != m_last_seen_ema_gen);
+  if (fresh_ema)
+    m_last_seen_ema_gen = cur_ema_gen;
+  const double ema_ms = m_metrics->ema_gpu_ms.load(std::memory_order_relaxed);
+  const double max_fg_ms = timing_ready ? std::clamp(dt * 1000.0 * 0.30, 4.0, 6.5) : 5.5;
+  const bool gpu_budget_ok = !timing_ready || ema_ms <= 0.0 || ema_ms < max_fg_ms;
+
+  if (!native_headroom_ok)
+  {
+    if (std::isfinite(native_speed) && native_speed > 0.05)
+    {
+      ++m_consec_slow_native;
+      m_consec_healthy = 0;
+      if (m_consec_slow_native >= 4)
+        EnterBackoffCooldown();
+    }
+  }
+  else if (timing_ready && ((fresh_ema && !gpu_budget_ok) || inflight > 1))
+  {
+    ++m_consec_overloads;
+    m_consec_healthy = 0;
+    if (m_consec_overloads >= 3)
+      EnterBackoffCooldown();
+  }
+  else if (fresh_ema && gpu_budget_ok)
+  {
+    m_consec_overloads = 0;
+    m_consec_slow_native = 0;
+    if (++m_consec_healthy >= 90 && m_backoff_tier > 0)
+    {
+      --m_backoff_tier;
+      m_consec_healthy = 0;
+    }
+  }
+
+  const bool want_interp = timing_ready && thermal_ok && inflight <= 1 && m_backoff_frames == 0 &&
+                           !m_metrics->gpu_failed.load(std::memory_order_acquire);
+
+  auto note_nil_drawable = [&]() {
+    if (++m_consec_nil_drawables >= 2)
+    {
+      EnterBackoffCooldown();
+      ReleaseResources();
+    }
+    else
+    {
+      m_has_prev = false;
+      m_reset_next = true;
+      m_slot ^= 1u;
+    }
+  };
+
+  if (@available(iOS 26.0, macOS 26.0, *))
+  {
+    @autoreleasepool
+    {
+      id<MTL4CommandQueue> q4 = static_cast<id<MTL4CommandQueue>>(m_fg_queue4.Get());
+      id<MTLSharedEvent> rd_ev = static_cast<id<MTLSharedEvent>>(m_render_done_shared_event4.Get());
+      id<MTLSharedEvent> fg_done_ev =
+          static_cast<id<MTLSharedEvent>>(m_fg_read_done_shared_event4.Get());
+      id<MTLSharedEvent> tl_ev = static_cast<id<MTLSharedEvent>>(m_fg_timeline_event4.Get());
+
+      auto commit_fg_slot4 = [&](int slot_idx, id cb4, bool reads_curr, bool reads_prev,
+                                 u64 wait_render_val, id<CAMetalDrawable> drawable,
+                                 std::shared_ptr<FGWorkCompletedState> work_state) -> bool {
+        [static_cast<id<MTL4CommandBuffer>>(cb4) endCommandBuffer];
+        std::lock_guard<std::mutex> lk(m_metrics->layer_mtx);
+        if (Metal::IsBackgrounded())
+        {
+          m_fg_slots4[slot_idx].tick = 0;
+          return false;
+        }
+        Metal4CommitResidencyIfNeeded();
+        if (wait_render_val > 0 && rd_ev)
+          [q4 waitForEvent:rd_ev value:wait_render_val];
+        if (drawable)
+          [q4 waitForDrawable:drawable];
+        id<MTL4CommandBuffer> cbs[1] = {static_cast<id<MTL4CommandBuffer>>(cb4)};
+        if (work_state)
+        {
+          auto opts = MRCTransfer([MTL4CommitOptions new]);
+          AttachFGWorkFeedbackHandler4(opts.Get(), std::move(work_state));
+          [q4 commit:cbs count:1 options:opts.Get()];
+        }
+        else
+        {
+          [q4 commit:cbs count:1];
+        }
+        if (drawable)
+        {
+          [q4 signalDrawable:drawable];
+          [drawable present];
+        }
+        if (fg_done_ev && (reads_curr || reads_prev))
+        {
+          const u64 done_val = ++m_metrics->fg_read_done_seq;
+          [q4 signalEvent:fg_done_ev value:done_val];
+          if (reads_curr)
+            m_metrics->slot_busy_val[curr] = done_val;
+          if (reads_prev)
+            m_metrics->slot_busy_val[prev] = done_val;
+        }
+        const u64 tick = ++m_metrics->fg_timeline_seq4;
+        [q4 signalEvent:tl_ev value:tick];
+        m_fg_slots4[slot_idx].tick = tick;
+        return true;
+      };
+
+      if (want_interp)
+      {
+        id work_cb4 = nil;
+        const int work_slot = AcquireFGSlot4(&work_cb4, @"Dolphin FG M4 Work");
+        if (work_slot >= 0 && work_cb4)
+        {
+          const bool reads_prev_history = !m_luma_valid[prev];
+          EncodeLumaAndMotion4(work_cb4, work_slot, curr, prev, reads_prev_history, true);
+
+          id<MTL4FXFrameInterpolator> fi4 =
+              static_cast<id<MTL4FXFrameInterpolator>>(m_interpolator.Get());
+          const bool reset =
+              m_reset_next || m_metrics->last_cut.exchange(false, std::memory_order_acq_rel);
+          [fi4 setColorTexture:m_half_color[curr]];
+          [fi4 setPrevColorTexture:m_half_color[prev]];
+          [fi4 setDepthTexture:m_depth_tex];
+          [fi4 setMotionTexture:m_motion_tex];
+          [fi4 setOutputTexture:m_mid_tex];
+          [fi4 setMotionVectorScaleX:1.0f];
+          [fi4 setMotionVectorScaleY:1.0f];
+          [fi4 setDeltaTime:static_cast<float>(dt)];
+          [fi4 setNearPlane:0.1f];
+          [fi4 setFarPlane:1000.0f];
+          [fi4 setFieldOfView:60.0f];
+          [fi4 setAspectRatio:static_cast<float>(m_interp_w) / static_cast<float>(m_interp_h)];
+          [fi4 setJitterOffsetX:0.0f];
+          [fi4 setJitterOffsetY:0.0f];
+          [fi4 setDepthReversed:NO];
+          [fi4 setShouldResetHistory:reset];
+          [fi4 encodeToCommandBuffer:static_cast<id<MTL4CommandBuffer>>(work_cb4)];
+          [fi4 setColorTexture:nil];
+          [fi4 setPrevColorTexture:nil];
+          [fi4 setDepthTexture:nil];
+          [fi4 setMotionTexture:nil];
+          [fi4 setOutputTexture:nil];
+
+          auto ccap = std::make_shared<FGWorkCompletedState>();
+          ccap->metrics = m_metrics;
+          ccap->cut_buf = m_scene_cut_flag[curr];
+          ccap->measure_ema = !reset;
+
+          if (!commit_fg_slot4(work_slot, work_cb4, true, reads_prev_history,
+                               handoff_signal_value, nil, std::move(ccap)))
+          {
+            m_has_prev = true;
+            m_reset_next = true;
+            m_slot ^= 1u;
+            return false;
+          }
+
+          MRCOwned<id<CAMetalDrawable>> mid_drawable;
+          {
+            std::lock_guard<std::mutex> dlk(m_metrics->drawable_mtx);
+            mid_drawable = NextDrawable(layer);
+          }
+          if (!mid_drawable)
+          {
+            note_nil_drawable();
+            return false;
+          }
+          m_consec_nil_drawables = 0;
+
+          id pres_cb4 = nil;
+          const int pres_slot = AcquireFGSlot4(&pres_cb4, @"Dolphin FG M4 Present Mid");
+          if (pres_slot >= 0 && pres_cb4)
+          {
+            EncodeCopyToDrawable4(pres_cb4, m_fg_fs_tbl4.Get(), m_mid_tex, m_history[curr],
+                                  m_scene_cut_flag[curr], [mid_drawable texture]);
+            if (commit_fg_slot4(pres_slot, pres_cb4, true, false, 0, mid_drawable.Get(), nullptr))
+            {
+              if (m_present_queue)
+              {
+                struct FollowupCapture4
+                {
+                  std::shared_ptr<SharedMetrics> metrics;
+                  MRCOwned<id<MTLTexture>> snap_tex;
+                  MRCOwned<id<MTLRenderPipelineState>> copy_pso;
+                  MRCOwned<id> fg_queue4;
+                  MRCOwned<id> fg_alloc4;
+                  MRCOwned<id> fg_cb4;
+                  MRCOwned<id> fg_fs_tbl4;
+                  MRCOwned<id> fg_read_done_ev4;
+                  MRCOwned<id> fg_timeline_ev4;
+                  MRCOwned<CAMetalLayer*> target_layer;
+                  u64 gen = 0;
+                  u32 slot = 0;
+                  bool metalfx_upscaled = false;
+                };
+                auto fcap = std::make_shared<FollowupCapture4>();
+                fcap->metrics = m_metrics;
+                fcap->snap_tex = m_history[curr];
+                fcap->copy_pso = m_pso_copy;
+                fcap->fg_queue4 = m_fg_queue4;
+                fcap->fg_alloc4 = m_fg_followup_alloc4;
+                fcap->fg_cb4 = m_fg_followup_cb4;
+                fcap->fg_fs_tbl4 = m_fg_followup_fs_tbl4;
+                fcap->fg_read_done_ev4 = m_fg_read_done_shared_event4;
+                fcap->fg_timeline_ev4 = m_fg_timeline_event4;
+                fcap->target_layer = MRCRetain(layer);
+                fcap->gen = my_gen;
+                fcap->slot = curr;
+                fcap->metalfx_upscaled = metalfx_upscaled;
+
+                const double half_dt = std::clamp(dt * 0.45, 0.004, 0.016);
+                const dispatch_time_t when =
+                    dispatch_time(DISPATCH_TIME_NOW, static_cast<int64_t>(half_dt * 1e9));
+                dispatch_after(when, m_present_queue, ^{
+                  if (Metal::IsBackgrounded() ||
+                      fcap->metrics->shutdown.load(std::memory_order_acquire) ||
+                      fcap->metrics->followup_gen.load(std::memory_order_acquire) != fcap->gen)
+                  {
+                    return;
+                  }
+                  if (@available(iOS 26.0, macOS 26.0, *))
+                  {
+                    @autoreleasepool
+                    {
+                      MRCOwned<id<CAMetalDrawable>> native_drawable;
+                      {
+                        std::unique_lock<std::mutex> dlk(fcap->metrics->drawable_mtx,
+                                                         std::try_to_lock);
+                        if (!dlk.owns_lock())
+                          return;
+                        if (Metal::IsBackgrounded() ||
+                            fcap->metrics->shutdown.load(std::memory_order_acquire) ||
+                            fcap->metrics->followup_gen.load(std::memory_order_acquire) !=
+                                fcap->gen)
+                        {
+                          return;
+                        }
+                        native_drawable = NextDrawable(fcap->target_layer.Get());
+                      }
+                      if (!native_drawable)
+                        return;
+
+                      bool committed = false;
+                      {
+                        std::lock_guard<std::mutex> lk(fcap->metrics->layer_mtx);
+                        id<MTLSharedEvent> tev =
+                            static_cast<id<MTLSharedEvent>>(fcap->fg_timeline_ev4.Get());
+                        const bool prev_done =
+                            fcap->metrics->fg_followup_tick4 == 0 ||
+                            (tev && [tev signaledValue] >= fcap->metrics->fg_followup_tick4);
+                        if (prev_done && !Metal::IsBackgrounded() &&
+                            !fcap->metrics->shutdown.load(std::memory_order_acquire) &&
+                            fcap->metrics->followup_gen.load(std::memory_order_acquire) ==
+                                fcap->gen)
+                        {
+                          id<MTL4CommandAllocator> alloc =
+                              static_cast<id<MTL4CommandAllocator>>(fcap->fg_alloc4.Get());
+                          id<MTL4CommandBuffer> cb =
+                              static_cast<id<MTL4CommandBuffer>>(fcap->fg_cb4.Get());
+                          id<MTL4CommandQueue> fq =
+                              static_cast<id<MTL4CommandQueue>>(fcap->fg_queue4.Get());
+                          id<MTL4ArgumentTable> tbl =
+                              static_cast<id<MTL4ArgumentTable>>(fcap->fg_fs_tbl4.Get());
+                          if (alloc && cb && fq && tbl)
+                          {
+                            [alloc reset];
+                            [cb beginCommandBufferWithAllocator:alloc];
+                            [cb setLabel:@"Dolphin FG M4 Native Follow-Up"];
+                            auto rp4 = MRCTransfer([MTL4RenderPassDescriptor new]);
+                            rp4.Get().colorAttachments[0].texture = [native_drawable texture];
+                            rp4.Get().colorAttachments[0].loadAction = MTLLoadActionDontCare;
+                            rp4.Get().colorAttachments[0].storeAction = MTLStoreActionStore;
+                            id<MTL4RenderCommandEncoder> enc =
+                                [cb renderCommandEncoderWithDescriptor:rp4.Get()];
+                            if (enc)
+                            {
+                              [enc setLabel:@"Dolphin FG M4 Copy"];
+                              [enc barrierAfterQueueStages:MTLStageAll
+                                              beforeStages:(MTLStageVertex | MTLStageFragment)
+                                         visibilityOptions:MTL4VisibilityOptionDevice];
+                              [enc setRenderPipelineState:fcap->copy_pso];
+                              [enc setArgumentTable:tbl atStages:MTLRenderStageFragment];
+                              [tbl setTexture:[fcap->snap_tex gpuResourceID] atIndex:0];
+                              [enc drawPrimitives:MTLPrimitiveTypeTriangle
+                                      vertexStart:0
+                                      vertexCount:3];
+                              [enc endEncoding];
+                              [cb endCommandBuffer];
+                              Metal4CommitResidencyIfNeeded();
+                              [fq waitForDrawable:native_drawable.Get()];
+                              id<MTL4CommandBuffer> cbs[1] = {cb};
+                              [fq commit:cbs count:1];
+                              [fq signalDrawable:native_drawable.Get()];
+                              [native_drawable present];
+                              if (fcap->fg_read_done_ev4)
+                              {
+                                const u64 done_val = ++fcap->metrics->fg_read_done_seq;
+                                [fq signalEvent:static_cast<id<MTLSharedEvent>>(
+                                                    fcap->fg_read_done_ev4.Get())
+                                          value:done_val];
+                                fcap->metrics->slot_busy_val[fcap->slot] = done_val;
+                              }
+                              const u64 tick = ++fcap->metrics->fg_timeline_seq4;
+                              if (tev)
+                                [fq signalEvent:tev value:tick];
+                              fcap->metrics->fg_followup_tick4 = tick;
+                              committed = true;
+                            }
+                            else
+                            {
+                              [cb endCommandBuffer];
+                            }
+                          }
+                        }
+                      }
+                      if (committed)
+                      {
+                        neostation_dolphin_record_present_metrics(false, fcap->metalfx_upscaled,
+                                                                  true);
+                      }
+                    }
+                  }
+                });
+              }
+
+              m_reset_next = false;
+              m_has_prev = true;
+              m_slot ^= 1u;
+              *out_interpolated = true;
+              return true;
+            }
+          }
+
+          m_reset_next = true;
+          m_has_prev = true;
+          m_slot ^= 1u;
+          return false;
+        }
+      }
+
+      // Metal 4 fallback path: present native frame directly on m_fg_queue4.
+      MRCOwned<id<CAMetalDrawable>> native_drawable;
+      {
+        std::lock_guard<std::mutex> dlk(m_metrics->drawable_mtx);
+        native_drawable = NextDrawable(layer);
+      }
+      if (!native_drawable)
+      {
+        note_nil_drawable();
+        return false;
+      }
+      m_consec_nil_drawables = 0;
+
+      id fg_cb4 = nil;
+      const int fg_slot = AcquireFGSlot4(&fg_cb4, @"Dolphin FG M4 Present");
+      if (fg_slot < 0 || !fg_cb4)
+      {
+        m_has_prev = true;
+        m_reset_next = true;
+        m_slot ^= 1u;
+        return false;
+      }
+
+      if (thermal_ok && m_backoff_frames == 0 && m_consec_overloads == 0 &&
+          m_consec_slow_native == 0 && native_headroom_ok && steady_dt)
+      {
+        EncodeLumaAndMotion4(fg_cb4, fg_slot, curr, prev, false, false);
+      }
+      else
+      {
+        m_luma_valid[curr] = false;
+      }
+
+      EncodeCopyToDrawable4(fg_cb4, m_fg_fs_tbl4.Get(), m_history[curr], nil, nil,
+                            [native_drawable texture]);
+      const bool committed = commit_fg_slot4(fg_slot, fg_cb4, true, false, handoff_signal_value,
+                                             native_drawable.Get(), nullptr);
+
+      m_has_prev = true;
+      m_reset_next = true;
+      m_slot ^= 1u;
+      return committed;
+    }
+  }
+#else
+  (void)layer;
+  (void)metalfx_upscaled;
+  (void)handoff_signal_value;
+#endif
+  return false;
+}
+
 bool Metal::MetalFXFrameInterpolator::EncodePresentOnDedicatedCmdBuf(
     id<MTLDevice> device, CAMetalLayer* layer, bool use_present_drawable, bool metalfx_upscaled,
     u64 handoff_signal_value, bool* out_interpolated)
 {
+  if (m_use_metal4)
+  {
+    return EncodePresentOnDedicatedCmdBuf4(device, layer, metalfx_upscaled, handoff_signal_value,
+                                           out_interpolated);
+  }
   *out_interpolated = false;
 
   if (!m_frame_active || !layer || !m_fg_queue)
@@ -2290,10 +4480,10 @@ bool Metal::MetalFXFrameInterpolator::EncodePresentOnDedicatedCmdBuf(
   const double native_fps = perf.GetFPS();
   const double frame_ms = perf.GetFrameTimeMs();
   const bool native_headroom_ok =
-      ((native_speed <= 0.05) || (native_speed >= 0.96 && native_speed <= 1.25)) &&
+      std::isfinite(native_speed) && (native_speed >= 0.96 && native_speed <= 1.25) &&
       (!std::isfinite(max_speed) || (max_speed <= 0.05) || (max_speed >= 1.25)) &&
-      (!std::isfinite(native_fps) || native_fps <= 0.05 || native_fps >= 24.0) &&
-      (!std::isfinite(frame_ms) || frame_ms <= 0.05 || frame_ms <= 45.0);
+      std::isfinite(native_fps) && (native_fps >= 24.0) &&
+      std::isfinite(frame_ms) && (frame_ms > 0.05 && frame_ms <= 45.0);
   const bool steady_dt = dt >= 0.012 && dt <= 0.042;
   const bool timing_ready = m_has_prev && steady_dt && native_headroom_ok;
   const bool thermal_ok = !IsThermalOrPowerConstrained();
@@ -2312,10 +4502,13 @@ bool Metal::MetalFXFrameInterpolator::EncodePresentOnDedicatedCmdBuf(
 
   if (!native_headroom_ok)
   {
-    ++m_consec_slow_native;
-    m_consec_healthy = 0;
-    if (m_consec_slow_native >= 4)
-      EnterBackoffCooldown();
+    if (std::isfinite(native_speed) && native_speed > 0.05)
+    {
+      ++m_consec_slow_native;
+      m_consec_healthy = 0;
+      if (m_consec_slow_native >= 4)
+        EnterBackoffCooldown();
+    }
   }
   else if (timing_ready && ((fresh_ema && !gpu_budget_ok) || inflight > 1))
   {
@@ -2431,50 +4624,14 @@ bool Metal::MetalFXFrameInterpolator::EncodePresentOnDedicatedCmdBuf(
           [fi setMotionTexture:nil];
           [fi setOutputTexture:nil];
 
-          struct CompletedCapture
-          {
-            std::shared_ptr<SharedMetrics> metrics;
-            MRCOwned<id<MTLBuffer>> cut_buf;
-            bool measure_ema = false;
-          };
-          auto ccap = std::make_shared<CompletedCapture>();
+          auto ccap = std::make_shared<FGWorkCompletedState>();
           ccap->metrics = m_metrics;
           ccap->cut_buf = m_scene_cut_flag[curr];
           ccap->measure_ema = !reset;
 
           if (!commit_fg_cb(fg_work_cb, true, reads_prev_history, nil,
-                            [&](id<MTLCommandBuffer> c) {
-                              m_metrics->inflight.fetch_add(1, std::memory_order_acq_rel);
-                              [c addCompletedHandler:^(id<MTLCommandBuffer> cb) {
-                                ccap->metrics->inflight.fetch_sub(1, std::memory_order_acq_rel);
-                                if ([cb status] == MTLCommandBufferStatusError)
-                                {
-                                  ccap->metrics->gpu_failed.store(true, std::memory_order_release);
-                                }
-                                else
-                                {
-                                  if (ccap->measure_ema)
-                                  {
-                                    const double g_start = [cb GPUStartTime];
-                                    const double g_end = [cb GPUEndTime];
-                                    if (g_end > g_start)
-                                    {
-                                      const double ms = (g_end - g_start) * 1000.0;
-                                      const double prev_ema =
-                                          ccap->metrics->ema_gpu_ms.load(std::memory_order_relaxed);
-                                      const double next_ema =
-                                          prev_ema > 0.0 ? (prev_ema * 0.8 + ms * 0.2) : ms;
-                                      ccap->metrics->ema_gpu_ms.store(next_ema,
-                                                                      std::memory_order_relaxed);
-                                      ccap->metrics->ema_gen.fetch_add(1, std::memory_order_release);
-                                    }
-                                  }
-                                  const u32 cut_flag =
-                                      *static_cast<const volatile u32*>([ccap->cut_buf contents]);
-                                  if (cut_flag != 0u)
-                                    ccap->metrics->last_cut.store(true, std::memory_order_release);
-                                }
-                              }];
+                            [ccap](id<MTLCommandBuffer> c) {
+                              AttachFGWorkCompletedHandler(c, ccap);
                             }))
           {
             m_has_prev = true;

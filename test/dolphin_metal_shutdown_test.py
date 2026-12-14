@@ -225,6 +225,45 @@ class DolphinMetalShutdownTests(unittest.TestCase):
                     # interleaving, so the test demonstrates the actual race.
                     self.assertNotEqual(result.returncode, 0)
 
+    def test_framegen_completion_block_is_outside_capture_by_ref_lambda(self):
+        modern = (ROOT / 'packages/dolphin_internal_bridge/core/NeoStationMetalModern.inc').read_text(
+            encoding='utf-8')
+        # Regression guard for Segment 12 launch crash (f3af01aa3 / IPA 925):
+        # Completed handlers capturing std::shared_ptr must live in dedicated static
+        # helpers outside any C++ [&] lambda so Clang emits copy/destroy block helpers.
+        self.assertIn('struct FGWorkCompletedState', modern)
+        self.assertIn('Metal::MetalFXFrameInterpolator::AttachFGWorkCompletedHandler(', modern)
+        self.assertIn('Metal::MetalFXFrameInterpolator::AttachFGWorkFeedbackHandler4(', modern)
+        self.assertNotIn('[c addCompletedHandler:^(id<MTLCommandBuffer> cb)', modern)
+        # Idle shader-compilation screens report native_speed <= 0.05 and must never
+        # trigger FrameGen resource allocation or offscreen rendering.
+        self.assertIn('native_speed <= 0.05 || !std::isfinite(native_fps)', modern)
+        self.assertNotIn('(native_speed <= 0.05) || (native_speed >= 0.96', modern)
+
+    def test_native_metal4_contract_and_xcode26_workflow(self):
+        modern = (ROOT / 'packages/dolphin_internal_bridge/core/NeoStationMetalModern.inc').read_text(
+            encoding='utf-8')
+        perf = (ROOT / 'packages/dolphin_internal_bridge/core/NeoStationPerformance.inc').read_text(
+            encoding='utf-8')
+        workflow = (ROOT / '.github/workflows/achievement-translation-dolphin.yml').read_text(
+            encoding='utf-8')
+        for token in (
+            'DOL_HAS_METAL4_SDK',
+            'MTLGPUFamilyMetal4',
+            'newMTL4CommandQueue',
+            'MTLResidencySetDescriptor',
+            'MTL4ArgumentTableDescriptor',
+            'MTL4RenderPassDescriptor',
+            'MTL4CommitOptions',
+            'MTL4FXSpatialScaler',
+            'MTL4FXFrameInterpolator',
+            'neostation_dolphin_is_metal4_active',
+        ):
+            self.assertIn(token, modern)
+        self.assertIn('metalApi', perf)
+        self.assertIn("xcode-version: '26.3'", workflow)
+        self.assertIn('-DDEPLOYMENT_TARGET=17.4', workflow)
+
 
 if __name__ == '__main__':
     unittest.main()

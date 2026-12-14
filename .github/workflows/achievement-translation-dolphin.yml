@@ -47,10 +47,10 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Select Xcode 16.4
+      - name: Select Xcode 26.3
         uses: maxim-lobanov/setup-xcode@v1
         with:
-          xcode-version: '16.4'
+          xcode-version: '26.3'
 
       - name: Validate native integration contracts
         shell: bash
@@ -81,10 +81,10 @@ jobs:
       - name: Restore compiler cache
         uses: actions/cache/restore@v4
         with:
-          key: dolphin-core-master-0678b22d-ccache-xcode16.4-${{ hashFiles('build-utils/patch_dolphin_internal_core_v2.py', 'packages/dolphin_internal_bridge/core/**') }}-${{ github.run_id }}
+          key: dolphin-core-master-0678b22d-ccache-xcode26.3-${{ hashFiles('build-utils/patch_dolphin_internal_core_v2.py', 'packages/dolphin_internal_bridge/core/**') }}-${{ github.run_id }}
           restore-keys: |
-            dolphin-core-master-0678b22d-ccache-xcode16.4-${{ hashFiles('build-utils/patch_dolphin_internal_core_v2.py', 'packages/dolphin_internal_bridge/core/**') }}-
-            dolphin-core-master-0678b22d-ccache-xcode16.4-
+            dolphin-core-master-0678b22d-ccache-xcode26.3-${{ hashFiles('build-utils/patch_dolphin_internal_core_v2.py', 'packages/dolphin_internal_bridge/core/**') }}-
+            dolphin-core-master-0678b22d-ccache-xcode26.3-
           path: .dolphin-ccache
 
       - name: Checkout pinned DolphiniOS source
@@ -139,6 +139,13 @@ jobs:
           test "$(lipo -archs "$CORE")" = "arm64"
 
           nm -gU "$CORE" > build/dolphin-core-diagnostics/exports.txt
+          nm "$CORE" > build/dolphin-core-diagnostics/symbols.txt
+          otool -l "$CORE" | grep -A3 LC_BUILD_VERSION | tee build/dolphin-core-diagnostics/build-version.txt
+          grep -q "minos 17.4" build/dolphin-core-diagnostics/build-version.txt
+          grep -q "sdk 26\." build/dolphin-core-diagnostics/build-version.txt
+          grep -q "OBJC_CLASS_\$_MTL4RenderPassDescriptor" build/dolphin-core-diagnostics/symbols.txt
+          grep -q "OBJC_CLASS_\$_MTL4ArgumentTableDescriptor" build/dolphin-core-diagnostics/symbols.txt
+          grep -q "___copy_helper_block_.*FGWorkCompletedState" build/dolphin-core-diagnostics/symbols.txt
           ! grep -q " _neostation_dolphin_wiimmfi_" build/dolphin-core-diagnostics/exports.txt
           for symbol in             _neostation_dolphin_initialize             _neostation_dolphin_launch             _neostation_dolphin_menu_snapshot             _neostation_dolphin_cheats_snapshot             _neostation_dolphin_set_cheats_enabled             _neostation_dolphin_set_cheat_enabled             _neostation_dolphin_download_gecko_codes             _neostation_dolphin_set_achievement_presenter             _neostation_dolphin_netplay_abi             _neostation_dolphin_netplay_version             _neostation_dolphin_netplay_set_library_roots             _neostation_dolphin_netplay_list_local_games             _neostation_dolphin_netplay_index_list             _neostation_dolphin_netplay_decrypt_session_id             _neostation_dolphin_netplay_host             _neostation_dolphin_netplay_join             _neostation_dolphin_netplay_state             _neostation_dolphin_netplay_command             _neostation_dolphin_netplay_commit_boot             _neostation_dolphin_netplay_leave; do
             grep -q " $symbol$" build/dolphin-core-diagnostics/exports.txt
@@ -199,7 +206,7 @@ jobs:
         if: always()
         uses: actions/cache/save@v4
         with:
-          key: dolphin-core-master-0678b22d-ccache-xcode16.4-${{ hashFiles('build-utils/patch_dolphin_internal_core_v2.py', 'packages/dolphin_internal_bridge/core/**') }}-${{ github.run_id }}
+          key: dolphin-core-master-0678b22d-ccache-xcode26.3-${{ hashFiles('build-utils/patch_dolphin_internal_core_v2.py', 'packages/dolphin_internal_bridge/core/**') }}-${{ github.run_id }}
           path: .dolphin-ccache
 
       - name: Upload diagnostics

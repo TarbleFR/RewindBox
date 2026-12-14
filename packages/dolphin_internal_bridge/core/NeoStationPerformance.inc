@@ -7,6 +7,7 @@ extern "C" void neostation_dolphin_present_metrics_snapshot(double* presented_fp
                                                             double* interpolated_fps,
                                                             bool* metalfx_upscaling,
                                                             bool* frame_gen_active);
+extern "C" bool neostation_dolphin_is_metal4_active(void);
 
 namespace
 {
@@ -59,6 +60,7 @@ char* neostation_dolphin_performance_snapshot(void)
       @"interpolatedFps": DOLPerformanceNumber(interpolated_fps),
       @"metalFxUpscalingActive": @(metalfx_upscaling),
       @"metalFxFrameGenActive": @(frame_gen_active),
+      @"metalApi": neostation_dolphin_is_metal4_active() ? @"Metal4" : @"Metal3",
     };
     NSData* encoded = [NSJSONSerialization dataWithJSONObject:snapshot options:0 error:nil];
     NSString* json = encoded ? [[NSString alloc] initWithData:encoded encoding:NSUTF8StringEncoding] : nil;
