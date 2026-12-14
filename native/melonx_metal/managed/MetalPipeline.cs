@@ -382,7 +382,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     public void DispatchCompute(int groupsX, int groupsY, int groupsZ)
     {
         if (groupsX <= 0 || groupsY <= 0 || groupsZ <= 0 || _program == null || !_program.IsCompute) return;
-        if (_program.CheckProgramLink(blocking: true) != ProgramLinkStatus.Success) return;
+        if (!_program.EnsureNativeReady(blocking: true)) return;
 
         ulong pso = _program.ComputePipelineHandle;
         if (pso == 0) return;
@@ -554,9 +554,15 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     {
         firstVbSlot = 0;
         if (_program == null || _program.IsCompute) return false;
-        if (_program.CheckProgramLink(blocking: true) != ProgramLinkStatus.Success) return false;
+        if (!_program.EnsureNativeReady(blocking: true)) return false;
 
-        firstVbSlot = _program.FirstVbSlot;
+        ulong vsHandle = _program.GetVertexShaderForTopology(
+            _topology,
+            out RbxMetalShaderBinding[] vsBindings,
+            out firstVbSlot,
+            out bool vsNeedsSizes);
+        if (vsHandle == 0) return false;
+
         if (_renderPassActive && MetalRhiNative.CmdIsRenderPassActive(_device) == 0u)
         {
             _renderPassActive = false;
@@ -648,7 +654,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             _scissorsDirty = false;
         }
 
-        BindStageResources(ShaderStage.Vertex, _program.VertexShaderHandle, _program.VertexBindings, _program.NeedsVertexBufferSizes);
+        BindStageResources(ShaderStage.Vertex, vsHandle, vsBindings, vsNeedsSizes);
         BindStageResources(ShaderStage.Fragment, _program.FragmentShaderHandle, _program.FragmentBindings, _program.NeedsFragmentBufferSizes);
         return true;
     }

@@ -293,6 +293,8 @@ std::vector<uint8_t> BuildShaderCacheKey(const rbx_metal_shader_compile_desc_t *
     appendPod(desc->precise_math);
     appendPod(desc->flip_vert_y);
     appendPod(desc->allow_discrete_sets_0_to_3);
+    const uint8_t shaderFlags = desc->reserved0 & RBX_METAL_SHADER_FLAG_ENABLE_POINT_SIZE;
+    appendPod(shaderFlags);
     appendPod(epLen);
     if (epLen > 0u) {
         key.insert(key.end(), reinterpret_cast<const uint8_t *>(ep), reinterpret_cast<const uint8_t *>(ep) + epLen);
@@ -629,12 +631,16 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
 
     id<MTLDevice> mtlDev = nil;
     uint32_t epochStart = ctx->compileCancelEpoch.load(std::memory_order_acquire);
+    const bool enablePointSize =
+        (desc->stage == RBX_METAL_STAGE_VERTEX) &&
+        ((desc->reserved0 & RBX_METAL_SHADER_FLAG_ENABLE_POINT_SIZE) != 0u);
     uint64_t cacheHash = 0;
     uint64_t cacheHashLo = 0;
     uint32_t compileFlags = (desc->stage & 0xFu) |
                             (desc->precise_math ? (1u << 4) : 0u) |
                             (desc->flip_vert_y ? (1u << 5) : 0u) |
-                            (desc->allow_discrete_sets_0_to_3 ? (1u << 6) : 0u);
+                            (desc->allow_discrete_sets_0_to_3 ? (1u << 6) : 0u) |
+                            (enablePointSize ? (1u << 7) : 0u);
     {
         const std::vector<uint8_t> cacheKey = BuildShaderCacheKey(desc);
         cacheHash = HashBytesFnv1a(cacheKey.data(), cacheKey.size());
@@ -739,6 +745,7 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
         mslOpts.pad_fragment_output_components = true;
         mslOpts.ios_support_base_vertex_instance = true;
         mslOpts.enable_decoration_binding = false;
+        mslOpts.enable_point_size_builtin = enablePointSize;
         mslOpts.buffer_size_buffer_index = rbx_metal::kBufferSizeSlot;
         mslOpts.swizzle_buffer_index = 30u;
         compiler.set_msl_options(mslOpts);
@@ -1835,7 +1842,7 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
                 (!ctx->asyncState ||
                  (!ctx->asyncState->memoryWarningActive.load(std::memory_order_acquire) &&
                   !ctx->asyncState->backgrounded.load(std::memory_order_acquire))) &&
-                (!archivedCount || archivedCount->load(std::memory_order_relaxed) < 1024u)) {
+                (!archivedCount || archivedCount->load(std::memory_order_relaxed) < 4096u)) {
                 std::lock_guard<std::mutex> archLk(*archiveMutex);
                 NSError *addErr = nil;
                 @try {

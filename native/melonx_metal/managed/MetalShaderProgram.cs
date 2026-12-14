@@ -2,9 +2,11 @@
 // Licensed under GPLv3 or any later version.
 
 using System;
+using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.Compression;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -96,18 +98,19 @@ internal sealed class MetalCompileScheduler : IDisposable
 
     public MetalCompileScheduler()
     {
-        _demandThreads = new Thread[1];
+        _demandThreads = new Thread[2];
         for (int i = 0; i < _demandThreads.Length; i++)
         {
             _demandThreads[i] = new Thread(() => RunLane(_demandQueue, "MetalCompileDemand"), CompileWorkerStackBytes)
             {
                 Name = $"Metal.DemandCompile.{i}",
                 IsBackground = true,
+                Priority = ThreadPriority.AboveNormal,
             };
             _demandThreads[i].Start();
         }
 
-        int bgCount = Math.Clamp(Environment.ProcessorCount / 3, 1, 2);
+        int bgCount = Math.Clamp(Environment.ProcessorCount - 2, 2, 4);
         _backgroundThreads = new Thread[bgCount];
         for (int i = 0; i < bgCount; i++)
         {
@@ -190,17 +193,182 @@ internal sealed class MetalCompileScheduler : IDisposable
     }
 }
 
+internal sealed class MetalDeferredStagePool
+{
+    internal readonly record struct StageBlobKey(ulong HashHi, ulong HashLo, int RawLength);
+
+    internal sealed class StageBlobEntry
+    {
+        public readonly byte[] Payload;
+        public readonly int RawLength;
+        public readonly bool Compressed;
+        public readonly bool DeclaresPointSize;
+        public int RefCount;
+
+        public StageBlobEntry(byte[] payload, int rawLength, bool compressed, bool declaresPointSize)
+        {
+            Payload = payload;
+            RawLength = rawLength;
+            Compressed = compressed;
+            DeclaresPointSize = declaresPointSize;
+            RefCount = 1;
+        }
+    }
+
+    private readonly object _lock = new();
+    private readonly Dictionary<StageBlobKey, StageBlobEntry> _entries = new();
+
+    public static bool HasValidSpirvHeader(byte[] bytes)
+    {
+        return bytes != null &&
+               bytes.Length >= 20 &&
+               (bytes.Length & 3) == 0 &&
+               BinaryPrimitives.ReadUInt32LittleEndian(bytes) == 0x07230203u;
+    }
+
+    public static bool SpirvDeclaresPointSize(byte[] bytes)
+    {
+        if (!HasValidSpirvHeader(bytes)) return false;
+        ReadOnlySpan<uint> words = MemoryMarshal.Cast<byte, uint>(bytes.AsSpan());
+        int i = 5;
+        while (i < words.Length)
+        {
+            uint inst = words[i];
+            int wordCount = (int)(inst >> 16);
+            uint opcode = inst & 0xFFFFu;
+            if (wordCount <= 0 || i + wordCount > words.Length) break;
+            if (opcode == 54u) break; // OpFunction: all decorations precede functions.
+            if (opcode == 71u && wordCount >= 4 && words[i + 2] == 11u && words[i + 3] == 1u)
+            {
+                return true; // OpDecorate <id> BuiltIn PointSize
+            }
+            if (opcode == 72u && wordCount >= 5 && words[i + 3] == 11u && words[i + 4] == 1u)
+            {
+                return true; // OpMemberDecorate <type> <member> BuiltIn PointSize
+            }
+            i += wordCount;
+        }
+        return false;
+    }
+
+    public StageBlobEntry Acquire(byte[] rawSpirv, bool isVertex, out StageBlobKey key)
+    {
+        ComputeStageHash(rawSpirv, out ulong hi, out ulong lo);
+        key = new StageBlobKey(hi, lo, rawSpirv.Length);
+
+        lock (_lock)
+        {
+            if (_entries.TryGetValue(key, out StageBlobEntry existing))
+            {
+                existing.RefCount++;
+                return existing;
+            }
+        }
+
+        bool declaresPointSize = isVertex && SpirvDeclaresPointSize(rawSpirv);
+        byte[] payload = rawSpirv;
+        bool compressed = false;
+        if (rawSpirv.Length >= 512)
+        {
+            using var ms = new MemoryStream(rawSpirv.Length / 2);
+            using (var ds = new DeflateStream(ms, CompressionLevel.Fastest, leaveOpen: true))
+            {
+                ds.Write(rawSpirv, 0, rawSpirv.Length);
+            }
+            if (ms.Length < rawSpirv.Length)
+            {
+                payload = ms.ToArray();
+                compressed = true;
+            }
+        }
+
+        lock (_lock)
+        {
+            if (_entries.TryGetValue(key, out StageBlobEntry raced))
+            {
+                raced.RefCount++;
+                return raced;
+            }
+
+            var created = new StageBlobEntry(payload, rawSpirv.Length, compressed, declaresPointSize);
+            _entries.Add(key, created);
+            return created;
+        }
+    }
+
+    public static byte[] Decompress(StageBlobEntry entry)
+    {
+        if (entry == null) return Array.Empty<byte>();
+        if (!entry.Compressed) return entry.Payload;
+
+        byte[] output = GC.AllocateUninitializedArray<byte>(entry.RawLength);
+        using var ms = new MemoryStream(entry.Payload, writable: false);
+        using var ds = new DeflateStream(ms, CompressionMode.Decompress);
+        int readTotal = 0;
+        while (readTotal < output.Length)
+        {
+            int n = ds.Read(output, readTotal, output.Length - readTotal);
+            if (n <= 0) break;
+            readTotal += n;
+        }
+        return readTotal == output.Length ? output : Array.Empty<byte>();
+    }
+
+    public void Release(in StageBlobKey key)
+    {
+        lock (_lock)
+        {
+            if (_entries.TryGetValue(key, out StageBlobEntry entry))
+            {
+                if (--entry.RefCount <= 0)
+                {
+                    _entries.Remove(key);
+                }
+            }
+        }
+    }
+
+    public void Clear()
+    {
+        lock (_lock)
+        {
+            _entries.Clear();
+        }
+    }
+
+    private static void ComputeStageHash(byte[] data, out ulong hi, out ulong lo)
+    {
+        ulong fnv = 14695981039346656037ul;
+        ulong alt = 0x9e3779b97f4a7c15ul ^ (ulong)data.Length;
+        for (int i = 0; i < data.Length; i++)
+        {
+            byte b = data[i];
+            fnv = (fnv ^ b) * 1099511628211ul;
+            alt ^= (ulong)b + 0x9e3779b97f4a7c15ul + (alt << 6) + (alt >> 2);
+        }
+        alt ^= alt >> 30;
+        alt *= 0xbf58476d1ce4e5b9ul;
+        alt ^= alt >> 27;
+        alt *= 0x94d049bb133111ebul;
+        alt ^= alt >> 31;
+        hi = fnv;
+        lo = alt;
+    }
+}
+
 internal sealed class MetalShaderCache : IDisposable
 {
     private readonly ulong _device;
     private readonly string _archivePath;
     private readonly object _sync = new();
+    private readonly MetalDeferredStagePool _stagePool = new();
     private ulong _archiveHandle;
     private int _dirtyCompiles;
     private int _checkpointQueued;
     private bool _disposed;
 
     public ulong NativeHandle => Volatile.Read(ref _archiveHandle);
+    internal MetalDeferredStagePool StagePool => _stagePool;
 
     public unsafe MetalShaderCache(ulong device, string titleId)
     {
@@ -297,6 +465,7 @@ internal sealed class MetalShaderCache : IDisposable
                 }
             }
             _disposed = true;
+            _stagePool.Clear();
             ulong handle = Interlocked.Exchange(ref _archiveHandle, 0);
             if (handle != 0)
             {
@@ -310,30 +479,60 @@ internal sealed class MetalProgram : IProgram
 {
     private const int MaxReflectedBindings = 256;
 
+    private readonly struct DeferredStageRef
+    {
+        public readonly ShaderStage Stage;
+        public readonly MetalDeferredStagePool.StageBlobKey Key;
+        public readonly MetalDeferredStagePool.StageBlobEntry Entry;
+
+        public DeferredStageRef(
+            ShaderStage stage,
+            MetalDeferredStagePool.StageBlobKey key,
+            MetalDeferredStagePool.StageBlobEntry entry)
+        {
+            Stage = stage;
+            Key = key;
+            Entry = entry;
+        }
+    }
+
     private readonly ulong _device;
     private readonly MetalCompileScheduler _scheduler;
     private readonly MetalShaderCache _shaderCache;
-    private readonly ShaderSource[] _sources;
+    private ShaderSource[] _sources;
+    private DeferredStageRef[] _deferredStages;
+    private MetalDeferredStagePool.StageBlobKey _pointVertexKey;
+    private MetalDeferredStagePool.StageBlobEntry _pointVertexEntry;
     private readonly ShaderInfo _info;
     private readonly Action _onDisposed;
     private readonly bool _preciseMath;
+    private readonly bool _isDeferredCache;
     private readonly object _compileSync = new();
 
     private volatile ProgramLinkStatus _status = ProgramLinkStatus.Incomplete;
     private ulong _vertexShaderHandle;
+    private ulong _vertexPointShaderHandle;
     private ulong _fragmentShaderHandle;
     private ulong _computeShaderHandle;
     private ulong _computePipelineHandle;
     private uint _firstVbSlot;
+    private uint _vertexPointFirstVbSlot;
     private bool _needsVertexBufferSizes;
+    private bool _needsVertexPointBufferSizes;
     private bool _needsFragmentBufferSizes;
     private bool _needsComputeBufferSizes;
     private RbxMetalShaderBinding[] _vertexBindings = Array.Empty<RbxMetalShaderBinding>();
+    private RbxMetalShaderBinding[] _vertexPointBindings = Array.Empty<RbxMetalShaderBinding>();
     private RbxMetalShaderBinding[] _fragmentBindings = Array.Empty<RbxMetalShaderBinding>();
     private RbxMetalShaderBinding[] _computeBindings = Array.Empty<RbxMetalShaderBinding>();
     private readonly ConcurrentDictionary<GraphicsPipelineKey, ulong> _graphicsPipelines = new();
+    private readonly ConcurrentDictionary<GraphicsPipelineKey, byte> _failedGraphicsPipelines = new();
     private readonly bool _isCompute;
     private int _compileClaimed;
+    private int _deferredQueued;
+    private int _nativeReady;
+    private int _nativeFailed;
+    private int _vertexPointAttempted;
     private int _disposed;
 
     public bool CanBindWhileIncomplete => !_isCompute;
@@ -390,6 +589,23 @@ internal sealed class MetalProgram : IProgram
             }
         }
 
+        if (info.FromCache && _shaderCache != null)
+        {
+            if (TryPrepareDeferredCacheStages(_sources))
+            {
+                _sources = null;
+                _isDeferredCache = true;
+                _status = ProgramLinkStatus.Success;
+            }
+            else
+            {
+                _sources = null;
+                Volatile.Write(ref _nativeFailed, 1);
+                _status = ProgramLinkStatus.Failure;
+            }
+            return;
+        }
+
         if (!info.EnableAsyncCompile)
         {
             if (Interlocked.CompareExchange(ref _compileClaimed, 1, 0) == 0)
@@ -403,12 +619,245 @@ internal sealed class MetalProgram : IProgram
         }
     }
 
+    private bool TryPrepareDeferredCacheStages(ShaderSource[] sources)
+    {
+        if (sources == null || sources.Length == 0 || _shaderCache == null)
+        {
+            return false;
+        }
+
+        var list = new List<DeferredStageRef>(sources.Length);
+        bool hasPrimary = false;
+        for (int i = 0; i < sources.Length; i++)
+        {
+            ShaderSource src = sources[i];
+            if (src.Language != TargetLanguage.Spirv || !MetalDeferredStagePool.HasValidSpirvHeader(src.BinaryCode))
+            {
+                if (src.Stage is ShaderStage.Geometry or ShaderStage.TessellationControl or ShaderStage.TessellationEvaluation)
+                {
+                    continue;
+                }
+                ReleaseStageRefs(list);
+                return false;
+            }
+
+            if (src.Stage is not ShaderStage.Vertex and not ShaderStage.Fragment and not ShaderStage.Compute)
+            {
+                continue;
+            }
+
+            if ((_isCompute && src.Stage == ShaderStage.Compute) ||
+                (!_isCompute && src.Stage == ShaderStage.Vertex))
+            {
+                hasPrimary = true;
+            }
+
+            var entry = _shaderCache.StagePool.Acquire(src.BinaryCode, src.Stage == ShaderStage.Vertex, out var key);
+            list.Add(new DeferredStageRef(src.Stage, key, entry));
+        }
+
+        if (!hasPrimary || list.Count == 0)
+        {
+            ReleaseStageRefs(list);
+            return false;
+        }
+
+        _deferredStages = list.ToArray();
+        return true;
+    }
+
+    private void ReleaseStageRefs(List<DeferredStageRef> refs)
+    {
+        if (_shaderCache == null || refs == null) return;
+        for (int i = 0; i < refs.Count; i++)
+        {
+            _shaderCache.StagePool.Release(refs[i].Key);
+        }
+        refs.Clear();
+    }
+
+    private void ReleaseDeferredStagesLocked()
+    {
+        if (_deferredStages != null && _shaderCache != null)
+        {
+            for (int i = 0; i < _deferredStages.Length; i++)
+            {
+                _shaderCache.StagePool.Release(_deferredStages[i].Key);
+            }
+        }
+        _deferredStages = null;
+    }
+
+    private void ReleasePointVertexEntryLocked()
+    {
+        if (_pointVertexEntry != null && _shaderCache != null)
+        {
+            _shaderCache.StagePool.Release(_pointVertexKey);
+        }
+        _pointVertexEntry = null;
+        _pointVertexKey = default;
+    }
+
     private void RunClaimedCompile()
     {
         if (Interlocked.CompareExchange(ref _compileClaimed, 1, 0) == 0)
         {
             CompileSync();
         }
+    }
+
+    private void RunDeferredClaimedCompile()
+    {
+        if (Interlocked.CompareExchange(ref _compileClaimed, 1, 0) == 0)
+        {
+            CompileDeferredSync();
+        }
+    }
+
+    internal bool EnsureNativeReady(bool blocking)
+    {
+        if (Volatile.Read(ref _nativeReady) != 0)
+        {
+            return Volatile.Read(ref _disposed) == 0;
+        }
+        if (Volatile.Read(ref _nativeFailed) != 0 || Volatile.Read(ref _disposed) != 0)
+        {
+            return false;
+        }
+
+        if (!_isDeferredCache)
+        {
+            return CheckProgramLink(blocking) == ProgramLinkStatus.Success &&
+                   Volatile.Read(ref _nativeReady) != 0 &&
+                   Volatile.Read(ref _disposed) == 0;
+        }
+
+        if (!blocking)
+        {
+            if (Interlocked.CompareExchange(ref _deferredQueued, 1, 0) == 0)
+            {
+                _scheduler.Enqueue(RunDeferredClaimedCompile, demand: true);
+            }
+            return false;
+        }
+
+        if (Interlocked.CompareExchange(ref _compileClaimed, 1, 0) == 0)
+        {
+            CompileDeferredSync();
+        }
+        else
+        {
+            lock (_compileSync)
+            {
+                while (Volatile.Read(ref _nativeReady) == 0 &&
+                       Volatile.Read(ref _nativeFailed) == 0 &&
+                       Volatile.Read(ref _disposed) == 0)
+                {
+                    Monitor.Wait(_compileSync);
+                }
+            }
+        }
+
+        return Volatile.Read(ref _nativeReady) != 0 && Volatile.Read(ref _disposed) == 0;
+    }
+
+    internal ulong GetVertexShaderForTopology(
+        PrimitiveTopology topology,
+        out RbxMetalShaderBinding[] bindings,
+        out uint firstVbSlot,
+        out bool needsSizes)
+    {
+        if (topology == PrimitiveTopology.Points && Volatile.Read(ref _pointVertexEntry) != null)
+        {
+            ulong ptHandle = EnsurePointVertexShader(
+                out RbxMetalShaderBinding[] ptBindings,
+                out uint ptFirstVb,
+                out bool ptNeedsSizes);
+            if (ptHandle != 0)
+            {
+                bindings = ptBindings;
+                firstVbSlot = ptFirstVb;
+                needsSizes = ptNeedsSizes;
+                return ptHandle;
+            }
+        }
+
+        bindings = _vertexBindings;
+        firstVbSlot = _firstVbSlot;
+        needsSizes = _needsVertexBufferSizes;
+        return Volatile.Read(ref _vertexShaderHandle);
+    }
+
+    private ulong EnsurePointVertexShader(
+        out RbxMetalShaderBinding[] bindings,
+        out uint firstVbSlot,
+        out bool needsSizes)
+    {
+        ulong existing = Volatile.Read(ref _vertexPointShaderHandle);
+        if (existing != 0)
+        {
+            bindings = _vertexPointBindings;
+            firstVbSlot = _vertexPointFirstVbSlot;
+            needsSizes = _needsVertexPointBufferSizes;
+            return existing;
+        }
+
+        if (Volatile.Read(ref _vertexPointAttempted) != 0 || Volatile.Read(ref _disposed) != 0)
+        {
+            bindings = _vertexBindings;
+            firstVbSlot = _firstVbSlot;
+            needsSizes = _needsVertexBufferSizes;
+            return Volatile.Read(ref _vertexShaderHandle);
+        }
+
+        lock (_compileSync)
+        {
+            existing = Volatile.Read(ref _vertexPointShaderHandle);
+            if (existing != 0)
+            {
+                bindings = _vertexPointBindings;
+                firstVbSlot = _vertexPointFirstVbSlot;
+                needsSizes = _needsVertexPointBufferSizes;
+                return existing;
+            }
+
+            if (_disposed == 0 && _vertexPointAttempted == 0 && _pointVertexEntry != null)
+            {
+                byte[] spv = MetalDeferredStagePool.Decompress(_pointVertexEntry);
+                if (spv.Length >= 20 &&
+                    CompileSingleStage(
+                        spv,
+                        RbxMetalShaderStage.Vertex,
+                        enablePointSize: true,
+                        out ulong ptHandle,
+                        out var ptBindings,
+                        out uint ptFirstVb,
+                        out bool ptNeedsSizes,
+                        out int status))
+                {
+                    _vertexPointBindings = ptBindings;
+                    _vertexPointFirstVbSlot = ptFirstVb;
+                    _needsVertexPointBufferSizes = ptNeedsSizes;
+                    Volatile.Write(ref _vertexPointShaderHandle, ptHandle);
+                    Volatile.Write(ref _vertexPointAttempted, 1);
+                    ReleasePointVertexEntryLocked();
+                    bindings = ptBindings;
+                    firstVbSlot = ptFirstVb;
+                    needsSizes = ptNeedsSizes;
+                    return ptHandle;
+                }
+                else if (status != (int)RbxMetalStatus.ErrCancelled)
+                {
+                    Volatile.Write(ref _vertexPointAttempted, 1);
+                    ReleasePointVertexEntryLocked();
+                }
+            }
+        }
+
+        bindings = _vertexBindings;
+        firstVbSlot = _firstVbSlot;
+        needsSizes = _needsVertexBufferSizes;
+        return Volatile.Read(ref _vertexShaderHandle);
     }
 
     public ProgramLinkStatus CheckProgramLink(bool blocking)
@@ -439,7 +888,14 @@ internal sealed class MetalProgram : IProgram
 
     internal ulong GetOrCreateGraphicsPipeline(in RbxMetalRenderPipelineDesc desc, in GraphicsPipelineKey key)
     {
-        if (_status != ProgramLinkStatus.Success || Volatile.Read(ref _disposed) != 0)
+        if (_status != ProgramLinkStatus.Success ||
+            Volatile.Read(ref _nativeReady) == 0 ||
+            Volatile.Read(ref _disposed) != 0)
+        {
+            return 0;
+        }
+
+        if (_failedGraphicsPipelines.ContainsKey(key))
         {
             return 0;
         }
@@ -449,12 +905,18 @@ internal sealed class MetalProgram : IProgram
             return existing;
         }
 
-        ulong vs = Volatile.Read(ref _vertexShaderHandle);
+        ulong vs = (key.TopologyClass == RbxMetalTopologyClass.Point && Volatile.Read(ref _pointVertexEntry) != null)
+            ? EnsurePointVertexShader(out _, out _, out _)
+            : Volatile.Read(ref _vertexShaderHandle);
         if (vs == 0) return 0;
 
         lock (_compileSync)
         {
             if (Volatile.Read(ref _disposed) != 0) return 0;
+            if (_failedGraphicsPipelines.ContainsKey(key))
+            {
+                return 0;
+            }
             if (_graphicsPipelines.TryGetValue(key, out existing))
             {
                 return existing;
@@ -478,17 +940,178 @@ internal sealed class MetalProgram : IProgram
                         return pso;
                     }
 
-                    if (localDesc.ArchiveOnlyFastLookup == 0)
+                    if (localDesc.ArchiveOnlyFastLookup == 0 && st != (int)RbxMetalStatus.ErrCancelled)
                     {
-                        string msg = ReadUtf8(err);
-                        if (!string.IsNullOrEmpty(msg))
+                        bool firstFailure = _failedGraphicsPipelines.Count < 256 && _failedGraphicsPipelines.TryAdd(key, 1);
+                        if (firstFailure)
                         {
-                            Logger.Warning?.Print(LogClass.Gpu, $"Metal render pipeline create failed ({st}): {msg}");
+                            string msg = ReadUtf8(err);
+                            if (!string.IsNullOrEmpty(msg))
+                            {
+                                Logger.Warning?.Print(LogClass.Gpu, $"Metal render pipeline create failed ({st}): {msg}");
+                            }
                         }
                     }
                 }
             }
             return 0;
+        }
+    }
+
+    private void CompileDeferredSync()
+    {
+        lock (_compileSync)
+        {
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                Volatile.Write(ref _nativeFailed, 1);
+                _status = ProgramLinkStatus.Failure;
+                ReleaseDeferredStagesLocked();
+                Monitor.PulseAll(_compileSync);
+                return;
+            }
+            if (Volatile.Read(ref _nativeReady) != 0 || Volatile.Read(ref _nativeFailed) != 0)
+            {
+                Monitor.PulseAll(_compileSync);
+                return;
+            }
+
+            DeferredStageRef[] stages = _deferredStages;
+            try
+            {
+                bool allOk = stages != null && stages.Length > 0;
+                if (allOk)
+                {
+                    for (int i = 0; i < stages.Length; i++)
+                    {
+                        DeferredStageRef stRef = stages[i];
+                        byte[] spirv = MetalDeferredStagePool.Decompress(stRef.Entry);
+                        if (spirv.Length < 20)
+                        {
+                            allOk = false;
+                            break;
+                        }
+
+                        RbxMetalShaderStage rhiStage = stRef.Stage switch
+                        {
+                            ShaderStage.Vertex => RbxMetalShaderStage.Vertex,
+                            ShaderStage.Fragment => RbxMetalShaderStage.Fragment,
+                            ShaderStage.Compute => RbxMetalShaderStage.Compute,
+                            _ => RbxMetalShaderStage.Vertex,
+                        };
+
+                        if (!CompileSingleStage(
+                                spirv,
+                                rhiStage,
+                                enablePointSize: false,
+                                out ulong shaderHandle,
+                                out var bindings,
+                                out uint firstVb,
+                                out bool needsSizes,
+                                out _))
+                        {
+                            allOk = false;
+                            break;
+                        }
+
+                        switch (stRef.Stage)
+                        {
+                            case ShaderStage.Vertex:
+                                _vertexShaderHandle = shaderHandle;
+                                _vertexBindings = bindings;
+                                _firstVbSlot = firstVb;
+                                _needsVertexBufferSizes = needsSizes;
+                                if (stRef.Entry.DeclaresPointSize)
+                                {
+                                    _pointVertexKey = stRef.Key;
+                                    _pointVertexEntry = stRef.Entry;
+                                }
+                                break;
+                            case ShaderStage.Fragment:
+                                _fragmentShaderHandle = shaderHandle;
+                                _fragmentBindings = bindings;
+                                _needsFragmentBufferSizes = needsSizes;
+                                break;
+                            case ShaderStage.Compute:
+                                _computeShaderHandle = shaderHandle;
+                                _computeBindings = bindings;
+                                _needsComputeBufferSizes = needsSizes;
+                                break;
+                        }
+                    }
+                }
+
+                if (allOk && _isCompute && _computeShaderHandle != 0)
+                {
+                    allOk = TryCreateComputePipelineLocked();
+                }
+
+                if (allOk && !_isCompute && _vertexShaderHandle == 0)
+                {
+                    allOk = false;
+                }
+
+                if (allOk)
+                {
+                    Volatile.Write(ref _nativeReady, 1);
+                }
+                else
+                {
+                    ReleasePointVertexEntryLocked();
+                    Volatile.Write(ref _nativeFailed, 1);
+                    _status = ProgramLinkStatus.Failure;
+                }
+            }
+            catch (Exception ex)
+            {
+                ReleasePointVertexEntryLocked();
+                Logger.Warning?.Print(LogClass.Gpu, $"Metal deferred shader compilation exception: {ex.Message}");
+                Volatile.Write(ref _nativeFailed, 1);
+                _status = ProgramLinkStatus.Failure;
+            }
+            finally
+            {
+                if (_deferredStages != null && _shaderCache != null)
+                {
+                    for (int i = 0; i < _deferredStages.Length; i++)
+                    {
+                        DeferredStageRef stRef = _deferredStages[i];
+                        if (_pointVertexEntry != null && ReferenceEquals(stRef.Entry, _pointVertexEntry))
+                        {
+                            continue;
+                        }
+                        _shaderCache.StagePool.Release(stRef.Key);
+                    }
+                }
+                _deferredStages = null;
+                Monitor.PulseAll(_compileSync);
+            }
+        }
+    }
+
+    private unsafe bool TryCreateComputePipelineLocked()
+    {
+        Span<byte> err = stackalloc byte[1024];
+        fixed (byte* errPtr = err)
+        {
+            int st = MetalRhiNative.ComputePipelineCreate(
+                _device,
+                _computeShaderHandle,
+                _shaderCache?.NativeHandle ?? 0,
+                out ulong pso,
+                errPtr,
+                err.Length);
+            if (st == (int)RbxMetalStatus.Ok && pso != 0)
+            {
+                _computePipelineHandle = pso;
+                _shaderCache?.NoteNewPipelineCompiled();
+                return true;
+            }
+            if (st != (int)RbxMetalStatus.ErrCancelled)
+            {
+                Logger.Warning?.Print(LogClass.Gpu, $"Metal compute pipeline create failed ({st}): {ReadUtf8(err)}");
+            }
+            return false;
         }
     }
 
@@ -498,6 +1121,8 @@ internal sealed class MetalProgram : IProgram
         {
             if (Volatile.Read(ref _disposed) != 0)
             {
+                _sources = null;
+                Volatile.Write(ref _nativeFailed, 1);
                 _status = ProgramLinkStatus.Failure;
                 Monitor.PulseAll(_compileSync);
                 return;
@@ -510,10 +1135,12 @@ internal sealed class MetalProgram : IProgram
 
             try
             {
-                bool allOk = _sources.Length > 0;
-                for (int i = 0; i < _sources.Length; i++)
+                ShaderSource[] sources = _sources ?? Array.Empty<ShaderSource>();
+                bool allOk = sources.Length > 0;
+                byte[] vertexSpirv = null;
+                for (int i = 0; i < sources.Length; i++)
                 {
-                    ShaderSource src = _sources[i];
+                    ShaderSource src = sources[i];
                     if (src.BinaryCode == null || src.BinaryCode.Length < 16 || src.Language != TargetLanguage.Spirv)
                     {
                         if (src.Stage is ShaderStage.Geometry or ShaderStage.TessellationControl or ShaderStage.TessellationEvaluation)
@@ -537,7 +1164,15 @@ internal sealed class MetalProgram : IProgram
                         continue;
                     }
 
-                    if (!CompileSingleStage(src.BinaryCode, rhiStage, out ulong shaderHandle, out var bindings, out uint firstVb, out bool needsSizes))
+                    if (!CompileSingleStage(
+                            src.BinaryCode,
+                            rhiStage,
+                            enablePointSize: false,
+                            out ulong shaderHandle,
+                            out var bindings,
+                            out uint firstVb,
+                            out bool needsSizes,
+                            out _))
                     {
                         allOk = false;
                         break;
@@ -550,6 +1185,7 @@ internal sealed class MetalProgram : IProgram
                             _vertexBindings = bindings;
                             _firstVbSlot = firstVb;
                             _needsVertexBufferSizes = needsSizes;
+                            vertexSpirv = src.BinaryCode;
                             break;
                         case ShaderStage.Fragment:
                             _fragmentShaderHandle = shaderHandle;
@@ -566,30 +1202,7 @@ internal sealed class MetalProgram : IProgram
 
                 if (allOk && _isCompute && _computeShaderHandle != 0)
                 {
-                    Span<byte> err = stackalloc byte[1024];
-                    unsafe
-                    {
-                        fixed (byte* errPtr = err)
-                        {
-                            int st = MetalRhiNative.ComputePipelineCreate(
-                                _device,
-                                _computeShaderHandle,
-                                _shaderCache?.NativeHandle ?? 0,
-                                out ulong pso,
-                                errPtr,
-                                err.Length);
-                            if (st == (int)RbxMetalStatus.Ok && pso != 0)
-                            {
-                                _computePipelineHandle = pso;
-                                _shaderCache?.NoteNewPipelineCompiled();
-                            }
-                            else
-                            {
-                                allOk = false;
-                                Logger.Warning?.Print(LogClass.Gpu, $"Metal compute pipeline create failed ({st}): {ReadUtf8(err)}");
-                            }
-                        }
-                    }
+                    allOk = TryCreateComputePipelineLocked();
                 }
 
                 if (allOk && !_isCompute && _vertexShaderHandle == 0)
@@ -597,7 +1210,23 @@ internal sealed class MetalProgram : IProgram
                     allOk = false;
                 }
 
-                _status = allOk ? ProgramLinkStatus.Success : ProgramLinkStatus.Failure;
+                if (allOk && vertexSpirv != null && _shaderCache != null &&
+                    MetalDeferredStagePool.SpirvDeclaresPointSize(vertexSpirv))
+                {
+                    _pointVertexEntry = _shaderCache.StagePool.Acquire(vertexSpirv, isVertex: true, out _pointVertexKey);
+                }
+
+                _sources = null;
+                if (allOk)
+                {
+                    Volatile.Write(ref _nativeReady, 1);
+                    _status = ProgramLinkStatus.Success;
+                }
+                else
+                {
+                    Volatile.Write(ref _nativeFailed, 1);
+                    _status = ProgramLinkStatus.Failure;
+                }
 
                 if (allOk && !_isCompute && _info.State.HasValue && _vertexShaderHandle != 0)
                 {
@@ -611,10 +1240,12 @@ internal sealed class MetalProgram : IProgram
             catch (Exception ex)
             {
                 Logger.Warning?.Print(LogClass.Gpu, $"Metal shader compilation exception: {ex.Message}");
+                Volatile.Write(ref _nativeFailed, 1);
                 _status = ProgramLinkStatus.Failure;
             }
             finally
             {
+                _sources = null;
                 Monitor.PulseAll(_compileSync);
             }
         }
@@ -623,15 +1254,18 @@ internal sealed class MetalProgram : IProgram
     private unsafe bool CompileSingleStage(
         byte[] spirv,
         RbxMetalShaderStage stage,
+        bool enablePointSize,
         out ulong shaderHandle,
         out RbxMetalShaderBinding[] bindings,
         out uint firstVbSlot,
-        out bool needsBufferSizes)
+        out bool needsBufferSizes,
+        out int status)
     {
         shaderHandle = 0;
         bindings = Array.Empty<RbxMetalShaderBinding>();
         firstVbSlot = 0;
         needsBufferSizes = false;
+        status = (int)RbxMetalStatus.Ok;
 
         Span<byte> err = stackalloc byte[1024];
         byte[] entryUtf8 = "main\0"u8.ToArray();
@@ -652,13 +1286,16 @@ internal sealed class MetalProgram : IProgram
                 PreciseMath = _preciseMath ? (byte)1 : (byte)0,
                 FlipVertY = stage == RbxMetalShaderStage.Vertex ? (byte)1 : (byte)0,
                 AllowDiscreteSets0To3 = 0,
-                Reserved0 = 0,
+                Reserved0 = (stage == RbxMetalShaderStage.Vertex && enablePointSize) ? MetalRhiNative.ShaderFlagEnablePointSize : (byte)0,
             };
 
-            int status = MetalRhiNative.ShaderCreateSpirv(_device, ref desc, out shaderHandle, errPtr, err.Length);
+            status = MetalRhiNative.ShaderCreateSpirv(_device, ref desc, out shaderHandle, errPtr, err.Length);
             if (status != (int)RbxMetalStatus.Ok || shaderHandle == 0)
             {
-                Logger.Warning?.Print(LogClass.Gpu, $"SPIRV-Cross Metal stage {stage} failed ({status}): {ReadUtf8(err)}");
+                if (status != (int)RbxMetalStatus.ErrCancelled)
+                {
+                    Logger.Warning?.Print(LogClass.Gpu, $"SPIRV-Cross Metal stage {stage} failed ({status}): {ReadUtf8(err)}");
+                }
                 return false;
             }
         }
@@ -878,6 +1515,11 @@ internal sealed class MetalProgram : IProgram
         lock (_compileSync)
         {
             Monitor.PulseAll(_compileSync);
+            ReleaseDeferredStagesLocked();
+            ReleasePointVertexEntryLocked();
+            _sources = null;
+            _failedGraphicsPipelines.Clear();
+
             foreach (ulong pso in _graphicsPipelines.Values)
             {
                 if (pso != 0) MetalRhiNative.PipelineDestroy(_device, pso);
@@ -889,6 +1531,9 @@ internal sealed class MetalProgram : IProgram
 
             ulong vs = Interlocked.Exchange(ref _vertexShaderHandle, 0);
             if (vs != 0) MetalRhiNative.ShaderDestroy(_device, vs);
+
+            ulong vsp = Interlocked.Exchange(ref _vertexPointShaderHandle, 0);
+            if (vsp != 0) MetalRhiNative.ShaderDestroy(_device, vsp);
 
             ulong fs = Interlocked.Exchange(ref _fragmentShaderHandle, 0);
             if (fs != 0) MetalRhiNative.ShaderDestroy(_device, fs);

@@ -33,7 +33,7 @@ inline constexpr uint32_t kBufferSizeSlot               = 29u;
 inline constexpr uint64_t kArgRingChunkBytes            = 4ull * 1024ull * 1024ull;
 inline constexpr uint64_t kUploadRingChunkBytes         = 2ull * 1024ull * 1024ull;
 inline constexpr uint32_t kMaxFramesInFlight            = 2u;
-inline constexpr size_t   kMaxCompiledShaderCache       = 2048u;
+inline constexpr size_t   kMaxCompiledShaderCache       = 4096u;
 
 enum class HeapClass : uint8_t {
     SmallSharedBuffer = 0,

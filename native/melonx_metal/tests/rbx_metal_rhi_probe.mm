@@ -159,6 +159,96 @@ std::vector<uint32_t> BuildFullscreenTriangleVertexSpirv() {
     return b.finish();
 }
 
+std::vector<uint32_t> BuildFullscreenTrianglePointSizeVertexSpirv() {
+    SpirvBuilder b;
+    uint32_t fnMain = b.id();
+    uint32_t varVtxIdx = b.id();
+    uint32_t varOutBlock = b.id();
+    uint32_t tVoid = b.id();
+    uint32_t tFn = b.id();
+    uint32_t tInt = b.id();
+    uint32_t tFloat = b.id();
+    uint32_t tBool = b.id();
+    uint32_t tVec4 = b.id();
+    uint32_t tPerVertex = b.id();
+    uint32_t ptrInInt = b.id();
+    uint32_t ptrOutBlock = b.id();
+    uint32_t ptrOutVec4 = b.id();
+    uint32_t ptrOutFloat = b.id();
+    uint32_t cInt0 = b.id();
+    uint32_t cInt1 = b.id();
+    uint32_t cInt2 = b.id();
+    uint32_t cNeg1 = b.id();
+    uint32_t cPos3 = b.id();
+    uint32_t cZero = b.id();
+    uint32_t cOne = b.id();
+    uint32_t cFour = b.id();
+    uint32_t lbl = b.id();
+    uint32_t idxVal = b.id();
+    uint32_t cmp1 = b.id();
+    uint32_t cmp2 = b.id();
+    uint32_t xVal = b.id();
+    uint32_t yVal = b.id();
+    uint32_t posVec = b.id();
+    uint32_t posPtr = b.id();
+    uint32_t psPtr = b.id();
+
+    auto fbits = [](float f) {
+        uint32_t u = 0;
+        std::memcpy(&u, &f, sizeof(u));
+        return u;
+    };
+
+    b.pushOp(17, {1}); // OpCapability Shader
+    b.pushOp(14, {0, 1}); // OpMemoryModel Logical GLSL450
+    b.pushEntryPoint(0, fnMain, "main", {varVtxIdx, varOutBlock}); // Vertex = 0
+    b.pushOp(71, {varVtxIdx, 11, 42}); // BuiltIn VertexIndex
+    b.pushOp(71, {tPerVertex, 2});     // OpDecorate Block
+    b.pushOp(72, {tPerVertex, 0, 11, 0}); // OpMemberDecorate member 0 BuiltIn Position
+    b.pushOp(72, {tPerVertex, 1, 11, 1}); // OpMemberDecorate member 1 BuiltIn PointSize
+
+    b.pushOp(19, {tVoid});
+    b.pushOp(33, {tFn, tVoid});
+    b.pushOp(21, {tInt, 32, 1});
+    b.pushOp(22, {tFloat, 32});
+    b.pushOp(20, {tBool});
+    b.pushOp(23, {tVec4, tFloat, 4});
+    b.pushOp(30, {tPerVertex, tVec4, tFloat});
+    b.pushOp(32, {ptrInInt, 1, tInt});         // StorageClass Input = 1
+    b.pushOp(32, {ptrOutBlock, 3, tPerVertex}); // StorageClass Output = 3
+    b.pushOp(32, {ptrOutVec4, 3, tVec4});
+    b.pushOp(32, {ptrOutFloat, 3, tFloat});
+
+    b.pushOp(43, {tInt, cInt0, 0});
+    b.pushOp(43, {tInt, cInt1, 1});
+    b.pushOp(43, {tInt, cInt2, 2});
+    b.pushOp(43, {tFloat, cNeg1, fbits(-1.0f)});
+    b.pushOp(43, {tFloat, cPos3, fbits(3.0f)});
+    b.pushOp(43, {tFloat, cZero, fbits(0.0f)});
+    b.pushOp(43, {tFloat, cOne, fbits(1.0f)});
+    b.pushOp(43, {tFloat, cFour, fbits(4.0f)});
+
+    b.pushOp(59, {ptrInInt, varVtxIdx, 1});
+    b.pushOp(59, {ptrOutBlock, varOutBlock, 3});
+
+    b.pushOp(54, {tVoid, fnMain, 0, tFn});
+    b.pushOp(248, {lbl});
+    b.pushOp(61, {tInt, idxVal, varVtxIdx});
+    b.pushOp(170, {tBool, cmp1, idxVal, cInt1});
+    b.pushOp(169, {tFloat, xVal, cmp1, cPos3, cNeg1});
+    b.pushOp(170, {tBool, cmp2, idxVal, cInt2});
+    b.pushOp(169, {tFloat, yVal, cmp2, cPos3, cNeg1});
+    b.pushOp(80, {tVec4, posVec, xVal, yVal, cZero, cOne}); // OpCompositeConstruct
+    b.pushOp(65, {ptrOutVec4, posPtr, varOutBlock, cInt0}); // OpAccessChain gl_Position
+    b.pushOp(62, {posPtr, posVec});
+    b.pushOp(65, {ptrOutFloat, psPtr, varOutBlock, cInt1}); // OpAccessChain gl_PointSize
+    b.pushOp(62, {psPtr, cFour});
+    b.pushOp(253, {});
+    b.pushOp(56, {});
+
+    return b.finish();
+}
+
 std::vector<uint32_t> BuildSolidColorFragmentSpirv() {
     SpirvBuilder b;
     uint32_t fnMain = b.id();
@@ -1344,6 +1434,75 @@ int main() {
         uint32_t lenOut10 = 0u;
         CHECK(rbx_metal_buffer_read(dev, sharedBuf, 0, &lenOut10, sizeof(lenOut10)) == RBX_METAL_OK && lenOut10 == 256u,
               "Tier-2 OpArrayLength 256-element readback mismatch");
+    }
+
+    // 11. PointSize vs Triangle topology regression:
+    //     Switch vertex shaders writing gl_PointSize must strip [[point_size]] by default (reserved0=0)
+    //     so MTLPrimitiveTopologyClassTriangle compiles and draws cleanly, while reserved0=ENABLE_POINT_SIZE
+    //     retains [[point_size]] for MTLPrimitiveTopologyClassPoint with a separate shader cache entry.
+    {
+        std::vector<uint32_t> vsPsSpv = BuildFullscreenTrianglePointSizeVertexSpirv();
+        rbx_metal_shader_t vsPsTri = 0, vsPsPoint = 0;
+        rbx_metal_shader_compile_desc_t psTriDesc{};
+        psTriDesc.spirv_bytes = vsPsSpv.data();
+        psTriDesc.entry_point = "main";
+        psTriDesc.spirv_byte_length = static_cast<uint32_t>(vsPsSpv.size() * 4);
+        psTriDesc.stage = RBX_METAL_STAGE_VERTEX;
+        psTriDesc.allow_discrete_sets_0_to_3 = 1;
+        psTriDesc.reserved0 = 0u;
+        CHECK(rbx_metal_shader_create_spirv(dev, &psTriDesc, &vsPsTri, errBuf, sizeof(errBuf)) == RBX_METAL_OK && vsPsTri != 0,
+              errBuf);
+
+        rbx_metal_memory_stats_t statsAfterTri{};
+        CHECK(rbx_metal_get_memory_stats(dev, &statsAfterTri) == RBX_METAL_OK, "get_memory_stats after tri VS failed");
+
+        rbx_metal_shader_compile_desc_t psPointDesc = psTriDesc;
+        psPointDesc.reserved0 = RBX_METAL_SHADER_FLAG_ENABLE_POINT_SIZE;
+        CHECK(rbx_metal_shader_create_spirv(dev, &psPointDesc, &vsPsPoint, errBuf, sizeof(errBuf)) == RBX_METAL_OK && vsPsPoint != 0,
+              errBuf);
+
+        rbx_metal_memory_stats_t statsAfterPoint{};
+        CHECK(rbx_metal_get_memory_stats(dev, &statsAfterPoint) == RBX_METAL_OK, "get_memory_stats after point VS failed");
+        CHECK(statsAfterPoint.shaders_compiled > statsAfterTri.shaders_compiled,
+              "PointSize shader flag must produce distinct shader cache entry");
+
+        rbx_metal_render_pipeline_desc_t psoPsTriDesc = psoDesc;
+        psoPsTriDesc.binary_archive = 0;
+        psoPsTriDesc.vertex_shader = vsPsTri;
+        psoPsTriDesc.fragment_shader = fs;
+        psoPsTriDesc.topology_class = RBX_METAL_TOPO_CLASS_TRIANGLE;
+        rbx_metal_pipeline_t psoPsTri = 0;
+        CHECK(rbx_metal_render_pipeline_create(dev, &psoPsTriDesc, &psoPsTri, errBuf, sizeof(errBuf)) == RBX_METAL_OK && psoPsTri != 0,
+              errBuf);
+
+        rbx_metal_render_pipeline_desc_t psoPsPointDesc = psoPsTriDesc;
+        psoPsPointDesc.vertex_shader = vsPsPoint;
+        psoPsPointDesc.topology_class = RBX_METAL_TOPO_CLASS_POINT;
+        rbx_metal_pipeline_t psoPsPoint = 0;
+        CHECK(rbx_metal_render_pipeline_create(dev, &psoPsPointDesc, &psoPsPoint, errBuf, sizeof(errBuf)) == RBX_METAL_OK && psoPsPoint != 0,
+              errBuf);
+
+        rbx_metal_render_pass_desc_t psPass = passDesc;
+        psPass.visibility_buffer_enabled = 0;
+        psPass.colors[0].load_action = 1; // Clear to (0,0,0,1)
+        CHECK(rbx_metal_cmd_begin_render_pass(dev, &psPass) == RBX_METAL_OK, "PointSize tri pass begin failed");
+        CHECK(rbx_metal_cmd_set_render_pipeline(dev, psoPsTri) == RBX_METAL_OK, "PointSize tri set_pso failed");
+        CHECK(rbx_metal_cmd_set_viewports(dev, &vp, 1) == RBX_METAL_OK, "PointSize tri viewport failed");
+        CHECK(rbx_metal_cmd_set_scissors(dev, &sc, 1) == RBX_METAL_OK, "PointSize tri scissor failed");
+        CHECK(rbx_metal_cmd_draw(dev, RBX_METAL_PRIM_TRIANGLE, 0, 3, 1, 0) == RBX_METAL_OK, "PointSize tri draw failed");
+        CHECK(rbx_metal_cmd_end_render_pass(dev) == RBX_METAL_OK, "PointSize tri end_pass failed");
+
+        std::vector<uint8_t> psPixels(64u * 64u * 4u, 0u);
+        CHECK(rbx_metal_texture_readback_2d(dev, rtTex, 0, 0, 64, 64, 64u * 4u, psPixels.data(), psPixels.size()) == RBX_METAL_OK,
+              "PointSize tri readback failed");
+        CHECK(std::abs(int(psPixels[0]) - 64) <= 2 && std::abs(int(psPixels[1]) - 128) <= 2 &&
+              std::abs(int(psPixels[2]) - 191) <= 2 && psPixels[3] == 255,
+              "PointSize tri rendered color readback mismatch");
+
+        rbx_metal_pipeline_destroy(dev, psoPsPoint);
+        rbx_metal_pipeline_destroy(dev, psoPsTri);
+        rbx_metal_shader_destroy(dev, vsPsPoint);
+        rbx_metal_shader_destroy(dev, vsPsTri);
     }
 
     rbx_metal_memory_stats_t statsBeforeDedup{};

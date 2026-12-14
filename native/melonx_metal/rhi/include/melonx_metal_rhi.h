@@ -390,6 +390,8 @@ typedef struct rbx_metal_shader_binding_t {
     uint32_t array_size;
 } rbx_metal_shader_binding_t;
 
+#define RBX_METAL_SHADER_FLAG_ENABLE_POINT_SIZE 1u
+
 typedef struct rbx_metal_shader_compile_desc_t {
     const void     *spirv_bytes;
     const char     *entry_point;
@@ -401,7 +403,7 @@ typedef struct rbx_metal_shader_compile_desc_t {
     uint8_t         precise_math;     /* 1 = MTLMathModeSafe (Hogwarts Inf/NaN preservation) */
     uint8_t         flip_vert_y;
     uint8_t         allow_discrete_sets_0_to_3;
-    uint8_t         reserved0;
+    uint8_t         reserved0;        /* bit 0 = RBX_METAL_SHADER_FLAG_ENABLE_POINT_SIZE (emit [[point_size]] for Point topology only) */
 } rbx_metal_shader_compile_desc_t;
 
 typedef struct rbx_metal_vertex_attrib_t {

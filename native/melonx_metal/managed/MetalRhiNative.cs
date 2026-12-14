@@ -574,6 +574,7 @@ internal static unsafe class MetalRhiNative
 {
     private const string LibraryName = "RewindBoxMetalRhi";
     internal const uint ExpectedAbiVersion = 2u;
+    internal const byte ShaderFlagEnablePointSize = 1;
 
     [DllImport(LibraryName, EntryPoint = "rbx_metal_abi_version", CallingConvention = CallingConvention.Cdecl)]
     internal static extern uint AbiVersion();
