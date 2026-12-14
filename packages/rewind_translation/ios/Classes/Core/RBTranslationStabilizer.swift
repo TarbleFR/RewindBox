@@ -65,17 +65,31 @@ public struct RBTranslationStabilizer: Sendable {
 
                 // Quality-gated stability lock:
                 // 1. Identical source text ALWAYS keeps the already-validated translation (zero churn).
-                // 2. When replacing a provisional mid-scroll pass (`replaceProvisional`), accept a
+                // 2. Never let a shorter partial/truncated OCR subset overwrite a clean complete translation.
+                // 3. When an RPG dialogue box scrolls to new lines (even carrying 2-4 previous lines over),
+                //    always replace with the new settled reading instead of locking onto the old page.
+                // 4. When replacing a provisional mid-scroll pass (`replaceProvisional`), accept a
                 //    genuinely more complete or cleaner settled reading, but NEVER let a degraded/shorter
                 //    OCR pass overwrite a clean complete translation!
-                // 3. On high-similarity OCR jitter (e.g. punctuation drift or single-char noise on the
+                // 5. On high-similarity OCR jitter (e.g. punctuation drift or single-char noise on the
                 //    same static dialogue), keep the existing translation unless the new reading is
                 //    strictly more complete OR meaningfully higher quality/confidence.
-                // 4. Even when heavy OCR corruption drops similarity into [0.35, 0.65), NEVER let a
+                // 6. Even when heavy OCR corruption drops similarity into [0.35, 0.65), NEVER let a
                 //    low-quality corrupted pass overwrite a clean previously validated dialogue!
                 let keepPreviousText: Bool
                 if sameText && !forceReplace {
                     keepPreviousText = true
+                } else if !forceReplace
+                    && previous.qualityScore >= 0.72
+                    && Self.isTruncatedSubsetOfPrevious(previous: prevNorm, candidate: candNorm)
+                    && candidate.qualityScore <= previous.qualityScore + 0.05
+                {
+                    keepPreviousText = true
+                } else if !forceReplace
+                    && Self.isScrolledOrDifferentDialogue(previous: prevNorm, candidate: candNorm)
+                    && candidate.qualityScore >= 0.62
+                {
+                    keepPreviousText = false
                 } else if replaceProvisional && !forceReplace {
                     let degradedProvisionalFollowup = (candNorm.count + 4 < prevNorm.count && candidate.qualityScore <= previous.qualityScore + 0.04)
                         || (previous.qualityScore >= 0.78 && candidate.qualityScore < previous.qualityScore - 0.10)
@@ -318,6 +332,121 @@ public struct RBTranslationStabilizer: Sendable {
 
     private func normalizedComparison(_ text: String) -> String {
         RBTranslationCache.normalizeTextForKey(text).lowercased()
+    }
+
+    private static func normalizedWordTokens(_ text: String) -> [String] {
+        let norm = RBTranslationCache.normalizeTextForKey(text).lowercased()
+        let rawTokens = norm.split { ch in
+            !(ch.isLetter || ch.isNumber)
+        }
+        return rawTokens.compactMap { sub in
+            let s = String(sub)
+            return s.count >= 2 ? s : nil
+        }
+    }
+
+    private static func boundedEditDistance(_ a: String, _ b: String, limit: Int = 2) -> Int {
+        let aChars = Array(a)
+        let bChars = Array(b)
+        let m = aChars.count
+        let n = bChars.count
+        if abs(m - n) > limit { return limit + 1 }
+        if m == 0 { return n }
+        if n == 0 { return m }
+        var prev = Array(0...n)
+        var curr = [Int](repeating: 0, count: n + 1)
+        for i in 1...m {
+            curr[0] = i
+            var rowMin = curr[0]
+            for j in 1...n {
+                let cost = (aChars[i - 1] == bChars[j - 1]) ? 0 : 1
+                let val = min(min(prev[j] + 1, curr[j - 1] + 1), prev[j - 1] + cost)
+                curr[j] = val
+                if val < rowMin { rowMin = val }
+            }
+            if rowMin > limit { return limit + 1 }
+            swap(&prev, &curr)
+        }
+        return prev[n]
+    }
+
+    private static func tokenPairDiffCount(_ a: [String], _ b: [String]) -> Int {
+        let minCount = min(a.count, b.count)
+        let commonPrefix = zip(a, b).prefix { $0 == $1 }.count
+        var freqA: [String: Int] = [:]
+        for tok in a { freqA[tok, default: 0] += 1 }
+        var matched = 0
+        for tok in b {
+            if let rem = freqA[tok], rem > 0 {
+                matched += 1
+                freqA[tok] = rem - 1
+            }
+        }
+        let bagDiff = max(a.count, b.count) - matched
+        let lengthGap = abs(a.count - b.count)
+        return max(bagDiff, lengthGap + (minCount - min(minCount, commonPrefix) > 2 ? 1 : 0))
+    }
+
+    /// Returns true when an RPG dialogue box genuinely scrolled or advanced to a new page even though
+    /// several carry-over lines from the previous page remain on screen (preventing carry-over similarity
+    /// from blocking translation of the new dialogue).
+    public static func isScrolledOrDifferentDialogue(previous: String, candidate: String) -> Bool {
+        let prevWords = normalizedWordTokens(previous)
+        let candWords = normalizedWordTokens(candidate)
+        guard prevWords.count >= 4, candWords.count >= 4 else { return false }
+
+        let prevOpen = Array(prevWords.prefix(2))
+        let candOpen = Array(candWords.prefix(2))
+        let openHasOverlap = prevOpen.contains { candOpen.contains($0) }
+        if !openHasOverlap && tokenPairDiffCount(prevWords, candWords) >= 2 {
+            // Wait: if candidate is purely a truncated tail fragment of previous (no new words at end),
+            // let `isTruncatedSubsetOfPrevious` guard it instead of classifying as a scrolled new page.
+            if !isTruncatedSubsetOfPrevious(previous: previous, candidate: candidate) {
+                return true
+            }
+        }
+
+        let prevClose = Array(prevWords.suffix(2))
+        let candClose = Array(candWords.suffix(2))
+        let closeHasOverlap = prevClose.contains { candClose.contains($0) }
+        if !closeHasOverlap {
+            let closeIsSingleCharTypo = zip(prevClose, candClose).allSatisfy { p, c in
+                boundedEditDistance(p, c, limit: 1) <= 1
+            }
+            if !closeIsSingleCharTypo {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func isTruncatedSubsetOfPrevious(previous: String, candidate: String) -> Bool {
+        let prevNorm = RBTranslationCache.normalizeTextForKey(previous).lowercased()
+        let candNorm = RBTranslationCache.normalizeTextForKey(candidate).lowercased()
+        guard candNorm.count + 8 < prevNorm.count else { return false }
+        let prevWords = normalizedWordTokens(previous)
+        let candWords = normalizedWordTokens(candidate)
+        guard candWords.count >= 2, candWords.count < prevWords.count else { return false }
+
+        var prevIndex = 0
+        var inOrderMatches = 0
+        for cw in candWords {
+            var search = prevIndex
+            var found = false
+            while search < prevWords.count {
+                if prevWords[search] == cw || (cw.count >= 4 && boundedEditDistance(prevWords[search], cw, limit: 1) <= 1) {
+                    inOrderMatches += 1
+                    prevIndex = search + 1
+                    found = true
+                    break
+                }
+                search += 1
+            }
+            if !found && prevWords.contains(cw) {
+                inOrderMatches += 1
+            }
+        }
+        return Double(inOrderMatches) / Double(candWords.count) >= 0.75
     }
 
     /// Character-bigram Sørensen–Dice similarity in `[0, 1]`, script-agnostic (Latin, CJK, Cyrillic, Arabic).

@@ -234,13 +234,14 @@ public enum RBTranslationTextGrouper {
             }
         }
 
-        // Leading comma or semicolon glued directly to a short word (",Oros", ";foo") is watermark/OCR noise.
+        // Leading comma or semicolon glued directly to or separated by a space from a short word
+        // (",Oros", ", Oros", ";foo") or standalone trailing-hyphen watermark fragments ("Super-") are OCR noise.
         let tokens = trimmed.split(whereSeparator: \.isWhitespace)
         guard !tokens.isEmpty else { return true }
-        if tokens.count <= 2,
-           let firstTok = tokens.first,
-           RBTranslationVisionEngine.hasLeadingStrayPunctuation(String(firstTok))
-        {
+        if RBTranslationVisionEngine.hasLeadingStrayPunctuationPhrase(trimmed) {
+            return true
+        }
+        if tokens.count == 1 && trimmed.hasSuffix("-") && !trimmed.hasSuffix("--") {
             return true
         }
 
@@ -628,20 +629,11 @@ public enum RBTranslationTextGrouper {
             }
         }
 
-        // Preserve explicit top-bar navigation buttons & mode headers ("◀◀ BACK", "44 BACK",
-        // "1 Player Game", "1P Mode", "Player Select", "Mode Select") even in the top strip.
+        // Preserve explicit top-bar navigation buttons & mode headers ("◀◀ BACK", "44 BACK", "44BACK",
+        // "4 4 BACK", "II BACK", "1 Player Game", "1P Mode", "Player Select", "Mode Select") even in the top strip.
         let navButtonWords: Set<String> = ["back", "return", "exit", "cancel", "close", "skip", "next", "prev"]
-        if rawTokens.count <= 2,
-           let lastNav = rawTokens.last?.trimmingCharacters(in: CharacterSet(charactersIn: ".,!?;()[]{}<>◀◄▶►«»\"'")).lowercased(),
-           navButtonWords.contains(lastNav)
-        {
-            if rawTokens.count == 1 {
-                return false
-            }
-            let prefixClean = rawTokens[0].trimmingCharacters(in: CharacterSet(charactersIn: "<>◀◄▶►«» "))
-            if prefixClean.isEmpty || prefixClean == "44" || prefixClean == "4" || prefixClean == "<<" || prefixClean == ">>" {
-                return false
-            }
+        if stripNavArrowPrefix(trimmed, allowedNavWords: navButtonWords) != nil {
+            return false
         }
         let lowerForModeHeader = trimmed.lowercased()
         if (lowerForModeHeader.contains("player game")
@@ -722,7 +714,9 @@ public enum RBTranslationTextGrouper {
             } else if allUpper && clean.count <= 10 {
                 shortAllCapsCount += 1
             } else if asciiLetters.contains(where: \.isLowercase) {
-                if clean.count <= 3 && !hudMenuCompanionAllowlist.contains(lower) {
+                if inTopHUDBand && overlayBox.maxY <= 0.15 && isLikelyGaugeBarNoiseWord(lower) {
+                    shortLowerTailCount += 1
+                } else if clean.count <= 3 && !hudMenuCompanionAllowlist.contains(lower) {
                     shortLowerTailCount += 1
                 } else if clean.count >= 3 {
                     longMixedCaseProseWords += 1
@@ -811,6 +805,61 @@ public enum RBTranslationTextGrouper {
         }
 
         return false
+    }
+
+    private static func isLikelyGaugeBarNoiseWord(_ cleanLower: String) -> Bool {
+        guard cleanLower.count >= 4, cleanLower.count <= 10 else { return false }
+        guard !hudMenuCompanionAllowlist.contains(cleanLower) else { return false }
+        guard cleanLower.allSatisfy({ $0.isASCII && $0.isLetter && $0.isLowercase }) else { return false }
+        let distinct = Set(cleanLower)
+        if distinct.count <= 2 {
+            return true
+        }
+        return distinct.count <= 3 && cleanLower.allSatisfy { "ilmnuvr".contains($0) }
+    }
+
+    private static let navArrowNoiseTokens: Set<String> = [
+        "44", "4", "ii", "11", "aa", "<<", ">>", "<", ">",
+    ]
+
+    private static func isNavArrowNoiseToken(_ token: String) -> Bool {
+        let trimmed = token.trimmingCharacters(in: CharacterSet(charactersIn: ".,!?;()[]{}<>◀◄▶►«»\"' "))
+        if trimmed.isEmpty {
+            return true
+        }
+        return navArrowNoiseTokens.contains(trimmed.lowercased())
+    }
+
+    /// Strips 1-token glued (`"44BACK"`, `"<BACK"`, `"◀◀BACK"`), 2-token (`"44 BACK"`, `"II BACK"`,
+    /// `"11 BACK"`, `"AA BACK"`), or 3-token (`"4 4 BACK"`, `"◀ ◀ BACK"`) navigation arrow artifacts
+    /// from top-bar buttons so `"BACK"` translates cleanly to `"Retour"`.
+    private static func stripNavArrowPrefix(_ raw: String, allowedNavWords: Set<String>) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let parts = trimmed.split(whereSeparator: \.isWhitespace).map(String.init)
+        let trimPunct = CharacterSet(charactersIn: ".,!?;()[]{}<>◀◄▶►«»\"'")
+        if parts.count == 1 {
+            let token = parts[0]
+            let lower = token.lowercased()
+            let directClean = token.trimmingCharacters(in: trimPunct)
+            if allowedNavWords.contains(directClean.lowercased()) {
+                return directClean
+            }
+            for nav in allowedNavWords where lower.hasSuffix(nav) && token.count > nav.count {
+                let prefix = String(token.dropLast(nav.count))
+                if isNavArrowNoiseToken(prefix) {
+                    return String(token.suffix(nav.count))
+                }
+            }
+            return nil
+        }
+        if parts.count == 2 || parts.count == 3 {
+            let lastClean = parts[parts.count - 1].trimmingCharacters(in: trimPunct)
+            guard allowedNavWords.contains(lastClean.lowercased()) else { return nil }
+            let allPrefixesValid = parts.dropLast().allSatisfy { isNavArrowNoiseToken($0) }
+            return allPrefixesValid ? lastClean : nil
+        }
+        return nil
     }
 
     private static func isMultiplierOrPlayerBadge(_ token: String) -> Bool {
@@ -1048,7 +1097,8 @@ public enum RBTranslationTextGrouper {
                         screenIndex: orig.screenIndex,
                         screenOutputRect: orig.screenOutputRect,
                         screenSourceRect: orig.screenSourceRect,
-                        foregroundProminence: orig.foregroundProminence
+                        foregroundProminence: orig.foregroundProminence,
+                        alternativeTexts: orig.alternativeTexts
                     )
                 }
             }
@@ -1544,7 +1594,7 @@ public enum RBTranslationTextGrouper {
             && overlapY >= minH * 0.55
         let baselineContained = overlapY >= minH * 0.68
             && abs(a.maxY - b.maxY) <= maxH * 0.22
-            && abs(a.midY - b.midY) <= maxH * 0.36
+            && abs(a.midY - b.midY) <= minH * 0.44
         return centerAligned || baselineContained
     }
 
@@ -1751,16 +1801,8 @@ public enum RBTranslationTextGrouper {
 
     private static func stripLeadingNavArrowArtifact(_ raw: String, screenBox: CGRect) -> String {
         guard screenBox.maxY <= 0.22 else { return raw }
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        let parts = trimmed.split(whereSeparator: \.isWhitespace).map(String.init)
-        guard parts.count == 2 else { return raw }
         let navWords: Set<String> = ["back", "return", "exit", "cancel", "close"]
-        guard navWords.contains(parts[1].lowercased()) else { return raw }
-        let prefix = parts[0].trimmingCharacters(in: CharacterSet(charactersIn: "<>◀◄▶►«» "))
-        if prefix.isEmpty || prefix == "44" || prefix == "4" || prefix == "<<" || prefix == ">>" {
-            return parts[1]
-        }
-        return raw
+        return stripNavArrowPrefix(raw, allowedNavWords: navWords) ?? raw
     }
 
     /// Strict transitive reading-order sort: sorts deterministically by vertical center, groups ONLY
@@ -2418,18 +2460,27 @@ public enum RBTranslationTextGrouper {
         let leftTrim = left.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let rightTrim = right.text.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        // Never glue a key:value settings label ("LEVEL :", "STOCK :") onto its separate value column ("EASY", "3").
-        if (leftTrim.hasSuffix(":") || leftTrim.hasSuffix("：")) && gapX > avgH * 0.65 {
+        // Never glue a key:value settings label ("LEVEL :", "STOCK :", "LEVEL ·") onto its separate value column ("EASY", "3").
+        if (leftTrim.hasSuffix(":") || leftTrim.hasSuffix("：") || leftTrim.hasSuffix("·")
+            || rightTrim.hasPrefix(":") || rightTrim.hasPrefix("：") || rightTrim.hasPrefix("·"))
+            && gapX > avgH * 0.55
+        {
             return false
         }
 
-        // Never glue an ALL-CAPS standalone menu command ("OPTION", "DATA", "BACK") onto a Title-Case
-        // background logo fragment ("Smash", "Super") across a visible gap, while still allowing
+        // Guard against sentence-ending fragments on one row stealing tokens from the next tightly stacked row.
+        if endsWithSentenceTerminator(leftTrim) && gapX > avgH * 0.85 && rb.midY > lb.midY + minH * 0.16 {
+            return false
+        }
+
+        // Never glue an ALL-CAPS standalone menu command ("OPTION", "DATA", "BACK", "VS MODE") onto a
+        // Title-Case background logo fragment ("Smash", "Super") across a visible gap, while still allowing
         // normal lowercase prose continuations after an ALL-CAPS word ("START to begin", "COO is awake").
-        let leftAllCapsWord = isAllCapsLatin(leftTrim) && !leftTrim.contains(" ")
+        let leftWordCount = leftTrim.split(whereSeparator: \.isWhitespace).count
+        let leftAllCapsCommand = isAllCapsLatin(leftTrim) && leftWordCount <= 2
         let rightStartsUpper = rightTrim.first(where: \.isLetter)?.isUppercase ?? false
         let rightHasLower = rightTrim.contains(where: { $0.isLetter && $0.isLowercase })
-        if leftAllCapsWord && rightStartsUpper && rightHasLower && gapX > avgH * 0.65 {
+        if leftAllCapsCommand && rightStartsUpper && rightHasLower && gapX > avgH * 0.65 {
             return false
         }
 

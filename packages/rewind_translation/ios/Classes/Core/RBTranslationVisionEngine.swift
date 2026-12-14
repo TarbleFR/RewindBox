@@ -119,7 +119,11 @@ public struct RBTranslationVisionEngine: Sendable {
             self.pixels = buf
         }
 
-        func sampleProminence(screenBox: CGRect, screen: RBTranslationScreenRegion) -> PixelProminence {
+        func sampleProminence(
+            screenBox: CGRect,
+            screen: RBTranslationScreenRegion,
+            visualProfile: RBTranslationVisualProfile = .textured3D
+        ) -> PixelProminence {
             guard screen.rotationSteps == 0 else { return .full }
             let unit = CGRect(x: 0, y: 0, width: 1, height: 1)
             let bufRect = CGRect(
@@ -130,8 +134,10 @@ public struct RBTranslationVisionEngine: Sendable {
             ).intersection(unit)
             guard !bufRect.isNull, bufRect.width > 0.002, bufRect.height > 0.002 else { return .full }
 
-            // Scan tight glyph bounds for true foreground stroke peak (p98 avoids 1-pixel speckles while
-            // never missing thin retro font strokes).
+            // Scan tight glyph bounds for true foreground stroke peak.
+            // On `.textured3D`, use the 92nd percentile so 2-5% border pixel bleed from adjacent bright
+            // icons/buttons cannot inflate dim background watermarks (`Naz`, `,Oros`, `Super-`), while
+            // keeping 98th percentile on `.retroPixel2D` for crisp 1px bitmap strokes.
             let tx0 = max(0, min(width - 1, Int(floor(bufRect.minX * CGFloat(width)))))
             let tx1 = max(tx0, min(width - 1, Int(ceil(bufRect.maxX * CGFloat(width))) - 1))
             let ty0 = max(0, min(height - 1, Int(floor(bufRect.minY * CGFloat(height)))))
@@ -158,7 +164,8 @@ public struct RBTranslationVisionEngine: Sendable {
             guard !tightValues.isEmpty else { return .full }
             tightValues.sort()
             let p02Idx = min(tightValues.count - 1, max(0, (tightValues.count * 2) / 100))
-            let peakIdx = min(tightValues.count - 1, max(0, (tightValues.count * 98) / 100))
+            let peakPercentile = (visualProfile == .textured3D) ? 92 : 98
+            let peakIdx = min(tightValues.count - 1, max(0, (tightValues.count * peakPercentile) / 100))
             let p02 = tightValues[p02Idx]
             let peak = tightValues[peakIdx]
             let tightSpan = max(0, peak - p02)
@@ -254,6 +261,22 @@ public struct RBTranslationVisionEngine: Sendable {
         "en", "ja", "zh-Hans", "zh-Hant", "ko", "fr", "de", "es", "it", "pt", "ru",
     ]
     private static let controllerButtonLetters: Set<String> = ["A", "B", "X", "Y", "L", "R", "Z"]
+    private static let buttonConfusionGlyphs: Set<String> = ["1", "0", "8", "7", "!", "|", "/", "?", "i", "l", "I", "¡"]
+    private static let buttonSlotVerbs: Set<String> = ["press", "hold", "push", "tap", "hit"]
+    private static let standaloneHonorificWords: Set<String> = [
+        "sir", "lord", "lady", "master", "mistress", "king", "queen", "prince", "princess",
+        "captain", "general", "commander", "chief", "elder",
+        "mr", "mrs", "ms", "miss", "dr", "prof",
+    ]
+    private static let knownProseAcronymsAndButtons: Set<String> = [
+        "hp", "mp", "sp", "lv", "xp", "exp", "vs", "ok", "start", "select", "home",
+        "plus", "minus", "ctrl", "shift", "esc", "alt", "tab", "snes", "nes", "n64",
+        "gba", "gbc", "nds", "3ds", "psp", "ps1", "ps2", "ps3", "rpg", "fps", "cpu",
+        "gpu", "ram", "rom", "bgm", "sfx", "hud", "ui", "ai", "ko", "tv", "pc",
+        "usa", "eur", "jpn", "pal", "ntsc", "all", "not", "now", "yes", "end", "new",
+        "out", "off", "one", "two", "you", "the", "and", "for", "but", "war", "god",
+        "man", "day", "way", "top", "low", "max", "min", "enix", "hal", "sega", "sony",
+    ]
 
     public init() {}
 
@@ -440,7 +463,8 @@ public struct RBTranslationVisionEngine: Sendable {
         guard let enhancedCrop = Self.makeContrastEnhancedROICrop(
             from: frame.payload,
             normalizedBufferROI: bufferROI,
-            verticallyFlipped: frame.verticallyFlipped
+            verticallyFlipped: frame.verticallyFlipped,
+            verticalAspectBoost: frame.visualProfile == .retroPixel2D ? 1.32 : 1.24
         ) else {
             return OCRResult(lines: [], detectedLanguage: sessionDominantLanguage, elapsedMs: 0, isLocalizedROI: true)
         }
@@ -785,6 +809,13 @@ public struct RBTranslationVisionEngine: Sendable {
             let rawString = chosen.string
             let text = rawString.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { continue }
+            var alternativeTexts: [String] = []
+            alternativeTexts.reserveCapacity(candidates.count)
+            for candidate in candidates {
+                let cText = candidate.string.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !cText.isEmpty, cText != text, !alternativeTexts.contains(cText) else { continue }
+                alternativeTexts.append(cText)
+            }
 
             func mapVisionBoxToScreen(_ vBox: CGRect) -> CGRect {
                 let localTopLeftBox = RBTranslationTextGrouper.visionToTopLeft(vBox)
@@ -826,7 +857,11 @@ public struct RBTranslationVisionEngine: Sendable {
                         break
                     }
                     let screenBox = mapVisionBoxToScreen(rect)
-                    let prom = rgbGrid?.sampleProminence(screenBox: screenBox, screen: screen) ?? .full
+                    let prom = rgbGrid?.sampleProminence(
+                        screenBox: screenBox,
+                        screen: screen,
+                        visualProfile: visualProfile
+                    ) ?? .full
                     samples.append(WordBoxSample(text: word, screenNormalizedBox: screenBox, prominence: prom))
                 }
                 if allMapped, !samples.isEmpty {
@@ -850,7 +885,8 @@ public struct RBTranslationVisionEngine: Sendable {
                                 screenIndex: intact.screenIndex,
                                 screenOutputRect: intact.screenOutputRect,
                                 screenSourceRect: intact.screenSourceRect,
-                                foregroundProminence: intact.foregroundProminence
+                                foregroundProminence: intact.foregroundProminence,
+                                alternativeTexts: alternativeTexts
                             )
                         )
                     } else {
@@ -883,7 +919,11 @@ public struct RBTranslationVisionEngine: Sendable {
             }
 
             let screenTopLeftBox = observationScreenBox
-            let prominence = rgbGrid?.sampleProminence(screenBox: screenTopLeftBox, screen: screen) ?? .full
+            let prominence = rgbGrid?.sampleProminence(
+                screenBox: screenTopLeftBox,
+                screen: screen,
+                visualProfile: visualProfile
+            ) ?? .full
             // Drop very dim low-contrast background watermark fragments (e.g. dark wallpaper logos "SMASH" / ",Bros").
             if prominence.isDimBackgroundWatermark {
                 continue
@@ -896,7 +936,8 @@ public struct RBTranslationVisionEngine: Sendable {
                     screenIndex: screen.screenIndex,
                     screenOutputRect: screen.outputRect,
                     screenSourceRect: screen.sourceRect,
-                    foregroundProminence: prominence.normalized
+                    foregroundProminence: prominence.normalized,
+                    alternativeTexts: alternativeTexts
                 )
             )
         }
@@ -944,12 +985,36 @@ public struct RBTranslationVisionEngine: Sendable {
         return letters.count >= 2 && letters.allSatisfy(\.isUppercase) && token.count <= 10
     }
 
+    private static let legitimateShortColonSettingValues: Set<String> = [
+        "on", "no", "1p", "2p", "3p", "4p", "vs", "ok", "up", "hi", "lo", "ex", "pc", "ai", "2d", "3d",
+    ]
+
+    private static func isTrailingSettingIconNoise(prefix: [WordBoxSample], trailing: String) -> Bool {
+        guard !prefix.isEmpty, prefix.count <= 2 else { return false }
+        let prefixJoined = prefix.map(\.text).joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard prefixJoined.hasSuffix(":") || prefixJoined.hasSuffix("：") else { return false }
+        let body = prefixJoined.dropLast().trimmingCharacters(in: .whitespacesAndNewlines)
+        let bodyLetters = body.filter(\.isLetter)
+        guard bodyLetters.count >= 3, bodyLetters.allSatisfy({ $0.isASCII && $0.isUppercase }) else {
+            return false
+        }
+        let cleaned = trailing.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty, cleaned.count <= 2 else { return false }
+        let lower = cleaned.lowercased()
+        if legitimateShortColonSettingValues.contains(lower) {
+            return false
+        }
+        let iconOrNoiseChars = Set("<>•●▪▫○◆◇@*_~^-+=|/\\!?ocOlIx")
+        return cleaned.allSatisfy { $0.isNumber || iconOrNoiseChars.contains($0) }
+    }
+
     /// Pure testable helper splitting a multi-word Vision observation using exact per-word bounding boxes
     /// and clean-frame pixel prominence:
     /// 1. Drops dim decorative background watermark words fused onto bright foreground labels
     ///    (`OPTION Smash P` -> `OPTION`, `Se VS uper Mode` -> `VS Mode`).
     /// 2. Splits words separated by wide inter-cell / inter-column gaps (`YOSHI  KIRBY  FOX`).
-    /// 3. Isolates labels from trailing numeric/corrupted score counters (`Total High Score` | `00000001000`).
+    /// 3. Isolates labels from trailing numeric/corrupted score counters (`Total High Score` | `00000001000`)
+    ///    and trailing life/stock icon noise after ALL-CAPS setting keys (`STOCK : <` -> `STOCK :`).
     public static func splitWordSamplesIntoLines(
         _ samples: [WordBoxSample],
         confidence: Float,
@@ -968,31 +1033,37 @@ public struct RBTranslationVisionEngine: Sendable {
             if sample.prominence.isDimBackgroundWatermark {
                 return false
             }
-            if visualProfile == .textured3D
-                && maxContrast >= 120
-                && sample.prominence.p95MaxChannel < 118
-                && Double(sample.prominence.contrastSpan) < Double(maxContrast) * 0.52
-            {
-                return false
+            if visualProfile == .textured3D && maxContrast >= 120 {
+                let isDimSibling = (sample.prominence.p95MaxChannel < 118
+                    && Double(sample.prominence.contrastSpan) < Double(maxContrast) * 0.52)
+                    || (maxContrast >= 135
+                        && sample.prominence.p95MaxChannel < 138
+                        && Double(sample.prominence.contrastSpan) < Double(maxContrast) * 0.56)
+                if isDimSibling {
+                    return false
+                }
             }
             return true
         }
         guard !filtered.isEmpty else { return [] }
 
         // 2. Partition into horizontally contiguous sub-lines ONLY when word gaps genuinely indicate
-        //    distinct grid cells/columns (`YOSHI  KIRBY  FOX`). Never shatter normal single-observation
-        //    prose on tight cap/x-height/descender height differences (`"I"` vs `"am"`, `"help"` vs `"you"`)
-        //    or wide retro monospace word spacing (`0.036..0.055` on SNES/GBA/MD bitmap fonts).
+        //    distinct grid cells/columns (`YOSHI  KIRBY  FOX`) or key:value pairs (`LEVEL : EASY`).
+        //    Tight vertical tolerance (`sameObservationRow`) also prevents Y-adjacent tight retro
+        //    dialogue lines from stealing words across rows (`Y Button` + `letter`).
         var groups: [[WordBoxSample]] = [[filtered[0]]]
         for word in filtered.dropFirst() {
-            guard let prev = groups[groups.count - 1].last else {
+            let currentGroup = groups[groups.count - 1]
+            guard let prev = currentGroup.last else {
                 groups.append([word])
                 continue
             }
+            let prevGroupPrevText = currentGroup.count >= 2 ? currentGroup[currentGroup.count - 2].text : nil
             let pb = prev.screenNormalizedBox
             let nb = word.screenNormalizedBox
-            let avgH = (pb.height + nb.height) * 0.5
+            let minH = min(pb.height, nb.height)
             let maxH = max(pb.height, nb.height)
+            let avgH = (pb.height + nb.height) * 0.5
             let gapX = nb.minX - pb.maxX
             let bothShortAllCaps = isAllCapsSingleWord(prev.text) && isAllCapsSingleWord(word.text)
             let isKnownCapsCompound: Bool = {
@@ -1010,9 +1081,16 @@ public struct RBTranslationVisionEngine: Sendable {
             let splitGap: CGFloat = (bothShortAllCaps && !isKnownCapsCompound)
                 ? max(avgH * 0.85, 0.024)
                 : proseGapThreshold
+            let isKeyValueColonSplit = (prev.text.hasSuffix(":")
+                || prev.text.hasSuffix("：")
+                || ((prev.text == ":" || prev.text == "：" || prev.text == "·")
+                    && (prevGroupPrevText.map(isAllCapsSingleWord) ?? false)))
+                && gapX > avgH * 0.50
             let verticalOverlap = min(pb.maxY, nb.maxY) - max(pb.minY, nb.minY)
-            let sameObservationRow = abs(pb.midY - nb.midY) <= maxH * 0.90 || verticalOverlap >= 0
-            if !sameObservationRow || gapX > splitGap || gapX < -maxH * 0.65 {
+            let sameObservationRow =
+                (minH > 0 && abs(pb.midY - nb.midY) <= minH * 0.45 && verticalOverlap >= minH * 0.25)
+                || (minH > 0 && gapX <= avgH * 0.65 && abs(pb.midY - nb.midY) <= maxH * 0.48 && verticalOverlap >= minH * 0.15)
+            if !sameObservationRow || isKeyValueColonSplit || gapX > splitGap || gapX < -maxH * 0.65 {
                 groups.append([word])
             } else {
                 groups[groups.count - 1].append(word)
@@ -1020,20 +1098,26 @@ public struct RBTranslationVisionEngine: Sendable {
         }
 
         // 3. Strip trailing numeric / corrupted score counters (`Total High Score 00000001000` -> `Total High Score`)
-        //    so the original crisp score digits remain completely uncovered and untouched.
+        //    and trailing icon/digit noise on colon-terminated setting labels (`STOCK : <` -> `STOCK :`)
+        //    so original crisp score digits and life icons remain completely uncovered and untouched.
         var output: [RBRecognizedLine] = []
         output.reserveCapacity(groups.count)
         for var group in groups {
-            while group.count >= 2, let last = group.last, isTrailingNumericOrCorruptedScoreToken(last.text) {
-                let prefixText = group.dropLast().map(\.text).joined(separator: " ")
-                let prefixLetters = prefixText.filter(\.isLetter).count
-                // Only split off a trailing score counter when the preceding label is genuine words (>= 4 letters)
-                // and not a sentence ending in a year or period.
-                if prefixLetters >= 4 && !prefixText.contains(where: { ".!?".contains($0) }) {
+            while group.count >= 2, let last = group.last {
+                let prefixSamples = Array(group.dropLast())
+                if isTrailingSettingIconNoise(prefix: prefixSamples, trailing: last.text) {
                     group.removeLast()
-                } else {
-                    break
+                    continue
                 }
+                if isTrailingNumericOrCorruptedScoreToken(last.text) {
+                    let prefixText = prefixSamples.map(\.text).joined(separator: " ")
+                    let prefixLetters = prefixText.filter(\.isLetter).count
+                    if prefixLetters >= 4 && !prefixText.contains(where: { ".!?".contains($0) }) {
+                        group.removeLast()
+                        continue
+                    }
+                }
+                break
             }
             guard let first = group.first else { continue }
             var unionBox = first.screenNormalizedBox
@@ -1106,10 +1190,31 @@ public struct RBTranslationVisionEngine: Sendable {
         let tokens = trimmed.split(whereSeparator: \.isWhitespace).map(String.init)
         guard !tokens.isEmpty else { return max(0.0, score) }
 
+        let lowercaseProseWordCount = tokens.reduce(into: 0) { count, tok in
+            let lowerCount = tok.filter { $0.isASCII && $0.isLetter && $0.isLowercase }.count
+            if lowerCount >= 2 { count += 1 }
+        }
+
         var anomalousTokens = 0
         var severeCorruptTokens = 0
         var buttonDigitConfusion = false
+        if hasLeadingStrayPunctuationPhrase(trimmed) {
+            severeCorruptTokens += 1
+        }
+        if tokens.count == 1 && trimmed.hasSuffix("-") && !trimmed.hasSuffix("--") {
+            severeCorruptTokens += 1
+        }
         for (idx, rawToken) in tokens.enumerated() {
+            // Detect controller button confusion BEFORE stripping punctuation ("Press ! Button", "Press 1 Button").
+            let rawSlot = rawToken.trimmingCharacters(in: .whitespacesAndNewlines)
+            if buttonConfusionGlyphs.contains(rawSlot) {
+                let prevLower = idx > 0 ? tokens[idx - 1].trimmingCharacters(in: .punctuationCharacters).lowercased() : ""
+                let nextLower = idx + 1 < tokens.count ? tokens[idx + 1].trimmingCharacters(in: .punctuationCharacters).lowercased() : ""
+                if buttonSlotVerbs.contains(prevLower) && nextLower == "button" {
+                    buttonDigitConfusion = true
+                }
+            }
+
             // Leading stray punctuation glued directly to a word (",Oros", ";foo") is a watermark/OCR artifact.
             if hasLeadingStrayPunctuation(rawToken) {
                 severeCorruptTokens += 1
@@ -1128,14 +1233,20 @@ public struct RBTranslationVisionEngine: Sendable {
                 anomalousTokens += 1
             } else if hasEmbeddedDigitOrNoise(cleaned) {
                 anomalousTokens += 1
-            }
-
-            // Detect controller button confusion like "Press 1 Button" vs "Press Y Button" / "Press B Button".
-            if cleaned == "1" || cleaned == "0" || cleaned == "8" {
-                let prevLower = idx > 0 ? tokens[idx - 1].trimmingCharacters(in: .punctuationCharacters).lowercased() : ""
-                let nextLower = idx + 1 < tokens.count ? tokens[idx + 1].trimmingCharacters(in: .punctuationCharacters).lowercased() : ""
-                if (prevLower == "press" || prevLower == "hold" || prevLower == "push") && nextLower == "button" {
-                    buttonDigitConfusion = true
+            } else if lowercaseProseWordCount >= 2 {
+                let asciiLetters = cleaned.filter { $0.isASCII && $0.isLetter }
+                if asciiLetters.count >= 3,
+                   asciiLetters.count <= 5,
+                   asciiLetters.allSatisfy(\.isUppercase)
+                {
+                    let prevClean = idx > 0
+                        ? tokens[idx - 1].trimmingCharacters(in: .punctuationCharacters).lowercased()
+                        : ""
+                    if !knownProseAcronymsAndButtons.contains(asciiLetters.lowercased())
+                        && !standaloneHonorificWords.contains(prevClean)
+                    {
+                        anomalousTokens += 1
+                    }
                 }
             }
         }
@@ -1153,7 +1264,7 @@ public struct RBTranslationVisionEngine: Sendable {
             score -= min(0.55, 0.16 * Double(anomalousTokens) + ratio * 0.25)
         }
         if buttonDigitConfusion {
-            score -= 0.16
+            score -= 0.22
         }
         // Slight reward when a clean uppercase controller button letter sits before "Button".
         for idx in 0..<max(0, tokens.count - 1) {
@@ -1289,6 +1400,11 @@ public struct RBTranslationVisionEngine: Sendable {
         let tokens = text.split(whereSeparator: \.isWhitespace).map(String.init)
         guard !tokens.isEmpty else { return .clean }
 
+        let lowercaseProseWordCount = tokens.reduce(into: 0) { count, tok in
+            let lowerCount = tok.filter { $0.isASCII && $0.isLetter && $0.isLowercase }.count
+            if lowerCount >= 2 { count += 1 }
+        }
+
         var checkedWords = 0
         var misspelledWords = 0
         var consecutiveBad = 0
@@ -1298,9 +1414,32 @@ public struct RBTranslationVisionEngine: Sendable {
         var minorLongMisspelledCount = 0
         var severeMisspelledTokens: [String] = []
         var minorMisspelledTokens: [String] = []
-        var hasLeadingPunctArtifact = false
+        var hasLeadingPunctArtifact = hasLeadingStrayPunctuationPhrase(text)
+
+        if tokens.count == 1 {
+            let only = tokens[0]
+            if only.hasSuffix("-") && !only.hasSuffix("--") {
+                hasLeadingPunctArtifact = true
+                severeMisspelledTokens.append(only)
+            }
+        }
 
         for (idx, rawToken) in tokens.enumerated() {
+            // Detect single-glyph controller button confusion before punctuation trimming ("Press ! Button").
+            let rawSlot = rawToken.trimmingCharacters(in: .whitespacesAndNewlines)
+            if buttonConfusionGlyphs.contains(rawSlot) {
+                let prevLower = idx > 0 ? tokens[idx - 1].trimmingCharacters(in: .punctuationCharacters).lowercased() : ""
+                let nextLower = idx + 1 < tokens.count ? tokens[idx + 1].trimmingCharacters(in: .punctuationCharacters).lowercased() : ""
+                if buttonSlotVerbs.contains(prevLower) && nextLower == "button" {
+                    checkedWords += 1
+                    misspelledWords += 1
+                    minorMisspelledTokens.append(rawSlot)
+                    consecutiveBad += 1
+                    if consecutiveBad > maxConsecutiveBad { maxConsecutiveBad = consecutiveBad }
+                    continue
+                }
+            }
+
             if hasLeadingStrayPunctuation(rawToken) {
                 hasLeadingPunctArtifact = true
                 checkedWords += 1
@@ -1332,8 +1471,9 @@ public struct RBTranslationVisionEngine: Sendable {
                 consecutiveBad = 0
                 continue
             }
-            // Skip tokens with digits, slashes, or hyphens (codes, years, compound names).
-            if trimmed.contains(where: { $0.isNumber || $0 == "/" || $0 == "-" }) {
+            // Skip tokens with digits, slashes, or strictly internal hyphens (codes, years, compound names).
+            let hasInternalHyphenOnly = trimmed.contains("-") && !trimmed.hasPrefix("-") && !trimmed.hasSuffix("-")
+            if trimmed.contains(where: { $0.isNumber || $0 == "/" }) || hasInternalHyphenOnly {
                 consecutiveBad = 0
                 continue
             }
@@ -1350,10 +1490,19 @@ public struct RBTranslationVisionEngine: Sendable {
             }
 
             let allUpper = baseWord.allSatisfy(\.isUppercase)
-            // Keep short ALL-CAPS acronyms/proper tags unchecked (<= 5 chars like START, ENIX, HUD).
+            // Keep short ALL-CAPS acronyms/proper tags unchecked inside ALL-CAPS lines or after honorifics
+            // ("Sir COO"), while spell-checking misread ALL-CAPS noise inside mixed-case prose ("JOW. all types...").
+            let prevCleanWord = idx > 0
+                ? tokens[idx - 1].trimmingCharacters(in: .punctuationCharacters).lowercased()
+                : ""
             if allUpper && baseWord.count <= 5 {
-                consecutiveBad = 0
-                continue
+                let skipShortAllCaps = lowercaseProseWordCount < 2
+                    || knownProseAcronymsAndButtons.contains(baseWord.lowercased())
+                    || standaloneHonorificWords.contains(prevCleanWord)
+                if skipShortAllCaps {
+                    consecutiveBad = 0
+                    continue
+                }
             }
 
             // Detect mid-sentence capitalized proper nouns (e.g. "Tanzra", "Fillmore", "Quintet", "Nintendo")
@@ -1362,6 +1511,9 @@ public struct RBTranslationVisionEngine: Sendable {
             let isAfterSentenceBreak: Bool = {
                 if idx == 0 { return true }
                 let prev = tokens[idx - 1]
+                if !prev.contains(where: { $0.isLetter || $0.isNumber }) {
+                    return true
+                }
                 if let last = prev.last, ".!?:\n".contains(last) {
                     return true
                 }
@@ -1456,9 +1608,90 @@ public struct RBTranslationVisionEngine: Sendable {
         )
     }
 
+    /// Disambiguates each line's top-3 Apple Vision hypotheses on `@MainActor` using `UITextChecker`
+    /// + `structuralOCRQualityScore` when the primary hypothesis has any misspelled word, button glitch
+    /// (`Press ! Button`), or OCR corruption (`JOW.`), picking the cleanest candidate with zero extra OCR cost.
+    @MainActor
+    public static func resolveBestLineCandidatesOnMain(
+        _ lines: [RBRecognizedLine],
+        languageCode: String?,
+        visualProfile: RBTranslationVisualProfile = .textured3D
+    ) -> [RBRecognizedLine] {
+        guard lines.contains(where: { !$0.alternativeTexts.isEmpty }) else {
+            return lines
+        }
+        guard let languageCode, !nonLatinGameCodes.contains(languageCode) else {
+            return lines
+        }
+        let available = UITextChecker.availableLanguages
+        let primaryLang = languageCode.lowercased().split(separator: "-").first.map(String.init) ?? languageCode.lowercased()
+        guard let checkerLang = available.first(where: {
+            $0.lowercased() == languageCode.lowercased()
+                || $0.lowercased().hasPrefix(primaryLang + "_")
+                || $0.lowercased().hasPrefix(primaryLang + "-")
+                || $0.lowercased() == primaryLang
+        }) else {
+            return lines
+        }
+
+        let checker = UITextChecker()
+        return lines.map { line in
+            guard !line.alternativeTexts.isEmpty else { return line }
+            let primaryDiag = spellDiagnostics(
+                for: line.text,
+                checker: checker,
+                language: checkerLang,
+                visualProfile: visualProfile
+            )
+            let primaryStruct = structuralOCRQualityScore(text: line.text, confidence: line.confidence)
+            guard primaryDiag.misspelledWords > 0 || primaryDiag.hasSevereCorruption || primaryStruct < 0.78 else {
+                return line
+            }
+
+            var bestText = line.text
+            var bestDiag = primaryDiag
+            var bestStruct = primaryStruct
+            for alt in line.alternativeTexts {
+                let trimmedAlt = alt.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmedAlt.isEmpty, trimmedAlt != bestText else { continue }
+                let altDiag = spellDiagnostics(
+                    for: trimmedAlt,
+                    checker: checker,
+                    language: checkerLang,
+                    visualProfile: visualProfile
+                )
+                let altStruct = structuralOCRQualityScore(text: trimmedAlt, confidence: line.confidence)
+                let resolvesSevere = bestDiag.hasSevereCorruption && !altDiag.hasSevereCorruption
+                    && altDiag.misspelledWords <= bestDiag.misspelledWords
+                let cleanerSpelling = !altDiag.hasSevereCorruption
+                    && altDiag.misspelledWords < bestDiag.misspelledWords
+                    && altStruct >= primaryStruct - 0.08
+                let cleanerStructure = altDiag.misspelledWords == bestDiag.misspelledWords
+                    && !altDiag.hasSevereCorruption
+                    && altStruct >= bestStruct + 0.14
+                if resolvesSevere || cleanerSpelling || cleanerStructure {
+                    bestText = trimmedAlt
+                    bestDiag = altDiag
+                    bestStruct = altStruct
+                }
+            }
+            guard bestText != line.text else { return line }
+            return RBRecognizedLine(
+                text: bestText,
+                confidence: line.confidence,
+                screenNormalizedBox: line.screenNormalizedBox,
+                screenIndex: line.screenIndex,
+                screenOutputRect: line.screenOutputRect,
+                screenSourceRect: line.screenSourceRect,
+                foregroundProminence: line.foregroundProminence,
+                alternativeTexts: line.alternativeTexts
+            )
+        }
+    }
+
     /// Post-translation safety gate executed BEFORE display, BEFORE `cache.store`, and ON `cache.lookup`
     /// so poisoned legacy cache entries (`"goosencefitten"`, `"o00000001000t"`, `"1e0/0c0 comme"`,
-    /// `"Mode Se VS uper"`, `"OPTION Smash P"`, `",Oros"`) can never be displayed or re-persisted.
+    /// `"Mode Se VS uper"`, `"OPTION Smash P"`, `",Oros"`, `", Oros"`) can never be displayed or re-persisted.
     public static func isTranslationOutputTrustworthy(
         source: String,
         translated: String,
@@ -1469,8 +1702,14 @@ public struct RBTranslationVisionEngine: Sendable {
         if RBTranslationTextGrouper.isLikelyOCRGibberish(trimmedOut) {
             return false
         }
+        if hasLeadingStrayPunctuationPhrase(trimmedOut) {
+            return false
+        }
         let outTokens = trimmedOut.split(whereSeparator: \.isWhitespace).map(String.init)
         guard !outTokens.isEmpty else { return false }
+        if outTokens.count == 1, outTokens[0].hasSuffix("-"), !outTokens[0].hasSuffix("--") {
+            return false
+        }
         if hasLogoCollisionSignature(tokens: outTokens) {
             return false
         }
@@ -1521,11 +1760,44 @@ public struct RBTranslationVisionEngine: Sendable {
         return false
     }
 
+    private static let leadingStrayPunctChars = CharacterSet(charactersIn: ",;\u{201A}\u{201E}")
+    private static let knownDotExtensions: Set<String> = [
+        "com", "net", "org", "edu", "gov", "io", "jp", "fr", "en", "png", "jpg", "txt", "exe", "rom",
+    ]
+
     public static func hasLeadingStrayPunctuation(_ rawToken: String) -> Bool {
-        guard rawToken.count >= 3 else { return false }
-        guard let first = rawToken.first, ",;".contains(first) else { return false }
-        let second = rawToken[rawToken.index(after: rawToken.startIndex)]
-        return second.isLetter
+        let trimmed = rawToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 3, let first = trimmed.unicodeScalars.first else { return false }
+        let second = trimmed[trimmed.index(after: trimmed.startIndex)]
+        guard second.isLetter else { return false }
+        if leadingStrayPunctChars.contains(first) {
+            return true
+        }
+        if first == ".", second.isUppercase {
+            let word = String(trimmed.dropFirst()).lowercased()
+            if !knownDotExtensions.contains(word) {
+                return true
+            }
+        }
+        return false
+    }
+
+    public static func hasLeadingStrayPunctuationPhrase(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let tokens = trimmed.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard let first = tokens.first else { return false }
+        if hasLeadingStrayPunctuation(first) {
+            return true
+        }
+        if tokens.count >= 2 && tokens.count <= 3,
+           first.count == 1,
+           let scalar = first.unicodeScalars.first,
+           (leadingStrayPunctChars.contains(scalar) || scalar == ".")
+        {
+            return tokens[1].contains(where: \.isLetter)
+        }
+        return false
     }
 
     private static let validSingleLetterFollowers: Set<String> = [

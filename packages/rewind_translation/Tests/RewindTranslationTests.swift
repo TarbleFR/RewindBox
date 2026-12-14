@@ -3532,4 +3532,412 @@ final class RewindTranslationTests: XCTestCase {
         let afterDegraded = stabilizer.update(with: [degradedShort], replaceProvisional: true)
         XCTAssertEqual(afterDegraded.first?.translatedText, fullClean.translatedText, "Degraded shorter follow-up must NEVER overwrite a complete clean translation")
     }
+
+    func testScrolledDialogueReplacesCarryOverPageAndRefusesTruncatedSubsetOverwrite() async {
+        let full = CGRect(x: 0, y: 0, width: 1, height: 1)
+
+        // 1. Stabilizer: scrolled RPG page sharing 3-4 carry-over lines must STILL replace old page,
+        //    whereas a truncated subset of the SAME settled 6-line dialogue must NEVER overwrite it.
+        var stabilizer = RBTranslationStabilizer()
+        let fullPage = RBTranslatedTextBlock(
+            stableID: "s1",
+            sourceText: "rest? With each new day we must renew our effort to create a peaceful world for our people and their Master.",
+            translatedText: "Repos ? À chaque nouveau jour, nous devons renouveler nos efforts pour créer un monde pacifique pour notre peuple et leur Maître.",
+            targetLanguage: "fr",
+            isRightToLeft: false,
+            overlayNormalizedBox: CGRect(x: 0.14, y: 0.66, width: 0.72, height: 0.24),
+            screenIndex: 0,
+            screenOutputRect: full,
+            lineCount: 6,
+            fromCache: false,
+            confidence: 0.92,
+            qualityScore: 0.92
+        )
+        _ = stabilizer.update(with: [fullPage])
+
+        let truncatedFragment = RBTranslatedTextBlock(
+            stableID: "s2",
+            sourceText: "effort to create a peaceful world for our people and their Master.",
+            translatedText: "Effort de notre peuple et de leur Maître.",
+            targetLanguage: "fr",
+            isRightToLeft: false,
+            overlayNormalizedBox: CGRect(x: 0.14, y: 0.72, width: 0.72, height: 0.16),
+            screenIndex: 0,
+            screenOutputRect: full,
+            lineCount: 3,
+            fromCache: false,
+            confidence: 0.85,
+            qualityScore: 0.80
+        )
+        let afterTruncated = stabilizer.update(with: [truncatedFragment])
+        XCTAssertEqual(afterTruncated.first?.translatedText, fullPage.translatedText, "Truncated tail subset must NEVER overwrite complete settled dialogue")
+
+        // Now advance/scroll the RPG dialogue upward: first lines carry over, bottom adds new text.
+        XCTAssertTrue(
+            RBTranslationStabilizer.isScrolledOrDifferentDialogue(
+                previous: "I am the Angel sent to help you recover your lost strength.",
+                candidate: "help you recover your lost strength. Now, all types of monsters rule the earth."
+            )
+        )
+        let scrolledNext = RBTranslatedTextBlock(
+            stableID: "s3",
+            sourceText: "peaceful world for our people and their Master. This all came about because of Tanzra.",
+            translatedText: "Monde pacifique pour notre peuple et leur Maître. Tout cela est arrivé à cause de Tanzra.",
+            targetLanguage: "fr",
+            isRightToLeft: false,
+            overlayNormalizedBox: CGRect(x: 0.14, y: 0.66, width: 0.72, height: 0.24),
+            screenIndex: 0,
+            screenOutputRect: full,
+            lineCount: 6,
+            fromCache: false,
+            confidence: 0.90,
+            qualityScore: 0.88
+        )
+        let afterScroll = stabilizer.update(with: [scrolledNext])
+        XCTAssertEqual(afterScroll.first?.translatedText, scrolledNext.translatedText, "Scrolled dialogue carrying over top lines MUST replace the previous page")
+
+        // 2. End-to-end worker test: scrolling from Page 1 to Page 2 with carry-over lines must translate Page 2.
+        func renderDialoguePage(lines: [String]) -> CGImage {
+            let size = CGSize(width: 640, height: 360)
+            let fmt = UIGraphicsImageRendererFormat()
+            fmt.scale = 1.0
+            fmt.opaque = true
+            return UIGraphicsImageRenderer(size: size, format: fmt).image { ctx in
+                UIColor(red: 0.10, green: 0.18, blue: 0.48, alpha: 1.0).setFill()
+                ctx.fill(CGRect(origin: .zero, size: size))
+                UIColor.black.setFill()
+                ctx.fill(CGRect(x: 40, y: 196, width: 560, height: 140))
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: UIFont.systemFont(ofSize: 22, weight: .bold),
+                    .foregroundColor: UIColor.white,
+                ]
+                var y: CGFloat = 206
+                for line in lines {
+                    (line as NSString).draw(at: CGPoint(x: 56, y: y), withAttributes: attrs)
+                    y += 30
+                }
+            }.cgImage!
+        }
+
+        let mockTranslator = MockGameTranslator(prefix: "[FR] ")
+        let cache = RBTranslationCache(useDiskPersistence: false)
+        let metrics = RBTranslationMetricsJournal(engineId: "libretro", logURL: makeTempURL("scroll_carryover.log"))
+        var settings = RBTranslationSettings.defaultSettings
+        settings.enabled = true
+        settings.sourceLanguage = "en"
+        settings.targetLanguage = "fr"
+
+        let worker = RBTranslationPipelineWorker(
+            settings: settings,
+            translator: mockTranslator,
+            cache: cache,
+            metrics: metrics,
+            outsideRescanIntervalSeconds: 0.3,
+            maxMotionWaitSeconds: 0.6
+        )
+
+        let page1Img = renderDialoguePage(lines: [
+            "I am the Angel sent to",
+            "help you recover your",
+            "lost strength.",
+        ])
+        let res1 = await worker.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: page1Img, screens: [.fullScreen], capturedAtUptime: 1.0, forceRefresh: true, visualProfile: .retroPixel2D)
+        )
+        XCTAssertTrue(res1?.first?.translatedText.contains("Angel") ?? false)
+
+        let page2Img = renderDialoguePage(lines: [
+            "help you recover your",
+            "lost strength. Now all",
+            "monsters rule the earth.",
+        ])
+        let p2a = await worker.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: page2Img, screens: [.fullScreen], capturedAtUptime: 2.0, forceRefresh: false, visualProfile: .retroPixel2D)
+        )
+        let p2b = await worker.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: page2Img, screens: [.fullScreen], capturedAtUptime: 2.25, forceRefresh: false, visualProfile: .retroPixel2D)
+        )
+        let page2Blocks = p2b ?? p2a
+        let page2Out = page2Blocks?.first?.translatedText.lowercased() ?? ""
+        XCTAssertTrue(
+            page2Out.contains("monsters") && page2Out.contains("earth"),
+            "Scrolled page retaining top carry-over lines must translate new bottom dialogue, got: \(page2Out)"
+        )
+    }
+
+    @MainActor
+    func testRetroPixelCandidateDisambiguationForJowNowAndButtonPunctuation() {
+        let full = CGRect(x: 0, y: 0, width: 1, height: 1)
+
+        // 1. Spell diagnostics must flag "JOW." inside mixed-case prose while preserving "START", "HP", "Sir COO", and "NOW".
+        let diags = RBTranslationVisionEngine.evaluateSpellDiagnosticsOnMain(
+            texts: [
+                "JOW. all types of monsters are in total control.",
+                "Press START Button to continue.",
+                "Press ! Button to cancel.",
+                "Sir COO recovered 20 HP.",
+                "NOW YOU CAN SAVE THE WORLD.",
+            ],
+            languageCode: "en",
+            visualProfile: .retroPixel2D
+        )
+        XCTAssertEqual(diags[0].misspelledWords, 1, "JOW. inside mixed-case English prose must be flagged")
+        XCTAssertEqual(diags[1].misspelledWords, 0, "START in button instruction must stay valid")
+        XCTAssertEqual(diags[2].misspelledWords, 1, "! in button slot must be flagged as misspelled")
+        XCTAssertEqual(diags[3].misspelledWords, 0, "Honorific + all-caps name (Sir COO) and HP must stay valid")
+        XCTAssertEqual(diags[4].misspelledWords, 0, "ALL-CAPS NOW banner must stay valid")
+
+        // 2. Top-candidate disambiguation must recover "Now, all types of" over "JOW. all types of"
+        //    and "Press Y Button" over "Press ! Button" with zero extra OCR passes.
+        let lineJow = RBRecognizedLine(
+            text: "JOW. all types of",
+            confidence: 0.88,
+            screenNormalizedBox: CGRect(x: 0.16, y: 0.72, width: 0.45, height: 0.04),
+            screenIndex: 0,
+            screenOutputRect: full,
+            alternativeTexts: ["Now, all types of", "HOW. all types of"]
+        )
+        let lineBang = RBRecognizedLine(
+            text: "Press ! Button",
+            confidence: 0.86,
+            screenNormalizedBox: CGRect(x: 0.16, y: 0.78, width: 0.35, height: 0.04),
+            screenIndex: 0,
+            screenOutputRect: full,
+            alternativeTexts: ["Press Y Button"]
+        )
+        let resolved = RBTranslationVisionEngine.resolveBestLineCandidatesOnMain(
+            [lineJow, lineBang],
+            languageCode: "en",
+            visualProfile: .retroPixel2D
+        )
+        XCTAssertEqual(resolved[0].text, "Now, all types of")
+        XCTAssertEqual(resolved[1].text, "Press Y Button")
+    }
+
+    @MainActor
+    func testTightMultiLineBoxNoCrossLineWordStealingAndTopLeftGaugeHUD() {
+        let full = CGRect(x: 0, y: 0, width: 1, height: 1)
+
+        // 1. Tightly stacked 6-line dialogue: right-edge word on row 2 ("letter") or row 4 ("START")
+        //    must NEVER bleed onto row 1 ("Press Y Button") or row 3 ("entry.")!
+        let samples: [RBTranslationVisionEngine.WordBoxSample] = [
+            .init(text: "Press", screenNormalizedBox: CGRect(x: 0.16, y: 0.700, width: 0.09, height: 0.032)),
+            .init(text: "Y", screenNormalizedBox: CGRect(x: 0.26, y: 0.700, width: 0.02, height: 0.032)),
+            .init(text: "Button", screenNormalizedBox: CGRect(x: 0.29, y: 0.700, width: 0.11, height: 0.032)),
+            .init(text: "to", screenNormalizedBox: CGRect(x: 0.16, y: 0.734, width: 0.04, height: 0.032)),
+            .init(text: "cancel", screenNormalizedBox: CGRect(x: 0.21, y: 0.734, width: 0.11, height: 0.032)),
+            .init(text: "any", screenNormalizedBox: CGRect(x: 0.33, y: 0.734, width: 0.06, height: 0.032)),
+            .init(text: "letter", screenNormalizedBox: CGRect(x: 0.42, y: 0.728, width: 0.10, height: 0.032)),
+            .init(text: "entry.", screenNormalizedBox: CGRect(x: 0.16, y: 0.768, width: 0.10, height: 0.032)),
+            .init(text: "START", screenNormalizedBox: CGRect(x: 0.28, y: 0.794, width: 0.10, height: 0.032)),
+        ]
+        let split = RBTranslationVisionEngine.splitWordSamplesIntoLines(
+            samples,
+            confidence: 0.90,
+            screenIndex: 0,
+            screenOutputRect: full,
+            visualProfile: .retroPixel2D
+        )
+        XCTAssertFalse(split.contains { $0.text.contains("Buttonletter") || $0.text.contains("Button letter") })
+        XCTAssertFalse(split.contains { $0.text.contains("entry. START") })
+
+        // Verify grouper keeps "Press Y Button" separate from "to cancel any letter" along same visual row checks.
+        let tightLines = [
+            RBRecognizedLine(text: "Press Y Button", confidence: 0.92, screenNormalizedBox: CGRect(x: 0.16, y: 0.700, width: 0.24, height: 0.030), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "letter", confidence: 0.90, screenNormalizedBox: CGRect(x: 0.43, y: 0.730, width: 0.10, height: 0.030), screenIndex: 0, screenOutputRect: full),
+        ]
+        let groupedTight = RBTranslationTextGrouper.group(lines: tightLines)
+        XCTAssertFalse(groupedTight.first?.text.contains("Buttonletter") ?? true)
+        XCTAssertFalse(groupedTight.first?.text.contains("Press Y Button letter") ?? true)
+
+        // 2. Top-left HUD gauge misread ("ANGEL mimi") must be rejected as HUD,
+        //    while genuine menu titles ("Mini Game", "World Map") remain intact.
+        XCTAssertTrue(
+            RBTranslationTextGrouper.isGameplayHUD(
+                "ANGEL mimi",
+                overlayBox: CGRect(x: 0.02, y: 0.05, width: 0.26, height: 0.05),
+                lineCount: 1,
+                averageConfidence: 0.85
+            )
+        )
+        XCTAssertFalse(
+            RBTranslationTextGrouper.isGameplayHUD(
+                "Mini Game",
+                overlayBox: CGRect(x: 0.35, y: 0.12, width: 0.22, height: 0.05),
+                lineCount: 1,
+                averageConfidence: 0.92
+            )
+        )
+        XCTAssertFalse(
+            RBTranslationTextGrouper.isGameplayHUD(
+                "World Map",
+                overlayBox: CGRect(x: 0.35, y: 0.08, width: 0.22, height: 0.05),
+                lineCount: 1,
+                averageConfidence: 0.92
+            )
+        )
+    }
+
+    @MainActor
+    func testSmash3DModeSelectWatermarkCleanupAndCharacterSelectColonSplitAndBackButton() async {
+        let full = CGRect(x: 0, y: 0, width: 1, height: 1)
+
+        // 1. Background watermark fragments ("Naz", "Super-", ", Oros") + "VS MODE Super" collision
+        //    must be stripped/separated so ONLY real UI commands remain and translate cleanly!
+        XCTAssertTrue(RBTranslationTextGrouper.isLikelyOCRGibberish(", Oros"))
+        XCTAssertTrue(RBTranslationTextGrouper.isLikelyOCRGibberish("Super-"))
+        XCTAssertFalse(RBTranslationVisionEngine.isTranslationOutputTrustworthy(source: ", Oros", translated: ", Oros"))
+        XCTAssertFalse(RBTranslationVisionEngine.isTranslationOutputTrustworthy(source: "Super-", translated: "Super-"))
+
+        let grouperLines = [
+            RBRecognizedLine(text: "Naz", confidence: 0.72, screenNormalizedBox: CGRect(x: 0.69, y: 0.05, width: 0.09, height: 0.05), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "1P MODE", confidence: 0.95, screenNormalizedBox: CGRect(x: 0.72, y: 0.18, width: 0.18, height: 0.05), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "VS MODE", confidence: 0.95, screenNormalizedBox: CGRect(x: 0.57, y: 0.32, width: 0.18, height: 0.05), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "Super-", confidence: 0.68, screenNormalizedBox: CGRect(x: 0.78, y: 0.32, width: 0.12, height: 0.05), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: ", Oros", confidence: 0.66, screenNormalizedBox: CGRect(x: 0.80, y: 0.40, width: 0.10, height: 0.04), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "OPTION", confidence: 0.95, screenNormalizedBox: CGRect(x: 0.53, y: 0.48, width: 0.16, height: 0.05), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "DATA", confidence: 0.95, screenNormalizedBox: CGRect(x: 0.43, y: 0.65, width: 0.13, height: 0.05), screenIndex: 0, screenOutputRect: full),
+        ]
+        let groupedSmash = RBTranslationTextGrouper.group(lines: grouperLines)
+        XCTAssertFalse(groupedSmash.contains { $0.text.contains("Oros") || $0.text.contains("Super-") })
+        XCTAssertTrue(groupedSmash.contains { $0.text == "VS MODE" })
+
+        // Verify worker refuses to resurrect "Naz" via vertical menu alignment alongside "Mode solo".
+        let mockTranslator = MockGameTranslator(prefix: "[FR] ")
+        let cache = RBTranslationCache(useDiskPersistence: false)
+        let metrics = RBTranslationMetricsJournal(engineId: "libretro", logURL: makeTempURL("smash_noise.log"))
+        var settings = RBTranslationSettings.defaultSettings
+        settings.enabled = true
+        settings.sourceLanguage = "en"
+        settings.targetLanguage = "fr"
+        let worker = RBTranslationPipelineWorker(
+            settings: settings,
+            translator: mockTranslator,
+            cache: cache,
+            metrics: metrics,
+            outsideRescanIntervalSeconds: 0.5,
+            maxMotionWaitSeconds: 5.5
+        )
+        // Render "Naz" (background noise at same X above "1P MODE") vs real "1P MODE"
+        let size = CGSize(width: 640, height: 360)
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = 1.0
+        fmt.opaque = true
+        let menuImg = UIGraphicsImageRenderer(size: size, format: fmt).image { ctx in
+            UIColor.black.setFill()
+            ctx.fill(CGRect(origin: .zero, size: size))
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: UIFont.systemFont(ofSize: 28, weight: .bold),
+                .foregroundColor: UIColor.white,
+            ]
+            ("Naz" as NSString).draw(at: CGPoint(x: 420, y: 40), withAttributes: attrs)
+            ("1P MODE" as NSString).draw(at: CGPoint(x: 420, y: 95), withAttributes: attrs)
+            ("OPTION" as NSString).draw(at: CGPoint(x: 340, y: 185), withAttributes: attrs)
+            ("DATA" as NSString).draw(at: CGPoint(x: 280, y: 245), withAttributes: attrs)
+        }.cgImage!
+        let blocks = await worker.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: menuImg, screens: [.fullScreen], capturedAtUptime: 1.0, forceRefresh: true, visualProfile: .textured3D)
+        ) ?? []
+        XCTAssertFalse(blocks.contains { $0.translatedText.localizedCaseInsensitiveContains("naz") }, "Unclean unchanged fragment 'Naz' must never ride vertical menu alignment")
+        XCTAssertTrue(blocks.contains { $0.translatedText == "Mode solo" })
+        XCTAssertTrue(blocks.contains { $0.translatedText == "Options" })
+        XCTAssertTrue(blocks.contains { $0.translatedText == "Données" })
+
+        // 2. Colon-split on Character Select ("LEVEL : EASY" -> "LEVEL :" + "EASY", "STOCK : <" -> "STOCK :")
+        let levelSamples: [RBTranslationVisionEngine.WordBoxSample] = [
+            .init(text: "LEVEL", screenNormalizedBox: CGRect(x: 0.54, y: 0.64, width: 0.09, height: 0.04)),
+            .init(text: ":", screenNormalizedBox: CGRect(x: 0.635, y: 0.64, width: 0.012, height: 0.04)),
+            .init(text: "EASY", screenNormalizedBox: CGRect(x: 0.70, y: 0.64, width: 0.08, height: 0.04)),
+        ]
+        let splitLevel = RBTranslationVisionEngine.splitWordSamplesIntoLines(
+            levelSamples,
+            confidence: 0.92,
+            screenIndex: 0,
+            screenOutputRect: full,
+            visualProfile: .textured3D
+        )
+        XCTAssertEqual(splitLevel.map(\.text), ["LEVEL :", "EASY"])
+
+        let stockSamples: [RBTranslationVisionEngine.WordBoxSample] = [
+            .init(text: "STOCK", screenNormalizedBox: CGRect(x: 0.54, y: 0.72, width: 0.09, height: 0.04)),
+            .init(text: ":", screenNormalizedBox: CGRect(x: 0.635, y: 0.72, width: 0.012, height: 0.04)),
+            .init(text: "<", screenNormalizedBox: CGRect(x: 0.69, y: 0.72, width: 0.03, height: 0.04)),
+        ]
+        let splitStock = RBTranslationVisionEngine.splitWordSamplesIntoLines(
+            stockSamples,
+            confidence: 0.88,
+            screenIndex: 0,
+            screenOutputRect: full,
+            visualProfile: .textured3D
+        )
+        XCTAssertEqual(splitStock.map(\.text), ["STOCK :"])
+        XCTAssertEqual(
+            RBTranslationGlossary.lookupContextualUI(
+                text: "STOCK :",
+                sourceLanguage: "en",
+                targetLanguage: "fr",
+                context: RBTranslationGlossary.Context(
+                    isMenuOrShortLabel: true,
+                    screenSiblingTexts: ["LEVEL :", "EASY", "BACK"]
+                )
+            ),
+            "Vies"
+        )
+
+        // 3. Top-bar nav arrow stripping ("44BACK", "4 4 BACK", "II BACK" -> "BACK")
+        let navRaw = [
+            RBRecognizedLine(text: "44BACK", confidence: 0.90, screenNormalizedBox: CGRect(x: 0.78, y: 0.08, width: 0.14, height: 0.045), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "4 4 BACK", confidence: 0.90, screenNormalizedBox: CGRect(x: 0.78, y: 0.15, width: 0.14, height: 0.045), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "II BACK", confidence: 0.90, screenNormalizedBox: CGRect(x: 0.50, y: 0.08, width: 0.14, height: 0.045), screenIndex: 0, screenOutputRect: full),
+        ]
+        let groupedNav = RBTranslationTextGrouper.group(lines: navRaw)
+        XCTAssertEqual(groupedNav.count, 3)
+        XCTAssertTrue(groupedNav.allSatisfy { $0.text == "BACK" })
+
+        // 4. Compact single-line menu transitions must cap settle wait at <= 0.70s (never blanking 3.6-5.5s).
+        func renderDifficultyRow(valueText: String, showDot: Bool) -> CGImage {
+            UIGraphicsImageRenderer(size: size, format: fmt).image { ctx in
+                UIColor.black.setFill()
+                ctx.fill(CGRect(origin: .zero, size: size))
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: UIFont.systemFont(ofSize: 28, weight: .bold),
+                    .foregroundColor: UIColor.white,
+                ]
+                ("Level" as NSString).draw(at: CGPoint(x: 64, y: 180), withAttributes: attrs)
+                (valueText as NSString).draw(at: CGPoint(x: 340, y: 180), withAttributes: attrs)
+                if showDot {
+                    UIColor.white.setFill()
+                    ctx.fill(CGRect(x: 408, y: 192, width: 12, height: 12))
+                }
+            }.cgImage!
+        }
+        let compactWorker = RBTranslationPipelineWorker(
+            settings: settings,
+            translator: mockTranslator,
+            cache: cache,
+            metrics: RBTranslationMetricsJournal(engineId: "libretro", logURL: makeTempURL("compact_settle.log")),
+            outsideRescanIntervalSeconds: 0.4,
+            maxMotionWaitSeconds: 5.5
+        )
+        let compact1 = renderDifficultyRow(valueText: "Easy", showDot: false)
+        _ = await compactWorker.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: compact1, screens: [.fullScreen], capturedAtUptime: 1.0, forceRefresh: true, visualProfile: .textured3D)
+        )
+        let compact2 = renderDifficultyRow(valueText: "Hard", showDot: false)
+        _ = await compactWorker.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: compact2, screens: [.fullScreen], capturedAtUptime: 2.0, forceRefresh: false, visualProfile: .textured3D)
+        )
+        let compact2Pulse = renderDifficultyRow(valueText: "Hard", showDot: true)
+        let duringCap = await compactWorker.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: compact2Pulse, screens: [.fullScreen], capturedAtUptime: 2.35, forceRefresh: false, visualProfile: .textured3D)
+        )
+        XCTAssertNil(duringCap, "Brief motion inside 0.70s compact menu settle window stays debounced")
+        let afterCompactCap = await compactWorker.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: compact2, screens: [.fullScreen], capturedAtUptime: 2.85, forceRefresh: false, visualProfile: .textured3D)
+        )
+        XCTAssertTrue(
+            afterCompactCap?.contains(where: { $0.translatedText.localizedCaseInsensitiveContains("hard") }) ?? false,
+            "Compact single-line menu must complete settle by <= 0.70s even with adjacent UI pulse, got: \(String(describing: afterCompactCap?.map(\.translatedText)))"
+        )
+    }
 }

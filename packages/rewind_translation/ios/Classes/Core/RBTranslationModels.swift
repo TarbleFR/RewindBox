@@ -270,6 +270,9 @@ public struct RBRecognizedLine: Sendable, Equatable {
     /// Local visual foreground contrast prominence in `[0, 1]` measured on the clean game frame
     /// (`1.0` when constructed synthetically). Helps separate bright foreground UI from dim background logos.
     public let foregroundProminence: Float
+    /// Optional alternative Vision OCR hypotheses (top candidates beyond the primary choice)
+    /// preserved for `@MainActor` `UITextChecker` disambiguation when the primary read has noise.
+    public let alternativeTexts: [String]
 
     public init(
         text: String,
@@ -278,7 +281,8 @@ public struct RBRecognizedLine: Sendable, Equatable {
         screenIndex: Int,
         screenOutputRect: CGRect,
         screenSourceRect: CGRect = CGRect(x: 0, y: 0, width: 1, height: 1),
-        foregroundProminence: Float = 1.0
+        foregroundProminence: Float = 1.0,
+        alternativeTexts: [String] = []
     ) {
         self.text = text
         self.confidence = confidence
@@ -287,6 +291,7 @@ public struct RBRecognizedLine: Sendable, Equatable {
         self.screenOutputRect = screenOutputRect
         self.screenSourceRect = screenSourceRect
         self.foregroundProminence = min(max(foregroundProminence, 0.0), 1.0)
+        self.alternativeTexts = alternativeTexts
     }
 }
 

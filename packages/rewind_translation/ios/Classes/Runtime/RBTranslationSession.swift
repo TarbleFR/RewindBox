@@ -62,6 +62,8 @@ public actor RBTranslationPipelineWorker {
     private var pendingStaticRetryROI: CGRect?
     private var staticRetryCountForCurrentScene: Int = 0
     private var isAwaitingSettle: Bool = false
+    private var activeSettleMaxWaitSeconds: TimeInterval = 5.50
+    private var activeSettleQuietSeconds: TimeInterval = 0.40
     private var lastPassWasProvisional: Bool = false
     private var confirmedSessionSourceLanguage: String?
     private var confirmedSessionLanguageStreak: Int = 0
@@ -84,7 +86,7 @@ public actor RBTranslationPipelineWorker {
         cache: RBTranslationCache = .shared,
         metrics: RBTranslationMetricsJournal,
         outsideRescanIntervalSeconds: TimeInterval = 0.75,
-        maxMotionWaitSeconds: TimeInterval = 3.60,
+        maxMotionWaitSeconds: TimeInterval = 5.50,
         requiredSettleQuietSeconds: TimeInterval? = nil,
         gameId: String? = nil,
         gameTitle: String? = nil
@@ -100,10 +102,13 @@ public actor RBTranslationPipelineWorker {
         self.outsideRescanIntervalSeconds = max(0.0, outsideRescanIntervalSeconds)
         let clampedMotion = max(0.0, maxMotionWaitSeconds)
         self.maxMotionWaitSeconds = clampedMotion
-        self.requiredSettleQuietSeconds = max(
+        let quietSeconds = max(
             0.0,
-            requiredSettleQuietSeconds ?? (clampedMotion >= 1.5 ? 0.38 : 0.18)
+            requiredSettleQuietSeconds ?? (clampedMotion >= 1.5 ? 0.40 : 0.18)
         )
+        self.requiredSettleQuietSeconds = quietSeconds
+        self.activeSettleMaxWaitSeconds = clampedMotion
+        self.activeSettleQuietSeconds = quietSeconds
     }
 
     public func setResultHandler(
@@ -154,6 +159,8 @@ public actor RBTranslationPipelineWorker {
             pendingStaticRetryROI = nil
             staticRetryCountForCurrentScene = 0
             isAwaitingSettle = false
+            activeSettleMaxWaitSeconds = maxMotionWaitSeconds
+            activeSettleQuietSeconds = requiredSettleQuietSeconds
             lastPassWasProvisional = false
             consecutiveUnchangedPasses = 0
             consecutiveEmptyGameplayPasses = 0
@@ -183,6 +190,8 @@ public actor RBTranslationPipelineWorker {
         pendingStaticRetryROI = nil
         staticRetryCountForCurrentScene = 0
         isAwaitingSettle = false
+        activeSettleMaxWaitSeconds = maxMotionWaitSeconds
+        activeSettleQuietSeconds = requiredSettleQuietSeconds
         lastPassWasProvisional = false
         pendingFrame = nil
         consecutiveUnchangedPasses = 0
@@ -264,6 +273,8 @@ public actor RBTranslationPipelineWorker {
             pendingStaticRetryROI = nil
             staticRetryCountForCurrentScene = 0
             isAwaitingSettle = false
+            activeSettleMaxWaitSeconds = maxMotionWaitSeconds
+            activeSettleQuietSeconds = requiredSettleQuietSeconds
             lastPassWasProvisional = false
             consecutiveEmptyGameplayPasses = 0
             consecutiveEmptyOutsideScans = 0
@@ -341,18 +352,18 @@ public actor RBTranslationPipelineWorker {
                         stillMoving = false
                     }
 
-                    let elapsedMotion = motionStartedUptime.map { max(0.0, nowUptime - $0) } ?? maxMotionWaitSeconds
+                    let elapsedMotion = motionStartedUptime.map { max(0.0, nowUptime - $0) } ?? activeSettleMaxWaitSeconds
                     if stillMoving {
                         sawMotionDuringSettle = true
                         lastMotionObservedUptime = nowUptime
-                        if elapsedMotion < maxMotionWaitSeconds {
+                        if elapsedMotion < activeSettleMaxWaitSeconds {
                             metrics.recordFrameSkippedUnchanged()
                             cadenceHintHandler?(true, 0)
                             return nil
                         }
                     } else if sawMotionDuringSettle
-                        && (nowUptime - lastMotionObservedUptime) < requiredSettleQuietSeconds
-                        && elapsedMotion < maxMotionWaitSeconds
+                        && (nowUptime - lastMotionObservedUptime) < activeSettleQuietSeconds
+                        && elapsedMotion < activeSettleMaxWaitSeconds
                     {
                         // Confirm text truly stopped typing (avoiding firing on a brief comma/line-wrap pause).
                         metrics.recordFrameSkippedUnchanged()
@@ -362,6 +373,8 @@ public actor RBTranslationPipelineWorker {
 
                     capturedWhileStillMoving = stillMoving
                     isAwaitingSettle = false
+                    activeSettleMaxWaitSeconds = maxMotionWaitSeconds
+                    activeSettleQuietSeconds = requiredSettleQuietSeconds
                     sawMotionDuringSettle = false
                     motionStartedUptime = nil
                     lastMotionObservedUptime = 0
@@ -454,6 +467,8 @@ public actor RBTranslationPipelineWorker {
                             height: max(textBoxRegion.height + 0.16, 0.26)
                         ).intersection(unit)
                         isAwaitingSettle = true
+                        activeSettleMaxWaitSeconds = maxMotionWaitSeconds
+                        activeSettleQuietSeconds = requiredSettleQuietSeconds
                         sawMotionDuringSettle = false
                         motionStartedUptime = nowUptime
                         lastMotionObservedUptime = nowUptime
@@ -467,6 +482,10 @@ public actor RBTranslationPipelineWorker {
                         }
                         metrics.recordFrameSkippedUnchanged()
                         return nil
+                    }
+                    if hadExistingOverlay && !frame.forceRefresh {
+                        let cleared = stabilizer.update(with: [], clearImmediatelyOnEmpty: true, forceReplace: true)
+                        resultHandler?(cleared, settings, .none, false)
                     }
                 } else if !lockedEntries.isEmpty {
                     var locked: [LockedBlockEntry] = []
@@ -583,6 +602,8 @@ public actor RBTranslationPipelineWorker {
                             }
                             if let watch = growingWatch {
                                 isAwaitingSettle = true
+                                activeSettleMaxWaitSeconds = maxMotionWaitSeconds
+                                activeSettleQuietSeconds = requiredSettleQuietSeconds
                                 sawMotionDuringSettle = true
                                 motionStartedUptime = nowUptime
                                 lastMotionObservedUptime = nowUptime
@@ -627,8 +648,14 @@ public actor RBTranslationPipelineWorker {
                                 bandMinY = max(bandMinY, min(dirty.minY - 0.02, maxLockedY + 0.015))
                             }
                             let bandHeight = bandMaxY - bandMinY
+                            let touchesLockedMultiLineDialogue = stillLockedEntries.contains { locked in
+                                guard locked.block.lineCount >= 2 else { return false }
+                                let b = locked.block.sourceNormalizedBox
+                                return b.minY <= bandMaxY + 0.10 && b.maxY >= bandMinY - 0.10
+                            }
                             if bandHeight > 0.04,
                                bandHeight < 0.62,
+                               !touchesLockedMultiLineDialogue,
                                (nowUptime - lastFullOutsideScanUptime) < effectiveOutsideInterval * 4.0
                             {
                                 localizedDirtyROI = CGRect(x: 0.0, y: bandMinY, width: 1.0, height: bandHeight)
@@ -637,6 +664,11 @@ public actor RBTranslationPipelineWorker {
                     } else if maxMotionWaitSeconds > 0 {
                         let maxDiff = unlocked.map(\.change.meanDiff).max() ?? 0.0
                         let maxCellDiff = unlocked.map(\.change.maxCellDiff).max() ?? 0
+                        let isCompactMenuOnly = unlocked.allSatisfy {
+                            $0.entry.block.lineCount == 1 && $0.entry.block.sourceNormalizedBox.height < 0.09
+                        }
+                        activeSettleMaxWaitSeconds = isCompactMenuOnly ? min(maxMotionWaitSeconds, 0.70) : maxMotionWaitSeconds
+                        activeSettleQuietSeconds = isCompactMenuOnly ? min(requiredSettleQuietSeconds, 0.20) : requiredSettleQuietSeconds
                         lockedEntries = stillLockedEntries
                         lastActiveROIs = stillLockedEntries.map(\.block.sourceNormalizedBox)
                         isAwaitingSettle = true
@@ -652,12 +684,19 @@ public actor RBTranslationPipelineWorker {
                         motionWatchROIs = unlocked.map { item in
                             let box = item.entry.block.sourceNormalizedBox
                             vacatedUnion = vacatedUnion.isNull ? box : vacatedUnion.union(box)
-                            let expanded = CGRect(
-                                x: box.minX - 0.03,
-                                y: box.minY - 0.02,
-                                width: box.width + 0.06,
-                                height: box.height + 0.12
-                            ).intersection(unitBounds)
+                            let expanded = isCompactMenuOnly
+                                ? CGRect(
+                                    x: box.minX - 0.015,
+                                    y: box.minY - 0.01,
+                                    width: box.width + 0.03,
+                                    height: box.height + 0.02
+                                ).intersection(unitBounds)
+                                : CGRect(
+                                    x: box.minX - 0.03,
+                                    y: box.minY - 0.02,
+                                    width: box.width + 0.06,
+                                    height: box.height + 0.12
+                                ).intersection(unitBounds)
                             return expanded.isNull ? box : expanded
                         }
                         if !vacatedUnion.isNull {
@@ -715,6 +754,8 @@ public actor RBTranslationPipelineWorker {
                         height: max(textBoxRegion.height + 0.16, 0.26)
                     ).intersection(unit)
                     isAwaitingSettle = true
+                    activeSettleMaxWaitSeconds = maxMotionWaitSeconds
+                    activeSettleQuietSeconds = requiredSettleQuietSeconds
                     sawMotionDuringSettle = false
                     motionStartedUptime = nowUptime
                     lastMotionObservedUptime = nowUptime
@@ -833,8 +874,23 @@ public actor RBTranslationPipelineWorker {
             metrics.recordRegionDiagnostics(localizedROI: 1)
         }
 
-        // 3. Group OCR lines with privacy-safe numeric diagnostics.
-        var (rawGrouped, groupDiag) = RBTranslationTextGrouper.groupDetailed(lines: ocrResult.lines)
+        // 3. Disambiguate top-3 Vision hypotheses using on-device UITextChecker, then group OCR lines.
+        let disambiguatedLines: [RBRecognizedLine]
+        if ocrResult.lines.contains(where: { !$0.alternativeTexts.isEmpty }) {
+            let langHint = ocrResult.detectedLanguage
+                ?? confirmedSessionSourceLanguage
+                ?? (settings.sourceLanguage == "auto" ? nil : settings.sourceLanguage)
+            disambiguatedLines = await MainActor.run {
+                RBTranslationVisionEngine.resolveBestLineCandidatesOnMain(
+                    ocrResult.lines,
+                    languageCode: langHint,
+                    visualProfile: frame.visualProfile
+                )
+            }
+        } else {
+            disambiguatedLines = ocrResult.lines
+        }
+        var (rawGrouped, groupDiag) = RBTranslationTextGrouper.groupDetailed(lines: disambiguatedLines)
 
         // Bounded targeted localized retry when a recently vacated text region came back empty
         // (e.g. wide-spaced retro menu options like `Beginner / Normal / Expert` missed on Pass 1).
@@ -933,12 +989,18 @@ public actor RBTranslationPipelineWorker {
                             ignoreBottomIndicatorBlink: true
                         )
                     }()
-                    let genuinelyExpanded = regionPixelsActuallyChanged && (
+                    let scrolledDialoguePage = regionPixelsActuallyChanged
+                        && candidate.qualityScore >= 0.62
+                        && RBTranslationStabilizer.isScrolledOrDifferentDialogue(
+                            previous: locked.block.sourceText,
+                            candidate: candidate.text
+                        )
+                    let genuinelyExpanded = (regionPixelsActuallyChanged && (
                         candidate.lineCount > locked.block.lineCount
                             || candidate.text.count >= locked.block.sourceText.count + 4
                             || candidate.overlayNormalizedBox.height > locked.block.overlayNormalizedBox.height * 1.15
                             || candidate.overlayNormalizedBox.width > locked.block.overlayNormalizedBox.width * 1.18
-                    )
+                    )) || scrolledDialoguePage
                     let strictQualityRecovery = locked.block.qualityScore < 0.65
                         && candidate.qualityScore >= locked.block.qualityScore + 0.15
                     return genuinelyExpanded || strictQualityRecovery
@@ -967,6 +1029,7 @@ public actor RBTranslationPipelineWorker {
         //     box) — never rescanning the full screen and never inventing missing text!
         var blockQualities: [Double] = []
         var blockSevereTokens: [[String]] = []
+        var blockSpellDiags: [RBTranslationVisionEngine.SpellDiagnostics] = []
         if !grouped.isEmpty {
             let blockTexts = grouped.map(\.text)
             var spellDiags = await MainActor.run {
@@ -1140,9 +1203,11 @@ public actor RBTranslationPipelineWorker {
             var cleanBlocks: [RBGroupedTextBlock] = []
             var cleanQualities: [Double] = []
             var cleanSevereTokens: [[String]] = []
+            var cleanSpellDiags: [RBTranslationVisionEngine.SpellDiagnostics] = []
             cleanBlocks.reserveCapacity(grouped.count)
             cleanQualities.reserveCapacity(grouped.count)
             cleanSevereTokens.reserveCapacity(grouped.count)
+            cleanSpellDiags.reserveCapacity(grouped.count)
             for (idx, block) in grouped.enumerated() {
                 let q = blockQualities[idx]
                 let diag = spellDiags[idx]
@@ -1174,6 +1239,7 @@ public actor RBTranslationPipelineWorker {
                                 cleanBlocks.append(isolated)
                                 cleanQualities.append(isoQ)
                                 cleanSevereTokens.append(isoDiag.severeMisspelledTokens)
+                                cleanSpellDiags.append(isoDiag)
                                 continue
                             }
                         }
@@ -1184,10 +1250,12 @@ public actor RBTranslationPipelineWorker {
                 cleanBlocks.append(block)
                 cleanQualities.append(q)
                 cleanSevereTokens.append(diag.severeMisspelledTokens)
+                cleanSpellDiags.append(diag)
             }
             grouped = cleanBlocks
             blockQualities = cleanQualities
             blockSevereTokens = cleanSevereTokens
+            blockSpellDiags = cleanSpellDiags
         }
 
         metrics.recordRegionDiagnostics(
@@ -1521,6 +1589,8 @@ public actor RBTranslationPipelineWorker {
             let allFromCache: Bool
             let quality: Double
             let effectivelyUntranslated: Bool
+            let hasCleanSpelling: Bool
+            let isUnknownProperNoun: Bool
         }
 
         var assembledList: [AssembledCandidate] = []
@@ -1570,13 +1640,17 @@ public actor RBTranslationPipelineWorker {
             if !unchanged, let groupID = block.menuGroupID {
                 translatedMenuGroups.insert(groupID)
             }
+            let blockDiag = blockIdx < blockSpellDiags.count ? blockSpellDiags[blockIdx] : .clean
+            let isCleanSpelling = blockDiag.misspelledWords == 0 && !blockDiag.hasSevereCorruption
             assembledList.append(
                 AssembledCandidate(
                     block: block,
                     translatedText: translatedText,
                     allFromCache: allFromCache,
                     quality: blockQualities[blockIdx],
-                    effectivelyUntranslated: unchanged
+                    effectivelyUntranslated: unchanged,
+                    hasCleanSpelling: isCleanSpelling,
+                    isUnknownProperNoun: unknownProperNounFlags[blockIdx]
                 )
             )
         }
@@ -1588,8 +1662,15 @@ public actor RBTranslationPipelineWorker {
             // Skip standalone unchanged proper nouns / acronyms (e.g. "FILLMORE", "Tanzra", "DK", "Samus"),
             // while keeping cognate sibling items strictly inside a translated VERTICAL menu list
             // ("Débutant" / "Normal" / "Expert") — NEVER forcing redundant dark boxes onto unchanged
-            // horizontal cells (`_hmenu_`) like character portrait headers!
+            // horizontal cells (`_hmenu_`) or onto noisy/unknown tokens (`Naz`, `Super-`, `, Oros`)!
             if item.effectivelyUntranslated {
+                let trimmedItem = item.block.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                let eligibleUntranslatedMenuSibling = item.hasCleanSpelling
+                    && !item.isUnknownProperNoun
+                    && trimmedItem.count >= 4
+                    && !trimmedItem.hasSuffix("-")
+                    && !RBTranslationVisionEngine.hasLeadingStrayPunctuationPhrase(trimmedItem)
+                guard eligibleUntranslatedMenuSibling else { continue }
                 let inActiveVerticalTranslatedMenu = item.block.menuGroupID.map {
                     $0.contains("_vmenu_") && translatedMenuGroups.contains($0)
                 } ?? false
@@ -1816,6 +1897,12 @@ public actor RBTranslationPipelineWorker {
         var bestMatch: ConfirmedSentenceMemory?
         var bestSim = 0.0
         for item in recentConfirmedSentences {
+            if RBTranslationStabilizer.isScrolledOrDifferentDialogue(
+                previous: item.normalizedSource,
+                candidate: normalized
+            ) {
+                continue
+            }
             let sim = RBTranslationStabilizer.textSimilarity(normalized, item.normalizedSource)
             if sim >= 0.86 && sim > bestSim && item.qualityScore >= candidateQuality + 0.05 {
                 bestSim = sim
