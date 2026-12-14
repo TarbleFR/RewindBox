@@ -85,10 +85,36 @@ int main() {
   assert(mkP2.at("Shake/Y") == "`Options`");
   assert(mkP2.at("Shake/Z") == "`Options`");
 
-  // Detection round-trip.
+  // Detection round-trip, including stale Nunchuk Z = L Trigger conflict detection.
   assert(DetectActiveProfile("MFi/0/DualSense", mkP1, 0) == ProfileId::MarioKartWii);
   assert(DetectActiveProfile("MFi/0/Xbox Wireless Controller", mkP2, 1) == ProfileId::MarioKartWii);
   assert(DetectActiveProfile("iOS/4/Touchscreen", mkP1, 0) == ProfileId::Custom);
+  auto staleZ = mkP1;
+  staleZ["Extension/Nunchuk/Buttons/Z"] = "`MFi/0/Xbox Wireless Controller:L Trigger`";
+  assert(DetectActiveProfile("MFi/0/Xbox Wireless Controller", staleZ, 0) == ProfileId::Custom);
+
+  // Xbox Series X reverse-mapper expression helpers.
+  const std::string driftExpr = "`R Shoulder` | (`R Trigger` > 0.25) | (`L Trigger` > 0.25) | `Button B`";
+  assert(ExpressionContainsInput(driftExpr, "R Shoulder"));
+  assert(ExpressionContainsInput(driftExpr, "R Trigger"));
+  assert(ExpressionContainsInput(driftExpr, "L Trigger"));
+  assert(ExpressionContainsInput(driftExpr, "Button B"));
+  assert(!ExpressionContainsInput(driftExpr, "Button A"));
+  assert(ExpressionContainsInput("`MFi/0/Xbox Wireless Controller:L Trigger`", "L Trigger"));
+  assert(!ExpressionContainsInput("`L Stick Y+`", "L Stick"));
+  assert(ExpressionContainsInput("`L Stick`", "L Stick"));
+  assert(!ExpressionContainsInput("`iOS/4/Touchscreen:Button 132`", "Button 132"));
+
+  const std::string addedRt = ExpressionWithAddedInput("", "R Trigger", "", true);
+  assert(addedRt == "`R Trigger` > 0.25");
+  const std::string addedBoth = ExpressionWithAddedInput(addedRt, "L Trigger", "", true);
+  assert(addedBoth == "(`R Trigger` > 0.25) | (`L Trigger` > 0.25)");
+  assert(ExpressionWithAddedInput(addedBoth, "R Trigger", "", true) == addedBoth);
+  const std::string removedRt = ExpressionWithRemovedInput(addedBoth, "R Trigger");
+  assert(removedRt == "`L Trigger` > 0.25");
+  assert(ExpressionWithRemovedInput(removedRt, "L Trigger").empty());
+  const std::string keepTouch = ExpressionWithRemovedInput("(`R Stick Y+`) | `iOS/4/Touchscreen:Axis 112`", "R Stick Y+");
+  assert(keepTouch == "`iOS/4/Touchscreen:Axis 112`");
 
   // Standard physical profile restores RB -> Shake and B -> B, Options -> -.
   const auto stdP1 = ToMap(BindingsForProfile(ProfileId::StandardPhysical, 0));
@@ -97,6 +123,6 @@ int main() {
   assert(stdP1.at("Shake/X") == "(`R Shoulder`) | `iOS/4/Touchscreen:Button 132`");
   assert(DetectActiveProfile("MFi/0/DualSense", stdP1, 0) == ProfileId::StandardPhysical);
 
-  std::cout << "PASS: DolphinControllerProfiles C++ policy (generic preloaded Mario Kart Wii + Standard + Classic preservation)\n";
+  std::cout << "PASS: DolphinControllerProfiles C++ policy (generic preloaded Mario Kart Wii + Xbox expression helpers)\n";
   return 0;
 }

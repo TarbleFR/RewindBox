@@ -34,17 +34,42 @@ static NSString* DOLVisualMapperText(NSString* key, NSString* _Nullable locale) 
   dispatch_once(&once, ^{
     table = @{
       @"en": @{
-        @"cardTitle": @"Visual controller mapper (GC / Wii)",
-        @"cardSubtitle": @"Tap any button on the controller to remap · Classic list remains below",
+        @"cardTitle": @"Visual controller mapper (Xbox / GC / Wii)",
+        @"cardSubtitle": @"Tap any button on the Xbox Series X controller to assign an action · Classic list below",
+        @"navXbox": @"Xbox Series X Controller",
         @"navGC": @"GameCube Controller",
         @"navWii": @"Wii Remote & Nunchuk",
         @"navClassic": @"Wii Classic Controller",
+        @"viewConsole": @"Console view",
+        @"viewXbox": @"Xbox view",
         @"legacyList": @"Classic list",
         @"segGC": @"GameCube",
         @"segWii": @"Wii Remote",
         @"extPrefix": @"Extension",
         @"playerPrefix": @"P",
         @"tapHint": @"Tap a button on the controller to change its binding",
+        @"xboxTapHint": @"Tap an Xbox button to assign a Wii / GC action · Press your gamepad to test live",
+        @"mkwDriftTip": @"Mario Kart Wii: choose \"Drift: Manual\" after selecting your kart to hop & earn mini-turbos (\"Automatic\" disables drift).",
+        @"assignActionPrompt": @"Choose the Wii / GameCube action for this Xbox button",
+        @"assignClusterPrompt": @"Choose what this Xbox stick or D-Pad controls",
+        @"unbindXboxButton": @"Unbind this button",
+        @"actAccel": @"Accelerate",
+        @"actDriftBrake": @"Hop / Drift / Brake",
+        @"actDrift": @"Hop / Drift",
+        @"actBrake": @"Brake",
+        @"actItem": @"Use / Hold item",
+        @"actRearView": @"Look behind",
+        @"actTrickShake": @"Trick / Wheelie / Shake",
+        @"actTrickUp": @"Trick / Wheelie (Up)",
+        @"actPause": @"Pause",
+        @"actSteer": @"Steer",
+        @"actPointer": @"IR Pointer",
+        @"shortDrift": @"Drift",
+        @"shortAccel": @"Gas",
+        @"shortItem": @"Item",
+        @"shortRear": @"Rear",
+        @"shortBrake": @"Brake",
+        @"shortTrick": @"Trick",
         @"connected": @"Controller",
         @"touchOnly": @"Touchscreen (connect a gamepad or use the list)",
         @"current": @"Current",
@@ -61,17 +86,42 @@ static NSString* DOLVisualMapperText(NSString* key, NSString* _Nullable locale) 
         @"leftStick": @"Left Stick", @"rightStick": @"Right Stick", @"dpad": @"D-Pad",
       },
       @"fr": @{
-        @"cardTitle": @"Manette visuelle (GC / Wii)",
-        @"cardSubtitle": @"Touchez un bouton sur la manette pour changer la touche · Liste de secours ci-dessous",
+        @"cardTitle": @"Manette visuelle (Xbox / GC / Wii)",
+        @"cardSubtitle": @"Touchez une touche sur la manette Xbox Series X pour lui attribuer une action · Liste de secours ci-dessous",
+        @"navXbox": @"Manette Xbox Series X",
         @"navGC": @"Manette GameCube",
         @"navWii": @"Wiimote & Nunchuk",
         @"navClassic": @"Manette Classique Wii",
+        @"viewConsole": @"Vue console",
+        @"viewXbox": @"Vue Xbox",
         @"legacyList": @"Liste classique",
         @"segGC": @"GameCube",
         @"segWii": @"Wii",
         @"extPrefix": @"Extension",
         @"playerPrefix": @"J",
         @"tapHint": @"Touchez un bouton sur la manette pour modifier sa touche",
+        @"xboxTapHint": @"Touchez une touche Xbox pour lui attribuer une action · Appuyez sur votre manette pour tester en direct",
+        @"mkwDriftTip": @"Mario Kart Wii : choisissez « Dérapage : Manuel » après le choix du kart pour sauter et faire des mini-turbos (« Automatique » freine uniquement).",
+        @"assignActionPrompt": @"Choisissez l’action Wii / GameCube à attribuer à cette touche Xbox",
+        @"assignClusterPrompt": @"Choisissez ce que contrôle ce stick ou cette croix Xbox",
+        @"unbindXboxButton": @"Libérer cette touche",
+        @"actAccel": @"Accélérer",
+        @"actDriftBrake": @"Sauter / Déraper / Freiner",
+        @"actDrift": @"Sauter / Déraper",
+        @"actBrake": @"Freiner",
+        @"actItem": @"Utiliser un objet",
+        @"actRearView": @"Regarder derrière",
+        @"actTrickShake": @"Figure / Wheelie / Secouer",
+        @"actTrickUp": @"Figure / Wheelie (Haut)",
+        @"actPause": @"Pause",
+        @"actSteer": @"Direction",
+        @"actPointer": @"Pointeur IR",
+        @"shortDrift": @"Déraper",
+        @"shortAccel": @"Accél.",
+        @"shortItem": @"Objet",
+        @"shortRear": @"Arrière",
+        @"shortBrake": @"Frein",
+        @"shortTrick": @"Figure",
         @"connected": @"Manette",
         @"touchOnly": @"Tactile (connectez une manette ou choisissez dans la liste)",
         @"current": @"Actuel",
@@ -88,17 +138,42 @@ static NSString* DOLVisualMapperText(NSString* key, NSString* _Nullable locale) 
         @"leftStick": @"Stick G", @"rightStick": @"Stick D", @"dpad": @"Croix",
       },
       @"de": @{
-        @"cardTitle": @"Visueller Controller-Mapper (GC / Wii)",
-        @"cardSubtitle": @"Tippe auf eine Taste am Controller · Klassische Liste bleibt unten",
+        @"cardTitle": @"Visueller Controller-Mapper (Xbox / GC / Wii)",
+        @"cardSubtitle": @"Tippe auf eine Taste am Xbox Series X-Controller · Klassische Liste bleibt unten",
+        @"navXbox": @"Xbox Series X-Controller",
         @"navGC": @"GameCube-Controller",
         @"navWii": @"Wii-Fernbedienung & Nunchuk",
         @"navClassic": @"Wii Classic Controller",
+        @"viewConsole": @"Konsolenansicht",
+        @"viewXbox": @"Xbox-Ansicht",
         @"legacyList": @"Klassische Liste",
         @"segGC": @"GameCube",
         @"segWii": @"Wii",
         @"extPrefix": @"Erweiterung",
         @"playerPrefix": @"S",
         @"tapHint": @"Tippe auf eine Taste am Controller, um sie neu zu belegen",
+        @"xboxTapHint": @"Tippe auf eine Xbox-Taste für eine Wii/GC-Aktion · Zum Testen Taste drücken",
+        @"mkwDriftTip": @"Mario Kart Wii: Wähle nach dem Kart „Driften: Manuell“ für Sprünge & Mini-Turbos („Automatisch“ bremst nur).",
+        @"assignActionPrompt": @"Wähle die Wii-/GameCube-Aktion für diese Xbox-Taste",
+        @"assignClusterPrompt": @"Wähle die Funktion für diesen Stick / dieses Steuerkreuz",
+        @"unbindXboxButton": @"Taste freigeben",
+        @"actAccel": @"Beschleunigen",
+        @"actDriftBrake": @"Springen / Driften / Bremsen",
+        @"actDrift": @"Springen / Driften",
+        @"actBrake": @"Bremsen",
+        @"actItem": @"Item einsetzen",
+        @"actRearView": @"Nach hinten schauen",
+        @"actTrickShake": @"Stunt / Wheelie / Schütteln",
+        @"actTrickUp": @"Stunt / Wheelie (Hoch)",
+        @"actPause": @"Pause",
+        @"actSteer": @"Lenken",
+        @"actPointer": @"IR-Zeiger",
+        @"shortDrift": @"Driften",
+        @"shortAccel": @"Gas",
+        @"shortItem": @"Item",
+        @"shortRear": @"Hinten",
+        @"shortBrake": @"Bremse",
+        @"shortTrick": @"Stunt",
         @"connected": @"Controller",
         @"touchOnly": @"Touchscreen (Controller verbinden oder Liste verwenden)",
         @"current": @"Aktuell",
@@ -115,17 +190,42 @@ static NSString* DOLVisualMapperText(NSString* key, NSString* _Nullable locale) 
         @"leftStick": @"Linker Stick", @"rightStick": @"Rechter Stick", @"dpad": @"Steuerkreuz",
       },
       @"es": @{
-        @"cardTitle": @"Mando visual (GC / Wii)",
-        @"cardSubtitle": @"Toca un botón del mando para reasignar · Lista clásica disponible abajo",
+        @"cardTitle": @"Mando visual (Xbox / GC / Wii)",
+        @"cardSubtitle": @"Toca un botón del mando Xbox Series X para asignar una acción · Lista clásica abajo",
+        @"navXbox": @"Mando Xbox Series X",
         @"navGC": @"Mando GameCube",
         @"navWii": @"Mando de Wii y Nunchuk",
         @"navClassic": @"Mando Clásico de Wii",
+        @"viewConsole": @"Vista consola",
+        @"viewXbox": @"Vista Xbox",
         @"legacyList": @"Lista clásica",
         @"segGC": @"GameCube",
         @"segWii": @"Wii",
         @"extPrefix": @"Extensión",
         @"playerPrefix": @"J",
         @"tapHint": @"Toca cualquier botón del mando para cambiar su asignación",
+        @"xboxTapHint": @"Toca un botón Xbox para asignar una acción Wii / GC · Pulsa tu mando para probar",
+        @"mkwDriftTip": @"Mario Kart Wii: elige «Derrape: Manual» tras elegir kart para saltar y hacer miniturbos («Automático» solo frena).",
+        @"assignActionPrompt": @"Elige la acción de Wii / GameCube para este botón Xbox",
+        @"assignClusterPrompt": @"Elige qué controla este stick o cruceta Xbox",
+        @"unbindXboxButton": @"Liberar botón",
+        @"actAccel": @"Acelerar",
+        @"actDriftBrake": @"Saltar / Derrapar / Frenar",
+        @"actDrift": @"Saltar / Derrapar",
+        @"actBrake": @"Frenar",
+        @"actItem": @"Usar objeto",
+        @"actRearView": @"Mirar atrás",
+        @"actTrickShake": @"Pirueta / Caballito / Agitar",
+        @"actTrickUp": @"Pirueta / Caballito (Arriba)",
+        @"actPause": @"Pausa",
+        @"actSteer": @"Dirección",
+        @"actPointer": @"Puntero IR",
+        @"shortDrift": @"Derrape",
+        @"shortAccel": @"Gas",
+        @"shortItem": @"Objeto",
+        @"shortRear": @"Atrás",
+        @"shortBrake": @"Freno",
+        @"shortTrick": @"Pirueta",
         @"connected": @"Mando",
         @"touchOnly": @"Táctil (conecta un mando o usa la lista)",
         @"current": @"Actual",
@@ -142,17 +242,42 @@ static NSString* DOLVisualMapperText(NSString* key, NSString* _Nullable locale) 
         @"leftStick": @"Stick izq.", @"rightStick": @"Stick der.", @"dpad": @"Cruceta",
       },
       @"it": @{
-        @"cardTitle": @"Controller visivo (GC / Wii)",
-        @"cardSubtitle": @"Tocca un tasto sul controller per riassegnarlo · Lista classica sotto",
+        @"cardTitle": @"Controller visivo (Xbox / GC / Wii)",
+        @"cardSubtitle": @"Tocca un tasto sul controller Xbox Series X per assegnare un’azione · Lista classica sotto",
+        @"navXbox": @"Controller Xbox Series X",
         @"navGC": @"Controller GameCube",
         @"navWii": @"Telecomando Wii e Nunchuk",
         @"navClassic": @"Controller Classico Wii",
+        @"viewConsole": @"Vista console",
+        @"viewXbox": @"Vista Xbox",
         @"legacyList": @"Lista classica",
         @"segGC": @"GameCube",
         @"segWii": @"Wii",
         @"extPrefix": @"Estensione",
         @"playerPrefix": @"G",
         @"tapHint": @"Tocca un pulsante sul controller per cambiarne il comando",
+        @"xboxTapHint": @"Tocca un tasto Xbox per assegnare un’azione Wii / GC · Premi il pad per testare",
+        @"mkwDriftTip": @"Mario Kart Wii: scegli «Derapata: Manuale» dopo il kart per saltare e fare miniturbo («Automatica» frena solo).",
+        @"assignActionPrompt": @"Scegli l’azione Wii / GameCube per questo tasto Xbox",
+        @"assignClusterPrompt": @"Scegli cosa controlla questo stick o croce Xbox",
+        @"unbindXboxButton": @"Libera questo tasto",
+        @"actAccel": @"Accelera",
+        @"actDriftBrake": @"Salta / Derapa / Frena",
+        @"actDrift": @"Salta / Derapa",
+        @"actBrake": @"Frena",
+        @"actItem": @"Usa oggetto",
+        @"actRearView": @"Guarda indietro",
+        @"actTrickShake": @"Acrobazia / Impennata / Scuoti",
+        @"actTrickUp": @"Acrobazia / Impennata (Su)",
+        @"actPause": @"Pausa",
+        @"actSteer": @"Sterzo",
+        @"actPointer": @"Puntatore IR",
+        @"shortDrift": @"Derapa",
+        @"shortAccel": @"Gas",
+        @"shortItem": @"Oggetto",
+        @"shortRear": @"Dietro",
+        @"shortBrake": @"Freno",
+        @"shortTrick": @"Salto",
         @"connected": @"Controller",
         @"touchOnly": @"Touch (collega un controller o usa la lista)",
         @"current": @"Attuale",
@@ -169,17 +294,42 @@ static NSString* DOLVisualMapperText(NSString* key, NSString* _Nullable locale) 
         @"leftStick": @"Stick sx", @"rightStick": @"Stick dx", @"dpad": @"Croce",
       },
       @"pt": @{
-        @"cardTitle": @"Controle visual (GC / Wii)",
-        @"cardSubtitle": @"Toque em um botão do controle para remapeá-lo · Lista clássica abaixo",
+        @"cardTitle": @"Controle visual (Xbox / GC / Wii)",
+        @"cardSubtitle": @"Toque em um botão do controle Xbox Series X para atribuir uma ação · Lista clássica abaixo",
+        @"navXbox": @"Controle Xbox Series X",
         @"navGC": @"Controle GameCube",
         @"navWii": @"Wii Remote e Nunchuk",
         @"navClassic": @"Controle Clássico Wii",
+        @"viewConsole": @"Vista console",
+        @"viewXbox": @"Vista Xbox",
         @"legacyList": @"Lista clássica",
         @"segGC": @"GameCube",
         @"segWii": @"Wii",
         @"extPrefix": @"Extensão",
         @"playerPrefix": @"J",
         @"tapHint": @"Toque em qualquer botão do controle para mudar a tecla",
+        @"xboxTapHint": @"Toque em um botão Xbox para atribuir uma ação Wii / GC · Pressione para testar",
+        @"mkwDriftTip": @"Mario Kart Wii: escolha «Derrapagem: Manual» após o kart para pular e fazer miniturbos («Automático» só freia).",
+        @"assignActionPrompt": @"Escolha a ação Wii / GameCube para este botão Xbox",
+        @"assignClusterPrompt": @"Escolha o que este stick ou direcional controla",
+        @"unbindXboxButton": @"Liberar botão",
+        @"actAccel": @"Acelerar",
+        @"actDriftBrake": @"Pular / Derrapar / Frear",
+        @"actDrift": @"Pular / Derrapar",
+        @"actBrake": @"Frear",
+        @"actItem": @"Usar item",
+        @"actRearView": @"Olhar para trás",
+        @"actTrickShake": @"Manobra / Empinar / Sacudir",
+        @"actTrickUp": @"Manobra / Empinar (Cima)",
+        @"actPause": @"Pausa",
+        @"actSteer": @"Direção",
+        @"actPointer": @"Ponteiro IR",
+        @"shortDrift": @"Drift",
+        @"shortAccel": @"Gas",
+        @"shortItem": @"Item",
+        @"shortRear": @"Trás",
+        @"shortBrake": @"Freio",
+        @"shortTrick": @"Manob.",
         @"connected": @"Controle",
         @"touchOnly": @"Toque (conecte um controle ou use a lista)",
         @"current": @"Atual",
@@ -196,17 +346,42 @@ static NSString* DOLVisualMapperText(NSString* key, NSString* _Nullable locale) 
         @"leftStick": @"Stick Esq.", @"rightStick": @"Stick Dir.", @"dpad": @"Direcional",
       },
       @"ru": @{
-        @"cardTitle": @"Визуальный контроллер (GC / Wii)",
-        @"cardSubtitle": @"Нажмите кнопку на геймпаде для настройки · Обычный список ниже",
+        @"cardTitle": @"Визуальный контроллер (Xbox / GC / Wii)",
+        @"cardSubtitle": @"Нажмите кнопку на Xbox Series X для назначения действия · Обычный список ниже",
+        @"navXbox": @"Геймпад Xbox Series X",
         @"navGC": @"Контроллер GameCube",
         @"navWii": @"Wii Remote и Nunchuk",
         @"navClassic": @"Wii Classic Controller",
+        @"viewConsole": @"Вид консоли",
+        @"viewXbox": @"Вид Xbox",
         @"legacyList": @"Обычный список",
         @"segGC": @"GameCube",
         @"segWii": @"Wii",
         @"extPrefix": @"Модуль",
         @"playerPrefix": @"И",
         @"tapHint": @"Нажмите на кнопку на схеме контроллера для переназначения",
+        @"xboxTapHint": @"Нажмите кнопку Xbox для действия Wii / GC · Нажмите на геймпаде для проверки",
+        @"mkwDriftTip": @"Mario Kart Wii: выберите «Дрифт: Вручную» (Manual) после выбора карта для прыжка и мини-турбо.",
+        @"assignActionPrompt": @"Выберите действие Wii / GameCube для этой кнопки Xbox",
+        @"assignClusterPrompt": @"Выберите назначение стика или крестовины",
+        @"unbindXboxButton": @"Освободить кнопку",
+        @"actAccel": @"Газ",
+        @"actDriftBrake": @"Прыжок / Дрифт / Тормоз",
+        @"actDrift": @"Прыжок / Дрифт",
+        @"actBrake": @"Тормоз",
+        @"actItem": @"Предмет",
+        @"actRearView": @"Взгляд назад",
+        @"actTrickShake": @"Трюк / Вилли / Встряхнуть",
+        @"actTrickUp": @"Трюк / Вилли (Вверх)",
+        @"actPause": @"Пауза",
+        @"actSteer": @"Поворот",
+        @"actPointer": @"ИК-указатель",
+        @"shortDrift": @"Дрифт",
+        @"shortAccel": @"Газ",
+        @"shortItem": @"Предм.",
+        @"shortRear": @"Назад",
+        @"shortBrake": @"Торм.",
+        @"shortTrick": @"Трюк",
         @"connected": @"Геймпад",
         @"touchOnly": @"Сенсор (подключите геймпад или используйте список)",
         @"current": @"Текущая",
@@ -223,17 +398,42 @@ static NSString* DOLVisualMapperText(NSString* key, NSString* _Nullable locale) 
         @"leftStick": @"Левый стик", @"rightStick": @"Правый стик", @"dpad": @"Крестовина",
       },
       @"id": @{
-        @"cardTitle": @"Pemeta kontroler visual (GC / Wii)",
-        @"cardSubtitle": @"Ketuk tombol di kontroler untuk mengubah · Daftar klasik tetap di bawah",
+        @"cardTitle": @"Pemeta kontroler visual (Xbox / GC / Wii)",
+        @"cardSubtitle": @"Ketuk tombol Xbox Series X untuk menetapkan aksi · Daftar klasik di bawah",
+        @"navXbox": @"Kontroler Xbox Series X",
         @"navGC": @"Kontroler GameCube",
         @"navWii": @"Wii Remote & Nunchuk",
         @"navClassic": @"Wii Classic Controller",
+        @"viewConsole": @"Tampilan konsol",
+        @"viewXbox": @"Tampilan Xbox",
         @"legacyList": @"Daftar klasik",
         @"segGC": @"GameCube",
         @"segWii": @"Wii",
         @"extPrefix": @"Ekstensi",
         @"playerPrefix": @"P",
         @"tapHint": @"Ketuk tombol pada gambar kontroler untuk mengubah tombol",
+        @"xboxTapHint": @"Ketuk tombol Xbox untuk menetapkan aksi Wii / GC · Tekan kontroler untuk tes langsung",
+        @"mkwDriftTip": @"Mario Kart Wii: pilih \"Drift: Manual\" setelah pilih kart untuk lompat & mini-turbo (\"Otomatis\" hanya mengerem).",
+        @"assignActionPrompt": @"Pilih aksi Wii / GameCube untuk tombol Xbox ini",
+        @"assignClusterPrompt": @"Pilih fungsi stik atau D-Pad Xbox ini",
+        @"unbindXboxButton": @"Lepaskan tombol ini",
+        @"actAccel": @"Gas",
+        @"actDriftBrake": @"Lompat / Drift / Rem",
+        @"actDrift": @"Lompat / Drift",
+        @"actBrake": @"Rem",
+        @"actItem": @"Gunakan item",
+        @"actRearView": @"Lihat belakang",
+        @"actTrickShake": @"Trik / Wheelie / Goyangkan",
+        @"actTrickUp": @"Trik / Wheelie (Atas)",
+        @"actPause": @"Jeda",
+        @"actSteer": @"Kemudi",
+        @"actPointer": @"Pointer IR",
+        @"shortDrift": @"Drift",
+        @"shortAccel": @"Gas",
+        @"shortItem": @"Item",
+        @"shortRear": @"Blkng",
+        @"shortBrake": @"Rem",
+        @"shortTrick": @"Trik",
         @"connected": @"Kontroler",
         @"touchOnly": @"Sentuh (hubungkan kontroler atau gunakan daftar)",
         @"current": @"Saat ini",
@@ -250,17 +450,42 @@ static NSString* DOLVisualMapperText(NSString* key, NSString* _Nullable locale) 
         @"leftStick": @"Stik Kiri", @"rightStick": @"Stik Kanan", @"dpad": @"D-Pad",
       },
       @"ja": @{
-        @"cardTitle": @"ビジュアルコントローラ設定 (GC / Wii)",
-        @"cardSubtitle": @"コントローラ上のボタンをタップして変更 · 従来のリストも下に残ります",
+        @"cardTitle": @"ビジュアルコントローラ設定 (Xbox / GC / Wii)",
+        @"cardSubtitle": @"Xbox Series X コントローラのボタンをタップして割り当て · 従来リストは下",
+        @"navXbox": @"Xbox Series X コントローラ",
         @"navGC": @"ゲームキューブ コントローラ",
         @"navWii": @"Wiiリモコン & ヌンチャク",
         @"navClassic": @"クラシックコントローラ",
+        @"viewConsole": @"本体表示",
+        @"viewXbox": @"Xbox表示",
         @"legacyList": @"従来リスト",
         @"segGC": @"GameCube",
         @"segWii": @"Wii",
         @"extPrefix": @"拡張",
         @"playerPrefix": @"P",
         @"tapHint": @"コントローラ上のボタンをタップして割り当てを変更",
+        @"xboxTapHint": @"XboxボタンをタップしてWii/GC操作を割り当て · 押すとリアルタイム確認",
+        @"mkwDriftTip": @"マリオカートWii：カート選択後に「ドリフト：マニュアル」を選ぶとジャンプ＆ミニターボが使えます（オートはブレーキのみ）。",
+        @"assignActionPrompt": @"このXboxボタンに割り当てるWii / GC操作を選択",
+        @"assignClusterPrompt": @"このスティック／十字キーの割り当てを選択",
+        @"unbindXboxButton": @"割り当てを解除",
+        @"actAccel": @"アクセル",
+        @"actDriftBrake": @"ジャンプ / ドリフト / ブレーキ",
+        @"actDrift": @"ジャンプ / ドリフト",
+        @"actBrake": @"ブレーキ",
+        @"actItem": @"アイテム",
+        @"actRearView": @"後ろを見る",
+        @"actTrickShake": @"アクション / ウィリー / 振る",
+        @"actTrickUp": @"アクション / ウィリー（上）",
+        @"actPause": @"ポーズ",
+        @"actSteer": @"ハンドル",
+        @"actPointer": @"IRポインター",
+        @"shortDrift": @"ドリフト",
+        @"shortAccel": @"加速",
+        @"shortItem": @"アイテム",
+        @"shortRear": @"後方",
+        @"shortBrake": @"ブレーキ",
+        @"shortTrick": @"ジャンプ",
         @"connected": @"コントローラ",
         @"touchOnly": @"タッチ操作（コントローラ接続またはリスト選択）",
         @"current": @"現在",
@@ -277,17 +502,42 @@ static NSString* DOLVisualMapperText(NSString* key, NSString* _Nullable locale) 
         @"leftStick": @"左スティック", @"rightStick": @"右スティック", @"dpad": @"十字ボタン",
       },
       @"ko": @{
-        @"cardTitle": @"비주얼 컨트롤러 설정 (GC / Wii)",
-        @"cardSubtitle": @"컨트롤러의 버튼을 탭하여 키 변경 · 기존 목록은 아래에 유지됩니다",
+        @"cardTitle": @"비주얼 컨트롤러 설정 (Xbox / GC / Wii)",
+        @"cardSubtitle": @"Xbox Series X 컨트롤러 버튼을 탭해 동작 지정 · 기존 목록은 아래에 유지",
+        @"navXbox": @"Xbox Series X 컨트롤러",
         @"navGC": @"게임큐브 컨트롤러",
         @"navWii": @"Wii 리모컨 & 눈차크",
         @"navClassic": @"Wii 클래식 컨트롤러",
+        @"viewConsole": @"콘솔 보기",
+        @"viewXbox": @"Xbox 보기",
         @"legacyList": @"기존 목록",
         @"segGC": @"GameCube",
         @"segWii": @"Wii",
         @"extPrefix": @"확장",
         @"playerPrefix": @"P",
         @"tapHint": @"컨트롤러 그림에서 버튼을 탭해 키를 변경하세요",
+        @"xboxTapHint": @"Xbox 버튼을 탭해 Wii / GC 동작 지정 · 컨트롤러를 눌러 실시간 테스트",
+        @"mkwDriftTip": @"마리오 카트 Wii: 카트 선택 후 「드리프트: 수동(Manual)」을 선택해야 점프와 미니 터보가 작동합니다.",
+        @"assignActionPrompt": @"이 Xbox 버튼에 지정할 Wii / GC 동작 선택",
+        @"assignClusterPrompt": @"이 스틱 또는 방향키가 제어할 항목 선택",
+        @"unbindXboxButton": @"버튼 지정 해제",
+        @"actAccel": @"가속",
+        @"actDriftBrake": @"점프 / 드리프트 / 브레이크",
+        @"actDrift": @"점프 / 드리프트",
+        @"actBrake": @"브레이크",
+        @"actItem": @"아이템 사용",
+        @"actRearView": @"뒤 보기",
+        @"actTrickShake": @"점프 액션 / 윌리 / 흔들기",
+        @"actTrickUp": @"점프 액션 / 윌리 (위)",
+        @"actPause": @"일시정지",
+        @"actSteer": @"조향",
+        @"actPointer": @"IR 포인터",
+        @"shortDrift": @"드리프트",
+        @"shortAccel": @"가속",
+        @"shortItem": @"아이템",
+        @"shortRear": @"후방",
+        @"shortBrake": @"브레이크",
+        @"shortTrick": @"액션",
         @"connected": @"컨트롤러",
         @"touchOnly": @"터치 (컨트롤러를 연결하거나 목록에서 선택)",
         @"current": @"현재",
@@ -304,17 +554,42 @@ static NSString* DOLVisualMapperText(NSString* key, NSString* _Nullable locale) 
         @"leftStick": @"왼쪽 스틱", @"rightStick": @"오른쪽 스틱", @"dpad": @"방향키",
       },
       @"zh": @{
-        @"cardTitle": @"可视化手柄映射 (GC / Wii)",
-        @"cardSubtitle": @"点击手柄上的按键即可改键 · 下方保留传统列表",
+        @"cardTitle": @"可视化手柄映射 (Xbox / GC / Wii)",
+        @"cardSubtitle": @"点击 Xbox Series X 手柄按键分配动作 · 下方保留传统列表",
+        @"navXbox": @"Xbox Series X 手柄",
         @"navGC": @"GameCube 手柄",
         @"navWii": @"Wii 遥控器与双节棍",
         @"navClassic": @"Wii 经典手柄",
+        @"viewConsole": @"主机视图",
+        @"viewXbox": @"Xbox 视图",
         @"legacyList": @"传统列表",
         @"segGC": @"GameCube",
         @"segWii": @"Wii",
         @"extPrefix": @"扩展",
         @"playerPrefix": @"P",
         @"tapHint": @"点击手柄图上的任意按键修改映射",
+        @"xboxTapHint": @"点击 Xbox 按键分配 Wii / GC 动作 · 按下手柄按键可实时高亮测试",
+        @"mkwDriftTip": @"马力欧卡丁车 Wii：选车后请选择「手动漂移（Manual）」才能起跳并触发迷你涡轮（「自动」仅刹车）。",
+        @"assignActionPrompt": @"选择要分配给此 Xbox 按键的 Wii / GC 动作",
+        @"assignClusterPrompt": @"选择此摇杆或十字键控制的项目",
+        @"unbindXboxButton": @"清除此按键绑定",
+        @"actAccel": @"加速",
+        @"actDriftBrake": @"起跳 / 漂移 / 刹车",
+        @"actDrift": @"起跳 / 漂移",
+        @"actBrake": @"刹车",
+        @"actItem": @"使用道具",
+        @"actRearView": @"向后看",
+        @"actTrickShake": @"特技 / 翘头 / 摇动",
+        @"actTrickUp": @"特技 / 翘头（上）",
+        @"actPause": @"暂停",
+        @"actSteer": @"转向",
+        @"actPointer": @"红外指针",
+        @"shortDrift": @"漂移",
+        @"shortAccel": @"加速",
+        @"shortItem": @"道具",
+        @"shortRear": @"后视",
+        @"shortBrake": @"刹车",
+        @"shortTrick": @"特技",
         @"connected": @"手柄",
         @"touchOnly": @"触屏（连接手柄或从列表选择）",
         @"current": @"当前",
@@ -331,17 +606,42 @@ static NSString* DOLVisualMapperText(NSString* key, NSString* _Nullable locale) 
         @"leftStick": @"左摇杆", @"rightStick": @"右摇杆", @"dpad": @"十字键",
       },
       @"zh_Hant": @{
-        @"cardTitle": @"視覺化手把對應 (GC / Wii)",
-        @"cardSubtitle": @"點擊手把上的按鍵即可改鍵 · 下方保留傳統列表",
+        @"cardTitle": @"視覺化手把對應 (Xbox / GC / Wii)",
+        @"cardSubtitle": @"點擊 Xbox Series X 手把按鍵指派動作 · 下方保留傳統列表",
+        @"navXbox": @"Xbox Series X 控制器",
         @"navGC": @"GameCube 控制器",
         @"navWii": @"Wii 遙控器與雙節棍",
         @"navClassic": @"Wii 經典控制器",
+        @"viewConsole": @"主機檢視",
+        @"viewXbox": @"Xbox 檢視",
         @"legacyList": @"傳統列表",
         @"segGC": @"GameCube",
         @"segWii": @"Wii",
         @"extPrefix": @"擴充",
         @"playerPrefix": @"P",
         @"tapHint": @"點擊手把圖上的任意按鍵修改對應",
+        @"xboxTapHint": @"點擊 Xbox 按鍵指派 Wii / GC 動作 · 按下手把按鍵可即時高亮測試",
+        @"mkwDriftTip": @"瑪利歐賽車 Wii：選車後請選擇「手動甩尾（Manual）」才能跳躍並觸發迷你渦輪（「自動」僅煞車）。",
+        @"assignActionPrompt": @"選擇要指派給此 Xbox 按鍵的 Wii / GC 動作",
+        @"assignClusterPrompt": @"選擇此搖桿或十字鍵控制的項目",
+        @"unbindXboxButton": @"清除此按鍵設定",
+        @"actAccel": @"加速",
+        @"actDriftBrake": @"跳躍 / 甩尾 / 煞車",
+        @"actDrift": @"跳躍 / 甩尾",
+        @"actBrake": @"煞車",
+        @"actItem": @"使用道具",
+        @"actRearView": @"向後看",
+        @"actTrickShake": @"特技 / 翹頭 / 搖動",
+        @"actTrickUp": @"特技 / 翹頭（上）",
+        @"actPause": @"暫停",
+        @"actSteer": @"轉向",
+        @"actPointer": @"紅外線指標",
+        @"shortDrift": @"甩尾",
+        @"shortAccel": @"加速",
+        @"shortItem": @"道具",
+        @"shortRear": @"後視",
+        @"shortBrake": @"煞車",
+        @"shortTrick": @"特技",
         @"connected": @"控制器",
         @"touchOnly": @"觸控（連接手把或從列表選擇）",
         @"current": @"目前",
@@ -416,6 +716,7 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
   DOLVisualControllerStyleGameCube = 0,
   DOLVisualControllerStyleWiiNunchuk = 1,
   DOLVisualControllerStyleWiiClassic = 2,
+  DOLVisualControllerStyleXboxSeriesX = 3,
 };
 
 @interface DOLVisualHotspotSpec : NSObject
@@ -423,6 +724,8 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
 @property(nonatomic, copy) NSString* badge;
 @property(nonatomic, copy) NSString* identifier;
 @property(nonatomic, copy) NSArray<NSString*>* controlIds; // 1 for single button, 4 for Up/Down/Left/Right
+@property(nonatomic, copy, nullable) NSString* physicalInputName; // Xbox Series X mode: MFi input e.g. @"R Trigger"
+@property(nonatomic, copy, nullable) NSArray<NSString*>* physicalClusterInputs; // Xbox Series X mode: 4 MFi inputs Up/Down/Left/Right
 @property(nonatomic, assign) CGRect normalizedRect;
 @property(nonatomic, strong) UIColor* fillColor;
 @property(nonatomic, strong) UIColor* accentColor;
@@ -436,10 +739,12 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
 @property(nonatomic, assign) DOLVisualControllerStyle style;
 @property(nonatomic, copy) NSArray<DOLVisualHotspotSpec*>* hotspots;
 @property(nonatomic, copy) void (^onTapHotspot)(DOLVisualHotspotSpec* spec);
+- (void)updateHighlightedInputs:(NSSet<NSString*>*)pressedInputs;
 @end
 
 @implementation DOLControllerCanvasView {
   NSMutableArray<UIButton*>* _buttons;
+  NSSet<NSString*>* _lastHighlighted;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -448,6 +753,7 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
     self.backgroundColor = UIColor.clearColor;
     self.opaque = NO;
     _buttons = [NSMutableArray array];
+    _lastHighlighted = [NSSet set];
   }
   return self;
 }
@@ -457,8 +763,9 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
   CGRect inset = CGRectInset(self.bounds, pad, pad);
   if (inset.size.width <= 1 || inset.size.height <= 1) return self.bounds;
   const CGFloat targetAspect =
-      self.style == DOLVisualControllerStyleWiiClassic ? 1.85 :
-      (self.style == DOLVisualControllerStyleWiiNunchuk ? 1.72 : 1.50);
+      self.style == DOLVisualControllerStyleXboxSeriesX ? 1.62 :
+      (self.style == DOLVisualControllerStyleWiiClassic ? 1.85 :
+      (self.style == DOLVisualControllerStyleWiiNunchuk ? 1.72 : 1.50));
   CGFloat w = inset.size.width;
   CGFloat h = w / targetAspect;
   if (h > inset.size.height) {
@@ -466,6 +773,29 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
     w = h * targetAspect;
   }
   return CGRectMake(CGRectGetMidX(inset) - w * 0.5, CGRectGetMidY(inset) - h * 0.5, w, h);
+}
+
+- (void)updateHighlightedInputs:(NSSet<NSString*>*)pressedInputs {
+  NSSet<NSString*>* safe = pressedInputs ?: [NSSet set];
+  if ([safe isEqualToSet:_lastHighlighted]) return;
+  _lastHighlighted = [safe copy];
+  UIColor* liveGreen = [UIColor colorWithRed:0.18 green:0.92 blue:0.42 alpha:1.0];
+  for (NSUInteger idx = 0; idx < _buttons.count && idx < _hotspots.count; ++idx) {
+    DOLVisualHotspotSpec* spec = _hotspots[idx];
+    UIButton* btn = _buttons[idx];
+    BOOL active = NO;
+    if (spec.physicalInputName.length && [safe containsObject:spec.physicalInputName]) {
+      active = YES;
+    } else if (spec.physicalClusterInputs.count) {
+      for (NSString* inName in spec.physicalClusterInputs) {
+        if ([safe containsObject:inName]) { active = YES; break; }
+      }
+    }
+    btn.layer.borderColor = active ? liveGreen.CGColor
+                                   : [spec.accentColor colorWithAlphaComponent:0.95].CGColor;
+    btn.layer.borderWidth = active ? 3.0 : 1.5;
+    btn.transform = active ? CGAffineTransformMakeScale(1.05, 1.05) : CGAffineTransformIdentity;
+  }
 }
 
 - (void)setStyle:(DOLVisualControllerStyle)style {
@@ -476,6 +806,7 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
 
 - (void)setHotspots:(NSArray<DOLVisualHotspotSpec*>*)hotspots {
   _hotspots = [hotspots copy];
+  _lastHighlighted = [NSSet set];
   for (UIButton* btn in _buttons) [btn removeFromSuperview];
   [_buttons removeAllObjects];
 
@@ -572,7 +903,80 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
   };
 
   CGContextSaveGState(ctx);
-  if (self.style == DOLVisualControllerStyleGameCube) {
+  if (self.style == DOLVisualControllerStyleXboxSeriesX) {
+    // Authentic matte carbon-black Xbox Series X controller silhouette.
+    // Top glossy shoulder/bumper bridge shelf behind the main body.
+    UIBezierPath* bridge = [UIBezierPath bezierPathWithRoundedRect:rc(0.16, 0.12, 0.68, 0.14)
+                                                      cornerRadius:b.size.height * 0.08];
+    [[UIColor colorWithRed:0.08 green:0.09 blue:0.11 alpha:0.96] setFill];
+    [bridge fill];
+
+    // Sculpted Xbox Series X ergonomic body & twin tapered grips.
+    UIBezierPath* shell = [UIBezierPath bezierPath];
+    [shell moveToPoint:pt(0.22, 0.17)];
+    [shell addQuadCurveToPoint:pt(0.50, 0.15) controlPoint:pt(0.36, 0.14)];
+    [shell addQuadCurveToPoint:pt(0.78, 0.17) controlPoint:pt(0.64, 0.14)];
+    [shell addCurveToPoint:pt(0.95, 0.48) controlPoint1:pt(0.89, 0.20) controlPoint2:pt(0.95, 0.32)];
+    [shell addCurveToPoint:pt(0.90, 0.92) controlPoint1:pt(0.96, 0.70) controlPoint2:pt(0.95, 0.87)];
+    [shell addCurveToPoint:pt(0.73, 0.91) controlPoint1:pt(0.84, 0.97) controlPoint2:pt(0.76, 0.96)];
+    [shell addCurveToPoint:pt(0.65, 0.76) controlPoint1:pt(0.70, 0.85) controlPoint2:pt(0.68, 0.79)];
+    [shell addQuadCurveToPoint:pt(0.50, 0.74) controlPoint:pt(0.58, 0.74)];
+    [shell addQuadCurveToPoint:pt(0.35, 0.76) controlPoint:pt(0.42, 0.74)];
+    [shell addCurveToPoint:pt(0.27, 0.91) controlPoint1:pt(0.32, 0.79) controlPoint2:pt(0.30, 0.85)];
+    [shell addCurveToPoint:pt(0.10, 0.92) controlPoint1:pt(0.24, 0.96) controlPoint2:pt(0.16, 0.97)];
+    [shell addCurveToPoint:pt(0.05, 0.48) controlPoint1:pt(0.05, 0.87) controlPoint2:pt(0.04, 0.70)];
+    [shell addCurveToPoint:pt(0.22, 0.17) controlPoint1:pt(0.05, 0.32) controlPoint2:pt(0.11, 0.20)];
+    [shell closePath];
+
+    [[UIColor colorWithRed:0.12 green:0.13 blue:0.16 alpha:0.98] setFill];
+    [shell fill];
+    [[UIColor colorWithRed:0.34 green:0.38 blue:0.46 alpha:0.75] setStroke];
+    shell.lineWidth = 2.0;
+    [shell stroke];
+
+    // Subtle textured grip contour lines on left & right handles.
+    [[UIColor colorWithWhite:0.55 alpha:0.16] setStroke];
+    UIBezierPath* leftGrip = [UIBezierPath bezierPath];
+    [leftGrip moveToPoint:pt(0.11, 0.55)];
+    [leftGrip addQuadCurveToPoint:pt(0.16, 0.89) controlPoint:pt(0.09, 0.74)];
+    leftGrip.lineWidth = 1.5;
+    [leftGrip stroke];
+    UIBezierPath* rightGrip = [UIBezierPath bezierPath];
+    [rightGrip moveToPoint:pt(0.89, 0.55)];
+    [rightGrip addQuadCurveToPoint:pt(0.84, 0.89) controlPoint:pt(0.91, 0.74)];
+    rightGrip.lineWidth = 1.5;
+    [rightGrip stroke];
+
+    // Asymmetric recessed wells: Left Stick (upper-left), faceted hybrid D-Pad (lower-left),
+    // Right Stick (lower-right), and ABXY face island (upper-right).
+    [[UIColor colorWithRed:0.07 green:0.08 blue:0.10 alpha:0.94] setFill];
+    [[UIBezierPath bezierPathWithOvalInRect:rc(0.14, 0.26, 0.17, 0.27)] fill];
+    [[UIBezierPath bezierPathWithOvalInRect:rc(0.57, 0.53, 0.17, 0.27)] fill];
+    // Iconic octagonal faceted Xbox Series X D-Pad dish.
+    CGRect dp = rc(0.27, 0.54, 0.16, 0.25);
+    CGFloat mx = CGRectGetMidX(dp), my = CGRectGetMidY(dp);
+    CGFloat rx = dp.size.width * 0.5, ry = dp.size.height * 0.5;
+    UIBezierPath* oct = [UIBezierPath bezierPath];
+    for (int k = 0; k < 8; ++k) {
+      CGFloat ang = (CGFloat)(M_PI / 8.0 + k * (M_PI / 4.0));
+      CGPoint p = CGPointMake(mx + cos(ang) * rx, my + sin(ang) * ry);
+      if (k == 0) [oct moveToPoint:p];
+      else [oct addLineToPoint:p];
+    }
+    [oct closePath];
+    [oct fill];
+    [[UIColor colorWithWhite:0.45 alpha:0.35] setStroke];
+    oct.lineWidth = 1.2;
+    [oct stroke];
+
+    // Right ABXY subtle dark glossy cluster well.
+    [[UIColor colorWithRed:0.08 green:0.09 blue:0.12 alpha:0.88] setFill];
+    [[UIBezierPath bezierPathWithOvalInRect:rc(0.65, 0.22, 0.26, 0.39)] fill];
+
+    // Subtle Xbox green halo around the center Xbox Guide button.
+    [[UIColor colorWithRed:0.09 green:0.65 blue:0.25 alpha:0.32] setFill];
+    [[UIBezierPath bezierPathWithOvalInRect:rc(0.452, 0.172, 0.096, 0.146)] fill];
+  } else if (self.style == DOLVisualControllerStyleGameCube) {
     // Authentic GameCube indigo shell with sculpted grips and twin circular domes.
     UIBezierPath* shell = [UIBezierPath bezierPath];
     [shell moveToPoint:pt(0.20, 0.14)];
@@ -674,16 +1078,27 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
 
 @implementation DOLVisualControllerMapperController {
   UISegmentedControl* _typeControl;
+  UIButton* _viewModeButton;
   UIButton* _extButton;
   UIButton* _profileButton;
   UIButton* _playerButton;
   UILabel* _statusLabel;
   UILabel* _hintLabel;
   DOLControllerCanvasView* _canvasView;
+  BOOL _xboxVisualMode;
   BOOL _loading;
   NSTimer* _listenTimer;
+  NSTimer* _liveHighlightTimer;
   __weak UIAlertController* _listenAlert;
   NSMutableSet<NSString*>* _baselinePressed;
+}
+
+- (instancetype)init {
+  self = [super init];
+  if (self) {
+    _xboxVisualMode = YES;
+  }
+  return self;
 }
 
 - (NSString*)locale {
@@ -692,6 +1107,16 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
 
 - (NSString*)vtext:(NSString*)key {
   return DOLVisualMapperText(key, [self locale]);
+}
+
+- (BOOL)isMarioKartWiiSession {
+  const std::string idStr =
+      ([self.gameId isKindOfClass:NSString.class] && self.gameId.UTF8String)
+          ? std::string(self.gameId.UTF8String) : std::string();
+  const std::string titleStr =
+      ([self.gameTitle isKindOfClass:NSString.class] && self.gameTitle.UTF8String)
+          ? std::string(self.gameTitle.UTF8String) : std::string();
+  return DolphinControllerProfiles::IsMarioKartWiiGame(idStr, titleStr);
 }
 
 - (NSString*)activeExtensionName {
@@ -707,11 +1132,15 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
   return @"Nunchuk";
 }
 
-- (DOLVisualControllerStyle)currentStyle {
+- (DOLVisualControllerStyle)consoleStyle {
   if (!self.wii) return DOLVisualControllerStyleGameCube;
   NSString* ext = [self activeExtensionName].lowercaseString;
   if ([ext containsString:@"classic"]) return DOLVisualControllerStyleWiiClassic;
   return DOLVisualControllerStyleWiiNunchuk;
+}
+
+- (DOLVisualControllerStyle)currentStyle {
+  return _xboxVisualMode ? DOLVisualControllerStyleXboxSeriesX : [self consoleStyle];
 }
 
 - (void)viewDidLoad {
@@ -766,9 +1195,11 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
     return b;
   };
 
+  _viewModeButton = makePill(@"dolphinVisualMapperViewModeButton", @selector(viewModePillPressed));
   _extButton = makePill(@"dolphinVisualMapperExtensionButton", @selector(extensionPillPressed));
   _profileButton = makePill(@"dolphinVisualMapperProfileButton", @selector(profilePillPressed));
   _playerButton = makePill(@"dolphinVisualMapperPlayerButton", @selector(playerPillPressed));
+  [topBar addArrangedSubview:_viewModeButton];
   [topBar addArrangedSubview:_extButton];
   [topBar addArrangedSubview:_profileButton];
   [topBar addArrangedSubview:_playerButton];
@@ -792,10 +1223,12 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
   [rootStack addArrangedSubview:_canvasView];
 
   _hintLabel = [[UILabel alloc] init];
-  _hintLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightRegular];
-  _hintLabel.textColor = UIColor.tertiaryLabelColor;
+  _hintLabel.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightRegular];
+  _hintLabel.textColor = UIColor.secondaryLabelColor;
   _hintLabel.textAlignment = NSTextAlignmentCenter;
-  _hintLabel.text = [self vtext:@"tapHint"];
+  _hintLabel.numberOfLines = 2;
+  _hintLabel.lineBreakMode = NSLineBreakByWordWrapping;
+  _hintLabel.text = [self vtext:@"xboxTapHint"];
   [rootStack addArrangedSubview:_hintLabel];
 
   UILayoutGuide* safe = self.view.safeAreaLayoutGuide;
@@ -816,16 +1249,43 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
 - (void)viewWillAppear:(BOOL)animated {
   [super viewWillAppear:animated];
   [self reloadSnapshot];
+  [self startLiveHighlightTimer];
 }
 
 - (void)viewWillDisappear:(BOOL)animated {
   [super viewWillDisappear:animated];
   [self stopListeningForInput];
+  [self stopLiveHighlightTimer];
 }
 
 - (void)dealloc {
   [self stopListeningForInput];
+  [self stopLiveHighlightTimer];
   [NSNotificationCenter.defaultCenter removeObserver:self];
+}
+
+- (void)startLiveHighlightTimer {
+  [self stopLiveHighlightTimer];
+  __weak DOLVisualControllerMapperController* weakSelf = self;
+  _liveHighlightTimer = [NSTimer scheduledTimerWithTimeInterval:(1.0 / 20.0) repeats:YES block:^(__unused NSTimer* t) {
+    DOLVisualControllerMapperController* strong = weakSelf;
+    if (!strong) { [t invalidate]; return; }
+    if (!strong->_xboxVisualMode || strong->_listenAlert) {
+      [strong->_canvasView updateHighlightedInputs:[NSSet set]];
+      return;
+    }
+    [strong->_canvasView updateHighlightedInputs:[strong currentPressedPhysicalInputs]];
+  }];
+}
+
+- (void)stopLiveHighlightTimer {
+  [_liveHighlightTimer invalidate];
+  _liveHighlightTimer = nil;
+}
+
+- (void)viewModePillPressed {
+  _xboxVisualMode = !_xboxVisualMode;
+  [self rebuildCanvas];
 }
 
 - (void)controllerChanged {
@@ -906,11 +1366,186 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
   return up;
 }
 
+- (NSArray<NSDictionary*>*)availableSingleActionsForCurrentConsole {
+  const DOLVisualControllerStyle console = [self consoleStyle];
+  const BOOL mkw = [self isMarioKartWiiSession];
+  NSMutableArray<NSDictionary*>* actions = [NSMutableArray array];
+  auto add = ^(NSString* cid, NSString* shortLabel, NSString* fullLabel, NSString* analogPairId) {
+    [actions addObject:@{
+      @"id": cid,
+      @"short": shortLabel,
+      @"title": fullLabel,
+      @"analogPair": analogPairId ?: @"",
+    }];
+  };
+  if (console == DOLVisualControllerStyleGameCube) {
+    add(@"Triggers/R", mkw ? [NSString stringWithFormat:@"R · %@", [self vtext:@"shortDrift"]] : @"GC R",
+        mkw ? [NSString stringWithFormat:@"GC R — %@", [self vtext:@"actDrift"]] : @"GameCube R",
+        @"Triggers/R-Analog");
+    add(@"Buttons/A", mkw ? [NSString stringWithFormat:@"A · %@", [self vtext:@"shortAccel"]] : @"GC A",
+        mkw ? [NSString stringWithFormat:@"GC A — %@", [self vtext:@"actAccel"]] : @"GameCube A", nil);
+    add(@"Triggers/L", mkw ? [NSString stringWithFormat:@"L · %@", [self vtext:@"shortItem"]] : @"GC L",
+        mkw ? [NSString stringWithFormat:@"GC L — %@", [self vtext:@"actItem"]] : @"GameCube L",
+        @"Triggers/L-Analog");
+    add(@"Buttons/B", mkw ? [NSString stringWithFormat:@"B · %@", [self vtext:@"shortBrake"]] : @"GC B",
+        mkw ? [NSString stringWithFormat:@"GC B — %@", [self vtext:@"actBrake"]] : @"GameCube B", nil);
+    add(@"Buttons/Z", mkw ? [NSString stringWithFormat:@"Z · %@", [self vtext:@"shortRear"]] : @"GC Z",
+        mkw ? [NSString stringWithFormat:@"GC Z — %@", [self vtext:@"actRearView"]] : @"GameCube Z", nil);
+    add(@"D-Pad/Up", mkw ? [NSString stringWithFormat:@"↑ · %@", [self vtext:@"shortTrick"]] : @"D-Pad ↑",
+        mkw ? [NSString stringWithFormat:@"GC D-Pad ↑ — %@", [self vtext:@"actTrickUp"]] : @"GameCube D-Pad ↑", nil);
+    add(@"Buttons/X", @"GC X", @"GameCube X", nil);
+    add(@"Buttons/Y", @"GC Y", @"GameCube Y", nil);
+    add(@"Buttons/Start", mkw ? [self vtext:@"actPause"] : @"Start",
+        mkw ? [NSString stringWithFormat:@"GC Start — %@", [self vtext:@"actPause"]] : @"GameCube Start", nil);
+  } else if (console == DOLVisualControllerStyleWiiClassic) {
+    add(@"Extension/Classic/Triggers/R", mkw ? [NSString stringWithFormat:@"R · %@", [self vtext:@"shortDrift"]] : @"Class. R",
+        mkw ? [NSString stringWithFormat:@"Classic R — %@", [self vtext:@"actDrift"]] : @"Wii Classic R",
+        @"Extension/Classic/Triggers/R-Analog");
+    add(@"Extension/Classic/Buttons/A", mkw ? [NSString stringWithFormat:@"A · %@", [self vtext:@"shortAccel"]] : @"Class. A",
+        mkw ? [NSString stringWithFormat:@"Classic A — %@", [self vtext:@"actAccel"]] : @"Wii Classic A", nil);
+    add(@"Extension/Classic/Triggers/L", mkw ? [NSString stringWithFormat:@"L · %@", [self vtext:@"shortItem"]] : @"Class. L",
+        mkw ? [NSString stringWithFormat:@"Classic L — %@", [self vtext:@"actItem"]] : @"Wii Classic L",
+        @"Extension/Classic/Triggers/L-Analog");
+    add(@"Extension/Classic/Buttons/B", mkw ? [NSString stringWithFormat:@"B · %@", [self vtext:@"shortBrake"]] : @"Class. B",
+        mkw ? [NSString stringWithFormat:@"Classic B — %@", [self vtext:@"actBrake"]] : @"Wii Classic B", nil);
+    add(@"Extension/Classic/Buttons/ZL", mkw ? [NSString stringWithFormat:@"ZL · %@", [self vtext:@"shortRear"]] : @"ZL",
+        mkw ? [NSString stringWithFormat:@"Classic ZL — %@", [self vtext:@"actRearView"]] : @"Wii Classic ZL", nil);
+    add(@"Extension/Classic/Buttons/ZR", @"ZR", @"Wii Classic ZR", nil);
+    add(@"Extension/Classic/D-Pad/Up", mkw ? [NSString stringWithFormat:@"↑ · %@", [self vtext:@"shortTrick"]] : @"D-Pad ↑",
+        mkw ? [NSString stringWithFormat:@"Classic D-Pad ↑ — %@", [self vtext:@"actTrickUp"]] : @"Wii Classic D-Pad ↑", nil);
+    add(@"Extension/Classic/Buttons/X", @"Class. X", @"Wii Classic X", nil);
+    add(@"Extension/Classic/Buttons/Y", @"Class. Y", @"Wii Classic Y", nil);
+    add(@"Extension/Classic/Buttons/+", mkw ? [self vtext:@"actPause"] : @"Classic +",
+        mkw ? [NSString stringWithFormat:@"Classic + — %@", [self vtext:@"actPause"]] : @"Wii Classic +", nil);
+    add(@"Extension/Classic/Buttons/-", @"Classic -", @"Wii Classic -", nil);
+    add(@"Extension/Classic/Buttons/Home", @"Home", @"Wii Classic Home", nil);
+  } else {
+    // Wii Remote + Nunchuk
+    add(@"Buttons/B", mkw ? [NSString stringWithFormat:@"B · %@", [self vtext:@"shortDrift"]] : @"Wii B",
+        mkw ? [NSString stringWithFormat:@"Wii B — %@", [self vtext:@"actDriftBrake"]] : @"Wii B", nil);
+    add(@"Buttons/A", mkw ? [NSString stringWithFormat:@"A · %@", [self vtext:@"shortAccel"]] : @"Wii A",
+        mkw ? [NSString stringWithFormat:@"Wii A — %@", [self vtext:@"actAccel"]] : @"Wii A", nil);
+    add(@"Extension/Nunchuk/Buttons/Z", mkw ? [NSString stringWithFormat:@"Z · %@", [self vtext:@"shortItem"]] : @"Nunchuk Z",
+        mkw ? [NSString stringWithFormat:@"Nunchuk Z — %@", [self vtext:@"actItem"]] : @"Nunchuk Z", nil);
+    add(@"Extension/Nunchuk/Buttons/C", mkw ? [NSString stringWithFormat:@"C · %@", [self vtext:@"shortRear"]] : @"Nunchuk C",
+        mkw ? [NSString stringWithFormat:@"Nunchuk C — %@", [self vtext:@"actRearView"]] : @"Nunchuk C", nil);
+    if (self.shakeSession) {
+      add(DOLShakeAssignmentControlId(), mkw ? [self vtext:@"shortTrick"] : [self vtext:@"shake"],
+          mkw ? [NSString stringWithFormat:@"Wii — %@", [self vtext:@"actTrickShake"]] : [self vtext:@"shake"], nil);
+    }
+    add(@"Buttons/+", mkw ? [self vtext:@"actPause"] : @"Wii +",
+        mkw ? [NSString stringWithFormat:@"Wii + — %@", [self vtext:@"actPause"]] : @"Wii +", nil);
+    add(@"Buttons/-", @"Wii -", @"Wii -", nil);
+    add(@"Buttons/1", @"Wii 1", @"Wii 1", nil);
+    add(@"Buttons/2", @"Wii 2", @"Wii 2", nil);
+    add(@"Buttons/Home", @"Home", @"Wii Home", nil);
+  }
+  return actions;
+}
+
+- (NSArray<NSDictionary*>*)availableClusterActionsForCurrentConsole {
+  const DOLVisualControllerStyle console = [self consoleStyle];
+  const BOOL mkw = [self isMarioKartWiiSession];
+  if (console == DOLVisualControllerStyleGameCube) {
+    return @[
+      @{ @"short": mkw ? [self vtext:@"actSteer"] : [self vtext:@"mainStick"],
+         @"title": mkw ? [NSString stringWithFormat:@"%@ — %@", [self vtext:@"mainStick"], [self vtext:@"actSteer"]] : [self vtext:@"mainStick"],
+         @"ids": @[@"Main Stick/Up", @"Main Stick/Down", @"Main Stick/Left", @"Main Stick/Right"] },
+      @{ @"short": [self vtext:@"cStick"], @"title": [self vtext:@"cStick"],
+         @"ids": @[@"C-Stick/Up", @"C-Stick/Down", @"C-Stick/Left", @"C-Stick/Right"] },
+      @{ @"short": [self vtext:@"dpad"], @"title": [self vtext:@"dpad"],
+         @"ids": @[@"D-Pad/Up", @"D-Pad/Down", @"D-Pad/Left", @"D-Pad/Right"] },
+    ];
+  } else if (console == DOLVisualControllerStyleWiiClassic) {
+    return @[
+      @{ @"short": mkw ? [self vtext:@"actSteer"] : [self vtext:@"leftStick"],
+         @"title": mkw ? [NSString stringWithFormat:@"%@ — %@", [self vtext:@"leftStick"], [self vtext:@"actSteer"]] : [self vtext:@"leftStick"],
+         @"ids": @[@"Extension/Classic/Left Stick/Up", @"Extension/Classic/Left Stick/Down",
+                   @"Extension/Classic/Left Stick/Left", @"Extension/Classic/Left Stick/Right"] },
+      @{ @"short": [self vtext:@"rightStick"], @"title": [self vtext:@"rightStick"],
+         @"ids": @[@"Extension/Classic/Right Stick/Up", @"Extension/Classic/Right Stick/Down",
+                   @"Extension/Classic/Right Stick/Left", @"Extension/Classic/Right Stick/Right"] },
+      @{ @"short": [self vtext:@"dpad"], @"title": [self vtext:@"dpad"],
+         @"ids": @[@"Extension/Classic/D-Pad/Up", @"Extension/Classic/D-Pad/Down",
+                   @"Extension/Classic/D-Pad/Left", @"Extension/Classic/D-Pad/Right"] },
+    ];
+  }
+  return @[
+    @{ @"short": mkw ? [self vtext:@"actSteer"] : @"Nunchuk",
+       @"title": mkw ? [NSString stringWithFormat:@"Nunchuk %@ — %@", [self vtext:@"stick"], [self vtext:@"actSteer"]]
+                     : [NSString stringWithFormat:@"Nunchuk %@", [self vtext:@"stick"]],
+       @"ids": @[@"Extension/Nunchuk/Stick/Up", @"Extension/Nunchuk/Stick/Down",
+                 @"Extension/Nunchuk/Stick/Left", @"Extension/Nunchuk/Stick/Right"] },
+    @{ @"short": [self vtext:@"dpad"], @"title": [NSString stringWithFormat:@"Wii %@", [self vtext:@"dpad"]],
+       @"ids": @[@"D-Pad/Up", @"D-Pad/Down", @"D-Pad/Left", @"D-Pad/Right"] },
+    @{ @"short": [self vtext:@"actPointer"], @"title": [self vtext:@"actPointer"],
+       @"ids": @[@"IR/Up", @"IR/Down", @"IR/Left", @"IR/Right"] },
+  ];
+}
+
+- (NSString*)xboxDevicePrefixForExpressions {
+  NSString* currentDevice = [self.snapshot[@"device"] isKindOfClass:NSString.class] ? self.snapshot[@"device"] : @"";
+  if ([currentDevice hasPrefix:@"MFi/"]) return @"";
+  id devices = self.snapshot[@"devices"];
+  if ([devices isKindOfClass:NSArray.class]) {
+    for (id item in (NSArray*)devices) {
+      if ([item isKindOfClass:NSDictionary.class] && [item[@"name"] isKindOfClass:NSString.class] &&
+          [(NSString*)item[@"name"] hasPrefix:@"MFi/"]) {
+        return item[@"name"];
+      }
+    }
+  }
+  return @"";
+}
+
+- (BOOL)isDigitalControlId:(NSString*)controlId {
+  return [controlId isEqual:@"Triggers/L"] || [controlId isEqual:@"Triggers/R"] ||
+         [controlId isEqual:@"Extension/Classic/Triggers/L"] || [controlId isEqual:@"Extension/Classic/Triggers/R"] ||
+         [controlId hasPrefix:@"Buttons/"] || [controlId hasPrefix:@"Extension/Nunchuk/Buttons/"] ||
+         [controlId hasPrefix:@"Extension/Classic/Buttons/"] || [controlId hasPrefix:@"D-Pad/"] ||
+         [controlId hasPrefix:@"Extension/Classic/D-Pad/"] || [controlId isEqual:DOLShakeAssignmentControlId()];
+}
+
+- (NSString*)xboxActionBadgeForInputName:(NSString*)inputName {
+  if (!inputName.UTF8String) return @"—";
+  const std::string target(inputName.UTF8String);
+  NSMutableArray<NSString*>* matched = [NSMutableArray array];
+  for (NSDictionary* act in [self availableSingleActionsForCurrentConsole]) {
+    NSString* expr = [self expressionForControlId:act[@"id"]];
+    if (expr.UTF8String && DolphinControllerProfiles::ExpressionContainsInput(expr.UTF8String, target)) {
+      NSString* s = act[@"short"];
+      if (s.length && ![matched containsObject:s]) [matched addObject:s];
+    }
+  }
+  if (!matched.count) return @"—";
+  if (matched.count == 1) return matched[0];
+  return [NSString stringWithFormat:@"%@/%@", matched[0], matched[1]];
+}
+
+- (NSString*)xboxClusterBadgeForInputs:(NSArray<NSString*>*)inputs {
+  if (inputs.count != 4 || !inputs[0].UTF8String) return @"—";
+  const std::string upTarget(inputs[0].UTF8String);
+  for (NSDictionary* cl in [self availableClusterActionsForCurrentConsole]) {
+    NSArray<NSString*>* ids = cl[@"ids"];
+    if (ids.count == 4) {
+      NSString* upExpr = [self expressionForControlId:ids[0]];
+      if (upExpr.UTF8String && DolphinControllerProfiles::ExpressionContainsInput(upExpr.UTF8String, upTarget)) {
+        return cl[@"short"];
+      }
+    }
+  }
+  return @"—";
+}
+
 - (void)rebuildCanvas {
   const DOLVisualControllerStyle style = [self currentStyle];
-  self.title = style == DOLVisualControllerStyleGameCube ? [self vtext:@"navGC"]
-      : (style == DOLVisualControllerStyleWiiClassic ? [self vtext:@"navClassic"] : [self vtext:@"navWii"]);
+  const DOLVisualControllerStyle console = [self consoleStyle];
+  self.title = style == DOLVisualControllerStyleXboxSeriesX ? [self vtext:@"navXbox"]
+      : (style == DOLVisualControllerStyleGameCube ? [self vtext:@"navGC"]
+      : (style == DOLVisualControllerStyleWiiClassic ? [self vtext:@"navClassic"] : [self vtext:@"navWii"]));
   _typeControl.selectedSegmentIndex = self.wii ? 1 : 0;
+  [_viewModeButton setTitle:(_xboxVisualMode ? [self vtext:@"viewConsole"] : [self vtext:@"viewXbox"])
+                   forState:UIControlStateNormal];
 
   _extButton.hidden = !self.wii;
   if (self.wii) {
@@ -927,17 +1562,27 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
   [_playerButton setTitle:[NSString stringWithFormat:@"%@%ld", [self vtext:@"playerPrefix"], (long)self.slot + 1]
                  forState:UIControlStateNormal];
 
+  NSString* consoleTag = console == DOLVisualControllerStyleGameCube ? @"GameCube"
+      : [NSString stringWithFormat:@"Wii (%@)", [self activeExtensionName]];
   NSString* dev = [self.snapshot[@"device"] isKindOfClass:NSString.class] ? self.snapshot[@"device"] : @"";
   if ([dev hasPrefix:@"MFi/"]) {
     NSArray* comps = [dev componentsSeparatedByString:@"/"];
     NSString* shortDev = comps.count >= 3
         ? [[comps subarrayWithRange:NSMakeRange(2, comps.count - 2)] componentsJoinedByString:@"/"]
         : dev;
-    _statusLabel.text = [NSString stringWithFormat:@"● %@ : %@", [self vtext:@"connected"], shortDev];
+    _statusLabel.text = [NSString stringWithFormat:@"● %@ : %@ · %@", [self vtext:@"connected"], shortDev, consoleTag];
     _statusLabel.textColor = [UIColor colorWithRed:0.35 green:0.88 blue:0.55 alpha:1.0];
   } else {
-    _statusLabel.text = [NSString stringWithFormat:@"○ %@", [self vtext:@"touchOnly"]];
+    _statusLabel.text = [NSString stringWithFormat:@"○ %@ · %@", [self vtext:@"touchOnly"], consoleTag];
     _statusLabel.textColor = UIColor.secondaryLabelColor;
+  }
+
+  if ([self isMarioKartWiiSession]) {
+    _hintLabel.text = [self vtext:@"mkwDriftTip"];
+    _hintLabel.textColor = [UIColor colorWithRed:1.0 green:0.84 blue:0.42 alpha:0.95];
+  } else {
+    _hintLabel.text = _xboxVisualMode ? [self vtext:@"xboxTapHint"] : [self vtext:@"tapHint"];
+    _hintLabel.textColor = UIColor.secondaryLabelColor;
   }
 
   auto makeSpot = ^(NSString* title, NSArray<NSString*>* cids, CGRect nr, UIColor* fill, UIColor* accent, BOOL circle) {
@@ -955,17 +1600,78 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
     return s;
   };
 
+  auto makeXboxSpot = ^(NSString* title, NSString* inputName, CGRect nr, UIColor* fill, UIColor* accent, BOOL circle) {
+    DOLVisualHotspotSpec* s = [DOLVisualHotspotSpec new];
+    s.title = title;
+    s.controlIds = @[];
+    s.physicalInputName = inputName;
+    s.identifier = [NSString stringWithFormat:@"dolphinVisualXbox.%@", title];
+    s.badge = [self xboxActionBadgeForInputName:inputName];
+    s.normalizedRect = nr;
+    s.fillColor = fill;
+    s.accentColor = accent;
+    s.circular = circle;
+    return s;
+  };
+
+  auto makeXboxCluster = ^(NSString* title, NSArray<NSString*>* inputs, CGRect nr, UIColor* fill, UIColor* accent, BOOL circle) {
+    DOLVisualHotspotSpec* s = [DOLVisualHotspotSpec new];
+    s.title = title;
+    s.controlIds = @[];
+    s.physicalClusterInputs = inputs;
+    s.identifier = [NSString stringWithFormat:@"dolphinVisualXbox.%@", title];
+    s.badge = [self xboxClusterBadgeForInputs:inputs];
+    s.normalizedRect = nr;
+    s.fillColor = fill;
+    s.accentColor = accent;
+    s.circular = circle;
+    return s;
+  };
+
   UIColor* darkGray = [UIColor colorWithRed:0.17 green:0.18 blue:0.23 alpha:1.0];
+  UIColor* xboxCharcoal = [UIColor colorWithRed:0.15 green:0.16 blue:0.20 alpha:1.0];
+  UIColor* xboxTrigger = [UIColor colorWithRed:0.20 green:0.22 blue:0.28 alpha:1.0];
   UIColor* lightSlate = [UIColor colorWithRed:0.28 green:0.30 blue:0.37 alpha:1.0];
   UIColor* gcGreen = [UIColor colorWithRed:0.10 green:0.56 blue:0.34 alpha:1.0];
+  UIColor* xboxGreen = [UIColor colorWithRed:0.08 green:0.54 blue:0.22 alpha:1.0];
   UIColor* gcRed = [UIColor colorWithRed:0.74 green:0.16 blue:0.20 alpha:1.0];
+  UIColor* xboxBlue = [UIColor colorWithRed:0.12 green:0.40 blue:0.86 alpha:1.0];
   UIColor* gcYellow = [UIColor colorWithRed:0.68 green:0.52 blue:0.06 alpha:1.0];
   UIColor* gcBlueZ = [UIColor colorWithRed:0.22 green:0.30 blue:0.74 alpha:1.0];
   UIColor* wiiBlue = [UIColor colorWithRed:0.12 green:0.46 blue:0.86 alpha:1.0];
   UIColor* indigo = UIColor.systemIndigoColor;
 
   NSMutableArray<DOLVisualHotspotSpec*>* spots = [NSMutableArray array];
-  if (style == DOLVisualControllerStyleGameCube) {
+  if (style == DOLVisualControllerStyleXboxSeriesX) {
+    // Top trigger & bumper row (LT / LB on left, RB / RT on right).
+    [spots addObject:makeXboxSpot(@"LT", @"L Trigger", CGRectMake(0.05, 0.01, 0.16, 0.14), xboxTrigger, UIColor.systemCyanColor, NO)];
+    [spots addObject:makeXboxSpot(@"LB", @"L Shoulder", CGRectMake(0.23, 0.02, 0.16, 0.13), xboxCharcoal, UIColor.systemGray2Color, NO)];
+    [spots addObject:makeXboxSpot(@"RB", @"R Shoulder", CGRectMake(0.61, 0.02, 0.16, 0.13), xboxCharcoal, UIColor.systemCyanColor, NO)];
+    [spots addObject:makeXboxSpot(@"RT", @"R Trigger", CGRectMake(0.79, 0.01, 0.16, 0.14), xboxTrigger, UIColor.systemCyanColor, NO)];
+
+    // Center Xbox Guide, View (Select) & Menu buttons.
+    [spots addObject:makeXboxSpot(@"Xbox", @"Home", CGRectMake(0.45, 0.18, 0.10, 0.14), xboxGreen, UIColor.systemGreenColor, YES)];
+    [spots addObject:makeXboxSpot(@"Select", @"Options", CGRectMake(0.35, 0.34, 0.11, 0.15), xboxCharcoal, UIColor.systemTealColor, YES)];
+    [spots addObject:makeXboxSpot(@"Menu", @"Menu", CGRectMake(0.54, 0.34, 0.11, 0.15), xboxCharcoal, UIColor.systemGray2Color, YES)];
+
+    // Left asymmetric thumbstick, L3 click & hybrid D-Pad.
+    [spots addObject:makeXboxCluster(@"L-Stick", @[@"L Stick Y+", @"L Stick Y-", @"L Stick X-", @"L Stick X+"],
+        CGRectMake(0.14, 0.27, 0.17, 0.26), darkGray, UIColor.whiteColor, YES)];
+    [spots addObject:makeXboxSpot(@"L3", @"L Stick", CGRectMake(0.03, 0.45, 0.10, 0.13), xboxCharcoal, UIColor.systemGrayColor, NO)];
+    [spots addObject:makeXboxCluster(@"D-Pad", @[@"D-Pad Up", @"D-Pad Down", @"D-Pad Left", @"D-Pad Right"],
+        CGRectMake(0.27, 0.55, 0.16, 0.24), darkGray, UIColor.systemGray2Color, NO)];
+
+    // Iconic colored Xbox Series X face buttons (Y / X / B / A).
+    [spots addObject:makeXboxSpot(@"Y", @"Button Y", CGRectMake(0.73, 0.21, 0.10, 0.15), gcYellow, UIColor.systemYellowColor, YES)];
+    [spots addObject:makeXboxSpot(@"X", @"Button X", CGRectMake(0.64, 0.33, 0.10, 0.15), xboxBlue, UIColor.systemBlueColor, YES)];
+    [spots addObject:makeXboxSpot(@"B", @"Button B", CGRectMake(0.82, 0.33, 0.10, 0.15), gcRed, UIColor.systemRedColor, YES)];
+    [spots addObject:makeXboxSpot(@"A", @"Button A", CGRectMake(0.73, 0.45, 0.10, 0.15), xboxGreen, UIColor.systemGreenColor, YES)];
+
+    // Right thumbstick & R3 click.
+    [spots addObject:makeXboxCluster(@"R-Stick", @[@"R Stick Y+", @"R Stick Y-", @"R Stick X-", @"R Stick X+"],
+        CGRectMake(0.57, 0.54, 0.17, 0.26), darkGray, UIColor.whiteColor, YES)];
+    [spots addObject:makeXboxSpot(@"R3", @"R Stick", CGRectMake(0.76, 0.68, 0.10, 0.13), xboxCharcoal, UIColor.systemGrayColor, NO)];
+  } else if (style == DOLVisualControllerStyleGameCube) {
     [spots addObject:makeSpot(@"L", @[@"Triggers/L"], CGRectMake(0.11, 0.02, 0.17, 0.14), lightSlate, UIColor.systemGrayColor, NO)];
     [spots addObject:makeSpot(@"R", @[@"Triggers/R"], CGRectMake(0.72, 0.02, 0.17, 0.14), lightSlate, UIColor.systemCyanColor, NO)];
     [spots addObject:makeSpot(@"Z", @[@"Buttons/Z"], CGRectMake(0.56, 0.05, 0.13, 0.13), gcBlueZ, UIColor.systemIndigoColor, NO)];
@@ -1110,8 +1816,221 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
   [self presentViewController:sheet animated:YES completion:nil];
 }
 
+- (void)applyRequestQueue:(NSArray<NSDictionary*>*)requests index:(NSUInteger)index anySuccess:(BOOL)anySuccess {
+  if (index >= requests.count) {
+    _loading = NO;
+    self.view.userInteractionEnabled = YES;
+    if (anySuccess) {
+      UIImpactFeedbackGenerator* haptic = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+      [haptic impactOccurred];
+    }
+    [self reloadSnapshot];
+    return;
+  }
+  NSDictionary* req = requests[index];
+  if (!self.applySettings || !DOLSerializeMenuRequest(req)) {
+    [self applyRequestQueue:requests index:index + 1 anySuccess:anySuccess];
+    return;
+  }
+  __weak DOLVisualControllerMapperController* weakSelf = self;
+  self.applySettings(req, ^(BOOL success) {
+    DOLMenuOnMain(^{
+      DOLVisualControllerMapperController* strong = weakSelf;
+      if (!strong) return;
+      [strong applyRequestQueue:requests index:index + 1 anySuccess:(anySuccess || success)];
+    });
+  });
+}
+
+- (void)applyRequestsBatch:(NSArray<NSDictionary*>*)requests {
+  if (_loading || !requests.count || !self.applySettings) return;
+  _loading = YES;
+  self.view.userInteractionEnabled = NO;
+  [self applyRequestQueue:requests index:0 anySuccess:NO];
+}
+
+- (void)presentXboxSingleButtonSheetForSpec:(DOLVisualHotspotSpec*)spec {
+  NSString* inputName = spec.physicalInputName;
+  if (!inputName.UTF8String) return;
+  const std::string target(inputName.UTF8String);
+  const std::string devPrefix([self xboxDevicePrefixForExpressions].UTF8String ?: "");
+  NSArray<NSDictionary*>* actions = [self availableSingleActionsForCurrentConsole];
+  NSString* curSummary = [self xboxActionBadgeForInputName:inputName];
+  NSString* msg = [NSString stringWithFormat:@"%@ : %@\n%@",
+      [self vtext:@"current"], [curSummary isEqual:@"—"] ? [self vtext:@"unassigned"] : curSummary,
+      [self vtext:@"assignActionPrompt"]];
+  UIAlertController* sheet = [UIAlertController alertControllerWithTitle:[NSString stringWithFormat:@"Xbox Series X — %@", spec.title]
+      message:msg preferredStyle:UIAlertControllerStyleActionSheet];
+  __weak DOLVisualControllerMapperController* weakSelf = self;
+
+  for (NSDictionary* act in actions) {
+    NSString* cid = act[@"id"];
+    NSString* analogPair = act[@"analogPair"];
+    NSString* curExpr = [self expressionForControlId:cid];
+    if ([cid isEqual:DOLShakeAssignmentControlId()] && [curExpr isEqual:@"Mixed"]) curExpr = @"";
+    const BOOL assigned = curExpr.UTF8String && DolphinControllerProfiles::ExpressionContainsInput(curExpr.UTF8String, target);
+    NSString* rowTitle = assigned ? [NSString stringWithFormat:@"✓ %@", act[@"title"]] : act[@"title"];
+    [sheet addAction:[UIAlertAction actionWithTitle:rowTitle style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction* a) {
+      DOLVisualControllerMapperController* strong = weakSelf;
+      if (!strong) return;
+      NSMutableArray<NSDictionary*>* batch = [NSMutableArray array];
+      if (assigned) {
+        // Toggle off: remove this Xbox button from the chosen action (and analog pair if any).
+        const std::string next = DolphinControllerProfiles::ExpressionWithRemovedInput(curExpr.UTF8String ?: "", target);
+        NSString* nextStr = [NSString stringWithUTF8String:next.c_str()] ?: @"";
+        [batch addObject:[strong requestForControlId:cid expression:nextStr]];
+        if (analogPair.length) {
+          NSString* aExpr = [strong expressionForControlId:analogPair];
+          const std::string aNext = DolphinControllerProfiles::ExpressionWithRemovedInput(aExpr.UTF8String ?: "", target);
+          [batch addObject:[strong requestForControlId:analogPair expression:[NSString stringWithUTF8String:aNext.c_str()] ?: @""]];
+        }
+      } else {
+        // Remove this Xbox button from conflicting single actions on the same controller first.
+        for (NSDictionary* other in actions) {
+          NSString* ocid = other[@"id"];
+          if ([ocid isEqual:cid]) continue;
+          NSString* oExpr = [strong expressionForControlId:ocid];
+          if (oExpr.UTF8String && DolphinControllerProfiles::ExpressionContainsInput(oExpr.UTF8String, target)) {
+            const std::string cleaned = DolphinControllerProfiles::ExpressionWithRemovedInput(oExpr.UTF8String, target);
+            [batch addObject:[strong requestForControlId:ocid expression:[NSString stringWithUTF8String:cleaned.c_str()] ?: @""]];
+          }
+          NSString* oAnalog = other[@"analogPair"];
+          if (oAnalog.length) {
+            NSString* oaExpr = [strong expressionForControlId:oAnalog];
+            if (oaExpr.UTF8String && DolphinControllerProfiles::ExpressionContainsInput(oaExpr.UTF8String, target)) {
+              const std::string cleaned = DolphinControllerProfiles::ExpressionWithRemovedInput(oaExpr.UTF8String, target);
+              [batch addObject:[strong requestForControlId:oAnalog expression:[NSString stringWithUTF8String:cleaned.c_str()] ?: @""]];
+            }
+          }
+        }
+        // Assign to the selected action (with > 0.25 digital threshold for LT / RT).
+        const BOOL digital = [strong isDigitalControlId:cid];
+        const std::string updated = DolphinControllerProfiles::ExpressionWithAddedInput(
+            curExpr.UTF8String ?: "", target, devPrefix, digital);
+        [batch addObject:[strong requestForControlId:cid expression:[NSString stringWithUTF8String:updated.c_str()] ?: @""]];
+        if (analogPair.length) {
+          NSString* aExpr = [strong expressionForControlId:analogPair];
+          const std::string aUpdated = DolphinControllerProfiles::ExpressionWithAddedInput(
+              aExpr.UTF8String ?: "", target, devPrefix, false);
+          [batch addObject:[strong requestForControlId:analogPair expression:[NSString stringWithUTF8String:aUpdated.c_str()] ?: @""]];
+        }
+      }
+      [strong applyRequestsBatch:batch];
+    }]];
+  }
+
+  [sheet addAction:[UIAlertAction actionWithTitle:[self vtext:@"unbindXboxButton"]
+      style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction* a) {
+    DOLVisualControllerMapperController* strong = weakSelf;
+    if (!strong) return;
+    NSMutableArray<NSDictionary*>* batch = [NSMutableArray array];
+    for (NSDictionary* act in actions) {
+      NSString* cid = act[@"id"];
+      NSString* expr = [strong expressionForControlId:cid];
+      if (expr.UTF8String && DolphinControllerProfiles::ExpressionContainsInput(expr.UTF8String, target)) {
+        const std::string cleaned = DolphinControllerProfiles::ExpressionWithRemovedInput(expr.UTF8String, target);
+        [batch addObject:[strong requestForControlId:cid expression:[NSString stringWithUTF8String:cleaned.c_str()] ?: @""]];
+      }
+      NSString* analogPair = act[@"analogPair"];
+      if (analogPair.length) {
+        NSString* aExpr = [strong expressionForControlId:analogPair];
+        if (aExpr.UTF8String && DolphinControllerProfiles::ExpressionContainsInput(aExpr.UTF8String, target)) {
+          const std::string cleaned = DolphinControllerProfiles::ExpressionWithRemovedInput(aExpr.UTF8String, target);
+          [batch addObject:[strong requestForControlId:analogPair expression:[NSString stringWithUTF8String:cleaned.c_str()] ?: @""]];
+        }
+      }
+    }
+    [strong applyRequestsBatch:batch];
+  }]];
+  [sheet addAction:[UIAlertAction actionWithTitle:[self vtext:@"cancel"] style:UIAlertActionStyleCancel handler:nil]];
+  sheet.popoverPresentationController.sourceView = _canvasView;
+  sheet.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(_canvasView.bounds), CGRectGetMidY(_canvasView.bounds), 1, 1);
+  [self presentViewController:sheet animated:YES completion:nil];
+}
+
+- (void)presentXboxClusterSheetForSpec:(DOLVisualHotspotSpec*)spec {
+  NSArray<NSString*>* inputs = spec.physicalClusterInputs;
+  if (inputs.count != 4) return;
+  const std::string devPrefix([self xboxDevicePrefixForExpressions].UTF8String ?: "");
+  NSArray<NSDictionary*>* clusters = [self availableClusterActionsForCurrentConsole];
+  NSString* curSummary = [self xboxClusterBadgeForInputs:inputs];
+  NSString* msg = [NSString stringWithFormat:@"%@ : %@\n%@",
+      [self vtext:@"current"], [curSummary isEqual:@"—"] ? [self vtext:@"unassigned"] : curSummary,
+      [self vtext:@"assignClusterPrompt"]];
+  UIAlertController* sheet = [UIAlertController alertControllerWithTitle:[NSString stringWithFormat:@"Xbox Series X — %@", spec.title]
+      message:msg preferredStyle:UIAlertControllerStyleActionSheet];
+  __weak DOLVisualControllerMapperController* weakSelf = self;
+
+  for (NSDictionary* cl in clusters) {
+    NSArray<NSString*>* cids = cl[@"ids"];
+    NSString* upExpr = [self expressionForControlId:cids[0]];
+    const BOOL assigned = upExpr.UTF8String && inputs[0].UTF8String &&
+        DolphinControllerProfiles::ExpressionContainsInput(upExpr.UTF8String, inputs[0].UTF8String);
+    NSString* rowTitle = assigned ? [NSString stringWithFormat:@"✓ %@", cl[@"title"]] : cl[@"title"];
+    [sheet addAction:[UIAlertAction actionWithTitle:rowTitle style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction* a) {
+      DOLVisualControllerMapperController* strong = weakSelf;
+      if (!strong) return;
+      NSMutableArray<NSDictionary*>* batch = [NSMutableArray array];
+      for (NSUInteger i = 0; i < 4; ++i) {
+        NSString* cid = cids[i];
+        NSString* inName = inputs[i];
+        if (!inName.UTF8String) continue;
+        // Preserve iOS touch IR clauses on IR/* while replacing the physical axis cleanly.
+        NSString* existing = [strong expressionForControlId:cid];
+        const std::string clause = DolphinControllerProfiles::FormatPhysicalInputClause(
+            inName.UTF8String, devPrefix, false, false);
+        std::string finalExpr = clause;
+        if ([cid hasPrefix:@"IR/"] && existing.UTF8String) {
+          for (const auto& c : DolphinControllerProfiles::SplitOrClauses(existing.UTF8String)) {
+            if (c.find("iOS/") != std::string::npos) {
+              finalExpr = "(" + clause + ") | " + c;
+              break;
+            }
+          }
+        }
+        [batch addObject:[strong requestForControlId:cid expression:[NSString stringWithUTF8String:finalExpr.c_str()] ?: @""]];
+      }
+      [strong applyRequestsBatch:batch];
+    }]];
+  }
+
+  [sheet addAction:[UIAlertAction actionWithTitle:[self vtext:@"unbindXboxButton"]
+      style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction* a) {
+    DOLVisualControllerMapperController* strong = weakSelf;
+    if (!strong) return;
+    NSMutableArray<NSDictionary*>* batch = [NSMutableArray array];
+    for (NSDictionary* cl in clusters) {
+      NSArray<NSString*>* cids = cl[@"ids"];
+      for (NSUInteger i = 0; i < 4; ++i) {
+        NSString* expr = [strong expressionForControlId:cids[i]];
+        if (expr.UTF8String && inputs[i].UTF8String &&
+            DolphinControllerProfiles::ExpressionContainsInput(expr.UTF8String, inputs[i].UTF8String)) {
+          const std::string cleaned = DolphinControllerProfiles::ExpressionWithRemovedInput(
+              expr.UTF8String, inputs[i].UTF8String);
+          [batch addObject:[strong requestForControlId:cids[i] expression:[NSString stringWithUTF8String:cleaned.c_str()] ?: @""]];
+        }
+      }
+    }
+    [strong applyRequestsBatch:batch];
+  }]];
+  [sheet addAction:[UIAlertAction actionWithTitle:[self vtext:@"cancel"] style:UIAlertActionStyleCancel handler:nil]];
+  sheet.popoverPresentationController.sourceView = _canvasView;
+  sheet.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(_canvasView.bounds), CGRectGetMidY(_canvasView.bounds), 1, 1);
+  [self presentViewController:sheet animated:YES completion:nil];
+}
+
 - (void)handleTapHotspot:(DOLVisualHotspotSpec*)spec {
   if (_loading || self.presentedViewController) return;
+  if (_xboxVisualMode) {
+    if (spec.physicalInputName.length) {
+      [self presentXboxSingleButtonSheetForSpec:spec];
+      return;
+    }
+    if (spec.physicalClusterInputs.count == 4) {
+      [self presentXboxClusterSheetForSpec:spec];
+      return;
+    }
+  }
   if (spec.controlIds.count == 4) {
     NSArray<NSString*>* dirTitles = @[
       [NSString stringWithFormat:@"↑ %@", [self vtext:@"up"]],

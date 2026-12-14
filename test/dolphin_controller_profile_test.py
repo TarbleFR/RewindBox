@@ -61,8 +61,12 @@ def check_wiring() -> None:
     assert '@"standard_physical"' in menu
     assert 'GCControllerDidConnectNotification' in menu
     assert 'DOLVisualControllerMapperController' in menu
+    assert 'DOLVisualControllerStyleXboxSeriesX' in menu
     assert '@"dolphinVisualControllerMapperButton"' in menu
+    assert '@"dolphinVisualMapperViewModeButton"' in menu
     assert '@"dolphinVisualMapperLegacyListButton"' in menu
+    assert '@"mkwDriftTip"' in menu
+    assert 'updateHighlightedInputs:' in menu
     for locale in ('en', 'fr', 'de', 'es', 'it', 'pt', 'ru', 'id', 'ja', 'ko', 'zh', 'zh_Hant'):
         assert f'@"{locale}": @{{' in menu, f'missing locale {locale} in DOLVisualMapperText'
 

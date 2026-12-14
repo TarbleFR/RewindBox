@@ -206,15 +206,17 @@ int main() { @autoreleasepool {
   assert(DOLDetectControllerProfileFromSnapshot(s_wiiSnapshot, 0) == DolphinControllerProfiles::ProfileId::StandardPhysical);
   assert(DOLDetectControllerProfileFromSnapshot(s_gcSnapshot, 0) == DolphinControllerProfiles::ProfileId::StandardPhysical);
 
-  // 6. One-time v1 -> v2 migration upgrades Mario Kart Wii even if v1 recorded "custom", then honors subsequent "custom".
-  [NSUserDefaults.standardUserDefaults removeObjectForKey:@"NeoStation.Dolphin.ControllerProfile.MigrationVersion"];
+  // 6. One-time v2 -> v3 migration upgrades Mario Kart Wii (including stale Nunchuk Z = L Trigger
+  //    or prior "custom"), then honors subsequent explicit "custom" on v3.
+  [NSUserDefaults.standardUserDefaults setInteger:2 forKey:@"NeoStation.Dolphin.ControllerProfile.MigrationVersion"];
   DOLRecordExplicitControllerProfileChoice(@"RMCP01", @"Mario Kart Wii", @"custom");
   s_wiiSnapshot = MakeWiiSnapshot(@"MFi/0/Xbox Wireless Controller", YES, 1);
   s_gcSnapshot = MakeGCSnapshot(@"MFi/0/Xbox Wireless Controller", YES);
   assert(ApplyPreload(@"RMCP01", @"Mario Kart Wii"));
+  assert([Expr(s_wiiSnapshot, @"Extension/Nunchuk/Buttons/Z") isEqual:@"`L Shoulder` | `Button X`"]);
   assert(DOLDetectControllerProfileFromSnapshot(s_wiiSnapshot, 0) == DolphinControllerProfiles::ProfileId::MarioKartWii);
   assert(DOLDetectControllerProfileFromSnapshot(s_gcSnapshot, 0) == DolphinControllerProfiles::ProfileId::MarioKartWii);
-  // Subsequent explicit "custom" on v2 is respected and never overwritten.
+  // Subsequent explicit "custom" on v3 is respected and never overwritten.
   DOLRecordExplicitControllerProfileChoice(@"RMCP01", @"Mario Kart Wii", @"custom");
   s_wiiSnapshot = MakeWiiSnapshot(@"MFi/0/Xbox Wireless Controller", YES, 1);
   assert(!ApplyPreload(@"RMCP01", @"Mario Kart Wii"));

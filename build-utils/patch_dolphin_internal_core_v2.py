@@ -3975,6 +3975,10 @@ def patch_metal_modernization(root: Path) -> None:
           '  u32 m_m4_dirty_for_compute = 0;\n'
           '  bool m_m4_cb_synced_vertex_uploads = false;\n'
           '  bool m_m4_cb_synced_uploads = false;\n'
+          '  u64 m_m4_vs_addrs[8] = {};\n'
+          '  u64 m_m4_fs_addrs[8] = {};\n'
+          '  u64 m_m4_fs_tex_ids[MAX_TEXTURES] = {};\n'
+          '  u64 m_m4_fs_sampler_ids[MAX_SAMPLERS] = {};\n'
           '  id m_pending_wait_event4 = nil;\n'
           '  u64 m_pending_wait_val4 = 0;\n'
           '  std::vector<std::pair<const void*, u32>> m_render_used_table;\n'
@@ -5360,6 +5364,9 @@ def patch_metal_modernization(root: Path) -> None:
           '      return tick > 0;\n'
           '    }\n'
           '    m_render_used_count = 0;\n'
+          '    memset(m_m4_vs_addrs, 0, sizeof(m_m4_vs_addrs));\n'
+          '    memset(m_m4_fs_addrs, 0, sizeof(m_m4_fs_addrs));\n'
+          '    memset(m_m4_fs_tex_ids, 0, sizeof(m_m4_fs_tex_ids));\n'
           '    if (++m_render_used_gen == 0u)\n'
           '    {\n'
           '      m_render_used_gen = 1u;\n'
@@ -5614,8 +5621,34 @@ def patch_metal_modernization(root: Path) -> None:
           '                                  g_object_cache->GetSampler(m_state.sampler_states[i]);\n'
           '  }\n'
           '  m_dirty_samplers = (1 << MAX_SAMPLERS) - 1;\n'
+          '  memset(m_m4_fs_sampler_ids, 0, sizeof(m_m4_fs_sampler_ids));\n'
           '}',
           'use LOD-baked Metal 4 samplers in ReloadSamplers')
+    patch(st_mm,
+          'void Metal::StateTracker::UnbindTexture(id<MTLTexture> texture)\n'
+          '{\n'
+          '  for (size_t i = 0; i < std::size(m_state.textures); ++i)\n'
+          '  {\n'
+          '    if (m_state.textures[i] == texture)\n'
+          '    {\n'
+          '      m_state.textures[i] = m_dummy_texture;\n'
+          '      m_dirty_textures |= 1 << i;\n'
+          '    }\n'
+          '  }\n'
+          '}',
+          'void Metal::StateTracker::UnbindTexture(id<MTLTexture> texture)\n'
+          '{\n'
+          '  for (size_t i = 0; i < std::size(m_state.textures); ++i)\n'
+          '  {\n'
+          '    if (m_state.textures[i] == texture)\n'
+          '    {\n'
+          '      m_state.textures[i] = m_dummy_texture;\n'
+          '      m_dirty_textures |= 1 << i;\n'
+          '      m_m4_fs_tex_ids[i] = 0;\n'
+          '    }\n'
+          '  }\n'
+          '}',
+          'invalidate cached Metal 4 texture resource ID on UnbindTexture')
     patch(st_mm,
           'void Metal::StateTracker::SetSamplerForce(u32 idx, const SamplerState& sampler)\n'
           '{\n'
@@ -5729,9 +5762,15 @@ def patch_metal_modernization(root: Path) -> None:
           '      }\n'
           '      if (buffer)\n'
           '      {\n'
-          '        [static_cast<id<MTL4ArgumentTable>>(Metal::Metal4VsArgTable())\n'
-          '            setAddress:([buffer gpuAddress] + offset)\n'
-          '               atIndex:idx];\n'
+          '        const u64 addr = [buffer gpuAddress] + offset;\n'
+          '        if (idx >= std::size(m_m4_vs_addrs) || m_m4_vs_addrs[idx] != addr)\n'
+          '        {\n'
+          '          [static_cast<id<MTL4ArgumentTable>>(Metal::Metal4VsArgTable())\n'
+          '              setAddress:addr\n'
+          '                 atIndex:idx];\n'
+          '          if (idx < std::size(m_m4_vs_addrs))\n'
+          '            m_m4_vs_addrs[idx] = addr;\n'
+          '        }\n'
           '      }\n'
           '      if (idx < std::size(m_current.vertex_buffers))\n'
           '      {\n'
@@ -5775,9 +5814,15 @@ def patch_metal_modernization(root: Path) -> None:
           '      }\n'
           '      if (buffer)\n'
           '      {\n'
-          '        [static_cast<id<MTL4ArgumentTable>>(Metal::Metal4FsArgTable())\n'
-          '            setAddress:([buffer gpuAddress] + offset)\n'
-          '               atIndex:idx];\n'
+          '        const u64 addr = [buffer gpuAddress] + offset;\n'
+          '        if (idx >= std::size(m_m4_fs_addrs) || m_m4_fs_addrs[idx] != addr)\n'
+          '        {\n'
+          '          [static_cast<id<MTL4ArgumentTable>>(Metal::Metal4FsArgTable())\n'
+          '              setAddress:addr\n'
+          '                 atIndex:idx];\n'
+          '          if (idx < std::size(m_m4_fs_addrs))\n'
+          '            m_m4_fs_addrs[idx] = addr;\n'
+          '        }\n'
           '      }\n'
           '      if (idx < std::size(m_current.fragment_buffers))\n'
           '      {\n'
@@ -6142,7 +6187,14 @@ def patch_metal_modernization(root: Path) -> None:
           '          bits &= bits - 1u;\n'
           '          id<MTLTexture> tex = m_state.textures[i] ? m_state.textures[i] : m_dummy_texture.Get();\n'
           '          MarkTextureUsedInRender(tex);\n'
-          '          [fs_tbl setTexture:[tex gpuResourceID] atIndex:i];\n'
+          '          const MTLResourceID rid = [tex gpuResourceID];\n'
+          '          u64 rid_bits = 0;\n'
+          '          memcpy(&rid_bits, &rid, sizeof(rid_bits));\n'
+          '          if (m_m4_fs_tex_ids[i] != rid_bits)\n'
+          '          {\n'
+          '            [fs_tbl setTexture:rid atIndex:i];\n'
+          '            m_m4_fs_tex_ids[i] = rid_bits;\n'
+          '          }\n'
           '        }\n'
           '      }\n'
           '    }\n'
@@ -6171,7 +6223,16 @@ def patch_metal_modernization(root: Path) -> None:
           '          const u32 i = static_cast<u32>(std::countr_zero(bits));\n'
           '          bits &= bits - 1u;\n'
           '          if (m_state.samplers[i])\n'
-          '            [fs_tbl setSamplerState:[m_state.samplers[i] gpuResourceID] atIndex:i];\n'
+          '          {\n'
+          '            const MTLResourceID rid = [m_state.samplers[i] gpuResourceID];\n'
+          '            u64 rid_bits = 0;\n'
+          '            memcpy(&rid_bits, &rid, sizeof(rid_bits));\n'
+          '            if (m_m4_fs_sampler_ids[i] != rid_bits)\n'
+          '            {\n'
+          '              [fs_tbl setSamplerState:rid atIndex:i];\n'
+          '              m_m4_fs_sampler_ids[i] = rid_bits;\n'
+          '            }\n'
+          '          }\n'
           '        }\n'
           '      }\n'
           '    }\n'
@@ -6295,6 +6356,7 @@ def patch_metal_modernization(root: Path) -> None:
           '            [static_cast<id<MTL4ArgumentTable>>(Metal::Metal4VsArgTable())\n'
           '                setAddress:addr\n'
           '                   atIndex:2];\n'
+          '            m_m4_vs_addrs[2] = addr;\n'
           '          }\n'
           '        }\n'
           '      }\n'
@@ -6341,6 +6403,7 @@ def patch_metal_modernization(root: Path) -> None:
           '            [static_cast<id<MTL4ArgumentTable>>(Metal::Metal4VsArgTable())\n'
           '                setAddress:addr\n'
           '                   atIndex:1];\n'
+          '            m_m4_vs_addrs[1] = addr;\n'
           '          }\n'
           '        }\n'
           '      }\n'
@@ -6369,6 +6432,7 @@ def patch_metal_modernization(root: Path) -> None:
           '            [static_cast<id<MTL4ArgumentTable>>(Metal::Metal4FsArgTable())\n'
           '                setAddress:addr\n'
           '                   atIndex:0];\n'
+          '            m_m4_fs_addrs[0] = addr;\n'
           '          }\n'
           '        }\n'
           '      }\n'
@@ -7540,6 +7604,57 @@ def patch_achievement_diagnostics(root: Path) -> None:
             '  instance.m_loading_volume.reset(nullptr);',
             load_new,
             'log RetroAchievements load-game result and error code',
+        )
+    # Single-core CPU fast-path for AchievementManager::MemoryPeeker:
+    # rcheevos evaluates hundreds of memory reads every frame (e.g. 252 achievements on RMCP01).
+    # When on the CPU thread with dcache emulation disabled (standard JIT), read contiguous MEM1/MEM2
+    # ranges directly via memcpy instead of acquiring CPUThreadGuard + byte-by-byte HostTryRead<u8>.
+    ppc_inc = '#include "Core/PowerPC/PowerPC.h"\n'
+    cur_text = path.read_text(encoding='utf-8')
+    if ppc_inc not in cur_text:
+        replace_once(
+            path,
+            '#include "Core/PowerPC/MMU.h"\n',
+            '#include "Core/PowerPC/MMU.h"\n' + ppc_inc,
+            'include PowerPC.h for MemoryPeeker dcache check',
+        )
+    peeker_new = (
+        'u32 AchievementManager::MemoryPeeker(u32 address, u8* buffer, u32 num_bytes, rc_client_t* client)\n'
+        '{\n'
+        '  if (buffer == nullptr)\n'
+        '    return 0u;\n'
+        '  auto& system = Core::System::GetInstance();\n'
+        '  if (num_bytes > 0 && Core::IsCPUThread() && !system.GetPPCState().m_enable_dcache)\n'
+        '  {\n'
+        '    auto& mem = system.GetMemory();\n'
+        '    const u32 seg = address >> 28;\n'
+        '    const u32 off = address & 0x0FFFFFFFu;\n'
+        '    if (seg == 0u && mem.GetRAM() && off < mem.GetRamSizeReal() &&\n'
+        '        num_bytes <= mem.GetRamSizeReal() - off)\n'
+        '    {\n'
+        '      std::memcpy(buffer, mem.GetRAM() + off, num_bytes);\n'
+        '      return num_bytes;\n'
+        '    }\n'
+        '    if (seg == 1u && mem.GetEXRAM() && off < mem.GetExRamSizeReal() &&\n'
+        '        num_bytes <= mem.GetExRamSizeReal() - off)\n'
+        '    {\n'
+        '      std::memcpy(buffer, mem.GetEXRAM() + off, num_bytes);\n'
+        '      return num_bytes;\n'
+        '    }\n'
+        '  }\n'
+        '  Core::CPUThreadGuard thread_guard(system);'
+    )
+    if peeker_new not in path.read_text(encoding='utf-8'):
+        replace_once(
+            path,
+            'u32 AchievementManager::MemoryPeeker(u32 address, u8* buffer, u32 num_bytes, rc_client_t* client)\n'
+            '{\n'
+            '  if (buffer == nullptr)\n'
+            '    return 0u;\n'
+            '  auto& system = Core::System::GetInstance();\n'
+            '  Core::CPUThreadGuard thread_guard(system);',
+            peeker_new,
+            'add direct MEM1/MEM2 memcpy fast-path to AchievementManager::MemoryPeeker',
         )
 
 

@@ -341,15 +341,137 @@ inline ProfileId DetectActiveProfile(const std::string& device,
   };
   const std::string b = findTrimmed("Buttons/B");
   const std::string minus = findTrimmed("Buttons/-");
+  const std::string nunchukZ = findTrimmed("Extension/Nunchuk/Buttons/Z");
   const auto shake = DolphinShakeAssignment::Summarize(
       findTrimmed("Shake/X"), findTrimmed("Shake/Y"), findTrimmed("Shake/Z"), slot);
+  const bool nunchukZOk = nunchukZ.empty() || nunchukZ == "`L Shoulder` | `Button X`";
   if (!shake.mixed &&
       b == "`R Shoulder` | (`R Trigger` > 0.25) | (`L Trigger` > 0.25) | `Button B`" &&
+      nunchukZOk &&
       shake.input == "`Options`")
     return ProfileId::MarioKartWii;
   if (!shake.mixed && b == "`Button B`" && minus == "`Options`" && shake.input == "`R Shoulder`")
     return ProfileId::StandardPhysical;
   return ProfileId::Custom;
+}
+
+inline bool IsMarioKartWiiGame(const std::string& gameId, const std::string& gameTitle) {
+  return RecommendedProfileForGame(gameId, gameTitle) == ProfileId::MarioKartWii;
+}
+
+inline std::vector<std::string> SplitOrClauses(const std::string& expr) {
+  std::vector<std::string> out;
+  std::string cur;
+  bool inBackticks = false;
+  int parenDepth = 0;
+  for (char ch : expr) {
+    if (ch == '`') inBackticks = !inBackticks;
+    else if (!inBackticks && ch == '(') ++parenDepth;
+    else if (!inBackticks && ch == ')' && parenDepth > 0) --parenDepth;
+    if (!inBackticks && parenDepth == 0 && ch == '|') {
+      const std::string t = DolphinShakeAssignment::Detail::Trim(cur);
+      if (!t.empty()) out.push_back(t);
+      cur.clear();
+    } else {
+      cur.push_back(ch);
+    }
+  }
+  const std::string t = DolphinShakeAssignment::Detail::Trim(cur);
+  if (!t.empty()) out.push_back(t);
+  return out;
+}
+
+inline std::string ExtractPhysicalInputFromClause(const std::string& clause) {
+  std::string s = DolphinShakeAssignment::Detail::Trim(clause);
+  while (s.size() > 2 && s.front() == '(' && s.back() == ')') {
+    s = DolphinShakeAssignment::Detail::Trim(s.substr(1, s.size() - 2));
+  }
+  const size_t gt = s.find('>');
+  if (gt != std::string::npos) {
+    s = DolphinShakeAssignment::Detail::Trim(s.substr(0, gt));
+  }
+  if (s.size() >= 2 && s.front() == '`' && s.back() == '`') {
+    s = DolphinShakeAssignment::Detail::Trim(s.substr(1, s.size() - 2));
+  }
+  if (s.rfind("iOS/", 0) == 0) return {};
+  const size_t colon = s.rfind(':');
+  if (colon != std::string::npos && colon + 1 < s.size()) {
+    s = DolphinShakeAssignment::Detail::Trim(s.substr(colon + 1));
+  }
+  return s;
+}
+
+inline bool ExpressionContainsInput(const std::string& expr, const std::string& inputName) {
+  if (inputName.empty()) return false;
+  for (const auto& clause : SplitOrClauses(expr)) {
+    if (ExtractPhysicalInputFromClause(clause) == inputName) return true;
+  }
+  return false;
+}
+
+inline std::string FormatPhysicalInputClause(const std::string& inputName,
+                                             const std::string& devicePrefix,
+                                             bool digitalTrigger,
+                                             bool wrapForOr) {
+  if (inputName.empty()) return {};
+  const std::string token = devicePrefix.empty()
+      ? ("`" + inputName + "`")
+      : ("`" + devicePrefix + ":" + inputName + "`");
+  const bool isTrigger = (inputName == "L Trigger" || inputName == "R Trigger");
+  if (digitalTrigger && isTrigger) {
+    const std::string cmp = token + " > 0.25";
+    return wrapForOr ? ("(" + cmp + ")") : cmp;
+  }
+  return token;
+}
+
+inline std::string ExpressionWithAddedInput(const std::string& expr,
+                                            const std::string& inputName,
+                                            const std::string& devicePrefix,
+                                            bool digitalTrigger) {
+  if (inputName.empty()) return expr;
+  if (ExpressionContainsInput(expr, inputName)) return expr;
+  auto clauses = SplitOrClauses(expr);
+  const bool multi = !clauses.empty();
+  // Wrap any bare '>' clause before joining with '|' so operator precedence stays explicit.
+  if (multi) {
+    for (auto& c : clauses) {
+      if (c.find('>') != std::string::npos && !(c.size() >= 2 && c.front() == '(' && c.back() == ')')) {
+        c = "(" + c + ")";
+      }
+    }
+  }
+  clauses.push_back(FormatPhysicalInputClause(inputName, devicePrefix, digitalTrigger, multi));
+  std::string out;
+  for (size_t i = 0; i < clauses.size(); ++i) {
+    if (i > 0) out += " | ";
+    out += clauses[i];
+  }
+  return out;
+}
+
+inline std::string ExpressionWithRemovedInput(const std::string& expr,
+                                              const std::string& inputName) {
+  if (inputName.empty()) return expr;
+  std::vector<std::string> kept;
+  for (const auto& clause : SplitOrClauses(expr)) {
+    if (ExtractPhysicalInputFromClause(clause) != inputName) {
+      kept.push_back(clause);
+    }
+  }
+  if (kept.size() == 1) {
+    std::string only = kept[0];
+    if (only.size() > 2 && only.front() == '(' && only.back() == ')') {
+      only = DolphinShakeAssignment::Detail::Trim(only.substr(1, only.size() - 2));
+    }
+    return only;
+  }
+  std::string out;
+  for (size_t i = 0; i < kept.size(); ++i) {
+    if (i > 0) out += " | ";
+    out += kept[i];
+  }
+  return out;
 }
 
 }  // namespace DolphinControllerProfiles

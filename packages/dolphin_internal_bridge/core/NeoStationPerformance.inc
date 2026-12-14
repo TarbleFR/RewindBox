@@ -28,6 +28,14 @@ struct DOLMetal4LastCounters
   uint64_t slot_waits = 0;
   uint64_t residency_commits = 0;
   uint64_t draw_calls = 0;
+  uint64_t latched_rp = 0;
+  uint64_t latched_cp = 0;
+  uint64_t latched_cm = 0;
+  uint64_t latched_br = 0;
+  uint64_t latched_sw = 0;
+  uint64_t latched_rc = 0;
+  uint64_t latched_dc = 0;
+  double last_window_ms = 0.0;
   bool initialized = false;
 };
 DOLMetal4LastCounters g_m4_last_counters;
@@ -63,20 +71,48 @@ char* neostation_dolphin_performance_snapshot(void)
                                                 &metalfx_upscaling, &frame_gen_active);
     uint64_t rp = 0, cp = 0, cm = 0, br = 0, sw = 0, rc = 0, dc = 0;
     neostation_dolphin_metal4_stats_snapshot(&rp, &cp, &cm, &br, &sw, &rc, &dc);
-    auto delta = [](uint64_t cur, uint64_t& prev, bool init) -> uint64_t {
-      const uint64_t d = (init && cur >= prev) ? (cur - prev) : 0;
-      prev = cur;
-      return d;
-    };
-    const bool init = g_m4_last_counters.initialized;
-    const uint64_t d_rp = delta(rp, g_m4_last_counters.render_passes, init);
-    const uint64_t d_cp = delta(cp, g_m4_last_counters.compute_passes, init);
-    const uint64_t d_cm = delta(cm, g_m4_last_counters.commits, init);
-    const uint64_t d_br = delta(br, g_m4_last_counters.barriers, init);
-    const uint64_t d_sw = delta(sw, g_m4_last_counters.slot_waits, init);
-    const uint64_t d_rc = delta(rc, g_m4_last_counters.residency_commits, init);
-    const uint64_t d_dc = delta(dc, g_m4_last_counters.draw_calls, init);
-    g_m4_last_counters.initialized = true;
+    auto& m4 = g_m4_last_counters;
+    if (!m4.initialized || rp < m4.render_passes || dc < m4.draw_calls)
+    {
+      m4.render_passes = rp;
+      m4.compute_passes = cp;
+      m4.commits = cm;
+      m4.barriers = br;
+      m4.slot_waits = sw;
+      m4.residency_commits = rc;
+      m4.draw_calls = dc;
+      m4.latched_rp = m4.latched_cp = m4.latched_cm = m4.latched_br = 0;
+      m4.latched_sw = m4.latched_rc = m4.latched_dc = 0;
+      m4.last_window_ms = timestamp;
+      m4.initialized = true;
+    }
+    else if (timestamp - m4.last_window_ms >= 450.0)
+    {
+      // Latch on a >=450 ms window so 60 Hz HUD overlay snapshots do not wipe
+      // the 500 ms JSONL telemetry deltas.
+      m4.latched_rp = rp - m4.render_passes;
+      m4.latched_cp = cp - m4.compute_passes;
+      m4.latched_cm = cm - m4.commits;
+      m4.latched_br = br - m4.barriers;
+      m4.latched_sw = sw - m4.slot_waits;
+      m4.latched_rc = rc - m4.residency_commits;
+      m4.latched_dc = dc - m4.draw_calls;
+      m4.render_passes = rp;
+      m4.compute_passes = cp;
+      m4.commits = cm;
+      m4.barriers = br;
+      m4.slot_waits = sw;
+      m4.residency_commits = rc;
+      m4.draw_calls = dc;
+      m4.last_window_ms = timestamp;
+    }
+    const uint64_t d_rp = m4.latched_rp;
+    const uint64_t d_cp = m4.latched_cp;
+    const uint64_t d_cm = m4.latched_cm;
+    const uint64_t d_br = m4.latched_br;
+    const uint64_t d_sw = m4.latched_sw;
+    const uint64_t d_rc = m4.latched_rc;
+    const uint64_t d_dc = m4.latched_dc;
 
     auto& sys = Core::System::GetInstance();
     const auto& perf = sys.GetPerfMetrics();

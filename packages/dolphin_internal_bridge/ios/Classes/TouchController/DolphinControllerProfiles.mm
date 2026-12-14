@@ -281,7 +281,7 @@ bool DOLApplyControllerProfileRequestOnRuntime(id _Nullable request) {
 static NSString* const kDOLControllerProfilePerGameKey = @"NeoStation.Dolphin.ControllerProfile.PerGame";
 static NSString* const kDOLControllerProfileAutoPreloadedKey = @"NeoStation.Dolphin.ControllerProfile.AutoPreloaded";
 static NSString* const kDOLControllerProfileMigrationVersionKey = @"NeoStation.Dolphin.ControllerProfile.MigrationVersion";
-static const NSInteger kDOLControllerProfileCurrentMigrationVersion = 2;
+static const NSInteger kDOLControllerProfileCurrentMigrationVersion = 3;
 
 static NSString* DOLGameProfileStorageKey(NSString* _Nullable gameId, NSString* _Nullable gameTitle) {
   const std::string idStr =

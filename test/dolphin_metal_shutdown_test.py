@@ -274,7 +274,13 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         self.assertIn('ConsumeMetal4FragmentBarrierStages()', patch_src)
         self.assertIn('PollLastFinishedDraw4()', patch_src)
         self.assertIn('NOT DOLPHIN_WC_DESCRIBE MATCHES "^[0-9]{4}"', patch_src)
+        self.assertIn('m_m4_fs_tex_ids', patch_src)
+        self.assertIn('AchievementManager::MemoryPeeker', patch_src)
         self.assertIn('cached_rp_desc', modern)
+        self.assertIn('MTLSharedEventListener', modern)
+        self.assertIn('kSlotCount = 16', modern)
+        self.assertIn('residency_work_pending', modern)
+        self.assertIn('last_window_ms', perf)
 
 
 if __name__ == '__main__':

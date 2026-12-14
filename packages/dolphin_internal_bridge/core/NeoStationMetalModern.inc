@@ -930,7 +930,7 @@ static void AttachMetal4CommitFeedback(MTL4CommitOptions* opts,
 
 struct Metal4ContextState
 {
-  static constexpr int kSlotCount = 8;
+  static constexpr int kSlotCount = 16;
   static constexpr u32 kInlineRingSize = 4u * 1024u * 1024u;
 
   struct Slot
@@ -954,6 +954,8 @@ struct Metal4ContextState
   MRCOwned<id> attached_layer_rs;
   MRCOwned<id> compiler4;
   MRCOwned<id> timeline_event4;
+  MRCOwned<id> event_listener4;
+  dispatch_queue_t event_queue4 = nullptr;
   MRCOwned<id> vs_arg_table;
   MRCOwned<id> fs_arg_table;
   MRCOwned<id> cs_arg_table;
@@ -990,7 +992,33 @@ struct Metal4ContextState
   std::unordered_map<const void*, int> res_refcounts;
   std::deque<DeferredRemoval> deferred_removals;
   bool residency_dirty = false;
+  std::atomic<bool> residency_work_pending{false};
 };
+
+struct Metal4TickWaitState
+{
+  std::mutex mtx;
+  std::condition_variable cv;
+  bool signaled = false;
+};
+
+#if DOL_HAS_METAL4_SDK
+static void AttachMetal4TickListener(id<MTLSharedEvent> ev, MTLSharedEventListener* listener,
+                                     u64 target_tick, std::shared_ptr<Metal4TickWaitState> state)
+{
+  if (!ev || !listener || !state)
+    return;
+  [ev notifyListener:listener
+             atValue:target_tick
+               block:^(id<MTLSharedEvent>, uint64_t) {
+                 {
+                   std::lock_guard<std::mutex> lk(state->mtx);
+                   state->signaled = true;
+                 }
+                 state->cv.notify_all();
+               }];
+}
+#endif
 
 Metal4ContextState& GetMetal4()
 {
@@ -1141,6 +1169,18 @@ bool Metal::Metal4Init(id<MTLDevice> device)
       ctx.residency_set = MRCTransfer(static_cast<id>(rset));
       ctx.compiler4 = MRCTransfer(static_cast<id>(comp4));
       ctx.timeline_event4 = MRCTransfer(static_cast<id>(ev4));
+      dispatch_queue_attr_t qattr = dispatch_queue_attr_make_with_qos_class(
+          DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0);
+      ctx.event_queue4 = dispatch_queue_create("dolphin.metal4.timeline", qattr);
+      if (qattr)
+        dispatch_release(qattr);
+      if (ctx.event_queue4)
+      {
+        MTLSharedEventListener* listener =
+            [[MTLSharedEventListener alloc] initWithDispatchQueue:ctx.event_queue4];
+        if (listener)
+          ctx.event_listener4 = MRCTransfer(static_cast<id>(listener));
+      }
       ctx.vs_arg_table = make_arg_table(8, 0, 0);
       ctx.fs_arg_table = make_arg_table(8, 16, 16);
       ctx.cs_arg_table = make_arg_table(8, 16, 16);
@@ -1241,6 +1281,7 @@ void Metal::Metal4Shutdown()
       ctx.deferred_removals.clear();
       ctx.res_refcounts.clear();
       ctx.residency_dirty = false;
+      ctx.residency_work_pending.store(false, std::memory_order_release);
     }
     for (int i = 0; i < Metal4ContextState::kSlotCount; ++i)
     {
@@ -1260,7 +1301,14 @@ void Metal::Metal4Shutdown()
     ctx.cs_arg_table = nullptr;
     ctx.tex_cs_arg_table = nullptr;
     ctx.cached_rp_desc = nullptr;
+    ctx.event_listener4 = nullptr;
     ctx.timeline_event4 = nullptr;
+    if (ctx.event_queue4)
+    {
+      dispatch_sync(ctx.event_queue4, ^{});
+      dispatch_release(ctx.event_queue4);
+      ctx.event_queue4 = nullptr;
+    }
     ctx.compiler4 = nullptr;
     ctx.attached_layer_rs = nullptr;
     ctx.residency_set = nullptr;
@@ -1323,6 +1371,7 @@ void Metal::Metal4RegisterResource(id alloc)
       [static_cast<id<MTLResidencySet>>(ctx.residency_set.Get())
           addAllocation:static_cast<id<MTLAllocation>>(alloc)];
       ctx.residency_dirty = true;
+      ctx.residency_work_pending.store(true, std::memory_order_release);
     }
     ++count;
   }
@@ -1342,6 +1391,7 @@ void Metal::Metal4UnregisterResource(id alloc)
     const u64 retire_tick = ctx.timeline_seq.load(std::memory_order_acquire) + 1;
     std::lock_guard<std::mutex> lk(ctx.res_mtx);
     ctx.deferred_removals.push_back({MRCRetain(alloc), retire_tick});
+    ctx.residency_work_pending.store(true, std::memory_order_release);
   }
 #else
   (void)alloc;
@@ -1379,6 +1429,8 @@ void Metal::Metal4CommitResidencyIfNeeded()
   auto& ctx = GetMetal4();
   if (!ctx.active.load(std::memory_order_acquire) || !ctx.residency_set)
     return;
+  if (!ctx.residency_work_pending.load(std::memory_order_acquire))
+    return;
   if (@available(iOS 26.0, macOS 26.0, *))
   {
     const u64 done_tick = Metal4CompletedTick();
@@ -1390,6 +1442,8 @@ void Metal::Metal4CommitResidencyIfNeeded()
       ctx.residency_dirty = false;
       ctx.stats_residency_commits.fetch_add(1, std::memory_order_relaxed);
     }
+    ctx.residency_work_pending.store(ctx.residency_dirty || !ctx.deferred_removals.empty(),
+                                     std::memory_order_release);
   }
 #endif
 }
@@ -1426,6 +1480,26 @@ void Metal::Metal4WaitTick(u64 target_tick)
     return;
   if (Metal4CompletedTick() >= target_tick)
     return;
+
+#if DOL_HAS_METAL4_SDK
+  if (@available(iOS 26.0, macOS 26.0, *))
+  {
+    id<MTLSharedEvent> ev = static_cast<id<MTLSharedEvent>>(ctx.timeline_event4.Get());
+    MTLSharedEventListener* listener =
+        static_cast<MTLSharedEventListener*>(ctx.event_listener4.Get());
+    if (ev && listener)
+    {
+      auto state = std::make_shared<Metal4TickWaitState>();
+      AttachMetal4TickListener(ev, listener, target_tick, state);
+      const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+      std::unique_lock<std::mutex> lk(state->mtx);
+      state->cv.wait_until(lk, deadline, [&] {
+        return state->signaled || Metal4CompletedTick() >= target_tick;
+      });
+      return;
+    }
+  }
+#endif
 
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
   std::unique_lock<std::mutex> lk(ctx.wait_mtx);
