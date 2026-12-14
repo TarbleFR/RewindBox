@@ -417,7 +417,7 @@ private:
     id serializer4{nil};
     id compiler4_capturing{nil};
     id compiler4_twin{nil};
-    id archive4{nil};
+    std::vector<id> read_archives4;
     std::vector<id<MTLBinaryArchive>> read_archives;
     id<MTLBinaryArchive> write_archive{nil};
     std::vector<MTLRenderPipelineDescriptor*> session_archive_descriptors;

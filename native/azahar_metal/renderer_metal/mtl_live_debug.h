@@ -72,6 +72,7 @@ public:
 
     void RecordGuestFrame(double frame_ms, double cpu_ms, LiveMetrics& metrics,
                           Core::System& system);
+    void ResetWindow(LiveMetrics& metrics, Core::System& system);
     void LogEvent(const char* tag, const std::string& message);
 
     PerfSnapshot LatestSnapshot() const;

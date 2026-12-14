@@ -256,6 +256,28 @@ int LiveDebugLogger::QueryThermalState() {
     }
 }
 
+void LiveDebugLogger::ResetWindow(LiveMetrics& metrics, Core::System& system) {
+    if (system.perf_stats) {
+        (void)system.perf_stats->GetAndResetStats(system.CoreTiming().GetGlobalTimeUs(), false);
+    }
+    window_start = std::chrono::steady_clock::now();
+    frame_ms_count = 0;
+    cpu_ms_accum = 0.0;
+    prev_guest_frames = metrics.guest_frames.load(std::memory_order_relaxed);
+    prev_presented_frames = metrics.presented_frames.load(std::memory_order_relaxed);
+    prev_duplicate_frames = metrics.duplicate_frames.load(std::memory_order_relaxed);
+    prev_render_passes = metrics.render_passes.load(std::memory_order_relaxed);
+    prev_draw_calls = metrics.draw_calls.load(std::memory_order_relaxed);
+    prev_sync_waits = metrics.sync_waits.load(std::memory_order_relaxed);
+    prev_sync_wait_ns = metrics.sync_wait_ns.load(std::memory_order_relaxed);
+    prev_gpu_time_ns = metrics.gpu_time_ns.load(std::memory_order_relaxed);
+    prev_gpu_cmdbufs = metrics.gpu_cmdbuf_count.load(std::memory_order_relaxed);
+    prev_pso_hits = metrics.pso_cache_hits.load(std::memory_order_relaxed);
+    prev_pso_compiles = metrics.pso_async_compiles.load(std::memory_order_relaxed) +
+                        metrics.pso_sync_compiles.load(std::memory_order_relaxed);
+    prev_archive_hits = metrics.binary_archive_hits.load(std::memory_order_relaxed);
+}
+
 void LiveDebugLogger::RecordGuestFrame(double frame_ms, double cpu_ms, LiveMetrics& metrics,
                                        Core::System& system) {
     // Fast per-frame path: zero mutex locks, zero I/O, zero Mach syscalls on AzaharMetal.Emu.

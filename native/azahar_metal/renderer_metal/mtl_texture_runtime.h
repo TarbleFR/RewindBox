@@ -12,6 +12,7 @@
 #include <optional>
 #include <span>
 #include <string_view>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -164,7 +165,7 @@ public:
 
     /// Fidelity-safe memoryless depth tracking: single-pass clear-only scaled depth targets
     /// promote to MTLStorageModeMemoryless only when never read back or resumed across passes.
-    void MarkPersistentDepth(PAddr addr, u32 width, u32 height);
+    void MarkPersistentDepth(PAddr addr, u32 width, u32 height, u64 cooldown_frames = 180u);
     [[nodiscard]] bool IsPersistentDepth(PAddr addr, u32 width, u32 height) const;
     [[nodiscard]] u64 CurrentFrame() const noexcept { return current_frame; }
     void RegisterSurface(Surface* surface);
@@ -190,9 +191,13 @@ public:
         u32 width{0};
         u32 height{0};
         u64 last_read_tick{0};
+        u64 last_present_tick{0};
         bool detached{false};
         ~PinnedTexture();
     };
+
+    [[nodiscard]] bool IsPinGpuDone(const std::shared_ptr<PinnedTexture>& pin,
+                                    u64 free_tick) const noexcept;
 
     void DetachAndCopyForPartialWrite(Surface& surface);
     bool PropagateClear(Surface& source, Surface& dest, u32 src_level, u32 src_layer);
@@ -241,7 +246,7 @@ private:
     u32 learned_d24s8_count{0};
     u32 learned_d24s8_next{0};
     std::unordered_set<u64> storage_hints;
-    std::unordered_set<u64> persistent_depth_hints;
+    std::unordered_map<u64, u64> persistent_depth_cooldowns;
     std::unordered_set<Surface*> live_surfaces;
     u64 current_frame{0};
 
@@ -394,6 +399,8 @@ public:
     DeferredBlit deferred_blit{};
     bool registered_in_runtime{false};
     u64 last_used_frame{0};
+    u64 last_slot_alloc_frame{0};
+    u64 base_handle_last_used_frame{0};
     u64 copy_handle_last_used_frame{0};
     u32 depth_pass_count_in_frame{0};
     bool depth_loaded_in_frame{false};

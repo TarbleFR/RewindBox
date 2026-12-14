@@ -58,8 +58,12 @@ public:
     /// Waits until the GPU passes the specified timeline tick.
     void Wait(u64 tick);
 
+    /// Checks if a Metal 4 present-queue event tick has completed on GPU.
+    [[nodiscard]] bool IsPresentFree(u64 ptick) const noexcept;
+    [[nodiscard]] u64 NextPresentTick4() const noexcept { return present_seq4 + 1u; }
+
     /// Limits frames in flight to prevent GPU queue bloat and high input latency.
-    void LimitFramesInFlight(u32 max_in_flight = 2);
+    void LimitFramesInFlight(u32 max_in_flight = 3);
 
     /// Registers a hook invoked right before command buffer submission (e.g. EndRendering).
     void RegisterOnSubmit(std::function<void()>&& func) {
@@ -142,7 +146,7 @@ public:
     void EmitRenderPassEntryBarrier4(id render_encoder);
 
     /// Commits the current command buffer after scheduling drawable presentation.
-    void FlushAndPresent(id<CAMetalDrawable> drawable);
+    void FlushAndPresent(id<CAMetalDrawable> drawable, bool pace_60hz = false);
 
     /// Submits a dedicated presentation command buffer ahead of an uncommitted active render
     /// pass (Series 16 Metal native equivalent: keeps the open TBDR pass alive across Present
@@ -150,7 +154,8 @@ public:
     /// Caller MUST guarantee `!HasPrePassCommands()` and that no presented texture is attached
     /// to the open render pass.
     void PresentWithoutEndingPass(id<CAMetalDrawable> drawable,
-                                  const std::function<void(id)>& encode_present);
+                                  const std::function<void(id)>& encode_present,
+                                  bool pace_60hz = false);
 #endif
 
     /// Invokes on_submit (closes open render pass) before blit/compute encoders start.
@@ -174,8 +179,8 @@ private:
     std::atomic<bool> backgrounded{false};
     std::atomic<u32> present_error_log_count{0};
 
-    static constexpr u32 kCmdSlotCount4 = 5;
-    static constexpr u32 kPresentSlotCount4 = 3;
+    static constexpr u32 kCmdSlotCount4 = 12;
+    static constexpr u32 kPresentSlotCount4 = 4;
     static constexpr u32 kInlineRingSize4 = 2u * 1024u * 1024u;
     static constexpr u32 kWriteStageFragment4 = 1u << 0;
     static constexpr u32 kWriteStageComputeBlit4 = 1u << 1;
@@ -184,7 +189,7 @@ private:
     u32 present_slot4_cursor{0};
     u64 present_seq4{0};
     u32 inline_cursor4{0};
-    std::array<u64, 2> inline_half_ticks4{0, 0};
+    std::array<u64, 4> inline_quarter_ticks4{0, 0, 0, 0};
     u8* inline_mapped4{nullptr};
     u32 pending_write_stages4{0};
 
@@ -196,7 +201,7 @@ private:
     };
     int AcquireSlot4();
     int AcquirePresentSlot4();
-    void CommitSlot4(int slot_idx, u64 tick, id<CAMetalDrawable> drawable);
+    void CommitSlot4(int slot_idx, u64 tick, id<CAMetalDrawable> drawable, bool pace_60hz = false);
     void DiscardActiveSlot4();
 
     id<MTLCommandBuffer> active_cmdbuf{nil};

@@ -14,6 +14,7 @@
 #include "common/logging/log.h"
 #include "common/settings.h"
 #include "core/core.h"
+#include "core/core_timing.h"
 #include "core/frontend/emu_window.h"
 #include "core/perf_stats.h"
 #include "video_core/gpu.h"
@@ -107,6 +108,10 @@ RendererMetal::~RendererMetal() {
 void RendererMetal::ConfigureLiveDebug(const std::string& log_path, u32 scale, bool jit_active,
                                        bool fastinterp_active, bool shader_jit_active,
                                        bool is_new_3ds, bool shaders_accurate_mul) {
+    last_swap_time = std::chrono::steady_clock::now();
+    if (system.perf_stats) {
+        (void)system.perf_stats->GetAndResetStats(system.CoreTiming().GetGlobalTimeUs(), false);
+    }
     live_debug.Open(log_path, scale, jit_active, fastinterp_active, shader_jit_active, is_new_3ds,
                     shaders_accurate_mul, instance.IsMetal4Active(), instance.GetDeviceName(),
                     instance.GetGPUFamilyName());
@@ -138,6 +143,8 @@ void RendererMetal::OnEnterPause() {
 
 void RendererMetal::OnLeavePause() {
     scheduler.SetBackgrounded(false);
+    last_swap_time = std::chrono::steady_clock::now();
+    live_debug.ResetWindow(instance.Metrics(), system);
 }
 
 void RendererMetal::HandleMemoryWarning() {
@@ -776,11 +783,8 @@ void RendererMetal::RenderToLayer(void* layer_ptr, const Layout::FramebufferLayo
         // so the CAMetalDrawable is held for the shortest possible duration (Apple Metal guideline).
         // Never fall back to another screen's live texture (which would mirror top onto bottom).
         std::array<id<MTLTexture>, 3> present_tex{};
-        const u64 read_tick = rasterizer.Runtime().GetResourceTick();
+        const bool is_m4 = instance.IsMetal4Active();
         for (u32 i = 0; i < 3; ++i) {
-            if (screen_infos[i].active_pin) {
-                screen_infos[i].active_pin->last_read_tick = read_tick;
-            }
             id<MTLTexture> cur = screen_infos[i].texture.CurrentTexture();
             present_tex[i] = screen_infos[i].display_texture
                                  ? screen_infos[i].display_texture
@@ -796,6 +800,16 @@ void RendererMetal::RenderToLayer(void* layer_ptr, const Layout::FramebufferLayo
             !renderpass_cache.UsesTexture(present_tex[0]) &&
             !renderpass_cache.UsesTexture(present_tex[1]) &&
             !renderpass_cache.UsesTexture(present_tex[2]);
+
+        const u64 read_tick = can_keep_pass_open ? scheduler.LastSubmittedTick()
+                                                 : rasterizer.Runtime().GetResourceTick();
+        const u64 present_tick = (can_keep_pass_open && is_m4) ? scheduler.NextPresentTick4() : 0u;
+        for (u32 i = 0; i < 3; ++i) {
+            if (screen_infos[i].active_pin) {
+                screen_infos[i].active_pin->last_read_tick = read_tick;
+                screen_infos[i].active_pin->last_present_tick = present_tick;
+            }
+        }
 
         if (!can_keep_pass_open) {
             renderpass_cache.EndRendering();
@@ -935,24 +949,26 @@ void RendererMetal::RenderToLayer(void* layer_ptr, const Layout::FramebufferLayo
             [enc endEncoding];
         };
 
+        const double fl = Settings::values.frame_limit.GetValue();
+        const bool pace_60hz = (fl > 0.0 && fl <= 105.0);
         if (can_keep_pass_open) {
-            scheduler.PresentWithoutEndingPass(drawable, encode_present);
+            scheduler.PresentWithoutEndingPass(drawable, encode_present, pace_60hz);
             renderpass_cache.NoteKeptOpenFrame();
         } else {
             id cmd = instance.IsMetal4Active() ? scheduler.CommandBuffer4()
                                                : static_cast<id>(scheduler.CommandBuffer());
             if (!cmd) return;
             encode_present(cmd);
-            scheduler.FlushAndPresent(drawable);
+            scheduler.FlushAndPresent(drawable, pace_60hz);
         }
         instance.Metrics().presented_frames.fetch_add(1, std::memory_order_relaxed);
     }
 }
 
 void RendererMetal::LimitFramesAheadOfGpu() {
-    // Classic 2-in-flight over 3 CAMetalLayer drawables (1 presented, 1 GPU rendering, 1 CPU
-    // encoding) prevents nextDrawable VSync stalls (p95/p99 spikes) and trims pinned RAM.
-    scheduler.LimitFramesInFlight(2);
+    // 3 in-flight frames match CAMetalLayer's 3 drawables and Scheduler's 12 Metal 4 slots,
+    // allowing full CPU/GPU pipelining at 10x (~14-16ms GPU time) without premature Wait stalls.
+    scheduler.LimitFramesInFlight(3);
 }
 
 void RendererMetal::SwapBuffers() {

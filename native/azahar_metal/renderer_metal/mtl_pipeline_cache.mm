@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <fstream>
 #include <pthread.h>
+#include <unordered_set>
 #include <fmt/format.h>
 
 #include "common/logging/log.h"
@@ -44,12 +45,22 @@ u64 HashBytes(const void* data, std::size_t size, u64 seed = 1469598103934665603
 }
 
 void EnsureWorkerUtilityQoS() noexcept {
-    thread_local bool qos_applied = false;
-    if (!qos_applied) {
-        // Keep background PSO pre-warming, async shader builds, and binary archive serialization
-        // on Apple Silicon efficiency cores so they never contend with AzaharMetal.Emu P-cores.
+    thread_local int cur_qos = -1;
+    if (cur_qos != QOS_CLASS_UTILITY) {
+        // Keep async shader builds and binary archive serialization on utility QoS so they
+        // do not contend with AzaharMetal.Emu P-cores.
         pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
-        qos_applied = true;
+        cur_qos = QOS_CLASS_UTILITY;
+    }
+}
+
+void EnsureWorkerBackgroundQoS() noexcept {
+    thread_local int cur_qos = -1;
+    if (cur_qos != QOS_CLASS_BACKGROUND) {
+        // Boot manifest pre-warming runs strictly at background QoS on Apple Silicon E-cores
+        // so Dynarmic JIT compilation & UI never get preempted during startup.
+        pthread_set_qos_class_self_np(QOS_CLASS_BACKGROUND, 0);
+        cur_qos = QOS_CLASS_BACKGROUND;
     }
 }
 
@@ -431,7 +442,7 @@ PipelineCache::~PipelineCache() {
     @autoreleasepool {
         std::unique_lock lk{archive_mutex};
         std::unique_lock clk{serializer4_mutex};
-        archive4 = nil;
+        read_archives4.clear();
         compiler4_capturing = nil;
         compiler4_twin = nil;
         serializer4 = nil;
@@ -525,11 +536,11 @@ void PipelineCache::OpenBinaryArchive() {
         if (instance.IsMetal4Active()) {
 #if RB_HAS_METAL4_SDK
             if (@available(iOS 26.0, *)) {
-                archive4 = nil;
+                read_archives4.clear();
                 compiler4_capturing = nil;
                 compiler4_twin = nil;
                 serializer4 = nil;
-                active_write_shard_path = base_path;
+                active_write_shard_path.clear();
 
                 MTL4PipelineDataSetSerializerDescriptor* sdesc =
                     [[MTL4PipelineDataSetSerializerDescriptor alloc] init];
@@ -546,8 +557,22 @@ void PipelineCache::OpenBinaryArchive() {
                 cap_desc.pipelineDataSetSerializer = (id<MTL4PipelineDataSetSerializer>)serializer4;
                 compiler4_capturing = [dev newCompilerWithDescriptor:cap_desc error:&cerr];
 
-                NSString* nsPath = [NSString stringWithUTF8String:base_path.c_str()];
-                if ([[NSFileManager defaultManager] fileExistsAtPath:nsPath]) {
+                u64 smallest_shard_bytes = ~u64{0};
+                std::string smallest_shard_path = base_path;
+                for (u32 idx = 0; idx < kMaxArchiveShards; ++idx) {
+                    const std::string shard = GetShardArchivePath(idx);
+                    NSString* nsPath = [NSString stringWithUTF8String:shard.c_str()];
+                    if (![[NSFileManager defaultManager] fileExistsAtPath:nsPath]) {
+                        if (active_write_shard_path.empty()) {
+                            active_write_shard_path = shard;
+                        }
+                        continue;
+                    }
+                    u64 shard_bytes = 0;
+                    const auto sz = std::filesystem::file_size(shard, ec);
+                    if (!ec) {
+                        shard_bytes = static_cast<u64>(sz);
+                    }
                     NSURL* url = [NSURL fileURLWithPath:nsPath isDirectory:NO];
                     NSError* aerr = nil;
                     id<MTL4Archive> loaded = nil;
@@ -557,13 +582,23 @@ void PipelineCache::OpenBinaryArchive() {
                         loaded = nil;
                     }
                     if (loaded) {
-                        archive4 = loaded;
+                        read_archives4.push_back(loaded);
+                        if (shard_bytes < smallest_shard_bytes) {
+                            smallest_shard_bytes = shard_bytes;
+                            smallest_shard_path = shard;
+                        }
                     } else {
-                        std::filesystem::remove(base_path, ec);
+                        std::filesystem::remove(shard, ec);
                         const char* emsg = aerr ? aerr.localizedDescription.UTF8String : "unknown";
                         LOG_WARNING(Render, "Metal 4: corrupted MTL4Archive removed ({}): {}",
-                                    base_path, emsg);
+                                    shard, emsg);
+                        if (active_write_shard_path.empty()) {
+                            active_write_shard_path = shard;
+                        }
                     }
+                }
+                if (active_write_shard_path.empty()) {
+                    active_write_shard_path = smallest_shard_path;
                 }
                 archive_dirty.store(false, std::memory_order_release);
                 manifest_dirty.store(false, std::memory_order_release);
@@ -571,8 +606,8 @@ void PipelineCache::OpenBinaryArchive() {
                 last_observed_dirty_count = 0;
                 last_saved_dirty_count = 0;
                 frames_since_archive_add = 0;
-                LOG_INFO(Render, "Metal 4: MTL4Archive ready (loaded={}, path={})",
-                         archive4 != nil, base_path);
+                LOG_INFO(Render, "Metal 4: MTL4Archive ready (read_shards={}, write_shard={})",
+                         read_archives4.size(), active_write_shard_path);
             }
 #endif
             return;
@@ -779,6 +814,10 @@ void PipelineCache::PrewarmFromManifest() {
     };
     std::vector<PsoPrewarmJob> pso_jobs;
 
+    std::unordered_set<u64> covered_vs;
+    std::unordered_set<u64> covered_fs;
+    covered_vs.reserve(pso_jobs.size());
+    covered_fs.reserve(pso_jobs.size());
     {
         std::scoped_lock lk{mutex};
         vs_entries.reserve(loaded_vs.size());
@@ -815,9 +854,11 @@ void PipelineCache::PrewarmFromManifest() {
                 auto vit = vs_cache.find(r.st.vs_hash);
                 if (vit == vs_cache.end()) continue;
                 vs_ref = vit->second;
+                covered_vs.insert(r.st.vs_hash);
             }
             auto fit = fs_cache.find(r.st.fs_hash);
             if (fit == fs_cache.end()) continue;
+            covered_fs.insert(r.st.fs_hash);
             auto pso_entry = std::make_shared<CompiledPipelineEntry>();
             pso_cache.emplace(r.key, pso_entry);
             pso_jobs.push_back(PsoPrewarmJob{
@@ -829,23 +870,43 @@ void PipelineCache::PrewarmFromManifest() {
         }
     }
 
-    for (auto& vs_e : vs_entries) {
+    std::vector<std::shared_ptr<CompiledFunctionEntry>> standalone_vs;
+    std::vector<std::shared_ptr<CompiledFunctionEntry>> standalone_fs;
+    if (!loaded_vs.empty() || !loaded_fs.empty()) {
+        std::scoped_lock lk{mutex};
+        for (const auto& r : loaded_vs) {
+            if (!covered_vs.contains(r.hash)) {
+                if (auto it = vs_cache.find(r.hash); it != vs_cache.end()) {
+                    standalone_vs.push_back(it->second);
+                }
+            }
+        }
+        for (const auto& r : loaded_fs) {
+            if (!covered_fs.contains(r.hash)) {
+                if (auto it = fs_cache.find(r.hash); it != fs_cache.end()) {
+                    standalone_fs.push_back(it->second);
+                }
+            }
+        }
+    }
+
+    for (auto& vs_e : standalone_vs) {
         workers.QueueWork([this, entry = std::move(vs_e)]() {
-            EnsureWorkerUtilityQoS();
+            EnsureWorkerBackgroundQoS();
             if (stop_prewarm.load(std::memory_order_acquire)) return;
             EnsureVertexCompiled(entry);
         });
     }
-    for (auto& fs_e : fs_entries) {
+    for (auto& fs_e : standalone_fs) {
         workers.QueueWork([this, entry = std::move(fs_e)]() {
-            EnsureWorkerUtilityQoS();
+            EnsureWorkerBackgroundQoS();
             if (stop_prewarm.load(std::memory_order_acquire)) return;
             EnsureFragmentCompiled(entry);
         });
     }
     for (auto& job : pso_jobs) {
         workers.QueueWork([this, job = std::move(job)]() {
-            EnsureWorkerUtilityQoS();
+            EnsureWorkerBackgroundQoS();
             if (stop_prewarm.load(std::memory_order_acquire)) return;
             bool expected = false;
             if (!job.pso_entry->started.compare_exchange_strong(expected, true,
@@ -1039,52 +1100,117 @@ void PipelineCache::SaveBinaryArchiveNow() {
     if (need_archive && instance.IsMetal4Active()) {
 #if RB_HAS_METAL4_SDK
         if (@available(iOS 26.0, *)) {
-            std::unique_lock cap_lk{serializer4_mutex};
-            if (serializer4 && archive_dirty.load(std::memory_order_acquire)) {
-                @autoreleasepool {
-                    id<MTLDevice> dev = instance.GetDevice();
-                    std::error_code ec;
-                    std::filesystem::create_directories(cache_dir, ec);
-                    const std::string tmp_path = path + ".tmp";
-                    std::filesystem::remove(tmp_path, ec);
-                    NSURL* tmpUrl =
-                        [NSURL fileURLWithPath:[NSString stringWithUTF8String:tmp_path.c_str()]
-                                   isDirectory:NO];
-                    NSError* err = nil;
-                    BOOL serialized = NO;
-                    @try {
-                        serialized = [(id<MTL4PipelineDataSetSerializer>)serializer4
-                            serializeAsArchiveAndFlushToURL:tmpUrl
-                                                      error:&err];
-                    } @catch (NSException*) {
-                        serialized = NO;
-                    }
-                    if (serialized && dev) {
-                        NSError* verifyErr = nil;
-                        id<MTL4Archive> probe = nil;
+            id loaded_shard = nil;
+            {
+                std::unique_lock cap_lk{serializer4_mutex};
+                if (serializer4 && archive_dirty.load(std::memory_order_acquire)) {
+                    @autoreleasepool {
+                        id<MTLDevice> dev = instance.GetDevice();
+                        std::error_code ec;
+                        std::filesystem::create_directories(cache_dir, ec);
+                        const std::string tmp_path = path + ".tmp";
+                        std::filesystem::remove(tmp_path, ec);
+                        NSURL* tmpUrl = [NSURL
+                            fileURLWithPath:[NSString stringWithUTF8String:tmp_path.c_str()]
+                                isDirectory:NO];
+                        NSError* err = nil;
+                        BOOL serialized = NO;
                         @try {
-                            probe = [dev newArchiveWithURL:tmpUrl error:&verifyErr];
+                            serialized = [(id<MTL4PipelineDataSetSerializer>)serializer4
+                                serializeAsArchiveAndFlushToURL:tmpUrl
+                                                          error:&err];
                         } @catch (NSException*) {
-                            probe = nil;
+                            serialized = NO;
                         }
-                        if (probe) {
-                            std::filesystem::rename(tmp_path, path, ec);
-                            if (!ec) {
-                                archive_dirty.store(false, std::memory_order_release);
-                                saved_archive = true;
-                                LOG_INFO(Render, "Metal 4: saved MTL4Archive to {}", path);
+                        if (serialized && dev) {
+                            NSError* verifyErr = nil;
+                            id<MTL4Archive> probe = nil;
+                            @try {
+                                probe = [dev newArchiveWithURL:tmpUrl error:&verifyErr];
+                            } @catch (NSException*) {
+                                probe = nil;
+                            }
+                            if (probe) {
+                                std::filesystem::rename(tmp_path, path, ec);
+                                if (!ec) {
+                                    NSURL* permUrl = [NSURL
+                                        fileURLWithPath:[NSString stringWithUTF8String:path.c_str()]
+                                            isDirectory:NO];
+                                    id<MTL4Archive> perm_arch = [dev newArchiveWithURL:permUrl
+                                                                               error:&verifyErr];
+                                    loaded_shard = perm_arch ? perm_arch : probe;
+                                    archive_dirty.store(false, std::memory_order_release);
+                                    saved_archive = true;
+                                    LOG_INFO(Render, "Metal 4: saved MTL4Archive shard to {}",
+                                             path);
+                                } else {
+                                    std::filesystem::remove(tmp_path, ec);
+                                }
                             } else {
                                 std::filesystem::remove(tmp_path, ec);
                             }
+                            // Reset capture serializer & compiler cleanly so serialized binary
+                            // payloads are freed from RAM after each save!
+                            MTL4PipelineDataSetSerializerDescriptor* sdesc =
+                                [[MTL4PipelineDataSetSerializerDescriptor alloc] init];
+                            sdesc.configuration =
+                                MTL4PipelineDataSetSerializerConfigurationCaptureBinaries;
+                            id fresh_ser =
+                                [dev newPipelineDataSetSerializerWithDescriptor:sdesc];
+                            if (fresh_ser) {
+                                MTL4CompilerDescriptor* cap_desc =
+                                    [[MTL4CompilerDescriptor alloc] init];
+                                cap_desc.label = @"AzaharMetal.PsoCaptureCompiler4";
+                                cap_desc.pipelineDataSetSerializer =
+                                    (id<MTL4PipelineDataSetSerializer>)fresh_ser;
+                                NSError* cerr = nil;
+                                id fresh_comp = [dev newCompilerWithDescriptor:cap_desc error:&cerr];
+                                if (fresh_comp) {
+                                    serializer4 = fresh_ser;
+                                    compiler4_capturing = fresh_comp;
+                                }
+                            }
                         } else {
                             std::filesystem::remove(tmp_path, ec);
+                            LOG_WARNING(Render, "Metal 4: MTL4Archive save failed: {}",
+                                        err ? err.localizedDescription.UTF8String : "unknown");
+                            archive_dirty.store(false, std::memory_order_release);
                         }
-                    } else {
-                        std::filesystem::remove(tmp_path, ec);
-                        LOG_WARNING(Render, "Metal 4: MTL4Archive save failed: {}",
-                                    err ? err.localizedDescription.UTF8String : "unknown");
-                        archive_dirty.store(false, std::memory_order_release);
                     }
+                }
+            }
+            if (loaded_shard) {
+                std::unique_lock alk{archive_mutex};
+                read_archives4.push_back(loaded_shard);
+                std::error_code ec;
+                std::string next_shard;
+                u64 smallest_bytes = ~u64{0};
+                std::string smallest_other = path;
+                for (u32 idx = 0; idx < kMaxArchiveShards; ++idx) {
+                    const std::string cand = GetShardArchivePath(idx);
+                    NSString* nsCand = [NSString stringWithUTF8String:cand.c_str()];
+                    if (![[NSFileManager defaultManager] fileExistsAtPath:nsCand]) {
+                        next_shard = cand;
+                        break;
+                    }
+                    if (cand != path) {
+                        const auto sz = std::filesystem::file_size(cand, ec);
+                        const u64 b = ec ? 0 : static_cast<u64>(sz);
+                        if (b < smallest_bytes) {
+                            smallest_bytes = b;
+                            smallest_other = cand;
+                        }
+                    }
+                }
+                active_write_shard_path = next_shard.empty() ? smallest_other : next_shard;
+            }
+            {
+                std::scoped_lock lk{mutex};
+                if (vs_msl_lib_cache.size() > 256) {
+                    vs_msl_lib_cache.clear();
+                }
+                if (vs_msl_fn_cache.size() > 256) {
+                    vs_msl_fn_cache.clear();
                 }
             }
         }
@@ -2134,11 +2260,14 @@ id<MTLRenderPipelineState> PipelineCache::TryLookupArchive4(
             return nil;
         }
         @autoreleasepool {
-            std::shared_lock alk{archive_mutex, std::try_to_lock};
-            if (!alk.owns_lock() || !archive4) {
-                return nil;
+            std::vector<id> archives_snap;
+            {
+                std::shared_lock alk{archive_mutex, std::try_to_lock};
+                if (!alk.owns_lock() || read_archives4.empty()) {
+                    return nil;
+                }
+                archives_snap = read_archives4;
             }
-            id<MTL4Archive> arch4 = (id<MTL4Archive>)archive4;
             MTL4LibraryFunctionDescriptor* vs_fd = [[MTL4LibraryFunctionDescriptor alloc] init];
             vs_fd.library = vs_lib;
             vs_fd.name = vs_name;
@@ -2193,41 +2322,22 @@ id<MTLRenderPipelineState> PipelineCache::TryLookupArchive4(
                 }
             }
 
-            NSError* absent = nil;
-            id<MTLRenderPipelineState> hit_pso = nil;
-            @try {
-                hit_pso = [arch4 newRenderPipelineStateWithDescriptor:desc4 error:&absent];
-            } @catch (NSException*) {
-                hit_pso = nil;
-            }
-            if (!hit_pso) {
-                return nil;
-            }
-
-            std::shared_lock cap_lk{serializer4_mutex, std::try_to_lock};
-            id comp_obj = (cap_lk.owns_lock() && compiler4_capturing)
-                              ? compiler4_capturing
-                              : (compiler4_twin ? compiler4_twin : instance.GetCompiler4());
-            if (comp_obj) {
-                MTL4CompilerTaskOptions* topts = [[MTL4CompilerTaskOptions alloc] init];
-                topts.lookupArchives = @[ arch4 ];
-                NSError* err = nil;
-                id<MTLRenderPipelineState> pso = nil;
+            for (id obj : archives_snap) {
+                if (!obj) continue;
+                NSError* absent = nil;
+                id<MTLRenderPipelineState> hit_pso = nil;
                 @try {
-                    pso = [(id<MTL4Compiler>)comp_obj
-                        newRenderPipelineStateWithDescriptor:desc4
-                                         compilerTaskOptions:topts
-                                                       error:&err];
+                    hit_pso = [(id<MTL4Archive>)obj newRenderPipelineStateWithDescriptor:desc4
+                                                                                  error:&absent];
                 } @catch (NSException*) {
-                    pso = nil;
+                    hit_pso = nil;
                 }
-                if (pso) {
+                if (hit_pso) {
                     instance.Metrics().binary_archive_hits.fetch_add(1, std::memory_order_relaxed);
-                    return pso;
+                    return hit_pso;
                 }
             }
-            instance.Metrics().binary_archive_hits.fetch_add(1, std::memory_order_relaxed);
-            return hit_pso;
+            return nil;
         }
     }
 #else
@@ -2304,27 +2414,45 @@ id<MTLRenderPipelineState> PipelineCache::BuildRenderPipeline4(
                 }
             }
 
-            std::shared_lock alk{archive_mutex, std::defer_lock};
-            if (is_async) {
-                alk.lock();
-            } else {
-                alk.try_lock();
-            }
-            id<MTL4Archive> arch4 =
-                (alk.owns_lock() && add_to_archive && archive4) ? (id<MTL4Archive>)archive4 : nil;
-
-            bool archive_hit = false;
-            MTL4CompilerTaskOptions* topts = nil;
-            if (arch4) {
-                NSError* absent = nil;
-                @try {
-                    archive_hit =
-                        [arch4 newRenderPipelineStateWithDescriptor:desc4 error:&absent] != nil;
-                } @catch (NSException*) {
-                    archive_hit = false;
+            std::vector<id> archives_snap;
+            if (!st.is_shadow_rendering) {
+                std::shared_lock alk{archive_mutex, std::defer_lock};
+                if (is_async) {
+                    alk.lock();
+                } else {
+                    alk.try_lock();
                 }
+                if (alk.owns_lock() && !read_archives4.empty()) {
+                    archives_snap = read_archives4;
+                }
+            }
+
+            NSMutableArray<id<MTL4Archive>>* arch_list = nil;
+            if (!archives_snap.empty()) {
+                arch_list = [NSMutableArray arrayWithCapacity:archives_snap.size()];
+                for (id obj : archives_snap) {
+                    if (!obj) continue;
+                    id<MTL4Archive> arch4 = (id<MTL4Archive>)obj;
+                    NSError* absent = nil;
+                    id<MTLRenderPipelineState> hit_pso = nil;
+                    @try {
+                        hit_pso = [arch4 newRenderPipelineStateWithDescriptor:desc4 error:&absent];
+                    } @catch (NSException*) {
+                        hit_pso = nil;
+                    }
+                    if (hit_pso) {
+                        instance.Metrics().binary_archive_hits.fetch_add(1,
+                                                                         std::memory_order_relaxed);
+                        return hit_pso;
+                    }
+                    [arch_list addObject:arch4];
+                }
+            }
+
+            MTL4CompilerTaskOptions* topts = nil;
+            if (add_to_archive && arch_list && arch_list.count > 0) {
                 topts = [[MTL4CompilerTaskOptions alloc] init];
-                topts.lookupArchives = @[ arch4 ];
+                topts.lookupArchives = arch_list;
             }
 
             std::shared_lock cap_lk{serializer4_mutex, std::try_to_lock};
@@ -2335,9 +2463,7 @@ id<MTLRenderPipelineState> PipelineCache::BuildRenderPipeline4(
                 return nil;
             }
 
-            if (archive_hit) {
-                instance.Metrics().binary_archive_hits.fetch_add(1, std::memory_order_relaxed);
-            } else if (is_async) {
+            if (is_async) {
                 instance.Metrics().pso_async_compiles.fetch_add(1, std::memory_order_relaxed);
             } else {
                 instance.Metrics().pso_sync_compiles.fetch_add(1, std::memory_order_relaxed);
@@ -2362,7 +2488,7 @@ id<MTLRenderPipelineState> PipelineCache::BuildRenderPipeline4(
                             err ? err.localizedDescription.UTF8String : "unknown");
                 return nil;
             }
-            if (!archive_hit && add_to_archive && cap_lk.owns_lock() && compiler4_capturing) {
+            if (add_to_archive && cap_lk.owns_lock() && compiler4_capturing) {
                 archive_dirty.store(true, std::memory_order_release);
                 archive_dirty_count.fetch_add(1, std::memory_order_relaxed);
             }
@@ -2535,9 +2661,7 @@ bool PipelineCache::BindPipeline(const PipelineInfo& info, bool wait_built) {
         auto vs_ref = current_vs;
         auto fs_ref = current_fs;
         const bool is_trivial = current_is_trivial_vs;
-        const bool must_wait =
-            wait_built || st.is_shadow_rendering || current_fs_writes_depth ||
-            current_fs_uses_fb_fetch;
+        const bool must_wait = wait_built || st.is_shadow_rendering;
 
         const bool archivable = is_m4 ? !st.is_shadow_rendering
                                       : CanArchivePipeline(st, color_fmt, fs_ref.get());

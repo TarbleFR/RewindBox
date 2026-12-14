@@ -549,15 +549,54 @@ bool TextureRuntime::WantsShaderStorage(PAddr addr, u32 width, u32 height) const
     return addr != 0 && storage_hints.contains(StorageHintKey(addr, width, height));
 }
 
-void TextureRuntime::MarkPersistentDepth(PAddr addr, u32 width, u32 height) {
-    if (addr == 0 || persistent_depth_hints.size() >= 1024) {
+void TextureRuntime::MarkPersistentDepth(PAddr addr, u32 width, u32 height,
+                                         u64 cooldown_frames) {
+    if (addr == 0) {
         return;
     }
-    persistent_depth_hints.insert(StorageHintKey(addr, width, height));
+    const u64 key = StorageHintKey(addr, width, height);
+    const u64 expire = current_frame + cooldown_frames;
+    auto it = persistent_depth_cooldowns.find(key);
+    if (it != persistent_depth_cooldowns.end()) {
+        it->second = std::max(it->second, expire);
+        return;
+    }
+    if (persistent_depth_cooldowns.size() >= 1024) {
+        for (auto cit = persistent_depth_cooldowns.begin();
+             cit != persistent_depth_cooldowns.end();) {
+            if (current_frame >= cit->second) {
+                cit = persistent_depth_cooldowns.erase(cit);
+            } else {
+                ++cit;
+            }
+        }
+        if (persistent_depth_cooldowns.size() >= 1024) {
+            return;
+        }
+    }
+    persistent_depth_cooldowns.emplace(key, expire);
 }
 
 bool TextureRuntime::IsPersistentDepth(PAddr addr, u32 width, u32 height) const {
-    return addr != 0 && persistent_depth_hints.contains(StorageHintKey(addr, width, height));
+    if (addr == 0) {
+        return false;
+    }
+    const auto it = persistent_depth_cooldowns.find(StorageHintKey(addr, width, height));
+    return it != persistent_depth_cooldowns.end() && current_frame < it->second;
+}
+
+bool TextureRuntime::IsPinGpuDone(const std::shared_ptr<PinnedTexture>& pin,
+                                  u64 free_tick) const noexcept {
+    if (!pin) {
+        return true;
+    }
+    if (pin->last_read_tick != 0 && free_tick < pin->last_read_tick) {
+        return false;
+    }
+    if (pin->last_present_tick != 0 && !scheduler.IsPresentFree(pin->last_present_tick)) {
+        return false;
+    }
+    return true;
 }
 
 void TextureRuntime::RegisterSurface(Surface* surface) {
@@ -588,10 +627,10 @@ void TextureRuntime::TrimIdleResources(u64 frame_number) {
                     s->texture_type == TextureType::Texture2D && !s->populated_by_copy &&
                     !IsPersistentDepth(s->addr, s->width, s->height);
                 if (eligible) {
-                    if (s->single_pass_clear_streak < 16u) {
+                    if (s->single_pass_clear_streak < 32u) {
                         ++s->single_pass_clear_streak;
                     }
-                    if (!s->is_memoryless && s->single_pass_clear_streak >= 8u) {
+                    if (!s->is_memoryless && s->single_pass_clear_streak >= 16u) {
                         s->TryPromoteToMemoryless();
                     }
                 } else {
@@ -612,33 +651,53 @@ void TextureRuntime::TrimIdleResources(u64 frame_number) {
         return;
     }
 
+    for (auto cit = persistent_depth_cooldowns.begin();
+         cit != persistent_depth_cooldowns.end();) {
+        if (frame_number >= cit->second) {
+            cit = persistent_depth_cooldowns.erase(cit);
+        } else {
+            ++cit;
+        }
+    }
+
     const u64 free_tick = GetResourceFreeTick();
     @autoreleasepool {
         for (Surface* s : live_surfaces) {
             if (!s) continue;
             const bool is_idle = (frame_number >= s->last_used_frame + 60u);
-            const std::size_t keep_slots = is_idle ? 0u : 1u;
-            for (std::size_t i = s->ring_slots.size();
-                 i-- > 0 && s->ring_slots.size() > keep_slots;) {
-                auto& slot = s->ring_slots[i];
-                const bool unpinned = !slot.pin || slot.pin.use_count() == 1;
-                const bool gpu_done =
-                    !slot.pin || slot.pin->last_read_tick == 0 ||
-                    free_tick >= slot.pin->last_read_tick;
-                id<MTLTexture> tex = slot.handle.Texture();
-                if (unpinned && gpu_done && (!tex || !renderpass_cache.UsesTexture(tex))) {
-                    if (tex) {
-                        RetireTexture(tex);
+            const bool trim_extra_slots =
+                is_idle || (frame_number >= s->last_slot_alloc_frame + 180u);
+            if (trim_extra_slots) {
+                const std::size_t keep_slots = is_idle ? 0u : 1u;
+                for (std::size_t i = s->ring_slots.size();
+                     i-- > 0 && s->ring_slots.size() > keep_slots;) {
+                    auto& slot = s->ring_slots[i];
+                    const bool unpinned = !slot.pin || slot.pin.use_count() == 1;
+                    const bool gpu_done = IsPinGpuDone(slot.pin, free_tick);
+                    id<MTLTexture> tex = slot.handle.Texture();
+                    if (unpinned && gpu_done && (!tex || !renderpass_cache.UsesTexture(tex))) {
+                        if (tex) {
+                            RetireTexture(tex);
+                        }
+                        slot.pin.reset();
+                        s->ring_slots.erase(s->ring_slots.begin() + static_cast<std::ptrdiff_t>(i));
                     }
-                    slot.pin.reset();
-                    s->ring_slots.erase(s->ring_slots.begin() + static_cast<std::ptrdiff_t>(i));
                 }
             }
             if (id<MTLTexture> copy_tex = s->handles[Type::Copy].Texture()) {
-                if (frame_number >= s->copy_handle_last_used_frame + 120u &&
+                if (frame_number >= s->copy_handle_last_used_frame + 60u &&
                     !renderpass_cache.UsesTexture(copy_tex)) {
                     RetireTexture(copy_tex);
                     s->handles[Type::Copy].Destroy();
+                }
+            }
+            if (s->current == Type::Scaled) {
+                if (id<MTLTexture> base_tex = s->handles[Type::Base].Texture()) {
+                    if (frame_number >= s->base_handle_last_used_frame + 120u &&
+                        !renderpass_cache.UsesTexture(base_tex)) {
+                        RetireTexture(base_tex);
+                        s->handles[Type::Base].Destroy();
+                    }
                 }
             }
         }
@@ -1397,6 +1456,8 @@ Surface::Surface(Surface&& other) noexcept
       next_ring_gen{std::exchange(other.next_ring_gen, 1u)},
       deferred_blit{std::move(other.deferred_blit)},
       last_used_frame{std::exchange(other.last_used_frame, 0)},
+      last_slot_alloc_frame{std::exchange(other.last_slot_alloc_frame, 0)},
+      base_handle_last_used_frame{std::exchange(other.base_handle_last_used_frame, 0)},
       copy_handle_last_used_frame{std::exchange(other.copy_handle_last_used_frame, 0)},
       depth_pass_count_in_frame{std::exchange(other.depth_pass_count_in_frame, 0)},
       depth_loaded_in_frame{std::exchange(other.depth_loaded_in_frame, false)},
@@ -1527,13 +1588,15 @@ void Surface::RotateSlot() {
     std::size_t reused_idx = ring_slots.size();
     for (std::size_t i = 0; i < ring_slots.size(); ++i) {
         const RingSlot& slot = ring_slots[i];
-        if ((!slot.pin || slot.pin.use_count() == 1) &&
-            (!slot.pin || slot.pin->last_read_tick == 0 || free_tick >= slot.pin->last_read_tick)) {
+        if ((!slot.pin || slot.pin.use_count() == 1) && runtime.IsPinGpuDone(slot.pin, free_tick)) {
             reused_idx = i;
             break;
         }
     }
     if (reused_idx < ring_slots.size()) {
+        if (reused_idx > 0) {
+            last_slot_alloc_frame = last_used_frame;
+        }
         RingSlot& slot = ring_slots[reused_idx];
         Handle reused = std::move(slot.handle);
         const u32 reused_gen = slot.gen;
@@ -1552,11 +1615,12 @@ void Surface::RotateSlot() {
                 }
                 RingSlot& extra = ring_slots[i];
                 const bool unpinned = !extra.pin || extra.pin.use_count() == 1;
+                const bool gpu_done = runtime.IsPinGpuDone(extra.pin, free_tick);
                 const bool idle_long =
                     !extra.pin || extra.pin->last_read_tick == 0 ||
                     (free_tick > extra.pin->last_read_tick &&
                      free_tick - extra.pin->last_read_tick > IdleRetireTicks);
-                if (unpinned && idle_long) {
+                if (unpinned && gpu_done && idle_long) {
                     if (id<MTLTexture> tex = extra.handle.Texture()) {
                         runtime.RetireTexture(tex);
                     }
@@ -1570,6 +1634,8 @@ void Surface::RotateSlot() {
         }
         return;
     }
+
+    last_slot_alloc_frame = last_used_frame;
 
     const MTLPixelFormat format = traits.native;
     const bool is_depth = IsDepthFormat(format);
@@ -1623,7 +1689,9 @@ bool Surface::CanRecycle() const noexcept {
     for (const auto& slot : ring_slots) {
         if (slot.pin && (slot.pin.use_count() > 1 ||
                          (slot.pin->last_read_tick != 0 &&
-                          !scheduler.IsFree(slot.pin->last_read_tick)))) {
+                          !scheduler.IsFree(slot.pin->last_read_tick)) ||
+                         (slot.pin->last_present_tick != 0 &&
+                          !scheduler.IsPresentFree(slot.pin->last_present_tick)))) {
             return false;
         }
     }
@@ -1704,7 +1772,7 @@ void Surface::EnsureMaterialized() {
     if (is_memoryless && current == Type::Scaled) {
         runtime.renderpass_cache.EndRendering();
         if (IsDepthFormat(traits.native)) {
-            runtime.MarkPersistentDepth(addr, width, height);
+            runtime.MarkPersistentDepth(addr, width, height, 600u);
             single_pass_clear_streak = 0;
         }
         const MTLPixelFormat format = traits.native;
@@ -1869,6 +1937,7 @@ bool Surface::EnsureShaderStorage(bool preserve_contents) {
 }
 
 void Surface::EnsureBaseHandle() {
+    base_handle_last_used_frame = runtime.CurrentFrame();
     if (handles[Type::Base].Texture() != nil || pixel_format == PixelFormat::Invalid ||
         !traits.transfer_support) {
         return;
@@ -2349,8 +2418,12 @@ void Surface::Download(const VideoCore::BufferTextureCopy& download,
     }
 
     // Series 13 fast path: learned pre-staged small D24S8 readback (e.g. MK7 sun occlusion).
-    // Waits ONLY for the pre-staged command buffer tick without ending an open render pass
-    // or calling scheduler.Finish()! Supports full or sub-rect reads cleanly.
+    // If a deferred depth copy targeting this surface is still queued with pre-stage requested,
+    // flush it now so `pre_staged_depth->valid` becomes true and skips the duplicate Dispatch!
+    if (pixel_format == PixelFormat::D24S8 && pre_staged_depth && !pre_staged_depth->valid &&
+        download.texture_level == 0) {
+        runtime.FlushDeferredDepthCopiesForTexture(Texture());
+    }
     const auto& drect = download.texture_rect;
     const u32 drw = drect.GetWidth();
     const u32 drh = drect.GetHeight();
@@ -2465,6 +2538,8 @@ void Surface::Download(const VideoCore::BufferTextureCopy& download,
         runtime.renderpass_cache.EndRendering();
 
         if (pixel_format == PixelFormat::D24S8) {
+            runtime.MarkPersistentDepth(addr, width, height, 300u);
+            single_pass_clear_streak = 0;
             if (populated_by_copy && runtime.CanPreStageD24S8(*this) &&
                 download.texture_level == 0 && drect.right > drect.left &&
                 drect.top > drect.bottom && drect.right <= width && drect.top <= height) {

@@ -646,17 +646,17 @@ endif()
         replace_once(fpath, ser_old, ser_new, label)
 
     # 7f. src/video_core/rasterizer_cache/rasterizer_cache.h: bound Metal texture recycle budget
-    #     at 48 MiB to reflect Metal Depth32Float_Stencil8 (8 B/px) and reduce steady-state RAM.
+    #     at 24 MiB to reflect Metal Depth32Float_Stencil8 (8 B/px) and reduce steady-state RAM.
     rc_h = src_dir / 'src' / 'video_core' / 'rasterizer_cache' / 'rasterizer_cache.h'
     replace_once(
         rc_h,
         '    constexpr u64 recycle_budget = 96ull * 1024 * 1024;',
         '#ifdef ENABLE_METAL\n'
-        '    constexpr u64 recycle_budget = 48ull * 1024 * 1024;\n'
+        '    constexpr u64 recycle_budget = 24ull * 1024 * 1024;\n'
         '#else\n'
         '    constexpr u64 recycle_budget = 96ull * 1024 * 1024;\n'
         '#endif',
-        'set 48 MiB recycle_budget for Metal',
+        'set 24 MiB recycle_budget for Metal',
     )
 
     # 8. src/common/apple_utils.mm: use UIKit UIScreen.maximumFramesPerSecond on iOS (no Cocoa/AppKit)

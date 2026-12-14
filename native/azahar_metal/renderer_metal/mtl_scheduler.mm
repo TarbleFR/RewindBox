@@ -131,6 +131,13 @@ int Scheduler::AcquirePresentSlot4() {
     return -1;
 }
 
+bool Scheduler::IsPresentFree(u64 ptick) const noexcept {
+    if (ptick == 0 || !present_event4) {
+        return true;
+    }
+    return present_event4.signaledValue >= ptick;
+}
+
 void Scheduler::DiscardActiveSlot4() {
 #if RB_HAS_METAL4_SDK
     if (@available(iOS 26.0, *)) {
@@ -148,7 +155,7 @@ void Scheduler::DiscardActiveSlot4() {
     MakeDirty(StateFlags::AllDirty);
 }
 
-void Scheduler::CommitSlot4(int slot_idx, u64 tick, id<CAMetalDrawable> drawable) {
+void Scheduler::CommitSlot4(int slot_idx, u64 tick, id<CAMetalDrawable> drawable, bool pace_60hz) {
 #if RB_HAS_METAL4_SDK
     if (@available(iOS 26.0, *)) {
         if (slot_idx < 0) return;
@@ -166,7 +173,13 @@ void Scheduler::CommitSlot4(int slot_idx, u64 tick, id<CAMetalDrawable> drawable
         [q4 commit:cbs count:1 options:opts];
         if (drawable) {
             [q4 signalDrawable:drawable];
-            [drawable present];
+            if (pace_60hz) {
+                // Avoid ProMotion 120Hz single-refresh (8.33ms) early flips that create 3:1
+                // frame-time sawtooth jitter on 60 FPS games, while keeping 16.67ms cadence intact.
+                [drawable presentAfterMinimumDuration:0.014];
+            } else {
+                [drawable present];
+            }
         }
         if (tick > 0) {
             master_semaphore->SignalOnQueue4(q4, tick);
@@ -203,25 +216,32 @@ id Scheduler::CommandBuffer4() {
 }
 
 std::pair<u64, void*> Scheduler::AllocateInline4(u32 size, u32 align) {
-    if (!inline_ring_buf4 || !inline_mapped4 || size == 0 || size > (kInlineRingSize4 / 2)) {
+    constexpr u32 quarter_size = kInlineRingSize4 / 4u;
+    if (!inline_ring_buf4 || !inline_mapped4 || size == 0 || size > quarter_size) {
         return {0, nullptr};
     }
     const u32 alignment = std::max<u32>(16u, align);
     u32 off = static_cast<u32>(Common::AlignUp<u64>(inline_cursor4, alignment));
-    const u32 half_size = kInlineRingSize4 / 2;
-    const u32 prev_half = (inline_cursor4 < half_size) ? 0u : 1u;
+    const u32 prev_q = (inline_cursor4 > 0) ? ((inline_cursor4 - 1u) / quarter_size) : 0u;
+    bool wrapped = false;
     if (off + size > kInlineRingSize4) {
         off = 0;
+        wrapped = true;
     }
-    const u32 next_half = (off < half_size) ? 0u : 1u;
-    if (next_half != prev_half || (off == 0 && inline_cursor4 > 0)) {
-        const u64 protect_tick = inline_half_ticks4[next_half];
+    const u32 q_start = off / quarter_size;
+    const u32 q_end = (off + size - 1u) / quarter_size;
+    const u32 q_check_begin = (wrapped || inline_cursor4 == 0) ? q_start : std::max(q_start, prev_q + 1u);
+    for (u32 q = q_check_begin; q <= q_end; ++q) {
+        const u64 protect_tick = inline_quarter_ticks4[q];
         if (protect_tick > 0 && !master_semaphore->IsFree(protect_tick)) {
             master_semaphore->Wait(protect_tick);
         }
     }
     inline_cursor4 = off + size;
-    inline_half_ticks4[next_half] = CurrentTick();
+    const u64 cur_tick = CurrentTick();
+    for (u32 q = q_start; q <= q_end; ++q) {
+        inline_quarter_ticks4[q] = cur_tick;
+    }
     return {static_cast<u64>(inline_ring_buf4.gpuAddress) + off, inline_mapped4 + off};
 }
 
@@ -359,7 +379,7 @@ void Scheduler::Flush() {
     }
 }
 
-void Scheduler::FlushAndPresent(id<CAMetalDrawable> drawable) {
+void Scheduler::FlushAndPresent(id<CAMetalDrawable> drawable, bool pace_60hz) {
     std::scoped_lock lock{submit_mutex};
     EndActiveRenderPass();
     if (instance.IsMetal4Active()) {
@@ -372,7 +392,7 @@ void Scheduler::FlushAndPresent(id<CAMetalDrawable> drawable) {
                 return;
             }
             const u64 tick = master_semaphore->CurrentTick();
-            CommitSlot4(active_slot4_idx, tick, drawable);
+            CommitSlot4(active_slot4_idx, tick, drawable, pace_60hz);
             active_slot4_idx = -1;
             has_pre_pass_commands = false;
             last_submitted_tick = tick;
@@ -393,7 +413,11 @@ void Scheduler::FlushAndPresent(id<CAMetalDrawable> drawable) {
             return;
         }
         if (drawable) {
-            [cmd presentDrawable:drawable];
+            if (pace_60hz) {
+                [cmd presentDrawable:drawable afterMinimumDuration:0.014];
+            } else {
+                [cmd presentDrawable:drawable];
+            }
         }
         const u64 tick = master_semaphore->CurrentTick();
         master_semaphore->EncodeSignal(cmd, tick);
@@ -407,7 +431,8 @@ void Scheduler::FlushAndPresent(id<CAMetalDrawable> drawable) {
 }
 
 void Scheduler::PresentWithoutEndingPass(id<CAMetalDrawable> drawable,
-                                         const std::function<void(id)>& encode_present) {
+                                         const std::function<void(id)>& encode_present,
+                                         bool pace_60hz) {
     std::scoped_lock lock{submit_mutex};
     if (backgrounded.load(std::memory_order_acquire)) {
         return;
@@ -425,7 +450,7 @@ void Scheduler::PresentWithoutEndingPass(id<CAMetalDrawable> drawable,
             if (encode_present) {
                 encode_present(p_cb);
             }
-            CommitSlot4(p_idx, 0, drawable);
+            CommitSlot4(p_idx, 0, drawable, pace_60hz);
         }
         return;
     }
@@ -443,7 +468,11 @@ void Scheduler::PresentWithoutEndingPass(id<CAMetalDrawable> drawable,
             encode_present(present_cmd);
         }
         if (drawable) {
-            [present_cmd presentDrawable:drawable];
+            if (pace_60hz) {
+                [present_cmd presentDrawable:drawable afterMinimumDuration:0.014];
+            } else {
+                [present_cmd presentDrawable:drawable];
+            }
         }
         // Track GPU time & error status on the kept-open-pass presentation buffer without
         // signaling MasterSemaphore (which belongs to the still-uncommitted active_cmdbuf).
