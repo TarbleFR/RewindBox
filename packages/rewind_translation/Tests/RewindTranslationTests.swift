@@ -5339,4 +5339,391 @@ final class RewindTranslationTests: XCTestCase {
         let scopeFooter = menu.tableView(menu.tableView, titleForFooterInSection: 5) ?? ""
         XCTAssertTrue(scopeFooter.contains(RBTranslationLocale.string("scope_global_hint", locale: "fr")), "Fresh game must default to global settings: \(scopeFooter)")
     }
+
+    @MainActor
+    func testSegment18ActRaiserCloudEdgeLockingSettleAndNoBoxShrink() async {
+        let full = CGRect(x: 0, y: 0, width: 1, height: 1)
+
+        // 1. Dark dialogue ROI whose outer top/left/right cells straddle bright scrolling clouds
+        //    must stay locked (changedCells == 0) while clouds move, yet immediately unlock when dismissed!
+        var gridA = [UInt8](repeating: 150, count: 32 * 32)
+        var peakA = [UInt8](repeating: 180, count: 32 * 32)
+        for gy in 21...27 {
+            for gx in 4...27 {
+                gridA[gy * 32 + gx] = 36
+                peakA[gy * 32 + gx] = 220
+            }
+        }
+        // Top, left, right boundary straddling moving bright sky/cloud cells:
+        for gx in 3...28 { gridA[20 * 32 + gx] = 110; peakA[20 * 32 + gx] = 135 }
+        for gy in 20...27 {
+            gridA[gy * 32 + 3] = 115; peakA[gy * 32 + 3] = 140
+            gridA[gy * 32 + 28] = 115; peakA[gy * 32 + 28] = 140
+        }
+        var gridB = gridA
+        var peakB = peakA
+        // Clouds scroll past those outer boundary cells (both before & after >= 85 luma):
+        for gx in 3...28 { gridB[20 * 32 + gx] = 215; peakB[20 * 32 + gx] = 240 }
+        for gy in 20...27 {
+            gridB[gy * 32 + 3] = 210; peakB[gy * 32 + 3] = 235
+            gridB[gy * 32 + 28] = 210; peakB[gy * 32 + 28] = 235
+        }
+        let sigCloudA = RBTranslationChangeDetector.Signature(grid: gridA, peakGrid: peakA, gridWidth: 32, gridHeight: 32)
+        let sigCloudB = RBTranslationChangeDetector.Signature(grid: gridB, peakGrid: peakB, gridWidth: 32, gridHeight: 32)
+        let dialogueROI = CGRect(x: 3.0 / 32.0, y: 20.0 / 32.0, width: 26.0 / 32.0, height: 8.0 / 32.0)
+
+        let cloudEdgeEval = RBTranslationChangeDetector.measureROIChange(
+            previous: sigCloudA,
+            current: sigCloudB,
+            normalizedBox: dialogueROI
+        )
+        XCTAssertEqual(cloudEdgeEval.changedCells, 0, "Bright scrolling clouds along outer edges of dark box must not unlock dialogue")
+        XCTAssertEqual(cloudEdgeEval.meanDiff, 0.0, accuracy: 0.001)
+
+        // When the dark dialogue box disappears back into sky, interior cells flip from dark to bright and unlock immediately.
+        let gridDismissed = [UInt8](repeating: 155, count: 32 * 32)
+        let peakDismissed = [UInt8](repeating: 185, count: 32 * 32)
+        let sigDismissed = RBTranslationChangeDetector.Signature(grid: gridDismissed, peakGrid: peakDismissed, gridWidth: 32, gridHeight: 32)
+        let dismissedEval = RBTranslationChangeDetector.measureROIChange(
+            previous: sigCloudA,
+            current: sigDismissed,
+            normalizedBox: dialogueROI
+        )
+        XCTAssertGreaterThan(dismissedEval.changedCells, 10)
+        XCTAssertGreaterThan(dismissedEval.meanDiff, 20.0)
+
+        // 2. ActRaiser 5-line layout (`Sir COO` narrower than `"I am the Angel sent to"` below): must remain 1 unified block.
+        let fiveLines = [
+            RBRecognizedLine(text: "Are you awake?", confidence: 0.94, screenNormalizedBox: CGRect(x: 0.14, y: 0.68, width: 0.24, height: 0.032), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "Sir COO", confidence: 0.94, screenNormalizedBox: CGRect(x: 0.14, y: 0.715, width: 0.16, height: 0.032), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "I am the Angel sent to", confidence: 0.95, screenNormalizedBox: CGRect(x: 0.14, y: 0.750, width: 0.56, height: 0.032), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "help you recover your", confidence: 0.95, screenNormalizedBox: CGRect(x: 0.14, y: 0.785, width: 0.52, height: 0.032), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "lost strength.", confidence: 0.95, screenNormalizedBox: CGRect(x: 0.14, y: 0.820, width: 0.30, height: 0.032), screenIndex: 0, screenOutputRect: full),
+        ]
+        let groupedFive = RBTranslationTextGrouper.group(lines: fiveLines)
+        XCTAssertEqual(groupedFive.count, 1, "5-line ActRaiser dialogue must stay 1 unified block, got: \(groupedFive.map(\.text))")
+
+        // 3. Stabilizer must NEVER shrink a validated complete dialogue box when retaining previous text on a truncated follow-up.
+        var stabilizer = RBTranslationStabilizer()
+        let fullOverlayRect = CGRect(x: 0.14, y: 0.68, width: 0.72, height: 0.18)
+        let validatedFull = RBTranslatedTextBlock(
+            stableID: "d_full",
+            sourceText: "Are you awake?\nSir COO\nI am the Angel sent to help you recover your lost strength.",
+            translatedText: "Êtes-vous réveillé ?\nMonsieur COO\nJe suis l'ange envoyé pour vous aider à retrouver votre force perdue.",
+            targetLanguage: "fr",
+            isRightToLeft: false,
+            overlayNormalizedBox: fullOverlayRect,
+            screenIndex: 0,
+            screenOutputRect: full,
+            lineCount: 5,
+            fromCache: false,
+            confidence: 0.95,
+            sourceNormalizedBox: fullOverlayRect,
+            qualityScore: 0.95
+        )
+        _ = stabilizer.update(with: [validatedFull])
+        let truncatedFollowup = RBTranslatedTextBlock(
+            stableID: "d_trunc",
+            sourceText: "Are you\nSir COO",
+            translatedText: "Êtes-vous\nMonsieur COO",
+            targetLanguage: "fr",
+            isRightToLeft: false,
+            overlayNormalizedBox: CGRect(x: 0.14, y: 0.68, width: 0.25, height: 0.07),
+            screenIndex: 0,
+            screenOutputRect: full,
+            lineCount: 2,
+            fromCache: false,
+            confidence: 0.88,
+            sourceNormalizedBox: CGRect(x: 0.14, y: 0.68, width: 0.25, height: 0.07),
+            qualityScore: 0.85
+        )
+        let afterTrunc = stabilizer.update(with: [truncatedFollowup])
+        XCTAssertEqual(afterTrunc.count, 1)
+        XCTAssertEqual(afterTrunc[0].overlayNormalizedBox, fullOverlayRect, "Retained complete dialogue must NEVER shrink toward a truncated follow-up box")
+        XCTAssertEqual(afterTrunc[0].translatedText, validatedFull.translatedText)
+
+        // 4. End-to-end static dialogue over bright clouds touching top box border + blinking arrow must NEVER disappear or re-translate,
+        //    AND an isolated replaced label ("Other" -> "Progress Log") must clear immediately without overlap.
+        func renderCloudDialogue(cloudX: CGFloat, showBox: Bool, showArrow: Bool) -> CGImage {
+            let size = CGSize(width: 768, height: 672)
+            let fmt = UIGraphicsImageRendererFormat()
+            fmt.scale = 1.0
+            fmt.opaque = true
+            return UIGraphicsImageRenderer(size: size, format: fmt).image { ctx in
+                UIColor(red: 0.18, green: 0.34, blue: 0.78, alpha: 1.0).setFill()
+                ctx.fill(CGRect(origin: .zero, size: size))
+                // Bright cloud band right down to y=444 (touching dialogue top edge at y=440!)
+                UIColor(white: 0.96, alpha: 1.0).setFill()
+                for i in 0..<5 {
+                    let x = (cloudX + CGFloat(i) * 165.0).truncatingRemainder(dividingBy: 720.0)
+                    ctx.fill(CGRect(x: x, y: 392, width: 120, height: 52))
+                }
+                if showBox {
+                    UIColor.black.setFill()
+                    ctx.fill(CGRect(x: 68, y: 440, width: 632, height: 210))
+                    let attrs: [NSAttributedString.Key: Any] = [
+                        .font: UIFont.monospacedSystemFont(ofSize: 22, weight: .bold),
+                        .foregroundColor: UIColor.white,
+                    ]
+                    let lines = [
+                        "Are you awake?",
+                        "Sir COO",
+                        "I am the Angel sent to",
+                        "help you recover your",
+                        "lost strength.",
+                    ]
+                    for (idx, line) in lines.enumerated() {
+                        (line as NSString).draw(at: CGPoint(x: 96, y: 452 + CGFloat(idx) * 32), withAttributes: attrs)
+                    }
+                    if showArrow {
+                        UIColor.white.setFill()
+                        ctx.fill(CGRect(x: 374, y: 622, width: 16, height: 14))
+                    }
+                }
+            }.cgImage!
+        }
+
+        let mock = MockGameTranslator(prefix: "[FR] ")
+        var settings = RBTranslationSettings.defaultSettings
+        settings.enabled = true
+        settings.sourceLanguage = "en"
+        settings.targetLanguage = "fr"
+        let worker = RBTranslationPipelineWorker(
+            settings: settings,
+            translator: mock,
+            cache: RBTranslationCache(useDiskPersistence: false),
+            metrics: RBTranslationMetricsJournal(engineId: "libretro", logURL: makeTempURL("seg18_cloud_edge.log")),
+            outsideRescanIntervalSeconds: 0.40,
+            maxMotionWaitSeconds: 3.60
+        )
+        let firstDial = await worker.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: renderCloudDialogue(cloudX: 0, showBox: true, showArrow: false), screens: [.fullScreen], capturedAtUptime: 1.0, forceRefresh: true, visualProfile: .retroPixel2D)
+        ) ?? []
+        XCTAssertEqual(firstDial.count, 1)
+        let expectedDial = firstDial[0].translatedText
+
+        for step in 1...10 {
+            let tickRes = await worker.processSingleFrame(
+                RBTranslationCapturedFrame(
+                    cgImage: renderCloudDialogue(cloudX: CGFloat(step * 42), showBox: true, showArrow: step % 2 == 1),
+                    screens: [.fullScreen],
+                    capturedAtUptime: 1.0 + Double(step) * 0.25,
+                    forceRefresh: false,
+                    visualProfile: .retroPixel2D
+                )
+            )
+            if let blocks = tickRes {
+                XCTAssertEqual(blocks.count, 1, "Static dialogue with clouds touching border must never clear at step \(step)")
+                XCTAssertEqual(blocks[0].translatedText, expectedDial)
+            }
+        }
+        XCTAssertEqual(mock.batchCalls, 1, "Static dialogue must stay locked across 10 cloud/blink ticks")
+
+        // Isolated top-right menu title switching ("Other" -> "Progress Log") must not leave "Other" frozen on top!
+        func renderHeaderLabel(_ label: String) -> CGImage {
+            let size = CGSize(width: 640, height: 360)
+            let fmt = UIGraphicsImageRendererFormat()
+            fmt.scale = 1.0
+            fmt.opaque = true
+            return UIGraphicsImageRenderer(size: size, format: fmt).image { ctx in
+                UIColor(red: 0.14, green: 0.16, blue: 0.36, alpha: 1.0).setFill()
+                ctx.fill(CGRect(origin: .zero, size: size))
+                UIColor.black.setFill()
+                ctx.fill(CGRect(x: 340, y: 20, width: 270, height: 56))
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: UIFont.systemFont(ofSize: 26, weight: .bold),
+                    .foregroundColor: UIColor.white,
+                ]
+                (label as NSString).draw(at: CGPoint(x: 360, y: 30), withAttributes: attrs)
+            }.cgImage!
+        }
+
+        let headerWorker = RBTranslationPipelineWorker(
+            settings: settings,
+            translator: mock,
+            cache: RBTranslationCache(useDiskPersistence: false),
+            metrics: RBTranslationMetricsJournal(engineId: "libretro", logURL: makeTempURL("seg18_header_switch.log")),
+            outsideRescanIntervalSeconds: 0.40,
+            maxMotionWaitSeconds: 3.60,
+            requiredSettleQuietSeconds: 0.14
+        )
+        let h1 = await headerWorker.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: renderHeaderLabel("Other"), screens: [.fullScreen], capturedAtUptime: 1.0, forceRefresh: true, visualProfile: .retroPixel2D)
+        )
+        XCTAssertEqual(h1?.count, 1)
+        let h2a = await headerWorker.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: renderHeaderLabel("Progress Log"), screens: [.fullScreen], capturedAtUptime: 2.0, forceRefresh: false, visualProfile: .retroPixel2D)
+        )
+        // Wait for compact single-line settle probe to emit final replacement cleanly:
+        let h2b = await headerWorker.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: renderHeaderLabel("Progress Log"), screens: [.fullScreen], capturedAtUptime: 2.25, forceRefresh: false, visualProfile: .retroPixel2D)
+        )
+        let hFinal = h2b ?? h2a ?? []
+        XCTAssertEqual(hFinal.count, 1)
+        XCTAssertFalse(hFinal.contains { $0.sourceText == "Other" }, "Replaced isolated header 'Other' must clear immediately: \(hFinal.map(\.sourceText))")
+
+        // 5. End-of-line digit-for-verb artifact ("let us 90") caught while "Level 90" stays untouched.
+        XCTAssertTrue(RBTranslationVisionEngine.isDigitForVerbProseArtifact(at: 3, in: ["But", "let", "us", "90"]))
+        XCTAssertFalse(RBTranslationVisionEngine.isDigitForVerbProseArtifact(at: 1, in: ["Level", "90"]))
+        XCTAssertFalse(RBTranslationVisionEngine.isDigitForVerbProseArtifact(at: 2, in: ["Max", "Level", "90"]))
+    }
+
+    @MainActor
+    func testSegment18Smash3DWatermarkModeDuelSelectorAndStockStability() {
+        let full = CGRect(x: 0, y: 0, width: 1, height: 1)
+
+        // 1. Mixed-case background watermark token prefixed before ALL-CAPS UI command ("Liper VS MODE")
+        //    must strip in .textured3D both at WordBoxSample stage and Grouper row-join stage.
+        let liperSamples: [RBTranslationVisionEngine.WordBoxSample] = [
+            .init(text: "Liper", screenNormalizedBox: CGRect(x: 0.50, y: 0.32, width: 0.07, height: 0.04)),
+            .init(text: "VS", screenNormalizedBox: CGRect(x: 0.58, y: 0.32, width: 0.06, height: 0.05)),
+            .init(text: "MODE", screenNormalizedBox: CGRect(x: 0.65, y: 0.32, width: 0.11, height: 0.05)),
+        ]
+        let splitLiper = RBTranslationVisionEngine.splitWordSamplesIntoLines(
+            liperSamples,
+            confidence: 0.91,
+            screenIndex: 0,
+            screenOutputRect: full,
+            visualProfile: .textured3D
+        )
+        XCTAssertEqual(splitLiper.map(\.text), ["VS MODE"])
+
+        let rowJoinLines = [
+            RBRecognizedLine(text: "Liper", confidence: 0.72, screenNormalizedBox: CGRect(x: 0.50, y: 0.32, width: 0.07, height: 0.04), screenIndex: 0, screenOutputRect: full, foregroundProminence: 0.50),
+            RBRecognizedLine(text: "VS MODE", confidence: 0.95, screenNormalizedBox: CGRect(x: 0.58, y: 0.32, width: 0.18, height: 0.05), screenIndex: 0, screenOutputRect: full, foregroundProminence: 0.98),
+        ]
+        let groupedRow = RBTranslationTextGrouper.group(lines: rowJoinLines)
+        XCTAssertFalse(groupedRow.contains { $0.text.contains("Liper") }, "Must never join 'Liper' onto 'VS MODE': \(groupedRow.map(\.text))")
+        XCTAssertTrue(groupedRow.contains { $0.text == "VS MODE" })
+
+        // 2. Character select triangle arrow read as "LEVEL: a -EASY" -> ["LEVEL :", "EASY"] (never "Niveau a -facile"),
+        //    while mixed-case prose ("a normal") remains intact.
+        let levelArrowSamples: [RBTranslationVisionEngine.WordBoxSample] = [
+            .init(text: "LEVEL:", screenNormalizedBox: CGRect(x: 0.54, y: 0.63, width: 0.10, height: 0.04)),
+            .init(text: "a", screenNormalizedBox: CGRect(x: 0.645, y: 0.63, width: 0.015, height: 0.035)),
+            .init(text: "-EASY", screenNormalizedBox: CGRect(x: 0.67, y: 0.63, width: 0.09, height: 0.04)),
+        ]
+        let splitLevelArrow = RBTranslationVisionEngine.splitWordSamplesIntoLines(
+            levelArrowSamples,
+            confidence: 0.90,
+            screenIndex: 0,
+            screenOutputRect: full,
+            visualProfile: .textured3D
+        )
+        XCTAssertEqual(splitLevelArrow.map(\.text), ["LEVEL:", "EASY"])
+
+        let separatedSelectorLine = RBTranslationTextGrouper.group(lines: [
+            RBRecognizedLine(text: "a -EASY", confidence: 0.90, screenNormalizedBox: CGRect(x: 0.67, y: 0.63, width: 0.12, height: 0.04), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "a normal day", confidence: 0.95, screenNormalizedBox: CGRect(x: 0.20, y: 0.80, width: 0.25, height: 0.04), screenIndex: 0, screenOutputRect: full),
+        ])
+        XCTAssertTrue(separatedSelectorLine.contains { $0.text == "EASY" })
+        XCTAssertTrue(separatedSelectorLine.contains { $0.text == "a normal day" })
+
+        // 3. Multi-word French ALL-CAPS banners ("MODE DUEL", "MODE 1 JOUEUR") must be skipped as already in target,
+        //    while English commands and cognate menus still translate.
+        XCTAssertTrue(RBTranslationVisionEngine.isAlreadyInTargetLanguageOnMain(texts: ["MODE DUEL"], sourceLanguage: "en", targetLanguage: "fr"))
+        XCTAssertTrue(RBTranslationVisionEngine.isAlreadyInTargetLanguageOnMain(texts: ["MODE 1 JOUEUR"], sourceLanguage: "en", targetLanguage: "fr"))
+        XCTAssertFalse(RBTranslationVisionEngine.isAlreadyInTargetLanguageOnMain(texts: ["MODE SELECT"], sourceLanguage: "en", targetLanguage: "fr"))
+        XCTAssertFalse(RBTranslationVisionEngine.isAlreadyInTargetLanguageOnMain(texts: ["VS MODE"], sourceLanguage: "en", targetLanguage: "fr"))
+        XCTAssertFalse(RBTranslationVisionEngine.isAlreadyInTargetLanguageOnMain(texts: ["1P MODE"], sourceLanguage: "en", targetLanguage: "fr"))
+        XCTAssertFalse(RBTranslationVisionEngine.isAlreadyInTargetLanguageOnMain(texts: ["Beginner", "Normal", "Expert"], sourceLanguage: "en", targetLanguage: "fr"))
+
+        // 4. Stabilizer resists transient same-prefix OCR confusion ("STOCK :" -> "STOP") when 1P hand passes over,
+        //    while genuine option changes ("EASY" -> "HARD", "Slot 1" -> "Slot 2") switch immediately!
+        var stabilizer = RBTranslationStabilizer()
+        let boxStock = CGRect(x: 0.54, y: 0.71, width: 0.11, height: 0.04)
+        let boxLevel = CGRect(x: 0.70, y: 0.63, width: 0.09, height: 0.04)
+        let boxSlot = CGRect(x: 0.34, y: 0.34, width: 0.14, height: 0.04)
+        let stockBlock = RBTranslatedTextBlock(
+            stableID: "st",
+            sourceText: "STOCK :",
+            translatedText: "Vies",
+            targetLanguage: "fr",
+            isRightToLeft: false,
+            overlayNormalizedBox: boxStock,
+            screenIndex: 0,
+            screenOutputRect: full,
+            lineCount: 1,
+            fromCache: true,
+            confidence: 0.94,
+            qualityScore: 0.94
+        )
+        let easyBlock = RBTranslatedTextBlock(
+            stableID: "lv",
+            sourceText: "EASY",
+            translatedText: "Facile",
+            targetLanguage: "fr",
+            isRightToLeft: false,
+            overlayNormalizedBox: boxLevel,
+            screenIndex: 0,
+            screenOutputRect: full,
+            lineCount: 1,
+            fromCache: true,
+            confidence: 0.94,
+            qualityScore: 0.94
+        )
+        let slot1Block = RBTranslatedTextBlock(
+            stableID: "sl",
+            sourceText: "Slot 1",
+            translatedText: "Emplacement 1",
+            targetLanguage: "fr",
+            isRightToLeft: false,
+            overlayNormalizedBox: boxSlot,
+            screenIndex: 0,
+            screenOutputRect: full,
+            lineCount: 1,
+            fromCache: true,
+            confidence: 0.94,
+            qualityScore: 0.94
+        )
+        _ = stabilizer.update(with: [stockBlock, easyBlock, slot1Block])
+
+        let transientStop = RBTranslatedTextBlock(
+            stableID: "st2",
+            sourceText: "STOP",
+            translatedText: "Arrêter",
+            targetLanguage: "fr",
+            isRightToLeft: false,
+            overlayNormalizedBox: boxStock,
+            screenIndex: 0,
+            screenOutputRect: full,
+            lineCount: 1,
+            fromCache: false,
+            confidence: 0.85,
+            qualityScore: 0.85
+        )
+        let hardBlock = RBTranslatedTextBlock(
+            stableID: "lv2",
+            sourceText: "HARD",
+            translatedText: "Difficile",
+            targetLanguage: "fr",
+            isRightToLeft: false,
+            overlayNormalizedBox: boxLevel,
+            screenIndex: 0,
+            screenOutputRect: full,
+            lineCount: 1,
+            fromCache: false,
+            confidence: 0.94,
+            qualityScore: 0.94
+        )
+        let slot2Block = RBTranslatedTextBlock(
+            stableID: "sl2",
+            sourceText: "Slot 2",
+            translatedText: "Emplacement 2",
+            targetLanguage: "fr",
+            isRightToLeft: false,
+            overlayNormalizedBox: boxSlot,
+            screenIndex: 0,
+            screenOutputRect: full,
+            lineCount: 1,
+            fromCache: false,
+            confidence: 0.94,
+            qualityScore: 0.94
+        )
+        let next = stabilizer.update(with: [transientStop, hardBlock, slot2Block])
+        XCTAssertTrue(next.contains { $0.translatedText == "Vies" }, "STOCK : ('Vies') must resist transient STOP glitch")
+        XCTAssertFalse(next.contains { $0.translatedText == "Arrêter" })
+        XCTAssertTrue(next.contains { $0.translatedText == "Difficile" }, "EASY -> HARD must switch immediately")
+        XCTAssertTrue(next.contains { $0.translatedText == "Emplacement 2" }, "Slot 1 -> Slot 2 must switch immediately")
+    }
 }

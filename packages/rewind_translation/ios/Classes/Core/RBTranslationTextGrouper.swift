@@ -2092,11 +2092,15 @@ public enum RBTranslationTextGrouper {
             }
         }
 
-        // Strip flanking selector chevrons / OCR-mangled triangles (`◀ EASY ▶`, `4 EASY >`, `< ON >` -> `EASY`, `ON`)
-        // without ever removing genuine vertical list cursors (`▶ Normal`, `> Attack`).
+        // Strip flanking selector chevrons / OCR-mangled triangles (`◀ EASY ▶`, `4 EASY >`, `a -EASY`, `-EASY`, `< ON >` -> `EASY`, `ON`)
+        // without ever removing genuine vertical list cursors (`▶ Normal`, `> Attack`) or English prose ("a normal").
+        let singleClean = text.trimmingCharacters(in: CharacterSet(charactersIn: "-◀▶◄►<>«»|[] "))
+        if !singleClean.isEmpty && singleClean != text && knownSelectorValueWords.contains(singleClean.lowercased()) {
+            return singleClean
+        }
         let coreTokens = text.split(whereSeparator: \.isWhitespace).map(String.init)
         if coreTokens.count >= 2 && coreTokens.count <= 4 {
-            let leftOnlySelectorTokens: Set<String> = ["◀", "◄", "<", "«", "4", "|", "["]
+            let leftOnlySelectorTokens: Set<String> = ["◀", "◄", "<", "«", "4", "|", "[", "-"]
             let rightEdgeNoise: Set<String> = ["◀", "▶", "◄", "►", "<", ">", "«", "»", "|", "]"]
             var start = 0
             var end = coreTokens.count
@@ -2106,9 +2110,16 @@ public enum RBTranslationTextGrouper {
             let hasRightEdgeNoise = end < coreTokens.count
             while start < end {
                 let tok = coreTokens[start]
-                let allowLeft = hasRightEdgeNoise
+                let restAfter = coreTokens[(start + 1)..<end].joined(separator: " ")
+                let restTrimmedUpper = restAfter
+                    .trimmingCharacters(in: CharacterSet(charactersIn: "-◀▶◄►<>«»|[] "))
+                let restIsUppercaseSelector = !restTrimmedUpper.isEmpty
+                    && !restTrimmedUpper.contains(where: \.isLowercase)
+                    && knownSelectorValueWords.contains(restTrimmedUpper.lowercased())
+                let isArrowTextSpeck = (tok.lowercased() == "a-" || (tok.lowercased() == "a" && (hasRightEdgeNoise || restIsUppercaseSelector)))
+                let allowLeft = isArrowTextSpeck || (hasRightEdgeNoise
                     ? (leftOnlySelectorTokens.contains(tok) || rightEdgeNoise.contains(tok) || tok.allSatisfy({ "◀▶◄►<>«»|[]".contains($0) }))
-                    : leftOnlySelectorTokens.contains(tok)
+                    : leftOnlySelectorTokens.contains(tok))
                 if allowLeft {
                     start += 1
                 } else {
@@ -2116,7 +2127,9 @@ public enum RBTranslationTextGrouper {
                 }
             }
             if start < end && (hasRightEdgeNoise || start > 0) && (start > 0 || end < coreTokens.count) {
-                let candidate = coreTokens[start..<end].joined(separator: " ")
+                let candidate = coreTokens[start..<end]
+                    .joined(separator: " ")
+                    .trimmingCharacters(in: CharacterSet(charactersIn: "-◀▶◄►<>«»|[] "))
                 if knownSelectorValueWords.contains(candidate.lowercased()) {
                     text = candidate
                 }
@@ -2777,14 +2790,15 @@ public enum RBTranslationTextGrouper {
                 }
                 let nextWords = nextText.split(whereSeparator: \.isWhitespace).count
                 let isDialogueSpeakerAboveProse = !bothCentered
-                    && pb.width <= 0.28
-                    && (nextWords >= 4 || nb.width >= pb.width * 1.55)
-                    && abs(pb.minX - nb.minX) <= 0.045
+                    && pb.width <= 0.36
+                    && (nextWords >= 4 || nb.width >= pb.width * 1.35)
+                    && abs(pb.minX - nb.minX) <= 0.055
                 if !isDialogueSpeakerAboveProse {
                     if isShortStandaloneLabel(nextText) {
                         return true
                     }
                     if !endsWithSentenceTerminator(nextText),
+                       nextWords <= 3,
                        nextText.count <= 34,
                        (bothCentered || verticalGap >= maxH * 0.28)
                     {
@@ -3024,14 +3038,21 @@ public enum RBTranslationTextGrouper {
             return false
         }
 
-        // Never glue a tiny stray lowercase fragment ("se", "pre", "ce") onto a known ALL-CAPS command ("VS MODE").
+        // Never glue a tiny stray lowercase/watermark prefix ("se", "pre", "ce", "Liper", "Super")
+        // onto a known ALL-CAPS command ("VS MODE", "1P MODE", "OPTION", "DATA").
         let rightUpperCompact = rightTrim.lowercased()
-        if leftWords.count == 1,
-           leftTrim.count <= 3,
-           leftTrim.allSatisfy({ $0.isLetter && $0.isLowercase }),
-           ["vs mode", "1p mode", "option", "data", "1p game"].contains(rightUpperCompact)
-        {
-            return false
+        let isKnownMenuCommandRight = ["vs mode", "1p mode", "option", "options", "data", "1p game", "back"].contains(rightUpperCompact)
+        if leftWords.count == 1, isKnownMenuCommandRight {
+            let isStrayLower = leftTrim.count <= 3 && leftTrim.allSatisfy { $0.isLetter && $0.isLowercase }
+            let leftCleanLower = leftTrim.trimmingCharacters(in: CharacterSet(charactersIn: ".,!?;:'\"()[]{}«»-")).lowercased()
+            let allowedMixPrefixes: Set<String> = ["press", "hold", "push", "tap", "hit", "use", "start", "select", "play", "enter", "open", "choose", "mode", "bonus", "training"]
+            let isMixedWatermark = leftTrim.count <= 10
+                && leftTrim.contains(where: { $0.isASCII && $0.isLetter && $0.isLowercase })
+                && !allowedMixPrefixes.contains(leftCleanLower)
+                && (gapX > avgH * 0.35 || abs(left.foregroundProminence - right.foregroundProminence) >= 0.18)
+            if isStrayLower || isMixedWatermark {
+                return false
+            }
         }
 
         // Never glue an ALL-CAPS standalone menu command ("OPTION", "DATA", "BACK", "VS MODE") onto a

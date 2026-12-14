@@ -305,6 +305,23 @@ public struct RBTranslationChangeDetector: Sendable {
         var samples = 0
         let spanY = maxY - minY + 1
         let spanX = maxX - minX + 1
+        var boxHasDarkInterior = false
+        if spanX >= 6 && spanY >= 4 {
+            var darkInnerCount = 0
+            var innerCount = 0
+            for gy in (minY + 1)..<maxY {
+                let rowStart = gy * gw
+                for gx in (minX + 1)..<maxX {
+                    let idx = rowStart + gx
+                    guard idx < count else { continue }
+                    innerCount += 1
+                    if previous.grid[idx] <= 65 || current.grid[idx] <= 65 {
+                        darkInnerCount += 1
+                    }
+                }
+            }
+            boxHasDarkInterior = innerCount > 0 && darkInnerCount * 100 >= innerCount * 35
+        }
         let centerMinX = minX + max(0, spanX / 4)
         let centerMaxX = maxX - max(0, spanX / 4)
         // On a 32x32 luma grid, a tall dialogue box spans 6..13 rows and its blinking `▼` advance
@@ -318,6 +335,10 @@ public struct RBTranslationChangeDetector: Sendable {
             for gx in minX...maxX {
                 let idx = rowStart + gx
                 guard idx < count else { continue }
+                let isOuterEdge = boxHasDarkInterior && (gy == minY || gx == minX || gx == maxX)
+                if isOuterEdge && previous.grid[idx] >= 85 && current.grid[idx] >= 85 {
+                    continue
+                }
                 let meanDelta = abs(Int(current.grid[idx]) - Int(previous.grid[idx]))
                 let delta: Int
                 if usePeaks {
@@ -569,7 +590,7 @@ public struct RBTranslationChangeDetector: Sendable {
         let rowSpan = max(1, maxX - minX + 1)
         let extraRows = max(0, Int(ceil(maxExtraHeight * CGFloat(gh))))
 
-        func isDarkPanelRow(_ gy: Int) -> Bool {
+        func isDarkPanelRow(_ gy: Int, minDarkPercent: Int) -> Bool {
             guard gy >= 0, gy < gh else { return false }
             let rowStart = gy * gw
             var darkCells = 0
@@ -581,18 +602,18 @@ public struct RBTranslationChangeDetector: Sendable {
                     darkCells += 1
                 }
             }
-            return darkCells * 100 >= rowSpan * 35
+            return darkCells * 100 >= rowSpan * minDarkPercent
         }
 
         var expandedMinY = minY
-        if expandedMinY > 0 && isDarkPanelRow(expandedMinY - 1) {
+        if expandedMinY > 0 && isDarkPanelRow(expandedMinY - 1, minDarkPercent: 65) {
             expandedMinY -= 1
         }
         var expandedMaxY = maxY
         if extraRows > 0 && expandedMaxY + 1 < gh {
             let limitY = min(gh - 1, expandedMaxY + extraRows)
             for gy in (expandedMaxY + 1)...limitY {
-                if isDarkPanelRow(gy) {
+                if isDarkPanelRow(gy, minDarkPercent: 55) {
                     expandedMaxY = gy
                 } else {
                     break

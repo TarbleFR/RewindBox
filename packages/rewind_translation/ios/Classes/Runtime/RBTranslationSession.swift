@@ -64,8 +64,8 @@ public actor RBTranslationPipelineWorker {
     private var pendingStaticRetryROI: CGRect?
     private var staticRetryCountForCurrentScene: Int = 0
     private var isAwaitingSettle: Bool = false
-    private var activeSettleMaxWaitSeconds: TimeInterval = 2.20
-    private var activeSettleQuietSeconds: TimeInterval = 0.24
+    private var activeSettleMaxWaitSeconds: TimeInterval = 3.60
+    private var activeSettleQuietSeconds: TimeInterval = 0.38
     private var lastPassWasProvisional: Bool = false
     private var hasVisibleOverlayBlocks: Bool = false
     private static let nonLatinGameCodes: Set<String> = [
@@ -97,7 +97,7 @@ public actor RBTranslationPipelineWorker {
         cache: RBTranslationCache = .shared,
         metrics: RBTranslationMetricsJournal,
         outsideRescanIntervalSeconds: TimeInterval = 0.75,
-        maxMotionWaitSeconds: TimeInterval = 2.20,
+        maxMotionWaitSeconds: TimeInterval = 3.60,
         requiredSettleQuietSeconds: TimeInterval? = nil,
         gameId: String? = nil,
         gameTitle: String? = nil
@@ -115,7 +115,7 @@ public actor RBTranslationPipelineWorker {
         self.maxMotionWaitSeconds = clampedMotion
         let quietSeconds = max(
             0.0,
-            requiredSettleQuietSeconds ?? (clampedMotion >= 1.5 ? 0.24 : 0.12)
+            requiredSettleQuietSeconds ?? (clampedMotion >= 1.5 ? 0.38 : 0.12)
         )
         self.requiredSettleQuietSeconds = quietSeconds
         self.activeSettleMaxWaitSeconds = clampedMotion
@@ -553,25 +553,18 @@ public actor RBTranslationPipelineWorker {
                            current: signature
                        )
                     {
-                        let unit = CGRect(x: 0, y: 0, width: 1, height: 1)
                         let panelWatch = RBTranslationChangeDetector.expandDarkDialoguePanelBounds(
                             in: signature,
                             from: textBoxRegion,
                             maxExtraHeight: 0.22
                         )
-                        let watch = CGRect(
-                            x: panelWatch.minX - 0.02,
-                            y: panelWatch.minY,
-                            width: panelWatch.width + 0.04,
-                            height: panelWatch.height
-                        ).intersection(unit)
                         isAwaitingSettle = true
                         activeSettleMaxWaitSeconds = maxMotionWaitSeconds
                         activeSettleQuietSeconds = requiredSettleQuietSeconds
                         sawMotionDuringSettle = false
                         motionStartedUptime = nowUptime
                         lastMotionObservedUptime = nowUptime
-                        motionWatchROIs = [watch.isNull ? panelWatch : watch]
+                        motionWatchROIs = [panelWatch]
                         lastSettlingSignature = signature
                         prevPrevSettlingSignature = nil
                         consecutiveUnchangedPasses = 0
@@ -788,15 +781,17 @@ public actor RBTranslationPipelineWorker {
                             )
                             return (Int(luma.maxPeak) - Int(luma.minLuma)) >= 65
                         }
+                        let hasMenuSiblingsOrGroup = !stillLockedEntries.isEmpty
+                            || unlocked.contains { $0.entry.block.menuGroupID != nil }
                         let isSameScreenMenuHighlightMove = isCompactMenuOnly
                             && !eval.majorSceneCut
                             && !isDarkLayoutSwitch
                             && globalDiff < 12.0
                             && allUnlockedHaveContrast
-                            && (!stillLockedEntries.isEmpty || (unlocked.count <= 2 && globalDiff < 8.5))
+                            && hasMenuSiblingsOrGroup
 
-                        activeSettleMaxWaitSeconds = isCompactMenuOnly ? min(maxMotionWaitSeconds, 0.70) : min(maxMotionWaitSeconds, 2.20)
-                        activeSettleQuietSeconds = isCompactMenuOnly ? min(requiredSettleQuietSeconds, 0.14) : requiredSettleQuietSeconds
+                        activeSettleMaxWaitSeconds = isCompactMenuOnly ? min(maxMotionWaitSeconds, 0.70) : min(maxMotionWaitSeconds, 3.60)
+                        activeSettleQuietSeconds = isCompactMenuOnly ? min(requiredSettleQuietSeconds, 0.18) : requiredSettleQuietSeconds
                         lockedEntries = stillLockedEntries
                         if isSameScreenMenuHighlightMove {
                             pendingHighlightPreservedEntries = unlocked.map(\.entry)
@@ -827,12 +822,7 @@ public actor RBTranslationPipelineWorker {
                                 ).intersection(unitBounds)
                                 : RBTranslationChangeDetector.expandDarkDialoguePanelBounds(
                                     in: signature,
-                                    from: CGRect(
-                                        x: max(0.0, box.minX - 0.02),
-                                        y: max(0.0, box.minY - 0.01),
-                                        width: min(1.0, box.width + 0.04),
-                                        height: box.height
-                                    ),
+                                    from: box,
                                     maxExtraHeight: 0.14
                                 )
                             return expanded.isNull ? box : expanded
@@ -888,25 +878,18 @@ public actor RBTranslationPipelineWorker {
                     // (200 ms): static menus translate immediately, while active typewriters wait until
                     // the complete window finishes printing before translating ONCE! Low-contrast scrolling
                     // gameplay terrain is skipped so gameplay backoff continues uninterrupted.
-                    let unit = CGRect(x: 0, y: 0, width: 1, height: 1)
                     let panelWatch = RBTranslationChangeDetector.expandDarkDialoguePanelBounds(
                         in: signature,
                         from: textBoxRegion,
                         maxExtraHeight: 0.22
                     )
-                    let watch = CGRect(
-                        x: panelWatch.minX - 0.02,
-                        y: panelWatch.minY,
-                        width: panelWatch.width + 0.04,
-                        height: panelWatch.height
-                    ).intersection(unit)
                     isAwaitingSettle = true
                     activeSettleMaxWaitSeconds = maxMotionWaitSeconds
                     activeSettleQuietSeconds = requiredSettleQuietSeconds
                     sawMotionDuringSettle = false
                     motionStartedUptime = nowUptime
                     lastMotionObservedUptime = nowUptime
-                    motionWatchROIs = [watch.isNull ? panelWatch : watch]
+                    motionWatchROIs = [panelWatch]
                     lastSettlingSignature = signature
                     prevPrevSettlingSignature = nil
                     consecutiveUnchangedPasses = 0
@@ -1622,18 +1605,21 @@ public actor RBTranslationPipelineWorker {
                             ).first ?? .clean
                         }
                         let newQ = combinedBlockQuality(trimmedBlock, newDiag)
-                        guard newQ >= 0.48 && !newDiag.hasSevereCorruption else { continue }
+                        guard newQ >= 0.64 && newDiag.misspelledWords == 0 && !newDiag.hasSevereCorruption else { continue }
                         trimmedBlocks.append(trimmedBlock)
                         trimmedQualities.append(newQ)
                         trimmedSevere.append(newDiag.severeMisspelledTokens)
                         trimmedAll.append(newDiag.allMisspelledTokens)
                         trimmedDiags.append(newDiag)
                     } else {
+                        let q = blockQualities[idx]
+                        let d = blockSpellDiags[idx]
+                        guard q >= 0.64 && d.misspelledWords == 0 && !d.hasSevereCorruption else { continue }
                         trimmedBlocks.append(block)
-                        trimmedQualities.append(blockQualities[idx])
+                        trimmedQualities.append(q)
                         trimmedSevere.append(blockSevereTokens[idx])
                         trimmedAll.append(blockAllMisspelledTokens[idx])
-                        trimmedDiags.append(blockSpellDiags[idx])
+                        trimmedDiags.append(d)
                     }
                 }
                 grouped = trimmedBlocks

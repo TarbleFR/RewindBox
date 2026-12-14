@@ -1127,6 +1127,41 @@ public struct RBTranslationVisionEngine: Sendable {
         return letters.count >= 2 && letters.allSatisfy(\.isUppercase) && token.count <= 10
     }
 
+    private static let settingKeyWords: Set<String> = [
+        "level", "difficulty", "time", "stock", "sound", "mode", "speed", "damage", "handicap", "cpu",
+    ]
+    private static let knownSelectorWords: Set<String> = [
+        "easy", "normal", "hard", "very", "beginner", "expert",
+        "on", "off", "yes", "no", "auto", "manual", "fast", "slow", "stereo", "mono",
+    ]
+    private static let allowedUILeadingPrefixes: Set<String> = [
+        "press", "hold", "push", "tap", "hit", "use", "start", "select",
+        "play", "enter", "open", "choose", "total", "save", "load", "quit",
+        "exit", "new", "main", "bonus", "training", "stage", "player", "mode", "1p", "vs",
+    ]
+    private static let knownMenuCommandTails: Set<String> = [
+        "vs mode", "1p mode", "1p game", "option", "options", "data", "back",
+    ]
+
+    private static func cleanedSelectorWord(_ raw: String) -> String? {
+        let stripped = raw.trimmingCharacters(in: CharacterSet(charactersIn: "-<>◀▶◄►«»|[]·: "))
+        guard !stripped.isEmpty, knownSelectorWords.contains(stripped.lowercased()) else {
+            return nil
+        }
+        return stripped
+    }
+
+    private static func isSettingArrowNoiseToken(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 2 else { return false }
+        let lower = trimmed.lowercased()
+        if ["a", "a-", "i", "l"].contains(lower) {
+            return true
+        }
+        let noiseChars = Set("-<>◀▶◄►«»4|·:/~*")
+        return trimmed.allSatisfy { noiseChars.contains($0) }
+    }
+
     private static let legitimateShortColonSettingValues: Set<String> = [
         "on", "no", "1p", "2p", "3p", "4p", "vs", "ok", "up", "hi", "lo", "ex", "pc", "ai", "2d", "3d",
     ]
@@ -1263,22 +1298,78 @@ public struct RBTranslationVisionEngine: Sendable {
             }
         }
 
+        // 2b. Separate ALL-CAPS colon setting keys (`LEVEL: a -EASY`) from selector values cleanly,
+        //     dropping intermediate triangle/arrow OCR specks between `:` and the selector value.
+        var separatedSettingGroups: [[WordBoxSample]] = []
+        separatedSettingGroups.reserveCapacity(groups.count)
+        for group in groups {
+            var didSplit = false
+            if group.count >= 2 {
+                let firstTrim = group[0].text.trimmingCharacters(in: .whitespacesAndNewlines)
+                let firstCore = firstTrim.trimmingCharacters(in: CharacterSet(charactersIn: ":：·-"))
+                var colonIdx: Int?
+                if isAllCapsSingleWord(firstCore), settingKeyWords.contains(firstCore.lowercased()) {
+                    if firstTrim.hasSuffix(":") || firstTrim.hasSuffix("：") {
+                        colonIdx = 0
+                    } else if group[1].text == ":" || group[1].text == "：" || group[1].text == "·" {
+                        colonIdx = 1
+                    }
+                }
+                if let cIdx = colonIdx, cIdx + 1 < group.count {
+                    if let selIdx = ((cIdx + 1)..<group.count).first(where: { cleanedSelectorWord(group[$0].text) != nil }) {
+                        let betweenNoiseOK = ((cIdx + 1)..<selIdx).allSatisfy { isSettingArrowNoiseToken(group[$0].text) }
+                        if betweenNoiseOK {
+                            separatedSettingGroups.append(Array(group[0...cIdx]))
+                            var valueSamples: [WordBoxSample] = []
+                            for sample in group[selIdx...] {
+                                if let cleanVal = cleanedSelectorWord(sample.text) {
+                                    valueSamples.append(
+                                        WordBoxSample(
+                                            text: cleanVal,
+                                            screenNormalizedBox: sample.screenNormalizedBox,
+                                            prominence: sample.prominence
+                                        )
+                                    )
+                                } else if !isSettingArrowNoiseToken(sample.text) {
+                                    valueSamples.append(sample)
+                                }
+                            }
+                            if !valueSamples.isEmpty {
+                                separatedSettingGroups.append(valueSamples)
+                            }
+                            didSplit = true
+                        }
+                    }
+                }
+            }
+            if !didSplit {
+                separatedSettingGroups.append(group)
+            }
+        }
+
         // 3. Strip trailing numeric / corrupted score counters (`Total High Score 00000001000` -> `Total High Score`)
         //    and trailing icon/digit noise on colon-terminated setting labels (`STOCK : <` -> `STOCK :`)
         //    so original crisp score digits and life icons remain completely uncovered and untouched.
         var output: [RBRecognizedLine] = []
-        output.reserveCapacity(groups.count)
-        for var group in groups {
+        output.reserveCapacity(separatedSettingGroups.count)
+        for var group in separatedSettingGroups {
             if visualProfile == .textured3D, group.count >= 2 {
-                while group.count >= 2 {
-                    let firstTrim = group[0].text.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let restLower = group.dropFirst().map(\.text).joined(separator: " ").lowercased()
-                    let isStrayLowerPrefix = firstTrim.count >= 1 && firstTrim.count <= 3
-                        && firstTrim.allSatisfy({ $0.isASCII && $0.isLetter && $0.isLowercase })
-                    let knownFollowingCommand = ["vs mode", "1p mode", "1p game", "option", "data", "back"].contains(restLower)
-                    if isStrayLowerPrefix && knownFollowingCommand {
-                        group.removeFirst()
-                    } else {
+                let tailCounts = group.count >= 3 ? [2, 1] : [1]
+                for tailCount in tailCounts {
+                    guard group.count > tailCount else { continue }
+                    let leadingCount = group.count - tailCount
+                    guard leadingCount >= 1, leadingCount <= 2 else { continue }
+                    let tailLower = group.suffix(tailCount).map(\.text).joined(separator: " ").lowercased()
+                    guard knownMenuCommandTails.contains(tailLower) else { continue }
+                    let allLeadingWatermarks = group.prefix(leadingCount).allSatisfy { sample in
+                        let trim = sample.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let cleanLower = trim.trimmingCharacters(in: CharacterSet(charactersIn: ".,!?;:'\"()[]{}«»-")).lowercased()
+                        guard trim.count >= 1 && trim.count <= 10 else { return false }
+                        let hasLower = trim.contains { $0.isASCII && $0.isLetter && $0.isLowercase }
+                        return hasLower && !allowedUILeadingPrefixes.contains(cleanLower)
+                    }
+                    if allLeadingWatermarks {
+                        group.removeFirst(leadingCount)
                         break
                     }
                 }
@@ -2130,20 +2221,44 @@ public struct RBTranslationVisionEngine: Sendable {
         "home", "there", "here", "forth", "through", "ahead", "over", "now",
     ]
 
+    private static let digitVerbEndPredecessors: Set<String> = [
+        "us", "to", "will", "shall", "must", "can", "could", "should", "would",
+        "let's", "lets", "don't", "dont",
+    ]
+    private static let digitNonVerbTwoBackExclude: Set<String> = [
+        "level", "lvl", "lv", "stage", "world", "score", "time", "bonus",
+        "hp", "mp", "sp", "xp", "exp", "slot", "floor", "act", "round", "top", "num", "no", "up",
+    ]
+
     /// Detects a short digit token (`"90"` for `"go"`, `"00"` for `"do"`) mistakenly read inside an
-    /// English verb slot (e.g. `"let us 90 down to earth"`), while leaving genuine numeric phrases
-    /// (`"Find 90 coins"`, `"Level 90 now"`, `"500 gold"`, `"floor 3/5"`) completely untouched.
+    /// English verb slot (e.g. `"let us 90 down to earth"` or line-end `"let us 90"`), while leaving
+    /// genuine numeric phrases (`"Find 90 coins"`, `"Level 90"`, `"500 gold"`, `"floor 3/5"`) untouched.
     public static func isDigitForVerbProseArtifact(at index: Int, in tokens: [String]) -> Bool {
-        guard index > 0, index + 1 < tokens.count else { return false }
+        guard index > 0 else { return false }
         let curr = tokens[index].trimmingCharacters(in: CharacterSet(charactersIn: ".,!?;:'\"()[]{}"))
         guard curr == "90" || curr == "00" else { return false }
         let prev = tokens[index - 1]
             .trimmingCharacters(in: CharacterSet(charactersIn: ".,!?;:'\"()[]{}:"))
             .lowercased()
-        let next = tokens[index + 1]
+        if index + 1 < tokens.count {
+            let next = tokens[index + 1]
+                .trimmingCharacters(in: CharacterSet(charactersIn: ".,!?;:'\"()[]{}:"))
+                .lowercased()
+            return digitVerbLeftWords.contains(prev) && digitVerbRightWords.contains(next)
+        }
+        guard index >= 2, digitVerbEndPredecessors.contains(prev) else {
+            return false
+        }
+        let twoBack = tokens[index - 2]
             .trimmingCharacters(in: CharacterSet(charactersIn: ".,!?;:'\"()[]{}:"))
             .lowercased()
-        return digitVerbLeftWords.contains(prev) && digitVerbRightWords.contains(next)
+        guard twoBack.count >= 2,
+              twoBack.allSatisfy(\.isLetter),
+              !digitNonVerbTwoBackExclude.contains(twoBack)
+        else {
+            return false
+        }
+        return true
     }
 
     private static let validSingleLetterFollowers: Set<String> = [
@@ -2575,13 +2690,20 @@ public struct RBTranslationVisionEngine: Sendable {
         var validSourceOnly = 0
         var totalValidTarget = 0
         var invalidBoth = 0
+        let alphaTokensCount = tokens.reduce(into: 0) { count, rawTok in
+            let t = rawTok.trimmingCharacters(in: CharacterSet(charactersIn: ".,!?;:\"()[]{}▶►•—–"))
+            if t.count >= 3 && t.allSatisfy({ $0.isLetter || $0 == "-" }) {
+                count += 1
+            }
+        }
 
         for rawTok in tokens {
             let trimmed = rawTok.trimmingCharacters(in: CharacterSet(charactersIn: ".,!?;:\"()[]{}▶►•—–"))
             guard trimmed.count >= 3 else { continue }
             guard trimmed.allSatisfy({ $0.isLetter || $0 == "-" }) else { continue }
-            // Skip standalone ALL-CAPS acronyms/proper banners (`FILLMORE`, `START`).
-            if trimmed.allSatisfy({ !$0.isLetter || $0.isUppercase }) { continue }
+            // Skip standalone single-word ALL-CAPS acronyms/proper banners (`FILLMORE`, `START`)
+            // while checking multi-word ALL-CAPS banners (`MODE DUEL`, `MODE 1 JOUEUR`, `MODE SELECT`).
+            if trimmed.allSatisfy({ !$0.isLetter || $0.isUppercase }) && alphaTokensCount <= 1 { continue }
 
             let lower = trimmed.lowercased()
             let okTarget = isSpelledValid(lower, language: targetCheckerLang) || isSpelledValid(trimmed, language: targetCheckerLang)
@@ -2596,7 +2718,27 @@ public struct RBTranslationVisionEngine: Sendable {
             }
         }
 
-        guard validTargetOnly >= 1, validSourceOnly == 0, invalidBoth == 0 else {
+        let frenchHeadInitialMarkers: Set<String> = [
+            "mode", "menu", "niveau", "jeu", "partie", "options", "option", "écran",
+        ]
+        let nonFrenchTrailingCognates: Set<String> = [
+            "select", "start", "stop", "test", "clear", "reset", "save", "load", "on", "off", "up", "down",
+        ]
+        let firstWordLower = tokens.first?
+            .trimmingCharacters(in: CharacterSet(charactersIn: ".,!?;:\"()[]{}▶►•—–"))
+            .lowercased() ?? ""
+        let hasFrenchHeadBanner = targetNorm == "fr"
+            && tokens.count >= 2
+            && totalValidTarget >= 2
+            && validSourceOnly == 0
+            && invalidBoth == 0
+            && frenchHeadInitialMarkers.contains(firstWordLower)
+            && !tokens.dropFirst().contains { raw in
+                let w = raw.trimmingCharacters(in: CharacterSet(charactersIn: ".,!?;:\"()[]{}▶►•—–")).lowercased()
+                return nonFrenchTrailingCognates.contains(w)
+            }
+
+        guard (validTargetOnly >= 1 || hasFrenchHeadBanner), validSourceOnly == 0, invalidBoth == 0 else {
             return false
         }
         return validTargetOnly >= 2 || totalValidTarget >= 2 || hasDiacritic

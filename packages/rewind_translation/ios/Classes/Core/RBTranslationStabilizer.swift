@@ -62,19 +62,21 @@ public struct RBTranslationStabilizer: Sendable {
                 let candNorm = normalizedComparison(candidate.sourceText)
                 let sameText = (prevNorm == candNorm)
                 let similarity = sameText ? 1.0 : Self.textSimilarity(prevNorm, candNorm)
+                let iouScore = Self.iou(previous.overlayNormalizedBox, candidate.overlayNormalizedBox)
 
                 // Quality-gated stability lock:
                 // 1. Identical source text ALWAYS keeps the already-validated translation (zero churn).
                 // 2. Never let a shorter partial/truncated OCR subset overwrite a clean complete translation.
-                // 3. When an RPG dialogue box scrolls to new lines (even carrying 2-4 previous lines over),
+                // 3. Protect validated single-word UI labels against transient same-prefix OCR confusion (e.g. `STOCK` -> `STOP`).
+                // 4. When an RPG dialogue box scrolls to new lines (even carrying 2-4 previous lines over),
                 //    always replace with the new settled reading instead of locking onto the old page.
-                // 4. When replacing a provisional mid-scroll pass (`replaceProvisional`), accept a
+                // 5. When replacing a provisional mid-scroll pass (`replaceProvisional`), accept a
                 //    genuinely more complete or cleaner settled reading, but NEVER let a degraded/shorter
                 //    OCR pass overwrite a clean complete translation!
-                // 5. On high-similarity OCR jitter (e.g. punctuation drift or single-char noise on the
+                // 6. On high-similarity OCR jitter (e.g. punctuation drift or single-char noise on the
                 //    same static dialogue), keep the existing translation unless the new reading is
                 //    strictly more complete OR meaningfully higher quality/confidence.
-                // 6. Even when heavy OCR corruption drops similarity into [0.35, 0.65), NEVER let a
+                // 7. Even when heavy OCR corruption drops similarity into [0.35, 0.65), NEVER let a
                 //    low-quality corrupted pass overwrite a clean previously validated dialogue!
                 let keepPreviousText: Bool
                 if sameText && !forceReplace {
@@ -82,6 +84,17 @@ public struct RBTranslationStabilizer: Sendable {
                 } else if !forceReplace
                     && previous.qualityScore >= 0.65
                     && Self.isTruncatedSubsetOfPrevious(previous: prevNorm, candidate: candNorm)
+                {
+                    keepPreviousText = true
+                } else if !forceReplace
+                    && Self.isTransientSingleWordPrefixConfusion(
+                        previous: previous,
+                        candidate: candidate,
+                        prevNorm: prevNorm,
+                        candNorm: candNorm,
+                        iouScore: iouScore,
+                        similarity: similarity
+                    )
                 {
                     keepPreviousText = true
                 } else if !forceReplace
@@ -132,12 +145,19 @@ public struct RBTranslationStabilizer: Sendable {
                 let effectiveFromCache = keepPreviousText ? previous.fromCache : candidate.fromCache
                 let effectiveAlignment = keepPreviousText ? previous.textAlignment : candidate.textAlignment
                 let effectiveMenuGroup = candidate.menuGroupID ?? previous.menuGroupID
-                let smoothedBox = (sameText || keepPreviousText)
-                    ? smoothRect(from: previous.overlayNormalizedBox, to: candidate.overlayNormalizedBox)
-                    : candidate.overlayNormalizedBox
-                let smoothedSourceBox = (sameText || keepPreviousText)
-                    ? smoothRect(from: previous.sourceNormalizedBox, to: candidate.sourceNormalizedBox)
-                    : candidate.sourceNormalizedBox
+                let smoothedBox: CGRect
+                let smoothedSourceBox: CGRect
+                if sameText {
+                    smoothedBox = smoothRect(from: previous.overlayNormalizedBox, to: candidate.overlayNormalizedBox)
+                    smoothedSourceBox = smoothRect(from: previous.sourceNormalizedBox, to: candidate.sourceNormalizedBox)
+                } else if keepPreviousText {
+                    // Never shrink a validated complete dialogue/menu box toward a truncated follow-up.
+                    smoothedBox = previous.overlayNormalizedBox
+                    smoothedSourceBox = previous.sourceNormalizedBox
+                } else {
+                    smoothedBox = candidate.overlayNormalizedBox
+                    smoothedSourceBox = candidate.sourceNormalizedBox
+                }
 
                 let merged = RBTranslatedTextBlock(
                     stableID: previous.stableID,
@@ -338,6 +358,41 @@ public struct RBTranslationStabilizer: Sendable {
 
     private func normalizedComparison(_ text: String) -> String {
         RBTranslationCache.normalizeTextForKey(text).lowercased()
+    }
+
+    private static func normalizedSingleWordToken(_ normalized: String) -> String? {
+        let trimmed = normalized
+            .trimmingCharacters(in: CharacterSet.punctuationCharacters.union(.whitespacesAndNewlines))
+        guard trimmed.count >= 4,
+              !trimmed.contains(where: { $0.isWhitespace || $0.isNumber })
+        else {
+            return nil
+        }
+        return trimmed
+    }
+
+    private static func isTransientSingleWordPrefixConfusion(
+        previous: RBTranslatedTextBlock,
+        candidate: RBTranslatedTextBlock,
+        prevNorm: String,
+        candNorm: String,
+        iouScore: CGFloat,
+        similarity: Double
+    ) -> Bool {
+        guard previous.lineCount == 1,
+              candidate.lineCount == 1,
+              previous.qualityScore >= 0.78,
+              iouScore >= 0.55,
+              similarity >= 0.50,
+              candidate.confidence <= previous.confidence + 0.04,
+              candidate.qualityScore <= previous.qualityScore + 0.04,
+              let prevWord = normalizedSingleWordToken(prevNorm),
+              let candWord = normalizedSingleWordToken(candNorm),
+              prevWord != candWord
+        else {
+            return false
+        }
+        return zip(prevWord, candWord).prefix { $0 == $1 }.count >= 3
     }
 
     private static func normalizedWordTokens(_ text: String) -> [String] {
