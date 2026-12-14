@@ -1244,7 +1244,7 @@ int main() {
         }
         CHECK(rbx_metal_cmd_flush(dev, 1) == RBX_METAL_OK, "residency churn flush failed");
         uint64_t trim10 = 0;
-        CHECK(rbx_metal_memory_trim(dev, 10, &trim10) == RBX_METAL_OK, "residency trim failed");
+        CHECK(rbx_metal_memory_trim(dev, 20, &trim10) == RBX_METAL_OK, "residency trim failed");
 
         // 10b. Hardened MTLBinaryArchive: corrupt file recovery + concurrent add_pipeline + serialize
         std::string recPath = (std::filesystem::temp_directory_path() / "rbx_probe_corrupt_recovery.mtlarchive").string();

@@ -2459,8 +2459,10 @@ rbx_metal_status_t rbx_metal_memory_trim(
                 ++it;
             }
         }
-        if (constrained) {
+        if (critical) {
             ctx->compiledShaderCache.clear();
+        }
+        if (constrained) {
             if (ctx->asyncState) {
                 std::vector<id<MTLBuffer>> evicted;
                 {
