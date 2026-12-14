@@ -5,7 +5,7 @@
   "upstream_commit": "22f1152783cef1f7e04af7b1c895173e28fd5b03",
   "base_canonical_patch_sha256": "a63b964354acb157f99fa9ba4787e18e19faf2473eb90b5710134bf9a88cdaaf",
   "patch": "build-utils/rpcs3/core969-delta.patch",
-  "patch_sha256": "e058c4358404a24acd8cae8656eb0e1375a72aaec308113c94e655d68d2e4928",
+  "patch_sha256": "bcd194be8c0d6dc0e5aae6b62c03ed50838876cf8c767502cc14343ec80de7bf",
   "abi_version": 30,
   "abi_version_changed": false,
   "exports_added": [
@@ -193,7 +193,7 @@
     "rpcs3/Emu/RSX/Common/texture_cache_utils.h": "08f5c121c935d0ea1fe2ca4caea0326bbcf384aa2b3c145904af875152717702",
     "rpcs3/Emu/RSX/Host/MM.cpp": "052c4c1d008de62f3c7399db5a66a625d6e57a11d5d9501059fe9ef1365b631e",
     "rpcs3/Emu/RSX/Metal/MTLAPI.h": "61522ff9ec36569b1913fcf66176eaece92055b8c24aa1f690aef93e1c4fddc6",
-    "rpcs3/Emu/RSX/Metal/MTLAPIApple.mm": "2d386af2fd8ff5b4df92f9c5aed5bfa371af303f5b6f0f6dfe817583f3e69667",
+    "rpcs3/Emu/RSX/Metal/MTLAPIApple.mm": "e8a24dfa496a401b661ff07fa8230ac1c2b660238c0d988e3597a73f4ba8ef8f",
     "rpcs3/Emu/RSX/Metal/MTLBlit.cpp": "3f333aaa951a29703bb4f02fc1ed54c3dc6c2ffe465f6fd1383c23c9c7a891d9",
     "rpcs3/Emu/RSX/Metal/MTLBlit.h": "97eeaacb7c893327b098940d4ca848c55c8018cd691a5620690e30115aa136ec",
     "rpcs3/Emu/RSX/Metal/MTLCommandContext.cpp": "bc17e3991ceb477098da9950b6bb4528a4bff4f4d12f709190f1200180f0f5f3",
@@ -213,7 +213,7 @@
     "rpcs3/Emu/RSX/Metal/MTLM4Counters.h": "e7a9c7551f7c07baf66469858c43bcf733a2c5364e11ddc96d09bf4e406b7a2e",
     "rpcs3/Emu/RSX/Metal/MTLM4Math.h": "44a59be37ff12042b250e16d943d9dd900b6a90f97f52d7e9e756a2e81c24503",
     "rpcs3/Emu/RSX/Metal/MTLM4Renderer.cpp": "638472ac67de74949717bad77f39fbb9a3c9bf513f43146d678a3ca91d6986d7",
-    "rpcs3/Emu/RSX/Metal/MTLM4Shaders.h": "cc25adeb6c9a30dfc9426d37bd80dae5d24897416eee3bafe16a16518c5f9b17",
+    "rpcs3/Emu/RSX/Metal/MTLM4Shaders.h": "bc0cabe53af3201a74133ab841bae75c8f4d88dcc7da95240e1956666a865eca",
     "rpcs3/Emu/RSX/Metal/MTLM5Renderer.cpp": "21192c16b3b6f58f2df05b3a78f9473e487c22af4b94a96bd2b38847d30e78b8",
     "rpcs3/Emu/RSX/Metal/MTLOverlayShaders.h": "ee42e5957ab5b304a79e21e95d2d3de88df7a08dbd32b51959bd2110c99cbda8",
     "rpcs3/Emu/RSX/Metal/MTLOverlays.cpp": "6c9880e7c00953b682517d5b3b41e48815fa8db74811613879ce0fea930eee4d",
@@ -1029,7 +1029,7 @@
   "iphone_validation_run": false,
   "increment_from_core968": {
     "patch": "build-utils/rpcs3/core969-from-968.patch",
-    "patch_sha256": "b988402e6da25e877535b9b958bc1a9ab3fe53f3643bba844b38e6817d4982fb",
+    "patch_sha256": "973637dd43ba3e3ec65930eab3a7ec4e62318574fab8235697f61a963eae0c63",
     "review": "Core 969 6-axis GTA V optimization & Metal 4 FrameGen across 22 already-carried LF files (0 new files, 0 newly carried upstream files, ABI 30/92 unchanged, Rpcs3InternalBridgePlugin untouched): scoped RSX write + residency/stale sweep, 1-pass typeless D32S8<->RGBA8/BGRA8 + private GPU scratch, TBDR direct RO sampling + WAR guards + load_action::clear + prepare_rtts DMA batch, static push-constants + split VS/FS tables + DS MRU, dynamic Mach-TID SPU P-core ranking, and weak-loaded MetalFX 4 MTLFXFrameInterpolator FrameGen enabled by default; nothing measured on device.",
     "files_modified": [
       "rpcs3/Emu/RSX/Metal/MTLAPI.h",
@@ -1057,7 +1057,7 @@
     ],
     "files_after_sha256": {
       "rpcs3/Emu/RSX/Metal/MTLAPI.h": "61522ff9ec36569b1913fcf66176eaece92055b8c24aa1f690aef93e1c4fddc6",
-      "rpcs3/Emu/RSX/Metal/MTLAPIApple.mm": "2d386af2fd8ff5b4df92f9c5aed5bfa371af303f5b6f0f6dfe817583f3e69667",
+      "rpcs3/Emu/RSX/Metal/MTLAPIApple.mm": "e8a24dfa496a401b661ff07fa8230ac1c2b660238c0d988e3597a73f4ba8ef8f",
       "rpcs3/Emu/RSX/Metal/MTLBlit.cpp": "3f333aaa951a29703bb4f02fc1ed54c3dc6c2ffe465f6fd1383c23c9c7a891d9",
       "rpcs3/Emu/RSX/Metal/MTLCommandContext.cpp": "bc17e3991ceb477098da9950b6bb4528a4bff4f4d12f709190f1200180f0f5f3",
       "rpcs3/Emu/RSX/Metal/MTLCommandContext.h": "2af0e9b2fd5100351b4f43aae04c5db20d87e704a877110d1f31cfc38fad7296",
@@ -1067,7 +1067,7 @@
       "rpcs3/Emu/RSX/Metal/MTLGSRender.cpp": "ead85221c33142991067c9617a3b7b650eacc1ac8c255c5d9bbf94da6a15aaa2",
       "rpcs3/Emu/RSX/Metal/MTLGSRender.h": "32133f3a2285e81093d0f4ebc398849f6a54970bb4e8b82fb8e9e4dd28c453f0",
       "rpcs3/Emu/RSX/Metal/MTLM4Renderer.cpp": "638472ac67de74949717bad77f39fbb9a3c9bf513f43146d678a3ca91d6986d7",
-      "rpcs3/Emu/RSX/Metal/MTLM4Shaders.h": "cc25adeb6c9a30dfc9426d37bd80dae5d24897416eee3bafe16a16518c5f9b17",
+      "rpcs3/Emu/RSX/Metal/MTLM4Shaders.h": "bc0cabe53af3201a74133ab841bae75c8f4d88dcc7da95240e1956666a865eca",
       "rpcs3/Emu/RSX/Metal/MTLTextureCache.cpp": "be85e901b7288a0a3143cb4aaa47899acd64976b5f9fdce301608ab5fe0d3713",
       "rpcs3/Emu/RSX/Metal/MTLTextureCache.h": "e6523f7a6a62c8ebf561ad168c23adb4a02454f122912fb61bcdf9ff5ced0a1c",
       "rpcs3/Emu/RSX/Metal/MTLTypelessCopy.cpp": "b60499e04e7598df6853a98242034cd4e056fd444d9f2f42daf71e707c1d776f",

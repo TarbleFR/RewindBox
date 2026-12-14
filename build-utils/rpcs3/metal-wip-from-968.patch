@@ -24,7 +24,7 @@ index b7fe06e..c4afab4 100644
 +	void frame_gen_settle_for_ios();
  }
 diff --git a/rpcs3/Emu/RSX/Metal/MTLAPIApple.mm b/rpcs3/Emu/RSX/Metal/MTLAPIApple.mm
-index 8c59d9b..6c96abe 100644
+index 8c59d9b..7126ac3 100644
 --- a/rpcs3/Emu/RSX/Metal/MTLAPIApple.mm
 +++ b/rpcs3/Emu/RSX/Metal/MTLAPIApple.mm
 @@ -13,18 +13,65 @@
@@ -118,7 +118,7 @@ index 8c59d9b..6c96abe 100644
  	u64 signaled_value(const object& event)
  	{
  		return event ? as<id<MTLSharedEvent>>(event).signaledValue : 0;
-@@ -1855,4 +1920,810 @@ namespace mtl
+@@ -1855,4 +1920,812 @@ namespace mtl
  			}
  		}
  	}
@@ -141,12 +141,10 @@ index 8c59d9b..6c96abe 100644
 +					s_loaded = true;
 +					return;
 +				}
-+				void* h = dlopen("/System/Library/Frameworks/MetalFX.framework/MetalFX", RTLD_LAZY | RTLD_LOCAL);
-+				if (!h)
++				if (!dlopen("/System/Library/Frameworks/MetalFX.framework/MetalFX", RTLD_LAZY | RTLD_LOCAL))
 +				{
-+					h = dlopen("/System/Library/PrivateFrameworks/MetalFX.framework/MetalFX", RTLD_LAZY | RTLD_LOCAL);
++					dlopen("/System/Library/PrivateFrameworks/MetalFX.framework/MetalFX", RTLD_LAZY | RTLD_LOCAL);
 +				}
-+				(void)h;
 +				s_loaded = (NSClassFromString(@"MTLFXFrameInterpolatorDescriptor") != Nil);
 +			});
 +			return s_loaded;
@@ -237,13 +235,14 @@ index 8c59d9b..6c96abe 100644
 +						return false;
 +					}
 +					SEL sup_m4 = NSSelectorFromString(@"supportsMetal4FX:");
-+					if (![(id)cls respondsToSelector:sup_m4])
++					id cls_id = cls;
++					if (![cls_id respondsToSelector:sup_m4])
 +					{
 +						error = "supportsMetal4FX selector missing";
 +						return false;
 +					}
 +					using FnBoolDev = BOOL (*)(id, SEL, id<MTLDevice>);
-+					if (!((FnBoolDev)objc_msgSend)((id)cls, sup_m4, mdev))
++					if (!reinterpret_cast<FnBoolDev>(objc_msgSend)(cls_id, sup_m4, mdev))
 +					{
 +						error = "device does not support Metal4FX FrameInterpolator";
 +						return false;
@@ -370,11 +369,12 @@ index 8c59d9b..6c96abe 100644
 +						{
 +							return false;
 +						}
-+						id<RBXMTLFXFrameInterpolatorDescriptor> desc = (id<RBXMTLFXFrameInterpolatorDescriptor>)[[cls alloc] init];
-+						if (!desc || ![(id)desc respondsToSelector:@selector(newFrameInterpolatorWithDevice:compiler:)])
++						id raw_desc = [[cls alloc] init];
++						if (!raw_desc || ![raw_desc respondsToSelector:@selector(newFrameInterpolatorWithDevice:compiler:)])
 +						{
 +							return false;
 +						}
++						id<RBXMTLFXFrameInterpolatorDescriptor> desc = raw_desc;
 +						desc.colorTextureFormat = MTLPixelFormatBGRA8Unorm;
 +						desc.outputTextureFormat = MTLPixelFormatBGRA8Unorm;
 +						desc.depthTextureFormat = MTLPixelFormatR32Float;
@@ -662,10 +662,12 @@ index 8c59d9b..6c96abe 100644
 +					id<MTL4CommandQueue> mq = as<id<MTL4CommandQueue>>(queue);
 +					id<MTLResidencySet> mr = as<id<MTLResidencySet>>(residency);
 +					SEL rem = NSSelectorFromString(@"removeResidencySet:");
-+					if (mq && mr && [(id)mq respondsToSelector:rem])
++					id mq_id = mq;
++					id mr_id = mr;
++					if (mq_id && mr_id && [mq_id respondsToSelector:rem])
 +					{
 +						using FnRem = void (*)(id, SEL, id);
-+						((FnRem)objc_msgSend)((id)mq, rem, (id)mr);
++						reinterpret_cast<FnRem>(objc_msgSend)(mq_id, rem, mr_id);
 +					}
 +				}
 +				interpolator.reset();
@@ -2305,10 +2307,10 @@ index 94573e6..60eacb3 100644
  	mtl::set_msaa_resolver(nullptr);
  	m_resolver.destroy(m_commands);
 diff --git a/rpcs3/Emu/RSX/Metal/MTLM4Shaders.h b/rpcs3/Emu/RSX/Metal/MTLM4Shaders.h
-index 9ae45eb..4a29ff4 100644
+index 9ae45eb..752cd80 100644
 --- a/rpcs3/Emu/RSX/Metal/MTLM4Shaders.h
 +++ b/rpcs3/Emu/RSX/Metal/MTLM4Shaders.h
-@@ -376,4 +376,210 @@ fragment m4_depth_stencil_output m4_depth_stencil_unresolve(float4 position [[po
+@@ -376,4 +376,223 @@ fragment m4_depth_stencil_output m4_depth_stencil_unresolve(float4 position [[po
  		source += resolve_passes;
  		return source;
  	}
@@ -2333,15 +2335,23 @@ index 9ae45eb..4a29ff4 100644
 +	uint stencil [[stencil]];
 +};
 +
-+vertex float4 m4_typeless_vertex(uint vertex_id [[vertex_id]])
++struct m4_typeless_vout
 +{
-+	constexpr float2 positions[4] = {
-+		float2(-1.0f,  1.0f),
-+		float2( 1.0f,  1.0f),
-+		float2(-1.0f, -1.0f),
-+		float2( 1.0f, -1.0f),
-+	};
-+	return float4(positions[vertex_id], 0.0f, 1.0f);
++	float4 position [[position]];
++};
++
++constant float2 m4_typeless_positions[4] = {
++	float2(-1.0f,  1.0f),
++	float2( 1.0f,  1.0f),
++	float2(-1.0f, -1.0f),
++	float2( 1.0f, -1.0f),
++};
++
++vertex m4_typeless_vout m4_typeless_vertex(uint vertex_id [[vertex_id]])
++{
++	m4_typeless_vout out;
++	out.position = float4(m4_typeless_positions[vertex_id % 4], 0.0f, 1.0f);
++	return out;
 +}
 +
 +fragment float4 m4_typeless_d32s8_to_color(float4 position [[position]],
@@ -2455,9 +2465,11 @@ index 9ae45eb..4a29ff4 100644
 +			const int sx = clamp(int(gid.x) + dx, 1, max(iw - 2, 1));
 +			const int sy = clamp(int(gid.y) + dy, 1, max(ih - 2, 1));
 +			const uint2 c0 = uint2(uint(sx), uint(sy));
-+			const float gx = 0.5f * (float(curr_luma.read(uint2(uint(sx + 1), uint(sy))).r) -
++			const uint sx_p = min(uint(sx + 1), w - 1u);
++			const uint sy_p = min(uint(sy + 1), h - 1u);
++			const float gx = 0.5f * (float(curr_luma.read(uint2(sx_p, uint(sy))).r) -
 +				float(curr_luma.read(uint2(uint(sx - 1), uint(sy))).r));
-+			const float gy = 0.5f * (float(curr_luma.read(uint2(uint(sx), uint(sy + 1))).r) -
++			const float gy = 0.5f * (float(curr_luma.read(uint2(uint(sx), sy_p)).r) -
 +				float(curr_luma.read(uint2(uint(sx), uint(sy - 1))).r));
 +			const float gt = float(curr_luma.read(c0).r) - float(prev_luma.read(c0).r);
 +			ixx += gx * gx;
@@ -2484,23 +2496,26 @@ index 9ae45eb..4a29ff4 100644
 +	float2 uv;
 +};
 +
++constant float2 fg_blit_positions[4] = {
++	float2(-1.0f,  1.0f),
++	float2( 1.0f,  1.0f),
++	float2(-1.0f, -1.0f),
++	float2( 1.0f, -1.0f),
++};
++
++constant float2 fg_blit_texcoords[4] = {
++	float2(0.0f, 0.0f),
++	float2(1.0f, 0.0f),
++	float2(0.0f, 1.0f),
++	float2(1.0f, 1.0f),
++};
++
 +vertex fg_blit_vout fg_blit_vertex(uint vertex_id [[vertex_id]], constant float4& uv_scale_bias [[buffer(0)]])
 +{
-+	constexpr float2 pos[4] = {
-+		float2(-1.0f,  1.0f),
-+		float2( 1.0f,  1.0f),
-+		float2(-1.0f, -1.0f),
-+		float2( 1.0f, -1.0f),
-+	};
-+	constexpr float2 tc[4] = {
-+		float2(0.0f, 0.0f),
-+		float2(1.0f, 0.0f),
-+		float2(0.0f, 1.0f),
-+		float2(1.0f, 1.0f),
-+	};
++	const uint idx = vertex_id % 4;
 +	fg_blit_vout out;
-+	out.position = float4(pos[vertex_id], 0.0f, 1.0f);
-+	out.uv = tc[vertex_id] * uv_scale_bias.xy + uv_scale_bias.zw;
++	out.position = float4(fg_blit_positions[idx], 0.0f, 1.0f);
++	out.uv = fg_blit_texcoords[idx] * uv_scale_bias.xy + uv_scale_bias.zw;
 +	return out;
 +}
 +
