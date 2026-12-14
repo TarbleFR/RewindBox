@@ -1369,30 +1369,41 @@ bool ExecutePendingReset(Core::System& system) {
     if (auto* renderer = g_session.ActiveMetalRenderer()) {
         renderer->SavePipelineCache();
     }
-    Core::System::ResultStatus reset_res = Core::System::ResultStatus::ErrorUnknown;
+    bool reset_ok = false;
+    std::string reset_err;
     {
         std::unique_lock rlk{g_session.renderer_mutex};
         g_session.renderer_ready.store(false, std::memory_order_release);
-        reset_res = system.Reset();
-        if (reset_res == Core::System::ResultStatus::Success) {
-            u64 pid = g_session.active_program_id;
-            system.GetAppLoader().ReadProgramId(pid);
-            g_session.active_program_id = pid;
-            system.GPU().ApplyPerProgramSettings(pid);
-            ApplySystemLanguageLocked(system, "reset");
-            ReconfigureMetalRendererLocked(system, pid);
-            g_session.renderer_ready.store(g_session.ActiveMetalRenderer() != nullptr,
-                                           std::memory_order_release);
+        try {
+            system.Reset();
+            reset_ok = system.IsPoweredOn();
+            if (reset_ok) {
+                u64 pid = g_session.active_program_id;
+                system.GetAppLoader().ReadProgramId(pid);
+                g_session.active_program_id = pid;
+                system.GPU().ApplyPerProgramSettings(pid);
+                ApplySystemLanguageLocked(system, "reset");
+                ReconfigureMetalRendererLocked(system, pid);
+                g_session.renderer_ready.store(g_session.ActiveMetalRenderer() != nullptr,
+                                               std::memory_order_release);
+            } else {
+                reset_err = "system.Reset left system powered off";
+            }
+        } catch (const std::exception& e) {
+            reset_err = std::string("system.Reset exception: ") + e.what();
+        } catch (...) {
+            reset_err = "system.Reset unknown exception";
         }
     }
-    if (reset_res == Core::System::ResultStatus::Success) {
+    if (reset_ok) {
         g_session.AppendSessionLog("rb-metal-emu", "lifecycle=reset_done");
         return true;
     }
-    const std::string msg =
-        "system.Reset failed with status " + std::to_string(static_cast<uint32_t>(reset_res));
-    g_session.AppendSessionLog("rb-metal-emu", msg);
-    g_session.EmitEvent("error", msg.c_str());
+    if (reset_err.empty()) {
+        reset_err = "system.Reset failed";
+    }
+    g_session.AppendSessionLog("rb-metal-emu", reset_err);
+    g_session.EmitEvent("error", reset_err.c_str());
     return false;
 }
 
