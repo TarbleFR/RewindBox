@@ -1516,6 +1516,22 @@ public enum RBTranslationTextGrouper {
                         && (min(cb.maxX, nb.maxX) - max(cb.minX, nb.minX)) > 0.02
                     guard centeredAligned || leftAligned || cursorShiftAligned else { continue }
 
+                    // Never leapfrog across an intervening prose/wrapped line inside the same horizontal band
+                    // (e.g. "Press B Button" / "To enter any letter" / "you select." / "Press Y Button").
+                    let envMinX = min(cb.minX, nb.minX)
+                    let envMaxX = max(cb.maxX, nb.maxX)
+                    let hasInterveningText = lines.indices.contains { otherIdx in
+                        guard otherIdx != currentIdx && otherIdx != candIdx else { return false }
+                        let ob = lines[otherIdx].screenNormalizedBox
+                        let betweenY = ob.midY > cb.maxY - minH * 0.15 && ob.midY < nb.minY + minH * 0.15
+                        guard betweenY else { return false }
+                        let overlapX = min(envMaxX, ob.maxX) - max(envMinX, ob.minX)
+                        return overlapX > 0.02
+                    }
+                    if hasInterveningText {
+                        continue
+                    }
+
                     // Must have similar vertical pitch if chain already has 2+ items.
                     if chain.count >= 2 {
                         let prevPitch = lines[chain[chain.count - 1]].screenNormalizedBox.midY
