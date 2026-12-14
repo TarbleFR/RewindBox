@@ -149,8 +149,13 @@ jobs:
           grep -Fq 'OBJC_CLASS_$_MTL4ArgumentTableDescriptor' build/dolphin-core-diagnostics/symbols.txt
           grep -q "___copy_helper_block_.*FGWorkCompletedState" build/dolphin-core-diagnostics/symbols.txt
           grep -q "___destroy_helper_block_.*FGWorkCompletedState" build/dolphin-core-diagnostics/symbols.txt
-          strings "$CORE" | grep -Fq "Dolphin/2609.0"
-          ! strings "$CORE" | grep -Fq "Dolphin/7cac5416"
+          python3 - "$CORE" <<'PY'
+          import sys
+          from pathlib import Path
+          blob = Path(sys.argv[1]).read_bytes()
+          assert b'Dolphin/2609.0' in blob, 'Dolphin/2609.0 User-Agent missing from DolphinCore'
+          assert b'Dolphin/7cac5416' not in blob, 'Stale Dolphin/7cac5416 User-Agent still in DolphinCore'
+          PY
           ! grep -q " _neostation_dolphin_wiimmfi_" build/dolphin-core-diagnostics/exports.txt
           for symbol in             _neostation_dolphin_initialize             _neostation_dolphin_launch             _neostation_dolphin_menu_snapshot             _neostation_dolphin_cheats_snapshot             _neostation_dolphin_set_cheats_enabled             _neostation_dolphin_set_cheat_enabled             _neostation_dolphin_download_gecko_codes             _neostation_dolphin_set_achievement_presenter             _neostation_dolphin_netplay_abi             _neostation_dolphin_netplay_version             _neostation_dolphin_netplay_set_library_roots             _neostation_dolphin_netplay_list_local_games             _neostation_dolphin_netplay_index_list             _neostation_dolphin_netplay_decrypt_session_id             _neostation_dolphin_netplay_host             _neostation_dolphin_netplay_join             _neostation_dolphin_netplay_state             _neostation_dolphin_netplay_command             _neostation_dolphin_netplay_commit_boot             _neostation_dolphin_netplay_leave; do
             grep -q " $symbol$" build/dolphin-core-diagnostics/exports.txt
