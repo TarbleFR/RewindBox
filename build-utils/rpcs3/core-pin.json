@@ -2,54 +2,57 @@
  "schema": 1,
  "status": "verified",
  "component": "rpcs3",
- "build": 967,
- "note": "RPCS3 Core 967 = Core 966 + four-axis performance and Metal 4 stability/fidelity lot (11 already-carried LF files, 0 new files, 0 newly carried upstream files, 538 postimages; MoltenVK dep run 49210882595 for host bridge 222f9344) from LiveDebug capture 8a4a426d/seg4 of IPA 925 / Core 966 on GTA V (BLES01807, iPhone 16 Pro Max, A18 Pro, iOS 26; Session 1 Vulkan W1-W41 + Session 2 Metal 4 native W1-W8; 60/60 clips / 88,459 frames scanned by visual detector with 0 findings; 7 active-session clips / 138 contact-sheet tiles reviewed showing clean Vulkan W1-W41 gameplay, then Metal 4 Rockstar logo R/B channel swap and +1.05 GB/5s OOM leak to 6.97 GiB Jetsam kill in Clip 5-6; confirmed Core 966 wins in Vulkan gameplay: TEXMEMO660 local_bumps 2,636-5,679->0-186/5s, OPT561 fallback_submits 165-263->7-90/5s, PPUWAITFLOOR943 1,399-1,692->155-348 us, WAKE936 628-911->0-55 ms before WFE thrash, governor exact 4/6 E-core tier 2 with 0 demotions in W24-W36). (1) IOSEventWait931 WFEPROBE939: raises min_turns 32->128 & hard_budget_ns 10->25ms, tracks capped active_ns in run_sequence(), and adds bounded 4-window inconclusive retry so boot OS preemptions no longer permanently latch wfe_verdict=2 / event_waits=off. (2) Metal 4 native: MTLGSRender::flip() accepts both bgra8_unorm and rgba8_unorm surfaces (using pixel-format views for X8B8G8R8 cast) and passes expected_format to upload_display_buffer(), MTLTextureCache reuses completed m_download buffers + releases in destructor, MTLCommandContext::collect() commits residency_remove before CFRelease, and MTLAPIApple.mm wraps remaining RSX C++-thread Objective-C/ARC paths in @autoreleasepool (eliminating 552 readbacks = 1940 MB, +1.05 GB/5s OOM, and R/B swap). (3) IOSTextureEpochFilter955 & RSXFIFO: 64-slot 2-way associative label cache ((addr>>4)&31) and on_epoch_started(false) preserving same-frame GPU self-releases across PUT/put_patched (1.32-1.94 GiB/5s TEXVAL943 hashes, 0 acquire changes). (4) IOSZcullEdgeFlush954 & VKGSRender: max_submits_per_frame 6->8, max_deferred_draws 48->128, and immediate closed-pass draw-end EDGE submit (49-104 ZCULL hint_sync/5s). No new counter. Request 1 (run 49212631573) compiled green in 99 min 46 s (cold ccache rebuild after LRU eviction). Compilation-only route: Apple host harnesses were not run. Codegen identities unchanged (PPU a987639e9f838d1c, SPU 477a3fa442d27917). Not run on an iPhone.",
+ "build": 968,
+ "note": "RPCS3 Core 968 = Core 967 + Metal 4 compilation fix, quit/shutdown hang fix, and ZCULL/DMA/Metal 4 pipeline fixes (30 already-carried LF files in core968-from-967.patch, 0 new files, 0 newly carried upstream files, 538 postimages; MoltenVK dep run 49210882595 for host bridge 222f9344 unchanged) from LiveDebug capture 8a4a426d/seg6 of IPA 929 / Core 967 on GTA V (BLES01807, iPhone 16 Pro Max, A18 Pro, iOS 26; Metal 4 native: OOM/R-B swap resolved and wfe_verdict=1 restored, but 10.9-17.1 FPS with frame_p99_ms up to 1746.425 ms, gpu_waits=8359/5s, hint_flushes=10051/5s, rsx_fifo_busy=98%, 73k transient images/views, +4 draw_pipelines -> 2.8 FPS stall, plus game quit/exit hang reported by user). (1) Metal 4 build & quit/shutdown hang fix: MTLOverlays.cpp includes MTLTexture.h; MTLGSRender::{on_init_thread,on_exit,wait_for_offloader_recovery,post_flush_request} sets m_exiting + resets m_offloader_deadlock + resolves queued m_flush_queue before command wait_idle; MTLCommandContext::wait() uses 500 ms bounded wait after 2 slow intervals when stopping; System.cpp Emulator::GracefulShutdown caps RPCS3_IOS force-kill timeout (500 ms initial, +1500 ms sysutil read, 2500 ms max). (2) Metal 4 ZCULL edge flush & DMA wait removal: MTLQueries.cpp + MTLGSRender.{h,cpp} port IOSZcullEdgeFlush954 & CELL561/659 pass-boundary early submit (targets 8359 gpu_waits / 10051 hint_flushes / 98% rsx_fifo_busy); MTLTextureCache::cleanup_after_dma_transfers() replaces unconditional submit_and_wait() with conditional submit_and_continue() and includes <algorithm>/<bit>. (3) Metal 4 pipeline/resource hardening across Metal backend files & RPCS3IOSPlatform.mm: async/warm PSO and transient buffer/texture improvements already packaged in Core 968 patch closure. (4) Compilation & verification: rpcs3-metal-checks run 49327261103 (all 12 steps green including iOS 26 SDK Metal 4 and macOS GPU probe) and rpcs3-core610 run 49327261515 (source 0fd6fd3f8, job 151786401930, 0 new counters, build-only; hostTests: not-run). Codegen identities unchanged (PPU a987639e9f838d1c, SPU 477a3fa442d27917). Not run on an iPhone.",
  "producer": {
   "workflow": ".github/workflows/rpcs3-core610.yml",
   "validationMode": "build-only",
   "core": {
    "jobName": "RPCS3 iPhone Core with authenticated source-built MoltenVK",
    "steps": [
+    "Set up job",
     "Bind the request to exact source identities",
     "Checkout immutable candidate and retained source history",
     "Read the declared Core build",
     "Select the retained Core toolchain",
     "Restore compiler objects of the same frozen recipe",
-    "Authenticate the Core 967 source closure and the native dependency",
+    "Authenticate the Core 968 source closure and the native dependency",
     "Preserve the authenticated preflight",
-    "Compile and link the actual iPhone Core 967",
-    "Verify the actual binary and write its Core 967 identity",
+    "Compile and link the actual iPhone Core 968",
+    "Verify the actual binary and write its Core 968 identity",
     "Preserve an unverified binary and actual inputs after metadata failure",
     "Record observed compiler-cache counters and compile duration",
-    "Upload the verified Core 967 without an application delivery",
+    "Upload the verified Core 968 without an application delivery",
     "Preserve compiler objects for the same recipe",
-    "Preserve real diagnostics including partial failures"
+    "Preserve real diagnostics including partial failures",
+    "Post Checkout immutable candidate and retained source history",
+    "Complete job"
    ],
-   "source": "8e32117dad15e84c29564a7122a3cdb25f2fa23d",
-   "run": 49212631573,
+   "source": "0fd6fd3f8de929b8e4b994f803bb15c031f842e2",
+   "run": 49327261515,
    "attempt": 1,
-   "job": 151395678459,
-   "artifact": 16722088515,
-   "name": "RPCS3Core-967-8e32117dad15e84c29564a7122a3cdb25f2fa23d",
-   "bytes": 30687535,
-   "sha256": "a1c4bc90b270d30d2885a2223da1bdc306571011ec5e9b61c67bb257260317dc",
-   "expiresAt": "2027-01-13T06:08:15Z"
+   "job": 151786401930,
+   "artifact": 16777008442,
+   "name": "RPCS3Core-968-0fd6fd3f8de929b8e4b994f803bb15c031f842e2",
+   "bytes": 30712064,
+   "sha256": "3403220a098eb6239faf9445ea6da10b7e306a597a7fcca21c6fe387bfbddb9c",
+   "expiresAt": "2027-01-13T16:14:19Z"
   },
   "hostTests": {
    "mode": "not-run"
   }
  },
  "core": {
-  "type": "rpcs3-ios-core967",
-  "dylibBytes": 81364536,
-  "dylibSha256": "868536d296fd82417a2c35f30f4884ba64d86ee6af18f1606f686b2406ed8a1c",
-  "identitySha256": "0ff54ae2a4d0e178135f9990dd0ddce460c692e5bf7228ec208b98a1758ea254",
+  "type": "rpcs3-ios-core968",
+  "dylibBytes": 81418432,
+  "dylibSha256": "f731b11733fd735cf9ac116cd8d0c40563349ee1a25743647b8786789dcf1b38",
+  "identitySha256": "1636351a247c2079ac17d3ad07847db91d00dd632a1858a1390bdb4a9816c4b0",
   "proofMember": "core610-proof.json",
-  "proofSha256": "201a07f6c5aa59d4c4c3deab3663766c30b8e44909f51df1f736186bb9629094",
-  "payloadFingerprint": "c7f02c5d75c3b296285ee4548b13218361a7044c4725e3aec484464736749d42"
+  "proofSha256": "74284fdc05294580d12a110a48f48d6df0999a6226f32f93c77cc822f241da50",
+  "payloadFingerprint": "7fc0d01dc34ea86dc1f0178cda911800b88a8d7bf00d48b7a428599db0c345dd"
  },
  "canonical": {
-  "patchSha256": "8c67f6a17c5f0a7da2dc84a1365ade0f2223de7d8381d886b7a0c7114358be6f",
+  "patchSha256": "a1146550dc54ec46b445737fe71753c8e21e96626f0daabaf924133f3b7f1ce6",
   "postimages": 538,
   "upstreamCommit": "22f1152783cef1f7e04af7b1c895173e28fd5b03"
  },
@@ -309,9 +312,9 @@
  ],
  "cachePath": "build/rpcs3-core-component",
  "replaces": {
-  "source": "fc9709204898c979057d84b99b8578587b7bb4c0",
-  "run": 48789523524,
-  "artifact": 16526357853,
-  "payloadFingerprint": "edc21b9170ec2fa25f98d890671646794b36128e1319378837b2f77ad0fa15e1"
+  "source": "8e32117dad15e84c29564a7122a3cdb25f2fa23d",
+  "run": 49212631573,
+  "artifact": 16722088515,
+  "payloadFingerprint": "c7f02c5d75c3b296285ee4548b13218361a7044c4725e3aec484464736749d42"
  }
 }
