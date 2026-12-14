@@ -32,6 +32,9 @@
 # refused it), 11 November 2026; no IPA or release.
 # Run request: the dependency of RPCS3 Core 949 (same MoltenVK source and patch; the artifacts of run 42998604606 expired,
 # so Core compile run 46721902233 stopped on "Missing/ambiguous dependency artifact: preflight"), 1 December 2026; no IPA or release.
+# Run request: the dependency of RPCS3 Core 967 (same MoltenVK source and patch; the host bridge
+# carries RewindTranslation 222f9344 from commits 8808795b/486f1a88, so run 46723212048 from 1 December 2026
+# no longer authenticates), 14 December 2026; no IPA or release.
 name: RPCS3 MoltenVK cache candidate validation
 run-name: "RPCS3 MoltenVK cache candidate • ${{ github.sha }}"
 'on':
