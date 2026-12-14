@@ -1,0 +1,301 @@
+From 75e6be33f316ce6903bd08744345dfa7bad69261 Mon Sep 17 00:00:00 2001
+From: RewindBox <rewindbox@local>
+Date: Mon, 14 Dec 2026 17:52:50 +0100
+Subject: [PATCH] patch 0422
+
+---
+ graphics/nvn/gfx/nvn/nvn_mtl.m       | 135 ++++++++++++++++++++++++++-
+ graphics/nvn/gfx/nvn/nvn_session.inc |   2 +-
+ graphics/nvn/gfx/nvn/nvn_xqueue.inc  |  23 ++++-
+ 3 files changed, 152 insertions(+), 8 deletions(-)
+
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index b279cd07f..5e7a7aeed 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -2052,6 +2052,9 @@ static uint64_t g_rb_ph_ops, g_rb_ph_reads, g_rb_ph_wall, g_rb_ph_cpu_ns, g_rb_p
+ static inline int rb_ph_mine(void); static int rb_ph_to(int ph); static inline int rb_ph_enter(int ph); static inline void rb_ph_back(const int *was);
+ static void rb_ph_op(uint32_t op); static void rb_ph_sub_begin(void); static void rb_ph_sub_end(void);
+ #define RB_PH_AT(ph) do { if (rb_ph_mine()) rb_ph_to(ph); } while (0)   // the phase from here on
++static _Atomic uint64_t g_rb_lc_rel_epoch;
++static uint64_t g_rb_lc_rel_seen;
++static void rb_lc_prune_released(void);
+ void nvn_be_sub_begin(void) {
+     rb_ph_sub_begin();   // RewindBox (lean 0329): [rb-submit-phases], when this submission's frame is sampled
+     rb_sub_open(1);   // RewindBox (patch 0071): a submission is open (waits for the pressure handler's idle release, rb_press_release)
+@@ -2066,6 +2069,7 @@ void nvn_be_sub_begin(void) {
+     rb_fair_sample();
+     rb_audit_sub_begin();   // RewindBox (patch 0322)
+     g_sub_serial++; g_pkg_epoch++; g_sub_vgen = nvn_sparse_gen(); wd_sub_begin(); g_seg = 0; seg_clk_put(g_sclk); g_sclk = NULL; rc_retire(); g_rc_npend = 0; g_rc_skip = 0;   // RewindBox (patch 0031): g_sub_vgen
++    rb_lc_prune_released();
+     defer_drain();
+     rh_trim();
+     defer_reset();
+@@ -4187,6 +4191,7 @@ static void alias_dead_views(void);
+ static void snp_maint(void);   // RewindBox (patch 0071 review): the snapshot pools' sweep and pressure release (defined with fb_prepare)
+ static const char *cctx_snap(void);   // What is in this submission (printed into the failure line on error; defined before nvn_be_exec)
+ static void lc_land(void); static int g_nlc;   // lazy clears waiting (lc_push; fb_prepare lands them before a feedback read)
++static int g_lc_carry_sub;
+ static int g_lc_take_kept;   // draw_impl's lc_take kept non-conflicting foreign clears queued for later passes
+ static void lc_land_tex(const tex_t *t1, const tex_t *t2, uint32_t why);
+ static void lc_land_rt(const p_set_rt *rt, uint32_t why);
+@@ -5217,7 +5222,8 @@ static void rb_piece_call_end(void) {
+ uint64_t nvn_be_sub_commit(void) {
+     RB_PH_AT(RB_PH_COMMIT);   // RewindBox (lean 0329): [rb-submit-phases]
+     gpu_hang_inject();
+-    lc_land_why(RB_LC_WHY_SUB_END);   // clears still waiting (the command list ends with them); RewindBox (lean 0329): the cause, for [rb-lc-why]
++    if (!g_lc_carry_sub) lc_land_why(RB_LC_WHY_SUB_END);   // clears still waiting (the command list ends with them); RewindBox (lean 0329 / patch 0422)
++    g_lc_carry_sub = 0;
+     defer_fallback();   // Deferred merged pass: at the end of the submission there are still P draws not replayed (the normal path never gets here)
+     rp_flush(); ubd_land();
+     rt_keep_state();   // bound descriptors outlive the command records consumed by this submission
+@@ -11089,6 +11095,7 @@ void nvn_be_tex_release(tex_t *t) {
+     if (!t->serial) return;
+     atomic_fetch_add(&g_tex_rel_n, 1);
+     pthread_mutex_lock(&g_smu); nvn_hm_del(&g_tex_live, &t->serial); pthread_mutex_unlock(&g_smu);
++    atomic_fetch_add_explicit(&g_rb_lc_rel_epoch, 1, memory_order_release);
+     serial_del(t->serial);
+     mtl_vc_drop(t->serial);
+     gpw_forget(t->serial);
+@@ -27673,6 +27680,80 @@ static void noload_witness(int i, int wwhy, int prec) {   // see g_nlw
+ typedef struct { p_set_rt rt; uint8_t clear_c[8]; MTLClearColor cc[8]; uint8_t clear_d, clear_s; double cd; uint32_t cs; } lc_group;
+ enum { LC_MAX = 32 };
+ static lc_group g_lc[LC_MAX]; static int g_nlc;
++static tex_t g_lc_kept_pool[LC_MAX * 2][9];
++static void *g_lc_queue;
++static int rb_rt_cont_lc_on(void) {
++    static int v = -1;
++    if (v < 0) {
++        const char *e = getenv("S2A_RB_RT_CONT_LC");
++        v = !(e && !strcmp(e, "0"));
++        MLOG("RewindBox (patch 0422): same-target continuation target-scoped lazy-clear & non-ordering barrier gate: %s (S2A_RB_RT_CONT_LC%s)",
++             v ? "on" : "off", v ? "=0 disables" : "=0");
++    }
++    return v;
++}
++static int rb_lc_cross_sub_on(void) {
++    static int v = -1;
++    if (v < 0) {
++        const char *e = getenv("S2A_RB_LC_CROSS_SUB");
++        v = !(e && !strcmp(e, "0"));
++        MLOG("RewindBox (patch 0422): same-queue cross-submit lazy-clear carry: %s (S2A_RB_LC_CROSS_SUB%s)",
++             v ? "on" : "off", v ? "=0 disables" : "=0");
++    }
++    return v;
++}
++static inline int lc_ptr_in_pool(const tex_t *t) {
++    return t >= &g_lc_kept_pool[0][0] && t < &g_lc_kept_pool[LC_MAX * 2][0];
++}
++static void lc_keep_group(lc_group *g) {
++    int need = 0;
++    for (int i = 0; i < g->rt.n && i < 8; i++)
++        if (g->rt.color[i] && !lc_ptr_in_pool(g->rt.color[i])) { need = 1; break; }
++    if (!need && g->rt.depth && !lc_ptr_in_pool(g->rt.depth)) need = 1;
++    if (!need) return;
++    uint64_t used = 0;
++    for (int gi = 0; gi < g_nlc; gi++) {
++        const lc_group *o = &g_lc[gi];
++        for (int i = 0; i < o->rt.n && i < 8; i++) {
++            const tex_t *t = o->rt.color[i];
++            if (lc_ptr_in_pool(t)) used |= 1ull << ((size_t)(t - &g_lc_kept_pool[0][0]) / 9u);
++        }
++        if (lc_ptr_in_pool(o->rt.depth)) used |= 1ull << ((size_t)(o->rt.depth - &g_lc_kept_pool[0][0]) / 9u);
++    }
++    int slot = -1;
++    for (int s = 0; s < LC_MAX * 2; s++) if (!(used & (1ull << s))) { slot = s; break; }
++    if (slot < 0) return;
++    tex_t vals[9]; unsigned pres = 0;
++    for (int i = 0; i < g->rt.n && i < 8; i++) if (g->rt.color[i]) { vals[i] = *g->rt.color[i]; pres |= 1u << i; }
++    if (g->rt.depth) { vals[8] = *g->rt.depth; pres |= 1u << 8; }
++    for (int i = 0; i < 8; i++) if (pres & (1u << i)) { g_lc_kept_pool[slot][i] = vals[i]; g->rt.color[i] = &g_lc_kept_pool[slot][i]; }
++    if (pres & (1u << 8)) { g_lc_kept_pool[slot][8] = vals[8]; g->rt.depth = &g_lc_kept_pool[slot][8]; }
++}
++static void lc_keep_state(void) {
++    for (int gi = 0; gi < g_nlc; gi++) lc_keep_group(&g_lc[gi]);
++}
++static int lc_can_cross_sub(void) {
++    if (g_nlc <= 0 || tbdr_on() || g_m3 || g_rb_clear_expected) return 0;
++    const unsigned ext = NVN_TEXTURE_FLAGS_DISPLAY | NVN_TEXTURE_FLAGS_VIDEO_DECODE |
++                         NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET |
++                         NVN_TEXTURE_FLAGS_SPARSE;
++    for (int gi = 0; gi < g_nlc; gi++) {
++        const lc_group *g = &g_lc[gi];
++        for (int i = 0; i < 8; i++) if (g->clear_c[i]) {
++            const tex_t *t = g->rt.color[i];
++            if (!t || t->magic != MAGIC('T','E','X',0) || !t->serial || t->has_layout || (t->d.flags & ext) ||
++                !t->pool || (t->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL) ||
++                !(t->pool->flags & NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS)) return 0;
++        }
++        if (g->clear_d || g->clear_s) {
++            const tex_t *t = g->rt.depth;
++            if (!t || t->magic != MAGIC('T','E','X',0) || !t->serial || t->has_layout || (t->d.flags & ext) ||
++                !t->pool || (t->pool->flags & NVN_MEMORY_POOL_FLAGS_VIRTUAL) ||
++                !(t->pool->flags & NVN_MEMORY_POOL_FLAGS_CPU_NO_ACCESS)) return 0;
++        }
++    }
++    return 1;
++}
+ static uint64_t g_lc_taken, g_lc_landed;   // clears a later pass took as its load action / clear-only passes still opened for them (the residency set line)
+ void nvn_be_lc_stats(uint64_t *taken, uint64_t *landed) { *taken = g_lc_taken; *landed = g_lc_landed; }
+ void nvn_be_rt_cont_stats(uint64_t v[6]) { v[0] = g_rb_cont_n; v[1] = g_rb_cont_refused; v[2] = g_rb_cont_split_read; v[3] = g_rb_cont_split_unknown; v[4] = g_rb_cont_split_tex; v[5] = g_rb_cont_memo_hits; }   // RewindBox (patch 0342)
+@@ -28049,6 +28130,35 @@ static void lc_prune_empty(void) {
+     }
+     g_nlc = nk;
+ }
++static void rb_lc_prune_released(void) {
++    if (!g_nlc) return;
++    uint64_t rel = atomic_load_explicit(&g_rb_lc_rel_epoch, memory_order_acquire);
++    if (rel == g_rb_lc_rel_seen) return;
++    g_rb_lc_rel_seen = rel;
++    int dropped = 0;
++    for (int gi = 0; gi < g_nlc; gi++) {
++        lc_group *g = &g_lc[gi];
++        for (int i = 0; i < 8; i++)
++            if (g->rt.color[i] && g->rt.color[i]->serial && !nvn_be_tex_is_live(g->rt.color[i]->serial)) {
++                g->rt.color[i] = NULL;
++                if (g->clear_c[i]) { g->clear_c[i] = 0; dropped = 1; }
++            }
++        if (g->rt.depth && g->rt.depth->serial && !nvn_be_tex_is_live(g->rt.depth->serial)) {
++            g->rt.depth = NULL;
++            if (g->clear_d || g->clear_s) { g->clear_d = g->clear_s = 0; dropped = 1; }
++        }
++    }
++    if (dropped) lc_prune_empty();
++    if (!g_nlc) g_lc_queue = NULL;
++}
++static void rb_lc_flush_pending(void) {
++    if (!g_nlc) { g_lc_queue = NULL; g_lc_carry_sub = 0; return; }
++    g_lc_carry_sub = 0;
++    g_lc_queue = NULL;
++    nvn_be_sub_begin();
++    if (g_nlc) lc_land_why(RB_LC_WHY_SUB_END);
++    nvn_be_sub_commit();
++}
+ static int lc_group_hits_rt(const lc_group *g, const p_set_rt *rt) {
+     if (!rt) return 0;
+     for (int i = 0; i < rt->n && i < 8; i++) if (rt->color[i] && lc_group_hits_tex(g, rt->color[i])) return 1;
+@@ -28238,6 +28348,10 @@ static void lc_push(void) {
+         if ((o->clear_d || o->clear_s) && (g->clear_d || g->clear_s)) { uint64_t s1, s2; int l1, l2, x1, x2; rt_sub(&o->rt, 8, &s1, &l1, &x1); rt_sub(&g->rt, 8, &s2, &l2, &x2);
+             if (s1 && s1 == s2 && l1 == l2 && x1 == x2) { if (g->clear_d) o->clear_d = 0; if (g->clear_s) o->clear_s = 0; } } }
+     g_nlc++;
++    int from_rkept = (g->rt.depth >= &R.kept[0] && g->rt.depth < &R.kept[9]);
++    for (int i = 0; !from_rkept && i < g->rt.n && i < 8; i++)
++        if (g->rt.color[i] >= &R.kept[0] && g->rt.color[i] < &R.kept[9]) from_rkept = 1;
++    if (from_rkept) lc_keep_group(g);
+     memset(R.clear_c, 0, sizeof R.clear_c); R.clear_d = R.clear_s = 0;
+ }
+ // RewindBox (patch 0416): resolve static bindless UBO/array texture handles in lc_sampled()
+@@ -29267,7 +29381,10 @@ static void draw_impl(const p_draw *dw, const p_draw_idx *di) {
+     gmem_count_draw(pr);
+     if (g_nlc) {
+         if (!g_enc) lc_take(pr);   // waiting clears: this pass's load actions, or landed before it (see lc_take)
+-        else {
++        else if (rb_lc_selective_on() && rb_lc_bindless_resolve_on()) {
++            lc_land_prog_sampled(pr);
++            if (g_nlc) lc_land_prog_writes(pr);
++        } else {
+             const int rb_s = lc_sampled(pr);
+             if (rb_s) { if (rb_pass_why_on()) rb_lc_sampled_note(rb_s); lc_land(); }
+             else if (lc_pr_writes_mem(pr)) lc_land_why(RB_LC_WHY_SAMPLED);
+@@ -29332,6 +29449,14 @@ static void draw_impl(const p_draw *dw, const p_draw_idx *di) {
+     if (g_rt_range_active && (!rt_range_pr_ro(pr) || !S.ds.dt || S.ds.dw || S.ds.st)) rp_end();   // The external write visibility at the original encoder boundary is not removed
+     int rb_cont_unknown = 0;   // RewindBox (patch 0342): with the tile mode off, the bindings are resolved (rb_cont_reads_rt)
+     __unsafe_unretained NvProg *rb_cont_mp = g_mtk.on && S.prog ? prog_get(S.prog) : nil;   // patch 0342 review: a task / mesh draw comes back with its pixel stage alone (mesh_tasks_draw), its task and mesh stages are bound from the program
++    if (g_rt_merged && g_nlc && rb_rt_cont_lc_on() && rb_cont_mp && rb_cont_mp != pr) {
++        if (rb_lc_selective_on() && rb_lc_bindless_resolve_on()) {
++            lc_land_prog_sampled(rb_cont_mp);
++            if (g_nlc) lc_land_prog_writes(rb_cont_mp);
++        } else if (lc_sampled(rb_cont_mp) || lc_pr_writes_mem(rb_cont_mp)) {
++            lc_land_why(RB_LC_WHY_SAMPLED);
++        }
++    }
+     if (g_rt_merged && (rb_cont_mode() ? (rb_cont_mp ? rb_cont_reads_rt(pr, &rb_cont_unknown) || (rb_cont_mp != pr && rb_cont_reads_rt(rb_cont_mp, &rb_cont_unknown)) : rb_cont_reads_rt_memo(pr, &rb_cont_unknown)) : draw_samples_rt(pr))) { static int once; if (!once++) MLOG("same-target continuation: a draw in the continued pass samples an attachment; split here (first case pass %llu)", g_stat_pass);
+         if (rb_cont_mode()) { if (rb_cont_unknown) g_rb_cont_split_unknown++; else g_rb_cont_split_read++; }
+         PD("M %llu a draw in the continued pass samples an attachment%s; split here", g_stat_pass, rb_cont_unknown ? " (a binding not resolved)" : ""); rp_end(); }
+@@ -31454,7 +31579,7 @@ void nvn_be_exec(const uint8_t *p) {
+             p += h.size;
+             continue;
+         }
+-        if (g_nlc && !lc_keeps(h.op) && !(h.op == OP_END && (g_ret_n || (rb_lc_selective_on() && g_nrest)))) lc_land_why(h.op == OP_END ? (uint32_t)RB_LC_WHY_LIST_END : (uint32_t)RB_LC_WHY_OP | (uint32_t)h.op << 8);   // see lc_keeps (a sub-list's or non-final handle's end keeps clears queued); RewindBox (lean 0329 / patch 0417)
++        if (g_nlc && !lc_keeps(h.op) && !(h.op == OP_END && (g_ret_n || (rb_lc_selective_on() && g_nrest) || (rb_lc_cross_sub_on() && rb_inside_piece() && lc_can_cross_sub())))) lc_land_why(h.op == OP_END ? (uint32_t)RB_LC_WHY_LIST_END : (uint32_t)RB_LC_WHY_OP | (uint32_t)h.op << 8);   // see lc_keeps (a sub-list's, non-final handle's, or eligible same-queue piece's end keeps clears queued); RewindBox (lean 0329 / patch 0417 / patch 0422)
+         if (g_gr.active && !geo_run_keeps(h.op)) geo_run_flush();   // only state settings and draws stay inside a geometry run (nvn_geometry.inc ①)
+         switch (h.op) {
+             case OP_END: g_exec_cur = NULL;
+@@ -31526,10 +31651,10 @@ void nvn_be_exec(const uint8_t *p) {
+                 if (g_enc && g_enc_mode != 1 && !pend && R.has_rt && tbdr_on() && rt_same(&R.rt, r)) { g_rt_merged = 1; if (!g_rt_merge_n++) MLOG("same-target continuation: first case pass %llu", g_stat_pass); PD("M %llu same-target continuation pass", g_stat_pass); R.rt = *r; break; }
+                 if (rb_cont_mode() && g_enc && R.has_rt && rt_same(&R.rt, r)) {   // RewindBox (patch 0342): with the tile mode off (rb_rt_cont.h)
+                     op_hdr nh; memcpy(&nh, p + h.size, sizeof nh);
+-                    const rb_cont_gate gate = {.on = 1, .tile_mode = 0, .encoder_open = 1, .draw_pass = g_enc_mode != 1, .same_targets = 1, .clears_waiting = pend || g_nlc,
++                    const rb_cont_gate gate = {.on = 1, .tile_mode = 0, .encoder_open = 1, .draw_pass = g_enc_mode != 1, .same_targets = 1, .clears_waiting = pend || (rb_rt_cont_lc_on() ? lc_hits_rt(r) : (g_nlc != 0)),
+                                                .upgrades_waiting = g_imfit_npend || g_imwr_npend, .layered = g_pass.layered != 0, .widen = g_wd > 0,
+                                                .external = (uint8_t)rb_cont_external(r), .next_clears = nh.op == OP_CLEAR_COLOR || nh.op == OP_CLEAR_DS,
+-                                               .barrier_waiting = g_game_barrier != 0, .rs_revert = g_rs_nbad > 0};   // patch 0342 review: the open pass's layered flag, the game barrier, the scale reverts
++                                               .barrier_waiting = (rb_rt_cont_lc_on() ? (g_game_barrier & ~(uint32_t)(NVN_BARRIER_INVALIDATE_TEXTURE_DESCRIPTOR_BIT | NVN_BARRIER_INVALIDATE_ZCULL_BIT)) : (uint32_t)g_game_barrier) != 0, .rs_revert = g_rs_nbad > 0};   // patch 0342 review / patch 0422: target-scoped lazy clear & non-ordering barrier bits
+                     if (rb_cont_gate_ok(&gate)) { g_rt_merged = 1; g_rb_cont_n++; if (!g_rt_merge_n++) MLOG("same-target continuation: first case pass %llu (RewindBox patch 0342, tile mode off)", g_stat_pass);
+                         PD("M %llu same-target continuation pass (tile mode off)", g_stat_pass); R.rt = *r; break; }
+                     g_rb_cont_refused++; }
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index 64ad92c4d..60ba93f8a 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -303,7 +303,7 @@ int nvn_be_shutdown_session(void) {
+     memset(g_gw, 0, sizeof g_gw); g_gw_all = 0; g_gwr_live.n = 0;   // RewindBox (patch 0348): the live ranges with the page table
+     rb_ub_ranges = 0; atomic_store(&rb_ub_setting, 0);
+     rb_ub_subpage_saved = rb_ub_overlay_saved = 0;
+-    g_ixc_n = g_wide_n = g_mdx_n = g_nlc = g_lc_take_kept = 0; g_mdx_stop = NULL;
++    g_ixc_n = g_wide_n = g_mdx_n = g_nlc = g_lc_take_kept = 0; g_mdx_stop = NULL; g_lc_queue = NULL; g_lc_carry_sub = 0;
+     memset(&g_mdxc, 0, sizeof g_mdxc);
+     free(g_sdx); free(g_sdx_tmp); free(g_sdx_op); free(g_rtx_seq); free(g_drx_seq);
+     g_sdx = g_sdx_tmp = NULL; g_sdx_op = NULL; g_rtx_seq = g_drx_seq = NULL;
+diff --git a/graphics/nvn/gfx/nvn/nvn_xqueue.inc b/graphics/nvn/gfx/nvn/nvn_xqueue.inc
+index 4993b7284..86014c685 100644
+--- a/graphics/nvn/gfx/nvn/nvn_xqueue.inc
++++ b/graphics/nvn/gfx/nvn/nvn_xqueue.inc
+@@ -287,8 +287,16 @@ static int xq_piece(void *q, const uint64_t *h, int n, const void *state) {
+     uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW), w0 = g_rb_qwait_n, v0 = g_rb_evwait_n, f0 = g_rb_fsync_n, m0 = g_mdi_waits;   // RewindBox (patch 0072)
+     uint64_t rb_blk0[3] = {0, 0, 0}; const int rb_why = rb_pass_why_on(); if (rb_why) memcpy(rb_blk0, t_rb_blk, sizeof rb_blk0);   // RewindBox (lean 0329): [rb-submit-phases], blocked so far
+     int follows = g_rb_pc_last == g_rb_pc_call; g_rb_pc_last = g_rb_pc_call;
++#ifndef RB_XQ_TEST_DEVICE
++    if (g_nlc && g_lc_queue && g_lc_queue != q) rb_lc_flush_pending();
++#endif
+     nvn_hle_queue_enter(q);
+-    if (!state && rb_xq_park_prefix(q,h,n)) return 1;
++    if (!state && rb_xq_park_prefix(q,h,n)) {
++#ifndef RB_XQ_TEST_DEVICE
++        if (g_nlc) rb_lc_flush_pending();
++#endif
++        return 1;
++    }
+ #ifdef RB_XQ_TEST_DEVICE
+     rb_test_xq_begin();
+ #else
+@@ -336,6 +344,11 @@ static int xq_piece(void *q, const uint64_t *h, int n, const void *state) {
+ #ifdef RB_XQ_TEST_DEVICE
+     uint64_t fence = rb_test_xq_commit();
+ #else
++    if (g_nlc && !g_xq_unwind && g_rb_fsync_n == f0 && rb_lc_cross_sub_on() && lc_can_cross_sub()) {
++        lc_keep_state(); g_lc_queue = q; g_lc_carry_sub = 1;
++    } else {
++        g_lc_carry_sub = 0; g_lc_queue = NULL;
++    }
+     uint64_t fence = nvn_be_sub_commit();
+ #endif
+     uint64_t t4 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+@@ -428,7 +441,13 @@ void nvn_be_submit(void *q, const uint64_t *h, int n) {
+     rb_piece_call_end();   // RewindBox (patch 0337)
+ }
+ // QueueFinish / present on q: its parked work goes now
+-void nvn_be_xq_flush(void *q, const char *why) { rb_piece_call_begin(); g_rb_pc_call++; xq_t *e = xq_find(q); if (e && (e->ncont || e->parked)) xq_force(e, why); rb_piece_call_end(); }   // RewindBox (patch 0072): g_rb_pc_call; (patch 0337): rb_piece_call_*
++void nvn_be_xq_flush(void *q, const char *why) {
++    rb_piece_call_begin(); g_rb_pc_call++; xq_t *e = xq_find(q); if (e && (e->ncont || e->parked)) xq_force(e, why);
++#ifndef RB_XQ_TEST_DEVICE
++    if (g_nlc) rb_lc_flush_pending();
++#endif
++    rb_piece_call_end();
++}   // RewindBox (patch 0072): g_rb_pc_call; (patch 0337): rb_piece_call_*; (patch 0422): flush carried lazy clears
+ // QueueFenceSync on q: 1 = q has parked work, the fence is owed (published when that work is replayed)
+ int nvn_be_xq_fence(void *q, void *sv) {
+     sync_t *s = sv; xq_t *e = xq_find(q); if (!e || !(e->ncont || e->parked)) return 0;
+-- 
+2.55.0.windows.5
+
