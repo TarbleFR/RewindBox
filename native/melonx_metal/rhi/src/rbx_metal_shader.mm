@@ -5,6 +5,7 @@
 #include "spirv_msl.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <exception>
 
@@ -278,7 +279,7 @@ bool SetStructHasBufferSizeConstants(const std::string &mslSource, uint32_t desc
 void BuildArgEncodersForShader(
     id<MTLFunction> fn,
     const uint32_t setArgBufSlot[8],
-    id<MTLArgumentEncoder> outEncoders[4],
+    std::array<id<MTLArgumentEncoder>, 4> &outEncoders,
     uint64_t outLengths[4],
     uint64_t outAlignments[4]) {
     for (uint32_t s = 0u; s < 4u; ++s) {
@@ -432,7 +433,7 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
         if (cit != ctx->compiledShaderCache.end()) {
             for (const auto &entry : cit->second) {
                 if (entry.keyBytes == cacheKey && entry.library && entry.function) {
-                    id<MTLArgumentEncoder> encs[4]{ nil, nil, nil, nil };
+                    std::array<id<MTLArgumentEncoder>, 4> encs{ nil, nil, nil, nil };
                     uint64_t encLens[4]{ 0, 0, 0, 0 };
                     uint64_t encAligns[4]{ 256, 256, 256, 256 };
                     BuildArgEncodersForShader(entry.function, entry.setArgBufSlot, encs, encLens, encAligns);
@@ -1029,7 +1030,7 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
             return RBX_METAL_ERR_SHADER_COMPILE;
         }
 
-        id<MTLArgumentEncoder> encs[4]{ nil, nil, nil, nil };
+        std::array<id<MTLArgumentEncoder>, 4> encs{ nil, nil, nil, nil };
         uint64_t encLens[4]{ 0, 0, 0, 0 };
         uint64_t encAligns[4]{ 256, 256, 256, 256 };
         if (!desc->allow_discrete_sets_0_to_3) {
