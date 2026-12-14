@@ -89,6 +89,12 @@ MRCOwned<id> Metal4CreateRenderEncoder(id cb4, MTLRenderPassDescriptor* m3_desc,
                                        id<MTLBuffer> visibility_buffer, NSString* label = nil,
                                        u32 after_stages_for_vertex = 0,
                                        u32 after_stages_for_fragment = 0);
+// Fast-path encoder creation from a persistent Framebuffer-owned MTL4RenderPassDescriptor
+// (zero per-pass descriptor copying).
+MRCOwned<id> Metal4CreateRenderEncoderDirect(id cb4, id d4, id<MTLBuffer> visibility_buffer,
+                                             NSString* label = nil,
+                                             u32 after_stages_for_vertex = 0,
+                                             u32 after_stages_for_fragment = 0);
 
 // Lock-free Metal 4 diagnostic counters (zero locks on hot path; sampled at 2 Hz).
 void Metal4RecordComputePass();
@@ -1829,6 +1835,69 @@ MRCOwned<id> Metal::Metal4CreateRenderEncoder(id cb4, MTLRenderPassDescriptor* m
 #else
   (void)cb4;
   (void)m3_desc;
+  (void)visibility_buffer;
+  (void)label;
+  (void)after_stages_for_vertex;
+  (void)after_stages_for_fragment;
+#endif
+  return nullptr;
+}
+
+MRCOwned<id> Metal::Metal4CreateRenderEncoderDirect(id cb4, id d4_raw,
+                                                    id<MTLBuffer> visibility_buffer,
+                                                    NSString* label,
+                                                    u32 after_stages_for_vertex,
+                                                    u32 after_stages_for_fragment)
+{
+#if DOL_HAS_METAL4_SDK
+  if (!cb4 || !d4_raw)
+    return nullptr;
+  if (@available(iOS 26.0, macOS 26.0, *))
+  {
+    auto& ctx = GetMetal4();
+    MTL4RenderPassDescriptor* d4 = static_cast<MTL4RenderPassDescriptor*>(d4_raw);
+    if (visibility_buffer)
+      d4.visibilityResultBuffer = visibility_buffer;
+    id<MTL4RenderCommandEncoder> enc4 =
+        [static_cast<id<MTL4CommandBuffer>>(cb4) renderCommandEncoderWithDescriptor:d4];
+    if (visibility_buffer)
+      d4.visibilityResultBuffer = nil;
+    if (!enc4)
+      return nullptr;
+    ctx.stats_render_passes.fetch_add(1, std::memory_order_relaxed);
+    if (label)
+      [enc4 setLabel:label];
+    const MTLStages vs_after = static_cast<MTLStages>(after_stages_for_vertex);
+    const MTLStages fs_after = static_cast<MTLStages>(after_stages_for_fragment);
+    if (vs_after != 0 && vs_after == fs_after)
+    {
+      [enc4 barrierAfterQueueStages:vs_after
+                       beforeStages:(MTLStageVertex | MTLStageFragment)
+                  visibilityOptions:MTL4VisibilityOptionDevice];
+      ctx.stats_barriers.fetch_add(1, std::memory_order_relaxed);
+    }
+    else
+    {
+      if (vs_after != 0)
+      {
+        [enc4 barrierAfterQueueStages:vs_after
+                         beforeStages:MTLStageVertex
+                    visibilityOptions:MTL4VisibilityOptionDevice];
+        ctx.stats_barriers.fetch_add(1, std::memory_order_relaxed);
+      }
+      if (fs_after != 0)
+      {
+        [enc4 barrierAfterQueueStages:fs_after
+                         beforeStages:MTLStageFragment
+                    visibilityOptions:MTL4VisibilityOptionDevice];
+        ctx.stats_barriers.fetch_add(1, std::memory_order_relaxed);
+      }
+    }
+    return MRCRetain(static_cast<id>(enc4));
+  }
+#else
+  (void)cb4;
+  (void)d4_raw;
   (void)visibility_buffer;
   (void)label;
   (void)after_stages_for_vertex;
