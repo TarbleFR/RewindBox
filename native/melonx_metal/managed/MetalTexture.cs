@@ -74,7 +74,10 @@ internal sealed class MetalTexture : ITexture, IDisposable
     {
         ulong h = Volatile.Read(ref _handle);
         if (h == 0 || IsMemoryless || pixels.IsEmpty) return false;
-        _renderer?.PipelineImpl.EndActiveRenderPass();
+        if (_renderer != null && _renderer.PipelineImpl.IsTextureUsedInActiveCmd(h))
+        {
+            _renderer.PipelineImpl.EndActiveRenderPass();
+        }
         fixed (byte* ptr = pixels)
         {
             return MetalRhiNative.TextureUpload2D(_device, h, mipLevel, slice, x, y, width, height, bytesPerRow, (nint)ptr, (ulong)pixels.Length) == (int)RbxMetalStatus.Ok;
@@ -237,6 +240,7 @@ internal sealed class MetalTexture : ITexture, IDisposable
 
         nint raw = Marshal.AllocHGlobal(totalBytes);
         int status = MetalRhiNative.TextureReadback2D(_device, h, (uint)level, (uint)layer, w, hPx, bpr, raw, (ulong)totalBytes);
+        _renderer?.PipelineImpl.NotifyCommandBufferCommitted();
         if (status != (int)RbxMetalStatus.Ok)
         {
             Marshal.FreeHGlobal(raw);
@@ -334,7 +338,10 @@ internal sealed class MetalTexture : ITexture, IDisposable
     {
         ulong texH = NativeHandle;
         if (texH == 0 || pixels.IsEmpty) return;
-        _renderer?.PipelineImpl.EndActiveRenderPass();
+        if (_renderer != null && _renderer.PipelineImpl.IsTextureUsedInActiveCmd(texH))
+        {
+            _renderer.PipelineImpl.EndActiveRenderPass();
+        }
         fixed (byte* ptr = pixels)
         {
             MetalRhiNative.TextureUploadRegion(

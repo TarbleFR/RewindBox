@@ -88,7 +88,7 @@ rbx_metal_status_t rbx_metal_sampler_create(
         float aniso = std::isfinite(desc->max_anisotropy) ? desc->max_anisotropy : 1.0f;
         sd.maxAnisotropy = std::clamp<NSUInteger>(static_cast<NSUInteger>(std::clamp(aniso, 1.0f, 16.0f) + 0.5f), 1u, 16u);
         float minLod = std::isfinite(desc->min_lod) ? std::max(0.0f, desc->min_lod) : 0.0f;
-        float maxLod = (std::isfinite(desc->max_lod) && desc->max_lod >= minLod) ? desc->max_lod : FLT_MAX;
+        float maxLod = std::isfinite(desc->max_lod) ? std::max(desc->max_lod, minLod) : FLT_MAX;
         sd.lodMinClamp = minLod;
         sd.lodMaxClamp = maxLod;
         sd.compareFunction = desc->compare_enable ? ToMetalCompare(desc->compare_func) : MTLCompareFunctionNever;
@@ -144,7 +144,10 @@ rbx_metal_status_t rbx_metal_resource_array_create(
                                                           options:MTLResourceStorageModeShared];
         if (!texArgBuf) return RBX_METAL_ERR_OOM;
 
-        uint64_t dummyTexId = ResourceIdToU64([ctx->dummyTexture gpuResourceID]);
+        id<MTLTexture> placeholderTex = is_buffer
+            ? (ctx->dummyTexBuffer ? ctx->dummyTexBuffer : ctx->dummyTexture)
+            : ctx->dummyTexture;
+        uint64_t dummyTexId = ResourceIdToU64([placeholderTex gpuResourceID]);
         uint64_t *words = static_cast<uint64_t *>([texArgBuf contents]);
         for (uint32_t i = 0; i < count; ++i) {
             words[i] = dummyTexId;
@@ -203,7 +206,10 @@ rbx_metal_status_t rbx_metal_resource_array_set_textures(
             ctx->argumentBuffersBytes += cBytes;
         }
     }
-    uint64_t dummyId = ResourceIdToU64([ctx->dummyTexture gpuResourceID]);
+    id<MTLTexture> dummyTex = rec.isBuffer
+        ? (ctx->dummyTexBuffer ? ctx->dummyTexBuffer : ctx->dummyTexture)
+        : ctx->dummyTexture;
+    uint64_t dummyId = ResourceIdToU64([dummyTex gpuResourceID]);
     uint64_t *texWords = static_cast<uint64_t *>([rec.texArgBuffer contents]);
     uint64_t *combWords = rec.combinedArgBuffer ? static_cast<uint64_t *>([rec.combinedArgBuffer contents]) : nullptr;
 
@@ -213,6 +219,8 @@ rbx_metal_status_t rbx_metal_resource_array_set_textures(
         if (h != 0u) {
             auto tit = ctx->textures.find(h);
             if (tit != ctx->textures.end() && tit->second.effectiveStorage != RBX_METAL_STORAGE_MEMORYLESS) {
+                tit->second.inBindlessArray = 1u;
+                rbx_metal::SyncTextureBufferIfStaleLocked(ctx, tit->second);
                 id<MTLTexture> useTex = rec.isImage
                     ? tit->second.texture
                     : (tit->second.sampledTexture ? tit->second.sampledTexture : tit->second.texture);
@@ -314,12 +322,21 @@ void rbx_metal_resource_array_destroy(
     if (it == ctx->resourceArrays.end()) return;
     if (it->second.texArgBuffer) {
         rbx_metal::UntrackResidencyResourceLocked(ctx, it->second.texArgBuffer, [it->second.texArgBuffer length]);
+        rbx_metal::DeferObjectRetirementLocked(ctx, it->second.texArgBuffer);
     }
     if (it->second.sampArgBuffer) {
         rbx_metal::UntrackResidencyResourceLocked(ctx, it->second.sampArgBuffer, [it->second.sampArgBuffer length]);
+        rbx_metal::DeferObjectRetirementLocked(ctx, it->second.sampArgBuffer);
     }
     if (it->second.combinedArgBuffer) {
         rbx_metal::UntrackResidencyResourceLocked(ctx, it->second.combinedArgBuffer, [it->second.combinedArgBuffer length]);
+        rbx_metal::DeferObjectRetirementLocked(ctx, it->second.combinedArgBuffer);
+    }
+    for (id<MTLBuffer> sb : it->second.combinedStridedBuffers) {
+        if (sb) {
+            rbx_metal::UntrackResidencyResourceLocked(ctx, sb, [sb length]);
+            rbx_metal::DeferObjectRetirementLocked(ctx, sb);
+        }
     }
     ctx->argumentBuffersBytes -= std::min(ctx->argumentBuffersBytes, it->second.bufferBytes);
     ctx->resourceArrays.erase(it);

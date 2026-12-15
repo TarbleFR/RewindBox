@@ -139,6 +139,7 @@ internal sealed class MetalRenderer : IRenderer
             return false;
         }
         MetalRhiNative.CmdFlush(_device, waitCompleted: 1);
+        _pipeline.NotifyCommandBufferCommitted();
         return true;
     }
 
@@ -176,16 +177,21 @@ internal sealed class MetalRenderer : IRenderer
         Span<byte> dst = new Span<byte>((void*)raw, size);
         if (!buf.TryRead((ulong)offset, dst))
         {
+            _pipeline.NotifyCommandBufferCommitted();
             Marshal.FreeHGlobal(raw);
             return default;
         }
+        _pipeline.NotifyCommandBufferCommitted();
         return new PinnedSpan<byte>((void*)raw, size, () => Marshal.FreeHGlobal(raw));
     }
 
     public void SetBufferData(BufferHandle buffer, int offset, ReadOnlySpan<byte> data)
     {
         if (data.IsEmpty || !_allocator.TryGetBuffer(buffer, out var buf)) return;
-        _pipeline.EndActiveRenderPass();
+        if (_pipeline.IsBufferUsedInActiveCmd(buf.NativeHandle))
+        {
+            _pipeline.EndActiveRenderPass();
+        }
         buf.TryWrite((ulong)Math.Max(0, offset), data);
     }
 
@@ -445,6 +451,7 @@ internal sealed class MetalRenderer : IRenderer
 
         BeginTeardown();
         MetalRhiNative.CmdFlush(_device, waitCompleted: 1);
+        _pipeline.NotifyCommandBufferCommitted();
 
         _compileScheduler.Dispose();
         _window.Dispose();

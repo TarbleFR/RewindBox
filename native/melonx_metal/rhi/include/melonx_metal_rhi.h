@@ -519,7 +519,7 @@ typedef struct rbx_metal_render_pass_desc_t {
     uint8_t                      stencil_load_action;
     uint8_t                      stencil_store_action;
     uint8_t                      visibility_buffer_enabled;
-    uint8_t                      reserved[3];
+    uint8_t                      reserved[3]; /* reserved[0]: single_slice_only (1 = single slice, 0 = allow layered array) */
 } rbx_metal_render_pass_desc_t;
 
 typedef struct rbx_metal_present_desc_t {
@@ -537,7 +537,7 @@ typedef struct rbx_metal_present_desc_t {
     uint8_t             flip_x;
     uint8_t             flip_y;
     uint8_t             passthrough_colorspace;
-    uint32_t            reserved0;
+    uint32_t            reserved0; /* target_aspect_bits: IEEE-754 float target aspect as uint32_t (0 = stretch) */
 } rbx_metal_present_desc_t;
 
 typedef void (*rbx_metal_release_cb_t)(void *user_ctx, void *host_ptr, uint64_t size);
@@ -624,6 +624,15 @@ rbx_metal_status_t rbx_metal_buffer_fill(
     uint64_t offset,
     uint64_t size,
     uint32_t value);
+
+rbx_metal_status_t rbx_metal_buffer_convert_indices(
+    rbx_metal_device_t device,
+    rbx_metal_buffer_t src,
+    uint64_t src_offset,
+    rbx_metal_buffer_t dst,
+    uint64_t dst_offset,
+    uint32_t index_count,
+    uint32_t conversion_mode);
 
 rbx_metal_status_t rbx_metal_texture_create(
     rbx_metal_device_t device,
@@ -863,6 +872,20 @@ rbx_metal_status_t rbx_metal_cmd_clear_color_rect(
     float g,
     float b,
     float a);
+
+rbx_metal_status_t rbx_metal_cmd_clear_depth_stencil_rect(
+    rbx_metal_device_t device,
+    rbx_metal_texture_t texture,
+    uint32_t slice,
+    uint32_t x,
+    uint32_t y,
+    uint32_t width,
+    uint32_t height,
+    uint8_t clear_depth,
+    float depth,
+    uint8_t clear_stencil,
+    uint32_t stencil_mask,
+    uint32_t stencil_value);
 
 rbx_metal_status_t rbx_metal_cmd_set_render_pipeline(
     rbx_metal_device_t device,

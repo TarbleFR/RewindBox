@@ -470,47 +470,75 @@ rbx_metal_status_t rbx_metal_archive_open(
         }
         if (!mtlDev) return RBX_METAL_ERR_NO_DEVICE;
 
-        MTLBinaryArchiveDescriptor *bdesc = [[MTLBinaryArchiveDescriptor alloc] init];
-        NSString *pathStr = nil;
+        NSString *basePathStr = (utf8_path && utf8_path[0] != '\0')
+            ? [NSString stringWithUTF8String:utf8_path]
+            : nil;
         NSFileManager *fm = [NSFileManager defaultManager];
-        if (utf8_path && utf8_path[0] != '\0') {
-            pathStr = [NSString stringWithUTF8String:utf8_path];
-            if (pathStr && [fm fileExistsAtPath:pathStr]) {
-                bdesc.url = [NSURL fileURLWithPath:pathStr];
+        std::vector<id<MTLBinaryArchive>> readArchives;
+        bool hasWrittenPrimary = false;
+        uint32_t nextShardIndex = 1u;
+
+        auto openArchiveAtPath = [&](NSString *path, bool removeIfCorrupt) -> id<MTLBinaryArchive> {
+            if (!path || ![fm fileExistsAtPath:path]) return nil;
+            MTLBinaryArchiveDescriptor *bdesc = [[MTLBinaryArchiveDescriptor alloc] init];
+            bdesc.url = [NSURL fileURLWithPath:path];
+            NSError *err = nil;
+            id<MTLBinaryArchive> loaded = nil;
+            @try {
+                loaded = [mtlDev newBinaryArchiveWithDescriptor:bdesc error:&err];
+            } @catch (NSException *) {
+                loaded = nil;
             }
-        }
-        NSError *err = nil;
-        id<MTLBinaryArchive> archive = nil;
-        @try {
-            archive = [mtlDev newBinaryArchiveWithDescriptor:bdesc error:&err];
-            if (!archive && bdesc.url != nil) {
-                // Corrupt or incompatible existing archive: remove disk artifact before creating a clean archive.
-                [fm removeItemAtURL:bdesc.url error:nil];
-                bdesc.url = nil;
-                err = nil;
-                archive = [mtlDev newBinaryArchiveWithDescriptor:bdesc error:&err];
+            if (!loaded && removeIfCorrupt) {
+                [fm removeItemAtPath:path error:nil];
             }
-        } @catch (NSException *) {
-            if (bdesc.url != nil) {
-                [fm removeItemAtURL:bdesc.url error:nil];
-                bdesc.url = nil;
-                @try {
-                    archive = [mtlDev newBinaryArchiveWithDescriptor:bdesc error:&err];
-                } @catch (NSException *) {
-                    archive = nil;
+            return loaded;
+        };
+
+        if (basePathStr) {
+            if (id<MTLBinaryArchive> primary = openArchiveAtPath(basePathStr, true)) {
+                readArchives.push_back(primary);
+                hasWrittenPrimary = true;
+            }
+            for (uint32_t s = 1u; s <= 15u; ++s) {
+                NSString *shardPath = [NSString stringWithFormat:@"%@.s%u", basePathStr, s];
+                if (![fm fileExistsAtPath:shardPath]) {
+                    continue;
                 }
-            } else {
-                archive = nil;
+                if (id<MTLBinaryArchive> shard = openArchiveAtPath(shardPath, true)) {
+                    readArchives.push_back(shard);
+                    nextShardIndex = s + 1u;
+                }
+            }
+            if (nextShardIndex > 15u) {
+                nextShardIndex = 1u;
             }
         }
-        if (!archive) {
+
+        MTLBinaryArchiveDescriptor *writeDesc = [[MTLBinaryArchiveDescriptor alloc] init];
+        NSError *err = nil;
+        id<MTLBinaryArchive> writeArchive = nil;
+        @try {
+            writeArchive = [mtlDev newBinaryArchiveWithDescriptor:writeDesc error:&err];
+        } @catch (NSException *) {
+            writeArchive = nil;
+        }
+        if (!writeArchive) {
             return RBX_METAL_ERR_ARCHIVE;
         }
+        readArchives.push_back(writeArchive);
 
         std::lock_guard<std::mutex> lock(ctx->mutex);
         uint64_t handle = ctx->nextHandle++;
         rbx_metal::ArchiveRecord rec;
-        rec.archive = archive;
+        rec.archive = writeArchive;
+        rec.writeArchive = writeArchive;
+        rec.readArchives = std::move(readArchives);
+        rec.basePath = (utf8_path && utf8_path[0] != '\0') ? std::string(utf8_path) : std::string();
+        rec.nextShardIndex = nextShardIndex;
+        rec.hasWrittenPrimary = hasWrittenPrimary;
+        rec.writeArchiveTargetsPrimary = !hasWrittenPrimary;
+        rec.lastSerializedCount = 0u;
         ctx->archives.emplace(handle, std::move(rec));
         *out_archive = handle;
         return RBX_METAL_OK;
@@ -528,27 +556,52 @@ rbx_metal_status_t rbx_metal_archive_serialize(
 
     @autoreleasepool {
         if (ctx->asyncState &&
-            (ctx->asyncState->memoryWarningActive.load(std::memory_order_acquire) ||
-             ctx->asyncState->backgrounded.load(std::memory_order_acquire))) {
-            return RBX_METAL_OK;
+            ctx->asyncState->memoryWarningActive.load(std::memory_order_acquire)) {
+            return RBX_METAL_ERR_ARCHIVE;
         }
         id<MTLDevice> mtlDev = nil;
         id<MTLBinaryArchive> mtlArchive = nil;
         std::shared_ptr<std::mutex> archiveMutex;
+        std::shared_ptr<std::atomic<uint32_t>> archivedCount;
+        std::string basePath;
+        bool hasWrittenPrimary = false;
+        bool writeArchiveTargetsPrimary = true;
+        uint32_t lastSerializedCount = 0u;
+        uint32_t shardIdx = 1u;
         {
             std::lock_guard<std::mutex> lock(ctx->mutex);
             mtlDev = ctx->device;
             auto it = ctx->archives.find(archive);
             if (it == ctx->archives.end()) return RBX_METAL_ERR_INVALID_ARG;
-            mtlArchive = it->second.archive;
+            mtlArchive = it->second.writeArchive ? it->second.writeArchive : it->second.archive;
             archiveMutex = it->second.archiveMutex;
+            archivedCount = it->second.archivedCount;
+            basePath = it->second.basePath;
+            hasWrittenPrimary = it->second.hasWrittenPrimary;
+            writeArchiveTargetsPrimary = it->second.writeArchiveTargetsPrimary;
+            lastSerializedCount = it->second.lastSerializedCount;
+            shardIdx = it->second.nextShardIndex;
         }
         if (!mtlArchive || !mtlDev) return RBX_METAL_ERR_ARCHIVE;
 
+        std::string reqPath(utf8_path);
+        bool sameAsBase = (!basePath.empty() && reqPath == basePath);
+        uint32_t newEntries = archivedCount ? archivedCount->load(std::memory_order_acquire) : 0u;
+        if (sameAsBase && !writeArchiveTargetsPrimary && newEntries == 0u) {
+            return RBX_METAL_OK;
+        }
+
         NSString *dstPath = [NSString stringWithUTF8String:utf8_path];
         if (!dstPath) return RBX_METAL_ERR_INVALID_ARG;
-        NSString *dirPath = [dstPath stringByDeletingLastPathComponent];
+        if (sameAsBase && !writeArchiveTargetsPrimary) {
+            if (shardIdx < 1u || shardIdx > 15u) shardIdx = 1u;
+            dstPath = [NSString stringWithFormat:@"%@.s%u", dstPath, shardIdx];
+        }
         NSFileManager *fm = [NSFileManager defaultManager];
+        if (sameAsBase && hasWrittenPrimary && lastSerializedCount == newEntries && [fm fileExistsAtPath:dstPath]) {
+            return RBX_METAL_OK;
+        }
+        NSString *dirPath = [dstPath stringByDeletingLastPathComponent];
         if (dirPath.length > 0 && ![fm fileExistsAtPath:dirPath]) {
             [fm createDirectoryAtPath:dirPath withIntermediateDirectories:YES attributes:nil error:nil];
         }
@@ -598,6 +651,14 @@ rbx_metal_status_t rbx_metal_archive_serialize(
             if (![fm moveItemAtURL:tmpUrl toURL:dstUrl error:nil]) {
                 [fm removeItemAtPath:tmpPath error:nil];
                 return RBX_METAL_ERR_ARCHIVE;
+            }
+        }
+        {
+            std::lock_guard<std::mutex> lock(ctx->mutex);
+            auto it = ctx->archives.find(archive);
+            if (it != ctx->archives.end() && sameAsBase) {
+                it->second.hasWrittenPrimary = true;
+                it->second.lastSerializedCount = newEntries;
             }
         }
         return RBX_METAL_OK;
@@ -746,6 +807,13 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
         mslOpts.ios_support_base_vertex_instance = true;
         mslOpts.enable_decoration_binding = false;
         mslOpts.enable_point_size_builtin = enablePointSize;
+        mslOpts.enable_point_size_default = enablePointSize;
+        mslOpts.default_point_size = 1.0f;
+        mslOpts.replace_recursive_inputs = true;
+        mslOpts.sample_dref_lod_array_as_grad = true;
+        mslOpts.ios_use_simdgroup_functions = true;
+        mslOpts.agx_manual_cube_grad_fixup = true;
+        mslOpts.check_discarded_frag_stores = true;
         mslOpts.buffer_size_buffer_index = rbx_metal::kBufferSizeSlot;
         mslOpts.swizzle_buffer_index = 30u;
         compiler.set_msl_options(mslOpts);
@@ -1000,6 +1068,10 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
             pushItems(res.storage_images, RBX_METAL_BIND_IMAGE, false);
 
             uint32_t nextArgBufSlot = 0u;
+            size_t extraSetBindingIdx[8]{
+                SIZE_MAX, SIZE_MAX, SIZE_MAX, SIZE_MAX, SIZE_MAX, SIZE_MAX, SIZE_MAX, SIZE_MAX
+            };
+            uint32_t extraSetItemCount[8]{};
             for (uint32_t s = 0u; s < 8u; ++s) {
                 if (!setUsed[s]) continue;
                 setArgBufSlot[s] = nextArgBufSlot++;
@@ -1019,6 +1091,7 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
                     rb.msl_slot = setArgBufSlot[s];
                     rb.msl_secondary_slot = 0u;
                     rb.array_size = 1u;
+                    extraSetBindingIdx[s] = bindings.size();
                     bindings.push_back(rb);
                 }
             }
@@ -1097,6 +1170,11 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
                         nextIdInSet[s] += maxSampArr;
                     }
                     compiler.add_msl_resource_binding(rb);
+                    extraSetItemCount[s]++;
+                    if (extraSetBindingIdx[s] != SIZE_MAX) {
+                        bindings[extraSetBindingIdx[s]].msl_secondary_slot = nextIdInSet[s];
+                        bindings[extraSetBindingIdx[s]].array_size = std::max(1u, extraSetItemCount[s]);
+                    }
                     idx = end;
                     continue;
                 }
@@ -1301,7 +1379,7 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
         MTLCompileOptions *opts = [[MTLCompileOptions alloc] init];
         if (@available(iOS 18.0, macOS 15.0, *)) {
             if ([opts respondsToSelector:@selector(setMathMode:)]) {
-                opts.mathMode = desc->precise_math ? MTLMathModeSafe : MTLMathModeFast;
+                opts.mathMode = desc->precise_math ? MTLMathModeSafe : MTLMathModeRelaxed;
             }
         }
 
@@ -1464,7 +1542,8 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
     id<MTLDevice> mtlDev = nil;
     id<MTLFunction> vsFn = nil;
     id<MTLFunction> fsFn = nil;
-    id<MTLBinaryArchive> archive = nil;
+    id<MTLBinaryArchive> writeArchive = nil;
+    std::vector<id<MTLBinaryArchive>> readArchives;
     std::shared_ptr<std::mutex> archiveMutex;
     std::shared_ptr<std::atomic<uint32_t>> archivedCount;
     uint32_t vsFirstVbSlot = 16u;
@@ -1509,7 +1588,11 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
         if (desc->binary_archive != 0) {
             auto ait = ctx->archives.find(desc->binary_archive);
             if (ait != ctx->archives.end()) {
-                archive = ait->second.archive;
+                writeArchive = ait->second.writeArchive ? ait->second.writeArchive : ait->second.archive;
+                readArchives = ait->second.readArchives;
+                if (readArchives.empty() && writeArchive) {
+                    readArchives.push_back(writeArchive);
+                }
                 archiveMutex = ait->second.archiveMutex;
                 archivedCount = ait->second.archivedCount;
             }
@@ -1783,13 +1866,20 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
             }
         }
 
-        if (archive) {
-            rp.binaryArchives = @[archive];
+        NSMutableArray<id<MTLBinaryArchive>> *nsReadArchives = nil;
+        if (!readArchives.empty()) {
+            nsReadArchives = [NSMutableArray arrayWithCapacity:readArchives.size()];
+            for (id<MTLBinaryArchive> a : readArchives) {
+                if (a) [nsReadArchives addObject:a];
+            }
+            if (nsReadArchives.count > 0) {
+                rp.binaryArchives = nsReadArchives;
+            }
         }
 
         id<MTLRenderPipelineState> pso = nil;
         NSError *err = nil;
-        if (archive && desc->archive_only_fast_lookup) {
+        if (nsReadArchives.count > 0 && desc->archive_only_fast_lookup) {
             MTLPipelineOption opt = MTLPipelineOptionFailOnBinaryArchiveMiss;
             @try {
                 pso = [mtlDev newRenderPipelineStateWithDescriptor:rp options:opt reflection:nil error:&err];
@@ -1803,25 +1893,32 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
                 return RBX_METAL_ERR_PIPELINE;
             }
         } else {
-            NSException *psoEx = nil;
-            @try {
-                pso = [mtlDev newRenderPipelineStateWithDescriptor:rp error:&err];
-            } @catch (NSException *ex) {
-                psoEx = ex;
-                pso = nil;
+            bool loadedFromArchive = false;
+            if (nsReadArchives.count > 0) {
+                @try {
+                    pso = [mtlDev newRenderPipelineStateWithDescriptor:rp
+                                                               options:MTLPipelineOptionFailOnBinaryArchiveMiss
+                                                            reflection:nil
+                                                                 error:&err];
+                } @catch (NSException *) {
+                    pso = nil;
+                }
+                if (pso) {
+                    loadedFromArchive = true;
+                    ctx->binaryArchiveHits.fetch_add(1u, std::memory_order_relaxed);
+                }
             }
+            NSException *psoEx = nil;
             bool archiveFallbackUsed = false;
-            if (!pso && archive) {
-                // Retry once without binaryArchive in case cached archive entry triggered failure.
-                archiveFallbackUsed = true;
+            if (!pso) {
                 rp.binaryArchives = nil;
                 err = nil;
-                psoEx = nil;
                 @try {
                     pso = [mtlDev newRenderPipelineStateWithDescriptor:rp error:&err];
                 } @catch (NSException *ex) {
                     psoEx = ex;
                     pso = nil;
+                    archiveFallbackUsed = (nsReadArchives.count > 0);
                 }
             }
             if (!pso) {
@@ -1831,7 +1928,7 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
                 CopyErrorMsg(out_error_buf, err_cap, msg);
                 return RBX_METAL_ERR_PIPELINE;
             }
-            if (!archiveFallbackUsed && archive && archiveMutex &&
+            if (!loadedFromArchive && !archiveFallbackUsed && writeArchive && archiveMutex &&
                 (!ctx->asyncState ||
                  (!ctx->asyncState->memoryWarningActive.load(std::memory_order_acquire) &&
                   !ctx->asyncState->backgrounded.load(std::memory_order_acquire))) &&
@@ -1839,7 +1936,7 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
                 std::lock_guard<std::mutex> archLk(*archiveMutex);
                 NSError *addErr = nil;
                 @try {
-                    if ([archive addRenderPipelineFunctionsWithDescriptor:rp error:&addErr] && archivedCount) {
+                    if ([writeArchive addRenderPipelineFunctionsWithDescriptor:rp error:&addErr] && archivedCount) {
                         archivedCount->fetch_add(1u, std::memory_order_relaxed);
                     }
                 } @catch (NSException *) {
@@ -1898,7 +1995,8 @@ rbx_metal_status_t rbx_metal_compute_pipeline_create(
 
     id<MTLDevice> mtlDev = nil;
     id<MTLFunction> csFn = nil;
-    id<MTLBinaryArchive> archive = nil;
+    id<MTLBinaryArchive> writeArchive = nil;
+    std::vector<id<MTLBinaryArchive>> readArchives;
     std::shared_ptr<std::mutex> archiveMutex;
     std::shared_ptr<std::atomic<uint32_t>> archivedCount;
     uint32_t tgX = 1u, tgY = 1u, tgZ = 1u;
@@ -1926,7 +2024,11 @@ rbx_metal_status_t rbx_metal_compute_pipeline_create(
         if (archive_handle != 0) {
             auto ait = ctx->archives.find(archive_handle);
             if (ait != ctx->archives.end()) {
-                archive = ait->second.archive;
+                writeArchive = ait->second.writeArchive ? ait->second.writeArchive : ait->second.archive;
+                readArchives = ait->second.readArchives;
+                if (readArchives.empty() && writeArchive) {
+                    readArchives.push_back(writeArchive);
+                }
                 archiveMutex = ait->second.archiveMutex;
                 archivedCount = ait->second.archivedCount;
             }
@@ -1937,24 +2039,36 @@ rbx_metal_status_t rbx_metal_compute_pipeline_create(
     @autoreleasepool {
         MTLComputePipelineDescriptor *cp = [[MTLComputePipelineDescriptor alloc] init];
         cp.computeFunction = csFn;
-        if (archive) {
-            cp.binaryArchives = @[archive];
+        NSMutableArray<id<MTLBinaryArchive>> *nsReadArchives = nil;
+        if (!readArchives.empty()) {
+            nsReadArchives = [NSMutableArray arrayWithCapacity:readArchives.size()];
+            for (id<MTLBinaryArchive> a : readArchives) {
+                if (a) [nsReadArchives addObject:a];
+            }
+            if (nsReadArchives.count > 0) {
+                cp.binaryArchives = nsReadArchives;
+            }
         }
         NSError *err = nil;
         id<MTLComputePipelineState> pso = nil;
         NSException *cpsoEx = nil;
-        @try {
-            pso = [mtlDev newComputePipelineStateWithDescriptor:cp
-                                                        options:MTLPipelineOptionNone
-                                                     reflection:nil
-                                                          error:&err];
-        } @catch (NSException *ex) {
-            cpsoEx = ex;
-            pso = nil;
+        bool loadedFromArchive = false;
+        if (nsReadArchives.count > 0) {
+            @try {
+                pso = [mtlDev newComputePipelineStateWithDescriptor:cp
+                                                            options:MTLPipelineOptionFailOnBinaryArchiveMiss
+                                                         reflection:nil
+                                                              error:&err];
+            } @catch (NSException *) {
+                pso = nil;
+            }
+            if (pso) {
+                loadedFromArchive = true;
+                ctx->binaryArchiveHits.fetch_add(1u, std::memory_order_relaxed);
+            }
         }
         bool archiveFallbackUsed = false;
-        if (!pso && archive) {
-            archiveFallbackUsed = true;
+        if (!pso) {
             cp.binaryArchives = nil;
             err = nil;
             cpsoEx = nil;
@@ -1966,6 +2080,7 @@ rbx_metal_status_t rbx_metal_compute_pipeline_create(
             } @catch (NSException *ex) {
                 cpsoEx = ex;
                 pso = nil;
+                archiveFallbackUsed = (nsReadArchives.count > 0);
             }
         }
         if (!pso) {
@@ -1975,7 +2090,7 @@ rbx_metal_status_t rbx_metal_compute_pipeline_create(
             CopyErrorMsg(out_error_buf, err_cap, msg);
             return RBX_METAL_ERR_PIPELINE;
         }
-        if (!archiveFallbackUsed && archive && archiveMutex &&
+        if (!loadedFromArchive && !archiveFallbackUsed && writeArchive && archiveMutex &&
             (!ctx->asyncState ||
              (!ctx->asyncState->memoryWarningActive.load(std::memory_order_acquire) &&
               !ctx->asyncState->backgrounded.load(std::memory_order_acquire))) &&
@@ -1983,7 +2098,7 @@ rbx_metal_status_t rbx_metal_compute_pipeline_create(
             std::lock_guard<std::mutex> archLk(*archiveMutex);
             NSError *addErr = nil;
             @try {
-                if ([archive addComputePipelineFunctionsWithDescriptor:cp error:&addErr] && archivedCount) {
+                if ([writeArchive addComputePipelineFunctionsWithDescriptor:cp error:&addErr] && archivedCount) {
                     archivedCount->fetch_add(1u, std::memory_order_relaxed);
                 }
             } @catch (NSException *) {

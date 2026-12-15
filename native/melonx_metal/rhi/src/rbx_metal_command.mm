@@ -323,6 +323,35 @@ void AdvanceCompletedSync(const std::shared_ptr<AsyncDeviceState> &state, uint64
     }
 }
 
+void DeferObjectRetirementLocked(DeviceContext *ctx, id object) {
+    if (!ctx || !object) return;
+    uint64_t completed = ctx->asyncState
+        ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire)
+        : 0ull;
+    uint64_t retireSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + (ctx->activeCmd ? 1ull : 0ull);
+    if (retireSeq == 0ull || completed >= retireSeq) {
+        return;
+    }
+    if (ctx->deferredObjectRetirements.size() >= 8192u) {
+        DrainDeferredRetirementsLocked(ctx, false);
+    }
+    ctx->deferredObjectRetirements.push_back(DeferredObjectRetirement{object, retireSeq});
+}
+
+void DrainDeferredRetirementsLocked(DeviceContext *ctx, bool forceAll) {
+    if (!ctx || ctx->deferredObjectRetirements.empty()) return;
+    uint64_t completed = ctx->asyncState
+        ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire)
+        : 0ull;
+    while (!ctx->deferredObjectRetirements.empty()) {
+        const auto &front = ctx->deferredObjectRetirements.front();
+        if (!forceAll && front.retireSeq > completed) {
+            break;
+        }
+        ctx->deferredObjectRetirements.pop_front();
+    }
+}
+
 void NoteCommandBufferErrorLockedOrAsync(
     const std::shared_ptr<AsyncDeviceState> &state,
     id<MTLCommandBuffer> completed,
@@ -344,6 +373,10 @@ void NoteCommandBufferErrorLockedOrAsync(
 id<MTLCommandBuffer> EnsureCommandBufferLocked(DeviceContext *ctx) {
     if (!ctx->activeCmd && ctx->queue) {
         ctx->activeCmd = [ctx->queue commandBuffer];
+        if (ctx->activeCmd) {
+            ctx->activeCmdTag++;
+            if (ctx->activeCmdTag == 0u) ctx->activeCmdTag = 1u;
+        }
     }
     return ctx->activeCmd;
 }
@@ -403,6 +436,7 @@ rbx_metal_status_t CommitActiveCommandBufferLocked(DeviceContext *ctx, bool wait
     }
 
     CommitResidencyIfNeededLocked(ctx, false);
+    DrainDeferredRetirementsLocked(ctx, false);
 
     id<MTLCommandBuffer> cmd = ctx->activeCmd;
     ctx->activeCmd = nil;
@@ -432,7 +466,10 @@ rbx_metal_status_t CommitActiveCommandBufferLocked(DeviceContext *ctx, bool wait
             NoteCommandBufferErrorLockedOrAsync(state, completed, "cmdBuffer");
             AdvanceCompletedSeq(state, cmdSeq);
             AdvanceCompletedSync(state, signalVal);
-            state->inFlightHandlers.fetch_sub(1u, std::memory_order_acq_rel);
+            if (state->inFlightHandlers.fetch_sub(1u, std::memory_order_acq_rel) == 1u) {
+                std::lock_guard<std::mutex> hlk(state->handlersMutex);
+                state->handlersCv.notify_all();
+            }
         }
     }];
     ctx->lastSubmittedCmd = cmd;
@@ -536,14 +573,28 @@ rbx_metal_status_t rbx_metal_cmd_begin_render_pass(
         if (!cmd) return RBX_METAL_ERR_INTERNAL;
 
         bool hasAnyAttachment = false;
+        bool anyNonZeroSlice = false;
         NSUInteger passSampleCount = 0u;
         uint32_t rtW = 0u;
         uint32_t rtH = 0u;
+        NSUInteger commonLayerCount = NSUIntegerMax;
+        uint64_t nextSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
         auto accumRtDim = [&](id<MTLTexture> tex, uint32_t mip) {
             uint32_t w = static_cast<uint32_t>(std::max<NSUInteger>(1u, [tex width] >> mip));
             uint32_t h = static_cast<uint32_t>(std::max<NSUInteger>(1u, [tex height] >> mip));
             rtW = (rtW == 0u) ? w : std::min(rtW, w);
             rtH = (rtH == 0u) ? h : std::min(rtH, h);
+        };
+        auto accumLayerCount = [&](id<MTLTexture> tex, uint32_t slice, uint32_t mip) {
+            MTLTextureType tt = [tex textureType];
+            NSUInteger total = 1u;
+            if (tt == MTLTextureType3D) {
+                total = std::max<NSUInteger>(1u, [tex depth] >> mip);
+            } else {
+                total = std::max<NSUInteger>(1u, [tex arrayLength] * ((tt == MTLTextureTypeCube || tt == MTLTextureTypeCubeArray) ? 6u : 1u));
+            }
+            NSUInteger avail = (total > slice) ? (total - slice) : 1u;
+            commonLayerCount = std::min(commonLayerCount, avail);
         };
         MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
         MTLPixelFormat rpColorFormats[8]{};
@@ -595,7 +646,11 @@ rbx_metal_status_t rbx_metal_cmd_begin_render_pass(
                 std::isfinite(c.clear_a) ? c.clear_a : 1.0);
             rpColorFormats[i] = [cTex pixelFormat];
             hasAnyAttachment = true;
+            if (c.slice != 0u) anyNonZeroSlice = true;
             accumRtDim(cTex, c.mip_level);
+            accumLayerCount(cTex, c.slice, c.mip_level);
+            it->second.lastActiveCmdTag = ctx->activeCmdTag;
+            it->second.lastUsedCmdSeq = nextSeq;
         }
 
         if (pass_desc->depth_texture != 0) {
@@ -626,7 +681,11 @@ rbx_metal_status_t rbx_metal_cmd_begin_render_pass(
                         std::isfinite(pass_desc->clear_depth) ? std::clamp(pass_desc->clear_depth, 0.0, 1.0) : 1.0;
                     rpDepthFormat = [dTex pixelFormat];
                     hasAnyAttachment = true;
+                    if (pass_desc->depth_slice != 0u) anyNonZeroSlice = true;
                     accumRtDim(dTex, pass_desc->depth_mip);
+                    accumLayerCount(dTex, pass_desc->depth_slice, pass_desc->depth_mip);
+                    dit->second.lastActiveCmdTag = ctx->activeCmdTag;
+                    dit->second.lastUsedCmdSeq = nextSeq;
                 }
             }
         }
@@ -658,7 +717,11 @@ rbx_metal_status_t rbx_metal_cmd_begin_render_pass(
                     rp.stencilAttachment.clearStencil = pass_desc->clear_stencil;
                     rpStencilFormat = [sTex pixelFormat];
                     hasAnyAttachment = true;
+                    if (pass_desc->stencil_slice != 0u) anyNonZeroSlice = true;
                     accumRtDim(sTex, pass_desc->stencil_mip);
+                    accumLayerCount(sTex, pass_desc->stencil_slice, pass_desc->stencil_mip);
+                    sit->second.lastActiveCmdTag = ctx->activeCmdTag;
+                    sit->second.lastUsedCmdSeq = nextSeq;
                 }
             }
         }
@@ -672,6 +735,8 @@ rbx_metal_status_t rbx_metal_cmd_begin_render_pass(
             rp.defaultRasterSampleCount = 1;
             rp.renderTargetWidth = std::max(1u, rtW);
             rp.renderTargetHeight = std::max(1u, rtH);
+        } else if (pass_desc->reserved[0] == 0u && !anyNonZeroSlice && commonLayerCount > 1u && commonLayerCount != NSUIntegerMax) {
+            rp.renderTargetArrayLength = commonLayerCount;
         }
 
         bool hasVisBuf = (ctx->visibilityBuffer != nil);
@@ -874,6 +939,161 @@ rbx_metal_status_t rbx_metal_cmd_clear_color_rect(
         [enc setFragmentBytes:&uniforms length:sizeof(uniforms) atIndex:0];
         [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
         [enc endEncoding];
+        it->second.lastActiveCmdTag = ctx->activeCmdTag;
+        it->second.lastUsedCmdSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
+        return RBX_METAL_OK;
+    }
+}
+
+rbx_metal_status_t rbx_metal_cmd_clear_depth_stencil_rect(
+    rbx_metal_device_t device,
+    rbx_metal_texture_t texture,
+    uint32_t slice,
+    uint32_t x,
+    uint32_t y,
+    uint32_t width,
+    uint32_t height,
+    uint8_t clear_depth,
+    float depth,
+    uint8_t clear_stencil,
+    uint32_t stencil_mask,
+    uint32_t stencil_value) {
+    uint32_t sMask = stencil_mask & 0xFFu;
+    if (texture == 0u || width == 0u || height == 0u || (clear_depth == 0u && (clear_stencil == 0u || sMask == 0u))) {
+        return RBX_METAL_OK;
+    }
+    rbx_metal::DeviceContext *ctx = rbx_metal::FromHandle(device);
+    if (!ctx) return RBX_METAL_ERR_NO_DEVICE;
+
+    @autoreleasepool {
+        std::lock_guard<std::mutex> lock(ctx->mutex);
+        auto it = ctx->textures.find(texture);
+        if (it == ctx->textures.end() || !it->second.texture) {
+            return RBX_METAL_ERR_INVALID_ARG;
+        }
+        id<MTLTexture> dTex = it->second.texture;
+        MTLTextureType dt = [dTex textureType];
+        bool hasDepth = rbx_metal::HasDepthAspect(it->second.pixelFormat);
+        bool hasStencil = rbx_metal::HasStencilAspect(it->second.pixelFormat);
+        bool doDepth = (clear_depth != 0u && hasDepth);
+        bool doStencil = (clear_stencil != 0u && hasStencil && sMask != 0u);
+        if (!doDepth && !doStencil) {
+            return RBX_METAL_OK;
+        }
+        if (it->second.effectiveStorage == RBX_METAL_STORAGE_MEMORYLESS ||
+            ([dTex usage] & MTLTextureUsageRenderTarget) == 0 ||
+            dt == MTLTextureTypeTextureBuffer ||
+            dt == MTLTextureType1D ||
+            dt == MTLTextureType1DArray ||
+            dt == MTLTextureType3D) {
+            return RBX_METAL_ERR_UNSUPPORTED;
+        }
+        NSUInteger slices = [dTex arrayLength] * ((dt == MTLTextureTypeCube || dt == MTLTextureTypeCubeArray) ? 6u : 1u);
+        if (slice >= std::max<NSUInteger>(1u, slices)) {
+            return RBX_METAL_ERR_INVALID_ARG;
+        }
+
+        uint32_t rtW = static_cast<uint32_t>(std::max<NSUInteger>(1u, [dTex width]));
+        uint32_t rtH = static_cast<uint32_t>(std::max<NSUInteger>(1u, [dTex height]));
+        if (x >= rtW || y >= rtH) return RBX_METAL_OK;
+        uint32_t cw = std::min(width, rtW - x);
+        uint32_t ch = std::min(height, rtH - y);
+        if (cw == 0u || ch == 0u) return RBX_METAL_OK;
+
+        MTLPixelFormat mtlFmt = [dTex pixelFormat];
+        if (mtlFmt == MTLPixelFormatInvalid || !ctx->clearDepthVertFn) {
+            return RBX_METAL_ERR_UNSUPPORTED;
+        }
+        MTLPixelFormat dFmt = hasDepth ? mtlFmt : MTLPixelFormatInvalid;
+        MTLPixelFormat sFmt = hasStencil ? mtlFmt : MTLPixelFormatInvalid;
+        NSUInteger sampleCount = std::max<NSUInteger>(1u, [dTex sampleCount]);
+
+        uint64_t psoKey = (static_cast<uint64_t>(dFmt) << 24) |
+                          (static_cast<uint64_t>(sFmt) << 12) |
+                          static_cast<uint64_t>(sampleCount);
+        id<MTLRenderPipelineState> pso = nil;
+        auto pit = ctx->clearDepthPipelines.find(psoKey);
+        if (pit != ctx->clearDepthPipelines.end()) {
+            pso = pit->second;
+        } else {
+            MTLRenderPipelineDescriptor *rpDesc = [[MTLRenderPipelineDescriptor alloc] init];
+            rpDesc.vertexFunction = ctx->clearDepthVertFn;
+            rpDesc.fragmentFunction = nil;
+            rpDesc.depthAttachmentPixelFormat = dFmt;
+            rpDesc.stencilAttachmentPixelFormat = sFmt;
+            rpDesc.rasterSampleCount = sampleCount;
+            NSError *err = nil;
+            @try {
+                pso = [ctx->device newRenderPipelineStateWithDescriptor:rpDesc error:&err];
+            } @catch (NSException *) {
+                pso = nil;
+            }
+            if (!pso) return RBX_METAL_ERR_PIPELINE;
+            ctx->clearDepthPipelines.emplace(psoKey, pso);
+        }
+
+        MTLDepthStencilDescriptor *dsDesc = [[MTLDepthStencilDescriptor alloc] init];
+        dsDesc.depthCompareFunction = MTLCompareFunctionAlways;
+        dsDesc.depthWriteEnabled = doDepth ? YES : NO;
+        if (doStencil) {
+            MTLStencilDescriptor *stDesc = [[MTLStencilDescriptor alloc] init];
+            stDesc.stencilCompareFunction = MTLCompareFunctionAlways;
+            stDesc.stencilFailureOperation = MTLStencilOperationKeep;
+            stDesc.depthFailureOperation = MTLStencilOperationKeep;
+            stDesc.depthStencilPassOperation = MTLStencilOperationReplace;
+            stDesc.readMask = 0xFFu;
+            stDesc.writeMask = sMask;
+            dsDesc.frontFaceStencil = stDesc;
+            dsDesc.backFaceStencil = stDesc;
+        }
+        id<MTLDepthStencilState> dsState = [ctx->device newDepthStencilStateWithDescriptor:dsDesc];
+        if (!dsState) return RBX_METAL_ERR_INTERNAL;
+
+        rbx_metal::EndActiveEncodersLocked(ctx);
+        id<MTLCommandBuffer> cmd = rbx_metal::EnsureCommandBufferLocked(ctx);
+        if (!cmd) return RBX_METAL_ERR_INTERNAL;
+
+        MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+        if (hasDepth) {
+            rp.depthAttachment.texture = dTex;
+            rp.depthAttachment.level = 0u;
+            rp.depthAttachment.slice = slice;
+            rp.depthAttachment.loadAction = MTLLoadActionLoad;
+            rp.depthAttachment.storeAction = MTLStoreActionStore;
+        }
+        if (hasStencil) {
+            rp.stencilAttachment.texture = dTex;
+            rp.stencilAttachment.level = 0u;
+            rp.stencilAttachment.slice = slice;
+            rp.stencilAttachment.loadAction = MTLLoadActionLoad;
+            rp.stencilAttachment.storeAction = MTLStoreActionStore;
+        }
+
+        id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:rp];
+        if (!enc) return RBX_METAL_ERR_INTERNAL;
+
+        struct ClearUniforms {
+            float rect01[4];
+            float color[4];
+        } uniforms{};
+        uniforms.rect01[0] = static_cast<float>(x) / static_cast<float>(rtW);
+        uniforms.rect01[1] = static_cast<float>(y) / static_cast<float>(rtH);
+        uniforms.rect01[2] = static_cast<float>(x + cw) / static_cast<float>(rtW);
+        uniforms.rect01[3] = static_cast<float>(y + ch) / static_cast<float>(rtH);
+        uniforms.color[0] = std::isfinite(depth) ? std::clamp(depth, 0.0f, 1.0f) : 1.0f;
+
+        MTLViewport vp{0.0, 0.0, static_cast<double>(rtW), static_cast<double>(rtH), 0.0, 1.0};
+        MTLScissorRect sc{x, y, cw, ch};
+        [enc setViewport:vp];
+        [enc setScissorRect:sc];
+        [enc setRenderPipelineState:pso];
+        [enc setDepthStencilState:dsState];
+        [enc setStencilReferenceValue:(stencil_value & 0xFFu)];
+        [enc setVertexBytes:&uniforms length:sizeof(uniforms) atIndex:0];
+        [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+        [enc endEncoding];
+        it->second.lastActiveCmdTag = ctx->activeCmdTag;
+        it->second.lastUsedCmdSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
         return RBX_METAL_OK;
     }
 }
@@ -1139,6 +1359,8 @@ rbx_metal_status_t rbx_metal_cmd_bind_buffer(
         if (it != ctx->buffers.end() && it->second.buffer && offset < it->second.sizeBytes) {
             mtlBuf = it->second.buffer;
             effOffset = static_cast<NSUInteger>(offset);
+            it->second.lastActiveCmdTag = ctx->activeCmdTag;
+            it->second.lastUsedCmdSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
         }
     }
 
@@ -1173,9 +1395,12 @@ rbx_metal_status_t rbx_metal_cmd_bind_texture(
         auto it = ctx->textures.find(texture);
         if (it != ctx->textures.end() &&
             it->second.effectiveStorage != RBX_METAL_STORAGE_MEMORYLESS) {
+            rbx_metal::SyncTextureBufferIfStaleLocked(ctx, it->second);
             id<MTLTexture> cand = it->second.sampledTexture ? it->second.sampledTexture : it->second.texture;
             if (cand && ([cand usage] & (MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite)) != 0) {
                 mtlTex = cand;
+                it->second.lastActiveCmdTag = ctx->activeCmdTag;
+                it->second.lastUsedCmdSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
             }
         }
     }
@@ -1312,10 +1537,19 @@ rbx_metal_status_t rbx_metal_cmd_bind_vertex_buffer(
         if (it != ctx->buffers.end() && it->second.buffer && offset < it->second.sizeBytes) {
             mtlBuf = it->second.buffer;
             effOffset = static_cast<NSUInteger>(offset);
+            it->second.lastActiveCmdTag = ctx->activeCmdTag;
+            it->second.lastUsedCmdSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
         }
     }
     [ctx->renderEnc setVertexBuffer:mtlBuf offset:effOffset atIndex:slot];
     ctx->boundVertexBufMask |= (1u << slot);
+    if (buffer != 0u) {
+        auto bit = ctx->buffers.find(buffer);
+        if (bit != ctx->buffers.end()) {
+            bit->second.lastActiveCmdTag = ctx->activeCmdTag;
+            bit->second.lastUsedCmdSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
+        }
+    }
     return RBX_METAL_OK;
 }
 
@@ -1505,6 +1739,11 @@ rbx_metal_status_t rbx_metal_cmd_set_stage_arg_buffer(
         if (bit != ctx->buffers.end() && bit->second.buffer && offset < bit->second.sizeBytes) {
             mtlBuf = bit->second.buffer;
             effOffset = static_cast<NSUInteger>(offset);
+            bit->second.lastActiveCmdTag = ctx->activeCmdTag;
+            bit->second.lastUsedCmdSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
+            if (set == 1u) {
+                bit->second.writeGeneration++;
+            }
         }
     }
     [sa.setEnc[set] setBuffer:mtlBuf offset:effOffset atIndex:arg_id];
@@ -1533,6 +1772,7 @@ rbx_metal_status_t rbx_metal_cmd_set_stage_arg_texture(
     auto tit = ctx->textures.find(texture);
     if (tit != ctx->textures.end() &&
         tit->second.effectiveStorage != RBX_METAL_STORAGE_MEMORYLESS) {
+        rbx_metal::SyncTextureBufferIfStaleLocked(ctx, tit->second);
         id<MTLTexture> mtlTex = (set == 3u)
             ? tit->second.texture
             : (tit->second.sampledTexture ? tit->second.sampledTexture : tit->second.texture);
@@ -1546,6 +1786,8 @@ rbx_metal_status_t rbx_metal_cmd_set_stage_arg_texture(
             if (!ctx->residencySet && sa.usedRes.size() < 256u) {
                 sa.usedRes.push_back(mtlTex);
             }
+            tit->second.lastActiveCmdTag = ctx->activeCmdTag;
+            tit->second.lastUsedCmdSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
         }
     }
     return RBX_METAL_OK;
@@ -1724,6 +1966,8 @@ rbx_metal_status_t rbx_metal_cmd_draw_indexed(
                             instanceCount:instance_count
                                baseVertex:base_vertex
                              baseInstance:base_instance];
+    it->second.lastActiveCmdTag = ctx->activeCmdTag;
+    it->second.lastUsedCmdSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
     ctx->drawCalls.fetch_add(1u, std::memory_order_relaxed);
     return RBX_METAL_OK;
 }
@@ -1747,6 +1991,8 @@ rbx_metal_status_t rbx_metal_cmd_draw_indirect(
     [ctx->renderEnc drawPrimitives:ToMetalPrimitive(primitive_type)
                     indirectBuffer:it->second.buffer
               indirectBufferOffset:static_cast<NSUInteger>(indirect_offset)];
+    it->second.lastActiveCmdTag = ctx->activeCmdTag;
+    it->second.lastUsedCmdSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
     ctx->drawCalls.fetch_add(1u, std::memory_order_relaxed);
     return RBX_METAL_OK;
 }
@@ -1783,6 +2029,11 @@ rbx_metal_status_t rbx_metal_cmd_draw_indexed_indirect(
                         indexBufferOffset:static_cast<NSUInteger>(index_offset)
                            indirectBuffer:indIt->second.buffer
                      indirectBufferOffset:static_cast<NSUInteger>(indirect_offset)];
+    uint64_t nextSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
+    ibIt->second.lastActiveCmdTag = ctx->activeCmdTag;
+    ibIt->second.lastUsedCmdSeq = nextSeq;
+    indIt->second.lastActiveCmdTag = ctx->activeCmdTag;
+    indIt->second.lastUsedCmdSeq = nextSeq;
     ctx->drawCalls.fetch_add(1u, std::memory_order_relaxed);
     return RBX_METAL_OK;
 }

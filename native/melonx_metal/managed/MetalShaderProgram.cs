@@ -365,6 +365,7 @@ internal sealed class MetalShaderCache : IDisposable
     private ulong _archiveHandle;
     private int _dirtyCompiles;
     private int _checkpointQueued;
+    private bool _hasSavedOnce;
     private bool _disposed;
 
     public ulong NativeHandle => Volatile.Read(ref _archiveHandle);
@@ -386,7 +387,8 @@ internal sealed class MetalShaderCache : IDisposable
             {
                 string cacheDir = Path.Combine(baseDir, safeScope, "cache", "metal");
                 Directory.CreateDirectory(cacheDir);
-                _archivePath = Path.Combine(cacheDir, "archive_v2.mtlarchive");
+                TryDeleteLegacyArchive(Path.Combine(cacheDir, "archive_v2.mtlarchive"));
+                _archivePath = Path.Combine(cacheDir, "archive_v3.mtlarchive");
 
                 byte[] utf8Path = Encoding.UTF8.GetBytes(_archivePath + "\0");
                 fixed (byte* p = utf8Path)
@@ -404,11 +406,28 @@ internal sealed class MetalShaderCache : IDisposable
         }
     }
 
+    private static void TryDeleteLegacyArchive(string legacyBasePath)
+    {
+        try
+        {
+            if (File.Exists(legacyBasePath)) File.Delete(legacyBasePath);
+            for (int s = 1; s <= 15; s++)
+            {
+                string shard = $"{legacyBasePath}.s{s}";
+                if (File.Exists(shard)) File.Delete(shard);
+            }
+        }
+        catch
+        {
+        }
+    }
+
     public void NoteNewPipelineCompiled()
     {
         if (_disposed || _archiveHandle == 0) return;
         int count = Interlocked.Increment(ref _dirtyCompiles);
-        if (count >= 64 && Interlocked.CompareExchange(ref _checkpointQueued, 1, 0) == 0)
+        int threshold = Volatile.Read(ref _hasSavedOnce) ? 64 : 16;
+        if (count >= threshold && Interlocked.CompareExchange(ref _checkpointQueued, 1, 0) == 0)
         {
             ThreadPool.UnsafeQueueUserWorkItem(_ => Checkpoint(), null);
         }
@@ -430,7 +449,11 @@ internal sealed class MetalShaderCache : IDisposable
                 {
                     status = MetalRhiNative.ArchiveSerialize(_device, _archiveHandle, p);
                 }
-                if (status != (int)RbxMetalStatus.Ok)
+                if (status == (int)RbxMetalStatus.Ok)
+                {
+                    Volatile.Write(ref _hasSavedOnce, true);
+                }
+                else
                 {
                     Interlocked.Add(ref _dirtyCompiles, pending);
                 }

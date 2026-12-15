@@ -2,6 +2,7 @@
 // Licensed under GPLv3 or any later version.
 
 #include "rbx_metal_internal.h"
+#import <CoreGraphics/CoreGraphics.h>
 #import <QuartzCore/QuartzCore.h>
 
 #include <algorithm>
@@ -10,23 +11,80 @@
 
 namespace rbx_metal {
 
-id<MTLRenderPipelineState> GetOrCreateBlitPipelineLocked(DeviceContext *ctx, MTLPixelFormat colorFmt) {
-    if (colorFmt == MTLPixelFormatInvalid) {
+id<MTLRenderPipelineState> GetOrCreatePresentPipelineLocked(DeviceContext *ctx, MTLPixelFormat colorFmt) {
+    if (!ctx || colorFmt == MTLPixelFormatInvalid) {
         return nil;
     }
     uint32_t key = static_cast<uint32_t>(colorFmt);
-    auto it = ctx->blitPipelines.find(key);
-    if (it != ctx->blitPipelines.end() && it->second) {
+    auto it = ctx->presentPipelines.find(key);
+    if (it != ctx->presentPipelines.end() && it->second) {
         return it->second;
     }
-    if (!ctx->blitVertFn || !ctx->blitFragFn) {
+    id<MTLFunction> fragFn = ctx->presentFragFn ? ctx->presentFragFn : ctx->blitFragFn;
+    if (!ctx->blitVertFn || !fragFn) {
         return nil;
     }
     MTLRenderPipelineDescriptor *rp = [[MTLRenderPipelineDescriptor alloc] init];
     rp.vertexFunction = ctx->blitVertFn;
-    rp.fragmentFunction = ctx->blitFragFn;
+    rp.fragmentFunction = fragFn;
     rp.colorAttachments[0].pixelFormat = colorFmt;
     rp.colorAttachments[0].blendingEnabled = NO;
+    NSError *err = nil;
+    id<MTLRenderPipelineState> pso = nil;
+    @try {
+        pso = [ctx->device newRenderPipelineStateWithDescriptor:rp error:&err];
+    } @catch (NSException *) {
+        pso = nil;
+    }
+    if (pso) {
+        ctx->presentPipelines.emplace(key, pso);
+    }
+    return pso;
+}
+
+id<MTLRenderPipelineState> GetOrCreateBlitPipelineExLocked(
+    DeviceContext *ctx,
+    uint32_t kind,
+    MTLPixelFormat colorOrDepthFmt,
+    MTLPixelFormat stencilFmt,
+    uint32_t sampleCount) {
+    if (!ctx || colorOrDepthFmt == MTLPixelFormatInvalid || !ctx->blitVertFn) {
+        return nil;
+    }
+    uint32_t effSamples = std::max(1u, sampleCount);
+    uint64_t key = (static_cast<uint64_t>(kind) << 40) |
+                   (static_cast<uint64_t>(effSamples) << 32) |
+                   (static_cast<uint64_t>(colorOrDepthFmt) << 16) |
+                   static_cast<uint64_t>(stencilFmt);
+    auto it = ctx->blitPipelines.find(key);
+    if (it != ctx->blitPipelines.end() && it->second) {
+        return it->second;
+    }
+    id<MTLFunction> fragFn = nil;
+    switch (kind) {
+        case 0u: fragFn = ctx->blitFragFn; break;
+        case 1u: fragFn = ctx->blitMsFragFn; break;
+        case 2u: fragFn = ctx->blitDepthFragFn; break;
+        case 3u: fragFn = ctx->blitDepthMsFragFn; break;
+        case 4u: fragFn = ctx->blitUintFragFn; break;
+        case 5u: fragFn = ctx->blitSintFragFn; break;
+        default: fragFn = ctx->blitFragFn; break;
+    }
+    if (!fragFn) {
+        return nil;
+    }
+    MTLRenderPipelineDescriptor *rp = [[MTLRenderPipelineDescriptor alloc] init];
+    rp.vertexFunction = ctx->blitVertFn;
+    rp.fragmentFunction = fragFn;
+    rp.rasterSampleCount = effSamples;
+    if (kind == 2u || kind == 3u) {
+        rp.colorAttachments[0].pixelFormat = MTLPixelFormatInvalid;
+        rp.depthAttachmentPixelFormat = colorOrDepthFmt;
+        rp.stencilAttachmentPixelFormat = stencilFmt;
+    } else {
+        rp.colorAttachments[0].pixelFormat = colorOrDepthFmt;
+        rp.colorAttachments[0].blendingEnabled = NO;
+    }
     NSError *err = nil;
     id<MTLRenderPipelineState> pso = nil;
     @try {
@@ -38,6 +96,10 @@ id<MTLRenderPipelineState> GetOrCreateBlitPipelineLocked(DeviceContext *ctx, MTL
         ctx->blitPipelines.emplace(key, pso);
     }
     return pso;
+}
+
+id<MTLRenderPipelineState> GetOrCreateBlitPipelineLocked(DeviceContext *ctx, MTLPixelFormat colorFmt) {
+    return GetOrCreateBlitPipelineExLocked(ctx, 0u, colorFmt, MTLPixelFormatInvalid, 1u);
 }
 
 } // namespace rbx_metal
@@ -118,7 +180,31 @@ rbx_metal_status_t rbx_metal_present(
             samp = desc->linear_filter ? ctx->linearSampler : ctx->nearestSampler;
             MTLPixelFormat lfmt = [layer pixelFormat];
             if (lfmt != MTLPixelFormatInvalid) layerPixelFmt = lfmt;
-            pso = rbx_metal::GetOrCreateBlitPipelineLocked(ctx, layerPixelFmt);
+            pso = rbx_metal::GetOrCreatePresentPipelineLocked(ctx, layerPixelFmt);
+            if (desc->passthrough_colorspace != ctx->lastLayerPassthroughColorspace) {
+                ctx->lastLayerPassthroughColorspace = desc->passthrough_colorspace;
+                uint8_t pt = desc->passthrough_colorspace;
+                CAMetalLayer *targetLayer = layer;
+                dispatch_block_t updateCs = ^{
+#if TARGET_OS_IOS || TARGET_OS_OSX
+                    if (!targetLayer) return;
+                    if (pt != 0u) {
+                        targetLayer.colorspace = nil;
+                    } else {
+                        CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+                        if (cs) {
+                            targetLayer.colorspace = cs;
+                            CGColorSpaceRelease(cs);
+                        }
+                    }
+#endif
+                };
+                if ([NSThread isMainThread]) {
+                    updateCs();
+                } else {
+                    dispatch_async(dispatch_get_main_queue(), updateCs);
+                }
+            }
             rbx_metal::EndActiveEncodersLocked(ctx);
         }
 
@@ -129,9 +215,10 @@ rbx_metal_status_t rbx_metal_present(
         bool acquiredInFlightSem = false;
         dispatch_semaphore_t frameSem = state ? state->inFlightFramesSem : nil;
         if (frameSem) {
-            if (dispatch_semaphore_wait(frameSem, dispatch_time(DISPATCH_TIME_NOW, 200ll * NSEC_PER_MSEC)) == 0) {
-                acquiredInFlightSem = true;
+            if (dispatch_semaphore_wait(frameSem, dispatch_time(DISPATCH_TIME_NOW, 200ll * NSEC_PER_MSEC)) != 0) {
+                return RBX_METAL_ERR_LAYER;
             }
+            acquiredInFlightSem = true;
         }
         auto releaseSemIfHeld = [&]() {
             if (acquiredInFlightSem && frameSem) {
@@ -164,10 +251,11 @@ rbx_metal_status_t rbx_metal_present(
             }
             MTLPixelFormat drawFmt = [drawable.texture pixelFormat];
             if (drawFmt != layerPixelFmt || !pso) {
-                pso = rbx_metal::GetOrCreateBlitPipelineLocked(ctx, drawFmt);
+                pso = rbx_metal::GetOrCreatePresentPipelineLocked(ctx, drawFmt);
             }
             rbx_metal::EndActiveEncodersLocked(ctx);
             rbx_metal::CommitResidencyIfNeededLocked(ctx, false);
+            rbx_metal::DrainDeferredRetirementsLocked(ctx, false);
             cmd = rbx_metal::EnsureCommandBufferLocked(ctx);
             if (cmd) {
                 rbx_metal::AttachArgRingRecycleLocked(ctx, cmd);
@@ -216,7 +304,10 @@ rbx_metal_status_t rbx_metal_present(
                                prev, signalVal, std::memory_order_release)) {
                     }
                 }
-                state->inFlightHandlers.fetch_sub(1u, std::memory_order_acq_rel);
+                if (state->inFlightHandlers.fetch_sub(1u, std::memory_order_acq_rel) == 1u) {
+                    std::lock_guard<std::mutex> hlk(state->handlersMutex);
+                    state->handlersCv.notify_all();
+                }
             }
         }];
         {
@@ -249,19 +340,41 @@ rbx_metal_status_t rbx_metal_present(
         auto finiteRect = [](float v, float fallback) -> float {
             return std::isfinite(v) ? v : fallback;
         };
+        NSUInteger dw = std::max<NSUInteger>(1, [drawable.texture width]);
+        NSUInteger dh = std::max<NSUInteger>(1, [drawable.texture height]);
         uniforms.srcRect[0] = finiteRect(desc->src_x0, 0.0f);
         uniforms.srcRect[1] = finiteRect(desc->src_y0, 0.0f);
         uniforms.srcRect[2] = finiteRect(desc->src_x1, 1.0f);
         uniforms.srcRect[3] = finiteRect(desc->src_y1, 1.0f);
-        uniforms.dstRect[0] = finiteRect(desc->dst_x0, 0.0f);
-        uniforms.dstRect[1] = finiteRect(desc->dst_y0, 0.0f);
-        uniforms.dstRect[2] = finiteRect(desc->dst_x1, 1.0f);
-        uniforms.dstRect[3] = finiteRect(desc->dst_y1, 1.0f);
+        float targetAspect = 0.0f;
+        if (desc->reserved0 != 0u) {
+            std::memcpy(&targetAspect, &desc->reserved0, sizeof(float));
+        }
+        if (std::isfinite(targetAspect) && targetAspect > 0.0f) {
+            float viewAspect = static_cast<float>(dw) / static_cast<float>(dh);
+            float dx0 = 0.0f, dy0 = 0.0f, dx1 = 1.0f, dy1 = 1.0f;
+            if (viewAspect > targetAspect) {
+                float pad = (1.0f - (targetAspect / viewAspect)) * 0.5f;
+                dx0 = pad;
+                dx1 = 1.0f - pad;
+            } else if (viewAspect < targetAspect) {
+                float pad = (1.0f - (viewAspect / targetAspect)) * 0.5f;
+                dy0 = pad;
+                dy1 = 1.0f - pad;
+            }
+            uniforms.dstRect[0] = dx0;
+            uniforms.dstRect[1] = dy0;
+            uniforms.dstRect[2] = dx1;
+            uniforms.dstRect[3] = dy1;
+        } else {
+            uniforms.dstRect[0] = finiteRect(desc->dst_x0, 0.0f);
+            uniforms.dstRect[1] = finiteRect(desc->dst_y0, 0.0f);
+            uniforms.dstRect[2] = finiteRect(desc->dst_x1, 1.0f);
+            uniforms.dstRect[3] = finiteRect(desc->dst_y1, 1.0f);
+        }
         uniforms.flags[0] = desc->flip_x ? 1u : 0u;
         uniforms.flags[1] = desc->flip_y ? 1u : 0u;
 
-        NSUInteger dw = std::max<NSUInteger>(1, [drawable.texture width]);
-        NSUInteger dh = std::max<NSUInteger>(1, [drawable.texture height]);
         MTLViewport vp{0.0, 0.0, static_cast<double>(dw), static_cast<double>(dh), 0.0, 1.0};
         [enc setViewport:vp];
         [enc setRenderPipelineState:pso];
@@ -283,8 +396,17 @@ rbx_metal_status_t rbx_metal_present(
         if (desc->target_present_ns > 0) {
             CFTimeInterval targetSec = static_cast<double>(desc->target_present_ns) / 1000000000.0;
             CFTimeInterval nowSec = CACurrentMediaTime();
-            if (targetSec > nowSec + 0.0005 && targetSec < nowSec + 0.1) {
-                [cmd presentDrawable:drawable atTime:targetSec];
+            CFTimeInterval delta = targetSec - nowSec;
+            if (delta > 0.0005 && delta <= 0.05) {
+                uint64_t lastNs = state ? state->lastPresentedTimeNs.load(std::memory_order_acquire) : 0ull;
+                CFTimeInterval minDur = (lastNs > 0ull && desc->target_present_ns > lastNs)
+                    ? static_cast<double>(desc->target_present_ns - lastNs) / 1000000000.0
+                    : 0.0;
+                if (minDur >= 0.008 && minDur <= 0.05 && [cmd respondsToSelector:@selector(presentDrawable:afterMinimumDuration:)]) {
+                    [cmd presentDrawable:drawable afterMinimumDuration:minDur];
+                } else {
+                    [cmd presentDrawable:drawable atTime:targetSec];
+                }
             } else {
                 [cmd presentDrawable:drawable];
             }

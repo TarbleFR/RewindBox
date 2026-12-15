@@ -1885,6 +1885,371 @@ int main() {
               "12f interior pixel must update ONLY masked Red channel");
     }
 
+    // 13. Extended Metal parity: D24S8/D32FS8 pack+readback, partial depth/stencil clear,
+    //     GPU index conversion, inverted/depth/uint blits, preload-CB mid-pass, sharded archive, bindless sync
+    {
+        // 13a. D24_UNORM_S8 & D32_FLOAT_S8 upload + readback + compute copy_to_buffer
+        rbx_metal_texture_desc_t dsDesc13{};
+        dsDesc13.texture_type = RBX_METAL_TEX_2D;
+        dsDesc13.pixel_format = RBX_METAL_FMT_D24_UNORM_S8;
+        dsDesc13.width = 4u;
+        dsDesc13.height = 4u;
+        dsDesc13.depth = 1u;
+        dsDesc13.mip_levels = 1u;
+        dsDesc13.sample_count = 1u;
+        dsDesc13.usage = RBX_METAL_TEX_USAGE_SHADER_READ | RBX_METAL_TEX_USAGE_RENDER_TARGET;
+        dsDesc13.storage_mode = RBX_METAL_STORAGE_PRIVATE;
+        rbx_metal_texture_t d24Tex = 0;
+        CHECK(rbx_metal_texture_create(dev, &dsDesc13, &d24Tex, nullptr) == RBX_METAL_OK && d24Tex != 0,
+              "13a D24_UNORM_S8 create failed");
+
+        std::vector<uint32_t> d24Upload(16u, 0u);
+        for (size_t i = 0; i < 16u; ++i) {
+            float d = (i % 2u == 0u) ? 0.25f : 0.75f;
+            uint32_t s = (i % 2u == 0u) ? 0xA5u : 0x5Au;
+            uint32_t d24 = static_cast<uint32_t>(d * 16777215.0f + 0.5f) & 0x00FFFFFFu;
+            d24Upload[i] = d24 | (s << 24);
+        }
+        CHECK(rbx_metal_texture_upload_region(dev, d24Tex, 0u, 0u, 0u, 0u, 0u, 4u, 4u, 1u, 16u, 0u,
+                                              d24Upload.data(), d24Upload.size() * sizeof(uint32_t)) == RBX_METAL_OK,
+              "13a D24 upload failed");
+
+        std::vector<uint32_t> d24Read(16u, 0u);
+        CHECK(rbx_metal_texture_readback_2d(dev, d24Tex, 0u, 0u, 4u, 4u, 16u,
+                                            d24Read.data(), d24Read.size() * sizeof(uint32_t)) == RBX_METAL_OK,
+              "13a D24 readback failed");
+        for (size_t i = 0; i < 16u; ++i) {
+            uint32_t gotS = (d24Read[i] >> 24) & 0xFFu;
+            uint32_t expS = (d24Upload[i] >> 24) & 0xFFu;
+            int32_t gotD = static_cast<int32_t>(d24Read[i] & 0x00FFFFFFu);
+            int32_t expD = static_cast<int32_t>(d24Upload[i] & 0x00FFFFFFu);
+            CHECK(gotS == expS && std::abs(gotD - expD) <= 2, "13a D24 readback depth/stencil mismatch");
+        }
+
+        rbx_metal_buffer_t packBuf = 0;
+        CHECK(rbx_metal_buffer_create(dev, 256u, RBX_METAL_STORAGE_SHARED, RBX_METAL_BUF_DEFAULT, &packBuf) == RBX_METAL_OK && packBuf != 0,
+              "13a packBuf create failed");
+        CHECK(rbx_metal_texture_copy_to_buffer(dev, d24Tex, 0u, 0u, 4u, 4u, 16u, packBuf, 0u) == RBX_METAL_OK,
+              "13a D24 copy_to_buffer failed");
+        std::vector<uint32_t> d24Packed(16u, 0u);
+        CHECK(rbx_metal_buffer_read(dev, packBuf, 0u, d24Packed.data(), 64u) == RBX_METAL_OK,
+              "13a D24 buffer_read failed");
+        for (size_t i = 0; i < 16u; ++i) {
+            uint32_t gotS = (d24Packed[i] >> 24) & 0xFFu;
+            uint32_t expS = (d24Upload[i] >> 24) & 0xFFu;
+            int32_t gotD = static_cast<int32_t>(d24Packed[i] & 0x00FFFFFFu);
+            int32_t expD = static_cast<int32_t>(d24Upload[i] & 0x00FFFFFFu);
+            CHECK(gotS == expS && std::abs(gotD - expD) <= 2, "13a D24 GPU copy_to_buffer mismatch");
+        }
+
+        // 13a-ii. D32_FLOAT_S8 upload + readback + copy_to_buffer
+        rbx_metal_texture_desc_t d32s8Desc = dsDesc13;
+        d32s8Desc.pixel_format = RBX_METAL_FMT_D32_FLOAT_S8;
+        rbx_metal_texture_t d32s8Tex = 0;
+        CHECK(rbx_metal_texture_create(dev, &d32s8Desc, &d32s8Tex, nullptr) == RBX_METAL_OK && d32s8Tex != 0,
+              "13a D32_FLOAT_S8 create failed");
+        std::vector<uint8_t> d32s8Src(16u * 8u, 0u);
+        for (size_t i = 0; i < 16u; ++i) {
+            float df = 0.375f;
+            uint32_t sw = 0x3Cu + static_cast<uint32_t>(i);
+            std::memcpy(d32s8Src.data() + i * 8u, &df, 4u);
+            std::memcpy(d32s8Src.data() + i * 8u + 4u, &sw, 4u);
+        }
+        CHECK(rbx_metal_texture_upload_region(dev, d32s8Tex, 0u, 0u, 0u, 0u, 0u, 4u, 4u, 1u, 32u, 0u,
+                                              d32s8Src.data(), d32s8Src.size()) == RBX_METAL_OK,
+              "13a D32_FLOAT_S8 upload failed");
+        std::vector<uint8_t> d32s8Read(128u, 0u);
+        CHECK(rbx_metal_texture_readback_2d(dev, d32s8Tex, 0u, 0u, 4u, 4u, 32u, d32s8Read.data(), d32s8Read.size()) == RBX_METAL_OK,
+              "13a D32_FLOAT_S8 readback failed");
+        CHECK(rbx_metal_texture_copy_to_buffer(dev, d32s8Tex, 0u, 0u, 4u, 4u, 32u, packBuf, 0u) == RBX_METAL_OK,
+              "13a D32_FLOAT_S8 copy_to_buffer failed");
+        std::vector<uint8_t> d32s8Packed(128u, 0u);
+        CHECK(rbx_metal_buffer_read(dev, packBuf, 0u, d32s8Packed.data(), 128u) == RBX_METAL_OK,
+              "13a D32_FLOAT_S8 buffer_read failed");
+        for (size_t i = 0; i < 16u; ++i) {
+            float rg = 0.0f, pg = 0.0f;
+            uint32_t rs = 0u, ps = 0u;
+            std::memcpy(&rg, d32s8Read.data() + i * 8u, 4u);
+            std::memcpy(&rs, d32s8Read.data() + i * 8u + 4u, 4u);
+            std::memcpy(&pg, d32s8Packed.data() + i * 8u, 4u);
+            std::memcpy(&ps, d32s8Packed.data() + i * 8u + 4u, 4u);
+            CHECK(std::fabs(rg - 0.375f) < 1e-4f && std::fabs(pg - 0.375f) < 1e-4f &&
+                  rs == (0x3Cu + i) && ps == (0x3Cu + i),
+                  "13a D32_FLOAT_S8 depth/stencil mismatch");
+        }
+
+        // 13b. Partial scissor + partial stencil mask clear_depth_stencil_rect
+        CHECK(rbx_metal_cmd_clear_depth_stencil_rect(dev, d24Tex, 0u, 1u, 1u, 2u, 2u, 1u, 0.5f, 1u, 0x0Fu, 0xFFu) == RBX_METAL_OK,
+              "13b clear_depth_stencil_rect failed");
+        std::vector<uint32_t> d24Cleared(16u, 0u);
+        CHECK(rbx_metal_texture_readback_2d(dev, d24Tex, 0u, 0u, 4u, 4u, 16u,
+                                            d24Cleared.data(), d24Cleared.size() * sizeof(uint32_t)) == RBX_METAL_OK,
+              "13b readback failed");
+        uint32_t outside0 = d24Cleared[0]; // (0,0) had 0.25f, 0xA5
+        uint32_t inside11 = d24Cleared[1u * 4u + 1u]; // (1,1) started at i=5 (odd: 0.75f, 0x5A) -> stencil (0x5A & 0xF0) | 0x0F = 0x5F
+        CHECK(((outside0 >> 24) & 0xFFu) == 0xA5u &&
+              std::abs(int32_t(outside0 & 0x00FFFFFFu) - int32_t(d24Upload[0] & 0x00FFFFFFu)) <= 2,
+              "13b outside pixel modified");
+        int32_t expHalf = static_cast<int32_t>(0.5f * 16777215.0f + 0.5f);
+        CHECK(((inside11 >> 24) & 0xFFu) == 0x5Fu &&
+              std::abs(int32_t(inside11 & 0x00FFFFFFu) - expHalf) <= 2,
+              "13b inside pixel depth or masked stencil mismatch");
+
+        // 13c. GPU index conversion (UByte->UShort, Quads, TriangleFan unaligned, LineLoop)
+        rbx_metal_buffer_t idxSrc = 0, idxDst = 0;
+        CHECK(rbx_metal_buffer_create(dev, 256u, RBX_METAL_STORAGE_SHARED, RBX_METAL_BUF_DEFAULT, &idxSrc) == RBX_METAL_OK &&
+              rbx_metal_buffer_create(dev, 256u, RBX_METAL_STORAGE_SHARED, RBX_METAL_BUF_DEFAULT, &idxDst) == RBX_METAL_OK,
+              "13c buffer create failed");
+        const uint8_t u8Idx[4] = {3u, 7u, 11u, 250u};
+        CHECK(rbx_metal_buffer_write(dev, idxSrc, 0u, u8Idx, sizeof(u8Idx)) == RBX_METAL_OK, "13c u8 write failed");
+        CHECK(rbx_metal_buffer_convert_indices(dev, idxSrc, 0u, idxDst, 0u, 4u, 0u) == RBX_METAL_OK, "13c mode 0 failed");
+        uint16_t u16Out[4]{};
+        CHECK(rbx_metal_buffer_read(dev, idxDst, 0u, u16Out, sizeof(u16Out)) == RBX_METAL_OK, "13c u16 read failed");
+        CHECK(u16Out[0] == 3u && u16Out[1] == 7u && u16Out[2] == 11u && u16Out[3] == 250u, "13c UByte->UShort mismatch");
+
+        const uint8_t qIdx[4] = {10u, 20u, 30u, 40u};
+        CHECK(rbx_metal_buffer_write(dev, idxSrc, 0u, qIdx, sizeof(qIdx)) == RBX_METAL_OK, "13c quad write failed");
+        CHECK(rbx_metal_buffer_convert_indices(dev, idxSrc, 0u, idxDst, 0u, 4u, (1u << 2)) == RBX_METAL_OK, "13c Quads failed");
+        uint32_t qOut[6]{};
+        CHECK(rbx_metal_buffer_read(dev, idxDst, 0u, qOut, sizeof(qOut)) == RBX_METAL_OK, "13c quad read failed");
+        CHECK(qOut[0] == 10u && qOut[1] == 20u && qOut[2] == 30u && qOut[3] == 10u && qOut[4] == 30u && qOut[5] == 40u,
+              "13c Quads->Triangles mismatch");
+
+        const uint16_t fanIdx[4] = {1u, 2u, 3u, 4u};
+        CHECK(rbx_metal_buffer_write(dev, idxSrc, 2u, fanIdx, sizeof(fanIdx)) == RBX_METAL_OK, "13c fan write failed");
+        CHECK(rbx_metal_buffer_convert_indices(dev, idxSrc, 2u, idxDst, 0u, 4u, (3u << 2) | 1u) == RBX_METAL_OK,
+              "13c TriangleFan failed");
+        uint32_t fanOut[6]{};
+        CHECK(rbx_metal_buffer_read(dev, idxDst, 0u, fanOut, sizeof(fanOut)) == RBX_METAL_OK, "13c fan read failed");
+        CHECK(fanOut[0] == 1u && fanOut[1] == 2u && fanOut[2] == 3u && fanOut[3] == 1u && fanOut[4] == 3u && fanOut[5] == 4u,
+              "13c TriangleFan mismatch");
+
+        const uint32_t llIdx[3] = {5u, 6u, 7u};
+        CHECK(rbx_metal_buffer_write(dev, idxSrc, 0u, llIdx, sizeof(llIdx)) == RBX_METAL_OK, "13c lineloop write failed");
+        CHECK(rbx_metal_buffer_convert_indices(dev, idxSrc, 0u, idxDst, 0u, 3u, (4u << 2) | 2u) == RBX_METAL_OK,
+              "13c LineLoop failed");
+        uint32_t llOut[6]{};
+        CHECK(rbx_metal_buffer_read(dev, idxDst, 0u, llOut, sizeof(llOut)) == RBX_METAL_OK, "13c lineloop read failed");
+        CHECK(llOut[0] == 5u && llOut[1] == 6u && llOut[2] == 6u && llOut[3] == 7u && llOut[4] == 7u && llOut[5] == 5u,
+              "13c LineLoop mismatch");
+
+        // 13d. Inverted blit, Depth->Depth blit, and Integer RGBA8_UINT blit
+        rbx_metal_texture_desc_t bDesc = dsDesc13;
+        bDesc.pixel_format = RBX_METAL_FMT_RGBA8_UNORM;
+        bDesc.width = 2u;
+        bDesc.height = 2u;
+        rbx_metal_texture_t bSrc = 0, bDst = 0;
+        CHECK(rbx_metal_texture_create(dev, &bDesc, &bSrc, nullptr) == RBX_METAL_OK &&
+              rbx_metal_texture_create(dev, &bDesc, &bDst, nullptr) == RBX_METAL_OK,
+              "13d color tex create failed");
+        const uint8_t bSrcPx[16] = {
+            255, 0, 0, 255,   0, 255, 0, 255,
+            0, 0, 255, 255,   255, 255, 0, 255
+        };
+        CHECK(rbx_metal_texture_upload_region(dev, bSrc, 0u, 0u, 0u, 0u, 0u, 2u, 2u, 1u, 8u, 0u, bSrcPx, sizeof(bSrcPx)) == RBX_METAL_OK,
+              "13d bSrc upload failed");
+        CHECK(rbx_metal_cmd_clear_color_rect(dev, bDst, 0u, 0u, 0u, 2u, 2u, 0xFu, 0.f, 0.f, 0.f, 1.f) == RBX_METAL_OK,
+              "13d bDst clear failed");
+        CHECK(rbx_metal_texture_blit_scaled(dev, bSrc, 0u, 0u, 0.f, 0.f, 1.f, 1.f, bDst, 0u, 0u, 1.f, 1.f, 0.f, 0.f, 0u) == RBX_METAL_OK,
+              "13d inverted blit failed");
+        uint8_t bDstPx[16]{};
+        CHECK(rbx_metal_texture_readback_2d(dev, bDst, 0u, 0u, 2u, 2u, 8u, bDstPx, sizeof(bDstPx)) == RBX_METAL_OK,
+              "13d bDst readback failed");
+        CHECK(bDstPx[0] == 255u && bDstPx[1] == 255u && bDstPx[2] == 0u &&
+              bDstPx[12] == 255u && bDstPx[13] == 0u && bDstPx[14] == 0u,
+              "13d inverted blit pixels mismatch");
+
+        rbx_metal_texture_desc_t dBlitDesc = dsDesc13;
+        dBlitDesc.pixel_format = RBX_METAL_FMT_D32_FLOAT;
+        rbx_metal_texture_t dBlitSrc = 0, dBlitDst = 0;
+        CHECK(rbx_metal_texture_create(dev, &dBlitDesc, &dBlitSrc, nullptr) == RBX_METAL_OK &&
+              rbx_metal_texture_create(dev, &dBlitDesc, &dBlitDst, nullptr) == RBX_METAL_OK,
+              "13d depth tex create failed");
+        std::vector<float> dBlitData(16u, 0.625f);
+        CHECK(rbx_metal_texture_upload_region(dev, dBlitSrc, 0u, 0u, 0u, 0u, 0u, 4u, 4u, 1u, 16u, 0u, dBlitData.data(), 64u) == RBX_METAL_OK,
+              "13d dBlitSrc upload failed");
+        CHECK(rbx_metal_texture_blit_scaled(dev, dBlitSrc, 0u, 0u, 0.f, 0.f, 1.f, 1.f, dBlitDst, 0u, 0u, 0.f, 0.f, 1.f, 1.f, 0u) == RBX_METAL_OK,
+              "13d depth->depth blit failed");
+        std::vector<float> dBlitOut(16u, 0.0f);
+        CHECK(rbx_metal_texture_readback_2d(dev, dBlitDst, 0u, 0u, 4u, 4u, 16u, dBlitOut.data(), 64u) == RBX_METAL_OK,
+              "13d dBlitDst readback failed");
+        CHECK(std::fabs(dBlitOut[0] - 0.625f) < 1e-3f && std::fabs(dBlitOut[15] - 0.625f) < 1e-3f,
+              "13d depth blit value mismatch");
+
+        rbx_metal_texture_desc_t uDesc = bDesc;
+        uDesc.pixel_format = RBX_METAL_FMT_RGBA8_UINT;
+        rbx_metal_texture_t uSrc = 0, uDst = 0;
+        CHECK(rbx_metal_texture_create(dev, &uDesc, &uSrc, nullptr) == RBX_METAL_OK &&
+              rbx_metal_texture_create(dev, &uDesc, &uDst, nullptr) == RBX_METAL_OK,
+              "13d uint tex create failed");
+        const uint8_t uPx[16] = {
+            42, 99, 177, 250,   42, 99, 177, 250,
+            42, 99, 177, 250,   42, 99, 177, 250
+        };
+        CHECK(rbx_metal_texture_upload_region(dev, uSrc, 0u, 0u, 0u, 0u, 0u, 2u, 2u, 1u, 8u, 0u, uPx, sizeof(uPx)) == RBX_METAL_OK,
+              "13d uSrc upload failed");
+        CHECK(rbx_metal_texture_blit_scaled(dev, uSrc, 0u, 0u, 0.f, 0.f, 1.f, 1.f, uDst, 0u, 0u, 0.f, 0.f, 1.f, 1.f, 0u) == RBX_METAL_OK,
+              "13d uint->uint blit failed");
+        uint8_t uOut[16]{};
+        CHECK(rbx_metal_texture_readback_2d(dev, uDst, 0u, 0u, 2u, 2u, 8u, uOut, sizeof(uOut)) == RBX_METAL_OK,
+              "13d uDst readback failed");
+        CHECK(uOut[0] == 42u && uOut[1] == 99u && uOut[2] == 177u && uOut[3] == 250u,
+              "13d uint blit value mismatch");
+
+        // 13e. Preload-CB upload mid-render-pass must keep render pass active
+        rbx_metal_buffer_t preBuf = 0;
+        rbx_metal_texture_t preTex = 0;
+        CHECK(rbx_metal_buffer_create(dev, 64u, RBX_METAL_STORAGE_PRIVATE, RBX_METAL_BUF_DEFAULT, &preBuf) == RBX_METAL_OK &&
+              rbx_metal_texture_create(dev, &bDesc, &preTex, nullptr) == RBX_METAL_OK,
+              "13e resource create failed");
+        rbx_metal_render_pass_desc_t prePass{};
+        prePass.color_count = 1u;
+        prePass.colors[0].texture = rtTex;
+        prePass.colors[0].load_action = 2u;
+        prePass.colors[0].store_action = 0u;
+        prePass.render_width = 64u;
+        prePass.render_height = 64u;
+        CHECK(rbx_metal_cmd_begin_render_pass(dev, &prePass) == RBX_METAL_OK, "13e begin pass failed");
+        CHECK(rbx_metal_cmd_is_render_pass_active(dev) == 1u, "13e pass not active");
+        const uint32_t prePattern[4] = {0x11223344u, 0x55667788u, 0x99AABBCCu, 0xDDEEFF00u};
+        CHECK(rbx_metal_buffer_write(dev, preBuf, 0u, prePattern, sizeof(prePattern)) == RBX_METAL_OK,
+              "13e preload buffer_write failed");
+        CHECK(rbx_metal_cmd_is_render_pass_active(dev) == 1u, "13e preload buffer_write broke active render pass");
+        CHECK(rbx_metal_texture_upload_region(dev, preTex, 0u, 0u, 0u, 0u, 0u, 2u, 2u, 1u, 8u, 0u, bSrcPx, sizeof(bSrcPx)) == RBX_METAL_OK,
+              "13e preload upload_region failed");
+        CHECK(rbx_metal_cmd_is_render_pass_active(dev) == 1u, "13e preload upload_region broke active render pass");
+        CHECK(rbx_metal_cmd_end_render_pass(dev) == RBX_METAL_OK, "13e end pass failed");
+        CHECK(rbx_metal_cmd_flush(dev, 1u) == RBX_METAL_OK, "13e flush failed");
+        uint32_t preRead[4]{};
+        CHECK(rbx_metal_buffer_read(dev, preBuf, 0u, preRead, sizeof(preRead)) == RBX_METAL_OK, "13e preBuf read failed");
+        CHECK(std::memcmp(preRead, prePattern, sizeof(prePattern)) == 0, "13e preBuf data mismatch");
+        uint8_t preTexRead[16]{};
+        CHECK(rbx_metal_texture_readback_2d(dev, preTex, 0u, 0u, 2u, 2u, 8u, preTexRead, sizeof(preTexRead)) == RBX_METAL_OK,
+              "13e preTex readback failed");
+        CHECK(std::memcmp(preTexRead, bSrcPx, sizeof(bSrcPx)) == 0, "13e preTex data mismatch");
+
+        // 13f. Sharded cross-session BinaryArchive (.s1 shard persistence + cold cross-device fast lookup)
+        std::string shardArchPath = (std::filesystem::temp_directory_path() / "rbx_probe_sharded.mtlarchive").string();
+        std::filesystem::remove(shardArchPath);
+        std::filesystem::remove(shardArchPath + ".s1");
+
+        // Session 1: write primary shard
+        {
+            rbx_metal_device_t d1 = 0;
+            CHECK(rbx_metal_device_create(nullptr, &d1, nullptr) == RBX_METAL_OK && d1 != 0, "13f d1 create failed");
+            rbx_metal_shader_t v1 = 0, f1 = 0;
+            CHECK(rbx_metal_shader_create_spirv(d1, &vsDesc, &v1, errBuf, sizeof(errBuf)) == RBX_METAL_OK, errBuf);
+            CHECK(rbx_metal_shader_create_spirv(d1, &fsDesc, &f1, errBuf, sizeof(errBuf)) == RBX_METAL_OK, errBuf);
+            rbx_metal_archive_t a1 = 0;
+            CHECK(rbx_metal_archive_open(d1, shardArchPath.c_str(), &a1) == RBX_METAL_OK && a1 != 0, "13f s1 open failed");
+            rbx_metal_render_pipeline_desc_t pd1 = psoDesc;
+            pd1.vertex_shader = v1;
+            pd1.fragment_shader = f1;
+            pd1.binary_archive = a1;
+            pd1.color_formats[0] = RBX_METAL_FMT_RGBA8_UNORM;
+            rbx_metal_pipeline_t p1 = 0;
+            CHECK(rbx_metal_render_pipeline_create(d1, &pd1, &p1, errBuf, sizeof(errBuf)) == RBX_METAL_OK, errBuf);
+            CHECK(rbx_metal_archive_serialize(d1, a1, shardArchPath.c_str()) == RBX_METAL_OK, "13f s1 serialize failed");
+            rbx_metal_pipeline_destroy(d1, p1);
+            rbx_metal_archive_destroy(d1, a1);
+            rbx_metal_shader_destroy(d1, f1);
+            rbx_metal_shader_destroy(d1, v1);
+            rbx_metal_device_destroy(d1);
+        }
+
+        // Session 2: reopen primary, add new format -> writes .s1 shard
+        {
+            rbx_metal_device_t d2 = 0;
+            CHECK(rbx_metal_device_create(nullptr, &d2, nullptr) == RBX_METAL_OK && d2 != 0, "13f d2 create failed");
+            rbx_metal_shader_t v2 = 0, f2 = 0;
+            CHECK(rbx_metal_shader_create_spirv(d2, &vsDesc, &v2, errBuf, sizeof(errBuf)) == RBX_METAL_OK, errBuf);
+            CHECK(rbx_metal_shader_create_spirv(d2, &fsDesc, &f2, errBuf, sizeof(errBuf)) == RBX_METAL_OK, errBuf);
+            rbx_metal_archive_t a2 = 0;
+            CHECK(rbx_metal_archive_open(d2, shardArchPath.c_str(), &a2) == RBX_METAL_OK && a2 != 0, "13f s2 open failed");
+            rbx_metal_render_pipeline_desc_t pd2 = psoDesc;
+            pd2.vertex_shader = v2;
+            pd2.fragment_shader = f2;
+            pd2.binary_archive = a2;
+            pd2.color_formats[0] = RBX_METAL_FMT_RGBA16_FLOAT;
+            rbx_metal_pipeline_t p2 = 0;
+            CHECK(rbx_metal_render_pipeline_create(d2, &pd2, &p2, errBuf, sizeof(errBuf)) == RBX_METAL_OK, errBuf);
+            CHECK(rbx_metal_archive_serialize(d2, a2, shardArchPath.c_str()) == RBX_METAL_OK, "13f s2 serialize failed");
+            CHECK(std::filesystem::exists(shardArchPath + ".s1"), "13f .s1 shard file must exist on disk");
+            rbx_metal_pipeline_destroy(d2, p2);
+            rbx_metal_archive_destroy(d2, a2);
+            rbx_metal_shader_destroy(d2, f2);
+            rbx_metal_shader_destroy(d2, v2);
+            rbx_metal_device_destroy(d2);
+        }
+
+        // Session 3: cold device fast-lookup across both primary and .s1 shard
+        {
+            rbx_metal_device_t d3 = 0;
+            CHECK(rbx_metal_device_create(nullptr, &d3, nullptr) == RBX_METAL_OK && d3 != 0, "13f d3 create failed");
+            rbx_metal_shader_t v3 = 0, f3 = 0;
+            CHECK(rbx_metal_shader_create_spirv(d3, &vsDesc, &v3, errBuf, sizeof(errBuf)) == RBX_METAL_OK, errBuf);
+            CHECK(rbx_metal_shader_create_spirv(d3, &fsDesc, &f3, errBuf, sizeof(errBuf)) == RBX_METAL_OK, errBuf);
+            rbx_metal_archive_t a3 = 0;
+            CHECK(rbx_metal_archive_open(d3, shardArchPath.c_str(), &a3) == RBX_METAL_OK && a3 != 0, "13f s3 open failed");
+            rbx_metal_render_pipeline_desc_t hitDesc1 = psoDesc;
+            hitDesc1.vertex_shader = v3;
+            hitDesc1.fragment_shader = f3;
+            hitDesc1.binary_archive = a3;
+            hitDesc1.color_formats[0] = RBX_METAL_FMT_RGBA8_UNORM;
+            hitDesc1.archive_only_fast_lookup = 1u;
+            rbx_metal_render_pipeline_desc_t hitDesc2 = hitDesc1;
+            hitDesc2.color_formats[0] = RBX_METAL_FMT_RGBA16_FLOAT;
+            rbx_metal_pipeline_t hp1 = 0, hp2 = 0;
+            CHECK(rbx_metal_render_pipeline_create(d3, &hitDesc1, &hp1, errBuf, sizeof(errBuf)) == RBX_METAL_OK,
+                  "13f s3 fast lookup primary PSO1 failed");
+            CHECK(rbx_metal_render_pipeline_create(d3, &hitDesc2, &hp2, errBuf, sizeof(errBuf)) == RBX_METAL_OK,
+                  "13f s3 fast lookup shard .s1 PSO2 failed");
+            rbx_metal_pipeline_destroy(d3, hp1);
+            rbx_metal_pipeline_destroy(d3, hp2);
+            rbx_metal_archive_destroy(d3, a3);
+            rbx_metal_shader_destroy(d3, f3);
+            rbx_metal_shader_destroy(d3, v3);
+            rbx_metal_device_destroy(d3);
+        }
+        std::filesystem::remove(shardArchPath);
+        std::filesystem::remove(shardArchPath + ".s1");
+
+        // 13g. Sampler max_lod < min_lod clamping + TextureBuffer fallback sync
+        rbx_metal_sampler_desc_t badLodSamp{};
+        badLodSamp.min_lod = 3.0f;
+        badLodSamp.max_lod = 1.0f;
+        badLodSamp.max_anisotropy = 1.0f;
+        rbx_metal_sampler_t clampSamp = 0;
+        CHECK(rbx_metal_sampler_create(dev, &badLodSamp, &clampSamp) == RBX_METAL_OK && clampSamp != 0,
+              "13g sampler max_lod < min_lod should clamp without error");
+        rbx_metal_sampler_destroy(dev, clampSamp);
+
+        rbx_metal_texture_t tbSync = 0;
+        CHECK(rbx_metal_texture_create_from_buffer(dev, idxSrc, 16u, 4u, 1u, 16u, RBX_METAL_FMT_RGBA8_UNORM, &tbSync) == RBX_METAL_OK &&
+              tbSync != 0,
+              "13g create_from_buffer failed");
+        const uint32_t tbPat[4] = {0xAABBCCDDu, 0x11223344u, 0x55667788u, 0x99001122u};
+        CHECK(rbx_metal_buffer_write(dev, idxSrc, 16u, tbPat, sizeof(tbPat)) == RBX_METAL_OK,
+              "13g buffer_write after create_from_buffer failed");
+        CHECK(rbx_metal_resource_array_set_textures(dev, resArr, 0u, 1u, &tbSync) == RBX_METAL_OK,
+              "13g resource_array_set_textures sync failed");
+        rbx_metal_texture_destroy(dev, tbSync);
+
+        rbx_metal_texture_destroy(dev, preTex);
+        rbx_metal_buffer_destroy(dev, preBuf);
+        rbx_metal_texture_destroy(dev, uDst);
+        rbx_metal_texture_destroy(dev, uSrc);
+        rbx_metal_texture_destroy(dev, dBlitDst);
+        rbx_metal_texture_destroy(dev, dBlitSrc);
+        rbx_metal_texture_destroy(dev, bDst);
+        rbx_metal_texture_destroy(dev, bSrc);
+        rbx_metal_buffer_destroy(dev, idxDst);
+        rbx_metal_buffer_destroy(dev, idxSrc);
+        rbx_metal_texture_destroy(dev, d32s8Tex);
+        rbx_metal_buffer_destroy(dev, packBuf);
+        rbx_metal_texture_destroy(dev, d24Tex);
+    }
+
     rbx_metal_memory_stats_t statsBeforeDedup{};
     CHECK(rbx_metal_get_memory_stats(dev, &statsBeforeDedup) == RBX_METAL_OK, "get_memory_stats failed");
     rbx_metal_shader_t dupFs = 0;

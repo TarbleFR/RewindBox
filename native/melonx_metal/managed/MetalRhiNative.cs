@@ -545,7 +545,7 @@ internal unsafe struct RbxMetalRenderPassDesc
     public byte StencilLoadAction;
     public byte StencilStoreAction;
     public byte VisibilityBufferEnabled;
-    public byte Reserved0;
+    public byte Reserved0; // SingleSliceOnly: 1 = single slice, 0 = allow layered array renderTargetArrayLength
     public byte Reserved1;
     public byte Reserved2;
 }
@@ -567,7 +567,7 @@ internal struct RbxMetalPresentDesc
     public byte FlipX;
     public byte FlipY;
     public byte PassthroughColorspace;
-    public uint Reserved0;
+    public uint Reserved0; // TargetAspectBits: IEEE-754 float target aspect as uint (0 = stretch)
 }
 
 internal static unsafe class MetalRhiNative
@@ -624,6 +624,16 @@ internal static unsafe class MetalRhiNative
 
     [DllImport(LibraryName, EntryPoint = "rbx_metal_buffer_fill", CallingConvention = CallingConvention.Cdecl)]
     internal static extern int BufferFill(ulong device, ulong buffer, ulong offset, ulong size, uint value);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_buffer_convert_indices", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int BufferConvertIndices(
+        ulong device,
+        ulong src,
+        ulong srcOffset,
+        ulong dst,
+        ulong dstOffset,
+        uint indexCount,
+        uint conversionMode);
 
     [DllImport(LibraryName, EntryPoint = "rbx_metal_texture_create", CallingConvention = CallingConvention.Cdecl)]
     internal static extern int TextureCreate(ulong device, ref RbxMetalTextureDesc desc, out ulong outTexture, out uint outEffectiveStorage);
@@ -838,6 +848,21 @@ internal static unsafe class MetalRhiNative
         float g,
         float b,
         float a);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_cmd_clear_depth_stencil_rect", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int CmdClearDepthStencilRect(
+        ulong device,
+        ulong texture,
+        uint slice,
+        uint x,
+        uint y,
+        uint width,
+        uint height,
+        byte clearDepth,
+        float depth,
+        byte clearStencil,
+        uint stencilMask,
+        uint stencilValue);
 
     [DllImport(LibraryName, EntryPoint = "rbx_metal_cmd_set_render_pipeline", CallingConvention = CallingConvention.Cdecl)]
     internal static extern int CmdSetRenderPipeline(ulong device, ulong pipeline);

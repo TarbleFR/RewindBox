@@ -12,6 +12,7 @@
 
 #include <TargetConditionals.h>
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <deque>
 #include <memory>
@@ -56,6 +57,10 @@ struct BufferRecord {
     uint32_t usage = RBX_METAL_BUF_DEFAULT;
     uint64_t heapId = 0; // 0 = dedicated allocation
     void *hostPtr = nullptr;
+    uint32_t lastActiveCmdTag = 0u;
+    uint64_t lastUsedCmdSeq = 0u;
+    uint64_t writeGeneration = 1u;
+    uint8_t hasTextureAlias = 0u;
 };
 
 struct TextureRecord {
@@ -71,6 +76,14 @@ struct TextureRecord {
     uint32_t pixelFormat = RBX_METAL_FMT_RGBA8_UNORM;
     uint64_t heapId = 0; // 0 = dedicated allocation / view
     uint8_t isAlias = 0;
+    uint32_t lastActiveCmdTag = 0u;
+    uint64_t lastUsedCmdSeq = 0u;
+    uint64_t sourceBufferHandle = 0u;
+    uint64_t sourceBufferOffset = 0u;
+    uint64_t sourceBufferSize = 0u;
+    uint64_t sourceWriteGeneration = 0u;
+    uint8_t isTextureBufferFallback = 0;
+    uint8_t inBindlessArray = 0;
 };
 
 struct SamplerRecord {
@@ -141,6 +154,13 @@ struct CompiledShaderCacheEntry {
 
 struct ArchiveRecord {
     id<MTLBinaryArchive> archive = nil;
+    std::vector<id<MTLBinaryArchive>> readArchives;
+    id<MTLBinaryArchive> writeArchive = nil;
+    std::string basePath;
+    uint32_t nextShardIndex = 1u;
+    bool hasWrittenPrimary = false;
+    bool writeArchiveTargetsPrimary = true;
+    uint32_t lastSerializedCount = 0u;
     std::shared_ptr<std::mutex> archiveMutex = std::make_shared<std::mutex>();
     std::shared_ptr<std::atomic<uint32_t>> archivedCount = std::make_shared<std::atomic<uint32_t>>(0);
 };
@@ -178,6 +198,7 @@ struct ResourceArrayRecord {
     id<MTLBuffer> texArgBuffer = nil;
     id<MTLBuffer> sampArgBuffer = nil;
     id<MTLBuffer> combinedArgBuffer = nil;
+    std::vector<id<MTLBuffer>> combinedStridedBuffers;
     uint32_t count = 0;
     uint8_t isImage = 0;
     uint8_t isBuffer = 0;
@@ -216,12 +237,20 @@ struct DeferredResidencyRemoval {
     uint64_t retireSeq = 0;
 };
 
+struct DeferredObjectRetirement {
+    id object = nil;
+    uint64_t retireSeq = 0;
+};
+
 struct AsyncDeviceState {
     std::atomic<uint64_t> lastCompletedSync{0};
     std::atomic<uint64_t> completedCmdSeq{0};
     std::atomic<uint64_t> waitingSyncTarget{0};
     std::atomic<uint64_t> lastPresentedTimeNs{0};
     std::atomic<uint32_t> inFlightHandlers{0};
+    std::mutex handlersMutex;
+    std::condition_variable handlersCv;
+    std::atomic<uint64_t> selfDeviceId{0};
     std::atomic<uint32_t> gpuErrorCount{0};
     std::atomic<bool> backgrounded{false};
     std::atomic<bool> memoryWarningActive{false};
@@ -245,8 +274,10 @@ struct DeviceContext {
     // Synchronization & iOS 18 residency
     id<MTLSharedEvent> sharedEvent = nil;
     id residencySet = nil; // MTLResidencySet (iOS 18+ / macOS 15+)
+    id layerResidencySet = nil; // Attached to CAMetalLayer when supported (iOS 18+ / macOS 15+)
     std::unordered_map<const void *, uint32_t> residencyRefcounts;
     std::deque<DeferredResidencyRemoval> deferredResidencyRemovals;
+    std::deque<DeferredObjectRetirement> deferredObjectRetirements;
     bool residencyHasAdditions = false;
     uint64_t residencyPendingRemovedBytes = 0;
     uint32_t residencyPendingRemovedCount = 0;
@@ -276,18 +307,34 @@ struct DeviceContext {
     uint64_t activeQueryHandle = 0;
     std::unordered_map<uint64_t, id<MTLDepthStencilState>> depthStencilCache;
 
-    // Internal fullscreen blit/present/clear pipelines
+    // Internal fullscreen blit/present/clear/compute pipelines
     id<MTLLibrary> internalLib = nil;
     id<MTLFunction> blitVertFn = nil;
     id<MTLFunction> blitFragFn = nil;
+    id<MTLFunction> presentFragFn = nil;
+    id<MTLFunction> blitMsFragFn = nil;
+    id<MTLFunction> blitDepthFragFn = nil;
+    id<MTLFunction> blitDepthMsFragFn = nil;
+    id<MTLFunction> blitUintFragFn = nil;
+    id<MTLFunction> blitSintFragFn = nil;
     id<MTLFunction> clearVertFn = nil;
     id<MTLFunction> clearFragFloatFn = nil;
     id<MTLFunction> clearFragUintFn = nil;
     id<MTLFunction> clearFragSintFn = nil;
+    id<MTLFunction> clearDepthVertFn = nil;
+    id<MTLFunction> convertIndicesCompFn = nil;
+    id<MTLFunction> packD32S8ToD24S8CompFn = nil;
+    id<MTLFunction> packD32S8ToD32S8CompFn = nil;
+    id<MTLComputePipelineState> convertIndicesPso = nil;
+    id<MTLComputePipelineState> packD32S8ToD24S8Pso = nil;
+    id<MTLComputePipelineState> packD32S8ToD32S8Pso = nil;
     id<MTLSamplerState> nearestSampler = nil;
     id<MTLSamplerState> linearSampler = nil;
-    std::unordered_map<uint32_t, id<MTLRenderPipelineState>> blitPipelines;
+    std::unordered_map<uint64_t, id<MTLRenderPipelineState>> blitPipelines;
+    std::unordered_map<uint32_t, id<MTLRenderPipelineState>> presentPipelines;
     std::unordered_map<uint64_t, id<MTLRenderPipelineState>> clearPipelines;
+    std::unordered_map<uint64_t, id<MTLRenderPipelineState>> clearDepthPipelines;
+    uint8_t lastLayerPassthroughColorspace = 2u; // 2 = uninitialized
 
     // Handle tables
     uint64_t nextHandle = 1;
@@ -305,6 +352,7 @@ struct DeviceContext {
 
     // Active command recording state (owned by render thread)
     id<MTLCommandBuffer> activeCmd = nil;
+    uint32_t activeCmdTag = 1u;
     id<MTLRenderCommandEncoder> renderEnc = nil;
     id<MTLComputeCommandEncoder> computeEnc = nil;
     id<MTLBlitCommandEncoder> blitEnc = nil;
@@ -408,6 +456,16 @@ void NoteCommandBufferErrorLockedOrAsync(
     const char *origin);
 void AdvanceCompletedSeq(const std::shared_ptr<AsyncDeviceState> &state, uint64_t seq);
 void AdvanceCompletedSync(const std::shared_ptr<AsyncDeviceState> &state, uint64_t syncVal);
+void DeferObjectRetirementLocked(DeviceContext *ctx, id object);
+void DrainDeferredRetirementsLocked(DeviceContext *ctx, bool forceAll = false);
+void SyncTextureBufferIfStaleLocked(DeviceContext *ctx, TextureRecord &rec);
+id<MTLRenderPipelineState> GetOrCreatePresentPipelineLocked(DeviceContext *ctx, MTLPixelFormat colorFmt);
+id<MTLRenderPipelineState> GetOrCreateBlitPipelineExLocked(
+    DeviceContext *ctx,
+    uint32_t kind, // 0=color, 1=colorMS, 2=depth, 3=depthMS, 4=uint, 5=sint
+    MTLPixelFormat colorOrDepthFmt,
+    MTLPixelFormat stencilFmt,
+    uint32_t sampleCount);
 id<MTLRenderPipelineState> GetOrCreateBlitPipelineLocked(DeviceContext *ctx, MTLPixelFormat colorFmt);
 
 } // namespace rbx_metal

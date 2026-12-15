@@ -3,6 +3,9 @@
 
 #include "rbx_metal_internal.h"
 
+#import <objc/message.h>
+
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -62,6 +65,45 @@ static NSString *const kInternalBlitMsl =
 "fragment float4 rbx_blit_frag(BlitOut in [[stage_in]], texture2d<float> tex [[texture(0)]], sampler samp [[sampler(0)]]) {\n"
 "    return tex.sample(samp, in.uv);\n"
 "}\n"
+"fragment float4 rbx_present_frag(BlitOut in [[stage_in]], texture2d<float> tex [[texture(0)]], sampler samp [[sampler(0)]]) {\n"
+"    float4 c = tex.sample(samp, in.uv);\n"
+"    return float4(c.rgb, 1.0f);\n"
+"}\n"
+"fragment float4 rbx_blit_ms_frag(BlitOut in [[stage_in]], texture2d_ms<float> tex [[texture(0)]]) {\n"
+"    uint2 dims = uint2(max(tex.get_width(), 1u), max(tex.get_height(), 1u));\n"
+"    uint2 coord = min(uint2(clamp(in.uv, 0.0f, 0.999999f) * float2(dims)), dims - 1u);\n"
+"    uint sc = max(tex.get_num_samples(), 1u);\n"
+"    float4 acc = float4(0.0f);\n"
+"    for (uint s = 0u; s < sc; ++s) {\n"
+"        acc += tex.read(coord, s);\n"
+"    }\n"
+"    return acc / float(sc);\n"
+"}\n"
+"struct DepthOut {\n"
+"    float depth [[depth(any)]];\n"
+"};\n"
+"fragment DepthOut rbx_blit_depth_frag(BlitOut in [[stage_in]], depth2d<float> tex [[texture(0)]], sampler samp [[sampler(0)]]) {\n"
+"    DepthOut o;\n"
+"    o.depth = tex.sample(samp, in.uv);\n"
+"    return o;\n"
+"}\n"
+"fragment DepthOut rbx_blit_depth_ms_frag(BlitOut in [[stage_in]], depth2d_ms<float> tex [[texture(0)]]) {\n"
+"    uint2 dims = uint2(max(tex.get_width(), 1u), max(tex.get_height(), 1u));\n"
+"    uint2 coord = min(uint2(clamp(in.uv, 0.0f, 0.999999f) * float2(dims)), dims - 1u);\n"
+"    DepthOut o;\n"
+"    o.depth = tex.read(coord, 0u);\n"
+"    return o;\n"
+"}\n"
+"fragment uint4 rbx_blit_uint_frag(BlitOut in [[stage_in]], texture2d<uint> tex [[texture(0)]]) {\n"
+"    uint2 dims = uint2(max(tex.get_width(), 1u), max(tex.get_height(), 1u));\n"
+"    uint2 coord = min(uint2(clamp(in.uv, 0.0f, 0.999999f) * float2(dims)), dims - 1u);\n"
+"    return tex.read(coord, 0u);\n"
+"}\n"
+"fragment int4 rbx_blit_sint_frag(BlitOut in [[stage_in]], texture2d<int> tex [[texture(0)]]) {\n"
+"    uint2 dims = uint2(max(tex.get_width(), 1u), max(tex.get_height(), 1u));\n"
+"    uint2 coord = min(uint2(clamp(in.uv, 0.0f, 0.999999f) * float2(dims)), dims - 1u);\n"
+"    return tex.read(coord, 0u);\n"
+"}\n"
 "struct ClearUniforms {\n"
 "    float4 rect01;\n"
 "    float4 color;\n"
@@ -71,6 +113,11 @@ static NSString *const kInternalBlitMsl =
 "    float2 pos01 = mix(u.rect01.xy, u.rect01.zw, corner);\n"
 "    return float4(pos01.x * 2.0f - 1.0f, 1.0f - pos01.y * 2.0f, 0.0f, 1.0f);\n"
 "}\n"
+"vertex float4 rbx_clear_depth_vert(uint vid [[vertex_id]], constant ClearUniforms& u [[buffer(0)]]) {\n"
+"    float2 corner = float2((vid == 1 || vid == 3) ? 1.0f : 0.0f, (vid >= 2) ? 1.0f : 0.0f);\n"
+"    float2 pos01 = mix(u.rect01.xy, u.rect01.zw, corner);\n"
+"    return float4(pos01.x * 2.0f - 1.0f, 1.0f - pos01.y * 2.0f, clamp(u.color.x, 0.0f, 1.0f), 1.0f);\n"
+"}\n"
 "fragment float4 rbx_clear_frag_float(constant ClearUniforms& u [[buffer(0)]]) {\n"
 "    return u.color;\n"
 "}\n"
@@ -79,6 +126,136 @@ static NSString *const kInternalBlitMsl =
 "}\n"
 "fragment int4 rbx_clear_frag_sint(constant ClearUniforms& u [[buffer(0)]]) {\n"
 "    return int4(u.color);\n"
+"}\n"
+"struct ConvertIndicesUniforms {\n"
+"    uint srcOffset;\n"
+"    uint dstOffset;\n"
+"    uint count;\n"
+"    uint mode;\n"
+"};\n"
+"static inline uint rbx_read_idx(const device uchar* src, uint srcOffset, uint srcType, uint idx) {\n"
+"    if (srcType == 0u) {\n"
+"        return uint(src[srcOffset + idx]);\n"
+"    } else if (srcType == 1u) {\n"
+"        uint off = srcOffset + idx * 2u;\n"
+"        return uint(src[off]) | (uint(src[off + 1u]) << 8);\n"
+"    }\n"
+"    uint off = srcOffset + idx * 4u;\n"
+"    return uint(src[off]) | (uint(src[off + 1u]) << 8) | (uint(src[off + 2u]) << 16) | (uint(src[off + 3u]) << 24);\n"
+"}\n"
+"static inline void rbx_write_u16(device uchar* dst, uint dstOffset, uint idx, uint val) {\n"
+"    uint off = dstOffset + idx * 2u;\n"
+"    dst[off] = uchar(val & 0xFFu);\n"
+"    dst[off + 1u] = uchar((val >> 8) & 0xFFu);\n"
+"}\n"
+"static inline void rbx_write_u32(device uchar* dst, uint dstOffset, uint idx, uint val) {\n"
+"    uint off = dstOffset + idx * 4u;\n"
+"    dst[off] = uchar(val & 0xFFu);\n"
+"    dst[off + 1u] = uchar((val >> 8) & 0xFFu);\n"
+"    dst[off + 2u] = uchar((val >> 16) & 0xFFu);\n"
+"    dst[off + 3u] = uchar((val >> 24) & 0xFFu);\n"
+"}\n"
+"kernel void rbx_convert_indices_comp(\n"
+"    const device uchar* src [[buffer(0)]],\n"
+"    device uchar* dst [[buffer(1)]],\n"
+"    constant ConvertIndicesUniforms& u [[buffer(2)]],\n"
+"    uint gid [[thread_position_in_grid]]) {\n"
+"    uint srcType = (u.mode & 0x3u);\n"
+"    uint topoMode = ((u.mode >> 2) & 0x7u);\n"
+"    if (topoMode == 0u) {\n"
+"        if (gid >= u.count) return;\n"
+"        rbx_write_u16(dst, u.dstOffset, gid, rbx_read_idx(src, u.srcOffset, srcType, gid));\n"
+"    } else if (topoMode == 1u) {\n"
+"        uint qCount = u.count / 4u;\n"
+"        if (gid >= qCount) return;\n"
+"        uint s = gid * 4u;\n"
+"        uint d = gid * 6u;\n"
+"        uint i0 = rbx_read_idx(src, u.srcOffset, srcType, s + 0u);\n"
+"        uint i1 = rbx_read_idx(src, u.srcOffset, srcType, s + 1u);\n"
+"        uint i2 = rbx_read_idx(src, u.srcOffset, srcType, s + 2u);\n"
+"        uint i3 = rbx_read_idx(src, u.srcOffset, srcType, s + 3u);\n"
+"        rbx_write_u32(dst, u.dstOffset, d + 0u, i0);\n"
+"        rbx_write_u32(dst, u.dstOffset, d + 1u, i1);\n"
+"        rbx_write_u32(dst, u.dstOffset, d + 2u, i2);\n"
+"        rbx_write_u32(dst, u.dstOffset, d + 3u, i0);\n"
+"        rbx_write_u32(dst, u.dstOffset, d + 4u, i2);\n"
+"        rbx_write_u32(dst, u.dstOffset, d + 5u, i3);\n"
+"    } else if (topoMode == 2u) {\n"
+"        uint qCount = (u.count >= 4u) ? ((u.count - 2u) / 2u) : 0u;\n"
+"        if (gid >= qCount) return;\n"
+"        uint s = gid * 2u;\n"
+"        uint d = gid * 6u;\n"
+"        uint i0 = rbx_read_idx(src, u.srcOffset, srcType, s + 0u);\n"
+"        uint i1 = rbx_read_idx(src, u.srcOffset, srcType, s + 1u);\n"
+"        uint i2 = rbx_read_idx(src, u.srcOffset, srcType, s + 2u);\n"
+"        uint i3 = rbx_read_idx(src, u.srcOffset, srcType, s + 3u);\n"
+"        rbx_write_u32(dst, u.dstOffset, d + 0u, i0);\n"
+"        rbx_write_u32(dst, u.dstOffset, d + 1u, i1);\n"
+"        rbx_write_u32(dst, u.dstOffset, d + 2u, i3);\n"
+"        rbx_write_u32(dst, u.dstOffset, d + 3u, i0);\n"
+"        rbx_write_u32(dst, u.dstOffset, d + 4u, i3);\n"
+"        rbx_write_u32(dst, u.dstOffset, d + 5u, i2);\n"
+"    } else if (topoMode == 3u) {\n"
+"        uint tCount = (u.count >= 3u) ? (u.count - 2u) : 0u;\n"
+"        if (gid >= tCount) return;\n"
+"        uint d = gid * 3u;\n"
+"        uint i0 = rbx_read_idx(src, u.srcOffset, srcType, 0u);\n"
+"        uint i1 = rbx_read_idx(src, u.srcOffset, srcType, gid + 1u);\n"
+"        uint i2 = rbx_read_idx(src, u.srcOffset, srcType, gid + 2u);\n"
+"        rbx_write_u32(dst, u.dstOffset, d + 0u, i0);\n"
+"        rbx_write_u32(dst, u.dstOffset, d + 1u, i1);\n"
+"        rbx_write_u32(dst, u.dstOffset, d + 2u, i2);\n"
+"    } else if (topoMode == 4u) {\n"
+"        uint lCount = (u.count >= 2u) ? u.count : 0u;\n"
+"        if (gid >= lCount) return;\n"
+"        uint d = gid * 2u;\n"
+"        uint i0 = rbx_read_idx(src, u.srcOffset, srcType, gid);\n"
+"        uint i1 = rbx_read_idx(src, u.srcOffset, srcType, (gid + 1u) % u.count);\n"
+"        rbx_write_u32(dst, u.dstOffset, d + 0u, i0);\n"
+"        rbx_write_u32(dst, u.dstOffset, d + 1u, i1);\n"
+"    }\n"
+"}\n"
+"struct PackDepthStencilUniforms {\n"
+"    uint width;\n"
+"    uint height;\n"
+"    uint dstStrideBytes;\n"
+"    uint dstOffsetBytes;\n"
+"};\n"
+"kernel void rbx_pack_d32s8_to_d24s8_comp(\n"
+"    depth2d<float> depthTex [[texture(0)]],\n"
+"    texture2d<uint> stencilTex [[texture(1)]],\n"
+"    device uchar* dst [[buffer(0)]],\n"
+"    constant PackDepthStencilUniforms& u [[buffer(1)]],\n"
+"    uint2 gid [[thread_position_in_grid]]) {\n"
+"    if (gid.x >= u.width || gid.y >= u.height) return;\n"
+"    float d = depthTex.read(gid, 0u);\n"
+"    uint s = stencilTex.read(gid, 0u).x & 0xFFu;\n"
+"    uint d24 = uint(clamp(d, 0.0f, 1.0f) * 16777215.0f + 0.5f) & 0xFFFFFFu;\n"
+"    uint packed = d24 | (s << 24);\n"
+"    uint off = u.dstOffsetBytes + gid.y * u.dstStrideBytes + gid.x * 4u;\n"
+"    dst[off] = uchar(packed & 0xFFu);\n"
+"    dst[off + 1u] = uchar((packed >> 8) & 0xFFu);\n"
+"    dst[off + 2u] = uchar((packed >> 16) & 0xFFu);\n"
+"    dst[off + 3u] = uchar((packed >> 24) & 0xFFu);\n"
+"}\n"
+"kernel void rbx_pack_d32s8_to_d32s8_comp(\n"
+"    depth2d<float> depthTex [[texture(0)]],\n"
+"    texture2d<uint> stencilTex [[texture(1)]],\n"
+"    device uchar* dst [[buffer(0)]],\n"
+"    constant PackDepthStencilUniforms& u [[buffer(1)]],\n"
+"    uint2 gid [[thread_position_in_grid]]) {\n"
+"    if (gid.x >= u.width || gid.y >= u.height) return;\n"
+"    uint dBits = as_type<uint>(depthTex.read(gid, 0u));\n"
+"    uint s = stencilTex.read(gid, 0u).x & 0xFFu;\n"
+"    uint off = u.dstOffsetBytes + gid.y * u.dstStrideBytes + gid.x * 8u;\n"
+"    dst[off] = uchar(dBits & 0xFFu);\n"
+"    dst[off + 1u] = uchar((dBits >> 8) & 0xFFu);\n"
+"    dst[off + 2u] = uchar((dBits >> 16) & 0xFFu);\n"
+"    dst[off + 3u] = uchar((dBits >> 24) & 0xFFu);\n"
+"    dst[off + 4u] = uchar(s);\n"
+"    dst[off + 5u] = 0;\n"
+"    dst[off + 6u] = 0;\n"
+"    dst[off + 7u] = 0;\n"
 "}\n";
 
 bool ProbeNoCopyPageAligned(id<MTLDevice> device, uint32_t pageSize) {
@@ -140,7 +317,7 @@ uint32_t DetectAppleGpuFamily(id<MTLDevice> device) {
     return 0;
 }
 
-void ApplyLayerConfigOnMain(CAMetalLayer *layer, id<MTLDevice> dev) {
+void ApplyLayerConfigOnMain(CAMetalLayer *layer, id<MTLDevice> dev, id residencySetToAttach) {
     if (!layer) return;
     if (!layer.device && dev) {
         layer.device = dev;
@@ -158,21 +335,62 @@ void ApplyLayerConfigOnMain(CAMetalLayer *layer, id<MTLDevice> dev) {
         layer.allowsNextDrawableTimeout = YES;
     }
 #endif
+    if (residencySetToAttach) {
+        if (@available(iOS 18.0, macOS 15.0, *)) {
+            SEL addSel = NSSelectorFromString(@"addResidencySet:");
+            if ([layer respondsToSelector:addSel]) {
+                ((void (*)(id, SEL, id))objc_msgSend)(layer, addSel, residencySetToAttach);
+            }
+        }
+    }
+}
+
+void DetachLayerResidencyLocked(rbx_metal::DeviceContext *ctx) {
+    if (!ctx || !ctx->layerResidencySet) {
+        return;
+    }
+    CAMetalLayer *oldLayer = ctx->layer;
+    id oldRset = ctx->layerResidencySet;
+    ctx->layerResidencySet = nil;
+    if (!oldLayer) {
+        return;
+    }
+    dispatch_block_t detachBlock = ^{
+        if (@available(iOS 18.0, macOS 15.0, *)) {
+            SEL remSel = NSSelectorFromString(@"removeResidencySet:");
+            if ([oldLayer respondsToSelector:remSel]) {
+                ((void (*)(id, SEL, id))objc_msgSend)(oldLayer, remSel, oldRset);
+            }
+        }
+    };
+    if ([NSThread isMainThread]) {
+        detachBlock();
+    } else {
+        dispatch_async(dispatch_get_main_queue(), detachBlock);
+    }
 }
 
 void ConfigureLayerLocked(rbx_metal::DeviceContext *ctx, void *caMetalLayer) {
-    if (!caMetalLayer) {
+    CAMetalLayer *newLayer = caMetalLayer ? (__bridge CAMetalLayer *)caMetalLayer : nil;
+    if (ctx->layer != newLayer) {
+        DetachLayerResidencyLocked(ctx);
+    }
+    ctx->lastLayerPassthroughColorspace = 2u;
+    if (!newLayer) {
         ctx->layer = nil;
         return;
     }
-    CAMetalLayer *layer = (__bridge CAMetalLayer *)caMetalLayer;
-    ctx->layer = layer;
+    ctx->layer = newLayer;
     id<MTLDevice> dev = ctx->device;
+    id rset = ctx->residencySet;
+    if (rset) {
+        ctx->layerResidencySet = rset;
+    }
     if ([NSThread isMainThread]) {
-        ApplyLayerConfigOnMain(layer, dev);
+        ApplyLayerConfigOnMain(newLayer, dev, rset);
     } else {
         dispatch_async(dispatch_get_main_queue(), ^{
-            ApplyLayerConfigOnMain(layer, dev);
+            ApplyLayerConfigOnMain(newLayer, dev, rset);
         });
     }
 }
@@ -328,17 +546,38 @@ bool InitializeInternalResourcesLocked(rbx_metal::DeviceContext *ctx) {
                                                      options:MTLResourceStorageModeShared];
     ctx->visibilitySlotInUse.assign(rbx_metal::kMaxOcclusionQuerySlots, 0u);
 
-    // Internal blit / present shader library
+    // Internal blit / present / clear / compute shader library
     NSError *libErr = nil;
     MTLCompileOptions *opts = [[MTLCompileOptions alloc] init];
     ctx->internalLib = [ctx->device newLibraryWithSource:kInternalBlitMsl options:opts error:&libErr];
     if (ctx->internalLib) {
         ctx->blitVertFn = [ctx->internalLib newFunctionWithName:@"rbx_blit_vert"];
         ctx->blitFragFn = [ctx->internalLib newFunctionWithName:@"rbx_blit_frag"];
+        ctx->presentFragFn = [ctx->internalLib newFunctionWithName:@"rbx_present_frag"];
+        ctx->blitMsFragFn = [ctx->internalLib newFunctionWithName:@"rbx_blit_ms_frag"];
+        ctx->blitDepthFragFn = [ctx->internalLib newFunctionWithName:@"rbx_blit_depth_frag"];
+        ctx->blitDepthMsFragFn = [ctx->internalLib newFunctionWithName:@"rbx_blit_depth_ms_frag"];
+        ctx->blitUintFragFn = [ctx->internalLib newFunctionWithName:@"rbx_blit_uint_frag"];
+        ctx->blitSintFragFn = [ctx->internalLib newFunctionWithName:@"rbx_blit_sint_frag"];
         ctx->clearVertFn = [ctx->internalLib newFunctionWithName:@"rbx_clear_vert"];
         ctx->clearFragFloatFn = [ctx->internalLib newFunctionWithName:@"rbx_clear_frag_float"];
         ctx->clearFragUintFn = [ctx->internalLib newFunctionWithName:@"rbx_clear_frag_uint"];
         ctx->clearFragSintFn = [ctx->internalLib newFunctionWithName:@"rbx_clear_frag_sint"];
+        ctx->clearDepthVertFn = [ctx->internalLib newFunctionWithName:@"rbx_clear_depth_vert"];
+        ctx->convertIndicesCompFn = [ctx->internalLib newFunctionWithName:@"rbx_convert_indices_comp"];
+        ctx->packD32S8ToD24S8CompFn = [ctx->internalLib newFunctionWithName:@"rbx_pack_d32s8_to_d24s8_comp"];
+        ctx->packD32S8ToD32S8CompFn = [ctx->internalLib newFunctionWithName:@"rbx_pack_d32s8_to_d32s8_comp"];
+
+        NSError *psoErr = nil;
+        if (ctx->convertIndicesCompFn) {
+            ctx->convertIndicesPso = [ctx->device newComputePipelineStateWithFunction:ctx->convertIndicesCompFn error:&psoErr];
+        }
+        if (ctx->packD32S8ToD24S8CompFn) {
+            ctx->packD32S8ToD24S8Pso = [ctx->device newComputePipelineStateWithFunction:ctx->packD32S8ToD24S8CompFn error:&psoErr];
+        }
+        if (ctx->packD32S8ToD32S8CompFn) {
+            ctx->packD32S8ToD32S8Pso = [ctx->device newComputePipelineStateWithFunction:ctx->packD32S8ToD32S8CompFn error:&psoErr];
+        }
     }
 
     if (ctx->dummyTexture) rbx_metal::TrackResidencyResourceLocked(ctx, ctx->dummyTexture);
@@ -461,10 +700,10 @@ rbx_metal_status_t rbx_metal_device_create(
         }
 
         ctx->caps = caps;
-        ConfigureLayerLocked(ctx, ca_metal_layer);
         if (!InitializeInternalResourcesLocked(ctx)) {
             return RBX_METAL_ERR_INTERNAL;
         }
+        ConfigureLayerLocked(ctx, ca_metal_layer);
         {
             std::lock_guard<std::mutex> lock(ctx->mutex);
             rbx_metal::CommitResidencyIfNeededLocked(ctx, true);
@@ -519,7 +758,18 @@ rbx_metal_status_t rbx_metal_device_create(
                                     usingBlock:^(NSNotification *) {
                 if (!asyncState || asyncState->destroyed.load(std::memory_order_acquire)) return;
                 asyncState->memoryWarningActive.store(true, std::memory_order_release);
-                asyncState->pendingMemoryTrim.store(true, std::memory_order_release);
+                if (!asyncState->pendingMemoryTrim.exchange(true, std::memory_order_acq_rel)) {
+                    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                        if (!asyncState->destroyed.load(std::memory_order_acquire)) {
+                            uint64_t devId = asyncState->selfDeviceId.load(std::memory_order_acquire);
+                            if (devId != 0u) {
+                                rbx_metal_memory_trim(devId, 5u, nullptr);
+                            }
+                        }
+                        asyncState->memoryWarningActive.store(false, std::memory_order_release);
+                        asyncState->pendingMemoryTrim.store(false, std::memory_order_release);
+                    });
+                }
             }];
             if (obsBg) ctx->notificationObservers.push_back(obsBg);
             if (obsFg) ctx->notificationObservers.push_back(obsFg);
@@ -531,6 +781,7 @@ rbx_metal_status_t rbx_metal_device_create(
         {
             std::lock_guard<std::mutex> lock(g_devicesMutex);
             id = g_nextDeviceId++;
+            ctxSp->asyncState->selfDeviceId.store(id, std::memory_order_release);
             g_devices.emplace(id, std::move(ctxSp));
         }
 
@@ -583,9 +834,10 @@ void rbx_metal_device_destroy(rbx_metal_device_t device) {
         }
         if (ctx->asyncState) {
             ctx->asyncState->destroyed.store(true, std::memory_order_release);
-            for (int i = 0; i < 2000 && ctx->asyncState->inFlightHandlers.load(std::memory_order_acquire) > 0u; ++i) {
-                usleep(1000);
-            }
+            std::unique_lock<std::mutex> hlk(ctx->asyncState->handlersMutex);
+            ctx->asyncState->handlersCv.wait_for(hlk, std::chrono::seconds(2), [&] {
+                return ctx->asyncState->inFlightHandlers.load(std::memory_order_acquire) == 0u;
+            });
         }
 
         std::lock_guard<std::mutex> lock(ctx->mutex);
@@ -649,9 +901,15 @@ void rbx_metal_device_destroy(rbx_metal_device_t device) {
         ctx->buffers.clear();
         ctx->depthStencilCache.clear();
         ctx->blitPipelines.clear();
+        ctx->presentPipelines.clear();
+        ctx->clearPipelines.clear();
+        ctx->clearDepthPipelines.clear();
         ctx->deferredResidencyRemovals.clear();
+        rbx_metal::DrainDeferredRetirementsLocked(ctx, true);
         ctx->residencyRefcounts.clear();
         rbx_metal::ReleaseAllHeapsLocked(ctx);
+
+        DetachLayerResidencyLocked(ctx);
 
         if (@available(iOS 18.0, macOS 15.0, *)) {
             if (ctx->residencySet && ctx->queue) {
@@ -662,6 +920,23 @@ void rbx_metal_device_destroy(rbx_metal_device_t device) {
             }
         }
         ctx->residencySet = nil;
+        ctx->convertIndicesPso = nil;
+        ctx->packD32S8ToD24S8Pso = nil;
+        ctx->packD32S8ToD32S8Pso = nil;
+        ctx->convertIndicesCompFn = nil;
+        ctx->packD32S8ToD24S8CompFn = nil;
+        ctx->packD32S8ToD32S8CompFn = nil;
+        ctx->clearDepthVertFn = nil;
+        ctx->clearFragSintFn = nil;
+        ctx->clearFragUintFn = nil;
+        ctx->clearFragFloatFn = nil;
+        ctx->clearVertFn = nil;
+        ctx->blitSintFragFn = nil;
+        ctx->blitUintFragFn = nil;
+        ctx->blitDepthMsFragFn = nil;
+        ctx->blitDepthFragFn = nil;
+        ctx->blitMsFragFn = nil;
+        ctx->presentFragFn = nil;
         ctx->blitFragFn = nil;
         ctx->blitVertFn = nil;
         ctx->internalLib = nil;

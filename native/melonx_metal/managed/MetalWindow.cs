@@ -108,6 +108,10 @@ internal sealed class MetalWindow : IWindow, IDisposable
                 }
             }
 
+            uint targetAspectBits = (!crop.IsStretched && crop.AspectRatioX > 0f && crop.AspectRatioY > 0f)
+                ? BitConverter.SingleToUInt32Bits(crop.AspectRatioX / crop.AspectRatioY)
+                : 0u;
+
             var presentDesc = new RbxMetalPresentDesc
             {
                 Texture = mt.NativeHandle,
@@ -125,18 +129,21 @@ internal sealed class MetalWindow : IWindow, IDisposable
                 // Vertex shaders compile with flip_vert_y = 1, matching Metal top-left origin unless crop.FlipY is set.
                 FlipY = flipY ? (byte)1 : (byte)0,
                 PassthroughColorspace = _colorSpacePassthrough ? (byte)1 : (byte)0,
+                Reserved0 = targetAspectBits,
             };
 
-            if (MetalRhiNative.Present(_device, ref presentDesc, out ulong lastPresentedNs) == (int)RbxMetalStatus.Ok)
+            int presentStatus = MetalRhiNative.Present(_device, ref presentDesc, out ulong lastPresentedNs);
+            _renderer.PipelineImpl.NotifyCommandBufferCommitted();
+            if (presentStatus == (int)RbxMetalStatus.Ok)
             {
                 const ulong FrameIntervalNs = 16_666_667ul;
-                ulong anchor = Math.Max(lastPresentedNs, _targetPresentNs);
-                _targetPresentNs = anchor > 0 ? anchor + FrameIntervalNs : 0ul;
+                _targetPresentNs = lastPresentedNs > 0 ? lastPresentedNs + FrameIntervalNs : 0ul;
             }
         }
         else
         {
             MetalRhiNative.CmdFlush(_device, waitCompleted: 0);
+            _renderer.PipelineImpl.NotifyCommandBufferCommitted();
         }
 
         swapBuffersCallback?.Invoke();
