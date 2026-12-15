@@ -12,6 +12,10 @@ extern "C" void neostation_dolphin_metal4_stats_snapshot(
     uint64_t* render_passes, uint64_t* compute_passes, uint64_t* commits,
     uint64_t* barriers, uint64_t* slot_waits, uint64_t* residency_commits,
     uint64_t* draw_calls);
+extern "C" void neostation_dolphin_metal4_xray_snapshot(
+    uint64_t* depth_free_passes, uint64_t* subrect_passes, uint64_t* subrect_saved_bps,
+    uint64_t* clear_passes, uint64_t* self_heal_splits, uint64_t* next_drawable_us,
+    uint64_t* next_drawable_calls, uint64_t* last_gpu_us);
 
 namespace
 {
@@ -28,6 +32,13 @@ struct DOLMetal4LastCounters
   uint64_t slot_waits = 0;
   uint64_t residency_commits = 0;
   uint64_t draw_calls = 0;
+  uint64_t depth_free_passes = 0;
+  uint64_t subrect_passes = 0;
+  uint64_t subrect_saved_bps = 0;
+  uint64_t clear_passes = 0;
+  uint64_t self_heal_splits = 0;
+  uint64_t next_drawable_us = 0;
+  uint64_t next_drawable_calls = 0;
   uint64_t latched_rp = 0;
   uint64_t latched_cp = 0;
   uint64_t latched_cm = 0;
@@ -35,6 +46,13 @@ struct DOLMetal4LastCounters
   uint64_t latched_sw = 0;
   uint64_t latched_rc = 0;
   uint64_t latched_dc = 0;
+  uint64_t latched_df = 0;
+  uint64_t latched_sr = 0;
+  uint64_t latched_sr_bps = 0;
+  uint64_t latched_clr = 0;
+  uint64_t latched_sh = 0;
+  uint64_t latched_nd_us = 0;
+  uint64_t latched_nd_n = 0;
   double last_window_ms = 0.0;
   bool initialized = false;
 };
@@ -84,8 +102,12 @@ char* neostation_dolphin_performance_snapshot(void)
                                                 &metalfx_upscaling, &frame_gen_active);
     uint64_t rp = 0, cp = 0, cm = 0, br = 0, sw = 0, rc = 0, dc = 0;
     neostation_dolphin_metal4_stats_snapshot(&rp, &cp, &cm, &br, &sw, &rc, &dc);
+    uint64_t df = 0, sr = 0, sr_bps = 0, clr = 0, sh = 0, nd_us = 0, nd_n = 0, last_gpu_us = 0;
+    neostation_dolphin_metal4_xray_snapshot(&df, &sr, &sr_bps, &clr, &sh, &nd_us, &nd_n,
+                                            &last_gpu_us);
     auto& m4 = g_m4_last_counters;
-    if (!m4.initialized || rp < m4.render_passes || dc < m4.draw_calls)
+    if (!m4.initialized || rp < m4.render_passes || dc < m4.draw_calls ||
+        nd_n < m4.next_drawable_calls)
     {
       m4.render_passes = rp;
       m4.compute_passes = cp;
@@ -94,8 +116,17 @@ char* neostation_dolphin_performance_snapshot(void)
       m4.slot_waits = sw;
       m4.residency_commits = rc;
       m4.draw_calls = dc;
+      m4.depth_free_passes = df;
+      m4.subrect_passes = sr;
+      m4.subrect_saved_bps = sr_bps;
+      m4.clear_passes = clr;
+      m4.self_heal_splits = sh;
+      m4.next_drawable_us = nd_us;
+      m4.next_drawable_calls = nd_n;
       m4.latched_rp = m4.latched_cp = m4.latched_cm = m4.latched_br = 0;
       m4.latched_sw = m4.latched_rc = m4.latched_dc = 0;
+      m4.latched_df = m4.latched_sr = m4.latched_sr_bps = m4.latched_clr = 0;
+      m4.latched_sh = m4.latched_nd_us = m4.latched_nd_n = 0;
       m4.last_window_ms = timestamp;
       m4.initialized = true;
     }
@@ -110,6 +141,13 @@ char* neostation_dolphin_performance_snapshot(void)
       m4.latched_sw = sw - m4.slot_waits;
       m4.latched_rc = rc - m4.residency_commits;
       m4.latched_dc = dc - m4.draw_calls;
+      m4.latched_df = df - m4.depth_free_passes;
+      m4.latched_sr = sr - m4.subrect_passes;
+      m4.latched_sr_bps = sr_bps - m4.subrect_saved_bps;
+      m4.latched_clr = clr - m4.clear_passes;
+      m4.latched_sh = sh - m4.self_heal_splits;
+      m4.latched_nd_us = nd_us - m4.next_drawable_us;
+      m4.latched_nd_n = nd_n - m4.next_drawable_calls;
       m4.render_passes = rp;
       m4.compute_passes = cp;
       m4.commits = cm;
@@ -117,6 +155,13 @@ char* neostation_dolphin_performance_snapshot(void)
       m4.slot_waits = sw;
       m4.residency_commits = rc;
       m4.draw_calls = dc;
+      m4.depth_free_passes = df;
+      m4.subrect_passes = sr;
+      m4.subrect_saved_bps = sr_bps;
+      m4.clear_passes = clr;
+      m4.self_heal_splits = sh;
+      m4.next_drawable_us = nd_us;
+      m4.next_drawable_calls = nd_n;
       m4.last_window_ms = timestamp;
     }
     const uint64_t d_rp = m4.latched_rp;
@@ -126,6 +171,21 @@ char* neostation_dolphin_performance_snapshot(void)
     const uint64_t d_sw = m4.latched_sw;
     const uint64_t d_rc = m4.latched_rc;
     const uint64_t d_dc = m4.latched_dc;
+    const uint64_t d_df = m4.latched_df;
+    const uint64_t d_sr = m4.latched_sr;
+    const uint64_t d_sr_bps = m4.latched_sr_bps;
+    const uint64_t d_clr = m4.latched_clr;
+    const uint64_t d_sh = m4.latched_sh;
+    const double nd_ms = m4.latched_nd_n > 0
+                             ? (static_cast<double>(m4.latched_nd_us) /
+                                (static_cast<double>(m4.latched_nd_n) * 1000.0))
+                             : 0.0;
+    const double sr_saved_pct = d_sr > 0
+                                    ? (static_cast<double>(d_sr_bps) /
+                                       (static_cast<double>(d_sr) * 100.0))
+                                    : 0.0;
+    const double gpu_ms =
+        last_gpu_us > 0 ? (static_cast<double>(last_gpu_us) / 1000.0) : -1.0;
 
     auto& sys = Core::System::GetInstance();
     const auto& perf = sys.GetPerfMetrics();
@@ -161,6 +221,13 @@ char* neostation_dolphin_performance_snapshot(void)
       @"m4SlotWaits": @(d_sw),
       @"m4ResidencyCommits": @(d_rc),
       @"m4DrawCalls": @(d_dc),
+      @"m4GpuMs": DOLPerformanceNumber(gpu_ms),
+      @"m4NextDrawableMs": DOLPerformanceNumber(nd_ms),
+      @"m4DepthFreePasses": @(d_df),
+      @"m4SubRectPasses": @(d_sr),
+      @"m4SubRectSavedPct": DOLPerformanceNumber(sr_saved_pct),
+      @"m4ClearPasses": @(d_clr),
+      @"m4SelfHealSplits": @(d_sh),
     };
     NSData* encoded = [NSJSONSerialization dataWithJSONObject:snapshot options:0 error:nil];
     NSString* json = encoded ? [[NSString alloc] initWithData:encoded encoding:NSUTF8StringEncoding] : nil;

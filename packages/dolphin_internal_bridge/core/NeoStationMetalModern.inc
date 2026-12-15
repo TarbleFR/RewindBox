@@ -104,6 +104,9 @@ MRCOwned<id> Metal4CreateRenderEncoderDirect(id cb4, id d4, id<MTLBuffer> visibi
 void Metal4RecordComputePass();
 void Metal4RecordBarrier();
 void Metal4RecordDrawCall();
+void Metal4RecordPassTraits(bool depth_free, bool is_clear, u32 rt_w, u32 rt_h, u32 fb_w,
+                            u32 fb_h);
+void Metal4RecordSelfHealSplit();
 
 // Safe CAMetalLayer helpers: avoid redundant CoreAnimation surface reconfigurations
 // when device, pixel format, and drawable size already match.
@@ -896,6 +899,7 @@ struct Metal4CommitFeedbackState
   std::function<void(bool had_error, double gpu_start, double gpu_end)> user_cb;
   std::atomic<int>* inflight_feedbacks = nullptr;
   std::atomic<u64>* completed_tick = nullptr;
+  std::atomic<u64>* last_gpu_us = nullptr;
   std::mutex* wait_mtx = nullptr;
   std::condition_variable* wait_cv = nullptr;
   u64 tick = 0;
@@ -915,6 +919,14 @@ static void AttachMetal4CommitFeedback(MTL4CommitOptions* opts,
     const bool had_error = (fb && [fb error] != nil);
     const double g_start = fb ? [fb GPUStartTime] : 0.0;
     const double g_end = fb ? [fb GPUEndTime] : 0.0;
+    if (state->last_gpu_us && g_end > g_start)
+    {
+      const double gpu_ms = (g_end - g_start) * 1000.0;
+      if (std::isfinite(gpu_ms) && gpu_ms > 0.0 && gpu_ms < 250.0)
+      {
+        state->last_gpu_us->store(static_cast<u64>(gpu_ms * 1000.0), std::memory_order_relaxed);
+      }
+    }
     if (state->user_cb)
       state->user_cb(had_error, g_start, g_end);
     if (state->completed_tick && state->tick > 0)
@@ -987,6 +999,15 @@ struct Metal4ContextState
   std::atomic<u64> stats_slot_waits{0};
   std::atomic<u64> stats_residency_commits{0};
   std::atomic<u64> stats_draw_calls{0};
+  std::atomic<u64> stats_depth_free_passes{0};
+  std::atomic<u64> stats_subrect_passes{0};
+  std::atomic<u64> stats_subrect_saved_bps{0};
+  std::atomic<u64> stats_clear_passes{0};
+  std::atomic<u64> stats_self_heal_splits{0};
+  std::atomic<u64> stats_next_drawable_us{0};
+  std::atomic<u64> stats_next_drawable_calls{0};
+  std::atomic<u64> stats_last_gpu_us{0};
+  u32 gpu_sample_counter = 0;
 
   // 4 MiB shared write-combined resident inline uniform ring (replaces set*Bytes).
   MRCOwned<id<MTLBuffer>> inline_ring_buf;
@@ -1101,6 +1122,30 @@ extern "C" void neostation_dolphin_metal4_stats_snapshot(
   if (draw_calls) *draw_calls = ctx.stats_draw_calls.load(std::memory_order_relaxed);
 }
 
+extern "C" void neostation_dolphin_metal4_xray_snapshot(
+    uint64_t* depth_free_passes, uint64_t* subrect_passes, uint64_t* subrect_saved_bps,
+    uint64_t* clear_passes, uint64_t* self_heal_splits, uint64_t* next_drawable_us,
+    uint64_t* next_drawable_calls, uint64_t* last_gpu_us)
+{
+  const auto& ctx = GetMetal4();
+  if (depth_free_passes)
+    *depth_free_passes = ctx.stats_depth_free_passes.load(std::memory_order_relaxed);
+  if (subrect_passes)
+    *subrect_passes = ctx.stats_subrect_passes.load(std::memory_order_relaxed);
+  if (subrect_saved_bps)
+    *subrect_saved_bps = ctx.stats_subrect_saved_bps.load(std::memory_order_relaxed);
+  if (clear_passes)
+    *clear_passes = ctx.stats_clear_passes.load(std::memory_order_relaxed);
+  if (self_heal_splits)
+    *self_heal_splits = ctx.stats_self_heal_splits.load(std::memory_order_relaxed);
+  if (next_drawable_us)
+    *next_drawable_us = ctx.stats_next_drawable_us.load(std::memory_order_relaxed);
+  if (next_drawable_calls)
+    *next_drawable_calls = ctx.stats_next_drawable_calls.load(std::memory_order_relaxed);
+  if (last_gpu_us)
+    *last_gpu_us = ctx.stats_last_gpu_us.load(std::memory_order_relaxed);
+}
+
 void Metal::Metal4RecordComputePass()
 {
   GetMetal4().stats_compute_passes.fetch_add(1, std::memory_order_relaxed);
@@ -1114,6 +1159,32 @@ void Metal::Metal4RecordBarrier()
 void Metal::Metal4RecordDrawCall()
 {
   GetMetal4().stats_draw_calls.fetch_add(1, std::memory_order_relaxed);
+}
+
+void Metal::Metal4RecordPassTraits(bool depth_free, bool is_clear, u32 rt_w, u32 rt_h, u32 fb_w,
+                                   u32 fb_h)
+{
+  auto& ctx = GetMetal4();
+  if (depth_free)
+    ctx.stats_depth_free_passes.fetch_add(1, std::memory_order_relaxed);
+  if (is_clear)
+    ctx.stats_clear_passes.fetch_add(1, std::memory_order_relaxed);
+  if (rt_w > 0 && rt_h > 0 && fb_w > 0 && fb_h > 0 && (rt_w < fb_w || rt_h < fb_h))
+  {
+    const u64 fb_area = static_cast<u64>(fb_w) * fb_h;
+    const u64 rt_area = static_cast<u64>(rt_w) * rt_h;
+    if (fb_area > rt_area)
+    {
+      const u64 saved_bps = ((fb_area - rt_area) * 10000ULL) / fb_area;
+      ctx.stats_subrect_passes.fetch_add(1, std::memory_order_relaxed);
+      ctx.stats_subrect_saved_bps.fetch_add(saved_bps, std::memory_order_relaxed);
+    }
+  }
+}
+
+void Metal::Metal4RecordSelfHealSplit()
+{
+  GetMetal4().stats_self_heal_splits.fetch_add(1, std::memory_order_relaxed);
 }
 
 bool Metal::IsMetal4Active()
@@ -1213,6 +1284,15 @@ bool Metal::Metal4Init(id<MTLDevice> device)
       ctx.stats_slot_waits.store(0, std::memory_order_relaxed);
       ctx.stats_residency_commits.store(0, std::memory_order_relaxed);
       ctx.stats_draw_calls.store(0, std::memory_order_relaxed);
+      ctx.stats_depth_free_passes.store(0, std::memory_order_relaxed);
+      ctx.stats_subrect_passes.store(0, std::memory_order_relaxed);
+      ctx.stats_subrect_saved_bps.store(0, std::memory_order_relaxed);
+      ctx.stats_clear_passes.store(0, std::memory_order_relaxed);
+      ctx.stats_self_heal_splits.store(0, std::memory_order_relaxed);
+      ctx.stats_next_drawable_us.store(0, std::memory_order_relaxed);
+      ctx.stats_next_drawable_calls.store(0, std::memory_order_relaxed);
+      ctx.stats_last_gpu_us.store(0, std::memory_order_relaxed);
+      ctx.gpu_sample_counter = 0;
 
       bool slots_ok = true;
       for (int i = 0; i < Metal4ContextState::kSlotCount; ++i)
@@ -1981,7 +2061,13 @@ MRCOwned<id<CAMetalDrawable>> Metal::NextDrawable(CAMetalLayer* layer)
     return nullptr;
   @autoreleasepool
   {
+    const double t0 = CACurrentMediaTime();
     id<CAMetalDrawable> drawable = [layer nextDrawable];
+    const double dt = CACurrentMediaTime() - t0;
+    auto& ctx = GetMetal4();
+    if (dt >= 0.0 && dt < 1.0)
+      ctx.stats_next_drawable_us.fetch_add(static_cast<u64>(dt * 1e6), std::memory_order_relaxed);
+    ctx.stats_next_drawable_calls.fetch_add(1, std::memory_order_relaxed);
     return drawable ? MRCRetain(drawable) : nullptr;
   }
 }
@@ -2194,14 +2280,16 @@ u64 Metal::Metal4CommitBatch(
       Metal4CommitResidencyIfNeeded();
 
       const u64 tick = ctx.timeline_seq.fetch_add(1, std::memory_order_acq_rel) + 1;
+      const bool sample_gpu_time = (drawable != nil) && ((++ctx.gpu_sample_counter & 31u) == 0u);
       MRCOwned<MTL4CommitOptions*> opts;
-      if (on_done)
+      if (on_done || sample_gpu_time)
       {
         opts = MRCTransfer([MTL4CommitOptions new]);
         auto fb_state = std::make_shared<Metal4CommitFeedbackState>();
         fb_state->user_cb = std::move(on_done);
         fb_state->inflight_feedbacks = &ctx.inflight_feedbacks;
         fb_state->completed_tick = &ctx.completed_tick;
+        fb_state->last_gpu_us = sample_gpu_time ? &ctx.stats_last_gpu_us : nullptr;
         fb_state->wait_mtx = &ctx.wait_mtx;
         fb_state->wait_cv = &ctx.wait_cv;
         fb_state->tick = tick;

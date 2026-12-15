@@ -301,6 +301,26 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         self.assertIn('if (need_depth_free && !Core::IsCPUThread()', patch_src)
         self.assertIn('last_window_ms', perf)
         self.assertIn('neostation_dolphin_last_frame_sample', perf)
+        for token in (
+            'm4GpuMs',
+            'm4NextDrawableMs',
+            'm4DepthFreePasses',
+            'm4SubRectPasses',
+            'm4SubRectSavedPct',
+            'm4ClearPasses',
+            'm4SelfHealSplits',
+        ):
+            self.assertIn(token, perf)
+        self.assertIn('neostation_dolphin_metal4_xray_snapshot', modern)
+        self.assertIn('Metal4RecordPassTraits', modern)
+        self.assertIn('Metal4RecordSelfHealSplit', modern)
+        self.assertIn('kMaxEfbSlots = 64u', patch_src)
+        self.assertIn('has_clear_rect', patch_src)
+        self.assertIn('m_has_enqueued', patch_src)
+        self.assertIn('template <typename InputCallback>', patch_src)
+        self.assertIn('Branchless ARM64 CSET/CSEL', patch_src)
+        self.assertIn('u16vec4 src8', patch_src)
+        self.assertNotIn('cand_w) * cand_h * 4ULL <= static_cast<u64>(fb_w) * fb_h * 3ULL', patch_src)
         netplay = (ROOT / 'packages/dolphin_internal_bridge/core/NeoStationNetPlay.inc').read_text(
             encoding='utf-8')
         self.assertIn('neostation_dolphin_netplay_is_active', netplay)
