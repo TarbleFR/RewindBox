@@ -12,26 +12,26 @@
   "upstreamRevision": "7cac54161659421ed95c2cd1c0b0746539a4cd38",
   "dolphinEngineRepository": "https://github.com/dolphin-emu/dolphin.git",
   "dolphinEngineRevision": "0678b22da67efe193456c79b27a3922a826d7047",
-  "payloadFingerprint": "acfe2ed1832c8ba9fba9585ba40812e053a5aac2a9563da0594d41615c63339e",
+  "payloadFingerprint": "9a748048576084d440202fe9519e8db21775e5bb12ed7ec2d7e9d9699f559dd0",
   "origin": {
-    "run": 49496414368,
+    "run": 49549533435,
     "attempt": 1,
-    "artifact": 16859206362,
-    "name": "DolphinCore-AchievementTranslation-0082190789699ce409b68d2a27aa04d00f65f0d4",
-    "bytes": 12739002,
-    "sha256": "62909c7609c6893ad2972a5148ca4a20f84f61105e2d712f29b3b1768e7f0a72",
-    "expiresAt": "2026-12-29T08:34:05Z",
+    "artifact": 16884996330,
+    "name": "DolphinCore-AchievementTranslation-ef604e9d72dad28e9acfa76ce005efcbdda12f61",
+    "bytes": 12740478,
+    "sha256": "353e5af8a000ce18ccda0ca97640377c9ff595d96033299c3afe08d82fd4eb76",
+    "expiresAt": "2026-12-29T13:27:42Z",
     "workflow": ".github/workflows/achievement-translation-dolphin.yml",
-    "job": 152375462423,
+    "job": 152559723643,
     "jobName": "Build Dolphin Core arm64",
-    "source": "0082190789699ce409b68d2a27aa04d00f65f0d4",
-    "tree": "4551d8f65bbd8969a340bbf47e71e92bccd769a9"
+    "source": "ef604e9d72dad28e9acfa76ce005efcbdda12f61",
+    "tree": "5590b1c16afc5876bdb2f66394bbf743afd946a1"
   },
   "binary": {
     "architecture": "arm64",
     "minimumOS": "17.4.0",
-    "bytes": 25371128,
-    "sha256": "129d7250e28e0a70800bb20cf4bce11a1e922c1b1756d0bdff2b8ffb527e3756",
+    "bytes": 25363832,
+    "sha256": "459e03857e88c98ba2cfe07fe0a12cdaede9e4f0867deb55a2e1f39f399e34ca",
     "weakFrameworks": [
       "/System/Library/Frameworks/MetalFX.framework/MetalFX"
     ],
@@ -40,21 +40,21 @@
     "useRetroAchievements": true
   },
   "sourceInputs": {
-    "build-utils/patch_dolphin_internal_core_v2.py": "c55c56f126c5de7722e0289a27358abc191f9e7d01a867cedb3719b807290f86",
+    "build-utils/patch_dolphin_internal_core_v2.py": "acd1ae454f1fba6a7a98e4e05f8f3738f2e511b82d5144c1f5dcf28500cf1436",
     "packages/dolphin_internal_bridge/core/NeoStationAchievementPresentation.inc": "8402b3b8600a6b95ac71582023257eca506f223933ff4ca8994ace7560228980",
     "packages/dolphin_internal_bridge/core/NeoStationAchievementSession.inc": "d64962606b9205b38d3a00ba06626cd3b5140581b00128812d6b2f3a4dccb9e0",
-    "packages/dolphin_internal_bridge/core/NeoStationMetalModern.inc": "8ec78509d48543185dd814b7550083af7795e3ba44f6be4061e8f4ace1192b3a",
+    "packages/dolphin_internal_bridge/core/NeoStationMetalModern.inc": "822a7929ff83ec335589017b43d384c7ef5036b5730d3722c323141ece90afe5",
     "packages/dolphin_internal_bridge/core/NeoStationNetPlay.inc": "53a628d8ecdde815d5ac500326814b9c12d85a8b90fc6d52e4f35801abd4f1bc",
-    "packages/dolphin_internal_bridge/core/NeoStationPerformance.inc": "7f5ff086f3a5181bf2623b64152b94fa5dc33d743f1d9ca74f34327ee648ebe6",
+    "packages/dolphin_internal_bridge/core/NeoStationPerformance.inc": "4ba0ac4c5077e703bbf6aff526a025accb324efdae6414dba3c26dcb23fd8e3b",
     "packages/dolphin_internal_bridge/core/NeoStationSavestates.inc": "b65ffe87f347d579314316d09980a7d9ee6a3a016045c839f71eb8cd7637df20",
     "packages/dolphin_internal_bridge/core/NeoStationSession.inc": "a94837cec4799e524047a63da6dc261457bba16a52f7f5b5e06b12e71fd353a9",
     "packages/dolphin_internal_bridge/core/NeoStationStateCompression.inc": "99810629d90591bbd0dd614e77b283a75c2f3332e29ab0d1a938e34305d61780"
   },
   "replaces": {
-    "source": "139195c0ccc5239b5a95b287c2006cbb7408da0d",
-    "run": 49423742356,
-    "artifact": 16826920603,
-    "payloadFingerprint": "d1795ae688dcd8e519a16f1bda18cfcf3ef7cd02ed4f7d1cc6735d129e7ae5e7"
+    "source": "0082190789699ce409b68d2a27aa04d00f65f0d4",
+    "run": 49496414368,
+    "artifact": 16859206362,
+    "payloadFingerprint": "acfe2ed1832c8ba9fba9585ba40812e053a5aac2a9563da0594d41615c63339e"
   },
-  "note": "Verified standalone arm64 Dolphin Core built on Xcode 26.3 with -mcpu=apple-a12 and ThinLTO (run 49496414368, job 152375462423, source 0082190789699ce409b68d2a27aa04d00f65f0d4, upstream Dolphin 2609.0 0678b22da67efe193456c79b27a3922a826d7047): 6-axis Apple Silicon optimization batch on top of 139195c0c: (1) iOS compiler ISA upgraded from -march=armv8-a+crc to -mcpu=apple-a12 (ARMv8.3-A + hardware LSE atomics + FP16/RDM/LRCPC, minOS 17.4); (2) ArmCPUDetect detects hw.optional.arm.FEAT_AFP (bAFP) via sysctlbyname on Apple Silicon (removing JitArm64::FloatCompare double fallback on A16/A17/A18 Pro) and Common/Hash calls GetHash64_ARMv8_CRC32 directly; (3) bit-exact ARM64 NEON vectorization of DSP HLE AXVoice MixAdd and AXWii volume ramp for single-core RA CPU relief; (4) VertexManagerBase passes PortableVertexDeclaration by const-ref, TextureCacheBase::BindTextures removes duplicate SetTexture/SetSamplerState virtual calls, and m_texture_pool keeps 80 MiB / 300f warm retention; (5) MTLStateTracker + NeoStationMetalModern add self-healing per-slot TBDR sub-rect renderTargetWidth/Height confinement on EFB Load passes (aligned to 32px tiles, composing with DepthFree to cut bloom/blur DRAM traffic 75-93%), 4 MiB inline uniform ring, 8 MiB/96/120 residency removal batching, and CAMetalLayer framebufferOnly=YES (AFBC); (6) MTLGfx uses explicit MSL 3.1 + MTLMathModeFast MTLCompileOptions and MTLTexture uses untracked hazard tracking on Metal 4 temp upload buffers. Preserves 4x IR (2560x2112), EFB accuracy, RetroAchievements single-core policy, Dolphin/2609.0 UA, NetPlay ABI 1, and 0 Wiimmfi. Physical performance on iPhone 16 Pro Max not yet measured."
+  "note": "Verified standalone arm64 Dolphin Core built on Xcode 26.3 with -mcpu=apple-a12 and ThinLTO (run 49549533435, job 152559723643, source ef604e9d72dad28e9acfa76ce005efcbdda12f61, upstream Dolphin 2609.0 0678b22da67efe193456c79b27a3922a826d7047): multi-axis Metal 4 TBDR + GPU shader + Single-Core CPU/JIT/Audio + X-ray telemetry batch on top of 008219078: (1) Metal 4 TBDR: fixed mid-frame thrashing of RotateDepthFreeLearningFrame() by moving rotation to once-per-frame in PresentBackbuffer(), widened slot learning to 64 slots (u64 bitmask, 600-frame decay for DepthFree only without wiping SubRect), removed the <=75% SubRect gate (< fb_w/fb_h now unlocks 2432x1824 -18% and 2560x1824 -13.6% TBDR Load/Store across all MKW EFB passes), enabled exact 32px-aligned SubRect on MTLLoadActionClear passes via PendingClear::clear_rect with decoupled mid-pass self-heal, and stopped DepthFree splits from poisoning slot bounds to full FB; (2) Apple Silicon GPU shaders: bit-exact u16vec4 bit-packing + reciprocal multiply for Metal RGB8<->RGBA6 reinterpret and u16vec3/u16vec4 shifts for RGB565/RGB5A3 fast_float_copy (0/256 oracle errors); (3) Single-Core CPU/JIT/Audio: branchless CSET/CSEL JitArm64::FloatCompare (0 branches vs 6, 0/12 oracle errors), templatized AXVoice::ResampleAudio (zero std::function indirect calls), bit-exact idle MixerFifo skip (skips 10-11 silent mixers), and value-change dirty guards in PixelShaderManager & VertexShaderManager; (4) Passive X-ray telemetry: m4GpuMs (1/32 commit feedback), m4NextDrawableMs, m4DepthFreePasses, m4SubRectPasses, m4SubRectSavedPct, m4ClearPasses, and m4SelfHealSplits. Preserves 4x IR (2560x2112), EFB accuracy, RetroAchievements single-core policy, Dolphin/2609.0 UA, NetPlay ABI 1, and 0 Wiimmfi. Physical performance on iPhone 16 Pro Max not yet measured."
 }
