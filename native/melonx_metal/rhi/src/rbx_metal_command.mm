@@ -926,7 +926,7 @@ id<MTLTexture> GetOrCreateRetypedViewLocked(
     uint8_t expectedTexType,
     bool isSampled) {
     if (!srcTex || expectedTexType >= 10u) return nil;
-    id<MTLTexture> *cache = isSampled ? rec.sampledRetypedViews : rec.retypedViews;
+    __strong id<MTLTexture> *cache = isSampled ? rec.sampledRetypedViews : rec.retypedViews;
     if (cache[expectedTexType] != nil) {
         return cache[expectedTexType];
     }
@@ -1026,6 +1026,8 @@ static void FlushDirtyFallbackForBufferLocked(
 } // namespace
 
 extern "C" {
+
+static bool IsSignedIntegerClearFormat(uint32_t fmt);
 
 rbx_metal_status_t rbx_metal_cmd_begin_render_pass(
     rbx_metal_device_t device,

@@ -3374,7 +3374,7 @@ int main() {
         rbx_metal_texture_destroy(dev, tb22_2);
         rbx_metal_buffer_destroy(dev, buf22c);
         CHECK(rbx_metal_get_memory_stats(dev, &m22_1) == RBX_METAL_OK, "22c m1 failed");
-        CHECK(m22_1.buffers_bytes <= m22_0.buffers_bytes, "22c unused buffer memory leaked");
+        CHECK(m22_1.shared_buffers_bytes <= m22_0.shared_buffers_bytes, "22c unused buffer memory leaked");
 
         rbx_metal_sampler_desc_t sd22{};
         sd22.max_anisotropy = 1.0f;

@@ -2265,7 +2265,7 @@ rbx_metal_status_t rbx_metal_compute_pipeline_create(
         uint64_t tgTotal = static_cast<uint64_t>(std::max(1u, tgX)) *
                            static_cast<uint64_t>(std::max(1u, tgY)) *
                            static_cast<uint64_t>(std::max(1u, tgZ));
-        NSUInteger maxDevThreads = std::max<NSUInteger>(1u, [mtlDev maxTotalThreadsPerThreadgroup]);
+        NSUInteger maxDevThreads = std::max<NSUInteger>(1u, [mtlDev maxThreadsPerThreadgroup].width);
         cp.maxTotalThreadsPerThreadgroup = std::min<NSUInteger>(static_cast<NSUInteger>(tgTotal), maxDevThreads);
         NSMutableArray<id<MTLBinaryArchive>> *nsReadArchives = nil;
         if (!readArchives.empty()) {
