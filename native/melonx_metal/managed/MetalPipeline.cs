@@ -610,7 +610,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             }
 
             EndActiveRenderPass();
-            if (!EnsureExpandedNonIndexedBuffer(_topology, firstVertex, vertexCount, out ulong loopBuf, out int loopCount, out RbxMetalPrimitive loopPrim))
+            if (!EnsureExpandedNonIndexedBuffer(_topology, firstVertex, vertexCount, out ulong loopBuf, out ulong loopOffset, out int loopCount, out RbxMetalPrimitive loopPrim))
             {
                 return;
             }
@@ -621,7 +621,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 (uint)loopPrim,
                 1u,
                 loopBuf,
-                0ul,
+                loopOffset,
                 (uint)loopCount,
                 (uint)instanceCount,
                 0,
@@ -1714,27 +1714,29 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         int firstVertex,
         int vertexCount,
         out ulong outBuffer,
+        out ulong outOffset,
         out int outCount,
         out RbxMetalPrimitive outPrim)
     {
         outBuffer = 0;
+        outOffset = 0;
         outPrim = topology == PrimitiveTopology.LineLoop ? RbxMetalPrimitive.Line : RbxMetalPrimitive.Triangle;
         int maxCount = GetExpandedIndexCount(topology, vertexCount);
         outCount = 0;
         if (maxCount <= 0) return false;
-        ulong maxBytes = (ulong)maxCount * 4ul;
-        if (!EnsureScratchIndexBuffer(maxBytes)) return false;
 
         uint[] indices = EnsureScratchExp(maxCount);
         outCount = FillExpandedIndices(topology, null, firstVertex, vertexCount, false, 0u, indices);
         if (outCount <= 0) return false;
 
         ulong bytes = (ulong)outCount * 4ul;
+        if (!AllocScratchIndexSlice(bytes, out ulong dstBuf, out ulong dstOff)) return false;
         fixed (uint* p = indices)
         {
-            MetalRhiNative.BufferWrite(_device, _scratchIndexHandle, 0ul, (nint)p, bytes);
+            MetalRhiNative.BufferWrite(_device, dstBuf, dstOff, (nint)p, bytes);
         }
-        outBuffer = _scratchIndexHandle;
+        outBuffer = dstBuf;
+        outOffset = dstOff;
         return true;
     }
 
