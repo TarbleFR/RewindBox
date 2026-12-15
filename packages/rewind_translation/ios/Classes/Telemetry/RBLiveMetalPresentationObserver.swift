@@ -74,6 +74,7 @@ internal final class RBLiveMetalPresentationObserver: @unchecked Sendable {
         }
 
         if let drawable {
+            #if !targetEnvironment(simulator)
             drawable.addPresentedHandler { [weak self] presentedDrawable in
                 guard let self else { return }
                 let ts = presentedDrawable.presentedTime
@@ -95,6 +96,9 @@ internal final class RBLiveMetalPresentationObserver: @unchecked Sendable {
                 }
                 self.lock.unlock()
             }
+            #else
+            _ = drawable
+            #endif
         }
     }
 

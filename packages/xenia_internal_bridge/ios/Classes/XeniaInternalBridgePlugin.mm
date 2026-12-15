@@ -368,6 +368,16 @@ static XeniaPadState XeniaMergePads(const XeniaPadState& a, const XeniaPadState&
 }
 
 - (void)dealloc {
+  [_overlayTimer invalidate];
+  _overlayTimer = nil;
+  [_liveTelemetryTimer invalidate];
+  _liveTelemetryTimer = nil;
+  if (_liveTelemetryGeneration != 0) {
+    RBLiveTelemetryEndSession(_liveTelemetryGeneration);
+    _liveTelemetryGeneration = 0;
+  }
+  [_input invalidate];
+  _input = nil;
   [self.translationSession invalidate];
   [NSNotificationCenter.defaultCenter removeObserver:self];
   [_monitor invalidate];
@@ -537,10 +547,6 @@ static XeniaPadState XeniaMergePads(const XeniaPadState& a, const XeniaPadState&
     _input = [CADisplayLink displayLinkWithTarget:self selector:@selector(pollInput)];
     [_input addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
   }
-}
-
-- (void)dealloc {
-  [self stopInput];
 }
 
 - (void)stopInput {
