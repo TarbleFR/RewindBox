@@ -221,7 +221,12 @@ class Recipe(unittest.TestCase):
         # gated by steps.engines.outputs.beetle_metal == 'true': download-engine, verify-engine, embed-engine + notices)
         # and added 'BeetleMetal-native-identity.json': [] to ENGINE_HELPERS in the version step; a manifest without
         # components.beetle_metal runs none of those steps and validates byte for byte as before (a80c27db...).
-        self.assertEqual(hashlib.sha256(reduced.encode()).hexdigest(), '7cff3693e69f8e4324bc028679fdae26164781cf23c6b78720434e62e9749b40')
+        # 15 December 2026: simplified standard-delivery.yml and aligned engines on the same recipe (removed retired
+        # KartPad/Dusklight/internal-VPN checks, unified pinned engines into prepare-engines and embed-engines,
+        # parallelized republish-prepare, merged S2Arm/libretro helper configuration into Configure release host to cut
+        # two redundant pod install runs, moved RPCS3 CORE existence check after install-rpcs3, and routed intermediate
+        # store-only packaging before seal through standard_delivery.py package).
+        self.assertEqual(hashlib.sha256(reduced.encode()).hexdigest(), '388150bec57232afd92c0ac9aede90b049dc06f9d8712aa195a17cf0cdf8e3b1')
         self.assertLess(workflow.index(names[3]), workflow.index('    - name: Compile Release device binary'))
         self.assertLess(workflow.index('neostation-fast-xcodebuild.log"\n', workflow.index('    - name: Compile Release device binary')),
                         workflow.index(names[4]))

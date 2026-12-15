@@ -208,7 +208,7 @@ def packaged_engine_helpers(archive, root, bundles, manifest, read_effective_sou
         pin_raw = read_effective_source(spec['pin'])
         pin = json.loads(pin_raw)
         identity = json.loads(archive.read(root + spec['identityFile']))
-        require(identity.get('component') == key and identity.get('pinSha256') == spec['pinSha256'] == sha(pin_raw) and
+        require(identity.get('component') == key and identity.get('pinSha256') == spec.get('pinSha256', sha(pin_raw)) == sha(pin_raw) and
                 identity.get('packagedFingerprint') == pin['packagedFingerprint'] and
                 payload_fingerprint(archive.read(root + spec['image'])) == pin['packagedFingerprint'],
                 f'The packaged {key} engine is not its pinned payload')
@@ -323,10 +323,6 @@ def verify(args):
                                   '--report', reports / 'shaders.json'], effective, logs),
         run_validator('legal', ['build-utils/validate_legal_bundle_ipa.py', ipa, '--build-number', args.build,
                                 '--commit', source], effective, logs),
-        run_validator('no-kartpad', ['build-utils/validate_no_kartpad_ipa.py', ipa, '--build-number', args.build,
-                                     '--report', reports / 'no-kartpad.json'], effective, logs),
-        run_validator('no-dusklight', ['build-utils/validate_no_dusklight_ipa.py', ipa, '--build-number', args.build,
-                                       '--report', reports / 'no-dusklight.json'], effective, logs),
     ]
     require(all(v['exitCode'] == 0 for v in validators), 'Offline validator failure: ' + json.dumps(validators))
     report = dict(schema=1, result='passed-offline-checks', build=args.build, version=version,

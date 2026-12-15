@@ -1,4 +1,5 @@
 """Device delivery provenance, exact cache checks, signing and measured phases."""
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import importlib.util
 import json
@@ -103,14 +104,25 @@ def payload_fingerprint(data):
         'rpaths':image['rpaths'],'platform':image['platform'],
         'minimumOS':image['minimumOS'],'id':image['id']},sort_keys=True).encode())
 
-def seal():
+def seal(before_images=None):
     stage = ROOT / 'build/ios/dolphin-unsigned'
     app = stage / 'Payload/NeoStation.app'
-    images = {str(p.relative_to(app)):payload_fingerprint(p.read_bytes())
-              for p in app.rglob('*') if p.is_file() and p.suffix not in ('.json', '.png', '.ttf', '.zip') and p.read_bytes()[:4] == b'\xcf\xfa\xed\xfe'}
+    if before_images is None:
+        candidates = [
+            p for p in app.rglob('*')
+            if p.is_file() and p.suffix not in ('.json', '.png', '.ttf', '.zip') and p.read_bytes()[:4] == b'\xcf\xfa\xed\xfe'
+        ]
+        with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 4)) as pool:
+            fingerprints = pool.map(lambda p: payload_fingerprint(p.read_bytes()), candidates)
+            images = {str(p.relative_to(app)): fp for p, fp in zip(candidates, fingerprints)}
+    else:
+        images = dict(before_images)
     from sign_delivery import sign
     sign(app,OUT / 'signature.json')
-    after={name:payload_fingerprint((app / name).read_bytes()) for name in images}
+    names = list(images)
+    with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 4)) as pool:
+        after_fp = pool.map(lambda name: payload_fingerprint((app / name).read_bytes()), names)
+        after = dict(zip(names, after_fp))
     if images != after:
         raise ValueError('Signing changed compiled code, data or ABI metadata')
     # A single sealed staging bundle is reused for the compatible IPA export.

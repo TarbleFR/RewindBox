@@ -225,8 +225,12 @@ les IPA de test ne se compilent que dans `TarbleFR/RewindBox` ; ailleurs, seule 
   contenu sont ceux de l'original.
 - **Contrôles conservés de la 610** : base authentifiée, contrat source, composants, installation et
   ABI du Core RPCS3, Dolphin/ARMSX2, libretro, MeloNX, signature, inventaire des images, validateurs,
-  chiffrement, 4 pièces, rétention 14 jours ; ajoutés : KartPad/Dusklight en CI, dépendances Pods de
-  `rpcs3_internal_bridge`, `DELIVERY_RECIPIENT` obligatoire (sinon repli silencieux sur la clé 422).
+  chiffrement, 4 pièces, rétention 14 jours ; dépendances Pods de `rpcs3_internal_bridge`,
+  `DELIVERY_RECIPIENT` obligatoire (sinon repli silencieux sur la clé 422).
+- **Allégement et alignement des moteurs (15 décembre 2026)** :
+  - Suppression des vérifications héritées de composants définitivement absents de l'application (`validate_no_kartpad_ipa.py`, `validate_no_dusklight_ipa.py`, `game_content_gate.py` sur le donneur déjà authentifié par SHA-256, contrôle inline `NeoStationLocalTunnel` dans `Configure release host`).
+  - Extraction sélective du donneur (`build-utils/prepare_release527_native_runtime.py`) limitée aux seules ressources utiles (`Info.plist`, `Sys/`, `cacert.pem`, `TouchResources`) sans décompresser ni copier les anciens binaires écrasés ensuite ; contrôle `test -s "$CORE"` RPCS3 déplacé après `install-rpcs3`.
+  - Unification des moteurs épinglés (`mode: pinned-engine`) via les opérations génériques `prepare-engines` (téléchargement/vérification en parallèle) et `embed-engines` dans `.github/diagnostics/standard_delivery.py`, parallélisation de `republish-prepare`, fusion de la configuration des extensions `S2ArmJITHelper`/`LibretroJITHelper` dans `Configure release host` (un seul `pod install` final), détection Mach-O directe par en-tête dans `build-utils/embed_rpcs3_core_lazy.py`, parallélisation `app_payloads`/`zip_payloads` (`rewind607_delivery.py`, `delivery_benchmark.py` sans double hachage avant signature), et archive intermédiaire non compressée avant `seal` (`standard_delivery.py package` en mode `-0qry`). Le gain de temps réel reste à mesurer sur la prochaine IPA CI.
 
 ## 3. Mode d'emploi
 

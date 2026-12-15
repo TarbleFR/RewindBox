@@ -226,18 +226,8 @@ jobs:
         persist-credentials: false
     - name: Materialize the frozen effective product tree
       run: python3 -B .github/diagnostics/standard_delivery.py materialize
-    - name: Download and authenticate the replaced RPCS3 Core bytes
-      run: python3 -B .github/diagnostics/standard_delivery.py download-rpcs3
-    - name: Download and authenticate the replaced MeloNX Core producer artifact
-      run: python3 -B .github/diagnostics/standard_delivery.py download-melonx
-    - name: Download and authenticate the exact retained libretro runtime
-      run: python3 -B .github/diagnostics/standard_delivery.py download-libretro
-    - name: Download and authenticate the exact retained native MeloNX dependencies
-      run: python3 -B .github/diagnostics/standard_delivery.py download-melonx-dependencies
-    - name: Authenticate the retained Dolphin session Core
-      run: python3 -B .github/diagnostics/standard_delivery.py authenticate-dolphin
-    - name: Authenticate the retained ARMSX2 ABI9 Core
-      run: python3 -B .github/diagnostics/standard_delivery.py authenticate-armsx2
+    - name: Prepare and authenticate component archives for republication
+      run: python3 -B .github/diagnostics/standard_delivery.py republish-prepare
     - name: Stage the authenticated component archives for republication
       run: python3 -B .github/diagnostics/standard_delivery.py republish
     - name: Republish the authenticated rpcs3-core archive
@@ -404,8 +394,8 @@ jobs:
         CORE=packages/rpcs3_internal_bridge/ios/Frameworks/libRPCS3Core.dylib
         test -s "$SOURCE"
         test -s "$IDENTITY"
-        test -s "$CORE"
         python3 -B .github/diagnostics/standard_delivery.py install-rpcs3
+        test -s "$CORE"
         file "$CORE"
         test "$(lipo -archs "$CORE")" = arm64
         nm -gU "$CORE" > build/rpcs3-core-exports.txt
@@ -461,33 +451,8 @@ jobs:
     - name: Detect pinned engine components
       id: engines
       run: python3 -B .github/diagnostics/standard_delivery.py engines
-    - name: Download and authenticate the pinned XeniaCore engine and its side images
-      if: ${{ steps.engines.outputs.xenia == 'true' }}
-      run: python3 -B .github/diagnostics/standard_delivery.py download-engine xenia
-    - name: Verify the pinned XeniaCore engine and its side images
-      if: ${{ steps.engines.outputs.xenia == 'true' }}
-      run: python3 -B .github/diagnostics/standard_delivery.py verify-engine xenia
-    - name: Download and authenticate the pinned S2Arm engine, preparation library and system data
-      if: ${{ steps.engines.outputs.s2arm == 'true' }}
-      run: python3 -B .github/diagnostics/standard_delivery.py download-engine s2arm
-    - name: Verify the pinned S2Arm engine, preparation library and system data
-      if: ${{ steps.engines.outputs.s2arm == 'true' }}
-      run: python3 -B .github/diagnostics/standard_delivery.py verify-engine s2arm
-    - name: Install the pinned S2Arm preparation library where the engine bridge podspec vendors it
-      if: ${{ steps.engines.outputs.s2arm == 'true' }}
-      run: python3 -B build-utils/s2arm/engine_pin.py install-prepare
-    - name: Download and authenticate the pinned AzaharMetalCore engine
-      if: ${{ steps.engines.outputs.azahar_metal == 'true' }}
-      run: python3 -B .github/diagnostics/standard_delivery.py download-engine azahar_metal
-    - name: Verify the pinned AzaharMetalCore engine
-      if: ${{ steps.engines.outputs.azahar_metal == 'true' }}
-      run: python3 -B .github/diagnostics/standard_delivery.py verify-engine azahar_metal
-    - name: Download and authenticate the pinned BeetleMetalCore engine
-      if: ${{ steps.engines.outputs.beetle_metal == 'true' }}
-      run: python3 -B .github/diagnostics/standard_delivery.py download-engine beetle_metal
-    - name: Verify the pinned BeetleMetalCore engine
-      if: ${{ steps.engines.outputs.beetle_metal == 'true' }}
-      run: python3 -B .github/diagnostics/standard_delivery.py verify-engine beetle_metal
+    - name: Download, verify and prepare pinned engine components
+      run: python3 -B .github/diagnostics/standard_delivery.py prepare-engines
     - name: Prepare emulator build definitions
       shell: bash
       run: |
@@ -509,6 +474,9 @@ jobs:
 
         python3 build-utils/delivery_benchmark.py record-inputs
     - name: Configure release host
+      env:
+        ENABLE_S2ARM: ${{ steps.engines.outputs.s2arm }}
+        ENABLE_LIBRETRO_JIT_HELPER: ${{ steps.engines.outputs.libretro-jit-helper }}
       shell: bash
       run: |
         set -euo pipefail
@@ -537,40 +505,19 @@ jobs:
         python3 build-utils/prepare_ios_icon_fallback.py
         bundle exec ruby build-utils/add_ios_icon_fallback_resources.rb
         python3 build-utils/configure_neoplay_ios.py --deployment-only
+        if [ "${ENABLE_S2ARM:-}" = "true" ]; then
+          python3 build-utils/s2arm/configure_s2arm_ios.py
+        fi
+        if [ "${ENABLE_LIBRETRO_JIT_HELPER:-}" = "true" ]; then
+          python3 build-utils/configure_libretro_ios.py
+        fi
         python3 build-utils/delivery_metrics.py cocoa_pods env -u BUNDLE_GEMFILE -u BUNDLE_PATH pod install --project-directory=ios
-        python3 - <<'PY'
-        import plistlib
-        from pathlib import Path
-
-        entitlements = plistlib.loads(
-            Path('ios/Runner/Runner.entitlements').read_bytes()
-        )
-        retired = {
-            'com.apple.developer.networking.networkextension',
-            'com.apple.developer.networking.vpn.api',
-        }
-        remaining = retired.intersection(entitlements)
-        if remaining:
-            raise SystemExit(
-                'Retired VPN entitlements remain: ' + ', '.join(sorted(remaining))
-            )
-        generated = (
-            Path('ios/Runner.xcodeproj/project.pbxproj').read_text(),
-            Path('ios/Podfile').read_text(),
-        )
-        markers = (
-            'NeoStationLocalTunnel',
-            'NetworkExtension.framework',
-            'com.apple.NetworkExtensions.iOS',
-            'packet-tunnel-provider',
-        )
-        found = [marker for marker in markers if any(marker in text for text in generated)]
-        if found:
-            raise SystemExit('Generated iOS host retains internal VPN markers: ' + ', '.join(found))
-        if Path('ios/NeoStationLocalTunnel').exists():
-            raise SystemExit('Generated iOS host retains the internal VPN directory')
-        print('Generated iOS host is LocalDevVPN-only.')
-        PY
+        if [ "${ENABLE_S2ARM:-}" = "true" ]; then
+          python3 build-utils/s2arm/configure_s2arm_ios.py check-pods
+        fi
+        if [ "${ENABLE_LIBRETRO_JIT_HELPER:-}" = "true" ]; then
+          python3 build-utils/configure_libretro_ios.py check-pods
+        fi
         git diff --exit-code -- pubspec.yaml pubspec.lock
     - name: Verify central session pod is in the actual generated host
       run: |
@@ -589,22 +536,6 @@ jobs:
         assert not missing, 'rpcs3_internal_bridge lacks pod dependencies: ' + ', '.join(sorted(missing))
         assert 'retro_achievements_session' in Path('ios/Podfile.lock').read_text()
         PY
-    - name: Add the S2Arm JIT helper extension to the generated host
-      if: ${{ steps.engines.outputs.s2arm == 'true' }}
-      shell: bash
-      run: |
-        set -euo pipefail
-        python3 build-utils/s2arm/configure_s2arm_ios.py
-        python3 build-utils/delivery_metrics.py s2arm_cocoa_pods env -u BUNDLE_GEMFILE -u BUNDLE_PATH pod install --project-directory=ios
-        python3 build-utils/s2arm/configure_s2arm_ios.py check-pods
-    - name: Add the libretro JIT helper extension to the generated host
-      if: ${{ steps.engines.outputs.libretro-jit-helper == 'true' }}
-      shell: bash
-      run: |
-        set -euo pipefail
-        python3 build-utils/configure_libretro_ios.py
-        python3 build-utils/delivery_metrics.py libretro_jit_cocoa_pods env -u BUNDLE_GEMFILE -u BUNDLE_PATH pod install --project-directory=ios
-        python3 build-utils/configure_libretro_ios.py check-pods
     - name: Align application and extension versions to the pubspec version
       run: python3 build-utils/stamp_host_version.py
     - name: Verify the reviewed NeoSwap host source is the source CocoaPods will compile
@@ -710,61 +641,8 @@ jobs:
       run: python3 build-utils/melonx/package_runtime.py --embed build/ios/DolphinDerivedData/Build/Products/Release-iphoneos/Runner.app
     - name: Embed the standalone MeloNX MoltenVK with its provenance and Apache-2.0 notice
       run: python3 build-utils/melonx/package_standalone_moltenvk.py --embed build/ios/DolphinDerivedData/Build/Products/Release-iphoneos/Runner.app
-    # Side images: the ones the manifest names (components.xenia.sideImages), fetched to dist/xenia-side by
-    # download-engine; none since the XeniOS 2.3.5 Core, Apple's shader converter for the earlier ones.
-    - name: Embed the pinned XeniaCore engine and its side images, then check the app
-      if: ${{ steps.engines.outputs.xenia == 'true' }}
-      shell: bash
-      run: |
-        set -euo pipefail
-        APP="build/ios/DolphinDerivedData/Build/Products/Release-iphoneos/Runner.app"
-        test -d "$APP"
-        mkdir -p "$APP/Frameworks"
-        rm -rf "$APP/Frameworks/XeniaCore.framework" "$APP/Frameworks/libmetalirconverter.dylib"
-        ditto dist/xenia/XeniaCore.framework "$APP/Frameworks/XeniaCore.framework"
-        if [ -f dist/xenia-side/libmetalirconverter.dylib ]; then
-          cp dist/xenia-side/libmetalirconverter.dylib "$APP/Frameworks/libmetalirconverter.dylib"
-        fi
-        python3 -B .github/diagnostics/standard_delivery.py embed-engine xenia "$APP"
-    - name: Embed the pinned S2Arm engine, system data and notices, then check the app
-      if: ${{ steps.engines.outputs.s2arm == 'true' }}
-      shell: bash
-      run: |
-        set -euo pipefail
-        APP="build/ios/DolphinDerivedData/Build/Products/Release-iphoneos/Runner.app"
-        test -d "$APP"
-        mkdir -p "$APP/Frameworks" "$APP/Legal/S2Arm"
-        rm -rf "$APP/Frameworks/S2ArmEngine.framework" "$APP/Frameworks/NS2Pro.framework" "$APP/S2ArmSystemData"
-        ditto dist/s2arm/S2ArmEngine.framework "$APP/Frameworks/S2ArmEngine.framework"
-        ditto dist/s2arm/NS2Pro.framework "$APP/Frameworks/NS2Pro.framework"
-        ditto dist/s2arm/sysdata "$APP/S2ArmSystemData"
-        ditto dist/s2arm/licenses "$APP/Legal/S2Arm"
-        python3 -B .github/diagnostics/standard_delivery.py embed-engine s2arm "$APP"
-        python3 build-utils/embed_legal_bundle.py --validate-only --app "$APP" --dolphin-sha "$DOLPHIN_SHA"
-    - name: Embed the pinned AzaharMetalCore engine and its notices, then check the app
-      if: ${{ steps.engines.outputs.azahar_metal == 'true' }}
-      shell: bash
-      run: |
-        set -euo pipefail
-        APP="build/ios/DolphinDerivedData/Build/Products/Release-iphoneos/Runner.app"
-        test -d "$APP"
-        mkdir -p "$APP/Frameworks" "$APP/Legal/AzaharMetal"
-        rm -rf "$APP/Frameworks/AzaharMetalCore.framework"
-        ditto dist/azahar_metal/AzaharMetalCore.framework "$APP/Frameworks/AzaharMetalCore.framework"
-        cp assets/legal/azahar_metal/LICENSE.txt "$APP/Legal/AzaharMetal/LICENSE.txt"
-        python3 -B .github/diagnostics/standard_delivery.py embed-engine azahar_metal "$APP"
-    - name: Embed the pinned BeetleMetalCore engine and its notices, then check the app
-      if: ${{ steps.engines.outputs.beetle_metal == 'true' }}
-      shell: bash
-      run: |
-        set -euo pipefail
-        APP="build/ios/DolphinDerivedData/Build/Products/Release-iphoneos/Runner.app"
-        test -d "$APP"
-        mkdir -p "$APP/Frameworks" "$APP/Legal/BeetleMetal"
-        rm -rf "$APP/Frameworks/BeetleMetalCore.framework"
-        ditto dist/beetle_metal/BeetleMetalCore.framework "$APP/Frameworks/BeetleMetalCore.framework"
-        cp assets/legal/beetle_metal/LICENSE.txt "$APP/Legal/BeetleMetal/LICENSE.txt"
-        python3 -B .github/diagnostics/standard_delivery.py embed-engine beetle_metal "$APP"
+    - name: Embed and verify pinned engine components
+      run: python3 -B .github/diagnostics/standard_delivery.py embed-engines build/ios/DolphinDerivedData/Build/Products/Release-iphoneos/Runner.app
     - name: Write the libretro JIT helper identity into the built application
       if: ${{ steps.engines.outputs.libretro-jit-helper == 'true' }}
       run: python3 -B .github/diagnostics/standard_delivery.py libretro-jit-helper build/ios/DolphinDerivedData/Build/Products/Release-iphoneos/Runner.app
@@ -777,7 +655,7 @@ jobs:
       run: |
         set -euo pipefail
         python3 -B .github/diagnostics/standard_delivery.py diff-check
-        python3 packages/dolphin_internal_bridge/ci/build_support.py package
+        python3 -B .github/diagnostics/standard_delivery.py package
         python3 -B .github/diagnostics/standard_delivery.py structure "dist/$IPA_NAME.ipa"
         cp build/fast-native/identity.json dist/fast-native-identity.json
         cp build/fast-native/rpcs3-core-identity.json dist/rpcs3-core-identity.json
@@ -829,12 +707,6 @@ jobs:
       run: python3 build-utils/validate_melonx_ipa.py dist/NeoStation.ipa --report build/delivery/melonx-ipa.json
     - name: Verify every signed image, the replaced Core payloads and the retained payloads
       run: python3 -B .github/diagnostics/standard_delivery.py validate "dist/$IPA_NAME.ipa"
-    - name: Verify that no retired KartPad or Dusklight runtime is packaged
-      shell: bash
-      run: |
-        set -euo pipefail
-        python3 build-utils/validate_no_kartpad_ipa.py "dist/$IPA_NAME.ipa" --build-number "$BUILD_NUMBER" --report build/delivery/no-kartpad.json
-        python3 build-utils/validate_no_dusklight_ipa.py "dist/$IPA_NAME.ipa" --build-number "$BUILD_NUMBER" --report build/delivery/no-dusklight.json
     - name: Verify final signed legal bundle and application and extension versions
       shell: bash
       run: |

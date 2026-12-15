@@ -1121,8 +1121,22 @@ class Workflow(unittest.TestCase):
         new = {s['name']: s for s in steps('application')}
         for name in UNCHANGED_610_STEPS:
             if name == 'Configure release host':
-                # Only the pinned-engine guard (PinnedEngineWorkflow) differs from the delivered step.
-                self.assertEqual(dict(new[name], run=new[name]['run'].replace(ENGINE_GUARD, '')), old[name], name)
+                text = new[name]['run']
+                self.assertEqual(new[name].get('env'), {
+                    'ENABLE_S2ARM': '${{ steps.engines.outputs.s2arm }}',
+                    'ENABLE_LIBRETRO_JIT_HELPER': '${{ steps.engines.outputs.libretro-jit-helper }}',
+                })
+                for marker in (
+                    'configure_neoswap_storage.py', 'configure_rpcs3_ios_v2.py',
+                    'configure_armsx2_ios.py', ENGINE_GUARD, 'configure_neoswap_donor.py',
+                    'configure_neoplay_ios.py', 'configure_external_display_ios.py',
+                    'configure_melonx_ios.py', 'configure_rewind_launch.py',
+                    'configure_s2arm_ios.py', 'configure_libretro_ios.py',
+                    'pod install --project-directory=ios',
+                    'git diff --exit-code -- pubspec.yaml pubspec.lock',
+                ):
+                    self.assertIn(marker, text, marker)
+                self.assertNotIn('NeoStationLocalTunnel', text)
                 continue
             self.assertEqual(flutter_step_as_delivered(new[name]), old[name], name)
         environment = workflow()['jobs']['application']['env']
@@ -1137,9 +1151,13 @@ class Workflow(unittest.TestCase):
 
     def test_validators_pods_and_retention(self):
         text = run_text('application')
-        for validator in ('validate_melonx_ipa.py', 'validate_legal_bundle_ipa.py', 'validate_no_kartpad_ipa.py',
-                          'validate_no_dusklight_ipa.py', 'standard_delivery.py validate', 'standard_delivery.py structure'):
+        for validator in ('validate_melonx_ipa.py', 'validate_legal_bundle_ipa.py',
+                          'standard_delivery.py validate', 'standard_delivery.py structure'):
             self.assertIn(validator, text)
+        for retired in ('validate_no_kartpad_ipa.py', 'validate_no_dusklight_ipa.py'):
+            self.assertNotIn(retired, text)
+            self.assertNotIn(retired, (ROOT / 'build-utils/verify_downloaded_delivery.py').read_text())
+        self.assertNotIn('game_content_gate.py', (ROOT / '.github/diagnostics/standard_delivery.py').read_text())
         pods = step('application', 'Verify central session pod is in the actual generated host')['run']
         self.assertIn("rpcs3_internal_bridge.podspec.json", pods)
         self.assertIn("{'retro_achievements_session', 'achievement_translation'}", pods)
@@ -1165,11 +1183,9 @@ class Workflow(unittest.TestCase):
         self.assertEqual(order.index('Materialize the frozen effective product tree'), 1)
         self.assertTrue(set(manifest['republish']) <= set(sd.REPUBLISHED_KINDS))
         stage = order.index('Stage the authenticated component archives for republication')
-        for operation in ('download-rpcs3', 'download-melonx', 'download-libretro', 'download-melonx-dependencies',
-                          'authenticate-dolphin', 'authenticate-armsx2'):
-            index = next(i for i, s in enumerate(steps('republish'))
-                         if s.get('run', '').endswith('standard_delivery.py ' + operation))
-            self.assertLess(index, stage)
+        prepare = next(i for i, s in enumerate(steps('republish'))
+                       if s.get('run', '').endswith('standard_delivery.py republish-prepare'))
+        self.assertLess(prepare, stage)
         for kind in sd.REPUBLISHED_KINDS:
             item = names[retained.republish_step(kind)]
             self.assertEqual(item['with']['path'], f'build/republish/{kind}/')
@@ -1797,9 +1813,8 @@ ENGINE_GUARD = ('if python3 -B .github/diagnostics/standard_delivery.py engine-p
                 'fi\n')
 ENGINE_STEPS = {
     'detect': 'Detect pinned engine components',
-    'download': 'Download and authenticate the pinned XeniaCore engine and its side images',
-    'verify': 'Verify the pinned XeniaCore engine and its side images',
-    'embed': 'Embed the pinned XeniaCore engine and its side images, then check the app',
+    'prepare': 'Download, verify and prepare pinned engine components',
+    'embed': 'Embed and verify pinned engine components',
 }
 
 
@@ -1818,23 +1833,19 @@ class PinnedEngineWorkflow(unittest.TestCase):
                          'python3 -B .github/diagnostics/standard_delivery.py engines')
 
     def test_every_engine_step_is_conditional_on_the_component(self):
-        condition = "${{ steps.engines.outputs.xenia == 'true' }}"
-        for name in ('download', 'verify', 'embed'):
-            self.assertEqual(step('application', ENGINE_STEPS[name]).get('if'), condition, name)
         self.assertNotIn('if', step('application', ENGINE_STEPS['detect']))
         self.assertTrue(set(sd.CI_OPERATIONS) >= {'engines', 'engine-present', 'download-engine', 'verify-engine',
-                                                  'embed-engine'})
-        self.assertIn('download-engine xenia', step('application', ENGINE_STEPS['download'])['run'])
-        self.assertIn('verify-engine xenia', step('application', ENGINE_STEPS['verify'])['run'])
+                                                  'embed-engine', 'prepare-engines', 'embed-engines', 'republish-prepare'})
+        self.assertIn('standard_delivery.py prepare-engines', step('application', ENGINE_STEPS['prepare'])['run'])
+        self.assertIn('standard_delivery.py embed-engines ', step('application', ENGINE_STEPS['embed'])['run'])
 
     def test_the_order(self):
         order = self.order()
         index = order.index
-        # download and verify before the host is configured (configure_xenia_ios.py reads dist/xenia)
+        # prepare (download + verify) before the host is configured (configure_xenia_ios.py reads dist/xenia)
         self.assertLess(index('Authenticate the replaced engine producer runs'), index(ENGINE_STEPS['detect']))
-        self.assertLess(index(ENGINE_STEPS['detect']), index(ENGINE_STEPS['download']))
-        self.assertLess(index(ENGINE_STEPS['download']), index(ENGINE_STEPS['verify']))
-        self.assertLess(index(ENGINE_STEPS['verify']), index('Configure release host'))
+        self.assertLess(index(ENGINE_STEPS['detect']), index(ENGINE_STEPS['prepare']))
+        self.assertLess(index(ENGINE_STEPS['prepare']), index('Configure release host'))
         # embedded after the ARMSX2 and libretro dittos and the legal bundle (the checks read Legal/), before the
         # identity, the packaging, the signing and the sealing
         for earlier in ('Embed lazy-loaded ARMSX2 Core framework', 'Embed lazy-loaded libretro cores, MoltenVK and system assets',
@@ -1852,22 +1863,19 @@ class PinnedEngineWorkflow(unittest.TestCase):
         self.assertEqual(text.count('configure_xenia_ios.py'), 1)
         self.assertIn(armsx2 + ENGINE_GUARD, text)
         self.assertLess(text.index('standard_delivery.py engine-present xenia'), text.index('configure_xenia_ios.py'))
-        # only the guard is new: without it the step is the delivered one
-        old = {s['name']: s for s in sd.load_yaml_subset(WORKFLOW610.read_text())['jobs']['application']['steps']}
-        self.assertEqual(text.replace(ENGINE_GUARD, ''), old['Configure release host']['run'])
+        self.assertLess(text.index('configure_s2arm_ios.py\n'), text.index('pod install --project-directory=ios'))
+        self.assertLess(text.index('configure_libretro_ios.py\n'), text.index('pod install --project-directory=ios'))
+        self.assertLess(text.index('pod install --project-directory=ios'), text.index('configure_s2arm_ios.py check-pods'))
+        self.assertLess(text.index('pod install --project-directory=ios'), text.index('configure_libretro_ios.py check-pods'))
         self.assertTrue((ROOT / 'build-utils/configure_xenia_ios.py').is_file())
 
     def test_the_embed_copies_byte_for_byte_and_never_rewrites_or_uploads_the_converter(self):
         run = step('application', ENGINE_STEPS['embed'])['run']
-        self.assertIn('ditto dist/xenia/XeniaCore.framework "$APP/Frameworks/XeniaCore.framework"', run)
-        # Only when the manifest named it (download-engine fetched it): none since the XeniOS 2.3.5 Core.
-        self.assertIn('if [ -f dist/xenia-side/libmetalirconverter.dylib ]; then\n'
-                      '  cp dist/xenia-side/libmetalirconverter.dylib "$APP/Frameworks/libmetalirconverter.dylib"\n'
-                      'fi\n', run)
-        self.assertIn('standard_delivery.py embed-engine xenia "$APP"', run)
-        text = '\n'.join(step('application', name)['run'] for name in ENGINE_STEPS.values())
+        self.assertIn('standard_delivery.py embed-engines build/ios/DolphinDerivedData/Build/Products/Release-iphoneos/Runner.app', run)
+        helper_text = (ROOT / '.github/diagnostics/standard_delivery.py').read_text(encoding='utf-8')
+        self.assertIn('def embed_engines(app):', helper_text)
         for tool in ('install_name_tool', 'strip ', 'lipo', 'codesign', 'vtool'):
-            self.assertNotIn(tool, text)
+            self.assertNotIn(tool, '\n'.join(step('application', name)['run'] for name in ENGINE_STEPS.values()))
         for item in steps('application'):
             if 'uses' in item and 'upload' in item['uses']:
                 self.assertEqual(item['uses'], PROTECTED_UPLOAD, item['name'])
@@ -1884,11 +1892,78 @@ class PinnedEngineWorkflow(unittest.TestCase):
 
     def test_the_embed_step_matches_the_component_spec(self):
         spec = xenia_spec()
-        run = step('application', ENGINE_STEPS['embed'])['run']
-        for framework in spec['frameworks']:
-            self.assertIn('Frameworks/' + sd.engine_member(framework) + '"', run)
-        for item in spec['sideImages']:
-            self.assertIn('dist/xenia-side/' + sd.engine_member(item['path']), run)
+        source = (ROOT / '.github/diagnostics/standard_delivery.py').read_text(encoding='utf-8')
+        block = source.split('def embed_engines(app):', 1)[1].split('\ndef ', 1)[0]
+        self.assertIn("spec['frameworks']", block)
+        self.assertIn("spec['sideImages']", block)
+        self.assertIn('engine_embed(key, manifest, app)', block)
+        self.assertTrue(spec['frameworks'])
+
+    def test_embed_rpcs3_core_lazy_detects_macho_headers(self):
+        import importlib.util
+        lazy_spec = importlib.util.spec_from_file_location('embed_rpcs3_core_lazy', ROOT / 'build-utils/embed_rpcs3_core_lazy.py')
+        lazy = importlib.util.module_from_spec(lazy_spec)
+        lazy_spec.loader.exec_module(lazy)
+        with tempfile.TemporaryDirectory() as tmp:
+            macho_file = Path(tmp) / 'Core'
+            text_file = Path(tmp) / 'Info.plist'
+            macho_file.write_bytes(b'\xcf\xfa\xed\xfe\x0c\x00\x00\x01')
+            text_file.write_text('{"ok":true}')
+            self.assertTrue(lazy.is_macho(macho_file))
+            self.assertFalse(lazy.is_macho(text_file))
+
+    def test_prepare_and_embed_engines_unified_helpers(self):
+        from unittest import mock
+        fake_manifest = {
+            'components': {
+                'dolphin': {'upstreamRevision': 'rev123'},
+                'azahar_metal': {
+                    'mode': 'pinned-engine',
+                    'frameworks': ['Frameworks/AzaharMetalCore.framework'],
+                    'image': 'Frameworks/AzaharMetalCore.framework/AzaharMetalCore',
+                    'sideImages': [],
+                    'legalFolders': ['Legal/AzaharMetal'],
+                },
+                'xenia': {
+                    'mode': 'pinned-engine',
+                    'frameworks': ['Frameworks/XeniaCore.framework'],
+                    'image': 'Frameworks/XeniaCore.framework/XeniaCore',
+                    'sideImages': [],
+                    'legalFolders': ['Legal/XeniOS'],
+                },
+            }
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            app = root / 'Runner.app'
+            app.mkdir()
+            (app / 'Frameworks/libmetalirconverter.dylib').parent.mkdir(parents=True)
+            (app / 'Frameworks/libmetalirconverter.dylib').write_bytes(b'old-side')
+            (root / 'dist/azahar_metal/AzaharMetalCore.framework').mkdir(parents=True)
+            (root / 'dist/azahar_metal/AzaharMetalCore.framework/AzaharMetalCore').write_bytes(b'azahar-bin')
+            (root / 'dist/xenia/XeniaCore.framework').mkdir(parents=True)
+            (root / 'dist/xenia/XeniaCore.framework/XeniaCore').write_bytes(b'xenia-bin')
+            (root / 'assets/legal/azahar_metal').mkdir(parents=True)
+            (root / 'assets/legal/azahar_metal/LICENSE.txt').write_text('GPLv2')
+            out = root / 'out'
+            with mock.patch.object(sd, 'ROOT', root), \
+                 mock.patch.object(sd, 'OUT', out), \
+                 mock.patch.object(sd, 'ci_manifest', return_value=fake_manifest), \
+                 mock.patch.object(sd, 'engine_download', side_effect=lambda k, m: {'pinSha256': f'{k}-pin'}) as dl, \
+                 mock.patch.object(sd, 'engine_evidence', side_effect=lambda k, m: {'payloadFingerprint': f'{k}-fp'}) as ev, \
+                 mock.patch.object(sd, 'engine_embed', side_effect=lambda k, m, a: {'identityFile': f'{k}.json'}) as emb:
+                prep = sd.prepare_engines()
+                self.assertEqual(prep['engines'], ['azahar_metal', 'xenia'])
+                self.assertFalse(prep['s2armPrepareInstalled'])
+                self.assertEqual(dl.call_count, 2)
+                self.assertEqual(ev.call_count, 2)
+                emb_res = sd.embed_engines(app)
+                self.assertEqual(emb_res['engines'], ['azahar_metal', 'xenia'])
+                self.assertEqual(emb.call_count, 2)
+                self.assertEqual((app / 'Frameworks/AzaharMetalCore.framework/AzaharMetalCore').read_bytes(), b'azahar-bin')
+                self.assertEqual((app / 'Frameworks/XeniaCore.framework/XeniaCore').read_bytes(), b'xenia-bin')
+                self.assertEqual((app / 'Legal/AzaharMetal/LICENSE.txt').read_text(), 'GPLv2')
+                self.assertFalse((app / 'Frameworks/libmetalirconverter.dylib').exists())
 
 
 class PinnedEngineEmbed(EngineFixture):

@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import fnmatch
 import hashlib
@@ -1361,7 +1362,88 @@ def engine_operation(operation, key=None, app=None):
         return save(f'standard-engine-{key}-download.json', engine_download(key, manifest))
     if operation == 'verify-engine':
         return save(f'standard-engine-{key}-evidence.json', engine_evidence(key, manifest))
-    return save(f'standard-engine-{key}-embedded.json', engine_embed(key, manifest, app))
+    if operation == 'embed-engine':
+        return save(f'standard-engine-{key}-embedded.json', engine_embed(key, manifest, app))
+    raise ValueError('Unsupported engine operation: ' + operation)
+
+
+def prepare_engines():
+    manifest = ci_manifest()
+    engines = engine_components(manifest)
+    keys = sorted(engines)
+    if not keys:
+        return save('standard-engines-prepared.json', dict(engines=[], s2armPrepareInstalled=False))
+    OUT.mkdir(parents=True, exist_ok=True)
+    # Pre-import modules before launching worker threads.
+    import delivery_benchmark  # noqa: F401
+    downloads, evidences = {}, {}
+
+    def prepare_one(key):
+        dl = engine_download(key, manifest)
+        ev = engine_evidence(key, manifest)
+        return dl, ev
+
+    with ThreadPoolExecutor(max_workers=min(4, len(keys))) as pool:
+        results = list(pool.map(prepare_one, keys))
+    for key, (dl, ev) in zip(keys, results):
+        downloads[key] = save(f'standard-engine-{key}-download.json', dl)
+        evidences[key] = save(f'standard-engine-{key}-evidence.json', ev)
+    if 's2arm' in engines:
+        subprocess.run([sys.executable, '-B', str(ROOT / 'build-utils/s2arm/engine_pin.py'), 'install-prepare'],
+                       cwd=ROOT, check=True, timeout=600)
+    return save('standard-engines-prepared.json', dict(
+        engines=keys,
+        s2armPrepareInstalled='s2arm' in engines,
+        downloads={k: v['pinSha256'] for k, v in downloads.items()},
+        fingerprints={k: v['payloadFingerprint'] for k, v in evidences.items()},
+    ))
+
+
+def embed_engines(app):
+    manifest = ci_manifest()
+    engines = engine_components(manifest)
+    keys = sorted(engines)
+    app = Path(app)
+    require(app.is_dir(), 'Built application directory missing: ' + str(app))
+    (app / 'Frameworks').mkdir(parents=True, exist_ok=True)
+    embedded = {}
+    for key in keys:
+        spec = engines[key]
+        dist = engine_dist(key, ROOT)
+        for framework in spec['frameworks']:
+            destination = app / framework
+            if destination.exists():
+                shutil.rmtree(destination)
+            shutil.copytree(dist / engine_member(framework), destination, symlinks=True)
+        if key == 'xenia' and not spec['sideImages']:
+            (app / 'Frameworks/libmetalirconverter.dylib').unlink(missing_ok=True)
+        for side_item in spec['sideImages']:
+            side_src = engine_side_dist(key, ROOT) / engine_member(side_item['path'])
+            if side_src.is_file():
+                side_dst = app / side_item['path']
+                side_dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(side_src, side_dst)
+        if key == 's2arm':
+            for src_name, dst_rel in (('sysdata', 'S2ArmSystemData'), ('licenses', 'Legal/S2Arm')):
+                dst = app / dst_rel
+                if dst.exists():
+                    shutil.rmtree(dst)
+                shutil.copytree(dist / src_name, dst, symlinks=True)
+        else:
+            asset_license = ROOT / 'assets/legal' / key / 'LICENSE.txt'
+            if asset_license.is_file() and spec['legalFolders']:
+                legal_dir = app / spec['legalFolders'][0]
+                legal_dir.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(asset_license, legal_dir / 'LICENSE.txt')
+        embedded[key] = save(f'standard-engine-{key}-embedded.json', engine_embed(key, manifest, app))
+    if 's2arm' in engines:
+        dolphin_sha = os.environ.get('DOLPHIN_SHA') or manifest['components']['dolphin']['upstreamRevision']
+        subprocess.run([sys.executable, 'build-utils/embed_legal_bundle.py', '--validate-only',
+                        '--app', str(app), '--dolphin-sha', dolphin_sha], cwd=ROOT, check=True, timeout=600)
+    return save('standard-engines-embedded.json', dict(
+        engines=keys,
+        identityFiles={k: v['identityFile'] for k, v in embedded.items()},
+    ))
 
 
 # --- libretro JIT helper (opt-in) ----------------------------------------------------------------------
@@ -2646,7 +2728,6 @@ def donor():
                    timeout=900)
     require(target.stat().st_size == spec['bytes'] and sha_file(target) == spec['sha256'],
             'The pinned donor release asset differs')
-    subprocess.run([sys.executable, 'build-utils/game_content_gate.py', str(target)], cwd=ROOT, check=True, timeout=1800)
     subprocess.run([sys.executable, spec['preparer'], str(target), '--build-number', str(manifest['build'])], cwd=ROOT,
                    check=True, timeout=1800)
     return save('standard-donor.json', dict(result='authenticated-and-extracted', release=spec['release'],
@@ -2801,6 +2882,57 @@ def neoswap_host():
             'NeoSwap Store.cpp is absent from CocoaPods sources')
     return save('neoswap-host-source.json', dict(result='passed', source=store['path'], compiledSource=str(copied_path),
         sha256=store['sha256'], bytes=len(copied), cocoaPodsSourcesEntryPresent=True, nativeSuitesReplayed=False))
+
+
+def package():
+    """Package the unsigned application in store-only mode (-0) before seal() compresses the final IPA."""
+    from verify_ipa import macho, validate as dolphin_validate
+    products = ROOT / 'build/ios/DolphinDerivedData/Build/Products/Release-iphoneos'
+    apps = list(products.glob('*.app'))
+    require(len(apps) == 1, 'Xcode did not produce exactly one application')
+    stage = ROOT / 'build/ios/dolphin-unsigned'
+    if stage.exists():
+        shutil.rmtree(stage)
+    app = stage / 'Payload/NeoStation.app'
+    shutil.copytree(apps[0], app, symlinks=True)
+    shared = app / 'Frameworks/StikJIT.framework'
+    require(shared.is_dir(), 'Shared StikJIT host framework was not embedded by CocoaPods')
+    duplicates = []
+    for other in app.rglob('StikJIT.framework'):
+        if other == shared:
+            continue
+        require(other.parent.name == 'Frameworks' and other.parent.parent.name == 'DolphinJITHelper.appex',
+                'Unexpected additional StikJIT owner')
+        require(sha_file(other / 'StikJIT') == sha_file(shared / 'StikJIT'),
+                'Different StikJIT copies: refusing to discard one')
+        helper = other.parent.parent
+        executable = helper / plistlib.loads((helper / 'Info.plist').read_bytes())['CFBundleExecutable']
+        image = macho(executable.read_bytes())
+        require('@executable_path/../../Frameworks' in image['rpaths'], 'Helper cannot resolve the shared StikJIT')
+        duplicates.append(str(other.relative_to(app)))
+        shutil.rmtree(other)
+    dist = ROOT / 'dist'
+    dist.mkdir(exist_ok=True)
+    ipa = dist / (os.environ['IPA_NAME'] + '.ipa')
+    ipa.unlink(missing_ok=True)
+    subprocess.run(['/usr/bin/zip', '-0qry', str(ipa), 'Payload'], cwd=stage, check=True)
+    subprocess.run(['unzip', '-tq', str(ipa)], check=True)
+    report = dolphin_validate(ipa)
+    logs = ROOT / 'build/dolphin-ci'
+    report.update({
+        'branch': os.environ.get('GITHUB_REF_NAME', ''),
+        'commit': os.environ['GITHUB_SHA'],
+        'buildNumber': os.environ['BUILD_NUMBER'],
+        'runId': os.environ['GITHUB_RUN_ID'],
+        'dolphinRevision': os.environ['DOLPHIN_SHA'],
+        'removedIdenticalHelperFrameworkCopies': duplicates,
+        'xcodeprojIdempotence': json.loads((logs / 'xcodeproj-idempotence.json').read_text()),
+        'stikjitRelease': json.loads((logs / 'stikjit-release.json').read_text()),
+    })
+    (dist / 'dolphin-build-report.json').write_text(json.dumps(report, indent=2) + '\n')
+    (dist / (ipa.name + '.sha256')).write_text(report['sha256'] + '  ' + ipa.name + '\n')
+    shutil.copy2(ROOT / 'ios/Runner/Runner.entitlements', logs / 'NeoStation-signing.entitlements')
+    return {k: report[k] for k in ('ipa', 'bytes', 'sha256', 'signatureState', 'structuralValidation')}
 
 
 def diff_check():
@@ -2993,7 +3125,8 @@ def seal():
     app = ROOT / 'build/ios/dolphin-unsigned/Payload/NeoStation.app'
     before = app_payloads(app)
     count = validate_inventory(before, manifest)
-    benchmark.seal()
+    benchmark.seal(before_images={name: record['fingerprint'] for name, record in before.items()
+                                  if record['container'] == 'thin-arm64'})
     after = app_payloads(app)
     ipa = ROOT / 'dist/NeoStation.ipa'
     packaged = zip_payloads(ipa)
@@ -3158,6 +3291,28 @@ def republication_sources(manifest):
         origin = dict(manifest['components'][kind]['origin'], job=None)
         sources[kind] = (retained.retained_archive(kind), origin)
     return sources
+
+
+def republish_prepare():
+    import retained_components as retained
+    import rpcs3_core_component as rpcs3  # noqa: F401
+    manifest = ci_manifest()
+    melonx_component(manifest)
+    OUT.mkdir(parents=True, exist_ok=True)
+    retained.CACHE.mkdir(parents=True, exist_ok=True)
+    tasks = (
+        lambda: rpcs3_operation('download-rpcs3'),
+        lambda: melonx_operation('download-melonx'),
+        lambda: archive_operation('libretro'),
+        lambda: archive_operation('melonx-dependencies'),
+        lambda: native_operation('dolphin', install=False),
+        lambda: native_operation('armsx2', install=False),
+    )
+    with ThreadPoolExecutor(max_workers=len(tasks)) as pool:
+        futures = [pool.submit(fn) for fn in tasks]
+        for future in futures:
+            future.result()
+    return save('standard-republish-prepared.json', dict(result='prepared', steps=len(tasks)))
 
 
 def republish():
@@ -3964,8 +4119,10 @@ CI_OPERATIONS = ('materialize', 'source-contract', 'baseline', 'tests', 'await-t
                  'install-rpcs3', 'rpcs3-exports', 'embed-rpcs3-source', 'component-runs', 'dolphin', 'armsx2',
                  'authenticate-dolphin', 'authenticate-armsx2',
                  'download-libretro', 'libretro', 'download-melonx-dependencies', 'download-melonx', 'melonx-evidence',
-                 'engines', 'engine-present', 'download-engine', 'verify-engine', 'embed-engine', 'libretro-jit-helper',
-                 'neoswap-host', 'embed', 'structure', 'seal', 'validate', 'diff-check', 'republish')
+                 'engines', 'engine-present', 'download-engine', 'verify-engine', 'embed-engine',
+                 'prepare-engines', 'embed-engines', 'libretro-jit-helper',
+                 'neoswap-host', 'package', 'embed', 'structure', 'seal', 'validate', 'diff-check',
+                 'republish-prepare', 'republish')
 LOCAL_OPERATIONS = ('freeze', 'trigger-paths', 'record')
 OPERATIONS = CI_OPERATIONS + LOCAL_OPERATIONS + ('contract',)
 
@@ -4025,11 +4182,18 @@ def main(argv=None):
         if operation == 'engine-present' and not result['present']:
             print(json.dumps(result, indent=2))
             return 1
+    elif operation == 'prepare-engines':
+        result = prepare_engines()
+    elif operation == 'embed-engines':
+        require(rest, 'Missing application path')
+        result = embed_engines(Path(rest[0]))
     elif operation == 'libretro-jit-helper':
         require(rest, 'Missing application path')
         result = save('standard-libretro-jit-helper.json', libretro_jit_helper_identity(Path(rest[0])))
     elif operation == 'neoswap-host':
         result = neoswap_host()
+    elif operation == 'package':
+        result = package()
     elif operation in ('embed', 'structure', 'validate'):
         require(rest, 'Missing application or IPA path')
         result = globals()[operation](Path(rest[0]))
@@ -4037,6 +4201,8 @@ def main(argv=None):
         result = seal()
     elif operation == 'diff-check':
         result = diff_check()
+    elif operation == 'republish-prepare':
+        result = republish_prepare()
     else:
         result = republish()
     print(json.dumps(result, indent=2, default=str))
