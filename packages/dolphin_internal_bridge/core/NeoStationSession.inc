@@ -1,11 +1,29 @@
 // NeoStation session preferences and upstream DolphiniOS input profiles.
 // SPDX-License-Identifier: GPL-2.0-or-later
+enum class DOLManualSlotOverride : uint8_t
+{
+  None = 0,
+  ForceTouchscreen = 1,
+  ForceDisabled = 2,
+};
+
 std::string g_input_modes[2][4];
+std::string g_remembered_physical_devices[2][4];
+DOLManualSlotOverride g_manual_slot_override[2][4] = {};
+std::vector<std::string> g_last_physical_devices;
+bool g_slot_memory_loaded = false;
+std::string g_last_logged_slot_summary;
+std::atomic<uint32_t> g_telemetry_physical_count{0};
+std::atomic<uint32_t> g_telemetry_gc_ports_mask{1};
+std::atomic<uint32_t> g_telemetry_wii_ports_mask{1};
 
 void ResetInputProfiles()
 {
   for (auto& system : g_input_modes)
     for (auto& mode : system) mode.clear();
+  for (auto& system : g_manual_slot_override)
+    for (auto& manual : system) manual = DOLManualSlotOverride::None;
+  g_last_logged_slot_summary.clear();
 }
 
 std::string SessionPreferencesPath()
@@ -95,16 +113,246 @@ std::string InputSection(bool wii, int slot, const std::string& mode)
   return std::string(wii ? "Wii" : "GC") + std::to_string(slot + 1) + "." + mode;
 }
 
+std::string InputSlotKey(bool wii, int slot)
+{
+  return std::string(wii ? "Wii" : "GC") + std::to_string(slot + 1);
+}
+
+bool DOLIsPhysicalQualifier(const std::string& device_name)
+{
+  return device_name.rfind("MFi/", 0) == 0;
+}
+
+bool DOLIsTouchscreenQualifier(const std::string& device_name)
+{
+  return device_name == "iOS/0/Touchscreen" || device_name == "iOS/4/Touchscreen";
+}
+
+void DOLLoadRememberedSlotsIfNeeded()
+{
+  if (g_slot_memory_loaded) return;
+  g_slot_memory_loaded = true;
+  Common::IniFile preferences;
+  if (!preferences.Load(SessionPreferencesPath())) return;
+  auto* section = preferences.GetSection("InputSlots");
+  if (!section) return;
+  for (bool wii : {false, true})
+  {
+    for (int slot = 0; slot < 4; ++slot)
+    {
+      std::string saved;
+      if (section->Get(InputSlotKey(wii, slot), &saved, "") && DOLIsPhysicalQualifier(saved))
+        g_remembered_physical_devices[wii][slot] = saved;
+    }
+  }
+}
+
+void DOLSaveRememberedSlots()
+{
+  Common::IniFile preferences;
+  preferences.Load(SessionPreferencesPath());
+  auto* section = preferences.GetOrCreateSection("InputSlots");
+  bool changed = false;
+  for (bool wii : {false, true})
+  {
+    for (int slot = 0; slot < 4; ++slot)
+    {
+      const std::string key = InputSlotKey(wii, slot);
+      std::string existing;
+      section->Get(key, &existing, "");
+      if (existing != g_remembered_physical_devices[wii][slot])
+      {
+        section->Set(key, g_remembered_physical_devices[wii][slot]);
+        changed = true;
+      }
+    }
+  }
+  if (changed) preferences.Save(SessionPreferencesPath());
+}
+
 void StoreInputProfile(bool wii, int slot)
 {
-  if (g_input_modes[wii][slot].empty()) return;
+  if (slot < 0 || slot > 3) return;
   auto* config = DOLInputConfig(wii);
   if (!config || slot >= config->GetControllerCount()) return;
+  auto* controller = config->GetController(slot);
+  if (!controller) return;
+  if (g_input_modes[wii][slot].empty())
+  {
+    const auto def = controller->GetDefaultDevice();
+    if (def.source == "MFi")
+      g_input_modes[wii][slot] = "Physical";
+    else if (def.name == "Touchscreen")
+      g_input_modes[wii][slot] = "Touch";
+    else
+      return;
+  }
   Common::IniFile profiles;
   profiles.Load(SessionPreferencesPath());
-  config->GetController(slot)->SaveConfig(
+  controller->SaveConfig(
       profiles.GetOrCreateSection(InputSection(wii, slot, g_input_modes[wii][slot])));
   profiles.Save(SessionPreferencesPath());
+}
+
+bool DOLIsGameCubePortActive(int slot)
+{
+  if (slot < 0 || slot > 3) return false;
+  return Config::Get(Config::GetInfoForSIDevice(slot)) != SerialInterface::SIDEVICE_NONE;
+}
+
+bool DOLIsWiiPortActive(int slot)
+{
+  if (slot < 0 || slot > 3) return false;
+  return Config::Get(Config::GetInfoForWiimoteSource(slot)) != WiimoteSource::None;
+}
+
+bool DOLSetGameCubePortEnabled(int slot, bool enabled)
+{
+  if (slot < 0 || slot > 3) return false;
+  if (NetPlay::IsNetPlayRunning()) return false;
+  const auto& info = Config::GetInfoForSIDevice(slot);
+  const auto current = Config::Get(info);
+  const auto desired =
+      enabled ? SerialInterface::SIDEVICE_GC_CONTROLLER : SerialInterface::SIDEVICE_NONE;
+  // Preserve specialized SI peripherals (e.g. steering wheel, bongos, GBA) if explicitly configured.
+  if (current != SerialInterface::SIDEVICE_NONE &&
+      current != SerialInterface::SIDEVICE_GC_CONTROLLER)
+    return false;
+  if (current == desired) return false;
+  // SI::UpdateDevices() polls Config::Get(GetInfoForSIDevice(slot)) on the CPU thread and
+  // triggers ChangeDeviceDeterministic() live (including the unplug pulse required by GC games).
+  Config::SetBaseOrCurrent(info, desired);
+  return true;
+}
+
+bool DOLSetWiiPortEnabled(int slot, bool enabled)
+{
+  if (slot < 0 || slot > 3) return false;
+  if (NetPlay::IsNetPlayRunning()) return false;
+  const auto& info = Config::GetInfoForWiimoteSource(slot);
+  const auto current = Config::Get(info);
+  const auto desired = enabled ? WiimoteSource::Emulated : WiimoteSource::None;
+  if (current == WiimoteSource::Real) return false;
+  if (current == desired) return false;
+  Config::SetBaseOrCurrent(info, desired);
+  return true;
+}
+
+void DOLUpdatePortTelemetryMasks()
+{
+  uint32_t gc_mask = 0;
+  uint32_t wii_mask = 0;
+  for (int slot = 0; slot < 4; ++slot)
+  {
+    if (DOLIsGameCubePortActive(slot)) gc_mask |= (1u << slot);
+    if (DOLIsWiiPortActive(slot)) wii_mask |= (1u << slot);
+  }
+  g_telemetry_gc_ports_mask.store(gc_mask, std::memory_order_relaxed);
+  g_telemetry_wii_ports_mask.store(wii_mask, std::memory_order_relaxed);
+}
+
+void DOLSyncGCControllerPlayerIndices(bool active_wii)
+{
+  auto* config = DOLInputConfig(active_wii);
+  if (!config) return;
+  std::map<std::string, int> qualifier_to_slot;
+  for (int slot = 0; slot < 4 && slot < config->GetControllerCount(); ++slot)
+  {
+    auto* controller = config->GetController(slot);
+    if (!controller) continue;
+    const auto def = controller->GetDefaultDevice();
+    if (def.source == "MFi")
+      qualifier_to_slot[def.ToString()] = slot;
+  }
+  NSMutableArray<NSDictionary*>* updates = [NSMutableArray array];
+  for (const auto& device : g_controller_interface.GetAllDevices())
+  {
+    const auto* mfi = dynamic_cast<const ciface::iOS::MFiController*>(device.get());
+    if (!mfi) continue;
+    GCController* gc = mfi->GetGCController();
+    if (!gc) continue;
+    ciface::Core::DeviceQualifier q;
+    q.FromDevice(device.get());
+    const auto it = qualifier_to_slot.find(q.ToString());
+    const NSInteger target_idx =
+        (it != qualifier_to_slot.end() && it->second >= 0 && it->second <= 3)
+            ? static_cast<NSInteger>(it->second)
+            : static_cast<NSInteger>(GCControllerPlayerIndexUnset);
+    [updates addObject:@{@"controller": gc, @"index": @(target_idx)}];
+  }
+  if (updates.count == 0) return;
+  dispatch_async(dispatch_get_main_queue(), ^{
+    for (NSDictionary* item in updates)
+    {
+      GCController* gc = item[@"controller"];
+      const GCControllerPlayerIndex idx =
+          static_cast<GCControllerPlayerIndex>([item[@"index"] integerValue]);
+      if (gc.playerIndex != idx)
+        gc.playerIndex = idx;
+    }
+  });
+}
+
+// Differential sync between iOS [GCController controllers] and Dolphin's ControllerInterface.
+// Unlike RefreshDevices(), this never tears down already-connected controllers or haptic engines
+// when adding a 2nd/3rd/4th controller that connected before scanner init or while backgrounded.
+bool DOLSyncMFiDevicesFromiOS()
+{
+  NSArray<GCController*>* live_controllers = [GCController controllers];
+  NSMutableArray<GCController*>* live_gamepads = [NSMutableArray array];
+  for (GCController* gc in live_controllers)
+  {
+    if (gc.extendedGamepad != nil || gc.microGamepad != nil)
+      [live_gamepads addObject:gc];
+  }
+
+  bool changed = false;
+  // 1. Remove any stale MFiController whose GCController* is no longer present in iOS.
+  for (const auto& device : g_controller_interface.GetAllDevices())
+  {
+    const auto* mfi = dynamic_cast<const ciface::iOS::MFiController*>(device.get());
+    if (!mfi) continue;
+    GCController* gc = mfi->GetGCController();
+    bool still_live = false;
+    for (GCController* live in live_gamepads)
+    {
+      if (live == gc)
+      {
+        still_live = true;
+        break;
+      }
+    }
+    if (!still_live)
+    {
+      g_controller_interface.RemoveDevice([gc](const auto* dev) {
+        const auto* candidate = dynamic_cast<const ciface::iOS::MFiController*>(dev);
+        return candidate && candidate->IsSameController(gc);
+      });
+      changed = true;
+    }
+  }
+
+  // 2. Add any live gamepad missing from ControllerInterface (supports 1..4 & identical pads).
+  const auto registered = g_controller_interface.GetAllDevices();
+  for (GCController* live in live_gamepads)
+  {
+    bool already_registered = false;
+    for (const auto& device : registered)
+    {
+      const auto* mfi = dynamic_cast<const ciface::iOS::MFiController*>(device.get());
+      if (mfi && mfi->IsSameController(live))
+      {
+        already_registered = true;
+        break;
+      }
+    }
+    if (!already_registered)
+    {
+      g_controller_interface.AddDevice(std::make_shared<ciface::iOS::MFiController>(live));
+      changed = true;
+    }
+  }
+  return changed;
 }
 
 bool IsDesktopDefault(ControllerEmu::EmulatedController* controller, bool wii)
@@ -229,28 +477,138 @@ bool DOLHealEmptyGCTriggers(Common::IniFile::Section& section, bool only_if_both
   return changed;
 }
 
-bool SelectInputProfile(bool wii, int slot, const std::string& device_name)
+bool DOLDisableInputSlot(bool wii, int slot, bool clear_remembered, bool manual)
 {
+  if (slot <= 0 || slot > 3) return false;
   auto* config = DOLInputConfig(wii);
-  if (!config || slot < 0 || slot >= config->GetControllerCount()) return false;
+  if (!config || slot >= config->GetControllerCount()) return false;
   auto* controller = config->GetController(slot);
   if (!controller) return false;
+  StoreInputProfile(wii, slot);
+  controller->SetDefaultDevice("");
+  controller->UpdateReferences(g_controller_interface);
+  g_input_modes[wii][slot].clear();
+  if (manual) g_manual_slot_override[wii][slot] = DOLManualSlotOverride::ForceDisabled;
+  if (clear_remembered) g_remembered_physical_devices[wii][slot].clear();
+  const bool port_changed =
+      wii ? DOLSetWiiPortEnabled(slot, false) : DOLSetGameCubePortEnabled(slot, false);
+  config->SaveConfig();
+  if (port_changed) Config::Save();
+  if (clear_remembered) DOLSaveRememberedSlots();
+  DOLUpdatePortTelemetryMasks();
+  return true;
+}
+
+bool SelectInputProfile(bool wii, int slot, const std::string& device_name, bool manual = false)
+{
+  if (slot < 0 || slot > 3) return false;
+  DOLLoadRememberedSlotsIfNeeded();
+  auto* config = DOLInputConfig(wii);
+  if (!config || slot >= config->GetControllerCount()) return false;
+  auto* controller = config->GetController(slot);
+  if (!controller) return false;
+
+  // Explicit port disable for Players 2..4 ("None" or "").
+  if (device_name.empty() || device_name == "None")
+  {
+    if (slot == 0) return false;
+    const bool ok = DOLDisableInputSlot(wii, slot, /*clear_remembered=*/manual, manual);
+    if (ok)
+    {
+      DOLSyncGCControllerPlayerIndices(g_validated_system == "wii");
+      Log("input.port_disabled",
+          std::string(wii ? "wii" : "gc") + " slot=" + std::to_string(slot + 1) +
+              (manual ? " reason=manual" : " reason=disconnected"));
+    }
+    return ok;
+  }
+
+  // Never allow P1's touchscreen on Players 2..4.
+  if (slot > 0 && DOLIsTouchscreenQualifier(device_name))
+    return false;
+
   ciface::Core::DeviceQualifier qualifier;
   qualifier.FromString(device_name);
   const auto device = g_controller_interface.FindDevice(qualifier);
   if (!device || (device->GetSource() != "MFi" && device->GetName() != "Touchscreen"))
     return false;
+
+  // Prevent accidental double-assignments of the same physical controller across slots.
+  // If another slot currently owns `device_name`, swap cleanly with this slot's prior
+  // connected MFi device (or vacate the conflicting slot to a free device / fallback).
+  const std::string previous_slot_device = controller->GetDefaultDevice().ToString();
+  if (device->GetSource() == "MFi")
+  {
+    for (int other = 0; other < 4 && other < config->GetControllerCount(); ++other)
+    {
+      if (other == slot) continue;
+      auto* other_ctrl = config->GetController(other);
+      if (!other_ctrl) continue;
+      if (other_ctrl->GetDefaultDevice().ToString() != device_name) continue;
+      Log("input.assignment_conflict",
+          std::string("system=") + (wii ? "wii" : "gc") +
+              " device=" + device_name +
+              " fromSlot=" + std::to_string(other + 1) +
+              " toSlot=" + std::to_string(slot + 1));
+      std::string replacement;
+      if (DOLIsPhysicalQualifier(previous_slot_device) && previous_slot_device != device_name)
+      {
+        ciface::Core::DeviceQualifier prev_q;
+        prev_q.FromString(previous_slot_device);
+        if (g_controller_interface.FindDevice(prev_q))
+          replacement = previous_slot_device;
+      }
+      if (!replacement.empty())
+      {
+        // Reassign the conflicting slot to our previous physical controller (clean 1-tap swap).
+        other_ctrl->SetDefaultDevice(replacement);
+        other_ctrl->UpdateReferences(g_controller_interface);
+        g_remembered_physical_devices[wii][other] = replacement;
+        if (g_input_modes[wii][other].empty()) g_input_modes[wii][other] = "Physical";
+        StoreInputProfile(wii, other);
+      }
+      else if (other == 0)
+      {
+        // Player 1 falls back to Touchscreen when its sole controller is moved to another player.
+        const std::string touch = wii ? "iOS/4/Touchscreen" : "iOS/0/Touchscreen";
+        SelectInputProfile(wii, 0, touch, /*manual=*/false);
+      }
+      else
+      {
+        DOLDisableInputSlot(wii, other, /*clear_remembered=*/manual, /*manual=*/false);
+      }
+    }
+  }
+
   const std::string mode = device->GetSource() == "MFi" ? "Physical" : "Touch";
   auto& previous_mode = g_input_modes[wii][slot];
+  if (manual)
+  {
+    g_manual_slot_override[wii][slot] =
+        (slot == 0 && mode == "Touch") ? DOLManualSlotOverride::ForceTouchscreen
+                                       : DOLManualSlotOverride::None;
+  }
+  if (device->GetSource() == "MFi")
+    g_remembered_physical_devices[wii][slot] = device_name;
+
+  const bool port_changed =
+      wii ? DOLSetWiiPortEnabled(slot, true) : DOLSetGameCubePortEnabled(slot, true);
+
   if (previous_mode == mode)
   {
-    // Changing/reconnecting a physical controller preserves the user's mapping.
+    // Changing/reconnecting a physical controller preserves the user's mapping
+    // AND guarantees the GC/Wii port is actually active.
     controller->SetDefaultDevice(device_name);
     controller->UpdateReferences(g_controller_interface);
     config->SaveConfig();
+    if (port_changed) Config::Save();
     StoreInputProfile(wii, slot);
+    DOLSaveRememberedSlots();
+    DOLUpdatePortTelemetryMasks();
+    if (manual) DOLSyncGCControllerPlayerIndices(g_validated_system == "wii");
     return true;
   }
+
   StoreInputProfile(wii, slot);
   Common::IniFile profiles;
   profiles.Load(SessionPreferencesPath());
@@ -304,105 +662,267 @@ bool SelectInputProfile(bool wii, int slot, const std::string& device_name)
   controller->SetDefaultDevice(device_name);
   controller->UpdateReferences(g_controller_interface);
   previous_mode = mode;
-  if (wii) Config::SetBaseOrCurrent(Config::GetInfoForWiimoteSource(slot), WiimoteSource::Emulated);
   config->SaveConfig();
+  if (port_changed) Config::Save();
   StoreInputProfile(wii, slot);
-  Log("input.profile_selected", wii ? "Wii controller profile selected." : "GameCube controller profile selected.");
+  DOLSaveRememberedSlots();
+  DOLUpdatePortTelemetryMasks();
+  if (manual) DOLSyncGCControllerPlayerIndices(g_validated_system == "wii");
+  Log("input.profile_selected",
+      std::string("system=") + (wii ? "wii" : "gc") +
+          " slot=" + std::to_string(slot + 1) +
+          " device=" + device_name +
+          " portActive=1");
   return true;
 }
 
 void ConfigurePhysicalControllers()
 {
-  // Recover physical controllers connected on iOS if ControllerInterface missed a
-  // connect notification (e.g. paired before scanner init or reconnected while backgrounded).
-  bool has_mfi_device = false;
-  for (const auto& device : g_controller_interface.GetAllDevices())
-  {
-    if (device->GetSource() == "MFi")
-    {
-      has_mfi_device = true;
-      break;
-    }
-  }
-  if (!has_mfi_device)
-  {
-    bool has_live_gc = false;
-    for (GCController* gc in [GCController controllers])
-    {
-      if (gc.extendedGamepad != nil || gc.microGamepad != nil)
-      {
-        has_live_gc = true;
-        break;
-      }
-    }
-    if (has_live_gc)
-    {
-      g_controller_interface.RefreshDevices();
-      g_devices_changed = true;
-    }
-  }
+  // Differential sync recovers 1st, 2nd, 3rd or 4th controllers connected on iOS if
+  // ControllerInterface missed a notification, without tearing down active controllers/haptics.
+  if (DOLSyncMFiDevicesFromiOS())
+    g_devices_changed = true;
   if (!g_devices_changed.exchange(false)) return;
+
   // Source changes can take Dolphin's CPU lock. Acquire it before the input
   // lock, otherwise a CPU waiting to read a pad can deadlock a hotplug update.
   const Core::CPUThreadGuard cpu_guard(Core::System::GetInstance());
   auto lock = ControllerEmu::EmulatedController::GetStateLock();
+  DOLLoadRememberedSlotsIfNeeded();
+
   std::vector<std::string> physical;
+  std::set<std::string> physical_set;
   for (const auto& device : g_controller_interface.GetAllDevices())
   {
     if (device->GetSource() != "MFi") continue;
     ciface::Core::DeviceQualifier qualifier;
     qualifier.FromDevice(device.get());
-    physical.push_back(qualifier.ToString());
+    const std::string qstr = qualifier.ToString();
+    physical.push_back(qstr);
+    physical_set.insert(qstr);
   }
-  // Player one follows the iOS controller connection, like DolphiniOS. Other
-  // slots retain their explicit configuration and can be assigned in the menu.
+  g_telemetry_physical_count.store(static_cast<uint32_t>(physical.size()),
+                                   std::memory_order_relaxed);
+
+  // Event-driven connect / disconnect telemetry deltas.
+  {
+    std::set<std::string> prev_set(g_last_physical_devices.begin(), g_last_physical_devices.end());
+    for (const auto& dev : physical)
+    {
+      if (prev_set.count(dev) == 0)
+        Log("input.controller_connected",
+            "device=" + dev + " totalPhysical=" + std::to_string(physical.size()));
+    }
+    for (const auto& dev : g_last_physical_devices)
+    {
+      if (physical_set.count(dev) == 0)
+        Log("input.controller_disconnected",
+            "device=" + dev + " totalPhysical=" + std::to_string(physical.size()));
+    }
+    g_last_physical_devices = physical;
+  }
+
+  bool any_port_changed = false;
+  const bool running_now = g_running.load();
+
   for (bool wii : {false, true})
   {
     auto* config = DOLInputConfig(wii);
     if (!config || config->GetControllerCount() == 0) continue;
-    auto* controller = config->GetController(0);
-    if (!controller) continue;
-    auto& mode = g_input_modes[wii][0];
-    if (mode.empty())
+    const int count = std::min(4, config->GetControllerCount());
+
+    std::array<std::string, 4> current_dev;
+    std::array<bool, 4> current_connected = {};
+    for (int slot = 0; slot < count; ++slot)
     {
-      if (!IsDesktopDefault(controller, wii))
+      auto* controller = config->GetController(slot);
+      if (!controller) continue;
+      const auto def = controller->GetDefaultDevice();
+      current_dev[slot] = def.ToString();
+      if (g_input_modes[wii][slot].empty())
       {
-        mode = controller->GetDefaultDevice().source == "MFi" ? "Physical" : "Touch";
-        StoreInputProfile(wii, 0);
+        if (!IsDesktopDefault(controller, wii) &&
+            (def.source == "MFi" || def.name == "Touchscreen"))
+        {
+          g_input_modes[wii][slot] = def.source == "MFi" ? "Physical" : "Touch";
+          StoreInputProfile(wii, slot);
+          if (def.source == "MFi" && g_remembered_physical_devices[wii][slot].empty())
+            g_remembered_physical_devices[wii][slot] = current_dev[slot];
+        }
+      }
+      current_connected[slot] =
+          (def.source == "MFi" && physical_set.count(current_dev[slot]) > 0);
+    }
+
+    std::array<std::string, 4> target;
+    std::array<bool, 4> locked = {};
+    std::set<std::string> used;
+
+    // Phase 1: Preserve valid manual overrides and currently connected distinct assignments.
+    for (int slot = 0; slot < count; ++slot)
+    {
+      if (slot == 0 &&
+          g_manual_slot_override[wii][0] == DOLManualSlotOverride::ForceTouchscreen &&
+          DOLIsTouchscreenQualifier(current_dev[0]))
+      {
+        target[0] = current_dev[0];
+        locked[0] = true;
+        continue;
+      }
+      if (slot > 0 &&
+          g_manual_slot_override[wii][slot] == DOLManualSlotOverride::ForceDisabled)
+      {
+        locked[slot] = true;
+        continue;
+      }
+      if (!current_connected[slot]) continue;
+
+      if (used.count(current_dev[slot]) > 0)
+      {
+        Log("input.assignment_conflict",
+            std::string("system=") + (wii ? "wii" : "gc") +
+                " duplicateDevice=" + current_dev[slot] +
+                " slot=" + std::to_string(slot + 1));
+        continue;
+      }
+      // On cold boot with a single physical controller, do not strand it in P2..P4 while P1 is
+      // on Touch unless the user explicitly forced Touch on P1.
+      if (!running_now && slot > 0 && !locked[0] && !current_connected[0] && physical.size() == 1)
+        continue;
+
+      target[slot] = current_dev[slot];
+      used.insert(target[slot]);
+      locked[slot] = true;
+    }
+
+    // Phase 2: Restore remembered physical controllers on reconnect (keeps J1..J4 stable).
+    for (int slot = 0; slot < count; ++slot)
+    {
+      if (locked[slot]) continue;
+      const auto& remembered = g_remembered_physical_devices[wii][slot];
+      if (remembered.empty() || physical_set.count(remembered) == 0 || used.count(remembered) > 0)
+        continue;
+      if (!running_now && slot > 0 && !locked[0] && physical.size() == 1)
+        continue;
+      target[slot] = remembered;
+      used.insert(remembered);
+      locked[slot] = true;
+    }
+
+    // Phase 3: Plug & Play auto-assign any remaining connected physical controllers to lowest free slots.
+    for (const auto& dev : physical)
+    {
+      if (used.count(dev) > 0) continue;
+      for (int slot = 0; slot < count; ++slot)
+      {
+        if (locked[slot]) continue;
+        target[slot] = dev;
+        used.insert(dev);
+        locked[slot] = true;
+        break;
       }
     }
-    std::string wanted = physical.empty() ? (wii ? "iOS/4/Touchscreen" : "iOS/0/Touchscreen") : physical.front();
-    const auto current = controller->GetDefaultDevice();
-    if (!physical.empty() && current.source == "MFi" && g_controller_interface.FindDevice(current))
-      wanted = current.ToString();
-    if (mode.empty() || current.ToString() != wanted)
-      SelectInputProfile(wii, 0, wanted);
-    else if (wii && mode == "Physical")
+
+    // Phase 4: Apply target assignments, heal profiles, and synchronize real GC/Wii ports.
+    for (int slot = 0; slot < count; ++slot)
     {
-      Common::IniFile::Section current_section;
-      controller->SaveConfig(&current_section);
-      if (DOLAugmentWiiTouchIR(current_section))
+      auto* controller = config->GetController(slot);
+      if (!controller) continue;
+      if (target[slot].empty())
       {
-        controller->LoadConfig(&current_section);
-        controller->SetDefaultDevice(wanted);
-        controller->UpdateReferences(g_controller_interface);
-        config->SaveConfig();
-        StoreInputProfile(true, 0);
+        if (slot == 0)
+        {
+          const std::string touch = wii ? "iOS/4/Touchscreen" : "iOS/0/Touchscreen";
+          if (g_input_modes[wii][0].empty() || current_dev[0] != touch)
+            SelectInputProfile(wii, 0, touch, /*manual=*/false);
+          else
+            any_port_changed |=
+                wii ? DOLSetWiiPortEnabled(0, true) : DOLSetGameCubePortEnabled(0, true);
+        }
+        else
+        {
+          const bool port_active =
+              wii ? DOLIsWiiPortActive(slot) : DOLIsGameCubePortActive(slot);
+          if (port_active || !current_dev[slot].empty())
+          {
+            DOLDisableInputSlot(wii, slot, /*clear_remembered=*/false, /*manual=*/false);
+            any_port_changed = true;
+          }
+        }
+        continue;
       }
-    }
-    else if (!wii && mode == "Physical")
-    {
-      Common::IniFile::Section current_section;
-      controller->SaveConfig(&current_section);
-      if (DOLHealEmptyGCTriggers(current_section, /*only_if_both_blank=*/true))
+
+      if (DOLIsPhysicalQualifier(target[slot]))
+        g_remembered_physical_devices[wii][slot] = target[slot];
+
+      const std::string& mode = g_input_modes[wii][slot];
+      if (mode.empty() || current_dev[slot] != target[slot])
       {
-        controller->LoadConfig(&current_section);
-        controller->SetDefaultDevice(wanted);
-        controller->UpdateReferences(g_controller_interface);
-        config->SaveConfig();
-        StoreInputProfile(false, 0);
+        SelectInputProfile(wii, slot, target[slot], /*manual=*/false);
+      }
+      else
+      {
+        any_port_changed |=
+            wii ? DOLSetWiiPortEnabled(slot, true) : DOLSetGameCubePortEnabled(slot, true);
+        if (wii && slot == 0 && mode == "Physical")
+        {
+          Common::IniFile::Section current_section;
+          controller->SaveConfig(&current_section);
+          if (DOLAugmentWiiTouchIR(current_section))
+          {
+            controller->LoadConfig(&current_section);
+            controller->SetDefaultDevice(target[slot]);
+            controller->UpdateReferences(g_controller_interface);
+            config->SaveConfig();
+            StoreInputProfile(true, 0);
+          }
+        }
+        else if (!wii && mode == "Physical")
+        {
+          Common::IniFile::Section current_section;
+          controller->SaveConfig(&current_section);
+          if (DOLHealEmptyGCTriggers(current_section, /*only_if_both_blank=*/true))
+          {
+            controller->LoadConfig(&current_section);
+            controller->SetDefaultDevice(target[slot]);
+            controller->UpdateReferences(g_controller_interface);
+            config->SaveConfig();
+            StoreInputProfile(false, slot);
+          }
+        }
       }
     }
   }
-  Log("input.devices_changed", "Physical controllers: " + std::to_string(physical.size()));
+
+  if (any_port_changed) Config::Save();
+  DOLSaveRememberedSlots();
+  DOLUpdatePortTelemetryMasks();
+  DOLSyncGCControllerPlayerIndices(g_validated_system == "wii");
+
+  auto format_slots = [](bool wii) {
+    auto* cfg = DOLInputConfig(wii);
+    std::string out;
+    for (int s = 0; s < 4; ++s)
+    {
+      if (s > 0) out += ",";
+      const bool active = wii ? DOLIsWiiPortActive(s) : DOLIsGameCubePortActive(s);
+      std::string dev = "none";
+      if (cfg && s < cfg->GetControllerCount() && cfg->GetController(s))
+      {
+        const std::string d = cfg->GetController(s)->GetDefaultDevice().ToString();
+        if (!d.empty()) dev = d;
+      }
+      out += "P" + std::to_string(s + 1) + "=" + dev + "(" + (active ? "on" : "off") + ")";
+    }
+    return out;
+  };
+  const std::string summary =
+      "physical=" + std::to_string(physical.size()) +
+      " gc=[" + format_slots(false) + "]" +
+      " wii=[" + format_slots(true) + "]";
+  if (summary != g_last_logged_slot_summary)
+  {
+    g_last_logged_slot_summary = summary;
+    Log("input.devices_changed", summary);
+  }
 }

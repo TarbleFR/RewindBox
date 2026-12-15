@@ -417,6 +417,7 @@ static void DOLReceiveAchievement(uint64_t session, uint32_t achievementID, cons
 @property(nonatomic, assign) BOOL acceptsTouchInput;
 @property(nonatomic, strong) DolphinFramePacing* framePacing;
 @property(nonatomic, assign) NSUInteger controllerGeneration;
+@property(nonatomic, assign) NSInteger lastControlsSlot;
 // Build 442: dedicated output on an external screen; the hint replaces the
 // game image on the iPhone while the controls stay here.
 @property(nonatomic, strong, nullable) DolphinExternalDisplay* externalDisplay;
@@ -957,8 +958,10 @@ static void DOLReceiveAchievement(uint64_t session, uint32_t achievementID, cons
     dispatch_async(dispatch_get_main_queue(), ^{ [self refreshTouchVisibility]; });
     return;
   }
-  if (!self.acceptsTouchInput) return;
+  // Always record controller hotplug changes even while touch input is suspended
+  // (e.g. menu open, layout editor, or external display transition).
   [self markControllersChanged];
+  if (!self.acceptsTouchInput) return;
   [self releaseTouchInput];
   [self.controllerMonitor refresh];
   [self applyTouchVisibility];
@@ -2334,19 +2337,27 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
       return [self finishFailedLaunch:state];
     }
 
-    if (self.wiiSession && !wiiMenu) {
+    if (!wiiMenu) {
       @try {
         const bool preloaded = DOLApplyPreloadedControllerProfileIfNeededOnRuntime(self.activeDisplayGameId, self.activeGameTitle);
-        NSDictionary* diag = DOLReadControllerBindingsDiagnosticsOnRuntime(0);
-        if (preloaded) {
-          DOLAppendJSONLog(logPath, @"input.controller_profile_preloaded",
-                           @"Preloaded Wii controller profile for this game.",
-                           diag ?: @{ @"gameId": self.activeDisplayGameId ?: @"",
-                                      @"gameTitle": self.activeGameTitle ?: @"" });
-        } else if (diag) {
-          DOLAppendJSONLog(logPath, @"input.controller_bindings",
-                           @"Active Wii/GC physical controller bindings at launch.",
-                           diag);
+        if (self.wiiSession) {
+          NSDictionary* diag = DOLReadControllerBindingsDiagnosticsOnRuntime(0);
+          if (preloaded) {
+            DOLAppendJSONLog(logPath, @"input.controller_profile_preloaded",
+                             @"Preloaded Wii controller profile for this game.",
+                             diag ?: @{ @"gameId": self.activeDisplayGameId ?: @"",
+                                        @"gameTitle": self.activeGameTitle ?: @"" });
+          } else if (diag) {
+            DOLAppendJSONLog(logPath, @"input.controller_bindings",
+                             @"Active Wii/GC physical controller bindings at launch.",
+                             diag);
+          }
+        }
+        NSDictionary* multiDiag = DOLReadMultiSlotControllerDiagnosticsOnRuntime();
+        if (multiDiag) {
+          DOLAppendJSONLog(logPath, @"input.multiplayer_state",
+                           @"Active 1-4 player GC/Wii controller assignments and ports at launch.",
+                           multiDiag);
         }
       } @catch (NSException* exception) {
       }
@@ -2373,11 +2384,17 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
         DOLDolphinViewController* strong = weakController;
         strong.externalHint.hidden = !active;
         strong.framePacing.externalDisplayActive = active;
+        [strong markControllersChanged];
         // Back on the iPhone: the skin's screen takes the game again.
         if (!active) [strong placeRenderSurface];
+        NSInteger livePads = 0;
+        for (GCController* gc in [GCController controllers]) {
+          if (gc.extendedGamepad != nil || gc.microGamepad != nil) ++livePads;
+        }
         DOLAppendJSONLog(logPath, active ? @"display.external_started" : @"display.external_stopped",
                          active ? @"Game drawn on the external screen; controls stay on the iPhone."
-                                : @"Game drawn on the iPhone again.", nil);
+                                : @"Game drawn on the iPhone again.",
+                         @{ @"physicalControllers": @(livePads) });
       };
       controller.externalDisplay = external;
       [external start];
@@ -2551,6 +2568,11 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
       DolphinSessionMenu* menu = [[DolphinSessionMenu alloc] init];
       menu.labels = strongSelf.menuLabels;
       menu.wii = strongSelf.wiiSession;
+      menu.slot = owner.lastControlsSlot;
+      __weak DOLDolphinViewController* weakSlotOwner = owner;
+      menu.onSlotChanged = ^(NSInteger newSlot) {
+        if (newSlot >= 0 && newSlot <= 3) weakSlotOwner.lastControlsSlot = newSlot;
+      };
       menu.gameTitle = strongSelf.activeGameTitle;
       menu.gameId = strongSelf.activeDisplayGameId;
       menu.stateActionsAvailable = !strongSelf.systemMenuSession && !netplayInGame;
@@ -2730,15 +2752,23 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
             id decoded = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
             if ([decoded isKindOfClass:NSDictionary.class]) snapshot = decoded;
           }
-          if (slot >= 0 && !DOLHasPhysicalControllerInSnapshot(snapshot)) {
-            BOOL hasLiveGamepad = NO;
+          if (slot >= 0) {
+            NSInteger liveGamepadCount = 0;
             for (GCController* gc in [GCController controllers]) {
-              if (gc.extendedGamepad != nil || gc.microGamepad != nil) {
-                hasLiveGamepad = YES;
-                break;
+              if (gc.extendedGamepad != nil || gc.microGamepad != nil) ++liveGamepadCount;
+            }
+            NSInteger snapshotMfiCount = 0;
+            id snapDevices = snapshot[@"devices"];
+            if ([snapDevices isKindOfClass:NSArray.class]) {
+              for (id item in (NSArray*)snapDevices) {
+                if ([item isKindOfClass:NSDictionary.class] &&
+                    [item[@"name"] isKindOfClass:NSString.class] &&
+                    [(NSString*)item[@"name"] hasPrefix:@"MFi/"]) {
+                  ++snapshotMfiCount;
+                }
               }
             }
-            if (hasLiveGamepad) {
+            if (liveGamepadCount != snapshotMfiCount) {
               neostation_dolphin_refresh_controllers();
               char* retryText = neostation_dolphin_menu_snapshot(wii ? 1 : 0, (int32_t)slot);
               if (retryText) {
@@ -2785,8 +2815,13 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
             DOLAppendJSONLog(bridge.activeLogPath ?: @"", @"menu.shake_assignment",
                 assigned ? @"Controller shake assigned to Shake X, Y and Z." :
                     @"Controller shake assignment refused or failed; previous bindings restored.", nil);
-            if (assigned && [request[@"wii"] boolValue] && [request[@"slot"] integerValue] == 0) {
-              DOLRecordExplicitControllerProfileChoice(bridge.activeDisplayGameId, bridge.activeGameTitle, @"custom");
+            if (assigned && [request[@"wii"] boolValue]) {
+              const int32_t reqSlot = (int32_t)[request[@"slot"] integerValue];
+              if (reqSlot == 0) {
+                DOLRecordExplicitControllerProfileChoice(bridge.activeDisplayGameId, bridge.activeGameTitle, @"custom");
+              } else {
+                DOLRecordExplicitControllerProfileChoiceForSlot(bridge.activeDisplayGameId, bridge.activeGameTitle, reqSlot, @"custom");
+              }
             }
             dispatch_async(dispatch_get_main_queue(), ^{
               if (!bridge.stopInProgress && bridge.dolphinController == owner) {
@@ -2806,10 +2841,15 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
             } @catch (NSException* exception) {
               applied = NO;
             }
-            if (applied && [request[@"slot"] integerValue] == 0) {
-              DOLRecordExplicitControllerProfileChoice(bridge.activeDisplayGameId, bridge.activeGameTitle,
-                                                       [request[@"profile"] isKindOfClass:NSString.class]
-                                                           ? (NSString*)request[@"profile"] : nil);
+            if (applied) {
+              const int32_t reqSlot = (int32_t)[request[@"slot"] integerValue];
+              NSString* prof = [request[@"profile"] isKindOfClass:NSString.class]
+                  ? (NSString*)request[@"profile"] : nil;
+              if (reqSlot == 0) {
+                DOLRecordExplicitControllerProfileChoice(bridge.activeDisplayGameId, bridge.activeGameTitle, prof);
+              } else {
+                DOLRecordExplicitControllerProfileChoiceForSlot(bridge.activeDisplayGameId, bridge.activeGameTitle, reqSlot, prof);
+              }
             }
             DOLAppendJSONLog(bridge.activeLogPath ?: @"", @"menu.controller_profile",
                 applied ? @"Controller profile applied." :
@@ -2832,9 +2872,13 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
             success = NO;
           }
           if (success && [request[@"kind"] isEqual:@"binding"] &&
-              [request[@"slot"] integerValue] == 0 &&
               ([request[@"wii"] boolValue] || bridge.wiiSession)) {
-            DOLRecordExplicitControllerProfileChoice(bridge.activeDisplayGameId, bridge.activeGameTitle, @"custom");
+            const int32_t reqSlot = (int32_t)[request[@"slot"] integerValue];
+            if (reqSlot == 0) {
+              DOLRecordExplicitControllerProfileChoice(bridge.activeDisplayGameId, bridge.activeGameTitle, @"custom");
+            } else {
+              DOLRecordExplicitControllerProfileChoiceForSlot(bridge.activeDisplayGameId, bridge.activeGameTitle, reqSlot, @"custom");
+            }
           }
           if (!data) DOLAppendJSONLog(bridge.activeLogPath ?: @"", @"menu.request_rejected",
               @"Invalid Dolphin settings request rejected safely.", nil);
@@ -3201,17 +3245,35 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
         const double inputStart=CACurrentMediaTime();
         const int32_t layout = refreshInput ? neostation_dolphin_refresh_controllers() : 0;
         const double inputMs=refreshInput ? (CACurrentMediaTime()-inputStart)*1000 : 0;
-        if (controllersChanged && strongSelf.wiiSession && !strongSelf.systemMenuSession && !strongSelf.stopInProgress) {
+        if (controllersChanged && !strongSelf.systemMenuSession && !strongSelf.stopInProgress) {
           @try {
             const bool preloaded = DOLApplyPreloadedControllerProfileIfNeededOnRuntime(
                 strongSelf.activeDisplayGameId, strongSelf.activeGameTitle);
-            NSDictionary* diag = DOLReadControllerBindingsDiagnosticsOnRuntime(0);
-            if (diag && strongSelf.activeLogPath.length) {
-              DOLAppendJSONLog(strongSelf.activeLogPath,
-                               preloaded ? @"input.controller_profile_preloaded" : @"input.controller_bindings",
-                               preloaded ? @"Preloaded Wii controller profile on controller change."
-                                         : @"Active Wii/GC controller bindings after controller change.",
-                               diag);
+            if (strongSelf.wiiSession) {
+              NSDictionary* diag = DOLReadControllerBindingsDiagnosticsOnRuntime(0);
+              if (diag && strongSelf.activeLogPath.length) {
+                DOLAppendJSONLog(strongSelf.activeLogPath,
+                                 preloaded ? @"input.controller_profile_preloaded" : @"input.controller_bindings",
+                                 preloaded ? @"Preloaded Wii controller profile on controller change."
+                                           : @"Active Wii/GC controller bindings after controller change.",
+                                 diag);
+              }
+            }
+            NSDictionary* multiDiag = DOLReadMultiSlotControllerDiagnosticsOnRuntime();
+            if (multiDiag) {
+              if (strongSelf.activeLogPath.length) {
+                DOLAppendJSONLog(strongSelf.activeLogPath, @"input.multiplayer_state",
+                                 @"Updated 1-4 player GC/Wii controller assignments and ports.",
+                                 multiDiag);
+              }
+              if (liveTelemetryActive && [NSJSONSerialization isValidJSONObject:multiDiag]) {
+                NSData* jd = [NSJSONSerialization dataWithJSONObject:multiDiag options:0 error:nil];
+                NSString* js = jd ? [[NSString alloc] initWithData:jd encoding:NSUTF8StringEncoding] : nil;
+                if (js.length) {
+                  RBLiveTelemetryEmitEvent(strongSelf.liveTelemetryGeneration,
+                                           @"input_multiplayer_state", js, nil);
+                }
+              }
             }
           } @catch (NSException* exception) {
           }

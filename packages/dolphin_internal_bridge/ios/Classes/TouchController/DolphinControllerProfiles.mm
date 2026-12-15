@@ -123,8 +123,23 @@ static bool DOLApplySingleControllerProfile(bool wii,
     }
   }
 
+  std::vector<std::string> excludedDevices;
+  id slotDevices = snapshot[@"slotDevices"];
+  if ([slotDevices isKindOfClass:NSArray.class]) {
+    NSArray* arr = (NSArray*)slotDevices;
+    for (NSUInteger idx = 0; idx < arr.count && idx < 4; ++idx) {
+      if ((int32_t)idx == slot) continue;
+      id item = arr[idx];
+      if ([item isKindOfClass:NSString.class] && [(NSString*)item UTF8String]) {
+        std::string otherDev([(NSString*)item UTF8String]);
+        if (DolphinControllerProfiles::IsPhysicalDeviceName(otherDev))
+          excludedDevices.push_back(std::move(otherDev));
+      }
+    }
+  }
+
   const std::string targetDevice =
-      DolphinControllerProfiles::PreferredPhysicalDevice(previousDevice, deviceNames);
+      DolphinControllerProfiles::PreferredPhysicalDevice(previousDevice, deviceNames, excludedDevices);
   if (targetDevice.empty()) {
     return required ? DOLControllerProfileFailed("no physical controller") : true;
   }
@@ -292,23 +307,34 @@ static NSString* DOLGameProfileStorageKey(NSString* _Nullable gameId, NSString* 
   return key.empty() ? nil : [NSString stringWithUTF8String:key.c_str()];
 }
 
-void DOLRecordExplicitControllerProfileChoice(NSString* _Nullable gameId,
-                                              NSString* _Nullable gameTitle,
-                                              NSString* _Nullable choiceKey) {
+void DOLRecordExplicitControllerProfileChoiceForSlot(NSString* _Nullable gameId,
+                                                     NSString* _Nullable gameTitle,
+                                                     int32_t slot,
+                                                     NSString* _Nullable choiceKey) {
   @autoreleasepool {
+    if (!DolphinShakeAssignment::ValidSlot(slot)) return;
     NSUserDefaults* defaults = NSUserDefaults.standardUserDefaults;
-    [defaults setBool:NO forKey:kDOLControllerProfileAutoPreloadedKey];
-    NSString* gameKey = DOLGameProfileStorageKey(gameId, gameTitle);
-    if (!gameKey.length) return;
+    if (slot == 0) [defaults setBool:NO forKey:kDOLControllerProfileAutoPreloadedKey];
+    NSString* baseKey = DOLGameProfileStorageKey(gameId, gameTitle);
+    if (!baseKey.length) return;
+    NSString* storageKey = slot == 0
+        ? baseKey
+        : [NSString stringWithFormat:@"%@#slot%d", baseKey, (int)slot];
     const std::string raw = ([choiceKey isKindOfClass:NSString.class] && choiceKey.UTF8String)
         ? std::string(choiceKey.UTF8String) : std::string();
     const auto parsed = DolphinControllerProfiles::ParseProfileKey(raw);
     NSString* canonical = [NSString stringWithUTF8String:DolphinControllerProfiles::ProfileKey(parsed)];
     NSDictionary* existing = [defaults dictionaryForKey:kDOLControllerProfilePerGameKey];
     NSMutableDictionary* updated = existing ? [existing mutableCopy] : [NSMutableDictionary dictionary];
-    updated[gameKey] = canonical;
+    updated[storageKey] = canonical;
     [defaults setObject:updated forKey:kDOLControllerProfilePerGameKey];
   }
+}
+
+void DOLRecordExplicitControllerProfileChoice(NSString* _Nullable gameId,
+                                              NSString* _Nullable gameTitle,
+                                              NSString* _Nullable choiceKey) {
+  DOLRecordExplicitControllerProfileChoiceForSlot(gameId, gameTitle, 0, choiceKey);
 }
 
 bool DOLApplyPreloadedControllerProfileIfNeededOnRuntime(NSString* _Nullable gameId,
@@ -340,6 +366,57 @@ bool DOLApplyPreloadedControllerProfileIfNeededOnRuntime(NSString* _Nullable gam
         ([gameTitle isKindOfClass:NSString.class] && gameTitle.UTF8String) ? std::string(gameTitle.UTF8String) : std::string();
     const auto recommended = DolphinControllerProfiles::RecommendedProfileForGame(idStr, titleStr);
 
+    auto slotHasActivePhysicalInArray = [](NSDictionary* snap, int32_t slot) -> BOOL {
+      id arr = snap[@"slotDevices"];
+      if (![arr isKindOfClass:NSArray.class] || slot < 0 || slot >= (int32_t)[(NSArray*)arr count])
+        return NO;
+      id dev = ((NSArray*)arr)[(NSUInteger)slot];
+      return [dev isKindOfClass:NSString.class] && [(NSString*)dev hasPrefix:@"MFi/"];
+    };
+
+    auto applySecondaryActiveSlots = [&](DolphinControllerProfiles::ProfileId target,
+                                         bool onlyIfCurrentlyMKWii) -> bool {
+      NSDictionary* perGameMap = [defaults dictionaryForKey:kDOLControllerProfilePerGameKey];
+      bool anyChanged = false;
+      for (int32_t slot = 1; slot < 4; ++slot) {
+        const BOOL slotHasW = slotHasActivePhysicalInArray(wiiSnapshot, slot);
+        const BOOL slotHasG = slotHasActivePhysicalInArray(gcSnapshot, slot);
+        if (!slotHasW && !slotHasG) continue;
+        DolphinControllerProfiles::ProfileId slotTarget = target;
+        if (gameKey.length) {
+          NSString* slotKey = [NSString stringWithFormat:@"%@#slot%d", gameKey, (int)slot];
+          id slotStored = perGameMap[slotKey];
+          if ([slotStored isKindOfClass:NSString.class] && [(NSString*)slotStored UTF8String]) {
+            const auto explicitChoice =
+                DolphinControllerProfiles::ParseProfileKey([(NSString*)slotStored UTF8String]);
+            // Preserve custom per-player remappings across hotplug and game relaunches.
+            if (explicitChoice == DolphinControllerProfiles::ProfileId::Custom) continue;
+            slotTarget = explicitChoice;
+          }
+        }
+        NSString* key = [NSString stringWithUTF8String:DolphinControllerProfiles::ProfileKey(slotTarget)];
+        if (!key.length) continue;
+        NSDictionary* wSnap = slotHasW ? DOLReadControllerSnapshot(true, slot) : nil;
+        NSDictionary* gSnap = slotHasG ? DOLReadControllerSnapshot(false, slot) : nil;
+        const BOOL hasW = DOLSlotHasPhysicalControllerInSnapshot(wSnap);
+        const BOOL hasG = DOLSlotHasPhysicalControllerInSnapshot(gSnap);
+        if (!hasW && !hasG) continue;
+        const auto curW = hasW ? DOLDetectControllerProfileFromSnapshot(wSnap, slot)
+                               : DolphinControllerProfiles::ProfileId::Custom;
+        const auto curG = hasG ? DOLDetectControllerProfileFromSnapshot(gSnap, slot)
+                               : DolphinControllerProfiles::ProfileId::Custom;
+        if (onlyIfCurrentlyMKWii &&
+            curW != DolphinControllerProfiles::ProfileId::MarioKartWii &&
+            curG != DolphinControllerProfiles::ProfileId::MarioKartWii) {
+          continue;
+        }
+        if ((!hasW || curW == slotTarget) && (!hasG || curG == slotTarget)) continue;
+        if (DOLApplyControllerProfileForTargetOnRuntime(hasW, slot, key))
+          anyChanged = true;
+      }
+      return anyChanged;
+    };
+
     // One-time migration v1 -> v2 for Mario Kart Wii: older builds omitted LT from drift and
     // recorded "custom" when players opened/retried bindings trying to make LT/RT work.
     // Upgrade once if Mario Kart Wii still lacks L Trigger on drift, preserving any explicit
@@ -356,6 +433,7 @@ bool DOLApplyPreloadedControllerProfileIfNeededOnRuntime(NSString* _Nullable gam
         NSString* key = [NSString stringWithUTF8String:DolphinControllerProfiles::ProfileKey(recommended)];
         const bool upgraded = key && DOLApplyControllerProfileForTargetOnRuntime(primaryWii, 0, key);
         if (upgraded) {
+          applySecondaryActiveSlots(recommended, /*onlyIfCurrentlyMKWii=*/false);
           [defaults setInteger:kDOLControllerProfileCurrentMigrationVersion forKey:kDOLControllerProfileMigrationVersionKey];
           if (gameKey.length && existingStored != nil &&
               existingChoice == DolphinControllerProfiles::ProfileId::Custom) {
@@ -376,26 +454,36 @@ bool DOLApplyPreloadedControllerProfileIfNeededOnRuntime(NSString* _Nullable gam
     if ([stored isKindOfClass:NSString.class] && [(NSString*)stored UTF8String]) {
       const auto wanted = DolphinControllerProfiles::ParseProfileKey([(NSString*)stored UTF8String]);
       [defaults setBool:NO forKey:kDOLControllerProfileAutoPreloadedKey];
-      if (wanted == DolphinControllerProfiles::ProfileId::Custom || allMatch(wanted)) return false;
-      NSString* key = [NSString stringWithUTF8String:DolphinControllerProfiles::ProfileKey(wanted)];
-      return key && DOLApplyControllerProfileForTargetOnRuntime(primaryWii, 0, key);
+      if (wanted == DolphinControllerProfiles::ProfileId::Custom) return false;
+      bool changed = false;
+      if (!allMatch(wanted)) {
+        NSString* key = [NSString stringWithUTF8String:DolphinControllerProfiles::ProfileKey(wanted)];
+        changed = key && DOLApplyControllerProfileForTargetOnRuntime(primaryWii, 0, key);
+      }
+      changed |= applySecondaryActiveSlots(wanted, /*onlyIfCurrentlyMKWii=*/false);
+      return changed;
     }
 
     if (recommended != DolphinControllerProfiles::ProfileId::Custom) {
-      if (allMatch(recommended)) {
-        [defaults setBool:YES forKey:kDOLControllerProfileAutoPreloadedKey];
-        return false;
+      bool changed = false;
+      if (!allMatch(recommended)) {
+        NSString* key = [NSString stringWithUTF8String:DolphinControllerProfiles::ProfileKey(recommended)];
+        changed = key && DOLApplyControllerProfileForTargetOnRuntime(primaryWii, 0, key);
       }
-      NSString* key = [NSString stringWithUTF8String:DolphinControllerProfiles::ProfileKey(recommended)];
-      const bool applied = key && DOLApplyControllerProfileForTargetOnRuntime(primaryWii, 0, key);
-      if (applied) [defaults setBool:YES forKey:kDOLControllerProfileAutoPreloadedKey];
-      return applied;
+      changed |= applySecondaryActiveSlots(recommended, /*onlyIfCurrentlyMKWii=*/false);
+      if (changed || allMatch(recommended))
+        [defaults setBool:YES forKey:kDOLControllerProfileAutoPreloadedKey];
+      return changed;
     }
 
-    if ([defaults boolForKey:kDOLControllerProfileAutoPreloadedKey] &&
-        (currentWii == DolphinControllerProfiles::ProfileId::MarioKartWii ||
-         currentGc == DolphinControllerProfiles::ProfileId::MarioKartWii)) {
-      const bool restored = DOLApplyControllerProfileForTargetOnRuntime(primaryWii, 0, @"standard_physical");
+    if ([defaults boolForKey:kDOLControllerProfileAutoPreloadedKey]) {
+      bool restored = false;
+      if (currentWii == DolphinControllerProfiles::ProfileId::MarioKartWii ||
+          currentGc == DolphinControllerProfiles::ProfileId::MarioKartWii) {
+        restored = DOLApplyControllerProfileForTargetOnRuntime(primaryWii, 0, @"standard_physical");
+      }
+      restored |= applySecondaryActiveSlots(DolphinControllerProfiles::ProfileId::StandardPhysical,
+                                            /*onlyIfCurrentlyMKWii=*/true);
       if (restored) [defaults setBool:NO forKey:kDOLControllerProfileAutoPreloadedKey];
       return restored;
     }
@@ -444,6 +532,28 @@ NSDictionary* _Nullable DOLReadControllerBindingsDiagnosticsOnRuntime(int32_t sl
       @"gcProfile": [NSString stringWithUTF8String:DolphinControllerProfiles::ProfileKey(gcProf)],
       @"gcTriggerR": extractExpr(gcSnap, @"Triggers/R"),
       @"gcTriggerL": extractExpr(gcSnap, @"Triggers/L"),
+    };
+  }
+}
+
+NSDictionary* _Nullable DOLReadMultiSlotControllerDiagnosticsOnRuntime(void) {
+  @autoreleasepool {
+    NSDictionary* gcSnap = DOLReadControllerSnapshot(false, 0);
+    NSDictionary* wiiSnap = DOLReadControllerSnapshot(true, 0);
+    if (!gcSnap && !wiiSnap) return nil;
+    NSArray* gcDevices = [gcSnap[@"slotDevices"] isKindOfClass:NSArray.class] ? gcSnap[@"slotDevices"] : @[];
+    NSArray* gcPorts = [gcSnap[@"slotPortsActive"] isKindOfClass:NSArray.class] ? gcSnap[@"slotPortsActive"] : @[];
+    NSArray* wiiDevices = [wiiSnap[@"slotDevices"] isKindOfClass:NSArray.class] ? wiiSnap[@"slotDevices"] : @[];
+    NSArray* wiiPorts = [wiiSnap[@"slotPortsActive"] isKindOfClass:NSArray.class] ? wiiSnap[@"slotPortsActive"] : @[];
+    NSNumber* physicalCount = [gcSnap[@"physicalCount"] isKindOfClass:NSNumber.class]
+        ? gcSnap[@"physicalCount"]
+        : ([wiiSnap[@"physicalCount"] isKindOfClass:NSNumber.class] ? wiiSnap[@"physicalCount"] : @0);
+    return @{
+      @"physicalCount": physicalCount,
+      @"gcSlotDevices": gcDevices,
+      @"gcSlotPortsActive": gcPorts,
+      @"wiiSlotDevices": wiiDevices,
+      @"wiiSlotPortsActive": wiiPorts,
     };
   }
 }

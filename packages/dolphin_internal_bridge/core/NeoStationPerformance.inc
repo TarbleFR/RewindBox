@@ -23,6 +23,22 @@ namespace
 // dereference a renderer, texture, or mutable VideoConfig from the host queue.
 // Packing both dimensions into one atomic prevents a mixed old/new size.
 std::atomic<uint64_t> g_performance_render_size{0};
+std::atomic<uint64_t> g_gc_input_total_polls[4] = {};
+std::atomic<uint64_t> g_gc_input_active_polls[4] = {};
+std::atomic<uint64_t> g_wii_input_total_polls[4] = {};
+std::atomic<uint64_t> g_wii_input_active_polls[4] = {};
+
+void DOLResetInputTelemetryCounters()
+{
+  for (int i = 0; i < 4; ++i)
+  {
+    g_gc_input_total_polls[i].store(0, std::memory_order_relaxed);
+    g_gc_input_active_polls[i].store(0, std::memory_order_relaxed);
+    g_wii_input_total_polls[i].store(0, std::memory_order_relaxed);
+    g_wii_input_active_polls[i].store(0, std::memory_order_relaxed);
+  }
+}
+
 struct DOLMetal4LastCounters
 {
   uint64_t render_passes = 0;
@@ -53,6 +69,14 @@ struct DOLMetal4LastCounters
   uint64_t latched_sh = 0;
   uint64_t latched_nd_us = 0;
   uint64_t latched_nd_n = 0;
+  uint64_t gc_tot[4] = {};
+  uint64_t gc_act[4] = {};
+  uint64_t wii_tot[4] = {};
+  uint64_t wii_act[4] = {};
+  uint64_t latched_gc_tot[4] = {};
+  uint64_t latched_gc_act[4] = {};
+  uint64_t latched_wii_tot[4] = {};
+  uint64_t latched_wii_act[4] = {};
   double last_window_ms = 0.0;
   bool initialized = false;
 };
@@ -68,6 +92,24 @@ extern "C" void neostation_dolphin_record_render_size(uint32_t width, uint32_t h
 {
   g_performance_render_size.store((uint64_t{width} << 32) | height,
                                   std::memory_order_relaxed);
+}
+
+extern "C" __attribute__((visibility("default")))
+void neostation_dolphin_record_gc_input(int32_t slot, int32_t active)
+{
+  if (slot < 0 || slot > 3) return;
+  g_gc_input_total_polls[slot].fetch_add(1, std::memory_order_relaxed);
+  if (active != 0)
+    g_gc_input_active_polls[slot].fetch_add(1, std::memory_order_relaxed);
+}
+
+extern "C" __attribute__((visibility("default")))
+void neostation_dolphin_record_wii_input(int32_t slot, int32_t active)
+{
+  if (slot < 0 || slot > 3) return;
+  g_wii_input_total_polls[slot].fetch_add(1, std::memory_order_relaxed);
+  if (active != 0)
+    g_wii_input_active_polls[slot].fetch_add(1, std::memory_order_relaxed);
 }
 
 extern "C" __attribute__((visibility("default")))
@@ -105,9 +147,20 @@ char* neostation_dolphin_performance_snapshot(void)
     uint64_t df = 0, sr = 0, sr_bps = 0, clr = 0, sh = 0, nd_us = 0, nd_n = 0, last_gpu_us = 0;
     neostation_dolphin_metal4_xray_snapshot(&df, &sr, &sr_bps, &clr, &sh, &nd_us, &nd_n,
                                             &last_gpu_us);
+    uint64_t gc_tot_now[4], gc_act_now[4], wii_tot_now[4], wii_act_now[4];
+    bool input_counter_reset = false;
     auto& m4 = g_m4_last_counters;
+    for (int i = 0; i < 4; ++i)
+    {
+      gc_tot_now[i] = g_gc_input_total_polls[i].load(std::memory_order_relaxed);
+      gc_act_now[i] = g_gc_input_active_polls[i].load(std::memory_order_relaxed);
+      wii_tot_now[i] = g_wii_input_total_polls[i].load(std::memory_order_relaxed);
+      wii_act_now[i] = g_wii_input_active_polls[i].load(std::memory_order_relaxed);
+      if (gc_tot_now[i] < m4.gc_tot[i] || wii_tot_now[i] < m4.wii_tot[i])
+        input_counter_reset = true;
+    }
     if (!m4.initialized || rp < m4.render_passes || dc < m4.draw_calls ||
-        nd_n < m4.next_drawable_calls)
+        nd_n < m4.next_drawable_calls || input_counter_reset)
     {
       m4.render_passes = rp;
       m4.compute_passes = cp;
@@ -127,6 +180,15 @@ char* neostation_dolphin_performance_snapshot(void)
       m4.latched_sw = m4.latched_rc = m4.latched_dc = 0;
       m4.latched_df = m4.latched_sr = m4.latched_sr_bps = m4.latched_clr = 0;
       m4.latched_sh = m4.latched_nd_us = m4.latched_nd_n = 0;
+      for (int i = 0; i < 4; ++i)
+      {
+        m4.gc_tot[i] = gc_tot_now[i];
+        m4.gc_act[i] = gc_act_now[i];
+        m4.wii_tot[i] = wii_tot_now[i];
+        m4.wii_act[i] = wii_act_now[i];
+        m4.latched_gc_tot[i] = m4.latched_gc_act[i] = 0;
+        m4.latched_wii_tot[i] = m4.latched_wii_act[i] = 0;
+      }
       m4.last_window_ms = timestamp;
       m4.initialized = true;
     }
@@ -162,6 +224,17 @@ char* neostation_dolphin_performance_snapshot(void)
       m4.self_heal_splits = sh;
       m4.next_drawable_us = nd_us;
       m4.next_drawable_calls = nd_n;
+      for (int i = 0; i < 4; ++i)
+      {
+        m4.latched_gc_tot[i] = gc_tot_now[i] - m4.gc_tot[i];
+        m4.latched_gc_act[i] = gc_act_now[i] - m4.gc_act[i];
+        m4.latched_wii_tot[i] = wii_tot_now[i] - m4.wii_tot[i];
+        m4.latched_wii_act[i] = wii_act_now[i] - m4.wii_act[i];
+        m4.gc_tot[i] = gc_tot_now[i];
+        m4.gc_act[i] = gc_act_now[i];
+        m4.wii_tot[i] = wii_tot_now[i];
+        m4.wii_act[i] = wii_act_now[i];
+      }
       m4.last_window_ms = timestamp;
     }
     const uint64_t d_rp = m4.latched_rp;
@@ -228,6 +301,25 @@ char* neostation_dolphin_performance_snapshot(void)
       @"m4SubRectSavedPct": DOLPerformanceNumber(sr_saved_pct),
       @"m4ClearPasses": @(d_clr),
       @"m4SelfHealSplits": @(d_sh),
+      @"physicalControllers": @(g_telemetry_physical_count.load(std::memory_order_relaxed)),
+      @"gcPortsMask": @(g_telemetry_gc_ports_mask.load(std::memory_order_relaxed)),
+      @"wiiPortsMask": @(g_telemetry_wii_ports_mask.load(std::memory_order_relaxed)),
+      @"gcInputPolls": @[
+        @(m4.latched_gc_tot[0]), @(m4.latched_gc_tot[1]),
+        @(m4.latched_gc_tot[2]), @(m4.latched_gc_tot[3]),
+      ],
+      @"gcInputActive": @[
+        @(m4.latched_gc_act[0]), @(m4.latched_gc_act[1]),
+        @(m4.latched_gc_act[2]), @(m4.latched_gc_act[3]),
+      ],
+      @"wiiInputPolls": @[
+        @(m4.latched_wii_tot[0]), @(m4.latched_wii_tot[1]),
+        @(m4.latched_wii_tot[2]), @(m4.latched_wii_tot[3]),
+      ],
+      @"wiiInputActive": @[
+        @(m4.latched_wii_act[0]), @(m4.latched_wii_act[1]),
+        @(m4.latched_wii_act[2]), @(m4.latched_wii_act[3]),
+      ],
     };
     NSData* encoded = [NSJSONSerialization dataWithJSONObject:snapshot options:0 error:nil];
     NSString* json = encoded ? [[NSString alloc] initWithData:encoded encoding:NSUTF8StringEncoding] : nil;

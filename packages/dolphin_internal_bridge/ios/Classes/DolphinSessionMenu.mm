@@ -84,6 +84,11 @@ static NSString* DOLVisualMapperText(NSString* key, NSString* _Nullable locale) 
         @"shake": @"Shake",
         @"mainStick": @"Control Stick", @"cStick": @"C-Stick", @"stick": @"Stick",
         @"leftStick": @"Left Stick", @"rightStick": @"Right Stick", @"dpad": @"D-Pad",
+        @"portOff": @"Port off (no controller)",
+        @"portNoneChoice": @"None (disable port)",
+        @"assignDeviceFirst": @"Assign a physical controller to this player first.",
+        @"chooseController": @"Choose controller",
+        @"touchscreenShort": @"Touchscreen",
       },
       @"fr": @{
         @"cardTitle": @"Manette visuelle (Xbox / GC / Wii)",
@@ -136,6 +141,11 @@ static NSString* DOLVisualMapperText(NSString* key, NSString* _Nullable locale) 
         @"shake": @"Secouer",
         @"mainStick": @"Stick", @"cStick": @"Stick C", @"stick": @"Stick",
         @"leftStick": @"Stick G", @"rightStick": @"Stick D", @"dpad": @"Croix",
+        @"portOff": @"Port désactivé (aucune manette)",
+        @"portNoneChoice": @"Aucune (désactiver le port)",
+        @"assignDeviceFirst": @"Attribuez d’abord une manette physique à ce joueur.",
+        @"chooseController": @"Choisir la manette",
+        @"touchscreenShort": @"Tactile",
       },
       @"de": @{
         @"cardTitle": @"Visueller Controller-Mapper (Xbox / GC / Wii)",
@@ -188,6 +198,11 @@ static NSString* DOLVisualMapperText(NSString* key, NSString* _Nullable locale) 
         @"shake": @"Schütteln",
         @"mainStick": @"Stick", @"cStick": @"C-Stick", @"stick": @"Stick",
         @"leftStick": @"Linker Stick", @"rightStick": @"Rechter Stick", @"dpad": @"Steuerkreuz",
+        @"portOff": @"Port aus (kein Controller)",
+        @"portNoneChoice": @"Keiner (Port deaktivieren)",
+        @"assignDeviceFirst": @"Weise diesem Spieler zuerst einen physischen Controller zu.",
+        @"chooseController": @"Controller wählen",
+        @"touchscreenShort": @"Touchscreen",
       },
       @"es": @{
         @"cardTitle": @"Mando visual (Xbox / GC / Wii)",
@@ -240,6 +255,11 @@ static NSString* DOLVisualMapperText(NSString* key, NSString* _Nullable locale) 
         @"shake": @"Agitar",
         @"mainStick": @"Stick", @"cStick": @"Stick C", @"stick": @"Stick",
         @"leftStick": @"Stick izq.", @"rightStick": @"Stick der.", @"dpad": @"Cruceta",
+        @"portOff": @"Puerto desactivado (sin mando)",
+        @"portNoneChoice": @"Ninguno (desactivar puerto)",
+        @"assignDeviceFirst": @"Asigna primero un mando físico a este jugador.",
+        @"chooseController": @"Elegir mando",
+        @"touchscreenShort": @"Táctil",
       },
       @"it": @{
         @"cardTitle": @"Controller visivo (Xbox / GC / Wii)",
@@ -292,6 +312,11 @@ static NSString* DOLVisualMapperText(NSString* key, NSString* _Nullable locale) 
         @"shake": @"Scuoti",
         @"mainStick": @"Stick", @"cStick": @"Stick C", @"stick": @"Stick",
         @"leftStick": @"Stick sx", @"rightStick": @"Stick dx", @"dpad": @"Croce",
+        @"portOff": @"Porta disattivata (nessun controller)",
+        @"portNoneChoice": @"Nessuno (disattiva porta)",
+        @"assignDeviceFirst": @"Assegna prima un controller fisico a questo giocatore.",
+        @"chooseController": @"Scegli controller",
+        @"touchscreenShort": @"Touch",
       },
       @"pt": @{
         @"cardTitle": @"Controle visual (Xbox / GC / Wii)",
@@ -344,6 +369,11 @@ static NSString* DOLVisualMapperText(NSString* key, NSString* _Nullable locale) 
         @"shake": @"Sacudir",
         @"mainStick": @"Stick", @"cStick": @"Stick C", @"stick": @"Stick",
         @"leftStick": @"Stick Esq.", @"rightStick": @"Stick Dir.", @"dpad": @"Direcional",
+        @"portOff": @"Porta desativada (sem controle)",
+        @"portNoneChoice": @"Nenhum (desativar porta)",
+        @"assignDeviceFirst": @"Atribua primeiro um controle físico a este jogador.",
+        @"chooseController": @"Escolher controle",
+        @"touchscreenShort": @"Toque",
       },
       @"ru": @{
         @"cardTitle": @"Визуальный контроллер (Xbox / GC / Wii)",
@@ -396,6 +426,11 @@ static NSString* DOLVisualMapperText(NSString* key, NSString* _Nullable locale) 
         @"shake": @"Встряхнуть",
         @"mainStick": @"Стик", @"cStick": @"C-стик", @"stick": @"Стик",
         @"leftStick": @"Левый стик", @"rightStick": @"Правый стик", @"dpad": @"Крестовина",
+        @"portOff": @"Порт выкл. (нет геймпада)",
+        @"portNoneChoice": @"Нет (выключить порт)",
+        @"assignDeviceFirst": @"Сначала назначьте физический геймпад этому игроку.",
+        @"chooseController": @"Выбрать геймпад",
+        @"touchscreenShort": @"Сенсор",
       },
       @"id": @{
         @"cardTitle": @"Pemeta kontroler visual (Xbox / GC / Wii)",
@@ -448,6 +483,11 @@ static NSString* DOLVisualMapperText(NSString* key, NSString* _Nullable locale) 
         @"shake": @"Goyangkan",
         @"mainStick": @"Stik", @"cStick": @"C-Stick", @"stick": @"Stik",
         @"leftStick": @"Stik Kiri", @"rightStick": @"Stik Kanan", @"dpad": @"D-Pad",
+        @"portOff": @"Port mati (tanpa kontroler)",
+        @"portNoneChoice": @"Tidak ada (matikan port)",
+        @"assignDeviceFirst": @"Tetapkan kontroler fisik untuk pemain ini terlebih dahulu.",
+        @"chooseController": @"Pilih kontroler",
+        @"touchscreenShort": @"Sentuh",
       },
       @"ja": @{
         @"cardTitle": @"ビジュアルコントローラ設定 (Xbox / GC / Wii)",
@@ -500,6 +540,11 @@ static NSString* DOLVisualMapperText(NSString* key, NSString* _Nullable locale) 
         @"shake": @"振る",
         @"mainStick": @"スティック", @"cStick": @"Cスティック", @"stick": @"スティック",
         @"leftStick": @"左スティック", @"rightStick": @"右スティック", @"dpad": @"十字ボタン",
+        @"portOff": @"ポート無効（コントローラなし）",
+        @"portNoneChoice": @"なし（ポートを無効化）",
+        @"assignDeviceFirst": @"先にこのプレイヤーへ物理コントローラを割り当ててください。",
+        @"chooseController": @"コントローラを選択",
+        @"touchscreenShort": @"タッチ",
       },
       @"ko": @{
         @"cardTitle": @"비주얼 컨트롤러 설정 (Xbox / GC / Wii)",
@@ -552,6 +597,11 @@ static NSString* DOLVisualMapperText(NSString* key, NSString* _Nullable locale) 
         @"shake": @"흔들기",
         @"mainStick": @"스틱", @"cStick": @"C-스틱", @"stick": @"스틱",
         @"leftStick": @"왼쪽 스틱", @"rightStick": @"오른쪽 스틱", @"dpad": @"방향키",
+        @"portOff": @"포트 꺼짐 (컨트롤러 없음)",
+        @"portNoneChoice": @"없음 (포트 끄기)",
+        @"assignDeviceFirst": @"먼저 이 플레이어에 물리 컨트롤러를 지정하세요.",
+        @"chooseController": @"컨트롤러 선택",
+        @"touchscreenShort": @"터치",
       },
       @"zh": @{
         @"cardTitle": @"可视化手柄映射 (Xbox / GC / Wii)",
@@ -604,6 +654,11 @@ static NSString* DOLVisualMapperText(NSString* key, NSString* _Nullable locale) 
         @"shake": @"摇动",
         @"mainStick": @"摇杆", @"cStick": @"C 摇杆", @"stick": @"摇杆",
         @"leftStick": @"左摇杆", @"rightStick": @"右摇杆", @"dpad": @"十字键",
+        @"portOff": @"端口已关闭（无手柄）",
+        @"portNoneChoice": @"无（关闭端口）",
+        @"assignDeviceFirst": @"请先为此玩家分配实体手柄。",
+        @"chooseController": @"选择手柄",
+        @"touchscreenShort": @"触屏",
       },
       @"zh_Hant": @{
         @"cardTitle": @"視覺化手把對應 (Xbox / GC / Wii)",
@@ -656,12 +711,50 @@ static NSString* DOLVisualMapperText(NSString* key, NSString* _Nullable locale) 
         @"shake": @"搖動",
         @"mainStick": @"搖桿", @"cStick": @"C 搖桿", @"stick": @"搖桿",
         @"leftStick": @"左搖桿", @"rightStick": @"右搖桿", @"dpad": @"十字鍵",
+        @"portOff": @"連接埠關閉（無控制器）",
+        @"portNoneChoice": @"無（關閉連接埠）",
+        @"assignDeviceFirst": @"請先為此玩家指派實體控制器。",
+        @"chooseController": @"選擇控制器",
+        @"touchscreenShort": @"觸控",
       },
     };
   });
   NSString* lang = locale.length ? locale : @"en";
   NSDictionary* dict = table[lang] ?: table[[lang componentsSeparatedByString:@"_"].firstObject ?: @"en"] ?: table[@"en"];
   return dict[key] ?: table[@"en"][key] ?: key;
+}
+
+static NSString* DOLFriendlyDeviceName(NSString* _Nullable qualifier,
+                                       NSArray* _Nullable devices,
+                                       NSString* _Nullable locale) {
+  if (![qualifier isKindOfClass:NSString.class] || !qualifier.length) {
+    return DOLVisualMapperText(@"portOff", locale);
+  }
+  if ([qualifier isEqual:@"iOS/0/Touchscreen"] || [qualifier isEqual:@"iOS/4/Touchscreen"]) {
+    return DOLVisualMapperText(@"touchscreenShort", locale);
+  }
+  if (![qualifier hasPrefix:@"MFi/"]) return qualifier;
+  NSArray<NSString*>* parts = [qualifier componentsSeparatedByString:@"/"];
+  if (parts.count < 3) return qualifier;
+  const NSInteger devId = [parts[1] integerValue];
+  NSString* vendor = [[parts subarrayWithRange:NSMakeRange(2, parts.count - 2)] componentsJoinedByString:@"/"];
+  NSInteger sameVendorCount = 0;
+  if ([devices isKindOfClass:NSArray.class]) {
+    for (id item in devices) {
+      if (![item isKindOfClass:NSDictionary.class]) continue;
+      NSString* name = item[@"name"];
+      if (![name isKindOfClass:NSString.class] || ![name hasPrefix:@"MFi/"]) continue;
+      NSArray<NSString*>* op = [name componentsSeparatedByString:@"/"];
+      if (op.count >= 3) {
+        NSString* ov = [[op subarrayWithRange:NSMakeRange(2, op.count - 2)] componentsJoinedByString:@"/"];
+        if ([ov isEqualToString:vendor]) ++sameVendorCount;
+      }
+    }
+  }
+  if (sameVendorCount > 1 || devId > 0) {
+    return [NSString stringWithFormat:@"%@ #%ld", vendor, (long)(devId + 1)];
+  }
+  return vendor;
 }
 
 static NSString* DOLFriendlySingleToken(NSString* raw) {
@@ -737,6 +830,7 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
 
 @interface DOLControllerCanvasView : UIView
 @property(nonatomic, assign) DOLVisualControllerStyle style;
+@property(nonatomic, assign) NSInteger playerSlot;
 @property(nonatomic, copy) NSArray<DOLVisualHotspotSpec*>* hotspots;
 @property(nonatomic, copy) void (^onTapHotspot)(DOLVisualHotspotSpec* spec);
 - (void)updateHighlightedInputs:(NSSet<NSString*>*)pressedInputs;
@@ -1037,7 +1131,7 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
 
     // 4 subtle blue player LEDs at bottom of Wii Remote.
     for (int led = 0; led < 4; ++led) {
-      UIColor* ledColor = (led == 0)
+      UIColor* ledColor = (led == self.playerSlot)
           ? [UIColor colorWithRed:0.25 green:0.72 blue:1.0 alpha:0.95]
           : [UIColor colorWithWhite:0.45 alpha:0.50];
       [ledColor setFill];
@@ -1211,6 +1305,9 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
   _statusLabel.textAlignment = NSTextAlignmentCenter;
   _statusLabel.numberOfLines = 1;
   _statusLabel.lineBreakMode = NSLineBreakByTruncatingMiddle;
+  _statusLabel.userInteractionEnabled = YES;
+  [_statusLabel addGestureRecognizer:[[UITapGestureRecognizer alloc]
+      initWithTarget:self action:@selector(statusLabelTapped)]];
   [rootStack addArrangedSubview:_statusLabel];
 
   _canvasView = [[DOLControllerCanvasView alloc] init];
@@ -1484,18 +1581,135 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
 }
 
 - (NSString*)xboxDevicePrefixForExpressions {
-  NSString* currentDevice = [self.snapshot[@"device"] isKindOfClass:NSString.class] ? self.snapshot[@"device"] : @"";
-  if ([currentDevice hasPrefix:@"MFi/"]) return @"";
+  // Never fall back to another player's controller (MFi/0/...) when this player
+  // has no MFi controller assigned: returning "" keeps expressions unqualified
+  // so bindings follow this player's own DefaultDevice once assigned.
+  return @"";
+}
+
+// Match strictly the physical GCController assigned to the selected player slot.
+// Supports up to 4 strictly identical controllers via exact per-process controllerToken,
+// with safe fallback to playerIndex + same-vendor ordinal. Returns nil if this player
+// has no MFi controller assigned (never listens to Player 1's controller by mistake).
+- (GCController* _Nullable)assignedGCControllerForSelectedSlot {
+  NSString* slotDevice =
+      [self.snapshot[@"device"] isKindOfClass:NSString.class] ? self.snapshot[@"device"] : @"";
+  if (![slotDevice hasPrefix:@"MFi/"]) return nil;
+
+  NSMutableArray<GCController*>* liveGamepads = [NSMutableArray array];
+  for (GCController* gc in [GCController controllers]) {
+    if (gc.extendedGamepad || gc.microGamepad) [liveGamepads addObject:gc];
+  }
+  if (!liveGamepads.count) return nil;
+
+  NSDictionary* matchedEntry = nil;
   id devices = self.snapshot[@"devices"];
   if ([devices isKindOfClass:NSArray.class]) {
     for (id item in (NSArray*)devices) {
-      if ([item isKindOfClass:NSDictionary.class] && [item[@"name"] isKindOfClass:NSString.class] &&
-          [(NSString*)item[@"name"] hasPrefix:@"MFi/"]) {
-        return item[@"name"];
+      if ([item isKindOfClass:NSDictionary.class] && [item[@"name"] isEqual:slotDevice]) {
+        matchedEntry = (NSDictionary*)item;
+        break;
       }
     }
   }
-  return @"";
+
+  // Pass 1: Exact pointer identity token reported by NeoStationBridge.
+  if ([matchedEntry[@"controllerToken"] isKindOfClass:NSNumber.class]) {
+    const uint64_t token = [matchedEntry[@"controllerToken"] unsignedLongLongValue];
+    if (token != 0) {
+      for (GCController* gc in liveGamepads) {
+        if ((uint64_t)(uintptr_t)(__bridge void*)gc == token) return gc;
+      }
+    }
+  }
+
+  // Pass 2: Match by GCController.playerIndex + vendorName (handles mock/older snapshots).
+  NSArray<NSString*>* parts = [slotDevice componentsSeparatedByString:@"/"];
+  NSInteger wantedOrdinal = parts.count >= 2 ? [parts[1] integerValue] : 0;
+  NSString* wantedVendor = parts.count >= 3
+      ? [[parts subarrayWithRange:NSMakeRange(2, parts.count - 2)] componentsJoinedByString:@"/"]
+      : @"";
+  if ([matchedEntry[@"playerIndex"] isKindOfClass:NSNumber.class]) {
+    const NSInteger expectedIdx = [matchedEntry[@"playerIndex"] integerValue];
+    if (expectedIdx >= 0 && expectedIdx <= 3) {
+      for (GCController* gc in liveGamepads) {
+        NSString* v = gc.vendorName.length ? gc.vendorName : @"Unknown Controller";
+        if (gc.playerIndex == (GCControllerPlayerIndex)expectedIdx &&
+            (!wantedVendor.length || [v isEqualToString:wantedVendor])) {
+          return gc;
+        }
+      }
+    }
+  }
+
+  // Pass 3: Match strictly by same-vendor ordinal (MFi/<ordinal>/<vendorName>).
+  NSInteger seen = 0;
+  for (GCController* gc in liveGamepads) {
+    NSString* v = gc.vendorName.length ? gc.vendorName : @"Unknown Controller";
+    if (!wantedVendor.length || [v isEqualToString:wantedVendor]) {
+      if (seen == wantedOrdinal) return gc;
+      ++seen;
+    }
+  }
+  return nil;
+}
+
+- (void)statusLabelTapped {
+  [self presentDevicePickerFromSourceView:_statusLabel];
+}
+
+- (void)presentDevicePickerFromSourceView:(UIView*)sourceView {
+  NSString* currentDevice =
+      [self.snapshot[@"device"] isKindOfClass:NSString.class] ? self.snapshot[@"device"] : @"";
+  NSArray* devices = [self.snapshot[@"devices"] isKindOfClass:NSArray.class] ? self.snapshot[@"devices"] : @[];
+  NSArray* slotDevices =
+      [self.snapshot[@"slotDevices"] isKindOfClass:NSArray.class] ? self.snapshot[@"slotDevices"] : @[];
+  UIAlertController* sheet = [UIAlertController
+      alertControllerWithTitle:[NSString stringWithFormat:@"%@ · %@%ld",
+                                [self vtext:@"chooseController"], [self vtext:@"playerPrefix"], (long)self.slot + 1]
+      message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+  __weak DOLVisualControllerMapperController* weakSelf = self;
+
+  if (self.slot > 0) {
+    const BOOL isOff = !currentDevice.length ||
+        ([self.snapshot[@"portActive"] isKindOfClass:NSNumber.class] && ![self.snapshot[@"portActive"] boolValue]);
+    NSString* noneTitle = isOff
+        ? [@"✓ " stringByAppendingString:[self vtext:@"portNoneChoice"]]
+        : [self vtext:@"portNoneChoice"];
+    [sheet addAction:[UIAlertAction actionWithTitle:noneTitle style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction* a) {
+      [weakSelf applyAndRefresh:@{@"kind": @"device", @"device": @"",
+                                  @"wii": @(weakSelf.wii), @"slot": @(weakSelf.slot)}];
+    }]];
+  }
+
+  for (id item in devices) {
+    if (![item isKindOfClass:NSDictionary.class]) continue;
+    NSString* name = item[@"name"];
+    if (![name isKindOfClass:NSString.class]) continue;
+    const BOOL isTouch = [name isEqual:self.wii ? @"iOS/4/Touchscreen" : @"iOS/0/Touchscreen"];
+    if (![name hasPrefix:@"MFi/"] && !(self.slot == 0 && isTouch)) continue;
+    NSString* friendly = DOLFriendlyDeviceName(name, devices, [self locale]);
+    NSInteger ownerSlot = -1;
+    for (NSUInteger s = 0; s < slotDevices.count && s < 4; ++s) {
+      if ((NSInteger)s != self.slot && [slotDevices[s] isEqual:name]) {
+        ownerSlot = (NSInteger)s;
+        break;
+      }
+    }
+    if (ownerSlot >= 0) {
+      friendly = [NSString stringWithFormat:@"%@ (%@%ld)", friendly, [self vtext:@"playerPrefix"], (long)ownerSlot + 1];
+    }
+    const BOOL selected = [name isEqual:currentDevice];
+    NSString* title = selected ? [@"✓ " stringByAppendingString:friendly] : friendly;
+    [sheet addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction* a) {
+      [weakSelf applyAndRefresh:@{@"kind": @"device", @"device": name,
+                                  @"wii": @(weakSelf.wii), @"slot": @(weakSelf.slot)}];
+    }]];
+  }
+  [sheet addAction:[UIAlertAction actionWithTitle:[self vtext:@"cancel"] style:UIAlertActionStyleCancel handler:nil]];
+  sheet.popoverPresentationController.sourceView = sourceView ?: self.view;
+  sheet.popoverPresentationController.sourceRect = sourceView ? sourceView.bounds : CGRectMake(CGRectGetMidX(self.view.bounds), CGRectGetMidY(self.view.bounds), 1, 1);
+  [self presentViewController:sheet animated:YES completion:nil];
 }
 
 - (BOOL)isDigitalControlId:(NSString*)controlId {
@@ -1565,13 +1779,16 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
   NSString* consoleTag = console == DOLVisualControllerStyleGameCube ? @"GameCube"
       : [NSString stringWithFormat:@"Wii (%@)", [self activeExtensionName]];
   NSString* dev = [self.snapshot[@"device"] isKindOfClass:NSString.class] ? self.snapshot[@"device"] : @"";
+  NSArray* devices = [self.snapshot[@"devices"] isKindOfClass:NSArray.class] ? self.snapshot[@"devices"] : @[];
   if ([dev hasPrefix:@"MFi/"]) {
-    NSArray* comps = [dev componentsSeparatedByString:@"/"];
-    NSString* shortDev = comps.count >= 3
-        ? [[comps subarrayWithRange:NSMakeRange(2, comps.count - 2)] componentsJoinedByString:@"/"]
-        : dev;
-    _statusLabel.text = [NSString stringWithFormat:@"● %@ : %@ · %@", [self vtext:@"connected"], shortDev, consoleTag];
+    NSString* shortDev = DOLFriendlyDeviceName(dev, devices, [self locale]);
+    _statusLabel.text = [NSString stringWithFormat:@"● %@ : %@ · %@%ld · %@",
+        [self vtext:@"connected"], shortDev, [self vtext:@"playerPrefix"], (long)self.slot + 1, consoleTag];
     _statusLabel.textColor = [UIColor colorWithRed:0.35 green:0.88 blue:0.55 alpha:1.0];
+  } else if (self.slot > 0) {
+    _statusLabel.text = [NSString stringWithFormat:@"○ %@ · %@%ld · %@",
+        [self vtext:@"portOff"], [self vtext:@"playerPrefix"], (long)self.slot + 1, consoleTag];
+    _statusLabel.textColor = UIColor.secondaryLabelColor;
   } else {
     _statusLabel.text = [NSString stringWithFormat:@"○ %@ · %@", [self vtext:@"touchOnly"], consoleTag];
     _statusLabel.textColor = UIColor.secondaryLabelColor;
@@ -1738,6 +1955,7 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
           @"Extension/Classic/Right Stick/Left", @"Extension/Classic/Right Stick/Right"],
         CGRectMake(0.58, 0.55, 0.18, 0.27), darkGray, UIColor.whiteColor, YES)];
   }
+  _canvasView.playerSlot = self.slot;
   _canvasView.style = style;
   _canvasView.hotspots = spots;
 }
@@ -1768,7 +1986,9 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
 
 - (void)profilePillPressed {
   NSString* locale = [self locale];
-  const BOOL hasPhysical = DOLHasPhysicalControllerInSnapshot(self.snapshot);
+  const BOOL hasPhysical = self.slot == 0
+      ? DOLHasPhysicalControllerInSnapshot(self.snapshot)
+      : DOLSlotHasPhysicalControllerInSnapshot(self.snapshot);
   const auto active = DOLDetectControllerProfileFromSnapshot(self.snapshot, self.slot);
   UIAlertController* sheet = [UIAlertController alertControllerWithTitle:DOLControllerProfileText(@"row", locale)
       message:hasPhysical ? DOLControllerProfileText(@"mkwiiSubtitle", locale)
@@ -1800,16 +2020,26 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
 - (void)playerPillPressed {
   UIAlertController* sheet = [UIAlertController alertControllerWithTitle:self.labels[@"player"] ?: @"Player"
       message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+  NSArray* slotDevices =
+      [self.snapshot[@"slotDevices"] isKindOfClass:NSArray.class] ? self.snapshot[@"slotDevices"] : @[];
+  NSArray* devices = [self.snapshot[@"devices"] isKindOfClass:NSArray.class] ? self.snapshot[@"devices"] : @[];
   __weak DOLVisualControllerMapperController* weakSelf = self;
   for (NSInteger p = 0; p < 4; ++p) {
-    NSString* title = [NSString stringWithFormat:@"%@%@%ld",
-        p == self.slot ? @"✓ " : @"", [self vtext:@"playerPrefix"], (long)p + 1];
+    NSString* dev = (p < (NSInteger)slotDevices.count && [slotDevices[p] isKindOfClass:NSString.class])
+        ? slotDevices[p] : @"";
+    NSString* summary = DOLFriendlyDeviceName(dev, devices, [self locale]);
+    NSString* title = [NSString stringWithFormat:@"%@%@%ld · %@",
+        p == self.slot ? @"✓ " : @"", [self vtext:@"playerPrefix"], (long)p + 1, summary];
     [sheet addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction* a) {
       weakSelf.slot = p;
       if (weakSelf.onModeChanged) weakSelf.onModeChanged(weakSelf.wii, weakSelf.slot);
       [weakSelf reloadSnapshot];
     }]];
   }
+  [sheet addAction:[UIAlertAction actionWithTitle:[self vtext:@"chooseController"]
+      style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction* a) {
+    [weakSelf presentDevicePickerFromSourceView:weakSelf->_playerButton];
+  }]];
   [sheet addAction:[UIAlertAction actionWithTitle:[self vtext:@"cancel"] style:UIAlertActionStyleCancel handler:nil]];
   sheet.popoverPresentationController.sourceView = _playerButton;
   sheet.popoverPresentationController.sourceRect = _playerButton.bounds;
@@ -1850,6 +2080,12 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
 }
 
 - (void)presentXboxSingleButtonSheetForSpec:(DOLVisualHotspotSpec*)spec {
+  NSString* currentDevice =
+      [self.snapshot[@"device"] isKindOfClass:NSString.class] ? self.snapshot[@"device"] : @"";
+  if (self.slot > 0 && ![currentDevice hasPrefix:@"MFi/"]) {
+    [self presentDevicePickerFromSourceView:_canvasView];
+    return;
+  }
   NSString* inputName = spec.physicalInputName;
   if (!inputName.UTF8String) return;
   const std::string target(inputName.UTF8String);
@@ -1949,6 +2185,12 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
 }
 
 - (void)presentXboxClusterSheetForSpec:(DOLVisualHotspotSpec*)spec {
+  NSString* currentDevice =
+      [self.snapshot[@"device"] isKindOfClass:NSString.class] ? self.snapshot[@"device"] : @"";
+  if (self.slot > 0 && ![currentDevice hasPrefix:@"MFi/"]) {
+    [self presentDevicePickerFromSourceView:_canvasView];
+    return;
+  }
   NSArray<NSString*>* inputs = spec.physicalClusterInputs;
   if (inputs.count != 4) return;
   const std::string devPrefix([self xboxDevicePrefixForExpressions].UTF8String ?: "");
@@ -2062,7 +2304,10 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
 
 - (NSSet<NSString*>*)currentPressedPhysicalInputs {
   NSMutableSet<NSString*>* pressed = [NSMutableSet set];
-  for (GCController* gc in [GCController controllers]) {
+  // Listen exclusively to the physical controller assigned to the selected player slot.
+  GCController* gc = [self assignedGCControllerForSelectedSlot];
+  if (!gc) return pressed;
+  {
     GCExtendedGamepad* pad = gc.extendedGamepad;
     if (pad) {
       if (pad.buttonA.pressed) [pressed addObject:@"Button A"];
@@ -2111,26 +2356,9 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
 }
 
 - (NSString*)formatExpressionForInputName:(NSString*)inputName controlId:(NSString*)controlId {
-  NSString* currentDevice = [self.snapshot[@"device"] isKindOfClass:NSString.class] ? self.snapshot[@"device"] : @"";
-  NSString* token = nil;
-  if ([currentDevice hasPrefix:@"MFi/"]) {
-    token = [NSString stringWithFormat:@"`%@`", inputName];
-  } else {
-    NSString* firstMfi = nil;
-    id devices = self.snapshot[@"devices"];
-    if ([devices isKindOfClass:NSArray.class]) {
-      for (id item in (NSArray*)devices) {
-        if ([item isKindOfClass:NSDictionary.class] && [item[@"name"] isKindOfClass:NSString.class] &&
-            [(NSString*)item[@"name"] hasPrefix:@"MFi/"]) {
-          firstMfi = item[@"name"];
-          break;
-        }
-      }
-    }
-    token = firstMfi.length
-        ? [NSString stringWithFormat:@"`%@:%@`", firstMfi, inputName]
-        : [NSString stringWithFormat:@"`%@`", inputName];
-  }
+  // Never fall back to MFi/0/... (Player 1) when another player slot is selected:
+  // unqualified tokens always resolve against the selected player's own DefaultDevice.
+  NSString* token = [NSString stringWithFormat:@"`%@`", inputName];
   const BOOL isDigitalTrigger =
       [controlId isEqual:@"Triggers/L"] || [controlId isEqual:@"Triggers/R"] ||
       [controlId isEqual:@"Extension/Classic/Triggers/L"] || [controlId isEqual:@"Extension/Classic/Triggers/R"] ||
@@ -2182,13 +2410,14 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
   [self stopListeningForInput];
   NSString* currentExpr = [self expressionForControlId:controlId];
   NSString* currentFriendly = currentExpr.length ? DOLFriendlyBindingBadge(currentExpr) : [self vtext:@"unassigned"];
-  BOOL hasLiveController = NO;
-  for (GCController* gc in [GCController controllers]) {
-    if (gc.extendedGamepad || gc.microGamepad) { hasLiveController = YES; break; }
-  }
+  // Listen strictly to this player's assigned controller — never hijack Player 1's controller.
+  GCController* assignedController = [self assignedGCControllerForSelectedSlot];
+  const BOOL hasLiveController = (assignedController != nil);
+  NSString* promptText = hasLiveController
+      ? [self vtext:@"pressPrompt"]
+      : (self.slot > 0 ? [self vtext:@"assignDeviceFirst"] : [self vtext:@"noGamepadPrompt"]);
   NSString* message = [NSString stringWithFormat:@"%@ : %@\n\n%@",
-      [self vtext:@"current"], currentFriendly,
-      hasLiveController ? [self vtext:@"pressPrompt"] : [self vtext:@"noGamepadPrompt"]];
+      [self vtext:@"current"], currentFriendly, promptText];
   UIAlertController* alert = [UIAlertController alertControllerWithTitle:displayTitle
       message:message preferredStyle:UIAlertControllerStyleAlert];
 
@@ -2203,6 +2432,15 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
         : ([strong controlEntryForId:controlId] ?: @{@"id": controlId, @"group": @"", @"name": displayTitle});
     if (strong.openLegacyBinding) strong.openLegacyBinding(binding, strong.wii, strong.slot, strong.snapshot);
   }]];
+  if (!hasLiveController && self.slot > 0) {
+    [alert addAction:[UIAlertAction actionWithTitle:[self vtext:@"chooseController"]
+        style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction* a) {
+      DOLVisualControllerMapperController* strong = weakSelf;
+      if (!strong) return;
+      [strong stopListeningForInput];
+      [strong presentDevicePickerFromSourceView:strong->_statusLabel];
+    }]];
+  }
   [alert addAction:[UIAlertAction actionWithTitle:[self vtext:@"clear"]
       style:UIAlertActionStyleDestructive handler:^(__unused UIAlertAction* a) {
     DOLVisualControllerMapperController* strong = weakSelf;
@@ -2605,6 +2843,8 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
   mapper.onModeChanged = ^(BOOL newWii, NSInteger newSlot) {
     weakSelf.wii = newWii;
     weakSelf.slot = newSlot;
+    if (weakSelf.returnPage) weakSelf.returnPage.slot = newSlot;
+    if (weakSelf.onSlotChanged) weakSelf.onSlotChanged(newSlot);
   };
   mapper.openLegacyBinding = ^(NSDictionary* binding, BOOL wii, NSInteger slot, NSDictionary* snapshot) {
     DolphinSessionMenu* strong = weakSelf;
@@ -2849,6 +3089,7 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
   child.gameId = self.gameId;
   child.stateActionsAvailable = self.stateActionsAvailable;
   child.slot = self.slot;
+  child.onSlotChanged = self.onSlotChanged;
   child.snapshot = self.snapshot;
   child.readSettings = self.readSettings;
   child.applySettings = self.applySettings;
@@ -3270,7 +3511,11 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
       cell.textLabel.text = [self text:(self.wii ? @[@"controllerType", @"player", @"physicalController", @"extension"] : @[@"controllerType", @"player", @"physicalController"])[row]];
       if (row == 0) cell.detailTextLabel.text = self.wii ? [self text:@"wiimote"] : @"GameCube";
       if (row == 1) cell.detailTextLabel.text = [NSString stringWithFormat:@"%ld", (long)self.slot + 1];
-      if (row == 2) cell.detailTextLabel.text = self.snapshot[@"device"];
+      if (row == 2) {
+        NSString* rawDev = [self.snapshot[@"device"] isKindOfClass:NSString.class] ? self.snapshot[@"device"] : @"";
+        NSArray* devs = [self.snapshot[@"devices"] isKindOfClass:NSArray.class] ? self.snapshot[@"devices"] : @[];
+        cell.detailTextLabel.text = DOLFriendlyDeviceName(rawDev, devs, self.labels[@"__locale"]);
+      }
       if (row == 3) {
         for (NSDictionary* item in self.snapshot[@"extensions"])
           if ([item[@"selected"] boolValue]) cell.detailTextLabel.text = [self controlLabel:item[@"name"]];
@@ -3282,7 +3527,22 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
       cell.detailTextLabel.text = expression.length ? expression : [self text:@"unassigned"];
     }
   } else if (self.page == DOLMenuDevices) {
-    cell.textLabel.text = row == 0 ? [self text:@"clearBinding"] : self.snapshot[@"devices"][row - 1][@"name"];
+    if (row == 0) {
+      cell.textLabel.text = [self text:@"clearBinding"];
+    } else {
+      NSDictionary* devEntry = self.snapshot[@"devices"][row - 1];
+      NSString* rawName = [devEntry[@"name"] isKindOfClass:NSString.class] ? devEntry[@"name"] : @"";
+      NSArray* allDevs = [self.snapshot[@"devices"] isKindOfClass:NSArray.class] ? self.snapshot[@"devices"] : @[];
+      cell.textLabel.text = DOLFriendlyDeviceName(rawName, allDevs, self.labels[@"__locale"]);
+      NSInteger assignedSlot = [devEntry[@"assignedSlot"] isKindOfClass:NSNumber.class]
+          ? [devEntry[@"assignedSlot"] integerValue] : -1;
+      if (assignedSlot >= 0 && assignedSlot <= 3) {
+        NSString* pPrefix = DOLVisualMapperText(@"playerPrefix", self.labels[@"__locale"]);
+        cell.detailTextLabel.text = [NSString stringWithFormat:@"%@%ld · %@", pPrefix, (long)assignedSlot + 1, rawName];
+      } else {
+        cell.detailTextLabel.text = rawName;
+      }
+    }
   } else {
     NSDictionary* choice = self.choices[row];
     cell.textLabel.text = choice[@"title"] ?: choice[@"name"];
@@ -3372,8 +3632,9 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
         [key isEqual:@"console"] ? DOLMenuConsole :
         [key isEqual:@"saveState"] ? DOLMenuSaveStates :
         [key isEqual:@"loadState"] ? DOLMenuLoadStates : DOLMenuRecording;
-    [self.navigationController pushViewController:[self child:page
-        title:[self text:key]] animated:YES];
+    DolphinSessionMenu* child = [self child:page title:[self text:key]];
+    if (page == DOLMenuControls) child.returnPage = self;
+    [self.navigationController pushViewController:child animated:YES];
   } else if (self.page == DOLMenuNetPlay) {
     if (row == 0) {
       if (self.openNetPlay) self.openNetPlay();
@@ -3545,7 +3806,9 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
       ((self.wii && row == 6) || (!self.wii && self.shakeSession && row == 3))) {
     if (!self.snapshot) return;
     NSString* locale = self.labels[@"__locale"];
-    const BOOL hasPhysical = DOLHasPhysicalControllerInSnapshot(self.snapshot);
+    const BOOL hasPhysical = self.slot == 0
+        ? DOLHasPhysicalControllerInSnapshot(self.snapshot)
+        : DOLSlotHasPhysicalControllerInSnapshot(self.snapshot);
     const auto active = DOLDetectControllerProfileFromSnapshot(self.snapshot, self.slot);
     const std::string idStr = self.gameId.UTF8String ? std::string(self.gameId.UTF8String) : std::string();
     const std::string titleStr = self.gameTitle.UTF8String ? std::string(self.gameTitle.UTF8String) : std::string();
@@ -3602,17 +3865,57 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
     DolphinSessionMenu* child = [self child:DOLMenuChoices title:[self text:(self.wii ? @[@"controllerType", @"player", @"physicalController", @"extension"] : @[@"controllerType", @"player", @"physicalController"])[row]]];
     NSMutableArray* choices = [NSMutableArray array];
     if (row == 0) {
-      [choices addObject:@{@"title": @"GameCube", @"wii": @NO}];
-      [choices addObject:@{@"title": [self text:@"wiimote"], @"wii": @YES}];
+      [choices addObject:@{@"title": @"GameCube", @"wii": @NO, @"selected": @(!self.wii)}];
+      [choices addObject:@{@"title": [self text:@"wiimote"], @"wii": @YES, @"selected": @(self.wii)}];
     } else if (row == 1) {
-      for (NSInteger index = 0; index < 4; index++)
-        [choices addObject:@{@"title": [NSString stringWithFormat:@"%ld", (long)index + 1], @"slot": @(index)}];
+      NSArray* slotDevices =
+          [self.snapshot[@"slotDevices"] isKindOfClass:NSArray.class] ? self.snapshot[@"slotDevices"] : @[];
+      NSArray* devs = [self.snapshot[@"devices"] isKindOfClass:NSArray.class] ? self.snapshot[@"devices"] : @[];
+      for (NSInteger index = 0; index < 4; index++) {
+        NSString* assigned = (index < (NSInteger)slotDevices.count && [slotDevices[index] isKindOfClass:NSString.class])
+            ? slotDevices[index] : @"";
+        [choices addObject:@{
+          @"title": [NSString stringWithFormat:@"%ld", (long)index + 1],
+          @"subtitle": DOLFriendlyDeviceName(assigned, devs, self.labels[@"__locale"]),
+          @"selected": @(index == self.slot),
+          @"slot": @(index),
+        }];
+      }
     } else if (row == 2) {
-      for (NSDictionary* device in self.snapshot[@"devices"]) {
+      NSString* currentDev =
+          [self.snapshot[@"device"] isKindOfClass:NSString.class] ? self.snapshot[@"device"] : @"";
+      NSArray* devs = [self.snapshot[@"devices"] isKindOfClass:NSArray.class] ? self.snapshot[@"devices"] : @[];
+      NSArray* slotDevices =
+          [self.snapshot[@"slotDevices"] isKindOfClass:NSArray.class] ? self.snapshot[@"slotDevices"] : @[];
+      NSString* playerPrefix = DOLVisualMapperText(@"playerPrefix", self.labels[@"__locale"]);
+      if (self.slot > 0) {
+        const BOOL isOff = !currentDev.length ||
+            ([self.snapshot[@"portActive"] isKindOfClass:NSNumber.class] && ![self.snapshot[@"portActive"] boolValue]);
+        [choices addObject:@{
+          @"title": DOLVisualMapperText(@"portNoneChoice", self.labels[@"__locale"]),
+          @"selected": @(isOff),
+          @"request": @{@"kind": @"device", @"device": @"", @"wii": @(self.wii), @"slot": @(self.slot)},
+        }];
+      }
+      for (NSDictionary* device in devs) {
         NSString* name = device[@"name"];
-        if (![name hasPrefix:@"MFi/"] && ![name isEqual:self.wii ? @"iOS/4/Touchscreen" : @"iOS/0/Touchscreen"]) continue;
-        [choices addObject:@{@"title": name, @"selected": @([name isEqual:self.snapshot[@"device"]]),
-          @"request": @{@"kind": @"device", @"device": name, @"wii": @(self.wii), @"slot": @(self.slot)}}];
+        const BOOL isTouch = [name isEqual:self.wii ? @"iOS/4/Touchscreen" : @"iOS/0/Touchscreen"];
+        if (![name hasPrefix:@"MFi/"] && !(self.slot == 0 && isTouch)) continue;
+        NSString* friendly = DOLFriendlyDeviceName(name, devs, self.labels[@"__locale"]);
+        NSString* subtitle = nil;
+        for (NSUInteger s = 0; s < slotDevices.count && s < 4; ++s) {
+          if ((NSInteger)s != self.slot && [slotDevices[s] isEqual:name]) {
+            subtitle = [NSString stringWithFormat:@"%@%ld", playerPrefix, (long)s + 1];
+            break;
+          }
+        }
+        NSMutableDictionary* entry = [@{
+          @"title": friendly,
+          @"selected": @([name isEqual:currentDev]),
+          @"request": @{@"kind": @"device", @"device": name, @"wii": @(self.wii), @"slot": @(self.slot)},
+        } mutableCopy];
+        if (subtitle.length) entry[@"subtitle"] = subtitle;
+        [choices addObject:entry];
       }
     } else {
       for (NSDictionary* extension in self.snapshot[@"extensions"])
@@ -3637,7 +3940,12 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
     if ([choice[@"disabled"] boolValue]) return;
     if (choice[@"wii"] || choice[@"slot"]) {
       if (choice[@"wii"]) self.returnPage.wii = [choice[@"wii"] boolValue];
-      if (choice[@"slot"]) self.returnPage.slot = [choice[@"slot"] integerValue];
+      if (choice[@"slot"]) {
+        const NSInteger chosenSlot = [choice[@"slot"] integerValue];
+        self.returnPage.slot = chosenSlot;
+        if (self.returnPage.returnPage) self.returnPage.returnPage.slot = chosenSlot;
+        if (self.onSlotChanged) self.onSlotChanged(chosenSlot);
+      }
       [self.navigationController popViewControllerAnimated:YES];
     } else {
       [self apply:choice[@"request"] thenReturn:NO];

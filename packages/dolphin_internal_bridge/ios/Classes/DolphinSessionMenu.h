@@ -8,6 +8,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, copy, nullable) NSString* gameId;
 @property(nonatomic, assign) BOOL stateActionsAvailable;
 @property(nonatomic, assign) NSInteger slot;
+@property(nonatomic, copy, nullable) void (^onSlotChanged)(NSInteger slot);
 @property(nonatomic, copy) void (^readSettings)(BOOL wii, NSInteger slot, void (^completion)(NSDictionary* _Nullable));
 @property(nonatomic, copy) void (^applySettings)(NSDictionary* request, void (^completion)(BOOL));
 @property(nonatomic, copy) void (^readStates)(void (^completion)(NSDictionary* _Nullable));

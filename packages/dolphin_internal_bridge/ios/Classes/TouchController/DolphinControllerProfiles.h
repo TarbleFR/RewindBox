@@ -67,6 +67,25 @@ inline std::string PreferredPhysicalDevice(const std::string& current,
   return {};
 }
 
+// Multi-controller safe overload: never steals an MFi device owned by another player slot.
+inline std::string PreferredPhysicalDevice(const std::string& current,
+                                           const std::vector<std::string>& devices,
+                                           const std::vector<std::string>& excludedDevices) {
+  auto isExcluded = [&](const std::string& candidate) {
+    return std::find(excludedDevices.begin(), excludedDevices.end(), candidate) != excludedDevices.end();
+  };
+  if (IsPhysicalDeviceName(current) && !isExcluded(current)) {
+    if (devices.empty() ||
+        std::find(devices.begin(), devices.end(), current) != devices.end()) {
+      return current;
+    }
+  }
+  for (const auto& name : devices) {
+    if (IsPhysicalDeviceName(name) && !isExcluded(name)) return name;
+  }
+  return {};
+}
+
 inline bool IsGamepadFriendlyExtension(const std::string& extension) {
   const std::string lower = LowerAscii(DolphinShakeAssignment::Detail::Trim(extension));
   return lower == "nunchuk" || lower == "classic" || lower == "classic controller";
@@ -488,6 +507,12 @@ static inline bool DOLIsControllerProfileRequest(id _Nullable request) {
       [((NSDictionary*)request)[@"kind"] isEqual:DOLControllerProfileKind()];
 }
 
+static inline BOOL DOLSlotHasPhysicalControllerInSnapshot(NSDictionary* _Nullable snapshot) {
+  if (![snapshot isKindOfClass:NSDictionary.class]) return NO;
+  id device = snapshot[@"device"];
+  return [device isKindOfClass:NSString.class] && [(NSString*)device hasPrefix:@"MFi/"];
+}
+
 static inline BOOL DOLHasPhysicalControllerInSnapshot(NSDictionary* _Nullable snapshot) {
   if (![snapshot isKindOfClass:NSDictionary.class]) return NO;
   id device = snapshot[@"device"];
@@ -667,7 +692,12 @@ bool DOLApplyPreloadedControllerProfileIfNeededOnRuntime(NSString* _Nullable gam
 void DOLRecordExplicitControllerProfileChoice(NSString* _Nullable gameId,
                                               NSString* _Nullable gameTitle,
                                               NSString* _Nullable choiceKey);
+void DOLRecordExplicitControllerProfileChoiceForSlot(NSString* _Nullable gameId,
+                                                     NSString* _Nullable gameTitle,
+                                                     int32_t slot,
+                                                     NSString* _Nullable choiceKey);
 NSDictionary* _Nullable DOLReadControllerBindingsDiagnosticsOnRuntime(int32_t slot);
+NSDictionary* _Nullable DOLReadMultiSlotControllerDiagnosticsOnRuntime(void);
 
 NS_ASSUME_NONNULL_END
 #endif
