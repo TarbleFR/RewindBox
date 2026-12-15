@@ -1,0 +1,332 @@
+{
+ "schema": 1,
+ "result": "passed-offline-checks",
+ "build": 937,
+ "version": "0.0.12",
+ "execution": {
+  "source": "c4245d385f636a3eab9da95d1f39f2a6d2c9a3ea",
+  "tree": "586861e0977e5333454f10e70ea284b57b915ee7",
+  "run": 49652473174,
+  "attempt": 1,
+  "conclusion": "success"
+ },
+ "jobs": {
+  "application": {
+   "id": 152930395498,
+   "conclusion": "success"
+  },
+  "flutter": {
+   "id": 152930400585,
+   "conclusion": "skipped"
+  },
+  "native": {
+   "id": 152930400197,
+   "conclusion": "skipped"
+  },
+  "preflight": {
+   "id": 152928733054,
+   "conclusion": "success"
+  },
+  "republish": {
+   "id": 152930395478,
+   "conclusion": "success"
+  }
+ },
+ "apiMetadataSHA256": {
+  "run-attempt.json": "385712fc027734e74ed6cab5d30e1f76d6b1aace3bd7f1f1386d4acc16a318af",
+  "jobs.json": "5ade7b5d191b8e2bebbf3b5889492751ddcb571e89997e5b84998f45c77bd43b",
+  "artifacts.json": "1167417afc9f4367ddbe527c64f104b7dc3128f841be7488c3d1cdb3eaa884e9"
+ },
+ "manifest": {
+  "path": "build-utils/delivery/937.json",
+  "sha256": "3c8f4ba2f9f13a05a135cae6030734628c1fa7c74a8d5518360ecf89e4d3e75e"
+ },
+ "transport": {
+  "manifest": {
+   "schemaVersion": 1,
+   "source": "c4245d385f636a3eab9da95d1f39f2a6d2c9a3ea",
+   "run": 49652473174,
+   "build": 937,
+   "encrypted": true,
+   "rebuilt": false,
+   "files": {
+    "artifact.tar.enc": {
+     "bytes": 348495904,
+     "sha256": "f6274186d3b3f9b12801095339b6ca58d433db5b3c7e972778130f56aca0f2c1"
+    },
+    "format.json": {
+     "bytes": 133,
+     "sha256": "82cae9fd5975b6f0768716fbea66ab175de91406d5b63429db85c3d34fc6895b"
+    },
+    "password.rsa": {
+     "bytes": 384,
+     "sha256": "2aa8fea5f74d6452cece5878e4dfcb9683657083122441248b58cff2db516349"
+    }
+   },
+   "parts": [
+    {
+     "index": 0,
+     "bytes": 87123976,
+     "sha256": "08bd6030a87db3e9786f668bb1917c6648a26ec1587b7016c75845d3186b549a"
+    },
+    {
+     "index": 1,
+     "bytes": 87123976,
+     "sha256": "8adb0c1936217182544fb6800f249df2e67770e5bcebff211a16f83ff1e4f317"
+    },
+    {
+     "index": 2,
+     "bytes": 87123976,
+     "sha256": "6c1a90f5515c3046c015473ba5bfdb7b3fa44b6907cae7949791546d1a25f972"
+    },
+    {
+     "index": 3,
+     "bytes": 87123976,
+     "sha256": "2958e67866164f466756114689dd7594abe05b3f675ee6ef8f87210d705dd92d"
+    }
+   ]
+  },
+  "pieces": [
+   {
+    "index": 0,
+    "name": "RewindBox-Build937-c4245d385f636a3eab9da95d1f39f2a6d2c9a3ea-attempt1-cold-part00",
+    "artifactId": 16933688680,
+    "zipBytes": 87126126,
+    "zipSHA256": "3aa37114b93dfe7ebd09c872eaa410e22ee1c1cd53a8f5ca11b4232641ab6ed4",
+    "bytes": 87123976,
+    "sha256": "08bd6030a87db3e9786f668bb1917c6648a26ec1587b7016c75845d3186b549a"
+   },
+   {
+    "index": 1,
+    "name": "RewindBox-Build937-c4245d385f636a3eab9da95d1f39f2a6d2c9a3ea-attempt1-cold-part01",
+    "artifactId": 16933743659,
+    "zipBytes": 87126126,
+    "zipSHA256": "dc3e9088fde0ef411bbc94825fffa42218972f2b71032917b2fcaf812b462678",
+    "bytes": 87123976,
+    "sha256": "8adb0c1936217182544fb6800f249df2e67770e5bcebff211a16f83ff1e4f317"
+   },
+   {
+    "index": 2,
+    "name": "RewindBox-Build937-c4245d385f636a3eab9da95d1f39f2a6d2c9a3ea-attempt1-cold-part02",
+    "artifactId": 16933773735,
+    "zipBytes": 87126126,
+    "zipSHA256": "b736673a1753cee462f64b9811ab229e6b364083364039a85cbc2436f96dc163",
+    "bytes": 87123976,
+    "sha256": "6c1a90f5515c3046c015473ba5bfdb7b3fa44b6907cae7949791546d1a25f972"
+   },
+   {
+    "index": 3,
+    "name": "RewindBox-Build937-c4245d385f636a3eab9da95d1f39f2a6d2c9a3ea-attempt1-cold-part03",
+    "artifactId": 16935560176,
+    "zipBytes": 87126126,
+    "zipSHA256": "7430af38bdef176fce8b67efdd27d117d6dfb19d7ee628ef69f493b185e176a1",
+    "bytes": 87123976,
+    "sha256": "2958e67866164f466756114689dd7594abe05b3f675ee6ef8f87210d705dd92d"
+   }
+  ]
+ },
+ "decryptedRegularFiles": 47,
+ "decryptedFiles": [
+  "RewindBox-Build937-c4245d385f636a3eab9da95d1f39f2a6d2c9a3ea-cold.ipa",
+  "SHA256SUMS",
+  "environment.json",
+  "final-structure.json",
+  "host-cache.json",
+  "melonx-ipa.json",
+  "neoswap-host-source.json",
+  "no-dusklight.json",
+  "no-kartpad.json",
+  "observed-timings.json",
+  "retroarch-rollback-2026-10-08.md",
+  "signature.json",
+  "signed-payload-identity.json",
+  "standard-armsx2.json",
+  "standard-baseline.json",
+  "standard-component-runs.json",
+  "standard-dolphin.json",
+  "standard-donor.json",
+  "standard-embedded.json",
+  "standard-engine-azahar_metal-download.json",
+  "standard-engine-azahar_metal-embedded.json",
+  "standard-engine-azahar_metal-evidence.json",
+  "standard-engine-beetle_metal-download.json",
+  "standard-engine-beetle_metal-embedded.json",
+  "standard-engine-beetle_metal-evidence.json",
+  "standard-engine-s2arm-download.json",
+  "standard-engine-s2arm-embedded.json",
+  "standard-engine-s2arm-evidence.json",
+  "standard-engine-xenia-download.json",
+  "standard-engine-xenia-embedded.json",
+  "standard-engine-xenia-evidence.json",
+  "standard-host-contract.json",
+  "standard-ipa-validation.json",
+  "standard-libretro-jit-helper.json",
+  "standard-libretro.json",
+  "standard-materialized.json",
+  "standard-melonx-download.json",
+  "standard-melonx-evidence.json",
+  "standard-retained-libretro.json",
+  "standard-retained-melonx-dependencies.json",
+  "standard-rpcs3-download.json",
+  "standard-rpcs3-exports.json",
+  "standard-rpcs3-install.json",
+  "standard-rpcs3-source.json",
+  "standard-rpcs3-structure.json",
+  "standard-tests.json",
+  "version-validation.json"
+ ],
+ "secretFilesRemoved": true,
+ "recipientPublicKeyDER_SHA256": "72214664ee3f528b9b48f1aa9591c229b3c31771f2add656b299f073425169c8",
+ "privateKeyMatchesRecipient": true,
+ "ipa": {
+  "name": "RewindBox-Build937-c4245d385f636a3eab9da95d1f39f2a6d2c9a3ea-cold.ipa",
+  "bytes": 347553238,
+  "sha256": "b6d4da2195857991c96bda262db7740886dfe5c364f2ab5fe7eb681be43ef2f4",
+  "sha256sumsMatched": true,
+  "signerReceiptMatched": true
+ },
+ "binaryValidation": {
+  "versions": {
+   "Info.plist": {
+    "CFBundleIdentifier": "com.neogamelab.neostation",
+    "CFBundleVersion": "937",
+    "CFBundleShortVersionString": "0.0.12",
+    "MinimumOSVersion": "18.0"
+   },
+   "PlugIns/ARMSX2JITHelper.appex/Info.plist": {
+    "CFBundleIdentifier": "com.neogamelab.neostation.armsx2jithelper",
+    "CFBundleVersion": "937",
+    "CFBundleShortVersionString": "0.0.12",
+    "MinimumOSVersion": "17.4"
+   },
+   "PlugIns/DolphinJITHelper.appex/Info.plist": {
+    "CFBundleIdentifier": "com.neogamelab.neostation.dolphinjithelper",
+    "CFBundleVersion": "937",
+    "CFBundleShortVersionString": "0.0.12",
+    "MinimumOSVersion": "17.4"
+   },
+   "PlugIns/LibretroJITHelper.appex/Info.plist": {
+    "CFBundleIdentifier": "com.neogamelab.neostation.libretrojithelper",
+    "CFBundleVersion": "937",
+    "CFBundleShortVersionString": "0.0.12",
+    "MinimumOSVersion": "17.4"
+   },
+   "PlugIns/MeloNXJITHelper.appex/Info.plist": {
+    "CFBundleIdentifier": "com.neogamelab.neostation.melonxjithelper",
+    "CFBundleVersion": "937",
+    "CFBundleShortVersionString": "0.0.12",
+    "MinimumOSVersion": "17.4"
+   },
+   "PlugIns/MeloNXRamDonor.appex/Info.plist": {
+    "CFBundleIdentifier": "com.neogamelab.neostation.melonxramdonor",
+    "CFBundleVersion": "937",
+    "CFBundleShortVersionString": "0.0.12",
+    "MinimumOSVersion": "18.0"
+   },
+   "PlugIns/NeoSwapDonor.appex/Info.plist": {
+    "CFBundleIdentifier": "com.neogamelab.neostation.neoswapdonor",
+    "CFBundleVersion": "937",
+    "CFBundleShortVersionString": "0.0.12",
+    "MinimumOSVersion": "17.4"
+   },
+   "PlugIns/NeoSwapPageRelay.appex/Info.plist": {
+    "CFBundleIdentifier": "com.neogamelab.neostation.NeoSwapPageRelay",
+    "CFBundleVersion": "937",
+    "CFBundleShortVersionString": "0.0.12",
+    "MinimumOSVersion": "18.0"
+   },
+   "PlugIns/RPCS3JITHelper.appex/Info.plist": {
+    "CFBundleIdentifier": "com.neogamelab.neostation.rpcs3jithelper",
+    "CFBundleVersion": "937",
+    "CFBundleShortVersionString": "0.0.12",
+    "MinimumOSVersion": "17.4"
+   },
+   "PlugIns/S2ArmJITHelper.appex/Info.plist": {
+    "CFBundleIdentifier": "com.neogamelab.neostation.s2armjithelper",
+    "CFBundleVersion": "937",
+    "CFBundleShortVersionString": "0.0.12",
+    "MinimumOSVersion": "17.4"
+   },
+   "PlugIns/XeniaJITHelper.appex/Info.plist": {
+    "CFBundleIdentifier": "com.neogamelab.neostation.xeniajithelper",
+    "CFBundleVersion": "937",
+    "CFBundleShortVersionString": "0.0.12",
+    "MinimumOSVersion": "17.4"
+   }
+  },
+  "bundleCount": 11,
+  "nativeImageCount": 102,
+  "imagesChangedFromBase": [
+   "Frameworks/App.framework/App",
+   "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
+   "Frameworks/DolphinCore.framework/DolphinCore",
+   "Frameworks/MeloNXCore.framework/MeloNXCore",
+   "Frameworks/S2ArmEngine.framework/S2ArmEngine",
+   "Frameworks/dolphin_internal_bridge.framework/dolphin_internal_bridge",
+   "Frameworks/melonx_internal_bridge.framework/melonx_internal_bridge",
+   "Frameworks/rewind_translation.framework/rewind_translation",
+   "Frameworks/rpcs3_internal_bridge.framework/rpcs3_internal_bridge",
+   "Runner"
+  ],
+  "undeclaredImageChanges": [
+   "Frameworks/rpcs3_internal_bridge.framework/rpcs3_internal_bridge"
+  ],
+  "replacedFingerprints": {
+   "Frameworks/MeloNXCore.framework/MeloNXCore": "3ef1c89eda5055891f0d1e5d8cbd4e6f1bd8096e62cd190021d64ded18747f18",
+   "Frameworks/DolphinCore.framework/DolphinCore": "c5f15e5bbea52a34e9c23b27482a305c10b778918d049b28651365b4c51efb92"
+  },
+  "retainedFingerprintsVerified": 46,
+  "engines": {
+   "dolphin": {
+    "fingerprint": "c5f15e5bbea52a34e9c23b27482a305c10b778918d049b28651365b4c51efb92",
+    "exports": 22240
+   },
+   "armsx2": {
+    "fingerprint": "23233a0e872fe654ed67706104c328a43004482c1330777828174ed060a1c0f6",
+    "exports": 1
+   }
+  },
+  "packagedIdentity": "RewindBox-build-identity.json",
+  "packagedIdentityBuild": 937,
+  "packagedIdentitySHA256": "ac0acdf3f39e1ecd37af3140e20194e1ef06dab43585b24bccf690acaf71e26e"
+ },
+ "validators": [
+  {
+   "name": "melonx",
+   "exitCode": 0,
+   "logSHA256": "986a27f798fe39db454656c25f43417b120e0d5875234db32591ac6089b9ed35"
+  },
+  {
+   "name": "neoplay",
+   "exitCode": 0,
+   "logSHA256": "18e69a99d76a652a0dd26175d379cea9554eaa822bb88447ecc9ffc66d6f0dc1"
+  },
+  {
+   "name": "shaders",
+   "exitCode": 0,
+   "logSHA256": "98052537ee8e6cac98310de2014bf1f858c1ff92a1e4c8f7258681236070ec93"
+  },
+  {
+   "name": "legal",
+   "exitCode": 0,
+   "logSHA256": "1b806c352a5cd7c508b6a9b60cb778ceb001a4713cfe56ecd29f373b1a09f43b"
+  },
+  {
+   "name": "no-kartpad",
+   "exitCode": 0,
+   "logSHA256": "e5ab8e90490e0fb61a9a95aa0e7ecb128ac84f9742f78f208d8438b7c212917d"
+  },
+  {
+   "name": "no-dusklight",
+   "exitCode": 0,
+   "logSHA256": "062a84eeafc1f9ee1d87587217aac5638ff4bcc7359e26a4519443f722e580d1"
+  }
+ ],
+ "sourceCheckoutModified": false,
+ "compilationPerformedHere": false,
+ "networkCallsPerformed": false,
+ "cryptographicSignatureVerificationPerformedHere": false,
+ "physicalDeviceTested": false,
+ "gameplayTested": false,
+ "appleProvisioningVerified": false
+}
