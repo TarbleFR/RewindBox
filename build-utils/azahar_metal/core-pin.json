@@ -2,19 +2,19 @@
   "status": "verified",
   "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
   "release": "2127.0-rc5",
-  "run": 49640206738,
-  "job": 152884767592,
+  "run": 49671720307,
+  "job": 152997337568,
   "attempt": 1,
   "workflow": ".github/workflows/azahar-metal-core.yml",
-  "artifact": 16927556970,
-  "name": "AzaharMetalCore-eb6cdc42f14e022e710dc95ae0f08b6d0aeeaafb",
-  "bytes": 8063220,
-  "sha256": "5cbab0c318d0ed31fbaefb5bce9103b83d283ba4afccefb0895992f7d995442f",
-  "expiresAt": "2026-12-29T20:35:14Z",
+  "artifact": 16942626529,
+  "name": "AzaharMetalCore-b0b33ae42bcc06260de87a013815bbe224420ea0",
+  "bytes": 8063928,
+  "sha256": "c76aba4488adda731d33ba1c9e747a6aa7cd70519ff96efa316b978cbf039dfb",
+  "expiresAt": "2026-12-29T23:19:28Z",
   "image": "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "435613294e8149c408a71d5a9645426aafbea3ea0ee94450922baa8f44523d5d",
+      "sha256": "0d5f9e7822f96dc5b74322d68210665332ee7f9e6a5e2bbee59da7ce2dc3272d",
       "bytes": 31519680
     }
   },
@@ -22,7 +22,7 @@
     "sha256": "63f1fb3413c23bfaa78894af0f5b25dc4accdd8b2d9c6749b4b678d2d68e77ce",
     "bytes": 98290
   },
-  "packagedFingerprint": "966cdd06e525b9d9872eb5b8e5722fd80874063d97261be0633c7ea9555a7d3a",
+  "packagedFingerprint": "466347369660b6a7f3c0a2ee465a9268e8b7de742b0c68f55060655982039c75",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
-    "run": 49547344925,
-    "artifact": 16883327592,
-    "packagedFingerprint": "7047af5d3621ce6a2d1861e2ad20aebb95cf01f851d36d74b55be8ece960a693",
-    "reason": "rc20: fix Metal 4 fb-fetch+hw-blend MTLReportFailure crash and stop ring-slot RAM thrash"
+    "run": 49640206738,
+    "artifact": 16927556970,
+    "packagedFingerprint": "966cdd06e525b9d9872eb5b8e5722fd80874063d97261be0633c7ea9555a7d3a",
+    "reason": "rc21: fix MTLVertexDescriptorInternal newSerializedDescriptor SIGABRT (prune orphan vertex bindings and align descriptor/VS attribute validation)"
   }
 }
