@@ -12,26 +12,26 @@
   "upstreamRevision": "7cac54161659421ed95c2cd1c0b0746539a4cd38",
   "dolphinEngineRepository": "https://github.com/dolphin-emu/dolphin.git",
   "dolphinEngineRevision": "0678b22da67efe193456c79b27a3922a826d7047",
-  "payloadFingerprint": "ee10d3d1ef24b96bb54d8c521957f479d9aa8231e40b958aaec5e99f0a942e29",
+  "payloadFingerprint": "d1795ae688dcd8e519a16f1bda18cfcf3ef7cd02ed4f7d1cc6735d129e7ae5e7",
   "origin": {
-    "run": 49391866819,
+    "run": 49423742356,
     "attempt": 1,
-    "artifact": 16808024672,
-    "name": "DolphinCore-AchievementTranslation-233ec4bf65e4f83b424fe6049453a9a2f5a1e3e9",
-    "bytes": 12748881,
-    "sha256": "d0784eb2ff22ccb4b415bdd320f173f04ca7f425cb93888a9eeb63de0dd6acdf",
-    "expiresAt": "2026-12-28T21:13:54Z",
+    "artifact": 16826920603,
+    "name": "DolphinCore-AchievementTranslation-139195c0ccc5239b5a95b287c2006cbb7408da0d",
+    "bytes": 12750898,
+    "sha256": "b7c9b4449ec5a480ddbaa3b4b9f2d42fb9c87f6ebd2c564dee91a1118bf00873",
+    "expiresAt": "2026-12-28T23:59:42Z",
     "workflow": ".github/workflows/achievement-translation-dolphin.yml",
-    "job": 152017942266,
+    "job": 152130570902,
     "jobName": "Build Dolphin Core arm64",
-    "source": "233ec4bf65e4f83b424fe6049453a9a2f5a1e3e9",
-    "tree": "5b0c20a92f26a61236f76f80ed53351838c7dffe"
+    "source": "139195c0ccc5239b5a95b287c2006cbb7408da0d",
+    "tree": "f0d8a7d64b17e7b0bdecfc09ca64e986c3e2c08f"
   },
   "binary": {
     "architecture": "arm64",
     "minimumOS": "17.4.0",
-    "bytes": 25403392,
-    "sha256": "b6293f5fd9ff07b185e1bd12d5edda54306b2f38503c30a64eebbb63dfa95978",
+    "bytes": 25403520,
+    "sha256": "e278967c40f1feb905aaee71074363e3e679d659ddaa053276cf89266c2ed4f2",
     "weakFrameworks": [
       "/System/Library/Frameworks/MetalFX.framework/MetalFX"
     ],
@@ -40,10 +40,10 @@
     "useRetroAchievements": true
   },
   "sourceInputs": {
-    "build-utils/patch_dolphin_internal_core_v2.py": "e2ecf1436e88b27592fbb89f1fcced59ac62ce1d26710cdb1dcaa0f8b72c7628",
+    "build-utils/patch_dolphin_internal_core_v2.py": "7309019efc3b263ac67e841135a2b94aba3ad2c3dfccc52903edf79d9746bed8",
     "packages/dolphin_internal_bridge/core/NeoStationAchievementPresentation.inc": "8402b3b8600a6b95ac71582023257eca506f223933ff4ca8994ace7560228980",
     "packages/dolphin_internal_bridge/core/NeoStationAchievementSession.inc": "d64962606b9205b38d3a00ba06626cd3b5140581b00128812d6b2f3a4dccb9e0",
-    "packages/dolphin_internal_bridge/core/NeoStationMetalModern.inc": "f8ee71177fc26118249c8763868aa0484459183aed16fb02ad8d59a9b02c47dd",
+    "packages/dolphin_internal_bridge/core/NeoStationMetalModern.inc": "27c08cb26a9f6b69733a1f690967f8566cdfba0faa4d05c5354fd3f4f84c9e7e",
     "packages/dolphin_internal_bridge/core/NeoStationNetPlay.inc": "53a628d8ecdde815d5ac500326814b9c12d85a8b90fc6d52e4f35801abd4f1bc",
     "packages/dolphin_internal_bridge/core/NeoStationPerformance.inc": "7f5ff086f3a5181bf2623b64152b94fa5dc33d743f1d9ca74f34327ee648ebe6",
     "packages/dolphin_internal_bridge/core/NeoStationSavestates.inc": "b65ffe87f347d579314316d09980a7d9ee6a3a016045c839f71eb8cd7637df20",
@@ -51,10 +51,10 @@
     "packages/dolphin_internal_bridge/core/NeoStationStateCompression.inc": "99810629d90591bbd0dd614e77b283a75c2f3332e29ab0d1a938e34305d61780"
   },
   "replaces": {
-    "source": "a7f5d857388da9eb4d2eeee73ead4a817a5105a4",
-    "run": 49325434928,
-    "artifact": 16774966161,
-    "payloadFingerprint": "38d21cd2594e5bceefacefa5ac2b1f30c57ebce5ecd27123e0958fd46544e03d"
+    "source": "233ec4bf65e4f83b424fe6049453a9a2f5a1e3e9",
+    "run": 49391866819,
+    "artifact": 16808024672,
+    "payloadFingerprint": "ee10d3d1ef24b96bb54d8c521957f479d9aa8231e40b958aaec5e99f0a942e29"
   },
-  "note": "Verified standalone arm64 Dolphin Core built on Xcode 26.3 with ThinLTO (run 49391866819, job 152017942266, source 233ec4bf65e4f83b424fe6049453a9a2f5a1e3e9, upstream Dolphin 2609.0 0678b22da67efe193456c79b27a3922a826d7047): iOS Release ThinLTO (-flto=thin on C/C++/ObjC/ObjC++ + link) for cross-TU JIT/FIFO/Metal inlining; Single-Core Fifo::RunGpuOnCpu empty-buffer L1D reset + contiguous bulk copy for multi-chunk GX commands; persistent Framebuffer/Resolve MTL4RenderPassDescriptor + Metal4CreateRenderEncoderDirect and pure-C++ target lookup (zero per-pass ObjC descriptor copy); cached BufferPair/Map/State Metal 4 gpuAddress; dirty-gated ExpandValidBounds; unchecked-slot fragment hazard scan; true per-texture Metal 4 Compute hazard tracking (with intra-encoder sync, removing global stage invalidation); and eager Utility + lock-free async DepthFreeSlot PSO compilation on CPU-thread GX misses. Preserves 4x IR, EFB accuracy, RetroAchievements single-core policy, Dolphin/2609.0 UA, NetPlay ABI 1, and 0 Wiimmfi."
+  "note": "Verified standalone arm64 Dolphin Core built on Xcode 26.3 with ThinLTO (run 49423742356, job 152130570902, source 139195c0ccc5239b5a95b287c2006cbb7408da0d, upstream Dolphin 2609.0 0678b22da67efe193456c79b27a3922a826d7047): ShaderCache::ApplyDriverBugs preserves boot-precompiled no_dual_src=1 blended fbfetch UberPipelines (fixing 171-420 ms mid-race active-race shader freezes) + precompiles depth-only (color=false, alpha=false) dummy UberPipeline + raises MTLBinaryArchive kMaxArchivedPipelines 1024->2048; Metal 4 MTLStateTracker separates read-only static textures from writable RT/compute targets (kM4HazardTableCap 32->64, cached gpuResourceID4 in SetTexture, cross-frame m_tex_upload_cb4 WAR barrier), eliminating Pass-0 read-table overflow and redundant pipeline barriers; PipelineUtils & PixelShaderGen drop dual-source ocol1 on Metal opaque draws and non-RGBA6 single-source blends while preserving bit-exact 6-bit RGBA6 alpha; TextureConverterShaderGen adds bit-exact direct-float RGB565 and RGB5A3 EFB copy paths; TextureCacheBase keeps a bounded 48 MiB (60f TTL) warm pool for >=2 MiB EFB/XFB textures to prevent residency page-table thrash. Preserves 4x IR, EFB accuracy, RetroAchievements single-core policy, Dolphin/2609.0 UA, NetPlay ABI 1, and 0 Wiimmfi."
 }
