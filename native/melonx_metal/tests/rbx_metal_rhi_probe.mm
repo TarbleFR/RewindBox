@@ -2831,7 +2831,7 @@ int main() {
         CHECK(ringEndStats.argument_buffers_bytes <= ringStartStats.argument_buffers_bytes + (8ull * 1024ull * 1024ull),
               "15 arg ring grew unbounded across flush cycles");
         uint64_t trimRing = 0;
-        CHECK(rbx_metal_memory_trim(dev, 5, &trimRing) == RBX_METAL_OK, "15 trim after ring cycles failed");
+        CHECK(rbx_metal_memory_trim(dev, 15, &trimRing) == RBX_METAL_OK, "15 constrained trim after ring cycles failed");
         rbx_metal_buffer_destroy(dev, ringDst);
     }
 
