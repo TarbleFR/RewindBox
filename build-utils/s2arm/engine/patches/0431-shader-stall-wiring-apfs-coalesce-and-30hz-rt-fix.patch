@@ -1,0 +1,653 @@
+From 90660d522dcc4d94fff29584a38553ea34de7c48 Mon Sep 17 00:00:00 2001
+From: RewindBox <rewindbox@local>
+Date: Tue, 15 Dec 2026 20:47:30 +0100
+Subject: [PATCH] RewindBox (0431): strict ShaderFlight QoS hedge, bounded
+ 2-way urgent MSL, AOT pipelines-v2/fallback warm, coalesced APFS SSD
+ streaming and 30Hz RT fix
+
+---
+ graphics/nvn/gfx/nvn/hle_nvn.c               | 22 +++--
+ graphics/nvn/gfx/nvn/nvn_mtl.m               | 99 +++++++++++++++-----
+ graphics/nvn/gfx/nvn/nvn_rec.h               |  2 +-
+ graphics/nvn/gfx/nvn/rb_archive_preopen.inc  | 22 ++++-
+ graphics/nvn/gfx/nvn/rb_nxnative_catalog.inc | 82 +++++++++++++++-
+ services/S2A.Services/ApfsStream.cs          | 53 ++++++++++-
+ services/S2A.Services/Application.cs         |  6 +-
+ services/S2A.Services/RomFsIndex.cs          |  5 +-
+ 8 files changed, 252 insertions(+), 39 deletions(-)
+
+diff --git a/graphics/nvn/gfx/nvn/hle_nvn.c b/graphics/nvn/gfx/nvn/hle_nvn.c
+index 27aca3cea..15f18963b 100644
+--- a/graphics/nvn/gfx/nvn/hle_nvn.c
++++ b/graphics/nvn/gfx/nvn/hle_nvn.c
+@@ -3426,10 +3426,14 @@ static int rb_30hz_rt_comp_ms(void) {
+ }
+ static _Atomic int g_rb_30hz_rt_step = -1;
+ static int rb_30hz_rt_step_on(void) {
++    // RewindBox (patch 0430 / 0431): opt-in OFF by default (S2A_RB_30HZ_RT_STEP=1).
++    // Segment 35 (Fire Emblem, A18 Pro, thermal=0) showed that stepping 30 Hz RT to
++    // 16 ms / 32 ms with dm-encode at 7.5 / 15 ms pinned the submit thread at 0-1% P-core
++    // (1.17-1.47 GHz) even when submit CPU (12.16-13.49 ms) stayed under 16 ms.
+     int v = atomic_load_explicit(&g_rb_30hz_rt_step, memory_order_relaxed);
+     if (v < 0) {
+         const char *e = getenv("S2A_RB_30HZ_RT_STEP");
+-        v = !(e && !strcmp(e, "0"));
++        v = (e && !strcmp(e, "1")) ? 1 : 0;
+         atomic_store_explicit(&g_rb_30hz_rt_step, v, memory_order_relaxed);
+     }
+     return v;
+@@ -3481,6 +3485,7 @@ static int rb_split_present_rt(void) {
+ __attribute__((weak)) int nvn_rb_thermal_scope(void) { return 0; }
+ __attribute__((weak)) void nvn_rb_link_wake_stats(uint64_t out[3]) { memset(out, 0, 3 * sizeof *out); }
+ static _Atomic double g_rt_comp_ms;   // Currently declared real-time computation amount (ms; 0 = not declared)
++static _Atomic double g_rt_constraint_ms;   // Actual kernel/requested real-time constraint (ms; 0 = default)
+ static double g_rt_bound_ms; static int g_rt_over = -1, g_rt_over_bound = -1;   // RewindBox (patch 0068): see rt_comp_tick
+ static int rb_rt_bound(void) { static int v = -1; if (v < 0) { const char *e = getenv("S2A_RB_RT_BOUND"); v = e && !strcmp(e, "1"); } return v; }   // RewindBox (patch 0068): off by default, see rt_comp_tick
+ static _Atomic double g_rt_period_ms;
+@@ -3675,7 +3680,7 @@ NVN(nvnWindowAcquireTexture, NVNwindowAcquireTextureResult, NVNwindow *w, NVNsyn
+                     rt_comp_tick(rtp);
+                 } else {
+                     set_time_constraint_comp(rtp, RB_PRESENT_COMP_NS);
+-                    rt_comp_tick(rtp);
++                    if (rb_30hz_rt_step_on()) rt_comp_tick(rtp);
+                 }
+             }
+         } else {
+@@ -4125,8 +4130,10 @@ static void tsummary(uint64_t frame) {
+     if (nvn_rb_thermal_scope()) {
+         uint64_t wake[3]; nvn_rb_link_wake_stats(wake);
+         double req_ms = g_rt_comp_ms > 0.0 ? g_rt_comp_ms : 2.0;
+-        LOG("[rb-rt] frame=%llu debounce=1 requested_cap_ms=%.3f constraint_cap_ms=4.000 effective_cap_ms=%d.000 set_calls=%llu set_failed=%llu same=%llu deferred=%llu tick_notifications=%llu skip_no_waiter=%llu skip_not_due=%llu",
+-            (unsigned long long)frame, req_ms, rb_strict_present_budget() ? 2 : 3, (unsigned long long)atomic_load(&rb_rt_calls),
++        double con_ms = g_rt_constraint_ms > 0.0 ? g_rt_constraint_ms : 4.0;
++        double eff_ms = g_rt_comp_ms > 0.0 ? g_rt_comp_ms : (rb_strict_present_budget() ? 2.0 : 3.0);
++        LOG("[rb-rt] frame=%llu debounce=1 requested_cap_ms=%.3f constraint_cap_ms=%.3f effective_cap_ms=%.3f set_calls=%llu set_failed=%llu same=%llu deferred=%llu tick_notifications=%llu skip_no_waiter=%llu skip_not_due=%llu",
++            (unsigned long long)frame, req_ms, con_ms, eff_ms, (unsigned long long)atomic_load(&rb_rt_calls),
+             (unsigned long long)atomic_load(&rb_rt_failures), (unsigned long long)atomic_load(&rb_rt_same),
+             (unsigned long long)atomic_load(&rb_rt_deferred), (unsigned long long)wake[0],
+             (unsigned long long)wake[1], (unsigned long long)wake[2]);
+@@ -4333,7 +4340,7 @@ static void rb_release_acquire_rt(void) {
+     char note[128];
+     if (!rb_mach_try_release(&t_rb_rt.fallback, pthread_mach_thread_np(pthread_self()), now_ns(),
+                              note,sizeof note)) return;
+-    if (t_rb_rt.fallback.confirmed) g_rt_comp_ms = g_rt_period_ms = 0;
++    if (t_rb_rt.fallback.confirmed) g_rt_comp_ms = g_rt_constraint_ms = g_rt_period_ms = 0;
+     LOG("[rb-rt] owner=acquire %s",note);
+ }
+ #endif
+@@ -4465,6 +4472,9 @@ static void set_time_constraint_comp_owner(uint64_t period_ns, uint64_t comp_ns,
+     thread_time_constraint_policy_data_t g = {0}; mach_msg_type_number_t gc = THREAD_TIME_CONSTRAINT_POLICY_COUNT; boolean_t gd = 0;
+     kern_return_t read_kr = thread_policy_get(pthread_mach_thread_np(pthread_self()), THREAD_TIME_CONSTRAINT_POLICY, (thread_policy_t)&g, &gc, &gd);
+     int got = read_kr == KERN_SUCCESS && !gd && gc == THREAD_TIME_CONSTRAINT_POLICY_COUNT;
++    if (kr == KERN_SUCCESS && publish_global) {
++        g_rt_constraint_ms = (got ? g.constraint : p.constraint) * (double)tb.numer / tb.denom / 1e6;
++    }
+     if (kr != KERN_SUCCESS) atomic_fetch_add_explicit(&rb_rt_failures,1,memory_order_relaxed);
+ #if defined(__APPLE__)
+     if (gated) {
+@@ -6899,7 +6909,7 @@ int dm_nvn_shutdown_session(void) {
+     atomic_fetch_add(&rb_rt_generation,1);
+     atomic_store(&rb_rt_same,0); atomic_store(&rb_rt_deferred,0);
+     atomic_store(&rb_rt_calls,0); atomic_store(&rb_rt_failures,0);
+-    g_rt_comp_ms = g_rt_period_ms = 0;
++    g_rt_comp_ms = g_rt_constraint_ms = g_rt_period_ms = 0;
+     atomic_store(&g_rb_interval_debounce, 0);
+     g_frame = 0; g_hz = -1; g_display_mode = 0; g_game_itv = 1;
+     atomic_store(&g_rb_itv2_run, 0);   // RewindBox (patch 0327)
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 1e6cbfd96..ae590a6a9 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -7638,7 +7638,7 @@ static int rb_apfs_readahead_on(void) {
+ static int rb_wn_issue(uintptr_t address, size_t bytes) {
+     if (!rb_bind_fd_only) {
+         int ok = madvise((void *)address, bytes, MADV_WILLNEED) == 0;
+-        if (rb_apfs_readahead_on() && bytes >= (64u << 10) && !rb_mem_low() && !dm_gfx_session_stopping()) {
++        if (!ok && rb_apfs_readahead_on() && bytes >= (64u << 10) && !rb_mem_low() && !dm_gfx_session_stopping()) {
+             (void)rb_guest_file_advise(address, bytes);
+         }
+         return ok;
+@@ -13171,12 +13171,6 @@ static int rb_flight_hedge_on(void) {
+     }
+     return v;
+ }
+-static int rb_flight_is_low_qos(void) {
+-    qos_class_t qc = QOS_CLASS_UNSPECIFIED;
+-    int rp = 0;
+-    pthread_get_qos_class_np(pthread_self(), &qc, &rp);
+-    return qc != QOS_CLASS_USER_INTERACTIVE && qc != QOS_CLASS_USER_INITIATED;
+-}
+ @implementation ShaderFlight @end
+ static NSMutableDictionary<NSString *, ShaderFlight *> *g_shader_flights;
+ static os_unfair_lock g_shader_lock = OS_UNFAIR_LOCK_INIT;
+@@ -13561,8 +13555,33 @@ static pthread_cond_t g_msl_bg_cv = PTHREAD_COND_INITIALIZER;
+ static int g_msl_bg_active;
+ static _Atomic unsigned g_msl_bg_waiters;
+ static _Thread_local int t_rb_msl_urgent;
++// RewindBox (patch 0431): align ShaderFlight/rb_flight_is_urgent strictly with
++// whether the flight compiles with a USER_INTERACTIVE XPC voucher (submit thread,
++// t_rb_msl_urgent=1, or USER_INTERACTIVE QoS), preventing non-hedged
++// submit_shared_wait stalls behind USER_INITIATED workers lacking t_rb_msl_urgent.
++static int rb_strict_flight_qos_on(void) {
++    static _Atomic int v = -1;
++    int r = atomic_load_explicit(&v, memory_order_relaxed);
++    if (r < 0) {
++        const char *e = getenv("S2A_RB_STRICT_FLIGHT_QOS");
++        r = !(e && !strcmp(e, "0"));
++        atomic_store_explicit(&v, r, memory_order_relaxed);
++    }
++    return r;
++}
++static int rb_flight_is_high_qos(void) {
++    if (on_sub_thread() || t_rb_msl_urgent) return 1;
++    qos_class_t qc = QOS_CLASS_UNSPECIFIED;
++    int rp = 0;
++    pthread_get_qos_class_np(pthread_self(), &qc, &rp);
++    if (rb_strict_flight_qos_on()) return qc == QOS_CLASS_USER_INTERACTIVE;
++    return qc == QOS_CLASS_USER_INTERACTIVE || qc == QOS_CLASS_USER_INITIATED;
++}
++static int rb_flight_is_low_qos(void) {
++    return !rb_flight_is_high_qos();
++}
+ static int rb_flight_is_urgent(void) {
+-    return on_sub_thread() || t_rb_msl_urgent || !rb_flight_is_low_qos();
++    return rb_flight_is_high_qos();
+ }
+ static int shq_width(void);
+ static int fu_yield_on(void);
+@@ -14160,6 +14179,20 @@ static int rb_obs_msl_qos_on(void) {
+     }
+     return v;
+ }
++static int rb_urgent_par2_on(void) {
++    // RewindBox (patch 0431): default ON (opt-out via S2A_RB_URGENT_PAR2=0).
++    // Allow concurrent USER_INTERACTIVE urgent observed/sibling MSL compiles
++    // bounded to <= 2 in Nominal (<= 1 in Fair+ or when g_fu_waiting > 0) so
++    // back-to-back out-of-catalog shaders do not serialize behind rb.urgent.msl.
++    static _Atomic int v = -1;
++    int r = atomic_load_explicit(&v, memory_order_relaxed);
++    if (r < 0) {
++        const char *e = getenv("S2A_RB_URGENT_PAR2");
++        r = !(e && !strcmp(e, "0"));
++        atomic_store_explicit(&v, r, memory_order_relaxed);
++    }
++    return r;
++}
+ static id<MTLLibrary> rb_high_qos_msl_compile(id<MTLDevice> device, NSString *src,
+                                               MTLCompileOptions *options, NSError **error,
+                                               int is_submit) {
+@@ -14173,7 +14206,7 @@ static id<MTLLibrary> rb_high_qos_msl_compile(id<MTLDevice> device, NSString *sr
+         submit_q = dispatch_queue_create("rb.submit.msl",
+             dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
+         urgent_q = dispatch_queue_create("rb.urgent.msl",
+-            dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
++            dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_CONCURRENT, QOS_CLASS_USER_INTERACTIVE, 0));
+     });
+     dispatch_queue_t q = is_submit ? submit_q : urgent_q;
+     if (!q) return s2a_mtl_source(device, src, options, error);
+@@ -18991,10 +19024,26 @@ static int rb_shurg_unique_on(void) {
+ static NSMutableSet<NSString *> *g_rb_observed_shaders; // g_shpre_mu
+ // Shared by the two observed lanes and the exact sibling of a cold draw.
+ static _Atomic int g_rb_obs_msl_active;
++static int rb_scene_msl_cap(void) {
++    if (rb_urgent_par2_on() && rb_cached_thermal() == 0 &&
++        !atomic_load_explicit(&g_fu_waiting, memory_order_relaxed)) {
++        return 2;
++    }
++    return 1;
++}
+ static int rb_claim_scene_msl(void) {
+-    int idle = 0;
+-    return atomic_compare_exchange_strong_explicit(&g_rb_obs_msl_active, &idle, 1,
+-                                                   memory_order_acq_rel, memory_order_relaxed);
++    int cap = rb_scene_msl_cap();
++    int cur = atomic_load_explicit(&g_rb_obs_msl_active, memory_order_relaxed);
++    while (cur < cap) {
++        if (atomic_compare_exchange_weak_explicit(&g_rb_obs_msl_active, &cur, cur + 1,
++                memory_order_acq_rel, memory_order_relaxed)) {
++            return 1;
++        }
++    }
++    return 0;
++}
++static void rb_release_scene_msl(void) {
++    atomic_fetch_sub_explicit(&g_rb_obs_msl_active, 1, memory_order_release);
+ }
+ static int rb_observed_shader_load(NSString *key, int stage, int depth, int on_worker) {
+     if (!key || stage < 0) return 0;
+@@ -19024,7 +19073,7 @@ static int rb_observed_shader_load(NSString *key, int stage, int depth, int on_w
+             }
+             if (claimed) {
+                 t_rb_msl_urgent = prev_urgent;
+-                atomic_store_explicit(&g_rb_obs_msl_active, 0, memory_order_release);
++                rb_release_scene_msl();
+             }
+         }
+         os_unfair_lock_lock(&g_shpre_mu);
+@@ -25083,7 +25132,7 @@ static int rb_burst_kick_stage(NSString *k, int st, int dz, int cap, int urgent,
+             [g_rb_burst_queued removeObject:idn];
+             if (urgent) {
+                 atomic_fetch_sub_explicit(&g_rb_burst_urgent_live, 1, memory_order_relaxed);
+-                atomic_store_explicit(&g_rb_obs_msl_active, 0, memory_order_release);
++                rb_release_scene_msl();
+             }
+             int rem = atomic_fetch_sub_explicit(&g_rb_burst_live, 1, memory_order_relaxed) - 1;
+             os_unfair_lock_unlock(&g_shpre_mu);
+@@ -25142,11 +25191,13 @@ static void rb_kick_cold_submission_shaders(const prog_t *cp, unsigned cur_stage
+     // Step A overlaps at most 1 sibling stage of the exact active draw on g_shurg
+     // (submit + 1 = 2 P-cores, skipped if an observed urgent MSL compile is already active).
+     // Step B (upcoming OP_BIND_PROGRAM scan) remains opt-in OFF behind S2A_RB_COLD_BURST=1.
+-    const int urgent_cap = 1;
++    const int scene_cap = rb_scene_msl_cap();
++    const int urgent_cap = (th == 0 && rb_urgent_par2_on()) ? 2 : 1;
+     const int bg_cap = th <= 1 ? 3 : 1;
+     const int dz = atomic_load(&g_depth_zero);
+     // Step A: overlap at most 1 remaining stage of the current cold program (e.g. FS while VS builds).
+-    if (cur_stage + 1 < cp->nstage && !atomic_load_explicit(&g_rb_obs_msl_active, memory_order_relaxed)) {
++    if (cur_stage + 1 < cp->nstage &&
++        atomic_load_explicit(&g_rb_obs_msl_active, memory_order_relaxed) < scene_cap) {
+         uint8_t keys[6][8], ok = 0;
+         const prog_t *snap = cp->serial && nvn_prog_snap_get ?
+             nvn_prog_snap_get(cp->serial, keys, &ok, NULL) : NULL;
+@@ -25187,8 +25238,10 @@ static void rb_kick_cold_submission_shaders(const prog_t *cp, unsigned cur_stage
+     const int nextOnly = !burst_on && sibling_on &&
+         !getenv("S2A_RB_COLD_BURST") && nvn_rb_thermal_scope() && th <= 1 &&
+         !rb_ref_profile_on() && !rb_lf_reference() &&
+-        !atomic_load(&g_fu_waiting) && !atomic_load(&g_rb_burst_live) &&
+-        !atomic_load(&g_rb_obs_msl_active) && rb_lowva_shader_ok(0) &&
++        !atomic_load(&g_fu_waiting) &&
++        atomic_load_explicit(&g_rb_burst_urgent_live, memory_order_relaxed) < urgent_cap &&
++        atomic_load_explicit(&g_rb_obs_msl_active, memory_order_relaxed) < scene_cap &&
++        rb_lowva_shader_ok(0) &&
+         bp_now() >= atomic_load(&g_spec_pressure_until);
+     if (!burst_on && !nextOnly) return;
+     if (g_look || g_fz_checking || g_defer_replaying || g_rc_skip) return;
+@@ -25202,7 +25255,7 @@ static void rb_kick_cold_submission_shaders(const prog_t *cp, unsigned cur_stage
+     fz_cursor cur = {.p = start, .ret_n = g_ret_n};
+     memcpy(cur.ret, g_ret, sizeof(*g_ret) * (size_t)g_ret_n);
+     const int max_ops = nextOnly ? 96 : th <= 1 ? 512 : 128;
+-    const int max_kicks = nextOnly ? 1 : th <= 1 ? 2 : 1;
++    const int max_kicks = nextOnly ? urgent_cap : th <= 1 ? 2 : 1;
+     const uint64_t deadline = bp_now() + (nextOnly ? 80000ull : th <= 1 ? 300000ull : 150000ull);
+     const uint8_t *q; op_hdr h; const void *a;
+     int ops = 0, kicked = 0;
+@@ -25240,7 +25293,9 @@ static void rb_kick_cold_submission_shaders(const prog_t *cp, unsigned cur_stage
+                     NSString *sn = shmap_stage(sk);
+                     if (sn) {
+                         if (stage_of(sn) != st) continue;
+-                        if (rb_burst_kick_stage(sk, st, dz, urgent_cap, 1, nil, 0)) return;
++                        if (rb_burst_kick_stage(sk, st, dz, urgent_cap, 1, nil, 0)) {
++                            if (++kicked >= max_kicks) return;
++                        }
+                         continue;
+                     }
+                     if (!snap_fb) continue;
+@@ -25264,7 +25319,9 @@ static void rb_kick_cold_submission_shaders(const prog_t *cp, unsigned cur_stage
+                     if (mapped != st) continue;
+                 }
+                 if (bp_now() >= deadline || atomic_load(&g_fu_waiting)) return;
+-                if (rb_burst_kick_stage(sk, st, dz, urgent_cap, 1, input, nctl)) return;
++                if (rb_burst_kick_stage(sk, st, dz, urgent_cap, 1, input, nctl)) {
++                    if (++kicked >= max_kicks) return;
++                }
+             }
+             continue;
+         }
+diff --git a/graphics/nvn/gfx/nvn/nvn_rec.h b/graphics/nvn/gfx/nvn/nvn_rec.h
+index 1fd2021b8..f9a14f7d2 100644
+--- a/graphics/nvn/gfx/nvn/nvn_rec.h
++++ b/graphics/nvn/gfx/nvn/nvn_rec.h
+@@ -32,7 +32,7 @@ static int ubc_on(void) { static int v = -1; if (v < 0) { const char *e = getenv
+ static int rb_rt_us(void) { static int v = -1; if (v < 0) { const char *e = getenv("S2A_RB_ENC_RT"); v = e && *e ? atoi(e) : 3000; if (v < 0) v = 0; if (v > 20000) v = 20000; } return v; }
+ static int rb_rt_us_explicit(void) { static int v = -1; if (v < 0) { const char *e = getenv("S2A_RB_ENC_RT"); v = (e && *e) ? 1 : 0; } return v; }
+ static int rb_enc_30hz_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("S2A_RB_30HZ_RT_COMP_MS"); v = (e && !strcmp(e, "0")) ? 0 : 1; } return v; }
+-static int rb_enc_rt_step_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("S2A_RB_ENC_RT_STEP"); v = (e && !strcmp(e, "0")) ? 0 : 1; } return v; }
++static int rb_enc_rt_step_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("S2A_RB_ENC_RT_STEP"); v = (e && !strcmp(e, "1")) ? 1 : 0; } return v; }
+ static _Atomic int g_rb_enc_30hz_us = 4500;
+ static int rb_enc_rt_bound_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("S2A_RB_ENC_RT_BOUND"); v = (e && !strcmp(e, "0")) ? 0 : 1; } return v; }
+ __attribute__((weak)) int s2a_wg_join_thread(const char *who) { (void)who; return 0; }   // runtime/src/thread.c: 1 when this thread joined the frame workgroup (on only with S2A_WORKGROUP)
+diff --git a/graphics/nvn/gfx/nvn/rb_archive_preopen.inc b/graphics/nvn/gfx/nvn/rb_archive_preopen.inc
+index 640fd83d3..7e1fdaeb6 100644
+--- a/graphics/nvn/gfx/nvn/rb_archive_preopen.inc
++++ b/graphics/nvn/gfx/nvn/rb_archive_preopen.inc
+@@ -148,6 +148,26 @@ static void rb_archive_preopen_start(void) {
+ #ifdef RB_PAR_STARTUP_ORDER
+         keys = RB_PAR_STARTUP_ORDER(keys, limit);
+ #endif
++        NSMutableOrderedSet<NSString *> *advPaths = [NSMutableOrderedSet orderedSet];
++        pthread_mutex_lock(&g_par_mu);
++        for (NSUInteger i = 0; i < keys.count && i < limit && advPaths.count < 32; ++i) {
++            id key = keys[i];
++            if (!rb_archive_key(key)) continue;
++            for (enum rb_archive_source src = RB_BUNDLE; src <= RB_LEGACY; ++src) {
++                NSString *path = nil;
++                if (rb_archive_mapping(key, src, &path) && path.length) {
++                    [advPaths addObject:path];
++                    break;
++                }
++            }
++        }
++        pthread_mutex_unlock(&g_par_mu);
++        unsigned advised = 0;
++        for (NSString *path in advPaths) {
++            if (nvn_be_stopping()) break;
++            rb_apfs_advise_file(path);
++            advised++;
++        }
+         NSUInteger count = 0;
+         for (id key in keys) {
+             if (++count > limit || !RB_PAR_PREOPEN_ROOM() || !RB_PAR_PREOPEN_LOWVA_OK() || nvn_be_stopping()) break;
+@@ -155,7 +175,7 @@ static void rb_archive_preopen_start(void) {
+             for (enum rb_archive_source src = RB_BUNDLE; src <= RB_LEGACY; ++src)
+                 if (rb_archive_fetch(key, src, NO)) { atomic_fetch_add(&rb_preopened, 1); break; }
+         }
+-        MLOG("[rb-archive-open] startup keys=%lu ready=%u", (unsigned long)keys.count, atomic_load(&rb_preopened));
++        MLOG("[rb-archive-open] startup keys=%lu advised=%u ready=%u", (unsigned long)keys.count, advised, atomic_load(&rb_preopened));
+     }});
+ }
+ 
+diff --git a/graphics/nvn/gfx/nvn/rb_nxnative_catalog.inc b/graphics/nvn/gfx/nvn/rb_nxnative_catalog.inc
+index a464f7952..cebda76c3 100644
+--- a/graphics/nvn/gfx/nvn/rb_nxnative_catalog.inc
++++ b/graphics/nvn/gfx/nvn/rb_nxnative_catalog.inc
+@@ -254,6 +254,17 @@ static int rb_aot_bake_on(void) {
+     return r;
+ }
+ 
++static int rb_aot_warm_fallback_on(void) {
++    static _Atomic int v = -1;
++    int r = atomic_load_explicit(&v, memory_order_relaxed);
++    if (r < 0) {
++        const char *e = getenv("S2A_RB_AOT_WARM_FALLBACK");
++        r = !(e && !strcmp(e, "0"));
++        atomic_store_explicit(&v, r, memory_order_relaxed);
++    }
++    return r;
++}
++
+ static int rb_aot_read_depth_mode(NSString *wire) {
+     NSString *p = [wire stringByAppendingPathComponent:@"rb_depth_mode.txt"];
+     NSString *txt = [NSString stringWithContentsOfFile:p encoding:NSUTF8StringEncoding error:nil];
+@@ -453,6 +464,15 @@ static int rb_nxnative_aot_bake(NSString *wire, NSString *pack, rb_stage_cancel
+     NSMutableSet<NSString *> *have = [NSMutableSet set];
+     NSMutableDictionary<NSString *, NSString *> *batches = [NSMutableDictionary dictionary];
+     (void)par_read_inventory(pipeDir, have, batches, NULL);
++    NSString *pipeV2Root = [wire stringByAppendingPathComponent:@"pipelines-v2"];
++    for (NSString *sub in [fm contentsOfDirectoryAtPath:pipeV2Root error:nil] ?: @[]) {
++        NSString *subDir = [pipeV2Root stringByAppendingPathComponent:sub];
++        NSDictionary *subStamp = par_read_identity(subDir);
++        if (subStamp && !par_stamp_conflicts(subStamp, current)) {
++            NSMutableDictionary *subBatches = [NSMutableDictionary dictionary];
++            (void)par_read_inventory(subDir, have, subBatches, NULL);
++        }
++    }
+ 
+     NSMutableArray<NSString *> *rows = [NSMutableArray array];
+     NSMutableSet<NSString *> *rowSeen = [NSMutableSet set];
+@@ -485,10 +505,11 @@ static int rb_nxnative_aot_bake(NSString *wire, NSString *pack, rb_stage_cancel
+ 
+     uint64_t t0 = bp_now();
+     __block uint64_t baked = 0, failed = 0, batchCount = 0;
+-    uint64_t already = 0, skipped = 0, processed = 0;
++    uint64_t already = 0, skipped = 0, processed = 0, fallbackWarmed = 0;
+     const char *xfp = fb_xfp();
+     const int depthZero = rb_aot_read_depth_mode(wire);
+     NSString *shadersDir = [wire stringByAppendingPathComponent:@"shaders"];
++    NSMutableSet<NSString *> *touchedBases = [NSMutableSet set];
+     NSMutableDictionary *shaderCache = [NSMutableDictionary dictionary];
+     NSMutableOrderedSet *shaderLru = [NSMutableOrderedSet orderedSet];
+     NSMutableArray<NSArray *> *batch = [NSMutableArray arrayWithCapacity:PAR_BATCH];
+@@ -581,6 +602,7 @@ static int rb_nxnative_aot_bake(NSString *wire, NSString *pack, rb_stage_cancel
+                 if (!nextRow && [have containsObject:akey]) { already++; nextRow = YES; }
+                 if (!nextRow) {
+                     NSString *base = rb_nx_aot_strip_sfx(rawKey.UTF8String);
++                    if (base.length) [touchedBases addObject:base];
+                     NvShader *cs = rb_nx_aot_load_shader(dev, shadersDir, pack, base, "_b", 5, depthZero, xfp, shaderCache, shaderLru);
+                     if (!cs || !cs->fn || cs->tensor == 1) {
+                         skipped++;
+@@ -600,6 +622,8 @@ static int rb_nxnative_aot_bake(NSString *wire, NSString *pack, rb_stage_cancel
+                 if (!nextRow) {
+                     NSString *vBase = rb_nx_aot_strip_sfx(sk.vs);
+                     NSString *fBase = sk.fs[0] ? rb_nx_aot_strip_sfx(sk.fs) : @"";
++                    if (vBase.length) [touchedBases addObject:vBase];
++                    if (fBase.length) [touchedBases addObject:fBase];
+                     const char *vSfx = strstr(sk.vs, "_bgv") ? "_bgv" : "_b";
+                     NvShader *vs = rb_nx_aot_load_shader(dev, shadersDir, pack, vBase, vSfx, 0, depthZero, xfp, shaderCache, shaderLru);
+                     NvShader *fs = fBase.length ? rb_nx_aot_load_shader(dev, shadersDir, pack, fBase, "_b", 1, depthZero, xfp, shaderCache, shaderLru) : nil;
+@@ -650,6 +674,9 @@ static int rb_nxnative_aot_bake(NSString *wire, NSString *pack, rb_stage_cancel
+                         NSString *mBase = rb_nx_aot_strip_sfx(sk.vs);
+                         NSString *fBase = sk.fs[0] ? rb_nx_aot_strip_sfx(sk.fs) : @"";
+                         NSString *tBase = tkey.length ? rb_nx_aot_strip_sfx(tkey.UTF8String) : @"";
++                        if (mBase.length) [touchedBases addObject:mBase];
++                        if (fBase.length) [touchedBases addObject:fBase];
++                        if (tBase.length) [touchedBases addObject:tBase];
+                         NvShader *ms = rb_nx_aot_load_shader(dev, shadersDir, pack, mBase, "_b", 4, depthZero, xfp, shaderCache, shaderLru);
+                         NvShader *fs = fBase.length ? rb_nx_aot_load_shader(dev, shadersDir, pack, fBase, "_b", 1, depthZero, xfp, shaderCache, shaderLru) : nil;
+                         NvShader *ts = tBase.length ? rb_nx_aot_load_shader(dev, shadersDir, pack, tBase, "_b", 3, depthZero, xfp, shaderCache, shaderLru) : nil;
+@@ -719,15 +746,62 @@ static int rb_nxnative_aot_bake(NSString *wire, NSString *pack, rb_stage_cancel
+     }
+ 
+     flushBatch();
++    if (!cancelled && rb_aot_warm_fallback_on()) {
++        uint64_t fbSeen = 0;
++        for (NSString *fn in [fm contentsOfDirectoryAtPath:shadersDir error:nil] ?: @[]) {
++            if (fbSeen >= 512) break;
++            if (![fn hasSuffix:@"_b.metal"]) continue;
++            if (cancel && cancel(ctx)) { cancelled = 1; break; }
++            if ((fbSeen & 7u) == 0) {
++                NSProcessInfoThermalState ts = NSProcessInfo.processInfo.thermalState;
++                if (ts >= NSProcessInfoThermalStateCritical) break;
++                if (ts == NSProcessInfoThermalStateSerious) usleep(250000);
++                else if (ts == NSProcessInfoThermalStateFair) usleep(30000);
++#if TARGET_OS_IPHONE
++                size_t avail = os_proc_available_memory();
++                if (avail > 0 && avail < (384ull << 20)) {
++                    [shaderCache removeAllObjects];
++                    [shaderLru removeAllObjects];
++                    avail = os_proc_available_memory();
++                    if (avail > 0 && avail < (256ull << 20)) break;
++                }
++#endif
++            }
++            @autoreleasepool {
++                NSString *base = [fn substringToIndex:fn.length - 8];
++                if (!base.length || [touchedBases containsObject:base]) continue;
++                NSString *bfile = [shadersDir stringByAppendingPathComponent:[base stringByAppendingString:@"_b.metallib"]];
++                if ([fm fileExistsAtPath:bfile]) continue;
++                NSString *jfile = [shadersDir stringByAppendingPathComponent:[base stringByAppendingString:@"_b.json"]];
++                NSData *jdata = [NSData dataWithContentsOfFile:jfile];
++                NSDictionary *j = jdata ? [NSJSONSerialization JSONObjectWithData:jdata options:0 error:nil] : nil;
++                BOOL ok = [j isKindOfClass:NSDictionary.class] && [j[@"chain"] isEqual:@DMSH_CHAIN] &&
++                          (!xfp || [j[@"xfp"] isEqual:@(xfp)]) && !j[@"gs_slice"];
++                NSString *stStr = ok && [j[@"stage"] isKindOfClass:NSString.class] ? j[@"stage"] : nil;
++                int st = -1;
++                if ([stStr isEqual:@"vs"]) st = 0;
++                else if ([stStr isEqual:@"fs"] || [stStr isEqual:@"ps"]) st = 1;
++                else if ([stStr isEqual:@"ts"]) st = 3;
++                else if ([stStr isEqual:@"ms"]) st = 4;
++                else if ([stStr isEqual:@"cs"]) st = 5;
++                if (st >= 0) {
++                    fbSeen++;
++                    if (rb_nx_aot_load_shader(dev, shadersDir, pack, base, "_b", st, depthZero, xfp, shaderCache, shaderLru)) {
++                        fallbackWarmed++;
++                    }
++                }
++            }
++        }
++    }
+     [shaderCache removeAllObjects];
+     [shaderLru removeAllObjects];
+     if (progress) progress(ctx, processed, totalRows);
+ 
+     uint64_t ms = (bp_now() - t0) / 1000000ull;
+-    MLOG("[rb-nxnative-aot] baked=%llu already=%llu skipped=%llu failed=%llu batches=%llu depth=%d ms=%llu%s",
++    MLOG("[rb-nxnative-aot] baked=%llu already=%llu skipped=%llu failed=%llu batches=%llu fallback_warmed=%llu depth=%d ms=%llu%s",
+          (unsigned long long)baked, (unsigned long long)already, (unsigned long long)skipped,
+-         (unsigned long long)failed, (unsigned long long)batchCount, depthZero,
+-         (unsigned long long)ms, cancelled ? " [cancelled]" : "");
++         (unsigned long long)failed, (unsigned long long)batchCount, (unsigned long long)fallbackWarmed,
++         depthZero, (unsigned long long)ms, cancelled ? " [cancelled]" : "");
+     return cancelled ? 1 : 0;
+ }
+ 
+diff --git a/services/S2A.Services/ApfsStream.cs b/services/S2A.Services/ApfsStream.cs
+index ae13ce73f..13ac74af5 100644
+--- a/services/S2A.Services/ApfsStream.cs
++++ b/services/S2A.Services/ApfsStream.cs
+@@ -18,6 +18,11 @@ namespace S2A.Services
+         internal static readonly int MaxOpenFiles = InitMaxOpen();
+ 
+         private static volatile int _nativeUnavailable;
++        private static int _loggedInit;
++        private static long _configuredHandles;
++        private static long _rdadviseIssued;
++        private static long _rdadviseCoalesced;
++        private static long _rdadviseBytes;
+ 
+         private static bool InitEnabled()
+         {
+@@ -54,14 +59,25 @@ namespace S2A.Services
+                 if (added)
+                 {
+                     int fd = (int)handle.DangerousGetHandle();
+-                    if (fd >= 0) _ = s2a_apfs_set_rdahead(fd, 1);
++                    if (fd >= 0)
++                    {
++                        int rc = s2a_apfs_set_rdahead(fd, 1);
++                        Interlocked.Increment(ref _configuredHandles);
++                        if (Interlocked.Exchange(ref _loggedInit, 1) == 0)
++                        {
++                            Console.Error.WriteLine($"[rb-apfs] enabled=1 max_open={MaxOpenFiles} native={(rc == 0 ? "ok" : $"rc_{rc}")}");
++                        }
++                    }
+                 }
+             }
+             catch (Exception e) when (e is DllNotFoundException || e is EntryPointNotFoundException || e is ObjectDisposedException)
+             {
+                 if (e is DllNotFoundException || e is EntryPointNotFoundException)
+                 {
+-                    Interlocked.Exchange(ref _nativeUnavailable, 1);
++                    if (Interlocked.Exchange(ref _nativeUnavailable, 1) == 0)
++                    {
++                        Console.Error.WriteLine("[rb-apfs] native=unavailable");
++                    }
+                 }
+             }
+             finally
+@@ -71,6 +87,12 @@ namespace S2A.Services
+         }
+ 
+         internal static void AdviseAhead(SafeFileHandle handle, long nextOffset, long fileSize, int bytesRead, bool sequential)
++        {
++            long dummy = -1;
++            AdviseAhead(handle, nextOffset, fileSize, bytesRead, sequential, ref dummy);
++        }
++
++        internal static void AdviseAhead(SafeFileHandle handle, long nextOffset, long fileSize, int bytesRead, bool sequential, ref long advisedEnd)
+         {
+             if (!Enabled || _nativeUnavailable != 0 || handle == null || handle.IsInvalid || handle.IsClosed) return;
+             if (nextOffset < 0 || nextOffset >= fileSize || bytesRead <= 0) return;
+@@ -81,6 +103,16 @@ namespace S2A.Services
+             if (want > avail) want = avail;
+             if (want < 32768L) return;
+ 
++            if (sequential && advisedEnd > nextOffset && nextOffset + (want >> 1) <= advisedEnd)
++            {
++                Interlocked.Increment(ref _rdadviseCoalesced);
++                return;
++            }
++
++            long reqOff = (sequential && advisedEnd > nextOffset && advisedEnd < fileSize) ? advisedEnd : nextOffset;
++            long reqLen = Math.Min(want, fileSize - reqOff);
++            if (reqLen < 32768L) return;
++
+             bool added = false;
+             try
+             {
+@@ -88,14 +120,27 @@ namespace S2A.Services
+                 if (added)
+                 {
+                     int fd = (int)handle.DangerousGetHandle();
+-                    if (fd >= 0) _ = s2a_apfs_rdadvise(fd, nextOffset, (int)want);
++                    if (fd >= 0)
++                    {
++                        _ = s2a_apfs_rdadvise(fd, reqOff, (int)reqLen);
++                        advisedEnd = reqOff + reqLen;
++                        long issued = Interlocked.Increment(ref _rdadviseIssued);
++                        Interlocked.Add(ref _rdadviseBytes, reqLen);
++                        if (issued == 64 || issued == 512 || issued == 4096 || (issued > 4096 && (issued & 8191) == 0))
++                        {
++                            Console.Error.WriteLine($"[rb-apfs] handles={Volatile.Read(ref _configuredHandles)} rdadvise_issued={issued} rdadvise_coalesced={Volatile.Read(ref _rdadviseCoalesced)} rdadvise_mb={Volatile.Read(ref _rdadviseBytes) / 1048576.0:F1} native_ok={(_nativeUnavailable == 0 ? 1 : 0)}");
++                        }
++                    }
+                 }
+             }
+             catch (Exception e) when (e is DllNotFoundException || e is EntryPointNotFoundException || e is ObjectDisposedException)
+             {
+                 if (e is DllNotFoundException || e is EntryPointNotFoundException)
+                 {
+-                    Interlocked.Exchange(ref _nativeUnavailable, 1);
++                    if (Interlocked.Exchange(ref _nativeUnavailable, 1) == 0)
++                    {
++                        Console.Error.WriteLine("[rb-apfs] native=unavailable");
++                    }
+                 }
+             }
+             finally
+diff --git a/services/S2A.Services/Application.cs b/services/S2A.Services/Application.cs
+index cdf79e558..971d02831 100644
+--- a/services/S2A.Services/Application.cs
++++ b/services/S2A.Services/Application.cs
+@@ -292,6 +292,7 @@ namespace S2A.Services
+         private LinkedListNode<LazyHostFile> _node;
+         private int _busy;
+         private long _lastEnd = -1;
++        private long _advisedEnd = -1;
+ 
+         // 诊断（缺省关）：S2A_ROMFS_READ_MBPS=<MB/s> 时每次 RomFS 读完按「字节 ÷ 吞吐」睡在读线程上，模拟卡带读速，只作复现手段（11-05 假面骑士重复加载同一 AssetBundle），不得变成产品行为、不许用它修崩溃（维护者 11-05）
+         private static readonly double ReadDelayBytesPerSec = double.TryParse(Environment.GetEnvironmentVariable("S2A_ROMFS_READ_MBPS"), out double mbps) && mbps > 0 ? mbps * 1024 * 1024 : 0;
+@@ -343,6 +344,7 @@ namespace S2A.Services
+                     {
+                         evicted = DetachIdleFile();
+                         _stream = opened;
++                        _advisedEnd = -1;
+                         _node = _lru.AddFirst(this);
+                         opened = null;
+                     }
+@@ -402,7 +404,9 @@ namespace S2A.Services
+                     bool seq = prevEnd == offset;
+                     if (offset + bytesRead < _size)
+                     {
+-                        ApfsStream.AdviseAhead(stream.SafeFileHandle, offset + bytesRead, _size, (int)bytesRead, seq);
++                        long advised = System.Threading.Volatile.Read(ref _advisedEnd);
++                        ApfsStream.AdviseAhead(stream.SafeFileHandle, offset + bytesRead, _size, (int)bytesRead, seq, ref advised);
++                        System.Threading.Volatile.Write(ref _advisedEnd, advised);
+                     }
+                 }
+ 
+diff --git a/services/S2A.Services/RomFsIndex.cs b/services/S2A.Services/RomFsIndex.cs
+index b7ae8474d..ca2438330 100644
+--- a/services/S2A.Services/RomFsIndex.cs
++++ b/services/S2A.Services/RomFsIndex.cs
+@@ -931,6 +931,7 @@ namespace S2A.Services
+             private readonly string _rootPrefix;
+             private readonly long[] _imageOffset;   // 文件号 → 镜像偏移，-1 = 在覆盖层
+             private long _imgLastEnd = -1;
++            private long _imgAdvisedEnd = -1;
+ 
+             public IndexedStorage(string root, byte[] idx, string where, Dictionary<string, string> overlay, Microsoft.Win32.SafeHandles.SafeFileHandle image, long[] imageOffset)
+             {
+@@ -1081,7 +1082,9 @@ namespace S2A.Services
+                             bool seq = prevEnd == imgStart;
+                             if (seq || count >= 65536)
+                             {
+-                                ApfsStream.AdviseAhead(_image, at, at + fileRemaining, count, seq);
++                                long advised = System.Threading.Volatile.Read(ref _imgAdvisedEnd);
++                                ApfsStream.AdviseAhead(_image, at, at + fileRemaining, count, seq, ref advised);
++                                System.Threading.Volatile.Write(ref _imgAdvisedEnd, advised);
+                             }
+                         }
+                     }
+-- 
+2.55.0.windows.5
+
