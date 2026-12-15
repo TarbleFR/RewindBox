@@ -12,26 +12,26 @@
   "upstreamRevision": "7cac54161659421ed95c2cd1c0b0746539a4cd38",
   "dolphinEngineRepository": "https://github.com/dolphin-emu/dolphin.git",
   "dolphinEngineRevision": "0678b22da67efe193456c79b27a3922a826d7047",
-  "payloadFingerprint": "c5f15e5bbea52a34e9c23b27482a305c10b778918d049b28651365b4c51efb92",
+  "payloadFingerprint": "2f20a9d4c995092bb63abb824e67bd8a565d63c2e8aa237d5f904eb36246d448",
   "origin": {
-    "run": 49647253945,
+    "run": 49672990039,
     "attempt": 1,
-    "artifact": 16931163518,
-    "name": "DolphinCore-AchievementTranslation-64cd0a61c3741effa0b0c6b97889f2fe7c5ad90b",
-    "bytes": 12765893,
-    "sha256": "d42e25f80ca6b2e1dd73dd503a0bcf12efb032c2e02d3d677b22a1d6667eeb58",
-    "expiresAt": "2026-12-29T21:12:16Z",
+    "artifact": 16941148578,
+    "name": "DolphinCore-AchievementTranslation-4aa7aa82635250866ae0302424315404fe2c2654",
+    "bytes": 12765984,
+    "sha256": "c8555debd82de36dab19f7fb9982700e5c26a6e24f79bd33fce0851ffd6b7870",
+    "expiresAt": "2026-12-29T23:27:53Z",
     "workflow": ".github/workflows/achievement-translation-dolphin.yml",
-    "job": 152909989204,
+    "job": 153001808490,
     "jobName": "Build Dolphin Core arm64",
-    "source": "64cd0a61c3741effa0b0c6b97889f2fe7c5ad90b",
-    "tree": "1c3ffc035077904be31304d193b2ff21c6438b36"
+    "source": "4aa7aa82635250866ae0302424315404fe2c2654",
+    "tree": "6317218f35bbcc48f9702ce0cd6ca10eb472916d"
   },
   "binary": {
     "architecture": "arm64",
     "minimumOS": "17.4.0",
     "bytes": 25401608,
-    "sha256": "afd194d143470870dde9eb8ef787160a2f5dc0e378fc581f7d03d63f69daf2da",
+    "sha256": "adfa6a14e23f8884ca0287e3147daf170df01474ae29b35094a30757af85304c",
     "weakFrameworks": [
       "/System/Library/Frameworks/MetalFX.framework/MetalFX"
     ],
@@ -40,7 +40,7 @@
     "useRetroAchievements": true
   },
   "sourceInputs": {
-    "build-utils/patch_dolphin_internal_core_v2.py": "fb892eba82d7dbdf82074da0409010e33633ab01d3c7a506c67cbfdff727cb6e",
+    "build-utils/patch_dolphin_internal_core_v2.py": "fe4a3a2c9aace8c5d281ec6155478b125a08baead2adcaf32ed1d39b8fee087e",
     "packages/dolphin_internal_bridge/core/NeoStationAchievementPresentation.inc": "8402b3b8600a6b95ac71582023257eca506f223933ff4ca8994ace7560228980",
     "packages/dolphin_internal_bridge/core/NeoStationAchievementSession.inc": "d64962606b9205b38d3a00ba06626cd3b5140581b00128812d6b2f3a4dccb9e0",
     "packages/dolphin_internal_bridge/core/NeoStationMetalModern.inc": "822a7929ff83ec335589017b43d384c7ef5036b5730d3722c323141ece90afe5",
@@ -51,10 +51,10 @@
     "packages/dolphin_internal_bridge/core/NeoStationStateCompression.inc": "99810629d90591bbd0dd614e77b283a75c2f3332e29ab0d1a938e34305d61780"
   },
   "replaces": {
-    "source": "ef604e9d72dad28e9acfa76ce005efcbdda12f61",
-    "run": 49549533435,
-    "artifact": 16884996330,
-    "payloadFingerprint": "9a748048576084d440202fe9519e8db21775e5bb12ed7ec2d7e9d9699f559dd0"
+    "source": "64cd0a61c3741effa0b0c6b97889f2fe7c5ad90b",
+    "run": 49647253945,
+    "artifact": 16931163518,
+    "payloadFingerprint": "c5f15e5bbea52a34e9c23b27482a305c10b778918d049b28651365b4c51efb92"
   },
-  "note": "Verified standalone arm64 Dolphin Core built on Xcode 26.3 with -mcpu=apple-a12 and ThinLTO (run 49647253945, job 152909989204, source 64cd0a61c3741effa0b0c6b97889f2fe7c5ad90b, upstream Dolphin 2609.0 0678b22da67efe193456c79b27a3922a826d7047): adds (1) Plug & Play 1-4 player local multiplayer on GameCube and Wii (NeoStationSession.inc 4-phase slot reconciliation with [InputSlots] reconnect memory, DOLManualSlotOverride enum, conflict swap/deduplication, real Config::GetInfoForSIDevice(slot) SIDEVICE_GC_CONTROLLER/SIDEVICE_NONE and Config::GetInfoForWiimoteSource(slot) Emulated/None hotplug guarded by !NetPlay::IsNetPlayRunning(), differential DOLSyncMFiDevicesFromiOS() + MFiController.h/MFiControllerScanner.mm/iOS.mm filtering & deduplication, GCController.playerIndex sync, P1-only Touch IR/Shake, and per-slot menu snapshot controllerToken/slotDevices/slotPortsActive); (2) Lock-free per-player GC/Wii input reception telemetry (GCPadEmu.cpp & WiimoteEmu.cpp -> neostation_dolphin_record_gc_input/wii_input latched on >=450 ms window in NeoStationPerformance.inc) plus event-driven connect/disconnect/conflict/port logs; (3) Metal 4 TBDR EFB slot-learning stabilization (m_efb_slot_max_r_prev/m_efb_slot_max_b_prev monotonic per-slot learning to cut m4SelfHealSplits). Preserves 4x IR (2560x2112), EFB accuracy, RetroAchievements single-core policy, Dolphin/2609.0 UA, NetPlay ABI 1, and 0 Wiimmfi. Physical performance and multi-controller gameplay on iPhone 16 Pro Max not yet measured."
+  "note": "Verified standalone arm64 Dolphin Core built on Xcode 26.3 with -mcpu=apple-a12 and ThinLTO (run 49672990039, job 153001808490, source 4aa7aa82635250866ae0302424315404fe2c2654, upstream Dolphin 2609.0 0678b22da67efe193456c79b27a3922a826d7047): surgical rollback of sticky 600-frame Metal 4 EFB slot learning (LiveDebug trial 3f054a42 rolled_back after Segment 23 IPA 937 RMCP01 2560x2112 physical iPhone proof that sticky masks/high-water bounds poisoned slots and cut DepthFree 13.0->4.4/frame and SubRect 4.0->0.1/frame with +1.04 ms GPU on Pause and -2.57 FPS at Th=2). Restores 1-frame EFB slot rotation from ef604e9d7 while preserving 100% of 1-4P local multiplayer (GC/Wii), visual mapper isolation, per-player lock-free GC/Wii input telemetry, 4x IR (2560x2112), EFB accuracy, RetroAchievements single-core policy, Dolphin/2609.0 UA, NetPlay ABI 1, and 0 Wiimmfi. Physical performance on iPhone 16 Pro Max NOT YET MEASURED."
 }
