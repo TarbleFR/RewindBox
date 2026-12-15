@@ -114,4 +114,101 @@ void main() {
 
     await tester.pumpWidget(const SizedBox());   // disposes the dialog and its ticker
   });
+
+  test('every syncShaders label exists in the 12 locales with the English placeholders', () {
+    final english = Switch2LibraryLocale.values['en']!;
+    final keys = english.keys.where((key) => key.startsWith('syncShaders')).toList();
+    expect(keys.length, greaterThanOrEqualTo(18));
+    final placeholder = RegExp(r'\{(\w+)\}');
+    for (final entry in Switch2LibraryLocale.values.entries) {
+      for (final key in keys) {
+        final value = entry.value[key];
+        expect(value, isNotNull, reason: '${entry.key} $key');
+        List<String> names(String text) => placeholder.allMatches(text).map((m) => m.group(1)!).toList()..sort();
+        expect(names(value!), names(english[key]!), reason: '${entry.key} $key');
+      }
+    }
+  });
+
+  testWidgets('S2ArmCatalogSyncDialog shows indeterminate bar first, then monotonic progress, elapsed time, and cancel',
+      (tester) async {
+    var now = DateTime(2026, 12, 15, 13, 0);
+    S2ArmCatalogSyncDialog.clock = () => now;
+    addTearDown(() => S2ArmCatalogSyncDialog.clock = DateTime.now);
+    final progress = ValueNotifier<S2ArmImportProgress?>(null);
+    addTearDown(progress.dispose);
+    var cancelledCount = 0;
+
+    await tester.pumpWidget(MaterialApp(
+      locale: fr,
+      home: Scaffold(
+        body: S2ArmCatalogSyncDialog(
+          progress: progress,
+          title: 'Fire Emblem',
+          onCancel: () => cancelledCount++,
+        ),
+      ),
+    ));
+
+    expect(find.text('Reconstruction des shaders manquants (Fire Emblem)…'), findsOneWidget);
+    expect(find.text('Temps écoulé : 0 s'), findsOneWidget);
+    expect(tester.widget<LinearProgressIndicator>(find.byType(LinearProgressIndicator)).value, isNull);
+
+    progress.value = const S2ArmImportProgress(
+      name: 'Fire Emblem',
+      index: 0,
+      count: 1,
+      done: 512,
+      total: 1000,
+      step: 'catalog',
+      phase: 'translate',
+      unitsDone: 120,
+      unitsTotal: 450,
+      overall: 0.512,
+    );
+    now = now.add(const Duration(seconds: 65));
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text('Compilation des shaders manquants…'), findsOneWidget);
+    expect(find.text('120 / 450'), findsOneWidget);
+    expect(find.text('51 % · Temps écoulé : 1 min 05 s'), findsOneWidget);
+    expect(tester.widget<LinearProgressIndicator>(find.byType(LinearProgressIndicator)).value, closeTo(0.512, 1e-9));
+
+    await tester.tap(find.byKey(const ValueKey('s2arm-catalog-sync-cancel')));
+    await tester.pump();
+    expect(cancelledCount, 1);
+    expect(find.text('Annulation en cours…'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  test('s2armCatalogSyncLines and s2armCatalogSyncErrorMessage format phases and diagnostics', () {
+    expect(
+      s2armCatalogSyncLines(
+        en,
+        const S2ArmImportProgress(
+          name: 'FE',
+          index: 0,
+          count: 1,
+          done: 0,
+          total: 0,
+          step: 'catalog',
+          phase: 'bake',
+          unitsDone: 10,
+          unitsTotal: 40,
+        ),
+      ),
+      ['Pre-compiling GPU pipelines…', '10 / 40'],
+    );
+    expect(
+      s2armCatalogSyncErrorMessage(
+        fr,
+        const S2ArmCatalogSyncOutcome(
+          success: false,
+          error: 'prepareTimeout',
+          diagnostic: 'Queue busy',
+        ),
+      ),
+      contains('prepareTimeout'),
+    );
+  });
 }

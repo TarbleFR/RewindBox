@@ -175,4 +175,41 @@ void main() {
     S2ArmPsoCatalogService.catalogRootDirectory = () async => throw const FileSystemException('boom');
     expect(await S2ArmPsoCatalogService.cachedCatalogPathForGame(gid), isNull);
   });
+
+  test('ensureCatalogForGame forwards byte progress and stops cleanly when isCancelled is true', () async {
+    const gid = '04007EF01F8AE000';
+    final tsvBytes = utf8.encode('# seedds/nxnative\nC\t0123456789abcdef_b\n');
+    final gzBytes = Uint8List.fromList(gzip.encode(tsvBytes));
+    final digest = sha256.convert(gzBytes).toString();
+
+    S2ArmPsoCatalogService.loadIndexAsset = () async => makeIndexJson(
+          gid: gid,
+          shaHex: digest,
+          gzBytes: gzBytes.length,
+          rawBytes: tsvBytes.length,
+        );
+
+    var fetches = 0;
+    S2ArmPsoCatalogService.httpGet = (uri, timeout) async {
+      fetches += 1;
+      return gzBytes;
+    };
+
+    final cancelled = await S2ArmPsoCatalogService.ensureCatalogForGame(
+      gid,
+      isCancelled: () => true,
+    );
+    expect(cancelled, isNull);
+    expect(fetches, 0);
+
+    final progressEvents = <(int, int)>[];
+    final downloaded = await S2ArmPsoCatalogService.ensureCatalogForGame(
+      gid,
+      isCancelled: () => false,
+      onProgress: (r, t) => progressEvents.add((r, t)),
+    );
+    expect(downloaded, isNotNull);
+    expect(fetches, 1);
+    expect(progressEvents, contains((gzBytes.length, gzBytes.length)));
+  });
 }

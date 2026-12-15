@@ -330,6 +330,7 @@ static NSString *S2ArmEnginePath(void) {
 @property(atomic, assign) BOOL engineLoaded;      // the engine was dlopen'd: one per process, no retry after this
 @property(atomic, assign) BOOL launchInProgress;  // a launch attempt is running now
 @property(atomic, assign) BOOL catalogSyncInProgress;
+@property(atomic, strong, nullable) id catalogProgressState;
 @property(atomic, assign, nullable) void *unconfiguredEngine;
 @property(nonatomic, copy, nullable) NSDictionary<NSString *, NSString *> *menuStrings;   // from Dart, for the in-game menu
 @property(nonatomic, strong, nullable) UIViewController *engineViewController;   // presented while a game runs (main thread)
@@ -611,11 +612,17 @@ static BOOL S2ArmFrameGenerationLegacy(void) { const char *value = getenv("S2A_R
 
 #pragma mark - prepare
 
+- (void)wakeGraphicsPause {
+  [self.graphicsPause lock];
+  [self.graphicsPause broadcast];
+  [self.graphicsPause unlock];
+}
+
 - (void)stageGraphicsAtStartup:(FlutterResult)result {
   // Serialize cache writes with normal preparation. A play request takes over the
   // same transaction at its last complete file, even if the player taps immediately.
   dispatch_async(self.workQueue, ^{
-    if (self.engineLoaded || self.launchInProgress || self.activePreparation) {
+    if (self.engineLoaded || self.launchInProgress || self.activePreparation || self.catalogSyncInProgress) {
       dispatch_async(dispatch_get_main_queue(), ^{ result(nil); });
       return;
     }
@@ -631,9 +638,12 @@ static BOOL S2ArmFrameGenerationLegacy(void) { const char *value = getenv("S2A_R
       NSError *error = nil;
       BOOL staged = [plan stage:^BOOL {
         [self.graphicsPause lock];
-        while (self.graphicsBackground) [self.graphicsPause wait];
+        while (self.graphicsBackground && !self.graphicsCancelled &&
+               !self.launchInProgress && self.activePreparation == nil && !self.catalogSyncInProgress) {
+          [self.graphicsPause wait];
+        }
         [self.graphicsPause unlock];
-        return self.launchInProgress || self.activePreparation != nil;
+        return self.graphicsCancelled || self.launchInProgress || self.activePreparation != nil || self.catalogSyncInProgress;
       } progress:notify error:&error];
       s2arm_journal("graphics", staged ? "startupStaged" : "startupDeferred", NULL);
     }
@@ -666,12 +676,28 @@ static BOOL S2ArmFrameGenerationLegacy(void) { const char *value = getenv("S2A_R
   };
   self.graphicsCancelled = NO;
   self.activePreparation = preparation;
+  [self wakeGraphicsPause];
+  s2arm_journal("prepare", "queued", NULL);
   dispatch_async(self.workQueue, ^{
-    NSDictionary *report = [preparation run];
+    s2arm_journal("prepare", "dequeued", NULL);
+    if (self.graphicsCancelled) [preparation cancel];
+    NSDictionary *report = nil;
+    @try {
+      report = [preparation run];
+    } @catch (NSException *exception) {
+      s2arm_journal("prepare", "exception", NULL);
+      report = @{
+        @"success" : @NO,
+        @"code" : S2ArmErrorPrepareFailed,
+        @"stage" : @"exception",
+        @"diagnostic" : exception.reason ?: exception.name ?: @"NSException",
+      };
+    }
     self.graphicsGeneration = [report[@"success"] boolValue] ? preparation.graphicsGeneration : nil;
     self.graphicsReady = preparation.graphicsReady;
     self.activePreparation = nil;
-    dispatch_async(dispatch_get_main_queue(), ^{ result(report); });
+    NSDictionary *finalReport = report ?: @{@"success" : @NO, @"code" : S2ArmErrorPrepareFailed};
+    dispatch_async(dispatch_get_main_queue(), ^{ result(finalReport); });
   });
 }
 
@@ -1309,37 +1335,145 @@ static BOOL S2ArmStageNxnativeCatalog(NSString *_Nullable catalogPath, NSString 
   return @{@"success" : @YES, @"gid" : gid, @"stage" : @"running"};
 }
 
+@interface S2ArmCatalogProgressState : NSObject
+@property(nonatomic, copy, nullable) NSString *displayName;
+@property(nonatomic, copy, nullable) NSString *gid;
+@property(nonatomic, copy, nullable) NSString *wire;
+@property(nonatomic, copy) NSString *phase;
+@property(nonatomic, assign) uint64_t lastRawDone;
+@property(nonatomic, assign) uint64_t lastRawTotal;
+@property(nonatomic, assign) uint64_t lastProgressNs;
+@property(nonatomic, assign) uint64_t startNs;
+@property(nonatomic, assign) uint64_t lastUnitsDone;
+@property(nonatomic, assign) uint64_t lastUnitsTotal;
+@property(nonatomic, assign) BOOL sawScanTick;
+@property(nonatomic, assign) BOOL sawTranslate;
+@property(nonatomic, assign) BOOL sawBake;
+@property(nonatomic, assign) BOOL hasDeterminateFraction;
+@property(nonatomic, assign) double maxFraction;
+@end
+
+@implementation S2ArmCatalogProgressState
+@end
+
+- (void)emitCatalogProgressWithDetail:(NSString *_Nullable)detail
+                                phase:(NSString *)phase
+                             fraction:(double)fraction
+                                 done:(uint64_t)done
+                                total:(uint64_t)total {
+  NSDictionary *event = @{
+    @"step" : @"catalog",
+    @"detail" : detail ?: @"",
+    @"index" : @0,
+    @"count" : @1,
+    @"phase" : phase ?: @"sync",
+    @"fraction" : @(fraction),
+    @"done" : @(done),
+    @"total" : @(total),
+  };
+  dispatch_async(dispatch_get_main_queue(), ^{
+    [self.channel invokeMethod:kProgressMethod arguments:event];
+  });
+}
+
 static void catalogProgress(void *ctx, uint64_t done, uint64_t total) {
   S2ArmEngineBridgePlugin *plugin = (__bridge S2ArmEngineBridgePlugin *)ctx;
   uint64_t now = s2arm_code_now_ns();
+  NSString *detail = nil;
+  NSString *emitPhase = nil;
+  double emitFraction = -1.0;
+  uint64_t unitsDone = 0;
+  uint64_t unitsTotal = 0;
   @synchronized(plugin) {
-    if (done != total && plugin.graphicsLastProgress && now - plugin.graphicsLastProgress < 200000000) return;
-    plugin.graphicsLastProgress = now;
+    S2ArmCatalogProgressState *st = (S2ArmCatalogProgressState *)plugin.catalogProgressState;
+    if (!st) return;
+    BOOL triggerBake = st.sawBake ||
+                       (st.sawTranslate && (done == 0 || done < st.lastRawDone || total != st.lastRawTotal)) ||
+                       (st.sawScanTick && st.lastRawDone > 0 && done == 0);
+    if (triggerBake) {
+      st.sawBake = YES;
+      emitPhase = @"bake";
+      double sub = total ? (double)done / (double)total : 0.0;
+      if (sub < 0.0) sub = 0.0;
+      if (sub > 1.0) sub = 1.0;
+      emitFraction = 0.72 + 0.27 * sub;
+      unitsDone = done;
+      unitsTotal = total;
+    } else if (total > 0 && done * 2 > total) {
+      st.sawTranslate = YES;
+      emitPhase = @"translate";
+      uint64_t half = total / 2;
+      uint64_t sTotal = half ? half : 1;
+      uint64_t sDone = done > half ? done - half : 0;
+      if (sDone > sTotal) sDone = sTotal;
+      double sub = (double)sDone / (double)sTotal;
+      if (sub < 0.0) sub = 0.0;
+      if (sub > 1.0) sub = 1.0;
+      emitFraction = 0.35 + 0.37 * sub;
+      unitsDone = sDone;
+      unitsTotal = sTotal;
+    } else {
+      emitPhase = @"scan";
+      if (done == 0) {
+        emitFraction = st.hasDeterminateFraction ? st.maxFraction : -1.0;
+        unitsDone = st.hasDeterminateFraction ? st.lastUnitsDone : 0;
+        unitsTotal = st.hasDeterminateFraction ? st.lastUnitsTotal : 0;
+      } else {
+        st.sawScanTick = YES;
+        double sub = total ? (double)(done * 2) / (double)total : 0.0;
+        if (sub < 0.0) sub = 0.0;
+        if (sub > 1.0) sub = 1.0;
+        emitFraction = 0.04 + 0.31 * sub;
+        unitsDone = (uint64_t)(sub * 100.0);
+        unitsTotal = 100;
+      }
+    }
+
+    if (emitFraction >= 0.0) {
+      if (emitFraction < st.maxFraction) emitFraction = st.maxFraction;
+      else st.maxFraction = emitFraction;
+      st.hasDeterminateFraction = YES;
+    }
+    BOOL phaseChanged = ![emitPhase isEqualToString:st.phase];
+    if (!phaseChanged && done != total && st.lastProgressNs && now - st.lastProgressNs < 200000000ull) {
+      st.lastRawDone = done;
+      st.lastRawTotal = total;
+      return;
+    }
+    st.phase = emitPhase;
+    st.lastRawDone = done;
+    st.lastRawTotal = total;
+    st.lastProgressNs = now;
+    st.lastUnitsDone = unitsDone;
+    st.lastUnitsTotal = unitsTotal;
+    detail = st.displayName.length ? st.displayName : st.gid;
   }
-  double fraction = total ? (double)done / (double)total : 0;
-  NSDictionary *event = @{@"step":@"catalog", @"index":@0, @"count":@1, @"phase":@"sync",
-                          @"fraction":@(fraction), @"done":@(done), @"total":@(total)};
-  dispatch_async(dispatch_get_main_queue(), ^{ [plugin.channel invokeMethod:kProgressMethod arguments:event]; });
+  [plugin emitCatalogProgressWithDetail:detail phase:emitPhase fraction:emitFraction done:unitsDone total:unitsTotal];
 }
 
 - (void)syncShaderCatalog:(id)arguments result:(FlutterResult)result {
   NSDictionary *args = [arguments isKindOfClass:NSDictionary.class] ? arguments : @{};
   NSString *exportFolder = [args[@"exportFolder"] isKindOfClass:NSString.class] ? args[@"exportFolder"] : nil;
   NSString *nxnativeCatalogPath = [args[@"nxnativeCatalogPath"] isKindOfClass:NSString.class] ? args[@"nxnativeCatalogPath"] : nil;
+  NSString *displayName = [args[@"displayName"] isKindOfClass:NSString.class] ? args[@"displayName"] : nil;
   if (!exportFolder.length) {
+    s2arm_journal("catalog", "refused", "\"code\":\"%s\"", S2ArmErrorInvalidArguments.UTF8String);
     result(@{@"success" : @NO, @"code" : S2ArmErrorInvalidArguments});
     return;
   }
   if (S2ArmMeloNXCoreLoaded()) {
+    s2arm_journal("catalog", "refused", "\"code\":\"switch1EngineLoaded\"");
     result(@{@"success" : @NO, @"code" : @"switch1EngineLoaded"});
     return;
   }
   @synchronized(self) {
     if (self.activePreparation || self.launchInProgress || self.catalogSyncInProgress || self.runningGameId.length) {
+      s2arm_journal("catalog", "refused", "\"code\":\"busy\"");
       result(@{@"success" : @NO, @"code" : @"busy"});
       return;
     }
     if ((self.engineLoaded || rb_s2arm_engine_loaded() != 0) && !self.unconfiguredEngine) {
+      s2arm_journal("catalog", "refused", "\"code\":\"engineRestartRequired\"");
       result(@{@"success" : @NO, @"code" : @"engineRestartRequired"});
       return;
     }
@@ -1347,12 +1481,85 @@ static void catalogProgress(void *ctx, uint64_t done, uint64_t total) {
   }
   self.graphicsCancelled = NO;
   self.graphicsLastProgress = 0;
+
+  S2ArmCatalogProgressState *progressState = [S2ArmCatalogProgressState new];
+  progressState.displayName = displayName.length ? displayName : nil;
+  progressState.phase = @"queued";
+  progressState.startNs = s2arm_code_now_ns();
+  progressState.maxFraction = 0.0;
+  @synchronized(self) {
+    self.catalogProgressState = progressState;
+  }
+  [self wakeGraphicsPause];
+  [self emitCatalogProgressWithDetail:progressState.displayName phase:@"queued" fraction:-1.0 done:0 total:0];
+  s2arm_journal("catalog", "queued", NULL);
+
+  __weak S2ArmEngineBridgePlugin *weakSelf = self;
+  dispatch_source_t heartbeat = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0,
+                                                       dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
+  dispatch_source_set_timer(heartbeat, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1 * NSEC_PER_SEC)),
+                            (uint64_t)(1 * NSEC_PER_SEC), (uint64_t)(250 * NSEC_PER_MSEC));
+  dispatch_source_set_event_handler(heartbeat, ^{
+    S2ArmEngineBridgePlugin *plugin = weakSelf;
+    if (!plugin) return;
+    NSString *detail = nil;
+    NSString *emitPhase = nil;
+    double emitFraction = -1.0;
+    uint64_t unitsDone = 0;
+    uint64_t unitsTotal = 0;
+    NSString *wireCopy = nil;
+    NSString *gidCopy = nil;
+    BOOL needWireProbe = NO;
+    @synchronized(plugin) {
+      S2ArmCatalogProgressState *st = (S2ArmCatalogProgressState *)plugin.catalogProgressState;
+      if (!st) return;
+      detail = st.displayName.length ? st.displayName : st.gid;
+      emitPhase = plugin.graphicsCancelled ? @"cancelling"
+                  : (NSProcessInfo.processInfo.thermalState >= NSProcessInfoThermalStateSerious ? @"thermalPause" : st.phase);
+      emitFraction = st.hasDeterminateFraction ? st.maxFraction : -1.0;
+      unitsDone = st.lastUnitsDone;
+      unitsTotal = st.lastUnitsTotal;
+      if ([st.phase isEqualToString:@"scan"] && !st.sawScanTick && st.wire.length && !plugin.graphicsCancelled) {
+        needWireProbe = YES;
+        wireCopy = st.wire;
+        gidCopy = st.gid;
+      }
+    }
+    if (needWireProbe && wireCopy.length) {
+      struct stat sb;
+      NSString *extIndex = gidCopy.length
+          ? [wireCopy stringByAppendingPathComponent:[NSString stringWithFormat:@"stage-index-external-v1-%@.tsv", gidCopy.uppercaseString]]
+          : nil;
+      NSString *stdIndex = [wireCopy stringByAppendingPathComponent:@"stage-index-v1.tsv"];
+      uint64_t indexBytes = 0;
+      if (extIndex.length && stat(extIndex.fileSystemRepresentation, &sb) == 0 && S_ISREG(sb.st_mode)) {
+        indexBytes = (uint64_t)sb.st_size;
+      } else if (stat(stdIndex.fileSystemRepresentation, &sb) == 0 && S_ISREG(sb.st_mode)) {
+        indexBytes = (uint64_t)sb.st_size;
+      }
+      if (indexBytes > 0 && unitsTotal == 0) unitsDone = indexBytes;
+    }
+    [plugin emitCatalogProgressWithDetail:detail phase:emitPhase fraction:emitFraction done:unitsDone total:unitsTotal];
+  });
+  dispatch_resume(heartbeat);
+
   dispatch_async(self.workQueue, ^{
+    s2arm_journal("catalog", "dequeued", NULL);
     NSDictionary *outcome = nil;
     @try { do {
+      if (self.graphicsCancelled) {
+        outcome = @{@"success" : @NO, @"cancelled" : @YES, @"code" : @"cancelled"};
+        break;
+      }
+      @synchronized(self) {
+        progressState.phase = @"prepare";
+      }
+      [self emitCatalogProgressWithDetail:progressState.displayName phase:@"prepare" fraction:-1.0 done:0 total:0];
+
       NSDictionary *detected = S2ArmDetectExport(exportFolder);
       if (![detected[@"success"] boolValue]) {
-        outcome = @{@"success" : @NO, @"code" : detected[@"code"] ?: S2ArmErrorNotExportFolder};
+        outcome = @{@"success" : @NO, @"code" : detected[@"code"] ?: S2ArmErrorNotExportFolder,
+                    @"diagnostic" : detected[@"diagnostic"] ?: @""};
         break;
       }
       NSString *gid = detected[@"gid"];
@@ -1363,7 +1570,7 @@ static void catalogProgress(void *ctx, uint64_t done, uint64_t total) {
       NSFileManager *fm = NSFileManager.defaultManager;
       if (![fm fileExistsAtPath:[gameData stringByAppendingPathComponent:@"index.tsv"]] ||
           ![fm fileExistsAtPath:docs]) {
-        outcome = @{@"success" : @NO, @"code" : @"notPrepared"};
+        outcome = @{@"success" : @NO, @"code" : @"notPrepared", @"gid" : gid ?: @""};
         break;
       }
       S2ArmGraphicsGeneration *generation = [S2ArmGraphicsGeneration planForGame:gid directory:gameDir root:root
@@ -1371,15 +1578,28 @@ static void catalogProgress(void *ctx, uint64_t done, uint64_t total) {
       NSString *activeWire = S2ArmActiveWireDirectory(gid, docs, generation);
       if (nxnativeCatalogPath.length) (void)S2ArmStageNxnativeCatalog(nxnativeCatalogPath, activeWire);
       if (![fm fileExistsAtPath:[activeWire stringByAppendingPathComponent:@"nxnative_pso.tsv"]]) {
-        outcome = @{@"success" : @NO, @"code" : @"catalogMissing"};
+        outcome = @{@"success" : @NO, @"code" : @"catalogMissing", @"gid" : gid ?: @""};
+        break;
+      }
+      @synchronized(self) {
+        progressState.gid = gid;
+        progressState.wire = activeWire;
+        if (!progressState.displayName.length) progressState.displayName = gid;
+        progressState.phase = @"engine";
+      }
+      if (self.graphicsCancelled) {
+        outcome = @{@"success" : @NO, @"cancelled" : @YES, @"code" : @"cancelled", @"gid" : gid ?: @""};
         break;
       }
       NSString *enginePath = S2ArmEnginePath();
       if (!enginePath.length || ![fm fileExistsAtPath:enginePath]) {
-        outcome = @{@"success" : @NO, @"code" : @"engineMissing"};
+        outcome = @{@"success" : @NO, @"code" : @"engineMissing", @"gid" : gid ?: @""};
         break;
       }
+      [self emitCatalogProgressWithDetail:(progressState.displayName.length ? progressState.displayName : gid)
+                                    phase:@"engine" fraction:-1.0 done:0 total:0];
       void *engine = self.unconfiguredEngine;
+      BOOL reusedEngine = engine != NULL;
       if (!engine) {
         setenv("DOTNET_GCSegmentSize", kGcSegmentSize.UTF8String, 0);
         setenv("MTL_SHADER_CACHE_SIZE", kShaderCacheSize.UTF8String, 0);
@@ -1387,16 +1607,28 @@ static void catalogProgress(void *ctx, uint64_t done, uint64_t total) {
         self.engineLoaded = YES;
         engine = dlopen(enginePath.fileSystemRepresentation, RTLD_NOW | RTLD_GLOBAL);
         if (!engine) {
-          outcome = @{@"success" : @NO, @"code" : @"engineLoadFailed", @"diagnostic" : @(dlerror() ?: "dlopen failed")};
+          outcome = @{@"success" : @NO, @"code" : @"engineLoadFailed", @"gid" : gid ?: @"",
+                      @"diagnostic" : @(dlerror() ?: "dlopen failed")};
           break;
         }
         self.unconfiguredEngine = engine;
       }
+      s2arm_journal("catalog", "dlopen", "\"gid\":\"%s\",\"reused\":%s", gid.UTF8String, reusedEngine ? "true" : "false");
       s2arm_catalog_sync_fn syncFn = (s2arm_catalog_sync_fn)dlsym(engine, S2ARM_CATALOG_SYNC);
       if (!syncFn) {
-        outcome = @{@"success" : @NO, @"code" : @"engineAbiMissing"};
+        outcome = @{@"success" : @NO, @"code" : @"engineAbiMissing", @"gid" : gid ?: @""};
         break;
       }
+      if (self.graphicsCancelled) {
+        outcome = @{@"success" : @NO, @"cancelled" : @YES, @"code" : @"cancelled", @"gid" : gid ?: @""};
+        break;
+      }
+      @synchronized(self) {
+        progressState.phase = @"scan";
+      }
+      [self emitCatalogProgressWithDetail:(progressState.displayName.length ? progressState.displayName : gid)
+                                    phase:@"scan" fraction:-1.0 done:0 total:0];
+      s2arm_journal("catalog", "syncStart", "\"gid\":\"%s\"", gid.UTF8String);
       uint64_t stats[8] = {0};
       NSTimeInterval t0 = NSProcessInfo.processInfo.systemUptime;
       int rc = syncFn(gid.UTF8String, gameData.fileSystemRepresentation, activeWire.fileSystemRepresentation,
@@ -1404,13 +1636,13 @@ static void catalogProgress(void *ctx, uint64_t done, uint64_t total) {
                       rb_s2arm_shader_inflate, catalogProgress, rb_s2arm_shader_inflate_fd);
       uint64_t elapsedMs = (uint64_t)((NSProcessInfo.processInfo.systemUptime - t0) * 1000);
       s2arm_journal("catalog", rc == 0 ? "synced" : rc == 1 ? "cancelled" : "failed",
-                    "\"gid\":\"%s\",\"wanted\":%llu,\"current\":%llu,\"translated\":%llu,\"unlocated\":%llu,\"refused\":%llu,\"pso\":%llu,\"ms\":%llu",
+                    "\"gid\":\"%s\",\"wanted\":%llu,\"current\":%llu,\"translated\":%llu,\"unlocated\":%llu,\"refused\":%llu,\"pso\":%llu,\"ms\":%llu,\"rc\":%d",
                     gid.UTF8String, (unsigned long long)stats[2], (unsigned long long)stats[3],
                     (unsigned long long)stats[4], (unsigned long long)stats[5], (unsigned long long)stats[6],
-                    (unsigned long long)stats[7], (unsigned long long)elapsedMs);
+                    (unsigned long long)stats[7], (unsigned long long)elapsedMs, rc);
       BOOL ok = rc == 0;
       BOOL cancelled = rc == 1;
-      outcome = @{
+      NSMutableDictionary *resultMap = [@{
         @"success" : @(ok),
         @"cancelled" : @(cancelled),
         @"code" : rc == 0 ? @"ok" : rc == 1 ? @"cancelled" : @"catalogSyncFailed",
@@ -1424,8 +1656,23 @@ static void catalogProgress(void *ctx, uint64_t done, uint64_t total) {
         @"stagesRefused" : @(stats[6]),
         @"psoRowsMaterialized" : @(stats[7]),
         @"elapsedMs" : @(elapsedMs),
+      } mutableCopy];
+      if (!ok && !cancelled) {
+        resultMap[@"diagnostic"] = [NSString stringWithFormat:@"syncFn returned %d", rc];
+      }
+      outcome = [resultMap copy];
+    } while (0); } @catch (NSException *exception) {
+      s2arm_journal("catalog", "exception", NULL);
+      outcome = @{
+        @"success" : @NO,
+        @"code" : @"catalogSyncException",
+        @"diagnostic" : exception.reason ?: exception.name ?: @"NSException",
       };
-    } while (0); } @finally {
+    } @finally {
+      dispatch_source_cancel(heartbeat);
+      @synchronized(self) {
+        self.catalogProgressState = nil;
+      }
       self.catalogSyncInProgress = NO;
       NSDictionary *finalOutcome = outcome ?: @{@"success" : @NO, @"code" : @"catalogSyncFailed"};
       dispatch_async(dispatch_get_main_queue(), ^{ result(finalOutcome); });

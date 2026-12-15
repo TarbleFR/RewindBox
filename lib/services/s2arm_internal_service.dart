@@ -160,6 +160,7 @@ class S2ArmCatalogSyncOutcome {
     required this.success,
     this.cancelled = false,
     this.error,
+    this.diagnostic,
     this.gid,
     this.stagesWanted = 0,
     this.stagesAlreadyCurrent = 0,
@@ -172,6 +173,7 @@ class S2ArmCatalogSyncOutcome {
   final bool success;
   final bool cancelled;
   final String? error;
+  final String? diagnostic;
   final String? gid;
   final int stagesWanted;
   final int stagesAlreadyCurrent;
@@ -313,24 +315,30 @@ abstract final class S2ArmInternalService {
       if (call.method == 'prepareProgress') {
         final step = arguments['step']?.toString() ?? '';
         final detail = arguments['detail']?.toString() ?? '';
-        _logPrepareStep(step, detail);
+        final phase = arguments['phase']?.toString();
+        _logPrepareStep(step, detail, phase: phase);
         final progress = _activePrepareProgress;
         if (progress != null) {
-          final fraction = ((arguments['fraction'] as num?)?.toDouble() ?? 0).clamp(0.0, 1.0);
+          final rawFraction = (arguments['fraction'] as num?)?.toDouble();
+          final indeterminate = rawFraction == null || rawFraction < 0;
+          final fraction = indeterminate ? null : rawFraction.clamp(0.0, 1.0);
           progress(S2ArmImportProgress(
             // "code · main": the module the code stage is on, so a long stage visibly moves.
-            name: detail.isEmpty ? step : '$step · $detail',
+            // For catalog sync, `detail` carries the game title rather than a module name.
+            name: step == 'catalog'
+                ? (detail.isEmpty ? step : detail)
+                : (detail.isEmpty ? step : '$step · $detail'),
             index: (arguments['index'] as num?)?.toInt() ?? 0,
             count: (arguments['count'] as num?)?.toInt() ?? 0,
-            done: (fraction * 1000).round(),
-            total: 1000,
+            done: fraction == null ? 0 : (fraction * 1000).round(),
+            total: fraction == null ? 0 : 1000,
             step: step,
             part: detail.isEmpty ? null : detail,
-            phase: arguments['phase']?.toString(),
+            phase: phase,
             attempt: (arguments['attempt'] as num?)?.toInt() ?? 0,
             unitsDone: (arguments['done'] as num?)?.toInt(),
             unitsTotal: (arguments['total'] as num?)?.toInt(),
-            overall: preparationOverall(step, fraction),
+            overall: fraction == null ? null : preparationOverall(step, fraction),
           ));
         }
       } else if (call.method == 'nupProgress') {
@@ -360,7 +368,7 @@ abstract final class S2ArmInternalService {
   /// The whole preparation in [0, 1] when [step] is at [fraction]; 1 when done; null for an unknown step.
   static double? preparationOverall(String step, double fraction) {
     if (step == 'done') return 1;
-    if (step == 'graphics') return fraction.clamp(0.0, 1.0);
+    if (step == 'graphics' || step == 'catalog') return fraction.clamp(0.0, 1.0);
     var before = 0.0;
     for (final entry in preparationSteps) {
       if (entry.key == step) return (before + entry.value * fraction.clamp(0.0, 1.0)).clamp(0.0, 1.0);
@@ -982,7 +990,14 @@ abstract final class S2ArmInternalService {
 
   /// One app.log line per preparation step and code-stage module, with the time since the start. IPA 728 sat on
   /// "code · 0%" for minutes and app.log said nothing of the preparation.
-  static void _logPrepareStep(String step, String detail) {
+  static void _logPrepareStep(String step, String detail, {String? phase}) {
+    if (step == 'catalog') {
+      final label = (phase == null || phase.isEmpty) ? 'catalog' : 'catalog $phase';
+      if (label == _lastLoggedStep) return;
+      _lastLoggedStep = label;
+      LoggerService.instance.i('S2Arm catalog sync: phase ${phase ?? 'sync'} at ${_prepareClock.elapsed.inSeconds} s');
+      return;
+    }
     final label = detail.isEmpty ? step : '$step $detail';
     if (label == _lastLoggedStep) return;
     _lastLoggedStep = label;
@@ -1252,64 +1267,353 @@ abstract final class S2ArmInternalService {
     }
   }
 
+  @visibleForTesting
+  static Duration catalogPrepareStallTimeout = const Duration(seconds: 30);
+
+  @visibleForTesting
+  static Duration catalogNativeHeartbeatTimeout = const Duration(seconds: 30);
+
+  @visibleForTesting
+  static Duration catalogCancelGraceTimeout = const Duration(seconds: 8);
+
+  static Future<T> _raceCatalogStage<T>(
+    Future<T> future, {
+    required Duration stallTimeout,
+    required Duration cancelGraceTimeout,
+    required DateTime Function() lastActivity,
+    required Completer<void> cancelSignal,
+    required void Function() onCancelStart,
+    required T Function() onStall,
+    required T Function() onCancelTimeout,
+  }) async {
+    final race = Completer<T>();
+    var cancelTriggered = false;
+    Timer? graceTimer;
+    final pollMs = (stallTimeout.inMilliseconds ~/ 4).clamp(10, 500);
+    final stallTimer = Timer.periodic(Duration(milliseconds: pollMs), (_) {
+      if (race.isCompleted || cancelTriggered) return;
+      if (DateTime.now().difference(lastActivity()) >= stallTimeout) {
+        race.complete(onStall());
+      }
+    });
+
+    if (cancelSignal.isCompleted) {
+      cancelTriggered = true;
+      onCancelStart();
+      graceTimer = Timer(cancelGraceTimeout, () {
+        if (!race.isCompleted) race.complete(onCancelTimeout());
+      });
+    } else {
+      unawaited(cancelSignal.future.then((_) {
+        if (race.isCompleted || cancelTriggered) return;
+        cancelTriggered = true;
+        onCancelStart();
+        graceTimer = Timer(cancelGraceTimeout, () {
+          if (!race.isCompleted) race.complete(onCancelTimeout());
+        });
+      }));
+    }
+
+    unawaited(future.then(
+      (value) {
+        if (!race.isCompleted) race.complete(value);
+      },
+      onError: (Object error, StackTrace stackTrace) {
+        if (!race.isCompleted) race.completeError(error, stackTrace);
+      },
+    ));
+
+    try {
+      return await race.future;
+    } finally {
+      stallTimer.cancel();
+      graceTimer?.cancel();
+    }
+  }
+
   /// Ensures the catalog for [exportFolder] is cached locally, reuses/runs preparation without
   /// wiping existing shader/pipeline caches, and incrementally compiles only missing stages/PSO recipes.
   static Future<S2ArmCatalogSyncOutcome> syncShaderCatalog(
     String exportFolder, {
+    String? displayName,
+    S2ArmImportControl? control,
     void Function(S2ArmImportProgress progress)? onProgress,
   }) async {
     final runtime = await availability();
     if (!runtime.ready) return S2ArmCatalogSyncOutcome(success: false, error: runtime.state.name);
     if (busy) return const S2ArmCatalogSyncOutcome(success: false, error: 'busy');
     _installHandler();
+    await _configureJournal();
     _syncingCatalog = true;
-    _activePrepareProgress = onProgress;
+    final cancelSignal = Completer<void>();
+    control?._onCancel = () {
+      if (!cancelSignal.isCompleted) cancelSignal.complete();
+      unawaited(cancelPrepare());
+    };
+    if (control?.cancelled ?? false) {
+      if (!cancelSignal.isCompleted) cancelSignal.complete();
+    }
+    var maxFraction = 0.0;
+    void forwardProgress(S2ArmImportProgress p) {
+      var done = p.done;
+      var total = p.total;
+      var overall = p.overall;
+      if (overall != null) {
+        if (overall < maxFraction) {
+          overall = maxFraction;
+        } else {
+          maxFraction = overall;
+        }
+        if (total > 0) {
+          done = (overall * total).round();
+        }
+      }
+      onProgress?.call(S2ArmImportProgress(
+        name: p.name,
+        index: p.index,
+        count: p.count,
+        done: done,
+        total: total,
+        step: p.step,
+        part: p.part,
+        phase: p.phase,
+        attempt: p.attempt,
+        unitsDone: p.unitsDone,
+        unitsTotal: p.unitsTotal,
+        overall: overall,
+      ));
+    }
+
+    _activePrepareProgress = forwardProgress;
+    final overallClock = Stopwatch()..start();
+    String? gid;
     try {
       final now = await status();
       if (flag(now['melonxCoreLoaded'])) {
+        LoggerService.instance.w('S2Arm catalog sync: refused, Switch 1 core loaded');
         return const S2ArmCatalogSyncOutcome(success: false, error: 'switch1EngineLoaded');
+      }
+      final parked = (now['parkedGameId'] ?? '').toString().toUpperCase();
+      if (flag(now['engineLoaded']) && parked.isNotEmpty) {
+        LoggerService.instance.w('S2Arm catalog sync: refused, engineRestartRequired (parked=$parked)');
+        return const S2ArmCatalogSyncOutcome(success: false, error: 'engineRestartRequired');
       }
       final detected = await detectExport(exportFolder);
       if (detected['success'] != true) {
-        return S2ArmCatalogSyncOutcome(success: false, error: (detected['code'] ?? 'notExportFolder').toString());
+        final code = (detected['code'] ?? 'notExportFolder').toString();
+        LoggerService.instance.w('S2Arm catalog sync: detectExport failed ($code)');
+        return S2ArmCatalogSyncOutcome(
+          success: false,
+          error: code,
+          diagnostic: detected['diagnostic']?.toString(),
+        );
       }
-      final gid = (detected['gid'] ?? '').toString().toUpperCase();
+      final resolvedGid = (detected['gid'] ?? '').toString().toUpperCase();
+      gid = resolvedGid;
       final detectedFolder = (detected['exportDir'] ?? exportFolder).toString();
-      final entry = await S2ArmPsoCatalogService.entryFor(gid);
+      final gameLabel = (displayName != null && displayName.trim().isNotEmpty)
+          ? displayName.trim()
+          : (Switch2ExportContent.resolvedTitle(
+                Switch2ExportContent.entryPath(detectedFolder),
+                programId: detected['programId']?.toString(),
+                fallback: resolvedGid,
+              ) ??
+              resolvedGid);
+
+      void emitPhase(
+        String phase, {
+        double? fraction,
+        int? unitsDone,
+        int? unitsTotal,
+      }) {
+        final clamped = fraction?.clamp(0.0, 1.0);
+        forwardProgress(S2ArmImportProgress(
+          name: gameLabel,
+          index: 0,
+          count: 1,
+          done: clamped == null ? 0 : (clamped * 1000).round(),
+          total: clamped == null ? 0 : 1000,
+          step: 'catalog',
+          part: gameLabel,
+          phase: phase,
+          unitsDone: unitsDone,
+          unitsTotal: unitsTotal,
+          overall: clamped,
+        ));
+      }
+
+      final entry = await S2ArmPsoCatalogService.entryFor(resolvedGid);
       if (entry == null) {
-        return S2ArmCatalogSyncOutcome(success: false, error: 'catalogUnavailable', gid: gid);
+        LoggerService.instance.w('S2Arm catalog sync: no catalog entry for $resolvedGid');
+        return S2ArmCatalogSyncOutcome(success: false, error: 'catalogUnavailable', gid: resolvedGid);
       }
-      onProgress?.call(S2ArmImportProgress(
-        name: gid,
-        index: 0,
-        count: 1,
-        done: 0,
-        total: 1000,
-        step: 'catalog',
-      ));
-      final catalogPath = await S2ArmPsoCatalogService.ensureCatalogForGame(
-        gid,
-        timeout: const Duration(seconds: 30),
+      LoggerService.instance.i(
+        'S2Arm catalog sync: begin (gid=$resolvedGid, recipes=${entry.compatRows}, stages=${entry.uniqueStages})',
       );
+      emitPhase('download');
+      final catalogPath = await Future.any<String?>([
+        S2ArmPsoCatalogService.ensureCatalogForGame(
+          resolvedGid,
+          timeout: const Duration(seconds: 30),
+          isCancelled: () => control?.cancelled ?? false,
+          onProgress: (received, total) {
+            final frac = total > 0 ? (received / total).clamp(0.0, 1.0) * 0.04 : null;
+            emitPhase('download', fraction: frac, unitsDone: received, unitsTotal: total);
+          },
+        ),
+        cancelSignal.future.then<String?>((_) => null),
+      ]);
+      if (control?.cancelled ?? false) {
+        LoggerService.instance.i('S2Arm catalog sync: cancelled during catalog check ($resolvedGid)');
+        return S2ArmCatalogSyncOutcome(success: false, cancelled: true, error: 'cancelled', gid: resolvedGid);
+      }
       if (catalogPath == null) {
-        return S2ArmCatalogSyncOutcome(success: false, error: 'catalogDownloadFailed', gid: gid);
+        LoggerService.instance.w('S2Arm catalog sync: catalog download failed ($resolvedGid)');
+        return S2ArmCatalogSyncOutcome(success: false, error: 'catalogDownloadFailed', gid: resolvedGid);
       }
-      final prepared = await prepare(exportFolder: detectedFolder, onProgress: onProgress);
+
+      emitPhase('prepare');
+      LoggerService.instance.i('S2Arm catalog sync: preparing game ($resolvedGid)');
+      var lastPrepareActivity = DateTime.now();
+      final prepared = await _raceCatalogStage<Map<String, dynamic>>(
+        prepare(
+          exportFolder: detectedFolder,
+          onProgress: (value) {
+            lastPrepareActivity = DateTime.now();
+            if (value.step == 'done') return;
+            final scaled = value.overall == null ? null : (0.04 + value.overall! * 0.16).clamp(0.04, 0.20);
+            forwardProgress(S2ArmImportProgress(
+              name: gameLabel,
+              index: value.index,
+              count: value.count,
+              done: scaled == null ? 0 : (scaled * 1000).round(),
+              total: scaled == null ? 0 : 1000,
+              step: 'catalog',
+              part: value.part ?? gameLabel,
+              phase: 'prepare',
+              attempt: value.attempt,
+              unitsDone: value.unitsDone,
+              unitsTotal: value.unitsTotal,
+              overall: scaled,
+            ));
+          },
+        ),
+        stallTimeout: catalogPrepareStallTimeout,
+        cancelGraceTimeout: catalogCancelGraceTimeout,
+        lastActivity: () => lastPrepareActivity,
+        cancelSignal: cancelSignal,
+        onCancelStart: () => emitPhase('cancelling'),
+        onStall: () {
+          unawaited(cancelPrepare());
+          LoggerService.instance.w(
+            'S2Arm catalog sync: prepare stalled after ${overallClock.elapsed.inSeconds} s with no progress ($resolvedGid)',
+          );
+          return <String, dynamic>{
+            'success': false,
+            'code': 'prepareTimeout',
+            'diagnostic': 'No progress from native preparation queue.',
+          };
+        },
+        onCancelTimeout: () => <String, dynamic>{
+          'success': false,
+          'code': 'cancelled',
+        },
+      );
       if (prepared['success'] != true) {
-        return S2ArmCatalogSyncOutcome(success: false, error: (prepared['code'] ?? 'prepareFailed').toString(), gid: gid);
+        final code = (prepared['code'] ?? 'prepareFailed').toString();
+        final isCancelled = code == 'cancelled' || (control?.cancelled ?? false);
+        LoggerService.instance.w(
+          'S2Arm catalog sync: prepare failed ($code, ${prepared['diagnostic'] ?? ''})',
+        );
+        return S2ArmCatalogSyncOutcome(
+          success: false,
+          cancelled: isCancelled,
+          error: isCancelled ? 'cancelled' : code,
+          diagnostic: prepared['diagnostic']?.toString(),
+          gid: resolvedGid,
+        );
       }
-      _activePrepareProgress = onProgress;
-      final report = await channel.invokeMapMethod<String, dynamic>('syncShaderCatalog', {
-        'exportFolder': detectedFolder,
-        'nxnativeCatalogPath': catalogPath,
-      });
+      if (control?.cancelled ?? false) {
+        LoggerService.instance.i('S2Arm catalog sync: cancelled after prepare ($resolvedGid)');
+        return S2ArmCatalogSyncOutcome(success: false, cancelled: true, error: 'cancelled', gid: resolvedGid);
+      }
+
+      emitPhase('engine');
+      LoggerService.instance.i('S2Arm catalog sync: invoking native syncShaderCatalog (gid=$resolvedGid)');
+      _lastLoggedStep = null;
+      _prepareClock
+        ..reset()
+        ..start();
+      var lastNativeActivity = DateTime.now();
+      _activePrepareProgress = (p) {
+        lastNativeActivity = DateTime.now();
+        forwardProgress(S2ArmImportProgress(
+          name: p.name.isEmpty || p.name == 'catalog' ? gameLabel : p.name,
+          index: p.index,
+          count: p.count,
+          done: p.done,
+          total: p.total,
+          step: p.step,
+          part: p.part,
+          phase: p.phase,
+          attempt: p.attempt,
+          unitsDone: p.unitsDone,
+          unitsTotal: p.unitsTotal,
+          overall: p.overall,
+        ));
+      };
+
+      final report = await _raceCatalogStage<Map<String, dynamic>?>(
+        channel.invokeMapMethod<String, dynamic>('syncShaderCatalog', {
+          'exportFolder': detectedFolder,
+          'nxnativeCatalogPath': catalogPath,
+          'displayName': gameLabel,
+        }),
+        stallTimeout: catalogNativeHeartbeatTimeout,
+        cancelGraceTimeout: catalogCancelGraceTimeout,
+        lastActivity: () => lastNativeActivity,
+        cancelSignal: cancelSignal,
+        onCancelStart: () => emitPhase('cancelling'),
+        onStall: () {
+          unawaited(cancelPrepare());
+          LoggerService.instance.w(
+            'S2Arm catalog sync: native heartbeat timeout after ${overallClock.elapsed.inSeconds} s ($resolvedGid)',
+          );
+          return <String, dynamic>{
+            'success': false,
+            'code': 'catalogSyncTimeout',
+            'diagnostic': 'No native progress or heartbeat received.',
+          };
+        },
+        onCancelTimeout: () => <String, dynamic>{
+          'success': false,
+          'cancelled': true,
+          'code': 'cancelled',
+        },
+      );
       final ok = report?['success'] == true;
-      final cancelled = report?['cancelled'] == true;
+      final cancelled = report?['cancelled'] == true || ((control?.cancelled ?? false) && !ok);
+      final code = ok ? null : (cancelled ? 'cancelled' : (report?['code'] ?? 'catalogSyncFailed').toString());
+      final diagnostic = report?['diagnostic']?.toString();
+      if (ok) {
+        LoggerService.instance.i(
+          'S2Arm catalog sync: finished in ${overallClock.elapsed.inSeconds} s '
+          '(gid=$resolvedGid, current=${report?['stagesAlreadyCurrent'] ?? 0}, '
+          'translated=${report?['stagesNewlyTranslated'] ?? 0}, pso=${report?['psoRowsMaterialized'] ?? 0})',
+        );
+      } else if (cancelled) {
+        LoggerService.instance.i('S2Arm catalog sync: cancelled after ${overallClock.elapsed.inSeconds} s ($resolvedGid)');
+      } else {
+        LoggerService.instance.w(
+          'S2Arm catalog sync: failed after ${overallClock.elapsed.inSeconds} s ($code, ${diagnostic ?? ''})',
+        );
+      }
       return S2ArmCatalogSyncOutcome(
         success: ok,
         cancelled: cancelled,
-        error: ok ? null : (report?['code'] ?? 'catalogSyncFailed').toString(),
-        gid: gid,
+        error: code,
+        diagnostic: diagnostic,
+        gid: resolvedGid,
         stagesWanted: (report?['stagesWanted'] as num?)?.toInt() ?? 0,
         stagesAlreadyCurrent: (report?['stagesAlreadyCurrent'] as num?)?.toInt() ?? 0,
         stagesNewlyTranslated: (report?['stagesNewlyTranslated'] as num?)?.toInt() ?? 0,
@@ -1318,10 +1622,19 @@ abstract final class S2ArmInternalService {
         psoRowsMaterialized: (report?['psoRowsMaterialized'] as num?)?.toInt() ?? 0,
       );
     } on MissingPluginException {
-      return const S2ArmCatalogSyncOutcome(success: false, error: 'unavailable');
+      LoggerService.instance.w('S2Arm catalog sync: unavailable (MissingPluginException)');
+      return S2ArmCatalogSyncOutcome(success: false, error: 'unavailable', gid: gid);
     } on PlatformException catch (error) {
-      return S2ArmCatalogSyncOutcome(success: false, error: error.code);
+      LoggerService.instance.w('S2Arm catalog sync: platform exception ${error.code}: ${error.message ?? ''}');
+      return S2ArmCatalogSyncOutcome(
+        success: false,
+        error: error.code,
+        diagnostic: error.message,
+        gid: gid,
+      );
     } finally {
+      control?._onCancel = null;
+      _prepareClock.stop();
       _activePrepareProgress = null;
       _syncingCatalog = false;
     }

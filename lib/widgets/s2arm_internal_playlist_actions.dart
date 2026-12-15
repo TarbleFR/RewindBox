@@ -11,6 +11,7 @@ import '../l10n/switch2_library_locale.dart';
 import '../l10n/switch2_settings_locale.dart';
 import '../repositories/game_repository.dart';
 import '../repositories/scraper_repository.dart';
+import '../services/gamepad/gamepad_navigation_manager.dart';
 import '../services/logger_service.dart';
 import '../services/s2arm_internal_service.dart';
 import '../services/s2arm_pso_catalog_service.dart';
@@ -158,6 +159,12 @@ class _S2ArmInternalPlaylistActionsState
     final romPath = widget.romPath;
     if (romPath == null) return;
     final exportFolder = Switch2ExportContent.exportFolder(romPath);
+    final title = widget.gameName?.trim().isNotEmpty == true
+        ? widget.gameName!.trim()
+        : (widget.romName?.trim().isNotEmpty == true
+            ? widget.romName!.trim()
+            : path.basename(exportFolder));
+    final control = S2ArmImportControl();
     final progress = ValueNotifier<S2ArmImportProgress?>(null);
     final navigator = Navigator.of(context, rootNavigator: true);
     DialogRoute<void>? dialog;
@@ -167,9 +174,10 @@ class _S2ArmInternalPlaylistActionsState
         context: context,
         barrierDismissible: false,
         themes: InheritedTheme.capture(from: context, to: navigator.context),
-        builder: (context) => _S2ArmImportDialog(
+        builder: (context) => S2ArmCatalogSyncDialog(
           progress: progress,
-          onCancel: () => unawaited(S2ArmInternalService.cancelPrepare()),
+          title: title,
+          onCancel: control.cancel,
         ),
       );
       dialog = route;
@@ -181,6 +189,8 @@ class _S2ArmInternalPlaylistActionsState
       showProgress();
       outcome = await S2ArmInternalService.syncShaderCatalog(
         exportFolder,
+        displayName: title,
+        control: control,
         onProgress: (value) {
           progress.value = value;
           showProgress();
@@ -196,7 +206,7 @@ class _S2ArmInternalPlaylistActionsState
     }
     if (!mounted) return;
     if (outcome.cancelled) {
-      _notice(_t('cancelled'));
+      _notice(_t('syncShadersCancelled'));
     } else if (outcome.success) {
       _notice(_tf('syncShadersDone', {
         'translated': outcome.stagesNewlyTranslated,
@@ -206,7 +216,21 @@ class _S2ArmInternalPlaylistActionsState
     } else if (outcome.error == 'catalogUnavailable') {
       _notice(_t('syncShadersNone'));
     } else {
-      _notice(_tf('syncShadersFailed', {'code': outcome.error ?? 'unknown'}));
+      final locale = Localizations.maybeLocaleOf(context) ?? const Locale('en');
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          key: const ValueKey('s2arm-catalog-sync-error-dialog'),
+          title: Text(Switch2LibraryLocale.forLocale(locale, 'syncShadersErrorTitle')),
+          content: Text(s2armCatalogSyncErrorMessage(locale, outcome)),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: Text(Switch2LibraryLocale.forLocale(locale, 'done')),
+            ),
+          ],
+        ),
+      );
     }
   }
 
@@ -740,6 +764,187 @@ class _S2ArmImportDialog extends StatelessWidget {
 /// Non-dismissible dialog shown while S2ArmInternalService.launch prepares a
 /// game (stage and percent from `onPrepareProgress`). The launch route owns
 /// its lifetime.
+/// Progress dialog shown during incremental shader/pipeline catalog rebuilds (`syncShaderCatalog`).
+/// Displays live phase, determinate/indeterminate bar, per-phase unit counts, and elapsed timer, and owns a modal
+/// gamepad layer so controller navigation cannot leak to the library behind it.
+class S2ArmCatalogSyncDialog extends StatefulWidget {
+  const S2ArmCatalogSyncDialog({
+    super.key,
+    required this.progress,
+    required this.title,
+    required this.onCancel,
+  });
+
+  final ValueListenable<S2ArmImportProgress?> progress;
+  final String title;
+  final VoidCallback onCancel;
+
+  @visibleForTesting
+  static DateTime Function() clock = DateTime.now;
+
+  @override
+  State<S2ArmCatalogSyncDialog> createState() => _S2ArmCatalogSyncDialogState();
+}
+
+class _S2ArmCatalogSyncDialogState extends State<S2ArmCatalogSyncDialog> {
+  static const String _navLayerId = 's2arm_catalog_sync_dialog';
+  late final DateTime _started = S2ArmCatalogSyncDialog.clock();
+  Timer? _ticker;
+  bool _cancelling = false;
+
+  @override
+  void initState() {
+    super.initState();
+    GamepadNavigationManager.pushLayer(
+      _navLayerId,
+      modal: true,
+      onActivate: () {},
+      onDeactivate: () {},
+    );
+    _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted) setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    _ticker?.cancel();
+    GamepadNavigationManager.popLayer(_navLayerId);
+    super.dispose();
+  }
+
+  void _handleCancel() {
+    if (_cancelling) return;
+    setState(() => _cancelling = true);
+    widget.onCancel();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final locale = Localizations.maybeLocaleOf(context) ?? const Locale('en');
+    final elapsed = S2ArmCatalogSyncDialog.clock().difference(_started);
+    final elapsedStr = Switch2LibraryLocale.format(
+      locale,
+      'prepElapsed',
+      {'time': s2armElapsedText(locale, elapsed)},
+    );
+    return PopScope(
+      canPop: false,
+      child: AlertDialog(
+        key: const ValueKey('s2arm-catalog-sync-dialog'),
+        content: ValueListenableBuilder<S2ArmImportProgress?>(
+          valueListenable: widget.progress,
+          builder: (context, value, _) {
+            final lines = _cancelling
+                ? <String>[Switch2LibraryLocale.forLocale(locale, 'syncShadersPhaseCancelling')]
+                : s2armCatalogSyncLines(locale, value);
+            final bar = value?.overall ?? value?.fraction;
+            final status = [
+              if (bar != null) '${(bar * 100 + 1e-6).floor().clamp(0, 100)} %',
+              elapsedStr,
+            ].join(' · ');
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  Switch2LibraryLocale.format(
+                    locale,
+                    'syncShadersProgress',
+                    {'name': widget.title},
+                  ),
+                ),
+                for (final line in lines) ...[
+                  const SizedBox(height: 8),
+                  Text(line, style: Theme.of(context).textTheme.bodySmall),
+                ],
+                const SizedBox(height: 12),
+                LinearProgressIndicator(value: bar),
+                const SizedBox(height: 8),
+                Text(
+                  status,
+                  key: const ValueKey('s2arm-catalog-sync-status'),
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ],
+            );
+          },
+        ),
+        actions: [
+          TextButton(
+            key: const ValueKey('s2arm-catalog-sync-cancel'),
+            autofocus: true,
+            onPressed: _cancelling ? null : _handleCancel,
+            child: Text(Switch2LibraryLocale.forLocale(locale, 'cancel')),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Phase and count lines for [S2ArmCatalogSyncDialog]. Visible for tests.
+List<String> s2armCatalogSyncLines(Locale locale, S2ArmImportProgress? value) {
+  String t(String key, [Map<String, Object?> parameters = const {}]) =>
+      Switch2LibraryLocale.format(locale, key, parameters);
+  final phase = value?.phase ?? 'prepare';
+  const phaseKeys = <String, String>{
+    'download': 'syncShadersPhaseDownload',
+    'prepare': 'syncShadersPhasePrepare',
+    'engine': 'syncShadersPhaseEngine',
+    'queued': 'syncShadersPhaseEngine',
+    'scan': 'syncShadersPhaseScan',
+    'translate': 'syncShadersPhaseTranslate',
+    'bake': 'syncShadersPhaseBake',
+    'thermalPause': 'syncShadersPhaseThermal',
+    'cancelling': 'syncShadersPhaseCancelling',
+  };
+  final headKey = phaseKeys[phase] ?? 'syncShadersPhasePrepare';
+  final lines = <String>[t(headKey)];
+  final done = value?.unitsDone ?? 0;
+  final total = value?.unitsTotal ?? 0;
+  if (phase == 'download' && total > 0) {
+    if (total >= 1000000) {
+      lines.add(t('prepCountMegabytes', {
+        'done': (done / 1000000).round(),
+        'total': (total / 1000000).round(),
+      }));
+    } else {
+      lines.add('${(done / 1024).round()} / ${(total / 1024).round()} KB');
+    }
+  } else if (total > 0 && (phase == 'translate' || phase == 'bake' || phase == 'scan')) {
+    lines.add(t('prepCount', {'done': done, 'total': total}));
+  }
+  return lines;
+}
+
+/// User-facing error text for a failed [S2ArmCatalogSyncOutcome]. Visible for tests.
+String s2armCatalogSyncErrorMessage(Locale locale, S2ArmCatalogSyncOutcome outcome) {
+  final code = outcome.error ?? 'unknown';
+  String base;
+  switch (code) {
+    case 'prepareTimeout':
+    case 'catalogSyncTimeout':
+      base = Switch2LibraryLocale.format(locale, 'syncShadersErrTimeout', {'code': code});
+    case 'catalogDownloadFailed':
+      base = Switch2LibraryLocale.forLocale(locale, 'syncShadersErrDownload');
+    case 'engineRestartRequired':
+      base = Switch2LibraryLocale.forLocale(locale, 'syncShadersErrRestart');
+    case 'switch1EngineLoaded':
+      base = Switch2LibraryLocale.forLocale(locale, 'syncShadersErrSwitch1');
+    case 'busy':
+    case 'prepareBusy':
+      base = Switch2LibraryLocale.forLocale(locale, 'syncShadersErrBusy');
+    default:
+      base = Switch2LibraryLocale.format(locale, 'syncShadersFailed', {'code': code});
+  }
+  final detail = outcome.diagnostic?.trim();
+  if (detail != null && detail.isNotEmpty) {
+    return '$base\n\n$detail';
+  }
+  return base;
+}
+
 /// The launch preparation of a Switch 2 game: the step and its part, the phase with its own counts, one bar for the whole
 /// preparation (weighted by step, the code stage first) and the elapsed time, so a long code stage never looks frozen.
 class S2ArmPrepareDialog extends StatefulWidget {

@@ -115,9 +115,18 @@ abstract final class S2ArmPsoCatalogService {
     return Directory(path.join(base.path, 'S2Arm', 'Catalog'));
   }
 
-  static Future<Uint8List> _defaultHttpGet(Uri uri, Duration timeout) async {
+  static Future<Uint8List> _defaultHttpGet(Uri uri, Duration timeout) =>
+      _downloadWithProgress(uri, timeout);
+
+  static Future<Uint8List> _downloadWithProgress(
+    Uri uri,
+    Duration timeout, {
+    void Function(int received, int total)? onProgress,
+    bool Function()? isCancelled,
+  }) async {
     final client = http.Client();
     try {
+      if (isCancelled?.call() == true) throw const _CatalogCancelled();
       final req = http.Request('GET', uri)..headers['User-Agent'] = 'RewindBox-S2ArmCatalog/1.0';
       final resp = await client.send(req).timeout(timeout);
       if (resp.statusCode != 200) {
@@ -127,12 +136,16 @@ abstract final class S2ArmPsoCatalogService {
       if (len != null && len > maxPackedBytes) {
         throw FormatException('Catalog exceeds max packed size: $len');
       }
+      final totalHint = (len != null && len > 0) ? len : 0;
+      onProgress?.call(0, totalHint);
       final builder = BytesBuilder(copy: false);
       await for (final chunk in resp.stream.timeout(timeout)) {
+        if (isCancelled?.call() == true) throw const _CatalogCancelled();
         if (builder.length + chunk.length > maxPackedBytes) {
           throw const FormatException('Catalog stream exceeded max packed size');
         }
         builder.add(chunk);
+        onProgress?.call(builder.length, totalHint);
       }
       return builder.takeBytes();
     } finally {
@@ -208,28 +221,47 @@ abstract final class S2ArmPsoCatalogService {
   }
 
   /// Ensures `Library/S2Arm/Catalog/<GID>/nxnative_pso.tsv` is present and up-to-date.
-  /// Returns the cached TSV path, or null when offline and no prior copy exists or the
+  /// Returns the cached TSV path, or null when offline/cancelled and no prior copy exists or the
   /// title has no catalog entry. Never throws.
   static Future<String?> ensureCatalogForGame(
     String gid, {
     Duration timeout = const Duration(seconds: 6),
+    void Function(int received, int total)? onProgress,
+    bool Function()? isCancelled,
   }) {
     final norm = normalizeGid(gid);
-    if (norm == null) return Future<String?>.value(null);
+    if (norm == null || isCancelled?.call() == true) return Future<String?>.value(null);
     final overallTimeout = timeout * 2 + const Duration(seconds: 15);
-    return _inflight[norm] ??= _ensureCatalog(norm, timeout)
-        .timeout(
+    final existing = _inflight[norm];
+    if (existing != null) {
+      return existing;
+    }
+    Future<String?> run() => _ensureCatalog(
+          norm,
+          timeout,
+          onProgress: onProgress,
+          isCancelled: isCancelled,
+        ).timeout(
           overallTimeout,
           onTimeout: () {
             LoggerService.instance.w('S2Arm PSO catalog: overall timeout for $norm');
             return null;
           },
-        )
-        .whenComplete(() => _inflight.remove(norm));
+        );
+    if (isCancelled != null) {
+      return run();
+    }
+    return _inflight[norm] ??= run().whenComplete(() => _inflight.remove(norm));
   }
 
-  static Future<String?> _ensureCatalog(String gid, Duration timeout) async {
+  static Future<String?> _ensureCatalog(
+    String gid,
+    Duration timeout, {
+    void Function(int received, int total)? onProgress,
+    bool Function()? isCancelled,
+  }) async {
     try {
+      if (isCancelled?.call() == true) return null;
       final root = await catalogRootDirectory();
       final dir = Directory(path.join(root.path, gid));
       final tsv = File(path.join(dir.path, 'nxnative_pso.tsv'));
@@ -240,8 +272,12 @@ abstract final class S2ArmPsoCatalogService {
       if (entry == null) return null;
 
       if (await _isCurrentCache(tsv, metaFile, entry.gzSha256)) {
+        LoggerService.instance.i(
+          'S2Arm PSO catalog: cache hit for $gid (${entry.compatRows} recipes, ${entry.uniqueStages} stages)',
+        );
         return tsv.path;
       }
+      if (isCancelled?.call() == true) return null;
 
       final urls = <String>[
         '${index!.baseUrl.replaceAll(RegExp(r'/+$'), '')}/${entry.file}',
@@ -250,14 +286,29 @@ abstract final class S2ArmPsoCatalogService {
       ];
 
       for (final rawUrl in urls) {
+        if (isCancelled?.call() == true) return null;
         try {
           final uri = Uri.parse(rawUrl);
-          final gz = await httpGet(uri, timeout);
+          final Uint8List gz;
+          if (httpGet == _defaultHttpGet && (onProgress != null || isCancelled != null)) {
+            gz = await _downloadWithProgress(
+              uri,
+              timeout,
+              onProgress: (r, t) => onProgress?.call(r, t > 0 ? t : entry.gzBytes),
+              isCancelled: isCancelled,
+            );
+          } else {
+            onProgress?.call(0, entry.gzBytes);
+            gz = await httpGet(uri, timeout);
+            onProgress?.call(gz.length, entry.gzBytes);
+          }
+          if (isCancelled?.call() == true) return null;
           final decoded = await compute(_verifyAndDecodeCatalog, <String, Object?>{
             'gz': gz,
             'expectedSha': entry.gzSha256,
             'maxExpandedBytes': maxExpandedBytes,
           });
+          if (isCancelled?.call() == true) return null;
           await dir.create(recursive: true);
           final tmp = File(path.join(dir.path, 'nxnative_pso.tsv.tmp'));
           await tmp.writeAsBytes(decoded, flush: true);
@@ -275,6 +326,9 @@ abstract final class S2ArmPsoCatalogService {
           );
           LoggerService.instance.i('S2Arm PSO catalog: cached $gid (${entry.compatRows} recipes, ${entry.uniqueStages} stages)');
           return tsv.path;
+        } on _CatalogCancelled {
+          LoggerService.instance.i('S2Arm PSO catalog: download cancelled for $gid');
+          return null;
         } catch (error) {
           LoggerService.instance.w('S2Arm PSO catalog: fetch failed for $gid ($rawUrl): $error');
         }
@@ -303,6 +357,10 @@ abstract final class S2ArmPsoCatalogService {
       return false;
     }
   }
+}
+
+class _CatalogCancelled implements Exception {
+  const _CatalogCancelled();
 }
 
 Uint8List _verifyAndDecodeCatalog(Map<String, Object?> payload) {

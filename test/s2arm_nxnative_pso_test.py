@@ -269,6 +269,28 @@ class S2ArmNxnativePsoTest(unittest.TestCase):
         self.assertIn('cachedCatalogPathForGame', launch_fn)
         self.assertNotIn('await S2ArmPsoCatalogService.ensureCatalogForGame', launch_fn)
 
+        for marker in (
+            'catalogProgressState',
+            'wakeGraphicsPause',
+            's2arm_journal("catalog", "queued"',
+            's2arm_journal("catalog", "dequeued"',
+            's2arm_journal("catalog", "syncStart"',
+            'self.catalogSyncInProgress',
+        ):
+            self.assertIn(marker, bridge, f'Missing bridge catalog sync contract: {marker}')
+
+        for marker in (
+            'catalogPrepareStallTimeout',
+            'catalogNativeHeartbeatTimeout',
+            'prepareTimeout',
+            'catalogSyncTimeout',
+        ):
+            self.assertIn(marker, internal_service, f'Missing Dart catalog sync watchdog: {marker}')
+
+        actions = (ROOT / 'lib' / 'widgets' / 's2arm_internal_playlist_actions.dart').read_text(encoding='utf-8')
+        self.assertIn('class S2ArmCatalogSyncDialog', actions)
+        self.assertIn('s2armCatalogSyncErrorMessage', actions)
+
 
 if __name__ == '__main__':
     unittest.main()

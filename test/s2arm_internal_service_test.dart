@@ -1,7 +1,10 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' show Locale;
 
+import 'package:crypto/crypto.dart';
 import 'package:external_folder_access/external_folder_access.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -10,6 +13,7 @@ import 'package:neostation/l10n/s2arm_engine_locale.dart';
 import 'package:neostation/l10n/switch2_library_locale.dart';
 import 'package:neostation/l10n/switch2_settings_locale.dart';
 import 'package:neostation/services/s2arm_internal_service.dart';
+import 'package:neostation/services/s2arm_pso_catalog_service.dart';
 import 'package:path/path.dart' as path;
 import 'package:path_provider/path_provider.dart';
 
@@ -1306,6 +1310,202 @@ void main() {
           expect(Switch2LibraryLocale.values[code]![key], isNotEmpty, reason: '$code $key');
         }
       }
+    });
+
+    group('syncShaderCatalog', () {
+      const catGid = '04007EF01F8AE000';
+      late Directory catRoot;
+      late Duration origPrepareTimeout;
+      late Duration origNativeTimeout;
+      late Duration origCancelGrace;
+
+      setUp(() async {
+        origPrepareTimeout = S2ArmInternalService.catalogPrepareStallTimeout;
+        origNativeTimeout = S2ArmInternalService.catalogNativeHeartbeatTimeout;
+        origCancelGrace = S2ArmInternalService.catalogCancelGraceTimeout;
+        S2ArmPsoCatalogService.resetForTesting();
+        catRoot = Directory('${temp.path}/Library/S2Arm/Catalog')..createSync(recursive: true);
+        S2ArmPsoCatalogService.catalogRootDirectory = () async => catRoot;
+        final tsvBytes = utf8.encode('# test catalog\nC\t0123456789abcdef_b\n');
+        final gzBytes = Uint8List.fromList(gzip.encode(tsvBytes));
+        final digest = sha256.convert(gzBytes).toString();
+        final gameCatDir = Directory('${catRoot.path}/$catGid')..createSync(recursive: true);
+        File('${gameCatDir.path}/nxnative_pso.tsv').writeAsBytesSync(tsvBytes);
+        File('${gameCatDir.path}/meta.json').writeAsStringSync(jsonEncode({'gid': catGid, 'gzSha256': digest}));
+        S2ArmPsoCatalogService.loadIndexAsset = () async => jsonEncode({
+              'schema': 1,
+              'source': {'repo': 'seedds/nxnative', 'commit': 'test'},
+              'baseUrl': 'https://example.invalid/games',
+              'upstreamFallbackUrl': '',
+              'games': {
+                catGid: {
+                  'file': '$catGid/pso_manifest.tsv.gz',
+                  'gzSha256': digest,
+                  'gzBytes': gzBytes.length,
+                  'rawBytes': tsvBytes.length,
+                  'compatRows': 1,
+                  'uniqueStages': 1,
+                },
+              },
+            });
+      });
+
+      tearDown(() {
+        S2ArmInternalService.catalogPrepareStallTimeout = origPrepareTimeout;
+        S2ArmInternalService.catalogNativeHeartbeatTimeout = origNativeTimeout;
+        S2ArmInternalService.catalogCancelGraceTimeout = origCancelGrace;
+        S2ArmPsoCatalogService.resetForTesting();
+      });
+
+      test('negative fraction arrives as indeterminate and skips done/reused flash', () async {
+        S2ArmInternalService.availabilityForTesting = const S2ArmRuntimeAvailability(S2ArmRuntimeState.ready);
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          if (call.method == 'status') return {'engineLoaded': false, 'melonxCoreLoaded': false};
+          if (call.method == 'detectExport') return {'success': true, 'exportDir': '/export', 'gid': catGid};
+          if (call.method == 'configureLaunchJournal') return true;
+          if (call.method == 'prepareGame') {
+            await messenger.handlePlatformMessage(
+              channel.name,
+              channel.codec.encodeMethodCall(const MethodCall('prepareProgress', {
+                'step': 'done',
+                'index': 6,
+                'count': 6,
+                'fraction': 1.0,
+                'detail': 'reused',
+              })),
+              (_) {},
+            );
+            return {'success': true, 'gid': catGid, 'reused': true};
+          }
+          if (call.method == 'syncShaderCatalog') {
+            await messenger.handlePlatformMessage(
+              channel.name,
+              channel.codec.encodeMethodCall(const MethodCall('prepareProgress', {
+                'step': 'catalog',
+                'phase': 'scan',
+                'detail': 'Fire Emblem',
+                'fraction': -1.0,
+                'done': 0,
+                'total': 0,
+              })),
+              (_) {},
+            );
+            await messenger.handlePlatformMessage(
+              channel.name,
+              channel.codec.encodeMethodCall(const MethodCall('prepareProgress', {
+                'step': 'catalog',
+                'phase': 'bake',
+                'detail': 'Fire Emblem',
+                'fraction': 0.85,
+                'done': 50,
+                'total': 100,
+              })),
+              (_) {},
+            );
+            return {
+              'success': true,
+              'stagesWanted': 10,
+              'stagesAlreadyCurrent': 6,
+              'stagesNewlyTranslated': 4,
+              'psoRowsMaterialized': 20,
+            };
+          }
+          return null;
+        });
+
+        final seen = <S2ArmImportProgress>[];
+        final outcome = await S2ArmInternalService.syncShaderCatalog(
+          '/export',
+          displayName: 'Fire Emblem',
+          onProgress: seen.add,
+        );
+        expect(outcome.success, isTrue);
+        expect(seen.any((p) => p.step == 'done'), isFalse);
+        expect(seen.any((p) => p.phase == 'scan' && p.fraction == null && p.overall == null), isTrue);
+        expect(seen.any((p) => p.phase == 'bake' && p.overall != null && p.overall! >= 0.85), isTrue);
+      });
+
+      test('times out cleanly with prepareTimeout if prepareGame stalls with no progress', () async {
+        S2ArmInternalService.availabilityForTesting = const S2ArmRuntimeAvailability(S2ArmRuntimeState.ready);
+        S2ArmInternalService.catalogPrepareStallTimeout = const Duration(milliseconds: 60);
+        final blocker = Completer<Map<String, dynamic>>();
+        var cancelCalls = 0;
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          if (call.method == 'status') return {'engineLoaded': false, 'melonxCoreLoaded': false};
+          if (call.method == 'detectExport') return {'success': true, 'exportDir': '/export', 'gid': catGid};
+          if (call.method == 'configureLaunchJournal') return true;
+          if (call.method == 'prepareGame') return blocker.future;
+          if (call.method == 'cancelPrepare') {
+            cancelCalls++;
+            return true;
+          }
+          return null;
+        });
+
+        final outcome = await S2ArmInternalService.syncShaderCatalog('/export', displayName: 'Fire Emblem');
+        blocker.complete({'success': false, 'code': 'cancelled'});
+        await Future<void>.delayed(Duration.zero);
+        expect(outcome.success, isFalse);
+        expect(outcome.error, 'prepareTimeout');
+        expect(cancelCalls, greaterThanOrEqualTo(1));
+      });
+
+      test('times out cleanly with catalogSyncTimeout if native sends no heartbeat', () async {
+        S2ArmInternalService.availabilityForTesting = const S2ArmRuntimeAvailability(S2ArmRuntimeState.ready);
+        S2ArmInternalService.catalogNativeHeartbeatTimeout = const Duration(milliseconds: 60);
+        final blocker = Completer<Map<String, dynamic>>();
+        var cancelCalls = 0;
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          if (call.method == 'status') return {'engineLoaded': false, 'melonxCoreLoaded': false};
+          if (call.method == 'detectExport') return {'success': true, 'exportDir': '/export', 'gid': catGid};
+          if (call.method == 'configureLaunchJournal') return true;
+          if (call.method == 'prepareGame') return {'success': true, 'gid': catGid, 'reused': true};
+          if (call.method == 'syncShaderCatalog') return blocker.future;
+          if (call.method == 'cancelPrepare') {
+            cancelCalls++;
+            return true;
+          }
+          return null;
+        });
+
+        final outcome = await S2ArmInternalService.syncShaderCatalog('/export', displayName: 'Fire Emblem');
+        blocker.complete({'success': false, 'cancelled': true, 'code': 'cancelled'});
+        await Future<void>.delayed(Duration.zero);
+        expect(outcome.success, isFalse);
+        expect(outcome.error, 'catalogSyncTimeout');
+        expect(cancelCalls, greaterThanOrEqualTo(1));
+      });
+
+      test('control.cancel unwinds cleanly even if native sync ignores cancel', () async {
+        S2ArmInternalService.availabilityForTesting = const S2ArmRuntimeAvailability(S2ArmRuntimeState.ready);
+        S2ArmInternalService.catalogNativeHeartbeatTimeout = const Duration(seconds: 5);
+        S2ArmInternalService.catalogCancelGraceTimeout = const Duration(milliseconds: 50);
+        final blocker = Completer<Map<String, dynamic>>();
+        final control = S2ArmImportControl();
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          if (call.method == 'status') return {'engineLoaded': false, 'melonxCoreLoaded': false};
+          if (call.method == 'detectExport') return {'success': true, 'exportDir': '/export', 'gid': catGid};
+          if (call.method == 'configureLaunchJournal') return true;
+          if (call.method == 'prepareGame') return {'success': true, 'gid': catGid, 'reused': true};
+          if (call.method == 'syncShaderCatalog') {
+            Future<void>.delayed(const Duration(milliseconds: 10), control.cancel);
+            return blocker.future;
+          }
+          if (call.method == 'cancelPrepare') return true;
+          return null;
+        });
+
+        final outcome = await S2ArmInternalService.syncShaderCatalog(
+          '/export',
+          displayName: 'Fire Emblem',
+          control: control,
+        );
+        blocker.complete({'success': false, 'cancelled': true, 'code': 'cancelled'});
+        await Future<void>.delayed(Duration.zero);
+        expect(outcome.success, isFalse);
+        expect(outcome.cancelled, isTrue);
+        expect(outcome.error, 'cancelled');
+      });
     });
   });
 }
