@@ -411,6 +411,60 @@ endif()
         '                : WrapMode::ClampToEdge;',
         'treat ClampToBorder2 as ClampToBorder in pica_fs_config',
     )
+    replace_once(
+        fs_config_cpp,
+        '    bool needs_minmax = false;\n'
+        '    if (hw_blend_enable && !no_color_out) {\n'
+        '        if ((eff_color_mask & 0x7u) != 0) {\n'
+        '            const auto rgb_eq = output_merger.alpha_blending.blend_equation_rgb.Value();\n'
+        '            if (rgb_eq == Pica::FramebufferRegs::BlendEquation::Min ||\n'
+        '                rgb_eq == Pica::FramebufferRegs::BlendEquation::Max) {\n'
+        '                requested_rgb_blend.eq = rgb_eq;\n'
+        '                requested_rgb_blend.src_factor = output_merger.alpha_blending.factor_source_rgb;\n'
+        '                requested_rgb_blend.dst_factor = output_merger.alpha_blending.factor_dest_rgb;\n'
+        '                needs_minmax = true;\n'
+        '            }\n'
+        '        }\n'
+        '\n'
+        '        if ((eff_color_mask & 0x8u) != 0) {\n'
+        '            const auto alpha_eq = output_merger.alpha_blending.blend_equation_a.Value();\n'
+        '            if (alpha_eq == Pica::FramebufferRegs::BlendEquation::Min ||\n'
+        '                alpha_eq == Pica::FramebufferRegs::BlendEquation::Max) {\n'
+        '                requested_alpha_blend.eq = alpha_eq;\n'
+        '                requested_alpha_blend.src_factor = output_merger.alpha_blending.factor_source_a;\n'
+        '                requested_alpha_blend.dst_factor = output_merger.alpha_blending.factor_dest_a;\n'
+        '                needs_minmax = true;\n'
+        '            }\n'
+        '        }\n'
+        '    }',
+        '    bool needs_minmax = false;\n'
+        '    if (hw_blend_enable && !no_color_out) {\n'
+        '        const auto rgb_eq = output_merger.alpha_blending.blend_equation_rgb.Value();\n'
+        '        const auto alpha_eq = output_merger.alpha_blending.blend_equation_a.Value();\n'
+        '        const bool rgb_is_minmax =\n'
+        '            (eff_color_mask & 0x7u) != 0 &&\n'
+        '            (rgb_eq == Pica::FramebufferRegs::BlendEquation::Min ||\n'
+        '             rgb_eq == Pica::FramebufferRegs::BlendEquation::Max);\n'
+        '        const bool alpha_is_minmax =\n'
+        '            (eff_color_mask & 0x8u) != 0 &&\n'
+        '            (alpha_eq == Pica::FramebufferRegs::BlendEquation::Min ||\n'
+        '             alpha_eq == Pica::FramebufferRegs::BlendEquation::Max);\n'
+        '        if (rgb_is_minmax || alpha_is_minmax) {\n'
+        '            needs_minmax = true;\n'
+        '            if ((eff_color_mask & 0x7u) != 0) {\n'
+        '                requested_rgb_blend.eq = rgb_eq;\n'
+        '                requested_rgb_blend.src_factor = output_merger.alpha_blending.factor_source_rgb;\n'
+        '                requested_rgb_blend.dst_factor = output_merger.alpha_blending.factor_dest_rgb;\n'
+        '            }\n'
+        '            if ((eff_color_mask & 0x8u) != 0) {\n'
+        '                requested_alpha_blend.eq = alpha_eq;\n'
+        '                requested_alpha_blend.src_factor = output_merger.alpha_blending.factor_source_a;\n'
+        '                requested_alpha_blend.dst_factor = output_merger.alpha_blending.factor_dest_a;\n'
+        '            }\n'
+        '        }\n'
+        '    }',
+        'emulate both active RGB and Alpha channels when Min/Max triggers framebuffer fetch',
+    )
 
     # 7d. src/core/savestate.cpp: allow loading CST\x1B savestates created by Vulkan/Libretro
     #     builds from the same Azahar 2127.0-rc5 series even if Common::g_scm_rev differs.

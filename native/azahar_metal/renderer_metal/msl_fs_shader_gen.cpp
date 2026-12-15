@@ -469,7 +469,7 @@ public:
             } else {
                 out += "    half4 final_color = saturate(combiner_output);\n";
             }
-            if (needs_minmax_blend) {
+            if (needs_minmax_blend && use_fb_fetch) {
                 WriteMinMaxBlend();
             }
             WriteLogicOp(use_fb_fetch);
@@ -1760,12 +1760,12 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
         switch (f) {
         case BF::Zero: return sel("half3(0.0h)", "0.0h");
         case BF::One: return sel("half3(1.0h)", "1.0h");
-        case BF::SourceColor: return sel("final_color.rgb", "final_color.a");
-        case BF::OneMinusSourceColor: return sel("(1.0h - final_color.rgb)", "(1.0h - final_color.a)");
+        case BF::SourceColor: return sel("_bs.rgb", "_bs.a");
+        case BF::OneMinusSourceColor: return sel("(1.0h - _bs.rgb)", "(1.0h - _bs.a)");
         case BF::DestColor: return sel("fb_dst_color.rgb", "fb_dst_color.a");
         case BF::OneMinusDestColor: return sel("(1.0h - fb_dst_color.rgb)", "(1.0h - fb_dst_color.a)");
-        case BF::SourceAlpha: return sel("final_color.aaa", "final_color.a");
-        case BF::OneMinusSourceAlpha: return sel("(1.0h - final_color.aaa)", "(1.0h - final_color.a)");
+        case BF::SourceAlpha: return sel("_bs.aaa", "_bs.a");
+        case BF::OneMinusSourceAlpha: return sel("(1.0h - _bs.aaa)", "(1.0h - _bs.a)");
         case BF::DestAlpha: return sel("fb_dst_color.aaa", "fb_dst_color.a");
         case BF::OneMinusDestAlpha: return sel("(1.0h - fb_dst_color.aaa)", "(1.0h - fb_dst_color.a)");
         case BF::ConstantColor: return sel("half3(fs.blend_color.rgb)", "half(fs.blend_color.a)");
@@ -1775,27 +1775,45 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
         case BF::OneMinusConstantAlpha:
             return sel("(1.0h - half3(half(fs.blend_color.a)))", "(1.0h - half(fs.blend_color.a))");
         case BF::SourceAlphaSaturate:
-            return sel("half3(min(final_color.a, 1.0h - fb_dst_color.a))", "1.0h");
+            return sel("half3(min(_bs.a, 1.0h - fb_dst_color.a))", "1.0h");
         default: return sel("half3(1.0h)", "1.0h");
         }
     }
 
     void WriteMinMaxBlend() {
+        out += "    const half4 _bs = final_color;\n";
+        auto emit_channel = [&](const auto& ch, bool is_alpha, const char* comp) {
+            using BE = FramebufferRegs::BlendEquation;
+            const std::string src_f = BlendFactorExpr(ch.src_factor, is_alpha);
+            const std::string dst_f = BlendFactorExpr(ch.dst_factor, is_alpha);
+            const std::string s_term = fmt::format("_bs.{} * {}", comp, src_f);
+            const std::string d_term = fmt::format("fb_dst_color.{} * {}", comp, dst_f);
+            switch (ch.eq.Value()) {
+            case BE::Min:
+                out += fmt::format("    final_color.{} = min({}, {});\n", comp, s_term, d_term);
+                break;
+            case BE::Max:
+                out += fmt::format("    final_color.{} = max({}, {});\n", comp, s_term, d_term);
+                break;
+            case BE::Subtract:
+                out += fmt::format("    final_color.{} = {} - {};\n", comp, s_term, d_term);
+                break;
+            case BE::ReverseSubtract:
+                out += fmt::format("    final_color.{} = {} - {};\n", comp, d_term, s_term);
+                break;
+            case BE::Add:
+            default:
+                out += fmt::format("    final_color.{} = {} + {};\n", comp, s_term, d_term);
+                break;
+            }
+        };
         const auto& rgb = config.framebuffer.requested_rgb_blend;
-        if (rgb.RequiresMinMaxEmulation()) {
-            const char* fn =
-                (rgb.eq == FramebufferRegs::BlendEquation::Min) ? "min" : "max";
-            out += fmt::format("    final_color.rgb = {}(final_color.rgb * {}, fb_dst_color.rgb * {});\n",
-                               fn, BlendFactorExpr(rgb.src_factor, false),
-                               BlendFactorExpr(rgb.dst_factor, false));
-        }
         const auto& a = config.framebuffer.requested_alpha_blend;
-        if (a.RequiresMinMaxEmulation()) {
-            const char* fn =
-                (a.eq == FramebufferRegs::BlendEquation::Min) ? "min" : "max";
-            out += fmt::format("    final_color.a = {}(final_color.a * {}, fb_dst_color.a * {});\n",
-                               fn, BlendFactorExpr(a.src_factor, true),
-                               BlendFactorExpr(a.dst_factor, true));
+        if (config.framebuffer.color_out_unused.Value() == 0) {
+            emit_channel(rgb, false, "rgb");
+        }
+        if (a.RequiresMinMaxEmulation() || config.framebuffer.alpha_out_unused.Value() == 0) {
+            emit_channel(a, true, "a");
         }
     }
 

@@ -102,6 +102,13 @@ void CanonicalizePipelineState(StaticPipelineInfo& st) noexcept {
         }
     }
 
+    if (st.blending.blend_enable != 0 &&
+        (st.blending.rgb_blend_emulation != 0 || st.blending.alpha_blend_emulation != 0)) {
+        // Min/Max framebuffer-fetch shaders emulate BOTH RGB & Alpha channels in MSL via
+        // [[color(0)]]: disable fixed-function blending on the Metal PSO and unify keys.
+        st.blending.blend_enable = 0;
+    }
+
     // LogicOp is emulated inside the fragment shader (captured by fs_hash); only NoOp affects
     // color_write_mask above, so normalize it out of the PSO key.
     st.blending.logic_op = LO::Copy;
@@ -110,8 +117,13 @@ void CanonicalizePipelineState(StaticPipelineInfo& st) noexcept {
     }
 }
 
+constexpr MTLBlendFactor SanitizeDestBlendFactor(MTLBlendFactor f) noexcept {
+    // Metal validates/forbids MTLBlendFactorSourceAlphaSaturated as a destination blend factor.
+    return (f == MTLBlendFactorSourceAlphaSaturated) ? MTLBlendFactorOne : f;
+}
+
 constexpr u32 kManifestMagic = 0x504D4252u; // "RBMP"
-constexpr u32 kManifestVersion = 7u;
+constexpr u32 kManifestVersion = 8u;
 constexpr u32 kMaxManifestVs = 4096u;
 constexpr u32 kMaxManifestFs = 8192u;
 constexpr u32 kMaxManifestPso = 16384u;
@@ -499,11 +511,11 @@ std::string PipelineCache::GetArchivePath() const {
     }
     const NSOperatingSystemVersion os_ver = [[NSProcessInfo processInfo] operatingSystemVersion];
     if (instance.IsMetal4Active()) {
-        return fmt::format("{}/{:016X}_{}_ios{}_{}_msl4_v1.mtl4archive", cache_dir, program_id,
+        return fmt::format("{}/{:016X}_{}_ios{}_{}_msl4_v2.mtl4archive", cache_dir, program_id,
                            instance.GetGPUFamilyName(), static_cast<long>(os_ver.majorVersion),
                            static_cast<long>(os_ver.minorVersion));
     }
-    return fmt::format("{}/{:016X}_{}_ios{}_{}_msl3_v7.metallibarchive", cache_dir, program_id,
+    return fmt::format("{}/{:016X}_{}_ios{}_{}_msl3_v8.metallibarchive", cache_dir, program_id,
                        instance.GetGPUFamilyName(), static_cast<long>(os_ver.majorVersion),
                        static_cast<long>(os_ver.minorVersion));
 }
@@ -570,6 +582,18 @@ void PipelineCache::OpenBinaryArchive() {
         if (instance.IsMetal4Active()) {
 #if RB_HAS_METAL4_SDK
             if (@available(iOS 26.0, *)) {
+                const NSOperatingSystemVersion os_ver =
+                    [[NSProcessInfo processInfo] operatingSystemVersion];
+                const std::string legacy_v1 =
+                    fmt::format("{}/{:016X}_{}_ios{}_{}_msl4_v1.mtl4archive", cache_dir, program_id,
+                                instance.GetGPUFamilyName(), static_cast<long>(os_ver.majorVersion),
+                                static_cast<long>(os_ver.minorVersion));
+                std::filesystem::remove(legacy_v1, ec);
+                std::filesystem::remove(legacy_v1 + ".psomanifest", ec);
+                for (u32 idx = 1; idx < kMaxArchiveShards; ++idx) {
+                    std::filesystem::remove(fmt::format("{}.s{}", legacy_v1, idx), ec);
+                }
+
                 read_archives4.clear();
                 compiler4_capturing = nil;
                 compiler4_twin = nil;
@@ -991,20 +1015,24 @@ void PipelineCache::PrewarmFromManifest() {
                     job.rec.st.is_trivial_vs ? @"guest_trivial_vs_main" : @"guest_vs_main";
                 id<MTLLibrary> fs_lib = job.fs_ref ? job.fs_ref->library : nil;
                 const auto cfmt = static_cast<MTLPixelFormat>(job.rec.color_fmt);
+                const bool uses_fb_fetch = job.fs_ref ? job.fs_ref->uses_fb_fetch : false;
                 const bool archivable = CanArchivePipeline(job.rec.st, cfmt, job.fs_ref.get());
                 built = BuildRenderPipeline4(job.rec.st, vs_lib, vs_name, fs_lib,
-                                             @"guest_fs_main", cfmt, archivable, true);
+                                             @"guest_fs_main", cfmt, archivable, true,
+                                             uses_fb_fetch);
             } else {
                 id<MTLFunction> vs_fn = job.rec.st.is_trivial_vs
                                             ? trivial_vs_fn
                                             : (job.vs_ref ? job.vs_ref->function : nil);
                 id<MTLFunction> fs_fn = job.fs_ref ? job.fs_ref->function : nil;
                 const auto cfmt = static_cast<MTLPixelFormat>(job.rec.color_fmt);
+                const bool uses_fb_fetch = job.fs_ref ? job.fs_ref->uses_fb_fetch : false;
                 const bool archivable = CanArchivePipeline(job.rec.st, cfmt, job.fs_ref.get());
                 built = BuildRenderPipelineSync(
                     job.rec.st, vs_fn, fs_fn, cfmt,
                     static_cast<MTLPixelFormat>(job.rec.depth_fmt),
-                    static_cast<MTLPixelFormat>(job.rec.stencil_fmt), archivable, true);
+                    static_cast<MTLPixelFormat>(job.rec.stencil_fmt), archivable, true,
+                    uses_fb_fetch);
             }
             if (built) {
                 job.pso_entry->pipeline = built;
@@ -1975,11 +2003,14 @@ void PipelineCache::QueryBlendEmulation(const Pica::RegsInternal& regs, bool& rg
     using F = Pica::FramebufferRegs::BlendFactor;
     const auto& ab = regs.framebuffer.output_merger.alpha_blending;
     const bool enabled = regs.framebuffer.output_merger.alphablend_enable != 0;
+    const u32 eff_mask = regs.framebuffer.framebuffer.allow_color_write != 0
+                             ? ((regs.framebuffer.output_merger.depth_color_mask >> 8) & 0xFu)
+                             : 0u;
     const auto rgb_eq = ab.blend_equation_rgb.Value();
     const auto a_eq = ab.blend_equation_a.Value();
-    rgb_emulation = enabled && (rgb_eq == Eq::Min || rgb_eq == Eq::Max) &&
+    rgb_emulation = enabled && (eff_mask & 0x7u) != 0 && (rgb_eq == Eq::Min || rgb_eq == Eq::Max) &&
                     (ab.factor_source_rgb != F::One || ab.factor_dest_rgb != F::One);
-    alpha_emulation = enabled && (a_eq == Eq::Min || a_eq == Eq::Max) &&
+    alpha_emulation = enabled && (eff_mask & 0x8u) != 0 && (a_eq == Eq::Min || a_eq == Eq::Max) &&
                       (ab.factor_source_a != F::One || ab.factor_dest_a != F::One);
 }
 
@@ -2059,10 +2090,13 @@ id<MTLDepthStencilState> PipelineCache::GetOrCreateDepthStencil(const DepthStenc
     }
 }
 
-MTLVertexDescriptor* PipelineCache::MakeVertexDescriptor(const VertexLayout& layout) const {
+MTLVertexDescriptor* PipelineCache::MakeVertexDescriptor(const VertexLayout& layout,
+                                                           bool is_trivial_vs) const {
     MTLVertexDescriptor* vd = [MTLVertexDescriptor vertexDescriptor];
     std::array<u32, MAX_VERTEX_BINDINGS> binding_strides{};
     const u32 bind_count = std::min<u32>(layout.binding_count, MAX_VERTEX_BINDINGS);
+    u32 first_slot = 0;
+    u32 first_stride = 0;
     for (u32 i = 0; i < bind_count; ++i) {
         const auto& b = layout.bindings[i];
         const u32 b_idx = b.binding.Value();
@@ -2071,11 +2105,16 @@ MTLVertexDescriptor* PipelineCache::MakeVertexDescriptor(const VertexLayout& lay
         const u32 aligned_stride =
             Common::AlignUp<u32>(std::max<u32>(4u, b.byte_count.Value()), 4u);
         binding_strides[b_idx] = aligned_stride;
+        if (first_stride == 0) {
+            first_slot = slot;
+            first_stride = aligned_stride;
+        }
         vd.layouts[slot].stride = aligned_stride;
         vd.layouts[slot].stepFunction =
             b.fixed.Value() ? MTLVertexStepFunctionConstant : MTLVertexStepFunctionPerVertex;
         vd.layouts[slot].stepRate = b.fixed.Value() ? 0 : 1;
     }
+    std::array<bool, MAX_VERTEX_ATTRIBUTES> configured{};
     const u32 attr_count = std::min<u32>(layout.attribute_count, MAX_VERTEX_ATTRIBUTES);
     for (u32 i = 0; i < attr_count; ++i) {
         const auto& a = layout.attributes[i];
@@ -2090,23 +2129,36 @@ MTLVertexDescriptor* PipelineCache::MakeVertexDescriptor(const VertexLayout& lay
         const Fmt fmt = a.type.Value();
         const u32 elem_align =
             (fmt == Fmt::FLOAT) ? 4u : ((fmt == Fmt::SHORT) ? 2u : 1u);
-        if ((offset % elem_align) != 0 || offset >= binding_strides[b_idx]) {
+        const u32 elem_bytes = elem_align * std::clamp<u32>(a.size.Value(), 1u, 4u);
+        if ((offset % elem_align) != 0 || offset + elem_bytes > binding_strides[b_idx]) {
             continue;
         }
         vd.attributes[loc].bufferIndex = VERTEX_BUFFER_BASE_SLOT + b_idx;
         vd.attributes[loc].offset = offset;
         vd.attributes[loc].format = PicaToMTL::VertexFormat(fmt, a.size.Value());
+        configured[loc] = true;
+    }
+    if (!is_trivial_vs && first_stride >= 4u) {
+        for (u32 loc = 0; loc < MAX_VERTEX_ATTRIBUTES; ++loc) {
+            if (!configured[loc]) {
+                vd.attributes[loc].bufferIndex = first_slot;
+                vd.attributes[loc].offset = 0;
+                vd.attributes[loc].format =
+                    (first_stride >= 16u) ? MTLVertexFormatFloat4 : MTLVertexFormatFloat;
+            }
+        }
     }
     return vd;
 }
 
 MTLRenderPipelineDescriptor* PipelineCache::MakeRenderPipelineDescriptor(
     const StaticPipelineInfo& st, id<MTLFunction> vs_fn, id<MTLFunction> fs_fn,
-    MTLPixelFormat color_fmt, MTLPixelFormat depth_fmt, MTLPixelFormat stencil_fmt) const {
+    MTLPixelFormat color_fmt, MTLPixelFormat depth_fmt, MTLPixelFormat stencil_fmt,
+    bool uses_fb_fetch) const {
     MTLRenderPipelineDescriptor* desc = [[MTLRenderPipelineDescriptor alloc] init];
     desc.vertexFunction = vs_fn;
     desc.fragmentFunction = fs_fn;
-    desc.vertexDescriptor = MakeVertexDescriptor(st.vertex_layout);
+    desc.vertexDescriptor = MakeVertexDescriptor(st.vertex_layout, st.is_trivial_vs);
     desc.rasterSampleCount = std::max<NSUInteger>(1u, st.attachments.sample_count);
 
     if (!st.is_shadow_rendering && color_fmt != MTLPixelFormatInvalid) {
@@ -2123,31 +2175,20 @@ MTLRenderPipelineDescriptor* PipelineCache::MakeRenderPipelineDescriptor(
         }
         ca.writeMask = PicaToMTL::ColorWriteMask(mask);
 
-        if (st.blending.blend_enable) {
+        const bool hw_blend = (st.blending.blend_enable != 0) && !uses_fb_fetch &&
+                              !st.blending.rgb_blend_emulation &&
+                              !st.blending.alpha_blend_emulation;
+        if (hw_blend) {
             ca.blendingEnabled = YES;
-            if (st.blending.rgb_blend_emulation) {
-                ca.rgbBlendOperation = MTLBlendOperationAdd;
-                ca.sourceRGBBlendFactor = MTLBlendFactorOne;
-                ca.destinationRGBBlendFactor = MTLBlendFactorZero;
-            } else {
-                ca.rgbBlendOperation = PicaToMTL::BlendEquation(st.blending.color_blend_eq);
-                ca.sourceRGBBlendFactor =
-                    PicaToMTL::BlendFunc(st.blending.src_color_blend_factor);
-                ca.destinationRGBBlendFactor =
-                    PicaToMTL::BlendFunc(st.blending.dst_color_blend_factor);
-            }
-
-            if (st.blending.alpha_blend_emulation) {
-                ca.alphaBlendOperation = MTLBlendOperationAdd;
-                ca.sourceAlphaBlendFactor = MTLBlendFactorOne;
-                ca.destinationAlphaBlendFactor = MTLBlendFactorZero;
-            } else {
-                ca.alphaBlendOperation = PicaToMTL::BlendEquation(st.blending.alpha_blend_eq);
-                ca.sourceAlphaBlendFactor =
-                    PicaToMTL::BlendFunc(st.blending.src_alpha_blend_factor);
-                ca.destinationAlphaBlendFactor =
-                    PicaToMTL::BlendFunc(st.blending.dst_alpha_blend_factor);
-            }
+            ca.rgbBlendOperation = PicaToMTL::BlendEquation(st.blending.color_blend_eq);
+            ca.sourceRGBBlendFactor = PicaToMTL::BlendFunc(st.blending.src_color_blend_factor);
+            ca.destinationRGBBlendFactor =
+                SanitizeDestBlendFactor(PicaToMTL::BlendFunc(st.blending.dst_color_blend_factor));
+            ca.alphaBlendOperation = PicaToMTL::BlendEquation(st.blending.alpha_blend_eq);
+            ca.sourceAlphaBlendFactor =
+                PicaToMTL::BlendFunc(st.blending.src_alpha_blend_factor);
+            ca.destinationAlphaBlendFactor = SanitizeDestBlendFactor(
+                PicaToMTL::BlendFunc(st.blending.dst_alpha_blend_factor));
         }
     }
 
@@ -2202,7 +2243,8 @@ bool PipelineCache::CanArchivePipeline(const StaticPipelineInfo& st, MTLPixelFor
             return false;
         }
     }
-    if (fs_ref && (fs_ref->alpha_test_never || fs_ref->depth_only_noop || fs_ref->gas_mode)) {
+    if (fs_ref && (fs_ref->alpha_test_never || fs_ref->depth_only_noop || fs_ref->gas_mode ||
+                   fs_ref->uses_fb_fetch)) {
         return false;
     }
     return true;
@@ -2254,17 +2296,19 @@ id<MTLRenderPipelineState> PipelineCache::BuildRenderPipelineSync(const StaticPi
                                                                   MTLPixelFormat depth_fmt,
                                                                   MTLPixelFormat stencil_fmt,
                                                                   bool add_to_archive,
-                                                                  bool is_async) {
+                                                                  bool is_async,
+                                                                  bool uses_fb_fetch) {
     if (!vs_fn || !fs_fn) return nil;
 
     // Attachmentless shadow, depth-only / zero-color-write, and non-archivable trivial-VS
     // pipelines can poison MTLBinaryArchive serialization on iOS drivers; keep them in memory only.
-    const bool use_archive = add_to_archive && CanArchivePipeline(st, color_fmt, nullptr);
+    const bool use_archive = add_to_archive && !uses_fb_fetch &&
+                             CanArchivePipeline(st, color_fmt, nullptr);
 
     @autoreleasepool {
         id<MTLDevice> dev = instance.GetDevice();
-        MTLRenderPipelineDescriptor* desc =
-            MakeRenderPipelineDescriptor(st, vs_fn, fs_fn, color_fmt, depth_fmt, stencil_fmt);
+        MTLRenderPipelineDescriptor* desc = MakeRenderPipelineDescriptor(
+            st, vs_fn, fs_fn, color_fmt, depth_fmt, stencil_fmt, uses_fb_fetch);
 
         NSError* err = nil;
         id<MTLRenderPipelineState> pso = nil;
@@ -2381,7 +2425,8 @@ id<MTLRenderPipelineState> PipelineCache::TryLookupArchive4(
 
 id<MTLRenderPipelineState> PipelineCache::BuildRenderPipeline4(
     const StaticPipelineInfo& st, id<MTLLibrary> vs_lib, NSString* vs_name, id<MTLLibrary> fs_lib,
-    NSString* fs_name, MTLPixelFormat color_fmt, bool add_to_archive, bool is_async) {
+    NSString* fs_name, MTLPixelFormat color_fmt, bool add_to_archive, bool is_async,
+    bool uses_fb_fetch) {
 #if RB_HAS_METAL4_SDK
     if (@available(iOS 26.0, *)) {
         if (!vs_lib || !vs_name || !fs_lib || !fs_name) {
@@ -2398,9 +2443,12 @@ id<MTLRenderPipelineState> PipelineCache::BuildRenderPipeline4(
             MTL4RenderPipelineDescriptor* desc4 = [[MTL4RenderPipelineDescriptor alloc] init];
             desc4.vertexFunctionDescriptor = vs_fd;
             desc4.fragmentFunctionDescriptor = fs_fd;
-            desc4.vertexDescriptor = MakeVertexDescriptor(st.vertex_layout);
+            desc4.vertexDescriptor = MakeVertexDescriptor(st.vertex_layout, st.is_trivial_vs);
             desc4.rasterSampleCount = std::max<NSUInteger>(1u, st.attachments.sample_count);
 
+            const bool hw_blend = (st.blending.blend_enable != 0) && !uses_fb_fetch &&
+                                  !st.blending.rgb_blend_emulation &&
+                                  !st.blending.alpha_blend_emulation;
             if (!st.is_shadow_rendering && color_fmt != MTLPixelFormatInvalid) {
                 MTL4RenderPipelineColorAttachmentDescriptor* ca = desc4.colorAttachments[0];
                 ca.pixelFormat = color_fmt;
@@ -2413,32 +2461,18 @@ id<MTLRenderPipelineState> PipelineCache::BuildRenderPipeline4(
                     mask &= 0x7u;
                 }
                 ca.writeMask = PicaToMTL::ColorWriteMask(mask);
-                ca.blendingState =
-                    st.blending.blend_enable ? MTL4BlendStateEnabled : MTL4BlendStateDisabled;
-                if (st.blending.blend_enable) {
-                    if (st.blending.rgb_blend_emulation) {
-                        ca.rgbBlendOperation = MTLBlendOperationAdd;
-                        ca.sourceRGBBlendFactor = MTLBlendFactorOne;
-                        ca.destinationRGBBlendFactor = MTLBlendFactorZero;
-                    } else {
-                        ca.rgbBlendOperation = PicaToMTL::BlendEquation(st.blending.color_blend_eq);
-                        ca.sourceRGBBlendFactor =
-                            PicaToMTL::BlendFunc(st.blending.src_color_blend_factor);
-                        ca.destinationRGBBlendFactor =
-                            PicaToMTL::BlendFunc(st.blending.dst_color_blend_factor);
-                    }
-                    if (st.blending.alpha_blend_emulation) {
-                        ca.alphaBlendOperation = MTLBlendOperationAdd;
-                        ca.sourceAlphaBlendFactor = MTLBlendFactorOne;
-                        ca.destinationAlphaBlendFactor = MTLBlendFactorZero;
-                    } else {
-                        ca.alphaBlendOperation =
-                            PicaToMTL::BlendEquation(st.blending.alpha_blend_eq);
-                        ca.sourceAlphaBlendFactor =
-                            PicaToMTL::BlendFunc(st.blending.src_alpha_blend_factor);
-                        ca.destinationAlphaBlendFactor =
-                            PicaToMTL::BlendFunc(st.blending.dst_alpha_blend_factor);
-                    }
+                ca.blendingState = hw_blend ? MTL4BlendStateEnabled : MTL4BlendStateDisabled;
+                if (hw_blend) {
+                    ca.rgbBlendOperation = PicaToMTL::BlendEquation(st.blending.color_blend_eq);
+                    ca.sourceRGBBlendFactor =
+                        PicaToMTL::BlendFunc(st.blending.src_color_blend_factor);
+                    ca.destinationRGBBlendFactor = SanitizeDestBlendFactor(
+                        PicaToMTL::BlendFunc(st.blending.dst_color_blend_factor));
+                    ca.alphaBlendOperation = PicaToMTL::BlendEquation(st.blending.alpha_blend_eq);
+                    ca.sourceAlphaBlendFactor =
+                        PicaToMTL::BlendFunc(st.blending.src_alpha_blend_factor);
+                    ca.destinationAlphaBlendFactor = SanitizeDestBlendFactor(
+                        PicaToMTL::BlendFunc(st.blending.dst_alpha_blend_factor));
                 }
             } else {
                 MTL4RenderPipelineColorAttachmentDescriptor* ca = desc4.colorAttachments[0];
@@ -2446,8 +2480,9 @@ id<MTLRenderPipelineState> PipelineCache::BuildRenderPipeline4(
                 ca.blendingState = MTL4BlendStateDisabled;
             }
 
+            const bool use_archive = add_to_archive && !st.is_shadow_rendering && !uses_fb_fetch;
             NSMutableArray<id<MTL4Archive>>* arch_list = nil;
-            if (!st.is_shadow_rendering) {
+            if (use_archive) {
                 std::shared_lock alk{archive_mutex, std::defer_lock};
                 if (is_async) {
                     alk.lock();
@@ -2474,9 +2509,9 @@ id<MTLRenderPipelineState> PipelineCache::BuildRenderPipeline4(
             // workers never spike process LLVM heap or contend inside MTL4PipelineDataSetSerializer.
             std::scoped_lock c4_lk{compile4_mutex};
             std::shared_lock cap_lk{serializer4_mutex, std::try_to_lock};
-            id comp_obj = (add_to_archive && cap_lk.owns_lock() && compiler4_capturing)
-                              ? compiler4_capturing
-                              : (compiler4_twin ? compiler4_twin : instance.GetCompiler4());
+            const bool capturing = (use_archive && cap_lk.owns_lock() && compiler4_capturing);
+            id comp_obj = capturing ? compiler4_capturing
+                                    : (compiler4_twin ? compiler4_twin : instance.GetCompiler4());
             if (!comp_obj) {
                 return nil;
             }
@@ -2490,16 +2525,27 @@ id<MTLRenderPipelineState> PipelineCache::BuildRenderPipeline4(
             char diag[256];
             std::snprintf(
                 diag, sizeof(diag),
-                "m4_pso vs=%llx fs=%llx cfmt=%u blend=%u mask=%u b=%u a=%u sh=%u triv=%u arch=%u",
+                "m4_pso vs=%llx fs=%llx cfmt=%u blend=%u mask=%u b=%u a=%u sh=%u triv=%u arch=%u "
+                "fb=%u emul=%u,%u eq=%u,%u sf=%u,%u df=%u,%u cap=%u",
                 static_cast<unsigned long long>(st.vs_hash),
                 static_cast<unsigned long long>(st.fs_hash),
                 static_cast<unsigned>(st.is_shadow_rendering ? MTLPixelFormatInvalid : color_fmt),
-                static_cast<unsigned>(st.blending.blend_enable),
+                static_cast<unsigned>(hw_blend ? 1u : 0u),
                 static_cast<unsigned>(st.blending.color_write_mask),
                 static_cast<unsigned>(st.vertex_layout.binding_count),
                 static_cast<unsigned>(st.vertex_layout.attribute_count),
                 st.is_shadow_rendering ? 1u : 0u, st.is_trivial_vs ? 1u : 0u,
-                static_cast<unsigned>(arch_list ? arch_list.count : 0));
+                static_cast<unsigned>(arch_list ? arch_list.count : 0),
+                uses_fb_fetch ? 1u : 0u,
+                static_cast<unsigned>(st.blending.rgb_blend_emulation),
+                static_cast<unsigned>(st.blending.alpha_blend_emulation),
+                static_cast<unsigned>(st.blending.color_blend_eq.Value()),
+                static_cast<unsigned>(st.blending.alpha_blend_eq.Value()),
+                static_cast<unsigned>(st.blending.src_color_blend_factor.Value()),
+                static_cast<unsigned>(st.blending.src_alpha_blend_factor.Value()),
+                static_cast<unsigned>(st.blending.dst_color_blend_factor.Value()),
+                static_cast<unsigned>(st.blending.dst_alpha_blend_factor.Value()),
+                capturing ? 1u : 0u);
             Metal::SetCrashBreadcrumb(diag);
 
             NSError* err = nil;
@@ -2522,7 +2568,7 @@ id<MTLRenderPipelineState> PipelineCache::BuildRenderPipeline4(
                             err ? err.localizedDescription.UTF8String : "unknown");
                 return nil;
             }
-            if (add_to_archive && cap_lk.owns_lock() && compiler4_capturing) {
+            if (capturing) {
                 archive_dirty.store(true, std::memory_order_release);
                 archive_dirty_count.fetch_add(1, std::memory_order_relaxed);
             }
@@ -2538,6 +2584,7 @@ id<MTLRenderPipelineState> PipelineCache::BuildRenderPipeline4(
     (void)color_fmt;
     (void)add_to_archive;
     (void)is_async;
+    (void)uses_fb_fetch;
 #endif
     return nil;
 }
@@ -2697,9 +2744,10 @@ bool PipelineCache::BindPipeline(const PipelineInfo& info, bool wait_built) {
         const bool is_trivial = current_is_trivial_vs;
         const bool must_wait = wait_built || st.is_shadow_rendering;
 
+        const bool uses_fb_fetch = fs_ref ? fs_ref->uses_fb_fetch : false;
         const bool archivable = CanArchivePipeline(st, color_fmt, fs_ref.get());
         auto finish_pso_build = [this, is_m4, st, pso_entry, vs_ref, fs_ref, is_trivial, color_fmt,
-                                 depth_fmt, stencil_fmt, archivable](bool is_async) {
+                                 depth_fmt, stencil_fmt, archivable, uses_fb_fetch](bool is_async) {
             if (vs_ref && !is_trivial) {
                 EnsureVertexCompiled(vs_ref);
             }
@@ -2713,13 +2761,13 @@ bool PipelineCache::BindPipeline(const PipelineInfo& info, bool wait_built) {
                 NSString* vs_name = is_trivial ? @"guest_trivial_vs_main" : @"guest_vs_main";
                 id<MTLLibrary> fs_lib = fs_ref ? fs_ref->library : nil;
                 built = BuildRenderPipeline4(st, vs_lib, vs_name, fs_lib, @"guest_fs_main",
-                                             color_fmt, archivable, is_async);
+                                             color_fmt, archivable, is_async, uses_fb_fetch);
             } else {
                 id<MTLFunction> vs_fn =
                     is_trivial ? trivial_vs_fn : (vs_ref ? vs_ref->function : nil);
                 id<MTLFunction> fs_fn = fs_ref ? fs_ref->function : nil;
                 built = BuildRenderPipelineSync(st, vs_fn, fs_fn, color_fmt, depth_fmt,
-                                                stencil_fmt, archivable, is_async);
+                                                stencil_fmt, archivable, is_async, uses_fb_fetch);
             }
             if (built) {
                 pso_entry->pipeline = built;

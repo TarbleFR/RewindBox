@@ -319,13 +319,15 @@ private:
     void EnsureFragmentCompiled(const std::shared_ptr<CompiledFunctionEntry>& entry);
     id<MTLDepthStencilState> GetOrCreateDepthStencil(const DepthStencilState& ds, u32 read_mask,
                                                      u32 write_mask);
-    MTLVertexDescriptor* MakeVertexDescriptor(const VertexLayout& layout) const;
+    MTLVertexDescriptor* MakeVertexDescriptor(const VertexLayout& layout,
+                                              bool is_trivial_vs = true) const;
     MTLRenderPipelineDescriptor* MakeRenderPipelineDescriptor(const StaticPipelineInfo& st,
                                                               id<MTLFunction> vs_fn,
                                                               id<MTLFunction> fs_fn,
                                                               MTLPixelFormat color_fmt,
                                                               MTLPixelFormat depth_fmt,
-                                                              MTLPixelFormat stencil_fmt) const;
+                                                              MTLPixelFormat stencil_fmt,
+                                                              bool uses_fb_fetch = false) const;
     NSArray<id<MTLBinaryArchive>>* ActiveBinaryArchivesLocked() const;
     bool CanArchivePipeline(const StaticPipelineInfo& st, MTLPixelFormat color_fmt,
                             const CompiledFunctionEntry* fs_ref) const noexcept;
@@ -342,7 +344,8 @@ private:
                                                        MTLPixelFormat depth_fmt,
                                                        MTLPixelFormat stencil_fmt,
                                                        bool add_to_archive,
-                                                       bool is_async = false);
+                                                       bool is_async = false,
+                                                       bool uses_fb_fetch = false);
     id<MTLRenderPipelineState> GetOrCreateFallbackPipeline(const StaticPipelineInfo& st,
                                                            MTLPixelFormat color_fmt,
                                                            MTLPixelFormat depth_fmt,
@@ -358,7 +361,7 @@ private:
                                                     id<MTLLibrary> vs_lib, NSString* vs_name,
                                                     id<MTLLibrary> fs_lib, NSString* fs_name,
                                                     MTLPixelFormat color_fmt, bool add_to_archive,
-                                                    bool is_async);
+                                                    bool is_async, bool uses_fb_fetch = false);
 #endif
 
     const Instance& instance;
