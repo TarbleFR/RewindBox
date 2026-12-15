@@ -88,13 +88,17 @@ std::pair<u64, void*> Metal4AllocateInline(u32 size, u32 align = 16);
 MRCOwned<id> Metal4CreateRenderEncoder(id cb4, MTLRenderPassDescriptor* m3_desc,
                                        id<MTLBuffer> visibility_buffer, NSString* label = nil,
                                        u32 after_stages_for_vertex = 0,
-                                       u32 after_stages_for_fragment = 0);
+                                       u32 after_stages_for_fragment = 0,
+                                       u32 render_target_width = 0,
+                                       u32 render_target_height = 0);
 // Fast-path encoder creation from a persistent Framebuffer-owned MTL4RenderPassDescriptor
 // (zero per-pass descriptor copying).
 MRCOwned<id> Metal4CreateRenderEncoderDirect(id cb4, id d4, id<MTLBuffer> visibility_buffer,
                                              NSString* label = nil,
                                              u32 after_stages_for_vertex = 0,
-                                             u32 after_stages_for_fragment = 0);
+                                             u32 after_stages_for_fragment = 0,
+                                             u32 render_target_width = 0,
+                                             u32 render_target_height = 0);
 
 // Lock-free Metal 4 diagnostic counters (zero locks on hot path; sampled at 2 Hz).
 void Metal4RecordComputePass();
@@ -937,10 +941,10 @@ static void AttachMetal4CommitFeedback(MTL4CommitOptions* opts,
 struct Metal4ContextState
 {
   static constexpr int kSlotCount = 6;
-  static constexpr u32 kInlineRingSize = 2u * 1024u * 1024u;
-  static constexpr size_t kRemovalCommitBytesThreshold = 2u * 1024u * 1024u;
-  static constexpr u32 kRemovalCommitCountThreshold = 48u;
-  static constexpr u32 kRemovalCommitCadence = 60u;
+  static constexpr u32 kInlineRingSize = 4u * 1024u * 1024u;
+  static constexpr size_t kRemovalCommitBytesThreshold = 8u * 1024u * 1024u;
+  static constexpr u32 kRemovalCommitCountThreshold = 96u;
+  static constexpr u32 kRemovalCommitCadence = 120u;
 
   struct Slot
   {
@@ -1690,7 +1694,9 @@ std::pair<u64, void*> Metal::Metal4AllocateInline(u32 size, u32 align)
 MRCOwned<id> Metal::Metal4CreateRenderEncoder(id cb4, MTLRenderPassDescriptor* m3_desc,
                                               id<MTLBuffer> visibility_buffer, NSString* label,
                                               u32 after_stages_for_vertex,
-                                              u32 after_stages_for_fragment)
+                                              u32 after_stages_for_fragment,
+                                              u32 render_target_width,
+                                              u32 render_target_height)
 {
 #if DOL_HAS_METAL4_SDK
   if (!cb4 || !m3_desc)
@@ -1776,11 +1782,16 @@ MRCOwned<id> Metal::Metal4CreateRenderEncoder(id cb4, MTLRenderPassDescriptor* m
         ds.storeAction = MTLStoreActionDontCare;
       }
       d4.visibilityResultBuffer = visibility_buffer;
+      const bool constrained = (render_target_width > 0 && render_target_height > 0);
+      d4.renderTargetWidth = constrained ? render_target_width : 0;
+      d4.renderTargetHeight = constrained ? render_target_height : 0;
 
       id<MTL4RenderCommandEncoder> enc4 =
           [static_cast<id<MTL4CommandBuffer>>(cb4) renderCommandEncoderWithDescriptor:d4];
       // Immediately release texture/buffer references from the reusable descriptor so it never
       // retains a CAMetalDrawable texture or EFB attachment across passes or frame boundaries.
+      d4.renderTargetWidth = 0;
+      d4.renderTargetHeight = 0;
       for (NSUInteger i = 0; i < 4; ++i)
       {
         MTLRenderPassColorAttachmentDescriptor* dc = d4.colorAttachments[i];
@@ -1839,6 +1850,8 @@ MRCOwned<id> Metal::Metal4CreateRenderEncoder(id cb4, MTLRenderPassDescriptor* m
   (void)label;
   (void)after_stages_for_vertex;
   (void)after_stages_for_fragment;
+  (void)render_target_width;
+  (void)render_target_height;
 #endif
   return nullptr;
 }
@@ -1847,7 +1860,9 @@ MRCOwned<id> Metal::Metal4CreateRenderEncoderDirect(id cb4, id d4_raw,
                                                     id<MTLBuffer> visibility_buffer,
                                                     NSString* label,
                                                     u32 after_stages_for_vertex,
-                                                    u32 after_stages_for_fragment)
+                                                    u32 after_stages_for_fragment,
+                                                    u32 render_target_width,
+                                                    u32 render_target_height)
 {
 #if DOL_HAS_METAL4_SDK
   if (!cb4 || !d4_raw)
@@ -1858,8 +1873,19 @@ MRCOwned<id> Metal::Metal4CreateRenderEncoderDirect(id cb4, id d4_raw,
     MTL4RenderPassDescriptor* d4 = static_cast<MTL4RenderPassDescriptor*>(d4_raw);
     if (visibility_buffer)
       d4.visibilityResultBuffer = visibility_buffer;
+    const bool constrained = (render_target_width > 0 && render_target_height > 0);
+    if (constrained)
+    {
+      d4.renderTargetWidth = render_target_width;
+      d4.renderTargetHeight = render_target_height;
+    }
     id<MTL4RenderCommandEncoder> enc4 =
         [static_cast<id<MTL4CommandBuffer>>(cb4) renderCommandEncoderWithDescriptor:d4];
+    if (constrained)
+    {
+      d4.renderTargetWidth = 0;
+      d4.renderTargetHeight = 0;
+    }
     if (visibility_buffer)
       d4.visibilityResultBuffer = nil;
     if (!enc4)
@@ -1902,6 +1928,8 @@ MRCOwned<id> Metal::Metal4CreateRenderEncoderDirect(id cb4, id d4_raw,
   (void)label;
   (void)after_stages_for_vertex;
   (void)after_stages_for_fragment;
+  (void)render_target_width;
+  (void)render_target_height;
 #endif
   return nullptr;
 }
@@ -1916,7 +1944,7 @@ bool Metal::LayerMatchesConfiguration(CAMetalLayer* layer, id<MTLDevice> device,
       drawable_size.width <= 0.0 || drawable_size.height <= 0.0 ||
       (std::fabs(current.width - drawable_size.width) < 0.5 &&
        std::fabs(current.height - drawable_size.height) < 0.5);
-  return [layer device] == device &&
+  return [layer device] == device && [layer framebufferOnly] &&
          (format == MTLPixelFormatInvalid || [layer pixelFormat] == format) && size_ok;
 }
 
@@ -1931,6 +1959,8 @@ void Metal::ConfigureLayer(CAMetalLayer* layer, id<MTLDevice> device, MTLPixelFo
   {
     if (device && [layer device] != device)
       [layer setDevice:device];
+    if (![layer framebufferOnly])
+      [layer setFramebufferOnly:YES];
     if (format != MTLPixelFormatInvalid && [layer pixelFormat] != format)
       [layer setPixelFormat:format];
     if (drawable_size.width >= 1.0 && drawable_size.height >= 1.0)
