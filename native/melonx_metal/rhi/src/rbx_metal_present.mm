@@ -2,12 +2,56 @@
 // Licensed under GPLv3 or any later version.
 
 #include "rbx_metal_internal.h"
-#import <CoreGraphics/CoreGraphics.h>
 #import <QuartzCore/QuartzCore.h>
 
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <dlfcn.h>
+
+namespace {
+
+void ApplyLayerColorSpaceOnMain(CAMetalLayer *targetLayer, bool passthrough) {
+#if TARGET_OS_IOS || TARGET_OS_OSX
+    if (!targetLayer) return;
+    if (passthrough) {
+        targetLayer.colorspace = nil;
+        return;
+    }
+    using CreateWithNameFn = CGColorSpaceRef (*)(CFStringRef);
+    using ReleaseFn = void (*)(CGColorSpaceRef);
+    static CreateWithNameFn sCreate = nullptr;
+    static ReleaseFn sRelease = nullptr;
+    static CFStringRef sSrgbName = nullptr;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        void *handle = dlopen("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics", RTLD_LAZY | RTLD_LOCAL);
+        if (!handle) {
+            handle = RTLD_DEFAULT;
+        }
+        sCreate = reinterpret_cast<CreateWithNameFn>(dlsym(handle, "CGColorSpaceCreateWithName"));
+        sRelease = reinterpret_cast<ReleaseFn>(dlsym(handle, "CGColorSpaceRelease"));
+        CFStringRef *sym = reinterpret_cast<CFStringRef *>(dlsym(handle, "kCGColorSpaceSRGB"));
+        if (sym) {
+            sSrgbName = *sym;
+        }
+    });
+    if (sCreate && sSrgbName) {
+        CGColorSpaceRef cs = sCreate(sSrgbName);
+        if (cs) {
+            targetLayer.colorspace = cs;
+            if (sRelease) {
+                sRelease(cs);
+            }
+        }
+    }
+#else
+    (void)targetLayer;
+    (void)passthrough;
+#endif
+}
+
+} // namespace
 
 namespace rbx_metal {
 
@@ -186,18 +230,7 @@ rbx_metal_status_t rbx_metal_present(
                 uint8_t pt = desc->passthrough_colorspace;
                 CAMetalLayer *targetLayer = layer;
                 dispatch_block_t updateCs = ^{
-#if TARGET_OS_IOS || TARGET_OS_OSX
-                    if (!targetLayer) return;
-                    if (pt != 0u) {
-                        targetLayer.colorspace = nil;
-                    } else {
-                        CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-                        if (cs) {
-                            targetLayer.colorspace = cs;
-                            CGColorSpaceRelease(cs);
-                        }
-                    }
-#endif
+                    ApplyLayerColorSpaceOnMain(targetLayer, pt != 0u);
                 };
                 if ([NSThread isMainThread]) {
                     updateCs();
