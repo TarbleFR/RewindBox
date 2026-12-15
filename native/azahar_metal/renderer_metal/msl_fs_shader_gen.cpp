@@ -1788,7 +1788,7 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
             const std::string dst_f = BlendFactorExpr(ch.dst_factor, is_alpha);
             const std::string s_term = fmt::format("_bs.{} * {}", comp, src_f);
             const std::string d_term = fmt::format("fb_dst_color.{} * {}", comp, dst_f);
-            switch (ch.eq.Value()) {
+            switch (ch.eq) {
             case BE::Min:
                 out += fmt::format("    final_color.{} = min({}, {});\n", comp, s_term, d_term);
                 break;
