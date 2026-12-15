@@ -171,6 +171,25 @@ void AppendHexU64(char* buf, size_t cap, size_t& pos, uintptr_t v) noexcept {
     }
 }
 
+const char* SignalName(int sig) noexcept {
+    switch (sig) {
+    case SIGABRT:
+        return "SIGABRT";
+    case SIGSEGV:
+        return "SIGSEGV";
+    case SIGBUS:
+        return "SIGBUS";
+    case SIGILL:
+        return "SIGILL";
+    case SIGTRAP:
+        return "SIGTRAP";
+    case SIGFPE:
+        return "SIGFPE";
+    default:
+        return nullptr;
+    }
+}
+
 void FatalSignalHandler(int sig, siginfo_t* info, void*) {
     const int fd = g_crash_log_fd.load(std::memory_order_acquire);
     if (fd >= 0) {
@@ -178,6 +197,11 @@ void FatalSignalHandler(int sig, siginfo_t* info, void*) {
         size_t pos = 0;
         AppendCStr(buf, sizeof(buf) - 1, pos, "[rb-metal-crash] signal=");
         AppendS64(buf, sizeof(buf) - 1, pos, sig);
+        if (const char* sname = SignalName(sig)) {
+            AppendCStr(buf, sizeof(buf) - 1, pos, " (");
+            AppendCStr(buf, sizeof(buf) - 1, pos, sname);
+            AppendCStr(buf, sizeof(buf) - 1, pos, ")");
+        }
         AppendCStr(buf, sizeof(buf) - 1, pos, " code=");
         AppendS64(buf, sizeof(buf) - 1, pos, info ? static_cast<long long>(info->si_code) : 0LL);
         AppendCStr(buf, sizeof(buf) - 1, pos, " addr=");
@@ -2379,7 +2403,7 @@ const NeoAzaharMetalAPI g_api = {
     sizeof(NeoAzaharMetalAPI),
     NEO_AZAHAR_METAL_ABI_VERSION,
     NEO_AZAHAR_METAL_SOURCE_REVISION,
-    "Azahar-Metal-2127.0-rc19",
+    "Azahar-Metal-2127.0-rc22",
     &Core_CreateRenderView,
     &Core_ReleaseRenderView,
     &Core_SetExternalLayer,

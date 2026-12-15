@@ -617,7 +617,7 @@ void TextureRuntime::ExecutePendingDeferredDepthCopies() {
             }
         }
     }
-    if (need_early_flush) {
+    if (need_early_flush && !scheduler.IsSubmitting()) {
         scheduler.Flush();
     }
 }
@@ -647,7 +647,7 @@ void TextureRuntime::OnDepthPassEnded(id<MTLTexture> closed_depth_tex) {
         const bool early_flush = RecordPreStageDepth(*slot, *match, state, learned->rect);
         if (state->valid) {
             match->pre_staged_depth = std::move(state);
-            if (early_flush || learned->needs_early_flush) {
+            if ((early_flush || learned->needs_early_flush) && !scheduler.IsSubmitting()) {
                 scheduler.Flush();
             }
         }

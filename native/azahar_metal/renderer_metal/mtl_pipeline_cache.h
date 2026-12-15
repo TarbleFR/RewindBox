@@ -20,6 +20,7 @@
 #include <shared_mutex>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include <tsl/robin_map.h>
@@ -361,7 +362,8 @@ private:
                                                     id<MTLLibrary> vs_lib, NSString* vs_name,
                                                     id<MTLLibrary> fs_lib, NSString* fs_name,
                                                     MTLPixelFormat color_fmt, bool add_to_archive,
-                                                    bool is_async, bool uses_fb_fetch = false);
+                                                    bool is_async, bool uses_fb_fetch = false,
+                                                    u64 pipeline_key = 0);
 #endif
 
     const Instance& instance;
@@ -381,11 +383,14 @@ private:
     std::atomic<u64> archive_dirty_count{0};
     std::atomic<bool> archive_save_queued{false};
     std::atomic<u64> last_prewarm_render_passes{0};
+    std::atomic<u32> high_prio_compile4_waiters{0};
     static constexpr u32 kMaxArchiveShards = 16u;
     u64 last_observed_dirty_count{0};
     u64 last_saved_dirty_count{0};
     u32 frames_since_archive_add{0};
     std::string active_write_shard_path;
+    std::unordered_set<u64> archived_pso_keys;
+    std::unordered_set<u64> session_captured_pso_keys4;
 
     // Strict lock hierarchy: compile4_mutex -> serializer4_mutex; never nested with mutex/archive_mutex.
     mutable std::mutex mutex;

@@ -51,7 +51,8 @@ public:
         in_flight_handlers.fetch_add(1, std::memory_order_acq_rel);
     }
     void EndExternalHandler() {
-        if (in_flight_handlers.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+        if (in_flight_handlers.fetch_sub(1, std::memory_order_acq_rel) == 1 &&
+            cv_waiters.load(std::memory_order_acquire) > 0) {
             std::scoped_lock lock{wait_mutex};
             wait_cv.notify_all();
         }
@@ -72,6 +73,7 @@ private:
     std::atomic<u64> gpu_tick{0};
     std::atomic<u32> gpu_error_log_count{0};
     std::atomic<u32> in_flight_handlers{0};
+    std::atomic<u32> cv_waiters{0};
     std::mutex wait_mutex;
     std::condition_variable wait_cv;
 #ifdef __OBJC__

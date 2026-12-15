@@ -8,6 +8,7 @@
 #include <string>
 
 #include "common/logging/log.h"
+#include "common/scope_exit.h"
 #include "video_core/renderer_metal/mtl_common.h"
 #include "video_core/renderer_metal/mtl_instance.h"
 #include "video_core/renderer_metal/mtl_master_semaphore.h"
@@ -33,6 +34,8 @@ MasterSemaphore::~MasterSemaphore() {
 }
 
 void MasterSemaphore::DrainHandlers() {
+    cv_waiters.fetch_add(1, std::memory_order_acq_rel);
+    SCOPE_EXIT({ cv_waiters.fetch_sub(1, std::memory_order_acq_rel); });
     std::unique_lock lock{wait_mutex};
     wait_cv.wait_for(lock, std::chrono::seconds(2), [&] {
         return in_flight_handlers.load(std::memory_order_acquire) == 0;
@@ -51,8 +54,10 @@ void MasterSemaphore::NotifyCompleted(u64 tick) {
     u64 cur = gpu_tick.load(std::memory_order_relaxed);
     while (tick > cur && !gpu_tick.compare_exchange_weak(cur, tick, std::memory_order_release)) {
     }
-    std::scoped_lock lock{wait_mutex};
-    wait_cv.notify_all();
+    if (cv_waiters.load(std::memory_order_acquire) > 0) {
+        std::scoped_lock lock{wait_mutex};
+        wait_cv.notify_all();
+    }
 }
 
 void MasterSemaphore::EncodeSignal(id<MTLCommandBuffer> cmdbuf, u64 tick) {
@@ -80,7 +85,8 @@ void MasterSemaphore::EncodeSignal(id<MTLCommandBuffer> cmdbuf, u64 tick) {
         if (end > start && start > 0.0) {
             self->instance.Metrics().RecordGpuInterval(start, end);
         }
-        if (self->in_flight_handlers.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+        if (self->in_flight_handlers.fetch_sub(1, std::memory_order_acq_rel) == 1 &&
+            self->cv_waiters.load(std::memory_order_acquire) > 0) {
             std::scoped_lock lock{self->wait_mutex};
             self->wait_cv.notify_all();
         }
@@ -112,7 +118,8 @@ id MasterSemaphore::MakeCommitOptions4(u64 tick) {
             if (end > start && start > 0.0) {
                 self->instance.Metrics().RecordGpuInterval(start, end);
             }
-            if (self->in_flight_handlers.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+            if (self->in_flight_handlers.fetch_sub(1, std::memory_order_acq_rel) == 1 &&
+                self->cv_waiters.load(std::memory_order_acquire) > 0) {
                 std::scoped_lock lock{self->wait_mutex};
                 self->wait_cv.notify_all();
             }
@@ -160,6 +167,8 @@ void MasterSemaphore::Wait(u64 tick) {
         }
     }
     if (!waited_native) {
+        cv_waiters.fetch_add(1, std::memory_order_acq_rel);
+        SCOPE_EXIT({ cv_waiters.fetch_sub(1, std::memory_order_acq_rel); });
         std::unique_lock lock{wait_mutex};
         wait_cv.wait_for(lock, std::chrono::seconds(5), [&] {
             Refresh();

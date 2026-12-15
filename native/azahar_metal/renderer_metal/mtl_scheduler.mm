@@ -3,6 +3,7 @@
 
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
+#import <QuartzCore/CABase.h>
 #import <QuartzCore/CAMetalLayer.h>
 
 #include <algorithm>
@@ -11,6 +12,7 @@
 
 #include "common/alignment.h"
 #include "common/logging/log.h"
+#include "common/scope_exit.h"
 #include "video_core/renderer_metal/mtl_common.h"
 #include "video_core/renderer_metal/mtl_instance.h"
 #include "video_core/renderer_metal/mtl_scheduler.h"
@@ -156,7 +158,30 @@ void Scheduler::DiscardActiveSlot4() {
     MakeDirty(StateFlags::AllDirty);
 }
 
-void Scheduler::CommitSlot4(int slot_idx, u64 tick, id<CAMetalDrawable> drawable, bool pace_60hz) {
+double Scheduler::ComputePacedPresentTime(double pace_period_s) noexcept {
+    if (pace_period_s <= 0.0) {
+        next_present_time = 0.0;
+        return 0.0;
+    }
+    const double now = CACurrentMediaTime();
+    constexpr double kTargetLead = 0.016;
+    constexpr double kMinLead = 0.008;
+    constexpr double kMaxLead = 0.024;
+    if (next_present_time <= 0.0) {
+        next_present_time = now + kTargetLead;
+    } else {
+        next_present_time += pace_period_s;
+        if (next_present_time < now + kMinLead) {
+            next_present_time = now + kTargetLead;
+        } else if (next_present_time > now + kMaxLead) {
+            next_present_time = now + kMaxLead;
+        }
+    }
+    return next_present_time;
+}
+
+void Scheduler::CommitSlot4(int slot_idx, u64 tick, id<CAMetalDrawable> drawable,
+                            double pace_period_s) {
 #if RB_HAS_METAL4_SDK
     if (@available(iOS 26.0, *)) {
         if (slot_idx < 0) return;
@@ -173,9 +198,13 @@ void Scheduler::CommitSlot4(int slot_idx, u64 tick, id<CAMetalDrawable> drawable
         id<MTL4CommandBuffer> cbs[1] = {(id<MTL4CommandBuffer>)cb};
         [q4 commit:cbs count:1 options:opts];
         if (drawable) {
-            (void)pace_60hz;
             [q4 signalDrawable:drawable];
-            [drawable present];
+            const double target_time = ComputePacedPresentTime(pace_period_s);
+            if (target_time > 0.0) {
+                [drawable presentAtTime:target_time];
+            } else {
+                [drawable present];
+            }
         }
         if (tick > 0) {
             master_semaphore->SignalOnQueue4(q4, tick);
@@ -190,6 +219,7 @@ void Scheduler::CommitSlot4(int slot_idx, u64 tick, id<CAMetalDrawable> drawable
     (void)slot_idx;
     (void)tick;
     (void)drawable;
+    (void)pace_period_s;
 #endif
 }
 
@@ -334,6 +364,8 @@ id<MTLCommandBuffer> Scheduler::CommandBuffer() {
 
 void Scheduler::Flush() {
     std::scoped_lock lock{submit_mutex};
+    is_submitting = true;
+    SCOPE_EXIT({ is_submitting = false; });
     EndActiveRenderPass();
     if (instance.IsMetal4Active()) {
         if (active_slot4_idx < 0) {
@@ -375,8 +407,10 @@ void Scheduler::Flush() {
     }
 }
 
-void Scheduler::FlushAndPresent(id<CAMetalDrawable> drawable, bool pace_60hz) {
+void Scheduler::FlushAndPresent(id<CAMetalDrawable> drawable, double pace_period_s) {
     std::scoped_lock lock{submit_mutex};
+    is_submitting = true;
+    SCOPE_EXIT({ is_submitting = false; });
     EndActiveRenderPass();
     if (instance.IsMetal4Active()) {
         if (backgrounded.load(std::memory_order_acquire)) {
@@ -388,7 +422,7 @@ void Scheduler::FlushAndPresent(id<CAMetalDrawable> drawable, bool pace_60hz) {
                 return;
             }
             const u64 tick = master_semaphore->CurrentTick();
-            CommitSlot4(active_slot4_idx, tick, drawable, pace_60hz);
+            CommitSlot4(active_slot4_idx, tick, drawable, pace_period_s);
             active_slot4_idx = -1;
             has_pre_pass_commands = false;
             last_submitted_tick = tick;
@@ -409,8 +443,12 @@ void Scheduler::FlushAndPresent(id<CAMetalDrawable> drawable, bool pace_60hz) {
             return;
         }
         if (drawable) {
-            (void)pace_60hz;
-            [cmd presentDrawable:drawable];
+            const double target_time = ComputePacedPresentTime(pace_period_s);
+            if (target_time > 0.0) {
+                [cmd presentDrawable:drawable atTime:target_time];
+            } else {
+                [cmd presentDrawable:drawable];
+            }
         }
         const u64 tick = master_semaphore->CurrentTick();
         master_semaphore->EncodeSignal(cmd, tick);
@@ -425,7 +463,7 @@ void Scheduler::FlushAndPresent(id<CAMetalDrawable> drawable, bool pace_60hz) {
 
 void Scheduler::PresentWithoutEndingPass(id<CAMetalDrawable> drawable,
                                          const std::function<void(id)>& encode_present,
-                                         bool pace_60hz) {
+                                         double pace_period_s) {
     std::scoped_lock lock{submit_mutex};
     if (backgrounded.load(std::memory_order_acquire)) {
         return;
@@ -443,7 +481,7 @@ void Scheduler::PresentWithoutEndingPass(id<CAMetalDrawable> drawable,
             if (encode_present) {
                 encode_present(p_cb);
             }
-            CommitSlot4(p_idx, 0, drawable, pace_60hz);
+            CommitSlot4(p_idx, 0, drawable, pace_period_s);
         }
         return;
     }
@@ -461,8 +499,12 @@ void Scheduler::PresentWithoutEndingPass(id<CAMetalDrawable> drawable,
             encode_present(present_cmd);
         }
         if (drawable) {
-            (void)pace_60hz;
-            [present_cmd presentDrawable:drawable];
+            const double target_time = ComputePacedPresentTime(pace_period_s);
+            if (target_time > 0.0) {
+                [present_cmd presentDrawable:drawable atTime:target_time];
+            } else {
+                [present_cmd presentDrawable:drawable];
+            }
         }
         // Track GPU time & error status on the kept-open-pass presentation buffer without
         // signaling MasterSemaphore (which belongs to the still-uncommitted active_cmdbuf).
@@ -502,6 +544,8 @@ void Scheduler::FlushAndWait() {
     u64 wait_tick = 0;
     {
         std::scoped_lock lock{submit_mutex};
+        is_submitting = true;
+        SCOPE_EXIT({ is_submitting = false; });
         EndActiveRenderPass();
         if (instance.IsMetal4Active()) {
             if (active_slot4_idx >= 0) {
@@ -553,6 +597,9 @@ void Scheduler::Finish() {
     id<MTLCommandBuffer> pending_present = nil;
     {
         std::scoped_lock lock{submit_mutex};
+        is_submitting = true;
+        SCOPE_EXIT({ is_submitting = false; });
+        next_present_time = 0.0;
         EndActiveRenderPass();
         if (instance.IsMetal4Active()) {
             if (active_slot4_idx >= 0) {

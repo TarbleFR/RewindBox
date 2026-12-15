@@ -86,6 +86,7 @@ private:
     id<MTLCommandQueue> command_queue{nil};
     id<MTLLibrary> default_library{nil};
     id queue4{nil};
+    id feedback_queue4{nil};
     id residency_set{nil};
     id compiler4{nil};
     mutable id attached_layer_residency_set{nil};
@@ -94,6 +95,7 @@ private:
     void* command_queue{nullptr};
     void* default_library{nullptr};
     void* queue4{nullptr};
+    void* feedback_queue4{nullptr};
     void* residency_set{nullptr};
     void* compiler4{nullptr};
     void* attached_layer_residency_set{nullptr};

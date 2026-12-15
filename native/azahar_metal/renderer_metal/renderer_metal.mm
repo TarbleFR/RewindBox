@@ -955,16 +955,17 @@ void RendererMetal::RenderToLayer(void* layer_ptr, const Layout::FramebufferLayo
         };
 
         const double fl = Settings::values.frame_limit.GetValue();
-        const bool pace_60hz = (fl > 0.0 && fl <= 105.0);
+        const double pace_period_s =
+            (fl >= 50.0 && fl <= 105.0) ? ((1.0 / 59.831223) * (100.0 / fl)) : 0.0;
         if (can_keep_pass_open) {
-            scheduler.PresentWithoutEndingPass(drawable, encode_present, pace_60hz);
+            scheduler.PresentWithoutEndingPass(drawable, encode_present, pace_period_s);
             renderpass_cache.NoteKeptOpenFrame();
         } else {
             id cmd = instance.IsMetal4Active() ? scheduler.CommandBuffer4()
                                                : static_cast<id>(scheduler.CommandBuffer());
             if (!cmd) return;
             encode_present(cmd);
-            scheduler.FlushAndPresent(drawable, pace_60hz);
+            scheduler.FlushAndPresent(drawable, pace_period_s);
         }
         instance.Metrics().presented_frames.fetch_add(1, std::memory_order_relaxed);
     }

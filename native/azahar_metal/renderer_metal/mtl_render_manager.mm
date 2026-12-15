@@ -96,11 +96,13 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
         return;
     }
 
-    // Series 14: when switching away from a heavy high-res pass (e.g. x10 4000x2400 top screen),
-    // submit it non-blockingly so the Apple Silicon GPU overlaps rasterizing Pass 1 while the CPU
-    // emulates Pass 2. Called here (never inside EndRendering) to stay outside submit_mutex.
+    // Series 14: when switching away from a heavy high-res pass on Metal 3, submit it
+    // non-blockingly so GPU overlaps Pass 1 while CPU emulates Pass 2. On Metal 4, the single
+    // frame command buffer already separates render passes with lightweight stage barriers and
+    // skips mid-frame kernel commit/feedback overhead (~45% system CPU savings on iOS).
     const bool flush_major_pass =
-        (active_encoder != nil || active_encoder4 != nil) && !current_shadow_pass &&
+        !instance.IsMetal4Active() &&
+        (active_encoder != nil) && !current_shadow_pass &&
         pass_draws >= 4 &&
         (static_cast<u64>(current_width) * static_cast<u64>(current_height) >= 1'500'000ULL);
     EndRendering();

@@ -113,8 +113,15 @@ public:
         return has_pre_pass_commands;
     }
 
+    [[nodiscard]] bool IsSubmitting() const noexcept {
+        return is_submitting;
+    }
+
     void SetBackgrounded(bool bg) noexcept {
         backgrounded.store(bg, std::memory_order_release);
+        if (bg) {
+            next_present_time = 0.0;
+        }
     }
 
     [[nodiscard]] bool IsBackgrounded() const noexcept {
@@ -147,7 +154,7 @@ public:
     void EmitRenderPassEntryBarrier4(id render_encoder);
 
     /// Commits the current command buffer after scheduling drawable presentation.
-    void FlushAndPresent(id<CAMetalDrawable> drawable, bool pace_60hz = false);
+    void FlushAndPresent(id<CAMetalDrawable> drawable, double pace_period_s = 0.0);
 
     /// Submits a dedicated presentation command buffer ahead of an uncommitted active render
     /// pass (Series 16 Metal native equivalent: keeps the open TBDR pass alive across Present
@@ -156,7 +163,7 @@ public:
     /// to the open render pass.
     void PresentWithoutEndingPass(id<CAMetalDrawable> drawable,
                                   const std::function<void(id)>& encode_present,
-                                  bool pace_60hz = false);
+                                  double pace_period_s = 0.0);
 #endif
 
     /// Invokes on_submit (closes open render pass) before blit/compute encoders start.
@@ -177,6 +184,8 @@ private:
     std::array<u64, 8> frame_ticks{};
     u32 frame_tick_count{0};
     bool has_pre_pass_commands{false};
+    bool is_submitting{false};
+    double next_present_time{0.0};
     std::atomic<bool> backgrounded{false};
     std::atomic<u32> present_error_log_count{0};
 
@@ -202,7 +211,9 @@ private:
     };
     int AcquireSlot4();
     int AcquirePresentSlot4();
-    void CommitSlot4(int slot_idx, u64 tick, id<CAMetalDrawable> drawable, bool pace_60hz = false);
+    double ComputePacedPresentTime(double pace_period_s) noexcept;
+    void CommitSlot4(int slot_idx, u64 tick, id<CAMetalDrawable> drawable,
+                     double pace_period_s = 0.0);
     void DiscardActiveSlot4();
 
     id<MTLCommandBuffer> active_cmdbuf{nil};
