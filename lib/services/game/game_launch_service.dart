@@ -466,18 +466,19 @@ class GameLaunchService {
           fallback: game.name,
           locale: locale,
         ) ?? 'Switch 2';
-        var prepareDialogShown = false;
+        final navigator = Navigator.of(context, rootNavigator: true);
+        final prepareRoute = DialogRoute<void>(
+          context: context,
+          barrierDismissible: false,
+          themes: InheritedTheme.capture(from: context, to: navigator.context),
+          builder: (_) => S2ArmPrepareDialog(
+            progress: prepareProgress,
+            title: launchTitle,
+          ),
+        );
         S2ArmLaunchOutcome outcome;
         try {
-          showDialog<void>(
-            context: context,
-            barrierDismissible: false,
-            builder: (_) => S2ArmPrepareDialog(
-              progress: prepareProgress,
-              title: launchTitle,
-            ),
-          );
-          prepareDialogShown = true;
+          navigator.push<void>(prepareRoute);
           outcome = await S2ArmInternalService.launch(
             exportFolder,
             pairingFilePath: pairingFilePath,
@@ -486,8 +487,8 @@ class GameLaunchService {
             displayName: launchTitle,
           );
         } finally {
-          if (prepareDialogShown && context.mounted) {
-            Navigator.of(context, rootNavigator: true).pop();
+          if (prepareRoute.isActive) {
+            (prepareRoute.navigator ?? navigator).removeRoute(prepareRoute);
           }
           prepareProgress.dispose();
         }

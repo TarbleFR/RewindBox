@@ -183,6 +183,29 @@ abstract final class S2ArmPsoCatalogService {
     return index?.games[norm];
   }
 
+  static Future<String?> cachedCatalogPathForGame(
+    String gid, {
+    Duration timeout = const Duration(milliseconds: 500),
+  }) async {
+    final norm = normalizeGid(gid);
+    if (norm == null) return null;
+    try {
+      return await _readCachedCatalogPath(norm).timeout(timeout, onTimeout: () => null);
+    } catch (error) {
+      LoggerService.instance.w('S2Arm PSO catalog: local cache check failed for $norm: $error');
+      return null;
+    }
+  }
+
+  static Future<String?> _readCachedCatalogPath(String gid) async {
+    final root = await catalogRootDirectory();
+    final tsv = File(path.join(root.path, gid, 'nxnative_pso.tsv'));
+    if (await tsv.exists() && await tsv.length() > 0) {
+      return tsv.path;
+    }
+    return null;
+  }
+
   /// Ensures `Library/S2Arm/Catalog/<GID>/nxnative_pso.tsv` is present and up-to-date.
   /// Returns the cached TSV path, or null when offline and no prior copy exists or the
   /// title has no catalog entry. Never throws.
@@ -192,70 +215,81 @@ abstract final class S2ArmPsoCatalogService {
   }) {
     final norm = normalizeGid(gid);
     if (norm == null) return Future<String?>.value(null);
-    return _inflight[norm] ??= _ensureCatalog(norm, timeout).whenComplete(() => _inflight.remove(norm));
+    final overallTimeout = timeout * 2 + const Duration(seconds: 15);
+    return _inflight[norm] ??= _ensureCatalog(norm, timeout)
+        .timeout(
+          overallTimeout,
+          onTimeout: () {
+            LoggerService.instance.w('S2Arm PSO catalog: overall timeout for $norm');
+            return null;
+          },
+        )
+        .whenComplete(() => _inflight.remove(norm));
   }
 
   static Future<String?> _ensureCatalog(String gid, Duration timeout) async {
-    final root = await catalogRootDirectory();
-    final dir = Directory(path.join(root.path, gid));
-    final tsv = File(path.join(dir.path, 'nxnative_pso.tsv'));
-    final metaFile = File(path.join(dir.path, 'meta.json'));
-
-    final index = await _loadIndex();
-    final entry = index?.games[gid];
-    if (entry == null) return null;
-
-    if (await _isCurrentCache(tsv, metaFile, entry.gzSha256)) {
-      return tsv.path;
-    }
-
-    final urls = <String>[
-      '${index!.baseUrl.replaceAll(RegExp(r'/+$'), '')}/${entry.file}',
-      if (index.upstreamFallbackUrl.isNotEmpty)
-        '${index.upstreamFallbackUrl.replaceAll(RegExp(r'/+$'), '')}/${entry.file}',
-    ];
-
-    for (final rawUrl in urls) {
-      try {
-        final uri = Uri.parse(rawUrl);
-        final gz = await httpGet(uri, timeout);
-        final digest = sha256.convert(gz).toString();
-        if (digest != entry.gzSha256) {
-          throw FormatException('SHA-256 mismatch ($digest != ${entry.gzSha256})');
-        }
-        final decoded = gzip.decode(gz);
-        if (decoded.isEmpty || decoded.length > maxExpandedBytes) {
-          throw FormatException('Unexpected expanded catalog size: ${decoded.length}');
-        }
-        await dir.create(recursive: true);
-        final tmp = File(path.join(dir.path, 'nxnative_pso.tsv.tmp'));
-        await tmp.writeAsBytes(decoded, flush: true);
-        if (await tsv.exists()) await tsv.delete();
-        await tmp.rename(tsv.path);
-        await metaFile.writeAsString(
-          jsonEncode(<String, Object?>{
-            'gid': gid,
-            'gzSha256': entry.gzSha256,
-            'commit': index.commit,
-            'compatRows': entry.compatRows,
-            'uniqueStages': entry.uniqueStages,
-          }),
-          flush: true,
-        );
-        LoggerService.instance.i('S2Arm PSO catalog: cached $gid (${entry.compatRows} recipes, ${entry.uniqueStages} stages)');
-        return tsv.path;
-      } catch (error) {
-        LoggerService.instance.w('S2Arm PSO catalog: fetch failed for $gid ($rawUrl): $error');
-      }
-    }
-
-    // Offline resilience: reuse any previously materialized catalog even if an index update could not be fetched.
     try {
-      if (await tsv.exists() && await tsv.length() > 0) {
+      final root = await catalogRootDirectory();
+      final dir = Directory(path.join(root.path, gid));
+      final tsv = File(path.join(dir.path, 'nxnative_pso.tsv'));
+      final metaFile = File(path.join(dir.path, 'meta.json'));
+
+      final index = await _loadIndex();
+      final entry = index?.games[gid];
+      if (entry == null) return null;
+
+      if (await _isCurrentCache(tsv, metaFile, entry.gzSha256)) {
         return tsv.path;
       }
-    } catch (_) {}
-    return null;
+
+      final urls = <String>[
+        '${index!.baseUrl.replaceAll(RegExp(r'/+$'), '')}/${entry.file}',
+        if (index.upstreamFallbackUrl.isNotEmpty)
+          '${index.upstreamFallbackUrl.replaceAll(RegExp(r'/+$'), '')}/${entry.file}',
+      ];
+
+      for (final rawUrl in urls) {
+        try {
+          final uri = Uri.parse(rawUrl);
+          final gz = await httpGet(uri, timeout);
+          final decoded = await compute(_verifyAndDecodeCatalog, <String, Object?>{
+            'gz': gz,
+            'expectedSha': entry.gzSha256,
+            'maxExpandedBytes': maxExpandedBytes,
+          });
+          await dir.create(recursive: true);
+          final tmp = File(path.join(dir.path, 'nxnative_pso.tsv.tmp'));
+          await tmp.writeAsBytes(decoded, flush: true);
+          if (await tsv.exists()) await tsv.delete();
+          await tmp.rename(tsv.path);
+          await metaFile.writeAsString(
+            jsonEncode(<String, Object?>{
+              'gid': gid,
+              'gzSha256': entry.gzSha256,
+              'commit': index.commit,
+              'compatRows': entry.compatRows,
+              'uniqueStages': entry.uniqueStages,
+            }),
+            flush: true,
+          );
+          LoggerService.instance.i('S2Arm PSO catalog: cached $gid (${entry.compatRows} recipes, ${entry.uniqueStages} stages)');
+          return tsv.path;
+        } catch (error) {
+          LoggerService.instance.w('S2Arm PSO catalog: fetch failed for $gid ($rawUrl): $error');
+        }
+      }
+
+      // Offline resilience: reuse any previously materialized catalog even if an index update could not be fetched.
+      try {
+        if (await tsv.exists() && await tsv.length() > 0) {
+          return tsv.path;
+        }
+      } catch (_) {}
+      return null;
+    } catch (error) {
+      LoggerService.instance.w('S2Arm PSO catalog: unexpected error for $gid: $error');
+      return null;
+    }
   }
 
   static Future<bool> _isCurrentCache(File tsv, File metaFile, String expectedSha) async {
@@ -268,4 +302,19 @@ abstract final class S2ArmPsoCatalogService {
       return false;
     }
   }
+}
+
+Uint8List _verifyAndDecodeCatalog(Map<String, Object?> payload) {
+  final gz = payload['gz']! as Uint8List;
+  final expectedSha = payload['expectedSha']! as String;
+  final maxExpanded = payload['maxExpandedBytes']! as int;
+  final digest = sha256.convert(gz).toString();
+  if (digest != expectedSha) {
+    throw FormatException('SHA-256 mismatch ($digest != $expectedSha)');
+  }
+  final decoded = gzip.decode(gz);
+  if (decoded.isEmpty || decoded.length > maxExpanded) {
+    throw FormatException('Unexpected expanded catalog size: ${decoded.length}');
+  }
+  return Uint8List.fromList(decoded);
 }

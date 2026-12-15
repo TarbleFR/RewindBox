@@ -145,4 +145,34 @@ void main() {
     // Unknown game or cold offline cache returns null cleanly without throwing.
     expect(await S2ArmPsoCatalogService.ensureCatalogForGame('0400000000000000'), isNull);
   });
+
+  test('cachedCatalogPathForGame returns local path without network or asset index access', () async {
+    const gid = '04007EF01F8AE000';
+    var indexLoads = 0;
+    var fetches = 0;
+    S2ArmPsoCatalogService.loadIndexAsset = () async {
+      indexLoads += 1;
+      throw StateError('loadIndexAsset should not be called');
+    };
+    S2ArmPsoCatalogService.httpGet = (uri, timeout) async {
+      fetches += 1;
+      throw StateError('httpGet should not be called');
+    };
+
+    // Uncached / invalid IDs return null immediately.
+    expect(await S2ArmPsoCatalogService.cachedCatalogPathForGame(gid), isNull);
+    expect(await S2ArmPsoCatalogService.cachedCatalogPathForGame('invalid'), isNull);
+
+    // Cached TSV returns immediately without loading index or hitting HTTP.
+    final cachedDir = Directory(path.join(tempDir.path, gid))..createSync(recursive: true);
+    final cachedTsv = File(path.join(cachedDir.path, 'nxnative_pso.tsv'))
+      ..writeAsStringSync('# cached\nC\t0123456789abcdef_b\n');
+    expect(await S2ArmPsoCatalogService.cachedCatalogPathForGame(gid.toLowerCase()), cachedTsv.path);
+    expect(indexLoads, 0);
+    expect(fetches, 0);
+
+    // Failures in catalogRootDirectory never throw out of cachedCatalogPathForGame.
+    S2ArmPsoCatalogService.catalogRootDirectory = () async => throw const FileSystemException('boom');
+    expect(await S2ArmPsoCatalogService.cachedCatalogPathForGame(gid), isNull);
+  });
 }

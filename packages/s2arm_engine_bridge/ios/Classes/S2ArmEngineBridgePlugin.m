@@ -679,6 +679,7 @@ static BOOL S2ArmFrameGenerationLegacy(void) { const char *value = getenv("S2A_R
 
 - (void)launchGame:(id)arguments result:(FlutterResult)result {
   if (![arguments isKindOfClass:NSDictionary.class]) {
+    s2arm_journal("launch", "refused", "\"reason\":\"invalidArguments\"");
     result(@{@"success" : @NO, @"error" : S2ArmErrorInvalidArguments});
     return;
   }
@@ -695,6 +696,7 @@ static BOOL S2ArmFrameGenerationLegacy(void) { const char *value = getenv("S2A_R
   NSString *saveFolder = [args[@"saveFolder"] isKindOfClass:NSString.class] ? args[@"saveFolder"] : nil;
   if (![gid isKindOfClass:NSString.class] || ![images isKindOfClass:NSString.class] || ![moduleDir isKindOfClass:NSString.class] ||
       ![gameData isKindOfClass:NSString.class] || ![docs isKindOfClass:NSString.class]) {
+    s2arm_journal("launch", "refused", "\"reason\":\"invalidArguments\"");
     result(@{@"success" : @NO, @"error" : S2ArmErrorInvalidArguments});
     return;
   }
@@ -704,14 +706,17 @@ static BOOL S2ArmFrameGenerationLegacy(void) { const char *value = getenv("S2A_R
   BOOL switching = NO;
   @synchronized(self) {
     if (self.launchInProgress) {   // first: a second tap while a launch or a resume runs is "busy", not "restart"
+      s2arm_journal("launch", "refused", "\"reason\":\"busyLaunch\"");
       result(@{@"success" : @NO, @"error" : @"busy"});
       return;
     }
     if (self.catalogSyncInProgress) {
+      s2arm_journal("launch", "refused", "\"reason\":\"busyCatalogSync\"");
       result(@{@"success" : @NO, @"error" : @"busy"});
       return;
     }
     if (self.runningGameId.length) {   // even after the engine stopped, UIKit can still be closing its view
+      s2arm_journal("launch", "refused", "\"reason\":\"busyRunning\"");
       result(@{@"success" : @NO, @"error" : @"busy"});
       return;
     }
@@ -721,6 +726,7 @@ static BOOL S2ArmFrameGenerationLegacy(void) { const char *value = getenv("S2A_R
       retryEngine = self.unconfiguredEngine ?: [self.graphicsRetry engineForGame:gid paths:graphicsPaths];
       switching = !resume && !self.unconfiguredEngine && self.parkedGameId.length && !self.graphicsRetry && S2ArmCanSwitchTitle();
       if (!resume && !retryEngine && !switching) {
+        s2arm_journal("launch", "refused", "\"reason\":\"engineRestartRequired\"");
         result(@{@"success" : @NO, @"error" : @"engineRestartRequired", @"diagnostic" : @"A Switch 2 game already ran in this process."});
         return;
       }
@@ -745,28 +751,39 @@ static BOOL S2ArmFrameGenerationLegacy(void) { const char *value = getenv("S2A_R
   // the IPA 765 test. A failed launch lets it go on; the session's end or park does too (s2arm_session_ended / _parked).
   self.runningGameId = gid;
   S2ArmPreparationGameRunning(YES);
+  BOOL hasCatalog = nxnativeCatalogPath.length > 0;
+  s2arm_journal("launch", "queued", "\"gid\":\"%s\",\"resume\":%s,\"switching\":%s,\"catalog\":%s",
+                gid.UTF8String, resume ? "true" : "false", switching ? "true" : "false",
+                hasCatalog ? "true" : "false");
   dispatch_async(self.workQueue, ^{
-    NSString *previous = self.parkedGameId;
-    NSDictionary *saved = switching ? S2ArmTitleEnvironment(YES) : nil;
-    const char *title = displayTitle.UTF8String;
-    if (title && *title) setenv("S2A_RB_DISPLAY_TITLE", title, 1);
-    else unsetenv("S2A_RB_DISPLAY_TITLE");
-    if (resume) S2ArmPrepareSaveFolder(saveFolder, docs);
-    NSDictionary *report = resume ? [self resumeParkedGame:gid]
-                                  : [self runLaunchWithGid:gid images:images moduleDir:moduleDir gameData:gameData docs:docs pairing:pairing
-                                            retryEngine:retryEngine paths:graphicsPaths switching:switching catalogPath:nxnativeCatalogPath];
-    if (switching) {
-      BOOL accepted = [report[@"success"] boolValue];
-      if (!accepted) {
-        s2a_rb_stage_title_fn stage = (s2a_rb_stage_title_fn)dlsym(RTLD_DEFAULT, S2A_RB_GUEST_STAGE_TITLE);
-        if (stage) stage(NULL, NULL, 0);
-        if (self.jitSession) [self finishGraphicsRetryHandshake];
-        S2ArmRestoreTitleEnvironment(saved);
-        if (S2ArmCanSwitchTitle()) self.parkedGameId = previous;
+    s2arm_journal("launch", "dequeued", "\"gid\":\"%s\",\"resume\":%s", gid.UTF8String, resume ? "true" : "false");
+    NSDictionary *report = nil;
+    @try {
+      NSString *previous = self.parkedGameId;
+      NSDictionary *saved = switching ? S2ArmTitleEnvironment(YES) : nil;
+      const char *title = displayTitle.UTF8String;
+      if (title && *title) setenv("S2A_RB_DISPLAY_TITLE", title, 1);
+      else unsetenv("S2A_RB_DISPLAY_TITLE");
+      if (resume) S2ArmPrepareSaveFolder(saveFolder, docs);
+      report = resume ? [self resumeParkedGame:gid]
+                      : [self runLaunchWithGid:gid images:images moduleDir:moduleDir gameData:gameData docs:docs pairing:pairing
+                                retryEngine:retryEngine paths:graphicsPaths switching:switching catalogPath:nxnativeCatalogPath];
+      if (switching) {
+        BOOL accepted = [report[@"success"] boolValue];
+        if (!accepted) {
+          s2a_rb_stage_title_fn stage = (s2a_rb_stage_title_fn)dlsym(RTLD_DEFAULT, S2A_RB_GUEST_STAGE_TITLE);
+          if (stage) stage(NULL, NULL, 0);
+          if (self.jitSession) [self finishGraphicsRetryHandshake];
+          S2ArmRestoreTitleEnvironment(saved);
+          if (S2ArmCanSwitchTitle()) self.parkedGameId = previous;
+        }
+        s2arm_code_finish_switch(accepted);
+        s2arm_journal("titleSwitch", accepted ? "accepted" : "refused", NULL);
       }
-      s2arm_code_finish_switch(accepted);
-      s2arm_journal("titleSwitch", accepted ? "accepted" : "refused", NULL);
+    } @catch (NSException *exception) {
+      report = launchFail(@"launchFailed", @"exception", exception.reason ?: exception.name);
     }
+    if (!report) report = launchFail(@"launchFailed", @"launch", @"No launch report produced.");
     dispatch_async(dispatch_get_main_queue(), ^{
       if (![report[@"success"] boolValue]) {
         self.runningGameId = nil;
@@ -958,8 +975,12 @@ static BOOL S2ArmStageNxnativeCatalog(NSString *_Nullable catalogPath, NSString 
   }
   NSString *tmp = [wire stringByAppendingPathComponent:@"nxnative_pso.tsv.tmp"];
   unlink(tmp.fileSystemRepresentation);
-  if (copyfile(catalogPath.fileSystemRepresentation, tmp.fileSystemRepresentation, NULL, COPYFILE_DATA) != 0 ||
-      rename(tmp.fileSystemRepresentation, dest.fileSystemRepresentation) != 0) {
+  int copied = copyfile(catalogPath.fileSystemRepresentation, tmp.fileSystemRepresentation, NULL, COPYFILE_ALL | COPYFILE_CLONE);
+  if (copied != 0) {
+    unlink(tmp.fileSystemRepresentation);
+    copied = copyfile(catalogPath.fileSystemRepresentation, tmp.fileSystemRepresentation, NULL, COPYFILE_ALL);
+  }
+  if (copied != 0 || rename(tmp.fileSystemRepresentation, dest.fileSystemRepresentation) != 0) {
     unlink(tmp.fileSystemRepresentation);
     return NO;
   }

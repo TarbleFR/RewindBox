@@ -259,6 +259,15 @@ class S2ArmNxnativePsoTest(unittest.TestCase):
         self.assertIn('syncShaderCatalog', bridge)
         self.assertIn('nxnativeCatalogPath', bridge)
         self.assertIn('S2ArmStageNxnativeCatalog', bridge)
+        self.assertIn('COPYFILE_ALL | COPYFILE_CLONE', bridge)
+        self.assertIn('s2arm_journal("launch", "queued"', bridge)
+        self.assertIn('s2arm_journal("launch", "dequeued"', bridge)
+
+        internal_service = (ROOT / 'lib' / 'services' / 's2arm_internal_service.dart').read_text(encoding='utf-8')
+        launch_fn = internal_service[internal_service.index('static Future<S2ArmLaunchOutcome> launch('):
+                                     internal_service.index('static Future<S2ArmCatalogSyncOutcome> syncShaderCatalog(')]
+        self.assertIn('cachedCatalogPathForGame', launch_fn)
+        self.assertNotIn('await S2ArmPsoCatalogService.ensureCatalogForGame', launch_fn)
 
 
 if __name__ == '__main__':

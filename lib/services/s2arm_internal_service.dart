@@ -1200,11 +1200,23 @@ abstract final class S2ArmInternalService {
         return S2ArmLaunchOutcome.failure((prepared['code'] ?? 'prepareFailed').toString(), prepared['diagnostic']?.toString());
       }
       final gidStr = prepared['gid']?.toString() ?? '';
-      final catalogPath = gidStr.isEmpty ? null : await S2ArmPsoCatalogService.ensureCatalogForGame(gidStr);
-      final saveFolder = await saveFolderFor(detectedFolder);
+      final catalogPath = gidStr.isEmpty ? null : await S2ArmPsoCatalogService.cachedCatalogPathForGame(gidStr);
+      if (gidStr.isNotEmpty && catalogPath == null) {
+        unawaited(S2ArmPsoCatalogService.ensureCatalogForGame(gidStr));
+      }
+      Directory? saveFolder;
+      try {
+        saveFolder = await saveFolderFor(detectedFolder).timeout(const Duration(seconds: 5));
+      } catch (error) {
+        LoggerService.instance.w('S2Arm launch: saveFolder lookup failed ($error), continuing with default');
+      }
       final endSerial = _sessionEndSerial;
       _activePrepareProgress = onPrepareProgress;
       final graphicsLocale = locale ?? PlatformDispatcher.instance.locale;
+      LoggerService.instance.i(
+        'S2Arm launch: invoking native launchGame (gid=$gidStr, catalog=${catalogPath != null ? 'cached' : 'bg'}, '
+        'save=${saveFolder != null ? 'documents' : 'default'})',
+      );
       final report = await channel.invokeMapMethod<String, dynamic>('launchGame', {
         'gid': prepared['gid'],
         'imagesPath': prepared['imagesPath'],
@@ -1229,8 +1241,10 @@ abstract final class S2ArmInternalService {
           '${report?['diagnostic'] ?? ''}');
       return S2ArmLaunchOutcome.failure((report?['error'] ?? 'launchFailed').toString(), report?['diagnostic']?.toString());
     } on MissingPluginException {
+      LoggerService.instance.w('S2Arm launch: unavailable (MissingPluginException)');
       return const S2ArmLaunchOutcome.failure('unavailable');
     } on PlatformException catch (error) {
+      LoggerService.instance.w('S2Arm launch: platform exception ${error.code}: ${error.message ?? ''}');
       return S2ArmLaunchOutcome.failure(error.code, error.message);
     } finally {
       _activePrepareProgress = null;
