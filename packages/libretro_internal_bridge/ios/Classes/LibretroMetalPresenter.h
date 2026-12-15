@@ -52,6 +52,10 @@ NS_ASSUME_NONNULL_BEGIN
                                                       BOOL flipped,
                                                       NSArray<NSValue *> *mappings);
 
+/// LiveDebug telemetry generation (0 when inactive). Enables non-blocking GPU & `presentedTime` capture
+/// only while an authorized LiveDebug lease is active.
+@property(atomic, assign) uint64_t telemetryGeneration;
+
 - (nullable instancetype)initWithLayer:(CAMetalLayer *)layer;
 
 @property(nonatomic, readonly) id<MTLDevice> device;

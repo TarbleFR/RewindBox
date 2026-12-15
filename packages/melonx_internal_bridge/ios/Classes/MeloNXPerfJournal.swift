@@ -1,5 +1,8 @@
 import Foundation
 import Darwin
+#if canImport(rewind_translation)
+import rewind_translation
+#endif
 
 // One "[MeloNX:perf]" line per second in MeloNX-performance.log while a game runs, to
 // compare a stutter report with the standalone app on the same scene.
@@ -152,6 +155,11 @@ final class MeloNXPerfJournal {
     private var totalLate: Int64 = 0, totalLateNs: Int64 = 0, totalSkipped: Int64 = 0
     private var totalStarved: Int64 = 0, totalStarvedNs: Int64 = 0
     private let profileOnlyWhenCool: Bool
+    private let liveTelemetryBackend: String
+    private let liveTelemetryTitleId: String
+    private let liveTelemetryTitleName: String
+    private let liveTelemetryEngineGeneration: Int64
+    private var liveTelemetryGeneration: UInt64 = 0
     private var hottest = 0
     // RewindBox (render path stall watch): when the last frame was presented (nil before the session's first one) and how
     // many of MeloNXStallWatch.frameStallStagesMs the current frame stall has reached.
@@ -164,11 +172,20 @@ final class MeloNXPerfJournal {
     private static var inputSource: (() -> String?)?
 
     init(path: String, context: [String:String] = [:], interval: Double = 1, lineLimit: Int = 1800,
-         profileOnlyWhenCool: Bool = false, fps: @escaping () -> [String: Any], presentation: @escaping () -> Presentation,
+         profileOnlyWhenCool: Bool = false,
+         liveTelemetryBackend: String = "vulkan_moltenvk",
+         liveTelemetryTitleId: String = "",
+         liveTelemetryTitleName: String = "",
+         liveTelemetryEngineGeneration: Int64 = 0,
+         fps: @escaping () -> [String: Any], presentation: @escaping () -> Presentation,
          audio: @escaping () -> [Int64]?, memory: @escaping () -> String? = { nil }) {
         self.path = path; self.interval = interval; self.lineLimit = lineLimit
         self.context = context
         self.profileOnlyWhenCool = profileOnlyWhenCool
+        self.liveTelemetryBackend = liveTelemetryBackend
+        self.liveTelemetryTitleId = liveTelemetryTitleId
+        self.liveTelemetryTitleName = liveTelemetryTitleName
+        self.liveTelemetryEngineGeneration = liveTelemetryEngineGeneration
         self.fps = fps; self.presentation = presentation; self.audio = audio; self.memory = memory
         self.stalls = MeloNXStallWatch(path:path, context:context)
         let heat = MeloNXDiagnosticHeat(profileOnlyWhenCool:profileOnlyWhenCool)
@@ -200,6 +217,20 @@ final class MeloNXPerfJournal {
             previousAudio = MeloNXEngineCallClass.interactive { audio() }
             for thread in Self.threads() { previousThreads[thread.id] = thread.cpuNs }
             if !previousThreads.isEmpty { threadWindow.mark(ProcessInfo.processInfo.systemUptime) }
+            #if canImport(rewind_translation)
+            if self.liveTelemetryGeneration == 0 {
+                let tid = self.liveTelemetryTitleId.isEmpty ? (self.context["title"] ?? "melonx") : self.liveTelemetryTitleId
+                let tname = self.liveTelemetryTitleName.isEmpty ? tid : self.liveTelemetryTitleName
+                self.liveTelemetryGeneration = RBLiveTelemetryBeginSession(
+                    "melonx",
+                    self.liveTelemetryBackend,
+                    tid,
+                    tname,
+                    "Switch/MeloNX-telemetry.jsonl",
+                    "game_fps,frame_time_ms,fifo_pct,pres_frames,acquire_wait_ms,dotnet_bgc_cpu_pct,cpu_pct,thermal,memory_footprint_mb"
+                )
+            }
+            #endif
             MeloNXStdioCapture.appendLine(MeloNXStdioCapture.contextualLine("[MeloNX:perf] begin: every \(interval) s, \(ProcessInfo.processInfo.activeProcessorCount) cores, audio counters \(previousAudio == nil ? "unavailable" : "available")",context:context), to:path, limit:Self.fileLimit)
             let source = DispatchSource.makeTimerSource(queue:queue)
             source.schedule(deadline:.now() + interval, repeating:interval, leeway:.milliseconds(100))
@@ -421,6 +452,12 @@ final class MeloNXPerfJournal {
             breakdown.stop()
             hot.stop()
             heat.stop()
+            #if canImport(rewind_translation)
+            if self.liveTelemetryGeneration != 0 {
+                RBLiveTelemetryEndSession(self.liveTelemetryGeneration)
+                self.liveTelemetryGeneration = 0
+            }
+            #endif
             MeloNXSessionExit.end(owner:markerOwner)
             guard let timer else { return }
             timer.cancel(); self.timer = nil
@@ -562,6 +599,46 @@ final class MeloNXPerfJournal {
         if isPaused { fields.append("paused") }
         lines += 1
         MeloNXStdioCapture.appendLine(MeloNXStdioCapture.contextualLine("[MeloNX:perf] " + fields.joined(separator:" "),context:context), to:path, limit:Self.fileLimit)
+        #if canImport(rewind_translation)
+        if liveTelemetryGeneration != 0 && RBLiveTelemetryIsCaptureActive("melonx") {
+            let bgcNs = busy.filter { $0.name.contains(".NET_BGC") || $0.name.contains("BGC") }
+                .reduce(UInt64(0)) { $0 &+ $1.ns }
+            var payload: [String: Any] = [
+                "backend": liveTelemetryBackend,
+                "generation": liveTelemetryEngineGeneration,
+                "mgd_call_ms": callMs,
+                "pres_frames": Int64(frames),
+                "max_gap_ms": shown.maxGapMs,
+                "over_20": Int64(over20),
+                "over_40": Int64(over40),
+                "over_50": Int64(over50),
+                "over_100": Int64(over100),
+                "acquire_wait_max_ms": shown.maxAcquireWaitMs,
+                "thermal": thermal,
+                "thermal_name": Self.thermal(thermal),
+                "low_power_mode": ProcessInfo.processInfo.isLowPowerModeEnabled,
+                "paused": isPaused
+            ]
+            if let rate = engine["gameFps"] as? Double { payload["fps"] = rate }
+            if let fms = engine["gameFrameTimeMs"] as? Double { payload["frame_time_ms"] = fms }
+            if let fifo = fifoPercent { payload["fifo_pct"] = fifo }
+            if !current.isEmpty && threadWindow.seconds != nil {
+                payload["cpu_pct"] = percent(total)
+                payload["dotnet_bgc_cpu_pct"] = percent(bgcNs)
+            }
+            if let text = footprint { payload["mem_summary"] = text }
+            if JSONSerialization.isValidJSONObject(payload),
+               let data = try? JSONSerialization.data(withJSONObject: payload, options: []),
+               let json = String(data: data, encoding: .utf8) {
+                RBLiveTelemetryEmitEvent(
+                    liveTelemetryGeneration,
+                    "telemetry_window",
+                    json,
+                    "moltenvk_device_counters"
+                )
+            }
+        }
+        #endif
         if lines == lineLimit {
             MeloNXStdioCapture.appendLine(MeloNXStdioCapture.contextualLine("[MeloNX:perf] limit: \(lineLimit) lines; only the end summary follows",context:context), to:path, limit:Self.fileLimit)
         }

@@ -265,6 +265,10 @@ typedef struct {
 
 @property(nonatomic, copy, readonly) NSArray<NSString *> *recentLog;
 
+/// LiveDebug v2 telemetry snapshot of core `retro_perf_interface` counters (when provided by the core)
+/// and host/bridge fallback counters (`retro_run`, video, audio, input), resetting interval deltas.
+- (NSDictionary<NSString *, id> *)snapshotTelemetryAndResetDeltas;
+
 @end
 
 NS_ASSUME_NONNULL_END

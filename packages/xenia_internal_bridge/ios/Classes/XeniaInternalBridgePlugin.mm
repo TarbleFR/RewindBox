@@ -23,8 +23,10 @@
 #import <QuartzCore/QuartzCore.h>
 #import <UIKit/UIKit.h>
 #import <dlfcn.h>
+#import <mach/mach.h>
 #include <fcntl.h>
 #include <malloc/malloc.h>
+#import <os/proc.h>
 #include <unistd.h>
 #include <atomic>
 #include <string>
@@ -210,6 +212,7 @@ static void XeniaEventCallback(void* /*context*/, uint64_t transaction,
 @property(nonatomic, strong, nullable) RBTranslationSessionHandle* translationSession;
 /// The Core's rumble of player 1 ("left,right", 0..65535): played on the pad.
 - (void)playVibration:(NSString*)speeds;
+- (void)startLiveTelemetryIfNeeded;
 @end
 
 // One pad of the RewindBox session (XInput bits, sticks Y up, triggers 0..1).
@@ -274,6 +277,11 @@ static XeniaPadState XeniaMergePads(const XeniaPadState& a, const XeniaPadState&
   id<CHHapticAdvancedPatternPlayer> _hapticPlayer;
   GCController* _hapticController;
   BOOL _hapticPlaying;
+  uint64_t _liveTelemetryGeneration;
+  uint64_t _lastTelemetryGuestFrames;
+  uint64_t _lastTelemetrySampleNs;
+  BOOL _telemetryFramesInit;
+  NSTimer* _liveTelemetryTimer;
 }
 
 - (BOOL)prefersStatusBarHidden { return YES; }
@@ -531,9 +539,19 @@ static XeniaPadState XeniaMergePads(const XeniaPadState& a, const XeniaPadState&
   }
 }
 
+- (void)dealloc {
+  [self stopInput];
+}
+
 - (void)stopInput {
   [_overlayTimer invalidate];
   _overlayTimer = nil;
+  [_liveTelemetryTimer invalidate];
+  _liveTelemetryTimer = nil;
+  if (_liveTelemetryGeneration != 0) {
+    RBLiveTelemetryEndSession(_liveTelemetryGeneration);
+    _liveTelemetryGeneration = 0;
+  }
   [_input invalidate];
   _input = nil;
   [_touch releaseAllInput];
@@ -545,6 +563,79 @@ static XeniaPadState XeniaMergePads(const XeniaPadState& a, const XeniaPadState&
   if (!self.api) return;
   self.api->set_buttons(0);
   self.api->set_axes(0, 0, 0, 0, 0, 0);
+}
+
+- (void)startLiveTelemetryIfNeeded {
+  if (_liveTelemetryGeneration != 0) return;
+  NSString* tid = self.touchGameKey.length ? self.touchGameKey : (self.gameTitle.length ? self.gameTitle : @"xenia");
+  _liveTelemetryGeneration = RBLiveTelemetryBeginSession(
+      @"xenia",
+      @"metal",
+      tid,
+      self.gameTitle ?: tid,
+      @"Xenia/Xenia-telemetry.jsonl",
+      @"guest_frames_delta,guest_fps,thermal,memory_footprint_mb");
+  _telemetryFramesInit = NO;
+  _lastTelemetryGuestFrames = 0;
+  _lastTelemetrySampleNs = 0;
+  __weak RBXeniaSessionController* weakSelf = self;
+  _liveTelemetryTimer = [NSTimer timerWithTimeInterval:1.0 repeats:YES block:^(NSTimer*) {
+    [weakSelf sampleLiveTelemetry];
+  }];
+  [NSRunLoop.mainRunLoop addTimer:_liveTelemetryTimer forMode:NSRunLoopCommonModes];
+}
+
+- (void)sampleLiveTelemetry {
+  if (_liveTelemetryGeneration == 0 || !RBLiveTelemetryIsCaptureActive(@"xenia")) return;
+  const NeoXeniaAPI* api = self.api;
+  if (!api || !api->get_stats || !self.owner.sessionRunning) return;
+
+  NeoXeniaStats stats = {};
+  stats.size = sizeof stats;
+  if (!api->get_stats(&stats)) return;
+
+  NSMutableDictionary<NSString*, id>* payload = [NSMutableDictionary dictionary];
+  if (_telemetryFramesInit) {
+    const uint64_t deltaFrames = stats.guest_frames >= _lastTelemetryGuestFrames
+        ? (stats.guest_frames - _lastTelemetryGuestFrames)
+        : stats.guest_frames;
+    payload[@"guest_frames_delta"] = @((unsigned long long)deltaFrames);
+    if (stats.sample_ns > _lastTelemetrySampleNs) {
+      const uint64_t deltaNs = stats.sample_ns - _lastTelemetrySampleNs;
+      if (deltaNs > 0) {
+        const double fps = (double)deltaFrames * 1e9 / (double)deltaNs;
+        payload[@"guest_fps"] = @(round(fps * 100.0) / 100.0);
+      }
+    }
+  }
+  _lastTelemetryGuestFrames = stats.guest_frames;
+  _lastTelemetrySampleNs = stats.sample_ns;
+  _telemetryFramesInit = YES;
+
+  task_vm_info_data_t vmInfo = {0};
+  mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+  double footprintMB = 0.0;
+  if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vmInfo, &count) == KERN_SUCCESS) {
+    footprintMB = (double)vmInfo.phys_footprint / (1024.0 * 1024.0);
+  }
+  const double availMB = (double)os_proc_available_memory() / (1024.0 * 1024.0);
+  payload[@"title_id"] = self.touchGameKey.length ? self.touchGameKey : (self.gameTitle ?: @"xenia");
+  payload[@"phys_footprint_mb"] = @(round(footprintMB * 10.0) / 10.0);
+  payload[@"available_mem_mb"] = @(round(availMB * 10.0) / 10.0);
+  payload[@"thermal_state"] = @(NSProcessInfo.processInfo.thermalState);
+  payload[@"low_power"] = @(NSProcessInfo.processInfo.isLowPowerModeEnabled);
+
+  if ([NSJSONSerialization isValidJSONObject:payload]) {
+    NSData* data = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
+    NSString* jsonStr = data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
+    if (jsonStr.length) {
+      RBLiveTelemetryEmitEvent(
+          _liveTelemetryGeneration,
+          @"telemetry_window",
+          jsonStr,
+          @"gpu_ms,pso_compiles,drawable_wait_ms,shader_jit_ms");
+    }
+  }
 }
 
 // X_INPUT_GAMEPAD_* (xenia/hid/input.h).
@@ -1017,6 +1108,7 @@ static XeniaPadState XeniaMergePads(const XeniaPadState& a, const XeniaPadState&
           result(@{@"success" : @YES});
           [self.channel invokeMethod:@"sessionEvent" arguments:@{@"event" : @"launched"}];
           [self applyPause];  // the app may have gone to the background during boot
+          [self.session startLiveTelemetryIfNeeded];
         }
       });
     });

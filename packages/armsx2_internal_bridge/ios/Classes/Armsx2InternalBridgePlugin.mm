@@ -18,12 +18,15 @@
 // external_display pod (docs/external-display-universal.md § 5, row ARMSX2).
 #import <external_display/NeoExternalDisplayCoordinator.h>
 
+#import <CommonCrypto/CommonDigest.h>
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #import <UIKit/UIKit.h>
 #import <dlfcn.h>
+#import <mach/mach.h>
 #import <malloc/malloc.h>
 #import <os/lock.h>
+#import <os/proc.h>
 #include <cmath>
 
 static NSString* const kARMSX2Channel = @"neostation/armsx2_internal";
@@ -110,6 +113,55 @@ static NSString* ARMSX2ThermalBadgeText(NSProcessInfoThermalState state, NSStrin
   NSArray<NSString*>* labels = table[lang] ?: table[@"en"];
   const NSInteger clamped = (NSInteger)state < 0 ? 0 : ((NSInteger)state > 3 ? 3 : (NSInteger)state);
   return [NSString stringWithFormat:@"  Therm: %@  ", labels[(NSUInteger)clamped]];
+}
+
+static NSString* ARMSX2ExtractDiscIdentity(NSString* gamePath, BOOL biosBoot) {
+  if (biosBoot || !gamePath.length) return @"PS2_BIOS";
+  NSFileHandle* fh = [NSFileHandle fileHandleForReadingAtPath:gamePath];
+  if (fh) {
+    NSData* head = [fh readDataOfLength:1024 * 1024];
+    unsigned long long fileSize = 0;
+    NSDictionary* attrs = [NSFileManager.defaultManager attributesOfItemAtPath:gamePath error:nil];
+    if (attrs[NSFileSize]) fileSize = [attrs[NSFileSize] unsignedLongLongValue];
+    [fh closeFile];
+    if (head.length > 0) {
+      NSString* ascii = [[NSString alloc] initWithData:head encoding:NSISOLatin1StringEncoding];
+      if (ascii.length) {
+        NSRegularExpression* rx = [NSRegularExpression
+            regularExpressionWithPattern:@"cdrom0:\\\\?([A-Z]{4}_[0-9]{3}\\.[0-9]{2})"
+                                 options:NSRegularExpressionCaseInsensitive
+                                   error:nil];
+        NSTextCheckingResult* match = [rx firstMatchInString:ascii options:0 range:NSMakeRange(0, ascii.length)];
+        if (match && match.numberOfRanges > 1) {
+          return [[ascii substringWithRange:[match rangeAtIndex:1]] uppercaseString];
+        }
+      }
+      NSData* sample = head.length > 65536 ? [head subdataWithRange:NSMakeRange(0, 65536)] : head;
+      uint8_t digest[CC_SHA256_DIGEST_LENGTH] = {0};
+      CC_SHA256(sample.bytes, (CC_LONG)sample.length, digest);
+      NSMutableString* hex = [NSMutableString stringWithCapacity:16];
+      for (int i = 0; i < 8; ++i) [hex appendFormat:@"%02X", digest[i]];
+      return [NSString stringWithFormat:@"PS2-%@-%llu", hex, fileSize];
+    }
+  }
+  return gamePath.lastPathComponent ?: @"armsx2";
+}
+
+static NSString* ARMSX2BackendFromSettings(const NeoARMSX2API* api) {
+  if (!api || !api->get_graphics_settings_json) return @"metal";
+  std::vector<char> json(65536);
+  if (!api->get_graphics_settings_json(json.data(), json.size())) return @"metal";
+  NSData* data = [[NSString stringWithUTF8String:json.data()] dataUsingEncoding:NSUTF8StringEncoding];
+  id decoded = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+  if (![decoded isKindOfClass:NSDictionary.class]) return @"metal";
+  NSNumber* renderer = [decoded[@"activeRenderer"] isKindOfClass:NSNumber.class]
+      ? decoded[@"activeRenderer"]
+      : ([decoded[@"configuredRenderer"] isKindOfClass:NSNumber.class] ? decoded[@"configuredRenderer"] : nil);
+  if (!renderer) return @"metal";
+  const NSInteger val = renderer.integerValue;
+  if (val == NEO_ARMSX2_RENDERER_VULKAN) return @"vulkan_moltenvk";
+  if (val == NEO_ARMSX2_RENDERER_SOFTWARE) return @"software";
+  return @"metal";
 }
 
 static UIColor* ARMSX2ThermalBadgeColor(NSProcessInfoThermalState state) {
@@ -522,6 +574,8 @@ static UIColor* ARMSX2ThermalBadgeColor(NSProcessInfoThermalState state) {
 @property(nonatomic, assign) NSUInteger achievementPrefetchGameID;
 @property(nonatomic, assign) BOOL achievementPrefetchPending;
 @property(atomic, copy) NSDictionary* achievementConfiguration;
+@property(atomic, assign) uint64_t liveTelemetryGeneration;
+@property(atomic, strong, nullable) dispatch_source_t liveTelemetryTimer;
 @end
 
 @implementation Armsx2InternalBridgePlugin {
@@ -837,6 +891,7 @@ static UIColor* ARMSX2ThermalBadgeColor(NSProcessInfoThermalState state) {
     return;
   }
   [self detachExternalDisplayFromController:self.gameController];
+  [self stopLiveTelemetry];
   dispatch_async(_runtimeQueue, ^{
     if (self.stopInProgress) {
       dispatch_async(dispatch_get_main_queue(), ^{
@@ -933,6 +988,7 @@ static UIColor* ARMSX2ThermalBadgeColor(NSProcessInfoThermalState state) {
 }
 
 - (void)failTransaction:(NSString*)message result:(FlutterResult)result {
+  [self stopLiveTelemetry];
   BOOL stopped = YES;
   if (self.api) {
     char ignored[256] = {};
@@ -1820,6 +1876,11 @@ static UIColor* ARMSX2ThermalBadgeColor(NSProcessInfoThermalState state) {
 
     self.operationBusy = NO;
     if (kind == NEO_ARMSX2_BOOT_DISC) [self.textures recordBootForAPI:self.api gamePath:gamePath dataPath:dataPath];
+    NSString* telBackend = ARMSX2BackendFromSettings(self.api);
+    NSString* telTitleId = ARMSX2ExtractDiscIdentity(gamePath, biosBoot);
+    [self startLiveTelemetryWithTitleId:telTitleId
+                              titleName:controller.title ?: telTitleId
+                                backend:telBackend];
     NSNumber* bootOverlay = nil;
     if (self.api->get_graphics_assets_json) {
       std::vector<char> assetJSON(2 * 1024 * 1024);
@@ -1853,6 +1914,71 @@ static UIColor* ARMSX2ThermalBadgeColor(NSProcessInfoThermalState state) {
       });
     });
   });
+}
+
+- (void)startLiveTelemetryWithTitleId:(NSString*)titleId
+                              titleName:(NSString*)titleName
+                                backend:(NSString*)backend {
+  [self stopLiveTelemetry];
+  self.liveTelemetryGeneration = RBLiveTelemetryBeginSession(
+      @"armsx2",
+      backend ?: @"metal",
+      titleId ?: @"armsx2",
+      titleName ?: @"ARMSX2",
+      @"PS2/ARMSX2-telemetry.jsonl",
+      @"renderer,upscale,aspect,thermal,memory_footprint_mb");
+  dispatch_source_t t = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, _runtimeQueue);
+  self.liveTelemetryTimer = t;
+  dispatch_source_set_timer(t, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC),
+                            NSEC_PER_SEC, (uint64_t)(0.1 * NSEC_PER_SEC));
+  __weak Armsx2InternalBridgePlugin* weakSelf = self;
+  NSString* backendCopy = [backend copy] ?: @"metal";
+  NSString* titleCopy = [titleId copy] ?: @"armsx2";
+  dispatch_source_set_event_handler(t, ^{
+    Armsx2InternalBridgePlugin* strongSelf = weakSelf;
+    if (!strongSelf || strongSelf.stopInProgress || !strongSelf.gameController) return;
+    if (strongSelf.liveTelemetryGeneration == 0 || !RBLiveTelemetryIsCaptureActive(@"armsx2")) return;
+
+    task_vm_info_data_t vmInfo = {0};
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    double footprintMB = 0.0;
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vmInfo, &count) == KERN_SUCCESS) {
+      footprintMB = (double)vmInfo.phys_footprint / (1024.0 * 1024.0);
+    }
+    const double availMB = (double)os_proc_available_memory() / (1024.0 * 1024.0);
+    Armsx2GameViewController* owner = strongSelf.gameController;
+    NSDictionary* payload = @{
+      @"title_id": titleCopy,
+      @"renderer": backendCopy,
+      @"upscale_multiplier": @(owner.upscaleMultiplier),
+      @"aspect_ratio": @(owner.aspectRatio),
+      @"phys_footprint_mb": @(round(footprintMB * 10.0) / 10.0),
+      @"available_mem_mb": @(round(availMB * 10.0) / 10.0),
+      @"thermal_state": @(NSProcessInfo.processInfo.thermalState),
+      @"low_power": @(NSProcessInfo.processInfo.isLowPowerModeEnabled),
+    };
+    if ([NSJSONSerialization isValidJSONObject:payload]) {
+      NSData* data = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
+      NSString* jsonStr = data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
+      if (jsonStr.length) {
+        RBLiveTelemetryEmitEvent(
+            strongSelf.liveTelemetryGeneration,
+            @"telemetry_window",
+            jsonStr,
+            @"ee_fps,gs_gpu_ms,vu_ms,internal_frame_times,pso_compiles");
+      }
+    }
+  });
+  dispatch_resume(t);
+}
+
+- (void)stopLiveTelemetry {
+  dispatch_source_t t = self.liveTelemetryTimer;
+  self.liveTelemetryTimer = nil;
+  if (t) dispatch_source_cancel(t);
+  uint64_t gen = self.liveTelemetryGeneration;
+  self.liveTelemetryGeneration = 0;
+  if (gen != 0) RBLiveTelemetryEndSession(gen);
 }
 
 @end

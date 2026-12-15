@@ -145,6 +145,10 @@ typedef void (^LibretroVulkanTextureHandler)(id<MTLTexture> texture, unsigned wi
 - (void)waitIdle;
 - (void)teardown;
 
+/// Queries MoltenVK 1.2.8 performance statistics (strictly size-checked via `vkGetPerformanceStatisticsMVK`
+/// and gated on active Vulkan path). Returns `available: NO` with reason when unavailable or inactive.
+- (NSDictionary<NSString *, id> *)snapshotMoltenVKPerformanceStats;
+
 @end
 
 NS_ASSUME_NONNULL_END

@@ -318,6 +318,10 @@ final class MeloNXMetalSessionViewController: UIViewController {
         let layer = surface.metalLayer
         let journal = MeloNXPerfJournal(path:path,context:MeloNXStdioCapture.context(generation:generation),
             profileOnlyWhenCool:isHogwarts && MeloNXLiveCapture.preferred.isEmpty,
+            liveTelemetryBackend:runtime.moltenVk == 1 ? "vulkan_moltenvk_standalone" : "vulkan_moltenvk",
+            liveTelemetryTitleId:titleID ?? game.deletingPathExtension().lastPathComponent,
+            liveTelemetryTitleName:game.deletingPathExtension().lastPathComponent,
+            liveTelemetryEngineGeneration:generation,
             fps:{ runtime.performanceSnapshot(generation:generation) },
             presentation:{ layer.presentation() },
             audio:{ runtime.audioPacing() },

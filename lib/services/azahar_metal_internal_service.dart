@@ -546,6 +546,7 @@ abstract final class AzaharMetalInternalService {
     try {
       final res = await AzaharMetalInternalBridge.launch(<String, Object?>{
         'romPath': p.normalize(romPath),
+        'gameTitle': game.name,
         'userDir': userDir.path,
         'cacheDir': cacheDir.path,
         'statesDir': statesDir.path,

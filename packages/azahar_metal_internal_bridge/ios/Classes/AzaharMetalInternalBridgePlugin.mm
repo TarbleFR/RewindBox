@@ -25,6 +25,171 @@
 #include <cstdlib>
 #include <dlfcn.h>
 #include <mach/mach.h>
+#include <CommonCrypto/CommonDigest.h>
+
+// Runtime-resolved C telemetry bridge (zero podspec dependency change on Azahar).
+typedef bool (*RBLiveTelActiveFn)(const char*);
+typedef uint64_t (*RBLiveTelBeginFn)(const char*, const char*, const char*, const char*, const char*, const char*);
+typedef void (*RBLiveTelUpdateFn)(uint64_t, const char*, const char*, const char*, const char*);
+typedef void (*RBLiveTelEmitFn)(uint64_t, const char*, const char*, const char*);
+typedef void (*RBLiveTelEndFn)(uint64_t);
+
+struct RBAzaharLiveTelemetryFns {
+    RBLiveTelActiveFn isActive = nullptr;
+    RBLiveTelBeginFn beginSession = nullptr;
+    RBLiveTelUpdateFn updateContext = nullptr;
+    RBLiveTelEmitFn emitEvent = nullptr;
+    RBLiveTelEndFn endSession = nullptr;
+};
+
+static const RBAzaharLiveTelemetryFns& AzaharLiveTelemetryFns(void) {
+    static RBAzaharLiveTelemetryFns fns;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        fns.isActive = reinterpret_cast<RBLiveTelActiveFn>(dlsym(RTLD_DEFAULT, "RBLiveTelemetryC_IsCaptureActive"));
+        fns.beginSession = reinterpret_cast<RBLiveTelBeginFn>(dlsym(RTLD_DEFAULT, "RBLiveTelemetryC_BeginSession"));
+        fns.updateContext = reinterpret_cast<RBLiveTelUpdateFn>(dlsym(RTLD_DEFAULT, "RBLiveTelemetryC_UpdateContext"));
+        fns.emitEvent = reinterpret_cast<RBLiveTelEmitFn>(dlsym(RTLD_DEFAULT, "RBLiveTelemetryC_EmitEvent"));
+        fns.endSession = reinterpret_cast<RBLiveTelEndFn>(dlsym(RTLD_DEFAULT, "RBLiveTelemetryC_EndSession"));
+    });
+    return fns;
+}
+
+static NSDictionary<NSString*, NSString*>* AzaharExtractRomIdentity(NSString* romPath) {
+    NSString* titleId = @"";
+    NSString* productCode = @"";
+    NSString* source = @"sha256_fallback";
+    NSString* headerSha = @"";
+
+    NSFileHandle* fh = romPath.length ? [NSFileHandle fileHandleForReadingAtPath:romPath] : nil;
+    if (fh) {
+        NSData* head = [fh readDataOfLength:65536];
+        const unsigned long long fileSize = [[NSFileManager.defaultManager attributesOfItemAtPath:romPath error:nil] fileSize];
+        if (head.length > 0) {
+            unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+            CC_SHA256(head.bytes, (CC_LONG)head.length, digest);
+            NSMutableString* hex = [NSMutableString stringWithCapacity:CC_SHA256_DIGEST_LENGTH * 2];
+            for (int i = 0; i < CC_SHA256_DIGEST_LENGTH; ++i) {
+                [hex appendFormat:@"%02x", digest[i]];
+            }
+            headerSha = [hex copy];
+        }
+
+        const uint8_t* bytes = static_cast<const uint8_t*>(head.bytes);
+        const NSUInteger len = head.length;
+        auto readU32LE = [&](NSUInteger off) -> uint32_t {
+            if (off + 4 > len) return 0;
+            return (uint32_t)bytes[off] | ((uint32_t)bytes[off + 1] << 8) |
+                   ((uint32_t)bytes[off + 2] << 16) | ((uint32_t)bytes[off + 3] << 24);
+        };
+        auto readU64LE = [&](const uint8_t* p) -> uint64_t {
+            uint64_t v = 0;
+            for (int i = 0; i < 8; ++i) v |= ((uint64_t)p[i] << (i * 8));
+            return v;
+        };
+        auto readU64BE = [&](const uint8_t* p) -> uint64_t {
+            uint64_t v = 0;
+            for (int i = 0; i < 8; ++i) v = (v << 8) | (uint64_t)p[i];
+            return v;
+        };
+
+        // 1. NCSD (.3ds / .cci) -> Partition 0 NCCH -> ProgramID & ProductCode
+        if (len >= 0x200 && memcmp(bytes + 0x100, "NCSD", 4) == 0) {
+            const uint64_t p0Offset = (uint64_t)readU32LE(0x120) * 0x200ULL;
+            uint8_t ncchBuf[0x200] = {0};
+            BOOL haveNcch = NO;
+            if (p0Offset + 0x200 <= len) {
+                memcpy(ncchBuf, bytes + p0Offset, 0x200);
+                haveNcch = YES;
+            } else if (p0Offset > 0) {
+                @try {
+                    [fh seekToFileOffset:p0Offset];
+                    NSData* part = [fh readDataOfLength:0x200];
+                    if (part.length >= 0x200) {
+                        memcpy(ncchBuf, part.bytes, 0x200);
+                        haveNcch = YES;
+                    }
+                } @catch (NSException*) {}
+            }
+            if (haveNcch && memcmp(ncchBuf + 0x100, "NCCH", 4) == 0) {
+                const uint64_t progId = readU64LE(ncchBuf + 0x118);
+                if (progId != 0) {
+                    titleId = [NSString stringWithFormat:@"%016llX", (unsigned long long)progId];
+                    source = @"ncsd_ncch";
+                }
+                char pc[17] = {0};
+                memcpy(pc, ncchBuf + 0x150, 16);
+                NSString* rawPc = [[NSString alloc] initWithBytes:pc length:strnlen(pc, 16) encoding:NSASCIIStringEncoding];
+                if (rawPc.length > 0) productCode = [rawPc stringByTrimmingCharactersInSet:NSCharacterSet.controlCharacterSet];
+            }
+        }
+        // 2. Direct NCCH (.cxi / .cfa / .app)
+        else if (len >= 0x200 && memcmp(bytes + 0x100, "NCCH", 4) == 0) {
+            const uint64_t progId = readU64LE(bytes + 0x118);
+            if (progId != 0) {
+                titleId = [NSString stringWithFormat:@"%016llX", (unsigned long long)progId];
+                source = @"ncch";
+            }
+            char pc[17] = {0};
+            memcpy(pc, bytes + 0x150, 16);
+            NSString* rawPc = [[NSString alloc] initWithBytes:pc length:strnlen(pc, 16) encoding:NSASCIIStringEncoding];
+            if (rawPc.length > 0) productCode = [rawPc stringByTrimmingCharactersInSet:NSCharacterSet.controlCharacterSet];
+        }
+        // 3. CIA header -> Cert -> Ticket -> TMD TitleID
+        else if ([[romPath pathExtension].lowercaseString isEqualToString:@"cia"] && len >= 0x2040) {
+            const uint32_t hdrSize = readU32LE(0x00);
+            const uint32_t certSize = readU32LE(0x08);
+            const uint32_t tikSize = readU32LE(0x0C);
+            const uint32_t tmdSize = readU32LE(0x10);
+            auto align64 = [](uint64_t v) -> uint64_t { return (v + 63ULL) & ~63ULL; };
+            if (hdrSize == 0x2020 && tmdSize >= 0x18C) {
+                const uint64_t tmdOff = align64(hdrSize) + align64(certSize) + align64(tikSize);
+                uint8_t tmdBuf[0x200] = {0};
+                BOOL haveTmd = NO;
+                if (tmdOff + 0x200 <= len) {
+                    memcpy(tmdBuf, bytes + tmdOff, 0x200);
+                    haveTmd = YES;
+                } else {
+                    @try {
+                        [fh seekToFileOffset:tmdOff];
+                        NSData* tmdData = [fh readDataOfLength:0x200];
+                        if (tmdData.length >= 0x190) {
+                            memcpy(tmdBuf, tmdData.bytes, 0x200);
+                            haveTmd = YES;
+                        }
+                    } @catch (NSException*) {}
+                }
+                if (haveTmd) {
+                    const uint32_t sigType =
+                        ((uint32_t)tmdBuf[0] << 24) | ((uint32_t)tmdBuf[1] << 16) |
+                        ((uint32_t)tmdBuf[2] << 8) | (uint32_t)tmdBuf[3];
+                    NSUInteger sigSize = 0;
+                    if (sigType == 0x010004) sigSize = 0x140;      // RSA-2048 SHA256 (0x100 + 0x40 pad)
+                    else if (sigType == 0x010003) sigSize = 0x240; // RSA-4096 SHA256
+                    else if (sigType == 0x010005) sigSize = 0x80;  // ECDSA SHA256
+                    if (sigSize > 0 && sigSize + 0x54 <= 0x200) {
+                        const uint64_t tid = readU64BE(tmdBuf + sigSize + 0x4C);
+                        if (tid != 0) {
+                            titleId = [NSString stringWithFormat:@"%016llX", (unsigned long long)tid];
+                            source = @"cia_tmd";
+                        }
+                    }
+                }
+            }
+        }
+        [fh closeFile];
+        if (titleId.length == 0 && headerSha.length >= 16) {
+            titleId = [NSString stringWithFormat:@"3DS-%@-%llu",
+                       [[headerSha substringToIndex:12] uppercaseString], fileSize];
+        }
+    }
+    return @{
+        @"titleId": titleId ?: @"unknown",
+        @"productCode": productCode ?: @"",
+        @"source": source ?: @"unknown",
+        @"headerSha256": headerSha ?: @"",
+    };
+}
 
 // ============================================================================
 // Lazy Framework Loader
@@ -1140,6 +1305,10 @@ static UIColor* AzaharMetalFpsColor(double fps) {
 @property(nonatomic, copy) void (^onSessionEnded)(NSString* reason);
 @property(nonatomic, copy, nullable) void (^onSettingsChanged)(NSDictionary<NSString*, id>* payload);
 @property(nonatomic, copy, nullable) NSString* romPath;
+@property(nonatomic, copy, nullable) NSString* romTitle;
+@property(nonatomic, copy, nullable) NSString* verifiedTitleId;
+@property(nonatomic, copy, nullable) NSString* verifiedProductCode;
+@property(nonatomic, copy, nullable) NSString* verifiedTitleSource;
 @property(nonatomic, copy, nullable) NSString* statesDir;
 @property(nonatomic, assign) uint32_t resolutionScale;
 @property(nonatomic, assign) uint32_t layoutMode;
@@ -1183,6 +1352,8 @@ static UIColor* AzaharMetalFpsColor(double fps) {
     NSMapTable<GCController*, id>* _savedExtendedHandlers;
     UIWindow* _externalWindow;
     CAMetalLayer* _externalLayer;
+    uint64_t _liveTelemetryGen;
+    NSUInteger _liveTelemetryTick;
 }
 
 - (instancetype)initWithCoreAPI:(const NeoAzaharMetalAPI*)api renderView:(UIView*)renderView {
@@ -1687,6 +1858,11 @@ static UIColor* AzaharMetalFpsColor(double fps) {
 - (void)onAppWillTerminate:(NSNotification*)note {
     (void)note;
     if (_closed.exchange(true, std::memory_order_acq_rel) || !_api) return;
+    if (_liveTelemetryGen != 0) {
+        const auto& fns = AzaharLiveTelemetryFns();
+        if (fns.endSession) fns.endSession(_liveTelemetryGen);
+        _liveTelemetryGen = 0;
+    }
     if (_api->set_paused) {
         _api->set_paused(1);
     }
@@ -1702,13 +1878,91 @@ static UIColor* AzaharMetalFpsColor(double fps) {
     }
 }
 
+- (void)beginLiveTelemetryWithIdentity:(NSDictionary<NSString*, NSString*>*)identity
+                                  cpuMode:(NSString*)cpuMode {
+    const auto& fns = AzaharLiveTelemetryFns();
+    if (!fns.beginSession) return;
+    NSString* tid = identity[@"titleId"] ?: @"";
+    if (tid.length == 0) tid = @"unknown";
+    self.verifiedTitleId = tid;
+    self.verifiedProductCode = identity[@"productCode"] ?: @"";
+    self.verifiedTitleSource = identity[@"source"] ?: @"";
+    NSString* name = self.romTitle.length > 0 ? self.romTitle : (self.romPath.lastPathComponent ?: @"3DS");
+    _liveTelemetryGen = fns.beginSession(
+        "azahar",
+        "metal",
+        tid.UTF8String,
+        name.UTF8String,
+        "Nintendo3DS/AzaharMetal/livedebug-telemetry.jsonl",
+        "title_id,cpu_mode,scale,pso,gpu_ms,cpu_ms,passes,draws");
+    if (_liveTelemetryGen != 0 && fns.emitEvent) {
+        NSDictionary* ctx = @{
+            @"title_id": tid,
+            @"product_code": self.verifiedProductCode ?: @"",
+            @"title_source": self.verifiedTitleSource ?: @"",
+            @"rom_header_sha256": identity[@"headerSha256"] ?: @"",
+            @"title_name": name,
+            @"cpu_mode": cpuMode ?: @"unknown",
+            @"resolution_scale": @(self.resolutionScale),
+        };
+        NSData* d = [NSJSONSerialization dataWithJSONObject:ctx options:NSJSONWritingSortedKeys error:nil];
+        NSString* js = d ? [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] : @"{}";
+        fns.emitEvent(_liveTelemetryGen, "capture_context", js.UTF8String, "");
+    }
+}
+
 - (void)refreshHud {
-    if (_closed.load(std::memory_order_acquire) || _perfOverlay.hidden || !_api || !_api->get_stats)
+    if (_closed.load(std::memory_order_acquire) || !_api || !_api->get_stats)
         return;
+    const auto& fns = AzaharLiveTelemetryFns();
+    const BOOL captureActive = (_liveTelemetryGen != 0 && fns.isActive && fns.isActive("azahar"));
+    const BOOL wantOverlay = !_perfOverlay.hidden;
+    const BOOL wantTelemetry = captureActive && ((++_liveTelemetryTick % 2) == 0);
+    if (!wantOverlay && !wantTelemetry) return;
+
     NeoAzaharMetalStats st{};
     st.size = sizeof(NeoAzaharMetalStats);
-    if (_api->get_stats(&st)) {
+    if (!_api->get_stats(&st)) return;
+
+    if (wantOverlay) {
         [_perfOverlay updateWithStats:&st];
+    }
+    if (wantTelemetry && fns.emitEvent) {
+        NSString* cpuMode = (st.flags & NEO_N3DS_STAT_DYNARMIC_ACTIVE) ? @"dynarmic"
+            : ((st.flags & NEO_N3DS_STAT_FASTINTERP_ACTIVE) ? @"fastinterp" : @"interpreter");
+        NSDictionary* payload = @{
+            @"title_id": self.verifiedTitleId ?: @"",
+            @"product_code": self.verifiedProductCode ?: @"",
+            @"title_source": self.verifiedTitleSource ?: @"",
+            @"native_fps": @(round(st.native_fps * 100.0) / 100.0),
+            @"system_fps": @(round(st.system_fps * 100.0) / 100.0),
+            @"presented_fps": @(round(st.presented_fps * 100.0) / 100.0),
+            @"emu_speed_pct": @(round(st.emu_speed_pct * 10.0) / 10.0),
+            @"frametime_p50_ms": @(round(st.frame_p50_ms * 1000.0) / 1000.0),
+            @"frametime_p95_ms": @(round(st.frame_p95_ms * 1000.0) / 1000.0),
+            @"frametime_p99_ms": @(round(st.frame_p99_ms * 1000.0) / 1000.0),
+            @"cpu_ms": @(round(st.cpu_ms * 1000.0) / 1000.0),
+            @"gpu_ms": @(round(st.gpu_ms * 1000.0) / 1000.0),
+            @"ram_mb": @(round(st.ram_mb * 10.0) / 10.0),
+            @"thermal_state": @(st.thermal_state),
+            @"cpu_mode": cpuMode,
+            @"resolution_scale": @(st.resolution_scale),
+            @"metal4": @((st.flags & NEO_N3DS_STAT_METAL4_ACTIVE) != 0),
+            @"render_passes": @(st.render_passes),
+            @"draw_calls": @(st.draw_calls),
+            @"sync_waits": @(st.sync_waits),
+            @"pso_hits": @(st.pso_hits),
+            @"pso_compiles": @(st.pso_compiles),
+            @"binary_archive_hits": @(st.binary_archive_hits),
+            @"duplicate_frames": @(st.duplicate_frames),
+            @"jit_cpu_blocks": @(st.jit_cpu_blocks),
+            @"jit_shader_blocks": @(st.jit_shader_blocks),
+        };
+        NSData* d = [NSJSONSerialization dataWithJSONObject:payload options:NSJSONWritingSortedKeys error:nil];
+        NSString* js = d ? [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] : nil;
+        if (js.length > 0) {
+            fns.emitEvent(_liveTelemetryGen, "telemetry_window", js.UTF8String, "moltenvk,libretro_perf");
+        }
     }
 }
 
@@ -2142,6 +2396,11 @@ static UIColor* AzaharMetalFpsColor(double fps) {
 
 - (void)closeSessionWithReason:(NSString*)reason {
     if (_closed.exchange(true, std::memory_order_acq_rel)) return;
+    if (_liveTelemetryGen != 0) {
+        const auto& fns = AzaharLiveTelemetryFns();
+        if (fns.endSession) fns.endSession(_liveTelemetryGen);
+        _liveTelemetryGen = 0;
+    }
     _menuOpen.store(false, std::memory_order_release);
     _menuNav = nil;
     _menuVC = nil;
@@ -2410,6 +2669,7 @@ static void CoreEventTrampoline(void* context, uint64_t tx, const char* name, co
             [[RBAzaharMetalSessionViewController alloc] initWithCoreAPI:gCoreAPI
                                                              renderView:renderView];
         vc.romPath = romPath;
+        vc.romTitle = [args[@"gameTitle"] isKindOfClass:NSString.class] ? args[@"gameTitle"] : nil;
         vc.statesDir = statesDir;
         vc.resolutionScale = cfg.resolution_scale;
         vc.layoutMode = cfg.layout_mode;
@@ -2520,6 +2780,8 @@ static void CoreEventTrampoline(void* context, uint64_t tx, const char* name, co
                                                   return;
                                               }
                                               [vc activateSessionInput];
+                                              [vc beginLiveTelemetryWithIdentity:AzaharExtractRomIdentity(romCopy)
+                                                                         cpuMode:cpuModeStr];
                                               result(@{
                                                   @"success" : @YES,
                                                   @"jitActive" : @(realJitActive),

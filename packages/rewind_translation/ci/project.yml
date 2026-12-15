@@ -32,6 +32,7 @@ targets:
       - sdk: CoreVideo.framework
       - sdk: QuartzCore.framework
       - sdk: CryptoKit.framework
+      - sdk: MetricKit.framework
       - sdk: libsqlite3.tbd
   RewindTranslationPluginCompile:
     type: framework
@@ -58,6 +59,7 @@ targets:
       - sdk: CoreVideo.framework
       - sdk: QuartzCore.framework
       - sdk: CryptoKit.framework
+      - sdk: MetricKit.framework
       - sdk: libsqlite3.tbd
   RewindTranslationTests:
     type: bundle.unit-test

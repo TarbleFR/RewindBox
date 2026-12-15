@@ -1029,6 +1029,10 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
     NSMapTable<GCController*, id>* _savedHandlers;
     CHHapticEngine* _hapticEngine;
     NSMutableArray<NSMutableDictionary<NSString*, id>*>* _cheats;
+    uint64_t _liveTelemetryGen;
+    NSUInteger _liveTelemetryTick;
+    NSString* _discSerial;
+    NSString* _discTitle;
 #if RB_BEETLE_METAL_HAVE_SLANG
     NeoSlangChain* _slangChain;
 #endif
@@ -1099,8 +1103,26 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
             if (titleBuf[0] != '\0')  discTitle = [NSString stringWithUTF8String:titleBuf];
         }
     }
+    if (serialBuf[0] != '\0') _discSerial = [discSerial copy];
+    if (titleBuf[0] != '\0') _discTitle = [discTitle copy];
     _autoRightStickProfile = RBBMResolveAutoRightStickProfile(
         self.gameTitle, self.gameStem, self.romPath.lastPathComponent, discSerial, discTitle);
+    if (_liveTelemetryGen == 0) {
+        _liveTelemetryGen = RBLiveTelemetryBeginSession(
+            @"beetle_metal",
+            @"metal",
+            discSerial.length ? discSerial : [self translationGameId],
+            discTitle.length ? discTitle : [self translationGameTitle],
+            @"PS1/BeetleMetal/livedebug-telemetry.jsonl",
+            @"effective_scale,vram,duplicates,pad_err,pso,gpu_ms,cpu_ms");
+    } else {
+        RBLiveTelemetryUpdateContext(
+            _liveTelemetryGen,
+            @"metal",
+            discSerial.length ? discSerial : [self translationGameId],
+            discTitle.length ? discTitle : [self translationGameTitle],
+            @"effective_scale,vram,duplicates,pad_err,pso,gpu_ms,cpu_ms");
+    }
 }
 
 - (void)viewDidLoad {
@@ -2039,9 +2061,61 @@ static UIColor* BeetleMetalThermalColor(int32_t thermalState) {
 }
 
 - (void)refreshHud {
-    if (_hudLabel.hidden || !self.api || !self.instance) return;
+    if (!self.api || !self.instance) return;
+    const BOOL wantOverlay = !_hudLabel.hidden;
+    const BOOL wantTelemetry = (_liveTelemetryGen != 0 && RBLiveTelemetryIsCaptureActive(@"beetle_metal") && ((++_liveTelemetryTick % 2) == 0));
+    if (!wantOverlay && !wantTelemetry) return;
+
     NeoBeetleMetalMetrics m{};
     self.api->get_metrics(self.instance, &m);
+    if (wantTelemetry) {
+        NeoBeetleMetalPortInfo p0{};
+        p0.struct_size = sizeof(p0);
+        uint32_t padErr = 0;
+        if ([self queryPortInfo:0 outInfo:&p0]) {
+            padErr = p0.sio_unhandled_cmds;
+        }
+        const uint32_t effScale = (m.internal_height > 0) ? ((m.internal_height + 120u) / 240u) * 100u : 0;
+        NSDictionary* payload = @{
+            @"disc_serial": _discSerial ?: @"",
+            @"disc_title": _discTitle ?: @"",
+            @"requested_scale_x100": @(self.graphicsConfig.resolution_scale_x100),
+            @"effective_scale_x100": @(effScale),
+            @"internal_width": @(m.internal_width),
+            @"internal_height": @(m.internal_height),
+            @"output_width": @(m.output_width),
+            @"output_height": @(m.output_height),
+            @"native_fps": @(round(m.native_fps * 100.0) / 100.0),
+            @"presented_fps": @(round(m.presented_fps * 100.0) / 100.0),
+            @"duplicated_fps": @(round(m.duplicated_fps * 100.0) / 100.0),
+            @"interpolated_fps": @(round(m.interpolated_fps * 100.0) / 100.0),
+            @"target_fps": @(round(m.target_fps * 100.0) / 100.0),
+            @"emulation_speed_pct": @(round(m.emulation_speed_pct * 10.0) / 10.0),
+            @"frametime_p50_ms": @(round(m.frametime_p50_ms * 1000.0) / 1000.0),
+            @"frametime_p95_ms": @(round(m.frametime_p95_ms * 1000.0) / 1000.0),
+            @"frametime_p99_ms": @(round(m.frametime_p99_ms * 1000.0) / 1000.0),
+            @"cpu_ms": @(round(m.cpu_ms * 1000.0) / 1000.0),
+            @"gpu_ms": @(round(m.gpu_ms * 1000.0) / 1000.0),
+            @"gpu_wait_ms": @(round(m.gpu_wait_ms * 1000.0) / 1000.0),
+            @"vram_uploads_per_frame": @(m.vram_uploads_per_frame),
+            @"vram_copies_per_frame": @(m.vram_copies_per_frame),
+            @"vram_readbacks_total": @(m.vram_readbacks_total),
+            @"vram_readbacks_skipped": @(m.vram_readbacks_skipped),
+            @"pso_cached_count": @(m.pso_cached_count),
+            @"pso_async_pending": @(m.pso_async_pending),
+            @"hd_textures_active": @(m.hd_textures_active),
+            @"pad_err": @(padErr),
+            @"resident_memory_mb": @(round(m.resident_memory_mb * 10.0) / 10.0),
+            @"thermal_state": @(m.thermal_state),
+            @"jit_active": @(m.jit_active != 0),
+        };
+        NSData* d = [NSJSONSerialization dataWithJSONObject:payload options:NSJSONWritingSortedKeys error:nil];
+        NSString* js = d ? [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] : nil;
+        if (js.length > 0) {
+            RBLiveTelemetryEmitEvent(_liveTelemetryGen, @"telemetry_window", js, @"moltenvk,libretro_perf");
+        }
+    }
+    if (!wantOverlay) return;
     NSString* therm = BeetleMetalThermalLabel(m.thermal_state, [self translationLocale]);
     const BOOL isM4 = (std::strstr(m.gpu_name, "Metal 4") != nullptr);
     const char* apiTag = m.metalfx_spatial_active
@@ -2846,6 +2920,10 @@ static NSString* AspectModeLabel(uint32_t m) {
 }
 
 - (void)dealloc {
+    if (_liveTelemetryGen != 0) {
+        RBLiveTelemetryEndSession(_liveTelemetryGen);
+        _liveTelemetryGen = 0;
+    }
     [_translationSession invalidate];
     _translationSession = nil;
     if (!_orientationRestored) {

@@ -6,6 +6,7 @@
 #endif
 
 #import "LibretroVulkanRenderer.h"
+#import <rewind_translation/RewindTranslation.h>
 
 #include <vulkan/vulkan.h>
 
@@ -40,6 +41,16 @@
 /// the MTLTexture of a VkImage, not retained. Declared with void ** so that
 /// ARC never releases what MoltenVK did not retain.
 typedef void (*LibretroGetMTLTexture)(VkImage image, void **texture);
+typedef void (*LibretroMVKGetVersionStringsFn)(char *mvkVer, size_t mvkVerLen, char *vkVer, size_t vkVerLen);
+typedef void (*LibretroMVKGetPerfStatsFn)(VkDevice device, void *pPerf, size_t *pPerfSize);
+
+typedef struct {
+  uint32_t count;
+  double averageDuration;
+  double minimumDuration;
+  double maximumDuration;
+  double previousDuration;
+} LibretroMVKActivity;
 
 static NSError *VulkanError(NSString *detail) {
   return [NSError errorWithDomain:@"org.neostation.libretro.vulkan"
@@ -577,6 +588,11 @@ static BOOL QueryOptimalTilingFeatures(VkFormat format, VkFormatFeatureFlags *fe
   }
   // Optional: without it every frame is copied.
   _getMTLTexture = (LibretroGetMTLTexture)dlsym(library, "vkGetMTLTextureMVK");
+  // Enable MoltenVK performance tracking only when an authorized LiveDebug capture is active
+  // before vkCreateInstance (zero impact on Metal cores or normal gameplay).
+  if (RBLiveTelemetryIsCaptureActive(@"libretro")) {
+    setenv("MVK_CONFIG_PERFORMANCE_TRACKING", "1", 0);
+  }
   _createInstance = (PFN_vkCreateInstance)_getInstanceProcAddr(VK_NULL_HANDLE, "vkCreateInstance");
   _enumerateInstanceExtensions = (PFN_vkEnumerateInstanceExtensionProperties)_getInstanceProcAddr(
       VK_NULL_HANDLE, "vkEnumerateInstanceExtensionProperties");
@@ -1772,6 +1788,80 @@ static BOOL QueryOptimalTilingFeatures(VkFormat format, VkFormatFeatureFlags *fe
 }
 
 #pragma mark - Teardown
+
+- (NSDictionary<NSString *, id> *)snapshotMoltenVKPerformanceStats {
+  void *library = LoadMoltenVK();
+  if (library == NULL || _device == VK_NULL_HANDLE) {
+    return @{ @"available": @NO, @"reason": @"vulkan_device_inactive" };
+  }
+  NSString *mvkVersion = @"unknown";
+  NSString *vkVersion = @"unknown";
+  LibretroMVKGetVersionStringsFn getVer = (LibretroMVKGetVersionStringsFn)dlsym(library, "vkGetVersionStringsMVK");
+  if (getVer != NULL) {
+    char mvkBuf[64] = {0};
+    char vkBuf[64] = {0};
+    getVer(mvkBuf, sizeof(mvkBuf), vkBuf, sizeof(vkBuf));
+    if (mvkBuf[0] != '\0') mvkVersion = [NSString stringWithUTF8String:mvkBuf] ?: @"unknown";
+    if (vkBuf[0] != '\0') vkVersion = [NSString stringWithUTF8String:vkBuf] ?: @"unknown";
+  }
+  LibretroMVKGetPerfStatsFn getPerf = (LibretroMVKGetPerfStatsFn)dlsym(library, "vkGetPerformanceStatisticsMVK");
+  if (getPerf == NULL) {
+    return @{
+      @"available": @NO,
+      @"reason": @"symbol_missing",
+      @"moltenvk_version": mvkVersion,
+      @"vulkan_version": vkVersion,
+    };
+  }
+  size_t reportedSize = 0;
+  getPerf(_device, NULL, &reportedSize);
+  const size_t entrySize = sizeof(LibretroMVKActivity);
+  if (reportedSize < entrySize || reportedSize > 4096 || (reportedSize % entrySize) != 0) {
+    return @{
+      @"available": @NO,
+      @"reason": @"struct_size_mismatch",
+      @"struct_bytes": @(reportedSize),
+      @"moltenvk_version": mvkVersion,
+      @"vulkan_version": vkVersion,
+    };
+  }
+  uint8_t *raw = (uint8_t *)calloc(1, reportedSize);
+  if (raw == NULL) {
+    return @{ @"available": @NO, @"reason": @"alloc_failed" };
+  }
+  size_t readSize = reportedSize;
+  getPerf(_device, raw, &readSize);
+  const size_t trackerCount = readSize / entrySize;
+  NSMutableArray<NSDictionary<NSString *, id> *> *activeTrackers = [NSMutableArray array];
+  uint64_t totalEvents = 0;
+  for (size_t i = 0; i < trackerCount && i < 64; i++) {
+    LibretroMVKActivity act;
+    memcpy(&act, raw + i * entrySize, entrySize);
+    if (act.count == 0) continue;
+    totalEvents += act.count;
+    if (activeTrackers.count < 24 && isfinite(act.averageDuration) && isfinite(act.maximumDuration)) {
+      [activeTrackers addObject:@{
+        @"index": @(i),
+        @"count": @(act.count),
+        @"avg_ms": @(round(act.averageDuration * 1000.0) / 1000.0),
+        @"max_ms": @(round(act.maximumDuration * 1000.0) / 1000.0),
+      }];
+    }
+  }
+  free(raw);
+  const char *trackingEnv = getenv("MVK_CONFIG_PERFORMANCE_TRACKING");
+  BOOL trackingEnabled = (trackingEnv != NULL && trackingEnv[0] == '1') || totalEvents > 0;
+  return @{
+    @"available": @(trackingEnabled),
+    @"reason": trackingEnabled ? @"ok" : @"tracking_disabled",
+    @"moltenvk_version": mvkVersion,
+    @"vulkan_version": vkVersion,
+    @"struct_bytes": @(readSize),
+    @"tracker_count": @(trackerCount),
+    @"total_events": @(totalEvents),
+    @"active_trackers": activeTrackers,
+  };
+}
 
 - (void)waitIdle {
   if (_device == VK_NULL_HANDLE) return;

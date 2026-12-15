@@ -1,5 +1,6 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
+#import <QuartzCore/QuartzCore.h>
 #import <UIKit/UIKit.h>
 
 NS_ASSUME_NONNULL_BEGIN
@@ -89,5 +90,93 @@ FOUNDATION_EXPORT NSString *RBTranslationMenuSummary(NSString * _Nullable gameId
 
 /// Mirrors the RewindBox UI locale from Flutter settings.
 FOUNDATION_EXPORT void RBTranslationSetAppLocale(NSString * _Nullable locale);
+
+// =============================================================================
+// RewindBox Native LiveDebug Telemetry (v2)
+// =============================================================================
+
+/// Starts the shared app-health monitor, lease/ack watcher, and MetricKit deduplicator.
+FOUNDATION_EXPORT void RBLiveTelemetryBootstrap(void);
+
+/// Device monotonic clock in nanoseconds (`mach_continuous_time`).
+FOUNDATION_EXPORT uint64_t RBLiveTelemetryMonotonicNs(void);
+
+/// Returns YES when an active AFC LiveDebug lease covers `engine` (or "RewindBox"/"all").
+FOUNDATION_EXPORT BOOL RBLiveTelemetryIsCaptureActive(NSString *engine);
+
+/// Returns active diagnostic level for `engine`: 0=none, 1=standard, 2=detailed, 3=advanced.
+FOUNDATION_EXPORT NSInteger RBLiveTelemetryDiagnosticLevel(NSString *engine);
+
+/// Registers a live engine telemetry session and emits `capture_context`. Returns generation (> 0).
+FOUNDATION_EXPORT uint64_t RBLiveTelemetryBeginSession(NSString *engine,
+                                                       NSString *backend,
+                                                       NSString * _Nullable titleId,
+                                                       NSString * _Nullable titleName,
+                                                       NSString * _Nullable journalRelativePath,
+                                                       NSString * _Nullable capabilitiesCsv);
+
+/// Updates runtime context (backend/title/capabilities) for an active generation.
+FOUNDATION_EXPORT void RBLiveTelemetryUpdateContext(uint64_t generation,
+                                                    NSString * _Nullable backend,
+                                                    NSString * _Nullable titleId,
+                                                    NSString * _Nullable titleName,
+                                                    NSString * _Nullable capabilitiesCsv);
+
+/// Enqueues a structured JSON payload (`kind` e.g. "telemetry_window", "capture_context", "session_end").
+FOUNDATION_EXPORT void RBLiveTelemetryEmitEvent(uint64_t generation,
+                                                NSString *kind,
+                                                NSString *payloadJson,
+                                                NSString * _Nullable unavailableCsv);
+
+/// Records an `OSSignposter` span and buffers it for LiveDebug when capture is active.
+FOUNDATION_EXPORT void RBLiveTelemetryRecordSignpost(uint64_t generation,
+                                                     NSString *category,
+                                                     NSString *name,
+                                                     uint64_t startMonoNs,
+                                                     uint64_t durationNs,
+                                                     NSString * _Nullable outcome);
+
+/// Non-blocking Metal command buffer + `CAMetalDrawable.addPresentedHandler` observation when capture is active.
+FOUNDATION_EXPORT void RBLiveTelemetryObserveMetalCommandBuffer(uint64_t generation,
+                                                                id<MTLCommandBuffer> commandBuffer,
+                                                                id<CAMetalDrawable> _Nullable drawable,
+                                                                double drawableWaitMs,
+                                                                double submitMs,
+                                                                BOOL duplicated,
+                                                                BOOL interpolated);
+
+/// Drains buffered Metal presentation summary JSON for `generation` (nil when empty/inactive).
+FOUNDATION_EXPORT NSString * _Nullable RBLiveTelemetryDrainPresentationJSON(uint64_t generation);
+
+/// Closes an engine telemetry generation and flushes buffered events asynchronously.
+FOUNDATION_EXPORT void RBLiveTelemetryEndSession(uint64_t generation);
+
+/// Deduplicates MetricKit payloads across the app and engine bridges. Returns YES once per fingerprint.
+FOUNDATION_EXPORT BOOL RBLiveTelemetryClaimMetricKitFingerprint(NSString *fingerprint);
+
+// Pure-C entry points for dynamic lookup from bridges without direct pod dependency (e.g. AzaharMetal).
+FOUNDATION_EXPORT bool RBLiveTelemetryC_IsCaptureActive(const char *engine);
+FOUNDATION_EXPORT uint64_t RBLiveTelemetryC_BeginSession(const char *engine,
+                                                         const char *backend,
+                                                         const char * _Nullable titleId,
+                                                         const char * _Nullable titleName,
+                                                         const char * _Nullable journalRelativePath,
+                                                         const char * _Nullable capabilitiesCsv);
+FOUNDATION_EXPORT void RBLiveTelemetryC_UpdateContext(uint64_t generation,
+                                                      const char * _Nullable backend,
+                                                      const char * _Nullable titleId,
+                                                      const char * _Nullable titleName,
+                                                      const char * _Nullable capabilitiesCsv);
+FOUNDATION_EXPORT void RBLiveTelemetryC_EmitEvent(uint64_t generation,
+                                                  const char *kind,
+                                                  const char *payloadJson,
+                                                  const char * _Nullable unavailableCsv);
+FOUNDATION_EXPORT void RBLiveTelemetryC_RecordSignpost(uint64_t generation,
+                                                       const char *category,
+                                                       const char *name,
+                                                       uint64_t startMonoNs,
+                                                       uint64_t durationNs,
+                                                       const char * _Nullable outcome);
+FOUNDATION_EXPORT void RBLiveTelemetryC_EndSession(uint64_t generation);
 
 NS_ASSUME_NONNULL_END

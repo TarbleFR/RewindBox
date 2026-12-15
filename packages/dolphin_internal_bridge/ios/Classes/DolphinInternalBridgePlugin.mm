@@ -1484,6 +1484,8 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
 @property(nonatomic, assign) BOOL recordingOperation;
 @property(nonatomic, weak, nullable) DOLDolphinViewController* recordingOwner;
 @property(nonatomic, assign) BOOL recordingFailed;
+@property(atomic, assign) uint64_t liveTelemetryGeneration;
+@property(nonatomic, assign) NSTimeInterval lastLiveTelemetryAt;
 @end
 
 @implementation DolphinInternalBridgePlugin {
@@ -2382,6 +2384,21 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
     });
     // The game is running: from now on the hub may announce its RA status.
     [self registerAchievementStatusPresenterForController:controller logPath:logPath];
+    if (self.liveTelemetryGeneration != 0) {
+      RBLiveTelemetryEndSession(self.liveTelemetryGeneration);
+      self.liveTelemetryGeneration = 0;
+    }
+    self.lastLiveTelemetryAt = 0;
+    NSString* telemetryTitleId = self.activeDisplayGameId.length
+        ? self.activeDisplayGameId
+        : (self.activeGamePath.lastPathComponent ?: @"dolphin");
+    self.liveTelemetryGeneration = RBLiveTelemetryBeginSession(
+        @"dolphin",
+        @"metal",
+        telemetryTitleId,
+        self.activeGameTitle.length ? self.activeGameTitle : telemetryTitleId,
+        @"Dolphin/Dolphin-telemetry.jsonl",
+        @"fps,vps,speed_percent,frame_time_ms,render_passes,draw_calls,thermal,memory_footprint_mb");
     [self startRunningMonitor];
     @synchronized(self) { self.launchInProgress = NO; }
     return state;
@@ -3108,7 +3125,11 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
       strongSelf.monitorPollInProgress = YES;
       DOLDolphinViewController* owner = strongSelf.dolphinController;
       const NSUInteger performanceGeneration = owner.performanceGeneration;
-      const BOOL samplePerformance = (owner.showingPerformance || owner.framePacing.traceEnabled) && !strongSelf.sessionMenu && !strongSelf.menuOpening;
+      const BOOL liveTelemetryActive =
+          strongSelf.liveTelemetryGeneration != 0 && RBLiveTelemetryIsCaptureActive(@"dolphin");
+      const BOOL samplePerformance =
+          (owner.showingPerformance || owner.framePacing.traceEnabled || liveTelemetryActive) &&
+          !strongSelf.sessionMenu && !strongSelf.menuOpening;
       // The upstream input scanner already signals hotplug. Avoid taking the
       // host/input locks every 500 ms when no controller/configuration changed.
       const BOOL controllersChanged = strongSelf.lastControllerGeneration != owner.controllerGeneration;
@@ -3221,7 +3242,9 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
           }
           NSDictionary* pacingSummary = nil;
           if (performance && !strongSelf.sessionMenu && !strongSelf.menuOpening) {
-            [owner.framePacing appendPerformance:performance inputMs:inputMs refreshed:refreshInput];
+            if (owner.showingPerformance || owner.framePacing.traceEnabled) {
+              [owner.framePacing appendPerformance:performance inputMs:inputMs refreshed:refreshInput];
+            }
             // Reuse the existing 2 Hz sample (no extra timer or GPU readback).
             // Persist full comparable metrics for LiveDebug with real embedded
             // DolphinCore commit provenance.
@@ -3248,6 +3271,42 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
               row[@"dolphinCoreSha256"] = coreIdentity[@"sha256"] ?: @"unknown";
               RBLiveDiagnosticAppend(path.stringByDeletingLastPathComponent,
                   @"Dolphin-performance.jsonl", @"Dolphin", @"performance.sample", row);
+            }
+            if (liveTelemetryActive) {
+              const NSTimeInterval nowMono = NSProcessInfo.processInfo.systemUptime;
+              if (nowMono - strongSelf.lastLiveTelemetryAt >= 0.95) {
+                strongSelf.lastLiveTelemetryAt = nowMono;
+                if (!pacingSummary) pacingSummary = owner.framePacing.summary;
+                NSMutableDictionary* row = [performance mutableCopy];
+                for (NSString* metricKey in @[
+                    @"worstFrameTimeMs", @"frameSampleTotal", @"slowSampleTotal",
+                    @"verySlowSampleTotal", @"frameTimeP50Ms", @"frameTimeP95Ms",
+                    @"frameTimeP99Ms", @"memoryFootprintMB", @"requestedHz",
+                    @"frameGenerationEnabled"]) {
+                  if (pacingSummary[metricKey]) row[metricKey] = pacingSummary[metricKey];
+                }
+                if (pacingSummary[@"displayLinkCallbackHz"]) {
+                  row[@"displayLinkHz"] = pacingSummary[@"displayLinkCallbackHz"];
+                }
+                row[@"displayProfile"] = @(owner.framePacing.activeProfile);
+                row[@"thermalState"] = @(NSProcessInfo.processInfo.thermalState);
+                row[@"gameId"] = owner.framePacing.gameId ?: (strongSelf.activeDisplayGameId ?: @"");
+                row[@"wii"] = @(strongSelf.wiiSession);
+                row[@"inputRefreshMs"] = @(inputMs);
+                NSDictionary<NSString*, NSString*>* coreIdentity = DOLBundledCoreIdentity();
+                if (coreIdentity[@"commit"]) row[@"dolphinCoreCommit"] = coreIdentity[@"commit"];
+                if (coreIdentity[@"sha256"]) row[@"dolphinCoreSha256"] = coreIdentity[@"sha256"];
+                if ([NSJSONSerialization isValidJSONObject:row]) {
+                  NSData* jsonData = [NSJSONSerialization dataWithJSONObject:row options:0 error:nil];
+                  NSString* jsonString = jsonData ? [[NSString alloc] initWithData:jsonData encoding:NSUTF8StringEncoding] : nil;
+                  if (jsonString.length) {
+                    RBLiveTelemetryEmitEvent(strongSelf.liveTelemetryGeneration,
+                                             @"telemetry_window",
+                                             jsonString,
+                                             nil);
+                  }
+                }
+              }
             }
           }
           if (performance && owner.showingPerformance && owner.performanceGeneration == performanceGeneration &&
@@ -3359,6 +3418,11 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
 - (void)prepareSessionForStop {
   self.achievementPresentationSession = 0;
   DOLSetAchievementPresenter(nullptr, 0);
+  uint64_t telemetryGen = self.liveTelemetryGeneration;
+  if (telemetryGen != 0) {
+    self.liveTelemetryGeneration = 0;
+    RBLiveTelemetryEndSession(telemetryGen);
+  }
   // The runtime queue waits only for this short UI operation, before entering
   // any core shutdown locks. Keep the game and its Metal layer attached until
   // the real emulation thread has joined.

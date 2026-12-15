@@ -3,6 +3,9 @@ import Darwin
 #if os(iOS) && canImport(MetricKit)
 import MetricKit
 #endif
+#if canImport(rewind_translation)
+import rewind_translation
+#endif
 
 // Host behaviour carried over from the standalone MeloNX app.
 
@@ -560,7 +563,13 @@ enum MeloNXSessionExit {
 
         func didReceive(_ payloads: [MXMetricPayload]) {
             for payload in payloads {
-                var line = "[MeloNX:crash] metrickit exits \(Self.range(payload.timeStampBegin, payload.timeStampEnd))"
+                let range = Self.range(payload.timeStampBegin, payload.timeStampEnd)
+                #if canImport(rewind_translation)
+                if !RBLiveTelemetryClaimMetricKitFingerprint("melonx:metric:\(range)") {
+                    continue
+                }
+                #endif
+                var line = "[MeloNX:crash] metrickit exits \(range)"
                 if #available(iOS 14.0, *), let exits = payload.applicationExitMetrics {
                     let f = exits.foregroundExitData, b = exits.backgroundExitData
                     var counts: [String] = []
@@ -585,7 +594,7 @@ enum MeloNXSessionExit {
                 if let peak = payload.memoryMetrics?.peakMemoryUsage {
                     line += "; peak memory \(Int(peak.converted(to: .megabytes).value)) MB"
                 }
-                _ = MeloNXStdioCapture.appendLine(line, to: path)
+                _ = MeloNXStdioCapture.appendLine(line + "; deferred=1 attached_to_frame=0", to: path)
             }
         }
 
@@ -593,22 +602,37 @@ enum MeloNXSessionExit {
         func didReceive(_ payloads: [MXDiagnosticPayload]) {
             for payload in payloads {
                 let range = Self.range(payload.timeStampBegin, payload.timeStampEnd)
-                for crash in payload.crashDiagnostics ?? [] {
+                for (idx, crash) in (payload.crashDiagnostics ?? []).enumerated() {
+                    #if canImport(rewind_translation)
+                    if !RBLiveTelemetryClaimMetricKitFingerprint("melonx:crash:\(range):\(idx)") {
+                        continue
+                    }
+                    #endif
                     var line = "[MeloNX:crash] metrickit crash \(range)"
                     if let type = crash.exceptionType { line += "; exception type \(type)" }
                     if let code = crash.exceptionCode { line += "; code \(code)" }
                     if let signal = crash.signal { line += "; signal \(signal)" }
                     if let reason = crash.terminationReason { line += "; termination \(reason.prefix(300))" }
                     if let region = crash.virtualMemoryRegionInfo { line += "; region \(region.prefix(200))" }
-                    _ = MeloNXStdioCapture.appendLine(line, to: path)
+                    _ = MeloNXStdioCapture.appendLine(line + "; deferred=1 attached_to_frame=0", to: path)
                 }
-                for hang in payload.hangDiagnostics ?? [] {
+                for (idx, hang) in (payload.hangDiagnostics ?? []).enumerated() {
+                    #if canImport(rewind_translation)
+                    if !RBLiveTelemetryClaimMetricKitFingerprint("melonx:hang:\(range):\(idx)") {
+                        continue
+                    }
+                    #endif
                     let seconds = hang.hangDuration.converted(to: .seconds).value
-                    _ = MeloNXStdioCapture.appendLine("[MeloNX:crash] metrickit hang \(range); \(String(format: "%.1f", seconds)) s", to: path)
+                    _ = MeloNXStdioCapture.appendLine("[MeloNX:crash] metrickit hang \(range); \(String(format: "%.1f", seconds)) s; deferred=1 attached_to_frame=0", to: path)
                 }
-                for cpu in payload.cpuExceptionDiagnostics ?? [] {
+                for (idx, cpu) in (payload.cpuExceptionDiagnostics ?? []).enumerated() {
+                    #if canImport(rewind_translation)
+                    if !RBLiveTelemetryClaimMetricKitFingerprint("melonx:cpu:\(range):\(idx)") {
+                        continue
+                    }
+                    #endif
                     let seconds = cpu.totalCPUTime.converted(to: .seconds).value
-                    _ = MeloNXStdioCapture.appendLine("[MeloNX:crash] metrickit cpu exception \(range); \(String(format: "%.0f", seconds)) s of CPU", to: path)
+                    _ = MeloNXStdioCapture.appendLine("[MeloNX:crash] metrickit cpu exception \(range); \(String(format: "%.0f", seconds)) s of CPU; deferred=1 attached_to_frame=0", to: path)
                 }
             }
         }

@@ -1,5 +1,6 @@
 #import "LibretroMetalPresenter.h"
 
+#import <rewind_translation/RewindTranslation.h>
 #import "LibretroMetalFXPolicy.h"
 #import "LibretroShaderLibrary.h"
 
@@ -14,6 +15,7 @@
 #define LIBRETRO_HAS_METALFX 0
 #endif
 
+#include <mach/mach_time.h>
 #include <math.h>
 #include <os/lock.h>
 #include <simd/simd.h>
@@ -1533,7 +1535,9 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(id<MTLDevice> device, C
   BOOL trace = _frameCount <= 3;
   void (^diagnostic)(NSString *) = self.diagnosticHandler;
   if (trace && diagnostic) diagnostic(@"metal: nextDrawable begin");
+  const uint64_t acqStart = mach_absolute_time();
   if (texture != nil && width > 0 && height > 0) drawable = [_layer nextDrawable];
+  const uint64_t acqEnd = mach_absolute_time();
   if (trace && diagnostic) diagnostic([NSString stringWithFormat:@"metal: nextDrawable end drawable=%p", drawable]);
   id<MTLTexture> target = drawable.texture;
   const NSUInteger targetWidth = target.width;
@@ -1577,6 +1581,18 @@ static LibretroMetalFXScreen *LibretroMetalFXBuildScreen(id<MTLDevice> device, C
                                                    flipped:flipped];
   [self observeSlangActivationOnBuffer:buffer generation:generation];
   [buffer presentDrawable:drawable];
+  const uint64_t telemetryGen = self.telemetryGeneration;
+  if (telemetryGen != 0) {
+    static mach_timebase_info_data_t tb;
+    static dispatch_once_t tbOnce;
+    dispatch_once(&tbOnce, ^{
+      mach_timebase_info(&tb);
+      if (tb.denom == 0) { tb.numer = 1; tb.denom = 1; }
+    });
+    const double acqMs = (double)(acqEnd - acqStart) * (double)tb.numer / (double)tb.denom / 1e6;
+    const double submitMs = (double)(mach_absolute_time() - acqEnd) * (double)tb.numer / (double)tb.denom / 1e6;
+    RBLiveTelemetryObserveMetalCommandBuffer(telemetryGen, buffer, drawable, acqMs, submitMs, NO, NO);
+  }
   _lastDrawableWidth = targetWidth;
   _lastDrawableHeight = targetHeight;
   os_unfair_lock_lock(&_lock);

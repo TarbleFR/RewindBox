@@ -1,6 +1,13 @@
 #import "Rpcs3Diagnostics.h"
 
 #import <Foundation/Foundation.h>
+#import <os/lock.h>
+#if !defined(RPCS3_DIAGNOSTICS_TESTING) && __has_include(<rewind_translation/RewindTranslation.h>)
+#import <rewind_translation/RewindTranslation.h>
+#define RB_RPCS3_HAS_TELEMETRY 1
+#else
+#define RB_RPCS3_HAS_TELEMETRY 0
+#endif
 #include "Rpcs3CoreLogAdmission.h"
 #include "Rpcs3IncidentReport.h"
 #include <sys/stat.h>
@@ -31,6 +38,8 @@ static const unsigned long long kRPCS3RestoreTraceLimit = 1024 * 1024;
 // CELL546: one compact row per Core report window (~5 s, ~1.9 KiB): each
 // generation holds ~1100 windows (~90 min); with the previous one, ~3 h.
 static const unsigned long long kRPCS3TimelineLimit = 2 * 1024 * 1024;
+static os_unfair_lock gRPCS3CoreProfLock = OS_UNFAIR_LOCK_INIT;
+static NSDictionary<NSString*, id>* gRPCS3LatestCoreProf = nil;
 static uint64_t RPCS3MonotonicUs() {
   return std::chrono::duration_cast<std::chrono::microseconds>(
       std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -260,6 +269,8 @@ static void RPCS3WriteAdmissionLines(const std::string& text) {
   rpcs3_host::session_record _session;
   BOOL _sessionActive;
   NSTimeInterval _sessionWrittenAt;
+  uint64_t _liveTelemetryGeneration;
+  NSString* _liveTelemetryTitle;
 #if defined(RPCS3_DIAGNOSTICS_TESTING)
   NSString* _testDirectory;
 #endif
@@ -589,6 +600,19 @@ static void RPCS3WriteAdmissionLines(const std::string& text) {
     _timelineConfig = nil;
   }
   row[@"scope"] = @"core_report_window_values_not_additive";
+  {
+    NSMutableDictionary<NSString*, id>* snap = [NSMutableDictionary dictionary];
+    if (row[@"summary"]) snap[@"summary"] = [row[@"summary"] copy];
+    if (row[@"gpu_time"]) snap[@"gpu_time"] = [row[@"gpu_time"] copy];
+    if (row[@"rsx_frame"]) snap[@"rsx_frame"] = [row[@"rsx_frame"] copy];
+    if (row[@"spu_wait"]) snap[@"spu_wait"] = [row[@"spu_wait"] copy];
+    if (_timelineTitle.length) snap[@"title"] = [_timelineTitle copy];
+    snap[@"timestamp"] = @(timestamp);
+    NSDictionary<NSString*, id>* frozenSnap = [snap copy];
+    os_unfair_lock_lock(&gRPCS3CoreProfLock);
+    gRPCS3LatestCoreProf = frozenSnap;
+    os_unfair_lock_unlock(&gRPCS3CoreProfLock);
+  }
   [self resetTimelineAccumulators];
   NSData* json = [NSJSONSerialization dataWithJSONObject:row
                                                  options:NSJSONWritingSortedKeys
@@ -618,6 +642,86 @@ static void RPCS3WriteAdmissionLines(const std::string& text) {
       _hostThermalMax = std::max(_hostThermalMax, strtoll(thermal.UTF8String, nullptr, 10));
     }
     _hostSwap = RPCS3TimelineFamily(line, @[@"swap_attempts", @"swap_successes", @"swap_failures", @"donor_lost"]);
+#if RB_RPCS3_HAS_TELEMETRY
+    NSString* telTitle = RPCS3TokenValue(line, "title") ?: (_causeTitle ?: (_timelineTitle ?: @"rpcs3"));
+    if (telTitle.length > 0) {
+      if (_liveTelemetryGeneration == 0) {
+        _liveTelemetryGeneration = RBLiveTelemetryBeginSession(
+            @"rpcs3",
+            @"vulkan_moltenvk",
+            telTitle,
+            telTitle,
+            @"PS3/RPCS3-telemetry.jsonl",
+            @"fps,guest_frames,cpu_pct,rsx_pct,coreprof_ppu_ms,coreprof_spu_ms,coreprof_rsx_ms,gputime_valid,memory_bytes,thermal");
+        _liveTelemetryTitle = [telTitle copy];
+      } else if (![telTitle isEqualToString:_liveTelemetryTitle]) {
+        RBLiveTelemetryUpdateContext(_liveTelemetryGeneration, @"vulkan_moltenvk", telTitle, telTitle, nil);
+        _liveTelemetryTitle = [telTitle copy];
+      }
+    }
+    if (_liveTelemetryGeneration != 0 && RBLiveTelemetryIsCaptureActive(@"rpcs3")) {
+      NSMutableArray<NSString*>* unavail = [NSMutableArray array];
+      NSMutableDictionary<NSString*, id>* telPayload = [NSMutableDictionary dictionary];
+      telPayload[@"title_id"] = telTitle ?: @"rpcs3";
+      NSString* fpsStr = RPCS3TokenValue(line, "fps");
+      if (fpsStr.length && ![fpsStr isEqualToString:@"unavailable"] && ![fpsStr isEqualToString:@"-"]) {
+        char* endPtr = nullptr;
+        const double fpsVal = strtod(fpsStr.UTF8String, &endPtr);
+        if (endPtr && endPtr != fpsStr.UTF8String && std::isfinite(fpsVal)) {
+          telPayload[@"fps"] = @(fpsVal);
+        } else {
+          [unavail addObject:@"fps"];
+        }
+      } else {
+        [unavail addObject:@"fps"];
+      }
+      if (NSString* gf = RPCS3TokenValue(line, "guest_frames")) {
+        if (![gf isEqualToString:@"-"]) {
+          telPayload[@"guest_frames_delta"] = @(strtoull(gf.UTF8String, nullptr, 10));
+        }
+      }
+      if (NSString* cpu = RPCS3TokenValue(line, "cpu")) telPayload[@"cpu_pct"] = @(strtod(cpu.UTF8String, nullptr));
+      if (NSString* rsx = RPCS3TokenValue(line, "rsx")) telPayload[@"rsx_pct"] = @(strtod(rsx.UTF8String, nullptr));
+      if (NSString* mem = RPCS3TokenValue(line, "memory")) {
+        NSArray<NSString*>* parts = [mem componentsSeparatedByString:@"/"];
+        if (parts.count >= 2) {
+          telPayload[@"memory_used_bytes"] = @(strtoull(parts[0].UTF8String, nullptr, 10));
+          telPayload[@"memory_total_bytes"] = @(strtoull(parts[1].UTF8String, nullptr, 10));
+        }
+      }
+      if (NSString* avail = RPCS3TokenValue(line, "available")) telPayload[@"available_bytes"] = @(strtoull(avail.UTF8String, nullptr, 10));
+      if (NSString* res = RPCS3TokenValue(line, "process_resident")) telPayload[@"process_resident_bytes"] = @(strtoull(res.UTF8String, nullptr, 10));
+      if (NSString* th = RPCS3TokenValue(line, "thermal")) telPayload[@"thermal"] = @(strtoll(th.UTF8String, nullptr, 10));
+      if (NSString* ep = RPCS3TokenValue(line, "sample_epoch")) telPayload[@"sample_epoch"] = @(strtoull(ep.UTF8String, nullptr, 10));
+      if (NSString* age = RPCS3TokenValue(line, "sample_age_ms")) telPayload[@"sample_age_ms"] = @(strtod(age.UTF8String, nullptr));
+      if (NSString* emuState = RPCS3TokenValue(line, "emu_state")) telPayload[@"emu_state"] = emuState;
+      if (NSString* bootProg = RPCS3TokenValue(line, "boot_progress")) telPayload[@"boot_progress"] = bootProg;
+      if (NSString* natUi = RPCS3TokenValue(line, "native_ui")) telPayload[@"native_ui"] = natUi;
+      NSDictionary<NSString*, id>* coreprof = RPCS3CopyLatestCoreProfSnapshot();
+      BOOL gpuTimeValid = NO;
+      if (coreprof) {
+        telPayload[@"coreprof"] = coreprof;
+        NSDictionary* gpuTime = [coreprof[@"gpu_time"] isKindOfClass:NSDictionary.class] ? coreprof[@"gpu_time"] : nil;
+        NSString* gtState = [gpuTime[@"state"] isKindOfClass:NSString.class] ? [gpuTime[@"state"] lowercaseString] : @"";
+        if ([gtState isEqualToString:@"on"] || [gtState isEqualToString:@"enabled"] || [gtState isEqualToString:@"active"]) {
+          gpuTimeValid = YES;
+        }
+      }
+      telPayload[@"gputime_valid"] = @(gpuTimeValid);
+      if (!gpuTimeValid) [unavail addObject:@"gputime"];
+      if ([NSJSONSerialization isValidJSONObject:telPayload]) {
+        NSData* data = [NSJSONSerialization dataWithJSONObject:telPayload options:0 error:nil];
+        NSString* jsonStr = data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
+        if (jsonStr.length) {
+          RBLiveTelemetryEmitEvent(
+              _liveTelemetryGeneration,
+              @"telemetry_window",
+              jsonStr,
+              unavail.count ? [unavail componentsJoinedByString:@","] : nil);
+        }
+      }
+    }
+#endif
     return;
   }
   if ([stage isEqualToString:@"neoswap_guest_sample"]) {
@@ -998,6 +1102,13 @@ static void RPCS3WriteAdmissionLines(const std::string& text) {
         self->_session.state = "stopped";
         [self writeSessionRecordAt:timestamp force:YES];
         self->_sessionActive = NO;
+#if RB_RPCS3_HAS_TELEMETRY
+        if (self->_liveTelemetryGeneration != 0) {
+          RBLiveTelemetryEndSession(self->_liveTelemetryGeneration);
+          self->_liveTelemetryGeneration = 0;
+          self->_liveTelemetryTitle = nil;
+        }
+#endif
       } @catch (__unused NSException* exception) {
       }
     }
@@ -1380,6 +1491,13 @@ NSString* _Nullable RPCS3TakePreviousSessionIncident(void) {
 
 void RPCS3BuildIncidentReport(void (^completion)(NSString* _Nullable path)) {
   [RPCS3SharedDiagnosticsWriter() buildReport:completion];
+}
+
+NSDictionary<NSString*, id>* _Nullable RPCS3CopyLatestCoreProfSnapshot(void) {
+  os_unfair_lock_lock(&gRPCS3CoreProfLock);
+  NSDictionary<NSString*, id>* copy = gRPCS3LatestCoreProf;
+  os_unfair_lock_unlock(&gRPCS3CoreProfLock);
+  return copy;
 }
 
 #if defined(RPCS3_DIAGNOSTICS_TESTING)

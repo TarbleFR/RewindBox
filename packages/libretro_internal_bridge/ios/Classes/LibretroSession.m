@@ -307,6 +307,12 @@ static NSString *LibretroThreadPlace(mach_port_t thread) {
   NSUInteger _stallReports;
   BOOL _started;
   NSArray<NSString *> *_finalLog;
+  _Atomic uint64_t _liveTelemetryGeneration;
+  uint64_t _liveTelemetryLastTicks;
+  uint64_t _liveTelemetryLastFrames;
+  uint64_t _liveTelemetryLastBusyTicks;
+  NSUInteger _mvkPollCounter;
+  NSDictionary<NSString *, id> *_lastMoltenVKStats;
 
   // Frontend: skins, screens, format, shaders, controls (main thread unless noted).
   NSString *_console;
@@ -516,6 +522,7 @@ static NSString *LibretroThreadPlace(mach_port_t thread) {
   }
   const uint64_t frames = atomic_load(&_perfFrames);
   const CFTimeInterval now = CACurrentMediaTime();
+  [self sampleLiveTelemetryIfActive];
   if (frames != _stallFrames) {
     if (_stallReports > 0) {
       [_journal note:[NSString stringWithFormat:@"stall: frames again after %.1f s (frame %llu)", now - _stallSince,
@@ -787,6 +794,7 @@ static NSString *LibretroThermalLabel(NSProcessInfoThermalState state, NSString 
     _presenter.metalFXSupported, _metalFX, _metalFXSuspended, _configuration.coreId ?: @""]];
   [_journal note:[NSString stringWithFormat:@"controller=%p renderer=%p presenter=%p layer=%p ready device=%@",
     _controller, _controller.skinRenderer, _presenter, _metalLayer, _presenter.device.name]];
+  [self beginLiveTelemetrySession];
   void (^actions)(LibretroFrontendAction, BOOL) = ^(LibretroFrontendAction action, BOOL pressed) {
     [weakSelf performFrontendAction:action pressed:pressed];
   };
@@ -959,6 +967,118 @@ static NSString *LibretroThermalLabel(NSProcessInfoThermalState state, NSString 
 - (void)detachExternalDisplayFrom:(LibretroGameViewController *)controller {
   if (controller == nil) return;
   [NeoExternalDisplayCoordinator.shared detachRenderHost:controller];
+}
+
+- (NSString *)liveTelemetryJournalRelativePath {
+  NSString *docs = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject.path;
+  NSString *diag = [docs stringByAppendingPathComponent:@"Diagnostics"];
+  NSString *logsDir = _configuration.logsDirectory ?: @"";
+  if (logsDir.length > 0 && [logsDir hasPrefix:diag]) {
+    NSString *rel = [[logsDir substringFromIndex:diag.length] stringByAppendingPathComponent:@"livedebug-telemetry.jsonl"];
+    return [rel hasPrefix:@"/"] ? [rel substringFromIndex:1] : rel;
+  }
+  NSString *sys = _console.length > 0 ? _console : @"Libretro";
+  return [NSString stringWithFormat:@"%@/Libretro/livedebug-telemetry.jsonl", sys];
+}
+
+- (void)beginLiveTelemetrySession {
+  NSString *backend = _vulkan != nil ? @"vulkan_moltenvk" : (_gl != nil ? @"gles_metal" : @"metal_sw");
+  NSString *titleId = _configuration.gameKey.length > 0 ? _configuration.gameKey
+      : (_configuration.contentPath.lastPathComponent ?: @"unknown");
+  NSString *caps = _vulkan != nil
+      ? @"libretro_perf,libretro_bridge,metal_present,moltenvk,signpost"
+      : @"libretro_perf,libretro_bridge,metal_present,signpost";
+  uint64_t gen = RBLiveTelemetryBeginSession(
+      @"libretro",
+      backend,
+      titleId,
+      _configuration.gameTitle ?: _configuration.contentPath.lastPathComponent,
+      [self liveTelemetryJournalRelativePath],
+      caps);
+  atomic_store(&_liveTelemetryGeneration, gen);
+  _presenter.telemetryGeneration = gen;
+  _liveTelemetryLastTicks = mach_absolute_time();
+  _liveTelemetryLastFrames = 0;
+  _liveTelemetryLastBusyTicks = 0;
+  _mvkPollCounter = 0;
+}
+
+- (void)sampleLiveTelemetryIfActive {
+  const uint64_t gen = atomic_load(&_liveTelemetryGeneration);
+  if (gen == 0 || !_loaded || _closing) return;
+  if (!RBLiveTelemetryIsCaptureActive(@"libretro")) return;
+
+  static mach_timebase_info_data_t tb;
+  static dispatch_once_t tbOnce;
+  dispatch_once(&tbOnce, ^{
+    mach_timebase_info(&tb);
+    if (tb.denom == 0) { tb.numer = 1; tb.denom = 1; }
+  });
+  const uint64_t now = mach_absolute_time();
+  const uint64_t frames = atomic_load(&_perfFrames);
+  const uint64_t busy = atomic_load(&_perfBusyTicks);
+  const double sec = _liveTelemetryLastTicks > 0
+      ? ((double)(now - _liveTelemetryLastTicks) * tb.numer / tb.denom / 1e9)
+      : 1.0;
+  const uint64_t dFrames = frames >= _liveTelemetryLastFrames ? (frames - _liveTelemetryLastFrames) : frames;
+  const uint64_t dBusy = busy >= _liveTelemetryLastBusyTicks ? (busy - _liveTelemetryLastBusyTicks) : busy;
+  _liveTelemetryLastTicks = now;
+  _liveTelemetryLastFrames = frames;
+  _liveTelemetryLastBusyTicks = busy;
+
+  const double fps = sec > 0.05 ? ((double)dFrames / sec) : 0.0;
+  const double busyMs = dFrames > 0 ? ((double)dBusy * tb.numer / tb.denom / 1e6 / (double)dFrames) : 0.0;
+  NSDictionary<NSString *, id> *hostSnap = [_host snapshotTelemetryAndResetDeltas];
+  NSDictionary<NSString *, id> *mvkSnap = nil;
+  @synchronized(self) {
+    mvkSnap = _lastMoltenVKStats;
+  }
+
+  NSMutableDictionary<NSString *, id> *payload = [NSMutableDictionary dictionaryWithDictionary:@{
+    @"core_id": _configuration.coreId ?: @"",
+    @"core_name": _host.libraryName ?: @"",
+    @"core_version": _host.libraryVersion ?: @"",
+    @"console": _console ?: @"",
+    @"content_crc32": _contentCRC != 0 ? [NSString stringWithFormat:@"%08x", _contentCRC] : @"",
+    @"target_fps": @(_presenter.coreFPS > 1.0f ? _presenter.coreFPS : 60.0),
+    @"fps": @(round(fps * 100.0) / 100.0),
+    @"emu_busy_ms": @(round(busyMs * 1000.0) / 1000.0),
+    @"gpu_ms": @(round(_presenter.gpuMilliseconds * 1000.0) / 1000.0),
+    @"thermal_state": @(NSProcessInfo.processInfo.thermalState),
+    @"jit_engine": _host.jitReportedEngine ?: (_host.jitCapable ? @"granted" : @"off"),
+    @"jit_active": @(_host.jitReportedActive),
+    @"metric_source": hostSnap[@"metric_source"] ?: @"libretro_bridge",
+    @"libretro_perf_available": hostSnap[@"perf_available"] ?: @NO,
+    @"libretro_perf": hostSnap[@"perf_counters"] ?: @[],
+    @"libretro_bridge": hostSnap[@"bridge"] ?: @{},
+  }];
+  if (_audio != nil) {
+    payload[@"audio_occupancy_pct"] = @(_audio.occupancyPercent);
+  }
+  NSString *metalJson = RBLiveTelemetryDrainPresentationJSON(gen);
+  if (metalJson.length > 0) {
+    id metalObj = [NSJSONSerialization JSONObjectWithData:[metalJson dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+    if (metalObj) payload[@"metal_present"] = metalObj;
+  }
+
+  NSMutableArray<NSString *> *unavail = [NSMutableArray array];
+  if (![hostSnap[@"perf_available"] boolValue]) [unavail addObject:@"libretro_perf"];
+  if (_vulkan != nil) {
+    if (mvkSnap != nil) {
+      payload[@"moltenvk"] = mvkSnap;
+      if (![mvkSnap[@"available"] boolValue]) [unavail addObject:@"moltenvk_perf"];
+    } else {
+      [unavail addObject:@"moltenvk_perf"];
+    }
+  } else {
+    [unavail addObject:@"moltenvk"];
+  }
+  if (![NSJSONSerialization isValidJSONObject:payload]) return;
+  NSData *jsonData = [NSJSONSerialization dataWithJSONObject:payload options:NSJSONWritingSortedKeys error:nil];
+  NSString *jsonStr = jsonData ? [[NSString alloc] initWithData:jsonData encoding:NSUTF8StringEncoding] : nil;
+  if (jsonStr.length > 0) {
+    RBLiveTelemetryEmitEvent(gen, @"telemetry_window", jsonStr, [unavail componentsJoinedByString:@","]);
+  }
 }
 
 #pragma mark - Emulation thread
@@ -1685,6 +1805,17 @@ static BOOL LibretroExtendedControllerConnected(void) {
   // startup) and start Netplay automatically if requested from Flutter.
   NSString *crcPath = _host.loadedContentPath.length > 0 ? _host.loadedContentPath : configuration.contentPath;
   _contentCRC = LibretroNetplayComputeFileCRC32(crcPath.fileSystemRepresentation, 64u * 1024u * 1024u);
+  const uint64_t tGen = atomic_load(&_liveTelemetryGeneration);
+  if (tGen != 0) {
+    NSString *updatedBackend = _vulkan != nil ? @"vulkan_moltenvk" : (_gl != nil ? @"gles_metal" : @"metal_sw");
+    NSString *resolvedId = _configuration.gameKey.length > 0
+        ? _configuration.gameKey
+        : (_contentCRC != 0 ? [NSString stringWithFormat:@"%@:%08x", _configuration.coreId ?: @"libretro", _contentCRC]
+                            : _configuration.contentPath.lastPathComponent);
+    RBLiveTelemetryUpdateContext(tGen, updatedBackend, resolvedId, _configuration.gameTitle,
+                                 _vulkan != nil ? @"libretro_perf,libretro_bridge,metal_present,moltenvk,signpost"
+                                                : @"libretro_perf,libretro_bridge,metal_present,signpost");
+  }
   if (configuration.netplayConfig.count > 0) {
     LibretroNetplayConfig *np = [LibretroNetplayConfig configFromDictionary:configuration.netplayConfig];
     if (np.role != LibretroNetplayRoleInactive) {
@@ -1746,6 +1877,12 @@ static BOOL LibretroExtendedControllerConnected(void) {
       if (netplayActive) [_netplay postFrame];
       atomic_fetch_add(&_perfBusyTicks, mach_absolute_time() - frameStart);
       atomic_fetch_add(&_perfFrames, 1);
+      if (_vulkan != nil && (++_mvkPollCounter % 60) == 0 && RBLiveTelemetryIsCaptureActive(@"libretro")) {
+        NSDictionary<NSString *, id> *mvk = [_vulkan snapshotMoltenVKPerformanceStats];
+        @synchronized(self) {
+          _lastMoltenVKStats = mvk;
+        }
+      }
       if (_ppssppViewsReleased && !_ppssppMemorySettled) [self notePPSSPPMemory];
       if (!_startupConfirmed) [self countStartupFrame:&lastStartupFrame];
       double fps = _host.avInfo.timing.fps > 1.0 ? _host.avInfo.timing.fps : 60.0;
@@ -1813,6 +1950,9 @@ static BOOL LibretroExtendedControllerConnected(void) {
 /// renderer is released. Releasing the device first made the core use a
 /// destroyed VkDevice when a 3DS game was closed.
 - (void)unloadCore {
+  const uint64_t tGen = atomic_exchange(&_liveTelemetryGeneration, 0);
+  _presenter.telemetryGeneration = 0;
+  if (tGen != 0) RBLiveTelemetryEndSession(tGen);
   [_journal note:@"teardown: started"];
   [_netplay stop];
   dispatch_block_t cancelShader = nil;

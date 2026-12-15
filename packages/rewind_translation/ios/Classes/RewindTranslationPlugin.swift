@@ -22,6 +22,7 @@ public final class RewindTranslationPlugin: NSObject, FlutterPlugin {
         )
         let instance = RewindTranslationPlugin()
         registrar.addMethodCallDelegate(instance, channel: channel)
+        RBLiveTelemetryHub.shared.bootstrap()
     }
 
     public func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {

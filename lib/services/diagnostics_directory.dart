@@ -49,6 +49,7 @@ class DiagnosticsDirectory {
     if (value.startsWith('storage')) return 'System/Storage';
     if (value.contains('scraper') || value.startsWith('game-id')) return 'System/Scraper';
     if (value.startsWith('rewind_translation')) return 'System/Translation';
+    if (value.startsWith('livedebug')) return 'System/LiveDebug';
     if (value.startsWith('libretro') || value.startsWith('retroarch')) return 'System/Libretro';
     return 'System/Application';
   }
@@ -119,7 +120,8 @@ class DiagnosticsDirectory {
         'Dolphin': ['process-wide Dolphin host journal'],
         '<console>/Libretro': ['session.log', 'previous-session.log', 'unfinished-session.log'],
         'System/Libretro': ['process-wide fatal breadcrumb; console not inferred'],
-        'System/Application': ['app.log', 'app.log.old'],
+        'System/Application': ['app.log', 'app.log.old', 'app-health.jsonl', 'app-health.jsonl.previous'],
+        'System/LiveDebug': ['leases', 'ack', 'live-telemetry.jsonl', 'metrickit-seen.json'],
         'System/NeoSwap': ['NeoSwap diagnostics'],
         'System/NeoPlay': ['NeoPlay.jsonl', 'NeoPlay.jsonl.previous'],
         'System/Storage': ['storage journals'], 'System/Controllers': ['controller_battery.log'],

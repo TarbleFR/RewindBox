@@ -5,6 +5,7 @@
 #if __has_include(<rewind_translation/RewindTranslation.h>)
 #import <QuartzCore/QuartzCore.h>
 #import <rewind_translation/RewindTranslation.h>
+#import "S2ArmLiveTelemetry.h"
 #define RB_S2ARM_HAS_TRANSLATION 1
 #else
 #define RB_S2ARM_HAS_TRANSLATION 0
@@ -181,6 +182,7 @@ static UIColor *S2ArmThermalColor(NSProcessInfoThermalState state) {
 @property(nonatomic, assign) BOOL stopping;
 #if RB_S2ARM_HAS_TRANSLATION
 @property(nonatomic, strong, nullable) RBTranslationSessionHandle *translationSession;
+@property(nonatomic, strong, nullable) S2ArmLiveTelemetry *liveTelemetry;
 #endif
 - (void)refreshThermalBadge;
 @end
@@ -283,11 +285,27 @@ static UIView *_Nullable S2ArmFindMetalSubview(UIView *view) {
         }
         screenDescriptorsProvider:nil];
   }
+  if (!self.liveTelemetry) {
+    NSString *titleName = [self.benchmarkContext[@"game_title"] isKindOfClass:NSString.class]
+        ? self.benchmarkContext[@"game_title"] : nil;
+    NSDictionary *benchSettings = [self.benchmarkContext[@"settings"] isKindOfClass:NSDictionary.class]
+        ? self.benchmarkContext[@"settings"] : nil;
+    NSString *scaleVal = [benchSettings[@"resolution"] isKindOfClass:NSString.class]
+        ? benchSettings[@"resolution"] : nil;
+    BOOL fgVal = [benchSettings[@"frameGeneration"] boolValue];
+    self.liveTelemetry = [[S2ArmLiveTelemetry alloc] initWithGameId:self.gameId
+                                                          gameTitle:titleName
+                                                       initialScale:scaleVal
+                                                         frameGenOn:fgVal];
+    [self.liveTelemetry start];
+  }
 #endif
 }
 
 - (void)detach {
 #if RB_S2ARM_HAS_TRANSLATION
+  [self.liveTelemetry stop];
+  self.liveTelemetry = nil;
   [self.translationSession invalidate];
   self.translationSession = nil;
 #endif
