@@ -2495,7 +2495,6 @@ rbx_metal_status_t rbx_metal_texture_readback_2d(
         NSUInteger bpr = static_cast<NSUInteger>(effBpr);
         NSUInteger bpi = (srcType == MTLTextureType3D) ? static_cast<NSUInteger>(requiredBytes) : 0u;
         MTLBlitOption blitOpts = MTLBlitOptionNone;
-        MTLPixelFormat mtlFmt = [srcTex pixelFormat];
         if (mtlFmt == MTLPixelFormatDepth32Float_Stencil8
 #if TARGET_OS_OSX
             || mtlFmt == MTLPixelFormatDepth24Unorm_Stencil8
@@ -2682,8 +2681,8 @@ rbx_metal_status_t rbx_metal_texture_blit_scaled(
         bool dstIsDepth = rbx_metal::HasDepthAspect(dit->second.pixelFormat);
         bool srcIsInt = rbx_metal::IsIntegerPixelFormat(sit->second.pixelFormat);
         bool dstIsInt = rbx_metal::IsIntegerPixelFormat(dit->second.pixelFormat);
-        bool srcIsSint = IsSignedIntegerPixelFormat(sit->second.pixelFormat);
-        bool dstIsSint = IsSignedIntegerPixelFormat(dit->second.pixelFormat);
+        bool srcIsSint = rbx_metal::IsSignedIntegerPixelFormat(sit->second.pixelFormat);
+        bool dstIsSint = rbx_metal::IsSignedIntegerPixelFormat(dit->second.pixelFormat);
         NSUInteger srcSamples = [srcTex sampleCount];
         if ([srcTex storageMode] == MTLStorageModeMemoryless ||
             [dstTex storageMode] == MTLStorageModeMemoryless ||

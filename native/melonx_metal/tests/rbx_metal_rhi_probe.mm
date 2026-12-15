@@ -1894,11 +1894,11 @@ int main() {
         dsDesc13.pixel_format = RBX_METAL_FMT_D24_UNORM_S8;
         dsDesc13.width = 4u;
         dsDesc13.height = 4u;
-        dsDesc13.depth = 1u;
+        dsDesc13.depth_or_layers = 1u;
         dsDesc13.mip_levels = 1u;
         dsDesc13.sample_count = 1u;
         dsDesc13.usage = RBX_METAL_TEX_USAGE_SHADER_READ | RBX_METAL_TEX_USAGE_RENDER_TARGET;
-        dsDesc13.storage_mode = RBX_METAL_STORAGE_PRIVATE;
+        dsDesc13.storage_hint = RBX_METAL_STORAGE_PRIVATE;
         rbx_metal_texture_t d24Tex = 0;
         CHECK(rbx_metal_texture_create(dev, &dsDesc13, &d24Tex, nullptr) == RBX_METAL_OK && d24Tex != 0,
               "13a D24_UNORM_S8 create failed");
@@ -1927,7 +1927,7 @@ int main() {
         }
 
         rbx_metal_buffer_t packBuf = 0;
-        CHECK(rbx_metal_buffer_create(dev, 256u, RBX_METAL_STORAGE_SHARED, RBX_METAL_BUF_DEFAULT, &packBuf) == RBX_METAL_OK && packBuf != 0,
+        CHECK(rbx_metal_buffer_create(dev, 256u, RBX_METAL_STORAGE_SHARED, RBX_METAL_BUF_DEFAULT, 0u, &packBuf) == RBX_METAL_OK && packBuf != 0,
               "13a packBuf create failed");
         CHECK(rbx_metal_texture_copy_to_buffer(dev, d24Tex, 0u, 0u, 4u, 4u, 16u, packBuf, 0u) == RBX_METAL_OK,
               "13a D24 copy_to_buffer failed");
@@ -1997,8 +1997,8 @@ int main() {
 
         // 13c. GPU index conversion (UByte->UShort, Quads, TriangleFan unaligned, LineLoop)
         rbx_metal_buffer_t idxSrc = 0, idxDst = 0;
-        CHECK(rbx_metal_buffer_create(dev, 256u, RBX_METAL_STORAGE_SHARED, RBX_METAL_BUF_DEFAULT, &idxSrc) == RBX_METAL_OK &&
-              rbx_metal_buffer_create(dev, 256u, RBX_METAL_STORAGE_SHARED, RBX_METAL_BUF_DEFAULT, &idxDst) == RBX_METAL_OK,
+        CHECK(rbx_metal_buffer_create(dev, 256u, RBX_METAL_STORAGE_SHARED, RBX_METAL_BUF_DEFAULT, 0u, &idxSrc) == RBX_METAL_OK &&
+              rbx_metal_buffer_create(dev, 256u, RBX_METAL_STORAGE_SHARED, RBX_METAL_BUF_DEFAULT, 0u, &idxDst) == RBX_METAL_OK,
               "13c buffer create failed");
         const uint8_t u8Idx[4] = {3u, 7u, 11u, 250u};
         CHECK(rbx_metal_buffer_write(dev, idxSrc, 0u, u8Idx, sizeof(u8Idx)) == RBX_METAL_OK, "13c u8 write failed");
@@ -2099,7 +2099,7 @@ int main() {
         // 13e. Preload-CB upload mid-render-pass must keep render pass active
         rbx_metal_buffer_t preBuf = 0;
         rbx_metal_texture_t preTex = 0;
-        CHECK(rbx_metal_buffer_create(dev, 64u, RBX_METAL_STORAGE_PRIVATE, RBX_METAL_BUF_DEFAULT, &preBuf) == RBX_METAL_OK &&
+        CHECK(rbx_metal_buffer_create(dev, 64u, RBX_METAL_STORAGE_PRIVATE, RBX_METAL_BUF_DEFAULT, 0u, &preBuf) == RBX_METAL_OK &&
               rbx_metal_texture_create(dev, &bDesc, &preTex, nullptr) == RBX_METAL_OK,
               "13e resource create failed");
         rbx_metal_render_pass_desc_t prePass{};
