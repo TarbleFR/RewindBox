@@ -575,7 +575,7 @@ public actor RBTranslationPipelineWorker {
                         lastMotionObservedUptime = nowUptime
                         motionWatchROIs = [panelWatch]
                         lastSettlingSignature = signature
-                        prevPrevSettlingSignature = nil
+                        recentSettlingSignatures.removeAll(keepingCapacity: false)
                         consecutiveUnchangedPasses = 0
                         cadenceHintHandler?(true, 0)
                         if hadExistingOverlay || hasVisibleOverlayBlocks {
