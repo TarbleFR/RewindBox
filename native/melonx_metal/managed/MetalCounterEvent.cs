@@ -312,7 +312,7 @@ internal sealed class MetalCounterPool : IDisposable
             {
                 for (int i = 0; i < readyCallbacks.Count; i++)
                 {
-                    readyCallbacks[i].Evt.InvokeCallback(readyCallbacks[i].Value);
+                    readyCallbacks[i].Evt.InvokeResult(readyCallbacks[i].Value);
                 }
             }
             finally
@@ -325,11 +325,6 @@ internal sealed class MetalCounterPool : IDisposable
                         _spareCallbacks = readyCallbacks;
                     }
                 }
-            }
-        }
-    }
-            {
-                readyCallbacks[i].Evt.InvokeResult(readyCallbacks[i].Value);
             }
         }
     }

@@ -792,8 +792,4 @@ internal sealed class MetalTextureBuffer : ITexture, IDisposable
             MetalResourceEpoch.BumpTexture();
         }
     }
-            MetalRhiNative.TextureDestroy(_device, h);
-            MetalResourceEpoch.BumpTexture();
-        }
-    }
 }
