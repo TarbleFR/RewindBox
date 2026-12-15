@@ -113,6 +113,7 @@ void EndActiveEncodersLocked(DeviceContext *ctx) {
         ctx->boundRenderReqFragMask = 0u;
         ctx->boundVertexBufMask = 0u;
         ctx->boundFragmentBufMask = 0u;
+        ctx->encoderUsedResMask.clear();
     }
     if (ctx->computeEnc) {
         [ctx->computeEnc endEncoding];
@@ -120,6 +121,7 @@ void EndActiveEncodersLocked(DeviceContext *ctx) {
         ctx->boundComputePso = nil;
         ctx->boundComputeReqBufMask = 0u;
         ctx->boundComputeBufMask = 0u;
+        ctx->encoderUsedResMask.clear();
     }
     if (ctx->blitEnc) {
         [ctx->blitEnc endEncoding];
@@ -492,6 +494,36 @@ rbx_metal_status_t CommitActiveCommandBufferLocked(DeviceContext *ctx, bool wait
     return RBX_METAL_OK;
 }
 
+void CommitPreloadCommandBufferLocked(
+    DeviceContext *ctx,
+    id<MTLCommandBuffer> preloadCmd,
+    uint64_t *outSeq) {
+    if (outSeq) *outSeq = 0ull;
+    if (!ctx || !preloadCmd) return;
+
+    CommitResidencyIfNeededLocked(ctx, false);
+
+    uint64_t cmdSeq = ctx->lastCommittedCmdSeq.fetch_add(1u, std::memory_order_acq_rel) + 1u;
+    std::shared_ptr<AsyncDeviceState> state = ctx->asyncState;
+    if (state) {
+        state->inFlightHandlers.fetch_add(1u, std::memory_order_acq_rel);
+    }
+    [preloadCmd addCompletedHandler:^(id<MTLCommandBuffer> completed) {
+        if (state) {
+            NoteCommandBufferErrorLockedOrAsync(state, completed, "preloadCmd");
+            AdvanceCompletedSeq(state, cmdSeq);
+            if (state->inFlightHandlers.fetch_sub(1u, std::memory_order_acq_rel) == 1u) {
+                std::lock_guard<std::mutex> hlk(state->handlersMutex);
+                state->handlersCv.notify_all();
+            }
+        }
+    }];
+    ctx->lastSubmittedCmd = preloadCmd;
+    ctx->lastSubmittedCmdSeq = cmdSeq;
+    [preloadCmd commit];
+    if (outSeq) *outSeq = cmdSeq;
+}
+
 } // namespace rbx_metal
 
 namespace {
@@ -781,6 +813,12 @@ rbx_metal_status_t rbx_metal_cmd_end_render_pass(rbx_metal_device_t device) {
     std::lock_guard<std::mutex> lock(ctx->mutex);
     if (ctx->renderEnc) {
         rbx_metal::EndActiveEncodersLocked(ctx);
+    }
+    if (ctx->activeCmd && ctx->pendingSignalSync > 0ull && ctx->asyncState) {
+        uint64_t waitTarget = ctx->asyncState->waitingSyncTarget.load(std::memory_order_acquire);
+        if (waitTarget > 0ull && ctx->pendingSignalSync >= waitTarget) {
+            rbx_metal::CommitActiveCommandBufferLocked(ctx, false);
+        }
     }
     return RBX_METAL_OK;
 }
@@ -1490,16 +1528,79 @@ rbx_metal_status_t rbx_metal_cmd_bind_resource_array(
         return RBX_METAL_ERR_INVALID_ARG;
     }
 
+    if (rec.trackedDirty) {
+        rec.trackedResources.clear();
+        std::unordered_set<const void *> seen;
+        seen.reserve(rec.slotResources.size());
+        for (id<MTLResource> r : rec.slotResources) {
+            if (!r) continue;
+            const void *k = (__bridge const void *)r;
+            if (seen.insert(k).second) {
+                rec.trackedResources.push_back(r);
+            }
+        }
+        rec.trackedDirty = false;
+    }
+
+    auto flushBindlessUse = [&](bool isCompute, MTLRenderStages renderStages) {
+        if (rec.trackedResources.empty()) return;
+        uint8_t readBit = isCompute ? (1u << 4) : ((renderStages == MTLRenderStageVertex) ? (1u << 0) : (1u << 2));
+        uint8_t writeBit = isCompute ? (1u << 5) : ((renderStages == MTLRenderStageVertex) ? (1u << 1) : (1u << 3));
+        std::vector<id<MTLResource>> batchWrite;
+        std::vector<id<MTLResource>> batchRead;
+        for (id<MTLResource> r : rec.trackedResources) {
+            if (!r) continue;
+            const void *k = (__bridge const void *)r;
+            uint8_t &mask = ctx->encoderUsedResMask[k];
+            bool canWrite = false;
+            if (rec.isImage != 0u && [r conformsToProtocol:@protocol(MTLTexture)]) {
+                id<MTLTexture> tex = (id<MTLTexture>)r;
+                canWrite = (([tex usage] & MTLTextureUsageShaderWrite) != 0);
+            }
+            if (canWrite) {
+                if ((mask & writeBit) == 0u) {
+                    batchWrite.push_back(r);
+                    mask |= (readBit | writeBit);
+                }
+            } else {
+                if ((mask & (readBit | writeBit)) == 0u) {
+                    batchRead.push_back(r);
+                    mask |= readBit;
+                }
+            }
+        }
+        if (isCompute) {
+            if (!batchWrite.empty()) {
+                [ctx->computeEnc useResources:batchWrite.data()
+                                        count:batchWrite.size()
+                                        usage:(MTLResourceUsageRead | MTLResourceUsageWrite)];
+            }
+            if (!batchRead.empty()) {
+                [ctx->computeEnc useResources:batchRead.data()
+                                        count:batchRead.size()
+                                        usage:MTLResourceUsageRead];
+            }
+        } else {
+            if (!batchWrite.empty()) {
+                [ctx->renderEnc useResources:batchWrite.data()
+                                       count:batchWrite.size()
+                                       usage:(MTLResourceUsageRead | MTLResourceUsageWrite)
+                                      stages:renderStages];
+            }
+            if (!batchRead.empty()) {
+                [ctx->renderEnc useResources:batchRead.data()
+                                       count:batchRead.size()
+                                       usage:MTLResourceUsageRead
+                                      stages:renderStages];
+            }
+        }
+    };
+
     if (stage == RBX_METAL_STAGE_COMPUTE) {
         if (!ctx->computeEnc) return RBX_METAL_OK;
         [ctx->computeEnc setBuffer:chosenBuf offset:0 atIndex:buffer_slot];
         ctx->boundComputeBufMask |= (1u << buffer_slot);
-        if (!ctx->residencySet && !rec.trackedResources.empty()) {
-            MTLResourceUsage u = rec.isImage ? (MTLResourceUsageRead | MTLResourceUsageWrite) : MTLResourceUsageRead;
-            [ctx->computeEnc useResources:rec.trackedResources.data()
-                                    count:rec.trackedResources.size()
-                                    usage:u];
-        }
+        flushBindlessUse(true, 0);
     } else if (ctx->renderEnc) {
         if (stage == RBX_METAL_STAGE_VERTEX) {
             [ctx->renderEnc setVertexBuffer:chosenBuf offset:0 atIndex:buffer_slot];
@@ -1508,14 +1609,8 @@ rbx_metal_status_t rbx_metal_cmd_bind_resource_array(
             [ctx->renderEnc setFragmentBuffer:chosenBuf offset:0 atIndex:buffer_slot];
             ctx->boundFragmentBufMask |= (1u << buffer_slot);
         }
-        if (!ctx->residencySet && !rec.trackedResources.empty()) {
-            MTLResourceUsage u = rec.isImage ? (MTLResourceUsageRead | MTLResourceUsageWrite) : MTLResourceUsageRead;
-            MTLRenderStages stages = (stage == RBX_METAL_STAGE_VERTEX) ? MTLRenderStageVertex : MTLRenderStageFragment;
-            [ctx->renderEnc useResources:rec.trackedResources.data()
-                                   count:rec.trackedResources.size()
-                                   usage:u
-                                  stages:stages];
-        }
+        MTLRenderStages stages = (stage == RBX_METAL_STAGE_VERTEX) ? MTLRenderStageVertex : MTLRenderStageFragment;
+        flushBindlessUse(false, stages);
     }
     return RBX_METAL_OK;
 }
@@ -1599,7 +1694,8 @@ rbx_metal_status_t rbx_metal_cmd_begin_stage_args(
 
     auto &sa = ctx->activeStageArgs[stage];
     sa.shaderHandle = 0u;
-    sa.usedRes.clear();
+    sa.usedReadRes.clear();
+    sa.usedWriteRes.clear();
     sa.pendingBufferSizes.clear();
     for (uint32_t s = 0u; s < 4u; ++s) {
         sa.setBuf[s] = nil;
@@ -1642,18 +1738,16 @@ rbx_metal_status_t rbx_metal_cmd_begin_stage_args(
             if (def.kind == 0u) {
                 if (ctx->zeroBuffer) {
                     [enc setBuffer:ctx->zeroBuffer offset:0 atIndex:def.argId];
-                    if (!ctx->residencySet && sa.usedRes.size() < 256u &&
-                        std::find(sa.usedRes.begin(), sa.usedRes.end(), (id<MTLResource>)ctx->zeroBuffer) == sa.usedRes.end()) {
-                        sa.usedRes.push_back(ctx->zeroBuffer);
+                    if (sa.usedReadRes.size() < 4096u) {
+                        sa.usedReadRes.push_back(ctx->zeroBuffer);
                     }
                 }
             } else if (def.kind == 1u) {
                 id<MTLTexture> dt = rbx_metal::GetDummyTextureForType(ctx, def.texType);
                 if (dt) {
                     [enc setTexture:dt atIndex:def.argId];
-                    if (!ctx->residencySet && sa.usedRes.size() < 256u &&
-                        std::find(sa.usedRes.begin(), sa.usedRes.end(), (id<MTLResource>)dt) == sa.usedRes.end()) {
-                        sa.usedRes.push_back(dt);
+                    if (sa.usedReadRes.size() < 4096u) {
+                        sa.usedReadRes.push_back(dt);
                     }
                 }
             } else {
@@ -1747,8 +1841,12 @@ rbx_metal_status_t rbx_metal_cmd_set_stage_arg_buffer(
         }
     }
     [sa.setEnc[set] setBuffer:mtlBuf offset:effOffset atIndex:arg_id];
-    if (!ctx->residencySet && mtlBuf && sa.usedRes.size() < 256u) {
-        sa.usedRes.push_back(mtlBuf);
+    if (mtlBuf) {
+        if (set == 1u) {
+            if (sa.usedWriteRes.size() < 4096u) sa.usedWriteRes.push_back(mtlBuf);
+        } else {
+            if (sa.usedReadRes.size() < 4096u) sa.usedReadRes.push_back(mtlBuf);
+        }
     }
     return RBX_METAL_OK;
 }
@@ -1783,8 +1881,10 @@ rbx_metal_status_t rbx_metal_cmd_set_stage_arg_texture(
         if (mtlTex && ([mtlTex usage] & reqUsage) != 0 &&
             [mtlTex textureType] == wantType) {
             [sa.setEnc[set] setTexture:mtlTex atIndex:arg_id];
-            if (!ctx->residencySet && sa.usedRes.size() < 256u) {
-                sa.usedRes.push_back(mtlTex);
+            if (set == 3u && ([mtlTex usage] & MTLTextureUsageShaderWrite) != 0) {
+                if (sa.usedWriteRes.size() < 4096u) sa.usedWriteRes.push_back(mtlTex);
+            } else {
+                if (sa.usedReadRes.size() < 4096u) sa.usedReadRes.push_back(mtlTex);
             }
             tit->second.lastActiveCmdTag = ctx->activeCmdTag;
             tit->second.lastUsedCmdSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
@@ -1840,8 +1940,8 @@ rbx_metal_status_t rbx_metal_cmd_commit_stage_args(
                             static_cast<size_t>(szBytes));
                 [sa.setEnc[s] setArgumentBuffer:sa.setBuf[s] offset:static_cast<NSUInteger>(sa.setOff[s])];
                 [sa.setEnc[s] setBuffer:szBuf offset:static_cast<NSUInteger>(szOff) atIndex:sa.setBufSizesId[s]];
-                if (!ctx->residencySet && sa.usedRes.size() < 256u) {
-                    sa.usedRes.push_back(szBuf);
+                if (sa.usedReadRes.size() < 4096u) {
+                    sa.usedReadRes.push_back(szBuf);
                 }
                 wroteAnySetBufSizes = true;
             }
@@ -1889,20 +1989,69 @@ rbx_metal_status_t rbx_metal_cmd_commit_stage_args(
         }
     }
 
-    if (!ctx->residencySet && !sa.usedRes.empty()) {
-        MTLResourceUsage u = MTLResourceUsageRead | MTLResourceUsageWrite;
-        if (stage == RBX_METAL_STAGE_COMPUTE) {
-            if (ctx->computeEnc) {
-                [ctx->computeEnc useResources:sa.usedRes.data() count:sa.usedRes.size() usage:u];
+    if (!sa.usedWriteRes.empty() || !sa.usedReadRes.empty()) {
+        bool isCompute = (stage == RBX_METAL_STAGE_COMPUTE);
+        if ((isCompute && ctx->computeEnc) || (!isCompute && ctx->renderEnc)) {
+            uint8_t readBit = isCompute
+                ? (1u << 4)
+                : ((stage == RBX_METAL_STAGE_VERTEX) ? (1u << 0) : (1u << 2));
+            uint8_t writeBit = isCompute
+                ? (1u << 5)
+                : ((stage == RBX_METAL_STAGE_VERTEX) ? (1u << 1) : (1u << 3));
+            std::vector<id<MTLResource>> batchWrite;
+            std::vector<id<MTLResource>> batchRead;
+            batchWrite.reserve(sa.usedWriteRes.size());
+            batchRead.reserve(sa.usedReadRes.size());
+            for (id<MTLResource> r : sa.usedWriteRes) {
+                if (!r) continue;
+                const void *k = (__bridge const void *)r;
+                uint8_t &mask = ctx->encoderUsedResMask[k];
+                if ((mask & writeBit) == 0u) {
+                    batchWrite.push_back(r);
+                    mask |= (readBit | writeBit);
+                }
             }
-        } else if (ctx->renderEnc) {
-            MTLRenderStages rs = (stage == RBX_METAL_STAGE_VERTEX) ? MTLRenderStageVertex : MTLRenderStageFragment;
-            [ctx->renderEnc useResources:sa.usedRes.data() count:sa.usedRes.size() usage:u stages:rs];
+            for (id<MTLResource> r : sa.usedReadRes) {
+                if (!r) continue;
+                const void *k = (__bridge const void *)r;
+                uint8_t &mask = ctx->encoderUsedResMask[k];
+                if ((mask & (readBit | writeBit)) == 0u) {
+                    batchRead.push_back(r);
+                    mask |= readBit;
+                }
+            }
+            if (isCompute) {
+                if (!batchWrite.empty()) {
+                    [ctx->computeEnc useResources:batchWrite.data()
+                                            count:batchWrite.size()
+                                            usage:(MTLResourceUsageRead | MTLResourceUsageWrite)];
+                }
+                if (!batchRead.empty()) {
+                    [ctx->computeEnc useResources:batchRead.data()
+                                            count:batchRead.size()
+                                            usage:MTLResourceUsageRead];
+                }
+            } else {
+                MTLRenderStages rs = (stage == RBX_METAL_STAGE_VERTEX) ? MTLRenderStageVertex : MTLRenderStageFragment;
+                if (!batchWrite.empty()) {
+                    [ctx->renderEnc useResources:batchWrite.data()
+                                           count:batchWrite.size()
+                                           usage:(MTLResourceUsageRead | MTLResourceUsageWrite)
+                                          stages:rs];
+                }
+                if (!batchRead.empty()) {
+                    [ctx->renderEnc useResources:batchRead.data()
+                                           count:batchRead.size()
+                                           usage:MTLResourceUsageRead
+                                          stages:rs];
+                }
+            }
         }
     }
 
     sa.shaderHandle = 0u;
-    sa.usedRes.clear();
+    sa.usedReadRes.clear();
+    sa.usedWriteRes.clear();
     sa.pendingBufferSizes.clear();
     return RBX_METAL_OK;
 }
@@ -2137,8 +2286,10 @@ rbx_metal_status_t rbx_metal_sync_signal(
             }
             return RBX_METAL_OK;
         }
-        bool waiterNeedFlush = ctx->asyncState &&
-                               ctx->asyncState->waitingSyncTarget.load(std::memory_order_acquire) >= sync_id;
+        uint64_t waitTarget = ctx->asyncState
+            ? ctx->asyncState->waitingSyncTarget.load(std::memory_order_acquire)
+            : 0ull;
+        bool waiterNeedFlush = (waitTarget > 0ull) && (ctx->pendingSignalSync >= waitTarget);
         if (flush_now || !ctx->activeCmd || waiterNeedFlush) {
             if (!ctx->activeCmd) {
                 id<MTLCommandBuffer> cmd = rbx_metal::EnsureCommandBufferLocked(ctx);
@@ -2180,11 +2331,13 @@ rbx_metal_status_t rbx_metal_sync_wait(
         }
     };
 
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(5000);
+    const auto waitStart = std::chrono::steady_clock::now();
+    const auto deadline = waitStart + std::chrono::milliseconds(5000);
     for (;;) {
         id<MTLSharedEvent> ev = nil;
         id<MTLCommandBuffer> waitCmd = nil;
         uint64_t waitSeq = 0;
+        bool pendingRenderPassGrace = false;
         {
             std::lock_guard<std::mutex> lock(ctx->mutex);
             ev = ctx->sharedEvent;
@@ -2197,14 +2350,23 @@ rbx_metal_status_t rbx_metal_sync_wait(
                 clearWaitTarget();
                 return RBX_METAL_OK;
             }
-            if (ctx->pendingSignalSync >= sync_id && !ctx->activeCmd) {
-                rbx_metal::EnsureCommandBufferLocked(ctx);
-            }
-            if (ctx->activeCmd) {
-                rbx_metal_status_t st = rbx_metal::CommitActiveCommandBufferLocked(ctx, false);
-                if (st != RBX_METAL_OK) {
-                    clearWaitTarget();
-                    return st;
+            uint64_t submittedSync = ctx->lastSubmittedSync.load(std::memory_order_acquire);
+            if (submittedSync < sync_id && ctx->pendingSignalSync >= sync_id) {
+                bool graceElapsed =
+                    (std::chrono::steady_clock::now() - waitStart) >= std::chrono::milliseconds(2);
+                if (ctx->renderEnc == nil || graceElapsed) {
+                    if (!ctx->activeCmd) {
+                        rbx_metal::EnsureCommandBufferLocked(ctx);
+                    }
+                    if (ctx->activeCmd) {
+                        rbx_metal_status_t st = rbx_metal::CommitActiveCommandBufferLocked(ctx, false);
+                        if (st != RBX_METAL_OK) {
+                            clearWaitTarget();
+                            return st;
+                        }
+                    }
+                } else {
+                    pendingRenderPassGrace = true;
                 }
             }
             if (ctx->lastSubmittedSync.load(std::memory_order_acquire) >= sync_id) {
@@ -2234,7 +2396,9 @@ rbx_metal_status_t rbx_metal_sync_wait(
         }
         uint64_t remMs = static_cast<uint64_t>(
             std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count());
-        uint64_t sliceMs = std::clamp<uint64_t>(remMs, 1ull, 50ull);
+        uint64_t sliceMs = pendingRenderPassGrace
+            ? std::clamp<uint64_t>(remMs, 1ull, 2ull)
+            : std::clamp<uint64_t>(remMs, 1ull, 10ull);
         if (!state || !state->backgrounded.load(std::memory_order_acquire)) {
             [ev waitUntilSignaledValue:sync_id timeoutMS:sliceMs];
         }

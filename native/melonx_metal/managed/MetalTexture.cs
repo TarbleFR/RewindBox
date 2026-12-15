@@ -13,6 +13,7 @@ namespace Ryujinx.Library.Metal;
 internal sealed class MetalTexture : ITexture, IDisposable
 {
     private static int _viewFallbackWarnCount;
+    private static int _readbackWarnCount;
 
     private readonly MetalRenderer _renderer;
     private readonly ulong _device;
@@ -196,7 +197,22 @@ internal sealed class MetalTexture : ITexture, IDisposable
         int viewStatus = MetalRhiNative.TextureCreateView(_device, ref viewDesc, out ulong viewHandle);
         if (viewStatus == (int)RbxMetalStatus.Ok && viewHandle != 0)
         {
-            var view = new MetalTexture(_renderer, _device, viewHandle, info, viewFmt, EffectiveStorage, isAlias: true);
+            RbxMetalPixelFormat effectiveFormat = viewFmt;
+            if ((Format is RbxMetalPixelFormat.Bgra8Unorm or RbxMetalPixelFormat.Bgra8Srgb) &&
+                viewFmt is RbxMetalPixelFormat.Rgba8Unorm or RbxMetalPixelFormat.Rgba8Srgb)
+            {
+                effectiveFormat = viewFmt == RbxMetalPixelFormat.Rgba8Srgb
+                    ? RbxMetalPixelFormat.Bgra8Srgb
+                    : RbxMetalPixelFormat.Bgra8Unorm;
+            }
+            else if ((Format is RbxMetalPixelFormat.Rgba8Unorm or RbxMetalPixelFormat.Rgba8Srgb) &&
+                     viewFmt is RbxMetalPixelFormat.Bgra8Unorm or RbxMetalPixelFormat.Bgra8Srgb)
+            {
+                effectiveFormat = viewFmt == RbxMetalPixelFormat.Bgra8Srgb
+                    ? RbxMetalPixelFormat.Rgba8Srgb
+                    : RbxMetalPixelFormat.Rgba8Unorm;
+            }
+            var view = new MetalTexture(_renderer, _device, viewHandle, info, effectiveFormat, EffectiveStorage, isAlias: true);
             _renderer?.RegisterTexture(view);
             return view;
         }
@@ -216,7 +232,68 @@ internal sealed class MetalTexture : ITexture, IDisposable
         return new MetalTexture(_device, 0ul, 1u, 1u, viewFmt, EffectiveStorage);
     }
 
-    public PinnedSpan<byte> GetData() => GetData(0, 0);
+    public unsafe PinnedSpan<byte> GetData()
+    {
+        ulong h = NativeHandle;
+        if (_released || h == 0)
+        {
+            throw new TextureReleasedException();
+        }
+
+        int layers = Info.Width > 0 ? Math.Max(1, Info.GetLayers()) : 1;
+        int levels = Info.Width > 0 ? Math.Max(1, Info.Levels) : 1;
+        bool is3D = Info.Width > 0 && Info.Target == Target.Texture3D;
+        if (Info.Width <= 0 || (layers == 1 && levels == 1 && (!is3D || Info.Depth <= 1)))
+        {
+            return GetData(0, 0);
+        }
+
+        int totalBytes = 0;
+        for (int layer = 0; layer < layers; layer++)
+        {
+            for (int level = 0; level < levels; level++)
+            {
+                int d = is3D ? Math.Max(1, Info.Depth >> level) : 1;
+                int sliceSize = Math.Max(4, Info.GetMipSize2D(level));
+                totalBytes += sliceSize * d;
+            }
+        }
+        totalBytes = Math.Max(4, totalBytes);
+
+        nint raw = Marshal.AllocHGlobal(totalBytes);
+        new Span<byte>((void*)raw, totalBytes).Clear();
+
+        if (!IsMemoryless)
+        {
+            int offset = 0;
+            for (int layer = 0; layer < layers; layer++)
+            {
+                for (int level = 0; level < levels; level++)
+                {
+                    uint w = (uint)Math.Max(1, Info.Width >> level);
+                    uint hPx = (uint)Math.Max(1, Info.Height >> level);
+                    int d = is3D ? Math.Max(1, Info.Depth >> level) : 1;
+                    uint bpr = (uint)Math.Max(4, Info.GetMipStride(level));
+                    int sliceSize = Math.Max(4, Info.GetMipSize2D(level));
+                    for (int z = 0; z < d; z++)
+                    {
+                        if (offset + sliceSize > totalBytes) break;
+                        uint slice = is3D ? (uint)z : (uint)layer;
+                        int status = MetalRhiNative.TextureReadback2D(_device, h, (uint)level, slice, w, hPx, bpr, raw + offset, (ulong)sliceSize);
+                        if (status != (int)RbxMetalStatus.Ok && Interlocked.Increment(ref _readbackWarnCount) <= 16)
+                        {
+                            Logger.Warning?.Print(
+                                LogClass.Gpu,
+                                $"Metal texture GetData() slice readback failed (status={status}, fmt={Format}, target={Info.Target}, level={level}, slice={slice}).");
+                        }
+                        offset += sliceSize;
+                    }
+                }
+            }
+        }
+
+        return new PinnedSpan<byte>((void*)raw, totalBytes, () => Marshal.FreeHGlobal(raw));
+    }
 
     public unsafe PinnedSpan<byte> GetData(int layer, int level)
     {
@@ -225,26 +302,27 @@ internal sealed class MetalTexture : ITexture, IDisposable
         {
             throw new TextureReleasedException();
         }
-        if (IsMemoryless)
-        {
-            return default;
-        }
-        _renderer?.PipelineImpl.EndActiveRenderPass();
 
         uint w = (uint)Math.Max(1, Width >> level);
         uint hPx = (uint)Math.Max(1, Height >> level);
         int bpp = Info.BytesPerPixel > 0 ? Info.BytesPerPixel : 4;
-        uint bpr = Info.Width > 0 ? (uint)Info.GetMipStride(level) : w * (uint)bpp;
+        uint bpr = Info.Width > 0 ? (uint)Math.Max(1, Info.GetMipStride(level)) : w * (uint)bpp;
         uint rows = Info.BlockHeight > 1 ? (uint)Math.Max(1, (hPx + Info.BlockHeight - 1) / Info.BlockHeight) : hPx;
-        int totalBytes = Math.Max(4, (int)(bpr * rows));
+        int mipSize2D = Info.Width > 0 ? Info.GetMipSize2D(level) : 0;
+        int totalBytes = mipSize2D > 0 ? Math.Max(4, mipSize2D) : Math.Max(4, (int)(bpr * rows));
 
         nint raw = Marshal.AllocHGlobal(totalBytes);
-        int status = MetalRhiNative.TextureReadback2D(_device, h, (uint)level, (uint)layer, w, hPx, bpr, raw, (ulong)totalBytes);
-        _renderer?.PipelineImpl.NotifyCommandBufferCommitted();
-        if (status != (int)RbxMetalStatus.Ok)
+        new Span<byte>((void*)raw, totalBytes).Clear();
+
+        if (!IsMemoryless)
         {
-            Marshal.FreeHGlobal(raw);
-            return default;
+            int status = MetalRhiNative.TextureReadback2D(_device, h, (uint)level, (uint)Math.Max(0, layer), w, hPx, bpr, raw, (ulong)totalBytes);
+            if (status != (int)RbxMetalStatus.Ok && Interlocked.Increment(ref _readbackWarnCount) <= 16)
+            {
+                Logger.Warning?.Print(
+                    LogClass.Gpu,
+                    $"Metal texture GetData({layer},{level}) readback failed (status={status}, fmt={Format}, target={Info.Target}, w={w}, h={hPx}).");
+            }
         }
 
         return new PinnedSpan<byte>((void*)raw, totalBytes, () => Marshal.FreeHGlobal(raw));
@@ -425,10 +503,22 @@ internal sealed class MetalTextureBuffer : ITexture, IDisposable
     public void CopyTo(BufferRange range, int layer, int level, int stride) => throw new NotImplementedException();
     public ITexture CreateView(TextureCreateInfo info, int firstLayer, int firstLevel) => throw new NotSupportedException();
 
-    public PinnedSpan<byte> GetData()
+    public unsafe PinnedSpan<byte> GetData()
     {
         if (_released) throw new TextureReleasedException();
-        return _renderer.GetBufferData(_bufferHandle, _offset, _size);
+        if (_bufferHandle != BufferHandle.Null && _size > 0)
+        {
+            PinnedSpan<byte> res = _renderer.GetBufferData(_bufferHandle, _offset, _size);
+            if (!res.Get().IsEmpty)
+            {
+                return res;
+            }
+            res.Dispose();
+        }
+        int fallbackSize = Math.Max(4, _size > 0 ? _size : _info.GetSize());
+        nint raw = Marshal.AllocHGlobal(fallbackSize);
+        new Span<byte>((void*)raw, fallbackSize).Clear();
+        return new PinnedSpan<byte>((void*)raw, fallbackSize, () => Marshal.FreeHGlobal(raw));
     }
 
     public PinnedSpan<byte> GetData(int layer, int level) => GetData();

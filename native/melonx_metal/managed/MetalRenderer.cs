@@ -168,7 +168,8 @@ internal sealed class MetalRenderer : IRenderer
         {
             return default;
         }
-        if (syncFlush)
+        bool flushActive = syncFlush && (buf.Storage == RbxMetalStorage.Private || _pipeline.IsBufferUsedInActiveCmd(buf.NativeHandle));
+        if (flushActive)
         {
             _pipeline.EndActiveRenderPass();
         }
@@ -177,11 +178,17 @@ internal sealed class MetalRenderer : IRenderer
         Span<byte> dst = new Span<byte>((void*)raw, size);
         if (!buf.TryRead((ulong)offset, dst))
         {
-            _pipeline.NotifyCommandBufferCommitted();
+            if (flushActive)
+            {
+                _pipeline.NotifyCommandBufferCommitted();
+            }
             Marshal.FreeHGlobal(raw);
             return default;
         }
-        _pipeline.NotifyCommandBufferCommitted();
+        if (flushActive)
+        {
+            _pipeline.NotifyCommandBufferCommitted();
+        }
         return new PinnedSpan<byte>((void*)raw, size, () => Marshal.FreeHGlobal(raw));
     }
 

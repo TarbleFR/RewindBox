@@ -19,6 +19,7 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace rbx_metal {
@@ -205,9 +206,11 @@ struct ResourceArrayRecord {
     uint8_t hasTextures = 0;
     uint8_t hasSamplers = 0;
     uint64_t bufferBytes = 0;
+    std::vector<id<MTLResource>> slotResources;
     std::vector<id<MTLResource>> trackedResources;
     std::vector<uint64_t> textureResourceIds;
     std::vector<uint64_t> samplerResourceIds;
+    bool trackedDirty = false;
 };
 
 struct ActiveStageArgs {
@@ -221,7 +224,8 @@ struct ActiveStageArgs {
     uint8_t discreteFallback = 0;
     std::vector<ArgSlotDefault> setValidSlots[4];
     std::vector<uint32_t> pendingBufferSizes;
-    std::vector<id<MTLResource>> usedRes;
+    std::vector<id<MTLResource>> usedReadRes;
+    std::vector<id<MTLResource>> usedWriteRes;
 };
 
 struct QueryRecord {
@@ -363,6 +367,7 @@ struct DeviceContext {
     uint32_t boundTgZ = 1u;
     std::vector<id<MTLResource>> pendingUseResources;
     std::vector<MTLRenderStages> pendingUseStages;
+    std::unordered_map<const void *, uint8_t> encoderUsedResMask;
     uint32_t activeRenderWidth = 0;
     uint32_t activeRenderHeight = 0;
     bool activeRenderPassHasVisibilityBuffer = false;
@@ -433,6 +438,10 @@ id<MTLCommandBuffer> EnsureCommandBufferLocked(DeviceContext *ctx);
 id<MTLBlitCommandEncoder> EnsureBlitEncoderLocked(DeviceContext *ctx);
 id<MTLComputeCommandEncoder> EnsureComputeEncoderLocked(DeviceContext *ctx);
 rbx_metal_status_t CommitActiveCommandBufferLocked(DeviceContext *ctx, bool waitCompleted);
+void CommitPreloadCommandBufferLocked(
+    DeviceContext *ctx,
+    id<MTLCommandBuffer> preloadCmd,
+    uint64_t *outSeq);
 void TrackResidencyResourceLocked(DeviceContext *ctx, id allocation);
 void UntrackResidencyResourceLocked(DeviceContext *ctx, id allocation, uint64_t bytes = 0);
 void CommitResidencyIfNeededLocked(DeviceContext *ctx, bool forceCommit = false);

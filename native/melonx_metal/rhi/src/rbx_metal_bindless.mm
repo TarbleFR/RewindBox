@@ -162,8 +162,10 @@ rbx_metal_status_t rbx_metal_resource_array_create(
         rec.isImage = is_image;
         rec.isBuffer = is_buffer;
         rec.bufferBytes = bufBytes;
+        rec.slotResources.assign(count, nil);
         rec.textureResourceIds.assign(count, dummyTexId);
         rec.samplerResourceIds.assign(count, ResourceIdToU64([ctx->dummySampler gpuResourceID]));
+        rec.trackedDirty = false;
         ctx->resourceArrays.emplace(handle, std::move(rec));
         ctx->argumentBuffersBytes += bufBytes;
         rbx_metal::UpdatePeakAllocated(ctx);
@@ -216,6 +218,7 @@ rbx_metal_status_t rbx_metal_resource_array_set_textures(
     for (uint32_t i = 0; i < count; ++i) {
         rbx_metal_texture_t h = textures[i];
         uint64_t rid = dummyId;
+        id<MTLResource> slotRes = nil;
         if (h != 0u) {
             auto tit = ctx->textures.find(h);
             if (tit != ctx->textures.end() && tit->second.effectiveStorage != RBX_METAL_STORAGE_MEMORYLESS) {
@@ -232,11 +235,17 @@ rbx_metal_status_t rbx_metal_resource_array_set_textures(
                         ? tit->second.gpuResourceId
                         : (tit->second.sampledGpuResourceId != 0ull ? tit->second.sampledGpuResourceId : tit->second.gpuResourceId);
                     rid = recRid != 0ull ? recRid : ResourceIdToU64([useTex gpuResourceID]);
-                    if (!ctx->residencySet && rec.trackedResources.size() < 4096u) {
-                        rec.trackedResources.push_back(useTex);
-                    }
+                    slotRes = useTex;
                 }
             }
+        }
+        if (rec.slotResources.size() != rec.count) {
+            rec.slotResources.assign(rec.count, nil);
+            rec.trackedDirty = true;
+        }
+        if (rec.slotResources[start_index + i] != slotRes) {
+            rec.slotResources[start_index + i] = slotRes;
+            rec.trackedDirty = true;
         }
         rec.textureResourceIds[start_index + i] = rid;
         texWords[start_index + i] = rid;

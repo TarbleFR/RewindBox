@@ -784,6 +784,147 @@ std::vector<uint32_t> BuildPositionAttribVertexSpirv() {
     return b.finish();
 }
 
+// Compute shader writing fullscreen triangle XYZ float3 vertices (as uint32 bits) into Set 1 SSBO binding 0.
+std::vector<uint32_t> BuildComputeWriteFullscreenVertsSpirv() {
+    SpirvBuilder b;
+    uint32_t fnMain = b.id();
+    uint32_t varSsbo = b.id();
+    uint32_t tVoid = b.id();
+    uint32_t tFn = b.id();
+    uint32_t tUint = b.id();
+    uint32_t tInt = b.id();
+    uint32_t tRtArr = b.id();
+    uint32_t tBlock = b.id();
+    uint32_t ptrBlock = b.id();
+    uint32_t ptrUint = b.id();
+    uint32_t cInt0 = b.id();
+    uint32_t lbl = b.id();
+
+    auto fbits = [](float f) {
+        uint32_t u = 0;
+        std::memcpy(&u, &f, sizeof(u));
+        return u;
+    };
+    const float coords[9] = {-1.0f, -1.0f, 0.0f, 3.0f, -1.0f, 0.0f, -1.0f, 3.0f, 0.0f};
+    uint32_t idxConst[9]{};
+    uint32_t valConst[9]{};
+    for (int i = 0; i < 9; ++i) {
+        idxConst[i] = b.id();
+        valConst[i] = b.id();
+    }
+
+    b.pushOp(17, {1}); // OpCapability Shader
+    b.pushOp(14, {0, 1}); // OpMemoryModel Logical GLSL450
+    b.pushEntryPoint(5, fnMain, "main", {varSsbo});
+    b.pushOp(16, {fnMain, 17, 1, 1, 1}); // LocalSize 1 1 1
+
+    b.pushOp(71, {tRtArr, 6, 4});    // ArrayStride 4
+    b.pushOp(71, {tBlock, 3});       // BufferBlock
+    b.pushOp(72, {tBlock, 0, 35, 0}); // Offset 0
+    b.pushOp(71, {varSsbo, 34, 1});  // DescriptorSet 1
+    b.pushOp(71, {varSsbo, 33, 0});  // Binding 0
+
+    b.pushOp(19, {tVoid});
+    b.pushOp(33, {tFn, tVoid});
+    b.pushOp(21, {tUint, 32, 0});
+    b.pushOp(21, {tInt, 32, 1});
+    b.pushOp(29, {tRtArr, tUint});
+    b.pushOp(30, {tBlock, tRtArr});
+    b.pushOp(32, {ptrBlock, 2, tBlock});
+    b.pushOp(32, {ptrUint, 2, tUint});
+
+    b.pushOp(43, {tInt, cInt0, 0});
+    for (int i = 0; i < 9; ++i) {
+        b.pushOp(43, {tInt, idxConst[i], i});
+        b.pushOp(43, {tUint, valConst[i], fbits(coords[i])});
+    }
+
+    b.pushOp(59, {ptrBlock, varSsbo, 2});
+
+    b.pushOp(54, {tVoid, fnMain, 0, tFn});
+    b.pushOp(248, {lbl});
+    for (int i = 0; i < 9; ++i) {
+        uint32_t ptr = b.id();
+        b.pushOp(65, {ptrUint, ptr, varSsbo, cInt0, idxConst[i]});
+        b.pushOp(62, {ptr, valConst[i]});
+    }
+    b.pushOp(253, {});
+    b.pushOp(56, {});
+    return b.finish();
+}
+
+// Fragment shader sampling Set 2 binding 1 (texture2D) + Set 2 binding 0 (sampler) at (0.5, 0.5).
+std::vector<uint32_t> BuildSampleSingleSet2FragmentSpirv() {
+    SpirvBuilder b;
+    uint32_t fnMain = b.id();
+    uint32_t varOut = b.id();
+    uint32_t varTex = b.id();
+    uint32_t varSamp = b.id();
+    uint32_t tVoid = b.id();
+    uint32_t tFn = b.id();
+    uint32_t tFloat = b.id();
+    uint32_t tVec2 = b.id();
+    uint32_t tVec4 = b.id();
+    uint32_t tImg2D = b.id();
+    uint32_t tSamp = b.id();
+    uint32_t tSampledImg = b.id();
+    uint32_t ptrOutVec4 = b.id();
+    uint32_t ptrImg = b.id();
+    uint32_t ptrSamp = b.id();
+    uint32_t cHalf = b.id();
+    uint32_t cUv = b.id();
+    uint32_t lbl = b.id();
+    uint32_t imgVal = b.id();
+    uint32_t sampVal = b.id();
+    uint32_t si = b.id();
+    uint32_t col = b.id();
+
+    auto fbits = [](float f) {
+        uint32_t u = 0;
+        std::memcpy(&u, &f, sizeof(u));
+        return u;
+    };
+
+    b.pushOp(17, {1}); // OpCapability Shader
+    b.pushOp(14, {0, 1}); // OpMemoryModel Logical GLSL450
+    b.pushEntryPoint(4, fnMain, "main", {varOut});
+    b.pushOp(16, {fnMain, 7}); // OriginUpperLeft
+    b.pushOp(71, {varOut, 30, 0});
+    b.pushOp(71, {varSamp, 34, 2}); // Set 2
+    b.pushOp(71, {varSamp, 33, 0}); // Binding 0
+    b.pushOp(71, {varTex, 34, 2});  // Set 2
+    b.pushOp(71, {varTex, 33, 1});  // Binding 1
+
+    b.pushOp(19, {tVoid});
+    b.pushOp(33, {tFn, tVoid});
+    b.pushOp(22, {tFloat, 32});
+    b.pushOp(23, {tVec2, tFloat, 2});
+    b.pushOp(23, {tVec4, tFloat, 4});
+    b.pushOp(43, {tFloat, cHalf, fbits(0.5f)});
+    b.pushOp(44, {tVec2, cUv, cHalf, cHalf});
+    b.pushOp(25, {tImg2D, tFloat, 1, 0, 0, 0, 1, 0});
+    b.pushOp(26, {tSamp});
+    b.pushOp(27, {tSampledImg, tImg2D});
+    b.pushOp(32, {ptrOutVec4, 3, tVec4});
+    b.pushOp(32, {ptrImg, 0, tImg2D});
+    b.pushOp(32, {ptrSamp, 0, tSamp});
+
+    b.pushOp(59, {ptrOutVec4, varOut, 3});
+    b.pushOp(59, {ptrImg, varTex, 0});
+    b.pushOp(59, {ptrSamp, varSamp, 0});
+
+    b.pushOp(54, {tVoid, fnMain, 0, tFn});
+    b.pushOp(248, {lbl});
+    b.pushOp(61, {tImg2D, imgVal, varTex});
+    b.pushOp(61, {tSamp, sampVal, varSamp});
+    b.pushOp(86, {tSampledImg, si, imgVal, sampVal});
+    b.pushOp(87, {tVec4, col, si, cUv});
+    b.pushOp(62, {varOut, col});
+    b.pushOp(253, {});
+    b.pushOp(56, {});
+    return b.finish();
+}
+
 } // namespace
 
 int main() {
@@ -2248,6 +2389,257 @@ int main() {
         rbx_metal_texture_destroy(dev, d32s8Tex);
         rbx_metal_buffer_destroy(dev, packBuf);
         rbx_metal_texture_destroy(dev, d24Tex);
+    }
+
+    // 14. Post-IPA 932 hardening regression suite
+    {
+        // 14a. Heap-suballocated Compute SSBO (Argument Buffer Set 1) -> Vertex Buffer draw hazard tracking
+        rbx_metal_buffer_t csVertBuf = 0;
+        CHECK(rbx_metal_buffer_create(dev, 4096, RBX_METAL_STORAGE_SHARED,
+                                      RBX_METAL_BUF_STORAGE | RBX_METAL_BUF_VERTEX, 1, &csVertBuf) == RBX_METAL_OK &&
+              csVertBuf != 0,
+              "14a heap buffer create failed");
+        std::vector<uint32_t> csFillSpv = BuildComputeWriteFullscreenVertsSpirv();
+        std::vector<uint32_t> posVsSpv = BuildPositionAttribVertexSpirv();
+        rbx_metal_shader_t csFillSh = 0, posVsSh = 0;
+        rbx_metal_shader_compile_desc_t csFillDesc{};
+        csFillDesc.spirv_bytes = csFillSpv.data();
+        csFillDesc.entry_point = "main";
+        csFillDesc.spirv_byte_length = static_cast<uint32_t>(csFillSpv.size() * 4);
+        csFillDesc.stage = RBX_METAL_STAGE_COMPUTE;
+        csFillDesc.allow_discrete_sets_0_to_3 = 0;
+        CHECK(rbx_metal_shader_create_spirv(dev, &csFillDesc, &csFillSh, errBuf, sizeof(errBuf)) == RBX_METAL_OK, errBuf);
+
+        rbx_metal_shader_compile_desc_t posVsDesc{};
+        posVsDesc.spirv_bytes = posVsSpv.data();
+        posVsDesc.entry_point = "main";
+        posVsDesc.spirv_byte_length = static_cast<uint32_t>(posVsSpv.size() * 4);
+        posVsDesc.stage = RBX_METAL_STAGE_VERTEX;
+        posVsDesc.allow_discrete_sets_0_to_3 = 0;
+        CHECK(rbx_metal_shader_create_spirv(dev, &posVsDesc, &posVsSh, errBuf, sizeof(errBuf)) == RBX_METAL_OK, errBuf);
+
+        rbx_metal_shader_binding_t csFillBinds[8]{};
+        uint32_t csFillBindCount = 0;
+        CHECK(rbx_metal_shader_get_bindings(dev, csFillSh, csFillBinds, 8, &csFillBindCount, nullptr, nullptr) == RBX_METAL_OK &&
+              csFillBindCount == 1u,
+              "14a csFill bindings failed");
+        uint32_t posVsFirstVb = 0;
+        CHECK(rbx_metal_shader_get_bindings(dev, posVsSh, nullptr, 0, nullptr, &posVsFirstVb, nullptr) == RBX_METAL_OK,
+              "14a posVs firstVb failed");
+
+        rbx_metal_pipeline_t csFillPso = 0;
+        CHECK(rbx_metal_compute_pipeline_create(dev, csFillSh, archive, &csFillPso, errBuf, sizeof(errBuf)) == RBX_METAL_OK, errBuf);
+
+        rbx_metal_render_pipeline_desc_t posPsoDesc = psoDesc;
+        posPsoDesc.binary_archive = 0;
+        posPsoDesc.vertex_shader = posVsSh;
+        posPsoDesc.fragment_shader = fs;
+        posPsoDesc.attrib_count = 1u;
+        posPsoDesc.attribs[0] = {0u, posVsFirstVb + 1u, 0u, RBX_METAL_VFMT_FLOAT3};
+        posPsoDesc.vb_layout_count = 1u;
+        posPsoDesc.vb_layouts[0] = {posVsFirstVb + 1u, 12u, 0u, 1u};
+        rbx_metal_pipeline_t posPso = 0;
+        CHECK(rbx_metal_render_pipeline_create(dev, &posPsoDesc, &posPso, errBuf, sizeof(errBuf)) == RBX_METAL_OK, errBuf);
+
+        rbx_metal_texture_t rt14 = 0;
+        CHECK(rbx_metal_texture_create(dev, &rtDesc, &rt14, nullptr) == RBX_METAL_OK && rt14 != 0, "14a rt create failed");
+        CHECK(rbx_metal_cmd_set_compute_pipeline(dev, csFillPso) == RBX_METAL_OK, "14a set cs pso failed");
+        CHECK(rbx_metal_cmd_begin_stage_args(dev, RBX_METAL_STAGE_COMPUTE, csFillSh) == RBX_METAL_OK, "14a begin cs args");
+        CHECK(rbx_metal_cmd_set_stage_arg_buffer(dev, RBX_METAL_STAGE_COMPUTE, 1u, csFillBinds[0].msl_slot, csVertBuf, 0) == RBX_METAL_OK,
+              "14a set cs ssbo");
+        CHECK(rbx_metal_cmd_commit_stage_args(dev, RBX_METAL_STAGE_COMPUTE) == RBX_METAL_OK, "14a commit cs args");
+        CHECK(rbx_metal_cmd_dispatch_compute(dev, 1, 1, 1, 1, 1, 1) == RBX_METAL_OK, "14a dispatch");
+
+        rbx_metal_render_pass_desc_t rp14 = passDesc;
+        rp14.visibility_buffer_enabled = 0;
+        rp14.colors[0].texture = rt14;
+        rp14.colors[0].clear_r = 0.0f; rp14.colors[0].clear_g = 0.0f; rp14.colors[0].clear_b = 0.0f; rp14.colors[0].clear_a = 1.0f;
+        CHECK(rbx_metal_cmd_begin_render_pass(dev, &rp14) == RBX_METAL_OK, "14a begin rp");
+        CHECK(rbx_metal_cmd_set_render_pipeline(dev, posPso) == RBX_METAL_OK, "14a set posPso");
+        CHECK(rbx_metal_cmd_set_viewports(dev, &vp, 1) == RBX_METAL_OK, "14a vp");
+        CHECK(rbx_metal_cmd_set_scissors(dev, &sc, 1) == RBX_METAL_OK, "14a sc");
+        CHECK(rbx_metal_cmd_bind_vertex_buffer(dev, posVsFirstVb + 1u, csVertBuf, 0) == RBX_METAL_OK, "14a bind vb");
+        CHECK(rbx_metal_cmd_draw(dev, RBX_METAL_PRIM_TRIANGLE, 0, 3, 1, 0) == RBX_METAL_OK, "14a draw");
+        CHECK(rbx_metal_cmd_end_render_pass(dev) == RBX_METAL_OK, "14a end rp");
+
+        std::vector<uint8_t> px14a(64u * 64u * 4u, 0u);
+        CHECK(rbx_metal_texture_readback_2d(dev, rt14, 0, 0, 64, 64, 64u * 4u, px14a.data(), px14a.size()) == RBX_METAL_OK,
+              "14a readback failed");
+        CHECK(std::abs(int(px14a[0]) - 64) <= 2 && std::abs(int(px14a[1]) - 128) <= 2 &&
+              std::abs(int(px14a[2]) - 191) <= 2 && px14a[3] == 255,
+              "14a Compute->Vertex hazard tracking mismatch");
+
+        // 14b. BGRA8 <-> RGBA8 (and sRGB + Cubemap) zero-copy view aliasing + R<->B swizzle check
+        rbx_metal_texture_desc_t bgraDesc = rtDesc;
+        bgraDesc.width = 16; bgraDesc.height = 16;
+        bgraDesc.pixel_format = RBX_METAL_FMT_BGRA8_UNORM;
+        bgraDesc.usage = RBX_METAL_TEX_USAGE_SHADER_READ | RBX_METAL_TEX_USAGE_PIXEL_VIEW | RBX_METAL_TEX_USAGE_RENDER_TARGET;
+        rbx_metal_texture_t bgraTex = 0, rgbaView = 0, rgbaSrgbView = 0;
+        CHECK(rbx_metal_texture_create(dev, &bgraDesc, &bgraTex, nullptr) == RBX_METAL_OK && bgraTex != 0, "14b bgra create failed");
+        uint8_t bgraBytes[16 * 16 * 4]{};
+        for (size_t i = 0; i < 16u * 16u; ++i) {
+            bgraBytes[i * 4 + 0] = 0x20u; // B in BGRA == R when viewed as RGBA
+            bgraBytes[i * 4 + 1] = 0x60u; // G
+            bgraBytes[i * 4 + 2] = 0xC0u; // R in BGRA == B when viewed as RGBA
+            bgraBytes[i * 4 + 3] = 0xFFu; // A
+        }
+        CHECK(rbx_metal_texture_upload_2d(dev, bgraTex, 0, 0, 0, 0, 16, 16, 16u * 4u, bgraBytes, sizeof(bgraBytes)) == RBX_METAL_OK,
+              "14b upload failed");
+        rbx_metal_texture_view_desc_t vRgba{bgraTex, RBX_METAL_TEX_2D, RBX_METAL_FMT_RGBA8_UNORM, 0, 1, 0, 1, {2, 3, 4, 5}, 0};
+        CHECK(rbx_metal_texture_create_view(dev, &vRgba, &rgbaView) == RBX_METAL_OK && rgbaView != 0,
+              "14b BGRA8->RGBA8 view failed");
+        rbx_metal_texture_view_desc_t vRgbaSrgb{bgraTex, RBX_METAL_TEX_2D, RBX_METAL_FMT_RGBA8_SRGB, 0, 1, 0, 1, {2, 3, 4, 5}, 0};
+        CHECK(rbx_metal_texture_create_view(dev, &vRgbaSrgb, &rgbaSrgbView) == RBX_METAL_OK && rgbaSrgbView != 0,
+              "14b BGRA8->RGBA8_SRGB view failed");
+
+        rbx_metal_texture_desc_t cubeBgraDesc = bgraDesc;
+        cubeBgraDesc.texture_type = RBX_METAL_TEX_2D_ARRAY;
+        cubeBgraDesc.depth_or_layers = 6;
+        rbx_metal_texture_t arr6 = 0, cubeRgbaView = 0;
+        CHECK(rbx_metal_texture_create(dev, &cubeBgraDesc, &arr6, nullptr) == RBX_METAL_OK && arr6 != 0, "14b arr6 failed");
+        rbx_metal_texture_view_desc_t vCube{arr6, RBX_METAL_TEX_CUBE, RBX_METAL_FMT_RGBA8_UNORM, 0, 1, 0, 6, {2, 3, 4, 5}, 0};
+        CHECK(rbx_metal_texture_create_view(dev, &vCube, &cubeRgbaView) == RBX_METAL_OK && cubeRgbaView != 0,
+              "14b BGRA8 2DArray(6)->RGBA8 Cube view failed");
+
+        std::vector<uint32_t> sampSet2Spv = BuildSampleSingleSet2FragmentSpirv();
+        rbx_metal_shader_t sampSet2Sh = 0;
+        rbx_metal_shader_compile_desc_t sampSet2Desc{};
+        sampSet2Desc.spirv_bytes = sampSet2Spv.data();
+        sampSet2Desc.entry_point = "main";
+        sampSet2Desc.spirv_byte_length = static_cast<uint32_t>(sampSet2Spv.size() * 4);
+        sampSet2Desc.stage = RBX_METAL_STAGE_FRAGMENT;
+        sampSet2Desc.allow_discrete_sets_0_to_3 = 0;
+        CHECK(rbx_metal_shader_create_spirv(dev, &sampSet2Desc, &sampSet2Sh, errBuf, sizeof(errBuf)) == RBX_METAL_OK, errBuf);
+        rbx_metal_shader_binding_t s2Binds[8]{};
+        uint32_t s2BindCount = 0;
+        CHECK(rbx_metal_shader_get_bindings(dev, sampSet2Sh, s2Binds, 8, &s2BindCount, nullptr, nullptr) == RBX_METAL_OK &&
+              s2BindCount == 2u,
+              "14b sampSet2 bindings failed");
+
+        rbx_metal_render_pipeline_desc_t s2PsoDesc = psoDesc;
+        s2PsoDesc.binary_archive = 0;
+        s2PsoDesc.vertex_shader = vsArg;
+        s2PsoDesc.fragment_shader = sampSet2Sh;
+        rbx_metal_pipeline_t s2Pso = 0;
+        CHECK(rbx_metal_render_pipeline_create(dev, &s2PsoDesc, &s2Pso, errBuf, sizeof(errBuf)) == RBX_METAL_OK, errBuf);
+
+        CHECK(rbx_metal_cmd_begin_render_pass(dev, &rp14) == RBX_METAL_OK, "14b rp");
+        CHECK(rbx_metal_cmd_set_render_pipeline(dev, s2Pso) == RBX_METAL_OK, "14b set pso");
+        CHECK(rbx_metal_cmd_set_viewports(dev, &vp, 1) == RBX_METAL_OK, "14b vp");
+        CHECK(rbx_metal_cmd_set_scissors(dev, &sc, 1) == RBX_METAL_OK, "14b sc");
+        CHECK(rbx_metal_cmd_begin_stage_args(dev, RBX_METAL_STAGE_FRAGMENT, sampSet2Sh) == RBX_METAL_OK, "14b begin args");
+        for (uint32_t i = 0; i < s2BindCount; ++i) {
+            if (s2Binds[i].kind == RBX_METAL_BIND_SAMPLER) {
+                CHECK(rbx_metal_cmd_set_stage_arg_sampler(dev, RBX_METAL_STAGE_FRAGMENT, 2u, s2Binds[i].msl_slot, sampler) == RBX_METAL_OK, "14b samp");
+            } else {
+                CHECK(rbx_metal_cmd_set_stage_arg_texture(dev, RBX_METAL_STAGE_FRAGMENT, 2u, s2Binds[i].msl_slot, rgbaView) == RBX_METAL_OK, "14b tex");
+            }
+        }
+        CHECK(rbx_metal_cmd_commit_stage_args(dev, RBX_METAL_STAGE_FRAGMENT) == RBX_METAL_OK, "14b commit args");
+        CHECK(rbx_metal_cmd_draw(dev, RBX_METAL_PRIM_TRIANGLE, 0, 3, 1, 0) == RBX_METAL_OK, "14b draw");
+        CHECK(rbx_metal_cmd_end_render_pass(dev) == RBX_METAL_OK, "14b end rp");
+
+        std::vector<uint8_t> px14b(64u * 64u * 4u, 0u);
+        CHECK(rbx_metal_texture_readback_2d(dev, rt14, 0, 0, 64, 64, 64u * 4u, px14b.data(), px14b.size()) == RBX_METAL_OK,
+              "14b readback failed");
+        CHECK(std::abs(int(px14b[0]) - 0x20) <= 2 && std::abs(int(px14b[1]) - 0x60) <= 2 &&
+              std::abs(int(px14b[2]) - 0xC0) <= 2 && px14b[3] == 255,
+              "14b BGRA8->RGBA8 R<->B view swizzle mismatch");
+
+        // 14c. 3D texture slice readback (z=2) & MSAA 4x resolve readback
+        rbx_metal_texture_desc_t t3dDesc = bgraDesc;
+        t3dDesc.width = 8; t3dDesc.height = 8; t3dDesc.depth_or_layers = 4;
+        t3dDesc.texture_type = RBX_METAL_TEX_3D;
+        t3dDesc.pixel_format = RBX_METAL_FMT_RGBA8_UNORM;
+        t3dDesc.usage = RBX_METAL_TEX_USAGE_SHADER_READ;
+        rbx_metal_texture_t tex3d = 0;
+        CHECK(rbx_metal_texture_create(dev, &t3dDesc, &tex3d, nullptr) == RBX_METAL_OK && tex3d != 0, "14c 3D create failed");
+        std::vector<uint8_t> vol(8u * 8u * 4u * 4u, 0u);
+        for (uint32_t z = 0; z < 4u; ++z) {
+            for (uint32_t xy = 0; xy < 64u; ++xy) {
+                size_t o = (z * 64u + xy) * 4u;
+                vol[o + 0] = static_cast<uint8_t>(10u + z * 40u);
+                vol[o + 1] = 0x55u;
+                vol[o + 2] = 0xAAu;
+                vol[o + 3] = 0xFFu;
+            }
+        }
+        CHECK(rbx_metal_texture_upload_region(dev, tex3d, 0, 0, 0, 0, 0, 8, 8, 4, 8u * 4u, 8u * 8u * 4u, vol.data(), vol.size()) == RBX_METAL_OK,
+              "14c 3D upload failed");
+        std::vector<uint8_t> z2Out(8u * 8u * 4u, 0u);
+        CHECK(rbx_metal_texture_readback_2d(dev, tex3d, 0, 2, 8, 8, 8u * 4u, z2Out.data(), z2Out.size()) == RBX_METAL_OK,
+              "14c 3D z=2 readback failed");
+        CHECK(z2Out[0] == 90u && z2Out[1] == 0x55u && z2Out[2] == 0xAAu && z2Out[3] == 0xFFu,
+              "14c 3D z=2 slice readback data mismatch");
+
+        rbx_metal_texture_desc_t msDesc = rtDesc;
+        msDesc.width = 16; msDesc.height = 16; msDesc.sample_count = 4;
+        msDesc.texture_type = RBX_METAL_TEX_2D_MS;
+        msDesc.usage = RBX_METAL_TEX_USAGE_SHADER_READ | RBX_METAL_TEX_USAGE_RENDER_TARGET;
+        rbx_metal_texture_t msTex = 0;
+        CHECK(rbx_metal_texture_create(dev, &msDesc, &msTex, nullptr) == RBX_METAL_OK && msTex != 0, "14c MSAA4 create failed");
+        rbx_metal_render_pass_desc_t msPass{};
+        msPass.color_count = 1;
+        msPass.colors[0].texture = msTex;
+        msPass.colors[0].load_action = 1;
+        msPass.colors[0].store_action = 0;
+        msPass.colors[0].clear_r = 0.25f; msPass.colors[0].clear_g = 0.50f; msPass.colors[0].clear_b = 0.75f; msPass.colors[0].clear_a = 1.0f;
+        msPass.render_width = 16; msPass.render_height = 16;
+        CHECK(rbx_metal_cmd_begin_render_pass(dev, &msPass) == RBX_METAL_OK, "14c msaa pass");
+        CHECK(rbx_metal_cmd_end_render_pass(dev) == RBX_METAL_OK, "14c msaa end");
+        std::vector<uint8_t> msOut(16u * 16u * 4u, 0u);
+        CHECK(rbx_metal_texture_readback_2d(dev, msTex, 0, 0, 16, 16, 16u * 4u, msOut.data(), msOut.size()) == RBX_METAL_OK,
+              "14c MSAA4 readback failed");
+        CHECK(std::abs(int(msOut[0]) - 64) <= 2 && std::abs(int(msOut[1]) - 128) <= 2 &&
+              std::abs(int(msOut[2]) - 191) <= 2 && msOut[3] == 255,
+              "14c MSAA4 readback color mismatch");
+
+        // 14d. Non-disruptive sync_wait during open render pass + 14e. unaligned stride=6 PSO + 14f. preloadCmd write ordering
+        rbx_metal_render_pipeline_desc_t stride6Desc = psoDesc;
+        stride6Desc.binary_archive = 0;
+        stride6Desc.vertex_shader = posVsSh;
+        stride6Desc.attrib_count = 1u;
+        stride6Desc.attribs[0] = {0u, posVsFirstVb + 1u, 0u, RBX_METAL_VFMT_HALF3};
+        stride6Desc.vb_layout_count = 1u;
+        stride6Desc.vb_layouts[0] = {posVsFirstVb + 1u, 6u, 0u, 1u};
+        rbx_metal_pipeline_t stride6Pso = 0;
+        CHECK(rbx_metal_render_pipeline_create(dev, &stride6Desc, &stride6Pso, errBuf, sizeof(errBuf)) == RBX_METAL_OK &&
+              stride6Pso != 0,
+              errBuf);
+
+        CHECK(rbx_metal_buffer_fill(dev, csVertBuf, 0, 64, 0xDEADBEEFu) == RBX_METAL_OK, "14d prefill");
+        CHECK(rbx_metal_cmd_flush(dev, 0) == RBX_METAL_OK, "14d async flush");
+        CHECK(rbx_metal_cmd_begin_render_pass(dev, &rp14) == RBX_METAL_OK, "14d begin rp");
+        CHECK(rbx_metal_cmd_set_render_pipeline(dev, hdPso) == RBX_METAL_OK, "14d set pso");
+        CHECK(rbx_metal_sync_wait(dev, 888u) == RBX_METAL_OK, "14d wait for unsignaled");
+        CHECK(rbx_metal_cmd_is_render_pass_active(dev) == 1u,
+              "14d sync_wait for future sync must not kill active renderEnc");
+        const uint32_t prePat1[4] = {1u, 2u, 3u, 4u};
+        const uint32_t prePat2[4] = {10u, 20u, 30u, 40u};
+        CHECK(rbx_metal_buffer_write(dev, csVertBuf, 0, prePat1, sizeof(prePat1)) == RBX_METAL_OK, "14f write 1");
+        CHECK(rbx_metal_buffer_write(dev, csVertBuf, 0, prePat2, sizeof(prePat2)) == RBX_METAL_OK, "14f write 2");
+        uint32_t preReadBack[4]{};
+        CHECK(rbx_metal_buffer_read(dev, csVertBuf, 0, preReadBack, sizeof(preReadBack)) == RBX_METAL_OK, "14f read");
+        CHECK(preReadBack[0] == 10u && preReadBack[1] == 20u && preReadBack[2] == 30u && preReadBack[3] == 40u,
+              "14f preloadCmd buffer_write ordering mismatch");
+        CHECK(rbx_metal_cmd_end_render_pass(dev) == RBX_METAL_OK, "14f end rp");
+
+        rbx_metal_pipeline_destroy(dev, stride6Pso);
+        rbx_metal_texture_destroy(dev, msTex);
+        rbx_metal_texture_destroy(dev, tex3d);
+        rbx_metal_pipeline_destroy(dev, s2Pso);
+        rbx_metal_shader_destroy(dev, sampSet2Sh);
+        rbx_metal_texture_destroy(dev, cubeRgbaView);
+        rbx_metal_texture_destroy(dev, arr6);
+        rbx_metal_texture_destroy(dev, rgbaSrgbView);
+        rbx_metal_texture_destroy(dev, rgbaView);
+        rbx_metal_texture_destroy(dev, bgraTex);
+        rbx_metal_texture_destroy(dev, rt14);
+        rbx_metal_pipeline_destroy(dev, posPso);
+        rbx_metal_pipeline_destroy(dev, csFillPso);
+        rbx_metal_shader_destroy(dev, posVsSh);
+        rbx_metal_shader_destroy(dev, csFillSh);
+        rbx_metal_buffer_destroy(dev, csVertBuf);
     }
 
     rbx_metal_memory_stats_t statsBeforeDedup{};

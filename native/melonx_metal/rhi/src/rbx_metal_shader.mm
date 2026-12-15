@@ -1809,6 +1809,7 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
             minSlotStride[zeroFallbackSlot] = std::max(minSlotStride[zeroFallbackSlot], 16u);
         }
 
+        bool supportsUnalignedStride = [mtlDev supportsFamily:MTLGPUFamilyApple4];
         for (uint32_t i = 0; i < vbCount; ++i) {
             const auto &l = desc->vb_layouts[i];
             if (l.slot >= 31u) continue;
@@ -1821,8 +1822,9 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
                 ld.stepFunction = MTLVertexStepFunctionConstant;
                 ld.stepRate = 0;
             } else {
-                uint32_t effStride = std::min((l.stride + 3u) & ~3u, 32768u);
-                if (effStride == 0u) effStride = 4u;
+                uint32_t rawStride = supportsUnalignedStride ? l.stride : ((l.stride + 3u) & ~3u);
+                uint32_t effStride = std::min(rawStride, 32768u);
+                if (effStride == 0u) effStride = supportsUnalignedStride ? 1u : 4u;
                 ld.stride = effStride;
                 if (l.step_function == 1u) {
                     ld.stepFunction = MTLVertexStepFunctionPerInstance;

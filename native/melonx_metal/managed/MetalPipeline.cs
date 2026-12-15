@@ -91,9 +91,16 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
 
     private ulong _scratchIndexHandle;
     private ulong _scratchIndexCapacity;
+    private ulong _staticQuadIdxHandle;
+    private int _staticQuadIdxVerts;
+    private ulong _staticQuadStripIdxHandle;
+    private int _staticQuadStripIdxVerts;
+    private ulong _staticTriFanIdxHandle;
+    private int _staticTriFanIdxVerts;
     private byte[] _scratchRawBytes;
     private uint[] _scratchSrcIdx;
     private uint[] _scratchExpIdx;
+    private readonly object _activeCmdLock = new();
     private readonly HashSet<ulong> _activeCmdBuffers = new();
     private readonly HashSet<ulong> _activeCmdTextures = new();
     private bool _activeCmdHasBindless;
@@ -108,18 +115,60 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         _scissors[0] = new RbxMetalScissor { X = 0u, Y = 0u, Width = 16384u, Height = 16384u };
     }
 
-    internal void NotifyCommandBufferCommitted()
+    private void TrackActiveBuffer(ulong handle)
     {
-        _renderPassActive = false;
-        _activeCmdBuffers.Clear();
-        _activeCmdTextures.Clear();
-        _activeCmdHasBindless = false;
+        if (handle == 0) return;
+        lock (_activeCmdLock)
+        {
+            _activeCmdBuffers.Add(handle);
+        }
     }
 
-    internal bool IsBufferUsedInActiveCmd(ulong handle) => handle != 0 && _activeCmdBuffers.Contains(handle);
+    private void TrackActiveTexture(ulong handle)
+    {
+        if (handle == 0) return;
+        lock (_activeCmdLock)
+        {
+            _activeCmdTextures.Add(handle);
+        }
+    }
 
-    internal bool IsTextureUsedInActiveCmd(ulong handle) =>
-        handle != 0 && (_activeCmdHasBindless || _activeCmdTextures.Contains(handle));
+    private void MarkActiveBindless()
+    {
+        lock (_activeCmdLock)
+        {
+            _activeCmdHasBindless = true;
+        }
+    }
+
+    internal void NotifyCommandBufferCommitted()
+    {
+        Volatile.Write(ref _renderPassActive, false);
+        lock (_activeCmdLock)
+        {
+            _activeCmdBuffers.Clear();
+            _activeCmdTextures.Clear();
+            _activeCmdHasBindless = false;
+        }
+    }
+
+    internal bool IsBufferUsedInActiveCmd(ulong handle)
+    {
+        if (handle == 0) return false;
+        lock (_activeCmdLock)
+        {
+            return _activeCmdBuffers.Contains(handle);
+        }
+    }
+
+    internal bool IsTextureUsedInActiveCmd(ulong handle)
+    {
+        if (handle == 0) return false;
+        lock (_activeCmdLock)
+        {
+            return _activeCmdHasBindless || _activeCmdTextures.Contains(handle);
+        }
+    }
 
     private bool HasPendingClears => _pendingColorClearMask != 0u || _pendingDepthClear || _pendingStencilClear;
 
@@ -220,7 +269,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         if (!rt.IsMemoryless && (!fullMask || !fullScissor))
         {
             EndActiveRenderPass();
-            _activeCmdTextures.Add(rt.NativeHandle);
+            TrackActiveTexture(rt.NativeHandle);
             for (int l = 0; l < layers; l++)
             {
                 MetalRhiNative.CmdClearColorRect(
@@ -292,7 +341,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         if (!_depthStencilTarget.IsMemoryless && (partialStencilMask || !fullScissor))
         {
             EndActiveRenderPass();
-            _activeCmdTextures.Add(_depthStencilTarget.NativeHandle);
+            TrackActiveTexture(_depthStencilTarget.NativeHandle);
             for (int l = 0; l < layers; l++)
             {
                 MetalRhiNative.CmdClearDepthStencilRect(
@@ -467,12 +516,12 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 MetalTexture rt = _colorTargets[i];
                 if (rt != null && rt.NativeHandle != 0)
                 {
-                    _activeCmdTextures.Add(rt.NativeHandle);
+                    TrackActiveTexture(rt.NativeHandle);
                 }
             }
             if (_depthStencilTarget != null && _depthStencilTarget.NativeHandle != 0)
             {
-                _activeCmdTextures.Add(_depthStencilTarget.NativeHandle);
+                TrackActiveTexture(_depthStencilTarget.NativeHandle);
             }
         }
     }
@@ -515,19 +564,41 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
 
         if (NeedsTopologyExpansion(_topology))
         {
+            if (_topology is PrimitiveTopology.Quads or PrimitiveTopology.QuadStrip or PrimitiveTopology.TriangleFan or PrimitiveTopology.Polygon)
+            {
+                if (!EnsureStaticTopologyIndexBuffer(_topology, vertexCount, out ulong expBuf, out int expandedCount, out RbxMetalPrimitive expPrim))
+                {
+                    return;
+                }
+                if (!PrepareGraphicsDraw(out _)) return;
+                TrackActiveBuffer(expBuf);
+                MetalRhiNative.CmdDrawIndexed(
+                    _device,
+                    (uint)expPrim,
+                    1u,
+                    expBuf,
+                    0ul,
+                    (uint)expandedCount,
+                    (uint)instanceCount,
+                    firstVertex,
+                    (uint)Math.Max(0, firstInstance));
+                return;
+            }
+
             EndActiveRenderPass();
-            if (!EnsureExpandedNonIndexedBuffer(_topology, firstVertex, vertexCount, out ulong expBuf, out int expandedCount, out RbxMetalPrimitive expPrim))
+            if (!EnsureExpandedNonIndexedBuffer(_topology, firstVertex, vertexCount, out ulong loopBuf, out int loopCount, out RbxMetalPrimitive loopPrim))
             {
                 return;
             }
             if (!PrepareGraphicsDraw(out _)) return;
+            TrackActiveBuffer(loopBuf);
             MetalRhiNative.CmdDrawIndexed(
                 _device,
-                (uint)expPrim,
+                (uint)loopPrim,
                 1u,
-                expBuf,
+                loopBuf,
                 0ul,
-                (uint)expandedCount,
+                (uint)loopCount,
                 (uint)instanceCount,
                 0,
                 (uint)Math.Max(0, firstInstance));
@@ -550,7 +621,10 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         ulong ibHandle = MetalBuffer.FromGalHandle(_indexBuffer.Handle);
         if (ibHandle == 0) return;
 
-        if (_indexType == IndexType.UByte || NeedsTopologyExpansion(_topology))
+        bool needsRestartRewrite = _primitiveRestart && (
+            (_indexType == IndexType.UShort && ((uint)_primitiveRestartIndex & 0xFFFFu) != 0xFFFFu) ||
+            (_indexType == IndexType.UInt && (uint)_primitiveRestartIndex != 0xFFFFFFFFu));
+        if (_indexType == IndexType.UByte || NeedsTopologyExpansion(_topology) || needsRestartRewrite)
         {
             EndActiveRenderPass();
             if (!EnsureConvertedIndexBuffer(ibHandle, _indexBuffer.Offset, _indexType, _topology, firstIndex, indexCount, out ulong convBuf, out int outCount, out RbxMetalPrimitive outPrim, out bool isUInt32))
@@ -558,6 +632,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 return;
             }
             if (!PrepareGraphicsDraw(out _)) return;
+            TrackActiveBuffer(convBuf);
             MetalRhiNative.CmdDrawIndexed(
                 _device,
                 (uint)outPrim,
@@ -574,7 +649,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         if (!PrepareGraphicsDraw(out _)) return;
         uint elemSize = _indexType == IndexType.UInt ? 4u : 2u;
         ulong offset = (ulong)Math.Max(0, _indexBuffer.Offset) + (ulong)Math.Max(0, firstIndex) * elemSize;
-        _activeCmdBuffers.Add(ibHandle);
+        TrackActiveBuffer(ibHandle);
         MetalRhiNative.CmdDrawIndexed(
             _device,
             (uint)ToMetalPrimitive(_topology),
@@ -592,7 +667,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         if (ShouldSkipCulledDraw()) return;
         ulong ind = MetalBuffer.FromGalHandle(indirectBuffer.Handle);
         if (ind == 0 || !PrepareGraphicsDraw(out _)) return;
-        _activeCmdBuffers.Add(ind);
+        TrackActiveBuffer(ind);
         MetalRhiNative.CmdDrawIndirect(_device, (uint)ToMetalPrimitive(_topology), ind, (ulong)Math.Max(0, indirectBuffer.Offset));
     }
 
@@ -610,8 +685,8 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         ulong ind = MetalBuffer.FromGalHandle(indirectBuffer.Handle);
         ulong ib = MetalBuffer.FromGalHandle(_indexBuffer.Handle);
         if (ind == 0 || ib == 0 || _indexType == IndexType.UByte || !PrepareGraphicsDraw(out _)) return;
-        _activeCmdBuffers.Add(ind);
-        _activeCmdBuffers.Add(ib);
+        TrackActiveBuffer(ind);
+        TrackActiveBuffer(ib);
         MetalRhiNative.CmdDrawIndexedIndirect(
             _device,
             (uint)ToMetalPrimitive(_topology),
@@ -667,111 +742,149 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             out bool vsNeedsSizes);
         if (vsHandle == 0) return false;
 
-        if (_renderPassActive && MetalRhiNative.CmdIsRenderPassActive(_device) == 0u)
+        for (int attempt = 0; attempt < 2; attempt++)
         {
+            if (_renderPassActive && MetalRhiNative.CmdIsRenderPassActive(_device) == 0u)
+            {
+                _renderPassActive = false;
+                _stateDirty = true;
+                _vertexBuffersDirty = true;
+                _depthStencilDirty = true;
+                _rasterizerDirty = true;
+                _viewportsDirty = true;
+                _scissorsDirty = true;
+                _blendColorDirty = true;
+            }
+            if (!_renderPassActive)
+            {
+                BeginRenderPassInternal(allowAttachmentless: true);
+                if (!_renderPassActive) return false;
+            }
+
+            if (_stateDirty)
+            {
+                var desc = BuildCurrentRenderPipelineDesc(firstVbSlot, out int vbBindCount);
+                var key = MetalProgram.BuildKeyFromDesc(in desc, _topology, flipVertY);
+                ulong pso = _program.GetOrCreateGraphicsPipeline(in desc, in key);
+                if (pso == 0) return false;
+
+                int setSt = MetalRhiNative.CmdSetRenderPipeline(_device, pso);
+                if (setSt != (int)RbxMetalStatus.Ok)
+                {
+                    if (setSt == (int)RbxMetalStatus.ErrInvalidArg &&
+                        MetalRhiNative.CmdIsRenderPassActive(_device) == 0u &&
+                        attempt == 0)
+                    {
+                        _renderPassActive = false;
+                        _stateDirty = true;
+                        _vertexBuffersDirty = true;
+                        _depthStencilDirty = true;
+                        _rasterizerDirty = true;
+                        _viewportsDirty = true;
+                        _scissorsDirty = true;
+                        _blendColorDirty = true;
+                        continue;
+                    }
+                    if (Interlocked.Increment(ref _psoMismatchWarnCount) <= 16)
+                    {
+                        Logger.Warning?.Print(
+                            LogClass.Gpu,
+                            $"Metal CmdSetRenderPipeline rejected draw (status={setSt}, samples={desc.SampleCount}, depth={desc.DepthFormat}, stencil={desc.StencilFormat}, colors={desc.ColorCount}).");
+                    }
+                    return false;
+                }
+                for (int i = 0; i < vbBindCount; i++)
+                {
+                    var b = _compactVbBinds[i];
+                    if (b.Buffer != 0) TrackActiveBuffer(b.Buffer);
+                    MetalRhiNative.CmdBindVertexBuffer(_device, b.Slot, b.Buffer, b.Offset);
+                }
+                _stateDirty = false;
+                _vertexBuffersDirty = false;
+            }
+            else if (_vertexBuffersDirty)
+            {
+                BindCompactedVertexBuffers(firstVbSlot);
+                _vertexBuffersDirty = false;
+            }
+
+            if (_depthStencilDirty)
+            {
+                var ds = BuildDepthStencilDesc();
+                MetalRhiNative.CmdSetDepthStencilState(
+                    _device,
+                    ref ds,
+                    (uint)(_stencilTest.FrontFuncRef & 0xFF),
+                    (uint)(_stencilTest.BackFuncRef & 0xFF));
+                _depthStencilDirty = false;
+            }
+
+            if (_rasterizerDirty)
+            {
+                uint cull = _cullEnable ? _cullFace switch
+                {
+                    Face.Front => 1u,
+                    Face.Back => 2u,
+                    _ => 2u,
+                } : 0u;
+                uint front = _frontFace == FrontFace.Clockwise ? 1u : 0u; // Flipped for Y origin like Vulkan EnumConversion.
+                uint clip = _depthClamp ? 1u : 0u;
+                uint fill = _polygonMode == PolygonMode.Line ? 1u : 0u;
+                float slope = _biasMask != 0 ? _biasFactor : 0f;
+                float units = _biasMask != 0 ? _biasUnits : 0f;
+                float clamp = _biasMask != 0 ? _biasClamp : 0f;
+                MetalRhiNative.CmdSetRasterizerState(_device, cull, front, clip, fill, slope, units, clamp);
+                _rasterizerDirty = false;
+            }
+
+            if (_blendColorDirty)
+            {
+                MetalRhiNative.CmdSetBlendColor(_device, _blendColor.Red, _blendColor.Green, _blendColor.Blue, _blendColor.Alpha);
+                _blendColorDirty = false;
+            }
+
+            if (_viewportsDirty)
+            {
+                unsafe
+                {
+                    fixed (RbxMetalViewport* vpPtr = _viewports)
+                    {
+                        MetalRhiNative.CmdSetViewports(_device, vpPtr, (uint)Math.Max(1, _viewportCount));
+                    }
+                }
+                _viewportsDirty = false;
+            }
+
+            if (_scissorsDirty)
+            {
+                unsafe
+                {
+                    fixed (RbxMetalScissor* scPtr = _scissors)
+                    {
+                        MetalRhiNative.CmdSetScissors(_device, scPtr, (uint)Math.Max(1, _scissorCount));
+                    }
+                }
+                _scissorsDirty = false;
+            }
+
+            BindStageResources(ShaderStage.Vertex, vsHandle, vsBindings, vsNeedsSizes);
+            BindStageResources(ShaderStage.Fragment, _program.FragmentShaderHandle, _program.FragmentBindings, _program.NeedsFragmentBufferSizes);
+
+            if (MetalRhiNative.CmdIsRenderPassActive(_device) != 0u)
+            {
+                return true;
+            }
+
             _renderPassActive = false;
+            _stateDirty = true;
+            _vertexBuffersDirty = true;
+            _depthStencilDirty = true;
+            _rasterizerDirty = true;
+            _viewportsDirty = true;
+            _scissorsDirty = true;
+            _blendColorDirty = true;
         }
-        if (!_renderPassActive)
-        {
-            BeginRenderPassInternal(allowAttachmentless: true);
-            if (!_renderPassActive) return false;
-        }
-
-        if (_stateDirty)
-        {
-            var desc = BuildCurrentRenderPipelineDesc(firstVbSlot, out int vbBindCount);
-            var key = MetalProgram.BuildKeyFromDesc(in desc, _topology, flipVertY);
-            ulong pso = _program.GetOrCreateGraphicsPipeline(in desc, in key);
-            if (pso == 0) return false;
-
-            int setSt = MetalRhiNative.CmdSetRenderPipeline(_device, pso);
-            if (setSt != (int)RbxMetalStatus.Ok)
-            {
-                if (Interlocked.Increment(ref _psoMismatchWarnCount) <= 16)
-                {
-                    Logger.Warning?.Print(
-                        LogClass.Gpu,
-                        $"Metal CmdSetRenderPipeline rejected draw (status={setSt}, samples={desc.SampleCount}, depth={desc.DepthFormat}, stencil={desc.StencilFormat}, colors={desc.ColorCount}).");
-                }
-                return false;
-            }
-            for (int i = 0; i < vbBindCount; i++)
-            {
-                var b = _compactVbBinds[i];
-                if (b.Buffer != 0) _activeCmdBuffers.Add(b.Buffer);
-                MetalRhiNative.CmdBindVertexBuffer(_device, b.Slot, b.Buffer, b.Offset);
-            }
-            _stateDirty = false;
-            _vertexBuffersDirty = false;
-        }
-        else if (_vertexBuffersDirty)
-        {
-            BindCompactedVertexBuffers(firstVbSlot);
-            _vertexBuffersDirty = false;
-        }
-
-        if (_depthStencilDirty)
-        {
-            var ds = BuildDepthStencilDesc();
-            MetalRhiNative.CmdSetDepthStencilState(
-                _device,
-                ref ds,
-                (uint)(_stencilTest.FrontFuncRef & 0xFF),
-                (uint)(_stencilTest.BackFuncRef & 0xFF));
-            _depthStencilDirty = false;
-        }
-
-        if (_rasterizerDirty)
-        {
-            uint cull = _cullEnable ? _cullFace switch
-            {
-                Face.Front => 1u,
-                Face.Back => 2u,
-                _ => 2u,
-            } : 0u;
-            uint front = _frontFace == FrontFace.Clockwise ? 1u : 0u; // Flipped for Y origin like Vulkan EnumConversion.
-            uint clip = _depthClamp ? 1u : 0u;
-            uint fill = _polygonMode == PolygonMode.Line ? 1u : 0u;
-            float slope = _biasMask != 0 ? _biasFactor : 0f;
-            float units = _biasMask != 0 ? _biasUnits : 0f;
-            float clamp = _biasMask != 0 ? _biasClamp : 0f;
-            MetalRhiNative.CmdSetRasterizerState(_device, cull, front, clip, fill, slope, units, clamp);
-            _rasterizerDirty = false;
-        }
-
-        if (_blendColorDirty)
-        {
-            MetalRhiNative.CmdSetBlendColor(_device, _blendColor.Red, _blendColor.Green, _blendColor.Blue, _blendColor.Alpha);
-            _blendColorDirty = false;
-        }
-
-        if (_viewportsDirty)
-        {
-            unsafe
-            {
-                fixed (RbxMetalViewport* vpPtr = _viewports)
-                {
-                    MetalRhiNative.CmdSetViewports(_device, vpPtr, (uint)Math.Max(1, _viewportCount));
-                }
-            }
-            _viewportsDirty = false;
-        }
-
-        if (_scissorsDirty)
-        {
-            unsafe
-            {
-                fixed (RbxMetalScissor* scPtr = _scissors)
-                {
-                    MetalRhiNative.CmdSetScissors(_device, scPtr, (uint)Math.Max(1, _scissorCount));
-                }
-            }
-            _scissorsDirty = false;
-        }
-
-        BindStageResources(ShaderStage.Vertex, vsHandle, vsBindings, vsNeedsSizes);
-        BindStageResources(ShaderStage.Fragment, _program.FragmentShaderHandle, _program.FragmentBindings, _program.NeedsFragmentBufferSizes);
-        return true;
+        return false;
     }
 
     private static ulong GetTextureHandle(ITexture tex)
@@ -818,12 +931,12 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                         if (sepTex != null)
                         {
                             arrHandle = sepTex.FlushAndGetHandle();
-                            _activeCmdHasBindless = true;
+                            MarkActiveBindless();
                         }
                         else if (sepImg != null)
                         {
                             arrHandle = sepImg.FlushAndGetHandle();
-                            _activeCmdHasBindless = true;
+                            MarkActiveBindless();
                         }
                     }
                 }
@@ -843,7 +956,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                         uint slot = b.Binding + k;
                         BufferRange r = slot < MaxUniformSlots ? _uniformBuffers[slot] : default;
                         ulong h = MetalBuffer.FromGalHandle(r.Handle);
-                        if (h != 0) _activeCmdBuffers.Add(h);
+                        if (h != 0) TrackActiveBuffer(h);
                         MetalRhiNative.CmdSetStageArgBuffer(_device, stageId, b.Set, b.MslSlot + k, h, (ulong)Math.Max(0, r.Offset));
                     }
                     break;
@@ -855,7 +968,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                         uint slot = b.Binding + k;
                         BufferRange r = slot < MaxStorageSlots ? _storageBuffers[slot] : default;
                         ulong h = MetalBuffer.FromGalHandle(r.Handle);
-                        if (h != 0) _activeCmdBuffers.Add(h);
+                        if (h != 0) TrackActiveBuffer(h);
                         uint argId = b.MslSlot + k;
                         MetalRhiNative.CmdSetStageArgBuffer(_device, stageId, b.Set, argId, h, (ulong)Math.Max(0, r.Offset));
                         if (argId < 128u)
@@ -872,26 +985,26 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                     if (b.Set == 3u)
                     {
                         MetalImageArray imgArr = b.Binding < MaxImageSlots ? _imageArrays[b.Binding] : null;
-                        if (imgArr != null) _activeCmdHasBindless = true;
+                        if (imgArr != null) MarkActiveBindless();
                         for (uint k = 0; k < count; k++)
                         {
                             ulong th = imgArr != null
                                 ? imgArr.GetTextureHandle((int)k)
                                 : ((b.Binding + k) < MaxImageSlots ? GetTextureHandle(_images[b.Binding + k]) : 0ul);
-                            if (th != 0) _activeCmdTextures.Add(th);
+                            if (th != 0) TrackActiveTexture(th);
                             MetalRhiNative.CmdSetStageArgTexture(_device, stageId, b.Set, b.MslSlot + k, th);
                         }
                     }
                     else
                     {
                         MetalTextureArray texArr = b.Binding < MaxTextureSlots ? _textureArrays[b.Binding] : null;
-                        if (texArr != null) _activeCmdHasBindless = true;
+                        if (texArr != null) MarkActiveBindless();
                         for (uint k = 0; k < count; k++)
                         {
                             ulong th = texArr != null
                                 ? texArr.GetTextureHandle((int)k)
                                 : ((b.Binding + k) < MaxTextureSlots ? GetTextureHandle(_textures[b.Binding + k].Texture) : 0ul);
-                            if (th != 0) _activeCmdTextures.Add(th);
+                            if (th != 0) TrackActiveTexture(th);
                             MetalRhiNative.CmdSetStageArgTexture(_device, stageId, b.Set, b.MslSlot + k, th);
                         }
                     }
@@ -912,7 +1025,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 case RbxMetalBindingKind.SampledImage:
                 {
                     MetalTextureArray texArr = b.Binding < MaxTextureSlots ? _textureArrays[b.Binding] : null;
-                    if (texArr != null) _activeCmdHasBindless = true;
+                    if (texArr != null) MarkActiveBindless();
                     for (uint k = 0; k < count; k++)
                     {
                         ulong th;
@@ -933,7 +1046,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                             th = 0ul;
                             sh = 0ul;
                         }
-                        if (th != 0) _activeCmdTextures.Add(th);
+                        if (th != 0) TrackActiveTexture(th);
                         MetalRhiNative.CmdSetStageArgTexture(_device, stageId, b.Set, b.MslSlot + k, th);
                         if (b.MslSecondarySlot != uint.MaxValue)
                         {
@@ -945,13 +1058,13 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 case RbxMetalBindingKind.Image:
                 {
                     MetalImageArray imgArr = b.Binding < MaxImageSlots ? _imageArrays[b.Binding] : null;
-                    if (imgArr != null) _activeCmdHasBindless = true;
+                    if (imgArr != null) MarkActiveBindless();
                     for (uint k = 0; k < count; k++)
                     {
                         ulong ih = imgArr != null
                             ? imgArr.GetTextureHandle((int)k)
                             : ((b.Binding + k) < MaxImageSlots ? GetTextureHandle(_images[b.Binding + k]) : 0ul);
-                        if (ih != 0) _activeCmdTextures.Add(ih);
+                        if (ih != 0) TrackActiveTexture(ih);
                         MetalRhiNative.CmdSetStageArgTexture(_device, stageId, b.Set, b.MslSlot + k, ih);
                     }
                     break;
@@ -1212,7 +1325,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             VertexBufferDescriptor vb = i < vbLimit ? _vertexBuffers[i] : default;
             ulong bufH = i < vbLimit ? MetalBuffer.FromGalHandle(vb.Buffer.Handle) : 0ul;
             ulong off = i < vbLimit ? (ulong)Math.Max(0, vb.Buffer.Offset) : 0ul;
-            if (bufH != 0) _activeCmdBuffers.Add(bufH);
+            if (bufH != 0) TrackActiveBuffer(bufH);
             MetalRhiNative.CmdBindVertexBuffer(_device, (uint)slotMap[i], bufH, off);
         }
     }
@@ -1302,6 +1415,85 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             _scratchExpIdx = new uint[minCount];
         }
         return _scratchExpIdx;
+    }
+
+    private unsafe bool EnsureStaticTopologyIndexBuffer(
+        PrimitiveTopology topology,
+        int vertexCount,
+        out ulong outBuffer,
+        out int outCount,
+        out RbxMetalPrimitive outPrim)
+    {
+        outBuffer = 0;
+        outPrim = RbxMetalPrimitive.Triangle;
+        outCount = GetExpandedIndexCount(topology, vertexCount);
+        if (outCount <= 0) return false;
+
+        ref ulong cacheHandle = ref (topology == PrimitiveTopology.Quads
+            ? ref _staticQuadIdxHandle
+            : ref (topology == PrimitiveTopology.QuadStrip
+                ? ref _staticQuadStripIdxHandle
+                : ref _staticTriFanIdxHandle));
+        ref int cacheVerts = ref (topology == PrimitiveTopology.Quads
+            ? ref _staticQuadIdxVerts
+            : ref (topology == PrimitiveTopology.QuadStrip
+                ? ref _staticQuadStripIdxVerts
+                : ref _staticTriFanIdxVerts));
+
+        if (cacheHandle != 0 && cacheVerts >= vertexCount)
+        {
+            outBuffer = cacheHandle;
+            return true;
+        }
+
+        uint pow2 = 1024u;
+        uint targetVerts = (uint)Math.Max(1024, vertexCount);
+        while (pow2 < targetVerts && pow2 < (1u << 28))
+        {
+            pow2 <<= 1;
+        }
+        int newCapVerts = (int)Math.Max(pow2, targetVerts);
+        int maxExpCount = GetExpandedIndexCount(topology, newCapVerts);
+        if (maxExpCount <= 0) return false;
+
+        ulong allocBytes = (ulong)maxExpCount * 4ul;
+        if (MetalRhiNative.BufferCreate(
+                _device,
+                allocBytes,
+                (uint)RbxMetalStorage.Shared,
+                (uint)RbxMetalBufferUsage.Index,
+                0,
+                out ulong newHandle) != (int)RbxMetalStatus.Ok || newHandle == 0)
+        {
+            return false;
+        }
+
+        uint[] expanded = EnsureScratchExp(maxExpCount);
+        int written = FillExpandedIndices(topology, null, 0, newCapVerts, false, 0u, expanded);
+        if (written <= 0)
+        {
+            MetalRhiNative.BufferDestroy(_device, newHandle);
+            return false;
+        }
+
+        EndActiveRenderPass();
+        fixed (uint* p = expanded)
+        {
+            if (MetalRhiNative.BufferWrite(_device, newHandle, 0ul, (nint)p, (ulong)written * 4ul) != (int)RbxMetalStatus.Ok)
+            {
+                MetalRhiNative.BufferDestroy(_device, newHandle);
+                return false;
+            }
+        }
+
+        if (cacheHandle != 0)
+        {
+            MetalRhiNative.BufferDestroy(_device, cacheHandle);
+        }
+        cacheHandle = newHandle;
+        cacheVerts = newCapVerts;
+        outBuffer = newHandle;
+        return true;
     }
 
     private unsafe bool EnsureExpandedNonIndexedBuffer(
@@ -1403,14 +1595,15 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                             : (topology == PrimitiveTopology.LineLoop ? RbxMetalPrimitive.Line : RbxMetalPrimitive.Triangle);
                         isUInt32 = gpuUInt32;
                         outBuffer = _scratchIndexHandle;
-                        _activeCmdBuffers.Add(srcBuffer);
-                        _activeCmdBuffers.Add(_scratchIndexHandle);
+                        TrackActiveBuffer(srcBuffer);
+                        TrackActiveBuffer(_scratchIndexHandle);
                         return true;
                     }
                 }
             }
         }
 
+        bool flushedInRead = IsBufferUsedInActiveCmd(srcBuffer);
         byte[] raw = EnsureScratchRaw((int)srcBytes);
         fixed (byte* rp = raw)
         {
@@ -1418,7 +1611,10 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             {
                 return false;
             }
-            _renderer?.PipelineImpl.NotifyCommandBufferCommitted();
+            if (flushedInRead)
+            {
+                NotifyCommandBufferCommitted();
+            }
         }
 
         uint restartKey = srcType switch
@@ -1453,6 +1649,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             {
                 MetalRhiNative.BufferWrite(_device, _scratchIndexHandle, 0ul, (nint)p, bytes);
             }
+            TrackActiveBuffer(_scratchIndexHandle);
             outBuffer = _scratchIndexHandle;
             return true;
         }
@@ -1472,6 +1669,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         {
             MetalRhiNative.BufferWrite(_device, _scratchIndexHandle, 0ul, (nint)p, expBytes);
         }
+        TrackActiveBuffer(_scratchIndexHandle);
         outBuffer = _scratchIndexHandle;
         return true;
     }
@@ -1951,6 +2149,21 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         if (scratch != 0)
         {
             MetalRhiNative.BufferDestroy(_device, scratch);
+        }
+        ulong quadBuf = Interlocked.Exchange(ref _staticQuadIdxHandle, 0);
+        if (quadBuf != 0)
+        {
+            MetalRhiNative.BufferDestroy(_device, quadBuf);
+        }
+        ulong quadStripBuf = Interlocked.Exchange(ref _staticQuadStripIdxHandle, 0);
+        if (quadStripBuf != 0)
+        {
+            MetalRhiNative.BufferDestroy(_device, quadStripBuf);
+        }
+        ulong triFanBuf = Interlocked.Exchange(ref _staticTriFanIdxHandle, 0);
+        if (triFanBuf != 0)
+        {
+            MetalRhiNative.BufferDestroy(_device, triFanBuf);
         }
     }
 }
