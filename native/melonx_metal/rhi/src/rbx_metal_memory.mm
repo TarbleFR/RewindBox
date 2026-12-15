@@ -4,8 +4,12 @@
 #include "rbx_metal_internal.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstring>
+#include <fcntl.h>
+#include <limits.h>
+#include <sys/stat.h>
 
 namespace rbx_metal {
 
@@ -876,6 +880,79 @@ void FlushDirtyFallbackTextureBuffersLocked(DeviceContext *ctx) {
         tit->second.lastActiveCmdTag = ctx->activeCmdTag;
         tit->second.lastUsedCmdSeq = nextSeq;
     }
+}
+
+uint32_t ApplyDirectSsdStreamingToOpenGameFds(bool force) {
+#if !defined(F_GETPATH) || !defined(F_NOCACHE)
+    (void)force;
+    return 0u;
+#else
+    static std::atomic<int64_t> sLastSweepMs{0};
+    int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now().time_since_epoch())
+                        .count();
+    int64_t prevMs = sLastSweepMs.load(std::memory_order_relaxed);
+    if (!force && prevMs != 0 && (nowMs - prevMs) < 4000) {
+        return 0u;
+    }
+    sLastSweepMs.store(nowMs, std::memory_order_relaxed);
+
+    auto endsWith = [](const std::string &str, const char *suffix) -> bool {
+        size_t slen = std::strlen(suffix);
+        return str.size() >= slen && str.compare(str.size() - slen, slen, suffix) == 0;
+    };
+    auto isArchiveShard = [](const std::string &str) -> bool {
+        size_t pos = str.rfind(".mtlarchive.s");
+        if (pos == std::string::npos) return false;
+        size_t d = pos + 13u;
+        if (d >= str.size()) return false;
+        for (; d < str.size(); ++d) {
+            if (!std::isdigit(static_cast<unsigned char>(str[d]))) return false;
+        }
+        return true;
+    };
+
+    uint32_t tagged = 0u;
+    char pathBuf[PATH_MAX];
+    for (int fd = 3; fd < 512; ++fd) {
+        int fl = fcntl(fd, F_GETFL);
+        if (fl < 0) {
+            continue;
+        }
+        int accMode = fl & O_ACCMODE;
+        if (accMode != O_RDONLY && accMode != O_RDWR) {
+            continue;
+        }
+        if (fcntl(fd, F_GETPATH, pathBuf) != 0) {
+            continue;
+        }
+        struct stat st{};
+        if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+            continue;
+        }
+        std::string lowerPath(pathBuf);
+        for (char &ch : lowerPath) {
+            ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        }
+        bool isStagesSpill = st.st_size >= (1ll * 1024ll * 1024ll) && endsWith(lowerPath, "stages_v1.bin");
+        if (accMode == O_RDWR && !isStagesSpill) {
+            continue;
+        }
+        bool isGameContainer =
+            st.st_size >= (4ll * 1024ll * 1024ll) &&
+            (endsWith(lowerPath, ".nsp") || endsWith(lowerPath, ".xci") ||
+             endsWith(lowerPath, ".nca") || endsWith(lowerPath, ".nsz"));
+        bool isCacheFile =
+            isStagesSpill ||
+            (st.st_size >= (1ll * 1024ll * 1024ll) &&
+             (endsWith(lowerPath, "guest.data") || endsWith(lowerPath, "shared.data") ||
+              endsWith(lowerPath, ".mtlarchive") || isArchiveShard(lowerPath)));
+        if ((isGameContainer || isCacheFile) && fcntl(fd, F_NOCACHE, 1) == 0) {
+            tagged++;
+        }
+    }
+    return tagged;
+#endif
 }
 
 } // namespace rbx_metal
@@ -3723,10 +3800,12 @@ rbx_metal_status_t rbx_metal_memory_trim(
     if (!ctx) return RBX_METAL_ERR_NO_DEVICE;
 
     uint64_t reclaimed = 0;
+    rbx_metal::ApplyDirectSsdStreamingToOpenGameFds(false);
     @autoreleasepool {
         std::lock_guard<std::mutex> lock(ctx->mutex);
         bool critical = device_available_percent >= 0 && device_available_percent <= 10;
         bool constrained = device_available_percent >= 0 && device_available_percent <= 15;
+        bool moderate = device_available_percent >= 0 && device_available_percent <= 20;
         uint32_t keepEmptyPerClass = critical ? 0u : (constrained ? 1u : 2u);
         uint32_t emptyKept[3] = {0, 0, 0};
 
@@ -3749,6 +3828,73 @@ rbx_metal_status_t rbx_metal_memory_trim(
         }
         if (critical) {
             ctx->compiledShaderCache.clear();
+        } else if (moderate) {
+            size_t totalCached = 0u;
+            for (const auto &kv : ctx->compiledShaderCache) {
+                totalCached += kv.second.size();
+            }
+            constexpr size_t kModerateKeep = 128u;
+            if (totalCached > kModerateKeep) {
+                std::vector<uint64_t> ticks;
+                ticks.reserve(totalCached);
+                for (const auto &kv : ctx->compiledShaderCache) {
+                    for (const auto &entry : kv.second) {
+                        ticks.push_back(entry.lastUseTick);
+                    }
+                }
+                size_t dropCount = ticks.size() - kModerateKeep;
+                std::nth_element(ticks.begin(), ticks.begin() + static_cast<ptrdiff_t>(dropCount), ticks.end());
+                uint64_t cutoff = ticks[dropCount];
+                for (auto it = ctx->compiledShaderCache.begin(); it != ctx->compiledShaderCache.end() && totalCached > kModerateKeep;) {
+                    auto &vec = it->second;
+                    for (size_t i = 0; i < vec.size() && totalCached > kModerateKeep;) {
+                        if (vec[i].lastUseTick < cutoff) {
+                            vec[i] = std::move(vec.back());
+                            vec.pop_back();
+                            totalCached--;
+                        } else {
+                            ++i;
+                        }
+                    }
+                    if (vec.empty()) {
+                        it = ctx->compiledShaderCache.erase(it);
+                    } else {
+                        ++it;
+                    }
+                }
+                for (auto it = ctx->compiledShaderCache.begin(); it != ctx->compiledShaderCache.end() && totalCached > kModerateKeep;) {
+                    auto &vec = it->second;
+                    for (size_t i = 0; i < vec.size() && totalCached > kModerateKeep;) {
+                        if (vec[i].lastUseTick == cutoff) {
+                            vec[i] = std::move(vec.back());
+                            vec.pop_back();
+                            totalCached--;
+                        } else {
+                            ++i;
+                        }
+                    }
+                    if (vec.empty()) {
+                        it = ctx->compiledShaderCache.erase(it);
+                    } else {
+                        ++it;
+                    }
+                }
+            }
+        }
+        {
+            uint64_t completedSeq = ctx->asyncState
+                ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire)
+                : 0u;
+            size_t keepTbo = critical ? 0u : (moderate ? 16u : 64u);
+            size_t idx = 0u;
+            while (idx < ctx->tboFallbackPool.size() && ctx->tboFallbackPool.size() > keepTbo) {
+                if (ctx->tboFallbackPool[idx].retireSeq <= completedSeq) {
+                    reclaimed += ctx->tboFallbackPool[idx].sizeBytes;
+                    ctx->tboFallbackPool.erase(ctx->tboFallbackPool.begin() + static_cast<ptrdiff_t>(idx));
+                } else {
+                    ++idx;
+                }
+            }
         }
         if (constrained) {
             if (ctx->asyncState) {

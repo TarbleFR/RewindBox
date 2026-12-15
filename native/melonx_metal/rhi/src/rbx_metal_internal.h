@@ -36,7 +36,11 @@ inline constexpr uint32_t kBufferSizeSlot               = 29u;
 inline constexpr uint64_t kArgRingChunkBytes            = 4ull * 1024ull * 1024ull;
 inline constexpr uint64_t kUploadRingChunkBytes         = 2ull * 1024ull * 1024ull;
 inline constexpr uint32_t kMaxFramesInFlight            = 3u;
+#if TARGET_OS_OSX
 inline constexpr size_t   kMaxCompiledShaderCache       = 4096u;
+#else
+inline constexpr size_t   kMaxCompiledShaderCache       = 1024u;
+#endif
 inline constexpr size_t   kMaxArgRingPoolChunks         = 8u;
 inline constexpr size_t   kMaxUploadRingPoolChunks      = 8u;
 inline constexpr size_t   kMaxTboFallbackPoolBuffers    = 128u;
@@ -537,6 +541,7 @@ void AdvanceCompletedSync(const std::shared_ptr<AsyncDeviceState> &state, uint64
 void DeferObjectRetirementLocked(DeviceContext *ctx, id object);
 void DrainDeferredRetirementsLocked(DeviceContext *ctx, bool forceAll = false);
 void SyncTextureBufferIfStaleLocked(DeviceContext *ctx, TextureRecord &rec);
+uint32_t ApplyDirectSsdStreamingToOpenGameFds(bool force = false);
 id<MTLRenderPipelineState> GetOrCreatePresentPipelineLocked(DeviceContext *ctx, MTLPixelFormat colorFmt);
 id<MTLRenderPipelineState> GetOrCreateBlitPipelineExLocked(
     DeviceContext *ctx,

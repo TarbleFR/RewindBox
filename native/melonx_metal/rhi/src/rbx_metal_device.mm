@@ -823,6 +823,9 @@ rbx_metal_status_t rbx_metal_device_create(
         if (out_caps) {
             *out_caps = caps;
         }
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            rbx_metal::ApplyDirectSsdStreamingToOpenGameFds(true);
+        });
     }
     return RBX_METAL_OK;
 }

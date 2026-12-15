@@ -10,8 +10,10 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fcntl.h>
 #include <fstream>
 #include <thread>
+#include <unistd.h>
 #include <vector>
 
 namespace {
@@ -3404,8 +3406,33 @@ int main() {
     CHECK(stats.shaders_compiled == statsBeforeDedup.shaders_compiled && stats.draw_calls >= 2u && stats.compute_dispatches >= 2u,
           "Telemetry / SPIR-V dedup check mismatch");
 
-    uint64_t trimmedBytes = 0;
-    CHECK(rbx_metal_memory_trim(dev, 5, &trimmedBytes) == RBX_METAL_OK, "memory_trim critical failed");
+    // 23. Progressive shader-cache trim (moderate & critical) + direct SSD F_NOCACHE sweep
+    {
+        std::filesystem::path ssdProbePath = std::filesystem::temp_directory_path() / "rbx_probe_stages_v1.bin";
+        {
+            std::ofstream ofs(ssdProbePath, std::ios::binary | std::ios::trunc);
+            std::vector<char> ones(1024u * 1024u, 0x5Au);
+            ofs.write(ones.data(), static_cast<std::streamsize>(ones.size()));
+        }
+        int ssdFd = open(ssdProbePath.c_str(), O_RDONLY);
+        CHECK(ssdFd >= 0, "23 ssd probe file open failed");
+        uint64_t trimMod = 0;
+        CHECK(rbx_metal_memory_trim(dev, 18, &trimMod) == RBX_METAL_OK, "23 moderate memory_trim failed");
+        uint64_t trimmedBytes = 0;
+        CHECK(rbx_metal_memory_trim(dev, 5, &trimmedBytes) == RBX_METAL_OK, "memory_trim critical failed");
+
+        rbx_metal_shader_t postTrimFs = 0;
+        CHECK(rbx_metal_shader_create_spirv(dev, &hdFsDesc, &postTrimFs, errBuf, sizeof(errBuf)) == RBX_METAL_OK && postTrimFs != 0,
+              "23 post-trim recompile failed");
+        rbx_metal_memory_stats_t statsAfterTrim{};
+        CHECK(rbx_metal_get_memory_stats(dev, &statsAfterTrim) == RBX_METAL_OK, "23 post-trim stats failed");
+        CHECK(statsAfterTrim.shaders_compiled > stats.shaders_compiled,
+              "23 critical trim must evict compiledShaderCache entries");
+        rbx_metal_shader_destroy(dev, postTrimFs);
+        close(ssdFd);
+        std::error_code ec;
+        std::filesystem::remove(ssdProbePath, ec);
+    }
 
     char summary[512]{};
     CHECK(rbx_metal_format_memory_summary(dev, summary, sizeof(summary)) > 0, "format_memory_summary failed");

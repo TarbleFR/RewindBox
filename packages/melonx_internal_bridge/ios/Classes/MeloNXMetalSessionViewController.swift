@@ -1,3 +1,4 @@
+import Darwin
 import UIKit
 import Metal
 import QuartzCore
@@ -133,6 +134,7 @@ final class MeloNXMetalSessionViewController: UIViewController {
     private var lastAppliedPaused: Bool?
     private var observers: [NSObjectProtocol] = []
     private var backgroundDrainTask: UIBackgroundTaskIdentifier = .invalid
+    private var ssdSweepTimer: DispatchSourceTimer?
     private let surface = MeloNXMetalSurface()
     private let spinner = UIActivityIndicatorView(style:.large)
     private let menuButton = UIButton(type:.system)
@@ -272,6 +274,11 @@ final class MeloNXMetalSessionViewController: UIViewController {
             observers.append(NotificationCenter.default.addObserver(forName:name,object:nil,queue:.main) { [weak self] _ in
                 guard let self, !self.closing else { return }
                 MeloNXLaunchJournal.record("lifecycle",event,detail:"memory " + MeloNXMetalSessionViewController.memoryField())
+                if name == UIApplication.didReceiveMemoryWarningNotification {
+                    DispatchQueue.global(qos: .utility).async {
+                        Self.applyDirectSsdNoCacheToOpenGameFiles()
+                    }
+                }
             })
         }
         // Screen recording, mirroring or AirPlay of this screen (isCaptured):
@@ -409,10 +416,12 @@ final class MeloNXMetalSessionViewController: UIViewController {
                     MeloNXStdioCapture.end(); UIApplication.shared.isIdleTimerDisabled = false
                     self?.skinSession?.close(); self?.skinSession = nil
                     self?.router?.close(); MeloNXTextInput.shared.detach(self); self?.closing = true; self?.updateMemoryGraph()
+                    DispatchQueue.main.async { [weak self] in self?.stopDirectSsdSweeper() }
                     if let self, let presenter = self.presentingViewController {
                         presenter.dismiss(animated:false) { finished(result) }
                     } else { finished(result) }
                 }
+            startDirectSsdSweeper()
         } catch {
             MeloNXHeapSample.shared.end()
             MeloNXStdioCapture.end(); UIApplication.shared.isIdleTimerDisabled = false
@@ -654,8 +663,54 @@ final class MeloNXMetalSessionViewController: UIViewController {
         UIApplication.shared.endBackgroundTask(task)
     }
 
+    private static func applyDirectSsdNoCacheToOpenGameFiles() {
+        var pathBuf = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        for fd in Int32(3)..<Int32(512) {
+            let fl = Darwin.fcntl(fd, F_GETFL)
+            guard fl >= 0 else { continue }
+            let accMode = fl & O_ACCMODE
+            guard accMode == O_RDONLY || accMode == O_RDWR else { continue }
+            guard Darwin.fcntl(fd, F_GETPATH, &pathBuf) == 0 else { continue }
+            var st = stat()
+            guard Darwin.fstat(fd, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else { continue }
+            let sizeBytes = Int64(st.st_size)
+            let path = String(cString: pathBuf).lowercased()
+            let isStagesSpill = sizeBytes >= (1 * 1024 * 1024) && path.hasSuffix("stages_v1.bin")
+            if accMode == O_RDWR && !isStagesSpill { continue }
+            let isGameContainer = sizeBytes >= (4 * 1024 * 1024) &&
+                (path.hasSuffix(".nsp") || path.hasSuffix(".xci") || path.hasSuffix(".nca") || path.hasSuffix(".nsz"))
+            let isArchiveShard: Bool = {
+                guard let r = path.range(of: ".mtlarchive.s", options: .backwards) else { return false }
+                let suffix = path[r.upperBound...]
+                return !suffix.isEmpty && suffix.allSatisfy { $0.isNumber }
+            }()
+            let isCacheFile = isStagesSpill || (sizeBytes >= (1 * 1024 * 1024) &&
+                (path.hasSuffix("guest.data") || path.hasSuffix("shared.data") || path.hasSuffix(".mtlarchive") || isArchiveShard))
+            if isGameContainer || isCacheFile {
+                _ = Darwin.fcntl(fd, F_NOCACHE, 1)
+            }
+        }
+    }
+
+    private func startDirectSsdSweeper() {
+        stopDirectSsdSweeper()
+        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
+        timer.schedule(deadline: .now() + 1.5, repeating: 5.0, leeway: .seconds(1))
+        timer.setEventHandler {
+            MeloNXMetalSessionViewController.applyDirectSsdNoCacheToOpenGameFiles()
+        }
+        ssdSweepTimer = timer
+        timer.resume()
+    }
+
+    private func stopDirectSsdSweeper() {
+        ssdSweepTimer?.cancel()
+        ssdSweepTimer = nil
+    }
+
     func requestClose() {
         guard !closing else { return }; closing = true
+        stopDirectSsdSweeper()
         endBackgroundDrainTask()
         #if canImport(rewind_translation)
         surface.metalLayer.translationWantsFrame = nil
@@ -679,9 +734,11 @@ final class MeloNXMetalSessionViewController: UIViewController {
             translationSession = nil
             #endif
         }
-        if isBeingDismissed || presentingViewController == nil { router?.close(); MeloNXTextInput.shared.detach(self); host.requestStop() }
+        if isBeingDismissed || presentingViewController == nil { stopDirectSsdSweeper(); router?.close(); MeloNXTextInput.shared.detach(self); host.requestStop() }
     }
     deinit {
+        ssdSweepTimer?.cancel()
+        ssdSweepTimer = nil
         perf?.stop()
         if backgroundDrainTask != .invalid {
             let task = backgroundDrainTask

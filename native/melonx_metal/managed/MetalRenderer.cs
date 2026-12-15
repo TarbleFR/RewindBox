@@ -30,7 +30,7 @@ internal sealed class MetalRenderer : IRenderer
     private readonly ConcurrentDictionary<MetalSampler, byte> _samplers = new();
     private readonly object _sync = new();
     private Action<Action> _interruptAction;
-    private int _frameCounter;
+    private long _frameCounter;
     private int _mathModeLogged;
     private int _disposed;
 
@@ -52,6 +52,7 @@ internal sealed class MetalRenderer : IRenderer
     internal MetalCounterPool CounterPool => _counterPool;
     internal MetalMemoryAllocator Allocator => _allocator;
     internal MetalCapabilities MetalCaps => _caps;
+    internal long CurrentFrame => Volatile.Read(ref _frameCounter);
 
     internal MetalRenderer(ulong device, MetalCapabilities caps)
     {
@@ -416,13 +417,34 @@ internal sealed class MetalRenderer : IRenderer
         if (Volatile.Read(ref _disposed) != 0) return;
         _counterPool.Update();
 
-        int frame = Interlocked.Increment(ref _frameCounter);
-        if ((frame % 60) == 0)
+        long frame = Interlocked.Increment(ref _frameCounter);
+        if ((frame % 60L) == 0)
         {
             int availPct = HostMemoryBudget.DeviceAvailablePercent;
-            if (availPct >= 0 && availPct <= 20)
+            if (availPct >= 0 && availPct <= 25)
             {
                 _allocator.TrimIfConstrained(availPct);
+            }
+            else if ((frame % 300L) == 0)
+            {
+                _allocator.TrimIfConstrained(availPct >= 0 ? availPct : 30);
+            }
+        }
+        if ((frame % 120L) == 0)
+        {
+            int availPct = HostMemoryBudget.DeviceAvailablePercent;
+            long minIdleFrames = (availPct >= 0 && availPct <= 15)
+                ? 450L
+                : ((availPct >= 0 && availPct <= 25) ? 900L : 1800L);
+            MetalProgram activeProgram = _pipeline.CurrentProgram;
+            int evicted = 0;
+            foreach (MetalProgram prog in _programs.Keys)
+            {
+                if (ReferenceEquals(prog, activeProgram)) continue;
+                if (prog.TryEvictColdNativeResources(frame, minIdleFrames) && ++evicted >= 32)
+                {
+                    break;
+                }
             }
         }
     }
@@ -461,7 +483,7 @@ internal sealed class MetalRenderer : IRenderer
             return false;
         }
         MetalRhiNative.CancelPendingCompiles(_device, out _);
-        cancelledShaders = _compileScheduler.DrainPendingBackgroundWork();
+        cancelledShaders = _compileScheduler.DrainPendingBackgroundWork() + _compileScheduler.DrainPendingAotWork();
         cancelledPipelines = 0;
         return cancelledShaders > 0 || cancelledPipelines > 0;
     }

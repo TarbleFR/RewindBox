@@ -161,6 +161,8 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         _frameAsyncCompileBudgetMs = 8.0;
     }
 
+    internal MetalProgram CurrentProgram => _program;
+
     internal void NotifyCommandBufferCommitted()
     {
         Volatile.Write(ref _renderPassActive, false);
@@ -553,6 +555,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     public void DispatchCompute(int groupsX, int groupsY, int groupsZ)
     {
         if (groupsX <= 0 || groupsY <= 0 || groupsZ <= 0 || _program == null || !_program.IsCompute) return;
+        _program.MarkUsed(_renderer.CurrentFrame);
         if (!_program.EnsureNativeReady(blocking: true)) return;
 
         ulong pso = _program.ComputePipelineHandle;
@@ -755,6 +758,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     {
         firstVbSlot = 0;
         if (_program == null || _program.IsCompute) return false;
+        _program.MarkUsed(_renderer.CurrentFrame);
         if (_program.IsAsyncCompileEnabled)
         {
             if (!_program.IsNativeReady)
@@ -2118,7 +2122,11 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     {
         if (ReferenceEquals(_program, program)) return;
         _program = program as MetalProgram;
-        _program?.EnsureNativeReady(blocking: false);
+        if (_program != null)
+        {
+            _program.MarkUsed(_renderer.CurrentFrame);
+            _program.EnsureNativeReady(blocking: false);
+        }
         _stateDirty = true;
         _vertexBuffersDirty = true;
     }

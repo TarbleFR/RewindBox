@@ -2,6 +2,7 @@
 // Licensed under GPLv3 or any later version.
 
 using System;
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
@@ -12,11 +13,13 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using Microsoft.Win32.SafeHandles;
 using Ryujinx.Common.Configuration;
 using Ryujinx.Common.Logging;
 using Ryujinx.Graphics.GAL;
 using Ryujinx.Graphics.Shader;
 using Ryujinx.Graphics.Shader.Translation;
+using Ryujinx.Memory;
 
 namespace Ryujinx.Library.Metal;
 
@@ -92,8 +95,10 @@ internal sealed class MetalCompileScheduler : IDisposable
 
     private readonly BlockingCollection<Action> _demandQueue = new();
     private readonly BlockingCollection<Action> _backgroundQueue = new();
+    private readonly BlockingCollection<Action> _aotQueue = new();
     private readonly Thread[] _demandThreads;
     private readonly Thread[] _backgroundThreads;
+    private readonly Thread _aotThread;
     private readonly CancellationTokenSource _shutdownCts = new();
     private volatile bool _disposed;
 
@@ -123,6 +128,14 @@ internal sealed class MetalCompileScheduler : IDisposable
             };
             _backgroundThreads[i].Start();
         }
+
+        _aotThread = new Thread(RunAotLane, CompileWorkerStackBytes)
+        {
+            Name = "Metal.AotPreload.0",
+            IsBackground = true,
+            Priority = ThreadPriority.Lowest,
+        };
+        _aotThread.Start();
     }
 
     public void Enqueue(Action work, bool demand)
@@ -144,6 +157,18 @@ internal sealed class MetalCompileScheduler : IDisposable
         }
     }
 
+    public void EnqueueAot(Action work)
+    {
+        if (_disposed || work == null) return;
+        try
+        {
+            _aotQueue.Add(work);
+        }
+        catch (InvalidOperationException)
+        {
+        }
+    }
+
     public int DrainPendingBackgroundWork()
     {
         int drained = 0;
@@ -152,6 +177,44 @@ internal sealed class MetalCompileScheduler : IDisposable
             drained++;
         }
         return drained;
+    }
+
+    public int DrainPendingAotWork()
+    {
+        int drained = 0;
+        while (_aotQueue.TryTake(out _))
+        {
+            drained++;
+        }
+        return drained;
+    }
+
+    private void RunAotLane()
+    {
+        try
+        {
+            foreach (Action work in _aotQueue.GetConsumingEnumerable(_shutdownCts.Token))
+            {
+                while (!_disposed && !_shutdownCts.IsCancellationRequested)
+                {
+                    int avail = HostMemoryBudget.DeviceAvailablePercent;
+                    if (avail < 0 || avail > 18) break;
+                    if (_shutdownCts.Token.WaitHandle.WaitOne(250)) return;
+                }
+                if (_disposed || _shutdownCts.IsCancellationRequested) return;
+                try
+                {
+                    work();
+                }
+                catch (Exception ex)
+                {
+                    Logger.Warning?.Print(LogClass.Gpu, $"[MetalAotPreload] Metal compile task error: {ex.Message}");
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
     }
 
     private void RunLane(BlockingCollection<Action> queue, string laneName)
@@ -182,33 +245,44 @@ internal sealed class MetalCompileScheduler : IDisposable
         _shutdownCts.Cancel();
         _demandQueue.CompleteAdding();
         _backgroundQueue.CompleteAdding();
+        _aotQueue.CompleteAdding();
         bool allJoined = true;
         for (int i = 0; i < _demandThreads.Length; i++) allJoined &= _demandThreads[i].Join(millisecondsTimeout: 3000);
         for (int i = 0; i < _backgroundThreads.Length; i++) allJoined &= _backgroundThreads[i].Join(millisecondsTimeout: 3000);
+        allJoined &= _aotThread.Join(millisecondsTimeout: 3000);
         if (allJoined)
         {
             _demandQueue.Dispose();
             _backgroundQueue.Dispose();
+            _aotQueue.Dispose();
         }
         _shutdownCts.Dispose();
     }
 }
 
-internal sealed class MetalDeferredStagePool
+internal sealed class MetalDeferredStagePool : IDisposable
 {
+    [DllImport("libSystem.B.dylib", EntryPoint = "fcntl", SetLastError = true)]
+    private static extern int DarwinFcntlInt(int fd, int cmd, int arg);
+    private const int DarwinFNocache = 48;
+
     internal readonly record struct StageBlobKey(ulong HashHi, ulong HashLo, int RawLength);
 
     internal sealed class StageBlobEntry
     {
         public readonly byte[] Payload;
+        public readonly long FileOffset;
+        public readonly int StoredLength;
         public readonly int RawLength;
         public readonly bool Compressed;
         public readonly bool DeclaresPointSize;
         public int RefCount;
 
-        public StageBlobEntry(byte[] payload, int rawLength, bool compressed, bool declaresPointSize)
+        public StageBlobEntry(byte[] payload, long fileOffset, int storedLength, int rawLength, bool compressed, bool declaresPointSize)
         {
             Payload = payload;
+            FileOffset = fileOffset;
+            StoredLength = storedLength;
             RawLength = rawLength;
             Compressed = compressed;
             DeclaresPointSize = declaresPointSize;
@@ -218,6 +292,58 @@ internal sealed class MetalDeferredStagePool
 
     private readonly object _lock = new();
     private readonly Dictionary<StageBlobKey, StageBlobEntry> _entries = new();
+    private SafeFileHandle _spillHandle;
+    private string _spillPath;
+    private long _spillOffset;
+
+    public bool IsDiskBacked
+    {
+        get
+        {
+            SafeFileHandle h = Volatile.Read(ref _spillHandle);
+            return h != null && !h.IsInvalid && !h.IsClosed;
+        }
+    }
+
+    public void InitializeDiskBacking(string cacheDir)
+    {
+        if (string.IsNullOrWhiteSpace(cacheDir)) return;
+        lock (_lock)
+        {
+            if (IsDiskBacked) return;
+            try
+            {
+                Directory.CreateDirectory(cacheDir);
+                string path = Path.Combine(cacheDir, "stages_v1.bin");
+                SafeFileHandle handle = File.OpenHandle(
+                    path,
+                    FileMode.Create,
+                    FileAccess.ReadWrite,
+                    FileShare.ReadWrite,
+                    FileOptions.RandomAccess);
+                if (OperatingSystem.IsIOS() || OperatingSystem.IsMacOS())
+                {
+                    try
+                    {
+                        _ = DarwinFcntlInt((int)handle.DangerousGetHandle(), DarwinFNocache, 1);
+                    }
+                    catch
+                    {
+                    }
+                }
+                _spillPath = path;
+                _spillOffset = 0;
+                Volatile.Write(ref _spillHandle, handle);
+            }
+            catch (Exception ex)
+            {
+                Logger.Warning?.Print(LogClass.Gpu, $"Metal deferred stage SSD spill init skipped: {ex.Message}");
+                _spillHandle?.Dispose();
+                _spillHandle = null;
+                _spillPath = null;
+            }
+        }
+    }
 
     public static bool HasValidSpirvHeader(byte[] bytes)
     {
@@ -291,7 +417,30 @@ internal sealed class MetalDeferredStagePool
                 return raced;
             }
 
-            var created = new StageBlobEntry(payload, rawSpirv.Length, compressed, declaresPointSize);
+            SafeFileHandle spill = Volatile.Read(ref _spillHandle);
+            if (spill != null && !spill.IsInvalid && !spill.IsClosed)
+            {
+                try
+                {
+                    long writeOffset = _spillOffset;
+                    RandomAccess.Write(spill, payload, writeOffset);
+                    _spillOffset = writeOffset + payload.Length;
+                    var diskEntry = new StageBlobEntry(
+                        payload: null,
+                        fileOffset: writeOffset,
+                        storedLength: payload.Length,
+                        rawLength: rawSpirv.Length,
+                        compressed: compressed,
+                        declaresPointSize: declaresPointSize);
+                    _entries.Add(key, diskEntry);
+                    return diskEntry;
+                }
+                catch
+                {
+                }
+            }
+
+            var created = new StageBlobEntry(payload, 0L, payload.Length, rawSpirv.Length, compressed, declaresPointSize);
             _entries.Add(key, created);
             return created;
         }
@@ -299,7 +448,7 @@ internal sealed class MetalDeferredStagePool
 
     public static byte[] Decompress(StageBlobEntry entry)
     {
-        if (entry == null) return Array.Empty<byte>();
+        if (entry == null || entry.Payload == null) return Array.Empty<byte>();
         if (!entry.Compressed) return entry.Payload;
 
         byte[] output = GC.AllocateUninitializedArray<byte>(entry.RawLength);
@@ -313,6 +462,62 @@ internal sealed class MetalDeferredStagePool
             readTotal += n;
         }
         return readTotal == output.Length ? output : Array.Empty<byte>();
+    }
+
+    public byte[] ReadAndDecompress(StageBlobEntry entry)
+    {
+        if (entry == null) return Array.Empty<byte>();
+        if (entry.Payload != null) return Decompress(entry);
+
+        SafeFileHandle handle = Volatile.Read(ref _spillHandle);
+        if (handle == null || handle.IsInvalid || handle.IsClosed || entry.StoredLength <= 0 || entry.RawLength <= 0)
+        {
+            return Array.Empty<byte>();
+        }
+
+        byte[] buf = ArrayPool<byte>.Shared.Rent(entry.StoredLength);
+        try
+        {
+            int read = 0;
+            while (read < entry.StoredLength)
+            {
+                int n = RandomAccess.Read(handle, buf.AsSpan(read, entry.StoredLength - read), entry.FileOffset + read);
+                if (n <= 0) break;
+                read += n;
+            }
+            if (read != entry.StoredLength) return Array.Empty<byte>();
+
+            if (!entry.Compressed)
+            {
+                byte[] exact = GC.AllocateUninitializedArray<byte>(entry.StoredLength);
+                Buffer.BlockCopy(buf, 0, exact, 0, entry.StoredLength);
+                return exact;
+            }
+
+            byte[] output = GC.AllocateUninitializedArray<byte>(entry.RawLength);
+            using var ms = new MemoryStream(buf, 0, entry.StoredLength, writable: false);
+            using var ds = new DeflateStream(ms, CompressionMode.Decompress);
+            int readTotal = 0;
+            while (readTotal < output.Length)
+            {
+                int n = ds.Read(output, readTotal, output.Length - readTotal);
+                if (n <= 0) break;
+                readTotal += n;
+            }
+            return readTotal == output.Length ? output : Array.Empty<byte>();
+        }
+        catch (ObjectDisposedException)
+        {
+            return Array.Empty<byte>();
+        }
+        catch (IOException)
+        {
+            return Array.Empty<byte>();
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buf);
+        }
     }
 
     public void Release(in StageBlobKey key)
@@ -331,11 +536,24 @@ internal sealed class MetalDeferredStagePool
 
     public void Clear()
     {
+        SafeFileHandle oldHandle;
+        string oldPath;
         lock (_lock)
         {
             _entries.Clear();
+            oldHandle = Interlocked.Exchange(ref _spillHandle, null);
+            oldPath = _spillPath;
+            _spillPath = null;
+            _spillOffset = 0;
+        }
+        try { oldHandle?.Dispose(); } catch { }
+        if (!string.IsNullOrWhiteSpace(oldPath))
+        {
+            try { if (File.Exists(oldPath)) File.Delete(oldPath); } catch { }
         }
     }
+
+    public void Dispose() => Clear();
 
     private static void ComputeStageHash(byte[] data, out ulong hi, out ulong lo)
     {
@@ -392,6 +610,7 @@ internal sealed class MetalShaderCache : IDisposable
             {
                 string cacheDir = Path.Combine(baseDir, safeScope, "cache", "metal");
                 Directory.CreateDirectory(cacheDir);
+                _stagePool.InitializeDiskBacking(cacheDir);
                 TryDeleteLegacyArchive(Path.Combine(cacheDir, "archive_v2.mtlarchive"));
                 _archivePath = Path.Combine(cacheDir, "archive_v3.mtlarchive");
 
@@ -500,7 +719,7 @@ internal sealed class MetalShaderCache : IDisposable
                 }
             }
             _disposed = true;
-            _stagePool.Clear();
+            _stagePool.Dispose();
             ulong handle = Interlocked.Exchange(ref _archiveHandle, 0);
             if (handle != 0)
             {
@@ -540,6 +759,7 @@ internal sealed class MetalProgram : IProgram
     private DeferredStageRef[] _deferredStages;
     private MetalDeferredStagePool.StageBlobKey _vertexStageKey;
     private MetalDeferredStagePool.StageBlobEntry _vertexStageEntry;
+    private bool _vertexStageOwnedSeparately;
     private byte[] _vertexSpirvFallback;
     private bool _vertexDeclaresPointSize;
     private readonly ShaderInfo _info;
@@ -572,12 +792,20 @@ internal sealed class MetalProgram : IProgram
     private int _nativeReady;
     private int _nativeFailed;
     private int _disposed;
+    private long _lastUsedFrame;
+    private int _everBound;
 
     public bool CanBindWhileIncomplete => !_isCompute;
     public bool IsCompute => _isCompute;
     public bool IsAsyncCompileEnabled => _info.EnableAsyncCompile;
     public bool IsNativeReady => Volatile.Read(ref _nativeReady) != 0 && Volatile.Read(ref _disposed) == 0;
     internal bool IsDisposed => Volatile.Read(ref _disposed) != 0;
+
+    internal void MarkUsed(long frame)
+    {
+        Volatile.Write(ref _lastUsedFrame, frame);
+        Volatile.Write(ref _everBound, 1);
+    }
     public uint FirstVbSlot => _vertexVariantFirstVbSlots[0];
     public ulong VertexShaderHandle => Volatile.Read(ref _vertexVariantHandles[0]);
     public ulong FragmentShaderHandle => Volatile.Read(ref _fragmentShaderHandle);
@@ -641,6 +869,10 @@ internal sealed class MetalProgram : IProgram
                 if (_isCompute && Interlocked.CompareExchange(ref _deferredQueued, 1, 0) == 0)
                 {
                     _scheduler.Enqueue(RunDeferredClaimedCompile, demand: false);
+                }
+                else if (!_isCompute && _info.State.HasValue && _shaderCache.NativeHandle != 0)
+                {
+                    _scheduler.EnqueueAot(RunAotArchivePreload);
                 }
             }
             else
@@ -736,13 +968,203 @@ internal sealed class MetalProgram : IProgram
 
     private void ReleaseVertexStageEntryLocked()
     {
-        if (_vertexStageEntry != null && _shaderCache != null)
+        if (_vertexStageEntry != null && _shaderCache != null && _vertexStageOwnedSeparately)
         {
             _shaderCache.StagePool.Release(_vertexStageKey);
         }
+        _vertexStageOwnedSeparately = false;
         _vertexStageEntry = null;
         _vertexStageKey = default;
         _vertexSpirvFallback = null;
+    }
+
+    private unsafe void RunAotArchivePreload()
+    {
+        if (Volatile.Read(ref _disposed) != 0 ||
+            Volatile.Read(ref _nativeReady) != 0 ||
+            Volatile.Read(ref _everBound) != 0 ||
+            Volatile.Read(ref _compileClaimed) != 0)
+        {
+            return;
+        }
+
+        int avail = HostMemoryBudget.DeviceAvailablePercent;
+        if (avail >= 0 && avail <= 18)
+        {
+            return;
+        }
+
+        lock (_compileSync)
+        {
+            if (Volatile.Read(ref _disposed) != 0 ||
+                Volatile.Read(ref _nativeReady) != 0 ||
+                Volatile.Read(ref _everBound) != 0 ||
+                Volatile.Read(ref _compileClaimed) != 0 ||
+                _isCompute ||
+                _deferredStages == null ||
+                !_info.State.HasValue ||
+                _shaderCache == null ||
+                _shaderCache.NativeHandle == 0)
+            {
+                return;
+            }
+
+            DeferredStageRef? vsRef = null;
+            DeferredStageRef? fsRef = null;
+            for (int i = 0; i < _deferredStages.Length; i++)
+            {
+                if (_deferredStages[i].Stage == ShaderStage.Vertex) vsRef = _deferredStages[i];
+                else if (_deferredStages[i].Stage == ShaderStage.Fragment) fsRef = _deferredStages[i];
+            }
+            if (!vsRef.HasValue) return;
+
+            ulong vsHandle = 0;
+            ulong fsHandle = 0;
+            ulong pso = 0;
+            try
+            {
+                byte[] vsSpirv = _shaderCache.StagePool.ReadAndDecompress(vsRef.Value.Entry);
+                if (vsSpirv.Length < 20) return;
+
+                if (!CompileSingleStage(
+                        vsSpirv,
+                        RbxMetalShaderStage.Vertex,
+                        enablePointSize: false,
+                        flipVertY: true,
+                        out vsHandle,
+                        out _,
+                        out uint firstVb,
+                        out _,
+                        out _) || vsHandle == 0)
+                {
+                    return;
+                }
+
+                if (fsRef.HasValue)
+                {
+                    byte[] fsSpirv = _shaderCache.StagePool.ReadAndDecompress(fsRef.Value.Entry);
+                    if (fsSpirv.Length < 20) return;
+
+                    if (!CompileSingleStage(
+                            fsSpirv,
+                            RbxMetalShaderStage.Fragment,
+                            enablePointSize: false,
+                            flipVertY: false,
+                            out fsHandle,
+                            out _,
+                            out _,
+                            out _,
+                            out _) || fsHandle == 0)
+                    {
+                        return;
+                    }
+                }
+
+                ProgramPipelineState st = _info.State.Value;
+                RbxMetalRenderPipelineDesc desc = BuildPipelineDescFromProgramState(in st, firstVb);
+                desc.VertexShader = vsHandle;
+                desc.FragmentShader = fsHandle;
+                desc.BinaryArchive = _shaderCache.NativeHandle;
+                desc.ArchiveOnlyFastLookup = 1;
+
+                if (MetalRhiNative.RenderPipelineCreate(_device, ref desc, out pso, null, 0) == (int)RbxMetalStatus.Ok && pso != 0)
+                {
+                    return;
+                }
+
+                desc.ArchiveOnlyFastLookup = 0;
+                if (MetalRhiNative.RenderPipelineCreate(_device, ref desc, out pso, null, 0) == (int)RbxMetalStatus.Ok && pso != 0)
+                {
+                    _shaderCache.NoteNewPipelineCompiled();
+                }
+            }
+            catch
+            {
+            }
+            finally
+            {
+                if (pso != 0) MetalRhiNative.PipelineDestroy(_device, pso);
+                if (fsHandle != 0) MetalRhiNative.ShaderDestroy(_device, fsHandle);
+                if (vsHandle != 0) MetalRhiNative.ShaderDestroy(_device, vsHandle);
+            }
+        }
+    }
+
+    internal bool TryEvictColdNativeResources(long currentFrame, long minIdleFrames)
+    {
+        if (_isCompute ||
+            !_isDeferredCache ||
+            _deferredStages == null ||
+            Volatile.Read(ref _nativeReady) == 0 ||
+            Volatile.Read(ref _disposed) != 0 ||
+            (currentFrame - Volatile.Read(ref _lastUsedFrame)) < minIdleFrames ||
+            !_pendingGraphicsPipelines.IsEmpty)
+        {
+            return false;
+        }
+
+        if (!Monitor.TryEnter(_compileSync))
+        {
+            return false;
+        }
+        try
+        {
+            if (_isCompute ||
+                !_isDeferredCache ||
+                _deferredStages == null ||
+                Volatile.Read(ref _nativeReady) == 0 ||
+                Volatile.Read(ref _disposed) != 0 ||
+                (currentFrame - Volatile.Read(ref _lastUsedFrame)) < minIdleFrames ||
+                !_pendingGraphicsPipelines.IsEmpty)
+            {
+                return false;
+            }
+
+            for (int i = 0; i < 4; i++)
+            {
+                if (Volatile.Read(ref _vertexVariantQueued[i]) != 0 &&
+                    Volatile.Read(ref _vertexVariantAttempted[i]) == 0)
+                {
+                    return false;
+                }
+            }
+
+            Volatile.Write(ref _nativeReady, 0);
+            _failedGraphicsPipelines.Clear();
+            foreach (ulong pso in _graphicsPipelines.Values)
+            {
+                if (pso != 0) MetalRhiNative.PipelineDestroy(_device, pso);
+            }
+            _graphicsPipelines.Clear();
+
+            for (int i = 0; i < _vertexVariantHandles.Length; i++)
+            {
+                ulong vs = Interlocked.Exchange(ref _vertexVariantHandles[i], 0);
+                if (vs != 0) MetalRhiNative.ShaderDestroy(_device, vs);
+                _vertexVariantBindings[i] = null;
+                _vertexVariantFirstVbSlots[i] = 0;
+                _vertexVariantNeedsSizes[i] = false;
+                Volatile.Write(ref _vertexVariantAttempted[i], 0);
+                Volatile.Write(ref _vertexVariantQueued[i], 0);
+            }
+
+            ulong fs = Interlocked.Exchange(ref _fragmentShaderHandle, 0);
+            if (fs != 0) MetalRhiNative.ShaderDestroy(_device, fs);
+            _fragmentBindings = Array.Empty<RbxMetalShaderBinding>();
+            _needsFragmentBufferSizes = false;
+
+            _vertexStageOwnedSeparately = false;
+            _vertexStageEntry = null;
+            _vertexStageKey = default;
+            _vertexSpirvFallback = null;
+            Interlocked.Exchange(ref _compileClaimed, 0);
+            Interlocked.Exchange(ref _deferredQueued, 0);
+            return true;
+        }
+        finally
+        {
+            Monitor.Exit(_compileSync);
+        }
     }
 
     private void RunClaimedCompile()
@@ -968,7 +1390,7 @@ internal sealed class MetalProgram : IProgram
             if (_disposed == 0 && _vertexVariantAttempted[idx] == 0)
             {
                 byte[] spv = _vertexStageEntry != null
-                    ? MetalDeferredStagePool.Decompress(_vertexStageEntry)
+                    ? (_shaderCache != null ? _shaderCache.StagePool.ReadAndDecompress(_vertexStageEntry) : MetalDeferredStagePool.Decompress(_vertexStageEntry))
                     : _vertexSpirvFallback;
                 int status = (int)RbxMetalStatus.ErrInvalidArg;
                 if (spv != null && spv.Length >= 20 &&
@@ -1266,7 +1688,9 @@ internal sealed class MetalProgram : IProgram
                     for (int i = 0; i < stages.Length; i++)
                     {
                         DeferredStageRef stRef = stages[i];
-                        byte[] spirv = MetalDeferredStagePool.Decompress(stRef.Entry);
+                        byte[] spirv = _shaderCache != null
+                            ? _shaderCache.StagePool.ReadAndDecompress(stRef.Entry)
+                            : MetalDeferredStagePool.Decompress(stRef.Entry);
                         if (spirv.Length < 20)
                         {
                             allOk = false;
@@ -1368,24 +1792,36 @@ internal sealed class MetalProgram : IProgram
             }
             finally
             {
-                if (!keepVertexEntry)
+                bool retainDiskStages = Volatile.Read(ref _nativeReady) != 0 &&
+                                        !_isCompute &&
+                                        _shaderCache != null &&
+                                        _shaderCache.StagePool.IsDiskBacked;
+                if (retainDiskStages)
                 {
-                    _vertexStageEntry = null;
-                    _vertexStageKey = default;
+                    _vertexStageOwnedSeparately = false;
                 }
-                if (_deferredStages != null && _shaderCache != null)
+                else
                 {
-                    for (int i = 0; i < _deferredStages.Length; i++)
+                    _vertexStageOwnedSeparately = keepVertexEntry;
+                    if (!keepVertexEntry)
                     {
-                        DeferredStageRef stRef = _deferredStages[i];
-                        if (keepVertexEntry && ReferenceEquals(stRef.Entry, _vertexStageEntry))
-                        {
-                            continue;
-                        }
-                        _shaderCache.StagePool.Release(stRef.Key);
+                        _vertexStageEntry = null;
+                        _vertexStageKey = default;
                     }
+                    if (_deferredStages != null && _shaderCache != null)
+                    {
+                        for (int i = 0; i < _deferredStages.Length; i++)
+                        {
+                            DeferredStageRef stRef = _deferredStages[i];
+                            if (keepVertexEntry && ReferenceEquals(stRef.Entry, _vertexStageEntry))
+                            {
+                                continue;
+                            }
+                            _shaderCache.StagePool.Release(stRef.Key);
+                        }
+                    }
+                    _deferredStages = null;
                 }
-                _deferredStages = null;
                 SignalWaiters();
             }
         }
@@ -1519,6 +1955,7 @@ internal sealed class MetalProgram : IProgram
                     if (_shaderCache != null)
                     {
                         _vertexStageEntry = _shaderCache.StagePool.Acquire(vertexSpirv, isVertex: true, out _vertexStageKey);
+                        _vertexStageOwnedSeparately = true;
                         _vertexDeclaresPointSize = _vertexStageEntry.DeclaresPointSize;
                     }
                     else
