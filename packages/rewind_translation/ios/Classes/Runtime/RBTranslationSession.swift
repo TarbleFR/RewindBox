@@ -51,7 +51,7 @@ public actor RBTranslationPipelineWorker {
     private var lastOutsideScanUptime: TimeInterval = 0
     private var lastFullOutsideScanUptime: TimeInterval = 0
     private var lastSettlingSignature: RBTranslationChangeDetector.Signature?
-    private var prevPrevSettlingSignature: RBTranslationChangeDetector.Signature?
+    private var recentSettlingSignatures: [RBTranslationChangeDetector.Signature] = []
     private var motionStartedUptime: TimeInterval?
     private var lastMotionObservedUptime: TimeInterval = 0
     private var sawMotionDuringSettle: Bool = false
@@ -173,7 +173,7 @@ public actor RBTranslationPipelineWorker {
             lastOutsideScanUptime = 0
             lastFullOutsideScanUptime = 0
             lastSettlingSignature = nil
-            prevPrevSettlingSignature = nil
+            recentSettlingSignatures.removeAll(keepingCapacity: false)
             motionStartedUptime = nil
             lastMotionObservedUptime = 0
             sawMotionDuringSettle = false
@@ -207,7 +207,7 @@ public actor RBTranslationPipelineWorker {
         lastOutsideScanUptime = 0
         lastFullOutsideScanUptime = 0
         lastSettlingSignature = nil
-        prevPrevSettlingSignature = nil
+        recentSettlingSignatures.removeAll(keepingCapacity: false)
         motionStartedUptime = nil
         lastMotionObservedUptime = 0
         sawMotionDuringSettle = false
@@ -297,7 +297,7 @@ public actor RBTranslationPipelineWorker {
             sawMotionDuringSettle = false
             motionWatchROIs = []
             lastSettlingSignature = nil
-            prevPrevSettlingSignature = nil
+            recentSettlingSignatures.removeAll(keepingCapacity: false)
             pendingVacatedRetryROI = nil
             vacatedRetryRemaining = 0
             vacatedNeedsEnhancedRetry = false
@@ -322,7 +322,10 @@ public actor RBTranslationPipelineWorker {
             lastCommittedSignature = signature
             wasMajorSceneCut = eval.majorSceneCut
 
-            if eval.isUniformDark {
+            let shouldClearLowContrastFade = !frame.forceRefresh
+                && signature.isLowContrastTransition
+                && (hasVisibleOverlayBlocks || !lockedEntries.isEmpty || isAwaitingSettle)
+            if eval.isUniformDark || shouldClearLowContrastFade {
                 lockedEntries = []
                 pendingHighlightPreservedEntries = []
                 lastOutsideScannedSignature = nil
@@ -332,7 +335,7 @@ public actor RBTranslationPipelineWorker {
                 sawMotionDuringSettle = false
                 motionWatchROIs = []
                 lastSettlingSignature = nil
-                prevPrevSettlingSignature = nil
+                recentSettlingSignatures.removeAll(keepingCapacity: false)
                 pendingVacatedRetryROI = nil
                 vacatedRetryRemaining = 0
                 vacatedNeedsEnhancedRetry = false
@@ -358,8 +361,12 @@ public actor RBTranslationPipelineWorker {
                 // window once typing motion was observed so OCR + translation run ONCE on the complete text.
                 if isAwaitingSettle {
                     let prevSettle = lastSettlingSignature
-                    let prevPrevSettle = prevPrevSettlingSignature
-                    prevPrevSettlingSignature = prevSettle
+                    if let prevSettle {
+                        recentSettlingSignatures.append(prevSettle)
+                        if recentSettlingSignatures.count > 3 {
+                            recentSettlingSignatures.removeFirst(recentSettlingSignatures.count - 3)
+                        }
+                    }
                     lastSettlingSignature = signature
                     let rawStillMoving: Bool
                     if let prevSettle {
@@ -382,27 +389,29 @@ public actor RBTranslationPipelineWorker {
                         rawStillMoving = false
                     }
 
-                    // Periodic toggle A -> B -> A inside watch ROI indicates a cyclic prompt/cursor blink,
-                    // not newly typing characters: settle immediately instead of stalling or flapping.
+                    // Periodic toggle across a 2-4 frame cycle (e.g. bobbing character portrait,
+                    // translucent grass, or blinking cursor) is cyclic animation, not newly typing
+                    // characters: settle immediately instead of stalling up to maxWait!
                     let stillMoving: Bool
-                    if rawStillMoving, let prevPrevSettle {
-                        let revertedToPrevPrev: Bool
-                        if !motionWatchROIs.isEmpty {
-                            revertedToPrevPrev = !motionWatchROIs.contains { roi in
-                                RBTranslationChangeDetector.hasROIChanged(
-                                    previous: prevPrevSettle,
-                                    current: signature,
-                                    normalizedBox: roi,
-                                    ignoreBottomIndicatorBlink: true
-                                )
+                    if rawStillMoving, !recentSettlingSignatures.isEmpty {
+                        let revertedToPrior = recentSettlingSignatures.contains { prior in
+                            if !motionWatchROIs.isEmpty {
+                                return !motionWatchROIs.contains { roi in
+                                    RBTranslationChangeDetector.hasROIChanged(
+                                        previous: prior,
+                                        current: signature,
+                                        normalizedBox: roi,
+                                        ignoreBottomIndicatorBlink: true
+                                    )
+                                }
+                            } else {
+                                return RBTranslationChangeDetector.meanAbsoluteDiff(
+                                    previous: prior,
+                                    current: signature
+                                ) < 3.0
                             }
-                        } else {
-                            revertedToPrevPrev = RBTranslationChangeDetector.meanAbsoluteDiff(
-                                previous: prevPrevSettle,
-                                current: signature
-                            ) < 3.0
                         }
-                        stillMoving = !revertedToPrevPrev
+                        stillMoving = !revertedToPrior
                     } else {
                         stillMoving = rawStillMoving
                     }
@@ -472,7 +481,7 @@ public actor RBTranslationPipelineWorker {
                     lastMotionObservedUptime = 0
                     motionWatchROIs = []
                     lastSettlingSignature = nil
-                    prevPrevSettlingSignature = nil
+                    recentSettlingSignatures.removeAll(keepingCapacity: false)
                     clearImmediatelyOnEmpty = true
                     justSettled = true
                 } else if !eval.changed {
@@ -603,6 +612,20 @@ public actor RBTranslationPipelineWorker {
                             unlocked.append((entry, synthChange))
                             continue
                         }
+                        let roiLuma = RBTranslationChangeDetector.roiLumaRange(
+                            in: signature,
+                            normalizedBox: entry.block.sourceNormalizedBox
+                        )
+                        if (Int(roiLuma.maxPeak) - Int(roiLuma.minLuma)) < 55 {
+                            let synthChange = RBTranslationChangeDetector.ROIChange(
+                                meanDiff: 18.0,
+                                maxCellDiff: 180,
+                                changedCells: 12,
+                                sampleCount: 12
+                            )
+                            unlocked.append((entry, synthChange))
+                            continue
+                        }
                         let roiChange = RBTranslationChangeDetector.measureROIChange(
                             previous: entry.lockedSignature,
                             current: signature,
@@ -645,12 +668,30 @@ public actor RBTranslationPipelineWorker {
                         case 2: outsideBackoffMultiplier = 2.5
                         default: outsideBackoffMultiplier = 4.0
                         }
-                        let effectiveOutsideInterval = outsideRescanIntervalSeconds * outsideBackoffMultiplier
+                        let onlyCompactLabelLocked = !stillLockedEntries.isEmpty
+                            && stillLockedEntries.allSatisfy {
+                                $0.block.lineCount == 1 && $0.block.sourceNormalizedBox.width <= 0.30
+                            }
+                        let hasHighContrastDirtyOutside: Bool = {
+                            guard onlyCompactLabelLocked,
+                                  let prevOutsideSig = lastOutsideScannedSignature ?? previousCommittedSignature,
+                                  let dirty = RBTranslationChangeDetector.changedBoundingBox(
+                                      previous: prevOutsideSig,
+                                      current: signature
+                                  )
+                            else {
+                                return false
+                            }
+                            let luma = RBTranslationChangeDetector.roiLumaRange(in: signature, normalizedBox: dirty)
+                            return (Int(luma.maxPeak) - Int(luma.minLuma)) >= 120
+                        }()
+                        let effectiveOutsideInterval = hasHighContrastDirtyOutside
+                            ? outsideRescanIntervalSeconds
+                            : (outsideRescanIntervalSeconds * outsideBackoffMultiplier)
 
-                        // If new lines just started typing directly BELOW an already-locked dialogue block
-                        // (e.g. ActRaiser lines 3-6 printing under locked lines 1-2, even while sky/clouds
-                        // scroll simultaneously above), probe the strip directly below each locked block
-                        // and enter settle debounce immediately instead of OCR'ing half-typed text!
+                        // If new lines/characters just started typing directly BELOW or to the RIGHT of an
+                        // already-locked dialogue fragment (both dark-on-light and light-on-dark panels),
+                        // probe the growth strip and enter settle debounce before translating!
                         if maxMotionWaitSeconds > 0,
                            !justSettled,
                            localizedDirtyROI == nil,
@@ -666,40 +707,82 @@ public actor RBTranslationPipelineWorker {
                                     from: lb,
                                     maxExtraHeight: 0.14
                                 )
+                                var detectedWatch: CGRect?
                                 let belowMinY = max(0.0, lb.maxY - 0.01)
                                 let belowMaxY = min(1.0, max(panelBounded.maxY, lb.maxY + 0.035), lb.maxY + 0.14)
                                 let belowHeight = belowMaxY - belowMinY
-                                guard belowHeight >= 0.03 else { continue }
-                                let belowStrip = CGRect(
-                                    x: lb.minX,
-                                    y: belowMinY,
-                                    width: lb.width,
-                                    height: belowHeight
-                                ).intersection(unit)
-                                guard !belowStrip.isNull else { continue }
-                                let rcBelow = RBTranslationChangeDetector.measureROIChange(
-                                    previous: prevSig,
-                                    current: signature,
-                                    normalizedBox: belowStrip
-                                )
-                                guard !rcBelow.isIsolatedBottomIndicatorBlink, rcBelow.changedCells >= 4 else { continue }
-                                let unionCheck = lb.union(belowStrip).intersection(unit)
-                                let rc = RBTranslationChangeDetector.measureROIChange(
-                                    previous: prevSig,
-                                    current: signature,
-                                    normalizedBox: unionCheck
-                                )
-                                guard !rc.isIsolatedBottomIndicatorBlink else { continue }
-                                let luma = RBTranslationChangeDetector.roiLumaRange(
-                                    in: signature,
-                                    normalizedBox: belowStrip
-                                )
-                                guard luma.minLuma <= 52 && (Int(luma.maxPeak) - Int(luma.minLuma)) >= 120 else {
-                                    continue
+                                if belowHeight >= 0.03 {
+                                    let belowStrip = CGRect(
+                                        x: lb.minX,
+                                        y: belowMinY,
+                                        width: max(lb.width, panelBounded.maxX - lb.minX),
+                                        height: belowHeight
+                                    ).intersection(unit)
+                                    if !belowStrip.isNull {
+                                        let rcBelow = RBTranslationChangeDetector.measureROIChange(
+                                            previous: prevSig,
+                                            current: signature,
+                                            normalizedBox: belowStrip
+                                        )
+                                        if !rcBelow.isIsolatedBottomIndicatorBlink && rcBelow.changedCells >= 4 {
+                                            let unionCheck = lb.union(belowStrip).intersection(unit)
+                                            let rc = RBTranslationChangeDetector.measureROIChange(
+                                                previous: prevSig,
+                                                current: signature,
+                                                normalizedBox: unionCheck
+                                            )
+                                            let luma = RBTranslationChangeDetector.roiLumaRange(
+                                                in: signature,
+                                                normalizedBox: belowStrip
+                                            )
+                                            if !rc.isIsolatedBottomIndicatorBlink,
+                                               luma.minLuma <= 72,
+                                               (Int(luma.maxPeak) - Int(luma.minLuma)) >= 115
+                                            {
+                                                detectedWatch = unionCheck
+                                            }
+                                        }
+                                    }
                                 }
-                                let watch = unionCheck.insetBy(dx: -0.04, dy: -0.02).intersection(unit)
-                                growingWatch = watch.isNull ? unionCheck : watch
-                                break
+                                if detectedWatch == nil && lb.width < 0.72 && lb.maxX < 0.90 {
+                                    let rightX = min(1.0, lb.maxX)
+                                    let rightW = min(1.0 - rightX, 0.35)
+                                    if rightW >= 0.03 {
+                                        let rightStrip = CGRect(
+                                            x: rightX,
+                                            y: lb.minY,
+                                            width: rightW,
+                                            height: lb.height
+                                        ).intersection(unit)
+                                        if !rightStrip.isNull {
+                                            let rcRight = RBTranslationChangeDetector.measureROIChange(
+                                                previous: prevSig,
+                                                current: signature,
+                                                normalizedBox: rightStrip
+                                            )
+                                            if !rcRight.isIsolatedBottomIndicatorBlink
+                                                && rcRight.changedCells >= 2
+                                                && rcRight.meanDiff >= 2.2
+                                            {
+                                                let lumaRight = RBTranslationChangeDetector.roiLumaRange(
+                                                    in: signature,
+                                                    normalizedBox: rightStrip
+                                                )
+                                                if lumaRight.minLuma <= 72
+                                                    && (Int(lumaRight.maxPeak) - Int(lumaRight.minLuma)) >= 115
+                                                {
+                                                    let expanded = lb.union(rightStrip).union(panelBounded).intersection(unit)
+                                                    detectedWatch = expanded.isNull ? lb.union(rightStrip) : expanded
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                if let unionCheck = detectedWatch {
+                                    let watch = unionCheck.insetBy(dx: -0.04, dy: -0.02).intersection(unit)
+                                    growingWatch = watch.isNull ? unionCheck : watch
+                                    break
+                                }
                             }
                             if let watch = growingWatch {
                                 isAwaitingSettle = true
@@ -710,7 +793,7 @@ public actor RBTranslationPipelineWorker {
                                 lastMotionObservedUptime = nowUptime
                                 motionWatchROIs = [watch]
                                 lastSettlingSignature = signature
-                                prevPrevSettlingSignature = nil
+                                recentSettlingSignatures.removeAll(keepingCapacity: false)
                                 consecutiveUnchangedPasses = 0
                                 consecutiveEmptyOutsideScans = 0
                                 cadenceHintHandler?(true, 0)
@@ -790,8 +873,25 @@ public actor RBTranslationPipelineWorker {
                             && allUnlockedHaveContrast
                             && hasMenuSiblingsOrGroup
 
-                        activeSettleMaxWaitSeconds = isCompactMenuOnly ? min(maxMotionWaitSeconds, 0.70) : min(maxMotionWaitSeconds, 3.60)
-                        activeSettleQuietSeconds = isCompactMenuOnly ? min(requiredSettleQuietSeconds, 0.18) : requiredSettleQuietSeconds
+                        let anyUnlockedLostContrast = unlocked.contains { item in
+                            let luma = RBTranslationChangeDetector.roiLumaRange(
+                                in: signature,
+                                normalizedBox: item.entry.block.sourceNormalizedBox
+                            )
+                            return (Int(luma.maxPeak) - Int(luma.minLuma)) < 80
+                        }
+                        let shouldPreserveOverlayDuringSettle = !isSameScreenMenuHighlightMove
+                            && !isDarkLayoutSwitch
+                            && !eval.majorSceneCut
+                            && !anyUnlockedLostContrast
+                            && maxDiff < 18.0
+
+                        activeSettleMaxWaitSeconds = isCompactMenuOnly
+                            ? min(maxMotionWaitSeconds, 0.70)
+                            : (shouldPreserveOverlayDuringSettle ? min(maxMotionWaitSeconds, 1.40) : min(maxMotionWaitSeconds, 3.60))
+                        activeSettleQuietSeconds = isCompactMenuOnly
+                            ? min(requiredSettleQuietSeconds, 0.18)
+                            : (shouldPreserveOverlayDuringSettle ? min(requiredSettleQuietSeconds, 0.26) : requiredSettleQuietSeconds)
                         lockedEntries = stillLockedEntries
                         if isSameScreenMenuHighlightMove {
                             pendingHighlightPreservedEntries = unlocked.map(\.entry)
@@ -839,16 +939,16 @@ public actor RBTranslationPipelineWorker {
                         }
 
                         lastSettlingSignature = signature
-                        prevPrevSettlingSignature = nil
+                        recentSettlingSignatures.removeAll(keepingCapacity: false)
                         consecutiveUnchangedPasses = 0
                         consecutiveEmptyGameplayPasses = 0
                         cadenceHintHandler?(true, 0)
 
                         // Never erase well-translated menu entries during a same-screen cursor/highlight move
-                        // or minor isolated pixel jitter inside an otherwise static dialogue box!
-                        let maxChangedCells = unlocked.map(\.change.changedCells).max() ?? 0
+                        // or wipe an active dialogue overlay on translucent shimmer when high-contrast text
+                        // remains in place (clear immediately ONLY when text vanished, layout switched, or major cut).
                         if !isSameScreenMenuHighlightMove
-                            && (maxDiff >= 5.5 || maxChangedCells >= 6 || isDarkLayoutSwitch)
+                            && (isDarkLayoutSwitch || eval.majorSceneCut || anyUnlockedLostContrast || maxDiff >= 18.0)
                         {
                             let remainingBlocks = stillLockedEntries.map(\.block)
                             let stabilized = stabilizer.update(
@@ -891,7 +991,7 @@ public actor RBTranslationPipelineWorker {
                     lastMotionObservedUptime = nowUptime
                     motionWatchROIs = [panelWatch]
                     lastSettlingSignature = signature
-                    prevPrevSettlingSignature = nil
+                    recentSettlingSignatures.removeAll(keepingCapacity: false)
                     consecutiveUnchangedPasses = 0
                     cadenceHintHandler?(true, 0)
                     if hasVisibleOverlayBlocks {
@@ -1201,9 +1301,8 @@ public actor RBTranslationPipelineWorker {
                 var anyHardReplace = false
                 let expandsOrImprovesAny = overlappingLocked.contains { locked in
                     // Never unlock a pixel-identical settled dialogue just because background clouds triggered
-                    // an outside scan whose Vision box jittered! Test the locked interior box separately from
-                    // the line-growth strip directly below so blinking `▼` arrows inside `sourceNormalizedBox`
-                    // keep full bottom-indicator immunity.
+                    // an outside scan whose Vision box jittered! Test the locked interior box, the growth
+                    // strips (below AND right), and the expanded candidate region when the dialogue grew cleanly.
                     let regionPixelsActuallyChanged: Bool = {
                         guard let signature else { return true }
                         let lb = locked.block.sourceNormalizedBox
@@ -1215,6 +1314,43 @@ public actor RBTranslationPipelineWorker {
                         )
                         if innerChanged {
                             return true
+                        }
+                        let rightW = (lb.width < 0.72 && lb.maxX < 0.90) ? min(1.0 - lb.maxX, 0.35) : 0.0
+                        if rightW >= 0.03 {
+                            let rightStrip = CGRect(x: lb.maxX, y: lb.minY, width: rightW, height: lb.height)
+                            let rcRight = RBTranslationChangeDetector.measureROIChange(
+                                previous: locked.lockedSignature,
+                                current: signature,
+                                normalizedBox: rightStrip
+                            )
+                            if !rcRight.isIsolatedBottomIndicatorBlink && rcRight.changedCells >= 2 {
+                                let lumaRight = RBTranslationChangeDetector.roiLumaRange(
+                                    in: signature,
+                                    normalizedBox: rightStrip
+                                )
+                                if (Int(lumaRight.maxPeak) - Int(lumaRight.minLuma)) >= 110 {
+                                    return true
+                                }
+                            }
+                        }
+                        if candidate.lineCount > locked.block.lineCount
+                            || candidate.text.count >= locked.block.sourceText.count + 8
+                        {
+                            let candidateExpandedChanged = RBTranslationChangeDetector.hasROIChanged(
+                                previous: locked.lockedSignature,
+                                current: signature,
+                                normalizedBox: candidate.sourceNormalizedBox,
+                                ignoreBottomIndicatorBlink: true
+                            )
+                            if candidateExpandedChanged {
+                                let lumaCand = RBTranslationChangeDetector.roiLumaRange(
+                                    in: signature,
+                                    normalizedBox: candidate.sourceNormalizedBox
+                                )
+                                if (Int(lumaCand.maxPeak) - Int(lumaCand.minLuma)) >= 110 {
+                                    return true
+                                }
+                            }
                         }
                         let belowMinY = min(1.0, lb.maxY + 0.01)
                         let belowHeight = min(1.0 - belowMinY, 0.09)
@@ -1250,7 +1386,7 @@ public actor RBTranslationPipelineWorker {
                     )) || scrolledDialoguePage
                     let strictQualityRecovery = locked.block.qualityScore < 0.65
                         && candidate.qualityScore >= locked.block.qualityScore + 0.15
-                    if scrolledDialoguePage || (regionPixelsActuallyChanged && candidate.lineCount > locked.block.lineCount + 1) {
+                    if scrolledDialoguePage || (regionPixelsActuallyChanged && (candidate.lineCount > locked.block.lineCount + 1 || candidate.text.count >= locked.block.sourceText.count + 12)) {
                         anyHardReplace = true
                     }
                     return genuinelyExpanded || strictQualityRecovery
@@ -1627,6 +1763,18 @@ public actor RBTranslationPipelineWorker {
                 blockSevereTokens = trimmedSevere
                 blockAllMisspelledTokens = trimmedAll
                 blockSpellDiags = trimmedDiags
+                if grouped.isEmpty && !wasMajorSceneCut && !rawGrouped.isEmpty, let signature {
+                    let anyStillHighContrast = rawGrouped.contains { block in
+                        let luma = RBTranslationChangeDetector.roiLumaRange(
+                            in: signature,
+                            normalizedBox: block.sourceNormalizedBox
+                        )
+                        return (Int(luma.maxPeak) - Int(luma.minLuma)) >= 65
+                    }
+                    if anyStillHighContrast {
+                        clearImmediatelyOnEmpty = false
+                    }
+                }
             }
         }
 
@@ -1723,6 +1871,18 @@ public actor RBTranslationPipelineWorker {
                 }
             }
             let shouldForceEmptyReplace = frame.forceRefresh || (!capturedWhileStillMoving && lastPassWasProvisional)
+            if capturedWhileStillMoving && !wasMajorSceneCut && !rawGrouped.isEmpty && !frame.forceRefresh, let signature {
+                let anyStillHighContrast = rawGrouped.contains { block in
+                    let luma = RBTranslationChangeDetector.roiLumaRange(
+                        in: signature,
+                        normalizedBox: block.sourceNormalizedBox
+                    )
+                    return (Int(luma.maxPeak) - Int(luma.minLuma)) >= 65
+                }
+                if anyStillHighContrast {
+                    clearImmediatelyOnEmpty = false
+                }
+            }
             let reconciled = reconcilePreservedHighlightEntries(
                 baseBlocks: stillLockedEntries.map(\.block),
                 preserved: highlightPreservedForThisPass,

@@ -5726,4 +5726,358 @@ final class RewindTranslationTests: XCTestCase {
         XCTAssertTrue(next.contains { $0.translatedText == "Difficile" }, "EASY -> HARD must switch immediately")
         XCTAssertTrue(next.contains { $0.translatedText == "Emplacement 2" }, "Slot 1 -> Slot 2 must switch immediately")
     }
+
+    @MainActor
+    func testLightDialoguePanelMinGridChangeDetectionAndExpansion() {
+        func renderFrame(dialogueLines: [String], fadeGray: CGFloat? = nil) -> CGImage {
+            let size = CGSize(width: 480, height: 320)
+            let fmt = UIGraphicsImageRendererFormat()
+            fmt.scale = 1.0
+            fmt.opaque = true
+            return UIGraphicsImageRenderer(size: size, format: fmt).image { ctx in
+                if let gray = fadeGray {
+                    UIColor(white: gray, alpha: 1.0).setFill()
+                    ctx.fill(CGRect(origin: .zero, size: size))
+                    return
+                }
+                UIColor(red: 0.24, green: 0.72, blue: 0.22, alpha: 1.0).setFill()
+                ctx.fill(CGRect(origin: .zero, size: size))
+
+                // Bright cream/yellow dialogue box covering bottom third (dark text on light panel).
+                let panelRect = CGRect(x: 16, y: 204, width: 448, height: 102)
+                UIColor(red: 0.97, green: 0.94, blue: 0.59, alpha: 1.0).setFill()
+                ctx.fill(panelRect)
+
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: UIFont.monospacedSystemFont(ofSize: 20, weight: .bold),
+                    .foregroundColor: UIColor(white: 0.04, alpha: 1.0),
+                ]
+                for (idx, line) in dialogueLines.enumerated() {
+                    (line as NSString).draw(at: CGPoint(x: 28, y: 214 + CGFloat(idx) * 28), withAttributes: attrs)
+                }
+            }.cgImage!
+        }
+
+        let detector = RBTranslationChangeDetector()
+        let sigGrass = detector.signature(from: {
+            let size = CGSize(width: 480, height: 320)
+            let fmt = UIGraphicsImageRendererFormat()
+            fmt.scale = 1.0
+            fmt.opaque = true
+            return UIGraphicsImageRenderer(size: size, format: fmt).image { ctx in
+                UIColor(red: 0.24, green: 0.72, blue: 0.22, alpha: 1.0).setFill()
+                ctx.fill(CGRect(origin: .zero, size: size))
+            }.cgImage!
+        }())!
+        let sigPartial = detector.signature(from: renderFrame(dialogueLines: ["We live i"]))!
+        let sigFull = detector.signature(from: renderFrame(dialogueLines: [
+            "We live in the city, but",
+            "we wanted to show our son",
+            "the country on this trip.",
+        ]))!
+        let sigFade = detector.signature(from: renderFrame(dialogueLines: [], fadeGray: 0.14))!
+
+        XCTAssertEqual(sigPartial.minGrid.count, sigPartial.grid.count)
+        let partialBox = CGRect(x: 0.05, y: 0.65, width: 0.28, height: 0.10)
+        let lumaPartial = RBTranslationChangeDetector.roiLumaRange(in: sigPartial, normalizedBox: partialBox)
+        XCTAssertGreaterThanOrEqual(Int(lumaPartial.maxPeak) - Int(lumaPartial.minLuma), 140)
+
+        let detectedRegion = RBTranslationChangeDetector.changedHighContrastTextRegion(
+            previous: sigGrass,
+            current: sigPartial
+        )
+        XCTAssertNotNil(detectedRegion, "Opening light dialogue panel must trigger changedHighContrastTextRegion")
+
+        let expanded = RBTranslationChangeDetector.expandDarkDialoguePanelBounds(
+            in: sigPartial,
+            from: partialBox,
+            maxExtraHeight: 0.28
+        )
+        XCTAssertGreaterThanOrEqual(expanded.width, 0.75, "Light panel expansion must extend rightward across full dialogue box")
+        XCTAssertGreaterThanOrEqual(expanded.minY, 0.56, "Expansion must not leak upward into gameplay grass")
+
+        XCTAssertTrue(sigFade.isLowContrastTransition)
+        XCTAssertFalse(sigFade.isUniformDark)
+        XCTAssertFalse(sigFull.isLowContrastTransition)
+    }
+
+    @MainActor
+    func testLightPanelPipelineTypewriterSettleAndFragmentReplacement() async {
+        func renderLightDialogue(lines: [String], spriteShift: CGFloat = 0, fadeDark: Bool = false) -> CGImage {
+            let size = CGSize(width: 720, height: 480)
+            let fmt = UIGraphicsImageRendererFormat()
+            fmt.scale = 1.0
+            fmt.opaque = true
+            return UIGraphicsImageRenderer(size: size, format: fmt).image { ctx in
+                if fadeDark {
+                    UIColor(white: 0.13, alpha: 1.0).setFill()
+                    ctx.fill(CGRect(origin: .zero, size: size))
+                    return
+                }
+                UIColor(red: 0.22, green: 0.68, blue: 0.20, alpha: 1.0).setFill()
+                ctx.fill(CGRect(origin: .zero, size: size))
+                UIColor(red: 0.12, green: 0.35, blue: 0.85, alpha: 1.0).setFill()
+                ctx.fill(CGRect(x: 120 + spriteShift, y: 110, width: 42, height: 42))
+
+                UIColor(red: 0.98, green: 0.94, blue: 0.58, alpha: 1.0).setFill()
+                ctx.fill(CGRect(x: 24, y: 300, width: 672, height: 156))
+
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: UIFont.monospacedSystemFont(ofSize: 28, weight: .bold),
+                    .foregroundColor: UIColor(white: 0.04, alpha: 1.0),
+                ]
+                for (i, line) in lines.enumerated() {
+                    (line as NSString).draw(at: CGPoint(x: 42, y: 318 + CGFloat(i) * 40), withAttributes: attrs)
+                }
+            }.cgImage!
+        }
+
+        // 1. Live settle over light-panel typewriter typing ("If" -> full 2-line sentence) + fade clear.
+        let mock1 = MockGameTranslator(prefix: "[FR] ")
+        var settings = RBTranslationSettings.defaultSettings
+        settings.enabled = true
+        settings.sourceLanguage = "en"
+        settings.targetLanguage = "fr"
+        let worker1 = RBTranslationPipelineWorker(
+            settings: settings,
+            translator: mock1,
+            cache: RBTranslationCache(useDiskPersistence: false),
+            metrics: RBTranslationMetricsJournal(engineId: "libretro", logURL: makeTempURL("light_settle.log")),
+            outsideRescanIntervalSeconds: 0.30,
+            maxMotionWaitSeconds: 2.20,
+            requiredSettleQuietSeconds: 0.18
+        )
+        _ = await worker1.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: renderLightDialogue(lines: []), screens: [.fullScreen], capturedAtUptime: 1.0, forceRefresh: false, visualProfile: .retroPixel2D)
+        )
+        let wait1 = await worker1.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: renderLightDialogue(lines: ["If"]), screens: [.fullScreen], capturedAtUptime: 1.25, forceRefresh: false, visualProfile: .retroPixel2D)
+        )
+        XCTAssertNil(wait1, "Opening light dialogue box must probe settle instead of locking 'If'")
+        XCTAssertEqual(mock1.batchCalls, 0)
+
+        let wait2 = await worker1.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: renderLightDialogue(lines: ["We live in the city,", "and we love this farm."]), screens: [.fullScreen], capturedAtUptime: 1.42, forceRefresh: false, visualProfile: .retroPixel2D)
+        )
+        XCTAssertNil(wait2, "Actively typing lines on light box must wait for quiet settle")
+
+        let settled = await worker1.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: renderLightDialogue(lines: ["We live in the city,", "and we love this farm."], spriteShift: 24), screens: [.fullScreen], capturedAtUptime: 1.65, forceRefresh: false, visualProfile: .retroPixel2D)
+        ) ?? []
+        XCTAssertEqual(settled.count, 1)
+        XCTAssertTrue(settled[0].sourceText.contains("city") && settled[0].sourceText.contains("farm"), "Full settled light-box dialogue expected, got: \(settled.map(\.sourceText))")
+
+        let faded = await worker1.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: renderLightDialogue(lines: [], fadeDark: true), screens: [.fullScreen], capturedAtUptime: 2.0, forceRefresh: false, visualProfile: .retroPixel2D)
+        ) ?? []
+        XCTAssertTrue(faded.isEmpty, "Low-contrast dark fade transition must clear light-box overlay immediately")
+
+        // 2. Fragment replacement: even if a narrow line-1 fragment ("We live i") gets locked first,
+        //    subsequent completion ("We live in the city," / "but we came on this trip.") replaces it completely!
+        let mock2 = MockGameTranslator(prefix: "[FR] ")
+        let worker2 = RBTranslationPipelineWorker(
+            settings: settings,
+            translator: mock2,
+            cache: RBTranslationCache(useDiskPersistence: false),
+            metrics: RBTranslationMetricsJournal(engineId: "libretro", logURL: makeTempURL("light_replace.log")),
+            outsideRescanIntervalSeconds: 0.25,
+            maxMotionWaitSeconds: 0.0
+        )
+        let fragRes = await worker2.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: renderLightDialogue(lines: ["We live in"]), screens: [.fullScreen], capturedAtUptime: 1.0, forceRefresh: true, visualProfile: .retroPixel2D)
+        ) ?? []
+        XCTAssertEqual(fragRes.count, 1)
+
+        let fullRes = await worker2.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: renderLightDialogue(lines: ["We live in the city,", "but we came on this trip."]), screens: [.fullScreen], capturedAtUptime: 1.5, forceRefresh: false, visualProfile: .retroPixel2D)
+        ) ?? []
+        XCTAssertEqual(fullRes.count, 1)
+        XCTAssertTrue(fullRes[0].sourceText.contains("trip"), "Expanded multi-line light dialogue must replace locked fragment, got: \(fullRes.map(\.sourceText))")
+    }
+
+    @MainActor
+    func testTranslucentBoxPeriodicIdleAnimationDoesNotBlinkOrWipe() async {
+        func renderTranslucentIdle(phase: Int) -> CGImage {
+            let size = CGSize(width: 720, height: 480)
+            let fmt = UIGraphicsImageRendererFormat()
+            fmt.scale = 1.0
+            fmt.opaque = true
+            return UIGraphicsImageRenderer(size: size, format: fmt).image { ctx in
+                // Background grass shifting subtly in a 3-frame idle cycle beneath translucent box.
+                UIColor(red: 0.20, green: 0.66, blue: 0.20, alpha: 1.0).setFill()
+                ctx.fill(CGRect(origin: .zero, size: size))
+                let grassTone: CGFloat = (phase % 3 == 0) ? 0.45 : ((phase % 3 == 1) ? 0.80 : 0.62)
+                UIColor(red: 0.16, green: grassTone, blue: 0.18, alpha: 1.0).setFill()
+                ctx.fill(CGRect(x: 90 + CGFloat((phase % 3) * 18), y: 330, width: 120, height: 110))
+
+                // Translucent cream dialogue panel (~88% opacity).
+                UIColor(red: 0.98, green: 0.94, blue: 0.60, alpha: 0.88).setFill()
+                ctx.fill(CGRect(x: 24, y: 300, width: 672, height: 156))
+
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: UIFont.monospacedSystemFont(ofSize: 27, weight: .bold),
+                    .foregroundColor: UIColor(white: 0.04, alpha: 1.0),
+                ]
+                ("Since he left you the farm," as NSString).draw(at: CGPoint(x: 42, y: 318), withAttributes: attrs)
+                ("it's yours if you want it." as NSString).draw(at: CGPoint(x: 42, y: 360), withAttributes: attrs)
+
+                // Blinking cyan diamond cursor in bottom-right corner of the box.
+                if phase % 2 == 0 {
+                    UIColor.cyan.setFill()
+                    ctx.fill(CGRect(x: 658, y: 424, width: 18, height: 18))
+                }
+            }.cgImage!
+        }
+
+        let mock = MockGameTranslator(prefix: "[FR] ")
+        var settings = RBTranslationSettings.defaultSettings
+        settings.enabled = true
+        settings.sourceLanguage = "en"
+        settings.targetLanguage = "fr"
+        let worker = RBTranslationPipelineWorker(
+            settings: settings,
+            translator: mock,
+            cache: RBTranslationCache(useDiskPersistence: false),
+            metrics: RBTranslationMetricsJournal(engineId: "libretro", logURL: makeTempURL("translucent_cyclic.log")),
+            outsideRescanIntervalSeconds: 0.35,
+            maxMotionWaitSeconds: 2.20,
+            requiredSettleQuietSeconds: 0.22
+        )
+
+        let first = await worker.processSingleFrame(
+            RBTranslationCapturedFrame(cgImage: renderTranslucentIdle(phase: 0), screens: [.fullScreen], capturedAtUptime: 1.0, forceRefresh: true, visualProfile: .retroPixel2D)
+        ) ?? []
+        XCTAssertEqual(first.count, 1)
+
+        for step in 1...12 {
+            let out = await worker.processSingleFrame(
+                RBTranslationCapturedFrame(
+                    cgImage: renderTranslucentIdle(phase: step),
+                    screens: [.fullScreen],
+                    capturedAtUptime: 1.0 + Double(step) * 0.20,
+                    forceRefresh: false,
+                    visualProfile: .retroPixel2D
+                )
+            )
+            if let blocks = out {
+                XCTAssertEqual(blocks.count, 1, "Translucent static dialogue must never blink out to empty at step \(step)")
+            }
+        }
+        XCTAssertLessThanOrEqual(mock.batchCalls, 1, "Periodic idle translucency shimmer must not trigger extra translation calls")
+    }
+
+    @MainActor
+    func testOffsetSpeakerTabSeparationBulletStripRegisterAndOverlayMasking() {
+        let full = CGRect(x: 0, y: 0, width: 1, height: 1)
+
+        // 1. Offset right-aligned speaker tab ("• Old Man" / "Father") above wide dialogue stays separate
+        //    AND isolated stray leading bullet is stripped, whereas left-aligned "Sir COO" stays inside box
+        //    and multi-item bulleted lists preserve "• ".
+        let offsetDialogueLines = [
+            RBRecognizedLine(text: "• Father", confidence: 0.92, screenNormalizedBox: CGRect(x: 0.54, y: 0.58, width: 0.14, height: 0.036), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "We live in the city, so we", confidence: 0.94, screenNormalizedBox: CGRect(x: 0.05, y: 0.65, width: 0.78, height: 0.036), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "wanted to visit the country.", confidence: 0.94, screenNormalizedBox: CGRect(x: 0.05, y: 0.70, width: 0.72, height: 0.036), screenIndex: 0, screenOutputRect: full),
+        ]
+        let groupedOffset = RBTranslationTextGrouper.group(lines: offsetDialogueLines)
+        XCTAssertEqual(groupedOffset.count, 2, "Offset speaker tab must remain separate from dialogue below: \(groupedOffset.map(\.text))")
+        XCTAssertEqual(groupedOffset[0].text, "Father", "Isolated stray bullet on speaker tab must be stripped")
+        XCTAssertEqual(groupedOffset[1].text, "We live in the city, so we wanted to visit the country.")
+
+        let multiBulletList = [
+            RBRecognizedLine(text: "• Attack", confidence: 0.94, screenNormalizedBox: CGRect(x: 0.20, y: 0.40, width: 0.22, height: 0.04), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "• Magic", confidence: 0.94, screenNormalizedBox: CGRect(x: 0.20, y: 0.48, width: 0.20, height: 0.04), screenIndex: 0, screenOutputRect: full),
+        ]
+        let groupedBullets = RBTranslationTextGrouper.group(lines: multiBulletList)
+        XCTAssertEqual(groupedBullets.map(\.text), ["• Attack", "• Magic"])
+
+        let leftAlignedActRaiserHeader = [
+            RBRecognizedLine(text: "Sir COO", confidence: 0.94, screenNormalizedBox: CGRect(x: 0.14, y: 0.72, width: 0.14, height: 0.036), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "I am the Angel sent to help.", confidence: 0.94, screenNormalizedBox: CGRect(x: 0.14, y: 0.76, width: 0.58, height: 0.036), screenIndex: 0, screenOutputRect: full),
+        ]
+        let groupedHeader = RBTranslationTextGrouper.group(lines: leftAlignedActRaiserHeader)
+        XCTAssertEqual(groupedHeader.count, 1, "Left-aligned ActRaiser heading must remain inside the dialogue block")
+
+        // 2. Generic French vouvoiement register harmonization for mixed "votre/tes" within a single segment.
+        let harmonizedSingle = RBTranslationTextGrouper.harmonizeDialogueBlockRegister(
+            sourceSegments: ["Do you have your bag? Let's call your parents."],
+            translatedSegments: ["Avez-vous votre sac ? Appelons tes parents."],
+            targetLanguage: "fr"
+        )
+        XCTAssertEqual(harmonizedSingle, ["Avez-vous votre sac ? Appelons vos parents."])
+
+        let untouchedFamiliar = RBTranslationTextGrouper.harmonizeDialogueBlockRegister(
+            sourceSegments: ["Do you have your bag? Call your parents."],
+            translatedSegments: ["Tu as ton sac ? Appelle tes parents."],
+            targetLanguage: "fr"
+        )
+        XCTAssertEqual(untouchedFamiliar, ["Tu as ton sac ? Appelle tes parents."])
+
+        let untouchedYATIl = RBTranslationTextGrouper.harmonizeDialogueBlockRegister(
+            sourceSegments: ["Is there a chance? Bring your letter."],
+            translatedSegments: ["Y a-t-il une chance que vous veniez ? Apportez ta lettre."],
+            targetLanguage: "fr"
+        )
+        XCTAssertEqual(untouchedYATIl, ["Y a-t-il une chance que vous veniez ? Apportez votre lettre."])
+
+        // 3. Standalone label pill width covers full original English word ("Mother" -> "Mère").
+        let motherBlock = RBTranslatedTextBlock(
+            stableID: "spk",
+            sourceText: "Mother",
+            translatedText: "Mère",
+            targetLanguage: "fr",
+            isRightToLeft: false,
+            overlayNormalizedBox: CGRect(x: 0.56, y: 0.58, width: 0.11, height: 0.044),
+            screenIndex: 0,
+            screenOutputRect: full,
+            lineCount: 1,
+            fromCache: false
+        )
+        let motherFrame = RBTranslationOverlayView.computeOverlayFrame(
+            for: motherBlock,
+            in: CGRect(x: 0, y: 0, width: 1000, height: 500)
+        )
+        XCTAssertGreaterThanOrEqual(motherFrame.width, 110 + 12, "Speaker pill must pad wide enough to mask original English word cleanly")
+
+        // 4. Apostrophe-digit OCR corruption (`'11`, `you'11`, `l'Il`) detection and candidate resolution.
+        XCTAssertTrue(RBTranslationVisionEngine.hasApostropheDigitCorruption("'11"))
+        XCTAssertTrue(RBTranslationVisionEngine.hasApostropheDigitCorruption("you'11"))
+        XCTAssertTrue(RBTranslationVisionEngine.hasApostropheDigitCorruption("I'11"))
+        XCTAssertTrue(RBTranslationVisionEngine.hasApostropheDigitCorruption("l'Il"))
+        XCTAssertFalse(RBTranslationVisionEngine.hasApostropheDigitCorruption("'98"))
+        XCTAssertFalse(RBTranslationVisionEngine.hasApostropheDigitCorruption("5'11"))
+        XCTAssertFalse(RBTranslationVisionEngine.hasApostropheDigitCorruption("you'll"))
+
+        XCTAssertFalse(
+            RBTranslationVisionEngine.isTranslationOutputTrustworthy(
+                source: "Now, you'11 be fine.",
+                translated: "Maintenant, vous '11",
+                sourceLanguage: "en",
+                targetLanguage: "fr"
+            )
+        )
+        XCTAssertTrue(
+            RBTranslationVisionEngine.isTranslationOutputTrustworthy(
+                source: "Now, you'll be fine.",
+                translated: "Maintenant, vous irez bien.",
+                sourceLanguage: "en",
+                targetLanguage: "fr"
+            )
+        )
+
+        let resolvedCandidates = RBTranslationVisionEngine.resolveBestLineCandidatesOnMain(
+            [
+                RBRecognizedLine(
+                    text: "Old Wnn",
+                    confidence: 0.74,
+                    screenNormalizedBox: CGRect(x: 0.54, y: 0.58, width: 0.14, height: 0.04),
+                    screenIndex: 0,
+                    screenOutputRect: full,
+                    alternativeTexts: ["Old Man"]
+                ),
+            ],
+            languageCode: "en",
+            visualProfile: .retroPixel2D
+        )
+        XCTAssertEqual(resolvedCandidates.first?.text, "Old Man")
+    }
 }

@@ -1237,9 +1237,16 @@ public enum RBTranslationTextGrouper {
                 }
             }
 
-            // Step 1b: strip leading chevron/cursor/selector artifacts (`44 BACK`, `- LEVEL :`, `4 EASY >`, isolated `- New Game`).
+            // Step 1b: strip leading chevron/cursor/selector artifacts (`44 BACK`, `- LEVEL :`, `4 EASY >`, isolated `- New Game`, isolated `• Father`).
             let singleDashLeaderCount = mergedHorizontal.reduce(into: 0) { count, line in
                 if line.text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("- ") {
+                    count += 1
+                }
+            }
+            let dotBulletLeaders: Set<UnicodeScalar> = ["•", "·", "●", "○"]
+            let singleDotBulletLeaderCount = mergedHorizontal.reduce(into: 0) { count, line in
+                let trimmed = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if let firstScalar = trimmed.unicodeScalars.first, dotBulletLeaders.contains(firstScalar) {
                     count += 1
                 }
             }
@@ -1250,7 +1257,8 @@ public enum RBTranslationTextGrouper {
                 )
                 cleanedLine = stripCursorAndSelectorArtifacts(
                     cleanedLine,
-                    allowIsolatedDashStrip: singleDashLeaderCount == 1
+                    allowIsolatedDashStrip: singleDashLeaderCount == 1,
+                    allowIsolatedDotBulletStrip: singleDotBulletLeaderCount == 1
                 )
                 if cleanedLine != mergedHorizontal[idx].text {
                     let orig = mergedHorizontal[idx]
@@ -2058,19 +2066,29 @@ public enum RBTranslationTextGrouper {
 
     private static func stripCursorAndSelectorArtifacts(
         _ raw: String,
-        allowIsolatedDashStrip: Bool
+        allowIsolatedDashStrip: Bool,
+        allowIsolatedDotBulletStrip: Bool = false
     ) -> String {
         var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return raw }
 
-        // Strip spurious ASCII `- ` or `*` cursor artifacts on colon-terminated keys (`- LEVEL :`, `*STOCK :`)
-        // or isolated menu cursors (`- New Game`), and trailing icon bullet specks (`Backup Clear •`),
-        // without touching genuine multi-item bulleted lists (`- Item A\n- Item B`).
+        // Strip spurious ASCII `- `, `*`, or isolated `•`/`·` cursor artifacts on colon-terminated keys
+        // or isolated 1-2 word speaker/menu tabs (`- New Game`, `• Father`), while preserving multi-item lists.
         if text.hasPrefix("*") && !text.hasPrefix("**") {
             let afterStar = String(text.dropFirst()).trimmingCharacters(in: .whitespaces)
             let isColonKey = afterStar.hasSuffix(":") || afterStar.hasSuffix("：")
             if isColonKey {
                 text = afterStar
+            }
+        }
+        if allowIsolatedDotBulletStrip,
+           let firstScalar = text.unicodeScalars.first,
+           (firstScalar == "•" || firstScalar == "·")
+        {
+            let afterDot = String(text.dropFirst()).trimmingCharacters(in: .whitespaces)
+            let words = afterDot.split(whereSeparator: \.isWhitespace)
+            if words.count >= 1 && words.count <= 2 && !endsWithSentenceTerminator(afterDot) && !afterDot.isEmpty {
+                text = afterDot
             }
         }
         if text.hasPrefix("- ") {
@@ -2790,7 +2808,17 @@ public enum RBTranslationTextGrouper {
                 if isLeftAlignedInstructionContinuation {
                     return false
                 }
+                let prevWordsCount = prevText.split(whereSeparator: \.isWhitespace).count
                 let nextWords = nextText.split(whereSeparator: \.isWhitespace).count
+                let isOffsetSpeakerTabAboveDialogue = prevWordsCount <= 2
+                    && pb.width <= 0.34
+                    && !endsWithSentenceTerminator(prevText)
+                    && (nb.width >= pb.width * 1.50 || nextWords >= 4)
+                    && pb.minX >= nb.minX + 0.065
+                    && abs(pb.minX - nb.minX) >= 0.075
+                if isOffsetSpeakerTabAboveDialogue {
+                    return true
+                }
                 let isDialogueSpeakerAboveProse = !bothCentered
                     && pb.width <= 0.36
                     && (nextWords >= 4 || nb.width >= pb.width * 1.35)
@@ -3429,9 +3457,18 @@ public enum RBTranslationTextGrouper {
         ("Comprends-tu ", "Comprenez-vous "), ("comprends-tu ", "comprenez-vous "),
     ]
 
-    /// Harmonizes tutoiement/vouvoiement register across segments inside the same French dialogue
-    /// block when sibling segments explicitly use formal address (`"Monsieur"`, `"vous"`, `"votre"`,
-    /// `"Sir"`), eliminating jarring register switches like `"Es-tu réveillé ? / Monsieur ... pour vous aider"`.
+    private static let possessiveTuToVousPairs: [(pattern: String, replacement: String)] = [
+        ("\\btes\\b", "vos"),
+        ("\\bTes\\b", "Vos"),
+        ("\\bton\\b", "votre"),
+        ("\\bTon\\b", "Votre"),
+        ("\\bta\\b", "votre"),
+        ("\\bTa\\b", "Votre"),
+    ]
+
+    /// Harmonizes tutoiement/vouvoiement register inside and across segments of the same French dialogue
+    /// block when formal address (`"Monsieur"`, `"vous"`, `"votre"`, `"Sir"`) is present, eliminating
+    /// jarring register switches like `"Es-tu réveillé ? / Monsieur ..."` or `"votre sac ? Appelons tes parents."`.
     public static func harmonizeDialogueBlockRegister(
         sourceSegments: [String],
         translatedSegments: [String],
@@ -3439,7 +3476,7 @@ public enum RBTranslationTextGrouper {
     ) -> [String] {
         let targetNorm = RBTranslationSettings.normalizeLanguageCode(targetLanguage, allowAuto: false)
         guard targetNorm == "fr",
-              translatedSegments.count >= 2,
+              !translatedSegments.isEmpty,
               sourceSegments.count == translatedSegments.count
         else {
             return translatedSegments
@@ -3459,7 +3496,7 @@ public enum RBTranslationTextGrouper {
         }
         guard hasFormalContext else { return translatedSegments }
 
-        return zip(sourceSegments, translatedSegments).map { src, tr in
+        var pass1 = zip(sourceSegments, translatedSegments).map { src, tr -> String in
             let srcWords = words(in: src)
             guard srcWords.contains("you") || srcWords.contains("your") else {
                 return tr
@@ -3478,6 +3515,33 @@ public enum RBTranslationTextGrouper {
             }
             return out
         }
+
+        let joinedBlock = pass1.joined(separator: " ")
+        let hasFamiliarPronoun: Bool = {
+            if let rx = try? NSRegularExpression(
+                pattern: "\\b(tu|toi|te)\\b|\\bt['’](?=[a-zàâäéèêëîïôöùûüç])",
+                options: [.caseInsensitive]
+            ) {
+                let nsRange = NSRange(joinedBlock.startIndex..<joinedBlock.endIndex, in: joinedBlock)
+                return rx.firstMatch(in: joinedBlock, range: nsRange) != nil
+            }
+            return false
+        }()
+        guard !hasFamiliarPronoun else { return pass1 }
+
+        for idx in pass1.indices {
+            let srcWords = words(in: sourceSegments[idx])
+            guard srcWords.contains("your") else { continue }
+            var out = pass1[idx]
+            for pair in possessiveTuToVousPairs {
+                if let rx = try? NSRegularExpression(pattern: pair.pattern) {
+                    let nsRange = NSRange(out.startIndex..<out.endIndex, in: out)
+                    out = rx.stringByReplacingMatches(in: out, range: nsRange, withTemplate: pair.replacement)
+                }
+            }
+            pass1[idx] = out
+        }
+        return pass1
     }
 
     private static let knownValidShortTwoLetterWords: Set<String> = [

@@ -1502,7 +1502,10 @@ public struct RBTranslationVisionEngine: Sendable {
                 severeCorruptTokens += 1
             } else if isDigitForVerbProseArtifact(at: idx, in: tokens) {
                 severeCorruptTokens += 1
-            } else if hasTrailingSlashArtifact(rawToken) || hasLowercaseDigitCorruption(cleaned) {
+            } else if hasTrailingSlashArtifact(rawToken)
+                || hasLowercaseDigitCorruption(cleaned)
+                || hasApostropheDigitCorruption(rawToken)
+            {
                 severeCorruptTokens += 1
             } else if isLeadingZeroProseArtifact(at: idx, in: tokens) {
                 severeCorruptTokens += 1
@@ -1746,10 +1749,11 @@ public struct RBTranslationVisionEngine: Sendable {
                 continue
             }
 
-            // Catch localized OCR digit/slash corruption inside prose (e.g. "y00 011 leed", "ACT-/",
-            // "1e0/0c0", "o00000001000t") BEFORE numeric skip so long sentences never dilute gibberish!
+            // Catch localized OCR digit/slash/apostrophe corruption inside prose (e.g. "y00 011 leed",
+            // "ACT-/", "1e0/0c0", "o00000001000t", "you'11", "you '11", "l'Il") BEFORE numeric/short skip!
             if hasTrailingSlashArtifact(rawToken)
                 || hasLowercaseDigitCorruption(trimmed)
+                || hasApostropheDigitCorruption(rawToken)
                 || isLeadingZeroProseArtifact(at: idx, in: tokens)
             {
                 checkedWords += 1
@@ -1845,12 +1849,16 @@ public struct RBTranslationVisionEngine: Sendable {
                 }
                 return false
             }()
-            if startsUpper && !allUpper && !isAfterSentenceBreak && !hasSuspiciousInternalCasing(baseWord) {
+            let isTwoWordShortSecondTitleWord = tokens.count == 2
+                && idx == 1
+                && baseWord.count <= 4
+                && tokens[0].trimmingCharacters(in: .punctuationCharacters).count <= 4
+            if startsUpper && !allUpper && !isAfterSentenceBreak && !hasSuspiciousInternalCasing(baseWord) && !isTwoWordShortSecondTitleWord {
                 consecutiveBad = 0
                 continue
             }
 
-            let probeWord = allUpper ? baseWord.lowercased() : baseWord
+            let probeWord = (allUpper || isTwoWordShortSecondTitleWord) ? baseWord.lowercased() : baseWord
             let nsWord = probeWord as NSString
             let range = NSRange(location: 0, length: nsWord.length)
             let bad = checker.rangeOfMisspelledWord(
@@ -1972,13 +1980,18 @@ public struct RBTranslationVisionEngine: Sendable {
                 visualProfile: visualProfile
             )
             let primaryStruct = structuralOCRQualityScore(text: line.text, confidence: line.confidence)
-            guard primaryDiag.misspelledWords > 0 || primaryDiag.hasSevereCorruption || primaryStruct < 0.78 else {
+            guard primaryDiag.misspelledWords > 0
+                || primaryDiag.hasSevereCorruption
+                || primaryStruct < 0.78
+                || line.confidence < 0.85
+            else {
                 return line
             }
 
             var bestText = line.text
             var bestDiag = primaryDiag
             var bestStruct = primaryStruct
+            let structMargin = (line.confidence < 0.85) ? 0.05 : 0.14
             for alt in line.alternativeTexts {
                 let trimmedAlt = alt.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !trimmedAlt.isEmpty, trimmedAlt != bestText else { continue }
@@ -1996,7 +2009,7 @@ public struct RBTranslationVisionEngine: Sendable {
                     && altStruct >= primaryStruct - 0.08
                 let cleanerStructure = altDiag.misspelledWords == bestDiag.misspelledWords
                     && !altDiag.hasSevereCorruption
-                    && altStruct >= bestStruct + 0.14
+                    && altStruct > bestStruct + structMargin
                 if resolvesSevere || cleanerSpelling || cleanerStructure {
                     bestText = trimmedAlt
                     bestDiag = altDiag
@@ -2049,7 +2062,7 @@ public struct RBTranslationVisionEngine: Sendable {
                 return false
             }
             let cleaned = tok.trimmingCharacters(in: CharacterSet(charactersIn: ".,!?;:'\"()[]{}"))
-            if hasLowercaseDigitCorruption(cleaned) {
+            if hasLowercaseDigitCorruption(cleaned) || hasApostropheDigitCorruption(tok) {
                 return false
             }
             if hasTrailingSingleUppercaseGlitch(cleaned) {
@@ -2394,6 +2407,26 @@ public struct RBTranslationVisionEngine: Sendable {
             }
         }
         return true
+    }
+
+    /// Detects apostrophe+digit OCR corruptions of English contractions (e.g. `you'11`, `'11`,
+    /// `we'11`, `I'11`, `l'Il`) while allowing genuine year abbreviations (`in '98`, `'00`) and
+    /// numeric notations (`5'11`).
+    public static func hasApostropheDigitCorruption(_ rawToken: String) -> Bool {
+        let trimmed = rawToken
+            .trimmingCharacters(in: CharacterSet(charactersIn: ".,!?;:\"()[]{}"))
+            .replacingOccurrences(of: "’", with: "'")
+        guard !trimmed.isEmpty, trimmed.contains("'") else { return false }
+        if trimmed == "l'Il" {
+            return true
+        }
+        guard let aposIdx = trimmed.firstIndex(of: "'") else { return false }
+        let before = String(trimmed[..<aposIdx])
+        let after = String(trimmed[trimmed.index(after: aposIdx)...])
+        guard before.isEmpty || before.allSatisfy(\.isLetter) else {
+            return false
+        }
+        return after == "11" || after == "1"
     }
 
     private static func hasTrailingSlashArtifact(_ rawToken: String) -> Bool {

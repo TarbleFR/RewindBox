@@ -12,12 +12,22 @@ public struct RBTranslationChangeDetector: Sendable {
         /// Per-cell peak luma (max over 3x3 sub-samples) capturing crisp thin bright glyphs over dark
         /// backgrounds so short retro words appearing/changing/disappearing are never missed.
         public let peakGrid: [UInt8]
+        /// Per-cell minimum luma (min over 3x3 sub-samples) capturing crisp thin dark glyphs over bright
+        /// or pastel dialogue boxes (e.g. black ink on cream/yellow/white panels).
+        public let minGrid: [UInt8]
         public let gridWidth: Int
         public let gridHeight: Int
 
-        public init(grid: [UInt8], peakGrid: [UInt8] = [], gridWidth: Int, gridHeight: Int) {
+        public init(
+            grid: [UInt8],
+            peakGrid: [UInt8] = [],
+            minGrid: [UInt8] = [],
+            gridWidth: Int,
+            gridHeight: Int
+        ) {
             self.grid = grid
             self.peakGrid = peakGrid
+            self.minGrid = minGrid
             self.gridWidth = gridWidth
             self.gridHeight = gridHeight
         }
@@ -36,6 +46,23 @@ public struct RBTranslationChangeDetector: Sendable {
                 }
             }
             return maxLuma <= 14
+        }
+
+        /// True when the entire frame has collapsed into a flat low-contrast fade (intermediate fade-to-black
+        /// before hitting `luma <= 14`, or white/grey screen transition) with no legible text contrast anywhere.
+        public var isLowContrastTransition: Bool {
+            guard !grid.isEmpty else { return false }
+            let usePeaks = peakGrid.count == grid.count
+            let useMins = minGrid.count == grid.count
+            var globalMax: UInt8 = 0
+            var globalMin: UInt8 = 255
+            for idx in 0..<grid.count {
+                let hi = usePeaks ? peakGrid[idx] : grid[idx]
+                let lo = useMins ? minGrid[idx] : grid[idx]
+                if hi > globalMax { globalMax = hi }
+                if lo < globalMin { globalMin = lo }
+            }
+            return (Int(globalMax) - Int(globalMin)) <= 36
         }
     }
 
@@ -294,6 +321,7 @@ public struct RBTranslationChangeDetector: Sendable {
         let maxY = max(minY, min(gh - 1, Int(ceil(clamped.maxY * CGFloat(gh))) - 1))
 
         let usePeaks = previous.peakGrid.count == count && current.peakGrid.count == count
+        let useMins = previous.minGrid.count == count && current.minGrid.count == count
         var totalDiff = 0
         var maxDelta: UInt8 = 0
         var changedCells = 0
@@ -340,12 +368,18 @@ public struct RBTranslationChangeDetector: Sendable {
                     continue
                 }
                 let meanDelta = abs(Int(current.grid[idx]) - Int(previous.grid[idx]))
-                let delta: Int
+                var delta = meanDelta
                 if usePeaks {
                     let peakDelta = abs(Int(current.peakGrid[idx]) - Int(previous.peakGrid[idx]))
-                    delta = max(meanDelta, (peakDelta * 3) / 4)
-                } else {
-                    delta = meanDelta
+                    delta = max(delta, (peakDelta * 3) / 4)
+                }
+                if useMins {
+                    let prevMin = previous.minGrid[idx]
+                    let curMin = current.minGrid[idx]
+                    if min(prevMin, curMin) <= 90 && max(previous.grid[idx], current.grid[idx]) >= 140 {
+                        let minDelta = abs(Int(curMin) - Int(prevMin))
+                        delta = max(delta, (minDelta * 3) / 4)
+                    }
                 }
                 totalDiff += delta
                 if delta > Int(maxDelta) {
@@ -418,6 +452,8 @@ public struct RBTranslationChangeDetector: Sendable {
         let gh = current.gridHeight
         let count = current.grid.count
         let usePeaks = previous.peakGrid.count == count && current.peakGrid.count == count
+        let useMins = previous.minGrid.count == count && current.minGrid.count == count
+        let minInkThreshold = max(Int(peakDeltaThreshold), 48)
 
         var minGX = gw
         var maxGX = -1
@@ -430,7 +466,22 @@ public struct RBTranslationChangeDetector: Sendable {
                 let idx = rowStart + gx
                 let meanDelta = abs(Int(current.grid[idx]) - Int(previous.grid[idx]))
                 let peakDelta = usePeaks ? abs(Int(current.peakGrid[idx]) - Int(previous.peakGrid[idx])) : 0
-                if meanDelta >= Int(cellDeltaThreshold) || peakDelta >= Int(peakDeltaThreshold) {
+                let minInkDelta: Int
+                if useMins {
+                    let prevMin = previous.minGrid[idx]
+                    let curMin = current.minGrid[idx]
+                    if min(prevMin, curMin) <= 90 && max(previous.grid[idx], current.grid[idx]) >= 140 {
+                        minInkDelta = abs(Int(curMin) - Int(prevMin))
+                    } else {
+                        minInkDelta = 0
+                    }
+                } else {
+                    minInkDelta = 0
+                }
+                if meanDelta >= Int(cellDeltaThreshold)
+                    || peakDelta >= Int(peakDeltaThreshold)
+                    || minInkDelta >= minInkThreshold
+                {
                     if gx < minGX { minGX = gx }
                     if gx > maxGX { maxGX = gx }
                     if gy < minGY { minGY = gy }
@@ -448,8 +499,47 @@ public struct RBTranslationChangeDetector: Sendable {
             .intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
     }
 
-    /// Detects a newly appeared localized high-contrast text/dialogue window even when background
-    /// sky, clouds, or 3D scenery are scrolling simultaneously elsewhere on screen.
+    private static func isHighContrastTextRange(
+        _ luma: (minLuma: UInt8, maxPeak: UInt8),
+        box: CGRect,
+        in signature: Signature
+    ) -> Bool {
+        if luma.minLuma <= 42 && (Int(luma.maxPeak) - Int(luma.minLuma)) >= 140 {
+            return true
+        }
+        guard luma.maxPeak >= 175
+            && luma.minLuma <= 72
+            && (Int(luma.maxPeak) - Int(luma.minLuma)) >= 135
+        else {
+            return false
+        }
+        let gw = signature.gridWidth
+        let gh = signature.gridHeight
+        let count = signature.grid.count
+        guard gw > 0, gh > 0, count == gw * gh else { return false }
+        let clamped = box.intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+        guard !clamped.isNull else { return false }
+        let minX = max(0, min(gw - 1, Int(floor(clamped.minX * CGFloat(gw)))))
+        let maxX = max(minX, min(gw - 1, Int(ceil(clamped.maxX * CGFloat(gw))) - 1))
+        let minY = max(0, min(gh - 1, Int(floor(clamped.minY * CGFloat(gh)))))
+        let maxY = max(minY, min(gh - 1, Int(ceil(clamped.maxY * CGFloat(gh))) - 1))
+        var lightCells = 0
+        var totalCells = 0
+        for gy in minY...maxY {
+            let rowStart = gy * gw
+            for gx in minX...maxX {
+                totalCells += 1
+                if signature.grid[rowStart + gx] >= 150 {
+                    lightCells += 1
+                }
+            }
+        }
+        return totalCells > 0 && lightCells * 100 >= totalCells * 45
+    }
+
+    /// Detects a newly appeared localized high-contrast text/dialogue window (both bright glyphs on
+    /// dark boxes AND dark ink on bright/pastel/translucent panels) even when background sky, clouds,
+    /// sprites, or 3D scenery are scrolling simultaneously elsewhere on screen.
     public static func changedHighContrastTextRegion(
         previous: Signature,
         current: Signature,
@@ -467,17 +557,15 @@ public struct RBTranslationChangeDetector: Sendable {
                 && area <= 0.48
             {
                 let luma = roiLumaRange(in: current, normalizedBox: globalDirty)
-                if luma.minLuma <= 42 && (Int(luma.maxPeak) - Int(luma.minLuma)) >= 140 {
+                if isHighContrastTextRange(luma, box: globalDirty, in: current) {
                     return globalDirty
                 }
             }
         }
 
-        // Fallback when moving clouds/water/background expand `globalDirty` beyond a single box:
-        // isolate contiguous vertical bands of changed cells that belong to a dark dialogue panel
-        // (`curMean <= 48`) or bright glyphs over a dark panel (`curMean <= 72 && curPeak >= 180`).
-        // Mid-bright sky/cloud edge cells (`curMean >= 85`) are excluded so animated skies never
-        // merge with an opening dialogue window.
+        // Fallback when moving clouds/water/sprites expand `globalDirty` beyond a single box:
+        // isolate contiguous vertical bands separately for dark dialogue panels and bright/pastel
+        // dialogue panels so foreground scenery never merges with an opening dialogue window.
         let gw = current.gridWidth
         let gh = current.gridHeight
         let count = current.grid.count
@@ -488,9 +576,13 @@ public struct RBTranslationChangeDetector: Sendable {
             return nil
         }
         let usePeaks = previous.peakGrid.count == count && current.peakGrid.count == count
-        var rowCount = Array(repeating: 0, count: gh)
-        var rowMinX = Array(repeating: gw, count: gh)
-        var rowMaxX = Array(repeating: -1, count: gh)
+        let useMins = previous.minGrid.count == count && current.minGrid.count == count
+        var darkRowCount = Array(repeating: 0, count: gh)
+        var darkRowMinX = Array(repeating: gw, count: gh)
+        var darkRowMaxX = Array(repeating: -1, count: gh)
+        var lightRowCount = Array(repeating: 0, count: gh)
+        var lightRowMinX = Array(repeating: gw, count: gh)
+        var lightRowMaxX = Array(repeating: -1, count: gh)
         for gy in 0..<gh {
             let rowStart = gy * gw
             for gx in 0..<gw {
@@ -505,66 +597,84 @@ public struct RBTranslationChangeDetector: Sendable {
                         delta = max(delta, peakDelta / 2)
                     }
                 }
+                let curMin = useMins ? current.minGrid[idx] : curMean
+                let prevMin = useMins ? previous.minGrid[idx] : prevMean
+                if useMins && min(curMin, prevMin) <= 90 && max(curMean, prevMean) >= 140 {
+                    let minDelta = abs(Int(curMin) - Int(prevMin))
+                    if minDelta >= 22 {
+                        delta = max(delta, minDelta / 2)
+                    }
+                }
                 guard delta >= Int(cellDeltaThreshold) else { continue }
-                let isDarkPanelCell = curMean <= 48
-                let isBrightGlyphOnDarkPanel = curMean <= 72 && curPeak >= 180
-                guard isDarkPanelCell || isBrightGlyphOnDarkPanel else { continue }
-                rowCount[gy] += 1
-                if gx < rowMinX[gy] { rowMinX[gy] = gx }
-                if gx > rowMaxX[gy] { rowMaxX[gy] = gx }
+                let isDarkPanelCell = curMean <= 48 || (curMean <= 72 && curPeak >= 180)
+                if isDarkPanelCell {
+                    darkRowCount[gy] += 1
+                    if gx < darkRowMinX[gy] { darkRowMinX[gy] = gx }
+                    if gx > darkRowMaxX[gy] { darkRowMaxX[gy] = gx }
+                }
+                let isLightPanelCell = curMean >= 155
+                    && (curMin <= 78 || prevMin <= 78 || abs(Int(curMean) - Int(prevMean)) >= 28)
+                if isLightPanelCell {
+                    lightRowCount[gy] += 1
+                    if gx < lightRowMinX[gy] { lightRowMinX[gy] = gx }
+                    if gx > lightRowMaxX[gy] { lightRowMaxX[gy] = gx }
+                }
             }
         }
 
-        // Find the strongest contiguous vertical band of qualifying rows (minimum 3 cells wide per row).
         var bestHits = 0
         var bestBox: CGRect?
-        var gy = 0
-        while gy < gh {
-            if rowCount[gy] < 3 {
-                gy += 1
-                continue
-            }
-            let startY = gy
-            var endY = gy
-            var bandHits = 0
-            var minX = gw
-            var maxX = -1
-            while gy < gh && rowCount[gy] >= 3 {
-                endY = gy
-                bandHits += rowCount[gy]
-                if rowMinX[gy] < minX { minX = rowMinX[gy] }
-                if rowMaxX[gy] > maxX { maxX = rowMaxX[gy] }
-                gy += 1
-            }
-            guard bandHits >= 4, maxX >= minX else { continue }
-            let box = CGRect(
-                x: CGFloat(minX) / CGFloat(gw),
-                y: CGFloat(startY) / CGFloat(gh),
-                width: CGFloat(maxX - minX + 1) / CGFloat(gw),
-                height: CGFloat(endY - startY + 1) / CGFloat(gh)
-            ).intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
-            let area = box.width * box.height
-            guard box.width >= 0.12,
-                  box.height >= 0.03,
-                  box.height <= 0.52,
-                  area <= 0.48 else {
-                continue
-            }
-            let luma = roiLumaRange(in: current, normalizedBox: box)
-            guard luma.minLuma <= 42 && (Int(luma.maxPeak) - Int(luma.minLuma)) >= 140 else {
-                continue
-            }
-            if bandHits > bestHits {
-                bestHits = bandHits
-                bestBox = box
+        func scanBands(rowCount: [Int], rowMinX: [Int], rowMaxX: [Int]) {
+            var gy = 0
+            while gy < gh {
+                if rowCount[gy] < 3 {
+                    gy += 1
+                    continue
+                }
+                let startY = gy
+                var endY = gy
+                var bandHits = 0
+                var minX = gw
+                var maxX = -1
+                while gy < gh && rowCount[gy] >= 3 {
+                    endY = gy
+                    bandHits += rowCount[gy]
+                    if rowMinX[gy] < minX { minX = rowMinX[gy] }
+                    if rowMaxX[gy] > maxX { maxX = rowMaxX[gy] }
+                    gy += 1
+                }
+                guard bandHits >= 4, maxX >= minX else { continue }
+                let box = CGRect(
+                    x: CGFloat(minX) / CGFloat(gw),
+                    y: CGFloat(startY) / CGFloat(gh),
+                    width: CGFloat(maxX - minX + 1) / CGFloat(gw),
+                    height: CGFloat(endY - startY + 1) / CGFloat(gh)
+                ).intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+                let area = box.width * box.height
+                guard box.width >= 0.12,
+                      box.height >= 0.03,
+                      box.height <= 0.52,
+                      area <= 0.48 else {
+                    continue
+                }
+                let luma = roiLumaRange(in: current, normalizedBox: box)
+                guard isHighContrastTextRange(luma, box: box, in: current) else {
+                    continue
+                }
+                if bandHits > bestHits {
+                    bestHits = bandHits
+                    bestBox = box
+                }
             }
         }
+        scanBands(rowCount: darkRowCount, rowMinX: darkRowMinX, rowMaxX: darkRowMaxX)
+        scanBands(rowCount: lightRowCount, rowMinX: lightRowMinX, rowMaxX: lightRowMaxX)
         return bestBox
     }
 
-    /// Expands an initial dialogue/menu region downward strictly across contiguous dark panel rows
-    /// (empty lower half of an actively typing dialogue box) while stopping immediately at bright
-    /// gameplay sky/clouds/terrain so scrolling scenery below a top dialogue box NEVER keeps settle waiting.
+    /// Expands an initial dialogue/menu region downward (and rightward on partial light panels)
+    /// strictly across contiguous dialogue panel rows/columns while stopping immediately at surrounding
+    /// gameplay sky/clouds/terrain so scrolling scenery never keeps settle waiting.
     public static func expandDarkDialoguePanelBounds(
         in signature: Signature,
         from initialBox: CGRect,
@@ -589,6 +699,87 @@ public struct RBTranslationChangeDetector: Sendable {
         let maxY = max(minY, min(gh - 1, Int(ceil(base.maxY * CGFloat(gh))) - 1))
         let rowSpan = max(1, maxX - minX + 1)
         let extraRows = max(0, Int(ceil(maxExtraHeight * CGFloat(gh))))
+
+        var darkSeedCells = 0
+        var lightSeedCells = 0
+        var totalSeedCells = 0
+        for gy in minY...maxY {
+            let rowStart = gy * gw
+            for gx in minX...maxX {
+                let idx = rowStart + gx
+                let curMean = signature.grid[idx]
+                let curPeak = usePeaks ? signature.peakGrid[idx] : curMean
+                totalSeedCells += 1
+                if curMean <= 52 || (curMean <= 76 && curPeak >= 180) {
+                    darkSeedCells += 1
+                }
+                if curMean >= 150 {
+                    lightSeedCells += 1
+                }
+            }
+        }
+        let isLightPanel = totalSeedCells > 0
+            && darkSeedCells * 100 < totalSeedCells * 45
+            && lightSeedCells * 100 >= totalSeedCells * 55
+
+        if isLightPanel {
+            func isLightPanelRow(_ gy: Int, minLightPercent: Int) -> Bool {
+                guard gy >= 0, gy < gh else { return false }
+                let rowStart = gy * gw
+                var lightCells = 0
+                for gx in minX...maxX {
+                    if signature.grid[rowStart + gx] >= 150 {
+                        lightCells += 1
+                    }
+                }
+                return lightCells * 100 >= rowSpan * minLightPercent
+            }
+
+            var expandedMinY = minY
+            if expandedMinY > 0 && isLightPanelRow(expandedMinY - 1, minLightPercent: 65) {
+                expandedMinY -= 1
+            }
+            var expandedMaxY = maxY
+            if extraRows > 0 && expandedMaxY + 1 < gh {
+                let limitY = min(gh - 1, expandedMaxY + extraRows)
+                for gy in (expandedMaxY + 1)...limitY {
+                    if isLightPanelRow(gy, minLightPercent: 55) {
+                        expandedMaxY = gy
+                    } else {
+                        break
+                    }
+                }
+            }
+
+            var expandedMaxX = maxX
+            if base.width < 0.72 && expandedMaxX + 1 < gw {
+                let colSpan = max(1, expandedMaxY - expandedMinY + 1)
+                func isLightPanelCol(_ gx: Int, minLightPercent: Int) -> Bool {
+                    var lightCells = 0
+                    for gy in expandedMinY...expandedMaxY {
+                        if signature.grid[gy * gw + gx] >= 150 {
+                            lightCells += 1
+                        }
+                    }
+                    return lightCells * 100 >= colSpan * minLightPercent
+                }
+                for gx in (expandedMaxX + 1)..<gw {
+                    if isLightPanelCol(gx, minLightPercent: 55) {
+                        expandedMaxX = gx
+                    } else {
+                        break
+                    }
+                }
+            }
+
+            let panelRect = CGRect(
+                x: CGFloat(minX) / CGFloat(gw),
+                y: CGFloat(expandedMinY) / CGFloat(gh),
+                width: CGFloat(expandedMaxX - minX + 1) / CGFloat(gw),
+                height: CGFloat(expandedMaxY - expandedMinY + 1) / CGFloat(gh)
+            ).intersection(unit)
+            return panelRect.isNull ? base : base.union(panelRect).intersection(unit)
+        }
 
         func isDarkPanelRow(_ gy: Int, minDarkPercent: Int) -> Bool {
             guard gy >= 0, gy < gh else { return false }
@@ -630,9 +821,8 @@ public struct RBTranslationChangeDetector: Sendable {
         return panelRect.isNull ? base : base.union(panelRect).intersection(unit)
     }
 
-    /// Samples minimum cell mean luma and maximum cell peak luma inside `normalizedBox` so callers
-    /// can distinguish a newly opened high-contrast dialogue/menu box (e.g. white text on dark box or
-    /// dark text on bright/pastel box) from low-contrast scrolling gameplay terrain.
+    /// Samples minimum luma (`minGrid` when present, falling back to `grid`) and maximum peak luma
+    /// inside `normalizedBox` so callers detect high contrast for both bright-on-dark and dark-on-light boxes.
     public static func roiLumaRange(
         in signature: Signature,
         normalizedBox: CGRect
@@ -649,6 +839,7 @@ public struct RBTranslationChangeDetector: Sendable {
         let minY = max(0, min(gh - 1, Int(floor(clamped.minY * CGFloat(gh)))))
         let maxY = max(minY, min(gh - 1, Int(ceil(clamped.maxY * CGFloat(gh))) - 1))
         let usePeaks = signature.peakGrid.count == count
+        let useMins = signature.minGrid.count == count
 
         var minVal: UInt8 = 255
         var maxVal: UInt8 = 0
@@ -659,7 +850,8 @@ public struct RBTranslationChangeDetector: Sendable {
                 guard idx < count else { continue }
                 let mean = signature.grid[idx]
                 let peak = usePeaks ? signature.peakGrid[idx] : mean
-                if mean < minVal { minVal = mean }
+                let low = useMins ? signature.minGrid[idx] : mean
+                if low < minVal { minVal = low }
                 if peak > maxVal { maxVal = peak }
             }
         }
@@ -709,9 +901,11 @@ public struct RBTranslationChangeDetector: Sendable {
         guard count > 0 else { return true }
 
         let usePeaksGlobal = previous.peakGrid.count == count && current.peakGrid.count == count
+        let useMinsGlobal = previous.minGrid.count == count && current.minGrid.count == count
         var totalDiff = 0
         var changedCells = 0
         var peakChangedCells = 0
+        var minInkChangedCells = 0
         for index in 0..<count {
             let delta = abs(Int(current.grid[index]) - Int(previous.grid[index]))
             totalDiff += delta
@@ -724,18 +918,30 @@ public struct RBTranslationChangeDetector: Sendable {
                     peakChangedCells += 1
                 }
             }
+            if useMinsGlobal {
+                let prevMin = previous.minGrid[index]
+                let curMin = current.minGrid[index]
+                if min(prevMin, curMin) <= 90 && max(previous.grid[index], current.grid[index]) >= 140 {
+                    let minDelta = abs(Int(curMin) - Int(prevMin))
+                    if minDelta >= 48 {
+                        minInkChangedCells += 1
+                    }
+                }
+            }
         }
 
         let meanFullDiff = Double(totalDiff) / Double(count)
         if meanFullDiff >= fullFrameThreshold
             || changedCells >= minLocalizedChangedCells
             || peakChangedCells >= 2
+            || minInkChangedCells >= 2
         {
             return true
         }
 
         if !activeNormalizedROIs.isEmpty {
             let usePeaks = previous.peakGrid.count == count && current.peakGrid.count == count
+            let useMins = previous.minGrid.count == count && current.minGrid.count == count
             var roiDiff = 0
             var roiSamples = 0
             let gw = current.gridWidth
@@ -751,9 +957,16 @@ public struct RBTranslationChangeDetector: Sendable {
                         let idx = gy * gw + gx
                         if idx < count {
                             let meanDelta = abs(Int(current.grid[idx]) - Int(previous.grid[idx]))
-                            let delta = usePeaks
+                            var delta = usePeaks
                                 ? max(meanDelta, (abs(Int(current.peakGrid[idx]) - Int(previous.peakGrid[idx])) * 3) / 4)
                                 : meanDelta
+                            if useMins {
+                                let prevMin = previous.minGrid[idx]
+                                let curMin = current.minGrid[idx]
+                                if min(prevMin, curMin) <= 90 && max(previous.grid[idx], current.grid[idx]) >= 140 {
+                                    delta = max(delta, (abs(Int(curMin) - Int(prevMin)) * 3) / 4)
+                                }
+                            }
                             roiDiff += delta
                             roiSamples += 1
                         }
@@ -789,6 +1002,7 @@ public struct RBTranslationChangeDetector: Sendable {
         let cellCount = gridWidth * gridHeight
         var grid = [UInt8](repeating: 0, count: cellCount)
         var peakGrid = [UInt8](repeating: 0, count: cellCount)
+        var minGrid = [UInt8](repeating: 0, count: cellCount)
 
         @inline(__always)
         func sampleLuma(at offset: Int) -> Int {
@@ -798,8 +1012,8 @@ public struct RBTranslationChangeDetector: Sendable {
             return (r * 77 + g * 150 + b * 29) >> 8
         }
 
-        // 3x3 sub-sampling per grid cell (mean + peak luma, zero heap allocations in inner loop)
-        // guarantees thin bright text strokes on dark backgrounds are never missed between single samples.
+        // 3x3 sub-sampling per grid cell (mean + peak + min luma, zero heap allocations in inner loop)
+        // guarantees thin bright text on dark boxes AND dark text on light boxes are never missed.
         for gy in 0..<gridHeight {
             let y0 = (gy * height) / gridHeight
             let y1 = max(y0 + 1, ((gy + 1) * height) / gridHeight)
@@ -831,15 +1045,17 @@ public struct RBTranslationChangeDetector: Sendable {
 
                 let sum = l0 + l1 + l2 + l3 + l4 + l5 + l6 + l7 + l8
                 let peak = max(max(max(l0, l1), max(l2, l3)), max(max(l4, l5), max(max(l6, l7), l8)))
+                let minVal = min(min(min(l0, l1), min(l2, l3)), min(min(l4, l5), min(min(l6, l7), l8)))
                 let idx = gy * gridWidth + gx
                 grid[idx] = UInt8(clamping: sum / 9)
                 peakGrid[idx] = UInt8(clamping: peak)
+                minGrid[idx] = UInt8(clamping: minVal)
             }
         }
-        return Signature(grid: grid, peakGrid: peakGrid, gridWidth: gridWidth, gridHeight: gridHeight)
+        return Signature(grid: grid, peakGrid: peakGrid, minGrid: minGrid, gridWidth: gridWidth, gridHeight: gridHeight)
     }
 
-    /// Computes a compact luma signature (mean + peak per cell) by drawing a `CGImage` into a
+    /// Computes a compact luma signature (mean + peak + min per cell) by drawing a `CGImage` into a
     /// `3×` grayscale staging grid and pooling each 3×3 cell block.
     /// Always outputs top-left display coordinates (accounting for OpenGL `verticallyFlipped` buffers).
     public func signature(from cgImage: CGImage, verticallyFlipped: Bool = false) -> Signature? {
@@ -875,12 +1091,14 @@ public struct RBTranslationChangeDetector: Sendable {
         let cellCount = gridWidth * gridHeight
         var grid = [UInt8](repeating: 0, count: cellCount)
         var peakGrid = [UInt8](repeating: 0, count: cellCount)
+        var minGrid = [UInt8](repeating: 0, count: cellCount)
         for gy in 0..<gridHeight {
             let baseY = gy * sub
             for gx in 0..<gridWidth {
                 let baseX = gx * sub
                 var sum = 0
                 var peak: UInt8 = 0
+                var minVal: UInt8 = 255
                 for dy in 0..<sub {
                     let row = (baseY + dy) * fineW + baseX
                     for dx in 0..<sub {
@@ -889,13 +1107,17 @@ public struct RBTranslationChangeDetector: Sendable {
                         if v > peak {
                             peak = v
                         }
+                        if v < minVal {
+                            minVal = v
+                        }
                     }
                 }
                 let idx = gy * gridWidth + gx
                 grid[idx] = UInt8(clamping: sum / (sub * sub))
                 peakGrid[idx] = peak
+                minGrid[idx] = minVal
             }
         }
-        return Signature(grid: grid, peakGrid: peakGrid, gridWidth: gridWidth, gridHeight: gridHeight)
+        return Signature(grid: grid, peakGrid: peakGrid, minGrid: minGrid, gridWidth: gridWidth, gridHeight: gridHeight)
     }
 }

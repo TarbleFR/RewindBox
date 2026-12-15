@@ -205,8 +205,8 @@ public final class RBTranslationOverlayView: UIView {
             padX = max(3.5, min(7.0, raw.height * 0.16))
             padY = max(2.0, min(5.0, raw.height * 0.11))
         } else {
-            padX = max(4.0, min(9.0, raw.height * 0.18))
-            padY = max(2.5, min(6.0, raw.height * 0.12))
+            padX = max(6.0, min(12.0, raw.height * 0.28))
+            padY = max(3.0, min(6.5, raw.height * 0.14))
         }
         raw = raw.insetBy(dx: -padX, dy: -padY)
 
