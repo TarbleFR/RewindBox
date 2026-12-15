@@ -192,8 +192,8 @@ void FatalSignalHandler(int sig, siginfo_t* info, void*) {
     }
     ::signal(sig, SIG_DFL);
     sigset_t mask;
-    ::sigemptyset(&mask);
-    ::sigaddset(&mask, sig);
+    sigemptyset(&mask);
+    sigaddset(&mask, sig);
     ::sigprocmask(SIG_UNBLOCK, &mask, nullptr);
     ::raise(sig);
 }
@@ -233,7 +233,7 @@ void InstallCrashHandlersOnce() {
     std::call_once(g_crash_handlers_once, [] {
         struct sigaction sa{};
         sa.sa_sigaction = &FatalSignalHandler;
-        ::sigemptyset(&sa.sa_mask);
+        sigemptyset(&sa.sa_mask);
         sa.sa_flags = SA_SIGINFO | SA_RESETHAND;
         for (int sig : {SIGABRT, SIGSEGV, SIGBUS, SIGILL, SIGTRAP, SIGFPE}) {
             ::sigaction(sig, &sa, nullptr);
