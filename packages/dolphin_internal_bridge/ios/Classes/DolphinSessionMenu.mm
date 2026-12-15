@@ -2038,7 +2038,9 @@ typedef NS_ENUM(NSInteger, DOLVisualControllerStyle) {
   }
   [sheet addAction:[UIAlertAction actionWithTitle:[self vtext:@"chooseController"]
       style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction* a) {
-    [weakSelf presentDevicePickerFromSourceView:weakSelf->_playerButton];
+    DOLVisualControllerMapperController* strong = weakSelf;
+    if (!strong) return;
+    [strong presentDevicePickerFromSourceView:strong->_playerButton];
   }]];
   [sheet addAction:[UIAlertAction actionWithTitle:[self vtext:@"cancel"] style:UIAlertActionStyleCancel handler:nil]];
   sheet.popoverPresentationController.sourceView = _playerButton;
