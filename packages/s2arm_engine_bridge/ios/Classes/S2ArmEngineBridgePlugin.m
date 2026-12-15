@@ -608,6 +608,7 @@ static BOOL S2ArmFrameGenerationLegacy(void) { const char *value = getenv("S2A_R
   BOOL helperPresent = S2ArmFindHelperBundleIdentifier() != nil;
   BOOL systemDataPresent = S2ArmShippedSystemData() != nil;
   BOOL engineLoaded = rb_s2arm_engine_loaded() != 0;
+  BOOL unconfiguredEngine = self.unconfiguredEngine != NULL;
   BOOL canSwitchTitle = self.parkedGameId.length && !self.launchInProgress && !self.runningGameId.length &&
                         !self.graphicsRetry && S2ArmCanSwitchTitle();
   return @{
@@ -624,6 +625,7 @@ static BOOL S2ArmFrameGenerationLegacy(void) { const char *value = getenv("S2A_R
     @"directChain" : S2ArmShippedDirectChain() ?: [NSNull null],
     @"melonxCoreLoaded" : @(S2ArmMeloNXCoreLoaded()),
     @"engineLoaded" : @(engineLoaded),
+    @"unconfiguredEngine" : @(unconfiguredEngine),
     @"parkedGameId" : self.parkedGameId ?: @"",
     @"canSwitchTitle" : @(canSwitchTitle),
     @"retryGameId" : self.graphicsRetry.gid ?: @"",

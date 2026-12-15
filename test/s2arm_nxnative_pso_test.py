@@ -290,6 +290,14 @@ class S2ArmNxnativePsoTest(unittest.TestCase):
         actions = (ROOT / 'lib' / 'widgets' / 's2arm_internal_playlist_actions.dart').read_text(encoding='utf-8')
         self.assertIn('class S2ArmCatalogSyncDialog', actions)
         self.assertIn('s2armCatalogSyncErrorMessage', actions)
+        self.assertIn('_precompileImportedGames', actions)
+        self.assertIn('await _precompileImportedGames(', actions)
+        self.assertNotIn('melonx_', actions)
+        self.assertNotIn('MeloNX', actions)
+        self.assertIn('@"unconfiguredEngine"', bridge)
+        self.assertIn("now['unconfiguredEngine']", launch_fn)
+        sync_fn = internal_service[internal_service.index('static Future<S2ArmCatalogSyncOutcome> syncShaderCatalog('):]
+        self.assertIn("now['unconfiguredEngine']", sync_fn)
 
 
 if __name__ == '__main__':

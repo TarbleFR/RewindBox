@@ -1506,6 +1506,44 @@ void main() {
         expect(outcome.cancelled, isTrue);
         expect(outcome.error, 'cancelled');
       });
+
+      test('launch succeeds with unconfiguredEngine and syncShaderCatalog requires restart once configured', () async {
+        S2ArmInternalService.availabilityForTesting = const S2ArmRuntimeAvailability(S2ArmRuntimeState.ready);
+        var unconfigured = true;
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          switch (call.method) {
+            case 'status':
+              return {
+                'available': true,
+                'melonxCoreLoaded': false,
+                'engineLoaded': true,
+                'unconfiguredEngine': unconfigured,
+                'parkedGameId': '',
+                'retryGameId': '',
+              };
+            case 'detectExport':
+              return {'success': true, 'exportDir': '/export', 'gid': catGid};
+            case 'prepareGame':
+              return {'success': true, 'gid': catGid, 'reused': true, 'imagesPath': '/i', 'moduleDir': '/m', 'gameData': '/g', 'docs': '/d'};
+            case 'launchGame':
+              await messenger.handlePlatformMessage(
+                channel.name,
+                channel.codec.encodeMethodCall(const MethodCall('sessionEnded', {'code': 0, 'reason': 'quit'})),
+                (_) {},
+              );
+              return {'success': true, 'gid': catGid, 'stage': 'running'};
+          }
+          return null;
+        });
+
+        final launched = await S2ArmInternalService.launch('/export', pairingFilePath: '/pair');
+        expect(launched.success, isTrue);
+
+        unconfigured = false;
+        final syncOutcome = await S2ArmInternalService.syncShaderCatalog('/export', displayName: 'Fire Emblem');
+        expect(syncOutcome.success, isFalse);
+        expect(syncOutcome.error, 'engineRestartRequired');
+      });
     });
   });
 }

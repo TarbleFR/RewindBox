@@ -1195,12 +1195,15 @@ abstract final class S2ArmInternalService {
       // Older engines only resume the parked game. Never mix a retry with a change of title.
       final parked = (now['parkedGameId'] ?? '').toString().toUpperCase();
       final retry = (now['retryGameId'] ?? '').toString().toUpperCase();
-      if (flag(now['engineLoaded']) && parked.isEmpty && retry.isEmpty) return const S2ArmLaunchOutcome.failure('engineRestartRequired');
+      final unconfigured = flag(now['unconfiguredEngine']);
+      if (flag(now['engineLoaded']) && !unconfigured && parked.isEmpty && retry.isEmpty) {
+        return const S2ArmLaunchOutcome.failure('engineRestartRequired');
+      }
       final detected = await detectExport(exportFolder);
       if (detected['success'] != true) return S2ArmLaunchOutcome.failure((detected['code'] ?? 'notExportFolder').toString());
       final detectedGid = (detected['gid'] ?? '').toString().toUpperCase();
       final canSwitch = parked.isNotEmpty && retry.isEmpty && detectedGid.isNotEmpty && flag(now['canSwitchTitle']);
-      if (flag(now['engineLoaded']) && detectedGid != parked && detectedGid != retry && !canSwitch) {
+      if (flag(now['engineLoaded']) && !unconfigured && detectedGid != parked && detectedGid != retry && !canSwitch) {
         return const S2ArmLaunchOutcome.failure('engineRestartRequired');
       }
       final detectedFolder = (detected['exportDir'] ?? exportFolder).toString();
@@ -1394,7 +1397,8 @@ abstract final class S2ArmInternalService {
         return const S2ArmCatalogSyncOutcome(success: false, error: 'switch1EngineLoaded');
       }
       final parked = (now['parkedGameId'] ?? '').toString().toUpperCase();
-      if (flag(now['engineLoaded']) && parked.isNotEmpty) {
+      final unconfigured = flag(now['unconfiguredEngine']);
+      if (flag(now['engineLoaded']) && !unconfigured) {
         LoggerService.instance.w('S2Arm catalog sync: refused, engineRestartRequired (parked=$parked)');
         return const S2ArmCatalogSyncOutcome(success: false, error: 'engineRestartRequired');
       }

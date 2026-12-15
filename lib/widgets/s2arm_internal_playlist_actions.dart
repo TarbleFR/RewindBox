@@ -80,13 +80,16 @@ class _S2ArmInternalPlaylistActionsState
     final control = S2ArmImportControl();
     final progress = ValueNotifier<S2ArmImportProgress?>(null);
     final navigator = Navigator.of(context, rootNavigator: true);
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    final locale = Localizations.maybeLocaleOf(context) ?? const Locale('en');
+    final themes = InheritedTheme.capture(from: context, to: navigator.context);
     DialogRoute<void>? dialog;
     void showProgress() {
       if (dialog != null || !mounted) return;
       final route = DialogRoute<void>(
         context: context,
         barrierDismissible: false,
-        themes: InheritedTheme.capture(from: context, to: navigator.context),
+        themes: themes,
         builder: (context) =>
             _S2ArmImportDialog(progress: progress, onCancel: control.cancel),
       );
@@ -114,9 +117,9 @@ class _S2ArmInternalPlaylistActionsState
               ),
       );
     } on FileSystemException {
-      if (mounted) _notice(S2ArmInternalService.localizedError(Localizations.localeOf(context), 'storageError'));
+      if (mounted) _notice(S2ArmInternalService.localizedError(locale, 'storageError'));
     } on PlatformException {
-      if (mounted) _notice(S2ArmInternalService.localizedError(Localizations.localeOf(context), 'storageError'));
+      if (mounted) _notice(S2ArmInternalService.localizedError(locale, 'storageError'));
     } finally {
       final route = dialog;
       if (route != null) {
@@ -125,55 +128,60 @@ class _S2ArmInternalPlaylistActionsState
       }
       progress.dispose();
     }
-    if (result == null || !mounted) return;
+    if (result == null) return;
     if (result.imported > 0) await widget.onLibraryChanged();
-    if (!mounted) return;
-    final locale = Localizations.maybeLocaleOf(context) ?? const Locale('en');
-    if (result.cancelled) _notice(_t('cancelled'));
+
+    void postNotice(String message) {
+      if (messenger != null && messenger.mounted) {
+        messenger.showSnackBar(SnackBar(content: Text(message)));
+      } else if (mounted) {
+        _notice(message);
+      }
+    }
+
+    if (result.cancelled) postNotice(Switch2LibraryLocale.forLocale(locale, 'cancelled'));
     if (result.imported > 0) {
-      _notice(_tf('imported', {'count': result.imported}));
-      unawaited(_scrapeImportedGames(result));
-      unawaited(_prefetchCatalogs(result));
+      postNotice(Switch2LibraryLocale.format(locale, 'imported', {'count': result.imported}));
+      if (mounted) unawaited(_scrapeImportedGames(result));
     }
     final duplicates = result.items
         .where((item) => item.reason == 'duplicate')
         .length;
-    if (duplicates > 0) _notice(_tf('duplicates', {'count': duplicates}));
+    if (duplicates > 0) {
+      postNotice(Switch2LibraryLocale.format(locale, 'duplicates', {'count': duplicates}));
+    }
     for (final item in result.rejected.take(3)) {
-      _notice(
+      postNotice(
         '${item.name}: ${S2ArmInternalService.localizedError(locale, item.reason)}'
         '${item.detail == null ? '' : '\n(${item.detail})'}',
       );
     }
-  }
-
-  Future<void> _prefetchCatalogs(S2ArmImportResult result) async {
-    for (final item in result.items) {
-      if (!item.imported || item.destination == null) continue;
-      final gid = await S2ArmInternalService.gameIdFor(item.destination!);
-      if (gid != null) unawaited(S2ArmPsoCatalogService.ensureCatalogForGame(gid));
+    if (result.imported > 0) {
+      await _precompileImportedGames(
+        result,
+        navigator: navigator,
+        themes: themes,
+        messenger: messenger,
+        locale: locale,
+      );
     }
   }
 
-  Future<void> _syncShaders() async {
-    final romPath = widget.romPath;
-    if (romPath == null) return;
-    final exportFolder = Switch2ExportContent.exportFolder(romPath);
-    final title = widget.gameName?.trim().isNotEmpty == true
-        ? widget.gameName!.trim()
-        : (widget.romName?.trim().isNotEmpty == true
-            ? widget.romName!.trim()
-            : path.basename(exportFolder));
+  Future<S2ArmCatalogSyncOutcome> _runCatalogSyncDialog({
+    required NavigatorState navigator,
+    required CapturedThemes themes,
+    required String exportFolder,
+    required String title,
+  }) async {
     final control = S2ArmImportControl();
     final progress = ValueNotifier<S2ArmImportProgress?>(null);
-    final navigator = Navigator.of(context, rootNavigator: true);
     DialogRoute<void>? dialog;
     void showProgress() {
-      if (dialog != null || !mounted) return;
+      if (dialog != null || !navigator.mounted) return;
       final route = DialogRoute<void>(
-        context: context,
+        context: navigator.context,
         barrierDismissible: false,
-        themes: InheritedTheme.capture(from: context, to: navigator.context),
+        themes: themes,
         builder: (context) => S2ArmCatalogSyncDialog(
           progress: progress,
           title: title,
@@ -184,10 +192,9 @@ class _S2ArmInternalPlaylistActionsState
       navigator.push(route);
     }
 
-    S2ArmCatalogSyncOutcome outcome;
     try {
       showProgress();
-      outcome = await S2ArmInternalService.syncShaderCatalog(
+      return await S2ArmInternalService.syncShaderCatalog(
         exportFolder,
         displayName: title,
         control: control,
@@ -204,32 +211,174 @@ class _S2ArmInternalPlaylistActionsState
       }
       progress.dispose();
     }
-    if (!mounted) return;
+  }
+
+  Future<void> _showCatalogSyncErrorDialog({
+    required NavigatorState navigator,
+    required CapturedThemes themes,
+    required ScaffoldMessengerState? messenger,
+    required Locale locale,
+    required S2ArmCatalogSyncOutcome outcome,
+  }) async {
+    final message = s2armCatalogSyncErrorMessage(locale, outcome);
+    if (!navigator.mounted) {
+      if (messenger != null && messenger.mounted) {
+        messenger.showSnackBar(SnackBar(content: Text(message)));
+      }
+      return;
+    }
+    final route = DialogRoute<void>(
+      context: navigator.context,
+      themes: themes,
+      builder: (ctx) => AlertDialog(
+        key: const ValueKey('s2arm-catalog-sync-error-dialog'),
+        title: Text(Switch2LibraryLocale.forLocale(locale, 'syncShadersErrorTitle')),
+        content: Text(message),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text(Switch2LibraryLocale.forLocale(locale, 'done')),
+          ),
+        ],
+      ),
+    );
+    navigator.push(route);
+    await route.completed;
+  }
+
+  Future<void> _precompileImportedGames(
+    S2ArmImportResult result, {
+    required NavigatorState navigator,
+    required CapturedThemes themes,
+    required ScaffoldMessengerState? messenger,
+    required Locale locale,
+  }) async {
+    void postNotice(String message) {
+      if (messenger != null && messenger.mounted) {
+        messenger.showSnackBar(SnackBar(content: Text(message)));
+      }
+    }
+
+    final eligible = <({String gid, String exportFolder, String title})>[];
+    for (final item in result.items) {
+      final dest = item.destination;
+      if (!item.imported || dest == null) continue;
+      final gid = await S2ArmInternalService.gameIdFor(dest);
+      if (gid == null) continue;
+      final entry = await S2ArmPsoCatalogService.entryFor(gid);
+      if (entry == null) continue;
+      final title = Switch2ExportContent.resolvedTitle(
+            Switch2ExportContent.entryPath(dest),
+            fallback: item.name,
+            locale: locale,
+          ) ??
+          item.name;
+      eligible.add((gid: gid, exportFolder: dest, title: title));
+    }
+    if (eligible.isEmpty) return;
+
+    final runtime = await S2ArmInternalService.availability();
+    if (!runtime.ready) {
+      for (final target in eligible) {
+        unawaited(S2ArmPsoCatalogService.ensureCatalogForGame(target.gid));
+      }
+      return;
+    }
+
+    for (var i = 0; i < eligible.length; i++) {
+      if (!navigator.mounted) break;
+      final target = eligible[i];
+      final displayTitle = eligible.length > 1
+          ? '${target.title} (${i + 1}/${eligible.length})'
+          : target.title;
+      final outcome = await _runCatalogSyncDialog(
+        navigator: navigator,
+        themes: themes,
+        exportFolder: target.exportFolder,
+        title: displayTitle,
+      );
+      if (outcome.cancelled) {
+        postNotice(Switch2LibraryLocale.forLocale(locale, 'syncShadersCancelled'));
+        for (var j = i; j < eligible.length; j++) {
+          unawaited(S2ArmPsoCatalogService.ensureCatalogForGame(eligible[j].gid));
+        }
+        break;
+      }
+      if (outcome.success) {
+        postNotice(Switch2LibraryLocale.format(locale, 'syncShadersDone', {
+          'translated': outcome.stagesNewlyTranslated,
+          'current': outcome.stagesAlreadyCurrent,
+          'pso': outcome.psoRowsMaterialized,
+        }));
+      } else if (outcome.error == 'catalogUnavailable') {
+        continue;
+      } else if (outcome.error == 'engineRestartRequired' ||
+          outcome.error == 'switch1EngineLoaded') {
+        for (var j = i; j < eligible.length; j++) {
+          unawaited(S2ArmPsoCatalogService.ensureCatalogForGame(eligible[j].gid));
+        }
+        postNotice(s2armCatalogSyncErrorMessage(locale, outcome));
+        break;
+      } else {
+        await _showCatalogSyncErrorDialog(
+          navigator: navigator,
+          themes: themes,
+          messenger: messenger,
+          locale: locale,
+          outcome: outcome,
+        );
+      }
+    }
+  }
+
+  Future<void> _syncShaders() async {
+    final romPath = widget.romPath;
+    if (romPath == null) return;
+    final exportFolder = Switch2ExportContent.exportFolder(romPath);
+    final title = widget.gameName?.trim().isNotEmpty == true
+        ? widget.gameName!.trim()
+        : (widget.romName?.trim().isNotEmpty == true
+            ? widget.romName!.trim()
+            : path.basename(exportFolder));
+    final navigator = Navigator.of(context, rootNavigator: true);
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    final locale = Localizations.maybeLocaleOf(context) ?? const Locale('en');
+    final themes = InheritedTheme.capture(from: context, to: navigator.context);
+    final outcome = await _runCatalogSyncDialog(
+      navigator: navigator,
+      themes: themes,
+      exportFolder: exportFolder,
+      title: title,
+    );
+    if (!mounted && !navigator.mounted) return;
     if (outcome.cancelled) {
-      _notice(_t('syncShadersCancelled'));
+      if (mounted) {
+        _notice(_t('syncShadersCancelled'));
+      } else if (messenger != null && messenger.mounted) {
+        messenger.showSnackBar(
+          SnackBar(content: Text(Switch2LibraryLocale.forLocale(locale, 'syncShadersCancelled'))),
+        );
+      }
     } else if (outcome.success) {
-      _notice(_tf('syncShadersDone', {
+      final msg = Switch2LibraryLocale.format(locale, 'syncShadersDone', {
         'translated': outcome.stagesNewlyTranslated,
         'current': outcome.stagesAlreadyCurrent,
         'pso': outcome.psoRowsMaterialized,
-      }));
+      });
+      if (mounted) {
+        _notice(msg);
+      } else if (messenger != null && messenger.mounted) {
+        messenger.showSnackBar(SnackBar(content: Text(msg)));
+      }
     } else if (outcome.error == 'catalogUnavailable') {
-      _notice(_t('syncShadersNone'));
+      if (mounted) _notice(_t('syncShadersNone'));
     } else {
-      final locale = Localizations.maybeLocaleOf(context) ?? const Locale('en');
-      await showDialog<void>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          key: const ValueKey('s2arm-catalog-sync-error-dialog'),
-          title: Text(Switch2LibraryLocale.forLocale(locale, 'syncShadersErrorTitle')),
-          content: Text(s2armCatalogSyncErrorMessage(locale, outcome)),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: Text(Switch2LibraryLocale.forLocale(locale, 'done')),
-            ),
-          ],
-        ),
+      await _showCatalogSyncErrorDialog(
+        navigator: navigator,
+        themes: themes,
+        messenger: messenger,
+        locale: locale,
+        outcome: outcome,
       );
     }
   }
