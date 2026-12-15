@@ -96,10 +96,11 @@ internal final class RBLiveTelemetryWriter: @unchecked Sendable {
 
     func flushSync(timeoutMs: Int = 250) {
         let sem = DispatchSemaphore(value: 0)
-        ioQueue.async { [weak self] in
+        let item = DispatchWorkItem(qos: .userInitiated, flags: .enforceQoS) { [weak self] in
             self?.drainOnce()
             sem.signal()
         }
+        ioQueue.async(execute: item)
         _ = sem.wait(timeout: .now() + .milliseconds(max(10, timeoutMs)))
     }
 
@@ -147,7 +148,7 @@ internal final class RBLiveTelemetryWriter: @unchecked Sendable {
 
         rotateIfNeeded(path: path, incomingBytes: UInt64(data.count))
 
-        let fd = open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0o644)
+        let fd = open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, mode_t(0o644))
         guard fd >= 0 else {
             lock.lock()
             _droppedCount &+= 1

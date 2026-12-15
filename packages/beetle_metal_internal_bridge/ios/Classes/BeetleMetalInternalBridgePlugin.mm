@@ -1103,8 +1103,8 @@ static NeoBeetleMetalGraphicsConfig ParseGraphicsConfig(NSDictionary* dict) {
             if (titleBuf[0] != '\0')  discTitle = [NSString stringWithUTF8String:titleBuf];
         }
     }
-    if (serialBuf[0] != '\0') _discSerial = [discSerial copy];
-    if (titleBuf[0] != '\0') _discTitle = [discTitle copy];
+    if (discSerial.length > 0) _discSerial = [discSerial copy];
+    if (discTitle.length > 0) _discTitle = [discTitle copy];
     _autoRightStickProfile = RBBMResolveAutoRightStickProfile(
         self.gameTitle, self.gameStem, self.romPath.lastPathComponent, discSerial, discTitle);
     if (_liveTelemetryGen == 0) {

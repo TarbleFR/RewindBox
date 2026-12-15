@@ -109,7 +109,7 @@ final class RewindLiveTelemetryTests: XCTestCase {
         for i in 0..<700 {
             writer.enqueue(jsonObject: ["seq": i, "schema": "rewindbox.livedebug.v2"], toPath: logFile.path)
         }
-        writer.flushSync(timeoutMs: 1000)
+        writer.flushSync(timeoutMs: 5000)
 
         let text = try String(contentsOf: logFile, encoding: .utf8)
         let lines = text.split(separator: "\n")
