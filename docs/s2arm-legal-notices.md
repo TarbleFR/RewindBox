@@ -497,3 +497,12 @@ and patch 0335 adapts `f115f47fc`, `c3e4aa460`, `9f9ab5e1f` and `27fb7901c`,
 under the same licence.
 Patches 0338 to 0341 adapt the S2Arm commits `898fcbf95`, `2e0ea191b`,
 `a5e0576ba` with `3e716672c`, and `ef68a5036`, under the same licence.
+
+RewindBox patch `0427` (`rb_nxnative_pso.h`, `rb_nxnative_catalog.inc`,
+`rb_external_stages.inc`, `rb_prepare_stages.inc`) and the metadata catalog under
+`native/s2arm/pso_catalog/` incorporate metadata layout and 65 Switch 2 pure
+PSO/stage recipe manifests from `seedds/nxnative`
+(`8e92abc30c206c247c2d53b14e30a29cea13e8fa`) under the MIT License
+(`native/s2arm/pso_catalog/LICENSE`). Only NVN2 shader stage hashes and
+pipeline metadata records exist in this catalog; no shaders, compiled binaries,
+or Nintendo game data are included.
