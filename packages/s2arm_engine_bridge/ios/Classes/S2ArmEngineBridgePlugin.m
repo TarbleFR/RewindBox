@@ -308,6 +308,27 @@ static NSString *S2ArmEnginePath(void) {
   return frameworks.length ? [frameworks stringByAppendingPathComponent:@"S2ArmEngine.framework/S2ArmEngine"] : nil;
 }
 
+@interface S2ArmCatalogProgressState : NSObject
+@property(nonatomic, copy, nullable) NSString *displayName;
+@property(nonatomic, copy, nullable) NSString *gid;
+@property(nonatomic, copy, nullable) NSString *wire;
+@property(nonatomic, copy) NSString *phase;
+@property(nonatomic, assign) uint64_t lastRawDone;
+@property(nonatomic, assign) uint64_t lastRawTotal;
+@property(nonatomic, assign) uint64_t lastProgressNs;
+@property(nonatomic, assign) uint64_t startNs;
+@property(nonatomic, assign) uint64_t lastUnitsDone;
+@property(nonatomic, assign) uint64_t lastUnitsTotal;
+@property(nonatomic, assign) BOOL sawScanTick;
+@property(nonatomic, assign) BOOL sawTranslate;
+@property(nonatomic, assign) BOOL sawBake;
+@property(nonatomic, assign) BOOL hasDeterminateFraction;
+@property(nonatomic, assign) double maxFraction;
+@end
+
+@implementation S2ArmCatalogProgressState
+@end
+
 @interface S2ArmEngineBridgePlugin ()
 @property(nonatomic, strong) FlutterMethodChannel *channel;
 @property(nonatomic, strong) dispatch_queue_t workQueue;
@@ -330,7 +351,7 @@ static NSString *S2ArmEnginePath(void) {
 @property(atomic, assign) BOOL engineLoaded;      // the engine was dlopen'd: one per process, no retry after this
 @property(atomic, assign) BOOL launchInProgress;  // a launch attempt is running now
 @property(atomic, assign) BOOL catalogSyncInProgress;
-@property(atomic, strong, nullable) id catalogProgressState;
+@property(atomic, strong, nullable) S2ArmCatalogProgressState *catalogProgressState;
 @property(atomic, assign, nullable) void *unconfiguredEngine;
 @property(nonatomic, copy, nullable) NSDictionary<NSString *, NSString *> *menuStrings;   // from Dart, for the in-game menu
 @property(nonatomic, strong, nullable) UIViewController *engineViewController;   // presented while a game runs (main thread)
@@ -1335,27 +1356,6 @@ static BOOL S2ArmStageNxnativeCatalog(NSString *_Nullable catalogPath, NSString 
   return @{@"success" : @YES, @"gid" : gid, @"stage" : @"running"};
 }
 
-@interface S2ArmCatalogProgressState : NSObject
-@property(nonatomic, copy, nullable) NSString *displayName;
-@property(nonatomic, copy, nullable) NSString *gid;
-@property(nonatomic, copy, nullable) NSString *wire;
-@property(nonatomic, copy) NSString *phase;
-@property(nonatomic, assign) uint64_t lastRawDone;
-@property(nonatomic, assign) uint64_t lastRawTotal;
-@property(nonatomic, assign) uint64_t lastProgressNs;
-@property(nonatomic, assign) uint64_t startNs;
-@property(nonatomic, assign) uint64_t lastUnitsDone;
-@property(nonatomic, assign) uint64_t lastUnitsTotal;
-@property(nonatomic, assign) BOOL sawScanTick;
-@property(nonatomic, assign) BOOL sawTranslate;
-@property(nonatomic, assign) BOOL sawBake;
-@property(nonatomic, assign) BOOL hasDeterminateFraction;
-@property(nonatomic, assign) double maxFraction;
-@end
-
-@implementation S2ArmCatalogProgressState
-@end
-
 - (void)emitCatalogProgressWithDetail:(NSString *_Nullable)detail
                                 phase:(NSString *)phase
                              fraction:(double)fraction
@@ -1385,7 +1385,7 @@ static void catalogProgress(void *ctx, uint64_t done, uint64_t total) {
   uint64_t unitsDone = 0;
   uint64_t unitsTotal = 0;
   @synchronized(plugin) {
-    S2ArmCatalogProgressState *st = (S2ArmCatalogProgressState *)plugin.catalogProgressState;
+    S2ArmCatalogProgressState *st = plugin.catalogProgressState;
     if (!st) return;
     BOOL triggerBake = st.sawBake ||
                        (st.sawTranslate && (done == 0 || done < st.lastRawDone || total != st.lastRawTotal)) ||
@@ -1511,7 +1511,7 @@ static void catalogProgress(void *ctx, uint64_t done, uint64_t total) {
     NSString *gidCopy = nil;
     BOOL needWireProbe = NO;
     @synchronized(plugin) {
-      S2ArmCatalogProgressState *st = (S2ArmCatalogProgressState *)plugin.catalogProgressState;
+      S2ArmCatalogProgressState *st = plugin.catalogProgressState;
       if (!st) return;
       detail = st.displayName.length ? st.displayName : st.gid;
       emitPhase = plugin.graphicsCancelled ? @"cancelling"
