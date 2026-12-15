@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "48d69941f25019be7c0ddbe9dd9a557335af7d94",
-  "run": 49433150186,
-  "job": 152163302045,
+  "source": "29d2015028c5693a69839e232b5c4122017df0c7",
+  "run": 49494441736,
+  "job": 152368797863,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 16832020279,
-  "name": "MeloNX-engine-48d69941f25019be7c0ddbe9dd9a557335af7d94",
-  "bytes": 104895720,
-  "sha256": "b09bb8b8b2f2c10498591f65cf9b8d1c744135c787b991ca5160901c394d2ba6",
-  "expiresAt": "2027-03-15T00:52:46Z",
+  "artifact": 16859000489,
+  "name": "MeloNX-engine-29d2015028c5693a69839e232b5c4122017df0c7",
+  "bytes": 104930868,
+  "sha256": "fc03246695334117668ee6b985b55e48f0f40da2f3be9208512768d57491ab16",
+  "expiresAt": "2027-03-15T08:08:29Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "2c2f8272f08489c86236e95c2a1f42b50872ca1410a90254b03d4b81d45ce232",
-      "bytes": 42414072
+      "sha256": "188121f82e0c6e00cc469454ba0cd0f5ecfb7f6f4ce69f775b2ffa73755cb4f2",
+      "bytes": 42463552
     },
     "iossimulator-arm64": {
-      "sha256": "148b2e3f5b35f97e21427636d8e22426d5453138fa0b34d61b35bccd13e2db83",
-      "bytes": 42761912
+      "sha256": "ed4f58dfda173cfb121ec07481f2704f05ad11ba673f758156932faaec683810",
+      "bytes": 42795176
     }
   },
   "identities": {
-    "ios-arm64": "04a7b5b64b1fb0ceb4f1258eeacab7274aa811e514dfb2aaefb9907080a1154e",
-    "iossimulator-arm64": "e3a3605f44c178b614a612da8c0863cf1647ce1a475aaec72888a551cab5a24f"
+    "ios-arm64": "b9ff47ffcf13935457553add3bf828f4d36f1d19342ca3c05aef1238fe49a448",
+    "iossimulator-arm64": "56b739548c7d8ece70aa71a1f549028afad23156e5234b7c540c2ff6f385f7f5"
   },
-  "contractSha256": "a0135cc6d6c28a708061a745072aa077891e7922c29d03fbf1ab234bb429e47d",
-  "resultSha256": "2af933cc05daaf4ca8cecc6d13b0437412323744ef70b814f7a7cb0e221f7166",
-  "packagedFingerprint": "7a82a424ed3c0b4bc4fed506d8f98f7e402470620e229b181436b13c635de534",
+  "contractSha256": "f6d64bb8d524fa707783d0643da5f2edc237294e5180fec490c9e0bcea89a410",
+  "resultSha256": "710dca92e2360b4ceb3e41ee6781a1634a891eabaf52c698fc08d635a903a99a",
+  "packagedFingerprint": "5ad2ba0bb21b6714c2268a2bd5d34ee319624804c4fbf1d4002c3bdc7fc42fa3",
   "replaces": {
-    "source": "495057d77efc024cec5e7c593472651c0d31dafc",
-    "run": 49421689220,
-    "artifact": 16823879116,
-    "packagedFingerprint": "bef47474b6f1db3f3c7ace87e86569727e560dea48de9dcf7aa27f2b74aa510c",
-    "reason": "Complete Apple Metal RHI/GAL parity & stability overhaul (ff33a164129b + 62796688c729 + 48d69941f250): 83 C-ABI v2 functions, MoltenVK vulkan default & fallback intact, Apple Silicon SPIRV-Cross errata, MTLMathModeRelaxed, cross-session sharded MTLBinaryArchive (.s1..s15) + archive_v3.mtlarchive, unified Depth32Float_Stencil8 for D24_UNORM_S8 with full D24S8/D32FS8 upload/readback/GPU copy, DeferredObjectRetirement & handlersCv teardown wait, non-disruptive mid-pass uploads via writeGeneration + Preload-CB, active-CB tracking in MetalPipeline.cs, GPU rbx_metal_buffer_convert_indices, rbx_metal_cmd_clear_depth_stencil_rect, MSAA/Depth/Uint/Sint/inverted-rect blit, multi-layer renderTargetArrayLength, layer addResidencySet & async memory trim, dynamic targetAspect letterboxing, dlopen CoreGraphics colorspace, adaptive ProMotion pacing. Checked: melonx_metal_rhi_contract_test (83 C-ABI), 609 dma contract checks, official guard, MeloNX Metal RHI checks (run 49433150163, macOS Apple GPU probe Sections 1-13 PASS), MeloNX embedded engine (run 49433150186, NativeAOT + ABI + 2 ARM64 simulator sessions). Not delivered in an IPA and not measured on physical iPhone."
+    "source": "48d69941f25019be7c0ddbe9dd9a557335af7d94",
+    "run": 49433150186,
+    "artifact": 16832020279,
+    "packagedFingerprint": "7a82a424ed3c0b4bc4fed506d8f98f7e402470620e229b181436b13c635de534",
+    "reason": "Post-IPA 932 / Segment 32 RHI+GAL hardening (7cc849560 + 29d201502): GPU hazard tracking via useResources: (unconditional with MTLResidencySet + encoderUsedResMask dedup) & MTLHazardTrackingModeTracked heaps, Apple4+ unaligned VB stride, zero-copy BGRA8<->RGBA8 view swizzle aliasing, 3D slice & MSAA4 resolve readbacks + non-disruptive shared reads/sync_wait/preloadCmd completion tracking, thread-safe _activeCmdLock, PrepareGraphicsDraw render-pass reopen retry, custom primitiveRestartIndex rewrite, reusable static index buffers (Quads/QuadStrip/TriangleFan), safe GetData fallback, and probe Section 14a-14f. Checked: melonx_metal_rhi_contract_test (83 C-ABI, MoltenVK default & fallback intact), 609 dma contract checks, official guard, MeloNX Metal RHI checks (run 49494441737, macOS Apple GPU probe Sections 1-14f PASS), MeloNX embedded engine (run 49494441736, NativeAOT + ABI + 2 ARM64 simulator sessions). Not delivered in an IPA and not measured on physical iPhone."
   }
 }
