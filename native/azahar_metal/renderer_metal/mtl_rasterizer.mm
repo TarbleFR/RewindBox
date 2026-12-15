@@ -406,6 +406,48 @@ bool RasterizerMetal::SetupVertexArray() {
         buffer_offset += Common::AlignUp<u32>(data_size, 16);
     }
 
+    // Prune vertex buffer bindings not referenced by any surviving attribute (padding-only
+    // loaders, size==0, or out-of-range attributes), because Metal rejects any layout slot with
+    // stride > 0 when no MTLVertexAttributeDescriptor sets bufferIndex to it.
+    std::array<bool, MAX_VERTEX_BINDINGS> binding_used{};
+    for (u32 reg = 0; reg < MAX_VERTEX_ATTRIBUTES; ++reg) {
+        if (!enable_attributes[reg]) {
+            continue;
+        }
+        const u32 b_idx = layout.attributes[reg].binding.Value();
+        if (b_idx < layout.binding_count) {
+            binding_used[b_idx] = true;
+        } else {
+            enable_attributes[reg] = false;
+            layout.attributes[reg] = VertexAttribute{};
+        }
+    }
+    std::array<u32, MAX_VERTEX_BINDINGS> binding_remap{};
+    u8 compacted_bindings = 0;
+    for (u32 old_b = 0; old_b < layout.binding_count; ++old_b) {
+        if (!binding_used[old_b]) {
+            continue;
+        }
+        binding_remap[old_b] = compacted_bindings;
+        if (compacted_bindings != old_b) {
+            layout.bindings[compacted_bindings] = layout.bindings[old_b];
+            layout.bindings[compacted_bindings].binding.Assign(compacted_bindings);
+            binding_offsets[compacted_bindings] = binding_offsets[old_b];
+        }
+        ++compacted_bindings;
+    }
+    for (u32 k = compacted_bindings; k < layout.binding_count; ++k) {
+        layout.bindings[k] = VertexBinding{};
+        binding_offsets[k] = 0;
+    }
+    layout.binding_count = compacted_bindings;
+    for (u32 reg = 0; reg < MAX_VERTEX_ATTRIBUTES; ++reg) {
+        if (enable_attributes[reg]) {
+            const u32 old_b = layout.attributes[reg].binding.Value();
+            layout.attributes[reg].binding.Assign(binding_remap[old_b]);
+        }
+    }
+
     const u32 fixed_used =
         SetupFixedAttribs(array_ptr + buffer_offset, array_offset + buffer_offset);
     stream_buffer.Commit(buffer_offset + fixed_used);

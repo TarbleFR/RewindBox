@@ -1764,6 +1764,35 @@ void PipelineCache::EnsureVertexCompiled(const std::shared_ptr<CompiledFunctionE
     entry->compile_cv.wait(lk, [&] { return entry->ready.load(std::memory_order_acquire); });
 }
 
+namespace {
+
+bool ValidateVertexAttribute(const VertexAttribute& a,
+                             const std::array<u32, MAX_VERTEX_BINDINGS>& binding_strides,
+                             u32& out_elem_count) noexcept {
+    const u32 loc = a.location.Value();
+    const u32 b_idx = a.binding.Value();
+    if (loc >= MAX_VERTEX_ATTRIBUTES || b_idx >= MAX_VERTEX_BINDINGS ||
+        binding_strides[b_idx] == 0) {
+        return false;
+    }
+    const u32 raw_size = a.size.Value();
+    if (raw_size == 0 || raw_size > 4u) {
+        return false;
+    }
+    using Fmt = Pica::PipelineRegs::VertexAttributeFormat;
+    const Fmt fmt = a.type.Value();
+    const u32 elem_align = (fmt == Fmt::FLOAT) ? 4u : ((fmt == Fmt::SHORT) ? 2u : 1u);
+    const u32 offset = a.offset.Value();
+    const u32 elem_bytes = elem_align * raw_size;
+    if ((offset % elem_align) != 0 || offset + elem_bytes > binding_strides[b_idx]) {
+        return false;
+    }
+    out_elem_count = raw_size;
+    return true;
+}
+
+} // namespace
+
 bool PipelineCache::UseProgrammableVertexShader(const Pica::RegsInternal& regs,
                                                 Pica::ShaderSetup& setup,
                                                 const VertexLayout& layout) {
@@ -1771,21 +1800,33 @@ bool PipelineCache::UseProgrammableVertexShader(const Pica::RegsInternal& regs,
     PicaVSConfig config{regs, setup};
     ExtraVSConfig extra = CalcExtraConfig(config);
 
-    // Annotate exact integer/float/zero-w load flags from VertexLayout
+    std::array<u32, MAX_VERTEX_BINDINGS> binding_strides{};
+    const u32 bind_count = std::min<u32>(layout.binding_count, MAX_VERTEX_BINDINGS);
+    for (u32 i = 0; i < bind_count; ++i) {
+        const auto& b = layout.bindings[i];
+        const u32 b_idx = b.binding.Value();
+        if (b_idx >= MAX_VERTEX_BINDINGS) {
+            continue;
+        }
+        binding_strides[b_idx] =
+            Common::AlignUp<u32>(std::max<u32>(4u, b.byte_count.Value()), 4u);
+    }
+
+    // Annotate exact integer/float load flags strictly for attributes that survive
+    // MakeVertexDescriptor validation so fallback !configured slots match float4 stage_in.
     for (u32 i = 0; i < layout.attribute_count && i < MAX_VERTEX_ATTRIBUTES; ++i) {
         const auto& attr = layout.attributes[i];
+        u32 elem_count = 0;
+        if (!ValidateVertexAttribute(attr, binding_strides, elem_count)) {
+            continue;
+        }
         const u32 loc = attr.location.Value();
-        if (loc >= 16) continue;
         using Fmt = Pica::PipelineRegs::VertexAttributeFormat;
         AttribLoadFlags f = AttribLoadFlags::Float;
         if (attr.type.Value() == Fmt::BYTE || attr.type.Value() == Fmt::SHORT) {
             f = AttribLoadFlags::Sint;
         } else if (attr.type.Value() == Fmt::UBYTE) {
             f = AttribLoadFlags::Uint;
-        }
-        if (attr.size.Value() < 4 && attr.size.Value() > 0) {
-            // Metal pads missing vector components to (0,0,0,1); PICA pads W to 0 only for fixed
-            // non-float attributes when requested. Keep default float4(x,y,z,1) unless needed.
         }
         extra.load_flags[loc] = f;
     }
@@ -2094,7 +2135,10 @@ MTLVertexDescriptor* PipelineCache::MakeVertexDescriptor(const VertexLayout& lay
                                                            bool is_trivial_vs) const {
     MTLVertexDescriptor* vd = [MTLVertexDescriptor vertexDescriptor];
     std::array<u32, MAX_VERTEX_BINDINGS> binding_strides{};
+    std::array<bool, MAX_VERTEX_BINDINGS> binding_fixed{};
+    std::array<bool, MAX_VERTEX_BINDINGS> binding_used{};
     const u32 bind_count = std::min<u32>(layout.binding_count, MAX_VERTEX_BINDINGS);
+    u32 first_b_idx = 0;
     u32 first_slot = 0;
     u32 first_stride = 0;
     for (u32 i = 0; i < bind_count; ++i) {
@@ -2105,38 +2149,28 @@ MTLVertexDescriptor* PipelineCache::MakeVertexDescriptor(const VertexLayout& lay
         const u32 aligned_stride =
             Common::AlignUp<u32>(std::max<u32>(4u, b.byte_count.Value()), 4u);
         binding_strides[b_idx] = aligned_stride;
+        binding_fixed[b_idx] = (b.fixed.Value() != 0);
         if (first_stride == 0) {
+            first_b_idx = b_idx;
             first_slot = slot;
             first_stride = aligned_stride;
         }
-        vd.layouts[slot].stride = aligned_stride;
-        vd.layouts[slot].stepFunction =
-            b.fixed.Value() ? MTLVertexStepFunctionConstant : MTLVertexStepFunctionPerVertex;
-        vd.layouts[slot].stepRate = b.fixed.Value() ? 0 : 1;
     }
     std::array<bool, MAX_VERTEX_ATTRIBUTES> configured{};
     const u32 attr_count = std::min<u32>(layout.attribute_count, MAX_VERTEX_ATTRIBUTES);
     for (u32 i = 0; i < attr_count; ++i) {
         const auto& a = layout.attributes[i];
+        u32 elem_count = 0;
+        if (!ValidateVertexAttribute(a, binding_strides, elem_count)) {
+            continue;
+        }
         const u32 loc = a.location.Value();
         const u32 b_idx = a.binding.Value();
-        if (loc >= MAX_VERTEX_ATTRIBUTES || b_idx >= MAX_VERTEX_BINDINGS ||
-            binding_strides[b_idx] == 0) {
-            continue;
-        }
-        const u32 offset = a.offset.Value();
-        using Fmt = Pica::PipelineRegs::VertexAttributeFormat;
-        const Fmt fmt = a.type.Value();
-        const u32 elem_align =
-            (fmt == Fmt::FLOAT) ? 4u : ((fmt == Fmt::SHORT) ? 2u : 1u);
-        const u32 elem_bytes = elem_align * std::clamp<u32>(a.size.Value(), 1u, 4u);
-        if ((offset % elem_align) != 0 || offset + elem_bytes > binding_strides[b_idx]) {
-            continue;
-        }
         vd.attributes[loc].bufferIndex = VERTEX_BUFFER_BASE_SLOT + b_idx;
-        vd.attributes[loc].offset = offset;
-        vd.attributes[loc].format = PicaToMTL::VertexFormat(fmt, a.size.Value());
+        vd.attributes[loc].offset = a.offset.Value();
+        vd.attributes[loc].format = PicaToMTL::VertexFormat(a.type.Value(), elem_count);
         configured[loc] = true;
+        binding_used[b_idx] = true;
     }
     if (!is_trivial_vs && first_stride >= 4u) {
         for (u32 loc = 0; loc < MAX_VERTEX_ATTRIBUTES; ++loc) {
@@ -2145,8 +2179,19 @@ MTLVertexDescriptor* PipelineCache::MakeVertexDescriptor(const VertexLayout& lay
                 vd.attributes[loc].offset = 0;
                 vd.attributes[loc].format =
                     (first_stride >= 16u) ? MTLVertexFormatFloat4 : MTLVertexFormatFloat;
+                binding_used[first_b_idx] = true;
             }
         }
+    }
+    for (u32 b_idx = 0; b_idx < MAX_VERTEX_BINDINGS; ++b_idx) {
+        if (!binding_used[b_idx] || binding_strides[b_idx] == 0) {
+            continue;
+        }
+        const u32 slot = VERTEX_BUFFER_BASE_SLOT + b_idx;
+        vd.layouts[slot].stride = binding_strides[b_idx];
+        vd.layouts[slot].stepFunction =
+            binding_fixed[b_idx] ? MTLVertexStepFunctionConstant : MTLVertexStepFunctionPerVertex;
+        vd.layouts[slot].stepRate = binding_fixed[b_idx] ? 0 : 1;
     }
     return vd;
 }
