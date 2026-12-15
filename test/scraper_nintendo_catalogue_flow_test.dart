@@ -15,6 +15,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:neostation/data/datasources/sqlite_service.dart';
+import 'package:neostation/models/database_game_model.dart';
+import 'package:neostation/models/game_model.dart';
 import 'package:neostation/providers/scraping_provider.dart';
 import 'package:neostation/repositories/scraper_repository.dart';
 import 'package:neostation/services/game_box/game_box_media_check.dart';
@@ -319,5 +321,98 @@ void main() {
     await scrape(tester);
 
     expect(nintendo.requests, isEmpty);
+  });
+
+  test('Switch 2 display name prefers meaningful scraped metadata over folder titleName', () {
+    final resolved = GameModel.resolveDatabaseNamesForDisplay(
+      DatabaseGameModel(
+        appSystemId: 'switch2',
+        systemFolderName: 'switch2',
+        filename: '0400c3f00006e000.npdm',
+        romPath: '/exports/MKW [ROM]/base/exefs/main.npdm',
+        titleId: '0400c3f00006e000',
+        titleName: 'MKW [ROM]',
+        realName: 'MKW [ROM]',
+        screenscraperRealName: 'Mario Kart World',
+      ),
+    );
+    expect(resolved.displayName, 'Mario Kart World');
+    expect(resolved.realName, 'Mario Kart World');
+    expect(resolved.hasMeaningfulScrapedName, isTrue);
+  });
+
+  testWidgets('Switch 2 export named MKW [ROM] without NACP scrapes via Nintendo title and deletes cleanly',
+      (tester) async {
+    final romPath = p.join(root.path, 'exports', 'MKW [ROM]', 'base', 'exefs', 'main.npdm');
+    await tester.runAsync(() async {
+      await addSystem('switch2', 296, 'npdm');
+      File(romPath)
+        ..createSync(recursive: true)
+        ..writeAsBytesSync([0]);
+      await addRom('switch2', '$_s2Id.npdm', romPath, titleId: _s2Id, title: 'MKW [ROM]');
+    });
+
+    ss.games.add({
+      'id': '9',
+      'noms': [
+        {'region': 'wor', 'text': 'Hylian Quest'},
+      ],
+      'medias': [
+        {'type': 'box-2D', 'region': 'wor', 'format': 'png', 'url': 'https://media.test/box.png'},
+      ],
+    });
+
+    final single = await tester.runAsync(
+      () => ScreenScraperService.scrapeSingleGame(
+        appSystemId: 'switch2',
+        romName: '$_s2Id.npdm',
+        systemFolder: 'switch2',
+        romPath: romPath,
+        gameName: 'MKW [ROM]',
+        serialNumber: _s2Id,
+        forceOverwrite: true,
+      ),
+    );
+    expect(single?['success'], isTrue);
+    expect(
+      ss.requests.where((u) => u.path.endsWith('jeuRecherche.php')).map((u) => u.queryParameters['recherche']),
+      ['Hylian Quest'],
+    );
+    final row = await metadata(tester, 'switch2', '$_s2Id.npdm');
+    expect(row?['real_name'], 'Hylian Quest');
+    expect(media('switch2', 'box2d', '$_s2Id.png').readAsBytesSync(), _png(9));
+
+    // Also verify batch scrape and forced Nintendo fallback overwrite when ScreenScraper has no match.
+    ss.games.clear();
+    ss.requests.clear();
+    await tester.runAsync(() => ScraperRepository.updateGameMetadata('switch2', '$_s2Id.npdm', {'real_name': 'MKW [ROM]'}));
+    final forcedFallback = await tester.runAsync(
+      () => ScreenScraperService.scrapeSingleGame(
+        appSystemId: 'switch2',
+        romName: '$_s2Id.npdm',
+        systemFolder: 'switch2',
+        romPath: romPath,
+        gameName: 'MKW [ROM]',
+        serialNumber: _s2Id,
+        forceOverwrite: true,
+      ),
+    );
+    expect(forcedFallback?['success'], isTrue);
+    expect((await metadata(tester, 'switch2', '$_s2Id.npdm'))?['real_name'], 'Hylian Quest');
+
+    final run = await scrape(tester);
+    expect(run.successfulGames, 1);
+
+    // Deleting via romname (without .npdm) must clean both user_roms and user_screenscraper_metadata.
+    final canRemoveMedia = await tester.runAsync(
+      () => SqliteService.deleteGame('switch2', _s2Id, romPath: romPath),
+    );
+    expect(canRemoveMedia, isTrue);
+    expect(await metadata(tester, 'switch2', '$_s2Id.npdm'), isNull);
+    final remaining = await tester.runAsync(() async {
+      final db = await SqliteService.getDatabase();
+      return db.query('user_roms', where: 'app_system_id = ?', whereArgs: ['switch2']);
+    });
+    expect(remaining, isEmpty);
   });
 }

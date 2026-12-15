@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:path/path.dart' as path;
 
 import '../providers/file_provider.dart';
+import '../services/switch2_export_content.dart';
 import 'database_game_model.dart';
 
 /// Represents a unified game entity combining metadata, filesystem info, and database state.
@@ -176,6 +177,21 @@ class GameModel {
       'rpcs3-library://',
     );
     if (!isRpcs3Virtual) {
+      final isSwitch2 =
+          db.appSystemId == 'switch2' ||
+          db.systemFolderName?.toLowerCase() == 'switch2';
+      if (isSwitch2) {
+        final scraped = db.screenscraperRealName?.trim();
+        if (scraped != null &&
+            scraped.isNotEmpty &&
+            !Switch2ExportContent.isGenericTitle(scraped)) {
+          return (
+            displayName: scraped,
+            realName: scraped,
+            hasMeaningfulScrapedName: true,
+          );
+        }
+      }
       final name = db.titleName ?? db.realName ?? db.filename;
       return (
         displayName: name,

@@ -121,6 +121,14 @@ class GameSettingsScrappingTabState extends State<GameSettingsScrappingTab> {
 
   String? get _systemId => widget.game.systemId ?? widget.system.id;
 
+  String get _metadataFilename {
+    final romname = widget.game.romname;
+    if (_systemId == 'switch2' && !romname.toLowerCase().endsWith('.npdm')) {
+      return '$romname.npdm';
+    }
+    return romname;
+  }
+
   String get _folder => widget.isAllMode && widget.game.systemFolderName != null
       ? widget.game.systemFolderName!
       : widget.system.primaryFolderName;
@@ -155,7 +163,7 @@ class GameSettingsScrappingTabState extends State<GameSettingsScrappingTab> {
     if (systemId != null) {
       row = await ScraperRepository.getGameMetadata(
         systemId,
-        widget.game.romname,
+        _metadataFilename,
       );
     }
     if (!mounted) return;
@@ -200,7 +208,7 @@ class GameSettingsScrappingTabState extends State<GameSettingsScrappingTab> {
 
     final ok = await ScraperRepository.updateGameMetadata(
       systemId,
-      widget.game.romname,
+      _metadataFilename,
       fields,
     );
     if (!mounted) return;

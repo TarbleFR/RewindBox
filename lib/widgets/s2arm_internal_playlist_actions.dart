@@ -9,10 +9,13 @@ import 'package:path/path.dart' as path;
 
 import '../l10n/switch2_library_locale.dart';
 import '../l10n/switch2_settings_locale.dart';
+import '../providers/file_provider.dart';
 import '../repositories/game_repository.dart';
 import '../repositories/scraper_repository.dart';
+import '../services/config_service.dart';
 import '../services/gamepad/gamepad_navigation_manager.dart';
 import '../services/logger_service.dart';
+import '../services/nintendo_eshop_catalogue.dart';
 import '../services/s2arm_internal_service.dart';
 import '../services/s2arm_pso_catalog_service.dart';
 import '../services/screenscraper_service.dart';
@@ -393,15 +396,27 @@ class _S2ArmInternalPlaylistActionsState
           if (item.imported && item.destination != null)
             path.normalize(item.destination!),
       };
+      final mediaDir = await ConfigService.getMediaPath();
       var scraped = false;
       for (final game in await GameRepository.getGamesBySystem(system)) {
         final export = path.normalize(Switch2ExportContent.exportFolder(game.romPath));
-        if (!entries.contains(export) || Switch2ExportContent.isGenericTitle(game.titleName)) {
+        final hasTitleId = NintendoEshopCatalogue.programIdPattern.hasMatch(
+          game.titleId?.trim() ?? '',
+        );
+        if (!entries.contains(export) ||
+            (Switch2ExportContent.isGenericTitle(game.titleName) && !hasTitleId)) {
           continue;
         }
         if (!await ScreenScraperService.canScrapeGame(system, game.titleId)) continue;
         final existing = await ScraperRepository.getGameMetadata(system, game.filename);
-        if (existing != null) continue;
+        final hasMetadataTitle =
+            existing != null &&
+            !Switch2ExportContent.isGenericTitle(existing['real_name']?.toString());
+        final base = path.basenameWithoutExtension(game.filename);
+        final hasBox2d = const ['png', 'jpg', 'jpeg', 'webp'].any(
+          (ext) => File(path.join(mediaDir, system, 'box2d', '$base.$ext')).existsSync(),
+        );
+        if (hasMetadataTitle && hasBox2d) continue;
         await ScreenScraperService.scrapeSingleGame(
           appSystemId: system,
           romName: game.filename,
@@ -412,7 +427,10 @@ class _S2ArmInternalPlaylistActionsState
         );
         scraped = true;
       }
-      if (scraped && mounted) await widget.onLibraryChanged();
+      if (scraped) {
+        FileProvider.invalidateAllMediaCaches();
+        if (mounted) await widget.onLibraryChanged();
+      }
     } catch (error) {
       LoggerService.instance.w('Switch 2 import: automatic scraping failed: $error');
     }

@@ -218,6 +218,15 @@ void main() {
       write('131073/control/control.nacp', nacp(titles: {3: ('Titre du jeu', '')}));
       expect(Switch2ExportContent.resolvedTitle(unknown, locale: french), 'Titre du jeu');
     });
+
+    test('authoritativeTitle ignores folder fallback names like MKW [ROM] without NACP', () {
+      const english = Locale('en');
+      final mkw = write('MKW [ROM]/base/exefs/main.npdm', npdm(programId: 0x0400C3F00006E000));
+      expect(Switch2ExportContent.authoritativeTitle(mkw, locale: english), isNull);
+      expect(Switch2ExportContent.resolvedTitle(mkw, locale: english), 'MKW [ROM]');
+      write('MKW [ROM]/base/control.nacp', nacp(titles: {0: ('Mario Kart World', 'Nintendo')}));
+      expect(Switch2ExportContent.authoritativeTitle(mkw, locale: english), 'Mario Kart World');
+    });
   });
 
   group('icon', () {

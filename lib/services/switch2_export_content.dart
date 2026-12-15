@@ -250,8 +250,10 @@ abstract final class Switch2ExportContent {
     return name.isEmpty || _placeholder.hasMatch(name);
   }
 
-  /// Resolves a usable title without sending export versions or program IDs as names.
-  static String? resolvedTitle(String npdmPath, {String? programId, String? fallback, Locale? locale}) {
+  /// Resolves an authoritative title from export metadata (`control.nacp` or
+  /// [Switch2PublisherCatalogue]), without falling back to the folder name or
+  /// a caller-supplied display fallback. Returns `null` when unavailable.
+  static String? authoritativeTitle(String npdmPath, {String? programId, Locale? locale}) {
     final folder = exportFolder(npdmPath);
     final languages = languageOrder(locale ?? PlatformDispatcher.instance.locale);
     for (final control in _controls(folder, includeExportRoot: true)) {
@@ -262,10 +264,15 @@ abstract final class Switch2ExportContent {
     }
     final id = (programId ?? titleId(npdmPath))?.trim().toLowerCase();
     // The nxnative profile pairs this program ID with Fire Emblem (including v131072).
-    final publisherTitle = Switch2PublisherCatalogue.title(id);
-    if (publisherTitle != null) return publisherTitle;
+    return Switch2PublisherCatalogue.title(id);
+  }
+
+  /// Resolves a usable title without sending export versions or program IDs as names.
+  static String? resolvedTitle(String npdmPath, {String? programId, String? fallback, Locale? locale}) {
+    final authoritative = authoritativeTitle(npdmPath, programId: programId, locale: locale);
+    if (authoritative != null) return authoritative;
     if (!isGenericTitle(fallback)) return fallback!.trim();
-    final name = path.basename(folder);
+    final name = path.basename(exportFolder(npdmPath));
     return isGenericTitle(name) ? null : name;
   }
 

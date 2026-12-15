@@ -780,6 +780,8 @@ class ScreenScraperService {
     required String romPath,
     required List<String> mediaTypes,
     required bool fillMetadata,
+    bool forceOverwrite = false,
+    String? folderFallbackName,
     String system = 'switch2',
     String? systemFolder,
     String? preferredLanguage,
@@ -788,6 +790,7 @@ class ScreenScraperService {
   }) async {
     if (shouldCancel?.call() ?? false) return (useful: false, added: 0);
     var metadataAvailable = false;
+    final trimmedFallback = folderFallbackName?.trim().toLowerCase();
     if (fillMetadata) {
       final metadata = await _mapGameInfoToMetadata(
         filename, romPath, gameInfo, preferredLanguage: preferredLanguage,
@@ -797,8 +800,15 @@ class ScreenScraperService {
       for (final entry in metadata.entries) {
         if (entry.key == 'filename' || entry.value == null) continue;
         final previous = existing?[entry.key]?.toString().trim() ?? '';
+        final isFolderFallback =
+            trimmedFallback != null &&
+            trimmedFallback.isNotEmpty &&
+            previous.toLowerCase() == trimmedFallback;
         if (previous.isEmpty ||
-            (entry.key == 'real_name' && Switch2ExportContent.isGenericTitle(previous))) {
+            (entry.key == 'real_name' &&
+                (forceOverwrite ||
+                    Switch2ExportContent.isGenericTitle(previous) ||
+                    isFolderFallback))) {
           missing[entry.key] = entry.value;
         }
       }
@@ -810,6 +820,7 @@ class ScreenScraperService {
       appSystemId: system,
       preferredLanguage: preferredLanguage,
       allowedMediaTypes: mediaTypes,
+      forceOverwrite: forceOverwrite,
       shouldCancel: shouldCancel,
       onProgress: onProgress,
     );
@@ -963,17 +974,26 @@ class ScreenScraperService {
         return nintendo;
       }
 
+      final folderFallbackName = isSwitch2 && romPath.isNotEmpty
+          ? path.basename(Switch2ExportContent.exportFolder(romPath))
+          : null;
       String? officialTitle;
       if (isSwitch2) {
-        effectiveGameName = Switch2ExportContent.resolvedTitle(
+        final nacpTitle = Switch2ExportContent.authoritativeTitle(
           romPath,
           programId: serialNumber,
-          fallback: gameName,
         );
         // Nintendo's own title, found by the program ID: a name for an export
         // without one, and a second spelling for ScreenScraper's search.
         officialTitle = firstNameOf(await nintendoGame());
-        effectiveGameName ??= officialTitle;
+        effectiveGameName =
+            nacpTitle ??
+            officialTitle ??
+            Switch2ExportContent.resolvedTitle(
+              romPath,
+              programId: serialNumber,
+              fallback: gameName,
+            );
         if (effectiveGameName == null && nintendo == null) {
           return {'success': false, 'message': AppLocale.scrapeGameNotFound};
         }
@@ -1013,6 +1033,22 @@ class ScreenScraperService {
 
       if ((gameInfoResult == null || gameInfoResult['gameInfo'] == null) &&
           screenScraperSystemId != null &&
+          isSwitch2 &&
+          officialTitle != null &&
+          NintendoEshopCatalogue.sameTitleKey(officialTitle) !=
+              NintendoEshopCatalogue.sameTitleKey(effectiveGameName ?? '')) {
+        gameInfoResult = await fetchGameInfo(
+          screenScraperSystemId.toString(),
+          romName,
+          appSystemId: appSystemId,
+          maxDailyRequests: 0,
+          gameName: officialTitle,
+          alternativeNames: [effectiveGameName],
+        );
+      }
+
+      if ((gameInfoResult == null || gameInfoResult['gameInfo'] == null) &&
+          screenScraperSystemId != null &&
           isRpcs3Virtual &&
           shouldRetryRpcs3ByNameForTesting(effectiveGameName, serialNumber)) {
         gameInfoResult = await fetchGameInfo(
@@ -1041,6 +1077,8 @@ class ScreenScraperService {
             romPath: romPath,
             mediaTypes: allowedMediaTypes,
             fillMetadata: saveMetadata,
+            forceOverwrite: forceOverwrite,
+            folderFallbackName: folderFallbackName,
             system: appSystemId,
             systemFolder: systemFolder,
             preferredLanguage: preferredLanguage,
@@ -1126,6 +1164,8 @@ class ScreenScraperService {
           romPath: romPath,
           mediaTypes: missing,
           fillMetadata: saveMetadata,
+          forceOverwrite: forceOverwrite,
+          folderFallbackName: folderFallbackName,
           system: appSystemId,
           systemFolder: systemFolder,
           preferredLanguage: preferredLanguage,
@@ -1186,13 +1226,39 @@ class ScreenScraperService {
       final isMeloNxVirtual = lowerRomPath.startsWith('melonx://');
       final isRpcs3Virtual = lowerRomPath.startsWith('rpcs3-library://');
       final isSwitch2 = appSystemId == 'switch2';
-      final lookupName = isSwitch2
-          ? Switch2ExportContent.resolvedTitle(
+      String? lookupName;
+      if (isSwitch2) {
+        final nacpTitle = Switch2ExportContent.authoritativeTitle(
+          romPath,
+          programId: serialNumber,
+        );
+        String? officialTitle;
+        if (nacpTitle == null && await GameBoxPreferences.scrapeExtraSources()) {
+          final preferredLanguage =
+              (await getSavedCredentials())?['preferred_language']?.toString() ??
+              WidgetsBinding.instance.platformDispatcher.locale.languageCode;
+          officialTitle = firstNameOf(
+            await _nintendoGame(
+              appSystemId: appSystemId,
+              romPath: romPath,
+              filename: romName,
+              programId: serialNumber,
+              title: gameName,
+              language: preferredLanguage,
+            ),
+          );
+        }
+        lookupName =
+            nacpTitle ??
+            officialTitle ??
+            Switch2ExportContent.resolvedTitle(
               romPath,
               programId: serialNumber,
               fallback: gameName,
-            )
-          : gameName;
+            );
+      } else {
+        lookupName = gameName;
+      }
       if (isSwitch2 && lookupName == null) {
         return {'success': false, 'message': AppLocale.scrapeGameNotFound};
       }
@@ -1596,12 +1662,22 @@ class ScreenScraperService {
       final isMeloNxVirtual = lowerRomPath.startsWith('melonx://');
       final isRpcs3Virtual = lowerRomPath.startsWith('rpcs3-library://');
       final isSwitch2 = appSystemId == 'switch2';
-      var effectiveTitleName = isSwitch2
-          ? Switch2ExportContent.resolvedTitle(
+      final nacpTitle = isSwitch2
+          ? Switch2ExportContent.authoritativeTitle(
               romPath,
               programId: titleId,
-              fallback: titleName,
             )
+          : null;
+      final folderFallbackName = isSwitch2 && romPath.isNotEmpty
+          ? path.basename(Switch2ExportContent.exportFolder(romPath))
+          : null;
+      var effectiveTitleName = isSwitch2
+          ? (nacpTitle ??
+              Switch2ExportContent.resolvedTitle(
+                romPath,
+                programId: titleId,
+                fallback: titleName,
+              ))
           : titleName;
       if (isRpcs3Virtual &&
           !shouldRetryRpcs3ByNameForTesting(effectiveTitleName, titleId) &&
@@ -1736,7 +1812,11 @@ class ScreenScraperService {
       String? officialTitle;
       if (isSwitch2) {
         officialTitle = firstNameOf(await nintendoGame());
-        effectiveTitleName ??= officialTitle;
+        if (nacpTitle != null) {
+          effectiveTitleName = nacpTitle;
+        } else if (officialTitle != null) {
+          effectiveTitleName = officialTitle;
+        }
       }
       if (isSwitch2 && effectiveTitleName == null) {
         return {'success': false, 'cancelled': false, 'requests': 0};
@@ -1762,6 +1842,23 @@ class ScreenScraperService {
       );
       var gameInfo = gameResult?['gameInfo'];
       int requestsMade = 1;
+
+      if (gameInfo == null &&
+          isSwitch2 &&
+          officialTitle != null &&
+          NintendoEshopCatalogue.sameTitleKey(officialTitle) !=
+              NintendoEshopCatalogue.sameTitleKey(effectiveTitleName ?? '')) {
+        final retryResult = await fetchGameInfo(
+          screenscraperSystemId.toString(),
+          filename,
+          appSystemId: appSystemId,
+          maxDailyRequests: maxDailyRequests,
+          gameName: officialTitle,
+          alternativeNames: [effectiveTitleName],
+        );
+        gameInfo = retryResult?['gameInfo'];
+        requestsMade++;
+      }
 
       if (gameInfo == null &&
           isRpcs3Virtual &&
@@ -1861,6 +1958,8 @@ class ScreenScraperService {
           romPath: romPath,
           mediaTypes: await ScraperRepository.getEnabledMediaTypes(),
           fillMetadata: scraperConfig['scrape_metadata'] as bool? ?? true,
+          forceOverwrite: scrapeMode == 'all',
+          folderFallbackName: folderFallbackName,
           system: appSystemId,
           systemFolder: systemFolder,
           preferredLanguage: preferredLanguage,
@@ -1960,6 +2059,8 @@ class ScreenScraperService {
               romPath: romPath,
               mediaTypes: missing,
               fillMetadata: scraperConfig['scrape_metadata'] as bool? ?? true,
+              forceOverwrite: scrapeMode == 'all',
+              folderFallbackName: folderFallbackName,
               system: appSystemId,
               systemFolder: systemFolder,
               preferredLanguage: preferredLanguage,

@@ -2696,6 +2696,41 @@ class SqliteService {
   }) async {
     final db = await instance.database;
     return db.transaction<bool>((txn) async {
+      if (appSystemId == 'switch2') {
+        final keys = <String>{
+          filename,
+          if (!filename.toLowerCase().endsWith('.npdm'))
+            '$filename.npdm'
+          else if (filename.length > 5)
+            filename.substring(0, filename.length - 5),
+        };
+        final placeholders = List.filled(keys.length, '?').join(', ');
+        final keyArgs = keys.toList(growable: false);
+        await txn.delete(
+          'user_roms',
+          where: 'app_system_id = ? AND rom_path = ? AND filename IN ($placeholders)',
+          whereArgs: [appSystemId, romPath, ...keyArgs],
+        );
+        // Also ensure deletion if the row was registered with an empty/alternate
+        // rom_path vs exact match on rom_path alone.
+        await txn.delete(
+          'user_roms',
+          where: 'app_system_id = ? AND rom_path = ?',
+          whereArgs: [appSystemId, romPath],
+        );
+        final remaining = await txn.rawQuery(
+          'SELECT 1 FROM user_roms WHERE app_system_id = ? AND filename IN ($placeholders) LIMIT 1',
+          [appSystemId, ...keyArgs],
+        );
+        if (remaining.isNotEmpty) return false;
+        await txn.delete(
+          'user_screenscraper_metadata',
+          where: 'app_system_id = ? AND filename IN ($placeholders)',
+          whereArgs: [appSystemId, ...keyArgs],
+        );
+        return true;
+      }
+
       await txn.delete(
         'user_roms',
         where: 'app_system_id = ? AND filename = ? AND rom_path = ?',
@@ -4311,7 +4346,7 @@ class SqliteService {
         ur.app_emulator_unique_id as emulator_name,
         s.id as system_id, s.real_name as system_real_name, s.folder_name as system_folder_name,
         s.short_name as system_short_name,
-        COALESCE(usm.real_name, CASE WHEN s.folder_name = 'android' OR LOWER(ur.rom_path) LIKE 'melonx://%' OR LOWER(ur.rom_path) LIKE 'rpcs3-library://%' THEN ur.title_name END, ur.filename) as game_display_name,
+        COALESCE(usm.real_name, CASE WHEN s.folder_name = 'android' OR s.folder_name = 'switch2' OR LOWER(ur.rom_path) LIKE 'melonx://%' OR LOWER(ur.rom_path) LIKE 'rpcs3-library://%' THEN ur.title_name END, ur.filename) as game_display_name,
         usm.real_name as ss_real_name,
         COALESCE(usm.description_en, CASE WHEN s.folder_name IN ('android') THEN ur.description END) as description,
         usm.description_en, usm.description_es, usm.description_fr, usm.description_de, usm.description_it, usm.description_pt,
@@ -4354,7 +4389,7 @@ class SqliteService {
         ur.app_emulator_unique_id as emulator_name,
         s.id as system_id, s.real_name as system_real_name, s.folder_name as system_folder_name,
         s.short_name as system_short_name,
-        COALESCE(usm.real_name, CASE WHEN s.folder_name = 'android' OR LOWER(ur.rom_path) LIKE 'melonx://%' OR LOWER(ur.rom_path) LIKE 'rpcs3-library://%' THEN ur.title_name END, ur.filename) as game_display_name,
+        COALESCE(usm.real_name, CASE WHEN s.folder_name = 'android' OR s.folder_name = 'switch2' OR LOWER(ur.rom_path) LIKE 'melonx://%' OR LOWER(ur.rom_path) LIKE 'rpcs3-library://%' THEN ur.title_name END, ur.filename) as game_display_name,
         usm.real_name as ss_real_name,
         COALESCE(usm.description_en, CASE WHEN s.folder_name IN ('android') THEN ur.description END) as description,
         usm.description_en, usm.description_es, usm.description_fr, usm.description_de, usm.description_it, usm.description_pt,
@@ -4386,7 +4421,7 @@ class SqliteService {
         ur.app_emulator_unique_id as emulator_name,
         s.id as system_id, s.real_name as system_real_name, s.folder_name as system_folder_name,
         s.short_name as system_short_name,
-        COALESCE(usm.real_name, CASE WHEN s.folder_name = 'android' OR LOWER(ur.rom_path) LIKE 'melonx://%' OR LOWER(ur.rom_path) LIKE 'rpcs3-library://%' THEN ur.title_name END, ur.filename) as game_display_name,
+        COALESCE(usm.real_name, CASE WHEN s.folder_name = 'android' OR s.folder_name = 'switch2' OR LOWER(ur.rom_path) LIKE 'melonx://%' OR LOWER(ur.rom_path) LIKE 'rpcs3-library://%' THEN ur.title_name END, ur.filename) as game_display_name,
         usm.real_name as ss_real_name,
         COALESCE(usm.description_en, CASE WHEN s.folder_name IN ('android') THEN ur.description END) as description,
         usm.description_en, usm.description_es, usm.description_fr, usm.description_de, usm.description_it, usm.description_pt,
@@ -4422,7 +4457,7 @@ class SqliteService {
         ur.app_emulator_unique_id as emulator_name,
         s.id as system_id, s.real_name as system_real_name, s.folder_name as system_folder_name,
         s.short_name as system_short_name,
-        COALESCE(usm.real_name, CASE WHEN s.folder_name = 'android' OR LOWER(ur.rom_path) LIKE 'melonx://%' OR LOWER(ur.rom_path) LIKE 'rpcs3-library://%' THEN ur.title_name END, ur.filename) as game_display_name,
+        COALESCE(usm.real_name, CASE WHEN s.folder_name = 'android' OR s.folder_name = 'switch2' OR LOWER(ur.rom_path) LIKE 'melonx://%' OR LOWER(ur.rom_path) LIKE 'rpcs3-library://%' THEN ur.title_name END, ur.filename) as game_display_name,
         usm.real_name as ss_real_name,
         COALESCE(usm.description_en, CASE WHEN s.folder_name IN ('android') THEN ur.description END) as description,
         usm.description_en, usm.description_es, usm.description_fr, usm.description_de, usm.description_it, usm.description_pt,
