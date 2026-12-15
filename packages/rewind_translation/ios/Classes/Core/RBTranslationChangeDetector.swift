@@ -376,7 +376,7 @@ public struct RBTranslationChangeDetector: Sendable {
                 if useMins {
                     let prevMin = previous.minGrid[idx]
                     let curMin = current.minGrid[idx]
-                    if min(prevMin, curMin) <= 90 && max(previous.grid[idx], current.grid[idx]) >= 140 {
+                    if min(prevMin, curMin) <= 105 && max(previous.grid[idx], current.grid[idx]) >= 140 {
                         let minDelta = abs(Int(curMin) - Int(prevMin))
                         delta = max(delta, (minDelta * 3) / 4)
                     }
@@ -470,7 +470,7 @@ public struct RBTranslationChangeDetector: Sendable {
                 if useMins {
                     let prevMin = previous.minGrid[idx]
                     let curMin = current.minGrid[idx]
-                    if min(prevMin, curMin) <= 90 && max(previous.grid[idx], current.grid[idx]) >= 140 {
+                    if min(prevMin, curMin) <= 105 && max(previous.grid[idx], current.grid[idx]) >= 140 {
                         minInkDelta = abs(Int(curMin) - Int(prevMin))
                     } else {
                         minInkDelta = 0
@@ -508,8 +508,8 @@ public struct RBTranslationChangeDetector: Sendable {
             return true
         }
         guard luma.maxPeak >= 175
-            && luma.minLuma <= 72
-            && (Int(luma.maxPeak) - Int(luma.minLuma)) >= 135
+            && luma.minLuma <= 96
+            && (Int(luma.maxPeak) - Int(luma.minLuma)) >= 115
         else {
             return false
         }
@@ -560,6 +560,22 @@ public struct RBTranslationChangeDetector: Sendable {
                 if isHighContrastTextRange(luma, box: globalDirty, in: current) {
                     return globalDirty
                 }
+            } else if globalDirty.width >= 0.025
+                && globalDirty.width < 0.12
+                && globalDirty.height >= 0.025
+                && globalDirty.height <= 0.30
+            {
+                let luma = roiLumaRange(in: current, normalizedBox: globalDirty)
+                if isHighContrastTextRange(luma, box: globalDirty, in: current) {
+                    let expandedPanel = expandDarkDialoguePanelBounds(
+                        in: current,
+                        from: globalDirty,
+                        maxExtraHeight: 0.22
+                    )
+                    if expandedPanel.width >= 0.25 {
+                        return expandedPanel
+                    }
+                }
             }
         }
 
@@ -599,7 +615,7 @@ public struct RBTranslationChangeDetector: Sendable {
                 }
                 let curMin = useMins ? current.minGrid[idx] : curMean
                 let prevMin = useMins ? previous.minGrid[idx] : prevMean
-                if useMins && min(curMin, prevMin) <= 90 && max(curMean, prevMean) >= 140 {
+                if useMins && min(curMin, prevMin) <= 105 && max(curMean, prevMean) >= 140 {
                     let minDelta = abs(Int(curMin) - Int(prevMin))
                     if minDelta >= 22 {
                         delta = max(delta, minDelta / 2)
@@ -613,7 +629,7 @@ public struct RBTranslationChangeDetector: Sendable {
                     if gx > darkRowMaxX[gy] { darkRowMaxX[gy] = gx }
                 }
                 let isLightPanelCell = curMean >= 155
-                    && (curMin <= 78 || prevMin <= 78 || abs(Int(curMean) - Int(prevMean)) >= 28)
+                    && (curMin <= 96 || prevMin <= 96 || abs(Int(curMean) - Int(prevMean)) >= 28)
                 if isLightPanelCell {
                     lightRowCount[gy] += 1
                     if gx < lightRowMinX[gy] { lightRowMinX[gy] = gx }
@@ -921,7 +937,7 @@ public struct RBTranslationChangeDetector: Sendable {
             if useMinsGlobal {
                 let prevMin = previous.minGrid[index]
                 let curMin = current.minGrid[index]
-                if min(prevMin, curMin) <= 90 && max(previous.grid[index], current.grid[index]) >= 140 {
+                if min(prevMin, curMin) <= 105 && max(previous.grid[index], current.grid[index]) >= 140 {
                     let minDelta = abs(Int(curMin) - Int(prevMin))
                     if minDelta >= 48 {
                         minInkChangedCells += 1
@@ -963,7 +979,7 @@ public struct RBTranslationChangeDetector: Sendable {
                             if useMins {
                                 let prevMin = previous.minGrid[idx]
                                 let curMin = current.minGrid[idx]
-                                if min(prevMin, curMin) <= 90 && max(previous.grid[idx], current.grid[idx]) >= 140 {
+                                if min(prevMin, curMin) <= 105 && max(previous.grid[idx], current.grid[idx]) >= 140 {
                                     delta = max(delta, (abs(Int(curMin) - Int(prevMin)) * 3) / 4)
                                 }
                             }

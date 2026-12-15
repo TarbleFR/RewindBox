@@ -1484,9 +1484,10 @@ public enum RBTranslationTextGrouper {
 
             // Step 4: materialize structured blocks preserving paragraph breaks, leading markers,
             // horizontal alignment, quality scores, menu group IDs, and source-buffer ROI boxes.
-            let hasActiveMultiLineDialogue = clusters.contains { entry in
-                guard entry.menuGroupID == nil, entry.lines.count >= 2 else { return false }
-                return clusterBoundingBox(entry.lines).width >= 0.40
+            let multiLineDialogueBoxes: [CGRect] = clusters.compactMap { entry in
+                guard entry.menuGroupID == nil, entry.lines.count >= 2 else { return nil }
+                let b = clusterBoundingBox(entry.lines)
+                return b.width >= 0.40 ? b : nil
             }
             var screenBlocks: [RBGroupedTextBlock] = []
             for clusterEntry in clusters {
@@ -1525,7 +1526,7 @@ public enum RBTranslationTextGrouper {
                     averageConfidence: avgConf,
                     screenBox: unionBox,
                     isMenuOption: clusterEntry.menuGroupID != nil,
-                    hasActiveMultiLineDialogue: hasActiveMultiLineDialogue
+                    activeMultiLineDialogueBoxes: multiLineDialogueBoxes
                 ) {
                     if isGameplayHUD(text, overlayBox: unionBox, lineCount: ordered.count, averageConfidence: avgConf) {
                         diag.rejectedHUD += 1
@@ -2433,15 +2434,21 @@ public enum RBTranslationTextGrouper {
         averageConfidence: Float,
         screenBox: CGRect,
         isMenuOption: Bool,
-        hasActiveMultiLineDialogue: Bool = false
+        activeMultiLineDialogueBoxes: [CGRect] = []
     ) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let hasCJK = trimmed.unicodeScalars.contains(where: isCJKScalar)
         let words = trimmed.split(whereSeparator: \.isWhitespace)
+        let hasActiveMultiLineDialogue = !activeMultiLineDialogueBoxes.isEmpty
+        let isSpeakerTabDirectlyAboveDialogue = activeMultiLineDialogueBoxes.contains { db in
+            let gapY = db.minY - screenBox.maxY
+            let overlapsX = screenBox.minX >= db.minX - 0.04 && screenBox.maxX <= db.maxX + 0.04
+            return gapY >= -0.02 && gapY <= 0.085 && overlapsX && averageConfidence >= 0.72
+        }
 
         // 1. Suppress isolated tiny low-confidence sprite/cloud hallucinations (e.g. "Demi-cadrati",
         //    or tiny isolated single-word "Half" / "Demi" floating over an open-sky character sprite)
-        //    without touching detected menu options ("Beginner", "Fight", "No", "Yes", "Other").
+        //    without touching detected menu options or valid speaker tabs right above a dialogue box.
         if !isMenuOption && lineCount == 1 && !hasCJK && words.count <= 2 && trimmed.count <= 14 {
             if averageConfidence < 0.48 {
                 return true
@@ -2450,7 +2457,11 @@ public enum RBTranslationTextGrouper {
             if hasSuspiciousSpritePunct && screenBox.width <= 0.12 && screenBox.height <= 0.045 && averageConfidence < 0.65 {
                 return true
             }
-            if words.count == 1 && trimmed.count <= 8 && !endsWithSentenceTerminator(trimmed) {
+            if !isSpeakerTabDirectlyAboveDialogue
+                && words.count == 1
+                && trimmed.count <= 8
+                && !endsWithSentenceTerminator(trimmed)
+            {
                 let cleanLower = trimmed.trimmingCharacters(in: CharacterSet(charactersIn: ".,!?;:'\"()[]{}")).lowercased()
                 if !preservedSingleWordUIAllowlist.contains(cleanLower) {
                     let compactMidScreen = screenBox.width <= 0.12
