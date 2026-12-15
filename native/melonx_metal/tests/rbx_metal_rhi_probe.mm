@@ -2808,20 +2808,20 @@ int main() {
     {
         std::vector<uint8_t> ringBlob(1024u * 1024u, 0x5Au);
         rbx_metal_buffer_t ringDst = 0;
-        CHECK(rbx_metal_buffer_create(dev, ringBlob.size(), RBX_METAL_STORAGE_SHARED,
+        CHECK(rbx_metal_buffer_create(dev, ringBlob.size(), RBX_METAL_STORAGE_PRIVATE,
                                       RBX_METAL_BUF_STORAGE, 0, &ringDst) == RBX_METAL_OK && ringDst != 0,
               "15 ringDst create failed");
         rbx_metal_memory_stats_t ringStartStats{};
         for (int cycle = 0; cycle < 10; ++cycle) {
-            for (int u = 0; u < 4; ++u) {
-                CHECK(rbx_metal_buffer_upload(dev, ringDst, 0, ringBlob.data(), ringBlob.size()) == RBX_METAL_OK,
+            for (int u = 0; u < 6; ++u) {
+                CHECK(rbx_metal_buffer_write(dev, ringDst, 0, ringBlob.data(), ringBlob.size()) == RBX_METAL_OK,
                       "15 upload ring overflow cycle failed");
             }
             for (int a = 0; a < 16; ++a) {
                 CHECK(rbx_metal_cmd_begin_stage_args(dev, RBX_METAL_STAGE_FRAGMENT, hdFs) == RBX_METAL_OK, "15 arg");
                 CHECK(rbx_metal_cmd_commit_stage_args(dev, RBX_METAL_STAGE_FRAGMENT) == RBX_METAL_OK, "15 commit arg");
             }
-            CHECK(rbx_metal_cmd_flush(dev) == RBX_METAL_OK, "15 flush failed");
+            CHECK(rbx_metal_cmd_flush(dev, 1) == RBX_METAL_OK, "15 flush failed");
             if (cycle == 0) {
                 CHECK(rbx_metal_get_memory_stats(dev, &ringStartStats) == RBX_METAL_OK, "15 start stats");
             }
