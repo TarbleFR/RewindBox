@@ -615,6 +615,9 @@ rbx_metal_status_t rbx_metal_archive_serialize(
             shardIdx = it->second.nextShardIndex;
         }
         if (!mtlArchive || !mtlDev) return RBX_METAL_ERR_ARCHIVE;
+        if (writeQueue) {
+            dispatch_sync(writeQueue, ^{});
+        }
 
         std::string reqPath(utf8_path);
         bool sameAsBase = (!basePath.empty() && reqPath == basePath);
