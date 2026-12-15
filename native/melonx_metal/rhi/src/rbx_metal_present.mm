@@ -174,6 +174,7 @@ rbx_metal_status_t rbx_metal_present(
             std::lock_guard<std::mutex> lock(ctx->mutex);
             rbx_metal::EndActiveEncodersLocked(ctx);
             ctx->activeCmd = nil;
+            ctx->activeCmdTextures.clear();
             return RBX_METAL_ERR_LAYER;
         }
 
@@ -279,6 +280,7 @@ rbx_metal_status_t rbx_metal_present(
             std::lock_guard<std::mutex> lock(ctx->mutex);
             if (state && state->backgrounded.load(std::memory_order_acquire)) {
                 ctx->activeCmd = nil;
+                ctx->activeCmdTextures.clear();
                 releaseSemIfHeld();
                 return RBX_METAL_ERR_LAYER;
             }
@@ -308,6 +310,7 @@ rbx_metal_status_t rbx_metal_present(
                 }
             }
             ctx->activeCmd = nil;
+            ctx->activeCmdTextures.clear();
         }
 
         if (!cmd) {

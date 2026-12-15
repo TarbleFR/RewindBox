@@ -71,6 +71,7 @@ internal sealed class MetalSampler : ISampler
         if (h != 0)
         {
             MetalRhiNative.SamplerDestroy(_device, h);
+            MetalResourceEpoch.BumpSampler();
         }
         _onDisposed?.Invoke();
     }

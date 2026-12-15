@@ -99,34 +99,101 @@ internal sealed class MetalTexture : ITexture, IDisposable
         _renderer?.PipelineImpl.EndActiveRenderPass();
 
         int levels = Math.Min(Math.Max(1, Info.Levels - srcLevel), Math.Max(1, dstTex.Info.Levels - dstLevel));
-        int layers = Math.Min(Math.Max(1, Info.GetLayers() - srcLayer), Math.Max(1, dstTex.Info.GetLayers() - dstLayer));
-        bool is3D = Info.Target == Target.Texture3D && dstTex.Info.Target == Target.Texture3D;
+        bool srcIs3D = Info.Target == Target.Texture3D;
+        bool dstIs3D = dstTex.Info.Target == Target.Texture3D;
+        bool both3D = srcIs3D && dstIs3D;
+        int srcAvailLayers = srcIs3D
+            ? Math.Max(1, (Info.Depth >> srcLevel) - srcLayer)
+            : Math.Max(1, Info.GetLayers() - srcLayer);
+        int dstAvailLayers = dstIs3D
+            ? Math.Max(1, (dstTex.Info.Depth >> dstLevel) - dstLayer)
+            : Math.Max(1, dstTex.Info.GetLayers() - dstLayer);
+        int layers = Math.Min(srcAvailLayers, dstAvailLayers);
 
-        if (Format == dstTex.Format)
+        bool compatibleBlocks = Format == dstTex.Format ||
+            (Info.BytesPerPixel > 0 &&
+             Info.BytesPerPixel == dstTex.Info.BytesPerPixel &&
+             !MetalFormatTable.IsDepthOrStencil(Format) &&
+             !MetalFormatTable.IsDepthOrStencil(dstTex.Format));
+
+        if (Info.Samples == dstTex.Info.Samples && compatibleBlocks)
+        {
+            bool rawCopyOk = true;
+            for (int lvl = 0; lvl < levels && rawCopyOk; lvl++)
+            {
+                int srcMipW = Math.Max(1, Info.Width >> (srcLevel + lvl));
+                int srcMipH = Math.Max(1, Info.Height >> (srcLevel + lvl));
+                int dstMipW = Math.Max(1, dstTex.Info.Width >> (dstLevel + lvl));
+                int dstMipH = Math.Max(1, dstTex.Info.Height >> (dstLevel + lvl));
+
+                int w;
+                int h;
+                if (Info.IsCompressed && !dstTex.Info.IsCompressed)
+                {
+                    int bw = Math.Max(1, Info.BlockWidth);
+                    int bh = Math.Max(1, Info.BlockHeight);
+                    w = Math.Min(srcMipW, dstMipW * bw);
+                    h = Math.Min(srcMipH, dstMipH * bh);
+                }
+                else if (!Info.IsCompressed && dstTex.Info.IsCompressed)
+                {
+                    int bw = Math.Max(1, dstTex.Info.BlockWidth);
+                    int bh = Math.Max(1, dstTex.Info.BlockHeight);
+                    int dstBlocksW = (dstMipW + bw - 1) / bw;
+                    int dstBlocksH = (dstMipH + bh - 1) / bh;
+                    w = Math.Min(srcMipW, dstBlocksW);
+                    h = Math.Min(srcMipH, dstBlocksH);
+                }
+                else
+                {
+                    w = Math.Min(srcMipW, dstMipW);
+                    h = Math.Min(srcMipH, dstMipH);
+                }
+
+                int d = both3D
+                    ? Math.Max(1, Math.Min((Info.Depth >> (srcLevel + lvl)) - (lvl == 0 ? srcLayer : 0),
+                                           (dstTex.Info.Depth >> (dstLevel + lvl)) - (lvl == 0 ? dstLayer : 0)))
+                    : 1;
+                int layerIter = both3D ? 1 : layers;
+                for (int lyr = 0; lyr < layerIter; lyr++)
+                {
+                    uint sSlice = (uint)(srcIs3D ? 0 : srcLayer + lyr);
+                    uint sZ = (uint)(srcIs3D ? (lvl == 0 ? srcLayer + lyr : 0) : 0);
+                    uint dSlice = (uint)(dstIs3D ? 0 : dstLayer + lyr);
+                    uint dZ = (uint)(dstIs3D ? (lvl == 0 ? dstLayer + lyr : 0) : 0);
+                    int st = MetalRhiNative.TextureCopy(
+                        _device,
+                        srcH, sSlice, (uint)(srcLevel + lvl), 0, 0, sZ,
+                        dstH, dSlice, (uint)(dstLevel + lvl), 0, 0, dZ,
+                        (uint)w, (uint)h, (uint)d);
+                    if (st != (int)RbxMetalStatus.Ok)
+                    {
+                        rawCopyOk = false;
+                        break;
+                    }
+                }
+            }
+            if (rawCopyOk)
+            {
+                return;
+            }
+        }
+
+        if (!srcIs3D && !dstIs3D)
         {
             for (int lvl = 0; lvl < levels; lvl++)
             {
-                int w = Math.Max(1, Math.Min(Info.Width >> (srcLevel + lvl), dstTex.Info.Width >> (dstLevel + lvl)));
-                int h = Math.Max(1, Math.Min(Info.Height >> (srcLevel + lvl), dstTex.Info.Height >> (dstLevel + lvl)));
-                int d = is3D ? Math.Max(1, Math.Min(Info.Depth >> (srcLevel + lvl), dstTex.Info.Depth >> (dstLevel + lvl))) : 1;
-                int layerIter = is3D ? 1 : layers;
-                for (int lyr = 0; lyr < layerIter; lyr++)
+                for (int lyr = 0; lyr < layers; lyr++)
                 {
-                    MetalRhiNative.TextureCopy(
+                    MetalRhiNative.TextureBlitScaled(
                         _device,
-                        srcH, (uint)(is3D ? 0 : srcLayer + lyr), (uint)(srcLevel + lvl), 0, 0, 0,
-                        dstH, (uint)(is3D ? 0 : dstLayer + lyr), (uint)(dstLevel + lvl), 0, 0, 0,
-                        (uint)w, (uint)h, (uint)d);
+                        srcH, (uint)(srcLayer + lyr), (uint)(srcLevel + lvl),
+                        0f, 0f, 1f, 1f,
+                        dstH, (uint)(dstLayer + lyr), (uint)(dstLevel + lvl),
+                        0f, 0f, 1f, 1f,
+                        linearFilter: 0);
                 }
             }
-        }
-        else
-        {
-            CopyTo(
-                destination,
-                new Extents2D(0, 0, Width, Height),
-                new Extents2D(0, 0, dstTex.Width, dstTex.Height),
-                linearFilter: false);
         }
     }
 
@@ -176,6 +243,12 @@ internal sealed class MetalTexture : ITexture, IDisposable
         {
             viewFmt = RbxMetalPixelFormat.X32S8;
         }
+        SwizzleComponent swizzleR = info.SwizzleR;
+        SwizzleComponent swizzleG = info.SwizzleG;
+        SwizzleComponent swizzleB = info.SwizzleB;
+        SwizzleComponent swizzleA = info.SwizzleA;
+        MetalFormatTable.ApplyPackedFormatSwizzle(info.Format, ref swizzleR, ref swizzleG, ref swizzleB, ref swizzleA);
+
         var viewDesc = new RbxMetalTextureViewDesc
         {
             SourceTexture = srcH,
@@ -187,10 +260,10 @@ internal sealed class MetalTexture : ITexture, IDisposable
             LayerCount = (uint)Math.Max(1, info.GetLayers()),
             Swizzle = new RbxMetalSwizzle
             {
-                R = MetalFormatTable.ToSwizzle(info.SwizzleR),
-                G = MetalFormatTable.ToSwizzle(info.SwizzleG),
-                B = MetalFormatTable.ToSwizzle(info.SwizzleB),
-                A = MetalFormatTable.ToSwizzle(info.SwizzleA),
+                R = MetalFormatTable.ToSwizzle(swizzleR),
+                G = MetalFormatTable.ToSwizzle(swizzleG),
+                B = MetalFormatTable.ToSwizzle(swizzleB),
+                A = MetalFormatTable.ToSwizzle(swizzleA),
             },
         };
 
@@ -249,14 +322,11 @@ internal sealed class MetalTexture : ITexture, IDisposable
         }
 
         int totalBytes = 0;
-        for (int layer = 0; layer < layers; layer++)
+        for (int level = 0; level < levels; level++)
         {
-            for (int level = 0; level < levels; level++)
-            {
-                int d = is3D ? Math.Max(1, Info.Depth >> level) : 1;
-                int sliceSize = Math.Max(4, Info.GetMipSize2D(level));
-                totalBytes += sliceSize * d;
-            }
+            int d = is3D ? Math.Max(1, Info.Depth >> level) : 1;
+            int sliceSize = Math.Max(4, Info.GetMipSize2D(level));
+            totalBytes += layers * sliceSize * d;
         }
         totalBytes = Math.Max(4, totalBytes);
 
@@ -266,15 +336,15 @@ internal sealed class MetalTexture : ITexture, IDisposable
         if (!IsMemoryless)
         {
             int offset = 0;
-            for (int layer = 0; layer < layers; layer++)
+            for (int level = 0; level < levels; level++)
             {
-                for (int level = 0; level < levels; level++)
+                uint w = (uint)Math.Max(1, Info.Width >> level);
+                uint hPx = (uint)Math.Max(1, Info.Height >> level);
+                int d = is3D ? Math.Max(1, Info.Depth >> level) : 1;
+                uint bpr = (uint)Math.Max(4, Info.GetMipStride(level));
+                int sliceSize = Math.Max(4, Info.GetMipSize2D(level));
+                for (int layer = 0; layer < layers; layer++)
                 {
-                    uint w = (uint)Math.Max(1, Info.Width >> level);
-                    uint hPx = (uint)Math.Max(1, Info.Height >> level);
-                    int d = is3D ? Math.Max(1, Info.Depth >> level) : 1;
-                    uint bpr = (uint)Math.Max(4, Info.GetMipStride(level));
-                    int sliceSize = Math.Max(4, Info.GetMipSize2D(level));
                     for (int z = 0; z < d; z++)
                     {
                         if (offset + sliceSize > totalBytes) break;
@@ -334,22 +404,23 @@ internal sealed class MetalTexture : ITexture, IDisposable
         {
             if (IsMemoryless || NativeHandle == 0 || data.Length == 0) return;
             int offset = 0;
+            bool is3D = Info.Target == Target.Texture3D;
             int layers = Math.Max(1, Info.GetLayers());
             int levels = Math.Max(1, Info.Levels);
-            for (int layer = 0; layer < layers; layer++)
+            for (int level = 0; level < levels; level++)
             {
-                for (int level = 0; level < levels; level++)
-                {
-                    int w = Math.Max(1, Info.Width >> level);
-                    int h = Math.Max(1, Info.Height >> level);
-                    int d = Info.Target == Target.Texture3D ? Math.Max(1, Info.Depth >> level) : 1;
-                    int bpr = Info.Width > 0 ? Info.GetMipStride(level) : w * 4;
-                    int sliceSize = Info.Width > 0 ? Info.GetMipSize2D(level) : bpr * h;
+                int w = Math.Max(1, Info.Width >> level);
+                int h = Math.Max(1, Info.Height >> level);
+                int d = is3D ? Math.Max(1, Info.Depth >> level) : 1;
+                int bpr = Info.Width > 0 ? Info.GetMipStride(level) : w * 4;
+                int sliceSize = Info.Width > 0 ? Info.GetMipSize2D(level) : bpr * h;
 
+                for (int layer = 0; layer < layers; layer++)
+                {
                     int chunk = sliceSize * d;
                     if (offset + chunk > data.Length) chunk = data.Length - offset;
                     if (chunk <= 0) return;
-                    SetRegionSpan(data.Span.Slice(offset, chunk), layer, level, 0, 0, 0, w, h, d, bpr, sliceSize);
+                    SetRegionSpan(data.Span.Slice(offset, chunk), is3D ? 0 : layer, level, 0, 0, 0, w, h, d, bpr, sliceSize);
                     offset += chunk;
                 }
             }
@@ -365,12 +436,20 @@ internal sealed class MetalTexture : ITexture, IDisposable
         try
         {
             if (IsMemoryless || NativeHandle == 0 || data.Length == 0) return;
+            bool is3D = Info.Target == Target.Texture3D;
             int w = Math.Max(1, Info.Width >> level);
             int h = Math.Max(1, Info.Height >> level);
-            int d = Info.Target == Target.Texture3D ? Math.Max(1, Info.Depth >> level) : 1;
             int bpr = Info.Width > 0 ? Info.GetMipStride(level) : w * 4;
             int bpi = Info.Width > 0 ? Info.GetMipSize2D(level) : bpr * h;
-            SetRegionSpan(data.Span, layer, level, 0, 0, 0, w, h, d, bpr, bpi);
+            int d = 1;
+            if (is3D)
+            {
+                int mipD = Math.Max(1, Info.Depth >> level);
+                int availD = Math.Max(1, mipD - Math.Max(0, layer));
+                int dataSlices = bpi > 0 ? Math.Max(1, data.Length / bpi) : 1;
+                d = Math.Min(availD, dataSlices);
+            }
+            SetRegionSpan(data.Span, is3D ? 0 : layer, level, 0, 0, is3D ? Math.Max(0, layer) : 0, w, h, d, bpr, bpi);
         }
         finally
         {
@@ -383,6 +462,7 @@ internal sealed class MetalTexture : ITexture, IDisposable
         try
         {
             if (IsMemoryless || NativeHandle == 0 || data.Length == 0) return;
+            bool is3D = Info.Target == Target.Texture3D;
             int w = Math.Max(1, region.Width);
             int h = Math.Max(1, region.Height);
             int bpp = Info.BytesPerPixel > 0 ? Info.BytesPerPixel : 4;
@@ -393,7 +473,7 @@ internal sealed class MetalTexture : ITexture, IDisposable
             {
                 bpr = Math.Max(1, data.Length / rows);
             }
-            SetRegionSpan(data.Span, layer, level, region.X, region.Y, 0, w, h, 1, bpr, data.Length);
+            SetRegionSpan(data.Span, is3D ? 0 : layer, level, region.X, region.Y, is3D ? Math.Max(0, layer) : 0, w, h, 1, bpr, data.Length);
         }
         finally
         {
@@ -464,6 +544,10 @@ internal sealed class MetalTexture : ITexture, IDisposable
         if (backingHandle != 0)
         {
             MetalRhiNative.TextureDestroy(_device, backingHandle);
+        }
+        if (handle != 0 || backingHandle != 0)
+        {
+            MetalResourceEpoch.BumpTexture();
         }
     }
 }
@@ -563,6 +647,7 @@ internal sealed class MetalTextureBuffer : ITexture, IDisposable
         if (old != 0)
         {
             MetalRhiNative.TextureDestroy(_device, old);
+            MetalResourceEpoch.BumpTexture();
         }
 
         _bufferHandle = buffer.Handle;
@@ -586,6 +671,7 @@ internal sealed class MetalTextureBuffer : ITexture, IDisposable
                 out ulong newTex) == (int)RbxMetalStatus.Ok)
         {
             _textureHandle = newTex;
+            MetalResourceEpoch.BumpTexture();
         }
     }
 
@@ -602,6 +688,7 @@ internal sealed class MetalTextureBuffer : ITexture, IDisposable
         if (h != 0)
         {
             MetalRhiNative.TextureDestroy(_device, h);
+            MetalResourceEpoch.BumpTexture();
         }
     }
 }

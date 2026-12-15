@@ -7,6 +7,18 @@ using Ryujinx.Graphics.GAL;
 
 namespace Ryujinx.Library.Metal;
 
+internal static class MetalResourceEpoch
+{
+    private static long _textureEpoch = 1;
+    private static long _samplerEpoch = 1;
+
+    public static long TextureEpoch => Volatile.Read(ref _textureEpoch);
+    public static long SamplerEpoch => Volatile.Read(ref _samplerEpoch);
+
+    public static void BumpTexture() => Interlocked.Increment(ref _textureEpoch);
+    public static void BumpSampler() => Interlocked.Increment(ref _samplerEpoch);
+}
+
 internal sealed class MetalTextureArray : ITextureArray, IArrayRangeWriter<ITexture>, IArrayRangeWriter<ISampler>
 {
     private const int MaxPageEntries = 1024;
@@ -28,9 +40,13 @@ internal sealed class MetalTextureArray : ITextureArray, IArrayRangeWriter<IText
     private int _dirtySampStart = int.MaxValue;
     private int _dirtySampEnd = -1;
     private bool _disposed;
+    private long _checkedTextureEpoch = -1;
+    private long _checkedSamplerEpoch = -1;
+    private long _mutationVersion = 1;
 
     public bool IsBuffer => _isBuffer;
     public int Length => _size;
+    public long MutationVersion => Volatile.Read(ref _mutationVersion);
 
     public MetalTextureArray(ulong device, int size, bool isBuffer)
     {
@@ -90,6 +106,7 @@ internal sealed class MetalTextureArray : ITextureArray, IArrayRangeWriter<IText
             _dirtySampStart = Math.Min(_dirtySampStart, index);
             _dirtySampEnd = Math.Max(_dirtySampEnd, index + count);
             _dirty = true;
+            Interlocked.Increment(ref _mutationVersion);
         }
     }
 
@@ -119,6 +136,7 @@ internal sealed class MetalTextureArray : ITextureArray, IArrayRangeWriter<IText
             _dirtyTexStart = Math.Min(_dirtyTexStart, index);
             _dirtyTexEnd = Math.Max(_dirtyTexEnd, index + count);
             _dirty = true;
+            Interlocked.Increment(ref _mutationVersion);
         }
     }
 
@@ -160,30 +178,48 @@ internal sealed class MetalTextureArray : ITextureArray, IArrayRangeWriter<IText
         {
             if (_disposed || _nativeHandle == 0) return 0;
 
-            // Detect released/recreated textures or samplers even if SetRange wasn't called again (prevents freed GPU ResourceID UAF).
-            for (int i = 0; i < _size; i++)
+            long curTexEpoch = MetalResourceEpoch.TextureEpoch;
+            long curSampEpoch = MetalResourceEpoch.SamplerEpoch;
+            bool checkTex = curTexEpoch != _checkedTextureEpoch;
+            bool checkSamp = !_isBuffer && _samplers != null && curSampEpoch != _checkedSamplerEpoch;
+            if (checkTex || checkSamp)
             {
-                ITexture tex = _textures[i];
-                if (tex != null)
+                bool staleDetected = false;
+                for (int i = 0; i < _size; i++)
                 {
-                    ulong cur = GetTextureNativeHandle(tex);
-                    if (cur != _textureHandles[i])
+                    if (checkTex)
                     {
-                        _dirtyTexStart = Math.Min(_dirtyTexStart, i);
-                        _dirtyTexEnd = Math.Max(_dirtyTexEnd, i + 1);
-                        _dirty = true;
+                        ITexture tex = _textures[i];
+                        if (tex != null)
+                        {
+                            ulong cur = GetTextureNativeHandle(tex);
+                            if (cur != _textureHandles[i])
+                            {
+                                _dirtyTexStart = Math.Min(_dirtyTexStart, i);
+                                _dirtyTexEnd = Math.Max(_dirtyTexEnd, i + 1);
+                                _dirty = true;
+                                staleDetected = true;
+                            }
+                        }
+                    }
+                    if (checkSamp)
+                    {
+                        MetalSampler samp = _samplers[i];
+                        if (samp != null && samp.NativeHandle != _samplerHandles[i])
+                        {
+                            _dirtySampStart = Math.Min(_dirtySampStart, i);
+                            _dirtySampEnd = Math.Max(_dirtySampEnd, i + 1);
+                            _dirty = true;
+                            staleDetected = true;
+                        }
                     }
                 }
-                if (!_isBuffer && _samplers != null)
+                if (staleDetected)
                 {
-                    MetalSampler samp = _samplers[i];
-                    if (samp != null && samp.NativeHandle != _samplerHandles[i])
-                    {
-                        _dirtySampStart = Math.Min(_dirtySampStart, i);
-                        _dirtySampEnd = Math.Max(_dirtySampEnd, i + 1);
-                        _dirty = true;
-                    }
+                    Interlocked.Increment(ref _mutationVersion);
                 }
+                _checkedTextureEpoch = curTexEpoch;
+                if (!_isBuffer) _checkedSamplerEpoch = curSampEpoch;
             }
 
             if (_dirty)
@@ -253,6 +289,7 @@ internal sealed class MetalTextureArray : ITextureArray, IArrayRangeWriter<IText
         {
             if (_disposed) return;
             _disposed = true;
+            Interlocked.Increment(ref _mutationVersion);
             if (_trackedLarge)
             {
                 Interlocked.Decrement(ref TextureArrayInventory.LargeBackendArrays);
@@ -288,9 +325,12 @@ internal sealed class MetalImageArray : IImageArray, IArrayRangeWriter<ITexture>
     private int _dirtyStart = int.MaxValue;
     private int _dirtyEnd = -1;
     private bool _disposed;
+    private long _checkedTextureEpoch = -1;
+    private long _mutationVersion = 1;
 
     public bool IsBuffer => _isBuffer;
     public int Length => _size;
+    public long MutationVersion => Volatile.Read(ref _mutationVersion);
 
     public MetalImageArray(ulong device, int size, bool isBuffer)
     {
@@ -346,6 +386,7 @@ internal sealed class MetalImageArray : IImageArray, IArrayRangeWriter<ITexture>
             _dirtyStart = Math.Min(_dirtyStart, index);
             _dirtyEnd = Math.Max(_dirtyEnd, index + count);
             _dirty = true;
+            Interlocked.Increment(ref _mutationVersion);
         }
     }
 
@@ -372,20 +413,31 @@ internal sealed class MetalImageArray : IImageArray, IArrayRangeWriter<ITexture>
         {
             if (_disposed || _nativeHandle == 0) return 0;
 
-            for (int i = 0; i < _size; i++)
+            long curTexEpoch = MetalResourceEpoch.TextureEpoch;
+            if (curTexEpoch != _checkedTextureEpoch)
             {
-                ITexture tex = _images[i];
-                if (tex != null)
+                bool staleDetected = false;
+                for (int i = 0; i < _size; i++)
                 {
-                    ulong cur = tex is MetalTexture mt ? mt.NativeHandle :
-                                (tex is MetalTextureBuffer mtb ? mtb.NativeHandle : 0ul);
-                    if (cur != _imageHandles[i])
+                    ITexture tex = _images[i];
+                    if (tex != null)
                     {
-                        _dirtyStart = Math.Min(_dirtyStart, i);
-                        _dirtyEnd = Math.Max(_dirtyEnd, i + 1);
-                        _dirty = true;
+                        ulong cur = tex is MetalTexture mt ? mt.NativeHandle :
+                                    (tex is MetalTextureBuffer mtb ? mtb.NativeHandle : 0ul);
+                        if (cur != _imageHandles[i])
+                        {
+                            _dirtyStart = Math.Min(_dirtyStart, i);
+                            _dirtyEnd = Math.Max(_dirtyEnd, i + 1);
+                            _dirty = true;
+                            staleDetected = true;
+                        }
                     }
                 }
+                if (staleDetected)
+                {
+                    Interlocked.Increment(ref _mutationVersion);
+                }
+                _checkedTextureEpoch = curTexEpoch;
             }
 
             if (_dirty && _dirtyEnd > _dirtyStart)
@@ -428,6 +480,7 @@ internal sealed class MetalImageArray : IImageArray, IArrayRangeWriter<ITexture>
         {
             if (_disposed) return;
             _disposed = true;
+            Interlocked.Increment(ref _mutationVersion);
             if (_trackedLarge)
             {
                 Interlocked.Decrement(ref TextureArrayInventory.LargeBackendArrays);

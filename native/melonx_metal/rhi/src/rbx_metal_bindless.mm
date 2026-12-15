@@ -192,34 +192,24 @@ rbx_metal_status_t rbx_metal_resource_array_set_textures(
         return RBX_METAL_ERR_INVALID_ARG;
     }
 
-    rec.hasTextures = 1u;
-    if (!rec.isImage && rec.hasSamplers && !rec.combinedArgBuffer) {
-        uint64_t cBytes = static_cast<uint64_t>(rec.count) * 2ull * sizeof(uint64_t);
-        rec.combinedArgBuffer = [ctx->device newBufferWithLength:static_cast<NSUInteger>(cBytes)
-                                                        options:MTLResourceStorageModeShared];
-        if (rec.combinedArgBuffer) {
-            uint64_t *cw = static_cast<uint64_t *>([rec.combinedArgBuffer contents]);
-            for (uint32_t k = 0; k < rec.count; ++k) {
-                cw[k] = rec.textureResourceIds[k];
-                cw[rec.count + k] = rec.samplerResourceIds[k];
-            }
-            rbx_metal::TrackResidencyResourceLocked(ctx, rec.combinedArgBuffer);
-            rec.bufferBytes += cBytes;
-            ctx->argumentBuffersBytes += cBytes;
-        }
-    }
+    uint64_t oldVersion = rec.dataVersion;
+    rec.dataVersion++;
+
     id<MTLTexture> dummyTex = rec.isBuffer
         ? (ctx->dummyTexBuffer ? ctx->dummyTexBuffer : ctx->dummyTexture)
         : ctx->dummyTexture;
     uint64_t dummyId = ResourceIdToU64([dummyTex gpuResourceID]);
     uint64_t *texWords = static_cast<uint64_t *>([rec.texArgBuffer contents]);
-    uint64_t *combWords = rec.combinedArgBuffer ? static_cast<uint64_t *>([rec.combinedArgBuffer contents]) : nullptr;
+    bool syncCombined = (rec.combinedArgBuffer != nil) && (rec.combinedVersion == oldVersion);
+    uint64_t *combWords = syncCombined ? static_cast<uint64_t *>([rec.combinedArgBuffer contents]) : nullptr;
 
+    bool anyNonNullTex = false;
     for (uint32_t i = 0; i < count; ++i) {
         rbx_metal_texture_t h = textures[i];
         uint64_t rid = dummyId;
         id<MTLResource> slotRes = nil;
         if (h != 0u) {
+            anyNonNullTex = true;
             auto tit = ctx->textures.find(h);
             if (tit != ctx->textures.end() && tit->second.effectiveStorage != RBX_METAL_STORAGE_MEMORYLESS) {
                 tit->second.inBindlessArray = 1u;
@@ -251,6 +241,12 @@ rbx_metal_status_t rbx_metal_resource_array_set_textures(
         texWords[start_index + i] = rid;
         if (combWords) combWords[start_index + i] = rid;
     }
+    if (anyNonNullTex) {
+        rec.hasTextures = 1u;
+    }
+    if (syncCombined) {
+        rec.combinedVersion = rec.dataVersion;
+    }
     return RBX_METAL_OK;
 }
 
@@ -272,37 +268,36 @@ rbx_metal_status_t rbx_metal_resource_array_set_samplers(
         return RBX_METAL_ERR_INVALID_ARG;
     }
 
+    uint64_t oldVersion = rec.dataVersion;
+    rec.dataVersion++;
+
+    bool anyNonNullSamp = false;
+    for (uint32_t i = 0; i < count; ++i) {
+        if (samplers[i] != 0u) {
+            anyNonNullSamp = true;
+            break;
+        }
+    }
+
     uint64_t dummyId = ResourceIdToU64([ctx->dummySampler gpuResourceID]);
-    if (!rec.sampArgBuffer) {
+    if (!rec.sampArgBuffer && anyNonNullSamp) {
         uint64_t sBytes = static_cast<uint64_t>(rec.count) * sizeof(uint64_t);
         rec.sampArgBuffer = [ctx->device newBufferWithLength:static_cast<NSUInteger>(sBytes)
                                                     options:MTLResourceStorageModeShared];
         if (!rec.sampArgBuffer) return RBX_METAL_ERR_OOM;
         uint64_t *sw = static_cast<uint64_t *>([rec.sampArgBuffer contents]);
-        for (uint32_t k = 0; k < rec.count; ++k) sw[k] = dummyId;
+        for (uint32_t k = 0; k < rec.count; ++k) sw[k] = rec.samplerResourceIds[k];
         rbx_metal::TrackResidencyResourceLocked(ctx, rec.sampArgBuffer);
         rec.bufferBytes += sBytes;
         ctx->argumentBuffersBytes += sBytes;
     }
-    if (rec.hasTextures && !rec.combinedArgBuffer) {
-        uint64_t cBytes = static_cast<uint64_t>(rec.count) * 2ull * sizeof(uint64_t);
-        rec.combinedArgBuffer = [ctx->device newBufferWithLength:static_cast<NSUInteger>(cBytes)
-                                                        options:MTLResourceStorageModeShared];
-        if (rec.combinedArgBuffer) {
-            uint64_t *cw = static_cast<uint64_t *>([rec.combinedArgBuffer contents]);
-            for (uint32_t k = 0; k < rec.count; ++k) {
-                cw[k] = rec.textureResourceIds[k];
-                cw[rec.count + k] = rec.samplerResourceIds[k];
-            }
-            rbx_metal::TrackResidencyResourceLocked(ctx, rec.combinedArgBuffer);
-            rec.bufferBytes += cBytes;
-            ctx->argumentBuffersBytes += cBytes;
-        }
-    }
 
-    rec.hasSamplers = 1u;
-    uint64_t *sampWords = static_cast<uint64_t *>([rec.sampArgBuffer contents]);
-    uint64_t *combWords = rec.combinedArgBuffer ? static_cast<uint64_t *>([rec.combinedArgBuffer contents]) : nullptr;
+    if (anyNonNullSamp) {
+        rec.hasSamplers = 1u;
+    }
+    uint64_t *sampWords = rec.sampArgBuffer ? static_cast<uint64_t *>([rec.sampArgBuffer contents]) : nullptr;
+    bool syncCombined = (rec.combinedArgBuffer != nil) && (rec.combinedVersion == oldVersion);
+    uint64_t *combWords = syncCombined ? static_cast<uint64_t *>([rec.combinedArgBuffer contents]) : nullptr;
 
     for (uint32_t i = 0; i < count; ++i) {
         rbx_metal_sampler_t h = samplers[i];
@@ -314,8 +309,11 @@ rbx_metal_status_t rbx_metal_resource_array_set_samplers(
             }
         }
         rec.samplerResourceIds[start_index + i] = rid;
-        sampWords[start_index + i] = rid;
+        if (sampWords) sampWords[start_index + i] = rid;
         if (combWords) combWords[rec.count + start_index + i] = rid;
+    }
+    if (syncCombined) {
+        rec.combinedVersion = rec.dataVersion;
     }
     return RBX_METAL_OK;
 }
@@ -341,10 +339,10 @@ void rbx_metal_resource_array_destroy(
         rbx_metal::UntrackResidencyResourceLocked(ctx, it->second.combinedArgBuffer, [it->second.combinedArgBuffer length]);
         rbx_metal::DeferObjectRetirementLocked(ctx, it->second.combinedArgBuffer);
     }
-    for (id<MTLBuffer> sb : it->second.combinedStridedBuffers) {
-        if (sb) {
-            rbx_metal::UntrackResidencyResourceLocked(ctx, sb, [sb length]);
-            rbx_metal::DeferObjectRetirementLocked(ctx, sb);
+    for (const auto &sb : it->second.combinedStridedBuffers) {
+        if (sb.buffer) {
+            rbx_metal::UntrackResidencyResourceLocked(ctx, sb.buffer, [sb.buffer length]);
+            rbx_metal::DeferObjectRetirementLocked(ctx, sb.buffer);
         }
     }
     ctx->argumentBuffersBytes -= std::min(ctx->argumentBuffersBytes, it->second.bufferBytes);

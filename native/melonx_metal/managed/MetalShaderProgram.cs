@@ -558,6 +558,7 @@ internal sealed class MetalProgram : IProgram
 
     public bool CanBindWhileIncomplete => !_isCompute;
     public bool IsCompute => _isCompute;
+    internal bool IsDisposed => Volatile.Read(ref _disposed) != 0;
     public uint FirstVbSlot => _vertexVariantFirstVbSlots[0];
     public ulong VertexShaderHandle => Volatile.Read(ref _vertexVariantHandles[0]);
     public ulong FragmentShaderHandle => Volatile.Read(ref _fragmentShaderHandle);
@@ -943,6 +944,7 @@ internal sealed class MetalProgram : IProgram
             }
             if (_graphicsPipelines.TryGetValue(key, out existing))
             {
+                if (Volatile.Read(ref _disposed) != 0) return 0;
                 return existing;
             }
 
@@ -979,6 +981,17 @@ internal sealed class MetalProgram : IProgram
                 }
             }
             return 0;
+        }
+    }
+
+    internal void InvalidatePipelineHandle(in GraphicsPipelineKey key, ulong badHandle)
+    {
+        lock (_compileSync)
+        {
+            if (_graphicsPipelines.TryGetValue(key, out ulong existing) && existing == badHandle)
+            {
+                _graphicsPipelines.TryRemove(key, out _);
+            }
         }
     }
 

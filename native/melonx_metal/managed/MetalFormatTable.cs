@@ -56,8 +56,8 @@ internal static class MetalFormatTable
         Format.R11G11B10Float => RbxMetalPixelFormat.R11G11B10Float,
         Format.R9G9B9E5Float => RbxMetalPixelFormat.Rgb9E5Float,
         Format.R5G6B5Unorm or Format.B5G6R5Unorm => RbxMetalPixelFormat.B5G6R5Unorm,
-        Format.R5G5B5X1Unorm or Format.R5G5B5A1Unorm => RbxMetalPixelFormat.A1Bgr5Unorm,
-        Format.B5G5R5A1Unorm or Format.A1B5G5R5Unorm => RbxMetalPixelFormat.Bgr5A1Unorm,
+        Format.R5G5B5X1Unorm or Format.R5G5B5A1Unorm or Format.B5G5R5A1Unorm => RbxMetalPixelFormat.Bgr5A1Unorm,
+        Format.A1B5G5R5Unorm => RbxMetalPixelFormat.A1Bgr5Unorm,
         Format.R4G4B4A4Unorm => RbxMetalPixelFormat.Abgr4Unorm,
         Format.S8Uint => RbxMetalPixelFormat.S8Uint,
         Format.D16Unorm => RbxMetalPixelFormat.D16Unorm,
@@ -135,7 +135,7 @@ internal static class MetalFormatTable
         Format.R8G8B8Snorm => RbxMetalVertexFormat.Char3Norm,
         Format.R8G8B8A8Uint => RbxMetalVertexFormat.UChar4,
         Format.R8G8B8A8Sint => RbxMetalVertexFormat.Char4,
-        Format.R8G8B8A8Unorm => RbxMetalVertexFormat.UChar4Norm,
+        Format.R8G8B8A8Unorm or Format.R8G8B8A8Srgb => RbxMetalVertexFormat.UChar4Norm,
         Format.R8G8B8A8Snorm => RbxMetalVertexFormat.Char4Norm,
         Format.R16Uint => RbxMetalVertexFormat.UShort,
         Format.R16Sint => RbxMetalVertexFormat.Short,
@@ -169,9 +169,10 @@ internal static class MetalFormatTable
         Format.R32G32B32Sint => RbxMetalVertexFormat.Int3,
         Format.R32G32B32A32Uint => RbxMetalVertexFormat.UInt4,
         Format.R32G32B32A32Sint => RbxMetalVertexFormat.Int4,
-        Format.R10G10B10A2Unorm => RbxMetalVertexFormat.UInt1010102Norm,
+        Format.R10G10B10A2Unorm or Format.B10G10R10A2Unorm => RbxMetalVertexFormat.UInt1010102Norm,
         Format.R10G10B10A2Snorm => RbxMetalVertexFormat.Int1010102Norm,
-        Format.B8G8R8A8Unorm => RbxMetalVertexFormat.Bgra8Norm,
+        Format.R10G10B10A2Uint => RbxMetalVertexFormat.UInt,
+        Format.B8G8R8A8Unorm or Format.B8G8R8A8Srgb => RbxMetalVertexFormat.Bgra8Norm,
         _ => RbxMetalVertexFormat.Float4,
     };
 
@@ -200,6 +201,49 @@ internal static class MetalFormatTable
         SwizzleComponent.Alpha => 5,
         _ => 2,
     };
+
+    /// <summary>
+    /// Compensates channel bit-order differences between Switch/NVN 16-bit packed formats
+    /// and the closest Metal packed pixel format (matching Ryujinx Vulkan TextureView swizzle rules).
+    /// </summary>
+    public static void ApplyPackedFormatSwizzle(
+        Format format,
+        ref SwizzleComponent r,
+        ref SwizzleComponent g,
+        ref SwizzleComponent b,
+        ref SwizzleComponent a)
+    {
+        static SwizzleComponent SwapRB(SwizzleComponent c) => c switch
+        {
+            SwizzleComponent.Red => SwizzleComponent.Blue,
+            SwizzleComponent.Blue => SwizzleComponent.Red,
+            _ => c,
+        };
+
+        static SwizzleComponent ReverseRgba(SwizzleComponent c) => c switch
+        {
+            SwizzleComponent.Red => SwizzleComponent.Alpha,
+            SwizzleComponent.Green => SwizzleComponent.Blue,
+            SwizzleComponent.Blue => SwizzleComponent.Green,
+            SwizzleComponent.Alpha => SwizzleComponent.Red,
+            _ => c,
+        };
+
+        if (format is Format.R5G5B5A1Unorm or Format.R5G5B5X1Unorm or Format.R5G6B5Unorm)
+        {
+            r = SwapRB(r);
+            g = SwapRB(g);
+            b = SwapRB(b);
+            a = SwapRB(a);
+        }
+        else if (format is Format.R4G4B4A4Unorm or Format.A1B5G5R5Unorm)
+        {
+            r = ReverseRgba(r);
+            g = ReverseRgba(g);
+            b = ReverseRgba(b);
+            a = ReverseRgba(a);
+        }
+    }
 
     public static bool IsDepthOrStencil(RbxMetalPixelFormat format) =>
         (format >= RbxMetalPixelFormat.D16Unorm && format <= RbxMetalPixelFormat.D32FloatS8) ||

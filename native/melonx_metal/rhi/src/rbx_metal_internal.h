@@ -122,6 +122,8 @@ struct ShaderRecord {
     std::vector<rbx_metal_shader_binding_t> bindings;
     uint32_t setArgBufSlot[8]{ UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX };
     uint32_t setBufferSizesArgId[4]{ UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX };
+    uint8_t extraSetKind[4]{ 0u, 0u, 0u, 0u }; // 0=unused, 1=texture-only, 2=sampler-only, 3=combined(tex+samp), 4=image
+    uint32_t extraSetSamplerOffset[4]{ 0u, 0u, 0u, 0u };
     id<MTLArgumentEncoder> setArgEncoders[4]{ nil, nil, nil, nil };
     uint64_t setArgEncodedLength[4]{ 0, 0, 0, 0 };
     uint64_t setArgAlignment[4]{ 256, 256, 256, 256 };
@@ -145,6 +147,8 @@ struct CompiledShaderCacheEntry {
     std::vector<rbx_metal_shader_binding_t> bindings;
     uint32_t setArgBufSlot[8]{ UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX };
     uint32_t setBufferSizesArgId[4]{ UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX };
+    uint8_t extraSetKind[4]{ 0u, 0u, 0u, 0u };
+    uint32_t extraSetSamplerOffset[4]{ 0u, 0u, 0u, 0u };
     std::vector<ArgSlotDefault> setDefaults[4];
     std::vector<ArgDescriptorItem> setArgDescs[4];
     uint64_t spirvHashHi = 0;
@@ -195,17 +199,25 @@ struct PipelineRecord {
     uint32_t requiredComputeBufMask = 0u;
 };
 
+struct StridedCombinedBuffer {
+    uint32_t stride = 0u;
+    uint64_t version = 0u;
+    id<MTLBuffer> buffer = nil;
+};
+
 struct ResourceArrayRecord {
     id<MTLBuffer> texArgBuffer = nil;
     id<MTLBuffer> sampArgBuffer = nil;
     id<MTLBuffer> combinedArgBuffer = nil;
-    std::vector<id<MTLBuffer>> combinedStridedBuffers;
+    std::vector<StridedCombinedBuffer> combinedStridedBuffers;
     uint32_t count = 0;
     uint8_t isImage = 0;
     uint8_t isBuffer = 0;
     uint8_t hasTextures = 0;
     uint8_t hasSamplers = 0;
     uint64_t bufferBytes = 0;
+    uint64_t dataVersion = 1u;
+    uint64_t combinedVersion = 0u;
     std::vector<id<MTLResource>> slotResources;
     std::vector<id<MTLResource>> trackedResources;
     std::vector<uint64_t> textureResourceIds;
@@ -222,7 +234,6 @@ struct ActiveStageArgs {
     id<MTLArgumentEncoder> setEnc[4]{ nil, nil, nil, nil };
     bool setUsed[4]{ false, false, false, false };
     uint8_t discreteFallback = 0;
-    std::vector<ArgSlotDefault> setValidSlots[4];
     std::vector<uint32_t> pendingBufferSizes;
     std::vector<id<MTLResource>> usedReadRes;
     std::vector<id<MTLResource>> usedWriteRes;
@@ -368,6 +379,9 @@ struct DeviceContext {
     std::vector<id<MTLResource>> pendingUseResources;
     std::vector<MTLRenderStages> pendingUseStages;
     std::unordered_map<const void *, uint8_t> encoderUsedResMask;
+    std::unordered_set<const void *> activeCmdTextures;
+    std::vector<id<MTLResource>> scratchBatchRead;
+    std::vector<id<MTLResource>> scratchBatchWrite;
     uint32_t activeRenderWidth = 0;
     uint32_t activeRenderHeight = 0;
     bool activeRenderPassHasVisibilityBuffer = false;
@@ -435,6 +449,7 @@ void ReleaseAllHeapsLocked(DeviceContext *ctx);
 
 void EndActiveEncodersLocked(DeviceContext *ctx);
 id<MTLCommandBuffer> EnsureCommandBufferLocked(DeviceContext *ctx);
+void MarkTextureUsedInActiveCmdLocked(DeviceContext *ctx, id<MTLTexture> tex);
 id<MTLBlitCommandEncoder> EnsureBlitEncoderLocked(DeviceContext *ctx);
 id<MTLComputeCommandEncoder> EnsureComputeEncoderLocked(DeviceContext *ctx);
 rbx_metal_status_t CommitActiveCommandBufferLocked(DeviceContext *ctx, bool waitCompleted);

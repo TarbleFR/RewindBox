@@ -208,7 +208,7 @@ internal sealed class MetalRenderer : IRenderer
     public IProgram CreateProgram(ShaderSource[] shaders, ShaderInfo info)
     {
         string tid = PipelineCacheScope?.Invoke() ?? GraphicsConfig.TitleId;
-        bool preciseMath = string.Equals(tid, HogwartsTitleId, StringComparison.OrdinalIgnoreCase);
+        bool preciseMath = false;
         MetalProgram prog = null;
         prog = new MetalProgram(
             _device,
@@ -286,10 +286,16 @@ internal sealed class MetalRenderer : IRenderer
                 out ulong texHandle,
                 out RbxMetalStorage effectiveStorage))
         {
-            bool needsSwizzle = info.SwizzleR != SwizzleComponent.Red ||
-                                info.SwizzleG != SwizzleComponent.Green ||
-                                info.SwizzleB != SwizzleComponent.Blue ||
-                                info.SwizzleA != SwizzleComponent.Alpha;
+            SwizzleComponent swizzleR = info.SwizzleR;
+            SwizzleComponent swizzleG = info.SwizzleG;
+            SwizzleComponent swizzleB = info.SwizzleB;
+            SwizzleComponent swizzleA = info.SwizzleA;
+            MetalFormatTable.ApplyPackedFormatSwizzle(info.Format, ref swizzleR, ref swizzleG, ref swizzleB, ref swizzleA);
+
+            bool needsSwizzle = swizzleR != SwizzleComponent.Red ||
+                                swizzleG != SwizzleComponent.Green ||
+                                swizzleB != SwizzleComponent.Blue ||
+                                swizzleA != SwizzleComponent.Alpha;
             bool needsStencilView = info.DepthStencilMode == DepthStencilMode.Stencil &&
                                     fmt is RbxMetalPixelFormat.D24UnormS8 or RbxMetalPixelFormat.D32FloatS8;
             if ((needsSwizzle || needsStencilView) &&
@@ -308,10 +314,10 @@ internal sealed class MetalRenderer : IRenderer
                     LayerCount = (uint)(info.Target == Target.Texture3D ? 1 : Math.Max(1, info.GetLayers())),
                     Swizzle = new RbxMetalSwizzle
                     {
-                        R = MetalFormatTable.ToSwizzle(info.SwizzleR),
-                        G = MetalFormatTable.ToSwizzle(info.SwizzleG),
-                        B = MetalFormatTable.ToSwizzle(info.SwizzleB),
-                        A = MetalFormatTable.ToSwizzle(info.SwizzleA),
+                        R = MetalFormatTable.ToSwizzle(swizzleR),
+                        G = MetalFormatTable.ToSwizzle(swizzleG),
+                        B = MetalFormatTable.ToSwizzle(swizzleB),
+                        A = MetalFormatTable.ToSwizzle(swizzleA),
                     },
                 };
                 if (MetalRhiNative.TextureCreateView(_device, ref viewDesc, out ulong viewHandle) == (int)RbxMetalStatus.Ok &&

@@ -847,7 +847,6 @@ void rbx_metal_device_destroy(rbx_metal_device_t device) {
                 for (id<MTLBuffer> b : ctx->asyncState->argRingFree) {
                     if (b) {
                         [b setPurgeableState:MTLPurgeableStateNonVolatile];
-                        rbx_metal::UntrackResidencyResourceLocked(ctx, b);
                     }
                 }
                 ctx->asyncState->argRingFree.clear();
@@ -857,7 +856,6 @@ void rbx_metal_device_destroy(rbx_metal_device_t device) {
                 for (id<MTLBuffer> b : ctx->asyncState->uploadRingFree) {
                     if (b) {
                         [b setPurgeableState:MTLPurgeableStateNonVolatile];
-                        rbx_metal::UntrackResidencyResourceLocked(ctx, b);
                     }
                 }
                 ctx->asyncState->uploadRingFree.clear();
@@ -869,24 +867,12 @@ void rbx_metal_device_destroy(rbx_metal_device_t device) {
                 ctx->asyncState->inFlightFramesSem = nil;
             }
         }
-        for (id<MTLBuffer> b : ctx->argRingInFlight) {
-            if (b) rbx_metal::UntrackResidencyResourceLocked(ctx, b);
-        }
         ctx->argRingInFlight.clear();
-        if (ctx->argRingActive) {
-            rbx_metal::UntrackResidencyResourceLocked(ctx, ctx->argRingActive);
-            ctx->argRingActive = nil;
-        }
+        ctx->argRingActive = nil;
         ctx->argRingOffset = 0;
 
-        for (id<MTLBuffer> b : ctx->uploadRingInFlight) {
-            if (b) rbx_metal::UntrackResidencyResourceLocked(ctx, b);
-        }
         ctx->uploadRingInFlight.clear();
-        if (ctx->uploadRingActive) {
-            rbx_metal::UntrackResidencyResourceLocked(ctx, ctx->uploadRingActive);
-            ctx->uploadRingActive = nil;
-        }
+        ctx->uploadRingActive = nil;
         ctx->uploadRingOffset = 0;
 
         ctx->queries.clear();
