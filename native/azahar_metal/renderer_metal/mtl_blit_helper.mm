@@ -622,13 +622,27 @@ void BlitHelper::BlitColorTexture(id<MTLTexture> src_tex, u32 src_level, u32 src
         pc.texel_size[0] = 1.0f / static_cast<f32>(src_w);
         pc.texel_size[1] = 1.0f / static_cast<f32>(src_h);
 
+        const u32 src_slices =
+            (src_tex.textureType == MTLTextureTypeCube)
+                ? 6u
+                : static_cast<u32>(std::max<NSUInteger>(1u, src_tex.arrayLength));
+        if (src_level >= src_tex.mipmapLevelCount || src_layer >= src_slices) {
+            return;
+        }
         id<MTLTexture> sample_src = src_tex;
-        if (src_level != 0 || src_layer != 0) {
+        if (src_level != 0 || src_layer != 0 || src_tex.textureType == MTLTextureTypeCube) {
+            if (src_tex.textureType == MTLTextureTypeCube &&
+                (src_tex.usage & MTLTextureUsagePixelFormatView) == 0) {
+                return;
+            }
             sample_src = [src_tex newTextureViewWithPixelFormat:src_tex.pixelFormat
                                                     textureType:MTLTextureType2D
                                                          levels:NSMakeRange(src_level, 1)
                                                          slices:NSMakeRange(src_layer, 1)];
-            if (sample_src && instance.IsMetal4Active()) {
+            if (!sample_src) {
+                return;
+            }
+            if (instance.IsMetal4Active()) {
                 instance.RegisterAllocation(sample_src);
                 retired_views.emplace_back(scheduler.CurrentTick(), sample_src);
             }

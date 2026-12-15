@@ -86,6 +86,7 @@ private:
     bool SetupVertexShader();
     void MakeSoftwareVertexLayout();
     void BindDrawResources(bool accelerate_draw);
+    void ResetBoundTexturesToNull();
 
     const Instance& instance;
     Scheduler& scheduler;

@@ -17,6 +17,7 @@
 #include "core/loader/loader.h"
 #include "core/memory.h"
 #include "video_core/pica/pica_core.h"
+#include "video_core/rasterizer_cache/utils.h"
 #include "video_core/renderer_metal/mtl_instance.h"
 #include "video_core/renderer_metal/mtl_rasterizer.h"
 #include "video_core/renderer_metal/mtl_render_manager.h"
@@ -120,6 +121,7 @@ void RasterizerMetal::HandleMemoryWarning() {
     // drains the GPU, and releases all retired textures back to iOS.
     // Never trigger binary archive serialization during a memory emergency.
     res_cache.ClearAll(true);
+    ResetBoundTexturesToNull();
     res_cache.TickFrame();
     runtime.ReleaseRetired();
     instance.CommitResidencyIfNeeded();
@@ -152,6 +154,7 @@ bool RasterizerMetal::TickFrame() {
         LOG_INFO(Render, "Metal: proactive inter-scene RAM trim ({:.1f} MiB)",
                  static_cast<double>(ram_x10) / 10.0);
         res_cache.ClearAll(true);
+        ResetBoundTexturesToNull();
         res_cache.TickFrame();
         runtime.ReleaseRetired();
         instance.CommitResidencyIfNeeded();
@@ -595,6 +598,16 @@ void RasterizerMetal::SyncTextureUnits(VideoCore::SurfaceId fb_color_id, bool sh
 
         if (i == 0 && tex.config.type.Value() == TexType::TextureCube) {
             using CubeFace = Pica::TexturingRegs::CubeFace;
+            if (tex.config.width == 0) {
+                bound_textures[TEXTURE_SLOT_TEX_CUBE] = null_cube_view;
+                bound_textures[TEXTURE_SLOT_SHADOW_2D] = null_2d_storage;
+                bound_textures[TEXTURE_SLOT_TEX0] = null_2d_view;
+                bound_samplers[0] = null_smp_handle;
+                continue;
+            }
+            const u32 clamped_levels = std::max<u32>(
+                1u, VideoCore::MipLevels(tex.config.width, tex.config.width,
+                                         tex.config.lod.max_level));
             const VideoCore::TextureCubeConfig cube_cfg{
                 .px = regs.texturing.GetCubePhysicalAddress(CubeFace::PositiveX),
                 .nx = regs.texturing.GetCubePhysicalAddress(CubeFace::NegativeX),
@@ -603,12 +616,14 @@ void RasterizerMetal::SyncTextureUnits(VideoCore::SurfaceId fb_color_id, bool sh
                 .pz = regs.texturing.GetCubePhysicalAddress(CubeFace::PositiveZ),
                 .nz = regs.texturing.GetCubePhysicalAddress(CubeFace::NegativeZ),
                 .width = tex.config.width,
-                .levels = tex.config.lod.max_level + 1,
+                .levels = clamped_levels,
                 .format = tex.format,
             };
             Surface& cube = res_cache.GetTextureCube(cube_cfg);
             Sampler& smp = res_cache.GetSampler(tex.config);
-            bound_textures[TEXTURE_SLOT_TEX_CUBE] = cube.SampleView();
+            id<MTLTexture> cview = cube.SampleView();
+            bound_textures[TEXTURE_SLOT_TEX_CUBE] = cview ? cview : null_cube_view;
+            bound_textures[TEXTURE_SLOT_SHADOW_2D] = null_2d_storage;
             bound_textures[TEXTURE_SLOT_TEX0] = null_2d_view;
             bound_samplers[0] = smp.Handle();
             continue;
@@ -618,10 +633,25 @@ void RasterizerMetal::SyncTextureUnits(VideoCore::SurfaceId fb_color_id, bool sh
             Surface& surf = res_cache.GetTextureSurface(tex);
             surf.flags |= VideoCore::SurfaceFlagBits::ShadowSource;
             Sampler& smp = res_cache.GetSampler(tex.config);
-            bound_textures[TEXTURE_SLOT_SHADOW_2D] = surf.StorageView();
+            id<MTLTexture> sview = surf.StorageView();
+            bound_textures[TEXTURE_SLOT_SHADOW_2D] = sview ? sview : null_2d_storage;
+            bound_textures[TEXTURE_SLOT_TEX_CUBE] = null_cube_view;
             bound_textures[TEXTURE_SLOT_TEX0] = null_2d_view;
             bound_samplers[0] = smp.Handle();
             continue;
+        }
+
+        if (i == 0 && tex.config.type.Value() == TexType::ShadowCube) {
+            bound_textures[TEXTURE_SLOT_TEX_CUBE] = null_cube_view;
+            bound_textures[TEXTURE_SLOT_SHADOW_2D] = null_2d_storage;
+            bound_textures[TEXTURE_SLOT_TEX0] = null_2d_view;
+            bound_samplers[0] = null_smp_handle;
+            continue;
+        }
+
+        if (i == 0) {
+            bound_textures[TEXTURE_SLOT_TEX_CUBE] = null_cube_view;
+            bound_textures[TEXTURE_SLOT_SHADOW_2D] = null_2d_storage;
         }
 
         Surface& surf = res_cache.GetTextureSurface(tex);
@@ -1440,8 +1470,27 @@ void RasterizerMetal::FlushAndInvalidateRegion(PAddr addr, u32 size) {
     res_cache.InvalidateRegion(addr, size);
 }
 
+void RasterizerMetal::ResetBoundTexturesToNull() {
+    Surface& null_2d = res_cache.GetSurface(VideoCore::NULL_SURFACE_ID);
+    Surface& null_cube = res_cache.GetSurface(VideoCore::NULL_SURFACE_CUBE_ID);
+    Sampler& null_smp = res_cache.GetSampler(VideoCore::NULL_SAMPLER_ID);
+    bound_textures[TEXTURE_SLOT_SHADOW_2D] = null_2d.StorageView();
+    bound_textures[TEXTURE_SLOT_SHADOW_CUBE] = null_cube.StorageView();
+    bound_textures[TEXTURE_SLOT_TEX0] = null_2d.SampleView();
+    bound_textures[TEXTURE_SLOT_TEX1] = null_2d.SampleView();
+    bound_textures[TEXTURE_SLOT_TEX2] = null_2d.SampleView();
+    bound_textures[TEXTURE_SLOT_TEX_CUBE] = null_cube.SampleView();
+    bound_textures[TEXTURE_SLOT_NORMAL] = null_2d.SampleView();
+    bound_samplers.fill(null_smp.Handle());
+    bound_shadow_rw = nil;
+    bound_enc_textures.fill(nil);
+    bound_enc_samplers.fill(nil);
+    bound_enc_shadow_rw = nil;
+}
+
 void RasterizerMetal::ClearAll(bool flush) {
     res_cache.ClearAll(flush);
+    ResetBoundTexturesToNull();
 }
 
 bool RasterizerMetal::AccelerateDisplayTransfer(const Pica::DisplayTransferConfig& config) {

@@ -195,6 +195,7 @@ struct CompiledFunctionEntry {
     std::atomic<bool> started{false};
     std::atomic<bool> ready{false};
     std::atomic<bool> failed{false};
+    std::atomic<bool> has_source{false};
     std::mutex compile_mutex;
     std::condition_variable compile_cv;
     bool sanitize_mul{true};

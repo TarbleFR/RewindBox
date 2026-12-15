@@ -196,7 +196,9 @@ public:
             (config.framebuffer.requested_rgb_blend.RequiresMinMaxEmulation() ||
              config.framebuffer.requested_alpha_blend.RequiresMinMaxEmulation());
 
-        const bool use_fb_fetch = !is_shadow && (needs_logic_op || needs_minmax_blend);
+        const bool use_fb_fetch = !is_shadow &&
+                                  config.framebuffer.color_out_unused.Value() == 0 &&
+                                  (needs_logic_op || needs_minmax_blend);
         const bool write_frag_depth = config.framebuffer.ReplacesDepth(
             profile.has_minus_one_to_one_range, profile.vk_depth_map_in_vs);
         const bool alpha_never =
@@ -1206,6 +1208,14 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
                 (use_fr && LutUsesHalfNorm(lighting.lut_fr.type, lighting.config));
             const bool needs_geo =
                 uses_secondary_frag && (lc.geometric_factor_0 || lc.geometric_factor_1);
+            const bool needs_spot_dir =
+                use_spot ||
+                (use_d0 && lighting.lut_d0.type == LightingRegs::LightingLutInput::SP) ||
+                (use_d1 && lighting.lut_d1.type == LightingRegs::LightingLutInput::SP) ||
+                (use_rr && lighting.lut_rr.type == LightingRegs::LightingLutInput::SP) ||
+                (use_rg && lighting.lut_rg.type == LightingRegs::LightingLutInput::SP) ||
+                (use_rb && lighting.lut_rb.type == LightingRegs::LightingLutInput::SP) ||
+                (use_fr && lighting.lut_fr.type == LightingRegs::LightingLutInput::SP);
 
             out += "    {\n";
             // Directional lights without distance attenuation are pre-normalized on CPU in
@@ -1226,7 +1236,7 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
                 }
             }
 
-            if (use_spot) {
+            if (needs_spot_dir) {
                 out += fmt::format("        float3 spot_dir = float3({}.spot_direction);\n", lsrc);
             }
             if (needs_half_norm || needs_geo) {

@@ -180,7 +180,7 @@ private:
     std::atomic<bool> backgrounded{false};
     std::atomic<u32> present_error_log_count{0};
 
-    static constexpr u32 kCmdSlotCount4 = 8;
+    static constexpr u32 kCmdSlotCount4 = 16;
     static constexpr u32 kPresentSlotCount4 = 3;
     static constexpr u32 kInlineRingSize4 = 2u * 1024u * 1024u;
     static constexpr u32 kWriteStageFragment4 = 1u << 0;

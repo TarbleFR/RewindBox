@@ -173,14 +173,9 @@ void Scheduler::CommitSlot4(int slot_idx, u64 tick, id<CAMetalDrawable> drawable
         id<MTL4CommandBuffer> cbs[1] = {(id<MTL4CommandBuffer>)cb};
         [q4 commit:cbs count:1 options:opts];
         if (drawable) {
+            (void)pace_60hz;
             [q4 signalDrawable:drawable];
-            if (pace_60hz) {
-                // Keep minimum present duration at 10 ms (> 1 ProMotion 120 Hz refresh of 8.33 ms)
-                // with 6.67 ms headroom under 16.67 ms so frames do not slip to 3 refreshes (25 ms).
-                [drawable presentAfterMinimumDuration:0.010];
-            } else {
-                [drawable present];
-            }
+            [drawable present];
         }
         if (tick > 0) {
             master_semaphore->SignalOnQueue4(q4, tick);
@@ -414,11 +409,8 @@ void Scheduler::FlushAndPresent(id<CAMetalDrawable> drawable, bool pace_60hz) {
             return;
         }
         if (drawable) {
-            if (pace_60hz) {
-                [cmd presentDrawable:drawable afterMinimumDuration:0.010];
-            } else {
-                [cmd presentDrawable:drawable];
-            }
+            (void)pace_60hz;
+            [cmd presentDrawable:drawable];
         }
         const u64 tick = master_semaphore->CurrentTick();
         master_semaphore->EncodeSignal(cmd, tick);
@@ -469,11 +461,8 @@ void Scheduler::PresentWithoutEndingPass(id<CAMetalDrawable> drawable,
             encode_present(present_cmd);
         }
         if (drawable) {
-            if (pace_60hz) {
-                [present_cmd presentDrawable:drawable afterMinimumDuration:0.010];
-            } else {
-                [present_cmd presentDrawable:drawable];
-            }
+            (void)pace_60hz;
+            [present_cmd presentDrawable:drawable];
         }
         // Track GPU time & error status on the kept-open-pass presentation buffer without
         // signaling MasterSemaphore (which belongs to the still-uncommitted active_cmdbuf).

@@ -9,8 +9,12 @@
 #import <QuartzCore/CAMetalLayer.h>
 #import <UIKit/UIKit.h>
 
+#include <execinfo.h>
+#include <fcntl.h>
 #include <mach/mach.h>
 #include <pthread.h>
+#include <signal.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <atomic>
@@ -19,6 +23,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -109,6 +114,154 @@
 @end
 
 namespace {
+
+// Async-signal-safe crash / Critical-ASSERT breadcrumb directly into session.log
+// so iOS Release assertions and fatal signals never exit silently without a trace.
+std::atomic<int> g_crash_log_fd{-1};
+std::once_flag g_crash_handlers_once;
+std::terminate_handler g_prev_terminate{nullptr};
+
+void WriteAllFd(int fd, const char* data, size_t len) noexcept {
+    size_t off = 0;
+    while (off < len) {
+        const ssize_t n = ::write(fd, data + off, len - off);
+        if (n <= 0) break;
+        off += static_cast<size_t>(n);
+    }
+}
+
+void AppendCStr(char* buf, size_t cap, size_t& pos, const char* s) noexcept {
+    if (!s) return;
+    while (*s != '\0' && pos < cap) {
+        buf[pos++] = *s++;
+    }
+}
+
+void AppendS64(char* buf, size_t cap, size_t& pos, long long v) noexcept {
+    if (v < 0 && pos < cap) {
+        buf[pos++] = '-';
+        v = -v;
+    }
+    char tmp[24];
+    size_t n = 0;
+    unsigned long long uv = static_cast<unsigned long long>(v);
+    do {
+        tmp[n++] = static_cast<char>('0' + (uv % 10ULL));
+        uv /= 10ULL;
+    } while (uv != 0 && n < sizeof(tmp));
+    while (n > 0 && pos < cap) {
+        buf[pos++] = tmp[--n];
+    }
+}
+
+void AppendHexU64(char* buf, size_t cap, size_t& pos, uintptr_t v) noexcept {
+    static constexpr char kHex[] = "0123456789abcdef";
+    AppendCStr(buf, cap, pos, "0x");
+    bool started = false;
+    for (int shift = (sizeof(uintptr_t) * 8) - 4; shift >= 0; shift -= 4) {
+        const unsigned nib = static_cast<unsigned>((v >> shift) & 0xFu);
+        if (nib != 0 || started || shift == 0) {
+            started = true;
+            if (pos < cap) {
+                buf[pos++] = kHex[nib];
+            }
+        }
+    }
+}
+
+void FatalSignalHandler(int sig, siginfo_t* info, void*) {
+    const int fd = g_crash_log_fd.load(std::memory_order_acquire);
+    if (fd >= 0) {
+        char buf[256];
+        size_t pos = 0;
+        AppendCStr(buf, sizeof(buf) - 1, pos, "[rb-metal-crash] signal=");
+        AppendS64(buf, sizeof(buf) - 1, pos, sig);
+        AppendCStr(buf, sizeof(buf) - 1, pos, " code=");
+        AppendS64(buf, sizeof(buf) - 1, pos, info ? static_cast<long long>(info->si_code) : 0LL);
+        AppendCStr(buf, sizeof(buf) - 1, pos, " addr=");
+        AppendHexU64(buf, sizeof(buf) - 1, pos,
+                     info ? reinterpret_cast<uintptr_t>(info->si_addr) : 0U);
+        buf[pos++] = '\n';
+        WriteAllFd(fd, buf, pos);
+        void* frames[16]{};
+        const int nframes = ::backtrace(frames, 16);
+        if (nframes > 0) {
+            ::backtrace_symbols_fd(frames, nframes, fd);
+        }
+        ::fsync(fd);
+    }
+    ::signal(sig, SIG_DFL);
+    sigset_t mask;
+    ::sigemptyset(&mask);
+    ::sigaddset(&mask, sig);
+    ::sigprocmask(SIG_UNBLOCK, &mask, nullptr);
+    ::raise(sig);
+}
+
+void FatalTerminateHandler() {
+    const int fd = g_crash_log_fd.load(std::memory_order_acquire);
+    if (fd >= 0) {
+        const char prefix[] = "[rb-metal-crash] std::terminate ";
+        WriteAllFd(fd, prefix, sizeof(prefix) - 1);
+        if (std::exception_ptr eptr = std::current_exception()) {
+            try {
+                std::rethrow_exception(eptr);
+            } catch (const std::exception& e) {
+                const char* w = e.what();
+                if (w) {
+                    WriteAllFd(fd, w, std::strlen(w));
+                }
+            } catch (...) {
+                const char unk[] = "unknown_exception";
+                WriteAllFd(fd, unk, sizeof(unk) - 1);
+            }
+        } else {
+            const char none[] = "no_active_exception";
+            WriteAllFd(fd, none, sizeof(none) - 1);
+        }
+        const char nl = '\n';
+        WriteAllFd(fd, &nl, 1);
+        ::fsync(fd);
+    }
+    if (g_prev_terminate) {
+        g_prev_terminate();
+    }
+    std::abort();
+}
+
+void InstallCrashHandlersOnce() {
+    std::call_once(g_crash_handlers_once, [] {
+        struct sigaction sa{};
+        sa.sa_sigaction = &FatalSignalHandler;
+        ::sigemptyset(&sa.sa_mask);
+        sa.sa_flags = SA_SIGINFO | SA_RESETHAND;
+        for (int sig : {SIGABRT, SIGSEGV, SIGBUS, SIGILL, SIGTRAP, SIGFPE}) {
+            ::sigaction(sig, &sa, nullptr);
+        }
+        g_prev_terminate = std::set_terminate(&FatalTerminateHandler);
+    });
+}
+
+void OpenCrashLogFd(const std::string& path) {
+    const int old_fd = g_crash_log_fd.exchange(-1, std::memory_order_acq_rel);
+    if (old_fd >= 0) {
+        ::close(old_fd);
+    }
+    if (!path.empty()) {
+        const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+        if (fd >= 0) {
+            g_crash_log_fd.store(fd, std::memory_order_release);
+        }
+    }
+}
+
+void CloseCrashLogFd() {
+    const int old_fd = g_crash_log_fd.exchange(-1, std::memory_order_acq_rel);
+    if (old_fd >= 0) {
+        ::fsync(old_fd);
+        ::close(old_fd);
+    }
+}
 
 // ============================================================================
 // Dual-Mapped W^X JIT 2-Region Coalescing Sub-Allocator (oaknut::ExternalCodeAllocator)
@@ -1639,6 +1792,8 @@ int Core_Boot(const char* rom_path, const NeoAzaharMetalConfig* cfg, char* error
         std::scoped_lock lk{g_session.log_file_mutex};
         g_session.log_path = log_str;
     }
+    OpenCrashLogFd(log_str);
+    InstallCrashHandlersOnce();
     auto append_log = [&](const char* tag, const std::string& line) {
         g_session.AppendSessionLog(tag, line);
     };
@@ -1935,6 +2090,7 @@ int Core_Shutdown(uint32_t, char*, size_t) {
     // release the 2-region allocator cleanly so the host can unmap & re-prepare the arena.
     MetalJitAllocator::Shutdown();
     g_session.AppendSessionLog("rb-metal-emu", "lifecycle=shutdown_done");
+    CloseCrashLogFd();
     return 0;
 }
 
@@ -2208,7 +2364,7 @@ const NeoAzaharMetalAPI g_api = {
     sizeof(NeoAzaharMetalAPI),
     NEO_AZAHAR_METAL_ABI_VERSION,
     NEO_AZAHAR_METAL_SOURCE_REVISION,
-    "Azahar-Metal-2127.0-rc17",
+    "Azahar-Metal-2127.0-rc18",
     &Core_CreateRenderView,
     &Core_ReleaseRenderView,
     &Core_SetExternalLayer,
@@ -2235,6 +2391,21 @@ const NeoAzaharMetalAPI g_api = {
 };
 
 } // namespace
+
+extern "C" void RewindBoxMetalLogCritical(const char* msg, size_t len) {
+    const int fd = g_crash_log_fd.load(std::memory_order_acquire);
+    if (fd < 0 || !msg || len == 0) {
+        return;
+    }
+    const char prefix[] = "[rb-metal-crash] critical: ";
+    WriteAllFd(fd, prefix, sizeof(prefix) - 1);
+    WriteAllFd(fd, msg, len);
+    if (msg[len - 1] != '\n') {
+        const char nl = '\n';
+        WriteAllFd(fd, &nl, 1);
+    }
+    ::fsync(fd);
+}
 
 extern "C" const NeoAzaharMetalAPI* NeoAzaharMetal_GetAPI(uint32_t version) {
     if (version != NEO_AZAHAR_METAL_ABI_VERSION) {

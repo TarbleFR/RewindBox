@@ -114,6 +114,18 @@ void Handle::Create(u32 w, u32 h, u32 lvls, TextureType type, MTLPixelFormat for
             return;
         }
         const bool is_cube = (type == TextureType::CubeMap);
+        const u32 max_dim = instance.MaxTextureSize();
+        u32 cw = std::min<u32>(w, max_dim);
+        u32 ch = std::min<u32>(h, max_dim);
+        if (is_cube) {
+            const u32 side = std::min(cw, ch);
+            cw = side;
+            ch = side;
+        }
+        u32 max_mips = 1u;
+        for (u32 m = std::max(cw, ch); m > 1u; m >>= 1u) {
+            ++max_mips;
+        }
         MTLTextureDescriptor* desc = [[MTLTextureDescriptor alloc] init];
         if (samples > 1) {
             desc.textureType = MTLTextureType2DMultisample;
@@ -121,11 +133,11 @@ void Handle::Create(u32 w, u32 h, u32 lvls, TextureType type, MTLPixelFormat for
             desc.mipmapLevelCount = 1;
         } else {
             desc.textureType = is_cube ? MTLTextureTypeCube : MTLTextureType2D;
-            desc.mipmapLevelCount = std::max<u32>(1u, lvls);
+            desc.mipmapLevelCount = std::clamp<u32>(lvls, 1u, max_mips);
         }
         desc.pixelFormat = format;
-        desc.width = std::min<u32>(w, instance.MaxTextureSize());
-        desc.height = std::min<u32>(h, instance.MaxTextureSize());
+        desc.width = cw;
+        desc.height = ch;
         desc.storageMode = storage_mode;
         // Memoryless textures on iOS only allow RenderTarget usage.
         if (storage_mode == MTLStorageModeMemoryless) {
@@ -157,7 +169,8 @@ id<MTLTexture> Handle::StencilView() noexcept {
     if (!texture || !HasStencilFormat(texture.pixelFormat)) {
         return nil;
     }
-    if (!stencil_view && texture.storageMode != MTLStorageModeMemoryless) {
+    if (!stencil_view && texture.storageMode != MTLStorageModeMemoryless &&
+        (texture.usage & MTLTextureUsagePixelFormatView) != 0) {
         stencil_view = [texture newTextureViewWithPixelFormat:MTLPixelFormatX32_Stencil8];
         instance.RegisterAllocation(stencil_view);
     }
@@ -168,7 +181,8 @@ id<MTLTexture> Handle::StorageView() noexcept {
     if (!texture || texture.storageMode == MTLStorageModeMemoryless) {
         return nil;
     }
-    if (!storage_view && texture.pixelFormat == MTLPixelFormatRGBA8Unorm) {
+    if (!storage_view && texture.pixelFormat == MTLPixelFormatRGBA8Unorm &&
+        (texture.usage & MTLTextureUsagePixelFormatView) != 0) {
         storage_view = [texture newTextureViewWithPixelFormat:MTLPixelFormatR32Uint];
         instance.RegisterAllocation(storage_view);
     }
@@ -1664,20 +1678,7 @@ void Surface::RotateSlot() {
         }
     }
     if (reused_idx < ring_slots.size()) {
-        bool any_other_slot_busy = false;
-        if (ring_slots.size() >= 2) {
-            for (std::size_t i = 0; i < ring_slots.size(); ++i) {
-                if (i == reused_idx) continue;
-                const RingSlot& other = ring_slots[i];
-                if ((other.pin && other.pin.use_count() > 1) || !runtime.IsPinGpuDone(other.pin, free_tick)) {
-                    any_other_slot_busy = true;
-                    break;
-                }
-            }
-        }
-        if (reused_idx > 0 || any_other_slot_busy) {
-            last_slot_alloc_frame = last_used_frame;
-        }
+        last_slot_alloc_frame = last_used_frame;
         RingSlot& slot = ring_slots[reused_idx];
         Handle reused = std::move(slot.handle);
         const u32 reused_gen = slot.gen;

@@ -855,6 +855,7 @@ void PipelineCache::PrewarmFromManifest() {
             auto entry = std::make_shared<CompiledFunctionEntry>();
             entry->sanitize_mul = r.sanitize_mul;
             entry->msl_source = std::move(r.msl_source);
+            entry->has_source.store(!entry->msl_source.empty(), std::memory_order_relaxed);
             vs_cache.emplace(r.hash, entry);
             vs_entries.push_back(std::move(entry));
         }
@@ -871,6 +872,7 @@ void PipelineCache::PrewarmFromManifest() {
             entry->gas_mode = r.gas_mode;
             entry->used_tex_mask = r.used_tex_mask;
             entry->msl_source = std::move(r.msl_source);
+            entry->has_source.store(!entry->msl_source.empty(), std::memory_order_relaxed);
             fs_cache.emplace(r.hash, entry);
             fs_entries.push_back(std::move(entry));
         }
@@ -1641,11 +1643,11 @@ void PipelineCache::EnsureVertexCompiled(const std::shared_ptr<CompiledFunctionE
         if (instance.IsMetal4Active() ? (cached_lib != nil) : (cached_fn != nil)) {
             entry->library = cached_lib;
             entry->function = cached_fn;
+            std::string().swap(entry->msl_source);
             {
                 std::scoped_lock lk{entry->compile_mutex};
                 entry->ready.store(true, std::memory_order_release);
             }
-            std::string().swap(entry->msl_source);
             entry->compile_cv.notify_all();
             return;
         }
@@ -1697,12 +1699,12 @@ void PipelineCache::EnsureVertexCompiled(const std::shared_ptr<CompiledFunctionE
                     entry->failed.store(true, std::memory_order_release);
                 }
             }
+            if (entry->library != nil || entry->function != nil) {
+                std::string().swap(entry->msl_source);
+            }
             {
                 std::scoped_lock lk{entry->compile_mutex};
                 entry->ready.store(true, std::memory_order_release);
-            }
-            if (entry->library != nil || entry->function != nil) {
-                std::string().swap(entry->msl_source);
             }
             entry->compile_cv.notify_all();
         }
@@ -1759,13 +1761,15 @@ bool PipelineCache::UseProgrammableVertexShader(const Pica::RegsInternal& regs,
             entry = std::make_shared<CompiledFunctionEntry>();
             entry->sanitize_mul = extra.sanitize_mul;
             entry->msl_source = ShaderGen::GenerateVertexShaderMSL(setup, config, extra);
+            entry->has_source.store(!entry->msl_source.empty(), std::memory_order_release);
             vs_cache.emplace(hash, entry);
             inserted = true;
         }
     }
 
     if (entry->failed.load(std::memory_order_acquire) ||
-        (entry->msl_source.empty() && !entry->ready.load(std::memory_order_acquire))) {
+        (!entry->ready.load(std::memory_order_acquire) &&
+         !entry->has_source.load(std::memory_order_acquire))) {
         entry->failed.store(true, std::memory_order_release);
         return false;
     }
@@ -1860,12 +1864,12 @@ void PipelineCache::EnsureFragmentCompiled(const std::shared_ptr<CompiledFunctio
                     entry->failed.store(true, std::memory_order_release);
                 }
             }
+            if (entry->library != nil || entry->function != nil) {
+                std::string().swap(entry->msl_source);
+            }
             {
                 std::scoped_lock lk{entry->compile_mutex};
                 entry->ready.store(true, std::memory_order_release);
-            }
-            if (entry->library != nil || entry->function != nil) {
-                std::string().swap(entry->msl_source);
             }
             entry->compile_cv.notify_all();
         }
@@ -1910,6 +1914,7 @@ void PipelineCache::UseFragmentShader(const Pica::RegsInternal& regs,
             entry->gas_mode = generated.gas_mode;
             entry->used_tex_mask = generated.used_tex_mask;
             entry->msl_source = std::move(generated.source);
+            entry->has_source.store(!entry->msl_source.empty(), std::memory_order_release);
             fs_cache.emplace(hash, entry);
             inserted_fs = true;
         }

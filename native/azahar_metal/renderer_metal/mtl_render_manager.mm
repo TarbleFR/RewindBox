@@ -106,11 +106,6 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
     EndRendering();
     if (flush_major_pass) {
         scheduler.Flush();
-    } else if (!shadow_rendering && scheduler.HasPrePassCommands() &&
-               (static_cast<u64>(target_w) * static_cast<u64>(target_h) >= 1'000'000ULL)) {
-        // Series 16 Metal: flush any prior DisplayTransfer/Copy before opening a major pass so
-        // the new pass starts in a clean command buffer and can stay open across SwapBuffers()!
-        scheduler.Flush();
     }
 
     @autoreleasepool {
