@@ -438,8 +438,8 @@ rbx_metal_status_t rbx_metal_present(
                 CFTimeInterval minDur = (lastNs > 0ull && desc->target_present_ns > lastNs)
                     ? static_cast<double>(desc->target_present_ns - lastNs) / 1000000000.0
                     : 0.0;
-                if (minDur >= 0.008 && minDur <= 0.05 && [cmd respondsToSelector:@selector(presentDrawable:afterMinimumDuration:)]) {
-                    [cmd presentDrawable:drawable afterMinimumDuration:minDur];
+                if (minDur >= 0.008 && minDur <= 0.020 && [cmd respondsToSelector:@selector(presentDrawable:afterMinimumDuration:)]) {
+                    [cmd presentDrawable:drawable afterMinimumDuration:std::min(minDur, 0.0155)];
                 } else {
                     [cmd presentDrawable:drawable atTime:targetSec];
                 }

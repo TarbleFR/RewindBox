@@ -256,8 +256,8 @@ internal sealed class MetalCounterPool : IDisposable
             target.MarkEnded();
         }
         // Always wait synchronously on explicit Flush() (like Vulkan CounterQueue.FlushTo); RelaxQueryFlushing only defers non-blocking UpdateCounters().
-        _ = _renderer;
         MetalRhiNative.CmdFlush(_device, waitCompleted: 1);
+        _renderer?.PipelineImpl.NotifyCommandBufferCommitted();
         Update(waitAll: true);
     }
 

@@ -1451,14 +1451,14 @@
     "native/melonx_metal/managed/MetalMemoryAllocator.cs": "07b0a0a0e157fd0566868d112d682cce90fcd13fdc41ba274fad1bfb0e9f7ee5",
     "native/melonx_metal/managed/MetalRendererFoundation.cs": "346902b1179b862666e0612835db4cce2f9db06567150831f691fcdd07665301",
     "native/melonx_metal/managed/MetalRhiNative.cs": "3f539dd7782d8d1d67b0079ca1a781ed9bfd8b6710be81b48a0d8a367962be31",
-    "native/melonx_metal/managed/MetalTexture.cs": "362753b9979562947925a8fbdb5672a85bfc36a5d45224c7726b2290874eb6e5",
-    "native/melonx_metal/managed/MetalCounterEvent.cs": "d0e29cd687ed06cbd9a8483160fb0557acc14b4e7bc12dcfffe27cc4141d99a8",
-    "native/melonx_metal/managed/MetalPipeline.cs": "ac0b11c91ceb3e522286ca5ee5f6d5888bdb0ac0606241ad2e0cb031f5ba99cb",
-    "native/melonx_metal/managed/MetalRenderer.cs": "6d70e832c9597031ba76fbc3d83255337365c393f826219506fbd88cd2a783f3",
-    "native/melonx_metal/managed/MetalResourceArrays.cs": "b2e5ece29e6f03c226da30750118c23c137c796d8c5b5e7cc7a213b8a17b7c95",
+    "native/melonx_metal/managed/MetalTexture.cs": "e08a044f2caefb401423bcc1e1907e14979bee8af69d2d7571f3ab3aa6eab864",
+    "native/melonx_metal/managed/MetalCounterEvent.cs": "2c5fba502cb6fe1dc6155adb38ca084d4736dec5e22501068b0ea166c5c2f56d",
+    "native/melonx_metal/managed/MetalPipeline.cs": "0a5194e84e22d1074298b616760a6099adcda0321be6100fa025b8e4b6fc3dd4",
+    "native/melonx_metal/managed/MetalRenderer.cs": "e1dd2680945567cc81b9b2b60ed5971201a3505e9e0e201b9a8245e2de1c060a",
+    "native/melonx_metal/managed/MetalResourceArrays.cs": "e26201f20ec5ef38aea8ba776b42223126e290a2eca7c04e512d212932253e9a",
     "native/melonx_metal/managed/MetalSampler.cs": "e1f9bd39f1c409913ee891ada3d7149c3b1fc143a0fbea1eb813bef920069794",
-    "native/melonx_metal/managed/MetalShaderProgram.cs": "4d47f657e5e125e622de4ef53e2a5373cffa83fa52f57ff30381044c00fd291f",
-    "native/melonx_metal/managed/MetalWindow.cs": "40781ff1edfaf8c3d5784757105603906644829e798a7942887bfbba9b797de8"
+    "native/melonx_metal/managed/MetalShaderProgram.cs": "211e16ff9cf4ac7f0a68f0c100fcc27eeb5992e63e19bd230424c65328133fc4",
+    "native/melonx_metal/managed/MetalWindow.cs": "917fb8fc7a1e7a95bb1cd2bf5a82b93647b6a133af1a7b0f8b2129c7fe6626d4"
   },
   "preparedMembers": {
     "src/ARMeilleure/Signal/NativeSignalHandlerGenerator.cs": "c839c73e2c9c7f505a02fe294d87f93452ec9631729dd6944806bb87ef4d2bcf",
@@ -1757,14 +1757,14 @@
     "src/Ryujinx.Library/Metal/MetalMemoryAllocator.cs": "07b0a0a0e157fd0566868d112d682cce90fcd13fdc41ba274fad1bfb0e9f7ee5",
     "src/Ryujinx.Library/Metal/MetalRendererFoundation.cs": "346902b1179b862666e0612835db4cce2f9db06567150831f691fcdd07665301",
     "src/Ryujinx.Library/Metal/MetalRhiNative.cs": "3f539dd7782d8d1d67b0079ca1a781ed9bfd8b6710be81b48a0d8a367962be31",
-    "src/Ryujinx.Library/Metal/MetalTexture.cs": "362753b9979562947925a8fbdb5672a85bfc36a5d45224c7726b2290874eb6e5",
-    "src/Ryujinx.Library/Metal/MetalCounterEvent.cs": "d0e29cd687ed06cbd9a8483160fb0557acc14b4e7bc12dcfffe27cc4141d99a8",
-    "src/Ryujinx.Library/Metal/MetalPipeline.cs": "ac0b11c91ceb3e522286ca5ee5f6d5888bdb0ac0606241ad2e0cb031f5ba99cb",
-    "src/Ryujinx.Library/Metal/MetalRenderer.cs": "6d70e832c9597031ba76fbc3d83255337365c393f826219506fbd88cd2a783f3",
-    "src/Ryujinx.Library/Metal/MetalResourceArrays.cs": "b2e5ece29e6f03c226da30750118c23c137c796d8c5b5e7cc7a213b8a17b7c95",
+    "src/Ryujinx.Library/Metal/MetalTexture.cs": "e08a044f2caefb401423bcc1e1907e14979bee8af69d2d7571f3ab3aa6eab864",
+    "src/Ryujinx.Library/Metal/MetalCounterEvent.cs": "2c5fba502cb6fe1dc6155adb38ca084d4736dec5e22501068b0ea166c5c2f56d",
+    "src/Ryujinx.Library/Metal/MetalPipeline.cs": "0a5194e84e22d1074298b616760a6099adcda0321be6100fa025b8e4b6fc3dd4",
+    "src/Ryujinx.Library/Metal/MetalRenderer.cs": "e1dd2680945567cc81b9b2b60ed5971201a3505e9e0e201b9a8245e2de1c060a",
+    "src/Ryujinx.Library/Metal/MetalResourceArrays.cs": "e26201f20ec5ef38aea8ba776b42223126e290a2eca7c04e512d212932253e9a",
     "src/Ryujinx.Library/Metal/MetalSampler.cs": "e1f9bd39f1c409913ee891ada3d7149c3b1fc143a0fbea1eb813bef920069794",
-    "src/Ryujinx.Library/Metal/MetalShaderProgram.cs": "4d47f657e5e125e622de4ef53e2a5373cffa83fa52f57ff30381044c00fd291f",
-    "src/Ryujinx.Library/Metal/MetalWindow.cs": "40781ff1edfaf8c3d5784757105603906644829e798a7942887bfbba9b797de8"
+    "src/Ryujinx.Library/Metal/MetalShaderProgram.cs": "211e16ff9cf4ac7f0a68f0c100fcc27eeb5992e63e19bd230424c65328133fc4",
+    "src/Ryujinx.Library/Metal/MetalWindow.cs": "917fb8fc7a1e7a95bb1cd2bf5a82b93647b6a133af1a7b0f8b2129c7fe6626d4"
   },
   "untouchedFixtureMembers": {
     "src/Ryujinx.Common/Memory/IArray.cs": "0b4ba835fe89f680b0e4faff63e2f736727647a68a32f37d6ee0b193498c563b",

@@ -243,6 +243,10 @@ rbx_metal_status_t rbx_metal_resource_array_set_textures(
     }
     if (anyNonNullTex) {
         rec.hasTextures = 1u;
+        uint32_t endIdx = start_index + count;
+        if (endIdx > rec.maxPopulatedSlotEnd) {
+            rec.maxPopulatedSlotEnd = std::min(endIdx, rec.count);
+        }
     }
     if (syncCombined) {
         rec.combinedVersion = rec.dataVersion;

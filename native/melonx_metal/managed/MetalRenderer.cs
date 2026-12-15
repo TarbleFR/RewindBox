@@ -31,6 +31,7 @@ internal sealed class MetalRenderer : IRenderer
     private readonly object _sync = new();
     private Action<Action> _interruptAction;
     private int _frameCounter;
+    private int _mathModeLogged;
     private int _disposed;
 
     public static Func<string> PipelineCacheScope { get; set; }
@@ -208,7 +209,16 @@ internal sealed class MetalRenderer : IRenderer
     public IProgram CreateProgram(ShaderSource[] shaders, ShaderInfo info)
     {
         string tid = PipelineCacheScope?.Invoke() ?? GraphicsConfig.TitleId;
-        bool preciseMath = false;
+        bool preciseMath = string.Equals(tid, HogwartsTitleId, StringComparison.OrdinalIgnoreCase);
+        if (Interlocked.CompareExchange(ref _mathModeLogged, 1, 0) == 0)
+        {
+            Ryujinx.Common.EmbeddedLaunchDiagnostics.Record(
+                "configuration",
+                "metalMathMode",
+                detail: preciseMath
+                    ? "Metal math mode safe (Inf and NaN kept)"
+                    : "Metal math mode relaxed");
+        }
         MetalProgram prog = null;
         prog = new MetalProgram(
             _device,

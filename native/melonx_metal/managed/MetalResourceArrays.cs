@@ -43,6 +43,7 @@ internal sealed class MetalTextureArray : ITextureArray, IArrayRangeWriter<IText
     private long _checkedTextureEpoch = -1;
     private long _checkedSamplerEpoch = -1;
     private long _mutationVersion = 1;
+    private int _maxPopulatedEnd;
 
     public bool IsBuffer => _isBuffer;
     public int Length => _size;
@@ -101,6 +102,10 @@ internal sealed class MetalTextureArray : ITextureArray, IArrayRangeWriter<IText
                 MetalSampler s = elements[i] as MetalSampler;
                 _samplers[index + i] = s;
                 _samplerHandles[index + i] = s?.NativeHandle ?? 0ul;
+                if (s != null && index + i + 1 > _maxPopulatedEnd)
+                {
+                    _maxPopulatedEnd = index + i + 1;
+                }
             }
 
             _dirtySampStart = Math.Min(_dirtySampStart, index);
@@ -131,6 +136,10 @@ internal sealed class MetalTextureArray : ITextureArray, IArrayRangeWriter<IText
                 ITexture tex = elements[i];
                 _textures[index + i] = tex;
                 _textureHandles[index + i] = GetTextureNativeHandle(tex);
+                if (tex != null && index + i + 1 > _maxPopulatedEnd)
+                {
+                    _maxPopulatedEnd = index + i + 1;
+                }
             }
 
             _dirtyTexStart = Math.Min(_dirtyTexStart, index);
@@ -185,7 +194,8 @@ internal sealed class MetalTextureArray : ITextureArray, IArrayRangeWriter<IText
             if (checkTex || checkSamp)
             {
                 bool staleDetected = false;
-                for (int i = 0; i < _size; i++)
+                int scanLimit = Math.Min(_size, _maxPopulatedEnd);
+                for (int i = 0; i < scanLimit; i++)
                 {
                     if (checkTex)
                     {
@@ -327,6 +337,7 @@ internal sealed class MetalImageArray : IImageArray, IArrayRangeWriter<ITexture>
     private bool _disposed;
     private long _checkedTextureEpoch = -1;
     private long _mutationVersion = 1;
+    private int _maxPopulatedEnd;
 
     public bool IsBuffer => _isBuffer;
     public int Length => _size;
@@ -381,6 +392,10 @@ internal sealed class MetalImageArray : IImageArray, IArrayRangeWriter<ITexture>
                 _images[index + i] = tex;
                 _imageHandles[index + i] = tex is MetalTexture mt ? mt.NativeHandle :
                                            (tex is MetalTextureBuffer mtb ? mtb.NativeHandle : 0ul);
+                if (tex != null && index + i + 1 > _maxPopulatedEnd)
+                {
+                    _maxPopulatedEnd = index + i + 1;
+                }
             }
 
             _dirtyStart = Math.Min(_dirtyStart, index);
@@ -417,7 +432,8 @@ internal sealed class MetalImageArray : IImageArray, IArrayRangeWriter<ITexture>
             if (curTexEpoch != _checkedTextureEpoch)
             {
                 bool staleDetected = false;
-                for (int i = 0; i < _size; i++)
+                int scanLimit = Math.Min(_size, _maxPopulatedEnd);
+                for (int i = 0; i < scanLimit; i++)
                 {
                     ITexture tex = _images[i];
                     if (tex != null)

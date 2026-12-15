@@ -12,6 +12,7 @@
 
 #include <TargetConditionals.h>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
@@ -30,7 +31,7 @@ inline constexpr uint64_t kSmallPrivateTextureMaxBytes  = 256ull * 1024ull;
 inline constexpr uint64_t kSmallPrivateTextureHeapBytes = 2ull * 1024ull * 1024ull;
 inline constexpr uint64_t kAstcPrivateTextureMaxBytes   = 1024ull * 1024ull;
 inline constexpr uint64_t kAstcPrivateTextureHeapBytes  = 4ull * 1024ull * 1024ull;
-inline constexpr uint32_t kMaxOcclusionQuerySlots       = 2048u;
+inline constexpr uint32_t kMaxOcclusionQuerySlots       = 8192u;
 inline constexpr uint32_t kBufferSizeSlot               = 29u;
 inline constexpr uint64_t kArgRingChunkBytes            = 4ull * 1024ull * 1024ull;
 inline constexpr uint64_t kUploadRingChunkBytes         = 2ull * 1024ull * 1024ull;
@@ -85,6 +86,7 @@ struct TextureRecord {
     uint64_t sourceWriteGeneration = 0u;
     uint8_t isTextureBufferFallback = 0;
     uint8_t inBindlessArray = 0;
+    id<MTLTexture> retypedViews[10]{};
 };
 
 struct SamplerRecord {
@@ -211,6 +213,7 @@ struct ResourceArrayRecord {
     id<MTLBuffer> combinedArgBuffer = nil;
     std::vector<StridedCombinedBuffer> combinedStridedBuffers;
     uint32_t count = 0;
+    uint32_t maxPopulatedSlotEnd = 0;
     uint8_t isImage = 0;
     uint8_t isBuffer = 0;
     uint8_t hasTextures = 0;
@@ -241,6 +244,8 @@ struct ActiveStageArgs {
 
 struct QueryRecord {
     uint32_t slot = 0;
+    uint8_t usedInRenderPass = 0;
+    std::vector<uint32_t> extraSlots;
     uint64_t signalAtEnd = 0;
     uint64_t submitSeq = 0;
     uint8_t ended = 0;
@@ -402,6 +407,9 @@ struct DeviceContext {
     uint64_t uploadRingOffset = 0;
     std::vector<id<MTLBuffer>> uploadRingInFlight;
     ActiveStageArgs activeStageArgs[3];
+    std::chrono::steady_clock::time_point renderPassStartedAt{};
+    std::atomic<uint32_t> stageTextureMismatchWarnCount{0};
+    std::atomic<uint32_t> querySlotPoolExhaustedWarnCount{0};
     std::atomic<uint32_t> compileCancelEpoch{0};
 
     // Telemetry counters

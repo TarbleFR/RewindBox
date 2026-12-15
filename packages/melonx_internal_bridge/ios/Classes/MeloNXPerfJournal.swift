@@ -500,7 +500,9 @@ final class MeloNXPerfJournal {
         stalls.exit()
         let fifoPercent = engine["fifoPercent"] as? Double // RewindBox (render path stall watch)
         if let rate = engine["gameFps"] as? Double {
-            let time = engine["gameFrameTimeMs"] as? Double ?? 0, fifo = fifoPercent ?? 0
+            let rawTime = engine["gameFrameTimeMs"] as? Double ?? 0
+            let time = (rate > 0 && rawTime.isFinite && rawTime > 0 && rawTime <= 60_000) ? rawTime : 0
+            let fifo = fifoPercent ?? 0
             fields.append("fps=\(Self.decimal(rate))/\(Self.decimal(time))/\(Int(fifo.rounded()))")
             // Boot seconds before the first measured frame read 0.
             if !isPaused && rate > 0 { fpsTotal += rate; fpsCount += 1 }
@@ -620,7 +622,7 @@ final class MeloNXPerfJournal {
                 "paused": isPaused
             ]
             if let rate = engine["gameFps"] as? Double { payload["fps"] = rate }
-            if let fms = engine["gameFrameTimeMs"] as? Double { payload["frame_time_ms"] = fms }
+            if let fms = engine["gameFrameTimeMs"] as? Double, fms.isFinite, fms >= 0, fms <= 60_000 { payload["frame_time_ms"] = fms }
             if let fifo = fifoPercent { payload["fifo_pct"] = fifo }
             if !current.isEmpty && threadWindow.seconds != nil {
                 payload["cpu_pct"] = percent(total)
@@ -634,7 +636,7 @@ final class MeloNXPerfJournal {
                     liveTelemetryGeneration,
                     "telemetry_window",
                     json,
-                    "moltenvk_device_counters"
+                    liveTelemetryBackend == "metal_native" ? "metal_native_counters" : "moltenvk_device_counters"
                 )
             }
         }

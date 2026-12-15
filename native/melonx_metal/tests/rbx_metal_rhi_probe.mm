@@ -853,6 +853,80 @@ std::vector<uint32_t> BuildComputeWriteFullscreenVertsSpirv() {
     return b.finish();
 }
 
+// Fragment shader sampling Set 2 binding 1 (texture2DArray) + Set 2 binding 0 (sampler) at (0.5, 0.5, layer 0).
+std::vector<uint32_t> BuildSampleSet2Tex2DArrayFragmentSpirv() {
+    SpirvBuilder b;
+    uint32_t fnMain = b.id();
+    uint32_t varOut = b.id();
+    uint32_t varTex = b.id();
+    uint32_t varSamp = b.id();
+    uint32_t tVoid = b.id();
+    uint32_t tFn = b.id();
+    uint32_t tFloat = b.id();
+    uint32_t tVec3 = b.id();
+    uint32_t tVec4 = b.id();
+    uint32_t tImg2DArray = b.id();
+    uint32_t tSamp = b.id();
+    uint32_t tSampledImg = b.id();
+    uint32_t ptrOutVec4 = b.id();
+    uint32_t ptrImg = b.id();
+    uint32_t ptrSamp = b.id();
+    uint32_t cHalf = b.id();
+    uint32_t cZero = b.id();
+    uint32_t cUv3 = b.id();
+    uint32_t lbl = b.id();
+    uint32_t imgVal = b.id();
+    uint32_t sampVal = b.id();
+    uint32_t si = b.id();
+    uint32_t col = b.id();
+
+    auto fbits = [](float f) {
+        uint32_t u = 0;
+        std::memcpy(&u, &f, sizeof(u));
+        return u;
+    };
+
+    b.pushOp(17, {1}); // OpCapability Shader
+    b.pushOp(14, {0, 1}); // OpMemoryModel Logical GLSL450
+    b.pushEntryPoint(4, fnMain, "main", {varOut});
+    b.pushOp(16, {fnMain, 7}); // OriginUpperLeft
+    b.pushOp(71, {varOut, 30, 0});
+    b.pushOp(71, {varSamp, 34, 2}); // Set 2
+    b.pushOp(71, {varSamp, 33, 0}); // Binding 0
+    b.pushOp(71, {varTex, 34, 2});  // Set 2
+    b.pushOp(71, {varTex, 33, 1});  // Binding 1
+
+    b.pushOp(19, {tVoid});
+    b.pushOp(33, {tFn, tVoid});
+    b.pushOp(22, {tFloat, 32});
+    b.pushOp(23, {tVec3, tFloat, 3});
+    b.pushOp(23, {tVec4, tFloat, 4});
+    b.pushOp(43, {tFloat, cHalf, fbits(0.5f)});
+    b.pushOp(43, {tFloat, cZero, fbits(0.0f)});
+    b.pushOp(44, {tVec3, cUv3, cHalf, cHalf, cZero});
+    b.pushOp(25, {tImg2DArray, tFloat, 1, 0, 1, 0, 1, 0});
+    b.pushOp(26, {tSamp});
+    b.pushOp(27, {tSampledImg, tImg2DArray});
+    b.pushOp(32, {ptrOutVec4, 3, tVec4});
+    b.pushOp(32, {ptrImg, 0, tImg2DArray});
+    b.pushOp(32, {ptrSamp, 0, tSamp});
+
+    b.pushOp(59, {ptrOutVec4, varOut, 3});
+    b.pushOp(59, {ptrImg, varTex, 0});
+    b.pushOp(59, {ptrSamp, varSamp, 0});
+
+    b.pushOp(54, {tVoid, fnMain, 0, tFn});
+    b.pushOp(248, {lbl});
+    b.pushOp(61, {tImg2DArray, imgVal, varTex});
+    b.pushOp(61, {tSamp, sampVal, varSamp});
+    b.pushOp(86, {tSampledImg, si, imgVal, sampVal});
+    b.pushOp(87, {tVec4, col, si, cUv3});
+    b.pushOp(62, {varOut, col});
+    b.pushOp(253, {});
+    b.pushOp(56, {});
+    return b.finish();
+}
+
 // Fragment shader sampling Set 2 binding 1 (texture2D) + Set 2 binding 0 (sampler) at (0.5, 0.5).
 std::vector<uint32_t> BuildSampleSingleSet2FragmentSpirv() {
     SpirvBuilder b;
@@ -3107,6 +3181,113 @@ int main() {
         rbx_metal_texture_destroy(dev, p16Tex);
         rbx_metal_texture_destroy(dev, dst2d);
         rbx_metal_texture_destroy(dev, tex3dMulti);
+    }
+
+    // 20. Multi-pass occlusion query accumulation (second pass must not zero out pass 1 samples)
+    {
+        rbx_metal_query_t occ20 = 0;
+        CHECK(rbx_metal_query_create(dev, &occ20) == RBX_METAL_OK && occ20 != 0, "20 query_create failed");
+        CHECK(rbx_metal_query_begin(dev, occ20) == RBX_METAL_OK, "20 query_begin failed");
+
+        rbx_metal_render_pass_desc_t pass20 = passDesc;
+        pass20.visibility_buffer_enabled = 1;
+        pass20.colors[0].load_action = 1;
+        CHECK(rbx_metal_cmd_begin_render_pass(dev, &pass20) == RBX_METAL_OK, "20 pass1 begin failed");
+        CHECK(rbx_metal_cmd_set_render_pipeline(dev, renderPso) == RBX_METAL_OK, "20 pass1 set pso failed");
+        CHECK(rbx_metal_cmd_set_viewports(dev, &vp, 1) == RBX_METAL_OK, "20 pass1 vp failed");
+        CHECK(rbx_metal_cmd_set_scissors(dev, &sc, 1) == RBX_METAL_OK, "20 pass1 sc failed");
+        CHECK(rbx_metal_cmd_draw(dev, RBX_METAL_PRIM_TRIANGLE, 0, 3, 1, 0) == RBX_METAL_OK, "20 pass1 draw failed");
+        CHECK(rbx_metal_cmd_end_render_pass(dev) == RBX_METAL_OK, "20 pass1 end failed");
+
+        CHECK(rbx_metal_cmd_begin_render_pass(dev, &pass20) == RBX_METAL_OK, "20 pass2 begin failed");
+        CHECK(rbx_metal_cmd_end_render_pass(dev) == RBX_METAL_OK, "20 pass2 end failed");
+
+        CHECK(rbx_metal_query_end(dev, occ20) == RBX_METAL_OK, "20 query_end failed");
+        uint64_t occ20Samples = 0;
+        uint8_t occ20Ready = 0;
+        CHECK(rbx_metal_query_read(dev, occ20, 1, &occ20Samples, &occ20Ready) == RBX_METAL_OK && occ20Ready == 1,
+              "20 query_read failed");
+        CHECK(occ20Samples > 0, "20 Multi-pass occlusion query accumulation lost pass 1 samples");
+        rbx_metal_query_destroy(dev, occ20);
+    }
+
+    // 21. Retyped zero-copy view (Texture2D bound into texture2d_array slot via argument buffer)
+    {
+        std::vector<uint32_t> arr21Spv = BuildSampleSet2Tex2DArrayFragmentSpirv();
+        rbx_metal_shader_t arr21Sh = 0;
+        rbx_metal_shader_compile_desc_t arr21Desc{};
+        arr21Desc.spirv_bytes = arr21Spv.data();
+        arr21Desc.entry_point = "main";
+        arr21Desc.spirv_byte_length = static_cast<uint32_t>(arr21Spv.size() * 4);
+        arr21Desc.stage = RBX_METAL_STAGE_FRAGMENT;
+        CHECK(rbx_metal_shader_create_spirv(dev, &arr21Desc, &arr21Sh, errBuf, sizeof(errBuf)) == RBX_METAL_OK && arr21Sh != 0, errBuf);
+
+        rbx_metal_shader_binding_t binds21[8]{};
+        uint32_t bindCount21 = 0;
+        CHECK(rbx_metal_shader_get_bindings(dev, arr21Sh, binds21, 8, &bindCount21, nullptr, nullptr) == RBX_METAL_OK,
+              "21 shader_get_bindings failed");
+        uint32_t texArg21 = UINT32_MAX, sampArg21 = UINT32_MAX;
+        for (uint32_t i = 0; i < bindCount21; ++i) {
+            if (binds21[i].set == 2u && binds21[i].binding == 1u) texArg21 = binds21[i].msl_slot;
+            if (binds21[i].set == 2u && binds21[i].binding == 0u) sampArg21 = binds21[i].msl_slot;
+        }
+        CHECK(texArg21 != UINT32_MAX && sampArg21 != UINT32_MAX, "21 Set 2 bindings missing");
+
+        rbx_metal_texture_desc_t t21Desc = rtDesc;
+        t21Desc.width = 4; t21Desc.height = 4;
+        t21Desc.texture_type = RBX_METAL_TEX_2D;
+        t21Desc.usage = RBX_METAL_TEX_USAGE_SHADER_READ;
+        rbx_metal_texture_t green2dTex = 0, rt21 = 0;
+        CHECK(rbx_metal_texture_create(dev, &t21Desc, &green2dTex, nullptr) == RBX_METAL_OK && green2dTex != 0, "21 green2dTex");
+        t21Desc.width = 16; t21Desc.height = 16;
+        t21Desc.usage = RBX_METAL_TEX_USAGE_RENDER_TARGET | RBX_METAL_TEX_USAGE_SHADER_READ;
+        CHECK(rbx_metal_texture_create(dev, &t21Desc, &rt21, nullptr) == RBX_METAL_OK && rt21 != 0, "21 rt21");
+
+        uint8_t greenPx21[4 * 4 * 4]{};
+        for (size_t i = 0; i < 16u; ++i) {
+            greenPx21[i * 4 + 0] = 0u;
+            greenPx21[i * 4 + 1] = 255u;
+            greenPx21[i * 4 + 2] = 0u;
+            greenPx21[i * 4 + 3] = 255u;
+        }
+        CHECK(rbx_metal_texture_upload_2d(dev, green2dTex, 0, 0, 0, 0, 4, 4, 16u, greenPx21, sizeof(greenPx21)) == RBX_METAL_OK,
+              "21 upload");
+
+        rbx_metal_render_pipeline_desc_t p21Desc = psoDesc;
+        p21Desc.binary_archive = 0;
+        p21Desc.vertex_shader = vsArg;
+        p21Desc.fragment_shader = arr21Sh;
+        rbx_metal_pipeline_t p21 = 0;
+        CHECK(rbx_metal_render_pipeline_create(dev, &p21Desc, &p21, errBuf, sizeof(errBuf)) == RBX_METAL_OK && p21 != 0, errBuf);
+
+        rbx_metal_render_pass_desc_t rp21 = passDesc;
+        rp21.visibility_buffer_enabled = 0;
+        rp21.render_width = 16; rp21.render_height = 16;
+        rp21.colors[0].texture = rt21;
+        rp21.colors[0].clear_r = 0.0f; rp21.colors[0].clear_g = 0.0f; rp21.colors[0].clear_b = 0.0f; rp21.colors[0].clear_a = 1.0f;
+        rbx_metal_viewport_t vp21{0.0f, 0.0f, 16.0f, 16.0f, 0.0f, 1.0f};
+        rbx_metal_scissor_t sc21{0, 0, 16, 16};
+        CHECK(rbx_metal_cmd_begin_render_pass(dev, &rp21) == RBX_METAL_OK, "21 rp");
+        CHECK(rbx_metal_cmd_set_render_pipeline(dev, p21) == RBX_METAL_OK, "21 pso");
+        CHECK(rbx_metal_cmd_set_viewports(dev, &vp21, 1) == RBX_METAL_OK, "21 vp");
+        CHECK(rbx_metal_cmd_set_scissors(dev, &sc21, 1) == RBX_METAL_OK, "21 sc");
+        CHECK(rbx_metal_cmd_begin_stage_args(dev, RBX_METAL_STAGE_FRAGMENT, arr21Sh) == RBX_METAL_OK, "21 begin args");
+        CHECK(rbx_metal_cmd_set_stage_arg_texture(dev, RBX_METAL_STAGE_FRAGMENT, 2u, texArg21, green2dTex) == RBX_METAL_OK,
+              "21 set retyped tex");
+        CHECK(rbx_metal_cmd_set_stage_arg_sampler(dev, RBX_METAL_STAGE_FRAGMENT, 2u, sampArg21, sampler) == RBX_METAL_OK,
+              "21 set sampler");
+        CHECK(rbx_metal_cmd_commit_stage_args(dev, RBX_METAL_STAGE_FRAGMENT) == RBX_METAL_OK, "21 commit args");
+        CHECK(rbx_metal_cmd_draw(dev, RBX_METAL_PRIM_TRIANGLE, 0, 3, 1, 0) == RBX_METAL_OK, "21 draw");
+        CHECK(rbx_metal_cmd_end_render_pass(dev) == RBX_METAL_OK, "21 end rp");
+
+        uint8_t px21[16 * 16 * 4]{};
+        CHECK(rbx_metal_texture_readback_2d(dev, rt21, 0, 0, 16, 16, 16u * 4u, px21, sizeof(px21)) == RBX_METAL_OK, "21 readback");
+        CHECK(px21[0] <= 2 && px21[1] >= 250 && px21[2] <= 2 && px21[3] == 255, "21 retyped Texture2D->Texture2DArray view sampled wrong color");
+
+        rbx_metal_pipeline_destroy(dev, p21);
+        rbx_metal_shader_destroy(dev, arr21Sh);
+        rbx_metal_texture_destroy(dev, rt21);
+        rbx_metal_texture_destroy(dev, green2dTex);
     }
 
     rbx_metal_memory_stats_t statsBeforeDedup{};

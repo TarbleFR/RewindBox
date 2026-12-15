@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using Ryujinx.Common.Logging;
@@ -112,6 +113,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     private readonly long[] _boundStageSampEpoch = new long[3];
     private readonly ulong[] _boundStageArrayDigest = new ulong[3];
     private bool _activeCmdHasBindless;
+    private double _frameAsyncCompileBudgetMs = 8.0;
     private int _disposed;
 
     public MetalPipeline(MetalRenderer renderer, ulong device)
@@ -147,6 +149,11 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         {
             _activeCmdHasBindless = true;
         }
+    }
+
+    internal void ResetFrameCompileBudget()
+    {
+        _frameAsyncCompileBudgetMs = 8.0;
     }
 
     internal void NotifyCommandBufferCommitted()
@@ -741,7 +748,24 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     {
         firstVbSlot = 0;
         if (_program == null || _program.IsCompute) return false;
-        if (!_program.EnsureNativeReady(blocking: true)) return false;
+        if (_program.IsAsyncCompileEnabled)
+        {
+            if (!_program.IsNativeReady)
+            {
+                int waitMs = _frameAsyncCompileBudgetMs > 0.5
+                    ? (int)Math.Min(4.0, Math.Ceiling(_frameAsyncCompileBudgetMs))
+                    : 0;
+                long t0 = Stopwatch.GetTimestamp();
+                bool ready = _program.TryWaitNativeReady(waitMs);
+                double elapsedMs = (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency;
+                _frameAsyncCompileBudgetMs = Math.Max(0.0, _frameAsyncCompileBudgetMs - elapsedMs);
+                if (!ready) return false;
+            }
+        }
+        else if (!_program.EnsureNativeReady(blocking: true))
+        {
+            return false;
+        }
 
         bool flipVertY = !_viewportFlippedY;
         ulong vsHandle = _program.GetVertexShaderForState(
@@ -749,10 +773,11 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             flipVertY,
             out RbxMetalShaderBinding[] vsBindings,
             out firstVbSlot,
-            out bool vsNeedsSizes);
+            out bool vsNeedsSizes,
+            allowBlocking: !_program.IsAsyncCompileEnabled);
         if (vsHandle == 0) return false;
 
-        for (int attempt = 0; attempt < 2; attempt++)
+        for (int attempt = 0; attempt < 3; attempt++)
         {
             if (_renderPassActive && MetalRhiNative.CmdIsRenderPassActive(_device) == 0u)
             {
@@ -775,7 +800,21 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             {
                 var desc = BuildCurrentRenderPipelineDesc(firstVbSlot, out int vbBindCount);
                 var key = MetalProgram.BuildKeyFromDesc(in desc, _topology, flipVertY);
-                ulong pso = _program.GetOrCreateGraphicsPipeline(in desc, in key);
+                ulong pso;
+                if (_program.IsAsyncCompileEnabled)
+                {
+                    int psoWaitMs = _frameAsyncCompileBudgetMs > 0.5
+                        ? (int)Math.Min(4.0, Math.Ceiling(_frameAsyncCompileBudgetMs))
+                        : 0;
+                    long pt0 = Stopwatch.GetTimestamp();
+                    pso = _program.TryGetOrEnqueueGraphicsPipeline(in desc, in key, psoWaitMs);
+                    double pElapsedMs = (Stopwatch.GetTimestamp() - pt0) * 1000.0 / Stopwatch.Frequency;
+                    _frameAsyncCompileBudgetMs = Math.Max(0.0, _frameAsyncCompileBudgetMs - pElapsedMs);
+                }
+                else
+                {
+                    pso = _program.GetOrCreateGraphicsPipeline(in desc, in key);
+                }
                 if (pso == 0) return false;
 
                 int setSt = MetalRhiNative.CmdSetRenderPipeline(_device, pso);
@@ -785,7 +824,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                     {
                         return false;
                     }
-                    if (setSt == (int)RbxMetalStatus.ErrInvalidArg && attempt == 0)
+                    if (setSt == (int)RbxMetalStatus.ErrInvalidArg && attempt < 2)
                     {
                         if (MetalRhiNative.CmdIsRenderPassActive(_device) == 0u)
                         {

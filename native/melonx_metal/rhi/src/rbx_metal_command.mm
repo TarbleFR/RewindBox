@@ -715,6 +715,140 @@ id<MTLBuffer> EnsureStridedCombinedBufferLocked(rbx_metal::DeviceContext *ctx, r
     return entry->buffer;
 }
 
+bool AllocVisibilitySlotLocked(rbx_metal::DeviceContext *ctx, uint32_t *outSlot) {
+    if (!ctx || !outSlot || !ctx->visibilityBuffer) return false;
+    uint32_t cap = std::min<uint32_t>(
+        rbx_metal::kMaxOcclusionQuerySlots,
+        static_cast<uint32_t>(ctx->visibilitySlotInUse.size()));
+    for (uint32_t i = 0u; i < cap; ++i) {
+        if (ctx->visibilitySlotInUse[i] == 0u) {
+            ctx->visibilitySlotInUse[i] = 1u;
+            uint64_t *slots = static_cast<uint64_t *>([ctx->visibilityBuffer contents]);
+            if (slots) {
+                slots[i] = 0u;
+            }
+            *outSlot = i;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool BindQuerySlotForRenderPassLocked(
+    rbx_metal::DeviceContext *ctx,
+    id<MTLRenderCommandEncoder> enc,
+    rbx_metal::QueryRecord &qrec) {
+    if (!ctx || !enc || !ctx->activeRenderPassHasVisibilityBuffer || !ctx->visibilityBuffer) {
+        return false;
+    }
+    uint32_t bindSlot = qrec.slot;
+    if (qrec.usedInRenderPass != 0u) {
+        uint32_t extra = 0u;
+        if (!AllocVisibilitySlotLocked(ctx, &extra)) {
+            uint32_t warnIdx = ctx->querySlotPoolExhaustedWarnCount.fetch_add(1u, std::memory_order_relaxed);
+            if (warnIdx < 16u) {
+                NSLog(@"[RewindBoxMetalRHI] Occlusion query visibility slot pool exhausted (%u slots)",
+                      rbx_metal::kMaxOcclusionQuerySlots);
+            }
+            [enc setVisibilityResultMode:MTLVisibilityResultModeDisabled offset:0];
+            return false;
+        }
+        qrec.extraSlots.push_back(extra);
+        bindSlot = extra;
+    }
+    qrec.usedInRenderPass = 1u;
+    uint64_t queryByteOff = static_cast<uint64_t>(bindSlot) * sizeof(uint64_t);
+    if (queryByteOff + sizeof(uint64_t) <= static_cast<uint64_t>([ctx->visibilityBuffer length])) {
+        [enc setVisibilityResultMode:MTLVisibilityResultModeCounting
+                              offset:static_cast<NSUInteger>(queryByteOff)];
+        return true;
+    }
+    return false;
+}
+
+id<MTLTexture> GetOrCreateRetypedViewLocked(
+    rbx_metal::TextureRecord &rec,
+    id<MTLTexture> srcTex,
+    MTLTextureType wantType,
+    uint8_t expectedTexType) {
+    if (!srcTex || expectedTexType >= 10u) return nil;
+    if (rec.retypedViews[expectedTexType] != nil) {
+        return rec.retypedViews[expectedTexType];
+    }
+    MTLTextureType srcType = [srcTex textureType];
+    NSUInteger mips = std::max<NSUInteger>(1u, [srcTex mipmapLevelCount]);
+    NSRange levelRange = NSMakeRange(0, mips);
+    NSRange sliceRange = NSMakeRange(0, 0);
+    bool legal = false;
+
+    if (srcType == MTLTextureType2D && wantType == MTLTextureType2DArray) {
+        sliceRange = NSMakeRange(0, 1);
+        legal = true;
+    } else if (srcType == MTLTextureType2DArray && wantType == MTLTextureType2D) {
+        if ([srcTex arrayLength] >= 1u) {
+            sliceRange = NSMakeRange(0, 1);
+            legal = true;
+        }
+    } else if (srcType == MTLTextureTypeCube && wantType == MTLTextureType2DArray) {
+        sliceRange = NSMakeRange(0, 6);
+        legal = true;
+    } else if (srcType == MTLTextureTypeCube && wantType == MTLTextureTypeCubeArray) {
+        sliceRange = NSMakeRange(0, 6);
+        legal = true;
+    } else if (srcType == MTLTextureTypeCubeArray && wantType == MTLTextureType2DArray) {
+        NSUInteger totalSlices = std::max<NSUInteger>(1u, [srcTex arrayLength]) * 6u;
+        sliceRange = NSMakeRange(0, totalSlices);
+        legal = true;
+    } else if (srcType == MTLTextureTypeCubeArray && wantType == MTLTextureTypeCube) {
+        if ([srcTex arrayLength] >= 1u) {
+            sliceRange = NSMakeRange(0, 6);
+            legal = true;
+        }
+    } else if (srcType == MTLTextureType2DArray && wantType == MTLTextureTypeCube) {
+        if ([srcTex arrayLength] >= 6u) {
+            sliceRange = NSMakeRange(0, 6);
+            legal = true;
+        }
+    } else if (srcType == MTLTextureType2DArray && wantType == MTLTextureTypeCubeArray) {
+        NSUInteger usable = ([srcTex arrayLength] / 6u) * 6u;
+        if (usable >= 6u) {
+            sliceRange = NSMakeRange(0, usable);
+            legal = true;
+        }
+    } else if (srcType == MTLTextureType1D && wantType == MTLTextureType1DArray) {
+        sliceRange = NSMakeRange(0, 1);
+        legal = true;
+    } else if (srcType == MTLTextureType1DArray && wantType == MTLTextureType1D) {
+        if ([srcTex arrayLength] >= 1u) {
+            sliceRange = NSMakeRange(0, 1);
+            legal = true;
+        }
+    } else if (srcType == MTLTextureType2DMultisample && wantType == MTLTextureType2DMultisampleArray) {
+        sliceRange = NSMakeRange(0, 1);
+        legal = true;
+    } else if (srcType == MTLTextureType2DMultisampleArray && wantType == MTLTextureType2DMultisample) {
+        if ([srcTex arrayLength] >= 1u) {
+            sliceRange = NSMakeRange(0, 1);
+            legal = true;
+        }
+    }
+
+    if (!legal) return nil;
+    id<MTLTexture> view = nil;
+    @try {
+        view = [srcTex newTextureViewWithPixelFormat:[srcTex pixelFormat]
+                                         textureType:wantType
+                                              levels:levelRange
+                                              slices:sliceRange];
+    } @catch (NSException *) {
+        view = nil;
+    }
+    if (view) {
+        rec.retypedViews[expectedTexType] = view;
+    }
+    return view;
+}
+
 } // namespace
 
 extern "C" {
@@ -911,6 +1045,7 @@ rbx_metal_status_t rbx_metal_cmd_begin_render_pass(
         if (!enc) return RBX_METAL_ERR_INTERNAL;
         ctx->renderEnc = enc;
         ctx->boundRenderPso = nil;
+        ctx->renderPassStartedAt = std::chrono::steady_clock::now();
         ctx->activeRenderPassHasVisibilityBuffer = hasVisBuf;
         ctx->activeRenderWidth = std::max(1u, rtW);
         ctx->activeRenderHeight = std::max(1u, rtH);
@@ -927,11 +1062,7 @@ rbx_metal_status_t rbx_metal_cmd_begin_render_pass(
         if (ctx->activeQueryHandle != 0 && hasVisBuf && ctx->visibilityBuffer) {
             auto qit = ctx->queries.find(ctx->activeQueryHandle);
             if (qit != ctx->queries.end()) {
-                uint64_t queryByteOff = static_cast<uint64_t>(qit->second.slot) * sizeof(uint64_t);
-                if (queryByteOff + sizeof(uint64_t) <= static_cast<uint64_t>([ctx->visibilityBuffer length])) {
-                    [enc setVisibilityResultMode:MTLVisibilityResultModeCounting
-                                          offset:static_cast<NSUInteger>(queryByteOff)];
-                }
+                BindQuerySlotForRenderPassLocked(ctx, enc, qit->second);
             }
         }
         return RBX_METAL_OK;
@@ -1698,9 +1829,11 @@ rbx_metal_status_t rbx_metal_cmd_bind_resource_array(
 
     if (!isSamplerOnlyBind && rec.trackedDirty) {
         rec.trackedResources.clear();
+        uint32_t scanEnd = std::min<uint32_t>(rec.maxPopulatedSlotEnd, static_cast<uint32_t>(rec.slotResources.size()));
         std::unordered_set<const void *> seen;
-        seen.reserve(rec.slotResources.size());
-        for (id<MTLResource> r : rec.slotResources) {
+        seen.reserve(scanEnd);
+        for (uint32_t idx = 0u; idx < scanEnd; ++idx) {
+            id<MTLResource> r = rec.slotResources[idx];
             if (!r) continue;
             const void *k = (__bridge const void *)r;
             if (seen.insert(k).second) {
@@ -2052,6 +2185,12 @@ rbx_metal_status_t rbx_metal_cmd_set_stage_arg_texture(
             ? (MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite)
             : MTLTextureUsageShaderRead;
         MTLTextureType wantType = rbx_metal::ToMetalTextureType(expectedTexType);
+        if (mtlTex && [mtlTex textureType] != wantType) {
+            id<MTLTexture> retyped = GetOrCreateRetypedViewLocked(tit->second, mtlTex, wantType, expectedTexType);
+            if (retyped) {
+                mtlTex = retyped;
+            }
+        }
         if (mtlTex && ([mtlTex usage] & reqUsage) != 0 &&
             [mtlTex textureType] == wantType) {
             [sa.setEnc[set] setTexture:mtlTex atIndex:arg_id];
@@ -2063,6 +2202,18 @@ rbx_metal_status_t rbx_metal_cmd_set_stage_arg_texture(
             tit->second.lastActiveCmdTag = ctx->activeCmdTag;
             tit->second.lastUsedCmdSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
             rbx_metal::MarkTextureUsedInActiveCmdLocked(ctx, mtlTex);
+        } else {
+            uint32_t warnIdx = ctx->stageTextureMismatchWarnCount.fetch_add(1u, std::memory_order_relaxed);
+            if (warnIdx < 16u) {
+                NSLog(@"[RewindBoxMetalRHI] Stage arg texture rejected (stage=%u set=%u arg=%u wantType=%u gotType=%lu usage=0x%lx fmt=%u)",
+                      stage,
+                      set,
+                      arg_id,
+                      expectedTexType,
+                      static_cast<unsigned long>(mtlTex ? [mtlTex textureType] : 0),
+                      static_cast<unsigned long>(mtlTex ? [mtlTex usage] : 0),
+                      tit->second.pixelFormat);
+            }
         }
     }
     return RBX_METAL_OK;
@@ -2527,8 +2678,12 @@ rbx_metal_status_t rbx_metal_sync_wait(
             }
             uint64_t submittedSync = ctx->lastSubmittedSync.load(std::memory_order_acquire);
             if (submittedSync < sync_id && ctx->pendingSignalSync >= sync_id) {
+                auto now = std::chrono::steady_clock::now();
+                auto graceRef = (ctx->renderEnc != nil && ctx->renderPassStartedAt > waitStart)
+                    ? ctx->renderPassStartedAt
+                    : waitStart;
                 bool graceElapsed =
-                    (std::chrono::steady_clock::now() - waitStart) >= std::chrono::milliseconds(2);
+                    (now - graceRef) >= std::chrono::milliseconds(8);
                 if (ctx->renderEnc == nil || graceElapsed) {
                     if (!ctx->activeCmd) {
                         rbx_metal::EnsureCommandBufferLocked(ctx);
@@ -2607,26 +2762,18 @@ rbx_metal_status_t rbx_metal_query_create(
 
     std::lock_guard<std::mutex> lock(ctx->mutex);
     uint32_t chosenSlot = rbx_metal::kMaxOcclusionQuerySlots;
-    for (uint32_t i = 0; i < rbx_metal::kMaxOcclusionQuerySlots; ++i) {
-        if (ctx->visibilitySlotInUse[i] == 0u) {
-            chosenSlot = i;
-            break;
-        }
-    }
-    if (chosenSlot >= rbx_metal::kMaxOcclusionQuerySlots) {
+    if (!AllocVisibilitySlotLocked(ctx, &chosenSlot)) {
         return RBX_METAL_ERR_OOM;
     }
-
-    ctx->visibilitySlotInUse[chosenSlot] = 1u;
-    uint64_t *slots = static_cast<uint64_t *>([ctx->visibilityBuffer contents]);
-    slots[chosenSlot] = 0u;
 
     uint64_t handle = ctx->nextHandle++;
     rbx_metal::QueryRecord rec;
     rec.slot = chosenSlot;
+    rec.usedInRenderPass = 0u;
+    rec.extraSlots.clear();
     rec.signalAtEnd = 0;
     rec.ended = 0;
-    ctx->queries.emplace(handle, rec);
+    ctx->queries.emplace(handle, std::move(rec));
     *out_query = handle;
     return RBX_METAL_OK;
 }
@@ -2640,11 +2787,8 @@ rbx_metal_status_t rbx_metal_query_begin(
     auto it = ctx->queries.find(query);
     if (it == ctx->queries.end()) return RBX_METAL_ERR_INVALID_ARG;
     ctx->activeQueryHandle = query;
-    uint64_t queryByteOff = static_cast<uint64_t>(it->second.slot) * sizeof(uint64_t);
-    if (ctx->renderEnc && ctx->activeRenderPassHasVisibilityBuffer && ctx->visibilityBuffer &&
-        queryByteOff + sizeof(uint64_t) <= static_cast<uint64_t>([ctx->visibilityBuffer length])) {
-        [ctx->renderEnc setVisibilityResultMode:MTLVisibilityResultModeCounting
-                                         offset:static_cast<NSUInteger>(queryByteOff)];
+    if (ctx->renderEnc && ctx->activeRenderPassHasVisibilityBuffer && ctx->visibilityBuffer) {
+        BindQuerySlotForRenderPassLocked(ctx, ctx->renderEnc, it->second);
     }
     return RBX_METAL_OK;
 }
@@ -2711,7 +2855,13 @@ rbx_metal_status_t rbx_metal_query_read(
         return RBX_METAL_ERR_INTERNAL;
     }
     const uint64_t *slots = static_cast<const uint64_t *>([ctx->visibilityBuffer contents]);
-    *out_value = slots[it->second.slot];
+    uint64_t total = slots[it->second.slot];
+    for (uint32_t extra : it->second.extraSlots) {
+        if (extra < rbx_metal::kMaxOcclusionQuerySlots) {
+            total += slots[extra];
+        }
+    }
+    *out_value = total;
     if (out_ready) {
         uint64_t completedSeq = ctx->asyncState ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire) : 0u;
         bool isEnded = (it->second.ended != 0u);
@@ -2738,6 +2888,11 @@ void rbx_metal_query_destroy(
     }
     if (it->second.slot < ctx->visibilitySlotInUse.size()) {
         ctx->visibilitySlotInUse[it->second.slot] = 0u;
+    }
+    for (uint32_t extra : it->second.extraSlots) {
+        if (extra < ctx->visibilitySlotInUse.size()) {
+            ctx->visibilitySlotInUse[extra] = 0u;
+        }
     }
     ctx->queries.erase(it);
 }

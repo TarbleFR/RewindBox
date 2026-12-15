@@ -658,7 +658,8 @@ internal sealed class MetalTextureBuffer : ITexture, IDisposable
         if (bufNative == 0 || buffer.Size <= 0) return;
 
         uint bpp = Math.Max(1u, MetalFormatTable.GetBitsPerPixelApprox(_pixelFormat) / 8u);
-        uint w = (uint)Math.Max(1, _info.Width);
+        uint rangeTexels = (buffer.Size > 0 && bpp > 0) ? (uint)Math.Max(1, buffer.Size / (int)bpp) : 0u;
+        uint w = rangeTexels > 0u ? rangeTexels : (uint)Math.Max(1, _info.Width);
         uint bpr = Math.Max(16u, (uint)((w * bpp + 15u) & ~15u));
         if (MetalRhiNative.TextureCreateFromBuffer(
                 _device,

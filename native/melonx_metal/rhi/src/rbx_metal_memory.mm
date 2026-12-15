@@ -2113,6 +2113,11 @@ void rbx_metal_texture_destroy(rbx_metal_device_t device, rbx_metal_texture_t te
         if (rec.sampledTexture && rec.sampledTexture != rec.texture) {
             rbx_metal::DeferObjectRetirementLocked(ctx, rec.sampledTexture);
         }
+        for (uint32_t rv = 0u; rv < 10u; ++rv) {
+            if (rec.retypedViews[rv]) {
+                rbx_metal::DeferObjectRetirementLocked(ctx, rec.retypedViews[rv]);
+            }
+        }
         if (rec.effectiveStorage == RBX_METAL_STORAGE_MEMORYLESS) {
             ctx->texturesMemorylessVirtualBytes -= std::min(ctx->texturesMemorylessVirtualBytes, rec.estimatedBytes);
             if (ctx->texturesMemorylessCount > 0) ctx->texturesMemorylessCount--;

@@ -5,6 +5,7 @@ using System;
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
 using System.Runtime.CompilerServices;
@@ -533,6 +534,7 @@ internal sealed class MetalProgram : IProgram
     private readonly bool _preciseMath;
     private readonly bool _isDeferredCache;
     private readonly object _compileSync = new();
+    private readonly object _waitLock = new();
 
     private volatile ProgramLinkStatus _status = ProgramLinkStatus.Incomplete;
     private readonly ulong[] _vertexVariantHandles = new ulong[4];
@@ -540,6 +542,7 @@ internal sealed class MetalProgram : IProgram
     private readonly uint[] _vertexVariantFirstVbSlots = new uint[4];
     private readonly bool[] _vertexVariantNeedsSizes = new bool[4];
     private readonly int[] _vertexVariantAttempted = new int[4];
+    private readonly int[] _vertexVariantQueued = new int[4];
     private ulong _fragmentShaderHandle;
     private ulong _computeShaderHandle;
     private ulong _computePipelineHandle;
@@ -549,6 +552,7 @@ internal sealed class MetalProgram : IProgram
     private RbxMetalShaderBinding[] _computeBindings = Array.Empty<RbxMetalShaderBinding>();
     private readonly ConcurrentDictionary<GraphicsPipelineKey, ulong> _graphicsPipelines = new();
     private readonly ConcurrentDictionary<GraphicsPipelineKey, byte> _failedGraphicsPipelines = new();
+    private readonly ConcurrentDictionary<GraphicsPipelineKey, byte> _pendingGraphicsPipelines = new();
     private readonly bool _isCompute;
     private int _compileClaimed;
     private int _deferredQueued;
@@ -558,6 +562,8 @@ internal sealed class MetalProgram : IProgram
 
     public bool CanBindWhileIncomplete => !_isCompute;
     public bool IsCompute => _isCompute;
+    public bool IsAsyncCompileEnabled => _info.EnableAsyncCompile;
+    public bool IsNativeReady => Volatile.Read(ref _nativeReady) != 0 && Volatile.Read(ref _disposed) == 0;
     internal bool IsDisposed => Volatile.Read(ref _disposed) != 0;
     public uint FirstVbSlot => _vertexVariantFirstVbSlots[0];
     public ulong VertexShaderHandle => Volatile.Read(ref _vertexVariantHandles[0]);
@@ -619,6 +625,10 @@ internal sealed class MetalProgram : IProgram
                 _sources = null;
                 _isDeferredCache = true;
                 _status = ProgramLinkStatus.Success;
+                if (_isCompute && Interlocked.CompareExchange(ref _deferredQueued, 1, 0) == 0)
+                {
+                    _scheduler.Enqueue(RunDeferredClaimedCompile, demand: false);
+                }
             }
             else
             {
@@ -771,18 +781,69 @@ internal sealed class MetalProgram : IProgram
         }
         else
         {
-            lock (_compileSync)
+            lock (_waitLock)
             {
                 while (Volatile.Read(ref _nativeReady) == 0 &&
                        Volatile.Read(ref _nativeFailed) == 0 &&
                        Volatile.Read(ref _disposed) == 0)
                 {
-                    Monitor.Wait(_compileSync);
+                    Monitor.Wait(_waitLock, 50);
                 }
             }
         }
 
         return Volatile.Read(ref _nativeReady) != 0 && Volatile.Read(ref _disposed) == 0;
+    }
+
+    internal bool TryWaitNativeReady(int timeoutMs)
+    {
+        if (IsNativeReady) return true;
+        if (Volatile.Read(ref _nativeFailed) != 0 || Volatile.Read(ref _disposed) != 0)
+        {
+            return false;
+        }
+
+        if (_isDeferredCache)
+        {
+            if (Interlocked.CompareExchange(ref _deferredQueued, 1, 0) == 0)
+            {
+                _scheduler.Enqueue(RunDeferredClaimedCompile, demand: true);
+            }
+        }
+        else if (Volatile.Read(ref _compileClaimed) == 0)
+        {
+            _scheduler.Enqueue(RunClaimedCompile, demand: true);
+        }
+
+        if (timeoutMs <= 0)
+        {
+            return IsNativeReady;
+        }
+
+        long start = Stopwatch.GetTimestamp();
+        long maxTicks = (long)(timeoutMs * (Stopwatch.Frequency / 1000.0));
+        lock (_waitLock)
+        {
+            while (Volatile.Read(ref _nativeReady) == 0 &&
+                   Volatile.Read(ref _nativeFailed) == 0 &&
+                   Volatile.Read(ref _disposed) == 0)
+            {
+                long elapsed = Stopwatch.GetTimestamp() - start;
+                if (elapsed >= maxTicks) break;
+                int remMs = (int)Math.Max(1L, ((maxTicks - elapsed) * 1000L) / Stopwatch.Frequency);
+                Monitor.Wait(_waitLock, remMs);
+            }
+        }
+
+        return IsNativeReady;
+    }
+
+    private void SignalWaiters()
+    {
+        lock (_waitLock)
+        {
+            Monitor.PulseAll(_waitLock);
+        }
     }
 
     private static int GetVertexVariantIndex(bool enablePointSize, bool flipVertY)
@@ -793,7 +854,8 @@ internal sealed class MetalProgram : IProgram
         bool flipVertY,
         out RbxMetalShaderBinding[] bindings,
         out uint firstVbSlot,
-        out bool needsSizes)
+        out bool needsSizes,
+        bool allowBlocking = true)
     {
         bool wantPoint = topology == PrimitiveTopology.Points && _vertexDeclaresPointSize;
         if (!wantPoint && flipVertY)
@@ -804,7 +866,7 @@ internal sealed class MetalProgram : IProgram
             return Volatile.Read(ref _vertexVariantHandles[0]);
         }
 
-        return EnsureVertexVariant(wantPoint, flipVertY, out bindings, out firstVbSlot, out needsSizes);
+        return EnsureVertexVariant(wantPoint, flipVertY, out bindings, out firstVbSlot, out needsSizes, allowBlocking);
     }
 
     private ulong EnsureVertexVariant(
@@ -812,7 +874,8 @@ internal sealed class MetalProgram : IProgram
         bool flipVertY,
         out RbxMetalShaderBinding[] bindings,
         out uint firstVbSlot,
-        out bool needsSizes)
+        out bool needsSizes,
+        bool allowBlocking = true)
     {
         int idx = GetVertexVariantIndex(enablePointSize, flipVertY);
         ulong existing = Volatile.Read(ref _vertexVariantHandles[idx]);
@@ -822,6 +885,18 @@ internal sealed class MetalProgram : IProgram
             firstVbSlot = _vertexVariantFirstVbSlots[idx];
             needsSizes = _vertexVariantNeedsSizes[idx];
             return existing;
+        }
+
+        if (!allowBlocking && Volatile.Read(ref _vertexVariantAttempted[idx]) == 0 && Volatile.Read(ref _disposed) == 0)
+        {
+            if (Interlocked.CompareExchange(ref _vertexVariantQueued[idx], 1, 0) == 0)
+            {
+                _scheduler.Enqueue(() => EnsureVertexVariant(enablePointSize, flipVertY, out _, out _, out _, allowBlocking: true), demand: true);
+            }
+            bindings = Array.Empty<RbxMetalShaderBinding>();
+            firstVbSlot = 0;
+            needsSizes = false;
+            return 0;
         }
 
         if (Volatile.Read(ref _vertexVariantAttempted[idx]) != 0 || Volatile.Read(ref _disposed) != 0)
@@ -894,11 +969,11 @@ internal sealed class MetalProgram : IProgram
             }
             else
             {
-                lock (_compileSync)
+                lock (_waitLock)
                 {
                     while (_status == ProgramLinkStatus.Incomplete && Volatile.Read(ref _disposed) == 0)
                     {
-                        Monitor.Wait(_compileSync);
+                        Monitor.Wait(_waitLock, 50);
                     }
                 }
             }
@@ -963,6 +1038,7 @@ internal sealed class MetalProgram : IProgram
                     {
                         _graphicsPipelines[key] = pso;
                         _shaderCache?.NoteNewPipelineCompiled();
+                        SignalWaiters();
                         return pso;
                     }
 
@@ -977,11 +1053,91 @@ internal sealed class MetalProgram : IProgram
                                 Logger.Warning?.Print(LogClass.Gpu, $"Metal render pipeline create failed ({st}): {msg}");
                             }
                         }
+                        SignalWaiters();
                     }
                 }
             }
             return 0;
         }
+    }
+
+    internal ulong TryGetOrEnqueueGraphicsPipeline(in RbxMetalRenderPipelineDesc desc, in GraphicsPipelineKey key, int timeoutMs)
+    {
+        if (timeoutMs < 0)
+        {
+            return GetOrCreateGraphicsPipeline(in desc, in key);
+        }
+
+        if (_status != ProgramLinkStatus.Success ||
+            Volatile.Read(ref _nativeReady) == 0 ||
+            Volatile.Read(ref _disposed) != 0)
+        {
+            return 0;
+        }
+
+        if (_failedGraphicsPipelines.ContainsKey(key))
+        {
+            return 0;
+        }
+
+        if (_graphicsPipelines.TryGetValue(key, out ulong existing))
+        {
+            return existing;
+        }
+
+        if (_pendingGraphicsPipelines.TryAdd(key, 1))
+        {
+            RbxMetalRenderPipelineDesc copyDesc = desc;
+            copyDesc.ArchiveOnlyFastLookup = 0;
+            GraphicsPipelineKey copyKey = key;
+            _scheduler.Enqueue(() =>
+            {
+                try
+                {
+                    if (Volatile.Read(ref _disposed) == 0)
+                    {
+                        GetOrCreateGraphicsPipeline(in copyDesc, in copyKey);
+                    }
+                }
+                finally
+                {
+                    _pendingGraphicsPipelines.TryRemove(copyKey, out _);
+                    SignalWaiters();
+                }
+            }, demand: true);
+        }
+
+        if (timeoutMs <= 0)
+        {
+            return _graphicsPipelines.TryGetValue(key, out ulong fastHit) ? fastHit : 0;
+        }
+
+        long start = Stopwatch.GetTimestamp();
+        long maxTicks = (long)(timeoutMs * (Stopwatch.Frequency / 1000.0));
+        lock (_waitLock)
+        {
+            while (Volatile.Read(ref _disposed) == 0 &&
+                   !_failedGraphicsPipelines.ContainsKey(key))
+            {
+                if (_graphicsPipelines.TryGetValue(key, out ulong pso))
+                {
+                    return pso;
+                }
+                if (!_pendingGraphicsPipelines.ContainsKey(key))
+                {
+                    break;
+                }
+                long elapsed = Stopwatch.GetTimestamp() - start;
+                if (elapsed >= maxTicks)
+                {
+                    break;
+                }
+                int remMs = (int)Math.Max(1L, ((maxTicks - elapsed) * 1000L) / Stopwatch.Frequency);
+                Monitor.Wait(_waitLock, remMs);
+            }
+        }
+
+        return _graphicsPipelines.TryGetValue(key, out ulong finalHit) ? finalHit : 0;
     }
 
     internal void InvalidatePipelineHandle(in GraphicsPipelineKey key, ulong badHandle)
@@ -1004,12 +1160,12 @@ internal sealed class MetalProgram : IProgram
                 Volatile.Write(ref _nativeFailed, 1);
                 _status = ProgramLinkStatus.Failure;
                 ReleaseDeferredStagesLocked();
-                Monitor.PulseAll(_compileSync);
+                SignalWaiters();
                 return;
             }
             if (Volatile.Read(ref _nativeReady) != 0 || Volatile.Read(ref _nativeFailed) != 0)
             {
-                Monitor.PulseAll(_compileSync);
+                SignalWaiters();
                 return;
             }
 
@@ -1093,14 +1249,21 @@ internal sealed class MetalProgram : IProgram
                 {
                     keepVertexEntry = !_isCompute && _vertexStageEntry != null;
                     Volatile.Write(ref _nativeReady, 1);
+                    SignalWaiters();
 
                     if (!_isCompute && _info.State.HasValue && Volatile.Read(ref _vertexVariantHandles[0]) != 0)
                     {
                         ProgramPipelineState st = _info.State.Value;
                         var prewarmDesc = BuildPipelineDescFromProgramState(in st, _vertexVariantFirstVbSlots[0]);
-                        prewarmDesc.ArchiveOnlyFastLookup = 1;
+                        prewarmDesc.ArchiveOnlyFastLookup = 0;
                         var key = BuildKeyFromDesc(in prewarmDesc, st.Topology, flipVertY: true);
-                        GetOrCreateGraphicsPipeline(in prewarmDesc, in key);
+                        _scheduler.Enqueue(() =>
+                        {
+                            if (Volatile.Read(ref _disposed) == 0)
+                            {
+                                GetOrCreateGraphicsPipeline(in prewarmDesc, in key);
+                            }
+                        }, demand: false);
                     }
                 }
                 else
@@ -1136,7 +1299,7 @@ internal sealed class MetalProgram : IProgram
                     }
                 }
                 _deferredStages = null;
-                Monitor.PulseAll(_compileSync);
+                SignalWaiters();
             }
         }
     }
@@ -1176,12 +1339,12 @@ internal sealed class MetalProgram : IProgram
                 _sources = null;
                 Volatile.Write(ref _nativeFailed, 1);
                 _status = ProgramLinkStatus.Failure;
-                Monitor.PulseAll(_compileSync);
+                SignalWaiters();
                 return;
             }
             if (_status != ProgramLinkStatus.Incomplete)
             {
-                Monitor.PulseAll(_compileSync);
+                SignalWaiters();
                 return;
             }
 
@@ -1294,9 +1457,15 @@ internal sealed class MetalProgram : IProgram
                 {
                     ProgramPipelineState st = _info.State.Value;
                     var prewarmDesc = BuildPipelineDescFromProgramState(in st, _vertexVariantFirstVbSlots[0]);
-                    prewarmDesc.ArchiveOnlyFastLookup = 1;
+                    prewarmDesc.ArchiveOnlyFastLookup = 0;
                     var key = BuildKeyFromDesc(in prewarmDesc, st.Topology, flipVertY: true);
-                    GetOrCreateGraphicsPipeline(in prewarmDesc, in key);
+                    _scheduler.Enqueue(() =>
+                    {
+                        if (Volatile.Read(ref _disposed) == 0)
+                        {
+                            GetOrCreateGraphicsPipeline(in prewarmDesc, in key);
+                        }
+                    }, demand: false);
                 }
             }
             catch (Exception ex)
@@ -1308,7 +1477,7 @@ internal sealed class MetalProgram : IProgram
             finally
             {
                 _sources = null;
-                Monitor.PulseAll(_compileSync);
+                SignalWaiters();
             }
         }
     }
@@ -1576,9 +1745,9 @@ internal sealed class MetalProgram : IProgram
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
 
+        SignalWaiters();
         lock (_compileSync)
         {
-            Monitor.PulseAll(_compileSync);
             ReleaseDeferredStagesLocked();
             ReleaseVertexStageEntryLocked();
             _sources = null;

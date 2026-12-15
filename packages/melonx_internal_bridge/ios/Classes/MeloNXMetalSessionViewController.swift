@@ -193,7 +193,7 @@ final class MeloNXMetalSessionViewController: UIViewController {
             for (key,value) in MeloNXMemoryLease.shared.snapshot() { values[key] = value }
             for (key,value) in self?.runtime?.memorySnapshot() ?? [:] { values[key] = value }
             if let self, let runtime = self.runtime, let generation = self.generation, !self.closing {
-                for (key,value) in runtime.performanceSnapshot(generation:generation) { values[key] = value }
+                for (key,value) in Self.sanitizedPerformanceSnapshot(runtime:runtime,generation:generation) { values[key] = value }
             }
             return values
         }
@@ -316,13 +316,15 @@ final class MeloNXMetalSessionViewController: UIViewController {
     private func startPerfJournal(runtime: MeloNXRuntimeAPI, generation: Int64) {
         guard perf == nil, let path = MeloNXStdioCapture.journalPath else { return }
         let layer = surface.metalLayer
+        let preferMetal = (settings["graphicsBackend"] as? String)?.lowercased() == "metal"
+        let telemetryBackend = preferMetal ? "metal_native" : (runtime.moltenVk == 1 ? "vulkan_moltenvk_standalone" : "vulkan_moltenvk")
         let journal = MeloNXPerfJournal(path:path,context:MeloNXStdioCapture.context(generation:generation),
             profileOnlyWhenCool:isHogwarts && MeloNXLiveCapture.preferred.isEmpty,
-            liveTelemetryBackend:runtime.moltenVk == 1 ? "vulkan_moltenvk_standalone" : "vulkan_moltenvk",
+            liveTelemetryBackend:telemetryBackend,
             liveTelemetryTitleId:titleID ?? game.deletingPathExtension().lastPathComponent,
             liveTelemetryTitleName:game.deletingPathExtension().lastPathComponent,
             liveTelemetryEngineGeneration:generation,
-            fps:{ runtime.performanceSnapshot(generation:generation) },
+            fps:{ Self.sanitizedPerformanceSnapshot(runtime:runtime,generation:generation) },
             presentation:{ layer.presentation() },
             audio:{ runtime.audioPacing() },
             memory:{ MeloNXMetalSessionViewController.memoryField() })
@@ -337,6 +339,18 @@ final class MeloNXMetalSessionViewController: UIViewController {
     // .NET GC's memory load; -1 if unreadable) and live RamDonor processes.
     // Headroom near 0 is this process's limit; device % near 0 with headroom
     // left is system-wide pressure; a donor count drop is a donor killed.
+    private static func sanitizedPerformanceSnapshot(runtime: MeloNXRuntimeAPI, generation: Int64) -> [String:Any] {
+        var snapshot = runtime.performanceSnapshot(generation:generation)
+        guard !snapshot.isEmpty else { return snapshot }
+        let rawFps = snapshot["gameFps"] as? Double ?? 0
+        let safeFps = (rawFps.isFinite && rawFps > 0) ? rawFps : 0
+        let rawFrameMs = snapshot["gameFrameTimeMs"] as? Double ?? 0
+        let safeFrameMs = (safeFps > 0 && rawFrameMs.isFinite && rawFrameMs > 0 && rawFrameMs <= 60_000) ? rawFrameMs : 0
+        snapshot["gameFps"] = safeFps
+        snapshot["gameFrameTimeMs"] = safeFrameMs
+        return snapshot
+    }
+
     static func memoryField() -> String {
         let memory = MeloNXMemorySnapshot() as? [String:Any] ?? [:]
         func mib(_ key: String) -> String { (memory[key] as? NSNumber).map { String($0.uint64Value >> 20) } ?? "-" }

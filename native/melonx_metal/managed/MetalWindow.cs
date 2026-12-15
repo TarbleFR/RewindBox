@@ -36,6 +36,7 @@ internal sealed class MetalWindow : IWindow, IDisposable
             return;
         }
 
+        _renderer.PipelineImpl.ResetFrameCompileBudget();
         _renderer.PipelineImpl.EndActiveRenderPass();
 
         if (texture is MetalTexture mt && mt.NativeHandle != 0 && !mt.IsMemoryless)
@@ -136,7 +137,7 @@ internal sealed class MetalWindow : IWindow, IDisposable
             _renderer.PipelineImpl.NotifyCommandBufferCommitted();
             if (presentStatus == (int)RbxMetalStatus.Ok)
             {
-                const ulong FrameIntervalNs = 16_666_667ul;
+                const ulong FrameIntervalNs = 14_500_000ul;
                 _targetPresentNs = lastPresentedNs > 0 ? lastPresentedNs + FrameIntervalNs : 0ul;
             }
         }
