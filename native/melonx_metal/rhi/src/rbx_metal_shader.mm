@@ -242,9 +242,38 @@ uint64_t ComputeRenderPsoHash(
         h = HashBytesFnv1a(fs->entryName.data(), fs->entryName.size(), h);
         h = HashBytesFnv1a(&fs->preciseMath, sizeof(fs->preciseMath), h);
     }
-    const size_t tailStart = offsetof(rbx_metal_render_pipeline_desc_t, blends);
-    const size_t tailEnd = offsetof(rbx_metal_render_pipeline_desc_t, archive_only_fast_lookup);
-    h = HashBytesFnv1a(reinterpret_cast<const uint8_t *>(&d) + tailStart, tailEnd - tailStart, h);
+    const uint32_t colorCount = std::min(d.color_count, 8u);
+    const uint32_t attribCount = std::min(d.attrib_count, 32u);
+    const uint32_t vbCount = std::min(d.vb_layout_count, 32u);
+    h = HashBytesFnv1a(&d.depth_format, sizeof(d.depth_format), h);
+    h = HashBytesFnv1a(&d.stencil_format, sizeof(d.stencil_format), h);
+    h = HashBytesFnv1a(&d.sample_count, sizeof(d.sample_count), h);
+    h = HashBytesFnv1a(&colorCount, sizeof(colorCount), h);
+    h = HashBytesFnv1a(&d.topology_class, sizeof(d.topology_class), h);
+    h = HashBytesFnv1a(&attribCount, sizeof(attribCount), h);
+    h = HashBytesFnv1a(&vbCount, sizeof(vbCount), h);
+    h = HashBytesFnv1a(&d.alpha_to_coverage, sizeof(d.alpha_to_coverage), h);
+    h = HashBytesFnv1a(&d.alpha_to_one, sizeof(d.alpha_to_one), h);
+    h = HashBytesFnv1a(&d.rasterization_enabled, sizeof(d.rasterization_enabled), h);
+    for (uint32_t i = 0u; i < colorCount; ++i) {
+        h = HashBytesFnv1a(&d.color_formats[i], sizeof(d.color_formats[i]), h);
+        const auto &b = d.blends[i];
+        const uint8_t blendBytes[8] = {
+            b.enable, b.write_mask, b.rgb_op, b.alpha_op,
+            b.src_rgb, b.dst_rgb, b.src_alpha, b.dst_alpha
+        };
+        h = HashBytesFnv1a(blendBytes, sizeof(blendBytes), h);
+    }
+    for (uint32_t i = 0u; i < attribCount; ++i) {
+        const auto &a = d.attribs[i];
+        const uint32_t attribWords[4] = { a.location, a.buffer_slot, a.offset, a.vertex_format };
+        h = HashBytesFnv1a(attribWords, sizeof(attribWords), h);
+    }
+    for (uint32_t i = 0u; i < vbCount; ++i) {
+        const auto &v = d.vb_layouts[i];
+        const uint32_t vbWords[4] = { v.slot, v.stride, v.step_function, v.step_rate };
+        h = HashBytesFnv1a(vbWords, sizeof(vbWords), h);
+    }
     return h;
 }
 
@@ -539,6 +568,7 @@ rbx_metal_status_t rbx_metal_archive_open(
         rec.hasWrittenPrimary = hasWrittenPrimary;
         rec.writeArchiveTargetsPrimary = !hasWrittenPrimary;
         rec.lastSerializedCount = 0u;
+        rec.writeQueue = dispatch_queue_create("com.rewindbox.metal.archive", DISPATCH_QUEUE_SERIAL);
         ctx->archives.emplace(handle, std::move(rec));
         *out_archive = handle;
         return RBX_METAL_OK;
@@ -563,6 +593,7 @@ rbx_metal_status_t rbx_metal_archive_serialize(
         id<MTLBinaryArchive> mtlArchive = nil;
         std::shared_ptr<std::mutex> archiveMutex;
         std::shared_ptr<std::atomic<uint32_t>> archivedCount;
+        dispatch_queue_t writeQueue = nil;
         std::string basePath;
         bool hasWrittenPrimary = false;
         bool writeArchiveTargetsPrimary = true;
@@ -576,6 +607,7 @@ rbx_metal_status_t rbx_metal_archive_serialize(
             mtlArchive = it->second.writeArchive ? it->second.writeArchive : it->second.archive;
             archiveMutex = it->second.archiveMutex;
             archivedCount = it->second.archivedCount;
+            writeQueue = it->second.writeQueue;
             basePath = it->second.basePath;
             hasWrittenPrimary = it->second.hasWrittenPrimary;
             writeArchiveTargetsPrimary = it->second.writeArchiveTargetsPrimary;
@@ -607,16 +639,21 @@ rbx_metal_status_t rbx_metal_archive_serialize(
         }
         NSString *tmpPath = [dstPath stringByAppendingString:@".tmp"];
         NSURL *tmpUrl = [NSURL fileURLWithPath:tmpPath];
-        NSError *err = nil;
-        BOOL serialized = NO;
-        {
+        __block BOOL serialized = NO;
+        void (^doSerialize)(void) = ^{
             std::unique_ptr<std::lock_guard<std::mutex>> archLk;
             if (archiveMutex) archLk = std::make_unique<std::lock_guard<std::mutex>>(*archiveMutex);
+            NSError *serErr = nil;
             @try {
-                serialized = [mtlArchive serializeToURL:tmpUrl error:&err];
+                serialized = [mtlArchive serializeToURL:tmpUrl error:&serErr];
             } @catch (NSException *) {
                 serialized = NO;
             }
+        };
+        if (writeQueue) {
+            dispatch_sync(writeQueue, doSerialize);
+        } else {
+            doSerialize();
         }
         if (!serialized) {
             [fm removeItemAtPath:tmpPath error:nil];
@@ -669,8 +706,17 @@ void rbx_metal_archive_destroy(rbx_metal_device_t device, rbx_metal_archive_t ar
     if (archive == 0) return;
     rbx_metal::DeviceContext *ctx = rbx_metal::FromHandle(device);
     if (!ctx) return;
-    std::lock_guard<std::mutex> lock(ctx->mutex);
-    ctx->archives.erase(archive);
+    dispatch_queue_t writeQueue = nil;
+    {
+        std::lock_guard<std::mutex> lock(ctx->mutex);
+        auto it = ctx->archives.find(archive);
+        if (it == ctx->archives.end()) return;
+        writeQueue = it->second.writeQueue;
+        ctx->archives.erase(it);
+    }
+    if (writeQueue) {
+        dispatch_sync(writeQueue, ^{});
+    }
 }
 
 rbx_metal_status_t rbx_metal_shader_create_spirv(
@@ -712,12 +758,13 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
         mtlDev = ctx->device;
         auto cit = ctx->compiledShaderCache.find(cacheHash);
         if (cit != ctx->compiledShaderCache.end()) {
-            for (const auto &entry : cit->second) {
+            for (auto &entry : cit->second) {
                 if (entry.spirvHashHi == cacheHash &&
                     entry.spirvHashLo == cacheHashLo &&
                     entry.spirvSize == desc->spirv_byte_length &&
                     entry.compileFlags == compileFlags &&
                     entry.library && entry.function) {
+                    entry.lastUseTick = ++ctx->shaderCacheUseCounter;
                     std::array<id<MTLArgumentEncoder>, 4> encs{ nil, nil, nil, nil };
                     uint64_t encLens[4]{ 0, 0, 0, 0 };
                     uint64_t encAligns[4]{ 256, 256, 256, 256 };
@@ -750,6 +797,8 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
                         rec.setArgAlignment[s] = encAligns[s];
                         rec.setDefaults[s] = entry.setDefaults[s];
                         rec.setArgDescs[s] = entry.setArgDescs[s];
+                        rec.setSlotKind[s] = entry.setSlotKind[s];
+                        rec.setSlotTexType[s] = entry.setSlotTexType[s];
                     }
                     ctx->shaders.emplace(handle, std::move(rec));
                     *out_shader = handle;
@@ -904,6 +953,7 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
             markExtra(res.storage_images);
             markExtra(res.uniform_buffers);
             markExtra(res.storage_buffers);
+            markExtra(res.atomic_counters);
 
             uint32_t nextArgBufSlot = 0u;
             size_t discreteExtraIdx[8]{
@@ -935,6 +985,7 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
             bool dHasImg[4]{};
             bool dHasTex[4]{};
             bool dHasSamp[4]{};
+            bool dHasSepSamp[4]{};
             bool dHasFixed[4]{};
             uint32_t dSampBase[4]{};
             auto assignExtraArgIds = [&](const SPIRV_CROSS_NAMESPACE::SmallVector<SPIRV_CROSS_NAMESPACE::Resource> &list, uint8_t itemClass) {
@@ -954,6 +1005,10 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
                     rb.count = arrLen;
                     if (itemClass == 2u) {
                         rb.msl_sampler = nextIdInSet[s];
+                        if (!dHasSamp[ei]) {
+                            dSampBase[ei] = rb.msl_sampler;
+                        }
+                        dHasSepSamp[ei] = true;
                         nextIdInSet[s] += arrLen;
                         dHasSamp[ei] = true;
                     } else {
@@ -989,7 +1044,7 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
                 else if (dHasTex[ei] && dHasSamp[ei]) k = 3u;
                 else if (dHasTex[ei]) k = 1u;
                 extraSetKind[ei] = k;
-                extraSetSamplerOffset[ei] = (k == 3u && dHasFixed[ei]) ? dSampBase[ei] : 0u;
+                extraSetSamplerOffset[ei] = (k == 3u && (dHasFixed[ei] || dHasSepSamp[ei])) ? dSampBase[ei] : 0u;
                 if (discreteExtraIdx[s] != SIZE_MAX) {
                     bindings[discreteExtraIdx[s]].binding = k;
                 }
@@ -1047,6 +1102,7 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
 
             collect(res.uniform_buffers, RBX_METAL_BIND_UBO, false);
             collect(res.storage_buffers, RBX_METAL_BIND_SSBO, false);
+            collect(res.atomic_counters, RBX_METAL_BIND_SSBO, false);
             collect(res.sampled_images, RBX_METAL_BIND_SAMPLED_IMAGE, true);
             collect(res.separate_images, RBX_METAL_BIND_TEXTURE, true);
             collect(res.separate_samplers, RBX_METAL_BIND_SAMPLER, false);
@@ -1111,6 +1167,7 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
 
             pushItems(res.uniform_buffers, RBX_METAL_BIND_UBO, false);
             pushItems(res.storage_buffers, RBX_METAL_BIND_SSBO, false);
+            pushItems(res.atomic_counters, RBX_METAL_BIND_SSBO, false);
             pushItems(res.sampled_images, RBX_METAL_BIND_SAMPLED_IMAGE, true);
             pushItems(res.separate_images, RBX_METAL_BIND_TEXTURE, true);
             pushItems(res.separate_samplers, RBX_METAL_BIND_SAMPLER, false);
@@ -1163,6 +1220,8 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
             };
             std::vector<PendingDefaultItem> pendingDefaults;
 
+            uint32_t extraFirstSampId[4]{ UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX };
+            bool extraHasFixedArr[4]{};
             // Process sets 0..7 grouped by (set, binding) so MSLResourceBinding keys never collide.
             for (size_t idx = 0; idx < rawItems.size();) {
                 uint32_t s = rawItems[idx].set;
@@ -1223,8 +1282,12 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
                     }
                     if (needSamp) {
                         rb.msl_sampler = nextIdInSet[s];
+                        if (extraFirstSampId[ei] == UINT32_MAX) {
+                            extraFirstSampId[ei] = rb.msl_sampler;
+                        }
                         nextIdInSet[s] += maxSampArr;
                     }
+                    if (grpHasFixed) extraHasFixedArr[ei] = true;
                     compiler.add_msl_resource_binding(rb);
                     extraSetItemCount[s]++;
                     uint8_t nextKind = 0u;
@@ -1234,11 +1297,16 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
                     else if (needTex) nextKind = 1u;
                     if (extraSetKind[ei] == 0u) {
                         extraSetKind[ei] = nextKind;
-                        extraSetSamplerOffset[ei] = (nextKind == 3u && grpHasFixed) ? rb.msl_sampler : 0u;
+                        extraSetSamplerOffset[ei] = (nextKind == 3u && grpHasFixed && extraFirstSampId[ei] != UINT32_MAX) ? extraFirstSampId[ei] : 0u;
                     } else if (extraSetKind[ei] != nextKind &&
-                               ((extraSetKind[ei] == 1u && nextKind == 2u) || (extraSetKind[ei] == 2u && nextKind == 1u))) {
+                               ((extraSetKind[ei] == 1u && nextKind == 2u) || (extraSetKind[ei] == 2u && nextKind == 1u) ||
+                                (extraSetKind[ei] != 3u && nextKind == 3u) || (extraSetKind[ei] == 3u && nextKind != 0u))) {
                         extraSetKind[ei] = 3u;
-                        extraSetSamplerOffset[ei] = needSamp ? rb.msl_sampler : 0u;
+                        extraSetSamplerOffset[ei] = ((extraHasFixedArr[ei] || extraSetItemCount[s] > 1u) && extraFirstSampId[ei] != UINT32_MAX)
+                            ? extraFirstSampId[ei]
+                            : 0u;
+                    } else if (extraSetKind[ei] == 3u && extraSetItemCount[s] > 1u && extraFirstSampId[ei] != UINT32_MAX) {
+                        extraSetSamplerOffset[ei] = extraFirstSampId[ei];
                     }
                     if (extraSetBindingIdx[s] != SIZE_MAX) {
                         bindings[extraSetBindingIdx[s]].binding = extraSetKind[ei];
@@ -1517,7 +1585,21 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
         rec.entryName = entryName;
         rec.bindings = bindings;
         for (uint32_t s = 0u; s < 8u; ++s) rec.setArgBufSlot[s] = setArgBufSlot[s];
+        std::vector<uint8_t> slotKind[4];
+        std::vector<uint8_t> slotTexType[4];
         for (uint32_t s = 0u; s < 4u; ++s) {
+            uint32_t maxArgId = 0u;
+            for (const auto &sd : setDefaults[s]) {
+                maxArgId = std::max(maxArgId, sd.argId + 1u);
+            }
+            if (maxArgId > 0u) {
+                slotKind[s].assign(maxArgId, 0xFFu);
+                slotTexType[s].assign(maxArgId, RBX_METAL_TEX_2D);
+                for (const auto &sd : setDefaults[s]) {
+                    slotKind[s][sd.argId] = sd.kind;
+                    slotTexType[s][sd.argId] = sd.texType;
+                }
+            }
             rec.extraSetKind[s] = extraSetKind[s];
             rec.extraSetSamplerOffset[s] = extraSetSamplerOffset[s];
             rec.setBufferSizesArgId[s] = setBufferSizesArgId[s];
@@ -1526,9 +1608,40 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
             rec.setArgAlignment[s] = encAligns[s];
             rec.setDefaults[s] = setDefaults[s];
             rec.setArgDescs[s] = setArgDescs[s];
+            rec.setSlotKind[s] = slotKind[s];
+            rec.setSlotTexType[s] = slotTexType[s];
         }
 
-        if (ctx->compiledShaderCache.size() < rbx_metal::kMaxCompiledShaderCache) {
+        size_t totalCachedShaders = 0u;
+        for (const auto &[ck, cvec] : ctx->compiledShaderCache) {
+            (void)ck;
+            totalCachedShaders += cvec.size();
+        }
+        if (totalCachedShaders >= rbx_metal::kMaxCompiledShaderCache) {
+            uint64_t lruKey = 0ull;
+            size_t lruIdx = SIZE_MAX;
+            uint64_t bestTick = UINT64_MAX;
+            for (const auto &[ck, cvec] : ctx->compiledShaderCache) {
+                for (size_t i = 0; i < cvec.size(); ++i) {
+                    if (cvec[i].lastUseTick < bestTick) {
+                        bestTick = cvec[i].lastUseTick;
+                        lruKey = ck;
+                        lruIdx = i;
+                    }
+                }
+            }
+            if (lruIdx != SIZE_MAX) {
+                auto evIt = ctx->compiledShaderCache.find(lruKey);
+                if (evIt != ctx->compiledShaderCache.end() && lruIdx < evIt->second.size()) {
+                    evIt->second.erase(evIt->second.begin() + static_cast<ptrdiff_t>(lruIdx));
+                    if (evIt->second.empty()) {
+                        ctx->compiledShaderCache.erase(evIt);
+                    }
+                    totalCachedShaders--;
+                }
+            }
+        }
+        if (totalCachedShaders < rbx_metal::kMaxCompiledShaderCache) {
             rbx_metal::CompiledShaderCacheEntry ce;
             ce.library = library;
             ce.function = fn;
@@ -1550,11 +1663,14 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
                 ce.setBufferSizesArgId[s] = setBufferSizesArgId[s];
                 ce.setDefaults[s] = std::move(setDefaults[s]);
                 ce.setArgDescs[s] = std::move(setArgDescs[s]);
+                ce.setSlotKind[s] = std::move(slotKind[s]);
+                ce.setSlotTexType[s] = std::move(slotTexType[s]);
             }
             ce.spirvHashHi = cacheHash;
             ce.spirvHashLo = cacheHashLo;
             ce.spirvSize = desc->spirv_byte_length;
             ce.compileFlags = compileFlags;
+            ce.lastUseTick = ++ctx->shaderCacheUseCounter;
             ctx->compiledShaderCache[cacheHash].push_back(std::move(ce));
         }
 
@@ -1622,6 +1738,7 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
     std::vector<id<MTLBinaryArchive>> readArchives;
     std::shared_ptr<std::mutex> archiveMutex;
     std::shared_ptr<std::atomic<uint32_t>> archivedCount;
+    dispatch_queue_t archiveWriteQueue = nil;
     uint32_t vsFirstVbSlot = 16u;
     uint32_t vsSetArgBufSlot[8]{ UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX };
     uint32_t fsSetArgBufSlot[8]{ UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX };
@@ -1671,6 +1788,7 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
                 }
                 archiveMutex = ait->second.archiveMutex;
                 archivedCount = ait->second.archivedCount;
+                archiveWriteQueue = ait->second.writeQueue;
             }
         }
         mtlDev = ctx->device;
@@ -1812,12 +1930,17 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
         MTLVertexDescriptor *vd = [MTLVertexDescriptor vertexDescriptor];
         uint32_t attribCount = std::min(desc->attrib_count, 32u);
         uint32_t vbCount = std::min(desc->vb_layout_count, 32u);
-        bool isZeroSlot[31]{};
+
+        bool usedVertBufSlots[31]{};
+        for (uint32_t s = 0u; s < 8u; ++s) {
+            if (vsSetArgBufSlot[s] <= 30u) usedVertBufSlots[vsSetArgBufSlot[s]] = true;
+        }
+        if (rbx_metal::kBufferSizeSlot <= 30u) usedVertBufSlots[rbx_metal::kBufferSizeSlot] = true;
+        for (uint32_t i = 0u; i < attribCount; ++i) {
+            if (desc->attribs[i].buffer_slot < 31u) usedVertBufSlots[desc->attribs[i].buffer_slot] = true;
+        }
         for (uint32_t i = 0u; i < vbCount; ++i) {
-            const auto &l = desc->vb_layouts[i];
-            if (l.slot < 31u && l.step_function == 2u && l.slot == vsFirstVbSlot) {
-                isZeroSlot[l.slot] = true;
-            }
+            if (desc->vb_layouts[i].slot < 31u) usedVertBufSlots[desc->vb_layouts[i].slot] = true;
         }
 
         uint32_t minSlotStride[31]{};
@@ -1827,7 +1950,7 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
         for (uint32_t i = 0; i < attribCount; ++i) {
             const auto &a = desc->attribs[i];
             if (a.location >= 31u || a.buffer_slot >= 31u) continue;
-            uint32_t effOffset = isZeroSlot[a.buffer_slot] ? 0u : std::min(a.offset, 32752u);
+            uint32_t effOffset = std::min(a.offset, 32752u);
             MTLVertexAttributeDescriptor *ad = vd.attributes[a.location];
             ad.format = ToMetalVertexFormat(a.vertex_format);
             ad.offset = effOffset;
@@ -1840,6 +1963,12 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
         }
 
         uint32_t zeroFallbackSlot = std::min(vsFirstVbSlot, 30u);
+        for (int32_t cand = 30; cand >= 0; --cand) {
+            if (!usedVertBufSlots[cand]) {
+                zeroFallbackSlot = static_cast<uint32_t>(cand);
+                break;
+            }
+        }
         for (MTLVertexAttribute *va in [vsFn vertexAttributes]) {
             if (!va.active) continue;
             NSUInteger loc = va.attributeIndex;
@@ -2011,13 +2140,27 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
                  (!ctx->asyncState->memoryWarningActive.load(std::memory_order_acquire) &&
                   !ctx->asyncState->backgrounded.load(std::memory_order_acquire))) &&
                 (!archivedCount || archivedCount->load(std::memory_order_relaxed) < 4096u)) {
-                std::lock_guard<std::mutex> archLk(*archiveMutex);
-                NSError *addErr = nil;
-                @try {
-                    if ([writeArchive addRenderPipelineFunctionsWithDescriptor:rp error:&addErr] && archivedCount) {
-                        archivedCount->fetch_add(1u, std::memory_order_relaxed);
+                MTLRenderPipelineDescriptor *archRp = [rp copy];
+                archRp.binaryArchives = nil;
+                std::shared_ptr<rbx_metal::AsyncDeviceState> st = ctx->asyncState;
+                void (^enqueueAdd)(void) = ^{
+                    if (st && (st->memoryWarningActive.load(std::memory_order_acquire) ||
+                               st->backgrounded.load(std::memory_order_acquire))) {
+                        return;
                     }
-                } @catch (NSException *) {
+                    std::lock_guard<std::mutex> archLk(*archiveMutex);
+                    NSError *addErr = nil;
+                    @try {
+                        if ([writeArchive addRenderPipelineFunctionsWithDescriptor:archRp error:&addErr] && archivedCount) {
+                            archivedCount->fetch_add(1u, std::memory_order_relaxed);
+                        }
+                    } @catch (NSException *) {
+                    }
+                };
+                if (archiveWriteQueue) {
+                    dispatch_async(archiveWriteQueue, enqueueAdd);
+                } else {
+                    enqueueAdd();
                 }
             }
         }
@@ -2077,6 +2220,7 @@ rbx_metal_status_t rbx_metal_compute_pipeline_create(
     std::vector<id<MTLBinaryArchive>> readArchives;
     std::shared_ptr<std::mutex> archiveMutex;
     std::shared_ptr<std::atomic<uint32_t>> archivedCount;
+    dispatch_queue_t archiveWriteQueue = nil;
     uint32_t tgX = 1u, tgY = 1u, tgZ = 1u;
     uint32_t reqCompMask = 0u;
     {
@@ -2109,6 +2253,7 @@ rbx_metal_status_t rbx_metal_compute_pipeline_create(
                 }
                 archiveMutex = ait->second.archiveMutex;
                 archivedCount = ait->second.archivedCount;
+                archiveWriteQueue = ait->second.writeQueue;
             }
         }
         mtlDev = ctx->device;
@@ -2117,6 +2262,11 @@ rbx_metal_status_t rbx_metal_compute_pipeline_create(
     @autoreleasepool {
         MTLComputePipelineDescriptor *cp = [[MTLComputePipelineDescriptor alloc] init];
         cp.computeFunction = csFn;
+        uint64_t tgTotal = static_cast<uint64_t>(std::max(1u, tgX)) *
+                           static_cast<uint64_t>(std::max(1u, tgY)) *
+                           static_cast<uint64_t>(std::max(1u, tgZ));
+        NSUInteger maxDevThreads = std::max<NSUInteger>(1u, [mtlDev maxTotalThreadsPerThreadgroup]);
+        cp.maxTotalThreadsPerThreadgroup = std::min<NSUInteger>(static_cast<NSUInteger>(tgTotal), maxDevThreads);
         NSMutableArray<id<MTLBinaryArchive>> *nsReadArchives = nil;
         if (!readArchives.empty()) {
             nsReadArchives = [NSMutableArray arrayWithCapacity:readArchives.size()];
@@ -2173,13 +2323,27 @@ rbx_metal_status_t rbx_metal_compute_pipeline_create(
              (!ctx->asyncState->memoryWarningActive.load(std::memory_order_acquire) &&
               !ctx->asyncState->backgrounded.load(std::memory_order_acquire))) &&
             (!archivedCount || archivedCount->load(std::memory_order_relaxed) < 1024u)) {
-            std::lock_guard<std::mutex> archLk(*archiveMutex);
-            NSError *addErr = nil;
-            @try {
-                if ([writeArchive addComputePipelineFunctionsWithDescriptor:cp error:&addErr] && archivedCount) {
-                    archivedCount->fetch_add(1u, std::memory_order_relaxed);
+            MTLComputePipelineDescriptor *archCp = [cp copy];
+            archCp.binaryArchives = nil;
+            std::shared_ptr<rbx_metal::AsyncDeviceState> st = ctx->asyncState;
+            void (^enqueueAdd)(void) = ^{
+                if (st && (st->memoryWarningActive.load(std::memory_order_acquire) ||
+                           st->backgrounded.load(std::memory_order_acquire))) {
+                    return;
                 }
-            } @catch (NSException *) {
+                std::lock_guard<std::mutex> archLk(*archiveMutex);
+                NSError *addErr = nil;
+                @try {
+                    if ([writeArchive addComputePipelineFunctionsWithDescriptor:archCp error:&addErr] && archivedCount) {
+                        archivedCount->fetch_add(1u, std::memory_order_relaxed);
+                    }
+                } @catch (NSException *) {
+                }
+            };
+            if (archiveWriteQueue) {
+                dispatch_async(archiveWriteQueue, enqueueAdd);
+            } else {
+                enqueueAdd();
             }
         }
 

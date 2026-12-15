@@ -3290,6 +3290,109 @@ int main() {
         rbx_metal_texture_destroy(dev, green2dTex);
     }
 
+    // 22. Segment 35 stability/performance regressions (compute TBO preload sync, PSO hash determinism,
+    //     Constant Stream-0 offset preservation, integer clear 0xFFFFFFFF, alias refcount + !inUse free, deferred retirements)
+    {
+        // 22a. Compute encoder preservation across buffer_write + preload sync
+        rbx_metal_buffer_t buf22a = 0;
+        CHECK(rbx_metal_buffer_create(dev, 4096, RBX_METAL_STORAGE_SHARED,
+                                      RBX_METAL_BUF_STORAGE | RBX_METAL_BUF_UNIFORM, 0, &buf22a) == RBX_METAL_OK && buf22a != 0,
+              "22a buf create failed");
+        uint32_t init22[64]{};
+        for (uint32_t i = 0; i < 64u; ++i) init22[i] = i + 1u;
+        CHECK(rbx_metal_buffer_write(dev, buf22a, 0, init22, sizeof(init22)) == RBX_METAL_OK, "22a init write failed");
+
+        rbx_metal_texture_t tb22a = 0;
+        CHECK(rbx_metal_texture_create_from_buffer(dev, buf22a, 0, 256, 1, 1024, RBX_METAL_FMT_RGBA8_UNORM, &tb22a) == RBX_METAL_OK && tb22a != 0,
+              "22a tb create failed");
+        CHECK(rbx_metal_cmd_set_compute_pipeline(dev, computePso) == RBX_METAL_OK, "22a set compute pso failed");
+        CHECK(rbx_metal_cmd_bind_buffer(dev, RBX_METAL_STAGE_COMPUTE, csBindings[0].msl_slot, sharedBuf, 0, 4096) == RBX_METAL_OK,
+              "22a bind cs ssbo failed");
+        CHECK(rbx_metal_cmd_dispatch_compute(dev, 1, 1, 1, 0, 0, 0) == RBX_METAL_OK, "22a dispatch 1 failed");
+        uint32_t delta22[16]{};
+        for (uint32_t i = 0; i < 16u; ++i) delta22[i] = 0x100u + i;
+        CHECK(rbx_metal_buffer_write(dev, buf22a, 0, delta22, sizeof(delta22)) == RBX_METAL_OK, "22a mid-compute write failed");
+        CHECK(rbx_metal_cmd_dispatch_compute(dev, 1, 1, 1, 0, 0, 0) == RBX_METAL_OK, "22a dispatch 2 failed without rebinding pso");
+        CHECK(rbx_metal_cmd_flush(dev, 1) == RBX_METAL_OK, "22a flush failed");
+        uint32_t read22a[16]{};
+        CHECK(rbx_metal_buffer_read(dev, buf22a, 0, read22a, sizeof(read22a)) == RBX_METAL_OK, "22a read failed");
+        CHECK(read22a[0] == 0x100u && read22a[15] == 0x10Fu, "22a preload/active sequence mismatch");
+        rbx_metal_texture_destroy(dev, tb22a);
+        rbx_metal_buffer_destroy(dev, buf22a);
+
+        // 22b. ComputeRenderPsoHash determinism + Constant VB offset preservation + uint 0xFFFFFFFF clear
+        rbx_metal_memory_stats_t s22Before{};
+        CHECK(rbx_metal_get_memory_stats(dev, &s22Before) == RBX_METAL_OK, "22b stats before failed");
+        rbx_metal_render_pipeline_desc_t p22a = psoDesc;
+        p22a.binary_archive = 0;
+        p22a.attrib_count = 1;
+        p22a.vb_layout_count = 1;
+        p22a.attribs[0] = {0u, 0u, 16u, RBX_METAL_VFMT_FLOAT4};
+        p22a.vb_layouts[0] = {0u, 16u, 2u, 0u};
+        rbx_metal_render_pipeline_desc_t p22b = p22a;
+        p22b.color_formats[5] = 0x12345678u;
+        p22b.attribs[9].offset = 0xDEADBEEFu;
+        rbx_metal_pipeline_t pipe22a = 0, pipe22b = 0;
+        CHECK(rbx_metal_render_pipeline_create(dev, &p22a, &pipe22a, errBuf, sizeof(errBuf)) == RBX_METAL_OK && pipe22a != 0, errBuf);
+        CHECK(rbx_metal_render_pipeline_create(dev, &p22b, &pipe22b, errBuf, sizeof(errBuf)) == RBX_METAL_OK && pipe22b != 0, errBuf);
+        rbx_metal_memory_stats_t s22After{};
+        CHECK(rbx_metal_get_memory_stats(dev, &s22After) == RBX_METAL_OK, "22b stats after failed");
+        CHECK(s22After.pipelines_shared > s22Before.pipelines_shared, "22b ComputeRenderPsoHash failed to ignore inactive tails");
+        rbx_metal_pipeline_destroy(dev, pipe22b);
+        rbx_metal_pipeline_destroy(dev, pipe22a);
+
+        rbx_metal_texture_desc_t u32RtDesc = rtDesc;
+        u32RtDesc.width = 4; u32RtDesc.height = 4;
+        u32RtDesc.pixel_format = RBX_METAL_FMT_RGBA32_UINT;
+        u32RtDesc.usage = RBX_METAL_TEX_USAGE_RENDER_TARGET | RBX_METAL_TEX_USAGE_SHADER_READ;
+        rbx_metal_texture_t u32Rt = 0;
+        CHECK(rbx_metal_texture_create(dev, &u32RtDesc, &u32Rt, nullptr) == RBX_METAL_OK && u32Rt != 0, "22b u32Rt create failed");
+        uint32_t onesBits = 0xFFFFFFFFu;
+        float onesFloat = 0.0f;
+        std::memcpy(&onesFloat, &onesBits, sizeof(float));
+        CHECK(rbx_metal_cmd_clear_color_rect(dev, u32Rt, 0, 0, 0, 4, 4, 0xFu, onesFloat, onesFloat, onesFloat, onesFloat) == RBX_METAL_OK,
+              "22b clear_color_rect failed");
+        uint32_t u32Out[4 * 4 * 4]{};
+        CHECK(rbx_metal_texture_readback_2d(dev, u32Rt, 0, 0, 4, 4, 4u * 16u, u32Out, sizeof(u32Out)) == RBX_METAL_OK,
+              "22b u32 readback failed");
+        CHECK(u32Out[0] == 0xFFFFFFFFu && u32Out[1] == 0xFFFFFFFFu && u32Out[2] == 0xFFFFFFFFu && u32Out[3] == 0xFFFFFFFFu,
+              "22b RGBA32_UINT 0xFFFFFFFF bitpattern corrupted");
+        rbx_metal_texture_destroy(dev, u32Rt);
+
+        // 22c. textureAliasCount refcount + !inUse immediate free + deferred visibility/sampler retirement
+        rbx_metal_memory_stats_t m22_0{}, m22_1{};
+        CHECK(rbx_metal_get_memory_stats(dev, &m22_0) == RBX_METAL_OK, "22c m0 failed");
+        rbx_metal_buffer_t buf22c = 0;
+        CHECK(rbx_metal_buffer_create(dev, 4096, RBX_METAL_STORAGE_SHARED, RBX_METAL_BUF_STORAGE, 0, &buf22c) == RBX_METAL_OK && buf22c != 0,
+              "22c buf create failed");
+        rbx_metal_texture_t tb22_1 = 0, tb22_2 = 0;
+        CHECK(rbx_metal_texture_create_from_buffer(dev, buf22c, 0, 64, 1, 256, RBX_METAL_FMT_RGBA8_UNORM, &tb22_1) == RBX_METAL_OK && tb22_1 != 0,
+              "22c tb1 create failed");
+        CHECK(rbx_metal_texture_create_from_buffer(dev, buf22c, 0, 64, 1, 256, RBX_METAL_FMT_RGBA8_UNORM, &tb22_2) == RBX_METAL_OK && tb22_2 != 0,
+              "22c tb2 create failed");
+        rbx_metal_texture_destroy(dev, tb22_1);
+        rbx_metal_texture_destroy(dev, tb22_2);
+        rbx_metal_buffer_destroy(dev, buf22c);
+        CHECK(rbx_metal_get_memory_stats(dev, &m22_1) == RBX_METAL_OK, "22c m1 failed");
+        CHECK(m22_1.buffers_bytes <= m22_0.buffers_bytes, "22c unused buffer memory leaked");
+
+        rbx_metal_sampler_desc_t sd22{};
+        sd22.max_anisotropy = 1.0f;
+        rbx_metal_sampler_t samp22 = 0;
+        CHECK(rbx_metal_sampler_create(dev, &sd22, &samp22) == RBX_METAL_OK && samp22 != 0, "22c sampler create failed");
+        rbx_metal_query_t q22 = 0;
+        CHECK(rbx_metal_query_create(dev, &q22) == RBX_METAL_OK && q22 != 0, "22c query create failed");
+        CHECK(rbx_metal_query_begin(dev, q22) == RBX_METAL_OK, "22c query begin failed");
+        rbx_metal_render_pass_desc_t rp22c = passDesc;
+        rp22c.visibility_buffer_enabled = 1;
+        CHECK(rbx_metal_cmd_begin_render_pass(dev, &rp22c) == RBX_METAL_OK, "22c begin rp failed");
+        CHECK(rbx_metal_cmd_end_render_pass(dev) == RBX_METAL_OK, "22c end rp failed");
+        CHECK(rbx_metal_query_end(dev, q22) == RBX_METAL_OK, "22c query end failed");
+        rbx_metal_query_destroy(dev, q22);
+        rbx_metal_sampler_destroy(dev, samp22);
+        CHECK(rbx_metal_cmd_flush(dev, 1) == RBX_METAL_OK, "22c flush failed");
+    }
+
     rbx_metal_memory_stats_t statsBeforeDedup{};
     CHECK(rbx_metal_get_memory_stats(dev, &statsBeforeDedup) == RBX_METAL_OK, "get_memory_stats failed");
     rbx_metal_shader_t dupFs = 0;

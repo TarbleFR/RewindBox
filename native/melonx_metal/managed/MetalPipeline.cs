@@ -65,8 +65,10 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     private readonly BufferRange[] _uniformBuffers = new BufferRange[MaxUniformSlots];
     private readonly BufferRange[] _storageBuffers = new BufferRange[MaxStorageSlots];
     private readonly (ITexture Texture, MetalSampler Sampler)[] _textures = new (ITexture, MetalSampler)[MaxTextureSlots];
+    private readonly (ITexture Texture, MetalSampler Sampler)[] _computeTextures = new (ITexture, MetalSampler)[MaxTextureSlots];
     private readonly ITexture[] _images = new ITexture[MaxImageSlots];
     private readonly MetalTextureArray[] _textureArrays = new MetalTextureArray[MaxTextureSlots];
+    private readonly MetalTextureArray[] _computeTextureArrays = new MetalTextureArray[MaxTextureSlots];
     private readonly MetalImageArray[] _imageArrays = new MetalImageArray[MaxImageSlots];
     private readonly MetalTextureArray[] _separateTextureArrays = new MetalTextureArray[8];
     private readonly MetalImageArray[] _separateImageArrays = new MetalImageArray[8];
@@ -90,8 +92,11 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     private bool _blendColorDirty = true;
     private ColorF _blendColor;
 
-    private ulong _scratchIndexHandle;
-    private ulong _scratchIndexCapacity;
+    private const int ScratchRingCount = 4;
+    private readonly ulong[] _scratchRingHandles = new ulong[ScratchRingCount];
+    private readonly ulong[] _scratchRingCaps = new ulong[ScratchRingCount];
+    private int _scratchRingIdx;
+    private ulong _scratchRingOffset;
     private ulong _staticQuadIdxHandle;
     private int _staticQuadIdxVerts;
     private ulong _staticQuadStripIdxHandle;
@@ -160,6 +165,8 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     {
         Volatile.Write(ref _renderPassActive, false);
         Interlocked.Increment(ref _renderPassEpoch);
+        _scratchRingIdx = (_scratchRingIdx + 1) & (ScratchRingCount - 1);
+        _scratchRingOffset = 0ul;
         lock (_activeCmdLock)
         {
             _activeCmdBuffers.Clear();
@@ -644,7 +651,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         if (_indexType == IndexType.UByte || NeedsTopologyExpansion(_topology) || needsRestartRewrite)
         {
             EndActiveRenderPass();
-            if (!EnsureConvertedIndexBuffer(ibHandle, _indexBuffer.Offset, _indexType, _topology, firstIndex, indexCount, out ulong convBuf, out int outCount, out RbxMetalPrimitive outPrim, out bool isUInt32))
+            if (!EnsureConvertedIndexBuffer(ibHandle, _indexBuffer.Offset, _indexType, _topology, firstIndex, indexCount, out ulong convBuf, out ulong convOffset, out int outCount, out RbxMetalPrimitive outPrim, out bool isUInt32))
             {
                 return;
             }
@@ -655,7 +662,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 (uint)outPrim,
                 isUInt32 ? 1u : 0u,
                 convBuf,
-                0ul,
+                convOffset,
                 (uint)outCount,
                 (uint)instanceCount,
                 firstVertex,
@@ -768,13 +775,23 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         }
 
         bool flipVertY = !_viewportFlippedY;
+        int vsWaitMs = _program.IsAsyncCompileEnabled && _frameAsyncCompileBudgetMs > 0.5
+            ? (int)Math.Min(4.0, Math.Ceiling(_frameAsyncCompileBudgetMs))
+            : 0;
+        long vst0 = vsWaitMs > 0 ? Stopwatch.GetTimestamp() : 0L;
         ulong vsHandle = _program.GetVertexShaderForState(
             _topology,
             flipVertY,
             out RbxMetalShaderBinding[] vsBindings,
             out firstVbSlot,
             out bool vsNeedsSizes,
-            allowBlocking: !_program.IsAsyncCompileEnabled);
+            allowBlocking: !_program.IsAsyncCompileEnabled,
+            asyncWaitMs: vsWaitMs);
+        if (vsWaitMs > 0)
+        {
+            double vsElapsed = (Stopwatch.GetTimestamp() - vst0) * 1000.0 / Stopwatch.Frequency;
+            _frameAsyncCompileBudgetMs = Math.Max(0.0, _frameAsyncCompileBudgetMs - vsElapsed);
+        }
         if (vsHandle == 0) return false;
 
         for (int attempt = 0; attempt < 3; attempt++)
@@ -1157,13 +1174,15 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                     }
                     else
                     {
-                        MetalTextureArray texArr = b.Binding < MaxTextureSlots ? _textureArrays[b.Binding] : null;
+                        var texArrSlots = stage == ShaderStage.Compute ? _computeTextureArrays : _textureArrays;
+                        var texSlots = stage == ShaderStage.Compute ? _computeTextures : _textures;
+                        MetalTextureArray texArr = b.Binding < MaxTextureSlots ? texArrSlots[b.Binding] : null;
                         if (texArr != null) MarkActiveBindless();
                         for (uint k = 0; k < count; k++)
                         {
                             ulong th = texArr != null
                                 ? texArr.GetTextureHandle((int)k)
-                                : ((b.Binding + k) < MaxTextureSlots ? GetTextureHandle(_textures[b.Binding + k].Texture) : 0ul);
+                                : ((b.Binding + k) < MaxTextureSlots ? GetTextureHandle(texSlots[b.Binding + k].Texture) : 0ul);
                             if (th != 0) TrackActiveTexture(th);
                             MetalRhiNative.CmdSetStageArgTexture(_device, stageId, b.Set, b.MslSlot + k, th);
                         }
@@ -1172,19 +1191,23 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 }
                 case RbxMetalBindingKind.Sampler:
                 {
-                    MetalTextureArray texArr = b.Binding < MaxTextureSlots ? _textureArrays[b.Binding] : null;
+                    var texArrSlots = stage == ShaderStage.Compute ? _computeTextureArrays : _textureArrays;
+                    var texSlots = stage == ShaderStage.Compute ? _computeTextures : _textures;
+                    MetalTextureArray texArr = b.Binding < MaxTextureSlots ? texArrSlots[b.Binding] : null;
                     for (uint k = 0; k < count; k++)
                     {
                         ulong sh = texArr != null
                             ? texArr.GetSamplerHandle((int)k)
-                            : ((b.Binding + k) < MaxTextureSlots ? _textures[b.Binding + k].Sampler?.NativeHandle ?? 0ul : 0ul);
+                            : ((b.Binding + k) < MaxTextureSlots ? texSlots[b.Binding + k].Sampler?.NativeHandle ?? 0ul : 0ul);
                         MetalRhiNative.CmdSetStageArgSampler(_device, stageId, b.Set, b.MslSlot + k, sh);
                     }
                     break;
                 }
                 case RbxMetalBindingKind.SampledImage:
                 {
-                    MetalTextureArray texArr = b.Binding < MaxTextureSlots ? _textureArrays[b.Binding] : null;
+                    var texArrSlots = stage == ShaderStage.Compute ? _computeTextureArrays : _textureArrays;
+                    var texSlots = stage == ShaderStage.Compute ? _computeTextures : _textures;
+                    MetalTextureArray texArr = b.Binding < MaxTextureSlots ? texArrSlots[b.Binding] : null;
                     if (texArr != null) MarkActiveBindless();
                     for (uint k = 0; k < count; k++)
                     {
@@ -1197,7 +1220,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                         }
                         else if ((b.Binding + k) < MaxTextureSlots)
                         {
-                            var entry = _textures[b.Binding + k];
+                            var entry = texSlots[b.Binding + k];
                             th = GetTextureHandle(entry.Texture);
                             sh = entry.Sampler?.NativeHandle ?? 0ul;
                         }
@@ -1541,22 +1564,43 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         _ => RbxMetalPrimitive.Triangle,
     };
 
-    private bool EnsureScratchIndexBuffer(ulong bytes)
+    private bool AllocScratchIndexSlice(ulong bytes, out ulong bufHandle, out ulong byteOffset)
     {
-        if (_scratchIndexHandle != 0 && _scratchIndexCapacity >= bytes) return true;
-        if (_scratchIndexHandle != 0)
+        ulong alignedBytes = Math.Max(16ul, (bytes + 15ul) & ~15ul);
+        int idx = _scratchRingIdx;
+        if (_scratchRingHandles[idx] == 0 ||
+            (_scratchRingOffset > 0 && _scratchRingOffset + alignedBytes > _scratchRingCaps[idx]))
         {
-            MetalRhiNative.BufferDestroy(_device, _scratchIndexHandle);
-            _scratchIndexHandle = 0;
+            if (_scratchRingHandles[idx] != 0 && _scratchRingOffset > 0)
+            {
+                idx = (idx + 1) & (ScratchRingCount - 1);
+                _scratchRingIdx = idx;
+                _scratchRingOffset = 0ul;
+            }
         }
-        ulong alloc = Math.Max(4096ul, bytes);
-        if (MetalRhiNative.BufferCreate(_device, alloc, (uint)RbxMetalStorage.Shared, (uint)RbxMetalBufferUsage.Index, 0, out ulong h) == (int)RbxMetalStatus.Ok)
+        if (_scratchRingHandles[idx] == 0 || _scratchRingOffset + alignedBytes > _scratchRingCaps[idx])
         {
-            _scratchIndexHandle = h;
-            _scratchIndexCapacity = alloc;
-            return true;
+            if (_scratchRingHandles[idx] != 0)
+            {
+                MetalRhiNative.BufferDestroy(_device, _scratchRingHandles[idx]);
+                _scratchRingHandles[idx] = 0;
+                _scratchRingCaps[idx] = 0;
+            }
+            ulong alloc = Math.Max(256ul * 1024ul, alignedBytes);
+            if (MetalRhiNative.BufferCreate(_device, alloc, (uint)RbxMetalStorage.Shared, (uint)RbxMetalBufferUsage.Index, 0, out ulong h) != (int)RbxMetalStatus.Ok || h == 0)
+            {
+                bufHandle = 0;
+                byteOffset = 0;
+                return false;
+            }
+            _scratchRingHandles[idx] = h;
+            _scratchRingCaps[idx] = alloc;
+            _scratchRingOffset = 0ul;
         }
-        return false;
+        bufHandle = _scratchRingHandles[idx];
+        byteOffset = _scratchRingOffset;
+        _scratchRingOffset += alignedBytes;
+        return true;
     }
 
     private byte[] EnsureScratchRaw(int minBytes)
@@ -1702,11 +1746,13 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         int firstIndex,
         int indexCount,
         out ulong outBuffer,
+        out ulong outOffset,
         out int outCount,
         out RbxMetalPrimitive outPrim,
         out bool isUInt32)
     {
         outBuffer = 0;
+        outOffset = 0;
         outCount = 0;
         outPrim = ToMetalPrimitive(topology);
         isUInt32 = true;
@@ -1720,9 +1766,12 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         ulong srcByteOffset = (ulong)Math.Max(0, baseOffset) + (ulong)Math.Max(0, firstIndex) * srcElemSize;
         ulong srcBytes = (ulong)indexCount * srcElemSize;
         bool hasRestart = _primitiveRestart;
+        bool nativeRestartCompatible = !hasRestart || (!NeedsTopologyExpansion(topology) && (
+            (srcType == IndexType.UShort && ((uint)_primitiveRestartIndex & 0xFFFFu) == 0xFFFFu) ||
+            (srcType == IndexType.UInt && (uint)_primitiveRestartIndex == 0xFFFFFFFFu)));
 
-        // GPU compute fast path when primitive restart is disabled (avoids synchronous BufferRead stall)
-        if (!hasRestart && srcBuffer != 0 && indexCount > 0)
+        // GPU compute fast path when restart semantics do not require rewriting (avoids synchronous BufferRead stall)
+        if (nativeRestartCompatible && srcBuffer != 0 && indexCount > 0)
         {
             uint topoMode = NeedsTopologyExpansion(topology)
                 ? topology switch
@@ -1740,7 +1789,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 if (gpuOutCount <= 0) return false;
                 bool gpuUInt32 = topoMode != 0u;
                 ulong gpuBytes = (ulong)gpuOutCount * (gpuUInt32 ? 4ul : 2ul);
-                if (EnsureScratchIndexBuffer(gpuBytes))
+                if (AllocScratchIndexSlice(gpuBytes, out ulong dstBuf, out ulong dstOff))
                 {
                     uint srcCode = srcType switch
                     {
@@ -1753,8 +1802,8 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                             _device,
                             srcBuffer,
                             srcByteOffset,
-                            _scratchIndexHandle,
-                            0ul,
+                            dstBuf,
+                            dstOff,
                             (uint)indexCount,
                             convMode) == (int)RbxMetalStatus.Ok)
                     {
@@ -1763,9 +1812,10 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                             ? ToMetalPrimitive(topology)
                             : (topology == PrimitiveTopology.LineLoop ? RbxMetalPrimitive.Line : RbxMetalPrimitive.Triangle);
                         isUInt32 = gpuUInt32;
-                        outBuffer = _scratchIndexHandle;
+                        outBuffer = dstBuf;
+                        outOffset = dstOff;
                         TrackActiveBuffer(srcBuffer);
-                        TrackActiveBuffer(_scratchIndexHandle);
+                        TrackActiveBuffer(dstBuf);
                         return true;
                     }
                 }
@@ -1813,33 +1863,33 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         {
             outCount = indexCount;
             ulong bytes = (ulong)outCount * 4ul;
-            if (!EnsureScratchIndexBuffer(bytes)) return false;
+            if (!AllocScratchIndexSlice(bytes, out ulong dstBuf, out ulong dstOff)) return false;
             fixed (uint* p = srcIdx)
             {
-                MetalRhiNative.BufferWrite(_device, _scratchIndexHandle, 0ul, (nint)p, bytes);
+                MetalRhiNative.BufferWrite(_device, dstBuf, dstOff, (nint)p, bytes);
             }
-            TrackActiveBuffer(_scratchIndexHandle);
-            outBuffer = _scratchIndexHandle;
+            TrackActiveBuffer(dstBuf);
+            outBuffer = dstBuf;
+            outOffset = dstOff;
             return true;
         }
 
         outPrim = topology == PrimitiveTopology.LineLoop ? RbxMetalPrimitive.Line : RbxMetalPrimitive.Triangle;
         int maxCount = GetExpandedIndexCount(topology, indexCount);
         if (maxCount <= 0) return false;
-        ulong maxBytes = (ulong)maxCount * 4ul;
-        if (!EnsureScratchIndexBuffer(maxBytes)) return false;
-
         uint[] expanded = EnsureScratchExp(maxCount);
         outCount = FillExpandedIndices(topology, srcIdx, 0, indexCount, hasRestart, restartKey, expanded);
         if (outCount <= 0) return false;
 
         ulong expBytes = (ulong)outCount * 4ul;
+        if (!AllocScratchIndexSlice(expBytes, out ulong expDstBuf, out ulong expDstOff)) return false;
         fixed (uint* p = expanded)
         {
-            MetalRhiNative.BufferWrite(_device, _scratchIndexHandle, 0ul, (nint)p, expBytes);
+            MetalRhiNative.BufferWrite(_device, expDstBuf, expDstOff, (nint)p, expBytes);
         }
-        TrackActiveBuffer(_scratchIndexHandle);
-        outBuffer = _scratchIndexHandle;
+        TrackActiveBuffer(expDstBuf);
+        outBuffer = expDstBuf;
+        outOffset = expDstOff;
         return true;
     }
 
@@ -2091,6 +2141,14 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 _stateDirty = true;
             }
         }
+        for (int i = n; i < MaxColorTargets; i++)
+        {
+            if (_colorWriteMasks[i] != 0xFu)
+            {
+                _colorWriteMasks[i] = 0xFu;
+                _stateDirty = true;
+            }
+        }
     }
 
     public void SetRenderTargets(Span<ITexture> colors, ITexture depthStencil)
@@ -2173,21 +2231,34 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
 
     public void SetTextureAndSampler(ShaderStage stage, int binding, ITexture texture, ISampler sampler)
     {
-        _ = stage;
         if ((uint)binding < MaxTextureSlots)
         {
-            _textures[binding] = (texture, sampler as MetalSampler);
-            _textureArrays[binding] = null;
+            if (stage == ShaderStage.Compute)
+            {
+                _computeTextures[binding] = (texture, sampler as MetalSampler);
+                _computeTextureArrays[binding] = null;
+            }
+            else
+            {
+                _textures[binding] = (texture, sampler as MetalSampler);
+                _textureArrays[binding] = null;
+            }
             _stageResourcesVersion++;
         }
     }
 
     public void SetTextureArray(ShaderStage stage, int binding, ITextureArray array)
     {
-        _ = stage;
         if ((uint)binding < MaxTextureSlots)
         {
-            _textureArrays[binding] = array as MetalTextureArray;
+            if (stage == ShaderStage.Compute)
+            {
+                _computeTextureArrays[binding] = array as MetalTextureArray;
+            }
+            else
+            {
+                _textureArrays[binding] = array as MetalTextureArray;
+            }
             _stageResourcesVersion++;
         }
     }
@@ -2324,10 +2395,14 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         EndActiveRenderPass();
-        ulong scratch = Interlocked.Exchange(ref _scratchIndexHandle, 0);
-        if (scratch != 0)
+        for (int i = 0; i < ScratchRingCount; i++)
         {
-            MetalRhiNative.BufferDestroy(_device, scratch);
+            ulong scratch = Interlocked.Exchange(ref _scratchRingHandles[i], 0);
+            _scratchRingCaps[i] = 0;
+            if (scratch != 0)
+            {
+                MetalRhiNative.BufferDestroy(_device, scratch);
+            }
         }
         ulong quadBuf = Interlocked.Exchange(ref _staticQuadIdxHandle, 0);
         if (quadBuf != 0)

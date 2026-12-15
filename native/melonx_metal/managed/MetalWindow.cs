@@ -140,6 +140,10 @@ internal sealed class MetalWindow : IWindow, IDisposable
                 const ulong FrameIntervalNs = 14_500_000ul;
                 _targetPresentNs = lastPresentedNs > 0 ? lastPresentedNs + FrameIntervalNs : 0ul;
             }
+            else
+            {
+                _targetPresentNs = 0ul;
+            }
         }
         else
         {

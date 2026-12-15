@@ -122,10 +122,10 @@ static NSString *const kInternalBlitMsl =
 "    return u.color;\n"
 "}\n"
 "fragment uint4 rbx_clear_frag_uint(constant ClearUniforms& u [[buffer(0)]]) {\n"
-"    return uint4(u.color);\n"
+"    return as_type<uint4>(u.color);\n"
 "}\n"
 "fragment int4 rbx_clear_frag_sint(constant ClearUniforms& u [[buffer(0)]]) {\n"
-"    return int4(u.color);\n"
+"    return as_type<int4>(u.color);\n"
 "}\n"
 "struct ConvertIndicesUniforms {\n"
 "    uint srcOffset;\n"
@@ -649,7 +649,7 @@ rbx_metal_status_t rbx_metal_device_create(
         if (!device) {
             return RBX_METAL_ERR_NO_DEVICE;
         }
-        id<MTLCommandQueue> queue = [device newCommandQueueWithMaxCommandBufferCount:64];
+        id<MTLCommandQueue> queue = [device newCommandQueueWithMaxCommandBufferCount:256];
         if (!queue) {
             queue = [device newCommandQueue];
         }
@@ -724,17 +724,51 @@ rbx_metal_status_t rbx_metal_device_create(
                 std::shared_ptr<rbx_metal::DeviceContext> lockedCtx = weakCtx.lock();
                 if (!lockedCtx) return;
                 id<MTLCommandBuffer> pendingCmd = nil;
+                id<MTLCommandBuffer> pendingPreload = nil;
+                id<MTLBuffer> droppedArgRing = nil;
+                id<MTLBuffer> droppedUploadRing = nil;
                 {
                     std::lock_guard<std::mutex> lk(lockedCtx->mutex);
+                    if (lockedCtx->pendingPreloadBlit) {
+                        [lockedCtx->pendingPreloadBlit endEncoding];
+                        lockedCtx->pendingPreloadBlit = nil;
+                    }
+                    lockedCtx->pendingPreloadCmd = nil;
+                    pendingPreload = lockedCtx->lastPreloadCmd;
+                    lockedCtx->lastPreloadCmd = nil;
                     if (lockedCtx->activeCmd) {
                         rbx_metal::EndActiveEncodersLocked(lockedCtx.get());
                         lockedCtx->activeCmd = nil;
+                        lockedCtx->activeCmdTextures.clear();
                     }
+                    droppedArgRing = lockedCtx->argRingActive;
+                    lockedCtx->argRingActive = nil;
+                    lockedCtx->argRingOffset = 0;
+                    droppedUploadRing = lockedCtx->uploadRingActive;
+                    lockedCtx->uploadRingActive = nil;
+                    lockedCtx->uploadRingOffset = 0;
                     pendingCmd = lockedCtx->lastSubmittedCmd;
                     lockedCtx->lastSubmittedCmd = nil;
                 }
+                if (pendingPreload) {
+                    [pendingPreload waitUntilCompleted];
+                }
                 if (pendingCmd) {
                     [pendingCmd waitUntilCompleted];
+                }
+                if ((droppedArgRing || droppedUploadRing) && lockedCtx->asyncState) {
+                    if (droppedArgRing) {
+                        std::lock_guard<std::mutex> rlk(lockedCtx->asyncState->argRingPoolMutex);
+                        if (lockedCtx->asyncState->argRingFree.size() < rbx_metal::kMaxArgRingPoolChunks) {
+                            lockedCtx->asyncState->argRingFree.push_back(droppedArgRing);
+                        }
+                    }
+                    if (droppedUploadRing) {
+                        std::lock_guard<std::mutex> ulk(lockedCtx->asyncState->uploadRingPoolMutex);
+                        if (lockedCtx->asyncState->uploadRingFree.size() < rbx_metal::kMaxUploadRingPoolChunks) {
+                            lockedCtx->asyncState->uploadRingFree.push_back(droppedUploadRing);
+                        }
+                    }
                 }
             }];
             id obsFg = [nc addObserverForName:@"UIApplicationWillEnterForegroundNotification"
@@ -821,12 +855,42 @@ void rbx_metal_device_destroy(rbx_metal_device_t device) {
         }
 
         id<MTLCommandBuffer> pendingLastCmd = nil;
+        id<MTLCommandBuffer> pendingPreloadCmd = nil;
+        std::vector<dispatch_queue_t> archiveWriteQueues;
         {
             std::lock_guard<std::mutex> lock(ctx->mutex);
             ctx->compileCancelEpoch.fetch_add(1u, std::memory_order_relaxed);
+            if (ctx->pendingPreloadBlit) {
+                [ctx->pendingPreloadBlit endEncoding];
+                ctx->pendingPreloadBlit = nil;
+            }
+            if (ctx->pendingPreloadCmd) {
+                [ctx->pendingPreloadCmd commit];
+                pendingPreloadCmd = ctx->pendingPreloadCmd;
+                ctx->pendingPreloadCmd = nil;
+            } else {
+                pendingPreloadCmd = ctx->lastPreloadCmd;
+            }
+            ctx->lastPreloadCmd = nil;
             rbx_metal::CommitActiveCommandBufferLocked(ctx, true);
             pendingLastCmd = ctx->lastSubmittedCmd;
             ctx->lastSubmittedCmd = nil;
+            for (auto &kv : ctx->archives) {
+                if (kv.second.writeQueue) {
+                    archiveWriteQueues.push_back(kv.second.writeQueue);
+                    kv.second.writeQueue = nil;
+                }
+            }
+        }
+        for (dispatch_queue_t q : archiveWriteQueues) {
+            if (q) {
+                dispatch_sync(q, ^{});
+            }
+        }
+        archiveWriteQueues.clear();
+        if (pendingPreloadCmd) {
+            [pendingPreloadCmd waitUntilCompleted];
+            pendingPreloadCmd = nil;
         }
         if (pendingLastCmd) {
             [pendingLastCmd waitUntilCompleted];
@@ -891,6 +955,9 @@ void rbx_metal_device_destroy(rbx_metal_device_t device) {
         ctx->clearPipelines.clear();
         ctx->clearDepthPipelines.clear();
         ctx->deferredResidencyRemovals.clear();
+        ctx->deferredVisibilitySlotReleases.clear();
+        ctx->tboFallbackPool.clear();
+        ctx->dirtyFallbackTextures.clear();
         rbx_metal::DrainDeferredRetirementsLocked(ctx, true);
         ctx->residencyRefcounts.clear();
         rbx_metal::ReleaseAllHeapsLocked(ctx);

@@ -13,6 +13,7 @@ private final class MeloNXObservedMetalLayer: CAMetalLayer {
     private var lastAcquired: CFTimeInterval = 0
     private var pacing = MeloNXPerfJournal.Presentation()
     var firstPresentation: (() -> Void)?
+    var translationWantsFrame: (() -> Bool)?
     var translationFrameTap: ((MTLTexture) -> Void)?
     var frameCount: UInt64 { observationLock.lock(); defer { observationLock.unlock() }; return presentedFrames }
     // Gaps between presentations and between drawable requests for the
@@ -31,6 +32,10 @@ private final class MeloNXObservedMetalLayer: CAMetalLayer {
     // A pause is not a held frame: the next presentation starts a new gap.
     func restartPacing() { observationLock.lock(); lastPresented = 0; lastAcquired = 0; observationLock.unlock() }
     override func nextDrawable() -> CAMetalDrawable? {
+        let wantsTranslation = translationWantsFrame?() == true
+        if framebufferOnly == wantsTranslation {
+            framebufferOnly = !wantsTranslation
+        }
         // Measurement only: the host time the engine asked for a drawable, read
         // before CAMetalLayer waits for a free one (the display or compositor
         // may hold them all), and the longest such wait. Only requests that
@@ -164,7 +169,7 @@ final class MeloNXMetalSessionViewController: UIViewController {
         surface.backgroundColor = .black
         surface.metalLayer.device = MTLCreateSystemDefaultDevice()
         surface.metalLayer.pixelFormat = .bgra8Unorm
-        surface.metalLayer.framebufferOnly = false
+        surface.metalLayer.framebufferOnly = true
         surface.metalLayer.isOpaque = true
         surface.metalLayer.firstPresentation = { [weak self] in
             guard let self, !self.closing else { return }
@@ -218,6 +223,7 @@ final class MeloNXMetalSessionViewController: UIViewController {
             screenDescriptorsProvider: nil
         )
         translationSession = trSession
+        surface.metalLayer.translationWantsFrame = { [weak trSession] in trSession?.wantsFrameNow() ?? false }
         surface.metalLayer.translationFrameTap = { [weak trSession] texture in
             guard let trSession, trSession.wantsFrameNow() else { return }
             trSession.submitMetalTexture(texture, verticallyFlipped: false, screens: nil)
@@ -387,9 +393,9 @@ final class MeloNXMetalSessionViewController: UIViewController {
         // process's stderr (MoltenVK's reports) goes to the journal.
         UIApplication.shared.isIdleTimerDisabled = true
         MeloNXStdioCapture.begin()
-        // Heap attribution intercepts malloc/free across the process. A configured live capture
-        // opts the next Hogwarts launch into that window. Ordinary sessions still record OS memory warnings.
-        if !isHogwarts || !MeloNXLiveCapture.preferred.isEmpty {
+        // Heap attribution intercepts malloc/free across the process (global os_unfair_lock + backtrace walk);
+        // keep disabled on Hogwarts even during Live Capture to avoid locking threads on streaming allocations.
+        if !isHogwarts {
             MeloNXHeapSample.shared.begin(path:MeloNXStdioCapture.journalPath,context:MeloNXStdioCapture.sessionContext)
         }
         do {
@@ -626,11 +632,18 @@ final class MeloNXMetalSessionViewController: UIViewController {
     }
     private func beginBackgroundDrainTask() {
         endBackgroundDrainTask()
-        backgroundDrainTask = UIApplication.shared.beginBackgroundTask(withName: "MeloNX.GPUDrain") { [weak self] in
-            DispatchQueue.main.async { self?.endBackgroundDrainTask() }
+        var task = UIBackgroundTaskIdentifier.invalid
+        task = UIApplication.shared.beginBackgroundTask(withName: "MeloNX.GPUDrain") { [weak self] in
+            DispatchQueue.main.async {
+                guard let self, self.backgroundDrainTask == task else { return }
+                self.endBackgroundDrainTask()
+            }
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
-            self?.endBackgroundDrainTask()
+        backgroundDrainTask = task
+        guard task != .invalid else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+            guard let self, self.backgroundDrainTask == task else { return }
+            self.endBackgroundDrainTask()
         }
     }
 
@@ -645,6 +658,7 @@ final class MeloNXMetalSessionViewController: UIViewController {
         guard !closing else { return }; closing = true
         endBackgroundDrainTask()
         #if canImport(rewind_translation)
+        surface.metalLayer.translationWantsFrame = nil
         surface.metalLayer.translationFrameTap = nil
         translationSession?.invalidate()
         translationSession = nil
@@ -675,6 +689,7 @@ final class MeloNXMetalSessionViewController: UIViewController {
             UIApplication.shared.endBackgroundTask(task)
         }
         #if canImport(rewind_translation)
+        surface.metalLayer.translationWantsFrame = nil
         surface.metalLayer.translationFrameTap = nil
         translationSession?.invalidate()
         #endif

@@ -117,7 +117,13 @@ void rbx_metal_sampler_destroy(rbx_metal_device_t device, rbx_metal_sampler_t sa
     rbx_metal::DeviceContext *ctx = rbx_metal::FromHandle(device);
     if (!ctx) return;
     std::lock_guard<std::mutex> lock(ctx->mutex);
-    ctx->samplers.erase(sampler);
+    auto it = ctx->samplers.find(sampler);
+    if (it != ctx->samplers.end()) {
+        if (it->second.sampler) {
+            rbx_metal::DeferObjectRetirementLocked(ctx, it->second.sampler);
+        }
+        ctx->samplers.erase(it);
+    }
 }
 
 rbx_metal_status_t rbx_metal_resource_array_create(
@@ -163,6 +169,7 @@ rbx_metal_status_t rbx_metal_resource_array_create(
         rec.isBuffer = is_buffer;
         rec.bufferBytes = bufBytes;
         rec.slotResources.assign(count, nil);
+        rec.fallbackTextureHandles.assign(count, 0ull);
         rec.textureResourceIds.assign(count, dummyTexId);
         rec.samplerResourceIds.assign(count, ResourceIdToU64([ctx->dummySampler gpuResourceID]));
         rec.trackedDirty = false;
@@ -237,6 +244,13 @@ rbx_metal_status_t rbx_metal_resource_array_set_textures(
             rec.slotResources[start_index + i] = slotRes;
             rec.trackedDirty = true;
         }
+        if (rec.fallbackTextureHandles.size() != rec.count) {
+            rec.fallbackTextureHandles.assign(rec.count, 0ull);
+        }
+        rec.fallbackTextureHandles[start_index + i] =
+            (slotRes != nil && (rec.isBuffer || [static_cast<id<MTLTexture>>(slotRes) textureType] == MTLTextureTypeTextureBuffer))
+            ? h
+            : 0ull;
         rec.textureResourceIds[start_index + i] = rid;
         texWords[start_index + i] = rid;
         if (combWords) combWords[start_index + i] = rid;

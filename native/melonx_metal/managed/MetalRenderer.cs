@@ -139,6 +139,10 @@ internal sealed class MetalRenderer : IRenderer
         {
             return false;
         }
+        if (_pipeline.IsBufferUsedInActiveCmd(buf.NativeHandle))
+        {
+            _pipeline.EndActiveRenderPass();
+        }
         MetalRhiNative.CmdFlush(_device, waitCompleted: 1);
         _pipeline.NotifyCommandBufferCommitted();
         return true;
@@ -179,14 +183,14 @@ internal sealed class MetalRenderer : IRenderer
         Span<byte> dst = new Span<byte>((void*)raw, size);
         if (!buf.TryRead((ulong)offset, dst))
         {
-            if (flushActive)
+            if (flushActive || !syncFlush)
             {
                 _pipeline.NotifyCommandBufferCommitted();
             }
             Marshal.FreeHGlobal(raw);
             return default;
         }
-        if (flushActive)
+        if (flushActive || !syncFlush)
         {
             _pipeline.NotifyCommandBufferCommitted();
         }
@@ -268,7 +272,8 @@ internal sealed class MetalRenderer : IRenderer
         }
         if (!MetalFormatTable.IsCompressed(fmt) &&
             !MetalFormatTable.IsDepthOrStencil(fmt) &&
-            !MetalFormatTable.IsSrgb(fmt) &&
+            (!MetalFormatTable.IsSrgb(fmt) ||
+             fmt is RbxMetalPixelFormat.Rgba8Srgb or RbxMetalPixelFormat.Bgra8Srgb) &&
             !MetalFormatTable.IsPacked16(fmt) &&
             fmt != RbxMetalPixelFormat.Rgb9E5Float &&
             info.Samples <= 1)
@@ -367,7 +372,7 @@ internal sealed class MetalRenderer : IRenderer
                 out ulong fbHandle,
                 out RbxMetalStorage fbStorage))
         {
-            var fallbackTex = new MetalTexture(_device, fbHandle, 1u, 1u, RbxMetalPixelFormat.Rgba8Unorm, fbStorage);
+            var fallbackTex = new MetalTexture(this, _device, fbHandle, 1u, 1u, RbxMetalPixelFormat.Rgba8Unorm, fbStorage);
             RegisterTexture(fallbackTex);
             return fallbackTex;
         }

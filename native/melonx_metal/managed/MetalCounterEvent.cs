@@ -163,6 +163,8 @@ internal sealed class MetalCounterPool : IDisposable
     private readonly Dictionary<CounterType, ulong> _accumulators = new();
     private readonly List<MetalCounterEvent> _pending = new();
     private readonly HashSet<CounterType> _pendingResets = new();
+    private List<(MetalCounterEvent Evt, ulong Value)> _readyCallbacks = new(8);
+    private List<(MetalCounterEvent Evt, ulong Value)> _spareCallbacks = new(8);
     private ulong _openSamplesQuery;
     private bool _disposed;
 
@@ -250,15 +252,18 @@ internal sealed class MetalCounterPool : IDisposable
 
     public void FlushEvent(MetalCounterEvent target)
     {
-        _renderer?.PipelineImpl.EndActiveRenderPass();
+        bool relax = _renderer != null && _renderer.RelaxQueryFlushing && target.Type != CounterType.SamplesPassed;
+        if (!relax)
+        {
+            _renderer?.PipelineImpl.EndActiveRenderPass();
+        }
         lock (_sync)
         {
             target.MarkEnded();
         }
-        // Always wait synchronously on explicit Flush() (like Vulkan CounterQueue.FlushTo); RelaxQueryFlushing only defers non-blocking UpdateCounters().
-        MetalRhiNative.CmdFlush(_device, waitCompleted: 1);
+        MetalRhiNative.CmdFlush(_device, waitCompleted: relax ? (byte)0 : (byte)1);
         _renderer?.PipelineImpl.NotifyCommandBufferCommitted();
-        Update(waitAll: true);
+        Update(waitAll: !relax);
     }
 
     public void OnEventDisposed(MetalCounterEvent evt)
@@ -283,20 +288,46 @@ internal sealed class MetalCounterPool : IDisposable
                     _pending.RemoveAt(i);
                     if (shouldInvoke)
                     {
-                        readyCallbacks ??= new List<(MetalCounterEvent, ulong)>(4);
-                        readyCallbacks.Add((evt, resultVal));
+                        _readyCallbacks.Add((evt, resultVal));
                     }
                 }
                 else
                 {
-                    i++;
+                    break;
                 }
+            }
+
+            if (_readyCallbacks.Count > 0)
+            {
+                readyCallbacks = _readyCallbacks;
+                _readyCallbacks = _spareCallbacks ?? new List<(MetalCounterEvent, ulong)>(8);
+                _spareCallbacks = null;
+                _readyCallbacks.Clear();
             }
         }
 
         if (readyCallbacks != null)
         {
-            for (int i = 0; i < readyCallbacks.Count; i++)
+            try
+            {
+                for (int i = 0; i < readyCallbacks.Count; i++)
+                {
+                    readyCallbacks[i].Evt.InvokeCallback(readyCallbacks[i].Value);
+                }
+            }
+            finally
+            {
+                readyCallbacks.Clear();
+                lock (_sync)
+                {
+                    if (_spareCallbacks == null)
+                    {
+                        _spareCallbacks = readyCallbacks;
+                    }
+                }
+            }
+        }
+    }
             {
                 readyCallbacks[i].Evt.InvokeResult(readyCallbacks[i].Value);
             }

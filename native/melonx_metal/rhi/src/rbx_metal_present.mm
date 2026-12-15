@@ -240,6 +240,9 @@ rbx_metal_status_t rbx_metal_present(
                 }
             }
             rbx_metal::EndActiveEncodersLocked(ctx);
+            // Commit queued GPU scene work BEFORE acquiring frameSem / blocking on CAMetalLayer nextDrawable
+            // so the GPU executes scene rendering overlapped with presentation acquisition.
+            rbx_metal::CommitActiveCommandBufferLocked(ctx, false);
         }
 
         if (state && state->backgrounded.load(std::memory_order_acquire)) {
@@ -269,18 +272,12 @@ rbx_metal_status_t rbx_metal_present(
         id<CAMetalDrawable> drawable = [layer nextDrawable];
         if (!drawable || !drawable.texture) {
             releaseSemIfHeld();
-            std::lock_guard<std::mutex> lock(ctx->mutex);
-            rbx_metal::CommitActiveCommandBufferLocked(ctx, false);
             return RBX_METAL_ERR_LAYER;
         }
 
-        uint64_t signalVal = 0;
-        uint64_t cmdSeq = 0;
         {
             std::lock_guard<std::mutex> lock(ctx->mutex);
             if (state && state->backgrounded.load(std::memory_order_acquire)) {
-                ctx->activeCmd = nil;
-                ctx->activeCmdTextures.clear();
                 releaseSemIfHeld();
                 return RBX_METAL_ERR_LAYER;
             }
@@ -288,29 +285,9 @@ rbx_metal_status_t rbx_metal_present(
             if (drawFmt != layerPixelFmt || !pso) {
                 pso = rbx_metal::GetOrCreatePresentPipelineLocked(ctx, drawFmt);
             }
-            rbx_metal::EndActiveEncodersLocked(ctx);
-            rbx_metal::CommitResidencyIfNeededLocked(ctx, false);
             rbx_metal::DrainDeferredRetirementsLocked(ctx, false);
-            cmd = rbx_metal::EnsureCommandBufferLocked(ctx);
-            if (cmd) {
-                rbx_metal::AttachArgRingRecycleLocked(ctx, cmd);
-                rbx_metal::AttachUploadRingRecycleLocked(ctx, cmd);
-                cmdSeq = ctx->lastCommittedCmdSeq.fetch_add(1u, std::memory_order_acq_rel) + 1u;
-                for (auto &[qid, qrec] : ctx->queries) {
-                    (void)qid;
-                    if (qrec.ended && qrec.submitSeq == 0u) {
-                        qrec.submitSeq = cmdSeq;
-                    }
-                }
-                if (ctx->pendingSignalSync > 0 && ctx->sharedEvent) {
-                    signalVal = ctx->pendingSignalSync;
-                    [cmd encodeSignalEvent:ctx->sharedEvent value:signalVal];
-                    ctx->lastSubmittedSync.store(signalVal, std::memory_order_release);
-                    ctx->pendingSignalSync = 0;
-                }
-            }
-            ctx->activeCmd = nil;
-            ctx->activeCmdTextures.clear();
+            id<MTLCommandQueue> mtlQueue = ctx->queue;
+            cmd = mtlQueue ? [mtlQueue commandBuffer] : nil;
         }
 
         if (!cmd) {
@@ -328,18 +305,6 @@ rbx_metal_status_t rbx_metal_present(
             }
             if (state) {
                 rbx_metal::NoteCommandBufferErrorLockedOrAsync(state, completed, "present");
-                uint64_t cprev = state->completedCmdSeq.load(std::memory_order_relaxed);
-                while (cmdSeq > cprev &&
-                       !state->completedCmdSeq.compare_exchange_weak(
-                           cprev, cmdSeq, std::memory_order_release)) {
-                }
-                if (signalVal > 0) {
-                    uint64_t prev = state->lastCompletedSync.load(std::memory_order_relaxed);
-                    while (signalVal > prev &&
-                           !state->lastCompletedSync.compare_exchange_weak(
-                               prev, signalVal, std::memory_order_release)) {
-                    }
-                }
                 if (state->inFlightHandlers.fetch_sub(1u, std::memory_order_acq_rel) == 1u) {
                     std::lock_guard<std::mutex> hlk(state->handlersMutex);
                     state->handlersCv.notify_all();
@@ -349,7 +314,6 @@ rbx_metal_status_t rbx_metal_present(
         {
             std::lock_guard<std::mutex> lock(ctx->mutex);
             ctx->lastSubmittedCmd = cmd;
-            ctx->lastSubmittedCmdSeq = cmdSeq;
         }
         if (!pso) {
             [cmd commit];
@@ -432,8 +396,11 @@ rbx_metal_status_t rbx_metal_present(
         if (desc->target_present_ns > 0) {
             CFTimeInterval targetSec = static_cast<double>(desc->target_present_ns) / 1000000000.0;
             CFTimeInterval nowSec = CACurrentMediaTime();
+            if (targetSec > nowSec + 0.034) {
+                targetSec = nowSec + 0.034;
+            }
             CFTimeInterval delta = targetSec - nowSec;
-            if (delta > 0.0005 && delta <= 0.05) {
+            if (delta > 0.0005 && delta <= 0.035) {
                 uint64_t lastNs = state ? state->lastPresentedTimeNs.load(std::memory_order_acquire) : 0ull;
                 CFTimeInterval minDur = (lastNs > 0ull && desc->target_present_ns > lastNs)
                     ? static_cast<double>(desc->target_present_ns - lastNs) / 1000000000.0

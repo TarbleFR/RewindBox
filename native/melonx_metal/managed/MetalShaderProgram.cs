@@ -359,6 +359,8 @@ internal sealed class MetalDeferredStagePool
 
 internal sealed class MetalShaderCache : IDisposable
 {
+    private static readonly byte[] MainEntryUtf8 = "main\0"u8.ToArray();
+
     private readonly ulong _device;
     private readonly string _archivePath;
     private readonly object _sync = new();
@@ -366,6 +368,8 @@ internal sealed class MetalShaderCache : IDisposable
     private ulong _archiveHandle;
     private int _dirtyCompiles;
     private int _checkpointQueued;
+    private int _serializeFailures;
+    private long _serializeBackoffUntilMs;
     private bool _hasSavedOnce;
     private bool _disposed;
 
@@ -427,8 +431,10 @@ internal sealed class MetalShaderCache : IDisposable
     {
         if (_disposed || _archiveHandle == 0) return;
         int count = Interlocked.Increment(ref _dirtyCompiles);
-        int threshold = Volatile.Read(ref _hasSavedOnce) ? 64 : 16;
-        if (count >= threshold && Interlocked.CompareExchange(ref _checkpointQueued, 1, 0) == 0)
+        int threshold = Volatile.Read(ref _hasSavedOnce) ? 256 : 64;
+        if (count >= threshold &&
+            Environment.TickCount64 >= Volatile.Read(ref _serializeBackoffUntilMs) &&
+            Interlocked.CompareExchange(ref _checkpointQueued, 1, 0) == 0)
         {
             ThreadPool.UnsafeQueueUserWorkItem(_ => Checkpoint(), null);
         }
@@ -453,9 +459,14 @@ internal sealed class MetalShaderCache : IDisposable
                 if (status == (int)RbxMetalStatus.Ok)
                 {
                     Volatile.Write(ref _hasSavedOnce, true);
+                    _serializeFailures = 0;
+                    Volatile.Write(ref _serializeBackoffUntilMs, 0);
                 }
                 else
                 {
+                    _serializeFailures++;
+                    long delayMs = Math.Min(60_000L, 5000L << Math.Min(4, _serializeFailures - 1));
+                    Volatile.Write(ref _serializeBackoffUntilMs, Environment.TickCount64 + delayMs);
                     Interlocked.Add(ref _dirtyCompiles, pending);
                 }
             }
@@ -519,6 +530,8 @@ internal sealed class MetalProgram : IProgram
             Entry = entry;
         }
     }
+
+    private static readonly byte[] MainEntryUtf8 = "main\0"u8.ToArray();
 
     private readonly ulong _device;
     private readonly MetalCompileScheduler _scheduler;
@@ -855,7 +868,8 @@ internal sealed class MetalProgram : IProgram
         out RbxMetalShaderBinding[] bindings,
         out uint firstVbSlot,
         out bool needsSizes,
-        bool allowBlocking = true)
+        bool allowBlocking = true,
+        int asyncWaitMs = 0)
     {
         bool wantPoint = topology == PrimitiveTopology.Points && _vertexDeclaresPointSize;
         if (!wantPoint && flipVertY)
@@ -866,7 +880,7 @@ internal sealed class MetalProgram : IProgram
             return Volatile.Read(ref _vertexVariantHandles[0]);
         }
 
-        return EnsureVertexVariant(wantPoint, flipVertY, out bindings, out firstVbSlot, out needsSizes, allowBlocking);
+        return EnsureVertexVariant(wantPoint, flipVertY, out bindings, out firstVbSlot, out needsSizes, allowBlocking, asyncWaitMs);
     }
 
     private ulong EnsureVertexVariant(
@@ -875,7 +889,8 @@ internal sealed class MetalProgram : IProgram
         out RbxMetalShaderBinding[] bindings,
         out uint firstVbSlot,
         out bool needsSizes,
-        bool allowBlocking = true)
+        bool allowBlocking = true,
+        int asyncWaitMs = 0)
     {
         int idx = GetVertexVariantIndex(enablePointSize, flipVertY);
         ulong existing = Volatile.Read(ref _vertexVariantHandles[idx]);
@@ -893,6 +908,31 @@ internal sealed class MetalProgram : IProgram
             {
                 _scheduler.Enqueue(() => EnsureVertexVariant(enablePointSize, flipVertY, out _, out _, out _, allowBlocking: true), demand: true);
             }
+            if (asyncWaitMs > 0)
+            {
+                long start = Stopwatch.GetTimestamp();
+                long maxTicks = (long)(asyncWaitMs * (Stopwatch.Frequency / 1000.0));
+                lock (_waitLock)
+                {
+                    while (Volatile.Read(ref _disposed) == 0 &&
+                           Volatile.Read(ref _vertexVariantHandles[idx]) == 0 &&
+                           Volatile.Read(ref _vertexVariantAttempted[idx]) == 0)
+                    {
+                        long elapsed = Stopwatch.GetTimestamp() - start;
+                        if (elapsed >= maxTicks) break;
+                        int remMs = (int)Math.Max(1L, ((maxTicks - elapsed) * 1000L) / Stopwatch.Frequency);
+                        Monitor.Wait(_waitLock, remMs);
+                    }
+                }
+                existing = Volatile.Read(ref _vertexVariantHandles[idx]);
+                if (existing != 0)
+                {
+                    bindings = _vertexVariantBindings[idx] ?? Array.Empty<RbxMetalShaderBinding>();
+                    firstVbSlot = _vertexVariantFirstVbSlots[idx];
+                    needsSizes = _vertexVariantNeedsSizes[idx];
+                    return existing;
+                }
+            }
             bindings = Array.Empty<RbxMetalShaderBinding>();
             firstVbSlot = 0;
             needsSizes = false;
@@ -901,6 +941,13 @@ internal sealed class MetalProgram : IProgram
 
         if (Volatile.Read(ref _vertexVariantAttempted[idx]) != 0 || Volatile.Read(ref _disposed) != 0)
         {
+            if (!flipVertY)
+            {
+                bindings = Array.Empty<RbxMetalShaderBinding>();
+                firstVbSlot = 0;
+                needsSizes = false;
+                return 0;
+            }
             bindings = _vertexVariantBindings[0] ?? Array.Empty<RbxMetalShaderBinding>();
             firstVbSlot = _vertexVariantFirstVbSlots[0];
             needsSizes = _vertexVariantNeedsSizes[0];
@@ -941,6 +988,7 @@ internal sealed class MetalProgram : IProgram
                     _vertexVariantNeedsSizes[idx] = varNeedsSizes;
                     Volatile.Write(ref _vertexVariantHandles[idx], varHandle);
                     Volatile.Write(ref _vertexVariantAttempted[idx], 1);
+                    SignalWaiters();
                     bindings = varBindings;
                     firstVbSlot = varFirstVb;
                     needsSizes = varNeedsSizes;
@@ -949,10 +997,18 @@ internal sealed class MetalProgram : IProgram
                 else if (status != (int)RbxMetalStatus.ErrCancelled)
                 {
                     Volatile.Write(ref _vertexVariantAttempted[idx], 1);
+                    SignalWaiters();
                 }
             }
         }
 
+        if (!flipVertY)
+        {
+            bindings = Array.Empty<RbxMetalShaderBinding>();
+            firstVbSlot = 0;
+            needsSizes = false;
+            return 0;
+        }
         bindings = _vertexVariantBindings[0] ?? Array.Empty<RbxMetalShaderBinding>();
         firstVbSlot = _vertexVariantFirstVbSlots[0];
         needsSizes = _vertexVariantNeedsSizes[0];
@@ -1083,6 +1139,37 @@ internal sealed class MetalProgram : IProgram
         if (_graphicsPipelines.TryGetValue(key, out ulong existing))
         {
             return existing;
+        }
+
+        if (_shaderCache != null && _shaderCache.NativeHandle != 0)
+        {
+            PrimitiveTopology vsTopo = key.TopologyClass == RbxMetalTopologyClass.Point
+                ? PrimitiveTopology.Points
+                : PrimitiveTopology.Triangles;
+            ulong vsFast = GetVertexShaderForState(vsTopo, key.FlipVertY != 0, out _, out _, out _, allowBlocking: false);
+            if (vsFast != 0)
+            {
+                RbxMetalRenderPipelineDesc archiveProbe = desc;
+                archiveProbe.VertexShader = vsFast;
+                archiveProbe.FragmentShader = Volatile.Read(ref _fragmentShaderHandle);
+                archiveProbe.BinaryArchive = _shaderCache.NativeHandle;
+                archiveProbe.ArchiveOnlyFastLookup = 1;
+                unsafe
+                {
+                    if (MetalRhiNative.RenderPipelineCreate(_device, ref archiveProbe, out ulong fastPso, null, 0) == (int)RbxMetalStatus.Ok && fastPso != 0)
+                    {
+                        if (_graphicsPipelines.TryAdd(key, fastPso))
+                        {
+                            return fastPso;
+                        }
+                        MetalRhiNative.PipelineDestroy(_device, fastPso);
+                        if (_graphicsPipelines.TryGetValue(key, out ulong raceHit))
+                        {
+                            return raceHit;
+                        }
+                    }
+                }
+            }
         }
 
         if (_pendingGraphicsPipelines.TryAdd(key, 1))
@@ -1500,10 +1587,9 @@ internal sealed class MetalProgram : IProgram
         status = (int)RbxMetalStatus.Ok;
 
         Span<byte> err = stackalloc byte[1024];
-        byte[] entryUtf8 = "main\0"u8.ToArray();
 
         fixed (byte* spvPtr = spirv)
-        fixed (byte* entryPtr = entryUtf8)
+        fixed (byte* entryPtr = MainEntryUtf8)
         fixed (byte* errPtr = err)
         {
             var desc = new RbxMetalShaderCompileDesc

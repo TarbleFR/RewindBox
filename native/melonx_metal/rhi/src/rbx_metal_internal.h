@@ -37,6 +37,9 @@ inline constexpr uint64_t kArgRingChunkBytes            = 4ull * 1024ull * 1024u
 inline constexpr uint64_t kUploadRingChunkBytes         = 2ull * 1024ull * 1024ull;
 inline constexpr uint32_t kMaxFramesInFlight            = 3u;
 inline constexpr size_t   kMaxCompiledShaderCache       = 4096u;
+inline constexpr size_t   kMaxArgRingPoolChunks         = 8u;
+inline constexpr size_t   kMaxUploadRingPoolChunks      = 8u;
+inline constexpr size_t   kMaxTboFallbackPoolBuffers    = 128u;
 
 enum class HeapClass : uint8_t {
     SmallSharedBuffer = 0,
@@ -62,13 +65,14 @@ struct BufferRecord {
     uint32_t lastActiveCmdTag = 0u;
     uint64_t lastUsedCmdSeq = 0u;
     uint64_t writeGeneration = 1u;
-    uint8_t hasTextureAlias = 0u;
+    uint32_t textureAliasCount = 0u;
 };
 
 struct TextureRecord {
     id<MTLTexture> texture = nil;
     id<MTLTexture> sampledTexture = nil;
     id<MTLBuffer> backingBuffer = nil; // Owned fallback buffer for TextureBuffer alignment
+    uint64_t fallbackBackingSize = 0u;
     uint64_t estimatedBytes = 0;
     uint64_t gpuResourceId = 0;
     uint64_t sampledGpuResourceId = 0;
@@ -77,6 +81,8 @@ struct TextureRecord {
     uint32_t height = 0;
     uint32_t pixelFormat = RBX_METAL_FMT_RGBA8_UNORM;
     uint64_t heapId = 0; // 0 = dedicated allocation / view
+    uint64_t parentTexHandle = 0;
+    bool residencyTracked = false;
     uint8_t isAlias = 0;
     uint32_t lastActiveCmdTag = 0u;
     uint64_t lastUsedCmdSeq = 0u;
@@ -85,8 +91,10 @@ struct TextureRecord {
     uint64_t sourceBufferSize = 0u;
     uint64_t sourceWriteGeneration = 0u;
     uint8_t isTextureBufferFallback = 0;
+    uint8_t fallbackDirtyWrite = 0;
     uint8_t inBindlessArray = 0;
     id<MTLTexture> retypedViews[10]{};
+    id<MTLTexture> sampledRetypedViews[10]{};
 };
 
 struct SamplerRecord {
@@ -131,6 +139,8 @@ struct ShaderRecord {
     uint64_t setArgAlignment[4]{ 256, 256, 256, 256 };
     std::vector<ArgSlotDefault> setDefaults[4];
     std::vector<ArgDescriptorItem> setArgDescs[4];
+    std::vector<uint8_t> setSlotKind[4];    // 0xFF = invalid, 0=buffer, 1=texture, 2=sampler
+    std::vector<uint8_t> setSlotTexType[4]; // RBX_METAL_TEX_*
 };
 
 struct CompiledShaderCacheEntry {
@@ -153,10 +163,13 @@ struct CompiledShaderCacheEntry {
     uint32_t extraSetSamplerOffset[4]{ 0u, 0u, 0u, 0u };
     std::vector<ArgSlotDefault> setDefaults[4];
     std::vector<ArgDescriptorItem> setArgDescs[4];
+    std::vector<uint8_t> setSlotKind[4];
+    std::vector<uint8_t> setSlotTexType[4];
     uint64_t spirvHashHi = 0;
     uint64_t spirvHashLo = 0;
     uint64_t spirvSize = 0;
     uint32_t compileFlags = 0;
+    uint64_t lastUseTick = 0;
 };
 
 struct ArchiveRecord {
@@ -170,6 +183,7 @@ struct ArchiveRecord {
     uint32_t lastSerializedCount = 0u;
     std::shared_ptr<std::mutex> archiveMutex = std::make_shared<std::mutex>();
     std::shared_ptr<std::atomic<uint32_t>> archivedCount = std::make_shared<std::atomic<uint32_t>>(0);
+    dispatch_queue_t writeQueue = nil;
 };
 
 struct SharedPsoEntry {
@@ -225,6 +239,7 @@ struct ResourceArrayRecord {
     std::vector<id<MTLResource>> trackedResources;
     std::vector<uint64_t> textureResourceIds;
     std::vector<uint64_t> samplerResourceIds;
+    std::vector<uint64_t> fallbackTextureHandles;
     bool trackedDirty = false;
 };
 
@@ -259,6 +274,17 @@ struct DeferredResidencyRemoval {
 
 struct DeferredObjectRetirement {
     id object = nil;
+    uint64_t retireSeq = 0;
+};
+
+struct DeferredVisibilitySlotRelease {
+    uint32_t slot = 0;
+    uint64_t retireSeq = 0;
+};
+
+struct PooledBackingBuffer {
+    id<MTLBuffer> buffer = nil;
+    uint64_t sizeBytes = 0;
     uint64_t retireSeq = 0;
 };
 
@@ -298,6 +324,10 @@ struct DeviceContext {
     std::unordered_map<const void *, uint32_t> residencyRefcounts;
     std::deque<DeferredResidencyRemoval> deferredResidencyRemovals;
     std::deque<DeferredObjectRetirement> deferredObjectRetirements;
+    std::deque<DeferredVisibilitySlotRelease> deferredVisibilitySlotReleases;
+    std::deque<PooledBackingBuffer> tboFallbackPool;
+    std::vector<uint64_t> dirtyFallbackTextures;
+    uint64_t shaderCacheUseCounter = 0;
     bool residencyHasAdditions = false;
     uint64_t residencyPendingRemovedBytes = 0;
     uint32_t residencyPendingRemovedCount = 0;
@@ -372,6 +402,9 @@ struct DeviceContext {
 
     // Active command recording state (owned by render thread)
     id<MTLCommandBuffer> activeCmd = nil;
+    id<MTLCommandBuffer> pendingPreloadCmd = nil;
+    id<MTLBlitCommandEncoder> pendingPreloadBlit = nil;
+    id<MTLCommandBuffer> lastPreloadCmd = nil;
     uint32_t activeCmdTag = 1u;
     id<MTLRenderCommandEncoder> renderEnc = nil;
     id<MTLComputeCommandEncoder> computeEnc = nil;
@@ -411,6 +444,7 @@ struct DeviceContext {
     std::atomic<uint32_t> stageTextureMismatchWarnCount{0};
     std::atomic<uint32_t> querySlotPoolExhaustedWarnCount{0};
     std::atomic<uint32_t> compileCancelEpoch{0};
+    std::atomic<bool> urgentFlushRequested{false};
 
     // Telemetry counters
     std::atomic<uint64_t> peakAllocatedBytes{0};
@@ -465,6 +499,18 @@ void CommitPreloadCommandBufferLocked(
     DeviceContext *ctx,
     id<MTLCommandBuffer> preloadCmd,
     uint64_t *outSeq);
+id<MTLBlitCommandEncoder> EnsurePreloadBlitEncoderLocked(DeviceContext *ctx);
+void FlushPendingPreloadLocked(DeviceContext *ctx, bool attachFenceBeforeActive = false);
+void FlushDirtyFallbackTextureBuffersLocked(DeviceContext *ctx);
+rbx_metal_status_t WaitCommandBufferUnlocked(
+    std::unique_lock<std::mutex> &lk,
+    DeviceContext *ctx,
+    id<MTLCommandBuffer> cmd,
+    const char *origin);
+id<MTLDepthStencilState> GetOrCreateDepthStencilStateLocked(
+    DeviceContext *ctx,
+    bool depthWrite,
+    MTLCompareFunction cmp);
 void TrackResidencyResourceLocked(DeviceContext *ctx, id allocation);
 void UntrackResidencyResourceLocked(DeviceContext *ctx, id allocation, uint64_t bytes = 0);
 void CommitResidencyIfNeededLocked(DeviceContext *ctx, bool forceCommit = false);

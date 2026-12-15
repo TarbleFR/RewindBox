@@ -26,14 +26,16 @@ final class MeloNXMemoryGraph: UIView {
     private var values: [UILabel] { [fpsValue,cpuValue,ramValue,donorValue,thermalValue] }
     private var captions: [UILabel] = []
     private let fpsFormat = NumberFormatter(), percentFormat = NumberFormatter(), memoryFormat = NumberFormatter()
+    private let sampleQueue = DispatchQueue(label: "com.rewindbox.melonx.memgraph", qos: .utility)
     private var lastCPU: (seconds: Double, time: TimeInterval)?
-    private var timer: Timer?
+    private var sampleTimer: DispatchSourceTimer?
+    private var samplingToken: UInt64 = 0
     private var thermalObserver: NSObjectProtocol?
     var now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     var sample: () -> [String:Any] = { MeloNXMemoryGraph.processSample() }
     var processorCount = ProcessInfo.processInfo.activeProcessorCount
     var numberLocale = Locale.current { didSet { for format in [fpsFormat,percentFormat,memoryFormat] { format.locale = numberLocale } } }
-    var isSampling: Bool { timer != nil }
+    var isSampling: Bool { sampleTimer != nil }
     var fpsText: String { fpsValue.text ?? "" }
     var cpuText: String { cpuValue.text ?? "" }
     var ramText: String { ramValue.text ?? "" }
@@ -108,14 +110,15 @@ final class MeloNXMemoryGraph: UIView {
     }
     func setSampling(_ enabled: Bool) {
         guard enabled != isSampling else { return }
-        timer?.invalidate(); timer = nil
+        samplingToken &+= 1
+        sampleTimer?.cancel()
+        sampleTimer = nil
         if let observer = thermalObserver {
             NotificationCenter.default.removeObserver(observer)
             thermalObserver = nil
         }
         guard enabled else { return }
         lastCPU = nil // a CPU share covers one sampling interval, never a pause
-        observe()
         thermalObserver = NotificationCenter.default.addObserver(
             forName: ProcessInfo.thermalStateDidChangeNotification,
             object: nil,
@@ -125,14 +128,26 @@ final class MeloNXMemoryGraph: UIView {
             self.updateThermal(ProcessInfo.processInfo.thermalState.rawValue)
             self.updateAccessibility()
         }
-        let timer = Timer(timeInterval:0.5,repeats:true) { [weak self] _ in self?.observe() }
-        timer.tolerance = 0.1
-        RunLoop.main.add(timer,forMode:.common)
-        self.timer = timer
+        let token = samplingToken
+        let sampler = sample
+        let nowFn = now
+        let timer = DispatchSource.makeTimerSource(queue: sampleQueue)
+        timer.schedule(deadline: .now(), repeating: .milliseconds(500), leeway: .milliseconds(100))
+        timer.setEventHandler { [weak self] in
+            let value = sampler()
+            let time = nowFn()
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.isSampling, self.samplingToken == token else { return }
+                self.applySample(value, time: time)
+            }
+        }
+        sampleTimer = timer
+        timer.resume()
     }
     func observe() {
-        let value = sample()
-        let time = now()
+        applySample(sample(), time: now())
+    }
+    private func applySample(_ value: [String:Any], time: TimeInterval) {
         // Zero is a stalled-frame sample, not a missing one (NeoSwapFPSValid).
         let fps = (value["gameFps"] as? NSNumber)?.doubleValue
         fpsValue.text = fps.flatMap { $0.isFinite && $0 >= 0 ? fpsFormat.string(from:NSNumber(value:$0)) : nil } ?? "—"
@@ -175,7 +190,7 @@ final class MeloNXMemoryGraph: UIView {
         accessibilityValue = "FPS \(fpsText). CPU \(cpuText). \(ram): \(ramText). \(donor): \(donorText). \(thermal): \(thermalText)"
     }
     deinit {
-        timer?.invalidate()
+        sampleTimer?.cancel()
         if let observer = thermalObserver { NotificationCenter.default.removeObserver(observer) }
     }
 }

@@ -40,7 +40,20 @@ internal sealed class MetalTexture : ITexture, IDisposable
         uint height,
         RbxMetalPixelFormat format,
         RbxMetalStorage effectiveStorage)
+        : this(null, device, handle, width, height, format, effectiveStorage)
     {
+    }
+
+    internal MetalTexture(
+        MetalRenderer renderer,
+        ulong device,
+        ulong handle,
+        uint width,
+        uint height,
+        RbxMetalPixelFormat format,
+        RbxMetalStorage effectiveStorage)
+    {
+        _renderer = renderer;
         _device = device;
         _handle = handle;
         NativeWidth = width;
@@ -257,7 +270,7 @@ internal sealed class MetalTexture : ITexture, IDisposable
             FirstLevel = (uint)Math.Max(0, firstLevel),
             LevelCount = (uint)Math.Max(1, info.Levels),
             FirstLayer = (uint)Math.Max(0, firstLayer),
-            LayerCount = (uint)Math.Max(1, info.GetLayers()),
+            LayerCount = info.Target == Target.Texture3D ? 1u : (uint)Math.Max(1, info.GetLayers()),
             Swizzle = new RbxMetalSwizzle
             {
                 R = MetalFormatTable.ToSwizzle(swizzleR),
@@ -535,6 +548,7 @@ internal sealed class MetalTexture : ITexture, IDisposable
 
     public void Dispose()
     {
+        _renderer?.UnregisterTexture(this);
         ulong handle = Interlocked.Exchange(ref _handle, 0);
         if (handle != 0)
         {
@@ -554,10 +568,23 @@ internal sealed class MetalTexture : ITexture, IDisposable
 
 internal sealed class MetalTextureBuffer : ITexture, IDisposable
 {
+    private const int StorageCacheCapacity = 16;
+
+    private struct StorageCacheEntry
+    {
+        public ulong BufNative;
+        public int Offset;
+        public int Size;
+        public ulong Handle;
+        public uint Stamp;
+    }
+
     private readonly MetalRenderer _renderer;
     private readonly ulong _device;
     private readonly TextureCreateInfo _info;
     private readonly RbxMetalPixelFormat _pixelFormat;
+    private readonly StorageCacheEntry[] _storageCache = new StorageCacheEntry[StorageCacheCapacity];
+    private uint _storageCacheClock;
     private BufferHandle _bufferHandle;
     private int _offset;
     private int _size;
@@ -641,21 +668,39 @@ internal sealed class MetalTextureBuffer : ITexture, IDisposable
         {
             return;
         }
-        _renderer.PipelineImpl.EndActiveRenderPass();
 
-        ulong old = Interlocked.Exchange(ref _textureHandle, 0);
-        if (old != 0)
-        {
-            MetalRhiNative.TextureDestroy(_device, old);
-            MetalResourceEpoch.BumpTexture();
-        }
-
+        ulong prevHandle = Volatile.Read(ref _textureHandle);
         _bufferHandle = buffer.Handle;
         _offset = buffer.Offset;
         _size = buffer.Size;
 
         ulong bufNative = MetalBuffer.FromGalHandle(buffer.Handle);
-        if (bufNative == 0 || buffer.Size <= 0) return;
+        if (bufNative == 0 || buffer.Size <= 0)
+        {
+            if (Interlocked.Exchange(ref _textureHandle, 0) != 0)
+            {
+                MetalResourceEpoch.BumpTexture();
+            }
+            return;
+        }
+
+        for (int i = 0; i < StorageCacheCapacity; i++)
+        {
+            if (_storageCache[i].Handle != 0 &&
+                _storageCache[i].BufNative == bufNative &&
+                _storageCache[i].Offset == buffer.Offset &&
+                _storageCache[i].Size == buffer.Size)
+            {
+                _storageCache[i].Stamp = ++_storageCacheClock;
+                ulong hitHandle = _storageCache[i].Handle;
+                Volatile.Write(ref _textureHandle, hitHandle);
+                if (prevHandle != hitHandle)
+                {
+                    MetalResourceEpoch.BumpTexture();
+                }
+                return;
+            }
+        }
 
         uint bpp = Math.Max(1u, MetalFormatTable.GetBitsPerPixelApprox(_pixelFormat) / 8u);
         uint rangeTexels = (buffer.Size > 0 && bpp > 0) ? (uint)Math.Max(1, buffer.Size / (int)bpp) : 0u;
@@ -669,9 +714,47 @@ internal sealed class MetalTextureBuffer : ITexture, IDisposable
                 (uint)Math.Max(1, _info.Height),
                 bpr,
                 (uint)_pixelFormat,
-                out ulong newTex) == (int)RbxMetalStatus.Ok)
+                out ulong newTex) == (int)RbxMetalStatus.Ok && newTex != 0)
         {
-            _textureHandle = newTex;
+            int targetIdx = -1;
+            uint oldestStamp = uint.MaxValue;
+            for (int i = 0; i < StorageCacheCapacity; i++)
+            {
+                if (_storageCache[i].Handle == 0)
+                {
+                    targetIdx = i;
+                    break;
+                }
+                if (_storageCache[i].Stamp < oldestStamp)
+                {
+                    oldestStamp = _storageCache[i].Stamp;
+                    targetIdx = i;
+                }
+            }
+            if (targetIdx >= 0)
+            {
+                ulong evicted = _storageCache[targetIdx].Handle;
+                if (evicted != 0 && evicted != newTex)
+                {
+                    MetalRhiNative.TextureDestroy(_device, evicted);
+                }
+                _storageCache[targetIdx] = new StorageCacheEntry
+                {
+                    BufNative = bufNative,
+                    Offset = buffer.Offset,
+                    Size = buffer.Size,
+                    Handle = newTex,
+                    Stamp = ++_storageCacheClock,
+                };
+            }
+            Volatile.Write(ref _textureHandle, newTex);
+            if (prevHandle != newTex)
+            {
+                MetalResourceEpoch.BumpTexture();
+            }
+        }
+        else if (Interlocked.Exchange(ref _textureHandle, 0) != 0)
+        {
             MetalResourceEpoch.BumpTexture();
         }
     }
@@ -685,9 +768,30 @@ internal sealed class MetalTextureBuffer : ITexture, IDisposable
 
     public void Dispose()
     {
-        ulong h = Interlocked.Exchange(ref _textureHandle, 0);
-        if (h != 0)
+        _renderer?.UnregisterTexture(this);
+        bool destroyedAny = false;
+        ulong cur = Interlocked.Exchange(ref _textureHandle, 0);
+        for (int i = 0; i < StorageCacheCapacity; i++)
         {
+            ulong ch = Interlocked.Exchange(ref _storageCache[i].Handle, 0);
+            _storageCache[i].BufNative = 0;
+            if (ch != 0)
+            {
+                if (ch == cur) cur = 0;
+                MetalRhiNative.TextureDestroy(_device, ch);
+                destroyedAny = true;
+            }
+        }
+        if (cur != 0)
+        {
+            MetalRhiNative.TextureDestroy(_device, cur);
+            destroyedAny = true;
+        }
+        if (destroyedAny)
+        {
+            MetalResourceEpoch.BumpTexture();
+        }
+    }
             MetalRhiNative.TextureDestroy(_device, h);
             MetalResourceEpoch.BumpTexture();
         }
