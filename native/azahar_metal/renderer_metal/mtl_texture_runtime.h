@@ -132,6 +132,7 @@ public:
         u32 byte_size{0};
         u32 width{0};
         u32 height{0};
+        Common::Rectangle<u32> rect{0, 0, 0, 0};
         u64 tick{0};
         bool patch_virtual_stencil{false};
         u8 virtual_stencil_val{0};
@@ -141,7 +142,11 @@ public:
     static constexpr u32 PRE_STAGE_SLOT_SIZE = 32768;
 
     [[nodiscard]] bool CanPreStageD24S8(const Surface& dest) const noexcept;
+    [[nodiscard]] bool CanPreStageD24S8Rect(const Surface& surf,
+                                            const Common::Rectangle<u32>& rect) const noexcept;
     void LearnD24S8Readback(PAddr addr, bool needs_early_flush) noexcept;
+    void LearnDirectD24S8Readback(PAddr addr, const Common::Rectangle<u32>& rect,
+                                  bool needs_early_flush) noexcept;
 
     [[nodiscard]] bool HasPendingDeferredDepthCopy() const noexcept {
         return !pending_depth_copies.empty();
@@ -212,18 +217,28 @@ private:
         bool needs_early_flush{false};
     };
 
+    struct LearnedDirectD24S8Readback {
+        PAddr addr{0};
+        Common::Rectangle<u32> rect{0, 0, 0, 0};
+        bool needs_early_flush{false};
+    };
+
     [[nodiscard]] LearnedD24S8Readback* FindLearnedD24S8(PAddr addr) noexcept;
+    [[nodiscard]] LearnedDirectD24S8Readback* FindLearnedDirectD24S8(PAddr addr) noexcept;
     u64 KnownCompletedTick();
     [[nodiscard]] std::optional<u32> AcquirePreStageSlot(
         u32 width, u32 height, const std::shared_ptr<PreStagedDepth>& state) noexcept;
 #ifdef __OBJC__
     bool RecordPreStageDepthRaw(u32 slot, id<MTLTexture> depth_tex, id<MTLTexture> stencil_tex,
-                                u32 width, u32 height, PAddr dst_addr, bool patch_virtual_stencil,
+                                u32 src_w, u32 src_h, Common::Rectangle<u32> sub_rect,
+                                PAddr dst_addr, bool patch_virtual_stencil,
                                 u8 virtual_stencil_val,
                                 const std::shared_ptr<PreStagedDepth>& state);
     void ExecutePendingDeferredDepthCopies();
+    void OnDepthPassEnded(id<MTLTexture> closed_depth_tex);
 #endif
-    bool RecordPreStageDepth(u32 slot, Surface& dest, const std::shared_ptr<PreStagedDepth>& state);
+    bool RecordPreStageDepth(u32 slot, Surface& dest, const std::shared_ptr<PreStagedDepth>& state,
+                             const std::optional<Common::Rectangle<u32>>& sub_rect = std::nullopt);
     void ClearTextureImmediate(Surface& surface, const VideoCore::TextureClear& clear);
 
     const Instance& instance;
@@ -246,6 +261,9 @@ private:
     std::array<LearnedD24S8Readback, 16> learned_d24s8_readbacks{};
     u32 learned_d24s8_count{0};
     u32 learned_d24s8_next{0};
+    std::array<LearnedDirectD24S8Readback, 16> learned_direct_d24s8_readbacks{};
+    u32 learned_direct_d24s8_count{0};
+    u32 learned_direct_d24s8_next{0};
     std::unordered_set<u64> storage_hints;
     std::unordered_map<u64, u64> persistent_depth_cooldowns;
     std::unordered_set<Surface*> live_surfaces;

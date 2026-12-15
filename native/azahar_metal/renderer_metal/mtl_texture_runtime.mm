@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 
 #include "common/alignment.h"
@@ -220,7 +221,11 @@ TextureRuntime::TextureRuntime(const Instance& instance_, Scheduler& scheduler_,
       blit_helper{instance_, scheduler_, renderpass_cache_},
       upload_buffer{instance_, scheduler_, UPLOAD_BUFFER_SIZE, BufferType::Upload},
       download_buffer{instance_, scheduler_, DOWNLOAD_BUFFER_SIZE, BufferType::Download} {
-    renderpass_cache.RegisterOnEndRendering([this]() { ExecutePendingDeferredDepthCopies(); });
+    renderpass_cache.RegisterOnEndRendering([this]() {
+        id<MTLTexture> closed_depth = renderpass_cache.ConsumeLastClosedDepthTexture();
+        ExecutePendingDeferredDepthCopies();
+        OnDepthPassEnded(closed_depth);
+    });
     @autoreleasepool {
         if (id<MTLDevice> dev = instance.GetDevice()) {
             pre_stage_buffer = [dev newBufferWithLength:PRE_STAGE_SLOTS * PRE_STAGE_SLOT_SIZE
@@ -270,6 +275,22 @@ bool TextureRuntime::CanPreStageD24S8(const Surface& dest) const noexcept {
                PRE_STAGE_SLOT_SIZE;
 }
 
+bool TextureRuntime::CanPreStageD24S8Rect(const Surface& surf,
+                                          const Common::Rectangle<u32>& rect) const noexcept {
+    if (pre_stage_buffer == nil || pre_stage_mapped == nullptr || surf.IsCustom() ||
+        surf.levels != 1 || surf.texture_type != TextureType::Texture2D ||
+        surf.pixel_format != PixelFormat::D24S8 || surf.sample_count != 1) {
+        return false;
+    }
+    if (rect.right <= rect.left || rect.top <= rect.bottom || rect.right > surf.width ||
+        rect.top > surf.height) {
+        return false;
+    }
+    const u64 rw = rect.GetWidth();
+    const u64 rh = rect.GetHeight();
+    return rw * rh * 4ULL <= PRE_STAGE_SLOT_SIZE;
+}
+
 TextureRuntime::LearnedD24S8Readback* TextureRuntime::FindLearnedD24S8(PAddr addr) noexcept {
     if (addr == 0) {
         return nullptr;
@@ -277,6 +298,19 @@ TextureRuntime::LearnedD24S8Readback* TextureRuntime::FindLearnedD24S8(PAddr add
     for (u32 i = 0; i < learned_d24s8_count; ++i) {
         if (learned_d24s8_readbacks[i].addr == addr) {
             return &learned_d24s8_readbacks[i];
+        }
+    }
+    return nullptr;
+}
+
+TextureRuntime::LearnedDirectD24S8Readback* TextureRuntime::FindLearnedDirectD24S8(
+    PAddr addr) noexcept {
+    if (addr == 0) {
+        return nullptr;
+    }
+    for (u32 i = 0; i < learned_direct_d24s8_count; ++i) {
+        if (learned_direct_d24s8_readbacks[i].addr == addr) {
+            return &learned_direct_d24s8_readbacks[i];
         }
     }
     return nullptr;
@@ -301,6 +335,32 @@ void TextureRuntime::LearnD24S8Readback(PAddr addr, bool needs_early_flush) noex
     } else {
         learned_d24s8_readbacks[learned_d24s8_next % learned_d24s8_readbacks.size()] = entry;
         ++learned_d24s8_next;
+    }
+}
+
+void TextureRuntime::LearnDirectD24S8Readback(PAddr addr, const Common::Rectangle<u32>& rect,
+                                              bool needs_early_flush) noexcept {
+    if (addr == 0 || rect.right <= rect.left || rect.top <= rect.bottom) {
+        return;
+    }
+    if (auto* existing = FindLearnedDirectD24S8(addr)) {
+        existing->rect = rect;
+        if (needs_early_flush) {
+            existing->needs_early_flush = true;
+        }
+        return;
+    }
+    const LearnedDirectD24S8Readback entry{
+        .addr = addr,
+        .rect = rect,
+        .needs_early_flush = needs_early_flush,
+    };
+    if (learned_direct_d24s8_count < learned_direct_d24s8_readbacks.size()) {
+        learned_direct_d24s8_readbacks[learned_direct_d24s8_count++] = entry;
+    } else {
+        learned_direct_d24s8_readbacks[learned_direct_d24s8_next %
+                                       learned_direct_d24s8_readbacks.size()] = entry;
+        ++learned_direct_d24s8_next;
     }
 }
 
@@ -341,20 +401,25 @@ std::optional<u32> TextureRuntime::AcquirePreStageSlot(
 }
 
 bool TextureRuntime::RecordPreStageDepthRaw(
-    u32 slot, id<MTLTexture> depth_tex, id<MTLTexture> stencil_tex, u32 width, u32 height,
-    PAddr dst_addr, bool patch_virtual_stencil, u8 virtual_stencil_val,
-    const std::shared_ptr<PreStagedDepth>& state) {
-    const u32 byte_size = width * height * 4u;
+    u32 slot, id<MTLTexture> depth_tex, id<MTLTexture> stencil_tex, u32 src_w, u32 src_h,
+    Common::Rectangle<u32> sub_rect, PAddr dst_addr, bool patch_virtual_stencil,
+    u8 virtual_stencil_val, const std::shared_ptr<PreStagedDepth>& state) {
+    const u32 rw = sub_rect.GetWidth();
+    const u32 rh = sub_rect.GetHeight();
+    const u32 byte_size = rw * rh * 4u;
+    if (byte_size == 0 || byte_size > PRE_STAGE_SLOT_SIZE) {
+        return false;
+    }
     pre_stage_next_slot = (slot + 1u) % PRE_STAGE_SLOTS;
 
     const u64 dst_offset = static_cast<u64>(slot) * PRE_STAGE_SLOT_SIZE;
     const VideoCore::BufferTextureCopy copy{
         .buffer_offset = static_cast<u32>(dst_offset),
         .buffer_size = byte_size,
-        .texture_rect = Common::Rectangle<u32>{0, height, width, 0},
+        .texture_rect = sub_rect,
         .texture_level = 0,
     };
-    if (!blit_helper.DepthToBufferRaw(depth_tex, stencil_tex, width, height, PixelFormat::D24S8,
+    if (!blit_helper.DepthToBufferRaw(depth_tex, stencil_tex, src_w, src_h, PixelFormat::D24S8,
                                       pre_stage_buffer, dst_offset, copy)) {
         return false;
     }
@@ -364,8 +429,9 @@ bool TextureRuntime::RecordPreStageDepthRaw(
     state->consumed = false;
     state->slot = slot;
     state->byte_size = byte_size;
-    state->width = width;
-    state->height = height;
+    state->width = src_w;
+    state->height = src_h;
+    state->rect = sub_rect;
     state->tick = tick;
     state->patch_virtual_stencil = patch_virtual_stencil;
     state->virtual_stencil_val = virtual_stencil_val;
@@ -373,19 +439,24 @@ bool TextureRuntime::RecordPreStageDepthRaw(
     pre_stage_slot_owners[slot] = state;
 
     const auto* learned = FindLearnedD24S8(dst_addr);
-    return learned != nullptr && learned->needs_early_flush;
+    const auto* learned_direct = FindLearnedDirectD24S8(dst_addr);
+    return (learned != nullptr && learned->needs_early_flush) ||
+           (learned_direct != nullptr && learned_direct->needs_early_flush);
 }
 
 bool TextureRuntime::RecordPreStageDepth(u32 slot, Surface& dest,
-                                         const std::shared_ptr<PreStagedDepth>& state) {
+                                         const std::shared_ptr<PreStagedDepth>& state,
+                                         const std::optional<Common::Rectangle<u32>>& sub_rect) {
     dest.EnsureMaterialized();
     if (!dest.stencil_virtual) {
         dest.EnsureStencilMaterialized();
     }
     id<MTLTexture> depth_tex = dest.Texture();
     id<MTLTexture> stencil_tex = dest.stencil_virtual ? dest.RawStencilView() : dest.StencilView();
-    return RecordPreStageDepthRaw(slot, depth_tex, stencil_tex, dest.width, dest.height, dest.addr,
-                                  dest.stencil_virtual, dest.stencil_value, state);
+    const Common::Rectangle<u32> rect =
+        sub_rect.value_or(Common::Rectangle<u32>{0, dest.height, dest.width, 0});
+    return RecordPreStageDepthRaw(slot, depth_tex, stencil_tex, dest.width, dest.height, rect,
+                                  dest.addr, dest.stencil_virtual, dest.stencil_value, state);
 }
 
 bool TextureRuntime::IsDeferredDepthCopySource(id<MTLTexture> tex) const noexcept {
@@ -535,10 +606,11 @@ void TextureRuntime::ExecutePendingDeferredDepthCopies() {
         if (item.want_pre_stage) {
             if (auto state = item.dst_pre_stage.lock()) {
                 if (auto slot = AcquirePreStageSlot(item.dst_width, item.dst_height, state)) {
+                    const Common::Rectangle<u32> full_rect{0, item.dst_height, item.dst_width, 0};
                     if (RecordPreStageDepthRaw(*slot, item.dst_tex, item.dst_stencil_view,
-                                               item.dst_width, item.dst_height, item.dst_addr,
-                                               item.dst_stencil_virtual, item.dst_stencil_value,
-                                               state)) {
+                                               item.dst_width, item.dst_height, full_rect,
+                                               item.dst_addr, item.dst_stencil_virtual,
+                                               item.dst_stencil_value, state)) {
                         need_early_flush = true;
                     }
                 }
@@ -547,6 +619,38 @@ void TextureRuntime::ExecutePendingDeferredDepthCopies() {
     }
     if (need_early_flush) {
         scheduler.Flush();
+    }
+}
+
+void TextureRuntime::OnDepthPassEnded(id<MTLTexture> closed_depth_tex) {
+    if (!closed_depth_tex || learned_direct_d24s8_count == 0 || pre_stage_buffer == nil ||
+        pre_stage_mapped == nullptr) {
+        return;
+    }
+    Surface* match = nullptr;
+    for (Surface* s : live_surfaces) {
+        if (s && s->Texture() == closed_depth_tex) {
+            match = s;
+            break;
+        }
+    }
+    if (!match || match->is_memoryless || match->HasPendingClear()) {
+        return;
+    }
+    const auto* learned = FindLearnedDirectD24S8(match->addr);
+    if (!learned || !CanPreStageD24S8Rect(*match, learned->rect)) {
+        return;
+    }
+    auto state = std::make_shared<PreStagedDepth>();
+    if (auto slot =
+            AcquirePreStageSlot(learned->rect.GetWidth(), learned->rect.GetHeight(), state)) {
+        const bool early_flush = RecordPreStageDepth(*slot, *match, state, learned->rect);
+        if (state->valid) {
+            match->pre_staged_depth = std::move(state);
+            if (early_flush || learned->needs_early_flush) {
+                scheduler.Flush();
+            }
+        }
     }
 }
 
@@ -996,13 +1100,9 @@ bool TextureRuntime::CopyTextures(Surface& source, Surface& dest,
     }
 
     // Defer whole-dest D24S8 copy out of an open render pass's depth attachment until pass end
-    // or hazard, EXCEPT when a learned small D24S8 readback already proved needs_early_flush:
-    // executing it + pre-staging + Flush() immediately overlaps GPU depth copy/conversion with
-    // the next pass so Download() finds the result ready without blocking ~10 ms!
-    const auto* learned_d24s8 = both_d24s8 ? FindLearnedD24S8(dest.addr) : nullptr;
-    const bool force_immediate_prestage =
-        learned_d24s8 != nullptr && learned_d24s8->needs_early_flush && CanPreStageD24S8(dest);
-    if (!force_immediate_prestage && whole_dest && (copies.size() == 1 || copies.size() == 2) &&
+    // or hazard: ExecutePendingDeferredDepthCopies runs the copy + pre-staging + early Flush() at
+    // natural pass close without splitting full-res TBDR passes mid-frame.
+    if (whole_dest && (copies.size() == 1 || copies.size() == 2) &&
         all_src_level0 && &source != &dest && both_d24s8 && source.sample_count == 1 &&
         dest.sample_count == 1 && !source.HasPendingClear() && !source.is_memoryless &&
         !source.HasDeferredBlit()) {
@@ -1210,18 +1310,49 @@ bool TextureRuntime::CopyTextures(Surface& source, Surface& dest,
         }
     }
 
-    // Series 13: asynchronously pre-stage learned small D24S8 readbacks (<= 64x64) into our
+    // Series 13: asynchronously pre-stage learned small D24S8 readbacks (<= 32 KiB) into our
     // persistent shared ring right after the copy so subsequent Download() waits only on this tick!
-    if (whole_dest && &source != &dest && dest.pixel_format == PixelFormat::D24S8) {
-        dest.populated_by_copy = true;
-        if (CanPreStageD24S8(dest) && FindLearnedD24S8(dest.addr) != nullptr) {
-            auto state = std::make_shared<PreStagedDepth>();
-            if (auto slot = AcquirePreStageSlot(dest.width, dest.height, state)) {
-                const bool early_flush = RecordPreStageDepth(*slot, dest, state);
-                if (state->valid) {
-                    dest.pre_staged_depth = std::move(state);
-                    if (early_flush) {
-                        scheduler.Flush();
+    if (&source != &dest && dest.pixel_format == PixelFormat::D24S8 && dest.levels == 1 &&
+        dest.texture_type == TextureType::Texture2D && dest.sample_count == 1) {
+        if (whole_dest) {
+            dest.populated_by_copy = true;
+            if (CanPreStageD24S8(dest) && FindLearnedD24S8(dest.addr) != nullptr) {
+                auto state = std::make_shared<PreStagedDepth>();
+                if (auto slot = AcquirePreStageSlot(dest.width, dest.height, state)) {
+                    const bool early_flush = RecordPreStageDepth(*slot, dest, state);
+                    if (state->valid) {
+                        dest.pre_staged_depth = std::move(state);
+                        if (early_flush) {
+                            scheduler.Flush();
+                        }
+                    }
+                }
+            }
+        } else if (copies.size() == 1 &&
+                   (FindLearnedD24S8(dest.addr) != nullptr ||
+                    FindLearnedDirectD24S8(dest.addr) != nullptr)) {
+            const auto& c = copies[0];
+            if (c.dst_level == 0 && c.dst_layer == 0) {
+                const u32 scale = std::max<u32>(1u, dest.res_scale);
+                const u32 u_left = c.dst_offset.x / scale;
+                const u32 u_bottom = c.dst_offset.y / scale;
+                const u32 u_right = std::min<u32>(
+                    dest.width, (c.dst_offset.x + c.extent.width + scale - 1u) / scale);
+                const u32 u_top = std::min<u32>(
+                    dest.height, (c.dst_offset.y + c.extent.height + scale - 1u) / scale);
+                const Common::Rectangle<u32> sub_rect{u_left, u_top, u_right, u_bottom};
+                if (CanPreStageD24S8Rect(dest, sub_rect)) {
+                    auto state = std::make_shared<PreStagedDepth>();
+                    if (auto slot = AcquirePreStageSlot(sub_rect.GetWidth(), sub_rect.GetHeight(),
+                                                        state)) {
+                        const bool early_flush =
+                            RecordPreStageDepth(*slot, dest, state, sub_rect);
+                        if (state->valid) {
+                            dest.pre_staged_depth = std::move(state);
+                            if (early_flush) {
+                                scheduler.Flush();
+                            }
+                        }
                     }
                 }
             }
@@ -2506,29 +2637,42 @@ void Surface::Download(const VideoCore::BufferTextureCopy& download,
     const u32 copy_bytes = drw * drh * 4u;
     if (pixel_format == PixelFormat::D24S8 && pre_staged_depth && pre_staged_depth->valid &&
         download.texture_level == 0 && drect.right > drect.left && drect.top > drect.bottom &&
-        drect.right <= width && drect.top <= height && pre_staged_depth->width == width &&
+        drect.left >= pre_staged_depth->rect.left &&
+        drect.bottom >= pre_staged_depth->rect.bottom &&
+        drect.right <= pre_staged_depth->rect.right &&
+        drect.top <= pre_staged_depth->rect.top && pre_staged_depth->width == width &&
         pre_staged_depth->height == height && staging.size >= copy_bytes &&
         runtime.pre_stage_mapped != nullptr) {
         auto state = pre_staged_depth;
+        const auto& p_rect = state->rect;
         if (state->tick >= scheduler.CurrentTick()) {
             // The pre-staged copy is still inside the uncommitted command buffer: mark this
             // address for immediate early flush on future copies so next frame won't stall.
-            runtime.LearnD24S8Readback(addr, true);
+            if (p_rect.left == 0 && p_rect.bottom == 0 && p_rect.GetWidth() == width &&
+                p_rect.GetHeight() == height) {
+                runtime.LearnD24S8Readback(addr, true);
+            } else {
+                runtime.LearnDirectD24S8Readback(addr, p_rect, true);
+            }
         }
         scheduler.Wait(state->tick);
         runtime.download_buffer.Commit(staging.size);
         const u8* base_src =
             runtime.pre_stage_mapped +
             static_cast<std::size_t>(state->slot) * TextureRuntime::PRE_STAGE_SLOT_SIZE;
-        if (drect.left == 0 && drect.bottom == 0 && drw == width && drh == height) {
+        if (drect.left == p_rect.left && drect.bottom == p_rect.bottom &&
+            drect.right == p_rect.right && drect.top == p_rect.top) {
             std::memcpy(staging.mapped.data(), base_src, state->byte_size);
         } else {
+            const u32 p_w = p_rect.GetWidth();
             const std::size_t row_bytes = static_cast<std::size_t>(drw) * 4u;
-            const std::size_t src_stride = static_cast<std::size_t>(width) * 4u;
+            const std::size_t src_stride = static_cast<std::size_t>(p_w) * 4u;
+            const u32 rel_x = drect.left - p_rect.left;
+            const u32 rel_y = drect.bottom - p_rect.bottom;
             for (u32 y = 0; y < drh; ++y) {
                 const u8* src_row = base_src +
-                                    static_cast<std::size_t>(drect.bottom + y) * src_stride +
-                                    static_cast<std::size_t>(drect.left) * 4u;
+                                    static_cast<std::size_t>(rel_y + y) * src_stride +
+                                    static_cast<std::size_t>(rel_x) * 4u;
                 std::memcpy(staging.mapped.data() + static_cast<std::size_t>(y) * row_bytes,
                             src_row, row_bytes);
             }
@@ -2616,10 +2760,23 @@ void Surface::Download(const VideoCore::BufferTextureCopy& download,
         if (pixel_format == PixelFormat::D24S8) {
             runtime.MarkPersistentDepth(addr, width, height, 300u);
             single_pass_clear_streak = 0;
+            const bool had_pre_staged = (pre_staged_depth && pre_staged_depth->valid);
             if (populated_by_copy && runtime.CanPreStageD24S8(*this) &&
                 download.texture_level == 0 && drect.right > drect.left &&
                 drect.top > drect.bottom && drect.right <= width && drect.top <= height) {
                 runtime.LearnD24S8Readback(addr, true);
+            } else if (download.texture_level == 0 &&
+                       runtime.CanPreStageD24S8Rect(*this, drect)) {
+                runtime.LearnDirectD24S8Readback(addr, drect, true);
+            }
+            static std::atomic<u32> sync_d24s8_logs{0};
+            if (sync_d24s8_logs.fetch_add(1, std::memory_order_relaxed) < 4u) {
+                char msg[160];
+                std::snprintf(msg, sizeof(msg),
+                              "d24s8_sync_dl surf=%ux%u drect=%u,%u-%u,%u pop_copy=%u prestaged=%u",
+                              width, height, drect.left, drect.bottom, drect.right, drect.top,
+                              populated_by_copy ? 1u : 0u, had_pre_staged ? 1u : 0u);
+                instance.EmitDiagnostic("rb-metal", msg);
             }
             encoded = runtime.blit_helper.DepthToBuffer(
                 *this, runtime.download_buffer.Handle(), download.buffer_offset, download,

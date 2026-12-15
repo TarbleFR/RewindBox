@@ -80,6 +80,14 @@ public:
     MTLPixelFormat ActiveColorFormat() const noexcept { return current_color_format; }
     MTLPixelFormat ActiveDepthFormat() const noexcept { return current_depth_format; }
     MTLPixelFormat ActiveStencilFormat() const noexcept { return current_stencil_format; }
+    [[nodiscard]] id<MTLTexture> LastClosedDepthTexture() const noexcept {
+        return last_closed_depth_tex;
+    }
+    id<MTLTexture> ConsumeLastClosedDepthTexture() noexcept {
+        id<MTLTexture> tex = last_closed_depth_tex;
+        last_closed_depth_tex = nil;
+        return tex;
+    }
 #endif
 
 private:
@@ -92,6 +100,7 @@ private:
     id active_encoder4{nil};
     id<MTLTexture> current_color{nil};
     id<MTLTexture> current_depth{nil};
+    id<MTLTexture> last_closed_depth_tex{nil};
     MTLPixelFormat current_color_format{MTLPixelFormatInvalid};
     MTLPixelFormat current_depth_format{MTLPixelFormatInvalid};
     MTLPixelFormat current_stencil_format{MTLPixelFormatInvalid};

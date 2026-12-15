@@ -120,6 +120,8 @@ namespace {
 std::atomic<int> g_crash_log_fd{-1};
 std::once_flag g_crash_handlers_once;
 std::terminate_handler g_prev_terminate{nullptr};
+std::atomic<uint32_t> g_crash_breadcrumb_seq{0};
+char g_crash_breadcrumb[256]{};
 
 void WriteAllFd(int fd, const char* data, size_t len) noexcept {
     size_t off = 0;
@@ -183,6 +185,19 @@ void FatalSignalHandler(int sig, siginfo_t* info, void*) {
                      info ? reinterpret_cast<uintptr_t>(info->si_addr) : 0U);
         buf[pos++] = '\n';
         WriteAllFd(fd, buf, pos);
+        if ((g_crash_breadcrumb_seq.load(std::memory_order_acquire) & 1u) == 0u &&
+            g_crash_breadcrumb[0] != '\0') {
+            char ctx_buf[300];
+            size_t ctx_pos = 0;
+            AppendCStr(ctx_buf, sizeof(ctx_buf) - 1, ctx_pos, "[rb-metal-crash] ctx=");
+            for (size_t i = 0; i < sizeof(g_crash_breadcrumb) && g_crash_breadcrumb[i] != '\0' &&
+                               ctx_pos < sizeof(ctx_buf) - 1;
+                 ++i) {
+                ctx_buf[ctx_pos++] = g_crash_breadcrumb[i];
+            }
+            ctx_buf[ctx_pos++] = '\n';
+            WriteAllFd(fd, ctx_buf, ctx_pos);
+        }
         void* frames[16]{};
         const int nframes = ::backtrace(frames, 16);
         if (nframes > 0) {
@@ -2364,7 +2379,7 @@ const NeoAzaharMetalAPI g_api = {
     sizeof(NeoAzaharMetalAPI),
     NEO_AZAHAR_METAL_ABI_VERSION,
     NEO_AZAHAR_METAL_SOURCE_REVISION,
-    "Azahar-Metal-2127.0-rc18",
+    "Azahar-Metal-2127.0-rc19",
     &Core_CreateRenderView,
     &Core_ReleaseRenderView,
     &Core_SetExternalLayer,
@@ -2391,6 +2406,22 @@ const NeoAzaharMetalAPI g_api = {
 };
 
 } // namespace
+
+namespace Metal {
+void SetCrashBreadcrumb(const char* text) noexcept {
+    g_crash_breadcrumb_seq.fetch_add(1, std::memory_order_release);
+    if (!text || text[0] == '\0') {
+        g_crash_breadcrumb[0] = '\0';
+    } else {
+        size_t i = 0;
+        for (; i + 1 < sizeof(g_crash_breadcrumb) && text[i] != '\0'; ++i) {
+            g_crash_breadcrumb[i] = text[i];
+        }
+        g_crash_breadcrumb[i] = '\0';
+    }
+    g_crash_breadcrumb_seq.fetch_add(1, std::memory_order_release);
+}
+} // namespace Metal
 
 extern "C" void RewindBoxMetalLogCritical(const char* msg, size_t len) {
     const int fd = g_crash_log_fd.load(std::memory_order_acquire);

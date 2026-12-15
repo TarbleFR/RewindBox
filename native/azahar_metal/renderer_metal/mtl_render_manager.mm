@@ -110,6 +110,7 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
 
     @autoreleasepool {
         if (depth_surf) {
+            depth_surf->ClearPreStagedDepth();
             depth_surf->last_used_frame = depth_surf->runtime.CurrentFrame();
         }
         if (color_surf) {
@@ -306,6 +307,8 @@ void RenderManager::EndRendering() {
     if (!active_encoder && !active_encoder4) {
         return;
     }
+    id<MTLTexture> closed_depth_tex = current_depth;
+    const u32 closed_pass_draws = pass_draws;
     @autoreleasepool {
         if (active_encoder4) {
 #if RB_HAS_METAL4_SDK
@@ -338,11 +341,16 @@ void RenderManager::EndRendering() {
         scheduler.NoteNonPassCommand();
         scheduler.MakeDirty(StateFlags::AllDirty);
     }
+    last_closed_depth_tex = (closed_pass_draws > 0) ? closed_depth_tex : nil;
     if (on_end_rendering && !in_end_rendering_callback) {
         in_end_rendering_callback = true;
-        SCOPE_EXIT({ in_end_rendering_callback = false; });
+        SCOPE_EXIT({
+            last_closed_depth_tex = nil;
+            in_end_rendering_callback = false;
+        });
         on_end_rendering();
     }
+    last_closed_depth_tex = nil;
 }
 
 } // namespace Metal

@@ -377,6 +377,7 @@ private:
     std::atomic<bool> manifest_dirty{false};
     std::atomic<u64> archive_dirty_count{0};
     std::atomic<bool> archive_save_queued{false};
+    std::atomic<u64> last_prewarm_render_passes{0};
     static constexpr u32 kMaxArchiveShards = 16u;
     u64 last_observed_dirty_count{0};
     u64 last_saved_dirty_count{0};

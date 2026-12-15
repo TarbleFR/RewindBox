@@ -162,4 +162,7 @@ private:
     std::vector<std::pair<double, double>> gpu_spans;
 };
 
+/// Records a concise async-signal-safe breadcrumb appended to `[rb-metal-crash]` logs.
+void SetCrashBreadcrumb(const char* text) noexcept;
+
 } // namespace Metal

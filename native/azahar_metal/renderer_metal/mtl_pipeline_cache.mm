@@ -5,14 +5,19 @@
 #import <Metal/Metal.h>
 
 #include <algorithm>
+#include <array>
+#include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <pthread.h>
+#include <thread>
 #include <unordered_set>
 #include <fmt/format.h>
 
+#include "common/alignment.h"
 #include "common/logging/log.h"
 #include "video_core/pica/regs_internal.h"
 #include "video_core/pica/shader_setup.h"
@@ -952,6 +957,16 @@ void PipelineCache::PrewarmFromManifest() {
                 }
                 job.pso_entry->build_cv.notify_all();
             };
+            const u64 cur_passes = instance.Metrics().render_passes.load(std::memory_order_relaxed);
+            const u64 prev_passes =
+                last_prewarm_render_passes.exchange(cur_passes, std::memory_order_relaxed);
+            if (cur_passes != prev_passes) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                if (stop_prewarm.load(std::memory_order_acquire)) {
+                    abort_prewarm();
+                    return;
+                }
+            }
             if (job.vs_ref) {
                 EnsureVertexCompiled(job.vs_ref);
             }
@@ -976,7 +991,7 @@ void PipelineCache::PrewarmFromManifest() {
                     job.rec.st.is_trivial_vs ? @"guest_trivial_vs_main" : @"guest_vs_main";
                 id<MTLLibrary> fs_lib = job.fs_ref ? job.fs_ref->library : nil;
                 const auto cfmt = static_cast<MTLPixelFormat>(job.rec.color_fmt);
-                const bool archivable = !job.rec.st.is_shadow_rendering;
+                const bool archivable = CanArchivePipeline(job.rec.st, cfmt, job.fs_ref.get());
                 built = BuildRenderPipeline4(job.rec.st, vs_lib, vs_name, fs_lib,
                                              @"guest_fs_main", cfmt, archivable, true);
             } else {
@@ -1162,9 +1177,15 @@ void PipelineCache::SaveBinaryArchiveNow() {
                                 probe = nil;
                             }
                             if (probe) {
-                                // Release verification probe before renaming/reopening the shard so
-                                // iOS does not keep two identical MTL4Archive mappings in RAM.
+                                // Release verification probe and evict any existing read_archives4
+                                // mapping of `path` before overwriting its backing file on disk.
                                 probe = nil;
+                                {
+                                    std::unique_lock alk{archive_mutex};
+                                    std::erase_if(read_archives4, [&path](const ReadArchive4Entry& e) {
+                                        return e.path == path;
+                                    });
+                                }
                                 std::filesystem::rename(tmp_path, path, ec);
                                 if (!ec) {
                                     NSURL* permUrl = [NSURL
@@ -2040,13 +2061,17 @@ id<MTLDepthStencilState> PipelineCache::GetOrCreateDepthStencil(const DepthStenc
 
 MTLVertexDescriptor* PipelineCache::MakeVertexDescriptor(const VertexLayout& layout) const {
     MTLVertexDescriptor* vd = [MTLVertexDescriptor vertexDescriptor];
+    std::array<u32, MAX_VERTEX_BINDINGS> binding_strides{};
     const u32 bind_count = std::min<u32>(layout.binding_count, MAX_VERTEX_BINDINGS);
     for (u32 i = 0; i < bind_count; ++i) {
         const auto& b = layout.bindings[i];
         const u32 b_idx = b.binding.Value();
         if (b_idx >= MAX_VERTEX_BINDINGS) continue;
         const u32 slot = VERTEX_BUFFER_BASE_SLOT + b_idx;
-        vd.layouts[slot].stride = std::max<NSUInteger>(4u, b.byte_count.Value());
+        const u32 aligned_stride =
+            Common::AlignUp<u32>(std::max<u32>(4u, b.byte_count.Value()), 4u);
+        binding_strides[b_idx] = aligned_stride;
+        vd.layouts[slot].stride = aligned_stride;
         vd.layouts[slot].stepFunction =
             b.fixed.Value() ? MTLVertexStepFunctionConstant : MTLVertexStepFunctionPerVertex;
         vd.layouts[slot].stepRate = b.fixed.Value() ? 0 : 1;
@@ -2057,12 +2082,20 @@ MTLVertexDescriptor* PipelineCache::MakeVertexDescriptor(const VertexLayout& lay
         const u32 loc = a.location.Value();
         const u32 b_idx = a.binding.Value();
         if (loc >= MAX_VERTEX_ATTRIBUTES || b_idx >= MAX_VERTEX_BINDINGS ||
-            (bind_count > 0 && b_idx >= bind_count)) {
+            binding_strides[b_idx] == 0) {
+            continue;
+        }
+        const u32 offset = a.offset.Value();
+        using Fmt = Pica::PipelineRegs::VertexAttributeFormat;
+        const Fmt fmt = a.type.Value();
+        const u32 elem_align =
+            (fmt == Fmt::FLOAT) ? 4u : ((fmt == Fmt::SHORT) ? 2u : 1u);
+        if ((offset % elem_align) != 0 || offset >= binding_strides[b_idx]) {
             continue;
         }
         vd.attributes[loc].bufferIndex = VERTEX_BUFFER_BASE_SLOT + b_idx;
-        vd.attributes[loc].offset = a.offset.Value();
-        vd.attributes[loc].format = PicaToMTL::VertexFormat(a.type.Value(), a.size.Value());
+        vd.attributes[loc].offset = offset;
+        vd.attributes[loc].format = PicaToMTL::VertexFormat(fmt, a.size.Value());
     }
     return vd;
 }
@@ -2334,105 +2367,15 @@ id<MTLRenderPipelineState> PipelineCache::BuildRenderPipelineSync(const StaticPi
 id<MTLRenderPipelineState> PipelineCache::TryLookupArchive4(
     const StaticPipelineInfo& st, id<MTLLibrary> vs_lib, NSString* vs_name, id<MTLLibrary> fs_lib,
     NSString* fs_name, MTLPixelFormat color_fmt) {
-#if RB_HAS_METAL4_SDK
-    if (@available(iOS 26.0, *)) {
-        if (!vs_lib || !vs_name || !fs_lib || !fs_name || st.is_shadow_rendering) {
-            return nil;
-        }
-        @autoreleasepool {
-            std::vector<id> archives_snap;
-            {
-                std::shared_lock alk{archive_mutex, std::try_to_lock};
-                if (!alk.owns_lock() || read_archives4.empty()) {
-                    return nil;
-                }
-                archives_snap.reserve(read_archives4.size());
-                for (const auto& entry : read_archives4) {
-                    if (entry.archive) {
-                        archives_snap.push_back(entry.archive);
-                    }
-                }
-            }
-            MTL4LibraryFunctionDescriptor* vs_fd = [[MTL4LibraryFunctionDescriptor alloc] init];
-            vs_fd.library = vs_lib;
-            vs_fd.name = vs_name;
-            MTL4LibraryFunctionDescriptor* fs_fd = [[MTL4LibraryFunctionDescriptor alloc] init];
-            fs_fd.library = fs_lib;
-            fs_fd.name = fs_name;
-
-            MTL4RenderPipelineDescriptor* desc4 = [[MTL4RenderPipelineDescriptor alloc] init];
-            desc4.vertexFunctionDescriptor = vs_fd;
-            desc4.fragmentFunctionDescriptor = fs_fd;
-            desc4.vertexDescriptor = MakeVertexDescriptor(st.vertex_layout);
-            desc4.rasterSampleCount = std::max<NSUInteger>(1u, st.attachments.sample_count);
-
-            if (color_fmt != MTLPixelFormatInvalid) {
-                MTL4RenderPipelineColorAttachmentDescriptor* ca = desc4.colorAttachments[0];
-                ca.pixelFormat = color_fmt;
-                u32 mask = st.blending.color_write_mask;
-                if (!st.blending.blend_enable &&
-                    st.blending.logic_op == Pica::FramebufferRegs::LogicOp::NoOp) {
-                    mask = 0;
-                }
-                if (st.attachments.color == VideoCore::PixelFormat::RGB565) {
-                    mask &= 0x7u;
-                }
-                ca.writeMask = PicaToMTL::ColorWriteMask(mask);
-                ca.blendingState =
-                    st.blending.blend_enable ? MTL4BlendStateEnabled : MTL4BlendStateDisabled;
-                if (st.blending.blend_enable) {
-                    if (st.blending.rgb_blend_emulation) {
-                        ca.rgbBlendOperation = MTLBlendOperationAdd;
-                        ca.sourceRGBBlendFactor = MTLBlendFactorOne;
-                        ca.destinationRGBBlendFactor = MTLBlendFactorZero;
-                    } else {
-                        ca.rgbBlendOperation = PicaToMTL::BlendEquation(st.blending.color_blend_eq);
-                        ca.sourceRGBBlendFactor =
-                            PicaToMTL::BlendFunc(st.blending.src_color_blend_factor);
-                        ca.destinationRGBBlendFactor =
-                            PicaToMTL::BlendFunc(st.blending.dst_color_blend_factor);
-                    }
-                    if (st.blending.alpha_blend_emulation) {
-                        ca.alphaBlendOperation = MTLBlendOperationAdd;
-                        ca.sourceAlphaBlendFactor = MTLBlendFactorOne;
-                        ca.destinationAlphaBlendFactor = MTLBlendFactorZero;
-                    } else {
-                        ca.alphaBlendOperation =
-                            PicaToMTL::BlendEquation(st.blending.alpha_blend_eq);
-                        ca.sourceAlphaBlendFactor =
-                            PicaToMTL::BlendFunc(st.blending.src_alpha_blend_factor);
-                        ca.destinationAlphaBlendFactor =
-                            PicaToMTL::BlendFunc(st.blending.dst_alpha_blend_factor);
-                    }
-                }
-            }
-
-            for (id obj : archives_snap) {
-                if (!obj) continue;
-                NSError* absent = nil;
-                id<MTLRenderPipelineState> hit_pso = nil;
-                @try {
-                    hit_pso = [(id<MTL4Archive>)obj newRenderPipelineStateWithDescriptor:desc4
-                                                                                  error:&absent];
-                } @catch (NSException*) {
-                    hit_pso = nil;
-                }
-                if (hit_pso) {
-                    instance.Metrics().binary_archive_hits.fetch_add(1, std::memory_order_relaxed);
-                    return hit_pso;
-                }
-            }
-            return nil;
-        }
-    }
-#else
+    // Do NOT invoke [MTL4Archive newRenderPipelineStateWithDescriptor:error:] directly on the
+    // emulation thread: AGXMetalG17P can trigger C-level MTLReportFailure (SIGABRT) that @try
+    // cannot catch. Metal 4 archive reuse runs exclusively via MTL4CompilerTaskOptions.lookupArchives.
     (void)st;
     (void)vs_lib;
     (void)vs_name;
     (void)fs_lib;
     (void)fs_name;
     (void)color_fmt;
-#endif
     return nil;
 }
 
@@ -2497,9 +2440,13 @@ id<MTLRenderPipelineState> PipelineCache::BuildRenderPipeline4(
                             PicaToMTL::BlendFunc(st.blending.dst_alpha_blend_factor);
                     }
                 }
+            } else {
+                MTL4RenderPipelineColorAttachmentDescriptor* ca = desc4.colorAttachments[0];
+                ca.pixelFormat = MTLPixelFormatInvalid;
+                ca.blendingState = MTL4BlendStateDisabled;
             }
 
-            std::vector<id> archives_snap;
+            NSMutableArray<id<MTL4Archive>>* arch_list = nil;
             if (!st.is_shadow_rendering) {
                 std::shared_lock alk{archive_mutex, std::defer_lock};
                 if (is_async) {
@@ -2508,39 +2455,17 @@ id<MTLRenderPipelineState> PipelineCache::BuildRenderPipeline4(
                     alk.try_lock();
                 }
                 if (alk.owns_lock() && !read_archives4.empty()) {
-                    archives_snap.reserve(read_archives4.size());
+                    arch_list = [NSMutableArray arrayWithCapacity:read_archives4.size()];
                     for (const auto& entry : read_archives4) {
                         if (entry.archive) {
-                            archives_snap.push_back(entry.archive);
+                            [arch_list addObject:(id<MTL4Archive>)entry.archive];
                         }
                     }
                 }
             }
 
-            NSMutableArray<id<MTL4Archive>>* arch_list = nil;
-            if (!archives_snap.empty()) {
-                arch_list = [NSMutableArray arrayWithCapacity:archives_snap.size()];
-                for (id obj : archives_snap) {
-                    if (!obj) continue;
-                    id<MTL4Archive> arch4 = (id<MTL4Archive>)obj;
-                    NSError* absent = nil;
-                    id<MTLRenderPipelineState> hit_pso = nil;
-                    @try {
-                        hit_pso = [arch4 newRenderPipelineStateWithDescriptor:desc4 error:&absent];
-                    } @catch (NSException*) {
-                        hit_pso = nil;
-                    }
-                    if (hit_pso) {
-                        instance.Metrics().binary_archive_hits.fetch_add(1,
-                                                                         std::memory_order_relaxed);
-                        return hit_pso;
-                    }
-                    [arch_list addObject:arch4];
-                }
-            }
-
             MTL4CompilerTaskOptions* topts = nil;
-            if (add_to_archive && arch_list && arch_list.count > 0) {
+            if (arch_list && arch_list.count > 0) {
                 topts = [[MTL4CompilerTaskOptions alloc] init];
                 topts.lookupArchives = arch_list;
             }
@@ -2562,6 +2487,21 @@ id<MTLRenderPipelineState> PipelineCache::BuildRenderPipeline4(
                 instance.Metrics().pso_sync_compiles.fetch_add(1, std::memory_order_relaxed);
             }
 
+            char diag[256];
+            std::snprintf(
+                diag, sizeof(diag),
+                "m4_pso vs=%llx fs=%llx cfmt=%u blend=%u mask=%u b=%u a=%u sh=%u triv=%u arch=%u",
+                static_cast<unsigned long long>(st.vs_hash),
+                static_cast<unsigned long long>(st.fs_hash),
+                static_cast<unsigned>(st.is_shadow_rendering ? MTLPixelFormatInvalid : color_fmt),
+                static_cast<unsigned>(st.blending.blend_enable),
+                static_cast<unsigned>(st.blending.color_write_mask),
+                static_cast<unsigned>(st.vertex_layout.binding_count),
+                static_cast<unsigned>(st.vertex_layout.attribute_count),
+                st.is_shadow_rendering ? 1u : 0u, st.is_trivial_vs ? 1u : 0u,
+                static_cast<unsigned>(arch_list ? arch_list.count : 0));
+            Metal::SetCrashBreadcrumb(diag);
+
             NSError* err = nil;
             id<MTLRenderPipelineState> pso = nil;
             @try {
@@ -2576,6 +2516,7 @@ id<MTLRenderPipelineState> PipelineCache::BuildRenderPipeline4(
                         (ex.name ? ex.name.UTF8String : "unknown") + " reason=" +
                         (ex.reason ? ex.reason.UTF8String : "unknown"));
             }
+            Metal::SetCrashBreadcrumb("idle");
             if (!pso) {
                 LOG_WARNING(Render, "Metal 4 PSO creation failed: {}",
                             err ? err.localizedDescription.UTF8String : "unknown");
