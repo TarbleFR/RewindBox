@@ -834,7 +834,7 @@ std::vector<uint32_t> BuildComputeWriteFullscreenVertsSpirv() {
     b.pushOp(32, {ptrUint, 2, tUint});
 
     b.pushOp(43, {tInt, cInt0, 0});
-    for (int i = 0; i < 9; ++i) {
+    for (uint32_t i = 0u; i < 9u; ++i) {
         b.pushOp(43, {tInt, idxConst[i], i});
         b.pushOp(43, {tUint, valConst[i], fbits(coords[i])});
     }

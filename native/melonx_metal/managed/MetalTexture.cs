@@ -515,7 +515,7 @@ internal sealed class MetalTextureBuffer : ITexture, IDisposable
             }
             res.Dispose();
         }
-        int fallbackSize = Math.Max(4, _size > 0 ? _size : _info.GetSize());
+        int fallbackSize = Math.Max(4, _size > 0 ? _size : (_info.Width > 0 ? _info.GetMipSize2D(0) : 4));
         nint raw = Marshal.AllocHGlobal(fallbackSize);
         new Span<byte>((void*)raw, fallbackSize).Clear();
         return new PinnedSpan<byte>((void*)raw, fallbackSize, () => Marshal.FreeHGlobal(raw));
