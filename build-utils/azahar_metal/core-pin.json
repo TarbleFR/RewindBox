@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
   "release": "2127.0-rc5",
-  "run": 49843353783,
-  "job": 153582611907,
+  "run": 49911126466,
+  "job": 153824327083,
   "attempt": 1,
   "workflow": ".github/workflows/azahar-metal-core.yml",
-  "artifact": 17020334186,
-  "name": "AzaharMetalCore-3e6d4cb05fa654d40f1510667ce5dd7e238421c2",
-  "bytes": 8080673,
-  "sha256": "2e1ecf5324e4f028d6e611ef851a268552bfb694fd5a6047b98f5305d1a81bf0",
-  "expiresAt": "2026-12-30T16:19:02Z",
+  "artifact": 17052510785,
+  "name": "AzaharMetalCore-89b0cfa09b6a2b6ad6615a49a8cc719e1e9e5c72",
+  "bytes": 8080929,
+  "sha256": "ffa14572d065c3aace1eb4f4529a5eacda020646e9f9502738c2dfedd218edf7",
+  "expiresAt": "2026-12-30T21:42:42Z",
   "image": "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "98f43c6df6ba0dd827cc73344e1f28ee8312156e4a0145d66edb3b8394770ada",
-      "bytes": 31542016
+      "sha256": "1f3e4a32596106faef61449a578bad5b7b08e67472e0663b72619d5687a498d8",
+      "bytes": 31544344
     }
   },
   "metallib": {
     "sha256": "64abbfb6bf3eaac58cca27c840dddbfee972221a6dafbfa4a72502258dac2d33",
     "bytes": 98322
   },
-  "packagedFingerprint": "b324afcace3b850296ce5a03828fc88c0a5c11143d5d8bf4e5172bca9653c678",
+  "packagedFingerprint": "d003b878630c993c0b305670a2ab899e768b09fc1073870cb9c9d35c1f4e9d19",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
-    "run": 49819248940,
-    "artifact": 17011310102,
-    "packagedFingerprint": "bdbe44d887ee68538a3c5600b9dbbd49659d8018c9cee605bc278f3099b82207",
-    "reason": "rc27: eliminate 41.6 MiB ring RAM churn, decouple CompileLibrary4, fast 16-bit FB unpack"
+    "run": 49843353783,
+    "artifact": 17020334186,
+    "packagedFingerprint": "b324afcace3b850296ce5a03828fc88c0a5c11143d5d8bf4e5172bca9653c678",
+    "reason": "rc28: decouple Metal 4 offscreen Flush before nextDrawable from PresentWithoutEndingPass"
   }
 }
