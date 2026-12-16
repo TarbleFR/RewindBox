@@ -217,7 +217,9 @@ inline constexpr size_t   kMaxCompiledShaderCache       = 1024u;
 #endif
 inline constexpr size_t   kMaxArgRingPoolChunks         = 8u;
 inline constexpr size_t   kMaxUploadRingPoolChunks      = 8u;
-inline constexpr size_t   kMaxTboFallbackPoolBuffers    = 128u;
+inline constexpr size_t   kMaxTboFallbackPoolBuffers       = 32u;
+inline constexpr uint64_t kMaxTboFallbackPoolBytes         = 32ull * 1024ull * 1024ull;
+inline constexpr uint64_t kMaxTboFallbackSingleBufferBytes = 4ull * 1024ull * 1024ull;
 
 enum class HeapClass : uint8_t {
     SmallSharedBuffer = 0,
@@ -526,6 +528,7 @@ struct DeviceContext {
     std::deque<DeferredObjectRetirement> deferredObjectRetirements;
     std::deque<DeferredVisibilitySlotRelease> deferredVisibilitySlotReleases;
     std::deque<PooledBackingBuffer> tboFallbackPool;
+    uint64_t tboFallbackPoolBytes = 0ull;
     std::vector<uint64_t> dirtyFallbackTextures;
     uint64_t shaderCacheUseCounter = 0;
     bool residencyHasAdditions = false;

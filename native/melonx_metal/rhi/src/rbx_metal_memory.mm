@@ -2309,6 +2309,7 @@ rbx_metal_status_t rbx_metal_texture_create_from_buffer(
                     if (cand.buffer && cand.retireSeq <= completedSeq &&
                         cand.sizeBytes >= alignedSize && cand.sizeBytes <= alignedSize * 2ull) {
                         alignedBuf = cand.buffer;
+                        ctx->tboFallbackPoolBytes -= std::min(ctx->tboFallbackPoolBytes, cand.sizeBytes);
                         ctx->tboFallbackPool.erase(ctx->tboFallbackPool.begin() + static_cast<ptrdiff_t>(pi));
                         break;
                     }
@@ -2353,11 +2354,17 @@ rbx_metal_status_t rbx_metal_texture_create_from_buffer(
                         ownedBackingBuf = alignedBuf;
                         trackedSourceSize = byteSpan;
                         isTbFallback = 1u;
-                    } else if (ctx->tboFallbackPool.size() < rbx_metal::kMaxTboFallbackPoolBuffers) {
-                        ctx->tboFallbackPool.push_back(rbx_metal::PooledBackingBuffer{
-                            alignedBuf,
-                            static_cast<uint64_t>([alignedBuf length]),
-                            ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u});
+                    } else {
+                        uint64_t abLen = static_cast<uint64_t>([alignedBuf length]);
+                        if (abLen <= rbx_metal::kMaxTboFallbackSingleBufferBytes &&
+                            ctx->tboFallbackPool.size() < rbx_metal::kMaxTboFallbackPoolBuffers &&
+                            ctx->tboFallbackPoolBytes + abLen <= rbx_metal::kMaxTboFallbackPoolBytes) {
+                            ctx->tboFallbackPool.push_back(rbx_metal::PooledBackingBuffer{
+                                alignedBuf,
+                                abLen,
+                                ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u});
+                            ctx->tboFallbackPoolBytes += abLen;
+                        }
                     }
                 }
             }
@@ -2534,10 +2541,14 @@ void rbx_metal_texture_destroy(rbx_metal_device_t device, rbx_metal_texture_t te
 
         if (rec.backingBuffer) {
             rbx_metal::UntrackResidencyResourceLocked(ctx, rec.backingBuffer, rec.estimatedBytes);
-            if (rec.fallbackBackingSize > 0ull && ctx->tboFallbackPool.size() < rbx_metal::kMaxTboFallbackPoolBuffers) {
+            if (rec.fallbackBackingSize > 0ull &&
+                rec.fallbackBackingSize <= rbx_metal::kMaxTboFallbackSingleBufferBytes &&
+                ctx->tboFallbackPool.size() < rbx_metal::kMaxTboFallbackPoolBuffers &&
+                ctx->tboFallbackPoolBytes + rec.fallbackBackingSize <= rbx_metal::kMaxTboFallbackPoolBytes) {
                 uint64_t retireSeq = inUse ? (ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u) : 0ull;
                 ctx->tboFallbackPool.push_back(rbx_metal::PooledBackingBuffer{
                     rec.backingBuffer, rec.fallbackBackingSize, retireSeq});
+                ctx->tboFallbackPoolBytes += rec.fallbackBackingSize;
             } else if (inUse) {
                 rbx_metal::DeferObjectRetirementLocked(ctx, rec.backingBuffer);
             }
@@ -4099,11 +4110,15 @@ rbx_metal_status_t rbx_metal_memory_trim(
             uint64_t completedSeq = ctx->asyncState
                 ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire)
                 : 0u;
-            size_t keepTbo = critical ? 0u : (moderate ? 16u : 64u);
+            size_t keepTbo = (critical || constrained) ? 0u : (moderate ? 8u : 16u);
             size_t idx = 0u;
-            while (idx < ctx->tboFallbackPool.size() && ctx->tboFallbackPool.size() > keepTbo) {
+            while (idx < ctx->tboFallbackPool.size() &&
+                   (ctx->tboFallbackPool.size() > keepTbo ||
+                    ((critical || constrained) && ctx->tboFallbackPoolBytes > 0ull))) {
                 if (ctx->tboFallbackPool[idx].retireSeq <= completedSeq) {
-                    reclaimed += ctx->tboFallbackPool[idx].sizeBytes;
+                    uint64_t sb = ctx->tboFallbackPool[idx].sizeBytes;
+                    reclaimed += sb;
+                    ctx->tboFallbackPoolBytes -= std::min(ctx->tboFallbackPoolBytes, sb);
                     ctx->tboFallbackPool.erase(ctx->tboFallbackPool.begin() + static_cast<ptrdiff_t>(idx));
                 } else {
                     ++idx;

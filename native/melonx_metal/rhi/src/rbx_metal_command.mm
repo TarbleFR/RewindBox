@@ -383,11 +383,16 @@ void DrainDeferredRetirementsLocked(DeviceContext *ctx, bool forceAll) {
     }
     if (forceAll) {
         ctx->tboFallbackPool.clear();
-    } else if (ctx->tboFallbackPool.size() > kMaxTboFallbackPoolBuffers) {
+        ctx->tboFallbackPoolBytes = 0ull;
+    } else if (ctx->tboFallbackPool.size() > kMaxTboFallbackPoolBuffers ||
+               ctx->tboFallbackPoolBytes > kMaxTboFallbackPoolBytes) {
         size_t idx = 0;
         while (idx < ctx->tboFallbackPool.size() &&
-               ctx->tboFallbackPool.size() > (kMaxTboFallbackPoolBuffers / 2u)) {
+               (ctx->tboFallbackPool.size() > (kMaxTboFallbackPoolBuffers / 2u) ||
+                ctx->tboFallbackPoolBytes > (kMaxTboFallbackPoolBytes / 2u))) {
             if (ctx->tboFallbackPool[idx].retireSeq <= completed) {
+                uint64_t sb = ctx->tboFallbackPool[idx].sizeBytes;
+                ctx->tboFallbackPoolBytes -= std::min(ctx->tboFallbackPoolBytes, sb);
                 ctx->tboFallbackPool.erase(ctx->tboFallbackPool.begin() + static_cast<ptrdiff_t>(idx));
             } else {
                 ++idx;

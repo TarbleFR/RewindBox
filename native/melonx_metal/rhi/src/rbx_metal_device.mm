@@ -1104,6 +1104,7 @@ void rbx_metal_device_destroy(rbx_metal_device_t device) {
         ctx->deferredResidencyRemovals.clear();
         ctx->deferredVisibilitySlotReleases.clear();
         ctx->tboFallbackPool.clear();
+        ctx->tboFallbackPoolBytes = 0ull;
         ctx->dirtyFallbackTextures.clear();
         rbx_metal::DrainDeferredRetirementsLocked(ctx, true);
         ctx->residencyRefcounts.clear();

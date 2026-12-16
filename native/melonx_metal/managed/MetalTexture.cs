@@ -573,7 +573,7 @@ internal sealed class MetalTexture : ITexture, IDisposable
 
 internal sealed class MetalTextureBuffer : ITexture, IDisposable
 {
-    private const int StorageCacheCapacity = 16;
+    private const int StorageCacheCapacity = 4;
 
     private struct StorageCacheEntry
     {
@@ -817,6 +817,41 @@ internal sealed class MetalTextureBuffer : ITexture, IDisposable
                 MetalResourceEpoch.BumpTexture();
             }
         }
+    }
+
+    internal int TrimStorageCache()
+    {
+        if (_released)
+        {
+            return 0;
+        }
+        ulong active = Volatile.Read(ref _textureHandle);
+        int freed = 0;
+        for (int i = 0; i < StorageCacheCapacity; i++)
+        {
+            ulong cur = _storageCache[i].Handle;
+            if (cur == 0 || cur == active)
+            {
+                continue;
+            }
+            ulong ch = Interlocked.Exchange(ref _storageCache[i].Handle, 0);
+            if (ch == 0)
+            {
+                continue;
+            }
+            ulong evictedBuf = _storageCache[i].BufNative;
+            _storageCache[i].BufNative = 0;
+            _storageCache[i].Offset = 0;
+            _storageCache[i].Size = 0;
+            _storageCache[i].Stamp = 0;
+            MetalRhiNative.TextureDestroy(_device, ch);
+            if (evictedBuf != 0 && !ReferencesBuffer(evictedBuf))
+            {
+                _renderer?.UntrackTextureBufferRef(evictedBuf, this);
+            }
+            freed++;
+        }
+        return freed;
     }
 
     public void Release()

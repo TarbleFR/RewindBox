@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Threading;
 using Ryujinx.Common.Configuration;
@@ -35,6 +36,7 @@ internal sealed class MetalRenderer : IRenderer
     private readonly object _sync = new();
     private Action<Action> _interruptAction;
     private long _frameCounter;
+    private long _lastMemSummaryTick;
     private int _mathModeLogged;
     private int _disposed;
 
@@ -492,6 +494,19 @@ internal sealed class MetalRenderer : IRenderer
 
     public ulong GetCurrentSync() => Volatile.Read(ref _disposed) == 0 ? MetalRhiNative.SyncCurrent(_device) : 0ul;
 
+    internal int TrimTextureBufferCaches()
+    {
+        int freed = 0;
+        foreach (ITexture tex in _textures.Keys)
+        {
+            if (tex is MetalTextureBuffer tb)
+            {
+                freed += tb.TrimStorageCache();
+            }
+        }
+        return freed;
+    }
+
     public void PreFrame()
     {
         if (Volatile.Read(ref _disposed) != 0) return;
@@ -501,13 +516,33 @@ internal sealed class MetalRenderer : IRenderer
         if ((frame % 60L) == 0)
         {
             int availPct = HostMemoryBudget.DeviceAvailablePercent;
+            bool trimmed = false;
             if (availPct >= 0 && availPct <= 25)
             {
+                TrimTextureBufferCaches();
                 _allocator.TrimIfConstrained(availPct);
+                trimmed = true;
             }
             else if ((frame % 300L) == 0)
             {
                 _allocator.TrimIfConstrained(availPct >= 0 ? availPct : 30);
+            }
+
+            if ((frame % 300L) == 0 || (trimmed && availPct >= 0 && availPct <= 15))
+            {
+                long nowTick = Stopwatch.GetTimestamp();
+                long prevTick = Interlocked.Read(ref _lastMemSummaryTick);
+                if (prevTick == 0 || (nowTick - prevTick) >= Stopwatch.Frequency * 10L)
+                {
+                    if (Interlocked.CompareExchange(ref _lastMemSummaryTick, nowTick, prevTick) == prevTick)
+                    {
+                        string summary = _allocator.FormatSummary();
+                        if (!string.IsNullOrEmpty(summary))
+                        {
+                            Logger.Info?.Print(LogClass.Gpu, $"[MetalMemSummary] avail={availPct}% {summary}");
+                        }
+                    }
+                }
             }
         }
         if ((frame % 120L) == 0)
