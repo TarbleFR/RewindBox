@@ -55,8 +55,6 @@ UNCHANGED_610_STEPS = (
     'Select Xcode 26.3 for NeoPlay and Google Cast', 'Set up Flutter 3.47.2', 'Resolve locked Dart dependencies',
     'Prepare lightweight build tools', 'Generate iOS host', 'Restore unchanged canonical StikJIT compilation interfaces',
     'Build canonical StikJIT from pinned sources for iOS 18 26 and 27', 'Install verified cached StikJIT interfaces',
-    'Prepare the retained libretro artifact destination',
-    "Package the standalone MeloNX app's own MoltenVK (maintainer exception, pinned upstream bytes)",
     'Prepare emulator build definitions', 'Configure release host',
     'Align application and extension versions to the pubspec version',
     'Compile Release device binary with measured AOT and Xcode phases',
@@ -64,12 +62,9 @@ UNCHANGED_610_STEPS = (
     'Embed lazy-loaded ARMSX2 Core framework', 'Embed lazy-loaded libretro cores, MoltenVK and system assets',
     'Embed legal, license and source notices', 'Embed verified MeloNX runtime and actual build-source notices',
     'Embed the standalone MeloNX MoltenVK with its provenance and Apache-2.0 notice',
-    'Preserve sealed IPA and source receipts before final compatibility validators',
-    'Preserve sealed recovery piece 1 of 4', 'Preserve sealed recovery piece 2 of 4',
-    'Preserve sealed recovery piece 3 of 4', 'Preserve sealed recovery piece 4 of 4',
     'Verify actual packaged MeloNX exports, helper identity and native notices',
     'Finalize observed timings and artifact identity', 'Prepare encrypted delivery and evidence',
-    'Upload encrypted IPA and verification reports', 'Prepare bounded encrypted transport pieces',
+    'Prepare bounded encrypted transport pieces',
     'Upload encrypted transport piece 1 of 4', 'Upload encrypted transport piece 2 of 4',
     'Upload encrypted transport piece 3 of 4', 'Upload encrypted transport piece 4 of 4',
     'Collect diagnostic evidence', 'Upload diagnostics', 'Remove temporary secrets',
@@ -945,7 +940,11 @@ class Workflow(unittest.TestCase):
         for job in sd.JOB_NAMES:
             first, second = steps(job)[:2]
             self.assertEqual(first['uses'], 'actions/checkout@v4', job)
-            self.assertEqual(first['with'], {'ref': '${{ github.sha }}', 'fetch-depth': 0, 'persist-credentials': False})
+            expected_with = {'ref': '${{ github.sha }}', 'fetch-depth': 0, 'fetch-tags': False,
+                             'persist-credentials': False}
+            if job in ('republish', 'application'):
+                expected_with['filter'] = 'blob:none'
+            self.assertEqual(first['with'], expected_with, job)
             self.assertEqual(second['name'], sd.MATERIALIZE_STEP)
             self.assertEqual(second['run'], 'python3 -B .github/diagnostics/standard_delivery.py materialize')
             self.assertEqual(sum(s.get('uses', '').startswith('actions/checkout') for s in steps(job)), 1, job)
@@ -1002,8 +1001,7 @@ class Workflow(unittest.TestCase):
         embed = next(i for i, r in enumerate(runs) if 'standard_delivery.py embed build/' in r)
         seal = next(i for i, r in enumerate(runs) if 'standard_delivery.py seal' in r)
         encrypted = [i for i, r in enumerate(runs) if 'delivery_cipher.py artifact' in r and 'build/delivery ' not in r]
-        uploads = [i for i, s in enumerate(steps('application')) if s.get('uses', '').startswith(
-                       'TarbleFR/RewindBox/.github/actions/upload-protected-artifact@')
+        uploads = [i for i, s in enumerate(steps('application')) if s.get('uses') == './.github/actions/upload-protected-artifact'
                    and s['name'] != 'Upload diagnostics' and not s['name'].startswith('Republish ')]
         self.assertFalse(any(s.get('uses', '').startswith('actions/upload-artifact')
                              for s in steps('application')), 'Every artifact must pass the IPA upload boundary')
@@ -1138,7 +1136,10 @@ class Workflow(unittest.TestCase):
                     self.assertIn(marker, text, marker)
                 self.assertNotIn('NeoStationLocalTunnel', text)
                 continue
-            self.assertEqual(flutter_step_as_delivered(new[name]), old[name], name)
+            normalized = flutter_step_as_delivered(new[name])
+            if normalized.get('uses') == './.github/actions/upload-protected-artifact':
+                normalized = dict(normalized, uses=old[name]['uses'])
+            self.assertEqual(normalized, old[name], name)
         environment = workflow()['jobs']['application']['env']
         self.assertNotIn('NEXTENDO_SERVER_IP', environment)
         self.assertNotIn('NEXTENDO_NAT_IP', environment)
@@ -1161,8 +1162,8 @@ class Workflow(unittest.TestCase):
         pods = step('application', 'Verify central session pod is in the actual generated host')['run']
         self.assertIn("rpcs3_internal_bridge.podspec.json", pods)
         self.assertIn("{'retro_achievements_session', 'achievement_translation'}", pods)
-        uploads = [item for item in steps('application') if item.get('uses', '').startswith(
-            'TarbleFR/RewindBox/.github/actions/upload-protected-artifact@')]
+        uploads = [item for item in steps('application')
+                   if item.get('uses') == './.github/actions/upload-protected-artifact']
         self.assertTrue(uploads, 'The retention assertion must inspect real guarded uploads')
         for item in uploads:
             expected = 90 if item['name'].startswith('Republish ') else 14

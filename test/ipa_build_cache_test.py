@@ -226,7 +226,11 @@ class Recipe(unittest.TestCase):
         # parallelized republish-prepare, merged S2Arm/libretro helper configuration into Configure release host to cut
         # two redundant pod install runs, moved RPCS3 CORE existence check after install-rpcs3, and routed intermediate
         # store-only packaging before seal through standard_delivery.py package).
-        self.assertEqual(hashlib.sha256(reduced.encode()).hexdigest(), '388150bec57232afd92c0ac9aede90b049dc06f9d8712aa195a17cf0cdf8e3b1')
+        # 16 December 2026: switched standard-delivery.yml to the SHA-256-locked local upload guard, added
+        # fetch-tags: false (with filter: blob:none on application/republish), added a root pubspec.lock pub cache,
+        # consolidated component preparation into parallel prepare-components, conditioned snapshot on cache miss, and
+        # dropped the pre-validation recovery-part and duplicate unsplit uploads while keeping all 4 transport pieces.
+        self.assertEqual(hashlib.sha256(reduced.encode()).hexdigest(), 'fb8b44d9580349e4cfde09e54eff693ac804521c8361a900c3c7b9512ae0dcd6')
         self.assertLess(workflow.index(names[3]), workflow.index('    - name: Compile Release device binary'))
         self.assertLess(workflow.index('neostation-fast-xcodebuild.log"\n', workflow.index('    - name: Compile Release device binary')),
                         workflow.index(names[4]))

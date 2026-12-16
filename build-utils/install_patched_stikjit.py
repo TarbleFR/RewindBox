@@ -11,8 +11,16 @@ import hashlib
 import json
 import plistlib
 import shutil
+import subprocess
 import sys
 from pathlib import Path
+
+
+def _copy_dir(src: Path, dst: Path) -> None:
+    if sys.platform == 'darwin':
+        subprocess.run(['cp', '-cR', str(src), str(dst)], check=True)
+    else:
+        shutil.copytree(src, dst)
 
 ROOT = Path(__file__).resolve().parents[1]
 LOGS = ROOT / 'build/dolphin-ci'
@@ -109,7 +117,7 @@ def install(xcframework: Path) -> None:
         if destination.exists():
             shutil.rmtree(destination)
         destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(xcframework, destination)
+        _copy_dir(xcframework, destination)
         (destination / 'ios-arm64/StikJIT.framework/StikJIT').chmod(0o755)
 
     LOGS.mkdir(parents=True, exist_ok=True)

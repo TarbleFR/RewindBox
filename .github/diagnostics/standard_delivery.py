@@ -1346,7 +1346,13 @@ def engine_inventory(manifest, images):
 
 
 def engine_receipts(manifest, base=None):
-    return {key: engine_evidence(key, manifest, base) for key in engine_components(manifest)}
+    engines = list(engine_components(manifest))
+    if not engines:
+        return {}
+    import delivery_benchmark  # noqa: F401
+    with ThreadPoolExecutor(max_workers=min(4, len(engines))) as pool:
+        results = list(pool.map(lambda key: engine_evidence(key, manifest, base), engines))
+    return dict(zip(engines, results))
 
 
 def engine_operation(operation, key=None, app=None):
@@ -2870,6 +2876,111 @@ def libretro():
     return save('standard-libretro.json', result)
 
 
+def prepare_components():
+    """Prepare and authenticate donor, retained cores, RPCS3, libretro, MeloNX and pinned engines."""
+    import armsx2_core_component  # noqa: F401
+    import delivery_benchmark  # noqa: F401
+    import dolphin_core_component  # noqa: F401
+    import libretro_source_collections  # noqa: F401
+    import melonx_reads_core_component  # noqa: F401
+    import retained_components  # noqa: F401
+    import rpcs3_core_component  # noqa: F401
+
+    OUT.mkdir(parents=True, exist_ok=True)
+    libretro_dest = ROOT / 'dist/libretro'
+    if libretro_dest.exists():
+        shutil.rmtree(libretro_dest)
+
+    def do_rpcs3_download():
+        return rpcs3_operation('download-rpcs3')
+
+    def do_libretro_download():
+        return archive_operation('libretro')
+
+    def do_melonx():
+        component_runs()
+        melonx_operation('download-melonx')
+        melonx_operation('melonx-evidence')
+        archive_operation('melonx-dependencies')
+        subprocess.run([sys.executable, 'build-utils/melonx/package_runtime.py'], cwd=ROOT, check=True, timeout=900)
+        pin = json.loads((ROOT / 'build-utils/melonx/source.json').read_text())
+        path = ROOT / '.native-sources/MeloNX'
+        subprocess.run(['git', 'init', str(path)], cwd=ROOT, check=True, timeout=120)
+        urls = [pin['repository'], 'https://github.com/AzureDominus/melonx.git']
+        for url in urls:
+            try:
+                subprocess.run(['git', '-C', str(path), '-c', 'http.lowSpeedLimit=1000',
+                                '-c', 'http.lowSpeedTime=30', 'fetch', '--depth', '1', url, pin['revision']],
+                               check=True, timeout=120)
+                break
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                if url == urls[-1]:
+                    raise
+                print('Primary source transfer failed; retrying identical commit via verified mirror', flush=True)
+        subprocess.run(['git', '-C', str(path), 'checkout', '--detach', 'FETCH_HEAD'], check=True, timeout=120)
+        require(subprocess.check_output(['git', '-C', str(path), 'rev-parse', 'HEAD'], text=True).strip() == pin['revision'],
+                'MeloNX upstream revision mismatch')
+        require(subprocess.check_output(['git', '-C', str(path), 'rev-parse', 'HEAD^{tree}'], text=True).strip() ==
+                '82a29e6f593f6244869481e9a489b8d5154175fe', 'MeloNX upstream tree mismatch')
+        ctrl = ROOT / '.native-sources/Melo-Controller'
+        subprocess.run(['git', 'init', str(ctrl)], cwd=ROOT, check=True, timeout=120)
+        subprocess.run(['git', '-C', str(ctrl), 'remote', 'add', 'origin',
+                        'https://github.com/stossy11/Melo-Controller.git'], check=True, timeout=120)
+        subprocess.run(['git', '-C', str(ctrl), 'fetch', '--depth', '1', 'origin',
+                        'c049ce88a5635bddcd88e1965c42aa8fc92fe961'], check=True, timeout=120)
+        subprocess.run(['git', '-C', str(ctrl), 'checkout', '--detach', 'FETCH_HEAD'], check=True, timeout=120)
+        subprocess.run([sys.executable, 'build-utils/melonx/vendor_controller.py',
+                        '.native-sources/Melo-Controller', '.native-sources/MeloNX'],
+                       cwd=ROOT, check=True, timeout=300)
+        subprocess.run([sys.executable, 'build-utils/melonx/package_standalone_moltenvk.py',
+                        '--source', '.native-sources/MeloNX'], cwd=ROOT, check=True, timeout=600)
+        return dict(result='prepared')
+
+    def do_rpcs3_install():
+        source = ROOT / 'dist/rpcs3-native/libRPCS3Core.dylib'
+        identity = ROOT / 'dist/rpcs3-native/identity.json'
+        core = ROOT / 'packages/rpcs3_internal_bridge/ios/Frameworks/libRPCS3Core.dylib'
+        require(source.is_file() and source.stat().st_size > 0, 'Missing downloaded RPCS3 Core')
+        require(identity.is_file() and identity.stat().st_size > 0, 'Missing RPCS3 identity')
+        rpcs3_operation('install-rpcs3')
+        require(core.is_file() and core.stat().st_size > 0, 'Missing installed RPCS3 Core')
+        archs = subprocess.check_output(['lipo', '-archs', str(core)], text=True).strip()
+        require(archs == 'arm64', 'Unexpected RPCS3 Core archs: ' + archs)
+        exports = subprocess.check_output(['nm', '-gU', str(core)])
+        exports_path = ROOT / 'build/rpcs3-core-exports.txt'
+        exports_path.parent.mkdir(parents=True, exist_ok=True)
+        exports_path.write_bytes(exports)
+        rpcs3_operation('rpcs3-exports', exports_path)
+
+    # All operations touching build/fast-native/identity.json run sequentially inside one worker,
+    # overlapped with the slower network/git/engine jobs so identity updates never race.
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        melonx_fut = pool.submit(do_melonx)
+        engines_fut = pool.submit(prepare_engines)
+        rpcs3_dl_fut = pool.submit(do_rpcs3_download)
+        libretro_dl_fut = pool.submit(do_libretro_download)
+
+        def do_fast_native_chain():
+            donor()
+            native_operation('dolphin')
+            native_operation('armsx2')
+            rpcs3_dl_fut.result()
+            do_rpcs3_install()
+            libretro_dl_fut.result()
+            libretro()
+
+        chain_fut = pool.submit(do_fast_native_chain)
+        chain_fut.result()
+        melonx_fut.result()
+        engines_result = engines_fut.result()
+
+    return save('standard-components-prepared.json', dict(
+        result='prepared',
+        engines=engines_result.get('engines', []),
+        s2armPrepareInstalled=engines_result.get('s2armPrepareInstalled', False),
+    ))
+
+
 def neoswap_host():
     pin = rpcs3_pin()
     store = pin['hostStore']
@@ -2894,7 +3005,11 @@ def package():
     if stage.exists():
         shutil.rmtree(stage)
     app = stage / 'Payload/NeoStation.app'
-    shutil.copytree(apps[0], app, symlinks=True)
+    if sys.platform == 'darwin':
+        app.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(['cp', '-cR', str(apps[0]), str(app)], check=True)
+    else:
+        shutil.copytree(apps[0], app, symlinks=True)
     shared = app / 'Frameworks/StikJIT.framework'
     require(shared.is_dir(), 'Shared StikJIT host framework was not embedded by CocoaPods')
     duplicates = []
@@ -3035,6 +3150,7 @@ def pinned_payload_rule(manifest, key, pinned, delivered):
 
 
 def expected():
+    import delivery_benchmark  # noqa: F401
     import retained_components as retained
     import rpcs3_core_component as rpcs3
     manifest = ci_manifest()
@@ -3046,23 +3162,31 @@ def expected():
     tests = json.loads((OUT / 'standard-tests.json').read_bytes())
     require(set(tests) == set(TEST_GROUPS) | {'deliveryContract', 'testsExecutedInThisRun', 'testsRun'},
             'The authenticated test evidence is absent')
-    reauthenticate_tests(tests, manifest)
-    natives = {}
+    native_values = {}
     for kind in retained.NATIVES:
-        value = json.loads((OUT / f'standard-{kind}.json').read_bytes())
-        origin = native_origin(kind, manifest['components'][kind])
-        require(all(value.get(key) == origin[key] for key in origin if key != 'expiresAt'),
-                'Retained Core differs from its authenticated original producer: ' + kind)
-        natives[kind] = value
+        native_values[kind] = json.loads((OUT / f'standard-{kind}.json').read_bytes())
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        tests_fut = pool.submit(reauthenticate_tests, tests, manifest)
+        base_fut = pool.submit(base_images, manifest)
+        origin_futs = {kind: pool.submit(native_origin, kind, manifest['components'][kind]) for kind in retained.NATIVES}
+        melonx_fut = pool.submit(melonx_evidence_receipt, manifest, melonx)
+        tests_fut.result()
+        base = base_fut.result()
+        natives = {}
+        for kind in retained.NATIVES:
+            value = native_values[kind]
+            origin = origin_futs[kind].result()
+            require(all(value.get(key) == origin[key] for key in origin if key != 'expiresAt'),
+                    'Retained Core differs from its authenticated original producer: ' + kind)
+            natives[kind] = value
+        melonx_receipt = melonx_fut.result()
     archives = {kind: json.loads((OUT / f'standard-retained-{kind}.json').read_bytes()) for kind in retained.ARCHIVES}
     pin = rpcs3_pin(manifest)
-    base = base_images(manifest)
     rpcs3_receipt = rpcs3.core_receipt(pin)
     require(rpcs3_receipt['corePayloadFingerprint'] == pin['core']['payloadFingerprint'] and
             pinned_payload_rule(manifest, 'rpcs3', pin['core']['payloadFingerprint'], base[rpcs3.CORE_IMAGE]),
             'The RPCS3 Core payload must replace the delivered one (or equal it when declared unchanged)')
     engines = engine_receipts(manifest, base)
-    melonx_receipt = melonx_evidence_receipt(manifest, melonx)
     melonx_image = manifest['components']['melonx']['image']
     require(melonx_receipt['payloadFingerprint'] == melonx.pin()['packagedFingerprint'] and
             pinned_payload_rule(manifest, 'melonx', melonx.pin()['packagedFingerprint'], base[melonx_image]),
@@ -3126,7 +3250,8 @@ def seal():
     before = app_payloads(app)
     count = validate_inventory(before, manifest)
     benchmark.seal(before_images={name: record['fingerprint'] for name, record in before.items()
-                                  if record['container'] == 'thin-arm64'})
+                                  if record['container'] == 'thin-arm64'},
+                   verify_after=False)
     after = app_payloads(app)
     ipa = ROOT / 'dist/NeoStation.ipa'
     packaged = zip_payloads(ipa)
@@ -3480,6 +3605,12 @@ def freeze(build, dry_run=False, repo=None, root=None):
     overlap = set(retained_images) & (set(must_change) | set(replaced))
     if overlap:
         blockers.append('images: an image is both retained and changed: ' + repr(sorted(overlap)))
+    for name in must_change:
+        match = re.fullmatch(r'Frameworks/([^/]+)\.framework/\1', name)
+        if (match and name not in derived and name not in replaced.values()
+                and not name.endswith('_libretro')
+                and (root / 'packages' / match.group(1) / 'ios').is_dir()):
+            blockers.append('images: stale unchanged plugin framework listed in mustChange: ' + name)
     if unmapped:
         notes.append(f'images: {len(unmapped)} reviewed product paths map to no image (reported, not fatal): ' +
                      repr(unmapped[:10]))
@@ -3960,6 +4091,7 @@ def load_yaml_subset(text):
 
 def api_checks(manifest, strict):
     """API-backed authentication of every pinned producer; locally a failure is reported, not raised."""
+    import delivery_benchmark  # noqa: F401
     import retained_components as retained
     import rpcs3_core_component as rpcs3
     melonx = melonx_component(manifest)
@@ -3978,14 +4110,20 @@ def api_checks(manifest, strict):
     for group in TEST_GROUPS:
         if manifest['tests'][group]['mode'] == 'reuse':
             checks['tests-' + group] = lambda group=group: reuse_guard(group, manifest)
-    report = {}
-    for name, check in checks.items():
+
+    def run_check(item):
+        name, check = item
         try:
-            report[name] = dict(result='authenticated', value=check())
+            return name, dict(result='authenticated', value=check()), None
         except Exception as error:  # noqa: BLE001 - every failure is reported with its reason
-            if strict:
-                raise
-            report[name] = dict(result='pending' if 'pending' in str(error) else 'failed', reason=str(error))
+            return name, dict(result='pending' if 'pending' in str(error) else 'failed', reason=str(error)), error
+
+    report = {}
+    with ThreadPoolExecutor(max_workers=min(6, len(checks))) as pool:
+        for name, outcome, error in pool.map(run_check, list(checks.items())):
+            if error is not None and strict:
+                raise error
+            report[name] = outcome
     return report
 
 
@@ -4120,7 +4258,7 @@ CI_OPERATIONS = ('materialize', 'source-contract', 'baseline', 'tests', 'await-t
                  'authenticate-dolphin', 'authenticate-armsx2',
                  'download-libretro', 'libretro', 'download-melonx-dependencies', 'download-melonx', 'melonx-evidence',
                  'engines', 'engine-present', 'download-engine', 'verify-engine', 'embed-engine',
-                 'prepare-engines', 'embed-engines', 'libretro-jit-helper',
+                 'prepare-engines', 'prepare-components', 'embed-engines', 'libretro-jit-helper',
                  'neoswap-host', 'package', 'embed', 'structure', 'seal', 'validate', 'diff-check',
                  'republish-prepare', 'republish')
 LOCAL_OPERATIONS = ('freeze', 'trigger-paths', 'record')
@@ -4184,6 +4322,8 @@ def main(argv=None):
             return 1
     elif operation == 'prepare-engines':
         result = prepare_engines()
+    elif operation == 'prepare-components':
+        result = prepare_components()
     elif operation == 'embed-engines':
         require(rest, 'Missing application path')
         result = embed_engines(Path(rest[0]))

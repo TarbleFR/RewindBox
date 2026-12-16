@@ -5,6 +5,7 @@ Every cache failure is a clean-build miss. This helper never builds, embeds,
 exports or signs an application. The standard recipe always runs xcodebuild.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import hmac
 import json
@@ -155,7 +156,7 @@ def source_files(root):
                 return
             visited.add(resolved)
             for entry in sorted(path.iterdir()):
-                if entry.name not in ('.git', '__pycache__', '.DS_Store'):
+                if entry.name not in ('.git', '__pycache__', '.DS_Store', 'cmake_build', 'xcuserdata'):
                     # Per-delivery manifests and build outputs are not host inputs.
                     if entry == root / 'build-utils/delivery':
                         continue
@@ -191,12 +192,22 @@ def inputs(root, env):
                       'developer': ['xcode-select', '-p']}.items():
         toolchain[key] = subprocess.check_output(argv, stderr=subprocess.DEVNULL, timeout=30).decode().strip()
     records, times = {}, {}
-    for name, path in sorted(source_files(root).items()):
+    build_number = env.get('BUILD_NUMBER', '')
+    def hash_one(item):
+        name, path = item
         data = path.read_bytes()
-        records[name] = sha(normalized(name, data, env.get('BUILD_NUMBER', '')))
+        rec = sha(normalized(name, data, build_number))
+        tm = None
         # Mutate metadata only on regular inputs physically inside this checkout.
         if path.is_relative_to(root) and path.resolve().is_relative_to(root) and not path.is_symlink():
-            times[name] = dict(sha256=sha(data), mtimeNS=path.stat().st_mtime_ns)
+            tm = dict(sha256=sha(data), mtimeNS=path.stat().st_mtime_ns)
+        return name, rec, tm
+    items = sorted(source_files(root).items())
+    with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 4)) as pool:
+        for name, rec, tm in pool.map(hash_one, items):
+            records[name] = rec
+            if tm is not None:
+                times[name] = tm
     compiler_env = {key: value for key, value in env.items() if key in (
         'DEVELOPER_DIR', 'SDKROOT', 'ARCHS', 'CC', 'CXX', 'CFLAGS', 'CXXFLAGS', 'LDFLAGS',
         'FLUTTER_ROOT', 'DART_VM_OPTIONS', 'DART_DEFINES', 'OTHER_LDFLAGS', 'OTHER_CFLAGS',
@@ -378,6 +389,11 @@ def main(operation, root=ROOT, env=None):
             state_path.write_bytes(canonical(state)); state_path.chmod(0o600)
             outputs(env, enabled=True, key=key_for(state, key))
             status = 'enabled'
+        elif operation == 'restore' and not (folder / 'state.enc').is_file():
+            target = root / DD
+            if target.is_symlink(): target.unlink()
+            elif target.exists(): shutil.rmtree(target)
+            status = 'miss'
         else:
             state = json.loads(state_path.read_bytes())
             require(state['identity'] == inputs(root, env)['identity'])

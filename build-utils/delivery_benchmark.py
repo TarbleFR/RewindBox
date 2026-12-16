@@ -21,6 +21,14 @@ def run(*args):
 def sha(data):
     return hashlib.sha256(data).hexdigest()
 
+def sha_file(path):
+    with Path(path).open('rb') as handle:
+        return hashlib.file_digest(handle, 'sha256').hexdigest()
+
+def _is_thin_arm64(path):
+    with path.open('rb') as handle:
+        return handle.read(4) == b'\xcf\xfa\xed\xfe'
+
 def environment():
     xcode = run('xcodebuild', '-version')
     if not xcode.startswith('Xcode 26.3\n'):
@@ -104,13 +112,13 @@ def payload_fingerprint(data):
         'rpaths':image['rpaths'],'platform':image['platform'],
         'minimumOS':image['minimumOS'],'id':image['id']},sort_keys=True).encode())
 
-def seal(before_images=None):
+def seal(before_images=None, verify_after=True):
     stage = ROOT / 'build/ios/dolphin-unsigned'
     app = stage / 'Payload/NeoStation.app'
     if before_images is None:
         candidates = [
             p for p in app.rglob('*')
-            if p.is_file() and p.suffix not in ('.json', '.png', '.ttf', '.zip') and p.read_bytes()[:4] == b'\xcf\xfa\xed\xfe'
+            if p.is_file() and p.suffix not in ('.json', '.png', '.ttf', '.zip') and _is_thin_arm64(p)
         ]
         with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 4)) as pool:
             fingerprints = pool.map(lambda p: payload_fingerprint(p.read_bytes()), candidates)
@@ -119,24 +127,29 @@ def seal(before_images=None):
         images = dict(before_images)
     from sign_delivery import sign
     sign(app,OUT / 'signature.json')
-    names = list(images)
-    with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 4)) as pool:
-        after_fp = pool.map(lambda name: payload_fingerprint((app / name).read_bytes()), names)
-        after = dict(zip(names, after_fp))
-    if images != after:
-        raise ValueError('Signing changed compiled code, data or ABI metadata')
+    if verify_after:
+        names = list(images)
+        with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 4)) as pool:
+            after_fp = pool.map(lambda name: payload_fingerprint((app / name).read_bytes()), names)
+            after = dict(zip(names, after_fp))
+        if images != after:
+            raise ValueError('Signing changed compiled code, data or ABI metadata')
     # A single sealed staging bundle is reused for the compatible IPA export.
     ipa=ROOT / 'dist/NeoStation.ipa'
-    ipa.unlink()
-    subprocess.run(['/usr/bin/zip','-qry',str(ipa),'Payload'],cwd=stage,check=True)
+    ipa.unlink(missing_ok=True)
+    subprocess.run(['/usr/bin/zip','-1qry',str(ipa),'Payload'],cwd=stage,check=True)
     subprocess.run(['unzip','-tq',str(ipa)],check=True)
     # Verify signatures against the actual final ZIP bytes, not only staging.
     import tempfile,zipfile
     with tempfile.TemporaryDirectory() as tmp:
-        with zipfile.ZipFile(ipa) as z: z.extractall(tmp)
+        unzip_bin = Path('/usr/bin/unzip')
+        if unzip_bin.is_file():
+            subprocess.run([str(unzip_bin), '-q', str(ipa), '-d', str(tmp)], check=True)
+        else:
+            with zipfile.ZipFile(ipa) as z: z.extractall(tmp)
         unpacked=Path(tmp)/'Payload/NeoStation.app'
         for item in unpacked.rglob('*'):
-            if item.is_file() and item.read_bytes()[:4] == b'\xcf\xfa\xed\xfe':
+            if item.is_file() and _is_thin_arm64(item):
                 item.chmod(0o755)
         subprocess.run(['codesign','--verify','--deep','--strict','--verbose=2',str(unpacked)],check=True)
     sys.path.insert(0,str(ROOT / 'packages/dolphin_internal_bridge/ci'))
@@ -146,7 +159,7 @@ def seal(before_images=None):
     (OUT / 'signed-payload-identity.json').write_text(json.dumps({
         'allCompiledCodeAndDataSectionsUnchangedBySigning':True,
         'abiMetadataUnchangedBySigning':True,'images':images,
-        'ipaSha256':sha(ipa.read_bytes()),'ipaBytes':ipa.stat().st_size,
+        'ipaSha256':sha_file(ipa),'ipaBytes':ipa.stat().st_size,
         'sideStoreAppleReSigningRequired':True},indent=2)+'\n')
 
 def report():

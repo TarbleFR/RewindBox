@@ -4,8 +4,10 @@ Ad hoc signatures seal this input IPA; SideStore must apply Apple provisioning.
 No private Apple identity or claim of device installation is made here.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
+import os
 from pathlib import Path
 import plistlib
 import subprocess
@@ -14,11 +16,19 @@ import tempfile
 def run(*args):
     return subprocess.check_output(args, stderr=subprocess.STDOUT)
 
+def _verify_target(app, target):
+    run('codesign', '--verify', '--strict', '--verbose=2', str(target))
+    description = run('codesign', '-d', '--verbose=4', str(target)).decode()
+    if 'Signature=adhoc' not in description:
+        raise ValueError('Unexpected signing identity: ' + str(target))
+    return {'bundle': str(target.relative_to(app)) or '.',
+            'signatureVerified': True, 'signature': 'adhoc',
+            'appleProvisioningVerified': False}
+
 def sign(app, report_path):
     bundles = [p for p in app.rglob('*') if p.is_dir() and p.suffix in ('.framework', '.appex', '.app')]
     loose = [p for p in app.rglob('*.dylib') if not any(q.suffix == '.framework' for q in p.parents)]
     targets = sorted(bundles + loose, key=lambda p: len(p.parts), reverse=True) + [app]
-    reports = []
     with tempfile.TemporaryDirectory() as temporary:
         for index, target in enumerate(targets):
             args = ['codesign', '--force', '--sign', '-', '--timestamp=none']
@@ -38,14 +48,8 @@ def sign(app, report_path):
                     path.write_bytes(plistlib.dumps(existing))
                     args += ['--entitlements', str(path)]
             run(*args, str(target))
-        for target in targets:
-            run('codesign', '--verify', '--strict', '--verbose=2', str(target))
-            description = run('codesign', '-d', '--verbose=4', str(target)).decode()
-            if 'Signature=adhoc' not in description:
-                raise ValueError('Unexpected signing identity: ' + str(target))
-            reports.append({'bundle': str(target.relative_to(app)) or '.',
-                            'signatureVerified': True, 'signature': 'adhoc',
-                            'appleProvisioningVerified': False})
+        with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 4)) as pool:
+            reports = list(pool.map(lambda target: _verify_target(app, target), targets))
         run('codesign', '--verify', '--deep', '--strict', '--verbose=2', str(app))
     info = plistlib.loads((app / 'Info.plist').read_bytes())
     executable = app / info['CFBundleExecutable']

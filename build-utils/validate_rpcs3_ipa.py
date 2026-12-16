@@ -8,14 +8,23 @@ intermediate .app so the uploaded artifact is exactly what was checked.
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 import hashlib
+import os
 import plistlib
 import re
 import subprocess
 import tempfile
 import zipfile
 from pathlib import Path
+
+MACHO_MAGICS = {
+    b'\xcf\xfa\xed\xfe', b'\xfe\xed\xfa\xcf',
+    b'\xce\xfa\xed\xfe', b'\xfe\xed\xfa\xce',
+    b'\xca\xfe\xba\xbe', b'\xbe\xba\xfe\xca',
+    b'\xca\xfe\xba\xbf', b'\xbf\xba\xfe\xca',
+}
 
 from configure_rpcs3_ios_v2 import REQUIRED_RUNTIME_ENTITLEMENTS
 from configure_neoswap_donor import DONOR_CONTRACTS, REQUIRED_DONOR_ENTITLEMENTS
@@ -396,9 +405,13 @@ def validate_ipa(
             safe_members(archive)
             demand(len(archive.namelist()) == len(set(archive.namelist())),
                    'IPA contains duplicate ZIP members')
-            bad = archive.testzip()
-            demand(bad is None, f'Corrupt IPA member: {bad}')
-            archive.extractall(root)
+            unzip_bin = Path('/usr/bin/unzip')
+            if unzip_bin.is_file():
+                subprocess.run([str(unzip_bin), '-q', str(ipa), '-d', str(root)], check=True)
+            else:
+                bad = archive.testzip()
+                demand(bad is None, f'Corrupt IPA member: {bad}')
+                archive.extractall(root)
 
         payload = root / 'Payload'
         apps = [path for path in payload.glob('*.app') if path.is_dir()]
@@ -461,24 +474,28 @@ def validate_ipa(
         # The core must stay dormant until the bridge explicitly dlopens it.
         # A normal Mach-O dependency would make app startup load the huge core
         # and reintroduce the launch/JIT lifetime regression fixed previously.
+        macho_candidates = []
         for candidate in app.rglob('*'):
-            if not candidate.is_file():
+            if not candidate.is_file() or candidate.suffix in ('.png', '.jpg', '.json', '.plist', '.txt', '.nib', '.storyboardc', '.car', '.ttf', '.otf', '.strings', '.zip'):
                 continue
-            try:
-                kind = command_output('file', str(candidate))
-            except ValidationError:
-                continue
-            if 'Mach-O' not in kind:
-                continue
+            with candidate.open('rb') as handle:
+                if handle.read(4) in MACHO_MAGICS:
+                    macho_candidates.append(candidate)
+
+        def check_macho(candidate: Path) -> None:
             reject_vpn_entitlements(
                 embedded_entitlements(core_data if candidate == core else candidate.read_bytes()),
                 str(candidate.relative_to(app)),
             )
             if candidate == core:
-                continue
+                return
             deps = command_output('otool', '-L', str(candidate))
             demand(CORE_NAME not in deps,
                    f'{candidate.relative_to(app)} links RPCS3 eagerly instead of lazy-loading it')
+
+        with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 4)) as pool:
+            for _ in pool.map(check_macho, macho_candidates):
+                pass
 
         entitlements = embedded_entitlements(executable.read_bytes())
         require_runtime_entitlements(entitlements)
