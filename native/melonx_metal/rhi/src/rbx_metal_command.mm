@@ -1027,25 +1027,6 @@ id<MTLTexture> GetOrCreateRetypedViewLocked(
     return view;
 }
 
-static void FlushDirtyFallbackForBufferLocked(
-    rbx_metal::DeviceContext *ctx,
-    rbx_metal_buffer_t bufferHandle) {
-    if (!ctx || ctx->dirtyFallbackTextures.empty()) return;
-    if (bufferHandle == 0u) {
-        rbx_metal::FlushDirtyFallbackTextureBuffersLocked(ctx);
-        return;
-    }
-    for (uint64_t texHandle : ctx->dirtyFallbackTextures) {
-        auto tit = ctx->textures.find(texHandle);
-        if (tit != ctx->textures.end() &&
-            tit->second.sourceBufferHandle == bufferHandle &&
-            tit->second.fallbackDirtyWrite != 0u) {
-            rbx_metal::FlushDirtyFallbackTextureBuffersLocked(ctx);
-            break;
-        }
-    }
-}
-
 static inline void MarkEpochResUsed(
     uint32_t epoch,
     uint32_t &recEpoch,

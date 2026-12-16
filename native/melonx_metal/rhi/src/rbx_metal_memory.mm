@@ -896,7 +896,7 @@ void SyncTextureBufferIfStaleLocked(DeviceContext *ctx, TextureRecord &rec) {
 static void FlushSingleFallbackTextureLocked(
     DeviceContext *ctx,
     uint64_t texHandle,
-    id<MTLBlitCommandEncoder> &blit,
+    id<MTLBlitCommandEncoder> __strong &blit,
     uint64_t nextSeq) {
     auto tit = ctx->textures.find(texHandle);
     if (tit == ctx->textures.end() || tit->second.fallbackDirtyWrite == 0u) {
@@ -947,7 +947,11 @@ void FlushDirtyFallbackTextureBuffersLocked(DeviceContext *ctx) {
 }
 
 void FlushDirtyFallbackForBufferLocked(DeviceContext *ctx, uint64_t bufHandle) {
-    if (!ctx || bufHandle == 0u || ctx->dirtyFallbackTextures.empty()) return;
+    if (!ctx || ctx->dirtyFallbackTextures.empty()) return;
+    if (bufHandle == 0u) {
+        FlushDirtyFallbackTextureBuffersLocked(ctx);
+        return;
+    }
     id<MTLBlitCommandEncoder> blit = nil;
     uint64_t nextSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
     std::vector<uint64_t> remaining;

@@ -811,7 +811,6 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
     uint32_t epochStart = ctx->compileCancelEpoch.load(std::memory_order_acquire);
     id<MTLDevice> mtlDev = nil;
     id mtl4Comp = nil;
-    uint32_t epochStart = ctx->compileCancelEpoch.load(std::memory_order_acquire);
     const bool enablePointSize =
         (desc->stage == RBX_METAL_STAGE_VERTEX) &&
         ((desc->reserved0 & RBX_METAL_SHADER_FLAG_ENABLE_POINT_SIZE) != 0u);
