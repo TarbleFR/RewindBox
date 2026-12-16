@@ -6086,7 +6086,7 @@ final class RewindTranslationTests: XCTestCase {
 
         // 1. FF4-style Title Case speaker tags ("Baigan:", "Rydia:", "Golbez:") must not trigger spell
         //    corruption or cause isTranslationOutputTrustworthy to silently drop the entire dialogue block.
-        let speakerDiag = RBTranslationVisionEngine.evaluateSpellDiagnosticsOnMain(
+        let speakerDiag = await RBTranslationVisionEngine.evaluateSpellDiagnosticsOnMain(
             texts: ["Baigan: I am glad you could come.", "Rydia: Wait for me!"],
             languageCode: "en",
             visualProfile: .retroPixel2D
@@ -6158,7 +6158,7 @@ final class RewindTranslationTests: XCTestCase {
         XCTAssertFalse(RBTranslationVisionEngine.hasDenseConsonantCluster("Baron"))
         XCTAssertFalse(RBTranslationVisionEngine.hasDenseConsonantCluster("Mysidians"))
 
-        let crstalDiag = RBTranslationVisionEngine.evaluateSpellDiagnosticsOnMain(
+        let crstalDiag = await RBTranslationVisionEngine.evaluateSpellDiagnosticsOnMain(
             texts: ["Do you know about the Crstals.", "Baron and the Mysidians trust Cecil."],
             languageCode: "en",
             visualProfile: .textured3D
@@ -6213,15 +6213,20 @@ final class RewindTranslationTests: XCTestCase {
                 visualProfile: .textured3D
             )
         )
-        let settledRPG = f1 ?? (await worker.processSingleFrame(
-            RBTranslationCapturedFrame(
-                cgImage: renderRPGFrame(dialogueLines: ["Baigan: I am glad", "you could come."]),
-                screens: [.fullScreen],
-                capturedAtUptime: 1.25,
-                forceRefresh: false,
-                visualProfile: .textured3D
-            )
-        ) ?? [])
+        let settledRPG: [RBTranslatedTextBlock]
+        if let f1 {
+            settledRPG = f1
+        } else {
+            settledRPG = await worker.processSingleFrame(
+                RBTranslationCapturedFrame(
+                    cgImage: renderRPGFrame(dialogueLines: ["Baigan: I am glad", "you could come."]),
+                    screens: [.fullScreen],
+                    capturedAtUptime: 1.25,
+                    forceRefresh: false,
+                    visualProfile: .textured3D
+                )
+            ) ?? []
+        }
         XCTAssertEqual(settledRPG.count, 1, "Initial Baigan dialogue should settle cleanly: \(settledRPG.map(\.translatedText))")
 
         // Box dismissed (dark navy panel -> bright green grass backdrop polarity shift).
