@@ -1252,7 +1252,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         if (cacheEligible)
         {
             passEpoch = isCompute ? Volatile.Read(ref _computePassEpoch) : Volatile.Read(ref _renderPassEpoch);
-            texEpoch = MetalResourceEpoch.TextureEpoch;
+            texEpoch = MetalResourceEpoch.AnyTextureEpoch;
             sampEpoch = MetalResourceEpoch.SamplerEpoch;
             arrayDigest = ComputeStageArrayDigest(bindings, isCompute);
             if (_boundStageShader[stageId] == shaderHandle &&

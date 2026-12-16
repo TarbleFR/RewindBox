@@ -715,7 +715,7 @@ internal sealed class MetalTextureBuffer : ITexture, IDisposable
             }
             if (Interlocked.Exchange(ref _textureHandle, 0) != 0)
             {
-                MetalResourceEpoch.BumpTexture();
+                MetalResourceEpoch.BumpTextureBuffer();
             }
             return;
         }
@@ -736,7 +736,7 @@ internal sealed class MetalTextureBuffer : ITexture, IDisposable
                 }
                 if (prevHandle != hitHandle)
                 {
-                    MetalResourceEpoch.BumpTexture();
+                    MetalResourceEpoch.BumpTextureBuffer();
                 }
                 return;
             }
@@ -791,7 +791,7 @@ internal sealed class MetalTextureBuffer : ITexture, IDisposable
                 };
                 if (evictedDifferent && prevHandle == newTex)
                 {
-                    MetalResourceEpoch.BumpTexture();
+                    MetalResourceEpoch.BumpTextureBuffer();
                 }
             }
             _renderer?.TrackTextureBufferRef(bufNative, this);
@@ -807,7 +807,7 @@ internal sealed class MetalTextureBuffer : ITexture, IDisposable
             Volatile.Write(ref _textureHandle, newTex);
             if (prevHandle != newTex)
             {
-                MetalResourceEpoch.BumpTexture();
+                MetalResourceEpoch.BumpTextureBuffer();
             }
         }
         else
@@ -821,7 +821,7 @@ internal sealed class MetalTextureBuffer : ITexture, IDisposable
             }
             if (Interlocked.Exchange(ref _textureHandle, 0) != 0)
             {
-                MetalResourceEpoch.BumpTexture();
+                MetalResourceEpoch.BumpTextureBuffer();
             }
         }
     }
@@ -907,7 +907,7 @@ internal sealed class MetalTextureBuffer : ITexture, IDisposable
         }
         if (evictedAny)
         {
-            MetalResourceEpoch.BumpTexture();
+            MetalResourceEpoch.BumpTextureBuffer();
             _renderer?.PipelineImpl?.InvalidateComputeStageCache();
         }
     }
@@ -951,7 +951,7 @@ internal sealed class MetalTextureBuffer : ITexture, IDisposable
         }
         if (destroyedAny)
         {
-            MetalResourceEpoch.BumpTexture();
+            MetalResourceEpoch.BumpTextureBuffer();
             _renderer?.PipelineImpl?.InvalidateComputeStageCache();
         }
     }

@@ -2626,6 +2626,12 @@ static rbx_metal_status_t BindResourceArrayBatchLocked(
 
     auto flushBindlessUse = [&](bool isCompute, MTLRenderStages renderStages) {
         if (isSamplerOnlyBind || rec.trackedResources.empty()) return;
+        uint8_t stageBit = isCompute ? 4u : ((renderStages == MTLRenderStageVertex) ? 1u : 2u);
+        if (rec.encUseEpoch == ctx->encoderUseEpoch &&
+            rec.encUseDataVersion == rec.dataVersion &&
+            (rec.encUseStageMask & stageBit) != 0u) {
+            return;
+        }
         uint8_t readBit = isCompute ? (1u << 4) : ((renderStages == MTLRenderStageVertex) ? (1u << 0) : (1u << 2));
         uint8_t writeBit = isCompute ? (1u << 5) : ((renderStages == MTLRenderStageVertex) ? (1u << 1) : (1u << 3));
         if (!deferUseResources) {
@@ -2684,6 +2690,13 @@ static rbx_metal_status_t BindResourceArrayBatchLocked(
         }
         if (!deferUseResources) {
             FlushEncoderUseBatchLocked(ctx, isCompute, renderStages, outRead, outWrite);
+        }
+        if (rec.encUseEpoch != ctx->encoderUseEpoch || rec.encUseDataVersion != rec.dataVersion) {
+            rec.encUseEpoch = ctx->encoderUseEpoch;
+            rec.encUseDataVersion = rec.dataVersion;
+            rec.encUseStageMask = stageBit;
+        } else {
+            rec.encUseStageMask |= stageBit;
         }
     };
 

@@ -436,6 +436,9 @@ struct ResourceArrayRecord {
     std::vector<uint64_t> trackedTextureHandles;
     std::vector<uint64_t> trackedFallbackHandles;
     bool trackedDirty = false;
+    uint32_t encUseEpoch = 0u;
+    uint64_t encUseDataVersion = 0ull;
+    uint8_t encUseStageMask = 0u;
 };
 
 struct ActiveStageArgs {
