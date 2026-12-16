@@ -209,6 +209,7 @@ public:
 
 #ifdef __OBJC__
     void RetireTexture(id<MTLTexture> tex);
+    void RetireHandle(Handle& handle, id<MTLTexture> skip_tex = nil);
 #endif
 
 private:

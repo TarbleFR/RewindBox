@@ -175,15 +175,21 @@ bool CoreAudioSink::StartAudioUnit() {
 
         NSNotificationCenter* nc = [NSNotificationCenter defaultCenter];
         CoreAudioSink* sink = this;
+        auto alive = alive_flag;
+        alive->store(true, std::memory_order_release);
         id int_obs = [nc addObserverForName:AVAudioSessionInterruptionNotification
                                      object:session
                                       queue:nil
                                  usingBlock:^(NSNotification* note) {
+                                     if (!alive->load(std::memory_order_acquire)) return;
                                      const NSUInteger type =
                                          [note.userInfo[AVAudioSessionInterruptionTypeKey]
                                              unsignedIntegerValue];
                                      std::scoped_lock lk{sink->unit_mutex};
-                                     if (!sink->audio_unit) return;
+                                     if (!alive->load(std::memory_order_acquire) ||
+                                         !sink->audio_unit) {
+                                         return;
+                                     }
                                      AudioUnit u = static_cast<AudioUnit>(sink->audio_unit);
                                      if (type == AVAudioSessionInterruptionTypeBegan) {
                                          if (sink->unit_running) {
@@ -206,8 +212,10 @@ bool CoreAudioSink::StartAudioUnit() {
                                        object:session
                                         queue:nil
                                    usingBlock:^(NSNotification*) {
+                                       if (!alive->load(std::memory_order_acquire)) return;
                                        std::scoped_lock lk{sink->unit_mutex};
-                                       if (!sink->audio_unit ||
+                                       if (!alive->load(std::memory_order_acquire) ||
+                                           !sink->audio_unit ||
                                            sink->paused.load(std::memory_order_acquire) ||
                                            sink->unit_running) {
                                            return;
@@ -228,20 +236,28 @@ bool CoreAudioSink::StartAudioUnit() {
 }
 
 void CoreAudioSink::StopAudioUnit() {
-    std::scoped_lock ulock{unit_mutex};
+    alive_flag->store(false, std::memory_order_release);
+    void* int_obs = nullptr;
+    void* rt_obs = nullptr;
+    {
+        std::scoped_lock ulock{unit_mutex};
+        int_obs = interruption_observer;
+        interruption_observer = nullptr;
+        rt_obs = route_observer;
+        route_observer = nullptr;
+    }
     @autoreleasepool {
         NSNotificationCenter* nc = [NSNotificationCenter defaultCenter];
-        if (interruption_observer) {
-            id obs = (__bridge_transfer id)interruption_observer;
-            interruption_observer = nullptr;
+        if (int_obs) {
+            id obs = (__bridge_transfer id)int_obs;
             [nc removeObserver:obs];
         }
-        if (route_observer) {
-            id obs = (__bridge_transfer id)route_observer;
-            route_observer = nullptr;
+        if (rt_obs) {
+            id obs = (__bridge_transfer id)rt_obs;
             [nc removeObserver:obs];
         }
     }
+    std::scoped_lock ulock{unit_mutex};
     if (!audio_unit) return;
     AudioUnit unit = static_cast<AudioUnit>(audio_unit);
     audio_unit = nullptr;

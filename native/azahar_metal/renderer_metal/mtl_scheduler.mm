@@ -164,9 +164,9 @@ double Scheduler::ComputePacedPresentTime(double pace_period_s) noexcept {
         return 0.0;
     }
     const double now = CACurrentMediaTime();
-    constexpr double kTargetLead = 0.016;
-    constexpr double kMinLead = 0.008;
-    constexpr double kMaxLead = 0.024;
+    constexpr double kTargetLead = 0.010;
+    constexpr double kMinLead = 0.002;
+    constexpr double kMaxLead = 0.016;
     if (next_present_time <= 0.0) {
         next_present_time = now + kTargetLead;
     } else {
@@ -257,14 +257,16 @@ std::pair<u64, void*> Scheduler::AllocateInline4(u32 size, u32 align) {
     const u32 q_start = off / quarter_size;
     const u32 q_end = (off + size - 1u) / quarter_size;
     const u32 q_check_begin = (wrapped || inline_cursor4 == 0) ? q_start : std::max(q_start, prev_q + 1u);
+    const u64 cur_tick = CurrentTick();
     for (u32 q = q_check_begin; q <= q_end; ++q) {
         const u64 protect_tick = inline_quarter_ticks4[q];
-        if (protect_tick > 0 && !master_semaphore->IsFree(protect_tick)) {
+        if (protect_tick > 0 && protect_tick < cur_tick && !master_semaphore->IsFree(protect_tick)) {
             master_semaphore->Wait(protect_tick);
+        } else if (protect_tick >= cur_tick && wrapped) {
+            LOG_WARNING(Render, "Metal 4: inline ring wrapped within uncommitted tick {}", cur_tick);
         }
     }
     inline_cursor4 = off + size;
-    const u64 cur_tick = CurrentTick();
     for (u32 q = q_start; q <= q_end; ++q) {
         inline_quarter_ticks4[q] = cur_tick;
     }

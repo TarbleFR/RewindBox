@@ -38,6 +38,7 @@ using TriangleTopology = Pica::PipelineRegs::TriangleTopology;
 using VideoCore::SurfaceType;
 
 constexpr u64 STREAM_BUFFER_SIZE = 8_MiB;
+constexpr u64 INDEX_BUFFER_SIZE = 2_MiB;
 constexpr u64 UNIFORM_BUFFER_SIZE = 4_MiB;
 constexpr u64 LUT_BUFFER_SIZE = 1_MiB;
 
@@ -59,6 +60,7 @@ RasterizerMetal::RasterizerMetal(Memory::MemorySystem& memory_, Pica::PicaCore& 
       runtime{instance_, scheduler_, renderpass_cache_},
       res_cache{memory_, custom_tex_manager, runtime, regs, renderer},
       stream_buffer{instance_, scheduler_, STREAM_BUFFER_SIZE, BufferType::Stream},
+      index_buffer{instance_, scheduler_, INDEX_BUFFER_SIZE, BufferType::Stream},
       uniform_buffer{instance_, scheduler_, UNIFORM_BUFFER_SIZE, BufferType::Stream},
       texture_lf_buffer{instance_, scheduler_, LUT_BUFFER_SIZE, BufferType::Stream},
       texture_rg_buffer{instance_, scheduler_, LUT_BUFFER_SIZE, BufferType::Stream},
@@ -1264,8 +1266,8 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
             const u64 out_count_u64 = is_fan ? (static_cast<u64>(num_vertices - 2) * 3ULL)
                                              : static_cast<u64>(num_vertices);
             const u64 idx_bytes_u64 = out_count_u64 * sizeof(u16);
-            if (idx_bytes_u64 == 0 || idx_bytes_u64 > STREAM_BUFFER_SIZE) {
-                LOG_WARNING(Render, "Metal: index buffer {} bytes exceeds StreamBuffer capacity",
+            if (idx_bytes_u64 == 0 || idx_bytes_u64 > INDEX_BUFFER_SIZE) {
+                LOG_WARNING(Render, "Metal: index buffer {} bytes exceeds index StreamBuffer capacity",
                             idx_bytes_u64);
                 vertex_batch.clear();
                 return true;
@@ -1303,7 +1305,7 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
 
             const u32 out_count = static_cast<u32>(out_count_u64);
             const u32 idx_bytes = static_cast<u32>(idx_bytes_u64);
-            auto [ptr, idx_offset, _] = stream_buffer.Map(idx_bytes, 4);
+            auto [ptr, idx_offset, _] = index_buffer.Map(idx_bytes, 4);
             if (!ptr) {
                 vertex_batch.clear();
                 return true;
@@ -1321,7 +1323,7 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
                     dst[i] = read_idx(i);
                 }
             }
-            stream_buffer.Commit(idx_bytes);
+            index_buffer.Commit(idx_bytes);
             hw_index_count = out_count;
             hw_index_offset = idx_offset;
             hw_use_indices = true;
@@ -1451,6 +1453,7 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
             const MTLPrimitiveType mtl_topo =
                 PicaToMTL::PrimitiveTopology(regs.pipeline.triangle_topology.Value());
             id<MTLBuffer> sbuf = stream_buffer.Handle();
+            id<MTLBuffer> ibuf = hw_use_indices ? index_buffer.Handle() : nil;
             if (is_m4) {
 #if RB_HAS_METAL4_SDK
                 if (@available(iOS 26.0, *)) {
@@ -1461,15 +1464,15 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
                         [vs_tbl setAddress:(s_gpu + binding_offsets[i])
                                    atIndex:(VERTEX_BUFFER_BASE_SLOT + i)];
                     }
-                    if (hw_use_indices) {
+                    if (hw_use_indices && ibuf) {
                         [enc4 drawIndexedPrimitives:mtl_topo
                                          indexCount:hw_index_count
                                           indexType:MTLIndexTypeUInt16
-                                        indexBuffer:(s_gpu + hw_index_offset)
+                                        indexBuffer:(ibuf.gpuAddress + hw_index_offset)
                                   indexBufferLength:(static_cast<NSUInteger>(hw_index_count) *
                                                      sizeof(u16))
                                       instanceCount:1];
-                    } else {
+                    } else if (!hw_use_indices) {
                         [enc4 drawPrimitives:mtl_topo
                                  vertexStart:0
                                  vertexCount:num_vertices
@@ -1483,13 +1486,13 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
                                   offset:binding_offsets[i]
                                  atIndex:VERTEX_BUFFER_BASE_SLOT + i];
                 }
-                if (hw_use_indices) {
+                if (hw_use_indices && ibuf) {
                     [enc drawIndexedPrimitives:mtl_topo
                                     indexCount:hw_index_count
                                      indexType:MTLIndexTypeUInt16
-                                   indexBuffer:sbuf
+                                   indexBuffer:ibuf
                              indexBufferOffset:hw_index_offset];
-                } else {
+                } else if (!hw_use_indices) {
                     [enc drawPrimitives:mtl_topo vertexStart:0 vertexCount:num_vertices];
                 }
             }
@@ -1712,6 +1715,7 @@ bool RasterizerMetal::AccelerateDisplay(const Pica::FramebufferConfig& config,
                        withBytes:px.data()
                      bytesPerRow:4u];
             screen_info.texcoords = Common::Rectangle<f32>{0.0f, 0.0f, 1.0f, 1.0f};
+            screen_info.active_pin.reset();
             screen_info.display_texture = solid;
             return true;
         }
@@ -1726,6 +1730,7 @@ bool RasterizerMetal::AccelerateDisplay(const Pica::FramebufferConfig& config,
         static_cast<f32>(src_rect.top) / static_cast<f32>(sh),
         static_cast<f32>(src_rect.right) / static_cast<f32>(sw),
     };
+    screen_info.active_pin.reset();
     screen_info.display_texture = src.SampleView();
     return screen_info.display_texture != nil;
 }

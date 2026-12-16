@@ -102,6 +102,7 @@ private:
     PipelineInfo pipeline_info{};
 
     StreamBuffer stream_buffer;
+    StreamBuffer index_buffer;
     StreamBuffer uniform_buffer;
     StreamBuffer texture_lf_buffer;
     StreamBuffer texture_rg_buffer;

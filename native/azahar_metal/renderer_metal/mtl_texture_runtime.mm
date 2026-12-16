@@ -799,31 +799,29 @@ void TextureRuntime::TrimIdleResources(u64 frame_number) {
                     const bool unpinned = !slot.pin || slot.pin.use_count() == 1;
                     const bool gpu_done = IsPinGpuDone(slot.pin, free_tick);
                     id<MTLTexture> tex = slot.handle.Texture();
-                    if (unpinned && gpu_done && (!tex || !renderpass_cache.UsesTexture(tex))) {
-                        if (tex) {
-                            RetireTexture(tex);
-                        }
-                        slot.pin.reset();
-                        s->ring_slots.erase(s->ring_slots.begin() + static_cast<std::ptrdiff_t>(i));
-                    }
+                if (unpinned && gpu_done && (!tex || !renderpass_cache.UsesTexture(tex))) {
+                    RetireHandle(slot.handle);
+                    slot.pin.reset();
+                    s->ring_slots.erase(s->ring_slots.begin() + static_cast<std::ptrdiff_t>(i));
                 }
             }
-            if (id<MTLTexture> copy_tex = s->handles[Type::Copy].Texture()) {
-                if (frame_number >= s->copy_handle_last_used_frame + copy_idle_frames &&
-                    !renderpass_cache.UsesTexture(copy_tex)) {
-                    RetireTexture(copy_tex);
-                    s->handles[Type::Copy].Destroy();
+        }
+        if (id<MTLTexture> copy_tex = s->handles[Type::Copy].Texture()) {
+            if (frame_number >= s->copy_handle_last_used_frame + copy_idle_frames &&
+                !renderpass_cache.UsesTexture(copy_tex)) {
+                RetireHandle(s->handles[Type::Copy]);
+                s->handles[Type::Copy].Destroy();
+            }
+        }
+        if (s->current == Type::Scaled) {
+            if (id<MTLTexture> base_tex = s->handles[Type::Base].Texture()) {
+                if (frame_number >= s->base_handle_last_used_frame + base_idle_frames &&
+                    !renderpass_cache.UsesTexture(base_tex)) {
+                    RetireHandle(s->handles[Type::Base]);
+                    s->handles[Type::Base].Destroy();
                 }
             }
-            if (s->current == Type::Scaled) {
-                if (id<MTLTexture> base_tex = s->handles[Type::Base].Texture()) {
-                    if (frame_number >= s->base_handle_last_used_frame + base_idle_frames &&
-                        !renderpass_cache.UsesTexture(base_tex)) {
-                        RetireTexture(base_tex);
-                        s->handles[Type::Base].Destroy();
-                    }
-                }
-            }
+        }
         }
     }
 }
@@ -860,6 +858,18 @@ void TextureRuntime::RetireTexture(id<MTLTexture> tex) {
     const u64 retire_tick = scheduler.HasActiveCommandBuffer() ? scheduler.CurrentTick()
                                                                : scheduler.LastSubmittedTick();
     retired_textures.push_back(RetiredTexture{retire_tick, tex});
+}
+
+void TextureRuntime::RetireHandle(Handle& handle, id<MTLTexture> skip_tex) {
+    if (handle.texture && (!skip_tex || handle.texture != skip_tex)) {
+        RetireTexture(handle.texture);
+    }
+    if (handle.stencil_view) {
+        RetireTexture(handle.stencil_view);
+    }
+    if (handle.storage_view) {
+        RetireTexture(handle.storage_view);
+    }
 }
 
 void TextureRuntime::ReleaseRetired() {
@@ -1672,12 +1682,7 @@ Surface::~Surface() {
     }
     DetachAllPins();
     for (auto& h : handles) {
-        if (id<MTLTexture> tex = h.Texture()) {
-            if (pinned_current_tex && tex == pinned_current_tex) {
-                continue;
-            }
-            runtime.RetireTexture(tex);
-        }
+        runtime.RetireHandle(h, pinned_current_tex);
     }
 }
 
@@ -1691,8 +1696,8 @@ void Surface::DetachAllPins() noexcept {
     for (auto& slot : ring_slots) {
         if (slot.pin && slot.pin.use_count() > 1) {
             slot.pin->detached = true;
-        } else if (id<MTLTexture> tex = slot.handle.Texture()) {
-            runtime.RetireTexture(tex);
+        } else {
+            runtime.RetireHandle(slot.handle);
         }
     }
     ring_slots.clear();
@@ -1839,9 +1844,7 @@ void Surface::RotateSlot() {
                     (free_tick > extra.pin->last_read_tick &&
                      free_tick - extra.pin->last_read_tick > IdleRetireTicks);
                 if (unpinned && gpu_done && idle_long) {
-                    if (id<MTLTexture> tex = extra.handle.Texture()) {
-                        runtime.RetireTexture(tex);
-                    }
+                    runtime.RetireHandle(extra.handle);
                     extra.pin.reset();
                     ring_slots.erase(ring_slots.begin() + static_cast<std::ptrdiff_t>(i));
                     if (i < reused_idx) {
@@ -1881,8 +1884,8 @@ void Surface::RotateSlot() {
     } else {
         if (current_pin && current_pin.use_count() > 1) {
             current_pin->detached = true;
-        } else if (id<MTLTexture> old_tex = handles[current].Texture()) {
-            runtime.RetireTexture(old_tex);
+        } else {
+            runtime.RetireHandle(handles[current]);
         }
         current_pin.reset();
     }
@@ -1976,7 +1979,7 @@ bool Surface::TryPromoteToMemoryless() {
         return false;
     }
     if (old) {
-        runtime.RetireTexture(old);
+        runtime.RetireHandle(handles[Type::Scaled]);
     }
     handles[Type::Scaled] = std::move(fresh);
     is_memoryless = true;
@@ -1998,9 +2001,7 @@ void Surface::EnsureMaterialized() {
         if (HasStencilFormat(format)) {
             usage |= MTLTextureUsagePixelFormatView;
         }
-        if (id<MTLTexture> old = handles[Type::Scaled].Texture()) {
-            runtime.RetireTexture(old);
-        }
+        runtime.RetireHandle(handles[Type::Scaled]);
         handles[Type::Scaled].Create(GetScaledWidth(), GetScaledHeight(), levels, texture_type,
                                      format, 1, usage, MTLStorageModePrivate);
         is_memoryless = false;
@@ -2101,7 +2102,7 @@ bool Surface::EnsureShaderStorage(bool preserve_contents) {
         const u32 hh = h.height;
         const u32 lvls = h.levels;
         runtime.renderpass_cache.EndRendering();
-        runtime.RetireTexture(old_tex);
+        runtime.RetireHandle(h);
         h.Create(w, hh, lvls, texture_type, traits.native, 1, usage, MTLStorageModePrivate);
         id<MTLTexture> new_tex = h.Texture();
         if (copy_old && new_tex) {
@@ -2222,9 +2223,7 @@ id<MTLTexture> Surface::CopyImageView() noexcept {
 
     if (!handles[Type::Copy] || handles[Type::Copy].width != src.width ||
         handles[Type::Copy].height != src.height) {
-        if (id<MTLTexture> old = handles[Type::Copy].Texture()) {
-            runtime.RetireTexture(old);
-        }
+        runtime.RetireHandle(handles[Type::Copy]);
         handles[Type::Copy].Create(static_cast<u32>(src.width), static_cast<u32>(src.height),
                                    static_cast<u32>(src.mipmapLevelCount), texture_type,
                                    src.pixelFormat, 1,
@@ -2890,9 +2889,24 @@ void Surface::ScaleUp(u32 new_scale, u8) {
         usage |= MTLTextureUsagePixelFormatView;
     }
 
-    if (id<MTLTexture> old = handles[Type::Scaled].Texture()) {
-        runtime.RetireTexture(old);
+    const bool was_memoryless = is_memoryless;
+    bool preserve_scaled = false;
+    if (old_scale > 1 && handles[Type::Scaled].Texture() != nil && !has_pending_clear &&
+        !was_memoryless) {
+        EnsureBaseHandle();
+        const VideoCore::TextureBlit down_blit{
+            .src_level = 0,
+            .dst_level = 0,
+            .src_layer = 0,
+            .dst_layer = 0,
+            .src_rect = {0, height * old_scale, width * old_scale, 0},
+            .dst_rect = {0, height, width, 0},
+        };
+        BlitScale(down_blit, false);
+        preserve_scaled = true;
     }
+
+    runtime.RetireHandle(handles[Type::Scaled]);
     handles[Type::Scaled].Create(GetScaledWidth(), GetScaledHeight(), levels, texture_type, format,
                                  1, usage, MTLStorageModePrivate);
     is_memoryless = false;
@@ -2906,7 +2920,7 @@ void Surface::ScaleUp(u32 new_scale, u8) {
         .src_rect = {0, height, width, 0},
         .dst_rect = {0, GetScaledHeight(), GetScaledWidth(), 0},
     };
-    if (old_scale == 1) {
+    if (old_scale == 1 || preserve_scaled) {
         BlitScale(blit_info, true);
     }
     current = Type::Scaled;

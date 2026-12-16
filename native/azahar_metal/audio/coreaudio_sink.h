@@ -8,6 +8,7 @@
 #include <atomic>
 #include <cstddef>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -44,6 +45,7 @@ private:
     void* interruption_observer{nullptr};
     void* route_observer{nullptr};
     bool unit_running{false};
+    std::shared_ptr<std::atomic<bool>> alive_flag{std::make_shared<std::atomic<bool>>(true)};
 };
 
 std::vector<std::string> ListCoreAudioSinkDevices();

@@ -337,7 +337,7 @@ void RendererMetal::ConfigureFramebufferTexture(TextureInfo& texture,
         // CPU replaceRegion / GPU Present read hazards!
         for (auto& slot : texture.textures) {
             if (slot) {
-                instance.UnregisterAllocation(slot);
+                rasterizer.Runtime().RetireTexture(slot);
             }
             slot = [dev newTextureWithDescriptor:desc];
             instance.RegisterAllocation(slot);

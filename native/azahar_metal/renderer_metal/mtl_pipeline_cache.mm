@@ -124,7 +124,7 @@ constexpr MTLBlendFactor SanitizeDestBlendFactor(MTLBlendFactor f) noexcept {
 }
 
 constexpr u32 kManifestMagic = 0x504D4252u; // "RBMP"
-constexpr u32 kManifestVersion = 9u;
+constexpr u32 kManifestVersion = 10u;
 constexpr u32 kMaxManifestVs = 4096u;
 constexpr u32 kMaxManifestFs = 8192u;
 constexpr u32 kMaxManifestPso = 16384u;
@@ -486,8 +486,8 @@ PipelineCache::~PipelineCache() {
     SaveBinaryArchive();
     ClearMemoryCaches();
     @autoreleasepool {
-        std::unique_lock lk{archive_mutex};
         std::unique_lock clk{serializer4_mutex};
+        std::unique_lock lk{archive_mutex};
         read_archives4.clear();
         compiler4_capturing = nil;
         compiler4_twin = nil;
@@ -512,7 +512,7 @@ std::string PipelineCache::GetArchivePath() const {
     }
     const NSOperatingSystemVersion os_ver = [[NSProcessInfo processInfo] operatingSystemVersion];
     if (instance.IsMetal4Active()) {
-        return fmt::format("{}/{:016X}_{}_ios{}_{}_msl4_v3.mtl4archive", cache_dir, program_id,
+        return fmt::format("{}/{:016X}_{}_ios{}_{}_msl4_v4.mtl4archive", cache_dir, program_id,
                            instance.GetGPUFamilyName(), static_cast<long>(os_ver.majorVersion),
                            static_cast<long>(os_ver.minorVersion));
     }
@@ -571,8 +571,8 @@ void PipelineCache::OpenBinaryArchive() {
     archive_worker.WaitForRequests();
     stop_prewarm.store(false, std::memory_order_release);
     std::scoped_lock c4_lk{compile4_mutex};
-    std::unique_lock lk{archive_mutex};
     std::unique_lock clk{serializer4_mutex};
+    std::unique_lock lk{archive_mutex};
     @autoreleasepool {
         id<MTLDevice> dev = instance.GetDevice();
         if (!dev) return;
@@ -585,7 +585,7 @@ void PipelineCache::OpenBinaryArchive() {
             if (@available(iOS 26.0, *)) {
                 const NSOperatingSystemVersion os_ver =
                     [[NSProcessInfo processInfo] operatingSystemVersion];
-                for (u32 legacy_ver : {1u, 2u}) {
+                for (u32 legacy_ver : {1u, 2u, 3u}) {
                     const std::string legacy_path = fmt::format(
                         "{}/{:016X}_{}_ios{}_{}_msl4_v{}.mtl4archive", cache_dir, program_id,
                         instance.GetGPUFamilyName(), static_cast<long>(os_ver.majorVersion),
@@ -2236,7 +2236,16 @@ MTLVertexDescriptor* PipelineCache::MakeVertexDescriptor(const VertexLayout& lay
                 vd.attributes[loc].offset = 0;
                 vd.attributes[loc].format =
                     (first_stride >= 16u) ? MTLVertexFormatFloat4 : MTLVertexFormatFloat;
-                binding_used[first_b_idx] = true;
+            }
+        }
+    }
+    binding_used.fill(false);
+    for (u32 loc = 0; loc < MAX_VERTEX_ATTRIBUTES; ++loc) {
+        if (vd.attributes[loc].format != MTLVertexFormatInvalid) {
+            const NSUInteger slot = vd.attributes[loc].bufferIndex;
+            if (slot >= VERTEX_BUFFER_BASE_SLOT &&
+                slot < VERTEX_BUFFER_BASE_SLOT + MAX_VERTEX_BINDINGS) {
+                binding_used[slot - VERTEX_BUFFER_BASE_SLOT] = true;
             }
         }
     }
@@ -2625,6 +2634,14 @@ id<MTLRenderPipelineState> PipelineCache::BuildRenderPipeline4(
 
             id<MTLRenderPipelineState> pso = nil;
             bool captured_new = false;
+            bool missed_archive = false;
+            if (is_async) {
+                for (u32 s = 0;
+                     s < 8u && high_prio_compile4_waiters.load(std::memory_order_acquire) > 0;
+                     ++s) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+            }
             {
                 // Serialize cold Metal 4 LLVM/AGX PSO compilations outside archive lookups so
                 // concurrent workers never spike process LLVM heap or contend inside
@@ -2720,7 +2737,7 @@ id<MTLRenderPipelineState> PipelineCache::BuildRenderPipeline4(
                 }
                 const bool fast_archive_hit =
                     already_archived && topts != nil && elapsed_us < 3000;
-                const bool missed_archive =
+                missed_archive =
                     already_archived && topts != nil && elapsed_us >= 5000 && pipeline_key != 0;
                 if (fast_archive_hit) {
                     instance.Metrics().binary_archive_hits.fetch_add(1, std::memory_order_relaxed);
@@ -2734,18 +2751,18 @@ id<MTLRenderPipelineState> PipelineCache::BuildRenderPipeline4(
                     archive_dirty_count.fetch_add(1, std::memory_order_relaxed);
                     captured_new = true;
                 }
-                if (missed_archive) {
-                    std::unique_lock alk{archive_mutex, std::defer_lock};
-                    if (is_async ? (alk.lock(), true) : alk.try_lock()) {
-                        archived_pso_keys.erase(pipeline_key);
-                    }
-                    std::unique_lock mlk{manifest_mutex, std::defer_lock};
-                    if (is_async ? (mlk.lock(), true) : mlk.try_lock()) {
-                        if (auto it = manifest_psos.find(pipeline_key);
-                            it != manifest_psos.end() && it->second.in_archive) {
-                            it->second.in_archive = false;
-                            manifest_dirty.store(true, std::memory_order_release);
-                        }
+            }
+            if (missed_archive) {
+                std::unique_lock alk{archive_mutex, std::defer_lock};
+                if (is_async ? (alk.lock(), true) : alk.try_lock()) {
+                    archived_pso_keys.erase(pipeline_key);
+                }
+                std::unique_lock mlk{manifest_mutex, std::defer_lock};
+                if (is_async ? (mlk.lock(), true) : mlk.try_lock()) {
+                    if (auto it = manifest_psos.find(pipeline_key);
+                        it != manifest_psos.end() && it->second.in_archive) {
+                        it->second.in_archive = false;
+                        manifest_dirty.store(true, std::memory_order_release);
                     }
                 }
             }
