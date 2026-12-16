@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "035128b8aaf5110a4f7124f50afeab72c1006ed7",
-  "run": 49846327359,
-  "job": 153593212690,
+  "source": "07f08763941431e61980e9b2c8df3ae748f1b432",
+  "run": 49914276520,
+  "job": 153835613059,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 17024348021,
-  "name": "MeloNX-engine-035128b8aaf5110a4f7124f50afeab72c1006ed7",
-  "bytes": 105157569,
-  "sha256": "f81091a36073976fa85c0ed771cad2c787ce2d2da16b21033ec31a3d0c527dcb",
-  "expiresAt": "2027-03-16T16:28:01Z",
+  "artifact": 17052703404,
+  "name": "MeloNX-engine-07f08763941431e61980e9b2c8df3ae748f1b432",
+  "bytes": 105168106,
+  "sha256": "4d2d6ffcdcf09775765ab5dab86e9c919e4c16c5eb7b936619193c912f653ce6",
+  "expiresAt": "2027-03-16T21:53:46Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "37f5f2131fcf0860a31f8ff78f2dfdf0cfce7bffdf9ca4a9c78d0bcaf5887541",
-      "bytes": 42595736
+      "sha256": "f9d125432dc4c566f0e30085eef0154a7f45e00282cb2fe5ed14a46392f805df",
+      "bytes": 42612128
     },
     "iossimulator-arm64": {
-      "sha256": "6b3069401f69f685e2d42c7b67f65fb37c887d91d3e76bf7bfac08ef54702426",
-      "bytes": 42944808
+      "sha256": "60cd5bc49eb52fa8af010bab0be0c26223181c36f1f9829aa61a455431f70116",
+      "bytes": 42944824
     }
   },
   "identities": {
-    "ios-arm64": "853da6cc7297677075a96a5f44e26b1b5cb48162c1850776c83e4c3bd20944f3",
-    "iossimulator-arm64": "57741399f51b284d3427ff23e1cddd1cc9f4a2481b4a6da828a837ce0becbc74"
+    "ios-arm64": "7c368b9cf394c761442d9bfdca2abf75ff9a5de3da13d4bd921c8c2a56ee38d2",
+    "iossimulator-arm64": "f4666571edb48a3496c35b24947cafaa2ef358e41fa2b4c25a0ecada96966bd8"
   },
-  "contractSha256": "3bec663a375deba13a7e4db60587a27d5839fe66674196a9a674bb1f8d8febef",
-  "resultSha256": "b2aba7044954de9fc70b46bb00ea78b7534e5618da10c1c62f84738bdf83a834",
-  "packagedFingerprint": "07c0b1cb362a45c706090cdd4cd5c5b14838099c5fadb11366a7ac2aa3854cae",
+  "contractSha256": "90ddfa5163abf2da6c0e19e77bf6b0630ef9b3051ec0f455d0a2524d1cf8225b",
+  "resultSha256": "f286f4927afb56137a842810d6f717b6e294a1042b63abd2738c2421e43ba665",
+  "packagedFingerprint": "14a7524b1ba2a0ab41e23d021d3a7405e71883d617e3597f620109dd652ad600",
   "replaces": {
-    "source": "5444c6c4f02dec9a3daa1a8e073a9f1afa953e8b",
-    "run": 49824200470,
-    "artifact": 17013701854,
-    "packagedFingerprint": "42478c3bda79a752d217d0f647efe5a496b664c849901a6715de65e957c42ca7",
-    "reason": "Direct fix for 5/5 IPA 939 SIGSEGV crash at IOGPU completion callback in rbx_metal_present.mm (035128b8a): extracted AttachPresentCompletedHandler out of C++ [&] lambda so addCompletedHandler ObjC block captures by-value parameters (semOwnedByHandler, frameSem, state, cmdSeq, signalVal) instead of a dangling stack lambda pointer. Checked: melonx_metal_rhi_contract_test (88 C-ABI, MoltenVK default & fallback intact), melonx_adapter_control_order_test (241), melonx_dma_core_contract_test (609), official guard, MeloNX Metal RHI checks (run 49846327098, 6m31s, macOS Apple GPU probe Sections 1-34 PASS), MeloNX embedded engine (run 49846327359, 18m0s, NativeAOT + ABI + 2 ARM64 simulator sessions). Not delivered in an IPA and not measured on physical iPhone."
+    "source": "035128b8aaf5110a4f7124f50afeab72c1006ed7",
+    "run": 49846327359,
+    "artifact": 17024348021,
+    "packagedFingerprint": "07c0b1cb362a45c706090cdd4cd5c5b14838099c5fadb11366a7ac2aa3854cae",
+    "reason": "Isolated LiveDebug V3 trial 11eb4302d36eb91b2abd851d1f335f3c (axis metal_views, Segment 38 IPA 940): replaced O(N_tbo*16) DeleteBuffer scan + _textureBuffers.Keys snapshot allocations with O(1) reverse index _tboByBuffer (+ bounded HashSet pool) in MetalRenderer.cs and MetalTexture.cs. Checked: melonx_metal_rhi_contract_test (88 C-ABI, MoltenVK default & fallback intact), melonx_adapter_control_order_test (241), melonx_dma_core_contract_test (609), official guard, MeloNX Metal RHI checks (run 49914276551, 5m17s, macOS Apple GPU probe PASS), MeloNX embedded engine (run 49914276520, 15m14s, NativeAOT + ABI + 2 ARM64 simulator sessions). Not delivered in an IPA and not measured on physical iPhone."
   }
 }
