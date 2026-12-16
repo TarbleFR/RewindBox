@@ -1,0 +1,117 @@
+name: Unified Catalogues Auto-Sync
+on:
+  schedule:
+    - cron: '0 4 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Dry run (check upstream without committing)
+        type: boolean
+        default: false
+      only:
+        description: Optional comma-separated catalogues (skins,textures,enhancements,s2arm_pso)
+        type: string
+        default: ''
+  push:
+    branches:
+      - Claude
+    paths:
+      - lib/services/catalogue_update_service.dart
+      - lib/l10n/catalogue_update_locale.dart
+      - lib/services/enhancements/enhancement_catalog.dart
+      - lib/services/libretro_skin_catalogs.dart
+      - lib/services/s2arm_pso_catalog_service.dart
+      - packages/neo_cheat_catalog/**
+      - packages/neo_texture_catalog/**
+      - packages/neo_shader_kit/**
+      - tools/catalogues/**
+      - test/catalogue_update_service_test.dart
+      - test/catalogues_auto_sync_test.py
+      - .github/workflows/catalogues-auto-sync.yml
+
+permissions:
+  contents: write
+
+concurrency:
+  group: catalogues-auto-sync-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  checks:
+    name: Validate auto-sync tools and in-app updater
+    if: ${{ github.repository == 'TarbleFR/RewindBox' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install Python YAML parser
+        run: python3 -m pip install --disable-pip-version-check PyYAML==6.0.3
+      - name: Run auto-sync and official guard checks
+        run: |
+          python3 test/catalogues_auto_sync_test.py
+          python3 .github/ipa-protection/check_official_guard.py
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.2'
+          channel: stable
+          cache: true
+      - name: Resolve Flutter dependencies
+        run: flutter pub get --enforce-lockfile
+      - name: Analyze Dart catalogue auto-update services
+        run: >
+          flutter analyze --no-fatal-infos
+          lib/services/catalogue_update_service.dart
+          lib/l10n/catalogue_update_locale.dart
+          lib/services/enhancements/enhancement_catalog.dart
+          lib/services/libretro_skin_catalogs.dart
+          lib/services/s2arm_pso_catalog_service.dart
+          packages/neo_cheat_catalog/lib/neo_cheat_catalog.dart
+          packages/neo_texture_catalog/lib/neo_texture_catalog.dart
+          packages/neo_shader_kit/lib/neo_shader_kit.dart
+          test/catalogue_update_service_test.dart
+      - name: Run Dart catalogue update tests
+        run: >
+          flutter test
+          test/catalogue_update_service_test.dart
+          test/enhancement_catalog_test.dart
+          test/libretro_skin_catalogs_test.dart
+
+  sync:
+    name: Sync upstream unified catalogues on Claude
+    if: ${{ github.repository == 'TarbleFR/RewindBox' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+    needs: [checks]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: Claude
+          fetch-depth: 0
+      - name: Install Python YAML parser
+        run: python3 -m pip install --disable-pip-version-check PyYAML==6.0.3
+      - name: Sync moved unified catalogues
+        run: |
+          ARGS=""
+          if [ "${{ inputs.dry_run }}" = "true" ]; then ARGS="$ARGS --dry-run"; fi
+          if [ -n "${{ inputs.only }}" ]; then ARGS="$ARGS --only ${{ inputs.only }}"; fi
+          python3 tools/catalogues/auto_sync.py $ARGS
+          python3 tools/catalogues/report.py
+      - name: Commit and push updated catalogues
+        if: ${{ inputs.dry_run != true }}
+        run: |
+          if [ -z "$(git status --porcelain -- assets/data native/enhancements/catalogue native/textures/catalogue native/s2arm/pso_catalog packages/neo_texture_catalog/ios/Resources tools/build_skin_overlay_catalog.py tools/enhancements/build_enhancement_catalog.py tools/textures)" ]; then
+            echo "No unified catalogue changes to publish."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- assets/data native/enhancements/catalogue native/textures/catalogue native/s2arm/pso_catalog packages/neo_texture_catalog/ios/Resources tools/build_skin_overlay_catalog.py tools/enhancements/build_enhancement_catalog.py tools/textures
+          git commit -m "chore(catalogues): auto-sync unified catalogues [skip ci]"
+          git pull --rebase origin Claude
+          git push origin Claude

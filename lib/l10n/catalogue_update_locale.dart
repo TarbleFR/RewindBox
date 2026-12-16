@@ -1,70 +1,113 @@
 import 'package:flutter/widgets.dart';
 import 'package:flutter_localization/flutter_localization.dart';
 
-/// Localized labels of the bell notification announcing newer catalogues.
-///
-/// The places named in the messages are the app's own labels: Settings >
-/// Tools > "Cheats & Enhancements catalogue" ([EnhancementsLocale.toolTitle],
-/// whose page has "Check for catalogue updates"), and a game's "HD textures"
-/// page, whose catalogue row is "Download the HD catalogues" (labels.json of
-/// neo_texture_catalog).
+/// Localized labels of the bell notification announcing automatic catalogue updates.
 abstract final class CatalogueUpdateLocale {
   static const Map<String, String> _titles = {
-    'de': 'Neue Kataloge verfügbar',
-    'en': 'New catalogues available',
-    'es': 'Nuevos catálogos disponibles',
-    'fr': 'Nouveaux catalogues disponibles',
-    'id': 'Katalog baru tersedia',
-    'it': 'Nuovi cataloghi disponibili',
-    'ja': '新しいカタログがあります',
-    'ko': '새 카탈로그를 사용할 수 있습니다',
-    'pt': 'Novos catálogos disponíveis',
-    'ru': 'Доступны новые каталоги',
-    'zh': '有新的目录可用',
-    'zh_Hant': '有新的目錄可用',
+    'de': 'Kataloge aktualisiert',
+    'en': 'Catalogues updated',
+    'es': 'Catálogos actualizados',
+    'fr': 'Catalogues mis à jour',
+    'id': 'Katalog diperbarui',
+    'it': 'Cataloghi aggiornati',
+    'ja': 'カタログを更新しました',
+    'ko': '카탈로그가 업데이트되었습니다',
+    'pt': 'Catálogos atualizados',
+    'ru': 'Каталоги обновлены',
+    'zh': '目录已更新',
+    'zh_Hant': '目錄已更新',
   };
 
   /// `{added}` is replaced by [_entriesAdded] when the count grew, else by nothing.
   static const Map<String, String> _enhancements = {
-    'de':
-        'Katalog Cheats & Verbesserungen{added}: Einstellungen > Werkzeuge.',
-    'en': 'Cheats & Enhancements catalogue{added}: Settings > Tools.',
-    'es': 'Catálogo de trucos y mejoras{added}: Ajustes > Herramientas.',
-    'fr': 'Catalogue Cheats & Enhancements{added} : Paramètres > Outils.',
-    'id': 'Katalog Cheat & Peningkatan{added}: Pengaturan > Alat.',
-    'it':
-        'Catalogo trucchi e miglioramenti{added}: Impostazioni > Strumenti.',
-    'ja': 'チート＆拡張カタログ{added}：設定 > ツール。',
-    'ko': '치트 및 향상 카탈로그{added}: 설정 > 도구.',
-    'pt':
-        'Catálogo de cheats e melhorias{added}: Configurações > Ferramentas.',
-    'ru': 'Каталог читов и улучшений{added}: Настройки > Инструменты.',
-    'zh': '金手指与增强目录{added}：设置 > 工具。',
-    'zh_Hant': '金手指與增強目錄{added}：設定 > 工具。',
+    'de': 'Katalog Cheats & Verbesserungen{added}.',
+    'en': 'Cheats & Enhancements{added}.',
+    'es': 'Catálogo de trucos y mejoras{added}.',
+    'fr': 'Cheats & Enhancements{added}.',
+    'id': 'Cheat & Peningkatan{added}.',
+    'it': 'Trucchi e miglioramenti{added}.',
+    'ja': 'チート＆拡張{added}。',
+    'ko': '치트 및 향상{added}.',
+    'pt': 'Cheats e melhorias{added}.',
+    'ru': 'Читы и улучшения{added}.',
+    'zh': '金手指与增强{added}。',
+    'zh_Hant': '金手指與增強{added}。',
   };
 
   /// `{added}` is replaced by [_packsAdded] when the count grew, else by nothing.
   static const Map<String, String> _textures = {
-    'de':
-        'HD-Texturen{added}: Seite HD-Texturen eines Spiels, „HD-Kataloge herunterladen“.',
-    'en':
-        'HD textures{added}: a game\'s HD textures page, "Download the HD catalogues".',
-    'es':
-        'Texturas HD{added}: página Texturas HD de un juego, «Descargar los catálogos HD».',
-    'fr':
-        'Textures HD{added} : page Textures HD d’un jeu, « Télécharger les catalogues HD ».',
-    'id':
-        'Tekstur HD{added}: halaman Tekstur HD sebuah game, "Unduh katalog HD".',
-    'it':
-        'Texture HD{added}: pagina Texture HD di un gioco, «Scarica i cataloghi HD».',
-    'ja': 'HDテクスチャ{added}：ゲームのHDテクスチャページ「HDカタログをダウンロード」。',
-    'ko': 'HD 텍스처{added}: 게임의 HD 텍스처 페이지, "HD 카탈로그 다운로드".',
-    'pt':
-        'Texturas HD{added}: página Texturas HD de um jogo, "Baixar os catálogos HD".',
-    'ru':
-        'HD-текстуры{added}: страница HD-текстур игры, «Загрузить HD-каталоги».',
-    'zh': '高清纹理{added}：游戏的高清纹理页面，“下载高清目录”。',
-    'zh_Hant': '高畫質材質{added}：遊戲的高畫質材質頁面，「下載高畫質目錄」。',
+    'de': 'HD-Texturen{added}.',
+    'en': 'HD textures{added}.',
+    'es': 'Texturas HD{added}.',
+    'fr': 'Textures HD{added}.',
+    'id': 'Tekstur HD{added}.',
+    'it': 'Texture HD{added}.',
+    'ja': 'HDテクスチャ{added}。',
+    'ko': 'HD 텍스처{added}.',
+    'pt': 'Texturas HD{added}.',
+    'ru': 'HD-текстуры{added}.',
+    'zh': '高清纹理{added}。',
+    'zh_Hant': '高畫質材質{added}。',
+  };
+
+  static const Map<String, String> _cheats = {
+    'de': 'Vereinheitlichte Cheats{added}.',
+    'en': 'Unified cheats{added}.',
+    'es': 'Trucos unificados{added}.',
+    'fr': 'Cheats unifiés{added}.',
+    'id': 'Cheat terpadu{added}.',
+    'it': 'Trucchi unificati{added}.',
+    'ja': '統合チート{added}。',
+    'ko': '통합 치트{added}.',
+    'pt': 'Cheats unificados{added}.',
+    'ru': 'Единые читы{added}.',
+    'zh': '统一金手指{added}。',
+    'zh_Hant': '統一金手指{added}。',
+  };
+
+  static const Map<String, String> _skins = {
+    'de': 'Skins & Overlays{added}.',
+    'en': 'Skins & overlays{added}.',
+    'es': 'Skins y overlays{added}.',
+    'fr': 'Skins & overlays{added}.',
+    'id': 'Skin & overlay{added}.',
+    'it': 'Skin e overlay{added}.',
+    'ja': 'スキン＆オーバーレイ{added}。',
+    'ko': '스킨 및 오버레이{added}.',
+    'pt': 'Skins e overlays{added}.',
+    'ru': 'Скины и оверлеи{added}.',
+    'zh': '皮肤与叠加层{added}。',
+    'zh_Hant': '外觀與疊加層{added}。',
+  };
+
+  static const Map<String, String> _shaders = {
+    'de': 'Shader{added}.',
+    'en': 'Shaders{added}.',
+    'es': 'Shaders{added}.',
+    'fr': 'Shaders{added}.',
+    'id': 'Shader{added}.',
+    'it': 'Shader{added}.',
+    'ja': 'シェーダー{added}。',
+    'ko': '셰이더{added}.',
+    'pt': 'Shaders{added}.',
+    'ru': 'Шейдеры{added}.',
+    'zh': '着色器{added}。',
+    'zh_Hant': '著色器{added}。',
+  };
+
+  static const Map<String, String> _s2armPso = {
+    'de': 'S2Arm-PSO{added}.',
+    'en': 'S2Arm PSO{added}.',
+    'es': 'PSO S2Arm{added}.',
+    'fr': 'PSO S2Arm{added}.',
+    'id': 'PSO S2Arm{added}.',
+    'it': 'PSO S2Arm{added}.',
+    'ja': 'S2Arm PSO{added}。',
+    'ko': 'S2Arm PSO{added}.',
+    'pt': 'PSO S2Arm{added}.',
+    'ru': 'PSO S2Arm{added}.',
+    'zh': 'S2Arm PSO{added}。',
+    'zh_Hant': 'S2Arm PSO{added}。',
   };
 
   /// `{count}` is replaced by the number of entries added.
@@ -102,14 +145,29 @@ abstract final class CatalogueUpdateLocale {
   /// Notification title, read without a [BuildContext].
   static String title([Locale? locale]) => _lookup(_titles, locale);
 
-  /// Notification body: one sentence per catalogue that has a newer
-  /// publication, with the number of entries it adds when it grew.
-  static String message({int? enhancementsAdded, int? texturesAdded, Locale? locale}) {
+  /// Notification body: one segment per catalogue automatically updated.
+  static String message({
+    int? enhancementsAdded,
+    int? texturesAdded,
+    int? cheatsAdded,
+    int? skinsAdded,
+    int? shadersAdded,
+    int? s2armPsoAdded,
+    Locale? locale,
+  }) {
     final lines = <String>[
       if (enhancementsAdded != null)
         _lookup(_enhancements, locale).replaceAll('{added}', _added(_entriesAdded, enhancementsAdded, locale)),
       if (texturesAdded != null)
         _lookup(_textures, locale).replaceAll('{added}', _added(_packsAdded, texturesAdded, locale)),
+      if (cheatsAdded != null)
+        _lookup(_cheats, locale).replaceAll('{added}', _added(_entriesAdded, cheatsAdded, locale)),
+      if (skinsAdded != null)
+        _lookup(_skins, locale).replaceAll('{added}', _added(_entriesAdded, skinsAdded, locale)),
+      if (shadersAdded != null)
+        _lookup(_shaders, locale).replaceAll('{added}', _added(_entriesAdded, shadersAdded, locale)),
+      if (s2armPsoAdded != null)
+        _lookup(_s2armPso, locale).replaceAll('{added}', _added(_entriesAdded, s2armPsoAdded, locale)),
     ];
     // No space after a full-width full stop (Chinese, Japanese).
     return lines.fold('', (text, line) => text.isEmpty || text.endsWith('。') ? '$text$line' : '$text $line');
@@ -119,7 +177,17 @@ abstract final class CatalogueUpdateLocale {
       count > 0 ? _lookup(unit, locale).replaceAll('{count}', '$count') : '';
 
   /// Every table, for completeness checks.
-  static const List<Map<String, String>> allTables = [_titles, _enhancements, _textures, _entriesAdded, _packsAdded];
+  static const List<Map<String, String>> allTables = [
+    _titles,
+    _enhancements,
+    _textures,
+    _cheats,
+    _skins,
+    _shaders,
+    _s2armPso,
+    _entriesAdded,
+    _packsAdded,
+  ];
 
   static String _lookup(Map<String, String> values, Locale? locale) {
     final current = locale ?? FlutterLocalization.instance.currentLocale;

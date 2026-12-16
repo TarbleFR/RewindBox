@@ -140,6 +140,22 @@ def pins():
         if (f'https://github.com/{repository}', commit) not in seen:
             seen.add((f'https://github.com/{repository}', commit))
             add('cheats', identifier + ':origin', identifier + ' (origin download)', f'https://github.com/{repository}', commit)
+
+    # Skin overlays: the two pinned overlay repositories of build_skin_overlay_catalog.py.
+    skins_src = assignments(ROOT / 'tools/build_skin_overlay_catalog.py', {'SOURCES'})
+    for identifier, source in (skins_src.get('SOURCES') or {}).items():
+        repo, commit = source.get('repository'), source.get('commit')
+        if repo and commit:
+            add('skins', identifier, source.get('name', identifier), f'https://github.com/{repo}', commit)
+
+    # S2Arm PSO catalog: seedds/nxnative pinned commit.
+    pso_index = ROOT / 'assets/data/s2arm_pso_catalog_index.json'
+    if pso_index.exists():
+        pso_data = json.loads(pso_index.read_text(encoding='utf-8'))
+        pso_src = pso_data.get('source') or {}
+        if pso_src.get('commit'):
+            repo = pso_src.get('repo', 'seedds/nxnative')
+            add('s2arm_pso', 'nxnative', repo, f'https://github.com/{repo}', pso_src['commit'])
     return out
 
 
@@ -266,7 +282,7 @@ def delta(pin, head, work):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--only', default='', help='catalogues to list, comma separated: cheats,enhancements,textures,shaders')
+    parser.add_argument('--only', default='', help='catalogues to list, comma separated: cheats,enhancements,textures,shaders,skins,s2arm_pso')
     parser.add_argument('--cache', type=Path, default=DEFAULT_CACHE)
     parser.add_argument('--max-age', type=float, default=20, help='hours an answer is kept before the source is asked again')
     parser.add_argument('--pace', type=float, default=1.0, help='seconds between two requests to one host')

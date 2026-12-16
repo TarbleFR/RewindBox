@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data' show BytesBuilder;
+import 'dart:typed_data' show BytesBuilder, Uint8List;
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
@@ -81,6 +81,9 @@ class _PsoCatalogIndex {
 /// PSO recipe catalogs from seedds/nxnative (MIT). Zero manual setup, offline-safe once cached.
 abstract final class S2ArmPsoCatalogService {
   static const String assetIndexPath = 'assets/data/s2arm_pso_catalog_index.json';
+  static const String publishedIndexUrl =
+      'https://raw.githubusercontent.com/TarbleFR/RewindBox/Claude/assets/data/s2arm_pso_catalog_index.json';
+  static const int maxIndexBytes = 4 * 1024 * 1024;
   static const int maxPackedBytes = 16 * 1024 * 1024;
   static const int maxExpandedBytes = 128 * 1024 * 1024;
   static final RegExp _gidPattern = RegExp(r'^0400[0-9A-F]{12}$');
@@ -95,12 +98,20 @@ abstract final class S2ArmPsoCatalogService {
   static Future<Directory> Function() catalogRootDirectory = _defaultCatalogRoot;
 
   @visibleForTesting
+  static Future<File> Function() cachedIndexFile = _defaultCachedIndexFile;
+
+  @visibleForTesting
   static Future<Uint8List> Function(Uri uri, Duration timeout) httpGet = _defaultHttpGet;
 
   @visibleForTesting
   static void resetForTesting() {
     _indexFuture = null;
     _inflight.clear();
+  }
+
+  static Future<File> _defaultCachedIndexFile() async {
+    final support = await getApplicationSupportDirectory();
+    return File(path.join(support.path, 'RewindBox', 'Catalogues', 's2arm_pso_catalog_index.json'));
   }
 
   static Future<Directory> _defaultCatalogRoot() async {
@@ -161,33 +172,96 @@ abstract final class S2ArmPsoCatalogService {
 
   static Future<_PsoCatalogIndex?> _loadIndex() => _indexFuture ??= _readIndex();
 
+  static _PsoCatalogIndex? _parseIndex(String raw) {
+    final decoded = jsonDecode(raw);
+    if (decoded is! Map || decoded['schema'] != 1) return null;
+    final source = decoded['source'];
+    final baseUrl = decoded['baseUrl'];
+    final fallback = decoded['upstreamFallbackUrl'];
+    final rawGames = decoded['games'];
+    if (baseUrl is! String || !baseUrl.startsWith('https://') || rawGames is! Map) return null;
+    final games = <String, S2ArmPsoCatalogEntry>{};
+    for (final entry in rawGames.entries) {
+      final key = normalizeGid(entry.key.toString());
+      if (key == null) continue;
+      final parsed = S2ArmPsoCatalogEntry.fromJson(key, entry.value);
+      if (parsed != null) games[key] = parsed;
+    }
+    if (games.isEmpty) return null;
+    return _PsoCatalogIndex(
+      commit: source is Map && source['commit'] is String ? source['commit'] as String : '',
+      baseUrl: baseUrl,
+      upstreamFallbackUrl: fallback is String ? fallback : '',
+      games: games,
+    );
+  }
+
   static Future<_PsoCatalogIndex?> _readIndex() async {
+    _PsoCatalogIndex? bundled;
     try {
-      final raw = await loadIndexAsset();
-      final decoded = jsonDecode(raw);
-      if (decoded is! Map || decoded['schema'] != 1) return null;
-      final source = decoded['source'];
-      final baseUrl = decoded['baseUrl'];
-      final fallback = decoded['upstreamFallbackUrl'];
-      final rawGames = decoded['games'];
-      if (baseUrl is! String || rawGames is! Map) return null;
-      final games = <String, S2ArmPsoCatalogEntry>{};
-      for (final entry in rawGames.entries) {
-        final key = normalizeGid(entry.key.toString());
-        if (key == null) continue;
-        final parsed = S2ArmPsoCatalogEntry.fromJson(key, entry.value);
-        if (parsed != null) games[key] = parsed;
-      }
-      return _PsoCatalogIndex(
-        commit: source is Map && source['commit'] is String ? source['commit'] as String : '',
-        baseUrl: baseUrl,
-        upstreamFallbackUrl: fallback is String ? fallback : '',
-        games: games,
-      );
+      bundled = _parseIndex(await loadIndexAsset());
     } catch (error) {
       LoggerService.instance.w('S2Arm PSO catalog: failed to load bundled index: $error');
-      return null;
     }
+    try {
+      final file = await cachedIndexFile();
+      if (await file.exists()) {
+        final len = await file.length();
+        if (len > 0 && len <= maxIndexBytes) {
+          final cached = _parseIndex(await file.readAsString());
+          if (cached != null) {
+            final markerFile = File('${file.path}.bundled');
+            final savedBundled = await markerFile.exists() ? (await markerFile.readAsString()).trim() : '';
+            final bundledChanged = bundled != null && savedBundled.isNotEmpty && savedBundled != bundled.commit;
+            if (!bundledChanged && (bundled == null || cached.games.length >= bundled.games.length)) {
+              return cached;
+            }
+          }
+        }
+      }
+    } catch (error) {
+      LoggerService.instance.w('S2Arm PSO catalog: cached index ignored: $error');
+    }
+    return bundled;
+  }
+
+  /// Active commit and game count of the S2Arm PSO catalog index.
+  static Future<({String commit, int count})?> currentIndexSummary() async {
+    final index = await _loadIndex();
+    if (index == null || index.commit.isEmpty) return null;
+    return (commit: index.commit, count: index.games.length);
+  }
+
+  /// Validates and atomically caches an updated S2Arm PSO catalog index payload.
+  static Future<bool> applyPublishedIndex(Uint8List bytes) async {
+    if (bytes.isEmpty || bytes.length > maxIndexBytes) {
+      throw const FormatException('S2Arm PSO index size out of range');
+    }
+    final parsed = _parseIndex(utf8.decode(bytes));
+    if (parsed == null || parsed.commit.isEmpty) {
+      throw const FormatException('Invalid S2Arm PSO index');
+    }
+    final current = await _loadIndex();
+    if (current != null && current.commit == parsed.commit && current.games.length == parsed.games.length) {
+      return false;
+    }
+    String bundledCommit = '';
+    try {
+      bundledCommit = _parseIndex(await loadIndexAsset())?.commit ?? '';
+    } catch (_) {}
+    final file = await cachedIndexFile();
+    await file.parent.create(recursive: true);
+    if (bundledCommit.isNotEmpty) {
+      final marker = File('${file.path}.bundled');
+      final markerTmp = File('${marker.path}.partial');
+      await markerTmp.writeAsString(bundledCommit, flush: true);
+      await markerTmp.rename(marker.path);
+    }
+    final tmp = File('${file.path}.partial');
+    await tmp.writeAsBytes(bytes, flush: true);
+    await tmp.rename(file.path);
+    _indexFuture = Future<_PsoCatalogIndex?>.value(parsed);
+    return true;
   }
 
   static Future<S2ArmPsoCatalogEntry?> entryFor(String gid) async {

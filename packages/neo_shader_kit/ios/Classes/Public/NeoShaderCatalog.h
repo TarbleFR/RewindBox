@@ -121,6 +121,12 @@ typedef NS_ENUM(NSInteger, NeoShaderCostTier) {
 - (NSArray<NSDictionary<NSString *, NSString *> *> *)diagnosticsForEngine:(NSString *)engine;
 /// Tests and tools: catalogs read from a directory instead of the bundle.
 - (void)setCatalogDirectory:(nullable NSString *)directory;
+/// Metadata of the currently active catalog for [engine] (`revision`, `preset_count`, `source`).
+- (NSDictionary<NSString *, id> *)catalogSnapshotForEngine:(NSString *)engine;
+/// Validates and caches a downloaded catalog payload for a non-bundled engine (`"libretro"`).
+- (BOOL)applyCachedCatalogData:(NSData *)data
+                     forEngine:(NSString *)engine
+                         error:(NSError *_Nullable *_Nullable)error;
 @end
 
 NS_ASSUME_NONNULL_END

@@ -779,7 +779,7 @@ void TextureRuntime::TrimIdleResources(u64 frame_number) {
         }
     }
 
-    const u64 idle_frames = ram_pressure ? 30u : 240u;
+    const u64 idle_frames = ram_pressure ? 30u : 480u;
     const u64 extra_slot_frames = ram_pressure ? 180u : 600u;
     const u64 copy_idle_frames = ram_pressure ? 20u : 240u;
     const u64 base_idle_frames = ram_pressure ? 30u : 300u;
@@ -792,20 +792,23 @@ void TextureRuntime::TrimIdleResources(u64 frame_number) {
             const bool trim_extra_slots =
                 is_idle || (frame_number >= s->last_slot_alloc_frame + extra_slot_frames);
             if (trim_extra_slots) {
-                const std::size_t keep_slots = is_idle ? 0u : (ram_pressure ? 1u : 2u);
+                const std::size_t keep_slots = is_idle ? 0u : (ram_pressure ? 1u : 3u);
                 for (std::size_t i = s->ring_slots.size();
                      i-- > 0 && s->ring_slots.size() > keep_slots;) {
                     auto& slot = s->ring_slots[i];
+                    const bool slot_stale =
+                        is_idle || (frame_number >= slot.last_used_frame + extra_slot_frames);
                     const bool unpinned = !slot.pin || slot.pin.use_count() == 1;
                     const bool gpu_done = IsPinGpuDone(slot.pin, free_tick);
                     id<MTLTexture> tex = slot.handle.Texture();
-                if (unpinned && gpu_done && (!tex || !renderpass_cache.UsesTexture(tex))) {
-                    RetireHandle(slot.handle);
-                    slot.pin.reset();
-                    s->ring_slots.erase(s->ring_slots.begin() + static_cast<std::ptrdiff_t>(i));
+                    if (slot_stale && unpinned && gpu_done &&
+                        (!tex || !renderpass_cache.UsesTexture(tex))) {
+                        RetireHandle(slot.handle);
+                        slot.pin.reset();
+                        s->ring_slots.erase(s->ring_slots.begin() + static_cast<std::ptrdiff_t>(i));
+                    }
                 }
             }
-        }
         if (id<MTLTexture> copy_tex = s->handles[Type::Copy].Texture()) {
             if (frame_number >= s->copy_handle_last_used_frame + copy_idle_frames &&
                 !renderpass_cache.UsesTexture(copy_tex)) {
@@ -876,6 +879,7 @@ void TextureRuntime::ReleaseRetired() {
     const u64 free_tick = KnownCompletedTick();
     blit_helper.PruneRetiredViews();
     if (retired_textures.empty()) return;
+    bool released_any = false;
     @autoreleasepool {
         auto it = std::remove_if(retired_textures.begin(), retired_textures.end(),
                                  [&](const RetiredTexture& r) {
@@ -883,11 +887,15 @@ void TextureRuntime::ReleaseRetired() {
                                          if (r.texture) {
                                              instance.UnregisterAllocation(r.texture);
                                          }
+                                         released_any = true;
                                          return true;
                                      }
                                      return false;
                                  });
         retired_textures.erase(it, retired_textures.end());
+    }
+    if (released_any) {
+        instance.CommitResidencyIfNeeded();
     }
 }
 
@@ -1770,9 +1778,11 @@ void Surface::RotateSlot() {
     runtime.FlushDeferredDepthCopiesForTexture(Texture());
     EnsureCurrentHandle();
     ClearPreStagedDepth();
-    constexpr std::size_t MaxRingSlots = 3;
-    constexpr std::size_t SteadyRingSlots = 2;
-    constexpr u64 IdleRetireTicks = 1200;
+    const bool ram_pressure =
+        (instance.Metrics().last_ram_mb_x10.load(std::memory_order_relaxed) >= 22000u);
+    constexpr std::size_t MaxRingSlots = 4;
+    const std::size_t SteadyRingSlots = ram_pressure ? 2u : 3u;
+    constexpr u64 IdleRetireFrames = 600;
     last_used_frame = runtime.CurrentFrame();
 
     u64 free_tick = runtime.KnownCompletedTick();
@@ -1826,6 +1836,7 @@ void Surface::RotateSlot() {
         const u32 reused_gen = slot.gen;
         slot.handle = std::move(handles[current]);
         slot.gen = view_generation;
+        slot.last_used_frame = last_used_frame;
         slot.pin = std::move(current_pin);
         handles[current] = std::move(reused);
         view_generation = reused_gen;
@@ -1840,10 +1851,7 @@ void Surface::RotateSlot() {
                 RingSlot& extra = ring_slots[i];
                 const bool unpinned = !extra.pin || extra.pin.use_count() == 1;
                 const bool gpu_done = runtime.IsPinGpuDone(extra.pin, free_tick);
-                const bool idle_long =
-                    !extra.pin || extra.pin->last_read_tick == 0 ||
-                    (free_tick > extra.pin->last_read_tick &&
-                     free_tick - extra.pin->last_read_tick > IdleRetireTicks);
+                const bool idle_long = (last_used_frame >= extra.last_used_frame + IdleRetireFrames);
                 if (unpinned && gpu_done && idle_long) {
                     runtime.RetireHandle(extra.handle);
                     extra.pin.reset();
@@ -1881,6 +1889,7 @@ void Surface::RotateSlot() {
             .handle = std::move(handles[current]),
             .pin = std::move(current_pin),
             .gen = view_generation,
+            .last_used_frame = last_used_frame,
         });
     } else {
         if (current_pin && current_pin.use_count() > 1) {

@@ -412,6 +412,7 @@ public:
         Handle handle;
         std::shared_ptr<TextureRuntime::PinnedTexture> pin;
         u32 gen{0};
+        u64 last_used_frame{0};
     };
     std::shared_ptr<TextureRuntime::PinnedTexture> current_pin{};
     std::vector<RingSlot> ring_slots;

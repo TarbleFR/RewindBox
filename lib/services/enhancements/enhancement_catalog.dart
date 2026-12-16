@@ -168,11 +168,10 @@ class EnhancementCatalog {
     return chosen;
   }
 
-  /// Downloads the published index. Returns true when a newer one is kept.
-  Future<bool> refresh({EnhancementProgress? onProgress}) async {
+  /// Validates and stores a published index payload atomically if its revision
+  /// is newer than the active one. Returns true when a newer one is kept.
+  Future<bool> applyPublishedIndex(Uint8List bytes) async {
     final current = await index();
-    final uri = Uri.parse(current.baseUrl).resolve('index.json.gz');
-    final bytes = await _fetcher(uri, limit: _maxIndexBytes, onProgress: onProgress);
     final fresh = EnhancementIndex.parse(
       _decodeJson(bytes, _maxIndexBytes, _maxIndexExpanded),
     );
@@ -182,6 +181,14 @@ class EnhancementCatalog {
     _index = fresh;
     _records.clear();
     return true;
+  }
+
+  /// Downloads the published index. Returns true when a newer one is kept.
+  Future<bool> refresh({EnhancementProgress? onProgress}) async {
+    final current = await index();
+    final uri = Uri.parse(current.baseUrl).resolve('index.json.gz');
+    final bytes = await _fetcher(uri, limit: _maxIndexBytes, onProgress: onProgress);
+    return applyPublishedIndex(bytes);
   }
 
   /// Whether the shard holding [key] is already verified in the cache.

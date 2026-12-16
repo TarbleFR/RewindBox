@@ -11,6 +11,7 @@ import 'package:flutter/services.dart' show rootBundle;
 import 'package:http/http.dart' as http;
 import 'package:libretro_internal_bridge/libretro_internal_bridge.dart';
 import 'package:path/path.dart' as path;
+import 'package:path_provider/path_provider.dart';
 
 import '../utils/bounded_concurrency.dart';
 import 'bundled_controller_skins.dart';
@@ -182,7 +183,7 @@ class LibretroSkinCatalogs {
     bool ownsClient = false,
   })  : _client = client ?? http.Client(),
         _ownsClient = client == null || ownsClient,
-        _overlayIndex = overlayIndex ?? (() => rootBundle.loadString(overlayIndexAsset)),
+        _overlayIndex = overlayIndex ?? readEffectiveOverlayIndex,
         _loadAsset = loadAsset ?? rootBundle.load,
         _loadBundledSkins = loadBundledSkins ?? (() => BundledControllerSkin.load(loadAsset: loadAsset)),
         _inspect = inspect,
@@ -206,6 +207,70 @@ class LibretroSkinCatalogs {
   static final _log = LoggerService.instance;
 
   static const String overlayIndexAsset = 'assets/data/libretro_skin_overlays.json';
+  static const String overlayCatalogUrl =
+      'https://raw.githubusercontent.com/TarbleFR/RewindBox/Claude/assets/data/libretro_skin_overlays.json';
+  static const int maxOverlayIndexBytes = 4 * 1024 * 1024;
+
+  static Future<File> cachedOverlayIndexFile() async {
+    final support = await getApplicationSupportDirectory();
+    return File(path.join(support.path, 'RewindBox', 'Catalogues', 'libretro_skin_overlays.json'));
+  }
+
+  /// Reads the cached OTA overlay catalogue when valid and non-empty, else the bundled asset.
+  static Future<String> readEffectiveOverlayIndex({
+    Future<File> Function()? cacheFile,
+    Future<String> Function()? bundled,
+  }) async {
+    try {
+      final file = await (cacheFile ?? cachedOverlayIndexFile)();
+      if (await file.exists()) {
+        final length = await file.length();
+        if (length > 0 && length <= maxOverlayIndexBytes) {
+          final body = await file.readAsString();
+          if (parseOverlayIndex(body).isNotEmpty) return body;
+        }
+      }
+    } catch (_) {
+      // Missing plugin bindings in host tests or corrupt cache fall back cleanly to bundled JSON.
+    }
+    return (bundled ?? (() => rootBundle.loadString(overlayIndexAsset)))();
+  }
+
+  /// Content revision (SHA-256) and entry count of the active overlay catalogue.
+  static Future<({String revision, int count})?> currentOverlayIndexSummary({
+    Future<File> Function()? cacheFile,
+    Future<String> Function()? bundled,
+  }) async {
+    try {
+      final raw = await readEffectiveOverlayIndex(cacheFile: cacheFile, bundled: bundled);
+      final entries = parseOverlayIndex(raw);
+      if (entries.isEmpty) return null;
+      return (revision: sha256.convert(utf8.encode(raw)).toString(), count: entries.length);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Validates and atomically stores an updated overlay catalogue JSON bytes payload.
+  static Future<bool> applyPublishedOverlayIndex(
+    Uint8List bytes, {
+    Future<File> Function()? cacheFile,
+  }) async {
+    if (bytes.isEmpty || bytes.length > maxOverlayIndexBytes) {
+      throw const FormatException('Overlay index size out of range');
+    }
+    final body = utf8.decode(bytes);
+    final entries = parseOverlayIndex(body);
+    if (entries.isEmpty) {
+      throw const FormatException('Overlay index is empty');
+    }
+    final file = await (cacheFile ?? cachedOverlayIndexFile)();
+    await file.parent.create(recursive: true);
+    final partial = File('${file.path}.partial');
+    await partial.writeAsBytes(bytes, flush: true);
+    await partial.rename(file.path);
+    return true;
+  }
   static const String deltaSkinsRepository = 'delta-skins/delta-skins.github.io';
   static const List<String> deltaSkinsPages = <String>['gba', 'gbc', 'nds', 'n64', 'nes', 'snes', 'unofficial'];
   static const String verdictsFileName = 'skin-verdicts.json';

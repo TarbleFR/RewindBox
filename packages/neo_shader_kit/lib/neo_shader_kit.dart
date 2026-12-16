@@ -24,4 +24,16 @@ class NeoShaderKit {
     final freed = await _channel.invokeMethod<int>('cleanCaches', {'roots': roots});
     return freed ?? 0;
   }
+
+  /// Active slang shader catalog metadata (`state`, `revision`, `preset_count`).
+  static Future<Map<String, dynamic>> slangCatalogSnapshot() async {
+    final snapshot = await _channel.invokeMapMethod<String, dynamic>('slangCatalogSnapshot');
+    return snapshot ?? const <String, dynamic>{};
+  }
+
+  /// Validates and atomically caches an updated `slang-catalog.json` payload.
+  static Future<Map<String, dynamic>> applySlangCatalog(Uint8List bytes) async {
+    final answer = await _channel.invokeMapMethod<String, dynamic>('applySlangCatalog', {'bytes': bytes});
+    return answer ?? const <String, dynamic>{};
+  }
 }

@@ -272,6 +272,35 @@ void EncodeMetalFxSpatialIfEligibleLocked(
     }
 }
 
+static void AttachPresentCompletedHandler(
+    id<MTLCommandBuffer> cmd,
+    std::shared_ptr<rbx_metal::AsyncDeviceState> state,
+    dispatch_semaphore_t frameSem,
+    bool &acquiredInFlightSem,
+    uint64_t cmdSeq,
+    uint64_t signalVal) {
+    if (!cmd) return;
+    const bool semOwnedByHandler = acquiredInFlightSem;
+    acquiredInFlightSem = false;
+    if (state) {
+        state->inFlightHandlers.fetch_add(1u, std::memory_order_acq_rel);
+    }
+    [cmd addCompletedHandler:^(id<MTLCommandBuffer> completed) {
+        if (semOwnedByHandler && frameSem) {
+            dispatch_semaphore_signal(frameSem);
+        }
+        if (state) {
+            rbx_metal::NoteCommandBufferErrorLockedOrAsync(state, completed, "present");
+            rbx_metal::AdvanceCompletedSeq(state, cmdSeq);
+            rbx_metal::AdvanceCompletedSync(state, signalVal);
+            if (state->inFlightHandlers.fetch_sub(1u, std::memory_order_acq_rel) == 1u) {
+                std::lock_guard<std::mutex> hlk(state->handlersMutex);
+                state->handlersCv.notify_all();
+            }
+        }
+    }];
+}
+
 } // namespace
 
 extern "C" {
@@ -548,27 +577,6 @@ rbx_metal_status_t rbx_metal_present(
             rbx_metal::UpdatePeakAllocated(ctx);
         }
 
-        auto attachCompletedHandler = [&]() {
-            bool semOwnedByHandler = acquiredInFlightSem;
-            acquiredInFlightSem = false;
-            if (state) {
-                state->inFlightHandlers.fetch_add(1u, std::memory_order_acq_rel);
-            }
-            [cmd addCompletedHandler:^(id<MTLCommandBuffer> completed) {
-                if (semOwnedByHandler && frameSem) {
-                    dispatch_semaphore_signal(frameSem);
-                }
-                if (state) {
-                    rbx_metal::NoteCommandBufferErrorLockedOrAsync(state, completed, "present");
-                    rbx_metal::AdvanceCompletedSeq(state, cmdSeq);
-                    rbx_metal::AdvanceCompletedSync(state, signalVal);
-                    if (state->inFlightHandlers.fetch_sub(1u, std::memory_order_acq_rel) == 1u) {
-                        std::lock_guard<std::mutex> hlk(state->handlersMutex);
-                        state->handlersCv.notify_all();
-                    }
-                }
-            }];
-        };
         auto abortCmdOnBackground = [&]() -> rbx_metal_status_t {
             {
                 std::lock_guard<std::mutex> lock(ctx->mutex);
@@ -583,7 +591,7 @@ rbx_metal_status_t rbx_metal_present(
             if (state && state->backgrounded.load(std::memory_order_acquire)) {
                 return abortCmdOnBackground();
             }
-            attachCompletedHandler();
+            AttachPresentCompletedHandler(cmd, state, frameSem, acquiredInFlightSem, cmdSeq, signalVal);
             [cmd commit];
             return RBX_METAL_ERR_INTERNAL;
         }
@@ -599,7 +607,7 @@ rbx_metal_status_t rbx_metal_present(
             if (state && state->backgrounded.load(std::memory_order_acquire)) {
                 return abortCmdOnBackground();
             }
-            attachCompletedHandler();
+            AttachPresentCompletedHandler(cmd, state, frameSem, acquiredInFlightSem, cmdSeq, signalVal);
             [cmd commit];
             return RBX_METAL_ERR_INTERNAL;
         }
@@ -616,7 +624,7 @@ rbx_metal_status_t rbx_metal_present(
         if (state && state->backgrounded.load(std::memory_order_acquire)) {
             return abortCmdOnBackground();
         }
-        attachCompletedHandler();
+        AttachPresentCompletedHandler(cmd, state, frameSem, acquiredInFlightSem, cmdSeq, signalVal);
 
 #if !TARGET_OS_SIMULATOR
         [drawable addPresentedHandler:^(id<MTLDrawable> presented) {

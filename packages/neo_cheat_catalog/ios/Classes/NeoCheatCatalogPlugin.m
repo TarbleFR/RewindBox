@@ -51,6 +51,10 @@ static NSDictionary *CompactSummary(NSDictionary *data) {
   NSDictionary *args=[call.arguments isKindOfClass:NSDictionary.class] ? call.arguments : @{};
   if([call.method isEqualToString:@"load"]){
     [catalog loadWithCompletion:^(NSDictionary *data,NSError *error){result(data ? CompactSummary(data) : [FlutterError errorWithCode:@"catalogue_unavailable" message:error.localizedDescription details:nil]);}];
+  }else if([call.method isEqualToString:@"applyManifest"]){
+    FlutterStandardTypedData *typed=[args[@"bytes"] isKindOfClass:FlutterStandardTypedData.class] ? args[@"bytes"] : nil;
+    if(!typed.data.length){result([FlutterError errorWithCode:@"catalogue_invalid" message:@"Missing manifest bytes" details:nil]);return;}
+    [catalog applyManifestData:typed.data completion:^(NSDictionary *data,NSError *error){result(data ? CompactSummary(data) : [FlutterError errorWithCode:@"catalogue_apply" message:error.localizedDescription details:nil]);}];
   }else if([call.method isEqualToString:@"installAll"]){
     __weak typeof(self) weakSelf=self;
     [catalog installAllWithProgress:^(NSDictionary *progress){FlutterEventSink events=weakSelf.events;if(events)events(progress);}

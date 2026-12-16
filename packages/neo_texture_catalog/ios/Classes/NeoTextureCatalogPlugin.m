@@ -87,6 +87,22 @@ static UIViewController *TopViewController(void) {
         if (snapshot[key]) summary[key] = snapshot[key];
       result(summary);
     }];
+  } else if ([call.method isEqualToString:@"applyManifest"]) {
+    FlutterStandardTypedData *typed = [args[@"bytes"] isKindOfClass:FlutterStandardTypedData.class] ? args[@"bytes"] : nil;
+    if (!typed.data.length) {
+      result([FlutterError errorWithCode:@"catalogue_invalid" message:@"Missing manifest bytes" details:nil]);
+      return;
+    }
+    [NeoTextureCatalog.sharedCatalog applyManifestData:typed.data completion:^(NSDictionary *snapshot, NSError *error) {
+      if (error) {
+        result([FlutterError errorWithCode:error.userInfo[@"key"] ?: @"catalogue_apply" message:error.localizedDescription details:nil]);
+        return;
+      }
+      NSMutableDictionary *summary = [NSMutableDictionary dictionary];
+      for (NSString *key in @[@"state", @"revision", @"generated_at", @"refreshed_at", @"pack_count", @"available", @"refresh_error"])
+        if (snapshot[key]) summary[key] = snapshot[key];
+      result(summary);
+    }];
   } else {
     result(FlutterMethodNotImplemented);
   }

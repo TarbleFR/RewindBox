@@ -58,6 +58,13 @@ class NeoCheatCatalog {
   static Future<Map<String, dynamic>> load() async =>
       Map<String, dynamic>.from(await _channel.invokeMethod<Map>('load') ?? {});
 
+  /// Validates and atomically stores a downloaded manifest payload (JSON or gzip)
+  /// without installing packs or activating any cheats.
+  static Future<Map<String, dynamic>> applyManifest(Uint8List bytes) async =>
+      Map<String, dynamic>.from(
+        await _channel.invokeMethod<Map>('applyManifest', {'bytes': bytes}) ?? {},
+      );
+
   /// A partial result retains successful packs and lists failed_packs/errors.
   /// Calling again verifies installed chunks and retries missing data.
   static Future<Map<String, dynamic>> installAll() async =>

@@ -1624,7 +1624,7 @@ static BOOL DOLLaunchHelper(DOLHelperSession* session,
   if (self) {
     _runtimeQueue = dispatch_queue_create(
         "com.neogamelab.neostation.dolphin.runtime",
-        dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
+        dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0));
     _netplayNetworkQueue = dispatch_queue_create("com.neogamelab.neostation.dolphin.netplay.network", DISPATCH_QUEUE_SERIAL);
     DOLPhoneShakeSetRuntimeQueue(_runtimeQueue);
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(presentAchievement:)
