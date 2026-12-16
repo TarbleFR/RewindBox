@@ -961,8 +961,8 @@ struct Metal4ContextState
   static constexpr int kSlotCount = 12;
   static constexpr u32 kInlineRingSize = 4u * 1024u * 1024u;
   static constexpr size_t kRemovalCommitBytesThreshold = 8u * 1024u * 1024u;
-  static constexpr u32 kRemovalCommitCountThreshold = 96u;
-  static constexpr u32 kRemovalCommitCadence = 120u;
+  static constexpr u32 kRemovalCommitCountThreshold = 256u;
+  static constexpr u32 kRemovalCommitCadence = 360u;
 
   struct Slot
   {

@@ -341,6 +341,9 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         self.assertIn('MTL4VisibilityOptionNone', patch_src)
         self.assertIn('MTL4VisibilityOptionNone', modern)
         self.assertIn('bool with_device_visibility = true', patch_src)
+        self.assertIn('kSmallPoolKillThreshold = 3600', patch_src)
+        self.assertIn('kInitialTexUpload = 4 * 1024 * 1024', patch_src)
+        self.assertIn('kRemovalCommitCadence = 360u', modern)
         # 5) Segment 26 EFB slot associativity + deferred clear learning + SubRect shrink hold + PerfQuery depth tracking.
         self.assertIn('m_efb_slot_sr_hold', patch_src)
         self.assertIn('bool is_clear = false', patch_src)
