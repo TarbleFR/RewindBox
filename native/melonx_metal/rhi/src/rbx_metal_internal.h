@@ -205,7 +205,7 @@ inline constexpr uint64_t kSmallPrivateTextureMaxBytes  = 256ull * 1024ull;
 inline constexpr uint64_t kSmallPrivateTextureHeapBytes = 2ull * 1024ull * 1024ull;
 inline constexpr uint64_t kAstcPrivateTextureMaxBytes   = 1024ull * 1024ull;
 inline constexpr uint64_t kAstcPrivateTextureHeapBytes  = 4ull * 1024ull * 1024ull;
-inline constexpr uint32_t kMaxOcclusionQuerySlots       = 8192u;
+inline constexpr uint32_t kMaxOcclusionQuerySlots       = 16384u;
 inline constexpr uint32_t kBufferSizeSlot               = 29u;
 inline constexpr uint64_t kArgRingChunkBytes            = 4ull * 1024ull * 1024ull;
 inline constexpr uint64_t kUploadRingChunkBytes         = 2ull * 1024ull * 1024ull;
@@ -450,10 +450,17 @@ struct ActiveStageArgs {
     std::vector<id<MTLResource>> usedWriteRes;
 };
 
+struct QueryExtraSlot {
+    uint32_t slot = 0;
+    uint64_t retireSeq = 0;
+};
+
 struct QueryRecord {
     uint32_t slot = 0;
     uint8_t usedInRenderPass = 0;
-    std::vector<uint32_t> extraSlots;
+    std::vector<QueryExtraSlot> extraSlots;
+    uint64_t retiredSamples = 0;
+    uint64_t primarySlotRetireSeq = 0;
     uint64_t signalAtEnd = 0;
     uint64_t submitSeq = 0;
     uint8_t ended = 0;
@@ -685,6 +692,7 @@ struct DeviceContext {
     ActiveStageArgs activeStageArgs[3];
     std::chrono::steady_clock::time_point renderPassStartedAt{};
     std::atomic<uint32_t> stageTextureMismatchWarnCount{0};
+    std::atomic<uint32_t> batchTexMismatchWarnCount{0};
     std::atomic<uint32_t> querySlotPoolExhaustedWarnCount{0};
     std::atomic<uint32_t> compileCancelEpoch{0};
     std::atomic<bool> urgentFlushRequested{false};

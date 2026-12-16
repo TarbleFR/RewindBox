@@ -880,6 +880,36 @@ id<MTLBuffer> EnsureStridedCombinedBufferLocked(rbx_metal::DeviceContext *ctx, r
     return entry->buffer;
 }
 
+uint32_t ReclaimCompletedQueryExtraSlotsLocked(
+    rbx_metal::DeviceContext *ctx,
+    rbx_metal::QueryRecord &qrec) {
+    if (!ctx || !ctx->visibilityBuffer || qrec.extraSlots.empty()) {
+        return 0u;
+    }
+    uint64_t completed = ctx->asyncState
+        ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire)
+        : 0ull;
+    const uint64_t *slots = static_cast<const uint64_t *>([ctx->visibilityBuffer contents]);
+    uint32_t reclaimed = 0u;
+    size_t writeIdx = 0u;
+    for (size_t i = 0u; i < qrec.extraSlots.size(); ++i) {
+        const auto &es = qrec.extraSlots[i];
+        if (es.retireSeq > 0ull && es.retireSeq <= completed) {
+            if (slots && es.slot < rbx_metal::kMaxOcclusionQuerySlots) {
+                qrec.retiredSamples += slots[es.slot];
+            }
+            if (es.slot < ctx->visibilitySlotInUse.size()) {
+                ctx->visibilitySlotInUse[es.slot] = 0u;
+            }
+            ++reclaimed;
+        } else {
+            qrec.extraSlots[writeIdx++] = es;
+        }
+    }
+    qrec.extraSlots.resize(writeIdx);
+    return reclaimed;
+}
+
 bool AllocVisibilitySlotLocked(rbx_metal::DeviceContext *ctx, uint32_t *outSlot) {
     if (!ctx || !outSlot || !ctx->visibilityBuffer) return false;
     uint64_t completed = ctx->asyncState
@@ -907,6 +937,26 @@ bool AllocVisibilitySlotLocked(rbx_metal::DeviceContext *ctx, uint32_t *outSlot)
             return true;
         }
     }
+    uint32_t reclaimed = 0u;
+    for (auto &[qid, qrec] : ctx->queries) {
+        (void)qid;
+        if (!qrec.extraSlots.empty()) {
+            reclaimed += ReclaimCompletedQueryExtraSlotsLocked(ctx, qrec);
+        }
+    }
+    if (reclaimed > 0u) {
+        for (uint32_t i = 0u; i < cap; ++i) {
+            if (ctx->visibilitySlotInUse[i] == 0u) {
+                ctx->visibilitySlotInUse[i] = 1u;
+                uint64_t *slots = static_cast<uint64_t *>([ctx->visibilityBuffer contents]);
+                if (slots) {
+                    slots[i] = 0u;
+                }
+                *outSlot = i;
+                return true;
+            }
+        }
+    }
     return false;
 }
 
@@ -917,8 +967,12 @@ bool BindQuerySlotForRenderPassLocked(
     if (!ctx || !enc || !ctx->activeRenderPassHasVisibilityBuffer || !ctx->visibilityBuffer) {
         return false;
     }
+    uint64_t passSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1ull;
     uint32_t bindSlot = qrec.slot;
     if (qrec.usedInRenderPass != 0u) {
+        if (qrec.extraSlots.size() >= 16u) {
+            ReclaimCompletedQueryExtraSlotsLocked(ctx, qrec);
+        }
         uint32_t extra = 0u;
         if (!AllocVisibilitySlotLocked(ctx, &extra)) {
             uint32_t warnIdx = ctx->querySlotPoolExhaustedWarnCount.fetch_add(1u, std::memory_order_relaxed);
@@ -929,8 +983,10 @@ bool BindQuerySlotForRenderPassLocked(
             [enc setVisibilityResultMode:MTLVisibilityResultModeDisabled offset:0];
             return false;
         }
-        qrec.extraSlots.push_back(extra);
+        qrec.extraSlots.push_back(rbx_metal::QueryExtraSlot{extra, passSeq});
         bindSlot = extra;
+    } else {
+        qrec.primarySlotRetireSeq = passSeq;
     }
     qrec.usedInRenderPass = 1u;
     uint64_t queryByteOff = static_cast<uint64_t>(bindSlot) * sizeof(uint64_t);
@@ -3453,6 +3509,17 @@ rbx_metal_status_t rbx_metal_cmd_bind_stage_batch(
                         tit->second.lastActiveCmdTag = ctx->activeCmdTag;
                         tit->second.lastUsedCmdSeq = nextSeq;
                         rbx_metal::MarkTextureUsedInActiveCmdLocked(ctx, mtlTex);
+                    } else if (mtlTex) {
+                        uint32_t warnIdx = ctx->batchTexMismatchWarnCount.fetch_add(1u, std::memory_order_relaxed);
+                        if (warnIdx < 16u) {
+                            NSLog(@"[RewindBoxMetalRHI] Batch texture binding skipped (set=%u arg=%u type=%lu want=%lu usage=0x%lx req=0x%lx)",
+                                  it.set,
+                                  it.arg_id,
+                                  static_cast<unsigned long>([mtlTex textureType]),
+                                  static_cast<unsigned long>(wantType),
+                                  static_cast<unsigned long>([mtlTex usage]),
+                                  static_cast<unsigned long>(reqUsage));
+                        }
                     }
                 } else if (it.kind == 2u) {
                     if (kinds[it.arg_id] != 2u || it.handle == 0u) continue;
@@ -3975,6 +4042,8 @@ rbx_metal_status_t rbx_metal_query_create(
         rec.slot = chosenSlot;
         rec.usedInRenderPass = 0u;
         rec.extraSlots.clear();
+        rec.retiredSamples = 0ull;
+        rec.primarySlotRetireSeq = 0ull;
         rec.signalAtEnd = 0;
         rec.ended = 0;
         uint64_t handle = ctx->queries.insert(std::move(rec));
@@ -3994,6 +4063,8 @@ rbx_metal_status_t rbx_metal_query_begin(
         if (it == ctx->queries.end()) return RBX_METAL_ERR_INVALID_ARG;
         it->second.ended = 0u;
         it->second.usedInRenderPass = 0u;
+        it->second.retiredSamples = 0ull;
+        it->second.primarySlotRetireSeq = 0ull;
         it->second.submitSeq = 0ull;
         it->second.signalAtEnd = 0ull;
         if (!it->second.extraSlots.empty()) {
@@ -4003,13 +4074,13 @@ rbx_metal_status_t rbx_metal_query_begin(
             uint64_t retireSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) +
                                  ((ctx->activeCmd != nil || ctx->pendingPreloadCmd != nil) ? 1ull : 0ull);
             bool deferRelease = (retireSeq > 0ull && completed < retireSeq);
-            for (uint32_t extra : it->second.extraSlots) {
-                if (extra < ctx->visibilitySlotInUse.size()) {
+            for (const auto &extra : it->second.extraSlots) {
+                if (extra.slot < ctx->visibilitySlotInUse.size()) {
                     if (deferRelease) {
                         ctx->deferredVisibilitySlotReleases.push_back(
-                            rbx_metal::DeferredVisibilitySlotRelease{extra, retireSeq});
+                            rbx_metal::DeferredVisibilitySlotRelease{extra.slot, retireSeq});
                     } else {
-                        ctx->visibilitySlotInUse[extra] = 0u;
+                        ctx->visibilitySlotInUse[extra.slot] = 0u;
                     }
                 }
             }
@@ -4092,10 +4163,10 @@ rbx_metal_status_t rbx_metal_query_read(
             return RBX_METAL_ERR_INTERNAL;
         }
         const uint64_t *slots = static_cast<const uint64_t *>([ctx->visibilityBuffer contents]);
-        uint64_t total = slots[it->second.slot];
-        for (uint32_t extra : it->second.extraSlots) {
-            if (extra < rbx_metal::kMaxOcclusionQuerySlots) {
-                total += slots[extra];
+        uint64_t total = it->second.retiredSamples + slots[it->second.slot];
+        for (const auto &extra : it->second.extraSlots) {
+            if (extra.slot < rbx_metal::kMaxOcclusionQuerySlots) {
+                total += slots[extra.slot];
             }
         }
         *out_value = total;
@@ -4142,13 +4213,13 @@ void rbx_metal_query_destroy(
             ctx->visibilitySlotInUse[it->second.slot] = 0u;
         }
     }
-    for (uint32_t extra : it->second.extraSlots) {
-        if (extra < ctx->visibilitySlotInUse.size()) {
+    for (const auto &extra : it->second.extraSlots) {
+        if (extra.slot < ctx->visibilitySlotInUse.size()) {
             if (deferRelease) {
                 ctx->deferredVisibilitySlotReleases.push_back(
-                    rbx_metal::DeferredVisibilitySlotRelease{extra, retireSeq});
+                    rbx_metal::DeferredVisibilitySlotRelease{extra.slot, retireSeq});
             } else {
-                ctx->visibilitySlotInUse[extra] = 0u;
+                ctx->visibilitySlotInUse[extra.slot] = 0u;
             }
         }
     }

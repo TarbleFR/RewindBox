@@ -109,7 +109,7 @@ internal sealed class MetalCapabilities
             supportsViewportMask: false,
             supportsViewportSwizzle: false,
             supportsIndirectParameters: false,
-            supportsDepthClipControl: true,
+            supportsDepthClipControl: false,
             uniformBufferSetIndex: 0,
             storageBufferSetIndex: 1,
             textureSetIndex: 2,
