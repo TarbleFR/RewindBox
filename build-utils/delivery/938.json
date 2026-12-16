@@ -435,8 +435,8 @@
         "note": "Unpinned MeloNX dma-core-contract SHA-256 sync after pinned Core f61b382ad (run 49641734808); MeloNXCore retained unchanged from IPA 937."
       }
     ],
-    "freezeCommit": "a704593cfa57a3ff7f7e232c557b2b2966168ff4",
-    "freezeTree": "8ab200892bbc81ca04e3ef82b3811e693c025629",
+    "freezeCommit": "4c17d06e40a6af927a6c88f70a02e992b9891ae1",
+    "freezeTree": "6ffca466fc6a41b92809a242f01a37a83e5cb29c",
     "baseEffectiveDigest": "415406879d05ac0f3800808c96bc6cf3c8ce46a7119718e82531ed0ba4f4da5c",
     "inheritedDeferredPaths": [
       "build-utils/maintenance/actions-cleanup-2026-11-10-followup.json",
@@ -771,6 +771,18 @@
       {
         "commit": "a704593cfa57a3ff7f7e232c557b2b2966168ff4",
         "subject": "chore(delivery): draft private IPA 938 manifest [skip ci]",
+        "role": "recipe",
+        "productPaths": 0
+      },
+      {
+        "commit": "c0c049119098a6a09aa89d13567f5ee949c6b3b4",
+        "subject": "[ipa-delivery:938] Private delivery: S2Arm 0432, AzaharMetal rc22, Dolphin 4aa7aa826, Switch 2 scraping/deletion & RewindTranslation fixes",
+        "role": "recipe",
+        "productPaths": 0
+      },
+      {
+        "commit": "4c17d06e40a6af927a6c88f70a02e992b9891ae1",
+        "subject": "fix(delivery): allow install-rpcs3 without pre-extracted donor dylib after a30c9058e [skip ci]",
         "role": "recipe",
         "productPaths": 0
       }
@@ -1690,8 +1702,8 @@
     "melonx-dependencies"
   ],
   "frozen": {
-    "at": "2026-12-16T00:58:54Z",
-    "commit": "a704593cfa57a3ff7f7e232c557b2b2966168ff4",
+    "at": "2026-12-16T11:24:23Z",
+    "commit": "4c17d06e40a6af927a6c88f70a02e992b9891ae1",
     "tool": "standard_delivery.py freeze",
     "inCI": false
   }
