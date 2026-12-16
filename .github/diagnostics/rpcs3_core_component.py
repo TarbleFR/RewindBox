@@ -532,7 +532,7 @@ def install(pin):
     source = ROOT / DOWNLOAD / 'libRPCS3Core.dylib'
     identity_path = ROOT / DOWNLOAD / 'identity.json'
     destination = ROOT / INSTALLED
-    require(source.is_file() and identity_path.is_file() and destination.is_file(), 'RPCS3 Core install inputs missing')
+    require(source.is_file() and identity_path.is_file(), 'RPCS3 Core install inputs missing')
     data = source.read_bytes()
     identity = core_identity_verifier(pin)(data, identity_path, pin['producer']['core']['source'])
     validate_core(data)
@@ -540,6 +540,7 @@ def install(pin):
     validate_rpc_core_identity(pin, identity)
     passive = validate_passive_dlopen(data)
     require(passive['forbiddenReachability'] is False, 'RPCS3 Core dyld initializer can reach JIT setup')
+    destination.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(source, destination)
     destination.chmod(0o755)
     require(destination.read_bytes() == data, 'RPCS3 Core installation changed artifact bytes')
