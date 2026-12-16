@@ -62,24 +62,7 @@ Instance::Instance(Frontend::EmuWindow&) {
         if (@available(iOS 26.0, *)) {
             if ([device supportsFamily:MTLGPUFamilyMetal4]) {
                 NSError* m4_err = nil;
-                dispatch_queue_attr_t fb_attr = dispatch_queue_attr_make_with_qos_class(
-                    DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0);
-                dispatch_queue_t fbq =
-                    dispatch_queue_create("com.rewindbox.azaharmetal.m4fb", fb_attr);
-                id<MTL4CommandQueue> q4 = nil;
-                if (fbq) {
-                    MTL4CommandQueueDescriptor* qdesc = [[MTL4CommandQueueDescriptor alloc] init];
-                    qdesc.feedbackQueue = fbq;
-                    NSError* q_err = nil;
-                    q4 = [device newMTL4CommandQueueWithDescriptor:qdesc error:&q_err];
-                    if (!q4) {
-                        m4_err = q_err;
-                    }
-                }
-                if (!q4) {
-                    q4 = [device newMTL4CommandQueue];
-                    fbq = nil;
-                }
+                id<MTL4CommandQueue> q4 = [device newMTL4CommandQueue];
                 if (!q4) {
                     LOG_CRITICAL(Render, "Metal 4: newMTL4CommandQueue returned nil on '{}'",
                                  device_name);
@@ -117,7 +100,6 @@ Instance::Instance(Frontend::EmuWindow&) {
                     [rset commit];
                     [q4 addResidencySet:rset];
                     queue4 = q4;
-                    feedback_queue4 = fbq;
                     residency_set = rset;
                     compiler4 = c4;
                     metal4_active = true;
@@ -188,7 +170,6 @@ Instance::~Instance() {
         compiler4 = nil;
         residency_set = nil;
         queue4 = nil;
-        feedback_queue4 = nil;
         default_library = nil;
         command_queue = nil;
         device = nil;
