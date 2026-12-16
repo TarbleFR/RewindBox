@@ -278,7 +278,7 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         self.assertIn('AchievementManager::MemoryPeeker', patch_src)
         self.assertIn('cached_rp_desc', modern)
         self.assertIn('MTLSharedEventListener', modern)
-        self.assertIn('kSlotCount = 6', modern)
+        self.assertIn('kSlotCount = 10', modern)
         self.assertIn('kInlineRingSize = 4u * 1024u * 1024u', modern)
         self.assertIn('setFramebufferOnly:YES', modern)
         self.assertIn('d4.renderTargetWidth', modern)

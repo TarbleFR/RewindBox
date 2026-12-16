@@ -953,7 +953,9 @@ static void AttachMetal4CommitFeedback(MTL4CommitOptions* opts,
 
 struct Metal4ContextState
 {
-  static constexpr int kSlotCount = 6;
+  // 10 command-buffer slots accommodate 2 commits/frame (offscreen EFB/XFB + Present)
+  // across triple-buffered CAMetalLayer frames with texture uploads without slot waits.
+  static constexpr int kSlotCount = 10;
   static constexpr u32 kInlineRingSize = 4u * 1024u * 1024u;
   static constexpr size_t kRemovalCommitBytesThreshold = 8u * 1024u * 1024u;
   static constexpr u32 kRemovalCommitCountThreshold = 96u;
