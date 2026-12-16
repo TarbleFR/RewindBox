@@ -1,0 +1,14 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index f39b117..a872c31 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -28760,8 +28760,8 @@ static int cut_pass_draws(void) {
+     static int v = -1;
+     if (v < 0) {
+         const char *ep = getenv("DM_NVN_CUT_PASS"), *e = getenv("DM_NVN_CUT");
+         int base = cut_draws();
+-        v = ep ? atoi(ep) : e ? base : (base > 0 ? base * 4 : 0);
++        v = ep ? atoi(ep) : e ? base : (base > 0 ? base * 8 : 0);
+     }
+     return v;
+ }
