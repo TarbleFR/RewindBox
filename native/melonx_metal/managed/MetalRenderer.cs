@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Threading;
 using Ryujinx.Common.Configuration;
@@ -26,7 +27,9 @@ internal sealed class MetalRenderer : IRenderer
     private readonly MetalPipeline _pipeline;
     private readonly MetalWindow _window;
     private readonly ConcurrentDictionary<ITexture, byte> _textures = new();
-    private readonly ConcurrentDictionary<MetalTextureBuffer, byte> _textureBuffers = new();
+    private readonly object _tboIndexSync = new();
+    private readonly Dictionary<ulong, HashSet<MetalTextureBuffer>> _tboByBuffer = new();
+    private readonly Stack<HashSet<MetalTextureBuffer>> _tboSetPool = new();
     private readonly ConcurrentDictionary<MetalProgram, byte> _programs = new();
     private readonly ConcurrentDictionary<MetalSampler, byte> _samplers = new();
     private readonly object _sync = new();
@@ -155,16 +158,63 @@ internal sealed class MetalRenderer : IRenderer
         return true;
     }
 
+    internal void TrackTextureBufferRef(ulong bufNative, MetalTextureBuffer mtb)
+    {
+        if (bufNative == 0 || mtb == null) return;
+        lock (_tboIndexSync)
+        {
+            if (!_tboByBuffer.TryGetValue(bufNative, out HashSet<MetalTextureBuffer> set))
+            {
+                set = _tboSetPool.Count > 0 ? _tboSetPool.Pop() : new HashSet<MetalTextureBuffer>();
+                _tboByBuffer[bufNative] = set;
+            }
+            set.Add(mtb);
+        }
+    }
+
+    internal void UntrackTextureBufferRef(ulong bufNative, MetalTextureBuffer mtb)
+    {
+        if (bufNative == 0 || mtb == null) return;
+        lock (_tboIndexSync)
+        {
+            if (_tboByBuffer.TryGetValue(bufNative, out HashSet<MetalTextureBuffer> set))
+            {
+                set.Remove(mtb);
+                if (set.Count == 0)
+                {
+                    _tboByBuffer.Remove(bufNative);
+                    if (_tboSetPool.Count < 64)
+                    {
+                        _tboSetPool.Push(set);
+                    }
+                }
+            }
+        }
+    }
+
     public void DeleteBuffer(BufferHandle buffer)
     {
-        if (!_textureBuffers.IsEmpty)
+        ulong bufNative = MetalBuffer.FromGalHandle(buffer);
+        if (bufNative != 0)
         {
-            ulong bufNative = MetalBuffer.FromGalHandle(buffer);
-            if (bufNative != 0)
+            HashSet<MetalTextureBuffer> affected = null;
+            lock (_tboIndexSync)
             {
-                foreach (MetalTextureBuffer mtb in _textureBuffers.Keys)
+                _tboByBuffer.Remove(bufNative, out affected);
+            }
+            if (affected != null)
+            {
+                foreach (MetalTextureBuffer mtb in affected)
                 {
                     mtb.EvictBuffer(bufNative);
+                }
+                affected.Clear();
+                lock (_tboIndexSync)
+                {
+                    if (_tboSetPool.Count < 64)
+                    {
+                        _tboSetPool.Push(affected);
+                    }
                 }
             }
         }
@@ -405,10 +455,6 @@ internal sealed class MetalRenderer : IRenderer
         if (tex != null)
         {
             _textures[tex] = 0;
-            if (tex is MetalTextureBuffer mtb)
-            {
-                _textureBuffers[mtb] = 0;
-            }
         }
     }
 
@@ -417,10 +463,6 @@ internal sealed class MetalRenderer : IRenderer
         if (tex != null)
         {
             _textures.TryRemove(tex, out _);
-            if (tex is MetalTextureBuffer mtb)
-            {
-                _textureBuffers.TryRemove(mtb, out _);
-            }
         }
     }
 
@@ -556,7 +598,11 @@ internal sealed class MetalRenderer : IRenderer
 
         var texSnapshot = new System.Collections.Generic.List<ITexture>(_textures.Keys);
         _textures.Clear();
-        _textureBuffers.Clear();
+        lock (_tboIndexSync)
+        {
+            _tboByBuffer.Clear();
+            _tboSetPool.Clear();
+        }
         foreach (var tex in texSnapshot)
         {
             (tex as IDisposable)?.Dispose();
