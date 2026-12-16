@@ -2962,6 +2962,19 @@ def prepare_components():
 
         def do_fast_native_chain():
             donor()
+            stik_report = ROOT / 'build/dolphin-ci/stikjit-release.json'
+            fast_path = ROOT / 'build/fast-native/identity.json'
+            if stik_report.is_file() and fast_path.is_file():
+                rep = json.loads(stik_report.read_text())
+                fast = json.loads(fast_path.read_text())
+                fast.update({
+                    'stikjitBinarySha256': rep['binarySha256'],
+                    'stikjitVersion': rep['release'],
+                    'stikjitSourceRevision': rep['sourceRevision'],
+                    'universalJsSha256': rep['universalJsSha256'],
+                    'legacyJsSha256': rep['legacyJsSha256'],
+                })
+                fast_path.write_text(json.dumps(fast, indent=2) + '\n')
             native_operation('dolphin')
             native_operation('armsx2')
             rpcs3_dl_fut.result()
