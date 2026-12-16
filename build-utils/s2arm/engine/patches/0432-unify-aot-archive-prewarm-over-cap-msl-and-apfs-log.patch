@@ -207,16 +207,19 @@ index ae590a6a9..fd88cb8f3 100644
                  rb_startup_worker=0; rb_cold_worker=0; rb_warm_fair_floor=0;
              });
 diff --git a/graphics/nvn/gfx/nvn/pso_archive.h b/graphics/nvn/gfx/nvn/pso_archive.h
-index 973816783..a444a7071 100644
+index 973816783..2b1bfcce6 100644
 --- a/graphics/nvn/gfx/nvn/pso_archive.h
 +++ b/graphics/nvn/gfx/nvn/pso_archive.h
-@@ -327,11 +327,13 @@ static void par_init_dir(void) {
+@@ -324,6 +324,8 @@ static void par_init_dir(void) {
+         NSMutableDictionary *m = [stamp mutableCopy]; m[@"gpu"] = current[@"gpu"]; stamp = m; restamp = !scoped;
+         MLOG("pipeline archive: the stored identity had no GPU name (written before the device existed): taken as this device's %s, kept", [current[@"gpu"] UTF8String]);
+     }
++    NSUInteger legNb = 0;
++    uint64_t legBytes = 0;
      if (scoped) {
          NSDictionary *scope = par_scoped_identity(current);
          if (!scope) { MLOG("pipeline archive: scoped game/device identity incomplete; package probes only"); return; }
-+        NSUInteger legNb = 0;
-+        uint64_t legBytes = 0;
-         if (!par_stamp_conflicts(stamp, current) && [fm fileExistsAtPath:g_par_dir]) {
+@@ -331,7 +333,7 @@ static void par_init_dir(void) {
              g_par_legacy_dir = g_par_dir;
              g_par_legacy_have = [NSMutableSet set];
              g_par_legacy_batches = [NSMutableDictionary dictionary];
