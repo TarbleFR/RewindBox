@@ -1,20 +1,20 @@
 {
   "status": "verified",
-  "packagedFingerprint": "a07c312f61eb368ca2eea02fb1c533acbed8160c7de79ffc0b00eaa1d0c842f5",
+  "packagedFingerprint": "ef755766b1b7b188b77e8e711f6035f63f9eb812312b4d63f7b130c44b3b7c14",
   "producers": {
     "engine": {
-      "run": 49804482870,
+      "run": 49814981323,
       "attempt": 1,
-      "artifact": 17004930276,
-      "name": "s2arm-engine-framework-68febd512a2a567b05bbd458c85c62fea256c275",
-      "bytes": 25877443,
-      "sha256": "cc44a47549961f1884f9efb8d60d4757df04b746b2179b9ef87f6b87d72151ad",
-      "headSha": "68febd512a2a567b05bbd458c85c62fea256c275",
+      "artifact": 17008833530,
+      "name": "s2arm-engine-framework-7e9d8d9ecf34ca0bce572cb55dc44c7f2fca4123",
+      "bytes": 25881568,
+      "sha256": "d57b995908e9eddb5dcde3a7d2fa66b6b0117b315d427dc5e5e92d6a3b708afd",
+      "headSha": "7e9d8d9ecf34ca0bce572cb55dc44c7f2fca4123",
       "headBranch": "Claude",
-      "expiresAt": "2027-01-15T13:21:53Z",
+      "expiresAt": "2027-01-15T14:19:15Z",
       "members": {
-        "S2ArmEngine.framework.zip": "d582b95e1fd4978dc8cc06a5b34699a5c92628c2492116e014a400dfd2993e34",
-        "NS2Pro.framework.zip": "510eee236b38e72eb32418dea748410335d00d6e44ebb7408587761951616a9e"
+        "S2ArmEngine.framework.zip": "79b52703623e09b5619c088d1c721c53eee8fb5bb4fac1fd4a6745771e0f7d17",
+        "NS2Pro.framework.zip": "392e2cf416f65bd8a582c9aed153d181306e9e51ff486b054d2eee7d1577793e"
       },
       "unpack": [
         "S2ArmEngine.framework.zip",
@@ -59,7 +59,7 @@
     }
   },
   "zips": {
-    "engine": "cc44a47549961f1884f9efb8d60d4757df04b746b2179b9ef87f6b87d72151ad",
+    "engine": "d57b995908e9eddb5dcde3a7d2fa66b6b0117b315d427dc5e5e92d6a3b708afd",
     "prepare": "272aad12a61c0431ee02762acfc325709fb8569bfd44036d32d7a7e25ea4fde3",
     "sysdata": "10e565503c4ff9601dd75ef4d9f7bff4e701a6aabc4b1b2af4c0f9ef6081daf3"
   },
@@ -106,9 +106,9 @@
       "bytes": 13
     },
     "S2ArmEngine.framework/S2ArmEngine": {
-      "sha256": "edb2565439c40283299126bf6a77864ba2d0b0feebbf7b9f0cea511f4a0b08e1",
-      "bytes": 117206240,
-      "fingerprint": "a07c312f61eb368ca2eea02fb1c533acbed8160c7de79ffc0b00eaa1d0c842f5"
+      "sha256": "b74c35aa6183cbd5387f1190d99a9682dd948251a55b9c12e0a526359072c9c8",
+      "bytes": 117239248,
+      "fingerprint": "ef755766b1b7b188b77e8e711f6035f63f9eb812312b4d63f7b130c44b3b7c14"
     },
     "S2ArmEngine.framework/S2ArmShaderXfp.txt": {
       "sha256": "ff27ab24225d19bbaccc9c542807f476e6aa0e04f614bd4e2dbc9f27914b1cb3",
@@ -145,9 +145,9 @@
   },
   "identity": {
     "sourceIdentity": {
-      "run": 49804482870,
+      "run": 49814981323,
       "attempt": 1,
-      "head_sha": "68febd512a2a567b05bbd458c85c62fea256c275",
+      "head_sha": "7e9d8d9ecf34ca0bce572cb55dc44c7f2fca4123",
       "s2arm_commit": "6b6a571553f7a687af46e03e2cdbf8ef4d77f335",
       "xcode": "Xcode 26.6",
       "patches": [
@@ -1874,11 +1874,15 @@
         {
           "name": "0433-consolidate-pcore-rt-fluid-pso-archive-drain-and-apfs.patch",
           "sha256": "bd5e8f46f57114e982e4524896e59390109bc391ec5e3b31001ad46c323884e0"
+        },
+        {
+          "name": "0434-harden-aot-shaders-pipelines-v2-and-apfs-ssd.patch",
+          "sha256": "2bd319a25136ffbe0ea01a5401f2aa6e46f12af2d0bc5af7f5ca8f489bb67130"
         }
       ],
       "files": {
-        "S2ArmEngine.framework.zip": "d582b95e1fd4978dc8cc06a5b34699a5c92628c2492116e014a400dfd2993e34",
-        "NS2Pro.framework.zip": "510eee236b38e72eb32418dea748410335d00d6e44ebb7408587761951616a9e"
+        "S2ArmEngine.framework.zip": "79b52703623e09b5619c088d1c721c53eee8fb5bb4fac1fd4a6745771e0f7d17",
+        "NS2Pro.framework.zip": "392e2cf416f65bd8a582c9aed153d181306e9e51ff486b054d2eee7d1577793e"
       },
       "licenses": {
         "manifest": "licenses/license-sources.json",
