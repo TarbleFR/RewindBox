@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "f61b382ad178ecf88e59d979ff8b58f1bfb9d6df",
-  "run": 49641734808,
-  "job": 152890190631,
+  "source": "3a3d8680e6dd119486b7aab4e8cf8c73ed663500",
+  "run": 49809316472,
+  "job": 153461820020,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 16929206624,
-  "name": "MeloNX-engine-f61b382ad178ecf88e59d979ff8b58f1bfb9d6df",
-  "bytes": 104965939,
-  "sha256": "06cd84390989fbc96689dc85783c6aa62da2014688b8d028b071b269bef64dda",
-  "expiresAt": "2027-03-15T20:37:47Z",
+  "artifact": 17006289144,
+  "name": "MeloNX-engine-3a3d8680e6dd119486b7aab4e8cf8c73ed663500",
+  "bytes": 105075462,
+  "sha256": "01e750378090c11e7352bd6dc5175defc42b12eb165f67c0639f688d04ec4180",
+  "expiresAt": "2027-03-16T13:35:50Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "595948b910570d1fcb5747424db2a5943b751779685e5f45e678cd8c873fb609",
-      "bytes": 42480104
+      "sha256": "8da021e09683718840d3c1ae1fd0981a5b48535162fd0d36a3a20c21b2b8f728",
+      "bytes": 42562760
     },
     "iossimulator-arm64": {
-      "sha256": "2bb5cb3562f19904b625c7091d475e38d6bbc3b54856178cd4659f349ef22444",
-      "bytes": 42811848
+      "sha256": "9ebe599788acae7246213c1f9096115f73d478d60b3cacc1e0ad759937bd0317",
+      "bytes": 42878440
     }
   },
   "identities": {
-    "ios-arm64": "55b54dc51dd9cdbdc0a42db6ef38fbcc3ac0566d0bd98d043e883e1b75df03a7",
-    "iossimulator-arm64": "470cc6aad8acda21e316c9daf40c18c8157364c4f1b3ecb63f3942cceda65ed3"
+    "ios-arm64": "49c85bf2628bfdd7253c26e55e4b0b8dd55f0d10f5bc22db011f97cbde16698e",
+    "iossimulator-arm64": "fe2b081fd5138041ad9a6baa12c8e239093233776b8b5dcc7d6ba53e7f340863"
   },
-  "contractSha256": "a33552f21e5da3d474cb995be3ef0a658f8167cba16fd27b08d9bbb315651b94",
-  "resultSha256": "398b1586a857348eeb0b204f59d364b2a85204685081530e0ad2ebea875c4826",
-  "packagedFingerprint": "3ef1c89eda5055891f0d1e5d8cbd4e6f1bd8096e62cd190021d64ded18747f18",
+  "contractSha256": "37988d707729bb127e866d4fc33ca34557d2b88f0b3f4cec643ec4b35f9531cd",
+  "resultSha256": "27ecac72d3586e320a1c494ad7027f820a0b62aafeaa04759c462871583248c7",
+  "packagedFingerprint": "881b31566115aa7d86f8a6c8f8c9921f0362281e5b4b900de2c6e454edb980cb",
   "replaces": {
-    "source": "579969c2909759c4bcbb610e474ffb3cfa10ae5f",
-    "run": 49551207761,
-    "artifact": 16887356558,
-    "packagedFingerprint": "6cf4303b87b3011bab1ce9a2e0e06d98a97bcdeb84443045b6f22ed31e05ab38",
-    "reason": "Post-IPA 936 / Segment 34 Metal RHI + GAL + telemetry v2 fixes (f61b382ad): enabled MTLMathModeSafe (preciseMath) for Hogwarts Legacy (0100f7e00c70e000), fixed multi-pass occlusion query accumulation across render passes + FlushEvent NotifyCommandBufferCommitted, added zero-copy retyped MTLTextureView fallback on textureType mismatch + throttled mismatch warning, sized TextureBuffer from BufferRange size and bounded bindless scans to maxPopulatedEnd/maxPopulatedSlotEnd, added non-blocking async shader/PSO demand compilation with 8 ms per-frame wait budget & background worker prewarm (keeping synchronous path for non-async titles & compute), tuned 60 Hz ProMotion present pacing (14.5 ms / <=15.5 ms minDur), extended rbx_metal_sync_wait active-render-pass grace to 8 ms + 3-attempt PrepareGraphicsDraw retry, fixed telemetry v2 backend/frame_time_ms reporting in MeloNXMetalSessionViewController & MeloNXPerfJournal, and added probe Sections 20-21. Checked: melonx_metal_rhi_contract_test (83 C-ABI, MoltenVK default & fallback intact), 609 dma contract checks, official guard, MeloNX Metal RHI checks (run 49641734894, macOS Apple GPU probe Sections 1-21 PASS), MeloNX embedded engine (run 49641734808, NativeAOT + ABI + 2 ARM64 simulator sessions). Not delivered in an IPA and not measured on physical iPhone."
+    "source": "f61b382ad178ecf88e59d979ff8b58f1bfb9d6df",
+    "run": 49641734808,
+    "artifact": 16929206624,
+    "packagedFingerprint": "3ef1c89eda5055891f0d1e5d8cbd4e6f1bd8096e62cd190021d64ded18747f18",
+    "reason": "Metal 4 RHI + LemoNX GPU optimizations + TBDR & ProMotion 120 Hz pacing (3a3d8680e): SlotMap O(1) handles + O(1) per-encoder epoch hazard dedup + shader arg encoder caching & pre-encoded default templates + MSL 3.2 (shader ballot / shadow LOD / depth clip control) + MTL4Compiler / MTL4CommandQueue / MTL4ArgumentTable runtime support with !TARGET_OS_SIMULATOR guard and Metal 3 fallback + per-set dirty-mask CmdBindStageBatch / CmdBindVertexBuffersBatch + in-pass TBDR partial color/depth-stencil clears + real DrawIndirectCount parameter buffer reads + 2-tier urgent/normal demand compile queue & dual AOT threads + multi-cadence ProMotion 120 Hz pacing + optional MetalFX spatial upscaler hook & merged single scene+present command buffer commit + probe Sections 25-28. Checked: melonx_metal_rhi_contract_test (88 C-ABI, MoltenVK default & fallback intact), 609 dma contract checks, official guard, MeloNX Metal RHI checks (run 49809316278, macOS Apple GPU probe Sections 1-28 PASS), MeloNX embedded engine (run 49809316472, NativeAOT + ABI + 2 ARM64 simulator sessions). Not delivered in an IPA and not measured on physical iPhone."
   }
 }
