@@ -1,0 +1,23 @@
+diff --git a/graphics/nvn/gfx/nvn/hle_nvn.c b/graphics/nvn/gfx/nvn/hle_nvn.c
+index 6b1b79b35..4f3a8c120 100644
+--- a/graphics/nvn/gfx/nvn/hle_nvn.c
++++ b/graphics/nvn/gfx/nvn/hle_nvn.c
+@@ -3441,13 +3441,13 @@ static int rb_30hz_rt_step_on(void) {
+ static _Atomic int g_rb_active_3d_rt_comp_ms = -1;
+ static int rb_active_3d_rt_comp_ms(void) {
+-    // RewindBox (patch 0410 / 0433): opt-in OFF by default (S2A_RB_ACTIVE_3D_RT_COMP_MS=<ms>).
+-    // Segment 37 (MKW A18 Pro, IPA 938) proved within-session that 2 ms / 4 ms sustained
+-    // 2.72-2.95 GHz (99-100% P-core), whereas forcing 8 ms / 16 ms during active_3d collapsed
+-    // CLPC P-core clocks to 1.26-1.44 GHz (2-39% P-core) and capped Lap 2 at 35 FPS.
++    // RewindBox (patch 0437): use a 4 ms / 8 ms RT budget during 60 Hz active 3D gameplay
++    // to prevent XNU RT overrun demotion when submit exceeds 2 ms (seg 39 Lap 2: 12.9 ms CPU
++    // dropped submit to 36% P-core @ 1.26 GHz), while staying below the 8 ms / 16 ms CLPC tier.
++    // Opt-out via S2A_RB_ACTIVE_3D_RT_COMP_MS=0.
+     int v = atomic_load_explicit(&g_rb_active_3d_rt_comp_ms, memory_order_relaxed);
+     if (v < 0) {
+         const char *e = getenv("S2A_RB_ACTIVE_3D_RT_COMP_MS");
+-        v = (e && *e) ? atoi(e) : 0;
++        v = (e && *e) ? atoi(e) : 4;
+         if (v < 0) v = 0;
+         if (v > 8) v = 8;
+         atomic_store_explicit(&g_rb_active_3d_rt_comp_ms, v, memory_order_relaxed);
