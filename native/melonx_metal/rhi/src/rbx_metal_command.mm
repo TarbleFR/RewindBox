@@ -454,6 +454,9 @@ id<MTLComputeCommandEncoder> EnsureComputeEncoderLocked(DeviceContext *ctx) {
     id<MTLCommandBuffer> cmd = EnsureCommandBufferLocked(ctx);
     if (!cmd) return nil;
     ctx->computeEnc = [cmd computeCommandEncoder];
+    if (ctx->computeEnc) {
+        ctx->computeEncEpoch++;
+    }
     return ctx->computeEnc;
 }
 
@@ -3289,13 +3292,18 @@ rbx_metal_status_t rbx_metal_cmd_bind_stage_batch(
 
         bool isCompute = (stage == RBX_METAL_STAGE_COMPUTE);
         if (out_render_pass_active) {
-            *out_render_pass_active = (ctx->renderEnc != nil) ? 1u : 0u;
+            *out_render_pass_active = isCompute
+                ? ((ctx->computeEnc != nil) ? 1u : 0u)
+                : ((ctx->renderEnc != nil) ? 1u : 0u);
         }
         if ((isCompute && !ctx->computeEnc) || (!isCompute && !ctx->renderEnc)) {
             return RBX_METAL_OK;
         }
         if (shader == 0u || dirty_set_mask == 0u) {
             return RBX_METAL_OK;
+        }
+        if (isCompute && dirty_set_mask != 0xFFFu && ctx->lastComputeBatchEncEpoch != ctx->computeEncEpoch) {
+            return RBX_METAL_ERR_NOT_READY;
         }
         auto sit = ctx->shaders.find(shader);
         if (sit == ctx->shaders.end()) return RBX_METAL_ERR_INVALID_ARG;
@@ -3336,7 +3344,9 @@ rbx_metal_status_t rbx_metal_cmd_bind_stage_batch(
             }
             if ((isCompute && !ctx->computeEnc) || (!isCompute && !ctx->renderEnc)) {
                 if (out_render_pass_active) {
-                    *out_render_pass_active = (ctx->renderEnc != nil) ? 1u : 0u;
+                    *out_render_pass_active = isCompute
+                        ? ((ctx->computeEnc != nil) ? 1u : 0u)
+                        : ((ctx->renderEnc != nil) ? 1u : 0u);
                 }
                 return RBX_METAL_OK;
             }
@@ -3602,8 +3612,13 @@ rbx_metal_status_t rbx_metal_cmd_bind_stage_batch(
             FlushEncoderUseBatchLocked(ctx, isCompute, rs, batchRead, batchWrite);
         }
 
+        if (isCompute && ctx->computeEnc != nil) {
+            ctx->lastComputeBatchEncEpoch = ctx->computeEncEpoch;
+        }
         if (out_render_pass_active) {
-            *out_render_pass_active = (ctx->renderEnc != nil) ? 1u : 0u;
+            *out_render_pass_active = isCompute
+                ? ((ctx->computeEnc != nil) ? 1u : 0u)
+                : ((ctx->renderEnc != nil) ? 1u : 0u);
         }
         return RBX_METAL_OK;
     }

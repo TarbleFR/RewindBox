@@ -133,6 +133,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     private RbxMetalStageArgItem[] _stageBatchItems = new RbxMetalStageArgItem[256];
     private RbxMetalVbBind[] _vbBatchScratch = new RbxMetalVbBind[32];
     private long _renderPassEpoch = 1;
+    private long _computePassEpoch = 1;
     private readonly ulong[] _boundStageShader = new ulong[3];
     private readonly long[] _boundStagePassEpoch = new long[3];
     private readonly long[] _boundStageResVersion = new long[3];
@@ -204,6 +205,11 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         Interlocked.Increment(ref _externalUploadEpoch);
     }
 
+    internal void InvalidateComputeStageCache()
+    {
+        Interlocked.Increment(ref _computePassEpoch);
+    }
+
     internal void ResetFrameCompileBudget()
     {
         _frameAsyncCompileBudgetMs = 8.0;
@@ -215,6 +221,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     {
         Volatile.Write(ref _renderPassActive, false);
         Interlocked.Increment(ref _renderPassEpoch);
+        Interlocked.Increment(ref _computePassEpoch);
         Interlocked.Increment(ref _cmdEpoch);
         _scratchRingIdx = (_scratchRingIdx + 1) & (ScratchRingCount - 1);
         _scratchRingOffset = 0ul;
@@ -268,6 +275,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         {
             MetalRhiNative.CmdEndRenderPass(_device);
             _renderPassActive = false;
+            InvalidateComputeStageCache();
             return;
         }
         FlushPendingClears();
@@ -283,6 +291,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     {
         EndActiveRenderPass();
         MetalRhiNative.CmdMemoryBarrier(_device, 3u);
+        InvalidateComputeStageCache();
     }
 
     public void TextureBarrier()
@@ -304,6 +313,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     public void ClearBuffer(BufferHandle destination, int offset, int size, uint value)
     {
         EndActiveRenderPass();
+        InvalidateComputeStageCache();
         ulong buf = MetalBuffer.FromGalHandle(destination);
         if (buf == 0 || size <= 0) return;
         MetalRhiNative.BufferFill(_device, buf, (ulong)Math.Max(0, offset), (ulong)size, value);
@@ -312,6 +322,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     public void CopyBuffer(BufferHandle source, BufferHandle destination, int srcOffset, int dstOffset, int size)
     {
         EndActiveRenderPass();
+        InvalidateComputeStageCache();
         ulong src = MetalBuffer.FromGalHandle(source);
         ulong dst = MetalBuffer.FromGalHandle(destination);
         if (src == 0 || dst == 0 || size <= 0) return;
@@ -346,6 +357,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             if (!keepPassOpen)
             {
                 EndActiveRenderPass();
+                InvalidateComputeStageCache();
             }
             TrackActiveTexture(rt.NativeHandle);
             for (int l = 0; l < layers; l++)
@@ -433,6 +445,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             if (!keepPassOpen)
             {
                 EndActiveRenderPass();
+                InvalidateComputeStageCache();
             }
             TrackActiveTexture(_depthStencilTarget.NativeHandle);
             for (int l = 0; l < layers; l++)
@@ -610,6 +623,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             _renderPassActive = true;
             _lastCheckedUploadEpoch = Volatile.Read(ref _externalUploadEpoch);
             Interlocked.Increment(ref _renderPassEpoch);
+            InvalidateComputeStageCache();
             _stateDirty = true;
             _vertexBuffersDirty = true;
             _depthStencilDirty = true;
@@ -857,6 +871,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         if (dstTex == null || dstTex.NativeHandle == 0 || dstTex.IsMemoryless) return;
 
         EndActiveRenderPass();
+        InvalidateComputeStageCache();
 
         float sw = Math.Max(1f, srcTex.Width);
         float sh = Math.Max(1f, srcTex.Height);
@@ -1123,8 +1138,12 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         return 0ul;
     }
 
-    private ulong ComputeStageArrayDigest(RbxMetalShaderBinding[] bindings)
+    private ulong ComputeStageArrayDigest(RbxMetalShaderBinding[] bindings, bool isCompute)
     {
+        var sepTexSlots = isCompute ? _computeSeparateTextureArrays : _separateTextureArrays;
+        var sepImgSlots = isCompute ? _computeSeparateImageArrays : _separateImageArrays;
+        var texArrSlots = isCompute ? _computeTextureArrays : _textureArrays;
+        var imgArrSlots = isCompute ? _computeImageArrays : _imageArrays;
         ulong digest = 0x9E3779B97F4A7C15ul;
         for (int i = 0; i < bindings.Length; i++)
         {
@@ -1136,8 +1155,8 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 int extraIdx = (int)(b.Set - 4u);
                 if ((uint)extraIdx < 8u)
                 {
-                    MetalTextureArray sepTex = _separateTextureArrays[extraIdx];
-                    MetalImageArray sepImg = _separateImageArrays[extraIdx];
+                    MetalTextureArray sepTex = sepTexSlots[extraIdx];
+                    MetalImageArray sepImg = sepImgSlots[extraIdx];
                     if (b.Binding == 4u)
                     {
                         mv = sepImg != null ? sepImg.MutationVersion : (sepTex != null ? sepTex.MutationVersion : -1);
@@ -1154,23 +1173,23 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 {
                     if (b.Set == 3u)
                     {
-                        MetalImageArray imgArr = b.Binding < MaxImageSlots ? _imageArrays[b.Binding] : null;
+                        MetalImageArray imgArr = b.Binding < MaxImageSlots ? imgArrSlots[b.Binding] : null;
                         mv = imgArr != null ? imgArr.MutationVersion : -1;
                     }
                     else
                     {
-                        MetalTextureArray texArr = b.Binding < MaxTextureSlots ? _textureArrays[b.Binding] : null;
+                        MetalTextureArray texArr = b.Binding < MaxTextureSlots ? texArrSlots[b.Binding] : null;
                         mv = texArr != null ? texArr.MutationVersion : -1;
                     }
                 }
                 else if (kind is RbxMetalBindingKind.Sampler or RbxMetalBindingKind.SampledImage)
                 {
-                    MetalTextureArray texArr = b.Binding < MaxTextureSlots ? _textureArrays[b.Binding] : null;
+                    MetalTextureArray texArr = b.Binding < MaxTextureSlots ? texArrSlots[b.Binding] : null;
                     mv = texArr != null ? texArr.MutationVersion : -1;
                 }
                 else if (kind == RbxMetalBindingKind.Image)
                 {
-                    MetalImageArray imgArr = b.Binding < MaxImageSlots ? _imageArrays[b.Binding] : null;
+                    MetalImageArray imgArr = b.Binding < MaxImageSlots ? imgArrSlots[b.Binding] : null;
                     mv = imgArr != null ? imgArr.MutationVersion : -1;
                 }
                 else
@@ -1222,7 +1241,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         };
 
         bool isCompute = stage == ShaderStage.Compute;
-        bool cacheEligible = !isCompute && _renderPassActive;
+        bool cacheEligible = isCompute || _renderPassActive;
         long passEpoch = 0;
         long texEpoch = 0;
         long sampEpoch = 0;
@@ -1232,10 +1251,10 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
 
         if (cacheEligible)
         {
-            passEpoch = Volatile.Read(ref _renderPassEpoch);
+            passEpoch = isCompute ? Volatile.Read(ref _computePassEpoch) : Volatile.Read(ref _renderPassEpoch);
             texEpoch = MetalResourceEpoch.TextureEpoch;
             sampEpoch = MetalResourceEpoch.SamplerEpoch;
-            arrayDigest = ComputeStageArrayDigest(bindings);
+            arrayDigest = ComputeStageArrayDigest(bindings, isCompute);
             if (_boundStageShader[stageId] == shaderHandle &&
                 _boundStagePassEpoch[stageId] == passEpoch)
             {
@@ -1244,21 +1263,24 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                     _boundStageSampEpoch[stageId] == sampEpoch &&
                     _boundStageArrayDigest[stageId] == arrayDigest)
                 {
-                    renderPassActive = true;
+                    renderPassActive = _renderPassActive;
                     return;
                 }
 
+                long curTexVersion = isCompute ? _cmpTexVersion : _gfxTexVersion;
+                long curImgVersion = isCompute ? _cmpImgVersion : _gfxImgVersion;
+                long[] curExtraSetVersion = isCompute ? _cmpExtraSetVersion : _gfxExtraSetVersion;
                 bool texEpochChanged = _boundStageTexEpoch[stageId] != texEpoch;
                 bool sampEpochChanged = _boundStageSampEpoch[stageId] != sampEpoch;
                 bool arrDigestChanged = _boundStageArrayDigest[stageId] != arrayDigest;
                 dirtyMask = 0u;
                 if (_boundStageSetVersion[stageSetBase + 0] != _uboVersion) dirtyMask |= 1u << 0;
                 if (_boundStageSetVersion[stageSetBase + 1] != _ssboVersion) dirtyMask |= 1u << 1;
-                if (_boundStageSetVersion[stageSetBase + 2] != _gfxTexVersion || texEpochChanged || sampEpochChanged || arrDigestChanged) dirtyMask |= 1u << 2;
-                if (_boundStageSetVersion[stageSetBase + 3] != _gfxImgVersion || texEpochChanged || arrDigestChanged) dirtyMask |= 1u << 3;
+                if (_boundStageSetVersion[stageSetBase + 2] != curTexVersion || texEpochChanged || sampEpochChanged || arrDigestChanged) dirtyMask |= 1u << 2;
+                if (_boundStageSetVersion[stageSetBase + 3] != curImgVersion || texEpochChanged || arrDigestChanged) dirtyMask |= 1u << 3;
                 for (int s = 4; s < 12; s++)
                 {
-                    if (_boundStageSetVersion[stageSetBase + s] != _gfxExtraSetVersion[s - 4] || texEpochChanged || sampEpochChanged || arrDigestChanged)
+                    if (_boundStageSetVersion[stageSetBase + s] != curExtraSetVersion[s - 4] || texEpochChanged || sampEpochChanged || arrDigestChanged)
                     {
                         dirtyMask |= 1u << s;
                     }
@@ -1266,18 +1288,21 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 if (dirtyMask == 0u)
                 {
                     _boundStageResVersion[stageId] = _stageResourcesVersion;
-                    renderPassActive = true;
+                    renderPassActive = _renderPassActive;
                     return;
                 }
             }
         }
 
-        int itemCount = 0;
         uint* ssboSizes = stackalloc uint[128];
-        new Span<uint>(ssboSizes, 128).Clear();
-        uint maxSsboIndex = 0;
+        Span<uint> ssboSizesSpan = new Span<uint>(ssboSizes, 128);
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            int itemCount = 0;
+            ssboSizesSpan.Clear();
+            uint maxSsboIndex = 0;
 
-        for (int i = 0; i < bindings.Length; i++)
+            for (int i = 0; i < bindings.Length; i++)
         {
             ref readonly RbxMetalShaderBinding b = ref bindings[i];
             if (b.Set < 12u && (dirtyMask & (1u << (int)b.Set)) == 0u)
@@ -1545,35 +1570,45 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             }
         }
 
-        uint rpActive;
-        int bindStatus;
-        fixed (RbxMetalStageArgItem* itemsPtr = _stageBatchItems)
-        {
-            bindStatus = MetalRhiNative.CmdBindStageBatch(
-                _device,
-                stageId,
-                shaderHandle,
-                dirtyMask,
-                itemCount > 0 ? itemsPtr : null,
-                (uint)itemCount,
-                (pushBufferSizes && maxSsboIndex > 0) ? ssboSizes : null,
-                (pushBufferSizes && maxSsboIndex > 0) ? maxSsboIndex : 0u,
-                out rpActive);
-        }
-        renderPassActive = rpActive != 0u;
-        if (bindStatus == (int)RbxMetalStatus.Ok && cacheEligible && renderPassActive)
-        {
-            _boundStageShader[stageId] = shaderHandle;
-            _boundStagePassEpoch[stageId] = passEpoch;
-            _boundStageResVersion[stageId] = _stageResourcesVersion;
-            _boundStageTexEpoch[stageId] = texEpoch;
-            _boundStageSampEpoch[stageId] = sampEpoch;
-            _boundStageArrayDigest[stageId] = arrayDigest;
-            for (int s = 0; s < 12; s++)
+            uint rpActive;
+            int bindStatus;
+            fixed (RbxMetalStageArgItem* itemsPtr = _stageBatchItems)
             {
-                _boundStageSetVersion[stageSetBase + s] = GetSetVersion(false, s);
+                bindStatus = MetalRhiNative.CmdBindStageBatch(
+                    _device,
+                    stageId,
+                    shaderHandle,
+                    dirtyMask,
+                    itemCount > 0 ? itemsPtr : null,
+                    (uint)itemCount,
+                    (pushBufferSizes && maxSsboIndex > 0) ? ssboSizes : null,
+                    (pushBufferSizes && maxSsboIndex > 0) ? maxSsboIndex : 0u,
+                    out rpActive);
             }
+            if (bindStatus == (int)RbxMetalStatus.NotReady && isCompute && dirtyMask != 0xFFFu && attempt == 0)
+            {
+                _boundStageShader[stageId] = 0;
+                dirtyMask = 0xFFFu;
+                continue;
+            }
+            bool encoderActive = rpActive != 0u;
+            renderPassActive = _renderPassActive;
+            if (bindStatus == (int)RbxMetalStatus.Ok && cacheEligible && encoderActive)
+            {
+                _boundStageShader[stageId] = shaderHandle;
+                _boundStagePassEpoch[stageId] = passEpoch;
+                _boundStageResVersion[stageId] = _stageResourcesVersion;
+                _boundStageTexEpoch[stageId] = texEpoch;
+                _boundStageSampEpoch[stageId] = sampEpoch;
+                _boundStageArrayDigest[stageId] = arrayDigest;
+                for (int s = 0; s < 12; s++)
+                {
+                    _boundStageSetVersion[stageSetBase + s] = GetSetVersion(isCompute, s);
+                }
+            }
+            return;
         }
+        renderPassActive = _renderPassActive;
     }
 
     private struct CompactVbBind
@@ -2018,6 +2053,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         }
 
         EndActiveRenderPass();
+        InvalidateComputeStageCache();
         fixed (uint* p = expanded)
         {
             if (MetalRhiNative.BufferWrite(_device, newHandle, 0ul, (nint)p, (ulong)written * 4ul) != (int)RbxMetalStatus.Ok)

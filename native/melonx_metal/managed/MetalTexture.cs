@@ -112,6 +112,7 @@ internal sealed class MetalTexture : ITexture, IDisposable
         ulong dstH = dstTex.NativeHandle;
         if (srcH == 0 || dstH == 0 || IsMemoryless || dstTex.IsMemoryless) return;
         _renderer?.PipelineImpl.EndActiveRenderPass();
+        _renderer?.PipelineImpl.InvalidateComputeStageCache();
 
         int levels = Math.Min(Math.Max(1, Info.Levels - srcLevel), Math.Max(1, dstTex.Info.Levels - dstLevel));
         bool srcIs3D = Info.Target == Target.Texture3D;
@@ -219,6 +220,7 @@ internal sealed class MetalTexture : ITexture, IDisposable
         ulong dstH = dstTex.NativeHandle;
         if (srcH == 0 || dstH == 0 || IsMemoryless || dstTex.IsMemoryless) return;
         _renderer?.PipelineImpl.EndActiveRenderPass();
+        _renderer?.PipelineImpl.InvalidateComputeStageCache();
 
         float sw = Math.Max(1f, Width);
         float sh = Math.Max(1f, Height);
@@ -240,6 +242,7 @@ internal sealed class MetalTexture : ITexture, IDisposable
         ulong bufH = MetalBuffer.FromGalHandle(range.Handle);
         if (srcH == 0 || bufH == 0 || IsMemoryless) return;
         _renderer?.PipelineImpl.EndActiveRenderPass();
+        _renderer?.PipelineImpl.InvalidateComputeStageCache();
         uint w = (uint)Math.Max(1, Info.Width >> level);
         uint h = (uint)Math.Max(1, Info.Height >> level);
         uint bpr = stride > 0 ? (uint)stride : (uint)Math.Max(4, Info.GetMipStride(level));
@@ -365,6 +368,7 @@ internal sealed class MetalTexture : ITexture, IDisposable
                         if (offset + sliceSize > totalBytes) break;
                         uint slice = is3D ? (uint)z : (uint)layer;
                         int status = MetalRhiNative.TextureReadback2D(_device, h, (uint)level, slice, w, hPx, bpr, raw + offset, (ulong)sliceSize);
+                        _renderer?.PipelineImpl?.InvalidateComputeStageCache();
                         if (status != (int)RbxMetalStatus.Ok && Interlocked.Increment(ref _readbackWarnCount) <= 16)
                         {
                             Logger.Warning?.Print(
@@ -402,6 +406,7 @@ internal sealed class MetalTexture : ITexture, IDisposable
         if (!IsMemoryless)
         {
             int status = MetalRhiNative.TextureReadback2D(_device, h, (uint)level, (uint)Math.Max(0, layer), w, hPx, bpr, raw, (ulong)totalBytes);
+            _renderer?.PipelineImpl?.InvalidateComputeStageCache();
             if (status != (int)RbxMetalStatus.Ok && Interlocked.Increment(ref _readbackWarnCount) <= 16)
             {
                 Logger.Warning?.Print(
@@ -534,6 +539,7 @@ internal sealed class MetalTexture : ITexture, IDisposable
                 (ulong)pixels.Length) == (int)RbxMetalStatus.Ok)
             {
                 _renderer?.PipelineImpl?.MarkExternalUpload();
+                _renderer?.PipelineImpl?.InvalidateComputeStageCache();
             }
         }
     }
@@ -789,6 +795,7 @@ internal sealed class MetalTextureBuffer : ITexture, IDisposable
                 }
             }
             _renderer?.TrackTextureBufferRef(bufNative, this);
+            _renderer?.PipelineImpl?.InvalidateComputeStageCache();
             if (evictedBuf != 0 && evictedBuf != bufNative && !ReferencesBuffer(evictedBuf))
             {
                 _renderer?.UntrackTextureBufferRef(evictedBuf, this);
@@ -851,6 +858,10 @@ internal sealed class MetalTextureBuffer : ITexture, IDisposable
             }
             freed++;
         }
+        if (freed > 0)
+        {
+            _renderer?.PipelineImpl?.InvalidateComputeStageCache();
+        }
         return freed;
     }
 
@@ -897,6 +908,7 @@ internal sealed class MetalTextureBuffer : ITexture, IDisposable
         if (evictedAny)
         {
             MetalResourceEpoch.BumpTexture();
+            _renderer?.PipelineImpl?.InvalidateComputeStageCache();
         }
     }
 
@@ -940,6 +952,7 @@ internal sealed class MetalTextureBuffer : ITexture, IDisposable
         if (destroyedAny)
         {
             MetalResourceEpoch.BumpTexture();
+            _renderer?.PipelineImpl?.InvalidateComputeStageCache();
         }
     }
 }

@@ -638,6 +638,8 @@ struct DeviceContext {
     id<MTLRenderCommandEncoder> renderEnc = nil;
     id<MTLComputeCommandEncoder> computeEnc = nil;
     id<MTLBlitCommandEncoder> blitEnc = nil;
+    uint64_t computeEncEpoch = 0ull;
+    uint64_t lastComputeBatchEncEpoch = 0ull;
     id<MTLRenderPipelineState> boundRenderPso = nil;
     id<MTLComputePipelineState> boundComputePso = nil;
     uint32_t boundTgX = 1u;

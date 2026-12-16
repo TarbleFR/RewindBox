@@ -194,6 +194,15 @@ internal sealed class MetalRenderer : IRenderer
         }
     }
 
+    internal bool HasTextureBufferRefs(ulong bufNative)
+    {
+        if (bufNative == 0) return false;
+        lock (_tboIndexSync)
+        {
+            return _tboByBuffer.ContainsKey(bufNative);
+        }
+    }
+
     public void DeleteBuffer(BufferHandle buffer)
     {
         ulong bufNative = MetalBuffer.FromGalHandle(buffer);
@@ -270,9 +279,14 @@ internal sealed class MetalRenderer : IRenderer
     public void SetBufferData(BufferHandle buffer, int offset, ReadOnlySpan<byte> data)
     {
         if (data.IsEmpty || !_allocator.TryGetBuffer(buffer, out var buf)) return;
-        if (_pipeline.IsBufferUsedInActiveCmd(buf.NativeHandle))
+        bool activeInCmd = _pipeline.IsBufferUsedInActiveCmd(buf.NativeHandle);
+        if (activeInCmd)
         {
             _pipeline.EndActiveRenderPass();
+        }
+        if (buf.Storage == RbxMetalStorage.Private || activeInCmd || HasTextureBufferRefs(buf.NativeHandle))
+        {
+            _pipeline.InvalidateComputeStageCache();
         }
         if (buf.TryWrite((ulong)Math.Max(0, offset), data))
         {
