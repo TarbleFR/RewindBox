@@ -337,6 +337,12 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         self.assertNotIn('strict_clear_rect', patch_src)
         self.assertNotIn('FlushEncodersOffscreen4', patch_src)
         self.assertNotIn('CopyTexture4(', patch_src)
+        # 5) Segment 26 EFB slot associativity + deferred clear learning + SubRect shrink hold + PerfQuery depth tracking.
+        self.assertIn('m_efb_slot_sr_hold', patch_src)
+        self.assertIn('bool is_clear = false', patch_src)
+        self.assertIn('const u32 home_base = ((tag ^ (tag >> 11)) & 7u) * 8u;', patch_src)
+        self.assertIn('track_clear_slot', patch_src)
+        self.assertIn('(draw_wants_depth || m_current_perf_query || !pipe->GetDepthFree())', patch_src)
         netplay = (ROOT / 'packages/dolphin_internal_bridge/core/NeoStationNetPlay.inc').read_text(
             encoding='utf-8')
         self.assertIn('neostation_dolphin_netplay_is_active', netplay)
