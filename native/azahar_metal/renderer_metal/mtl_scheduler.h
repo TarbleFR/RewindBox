@@ -62,6 +62,7 @@ public:
     [[nodiscard]] bool IsPresentFree(u64 ptick) const noexcept;
     void WaitPresent4(u64 ptick);
     [[nodiscard]] u64 NextPresentTick4() const noexcept { return present_seq4 + 1u; }
+    [[nodiscard]] u64 LastPresentTick4() const noexcept { return present_seq4; }
 
     /// Limits frames in flight to prevent GPU queue bloat and high input latency.
     void LimitFramesInFlight(u32 max_in_flight = 2);

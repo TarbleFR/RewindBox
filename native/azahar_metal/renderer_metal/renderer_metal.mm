@@ -848,7 +848,6 @@ void RendererMetal::RenderToLayer(void* layer_ptr, const Layout::FramebufferLayo
         // so the CAMetalDrawable is held for the shortest possible duration (Apple Metal guideline).
         // Never fall back to another screen's live texture (which would mirror top onto bottom).
         std::array<id<MTLTexture>, 3> present_tex{};
-        const bool is_m4 = instance.IsMetal4Active();
         for (u32 i = 0; i < 3; ++i) {
             id<MTLTexture> cur = screen_infos[i].texture.CurrentTexture();
             present_tex[i] = screen_infos[i].display_texture
@@ -856,24 +855,21 @@ void RendererMetal::RenderToLayer(void* layer_ptr, const Layout::FramebufferLayo
                                  : (cur ? cur : blank_screen_texture);
         }
 
-        // Commit each frame's encoded pass before acquiring and presenting the drawable. Keeping
-        // passes open across Present bundles two frames (~15.5+ ms GPU) into alternating command
-        // buffers, tripping ProMotion 120 Hz 3-refresh stalls (25-30 ms p95/p99), RingSlot waits,
-        // and extra latency ahead of D24S8 readbacks.
-        const bool can_keep_pass_open = false;
+        // On Metal 4, close and submit the offscreen 3DS command buffer BEFORE acquiring the
+        // CAMetalDrawable so waitForDrawable never delays offscreen GPU work or MasterSemaphore
+        // signaling; Present runs in its own dedicated present_slots4 command buffer.
+        const bool is_m4 = instance.IsMetal4Active();
+        renderpass_cache.EndRendering();
+        if (is_m4) {
+            scheduler.Flush();
+        }
 
-        const u64 read_tick = can_keep_pass_open ? scheduler.LastSubmittedTick()
-                                                 : scheduler.CurrentTick();
-        const u64 present_tick = (can_keep_pass_open && is_m4) ? scheduler.NextPresentTick4() : 0u;
+        const u64 read_tick = is_m4 ? scheduler.LastSubmittedTick() : scheduler.CurrentTick();
         for (u32 i = 0; i < 3; ++i) {
             if (screen_infos[i].active_pin) {
                 screen_infos[i].active_pin->last_read_tick = read_tick;
-                screen_infos[i].active_pin->last_present_tick = present_tick;
+                screen_infos[i].active_pin->last_present_tick = 0u;
             }
-        }
-
-        if (!can_keep_pass_open) {
-            renderpass_cache.EndRendering();
         }
 
         // Never mutate CAMetalLayer.drawableSize from the emulation thread — layoutSubviews owns
@@ -884,7 +880,7 @@ void RendererMetal::RenderToLayer(void* layer_ptr, const Layout::FramebufferLayo
                                 std::chrono::steady_clock::now() - drawable_wait_start)
                                 .count();
         if (!drawable || !drawable.texture) {
-            if (!can_keep_pass_open) {
+            if (!is_m4) {
                 scheduler.Flush();
             }
             return;
@@ -892,7 +888,7 @@ void RendererMetal::RenderToLayer(void* layer_ptr, const Layout::FramebufferLayo
         const u32 dw = static_cast<u32>(drawable.texture.width);
         const u32 dh = static_cast<u32>(drawable.texture.height);
         if (dw == 0 || dh == 0) {
-            if (!can_keep_pass_open) {
+            if (!is_m4) {
                 scheduler.Flush();
             }
             return;
@@ -967,9 +963,6 @@ void RendererMetal::RenderToLayer(void* layer_ptr, const Layout::FramebufferLayo
                         DrawBottomScreen(enc4, layout, layout.bottom_screen);
                     }
                     [enc4 endEncoding];
-                    if (!can_keep_pass_open) {
-                        scheduler.MarkRenderWrite4();
-                    }
                 }
 #endif
                 return;
@@ -1013,12 +1006,19 @@ void RendererMetal::RenderToLayer(void* layer_ptr, const Layout::FramebufferLayo
         const double fl = Settings::values.frame_limit.GetValue();
         const double pace_period_s =
             (fl >= 50.0 && fl <= 105.0) ? ((1.0 / 59.831223) * (100.0 / fl)) : 0.0;
-        if (can_keep_pass_open) {
+        if (is_m4) {
+            const u64 prev_ptick = scheduler.LastPresentTick4();
             scheduler.PresentWithoutEndingPass(drawable, encode_present, pace_period_s);
-            renderpass_cache.NoteKeptOpenFrame();
+            const u64 committed_ptick = scheduler.LastPresentTick4();
+            if (committed_ptick > prev_ptick) {
+                for (u32 i = 0; i < 3; ++i) {
+                    if (screen_infos[i].active_pin) {
+                        screen_infos[i].active_pin->last_present_tick = committed_ptick;
+                    }
+                }
+            }
         } else {
-            id cmd = instance.IsMetal4Active() ? scheduler.CommandBuffer4()
-                                               : static_cast<id>(scheduler.CommandBuffer());
+            id cmd = static_cast<id>(scheduler.CommandBuffer());
             if (!cmd) return;
             encode_present(cmd);
             scheduler.FlushAndPresent(drawable, pace_period_s);
