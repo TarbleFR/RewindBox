@@ -1,8 +1,7 @@
 diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
 --- a/graphics/nvn/gfx/nvn/nvn_mtl.m
 +++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
-@@ -14609,6 +14609,7 @@ static int rb_first_stage_ro(NSDictionary *j, int stage) {
-             sampled=[NSSet setWithArray:@[@"tex",@"tex_ubo",@"tex_c2a",@"tex_pool",@"tbuf",@"tbuf_ubo"]];
+@@ -14610,6 +14610,7 @@ static int rb_first_stage_ro(NSDictionary *j, int stage) {
          });
 -        if ([uniforms containsObject:k] && [t hasPrefix:@"constant "]) continue;
 +        if ([uniforms containsObject:k] &&
@@ -10,6 +9,7 @@ diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
          if ([samplers containsObject:k] && ([t isEqual:@"sampler"] || [t hasPrefix:@"array<sampler,"])) continue;
          if (([k isEqual:@"sbuf"] || [k isEqual:@"sbuf_ubo"] || [k isEqual:@"sbuf_push"]) &&
              [b[@"rw"] isKindOfClass:NSNumber.class] &&
+             ([t hasPrefix:@"const device "] || [t hasPrefix:@"device const "])) continue;
 diff --git a/graphics/nvn/tests/rb_first_draw_flight.inc b/graphics/nvn/tests/rb_first_draw_flight.inc
 --- a/graphics/nvn/tests/rb_first_draw_flight.inc
 +++ b/graphics/nvn/tests/rb_first_draw_flight.inc
