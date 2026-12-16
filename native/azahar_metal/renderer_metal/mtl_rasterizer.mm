@@ -311,8 +311,8 @@ bool RasterizerMetal::SetupVertexArray() {
     std::array<LoaderPlan, 12> loader_plans{};
 
     u64 exact_reserve = 0;
-    for (std::size_t li = 0; li < vertex_attributes.attribute_loaders.size() && li < loader_plans.size();
-         ++li) {
+    for (std::size_t li = 0;
+         li < std::size(vertex_attributes.attribute_loaders) && li < loader_plans.size(); ++li) {
         const auto& loader = vertex_attributes.attribute_loaders[li];
         if (loader.component_count == 0 || loader.byte_count == 0) {
             continue;
@@ -394,8 +394,8 @@ bool RasterizerMetal::SetupVertexArray() {
     enable_attributes.fill(false);
 
     u32 buffer_offset = 0;
-    for (std::size_t li = 0; li < vertex_attributes.attribute_loaders.size() && li < loader_plans.size();
-         ++li) {
+    for (std::size_t li = 0;
+         li < std::size(vertex_attributes.attribute_loaders) && li < loader_plans.size(); ++li) {
         const auto& loader = vertex_attributes.attribute_loaders[li];
         const auto& plan = loader_plans[li];
         if (!plan.active) {
@@ -1650,7 +1650,7 @@ bool RasterizerMetal::AccelerateDisplay(const Pica::FramebufferConfig& config,
     }
 
     Surface& src = res_cache.GetSurface(src_id);
-    src.last_used_frame = res_cache.CurrentFrame();
+    src.last_used_frame = runtime.CurrentFrame();
     if (src.HasDeferredBlit()) {
         if (Settings::values.render_3d.GetValue() == Settings::StereoRenderOption::Off) {
             const auto& db = src.deferred_blit;

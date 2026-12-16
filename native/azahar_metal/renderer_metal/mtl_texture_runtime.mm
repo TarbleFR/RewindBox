@@ -986,7 +986,7 @@ bool TextureRuntime::NeedsConversion(const Surface& surface) const {
 }
 
 bool TextureRuntime::ClearTexture(Surface& surface, const VideoCore::TextureClear& clear) {
-    surface.last_used_frame = frame_number;
+    surface.last_used_frame = current_frame;
     surface.ClearPreStagedDepth();
     surface.populated_by_copy = false;
 
@@ -1060,8 +1060,8 @@ void TextureRuntime::ClearTextureImmediate(Surface& surface, const VideoCore::Te
 bool TextureRuntime::CopyTextures(Surface& source, Surface& dest,
                                   std::span<const VideoCore::TextureCopy> copies) {
     if (copies.empty()) return true;
-    source.last_used_frame = frame_number;
-    dest.last_used_frame = frame_number;
+    source.last_used_frame = current_frame;
+    dest.last_used_frame = current_frame;
 
     const bool whole_dest = [&] {
         if (dest.levels != 1 || dest.texture_type != TextureType::Texture2D) {
@@ -1366,8 +1366,8 @@ bool TextureRuntime::CopyTextures(Surface& source, Surface& dest,
 
 bool TextureRuntime::BlitTextures(Surface& source, Surface& dest,
                                   const VideoCore::TextureBlit& blit) {
-    source.last_used_frame = frame_number;
-    dest.last_used_frame = frame_number;
+    source.last_used_frame = current_frame;
+    dest.last_used_frame = current_frame;
     if (source.type == SurfaceType::Depth || source.type == SurfaceType::DepthStencil) {
         MarkPersistentDepth(source.addr, source.width, source.height);
         source.single_pass_clear_streak = 0;
