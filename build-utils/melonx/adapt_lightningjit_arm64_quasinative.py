@@ -2682,12 +2682,12 @@ IEM_CACHE_HELPER_NEW = '''        public static bool ShouldElideSysOrPrefetch(Me
             ref int cachedImm,
             ref int cachedOrigBaseReg)
         {
-            void Invalidate()
+            static void Invalidate(RegisterAllocator regAlloc, ref int hostReg)
             {
-                if (cachedHostReg >= 0)
+                if (hostReg >= 0)
                 {
-                    regAlloc.FreeTempGprRegister(cachedHostReg);
-                    cachedHostReg = -1;
+                    regAlloc.FreeTempGprRegister(hostReg);
+                    hostReg = -1;
                 }
             }
 
@@ -2735,12 +2735,12 @@ IEM_CACHE_HELPER_NEW = '''        public static bool ShouldElideSysOrPrefetch(Me
 
                         if ((gprWriteMask & (1u << origRn)) != 0)
                         {
-                            Invalidate();
+                            Invalidate(regAlloc, ref cachedHostReg);
                         }
                         return;
                     }
 
-                    Invalidate();
+                    Invalidate(regAlloc, ref cachedHostReg);
 
                     int hostReg = regAlloc.AllocateTempGprRegister();
                     Operand rn = new(hostReg, RegisterType.Integer, OperandType.I64);
@@ -2768,7 +2768,7 @@ IEM_CACHE_HELPER_NEW = '''        public static bool ShouldElideSysOrPrefetch(Me
                 }
             }
 
-            Invalidate();
+            Invalidate(regAlloc, ref cachedHostReg);
             RewriteInstruction(asBits, mmType, writer, regAlloc, name, flags, addressForm, pc, encoding);
         }
 
@@ -3022,7 +3022,7 @@ COMP_COMPILE_NEW = '''            int minTempCount = multiBlock.HasMemoryInstruc
                             pc,
                             encoding,
                             instInfo.Encoding,
-                            instInfo.RegisterUse.GprWriteMask,
+                            instInfo.RegisterUse.Write.GprMask,
                             ref cachedHostReg,
                             ref cachedBaseReg,
                             ref cachedImm,
@@ -3062,7 +3062,7 @@ COMP_COMPILE_NEW = '''            int minTempCount = multiBlock.HasMemoryInstruc
                     }
                     else
                     {
-                        if (cachedHostReg >= 0 && (instInfo.RegisterUse.GprWriteMask & (1u << cachedOrigBaseReg)) != 0)
+                        if (cachedHostReg >= 0 && (instInfo.RegisterUse.Write.GprMask & (1u << cachedOrigBaseReg)) != 0)
                         {
                             InvalidateAddrCache();
                         }

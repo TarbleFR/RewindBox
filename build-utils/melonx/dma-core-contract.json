@@ -1472,7 +1472,7 @@
     "native/melonx_metal/managed/MetalSampler.cs": "e1f9bd39f1c409913ee891ada3d7149c3b1fc143a0fbea1eb813bef920069794",
     "native/melonx_metal/managed/MetalShaderProgram.cs": "f3bea72e5cff0378064de601021b49f325216c5bd4c76e77861d161f5b15f65f",
     "native/melonx_metal/managed/MetalWindow.cs": "3bf76e816ab0ef5f4a6161394d87a32e6c208700e6d27cf7b7f7b710ac79f77f",
-    "build-utils/melonx/adapt_lightningjit_arm64_quasinative.py": "f974f1c6b561958897be65d9270447484740dd963385c371e14fea3c80dfbabd"
+    "build-utils/melonx/adapt_lightningjit_arm64_quasinative.py": "7036f176e0d01e749e82391c66acce9e2c9d1cfa7d9c499fff39c0cbcfb2d747"
   },
   "preparedMembers": {
     "src/ARMeilleure/Signal/NativeSignalHandlerGenerator.cs": "c839c73e2c9c7f505a02fe294d87f93452ec9631729dd6944806bb87ef4d2bcf",
@@ -1502,9 +1502,9 @@
     "src/Ryujinx.Cpu/Jit/HostTracked/NativePageTable.cs": "790d1af6e7b2cb3f83a510b9370b591bd4c87c1841a2ef80b06201e5453d99f0",
     "src/Ryujinx.Cpu/Jit/MemoryManagerHostTracked.cs": "ef25896fb450cc18f21311df0a14c871513e788c5d9c091403bcd90c7bc684d4",
     "src/Ryujinx.Cpu/LightningJit/Arm64/RegisterUtils.cs": "a952396e9d8c654330cd6042e52eeb9762ab4d769451b430024fb84db8046537",
-    "src/Ryujinx.Cpu/LightningJit/Arm64/Target/Arm64/Compiler.cs": "266b44be9f36a05bebf377e368d6aa637335da711bbae769f3046b21668823ff",
+    "src/Ryujinx.Cpu/LightningJit/Arm64/Target/Arm64/Compiler.cs": "ff8026ca2fa890809f1b86f01954e732c9c0459cebf20facb69bd1a77f3efbce",
     "src/Ryujinx.Cpu/LightningJit/Arm64/Target/Arm64/Decoder.cs": "49415c060804b0f2346f3f07676f7cd810b48fa1fb7046e43fc29e48518635ff",
-    "src/Ryujinx.Cpu/LightningJit/Arm64/Target/Arm64/InstEmitMemory.cs": "3f51c765f01b69147d637d01eb788e9178c0cb49fc87623ba10ffc0cbcddf7c5",
+    "src/Ryujinx.Cpu/LightningJit/Arm64/Target/Arm64/InstEmitMemory.cs": "d82ec6a92797c7f91cc4fdff4073db3739daac3b13e4a2d2056e5e903e5e92a9",
     "src/Ryujinx.Cpu/LightningJit/Arm64/Target/Arm64/InstTable.cs": "5514038a1d441ad387498fabffdde73c741dd2a06ae13c73a5b7172a54730d4b",
     "src/Ryujinx.Cpu/LightningJit/Cache/DualMappedNoWxCache.cs": "9d1120227b2d0b32e87748dc836340e25e47a014a757597d1e0a8778c5fb8da9",
     "src/Ryujinx.Cpu/LightningJit/Graph/DataFlow.cs": "513b41a8decfcde9b87c414acedf56ee13ac7097bb7658e8d53b6ec41c2a4f22",
