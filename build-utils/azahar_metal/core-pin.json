@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
   "release": "2127.0-rc5",
-  "run": 49810839680,
-  "job": 153467151529,
+  "run": 49814590925,
+  "job": 153480385979,
   "attempt": 1,
   "workflow": ".github/workflows/azahar-metal-core.yml",
-  "artifact": 17004683940,
-  "name": "AzaharMetalCore-326b711d370427893211bd33de18a942ff53f4dc",
-  "bytes": 8074177,
-  "sha256": "d9997b7a06f42944a5d94be8f6ed860031552ae1f99087de4cefeee251af445d",
-  "expiresAt": "2026-12-30T13:47:36Z",
+  "artifact": 17009171365,
+  "name": "AzaharMetalCore-91b8ca9ed3e66735086718ef74256f8f8f60f5ff",
+  "bytes": 8076946,
+  "sha256": "b1d5e40c8145935d27dfbc7b67bcaf2a386369e06986d3efbe1faccfbcf6b580",
+  "expiresAt": "2026-12-30T14:07:28Z",
   "image": "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "c73d368069c2b1ba4b26a291fe9db0e083a70508f9fcb16272feeb41799364c5",
-      "bytes": 31538568
+      "sha256": "24bfa5e582ccbef722bd831bea6eabd858ed722e834edfa5691b03b5fe8d0d80",
+      "bytes": 31539720
     }
   },
   "metallib": {
     "sha256": "64abbfb6bf3eaac58cca27c840dddbfee972221a6dafbfa4a72502258dac2d33",
     "bytes": 98322
   },
-  "packagedFingerprint": "e16b46a1d5c3561d18e6a440a937ff647c337938847f13b044b2ad2028675a97",
+  "packagedFingerprint": "bfa903943a84a747b48fbe8c5f9cdb92c7df17772e36d890718e5b1298f9a211",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
-    "run": 49797238368,
-    "artifact": 16998607834,
-    "packagedFingerprint": "037f42c71b620a77a4a947e8bfdf2fb2d3a69a1f03474b4406d0d31ac65c5699",
-    "reason": "rc24: fix 4B vertex attribute offset SIGABRT (MTLReportFailure), ring/RAM thrash, FP16/TEV/stencil, Metal4 archive auto-heal, CoreAudio"
+    "run": 49810839680,
+    "artifact": 17004683940,
+    "packagedFingerprint": "e16b46a1d5c3561d18e6a440a937ff647c337938847f13b044b2ad2028675a97",
+    "reason": "rc25: 50-iteration deep audit fixes (dedicated index StreamBuffer, Metal 4 view residency retirement, AllocateInline4 guard + 4 MiB ring, MakeVertexDescriptor + msl4_v4/manifest v10 + lock order, ProMotion 120Hz pacing, AccelerateDisplay active_pin + ConfigureFramebufferTexture RetireTexture, ScaleUp old>1 preserve, CoreAudio StopAudioUnit deadlock fix)"
   }
 }
