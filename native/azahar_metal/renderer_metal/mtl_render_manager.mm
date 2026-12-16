@@ -96,14 +96,13 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer, Surface* colo
         return;
     }
 
-    // Series 14: when switching away from a heavy high-res pass on Metal 3, submit it
-    // non-blockingly so GPU overlaps Pass 1 while CPU emulates Pass 2. On Metal 4, the single
-    // frame command buffer already separates render passes with lightweight stage barriers and
-    // skips mid-frame kernel commit/feedback overhead (~45% system CPU savings on iOS).
+    // Submit heavy high-res passes (>=1.5M px) immediately on pass switch so the GPU
+    // overlaps the 10x Top Screen 3D pass with Bottom Screen CPU emulation on both
+    // Metal 3 and Metal 4 (using >=16 draws on Metal 4 to avoid flushing trivial passes).
+    const bool is_m4 = instance.IsMetal4Active();
     const bool flush_major_pass =
-        !instance.IsMetal4Active() &&
-        (active_encoder != nil) && !current_shadow_pass &&
-        pass_draws >= 4 &&
+        (is_m4 ? (active_encoder4 != nil) : (active_encoder != nil)) && !current_shadow_pass &&
+        pass_draws >= (is_m4 ? 16u : 4u) &&
         (static_cast<u64>(current_width) * static_cast<u64>(current_height) >= 1'500'000ULL);
     EndRendering();
     if (flush_major_pass) {
