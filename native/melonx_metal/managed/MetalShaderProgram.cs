@@ -170,9 +170,6 @@ internal sealed class MetalCompileScheduler : IDisposable
         catch (InvalidOperationException)
         {
         }
-        catch (ObjectDisposedException)
-        {
-        }
     }
 
     private void RunDemandLane()

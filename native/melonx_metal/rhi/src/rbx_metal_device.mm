@@ -607,7 +607,7 @@ bool InitializeInternalResourcesLocked(rbx_metal::DeviceContext *ctx) {
     if (ctx->visibilityBuffer) rbx_metal::TrackResidencyResourceLocked(ctx, ctx->visibilityBuffer);
 
     // Probe Metal 4 runtime capabilities (iOS 26+ / macOS 26+, safe Metal 3 fallback)
-#if __has_include(<Metal/MTL4Compiler.h>)
+#if !TARGET_OS_SIMULATOR && __has_include(<Metal/MTL4Compiler.h>)
     if (@available(iOS 26.0, macOS 26.0, *)) {
         if ([ctx->device supportsFamily:MTLGPUFamilyMetal4]) {
             ctx->supportsMetal4 = true;
@@ -1121,7 +1121,7 @@ void rbx_metal_device_destroy(rbx_metal_device_t device) {
 
         DetachLayerResidencyLocked(ctx);
 
-#if __has_include(<Metal/MTL4Compiler.h>)
+#if !TARGET_OS_SIMULATOR && __has_include(<Metal/MTL4Compiler.h>)
         if (@available(iOS 26.0, macOS 26.0, *)) {
             if (ctx->mtl4Queue && ctx->residencySet) {
                 [(id<MTL4CommandQueue>)ctx->mtl4Queue removeResidencySet:(id<MTLResidencySet>)ctx->residencySet];

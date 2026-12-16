@@ -1586,7 +1586,8 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
         NSError *err = nil;
         id<MTLLibrary> library = nil;
         NSException *libEx = nil;
-#if __has_include(<Metal/MTL4Compiler.h>)
+        (void)mtl4Comp;
+#if !TARGET_OS_SIMULATOR && __has_include(<Metal/MTL4Compiler.h>)
         if (@available(iOS 26.0, macOS 26.0, *)) {
             if (mtl4Comp) {
                 MTL4LibraryDescriptor *ldesc = [[MTL4LibraryDescriptor alloc] init];
