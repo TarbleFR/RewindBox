@@ -31,6 +31,7 @@ internal sealed class MetalRenderer : IRenderer
     private readonly object _tboIndexSync = new();
     private readonly Dictionary<ulong, HashSet<MetalTextureBuffer>> _tboByBuffer = new();
     private readonly Stack<HashSet<MetalTextureBuffer>> _tboSetPool = new();
+    private int _tboBufferCount;
     private readonly ConcurrentDictionary<MetalProgram, byte> _programs = new();
     private readonly ConcurrentDictionary<MetalSampler, byte> _samplers = new();
     private readonly object _sync = new();
@@ -169,6 +170,7 @@ internal sealed class MetalRenderer : IRenderer
             {
                 set = _tboSetPool.Count > 0 ? _tboSetPool.Pop() : new HashSet<MetalTextureBuffer>();
                 _tboByBuffer[bufNative] = set;
+                Volatile.Write(ref _tboBufferCount, _tboByBuffer.Count);
             }
             set.Add(mtb);
         }
@@ -185,6 +187,7 @@ internal sealed class MetalRenderer : IRenderer
                 if (set.Count == 0)
                 {
                     _tboByBuffer.Remove(bufNative);
+                    Volatile.Write(ref _tboBufferCount, _tboByBuffer.Count);
                     if (_tboSetPool.Count < 64)
                     {
                         _tboSetPool.Push(set);
@@ -196,7 +199,7 @@ internal sealed class MetalRenderer : IRenderer
 
     internal bool HasTextureBufferRefs(ulong bufNative)
     {
-        if (bufNative == 0) return false;
+        if (bufNative == 0 || Volatile.Read(ref _tboBufferCount) == 0) return false;
         lock (_tboIndexSync)
         {
             return _tboByBuffer.ContainsKey(bufNative);
@@ -211,7 +214,10 @@ internal sealed class MetalRenderer : IRenderer
             HashSet<MetalTextureBuffer> affected = null;
             lock (_tboIndexSync)
             {
-                _tboByBuffer.Remove(bufNative, out affected);
+                if (_tboByBuffer.Remove(bufNative, out affected))
+                {
+                    Volatile.Write(ref _tboBufferCount, _tboByBuffer.Count);
+                }
             }
             if (affected != null)
             {
@@ -284,13 +290,17 @@ internal sealed class MetalRenderer : IRenderer
         {
             _pipeline.EndActiveRenderPass();
         }
-        if (buf.Storage == RbxMetalStorage.Private || activeInCmd || HasTextureBufferRefs(buf.NativeHandle))
+        bool hasTboRefs = HasTextureBufferRefs(buf.NativeHandle);
+        if (buf.Storage == RbxMetalStorage.Private || activeInCmd || hasTboRefs)
         {
             _pipeline.InvalidateComputeStageCache();
         }
         if (buf.TryWrite((ulong)Math.Max(0, offset), data))
         {
-            _pipeline.MarkExternalUpload();
+            if (activeInCmd || hasTboRefs || buf.Storage == RbxMetalStorage.Private)
+            {
+                _pipeline.MarkExternalUpload();
+            }
         }
     }
 

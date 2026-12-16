@@ -47,6 +47,8 @@ struct DeviceSlot {
 std::mutex g_devicesMutex;
 std::vector<DeviceSlot> g_devices;
 uint64_t g_nextDeviceId = 1;
+std::atomic<uint64_t> g_fastDeviceId{0u};
+std::atomic<rbx_metal::DeviceContext *> g_fastDevicePtr{nullptr};
 
 static NSString *const kInternalBlitMsl =
 @"#include <metal_stdlib>\n"
@@ -705,6 +707,12 @@ DeviceContext *FromHandle(rbx_metal_device_t handle) {
     if (handle == 0) {
         return nullptr;
     }
+    if (g_fastDeviceId.load(std::memory_order_acquire) == handle) {
+        DeviceContext *fast = g_fastDevicePtr.load(std::memory_order_relaxed);
+        if (fast) {
+            return fast;
+        }
+    }
     std::lock_guard<std::mutex> lock(g_devicesMutex);
     for (const auto &slot : g_devices) {
         if (slot.id == handle) {
@@ -946,7 +954,15 @@ rbx_metal_status_t rbx_metal_device_create(
             std::lock_guard<std::mutex> lock(g_devicesMutex);
             id = g_nextDeviceId++;
             ctxSp->asyncState->selfDeviceId.store(id, std::memory_order_release);
+            rbx_metal::DeviceContext *rawPtr = ctxSp.get();
             g_devices.push_back(DeviceSlot{id, std::move(ctxSp)});
+            if (g_devices.size() == 1u) {
+                g_fastDevicePtr.store(rawPtr, std::memory_order_relaxed);
+                g_fastDeviceId.store(id, std::memory_order_release);
+            } else {
+                g_fastDeviceId.store(0u, std::memory_order_release);
+                g_fastDevicePtr.store(nullptr, std::memory_order_relaxed);
+            }
         }
 
         *out_device = id;
@@ -971,12 +987,18 @@ void rbx_metal_device_destroy(rbx_metal_device_t device) {
     std::shared_ptr<rbx_metal::DeviceContext> ctxSp;
     {
         std::lock_guard<std::mutex> lock(g_devicesMutex);
+        g_fastDeviceId.store(0u, std::memory_order_release);
+        g_fastDevicePtr.store(nullptr, std::memory_order_relaxed);
         for (size_t i = 0; i < g_devices.size(); ++i) {
             if (g_devices[i].id == device) {
                 ctxSp = std::move(g_devices[i].ctx);
                 g_devices.erase(g_devices.begin() + static_cast<ptrdiff_t>(i));
                 break;
             }
+        }
+        if (g_devices.size() == 1u) {
+            g_fastDevicePtr.store(g_devices[0].ctx.get(), std::memory_order_relaxed);
+            g_fastDeviceId.store(g_devices[0].id, std::memory_order_release);
         }
         if (!ctxSp) {
             return;
