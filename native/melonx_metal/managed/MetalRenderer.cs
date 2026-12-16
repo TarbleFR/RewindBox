@@ -499,12 +499,22 @@ internal sealed class MetalRenderer : IRenderer
     public void CreateSync(ulong id, bool strict)
     {
         if (Volatile.Read(ref _disposed) != 0) return;
-        if (strict)
+        bool flushNow = strict;
+        if (strict && _pipeline.IsRenderPassActive)
+        {
+            long lastCommit = _pipeline.LastCommitTicks;
+            long minInterval = Stopwatch.Frequency / 250L; // 4 ms TBDR render-pass pacing
+            if (lastCommit != 0 && (Stopwatch.GetTimestamp() - lastCommit) < minInterval)
+            {
+                flushNow = false;
+            }
+        }
+        if (flushNow)
         {
             _pipeline.EndActiveRenderPass();
         }
-        MetalRhiNative.SyncSignal(_device, id, strict ? (byte)1 : (byte)0);
-        if (strict)
+        MetalRhiNative.SyncSignal(_device, id, flushNow ? (byte)1 : (byte)0);
+        if (flushNow)
         {
             _pipeline.NotifyCommandBufferCommitted();
         }

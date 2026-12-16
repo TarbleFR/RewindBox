@@ -120,6 +120,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     private bool _rtActiveBindless;
     private long _externalUploadEpoch;
     private long _lastCheckedUploadEpoch;
+    private long _lastCommitTicks;
     private long _stageResourcesVersion = 1;
     private long _uboVersion = 1;
     private long _ssboVersion = 1;
@@ -216,10 +217,13 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     }
 
     internal MetalProgram CurrentProgram => _program;
+    internal bool IsRenderPassActive => Volatile.Read(ref _renderPassActive);
+    internal long LastCommitTicks => Volatile.Read(ref _lastCommitTicks);
 
     internal void NotifyCommandBufferCommitted()
     {
         Volatile.Write(ref _renderPassActive, false);
+        Volatile.Write(ref _lastCommitTicks, Stopwatch.GetTimestamp());
         Interlocked.Increment(ref _renderPassEpoch);
         Interlocked.Increment(ref _computePassEpoch);
         Interlocked.Increment(ref _cmdEpoch);

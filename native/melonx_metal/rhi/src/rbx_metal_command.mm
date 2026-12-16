@@ -3912,12 +3912,43 @@ rbx_metal_status_t rbx_metal_sync_signal(
             ? ctx->asyncState->waitingSyncTarget.load(std::memory_order_acquire)
             : 0ull;
         bool waiterNeedFlush = (waitTarget > 0ull) && (ctx->pendingSignalSync >= waitTarget);
-        if (flush_now || !ctx->activeCmd || waiterNeedFlush) {
+        if (flush_now) {
             if (!ctx->activeCmd) {
                 id<MTLCommandBuffer> cmd = rbx_metal::EnsureCommandBufferLocked(ctx);
                 if (!cmd) return RBX_METAL_ERR_INTERNAL;
             }
             return rbx_metal::CommitActiveCommandBufferLocked(ctx, false);
+        }
+        if (waiterNeedFlush) {
+            if (ctx->renderEnc != nil) {
+                ctx->urgentFlushRequested.store(true, std::memory_order_release);
+                return RBX_METAL_OK;
+            }
+            if (!ctx->activeCmd) {
+                id<MTLCommandBuffer> cmd = rbx_metal::EnsureCommandBufferLocked(ctx);
+                if (!cmd) return RBX_METAL_ERR_INTERNAL;
+            }
+            return rbx_metal::CommitActiveCommandBufferLocked(ctx, false);
+        }
+        if (!ctx->activeCmd && ctx->pendingSignalSync > 0ull) {
+            uint64_t completedSeq = ctx->asyncState
+                ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire)
+                : 0ull;
+            uint64_t committedSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire);
+            bool preloadIdle = (!ctx->pendingPreloadCmd) &&
+                               (!ctx->lastPreloadCmd || ctx->lastPreloadCmd.status >= MTLCommandBufferStatusCompleted);
+            if (preloadIdle && completedSeq >= committedSeq) {
+                uint64_t target = ctx->pendingSignalSync;
+                if (ctx->sharedEvent && [ctx->sharedEvent signaledValue] < target) {
+                    ctx->sharedEvent.signaledValue = target;
+                }
+                uint64_t prevSub = ctx->lastSubmittedSync.load(std::memory_order_relaxed);
+                while (target > prevSub &&
+                       !ctx->lastSubmittedSync.compare_exchange_weak(prevSub, target, std::memory_order_release)) {
+                }
+                rbx_metal::AdvanceCompletedSync(ctx->asyncState, target);
+                ctx->pendingSignalSync = 0ull;
+            }
         }
         return RBX_METAL_OK;
     }
@@ -4055,6 +4086,26 @@ uint64_t rbx_metal_sync_current(rbx_metal_device_t device) {
     if (!ctx) return 0u;
     @autoreleasepool {
         std::lock_guard<std::mutex> lock(ctx->mutex);
+        if (ctx->pendingSignalSync > 0ull && !ctx->activeCmd) {
+            uint64_t completedSeq = ctx->asyncState
+                ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire)
+                : 0ull;
+            uint64_t committedSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire);
+            bool preloadIdle = (!ctx->pendingPreloadCmd) &&
+                               (!ctx->lastPreloadCmd || ctx->lastPreloadCmd.status >= MTLCommandBufferStatusCompleted);
+            if (preloadIdle && completedSeq >= committedSeq) {
+                uint64_t target = ctx->pendingSignalSync;
+                if (ctx->sharedEvent && [ctx->sharedEvent signaledValue] < target) {
+                    ctx->sharedEvent.signaledValue = target;
+                }
+                uint64_t prevSub = ctx->lastSubmittedSync.load(std::memory_order_relaxed);
+                while (target > prevSub &&
+                       !ctx->lastSubmittedSync.compare_exchange_weak(prevSub, target, std::memory_order_release)) {
+                }
+                rbx_metal::AdvanceCompletedSync(ctx->asyncState, target);
+                ctx->pendingSignalSync = 0ull;
+            }
+        }
         uint64_t completed = ctx->asyncState ? ctx->asyncState->lastCompletedSync.load(std::memory_order_acquire) : 0u;
         if (ctx->sharedEvent) {
             uint64_t val = [ctx->sharedEvent signaledValue];
