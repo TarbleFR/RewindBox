@@ -2405,6 +2405,21 @@ rbx_metal_status_t rbx_metal_cmd_set_stage_arg_texture(
         id<MTLTexture> mtlTex = (set == 3u)
             ? tit->second.texture
             : (tit->second.sampledTexture ? tit->second.sampledTexture : tit->second.texture);
+        if (set == 3u && mtlTex) {
+            MTLPixelFormat pf = [mtlTex pixelFormat];
+            if (pf == MTLPixelFormatRGBA8Unorm_sRGB || pf == MTLPixelFormatBGRA8Unorm_sRGB) {
+                id<MTLTexture> parent = [mtlTex parentTexture];
+                if (parent &&
+                    ([parent usage] & MTLTextureUsageShaderWrite) != 0 &&
+                    [parent textureType] == [mtlTex textureType] &&
+                    [parent width] == [mtlTex width] &&
+                    [parent height] == [mtlTex height] &&
+                    [parent mipmapLevelCount] == [mtlTex mipmapLevelCount] &&
+                    [parent arrayLength] == [mtlTex arrayLength]) {
+                    mtlTex = parent;
+                }
+            }
+        }
         MTLTextureUsage reqUsage = (set == 3u)
             ? (MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite)
             : MTLTextureUsageShaderRead;

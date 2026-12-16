@@ -708,6 +708,28 @@ id<MTLHeap> EnsureHeapLocked(
     return heap;
 }
 
+void ReclaimExcessEmptyHeapsLocked(rbx_metal::DeviceContext *ctx, rbx_metal::HeapClass heapClass) {
+    if (!ctx) return;
+    uint32_t emptyCount = 0u;
+    for (const auto &kv : ctx->heaps) {
+        if (kv.second.heapClass == heapClass && kv.second.activeAllocations == 0u) {
+            emptyCount++;
+        }
+    }
+    if (emptyCount <= 1u) return;
+    for (auto hit = ctx->heaps.begin(); hit != ctx->heaps.end() && emptyCount > 1u;) {
+        if (hit->second.heapClass == heapClass && hit->second.activeAllocations == 0u) {
+            if (hit->second.heap) {
+                rbx_metal::UntrackResidencyResourceLocked(ctx, hit->second.heap, hit->second.sizeBytes);
+            }
+            hit = ctx->heaps.erase(hit);
+            emptyCount--;
+        } else {
+            ++hit;
+        }
+    }
+}
+
 } // namespace
 
 namespace rbx_metal {
@@ -1172,6 +1194,9 @@ void rbx_metal_buffer_destroy(rbx_metal_device_t device, rbx_metal_buffer_t buff
             auto hit = ctx->heaps.find(rec.heapId);
             if (hit != ctx->heaps.end() && hit->second.activeAllocations > 0) {
                 hit->second.activeAllocations--;
+                if (hit->second.activeAllocations == 0 && !inUse) {
+                    ReclaimExcessEmptyHeapsLocked(ctx, hit->second.heapClass);
+                }
             }
         }
         ctx->buffers.erase(it);
@@ -2066,8 +2091,13 @@ rbx_metal_status_t rbx_metal_texture_create_view(
         }
 
         bool trackedViewRes = false;
-        if (it->second.effectiveStorage != RBX_METAL_STORAGE_MEMORYLESS) {
+        if (it->second.effectiveStorage != RBX_METAL_STORAGE_MEMORYLESS &&
+            it->second.heapId == 0 &&
+            it->second.residencyTracked) {
             id<MTLTexture> resRoot = [identityView parentTexture] ? [identityView parentTexture] : identityView;
+            while (id<MTLTexture> parent = [resRoot parentTexture]) {
+                resRoot = parent;
+            }
             rbx_metal::TrackResidencyResourceLocked(ctx, resRoot);
             trackedViewRes = true;
         }
@@ -2417,7 +2447,31 @@ void rbx_metal_texture_destroy(rbx_metal_device_t device, rbx_metal_texture_t te
             }
         } else if (rec.residencyTracked && rec.heapId == 0 && rec.effectiveStorage != RBX_METAL_STORAGE_MEMORYLESS && rec.texture) {
             id<MTLTexture> resRoot = [rec.texture parentTexture] ? [rec.texture parentTexture] : rec.texture;
-            rbx_metal::UntrackResidencyResourceLocked(ctx, resRoot, rec.estimatedBytes);
+            while (id<MTLTexture> parent = [resRoot parentTexture]) {
+                resRoot = parent;
+            }
+            if (inUse) {
+                rbx_metal::UntrackResidencyResourceLocked(ctx, resRoot, rec.estimatedBytes);
+            } else if (@available(iOS 18.0, macOS 15.0, *)) {
+                if (ctx->residencySet) {
+                    const void *key = (__bridge const void *)resRoot;
+                    auto rit = ctx->residencyRefcounts.find(key);
+                    if (rit != ctx->residencyRefcounts.end()) {
+                        if (rit->second > 1u) {
+                            rit->second--;
+                        } else {
+                            ctx->residencyRefcounts.erase(rit);
+                            [(id<MTLResidencySet>)ctx->residencySet removeAllocation:resRoot];
+                            ctx->residencyPendingRemovedBytes += rec.estimatedBytes;
+                            ctx->residencyPendingRemovedCount++;
+                            if (ctx->residencyPendingRemovedBytes >= (8ull * 1024ull * 1024ull) ||
+                                ctx->residencyPendingRemovedCount >= 128u) {
+                                rbx_metal::CommitResidencyIfNeededLocked(ctx, false);
+                            }
+                        }
+                    }
+                }
+            }
         }
         if (inUse) {
             if (rec.texture) {
@@ -2446,6 +2500,9 @@ void rbx_metal_texture_destroy(rbx_metal_device_t device, rbx_metal_texture_t te
             auto hit = ctx->heaps.find(rec.heapId);
             if (hit != ctx->heaps.end() && hit->second.activeAllocations > 0) {
                 hit->second.activeAllocations--;
+                if (hit->second.activeAllocations == 0 && !inUse) {
+                    ReclaimExcessEmptyHeapsLocked(ctx, hit->second.heapClass);
+                }
             }
         }
         ctx->textures.erase(it);

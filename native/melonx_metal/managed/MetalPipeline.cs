@@ -67,11 +67,15 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     private readonly (ITexture Texture, MetalSampler Sampler)[] _textures = new (ITexture, MetalSampler)[MaxTextureSlots];
     private readonly (ITexture Texture, MetalSampler Sampler)[] _computeTextures = new (ITexture, MetalSampler)[MaxTextureSlots];
     private readonly ITexture[] _images = new ITexture[MaxImageSlots];
+    private readonly ITexture[] _computeImages = new ITexture[MaxImageSlots];
     private readonly MetalTextureArray[] _textureArrays = new MetalTextureArray[MaxTextureSlots];
     private readonly MetalTextureArray[] _computeTextureArrays = new MetalTextureArray[MaxTextureSlots];
     private readonly MetalImageArray[] _imageArrays = new MetalImageArray[MaxImageSlots];
+    private readonly MetalImageArray[] _computeImageArrays = new MetalImageArray[MaxImageSlots];
     private readonly MetalTextureArray[] _separateTextureArrays = new MetalTextureArray[8];
+    private readonly MetalTextureArray[] _computeSeparateTextureArrays = new MetalTextureArray[8];
     private readonly MetalImageArray[] _separateImageArrays = new MetalImageArray[8];
+    private readonly MetalImageArray[] _computeSeparateImageArrays = new MetalImageArray[8];
 
     private uint _pendingColorClearMask;
     private readonly ColorF[] _pendingColorClearValues = new ColorF[MaxColorTargets];
@@ -1075,6 +1079,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
 
         MetalRhiNative.CmdBeginStageArgs(_device, stageId, shaderHandle);
 
+        bool isCompute = stage == ShaderStage.Compute;
         uint* ssboSizes = stackalloc uint[128];
         new Span<uint>(ssboSizes, 128).Clear();
         uint maxSsboIndex = 0;
@@ -1091,8 +1096,8 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                     int extraIdx = (int)(b.Set - 4u);
                     if ((uint)extraIdx < 8u)
                     {
-                        MetalTextureArray sepTex = _separateTextureArrays[extraIdx];
-                        MetalImageArray sepImg = _separateImageArrays[extraIdx];
+                        MetalTextureArray sepTex = isCompute ? _computeSeparateTextureArrays[extraIdx] : _separateTextureArrays[extraIdx];
+                        MetalImageArray sepImg = isCompute ? _computeSeparateImageArrays[extraIdx] : _separateImageArrays[extraIdx];
                         if (b.Binding == 4u)
                         {
                             if (sepImg != null)
@@ -1165,13 +1170,15 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 {
                     if (b.Set == 3u)
                     {
-                        MetalImageArray imgArr = b.Binding < MaxImageSlots ? _imageArrays[b.Binding] : null;
+                        var imgArrSlots = isCompute ? _computeImageArrays : _imageArrays;
+                        var imgSlots = isCompute ? _computeImages : _images;
+                        MetalImageArray imgArr = b.Binding < MaxImageSlots ? imgArrSlots[b.Binding] : null;
                         if (imgArr != null) MarkActiveBindless();
                         for (uint k = 0; k < count; k++)
                         {
                             ulong th = imgArr != null
                                 ? imgArr.GetTextureHandle((int)k)
-                                : ((b.Binding + k) < MaxImageSlots ? GetTextureHandle(_images[b.Binding + k]) : 0ul);
+                                : ((b.Binding + k) < MaxImageSlots ? GetTextureHandle(imgSlots[b.Binding + k]) : 0ul);
                             if (th != 0) TrackActiveTexture(th);
                             MetalRhiNative.CmdSetStageArgTexture(_device, stageId, b.Set, b.MslSlot + k, th);
                         }
@@ -1244,13 +1251,15 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 }
                 case RbxMetalBindingKind.Image:
                 {
-                    MetalImageArray imgArr = b.Binding < MaxImageSlots ? _imageArrays[b.Binding] : null;
+                    var imgArrSlots = isCompute ? _computeImageArrays : _imageArrays;
+                    var imgSlots = isCompute ? _computeImages : _images;
+                    MetalImageArray imgArr = b.Binding < MaxImageSlots ? imgArrSlots[b.Binding] : null;
                     if (imgArr != null) MarkActiveBindless();
                     for (uint k = 0; k < count; k++)
                     {
                         ulong ih = imgArr != null
                             ? imgArr.GetTextureHandle((int)k)
-                            : ((b.Binding + k) < MaxImageSlots ? GetTextureHandle(_images[b.Binding + k]) : 0ul);
+                            : ((b.Binding + k) < MaxImageSlots ? GetTextureHandle(imgSlots[b.Binding + k]) : 0ul);
                         if (ih != 0) TrackActiveTexture(ih);
                         MetalRhiNative.CmdSetStageArgTexture(_device, stageId, b.Set, b.MslSlot + k, ih);
                     }
@@ -2044,33 +2053,52 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
 
     public void SetImage(ShaderStage stage, int binding, ITexture texture)
     {
-        _ = stage;
         if ((uint)binding < MaxImageSlots)
         {
-            _images[binding] = texture;
-            _imageArrays[binding] = null;
+            if (stage == ShaderStage.Compute)
+            {
+                _computeImages[binding] = texture;
+                _computeImageArrays[binding] = null;
+            }
+            else
+            {
+                _images[binding] = texture;
+                _imageArrays[binding] = null;
+            }
             _stageResourcesVersion++;
         }
     }
 
     public void SetImageArray(ShaderStage stage, int binding, IImageArray array)
     {
-        _ = stage;
         if ((uint)binding < MaxImageSlots)
         {
-            _imageArrays[binding] = array as MetalImageArray;
+            if (stage == ShaderStage.Compute)
+            {
+                _computeImageArrays[binding] = array as MetalImageArray;
+            }
+            else
+            {
+                _imageArrays[binding] = array as MetalImageArray;
+            }
             _stageResourcesVersion++;
         }
     }
 
     public void SetImageArraySeparate(ShaderStage stage, int setIndex, IImageArray array)
     {
-        _ = stage;
         if (setIndex < 4) return;
         int slot = setIndex - 4;
         if ((uint)slot < 8u)
         {
-            _separateImageArrays[slot] = array as MetalImageArray;
+            if (stage == ShaderStage.Compute)
+            {
+                _computeSeparateImageArrays[slot] = array as MetalImageArray;
+            }
+            else
+            {
+                _separateImageArrays[slot] = array as MetalImageArray;
+            }
             _stageResourcesVersion++;
         }
     }
@@ -2275,12 +2303,18 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
 
     public void SetTextureArraySeparate(ShaderStage stage, int setIndex, ITextureArray array)
     {
-        _ = stage;
         if (setIndex < 4) return;
         int slot = setIndex - 4;
         if ((uint)slot < 8u)
         {
-            _separateTextureArrays[slot] = array as MetalTextureArray;
+            if (stage == ShaderStage.Compute)
+            {
+                _computeSeparateTextureArrays[slot] = array as MetalTextureArray;
+            }
+            else
+            {
+                _separateTextureArrays[slot] = array as MetalTextureArray;
+            }
             _stageResourcesVersion++;
         }
     }

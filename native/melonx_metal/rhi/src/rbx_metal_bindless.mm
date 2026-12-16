@@ -224,13 +224,30 @@ rbx_metal_status_t rbx_metal_resource_array_set_textures(
                 id<MTLTexture> useTex = rec.isImage
                     ? tit->second.texture
                     : (tit->second.sampledTexture ? tit->second.sampledTexture : tit->second.texture);
+                if (rec.isImage != 0u && useTex) {
+                    MTLPixelFormat pf = [useTex pixelFormat];
+                    if (pf == MTLPixelFormatRGBA8Unorm_sRGB || pf == MTLPixelFormatBGRA8Unorm_sRGB) {
+                        id<MTLTexture> parent = [useTex parentTexture];
+                        if (parent &&
+                            ([parent usage] & MTLTextureUsageShaderWrite) != 0 &&
+                            [parent textureType] == [useTex textureType] &&
+                            [parent width] == [useTex width] &&
+                            [parent height] == [useTex height] &&
+                            [parent mipmapLevelCount] == [useTex mipmapLevelCount] &&
+                            [parent arrayLength] == [useTex arrayLength]) {
+                            useTex = parent;
+                        }
+                    }
+                }
                 MTLTextureUsage reqMask = rec.isImage
                     ? (MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite)
                     : MTLTextureUsageShaderRead;
                 if (useTex && ([useTex usage] & reqMask) != 0) {
-                    uint64_t recRid = rec.isImage
+                    uint64_t recRid = (rec.isImage && useTex == tit->second.texture)
                         ? tit->second.gpuResourceId
-                        : (tit->second.sampledGpuResourceId != 0ull ? tit->second.sampledGpuResourceId : tit->second.gpuResourceId);
+                        : ((!rec.isImage && tit->second.sampledGpuResourceId != 0ull)
+                            ? tit->second.sampledGpuResourceId
+                            : ((useTex == tit->second.texture) ? tit->second.gpuResourceId : 0ull));
                     rid = recRid != 0ull ? recRid : ResourceIdToU64([useTex gpuResourceID]);
                     slotRes = useTex;
                 }

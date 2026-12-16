@@ -26,6 +26,7 @@ internal sealed class MetalRenderer : IRenderer
     private readonly MetalPipeline _pipeline;
     private readonly MetalWindow _window;
     private readonly ConcurrentDictionary<ITexture, byte> _textures = new();
+    private readonly ConcurrentDictionary<MetalTextureBuffer, byte> _textureBuffers = new();
     private readonly ConcurrentDictionary<MetalProgram, byte> _programs = new();
     private readonly ConcurrentDictionary<MetalSampler, byte> _samplers = new();
     private readonly object _sync = new();
@@ -151,6 +152,17 @@ internal sealed class MetalRenderer : IRenderer
 
     public void DeleteBuffer(BufferHandle buffer)
     {
+        if (!_textureBuffers.IsEmpty)
+        {
+            ulong bufNative = MetalBuffer.FromGalHandle(buffer);
+            if (bufNative != 0)
+            {
+                foreach (MetalTextureBuffer mtb in _textureBuffers.Keys)
+                {
+                    mtb.EvictBuffer(bufNative);
+                }
+            }
+        }
         _allocator.DestroyBuffer(buffer);
     }
 
@@ -382,12 +394,26 @@ internal sealed class MetalRenderer : IRenderer
 
     internal void RegisterTexture(ITexture tex)
     {
-        if (tex != null) _textures[tex] = 0;
+        if (tex != null)
+        {
+            _textures[tex] = 0;
+            if (tex is MetalTextureBuffer mtb)
+            {
+                _textureBuffers[mtb] = 0;
+            }
+        }
     }
 
     internal void UnregisterTexture(ITexture tex)
     {
-        if (tex != null) _textures.TryRemove(tex, out _);
+        if (tex != null)
+        {
+            _textures.TryRemove(tex, out _);
+            if (tex is MetalTextureBuffer mtb)
+            {
+                _textureBuffers.TryRemove(mtb, out _);
+            }
+        }
     }
 
     public Capabilities GetCapabilities() => _caps.ToGalCapabilities();
@@ -493,6 +519,7 @@ internal sealed class MetalRenderer : IRenderer
         if (Volatile.Read(ref _disposed) != 0) return;
         MetalRhiNative.CancelPendingCompiles(_device, out _);
         _compileScheduler.DrainPendingBackgroundWork();
+        _compileScheduler.DrainPendingAotWork();
     }
 
     public void Dispose()
@@ -517,6 +544,7 @@ internal sealed class MetalRenderer : IRenderer
 
         var texSnapshot = new System.Collections.Generic.List<ITexture>(_textures.Keys);
         _textures.Clear();
+        _textureBuffers.Clear();
         foreach (var tex in texSnapshot)
         {
             (tex as IDisposable)?.Dispose();

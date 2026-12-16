@@ -419,6 +419,78 @@ std::vector<uint32_t> BuildSsboLengthComputeSpirv() {
     return b.finish();
 }
 
+// Compute shader writing vec4(0.25, 0.50, 0.75, 1.00) via OpImageWrite to Set 3 binding 0 (Rgba8 image2D).
+std::vector<uint32_t> BuildImageWriteComputeSpirv() {
+    SpirvBuilder b;
+    uint32_t fnMain = b.id();
+    uint32_t varGid = b.id();
+    uint32_t varImg = b.id();
+    uint32_t tVoid = b.id();
+    uint32_t tFn = b.id();
+    uint32_t tUint = b.id();
+    uint32_t tFloat = b.id();
+    uint32_t tUVec2 = b.id();
+    uint32_t tUVec3 = b.id();
+    uint32_t tVec4 = b.id();
+    uint32_t tImg2D = b.id();
+    uint32_t ptrInUVec3 = b.id();
+    uint32_t ptrImg = b.id();
+    uint32_t cR = b.id();
+    uint32_t cG = b.id();
+    uint32_t cB = b.id();
+    uint32_t cA = b.id();
+    uint32_t cColor = b.id();
+    uint32_t lbl = b.id();
+    uint32_t gidVec = b.id();
+    uint32_t coordXY = b.id();
+    uint32_t imgVal = b.id();
+
+    auto fbits = [](float f) {
+        uint32_t u = 0;
+        std::memcpy(&u, &f, sizeof(u));
+        return u;
+    };
+
+    b.pushOp(17, {1}); // OpCapability Shader
+    b.pushOp(14, {0, 1}); // OpMemoryModel Logical GLSL450
+    b.pushEntryPoint(5, fnMain, "main", {varGid, varImg});
+    b.pushOp(16, {fnMain, 17, 1, 1, 1}); // LocalSize 1 1 1
+
+    b.pushOp(71, {varGid, 11, 28}); // BuiltIn GlobalInvocationId
+    b.pushOp(71, {varImg, 34, 3});  // DescriptorSet 3
+    b.pushOp(71, {varImg, 33, 0});  // Binding 0
+
+    b.pushOp(19, {tVoid});
+    b.pushOp(33, {tFn, tVoid});
+    b.pushOp(21, {tUint, 32, 0});
+    b.pushOp(22, {tFloat, 32});
+    b.pushOp(23, {tUVec2, tUint, 2});
+    b.pushOp(23, {tUVec3, tUint, 3});
+    b.pushOp(23, {tVec4, tFloat, 4});
+    b.pushOp(25, {tImg2D, tFloat, 1, 0, 0, 0, 2, 4}); // Dim2D, Sampled=2 (storage image), ImageFormat=4 (Rgba8)
+    b.pushOp(32, {ptrInUVec3, 1, tUVec3});
+    b.pushOp(32, {ptrImg, 0, tImg2D});
+
+    b.pushOp(43, {tFloat, cR, fbits(0.25f)});
+    b.pushOp(43, {tFloat, cG, fbits(0.50f)});
+    b.pushOp(43, {tFloat, cB, fbits(0.75f)});
+    b.pushOp(43, {tFloat, cA, fbits(1.00f)});
+    b.pushOp(44, {tVec4, cColor, cR, cG, cB, cA});
+
+    b.pushOp(59, {ptrInUVec3, varGid, 1});
+    b.pushOp(59, {ptrImg, varImg, 0});
+
+    b.pushOp(54, {tVoid, fnMain, 0, tFn});
+    b.pushOp(248, {lbl});
+    b.pushOp(61, {tUVec3, gidVec, varGid});
+    b.pushOp(79, {tUVec2, coordXY, gidVec, gidVec, 0, 1}); // OpVectorShuffle .xy
+    b.pushOp(61, {tImg2D, imgVal, varImg});
+    b.pushOp(99, {imgVal, coordXY, cColor}); // OpImageWrite
+    b.pushOp(253, {});
+    b.pushOp(56, {});
+    return b.finish();
+}
+
 // Switch-like Fragment shader testing Tier-2 Argument Buffers for UBOs:
 // - withUnusedSet0: declares an unused Set 0 UBO alongside live Set `liveSet` UBO
 // - deadStripByZeroFactor: loads Set 0 UBO, multiplies by 0.0f and adds constant color so Metal LLVM dead-strips Set 0
@@ -3432,6 +3504,85 @@ int main() {
         close(ssdFd);
         std::error_code ec;
         std::filesystem::remove(ssdProbePath, ec);
+    }
+
+    // 24. sRGB storage image OpImageWrite (linear writable parent resolution) + heap view & idle reclaim
+    {
+        std::vector<uint32_t> imgWriteSpv = BuildImageWriteComputeSpirv();
+        rbx_metal_shader_t imgSh = 0;
+        rbx_metal_shader_compile_desc_t iwDesc{};
+        iwDesc.spirv_bytes = imgWriteSpv.data();
+        iwDesc.entry_point = "main";
+        iwDesc.spirv_byte_length = static_cast<uint32_t>(imgWriteSpv.size() * 4);
+        iwDesc.stage = RBX_METAL_STAGE_COMPUTE;
+        CHECK(rbx_metal_shader_create_spirv(dev, &iwDesc, &imgSh, errBuf, sizeof(errBuf)) == RBX_METAL_OK && imgSh != 0, errBuf);
+
+        rbx_metal_shader_binding_t iwBinds[8]{};
+        uint32_t iwBindCount = 0;
+        CHECK(rbx_metal_shader_get_bindings(dev, imgSh, iwBinds, 8, &iwBindCount, nullptr, nullptr) == RBX_METAL_OK &&
+              iwBindCount >= 1u,
+              "24 image write bindings missing");
+
+        rbx_metal_pipeline_t iwPso = 0;
+        CHECK(rbx_metal_compute_pipeline_create(dev, imgSh, 0, &iwPso, errBuf, sizeof(errBuf)) == RBX_METAL_OK && iwPso != 0, errBuf);
+
+        rbx_metal_texture_desc_t srgbDesc{};
+        srgbDesc.width = 4;
+        srgbDesc.height = 4;
+        srgbDesc.depth_or_layers = 1;
+        srgbDesc.mip_levels = 1;
+        srgbDesc.sample_count = 1;
+        srgbDesc.texture_type = RBX_METAL_TEX_2D;
+        srgbDesc.pixel_format = RBX_METAL_FMT_RGBA8_SRGB;
+        srgbDesc.usage = RBX_METAL_TEX_USAGE_SHADER_READ | RBX_METAL_TEX_USAGE_SHADER_WRITE | RBX_METAL_TEX_USAGE_RENDER_TARGET;
+        srgbDesc.storage_hint = RBX_METAL_STORAGE_PRIVATE;
+        rbx_metal_texture_t srgbTex = 0;
+        CHECK(rbx_metal_texture_create(dev, &srgbDesc, &srgbTex, nullptr) == RBX_METAL_OK && srgbTex != 0, "24 srgbTex create");
+
+        CHECK(rbx_metal_cmd_set_compute_pipeline(dev, iwPso) == RBX_METAL_OK, "24 set compute pso");
+        CHECK(rbx_metal_cmd_begin_stage_args(dev, RBX_METAL_STAGE_COMPUTE, imgSh) == RBX_METAL_OK, "24 begin stage args");
+        CHECK(rbx_metal_cmd_set_stage_arg_texture(dev, RBX_METAL_STAGE_COMPUTE, 3u, iwBinds[0].msl_slot, srgbTex) == RBX_METAL_OK, "24 set srgb image");
+        CHECK(rbx_metal_cmd_commit_stage_args(dev, RBX_METAL_STAGE_COMPUTE) == RBX_METAL_OK, "24 commit stage args");
+        CHECK(rbx_metal_cmd_dispatch_compute(dev, 4u, 4u, 1u, 1u, 1u, 1u) == RBX_METAL_OK, "24 dispatch");
+        CHECK(rbx_metal_cmd_flush(dev, 1u) == RBX_METAL_OK, "24 flush");
+
+        uint8_t px24[4 * 4 * 4]{};
+        CHECK(rbx_metal_texture_readback_2d(dev, srgbTex, 0u, 0u, 4u, 4u, 16u, px24, sizeof(px24)) == RBX_METAL_OK, "24 readback");
+        CHECK(px24[0] >= 60 && px24[0] <= 68 &&
+              px24[1] >= 124 && px24[1] <= 132 &&
+              px24[2] >= 187 && px24[2] <= 195 &&
+              px24[3] >= 250,
+              "24 sRGB OpImageWrite pixel mismatch");
+
+        rbx_metal_resource_array_t imgArr = 0;
+        CHECK(rbx_metal_resource_array_create(dev, 4u, 1u, 0u, &imgArr) == RBX_METAL_OK && imgArr != 0, "24 imgArr create");
+        CHECK(rbx_metal_resource_array_set_textures(dev, imgArr, 0u, 1u, &srgbTex) == RBX_METAL_OK, "24 imgArr set srgbTex");
+        rbx_metal_resource_array_destroy(dev, imgArr);
+
+        // Heap-backed small private texture + child view + idle destruction
+        rbx_metal_texture_desc_t smallDesc = srgbDesc;
+        smallDesc.width = 64;
+        smallDesc.height = 64;
+        smallDesc.pixel_format = RBX_METAL_FMT_RGBA8_UNORM;
+        smallDesc.allow_heap_suballoc = 1u;
+        rbx_metal_texture_t heapTex = 0;
+        CHECK(rbx_metal_texture_create(dev, &smallDesc, &heapTex, nullptr) == RBX_METAL_OK && heapTex != 0, "24 heapTex create");
+        rbx_metal_texture_view_desc_t hvDesc{};
+        hvDesc.source_texture = heapTex;
+        hvDesc.texture_type = RBX_METAL_TEX_2D;
+        hvDesc.pixel_format = RBX_METAL_FMT_RGBA8_SRGB;
+        hvDesc.first_level = 0u;
+        hvDesc.level_count = 1u;
+        hvDesc.first_layer = 0u;
+        hvDesc.layer_count = 1u;
+        hvDesc.swizzle = {2, 3, 4, 5};
+        rbx_metal_texture_t heapView = 0;
+        CHECK(rbx_metal_texture_create_view(dev, &hvDesc, &heapView) == RBX_METAL_OK && heapView != 0, "24 heapView create");
+        rbx_metal_texture_destroy(dev, heapView);
+        rbx_metal_texture_destroy(dev, heapTex);
+        rbx_metal_texture_destroy(dev, srgbTex);
+        rbx_metal_pipeline_destroy(dev, iwPso);
+        rbx_metal_shader_destroy(dev, imgSh);
     }
 
     char summary[512]{};

@@ -766,6 +766,45 @@ internal sealed class MetalTextureBuffer : ITexture, IDisposable
         Dispose();
     }
 
+    internal void EvictBuffer(ulong bufNative)
+    {
+        if (bufNative == 0 || _released)
+        {
+            return;
+        }
+        bool evictedAny = false;
+        for (int i = 0; i < StorageCacheCapacity; i++)
+        {
+            if (_storageCache[i].BufNative == bufNative)
+            {
+                _storageCache[i].BufNative = 0;
+                _storageCache[i].Offset = 0;
+                _storageCache[i].Size = 0;
+                _storageCache[i].Stamp = 0;
+                ulong h = Interlocked.Exchange(ref _storageCache[i].Handle, 0);
+                if (h != 0)
+                {
+                    if (Volatile.Read(ref _textureHandle) == h)
+                    {
+                        Interlocked.CompareExchange(ref _textureHandle, 0, h);
+                    }
+                    MetalRhiNative.TextureDestroy(_device, h);
+                    evictedAny = true;
+                }
+            }
+        }
+        if (_bufferHandle != BufferHandle.Null && MetalBuffer.FromGalHandle(_bufferHandle) == bufNative)
+        {
+            _bufferHandle = BufferHandle.Null;
+            _offset = 0;
+            _size = 0;
+        }
+        if (evictedAny)
+        {
+            MetalResourceEpoch.BumpTexture();
+        }
+    }
+
     public void Dispose()
     {
         _renderer?.UnregisterTexture(this);
