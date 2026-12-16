@@ -3303,7 +3303,7 @@ rbx_metal_status_t rbx_metal_cmd_bind_stage_batch(
             return RBX_METAL_OK;
         }
         if (isCompute && dirty_set_mask != 0xFFFu && ctx->lastComputeBatchEncEpoch != ctx->computeEncEpoch) {
-            return RBX_METAL_ERR_NOT_READY;
+            return RBX_METAL_ERR_PIPELINE;
         }
         auto sit = ctx->shaders.find(shader);
         if (sit == ctx->shaders.end()) return RBX_METAL_ERR_INVALID_ARG;

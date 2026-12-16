@@ -1585,7 +1585,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                     (pushBufferSizes && maxSsboIndex > 0) ? maxSsboIndex : 0u,
                     out rpActive);
             }
-            if (bindStatus == (int)RbxMetalStatus.NotReady && isCompute && dirtyMask != 0xFFFu && attempt == 0)
+            if (bindStatus == (int)RbxMetalStatus.ErrPipeline && isCompute && dirtyMask != 0xFFFu && attempt == 0)
             {
                 _boundStageShader[stageId] = 0;
                 dirtyMask = 0xFFFu;
