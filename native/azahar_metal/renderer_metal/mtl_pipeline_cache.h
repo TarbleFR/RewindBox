@@ -317,8 +317,10 @@ private:
     void SaveBinaryArchiveNow();
 
 #ifdef __OBJC__
-    void EnsureVertexCompiled(const std::shared_ptr<CompiledFunctionEntry>& entry);
-    void EnsureFragmentCompiled(const std::shared_ptr<CompiledFunctionEntry>& entry);
+    void EnsureVertexCompiled(const std::shared_ptr<CompiledFunctionEntry>& entry,
+                              bool is_async = false);
+    void EnsureFragmentCompiled(const std::shared_ptr<CompiledFunctionEntry>& entry,
+                                bool is_async = false);
     id<MTLDepthStencilState> GetOrCreateDepthStencil(const DepthStencilState& ds, u32 read_mask,
                                                      u32 write_mask);
     MTLVertexDescriptor* MakeVertexDescriptor(const VertexLayout& layout,
@@ -354,7 +356,8 @@ private:
                                                            MTLPixelFormat stencil_fmt,
                                                            bool uses_tex0,
                                                            bool allow_sync_compile);
-    id<MTLLibrary> CompileLibrary4(NSString* source, bool safe_math, NSError** error_out);
+    id<MTLLibrary> CompileLibrary4(NSString* source, bool safe_math, NSError** error_out,
+                                   bool is_async = false);
     id<MTLRenderPipelineState> TryLookupArchive4(const StaticPipelineInfo& st,
                                                  id<MTLLibrary> vs_lib, NSString* vs_name,
                                                  id<MTLLibrary> fs_lib, NSString* fs_name,
@@ -385,6 +388,7 @@ private:
     std::atomic<bool> archive_save_queued{false};
     std::atomic<u64> last_prewarm_render_passes{0};
     std::atomic<u32> high_prio_compile4_waiters{0};
+    std::atomic<u32> high_prio_compile_lib4_waiters{0};
     static constexpr u32 kMaxArchiveShards = 16u;
     u64 last_observed_dirty_count{0};
     u64 last_saved_dirty_count{0};
@@ -393,10 +397,11 @@ private:
     std::unordered_set<u64> archived_pso_keys;
     std::unordered_set<u64> session_captured_pso_keys4;
 
-    // Strict lock hierarchy: compile4_mutex -> serializer4_mutex; never nested with mutex/archive_mutex.
+    // Strict lock hierarchy: compile4_mutex -> compile_lib4_mutex -> serializer4_mutex; never nested with mutex/archive_mutex.
     mutable std::mutex mutex;
     mutable std::shared_mutex archive_mutex;
     mutable std::mutex compile4_mutex;
+    mutable std::mutex compile_lib4_mutex;
     mutable std::shared_mutex serializer4_mutex;
     mutable std::mutex manifest_mutex;
     tsl::robin_map<u64, std::shared_ptr<CompiledFunctionEntry>> vs_cache;
@@ -434,6 +439,7 @@ private:
     id serializer4{nil};
     id compiler4_capturing{nil};
     id compiler4_twin{nil};
+    id compiler4_lib{nil};
     struct ReadArchive4Entry {
         std::string path;
         id archive{nil};

@@ -479,6 +479,55 @@ void RendererMetal::LoadFBToScreenInfo(const Pica::FramebufferConfig& framebuffe
                     row_dst[x * 4 + 3] = 255u;
                 }
             }
+        } else if (fmt == Pica::PixelFormat::RGB565 || fmt == Pica::PixelFormat::RGB5A1 ||
+                   fmt == Pica::PixelFormat::RGBA4) {
+            const auto unpack_16bpp = [&](auto decode_px) {
+                for (u32 y = 0; y < h; ++y) {
+                    const std::size_t row_off = static_cast<std::size_t>(y) * pixel_stride * 2u;
+                    u8* row_dst = rgba + static_cast<std::size_t>(y) * w * 4u;
+                    if (row_off + row_bytes > src_avail) {
+                        std::memset(row_dst, 0, static_cast<std::size_t>(w) * 4u);
+                        continue;
+                    }
+                    const u8* row_src = src_ptr + row_off;
+                    for (u32 x = 0; x < w; ++x) {
+                        u16 px = 0;
+                        std::memcpy(&px, row_src + static_cast<std::size_t>(x) * 2u, sizeof(px));
+                        decode_px(px, row_dst + static_cast<std::size_t>(x) * 4u);
+                    }
+                }
+            };
+            if (fmt == Pica::PixelFormat::RGB565) {
+                unpack_16bpp([](u16 px, u8* dst) {
+                    const u32 r5 = (px >> 11) & 0x1Fu;
+                    const u32 g6 = (px >> 5) & 0x3Fu;
+                    const u32 b5 = px & 0x1Fu;
+                    dst[0] = static_cast<u8>((r5 << 3) | (r5 >> 2));
+                    dst[1] = static_cast<u8>((g6 << 2) | (g6 >> 4));
+                    dst[2] = static_cast<u8>((b5 << 3) | (b5 >> 2));
+                    dst[3] = 255u;
+                });
+            } else if (fmt == Pica::PixelFormat::RGB5A1) {
+                unpack_16bpp([](u16 px, u8* dst) {
+                    const u32 r5 = (px >> 11) & 0x1Fu;
+                    const u32 g5 = (px >> 6) & 0x1Fu;
+                    const u32 b5 = (px >> 1) & 0x1Fu;
+                    dst[0] = static_cast<u8>((r5 << 3) | (r5 >> 2));
+                    dst[1] = static_cast<u8>((g5 << 3) | (g5 >> 2));
+                    dst[2] = static_cast<u8>((b5 << 3) | (b5 >> 2));
+                    dst[3] = 255u;
+                });
+            } else {
+                unpack_16bpp([](u16 px, u8* dst) {
+                    const u32 r4 = (px >> 12) & 0xFu;
+                    const u32 g4 = (px >> 8) & 0xFu;
+                    const u32 b4 = (px >> 4) & 0xFu;
+                    dst[0] = static_cast<u8>((r4 << 4) | r4);
+                    dst[1] = static_cast<u8>((g4 << 4) | g4);
+                    dst[2] = static_cast<u8>((b4 << 4) | b4);
+                    dst[3] = 255u;
+                });
+            }
         } else {
             for (u32 y = 0; y < h; ++y) {
                 const std::size_t row_off = static_cast<std::size_t>(y) * pixel_stride * bpp;

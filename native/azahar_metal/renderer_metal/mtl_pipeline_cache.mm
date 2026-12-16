@@ -486,11 +486,13 @@ PipelineCache::~PipelineCache() {
     SaveBinaryArchive();
     ClearMemoryCaches();
     @autoreleasepool {
+        std::scoped_lock c4_lk{compile4_mutex, compile_lib4_mutex};
         std::unique_lock clk{serializer4_mutex};
         std::unique_lock lk{archive_mutex};
         read_archives4.clear();
         compiler4_capturing = nil;
         compiler4_twin = nil;
+        compiler4_lib = nil;
         serializer4 = nil;
         write_archive = nil;
         read_archives.clear();
@@ -570,7 +572,7 @@ void PipelineCache::OpenBinaryArchive() {
     workers.WaitForRequests();
     archive_worker.WaitForRequests();
     stop_prewarm.store(false, std::memory_order_release);
-    std::scoped_lock c4_lk{compile4_mutex};
+    std::scoped_lock c4_lk{compile4_mutex, compile_lib4_mutex};
     std::unique_lock clk{serializer4_mutex};
     std::unique_lock lk{archive_mutex};
     @autoreleasepool {
@@ -602,6 +604,7 @@ void PipelineCache::OpenBinaryArchive() {
                 session_captured_pso_keys4.clear();
                 compiler4_capturing = nil;
                 compiler4_twin = nil;
+                compiler4_lib = nil;
                 serializer4 = nil;
                 active_write_shard_path.clear();
 
@@ -614,6 +617,10 @@ void PipelineCache::OpenBinaryArchive() {
                 twin_desc.label = @"AzaharMetal.PsoTwinCompiler4";
                 NSError* cerr = nil;
                 compiler4_twin = [dev newCompilerWithDescriptor:twin_desc error:&cerr];
+
+                MTL4CompilerDescriptor* lib_desc = [[MTL4CompilerDescriptor alloc] init];
+                lib_desc.label = @"AzaharMetal.LibCompiler4";
+                compiler4_lib = [dev newCompilerWithDescriptor:lib_desc error:&cerr];
 
                 MTL4CompilerDescriptor* cap_desc = [[MTL4CompilerDescriptor alloc] init];
                 cap_desc.label = @"AzaharMetal.PsoCaptureCompiler4";
@@ -983,7 +990,7 @@ void PipelineCache::PrewarmFromManifest() {
             if (stop_prewarm.load(std::memory_order_acquire)) return;
             yield_for_high_prio();
             if (stop_prewarm.load(std::memory_order_acquire)) return;
-            EnsureVertexCompiled(entry);
+            EnsureVertexCompiled(entry, true);
         });
     }
     for (auto& fs_e : standalone_fs) {
@@ -992,7 +999,7 @@ void PipelineCache::PrewarmFromManifest() {
             if (stop_prewarm.load(std::memory_order_acquire)) return;
             yield_for_high_prio();
             if (stop_prewarm.load(std::memory_order_acquire)) return;
-            EnsureFragmentCompiled(entry);
+            EnsureFragmentCompiled(entry, true);
         });
     }
     for (auto& job : pso_jobs) {
@@ -1028,14 +1035,14 @@ void PipelineCache::PrewarmFromManifest() {
                 }
             }
             if (job.vs_ref) {
-                EnsureVertexCompiled(job.vs_ref);
+                EnsureVertexCompiled(job.vs_ref, true);
             }
             if (stop_prewarm.load(std::memory_order_acquire)) {
                 abort_prewarm();
                 return;
             }
             if (job.fs_ref) {
-                EnsureFragmentCompiled(job.fs_ref);
+                EnsureFragmentCompiled(job.fs_ref, true);
             }
             if (stop_prewarm.load(std::memory_order_acquire)) {
                 abort_prewarm();
@@ -1632,16 +1639,36 @@ void PipelineCache::TrimTransientMemory() {
 #if RB_HAS_METAL4_SDK
     if (instance.IsMetal4Active() && workers.IsIdle()) {
         if (@available(iOS 26.0, *)) {
-            std::unique_lock c4_lk{compile4_mutex, std::try_to_lock};
-            if (c4_lk.owns_lock()) {
-                @autoreleasepool {
-                    if (id<MTLDevice> dev = instance.GetDevice()) {
-                        MTL4CompilerDescriptor* twin_desc = [[MTL4CompilerDescriptor alloc] init];
-                        twin_desc.label = @"AzaharMetal.PsoTwinCompiler4";
-                        NSError* cerr = nil;
-                        id fresh_twin = [dev newCompilerWithDescriptor:twin_desc error:&cerr];
-                        if (fresh_twin) {
-                            compiler4_twin = fresh_twin;
+            {
+                std::unique_lock c4_lk{compile4_mutex, std::try_to_lock};
+                if (c4_lk.owns_lock()) {
+                    @autoreleasepool {
+                        if (id<MTLDevice> dev = instance.GetDevice()) {
+                            MTL4CompilerDescriptor* twin_desc =
+                                [[MTL4CompilerDescriptor alloc] init];
+                            twin_desc.label = @"AzaharMetal.PsoTwinCompiler4";
+                            NSError* cerr = nil;
+                            id fresh_twin = [dev newCompilerWithDescriptor:twin_desc error:&cerr];
+                            if (fresh_twin) {
+                                compiler4_twin = fresh_twin;
+                            }
+                        }
+                    }
+                }
+            }
+            {
+                std::unique_lock lib_lk{compile_lib4_mutex, std::try_to_lock};
+                if (lib_lk.owns_lock()) {
+                    @autoreleasepool {
+                        if (id<MTLDevice> dev = instance.GetDevice()) {
+                            MTL4CompilerDescriptor* lib_desc =
+                                [[MTL4CompilerDescriptor alloc] init];
+                            lib_desc.label = @"AzaharMetal.LibCompiler4";
+                            NSError* cerr = nil;
+                            id fresh_lib = [dev newCompilerWithDescriptor:lib_desc error:&cerr];
+                            if (fresh_lib) {
+                                compiler4_lib = fresh_lib;
+                            }
                         }
                     }
                 }
@@ -1674,14 +1701,29 @@ ExtraVSConfig PipelineCache::CalcExtraConfig(const PicaVSConfig&) const {
 }
 
 id<MTLLibrary> PipelineCache::CompileLibrary4(NSString* source, bool safe_math,
-                                              NSError** error_out) {
+                                              NSError** error_out, bool is_async) {
 #if RB_HAS_METAL4_SDK
     if (@available(iOS 26.0, *)) {
         if (!source) {
             return nil;
         }
-        std::scoped_lock c4_lk{compile4_mutex};
-        id compiler_obj = compiler4_twin ? compiler4_twin : instance.GetCompiler4();
+        if (!is_async) {
+            high_prio_compile_lib4_waiters.fetch_add(1, std::memory_order_acq_rel);
+        }
+        SCOPE_EXIT({
+            if (!is_async) {
+                high_prio_compile_lib4_waiters.fetch_sub(1, std::memory_order_acq_rel);
+            }
+        });
+        if (is_async) {
+            for (u32 s = 0;
+                 s < 8u && high_prio_compile_lib4_waiters.load(std::memory_order_acquire) > 0;
+                 ++s) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+        }
+        std::scoped_lock lib_lk{compile_lib4_mutex};
+        id compiler_obj = compiler4_lib ? compiler4_lib : instance.GetCompiler4();
         id<MTL4Compiler> comp4 = (id<MTL4Compiler>)compiler_obj;
         if (!comp4) {
             return nil;
@@ -1713,10 +1755,12 @@ id<MTLLibrary> PipelineCache::CompileLibrary4(NSString* source, bool safe_math,
     (void)safe_math;
     (void)error_out;
 #endif
+    (void)is_async;
     return nil;
 }
 
-void PipelineCache::EnsureVertexCompiled(const std::shared_ptr<CompiledFunctionEntry>& entry) {
+void PipelineCache::EnsureVertexCompiled(const std::shared_ptr<CompiledFunctionEntry>& entry,
+                                         bool is_async) {
     if (!entry || entry->ready.load(std::memory_order_acquire)) {
         return;
     }
@@ -1763,7 +1807,7 @@ void PipelineCache::EnsureVertexCompiled(const std::shared_ptr<CompiledFunctionE
             NSError* err = nil;
             id<MTLLibrary> lib = nil;
             if (instance.IsMetal4Active()) {
-                lib = CompileLibrary4(src, entry->sanitize_mul, &err);
+                lib = CompileLibrary4(src, entry->sanitize_mul, &err, is_async);
                 entry->library = lib;
                 if (lib) {
                     std::scoped_lock lk{mutex};
@@ -1941,7 +1985,7 @@ bool PipelineCache::UseProgrammableVertexShader(const Pica::RegsInternal& regs,
             !entry->started.load(std::memory_order_acquire)) {
             workers.QueueWork([this, vs_entry = entry]() {
                 EnsureWorkerUserInitiatedQoS();
-                EnsureVertexCompiled(vs_entry);
+                EnsureVertexCompiled(vs_entry, true);
             });
         }
         if (entry->failed.load(std::memory_order_acquire)) {
@@ -1966,7 +2010,8 @@ void PipelineCache::UseTrivialVertexShader() {
     current_is_trivial_vs = true;
 }
 
-void PipelineCache::EnsureFragmentCompiled(const std::shared_ptr<CompiledFunctionEntry>& entry) {
+void PipelineCache::EnsureFragmentCompiled(const std::shared_ptr<CompiledFunctionEntry>& entry,
+                                           bool is_async) {
     if (!entry || entry->ready.load(std::memory_order_acquire)) {
         return;
     }
@@ -1979,7 +2024,7 @@ void PipelineCache::EnsureFragmentCompiled(const std::shared_ptr<CompiledFunctio
             NSError* err = nil;
             id<MTLLibrary> lib = nil;
             if (instance.IsMetal4Active()) {
-                lib = CompileLibrary4(src, false, &err);
+                lib = CompileLibrary4(src, false, &err, is_async);
                 entry->library = lib;
                 if (!lib) {
                     LOG_WARNING(Render, "Metal 4 FS compile failed: {}",
@@ -2736,9 +2781,9 @@ id<MTLRenderPipelineState> PipelineCache::BuildRenderPipeline4(
                     return nil;
                 }
                 const bool fast_archive_hit =
-                    already_archived && topts != nil && elapsed_us < 3000;
+                    already_archived && topts != nil && elapsed_us < 6000;
                 missed_archive =
-                    already_archived && topts != nil && elapsed_us >= 5000 && pipeline_key != 0;
+                    already_archived && topts != nil && elapsed_us >= 12000 && pipeline_key != 0;
                 if (fast_archive_hit) {
                     instance.Metrics().binary_archive_hits.fetch_add(1, std::memory_order_relaxed);
                 } else if (is_async) {
@@ -2951,10 +2996,10 @@ bool PipelineCache::BindPipeline(const PipelineInfo& info, bool wait_built) {
                                  color_fmt, depth_fmt, stencil_fmt, archivable,
                                  uses_fb_fetch](bool is_async) {
             if (vs_ref && !is_trivial) {
-                EnsureVertexCompiled(vs_ref);
+                EnsureVertexCompiled(vs_ref, is_async);
             }
             if (fs_ref) {
-                EnsureFragmentCompiled(fs_ref);
+                EnsureFragmentCompiled(fs_ref, is_async);
             }
             id<MTLRenderPipelineState> built = nil;
             if (is_m4) {

@@ -1502,7 +1502,7 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
     } else {
         // Software-vertex batches (2D/GS/UI): wait synchronously only for offscreen/non-LCD
         // targets; live display framebuffers redraw at 60 Hz so compile high-priority async.
-        const bool wait_built = !async_shaders || !is_display_fb;
+        const bool wait_built = !async_shaders || (!is_display_fb && sw_vertex_count <= 6);
         if (pipeline_cache.BindPipeline(pipeline_info, wait_built)) {
             BindDrawResources(false);
             id<MTLBuffer> sbuf = stream_buffer.Handle();
