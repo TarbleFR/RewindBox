@@ -397,10 +397,11 @@ private:
     std::unordered_set<u64> archived_pso_keys;
     std::unordered_set<u64> session_captured_pso_keys4;
 
-    // Strict lock hierarchy: compile4_mutex -> compile_lib4_mutex -> serializer4_mutex; never nested with mutex/archive_mutex.
+    // Strict lock hierarchy: compile4_mutex / archive_lookup4_mutex -> compile_lib4_mutex -> serializer4_mutex; never nested with mutex/archive_mutex.
     mutable std::mutex mutex;
     mutable std::shared_mutex archive_mutex;
     mutable std::mutex compile4_mutex;
+    mutable std::mutex archive_lookup4_mutex;
     mutable std::mutex compile_lib4_mutex;
     mutable std::shared_mutex serializer4_mutex;
     mutable std::mutex manifest_mutex;

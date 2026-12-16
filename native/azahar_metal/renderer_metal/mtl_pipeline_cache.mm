@@ -975,6 +975,19 @@ void PipelineCache::PrewarmFromManifest() {
         }
     }
 
+    if (!pso_jobs.empty()) {
+        std::stable_partition(pso_jobs.begin(), pso_jobs.end(),
+                              [](const PsoPrewarmJob& j) { return j.rec.in_archive; });
+    }
+
+    auto set_prewarm_qos = [this]() {
+        if (instance.Metrics().render_passes.load(std::memory_order_relaxed) == 0) {
+            EnsureWorkerUserInitiatedQoS();
+        } else {
+            EnsureWorkerUtilityQoS();
+        }
+    };
+
     auto yield_for_high_prio = [this]() {
         for (u32 spins = 0;
              spins < 8u && high_prio_compile4_waiters.load(std::memory_order_acquire) > 0 &&
@@ -985,8 +998,8 @@ void PipelineCache::PrewarmFromManifest() {
     };
 
     for (auto& vs_e : standalone_vs) {
-        workers.QueueLowPriority([this, entry = std::move(vs_e), yield_for_high_prio]() {
-            EnsureWorkerUtilityQoS();
+        workers.QueueLowPriority([this, entry = std::move(vs_e), set_prewarm_qos, yield_for_high_prio]() {
+            set_prewarm_qos();
             if (stop_prewarm.load(std::memory_order_acquire)) return;
             yield_for_high_prio();
             if (stop_prewarm.load(std::memory_order_acquire)) return;
@@ -994,8 +1007,8 @@ void PipelineCache::PrewarmFromManifest() {
         });
     }
     for (auto& fs_e : standalone_fs) {
-        workers.QueueLowPriority([this, entry = std::move(fs_e), yield_for_high_prio]() {
-            EnsureWorkerUtilityQoS();
+        workers.QueueLowPriority([this, entry = std::move(fs_e), set_prewarm_qos, yield_for_high_prio]() {
+            set_prewarm_qos();
             if (stop_prewarm.load(std::memory_order_acquire)) return;
             yield_for_high_prio();
             if (stop_prewarm.load(std::memory_order_acquire)) return;
@@ -1003,9 +1016,20 @@ void PipelineCache::PrewarmFromManifest() {
         });
     }
     for (auto& job : pso_jobs) {
-        workers.QueueLowPriority([this, job = std::move(job), yield_for_high_prio]() {
-            EnsureWorkerUtilityQoS();
+        workers.QueueLowPriority([this, job = std::move(job), set_prewarm_qos, yield_for_high_prio]() {
+            set_prewarm_qos();
             if (stop_prewarm.load(std::memory_order_acquire)) return;
+            if (!job.rec.in_archive) {
+                yield_for_high_prio();
+                if (stop_prewarm.load(std::memory_order_acquire)) return;
+                const u64 cur_passes = instance.Metrics().render_passes.load(std::memory_order_relaxed);
+                const u64 prev_passes =
+                    last_prewarm_render_passes.exchange(cur_passes, std::memory_order_relaxed);
+                if (cur_passes != prev_passes) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                    if (stop_prewarm.load(std::memory_order_acquire)) return;
+                }
+            }
             bool expected = false;
             if (!job.pso_entry->started.compare_exchange_strong(expected, true,
                                                                 std::memory_order_acq_rel)) {
@@ -1019,21 +1043,6 @@ void PipelineCache::PrewarmFromManifest() {
                 }
                 job.pso_entry->build_cv.notify_all();
             };
-            yield_for_high_prio();
-            if (stop_prewarm.load(std::memory_order_acquire)) {
-                abort_prewarm();
-                return;
-            }
-            const u64 cur_passes = instance.Metrics().render_passes.load(std::memory_order_relaxed);
-            const u64 prev_passes =
-                last_prewarm_render_passes.exchange(cur_passes, std::memory_order_relaxed);
-            if (cur_passes != prev_passes) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(2));
-                if (stop_prewarm.load(std::memory_order_acquire)) {
-                    abort_prewarm();
-                    return;
-                }
-            }
             if (job.vs_ref) {
                 EnsureVertexCompiled(job.vs_ref, true);
             }
@@ -2680,7 +2689,9 @@ id<MTLRenderPipelineState> PipelineCache::BuildRenderPipeline4(
             id<MTLRenderPipelineState> pso = nil;
             bool captured_new = false;
             bool missed_archive = false;
-            if (is_async) {
+            const bool fast_twin_lookup =
+                !should_capture && already_archived && topts != nil && compiler4_twin != nil;
+            if (is_async && !fast_twin_lookup) {
                 for (u32 s = 0;
                      s < 8u && high_prio_compile4_waiters.load(std::memory_order_acquire) > 0;
                      ++s) {
@@ -2688,11 +2699,15 @@ id<MTLRenderPipelineState> PipelineCache::BuildRenderPipeline4(
                 }
             }
             {
-                // Serialize cold Metal 4 LLVM/AGX PSO compilations outside archive lookups so
-                // concurrent workers never spike process LLVM heap or contend inside
-                // MTL4PipelineDataSetSerializer.
-                std::scoped_lock c4_lk{compile4_mutex};
-                std::shared_lock cap_lk{serializer4_mutex, std::try_to_lock};
+                // Serialize cold/capturing Metal 4 LLVM/AGX PSO compilations separately from warm
+                // non-capturing compiler4_twin archive lookups so warm hits never stall behind
+                // 50-100 ms cold compiles or serializer writes.
+                std::unique_lock<std::mutex> c4_lk{
+                    fast_twin_lookup ? archive_lookup4_mutex : compile4_mutex};
+                std::shared_lock cap_lk{serializer4_mutex, std::defer_lock};
+                if (should_capture) {
+                    cap_lk.try_lock();
+                }
                 const bool capturing =
                     (should_capture && cap_lk.owns_lock() && compiler4_capturing);
                 id comp_obj = capturing ? compiler4_capturing
@@ -2702,52 +2717,54 @@ id<MTLRenderPipelineState> PipelineCache::BuildRenderPipeline4(
                     return nil;
                 }
 
-                u32 max_vtx_off = 0;
-                u32 unaligned_vtx = 0;
-                u32 max_vtx_stride = 0;
-                const u32 b_n = std::min<u32>(st.vertex_layout.binding_count, MAX_VERTEX_BINDINGS);
-                for (u32 bi = 0; bi < b_n; ++bi) {
-                    max_vtx_stride = std::max<u32>(
-                        max_vtx_stride, st.vertex_layout.bindings[bi].byte_count.Value());
+                if (!fast_twin_lookup) {
+                    u32 max_vtx_off = 0;
+                    u32 unaligned_vtx = 0;
+                    u32 max_vtx_stride = 0;
+                    const u32 b_n = std::min<u32>(st.vertex_layout.binding_count, MAX_VERTEX_BINDINGS);
+                    for (u32 bi = 0; bi < b_n; ++bi) {
+                        max_vtx_stride = std::max<u32>(
+                            max_vtx_stride, st.vertex_layout.bindings[bi].byte_count.Value());
+                    }
+                    const u32 a_n =
+                        std::min<u32>(st.vertex_layout.attribute_count, MAX_VERTEX_ATTRIBUTES);
+                    for (u32 ai = 0; ai < a_n; ++ai) {
+                        const auto& attr = st.vertex_layout.attributes[ai];
+                        if (attr.size.Value() == 0) continue;
+                        const u32 off = attr.offset.Value();
+                        max_vtx_off = std::max(max_vtx_off, off);
+                        if ((off % 4u) != 0) ++unaligned_vtx;
+                    }
+                    char diag[384];
+                    std::snprintf(
+                        diag, sizeof(diag),
+                        "m4_pso vs=%llx fs=%llx cfmt=%u blend=%u mask=%u b=%u a=%u maxs=%u maxo=%u unal=%u "
+                        "sh=%u triv=%u arch=%u fb=%u emul=%u,%u eq=%u,%u sf=%u,%u df=%u,%u cap=%u",
+                        static_cast<unsigned long long>(st.vs_hash),
+                        static_cast<unsigned long long>(st.fs_hash),
+                        static_cast<unsigned>(st.is_shadow_rendering ? MTLPixelFormatInvalid
+                                                                     : color_fmt),
+                        static_cast<unsigned>(hw_blend ? 1u : 0u),
+                        static_cast<unsigned>(st.blending.color_write_mask),
+                        static_cast<unsigned>(st.vertex_layout.binding_count),
+                        static_cast<unsigned>(st.vertex_layout.attribute_count),
+                        static_cast<unsigned>(max_vtx_stride),
+                        static_cast<unsigned>(max_vtx_off),
+                        static_cast<unsigned>(unaligned_vtx),
+                        st.is_shadow_rendering ? 1u : 0u, st.is_trivial_vs ? 1u : 0u,
+                        static_cast<unsigned>(arch_list ? arch_list.count : 0),
+                        uses_fb_fetch ? 1u : 0u,
+                        static_cast<unsigned>(st.blending.rgb_blend_emulation),
+                        static_cast<unsigned>(st.blending.alpha_blend_emulation),
+                        static_cast<unsigned>(st.blending.color_blend_eq.Value()),
+                        static_cast<unsigned>(st.blending.alpha_blend_eq.Value()),
+                        static_cast<unsigned>(st.blending.src_color_blend_factor.Value()),
+                        static_cast<unsigned>(st.blending.src_alpha_blend_factor.Value()),
+                        static_cast<unsigned>(st.blending.dst_color_blend_factor.Value()),
+                        static_cast<unsigned>(st.blending.dst_alpha_blend_factor.Value()),
+                        capturing ? 1u : 0u);
+                    Metal::SetCrashBreadcrumb(diag);
                 }
-                const u32 a_n =
-                    std::min<u32>(st.vertex_layout.attribute_count, MAX_VERTEX_ATTRIBUTES);
-                for (u32 ai = 0; ai < a_n; ++ai) {
-                    const auto& attr = st.vertex_layout.attributes[ai];
-                    if (attr.size.Value() == 0) continue;
-                    const u32 off = attr.offset.Value();
-                    max_vtx_off = std::max(max_vtx_off, off);
-                    if ((off % 4u) != 0) ++unaligned_vtx;
-                }
-                char diag[384];
-                std::snprintf(
-                    diag, sizeof(diag),
-                    "m4_pso vs=%llx fs=%llx cfmt=%u blend=%u mask=%u b=%u a=%u maxs=%u maxo=%u unal=%u "
-                    "sh=%u triv=%u arch=%u fb=%u emul=%u,%u eq=%u,%u sf=%u,%u df=%u,%u cap=%u",
-                    static_cast<unsigned long long>(st.vs_hash),
-                    static_cast<unsigned long long>(st.fs_hash),
-                    static_cast<unsigned>(st.is_shadow_rendering ? MTLPixelFormatInvalid
-                                                                 : color_fmt),
-                    static_cast<unsigned>(hw_blend ? 1u : 0u),
-                    static_cast<unsigned>(st.blending.color_write_mask),
-                    static_cast<unsigned>(st.vertex_layout.binding_count),
-                    static_cast<unsigned>(st.vertex_layout.attribute_count),
-                    static_cast<unsigned>(max_vtx_stride),
-                    static_cast<unsigned>(max_vtx_off),
-                    static_cast<unsigned>(unaligned_vtx),
-                    st.is_shadow_rendering ? 1u : 0u, st.is_trivial_vs ? 1u : 0u,
-                    static_cast<unsigned>(arch_list ? arch_list.count : 0),
-                    uses_fb_fetch ? 1u : 0u,
-                    static_cast<unsigned>(st.blending.rgb_blend_emulation),
-                    static_cast<unsigned>(st.blending.alpha_blend_emulation),
-                    static_cast<unsigned>(st.blending.color_blend_eq.Value()),
-                    static_cast<unsigned>(st.blending.alpha_blend_eq.Value()),
-                    static_cast<unsigned>(st.blending.src_color_blend_factor.Value()),
-                    static_cast<unsigned>(st.blending.src_alpha_blend_factor.Value()),
-                    static_cast<unsigned>(st.blending.dst_color_blend_factor.Value()),
-                    static_cast<unsigned>(st.blending.dst_alpha_blend_factor.Value()),
-                    capturing ? 1u : 0u);
-                Metal::SetCrashBreadcrumb(diag);
 
                 NSError* err = nil;
                 const auto compile_t0 = std::chrono::steady_clock::now();
@@ -2767,7 +2784,9 @@ id<MTLRenderPipelineState> PipelineCache::BuildRenderPipeline4(
                 const auto elapsed_us = std::chrono::duration_cast<std::chrono::microseconds>(
                                             std::chrono::steady_clock::now() - compile_t0)
                                             .count();
-                Metal::SetCrashBreadcrumb("idle");
+                if (!fast_twin_lookup) {
+                    Metal::SetCrashBreadcrumb("idle");
+                }
                 if (!pso) {
                     if (is_async) {
                         instance.Metrics().pso_async_compiles.fetch_add(1,
