@@ -1,0 +1,11 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 0d257c8..8a41f92 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -5016,3 +5016,5 @@
+-static uint64_t rb_pf_frame(void) { return rb_pf_wide_on() && !rb_mem_low() ? 2 * RB_PF_FRAME : RB_PF_FRAME; }
++// RewindBox (patch 0438): align registration frame readahead cap with the queue limit when memory is healthy (S2A_RB_PF_BURST_FRAME=0 restores 128 MiB/frame).
++static int rb_pf_burst_frame_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("S2A_RB_PF_BURST_FRAME"); v = !(e && !strcmp(e, "0")); } return v; }
++static uint64_t rb_pf_frame(void) { return rb_pf_wide_on() && !rb_mem_low() ? (rb_pf_burst_frame_on() ? (uint64_t)(2 * RB_PF_PENDING) : 2 * RB_PF_FRAME) : RB_PF_FRAME; }
+ static int64_t rb_pf_pending(void) { return rb_pf_wide_on() && !rb_mem_low() ? 2 * RB_PF_PENDING : RB_PF_PENDING; }
+ static _Atomic uint64_t g_pf_posted, g_pf_dropped, g_pf_pages, g_pf_recent[1024], g_pf_budget; static _Atomic int64_t g_pf_pend;   // g_pf_budget: the frame (its low 24 bits, << 40) | the bytes asked in it
