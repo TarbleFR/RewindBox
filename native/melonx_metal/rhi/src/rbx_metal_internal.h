@@ -245,6 +245,7 @@ struct BufferRecord {
     void *hostPtr = nullptr;
     uint32_t lastActiveCmdTag = 0u;
     uint64_t lastUsedCmdSeq = 0u;
+    uint64_t lastPreloadTag = 0u;
     uint64_t writeGeneration = 1u;
     uint32_t textureAliasCount = 0u;
     uint32_t encUseEpoch = 0u;
@@ -269,6 +270,7 @@ struct TextureRecord {
     uint8_t isAlias = 0;
     uint32_t lastActiveCmdTag = 0u;
     uint64_t lastUsedCmdSeq = 0u;
+    uint64_t lastPreloadTag = 0u;
     uint64_t sourceBufferHandle = 0u;
     uint64_t sourceBufferOffset = 0u;
     uint64_t sourceBufferSize = 0u;
@@ -634,6 +636,7 @@ struct DeviceContext {
     id<MTLCommandBuffer> pendingPreloadCmd = nil;
     id<MTLBlitCommandEncoder> pendingPreloadBlit = nil;
     id<MTLCommandBuffer> lastPreloadCmd = nil;
+    uint64_t pendingPreloadTag = 1ull;
     uint32_t activeCmdTag = 1u;
     uint32_t encoderUseEpoch = 1u;
     uint32_t dummyEncUseEpoch[12]{};

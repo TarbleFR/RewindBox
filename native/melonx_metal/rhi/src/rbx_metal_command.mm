@@ -649,6 +649,9 @@ void FlushPendingPreloadLocked(DeviceContext *ctx, bool attachFenceBeforeActive)
     if (ctx->pendingPreloadCmd) {
         id<MTLCommandBuffer> preloadCmd = ctx->pendingPreloadCmd;
         ctx->pendingPreloadCmd = nil;
+        if (++ctx->pendingPreloadTag == 0ull) {
+            ctx->pendingPreloadTag = 1ull;
+        }
         CommitPreloadCommandBufferLocked(ctx, preloadCmd, nullptr);
     }
 }

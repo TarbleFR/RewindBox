@@ -858,6 +858,8 @@ void SyncTextureBufferIfStaleLocked(DeviceContext *ctx, TextureRecord &rec) {
             if (encoded) {
                 uint64_t nextSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
                 rec.sourceWriteGeneration = bit->second.writeGeneration;
+                bit->second.lastPreloadTag = ctx->pendingPreloadTag;
+                rec.lastPreloadTag = ctx->pendingPreloadTag;
                 bit->second.lastUsedCmdSeq = std::max(bit->second.lastUsedCmdSeq, nextSeq);
                 rec.lastUsedCmdSeq = std::max(rec.lastUsedCmdSeq, nextSeq);
                 return;
@@ -1374,6 +1376,7 @@ rbx_metal_status_t rbx_metal_buffer_write(
                                        size:static_cast<NSUInteger>(size)];
                 uint64_t boundSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
                 it->second.lastUsedCmdSeq = std::max(it->second.lastUsedCmdSeq, boundSeq);
+                it->second.lastPreloadTag = ctx->pendingPreloadTag;
                 return RBX_METAL_OK;
             }
         }
@@ -1418,10 +1421,12 @@ rbx_metal_status_t rbx_metal_buffer_read(
     @autoreleasepool {
         std::unique_lock<std::mutex> lock(ctx->mutex);
         rbx_metal::FlushDirtyFallbackTextureBuffersLocked(ctx);
-        rbx_metal::FlushPendingPreloadLocked(ctx, false);
         auto it = ctx->buffers.find(buffer);
         if (it == ctx->buffers.end() || offset > it->second.sizeBytes || size > it->second.sizeBytes - offset) {
             return RBX_METAL_ERR_INVALID_ARG;
+        }
+        if (ctx->pendingPreloadCmd && it->second.lastPreloadTag == ctx->pendingPreloadTag) {
+            rbx_metal::FlushPendingPreloadLocked(ctx, false);
         }
         if (it->second.hostPtr) {
             if (ctx->activeCmd && it->second.lastActiveCmdTag == ctx->activeCmdTag) {
@@ -2277,6 +2282,7 @@ rbx_metal_status_t rbx_metal_texture_create_from_buffer(
         uint8_t isAlias = 0;
         uint64_t trackedSourceSize = 0ull;
         uint8_t isTbFallback = 0u;
+        bool usedFallbackPreload = false;
         MTLTextureUsage tbUsage = SanitizeMetalTextureUsage(
             pixel_format,
             height <= 1u ? RBX_METAL_TEX_BUFFER : RBX_METAL_TEX_2D,
@@ -2360,6 +2366,10 @@ rbx_metal_status_t rbx_metal_texture_create_from_buffer(
                             !backgrounded &&
                             ctx->queue) {
                             blit = rbx_metal::EnsurePreloadBlitEncoderLocked(ctx);
+                            if (blit) {
+                                usedFallbackPreload = true;
+                                it->second.lastPreloadTag = ctx->pendingPreloadTag;
+                            }
                         }
                         if (!blit) {
                             blit = rbx_metal::EnsureBlitEncoderLocked(ctx);
@@ -2528,6 +2538,9 @@ rbx_metal_status_t rbx_metal_texture_create_from_buffer(
             it->second.lastUsedCmdSeq = nextSeq;
             rec.lastActiveCmdTag = ctx->activeCmdTag;
             rec.lastUsedCmdSeq = nextSeq;
+            if (usedFallbackPreload) {
+                rec.lastPreloadTag = ctx->pendingPreloadTag;
+            }
         }
         uint64_t estBytes = rec.estimatedBytes;
         uint64_t handle = ctx->textures.insert(std::move(rec));
@@ -2547,9 +2560,22 @@ void rbx_metal_texture_destroy(rbx_metal_device_t device, rbx_metal_texture_t te
 
     @autoreleasepool {
         std::unique_lock<std::mutex> lock(ctx->mutex);
-        rbx_metal::FlushPendingPreloadLocked(ctx, false);
         auto it = ctx->textures.find(texture);
         if (it == ctx->textures.end()) return;
+        if (ctx->pendingPreloadCmd) {
+            bool needsPreloadFlush = (it->second.lastPreloadTag == ctx->pendingPreloadTag);
+            if (!needsPreloadFlush && it->second.sourceBufferHandle != 0u) {
+                auto sbit = ctx->buffers.find(it->second.sourceBufferHandle);
+                if (sbit != ctx->buffers.end() && sbit->second.lastPreloadTag == ctx->pendingPreloadTag) {
+                    needsPreloadFlush = true;
+                }
+            }
+            if (needsPreloadFlush) {
+                rbx_metal::FlushPendingPreloadLocked(ctx, false);
+                it = ctx->textures.find(texture);
+                if (it == ctx->textures.end()) return;
+            }
+        }
         if (it->second.fallbackDirtyWrite != 0u && it->second.sourceBufferHandle != 0u) {
             rbx_metal::FlushDirtyFallbackTextureBuffersLocked(ctx);
             rbx_metal::EndActiveEncodersLocked(ctx);
@@ -2678,9 +2704,13 @@ rbx_metal_status_t rbx_metal_texture_upload_region(
 
     @autoreleasepool {
         std::unique_lock<std::mutex> lock(ctx->mutex);
-        rbx_metal::FlushPendingPreloadLocked(ctx, false);
         auto it = ctx->textures.find(texture);
         if (it == ctx->textures.end() || !it->second.texture) return RBX_METAL_ERR_INVALID_ARG;
+        if (ctx->pendingPreloadCmd && it->second.lastPreloadTag == ctx->pendingPreloadTag) {
+            rbx_metal::FlushPendingPreloadLocked(ctx, false);
+            it = ctx->textures.find(texture);
+            if (it == ctx->textures.end() || !it->second.texture) return RBX_METAL_ERR_INVALID_ARG;
+        }
         if (it->second.effectiveStorage == RBX_METAL_STORAGE_MEMORYLESS) {
             return RBX_METAL_ERR_UNSUPPORTED;
         }
@@ -2987,6 +3017,7 @@ rbx_metal_status_t rbx_metal_texture_upload_region(
         uint64_t boundSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
         if (usedPreload) {
             it->second.lastUsedCmdSeq = std::max(it->second.lastUsedCmdSeq, boundSeq);
+            it->second.lastPreloadTag = ctx->pendingPreloadTag;
         } else {
             it->second.lastActiveCmdTag = ctx->activeCmdTag;
             it->second.lastUsedCmdSeq = boundSeq;
@@ -3032,9 +3063,22 @@ rbx_metal_status_t rbx_metal_texture_readback_2d(
 
     @autoreleasepool {
         std::unique_lock<std::mutex> lock(ctx->mutex);
-        rbx_metal::FlushPendingPreloadLocked(ctx, false);
         auto it = ctx->textures.find(texture);
         if (it == ctx->textures.end() || !it->second.texture) return RBX_METAL_ERR_INVALID_ARG;
+        if (ctx->pendingPreloadCmd) {
+            bool needsPreloadFlush = (it->second.lastPreloadTag == ctx->pendingPreloadTag);
+            if (!needsPreloadFlush && it->second.sourceBufferHandle != 0u) {
+                auto sbit = ctx->buffers.find(it->second.sourceBufferHandle);
+                if (sbit != ctx->buffers.end() && sbit->second.lastPreloadTag == ctx->pendingPreloadTag) {
+                    needsPreloadFlush = true;
+                }
+            }
+            if (needsPreloadFlush) {
+                rbx_metal::FlushPendingPreloadLocked(ctx, false);
+                it = ctx->textures.find(texture);
+                if (it == ctx->textures.end() || !it->second.texture) return RBX_METAL_ERR_INVALID_ARG;
+            }
+        }
         if (it->second.effectiveStorage == RBX_METAL_STORAGE_MEMORYLESS) {
             return RBX_METAL_ERR_UNSUPPORTED;
         }
