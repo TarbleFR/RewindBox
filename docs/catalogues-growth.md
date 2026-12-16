@@ -88,33 +88,41 @@ See [shaders-system.md](shaders-system.md), § 2. The pinned commit of
 (`test/neo_shader_kit_catalog_test.py`) validates each addition against its
 own commit.
 
-### In the app: the notification bell
+### In the app: automatic background updates and bell summary
 
-`lib/services/catalogue_update_service.dart` announces in the header's bell
-that a newer catalogue is published, for the two the app brings up to date
-by itself: Cheats & Enhancements (Settings > Tools, "Check for catalogue
-updates") and HD textures (a game's HD textures page, "Download the HD
-catalogues"). The unified cheats and the shader presets are bundled with the
-app: their new versions arrive with an app update, and the bell says nothing
-about them.
+`lib/services/catalogue_update_service.dart` checks all six unified catalogues
+(`enhancements`, `hdTextures`, `unifiedCheats`, `skinOverlays`, `slangShaders`,
+and `s2armPso`) plus the live skin feeds (Provenance / DeltaStyles / Delta
+Skins), validates any newer index in a background isolate, stores it atomically
+into the catalogue's cache without activating any item, and summarizes updated
+catalogues in the header notification bell.
 
-- Nothing is read during startup: the first check waits 90 seconds, then the
-  network is read at most once a day (after 6 hours when offline).
-- Each check is one conditional request per catalogue, with the ETag of the
-  last answer: an unchanged catalogue answers `304 Not Modified`, without a
-  body. A changed one is read once (the enhancements index of the app's own
-  revision folder, so the record format the app reads; the HD manifest), in a
-  background isolate, and only its revision and size are kept.
-- "Newer" is the rule each catalogue applies when it refreshes: the later
-  revision string for enhancements, another revision of the same or a later
-  day for HD textures. The message names each catalogue, what it adds
-  ("+138 entries", "+73 packs") and where to update it, in the twelve
-  languages.
-- Nothing is downloaded into the catalogues, installed or replaced: the user
-  decides. The notification goes away once the catalogue is up to date;
-  dismissed (or cleared), it stays away for the revisions it announced and
-  comes back only for a later publication.
-- State: `RewindBox/Catalogues/updates.json` in the app's support directory.
+- Nothing is read during startup: the first check waits 45 seconds, then runs at
+  most once every 24 hours (retrying after 6 hours when offline or on apply
+  error).
+- Each check is a bounded HTTPS conditional request (`If-None-Match` ETag): an
+  unchanged catalogue returns `304 Not Modified` without transferring a body.
+- When a newer revision arrives, the app applies it immediately (`EnhancementCatalog.applyPublishedIndex`,
+  `NeoTextureCatalog.applyManifest`, `NeoUnifiedCheatCatalog.applyManifestData`,
+  `LibretroSkinCatalogs.applyPublishedOverlayIndex`, `NeoShaderCatalogManager.applyCachedCatalogData`,
+  `S2ArmPsoCatalogService.applyPublishedIndex`) so the player sees new entries
+  without waiting for a new IPA. Engine-coupled catalogues (`dolphin-catalog.json`
+  from Dolphin `Sys/Shaders`, `dolphin-gamesettings`, `armsx2-patches-zip`)
+  remain pinned to their embedded engine.
+- Notification state: `RewindBox/Catalogues/updates.json` in the app's support
+  directory. Dismissed announcements stay dismissed until a newer revision is
+  applied.
+
+### On GitHub: scheduled upstream watch and safe sync
+
+`.github/workflows/catalogues-auto-sync.yml` runs `tools/catalogues/auto_sync.py`
+daily (and via manual dispatch) using `tools/catalogues/watch.py` across all
+six unified catalogues (`skins`, `textures`, `enhancements`, `s2arm_pso`,
+`cheats`, `shaders`). When upstream sources move, syncable catalogues (`skins`,
+`textures`, `enhancements`, `s2arm_pso`) are rebuilt, verified against existing
+schema/data checks (rolling back on error), and pushed to `Claude` with
+`[skip ci]`; `cheats` and `shaders` report moved commits for their dedicated
+integrity and macOS Metal validation workflows.
 
 ## What was added on 16 November 2026
 

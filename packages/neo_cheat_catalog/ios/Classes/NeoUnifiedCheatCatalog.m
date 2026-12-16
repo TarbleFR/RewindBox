@@ -747,6 +747,39 @@ static NSData *Inflate(NSData *data, NSUInteger expected, NSError **error) {
   NSDictionary *snapshot=_manifest ? [self snapshot] : nil;
   dispatch_async(dispatch_get_main_queue(),^{for(void(^callback)(NSDictionary*,NSError*) in waiters)callback(snapshot,error);});
 }
+- (void)applyManifestData:(NSData *)data completion:(void (^)(NSDictionary * _Nullable, NSError * _Nullable))completion {
+  dispatch_async(_queue, ^{
+    if (!self->_manifest) {
+      NSDictionary *local = [self localManifest];
+      if (local) [self adoptManifest:local];
+    }
+    NSError *error = nil;
+    NSDictionary *fresh = [self validatedManifest:data error:&error];
+    if (!fresh || !Array(fresh[@"games"]).count) {
+      NSError *failure = error ?: Failure(1, @"Unsupported or empty cheat catalogue index");
+      dispatch_async(dispatch_get_main_queue(), ^{
+        if (completion) completion(nil, failure);
+      });
+      return;
+    }
+    BOOL sameRevision = self->_manifest && [String(fresh[@"revision"]) isEqualToString:String(self->_manifest[@"revision"])];
+    if (!sameRevision) {
+      NSError *writeError = nil;
+      if (!WriteAtomic(JSONData(fresh), [self.storageDirectory stringByAppendingPathComponent:@"manifest.json"], &writeError)) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+          if (completion) completion(nil, writeError ?: Failure(10, @"Cannot write cheat catalogue index"));
+        });
+        return;
+      }
+      [self adoptManifest:fresh];
+      [self rememberBundledIndex];
+    }
+    NSDictionary *snapshot = [self snapshot];
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (completion) completion(snapshot, nil);
+    });
+  });
+}
 
 #pragma mark - Transport and installation workers
 - (NSData *)download:(NSURL *)url limit:(NSUInteger)limit error:(NSError **)error {

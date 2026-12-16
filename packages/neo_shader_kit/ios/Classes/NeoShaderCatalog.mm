@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #import "NeoShaderCatalog.h"
+#import <CommonCrypto/CommonDigest.h>
 
 #include <string>
 
@@ -360,9 +361,34 @@ static NSArray<NSString *> *StringArray(id value, NSUInteger limit) {
   return nil;
 }
 
+- (NSString *)cachedSlangCatalogPath {
+  NSString *support = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject ?: NSTemporaryDirectory();
+  return [support stringByAppendingPathComponent:@"RewindBox/Shaders/slang-catalog.json"];
+}
+
+static NSString *SHA256Hex(NSData *data) {
+  if (!data.length) return @"";
+  unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+  CC_SHA256(data.bytes, (CC_LONG)data.length, digest);
+  NSMutableString *hex = [NSMutableString stringWithCapacity:CC_SHA256_DIGEST_LENGTH * 2];
+  for (NSUInteger i = 0; i < sizeof(digest); i++) [hex appendFormat:@"%02x", digest[i]];
+  return [hex copy];
+}
+
 static NSString *ResourceName(NSString *engine, BOOL diagnostics) {
   NSString *base = [engine isEqualToString:@"dolphin"] ? @"dolphin-catalog" : @"slang-catalog";
   return diagnostics ? [base stringByAppendingString:@"-diagnostics"] : base;
+}
+
+- (nullable NeoShaderCatalog *)loadCatalogAtPath:(NSString *)path
+                                       catalog:(NSError **)error
+                                       outData:(NSData * _Nullable *)outData {
+  if (path.length == 0) return nil;
+  NSData *data = [NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:nil];
+  if (!data.length || data.length > (8ULL << 20)) return nil;
+  NeoShaderCatalog *catalog = [NeoShaderCatalog catalogWithData:data error:error];
+  if (catalog != nil && outData != NULL) *outData = data;
+  return catalog;
 }
 
 - (NeoShaderCatalog *)catalogForEngine:(NSString *)engine {
@@ -370,15 +396,87 @@ static NSString *ResourceName(NSString *engine, BOOL diagnostics) {
   [_lock lock];
   NeoShaderCatalog *catalog = _catalogs[engine];
   if (catalog == nil) {
-    NSString *path = [self pathForResource:ResourceName(engine, NO)];
-    NSData *data = path != nil ? [NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:nil] : nil;
+    NSString *bundledPath = [self pathForResource:ResourceName(engine, NO)];
     NSError *error = nil;
-    catalog = data != nil ? [NeoShaderCatalog catalogWithData:data error:&error] : nil;
+    NeoShaderCatalog *bundled = [self loadCatalogAtPath:bundledPath catalog:&error outData:NULL];
+    NeoShaderCatalog *chosen = bundled;
+    if (_directory.length == 0 && ![engine isEqualToString:@"dolphin"]) {
+      NSError *cacheError = nil;
+      NeoShaderCatalog *cached = [self loadCatalogAtPath:[self cachedSlangCatalogPath] catalog:&cacheError outData:NULL];
+      if (cached != nil && (bundled == nil || cached.entries.count >= bundled.entries.count)) {
+        chosen = cached;
+      }
+    }
+    catalog = chosen;
     if (catalog == nil) NSLog(@"[ShaderKit] catalog %@ unavailable (%@)", engine, error);
     if (catalog != nil) _catalogs[engine] = catalog;
   }
   [_lock unlock];
   return catalog;
+}
+
+- (NSDictionary<NSString *, id> *)catalogSnapshotForEngine:(NSString *)engine {
+  if (![engine isKindOfClass:NSString.class]) return @{};
+  [_lock lock];
+  NSString *bundledPath = [self pathForResource:ResourceName(engine, NO)];
+  NSData *bundledData = nil;
+  NeoShaderCatalog *bundled = [self loadCatalogAtPath:bundledPath catalog:nil outData:&bundledData];
+  NSData *activeData = bundledData;
+  NeoShaderCatalog *active = bundled;
+  NSString *origin = bundled != nil ? @"bundled" : @"missing";
+  if (_directory.length == 0 && ![engine isEqualToString:@"dolphin"]) {
+    NSData *cachedData = nil;
+    NeoShaderCatalog *cached = [self loadCatalogAtPath:[self cachedSlangCatalogPath] catalog:nil outData:&cachedData];
+    if (cached != nil && (bundled == nil || cached.entries.count >= bundled.entries.count)) {
+      active = cached;
+      activeData = cachedData;
+      origin = @"downloaded";
+    }
+  }
+  if (active != nil) _catalogs[engine] = active;
+  [_lock unlock];
+  if (active == nil) return @{@"state" : @"missing", @"preset_count" : @0, @"revision" : @""};
+  return @{
+    @"state" : origin,
+    @"preset_count" : @(active.entries.count),
+    @"revision" : SHA256Hex(activeData),
+    @"source_revision" : active.sourceRevision ?: @"",
+  };
+}
+
+- (BOOL)applyCachedCatalogData:(NSData *)data
+                     forEngine:(NSString *)engine
+                         error:(NSError **)error {
+  if (![engine isKindOfClass:NSString.class] || [engine isEqualToString:@"dolphin"] || _directory.length > 0) {
+    if (error) *error = [NSError errorWithDomain:kCatalogErrorDomain code:10 userInfo:@{NSLocalizedDescriptionKey : @"Engine shader catalog is bundled"}];
+    return NO;
+  }
+  if (![data isKindOfClass:NSData.class] || data.length == 0 || data.length > (8ULL << 20)) {
+    if (error) *error = [NSError errorWithDomain:kCatalogErrorDomain code:1 userInfo:@{NSLocalizedDescriptionKey : @"Shader catalog size out of range"}];
+    return NO;
+  }
+  NeoShaderCatalog *fresh = [NeoShaderCatalog catalogWithData:data error:error];
+  if (fresh == nil || fresh.entries.count == 0) {
+    if (error && !*error) *error = [NSError errorWithDomain:kCatalogErrorDomain code:2 userInfo:@{NSLocalizedDescriptionKey : @"Invalid shader catalog"}];
+    return NO;
+  }
+  [_lock lock];
+  NeoShaderCatalog *bundled = [self loadCatalogAtPath:[self pathForResource:ResourceName(engine, NO)] catalog:nil outData:NULL];
+  if (bundled != nil && fresh.entries.count < bundled.entries.count) {
+    [_lock unlock];
+    if (error) *error = [NSError errorWithDomain:kCatalogErrorDomain code:4 userInfo:@{NSLocalizedDescriptionKey : @"Shader catalog has fewer presets than bundled copy"}];
+    return NO;
+  }
+  NSString *targetPath = [self cachedSlangCatalogPath];
+  NSString *parentDir = targetPath.stringByDeletingLastPathComponent;
+  if (![NSFileManager.defaultManager createDirectoryAtPath:parentDir withIntermediateDirectories:YES attributes:nil error:error] ||
+      ![data writeToFile:targetPath options:NSDataWritingAtomic error:error]) {
+    [_lock unlock];
+    return NO;
+  }
+  _catalogs[engine] = fresh;
+  [_lock unlock];
+  return YES;
 }
 
 - (NSArray<NSDictionary<NSString *, NSString *> *> *)diagnosticsForEngine:(NSString *)engine {

@@ -387,6 +387,42 @@ static NSDictionary *ValidatedPack(id value) {
   });
 }
 
+- (void)applyManifestData:(NSData *)data completion:(void (^)(NSDictionary *, NSError *))completion {
+  dispatch_async(_queue, ^{
+    [self loadLocked];
+    NSError *error = nil;
+    NSDictionary *index = [NeoTextureCatalog validatedIndex:data error:&error];
+    if (!index) {
+      NSDictionary *snapshot = [self snapshotLocked];
+      dispatch_async(dispatch_get_main_queue(), ^{
+        if (completion) completion(snapshot, error ?: CatalogError(1, @"catalogueInvalid", @"Invalid HD texture index"));
+      });
+      return;
+    }
+    BOOL isNewer = !self->_index ||
+      (![NeoTexString(index[@"revision"]) isEqualToString:NeoTexString(self->_index[@"revision"])] &&
+       [NeoTexString(index[@"generated_at"]) compare:NeoTexString(self->_index[@"generated_at"])] != NSOrderedAscending);
+    if (isNewer) {
+      if (NeoTexWriteAtomic(data, self.cachedIndexPath, &error)) {
+        self->_index = index;
+        self->_origin = @"downloaded";
+        NSMutableDictionary *state = [self->_state mutableCopy] ?: [NSMutableDictionary dictionary];
+        state[@"refreshed_at"] = @((long long)NSDate.date.timeIntervalSince1970);
+        [state removeObjectForKey:@"refresh_error"];
+        [state removeObjectForKey:@"failed_at"];
+        [self writeState:state];
+      }
+    }
+    NSDictionary *snapshot = [self snapshotLocked];
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (completion) completion(snapshot, error);
+      if (isNewer && !error) {
+        [[NSNotificationCenter defaultCenter] postNotificationName:NeoTextureCatalogDidChangeNotification object:self userInfo:@{@"catalogue": @YES}];
+      }
+    });
+  });
+}
+
 - (void)announce:(NSDictionary *)info {
   dispatch_async(dispatch_get_main_queue(), ^{
     [[NSNotificationCenter defaultCenter] postNotificationName:NeoTextureCatalogDidChangeNotification object:self userInfo:info];
