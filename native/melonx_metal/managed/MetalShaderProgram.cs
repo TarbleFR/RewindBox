@@ -103,6 +103,7 @@ internal sealed class MetalCompileScheduler : IDisposable
     private readonly Thread[] _aotThreads;
     private readonly CancellationTokenSource _shutdownCts = new();
     private volatile bool _disposed;
+    private int _activeDemandWork;
 
     public MetalCompileScheduler()
     {
@@ -152,6 +153,7 @@ internal sealed class MetalCompileScheduler : IDisposable
         {
             if (demand)
             {
+                Interlocked.Increment(ref _activeDemandWork);
                 if (urgent)
                 {
                     _urgentDemandStack.Push(work);
@@ -189,6 +191,10 @@ internal sealed class MetalCompileScheduler : IDisposable
                     catch (Exception ex)
                     {
                         Logger.Warning?.Print(LogClass.Gpu, $"[MetalCompileDemand] Metal compile task error: {ex.Message}");
+                    }
+                    finally
+                    {
+                        Interlocked.Decrement(ref _activeDemandWork);
                     }
                 }
             }
@@ -241,6 +247,11 @@ internal sealed class MetalCompileScheduler : IDisposable
             {
                 while (!_disposed && !_shutdownCts.IsCancellationRequested)
                 {
+                    if (Volatile.Read(ref _activeDemandWork) > 0)
+                    {
+                        if (_shutdownCts.Token.WaitHandle.WaitOne(25)) return;
+                        continue;
+                    }
                     int avail = HostMemoryBudget.DeviceAvailablePercent;
                     if (avail < 0 || avail > 18) break;
                     if (_shutdownCts.Token.WaitHandle.WaitOne(250)) return;
@@ -965,6 +976,7 @@ internal sealed class MetalProgram : IProgram
     private readonly bool _isCompute;
     private int _compileClaimed;
     private int _deferredQueued;
+    private int _demandEscalated;
     private int _nativeReady;
     private int _nativeFailed;
     private int _disposed;
@@ -1349,6 +1361,7 @@ internal sealed class MetalProgram : IProgram
             ReleaseVertexStageEntryLocked();
             Interlocked.Exchange(ref _compileClaimed, 0);
             Interlocked.Exchange(ref _deferredQueued, 0);
+            Interlocked.Exchange(ref _demandEscalated, 0);
             return true;
         }
         finally
@@ -1393,9 +1406,11 @@ internal sealed class MetalProgram : IProgram
 
         if (!blocking)
         {
-            if (Interlocked.CompareExchange(ref _deferredQueued, 1, 0) == 0)
+            if (Volatile.Read(ref _compileClaimed) == 0 &&
+                Interlocked.CompareExchange(ref _demandEscalated, 1, 0) == 0)
             {
-                _scheduler.Enqueue(RunDeferredClaimedCompile, demand: true);
+                Volatile.Write(ref _deferredQueued, 1);
+                _scheduler.Enqueue(RunDeferredClaimedCompile, demand: true, urgent: _isCompute);
             }
             return false;
         }
@@ -1430,14 +1445,17 @@ internal sealed class MetalProgram : IProgram
 
         if (_isDeferredCache)
         {
-            if (Interlocked.CompareExchange(ref _deferredQueued, 1, 0) == 0)
+            if (Volatile.Read(ref _compileClaimed) == 0 &&
+                Interlocked.CompareExchange(ref _demandEscalated, 1, 0) == 0)
             {
-                _scheduler.Enqueue(RunDeferredClaimedCompile, demand: true, urgent: timeoutMs > 0);
+                Volatile.Write(ref _deferredQueued, 1);
+                _scheduler.Enqueue(RunDeferredClaimedCompile, demand: true, urgent: timeoutMs > 0 || _isCompute);
             }
         }
-        else if (Volatile.Read(ref _compileClaimed) == 0)
+        else if (Volatile.Read(ref _compileClaimed) == 0 &&
+                 Interlocked.CompareExchange(ref _demandEscalated, 1, 0) == 0)
         {
-            _scheduler.Enqueue(RunClaimedCompile, demand: true, urgent: timeoutMs > 0);
+            _scheduler.Enqueue(RunClaimedCompile, demand: true, urgent: timeoutMs > 0 || _isCompute);
         }
 
         if (timeoutMs <= 0)
