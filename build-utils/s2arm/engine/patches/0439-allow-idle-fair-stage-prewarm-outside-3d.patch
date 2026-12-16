@@ -1,0 +1,38 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 8a41f92..c12d9e4 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -7946,6 +7946,17 @@ static int rb_ecore_warm_in_3d_on(void) {
+     }
+     return x;
+ }
++// RewindBox (patch 0439): allow idle stage prewarm outside active 3D up to Fair (thermal <= 1; S2A_RB_IDLE_FAIR_WARM=0 restores thermal == 0).
++static int rb_idle_fair_warm_on(void) {
++    static _Atomic int v = -1;
++    int x = atomic_load_explicit(&v, memory_order_relaxed);
++    if (x < 0) {
++        const char *e = getenv("S2A_RB_IDLE_FAIR_WARM");
++        x = !(e && !strcmp(e, "0"));
++        atomic_store_explicit(&v, x, memory_order_relaxed);
++    }
++    return x;
++}
+ int nvn_rb_bulk_busy(void) {
+     return rb_bulk_busy();
+ }
+@@ -20066,6 +20077,6 @@ static long warm_pick_row(_Atomic long *next, long n, int w, int *lease, BOOL re
+         BOOL limited = background && rb_gov_on() && rb_gov_all_nvn2();
+         BOOL capacity = !limited || rb_registered_capacity();
+         BOOL stageOnlyCap = !capacity && rb_stage_warm_over_cap_on() &&
+-                            !active3d && rb_cached_thermal() == 0 &&
++                            !active3d && (rb_idle_fair_warm_on() ? rb_cached_thermal() <= 1 : rb_cached_thermal() == 0) &&
+                             rb_ios_prewarm_headroom_ok() && rb_metal_working_room() && rb_lowva_shader_ok(0);
+         // Even if a promoted row is over the optional cache quota, allow the
+@@ -20351,6 +20362,6 @@ static void warm_task_(WarmTask *t) {
+             (dm_focus_now() == 1 && rb_ios_prewarm_headroom_ok() && rb_metal_working_room() &&
+              !atomic_load(&g_fu_waiting) &&
+              !NSProcessInfo.processInfo.isLowPowerModeEnabled &&
+-             !active3d && rb_cached_thermal() == 0 &&
++             !active3d && (rb_idle_fair_warm_on() ? rb_cached_thermal() <= 1 : rb_cached_thermal() == 0) &&
+              (stageOnly || RB_PAR_PREOPEN_ROOM()));
+         if (warmStages) {
