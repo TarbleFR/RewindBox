@@ -12,26 +12,26 @@
   "upstreamRevision": "7cac54161659421ed95c2cd1c0b0746539a4cd38",
   "dolphinEngineRepository": "https://github.com/dolphin-emu/dolphin.git",
   "dolphinEngineRevision": "0678b22da67efe193456c79b27a3922a826d7047",
-  "payloadFingerprint": "f52581318c0a741936b73f3eb8621d797e34f819ddf528512af2edde7cb7d8d6",
+  "payloadFingerprint": "fe23a248353173fff00564feac15842e9775335b15dab34c10661a89f6dc769c",
   "origin": {
-    "run": 49852145163,
+    "run": 49916501922,
     "attempt": 1,
-    "artifact": 17026877416,
-    "name": "DolphinCore-AchievementTranslation-d4d5049ddb9cb8f418ebaf0593b78e7752e25348",
-    "bytes": 12767636,
-    "sha256": "9ef5ea09f728d2e5d122cdbb98e36875e185cfc3772777749bb8d4d8d2ad2479",
-    "expiresAt": "2026-12-30T17:01:35Z",
+    "artifact": 17054716621,
+    "name": "DolphinCore-AchievementTranslation-d95751583040f173edefbcf040804a5afdb4f609",
+    "bytes": 12767234,
+    "sha256": "3b6051bd21370a49866de626055b3a4368b1da3089384fdfc16154281f4b84ed",
+    "expiresAt": "2026-12-30T22:11:45Z",
     "workflow": ".github/workflows/achievement-translation-dolphin.yml",
-    "job": 153614038487,
+    "job": 153843509662,
     "jobName": "Build Dolphin Core arm64",
-    "source": "d4d5049ddb9cb8f418ebaf0593b78e7752e25348",
-    "tree": "3db74f417e4e0376329a8b0c4213b1362014193d"
+    "source": "d95751583040f173edefbcf040804a5afdb4f609",
+    "tree": "c7dbd7c7675203b5d77e74df4487b7042428c5d7"
   },
   "binary": {
     "architecture": "arm64",
     "minimumOS": "17.4.0",
-    "bytes": 25402288,
-    "sha256": "30d252364b738ef3df55a3cfef64e45a4264ef968e18435a0dd27be1db5c3fad",
+    "bytes": 25402296,
+    "sha256": "069b011bd77c20a81832f45eff5103172a6492b3ee7cb860e1f48312764d3bc1",
     "weakFrameworks": [
       "/System/Library/Frameworks/MetalFX.framework/MetalFX"
     ],
@@ -40,7 +40,7 @@
     "useRetroAchievements": true
   },
   "sourceInputs": {
-    "build-utils/patch_dolphin_internal_core_v2.py": "20d33b3b933f38b87ca0fef28ba5288fa104a4779910cd52e5d845f2052925fd",
+    "build-utils/patch_dolphin_internal_core_v2.py": "eded2f756a81e1b0465af5d5568cf16c4fb7731637ccd35c4a4ac5194d5c7cff",
     "packages/dolphin_internal_bridge/core/NeoStationAchievementPresentation.inc": "8402b3b8600a6b95ac71582023257eca506f223933ff4ca8994ace7560228980",
     "packages/dolphin_internal_bridge/core/NeoStationAchievementSession.inc": "d64962606b9205b38d3a00ba06626cd3b5140581b00128812d6b2f3a4dccb9e0",
     "packages/dolphin_internal_bridge/core/NeoStationMetalModern.inc": "0e4658de2720e32c5f09d558e6a0cce723add8098212d90f30b3cad07de41825",
@@ -51,10 +51,10 @@
     "packages/dolphin_internal_bridge/core/NeoStationStateCompression.inc": "99810629d90591bbd0dd614e77b283a75c2f3332e29ab0d1a938e34305d61780"
   },
   "replaces": {
-    "source": "91fd9171a2b3d70dca2894e0f8cdc59f4a72b66c",
-    "run": 49811658706,
-    "artifact": 17006449332,
-    "payloadFingerprint": "a90d4dea6bd9e48ccca622dd85e59fe29053d65932d7986bccc51cf3c503e78b"
+    "source": "d4d5049ddb9cb8f418ebaf0593b78e7752e25348",
+    "run": 49852145163,
+    "artifact": 17026877416,
+    "payloadFingerprint": "f52581318c0a741936b73f3eb8621d797e34f819ddf528512af2edde7cb7d8d6"
   },
-  "note": "Verified standalone arm64 Dolphin Core built on Xcode 26.3 with -mcpu=apple-a12 and ThinLTO (run 49852145163, job 153614038487, source d4d5049ddb9cb8f418ebaf0593b78e7752e25348, upstream Dolphin 2609.0 0678b22da67efe193456c79b27a3922a826d7047): post-Segment 25 (IPA 939 / 91fd9171a) crash-remediation and TBDR-regression rollback preserving 4x IR (2560x2112), anisotropy=4, EFB accuracy, RetroAchievements single-core policy, 1-4P local multiplayer, NetPlay ABI 1, 0 Wiimmfi, Core.cpp QOS_CLASS_USER_INTERACTIVE, kSlotCount=10, 64-slot tagged EFB table with m_last_extent_scissor dirty-gating, and bit-exact FP16 EFB copies: (1) MetalFX FrameGen mid-present backoff/teardown UAF & race fix (EnterBackoffCooldown(defer_release=true), m_pending_release deferred to ShouldUseOffscreenTarget(), ReleaseResources drains m_present_queue + Metal4WaitTick + fg_ev4 + layer_mtx around removeResidencySet); (2) MTLObjectCache::GetOrCreatePipeline dangling std::map iterator SIGSEGV fix (re-lookup it=m_pipelines.find(pid) across m_cv.wait and after lock.lock(), m_cv.notify_all() in ShaderDestroyed, null-pipeline guards in PrepareRender/Draw/DrawIndexed); (3) Metal 4 inline uniform ring half-boundary safety + per-half commit ticks, residency retire_tick timeline_seq+2 with full drain_all in Metal4WaitIdle, and commit feedback guard restricted to presented drawables; (4) reverted FlushEncodersOffscreen4 (2 commits/frame split), dangling CopyTexture4 compute encoder, and strict_clear_rect TBDR regression (eliminating 42-61 self-heal splits per 0.5 s); (5) restored _runtimeQueue to QOS_CLASS_USER_INITIATED. Physical runtime on iPhone 16 Pro Max NOT YET MEASURED."
+  "note": "Verified standalone arm64 Dolphin Core built on Xcode 26.3 with -mcpu=apple-a12 and ThinLTO (run 49916501922, job 153843509662, source d95751583040f173edefbcf040804a5afdb4f609, upstream Dolphin 2609.0 0678b22da67efe193456c79b27a3922a826d7047): isolated LiveDebug V3 EFB trial 13ea1bf22ece7a789b8f6ecd1c5e8853 (metal4_efb_slot_associativity_and_clear_learning) built on verified crash-free baseline d4d5049dd (IPA 940 / Segment 26: 0 crashes across 242 s, RAM 1921-1960 MB, 0 visual defects across 5/5 clips). Preserves 4x IR (2560x2112), anisotropy=4, EFB accuracy, RetroAchievements single-core policy, 1-4P local multiplayer, NetPlay ABI 1, 0 Wiimmfi, and all d4d5049dd Metal 4 / FrameGen crash fixes. Changes only MTLStateTracker EFB slot learning in build-utils/patch_dolphin_internal_core_v2.py: (1) 8-way set-associative + full-table spill LookupOrAllocEfbSlot with half-FB extent bucketing and fb_w/fb_h + is_clear tagging (eliminates 2-way conflict eviction and 128 px Blooper-ink slot churn); (2) EFB slot tracking and learned DepthFree cooldown + SubRect bounds on deferred clear passes (color-only and color+depth/partial); (3) include m_current_perf_query in m_efb_slot_used_depth_curr tracking; (4) 4-frame SubRect shrink hold (m_efb_slot_sr_hold) to prevent 30 Hz alternating SubRect splits while still reclaiming SubRect in 5 frames. Physical runtime on iPhone 16 Pro Max NOT YET MEASURED (awaiting passage B)."
 }
