@@ -54,21 +54,21 @@ void CoreAudioSink::SetCallback(std::function<void(s16*, std::size_t)> cb) {
 }
 
 void CoreAudioSink::SetPaused(bool is_paused) {
-    paused.store(is_paused, std::memory_order_release);
-    std::scoped_lock ulock{unit_mutex};
-    if (!audio_unit) return;
-    AudioUnit unit = static_cast<AudioUnit>(audio_unit);
+    state->paused.store(is_paused, std::memory_order_release);
+    std::scoped_lock ulock{state->unit_mutex};
+    if (!state->audio_unit) return;
+    AudioUnit unit = static_cast<AudioUnit>(state->audio_unit);
     if (is_paused) {
-        if (unit_running) {
+        if (state->unit_running) {
             AudioOutputUnitStop(unit);
-            unit_running = false;
+            state->unit_running = false;
         }
-    } else if (!unit_running) {
+    } else if (!state->unit_running) {
         @autoreleasepool {
             NSError* err = nil;
             [[AVAudioSession sharedInstance] setActive:YES error:&err];
             if (AudioOutputUnitStart(unit) == noErr) {
-                unit_running = true;
+                state->unit_running = true;
             }
         }
     }
@@ -78,7 +78,7 @@ void CoreAudioSink::RenderSamples(s16* out_buffer, std::size_t frame_count) {
     if (!out_buffer || frame_count == 0) {
         return;
     }
-    if (paused.load(std::memory_order_acquire)) {
+    if (state->paused.load(std::memory_order_acquire)) {
         std::memset(out_buffer, 0, frame_count * sizeof(s16) * 2u);
         return;
     }
@@ -95,8 +95,9 @@ void CoreAudioSink::RenderSamples(s16* out_buffer, std::size_t frame_count) {
 }
 
 bool CoreAudioSink::StartAudioUnit() {
-    std::scoped_lock ulock{unit_mutex};
-    if (audio_unit) return true;
+    auto st = state;
+    std::scoped_lock ulock{st->unit_mutex};
+    if (st->audio_unit) return true;
     @autoreleasepool {
         AVAudioSession* session = [AVAudioSession sharedInstance];
         NSError* err = nil;
@@ -157,10 +158,10 @@ bool CoreAudioSink::StartAudioUnit() {
         }
 
         status = AudioUnitInitialize(unit);
-        if (status == noErr && !paused.load(std::memory_order_acquire)) {
+        if (status == noErr && !st->paused.load(std::memory_order_acquire)) {
             status = AudioOutputUnitStart(unit);
             if (status == noErr) {
-                unit_running = true;
+                st->unit_running = true;
             }
         }
         if (status != noErr) {
@@ -171,38 +172,34 @@ bool CoreAudioSink::StartAudioUnit() {
             return false;
         }
 
-        audio_unit = unit;
+        st->audio_unit = unit;
+        st->alive = true;
 
         NSNotificationCenter* nc = [NSNotificationCenter defaultCenter];
-        CoreAudioSink* sink = this;
-        auto alive = alive_flag;
-        alive->store(true, std::memory_order_release);
         id int_obs = [nc addObserverForName:AVAudioSessionInterruptionNotification
                                      object:session
                                       queue:nil
                                  usingBlock:^(NSNotification* note) {
-                                     if (!alive->load(std::memory_order_acquire)) return;
                                      const NSUInteger type =
                                          [note.userInfo[AVAudioSessionInterruptionTypeKey]
                                              unsignedIntegerValue];
-                                     std::scoped_lock lk{sink->unit_mutex};
-                                     if (!alive->load(std::memory_order_acquire) ||
-                                         !sink->audio_unit) {
+                                     std::scoped_lock lk{st->unit_mutex};
+                                     if (!st->alive || !st->audio_unit) {
                                          return;
                                      }
-                                     AudioUnit u = static_cast<AudioUnit>(sink->audio_unit);
+                                     AudioUnit u = static_cast<AudioUnit>(st->audio_unit);
                                      if (type == AVAudioSessionInterruptionTypeBegan) {
-                                         if (sink->unit_running) {
+                                         if (st->unit_running) {
                                              AudioOutputUnitStop(u);
-                                             sink->unit_running = false;
+                                             st->unit_running = false;
                                          }
                                      } else if (type == AVAudioSessionInterruptionTypeEnded &&
-                                                !sink->paused.load(std::memory_order_acquire) &&
-                                                !sink->unit_running) {
+                                                !st->paused.load(std::memory_order_acquire) &&
+                                                !st->unit_running) {
                                          NSError* ierr = nil;
                                          [[AVAudioSession sharedInstance] setActive:YES error:&ierr];
                                          if (AudioOutputUnitStart(u) == noErr) {
-                                             sink->unit_running = true;
+                                             st->unit_running = true;
                                          }
                                      }
                                  }];
@@ -212,19 +209,17 @@ bool CoreAudioSink::StartAudioUnit() {
                                        object:session
                                         queue:nil
                                    usingBlock:^(NSNotification*) {
-                                       if (!alive->load(std::memory_order_acquire)) return;
-                                       std::scoped_lock lk{sink->unit_mutex};
-                                       if (!alive->load(std::memory_order_acquire) ||
-                                           !sink->audio_unit ||
-                                           sink->paused.load(std::memory_order_acquire) ||
-                                           sink->unit_running) {
+                                       std::scoped_lock lk{st->unit_mutex};
+                                       if (!st->alive || !st->audio_unit ||
+                                           st->paused.load(std::memory_order_acquire) ||
+                                           st->unit_running) {
                                            return;
                                        }
                                        NSError* rerr = nil;
                                        [[AVAudioSession sharedInstance] setActive:YES error:&rerr];
-                                       if (AudioOutputUnitStart(static_cast<AudioUnit>(
-                                               sink->audio_unit)) == noErr) {
-                                           sink->unit_running = true;
+                                       if (AudioOutputUnitStart(
+                                               static_cast<AudioUnit>(st->audio_unit)) == noErr) {
+                                           st->unit_running = true;
                                        }
                                    }];
         route_observer = (__bridge_retained void*)route_obs;
@@ -236,11 +231,12 @@ bool CoreAudioSink::StartAudioUnit() {
 }
 
 void CoreAudioSink::StopAudioUnit() {
-    alive_flag->store(false, std::memory_order_release);
+    auto st = state;
     void* int_obs = nullptr;
     void* rt_obs = nullptr;
     {
-        std::scoped_lock ulock{unit_mutex};
+        std::scoped_lock ulock{st->unit_mutex};
+        st->alive = false;
         int_obs = interruption_observer;
         interruption_observer = nullptr;
         rt_obs = route_observer;
@@ -257,13 +253,13 @@ void CoreAudioSink::StopAudioUnit() {
             [nc removeObserver:obs];
         }
     }
-    std::scoped_lock ulock{unit_mutex};
-    if (!audio_unit) return;
-    AudioUnit unit = static_cast<AudioUnit>(audio_unit);
-    audio_unit = nullptr;
-    if (unit_running) {
+    std::scoped_lock ulock{st->unit_mutex};
+    if (!st->audio_unit) return;
+    AudioUnit unit = static_cast<AudioUnit>(st->audio_unit);
+    st->audio_unit = nullptr;
+    if (st->unit_running) {
         AudioOutputUnitStop(unit);
-        unit_running = false;
+        st->unit_running = false;
     }
     AudioUnitUninitialize(unit);
     AudioComponentInstanceDispose(unit);

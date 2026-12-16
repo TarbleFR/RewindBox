@@ -514,8 +514,7 @@ void Scheduler::PresentWithoutEndingPass(id<CAMetalDrawable> drawable,
         // teardown or background suspension (eliminating completedHandler use-after-free).
         const Instance* inst = &instance;
         std::atomic<u32>* err_counter = &present_error_log_count;
-        MasterSemaphore* sem = master_semaphore.get();
-        sem->BeginExternalHandler();
+        auto drain = master_semaphore->AcquireHandlerToken();
         [present_cmd addCompletedHandler:^(id<MTLCommandBuffer> completed) {
             if (completed.status == MTLCommandBufferStatusError) {
                 NSError* err = completed.error;
@@ -533,7 +532,7 @@ void Scheduler::PresentWithoutEndingPass(id<CAMetalDrawable> drawable,
             if (end > start && start > 0.0) {
                 inst->Metrics().RecordGpuInterval(start, end);
             }
-            sem->EndExternalHandler();
+            drain->Release();
         }];
         last_present_cmdbuf = present_cmd;
         // Committed ahead of the uncommitted `active_cmdbuf`, so Metal executes this presentation

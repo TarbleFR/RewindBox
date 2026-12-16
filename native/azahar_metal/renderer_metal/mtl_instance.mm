@@ -149,8 +149,13 @@ Instance::~Instance() {
         if (@available(iOS 26.0, *)) {
             if (queue4) {
                 id<MTL4CommandQueue> q4 = (id<MTL4CommandQueue>)queue4;
-                if (attached_layer_residency_set) {
-                    [q4 removeResidencySet:(id<MTLResidencySet>)attached_layer_residency_set];
+                id lrs0 = attached_layer_residency_sets[0];
+                id lrs1 = attached_layer_residency_sets[1];
+                if (lrs0) {
+                    [q4 removeResidencySet:(id<MTLResidencySet>)lrs0];
+                }
+                if (lrs1 && lrs1 != lrs0) {
+                    [q4 removeResidencySet:(id<MTLResidencySet>)lrs1];
                 }
                 if (residency_set) {
                     [q4 removeResidencySet:(id<MTLResidencySet>)residency_set];
@@ -165,8 +170,8 @@ Instance::~Instance() {
             std::scoped_lock lock{residency_mutex};
             residency_refcounts.clear();
             residency_dirty.store(false, std::memory_order_relaxed);
+            attached_layer_residency_sets = {nil, nil};
         }
-        attached_layer_residency_set = nil;
         compiler4 = nil;
         residency_set = nil;
         queue4 = nil;
@@ -238,29 +243,33 @@ void Instance::CommitResidencyIfNeeded() const {
 #endif
 }
 
-void Instance::AttachLayerResidencySet(CAMetalLayer* layer) const {
-    if (!metal4_active || !layer || !queue4) {
+void Instance::AttachLayerResidencySet(CAMetalLayer* layer, bool secondary) const {
+    if (!metal4_active || !queue4) {
         return;
     }
 #if RB_HAS_METAL4_SDK
     if (@available(iOS 26.0, *)) {
-        id<MTLResidencySet> lrs = layer.residencySet;
-        if (!lrs) {
-            return;
-        }
+        const std::size_t idx = secondary ? 1u : 0u;
+        const std::size_t other = secondary ? 0u : 1u;
+        id<MTLResidencySet> lrs = layer ? layer.residencySet : nil;
         std::scoped_lock lock{residency_mutex};
-        if (attached_layer_residency_set == lrs) {
+        if (attached_layer_residency_sets[idx] == lrs) {
             return;
         }
         id<MTL4CommandQueue> q4 = (id<MTL4CommandQueue>)queue4;
-        if (attached_layer_residency_set) {
-            [q4 removeResidencySet:(id<MTLResidencySet>)attached_layer_residency_set];
+        id prev = attached_layer_residency_sets[idx];
+        id other_set = attached_layer_residency_sets[other];
+        if (prev && prev != other_set) {
+            [q4 removeResidencySet:(id<MTLResidencySet>)prev];
         }
-        [q4 addResidencySet:lrs];
-        attached_layer_residency_set = lrs;
+        if (lrs && lrs != other_set) {
+            [q4 addResidencySet:lrs];
+        }
+        attached_layer_residency_sets[idx] = lrs;
     }
 #else
     (void)layer;
+    (void)secondary;
 #endif
 }
 

@@ -1696,6 +1696,7 @@ void Surface::DetachAllPins() noexcept {
     for (auto& slot : ring_slots) {
         if (slot.pin && slot.pin.use_count() > 1) {
             slot.pin->detached = true;
+            runtime.RetireHandle(slot.handle, slot.pin->texture);
         } else {
             runtime.RetireHandle(slot.handle);
         }
@@ -1884,6 +1885,7 @@ void Surface::RotateSlot() {
     } else {
         if (current_pin && current_pin.use_count() > 1) {
             current_pin->detached = true;
+            runtime.RetireHandle(handles[current], current_pin->texture);
         } else {
             runtime.RetireHandle(handles[current]);
         }
@@ -2102,7 +2104,10 @@ bool Surface::EnsureShaderStorage(bool preserve_contents) {
         const u32 hh = h.height;
         const u32 lvls = h.levels;
         runtime.renderpass_cache.EndRendering();
-        runtime.RetireHandle(h);
+        if (copy_old) {
+            instance.RegisterAllocation(old_tex);
+        }
+        runtime.RetireHandle(h, copy_old ? old_tex : nil);
         h.Create(w, hh, lvls, texture_type, traits.native, 1, usage, MTLStorageModePrivate);
         id<MTLTexture> new_tex = h.Texture();
         if (copy_old && new_tex) {
@@ -2144,6 +2149,10 @@ bool Surface::EnsureShaderStorage(bool preserve_contents) {
                     scheduler.NoteNonPassCommand();
                 }
             }
+        }
+        if (copy_old) {
+            runtime.RetireTexture(old_tex);
+            instance.UnregisterAllocation(old_tex);
         }
     };
 

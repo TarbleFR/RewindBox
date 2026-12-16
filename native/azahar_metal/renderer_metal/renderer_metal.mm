@@ -179,7 +179,13 @@ void RendererMetal::ConfigureLayer(bool secondary) {
         Frontend::EmuWindow* win = secondary ? secondary_window : &render_window;
         if (!win) return;
         CAMetalLayer* layer = ResolveLayerFromWindow(*win);
-        if (!layer) return;
+        if (!layer) {
+            if (secondary) {
+                instance.AttachLayerResidencySet(nil, true);
+                secondary_layer = nil;
+            }
+            return;
+        }
 
         id<MTLDevice> dev = instance.GetDevice();
         auto apply_layer_props = ^{
@@ -198,7 +204,7 @@ void RendererMetal::ConfigureLayer(bool secondary) {
         } else {
             dispatch_sync(dispatch_get_main_queue(), apply_layer_props);
         }
-        instance.AttachLayerResidencySet(layer);
+        instance.AttachLayerResidencySet(layer, secondary);
 
         if (secondary) {
             secondary_layer = layer;
@@ -338,6 +344,7 @@ void RendererMetal::ConfigureFramebufferTexture(TextureInfo& texture,
         for (auto& slot : texture.textures) {
             if (slot) {
                 rasterizer.Runtime().RetireTexture(slot);
+                instance.UnregisterAllocation(slot);
             }
             slot = [dev newTextureWithDescriptor:desc];
             instance.RegisterAllocation(slot);

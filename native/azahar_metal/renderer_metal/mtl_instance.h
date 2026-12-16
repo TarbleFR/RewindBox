@@ -38,7 +38,7 @@ public:
     void RegisterAllocation(id allocation) const;
     void UnregisterAllocation(id allocation) const;
     void CommitResidencyIfNeeded() const;
-    void AttachLayerResidencySet(CAMetalLayer* layer) const;
+    void AttachLayerResidencySet(CAMetalLayer* layer, bool secondary = false) const;
 #endif
 
     const std::string& GetDeviceName() const noexcept { return device_name; }
@@ -88,7 +88,7 @@ private:
     id queue4{nil};
     id residency_set{nil};
     id compiler4{nil};
-    mutable id attached_layer_residency_set{nil};
+    mutable std::array<id, 2> attached_layer_residency_sets{nil, nil};
 #else
     void* device{nullptr};
     void* command_queue{nullptr};
@@ -96,7 +96,7 @@ private:
     void* queue4{nullptr};
     void* residency_set{nullptr};
     void* compiler4{nullptr};
-    void* attached_layer_residency_set{nullptr};
+    std::array<void*, 2> attached_layer_residency_sets{nullptr, nullptr};
 #endif
 
     std::string device_name;

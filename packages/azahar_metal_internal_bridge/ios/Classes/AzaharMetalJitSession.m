@@ -233,6 +233,9 @@ static NSError *AzMetalJitError(NSInteger code, NSString *msg) {
 
         FILE *stream = fdopen(client, "r");
         if (!stream) {
+            [strongSelf->_condition lock];
+            strongSelf->_client = -1;
+            [strongSelf->_condition unlock];
             close(client);
             [strongSelf markFinished:NO message:@"JIT helper stream open failed."];
             return;
@@ -277,6 +280,9 @@ static NSError *AzMetalJitError(NSInteger code, NSString *msg) {
             }
             if (strongSelf.finished) break;
         }
+        [strongSelf->_condition lock];
+        strongSelf->_client = -1;
+        [strongSelf->_condition unlock];
         fclose(stream);
         if (!strongSelf.finished) {
             [strongSelf markFinished:NO
@@ -386,8 +392,6 @@ static NSError *AzMetalJitError(NSInteger code, NSString *msg) {
     }
     if (_client >= 0) {
         shutdown(_client, SHUT_RDWR);
-        close(_client);
-        _client = -1;
     }
     [_condition broadcast];
     [_condition unlock];

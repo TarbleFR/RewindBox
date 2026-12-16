@@ -34,18 +34,22 @@ public:
     void RenderSamples(s16* out_buffer, std::size_t frame_count);
 
 private:
+    struct SharedUnitState {
+        std::mutex unit_mutex;
+        std::atomic<bool> paused{false};
+        void* audio_unit{nullptr};
+        bool unit_running{false};
+        bool alive{true};
+    };
+
     bool StartAudioUnit();
     void StopAudioUnit();
 
     std::mutex callback_mutex;
-    std::mutex unit_mutex;
     std::function<void(s16*, std::size_t)> callback;
-    std::atomic<bool> paused{false};
-    void* audio_unit{nullptr};
     void* interruption_observer{nullptr};
     void* route_observer{nullptr};
-    bool unit_running{false};
-    std::shared_ptr<std::atomic<bool>> alive_flag{std::make_shared<std::atomic<bool>>(true)};
+    std::shared_ptr<SharedUnitState> state{std::make_shared<SharedUnitState>()};
 };
 
 std::vector<std::string> ListCoreAudioSinkDevices();

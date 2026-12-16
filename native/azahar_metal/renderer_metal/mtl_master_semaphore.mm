@@ -34,11 +34,9 @@ MasterSemaphore::~MasterSemaphore() {
 }
 
 void MasterSemaphore::DrainHandlers() {
-    cv_waiters.fetch_add(1, std::memory_order_acq_rel);
-    SCOPE_EXIT({ cv_waiters.fetch_sub(1, std::memory_order_acq_rel); });
-    std::unique_lock lock{wait_mutex};
-    wait_cv.wait_for(lock, std::chrono::seconds(2), [&] {
-        return in_flight_handlers.load(std::memory_order_acquire) == 0;
+    std::unique_lock lock{drain_state->mutex};
+    drain_state->cv.wait_for(lock, std::chrono::seconds(2), [&] {
+        return drain_state->in_flight.load(std::memory_order_acquire) == 0;
     });
 }
 
@@ -66,7 +64,7 @@ void MasterSemaphore::EncodeSignal(id<MTLCommandBuffer> cmdbuf, u64 tick) {
         [cmdbuf encodeSignalEvent:shared_event value:tick];
     }
     MasterSemaphore* self = this;
-    in_flight_handlers.fetch_add(1, std::memory_order_acq_rel);
+    std::shared_ptr<HandlerDrainState> drain = AcquireHandlerToken();
     [cmdbuf addCompletedHandler:^(id<MTLCommandBuffer> completed) {
         if (completed.status == MTLCommandBufferStatusError) {
             NSError* err = completed.error;
@@ -85,12 +83,8 @@ void MasterSemaphore::EncodeSignal(id<MTLCommandBuffer> cmdbuf, u64 tick) {
         if (end > start && start > 0.0) {
             self->instance.Metrics().RecordGpuInterval(start, end);
         }
-        if (self->in_flight_handlers.fetch_sub(1, std::memory_order_acq_rel) == 1 &&
-            self->cv_waiters.load(std::memory_order_acquire) > 0) {
-            std::scoped_lock lock{self->wait_mutex};
-            self->wait_cv.notify_all();
-        }
         self->NotifyCompleted(tick);
+        drain->Release();
     }];
 }
 
@@ -99,7 +93,7 @@ id MasterSemaphore::MakeCommitOptions4(u64 tick) {
     if (@available(iOS 26.0, *)) {
         MTL4CommitOptions* opts = [[MTL4CommitOptions alloc] init];
         MasterSemaphore* self = this;
-        in_flight_handlers.fetch_add(1, std::memory_order_acq_rel);
+        std::shared_ptr<HandlerDrainState> drain = AcquireHandlerToken();
         [opts addFeedbackHandler:^(id<MTL4CommitFeedback> fb) {
             if (fb.error) {
                 NSError* err = fb.error;
@@ -118,14 +112,10 @@ id MasterSemaphore::MakeCommitOptions4(u64 tick) {
             if (end > start && start > 0.0) {
                 self->instance.Metrics().RecordGpuInterval(start, end);
             }
-            if (self->in_flight_handlers.fetch_sub(1, std::memory_order_acq_rel) == 1 &&
-                self->cv_waiters.load(std::memory_order_acquire) > 0) {
-                std::scoped_lock lock{self->wait_mutex};
-                self->wait_cv.notify_all();
-            }
             if (tick > 0) {
                 self->NotifyCompleted(tick);
             }
+            drain->Release();
         }];
         return opts;
     }

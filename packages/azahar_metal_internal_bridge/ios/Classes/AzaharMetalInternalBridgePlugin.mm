@@ -1319,6 +1319,7 @@ static UIColor* AzaharMetalFpsColor(double fps) {
 - (void)restoreGameControllersAndCleanup;
 - (void)restoreOrientationWithPresenter:(nullable UIViewController*)presenter;
 - (void)notifyCoreEvent:(NSString*)name detail:(NSString*)detail;
+- (void)markClosed;
 @end
 
 @implementation RBAzaharMetalSessionViewController {
@@ -1974,6 +1975,10 @@ static UIColor* AzaharMetalFpsColor(double fps) {
     }
 }
 
+- (void)markClosed {
+    _closed.store(true, std::memory_order_release);
+}
+
 - (NSString*)layoutModeLabel:(uint32_t)mode {
     switch (mode) {
     case NEO_N3DS_LAYOUT_LARGE_TOP: return @"Grand écran haut";
@@ -2441,12 +2446,11 @@ static UIColor* AzaharMetalFpsColor(double fps) {
 }
 
 static void CoreEventTrampoline(void* context, uint64_t tx, const char* name, const char* detail) {
-    (void)tx;
     if (!context || !name) return;
     AzaharMetalInternalBridgePlugin* plugin = (__bridge AzaharMetalInternalBridgePlugin*)context;
     NSString* nsName = [NSString stringWithUTF8String:name] ?: @"";
     NSString* nsDetail = detail ? ([NSString stringWithUTF8String:detail] ?: @"") : @"";
-    [plugin handleCoreEvent:nsName detail:nsDetail];
+    [plugin handleCoreEvent:nsName detail:nsDetail transaction:tx];
 }
 
 + (void)registerWithRegistrar:(NSObject<FlutterPluginRegistrar>*)registrar {
@@ -2483,8 +2487,11 @@ static void CoreEventTrampoline(void* context, uint64_t tx, const char* name, co
     });
 }
 
-- (void)handleCoreEvent:(NSString*)name detail:(NSString*)detail {
+- (void)handleCoreEvent:(NSString*)name
+                 detail:(NSString*)detail
+            transaction:(uint64_t)tx {
     dispatch_async(dispatch_get_main_queue(), ^{
+        if (tx != 0 && tx != self->_transaction) return;
         if (self->_eventSink) self->_eventSink(@{@"event" : name, @"detail" : detail});
         if (self->_activeVC) {
             [self->_activeVC notifyCoreEvent:name detail:detail];
@@ -2689,6 +2696,7 @@ static void CoreEventTrampoline(void* context, uint64_t tx, const char* name, co
 
         UIViewController* presenter = [self topPresentingViewController];
         if (!presenter) {
+            gCoreAPI->install_jit(nullptr);
             gCoreAPI->release_render_view();
             result(@{
                 @"success" : @NO,
@@ -2761,6 +2769,7 @@ static void CoreEventTrampoline(void* context, uint64_t tx, const char* name, co
                                                   ?: @"Azahar-Metal";
                                           dispatch_async(dispatch_get_main_queue(), ^{
                                               if (rc != 0) {
+                                                  [vc markClosed];
                                                   [vc restoreGameControllersAndCleanup];
                                                   UIViewController* failPresenter =
                                                       vc.presentingViewController;

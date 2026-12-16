@@ -8,6 +8,7 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <memory>
 #include <mutex>
 
 #include "common/common_types.h"
@@ -44,18 +45,25 @@ public:
         return current_tick.fetch_add(1, std::memory_order_acq_rel) + 1;
     }
 
+    struct HandlerDrainState {
+        std::mutex mutex;
+        std::condition_variable cv;
+        std::atomic<u32> in_flight{0};
+
+        void Release() {
+            std::scoped_lock lock{mutex};
+            if (in_flight.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+                cv.notify_all();
+            }
+        }
+    };
+
     void Refresh();
     void Wait(u64 tick);
     void DrainHandlers();
-    void BeginExternalHandler() noexcept {
-        in_flight_handlers.fetch_add(1, std::memory_order_acq_rel);
-    }
-    void EndExternalHandler() {
-        if (in_flight_handlers.fetch_sub(1, std::memory_order_acq_rel) == 1 &&
-            cv_waiters.load(std::memory_order_acquire) > 0) {
-            std::scoped_lock lock{wait_mutex};
-            wait_cv.notify_all();
-        }
+    [[nodiscard]] std::shared_ptr<HandlerDrainState> AcquireHandlerToken() noexcept {
+        drain_state->in_flight.fetch_add(1, std::memory_order_acq_rel);
+        return drain_state;
     }
 
 #ifdef __OBJC__
@@ -72,7 +80,7 @@ private:
     std::atomic<u64> current_tick{1};
     std::atomic<u64> gpu_tick{0};
     std::atomic<u32> gpu_error_log_count{0};
-    std::atomic<u32> in_flight_handlers{0};
+    std::shared_ptr<HandlerDrainState> drain_state{std::make_shared<HandlerDrainState>()};
     std::atomic<u32> cv_waiters{0};
     std::mutex wait_mutex;
     std::condition_variable wait_cv;
