@@ -278,7 +278,7 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         self.assertIn('AchievementManager::MemoryPeeker', patch_src)
         self.assertIn('cached_rp_desc', modern)
         self.assertIn('MTLSharedEventListener', modern)
-        self.assertIn('kSlotCount = 10', modern)
+        self.assertIn('kSlotCount = 12', modern)
         self.assertIn('kInlineRingSize = 4u * 1024u * 1024u', modern)
         self.assertIn('setFramebufferOnly:YES', modern)
         self.assertIn('d4.renderTargetWidth', modern)
@@ -327,15 +327,16 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         self.assertIn('m_pending_release', modern)
         self.assertIn('dispatch_sync(m_present_queue, ^{', modern)
         self.assertIn('const u64 main_tick = Metal::Metal4LastSubmittedTick();', modern)
-        # 2) Metal4 inline ring must not straddle half boundary and must stamp commit ticks; residency +2.
+        # 2) Metal4 inline ring must not straddle half boundary and must stamp commit ticks; residency +3.
         self.assertIn('if (off < half && off + size > half)', modern)
         self.assertIn('inline_dirty_halves', modern)
-        self.assertIn('timeline_seq.load(std::memory_order_acquire) + 2', modern)
+        self.assertIn('timeline_seq.load(std::memory_order_acquire) + 3', modern)
+        self.assertIn('if (drawable && valid > 1)', modern)
         # 3) ObjectCache::GetOrCreatePipeline must re-lookup pid after wait/unlock against ShaderDestroyed.
         self.assertIn('it = m_pipelines.find(pid);', patch_src)
-        # 4) No strict_clear_rect (caused 2-3 self-heal splits/frame), no offscreen 2-commit split, no dangling CopyTexture4.
+        # 4) No strict_clear_rect (caused 2-3 self-heal splits/frame); offscreen EFB/XFB decoupling enabled safely.
         self.assertNotIn('strict_clear_rect', patch_src)
-        self.assertNotIn('FlushEncodersOffscreen4', patch_src)
+        self.assertIn('FlushEncodersOffscreen4', patch_src)
         self.assertNotIn('CopyTexture4(', patch_src)
         # 5) Segment 26 EFB slot associativity + deferred clear learning + SubRect shrink hold + PerfQuery depth tracking.
         self.assertIn('m_efb_slot_sr_hold', patch_src)

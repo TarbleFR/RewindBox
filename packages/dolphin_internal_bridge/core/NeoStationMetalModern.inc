@@ -956,7 +956,7 @@ struct Metal4ContextState
 {
   // 10 command-buffer slots accommodate 2 commits/frame (offscreen EFB/XFB + Present)
   // across triple-buffered CAMetalLayer frames with texture uploads without slot waits.
-  static constexpr int kSlotCount = 10;
+  static constexpr int kSlotCount = 12;
   static constexpr u32 kInlineRingSize = 4u * 1024u * 1024u;
   static constexpr size_t kRemovalCommitBytesThreshold = 8u * 1024u * 1024u;
   static constexpr u32 kRemovalCommitCountThreshold = 96u;
@@ -1499,10 +1499,10 @@ void Metal::Metal4UnregisterResource(id alloc)
     return;
   if (@available(iOS 26.0, macOS 26.0, *))
   {
-    // Guard across the current uncommitted batch plus one follow-up commit so
+    // Guard across the current uncommitted batch plus follow-up offscreen/present commits so
     // transient textures/buffers can never be evicted from MTLResidencySet while
     // still referenced by an in-flight upload, render, or FrameGen handoff.
-    const u64 retire_tick = ctx.timeline_seq.load(std::memory_order_acquire) + 2;
+    const u64 retire_tick = ctx.timeline_seq.load(std::memory_order_acquire) + 3;
     const size_t bytes =
         static_cast<size_t>([static_cast<id<MTLAllocation>>(alloc) allocatedSize]);
     std::lock_guard<std::mutex> lk(ctx.res_mtx);
@@ -2305,7 +2305,7 @@ u64 Metal::Metal4CommitBatch(
         ctx.inline_half_ticks[1] = std::max(ctx.inline_half_ticks[1], tick);
       ctx.inline_dirty_halves = 0;
       const bool sample_gpu_time =
-          (drawable != nil) && sample_gpu && ((++ctx.gpu_sample_counter & 31u) == 0u);
+          sample_gpu && ((++ctx.gpu_sample_counter & 31u) == 0u);
       MRCOwned<MTL4CommitOptions*> opts;
       if (on_done || sample_gpu_time)
       {
@@ -2326,11 +2326,21 @@ u64 Metal::Metal4CommitBatch(
       {
         [q4 waitForEvent:static_cast<id<MTLSharedEvent>>(wait_shared_event) value:wait_value];
       }
-      if (drawable)
+      if (drawable && valid > 1)
       {
+        // Submit offscreen upload/decode command buffers before waiting for the display drawable.
+        [q4 commit:cbs count:(valid - 1) options:nil];
         [q4 waitForDrawable:drawable];
+        [q4 commit:&cbs[valid - 1] count:1 options:opts.Get()];
       }
-      [q4 commit:cbs count:valid options:opts.Get()];
+      else
+      {
+        if (drawable)
+        {
+          [q4 waitForDrawable:drawable];
+        }
+        [q4 commit:cbs count:valid options:opts.Get()];
+      }
       ctx.stats_commits.fetch_add(1, std::memory_order_relaxed);
       if (drawable)
       {
