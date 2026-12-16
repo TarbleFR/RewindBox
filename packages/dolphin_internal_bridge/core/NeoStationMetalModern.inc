@@ -73,7 +73,8 @@ void Metal4DiscardSlot(int slot_idx);
 u64 Metal4CommitBatch(const int* slot_indices, size_t count, id<MTLDrawable> drawable,
                       std::function<void(bool had_error, double gpu_start, double gpu_end)> on_done,
                       id wait_shared_event = nil, u64 wait_value = 0,
-                      id signal_extra_shared_event = nil, u64 signal_extra_value = 0);
+                      id signal_extra_shared_event = nil, u64 signal_extra_value = 0,
+                      bool sample_gpu = true);
 u64 Metal4LastSubmittedTick();
 u64 Metal4CompletedTick();
 void Metal4WaitTick(u64 target_tick);
@@ -2240,7 +2241,8 @@ void Metal::SetBackgrounded(bool backgrounded)
 u64 Metal::Metal4CommitBatch(
     const int* slot_indices, size_t count, id<MTLDrawable> drawable,
     std::function<void(bool had_error, double gpu_start, double gpu_end)> on_done,
-    id wait_shared_event, u64 wait_value, id signal_extra_shared_event, u64 signal_extra_value)
+    id wait_shared_event, u64 wait_value, id signal_extra_shared_event, u64 signal_extra_value,
+    bool sample_gpu)
 {
 #if DOL_HAS_METAL4_SDK
   auto& ctx = GetMetal4();
@@ -2280,7 +2282,7 @@ u64 Metal::Metal4CommitBatch(
       Metal4CommitResidencyIfNeeded();
 
       const u64 tick = ctx.timeline_seq.fetch_add(1, std::memory_order_acq_rel) + 1;
-      const bool sample_gpu_time = (drawable != nil) && ((++ctx.gpu_sample_counter & 31u) == 0u);
+      const bool sample_gpu_time = sample_gpu && ((++ctx.gpu_sample_counter & 31u) == 0u);
       MRCOwned<MTL4CommitOptions*> opts;
       if (on_done || sample_gpu_time)
       {
@@ -3164,6 +3166,19 @@ const Metal::Texture* Metal::MetalFXSpatialUpscaler::Encode4(
                visibilityOptions:MTL4VisibilityOptionDevice];
         [cenc endEncoding];
         input_for_scaler = m_in_tex.Get();
+      }
+
+      if (input_for_scaler && input_for_scaler != m_in_tex.Get())
+      {
+        id<MTL4ComputeCommandEncoder> bar_enc = [m4cb computeCommandEncoder];
+        if (bar_enc)
+        {
+          [bar_enc setLabel:@"MetalFX4 Spatial Input Sync"];
+          [bar_enc barrierAfterQueueStages:(MTLStageFragment | MTLStageDispatch | MTLStageBlit)
+                              beforeStages:MTLStageDispatch
+                         visibilityOptions:MTL4VisibilityOptionDevice];
+          [bar_enc endEncoding];
+        }
       }
 
       [s4 setColorTexture:input_for_scaler];
