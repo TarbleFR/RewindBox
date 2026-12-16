@@ -65,7 +65,7 @@ id Metal4TexCsArgTable();
 void Metal4RegisterResource(id alloc);
 void Metal4UnregisterResource(id alloc);
 void Metal4AttachLayerResidencySet(CAMetalLayer* layer);
-void Metal4CommitResidencyIfNeeded(bool force_removals = false);
+void Metal4CommitResidencyIfNeeded(bool force_removals = false, bool drain_all = false);
 
 // Pooled (MTL4CommandAllocator, MTL4CommandBuffer) slot management and timeline sync.
 int Metal4AcquireSlot(id* out_cb4, NSString* label);
@@ -282,7 +282,7 @@ private:
                                            std::shared_ptr<FGWorkCompletedState> ccap);
   static void AttachFGWorkFeedbackHandler4(id opts4, std::shared_ptr<FGWorkCompletedState> ccap);
 
-  void EnterBackoffCooldown();
+  void EnterBackoffCooldown(bool defer_release = false);
 
   MRCOwned<id> m_interpolator;
   MRCOwned<id<MTLFence>> m_fi_fence;
@@ -360,6 +360,7 @@ private:
   u32 m_consec_nil_drawables = 0;
   u32 m_backoff_tier = 0;
   u32 m_backoff_frames = 0;
+  bool m_pending_release = false;
   u64 m_last_seen_ema_gen = 0;
 
   struct SharedMetrics
@@ -1017,6 +1018,7 @@ struct Metal4ContextState
   u8* inline_ring_ptr = nullptr;
   u64 inline_ring_gpu_addr = 0;
   u32 inline_cursor = 0;
+  u32 inline_dirty_halves = 0;
   u64 inline_half_ticks[2] = {0, 0};
 
   // Timeline and deferred residency removal tracking.
@@ -1337,6 +1339,7 @@ bool Metal::Metal4Init(id<MTLDevice> device)
 
       ctx.slot_cursor = 0;
       ctx.inline_cursor = 0;
+      ctx.inline_dirty_halves = 0;
       ctx.inline_half_ticks[0] = 0;
       ctx.inline_half_ticks[1] = 0;
       ctx.timeline_seq.store(0, std::memory_order_release);
@@ -1401,6 +1404,7 @@ void Metal::Metal4Shutdown()
     ctx.inline_ring_ptr = nullptr;
     ctx.inline_ring_gpu_addr = 0;
     ctx.inline_cursor = 0;
+    ctx.inline_dirty_halves = 0;
     ctx.inline_half_ticks[0] = 0;
     ctx.inline_half_ticks[1] = 0;
     ctx.vs_arg_table = nullptr;
@@ -1495,7 +1499,10 @@ void Metal::Metal4UnregisterResource(id alloc)
     return;
   if (@available(iOS 26.0, macOS 26.0, *))
   {
-    const u64 retire_tick = ctx.timeline_seq.load(std::memory_order_acquire) + 1;
+    // Guard across the current uncommitted batch plus one follow-up commit so
+    // transient textures/buffers can never be evicted from MTLResidencySet while
+    // still referenced by an in-flight upload, render, or FrameGen handoff.
+    const u64 retire_tick = ctx.timeline_seq.load(std::memory_order_acquire) + 2;
     const size_t bytes =
         static_cast<size_t>([static_cast<id<MTLAllocation>>(alloc) allocatedSize]);
     std::lock_guard<std::mutex> lk(ctx.res_mtx);
@@ -1532,17 +1539,17 @@ void Metal::Metal4AttachLayerResidencySet(CAMetalLayer* layer)
 #endif
 }
 
-void Metal::Metal4CommitResidencyIfNeeded(bool force_removals)
+void Metal::Metal4CommitResidencyIfNeeded(bool force_removals, bool drain_all)
 {
 #if DOL_HAS_METAL4_SDK
   auto& ctx = GetMetal4();
   if (!ctx.active.load(std::memory_order_acquire) || !ctx.residency_set)
     return;
-  if (!force_removals && !ctx.residency_work_pending.load(std::memory_order_acquire))
+  if (!force_removals && !drain_all && !ctx.residency_work_pending.load(std::memory_order_acquire))
     return;
   if (@available(iOS 26.0, macOS 26.0, *))
   {
-    const u64 done_tick = Metal4CompletedTick();
+    const u64 done_tick = drain_all ? UINT64_MAX : Metal4CompletedTick();
     std::lock_guard<std::mutex> lk(ctx.res_mtx);
     DrainDeferredResidencyRemovalsLocked(ctx, done_tick);
     if (ctx.residency_remove_dirty)
@@ -1553,7 +1560,7 @@ void Metal::Metal4CommitResidencyIfNeeded(bool force_removals)
     const bool must_commit =
         ctx.residency_add_dirty ||
         (ctx.residency_remove_dirty &&
-         (force_removals ||
+         (force_removals || drain_all ||
           ctx.pending_removal_bytes >= Metal4ContextState::kRemovalCommitBytesThreshold ||
           ctx.pending_removal_count >= Metal4ContextState::kRemovalCommitCountThreshold ||
           ctx.commits_since_removal_commit >= Metal4ContextState::kRemovalCommitCadence));
@@ -1573,6 +1580,7 @@ void Metal::Metal4CommitResidencyIfNeeded(bool force_removals)
   }
 #else
   (void)force_removals;
+  (void)drain_all;
 #endif
 }
 
@@ -1659,7 +1667,7 @@ void Metal::Metal4WaitIdle()
     ctx.wait_cv.wait_for(lk, std::chrono::milliseconds(1));
   }
   lk.unlock();
-  Metal4CommitResidencyIfNeeded(true);
+  Metal4CommitResidencyIfNeeded(true, true);
 }
 
 int Metal::Metal4AcquireSlot(id* out_cb4, NSString* label)
@@ -1760,6 +1768,10 @@ std::pair<u64, void*> Metal::Metal4AllocateInline(u32 size, u32 align)
   u32 off = (ctx.inline_cursor + alignment - 1u) & ~(alignment - 1u);
   const u32 half = Metal4ContextState::kInlineRingSize / 2u;
   const u32 prev_half = (ctx.inline_cursor < half) ? 0u : 1u;
+  // Never straddle the half-ring boundary so every allocation belongs to a single
+  // GPU-tick-protected half and always waits before reusing the opposite half.
+  if (off < half && off + size > half)
+    off = half;
   if (off + size > Metal4ContextState::kInlineRingSize)
     off = 0;
   const u32 next_half = (off < half) ? 0u : 1u;
@@ -1770,7 +1782,10 @@ std::pair<u64, void*> Metal::Metal4AllocateInline(u32 size, u32 align)
       Metal4WaitTick(protect_tick);
   }
   ctx.inline_cursor = off + size;
-  ctx.inline_half_ticks[next_half] = ctx.timeline_seq.load(std::memory_order_acquire) + 1;
+  ctx.inline_dirty_halves |= (1u << next_half);
+  const u64 conservative_tick = ctx.timeline_seq.load(std::memory_order_acquire) + 1;
+  if (ctx.inline_half_ticks[next_half] < conservative_tick)
+    ctx.inline_half_ticks[next_half] = conservative_tick;
   return {ctx.inline_ring_gpu_addr + off, ctx.inline_ring_ptr + off};
 }
 
@@ -2284,7 +2299,13 @@ u64 Metal::Metal4CommitBatch(
       Metal4CommitResidencyIfNeeded();
 
       const u64 tick = ctx.timeline_seq.fetch_add(1, std::memory_order_acq_rel) + 1;
-      const bool sample_gpu_time = sample_gpu && ((++ctx.gpu_sample_counter & 31u) == 0u);
+      if (ctx.inline_dirty_halves & 1u)
+        ctx.inline_half_ticks[0] = std::max(ctx.inline_half_ticks[0], tick);
+      if (ctx.inline_dirty_halves & 2u)
+        ctx.inline_half_ticks[1] = std::max(ctx.inline_half_ticks[1], tick);
+      ctx.inline_dirty_halves = 0;
+      const bool sample_gpu_time =
+          (drawable != nil) && sample_gpu && ((++ctx.gpu_sample_counter & 31u) == 0u);
       MRCOwned<MTL4CommitOptions*> opts;
       if (on_done || sample_gpu_time)
       {
@@ -3388,7 +3409,7 @@ void Metal::MetalFXFrameInterpolator::AttachFGWorkFeedbackHandler4(
 #endif
 }
 
-void Metal::MetalFXFrameInterpolator::EnterBackoffCooldown()
+void Metal::MetalFXFrameInterpolator::EnterBackoffCooldown(bool defer_release)
 {
   m_backoff_tier = std::min<u32>(m_backoff_tier + 1u, 4u);
   static constexpr u32 kBackoffFrames[4] = {180u, 600u, 1800u, 3600u};  // ~3s -> 10s -> 30s -> 60s
@@ -3400,9 +3421,18 @@ void Metal::MetalFXFrameInterpolator::EnterBackoffCooldown()
   m_metrics->ema_gpu_ms.store(0.0, std::memory_order_relaxed);
   if (m_backoff_tier >= 1u)
   {
-    // Release the ~45 MB offscreen history/pyramid/MetalFX allocation pool immediately on
-    // slowdown backoff so native 4x emulation reclaims VRAM without menu/cut sawtooth spikes.
-    ReleaseResources();
+    if (defer_release)
+    {
+      // Never tear down Metal 4/3 FrameGen queues, events, or history textures mid-present while
+      // the just-flushed frame still needs fallback presentation; release cleanly next frame.
+      m_pending_release = true;
+    }
+    else
+    {
+      // Release the ~45 MB offscreen history/pyramid/MetalFX allocation pool immediately on
+      // slowdown backoff so native 4x emulation reclaims VRAM without menu/cut sawtooth spikes.
+      ReleaseResources();
+    }
   }
   else
   {
@@ -3418,8 +3448,9 @@ bool Metal::MetalFXFrameInterpolator::ShouldUseOffscreenTarget(id<MTLDevice> dev
     return false;
   }
 
-  if (m_metrics->background_release.exchange(false, std::memory_order_acq_rel))
+  if (m_metrics->background_release.exchange(false, std::memory_order_acq_rel) || m_pending_release)
   {
+    m_pending_release = false;
     ReleaseResources();
   }
 
@@ -3528,7 +3559,23 @@ void Metal::MetalFXFrameInterpolator::ResetHistory()
 
 void Metal::MetalFXFrameInterpolator::ReleaseResources()
 {
+  m_pending_release = false;
   ResetHistory();
+  // Drain any in-flight follow-up block on m_present_queue outside layer_mtx/drawable_mtx
+  // so no concurrent [fq commit:] can race with removeResidencySet: or resource teardown.
+  if (m_present_queue)
+  {
+    dispatch_sync(m_present_queue, ^{
+    });
+  }
+  // Ensure the primary Metal 4 render queue has finished writing m_history[] and signaling
+  // m_render_done_shared_event4 before releasing shared events or removing residency sets.
+  if (m_use_metal4 && Metal::IsMetal4Active())
+  {
+    const u64 main_tick = Metal::Metal4LastSubmittedTick();
+    if (main_tick > 0)
+      Metal::Metal4WaitTick(main_tick);
+  }
   MRCOwned<id> fg_ev4;
   u64 wait_tick4 = 0;
   {
@@ -3555,6 +3602,7 @@ void Metal::MetalFXFrameInterpolator::ReleaseResources()
   }
   if (@available(iOS 26.0, macOS 26.0, *))
   {
+    std::lock_guard<std::mutex> lk(m_metrics->layer_mtx);
     if (m_fg_queue4)
     {
       id<MTL4CommandQueue> q4 = static_cast<id<MTL4CommandQueue>>(m_fg_queue4.Get());
@@ -4524,7 +4572,7 @@ bool Metal::MetalFXFrameInterpolator::EncodePresentOnDedicatedCmdBuf4(
       ++m_consec_slow_native;
       m_consec_healthy = 0;
       if (m_consec_slow_native >= 4)
-        EnterBackoffCooldown();
+        EnterBackoffCooldown(true);
     }
   }
   else if (timing_ready && ((fresh_ema && !gpu_budget_ok) || inflight > 1))
@@ -4532,7 +4580,7 @@ bool Metal::MetalFXFrameInterpolator::EncodePresentOnDedicatedCmdBuf4(
     ++m_consec_overloads;
     m_consec_healthy = 0;
     if (m_consec_overloads >= 3)
-      EnterBackoffCooldown();
+      EnterBackoffCooldown(true);
   }
   else if (fresh_ema && gpu_budget_ok)
   {
@@ -4551,8 +4599,10 @@ bool Metal::MetalFXFrameInterpolator::EncodePresentOnDedicatedCmdBuf4(
   auto note_nil_drawable = [&]() {
     if (++m_consec_nil_drawables >= 2)
     {
-      EnterBackoffCooldown();
-      ReleaseResources();
+      EnterBackoffCooldown(true);
+      m_has_prev = false;
+      m_reset_next = true;
+      m_slot ^= 1u;
     }
     else
     {
@@ -4969,7 +5019,7 @@ bool Metal::MetalFXFrameInterpolator::EncodePresentOnDedicatedCmdBuf(
       ++m_consec_slow_native;
       m_consec_healthy = 0;
       if (m_consec_slow_native >= 4)
-        EnterBackoffCooldown();
+        EnterBackoffCooldown(true);
     }
   }
   else if (timing_ready && ((fresh_ema && !gpu_budget_ok) || inflight > 1))
@@ -4977,7 +5027,7 @@ bool Metal::MetalFXFrameInterpolator::EncodePresentOnDedicatedCmdBuf(
     ++m_consec_overloads;
     m_consec_healthy = 0;
     if (m_consec_overloads >= 3)
-      EnterBackoffCooldown();
+      EnterBackoffCooldown(true);
   }
   else if (fresh_ema && gpu_budget_ok)
   {
@@ -5028,8 +5078,10 @@ bool Metal::MetalFXFrameInterpolator::EncodePresentOnDedicatedCmdBuf(
   auto note_nil_drawable = [&]() {
     if (++m_consec_nil_drawables >= 2)
     {
-      EnterBackoffCooldown();
-      ReleaseResources();
+      EnterBackoffCooldown(true);
+      m_has_prev = false;
+      m_reset_next = true;
+      m_slot ^= 1u;
     }
     else
     {

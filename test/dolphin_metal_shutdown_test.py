@@ -321,6 +321,22 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         self.assertIn('Branchless ARM64 CSET/CSEL', patch_src)
         self.assertIn('u16vec4 src8', patch_src)
         self.assertNotIn('cand_w) * cand_h * 4ULL <= static_cast<u64>(fb_w) * fb_h * 3ULL', patch_src)
+        # Regression guards for Segment 25 IPA 939 crashes & TBDR split regression:
+        # 1) FrameGen must defer ReleaseResources on mid-present backoff and drain m_present_queue + queue4.
+        self.assertIn('EnterBackoffCooldown(true)', modern)
+        self.assertIn('m_pending_release', modern)
+        self.assertIn('dispatch_sync(m_present_queue, ^{', modern)
+        self.assertIn('const u64 main_tick = Metal::Metal4LastSubmittedTick();', modern)
+        # 2) Metal4 inline ring must not straddle half boundary and must stamp commit ticks; residency +2.
+        self.assertIn('if (off < half && off + size > half)', modern)
+        self.assertIn('inline_dirty_halves', modern)
+        self.assertIn('timeline_seq.load(std::memory_order_acquire) + 2', modern)
+        # 3) ObjectCache::GetOrCreatePipeline must re-lookup pid after wait/unlock against ShaderDestroyed.
+        self.assertIn('it = m_pipelines.find(pid);', patch_src)
+        # 4) No strict_clear_rect (caused 2-3 self-heal splits/frame), no offscreen 2-commit split, no dangling CopyTexture4.
+        self.assertNotIn('strict_clear_rect', patch_src)
+        self.assertNotIn('FlushEncodersOffscreen4', patch_src)
+        self.assertNotIn('CopyTexture4(', patch_src)
         netplay = (ROOT / 'packages/dolphin_internal_bridge/core/NeoStationNetPlay.inc').read_text(
             encoding='utf-8')
         self.assertIn('neostation_dolphin_netplay_is_active', netplay)
