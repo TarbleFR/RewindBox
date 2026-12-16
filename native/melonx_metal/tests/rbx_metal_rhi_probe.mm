@@ -3751,13 +3751,13 @@ int main() {
         CHECK(rbx_metal_cmd_bind_stage_batch(dev, RBX_METAL_STAGE_FRAGMENT, fs25, 0xFFFu, &argItem, 1u, nullptr, 0u, &rpActive25) == RBX_METAL_OK &&
               rpActive25 == 1u,
               "25 full stage batch bind failed");
-        CHECK(rbx_metal_cmd_draw(dev, RBX_METAL_PRIM_TRIANGLES, 0u, 3u, 1u, 0u) == RBX_METAL_OK, "25 first draw");
+        CHECK(rbx_metal_cmd_draw(dev, RBX_METAL_PRIM_TRIANGLE, 0u, 3u, 1u, 0u) == RBX_METAL_OK, "25 first draw");
 
         argItem.handle = ubo25B;
         CHECK(rbx_metal_cmd_bind_stage_batch(dev, RBX_METAL_STAGE_FRAGMENT, fs25, 0x01u, &argItem, 1u, nullptr, 0u, &rpActive25) == RBX_METAL_OK &&
               rpActive25 == 1u,
               "25 set0 dirty batch bind failed");
-        CHECK(rbx_metal_cmd_draw(dev, RBX_METAL_PRIM_TRIANGLES, 0u, 3u, 1u, 0u) == RBX_METAL_OK, "25 second draw");
+        CHECK(rbx_metal_cmd_draw(dev, RBX_METAL_PRIM_TRIANGLE, 0u, 3u, 1u, 0u) == RBX_METAL_OK, "25 second draw");
         CHECK(rbx_metal_cmd_flush(dev, 1u) == RBX_METAL_OK, "25 flush");
 
         uint8_t px25[16 * 16 * 4]{};
@@ -3802,7 +3802,7 @@ int main() {
         argItem.handle = ubo25A; // green (0,1,0,1)
         CHECK(rbx_metal_cmd_bind_stage_batch(dev, RBX_METAL_STAGE_FRAGMENT, fs25, 0xFFFu, &argItem, 1u, nullptr, 0u, &rpActive25) == RBX_METAL_OK,
               "26 initial stage bind");
-        CHECK(rbx_metal_cmd_draw(dev, RBX_METAL_PRIM_TRIANGLES, 0u, 3u, 1u, 0u) == RBX_METAL_OK, "26 initial draw");
+        CHECK(rbx_metal_cmd_draw(dev, RBX_METAL_PRIM_TRIANGLE, 0u, 3u, 1u, 0u) == RBX_METAL_OK, "26 initial draw");
         CHECK(rbx_metal_cmd_is_render_pass_active(dev) == 1u, "26 pass should be active before in-pass clears");
 
         CHECK(rbx_metal_cmd_clear_color_rect(dev, rt25, 0u, 0u, 0u, 8u, 16u, 0x1u, 1.0f, 0.0f, 0.0f, 0.0f) == RBX_METAL_OK,
@@ -3819,7 +3819,7 @@ int main() {
         CHECK(rbx_metal_cmd_bind_stage_batch(dev, RBX_METAL_STAGE_FRAGMENT, fs25, 0x01u, &argItem, 1u, nullptr, 0u, &rpActive25) == RBX_METAL_OK &&
               rpActive25 == 1u,
               "26 post-clear stage bind failed");
-        CHECK(rbx_metal_cmd_draw(dev, RBX_METAL_PRIM_TRIANGLES, 0u, 3u, 1u, 0u) == RBX_METAL_OK, "26 post-clear draw");
+        CHECK(rbx_metal_cmd_draw(dev, RBX_METAL_PRIM_TRIANGLE, 0u, 3u, 1u, 0u) == RBX_METAL_OK, "26 post-clear draw");
         CHECK(rbx_metal_cmd_flush(dev, 1u) == RBX_METAL_OK, "26 flush");
 
         uint8_t px26[16 * 16 * 4]{};
@@ -3878,18 +3878,8 @@ int main() {
         uint32_t tboInit = 0x11223344u;
         CHECK(rbx_metal_buffer_write(dev, tboBuf, 0u, &tboInit, sizeof(tboInit)) == RBX_METAL_OK, "27 tboBuf init");
 
-        rbx_metal_texture_desc_t tboDesc{};
-        tboDesc.width = 64u;
-        tboDesc.height = 1u;
-        tboDesc.depth_or_layers = 1u;
-        tboDesc.mip_levels = 1u;
-        tboDesc.sample_count = 1u;
-        tboDesc.texture_type = RBX_METAL_TEX_BUFFER;
-        tboDesc.pixel_format = RBX_METAL_FMT_RGBA8_UNORM;
-        tboDesc.usage = RBX_METAL_TEX_USAGE_SHADER_READ;
-        tboDesc.storage_hint = RBX_METAL_STORAGE_SHARED;
         rbx_metal_texture_t tboTex = 0;
-        CHECK(rbx_metal_texture_create_from_buffer(dev, tboBuf, 0u, 256u, &tboDesc, &tboTex) == RBX_METAL_OK && tboTex != 0,
+        CHECK(rbx_metal_texture_create_from_buffer(dev, tboBuf, 0u, 64u, 1u, 256u, RBX_METAL_FMT_RGBA8_UNORM, &tboTex) == RBX_METAL_OK && tboTex != 0,
               "27 tboTex create failed");
         rbx_metal_resource_array_t tboArr = 0;
         CHECK(rbx_metal_resource_array_create(dev, 4u, 0u, 0u, &tboArr) == RBX_METAL_OK && tboArr != 0, "27 tboArr create");

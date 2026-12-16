@@ -174,7 +174,7 @@ bool IsMetalFxInputFormatSupported(MTLPixelFormat fmt) {
 void EncodeMetalFxSpatialIfEligibleLocked(
     rbx_metal::DeviceContext *ctx,
     id<MTLCommandBuffer> cmd,
-    id<MTLTexture> &srcTex,
+    id<MTLTexture> __strong &srcTex,
     NSUInteger dstW,
     NSUInteger dstH,
     float (&srcRect)[4],
