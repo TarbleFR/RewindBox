@@ -1470,7 +1470,7 @@
     "native/melonx_metal/managed/MetalRenderer.cs": "2a111b0457e61a208f6e0440498af677faaeeb7985414d739d02b5c71ddac7f1",
     "native/melonx_metal/managed/MetalResourceArrays.cs": "a9e3797535c165237a304bdb3b06ae260c1229fa46c3309a5473f48c95151f96",
     "native/melonx_metal/managed/MetalSampler.cs": "e1f9bd39f1c409913ee891ada3d7149c3b1fc143a0fbea1eb813bef920069794",
-    "native/melonx_metal/managed/MetalShaderProgram.cs": "f3bea72e5cff0378064de601021b49f325216c5bd4c76e77861d161f5b15f65f",
+    "native/melonx_metal/managed/MetalShaderProgram.cs": "a0654bea0f50b9d073607aa23edc1b79c9433a82c5eb818420de6b68e86a9cfa",
     "native/melonx_metal/managed/MetalWindow.cs": "3bf76e816ab0ef5f4a6161394d87a32e6c208700e6d27cf7b7f7b710ac79f77f",
     "build-utils/melonx/adapt_lightningjit_arm64_quasinative.py": "7036f176e0d01e749e82391c66acce9e2c9d1cfa7d9c499fff39c0cbcfb2d747"
   },
@@ -1777,7 +1777,7 @@
     "src/Ryujinx.Library/Metal/MetalRenderer.cs": "2a111b0457e61a208f6e0440498af677faaeeb7985414d739d02b5c71ddac7f1",
     "src/Ryujinx.Library/Metal/MetalResourceArrays.cs": "a9e3797535c165237a304bdb3b06ae260c1229fa46c3309a5473f48c95151f96",
     "src/Ryujinx.Library/Metal/MetalSampler.cs": "e1f9bd39f1c409913ee891ada3d7149c3b1fc143a0fbea1eb813bef920069794",
-    "src/Ryujinx.Library/Metal/MetalShaderProgram.cs": "f3bea72e5cff0378064de601021b49f325216c5bd4c76e77861d161f5b15f65f",
+    "src/Ryujinx.Library/Metal/MetalShaderProgram.cs": "a0654bea0f50b9d073607aa23edc1b79c9433a82c5eb818420de6b68e86a9cfa",
     "src/Ryujinx.Library/Metal/MetalWindow.cs": "3bf76e816ab0ef5f4a6161394d87a32e6c208700e6d27cf7b7f7b710ac79f77f",
     "src/Ryujinx.Cpu/AddressTable.cs": "ffd855ddbae82c86d77f6b2077a5f6dd832add1a90c0c38cee5d5286f404e3db",
     "src/Ryujinx.Cpu/Jit/HostTracked/AddressSpacePartitionAllocator.cs": "92f1459b07aea1b4a5f87da44615674bc4843d9240ca80fbbb6ab9a037c6ccee",
