@@ -347,6 +347,10 @@
       {
         "commit": "4d9cb50045d3b95fc9841dcd333a2ac1fff9e18c",
         "reason": "Simplify and speed up standard IPA delivery recipe and host cache"
+      },
+      {
+        "commit": "96869957a77e710f954aa52de6df5c171875d9de",
+        "reason": "Restore install_patched_stikjit.py to keep StikJIT cache and retained input digest intact"
       }
     ],
     "sourceOnly": []
