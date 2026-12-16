@@ -47,36 +47,36 @@ vertex FullScreenOut metal_full_screen_triangle_vert(
 // Blit & Display Transfer Shaders
 // ============================================================================
 
-fragment float4 metal_blit_color_frag(
+fragment half4 metal_blit_color_frag(
     FullScreenOut in [[stage_in]],
-    texture2d<float> src_tex [[texture(0)]],
+    texture2d<half> src_tex [[texture(0)]],
     sampler src_smp [[sampler(0)]]) {
     return src_tex.sample(src_smp, in.texcoord);
 }
 
 // 3DS Display Transfer hardware 2x2 / 4x2 box filter downscale
-fragment float4 metal_display_transfer_box_frag(
+fragment half4 metal_display_transfer_box_frag(
     FullScreenOut in [[stage_in]],
     constant BlitPushConstants& pc [[buffer(0)]],
-    texture2d<float> src_tex [[texture(0)]],
+    texture2d<half> src_tex [[texture(0)]],
     sampler src_smp [[sampler(0)]]) {
     float2 d = pc.texel_size * 0.5f;
     // flags: bit 0 = 2x horizontal, bit 1 = 2x vertical
-    float4 c = float4(0.0f);
+    half4 c = half4(0.0h);
     if ((pc.flags & 3u) == 3u) {
         c += src_tex.sample(src_smp, in.texcoord + float2(-d.x, -d.y));
         c += src_tex.sample(src_smp, in.texcoord + float2( d.x, -d.y));
         c += src_tex.sample(src_smp, in.texcoord + float2(-d.x,  d.y));
         c += src_tex.sample(src_smp, in.texcoord + float2( d.x,  d.y));
-        return c * 0.25f;
+        return c * 0.25h;
     } else if ((pc.flags & 1u) != 0u) {
         c += src_tex.sample(src_smp, in.texcoord + float2(-d.x, 0.0f));
         c += src_tex.sample(src_smp, in.texcoord + float2( d.x, 0.0f));
-        return c * 0.5f;
+        return c * 0.5h;
     } else if ((pc.flags & 2u) != 0u) {
         c += src_tex.sample(src_smp, in.texcoord + float2(0.0f, -d.y));
         c += src_tex.sample(src_smp, in.texcoord + float2(0.0f,  d.y));
-        return c * 0.5f;
+        return c * 0.5h;
     }
     return src_tex.sample(src_smp, in.texcoord);
 }
@@ -308,28 +308,28 @@ vertex PresentVertOut metal_present_vert(
     return out;
 }
 
-static inline float4 SamplePresentScreen(
+static inline half4 SamplePresentScreen(
     int id,
     float2 uv,
-    texture2d<float> s0,
-    texture2d<float> s1,
-    texture2d<float> s2,
+    texture2d<half> s0,
+    texture2d<half> s1,
+    texture2d<half> s2,
     sampler smp) {
     if (id == 0) return s0.sample(smp, uv);
     if (id == 1) return s1.sample(smp, uv);
     return s2.sample(smp, uv);
 }
 
-fragment float4 metal_present_frag(
+fragment half4 metal_present_frag(
     PresentVertOut in [[stage_in]],
     constant PresentUniformData& u [[buffer(1)]],
-    texture2d<float> screen0 [[texture(0)]],
-    texture2d<float> screen1 [[texture(1)]],
-    texture2d<float> screen2 [[texture(2)]],
+    texture2d<half> screen0 [[texture(0)]],
+    texture2d<half> screen1 [[texture(1)]],
+    texture2d<half> screen2 [[texture(2)]],
     sampler smp [[sampler(0)]]) {
     float2 uv = clamp(in.tex_coord, u.uv_bounds.xy, u.uv_bounds.zw);
-    float4 c = SamplePresentScreen(u.screen_id_l, uv, screen0, screen1, screen2, smp);
-    return float4(c.rgb, 1.0f);
+    half4 c = SamplePresentScreen(u.screen_id_l, uv, screen0, screen1, screen2, smp);
+    return half4(c.rgb, 1.0h);
 }
 
 // Catmull-Rom bicubic crisp presentation filter
@@ -343,7 +343,7 @@ static inline float4 CubicWeights(float v) {
     return float4(x, y, z, w) * (1.0f / 6.0f);
 }
 
-static inline float4 SampleBicubic(texture2d<float> tex, sampler smp, float2 uv, float4 uv_bounds) {
+static inline half4 SampleBicubic(texture2d<half> tex, sampler smp, float2 uv, float4 uv_bounds) {
     float2 clamped_uv = clamp(uv, uv_bounds.xy, uv_bounds.zw);
     float2 texSize = float2(tex.get_width(), tex.get_height());
     float2 invTexSize = 1.0f / texSize;
@@ -356,65 +356,65 @@ static inline float4 SampleBicubic(texture2d<float> tex, sampler smp, float2 uv,
     float4 s = float4(xcubic.xz + xcubic.yw, ycubic.xz + ycubic.yw);
     float4 offset = c + float4(xcubic.yw, ycubic.yw) / s;
     offset *= invTexSize.xxyy;
-    float4 s0 = tex.sample(smp, clamp(offset.xz, uv_bounds.xy, uv_bounds.zw));
-    float4 s1 = tex.sample(smp, clamp(offset.yz, uv_bounds.xy, uv_bounds.zw));
-    float4 s2 = tex.sample(smp, clamp(offset.xw, uv_bounds.xy, uv_bounds.zw));
-    float4 s3 = tex.sample(smp, clamp(offset.yw, uv_bounds.xy, uv_bounds.zw));
-    float sx = s.x / (s.x + s.y);
-    float sy = s.z / (s.z + s.w);
+    half4 s0 = tex.sample(smp, clamp(offset.xz, uv_bounds.xy, uv_bounds.zw));
+    half4 s1 = tex.sample(smp, clamp(offset.yz, uv_bounds.xy, uv_bounds.zw));
+    half4 s2 = tex.sample(smp, clamp(offset.xw, uv_bounds.xy, uv_bounds.zw));
+    half4 s3 = tex.sample(smp, clamp(offset.yw, uv_bounds.xy, uv_bounds.zw));
+    half sx = half(s.x / (s.x + s.y));
+    half sy = half(s.z / (s.z + s.w));
     return mix(mix(s3, s2, sx), mix(s1, s0, sx), sy);
 }
 
-fragment float4 metal_present_bicubic_frag(
+fragment half4 metal_present_bicubic_frag(
     PresentVertOut in [[stage_in]],
     constant PresentUniformData& u [[buffer(1)]],
-    texture2d<float> screen0 [[texture(0)]],
-    texture2d<float> screen1 [[texture(1)]],
-    texture2d<float> screen2 [[texture(2)]],
+    texture2d<half> screen0 [[texture(0)]],
+    texture2d<half> screen1 [[texture(1)]],
+    texture2d<half> screen2 [[texture(2)]],
     sampler smp [[sampler(0)]]) {
-    float4 c;
+    half4 c;
     if (u.screen_id_l == 0) c = SampleBicubic(screen0, smp, in.tex_coord, u.uv_bounds);
     else if (u.screen_id_l == 1) c = SampleBicubic(screen1, smp, in.tex_coord, u.uv_bounds);
     else c = SampleBicubic(screen2, smp, in.tex_coord, u.uv_bounds);
-    return float4(c.rgb, 1.0f);
+    return half4(c.rgb, 1.0h);
 }
 
-fragment float4 metal_present_anaglyph_frag(
+fragment half4 metal_present_anaglyph_frag(
     PresentVertOut in [[stage_in]],
     constant PresentUniformData& u [[buffer(1)]],
-    texture2d<float> screen0 [[texture(0)]],
-    texture2d<float> screen1 [[texture(1)]],
-    texture2d<float> screen2 [[texture(2)]],
+    texture2d<half> screen0 [[texture(0)]],
+    texture2d<half> screen1 [[texture(1)]],
+    texture2d<half> screen2 [[texture(2)]],
     sampler smp [[sampler(0)]]) {
-    const float3x3 l = float3x3(
-        float3( 0.437f, -0.062f, -0.048f),
-        float3( 0.449f, -0.062f, -0.050f),
-        float3( 0.164f, -0.024f, -0.017f));
-    const float3x3 r = float3x3(
-        float3(-0.011f,  0.377f, -0.026f),
-        float3(-0.032f,  0.761f, -0.093f),
-        float3(-0.007f,  0.009f,  1.234f));
+    const half3x3 l = half3x3(
+        half3( 0.437h, -0.062h, -0.048h),
+        half3( 0.449h, -0.062h, -0.050h),
+        half3( 0.164h, -0.024h, -0.017h));
+    const half3x3 r = half3x3(
+        half3(-0.011h,  0.377h, -0.026h),
+        half3(-0.032h,  0.761h, -0.093h),
+        half3(-0.007h,  0.009h,  1.234h));
     float2 uv = clamp(in.tex_coord, u.uv_bounds.xy, u.uv_bounds.zw);
-    float4 cl = SamplePresentScreen(u.screen_id_l, uv, screen0, screen1, screen2, smp);
-    float4 cr = SamplePresentScreen(u.screen_id_r, uv, screen0, screen1, screen2, smp);
-    return float4(l * cl.rgb + r * cr.rgb, 1.0f);
+    half4 cl = SamplePresentScreen(u.screen_id_l, uv, screen0, screen1, screen2, smp);
+    half4 cr = SamplePresentScreen(u.screen_id_r, uv, screen0, screen1, screen2, smp);
+    return half4(l * cl.rgb + r * cr.rgb, 1.0h);
 }
 
-fragment float4 metal_present_interlaced_frag(
+fragment half4 metal_present_interlaced_frag(
     PresentVertOut in [[stage_in]],
     constant PresentUniformData& u [[buffer(1)]],
-    texture2d<float> screen0 [[texture(0)]],
-    texture2d<float> screen1 [[texture(1)]],
-    texture2d<float> screen2 [[texture(2)]],
+    texture2d<half> screen0 [[texture(0)]],
+    texture2d<half> screen1 [[texture(1)]],
+    texture2d<half> screen2 [[texture(2)]],
     sampler smp [[sampler(0)]]) {
     // Use framebuffer fragment Y directly for pixel-exact scanline interleaving even when
     // screen texcoords cover a sub-rectangle or scaled render target.
     int screen_row = int(floor(in.position.y));
     bool use_left = ((screen_row & 1) == u.reverse_interlaced);
     float2 uv = clamp(in.tex_coord, u.uv_bounds.xy, u.uv_bounds.zw);
-    float4 c = SamplePresentScreen(use_left ? u.screen_id_l : u.screen_id_r,
-                                   uv, screen0, screen1, screen2, smp);
-    return float4(c.rgb, 1.0f);
+    half4 c = SamplePresentScreen(use_left ? u.screen_id_l : u.screen_id_r,
+                                  uv, screen0, screen1, screen2, smp);
+    return half4(c.rgb, 1.0h);
 }
 
 // ============================================================================

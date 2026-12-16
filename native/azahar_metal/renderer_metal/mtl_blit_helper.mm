@@ -132,6 +132,11 @@ BlitHelper::BlitHelper(const Instance& instance_, Scheduler& scheduler_,
         (void)GetDepthBlitPipeline(MTLPixelFormatDepth32Float, false, false);
         (void)GetDepthBlitPipeline(MTLPixelFormatDepth16Unorm, false, false);
         (void)GetStencilBitPipeline(MTLPixelFormatDepth32Float_Stencil8, false);
+        (void)GetClearColorPipeline(MTLPixelFormatRGBA8Unorm);
+        (void)GetClearDepthPipeline(MTLPixelFormatDepth32Float_Stencil8, true);
+        (void)GetDepthBlitPipeline(MTLPixelFormatDepth32Float_Stencil8, true, true);
+        (void)GetStencilBitPipeline(MTLPixelFormatDepth32Float_Stencil8, true);
+        (void)GetPacked16Pipeline(MTLPixelFormatRGBA8Unorm);
     }
 }
 
@@ -892,7 +897,12 @@ bool BlitHelper::BlitDepthStencilRaw(id<MTLTexture> src_tex, id<MTLTexture> src_
                         [fs_tbl setTexture:src_tex.gpuResourceID atIndex:0];
                         [fs_tbl setSamplerState:nearest_sampler.gpuResourceID atIndex:0];
                         [enc4 setRenderPipelineState:depth_pso];
-                        [enc4 setDepthStencilState:depth_write_state];
+                        if (has_stencil && !full_dst) {
+                            [enc4 setStencilFrontReferenceValue:0 backReferenceValue:0];
+                            [enc4 setDepthStencilState:depth_stencil_write_state];
+                        } else {
+                            [enc4 setDepthStencilState:depth_write_state];
+                        }
                         [enc4 drawPrimitives:MTLPrimitiveTypeTriangle
                                  vertexStart:0
                                  vertexCount:3
@@ -969,7 +979,12 @@ bool BlitHelper::BlitDepthStencilRaw(id<MTLTexture> src_tex, id<MTLTexture> src_
         if (id<MTLRenderPipelineState> depth_pso =
                 GetDepthBlitPipeline(dst_tex.pixelFormat, false, has_stencil)) {
             [enc setRenderPipelineState:depth_pso];
-            [enc setDepthStencilState:depth_write_state];
+            if (has_stencil && !full_dst) {
+                [enc setStencilReferenceValue:0];
+                [enc setDepthStencilState:depth_stencil_write_state];
+            } else {
+                [enc setDepthStencilState:depth_write_state];
+            }
             [enc setVertexBytes:&pc length:sizeof(pc) atIndex:0];
             [enc setFragmentTexture:src_tex atIndex:0];
             [enc setFragmentSamplerState:nearest_sampler atIndex:0];
@@ -1104,6 +1119,8 @@ bool BlitHelper::ConvertRGBA8ToD24S8(Surface& source, Surface& dest,
         pc.tex_scale[1] = static_cast<f32>(ch) / static_cast<f32>(src_h);
 
         const bool has_stencil = (dst_tex.pixelFormat == MTLPixelFormatDepth32Float_Stencil8);
+        const bool full_dst =
+            (copy.dst_offset.x == 0 && copy.dst_offset.y == 0 && cw == dst_w && ch == dst_h);
 
         if (instance.IsMetal4Active()) {
 #if RB_HAS_METAL4_SDK
@@ -1112,11 +1129,11 @@ bool BlitHelper::ConvertRGBA8ToD24S8(Surface& source, Surface& dest,
                 if (!cb4) return false;
                 MTL4RenderPassDescriptor* rp = [[MTL4RenderPassDescriptor alloc] init];
                 rp.depthAttachment.texture = dst_tex;
-                rp.depthAttachment.loadAction = MTLLoadActionLoad;
+                rp.depthAttachment.loadAction = full_dst ? MTLLoadActionDontCare : MTLLoadActionLoad;
                 rp.depthAttachment.storeAction = MTLStoreActionStore;
                 if (has_stencil) {
                     rp.stencilAttachment.texture = dst_tex;
-                    rp.stencilAttachment.loadAction = MTLLoadActionClear;
+                    rp.stencilAttachment.loadAction = full_dst ? MTLLoadActionClear : MTLLoadActionLoad;
                     rp.stencilAttachment.clearStencil = 0;
                     rp.stencilAttachment.storeAction = MTLStoreActionStore;
                 }
@@ -1146,7 +1163,12 @@ bool BlitHelper::ConvertRGBA8ToD24S8(Surface& source, Surface& dest,
                         [vs_tbl setAddress:v_addr atIndex:0];
                         [fs_tbl setTexture:src_tex.gpuResourceID atIndex:0];
                         [enc4 setRenderPipelineState:depth_pso];
-                        [enc4 setDepthStencilState:depth_write_state];
+                        if (has_stencil && !full_dst) {
+                            [enc4 setStencilFrontReferenceValue:0 backReferenceValue:0];
+                            [enc4 setDepthStencilState:depth_stencil_write_state];
+                        } else {
+                            [enc4 setDepthStencilState:depth_write_state];
+                        }
                         [enc4 drawPrimitives:MTLPrimitiveTypeTriangle
                                  vertexStart:0
                                  vertexCount:3
@@ -1188,11 +1210,11 @@ bool BlitHelper::ConvertRGBA8ToD24S8(Surface& source, Surface& dest,
 
         MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
         rp.depthAttachment.texture = dst_tex;
-        rp.depthAttachment.loadAction = MTLLoadActionLoad;
+        rp.depthAttachment.loadAction = full_dst ? MTLLoadActionDontCare : MTLLoadActionLoad;
         rp.depthAttachment.storeAction = MTLStoreActionStore;
         if (has_stencil) {
             rp.stencilAttachment.texture = dst_tex;
-            rp.stencilAttachment.loadAction = MTLLoadActionClear;
+            rp.stencilAttachment.loadAction = full_dst ? MTLLoadActionClear : MTLLoadActionLoad;
             rp.stencilAttachment.clearStencil = 0;
             rp.stencilAttachment.storeAction = MTLStoreActionStore;
         }
@@ -1217,7 +1239,12 @@ bool BlitHelper::ConvertRGBA8ToD24S8(Surface& source, Surface& dest,
         if (id<MTLRenderPipelineState> depth_pso =
                 GetDepthBlitPipeline(dst_tex.pixelFormat, true, has_stencil)) {
             [enc setRenderPipelineState:depth_pso];
-            [enc setDepthStencilState:depth_write_state];
+            if (has_stencil && !full_dst) {
+                [enc setStencilReferenceValue:0];
+                [enc setDepthStencilState:depth_stencil_write_state];
+            } else {
+                [enc setDepthStencilState:depth_write_state];
+            }
             [enc setVertexBytes:&pc length:sizeof(pc) atIndex:0];
             [enc setFragmentTexture:src_tex atIndex:0];
             [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
@@ -1275,6 +1302,8 @@ bool BlitHelper::ReinterpretPacked16(Surface& source, Surface& dest,
         pc.tex_scale[0] = static_cast<f32>(cw) / static_cast<f32>(src_w);
         pc.tex_scale[1] = static_cast<f32>(ch) / static_cast<f32>(src_h);
         pc.flags = Packed16Code(source.pixel_format) | (Packed16Code(dest.pixel_format) << 4u);
+        const bool full_dst =
+            (copy.dst_offset.x == 0 && copy.dst_offset.y == 0 && cw == dst_w && ch == dst_h);
 
         if (instance.IsMetal4Active()) {
 #if RB_HAS_METAL4_SDK
@@ -1283,7 +1312,7 @@ bool BlitHelper::ReinterpretPacked16(Surface& source, Surface& dest,
                 if (!cb4) return false;
                 MTL4RenderPassDescriptor* rp = [[MTL4RenderPassDescriptor alloc] init];
                 rp.colorAttachments[0].texture = dst_tex;
-                rp.colorAttachments[0].loadAction = MTLLoadActionLoad;
+                rp.colorAttachments[0].loadAction = full_dst ? MTLLoadActionDontCare : MTLLoadActionLoad;
                 rp.colorAttachments[0].storeAction = MTLStoreActionStore;
                 id<MTL4RenderCommandEncoder> enc4 =
                     [(id<MTL4CommandBuffer>)cb4 renderCommandEncoderWithDescriptor:rp];
@@ -1329,7 +1358,7 @@ bool BlitHelper::ReinterpretPacked16(Surface& source, Surface& dest,
 
         MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
         rp.colorAttachments[0].texture = dst_tex;
-        rp.colorAttachments[0].loadAction = MTLLoadActionLoad;
+        rp.colorAttachments[0].loadAction = full_dst ? MTLLoadActionDontCare : MTLLoadActionLoad;
         rp.colorAttachments[0].storeAction = MTLStoreActionStore;
 
         id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:rp];

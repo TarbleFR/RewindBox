@@ -124,7 +124,7 @@ constexpr MTLBlendFactor SanitizeDestBlendFactor(MTLBlendFactor f) noexcept {
 }
 
 constexpr u32 kManifestMagic = 0x504D4252u; // "RBMP"
-constexpr u32 kManifestVersion = 8u;
+constexpr u32 kManifestVersion = 9u;
 constexpr u32 kMaxManifestVs = 4096u;
 constexpr u32 kMaxManifestFs = 8192u;
 constexpr u32 kMaxManifestPso = 16384u;
@@ -512,7 +512,7 @@ std::string PipelineCache::GetArchivePath() const {
     }
     const NSOperatingSystemVersion os_ver = [[NSProcessInfo processInfo] operatingSystemVersion];
     if (instance.IsMetal4Active()) {
-        return fmt::format("{}/{:016X}_{}_ios{}_{}_msl4_v2.mtl4archive", cache_dir, program_id,
+        return fmt::format("{}/{:016X}_{}_ios{}_{}_msl4_v3.mtl4archive", cache_dir, program_id,
                            instance.GetGPUFamilyName(), static_cast<long>(os_ver.majorVersion),
                            static_cast<long>(os_ver.minorVersion));
     }
@@ -585,14 +585,16 @@ void PipelineCache::OpenBinaryArchive() {
             if (@available(iOS 26.0, *)) {
                 const NSOperatingSystemVersion os_ver =
                     [[NSProcessInfo processInfo] operatingSystemVersion];
-                const std::string legacy_v1 =
-                    fmt::format("{}/{:016X}_{}_ios{}_{}_msl4_v1.mtl4archive", cache_dir, program_id,
-                                instance.GetGPUFamilyName(), static_cast<long>(os_ver.majorVersion),
-                                static_cast<long>(os_ver.minorVersion));
-                std::filesystem::remove(legacy_v1, ec);
-                std::filesystem::remove(legacy_v1 + ".psomanifest", ec);
-                for (u32 idx = 1; idx < kMaxArchiveShards; ++idx) {
-                    std::filesystem::remove(fmt::format("{}.s{}", legacy_v1, idx), ec);
+                for (u32 legacy_ver : {1u, 2u}) {
+                    const std::string legacy_path = fmt::format(
+                        "{}/{:016X}_{}_ios{}_{}_msl4_v{}.mtl4archive", cache_dir, program_id,
+                        instance.GetGPUFamilyName(), static_cast<long>(os_ver.majorVersion),
+                        static_cast<long>(os_ver.minorVersion), legacy_ver);
+                    std::filesystem::remove(legacy_path, ec);
+                    std::filesystem::remove(legacy_path + ".psomanifest", ec);
+                    for (u32 idx = 1; idx < kMaxArchiveShards; ++idx) {
+                        std::filesystem::remove(fmt::format("{}.s{}", legacy_path, idx), ec);
+                    }
                 }
 
                 read_archives4.clear();
@@ -846,6 +848,7 @@ void PipelineCache::PrewarmFromManifest() {
         }
         r.st.is_trivial_vs = (flags & 1u) != 0;
         r.st.is_shadow_rendering = (flags & 2u) != 0;
+        r.in_archive = (flags & 4u) != 0;
         loaded_psos.push_back(std::move(r));
     }
 
@@ -958,7 +961,7 @@ void PipelineCache::PrewarmFromManifest() {
         if (!read_archives4.empty()) {
             for (const auto& job : pso_jobs) {
                 const auto cfmt = static_cast<MTLPixelFormat>(job.rec.color_fmt);
-                if (CanArchivePipeline(job.rec.st, cfmt, job.fs_ref.get())) {
+                if (job.rec.in_archive && CanArchivePipeline(job.rec.st, cfmt, job.fs_ref.get())) {
                     archived_pso_keys.insert(job.rec.key);
                 }
             }
@@ -1161,7 +1164,8 @@ void PipelineCache::SaveManifestNow() {
             WritePod(out, r.st.vs_hash);
             WritePod(out, r.st.fs_hash);
             const u8 flags = static_cast<u8>((r.st.is_trivial_vs ? 1u : 0u) |
-                                             (r.st.is_shadow_rendering ? 2u : 0u));
+                                             (r.st.is_shadow_rendering ? 2u : 0u) |
+                                             (r.in_archive ? 4u : 0u));
             WritePod(out, flags);
             WritePod(out, r.color_fmt);
             WritePod(out, r.depth_fmt);
@@ -1298,42 +1302,58 @@ void PipelineCache::SaveBinaryArchiveNow() {
                 }
             }
             if (loaded_shard) {
-                std::unique_lock alk{archive_mutex};
-                archived_pso_keys.insert(session_captured_pso_keys4.begin(),
-                                         session_captured_pso_keys4.end());
-                session_captured_pso_keys4.clear();
-                bool replaced_shard = false;
-                for (auto& existing : read_archives4) {
-                    if (existing.path == path) {
-                        existing.archive = loaded_shard;
-                        replaced_shard = true;
-                        break;
+                std::vector<u64> confirmed_keys;
+                {
+                    std::unique_lock alk{archive_mutex};
+                    confirmed_keys.assign(session_captured_pso_keys4.begin(),
+                                          session_captured_pso_keys4.end());
+                    archived_pso_keys.insert(session_captured_pso_keys4.begin(),
+                                             session_captured_pso_keys4.end());
+                    session_captured_pso_keys4.clear();
+                    bool replaced_shard = false;
+                    for (auto& existing : read_archives4) {
+                        if (existing.path == path) {
+                            existing.archive = loaded_shard;
+                            replaced_shard = true;
+                            break;
+                        }
                     }
-                }
-                if (!replaced_shard) {
-                    read_archives4.push_back(ReadArchive4Entry{path, loaded_shard});
-                }
-                std::error_code ec;
-                std::string next_shard;
-                u64 smallest_bytes = ~u64{0};
-                std::string smallest_other = path;
-                for (u32 idx = 0; idx < kMaxArchiveShards; ++idx) {
-                    const std::string cand = GetShardArchivePath(idx);
-                    NSString* nsCand = [NSString stringWithUTF8String:cand.c_str()];
-                    if (![[NSFileManager defaultManager] fileExistsAtPath:nsCand]) {
-                        next_shard = cand;
-                        break;
+                    if (!replaced_shard) {
+                        read_archives4.push_back(ReadArchive4Entry{path, loaded_shard});
                     }
-                    if (cand != path) {
-                        const auto sz = std::filesystem::file_size(cand, ec);
-                        const u64 b = ec ? 0 : static_cast<u64>(sz);
-                        if (b < smallest_bytes) {
-                            smallest_bytes = b;
-                            smallest_other = cand;
+                    std::error_code ec;
+                    std::string next_shard;
+                    u64 smallest_bytes = ~u64{0};
+                    std::string smallest_other = path;
+                    for (u32 idx = 0; idx < kMaxArchiveShards; ++idx) {
+                        const std::string cand = GetShardArchivePath(idx);
+                        NSString* nsCand = [NSString stringWithUTF8String:cand.c_str()];
+                        if (![[NSFileManager defaultManager] fileExistsAtPath:nsCand]) {
+                            next_shard = cand;
+                            break;
+                        }
+                        if (cand != path) {
+                            const auto sz = std::filesystem::file_size(cand, ec);
+                            const u64 b = ec ? 0 : static_cast<u64>(sz);
+                            if (b < smallest_bytes) {
+                                smallest_bytes = b;
+                                smallest_other = cand;
+                            }
+                        }
+                    }
+                    active_write_shard_path = next_shard.empty() ? smallest_other : next_shard;
+                }
+                if (!confirmed_keys.empty()) {
+                    std::scoped_lock mlk{manifest_mutex};
+                    for (const u64 key : confirmed_keys) {
+                        if (auto it = manifest_psos.find(key); it != manifest_psos.end()) {
+                            if (!it->second.in_archive) {
+                                it->second.in_archive = true;
+                                manifest_dirty.store(true, std::memory_order_release);
+                            }
                         }
                     }
                 }
-                active_write_shard_path = next_shard.empty() ? smallest_other : next_shard;
             }
             {
                 std::scoped_lock lk{mutex};
@@ -1820,7 +1840,8 @@ bool ValidateVertexAttribute(const VertexAttribute& a,
     const u32 elem_align = (fmt == Fmt::FLOAT) ? 4u : ((fmt == Fmt::SHORT) ? 2u : 1u);
     const u32 offset = a.offset.Value();
     const u32 elem_bytes = elem_align * raw_size;
-    if ((offset % elem_align) != 0 || offset + elem_bytes > binding_strides[b_idx]) {
+    if ((offset % 4u) != 0 || (offset % elem_align) != 0 ||
+        offset + elem_bytes > binding_strides[b_idx]) {
         return false;
     }
     out_elem_count = raw_size;
@@ -2619,11 +2640,28 @@ id<MTLRenderPipelineState> PipelineCache::BuildRenderPipeline4(
                     return nil;
                 }
 
-                char diag[256];
+                u32 max_vtx_off = 0;
+                u32 unaligned_vtx = 0;
+                u32 max_vtx_stride = 0;
+                const u32 b_n = std::min<u32>(st.vertex_layout.binding_count, MAX_VERTEX_BINDINGS);
+                for (u32 bi = 0; bi < b_n; ++bi) {
+                    max_vtx_stride = std::max<u32>(
+                        max_vtx_stride, st.vertex_layout.bindings[bi].byte_count.Value());
+                }
+                const u32 a_n =
+                    std::min<u32>(st.vertex_layout.attribute_count, MAX_VERTEX_ATTRIBUTES);
+                for (u32 ai = 0; ai < a_n; ++ai) {
+                    const auto& attr = st.vertex_layout.attributes[ai];
+                    if (attr.size.Value() == 0) continue;
+                    const u32 off = attr.offset.Value();
+                    max_vtx_off = std::max(max_vtx_off, off);
+                    if ((off % 4u) != 0) ++unaligned_vtx;
+                }
+                char diag[384];
                 std::snprintf(
                     diag, sizeof(diag),
-                    "m4_pso vs=%llx fs=%llx cfmt=%u blend=%u mask=%u b=%u a=%u sh=%u triv=%u arch=%u "
-                    "fb=%u emul=%u,%u eq=%u,%u sf=%u,%u df=%u,%u cap=%u",
+                    "m4_pso vs=%llx fs=%llx cfmt=%u blend=%u mask=%u b=%u a=%u maxs=%u maxo=%u unal=%u "
+                    "sh=%u triv=%u arch=%u fb=%u emul=%u,%u eq=%u,%u sf=%u,%u df=%u,%u cap=%u",
                     static_cast<unsigned long long>(st.vs_hash),
                     static_cast<unsigned long long>(st.fs_hash),
                     static_cast<unsigned>(st.is_shadow_rendering ? MTLPixelFormatInvalid
@@ -2632,6 +2670,9 @@ id<MTLRenderPipelineState> PipelineCache::BuildRenderPipeline4(
                     static_cast<unsigned>(st.blending.color_write_mask),
                     static_cast<unsigned>(st.vertex_layout.binding_count),
                     static_cast<unsigned>(st.vertex_layout.attribute_count),
+                    static_cast<unsigned>(max_vtx_stride),
+                    static_cast<unsigned>(max_vtx_off),
+                    static_cast<unsigned>(unaligned_vtx),
                     st.is_shadow_rendering ? 1u : 0u, st.is_trivial_vs ? 1u : 0u,
                     static_cast<unsigned>(arch_list ? arch_list.count : 0),
                     uses_fb_fetch ? 1u : 0u,
@@ -2679,6 +2720,8 @@ id<MTLRenderPipelineState> PipelineCache::BuildRenderPipeline4(
                 }
                 const bool fast_archive_hit =
                     already_archived && topts != nil && elapsed_us < 3000;
+                const bool missed_archive =
+                    already_archived && topts != nil && elapsed_us >= 5000 && pipeline_key != 0;
                 if (fast_archive_hit) {
                     instance.Metrics().binary_archive_hits.fetch_add(1, std::memory_order_relaxed);
                 } else if (is_async) {
@@ -2690,6 +2733,20 @@ id<MTLRenderPipelineState> PipelineCache::BuildRenderPipeline4(
                     archive_dirty.store(true, std::memory_order_release);
                     archive_dirty_count.fetch_add(1, std::memory_order_relaxed);
                     captured_new = true;
+                }
+                if (missed_archive) {
+                    std::unique_lock alk{archive_mutex, std::defer_lock};
+                    if (is_async ? (alk.lock(), true) : alk.try_lock()) {
+                        archived_pso_keys.erase(pipeline_key);
+                    }
+                    std::unique_lock mlk{manifest_mutex, std::defer_lock};
+                    if (is_async ? (mlk.lock(), true) : mlk.try_lock()) {
+                        if (auto it = manifest_psos.find(pipeline_key);
+                            it != manifest_psos.end() && it->second.in_archive) {
+                            it->second.in_archive = false;
+                            manifest_dirty.store(true, std::memory_order_release);
+                        }
+                    }
                 }
             }
             if (captured_new && pipeline_key != 0) {

@@ -1927,7 +1927,7 @@ static UIColor* AzaharMetalFpsColor(double fps) {
     if (wantOverlay) {
         [_perfOverlay updateWithStats:&st];
     }
-    if (wantTelemetry && fns.emitEvent) {
+    if (wantTelemetry && fns.emitEvent && st.guest_frames > 0) {
         NSString* cpuMode = (st.flags & NEO_N3DS_STAT_DYNARMIC_ACTIVE) ? @"dynarmic"
             : ((st.flags & NEO_N3DS_STAT_FASTINTERP_ACTIVE) ? @"fastinterp" : @"interpreter");
         NSDictionary* payload = @{

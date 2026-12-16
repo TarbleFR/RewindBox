@@ -55,6 +55,23 @@ void CoreAudioSink::SetCallback(std::function<void(s16*, std::size_t)> cb) {
 
 void CoreAudioSink::SetPaused(bool is_paused) {
     paused.store(is_paused, std::memory_order_release);
+    std::scoped_lock ulock{unit_mutex};
+    if (!audio_unit) return;
+    AudioUnit unit = static_cast<AudioUnit>(audio_unit);
+    if (is_paused) {
+        if (unit_running) {
+            AudioOutputUnitStop(unit);
+            unit_running = false;
+        }
+    } else if (!unit_running) {
+        @autoreleasepool {
+            NSError* err = nil;
+            [[AVAudioSession sharedInstance] setActive:YES error:&err];
+            if (AudioOutputUnitStart(unit) == noErr) {
+                unit_running = true;
+            }
+        }
+    }
 }
 
 void CoreAudioSink::RenderSamples(s16* out_buffer, std::size_t frame_count) {
@@ -78,6 +95,8 @@ void CoreAudioSink::RenderSamples(s16* out_buffer, std::size_t frame_count) {
 }
 
 bool CoreAudioSink::StartAudioUnit() {
+    std::scoped_lock ulock{unit_mutex};
+    if (audio_unit) return true;
     @autoreleasepool {
         AVAudioSession* session = [AVAudioSession sharedInstance];
         NSError* err = nil;
@@ -138,8 +157,11 @@ bool CoreAudioSink::StartAudioUnit() {
         }
 
         status = AudioUnitInitialize(unit);
-        if (status == noErr) {
+        if (status == noErr && !paused.load(std::memory_order_acquire)) {
             status = AudioOutputUnitStart(unit);
+            if (status == noErr) {
+                unit_running = true;
+            }
         }
         if (status != noErr) {
             LOG_ERROR(Audio_Sink, "CoreAudio: Initialize/Start failed ({})",
@@ -150,6 +172,55 @@ bool CoreAudioSink::StartAudioUnit() {
         }
 
         audio_unit = unit;
+
+        NSNotificationCenter* nc = [NSNotificationCenter defaultCenter];
+        CoreAudioSink* sink = this;
+        id int_obs = [nc addObserverForName:AVAudioSessionInterruptionNotification
+                                     object:session
+                                      queue:nil
+                                 usingBlock:^(NSNotification* note) {
+                                     const NSUInteger type =
+                                         [note.userInfo[AVAudioSessionInterruptionTypeKey]
+                                             unsignedIntegerValue];
+                                     std::scoped_lock lk{sink->unit_mutex};
+                                     if (!sink->audio_unit) return;
+                                     AudioUnit u = static_cast<AudioUnit>(sink->audio_unit);
+                                     if (type == AVAudioSessionInterruptionTypeBegan) {
+                                         if (sink->unit_running) {
+                                             AudioOutputUnitStop(u);
+                                             sink->unit_running = false;
+                                         }
+                                     } else if (type == AVAudioSessionInterruptionTypeEnded &&
+                                                !sink->paused.load(std::memory_order_acquire) &&
+                                                !sink->unit_running) {
+                                         NSError* ierr = nil;
+                                         [[AVAudioSession sharedInstance] setActive:YES error:&ierr];
+                                         if (AudioOutputUnitStart(u) == noErr) {
+                                             sink->unit_running = true;
+                                         }
+                                     }
+                                 }];
+        interruption_observer = (__bridge_retained void*)int_obs;
+
+        id route_obs = [nc addObserverForName:AVAudioSessionRouteChangeNotification
+                                       object:session
+                                        queue:nil
+                                   usingBlock:^(NSNotification*) {
+                                       std::scoped_lock lk{sink->unit_mutex};
+                                       if (!sink->audio_unit ||
+                                           sink->paused.load(std::memory_order_acquire) ||
+                                           sink->unit_running) {
+                                           return;
+                                       }
+                                       NSError* rerr = nil;
+                                       [[AVAudioSession sharedInstance] setActive:YES error:&rerr];
+                                       if (AudioOutputUnitStart(static_cast<AudioUnit>(
+                                               sink->audio_unit)) == noErr) {
+                                           sink->unit_running = true;
+                                       }
+                                   }];
+        route_observer = (__bridge_retained void*)route_obs;
+
         LOG_INFO(Audio_Sink, "CoreAudio: RemoteIO sink started at {} Hz stereo PCM16",
                  native_sample_rate);
         return true;
@@ -157,10 +228,27 @@ bool CoreAudioSink::StartAudioUnit() {
 }
 
 void CoreAudioSink::StopAudioUnit() {
+    std::scoped_lock ulock{unit_mutex};
+    @autoreleasepool {
+        NSNotificationCenter* nc = [NSNotificationCenter defaultCenter];
+        if (interruption_observer) {
+            id obs = (__bridge_transfer id)interruption_observer;
+            interruption_observer = nullptr;
+            [nc removeObserver:obs];
+        }
+        if (route_observer) {
+            id obs = (__bridge_transfer id)route_observer;
+            route_observer = nullptr;
+            [nc removeObserver:obs];
+        }
+    }
     if (!audio_unit) return;
     AudioUnit unit = static_cast<AudioUnit>(audio_unit);
     audio_unit = nullptr;
-    AudioOutputUnitStop(unit);
+    if (unit_running) {
+        AudioOutputUnitStop(unit);
+        unit_running = false;
+    }
     AudioUnitUninitialize(unit);
     AudioComponentInstanceDispose(unit);
 }

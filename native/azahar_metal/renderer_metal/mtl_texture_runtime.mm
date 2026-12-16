@@ -779,10 +779,10 @@ void TextureRuntime::TrimIdleResources(u64 frame_number) {
         }
     }
 
-    const u64 idle_frames = ram_pressure ? 30u : 60u;
-    const u64 extra_slot_frames = ram_pressure ? 180u : 300u;
-    const u64 copy_idle_frames = ram_pressure ? 20u : 60u;
-    const u64 base_idle_frames = ram_pressure ? 30u : 120u;
+    const u64 idle_frames = ram_pressure ? 30u : 240u;
+    const u64 extra_slot_frames = ram_pressure ? 180u : 600u;
+    const u64 copy_idle_frames = ram_pressure ? 20u : 240u;
+    const u64 base_idle_frames = ram_pressure ? 30u : 300u;
 
     const u64 free_tick = KnownCompletedTick();
     @autoreleasepool {
@@ -986,6 +986,7 @@ bool TextureRuntime::NeedsConversion(const Surface& surface) const {
 }
 
 bool TextureRuntime::ClearTexture(Surface& surface, const VideoCore::TextureClear& clear) {
+    surface.last_used_frame = frame_number;
     surface.ClearPreStagedDepth();
     surface.populated_by_copy = false;
 
@@ -1059,6 +1060,8 @@ void TextureRuntime::ClearTextureImmediate(Surface& surface, const VideoCore::Te
 bool TextureRuntime::CopyTextures(Surface& source, Surface& dest,
                                   std::span<const VideoCore::TextureCopy> copies) {
     if (copies.empty()) return true;
+    source.last_used_frame = frame_number;
+    dest.last_used_frame = frame_number;
 
     const bool whole_dest = [&] {
         if (dest.levels != 1 || dest.texture_type != TextureType::Texture2D) {
@@ -1363,6 +1366,8 @@ bool TextureRuntime::CopyTextures(Surface& source, Surface& dest,
 
 bool TextureRuntime::BlitTextures(Surface& source, Surface& dest,
                                   const VideoCore::TextureBlit& blit) {
+    source.last_used_frame = frame_number;
+    dest.last_used_frame = frame_number;
     if (source.type == SurfaceType::Depth || source.type == SurfaceType::DepthStencil) {
         MarkPersistentDepth(source.addr, source.width, source.height);
         source.single_pass_clear_streak = 0;
@@ -1759,7 +1764,7 @@ void Surface::RotateSlot() {
     runtime.FlushDeferredDepthCopiesForTexture(Texture());
     EnsureCurrentHandle();
     ClearPreStagedDepth();
-    constexpr std::size_t MaxRingSlots = 2;
+    constexpr std::size_t MaxRingSlots = 3;
     constexpr std::size_t SteadyRingSlots = 2;
     constexpr u64 IdleRetireTicks = 1200;
     last_used_frame = runtime.CurrentFrame();
@@ -2171,6 +2176,7 @@ void Surface::EnsureBaseHandle() {
 }
 
 id<MTLTexture> Surface::SampleView(Type view_type) noexcept {
+    last_used_frame = runtime.CurrentFrame();
     if (this->type == SurfaceType::Depth || this->type == SurfaceType::DepthStencil) {
         runtime.MarkPersistentDepth(addr, width, height);
         single_pass_clear_streak = 0;
@@ -2207,6 +2213,7 @@ id<MTLTexture> Surface::StorageView() noexcept {
 }
 
 id<MTLTexture> Surface::CopyImageView() noexcept {
+    last_used_frame = runtime.CurrentFrame();
     copy_handle_last_used_frame = runtime.CurrentFrame();
     EnsureMaterialized();
     id<MTLTexture> src = Texture();

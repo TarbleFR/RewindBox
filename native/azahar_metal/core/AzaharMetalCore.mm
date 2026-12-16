@@ -962,7 +962,7 @@ struct CoreSession {
     std::string cache_dir;
     bool memoryless_depth{true};
     bool bicubic_present{false};
-    uint32_t active_scale{1};
+    std::atomic<uint32_t> active_scale{1};
     std::atomic<bool> dynarmic_active{false};
     std::atomic<bool> fastinterp_active{false};
     std::atomic<bool> shader_jit_active{false};
@@ -1378,8 +1378,9 @@ void ReconfigureMetalRendererLocked(Core::System& system, uint64_t program_id) {
         }
         renderer->SetMemorylessDepthEnabled(g_session.memoryless_depth);
         renderer->SetBicubicPresentation(g_session.bicubic_present);
-        renderer->ConfigureLiveDebug(log_str, g_session.active_scale, dyn_ok, fi_ok, sh_ok,
-                                     n3ds_now, acc_mul);
+        renderer->ConfigureLiveDebug(log_str,
+                                     g_session.active_scale.load(std::memory_order_acquire),
+                                     dyn_ok, fi_ok, sh_ok, n3ds_now, acc_mul);
         std::atomic_bool stop_load{false};
         renderer->Rasterizer()->LoadDefaultDiskResources(stop_load, {});
     }
@@ -1852,7 +1853,8 @@ int Core_Boot(const char* rom_path, const NeoAzaharMetalConfig* cfg, char* error
     const bool want_shader_jit = (cfg->use_shader_jit != 0);
     const bool want_fastinterp = (cfg->use_fastinterp != 0);
 
-    g_session.active_scale = std::clamp<uint32_t>(cfg->resolution_scale, 1u, 10u);
+    const uint32_t initial_scale = std::clamp<uint32_t>(cfg->resolution_scale, 1u, 10u);
+    g_session.active_scale.store(initial_scale, std::memory_order_release);
     g_session.is_new_3ds.store(is_new_3ds, std::memory_order_release);
     g_session.shaders_accurate_mul.store(shaders_accurate_mul, std::memory_order_release);
 
@@ -1870,11 +1872,12 @@ int Core_Boot(const char* rom_path, const NeoAzaharMetalConfig* cfg, char* error
     Settings::values.dynarmic_code_cache_size = plan.app_code_cache;
     Settings::values.dynarmic_idle_code_cache_size = plan.idle_code_cache;
     Settings::values.cpu_clock_percentage.SetValue(static_cast<s32>(cpu_clock_pct));
-    Settings::values.resolution_factor.SetValue(static_cast<u32>(g_session.active_scale));
+    Settings::values.resolution_factor.SetValue(
+        static_cast<u32>(g_session.active_scale.load(std::memory_order_acquire)));
     Settings::values.async_shader_compilation.SetValue(cfg->async_shaders != 0);
     Settings::values.async_presentation.SetValue(false);
     Settings::values.use_vsync.SetValue(false);
-    // Activate RendererMetal::LimitFramesAheadOfGpu() (LimitFramesInFlight(3)) in EndFrame() so
+    // Activate RendererMetal::LimitFramesAheadOfGpu() (LimitFramesInFlight(2)) in EndFrame() so
     // GPU command buffers never pile up unchecked until CAMetalLayer nextDrawable stalls.
     Settings::values.use_limit_frames_ahead_of_gpu.SetValue(true);
     Settings::values.is_new_3ds.SetValue(is_new_3ds);
@@ -1905,6 +1908,7 @@ int Core_Boot(const char* rom_path, const NeoAzaharMetalConfig* cfg, char* error
     const uint32_t h = g_session.layer_height.load(std::memory_order_acquire);
     const bool is_port = g_session.layer_portrait.load(std::memory_order_acquire);
     if (!layer) {
+        CloseCrashLogFd();
         WriteError(error, capacity, "CAMetalLayer missing on render view");
         return -3;
     }
@@ -1932,8 +1936,8 @@ int Core_Boot(const char* rom_path, const NeoAzaharMetalConfig* cfg, char* error
     g_session.requested_region = region_value;
 
     append_boot_log("engine=azahar_metal starting load scale=" +
-                    std::to_string(g_session.active_scale) + "x model=" +
-                    (is_new_3ds ? "N3DS(4c)" : "O3DS(2c)") + " region=" +
+                    std::to_string(g_session.active_scale.load(std::memory_order_acquire)) +
+                    "x model=" + (is_new_3ds ? "N3DS(4c)" : "O3DS(2c)") + " region=" +
                     std::to_string(region_value) + " accurate_mul=" +
                     (shaders_accurate_mul ? "1" : "0") + " cpu_clock=" +
                     std::to_string(cpu_clock_pct) + "% arena_mb=" +
@@ -1958,6 +1962,7 @@ int Core_Boot(const char* rom_path, const NeoAzaharMetalConfig* cfg, char* error
         }
         g_session.SetMainWindow(nullptr);
         MetalJitAllocator::Shutdown();
+        CloseCrashLogFd();
         return -5;
     } catch (...) {
         append_boot_log("Core::System::Load unknown exception");
@@ -1969,6 +1974,7 @@ int Core_Boot(const char* rom_path, const NeoAzaharMetalConfig* cfg, char* error
         }
         g_session.SetMainWindow(nullptr);
         MetalJitAllocator::Shutdown();
+        CloseCrashLogFd();
         return -5;
     }
     if (load_res != Core::System::ResultStatus::Success) {
@@ -1983,6 +1989,7 @@ int Core_Boot(const char* rom_path, const NeoAzaharMetalConfig* cfg, char* error
         }
         g_session.SetMainWindow(nullptr);
         MetalJitAllocator::Shutdown();
+        CloseCrashLogFd();
         return -4;
     }
 
@@ -2031,9 +2038,10 @@ int Core_Boot(const char* rom_path, const NeoAzaharMetalConfig* cfg, char* error
         }
         renderer->SetMemorylessDepthEnabled(memless);
         renderer->SetBicubicPresentation(bicubic);
-        renderer->ConfigureLiveDebug(log_str, g_session.active_scale, dynarmic_verified,
-                                     fastinterp_verified, shader_jit_verified, is_new_3ds,
-                                     shaders_accurate_mul);
+        renderer->ConfigureLiveDebug(log_str,
+                                     g_session.active_scale.load(std::memory_order_acquire),
+                                     dynarmic_verified, fastinterp_verified, shader_jit_verified,
+                                     is_new_3ds, shaders_accurate_mul);
     }
     g_session.renderer_ready.store(true, std::memory_order_release);
     append_boot_log("system.Load succeeded; spawning AzaharMetal.Emu");
@@ -2269,7 +2277,7 @@ void Core_SetMotion(float ax, float ay, float az, float gx, float gy, float gz) 
 
 void Core_SetResolutionScale(uint32_t scale) {
     const uint32_t clamped = std::clamp<uint32_t>(scale, 1u, 10u);
-    g_session.active_scale = clamped;
+    g_session.active_scale.store(clamped, std::memory_order_release);
     Settings::values.resolution_factor.SetValue(static_cast<u32>(clamped));
 }
 
@@ -2331,7 +2339,7 @@ int Core_GetStats(NeoAzaharMetalStats* out) {
                          ? g_session.ActiveMetalRenderer()
                          : nullptr;
     if (!renderer) {
-        out->resolution_scale = g_session.active_scale;
+        out->resolution_scale = g_session.active_scale.load(std::memory_order_acquire);
         out->native_fps = 0.0;
         out->emu_speed_pct = 0.0;
         out->frame_p50_ms = 0.0;
@@ -2369,7 +2377,9 @@ int Core_GetStats(NeoAzaharMetalStats* out) {
     if (snap.metal4_active || renderer->GetInstance().IsMetal4Active()) {
         flags |= NEO_N3DS_STAT_METAL4_ACTIVE;
     }
-    out->resolution_scale = snap.resolution_scale ? snap.resolution_scale : g_session.active_scale;
+    out->resolution_scale =
+        snap.resolution_scale ? snap.resolution_scale
+                              : g_session.active_scale.load(std::memory_order_acquire);
     out->native_fps = snap.native_fps;
     out->emu_speed_pct = snap.emu_speed_pct;
     out->frame_p50_ms = snap.frame_p50_ms;
@@ -2403,7 +2413,7 @@ const NeoAzaharMetalAPI g_api = {
     sizeof(NeoAzaharMetalAPI),
     NEO_AZAHAR_METAL_ABI_VERSION,
     NEO_AZAHAR_METAL_SOURCE_REVISION,
-    "Azahar-Metal-2127.0-rc23",
+    "Azahar-Metal-2127.0-rc24",
     &Core_CreateRenderView,
     &Core_ReleaseRenderView,
     &Core_SetExternalLayer,

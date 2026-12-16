@@ -37,9 +37,13 @@ private:
     void StopAudioUnit();
 
     std::mutex callback_mutex;
+    std::mutex unit_mutex;
     std::function<void(s16*, std::size_t)> callback;
     std::atomic<bool> paused{false};
     void* audio_unit{nullptr};
+    void* interruption_observer{nullptr};
+    void* route_observer{nullptr};
+    bool unit_running{false};
 };
 
 std::vector<std::string> ListCoreAudioSinkDevices();

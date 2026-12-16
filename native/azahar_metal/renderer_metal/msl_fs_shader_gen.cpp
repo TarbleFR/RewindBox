@@ -1411,6 +1411,21 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
         }
     }
 
+    static bool IsExactByteSource(TexturingRegs::TevStageConfig::Source src,
+                                  TexturingRegs::TevStageConfig::Source src3, u32 tev_idx) noexcept {
+        using Src = TexturingRegs::TevStageConfig::Source;
+        const Src eff = (tev_idx == 0 && src == Src::Previous) ? src3 : src;
+        switch (eff) {
+        case Src::PrimaryColor:
+        case Src::Constant:
+        case Src::Previous:
+        case Src::PreviousBuffer:
+            return true;
+        default:
+            return false;
+        }
+    }
+
     std::string GetSource(TexturingRegs::TevStageConfig::Source source, u32 tev_idx) const {
         using Src = TexturingRegs::TevStageConfig::Source;
         switch (source) {
@@ -1589,9 +1604,18 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
                     AppendAlphaModifier(stage.alpha_modifier3, stage.alpha_source3, i, true, fp32);
                     out += ";\n";
                 }
-                out += fmt::format("        {} _ao = {}(", ty, br);
-                AppendAlphaCombiner(stage.alpha_op, fp32);
-                out += ");\n";
+                const bool skip_round =
+                    (stage.alpha_op == TexturingRegs::TevStageConfig::Operation::Replace &&
+                     IsExactByteSource(stage.alpha_source1, stage.alpha_source3, i));
+                if (skip_round) {
+                    out += fmt::format("        {} _ao = ", ty);
+                    AppendAlphaCombiner(stage.alpha_op, fp32);
+                    out += ";\n";
+                } else {
+                    out += fmt::format("        {} _ao = {}(", ty, br);
+                    AppendAlphaCombiner(stage.alpha_op, fp32);
+                    out += ");\n";
+                }
                 const f32 amul = static_cast<f32>(stage.GetAlphaMultiplier());
                 if (amul == 1.0f) {
                     out += "        early_alpha_out = saturate(_ao);\n    }\n";
@@ -1636,9 +1660,18 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
                     AppendColorModifier(stage.color_modifier3, stage.color_source3, index);
                     out += ";\n";
                 }
-                out += "        half3 _co = byteround_h(";
-                AppendColorCombiner(stage.color_op);
-                out += ");\n";
+                const bool skip_color_round =
+                    (stage.color_op == TexturingRegs::TevStageConfig::Operation::Replace &&
+                     IsExactByteSource(stage.color_source1, stage.color_source3, index));
+                if (skip_color_round) {
+                    out += "        half3 _co = ";
+                    AppendColorCombiner(stage.color_op);
+                    out += ";\n";
+                } else {
+                    out += "        half3 _co = byteround_h(";
+                    AppendColorCombiner(stage.color_op);
+                    out += ");\n";
+                }
                 const f32 cmul = static_cast<f32>(stage.GetColorMultiplier());
                 if (cmul == 1.0f) {
                     out += "        combiner_output.rgb = saturate(_co);\n";
@@ -1680,9 +1713,18 @@ static inline float ProcTexNoiseCoef(device const float2* lut_rg, constant FSUni
                                         fp32);
                     out += ";\n";
                 }
-                out += fmt::format("        {} _ao = {}(", ty, br);
-                AppendAlphaCombiner(stage.alpha_op, fp32);
-                out += ");\n";
+                const bool skip_alpha_round =
+                    (stage.alpha_op == TexturingRegs::TevStageConfig::Operation::Replace &&
+                     IsExactByteSource(stage.alpha_source1, stage.alpha_source3, index));
+                if (skip_alpha_round) {
+                    out += fmt::format("        {} _ao = ", ty);
+                    AppendAlphaCombiner(stage.alpha_op, fp32);
+                    out += ";\n";
+                } else {
+                    out += fmt::format("        {} _ao = {}(", ty, br);
+                    AppendAlphaCombiner(stage.alpha_op, fp32);
+                    out += ");\n";
+                }
                 const f32 amul = static_cast<f32>(stage.GetAlphaMultiplier());
                 const char* dst_a = fp32 ? "combiner_output_a_f" : "combiner_output.a";
                 if (amul == 1.0f) {

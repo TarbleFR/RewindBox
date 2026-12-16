@@ -292,8 +292,28 @@ bool RasterizerMetal::SetupVertexArray() {
     // inside an open Map(), fixed attributes never wrap away from vertex buffers, and every offset
     // stays strictly within STREAM_BUFFER_SIZE.
     constexpr u32 fixed_bytes = 16u * sizeof(Common::Vec4f);
+    constexpr u32 max_binding_stride = 2044u; // Fits 11-bit VertexBinding::byte_count, 4-byte aligned.
+    struct LoaderComponentPlan {
+        u32 src_off{0};
+        u32 dst_off{0};
+        u32 attr_stride{0};
+        u32 input_reg{0};
+        PipelineRegs::VertexAttributeFormat format{};
+        u32 size{0};
+    };
+    struct LoaderPlan {
+        bool active{false};
+        bool needs_repack{false};
+        u32 dst_stride{0};
+        u32 comp_count{0};
+        std::array<LoaderComponentPlan, 12> comps{};
+    };
+    std::array<LoaderPlan, 12> loader_plans{};
+
     u64 exact_reserve = 0;
-    for (const auto& loader : vertex_attributes.attribute_loaders) {
+    for (std::size_t li = 0; li < vertex_attributes.attribute_loaders.size() && li < loader_plans.size();
+         ++li) {
+        const auto& loader = vertex_attributes.attribute_loaders[li];
         if (loader.component_count == 0 || loader.byte_count == 0) {
             continue;
         }
@@ -302,8 +322,57 @@ bool RasterizerMetal::SetupVertexArray() {
         const u32 src_bytes = vertex_num * loader.byte_count;
         res_cache.FlushRegion(data_addr, src_bytes);
 
-        const u32 aligned_stride = Common::AlignUp<u32>(loader.byte_count, stride_alignment);
-        const u64 data_size = static_cast<u64>(vertex_num) * aligned_stride;
+        auto& plan = loader_plans[li];
+        plan.active = true;
+        const u32 raw_aligned_stride = Common::AlignUp<u32>(loader.byte_count, stride_alignment);
+        u32 src_off = 0;
+        u32 dst_off = 0;
+        u32 dst_end = 0;
+        for (u32 comp = 0; comp < loader.component_count && comp < 12; ++comp) {
+            const u32 attribute_index = loader.GetComponent(comp);
+            if (attribute_index >= 12) {
+                // Attribute ids 12..15 signify 4..16-byte paddings aligned to 4 bytes.
+                src_off = Common::AlignUp(src_off, 4u) + (attribute_index - 11u) * 4u;
+                dst_off = Common::AlignUp(dst_off, 4u) + (attribute_index - 11u) * 4u;
+                continue;
+            }
+            const u32 size = vertex_attributes.GetNumElements(attribute_index);
+            if (size == 0) {
+                continue;
+            }
+            src_off = Common::AlignUp(src_off, vertex_attributes.GetElementSizeInBytes(attribute_index));
+            // Apple Metal strictly requires MTLVertexAttributeDescriptor.offset to be 4-byte
+            // aligned; misaligned PICA offsets (e.g. +2/+3 after SHORT3/BYTE3) trigger SIGABRT
+            // inside MTLReportFailure. Repack only affected loaders into 4-byte-aligned slots.
+            dst_off = Common::AlignUp(dst_off, 4u);
+            const u32 attr_stride = vertex_attributes.GetStride(attribute_index);
+            const u32 input_reg = regs.vs.GetRegisterForAttribute(attribute_index);
+            if (input_reg < MAX_VERTEX_ATTRIBUTES && src_off + attr_stride <= raw_aligned_stride &&
+                dst_off + attr_stride <= max_binding_stride && plan.comp_count < plan.comps.size()) {
+                if (src_off != dst_off) {
+                    plan.needs_repack = true;
+                }
+                plan.comps[plan.comp_count++] = LoaderComponentPlan{
+                    .src_off = src_off,
+                    .dst_off = dst_off,
+                    .attr_stride = attr_stride,
+                    .input_reg = input_reg,
+                    .format = vertex_attributes.GetFormat(attribute_index),
+                    .size = size,
+                };
+                dst_end = std::max(dst_end, dst_off + attr_stride);
+            }
+            src_off += attr_stride;
+            dst_off += attr_stride;
+        }
+
+        const u32 base_stride = plan.needs_repack
+                                    ? std::max<u32>(loader.byte_count, dst_end)
+                                    : raw_aligned_stride;
+        plan.dst_stride = std::min<u32>(max_binding_stride,
+                                        Common::AlignUp<u32>(std::max<u32>(4u, base_stride),
+                                                             std::max<u32>(4u, stride_alignment)));
+        const u64 data_size = static_cast<u64>(vertex_num) * plan.dst_stride;
         exact_reserve += Common::AlignUp<u64>(data_size, 16u);
     }
     const u64 total_reserve = exact_reserve + fixed_bytes;
@@ -325,70 +394,83 @@ bool RasterizerMetal::SetupVertexArray() {
     enable_attributes.fill(false);
 
     u32 buffer_offset = 0;
-    for (const auto& loader : vertex_attributes.attribute_loaders) {
-        if (loader.component_count == 0 || loader.byte_count == 0) {
+    for (std::size_t li = 0; li < vertex_attributes.attribute_loaders.size() && li < loader_plans.size();
+         ++li) {
+        const auto& loader = vertex_attributes.attribute_loaders[li];
+        const auto& plan = loader_plans[li];
+        if (!plan.active) {
             continue;
         }
         if (layout.binding_count >= MAX_VERTEX_BINDINGS - 1u) {
             break;
         }
 
-        const u32 aligned_stride = Common::AlignUp<u32>(loader.byte_count, stride_alignment);
-        u32 offset = 0;
-        for (u32 comp = 0; comp < loader.component_count && comp < 12; ++comp) {
-            const u32 attribute_index = loader.GetComponent(comp);
-            if (attribute_index >= 12) {
-                // Attribute ids 12..15 signify 4..16-byte paddings aligned to 4 bytes.
-                offset = Common::AlignUp(offset, 4u);
-                offset += (attribute_index - 11u) * 4u;
-                continue;
-            }
-            const u32 size = vertex_attributes.GetNumElements(attribute_index);
-            if (size == 0) {
-                continue;
-            }
-            offset = Common::AlignUp(offset, vertex_attributes.GetElementSizeInBytes(attribute_index));
-            const u32 attr_stride = vertex_attributes.GetStride(attribute_index);
-            const u32 input_reg = regs.vs.GetRegisterForAttribute(attribute_index);
-            if (input_reg < MAX_VERTEX_ATTRIBUTES && offset + attr_stride <= aligned_stride) {
-                auto& attr = layout.attributes[input_reg];
+        for (u32 c = 0; c < plan.comp_count; ++c) {
+            const auto& comp = plan.comps[c];
+            if (comp.dst_off + comp.attr_stride <= plan.dst_stride) {
+                auto& attr = layout.attributes[comp.input_reg];
                 attr.binding.Assign(layout.binding_count);
-                attr.location.Assign(input_reg);
-                attr.offset.Assign(offset);
-                attr.type.Assign(vertex_attributes.GetFormat(attribute_index));
-                attr.size.Assign(size);
-                enable_attributes[input_reg] = true;
+                attr.location.Assign(comp.input_reg);
+                attr.offset.Assign(comp.dst_off);
+                attr.type.Assign(comp.format);
+                attr.size.Assign(comp.size);
+                enable_attributes[comp.input_reg] = true;
             }
-            offset += attr_stride;
         }
 
+        const u32 dst_stride = plan.dst_stride;
         const PAddr data_addr =
             base_address + loader.data_offset + (vs_input_index_min * loader.byte_count);
-        const u32 data_size = vertex_num * aligned_stride;
+        const u32 data_size = vertex_num * dst_stride;
 
         const auto src_span = memory.GetPhysicalSpan(data_addr);
         const u8* src_ptr = src_span.data();
         const std::size_t avail = src_span.size();
         if (src_ptr && avail > 0) {
-            if (aligned_stride == loader.byte_count) {
+            if (!plan.needs_repack && dst_stride == loader.byte_count) {
                 const std::size_t to_copy = std::min<std::size_t>(data_size, avail);
                 std::memcpy(array_ptr + buffer_offset, src_ptr, to_copy);
                 if (to_copy < data_size) {
                     std::memset(array_ptr + buffer_offset + to_copy, 0, data_size - to_copy);
                 }
-            } else {
+            } else if (!plan.needs_repack) {
                 for (u32 v = 0; v < vertex_num; ++v) {
                     const std::size_t src_off = static_cast<std::size_t>(v) * loader.byte_count;
                     u8* dst_v =
-                        array_ptr + buffer_offset + static_cast<std::size_t>(v) * aligned_stride;
-                    if (src_off + loader.byte_count <= avail) {
-                        std::memcpy(dst_v, src_ptr + src_off, loader.byte_count);
+                        array_ptr + buffer_offset + static_cast<std::size_t>(v) * dst_stride;
+                    const std::size_t copy_len =
+                        std::min<std::size_t>(loader.byte_count, dst_stride);
+                    if (src_off + copy_len <= avail) {
+                        std::memcpy(dst_v, src_ptr + src_off, copy_len);
                     } else if (src_off < avail) {
                         const std::size_t part = avail - src_off;
                         std::memcpy(dst_v, src_ptr + src_off, part);
-                        std::memset(dst_v + part, 0, loader.byte_count - part);
+                        std::memset(dst_v + part, 0, copy_len - part);
                     } else {
-                        std::memset(dst_v, 0, loader.byte_count);
+                        std::memset(dst_v, 0, copy_len);
+                    }
+                    if (copy_len < dst_stride) {
+                        std::memset(dst_v + copy_len, 0, dst_stride - copy_len);
+                    }
+                }
+            } else {
+                std::memset(array_ptr + buffer_offset, 0, data_size);
+                for (u32 v = 0; v < vertex_num; ++v) {
+                    const std::size_t v_src_base = static_cast<std::size_t>(v) * loader.byte_count;
+                    if (v_src_base >= avail) {
+                        break;
+                    }
+                    u8* dst_v =
+                        array_ptr + buffer_offset + static_cast<std::size_t>(v) * dst_stride;
+                    for (u32 c = 0; c < plan.comp_count; ++c) {
+                        const auto& comp = plan.comps[c];
+                        const std::size_t src_off = v_src_base + comp.src_off;
+                        if (src_off >= avail) {
+                            continue;
+                        }
+                        const std::size_t to_copy =
+                            std::min<std::size_t>(comp.attr_stride, avail - src_off);
+                        std::memcpy(dst_v + comp.dst_off, src_ptr + src_off, to_copy);
                     }
                 }
             }
@@ -399,7 +481,7 @@ bool RasterizerMetal::SetupVertexArray() {
         auto& binding = layout.bindings[layout.binding_count];
         binding.binding.Assign(layout.binding_count);
         binding.fixed.Assign(0);
-        binding.byte_count.Assign(aligned_stride);
+        binding.byte_count.Assign(dst_stride);
         binding_offsets[layout.binding_count] = array_offset + buffer_offset;
         ++layout.binding_count;
 
@@ -1568,6 +1650,7 @@ bool RasterizerMetal::AccelerateDisplay(const Pica::FramebufferConfig& config,
     }
 
     Surface& src = res_cache.GetSurface(src_id);
+    src.last_used_frame = res_cache.CurrentFrame();
     if (src.HasDeferredBlit()) {
         if (Settings::values.render_3d.GetValue() == Settings::StereoRenderOption::Off) {
             const auto& db = src.deferred_blit;

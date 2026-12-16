@@ -301,6 +301,7 @@ private:
         u32 color_fmt{0};
         u32 depth_fmt{0};
         u32 stencil_fmt{0};
+        bool in_archive{false};
     };
 
     u64 HashPipelineKey(const StaticPipelineInfo& st) const noexcept;
