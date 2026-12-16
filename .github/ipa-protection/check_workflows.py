@@ -34,7 +34,7 @@ def errors(root=ROOT):
     if UPLOAD_PIN not in action or "steps.guard.outcome == 'success'" not in action:
         failures.append('Shared action no longer gates the pinned uploader on successful inspection')
     for rel, expected_sha in LOCAL_GUARD_SHA256.items():
-        actual_sha = hashlib.sha256((root / rel).read_bytes()).hexdigest()
+        actual_sha = hashlib.sha256((root / rel).read_bytes().replace(b'\r\n', b'\n')).hexdigest()
         if actual_sha != expected_sha:
             failures.append(f'Reviewed local upload guard changed ({rel}): {actual_sha}')
     legacy = (root/'.github/workflows/neoswap-ipa.yml').read_text(encoding='utf-8')

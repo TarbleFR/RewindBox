@@ -1808,13 +1808,13 @@ class PinnedEngineDownload(EngineFixture):
             sd.engine_download('xenia', manifests()[726], root=self.root)
 
 
-PROTECTED_UPLOAD = 'TarbleFR/RewindBox/.github/actions/upload-protected-artifact@3bd75a37a4056eb9324987c76f32b002a89d58cb'
+PROTECTED_UPLOAD = './.github/actions/upload-protected-artifact'
 ENGINE_GUARD = ('if python3 -B .github/diagnostics/standard_delivery.py engine-present xenia; then\n'
                 '  python3 build-utils/configure_xenia_ios.py\n'
                 'fi\n')
 ENGINE_STEPS = {
     'detect': 'Detect pinned engine components',
-    'prepare': 'Download, verify and prepare pinned engine components',
+    'prepare': 'Prepare and authenticate all components in parallel',
     'embed': 'Embed and verify pinned engine components',
 }
 
@@ -1836,15 +1836,16 @@ class PinnedEngineWorkflow(unittest.TestCase):
     def test_every_engine_step_is_conditional_on_the_component(self):
         self.assertNotIn('if', step('application', ENGINE_STEPS['detect']))
         self.assertTrue(set(sd.CI_OPERATIONS) >= {'engines', 'engine-present', 'download-engine', 'verify-engine',
-                                                  'embed-engine', 'prepare-engines', 'embed-engines', 'republish-prepare'})
-        self.assertIn('standard_delivery.py prepare-engines', step('application', ENGINE_STEPS['prepare'])['run'])
+                                                  'embed-engine', 'prepare-engines', 'prepare-components',
+                                                  'embed-engines', 'republish-prepare'})
+        self.assertIn('standard_delivery.py prepare-components', step('application', ENGINE_STEPS['prepare'])['run'])
         self.assertIn('standard_delivery.py embed-engines ', step('application', ENGINE_STEPS['embed'])['run'])
 
     def test_the_order(self):
         order = self.order()
         index = order.index
         # prepare (download + verify) before the host is configured (configure_xenia_ios.py reads dist/xenia)
-        self.assertLess(index('Authenticate the replaced engine producer runs'), index(ENGINE_STEPS['detect']))
+        self.assertLess(index('Install verified cached StikJIT interfaces'), index(ENGINE_STEPS['detect']))
         self.assertLess(index(ENGINE_STEPS['detect']), index(ENGINE_STEPS['prepare']))
         self.assertLess(index(ENGINE_STEPS['prepare']), index('Configure release host'))
         # embedded after the ARMSX2 and libretro dittos and the legal bundle (the checks read Legal/), before the
