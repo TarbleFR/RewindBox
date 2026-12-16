@@ -1,0 +1,29 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -14609,8 +14609,9 @@ static int rb_first_stage_ro(NSDictionary *j, int stage) {
+             sampled=[NSSet setWithArray:@[@"tex",@"tex_ubo",@"tex_c2a",@"tex_pool",@"tbuf",@"tbuf_ubo"]];
+         });
+-        if ([uniforms containsObject:k] && [t hasPrefix:@"constant "]) continue;
++        if ([uniforms containsObject:k] &&
++            ([t hasPrefix:@"constant "] || [t hasPrefix:@"const device "] || [t hasPrefix:@"device const "])) continue;
+         if ([samplers containsObject:k] && ([t isEqual:@"sampler"] || [t hasPrefix:@"array<sampler,"])) continue;
+         if (([k isEqual:@"sbuf"] || [k isEqual:@"sbuf_ubo"] || [k isEqual:@"sbuf_push"]) &&
+             [b[@"rw"] isKindOfClass:NSNumber.class] &&
+diff --git a/graphics/nvn/tests/rb_first_draw_flight.inc b/graphics/nvn/tests/rb_first_draw_flight.inc
+--- a/graphics/nvn/tests/rb_first_draw_flight.inc
++++ b/graphics/nvn/tests/rb_first_draw_flight.inc
+@@ -153,6 +153,13 @@ static void rb_test_first_draw(void) {
+         CHECK(rb_first_stage_ro(j,st),"read-only dynamic _cb0_40000000 sampler array is eligible");
+         j[@"bindings"]=@[@{@"kind":@"?",@"msl_name":@"fp_other",@"msl_type":@"constant uint*"}];
+         CHECK(!rb_first_stage_ro(j,st),"untyped non-cb0_40000000 binding fails closed");
++        j[@"bindings"]=@[@{@"kind":@"ubolen",@"msl_type":@"const device _259*"},
++                         @{@"kind":@"cbuf",@"msl_type":@"device const _50*"}];
++        CHECK(rb_first_stage_ro(j,st) && !rb_first_stage_storage(j),"read-only const device uniform tables are eligible");
++        j[@"bindings"]=@[@{@"kind":@"ubolen",@"msl_type":@"device _259*"}];
++        CHECK(!rb_first_stage_ro(j,st),"mutable device uniform pointer fails closed");
++        j[@"bindings"]=@[@{@"kind":@"ubolen",@"msl_type":@"const device _259*",@"rw":@YES}];
++        CHECK(!rb_first_stage_ro(j,st) && rb_first_stage_storage(j),"writable uniform binding stays critical");
+         j[@"bindings"]=@[@{@"kind":@"tex_pool",@"msl_type":@"constant spvPool_t*",@"elem":@"texture2d<float>"},
+                          @{@"kind":@"unknown",@"msl_type":@"constant uint*"}];
+         CHECK(!rb_first_stage_ro(j,st) && !rb_first_stage_storage(j),"unknown stage resource fails closed without misclassifying RO tex_pool as storage");
