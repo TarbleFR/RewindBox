@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
   "release": "2127.0-rc5",
-  "run": 49814590925,
-  "job": 153480385979,
+  "run": 49819248940,
+  "job": 153496813887,
   "attempt": 1,
   "workflow": ".github/workflows/azahar-metal-core.yml",
-  "artifact": 17009171365,
-  "name": "AzaharMetalCore-91b8ca9ed3e66735086718ef74256f8f8f60f5ff",
-  "bytes": 8076946,
-  "sha256": "b1d5e40c8145935d27dfbc7b67bcaf2a386369e06986d3efbe1faccfbcf6b580",
-  "expiresAt": "2026-12-30T14:07:28Z",
+  "artifact": 17011310102,
+  "name": "AzaharMetalCore-57d042635c0175f6e3fa869f36a3e40134d64b4f",
+  "bytes": 8079847,
+  "sha256": "a21198789939c692b714994b0de45a8395f98587e549083531573702a3cde8cb",
+  "expiresAt": "2026-12-30T14:28:19Z",
   "image": "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "24bfa5e582ccbef722bd831bea6eabd858ed722e834edfa5691b03b5fe8d0d80",
-      "bytes": 31539720
+      "sha256": "994fc4cf8d251f0ddfe74e789bfff7b2c6db60135ef46b0875c8c30c17c4e0a6",
+      "bytes": 31541448
     }
   },
   "metallib": {
     "sha256": "64abbfb6bf3eaac58cca27c840dddbfee972221a6dafbfa4a72502258dac2d33",
     "bytes": 98322
   },
-  "packagedFingerprint": "bfa903943a84a747b48fbe8c5f9cdb92c7df17772e36d890718e5b1298f9a211",
+  "packagedFingerprint": "bdbe44d887ee68538a3c5600b9dbbd49659d8018c9cee605bc278f3099b82207",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
-    "run": 49810839680,
-    "artifact": 17004683940,
-    "packagedFingerprint": "e16b46a1d5c3561d18e6a440a937ff647c337938847f13b044b2ad2028675a97",
-    "reason": "rc25: 50-iteration deep audit fixes (dedicated index StreamBuffer, Metal 4 view residency retirement, AllocateInline4 guard + 4 MiB ring, MakeVertexDescriptor + msl4_v4/manifest v10 + lock order, ProMotion 120Hz pacing, AccelerateDisplay active_pin + ConfigureFramebufferTexture RetireTexture, ScaleUp old>1 preserve, CoreAudio StopAudioUnit deadlock fix)"
+    "run": 49814590925,
+    "artifact": 17009171365,
+    "packagedFingerprint": "bfa903943a84a747b48fbe8c5f9cdb92c7df17772e36d890718e5b1298f9a211",
+    "reason": "rc26: residency refcount, JIT fd double-close & teardown race fixes"
   }
 }
