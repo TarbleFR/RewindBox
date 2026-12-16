@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
   "release": "2127.0-rc5",
-  "run": 49674549526,
-  "job": 153007339857,
+  "run": 49797238368,
+  "job": 153419776578,
   "attempt": 1,
   "workflow": ".github/workflows/azahar-metal-core.yml",
-  "artifact": 16943142010,
-  "name": "AzaharMetalCore-f83924f05216f84cc05b8e0d3def0ab9e6502fc9",
-  "bytes": 8069343,
-  "sha256": "09331dd52b2a2c478c632612013987e24edfc7ba75e9ea96a6cff440e5124bfd",
-  "expiresAt": "2026-12-29T23:35:36Z",
+  "artifact": 16998607834,
+  "name": "AzaharMetalCore-b4976f68077fe255401b6754172e57e5308dec61",
+  "bytes": 8067946,
+  "sha256": "aea56dcef858c94232ae8c78b3890bf6e0178e2fc3fc8f7027b8880b66dcecbb",
+  "expiresAt": "2026-12-30T12:36:30Z",
   "image": "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "60c0fad0b823a79603794a9ae2cec0806dca002c94768a59a3afe58354c18791",
-      "bytes": 31537288
+      "sha256": "a3345c364639b70f1b412544e8ac9cf61dc8ba3077b63c52467d6d1372d6d30b",
+      "bytes": 31536880
     }
   },
   "metallib": {
     "sha256": "63f1fb3413c23bfaa78894af0f5b25dc4accdd8b2d9c6749b4b678d2d68e77ce",
     "bytes": 98290
   },
-  "packagedFingerprint": "9ffb3f18ec1958258c49f36fb6eb238c7f603f6de0c8b6ab383ad5f21c1d5a62",
+  "packagedFingerprint": "037f42c71b620a77a4a947e8bfdf2fb2d3a69a1f03474b4406d0d31ac65c5699",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
-    "run": 49671720307,
-    "artifact": 16942626529,
-    "packagedFingerprint": "466347369660b6a7f3c0a2ee465a9268e8b7de742b0c68f55060655982039c75",
-    "reason": "rc22: phase-locked presentAtTime, Metal 4 archive reuse & priority-inversion fix, reduced Metal 4 commits/futex wakeups, D24S8 submit guard & SIGABRT crash label"
+    "run": 49674549526,
+    "artifact": 16943142010,
+    "packagedFingerprint": "9ffb3f18ec1958258c49f36fb6eb238c7f603f6de0c8b6ab383ad5f21c1d5a62",
+    "reason": "rc23: restore [device newMTL4CommandQueue] fixing libdispatch SIGTRAP at boot in IPA 938 (seg 31)"
   }
 }
