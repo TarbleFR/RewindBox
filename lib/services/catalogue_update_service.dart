@@ -368,6 +368,12 @@ class CatalogueUpdateService with WidgetsBindingObserver {
     if (_notifications.notifier.value.any((notification) => notification.id == notificationId)) return;
     final dismissed = _shown;
     _shown = const {};
+    final cached = _cache;
+    if (cached != null) {
+      cached.dismissed.addAll(dismissed);
+      unawaited(_save());
+      return;
+    }
     unawaited(() async {
       (await _state()).dismissed.addAll(dismissed);
       await _save();
@@ -657,6 +663,10 @@ class CatalogueUpdateService with WidgetsBindingObserver {
     _shown = const {};
     _cache = null;
   }
+
+  /// Test hook: awaits any pending state file write.
+  @visibleForTesting
+  Future<void> debugFlushWrites() => _writing;
 
   /// Test hook: the notification listener, without [start].
   @visibleForTesting

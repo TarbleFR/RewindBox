@@ -181,7 +181,7 @@ void main() {
 
       // Dismiss and recreate across app restart; 304 leaves bell dismissed.
       notifications.dismiss(CatalogueUpdateService.notificationId);
-      await Future<void>.delayed(Duration.zero);
+      await service.debugFlushWrites();
       service.debugReset();
 
       returnNotModified = true;
