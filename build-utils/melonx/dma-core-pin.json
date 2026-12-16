@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "5444c6c4f02dec9a3daa1a8e073a9f1afa953e8b",
-  "run": 49824200470,
-  "job": 153514586378,
+  "source": "035128b8aaf5110a4f7124f50afeab72c1006ed7",
+  "run": 49846327359,
+  "job": 153593212690,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 17013701854,
-  "name": "MeloNX-engine-5444c6c4f02dec9a3daa1a8e073a9f1afa953e8b",
-  "bytes": 105157614,
-  "sha256": "f8ee5821353a38b1d371286ad829d80e8bf5bf1703c93ee1f1b0824ebb3cee04",
-  "expiresAt": "2027-03-16T14:48:19Z",
+  "artifact": 17024348021,
+  "name": "MeloNX-engine-035128b8aaf5110a4f7124f50afeab72c1006ed7",
+  "bytes": 105157569,
+  "sha256": "f81091a36073976fa85c0ed771cad2c787ce2d2da16b21033ec31a3d0c527dcb",
+  "expiresAt": "2027-03-16T16:28:01Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "258d90fd5362624771c06440cd11276ea58eee489942d4042371364acc68d55e",
+      "sha256": "37f5f2131fcf0860a31f8ff78f2dfdf0cfce7bffdf9ca4a9c78d0bcaf5887541",
       "bytes": 42595736
     },
     "iossimulator-arm64": {
-      "sha256": "204bdf7d1dd85833e31f891f4ae04faece3e875f91b276160e3f6bdb593c986a",
+      "sha256": "6b3069401f69f685e2d42c7b67f65fb37c887d91d3e76bf7bfac08ef54702426",
       "bytes": 42944808
     }
   },
   "identities": {
-    "ios-arm64": "1545bce236163bcfae4783cba2fe9b034836e1ffb2233332c6baf11ecad76ff4",
-    "iossimulator-arm64": "8057f742613fa3f255f77f95369b8c4f7aae4b1f65e10563a83306353da45ff0"
+    "ios-arm64": "853da6cc7297677075a96a5f44e26b1b5cb48162c1850776c83e4c3bd20944f3",
+    "iossimulator-arm64": "57741399f51b284d3427ff23e1cddd1cc9f4a2481b4a6da828a837ce0becbc74"
   },
   "contractSha256": "3bec663a375deba13a7e4db60587a27d5839fe66674196a9a674bb1f8d8febef",
-  "resultSha256": "5da04363e60382edf98b27048f4d151d6616c5c18bac587e48d0a44f74306f9f",
-  "packagedFingerprint": "42478c3bda79a752d217d0f647efe5a496b664c849901a6715de65e957c42ca7",
+  "resultSha256": "b2aba7044954de9fc70b46bb00ea78b7534e5618da10c1c62f84738bdf83a834",
+  "packagedFingerprint": "07c0b1cb362a45c706090cdd4cd5c5b14838099c5fadb11366a7ac2aa3854cae",
   "replaces": {
-    "source": "3a3d8680e6dd119486b7aab4e8cf8c73ed663500",
-    "run": 49809316472,
-    "artifact": 17006289144,
-    "packagedFingerprint": "881b31566115aa7d86f8a6c8f8c9921f0362281e5b4b900de2c6e454edb980cb",
-    "reason": "LightningJit ARM64 Option 1 + 50-iteration Metal 4/3 RHI, Managed GAL & iOS Bridge audit (5444c6c4f): adapt_lightningjit_arm64_quasinative.py (19 files: iOS 26 TXM W^X quasi-native block/register/ABI/branch/PAC/BTI fixes, verified apply+reverse), dead MTL4CommandQueue/allocator cleanup keeping MTL4Compiler, Unified FlushSingleFallbackTextureLocked + FlushDirtyFallbackForBufferLocked, HeapBucketEntry lastUsedCmdSeq tracking, Compressed/D24_UNORM_S8/Cube sizing + readback/copy/MetalFX/CAMetalLayer fixes, MetalShader cache/race/cancel fixes, multi-RT in-pass TBDR clear + sync_wait/MTLSharedEvent bounded wait + @autoreleasepool coverage, Managed GAL (MetalWindow/FormatTable/Texture/CounterEvent/ShaderProgram/Pipeline/Renderer) & UIScene background drain guard, probe Sections 29-34. Checked: melonx_metal_rhi_contract_test (88 C-ABI, MoltenVK default & fallback intact), melonx_adapter_control_order_test (241), melonx_dma_core_contract_test (609), official guard, MeloNX Metal RHI checks (run 49824317666, macOS Apple GPU probe Sections 1-34 PASS), MeloNX embedded engine (run 49824200470, NativeAOT + ABI + 2 ARM64 simulator sessions). Not delivered in an IPA and not measured on physical iPhone."
+    "source": "5444c6c4f02dec9a3daa1a8e073a9f1afa953e8b",
+    "run": 49824200470,
+    "artifact": 17013701854,
+    "packagedFingerprint": "42478c3bda79a752d217d0f647efe5a496b664c849901a6715de65e957c42ca7",
+    "reason": "Direct fix for 5/5 IPA 939 SIGSEGV crash at IOGPU completion callback in rbx_metal_present.mm (035128b8a): extracted AttachPresentCompletedHandler out of C++ [&] lambda so addCompletedHandler ObjC block captures by-value parameters (semOwnedByHandler, frameSem, state, cmdSeq, signalVal) instead of a dangling stack lambda pointer. Checked: melonx_metal_rhi_contract_test (88 C-ABI, MoltenVK default & fallback intact), melonx_adapter_control_order_test (241), melonx_dma_core_contract_test (609), official guard, MeloNX Metal RHI checks (run 49846327098, 6m31s, macOS Apple GPU probe Sections 1-34 PASS), MeloNX embedded engine (run 49846327359, 18m0s, NativeAOT + ABI + 2 ARM64 simulator sessions). Not delivered in an IPA and not measured on physical iPhone."
   }
 }
