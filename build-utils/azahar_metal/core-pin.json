@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
   "release": "2127.0-rc5",
-  "run": 49911126466,
-  "job": 153824327083,
+  "run": 49922816279,
+  "job": 153865684400,
   "attempt": 1,
   "workflow": ".github/workflows/azahar-metal-core.yml",
-  "artifact": 17052510785,
-  "name": "AzaharMetalCore-89b0cfa09b6a2b6ad6615a49a8cc719e1e9e5c72",
-  "bytes": 8080929,
-  "sha256": "ffa14572d065c3aace1eb4f4529a5eacda020646e9f9502738c2dfedd218edf7",
-  "expiresAt": "2026-12-30T21:42:42Z",
+  "artifact": 17057156470,
+  "name": "AzaharMetalCore-45f21ab3878e27ad2ce18e48b08ec7c282525879",
+  "bytes": 8082533,
+  "sha256": "d482b1e335ac76b86cefb4acb08c6e0049643c633989afd3e13bc9b62c5c96f7",
+  "expiresAt": "2026-12-30T22:43:14Z",
   "image": "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "1f3e4a32596106faef61449a578bad5b7b08e67472e0663b72619d5687a498d8",
-      "bytes": 31544344
+      "sha256": "bad4f7ad2d24988b7be9581836692a9bd236259e6b04657abf563f0e6d91d537",
+      "bytes": 31561536
     }
   },
   "metallib": {
     "sha256": "64abbfb6bf3eaac58cca27c840dddbfee972221a6dafbfa4a72502258dac2d33",
     "bytes": 98322
   },
-  "packagedFingerprint": "d003b878630c993c0b305670a2ab899e768b09fc1073870cb9c9d35c1f4e9d19",
+  "packagedFingerprint": "a3f3bb9b208ae7ccdfa57b44ae4fedf6c1a305dd80cf6742913649117881e968",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
-    "run": 49843353783,
-    "artifact": 17020334186,
-    "packagedFingerprint": "b324afcace3b850296ce5a03828fc88c0a5c11143d5d8bf4e5172bca9653c678",
-    "reason": "rc28: decouple Metal 4 offscreen Flush before nextDrawable from PresentWithoutEndingPass"
+    "run": 49911126466,
+    "artifact": 17052510785,
+    "packagedFingerprint": "d003b878630c993c0b305670a2ab899e768b09fc1073870cb9c9d35c1f4e9d19",
+    "reason": "rc29 multi-axis batch (pacing rc28 + gpu mid-frame flush + pso archive-first prewarm & twin lookup mutex + memory triple-ring & copy retention) awaiting iPhone pass B"
   }
 }
