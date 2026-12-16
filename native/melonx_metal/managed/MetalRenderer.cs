@@ -75,8 +75,13 @@ internal sealed class MetalRenderer : IRenderer
 
     public void BackgroundContextAction(Action action, bool alwaysBackground = false)
     {
-        _ = alwaysBackground;
-        action?.Invoke();
+        if (action == null) return;
+        if (alwaysBackground && Volatile.Read(ref _disposed) == 0)
+        {
+            _compileScheduler.Enqueue(action, demand: false);
+            return;
+        }
+        action();
     }
 
     public BufferHandle CreateBuffer(int size, BufferAccess access = BufferAccess.Default)
@@ -217,7 +222,10 @@ internal sealed class MetalRenderer : IRenderer
         {
             _pipeline.EndActiveRenderPass();
         }
-        buf.TryWrite((ulong)Math.Max(0, offset), data);
+        if (buf.TryWrite((ulong)Math.Max(0, offset), data))
+        {
+            _pipeline.MarkExternalUpload();
+        }
     }
 
     public IImageArray CreateImageArray(int size, bool isBuffer) => new MetalImageArray(_device, size, isBuffer);

@@ -570,6 +570,35 @@ internal struct RbxMetalPresentDesc
     public uint Reserved0; // TargetAspectBits: IEEE-754 float target aspect as uint (0 = stretch)
 }
 
+[StructLayout(LayoutKind.Sequential)]
+internal struct RbxMetalStageArgItem
+{
+    public ulong Handle;
+    public ulong Offset;
+    public uint Set;
+    public uint ArgId;
+    public uint Kind;
+    public uint Reserved;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct RbxMetalVbBind
+{
+    public ulong Buffer;
+    public ulong Offset;
+    public uint Slot;
+    public uint Reserved;
+}
+
+internal static class RbxMetalFeatureFlags
+{
+    internal const uint Metal4 = 1u << 0;
+    internal const uint Metal4Compiler = 1u << 1;
+    internal const uint Metal4Queue = 1u << 2;
+    internal const uint MetalFxSpatial = 1u << 3;
+    internal const uint ProMotion120Hz = 1u << 4;
+}
+
 internal static unsafe class MetalRhiNative
 {
     private const string LibraryName = "RewindBoxMetalRhi";
@@ -992,4 +1021,28 @@ internal static unsafe class MetalRhiNative
 
     [DllImport(LibraryName, EntryPoint = "rbx_metal_query_destroy", CallingConvention = CallingConvention.Cdecl)]
     internal static extern void QueryDestroy(ulong device, ulong query);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_device_get_feature_flags", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern uint DeviceGetFeatureFlags(ulong device);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_present_set_config", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int PresentSetConfig(ulong device, uint upscalerMode, float metalFxUpscaleFactor);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_present_get_display_hz", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern uint PresentGetDisplayHz(ulong device);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_cmd_bind_stage_batch", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int CmdBindStageBatch(
+        ulong device,
+        uint stage,
+        ulong shader,
+        uint dirtySetMask,
+        RbxMetalStageArgItem* items,
+        uint itemCount,
+        uint* bufferSizes,
+        uint bufferSizeCount,
+        out uint outRenderPassActive);
+
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_cmd_bind_vertex_buffers_batch", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int CmdBindVertexBuffersBatch(ulong device, RbxMetalVbBind* binds, uint count);
 }

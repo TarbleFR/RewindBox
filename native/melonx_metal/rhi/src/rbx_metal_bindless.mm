@@ -102,11 +102,10 @@ rbx_metal_status_t rbx_metal_sampler_create(
         }
         if (!sampler) return RBX_METAL_ERR_OOM;
 
-        uint64_t handle = ctx->nextHandle++;
         rbx_metal::SamplerRecord rec;
         rec.sampler = sampler;
         rec.resourceId = ResourceIdToU64([sampler gpuResourceID]);
-        ctx->samplers.emplace(handle, rec);
+        uint64_t handle = ctx->samplers.insert(std::move(rec));
         *out_sampler = handle;
         return RBX_METAL_OK;
     }
@@ -161,7 +160,6 @@ rbx_metal_status_t rbx_metal_resource_array_create(
 
         rbx_metal::TrackResidencyResourceLocked(ctx, texArgBuf);
 
-        uint64_t handle = ctx->nextHandle++;
         rbx_metal::ResourceArrayRecord rec;
         rec.texArgBuffer = texArgBuf;
         rec.count = count;
@@ -169,11 +167,12 @@ rbx_metal_status_t rbx_metal_resource_array_create(
         rec.isBuffer = is_buffer;
         rec.bufferBytes = bufBytes;
         rec.slotResources.assign(count, nil);
+        rec.slotTextureHandles.assign(count, 0ull);
         rec.fallbackTextureHandles.assign(count, 0ull);
         rec.textureResourceIds.assign(count, dummyTexId);
         rec.samplerResourceIds.assign(count, ResourceIdToU64([ctx->dummySampler gpuResourceID]));
         rec.trackedDirty = false;
-        ctx->resourceArrays.emplace(handle, std::move(rec));
+        uint64_t handle = ctx->resourceArrays.insert(std::move(rec));
         ctx->argumentBuffersBytes += bufBytes;
         rbx_metal::UpdatePeakAllocated(ctx);
         *out_array = handle;
@@ -215,12 +214,14 @@ rbx_metal_status_t rbx_metal_resource_array_set_textures(
         rbx_metal_texture_t h = textures[i];
         uint64_t rid = dummyId;
         id<MTLResource> slotRes = nil;
+        bool isBackingBufferTex = false;
         if (h != 0u) {
             anyNonNullTex = true;
             auto tit = ctx->textures.find(h);
             if (tit != ctx->textures.end() && tit->second.effectiveStorage != RBX_METAL_STORAGE_MEMORYLESS) {
                 tit->second.inBindlessArray = 1u;
                 rbx_metal::SyncTextureBufferIfStaleLocked(ctx, tit->second);
+                isBackingBufferTex = (tit->second.sourceBufferHandle != 0u);
                 id<MTLTexture> useTex = rec.isImage
                     ? tit->second.texture
                     : (tit->second.sampledTexture ? tit->second.sampledTexture : tit->second.texture);
@@ -257,15 +258,20 @@ rbx_metal_status_t rbx_metal_resource_array_set_textures(
             rec.slotResources.assign(rec.count, nil);
             rec.trackedDirty = true;
         }
+        if (rec.slotTextureHandles.size() != rec.count) {
+            rec.slotTextureHandles.assign(rec.count, 0ull);
+            rec.trackedDirty = true;
+        }
         if (rec.slotResources[start_index + i] != slotRes) {
             rec.slotResources[start_index + i] = slotRes;
             rec.trackedDirty = true;
         }
+        rec.slotTextureHandles[start_index + i] = (slotRes != nil) ? h : 0ull;
         if (rec.fallbackTextureHandles.size() != rec.count) {
             rec.fallbackTextureHandles.assign(rec.count, 0ull);
         }
         rec.fallbackTextureHandles[start_index + i] =
-            (slotRes != nil && (rec.isBuffer || [static_cast<id<MTLTexture>>(slotRes) textureType] == MTLTextureTypeTextureBuffer))
+            (slotRes != nil && (rec.isBuffer || isBackingBufferTex || [static_cast<id<MTLTexture>>(slotRes) textureType] == MTLTextureTypeTextureBuffer))
             ? h
             : 0ull;
         rec.textureResourceIds[start_index + i] = rid;

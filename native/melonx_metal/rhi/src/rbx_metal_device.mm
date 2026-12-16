@@ -5,10 +5,12 @@
 
 #import <objc/message.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <dlfcn.h>
 #include <mutex>
 #include <unistd.h>
 
@@ -29,14 +31,21 @@ static_assert(sizeof(rbx_metal_scissor_t) == 16, "rbx_metal_scissor_t ABI layout
 static_assert(sizeof(rbx_metal_color_attachment_t) == 40, "rbx_metal_color_attachment_t ABI layout mismatch");
 static_assert(sizeof(rbx_metal_render_pass_desc_t) == 384, "rbx_metal_render_pass_desc_t ABI layout mismatch");
 static_assert(sizeof(rbx_metal_present_desc_t) == 56, "rbx_metal_present_desc_t ABI layout mismatch");
+static_assert(sizeof(rbx_metal_stage_arg_item_t) == 32, "rbx_metal_stage_arg_item_t ABI layout mismatch");
+static_assert(sizeof(rbx_metal_vb_bind_t) == 24, "rbx_metal_vb_bind_t ABI layout mismatch");
 
 extern "C" __attribute__((used)) const char kRewindBoxMetalRhiMarker[] =
     "RewindBoxMetalRhi 1: native Metal RHI static library";
 
 namespace {
 
+struct DeviceSlot {
+    uint64_t id = 0u;
+    std::shared_ptr<rbx_metal::DeviceContext> ctx;
+};
+
 std::mutex g_devicesMutex;
-std::unordered_map<uint64_t, std::shared_ptr<rbx_metal::DeviceContext>> g_devices;
+std::vector<DeviceSlot> g_devices;
 uint64_t g_nextDeviceId = 1;
 
 static NSString *const kInternalBlitMsl =
@@ -108,23 +117,23 @@ static NSString *const kInternalBlitMsl =
 "    float4 rect01;\n"
 "    float4 color;\n"
 "};\n"
-"vertex float4 rbx_clear_vert(uint vid [[vertex_id]], constant ClearUniforms& u [[buffer(0)]]) {\n"
+"vertex float4 rbx_clear_vert(uint vid [[vertex_id]], constant ClearUniforms& u [[buffer(30)]]) {\n"
 "    float2 corner = float2((vid == 1 || vid == 3) ? 1.0f : 0.0f, (vid >= 2) ? 1.0f : 0.0f);\n"
 "    float2 pos01 = mix(u.rect01.xy, u.rect01.zw, corner);\n"
 "    return float4(pos01.x * 2.0f - 1.0f, 1.0f - pos01.y * 2.0f, 0.0f, 1.0f);\n"
 "}\n"
-"vertex float4 rbx_clear_depth_vert(uint vid [[vertex_id]], constant ClearUniforms& u [[buffer(0)]]) {\n"
+"vertex float4 rbx_clear_depth_vert(uint vid [[vertex_id]], constant ClearUniforms& u [[buffer(30)]]) {\n"
 "    float2 corner = float2((vid == 1 || vid == 3) ? 1.0f : 0.0f, (vid >= 2) ? 1.0f : 0.0f);\n"
 "    float2 pos01 = mix(u.rect01.xy, u.rect01.zw, corner);\n"
 "    return float4(pos01.x * 2.0f - 1.0f, 1.0f - pos01.y * 2.0f, clamp(u.color.x, 0.0f, 1.0f), 1.0f);\n"
 "}\n"
-"fragment float4 rbx_clear_frag_float(constant ClearUniforms& u [[buffer(0)]]) {\n"
+"fragment float4 rbx_clear_frag_float(constant ClearUniforms& u [[buffer(30)]]) {\n"
 "    return u.color;\n"
 "}\n"
-"fragment uint4 rbx_clear_frag_uint(constant ClearUniforms& u [[buffer(0)]]) {\n"
+"fragment uint4 rbx_clear_frag_uint(constant ClearUniforms& u [[buffer(30)]]) {\n"
 "    return as_type<uint4>(u.color);\n"
 "}\n"
-"fragment int4 rbx_clear_frag_sint(constant ClearUniforms& u [[buffer(0)]]) {\n"
+"fragment int4 rbx_clear_frag_sint(constant ClearUniforms& u [[buffer(30)]]) {\n"
 "    return as_type<int4>(u.color);\n"
 "}\n"
 "struct ConvertIndicesUniforms {\n"
@@ -381,6 +390,10 @@ void ConfigureLayerLocked(rbx_metal::DeviceContext *ctx, void *caMetalLayer) {
         return;
     }
     ctx->layer = newLayer;
+    ctx->cachedDisplayHz = rbx_metal::QueryHostDisplayMaxHz(newLayer);
+    if (ctx->cachedDisplayHz > 60u) {
+        ctx->featureFlags |= RBX_METAL_FEATURE_PROMOTION_120HZ;
+    }
     id<MTLDevice> dev = ctx->device;
     id rset = ctx->residencySet;
     if (rset) {
@@ -592,6 +605,87 @@ bool InitializeInternalResourcesLocked(rbx_metal::DeviceContext *ctx) {
     if (ctx->dummyTexBuffer) rbx_metal::TrackResidencyResourceLocked(ctx, ctx->dummyTexBuffer);
     if (ctx->zeroBuffer) rbx_metal::TrackResidencyResourceLocked(ctx, ctx->zeroBuffer);
     if (ctx->visibilityBuffer) rbx_metal::TrackResidencyResourceLocked(ctx, ctx->visibilityBuffer);
+
+    // Probe Metal 4 runtime capabilities (iOS 26+ / macOS 26+, safe Metal 3 fallback)
+#if __has_include(<Metal/MTL4Compiler.h>)
+    if (@available(iOS 26.0, macOS 26.0, *)) {
+        if ([ctx->device supportsFamily:MTLGPUFamilyMetal4]) {
+            ctx->supportsMetal4 = true;
+            ctx->featureFlags |= RBX_METAL_FEATURE_METAL4;
+            NSError *m4Err = nil;
+            MTL4CompilerDescriptor *cdesc = [[MTL4CompilerDescriptor alloc] init];
+            cdesc.label = @"RewindBoxMetal4Compiler";
+            @try {
+                id<MTL4Compiler> comp = [ctx->device newCompilerWithDescriptor:cdesc error:&m4Err];
+                if (comp) {
+                    ctx->mtl4Compiler = comp;
+                    ctx->featureFlags |= RBX_METAL_FEATURE_METAL4_COMPILER;
+                }
+            } @catch (NSException *) {
+                ctx->mtl4Compiler = nil;
+            }
+            @try {
+                id<MTL4CommandQueue> q4 = [ctx->device newMTL4CommandQueue];
+                if (q4) {
+                    if (ctx->residencySet) {
+                        [q4 addResidencySet:(id<MTLResidencySet>)ctx->residencySet];
+                    }
+                    bool allocOk = true;
+                    for (uint32_t i = 0u; i < rbx_metal::kMaxFramesInFlight; ++i) {
+                        ctx->mtl4Allocators[i] = [ctx->device newCommandAllocator];
+                        if (!ctx->mtl4Allocators[i]) allocOk = false;
+                    }
+                    ctx->mtl4CmdBuf = [ctx->device newCommandBuffer];
+                    MTL4ArgumentTableDescriptor *atDesc = [[MTL4ArgumentTableDescriptor alloc] init];
+                    atDesc.maxBufferBindCount = 31;
+                    atDesc.maxTextureBindCount = 16;
+                    atDesc.maxSamplerStateBindCount = 16;
+                    NSError *atErr = nil;
+                    ctx->mtl4ArgTable = [ctx->device newArgumentTableWithDescriptor:atDesc error:&atErr];
+                    if (allocOk && ctx->mtl4CmdBuf) {
+                        ctx->mtl4Queue = q4;
+                        ctx->featureFlags |= RBX_METAL_FEATURE_METAL4_QUEUE;
+                    } else {
+                        if (ctx->residencySet) {
+                            [q4 removeResidencySet:(id<MTLResidencySet>)ctx->residencySet];
+                        }
+                        for (uint32_t i = 0u; i < rbx_metal::kMaxFramesInFlight; ++i) ctx->mtl4Allocators[i] = nil;
+                        ctx->mtl4CmdBuf = nil;
+                        ctx->mtl4ArgTable = nil;
+                    }
+                }
+            } @catch (NSException *) {
+                ctx->mtl4Queue = nil;
+            }
+        }
+    }
+#endif
+
+    // Probe MetalFX Spatial Scaler via dynamic framework loading (zero hard link)
+    {
+        static dispatch_once_t sMfxOnce;
+        static Class sMfxDescClass = Nil;
+        dispatch_once(&sMfxOnce, ^{
+            dlopen("/System/Library/Frameworks/MetalFX.framework/MetalFX", RTLD_LAZY | RTLD_LOCAL);
+            sMfxDescClass = NSClassFromString(@"MTLFXSpatialScalerDescriptor");
+        });
+        if (sMfxDescClass) {
+            SEL supSel = NSSelectorFromString(@"supportsDevice:");
+            if ([sMfxDescClass respondsToSelector:supSel]) {
+                BOOL supported = ((BOOL (*)(Class, SEL, id<MTLDevice>))objc_msgSend)(sMfxDescClass, supSel, ctx->device);
+                if (supported) {
+                    ctx->supportsMetalFxSpatial = true;
+                    ctx->featureFlags |= RBX_METAL_FEATURE_METALFX_SPATIAL;
+                }
+            }
+        }
+    }
+
+    ctx->cachedDisplayHz = rbx_metal::QueryHostDisplayMaxHz(nil);
+    if (ctx->cachedDisplayHz > 60u) {
+        ctx->featureFlags |= RBX_METAL_FEATURE_PROMOTION_120HZ;
+    }
+
     return ctx->dummyTexture && ctx->dummySampler && ctx->zeroBuffer && ctx->visibilityBuffer;
 }
 
@@ -599,13 +693,54 @@ bool InitializeInternalResourcesLocked(rbx_metal::DeviceContext *ctx) {
 
 namespace rbx_metal {
 
+uint32_t QueryHostDisplayMaxHz(CAMetalLayer *layer) {
+    (void)layer;
+    uint32_t hz = 60u;
+#if TARGET_OS_IOS
+    Class screenCls = NSClassFromString(@"UIScreen");
+    if (screenCls) {
+        SEL mainSel = NSSelectorFromString(@"mainScreen");
+        SEL fpsSel = NSSelectorFromString(@"maximumFramesPerSecond");
+        if ([screenCls respondsToSelector:mainSel]) {
+            id mainScreen = ((id (*)(Class, SEL))objc_msgSend)(screenCls, mainSel);
+            if (mainScreen && [mainScreen respondsToSelector:fpsSel]) {
+                NSInteger fps = ((NSInteger (*)(id, SEL))objc_msgSend)(mainScreen, fpsSel);
+                if (fps >= 60 && fps <= 240) {
+                    hz = static_cast<uint32_t>(fps);
+                }
+            }
+        }
+    }
+#elif TARGET_OS_OSX
+    Class screenCls = NSClassFromString(@"NSScreen");
+    if (screenCls) {
+        SEL mainSel = NSSelectorFromString(@"mainScreen");
+        SEL fpsSel = NSSelectorFromString(@"maximumFramesPerSecond");
+        if ([screenCls respondsToSelector:mainSel]) {
+            id mainScreen = ((id (*)(Class, SEL))objc_msgSend)(screenCls, mainSel);
+            if (mainScreen && [mainScreen respondsToSelector:fpsSel]) {
+                NSInteger fps = ((NSInteger (*)(id, SEL))objc_msgSend)(mainScreen, fpsSel);
+                if (fps >= 60 && fps <= 240) {
+                    hz = static_cast<uint32_t>(fps);
+                }
+            }
+        }
+    }
+#endif
+    return hz;
+}
+
 DeviceContext *FromHandle(rbx_metal_device_t handle) {
     if (handle == 0) {
         return nullptr;
     }
     std::lock_guard<std::mutex> lock(g_devicesMutex);
-    auto it = g_devices.find(handle);
-    return it != g_devices.end() ? it->second.get() : nullptr;
+    for (const auto &slot : g_devices) {
+        if (slot.id == handle) {
+            return slot.ctx.get();
+        }
+    }
+    return nullptr;
 }
 
 std::shared_ptr<DeviceContext> AcquireDevice(rbx_metal_device_t handle) {
@@ -613,8 +748,12 @@ std::shared_ptr<DeviceContext> AcquireDevice(rbx_metal_device_t handle) {
         return nullptr;
     }
     std::lock_guard<std::mutex> lock(g_devicesMutex);
-    auto it = g_devices.find(handle);
-    return it != g_devices.end() ? it->second : nullptr;
+    for (const auto &slot : g_devices) {
+        if (slot.id == handle) {
+            return slot.ctx;
+        }
+    }
+    return nullptr;
 }
 
 void UpdatePeakAllocated(DeviceContext *ctx) {
@@ -816,7 +955,7 @@ rbx_metal_status_t rbx_metal_device_create(
             std::lock_guard<std::mutex> lock(g_devicesMutex);
             id = g_nextDeviceId++;
             ctxSp->asyncState->selfDeviceId.store(id, std::memory_order_release);
-            g_devices.emplace(id, std::move(ctxSp));
+            g_devices.push_back(DeviceSlot{id, std::move(ctxSp)});
         }
 
         *out_device = id;
@@ -830,16 +969,27 @@ rbx_metal_status_t rbx_metal_device_create(
     return RBX_METAL_OK;
 }
 
+uint32_t rbx_metal_device_get_feature_flags(rbx_metal_device_t device) {
+    rbx_metal::DeviceContext *ctx = rbx_metal::FromHandle(device);
+    if (!ctx) return 0u;
+    std::lock_guard<std::mutex> lock(ctx->mutex);
+    return ctx->featureFlags;
+}
+
 void rbx_metal_device_destroy(rbx_metal_device_t device) {
     std::shared_ptr<rbx_metal::DeviceContext> ctxSp;
     {
         std::lock_guard<std::mutex> lock(g_devicesMutex);
-        auto it = g_devices.find(device);
-        if (it == g_devices.end()) {
+        for (size_t i = 0; i < g_devices.size(); ++i) {
+            if (g_devices[i].id == device) {
+                ctxSp = std::move(g_devices[i].ctx);
+                g_devices.erase(g_devices.begin() + static_cast<ptrdiff_t>(i));
+                break;
+            }
+        }
+        if (!ctxSp) {
             return;
         }
-        ctxSp = std::move(it->second);
-        g_devices.erase(it);
     }
     rbx_metal::DeviceContext *ctx = ctxSp.get();
     if (!ctx) return;
@@ -957,6 +1107,10 @@ void rbx_metal_device_destroy(rbx_metal_device_t device) {
         ctx->presentPipelines.clear();
         ctx->clearPipelines.clear();
         ctx->clearDepthPipelines.clear();
+        ctx->inPassClearColorPipelines.clear();
+        ctx->inPassClearDepthPipelines.clear();
+        rbx_metal::ReleaseMetalFxStateLocked(ctx);
+        ctx->argTemplateScratchBuf = nil;
         ctx->deferredResidencyRemovals.clear();
         ctx->deferredVisibilitySlotReleases.clear();
         ctx->tboFallbackPool.clear();
@@ -966,6 +1120,21 @@ void rbx_metal_device_destroy(rbx_metal_device_t device) {
         rbx_metal::ReleaseAllHeapsLocked(ctx);
 
         DetachLayerResidencyLocked(ctx);
+
+#if __has_include(<Metal/MTL4Compiler.h>)
+        if (@available(iOS 26.0, macOS 26.0, *)) {
+            if (ctx->mtl4Queue && ctx->residencySet) {
+                [(id<MTL4CommandQueue>)ctx->mtl4Queue removeResidencySet:(id<MTLResidencySet>)ctx->residencySet];
+            }
+        }
+#endif
+        ctx->mtl4ArgTable = nil;
+        ctx->mtl4CmdBuf = nil;
+        for (uint32_t i = 0u; i < rbx_metal::kMaxFramesInFlight; ++i) {
+            ctx->mtl4Allocators[i] = nil;
+        }
+        ctx->mtl4Queue = nil;
+        ctx->mtl4Compiler = nil;
 
         if (@available(iOS 18.0, macOS 15.0, *)) {
             if (ctx->residencySet && ctx->queue) {

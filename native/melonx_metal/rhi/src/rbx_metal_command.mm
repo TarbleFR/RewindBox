@@ -96,6 +96,7 @@ void CommitResidencyIfNeededLocked(DeviceContext *ctx, bool forceCommit) {
 }
 
 void EndActiveEncodersLocked(DeviceContext *ctx) {
+    bool hadEncoder = (ctx->renderEnc != nil || ctx->computeEnc != nil || ctx->blitEnc != nil);
     if (ctx->renderEnc) {
         [ctx->renderEnc endEncoding];
         ctx->renderEnc = nil;
@@ -105,10 +106,23 @@ void EndActiveEncodersLocked(DeviceContext *ctx) {
         ctx->activeRenderPassHasVisibilityBuffer = false;
         for (uint32_t i = 0u; i < 8u; ++i) {
             ctx->activeColorFormats[i] = MTLPixelFormatInvalid;
+            ctx->activeColorHandles[i] = 0u;
+            ctx->activeColorSlices[i] = 0u;
+            ctx->activeColorMips[i] = 0u;
         }
+        ctx->activeColorCount = 0u;
         ctx->activeDepthFormat = MTLPixelFormatInvalid;
         ctx->activeStencilFormat = MTLPixelFormatInvalid;
         ctx->activeSampleCount = 1u;
+        ctx->activeDepthHandle = 0u;
+        ctx->activeDepthSlice = 0u;
+        ctx->activeDepthMip = 0u;
+        ctx->activeStencilHandle = 0u;
+        ctx->activeStencilSlice = 0u;
+        ctx->activeStencilMip = 0u;
+        ctx->lastBoundDsState = nil;
+        ctx->lastViewportCount = 0u;
+        ctx->lastScissorCount = 0u;
         ctx->boundRenderReqVertMask = 0u;
         ctx->boundRenderReqFragMask = 0u;
         ctx->boundVertexBufMask = 0u;
@@ -126,6 +140,15 @@ void EndActiveEncodersLocked(DeviceContext *ctx) {
     if (ctx->blitEnc) {
         [ctx->blitEnc endEncoding];
         ctx->blitEnc = nil;
+    }
+    if (hadEncoder) {
+        ctx->encoderUseEpoch++;
+        if (ctx->encoderUseEpoch == 0u) {
+            ctx->encoderUseEpoch = 1u;
+            for (auto &kv : ctx->buffers) kv.second.encUseEpoch = 0u;
+            for (auto &kv : ctx->textures) kv.second.encUseEpoch = 0u;
+            for (uint32_t i = 0u; i < 12u; ++i) ctx->dummyEncUseEpoch[i] = 0u;
+        }
     }
 }
 
@@ -1023,6 +1046,220 @@ static void FlushDirtyFallbackForBufferLocked(
     }
 }
 
+static inline void MarkEpochResUsed(
+    uint32_t epoch,
+    uint32_t &recEpoch,
+    uint8_t &recMask,
+    id<MTLResource> res,
+    uint8_t readBit,
+    uint8_t writeBit,
+    bool isWrite,
+    std::vector<id<MTLResource>> &batchRead,
+    std::vector<id<MTLResource>> &batchWrite) {
+    if (!res) return;
+    if (recEpoch != epoch) {
+        recEpoch = epoch;
+        recMask = 0u;
+    }
+    if (isWrite) {
+        if ((recMask & writeBit) == 0u) {
+            batchWrite.push_back(res);
+            recMask |= (readBit | writeBit);
+        }
+    } else {
+        if ((recMask & (readBit | writeBit)) == 0u) {
+            batchRead.push_back(res);
+            recMask |= readBit;
+        }
+    }
+}
+
+static inline void MarkDummyBitsUsed(
+    rbx_metal::DeviceContext *ctx,
+    uint16_t dummyBitmask,
+    uint8_t readBit,
+    std::vector<id<MTLResource>> &batchRead) {
+    uint32_t m = dummyBitmask;
+    while (m != 0u) {
+        uint32_t b = static_cast<uint32_t>(__builtin_ctz(m));
+        m &= (m - 1u);
+        if (b >= 12u) continue;
+        id<MTLResource> r = nil;
+        if (b == 0u) {
+            r = ctx->zeroBuffer;
+        } else {
+            r = rbx_metal::GetDummyTextureForType(ctx, b - 1u);
+        }
+        if (!r) continue;
+        if (ctx->dummyEncUseEpoch[b] != ctx->encoderUseEpoch) {
+            ctx->dummyEncUseEpoch[b] = ctx->encoderUseEpoch;
+            ctx->dummyEncUseMask[b] = 0u;
+        }
+        if ((ctx->dummyEncUseMask[b] & readBit) == 0u) {
+            batchRead.push_back(r);
+            ctx->dummyEncUseMask[b] |= readBit;
+        }
+    }
+}
+
+static inline void FlushEncoderUseBatchLocked(
+    rbx_metal::DeviceContext *ctx,
+    bool isCompute,
+    MTLRenderStages renderStages,
+    const std::vector<id<MTLResource>> &batchRead,
+    const std::vector<id<MTLResource>> &batchWrite) {
+    if (isCompute) {
+        if (!ctx->computeEnc) return;
+        if (!batchWrite.empty()) {
+            [ctx->computeEnc useResources:batchWrite.data()
+                                    count:batchWrite.size()
+                                    usage:(MTLResourceUsageRead | MTLResourceUsageWrite)];
+        }
+        if (!batchRead.empty()) {
+            [ctx->computeEnc useResources:batchRead.data()
+                                    count:batchRead.size()
+                                    usage:MTLResourceUsageRead];
+        }
+    } else if (ctx->renderEnc) {
+        if (!batchWrite.empty()) {
+            [ctx->renderEnc useResources:batchWrite.data()
+                                   count:batchWrite.size()
+                                   usage:(MTLResourceUsageRead | MTLResourceUsageWrite)
+                                  stages:renderStages];
+        }
+        if (!batchRead.empty()) {
+            [ctx->renderEnc useResources:batchRead.data()
+                                   count:batchRead.size()
+                                   usage:MTLResourceUsageRead
+                                  stages:renderStages];
+        }
+    }
+}
+
+static id<MTLRenderPipelineState> GetOrCreateInPassClearColorPipelineLocked(
+    rbx_metal::DeviceContext *ctx,
+    MTLPixelFormat colorFmt,
+    MTLPixelFormat depthFmt,
+    MTLPixelFormat stencilFmt,
+    NSUInteger sampleCount,
+    id<MTLFunction> fragFn,
+    uint32_t fmtKind,
+    uint32_t mask4) {
+    uint64_t psoKey = (static_cast<uint64_t>(colorFmt) << 36) |
+                      (static_cast<uint64_t>(depthFmt) << 24) |
+                      (static_cast<uint64_t>(stencilFmt) << 12) |
+                      (static_cast<uint64_t>(sampleCount) << 8) |
+                      (static_cast<uint64_t>(fmtKind) << 4) |
+                      static_cast<uint64_t>(mask4);
+    auto pit = ctx->inPassClearColorPipelines.find(psoKey);
+    if (pit != ctx->inPassClearColorPipelines.end()) {
+        return pit->second;
+    }
+    MTLRenderPipelineDescriptor *rpDesc = [[MTLRenderPipelineDescriptor alloc] init];
+    rpDesc.vertexFunction = ctx->clearVertFn;
+    rpDesc.fragmentFunction = fragFn;
+    rpDesc.rasterSampleCount = sampleCount;
+    rpDesc.colorAttachments[0].pixelFormat = colorFmt;
+    rpDesc.colorAttachments[0].blendingEnabled = NO;
+    MTLColorWriteMask mtlMask = MTLColorWriteMaskNone;
+    if (mask4 & 1u) mtlMask |= MTLColorWriteMaskRed;
+    if (mask4 & 2u) mtlMask |= MTLColorWriteMaskGreen;
+    if (mask4 & 4u) mtlMask |= MTLColorWriteMaskBlue;
+    if (mask4 & 8u) mtlMask |= MTLColorWriteMaskAlpha;
+    rpDesc.colorAttachments[0].writeMask = mtlMask;
+    rpDesc.depthAttachmentPixelFormat = depthFmt;
+    rpDesc.stencilAttachmentPixelFormat = stencilFmt;
+    NSError *err = nil;
+    id<MTLRenderPipelineState> pso = nil;
+    @try {
+        pso = [ctx->device newRenderPipelineStateWithDescriptor:rpDesc error:&err];
+    } @catch (NSException *) {
+        pso = nil;
+    }
+    if (pso) {
+        ctx->inPassClearColorPipelines.emplace(psoKey, pso);
+    }
+    return pso;
+}
+
+static id<MTLRenderPipelineState> GetOrCreateInPassClearDepthPipelineLocked(
+    rbx_metal::DeviceContext *ctx,
+    MTLPixelFormat colorFmt,
+    MTLPixelFormat depthFmt,
+    MTLPixelFormat stencilFmt,
+    NSUInteger sampleCount) {
+    uint64_t psoKey = (static_cast<uint64_t>(colorFmt) << 36) |
+                      (static_cast<uint64_t>(depthFmt) << 24) |
+                      (static_cast<uint64_t>(stencilFmt) << 12) |
+                      static_cast<uint64_t>(sampleCount);
+    auto pit = ctx->inPassClearDepthPipelines.find(psoKey);
+    if (pit != ctx->inPassClearDepthPipelines.end()) {
+        return pit->second;
+    }
+    MTLRenderPipelineDescriptor *rpDesc = [[MTLRenderPipelineDescriptor alloc] init];
+    rpDesc.vertexFunction = ctx->clearDepthVertFn;
+    rpDesc.fragmentFunction = nil;
+    rpDesc.rasterSampleCount = sampleCount;
+    rpDesc.colorAttachments[0].pixelFormat = colorFmt;
+    if (colorFmt != MTLPixelFormatInvalid) {
+        rpDesc.colorAttachments[0].writeMask = MTLColorWriteMaskNone;
+    }
+    rpDesc.depthAttachmentPixelFormat = depthFmt;
+    rpDesc.stencilAttachmentPixelFormat = stencilFmt;
+    NSError *err = nil;
+    id<MTLRenderPipelineState> pso = nil;
+    @try {
+        pso = [ctx->device newRenderPipelineStateWithDescriptor:rpDesc error:&err];
+    } @catch (NSException *) {
+        pso = nil;
+    }
+    if (pso) {
+        ctx->inPassClearDepthPipelines.emplace(psoKey, pso);
+    }
+    return pso;
+}
+
+static void RestoreDynamicRenderStateLocked(rbx_metal::DeviceContext *ctx) {
+    if (!ctx || !ctx->renderEnc) return;
+    if (ctx->boundRenderPso) {
+        [ctx->renderEnc setRenderPipelineState:ctx->boundRenderPso];
+    }
+    if (ctx->lastBoundDsState) {
+        [ctx->renderEnc setDepthStencilState:ctx->lastBoundDsState];
+    } else {
+        id<MTLDepthStencilState> defDs = rbx_metal::GetOrCreateDepthStencilStateLocked(ctx, false, MTLCompareFunctionAlways);
+        if (defDs) {
+            [ctx->renderEnc setDepthStencilState:defDs];
+        }
+    }
+    if (ctx->lastFrontStencilRef == ctx->lastBackStencilRef) {
+        [ctx->renderEnc setStencilReferenceValue:ctx->lastFrontStencilRef];
+    } else {
+        [ctx->renderEnc setStencilFrontReferenceValue:ctx->lastFrontStencilRef backReferenceValue:ctx->lastBackStencilRef];
+    }
+    [ctx->renderEnc setCullMode:ctx->lastCullMode];
+    [ctx->renderEnc setFrontFacingWinding:ctx->lastFrontWinding];
+    [ctx->renderEnc setDepthClipMode:ctx->lastDepthClipMode];
+    [ctx->renderEnc setTriangleFillMode:ctx->lastFillMode];
+    [ctx->renderEnc setDepthBias:ctx->lastBiasUnits slopeScale:ctx->lastBiasSlope clamp:ctx->lastBiasClamp];
+    if (ctx->lastViewportCount == 1u) {
+        [ctx->renderEnc setViewport:ctx->lastViewports[0]];
+    } else if (ctx->lastViewportCount > 1u) {
+        [ctx->renderEnc setViewports:ctx->lastViewports count:ctx->lastViewportCount];
+    } else {
+        MTLViewport fullVp{0.0, 0.0, static_cast<double>(ctx->activeRenderWidth), static_cast<double>(ctx->activeRenderHeight), 0.0, 1.0};
+        [ctx->renderEnc setViewport:fullVp];
+    }
+    if (ctx->lastScissorCount == 1u) {
+        [ctx->renderEnc setScissorRect:ctx->lastScissors[0]];
+    } else if (ctx->lastScissorCount > 1u) {
+        [ctx->renderEnc setScissorRects:ctx->lastScissors count:ctx->lastScissorCount];
+    } else {
+        MTLScissorRect fullSc{0u, 0u, ctx->activeRenderWidth, ctx->activeRenderHeight};
+        [ctx->renderEnc setScissorRect:fullSc];
+    }
+}
+
 } // namespace
 
 extern "C" {
@@ -1068,8 +1305,14 @@ rbx_metal_status_t rbx_metal_cmd_begin_render_pass(
         };
         MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
         MTLPixelFormat rpColorFormats[8]{};
+        uint64_t rpColorHandles[8]{};
+        uint32_t rpColorSlices[8]{};
+        uint32_t rpColorMips[8]{};
+        uint32_t rpColorActiveCount = 0u;
         MTLPixelFormat rpDepthFormat = MTLPixelFormatInvalid;
         MTLPixelFormat rpStencilFormat = MTLPixelFormatInvalid;
+        uint64_t rpDepthHandle = 0u; uint32_t rpDepthSlice = 0u; uint32_t rpDepthMip = 0u;
+        uint64_t rpStencilHandle = 0u; uint32_t rpStencilSlice = 0u; uint32_t rpStencilMip = 0u;
         uint32_t colorCount = std::min(pass_desc->color_count, 8u);
         for (uint32_t i = 0; i < colorCount; ++i) {
             const auto &c = pass_desc->colors[i];
@@ -1133,6 +1376,10 @@ rbx_metal_status_t rbx_metal_cmd_begin_render_pass(
                     std::isfinite(c.clear_a) ? c.clear_a : 1.0);
             }
             rpColorFormats[i] = [cTex pixelFormat];
+            rpColorHandles[i] = c.texture;
+            rpColorSlices[i] = c.slice;
+            rpColorMips[i] = c.mip_level;
+            rpColorActiveCount++;
             hasAnyAttachment = true;
             if (c.slice != 0u) anyNonZeroSlice = true;
             accumRtDim(cTex, c.mip_level);
@@ -1169,6 +1416,9 @@ rbx_metal_status_t rbx_metal_cmd_begin_render_pass(
                     rp.depthAttachment.clearDepth =
                         std::isfinite(pass_desc->clear_depth) ? std::clamp(pass_desc->clear_depth, 0.0, 1.0) : 1.0;
                     rpDepthFormat = [dTex pixelFormat];
+                    rpDepthHandle = pass_desc->depth_texture;
+                    rpDepthSlice = pass_desc->depth_slice;
+                    rpDepthMip = pass_desc->depth_mip;
                     hasAnyAttachment = true;
                     if (pass_desc->depth_slice != 0u) anyNonZeroSlice = true;
                     accumRtDim(dTex, pass_desc->depth_mip);
@@ -1206,6 +1456,9 @@ rbx_metal_status_t rbx_metal_cmd_begin_render_pass(
                     rp.stencilAttachment.storeAction = memoryless ? MTLStoreActionDontCare : ToMetalStoreAction(pass_desc->stencil_store_action);
                     rp.stencilAttachment.clearStencil = pass_desc->clear_stencil;
                     rpStencilFormat = [sTex pixelFormat];
+                    rpStencilHandle = pass_desc->stencil_texture;
+                    rpStencilSlice = pass_desc->stencil_slice;
+                    rpStencilMip = pass_desc->stencil_mip;
                     hasAnyAttachment = true;
                     if (pass_desc->stencil_slice != 0u) anyNonZeroSlice = true;
                     accumRtDim(sTex, pass_desc->stencil_mip);
@@ -1245,10 +1498,32 @@ rbx_metal_status_t rbx_metal_cmd_begin_render_pass(
         ctx->activeRenderHeight = std::max(1u, rtH);
         for (uint32_t i = 0u; i < 8u; ++i) {
             ctx->activeColorFormats[i] = rpColorFormats[i];
+            ctx->activeColorHandles[i] = rpColorHandles[i];
+            ctx->activeColorSlices[i] = rpColorSlices[i];
+            ctx->activeColorMips[i] = rpColorMips[i];
         }
+        ctx->activeColorCount = rpColorActiveCount;
         ctx->activeDepthFormat = rpDepthFormat;
         ctx->activeStencilFormat = rpStencilFormat;
+        ctx->activeDepthHandle = rpDepthHandle;
+        ctx->activeDepthSlice = rpDepthSlice;
+        ctx->activeDepthMip = rpDepthMip;
+        ctx->activeStencilHandle = rpStencilHandle;
+        ctx->activeStencilSlice = rpStencilSlice;
+        ctx->activeStencilMip = rpStencilMip;
         ctx->activeSampleCount = static_cast<uint32_t>(passSampleCount > 0u ? passSampleCount : 1u);
+        ctx->lastBoundDsState = nil;
+        ctx->lastFrontStencilRef = 0u;
+        ctx->lastBackStencilRef = 0u;
+        ctx->lastCullMode = MTLCullModeNone;
+        ctx->lastFrontWinding = MTLWindingClockwise;
+        ctx->lastDepthClipMode = MTLDepthClipModeClip;
+        ctx->lastFillMode = MTLTriangleFillModeFill;
+        ctx->lastBiasUnits = 0.0f;
+        ctx->lastBiasSlope = 0.0f;
+        ctx->lastBiasClamp = 0.0f;
+        ctx->lastViewportCount = 0u;
+        ctx->lastScissorCount = 0u;
         ctx->boundRenderReqVertMask = 0u;
         ctx->boundRenderReqFragMask = 0u;
         ctx->boundVertexBufMask = 0u;
@@ -1359,6 +1634,73 @@ rbx_metal_status_t rbx_metal_cmd_clear_color_rect(
         if (!ctx->clearVertFn || !fragFn) return RBX_METAL_ERR_INTERNAL;
 
         uint32_t fmtKind = (fragFn == ctx->clearFragSintFn) ? 2u : ((fragFn == ctx->clearFragUintFn) ? 1u : 0u);
+
+        struct ClearUniforms {
+            float rect01[4];
+            float color[4];
+        } uniforms{};
+        auto finiteOrZero = [](float v) -> float { return std::isfinite(v) ? v : 0.0f; };
+        uniforms.rect01[0] = static_cast<float>(x) / static_cast<float>(rtW);
+        uniforms.rect01[1] = static_cast<float>(y) / static_cast<float>(rtH);
+        uniforms.rect01[2] = static_cast<float>(x + cw) / static_cast<float>(rtW);
+        uniforms.rect01[3] = static_cast<float>(y + ch) / static_cast<float>(rtH);
+        if (rbx_metal::IsIntegerPixelFormat(it->second.pixelFormat)) {
+            std::memcpy(&uniforms.color[0], &r, sizeof(float));
+            std::memcpy(&uniforms.color[1], &g, sizeof(float));
+            std::memcpy(&uniforms.color[2], &b, sizeof(float));
+            std::memcpy(&uniforms.color[3], &a, sizeof(float));
+        } else {
+            uniforms.color[0] = finiteOrZero(r);
+            uniforms.color[1] = finiteOrZero(g);
+            uniforms.color[2] = finiteOrZero(b);
+            uniforms.color[3] = finiteOrZero(a);
+        }
+
+        // TBDR fast path: keep the active render pass open when clearing the currently bound single color attachment
+        if (ctx->renderEnc != nil &&
+            ctx->activeColorCount == 1u &&
+            ctx->activeColorHandles[0] == texture &&
+            ctx->activeColorSlices[0] == slice &&
+            ctx->activeColorMips[0] == 0u &&
+            rtW == ctx->activeRenderWidth &&
+            rtH == ctx->activeRenderHeight &&
+            ctx->activeSampleCount == sampleCount &&
+            (ctx->boundVertexBufMask & (1u << 30)) == 0u &&
+            (ctx->boundFragmentBufMask & (1u << 30)) == 0u) {
+            id<MTLRenderPipelineState> inPassPso = GetOrCreateInPassClearColorPipelineLocked(
+                ctx,
+                mtlFmt,
+                ctx->activeDepthFormat,
+                ctx->activeStencilFormat,
+                sampleCount,
+                fragFn,
+                fmtKind,
+                mask4);
+            id<MTLDepthStencilState> noDepthDs = rbx_metal::GetOrCreateDepthStencilStateLocked(
+                ctx, false, MTLCompareFunctionAlways);
+            if (inPassPso && noDepthDs) {
+                id<MTLRenderCommandEncoder> enc = ctx->renderEnc;
+                MTLViewport vp{0.0, 0.0, static_cast<double>(rtW), static_cast<double>(rtH), 0.0, 1.0};
+                MTLScissorRect sc{x, y, cw, ch};
+                [enc setViewport:vp];
+                [enc setScissorRect:sc];
+                [enc setCullMode:MTLCullModeNone];
+                [enc setTriangleFillMode:MTLTriangleFillModeFill];
+                [enc setDepthClipMode:MTLDepthClipModeClip];
+                [enc setDepthBias:0.0f slopeScale:0.0f clamp:0.0f];
+                [enc setDepthStencilState:noDepthDs];
+                [enc setRenderPipelineState:inPassPso];
+                [enc setVertexBytes:&uniforms length:sizeof(uniforms) atIndex:30];
+                [enc setFragmentBytes:&uniforms length:sizeof(uniforms) atIndex:30];
+                [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+                RestoreDynamicRenderStateLocked(ctx);
+                it->second.lastActiveCmdTag = ctx->activeCmdTag;
+                it->second.lastUsedCmdSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
+                rbx_metal::MarkTextureUsedInActiveCmdLocked(ctx, dstTex);
+                return RBX_METAL_OK;
+            }
+        }
+
         uint64_t psoKey = (static_cast<uint64_t>(mtlFmt) << 20) |
                           (static_cast<uint64_t>(sampleCount) << 8) |
                           (static_cast<uint64_t>(fmtKind) << 4) |
@@ -1411,34 +1753,13 @@ rbx_metal_status_t rbx_metal_cmd_clear_color_rect(
         id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:rp];
         if (!enc) return RBX_METAL_ERR_INTERNAL;
 
-        struct ClearUniforms {
-            float rect01[4];
-            float color[4];
-        } uniforms{};
-        auto finiteOrZero = [](float v) -> float { return std::isfinite(v) ? v : 0.0f; };
-        uniforms.rect01[0] = static_cast<float>(x) / static_cast<float>(rtW);
-        uniforms.rect01[1] = static_cast<float>(y) / static_cast<float>(rtH);
-        uniforms.rect01[2] = static_cast<float>(x + cw) / static_cast<float>(rtW);
-        uniforms.rect01[3] = static_cast<float>(y + ch) / static_cast<float>(rtH);
-        if (rbx_metal::IsIntegerPixelFormat(it->second.pixelFormat)) {
-            std::memcpy(&uniforms.color[0], &r, sizeof(float));
-            std::memcpy(&uniforms.color[1], &g, sizeof(float));
-            std::memcpy(&uniforms.color[2], &b, sizeof(float));
-            std::memcpy(&uniforms.color[3], &a, sizeof(float));
-        } else {
-            uniforms.color[0] = finiteOrZero(r);
-            uniforms.color[1] = finiteOrZero(g);
-            uniforms.color[2] = finiteOrZero(b);
-            uniforms.color[3] = finiteOrZero(a);
-        }
-
         MTLViewport vp{0.0, 0.0, static_cast<double>(rtW), static_cast<double>(rtH), 0.0, 1.0};
         MTLScissorRect sc{x, y, cw, ch};
         [enc setViewport:vp];
         [enc setScissorRect:sc];
         [enc setRenderPipelineState:pso];
-        [enc setVertexBytes:&uniforms length:sizeof(uniforms) atIndex:0];
-        [enc setFragmentBytes:&uniforms length:sizeof(uniforms) atIndex:0];
+        [enc setVertexBytes:&uniforms length:sizeof(uniforms) atIndex:30];
+        [enc setFragmentBytes:&uniforms length:sizeof(uniforms) atIndex:30];
         [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
         [enc endEncoding];
         it->second.lastActiveCmdTag = ctx->activeCmdTag;
@@ -1511,30 +1832,6 @@ rbx_metal_status_t rbx_metal_cmd_clear_depth_stencil_rect(
         MTLPixelFormat sFmt = hasStencil ? mtlFmt : MTLPixelFormatInvalid;
         NSUInteger sampleCount = std::max<NSUInteger>(1u, [dTex sampleCount]);
 
-        uint64_t psoKey = (static_cast<uint64_t>(dFmt) << 24) |
-                          (static_cast<uint64_t>(sFmt) << 12) |
-                          static_cast<uint64_t>(sampleCount);
-        id<MTLRenderPipelineState> pso = nil;
-        auto pit = ctx->clearDepthPipelines.find(psoKey);
-        if (pit != ctx->clearDepthPipelines.end()) {
-            pso = pit->second;
-        } else {
-            MTLRenderPipelineDescriptor *rpDesc = [[MTLRenderPipelineDescriptor alloc] init];
-            rpDesc.vertexFunction = ctx->clearDepthVertFn;
-            rpDesc.fragmentFunction = nil;
-            rpDesc.depthAttachmentPixelFormat = dFmt;
-            rpDesc.stencilAttachmentPixelFormat = sFmt;
-            rpDesc.rasterSampleCount = sampleCount;
-            NSError *err = nil;
-            @try {
-                pso = [ctx->device newRenderPipelineStateWithDescriptor:rpDesc error:&err];
-            } @catch (NSException *) {
-                pso = nil;
-            }
-            if (!pso) return RBX_METAL_ERR_PIPELINE;
-            ctx->clearDepthPipelines.emplace(psoKey, pso);
-        }
-
         id<MTLDepthStencilState> dsState = nil;
         if (!doStencil) {
             dsState = rbx_metal::GetOrCreateDepthStencilStateLocked(ctx, doDepth, MTLCompareFunctionAlways);
@@ -1566,6 +1863,76 @@ rbx_metal_status_t rbx_metal_cmd_clear_depth_stencil_rect(
         }
         if (!dsState) return RBX_METAL_ERR_INTERNAL;
 
+        struct ClearUniforms {
+            float rect01[4];
+            float color[4];
+        } uniforms{};
+        uniforms.rect01[0] = static_cast<float>(x) / static_cast<float>(rtW);
+        uniforms.rect01[1] = static_cast<float>(y) / static_cast<float>(rtH);
+        uniforms.rect01[2] = static_cast<float>(x + cw) / static_cast<float>(rtW);
+        uniforms.rect01[3] = static_cast<float>(y + ch) / static_cast<float>(rtH);
+        uniforms.color[0] = std::isfinite(depth) ? std::clamp(depth, 0.0f, 1.0f) : 1.0f;
+
+        bool matchActiveDepth = !doDepth || (ctx->activeDepthHandle == texture && ctx->activeDepthSlice == slice && ctx->activeDepthMip == 0u);
+        bool matchActiveStencil = !doStencil || (ctx->activeStencilHandle == texture && ctx->activeStencilSlice == slice && ctx->activeStencilMip == 0u);
+        if (ctx->renderEnc != nil &&
+            ctx->activeColorCount <= 1u &&
+            matchActiveDepth &&
+            matchActiveStencil &&
+            rtW == ctx->activeRenderWidth &&
+            rtH == ctx->activeRenderHeight &&
+            ctx->activeSampleCount == sampleCount &&
+            (ctx->boundVertexBufMask & (1u << 30)) == 0u) {
+            MTLPixelFormat activeColor0 = (ctx->activeColorCount == 1u) ? ctx->activeColorFormats[0] : MTLPixelFormatInvalid;
+            id<MTLRenderPipelineState> inPassPso = GetOrCreateInPassClearDepthPipelineLocked(
+                ctx, activeColor0, ctx->activeDepthFormat, ctx->activeStencilFormat, sampleCount);
+            if (inPassPso) {
+                id<MTLRenderCommandEncoder> enc = ctx->renderEnc;
+                MTLViewport vp{0.0, 0.0, static_cast<double>(rtW), static_cast<double>(rtH), 0.0, 1.0};
+                MTLScissorRect sc{x, y, cw, ch};
+                [enc setViewport:vp];
+                [enc setScissorRect:sc];
+                [enc setCullMode:MTLCullModeNone];
+                [enc setTriangleFillMode:MTLTriangleFillModeFill];
+                [enc setDepthClipMode:MTLDepthClipModeClip];
+                [enc setDepthBias:0.0f slopeScale:0.0f clamp:0.0f];
+                [enc setRenderPipelineState:inPassPso];
+                [enc setDepthStencilState:dsState];
+                [enc setStencilReferenceValue:(stencil_value & 0xFFu)];
+                [enc setVertexBytes:&uniforms length:sizeof(uniforms) atIndex:30];
+                [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+                RestoreDynamicRenderStateLocked(ctx);
+                it->second.lastActiveCmdTag = ctx->activeCmdTag;
+                it->second.lastUsedCmdSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
+                rbx_metal::MarkTextureUsedInActiveCmdLocked(ctx, dTex);
+                return RBX_METAL_OK;
+            }
+        }
+
+        uint64_t psoKey = (static_cast<uint64_t>(dFmt) << 24) |
+                          (static_cast<uint64_t>(sFmt) << 12) |
+                          static_cast<uint64_t>(sampleCount);
+        id<MTLRenderPipelineState> pso = nil;
+        auto pit = ctx->clearDepthPipelines.find(psoKey);
+        if (pit != ctx->clearDepthPipelines.end()) {
+            pso = pit->second;
+        } else {
+            MTLRenderPipelineDescriptor *rpDesc = [[MTLRenderPipelineDescriptor alloc] init];
+            rpDesc.vertexFunction = ctx->clearDepthVertFn;
+            rpDesc.fragmentFunction = nil;
+            rpDesc.depthAttachmentPixelFormat = dFmt;
+            rpDesc.stencilAttachmentPixelFormat = sFmt;
+            rpDesc.rasterSampleCount = sampleCount;
+            NSError *err = nil;
+            @try {
+                pso = [ctx->device newRenderPipelineStateWithDescriptor:rpDesc error:&err];
+            } @catch (NSException *) {
+                pso = nil;
+            }
+            if (!pso) return RBX_METAL_ERR_PIPELINE;
+            ctx->clearDepthPipelines.emplace(psoKey, pso);
+        }
+
         rbx_metal::EndActiveEncodersLocked(ctx);
         id<MTLCommandBuffer> cmd = rbx_metal::EnsureCommandBufferLocked(ctx);
         if (!cmd) return RBX_METAL_ERR_INTERNAL;
@@ -1589,16 +1956,6 @@ rbx_metal_status_t rbx_metal_cmd_clear_depth_stencil_rect(
         id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:rp];
         if (!enc) return RBX_METAL_ERR_INTERNAL;
 
-        struct ClearUniforms {
-            float rect01[4];
-            float color[4];
-        } uniforms{};
-        uniforms.rect01[0] = static_cast<float>(x) / static_cast<float>(rtW);
-        uniforms.rect01[1] = static_cast<float>(y) / static_cast<float>(rtH);
-        uniforms.rect01[2] = static_cast<float>(x + cw) / static_cast<float>(rtW);
-        uniforms.rect01[3] = static_cast<float>(y + ch) / static_cast<float>(rtH);
-        uniforms.color[0] = std::isfinite(depth) ? std::clamp(depth, 0.0f, 1.0f) : 1.0f;
-
         MTLViewport vp{0.0, 0.0, static_cast<double>(rtW), static_cast<double>(rtH), 0.0, 1.0};
         MTLScissorRect sc{x, y, cw, ch};
         [enc setViewport:vp];
@@ -1606,7 +1963,7 @@ rbx_metal_status_t rbx_metal_cmd_clear_depth_stencil_rect(
         [enc setRenderPipelineState:pso];
         [enc setDepthStencilState:dsState];
         [enc setStencilReferenceValue:(stencil_value & 0xFFu)];
-        [enc setVertexBytes:&uniforms length:sizeof(uniforms) atIndex:0];
+        [enc setVertexBytes:&uniforms length:sizeof(uniforms) atIndex:30];
         [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
         [enc endEncoding];
         it->second.lastActiveCmdTag = ctx->activeCmdTag;
@@ -1732,7 +2089,10 @@ rbx_metal_status_t rbx_metal_cmd_set_depth_stencil_state(
     }
     if (ds) {
         [ctx->renderEnc setDepthStencilState:ds];
+        ctx->lastBoundDsState = ds;
     }
+    ctx->lastFrontStencilRef = front_stencil_ref;
+    ctx->lastBackStencilRef = back_stencil_ref;
     if (front_stencil_ref == back_stencil_ref) {
         [ctx->renderEnc setStencilReferenceValue:front_stencil_ref];
     } else {
@@ -1758,13 +2118,26 @@ rbx_metal_status_t rbx_metal_cmd_set_rasterizer_state(
     MTLCullMode mc = MTLCullModeNone;
     if (cull_mode == 1u) mc = MTLCullModeFront;
     else if (cull_mode == 2u) mc = MTLCullModeBack;
+    MTLWinding winding = (front_face == 0u ? MTLWindingClockwise : MTLWindingCounterClockwise);
+    MTLDepthClipMode clipMode = (depth_clip_mode != 0u ? MTLDepthClipModeClamp : MTLDepthClipModeClip);
+    MTLTriangleFillMode fmode = (fill_mode != 0u ? MTLTriangleFillModeLines : MTLTriangleFillModeFill);
+    float bUnits = std::isfinite(bias_units) ? bias_units : 0.0f;
+    float bSlope = std::isfinite(bias_slope) ? bias_slope : 0.0f;
+    float bClamp = std::isfinite(bias_clamp) ? bias_clamp : 0.0f;
+
+    ctx->lastCullMode = mc;
+    ctx->lastFrontWinding = winding;
+    ctx->lastDepthClipMode = clipMode;
+    ctx->lastFillMode = fmode;
+    ctx->lastBiasUnits = bUnits;
+    ctx->lastBiasSlope = bSlope;
+    ctx->lastBiasClamp = bClamp;
+
     [ctx->renderEnc setCullMode:mc];
-    [ctx->renderEnc setFrontFacingWinding:(front_face == 0u ? MTLWindingClockwise : MTLWindingCounterClockwise)];
-    [ctx->renderEnc setDepthClipMode:(depth_clip_mode != 0u ? MTLDepthClipModeClamp : MTLDepthClipModeClip)];
-    [ctx->renderEnc setTriangleFillMode:(fill_mode != 0u ? MTLTriangleFillModeLines : MTLTriangleFillModeFill)];
-    [ctx->renderEnc setDepthBias:(std::isfinite(bias_units) ? bias_units : 0.0f)
-                     slopeScale:(std::isfinite(bias_slope) ? bias_slope : 0.0f)
-                          clamp:(std::isfinite(bias_clamp) ? bias_clamp : 0.0f)];
+    [ctx->renderEnc setFrontFacingWinding:winding];
+    [ctx->renderEnc setDepthClipMode:clipMode];
+    [ctx->renderEnc setTriangleFillMode:fmode];
+    [ctx->renderEnc setDepthBias:bUnits slopeScale:bSlope clamp:bClamp];
     return RBX_METAL_OK;
 }
 
@@ -1808,7 +2181,9 @@ rbx_metal_status_t rbx_metal_cmd_set_viewports(
         double zn = static_cast<double>(std::clamp(finiteOr(viewports[i].znear, 0.0f), 0.0f, 1.0f));
         double zf = static_cast<double>(std::clamp(finiteOr(viewports[i].zfar, 1.0f), 0.0f, 1.0f));
         vps[i] = MTLViewport{vx, vy, vw, vh, zn, zf};
+        ctx->lastViewports[i] = vps[i];
     }
+    ctx->lastViewportCount = n;
     if (n == 1u) {
         [ctx->renderEnc setViewport:vps[0]];
     } else {
@@ -1848,7 +2223,9 @@ rbx_metal_status_t rbx_metal_cmd_set_scissors(
             sh = std::min(sh, rtH - sy);
         }
         srs[i] = MTLScissorRect{sx, sy, sw, sh};
+        ctx->lastScissors[i] = srs[i];
     }
+    ctx->lastScissorCount = n;
     if (n == 1u) {
         [ctx->renderEnc setScissorRect:srs[0]];
     } else {
@@ -1965,15 +2342,16 @@ rbx_metal_status_t rbx_metal_cmd_bind_sampler(
     return RBX_METAL_OK;
 }
 
-rbx_metal_status_t rbx_metal_cmd_bind_resource_array(
-    rbx_metal_device_t device,
+static rbx_metal_status_t BindResourceArrayBatchLocked(
+    rbx_metal::DeviceContext *ctx,
     uint32_t stage,
     uint32_t buffer_slot,
-    rbx_metal_resource_array_t array) {
-    rbx_metal::DeviceContext *ctx = rbx_metal::FromHandle(device);
-    if (!ctx) return RBX_METAL_ERR_NO_DEVICE;
-    std::lock_guard<std::mutex> lock(ctx->mutex);
-    if (buffer_slot > 30u) return RBX_METAL_ERR_INVALID_ARG;
+    rbx_metal_resource_array_t array,
+    rbx_metal_shader_t shaderHandleOverride,
+    bool deferUseResources,
+    std::vector<id<MTLResource>> &outRead,
+    std::vector<id<MTLResource>> &outWrite) {
+    if (!ctx || buffer_slot > 30u) return RBX_METAL_ERR_INVALID_ARG;
 
     if (array == 0u) {
         if (stage == RBX_METAL_STAGE_COMPUTE) {
@@ -2001,17 +2379,18 @@ rbx_metal_status_t rbx_metal_cmd_bind_resource_array(
 
     uint8_t wantKind = 0u;
     uint32_t wantSampOff = 0u;
-    if (stage <= RBX_METAL_STAGE_COMPUTE) {
-        const auto &sa = ctx->activeStageArgs[stage];
-        if (sa.shaderHandle != 0u) {
-            auto sit = ctx->shaders.find(sa.shaderHandle);
-            if (sit != ctx->shaders.end()) {
-                for (uint32_t s = 4u; s < 8u; ++s) {
-                    if (sit->second.setArgBufSlot[s] == buffer_slot) {
-                        wantKind = sit->second.extraSetKind[s - 4u];
-                        wantSampOff = sit->second.extraSetSamplerOffset[s - 4u];
-                        break;
-                    }
+    rbx_metal_shader_t activeSh = shaderHandleOverride;
+    if (activeSh == 0u && stage <= RBX_METAL_STAGE_COMPUTE) {
+        activeSh = ctx->activeStageArgs[stage].shaderHandle;
+    }
+    if (activeSh != 0u) {
+        auto sit = ctx->shaders.find(activeSh);
+        if (sit != ctx->shaders.end()) {
+            for (uint32_t s = 4u; s < 8u; ++s) {
+                if (sit->second.setArgBufSlot[s] == buffer_slot) {
+                    wantKind = sit->second.extraSetKind[s - 4u];
+                    wantSampOff = sit->second.extraSetSamplerOffset[s - 4u];
+                    break;
                 }
             }
         }
@@ -2043,17 +2422,29 @@ rbx_metal_status_t rbx_metal_cmd_bind_resource_array(
         return RBX_METAL_ERR_INVALID_ARG;
     }
 
+    uint64_t nextSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
     if (!isSamplerOnlyBind && !rec.fallbackTextureHandles.empty()) {
         for (uint64_t fbHandle : rec.fallbackTextureHandles) {
+            if (fbHandle == 0u) continue;
             auto ft = ctx->textures.find(fbHandle);
             if (ft != ctx->textures.end()) {
                 rbx_metal::SyncTextureBufferIfStaleLocked(ctx, ft->second);
+                ft->second.lastActiveCmdTag = ctx->activeCmdTag;
+                ft->second.lastUsedCmdSeq = nextSeq;
+                if (ft->second.sourceBufferHandle != 0u) {
+                    auto sbt = ctx->buffers.find(ft->second.sourceBufferHandle);
+                    if (sbt != ctx->buffers.end()) {
+                        sbt->second.lastActiveCmdTag = ctx->activeCmdTag;
+                        sbt->second.lastUsedCmdSeq = nextSeq;
+                    }
+                }
             }
         }
     }
 
     if (!isSamplerOnlyBind && rec.trackedDirty) {
         rec.trackedResources.clear();
+        rec.trackedTextureHandles.clear();
         uint32_t scanEnd = std::min<uint32_t>(rec.maxPopulatedSlotEnd, static_cast<uint32_t>(rec.slotResources.size()));
         std::unordered_set<const void *> seen;
         seen.reserve(scanEnd);
@@ -2063,6 +2454,8 @@ rbx_metal_status_t rbx_metal_cmd_bind_resource_array(
             const void *k = (__bridge const void *)r;
             if (seen.insert(k).second) {
                 rec.trackedResources.push_back(r);
+                uint64_t th = (idx < rec.slotTextureHandles.size()) ? rec.slotTextureHandles[idx] : 0ull;
+                rec.trackedTextureHandles.push_back(th);
             }
         }
         rec.trackedDirty = false;
@@ -2072,57 +2465,59 @@ rbx_metal_status_t rbx_metal_cmd_bind_resource_array(
         if (isSamplerOnlyBind || rec.trackedResources.empty()) return;
         uint8_t readBit = isCompute ? (1u << 4) : ((renderStages == MTLRenderStageVertex) ? (1u << 0) : (1u << 2));
         uint8_t writeBit = isCompute ? (1u << 5) : ((renderStages == MTLRenderStageVertex) ? (1u << 1) : (1u << 3));
-        auto &batchWrite = ctx->scratchBatchWrite;
-        auto &batchRead = ctx->scratchBatchRead;
-        batchWrite.clear();
-        batchRead.clear();
-        for (id<MTLResource> r : rec.trackedResources) {
+        if (!deferUseResources) {
+            outWrite.clear();
+            outRead.clear();
+        }
+        size_t nRes = rec.trackedResources.size();
+        for (size_t idx = 0u; idx < nRes; ++idx) {
+            id<MTLResource> r = rec.trackedResources[idx];
             if (!r) continue;
-            const void *k = (__bridge const void *)r;
-            uint8_t &mask = ctx->encoderUsedResMask[k];
             bool canWrite = false;
             if (rec.isImage != 0u && rec.hasTextures != 0u) {
                 id<MTLTexture> tex = (id<MTLTexture>)r;
                 canWrite = (([tex usage] & MTLTextureUsageShaderWrite) != 0);
             }
-            if (canWrite) {
-                if ((mask & writeBit) == 0u) {
-                    batchWrite.push_back(r);
-                    mask |= (readBit | writeBit);
-                    if (rec.hasTextures != 0u) rbx_metal::MarkTextureUsedInActiveCmdLocked(ctx, (id<MTLTexture>)r);
+            uint64_t th = (idx < rec.trackedTextureHandles.size()) ? rec.trackedTextureHandles[idx] : 0ull;
+            auto tit = (th != 0ull) ? ctx->textures.find(th) : ctx->textures.end();
+            if (tit != ctx->textures.end()) {
+                size_t before = canWrite ? outWrite.size() : outRead.size();
+                MarkEpochResUsed(
+                    ctx->encoderUseEpoch,
+                    tit->second.encUseEpoch,
+                    tit->second.encUseMask,
+                    r,
+                    readBit,
+                    writeBit,
+                    canWrite,
+                    outRead,
+                    outWrite);
+                size_t after = canWrite ? outWrite.size() : outRead.size();
+                if (after > before && rec.hasTextures != 0u) {
+                    tit->second.lastActiveCmdTag = ctx->activeCmdTag;
+                    tit->second.lastUsedCmdSeq = nextSeq;
+                    rbx_metal::MarkTextureUsedInActiveCmdLocked(ctx, (id<MTLTexture>)r);
                 }
             } else {
-                if ((mask & (readBit | writeBit)) == 0u) {
-                    batchRead.push_back(r);
-                    mask |= readBit;
-                    if (rec.hasTextures != 0u) rbx_metal::MarkTextureUsedInActiveCmdLocked(ctx, (id<MTLTexture>)r);
+                const void *k = (__bridge const void *)r;
+                uint8_t &mask = ctx->encoderUsedResMask[k];
+                if (canWrite) {
+                    if ((mask & writeBit) == 0u) {
+                        outWrite.push_back(r);
+                        mask |= (readBit | writeBit);
+                        if (rec.hasTextures != 0u) rbx_metal::MarkTextureUsedInActiveCmdLocked(ctx, (id<MTLTexture>)r);
+                    }
+                } else {
+                    if ((mask & (readBit | writeBit)) == 0u) {
+                        outRead.push_back(r);
+                        mask |= readBit;
+                        if (rec.hasTextures != 0u) rbx_metal::MarkTextureUsedInActiveCmdLocked(ctx, (id<MTLTexture>)r);
+                    }
                 }
             }
         }
-        if (isCompute) {
-            if (!batchWrite.empty()) {
-                [ctx->computeEnc useResources:batchWrite.data()
-                                        count:batchWrite.size()
-                                        usage:(MTLResourceUsageRead | MTLResourceUsageWrite)];
-            }
-            if (!batchRead.empty()) {
-                [ctx->computeEnc useResources:batchRead.data()
-                                        count:batchRead.size()
-                                        usage:MTLResourceUsageRead];
-            }
-        } else {
-            if (!batchWrite.empty()) {
-                [ctx->renderEnc useResources:batchWrite.data()
-                                       count:batchWrite.size()
-                                       usage:(MTLResourceUsageRead | MTLResourceUsageWrite)
-                                      stages:renderStages];
-            }
-            if (!batchRead.empty()) {
-                [ctx->renderEnc useResources:batchRead.data()
-                                       count:batchRead.size()
-                                       usage:MTLResourceUsageRead
-                                      stages:renderStages];
-            }
+        if (!deferUseResources) {
+            FlushEncoderUseBatchLocked(ctx, isCompute, renderStages, outRead, outWrite);
         }
     };
 
@@ -2143,6 +2538,25 @@ rbx_metal_status_t rbx_metal_cmd_bind_resource_array(
         flushBindlessUse(false, stages);
     }
     return RBX_METAL_OK;
+}
+
+rbx_metal_status_t rbx_metal_cmd_bind_resource_array(
+    rbx_metal_device_t device,
+    uint32_t stage,
+    uint32_t buffer_slot,
+    rbx_metal_resource_array_t array) {
+    rbx_metal::DeviceContext *ctx = rbx_metal::FromHandle(device);
+    if (!ctx) return RBX_METAL_ERR_NO_DEVICE;
+    std::lock_guard<std::mutex> lock(ctx->mutex);
+    return BindResourceArrayBatchLocked(
+        ctx,
+        stage,
+        buffer_slot,
+        array,
+        0u,
+        false,
+        ctx->scratchBatchRead,
+        ctx->scratchBatchWrite);
 }
 
 rbx_metal_status_t rbx_metal_cmd_bind_vertex_buffer(
@@ -2251,36 +2665,54 @@ rbx_metal_status_t rbx_metal_cmd_begin_stage_args(
             return RBX_METAL_ERR_OOM;
         }
         id<MTLArgumentEncoder> enc = rec.setArgEncoders[s];
-        [enc setArgumentBuffer:buf offset:static_cast<NSUInteger>(off)];
+        if (!rec.setDefaultBytes[s].empty() && rec.setDefaultBytes[s].size() <= len) {
+            std::memcpy(
+                static_cast<uint8_t *>([buf contents]) + off,
+                rec.setDefaultBytes[s].data(),
+                rec.setDefaultBytes[s].size());
+            [enc setArgumentBuffer:buf offset:static_cast<NSUInteger>(off)];
+            uint32_t m = rec.setDefaultDummyBitmask[s];
+            while (m != 0u) {
+                uint32_t b = static_cast<uint32_t>(__builtin_ctz(m));
+                m &= (m - 1u);
+                if (b == 0u) {
+                    if (ctx->zeroBuffer && sa.usedReadRes.size() < 4096u) sa.usedReadRes.push_back(ctx->zeroBuffer);
+                } else {
+                    id<MTLTexture> dt = rbx_metal::GetDummyTextureForType(ctx, b - 1u);
+                    if (dt && sa.usedReadRes.size() < 4096u) sa.usedReadRes.push_back(dt);
+                }
+            }
+        } else {
+            [enc setArgumentBuffer:buf offset:static_cast<NSUInteger>(off)];
+            for (const auto &def : rec.setDefaults[s]) {
+                if (def.kind == 0u) {
+                    if (ctx->zeroBuffer) {
+                        [enc setBuffer:ctx->zeroBuffer offset:0 atIndex:def.argId];
+                        if (sa.usedReadRes.size() < 4096u) {
+                            sa.usedReadRes.push_back(ctx->zeroBuffer);
+                        }
+                    }
+                } else if (def.kind == 1u) {
+                    id<MTLTexture> dt = rbx_metal::GetDummyTextureForType(ctx, def.texType);
+                    if (dt) {
+                        [enc setTexture:dt atIndex:def.argId];
+                        if (sa.usedReadRes.size() < 4096u) {
+                            sa.usedReadRes.push_back(dt);
+                        }
+                    }
+                } else {
+                    if (ctx->dummySampler) {
+                        [enc setSamplerState:ctx->dummySampler atIndex:def.argId];
+                    }
+                }
+            }
+        }
         sa.setBuf[s] = buf;
         sa.setOff[s] = off;
         sa.setSlot[s] = rec.setArgBufSlot[s];
         sa.setBufSizesId[s] = rec.setBufferSizesArgId[s];
         sa.setEnc[s] = enc;
         sa.setUsed[s] = true;
-
-        for (const auto &def : rec.setDefaults[s]) {
-            if (def.kind == 0u) {
-                if (ctx->zeroBuffer) {
-                    [enc setBuffer:ctx->zeroBuffer offset:0 atIndex:def.argId];
-                    if (sa.usedReadRes.size() < 4096u) {
-                        sa.usedReadRes.push_back(ctx->zeroBuffer);
-                    }
-                }
-            } else if (def.kind == 1u) {
-                id<MTLTexture> dt = rbx_metal::GetDummyTextureForType(ctx, def.texType);
-                if (dt) {
-                    [enc setTexture:dt atIndex:def.argId];
-                    if (sa.usedReadRes.size() < 4096u) {
-                        sa.usedReadRes.push_back(dt);
-                    }
-                }
-            } else {
-                if (ctx->dummySampler) {
-                    [enc setSamplerState:ctx->dummySampler atIndex:def.argId];
-                }
-            }
-        }
     }
     return RBX_METAL_OK;
 }
@@ -2622,6 +3054,351 @@ rbx_metal_status_t rbx_metal_cmd_commit_stage_args(
     sa.usedReadRes.clear();
     sa.usedWriteRes.clear();
     sa.pendingBufferSizes.clear();
+    return RBX_METAL_OK;
+}
+
+rbx_metal_status_t rbx_metal_cmd_bind_vertex_buffers_batch(
+    rbx_metal_device_t device,
+    const rbx_metal_vb_bind_t *binds,
+    uint32_t count) {
+    rbx_metal::DeviceContext *ctx = rbx_metal::FromHandle(device);
+    if (!ctx) return RBX_METAL_ERR_NO_DEVICE;
+    if (!binds || count == 0u) return RBX_METAL_OK;
+    std::lock_guard<std::mutex> lock(ctx->mutex);
+    if (!ctx->renderEnc) return RBX_METAL_OK;
+
+    uint32_t n = std::min(count, 32u);
+    if (!ctx->dirtyFallbackTextures.empty()) {
+        for (uint32_t i = 0u; i < n; ++i) {
+            if (binds[i].buffer != 0u) {
+                FlushDirtyFallbackForBufferLocked(ctx, binds[i].buffer);
+            }
+        }
+        if (!ctx->renderEnc) return RBX_METAL_OK;
+    }
+
+    uint64_t nextSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
+    for (uint32_t i = 0u; i < n; ++i) {
+        uint32_t slot = binds[i].slot;
+        if (slot > 30u) continue;
+        id<MTLBuffer> mtlBuf = ctx->zeroBuffer;
+        NSUInteger effOffset = 0u;
+        if (binds[i].buffer != 0u) {
+            auto bit = ctx->buffers.find(binds[i].buffer);
+            if (bit != ctx->buffers.end() && bit->second.buffer && binds[i].offset < bit->second.sizeBytes) {
+                mtlBuf = bit->second.buffer;
+                effOffset = static_cast<NSUInteger>(binds[i].offset);
+                bit->second.lastActiveCmdTag = ctx->activeCmdTag;
+                bit->second.lastUsedCmdSeq = nextSeq;
+            }
+        }
+        [ctx->renderEnc setVertexBuffer:mtlBuf offset:effOffset atIndex:slot];
+        ctx->boundVertexBufMask |= (1u << slot);
+    }
+    return RBX_METAL_OK;
+}
+
+rbx_metal_status_t rbx_metal_cmd_bind_stage_batch(
+    rbx_metal_device_t device,
+    uint32_t stage,
+    rbx_metal_shader_t shader,
+    uint32_t dirty_set_mask,
+    const rbx_metal_stage_arg_item_t *items,
+    uint32_t item_count,
+    const uint32_t *buffer_sizes,
+    uint32_t buffer_size_count,
+    uint32_t *out_render_pass_active) {
+    if (stage > RBX_METAL_STAGE_COMPUTE) return RBX_METAL_ERR_INVALID_ARG;
+    rbx_metal::DeviceContext *ctx = rbx_metal::FromHandle(device);
+    if (!ctx) return RBX_METAL_ERR_NO_DEVICE;
+    std::lock_guard<std::mutex> lock(ctx->mutex);
+
+    bool isCompute = (stage == RBX_METAL_STAGE_COMPUTE);
+    if (out_render_pass_active) {
+        *out_render_pass_active = (ctx->renderEnc != nil) ? 1u : 0u;
+    }
+    if ((isCompute && !ctx->computeEnc) || (!isCompute && !ctx->renderEnc)) {
+        return RBX_METAL_OK;
+    }
+    if (shader == 0u || dirty_set_mask == 0u) {
+        return RBX_METAL_OK;
+    }
+    auto sit = ctx->shaders.find(shader);
+    if (sit == ctx->shaders.end()) return RBX_METAL_ERR_INVALID_ARG;
+    const auto &rec = sit->second;
+
+    if (items && item_count > 0u) {
+        if (!ctx->dirtyFallbackTextures.empty()) {
+            for (uint32_t i = 0u; i < item_count; ++i) {
+                if (items[i].kind == 0u && items[i].handle != 0u) {
+                    FlushDirtyFallbackForBufferLocked(ctx, items[i].handle);
+                }
+            }
+        }
+        for (uint32_t i = 0u; i < item_count; ++i) {
+            if (items[i].kind == 1u && items[i].handle != 0u && items[i].set < 4u &&
+                (dirty_set_mask & (1u << items[i].set)) != 0u) {
+                auto tit = ctx->textures.find(items[i].handle);
+                if (tit != ctx->textures.end() && tit->second.effectiveStorage != RBX_METAL_STORAGE_MEMORYLESS) {
+                    rbx_metal::SyncTextureBufferIfStaleLocked(ctx, tit->second);
+                }
+            }
+        }
+        if ((isCompute && !ctx->computeEnc) || (!isCompute && !ctx->renderEnc)) {
+            if (out_render_pass_active) {
+                *out_render_pass_active = (ctx->renderEnc != nil) ? 1u : 0u;
+            }
+            return RBX_METAL_OK;
+        }
+    }
+
+    auto &batchRead = ctx->scratchBatchRead;
+    auto &batchWrite = ctx->scratchBatchWrite;
+    batchRead.clear();
+    batchWrite.clear();
+
+    uint8_t readBit = isCompute
+        ? (1u << 4)
+        : ((stage == RBX_METAL_STAGE_VERTEX) ? (1u << 0) : (1u << 2));
+    uint8_t writeBit = isCompute
+        ? (1u << 5)
+        : ((stage == RBX_METAL_STAGE_VERTEX) ? (1u << 1) : (1u << 3));
+
+    id<MTLBuffer> setBuf[4]{ nil, nil, nil, nil };
+    uint64_t setOff[4]{ 0u, 0u, 0u, 0u };
+    id<MTLArgumentEncoder> setEnc[4]{ nil, nil, nil, nil };
+    bool setUsed[4]{ false, false, false, false };
+
+    for (uint32_t s = 0u; s < 4u; ++s) {
+        if ((dirty_set_mask & (1u << s)) == 0u ||
+            rec.setArgBufSlot[s] == UINT32_MAX ||
+            !rec.setArgEncoders[s]) {
+            continue;
+        }
+        uint64_t len = std::max<uint64_t>(rec.setArgEncodedLength[s], 64ull);
+        uint64_t align = std::max<uint64_t>(rec.setArgAlignment[s], 256ull);
+        id<MTLBuffer> buf = nil;
+        uint64_t off = 0u;
+        if (!rbx_metal::AllocateArgSpaceLocked(ctx, len, align, &buf, &off)) {
+            return RBX_METAL_ERR_OOM;
+        }
+        id<MTLArgumentEncoder> enc = rec.setArgEncoders[s];
+        if (!rec.setDefaultBytes[s].empty() && rec.setDefaultBytes[s].size() <= len) {
+            std::memcpy(
+                static_cast<uint8_t *>([buf contents]) + off,
+                rec.setDefaultBytes[s].data(),
+                rec.setDefaultBytes[s].size());
+            MarkDummyBitsUsed(ctx, rec.setDefaultDummyBitmask[s], readBit, batchRead);
+            [enc setArgumentBuffer:buf offset:static_cast<NSUInteger>(off)];
+        } else {
+            [enc setArgumentBuffer:buf offset:static_cast<NSUInteger>(off)];
+            for (const auto &def : rec.setDefaults[s]) {
+                if (def.kind == 0u) {
+                    if (ctx->zeroBuffer) {
+                        [enc setBuffer:ctx->zeroBuffer offset:0 atIndex:def.argId];
+                        MarkDummyBitsUsed(ctx, 1u, readBit, batchRead);
+                    }
+                } else if (def.kind == 1u) {
+                    id<MTLTexture> dt = rbx_metal::GetDummyTextureForType(ctx, def.texType);
+                    if (dt) {
+                        [enc setTexture:dt atIndex:def.argId];
+                        uint32_t bitIdx = (def.texType < 10u) ? (1u + static_cast<uint32_t>(def.texType)) : 11u;
+                        MarkDummyBitsUsed(ctx, static_cast<uint16_t>(1u << bitIdx), readBit, batchRead);
+                    }
+                } else if (ctx->dummySampler) {
+                    [enc setSamplerState:ctx->dummySampler atIndex:def.argId];
+                }
+            }
+        }
+        setBuf[s] = buf;
+        setOff[s] = off;
+        setEnc[s] = enc;
+        setUsed[s] = true;
+    }
+
+    uint64_t nextSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
+    if (items && item_count > 0u) {
+        for (uint32_t i = 0u; i < item_count; ++i) {
+            const auto &it = items[i];
+            if (it.kind == 3u) {
+                if (it.set < 12u && (dirty_set_mask & (1u << it.set)) != 0u) {
+                    BindResourceArrayBatchLocked(
+                        ctx,
+                        stage,
+                        it.arg_id,
+                        it.handle,
+                        shader,
+                        true,
+                        batchRead,
+                        batchWrite);
+                }
+                continue;
+            }
+            if (it.set >= 4u || !setUsed[it.set] || !setEnc[it.set]) continue;
+            const auto &kinds = rec.setSlotKind[it.set];
+            if (it.arg_id >= kinds.size()) continue;
+
+            if (it.kind == 0u) {
+                if (kinds[it.arg_id] != 0u) continue;
+                id<MTLBuffer> mtlBuf = ctx->zeroBuffer;
+                NSUInteger effOffset = 0u;
+                bool usedValidBuf = false;
+                if (it.handle != 0u) {
+                    auto bit = ctx->buffers.find(it.handle);
+                    if (bit != ctx->buffers.end() && bit->second.buffer && it.offset < bit->second.sizeBytes) {
+                        mtlBuf = bit->second.buffer;
+                        effOffset = static_cast<NSUInteger>(it.offset);
+                        bit->second.lastActiveCmdTag = ctx->activeCmdTag;
+                        bit->second.lastUsedCmdSeq = nextSeq;
+                        if (it.set == 1u) {
+                            bit->second.writeGeneration++;
+                        }
+                        MarkEpochResUsed(
+                            ctx->encoderUseEpoch,
+                            bit->second.encUseEpoch,
+                            bit->second.encUseMask,
+                            mtlBuf,
+                            readBit,
+                            writeBit,
+                            it.set == 1u,
+                            batchRead,
+                            batchWrite);
+                        usedValidBuf = true;
+                    }
+                }
+                if (!usedValidBuf && mtlBuf) {
+                    MarkDummyBitsUsed(ctx, 1u, readBit, batchRead);
+                }
+                [setEnc[it.set] setBuffer:mtlBuf offset:effOffset atIndex:it.arg_id];
+            } else if (it.kind == 1u) {
+                if (kinds[it.arg_id] != 1u || it.handle == 0u) continue;
+                uint8_t expectedTexType = rec.setSlotTexType[it.set][it.arg_id];
+                auto tit = ctx->textures.find(it.handle);
+                if (tit == ctx->textures.end() || tit->second.effectiveStorage == RBX_METAL_STORAGE_MEMORYLESS) continue;
+
+                id<MTLTexture> mtlTex = (it.set == 3u)
+                    ? tit->second.texture
+                    : (tit->second.sampledTexture ? tit->second.sampledTexture : tit->second.texture);
+                if (it.set == 3u && mtlTex) {
+                    MTLPixelFormat pf = [mtlTex pixelFormat];
+                    if (pf == MTLPixelFormatRGBA8Unorm_sRGB || pf == MTLPixelFormatBGRA8Unorm_sRGB) {
+                        id<MTLTexture> parent = [mtlTex parentTexture];
+                        if (parent &&
+                            ([parent usage] & MTLTextureUsageShaderWrite) != 0 &&
+                            [parent textureType] == [mtlTex textureType] &&
+                            [parent width] == [mtlTex width] &&
+                            [parent height] == [mtlTex height] &&
+                            [parent mipmapLevelCount] == [mtlTex mipmapLevelCount] &&
+                            [parent arrayLength] == [mtlTex arrayLength]) {
+                            mtlTex = parent;
+                        }
+                    }
+                }
+                MTLTextureUsage reqUsage = (it.set == 3u)
+                    ? (MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite)
+                    : MTLTextureUsageShaderRead;
+                MTLTextureType wantType = rbx_metal::ToMetalTextureType(expectedTexType);
+                if (mtlTex && [mtlTex textureType] != wantType) {
+                    id<MTLTexture> retyped = GetOrCreateRetypedViewLocked(tit->second, mtlTex, wantType, expectedTexType, it.set != 3u);
+                    if (retyped) {
+                        mtlTex = retyped;
+                    }
+                }
+                if (mtlTex && ([mtlTex usage] & reqUsage) != 0 && [mtlTex textureType] == wantType) {
+                    [setEnc[it.set] setTexture:mtlTex atIndex:it.arg_id];
+                    bool canWrite = (it.set == 3u && ([mtlTex usage] & MTLTextureUsageShaderWrite) != 0);
+                    if (canWrite && tit->second.isTextureBufferFallback && tit->second.fallbackDirtyWrite == 0u) {
+                        tit->second.fallbackDirtyWrite = 1u;
+                        ctx->dirtyFallbackTextures.push_back(it.handle);
+                    }
+                    MarkEpochResUsed(
+                        ctx->encoderUseEpoch,
+                        tit->second.encUseEpoch,
+                        tit->second.encUseMask,
+                        mtlTex,
+                        readBit,
+                        writeBit,
+                        canWrite,
+                        batchRead,
+                        batchWrite);
+                    tit->second.lastActiveCmdTag = ctx->activeCmdTag;
+                    tit->second.lastUsedCmdSeq = nextSeq;
+                    rbx_metal::MarkTextureUsedInActiveCmdLocked(ctx, mtlTex);
+                }
+            } else if (it.kind == 2u) {
+                if (kinds[it.arg_id] != 2u || it.handle == 0u) continue;
+                auto smpit = ctx->samplers.find(it.handle);
+                if (smpit != ctx->samplers.end() && smpit->second.sampler) {
+                    [setEnc[it.set] setSamplerState:smpit->second.sampler atIndex:it.arg_id];
+                }
+            }
+        }
+    }
+
+    bool wroteAnySetBufSizes = false;
+    uint32_t clampedSizesCount = (buffer_sizes && buffer_size_count > 0u) ? std::min(buffer_size_count, 128u) : 0u;
+    for (uint32_t s = 0u; s < 4u; ++s) {
+        if (!setUsed[s] || !setBuf[s] || rec.setArgBufSlot[s] > 30u) continue;
+        if (rec.setBufferSizesArgId[s] != UINT32_MAX && clampedSizesCount > 0u && setEnc[s]) {
+            id<MTLBuffer> szBuf = nil;
+            uint64_t szOff = 0u;
+            uint64_t szBytes = static_cast<uint64_t>(clampedSizesCount) * sizeof(uint32_t);
+            if (rbx_metal::AllocateArgSpaceLocked(ctx, szBytes, 16ull, &szBuf, &szOff) && szBuf) {
+                std::memcpy(
+                    static_cast<uint8_t *>([szBuf contents]) + szOff,
+                    buffer_sizes,
+                    static_cast<size_t>(szBytes));
+                [setEnc[s] setArgumentBuffer:setBuf[s] offset:static_cast<NSUInteger>(setOff[s])];
+                [setEnc[s] setBuffer:szBuf offset:static_cast<NSUInteger>(szOff) atIndex:rec.setBufferSizesArgId[s]];
+                batchRead.push_back(szBuf);
+                wroteAnySetBufSizes = true;
+            }
+        }
+        uint32_t slot = rec.setArgBufSlot[s];
+        if (isCompute) {
+            if (ctx->computeEnc) {
+                [ctx->computeEnc setBuffer:setBuf[s] offset:static_cast<NSUInteger>(setOff[s]) atIndex:slot];
+                ctx->boundComputeBufMask |= (1u << slot);
+            }
+        } else if (ctx->renderEnc) {
+            if (stage == RBX_METAL_STAGE_VERTEX) {
+                [ctx->renderEnc setVertexBuffer:setBuf[s] offset:static_cast<NSUInteger>(setOff[s]) atIndex:slot];
+                ctx->boundVertexBufMask |= (1u << slot);
+            } else {
+                [ctx->renderEnc setFragmentBuffer:setBuf[s] offset:static_cast<NSUInteger>(setOff[s]) atIndex:slot];
+                ctx->boundFragmentBufMask |= (1u << slot);
+            }
+        }
+    }
+
+    if (clampedSizesCount > 0u && !wroteAnySetBufSizes && rec.needsBufferSizes) {
+        NSUInteger szBytes = static_cast<NSUInteger>(std::min(clampedSizesCount, 64u) * sizeof(uint32_t));
+        if (szBytes > 0u) {
+            if (isCompute) {
+                if (ctx->computeEnc) {
+                    [ctx->computeEnc setBytes:buffer_sizes length:szBytes atIndex:rbx_metal::kBufferSizeSlot];
+                    ctx->boundComputeBufMask |= (1u << rbx_metal::kBufferSizeSlot);
+                }
+            } else if (ctx->renderEnc) {
+                if (stage == RBX_METAL_STAGE_VERTEX) {
+                    [ctx->renderEnc setVertexBytes:buffer_sizes length:szBytes atIndex:rbx_metal::kBufferSizeSlot];
+                    ctx->boundVertexBufMask |= (1u << rbx_metal::kBufferSizeSlot);
+                } else {
+                    [ctx->renderEnc setFragmentBytes:buffer_sizes length:szBytes atIndex:rbx_metal::kBufferSizeSlot];
+                    ctx->boundFragmentBufMask |= (1u << rbx_metal::kBufferSizeSlot);
+                }
+            }
+        }
+    }
+
+    if (!batchRead.empty() || !batchWrite.empty()) {
+        MTLRenderStages rs = (stage == RBX_METAL_STAGE_VERTEX) ? MTLRenderStageVertex : MTLRenderStageFragment;
+        FlushEncoderUseBatchLocked(ctx, isCompute, rs, batchRead, batchWrite);
+    }
+
+    if (out_render_pass_active) {
+        *out_render_pass_active = (ctx->renderEnc != nil) ? 1u : 0u;
+    }
     return RBX_METAL_OK;
 }
 
@@ -3040,14 +3817,13 @@ rbx_metal_status_t rbx_metal_query_create(
         return RBX_METAL_ERR_OOM;
     }
 
-    uint64_t handle = ctx->nextHandle++;
     rbx_metal::QueryRecord rec;
     rec.slot = chosenSlot;
     rec.usedInRenderPass = 0u;
     rec.extraSlots.clear();
     rec.signalAtEnd = 0;
     rec.ended = 0;
-    ctx->queries.emplace(handle, std::move(rec));
+    uint64_t handle = ctx->queries.insert(std::move(rec));
     *out_query = handle;
     return RBX_METAL_OK;
 }

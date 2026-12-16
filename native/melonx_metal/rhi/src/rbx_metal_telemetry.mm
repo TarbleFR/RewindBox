@@ -70,8 +70,18 @@ int32_t rbx_metal_format_memory_summary(
         return -1;
     }
 
+    uint32_t m4 = 0u;
+    uint32_t mfx = 0u;
+    uint32_t hz = 60u;
+    if (rbx_metal::DeviceContext *ctx = rbx_metal::FromHandle(device)) {
+        std::lock_guard<std::mutex> lock(ctx->mutex);
+        m4 = ctx->supportsMetal4 ? 1u : 0u;
+        mfx = ctx->supportsMetalFxSpatial ? 1u : 0u;
+        hz = ctx->cachedDisplayHz > 0u ? ctx->cachedDisplayHz : 60u;
+    }
+
     auto toMiB = [](uint64_t b) -> double { return static_cast<double>(b) / (1024.0 * 1024.0); };
-    char buf[768];
+    char buf[832];
     int written = std::snprintf(
         buf, sizeof(buf),
         "RewindBox MetalRHI: device %.1f MiB (peak %.1f MiB); "
@@ -79,7 +89,7 @@ int32_t rbx_metal_format_memory_summary(
         "buffers s=%u/%.1f p=%u/%.1f MiB; "
         "textures p=%u/%.1f memoryless=%u (%.1f MiB saved); argBuf=%.1f MiB; "
         "shaders=%u pso=%u (shared=%u archiveHit=%u); draws=%u compute=%u present=%u; "
-        "trims=%u (%.1f MiB)",
+        "trims=%u (%.1f MiB); metal4=%u mfx=%u hz=%u",
         toMiB(s.device_current_allocated_bytes),
         toMiB(s.peak_allocated_bytes),
         s.heaps_count, toMiB(s.heaps_used_bytes), toMiB(s.heaps_bytes),
@@ -91,7 +101,8 @@ int32_t rbx_metal_format_memory_summary(
         toMiB(s.argument_buffers_bytes),
         s.shaders_compiled, s.pipelines_compiled, s.pipelines_shared, s.binary_archive_hits,
         s.draw_calls, s.compute_dispatches, s.presents_count,
-        s.trim_passes, toMiB(s.trim_reclaimed_bytes));
+        s.trim_passes, toMiB(s.trim_reclaimed_bytes),
+        m4, mfx, hz);
 
     if (written < 0) return -1;
     if (output && capacity > 0) {

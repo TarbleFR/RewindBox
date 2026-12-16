@@ -697,13 +697,12 @@ id<MTLHeap> EnsureHeapLocked(
     }
     rbx_metal::TrackResidencyResourceLocked(ctx, heap);
 
-    uint64_t heapId = ctx->nextHandle++;
     rbx_metal::HeapBucketEntry entry;
     entry.heap = heap;
     entry.sizeBytes = static_cast<uint64_t>([heap size]);
     entry.activeAllocations = 0;
     entry.heapClass = heapClass;
-    ctx->heaps.emplace(heapId, entry);
+    uint64_t heapId = ctx->heaps.insert(std::move(entry));
     *outHeapId = heapId;
     return heap;
 }
@@ -1040,12 +1039,14 @@ rbx_metal_status_t rbx_metal_buffer_create(
         }
 
         if (heapId != 0) {
-            ctx->heaps[heapId].activeAllocations++;
+            auto hit = ctx->heaps.find(heapId);
+            if (hit != ctx->heaps.end()) {
+                hit->second.activeAllocations++;
+            }
         } else {
             rbx_metal::TrackResidencyResourceLocked(ctx, buffer);
         }
 
-        uint64_t handle = ctx->nextHandle++;
         rbx_metal::BufferRecord rec;
         rec.buffer = buffer;
         rec.sizeBytes = size;
@@ -1054,7 +1055,7 @@ rbx_metal_status_t rbx_metal_buffer_create(
         rec.usage = usage;
         rec.heapId = heapId;
         rec.hostPtr = (storage == RBX_METAL_STORAGE_SHARED) ? [buffer contents] : nullptr;
-        ctx->buffers.emplace(handle, rec);
+        uint64_t handle = ctx->buffers.insert(std::move(rec));
 
         if (storage == RBX_METAL_STORAGE_SHARED) {
             ctx->sharedBuffersBytes += size;
@@ -1122,7 +1123,6 @@ rbx_metal_status_t rbx_metal_buffer_create_unified_nocopy(
 
         rbx_metal::TrackResidencyResourceLocked(ctx, buffer);
 
-        uint64_t handle = ctx->nextHandle++;
         rbx_metal::BufferRecord rec;
         rec.buffer = buffer;
         rec.sizeBytes = size;
@@ -1131,7 +1131,7 @@ rbx_metal_status_t rbx_metal_buffer_create_unified_nocopy(
         rec.usage = usage;
         rec.heapId = 0;
         rec.hostPtr = [buffer contents];
-        ctx->buffers.emplace(handle, rec);
+        uint64_t handle = ctx->buffers.insert(std::move(rec));
         ctx->unifiedNoCopyBytes += size;
         ctx->unifiedNoCopyCount++;
         rbx_metal::UpdatePeakAllocated(ctx);
@@ -1927,13 +1927,15 @@ rbx_metal_status_t rbx_metal_texture_create(
 
         bool trackedResidency = false;
         if (heapId != 0) {
-            ctx->heaps[heapId].activeAllocations++;
+            auto hit = ctx->heaps.find(heapId);
+            if (hit != ctx->heaps.end()) {
+                hit->second.activeAllocations++;
+            }
         } else if (effectiveStorage != RBX_METAL_STORAGE_MEMORYLESS) {
             rbx_metal::TrackResidencyResourceLocked(ctx, residencyBase);
             trackedResidency = true;
         }
 
-        uint64_t handle = ctx->nextHandle++;
         rbx_metal::TextureRecord rec;
         rec.texture = texture;
         rec.sampledTexture = texture;
@@ -1947,7 +1949,7 @@ rbx_metal_status_t rbx_metal_texture_create(
         rec.heapId = heapId;
         rec.residencyTracked = trackedResidency;
         rec.isAlias = 0;
-        ctx->textures.emplace(handle, rec);
+        uint64_t handle = ctx->textures.insert(std::move(rec));
 
         if (effectiveStorage == RBX_METAL_STORAGE_MEMORYLESS) {
             ctx->texturesMemorylessVirtualBytes += estimatedBytes;
@@ -2091,7 +2093,8 @@ rbx_metal_status_t rbx_metal_texture_create_view(
         }
 
         bool trackedViewRes = false;
-        if (it->second.effectiveStorage != RBX_METAL_STORAGE_MEMORYLESS &&
+        uint32_t srcEffectiveStorage = it->second.effectiveStorage;
+        if (srcEffectiveStorage != RBX_METAL_STORAGE_MEMORYLESS &&
             it->second.heapId == 0 &&
             it->second.residencyTracked) {
             id<MTLTexture> resRoot = [identityView parentTexture] ? [identityView parentTexture] : identityView;
@@ -2101,14 +2104,13 @@ rbx_metal_status_t rbx_metal_texture_create_view(
             rbx_metal::TrackResidencyResourceLocked(ctx, resRoot);
             trackedViewRes = true;
         }
-        uint64_t handle = ctx->nextHandle++;
         rbx_metal::TextureRecord rec;
         rec.texture = identityView;
         rec.sampledTexture = swizzledView ? swizzledView : identityView;
         rec.estimatedBytes = 0;
         rec.gpuResourceId = ResourceIdToU64([identityView gpuResourceID]);
         rec.sampledGpuResourceId = ResourceIdToU64([rec.sampledTexture gpuResourceID]);
-        rec.effectiveStorage = it->second.effectiveStorage;
+        rec.effectiveStorage = srcEffectiveStorage;
         rec.width = static_cast<uint32_t>(std::max<NSUInteger>(1, [baseTex width] >> firstLevel));
         rec.height = static_cast<uint32_t>(std::max<NSUInteger>(1, [baseTex height] >> firstLevel));
         rec.pixelFormat = effectiveRbxFmt;
@@ -2116,7 +2118,7 @@ rbx_metal_status_t rbx_metal_texture_create_view(
         rec.parentTexHandle = desc->source_texture;
         rec.residencyTracked = trackedViewRes;
         rec.isAlias = 1;
-        ctx->textures.emplace(handle, rec);
+        uint64_t handle = ctx->textures.insert(std::move(rec));
         *out_texture = handle;
         return RBX_METAL_OK;
     }
@@ -2374,7 +2376,6 @@ rbx_metal_status_t rbx_metal_texture_create_from_buffer(
             it->second.textureAliasCount++;
         }
         uint64_t nextSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
-        uint64_t handle = ctx->nextHandle++;
         rbx_metal::TextureRecord rec;
         rec.texture = tex;
         rec.sampledTexture = tex;
@@ -2401,9 +2402,10 @@ rbx_metal_status_t rbx_metal_texture_create_from_buffer(
             rec.lastActiveCmdTag = ctx->activeCmdTag;
             rec.lastUsedCmdSeq = nextSeq;
         }
-        ctx->textures.emplace(handle, rec);
+        uint64_t estBytes = rec.estimatedBytes;
+        uint64_t handle = ctx->textures.insert(std::move(rec));
         if (!isAlias) {
-            ctx->texturesPrivateBytes += rec.estimatedBytes;
+            ctx->texturesPrivateBytes += estBytes;
             ctx->texturesPrivateCount++;
         }
         *out_texture = handle;
@@ -2607,6 +2609,12 @@ rbx_metal_status_t rbx_metal_texture_upload_region(
 
         bool is1D = (dstType == MTLTextureType1D || dstType == MTLTextureType1DArray);
         bool usedInActiveCmd = (it->second.lastActiveCmdTag == ctx->activeCmdTag);
+        if (!usedInActiveCmd && it->second.parentTexHandle != 0u) {
+            auto pit = ctx->textures.find(it->second.parentTexHandle);
+            if (pit != ctx->textures.end() && pit->second.lastActiveCmdTag == ctx->activeCmdTag) {
+                usedInActiveCmd = true;
+            }
+        }
         if (!usedInActiveCmd) {
             if (ctx->activeCmdTextures.find((__bridge const void *)dstTex) != ctx->activeCmdTextures.end()) {
                 usedInActiveCmd = true;
@@ -3885,6 +3893,7 @@ rbx_metal_status_t rbx_metal_memory_trim(
         }
         if (critical) {
             ctx->compiledShaderCache.clear();
+            rbx_metal::ReleaseMetalFxStateLocked(ctx);
         } else if (moderate) {
             size_t totalCached = 0u;
             for (const auto &kv : ctx->compiledShaderCache) {

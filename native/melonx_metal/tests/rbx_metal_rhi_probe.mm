@@ -67,11 +67,11 @@ struct SpirvBuilder {
         pushOpWords(15, ops); // OpEntryPoint
     }
 
-    std::vector<uint32_t> finish() const {
+    std::vector<uint32_t> finish(uint32_t version = 0x00010000u) const {
         std::vector<uint32_t> out;
         out.reserve(5 + body.size());
         out.push_back(0x07230203u); // Magic
-        out.push_back(0x00010000u); // SPIR-V 1.0
+        out.push_back(version);
         out.push_back(0u);
         out.push_back(nextId);
         out.push_back(0u);
@@ -366,6 +366,82 @@ std::vector<uint32_t> BuildComputeWriteSpirv() {
     b.pushOp(56, {});
 
     return b.finish();
+}
+
+// Compute shader testing SPIR-V 1.3 OpCapability GroupNonUniformBallot + OpGroupNonUniformBallot -> Set 1 SSBO[0].
+std::vector<uint32_t> BuildBallotComputeSpirv() {
+    SpirvBuilder b;
+    uint32_t fnMain = b.id();
+    uint32_t varGid = b.id();
+    uint32_t varSsbo = b.id();
+    uint32_t tVoid = b.id();
+    uint32_t tFn = b.id();
+    uint32_t tBool = b.id();
+    uint32_t tUint = b.id();
+    uint32_t tInt = b.id();
+    uint32_t tUVec3 = b.id();
+    uint32_t tUVec4 = b.id();
+    uint32_t tRtArr = b.id();
+    uint32_t tBlock = b.id();
+    uint32_t ptrBlock = b.id();
+    uint32_t ptrElem = b.id();
+    uint32_t ptrInUVec3 = b.id();
+    uint32_t cInt0 = b.id();
+    uint32_t cScopeSubgroup = b.id();
+    uint32_t cTrue = b.id();
+    uint32_t lbl = b.id();
+    uint32_t gidVec = b.id();
+    uint32_t gidX = b.id();
+    uint32_t ballotVec = b.id();
+    uint32_t ballotX = b.id();
+    uint32_t elemPtr = b.id();
+
+    b.pushOp(17, {1});  // OpCapability Shader
+    b.pushOp(17, {61}); // OpCapability GroupNonUniform
+    b.pushOp(17, {64}); // OpCapability GroupNonUniformBallot
+    b.pushOp(14, {0, 1}); // OpMemoryModel Logical GLSL450
+    b.pushEntryPoint(5, fnMain, "main", {varGid, varSsbo});
+    b.pushOp(16, {fnMain, 17, 8, 1, 1}); // LocalSize 8 1 1
+
+    b.pushOp(71, {varGid, 11, 28}); // BuiltIn GlobalInvocationId
+    b.pushOp(71, {tRtArr, 6, 4});
+    b.pushOp(71, {tBlock, 3});
+    b.pushOp(72, {tBlock, 0, 35, 0});
+    b.pushOp(71, {varSsbo, 34, 1}); // Set 1
+    b.pushOp(71, {varSsbo, 33, 0}); // Binding 0
+
+    b.pushOp(19, {tVoid});
+    b.pushOp(33, {tFn, tVoid});
+    b.pushOp(20, {tBool});
+    b.pushOp(21, {tUint, 32, 0});
+    b.pushOp(21, {tInt, 32, 1});
+    b.pushOp(23, {tUVec3, tUint, 3});
+    b.pushOp(23, {tUVec4, tUint, 4});
+    b.pushOp(29, {tRtArr, tUint});
+    b.pushOp(30, {tBlock, tRtArr});
+    b.pushOp(32, {ptrBlock, 2, tBlock});
+    b.pushOp(32, {ptrElem, 2, tUint});
+    b.pushOp(32, {ptrInUVec3, 1, tUVec3});
+
+    b.pushOp(43, {tInt, cInt0, 0});
+    b.pushOp(43, {tUint, cScopeSubgroup, 3}); // Scope::Subgroup = 3
+    b.pushOp(41, {tBool, cTrue});
+
+    b.pushOp(59, {ptrInUVec3, varGid, 1});
+    b.pushOp(59, {ptrBlock, varSsbo, 2});
+
+    b.pushOp(54, {tVoid, fnMain, 0, tFn});
+    b.pushOp(248, {lbl});
+    b.pushOp(61, {tUVec3, gidVec, varGid});
+    b.pushOp(81, {tUint, gidX, gidVec, 0});
+    b.pushOp(339, {tUVec4, ballotVec, cScopeSubgroup, cTrue}); // OpGroupNonUniformBallot
+    b.pushOp(81, {tUint, ballotX, ballotVec, 0});
+    b.pushOp(65, {ptrElem, elemPtr, varSsbo, cInt0, gidX});
+    b.pushOp(62, {elemPtr, ballotX});
+    b.pushOp(253, {});
+    b.pushOp(56, {});
+
+    return b.finish(0x00010300u); // SPIR-V 1.3
 }
 
 // Switch-like Compute shader testing Set 1 SSBO (binding 16) + OpArrayLength (spvBufferSizeConstants).
@@ -3585,8 +3661,266 @@ int main() {
         rbx_metal_shader_destroy(dev, imgSh);
     }
 
+    // 25. Batched stage & VB binding (`rbx_metal_cmd_bind_stage_batch` dirty mask + `rbx_metal_cmd_bind_vertex_buffers_batch`)
+    {
+        std::vector<uint32_t> vs25Spv = BuildPositionAttribVertexSpirv();
+        std::vector<uint32_t> fs25Spv = BuildSetUboFragmentSpirv(0u, false, false);
+        rbx_metal_shader_t vs25 = 0, fs25 = 0;
+        rbx_metal_shader_compile_desc_t vs25Desc{};
+        vs25Desc.spirv_bytes = vs25Spv.data();
+        vs25Desc.entry_point = "main";
+        vs25Desc.spirv_byte_length = static_cast<uint32_t>(vs25Spv.size() * 4);
+        vs25Desc.stage = RBX_METAL_STAGE_VERTEX;
+        vs25Desc.flip_vert_y = 1;
+        CHECK(rbx_metal_shader_create_spirv(dev, &vs25Desc, &vs25, errBuf, sizeof(errBuf)) == RBX_METAL_OK && vs25 != 0, errBuf);
+
+        rbx_metal_shader_compile_desc_t fs25Desc{};
+        fs25Desc.spirv_bytes = fs25Spv.data();
+        fs25Desc.entry_point = "main";
+        fs25Desc.spirv_byte_length = static_cast<uint32_t>(fs25Spv.size() * 4);
+        fs25Desc.stage = RBX_METAL_STAGE_FRAGMENT;
+        CHECK(rbx_metal_shader_create_spirv(dev, &fs25Desc, &fs25, errBuf, sizeof(errBuf)) == RBX_METAL_OK && fs25 != 0, errBuf);
+
+        uint32_t firstVb25 = 0u;
+        CHECK(rbx_metal_shader_get_bindings(dev, vs25, nullptr, 0u, nullptr, &firstVb25, nullptr) == RBX_METAL_OK, "25 vs bindings failed");
+        rbx_metal_shader_binding_t fs25Binds[8]{};
+        uint32_t fs25BindCount = 0u;
+        CHECK(rbx_metal_shader_get_bindings(dev, fs25, fs25Binds, 8u, &fs25BindCount, nullptr, nullptr) == RBX_METAL_OK && fs25BindCount >= 1u,
+              "25 fs bindings failed");
+
+        uint32_t vbSlot25 = firstVb25 + 1u;
+        rbx_metal_render_pipeline_desc_t pso25Desc{};
+        pso25Desc.vertex_shader = vs25;
+        pso25Desc.fragment_shader = fs25;
+        pso25Desc.color_formats[0] = RBX_METAL_FMT_RGBA8_UNORM;
+        pso25Desc.blends[0].write_mask = 0xFu;
+        pso25Desc.color_count = 1u;
+        pso25Desc.sample_count = 1u;
+        pso25Desc.topology_class = RBX_METAL_TOPO_CLASS_TRIANGLE;
+        pso25Desc.rasterization_enabled = 1u;
+        pso25Desc.attrib_count = 1u;
+        pso25Desc.attribs[0] = {0u, vbSlot25, 0u, RBX_METAL_VFMT_FLOAT3};
+        pso25Desc.vb_layout_count = 1u;
+        pso25Desc.vb_layouts[0] = {vbSlot25, 12u, 0u, 1u};
+        rbx_metal_pipeline_t pso25 = 0;
+        CHECK(rbx_metal_render_pipeline_create(dev, &pso25Desc, &pso25, errBuf, sizeof(errBuf)) == RBX_METAL_OK && pso25 != 0, errBuf);
+
+        rbx_metal_texture_desc_t rt25Desc{};
+        rt25Desc.width = 16u;
+        rt25Desc.height = 16u;
+        rt25Desc.depth_or_layers = 1u;
+        rt25Desc.mip_levels = 1u;
+        rt25Desc.sample_count = 1u;
+        rt25Desc.texture_type = RBX_METAL_TEX_2D;
+        rt25Desc.pixel_format = RBX_METAL_FMT_RGBA8_UNORM;
+        rt25Desc.usage = RBX_METAL_TEX_USAGE_RENDER_TARGET | RBX_METAL_TEX_USAGE_SHADER_READ;
+        rt25Desc.storage_hint = RBX_METAL_STORAGE_PRIVATE;
+        rbx_metal_texture_t rt25 = 0;
+        CHECK(rbx_metal_texture_create(dev, &rt25Desc, &rt25, nullptr) == RBX_METAL_OK && rt25 != 0, "25 rt create failed");
+
+        const float triVerts[9] = {-1.0f, -1.0f, 0.0f, 3.0f, -1.0f, 0.0f, -1.0f, 3.0f, 0.0f};
+        const float uboGreen[4] = {0.0f, 1.0f, 0.0f, 1.0f};
+        const float uboBlue[4] = {0.0f, 0.0f, 1.0f, 1.0f};
+        rbx_metal_buffer_t vb25 = 0, ubo25A = 0, ubo25B = 0;
+        CHECK(rbx_metal_buffer_create(dev, 256u, RBX_METAL_STORAGE_SHARED, RBX_METAL_BUF_DEFAULT, 0u, &vb25) == RBX_METAL_OK && vb25 != 0, "25 vb create");
+        CHECK(rbx_metal_buffer_create(dev, 256u, RBX_METAL_STORAGE_SHARED, RBX_METAL_BUF_DEFAULT, 0u, &ubo25A) == RBX_METAL_OK && ubo25A != 0, "25 uboA create");
+        CHECK(rbx_metal_buffer_create(dev, 256u, RBX_METAL_STORAGE_SHARED, RBX_METAL_BUF_DEFAULT, 0u, &ubo25B) == RBX_METAL_OK && ubo25B != 0, "25 uboB create");
+        CHECK(rbx_metal_buffer_write(dev, vb25, 0u, triVerts, sizeof(triVerts)) == RBX_METAL_OK, "25 vb write");
+        CHECK(rbx_metal_buffer_write(dev, ubo25A, 0u, uboGreen, sizeof(uboGreen)) == RBX_METAL_OK, "25 uboA write");
+        CHECK(rbx_metal_buffer_write(dev, ubo25B, 0u, uboBlue, sizeof(uboBlue)) == RBX_METAL_OK, "25 uboB write");
+
+        rbx_metal_render_pass_desc_t rp25{};
+        rp25.color_count = 1u;
+        rp25.colors[0].texture = rt25;
+        rp25.colors[0].load_action = 1u;
+        rp25.colors[0].store_action = 0u;
+        rp25.render_width = 16u;
+        rp25.render_height = 16u;
+        CHECK(rbx_metal_cmd_begin_render_pass(dev, &rp25) == RBX_METAL_OK, "25 begin render pass");
+        CHECK(rbx_metal_cmd_set_render_pipeline(dev, pso25) == RBX_METAL_OK, "25 set pso");
+        rbx_metal_viewport_t vp25{0.0f, 0.0f, 16.0f, 16.0f, 0.0f, 1.0f};
+        rbx_metal_scissor_t sc25{0u, 0u, 16u, 16u};
+        CHECK(rbx_metal_cmd_set_viewports(dev, &vp25, 1u) == RBX_METAL_OK, "25 set vp");
+        CHECK(rbx_metal_cmd_set_scissors(dev, &sc25, 1u) == RBX_METAL_OK, "25 set sc");
+
+        rbx_metal_vb_bind_t vbBind{vb25, 0u, vbSlot25, 0u};
+        CHECK(rbx_metal_cmd_bind_vertex_buffers_batch(dev, &vbBind, 1u) == RBX_METAL_OK, "25 vb batch bind");
+
+        rbx_metal_stage_arg_item_t argItem{ubo25A, 0u, 0u, fs25Binds[0].msl_slot, 0u, 0u};
+        uint32_t rpActive25 = 0u;
+        CHECK(rbx_metal_cmd_bind_stage_batch(dev, RBX_METAL_STAGE_FRAGMENT, fs25, 0xFFFu, &argItem, 1u, nullptr, 0u, &rpActive25) == RBX_METAL_OK &&
+              rpActive25 == 1u,
+              "25 full stage batch bind failed");
+        CHECK(rbx_metal_cmd_draw(dev, RBX_METAL_PRIM_TRIANGLES, 0u, 3u, 1u, 0u) == RBX_METAL_OK, "25 first draw");
+
+        argItem.handle = ubo25B;
+        CHECK(rbx_metal_cmd_bind_stage_batch(dev, RBX_METAL_STAGE_FRAGMENT, fs25, 0x01u, &argItem, 1u, nullptr, 0u, &rpActive25) == RBX_METAL_OK &&
+              rpActive25 == 1u,
+              "25 set0 dirty batch bind failed");
+        CHECK(rbx_metal_cmd_draw(dev, RBX_METAL_PRIM_TRIANGLES, 0u, 3u, 1u, 0u) == RBX_METAL_OK, "25 second draw");
+        CHECK(rbx_metal_cmd_flush(dev, 1u) == RBX_METAL_OK, "25 flush");
+
+        uint8_t px25[16 * 16 * 4]{};
+        CHECK(rbx_metal_texture_readback_2d(dev, rt25, 0u, 0u, 16u, 16u, 64u, px25, sizeof(px25)) == RBX_METAL_OK, "25 readback");
+        size_t midOff25 = (8u * 16u + 8u) * 4u;
+        CHECK(px25[midOff25 + 0] <= 4 && px25[midOff25 + 1] <= 4 && px25[midOff25 + 2] >= 250 && px25[midOff25 + 3] >= 250,
+              "25 batched UBO draw pixel mismatch");
+
+        // 26. TBDR in-pass partial color (write_mask=0x1) & depth-stencil clears keeping render pass active
+        rbx_metal_texture_desc_t ds26Desc = rt25Desc;
+        ds26Desc.pixel_format = RBX_METAL_FMT_D24_UNORM_S8;
+        rbx_metal_texture_t ds26 = 0;
+        CHECK(rbx_metal_texture_create(dev, &ds26Desc, &ds26, nullptr) == RBX_METAL_OK && ds26 != 0, "26 ds26 create");
+
+        pso25Desc.depth_format = RBX_METAL_FMT_D24_UNORM_S8;
+        pso25Desc.stencil_format = RBX_METAL_FMT_D24_UNORM_S8;
+        rbx_metal_pipeline_t pso26 = 0;
+        CHECK(rbx_metal_render_pipeline_create(dev, &pso25Desc, &pso26, errBuf, sizeof(errBuf)) == RBX_METAL_OK && pso26 != 0, errBuf);
+
+        rbx_metal_render_pass_desc_t rp26{};
+        rp26.color_count = 1u;
+        rp26.colors[0].texture = rt25;
+        rp26.colors[0].load_action = 1u;
+        rp26.colors[0].store_action = 0u;
+        rp26.colors[0].clear_g = 1.0f;
+        rp26.colors[0].clear_a = 1.0f;
+        rp26.depth_texture = ds26;
+        rp26.depth_load_action = 1u;
+        rp26.depth_store_action = 0u;
+        rp26.clear_depth = 0.25f;
+        rp26.stencil_texture = ds26;
+        rp26.stencil_load_action = 1u;
+        rp26.stencil_store_action = 0u;
+        rp26.clear_stencil = 0xAAu;
+        rp26.render_width = 16u;
+        rp26.render_height = 16u;
+        CHECK(rbx_metal_cmd_begin_render_pass(dev, &rp26) == RBX_METAL_OK, "26 begin pass");
+        CHECK(rbx_metal_cmd_set_render_pipeline(dev, pso26) == RBX_METAL_OK, "26 set pso");
+        CHECK(rbx_metal_cmd_set_viewports(dev, &vp25, 1u) == RBX_METAL_OK, "26 set vp");
+        CHECK(rbx_metal_cmd_set_scissors(dev, &sc25, 1u) == RBX_METAL_OK, "26 set sc");
+        CHECK(rbx_metal_cmd_bind_vertex_buffers_batch(dev, &vbBind, 1u) == RBX_METAL_OK, "26 bind vb");
+        argItem.handle = ubo25A; // green (0,1,0,1)
+        CHECK(rbx_metal_cmd_bind_stage_batch(dev, RBX_METAL_STAGE_FRAGMENT, fs25, 0xFFFu, &argItem, 1u, nullptr, 0u, &rpActive25) == RBX_METAL_OK,
+              "26 initial stage bind");
+        CHECK(rbx_metal_cmd_draw(dev, RBX_METAL_PRIM_TRIANGLES, 0u, 3u, 1u, 0u) == RBX_METAL_OK, "26 initial draw");
+        CHECK(rbx_metal_cmd_is_render_pass_active(dev) == 1u, "26 pass should be active before in-pass clears");
+
+        CHECK(rbx_metal_cmd_clear_color_rect(dev, rt25, 0u, 0u, 0u, 8u, 16u, 0x1u, 1.0f, 0.0f, 0.0f, 0.0f) == RBX_METAL_OK,
+              "26 in-pass color clear failed");
+        CHECK(rbx_metal_cmd_is_render_pass_active(dev) == 1u, "26 in-pass color clear closed render pass unexpectedly");
+
+        CHECK(rbx_metal_cmd_clear_depth_stencil_rect(dev, ds26, 0u, 0u, 0u, 16u, 16u, 1u, 0.85f, 1u, 0x0Fu, 0xFFu) == RBX_METAL_OK,
+              "26 in-pass depth/stencil clear failed");
+        CHECK(rbx_metal_cmd_is_render_pass_active(dev) == 1u, "26 in-pass depth/stencil clear closed render pass unexpectedly");
+
+        rbx_metal_scissor_t sc26Right{8u, 0u, 8u, 16u};
+        CHECK(rbx_metal_cmd_set_scissors(dev, &sc26Right, 1u) == RBX_METAL_OK, "26 set right scissor");
+        argItem.handle = ubo25B; // blue (0,0,1,1)
+        CHECK(rbx_metal_cmd_bind_stage_batch(dev, RBX_METAL_STAGE_FRAGMENT, fs25, 0x01u, &argItem, 1u, nullptr, 0u, &rpActive25) == RBX_METAL_OK &&
+              rpActive25 == 1u,
+              "26 post-clear stage bind failed");
+        CHECK(rbx_metal_cmd_draw(dev, RBX_METAL_PRIM_TRIANGLES, 0u, 3u, 1u, 0u) == RBX_METAL_OK, "26 post-clear draw");
+        CHECK(rbx_metal_cmd_flush(dev, 1u) == RBX_METAL_OK, "26 flush");
+
+        uint8_t px26[16 * 16 * 4]{};
+        CHECK(rbx_metal_texture_readback_2d(dev, rt25, 0u, 0u, 16u, 16u, 64u, px26, sizeof(px26)) == RBX_METAL_OK, "26 readback");
+        size_t leftOff = (4u * 16u + 4u) * 4u;
+        size_t rightOff = (4u * 16u + 12u) * 4u;
+        CHECK(px26[leftOff + 0] >= 250 && px26[leftOff + 1] >= 250 && px26[leftOff + 2] <= 4 && px26[leftOff + 3] >= 250,
+              "26 masked in-pass color clear must preserve green while setting red");
+        CHECK(px26[rightOff + 0] <= 4 && px26[rightOff + 1] <= 4 && px26[rightOff + 2] >= 250 && px26[rightOff + 3] >= 250,
+              "26 post-clear draw on right scissor mismatch");
+
+        rbx_metal_pipeline_destroy(dev, pso26);
+        rbx_metal_texture_destroy(dev, ds26);
+        rbx_metal_pipeline_destroy(dev, pso25);
+        rbx_metal_texture_destroy(dev, rt25);
+        rbx_metal_buffer_destroy(dev, vb25);
+        rbx_metal_buffer_destroy(dev, ubo25A);
+        rbx_metal_buffer_destroy(dev, ubo25B);
+        rbx_metal_shader_destroy(dev, vs25);
+        rbx_metal_shader_destroy(dev, fs25);
+    }
+
+    // 27. SPIR-V 1.3 OpGroupNonUniformBallot (MSL 3.2) + bindless TextureBuffer active-cmd ordering
+    {
+        std::vector<uint32_t> ballotSpv = BuildBallotComputeSpirv();
+        rbx_metal_shader_t ballotSh = 0;
+        rbx_metal_shader_compile_desc_t bDesc{};
+        bDesc.spirv_bytes = ballotSpv.data();
+        bDesc.entry_point = "main";
+        bDesc.spirv_byte_length = static_cast<uint32_t>(ballotSpv.size() * 4);
+        bDesc.stage = RBX_METAL_STAGE_COMPUTE;
+        CHECK(rbx_metal_shader_create_spirv(dev, &bDesc, &ballotSh, errBuf, sizeof(errBuf)) == RBX_METAL_OK && ballotSh != 0, errBuf);
+
+        rbx_metal_shader_binding_t bBinds[8]{};
+        uint32_t bBindCount = 0u;
+        CHECK(rbx_metal_shader_get_bindings(dev, ballotSh, bBinds, 8u, &bBindCount, nullptr, nullptr) == RBX_METAL_OK && bBindCount >= 1u,
+              "27 ballot bindings failed");
+        rbx_metal_pipeline_t bPso = 0;
+        CHECK(rbx_metal_compute_pipeline_create(dev, ballotSh, 0u, &bPso, errBuf, sizeof(errBuf)) == RBX_METAL_OK && bPso != 0, errBuf);
+
+        rbx_metal_buffer_t bOut = 0;
+        CHECK(rbx_metal_buffer_create(dev, 64u, RBX_METAL_STORAGE_SHARED, RBX_METAL_BUF_DEFAULT, 0u, &bOut) == RBX_METAL_OK && bOut != 0, "27 ssbo create");
+        uint32_t zeroWords[8]{};
+        CHECK(rbx_metal_buffer_write(dev, bOut, 0u, zeroWords, sizeof(zeroWords)) == RBX_METAL_OK, "27 ssbo zero");
+
+        CHECK(rbx_metal_cmd_set_compute_pipeline(dev, bPso) == RBX_METAL_OK, "27 set compute pso");
+        rbx_metal_stage_arg_item_t bItem{bOut, 0u, 1u, bBinds[0].msl_slot, 0u, 0u};
+        CHECK(rbx_metal_cmd_bind_stage_batch(dev, RBX_METAL_STAGE_COMPUTE, ballotSh, 0xFFFu, &bItem, 1u, nullptr, 0u, nullptr) == RBX_METAL_OK,
+              "27 bind stage batch failed");
+        CHECK(rbx_metal_cmd_dispatch_compute(dev, 1u, 1u, 1u, 8u, 1u, 1u) == RBX_METAL_OK, "27 dispatch failed");
+
+        // Bindless TextureBuffer backed by Shared buffer placed in a ResourceArray and committed cleanly
+        rbx_metal_buffer_t tboBuf = 0;
+        CHECK(rbx_metal_buffer_create(dev, 256u, RBX_METAL_STORAGE_SHARED, RBX_METAL_BUF_DEFAULT, 0u, &tboBuf) == RBX_METAL_OK && tboBuf != 0,
+              "27 tboBuf create");
+        uint32_t tboInit = 0x11223344u;
+        CHECK(rbx_metal_buffer_write(dev, tboBuf, 0u, &tboInit, sizeof(tboInit)) == RBX_METAL_OK, "27 tboBuf init");
+
+        rbx_metal_texture_desc_t tboDesc{};
+        tboDesc.width = 64u;
+        tboDesc.height = 1u;
+        tboDesc.depth_or_layers = 1u;
+        tboDesc.mip_levels = 1u;
+        tboDesc.sample_count = 1u;
+        tboDesc.texture_type = RBX_METAL_TEX_BUFFER;
+        tboDesc.pixel_format = RBX_METAL_FMT_RGBA8_UNORM;
+        tboDesc.usage = RBX_METAL_TEX_USAGE_SHADER_READ;
+        tboDesc.storage_hint = RBX_METAL_STORAGE_SHARED;
+        rbx_metal_texture_t tboTex = 0;
+        CHECK(rbx_metal_texture_create_from_buffer(dev, tboBuf, 0u, 256u, &tboDesc, &tboTex) == RBX_METAL_OK && tboTex != 0,
+              "27 tboTex create failed");
+        rbx_metal_resource_array_t tboArr = 0;
+        CHECK(rbx_metal_resource_array_create(dev, 4u, 0u, 0u, &tboArr) == RBX_METAL_OK && tboArr != 0, "27 tboArr create");
+        CHECK(rbx_metal_resource_array_set_textures(dev, tboArr, 0u, 1u, &tboTex) == RBX_METAL_OK, "27 tboArr set");
+        CHECK(rbx_metal_cmd_flush(dev, 1u) == RBX_METAL_OK, "27 flush failed");
+
+        uint32_t ballotOut[8]{};
+        CHECK(rbx_metal_buffer_read(dev, bOut, 0u, ballotOut, sizeof(ballotOut)) == RBX_METAL_OK, "27 ssbo read");
+        CHECK((ballotOut[0] & 1u) == 1u && (ballotOut[7] & 0x80u) == 0x80u, "27 OpGroupNonUniformBallot result mismatch");
+
+        rbx_metal_resource_array_destroy(dev, tboArr);
+        rbx_metal_texture_destroy(dev, tboTex);
+        rbx_metal_buffer_destroy(dev, tboBuf);
+        rbx_metal_buffer_destroy(dev, bOut);
+        rbx_metal_pipeline_destroy(dev, bPso);
+        rbx_metal_shader_destroy(dev, ballotSh);
+    }
+
+    // 28. Feature flags, Display Hz & Present upscaler config
+    {
+        (void)rbx_metal_device_get_feature_flags(dev);
+        uint32_t displayHz = rbx_metal_present_get_display_hz(dev);
+        CHECK(displayHz >= 30u, "28 display Hz must be >= 30");
+        CHECK(rbx_metal_present_set_config(dev, 1u, 1.5f) == RBX_METAL_OK, "28 present_set_config enable failed");
+        CHECK(rbx_metal_present_set_config(dev, 0u, 1.0f) == RBX_METAL_OK, "28 present_set_config reset failed");
+    }
+
     char summary[512]{};
     CHECK(rbx_metal_format_memory_summary(dev, summary, sizeof(summary)) > 0, "format_memory_summary failed");
+    CHECK(std::strstr(summary, "metal4=") != nullptr && std::strstr(summary, "hz=") != nullptr,
+          "28 summary missing metal4/hz fields");
     std::printf("[rbx_metal_rhi_probe] PASS (%s): %s\n", caps.device_name, summary);
 
     rbx_metal_shader_destroy(dev, dupFs);

@@ -14,16 +14,190 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace rbx_metal {
+
+template <typename T>
+class SlotMap {
+public:
+    struct Entry {
+        uint64_t first = 0u;
+        T second{};
+    };
+
+private:
+    struct Slot {
+        Entry entry{};
+        uint32_t gen = 1u;
+        bool occupied = false;
+    };
+
+    std::vector<Slot> slots_;
+    std::vector<uint32_t> freeList_;
+    size_t count_ = 0u;
+
+public:
+    template <bool IsConst>
+    class IteratorImpl {
+    public:
+        using MapPtr = std::conditional_t<IsConst, const SlotMap *, SlotMap *>;
+        using ValType = std::conditional_t<IsConst, const Entry, Entry>;
+        using difference_type = std::ptrdiff_t;
+        using value_type = Entry;
+        using pointer = ValType *;
+        using reference = ValType &;
+        using iterator_category = std::forward_iterator_tag;
+
+        IteratorImpl() = default;
+        IteratorImpl(MapPtr owner, size_t idx) : owner_(owner), idx_(idx) {
+            advanceToOccupied();
+        }
+
+        template <bool OtherConst, typename = std::enable_if_t<IsConst && !OtherConst>>
+        IteratorImpl(const IteratorImpl<OtherConst> &other) : owner_(other.owner_), idx_(other.idx_) {}
+
+        reference operator*() const { return owner_->slots_[idx_].entry; }
+        pointer operator->() const { return &owner_->slots_[idx_].entry; }
+
+        IteratorImpl &operator++() {
+            if (owner_ && idx_ < owner_->slots_.size()) {
+                ++idx_;
+                advanceToOccupied();
+            }
+            return *this;
+        }
+        IteratorImpl operator++(int) {
+            IteratorImpl tmp = *this;
+            ++(*this);
+            return tmp;
+        }
+        bool operator==(const IteratorImpl &o) const { return owner_ == o.owner_ && idx_ == o.idx_; }
+        bool operator!=(const IteratorImpl &o) const { return !(*this == o); }
+
+        size_t slotIndex() const { return idx_; }
+
+    private:
+        friend class SlotMap;
+        MapPtr owner_ = nullptr;
+        size_t idx_ = 0u;
+
+        void advanceToOccupied() {
+            if (!owner_) return;
+            const size_t n = owner_->slots_.size();
+            while (idx_ < n && !owner_->slots_[idx_].occupied) {
+                ++idx_;
+            }
+        }
+    };
+
+    using iterator = IteratorImpl<false>;
+    using const_iterator = IteratorImpl<true>;
+
+    uint64_t insert(T &&val) {
+        uint32_t pos = 0u;
+        if (!freeList_.empty()) {
+            pos = freeList_.back();
+            freeList_.pop_back();
+        } else {
+            pos = static_cast<uint32_t>(slots_.size());
+            slots_.emplace_back();
+        }
+        Slot &s = slots_[pos];
+        if (s.gen == 0u) s.gen = 1u;
+        uint64_t handle = (static_cast<uint64_t>(s.gen) << 32) | static_cast<uint64_t>(pos + 1u);
+        s.entry.first = handle;
+        s.entry.second = std::move(val);
+        s.occupied = true;
+        ++count_;
+        return handle;
+    }
+
+    uint64_t insert(const T &val) {
+        T copy(val);
+        return insert(std::move(copy));
+    }
+
+    iterator find(uint64_t handle) {
+        uint32_t idx1 = static_cast<uint32_t>(handle & 0xFFFFFFFFull);
+        uint32_t gen = static_cast<uint32_t>(handle >> 32);
+        if (idx1 == 0u || idx1 > slots_.size()) return end();
+        Slot &s = slots_[idx1 - 1u];
+        if (!s.occupied || s.gen != gen) return end();
+        iterator it;
+        it.owner_ = this;
+        it.idx_ = idx1 - 1u;
+        return it;
+    }
+
+    const_iterator find(uint64_t handle) const {
+        uint32_t idx1 = static_cast<uint32_t>(handle & 0xFFFFFFFFull);
+        uint32_t gen = static_cast<uint32_t>(handle >> 32);
+        if (idx1 == 0u || idx1 > slots_.size()) return end();
+        const Slot &s = slots_[idx1 - 1u];
+        if (!s.occupied || s.gen != gen) return end();
+        const_iterator it;
+        it.owner_ = this;
+        it.idx_ = idx1 - 1u;
+        return it;
+    }
+
+    iterator erase(iterator it) {
+        if (it.owner_ != this || it.idx_ >= slots_.size()) return end();
+        Slot &s = slots_[it.idx_];
+        if (s.occupied) {
+            s.entry.second = T{};
+            s.entry.first = 0u;
+            s.occupied = false;
+            s.gen++;
+            if (s.gen == 0u) s.gen = 1u;
+            freeList_.push_back(static_cast<uint32_t>(it.idx_));
+            if (count_ > 0u) --count_;
+        }
+        return iterator(this, it.idx_ + 1u);
+    }
+
+    size_t erase(uint64_t handle) {
+        iterator it = find(handle);
+        if (it == end()) return 0u;
+        erase(it);
+        return 1u;
+    }
+
+    void clear() {
+        slots_.clear();
+        freeList_.clear();
+        count_ = 0u;
+    }
+
+    size_t size() const { return count_; }
+    bool empty() const { return count_ == 0u; }
+
+    iterator begin() { return iterator(this, 0u); }
+    iterator end() {
+        iterator it;
+        it.owner_ = this;
+        it.idx_ = slots_.size();
+        return it;
+    }
+    const_iterator begin() const { return const_iterator(this, 0u); }
+    const_iterator end() const {
+        const_iterator it;
+        it.owner_ = this;
+        it.idx_ = slots_.size();
+        return it;
+    }
+};
 
 inline constexpr uint64_t kSmallSharedBufferMaxBytes    = 512ull * 1024ull;
 inline constexpr uint64_t kSmallSharedBufferHeapBytes   = 2ull * 1024ull * 1024ull;
@@ -70,6 +244,8 @@ struct BufferRecord {
     uint64_t lastUsedCmdSeq = 0u;
     uint64_t writeGeneration = 1u;
     uint32_t textureAliasCount = 0u;
+    uint32_t encUseEpoch = 0u;
+    uint8_t encUseMask = 0u;
 };
 
 struct TextureRecord {
@@ -97,6 +273,8 @@ struct TextureRecord {
     uint8_t isTextureBufferFallback = 0;
     uint8_t fallbackDirtyWrite = 0;
     uint8_t inBindlessArray = 0;
+    uint32_t encUseEpoch = 0u;
+    uint8_t encUseMask = 0u;
     id<MTLTexture> retypedViews[10]{};
     id<MTLTexture> sampledRetypedViews[10]{};
 };
@@ -145,6 +323,8 @@ struct ShaderRecord {
     std::vector<ArgDescriptorItem> setArgDescs[4];
     std::vector<uint8_t> setSlotKind[4];    // 0xFF = invalid, 0=buffer, 1=texture, 2=sampler
     std::vector<uint8_t> setSlotTexType[4]; // RBX_METAL_TEX_*
+    std::vector<uint8_t> setDefaultBytes[4];
+    uint16_t setDefaultDummyBitmask[4]{};
 };
 
 struct CompiledShaderCacheEntry {
@@ -165,10 +345,15 @@ struct CompiledShaderCacheEntry {
     uint32_t setBufferSizesArgId[4]{ UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX };
     uint8_t extraSetKind[4]{ 0u, 0u, 0u, 0u };
     uint32_t extraSetSamplerOffset[4]{ 0u, 0u, 0u, 0u };
+    id<MTLArgumentEncoder> setArgEncoders[4]{ nil, nil, nil, nil };
+    uint64_t setArgEncodedLength[4]{ 0, 0, 0, 0 };
+    uint64_t setArgAlignment[4]{ 256, 256, 256, 256 };
     std::vector<ArgSlotDefault> setDefaults[4];
     std::vector<ArgDescriptorItem> setArgDescs[4];
     std::vector<uint8_t> setSlotKind[4];
     std::vector<uint8_t> setSlotTexType[4];
+    std::vector<uint8_t> setDefaultBytes[4];
+    uint16_t setDefaultDummyBitmask[4]{};
     uint64_t spirvHashHi = 0;
     uint64_t spirvHashLo = 0;
     uint64_t spirvSize = 0;
@@ -244,6 +429,8 @@ struct ResourceArrayRecord {
     std::vector<uint64_t> textureResourceIds;
     std::vector<uint64_t> samplerResourceIds;
     std::vector<uint64_t> fallbackTextureHandles;
+    std::vector<uint64_t> slotTextureHandles;
+    std::vector<uint64_t> trackedTextureHandles;
     bool trackedDirty = false;
 };
 
@@ -388,21 +575,48 @@ struct DeviceContext {
     std::unordered_map<uint32_t, id<MTLRenderPipelineState>> presentPipelines;
     std::unordered_map<uint64_t, id<MTLRenderPipelineState>> clearPipelines;
     std::unordered_map<uint64_t, id<MTLRenderPipelineState>> clearDepthPipelines;
+    std::unordered_map<uint64_t, id<MTLRenderPipelineState>> inPassClearColorPipelines;
+    std::unordered_map<uint64_t, id<MTLRenderPipelineState>> inPassClearDepthPipelines;
     uint8_t lastLayerPassthroughColorspace = 2u; // 2 = uninitialized
 
-    // Handle tables
-    uint64_t nextHandle = 1;
-    std::unordered_map<uint64_t, BufferRecord> buffers;
-    std::unordered_map<uint64_t, TextureRecord> textures;
-    std::unordered_map<uint64_t, SamplerRecord> samplers;
-    std::unordered_map<uint64_t, ShaderRecord> shaders;
+    // Metal 4 runtime objects (iOS 26+ / macOS 26+, stored as id for iOS 18 deployment target)
+    bool supportsMetal4 = false;
+    id mtl4Compiler = nil;
+    id mtl4Queue = nil;
+    id mtl4Allocators[kMaxFramesInFlight]{ nil, nil, nil };
+    id mtl4CmdBuf = nil;
+    id mtl4ArgTable = nil;
+    uint32_t featureFlags = 0u;
+
+    // MetalFX Spatial Scaler & ProMotion presentation state
+    bool supportsMetalFxSpatial = false;
+    uint32_t presentUpscalerMode = 0u;
+    float presentMetalFxFactor = 1.0f;
+    uint32_t cachedDisplayHz = 60u;
+    id metalFxScaler = nil;
+    id<MTLTexture> metalFxOutTex = nil;
+    uint32_t metalFxInW = 0u;
+    uint32_t metalFxInH = 0u;
+    uint32_t metalFxOutW = 0u;
+    uint32_t metalFxOutH = 0u;
+    MTLPixelFormat metalFxInFmt = MTLPixelFormatInvalid;
+    MTLPixelFormat metalFxOutFmt = MTLPixelFormatInvalid;
+
+    // Scratch shared buffer for one-time shader default template encoding
+    id<MTLBuffer> argTemplateScratchBuf = nil;
+
+    // Handle tables (O(1) generation-checked SlotMap)
+    SlotMap<BufferRecord> buffers;
+    SlotMap<TextureRecord> textures;
+    SlotMap<SamplerRecord> samplers;
+    SlotMap<ShaderRecord> shaders;
     std::unordered_map<uint64_t, std::vector<CompiledShaderCacheEntry>> compiledShaderCache;
-    std::unordered_map<uint64_t, ArchiveRecord> archives;
-    std::unordered_map<uint64_t, PipelineRecord> pipelines;
+    SlotMap<ArchiveRecord> archives;
+    SlotMap<PipelineRecord> pipelines;
     std::unordered_map<uint64_t, SharedPsoEntry> sharedRenderPsos;
-    std::unordered_map<uint64_t, ResourceArrayRecord> resourceArrays;
-    std::unordered_map<uint64_t, QueryRecord> queries;
-    std::unordered_map<uint64_t, HeapBucketEntry> heaps;
+    SlotMap<ResourceArrayRecord> resourceArrays;
+    SlotMap<QueryRecord> queries;
+    SlotMap<HeapBucketEntry> heaps;
 
     // Active command recording state (owned by render thread)
     id<MTLCommandBuffer> activeCmd = nil;
@@ -410,6 +624,9 @@ struct DeviceContext {
     id<MTLBlitCommandEncoder> pendingPreloadBlit = nil;
     id<MTLCommandBuffer> lastPreloadCmd = nil;
     uint32_t activeCmdTag = 1u;
+    uint32_t encoderUseEpoch = 1u;
+    uint32_t dummyEncUseEpoch[12]{};
+    uint8_t dummyEncUseMask[12]{};
     id<MTLRenderCommandEncoder> renderEnc = nil;
     id<MTLComputeCommandEncoder> computeEnc = nil;
     id<MTLBlitCommandEncoder> blitEnc = nil;
@@ -431,6 +648,30 @@ struct DeviceContext {
     MTLPixelFormat activeDepthFormat = MTLPixelFormatInvalid;
     MTLPixelFormat activeStencilFormat = MTLPixelFormatInvalid;
     uint32_t activeSampleCount = 1u;
+    uint64_t activeColorHandles[8]{};
+    uint32_t activeColorSlices[8]{};
+    uint32_t activeColorMips[8]{};
+    uint32_t activeColorCount = 0u;
+    uint64_t activeDepthHandle = 0u;
+    uint32_t activeDepthSlice = 0u;
+    uint32_t activeDepthMip = 0u;
+    uint64_t activeStencilHandle = 0u;
+    uint32_t activeStencilSlice = 0u;
+    uint32_t activeStencilMip = 0u;
+    id<MTLDepthStencilState> lastBoundDsState = nil;
+    uint32_t lastFrontStencilRef = 0u;
+    uint32_t lastBackStencilRef = 0u;
+    MTLCullMode lastCullMode = MTLCullModeNone;
+    MTLWinding lastFrontWinding = MTLWindingClockwise;
+    MTLDepthClipMode lastDepthClipMode = MTLDepthClipModeClip;
+    MTLTriangleFillMode lastFillMode = MTLTriangleFillModeFill;
+    float lastBiasUnits = 0.0f;
+    float lastBiasSlope = 0.0f;
+    float lastBiasClamp = 0.0f;
+    MTLViewport lastViewports[16]{};
+    uint32_t lastViewportCount = 0u;
+    MTLScissorRect lastScissors[16]{};
+    uint32_t lastScissorCount = 0u;
     uint32_t boundRenderReqVertMask = 0u;
     uint32_t boundRenderReqFragMask = 0u;
     uint32_t boundVertexBufMask = 0u;
@@ -550,6 +791,8 @@ id<MTLRenderPipelineState> GetOrCreateBlitPipelineExLocked(
     MTLPixelFormat stencilFmt,
     uint32_t sampleCount);
 id<MTLRenderPipelineState> GetOrCreateBlitPipelineLocked(DeviceContext *ctx, MTLPixelFormat colorFmt);
+void ReleaseMetalFxStateLocked(DeviceContext *ctx);
+uint32_t QueryHostDisplayMaxHz(CAMetalLayer *layer);
 
 } // namespace rbx_metal
 

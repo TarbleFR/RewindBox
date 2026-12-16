@@ -2,6 +2,7 @@
 // Licensed under GPLv3 or any later version.
 
 using System;
+using System.Diagnostics;
 using System.Threading;
 using Ryujinx.Common.Configuration;
 using Ryujinx.Graphics.GAL;
@@ -16,6 +17,12 @@ internal sealed class MetalWindow : IWindow, IDisposable
     private int _height = 720;
     private VSyncMode _vSyncMode = VSyncMode.Switch;
     private ScalingFilter _scalingFilter = ScalingFilter.Bilinear;
+    private float _metalFxUpscaleFactor = 1.0f;
+    private uint _displayHz;
+    private uint _presentCounter;
+    private long _lastPresentHostTimestamp;
+    private ulong _smoothedDeltaNs;
+    private int _steadyCadenceCount;
     private bool _colorSpacePassthrough;
     private ulong _targetPresentNs;
     private int _disposed;
@@ -137,11 +144,51 @@ internal sealed class MetalWindow : IWindow, IDisposable
             _renderer.PipelineImpl.NotifyCommandBufferCommitted();
             if (presentStatus == (int)RbxMetalStatus.Ok)
             {
-                const ulong FrameIntervalNs = 14_500_000ul;
-                _targetPresentNs = lastPresentedNs > 0 ? lastPresentedNs + FrameIntervalNs : 0ul;
+                if (_displayHz == 0u || (_presentCounter++ & 127u) == 0u)
+                {
+                    _displayHz = MetalRhiNative.PresentGetDisplayHz(_device);
+                }
+
+                long nowTicks = Stopwatch.GetTimestamp();
+                ulong dtNs = _lastPresentHostTimestamp > 0
+                    ? (ulong)((nowTicks - _lastPresentHostTimestamp) * 1_000_000_000.0 / Stopwatch.Frequency)
+                    : 0ul;
+                _lastPresentHostTimestamp = nowTicks;
+
+                if (!_renderer.PresentPacingAllowed || _vSyncMode != VSyncMode.Switch || _displayHz >= 100u || lastPresentedNs == 0ul || dtNs == 0ul || dtNs > 100_000_000ul)
+                {
+                    _steadyCadenceCount = 0;
+                    _smoothedDeltaNs = 0ul;
+                    _targetPresentNs = 0ul;
+                }
+                else
+                {
+                    _smoothedDeltaNs = _smoothedDeltaNs == 0ul ? dtNs : (_smoothedDeltaNs * 3ul + dtNs) >> 2;
+                    ulong paceIntervalNs = 0ul;
+                    if (_smoothedDeltaNs >= 13_500_000ul && _smoothedDeltaNs <= 19_500_000ul)
+                    {
+                        paceIntervalNs = 14_500_000ul;
+                    }
+                    else if (_smoothedDeltaNs >= 29_000_000ul && _smoothedDeltaNs <= 38_000_000ul)
+                    {
+                        paceIntervalNs = 31_000_000ul;
+                    }
+
+                    if (paceIntervalNs != 0ul)
+                    {
+                        _steadyCadenceCount = Math.Min(_steadyCadenceCount + 1, 8);
+                        _targetPresentNs = _steadyCadenceCount >= 4 ? lastPresentedNs + paceIntervalNs : 0ul;
+                    }
+                    else
+                    {
+                        _steadyCadenceCount = 0;
+                        _targetPresentNs = 0ul;
+                    }
+                }
             }
             else
             {
+                _steadyCadenceCount = 0;
                 _targetPresentNs = 0ul;
             }
         }
@@ -196,6 +243,7 @@ internal sealed class MetalWindow : IWindow, IDisposable
     public void SetScalingFilter(ScalingFilter type)
     {
         _scalingFilter = type;
+        SyncPresentConfig();
     }
 
     public void SetScalingFilterLevel(float level)
@@ -205,7 +253,15 @@ internal sealed class MetalWindow : IWindow, IDisposable
 
     public void SetMetalFxUpscaleFactor(float factor)
     {
-        _ = factor;
+        _metalFxUpscaleFactor = float.IsFinite(factor) ? Math.Clamp(factor, 1.0f, 4.0f) : 1.0f;
+        SyncPresentConfig();
+    }
+
+    private void SyncPresentConfig()
+    {
+        if (Volatile.Read(ref _disposed) != 0 || _device == 0) return;
+        uint mode = ((int)_scalingFilter >= 2 || _metalFxUpscaleFactor > 1.001f) ? 1u : 0u;
+        MetalRhiNative.PresentSetConfig(_device, mode, _metalFxUpscaleFactor);
     }
 
     public void SetColorSpacePassthrough(bool colorSpacePassThroughEnabled)

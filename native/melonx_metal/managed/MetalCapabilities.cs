@@ -26,9 +26,16 @@ internal sealed class MetalCapabilities
     public bool SupportsResidencySets { get; }
     public bool SupportsAstc { get; }
     public bool SupportsBcFormats { get; }
+    public uint FeatureFlags { get; }
+    public bool SupportsMetal4 => (FeatureFlags & RbxMetalFeatureFlags.Metal4) != 0u;
+    public bool SupportsMetal4Compiler => (FeatureFlags & RbxMetalFeatureFlags.Metal4Compiler) != 0u;
+    public bool SupportsMetal4Queue => (FeatureFlags & RbxMetalFeatureFlags.Metal4Queue) != 0u;
+    public bool SupportsMetalFxSpatial => (FeatureFlags & RbxMetalFeatureFlags.MetalFxSpatial) != 0u;
+    public bool SupportsProMotion120Hz => (FeatureFlags & RbxMetalFeatureFlags.ProMotion120Hz) != 0u;
 
-    public unsafe MetalCapabilities(in RbxMetalCaps raw)
+    public unsafe MetalCapabilities(in RbxMetalCaps raw, uint featureFlags = 0u)
     {
+        FeatureFlags = featureFlags;
         AbiVersion = raw.AbiVersion;
         MaxBufferLengthMb = raw.MaxBufferLengthMb;
         MaxTexture2DSize = raw.MaxTexture2DSize;
@@ -92,17 +99,17 @@ internal sealed class MetalCapabilities
             supportsNonConstantTextureOffset: false,
             supportsQuads: false,
             supportsSeparateSampler: true,
-            supportsShaderBallot: false,
+            supportsShaderBallot: true,
             supportsShaderBarrierDivergence: true,
             supportsShaderFloat64: false,
             supportsTextureGatherOffsets: true,
-            supportsTextureShadowLod: false,
+            supportsTextureShadowLod: true,
             supportsVertexStoreAndAtomics: true,
             supportsViewportIndexVertexTessellation: true,
             supportsViewportMask: false,
             supportsViewportSwizzle: false,
             supportsIndirectParameters: false,
-            supportsDepthClipControl: false,
+            supportsDepthClipControl: true,
             uniformBufferSetIndex: 0,
             storageBufferSetIndex: 1,
             textureSetIndex: 2,
@@ -123,5 +130,5 @@ internal sealed class MetalCapabilities
     }
 
     public string FormatSummary() => FormattableString.Invariant(
-        $"device={DeviceName}; appleFamily={GpuFamilyApple}; argTier={ArgumentBuffersTier}; unified={HasUnifiedMemory}; nocopy16k={SupportsNoCopy16k}; memoryless={SupportsMemorylessRt}; residencySets={SupportsResidencySets}; astc={SupportsAstc}; page={PageSizeBytes}; workingSetMiB={RecommendedMaxWorkingSetBytes / (1024 * 1024)}");
+        $"device={DeviceName}; appleFamily={GpuFamilyApple}; argTier={ArgumentBuffersTier}; unified={HasUnifiedMemory}; nocopy16k={SupportsNoCopy16k}; memoryless={SupportsMemorylessRt}; residencySets={SupportsResidencySets}; astc={SupportsAstc}; metal4={SupportsMetal4}; mfx={SupportsMetalFxSpatial}; hz120={SupportsProMotion120Hz}; page={PageSizeBytes}; workingSetMiB={RecommendedMaxWorkingSetBytes / (1024 * 1024)}");
 }

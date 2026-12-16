@@ -93,12 +93,14 @@ internal sealed class MetalCompileScheduler : IDisposable
 {
     private const int CompileWorkerStackBytes = 4 * 1024 * 1024;
 
-    private readonly BlockingCollection<Action> _demandQueue = new();
+    private readonly ConcurrentStack<Action> _urgentDemandStack = new();
+    private readonly ConcurrentQueue<Action> _normalDemandQueue = new();
+    private readonly SemaphoreSlim _demandSignal = new(0);
     private readonly BlockingCollection<Action> _backgroundQueue = new();
     private readonly BlockingCollection<Action> _aotQueue = new();
     private readonly Thread[] _demandThreads;
     private readonly Thread[] _backgroundThreads;
-    private readonly Thread _aotThread;
+    private readonly Thread[] _aotThreads;
     private readonly CancellationTokenSource _shutdownCts = new();
     private volatile bool _disposed;
 
@@ -107,7 +109,7 @@ internal sealed class MetalCompileScheduler : IDisposable
         _demandThreads = new Thread[2];
         for (int i = 0; i < _demandThreads.Length; i++)
         {
-            _demandThreads[i] = new Thread(() => RunLane(_demandQueue, "MetalCompileDemand"), CompileWorkerStackBytes)
+            _demandThreads[i] = new Thread(RunDemandLane, CompileWorkerStackBytes)
             {
                 Name = $"Metal.DemandCompile.{i}",
                 IsBackground = true,
@@ -129,23 +131,36 @@ internal sealed class MetalCompileScheduler : IDisposable
             _backgroundThreads[i].Start();
         }
 
-        _aotThread = new Thread(RunAotLane, CompileWorkerStackBytes)
+        int aotCount = Environment.ProcessorCount >= 4 ? 2 : 1;
+        _aotThreads = new Thread[aotCount];
+        for (int i = 0; i < aotCount; i++)
         {
-            Name = "Metal.AotPreload.0",
-            IsBackground = true,
-            Priority = ThreadPriority.Lowest,
-        };
-        _aotThread.Start();
+            _aotThreads[i] = new Thread(RunAotLane, CompileWorkerStackBytes)
+            {
+                Name = $"Metal.AotPreload.{i}",
+                IsBackground = true,
+                Priority = ThreadPriority.Lowest,
+            };
+            _aotThreads[i].Start();
+        }
     }
 
-    public void Enqueue(Action work, bool demand)
+    public void Enqueue(Action work, bool demand, bool urgent = false)
     {
         if (_disposed || work == null) return;
         try
         {
             if (demand)
             {
-                _demandQueue.Add(work);
+                if (urgent)
+                {
+                    _urgentDemandStack.Push(work);
+                }
+                else
+                {
+                    _normalDemandQueue.Enqueue(work);
+                }
+                _demandSignal.Release();
             }
             else
             {
@@ -153,6 +168,38 @@ internal sealed class MetalCompileScheduler : IDisposable
             }
         }
         catch (InvalidOperationException)
+        {
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
+    private void RunDemandLane()
+    {
+        try
+        {
+            while (!_disposed && !_shutdownCts.IsCancellationRequested)
+            {
+                _demandSignal.Wait(_shutdownCts.Token);
+                if (_disposed || _shutdownCts.IsCancellationRequested) break;
+                if (_urgentDemandStack.TryPop(out Action work) || _normalDemandQueue.TryDequeue(out work))
+                {
+                    try
+                    {
+                        work();
+                    }
+                    catch (Exception ex)
+                    {
+                        Logger.Warning?.Print(LogClass.Gpu, $"[MetalCompileDemand] Metal compile task error: {ex.Message}");
+                    }
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (ObjectDisposedException)
         {
         }
     }
@@ -243,16 +290,15 @@ internal sealed class MetalCompileScheduler : IDisposable
         if (_disposed) return;
         _disposed = true;
         _shutdownCts.Cancel();
-        _demandQueue.CompleteAdding();
         _backgroundQueue.CompleteAdding();
         _aotQueue.CompleteAdding();
         bool allJoined = true;
         for (int i = 0; i < _demandThreads.Length; i++) allJoined &= _demandThreads[i].Join(millisecondsTimeout: 3000);
         for (int i = 0; i < _backgroundThreads.Length; i++) allJoined &= _backgroundThreads[i].Join(millisecondsTimeout: 3000);
-        allJoined &= _aotThread.Join(millisecondsTimeout: 3000);
+        for (int i = 0; i < _aotThreads.Length; i++) allJoined &= _aotThreads[i].Join(millisecondsTimeout: 3000);
         if (allJoined)
         {
-            _demandQueue.Dispose();
+            _demandSignal.Dispose();
             _backgroundQueue.Dispose();
             _aotQueue.Dispose();
         }
@@ -1242,12 +1288,12 @@ internal sealed class MetalProgram : IProgram
         {
             if (Interlocked.CompareExchange(ref _deferredQueued, 1, 0) == 0)
             {
-                _scheduler.Enqueue(RunDeferredClaimedCompile, demand: true);
+                _scheduler.Enqueue(RunDeferredClaimedCompile, demand: true, urgent: timeoutMs > 0);
             }
         }
         else if (Volatile.Read(ref _compileClaimed) == 0)
         {
-            _scheduler.Enqueue(RunClaimedCompile, demand: true);
+            _scheduler.Enqueue(RunClaimedCompile, demand: true, urgent: timeoutMs > 0);
         }
 
         if (timeoutMs <= 0)
@@ -1328,7 +1374,7 @@ internal sealed class MetalProgram : IProgram
         {
             if (Interlocked.CompareExchange(ref _vertexVariantQueued[idx], 1, 0) == 0)
             {
-                _scheduler.Enqueue(() => EnsureVertexVariant(enablePointSize, flipVertY, out _, out _, out _, allowBlocking: true), demand: true);
+                _scheduler.Enqueue(() => EnsureVertexVariant(enablePointSize, flipVertY, out _, out _, out _, allowBlocking: true), demand: true, urgent: asyncWaitMs > 0);
             }
             if (asyncWaitMs > 0)
             {
@@ -1613,7 +1659,7 @@ internal sealed class MetalProgram : IProgram
                     _pendingGraphicsPipelines.TryRemove(copyKey, out _);
                     SignalWaiters();
                 }
-            }, demand: true);
+            }, demand: true, urgent: timeoutMs > 0);
         }
 
         if (timeoutMs <= 0)

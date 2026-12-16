@@ -89,7 +89,8 @@ internal sealed class MetalRendererFoundation : IDisposable
                 return false;
             }
 
-            caps = new MetalCapabilities(in rawCaps);
+            uint featureFlags = MetalRhiNative.DeviceGetFeatureFlags(device);
+            caps = new MetalCapabilities(in rawCaps, featureFlags);
             summary = caps.FormatSummary();
             return true;
         }

@@ -20,6 +20,12 @@ extern "C" {
 
 #define RBX_METAL_RHI_ABI_VERSION 2u
 
+#define RBX_METAL_FEATURE_METAL4            (1u << 0)
+#define RBX_METAL_FEATURE_METAL4_COMPILER   (1u << 1)
+#define RBX_METAL_FEATURE_METAL4_QUEUE      (1u << 2)
+#define RBX_METAL_FEATURE_METALFX_SPATIAL   (1u << 3)
+#define RBX_METAL_FEATURE_PROMOTION_120HZ   (1u << 4)
+
 typedef uint64_t rbx_metal_device_t;
 typedef uint64_t rbx_metal_buffer_t;
 typedef uint64_t rbx_metal_texture_t;
@@ -539,6 +545,22 @@ typedef struct rbx_metal_present_desc_t {
     uint8_t             passthrough_colorspace;
     uint32_t            reserved0; /* target_aspect_bits: IEEE-754 float target aspect as uint32_t (0 = stretch) */
 } rbx_metal_present_desc_t;
+
+typedef struct rbx_metal_stage_arg_item_t {
+    uint64_t handle;   /* buffer, texture, sampler, or resource_array handle */
+    uint64_t offset;   /* byte offset for buffers; 0 otherwise */
+    uint32_t set;      /* 0..3 for arg-buffer sets, 4..7 for extra bindless sets */
+    uint32_t arg_id;   /* arg id (sets 0..3) or msl buffer slot (sets 4..7) */
+    uint32_t kind;     /* 0=buffer, 1=texture, 2=sampler, 3=resource_array */
+    uint32_t reserved;
+} rbx_metal_stage_arg_item_t;
+
+typedef struct rbx_metal_vb_bind_t {
+    uint64_t buffer;
+    uint64_t offset;
+    uint32_t slot;
+    uint32_t reserved;
+} rbx_metal_vb_bind_t;
 
 typedef void (*rbx_metal_release_cb_t)(void *user_ctx, void *host_ptr, uint64_t size);
 
@@ -1090,6 +1112,32 @@ rbx_metal_status_t rbx_metal_query_read(
 void rbx_metal_query_destroy(
     rbx_metal_device_t device,
     rbx_metal_query_t query);
+
+/* Phase 5: Metal 4 runtime capabilities, batched draw encoding, MetalFX & ProMotion present */
+uint32_t rbx_metal_device_get_feature_flags(rbx_metal_device_t device);
+
+rbx_metal_status_t rbx_metal_present_set_config(
+    rbx_metal_device_t device,
+    uint32_t upscaler_mode,
+    float metalfx_upscale_factor);
+
+uint32_t rbx_metal_present_get_display_hz(rbx_metal_device_t device);
+
+rbx_metal_status_t rbx_metal_cmd_bind_stage_batch(
+    rbx_metal_device_t device,
+    uint32_t stage,
+    rbx_metal_shader_t shader,
+    uint32_t dirty_set_mask,
+    const rbx_metal_stage_arg_item_t *items,
+    uint32_t item_count,
+    const uint32_t *buffer_sizes,
+    uint32_t buffer_size_count,
+    uint32_t *out_render_pass_active);
+
+rbx_metal_status_t rbx_metal_cmd_bind_vertex_buffers_batch(
+    rbx_metal_device_t device,
+    const rbx_metal_vb_bind_t *binds,
+    uint32_t count);
 
 #ifdef __cplusplus
 }

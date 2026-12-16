@@ -3,6 +3,7 @@
 
 #include "rbx_metal_internal.h"
 #import <QuartzCore/QuartzCore.h>
+#import <objc/message.h>
 
 #include <algorithm>
 #include <cmath>
@@ -54,6 +55,18 @@ void ApplyLayerColorSpaceOnMain(CAMetalLayer *targetLayer, bool passthrough) {
 } // namespace
 
 namespace rbx_metal {
+
+void ReleaseMetalFxStateLocked(DeviceContext *ctx) {
+    if (!ctx) return;
+    ctx->metalFxScaler = nil;
+    ctx->metalFxOutTex = nil;
+    ctx->metalFxInW = 0u;
+    ctx->metalFxInH = 0u;
+    ctx->metalFxOutW = 0u;
+    ctx->metalFxOutH = 0u;
+    ctx->metalFxInFmt = MTLPixelFormatInvalid;
+    ctx->metalFxOutFmt = MTLPixelFormatInvalid;
+}
 
 id<MTLRenderPipelineState> GetOrCreatePresentPipelineLocked(DeviceContext *ctx, MTLPixelFormat colorFmt) {
     if (!ctx || colorFmt == MTLPixelFormatInvalid) {
@@ -148,7 +161,143 @@ id<MTLRenderPipelineState> GetOrCreateBlitPipelineLocked(DeviceContext *ctx, MTL
 
 } // namespace rbx_metal
 
+namespace {
+
+bool IsMetalFxInputFormatSupported(MTLPixelFormat fmt) {
+    return fmt == MTLPixelFormatBGRA8Unorm ||
+           fmt == MTLPixelFormatRGBA8Unorm ||
+           fmt == MTLPixelFormatRGBA16Float ||
+           fmt == MTLPixelFormatRGB10A2Unorm ||
+           fmt == MTLPixelFormatRG11B10Float;
+}
+
+void EncodeMetalFxSpatialIfEligibleLocked(
+    rbx_metal::DeviceContext *ctx,
+    id<MTLCommandBuffer> cmd,
+    id<MTLTexture> &srcTex,
+    NSUInteger dstW,
+    NSUInteger dstH,
+    float (&srcRect)[4],
+    const float dstRect[4]) {
+    if (!ctx || !cmd || !srcTex || !ctx->supportsMetalFxSpatial || ctx->presentUpscalerMode == 0u) return;
+    if (srcTex == ctx->dummyTexture || [srcTex textureType] != MTLTextureType2D) return;
+    if (([srcTex usage] & MTLTextureUsageShaderRead) == 0) return;
+
+    MTLPixelFormat inFmt = [srcTex pixelFormat];
+    if (!IsMetalFxInputFormatSupported(inFmt)) return;
+
+    if (srcRect[0] > 0.001f || srcRect[1] <= -0.001f || srcRect[1] > 0.001f || srcRect[2] <= 0.05f || srcRect[3] <= 0.05f) return;
+    uint32_t texW = static_cast<uint32_t>([srcTex width]);
+    uint32_t texH = static_cast<uint32_t>([srcTex height]);
+    uint32_t inW = static_cast<uint32_t>(std::lround(static_cast<double>(texW) * srcRect[2]));
+    uint32_t inH = static_cast<uint32_t>(std::lround(static_cast<double>(texH) * srcRect[3]));
+    inW = std::clamp(inW, 1u, texW);
+    inH = std::clamp(inH, 1u, texH);
+
+    uint32_t targetW = static_cast<uint32_t>(std::max<double>(1.0, std::lround(static_cast<double>(dstW) * (dstRect[2] - dstRect[0]))));
+    uint32_t targetH = static_cast<uint32_t>(std::max<double>(1.0, std::lround(static_cast<double>(dstH) * (dstRect[3] - dstRect[1]))));
+    if (inW < 16u || inH < 16u || targetW <= inW || targetH <= inH || targetW > inW * 4u || targetH > inH * 4u) {
+        return;
+    }
+
+    MTLPixelFormat outFmt = MTLPixelFormatBGRA8Unorm;
+    if (!ctx->metalFxScaler ||
+        !ctx->metalFxOutTex ||
+        ctx->metalFxInW != texW ||
+        ctx->metalFxInH != texH ||
+        ctx->metalFxOutW != targetW ||
+        ctx->metalFxOutH != targetH ||
+        ctx->metalFxInFmt != inFmt ||
+        ctx->metalFxOutFmt != outFmt) {
+        rbx_metal::ReleaseMetalFxStateLocked(ctx);
+
+        Class descCls = NSClassFromString(@"MTLFXSpatialScalerDescriptor");
+        if (!descCls) return;
+        id descObj = [[descCls alloc] init];
+        if (!descObj) return;
+
+        @try {
+            ((void (*)(id, SEL, MTLPixelFormat))objc_msgSend)(descObj, NSSelectorFromString(@"setColorTextureFormat:"), inFmt);
+            ((void (*)(id, SEL, MTLPixelFormat))objc_msgSend)(descObj, NSSelectorFromString(@"setOutputTextureFormat:"), outFmt);
+            ((void (*)(id, SEL, NSUInteger))objc_msgSend)(descObj, NSSelectorFromString(@"setInputWidth:"), texW);
+            ((void (*)(id, SEL, NSUInteger))objc_msgSend)(descObj, NSSelectorFromString(@"setInputHeight:"), texH);
+            ((void (*)(id, SEL, NSUInteger))objc_msgSend)(descObj, NSSelectorFromString(@"setOutputWidth:"), targetW);
+            ((void (*)(id, SEL, NSUInteger))objc_msgSend)(descObj, NSSelectorFromString(@"setOutputHeight:"), targetH);
+            ((void (*)(id, SEL, NSUInteger))objc_msgSend)(descObj, NSSelectorFromString(@"setColorProcessingMode:"), 0);
+            id scaler = ((id (*)(id, SEL, id<MTLDevice>))objc_msgSend)(descObj, NSSelectorFromString(@"newSpatialScalerWithDevice:"), ctx->device);
+            if (!scaler) return;
+
+            MTLTextureDescriptor *outDesc =
+                [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:outFmt
+                                                                   width:targetW
+                                                                  height:targetH
+                                                               mipmapped:NO];
+            outDesc.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+            outDesc.storageMode = MTLStorageModePrivate;
+            id<MTLTexture> outTex = [ctx->device newTextureWithDescriptor:outDesc];
+            if (!outTex) return;
+
+            ctx->metalFxScaler = scaler;
+            ctx->metalFxOutTex = outTex;
+            ctx->metalFxInW = texW;
+            ctx->metalFxInH = texH;
+            ctx->metalFxOutW = targetW;
+            ctx->metalFxOutH = targetH;
+            ctx->metalFxInFmt = inFmt;
+            ctx->metalFxOutFmt = outFmt;
+        } @catch (NSException *) {
+            rbx_metal::ReleaseMetalFxStateLocked(ctx);
+            return;
+        }
+    }
+
+    if (!ctx->metalFxScaler || !ctx->metalFxOutTex) return;
+    @try {
+        id scaler = ctx->metalFxScaler;
+        ((void (*)(id, SEL, id<MTLTexture>))objc_msgSend)(scaler, NSSelectorFromString(@"setColorTexture:"), srcTex);
+        ((void (*)(id, SEL, NSUInteger))objc_msgSend)(scaler, NSSelectorFromString(@"setInputContentWidth:"), inW);
+        ((void (*)(id, SEL, NSUInteger))objc_msgSend)(scaler, NSSelectorFromString(@"setInputContentHeight:"), inH);
+        ((void (*)(id, SEL, id<MTLTexture>))objc_msgSend)(scaler, NSSelectorFromString(@"setOutputTexture:"), ctx->metalFxOutTex);
+        ((void (*)(id, SEL, id<MTLCommandBuffer>))objc_msgSend)(scaler, NSSelectorFromString(@"encodeToCommandBuffer:"), cmd);
+        srcTex = ctx->metalFxOutTex;
+        srcRect[0] = 0.0f;
+        srcRect[1] = 0.0f;
+        srcRect[2] = 1.0f;
+        srcRect[3] = 1.0f;
+    } @catch (NSException *) {
+        rbx_metal::ReleaseMetalFxStateLocked(ctx);
+    }
+}
+
+} // namespace
+
 extern "C" {
+
+rbx_metal_status_t rbx_metal_present_set_config(
+    rbx_metal_device_t device,
+    uint32_t upscaler_mode,
+    float metalfx_upscale_factor) {
+    rbx_metal::DeviceContext *ctx = rbx_metal::FromHandle(device);
+    if (!ctx) return RBX_METAL_ERR_NO_DEVICE;
+    std::lock_guard<std::mutex> lock(ctx->mutex);
+    ctx->presentUpscalerMode = (upscaler_mode != 0u && ctx->supportsMetalFxSpatial) ? 1u : 0u;
+    ctx->presentMetalFxFactor = std::isfinite(metalfx_upscale_factor)
+        ? std::clamp(metalfx_upscale_factor, 1.0f, 4.0f)
+        : 1.0f;
+    return RBX_METAL_OK;
+}
+
+uint32_t rbx_metal_present_get_display_hz(rbx_metal_device_t device) {
+    rbx_metal::DeviceContext *ctx = rbx_metal::FromHandle(device);
+    if (!ctx) return 60u;
+    std::lock_guard<std::mutex> lock(ctx->mutex);
+    uint32_t hz = rbx_metal::QueryHostDisplayMaxHz(ctx->layer);
+    ctx->cachedDisplayHz = hz;
+    if (hz > 60u) {
+        ctx->featureFlags |= RBX_METAL_FEATURE_PROMOTION_120HZ;
+    }
+    return hz;
+}
 
 rbx_metal_status_t rbx_metal_present(
     rbx_metal_device_t device,
@@ -253,6 +402,10 @@ rbx_metal_status_t rbx_metal_present(
         dispatch_semaphore_t frameSem = state ? state->inFlightFramesSem : nil;
         if (frameSem) {
             if (dispatch_semaphore_wait(frameSem, dispatch_time(DISPATCH_TIME_NOW, 200ll * NSEC_PER_MSEC)) != 0) {
+                std::lock_guard<std::mutex> lock(ctx->mutex);
+                if (!state || !state->backgrounded.load(std::memory_order_acquire)) {
+                    rbx_metal::CommitActiveCommandBufferLocked(ctx, false);
+                }
                 return RBX_METAL_ERR_LAYER;
             }
             acquiredInFlightSem = true;
@@ -266,70 +419,21 @@ rbx_metal_status_t rbx_metal_present(
 
         if (state && state->backgrounded.load(std::memory_order_acquire)) {
             releaseSemIfHeld();
+            std::lock_guard<std::mutex> lock(ctx->mutex);
+            rbx_metal::EndActiveEncodersLocked(ctx);
+            ctx->activeCmd = nil;
+            ctx->activeCmdTextures.clear();
             return RBX_METAL_ERR_LAYER;
         }
 
         id<CAMetalDrawable> drawable = [layer nextDrawable];
         if (!drawable || !drawable.texture) {
             releaseSemIfHeld();
+            std::lock_guard<std::mutex> lock(ctx->mutex);
+            if (!state || !state->backgrounded.load(std::memory_order_acquire)) {
+                rbx_metal::CommitActiveCommandBufferLocked(ctx, false);
+            }
             return RBX_METAL_ERR_LAYER;
-        }
-
-        {
-            std::lock_guard<std::mutex> lock(ctx->mutex);
-            if (state && state->backgrounded.load(std::memory_order_acquire)) {
-                releaseSemIfHeld();
-                return RBX_METAL_ERR_LAYER;
-            }
-            MTLPixelFormat drawFmt = [drawable.texture pixelFormat];
-            if (drawFmt != layerPixelFmt || !pso) {
-                pso = rbx_metal::GetOrCreatePresentPipelineLocked(ctx, drawFmt);
-            }
-            rbx_metal::DrainDeferredRetirementsLocked(ctx, false);
-            id<MTLCommandQueue> mtlQueue = ctx->queue;
-            cmd = mtlQueue ? [mtlQueue commandBuffer] : nil;
-        }
-
-        if (!cmd) {
-            releaseSemIfHeld();
-            return RBX_METAL_ERR_INTERNAL;
-        }
-        bool semOwnedByHandler = acquiredInFlightSem;
-        acquiredInFlightSem = false;
-        if (state) {
-            state->inFlightHandlers.fetch_add(1u, std::memory_order_acq_rel);
-        }
-        [cmd addCompletedHandler:^(id<MTLCommandBuffer> completed) {
-            if (semOwnedByHandler && frameSem) {
-                dispatch_semaphore_signal(frameSem);
-            }
-            if (state) {
-                rbx_metal::NoteCommandBufferErrorLockedOrAsync(state, completed, "present");
-                if (state->inFlightHandlers.fetch_sub(1u, std::memory_order_acq_rel) == 1u) {
-                    std::lock_guard<std::mutex> hlk(state->handlersMutex);
-                    state->handlersCv.notify_all();
-                }
-            }
-        }];
-        {
-            std::lock_guard<std::mutex> lock(ctx->mutex);
-            ctx->lastSubmittedCmd = cmd;
-        }
-        if (!pso) {
-            [cmd commit];
-            return RBX_METAL_ERR_INTERNAL;
-        }
-
-        MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
-        rp.colorAttachments[0].texture = drawable.texture;
-        rp.colorAttachments[0].loadAction = MTLLoadActionClear;
-        rp.colorAttachments[0].storeAction = MTLStoreActionStore;
-        rp.colorAttachments[0].clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 1.0);
-
-        id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:rp];
-        if (!enc) {
-            [cmd commit];
-            return RBX_METAL_ERR_INTERNAL;
         }
 
         struct BlitUniforms {
@@ -375,6 +479,105 @@ rbx_metal_status_t rbx_metal_present(
         uniforms.flags[0] = desc->flip_x ? 1u : 0u;
         uniforms.flags[1] = desc->flip_y ? 1u : 0u;
 
+        uint64_t cmdSeq = 0ull;
+        uint64_t signalVal = 0ull;
+        {
+            std::lock_guard<std::mutex> lock(ctx->mutex);
+            if (state && state->backgrounded.load(std::memory_order_acquire)) {
+                releaseSemIfHeld();
+                rbx_metal::EndActiveEncodersLocked(ctx);
+                ctx->activeCmd = nil;
+                ctx->activeCmdTextures.clear();
+                return RBX_METAL_ERR_LAYER;
+            }
+            MTLPixelFormat drawFmt = [drawable.texture pixelFormat];
+            if (drawFmt != layerPixelFmt || !pso) {
+                pso = rbx_metal::GetOrCreatePresentPipelineLocked(ctx, drawFmt);
+            }
+            rbx_metal::EndActiveEncodersLocked(ctx);
+            if (!ctx->dirtyFallbackTextures.empty()) {
+                rbx_metal::FlushDirtyFallbackTextureBuffersLocked(ctx);
+                rbx_metal::EndActiveEncodersLocked(ctx);
+            }
+            rbx_metal::FlushPendingPreloadLocked(ctx, false);
+            rbx_metal::CommitResidencyIfNeededLocked(ctx, false);
+            rbx_metal::DrainDeferredRetirementsLocked(ctx, false);
+
+            // Merge scene activeCmd + present blit into a single command buffer commit per frame
+            if (ctx->activeCmd) {
+                cmd = ctx->activeCmd;
+                ctx->activeCmd = nil;
+                ctx->activeCmdTextures.clear();
+                ctx->lastPreloadCmd = nil;
+            } else if (ctx->queue) {
+                cmd = [ctx->queue commandBuffer];
+                ctx->lastPreloadCmd = nil;
+            }
+            if (!cmd) {
+                releaseSemIfHeld();
+                return RBX_METAL_ERR_INTERNAL;
+            }
+
+            rbx_metal::AttachArgRingRecycleLocked(ctx, cmd);
+            rbx_metal::AttachUploadRingRecycleLocked(ctx, cmd);
+
+            cmdSeq = ctx->lastCommittedCmdSeq.fetch_add(1u, std::memory_order_acq_rel) + 1u;
+            for (auto &[qid, qrec] : ctx->queries) {
+                (void)qid;
+                if (qrec.ended && qrec.submitSeq == 0u) {
+                    qrec.submitSeq = cmdSeq;
+                }
+            }
+
+            signalVal = ctx->pendingSignalSync;
+            if (signalVal > 0 && ctx->sharedEvent) {
+                [cmd encodeSignalEvent:ctx->sharedEvent value:signalVal];
+                ctx->lastSubmittedSync.store(signalVal, std::memory_order_release);
+                ctx->pendingSignalSync = 0;
+            }
+
+            ctx->lastSubmittedCmd = cmd;
+            ctx->lastSubmittedCmdSeq = cmdSeq;
+
+            EncodeMetalFxSpatialIfEligibleLocked(ctx, cmd, srcTex, dw, dh, uniforms.srcRect, uniforms.dstRect);
+        }
+
+        bool semOwnedByHandler = acquiredInFlightSem;
+        acquiredInFlightSem = false;
+        if (state) {
+            state->inFlightHandlers.fetch_add(1u, std::memory_order_acq_rel);
+        }
+        [cmd addCompletedHandler:^(id<MTLCommandBuffer> completed) {
+            if (semOwnedByHandler && frameSem) {
+                dispatch_semaphore_signal(frameSem);
+            }
+            if (state) {
+                rbx_metal::NoteCommandBufferErrorLockedOrAsync(state, completed, "present");
+                rbx_metal::AdvanceCompletedSeq(state, cmdSeq);
+                rbx_metal::AdvanceCompletedSync(state, signalVal);
+                if (state->inFlightHandlers.fetch_sub(1u, std::memory_order_acq_rel) == 1u) {
+                    std::lock_guard<std::mutex> hlk(state->handlersMutex);
+                    state->handlersCv.notify_all();
+                }
+            }
+        }];
+        if (!pso) {
+            [cmd commit];
+            return RBX_METAL_ERR_INTERNAL;
+        }
+
+        MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+        rp.colorAttachments[0].texture = drawable.texture;
+        rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+        rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+        rp.colorAttachments[0].clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 1.0);
+
+        id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:rp];
+        if (!enc) {
+            [cmd commit];
+            return RBX_METAL_ERR_INTERNAL;
+        }
+
         MTLViewport vp{0.0, 0.0, static_cast<double>(dw), static_cast<double>(dh), 0.0, 1.0};
         [enc setViewport:vp];
         [enc setRenderPipelineState:pso];
@@ -396,17 +599,17 @@ rbx_metal_status_t rbx_metal_present(
         if (desc->target_present_ns > 0) {
             CFTimeInterval targetSec = static_cast<double>(desc->target_present_ns) / 1000000000.0;
             CFTimeInterval nowSec = CACurrentMediaTime();
-            if (targetSec > nowSec + 0.034) {
-                targetSec = nowSec + 0.034;
+            if (targetSec > nowSec + 0.042) {
+                targetSec = nowSec + 0.042;
             }
             CFTimeInterval delta = targetSec - nowSec;
-            if (delta > 0.0005 && delta <= 0.035) {
+            if (delta > 0.0005 && delta <= 0.042) {
                 uint64_t lastNs = state ? state->lastPresentedTimeNs.load(std::memory_order_acquire) : 0ull;
                 CFTimeInterval minDur = (lastNs > 0ull && desc->target_present_ns > lastNs)
                     ? static_cast<double>(desc->target_present_ns - lastNs) / 1000000000.0
                     : 0.0;
-                if (minDur >= 0.008 && minDur <= 0.020 && [cmd respondsToSelector:@selector(presentDrawable:afterMinimumDuration:)]) {
-                    [cmd presentDrawable:drawable afterMinimumDuration:std::min(minDur, 0.0155)];
+                if (minDur >= 0.006 && minDur <= 0.036 && [cmd respondsToSelector:@selector(presentDrawable:afterMinimumDuration:)]) {
+                    [cmd presentDrawable:drawable afterMinimumDuration:minDur];
                 } else {
                     [cmd presentDrawable:drawable atTime:targetSec];
                 }
