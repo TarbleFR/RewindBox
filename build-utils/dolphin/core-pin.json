@@ -12,26 +12,26 @@
   "upstreamRevision": "7cac54161659421ed95c2cd1c0b0746539a4cd38",
   "dolphinEngineRepository": "https://github.com/dolphin-emu/dolphin.git",
   "dolphinEngineRevision": "0678b22da67efe193456c79b27a3922a826d7047",
-  "payloadFingerprint": "2f20a9d4c995092bb63abb824e67bd8a565d63c2e8aa237d5f904eb36246d448",
+  "payloadFingerprint": "b68206123a7369f3ff173fa5bc5d0402c16d146d03844916739bef2bed0aab5f",
   "origin": {
-    "run": 49672990039,
+    "run": 49803256597,
     "attempt": 1,
-    "artifact": 16941148578,
-    "name": "DolphinCore-AchievementTranslation-4aa7aa82635250866ae0302424315404fe2c2654",
-    "bytes": 12765984,
-    "sha256": "c8555debd82de36dab19f7fb9982700e5c26a6e24f79bd33fce0851ffd6b7870",
-    "expiresAt": "2026-12-29T23:27:53Z",
+    "artifact": 17001903776,
+    "name": "DolphinCore-AchievementTranslation-792ab5d3b0ae3242cad47c3fe124846f177b7930",
+    "bytes": 12768166,
+    "sha256": "19f68b4963a2b8f078d34c896b0e74300204ebeed1a53850061c06ee6ecb2d57",
+    "expiresAt": "2026-12-30T13:14:38Z",
     "workflow": ".github/workflows/achievement-translation-dolphin.yml",
-    "job": 153001808490,
+    "job": 153440627090,
     "jobName": "Build Dolphin Core arm64",
-    "source": "4aa7aa82635250866ae0302424315404fe2c2654",
-    "tree": "6317218f35bbcc48f9702ce0cd6ca10eb472916d"
+    "source": "792ab5d3b0ae3242cad47c3fe124846f177b7930",
+    "tree": "5668712f67ccd2933796beb9e2dfdb2d73b543c5"
   },
   "binary": {
     "architecture": "arm64",
     "minimumOS": "17.4.0",
-    "bytes": 25401608,
-    "sha256": "adfa6a14e23f8884ca0287e3147daf170df01474ae29b35094a30757af85304c",
+    "bytes": 25402384,
+    "sha256": "609df3f38b346284bf7dbcc3c364ab25a65d9d5e4418c33458f2447e3b39a44a",
     "weakFrameworks": [
       "/System/Library/Frameworks/MetalFX.framework/MetalFX"
     ],
@@ -40,10 +40,10 @@
     "useRetroAchievements": true
   },
   "sourceInputs": {
-    "build-utils/patch_dolphin_internal_core_v2.py": "fe4a3a2c9aace8c5d281ec6155478b125a08baead2adcaf32ed1d39b8fee087e",
+    "build-utils/patch_dolphin_internal_core_v2.py": "92784d181f4f68cee36e2abc9658a41d1ea7770e65384159ffdf1984900ce43b",
     "packages/dolphin_internal_bridge/core/NeoStationAchievementPresentation.inc": "8402b3b8600a6b95ac71582023257eca506f223933ff4ca8994ace7560228980",
     "packages/dolphin_internal_bridge/core/NeoStationAchievementSession.inc": "d64962606b9205b38d3a00ba06626cd3b5140581b00128812d6b2f3a4dccb9e0",
-    "packages/dolphin_internal_bridge/core/NeoStationMetalModern.inc": "822a7929ff83ec335589017b43d384c7ef5036b5730d3722c323141ece90afe5",
+    "packages/dolphin_internal_bridge/core/NeoStationMetalModern.inc": "71c03b02f258a14e6c57fa03793e1f94d6107e246d30298d40f694f2f8e73671",
     "packages/dolphin_internal_bridge/core/NeoStationNetPlay.inc": "53a628d8ecdde815d5ac500326814b9c12d85a8b90fc6d52e4f35801abd4f1bc",
     "packages/dolphin_internal_bridge/core/NeoStationPerformance.inc": "03b2ad13f35cad61bf8a89188dc37c4c80a8a35cbf241b8a041c9f564c999fab",
     "packages/dolphin_internal_bridge/core/NeoStationSavestates.inc": "b65ffe87f347d579314316d09980a7d9ee6a3a016045c839f71eb8cd7637df20",
@@ -51,10 +51,10 @@
     "packages/dolphin_internal_bridge/core/NeoStationStateCompression.inc": "99810629d90591bbd0dd614e77b283a75c2f3332e29ab0d1a938e34305d61780"
   },
   "replaces": {
-    "source": "64cd0a61c3741effa0b0c6b97889f2fe7c5ad90b",
-    "run": 49647253945,
-    "artifact": 16931163518,
-    "payloadFingerprint": "c5f15e5bbea52a34e9c23b27482a305c10b778918d049b28651365b4c51efb92"
+    "source": "4aa7aa82635250866ae0302424315404fe2c2654",
+    "run": 49672990039,
+    "artifact": 16941148578,
+    "payloadFingerprint": "2f20a9d4c995092bb63abb824e67bd8a565d63c2e8aa237d5f904eb36246d448"
   },
-  "note": "Verified standalone arm64 Dolphin Core built on Xcode 26.3 with -mcpu=apple-a12 and ThinLTO (run 49672990039, job 153001808490, source 4aa7aa82635250866ae0302424315404fe2c2654, upstream Dolphin 2609.0 0678b22da67efe193456c79b27a3922a826d7047): surgical rollback of sticky 600-frame Metal 4 EFB slot learning (LiveDebug trial 3f054a42 rolled_back after Segment 23 IPA 937 RMCP01 2560x2112 physical iPhone proof that sticky masks/high-water bounds poisoned slots and cut DepthFree 13.0->4.4/frame and SubRect 4.0->0.1/frame with +1.04 ms GPU on Pause and -2.57 FPS at Th=2). Restores 1-frame EFB slot rotation from ef604e9d7 while preserving 100% of 1-4P local multiplayer (GC/Wii), visual mapper isolation, per-player lock-free GC/Wii input telemetry, 4x IR (2560x2112), EFB accuracy, RetroAchievements single-core policy, Dolphin/2609.0 UA, NetPlay ABI 1, and 0 Wiimmfi. Physical performance on iPhone 16 Pro Max NOT YET MEASURED."
+  "note": "Verified standalone arm64 Dolphin Core built on Xcode 26.3 with -mcpu=apple-a12 and ThinLTO (run 49803256597, job 153440627090, source 792ab5d3b0ae3242cad47c3fe124846f177b7930, upstream Dolphin 2609.0 0678b22da67efe193456c79b27a3922a826d7047): post-Segment 24 (IPA 938 / 4aa7aa826) multi-axis optimization batch preserving 4x IR (2560x2112), anisotropy=4, EFB accuracy, RetroAchievements single-core policy, 1-4P local multiplayer, NetPlay ABI 1, and 0 Wiimmfi: (1) Apple QOS_CLASS_USER_INTERACTIVE on CpuThread/EmuThread (Core.cpp) + _runtimeQueue (DolphinInternalBridgePlugin.mm) to pin JITARM64/Metal encoding on P-cores; (2) Metal 4 offscreen EFB/XFB commit decoupled from NextDrawable/waitForDrawable via FlushEncodersOffscreen4 with clean offscreen GPU timing sampling (sample_gpu) + MetalFX4 Spatial zero-copy queue barrier; (3) tile-aligned 32x32 strict sub-rect TBDR hardware fast-clear (strict_clear_rect) + CurrentPassFitsIn depth-store discard in ClearRegion/OnBeforeEFBCopy; (4) structural 2-way 64-slot tagged EFB pass table (LookupOrAllocEfbSlot) with 4-frame df_cooldown + active depth-use tracking + 1-frame SubRect + 8-frame stale eviction + dirty-gated draw extent checks (eliminates period-2 DepthFree oscillation without sticky 600-frame poison); (5) native FP16 (f16vec4/float16_t) fast_float_copy EFB copy shaders on Metal MSL 3.1 (RGB565/RGB5A3 u16 bit-exact preserved); (6) unified MTL4ComputeCommandEncoder reuse in CopyTexture4 with full intra-encoder RAW/WAW/WAR hazard tracking. Physical performance on iPhone 16 Pro Max NOT YET MEASURED."
 }
