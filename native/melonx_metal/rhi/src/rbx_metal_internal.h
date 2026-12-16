@@ -744,6 +744,8 @@ bool HasDepthAspect(uint32_t fmt);
 bool HasStencilAspect(uint32_t fmt);
 uint64_t EstimateTextureBytes(const rbx_metal_texture_desc_t &desc);
 void ReleaseAllHeapsLocked(DeviceContext *ctx);
+void ReclaimRetiredEmptyHeapsLocked(DeviceContext *ctx);
+void ScrubDestroyedTextureFromResourceArraysLocked(DeviceContext *ctx, uint64_t textureHandle);
 
 void EndActiveEncodersLocked(DeviceContext *ctx);
 id<MTLCommandBuffer> EnsureCommandBufferLocked(DeviceContext *ctx);

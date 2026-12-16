@@ -364,12 +364,17 @@ void DrainDeferredRetirementsLocked(DeviceContext *ctx, bool forceAll) {
     uint64_t completed = ctx->asyncState
         ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire)
         : 0ull;
+    bool drainedAnyObj = false;
     while (!ctx->deferredObjectRetirements.empty()) {
         const auto &front = ctx->deferredObjectRetirements.front();
         if (!forceAll && front.retireSeq > completed) {
             break;
         }
         ctx->deferredObjectRetirements.pop_front();
+        drainedAnyObj = true;
+    }
+    if (drainedAnyObj || forceAll) {
+        ReclaimRetiredEmptyHeapsLocked(ctx);
     }
     while (!ctx->deferredVisibilitySlotReleases.empty()) {
         const auto &front = ctx->deferredVisibilitySlotReleases.front();
@@ -2656,6 +2661,9 @@ static rbx_metal_status_t BindResourceArrayBatchLocked(
                     tit->second.lastUsedCmdSeq = nextSeq;
                     rbx_metal::MarkTextureUsedInActiveCmdLocked(ctx, (id<MTLTexture>)r);
                 }
+            } else if (th != 0ull) {
+                // Texture handle was already destroyed; never re-pin its GPU pages via useResources.
+                continue;
             } else {
                 const void *k = (__bridge const void *)r;
                 uint8_t &mask = ctx->encoderUsedResMask[k];

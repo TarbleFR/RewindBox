@@ -768,6 +768,38 @@ void ReclaimExcessEmptyHeapsLocked(rbx_metal::DeviceContext *ctx, rbx_metal::Hea
 
 namespace rbx_metal {
 
+void ReclaimRetiredEmptyHeapsLocked(DeviceContext *ctx) {
+    if (!ctx || ctx->heaps.size() <= 3u) return;
+    uint64_t completedSeq = ctx->asyncState
+        ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire)
+        : 0ull;
+    uint32_t emptyByClass[3]{0u, 0u, 0u};
+    for (const auto &kv : ctx->heaps) {
+        if (kv.second.activeAllocations == 0u) {
+            uint8_t cls = static_cast<uint8_t>(kv.second.heapClass);
+            if (cls < 3u) emptyByClass[cls]++;
+        }
+    }
+    if (emptyByClass[0] <= 1u && emptyByClass[1] <= 1u && emptyByClass[2] <= 1u) {
+        return;
+    }
+    for (auto hit = ctx->heaps.begin(); hit != ctx->heaps.end();) {
+        uint8_t cls = static_cast<uint8_t>(hit->second.heapClass);
+        if (cls < 3u &&
+            hit->second.activeAllocations == 0u &&
+            emptyByClass[cls] > 1u &&
+            hit->second.lastUsedCmdSeq <= completedSeq) {
+            if (hit->second.heap) {
+                UntrackResidencyResourceLocked(ctx, hit->second.heap, hit->second.sizeBytes);
+            }
+            hit = ctx->heaps.erase(hit);
+            emptyByClass[cls]--;
+        } else {
+            ++hit;
+        }
+    }
+}
+
 void SyncTextureBufferIfStaleLocked(DeviceContext *ctx, TextureRecord &rec) {
     if (!ctx || rec.sourceBufferHandle == 0u || rec.isAlias != 0u) {
         return;
@@ -2595,6 +2627,9 @@ void rbx_metal_texture_destroy(rbx_metal_device_t device, rbx_metal_texture_t te
                     rbx_metal::DeferObjectRetirementLocked(ctx, rec.sampledRetypedViews[rv]);
                 }
             }
+        }
+        if (rec.inBindlessArray != 0u) {
+            rbx_metal::ScrubDestroyedTextureFromResourceArraysLocked(ctx, texture);
         }
         if (rec.effectiveStorage == RBX_METAL_STORAGE_MEMORYLESS) {
             ctx->texturesMemorylessVirtualBytes -= std::min(ctx->texturesMemorylessVirtualBytes, rec.estimatedBytes);

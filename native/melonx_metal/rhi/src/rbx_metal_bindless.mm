@@ -63,6 +63,96 @@ uint64_t ResourceIdToU64(MTLResourceID rid) {
 
 } // namespace
 
+namespace rbx_metal {
+
+void ScrubDestroyedTextureFromResourceArraysLocked(DeviceContext *ctx, uint64_t textureHandle) {
+    if (!ctx || textureHandle == 0ull || ctx->resourceArrays.empty()) {
+        return;
+    }
+    for (auto &kv : ctx->resourceArrays) {
+        ResourceArrayRecord &rec = kv.second;
+        uint32_t slotScanEnd = std::min<uint32_t>(
+            rec.maxPopulatedSlotEnd,
+            static_cast<uint32_t>(rec.slotTextureHandles.size()));
+        bool touched = false;
+        uint64_t oldVersion = rec.dataVersion;
+        bool syncCombined = (rec.combinedArgBuffer != nil) && (rec.combinedVersion == oldVersion);
+        uint64_t dummyId = 0ull;
+        uint64_t *texWords = nullptr;
+        uint64_t *combWords = nullptr;
+
+        auto ensureWords = [&]() {
+            if (touched) return;
+            id<MTLTexture> dummyTex = rec.isBuffer
+                ? (ctx->dummyTexBuffer ? ctx->dummyTexBuffer : ctx->dummyTexture)
+                : ctx->dummyTexture;
+            dummyId = dummyTex ? ResourceIdToU64([dummyTex gpuResourceID]) : 0ull;
+            texWords = rec.texArgBuffer ? static_cast<uint64_t *>([rec.texArgBuffer contents]) : nullptr;
+            combWords = syncCombined ? static_cast<uint64_t *>([rec.combinedArgBuffer contents]) : nullptr;
+            touched = true;
+        };
+
+        for (uint32_t i = 0u; i < slotScanEnd; ++i) {
+            bool matchSlot = (rec.slotTextureHandles[i] == textureHandle);
+            bool matchFb = (i < rec.fallbackTextureHandles.size() && rec.fallbackTextureHandles[i] == textureHandle);
+            if (!matchSlot && !matchFb) {
+                continue;
+            }
+            ensureWords();
+            if (i < rec.slotResources.size()) {
+                rec.slotResources[i] = nil;
+            }
+            rec.slotTextureHandles[i] = 0ull;
+            if (i < rec.fallbackTextureHandles.size()) {
+                rec.fallbackTextureHandles[i] = 0ull;
+            }
+            if (i < rec.textureResourceIds.size()) {
+                rec.textureResourceIds[i] = dummyId;
+            }
+            if (texWords && i < rec.count) {
+                texWords[i] = dummyId;
+            }
+            if (combWords && i < rec.count) {
+                combWords[i] = dummyId;
+            }
+        }
+
+        if (touched) {
+            rec.dataVersion++;
+            if (syncCombined) {
+                rec.combinedVersion = rec.dataVersion;
+            }
+
+            // Drop strong MTLResource references in-place so destroyed textures cannot stay pinned
+            // without forcing a full 19k-slot trackedResources rebuild on every texture expiration.
+            // Active in-flight lifetime is preserved by DeferObjectRetirementLocked in rbx_metal_texture_destroy.
+            size_t nTracked = std::min(rec.trackedResources.size(), rec.trackedTextureHandles.size());
+            size_t dst = 0u;
+            for (size_t src = 0u; src < nTracked; ++src) {
+                if (rec.trackedTextureHandles[src] == textureHandle) {
+                    continue;
+                }
+                if (dst != src) {
+                    rec.trackedResources[dst] = rec.trackedResources[src];
+                    rec.trackedTextureHandles[dst] = rec.trackedTextureHandles[src];
+                }
+                ++dst;
+            }
+            if (dst < rec.trackedResources.size()) {
+                rec.trackedResources.resize(dst);
+                rec.trackedTextureHandles.resize(dst);
+            }
+            if (!rec.trackedFallbackHandles.empty()) {
+                rec.trackedFallbackHandles.erase(
+                    std::remove(rec.trackedFallbackHandles.begin(), rec.trackedFallbackHandles.end(), textureHandle),
+                    rec.trackedFallbackHandles.end());
+            }
+        }
+    }
+}
+
+} // namespace rbx_metal
+
 extern "C" {
 
 rbx_metal_status_t rbx_metal_sampler_create(
