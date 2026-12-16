@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
   "release": "2127.0-rc5",
-  "run": 49797238368,
-  "job": 153419776578,
+  "run": 49810839680,
+  "job": 153467151529,
   "attempt": 1,
   "workflow": ".github/workflows/azahar-metal-core.yml",
-  "artifact": 16998607834,
-  "name": "AzaharMetalCore-b4976f68077fe255401b6754172e57e5308dec61",
-  "bytes": 8067946,
-  "sha256": "aea56dcef858c94232ae8c78b3890bf6e0178e2fc3fc8f7027b8880b66dcecbb",
-  "expiresAt": "2026-12-30T12:36:30Z",
+  "artifact": 17004683940,
+  "name": "AzaharMetalCore-326b711d370427893211bd33de18a942ff53f4dc",
+  "bytes": 8074177,
+  "sha256": "d9997b7a06f42944a5d94be8f6ed860031552ae1f99087de4cefeee251af445d",
+  "expiresAt": "2026-12-30T13:47:36Z",
   "image": "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "a3345c364639b70f1b412544e8ac9cf61dc8ba3077b63c52467d6d1372d6d30b",
-      "bytes": 31536880
+      "sha256": "c73d368069c2b1ba4b26a291fe9db0e083a70508f9fcb16272feeb41799364c5",
+      "bytes": 31538568
     }
   },
   "metallib": {
-    "sha256": "63f1fb3413c23bfaa78894af0f5b25dc4accdd8b2d9c6749b4b678d2d68e77ce",
-    "bytes": 98290
+    "sha256": "64abbfb6bf3eaac58cca27c840dddbfee972221a6dafbfa4a72502258dac2d33",
+    "bytes": 98322
   },
-  "packagedFingerprint": "037f42c71b620a77a4a947e8bfdf2fb2d3a69a1f03474b4406d0d31ac65c5699",
+  "packagedFingerprint": "e16b46a1d5c3561d18e6a440a937ff647c337938847f13b044b2ad2028675a97",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
-    "run": 49674549526,
-    "artifact": 16943142010,
-    "packagedFingerprint": "9ffb3f18ec1958258c49f36fb6eb238c7f603f6de0c8b6ab383ad5f21c1d5a62",
-    "reason": "rc23: restore [device newMTL4CommandQueue] fixing libdispatch SIGTRAP at boot in IPA 938 (seg 31)"
+    "run": 49797238368,
+    "artifact": 16998607834,
+    "packagedFingerprint": "037f42c71b620a77a4a947e8bfdf2fb2d3a69a1f03474b4406d0d31ac65c5699",
+    "reason": "rc24: fix 4B vertex attribute offset SIGABRT (MTLReportFailure), ring/RAM thrash, FP16/TEV/stencil, Metal4 archive auto-heal, CoreAudio"
   }
 }
