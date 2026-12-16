@@ -1,0 +1,503 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index ae590a6a9..fd88cb8f3 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -5884,7 +5884,7 @@ static _Atomic uint64_t g_rb_press, g_rb_low_n, g_rb_low_until;   // g_rb_press:
+ static dispatch_source_t g_rb_press_src;
+ static _Atomic uint64_t g_spec_pressure_until;
+ static _Atomic int g_snp_give, g_snp_sweep;   // RewindBox (patch 0071 review): the snapshot pools let everything go (the low-region ledger) / their idle textures (the 300-frame report) at the next submission end (snp_maint)
+-static void rb_heap_pressure_relief(void);
++static void rb_heap_pressure_relief(unsigned long flags);
+ static void rb_press_release(void);   // the event handler's release (defined with the ring, after tex_put)
+ static void rb_low_from(uint64_t f, int event) {   // any thread: a low state starts, or goes on, for RB_PRESS_HOLD frames from frame f
+     if (event) atomic_store(&g_spec_pressure_until, bp_now() + 5000000000ull);
+@@ -5904,7 +5904,7 @@ static void rb_gov_before_submit(void) {
+ static int rb_mem_low(void) {
+     static dispatch_once_t once;
+     dispatch_once(&once, ^{ g_rb_press_src = dispatch_source_create(DISPATCH_SOURCE_TYPE_MEMORYPRESSURE, 0, DISPATCH_MEMORYPRESSURE_WARN | DISPATCH_MEMORYPRESSURE_CRITICAL, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
+-        if (g_rb_press_src) { dispatch_source_set_event_handler(g_rb_press_src, ^{ if (rb_gov_on()) rb_gov_sample(dispatch_source_get_data(g_rb_press_src)); rb_low_from(atomic_load_explicit(&g_cur_frame, memory_order_relaxed), 1); rb_press_release(); if (rb_heap_on()) rb_heap_pressure_relief(); }); dispatch_resume(g_rb_press_src); } });
++        if (g_rb_press_src) { dispatch_source_set_event_handler(g_rb_press_src, ^{ unsigned long pflags = dispatch_source_get_data(g_rb_press_src); if (rb_gov_on()) rb_gov_sample(pflags); rb_low_from(atomic_load_explicit(&g_cur_frame, memory_order_relaxed), 1); rb_press_release(); if (rb_heap_on()) rb_heap_pressure_relief(pflags); }); dispatch_resume(g_rb_press_src); } });
+     uint64_t f = atomic_load_explicit(&g_cur_frame, memory_order_relaxed);
+ #if TARGET_OS_IPHONE
+     static _Atomic uint64_t looked = UINT64_MAX;
+@@ -13838,24 +13838,38 @@ static void rb_archive_seed_recipes(NSMutableOrderedSet *keys) {
+         if (keys.count >= RB_STARTUP_KEYS) return;
+     }
+ }
+-static void rb_heap_pressure_relief(void)
++static void rb_heap_pressure_relief(unsigned long flags)
+ {
+ #if TARGET_OS_IOS
+     // Same dispatch memorypressure source as 803. Never called by a draw or
+     // by the per-frame headroom poll. Drain temporary Objective-C references
+     // and leave all engine locks before asking libmalloc to release pages.
++    uint64_t room = rb_ios_headroom();
++    NSUInteger keep = RB_PRESSURE_OPEN_ARCHIVES;
++    if (!(flags & DISPATCH_MEMORYPRESSURE_CRITICAL) &&
++        (room == UINT64_MAX || room >= (1536ull << 20)) &&
++        rb_lowva_archive_ok(0)) {
++        const char *env = getenv("S2A_RB_HEAP_RELIEF_ARCHIVE_FLOOR");
++        long floorVal = (env && *env) ? atol(env) : 64;
++        if (floorVal < (long)RB_PRESSURE_OPEN_ARCHIVES) floorVal = RB_PRESSURE_OPEN_ARCHIVES;
++        if (floorVal > (long)RB_OPEN_ARCHIVES) floorVal = RB_OPEN_ARCHIVES;
++        keep = (NSUInteger)floorVal;
++    }
+     NSUInteger before, after;
+     @autoreleasepool {
+         pthread_mutex_lock(&g_par_mu);
+         before = g_rb_recent_archives.count;
+-        CFArrayRef retired = rb_archive_limit(RB_PRESSURE_OPEN_ARCHIVES);
++        CFArrayRef retired = rb_archive_limit(keep);
+         after = g_rb_recent_archives.count;
+         pthread_mutex_unlock(&g_par_mu);
+         if (retired) CFRelease(retired);
+     }
+     size_t released = malloc_zone_pressure_relief(NULL, 0);
+-    MLOG("[RB-HEAP-RELIEF] evicted_archive_files=%lu allocator_reported_bytes=%zu",
+-         (unsigned long)(before - after), released);
++    MLOG("[RB-HEAP-RELIEF] evicted_archive_files=%lu keep=%lu headroom_mb=%lld allocator_reported_bytes=%zu",
++         (unsigned long)(before - after), (unsigned long)keep,
++         room == UINT64_MAX ? -1ll : (long long)(room >> 20), released);
++#else
++    (void)flags;
+ #endif
+ }
+ 
+@@ -19538,7 +19552,7 @@ static NSMutableArray<WarmTask *> *rb_warm_cluster_archives(NSMutableArray<WarmT
+     if (enabled < 0) { const char *e = getenv("S2A_RB_WARM_ARCHIVE_CLUSTER"); enabled = !(e && !strcmp(e, "0")); }
+     if (!enabled || tasks.count < 3 || !g_dev || !par_open_dir() || !g_par_on) return tasks;
+     pthread_mutex_lock(&g_par_mu);
+-    BOOL hasBatches = g_par_bmap.count > 0;
++    BOOL hasBatches = g_par_bmap.count > 0 || g_par_legacy_batches.count > 0;
+     pthread_mutex_unlock(&g_par_mu);
+     if (!hasBatches) return tasks;
+     NSUInteger n = tasks.count;
+@@ -19551,7 +19565,14 @@ static NSMutableArray<WarmTask *> *rb_warm_cluster_archives(NSMutableArray<WarmT
+     pthread_mutex_lock(&g_par_mu);
+     for (NSUInteger i = 0; i < n; i++) {
+         id ak = keys[i];
+-        NSString *bf = ak != NSNull.null ? g_par_bmap[ak] : nil;
++        NSString *bf = nil;
++        if (ak != NSNull.null) {
++            bf = g_par_bmap[ak];
++            if (!bf && g_par_legacy_batches) {
++                NSString *lbf = g_par_legacy_batches[ak];
++                if (lbf) bf = [@"legacy/" stringByAppendingString:lbf];
++            }
++        }
+         [batches addObject:bf ?: NSNull.null];
+     }
+     pthread_mutex_unlock(&g_par_mu);
+@@ -19856,6 +19877,27 @@ static void warm_urgent_end(void) { os_unfair_lock_lock(&g_wu_lock); g_rb_tier_b
+ // Registered rows bypass optional admission on the lanes rb_spec_registered_lanes
+ // gives the thermal state (rb_spec_gate.h); every other lane needs a lease.
+ static _Thread_local BOOL rb_picked_registered;
++static _Thread_local BOOL rb_picked_stage_only;
++static int rb_cold_fair_floor_on(void) {
++    static _Atomic int v = -1;
++    int r = atomic_load_explicit(&v, memory_order_relaxed);
++    if (r < 0) {
++        const char *e = getenv("S2A_RB_COLD_FAIR_FLOOR");
++        r = !(e && !strcmp(e, "0"));
++        atomic_store_explicit(&v, r, memory_order_relaxed);
++    }
++    return r;
++}
++static int rb_stage_warm_over_cap_on(void) {
++    static _Atomic int v = -1;
++    int r = atomic_load_explicit(&v, memory_order_relaxed);
++    if (r < 0) {
++        const char *e = getenv("S2A_RB_STAGE_WARM_OVER_CAP");
++        r = !(e && !strcmp(e, "0"));
++        atomic_store_explicit(&v, r, memory_order_relaxed);
++    }
++    return r;
++}
+ static int rb_disk_observed_busy(void);
+ static BOOL rb_registered_capacity(void) {
+     uint64_t live[4];
+@@ -19885,6 +19927,8 @@ static long warm_pick_row(_Atomic long *next, long n, int w, int *lease, BOOL re
+         long i = -1;
+         BOOL limited = background && rb_gov_on() && rb_gov_all_nvn2();
+         BOOL capacity = !limited || rb_registered_capacity();
++        BOOL stageOnlyCap = !capacity && rb_stage_warm_over_cap_on() &&
++                            rb_ios_prewarm_headroom_ok() && rb_metal_working_room() && rb_lowva_shader_ok(0);
+         // Even if a promoted row is over the optional cache quota, allow the
+         // primary nominal startup worker to claim it through its normal lease.
+         BOOL startupPrimary = !capacity && rb_startup_worker && w == 0 &&
+@@ -19893,7 +19937,7 @@ static long warm_pick_row(_Atomic long *next, long n, int w, int *lease, BOOL re
+         BOOL specYield = rb_cold_worker || (rb_spec_bg_ecore_on() && background && !required);
+         BOOL observedBusy = specYield && (rb_disk_observed_busy() ||
+             atomic_load_explicit(&g_rb_registration_count, memory_order_relaxed));
+-        BOOL registered = !required && rb_spec_registered_worker(0, w) && capacity && rb_promoted_on();
++        BOOL registered = !required && rb_spec_registered_worker(0, w) && (capacity || stageOnlyCap) && rb_promoted_on();
+         if (registered) {
+             int thermal = rb_cached_thermal();
+ #ifdef RB_TEST_REGISTERED_ROWS
+@@ -19902,7 +19946,7 @@ static long warm_pick_row(_Atomic long *next, long n, int w, int *lease, BOOL re
+             // Registration has a fast path before rb_spec_take. Keep the
+             // same memory test here. A real draw retains its dedicated lane.
+             if (rb_working_set_on()) rb_gov_sample(0);
+-            registered = rb_spec_registered_worker(thermal, w) && rb_metal_working_room() && rb_lowva_shader_ok(0) && bp_now() >= atomic_load(&g_spec_pressure_until);
++            registered = rb_spec_registered_worker(thermal, w) && (!stageOnlyCap || thermal <= 1) && rb_metal_working_room() && rb_lowva_shader_ok(0) && bp_now() >= atomic_load(&g_spec_pressure_until);
+         }
+         os_unfair_lock_lock(&g_wu_lock);
+         _Atomic(uint8_t) *c = g_wu_claim;
+@@ -19933,7 +19977,7 @@ static long warm_pick_row(_Atomic long *next, long n, int w, int *lease, BOOL re
+              (!atomic_load_explicit(&g_rb_next_row,memory_order_relaxed) &&
+               !atomic_load_explicit(&g_rb_draw_route_pending,memory_order_relaxed) &&
+               !atomic_load_explicit(&g_course_hints,memory_order_relaxed)));
+-        BOOL defer = i < 0 && ((!capacity && !startupPrimary && g_wu_q.count) ||
++        BOOL defer = i < 0 && ((!capacity && !stageOnlyCap && !startupPrimary && g_wu_q.count) ||
+                                yieldToRegistration || fairUrgentBusy || pauseBulk);
+         int drained = required ? i < 0 && (!atomic_load(&g_wu_required_remaining) || atomic_load(next) >= n)
+                                : i < 0 && !g_wu_q.count && (atomic_load(next) >= n || (c && !atomic_load(&g_wu_remaining)));
+@@ -19995,7 +20039,9 @@ static long warm_pick_row(_Atomic long *next, long n, int w, int *lease, BOOL re
+                 ? atomic_compare_exchange_strong(&c[i], &freeRow, RB_ROW_CLAIMED)
+                 : rb_claim_row(&c[i]))) {
+             if (hint && coursePick) atomic_fetch_add_explicit(&rb_cup_claims,1,memory_order_relaxed);
+-            rb_picked_registered = urgent && registered;
++            BOOL pickedStageOnly = urgent && !capacity && stageOnlyCap;
++            rb_picked_stage_only = pickedStageOnly;
++            rb_picked_registered = urgent && registered && !pickedStageOnly;
+             rb_warm_context = capacity && (urgent || hint != 0); // keep warm_task_'s cache cap on the startup floor
+             g_rb_picked_hint = hint != 0 && !routeHint;
+             if (g_rb_picked_hint) atomic_fetch_add(&g_rb_promoted,1);
+@@ -20128,7 +20174,8 @@ static BOOL rb_par_task_archived(WarmTask *t) {
+ }
+ static void warm_task_(WarmTask *t) {
+     BOOL context=rb_warm_context; rb_warm_context=NO;
+-    BOOL skipPso = NO;
++    BOOL stageOnly = rb_picked_stage_only; rb_picked_stage_only = NO;
++    BOOL skipPso = stageOnly;
+     if (rb_gov_on() && t->kind && !t->reference && !context) {
+         uint64_t live[4];
+         unsigned plan = atomic_load(&rb_gov_plan);
+@@ -20143,7 +20190,10 @@ static void warm_task_(WarmTask *t) {
+         BOOL warmStages = atomic_load(&g_wp_phase) == WARM_FRONT ||
+             (dm_focus_now() == 1 && rb_ios_prewarm_headroom_ok() && rb_metal_working_room() &&
+              !atomic_load(&g_fu_waiting) &&
+-             (rb_cached_thermal() == 0 || (rb_cached_thermal() == 1 && !rb_bulk_busy())));
++             (stageOnly
++              ? (rb_cached_thermal() <= 1)
++              : (RB_PAR_PREOPEN_ROOM() &&
++                 (rb_cached_thermal() == 0 || (rb_cached_thermal() == 1 && !rb_bulk_busy())))));
+         if (warmStages) {
+             @autoreleasepool {
+                 if (t->kind == 2 && t->key.length) (void)warm_shader(t->key, 5);
+@@ -20640,9 +20690,9 @@ static void rb_warm_complete_hot(BOOL fg_completed) {
+         dispatch_group_t cg = dispatch_group_create();
+         for (int w = 0; w < 2; ++w) {
+             dispatch_block_t work = dispatch_block_create_with_qos_class(DISPATCH_BLOCK_ENFORCE_QOS_CLASS, coldQos, 0, ^{
+-                rb_startup_worker = 0; rb_cold_worker = 1; rb_warm_fair_floor = 0;
++                rb_startup_worker = 0; rb_cold_worker = 1; rb_warm_fair_floor = (rb_cold_fair_floor_on() && w == 0);
+                 warm_background_rows(coldTasks, &next, w, 0);
+-                rb_cold_worker = 0;
++                rb_cold_worker = 0; rb_warm_fair_floor = 0;
+             });
+             dispatch_group_async(cg, dispatch_get_global_queue(coldQos, 0), work);
+ #if !__has_feature(objc_arc)
+@@ -20687,7 +20737,7 @@ static void rb_run_tiers(NSArray<NSString *> *paths) {
+             dispatch_block_t work=dispatch_block_create_with_qos_class(DISPATCH_BLOCK_ENFORCE_QOS_CLASS,qos,0,^{
+                 rb_startup_worker = (!phase && !ecore);
+                 rb_cold_worker = phase;
+-                rb_warm_fair_floor = (!phase && ecore && w == 0);
++                rb_warm_fair_floor = ((!phase || rb_cold_fair_floor_on()) && ecore && w == 0);
+                 warm_background_rows(tasks,&next,w,0);
+                 rb_startup_worker=0; rb_cold_worker=0; rb_warm_fair_floor=0;
+             });
+diff --git a/graphics/nvn/gfx/nvn/pso_archive.h b/graphics/nvn/gfx/nvn/pso_archive.h
+index 973816783..a444a7071 100644
+--- a/graphics/nvn/gfx/nvn/pso_archive.h
++++ b/graphics/nvn/gfx/nvn/pso_archive.h
+@@ -327,11 +327,13 @@ static void par_init_dir(void) {
+     if (scoped) {
+         NSDictionary *scope = par_scoped_identity(current);
+         if (!scope) { MLOG("pipeline archive: scoped game/device identity incomplete; package probes only"); return; }
++        NSUInteger legNb = 0;
++        uint64_t legBytes = 0;
+         if (!par_stamp_conflicts(stamp, current) && [fm fileExistsAtPath:g_par_dir]) {
+             g_par_legacy_dir = g_par_dir;
+             g_par_legacy_have = [NSMutableSet set];
+             g_par_legacy_batches = [NSMutableDictionary dictionary];
+-            par_read_inventory(g_par_legacy_dir, g_par_legacy_have, g_par_legacy_batches, NULL);
++            legBytes = par_read_inventory(g_par_legacy_dir, g_par_legacy_have, g_par_legacy_batches, &legNb);
+         }
+         NSData *encoded = [NSJSONSerialization dataWithJSONObject:scope options:NSJSONWritingSortedKeys error:nil];
+         if (!encoded.length) return;
+@@ -366,6 +368,11 @@ static void par_init_dir(void) {
+     g_par_on = 1;
+     MLOG("pipeline archive %s: %lu pipelines (%lu in %lu batch files, the rest one file each; %.1f MB), %s", g_par_dir.UTF8String, (unsigned long)g_par_have.count,
+          (unsigned long)g_par_bmap.count, (unsigned long)nb, bytes / 1048576.0, RB_PAR_PREOPEN() ? "startup archive preopen enabled" : "opened when used");
++    if (g_par_legacy_have.count) {
++        MLOG("pipeline archive legacy %s: %lu pipelines (%lu in %lu batch files; %.1f MB)",
++             g_par_legacy_dir.UTF8String, (unsigned long)g_par_legacy_have.count,
++             (unsigned long)g_par_legacy_batches.count, (unsigned long)legNb, legBytes / 1048576.0);
++    }
+ }
+ static int par_open_dir(void) {
+     if (atomic_load_explicit(&g_par_initialized, memory_order_acquire)) return 1;
+@@ -1179,6 +1186,23 @@ static void par_scope_build(int compute, uint64_t started) {
+     atomic_fetch_add_explicit(&g_rb_par_stats[i], 1, memory_order_relaxed);
+     atomic_fetch_add_explicit(&g_rb_par_stats[i + 1], bp_now() - started, memory_order_relaxed);
+ }
++static int rb_promote_legacy_batch_on(void) {
++    static _Atomic int v = -1;
++    int r = atomic_load_explicit(&v, memory_order_relaxed);
++    if (r < 0) {
++        const char *e = getenv("S2A_RB_PROMOTE_LEGACY_BATCH");
++        r = (e && !strcmp(e, "1")) ? 1 : 0;
++        atomic_store_explicit(&v, r, memory_order_relaxed);
++    }
++    return r;
++}
++static BOOL rb_par_is_legacy_batch(NSString *key) {
++    if (!key) return NO;
++    pthread_mutex_lock(&g_par_mu);
++    BOOL batched = g_par_legacy_batches && g_par_legacy_batches[key] != nil;
++    pthread_mutex_unlock(&g_par_mu);
++    return batched;
++}
+ static id<MTLRenderPipelineState> par_render_(MTLRenderPipelineDescriptor *d, NSString *key, NSError **e) {
+     BOOL rebuild=par_reference_rebuild(key);
+     id<MTLBinaryArchive> b = rebuild ? nil : par_bundle_for(key);
+@@ -1204,7 +1228,7 @@ static id<MTLRenderPipelineState> par_render_(MTLRenderPipelineDescriptor *d, NS
+         if (ps) {
+             rb_pso_track(ps, RB_RENDER, key, YES);
+             par_count(1); par_scope_result(0, 1); rb_par_last_way = 1;
+-            par_note(key, d);  // promote only a descriptor that strictly reopened on this GPU
++            if (rb_promote_legacy_batch_on() || !rb_par_is_legacy_batch(key)) par_note(key, d);  // promote only unbatched legacy files unless opted in
+             return ps;
+         }
+         pthread_mutex_lock(&g_par_mu);
+@@ -1247,7 +1271,7 @@ static id<MTLComputePipelineState> par_compute_(id<MTLFunction> fn, NSString *ke
+         if (ps) {
+             rb_pso_track(ps, RB_COMPUTE, key, YES);
+             par_count(1); par_scope_result(1, 1);
+-            par_note(key, d);  // promote only a descriptor that strictly reopened on this GPU
++            if (rb_promote_legacy_batch_on() || !rb_par_is_legacy_batch(key)) par_note(key, d);  // promote only unbatched legacy files unless opted in
+             return ps;
+         }
+         pthread_mutex_lock(&g_par_mu);
+@@ -1289,7 +1313,7 @@ static id<MTLRenderPipelineState> par_mesh_(MTLMeshRenderPipelineDescriptor *m,
+             if (ps) {
+                 rb_pso_track(ps, RB_PAR_MESH_KIND, key, YES);
+                 par_count(1); par_scope_result(0, 1);
+-                par_note(key, m);
++                if (rb_promote_legacy_batch_on() || !rb_par_is_legacy_batch(key)) par_note(key, m);
+                 return ps;
+             }
+             pthread_mutex_lock(&g_par_mu);
+diff --git a/graphics/nvn/gfx/nvn/rb_archive_preopen.inc b/graphics/nvn/gfx/nvn/rb_archive_preopen.inc
+index 7e1fdaeb6..316e502a9 100644
+--- a/graphics/nvn/gfx/nvn/rb_archive_preopen.inc
++++ b/graphics/nvn/gfx/nvn/rb_archive_preopen.inc
+@@ -150,22 +150,32 @@ static void rb_archive_preopen_start(void) {
+ #endif
+         NSMutableOrderedSet<NSString *> *advPaths = [NSMutableOrderedSet orderedSet];
+         pthread_mutex_lock(&g_par_mu);
+-        for (NSUInteger i = 0; i < keys.count && i < limit && advPaths.count < 32; ++i) {
++        for (NSUInteger i = 0; i < keys.count && i < limit && advPaths.count < 64; ++i) {
+             id key = keys[i];
+             if (!rb_archive_key(key)) continue;
+             for (enum rb_archive_source src = RB_BUNDLE; src <= RB_LEGACY; ++src) {
+-                NSString *path = nil;
+-                if (rb_archive_mapping(key, src, &path) && path.length) {
+-                    [advPaths addObject:path];
++                NSString *apath = nil;
++                if (rb_archive_mapping(key, src, &apath) && apath.length) {
++                    [advPaths addObject:apath];
+                     break;
+                 }
+             }
+         }
++        if (advPaths.count < 64 && RB_PAR_PREOPEN_ROOM()) {
++            for (NSString *bf in g_par_bmap.objectEnumerator) {
++                if (advPaths.count >= 64) break;
++                if (bf.length && g_par_dir.length) [advPaths addObject:[g_par_dir stringByAppendingPathComponent:bf]];
++            }
++            for (NSString *bf in g_par_legacy_batches.objectEnumerator) {
++                if (advPaths.count >= 64) break;
++                if (bf.length && g_par_legacy_dir.length) [advPaths addObject:[g_par_legacy_dir stringByAppendingPathComponent:bf]];
++            }
++        }
+         pthread_mutex_unlock(&g_par_mu);
+         unsigned advised = 0;
+-        for (NSString *path in advPaths) {
++        for (NSString *apath in advPaths) {
+             if (nvn_be_stopping()) break;
+-            rb_apfs_advise_file(path);
++            rb_apfs_advise_file(apath);
+             advised++;
+         }
+         NSUInteger count = 0;
+diff --git a/graphics/nvn/gfx/nvn/rb_nxnative_catalog.inc b/graphics/nvn/gfx/nvn/rb_nxnative_catalog.inc
+index cebda76c3..92810b15c 100644
+--- a/graphics/nvn/gfx/nvn/rb_nxnative_catalog.inc
++++ b/graphics/nvn/gfx/nvn/rb_nxnative_catalog.inc
+@@ -434,8 +434,8 @@ static NSString *rb_nx_aot_strip_sfx(const char *s2key) {
+     return s;
+ }
+ 
+-static int rb_nxnative_aot_bake(NSString *wire, NSString *pack, rb_stage_cancel cancel,
+-                                  void *ctx, rb_stage_progress progress) {
++static int rb_nxnative_aot_bake(NSString *wire, NSString *pack, const char *gid,
++                                  rb_stage_cancel cancel, void *ctx, rb_stage_progress progress) {
+     if (!rb_aot_bake_on() || !wire.length) return 0;
+     id<MTLDevice> dev = g_dev ?: MTLCreateSystemDefaultDevice();
+     if (!dev || !dev.name.length) {
+@@ -453,24 +453,58 @@ static int rb_nxnative_aot_bake(NSString *wire, NSString *pack, rb_stage_cancel
+     NSDictionary *stamp = par_read_identity(pipeDir);
+     if (stamp && par_stamp_conflicts(stamp, current)) {
+         (void)[fm removeItemAtPath:pipeDir error:nil];
+-    }
+-    if (![fm createDirectoryAtPath:pipeDir withIntermediateDirectories:YES attributes:nil error:nil]) return 0;
+-    NSString *stampPath = [pipeDir stringByAppendingPathComponent:@"identity.json"];
+-    if (!stamp || ![stamp isEqual:current]) {
+-        NSData *sd = [NSJSONSerialization dataWithJSONObject:current options:NSJSONWritingSortedKeys error:nil];
+-        if (sd) [sd writeToFile:stampPath atomically:YES];
++        stamp = nil;
+     }
+ 
+     NSMutableSet<NSString *> *have = [NSMutableSet set];
+     NSMutableDictionary<NSString *, NSString *> *batches = [NSMutableDictionary dictionary];
+-    (void)par_read_inventory(pipeDir, have, batches, NULL);
++    if ([fm fileExistsAtPath:pipeDir]) {
++        (void)par_read_inventory(pipeDir, have, batches, NULL);
++    }
+     NSString *pipeV2Root = [wire stringByAppendingPathComponent:@"pipelines-v2"];
++    NSString *matchedSubDir = nil;
++    NSDate *matchedMtime = nil;
+     for (NSString *sub in [fm contentsOfDirectoryAtPath:pipeV2Root error:nil] ?: @[]) {
+         NSString *subDir = [pipeV2Root stringByAppendingPathComponent:sub];
+         NSDictionary *subStamp = par_read_identity(subDir);
+         if (subStamp && !par_stamp_conflicts(subStamp, current)) {
+             NSMutableDictionary *subBatches = [NSMutableDictionary dictionary];
+             (void)par_read_inventory(subDir, have, subBatches, NULL);
++            BOOL gidOk = !gid || !*gid ||
++                ([subStamp[@"title"] isKindOfClass:NSString.class] &&
++                 [subStamp[@"title"] caseInsensitiveCompare:@(gid)] == NSOrderedSame);
++            if (gidOk) {
++                NSDate *mtime = [fm attributesOfItemAtPath:subDir error:nil][NSFileModificationDate];
++                if (!matchedSubDir || (mtime && (!matchedMtime || [mtime compare:matchedMtime] == NSOrderedDescending))) {
++                    matchedSubDir = subDir;
++                    matchedMtime = mtime;
++                }
++            }
++        }
++    }
++
++    NSString *targetDir = pipeDir;
++    NSDictionary *scope = par_scoped_identity(current);
++    NSDictionary *targetStamp = nil;
++    if (scope) {
++        NSData *encoded = [NSJSONSerialization dataWithJSONObject:scope options:NSJSONWritingSortedKeys error:nil];
++        if (encoded.length) {
++            targetDir = [pipeV2Root stringByAppendingPathComponent:par_hash(encoded.bytes, encoded.length)];
++            targetStamp = scope;
++        }
++    } else if (matchedSubDir.length) {
++        targetDir = matchedSubDir;
++    } else {
++        targetStamp = current;
++    }
++
++    if (![fm createDirectoryAtPath:targetDir withIntermediateDirectories:YES attributes:nil error:nil]) return 0;
++    if (targetStamp) {
++        NSString *stampPath = [targetDir stringByAppendingPathComponent:@"identity.json"];
++        NSDictionary *existing = par_read_identity(targetDir);
++        if (!existing || ![existing isEqual:targetStamp]) {
++            NSData *sd = [NSJSONSerialization dataWithJSONObject:targetStamp options:NSJSONWritingSortedKeys error:nil];
++            if (sd) [sd writeToFile:stampPath atomically:YES];
+         }
+     }
+ 
+@@ -522,9 +556,9 @@ static int rb_nxnative_aot_bake(NSString *wire, NSString *pack, rb_stage_cancel
+         NSString *name = [NSString stringWithFormat:@"batch-%llx-%d.metalarchive",
+                           (unsigned long long)clock_gettime_nsec_np(CLOCK_REALTIME) + (unsigned long long)batchCount,
+                           getpid()];
+-        NSString *path = [pipeDir stringByAppendingPathComponent:name];
++        NSString *path = [targetDir stringByAppendingPathComponent:name];
+         NSString *temp = [path stringByAppendingString:@".tmp"];
+-        NSString *index = [pipeDir stringByAppendingPathComponent:@"batches.tsv"];
++        NSString *index = [targetDir stringByAppendingPathComponent:@"batches.tsv"];
+         NSMutableArray<NSString *> *keys = [NSMutableArray arrayWithCapacity:batch.count];
+         NSError *berr = nil;
+         BOOL serialized = NO;
+@@ -798,8 +832,10 @@ static int rb_nxnative_aot_bake(NSString *wire, NSString *pack, rb_stage_cancel
+     if (progress) progress(ctx, processed, totalRows);
+ 
+     uint64_t ms = (bp_now() - t0) / 1000000ull;
+-    MLOG("[rb-nxnative-aot] baked=%llu already=%llu skipped=%llu failed=%llu batches=%llu fallback_warmed=%llu depth=%d ms=%llu%s",
+-         (unsigned long long)baked, (unsigned long long)already, (unsigned long long)skipped,
++    NSString *targetLabel = [targetDir isEqual:pipeDir] ? @"pipelines"
++        : [@"pipelines-v2/" stringByAppendingString:targetDir.lastPathComponent];
++    MLOG("[rb-nxnative-aot] dir=%s baked=%llu already=%llu skipped=%llu failed=%llu batches=%llu fallback_warmed=%llu depth=%d ms=%llu%s",
++         targetLabel.UTF8String, (unsigned long long)baked, (unsigned long long)already, (unsigned long long)skipped,
+          (unsigned long long)failed, (unsigned long long)batchCount, (unsigned long long)fallbackWarmed,
+          depthZero, (unsigned long long)ms, cancelled ? " [cancelled]" : "");
+     return cancelled ? 1 : 0;
+@@ -826,7 +862,7 @@ __attribute__((visibility("default"), used)) int s2a_rb_guest_sync_catalog(
+         int mrc = rb_nxnative_materialize_file(wireStr, packDir, cancel, ctx, stats);
+         if (mrc < 0) return -1;
+         if (!mrc && !rc) {
+-            int brc = rb_nxnative_aot_bake(wireStr, packDir, cancel, ctx, progress);
++            int brc = rb_nxnative_aot_bake(wireStr, packDir, gid, cancel, ctx, progress);
+             if (brc > 0) return brc;
+         }
+         return rc ? rc : mrc;
+diff --git a/services/S2A.Services/ApfsStream.cs b/services/S2A.Services/ApfsStream.cs
+index 13ac74af5..d471bd582 100644
+--- a/services/S2A.Services/ApfsStream.cs
++++ b/services/S2A.Services/ApfsStream.cs
+@@ -49,6 +49,14 @@ namespace S2A.Services
+         [DllImport("s2a_native")]
+         private static extern int s2a_apfs_rdadvise(int fd, long offset, int count);
+ 
++        private static void Log(string line)
++        {
++            if (!Native.RbLog(line))
++            {
++                Console.Error.WriteLine(line);
++            }
++        }
++
+         internal static void ConfigureHandle(SafeFileHandle handle)
+         {
+             if (!Enabled || _nativeUnavailable != 0 || handle == null || handle.IsInvalid || handle.IsClosed) return;
+@@ -65,7 +73,7 @@ namespace S2A.Services
+                         Interlocked.Increment(ref _configuredHandles);
+                         if (Interlocked.Exchange(ref _loggedInit, 1) == 0)
+                         {
+-                            Console.Error.WriteLine($"[rb-apfs] enabled=1 max_open={MaxOpenFiles} native={(rc == 0 ? "ok" : $"rc_{rc}")}");
++                            Log($"[rb-apfs] enabled=1 max_open={MaxOpenFiles} native={(rc == 0 ? "ok" : $"rc_{rc}")}");
+                         }
+                     }
+                 }
+@@ -76,7 +84,7 @@ namespace S2A.Services
+                 {
+                     if (Interlocked.Exchange(ref _nativeUnavailable, 1) == 0)
+                     {
+-                        Console.Error.WriteLine("[rb-apfs] native=unavailable");
++                        Log("[rb-apfs] native=unavailable");
+                     }
+                 }
+             }
+@@ -128,7 +136,7 @@ namespace S2A.Services
+                         Interlocked.Add(ref _rdadviseBytes, reqLen);
+                         if (issued == 64 || issued == 512 || issued == 4096 || (issued > 4096 && (issued & 8191) == 0))
+                         {
+-                            Console.Error.WriteLine($"[rb-apfs] handles={Volatile.Read(ref _configuredHandles)} rdadvise_issued={issued} rdadvise_coalesced={Volatile.Read(ref _rdadviseCoalesced)} rdadvise_mb={Volatile.Read(ref _rdadviseBytes) / 1048576.0:F1} native_ok={(_nativeUnavailable == 0 ? 1 : 0)}");
++                            Log($"[rb-apfs] handles={Volatile.Read(ref _configuredHandles)} rdadvise_issued={issued} rdadvise_coalesced={Volatile.Read(ref _rdadviseCoalesced)} rdadvise_mb={Volatile.Read(ref _rdadviseBytes) / 1048576.0:F1} native_ok={(_nativeUnavailable == 0 ? 1 : 0)}");
+                         }
+                     }
+                 }
+@@ -139,7 +147,7 @@ namespace S2A.Services
+                 {
+                     if (Interlocked.Exchange(ref _nativeUnavailable, 1) == 0)
+                     {
+-                        Console.Error.WriteLine("[rb-apfs] native=unavailable");
++                        Log("[rb-apfs] native=unavailable");
+                     }
+                 }
+             }
