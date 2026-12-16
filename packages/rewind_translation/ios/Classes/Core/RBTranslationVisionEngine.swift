@@ -1259,9 +1259,14 @@ public struct RBTranslationVisionEngine: Sendable {
                     "game over", "story mode", "action mode", "1p game", "training mode",
                 ].contains(pair)
             }()
-            let proseGapThreshold: CGFloat = (visualProfile == .retroPixel2D)
-                ? max(avgH * 2.50, 0.080)
-                : max(avgH * 2.10, 0.068)
+            let proseGapThreshold: CGFloat
+            if word.text.first?.isLowercase == true && prev.text.last.map({ ".:!?".contains($0) }) != true {
+                proseGapThreshold = max(avgH * 2.55, 0.088)
+            } else if visualProfile == .retroPixel2D {
+                proseGapThreshold = max(avgH * 2.50, 0.080)
+            } else {
+                proseGapThreshold = max(avgH * 2.10, 0.068)
+            }
             let splitGap: CGFloat
             if isKnownCapsCompound {
                 splitGap = max(avgH * 2.50, 0.088)
@@ -1835,9 +1840,21 @@ public struct RBTranslationVisionEngine: Sendable {
                 }
             }
 
-            // Detect mid-sentence capitalized proper nouns (e.g. "Tanzra", "Fillmore", "Quintet", "Nintendo")
-            // while still spellchecking sentence-initial capitalized words and lowercase words.
+            // Detect Title Case speaker prefixes ("Baigan:", "Rydia:", "Golbez:") and mid-sentence capitalized
+            // proper nouns ("Tanzra", "Fillmore", "Mysidia") while still spellchecking consonant-corrupted
+            // tokens ("Crstals") and sentence-initial capitalized prose words.
             let startsUpper = baseWord.first?.isUppercase ?? false
+            let isTitleCaseSpeakerTag = startsUpper
+                && !allUpper
+                && !hasSuspiciousInternalCasing(baseWord)
+                && !isVowelStarvedNonAcronym(baseWord)
+                && !hasDenseConsonantCluster(baseWord)
+                && (rawToken.hasSuffix(":") || rawToken.hasSuffix("：")
+                    || (idx + 1 < tokens.count && (tokens[idx + 1] == ":" || tokens[idx + 1] == "：")))
+            if isTitleCaseSpeakerTag {
+                consecutiveBad = 0
+                continue
+            }
             let isAfterSentenceBreak: Bool = {
                 if idx == 0 { return true }
                 let prev = tokens[idx - 1]
@@ -1853,7 +1870,14 @@ public struct RBTranslationVisionEngine: Sendable {
                 && idx == 1
                 && baseWord.count <= 4
                 && tokens[0].trimmingCharacters(in: .punctuationCharacters).count <= 4
-            if startsUpper && !allUpper && !isAfterSentenceBreak && !hasSuspiciousInternalCasing(baseWord) && !isTwoWordShortSecondTitleWord {
+            if startsUpper
+                && !allUpper
+                && !isAfterSentenceBreak
+                && !hasSuspiciousInternalCasing(baseWord)
+                && !isVowelStarvedNonAcronym(baseWord)
+                && !hasDenseConsonantCluster(baseWord)
+                && !isTwoWordShortSecondTitleWord
+            {
                 consecutiveBad = 0
                 continue
             }
@@ -2111,9 +2135,22 @@ public struct RBTranslationVisionEngine: Sendable {
             }
         }
         if crossLanguage {
+            let severeSet = Set(severeSourceTokens.map {
+                $0.trimmingCharacters(in: CharacterSet(charactersIn: ".,!?;:'\"()[]{}")).lowercased()
+            })
             for badToken in (severeSourceTokens + minorSourceTokens) {
-                let cleanBad = badToken.trimmingCharacters(in: CharacterSet(charactersIn: ".,!?;:'\"()[]{}")).lowercased()
+                let rawBad = badToken.trimmingCharacters(in: CharacterSet(charactersIn: ".,!?;:'\"()[]{}"))
+                let cleanBad = rawBad.lowercased()
                 guard cleanBad.count >= 5 else { continue }
+                let isSevere = severeSet.contains(cleanBad)
+                if !isSevere,
+                   let firstChar = rawBad.first, firstChar.isUppercase,
+                   rawBad.dropFirst().allSatisfy({ $0.isASCII && $0.isLetter && $0.isLowercase }),
+                   !isVowelStarvedNonAcronym(rawBad),
+                   !hasDenseConsonantCluster(rawBad)
+                {
+                    continue
+                }
                 if outWordSet.contains(cleanBad) || (cleanBad.count >= 7 && lowerOut.contains(cleanBad)) {
                     return false
                 }
@@ -2510,6 +2547,39 @@ public struct RBTranslationVisionEngine: Sendable {
         if letters.allSatisfy(\.isUppercase) { return false }
         let vowels: Set<Character> = ["a", "e", "i", "o", "u", "y", "A", "E", "I", "O", "U", "Y"]
         return !letters.contains(where: { vowels.contains($0) })
+    }
+
+    /// Detects missing-vowel consonant clusters (e.g. `Crstals` where `y` was dropped from `Crystals`)
+    /// while preserving normal English and fantasy proper names (`Crystals`, `Christmas`, `Strength`, `Schwartz`).
+    public static func hasDenseConsonantCluster(_ token: String) -> Bool {
+        let lowerLetters = token.filter { $0.isLetter && $0.isASCII }.lowercased()
+        guard lowerLetters.count >= 5 else { return false }
+        let vowels: Set<Character> = ["a", "e", "i", "o", "u", "y"]
+        let chars = Array(lowerLetters)
+
+        // Word-initial 4+ ASCII consonant onset (impossible in English/Latin fantasy names except Germanic `schw-`).
+        var leadingConsonants = 0
+        for ch in chars {
+            if vowels.contains(ch) { break }
+            leadingConsonants += 1
+        }
+        if leadingConsonants >= 4 && !lowerLetters.hasPrefix("schw") {
+            return true
+        }
+
+        // Long internal 5+ ASCII consonant run outside standard English suffixes (`ngths`, `ghts`, `rstpl`, etc.).
+        var run = 0
+        for ch in chars {
+            if vowels.contains(ch) {
+                run = 0
+            } else {
+                run += 1
+                if run >= 5 && !lowerLetters.contains("ngths") && !lowerLetters.contains("ghts") && !lowerLetters.contains("rthpl") && !lowerLetters.contains("ndst") {
+                    return true
+                }
+            }
+        }
+        return false
     }
 
     private static func hasEmbeddedDigitOrNoise(_ token: String) -> Bool {

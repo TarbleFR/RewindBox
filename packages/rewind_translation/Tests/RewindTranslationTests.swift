@@ -6080,4 +6080,161 @@ final class RewindTranslationTests: XCTestCase {
         )
         XCTAssertEqual(resolvedCandidates.first?.text, "Old Man")
     }
+
+    func testSegment21SpeakerTagsContractionRepairDenseClusterAndImmediateDialogueEviction() async {
+        let full = CGRect(x: 0, y: 0, width: 1, height: 1)
+
+        // 1. FF4-style Title Case speaker tags ("Baigan:", "Rydia:", "Golbez:") must not trigger spell
+        //    corruption or cause isTranslationOutputTrustworthy to silently drop the entire dialogue block.
+        let speakerDiag = RBTranslationVisionEngine.evaluateSpellDiagnosticsOnMain(
+            texts: ["Baigan: I am glad you could come.", "Rydia: Wait for me!"],
+            languageCode: "en",
+            visualProfile: .retroPixel2D
+        )
+        XCTAssertEqual(speakerDiag.count, 2)
+        XCTAssertFalse(speakerDiag[0].hasSevereCorruption)
+        XCTAssertEqual(speakerDiag[0].misspelledWords, 0, "Speaker tag Baigan: should not inflate misspelledWords: \(speakerDiag[0].allMisspelledTokens)")
+        XCTAssertEqual(speakerDiag[1].misspelledWords, 0)
+        XCTAssertTrue(
+            RBTranslationVisionEngine.isTranslationOutputTrustworthy(
+                source: "Baigan: I am glad you could come.",
+                translated: "Baigan : Je suis ravi que vous soyez venu.",
+                sourceLanguage: "en",
+                targetLanguage: "fr"
+            )
+        )
+
+        // 2. Retro pixel apostrophe read as `!` ("wouldn! T", "don! t", "we! ve") is repaired before
+        //    Apple Translation without corrupting real exclamation sentences.
+        XCTAssertEqual(
+            RBTranslationTextGrouper.repairRetroContractionBangArtifacts("who wouldn! T be?"),
+            "who wouldn't be?"
+        )
+        XCTAssertEqual(
+            RBTranslationTextGrouper.repairRetroContractionBangArtifacts("I don! t know why we! ve waited."),
+            "I don't know why we've waited."
+        )
+        XCTAssertEqual(
+            RBTranslationTextGrouper.repairRetroContractionBangArtifacts("Captain! That's enough!"),
+            "Captain! That's enough!"
+        )
+
+        // 3. Lowercase prose continuations & non-HUD short numbered slots stay joined horizontally across
+        //    wide pixel kerning gaps while counters and adjacent character portrait columns remain split.
+        let joinedPrompt = RBTranslationTextGrouper.group(lines: [
+            RBRecognizedLine(text: "Start a", confidence: 0.94, screenNormalizedBox: CGRect(x: 0.25, y: 0.35, width: 0.14, height: 0.036), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "new game.", confidence: 0.94, screenNormalizedBox: CGRect(x: 0.445, y: 0.35, width: 0.19, height: 0.036), screenIndex: 0, screenOutputRect: full),
+        ])
+        XCTAssertEqual(joinedPrompt.map(\.text), ["Start a new game."])
+
+        let joinedSlot = RBTranslationTextGrouper.group(lines: [
+            RBRecognizedLine(text: "Slot", confidence: 0.95, screenNormalizedBox: CGRect(x: 0.30, y: 0.45, width: 0.08, height: 0.036), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "1", confidence: 0.95, screenNormalizedBox: CGRect(x: 0.42, y: 0.45, width: 0.025, height: 0.036), screenIndex: 0, screenOutputRect: full),
+        ])
+        XCTAssertEqual(joinedSlot.map(\.text), ["Slot 1"])
+
+        let splitPortraits = RBTranslationTextGrouper.group(lines: [
+            RBRecognizedLine(text: "YOSHI", confidence: 0.95, screenNormalizedBox: CGRect(x: 0.30, y: 0.40, width: 0.09, height: 0.032), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "KIRBY", confidence: 0.95, screenNormalizedBox: CGRect(x: 0.44, y: 0.40, width: 0.09, height: 0.032), screenIndex: 0, screenOutputRect: full),
+            RBRecognizedLine(text: "FOX", confidence: 0.95, screenNormalizedBox: CGRect(x: 0.58, y: 0.40, width: 0.06, height: 0.032), screenIndex: 0, screenOutputRect: full),
+        ])
+        XCTAssertEqual(splitPortraits.map(\.text), ["YOSHI", "KIRBY", "FOX"])
+
+        XCTAssertEqual(
+            RBTranslationGlossary.lookupContextualUI(
+                text: "Slot",
+                sourceLanguage: "en",
+                targetLanguage: "fr",
+                context: RBTranslationGlossary.Context(isMenuOrShortLabel: true)
+            ),
+            "Emplacement"
+        )
+
+        // 4. Mid-sentence vowel-dropped OCR typo ("Crstals") triggers consonant-cluster retry flag while
+        //    clean Title Case proper names remain unflagged.
+        XCTAssertTrue(RBTranslationVisionEngine.hasDenseConsonantCluster("Crstals"))
+        XCTAssertFalse(RBTranslationVisionEngine.hasDenseConsonantCluster("Crystals"))
+        XCTAssertFalse(RBTranslationVisionEngine.hasDenseConsonantCluster("Cecil"))
+        XCTAssertFalse(RBTranslationVisionEngine.hasDenseConsonantCluster("Baron"))
+        XCTAssertFalse(RBTranslationVisionEngine.hasDenseConsonantCluster("Mysidians"))
+
+        let crstalDiag = RBTranslationVisionEngine.evaluateSpellDiagnosticsOnMain(
+            texts: ["Do you know about the Crstals.", "Baron and the Mysidians trust Cecil."],
+            languageCode: "en",
+            visualProfile: .textured3D
+        )
+        XCTAssertGreaterThanOrEqual(crstalDiag[0].misspelledWords, 1)
+        XCTAssertEqual(crstalDiag[1].misspelledWords, 0)
+
+        // 5. Closing or scrolling a JRPG dialogue box evicts the previous French overlay immediately instead
+        //    of lingering during settle.
+        func renderRPGFrame(dialogueLines: [String]?) -> CGImage {
+            let size = CGSize(width: 720, height: 480)
+            let fmt = UIGraphicsImageRendererFormat()
+            fmt.scale = 1
+            fmt.opaque = true
+            return UIGraphicsImageRenderer(size: size, format: fmt).image { ctx in
+                UIColor(red: 0.28, green: 0.58, blue: 0.24, alpha: 1.0).setFill()
+                ctx.fill(CGRect(origin: .zero, size: size))
+                guard let dialogueLines else { return }
+                UIColor(red: 0.04, green: 0.06, blue: 0.34, alpha: 1.0).setFill()
+                ctx.fill(CGRect(x: 24, y: 24, width: 672, height: 156))
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: UIFont.monospacedSystemFont(ofSize: 28, weight: .bold),
+                    .foregroundColor: UIColor.white,
+                ]
+                for (i, line) in dialogueLines.enumerated() {
+                    (line as NSString).draw(at: CGPoint(x: 42, y: 42 + CGFloat(i) * 40), withAttributes: attrs)
+                }
+            }.cgImage!
+        }
+
+        let mock = MockGameTranslator(prefix: "[FR] ")
+        var settings = RBTranslationSettings.defaultSettings
+        settings.enabled = true
+        settings.sourceLanguage = "en"
+        settings.targetLanguage = "fr"
+        let worker = RBTranslationPipelineWorker(
+            settings: settings,
+            translator: mock,
+            cache: RBTranslationCache(useDiskPersistence: false),
+            metrics: RBTranslationMetricsJournal(engineId: "beetle_metal", logURL: makeTempURL("rpg_evict.log")),
+            outsideRescanIntervalSeconds: 0.30,
+            maxMotionWaitSeconds: 2.20,
+            requiredSettleQuietSeconds: 0.16
+        )
+
+        let f1 = await worker.processSingleFrame(
+            RBTranslationCapturedFrame(
+                cgImage: renderRPGFrame(dialogueLines: ["Baigan: I am glad", "you could come."]),
+                screens: [.fullScreen],
+                capturedAtUptime: 1.0,
+                forceRefresh: false,
+                visualProfile: .textured3D
+            )
+        )
+        let settledRPG = f1 ?? (await worker.processSingleFrame(
+            RBTranslationCapturedFrame(
+                cgImage: renderRPGFrame(dialogueLines: ["Baigan: I am glad", "you could come."]),
+                screens: [.fullScreen],
+                capturedAtUptime: 1.25,
+                forceRefresh: false,
+                visualProfile: .textured3D
+            )
+        ) ?? [])
+        XCTAssertEqual(settledRPG.count, 1, "Initial Baigan dialogue should settle cleanly: \(settledRPG.map(\.translatedText))")
+
+        // Box dismissed (dark navy panel -> bright green grass backdrop polarity shift).
+        let dismissed = await worker.processSingleFrame(
+            RBTranslationCapturedFrame(
+                cgImage: renderRPGFrame(dialogueLines: nil),
+                screens: [.fullScreen],
+                capturedAtUptime: 1.50,
+                forceRefresh: false,
+                visualProfile: .textured3D
+            )
+        )
+        XCTAssertNotNil(dismissed)
+        XCTAssertTrue(dismissed?.isEmpty ?? false, "Closing RPG dialogue box must evict stale overlay immediately")
+    }
 }

@@ -164,6 +164,7 @@ public enum RBTranslationGlossary {
         "controls": "Commandes",
         "resume": "Reprendre",
         "retry": "Réessayer",
+        "slot": "Emplacement",
     ]
 
     /// Looks up a clean contextual UI translation for a short standalone command/label.

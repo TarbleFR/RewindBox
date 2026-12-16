@@ -880,15 +880,39 @@ public actor RBTranslationPipelineWorker {
                             )
                             return (Int(luma.maxPeak) - Int(luma.minLuma)) < 80
                         }
+                        let anyUnlockedBackgroundPolarityShift = previousCommittedSignature.map { prevSig in
+                            unlocked.contains { item in
+                                let box = item.entry.block.sourceNormalizedBox
+                                guard item.entry.block.lineCount >= 2 || box.width >= 0.25 else { return false }
+                                let prevLuma = RBTranslationChangeDetector.roiLumaRange(in: prevSig, normalizedBox: box)
+                                let currLuma = RBTranslationChangeDetector.roiLumaRange(in: signature, normalizedBox: box)
+                                let closedDarkPanelToBright = prevLuma.minLuma <= 45 && currLuma.minLuma >= 75
+                                let backdropShift = abs(Int(prevLuma.minLuma) - Int(currLuma.minLuma)) >= 30
+                                return closedDarkPanelToBright || backdropShift
+                            }
+                        } ?? false
+                        let anyUnlockedDialogueReplaced = !isSameScreenMenuHighlightMove && unlocked.contains { item in
+                            let box = item.entry.block.sourceNormalizedBox
+                            guard item.entry.block.lineCount >= 2 || box.width >= 0.25 else { return false }
+                            if item.change.meanDiff >= 7.5 {
+                                return true
+                            }
+                            if item.change.sampleCount >= 8 {
+                                return Double(item.change.changedCells) / Double(item.change.sampleCount) >= 0.22
+                            }
+                            return false
+                        }
                         let shouldPreserveOverlayDuringSettle = !isSameScreenMenuHighlightMove
                             && !isDarkLayoutSwitch
                             && !eval.majorSceneCut
                             && !anyUnlockedLostContrast
+                            && !anyUnlockedBackgroundPolarityShift
+                            && !anyUnlockedDialogueReplaced
                             && maxDiff < 18.0
 
                         activeSettleMaxWaitSeconds = isCompactMenuOnly
                             ? min(maxMotionWaitSeconds, 0.70)
-                            : (shouldPreserveOverlayDuringSettle ? min(maxMotionWaitSeconds, 1.40) : min(maxMotionWaitSeconds, 3.60))
+                            : (shouldPreserveOverlayDuringSettle ? min(maxMotionWaitSeconds, 0.90) : min(maxMotionWaitSeconds, 3.60))
                         activeSettleQuietSeconds = isCompactMenuOnly
                             ? min(requiredSettleQuietSeconds, 0.18)
                             : (shouldPreserveOverlayDuringSettle ? min(requiredSettleQuietSeconds, 0.26) : requiredSettleQuietSeconds)
@@ -948,7 +972,12 @@ public actor RBTranslationPipelineWorker {
                         // or wipe an active dialogue overlay on translucent shimmer when high-contrast text
                         // remains in place (clear immediately ONLY when text vanished, layout switched, or major cut).
                         if !isSameScreenMenuHighlightMove
-                            && (isDarkLayoutSwitch || eval.majorSceneCut || anyUnlockedLostContrast || maxDiff >= 18.0)
+                            && (isDarkLayoutSwitch
+                                || eval.majorSceneCut
+                                || anyUnlockedLostContrast
+                                || anyUnlockedBackgroundPolarityShift
+                                || anyUnlockedDialogueReplaced
+                                || maxDiff >= 18.0)
                         {
                             let remainingBlocks = stillLockedEntries.map(\.block)
                             let stabilized = stabilizer.update(
@@ -1465,7 +1494,7 @@ public actor RBTranslationPipelineWorker {
                                 visualProfile: frame.visualProfile
                             )
                         }
-                        if let badSegIdx = segDiags.firstIndex(where: { $0.hasSevereCorruption || $0.score < 0.60 }),
+                        if let badSegIdx = segDiags.firstIndex(where: { $0.hasSevereCorruption || $0.score < 0.60 || $0.misspelledWords >= 1 }),
                            let segBox = uncertainBlock.segments[badSegIdx].screenNormalizedBox
                         {
                             targetScreenROI = segBox

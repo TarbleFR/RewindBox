@@ -1021,13 +1021,58 @@ public enum RBTranslationTextGrouper {
         return (rebuilt.joined(separator: " "), tokens)
     }
 
+    /// Repairs common retro pixel-font apostrophe misreads where `!` (often followed by a stray space or
+    /// uppercase contraction suffix) replaces `'` inside English contractions (`don! t` -> `don't`,
+    /// `wouldn! T` -> `wouldn't`, `we! ve` -> `we've`, `you! re` -> `you're`, `that! s` -> `that's`),
+    /// while leaving genuine exclamation sentences (`Captain! That's enough!`) untouched.
+    public static func repairRetroContractionBangArtifacts(_ raw: String) -> String {
+        guard raw.contains("!") else { return raw }
+        var text = raw
+        // Negative contractions: `don! t`, `wouldn! T`, `can! t`, `won! t`, etc.
+        if let negRegex = try? NSRegularExpression(
+            pattern: #"(\b[A-Za-z]*[nN])!\s*([tT])(?=$|[\s.,;:?!])"#
+        ) {
+            let ns = text as NSString
+            let matches = negRegex.matches(in: text, range: NSRange(location: 0, length: ns.length))
+            for match in matches.reversed() {
+                guard match.numberOfRanges >= 3 else { continue }
+                let stemRange = match.range(at: 1)
+                let suffixRange = match.range(at: 2)
+                let stem = ns.substring(with: stemRange)
+                let suffixRaw = ns.substring(with: suffixRange)
+                let isAllCapsStem = stem.count >= 2 && stem.allSatisfy { !$0.isLetter || $0.isUppercase }
+                let suffix = isAllCapsStem ? suffixRaw.uppercased() : suffixRaw.lowercased()
+                text = (text as NSString).replacingCharacters(in: match.range, with: "\(stem)'\(suffix)")
+            }
+        }
+        // Pronoun / auxiliary contractions: `we! ve`, `you! re`, `they! ll`, `I! m`, `that! s`, `who! d`.
+        if let pronRegex = try? NSRegularExpression(
+            pattern: #"(?i)\b(I|we|you|they|he|she|it|that|what|who|where|when|why|how|there|here|let|someone|everyone|anyone|nobody|nothing|everything|something)\s*!\s*(ve|re|ll|s|m|d)(?=$|[\s.,;:?!])"#
+        ) {
+            let ns = text as NSString
+            let matches = pronRegex.matches(in: text, range: NSRange(location: 0, length: ns.length))
+            for match in matches.reversed() {
+                guard match.numberOfRanges >= 3 else { continue }
+                let stem = ns.substring(with: match.range(at: 1))
+                let suffixRaw = ns.substring(with: match.range(at: 2))
+                // Preserve real exclamation before capitalized multi-letter words if any ambiguity existed;
+                // `suffixRaw` here is strictly 1-2 letters (`ve`/`re`/`ll`/`s`/`m`/`d`).
+                let isAllCapsStem = stem.count >= 2 && stem.allSatisfy { !$0.isLetter || $0.isUppercase }
+                let suffix = isAllCapsStem ? suffixRaw.uppercased() : suffixRaw.lowercased()
+                text = (text as NSString).replacingCharacters(in: match.range, with: "\(stem)'\(suffix)")
+            }
+        }
+        return text
+    }
+
     /// Normalizes ALL-CAPS Latin retro game strings into natural Sentence Case AND gently separates
     /// tightly kerned mixed-case game numbering (`Bonus2 Practice` -> `Bonus 2 Practice`) before
     /// querying Apple Translation so neural MT stops splitting compound proper nouns (e.g. `FILLMORE` ->
     /// `Fillmore` instead of `REMPLIR PLUS`) or leaving glued menu indices untranslated, while preserving
     /// acronyms (`HP`, `MP`, `OK`, `RPG`, `3DS`, `PS2`, `Lv12`, `III`) and controller buttons (`B`, `X`, `Y`).
     public static func normalizeForTranslation(_ raw: String) -> String {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = repairRetroContractionBangArtifacts(raw)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return trimmed }
         if trimmed.unicodeScalars.contains(where: isCJKScalar) {
             var normalizedCJK = trimmed.replacingOccurrences(of: "\u{3000}", with: " ")
@@ -1260,6 +1305,7 @@ public enum RBTranslationTextGrouper {
                     allowIsolatedDashStrip: singleDashLeaderCount == 1,
                     allowIsolatedDotBulletStrip: singleDotBulletLeaderCount == 1
                 )
+                cleanedLine = repairRetroContractionBangArtifacts(cleanedLine)
                 if cleanedLine != mergedHorizontal[idx].text {
                     let orig = mergedHorizontal[idx]
                     mergedHorizontal[idx] = RBRecognizedLine(
@@ -3143,9 +3189,30 @@ public enum RBTranslationTextGrouper {
                 "free play", "bonus game", "training mode", "character select",
             ].contains(pair)
         }()
+        let leftLastLower = leftLastToken.trimmingCharacters(in: .punctuationCharacters).lowercased()
+        let isHUDMetricLabel = [
+            "hp", "mp", "sp", "lv", "lvl", "level", "exp", "ap", "gp", "tp", "pp",
+            "atk", "def", "mag", "spd", "time", "score", "pts", "pt", "max", "min", "no",
+        ].contains(leftLastLower)
+        let isShortListIndex = rightTrim.count <= 2
+            && !rightTrim.isEmpty
+            && rightTrim.unicodeScalars.allSatisfy { $0.value >= 48 && $0.value <= 57 }
+            && !isHUDMetricLabel
+        let leftEndsSentenceOrColon = leftTrim.last.map { ":.!?".contains($0) } ?? false
+        let isLowercaseContinuation = (rightTrim.first?.isLowercase ?? false)
+            && !leftEndsSentenceOrColon
+            && leftTrim.count >= 2
+            && !bothEdgeAllCaps
         let maxWordGap: CGFloat
-        if isPureNumericOrCounter(rightTrim) {
+        if isShortListIndex {
+            // Keep labeled non-HUD slots unified ("Slot" + "1", "FloatEye" + "3") across pixel kerning gaps.
+            maxWordGap = min(0.085, max(avgH * 2.15, 0.056))
+        } else if isPureNumericOrCounter(rightTrim) {
             maxWordGap = max(minH * 0.90, 0.020)
+        } else if isLowercaseContinuation {
+            // Keep lowercase prose continuations unified even on 2D menus upscaled on textured3D quads
+            // (e.g. PS1 FF4 "Start a" + "new game.").
+            maxWordGap = min(0.105, max(avgH * 2.55, 0.088))
         } else if isInlineSingleChar {
             // Preserve inline controller button letters ("Press" + "Y" + "Button", "Press" + "B" + "Button").
             maxWordGap = min(0.085, max(avgH * 1.95, 0.048))

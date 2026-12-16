@@ -197,16 +197,16 @@ public final class RBTranslationOverlayView: UIView {
         let padY: CGFloat
         if isDialogueBox {
             padX = max(7.0, min(14.0, screenRect.width * 0.022))
-            padY = max(4.0, min(9.0, raw.height * 0.14))
+            padY = max(5.0, min(11.0, raw.height * 0.16))
         } else if isWideSingleLineButton {
             padX = max(6.0, min(12.0, raw.height * 0.24))
-            padY = max(2.5, min(6.0, raw.height * 0.12))
+            padY = max(3.5, min(7.0, raw.height * 0.16))
         } else if isMenuOption {
             padX = max(3.5, min(7.0, raw.height * 0.16))
             padY = max(2.0, min(5.0, raw.height * 0.11))
         } else {
             padX = max(6.0, min(12.0, raw.height * 0.28))
-            padY = max(3.0, min(6.5, raw.height * 0.14))
+            padY = max(3.5, min(7.0, raw.height * 0.16))
         }
         raw = raw.insetBy(dx: -padX, dy: -padY)
 
@@ -594,9 +594,9 @@ private final class RBTranslationBubbleView: UIView {
 
         let baseAlpha = CGFloat(min(max(backdropOpacity, 0.25), 1.0))
         // Overlay cards sit directly on top of high-contrast bright game text; boost opacity into a clean
-        // masking range (~0.91..0.97) unless the user deliberately chose a translucent look (< 0.55).
+        // masking range (~0.95..0.99) unless the user deliberately chose a translucent look (< 0.55).
         let alpha = (!isSubtitleBar && baseAlpha >= 0.55)
-            ? min(1.0, baseAlpha + (1.0 - baseAlpha) * 0.58)
+            ? min(1.0, baseAlpha + (1.0 - baseAlpha) * 0.85)
             : baseAlpha
         backgroundColor = UIColor(red: 0.04, green: 0.04, blue: 0.07, alpha: alpha)
         layer.cornerRadius = isSubtitleBar ? 12.0 : 7.0
