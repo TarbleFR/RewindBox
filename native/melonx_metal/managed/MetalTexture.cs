@@ -739,7 +739,8 @@ internal sealed class MetalTextureBuffer : ITexture, IDisposable
             if (targetIdx >= 0)
             {
                 ulong evicted = _storageCache[targetIdx].Handle;
-                if (evicted != 0 && evicted != newTex)
+                bool evictedDifferent = evicted != 0 && evicted != newTex;
+                if (evictedDifferent)
                 {
                     MetalRhiNative.TextureDestroy(_device, evicted);
                 }
@@ -751,6 +752,10 @@ internal sealed class MetalTextureBuffer : ITexture, IDisposable
                     Handle = newTex,
                     Stamp = ++_storageCacheClock,
                 };
+                if (evictedDifferent && prevHandle == newTex)
+                {
+                    MetalResourceEpoch.BumpTexture();
+                }
             }
             Volatile.Write(ref _textureHandle, newTex);
             if (prevHandle != newTex)

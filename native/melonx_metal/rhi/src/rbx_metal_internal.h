@@ -229,6 +229,7 @@ struct HeapBucketEntry {
     id<MTLHeap> heap = nil;
     uint64_t sizeBytes = 0;
     uint32_t activeAllocations = 0;
+    uint64_t lastUsedCmdSeq = 0;
     HeapClass heapClass = HeapClass::SmallSharedBuffer;
 };
 
@@ -431,6 +432,7 @@ struct ResourceArrayRecord {
     std::vector<uint64_t> fallbackTextureHandles;
     std::vector<uint64_t> slotTextureHandles;
     std::vector<uint64_t> trackedTextureHandles;
+    std::vector<uint64_t> trackedFallbackHandles;
     bool trackedDirty = false;
 };
 
@@ -582,10 +584,6 @@ struct DeviceContext {
     // Metal 4 runtime objects (iOS 26+ / macOS 26+, stored as id for iOS 18 deployment target)
     bool supportsMetal4 = false;
     id mtl4Compiler = nil;
-    id mtl4Queue = nil;
-    id mtl4Allocators[kMaxFramesInFlight]{ nil, nil, nil };
-    id mtl4CmdBuf = nil;
-    id mtl4ArgTable = nil;
     uint32_t featureFlags = 0u;
 
     // MetalFX Spatial Scaler & ProMotion presentation state
@@ -747,6 +745,7 @@ void CommitPreloadCommandBufferLocked(
 id<MTLBlitCommandEncoder> EnsurePreloadBlitEncoderLocked(DeviceContext *ctx);
 void FlushPendingPreloadLocked(DeviceContext *ctx, bool attachFenceBeforeActive = false);
 void FlushDirtyFallbackTextureBuffersLocked(DeviceContext *ctx);
+void FlushDirtyFallbackForBufferLocked(DeviceContext *ctx, uint64_t bufHandle);
 rbx_metal_status_t WaitCommandBufferUnlocked(
     std::unique_lock<std::mutex> &lk,
     DeviceContext *ctx,

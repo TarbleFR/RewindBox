@@ -260,7 +260,7 @@ internal sealed class MetalWindow : IWindow, IDisposable
     private void SyncPresentConfig()
     {
         if (Volatile.Read(ref _disposed) != 0 || _device == 0) return;
-        uint mode = ((int)_scalingFilter >= 2 || _metalFxUpscaleFactor > 1.001f) ? 1u : 0u;
+        uint mode = (_scalingFilter == ScalingFilter.Fsr || _metalFxUpscaleFactor > 1.001f) ? 1u : 0u;
         MetalRhiNative.PresentSetConfig(_device, mode, _metalFxUpscaleFactor);
     }
 

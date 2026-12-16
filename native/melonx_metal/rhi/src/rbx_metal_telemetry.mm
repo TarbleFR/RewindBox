@@ -13,11 +13,12 @@ rbx_metal_status_t rbx_metal_get_memory_stats(
     rbx_metal_device_t device,
     rbx_metal_memory_stats_t *out_stats) {
     if (!out_stats) return RBX_METAL_ERR_INVALID_ARG;
-    rbx_metal::DeviceContext *ctx = rbx_metal::FromHandle(device);
+    std::shared_ptr<rbx_metal::DeviceContext> ctxSp = rbx_metal::AcquireDevice(device);
+    rbx_metal::DeviceContext *ctx = ctxSp.get();
     if (!ctx) return RBX_METAL_ERR_NO_DEVICE;
 
-    rbx_metal::UpdatePeakAllocated(ctx);
     std::lock_guard<std::mutex> lock(ctx->mutex);
+    rbx_metal::UpdatePeakAllocated(ctx);
     rbx_metal_memory_stats_t stats{};
     stats.device_current_allocated_bytes = static_cast<uint64_t>([ctx->device currentAllocatedSize]);
     stats.device_recommended_max_bytes = ctx->caps.recommended_max_working_set_bytes;
@@ -73,7 +74,8 @@ int32_t rbx_metal_format_memory_summary(
     uint32_t m4 = 0u;
     uint32_t mfx = 0u;
     uint32_t hz = 60u;
-    if (rbx_metal::DeviceContext *ctx = rbx_metal::FromHandle(device)) {
+    if (std::shared_ptr<rbx_metal::DeviceContext> ctxSp = rbx_metal::AcquireDevice(device)) {
+        rbx_metal::DeviceContext *ctx = ctxSp.get();
         std::lock_guard<std::mutex> lock(ctx->mutex);
         m4 = ctx->supportsMetal4 ? 1u : 0u;
         mfx = ctx->supportsMetalFxSpatial ? 1u : 0u;
@@ -88,7 +90,7 @@ int32_t rbx_metal_format_memory_summary(
         "heaps %u (%.1f/%.1f MiB); unified %u (%.1f MiB); "
         "buffers s=%u/%.1f p=%u/%.1f MiB; "
         "textures p=%u/%.1f memoryless=%u (%.1f MiB saved); argBuf=%.1f MiB; "
-        "shaders=%u pso=%u (shared=%u archiveHit=%u); draws=%u compute=%u present=%u; "
+        "shaders=%u pso=%u (shared=%u archiveHit=%u archiveMiss=%u); draws=%u compute=%u present=%u; "
         "trims=%u (%.1f MiB); metal4=%u mfx=%u hz=%u",
         toMiB(s.device_current_allocated_bytes),
         toMiB(s.peak_allocated_bytes),
@@ -99,7 +101,8 @@ int32_t rbx_metal_format_memory_summary(
         s.textures_private_count, toMiB(s.textures_private_bytes),
         s.textures_memoryless_count, toMiB(s.textures_memoryless_virtual_bytes),
         toMiB(s.argument_buffers_bytes),
-        s.shaders_compiled, s.pipelines_compiled, s.pipelines_shared, s.binary_archive_hits,
+        s.shaders_compiled, s.pipelines_compiled, s.pipelines_shared,
+        s.binary_archive_hits, s.binary_archive_misses,
         s.draw_calls, s.compute_dispatches, s.presents_count,
         s.trim_passes, toMiB(s.trim_reclaimed_bytes),
         m4, mfx, hz);

@@ -402,7 +402,11 @@ void ConfigureLayerLocked(rbx_metal::DeviceContext *ctx, void *caMetalLayer) {
     if ([NSThread isMainThread]) {
         ApplyLayerConfigOnMain(newLayer, dev, rset);
     } else {
+        std::shared_ptr<rbx_metal::AsyncDeviceState> asyncState = ctx->asyncState;
         dispatch_async(dispatch_get_main_queue(), ^{
+            if (asyncState && asyncState->destroyed.load(std::memory_order_acquire)) {
+                return;
+            }
             ApplyLayerConfigOnMain(newLayer, dev, rset);
         });
     }
@@ -624,39 +628,6 @@ bool InitializeInternalResourcesLocked(rbx_metal::DeviceContext *ctx) {
             } @catch (NSException *) {
                 ctx->mtl4Compiler = nil;
             }
-            @try {
-                id<MTL4CommandQueue> q4 = [ctx->device newMTL4CommandQueue];
-                if (q4) {
-                    if (ctx->residencySet) {
-                        [q4 addResidencySet:(id<MTLResidencySet>)ctx->residencySet];
-                    }
-                    bool allocOk = true;
-                    for (uint32_t i = 0u; i < rbx_metal::kMaxFramesInFlight; ++i) {
-                        ctx->mtl4Allocators[i] = [ctx->device newCommandAllocator];
-                        if (!ctx->mtl4Allocators[i]) allocOk = false;
-                    }
-                    ctx->mtl4CmdBuf = [ctx->device newCommandBuffer];
-                    MTL4ArgumentTableDescriptor *atDesc = [[MTL4ArgumentTableDescriptor alloc] init];
-                    atDesc.maxBufferBindCount = 31;
-                    atDesc.maxTextureBindCount = 16;
-                    atDesc.maxSamplerStateBindCount = 16;
-                    NSError *atErr = nil;
-                    ctx->mtl4ArgTable = [ctx->device newArgumentTableWithDescriptor:atDesc error:&atErr];
-                    if (allocOk && ctx->mtl4CmdBuf) {
-                        ctx->mtl4Queue = q4;
-                        ctx->featureFlags |= RBX_METAL_FEATURE_METAL4_QUEUE;
-                    } else {
-                        if (ctx->residencySet) {
-                            [q4 removeResidencySet:(id<MTLResidencySet>)ctx->residencySet];
-                        }
-                        for (uint32_t i = 0u; i < rbx_metal::kMaxFramesInFlight; ++i) ctx->mtl4Allocators[i] = nil;
-                        ctx->mtl4CmdBuf = nil;
-                        ctx->mtl4ArgTable = nil;
-                    }
-                }
-            } @catch (NSException *) {
-                ctx->mtl4Queue = nil;
-            }
         }
     }
 #endif
@@ -866,6 +837,8 @@ rbx_metal_status_t rbx_metal_device_create(
                 id<MTLCommandBuffer> pendingPreload = nil;
                 id<MTLBuffer> droppedArgRing = nil;
                 id<MTLBuffer> droppedUploadRing = nil;
+                std::vector<id<MTLBuffer>> retiredArgRings;
+                std::vector<id<MTLBuffer>> retiredUploadRings;
                 {
                     std::lock_guard<std::mutex> lk(lockedCtx->mutex);
                     if (lockedCtx->pendingPreloadBlit) {
@@ -883,9 +856,11 @@ rbx_metal_status_t rbx_metal_device_create(
                     droppedArgRing = lockedCtx->argRingActive;
                     lockedCtx->argRingActive = nil;
                     lockedCtx->argRingOffset = 0;
+                    retiredArgRings.swap(lockedCtx->argRingInFlight);
                     droppedUploadRing = lockedCtx->uploadRingActive;
                     lockedCtx->uploadRingActive = nil;
                     lockedCtx->uploadRingOffset = 0;
+                    retiredUploadRings.swap(lockedCtx->uploadRingInFlight);
                     pendingCmd = lockedCtx->lastSubmittedCmd;
                     lockedCtx->lastSubmittedCmd = nil;
                 }
@@ -895,17 +870,33 @@ rbx_metal_status_t rbx_metal_device_create(
                 if (pendingCmd) {
                     [pendingCmd waitUntilCompleted];
                 }
-                if ((droppedArgRing || droppedUploadRing) && lockedCtx->asyncState) {
-                    if (droppedArgRing) {
+                if (lockedCtx->asyncState) {
+                    if (droppedArgRing || !retiredArgRings.empty()) {
                         std::lock_guard<std::mutex> rlk(lockedCtx->asyncState->argRingPoolMutex);
-                        if (lockedCtx->asyncState->argRingFree.size() < rbx_metal::kMaxArgRingPoolChunks) {
-                            lockedCtx->asyncState->argRingFree.push_back(droppedArgRing);
+                        auto pushArg = [&](id<MTLBuffer> b) {
+                            if (!b) return;
+                            [b setPurgeableState:MTLPurgeableStateVolatile];
+                            if (lockedCtx->asyncState->argRingFree.size() < rbx_metal::kMaxArgRingPoolChunks) {
+                                lockedCtx->asyncState->argRingFree.push_back(b);
+                            }
+                        };
+                        pushArg(droppedArgRing);
+                        for (id<MTLBuffer> b : retiredArgRings) {
+                            pushArg(b);
                         }
                     }
-                    if (droppedUploadRing) {
+                    if (droppedUploadRing || !retiredUploadRings.empty()) {
                         std::lock_guard<std::mutex> ulk(lockedCtx->asyncState->uploadRingPoolMutex);
-                        if (lockedCtx->asyncState->uploadRingFree.size() < rbx_metal::kMaxUploadRingPoolChunks) {
-                            lockedCtx->asyncState->uploadRingFree.push_back(droppedUploadRing);
+                        auto pushUpload = [&](id<MTLBuffer> b) {
+                            if (!b) return;
+                            [b setPurgeableState:MTLPurgeableStateVolatile];
+                            if (lockedCtx->asyncState->uploadRingFree.size() < rbx_metal::kMaxUploadRingPoolChunks) {
+                                lockedCtx->asyncState->uploadRingFree.push_back(b);
+                            }
+                        };
+                        pushUpload(droppedUploadRing);
+                        for (id<MTLBuffer> b : retiredUploadRings) {
+                            pushUpload(b);
                         }
                     }
                 }
@@ -1017,15 +1008,24 @@ void rbx_metal_device_destroy(rbx_metal_device_t device) {
                 [ctx->pendingPreloadBlit endEncoding];
                 ctx->pendingPreloadBlit = nil;
             }
+            bool backgrounded = ctx->asyncState && ctx->asyncState->backgrounded.load(std::memory_order_acquire);
             if (ctx->pendingPreloadCmd) {
-                [ctx->pendingPreloadCmd commit];
-                pendingPreloadCmd = ctx->pendingPreloadCmd;
+                if (!backgrounded) {
+                    [ctx->pendingPreloadCmd commit];
+                    pendingPreloadCmd = ctx->pendingPreloadCmd;
+                }
                 ctx->pendingPreloadCmd = nil;
             } else {
                 pendingPreloadCmd = ctx->lastPreloadCmd;
             }
             ctx->lastPreloadCmd = nil;
-            rbx_metal::CommitActiveCommandBufferLocked(ctx, true);
+            if (backgrounded) {
+                rbx_metal::EndActiveEncodersLocked(ctx);
+                ctx->activeCmd = nil;
+                ctx->activeCmdTextures.clear();
+            } else {
+                rbx_metal::CommitActiveCommandBufferLocked(ctx, true);
+            }
             pendingLastCmd = ctx->lastSubmittedCmd;
             ctx->lastSubmittedCmd = nil;
             for (auto &kv : ctx->archives) {
@@ -1061,20 +1061,10 @@ void rbx_metal_device_destroy(rbx_metal_device_t device) {
         if (ctx->asyncState) {
             {
                 std::lock_guard<std::mutex> ringLock(ctx->asyncState->argRingPoolMutex);
-                for (id<MTLBuffer> b : ctx->asyncState->argRingFree) {
-                    if (b) {
-                        [b setPurgeableState:MTLPurgeableStateNonVolatile];
-                    }
-                }
                 ctx->asyncState->argRingFree.clear();
             }
             {
                 std::lock_guard<std::mutex> upLock(ctx->asyncState->uploadRingPoolMutex);
-                for (id<MTLBuffer> b : ctx->asyncState->uploadRingFree) {
-                    if (b) {
-                        [b setPurgeableState:MTLPurgeableStateNonVolatile];
-                    }
-                }
                 ctx->asyncState->uploadRingFree.clear();
             }
             if (ctx->asyncState->inFlightFramesSem) {
@@ -1121,19 +1111,6 @@ void rbx_metal_device_destroy(rbx_metal_device_t device) {
 
         DetachLayerResidencyLocked(ctx);
 
-#if !TARGET_OS_SIMULATOR && __has_include(<Metal/MTL4Compiler.h>)
-        if (@available(iOS 26.0, macOS 26.0, *)) {
-            if (ctx->mtl4Queue && ctx->residencySet) {
-                [(id<MTL4CommandQueue>)ctx->mtl4Queue removeResidencySet:(id<MTLResidencySet>)ctx->residencySet];
-            }
-        }
-#endif
-        ctx->mtl4ArgTable = nil;
-        ctx->mtl4CmdBuf = nil;
-        for (uint32_t i = 0u; i < rbx_metal::kMaxFramesInFlight; ++i) {
-            ctx->mtl4Allocators[i] = nil;
-        }
-        ctx->mtl4Queue = nil;
         ctx->mtl4Compiler = nil;
 
         if (@available(iOS 18.0, macOS 15.0, *)) {

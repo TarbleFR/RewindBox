@@ -3907,10 +3907,258 @@ int main() {
         CHECK(rbx_metal_present_set_config(dev, 0u, 1.0f) == RBX_METAL_OK, "28 present_set_config reset failed");
     }
 
+    // 29. In-pass TBDR depth/stencil clear on MRT (2 color attachments) + in-pass color/depth clear on memoryless RT
+    {
+        rbx_metal_texture_desc_t mrtDesc{};
+        mrtDesc.width = 32;
+        mrtDesc.height = 32;
+        mrtDesc.depth_or_layers = 1;
+        mrtDesc.mip_levels = 1;
+        mrtDesc.sample_count = 1;
+        mrtDesc.texture_type = RBX_METAL_TEX_2D;
+        mrtDesc.pixel_format = RBX_METAL_FMT_RGBA8_UNORM;
+        mrtDesc.usage = RBX_METAL_TEX_USAGE_RENDER_TARGET | RBX_METAL_TEX_USAGE_SHADER_READ;
+        mrtDesc.storage_hint = RBX_METAL_STORAGE_PRIVATE;
+
+        rbx_metal_texture_t mrt0 = 0, mrt1 = 0, ds32 = 0;
+        CHECK(rbx_metal_texture_create(dev, &mrtDesc, &mrt0, nullptr) == RBX_METAL_OK && mrt0 != 0, "29 mrt0 create failed");
+        CHECK(rbx_metal_texture_create(dev, &mrtDesc, &mrt1, nullptr) == RBX_METAL_OK && mrt1 != 0, "29 mrt1 create failed");
+
+        rbx_metal_texture_desc_t dsDesc = mrtDesc;
+        dsDesc.pixel_format = RBX_METAL_FMT_D32_FLOAT_S8;
+        CHECK(rbx_metal_texture_create(dev, &dsDesc, &ds32, nullptr) == RBX_METAL_OK && ds32 != 0, "29 ds32 create failed");
+
+        rbx_metal_render_pass_desc_t mrtPass{};
+        mrtPass.color_count = 2;
+        mrtPass.colors[0].texture = mrt0;
+        mrtPass.colors[0].load_action = 1; // Clear
+        mrtPass.colors[0].store_action = 0; // Store
+        mrtPass.colors[0].clear_r = 0.25f;
+        mrtPass.colors[0].clear_g = 0.50f;
+        mrtPass.colors[0].clear_b = 0.75f;
+        mrtPass.colors[0].clear_a = 1.0f;
+        mrtPass.colors[1] = mrtPass.colors[0];
+        mrtPass.colors[1].texture = mrt1;
+        mrtPass.depth_texture = ds32;
+        mrtPass.stencil_texture = ds32;
+        mrtPass.depth_load_action = 1;
+        mrtPass.depth_store_action = 0;
+        mrtPass.stencil_load_action = 1;
+        mrtPass.stencil_store_action = 0;
+        mrtPass.clear_depth = 1.0;
+        mrtPass.render_width = 32;
+        mrtPass.render_height = 32;
+
+        CHECK(rbx_metal_cmd_begin_render_pass(dev, &mrtPass) == RBX_METAL_OK, "29 MRT begin_render_pass failed");
+        CHECK(rbx_metal_cmd_clear_depth_stencil_rect(dev, ds32, 0, 0, 0, 16, 16, 1, 0.25f, 1, 0xFFu, 7u) == RBX_METAL_OK,
+              "29 in-pass MRT depth/stencil clear failed");
+        CHECK(rbx_metal_cmd_is_render_pass_active(dev) == 1u,
+              "29 render pass must stay active after in-pass MRT depth/stencil clear");
+        CHECK(rbx_metal_cmd_end_render_pass(dev) == RBX_METAL_OK, "29 MRT end_render_pass failed");
+
+        std::vector<uint8_t> mrtPix(32u * 32u * 4u, 0u);
+        CHECK(rbx_metal_texture_readback_2d(dev, mrt1, 0, 0, 32, 32, 32u * 4u, mrtPix.data(), mrtPix.size()) == RBX_METAL_OK,
+              "29 mrt1 readback failed");
+        CHECK(std::abs(int(mrtPix[0]) - 64) <= 2 && std::abs(int(mrtPix[1]) - 128) <= 2 &&
+              std::abs(int(mrtPix[2]) - 191) <= 2 && mrtPix[3] == 255,
+              "29 mrt1 color mismatch after in-pass depth clear");
+
+        if (caps.supports_memoryless_rt) {
+            rbx_metal_texture_desc_t mlColorDesc = mrtDesc;
+            mlColorDesc.width = 64;
+            mlColorDesc.height = 64;
+            mlColorDesc.usage = RBX_METAL_TEX_USAGE_RENDER_TARGET | RBX_METAL_TEX_USAGE_TRANSIENT_RT;
+            mlColorDesc.storage_hint = RBX_METAL_STORAGE_MEMORYLESS;
+            rbx_metal_texture_t mlColor = 0;
+            uint32_t effMl = 0u;
+            CHECK(rbx_metal_texture_create(dev, &mlColorDesc, &mlColor, &effMl) == RBX_METAL_OK && mlColor != 0,
+                  "29 mlColor create failed");
+            if (effMl == RBX_METAL_STORAGE_MEMORYLESS) {
+                rbx_metal_render_pass_desc_t mlPass{};
+                mlPass.color_count = 1;
+                mlPass.colors[0].texture = mlColor;
+                mlPass.colors[0].load_action = 1;
+                mlPass.colors[0].store_action = 1; // DontCare
+                mlPass.depth_texture = mlDepth;
+                mlPass.stencil_texture = mlDepth;
+                mlPass.depth_load_action = 1;
+                mlPass.depth_store_action = 1;
+                mlPass.stencil_load_action = 1;
+                mlPass.stencil_store_action = 1;
+                mlPass.render_width = 64;
+                mlPass.render_height = 64;
+                CHECK(rbx_metal_cmd_begin_render_pass(dev, &mlPass) == RBX_METAL_OK, "29 mlPass begin failed");
+                CHECK(rbx_metal_cmd_clear_color_rect(dev, mlColor, 0, 4, 4, 16, 16, 0xFu, 1.f, 0.f, 0.f, 1.f) == RBX_METAL_OK,
+                      "29 in-pass memoryless color clear failed");
+                CHECK(rbx_metal_cmd_clear_depth_stencil_rect(dev, mlDepth, 0, 4, 4, 16, 16, 1, 0.5f, 0, 0u, 0u) == RBX_METAL_OK,
+                      "29 in-pass memoryless depth clear failed");
+                CHECK(rbx_metal_cmd_is_render_pass_active(dev) == 1u,
+                      "29 render pass must stay active on in-pass memoryless clears");
+                CHECK(rbx_metal_cmd_end_render_pass(dev) == RBX_METAL_OK, "29 mlPass end failed");
+            }
+            rbx_metal_texture_destroy(dev, mlColor);
+        }
+
+        rbx_metal_texture_destroy(dev, ds32);
+        rbx_metal_texture_destroy(dev, mrt1);
+        rbx_metal_texture_destroy(dev, mrt0);
+    }
+
+    // 30. Off-pass full-rect MTLLoadActionClear fast-path (color & depth/stencil)
+    {
+        rbx_metal_texture_desc_t offDesc{};
+        offDesc.width = 16;
+        offDesc.height = 16;
+        offDesc.depth_or_layers = 1;
+        offDesc.mip_levels = 1;
+        offDesc.sample_count = 1;
+        offDesc.texture_type = RBX_METAL_TEX_2D;
+        offDesc.pixel_format = RBX_METAL_FMT_RGBA8_UNORM;
+        offDesc.usage = RBX_METAL_TEX_USAGE_RENDER_TARGET | RBX_METAL_TEX_USAGE_SHADER_READ;
+        offDesc.storage_hint = RBX_METAL_STORAGE_PRIVATE;
+        rbx_metal_texture_t offCol = 0, offDs = 0;
+        CHECK(rbx_metal_texture_create(dev, &offDesc, &offCol, nullptr) == RBX_METAL_OK && offCol != 0, "30 offCol create failed");
+        offDesc.pixel_format = RBX_METAL_FMT_D32_FLOAT_S8;
+        CHECK(rbx_metal_texture_create(dev, &offDesc, &offDs, nullptr) == RBX_METAL_OK && offDs != 0, "30 offDs create failed");
+
+        CHECK(rbx_metal_cmd_clear_color_rect(dev, offCol, 0, 0, 0, 16, 16, 0xFu, 0.0f, 1.0f, 0.25f, 1.0f) == RBX_METAL_OK,
+              "30 off-pass full-rect color clear failed");
+        CHECK(rbx_metal_cmd_clear_depth_stencil_rect(dev, offDs, 0, 0, 0, 16, 16, 1, 0.75f, 1, 0xFFu, 0x2Au) == RBX_METAL_OK,
+              "30 off-pass full-rect depth/stencil clear failed");
+
+        std::vector<uint8_t> offPix(16u * 16u * 4u, 0u);
+        CHECK(rbx_metal_texture_readback_2d(dev, offCol, 0, 0, 16, 16, 16u * 4u, offPix.data(), offPix.size()) == RBX_METAL_OK,
+              "30 offCol readback failed");
+        CHECK(offPix[0] == 0 && offPix[1] == 255 && std::abs(int(offPix[2]) - 64) <= 2 && offPix[3] == 255,
+              "30 off-pass full-rect clearColor mismatch");
+
+        rbx_metal_texture_destroy(dev, offDs);
+        rbx_metal_texture_destroy(dev, offCol);
+    }
+
+    // 31. TBO fallback upload coherence before buffer_copy/texture_destroy + EstimateTextureBytes stats
+    {
+        rbx_metal_buffer_t fbSrc = 0, fbDst = 0;
+        CHECK(rbx_metal_buffer_create(dev, 512u, RBX_METAL_STORAGE_SHARED, RBX_METAL_BUF_DEFAULT, 0u, &fbSrc) == RBX_METAL_OK && fbSrc != 0,
+              "31 fbSrc create failed");
+        CHECK(rbx_metal_buffer_create(dev, 512u, RBX_METAL_STORAGE_SHARED, RBX_METAL_BUF_DEFAULT, 0u, &fbDst) == RBX_METAL_OK && fbDst != 0,
+              "31 fbDst create failed");
+        uint32_t zeroPat[64]{};
+        CHECK(rbx_metal_buffer_write(dev, fbSrc, 0u, zeroPat, sizeof(zeroPat)) == RBX_METAL_OK, "31 fbSrc zero failed");
+
+        // Offset 4 forces unaligned TBO fallback backing buffer
+        rbx_metal_texture_t fbTex = 0;
+        CHECK(rbx_metal_texture_create_from_buffer(dev, fbSrc, 4u, 64u, 1u, 256u, RBX_METAL_FMT_RGBA8_UNORM, &fbTex) == RBX_METAL_OK && fbTex != 0,
+              "31 unaligned fbTex create failed");
+        uint32_t magicPix[64]{};
+        for (uint32_t i = 0; i < 64u; ++i) magicPix[i] = 0xCAFE0000u | i;
+        CHECK(rbx_metal_texture_upload_region(dev, fbTex, 0, 0, 0, 0, 0, 64, 1, 1, 256, 256, magicPix, sizeof(magicPix)) == RBX_METAL_OK,
+              "31 fbTex upload failed");
+        CHECK(rbx_metal_buffer_copy(dev, fbSrc, 4u, fbDst, 0u, 256u) == RBX_METAL_OK,
+              "31 buffer_copy from unaligned TBO source failed");
+        CHECK(rbx_metal_cmd_flush(dev, 1u) == RBX_METAL_OK, "31 flush failed");
+
+        uint32_t copiedOut[64]{};
+        CHECK(rbx_metal_buffer_read(dev, fbDst, 0u, copiedOut, sizeof(copiedOut)) == RBX_METAL_OK, "31 fbDst read failed");
+        CHECK(copiedOut[0] == 0xCAFE0000u && copiedOut[63] == 0xCAFE003Fu,
+              "31 unaligned TBO fallback write was not flushed before buffer_copy");
+
+        rbx_metal_texture_destroy(dev, fbTex);
+        CHECK(rbx_metal_cmd_flush(dev, 1u) == RBX_METAL_OK, "31 flush after destroy failed");
+
+        rbx_metal_memory_stats_t memStats{};
+        CHECK(rbx_metal_get_memory_stats(dev, &memStats) == RBX_METAL_OK && memStats.textures_private_bytes > 0ull,
+              "31 memory stats must remain valid");
+        rbx_metal_buffer_destroy(dev, fbDst);
+        rbx_metal_buffer_destroy(dev, fbSrc);
+    }
+
+    // 32. sharedRenderPsos reuse/destroy lifecycle + binary_archive_misses telemetry
+    {
+        rbx_metal_memory_stats_t beforeStats{};
+        CHECK(rbx_metal_get_memory_stats(dev, &beforeStats) == RBX_METAL_OK, "32 get_memory_stats before failed");
+
+        rbx_metal_archive_t emptyArch = 0;
+        CHECK(rbx_metal_archive_open(dev, nullptr, &emptyArch) == RBX_METAL_OK && emptyArch != 0, "32 emptyArch open failed");
+
+        rbx_metal_render_pipeline_desc_t sd = psoDesc;
+        sd.vertex_shader = vs;
+        sd.fragment_shader = dupFs;
+        sd.binary_archive = emptyArch;
+        sd.archive_only_fast_lookup = 0;
+
+        rbx_metal_pipeline_t p1 = 0, p2 = 0, p3 = 0;
+        CHECK(rbx_metal_render_pipeline_create(dev, &sd, &p1, errBuf, sizeof(errBuf)) == RBX_METAL_OK && p1 != 0, errBuf);
+        CHECK(rbx_metal_render_pipeline_create(dev, &sd, &p2, errBuf, sizeof(errBuf)) == RBX_METAL_OK && p2 != 0, errBuf);
+        rbx_metal_pipeline_destroy(dev, p1);
+        rbx_metal_pipeline_destroy(dev, p2);
+        CHECK(rbx_metal_render_pipeline_create(dev, &sd, &p3, errBuf, sizeof(errBuf)) == RBX_METAL_OK && p3 != 0, errBuf);
+        rbx_metal_pipeline_destroy(dev, p3);
+
+        rbx_metal_memory_stats_t afterStats{};
+        CHECK(rbx_metal_get_memory_stats(dev, &afterStats) == RBX_METAL_OK, "32 get_memory_stats after failed");
+        CHECK(afterStats.pipelines_shared > beforeStats.pipelines_shared,
+              "32 sharedRenderPsos hit must increment pipelines_shared");
+        CHECK(afterStats.binary_archive_misses > beforeStats.binary_archive_misses,
+              "32 archive miss must increment binary_archive_misses");
+
+        rbx_metal_archive_destroy(dev, emptyArch);
+    }
+
+    // 33. Query handle reuse resets accumulated count + query_destroy during active render pass
+    {
+        rbx_metal_query_t rq = 0;
+        CHECK(rbx_metal_query_create(dev, &rq) == RBX_METAL_OK && rq != 0, "33 query_create failed");
+
+        CHECK(rbx_metal_cmd_begin_render_pass(dev, &passDesc) == RBX_METAL_OK, "33 pass1 begin failed");
+        CHECK(rbx_metal_cmd_set_render_pipeline(dev, renderPso) == RBX_METAL_OK, "33 set_pso failed");
+        CHECK(rbx_metal_cmd_set_viewports(dev, &vp, 1) == RBX_METAL_OK, "33 set_vp failed");
+        CHECK(rbx_metal_cmd_set_scissors(dev, &sc, 1) == RBX_METAL_OK, "33 set_sc failed");
+        CHECK(rbx_metal_query_begin(dev, rq) == RBX_METAL_OK, "33 pass1 query_begin failed");
+        CHECK(rbx_metal_cmd_draw(dev, RBX_METAL_PRIM_TRIANGLE, 0, 3, 1, 0) == RBX_METAL_OK, "33 pass1 draw failed");
+        CHECK(rbx_metal_query_end(dev, rq) == RBX_METAL_OK, "33 pass1 query_end failed");
+        CHECK(rbx_metal_cmd_end_render_pass(dev) == RBX_METAL_OK, "33 pass1 end failed");
+
+        uint64_t qVal1 = 0;
+        uint8_t qReady1 = 0;
+        CHECK(rbx_metal_query_read(dev, rq, 1, &qVal1, &qReady1) == RBX_METAL_OK && qReady1 == 1 && qVal1 > 0,
+              "33 first query_read must observe passed samples");
+
+        CHECK(rbx_metal_query_begin(dev, rq) == RBX_METAL_OK, "33 reuse query_begin failed");
+        CHECK(rbx_metal_query_end(dev, rq) == RBX_METAL_OK, "33 reuse query_end failed");
+        CHECK(rbx_metal_cmd_flush(dev, 1u) == RBX_METAL_OK, "33 reuse flush failed");
+        uint64_t qVal2 = 999u;
+        uint8_t qReady2 = 0;
+        CHECK(rbx_metal_query_read(dev, rq, 1, &qVal2, &qReady2) == RBX_METAL_OK && qReady2 == 1 && qVal2 == 0ull,
+              "33 reused query without draws must reset visibility slot to 0");
+
+        CHECK(rbx_metal_cmd_begin_render_pass(dev, &passDesc) == RBX_METAL_OK, "33 pass2 begin failed");
+        CHECK(rbx_metal_query_begin(dev, rq) == RBX_METAL_OK, "33 pass2 query_begin failed");
+        rbx_metal_query_destroy(dev, rq);
+        CHECK(rbx_metal_cmd_end_render_pass(dev) == RBX_METAL_OK, "33 pass2 end after active query_destroy failed");
+        CHECK(rbx_metal_cmd_flush(dev, 1u) == RBX_METAL_OK, "33 pass2 flush failed");
+    }
+
+    // 34. Cancel pending compiles + unused MTL4 queue flag omitted
+    {
+        uint32_t cancelEpoch = 0u;
+        CHECK(rbx_metal_cancel_pending_compiles(dev, &cancelEpoch) == RBX_METAL_OK && cancelEpoch > 0u,
+              "34 cancel_pending_compiles failed");
+        rbx_metal_pipeline_t cAfter = 0;
+        CHECK(rbx_metal_compute_pipeline_create(dev, cs, 0u, &cAfter, errBuf, sizeof(errBuf)) == RBX_METAL_OK && cAfter != 0,
+              errBuf);
+        rbx_metal_pipeline_destroy(dev, cAfter);
+        uint32_t fFlags = rbx_metal_device_get_feature_flags(dev);
+        CHECK((fFlags & RBX_METAL_FEATURE_METAL4_QUEUE) == 0u,
+              "34 unused MTL4 queue feature flag must not be advertised");
+    }
+
     char summary[512]{};
     CHECK(rbx_metal_format_memory_summary(dev, summary, sizeof(summary)) > 0, "format_memory_summary failed");
-    CHECK(std::strstr(summary, "metal4=") != nullptr && std::strstr(summary, "hz=") != nullptr,
-          "28 summary missing metal4/hz fields");
+    CHECK(std::strstr(summary, "metal4=") != nullptr &&
+          std::strstr(summary, "hz=") != nullptr &&
+          std::strstr(summary, "archiveMiss=") != nullptr,
+          "34 summary missing metal4/hz/archiveMiss fields");
     std::printf("[rbx_metal_rhi_probe] PASS (%s): %s\n", caps.device_name, summary);
 
     rbx_metal_shader_destroy(dev, dupFs);

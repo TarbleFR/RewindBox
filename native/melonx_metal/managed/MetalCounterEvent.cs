@@ -268,7 +268,14 @@ internal sealed class MetalCounterPool : IDisposable
 
     public void OnEventDisposed(MetalCounterEvent evt)
     {
-        _ = evt;
+        if (evt == null) return;
+        lock (_sync)
+        {
+            if (!_disposed)
+            {
+                _pending.Remove(evt);
+            }
+        }
     }
 
     public void Update(bool waitAll = false)

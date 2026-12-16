@@ -230,6 +230,10 @@ from adapt_nan_scrub_r11g11b10_isnan_ftz_set2_compact_and_hotpaths import BASELI
 from adapt_epoch_single_barrier_layout_ids_vb_delta_and_trim_hotpaths import BASELINE as P914_LOT48  # noqa: E402
 from adapt_freeze_relief_async_checkpoint_memory_bounds_and_pacing import BASELINE as P915_LOT49  # noqa: E402
 from adapt_metal_rhi_foundation import BASELINE as METAL_RHI_FOUNDATION  # noqa: E402
+from adapt_lightningjit_arm64_quasinative import (  # noqa: E402
+    BASELINE as LIGHTNINGJIT_OPT1,
+    NEW_UPSTREAM as LIGHTNINGJIT_OPT1_NEW_UPSTREAM,
+)
 from adapt_array_delta_invalidated import BASELINE as C697_ARRAY_DELTA_INVALIDATED  # noqa: E402
 from adapt_pipeline_cache_background import BASELINE as C697_PIPELINE_CACHE_BACKGROUND  # noqa: E402
 from adapt_sync_wait_attribution import BASELINE as C699_SYNC_WAIT_ATTRIBUTION  # noqa: E402
@@ -791,7 +795,9 @@ CHANGES = (set(ARRAY_NAMES) | set(DMA_NAMES) | set(HOST_NAMES) | set(QUEUE_NAMES
            # voluntary paced AutoFlushCounter timers 10/16 ms (C1).
            set(P915_LOT49) |
            # Metal RHI Phase 0-1 foundation (adapt_metal_rhi_foundation): opt-in with MoltenVK default & fallback.
-           set(METAL_RHI_FOUNDATION))
+           set(METAL_RHI_FOUNDATION) |
+           # Option 1 ARM64 quasi-native execution (adapt_lightningjit_arm64_quasinative): 16 KiB HostTrackedUnsafe + TXM W^X.
+           set(LIGHTNINGJIT_OPT1))
 # Receipts of the delivered Core that were current proofs and declare a changed file: each is rerun.
 CORE87 = 'historical-b99e754d/historical-1f12796c/historical-ae78b4be/historical-ada4058/historical-1630/historical-827f/historical-e714/historical-core87/'
 RERUN = {'bindless-array-delta-checks.json', 'fragmented-reads-checks.json', 'performance-diagnostics-checks.json',
@@ -1195,7 +1201,8 @@ if not args.helpers_only:
     # BufferedQuery.cs and CounterQueue.cs (adapt_query_prereset_tbdr_flush_pooled_hostcode_and_parallel_codetable) (212);
     # HorizonStatic.cs and PrepoService.cs (adapt_unified_demote_unmap_inline_spirv_prepo_and_flat_hashtable) (214);
     # TextureBuffer.cs and SyncMap.cs (adapt_set2_array_persist_pool_stability_lazy_rebind_and_syncmap) (216).
-    check(set(frozen["productionChanges"]) == CHANGES and len(CHANGES) == 216 and
+    # LightningJit ARM64 quasi-native Option 1 (adapt_lightningjit_arm64_quasinative) (+17 files -> 233).
+    check(set(frozen["productionChanges"]) == CHANGES and len(CHANGES) == 233 and
           set(frozen["productionAdditions"]) == {C768_ONLINE_ADDITION, C770_RUNTIME_YIELD_ADDITION, 'src/Ryujinx.Horizon/EmbeddedDeliveryCache.cs', 'src/Ryujinx.HLE/EmbeddedCheatReport.cs',
               'src/Ryujinx.Library/EmbeddedNsz.cs', 'src/Ryujinx.Graphics.Gpu/EmbeddedShaderMetadataReader.cs',
               'src/Ryujinx.Library/Metal/MetalBuffer.cs', 'src/Ryujinx.Library/Metal/MetalCapabilities.cs',
@@ -1680,6 +1687,8 @@ if not args.helpers_only:
                                                      'build-utils/melonx/adapt_freeze_relief_async_checkpoint_memory_bounds_and_pacing.py',
                                                      # Metal RHI Phases 0-4 (adapt_metal_rhi_foundation).
                                                      'build-utils/melonx/adapt_metal_rhi_foundation.py',
+                                                     # Option 1 ARM64 quasi-native LightningJit (adapt_lightningjit_arm64_quasinative).
+                                                     'build-utils/melonx/adapt_lightningjit_arm64_quasinative.py',
                                                      'native/melonx_metal/managed/MetalBuffer.cs',
                                                      'native/melonx_metal/managed/MetalCapabilities.cs',
                                                      'native/melonx_metal/managed/MetalCounterEvent.cs',
@@ -1751,6 +1760,8 @@ if not args.helpers_only:
         *P903_LOT33_NEW_UPSTREAM,
         # Lot 42: HorizonStatic.cs and PrepoService.cs (adapt_unified_demote_unmap_inline_spirv_prepo_and_flat_hashtable).
         *P908_LOT42_NEW_UPSTREAM,
+        # Option 1 LightningJit ARM64 quasi-native: 13 upstream CPU files joining the prepared tree.
+        *LIGHTNINGJIT_OPT1_NEW_UPSTREAM,
     }, 'Unexpected upstream members joining the prepared source')
     # The prepared members that differ from the delivered source are exactly the reviewed changes.
     baseline = {**frozen['baselinePreparedMembers'], **frozen['baselineUnadaptedMembers']}
@@ -1895,8 +1906,8 @@ if not args.helpers_only:
     # adapt_nan_scrub_r11g11b10_isnan_ftz_set2_compact_and_hotpaths joins them (374); all eleven files are members already (290).
     # adapt_epoch_single_barrier_layout_ids_vb_delta_and_trim_hotpaths joins them (375); all nine files are members already (290).
     # adapt_freeze_relief_async_checkpoint_memory_bounds_and_pacing joins them (376); all eight files are members already (290).
-    # adapt_metal_rhi_foundation + 14 managed Metal RHI files join them (391, 304).
-    check(len(frozen['preparationInputs']) == 391 and len(frozen['preparedMembers']) == 304, 'Wrong final composition')
+    # adapt_metal_rhi_foundation + 14 managed Metal RHI files + adapt_lightningjit_arm64_quasinative (13 new upstream) join them (392, 317).
+    check(len(frozen['preparationInputs']) == 392 and len(frozen['preparedMembers']) == 317, 'Wrong final composition')
     for gate in frozen['gates']:
         check(gate['arguments'] == ARGS, 'Gate does not compile final source: ' + gate['name'])
         check(bool(gate['assertions']) and bool(gate['requiredPostimages']) and gate['assertions'].get('physicalDeviceTested', False) is False and
@@ -2081,6 +2092,7 @@ if not args.helpers_only:
           gate['donor-kernel-zero']['assertions'].get('kernel') == 'double',
           'The donated memory change is not bound by its gate')
     OUTSIDE_GPU.add('src/Ryujinx.Cpu/PrivateMemoryAllocator.cs')
+    OUTSIDE_GPU |= set(LIGHTNINGJIT_OPT1) - {'src/Ryujinx.Cpu/LightningJit/Translator.cs', 'src/Ryujinx.Cpu/LightningJit/Cache/DualMappedNoWxCache.cs'}
     check(CHANGES - OUTSIDE_GPU <= set(gate['fragmented-reads']['requiredPostimages']) and
           # Library.cs and the two HLE files (Core 647) are outside the GPU/Vulkan closure; their own gates bind them.
           CHANGES - {LIBRARY} - OUTSIDE_GPU <= {b['productionPath'] for b in gate['fragmented-reads']['compiledBindings']},

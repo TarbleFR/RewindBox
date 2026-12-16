@@ -436,6 +436,10 @@ internal sealed class MetalRenderer : IRenderer
             _pipeline.EndActiveRenderPass();
         }
         MetalRhiNative.SyncSignal(_device, id, strict ? (byte)1 : (byte)0);
+        if (strict)
+        {
+            _pipeline.NotifyCommandBufferCommitted();
+        }
     }
 
     public void WaitSync(ulong id)

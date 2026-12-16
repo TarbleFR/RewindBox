@@ -255,6 +255,11 @@ final class MeloNXMetalSessionViewController: UIViewController {
                       let scene = event.object as? UIScene,
                       let myScene = self.view.window?.windowScene,
                       scene === myScene else { return }
+                if name == UIScene.didEnterBackgroundNotification {
+                    self.beginBackgroundDrainTask()
+                } else if name == UIScene.willEnterForegroundNotification || name == UIScene.didActivateNotification {
+                    self.endBackgroundDrainTask()
+                }
                 if name == UIScene.didActivateNotification { self.pauseReasons.remove("background") }
                 self.setPause(reason,enabled:pause); self.updateMemoryGraph()
             })
@@ -734,7 +739,9 @@ final class MeloNXMetalSessionViewController: UIViewController {
             translationSession = nil
             #endif
         }
-        if isBeingDismissed || presentingViewController == nil { stopDirectSsdSweeper(); router?.close(); MeloNXTextInput.shared.detach(self); host.requestStop() }
+        if isBeingDismissed || presentingViewController == nil {
+            stopDirectSsdSweeper(); endBackgroundDrainTask(); router?.close(); MeloNXTextInput.shared.detach(self); host.requestStop()
+        }
     }
     deinit {
         ssdSweepTimer?.cancel()

@@ -744,7 +744,9 @@ internal sealed class MetalShaderCache : IDisposable
         lock (_sync)
         {
             if (_disposed) return;
-            if (Volatile.Read(ref _dirtyCompiles) > 0 && _archiveHandle != 0 && !string.IsNullOrWhiteSpace(_archivePath))
+            int availPct = HostMemoryBudget.DeviceAvailablePercent;
+            if (Volatile.Read(ref _dirtyCompiles) > 0 && _archiveHandle != 0 && !string.IsNullOrWhiteSpace(_archivePath) &&
+                (availPct < 0 || availPct > 10))
             {
                 try
                 {
@@ -1196,10 +1198,7 @@ internal sealed class MetalProgram : IProgram
             _fragmentBindings = Array.Empty<RbxMetalShaderBinding>();
             _needsFragmentBufferSizes = false;
 
-            _vertexStageOwnedSeparately = false;
-            _vertexStageEntry = null;
-            _vertexStageKey = default;
-            _vertexSpirvFallback = null;
+            ReleaseVertexStageEntryLocked();
             Interlocked.Exchange(ref _compileClaimed, 0);
             Interlocked.Exchange(ref _deferredQueued, 0);
             return true;

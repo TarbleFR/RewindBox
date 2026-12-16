@@ -340,7 +340,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                            _scissors[0].Y == 0u &&
                            _scissors[0].Width >= rt.NativeWidth &&
                            _scissors[0].Height >= rt.NativeHeight;
-        if (!rt.IsMemoryless && (!fullMask || !fullScissor))
+        if ((!rt.IsMemoryless || (layers == 1 && _renderPassActive)) && (!fullMask || !fullScissor))
         {
             bool keepPassOpen = layers == 1 && _renderPassActive;
             if (!keepPassOpen)
@@ -427,7 +427,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                            _scissors[0].Y == 0u &&
                            _scissors[0].Width >= _depthStencilTarget.NativeWidth &&
                            _scissors[0].Height >= _depthStencilTarget.NativeHeight;
-        if (!_depthStencilTarget.IsMemoryless && (partialStencilMask || !fullScissor))
+        if ((!_depthStencilTarget.IsMemoryless || (layers == 1 && _renderPassActive)) && (partialStencilMask || !fullScissor))
         {
             bool keepPassOpen = layers == 1 && _renderPassActive;
             if (!keepPassOpen)
@@ -1546,9 +1546,10 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         }
 
         uint rpActive;
+        int bindStatus;
         fixed (RbxMetalStageArgItem* itemsPtr = _stageBatchItems)
         {
-            MetalRhiNative.CmdBindStageBatch(
+            bindStatus = MetalRhiNative.CmdBindStageBatch(
                 _device,
                 stageId,
                 shaderHandle,
@@ -1560,7 +1561,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 out rpActive);
         }
         renderPassActive = rpActive != 0u;
-        if (cacheEligible && renderPassActive)
+        if (bindStatus == (int)RbxMetalStatus.Ok && cacheEligible && renderPassActive)
         {
             _boundStageShader[stageId] = shaderHandle;
             _boundStagePassEpoch[stageId] = passEpoch;

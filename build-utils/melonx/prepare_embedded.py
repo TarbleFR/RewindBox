@@ -340,6 +340,7 @@ from adapt_nan_scrub_r11g11b10_isnan_ftz_set2_compact_and_hotpaths import apply 
 from adapt_epoch_single_barrier_layout_ids_vb_delta_and_trim_hotpaths import apply as adapt_epoch_single_barrier_layout_ids_vb_delta_and_trim_hotpaths
 from adapt_freeze_relief_async_checkpoint_memory_bounds_and_pacing import apply as adapt_freeze_relief_async_checkpoint_memory_bounds_and_pacing
 from adapt_metal_rhi_foundation import apply as adapt_metal_rhi_foundation
+from adapt_lightningjit_arm64_quasinative import apply as adapt_lightningjit_arm64_quasinative
 
 
 def replace_once(path, old, new):
@@ -987,6 +988,7 @@ def main():
     adapted += adapt_epoch_single_barrier_layout_ids_vb_delta_and_trim_hotpaths(source)
     adapted += adapt_freeze_relief_async_checkpoint_memory_bounds_and_pacing(source)
     adapted += adapt_metal_rhi_foundation(source)
+    adapted += adapt_lightningjit_arm64_quasinative(source)
     inputs['build-utils/melonx/prepare_embedded.py'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     adapter = Path(__file__).with_name('adapt_session.py')
     inputs['build-utils/melonx/adapt_session.py'] = hashlib.sha256(adapter.read_bytes()).hexdigest()
@@ -1198,7 +1200,8 @@ def main():
                  'adapt_nan_scrub_r11g11b10_isnan_ftz_set2_compact_and_hotpaths.py',
                  'adapt_epoch_single_barrier_layout_ids_vb_delta_and_trim_hotpaths.py',
                  'adapt_freeze_relief_async_checkpoint_memory_bounds_and_pacing.py',
-                 'adapt_metal_rhi_foundation.py']:
+                 'adapt_metal_rhi_foundation.py',
+                 'adapt_lightningjit_arm64_quasinative.py']:
         adapter = Path(__file__).with_name(name)
         inputs['build-utils/melonx/' + name] = hashlib.sha256(adapter.read_bytes()).hexdigest()
     output = root / 'dist/melonx'

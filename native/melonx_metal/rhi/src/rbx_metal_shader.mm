@@ -590,19 +590,28 @@ rbx_metal_status_t rbx_metal_archive_open(
                 readArchives.push_back(primary);
                 hasWrittenPrimary = true;
             }
+            uint32_t freeShard = 0u;
+            NSDate *oldestDate = nil;
+            uint32_t oldestShard = 1u;
             for (uint32_t s = 1u; s <= 15u; ++s) {
                 NSString *shardPath = [NSString stringWithFormat:@"%@.s%u", basePathStr, s];
                 if (![fm fileExistsAtPath:shardPath]) {
+                    if (freeShard == 0u) freeShard = s;
                     continue;
                 }
                 if (id<MTLBinaryArchive> shard = openArchiveAtPath(shardPath, true)) {
                     readArchives.push_back(shard);
-                    nextShardIndex = s + 1u;
+                    NSDictionary<NSFileAttributeKey, id> *attrs = [fm attributesOfItemAtPath:shardPath error:nil];
+                    NSDate *modDate = attrs[NSFileModificationDate];
+                    if (modDate && (!oldestDate || [modDate compare:oldestDate] == NSOrderedAscending)) {
+                        oldestDate = modDate;
+                        oldestShard = s;
+                    }
+                } else if (freeShard == 0u) {
+                    freeShard = s;
                 }
             }
-            if (nextShardIndex > 15u) {
-                nextShardIndex = 1u;
-            }
+            nextShardIndex = (freeShard != 0u) ? freeShard : oldestShard;
         }
 
         MTLBinaryArchiveDescriptor *writeDesc = [[MTLBinaryArchiveDescriptor alloc] init];
@@ -799,6 +808,7 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
     rbx_metal::DeviceContext *ctx = ctxSp.get();
     if (!ctx) return RBX_METAL_ERR_NO_DEVICE;
 
+    uint32_t epochStart = ctx->compileCancelEpoch.load(std::memory_order_acquire);
     id<MTLDevice> mtlDev = nil;
     id mtl4Comp = nil;
     uint32_t epochStart = ctx->compileCancelEpoch.load(std::memory_order_acquire);
@@ -915,7 +925,7 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
         mslOpts.argument_buffers_tier =
             SPIRV_CROSS_NAMESPACE::CompilerMSL::Options::ArgumentBuffersTier::Tier2;
         mslOpts.texture_buffer_native = true;
-        mslOpts.force_native_arrays = true;
+        mslOpts.force_native_arrays = false;
         mslOpts.pad_fragment_output_components = true;
         mslOpts.ios_support_base_vertex_instance = true;
         mslOpts.enable_decoration_binding = false;
@@ -1578,6 +1588,7 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
 
         MTLCompileOptions *opts = [[MTLCompileOptions alloc] init];
         if (@available(iOS 18.0, macOS 15.0, *)) {
+            opts.languageVersion = MTLLanguageVersion3_2;
             if ([opts respondsToSelector:@selector(setMathMode:)]) {
                 opts.mathMode = desc->precise_math ? MTLMathModeSafe : MTLMathModeRelaxed;
             }
@@ -1648,7 +1659,8 @@ rbx_metal_status_t rbx_metal_shader_create_spirv(
         }
 
         uint64_t mslHashVal = HashBytesFnv1a(mslSource.data(), mslSource.size());
-        uint8_t hasDualSrc = (mslSource.find("[[index(1)]]") != std::string::npos) ? 1u : 0u;
+        uint8_t hasDualSrc = (desc->stage == RBX_METAL_STAGE_FRAGMENT &&
+                              mslSource.find("index(1)") != std::string::npos) ? 1u : 0u;
 
         std::lock_guard<std::mutex> lock(ctx->mutex);
         std::vector<uint8_t> defaultBytes[4];
@@ -1842,7 +1854,6 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
     bool fsHasSetBufSizes = false;
     bool fsHasDualSource = false;
     uint64_t psoHash = 0;
-    rbx_metal::SharedPsoEntry cachedShared{};
 
     {
         std::lock_guard<std::mutex> lock(ctx->mutex);
@@ -1889,31 +1900,27 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
         psoHash = ComputeRenderPsoHash(*desc, vit->second, fsRec);
         auto sit = ctx->sharedRenderPsos.find(psoHash);
         if (sit != ctx->sharedRenderPsos.end() && sit->second.pso) {
-            cachedShared = sit->second;
+            sit->second.refCount++;
+            const auto &cs = sit->second;
+            rbx_metal::PipelineRecord rec;
+            rec.renderPso = cs.pso;
+            rec.psoKeyHash = psoHash;
+            rec.isCompute = 0;
+            rec.sharedKey = 1;
+            for (uint32_t i = 0u; i < 8u; ++i) rec.colorFormats[i] = cs.colorFormats[i];
+            rec.depthFormat = cs.depthFormat;
+            rec.stencilFormat = cs.stencilFormat;
+            rec.sampleCount = cs.sampleCount;
+            rec.requiredVertexBufMask = cs.requiredVertexBufMask;
+            rec.requiredFragmentBufMask = cs.requiredFragmentBufMask;
+            uint64_t handle = ctx->pipelines.insert(std::move(rec));
+            ctx->pipelinesShared.fetch_add(1u, std::memory_order_relaxed);
+            *out_pipeline = handle;
+            return RBX_METAL_OK;
         }
     }
 
     if (!mtlDev || !vsFn) return RBX_METAL_ERR_INVALID_ARG;
-
-    if (cachedShared.pso) {
-        std::lock_guard<std::mutex> lock(ctx->mutex);
-        ctx->sharedRenderPsos[psoHash].refCount++;
-        rbx_metal::PipelineRecord rec;
-        rec.renderPso = cachedShared.pso;
-        rec.psoKeyHash = psoHash;
-        rec.isCompute = 0;
-        rec.sharedKey = 1;
-        for (uint32_t i = 0u; i < 8u; ++i) rec.colorFormats[i] = cachedShared.colorFormats[i];
-        rec.depthFormat = cachedShared.depthFormat;
-        rec.stencilFormat = cachedShared.stencilFormat;
-        rec.sampleCount = cachedShared.sampleCount;
-        rec.requiredVertexBufMask = cachedShared.requiredVertexBufMask;
-        rec.requiredFragmentBufMask = cachedShared.requiredFragmentBufMask;
-        uint64_t handle = ctx->pipelines.insert(std::move(rec));
-        ctx->pipelinesShared.fetch_add(1u, std::memory_order_relaxed);
-        *out_pipeline = handle;
-        return RBX_METAL_OK;
-    }
 
     if (ctx->compileCancelEpoch.load(std::memory_order_acquire) != epochStart) {
         return RBX_METAL_ERR_CANCELLED;
@@ -2055,11 +2062,21 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
             minSlotStride[a.buffer_slot] = std::max(minSlotStride[a.buffer_slot], alignedNeed);
         }
 
-        uint32_t zeroFallbackSlot = std::min(vsFirstVbSlot, 30u);
-        for (int32_t cand = 30; cand >= 0; --cand) {
+        uint32_t zeroFallbackSlot = std::min(vsFirstVbSlot, 28u);
+        bool foundFallbackSlot = false;
+        for (int32_t cand = 28; cand >= 0; --cand) {
             if (!usedVertBufSlots[cand]) {
                 zeroFallbackSlot = static_cast<uint32_t>(cand);
+                foundFallbackSlot = true;
                 break;
+            }
+        }
+        if (!foundFallbackSlot) {
+            for (int32_t cand = 30; cand >= 29; --cand) {
+                if (!usedVertBufSlots[cand]) {
+                    zeroFallbackSlot = static_cast<uint32_t>(cand);
+                    break;
+                }
             }
         }
         for (MTLVertexAttribute *va in [vsFn vertexAttributes]) {
@@ -2206,10 +2223,11 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
                 if (pso) {
                     loadedFromArchive = true;
                     ctx->binaryArchiveHits.fetch_add(1u, std::memory_order_relaxed);
+                } else {
+                    ctx->binaryArchiveMisses.fetch_add(1u, std::memory_order_relaxed);
                 }
             }
             NSException *psoEx = nil;
-            bool archiveFallbackUsed = false;
             if (!pso) {
                 rp.binaryArchives = nil;
                 err = nil;
@@ -2218,7 +2236,6 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
                 } @catch (NSException *ex) {
                     psoEx = ex;
                     pso = nil;
-                    archiveFallbackUsed = (nsReadArchives.count > 0);
                 }
             }
             if (!pso) {
@@ -2228,7 +2245,7 @@ rbx_metal_status_t rbx_metal_render_pipeline_create(
                 CopyErrorMsg(out_error_buf, err_cap, msg);
                 return RBX_METAL_ERR_PIPELINE;
             }
-            if (!loadedFromArchive && !archiveFallbackUsed && writeArchive && archiveMutex &&
+            if (!loadedFromArchive && writeArchive && archiveMutex &&
                 (!ctx->asyncState ||
                  (!ctx->asyncState->memoryWarningActive.load(std::memory_order_acquire) &&
                   !ctx->asyncState->backgrounded.load(std::memory_order_acquire))) &&
@@ -2306,6 +2323,7 @@ rbx_metal_status_t rbx_metal_compute_pipeline_create(
     rbx_metal::DeviceContext *ctx = ctxSp.get();
     if (!ctx) return RBX_METAL_ERR_NO_DEVICE;
 
+    uint32_t epochStart = ctx->compileCancelEpoch.load(std::memory_order_acquire);
     id<MTLDevice> mtlDev = nil;
     id<MTLFunction> csFn = nil;
     id<MTLBinaryArchive> writeArchive = nil;
@@ -2351,6 +2369,10 @@ rbx_metal_status_t rbx_metal_compute_pipeline_create(
         mtlDev = ctx->device;
     }
 
+    if (ctx->compileCancelEpoch.load(std::memory_order_acquire) != epochStart) {
+        return RBX_METAL_ERR_CANCELLED;
+    }
+
     @autoreleasepool {
         MTLComputePipelineDescriptor *cp = [[MTLComputePipelineDescriptor alloc] init];
         cp.computeFunction = csFn;
@@ -2385,9 +2407,10 @@ rbx_metal_status_t rbx_metal_compute_pipeline_create(
             if (pso) {
                 loadedFromArchive = true;
                 ctx->binaryArchiveHits.fetch_add(1u, std::memory_order_relaxed);
+            } else {
+                ctx->binaryArchiveMisses.fetch_add(1u, std::memory_order_relaxed);
             }
         }
-        bool archiveFallbackUsed = false;
         if (!pso) {
             cp.binaryArchives = nil;
             err = nil;
@@ -2400,7 +2423,6 @@ rbx_metal_status_t rbx_metal_compute_pipeline_create(
             } @catch (NSException *ex) {
                 cpsoEx = ex;
                 pso = nil;
-                archiveFallbackUsed = (nsReadArchives.count > 0);
             }
         }
         if (!pso) {
@@ -2410,11 +2432,14 @@ rbx_metal_status_t rbx_metal_compute_pipeline_create(
             CopyErrorMsg(out_error_buf, err_cap, msg);
             return RBX_METAL_ERR_PIPELINE;
         }
-        if (!loadedFromArchive && !archiveFallbackUsed && writeArchive && archiveMutex &&
+        if (ctx->compileCancelEpoch.load(std::memory_order_acquire) != epochStart) {
+            return RBX_METAL_ERR_CANCELLED;
+        }
+        if (!loadedFromArchive && writeArchive && archiveMutex &&
             (!ctx->asyncState ||
              (!ctx->asyncState->memoryWarningActive.load(std::memory_order_acquire) &&
               !ctx->asyncState->backgrounded.load(std::memory_order_acquire))) &&
-            (!archivedCount || archivedCount->load(std::memory_order_relaxed) < 3072u)) {
+            (!archivedCount || archivedCount->load(std::memory_order_relaxed) < 12288u)) {
             MTLComputePipelineDescriptor *archCp = [cp copy];
             archCp.binaryArchives = nil;
             std::shared_ptr<rbx_metal::AsyncDeviceState> st = ctx->asyncState;

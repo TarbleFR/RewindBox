@@ -121,7 +121,8 @@ ORDER = ('adapt_pipeline_warmup_parity', 'adapt_device_short_trim', 'adapt_molte
          'adapt_nan_scrub_r11g11b10_isnan_ftz_set2_compact_and_hotpaths',
          'adapt_epoch_single_barrier_layout_ids_vb_delta_and_trim_hotpaths',
          'adapt_freeze_relief_async_checkpoint_memory_bounds_and_pacing',
-         'adapt_metal_rhi_foundation')
+         'adapt_metal_rhi_foundation',
+         'adapt_lightningjit_arm64_quasinative')
 
 
 def sha(path: Path) -> str:
