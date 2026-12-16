@@ -231,9 +231,12 @@ static NSString *_Nullable shippedShaderXfp(void) {
   for (NSString *name in roots) {
     BOOL stageIndex = [name isEqual:@"stage-index-v1.tsv"] ||
                       ([name hasPrefix:@"stage-index-external-v1-"] && [name hasSuffix:@".tsv"]);
+    BOOL nxnativeFiles = [name isEqual:@"pso_nxnative.tsv"] || [name isEqual:@"nxnative_pso.tsv"] ||
+                         [name isEqual:@"nxnative-stages.tsv"] || [name isEqual:@"nxnative_stage_map.tsv"] ||
+                         [name isEqual:@"rb_depth_mode.txt"] || [name isEqual:@"rb_aot_depth_mode.txt"];
     BOOL stageProducts = [name isEqual:@"priority-stages-v1"];
     if (!([name isEqual:@"shaders"] || [name isEqual:@"pipelines"] || [name isEqual:@"pipelines-v2"] || [name isEqual:@"pso_user.tsv"] ||
-          [name hasPrefix:@"pso_user.tsv."] || stageIndex || stageProducts)) continue;
+          [name hasPrefix:@"pso_user.tsv."] || stageIndex || nxnativeFiles || stageProducts)) continue;
     NSMutableArray *todo = [NSMutableArray arrayWithObject:name];
     while (todo.count) {
       if (cancel()) return problem(error, @"Graphics preparation interrupted.");

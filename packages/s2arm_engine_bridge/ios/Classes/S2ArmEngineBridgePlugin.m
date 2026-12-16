@@ -1510,7 +1510,6 @@ static void catalogProgress(void *ctx, uint64_t done, uint64_t total) {
     uint64_t unitsDone = 0;
     uint64_t unitsTotal = 0;
     NSString *wireCopy = nil;
-    NSString *gidCopy = nil;
     BOOL needWireProbe = NO;
     @synchronized(plugin) {
       S2ArmCatalogProgressState *st = plugin.catalogProgressState;
@@ -1524,17 +1523,29 @@ static void catalogProgress(void *ctx, uint64_t done, uint64_t total) {
       if ([st.phase isEqualToString:@"scan"] && !st.sawScanTick && st.wire.length && !plugin.graphicsCancelled) {
         needWireProbe = YES;
         wireCopy = st.wire;
-        gidCopy = st.gid;
       }
     }
     if (needWireProbe && wireCopy.length) {
-      struct stat sb;
-      NSString *extIndex = gidCopy.length
-          ? [wireCopy stringByAppendingPathComponent:[NSString stringWithFormat:@"stage-index-external-v1-%@.tsv", gidCopy.uppercaseString]]
-          : nil;
       NSString *stdIndex = [wireCopy stringByAppendingPathComponent:@"stage-index-v1.tsv"];
       uint64_t indexBytes = 0;
-      if (extIndex.length && stat(extIndex.fileSystemRepresentation, &sb) == 0 && S_ISREG(sb.st_mode)) {
+      NSString *bestExt = nil;
+      NSDate *bestMtime = nil;
+      NSFileManager *probeFm = NSFileManager.defaultManager;
+      for (NSString *entry in [probeFm contentsOfDirectoryAtPath:wireCopy error:nil] ?: @[]) {
+        if ([entry hasPrefix:@"stage-index-external-v1-"] && [entry hasSuffix:@".tsv"]) {
+          NSString *candidate = [wireCopy stringByAppendingPathComponent:entry];
+          struct stat esb;
+          if (stat(candidate.fileSystemRepresentation, &esb) == 0 && S_ISREG(esb.st_mode)) {
+            NSDate *mtime = [probeFm attributesOfItemAtPath:candidate error:nil][NSFileModificationDate];
+            if (!bestExt || (mtime && (!bestMtime || [mtime compare:bestMtime] == NSOrderedDescending))) {
+              bestExt = candidate;
+              bestMtime = mtime;
+            }
+          }
+        }
+      }
+      struct stat sb;
+      if (bestExt.length && stat(bestExt.fileSystemRepresentation, &sb) == 0 && S_ISREG(sb.st_mode)) {
         indexBytes = (uint64_t)sb.st_size;
       } else if (stat(stdIndex.fileSystemRepresentation, &sb) == 0 && S_ISREG(sb.st_mode)) {
         indexBytes = (uint64_t)sb.st_size;
@@ -1577,6 +1588,21 @@ static void catalogProgress(void *ctx, uint64_t done, uint64_t total) {
       }
       S2ArmGraphicsGeneration *generation = [S2ArmGraphicsGeneration planForGame:gid directory:gameDir root:root
                                                                             chain:S2ArmShippedDirectChain() reused:YES error:NULL];
+      if (generation && !generation.active) {
+        NSError *stageError = nil;
+        BOOL stagedOk = [generation stage:^BOOL { return self.graphicsCancelled; }
+                                 progress:^(NSUInteger count) { (void)count; }
+                                    error:&stageError];
+        if (!stagedOk) {
+          BOOL wasCancelled = self.graphicsCancelled;
+          outcome = @{@"success" : @NO,
+                      @"cancelled" : @(wasCancelled),
+                      @"code" : wasCancelled ? @"cancelled" : @"prepareFailed",
+                      @"diagnostic" : stageError.localizedDescription ?: @"",
+                      @"gid" : gid ?: @""};
+          break;
+        }
+      }
       NSString *activeWire = S2ArmActiveWireDirectory(gid, docs, generation);
       if (nxnativeCatalogPath.length) (void)S2ArmStageNxnativeCatalog(nxnativeCatalogPath, activeWire);
       if (![fm fileExistsAtPath:[activeWire stringByAppendingPathComponent:@"nxnative_pso.tsv"]]) {
