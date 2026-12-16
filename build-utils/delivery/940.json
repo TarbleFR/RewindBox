@@ -343,6 +343,10 @@
       {
         "commit": "418d2418256b1a0e7abc9ef6a8b33febfc8f609b",
         "note": "Merge first-parent delivery lineage from IPA 939 (0d20867a6) with S2Arm 0435, Dolphin d4d5049dd, MeloNX 035128b8a, Azahar rc27, and unified catalogue auto-sync (e11704af7, cb6250224)"
+      },
+      {
+        "commit": "4d9cb50045d3b95fc9841dcd333a2ac1fff9e18c",
+        "reason": "Simplify and speed up standard IPA delivery recipe and host cache"
       }
     ],
     "sourceOnly": []
