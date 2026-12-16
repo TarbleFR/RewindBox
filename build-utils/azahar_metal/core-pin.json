@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
   "release": "2127.0-rc5",
-  "run": 49819248940,
-  "job": 153496813887,
+  "run": 49843353783,
+  "job": 153582611907,
   "attempt": 1,
   "workflow": ".github/workflows/azahar-metal-core.yml",
-  "artifact": 17011310102,
-  "name": "AzaharMetalCore-57d042635c0175f6e3fa869f36a3e40134d64b4f",
-  "bytes": 8079847,
-  "sha256": "a21198789939c692b714994b0de45a8395f98587e549083531573702a3cde8cb",
-  "expiresAt": "2026-12-30T14:28:19Z",
+  "artifact": 17020334186,
+  "name": "AzaharMetalCore-3e6d4cb05fa654d40f1510667ce5dd7e238421c2",
+  "bytes": 8080673,
+  "sha256": "2e1ecf5324e4f028d6e611ef851a268552bfb694fd5a6047b98f5305d1a81bf0",
+  "expiresAt": "2026-12-30T16:19:02Z",
   "image": "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "994fc4cf8d251f0ddfe74e789bfff7b2c6db60135ef46b0875c8c30c17c4e0a6",
-      "bytes": 31541448
+      "sha256": "98f43c6df6ba0dd827cc73344e1f28ee8312156e4a0145d66edb3b8394770ada",
+      "bytes": 31542016
     }
   },
   "metallib": {
     "sha256": "64abbfb6bf3eaac58cca27c840dddbfee972221a6dafbfa4a72502258dac2d33",
     "bytes": 98322
   },
-  "packagedFingerprint": "bdbe44d887ee68538a3c5600b9dbbd49659d8018c9cee605bc278f3099b82207",
+  "packagedFingerprint": "b324afcace3b850296ce5a03828fc88c0a5c11143d5d8bf4e5172bca9653c678",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
-    "run": 49814590925,
-    "artifact": 17009171365,
-    "packagedFingerprint": "bfa903943a84a747b48fbe8c5f9cdb92c7df17772e36d890718e5b1298f9a211",
-    "reason": "rc26: residency refcount, JIT fd double-close & teardown race fixes"
+    "run": 49819248940,
+    "artifact": 17011310102,
+    "packagedFingerprint": "bdbe44d887ee68538a3c5600b9dbbd49659d8018c9cee605bc278f3099b82207",
+    "reason": "rc27: eliminate 41.6 MiB ring RAM churn, decouple CompileLibrary4, fast 16-bit FB unpack"
   }
 }
