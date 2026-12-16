@@ -334,10 +334,13 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         self.assertIn('if (drawable && valid > 1)', modern)
         # 3) ObjectCache::GetOrCreatePipeline must re-lookup pid after wait/unlock against ShaderDestroyed.
         self.assertIn('it = m_pipelines.find(pid);', patch_src)
-        # 4) No strict_clear_rect (caused 2-3 self-heal splits/frame); offscreen EFB/XFB decoupling enabled safely.
+        # 4) No strict_clear_rect (caused 2-3 self-heal splits/frame); offscreen EFB/XFB decoupling & CopyTexture4/WAR enabled safely.
         self.assertNotIn('strict_clear_rect', patch_src)
         self.assertIn('FlushEncodersOffscreen4', patch_src)
-        self.assertNotIn('CopyTexture4(', patch_src)
+        self.assertIn('CopyTexture4(', patch_src)
+        self.assertIn('MTL4VisibilityOptionNone', patch_src)
+        self.assertIn('MTL4VisibilityOptionNone', modern)
+        self.assertIn('bool with_device_visibility = true', patch_src)
         # 5) Segment 26 EFB slot associativity + deferred clear learning + SubRect shrink hold + PerfQuery depth tracking.
         self.assertIn('m_efb_slot_sr_hold', patch_src)
         self.assertIn('bool is_clear = false', patch_src)
