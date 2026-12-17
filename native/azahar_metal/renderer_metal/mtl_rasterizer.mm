@@ -130,6 +130,7 @@ void RasterizerMetal::HandleMemoryWarning() {
     last_pass_targets = {};
     cz_target_count = 0;
     cz_target_cursor = 0;
+    frame_depth_target_count = 0;
     runtime.ReleaseRetired();
     instance.CommitResidencyIfNeeded();
     pipeline_cache.TrimTransientMemory();
@@ -137,6 +138,7 @@ void RasterizerMetal::HandleMemoryWarning() {
 
 bool RasterizerMetal::TickFrame() {
     ++frame_counter;
+    frame_depth_target_count = 0;
     res_cache.TickFrame();
     runtime.TrimIdleResources(frame_counter);
     runtime.ReleaseRetired();
@@ -168,6 +170,7 @@ bool RasterizerMetal::TickFrame() {
         last_pass_targets = {};
         cz_target_count = 0;
         cz_target_cursor = 0;
+        frame_depth_target_count = 0;
         runtime.ReleaseRetired();
         instance.CommitResidencyIfNeeded();
         pipeline_cache.TrimTransientMemory();
@@ -1137,11 +1140,20 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
                                        kept_pass_gen != renderpass_cache.PassGeneration() ||
                                        !kept_targets.SameFramebuffer(cur_targets);
         if (starting_new_pass) {
-            for (std::size_t i = 0; i < cz_target_count; ++i) {
-                if (cz_target_history[i].SameFramebuffer(cur_targets)) {
-                    using_depth_fb = true;
-                    proactive_depth = true;
+            bool already_had_depth_pass_this_frame = false;
+            for (std::size_t i = 0; i < frame_depth_target_count; ++i) {
+                if (frame_depth_targets[i].SameFramebuffer(cur_targets)) {
+                    already_had_depth_pass_this_frame = true;
                     break;
+                }
+            }
+            if (!already_had_depth_pass_this_frame) {
+                for (std::size_t i = 0; i < cz_target_count; ++i) {
+                    if (cz_target_history[i].SameFramebuffer(cur_targets)) {
+                        using_depth_fb = true;
+                        proactive_depth = true;
+                        break;
+                    }
                 }
             }
         }
@@ -1524,6 +1536,16 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
                     cz_target_cursor = (cz_target_cursor + 1u) % MaxCZTargets;
                 }
             }
+            bool frame_found = false;
+            for (std::size_t i = 0; i < frame_depth_target_count; ++i) {
+                if (frame_depth_targets[i].SameFramebuffer(kept_targets)) {
+                    frame_found = true;
+                    break;
+                }
+            }
+            if (!frame_found && frame_depth_target_count < MaxCZTargets) {
+                frame_depth_targets[frame_depth_target_count++] = kept_targets;
+            }
         }
     }
 
@@ -1723,6 +1745,7 @@ void RasterizerMetal::ResetBoundTexturesToNull() {
 void RasterizerMetal::ClearAll(bool flush) {
     res_cache.ClearAll(flush);
     ResetBoundTexturesToNull();
+    frame_depth_target_count = 0;
 }
 
 bool RasterizerMetal::AccelerateDisplayTransfer(const Pica::DisplayTransferConfig& config) {
