@@ -1,0 +1,38 @@
+diff --git a/graphics/nvn/gfx/nvn/rb_observed_pool.h b/graphics/nvn/gfx/nvn/rb_observed_pool.h
+index 10b421ac4..635b3c9c6 100644
+--- a/graphics/nvn/gfx/nvn/rb_observed_pool.h
++++ b/graphics/nvn/gfx/nvn/rb_observed_pool.h
+@@ -3,6 +3,7 @@
+ #include <dispatch/dispatch.h>
+ #include <Block.h>
+ #include <pthread.h>
++#include <stdatomic.h>
+ #include <stdint.h>
+ #include <stdlib.h>
+ #include <string.h>
+@@ -10,12 +11,20 @@
+ #include <TargetConditionals.h>
+ #endif
+ 
+-// RewindBox (patch 0390): observed lookahead compiles shaders for draws already
+-// recorded or bound for the current scene; running them at QOS_CLASS_UTILITY
+-// attaches a utility XPC voucher to MTLCompilerService that priority donation
+-// cannot boost retroactively once the submit thread waits on g_shader_flights.
++// RewindBox (patch 0390 / 0438): observed lookahead compiles live-scene shaders
++// on a bounded 2-lane queue; Darwin XPC vouchers to MTLCompilerService are
++// immutable per request, so QOS_CLASS_USER_INITIATED caused 645-1472 ms submit
++// stalls on shared flights. Promote to QOS_CLASS_USER_INTERACTIVE at the source
++// with zero duplicate hedged compiles (S2A_RB_OBSERVED_UI_QOS=0 restores UI-init).
+ static inline qos_class_t rb_observed_qos(void) {
+-    return QOS_CLASS_USER_INITIATED;
++    static _Atomic int ui_qos = -1;
++    int v = atomic_load_explicit(&ui_qos, memory_order_relaxed);
++    if (v < 0) {
++        const char *e = getenv("S2A_RB_OBSERVED_UI_QOS");
++        v = !(e && !strcmp(e, "0"));
++        atomic_store_explicit(&ui_qos, v, memory_order_relaxed);
++    }
++    return v ? QOS_CLASS_USER_INTERACTIVE : QOS_CLASS_USER_INITIATED;
+ }
+ 
+ // Keep a place for new scene work even if all speculative workers are parked.
