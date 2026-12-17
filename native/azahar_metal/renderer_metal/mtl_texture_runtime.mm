@@ -1807,21 +1807,18 @@ void Surface::RotateSlot() {
     ClearPreStagedDepth();
     const bool ram_pressure =
         (instance.Metrics().last_ram_mb_x10.load(std::memory_order_relaxed) >= 22000u);
-    constexpr std::size_t MaxRingSlots = 3;
+    constexpr std::size_t MaxRingSlots = 4;
     const std::size_t SteadyRingSlots = ram_pressure ? 2u : 3u;
     constexpr u64 IdleRetireFrames = 600;
     last_used_frame = runtime.CurrentFrame();
 
     u64 free_tick = runtime.KnownCompletedTick();
     std::size_t reused_idx = ring_slots.size();
-    u64 oldest_used_frame = ~u64{0};
     for (std::size_t i = 0; i < ring_slots.size(); ++i) {
         const RingSlot& slot = ring_slots[i];
         if ((!slot.pin || slot.pin.use_count() == 1) && runtime.IsPinGpuDone(slot.pin, free_tick)) {
-            if (reused_idx == ring_slots.size() || slot.last_used_frame < oldest_used_frame) {
-                reused_idx = i;
-                oldest_used_frame = slot.last_used_frame;
-            }
+            reused_idx = i;
+            break;
         }
     }
     if (reused_idx == ring_slots.size() && ring_slots.size() >= MaxRingSlots) {
