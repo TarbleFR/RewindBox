@@ -39,22 +39,21 @@ def native_engines(app: Path, manifest: dict, identity: dict, root: Path) -> dic
     # RewindBox sometimes updates its port without changing upstream. Keep the
     # original engine producer's revision even when the application is rebuilt.
     melonx_release = _melonx_release(root, melonx['source']['revision'])
-    dolphin_name = _repository_name(dolphin)
     engines = {
         'armsx2': {
             'name': _repository_name(armsx2),
             'version': f"{armsx2['release'].removeprefix('iOSv')} · git {armsx2['host_commit'][:8]}",
         },
         'dolphin': {
-            'name': 'DolphiniOS' if dolphin_name == 'dolphin-ios' else dolphin_name,
+            'name': 'Dolphin+',
             'version': f"git {dolphin['source_revision'][:8]} · RewindBox {dolphin['host_commit'][:8]}",
         },
         'rpcs3': {
-            'name': rpcs3['component'].upper(),
+            'name': 'RPCS3+',
             'version': f"Build {rpcs3['build']} · git {components['rpcs3']['coreSource'][:8]}",
         },
         'melonx': {
-            'name': f"RSwitch ({_repository_name(melonx['source'])})",
+            'name': 'MelonX+',
             'version': (melonx_release or f"git {melonx['source']['revision'][:8]}")
                        + f" · RewindBox {melonx['host'][:8]}",
         },
@@ -83,8 +82,9 @@ def native_engines(app: Path, manifest: dict, identity: dict, root: Path) -> dic
         engine = receipt['sourceIdentity']
         notice = receipt['licenses']
         provenance = json.loads((app / notice['path'] / notice['manifest']).read_bytes())
+        s2arm_name = provenance['engine']
         engines['s2arm'] = {
-            'name': provenance['engine'],
+            'name': s2arm_name if s2arm_name.endswith('+') else f'{s2arm_name}+',
             'version': f"git {engine['s2arm_commit'][:8]} · RewindBox {engine['head_sha'][:8]}",
         }
     return engines

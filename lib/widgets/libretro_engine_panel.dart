@@ -58,6 +58,20 @@ class LibretroEngineIdentityTile extends StatelessWidget {
   /// keep their separate choice list (their selection may override the default).
   final Map<String, LibretroCoreBuildInfo>? coreBuilds;
 
+  static const Set<String> _enhancedCoreIds = <String>{
+    'azahar',
+    'desmume',
+    'mupen64plus_next',
+    'mednafen_psx_hw',
+    'mednafen_psx',
+  };
+
+  /// Marks RewindBox-enhanced Libretro cores with `+` in the playlist identity tile.
+  static String displayCoreName(String coreId, String rawName) =>
+      _enhancedCoreIds.contains(coreId) && !rawName.endsWith('+')
+      ? '$rawName+'
+      : rawName;
+
   static String subtitle(
     BuildContext context,
     String systemKey, [
@@ -78,6 +92,7 @@ class LibretroEngineIdentityTile extends StatelessWidget {
           coreBuilds!.values.where((other) => other.name == build.name).length > 1) {
         name = core.displayName;
       }
+      name = displayCoreName(core.id, name);
       if (index == 0 && cores.length > 1) {
         name = LibretroLocale.formatContext(context, 'coreDefault', {'core': name});
       }

@@ -1,5 +1,17 @@
 part of '../system_emulator_settings_dialog.dart';
 
+/// Display name shown in the playlist Emulators tab for standalone embedded engines.
+String playlistEmbeddedEngineDisplayName(
+  ConsoleEntry embeddedEngine, {
+  String? metadataName,
+}) => switch (embeddedEngine.engine) {
+  ConsoleEngine.melonx => 'MelonX+',
+  ConsoleEngine.dolphin => 'Dolphin+',
+  ConsoleEngine.rpcs3 => 'RPCS3+',
+  ConsoleEngine.s2arm => 'S2Arm+',
+  _ => metadataName ?? embeddedEngine.application,
+};
+
 /// Tab bodies for the settings dialog.
 ///
 /// The General / Appearance / Emulators tab builders, the system-image &
@@ -617,9 +629,6 @@ extension _Tabs on _SystemEmulatorSettingsDialogState {
               final info = builds?[embeddedEngine.engine.name];
               final absent = builds != null && info == null;
               final integrated = EmbeddedEmulatorLocale.integrated(context);
-              final fallbackName = embeddedEngine.engine == ConsoleEngine.dolphin
-                  ? 'DolphiniOS'
-                  : embeddedEngine.application;
               var subtitle = integrated;
               if (info != null) {
                 final version = EmbeddedEmulatorLocale.version(context, info.version);
@@ -629,7 +638,12 @@ extension _Tabs on _SystemEmulatorSettingsDialogState {
               }
               return ListTile(
                 leading: const Icon(Symbols.sports_esports_rounded),
-                title: Text(info?.name ?? fallbackName),
+                title: Text(
+                  playlistEmbeddedEngineDisplayName(
+                    embeddedEngine,
+                    metadataName: info?.name,
+                  ),
+                ),
                 subtitle: Text(subtitle),
                 trailing: absent
                     ? null

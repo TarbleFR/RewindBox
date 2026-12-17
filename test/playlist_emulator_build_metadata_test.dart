@@ -100,4 +100,84 @@ void main() {
       expect(find.byIcon(Icons.check_circle), findsNothing);
     },
   );
+
+  testWidgets(
+    'enhanced 3DS, DS, N64 and PS1 playlists keep + suffix with native core build metadata',
+    (tester) async {
+      const channel = MethodChannel('neostation/libretro_internal');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'availableCores') {
+          return ['azahar', 'desmume', 'mupen64plus_next', 'mednafen_psx_hw', 'mednafen_psx'];
+        }
+        expect(call.method, 'coreBuildInfo');
+        final arguments = call.arguments as Map;
+        return switch (arguments['coreId']) {
+          'azahar' => {'name': 'Azahar', 'version': '2127.0-rc5'},
+          'desmume' => {'name': 'DeSmuME', 'version': '0.9.13'},
+          'mupen64plus_next' => {'name': 'Mupen64Plus-Next', 'version': '2.5'},
+          'mednafen_psx_hw' => {'name': 'Beetle PSX HW', 'version': '0.9.44'},
+          'mednafen_psx' => {'name': 'Beetle PSX', 'version': '0.9.44'},
+          _ => null,
+        };
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+      Future<void> show(String system) async {
+        final builds = await tester.runAsync(
+          () => LibretroCoreBuildInfo.forSystem(system),
+        );
+        await tester.pumpWidget(
+          ScreenUtilInit(
+            designSize: const Size(640, 480),
+            builder: (_, _) => MaterialApp(
+              locale: const Locale('fr'),
+              supportedLocales: const [Locale('fr')],
+              localizationsDelegates: [
+                ...FlutterLocalization.instance.localizationsDelegates,
+                ...GlobalMaterialLocalizations.delegates,
+              ],
+              home: Scaffold(
+                body: LibretroEngineIdentityTile(
+                  systemKey: system,
+                  coreBuilds: builds,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      String identity() =>
+          (tester.widget<ListTile>(find.byType(ListTile)).subtitle! as Text)
+              .data!;
+
+      await show('3ds');
+      expect(
+        identity(),
+        'Embarqué dans RewindBox · Azahar+ · Version 2127.0-rc5',
+      );
+
+      await show('ds');
+      expect(
+        identity(),
+        'Embarqué dans RewindBox · DeSmuME+ · Version 0.9.13',
+      );
+
+      await show('n64');
+      expect(
+        identity(),
+        'Embarqué dans RewindBox · Mupen64Plus-Next+ · Version 2.5',
+      );
+
+      await show('ps1');
+      expect(
+        identity(),
+        'Embarqué dans RewindBox · Beetle PSX HW+ (par défaut) · Version 0.9.44\n'
+        'Beetle PSX+ · Version 0.9.44',
+      );
+    },
+  );
 }
