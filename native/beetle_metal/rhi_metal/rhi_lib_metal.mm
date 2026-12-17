@@ -2556,7 +2556,7 @@ static void EncodeBatchesToCommandBuffer(bool isEndOfFrame) {
             if (@available(iOS 26.0, *)) {
                 id<MTL4RenderCommandEncoder> e4 = (id<MTL4RenderCommandEncoder>)enc4;
                 [e4 barrierAfterStages:MTLStageFragment
-                     beforeQueueStages:(MTLStageVertex | MTLStageFragment | MTLStageDispatch | MTLStageBlit)
+                     beforeQueueStages:(MTLStageFragment | MTLStageDispatch | MTLStageBlit)
                      visibilityOptions:MTL4VisibilityOptionDevice];
                 [e4 endEncoding];
             }
@@ -2637,8 +2637,8 @@ static void EncodeBatchesToCommandBuffer(bool isEndOfFrame) {
                     id<MTL4RenderCommandEncoder> e4 =
                         [(id<MTL4CommandBuffer>)gMtl.rt.ActiveCb4() renderCommandEncoderWithDescriptor:rp];
                     if (gMtl.rt.ConsumeNeedConsumerBarrier()) {
-                        [e4 barrierAfterQueueStages:MTLStageAll
-                                       beforeStages:(MTLStageVertex | MTLStageFragment)
+                        [e4 barrierAfterQueueStages:(MTLStageBlit | MTLStageDispatch | MTLStageFragment)
+                                       beforeStages:MTLStageFragment
                                   visibilityOptions:MTL4VisibilityOptionDevice];
                     }
                     if (surfHasDepth) {
@@ -5157,6 +5157,14 @@ void rhi_metal_finalize_frame(const void* fb, unsigned width, unsigned height, u
         pIn.srcHeight = outH;
         pIn.psxTexelStep[0] = 0.5f / float(dispW);
         pIn.psxTexelStep[1] = 0.5f / float(dispH);
+    }
+
+    // Submit offscreen VRAM blits + PS1 raster + scanout compose immediately BEFORE Present()
+    // calls [CAMetalLayer nextDrawable] & waitForDrawable:, overlapping offscreen GPU execution
+    // with display drawable acquisition.
+    if (gMtl.presenter && gMtl.displayEnabled && !gMtl.pendingSlangHook &&
+        (!pIn.isDuplicateFrame || !pIn.allowDuplicateSkip)) {
+        gMtl.rt.SubmitOffscreenBeforePresent();
     }
 
     BeetleMetal::PresentStats pStats{};
