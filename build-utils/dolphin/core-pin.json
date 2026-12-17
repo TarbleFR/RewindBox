@@ -12,26 +12,26 @@
   "upstreamRevision": "7cac54161659421ed95c2cd1c0b0746539a4cd38",
   "dolphinEngineRepository": "https://github.com/dolphin-emu/dolphin.git",
   "dolphinEngineRevision": "0678b22da67efe193456c79b27a3922a826d7047",
-  "payloadFingerprint": "c480db97084259484f56116fb130f8869c652b30785855ff94b319f928b48dc1",
+  "payloadFingerprint": "5614223f70f3efa4c9de411798a47beee60374eed4464b28230cec0017f855fe",
   "origin": {
-    "run": 50070040956,
+    "run": 50103121029,
     "attempt": 1,
-    "artifact": 17122854792,
-    "name": "DolphinCore-AchievementTranslation-98d6b1c85baf0529925970a56ef91711b500af31",
-    "bytes": 10179919,
-    "sha256": "ed2364fe52a5ae1cabcf38c2901383031cc0672ede01363ad9e3c49afaab0e4f",
-    "expiresAt": "2026-12-31T14:07:35Z",
+    "artifact": 17139993030,
+    "name": "DolphinCore-AchievementTranslation-b5a8606f1a1be843751ee76b4f538ac35414fedf",
+    "bytes": 10181598,
+    "sha256": "d8eea0c54a76af286fd9844b3b9eda5e9a38828d738b33ec442f7e3ee484056b",
+    "expiresAt": "2026-12-31T16:51:57Z",
     "workflow": ".github/workflows/achievement-translation-dolphin.yml",
-    "job": 154362888123,
+    "job": 154479732629,
     "jobName": "Build Dolphin Core arm64",
-    "source": "98d6b1c85baf0529925970a56ef91711b500af31",
-    "tree": "b9278ce1f204d240a7147fdef17c1d367398f405"
+    "source": "b5a8606f1a1be843751ee76b4f538ac35414fedf",
+    "tree": "9f2fbe8d5b5265657ff89be95a1c01adc830bea7"
   },
   "binary": {
     "architecture": "arm64",
     "minimumOS": "17.4.0",
-    "bytes": 17050536,
-    "sha256": "e51bd1206812586fc921a713dc1542913261137bd60fb4638f0c6fa0748555c0",
+    "bytes": 17050840,
+    "sha256": "4eec33d7ae7ec36dc5a2ba4aad1c4498c3d2881ab6341295056c4a6f5dc7dc56",
     "weakFrameworks": [
       "/System/Library/Frameworks/MetalFX.framework/MetalFX"
     ],
@@ -40,7 +40,7 @@
     "useRetroAchievements": true
   },
   "sourceInputs": {
-    "build-utils/patch_dolphin_internal_core_v2.py": "f92e232770df3970bb89605031ceed3b5edcca516d34602f48b4474d522dce0a",
+    "build-utils/patch_dolphin_internal_core_v2.py": "0c1ca9dae32592ab3aa0c35bba7b2d5b4a4be7df19b1b40fdb9a189e24461065",
     "packages/dolphin_internal_bridge/core/NeoStationAchievementPresentation.inc": "8402b3b8600a6b95ac71582023257eca506f223933ff4ca8994ace7560228980",
     "packages/dolphin_internal_bridge/core/NeoStationAchievementSession.inc": "d64962606b9205b38d3a00ba06626cd3b5140581b00128812d6b2f3a4dccb9e0",
     "packages/dolphin_internal_bridge/core/NeoStationMetalModern.inc": "af88175f4b9b95583f008d4bac44eca275fbd7a4f487b45b195bb33e46a0279e",
@@ -51,10 +51,10 @@
     "packages/dolphin_internal_bridge/core/NeoStationStateCompression.inc": "99810629d90591bbd0dd614e77b283a75c2f3332e29ab0d1a938e34305d61780"
   },
   "replaces": {
-    "source": "ac61b977e77a7a26859243e230b0416054f41c2b",
-    "run": 50033717087,
-    "artifact": 17106058605,
-    "payloadFingerprint": "244117561bfb7cc24434e6350cec03ac15db1db06e91cc17303161fcd28da425"
+    "source": "98d6b1c85baf0529925970a56ef91711b500af31",
+    "run": 50070040956,
+    "artifact": 17122854792,
+    "payloadFingerprint": "c480db97084259484f56116fb130f8869c652b30785855ff94b319f928b48dc1"
   },
-  "note": "Verified standalone arm64 Dolphin Core built on Xcode 26.3 with hidden visibility, Release OBJC/OBJCXX -O3 -mcpu=apple-a12, videometal -fno-exceptions, and ThinLTO (run 50070040956, job 154362888123, source 98d6b1c85baf0529925970a56ef91711b500af31, upstream Dolphin 2609.0 0678b22da67efe193456c79b27a3922a826d7047; 775 exports with 55/55 neostation_dolphin_* preserved, binary 17050536 bytes / 16.26 MB). Clean post-rollback restoration after Segment 30 (IPA 943, Core ac61b977e, 0 crashes, 0 visual defects across 4/4 sheets, Th=0 across 385/385 samples): retains all 3 physically validated KEEP wins \u2014 (1) efb e97700bf (6aedcbed0): m4SelfHealSplits 4.5->0.0 sticky 60-180f hysteresis; (2) gpu 20d605f8 (1f82b512a): frameTimeMs 21.86->19.93 ms HSR/intensity/depth shaders + concurrent compile; (3) cpu dc821a02 (ac61b977e): frameTimeMs 22.39->20.01 ms (-32.5% CPU, menus 59.9 FPS, sustained Th=0) ThinLTO hidden visibility + OBJCXX A12 + draw fastpath \u2014 and cleanly reverts the 2 rejected trials via isolated commits 5931f6d5f (gpu 9b25f979 / a74f7e2a3: m4GpuMs -0.625 ms < 5.0 ms threshold) and 43069bf11 (efb ee0ddaaf / ac2125c03: m4ClearPasses 23->25 < +12 threshold, remained 1.00/f). Preserves 4x IR (2560x2112), anisotropy=4, EFB accuracy, RetroAchievements single-core policy, 1-4P local multiplayer, NetPlay ABI 1, and 0 Wiimmfi. Physical runtime of clean post-rollback core 98d6b1c85 on iPhone 16 Pro Max NOT YET MEASURED."
+  "note": "Verified standalone arm64 Dolphin Core built on Xcode 26.3 with hidden visibility, Release OBJC/OBJCXX -O3 -mcpu=apple-a12, videometal -fno-exceptions, and ThinLTO (run 50103121029, job 154479732629, source b5a8606f1a1be843751ee76b4f538ac35414fedf, upstream Dolphin 2609.0 0678b22da67efe193456c79b27a3922a826d7047; 775 exports with 55/55 neostation_dolphin_* preserved, 0 Wiimmfi, binary 17050840 bytes / 16.26 MB). Built from Segment 31 (IPA 944, clean post-rollback Core 98d6b1c85, Th=1 fair across 408/408 rows, 0 crashes, 0 visual defects across 4/4 contact sheets, RAM 1698-2096 MB with warm cache, 0 memoryWarnings, 0 m4SelfHealSplits, 100% GPU DRAM-bound at 44.9-51.6 FPS / 19.38-22.22 ms) with 3 isolated reversible scope=core LiveDebug V3 trials: (1) efb 0070f7a3 (1bbb8f68c): strict sub-EFB hardware MTLLoadActionClear via renderTargetWidth/Height=target_rc + RGBA6_Z24 split depth-clear + union valid-bounds narrowing; (2) gpu 2a159a98 (5ac9778be): 128-slot EFB cache (16x8-way) + frame high-water SubRect fallback (60f hold); (3) gpu c5cbdc83 (b5a8606f1): per-pass Pipeline::WritesColor() & depth write tracking -> deferred MTLStoreActionDontCare on unmodified loaded color/depth attachments + Metal 4 Read vs Written hazard tracking in EndRenderPass. Preserves 4x IR (2560x2112), anisotropy=4, EFB accuracy, RetroAchievements single-core policy, 1-4P local multiplayer, NetPlay ABI 1, and 0 Wiimmfi. Physical runtime on iPhone 16 Pro Max NOT YET MEASURED."
 }
