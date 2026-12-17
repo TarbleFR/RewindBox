@@ -162,7 +162,9 @@ void Handle::Create(u32 w, u32 h, u32 lvls, TextureType type, MTLPixelFormat for
         height = static_cast<u32>(texture.height);
         levels = static_cast<u32>(texture.mipmapLevelCount);
         layers = is_cube ? 6u : 1u;
-        instance.RegisterAllocation(texture);
+        if (storage_mode != MTLStorageModeMemoryless) {
+            instance.RegisterAllocation(texture);
+        }
     }
 }
 
@@ -201,7 +203,9 @@ void Handle::Destroy() {
             stencil_view = nil;
         }
         if (texture) {
-            instance.UnregisterAllocation(texture);
+            if (texture.storageMode != MTLStorageModeMemoryless) {
+                instance.UnregisterAllocation(texture);
+            }
             texture = nil;
         }
         width = 0;
@@ -257,7 +261,7 @@ TextureRuntime::~TextureRuntime() {
         }
         pre_stage_mapped = nullptr;
         for (const auto& r : retired_textures) {
-            if (r.texture) {
+            if (r.texture && r.texture.storageMode != MTLStorageModeMemoryless) {
                 instance.UnregisterAllocation(r.texture);
             }
         }
@@ -853,7 +857,10 @@ void TextureRuntime::Finish() {
 void TextureRuntime::RetireTexture(id<MTLTexture> tex) {
     if (!tex) return;
     // Retain residency across retirement until `retire_tick <= free_tick`.
-    instance.RegisterAllocation(tex);
+    // Memoryless attachments are never placed in MTLResidencySet.
+    if (tex.storageMode != MTLStorageModeMemoryless) {
+        instance.RegisterAllocation(tex);
+    }
     // Tag with CurrentTick() only when an uncommitted command buffer is open (it may reference
     // `tex`, or a kept-open PresentWithoutEndingPass may precede it on the serial queue). When
     // idle, only ticks <= LastSubmittedTick() can reference `tex`, so ClearAll/HandleMemoryWarning
@@ -884,7 +891,8 @@ void TextureRuntime::ReleaseRetired() {
         auto it = std::remove_if(retired_textures.begin(), retired_textures.end(),
                                  [&](const RetiredTexture& r) {
                                      if (r.tick <= free_tick) {
-                                         if (r.texture) {
+                                         if (r.texture &&
+                                             r.texture.storageMode != MTLStorageModeMemoryless) {
                                              instance.UnregisterAllocation(r.texture);
                                          }
                                          released_any = true;
@@ -1010,9 +1018,23 @@ bool TextureRuntime::ClearTexture(Surface& surface, const VideoCore::TextureClea
 
     const u32 w = surface.GetScaledWidth();
     const u32 h = surface.GetScaledHeight();
-    const bool full_surface = (clear.texture_level == 0 && clear.texture_layer == 0 &&
-                               clear.texture_rect.left == 0 && clear.texture_rect.bottom == 0 &&
-                               clear.texture_rect.right >= w && clear.texture_rect.top >= h);
+    const bool exact_full_surface =
+        (clear.texture_level == 0 && clear.texture_layer == 0 &&
+         clear.texture_rect.left == 0 && clear.texture_rect.bottom == 0 &&
+         clear.texture_rect.right >= w && clear.texture_rect.top >= h);
+    const u32 pad_limit = 16u * surface.res_scale;
+    const bool padded_depth_viewport_clear =
+        !exact_full_surface && IsDepthFormat(surface.traits.native) &&
+        surface.texture_type == TextureType::Texture2D && surface.levels == 1 &&
+        clear.texture_level == 0 && clear.texture_layer == 0 &&
+        clear.texture_rect.left == 0 && clear.texture_rect.bottom == 0 &&
+        (clear.texture_rect.right >= w ||
+         (clear.texture_rect.right >= 240u * surface.res_scale &&
+          clear.texture_rect.right + pad_limit >= w)) &&
+        (clear.texture_rect.top >= h ||
+         (clear.texture_rect.top >= 320u * surface.res_scale &&
+          clear.texture_rect.top + pad_limit >= h));
+    const bool full_surface = exact_full_surface || padded_depth_viewport_clear;
 
     if (id<MTLTexture> tex = surface.Texture()) {
         if (full_surface && surface.texture_type == TextureType::Texture2D) {
