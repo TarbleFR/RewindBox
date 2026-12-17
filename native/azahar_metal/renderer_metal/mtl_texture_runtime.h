@@ -168,6 +168,11 @@ public:
     void NoteShaderStorage(PAddr addr, u32 width, u32 height);
     [[nodiscard]] bool WantsShaderStorage(PAddr addr, u32 width, u32 height) const;
 
+    /// Apple GPU lossless depth compression hint: large D32F_S8 render targets omit
+    /// PixelFormatView until an X32_Stencil8 view is actually requested.
+    void NoteStencilView(PAddr addr, u32 width, u32 height);
+    [[nodiscard]] bool WantsStencilView(PAddr addr, u32 width, u32 height) const;
+
     /// Fidelity-safe memoryless depth tracking: single-pass clear-only scaled depth targets
     /// promote to MTLStorageModeMemoryless only when never read back or resumed across passes.
     void MarkPersistentDepth(PAddr addr, u32 width, u32 height, u64 cooldown_frames = 180u);
@@ -266,6 +271,7 @@ private:
     u32 learned_direct_d24s8_count{0};
     u32 learned_direct_d24s8_next{0};
     std::unordered_set<u64> storage_hints;
+    std::unordered_set<u64> stencil_view_hints;
     std::unordered_map<u64, u64> persistent_depth_cooldowns;
     std::unordered_set<Surface*> live_surfaces;
     u64 current_frame{0};
@@ -348,6 +354,10 @@ public:
     /// preserving Apple GPU lossless compression for ordinary color render targets.
     bool EnsureShaderStorage(bool preserve_contents = true);
 
+    /// Upgrades D32F_S8 texture usage to include PixelFormatView on demand,
+    /// preserving Apple GPU lossless depth compression when X32_Stencil8 is unused.
+    bool EnsureStencilViewSupport(bool preserve_contents = true);
+
     [[nodiscard]] bool CanRecycle() const noexcept;
     void PrepareForRecycle() noexcept;
     void ClearPreStagedDepth() noexcept;
@@ -391,6 +401,7 @@ public:
     bool is_framebuffer{false};
     bool is_storage{false};
     bool shader_storage{false};
+    bool stencil_view_enabled{false};
     bool is_memoryless{false};
     bool has_pending_clear{false};
     VideoCore::ClearValue pending_clear_value{};

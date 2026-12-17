@@ -669,6 +669,17 @@ bool TextureRuntime::WantsShaderStorage(PAddr addr, u32 width, u32 height) const
     return addr != 0 && storage_hints.contains(StorageHintKey(addr, width, height));
 }
 
+void TextureRuntime::NoteStencilView(PAddr addr, u32 width, u32 height) {
+    if (addr == 0 || stencil_view_hints.size() >= 512) {
+        return;
+    }
+    stencil_view_hints.insert(StorageHintKey(addr, width, height));
+}
+
+bool TextureRuntime::WantsStencilView(PAddr addr, u32 width, u32 height) const {
+    return addr != 0 && stencil_view_hints.contains(StorageHintKey(addr, width, height));
+}
+
 void TextureRuntime::MarkPersistentDepth(PAddr addr, u32 width, u32 height,
                                          u64 cooldown_frames) {
     if (addr == 0) {
@@ -1183,10 +1194,13 @@ bool TextureRuntime::CopyTextures(Surface& source, Surface& dest,
                     if (want_pre_stage) {
                         dest.pre_staged_depth = std::make_shared<PreStagedDepth>();
                     }
+                    id<MTLTexture> dst_stencil_view =
+                        (want_pre_stage && !dest.stencil_virtual) ? dest.RawStencilView() : nil;
+                    dst_tex = dest.Texture();
                     DeferredDepthCopy item{};
                     item.src_tex = src_tex;
                     item.dst_tex = dst_tex;
-                    item.dst_stencil_view = dest.stencil_virtual ? nil : dest.RawStencilView();
+                    item.dst_stencil_view = dst_stencil_view;
                     item.copy_count = static_cast<u32>(copies.size());
                     for (u32 k = 0; k < item.copy_count; ++k) {
                         item.copies[k] = copies[k];
@@ -1617,10 +1631,18 @@ Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceParams& param
         (format == MTLPixelFormatRGBA8Unorm) &&
         (True(flags & VideoCore::SurfaceFlagBits::ShadowSource) ||
          runtime.WantsShaderStorage(addr, width, height));
+    const bool want_stencil_view =
+        HasStencilFormat(format) &&
+        ((static_cast<u64>(width) * static_cast<u64>(height) < 65536ULL) ||
+         runtime.WantsStencilView(addr, width, height));
+    if (want_stencil_view) {
+        stencil_view_enabled = true;
+    }
     if (want_storage) {
         usage |= MTLTextureUsagePixelFormatView | MTLTextureUsageShaderWrite;
         shader_storage = true;
-    } else if (HasStencilFormat(format) || texture_type == TextureType::CubeMap) {
+    } else if ((HasStencilFormat(format) && stencil_view_enabled) ||
+               texture_type == TextureType::CubeMap) {
         usage |= MTLTextureUsagePixelFormatView;
     }
 
@@ -1668,6 +1690,7 @@ Surface::Surface(Surface&& other) noexcept
       is_framebuffer{std::exchange(other.is_framebuffer, false)},
       is_storage{std::exchange(other.is_storage, false)},
       shader_storage{std::exchange(other.shader_storage, false)},
+      stencil_view_enabled{std::exchange(other.stencil_view_enabled, false)},
       is_memoryless{std::exchange(other.is_memoryless, false)},
       has_pending_clear{std::exchange(other.has_pending_clear, false)},
       pending_clear_value{std::exchange(other.pending_clear_value, VideoCore::ClearValue{})},
@@ -1752,7 +1775,8 @@ void Surface::EnsureCurrentHandle() {
         }
         if (shader_storage && format == MTLPixelFormatRGBA8Unorm) {
             usage |= MTLTextureUsagePixelFormatView | MTLTextureUsageShaderWrite;
-        } else if (HasStencilFormat(format) || texture_type == TextureType::CubeMap) {
+        } else if ((HasStencilFormat(format) && stencil_view_enabled) ||
+                   texture_type == TextureType::CubeMap) {
             usage |= MTLTextureUsagePixelFormatView;
         }
         handles[Type::Scaled].Create(GetScaledWidth(), GetScaledHeight(), levels, texture_type,
@@ -1897,7 +1921,8 @@ void Surface::RotateSlot() {
     }
     if (shader_storage && format == MTLPixelFormatRGBA8Unorm) {
         usage |= MTLTextureUsagePixelFormatView | MTLTextureUsageShaderWrite;
-    } else if (HasStencilFormat(format) || texture_type == TextureType::CubeMap) {
+    } else if ((HasStencilFormat(format) && stencil_view_enabled) ||
+               texture_type == TextureType::CubeMap) {
         usage |= MTLTextureUsagePixelFormatView;
     }
     Handle fresh{instance};
@@ -2031,7 +2056,7 @@ void Surface::EnsureMaterialized() {
         }
         const MTLPixelFormat format = traits.native;
         MTLTextureUsage usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
-        if (HasStencilFormat(format)) {
+        if (HasStencilFormat(format) && stencil_view_enabled) {
             usage |= MTLTextureUsagePixelFormatView;
         }
         runtime.RetireHandle(handles[Type::Scaled]);
@@ -2195,6 +2220,91 @@ bool Surface::EnsureShaderStorage(bool preserve_contents) {
     return true;
 }
 
+bool Surface::EnsureStencilViewSupport(bool preserve_contents) {
+    if (stencil_view_enabled || !HasStencilFormat(traits.native) || IsCustom()) {
+        return false;
+    }
+    runtime.FlushDeferredDepthCopiesForTexture(Texture());
+    runtime.NoteStencilView(addr, width, height);
+    if (preserve_contents) {
+        MaterializeDeferredBlit();
+    } else {
+        ClearDeferredBlit();
+    }
+    DetachAllPins();
+    stencil_view_enabled = true;
+
+    const bool copy_old = preserve_contents && !has_pending_clear;
+    const MTLTextureUsage usage =
+        MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget | MTLTextureUsagePixelFormatView;
+
+    auto upgrade_handle = [&](Handle& h) {
+        id<MTLTexture> old_tex = h.Texture();
+        if (!old_tex || old_tex.storageMode == MTLStorageModeMemoryless) return;
+        const u32 w = h.width;
+        const u32 hh = h.height;
+        const u32 lvls = h.levels;
+        runtime.renderpass_cache.EndRendering();
+        if (copy_old) {
+            instance.RegisterAllocation(old_tex);
+        }
+        runtime.RetireHandle(h, copy_old ? old_tex : nil);
+        h.Create(w, hh, lvls, texture_type, traits.native, 1, usage, MTLStorageModePrivate);
+        id<MTLTexture> new_tex = h.Texture();
+        if (copy_old && new_tex) {
+            @autoreleasepool {
+                const auto encode_upgrade = [&](auto enc) {
+                    const u32 slices = (texture_type == TextureType::CubeMap) ? 6u : 1u;
+                    for (u32 slice = 0; slice < slices; ++slice) {
+                        for (u32 lvl = 0; lvl < lvls; ++lvl) {
+                            const u32 mw = std::max<u32>(1u, w >> lvl);
+                            const u32 mh = std::max<u32>(1u, hh >> lvl);
+                            [enc copyFromTexture:old_tex
+                                     sourceSlice:slice
+                                     sourceLevel:lvl
+                                    sourceOrigin:MTLOriginMake(0, 0, 0)
+                                      sourceSize:MTLSizeMake(mw, mh, 1)
+                                       toTexture:new_tex
+                                destinationSlice:slice
+                                destinationLevel:lvl
+                               destinationOrigin:MTLOriginMake(0, 0, 0)];
+                        }
+                    }
+                };
+                if (instance.IsMetal4Active()) {
+#if RB_HAS_METAL4_SDK
+                    if (@available(iOS 26.0, *)) {
+                        if (id<MTL4ComputeCommandEncoder> enc4 =
+                                (id<MTL4ComputeCommandEncoder>)scheduler.BeginComputeOrBlit4(
+                                    @"AzaharMetal.UpgradeStencilView4")) {
+                            encode_upgrade(enc4);
+                            scheduler.EndComputeOrBlit4(enc4);
+                        }
+                    }
+#endif
+                } else if (id<MTLCommandBuffer> cmd = scheduler.CommandBuffer()) {
+                    id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
+                    blit.label = @"AzaharMetal.UpgradeStencilView";
+                    encode_upgrade(blit);
+                    [blit endEncoding];
+                    scheduler.NoteNonPassCommand();
+                }
+            }
+        }
+        if (copy_old) {
+            runtime.RetireTexture(old_tex);
+            instance.UnregisterAllocation(old_tex);
+        }
+    };
+
+    upgrade_handle(handles[Type::Base]);
+    if (handles[Type::Scaled]) {
+        upgrade_handle(handles[Type::Scaled]);
+    }
+    view_generation = ++next_ring_gen;
+    return true;
+}
+
 void Surface::EnsureBaseHandle() {
     base_handle_last_used_frame = runtime.CurrentFrame();
     if (handles[Type::Base].Texture() != nil || pixel_format == PixelFormat::Invalid ||
@@ -2209,7 +2319,8 @@ void Surface::EnsureBaseHandle() {
     }
     if (shader_storage && format == MTLPixelFormatRGBA8Unorm) {
         usage |= MTLTextureUsagePixelFormatView | MTLTextureUsageShaderWrite;
-    } else if (HasStencilFormat(format) || texture_type == TextureType::CubeMap) {
+    } else if ((HasStencilFormat(format) && stencil_view_enabled) ||
+               texture_type == TextureType::CubeMap) {
         usage |= MTLTextureUsagePixelFormatView;
     }
     handles[Type::Base].Create(width, height, levels, texture_type, format, 1, usage,
@@ -2235,6 +2346,7 @@ id<MTLTexture> Surface::StencilView() noexcept {
     runtime.MarkPersistentDepth(addr, width, height);
     single_pass_clear_streak = 0;
     EnsureMaterialized();
+    EnsureStencilViewSupport(true);
     EnsureStencilMaterialized();
     return handles[current].StencilView();
 }
@@ -2243,6 +2355,7 @@ id<MTLTexture> Surface::RawStencilView() noexcept {
     runtime.MarkPersistentDepth(addr, width, height);
     single_pass_clear_streak = 0;
     EnsureMaterialized();
+    EnsureStencilViewSupport(true);
     return handles[current].StencilView();
 }
 
@@ -2326,6 +2439,13 @@ void Surface::BlitScale(const VideoCore::TextureBlit& blit, bool up_scale) {
     if (!src || !dst) return;
     if (IsDepthFormat(src.pixelFormat)) {
         const bool copy_stencil = !stencil_virtual;
+        if (copy_stencil && HasStencilFormat(src.pixelFormat) &&
+            (src.usage & MTLTextureUsagePixelFormatView) == 0) {
+            EnsureStencilViewSupport(true);
+            src = src_handle.Texture();
+            dst = dst_handle.Texture();
+            if (!src || !dst) return;
+        }
         runtime.blit_helper.BlitDepthStencilRaw(src, copy_stencil ? src_handle.StencilView() : nil,
                                                 dst, blit, copy_stencil);
     } else {
@@ -2925,7 +3045,8 @@ void Surface::ScaleUp(u32 new_scale, u8) {
     MTLTextureUsage usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
     if (shader_storage && format == MTLPixelFormatRGBA8Unorm) {
         usage |= MTLTextureUsagePixelFormatView | MTLTextureUsageShaderWrite;
-    } else if (HasStencilFormat(format) || texture_type == TextureType::CubeMap) {
+    } else if ((HasStencilFormat(format) && stencil_view_enabled) ||
+               texture_type == TextureType::CubeMap) {
         usage |= MTLTextureUsagePixelFormatView;
     }
 
