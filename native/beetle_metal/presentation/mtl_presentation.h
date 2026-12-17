@@ -69,12 +69,16 @@ public:
     // Copy last presented image into CPU RGBA8 buffer for screenshots
     int CaptureLastRGBA(uint8_t** outRgba, uint32_t* outW, uint32_t* outH);
 
+    // Physical destination viewport dimensions (max across main & external layers)
+    bool GetTargetViewportSize(float contentAspect, uint32_t& outW, uint32_t& outH) const;
+
 private:
     id<MTLRenderPipelineState> BuildPostPSO(NSString* vertName,
                                             NSString* fragName,
                                             MTLPixelFormat fmt);
     void EnsureSmaaLuts();
-    void EnsureIntermediateTargets(uint32_t w, uint32_t h, MTLPixelFormat fmt, bool needSmaa, bool needBloom);
+    void EnsureIntermediateTargets(uint32_t w, uint32_t h, MTLPixelFormat fmt,
+                                   bool needSmaa, bool needBloom, bool needShaderWrite);
     void EnsureMetalFXSpatial(uint32_t inW, uint32_t inH, uint32_t outW, uint32_t outH, MTLPixelFormat fmt);
     void ConfigureLayerPixelFormat(CAMetalLayer* layer, bool wantHdr);
     void ComputeViewportRect(uint32_t drawW, uint32_t drawH, float contentAspect, float outRect[4]) const;
@@ -116,6 +120,8 @@ private:
     id<MTLTexture> lastPresentedTex_ = nil;
     float lastPresentedUvRect_[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
     float lastActiveSubRect_[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
+    float lastInputUvRect_[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
+    float lastInputActiveSubRect_[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
     id<MTLTexture> lastInputSourceTex_ = nil;
     uint32_t lastDrawW_ = 0;
     uint32_t lastDrawH_ = 0;
@@ -130,6 +136,7 @@ private:
     uint32_t cachedW_ = 0;
     uint32_t cachedH_ = 0;
     MTLPixelFormat cachedFmt_ = MTLPixelFormatInvalid;
+    bool cachedShaderWrite_ = false;
 
     // MetalFX Spatial Scaler (iOS 16+) — stored as id to stay clean across SDK headers
     id metalfxSpatial_ = nil;
