@@ -1,37 +1,37 @@
 {
   "status": "verified",
-  "source": "c91152542a5faf1347e5214305b4b906875a7a30",
-  "run": 49927252098,
-  "job": 153881219045,
+  "source": "78831388020c801dec13f6d1f130310b140d646c",
+  "run": 49956669487,
+  "job": 153981457467,
   "attempt": 1,
   "workflow": ".github/workflows/melonx-core.yml",
-  "artifact": 17060320975,
-  "name": "MeloNX-engine-c91152542a5faf1347e5214305b4b906875a7a30",
-  "bytes": 105185733,
-  "sha256": "da84da1d18f8853abcb87a5b1a760d1b4b430244b611c13e2196498b1f56b8d4",
-  "expiresAt": "2027-03-16T23:02:37Z",
+  "artifact": 17071823685,
+  "name": "MeloNX-engine-78831388020c801dec13f6d1f130310b140d646c",
+  "bytes": 105187974,
+  "sha256": "6e594a253c24a8f5702b2c224a430d4e35fa3da5f20eff9fccc040254db0b426",
+  "expiresAt": "2027-03-17T02:08:13Z",
   "binaries": {
     "ios-arm64": {
-      "sha256": "c699e06a386e68538cb3a030041c5c5bd5a5856b7b5538a20c923f495e7dffa5",
+      "sha256": "46be7d9cc15d26b20d96dca9f0c0f921747078d24561526a178effabf774210f",
       "bytes": 42628544
     },
     "iossimulator-arm64": {
-      "sha256": "6b247b36ede79c00b5c87db7c3edc0e9864ab5a8287fe22883a75d84bd1905f6",
+      "sha256": "aa3d0e0c62d1c4c251c1fdd59d75db70c3618d7028eb0cbbf102384309d218d6",
       "bytes": 42961368
     }
   },
   "identities": {
-    "ios-arm64": "51bc88f3a389657bdb7999dc6018fa85b1421c41bf957438561cab1991c924d3",
-    "iossimulator-arm64": "4cb2a5cac079d00996597c5c5f02024aab565a2f89656fe375a3dacda1d04c06"
+    "ios-arm64": "60faa9a67f226cccd55e0d9ded8461fee0d3f948d5d81da271fad27852cf8cb3",
+    "iossimulator-arm64": "067b321577d1845e5e07e748b184fad4089017f52eb6e21afc9fc146a2674194"
   },
-  "contractSha256": "1a2c962a05c67b580669ff65e39838f0f7ca55bdfefc5bbf32471e03e1de3ed9",
-  "resultSha256": "03f6f6354e24e977b61d0302f618f26014271817517f5ebc9d4b0a94833c8c40",
-  "packagedFingerprint": "7142fa6a9181a6296694a96018f3cddafb1f48bc0862eed077c3969fd6778e4b",
+  "contractSha256": "c9ced5292a83c72baab4d45b9753421fcd498ee7f72aa4d421911c0a6178a18d",
+  "resultSha256": "d92c7dcce89b14e02225f3ba529aaf0945470c1a9e67f5a11e47e3e445569ce1",
+  "packagedFingerprint": "11c4422aaa48abccedb3a63c16c7ff78ecc2dd2f5ed50f7792ebdb2be1929515",
   "replaces": {
-    "source": "07f08763941431e61980e9b2c8df3ae748f1b432",
-    "run": 49914276520,
-    "artifact": 17052703404,
-    "packagedFingerprint": "14a7524b1ba2a0ab41e23d021d3a7405e71883d617e3597f620109dd652ad600",
-    "reason": "11 isolated LiveDebug V3 trials (Segment 38 IPA 940, 0100F7E00C70E000, metal_native) across 9 axes: metal_views (07f087639 O(1) TBO DeleteBuffer reverse index + d219e2ee1 split TBO epoch, sparse dirty runs & O(1) bindless use-skip), gpu (9feaa5466 occlusion query slot fold + supportsDepthClipControl=false clip fix), memory (0a82a4cb6 TBO storage cache cap/trim + RHI mem telemetry + e6375826f bindless dead texture scrub & retired heap reclaim), pacing (f47357255/31f55ed6c compute stage binding cache + dirty mask), gc (6c1e8f72b raw SPIR-V SSD spill + ArrayPool rent), pipeline (3a56fb16c compute demand escalation + AOT yield), cpu (80b2a39c1 lockless FromHandle fast-path + conditional MarkExternalUpload), gpu_sync (047912ac8 in-pass strict sync pacing + skip empty sync CB), metal_preload (ad4e921ac resource-tagged targeted pendingPreloadCmd flush). Checked: melonx_metal_rhi_contract_test (88 C-ABI, MoltenVK default & fallback intact), melonx_adapter_control_order_test (241), melonx_dma_core_contract_test (609), official guard, MeloNX Metal RHI checks (run 49927252385, macOS Apple GPU probe PASS + iOS/sim arm64 archives + .NET 10), MeloNX embedded engine (run 49927252098, 15m29s, NativeAOT ios-arm64/iossimulator-arm64 + ABI + 2 ARM64 simulator sessions). Not delivered in an IPA and not measured on physical iPhone."
+    "source": "c91152542a5faf1347e5214305b4b906875a7a30",
+    "run": 49927252098,
+    "artifact": 17060320975,
+    "packagedFingerprint": "7142fa6a9181a6296694a96018f3cddafb1f48bc0862eed077c3969fd6778e4b",
+    "reason": "5 isolated LiveDebug V3 trials + RHI summary telemetry (Segment 39 IPA 941, 0100F7E00C70E000, metal_native) across 4 axes: memory (6be5df15d MetalFX spatial scaler +1 ARC leak fix via CFBridgingRelease & active trim guard; 6d42cbac1 monotonic wall-clock PreFrame trim & cold shader eviction cadence), gpu (8d15bfb39 propagate encoderActive on TBO sync in BindStageResources, DispatchCompute retry & draw-path fallback flush recovery fixing 91-93% dropped 3D draws), gpu_sync (1ab46ef89 in-flight residency commit guard, TBO fallback pool residency lifecycle, bindless trackedResources scrub & ring recycle clear), pipeline (93b6191a5 deduplicate ArchiveOnlyFastLookup probes while pending/missed), plus telemetry commit 8896d02ad (dropDraw/mfxLive/tboFb/defRet/defRes/rset in MetalMemSummary). Checked: melonx_metal_rhi_contract_test (88 C-ABI, MoltenVK default & fallback intact), melonx_adapter_control_order_test (241), melonx_dma_core_contract_test (609), official guard, MeloNX Metal RHI checks (run 49956669558, 5m30s, macOS Apple GPU probe PASS + iOS/sim arm64 archives + .NET 10), MeloNX embedded engine (run 49956669487, 16m38s, NativeAOT ios-arm64/iossimulator-arm64 + ABI + 2 ARM64 simulator sessions). Not delivered in an IPA and not measured on physical iPhone."
   }
 }
