@@ -341,6 +341,10 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         self.assertIn('kSmallPoolKillThreshold = 3600', patch_src)
         self.assertIn('kInitialTexUpload = 4 * 1024 * 1024', patch_src)
         self.assertIn('kRemovalCommitCadence = 360u', modern)
+        self.assertIn('Metal4RecordDrawCalls', modern)
+        self.assertIn('RefreshMetal4HotCache', patch_src)
+        self.assertIn('CacheMetal4RenderEncoderImps', patch_src)
+        self.assertIn('m_render_used_mru', patch_src)
         # 5) Segment 26 EFB slot associativity + deferred clear learning + SubRect shrink hold + PerfQuery depth tracking.
         self.assertIn('m_efb_slot_sr_hold', patch_src)
         self.assertIn('bool is_clear = false', patch_src)

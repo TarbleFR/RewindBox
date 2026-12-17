@@ -3,6 +3,7 @@
 #include <cmath>
 #include "VideoCommon/PerformanceMetrics.h"
 
+#pragma GCC visibility push(default)
 extern "C" void neostation_dolphin_present_metrics_snapshot(double* presented_fps,
                                                             double* interpolated_fps,
                                                             bool* metalfx_upscaling,
@@ -16,6 +17,7 @@ extern "C" void neostation_dolphin_metal4_xray_snapshot(
     uint64_t* depth_free_passes, uint64_t* subrect_passes, uint64_t* subrect_saved_bps,
     uint64_t* clear_passes, uint64_t* self_heal_splits, uint64_t* next_drawable_us,
     uint64_t* next_drawable_calls, uint64_t* last_gpu_us);
+#pragma GCC visibility pop
 
 namespace
 {
@@ -88,7 +90,8 @@ id DOLPerformanceNumber(double value)
 }
 }
 
-extern "C" void neostation_dolphin_record_render_size(uint32_t width, uint32_t height)
+extern "C" __attribute__((visibility("default")))
+void neostation_dolphin_record_render_size(uint32_t width, uint32_t height)
 {
   g_performance_render_size.store((uint64_t{width} << 32) | height,
                                   std::memory_order_relaxed);

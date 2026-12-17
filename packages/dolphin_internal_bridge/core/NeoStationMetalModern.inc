@@ -105,6 +105,7 @@ MRCOwned<id> Metal4CreateRenderEncoderDirect(id cb4, id d4, id<MTLBuffer> visibi
 void Metal4RecordComputePass();
 void Metal4RecordBarrier();
 void Metal4RecordDrawCall();
+void Metal4RecordDrawCalls(u32 count);
 void Metal4RecordPassTraits(bool depth_free, bool is_clear, u32 rt_w, u32 rt_h, u32 fb_w,
                             u32 fb_h);
 void Metal4RecordSelfHealSplit();
@@ -396,6 +397,7 @@ private:
 
 #endif  // __OBJC__
 
+#pragma GCC visibility push(default)
 extern "C" {
 void neostation_dolphin_record_present_metrics(bool interpolated, bool metalfx_upscaling,
                                                bool frame_gen_active);
@@ -405,6 +407,7 @@ void neostation_dolphin_present_metrics_snapshot(double* presented_fps, double* 
 void neostation_dolphin_metal_set_backgrounded(int32_t backgrounded);
 bool neostation_dolphin_is_metal4_active(void);
 }
+#pragma GCC visibility pop
 
 #endif  // NEOSTATION_METAL_MODERN_H
 
@@ -829,7 +832,8 @@ kernel void dol_fg_upsample_mv(
 )MSL";
 }  // namespace
 
-extern "C" void neostation_dolphin_record_present_metrics(bool interpolated,
+extern "C" __attribute__((visibility("default")))
+void neostation_dolphin_record_present_metrics(bool interpolated,
                                                           bool metalfx_upscaling,
                                                           bool frame_gen_active)
 {
@@ -860,7 +864,8 @@ extern "C" void neostation_dolphin_record_present_metrics(bool interpolated,
   }
 }
 
-extern "C" void neostation_dolphin_reset_present_metrics(void)
+extern "C" __attribute__((visibility("default")))
+void neostation_dolphin_reset_present_metrics(void)
 {
   auto& state = GetPresentMetrics();
   std::lock_guard<std::mutex> lock(state.mtx);
@@ -873,7 +878,8 @@ extern "C" void neostation_dolphin_reset_present_metrics(void)
   state.frame_gen_active.store(false, std::memory_order_relaxed);
 }
 
-extern "C" void neostation_dolphin_present_metrics_snapshot(double* presented_fps,
+extern "C" __attribute__((visibility("default")))
+void neostation_dolphin_present_metrics_snapshot(double* presented_fps,
                                                             double* interpolated_fps,
                                                             bool* metalfx_upscaling,
                                                             bool* frame_gen_active)
@@ -1106,12 +1112,14 @@ void DrainDeferredResidencyRemovalsLocked(Metal4ContextState& ctx, u64 done_tick
 }
 }  // namespace
 
-extern "C" bool neostation_dolphin_is_metal4_active(void)
+extern "C" __attribute__((visibility("default")))
+bool neostation_dolphin_is_metal4_active(void)
 {
   return GetMetal4().active.load(std::memory_order_acquire);
 }
 
-extern "C" void neostation_dolphin_metal4_stats_snapshot(
+extern "C" __attribute__((visibility("default")))
+void neostation_dolphin_metal4_stats_snapshot(
     uint64_t* render_passes, uint64_t* compute_passes, uint64_t* commits,
     uint64_t* barriers, uint64_t* slot_waits, uint64_t* residency_commits,
     uint64_t* draw_calls)
@@ -1127,7 +1135,8 @@ extern "C" void neostation_dolphin_metal4_stats_snapshot(
   if (draw_calls) *draw_calls = ctx.stats_draw_calls.load(std::memory_order_relaxed);
 }
 
-extern "C" void neostation_dolphin_metal4_xray_snapshot(
+extern "C" __attribute__((visibility("default")))
+void neostation_dolphin_metal4_xray_snapshot(
     uint64_t* depth_free_passes, uint64_t* subrect_passes, uint64_t* subrect_saved_bps,
     uint64_t* clear_passes, uint64_t* self_heal_splits, uint64_t* next_drawable_us,
     uint64_t* next_drawable_calls, uint64_t* last_gpu_us)
@@ -1164,6 +1173,12 @@ void Metal::Metal4RecordBarrier()
 void Metal::Metal4RecordDrawCall()
 {
   GetMetal4().stats_draw_calls.fetch_add(1, std::memory_order_relaxed);
+}
+
+void Metal::Metal4RecordDrawCalls(u32 count)
+{
+  if (count != 0)
+    GetMetal4().stats_draw_calls.fetch_add(count, std::memory_order_relaxed);
 }
 
 void Metal::Metal4RecordPassTraits(bool depth_free, bool is_clear, u32 rt_w, u32 rt_h, u32 fb_w,
@@ -2379,7 +2394,8 @@ u64 Metal::Metal4CommitBatch(
   return 0;
 }
 
-extern "C" void neostation_dolphin_metal_set_backgrounded(int32_t backgrounded)
+extern "C" __attribute__((visibility("default")))
+void neostation_dolphin_metal_set_backgrounded(int32_t backgrounded)
 {
   Metal::SetBackgrounded(backgrounded != 0);
 }
