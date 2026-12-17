@@ -1049,7 +1049,8 @@ public:
                                id<MTLTexture> stagingDst,
                                id<MTLTexture> srcTex,
                                const void* uniformData,
-                               size_t uniformBytes) {
+                               size_t uniformBytes,
+                               bool alreadyTracked = false) {
         if (!pso || !stagingDst || !srcTex || !uniformData || uniformBytes == 0) return false;
 
         if (useMetal4_) {
@@ -1061,7 +1062,9 @@ public:
                 if (!alloc || !cb || !syncUniformBuf_ || !q4_) return false;
                 if (uniformBytes > kSyncUniformBytes) return false;
 
-                TrackAllocation(stagingDst);
+                if (!alreadyTracked) {
+                    TrackAllocation(stagingDst);
+                }
                 std::memcpy(syncUniformBuf_.contents, uniformData, uniformBytes);
                 const uint64_t uAddr = syncUniformBuf_.gpuAddress;
 
@@ -1105,8 +1108,10 @@ public:
                 }
                 dispatch_semaphore_wait(doneSem, DISPATCH_TIME_FOREVER);
 
-                // Safe to remove temporary staging texture from residency set now that GPU completed
-                RemoveRetiredAllocations(@[ stagingDst ]);
+                if (!alreadyTracked) {
+                    // Safe to remove temporary staging texture from residency set now that GPU completed
+                    RemoveRetiredAllocations(@[ stagingDst ]);
+                }
                 return true;
             }
 #endif

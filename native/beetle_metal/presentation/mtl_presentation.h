@@ -14,6 +14,7 @@
 #import <QuartzCore/CAMetalLayer.h>
 
 #include <cstdint>
+#include <mutex>
 #include "BeetleMetalCoreABI.h"
 #include "rhi_metal/mtl4_context.h"
 
@@ -78,7 +79,8 @@ private:
                                             MTLPixelFormat fmt);
     void EnsureSmaaLuts();
     void EnsureIntermediateTargets(uint32_t w, uint32_t h, MTLPixelFormat fmt,
-                                   bool needSmaa, bool needBloom, bool needShaderWrite);
+                                   bool needSmaa, bool needBloom, bool needShaderWrite,
+                                   bool needPong);
     void EnsureMetalFXSpatial(uint32_t inW, uint32_t inH, uint32_t outW, uint32_t outH, MTLPixelFormat fmt);
     void ConfigureLayerPixelFormat(CAMetalLayer* layer, bool wantHdr);
     void ComputeViewportRect(uint32_t drawW, uint32_t drawH, float contentAspect, float outRect[4]) const;
@@ -103,6 +105,7 @@ private:
     void* slangUserData_ = nullptr;
 
     // Post-processing PSOs (cached for both RGBA8Unorm and RGBA16Float)
+    std::mutex psoCacheMutex_;
     NSMutableDictionary<NSString*, id<MTLRenderPipelineState>>* psoCache_ = nil;
     id<MTLComputePipelineState> frameDiffComp_ = nil;
 
@@ -129,8 +132,13 @@ private:
     uint64_t lastPresentedConfigGen_ = 0;
     bool lastPresentedBlank_ = true;
     bool lastPresentedAdaptive_ = false;
+    bool lastPresentedSmaaFused_ = false;
     uint32_t consecutiveDupSkips_ = 0;
     uint32_t workTargetIdleFrames_ = 0;
+    std::mutex captureMutex_;
+    id<MTLTexture> captureStagingTex_ = nil;
+    uint32_t captureStagingW_ = 0;
+    uint32_t captureStagingH_ = 0;
     id<MTLTexture> prevNativeTex_ = nil;
     id<MTLBuffer>  sadScratchBuf_ = nil;
     uint32_t cachedW_ = 0;

@@ -171,6 +171,16 @@ void MetalPresenter::ConfigureLayerPixelFormat(CAMetalLayer* layer, bool wantHdr
 }
 
 void MetalPresenter::EvictTransientTargets() {
+    {
+        std::lock_guard<std::mutex> capLk(captureMutex_);
+        if (rt_ && captureStagingTex_) {
+            rt_->RetireAllocation(captureStagingTex_);
+        }
+        captureStagingTex_ = nil;
+        captureStagingW_ = 0;
+        captureStagingH_ = 0;
+        lastPresentedTex_ = nil;
+    }
     if (rt_) {
         if (pingTex_) rt_->RetireAllocation(pingTex_);
         if (pongTex_) rt_->RetireAllocation(pongTex_);
@@ -187,8 +197,8 @@ void MetalPresenter::EvictTransientTargets() {
     smaaWeightTex_ = nil;
     bloomA_ = nil;
     bloomB_ = nil;
-    lastPresentedTex_ = nil;
     lastInputSourceTex_ = nil;
+    lastPresentedSmaaFused_ = false;
     prevNativeTex_ = nil;
     metalfxSpatial_ = nil;
     vtProcessor_ = nil;
@@ -207,8 +217,11 @@ id<MTLRenderPipelineState> MetalPresenter::BuildPostPSO(NSString* vertName,
                                                         NSString* fragName,
                                                         MTLPixelFormat fmt) {
     NSString* key = [NSString stringWithFormat:@"%@|%@|%lu", vertName, fragName, (unsigned long)fmt];
-    id<MTLRenderPipelineState> cached = psoCache_[key];
-    if (cached) return cached;
+    {
+        std::lock_guard<std::mutex> lk(psoCacheMutex_);
+        id<MTLRenderPipelineState> cached = psoCache_[key];
+        if (cached) return cached;
+    }
 
     id<MTLFunction> vf = [library_ newFunctionWithName:vertName];
     id<MTLFunction> ff = [library_ newFunctionWithName:fragName];
@@ -229,6 +242,7 @@ id<MTLRenderPipelineState> MetalPresenter::BuildPostPSO(NSString* vertName,
             NSError* archErr = nil;
             [archive_ addRenderPipelineFunctionsWithDescriptor:desc error:&archErr];
         }
+        std::lock_guard<std::mutex> lk(psoCacheMutex_);
         psoCache_[key] = pso;
     }
     return pso;
@@ -266,12 +280,19 @@ void MetalPresenter::EnsureSmaaLuts() {
 }
 
 void MetalPresenter::EnsureIntermediateTargets(uint32_t w, uint32_t h, MTLPixelFormat fmt,
-                                               bool needSmaa, bool needBloom, bool needShaderWrite) {
+                                               bool needSmaa, bool needBloom, bool needShaderWrite,
+                                               bool needPong) {
     // Omit MTLTextureUsageShaderWrite when MetalFX/Slang compute writes are inactive
     // so Apple Silicon GPUs enable Lossless Color Compression (LCC) on ping/pong targets.
     const MTLTextureUsage rw = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead |
                                (needShaderWrite ? MTLTextureUsageShaderWrite : 0);
     if (cachedW_ != w || cachedH_ != h || cachedFmt_ != fmt || cachedShaderWrite_ != needShaderWrite) {
+        {
+            std::lock_guard<std::mutex> capLk(captureMutex_);
+            if (lastPresentedTex_ == pingTex_ || lastPresentedTex_ == pongTex_) {
+                lastPresentedTex_ = nil;
+            }
+        }
         if (rt_) {
             if (pingTex_) rt_->RetireAllocation(pingTex_);
             if (pongTex_) rt_->RetireAllocation(pongTex_);
@@ -282,7 +303,7 @@ void MetalPresenter::EnsureIntermediateTargets(uint32_t w, uint32_t h, MTLPixelF
             if (prevNativeTex_) rt_->RetireAllocation(prevNativeTex_);
         }
         pingTex_ = CreateTargetTex(rt_, device_, w, h, fmt, rw);
-        pongTex_ = CreateTargetTex(rt_, device_, w, h, fmt, rw);
+        pongTex_ = needPong ? CreateTargetTex(rt_, device_, w, h, fmt, rw) : nil;
         smaaEdgeTex_ = nil;
         smaaWeightTex_ = nil;
         bloomA_ = nil;
@@ -293,6 +314,17 @@ void MetalPresenter::EnsureIntermediateTargets(uint32_t w, uint32_t h, MTLPixelF
         cachedH_ = h;
         cachedFmt_ = fmt;
         cachedShaderWrite_ = needShaderWrite;
+    } else if (needPong && !pongTex_) {
+        pongTex_ = CreateTargetTex(rt_, device_, w, h, fmt, rw);
+    } else if (!needPong && pongTex_) {
+        {
+            std::lock_guard<std::mutex> capLk(captureMutex_);
+            if (lastPresentedTex_ == pongTex_) {
+                lastPresentedTex_ = nil;
+            }
+        }
+        if (rt_) rt_->RetireAllocation(pongTex_);
+        pongTex_ = nil;
     }
     if (needSmaa && (!smaaEdgeTex_ || !smaaWeightTex_)) {
         EnsureSmaaLuts();
@@ -580,14 +612,24 @@ void MetalPresenter::Present(const PresentFrameInput& input,
     const bool needWorkTargets = wantMetalFx || wantFsr1 || wantSmaa || wantOtherPost ||
                                  wantBloom || (slangHook_ != nullptr) ||
                                  (cfg_.frame_interp_mode != NEO_PS1_FI_OFF);
+    const bool fuseSmaaIntoPresent = wantSmaa && !wantBloom && (slangHook_ == nullptr) &&
+                                     (cfg_.frame_interp_mode == NEO_PS1_FI_OFF);
+    const bool needPong = (wantFsr1 && cfg_.sharpness > 0.01f) || wantOtherPost ||
+                          (slangHook_ != nullptr) || (wantSmaa && !fuseSmaaIntoPresent);
     const bool needShaderWrite = wantMetalFx || (slangHook_ != nullptr);
     if (needWorkTargets) {
         workTargetIdleFrames_ = 0;
-        EnsureIntermediateTargets(workW, workH, workFmt, wantSmaa, wantBloom, needShaderWrite);
+        EnsureIntermediateTargets(workW, workH, workFmt, wantSmaa, wantBloom, needShaderWrite, needPong);
     } else if (pingTex_ || pongTex_ || smaaEdgeTex_ || bloomA_) {
         // Reclaim ~100-175 MiB of unused SMAA/post-filter targets within 4 frames (~80 ms)
         // instead of holding them for 120 frames after disabling post-processing.
         if (++workTargetIdleFrames_ > 4u) {
+            {
+                std::lock_guard<std::mutex> capLk(captureMutex_);
+                if (lastPresentedTex_ == pingTex_ || lastPresentedTex_ == pongTex_) {
+                    lastPresentedTex_ = nil;
+                }
+            }
             if (pingTex_) rt_->RetireAllocation(pingTex_);
             if (pongTex_) rt_->RetireAllocation(pongTex_);
             if (smaaEdgeTex_) rt_->RetireAllocation(smaaEdgeTex_);
@@ -604,6 +646,7 @@ void MetalPresenter::Present(const PresentFrameInput& input,
             cachedFmt_ = MTLPixelFormatInvalid;
             cachedShaderWrite_ = false;
             hasPrevFrame_ = false;
+            lastPresentedSmaaFused_ = false;
             workTargetIdleFrames_ = 0;
         }
     }
@@ -642,7 +685,25 @@ void MetalPresenter::Present(const PresentFrameInput& input,
     }
     u.smaa_params = { std::clamp(cfg_.smaa_edge_threshold, 0.03f, 0.30f), smaaSteps, smaaSteps * 0.5f, 25.0f };
 
+    // Static keepalive refresh fast path: when an unchanged frame reaches the 5 Hz keepalive tick,
+    // reuse the already-computed intermediate target & SMAA weights instead of re-running
+    // Step 0 + SMAA Edge + SMAA Weight (~8.8 ms -> ~1.0 ms GPU on BIOS/menus/pause screens).
+    const bool reuseCachedPost =
+        input.isDuplicateFrame && !lastPresentedBlank_ && lastPresentedTex_ != nil &&
+        lastInputSourceTex_ == input.sourceTexture &&
+        lastDrawW_ == drawW && lastDrawH_ == drawH &&
+        lastPresentedConfigGen_ == configGen_ &&
+        lastPresentedAdaptive_ == input.directAdaptiveSmoothing &&
+        std::memcmp(lastInputUvRect_, input.srcUvRect, sizeof(lastInputUvRect_)) == 0 &&
+        std::memcmp(lastInputActiveSubRect_, input.activeDisplaySubRect, sizeof(lastInputActiveSubRect_)) == 0 &&
+        (!lastPresentedSmaaFused_ || smaaWeightTex_ != nil) &&
+        (!wantBloom || bloomA_ != nil) &&
+        (cfg_.frame_interp_mode == NEO_PS1_FI_OFF) &&
+        (slangHook_ == nullptr);
+
     id<MTLTexture> cur = input.sourceTexture;
+    id<MTLTexture> bloomSrc = cur;
+    bool smaaFusedInPresent = false;
     bool usePingNext = true;
     auto nextDst = [&]() -> id<MTLTexture> {
         id<MTLTexture> dst = usePingNext ? pingTex_ : pongTex_;
@@ -650,189 +711,201 @@ void MetalPresenter::Present(const PresentFrameInput& input,
         return dst;
     };
 
-    // Step 0: Neutral 4-tap rotated-grid supersampled resolve directly from true hi-res surface
-    // into viewport-sized LCC pingTex_ before running SMAA / CAS / FXAA / Anime4K / CRT / Bloom / Slang.
-    const bool fullSrcUv =
-        (std::fabs(input.srcUvRect[0]) < 1e-5f && std::fabs(input.srcUvRect[1]) < 1e-5f &&
-         std::fabs(input.srcUvRect[2] - 1.0f) < 1e-5f && std::fabs(input.srcUvRect[3] - 1.0f) < 1e-5f);
-    const bool fullActiveSubRect =
-        (std::fabs(input.activeDisplaySubRect[0]) < 1e-5f && std::fabs(input.activeDisplaySubRect[1]) < 1e-5f &&
-         std::fabs(input.activeDisplaySubRect[2] - 1.0f) < 1e-5f && std::fabs(input.activeDisplaySubRect[3] - 1.0f) < 1e-5f);
-    const bool needPreResolve =
-        needWorkTargets && !wantMetalFx && !wantFsr1 &&
-        (cur.width != workW || cur.height != workH ||
-         !fullSrcUv || !fullActiveSubRect ||
-         cur.pixelFormat == MTLPixelFormatA1BGR5Unorm ||
-         (input.directAdaptiveSmoothing && float(cur.width) * input.srcUvRect[2] >= 640.0f));
-    if (needPreResolve) {
-        id<MTLRenderPipelineState> resPso =
-            BuildPostPSO(@"psx_present_vert", @"psx_present_grade_frag", workFmt);
-        id<MTLTexture> resDst = nextDst();
-        if (resPso && resDst) {
-            PSXPostUniforms ru{};
-            ru.src_size = { float(cur.width), float(cur.height),
-                            1.0f / std::max(float(cur.width), 1.0f),
-                            1.0f / std::max(float(cur.height), 1.0f) };
-            const float dstRegionW = std::max(1.0f, float(workW) * input.activeDisplaySubRect[2]);
-            const float dstRegionH = std::max(1.0f, float(workH) * input.activeDisplaySubRect[3]);
-            ru.dst_size = { dstRegionW, dstRegionH, 1.0f / dstRegionW, 1.0f / dstRegionH };
-            ru.viewport_rect = { input.activeDisplaySubRect[0], input.activeDisplaySubRect[1],
-                                 input.activeDisplaySubRect[2], input.activeDisplaySubRect[3] };
-            ru.src_uv_rect = { input.srcUvRect[0], input.srcUvRect[1],
-                               input.srcUvRect[2], input.srcUvRect[3] };
-            ru.adaptive_params = { input.psxTexelStep[0], input.psxTexelStep[1], 0.0f, 0.0f };
-            ru.grade_a = { 0.0f, 0.0f, 1.0f, 1.0f };
-            ru.grade_b = { 1.0f, 0.0f, 0.0f, 0.0f };
-            ru.grade_c = { 0.0f, 0.0f, 0.0f, 0.75f };
-            ru.grade_d = { 0.0f, 1.5f, 1.0f, 1.0f };
-            uint32_t resolveFlagsY = 0u;
-            const float srcRegionW = float(cur.width) * input.srcUvRect[2];
-            const float srcRegionH = float(cur.height) * input.srcUvRect[3];
-            if (input.directAdaptiveSmoothing && srcRegionW >= 640.0f) {
-                resolveFlagsY |= (1u << 3);
-            }
-            if (srcRegionW > dstRegionW * 1.75f || srcRegionH > dstRegionH * 1.75f) {
-                resolveFlagsY |= (1u << 4);
-            }
-            ru.flags = { 0u, resolveFlagsY, input.frameIndex, 0u };
-            rt_->EncodeFullscreenPass(
-                resPso, resDst,
-                fullActiveSubRect ? MTLLoadActionDontCare : MTLLoadActionClear,
-                MTLClearColorMake(0.0, 0.0, 0.0, 1.0),
-                cur, cur, nil, &ru, sizeof(ru), true,
-                MTLPrimitiveTypeTriangleStrip, 4u, false);
-            cur = resDst;
-            u.src_size = { float(workW), float(workH),
-                           1.0f / std::max(float(workW), 1.0f),
-                           1.0f / std::max(float(workH), 1.0f) };
-            u.src_uv_rect = { 0.0f, 0.0f, 1.0f, 1.0f };
-        }
-    }
-
-    // Pass A: MetalFX Spatial Upscaling (MTL4FXSpatialScaler on Metal 4 / MTLFX on Metal 3) OR AMD FSR 1 EASU+RCAS
-    if (wantMetalFx) {
-        EnsureMetalFXSpatial(input.srcWidth, input.srcHeight, workW, workH, workFmt);
-        if (metalfxSpatial_) {
-            id<MTLTexture> dst = nextDst();
-            if (rt_->EncodeMetalFXSpatial(metalfxSpatial_, cur, dst)) {
-                cur = dst;
-                outStats.metalfxSpatialActive = true;
-                u.src_size = u.dst_size;
-            }
-        }
-    } else if (wantFsr1) {
-        id<MTLRenderPipelineState> easuPso = BuildPostPSO(@"psx_quad_vert", @"psx_fsr1_easu_frag", workFmt);
-        id<MTLTexture> easuDst = nextDst();
-        EncodeFullscreenPass(rt_, easuPso, easuDst, cur, nil, nil, u);
-        cur = easuDst;
-        u.src_size = u.dst_size;
-
-        if (cfg_.sharpness > 0.01f) {
-            id<MTLRenderPipelineState> rcasPso = BuildPostPSO(@"psx_quad_vert", @"psx_rcas_cas_frag", workFmt);
-            id<MTLTexture> rcasDst = nextDst();
-            EncodeFullscreenPass(rt_, rcasPso, rcasDst, cur, nil, nil, u);
-            cur = rcasDst;
-        }
-    }
-
-    // Pass B: Standalone Post Filter (CAS / FXAA / Anime4K / CRT)
-    if (wantOtherPost) {
-        NSString* frag = @"psx_rcas_cas_frag";
-        if (cfg_.post_filter == NEO_PS1_POST_FXAA)    frag = @"psx_fxaa_frag";
-        if (cfg_.post_filter == NEO_PS1_POST_ANIME4K) frag = @"psx_anime4k_frag";
-        if (cfg_.post_filter == NEO_PS1_POST_CRT)     frag = @"psx_crt_frag";
-        id<MTLRenderPipelineState> pso = BuildPostPSO(@"psx_quad_vert", frag, workFmt);
-        id<MTLTexture> dst = nextDst();
-        EncodeFullscreenPass(rt_, pso, dst, cur, nil, nil, u);
-        cur = dst;
-    }
-
-    // Pass C: 3-Pass SMAA (MIT AreaTex + SearchTex)
-    if (wantSmaa && smaaEdgeTex_ && smaaWeightTex_ && smaaAreaTex_ && smaaSearchTex_) {
-        id<MTLRenderPipelineState> edgePso   = BuildPostPSO(@"psx_quad_vert", @"psx_smaa_edge_frag", MTLPixelFormatRG8Unorm);
-        id<MTLRenderPipelineState> weightPso = BuildPostPSO(@"psx_quad_vert", @"psx_smaa_weight_frag", MTLPixelFormatRGBA8Unorm);
-        id<MTLRenderPipelineState> blendPso  = BuildPostPSO(@"psx_quad_vert", @"psx_smaa_blend_frag", workFmt);
-        EncodeFullscreenPass(rt_, edgePso, smaaEdgeTex_, cur, nil, nil, u);
-        EncodeFullscreenPass(rt_, weightPso, smaaWeightTex_, smaaEdgeTex_, smaaAreaTex_, smaaSearchTex_, u);
-        id<MTLTexture> smaaDst = nextDst();
-        EncodeFullscreenPass(rt_, blendPso, smaaDst, cur, smaaWeightTex_, nil, u);
-        cur = smaaDst;
-    }
-
-    // Pass D: Optional RewindBox NeoSlangRenderer hook (cross-queue MTLSharedEvent bridged on Metal 4)
-    if (slangHook_) {
-        id<MTLTexture> slangDst = nextDst();
-        if (rt_->RunSlangBridgePass(slangHook_, slangUserData_, cur, slangDst, input.frameIndex)) {
-            cur = slangDst;
-        }
-    }
-
-    // Pass E: Optional Separable Bloom
-    id<MTLTexture> bloomSrc = cur;
-    if (wantBloom && bloomA_ && bloomB_) {
-        id<MTLRenderPipelineState> extPso  = BuildPostPSO(@"psx_quad_vert", @"psx_bloom_extract_frag", workFmt);
-        id<MTLRenderPipelineState> blurPso = BuildPostPSO(@"psx_quad_vert", @"psx_bloom_blur_frag", workFmt);
-        EncodeFullscreenPass(rt_, extPso, bloomA_, cur, nil, nil, u);
-
-        PSXPostUniforms bu = u;
-        bu.src_size = { float(bloomA_.width), float(bloomA_.height),
-                        1.0f / float(bloomA_.width), 1.0f / float(bloomA_.height) };
-        bu.flags.x = 0u; // Horizontal blur
-        EncodeFullscreenPass(rt_, blurPso, bloomB_, bloomA_, nil, nil, bu);
-        bu.flags.x = 1u; // Vertical blur
-        EncodeFullscreenPass(rt_, blurPso, bloomA_, bloomB_, nil, nil, bu);
-        bloomSrc = bloomA_;
-    }
-
-    // Pass F: Scene-cut / duplicate SAD metric & optional Frame Interpolation gate
-    if (cfg_.frame_interp_mode != NEO_PS1_FI_OFF && frameDiffComp_ && sadScratchBuf_) {
-        lastSadValue_ = *reinterpret_cast<uint32_t*>(sadScratchBuf_.contents);
-        TryEmitInterpolatedFrame(prevNativeTex_, cur, input, lastGpuMs, outStats);
-
-        if (!prevNativeTex_ || prevNativeTex_.width != cur.width || prevNativeTex_.height != cur.height) {
-            if (prevNativeTex_) rt_->RetireAllocation(prevNativeTex_);
-            prevNativeTex_ = CreateTargetTex(rt_, device_, (uint32_t)cur.width, (uint32_t)cur.height,
-                                             cur.pixelFormat, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite);
-        }
-        if (hasPrevFrame_ && prevNativeTex_) {
-            *reinterpret_cast<uint32_t*>(sadScratchBuf_.contents) = 0u;
-            rt_->EncodeComputeDispatch(frameDiffComp_, cur, prevNativeTex_, nil,
-                                       nullptr, 0u, sadScratchBuf_, 16u, 16u, 8u, 8u);
-        }
-        if (prevNativeTex_) {
-            TexToTexCopyItem ci{};
-            ci.w = (uint32_t)cur.width;
-            ci.h = (uint32_t)cur.height;
-            rt_->EncodeCopyTextureToTexture(cur, prevNativeTex_, &ci, 1u);
-            hasPrevFrame_ = true;
-        }
-    } else {
+    if (reuseCachedPost) {
+        cur = lastPresentedTex_;
+        smaaFusedInPresent = lastPresentedSmaaFused_;
+        bloomSrc = wantBloom ? bloomA_ : cur;
         std::strncpy(outStats.fiStatus, "off", sizeof(outStats.fiStatus) - 1);
+    } else {
+        // Step 0: Lean 4-tap rotated-grid supersampled resolve directly from true hi-res surface
+        // into viewport-sized LCC pingTex_ before running SMAA / CAS / FXAA / Anime4K / CRT / Bloom / Slang.
+        const bool fullSrcUv =
+            (std::fabs(input.srcUvRect[0]) < 1e-5f && std::fabs(input.srcUvRect[1]) < 1e-5f &&
+             std::fabs(input.srcUvRect[2] - 1.0f) < 1e-5f && std::fabs(input.srcUvRect[3] - 1.0f) < 1e-5f);
+        const bool fullActiveSubRect =
+            (std::fabs(input.activeDisplaySubRect[0]) < 1e-5f && std::fabs(input.activeDisplaySubRect[1]) < 1e-5f &&
+             std::fabs(input.activeDisplaySubRect[2] - 1.0f) < 1e-5f && std::fabs(input.activeDisplaySubRect[3] - 1.0f) < 1e-5f);
+        const bool needPreResolve =
+            needWorkTargets && !wantMetalFx && !wantFsr1 &&
+            (cur.width != workW || cur.height != workH ||
+             !fullSrcUv || !fullActiveSubRect ||
+             cur.pixelFormat == MTLPixelFormatA1BGR5Unorm ||
+             (input.directAdaptiveSmoothing && float(cur.width) * input.srcUvRect[2] >= 640.0f));
+        if (needPreResolve) {
+            id<MTLRenderPipelineState> resPso =
+                BuildPostPSO(@"psx_present_vert", @"psx_preresolve_frag", workFmt);
+            id<MTLTexture> resDst = nextDst();
+            if (resPso && resDst) {
+                PSXPostUniforms ru{};
+                ru.src_size = { float(cur.width), float(cur.height),
+                                1.0f / std::max(float(cur.width), 1.0f),
+                                1.0f / std::max(float(cur.height), 1.0f) };
+                const float dstRegionW = std::max(1.0f, float(workW) * input.activeDisplaySubRect[2]);
+                const float dstRegionH = std::max(1.0f, float(workH) * input.activeDisplaySubRect[3]);
+                ru.dst_size = { dstRegionW, dstRegionH, 1.0f / dstRegionW, 1.0f / dstRegionH };
+                ru.viewport_rect = { input.activeDisplaySubRect[0], input.activeDisplaySubRect[1],
+                                     input.activeDisplaySubRect[2], input.activeDisplaySubRect[3] };
+                ru.src_uv_rect = { input.srcUvRect[0], input.srcUvRect[1],
+                                   input.srcUvRect[2], input.srcUvRect[3] };
+                ru.adaptive_params = { input.psxTexelStep[0], input.psxTexelStep[1], 0.0f, 0.0f };
+                uint32_t resolveFlagsY = 0u;
+                const float srcRegionW = float(cur.width) * input.srcUvRect[2];
+                const float srcRegionH = float(cur.height) * input.srcUvRect[3];
+                if (input.directAdaptiveSmoothing && srcRegionW >= 640.0f) {
+                    resolveFlagsY |= (1u << 3);
+                }
+                if (srcRegionW > dstRegionW * 1.75f || srcRegionH > dstRegionH * 1.75f) {
+                    resolveFlagsY |= (1u << 4);
+                }
+                ru.flags = { 0u, resolveFlagsY, input.frameIndex, cfg_.hdr_enabled ? 1u : 0u };
+                rt_->EncodeFullscreenPass(
+                    resPso, resDst,
+                    fullActiveSubRect ? MTLLoadActionDontCare : MTLLoadActionClear,
+                    MTLClearColorMake(0.0, 0.0, 0.0, 1.0),
+                    cur, nil, nil, &ru, sizeof(ru), true,
+                    MTLPrimitiveTypeTriangleStrip, 4u, false);
+                cur = resDst;
+                u.src_size = { float(workW), float(workH),
+                               1.0f / std::max(float(workW), 1.0f),
+                               1.0f / std::max(float(workH), 1.0f) };
+                u.src_uv_rect = { 0.0f, 0.0f, 1.0f, 1.0f };
+            }
+        }
+
+        // Pass A: MetalFX Spatial Upscaling (MTL4FXSpatialScaler on Metal 4 / MTLFX on Metal 3) OR AMD FSR 1 EASU+RCAS
+        if (wantMetalFx) {
+            EnsureMetalFXSpatial(input.srcWidth, input.srcHeight, workW, workH, workFmt);
+            if (metalfxSpatial_) {
+                id<MTLTexture> dst = nextDst();
+                if (rt_->EncodeMetalFXSpatial(metalfxSpatial_, cur, dst)) {
+                    cur = dst;
+                    outStats.metalfxSpatialActive = true;
+                    u.src_size = u.dst_size;
+                }
+            }
+        } else if (wantFsr1) {
+            id<MTLRenderPipelineState> easuPso = BuildPostPSO(@"psx_quad_vert", @"psx_fsr1_easu_frag", workFmt);
+            id<MTLTexture> easuDst = nextDst();
+            EncodeFullscreenPass(rt_, easuPso, easuDst, cur, nil, nil, u);
+            cur = easuDst;
+            u.src_size = u.dst_size;
+
+            if (cfg_.sharpness > 0.01f) {
+                id<MTLRenderPipelineState> rcasPso = BuildPostPSO(@"psx_quad_vert", @"psx_rcas_cas_frag", workFmt);
+                id<MTLTexture> rcasDst = nextDst();
+                EncodeFullscreenPass(rt_, rcasPso, rcasDst, cur, nil, nil, u);
+                cur = rcasDst;
+            }
+        }
+
+        // Pass B: Standalone Post Filter (CAS / FXAA / Anime4K / CRT)
+        if (wantOtherPost) {
+            NSString* frag = @"psx_rcas_cas_frag";
+            if (cfg_.post_filter == NEO_PS1_POST_FXAA)    frag = @"psx_fxaa_frag";
+            if (cfg_.post_filter == NEO_PS1_POST_ANIME4K) frag = @"psx_anime4k_frag";
+            if (cfg_.post_filter == NEO_PS1_POST_CRT)     frag = @"psx_crt_frag";
+            id<MTLRenderPipelineState> pso = BuildPostPSO(@"psx_quad_vert", frag, workFmt);
+            id<MTLTexture> dst = nextDst();
+            EncodeFullscreenPass(rt_, pso, dst, cur, nil, nil, u);
+            cur = dst;
+        }
+
+        // Pass C: 3-Pass SMAA (MIT AreaTex + SearchTex); when fuseSmaaIntoPresent is true,
+        // Pass C3 is fused straight into Pass G (eliminates pongTex_ and 1 full 2868x1320 render pass).
+        if (wantSmaa && smaaEdgeTex_ && smaaWeightTex_ && smaaAreaTex_ && smaaSearchTex_) {
+            id<MTLRenderPipelineState> edgePso   = BuildPostPSO(@"psx_quad_vert", @"psx_smaa_edge_frag", MTLPixelFormatRG8Unorm);
+            id<MTLRenderPipelineState> weightPso = BuildPostPSO(@"psx_quad_vert", @"psx_smaa_weight_frag", MTLPixelFormatRGBA8Unorm);
+            EncodeFullscreenPass(rt_, edgePso, smaaEdgeTex_, cur, nil, nil, u);
+            EncodeFullscreenPass(rt_, weightPso, smaaWeightTex_, smaaEdgeTex_, smaaAreaTex_, smaaSearchTex_, u);
+            if (fuseSmaaIntoPresent) {
+                smaaFusedInPresent = true;
+            } else {
+                id<MTLRenderPipelineState> blendPso = BuildPostPSO(@"psx_quad_vert", @"psx_smaa_blend_frag", workFmt);
+                id<MTLTexture> smaaDst = nextDst();
+                EncodeFullscreenPass(rt_, blendPso, smaaDst, cur, smaaWeightTex_, nil, u);
+                cur = smaaDst;
+            }
+        }
+
+        // Pass D: Optional RewindBox NeoSlangRenderer hook (cross-queue MTLSharedEvent bridged on Metal 4)
+        if (slangHook_) {
+            id<MTLTexture> slangDst = nextDst();
+            if (rt_->RunSlangBridgePass(slangHook_, slangUserData_, cur, slangDst, input.frameIndex)) {
+                cur = slangDst;
+            }
+        }
+
+        // Pass E: Optional Separable Bloom
+        bloomSrc = cur;
+        if (wantBloom && bloomA_ && bloomB_) {
+            id<MTLRenderPipelineState> extPso  = BuildPostPSO(@"psx_quad_vert", @"psx_bloom_extract_frag", workFmt);
+            id<MTLRenderPipelineState> blurPso = BuildPostPSO(@"psx_quad_vert", @"psx_bloom_blur_frag", workFmt);
+            EncodeFullscreenPass(rt_, extPso, bloomA_, cur, nil, nil, u);
+
+            PSXPostUniforms bu = u;
+            bu.src_size = { float(bloomA_.width), float(bloomA_.height),
+                            1.0f / float(bloomA_.width), 1.0f / float(bloomA_.height) };
+            bu.flags.x = 0u; // Horizontal blur
+            EncodeFullscreenPass(rt_, blurPso, bloomB_, bloomA_, nil, nil, bu);
+            bu.flags.x = 1u; // Vertical blur
+            EncodeFullscreenPass(rt_, blurPso, bloomA_, bloomB_, nil, nil, bu);
+            bloomSrc = bloomA_;
+        }
+
+        // Pass F: Scene-cut / duplicate SAD metric & optional Frame Interpolation gate
+        if (cfg_.frame_interp_mode != NEO_PS1_FI_OFF && frameDiffComp_ && sadScratchBuf_) {
+            lastSadValue_ = *reinterpret_cast<uint32_t*>(sadScratchBuf_.contents);
+            TryEmitInterpolatedFrame(prevNativeTex_, cur, input, lastGpuMs, outStats);
+
+            if (!prevNativeTex_ || prevNativeTex_.width != cur.width || prevNativeTex_.height != cur.height) {
+                if (prevNativeTex_) rt_->RetireAllocation(prevNativeTex_);
+                prevNativeTex_ = CreateTargetTex(rt_, device_, (uint32_t)cur.width, (uint32_t)cur.height,
+                                                 cur.pixelFormat, MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite);
+            }
+            if (hasPrevFrame_ && prevNativeTex_) {
+                *reinterpret_cast<uint32_t*>(sadScratchBuf_.contents) = 0u;
+                rt_->EncodeComputeDispatch(frameDiffComp_, cur, prevNativeTex_, nil,
+                                           nullptr, 0u, sadScratchBuf_, 16u, 16u, 8u, 8u);
+            }
+            if (prevNativeTex_) {
+                TexToTexCopyItem ci{};
+                ci.w = (uint32_t)cur.width;
+                ci.h = (uint32_t)cur.height;
+                rt_->EncodeCopyTextureToTexture(cur, prevNativeTex_, &ci, 1u);
+                hasPrevFrame_ = true;
+            }
+        } else {
+            std::strncpy(outStats.fiStatus, "off", sizeof(outStats.fiStatus) - 1);
+        }
     }
 
     // Keep reference to last pre-present texture for screenshots & unchanged-frame skip
     const bool usedIntermediate = (cur != input.sourceTexture);
-    lastPresentedTex_ = cur;
+    {
+        std::lock_guard<std::mutex> capLk(captureMutex_);
+        lastPresentedTex_ = cur;
+        if (usedIntermediate) {
+            lastPresentedUvRect_[0] = 0.0f; lastPresentedUvRect_[1] = 0.0f;
+            lastPresentedUvRect_[2] = 1.0f; lastPresentedUvRect_[3] = 1.0f;
+            lastActiveSubRect_[0] = 0.0f; lastActiveSubRect_[1] = 0.0f;
+            lastActiveSubRect_[2] = 1.0f; lastActiveSubRect_[3] = 1.0f;
+        } else {
+            std::memcpy(lastPresentedUvRect_, input.srcUvRect, sizeof(lastPresentedUvRect_));
+            std::memcpy(lastActiveSubRect_, input.activeDisplaySubRect, sizeof(lastActiveSubRect_));
+        }
+    }
     lastInputSourceTex_ = input.sourceTexture;
     lastPresentedBlank_ = false;
     lastDrawW_ = drawW;
     lastDrawH_ = drawH;
     lastPresentedConfigGen_ = configGen_;
     lastPresentedAdaptive_ = input.directAdaptiveSmoothing;
+    lastPresentedSmaaFused_ = smaaFusedInPresent;
     consecutiveDupSkips_ = 0;
     std::memcpy(lastInputUvRect_, input.srcUvRect, sizeof(lastInputUvRect_));
     std::memcpy(lastInputActiveSubRect_, input.activeDisplaySubRect, sizeof(lastInputActiveSubRect_));
-    if (usedIntermediate) {
-        lastPresentedUvRect_[0] = 0.0f; lastPresentedUvRect_[1] = 0.0f;
-        lastPresentedUvRect_[2] = 1.0f; lastPresentedUvRect_[3] = 1.0f;
-        lastActiveSubRect_[0] = 0.0f; lastActiveSubRect_[1] = 0.0f;
-        lastActiveSubRect_[2] = 1.0f; lastActiveSubRect_[3] = 1.0f;
-    } else {
-        std::memcpy(lastPresentedUvRect_, input.srcUvRect, sizeof(lastPresentedUvRect_));
-        std::memcpy(lastActiveSubRect_, input.activeDisplaySubRect, sizeof(lastActiveSubRect_));
-    }
 
-    // Pass G: Final Color Grading + Direct 16x Supersampling + PAL Letterbox + HDR/EDR Present
+    // Pass G: Final Color Grading + Fused SMAA Blend / Direct 16x Supersampling + PAL Letterbox + HDR/EDR Present
     auto presentToLayer = [&](CAMetalLayer* layer, bool countPrimary) {
         if (!layer) return;
         id<CAMetalDrawable> drawable = [layer nextDrawable];
@@ -862,22 +935,32 @@ void MetalPresenter::Present(const PresentFrameInput& input,
         const float dstRegionH = std::max(1.0f, float(dh) * vp[3]);
         pu.dst_size = { dstRegionW, dstRegionH, 1.0f / dstRegionW, 1.0f / dstRegionH };
 
-        const float srcRegionW = float(cur.width) * lastPresentedUvRect_[2];
-        const float srcRegionH = float(cur.height) * lastPresentedUvRect_[3];
-        if (!usedIntermediate && input.directAdaptiveSmoothing && srcRegionW >= 640.0f) {
-            pu.flags.y |= (1u << 3);
-        }
-        if (srcRegionW > dstRegionW * 1.75f || srcRegionH > dstRegionH * 1.75f) {
-            pu.flags.y |= (1u << 4);
+        id<MTLTexture> auxTex = bloomSrc;
+        if (smaaFusedInPresent && smaaWeightTex_) {
+            pu.flags.y |= (1u << 5);
+            auxTex = smaaWeightTex_;
+        } else {
+            const float srcRegionW = float(cur.width) * lastPresentedUvRect_[2];
+            const float srcRegionH = float(cur.height) * lastPresentedUvRect_[3];
+            if (!usedIntermediate && input.directAdaptiveSmoothing && srcRegionW >= 640.0f) {
+                pu.flags.y |= (1u << 3);
+            }
+            if (srcRegionW > dstRegionW * 1.75f || srcRegionH > dstRegionH * 1.75f) {
+                pu.flags.y |= (1u << 4);
+            }
         }
 
         id<MTLRenderPipelineState> presentPso =
             BuildPostPSO(@"psx_present_vert", @"psx_present_grade_frag", drawable.texture.pixelFormat);
         if (!presentPso) return;
 
+        const bool fullDrawableVp =
+            (vp[0] <= 1e-5f && vp[1] <= 1e-5f &&
+             vp[2] >= 1.0f - 1e-5f && vp[3] >= 1.0f - 1e-5f);
         rt_->EncodeFullscreenPass(presentPso, drawable.texture,
-                                  MTLLoadActionClear, MTLClearColorMake(0.0, 0.0, 0.0, 1.0),
-                                  cur, bloomSrc, nil, &pu, sizeof(pu), true,
+                                  fullDrawableVp ? MTLLoadActionDontCare : MTLLoadActionClear,
+                                  MTLClearColorMake(0.0, 0.0, 0.0, 1.0),
+                                  cur, auxTex, nil, &pu, sizeof(pu), true,
                                   MTLPrimitiveTypeTriangleStrip, 4u, true);
         rt_->QueuePendingDrawable(drawable);
         if (countPrimary) outStats.presentedCount++;
@@ -890,26 +973,44 @@ void MetalPresenter::Present(const PresentFrameInput& input,
 }
 
 int MetalPresenter::CaptureLastRGBA(uint8_t** outRgba, uint32_t* outW, uint32_t* outH) {
-    if (!rt_ || !lastPresentedTex_ || !outRgba || !outW || !outH) return -1;
-    uint32_t w = std::max(1u, uint32_t(std::round(float(lastPresentedTex_.width) * lastPresentedUvRect_[2])));
-    uint32_t h = std::max(1u, uint32_t(std::round(float(lastPresentedTex_.height) * lastPresentedUvRect_[3])));
+    if (!rt_ || !outRgba || !outW || !outH) return -1;
+    std::lock_guard<std::mutex> capLk(captureMutex_);
+    id<MTLTexture> srcTex = lastPresentedTex_;
+    if (!srcTex) return -1;
+
+    uint32_t w = std::max(1u, uint32_t(std::round(float(srcTex.width) * lastPresentedUvRect_[2])));
+    uint32_t h = std::max(1u, uint32_t(std::round(float(srcTex.height) * lastPresentedUvRect_[3])));
     const uint32_t maxCap = std::max(w, h);
     if (maxCap > 2048u) {
         w = std::max(1u, uint32_t((uint64_t(w) * 2048u) / maxCap));
         h = std::max(1u, uint32_t((uint64_t(h) * 2048u) / maxCap));
     }
-    // Note: do NOT track staging persistently via CreateTargetTex; EncodeAndWaitSyncCopy
-    // tracks and removes staging cleanly around the synchronous GPU copy.
-    id<MTLTexture> staging = CreateTargetTex(nullptr, device_, w, h, MTLPixelFormatRGBA8Unorm,
+
+    // Reuse a persistently tracked staging texture across RewindTranslation OCR captures &
+    // screenshots so we never re-allocate ~7.7 MiB or rebuild MTLResidencySet per capture.
+    if (!captureStagingTex_ || captureStagingW_ != w || captureStagingH_ != h) {
+        if (captureStagingTex_) {
+            rt_->RetireAllocation(captureStagingTex_);
+            captureStagingTex_ = nil;
+        }
+        captureStagingTex_ = CreateTargetTex(rt_, device_, w, h, MTLPixelFormatRGBA8Unorm,
                                              MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead,
                                              MTLStorageModeShared);
-    if (!staging) return -1;
+        captureStagingW_ = captureStagingTex_ ? w : 0u;
+        captureStagingH_ = captureStagingTex_ ? h : 0u;
+    }
+    if (!captureStagingTex_) return -1;
 
-    id<MTLRenderPipelineState> copyPso = BuildPostPSO(@"psx_present_vert", @"psx_present_grade_frag", MTLPixelFormatRGBA8Unorm);
+    id<MTLRenderPipelineState> copyPso = BuildPostPSO(@"psx_present_vert", @"psx_preresolve_frag", MTLPixelFormatRGBA8Unorm);
+    if (!copyPso) {
+        copyPso = BuildPostPSO(@"psx_present_vert", @"psx_present_grade_frag", MTLPixelFormatRGBA8Unorm);
+    }
+    if (!copyPso) return -1;
+
     PSXPostUniforms u{};
-    u.src_size = { float(lastPresentedTex_.width), float(lastPresentedTex_.height),
-                   1.0f / std::max(float(lastPresentedTex_.width), 1.0f),
-                   1.0f / std::max(float(lastPresentedTex_.height), 1.0f) };
+    u.src_size = { float(srcTex.width), float(srcTex.height),
+                   1.0f / std::max(float(srcTex.width), 1.0f),
+                   1.0f / std::max(float(srcTex.height), 1.0f) };
     u.dst_size = { float(w), float(h), 1.0f / float(w), 1.0f / float(h) };
     u.viewport_rect = { 0.0f, 0.0f, 1.0f, 1.0f };
     u.src_uv_rect = { lastPresentedUvRect_[0], lastPresentedUvRect_[1],
@@ -917,14 +1018,14 @@ int MetalPresenter::CaptureLastRGBA(uint8_t** outRgba, uint32_t* outW, uint32_t*
     u.grade_a = { 0.0f, 0.0f, 1.0f, 1.0f };
     u.grade_b = { 1.0f, 0.0f, 0.0f, 0.0f };
 
-    if (!rt_->EncodeAndWaitSyncCopy(copyPso, staging, lastPresentedTex_, &u, sizeof(u))) {
+    if (!rt_->EncodeAndWaitSyncCopy(copyPso, captureStagingTex_, srcTex, &u, sizeof(u), true)) {
         return -1;
     }
 
     const size_t rowBytes = size_t(w) * 4u;
     uint8_t* pixels = static_cast<uint8_t*>(malloc(rowBytes * h));
     if (!pixels) return -1;
-    [staging getBytes:pixels bytesPerRow:rowBytes fromRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0];
+    [captureStagingTex_ getBytes:pixels bytesPerRow:rowBytes fromRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0];
     *outRgba = pixels;
     *outW = w;
     *outH = h;
