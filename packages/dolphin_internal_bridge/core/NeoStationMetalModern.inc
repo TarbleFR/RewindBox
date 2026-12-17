@@ -2344,7 +2344,7 @@ u64 Metal::Metal4CommitBatch(
       if (drawable && valid > 1)
       {
         // Submit offscreen upload/decode command buffers before waiting for the display drawable.
-        [q4 commit:cbs count:(valid - 1)];
+        [q4 commit:cbs count:(valid - 1) options:nil];
         [q4 waitForDrawable:drawable];
         [q4 commit:&cbs[valid - 1] count:1 options:opts.Get()];
       }
