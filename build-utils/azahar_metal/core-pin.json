@@ -2,19 +2,19 @@
   "status": "verified",
   "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
   "release": "2127.0-rc5",
-  "run": 50034267585,
-  "job": 154239679911,
+  "run": 50068654710,
+  "job": 154358025677,
   "attempt": 1,
   "workflow": ".github/workflows/azahar-metal-core.yml",
-  "artifact": 17105812914,
-  "name": "AzaharMetalCore-76913cfb74e84731012998665ead252c13f492ce",
-  "bytes": 8082692,
-  "sha256": "2ef7d273e13241120a4241610a2e271f2d6c33385ad55ce0a0a25524b812d88f",
-  "expiresAt": "2026-12-31T10:48:21Z",
+  "artifact": 17123292849,
+  "name": "AzaharMetalCore-45cf690d137907048be16d0db5716e9ba1cdc18d",
+  "bytes": 8082394,
+  "sha256": "8d209d6ce12177c840cb43385aa650cad3666aab69b4edc8350c5445a916b368",
+  "expiresAt": "2026-12-31T13:57:20Z",
   "image": "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "3b28870be6d612a5636a813a42b731b2ec1c7e3e0b882c8ce4fd92a8dd5be3d8",
+      "sha256": "27664d61d706967161822de1f23d8e6bab0d4e52e0b6338ccb8cf3dea2524d6f",
       "bytes": 31561536
     }
   },
@@ -22,7 +22,7 @@
     "sha256": "64abbfb6bf3eaac58cca27c840dddbfee972221a6dafbfa4a72502258dac2d33",
     "bytes": 98322
   },
-  "packagedFingerprint": "45cf593bf3e6d557ea49bf3f48f93eb101d8d282b63675906f338d64650dd86c",
+  "packagedFingerprint": "0e14e43a2a26f50dacda5e84c684715ab944767ea0c05ab4049acbcc972ed385",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
-    "run": 49945449304,
-    "artifact": 17068125009,
-    "packagedFingerprint": "75617b3f30eebcc1b5ed5cf87b043514dc3dd640824cab2d71827d9dbc6fadc7",
-    "reason": "rc31 after IPA 942 segment 39 audit: gpu trial d1d819e11380d43e44ee7d419b1b0c28 (padded viewport depth clear + memoryless residency guard), awaiting iPhone B verification; gpu(menu)+pso(boot) deferred"
+    "run": 50034267585,
+    "artifact": 17105812914,
+    "packagedFingerprint": "45cf593bf3e6d557ea49bf3f48f93eb101d8d282b63675906f338d64650dd86c",
+    "reason": "rc32 after IPA 943 segment 40 audit: 4 isolated trials (d24s8 immediate pre-stage flush, pso padded LCD async classification, pso Utility QoS non-archived boot prewarm, memory MaxRingSlots=3 LRU); awaiting iPhone B verification"
   }
 }
