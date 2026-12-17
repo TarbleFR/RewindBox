@@ -39,8 +39,8 @@ import single_ipa_distribution_test as fixtures  # noqa: E402
 import verify_ipa as validator  # noqa: E402
 
 PATH = 'packages/dolphin_internal_bridge/ci/verify_ipa.py'
-# verify_ipa.py of the common line with the identity table (origin/Claude at b4ef45fc): this branch keeps its bytes.
-COMMON_BLOB = '613eed254edce2cbaf54460a020be34a6a82136c'
+# verify_ipa.py of the common line with the identity table + hidden-visibility DolphinCore symbol check.
+COMMON_BLOB = 'a9f7b010c9ddabbe705e64780b4e3b6e2bc46644'
 FRAMEWORKS = ('S2ArmEngine', 'NS2Pro')
 APP = fixtures.APP
 HELPER = APP + 'PlugIns/S2ArmJITHelper.appex/'

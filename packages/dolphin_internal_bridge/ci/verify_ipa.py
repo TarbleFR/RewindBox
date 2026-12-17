@@ -73,7 +73,7 @@ def file_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def macho(data: bytes) -> dict:
+def macho(data: bytes, *, include_local_defined: bool = False) -> dict:
     """Read a real arm64 image, including dependency commands and symbol table."""
     if data[:4] in (b'\xca\xfe\xba\xbe', b'\xca\xfe\xba\xbf'):
         wide = data[:4] == b'\xca\xfe\xba\xbf'
@@ -87,7 +87,7 @@ def macho(data: bytes) -> dict:
             if cpu == ARM64:
                 offset, size = struct.unpack_from('>QQ' if wide else '>II', data, p + 8)
                 demand(offset + size <= len(data), 'Truncated arm64 slice')
-                return macho(data[offset:offset + size])
+                return macho(data[offset:offset + size], include_local_defined=include_local_defined)
         raise ValueError('No arm64 slice')
     demand(len(data) >= 32 and data[:4] == b'\xcf\xfa\xed\xfe', 'Not a 64-bit little-endian Mach-O')
     _, cpu, subtype, filetype, ncmds, cmdbytes, _, _ = struct.unpack_from('<IiiIIIII', data)
@@ -136,14 +136,18 @@ def macho(data: bytes) -> dict:
         demand(symoff + 16 * nsyms <= len(data) and stroff + strsize <= len(data), 'Truncated symbol table')
         for i in range(nsyms):
             stringidx, kind, _, _, _ = struct.unpack_from('<IBBHQ', data, symoff + 16 * i)
-            if kind & 0xE0 or not kind & 1 or stringidx == 0:
+            if kind & 0xE0 or stringidx == 0:
+                continue
+            is_ext = bool(kind & 1)
+            is_defined = (kind & 0x0E) != 0
+            if not is_ext and not (include_local_defined and is_defined):
                 continue
             demand(stringidx < strsize, 'Symbol string offset out of range')
             start = stroff + stringidx
             end = data.find(b'\0', start, stroff + strsize)
             demand(end >= start, 'Unterminated Mach-O symbol name')
             name = data[start:end].decode('utf-8', errors='replace')
-            out['undefinedSymbols' if kind & 0x0E == 0 else 'definedSymbols'].append(name)
+            out['definedSymbols' if is_defined else 'undefinedSymbols'].append(name)
     return out
 
 
@@ -249,6 +253,8 @@ def validate(ipa: Path) -> dict:
         demand(BRIDGE.issubset(set(images[core]['definedSymbols'])), 'Actual Dolphin bridge exports are missing')
         demand(z.getinfo(core).file_size > 1024 * 1024, 'Dolphin core image is implausibly small')
         core_symbols = images[core]['definedSymbols']
+        if not all(any(token in s for s in core_symbols) for token in ('BootCore', 'JitArm64')):
+            core_symbols = macho(z.read(core), include_local_defined=True)['definedSymbols']
         for token in ('BootCore', 'JitArm64'):
             demand(any(token in s for s in core_symbols), f'Real Dolphin implementation symbol missing: {token}')
         demand(any(d['path'] == '@rpath/StikJIT.framework/StikJIT' for d in images[helper]['dependencies']), 'Helper does not dynamically link StikJIT')
