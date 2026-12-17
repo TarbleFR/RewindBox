@@ -28,7 +28,6 @@
 #include <algorithm>
 #include <atomic>
 #include <cstring>
-#include <memory>
 #include <mutex>
 
 #include "BeetleMetalCoreABI.h"
@@ -188,7 +187,6 @@ public:
         pendingDrawableCount_ = 0;
         frameUsingCont_ = false;
         needConsumerBarrier_ = false;
-        activeTracker_.reset();
     }
 
     bool HasUniformSpace(size_t bytes) const {
@@ -303,91 +301,12 @@ public:
         }
     }
 
-    // Submit already-encoded offscreen VRAM/raster work immediately BEFORE [CAMetalLayer nextDrawable]
-    // and [MTL4CommandQueue waitForDrawable:], so GPU rasterization overlaps drawable acquisition
-    // instead of stalling the entire frame behind display compositor availability.
-    void SubmitOffscreenBeforePresent() {
-        if (!frameCmdOpen_ || frameUsingCont_ || pendingDrawableCount_ > 0 || activeTracker_) {
-            return;
-        }
-
-        if (useMetal4_) {
-#if BEETLE_HAVE_MTL4_SDK
-            if (@available(iOS 26.0, *)) {
-                id<MTL4CommandBuffer> cb = (id<MTL4CommandBuffer>)activeCb4_;
-                activeCb4_ = nil;
-                frameCmdOpen_ = false;
-                frameUsingCont_ = true;
-                needConsumerBarrier_ = true;
-                [cb endCommandBuffer];
-
-                auto tr = std::make_shared<AsyncFrameTracker>();
-                tr->remaining = 2;
-                tr->rt = this;
-                activeTracker_ = tr;
-
-                MTL4CommitOptions* opts = [MTL4CommitOptions new];
-                [opts addFeedbackHandler:^(id<MTL4CommitFeedback> fb) {
-                    double partMs = 0.0;
-                    if (fb.GPUEndTime > fb.GPUStartTime) {
-                        partMs = (fb.GPUEndTime - fb.GPUStartTime) * 1000.0;
-                    }
-                    CompleteTrackerPart(tr, partMs);
-                }];
-
-                {
-                    std::lock_guard<std::mutex> lk(commitMutex_);
-                    CommitResidencyIfDirtyLocked();
-                    id<MTL4CommandBuffer> cbs[1] = { cb };
-                    [(id<MTL4CommandQueue>)q4_ commit:cbs count:1 options:opts];
-                }
-                return;
-            }
-#endif
-            return;
-        }
-
-        id<MTLCommandBuffer> cb = activeCb3_;
-        activeCb3_ = nil;
-        frameCmdOpen_ = false;
-
-        auto tr = std::make_shared<AsyncFrameTracker>();
-        tr->remaining = 2;
-        tr->rt = this;
-        activeTracker_ = tr;
-
-        [cb addCompletedHandler:^(id<MTLCommandBuffer> doneCb) {
-            double partMs = 0.0;
-            if (doneCb.GPUEndTime > doneCb.GPUStartTime) {
-                partMs = (doneCb.GPUEndTime - doneCb.GPUStartTime) * 1000.0;
-            }
-            CompleteTrackerPart(tr, partMs);
-        }];
-        [cb commit];
-    }
-
     // Commit current frame command buffer asynchronously & present any queued drawables
     void CommitFrameAsync(dispatch_semaphore_t inflightSem,
                           bool releaseSlot,
                           double midGpuMs,
                           std::atomic<double>* lastGpuMsOut) {
-        std::shared_ptr<AsyncFrameTracker> tr = std::move(activeTracker_);
         if (!frameCmdOpen_) {
-            frameUsingCont_ = false;
-            needConsumerBarrier_ = false;
-            if (tr) {
-                NSArray* retireBatch = TakePendingRetireBatch();
-                {
-                    std::lock_guard<std::mutex> lk(tr->mu);
-                    tr->gpuMs += midGpuMs;
-                    tr->retireBatch = retireBatch;
-                    tr->inflightSem = inflightSem;
-                    tr->releaseSlot = releaseSlot;
-                    tr->lastGpuMsOut = lastGpuMsOut;
-                }
-                CompleteTrackerPart(tr, 0.0);
-                return;
-            }
             if (releaseSlot && inflightSem) {
                 dispatch_semaphore_signal(inflightSem);
             }
@@ -414,39 +333,21 @@ public:
 
                 NSArray* retireBatch = TakePendingRetireBatch();
                 MTL4CommitOptions* opts = [MTL4CommitOptions new];
-                if (tr) {
-                    {
-                        std::lock_guard<std::mutex> lk(tr->mu);
-                        tr->gpuMs += midGpuMs;
-                        tr->retireBatch = retireBatch;
-                        tr->inflightSem = inflightSem;
-                        tr->releaseSlot = releaseSlot;
-                        tr->lastGpuMsOut = lastGpuMsOut;
+                [opts addFeedbackHandler:^(id<MTL4CommitFeedback> fb) {
+                    double totalGpu = midGpuMs;
+                    if (fb.GPUEndTime > fb.GPUStartTime) {
+                        totalGpu += (fb.GPUEndTime - fb.GPUStartTime) * 1000.0;
                     }
-                    [opts addFeedbackHandler:^(id<MTL4CommitFeedback> fb) {
-                        double partMs = 0.0;
-                        if (fb.GPUEndTime > fb.GPUStartTime) {
-                            partMs = (fb.GPUEndTime - fb.GPUStartTime) * 1000.0;
-                        }
-                        CompleteTrackerPart(tr, partMs);
-                    }];
-                } else {
-                    [opts addFeedbackHandler:^(id<MTL4CommitFeedback> fb) {
-                        double totalGpu = midGpuMs;
-                        if (fb.GPUEndTime > fb.GPUStartTime) {
-                            totalGpu += (fb.GPUEndTime - fb.GPUStartTime) * 1000.0;
-                        }
-                        if (totalGpu > 0.0 && lastGpuMsOut) {
-                            lastGpuMsOut->store(totalGpu, std::memory_order_relaxed);
-                        }
-                        if (retireBatch.count > 0) {
-                            RemoveRetiredAllocations(retireBatch);
-                        }
-                        if (releaseSlot && inflightSem) {
-                            dispatch_semaphore_signal(inflightSem);
-                        }
-                    }];
-                }
+                    if (totalGpu > 0.0 && lastGpuMsOut) {
+                        lastGpuMsOut->store(totalGpu, std::memory_order_relaxed);
+                    }
+                    if (retireBatch.count > 0) {
+                        RemoveRetiredAllocations(retireBatch);
+                    }
+                    if (releaseSlot && inflightSem) {
+                        dispatch_semaphore_signal(inflightSem);
+                    }
+                }];
 
                 {
                     std::lock_guard<std::mutex> lk(commitMutex_);
@@ -474,35 +375,18 @@ public:
         id<MTLCommandBuffer> cb = activeCb3_;
         activeCb3_ = nil;
         frameCmdOpen_ = false;
-        if (tr) {
-            {
-                std::lock_guard<std::mutex> lk(tr->mu);
-                tr->gpuMs += midGpuMs;
-                tr->inflightSem = inflightSem;
-                tr->releaseSlot = releaseSlot;
-                tr->lastGpuMsOut = lastGpuMsOut;
+        [cb addCompletedHandler:^(id<MTLCommandBuffer> doneCb) {
+            double totalGpu = midGpuMs;
+            if (doneCb.GPUEndTime > doneCb.GPUStartTime) {
+                totalGpu += (doneCb.GPUEndTime - doneCb.GPUStartTime) * 1000.0;
             }
-            [cb addCompletedHandler:^(id<MTLCommandBuffer> doneCb) {
-                double partMs = 0.0;
-                if (doneCb.GPUEndTime > doneCb.GPUStartTime) {
-                    partMs = (doneCb.GPUEndTime - doneCb.GPUStartTime) * 1000.0;
-                }
-                CompleteTrackerPart(tr, partMs);
-            }];
-        } else {
-            [cb addCompletedHandler:^(id<MTLCommandBuffer> doneCb) {
-                double totalGpu = midGpuMs;
-                if (doneCb.GPUEndTime > doneCb.GPUStartTime) {
-                    totalGpu += (doneCb.GPUEndTime - doneCb.GPUStartTime) * 1000.0;
-                }
-                if (totalGpu > 0.0 && lastGpuMsOut) {
-                    lastGpuMsOut->store(totalGpu, std::memory_order_relaxed);
-                }
-                if (releaseSlot && inflightSem) {
-                    dispatch_semaphore_signal(inflightSem);
-                }
-            }];
-        }
+            if (totalGpu > 0.0 && lastGpuMsOut) {
+                lastGpuMsOut->store(totalGpu, std::memory_order_relaxed);
+            }
+            if (releaseSlot && inflightSem) {
+                dispatch_semaphore_signal(inflightSem);
+            }
+        }];
         [cb commit];
     }
 
@@ -634,7 +518,7 @@ public:
                     [(id<MTL4CommandBuffer>)activeCb4_ renderCommandEncoderWithDescriptor:rp];
                 if (!isDisplayDrawable) {
                     [enc barrierAfterStages:MTLStageFragment
-                          beforeQueueStages:(MTLStageFragment | MTLStageDispatch | MTLStageBlit)
+                          beforeQueueStages:(MTLStageVertex | MTLStageFragment | MTLStageDispatch | MTLStageBlit)
                           visibilityOptions:MTL4VisibilityOptionDevice];
                 }
                 [enc endEncoding];
@@ -679,7 +563,7 @@ public:
                      destinationOrigin:MTLOriginMake(b.dstX, b.dstY, 0)];
                 }
                 [ce barrierAfterStages:MTLStageBlit
-                     beforeQueueStages:(MTLStageFragment | MTLStageDispatch | MTLStageBlit)
+                     beforeQueueStages:(MTLStageVertex | MTLStageFragment | MTLStageDispatch | MTLStageBlit)
                      visibilityOptions:MTL4VisibilityOptionDevice];
                 [ce endEncoding];
                 return;
@@ -732,7 +616,7 @@ public:
                       destinationOrigin:MTLOriginMake(c.dstX, c.dstY, 0)];
                 }
                 [ce barrierAfterStages:MTLStageBlit
-                     beforeQueueStages:(MTLStageFragment | MTLStageDispatch | MTLStageBlit)
+                     beforeQueueStages:(MTLStageVertex | MTLStageFragment | MTLStageDispatch | MTLStageBlit)
                      visibilityOptions:MTL4VisibilityOptionDevice];
                 [ce endEncoding];
                 return;
@@ -785,7 +669,7 @@ public:
                destinationBytesPerImage:size_t(c.dstBytesPerRow) * size_t(c.h)];
                 }
                 [ce barrierAfterStages:MTLStageBlit
-                     beforeQueueStages:(MTLStageFragment | MTLStageDispatch | MTLStageBlit)
+                     beforeQueueStages:(MTLStageVertex | MTLStageFragment | MTLStageDispatch | MTLStageBlit)
                      visibilityOptions:MTL4VisibilityOptionDevice];
                 [ce endEncoding];
                 return;
@@ -819,7 +703,7 @@ public:
                 id<MTL4ComputeCommandEncoder> ce = [(id<MTL4CommandBuffer>)activeCb4_ computeCommandEncoder];
                 [ce generateMipmapsForTexture:tex];
                 [ce barrierAfterStages:MTLStageBlit
-                     beforeQueueStages:(MTLStageFragment | MTLStageDispatch | MTLStageBlit)
+                     beforeQueueStages:(MTLStageVertex | MTLStageFragment | MTLStageDispatch | MTLStageBlit)
                      visibilityOptions:MTL4VisibilityOptionDevice];
                 [ce endEncoding];
                 return;
@@ -880,7 +764,7 @@ public:
                 [ce setComputePipelineState:pso];
                 [ce dispatchThreadgroups:groups threadsPerThreadgroup:tg];
                 [ce barrierAfterStages:(MTLStageBlit | MTLStageDispatch)
-                     beforeQueueStages:(MTLStageFragment | MTLStageDispatch | MTLStageBlit)
+                     beforeQueueStages:(MTLStageVertex | MTLStageFragment | MTLStageDispatch | MTLStageBlit)
                      visibilityOptions:MTL4VisibilityOptionDevice];
                 [ce endEncoding];
                 return;
@@ -941,7 +825,7 @@ public:
                 [ce setComputePipelineState:pso];
                 [ce dispatchThreadgroups:groups threadsPerThreadgroup:tg];
                 [ce barrierAfterStages:(MTLStageBlit | MTLStageDispatch)
-                     beforeQueueStages:(MTLStageFragment | MTLStageDispatch | MTLStageBlit)
+                     beforeQueueStages:(MTLStageVertex | MTLStageFragment | MTLStageDispatch | MTLStageBlit)
                      visibilityOptions:MTL4VisibilityOptionDevice];
                 [ce endEncoding];
                 return;
@@ -992,7 +876,7 @@ public:
                 [ce setComputePipelineState:pso];
                 [ce dispatchThreadgroups:groups threadsPerThreadgroup:tg];
                 [ce barrierAfterStages:MTLStageDispatch
-                     beforeQueueStages:(MTLStageFragment | MTLStageDispatch | MTLStageBlit)
+                     beforeQueueStages:(MTLStageVertex | MTLStageFragment | MTLStageDispatch | MTLStageBlit)
                      visibilityOptions:MTL4VisibilityOptionDevice];
                 [ce endEncoding];
                 return;
@@ -1042,8 +926,8 @@ public:
                 id<MTL4RenderCommandEncoder> enc =
                     [(id<MTL4CommandBuffer>)activeCb4_ renderCommandEncoderWithDescriptor:rp];
                 if (needConsumerBarrier_) {
-                    [enc barrierAfterQueueStages:(MTLStageFragment | MTLStageDispatch | MTLStageBlit)
-                                    beforeStages:MTLStageFragment
+                    [enc barrierAfterQueueStages:MTLStageAll
+                                    beforeStages:(MTLStageVertex | MTLStageFragment)
                                visibilityOptions:MTL4VisibilityOptionDevice];
                     needConsumerBarrier_ = false;
                 }
@@ -1067,7 +951,7 @@ public:
                 [enc drawPrimitives:primType vertexStart:0 vertexCount:vertCount];
                 if (!isFinalDrawable) {
                     [enc barrierAfterStages:MTLStageFragment
-                          beforeQueueStages:(MTLStageFragment | MTLStageDispatch | MTLStageBlit)
+                          beforeQueueStages:(MTLStageVertex | MTLStageFragment | MTLStageDispatch | MTLStageBlit)
                           visibilityOptions:MTL4VisibilityOptionDevice];
                 }
                 [enc endEncoding];
@@ -1433,51 +1317,6 @@ private:
     std::mutex commitMutex_;
     std::mutex syncOpMutex_;
 
-    struct AsyncFrameTracker {
-        std::mutex mu;
-        int remaining = 0;
-        double gpuMs = 0.0;
-        NSArray* retireBatch = nil;
-        dispatch_semaphore_t inflightSem = nil;
-        bool releaseSlot = false;
-        std::atomic<double>* lastGpuMsOut = nullptr;
-        MetalRuntime* rt = nullptr;
-    };
-
-    static void CompleteTrackerPart(const std::shared_ptr<AsyncFrameTracker>& tr, double addGpuMs) {
-        NSArray* toRemove = nil;
-        dispatch_semaphore_t sem = nil;
-        bool doRelease = false;
-        double finalGpu = 0.0;
-        std::atomic<double>* gpuOut = nullptr;
-        MetalRuntime* rt = nullptr;
-        {
-            std::lock_guard<std::mutex> lk(tr->mu);
-            tr->gpuMs += addGpuMs;
-            tr->remaining--;
-            if (tr->remaining == 0) {
-                toRemove = tr->retireBatch;
-                tr->retireBatch = nil;
-                sem = tr->inflightSem;
-                doRelease = tr->releaseSlot;
-                finalGpu = tr->gpuMs;
-                gpuOut = tr->lastGpuMsOut;
-                rt = tr->rt;
-            }
-        }
-        if (rt) {
-            if (finalGpu > 0.0 && gpuOut) {
-                gpuOut->store(finalGpu, std::memory_order_relaxed);
-            }
-            if (toRemove && toRemove.count > 0) {
-                rt->RemoveRetiredAllocations(toRemove);
-            }
-            if (doRelease && sem) {
-                dispatch_semaphore_signal(sem);
-            }
-        }
-    }
-
     // Active frame recording state (emulation thread only)
     uint32_t activeSlot_ = 0;
     bool frameCmdOpen_ = false;
@@ -1487,7 +1326,6 @@ private:
     id<MTLCommandBuffer> activeCb3_ = nil;
     id<CAMetalDrawable> pendingDrawables_[kMaxPendingDrawables] = {};
     uint32_t pendingDrawableCount_ = 0;
-    std::shared_ptr<AsyncFrameTracker> activeTracker_;
 };
 
 } // namespace BeetleMetal
