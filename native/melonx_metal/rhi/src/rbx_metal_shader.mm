@@ -63,7 +63,7 @@ bool WaitForActiveCompilesToQuiet(
             return false;
         }
         if (serializing && serializing->load(std::memory_order_acquire)) {
-            return false;
+            return true;
         }
         if (!st || st->activeCompiles.load(std::memory_order_acquire) == 0u) {
             return true;
