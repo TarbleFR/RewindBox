@@ -980,8 +980,8 @@ void PipelineCache::PrewarmFromManifest() {
                               [](const PsoPrewarmJob& j) { return j.rec.in_archive; });
     }
 
-    auto set_prewarm_qos = [this]() {
-        if (instance.Metrics().render_passes.load(std::memory_order_relaxed) == 0) {
+    auto set_prewarm_qos = [this](bool archived) {
+        if (archived && instance.Metrics().render_passes.load(std::memory_order_relaxed) == 0) {
             EnsureWorkerUserInitiatedQoS();
         } else {
             EnsureWorkerUtilityQoS();
@@ -999,7 +999,7 @@ void PipelineCache::PrewarmFromManifest() {
 
     for (auto& vs_e : standalone_vs) {
         workers.QueueLowPriority([this, entry = std::move(vs_e), set_prewarm_qos, yield_for_high_prio]() {
-            set_prewarm_qos();
+            set_prewarm_qos(false);
             if (stop_prewarm.load(std::memory_order_acquire)) return;
             yield_for_high_prio();
             if (stop_prewarm.load(std::memory_order_acquire)) return;
@@ -1008,7 +1008,7 @@ void PipelineCache::PrewarmFromManifest() {
     }
     for (auto& fs_e : standalone_fs) {
         workers.QueueLowPriority([this, entry = std::move(fs_e), set_prewarm_qos, yield_for_high_prio]() {
-            set_prewarm_qos();
+            set_prewarm_qos(false);
             if (stop_prewarm.load(std::memory_order_acquire)) return;
             yield_for_high_prio();
             if (stop_prewarm.load(std::memory_order_acquire)) return;
@@ -1017,7 +1017,7 @@ void PipelineCache::PrewarmFromManifest() {
     }
     for (auto& job : pso_jobs) {
         workers.QueueLowPriority([this, job = std::move(job), set_prewarm_qos, yield_for_high_prio]() {
-            set_prewarm_qos();
+            set_prewarm_qos(job.rec.in_archive);
             if (stop_prewarm.load(std::memory_order_acquire)) return;
             if (!job.rec.in_archive) {
                 yield_for_high_prio();
