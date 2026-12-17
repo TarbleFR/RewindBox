@@ -125,6 +125,11 @@ void RasterizerMetal::HandleMemoryWarning() {
     res_cache.ClearAll(true);
     ResetBoundTexturesToNull();
     res_cache.TickFrame();
+    kept_targets = {};
+    kept_pass_gen = 0;
+    last_pass_targets = {};
+    cz_target_count = 0;
+    cz_target_cursor = 0;
     runtime.ReleaseRetired();
     instance.CommitResidencyIfNeeded();
     pipeline_cache.TrimTransientMemory();
@@ -158,6 +163,11 @@ bool RasterizerMetal::TickFrame() {
         res_cache.ClearAll(true);
         ResetBoundTexturesToNull();
         res_cache.TickFrame();
+        kept_targets = {};
+        kept_pass_gen = 0;
+        last_pass_targets = {};
+        cz_target_count = 0;
+        cz_target_cursor = 0;
         runtime.ReleaseRetired();
         instance.CommitResidencyIfNeeded();
         pipeline_cache.TrimTransientMemory();
@@ -1068,12 +1078,74 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
         return true;
     }
 
-    const bool using_color_fb =
+    bool using_color_fb =
         regs.framebuffer.framebuffer.GetColorBufferPhysicalAddress() != 0 && write_color_fb;
-    const bool using_depth_fb =
+    bool using_depth_fb =
         !shadow_rendering && regs.framebuffer.framebuffer.GetDepthBufferPhysicalAddress() != 0 &&
         (write_depth_fb || regs.framebuffer.output_merger.depth_test_enable != 0 ||
          (has_stencil && pipeline_info.state.depth_stencil.stencil_test_enable));
+
+    const auto& fb_cfg = regs.framebuffer.framebuffer;
+    const PAddr fb_color_addr = fb_cfg.GetColorBufferPhysicalAddress();
+    const PAddr fb_depth_addr = fb_cfg.GetDepthBufferPhysicalAddress();
+    const PassTargets cur_targets{
+        .color_addr = fb_color_addr,
+        .depth_addr = fb_depth_addr,
+        .fb_w = fb_cfg.GetWidth(),
+        .fb_h = fb_cfg.GetHeight(),
+        .color_fmt = fb_cfg.color_format.Value(),
+        .depth_fmt = fb_cfg.depth_format.Value(),
+        .has_color = using_color_fb,
+        .has_depth = using_depth_fb,
+    };
+
+    bool depth_sampled = false;
+    if (fb_depth_addr != 0) {
+        const auto& mc = regs.texturing.main_config;
+        depth_sampled =
+            (mc.texture0_enable != 0 &&
+             regs.texturing.texture0.GetPhysicalAddress() == fb_depth_addr) ||
+            (mc.texture1_enable != 0 &&
+             regs.texturing.texture1.GetPhysicalAddress() == fb_depth_addr) ||
+            (mc.texture2_enable != 0 &&
+             regs.texturing.texture2.GetPhysicalAddress() == fb_depth_addr);
+    }
+
+    const bool can_keep_targets =
+        !shadow_rendering && !pipeline_info.state.blending.rgb_blend_emulation &&
+        !pipeline_info.state.blending.alpha_blend_emulation;
+    bool keeps_target = false;
+    if (can_keep_targets && renderpass_cache.IsRendering() && !renderpass_cache.IsShadowPass() &&
+        kept_pass_gen == renderpass_cache.PassGeneration() &&
+        kept_targets.SameFramebuffer(cur_targets)) {
+        if (!using_depth_fb && kept_targets.has_depth && fb_depth_addr != 0 && !depth_sampled &&
+            fb_depth_addr != fb_color_addr) {
+            using_depth_fb = true;
+            keeps_target = true;
+        }
+        if (!using_color_fb && kept_targets.has_color && fb_color_addr != 0) {
+            using_color_fb = true;
+            keeps_target = true;
+        }
+    }
+
+    bool proactive_depth = false;
+    if (!keeps_target && can_keep_targets && using_color_fb && !using_depth_fb &&
+        fb_depth_addr != 0 && fb_depth_addr != fb_color_addr && !depth_sampled) {
+        const bool starting_new_pass = !renderpass_cache.IsRendering() ||
+                                       renderpass_cache.IsShadowPass() ||
+                                       kept_pass_gen != renderpass_cache.PassGeneration() ||
+                                       !kept_targets.SameFramebuffer(cur_targets);
+        if (starting_new_pass) {
+            for (std::size_t i = 0; i < cz_target_count; ++i) {
+                if (cz_target_history[i].SameFramebuffer(cur_targets)) {
+                    using_depth_fb = true;
+                    proactive_depth = true;
+                    break;
+                }
+            }
+        }
+    }
 
     auto fb_helper = res_cache.GetFramebufferSurfaces(using_color_fb, using_depth_fb);
     Framebuffer* framebuffer = fb_helper.Framebuffer();
@@ -1420,6 +1492,39 @@ bool RasterizerMetal::Draw(bool accelerate, bool is_indexed) {
     if (!enc && !enc4_obj) {
         vertex_batch.clear();
         return true;
+    }
+
+    if (!shadow_rendering) {
+        kept_targets = PassTargets{
+            .color_addr = fb_color_addr,
+            .depth_addr = fb_depth_addr,
+            .fb_w = cur_targets.fb_w,
+            .fb_h = cur_targets.fb_h,
+            .color_fmt = cur_targets.color_fmt,
+            .depth_fmt = cur_targets.depth_fmt,
+            .has_color = color_surf != nullptr,
+            .has_depth = depth_surf != nullptr,
+        };
+        kept_pass_gen = renderpass_cache.PassGeneration();
+        last_pass_targets = kept_targets;
+        if (!proactive_depth && color_surf != nullptr && depth_surf != nullptr &&
+            fb_color_addr != 0 && fb_depth_addr != 0 && fb_depth_addr != fb_color_addr) {
+            bool found = false;
+            for (std::size_t i = 0; i < cz_target_count; ++i) {
+                if (cz_target_history[i].SameFramebuffer(kept_targets)) {
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) {
+                if (cz_target_count < MaxCZTargets) {
+                    cz_target_history[cz_target_count++] = kept_targets;
+                } else {
+                    cz_target_history[cz_target_cursor] = kept_targets;
+                    cz_target_cursor = (cz_target_cursor + 1u) % MaxCZTargets;
+                }
+            }
+        }
     }
 
     const auto vp = fb_helper.Viewport();

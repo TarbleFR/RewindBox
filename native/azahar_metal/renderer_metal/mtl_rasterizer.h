@@ -129,6 +129,30 @@ private:
     u32 consecutive_zero_draw_frames{0};
     u64 last_inter_race_trim_frame{0};
 
+    struct PassTargets {
+        PAddr color_addr{0};
+        PAddr depth_addr{0};
+        u32 fb_w{0};
+        u32 fb_h{0};
+        Pica::FramebufferRegs::ColorFormat color_fmt{};
+        Pica::FramebufferRegs::DepthFormat depth_fmt{};
+        bool has_color{false};
+        bool has_depth{false};
+
+        bool SameFramebuffer(const PassTargets& o) const noexcept {
+            return color_addr == o.color_addr && depth_addr == o.depth_addr &&
+                   fb_w == o.fb_w && fb_h == o.fb_h &&
+                   color_fmt == o.color_fmt && depth_fmt == o.depth_fmt;
+        }
+    };
+    static constexpr std::size_t MaxCZTargets = 8;
+    PassTargets kept_targets{};
+    u64 kept_pass_gen{0};
+    PassTargets last_pass_targets{};
+    std::array<PassTargets, MaxCZTargets> cz_target_history{};
+    std::size_t cz_target_count{0};
+    std::size_t cz_target_cursor{0};
+
 #ifdef __OBJC__
     std::array<id<MTLTexture>, 7> bound_textures{};
     std::array<id<MTLSamplerState>, 3> bound_samplers{};
