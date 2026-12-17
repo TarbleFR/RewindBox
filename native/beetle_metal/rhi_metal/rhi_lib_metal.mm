@@ -410,6 +410,7 @@ struct MetalVramSurface {
     uint64_t lastUsedFrame = 0;
     uint64_t lastDepthSplitFrame = 0;
     uint32_t drawOrderCounter = 0;
+    bool staleFrom24bpp = false;    // Overwritten in vram16Tex while disp24bpp skipped 16x upload blits
 };
 
 // ============================================================================
@@ -1629,6 +1630,14 @@ static void EvictSurfaceSafe(int idx, bool immediateRelease) {
     if (gMtl.scanoutSurfIdx == idx) {
         gMtl.scanoutSurfIdx = -1;
         gMtl.scanoutValid = false;
+    }
+}
+
+static void EvictStale24bppSurfaces() {
+    for (int i = 0; i < (int)kMaxSurfaces; ++i) {
+        if (gMtl.surfaces[i].active && gMtl.surfaces[i].staleFrom24bpp) {
+            EvictSurfaceSafe(i, true);
+        }
     }
 }
 
@@ -3958,11 +3967,15 @@ void rhi_metal_set_vertical_display_range(uint16_t y1, uint16_t y2) {
 void rhi_metal_set_display_mode(bool depth_24bpp, bool is_pal, bool is_480i, int width_mode) {
     if (depth_24bpp != gMtl.disp24bpp || is_pal != gMtl.dispPal ||
         is_480i != gMtl.disp480i || width_mode != gMtl.dispWidthMode) {
+        const bool leaving24bpp = gMtl.disp24bpp && !depth_24bpp;
         gMtl.disp24bpp = depth_24bpp;
         gMtl.dispPal = is_pal;
         gMtl.disp480i = is_480i;
         gMtl.dispWidthMode = width_mode;
         gMtl.lastClipSurfIdx = -1; // Re-evaluate oversized surface retirement on mode change!
+        if (leaving24bpp) {
+            EvictStale24bppSurfaces();
+        }
         gMtl.frameMutated = true;
         gMtl.forcePresentNextFrame = true;
     }
@@ -4043,6 +4056,13 @@ void rhi_metal_load_image(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
 
     FlushPendingBatchesIfVramOverlap(x, y, w, h);
 
+    // In 24-bpp FMV mode, scanout reads directly from vram16Tex. Resolve any overlapping dirty
+    // 15-bpp surface blocks BEFORE staging the upload so non-16-word-aligned MDEC strips (24 words)
+    // preserve adjacent boundary pixels without rasterizing 24-bpp RGB bytes onto 16x surfaces.
+    if (gMtl.disp24bpp && !mask_test && AnySurfaceDirtyInRect(x, y, w, h)) {
+        ResolveHiResToVram16(x, y, w, h, false);
+    }
+
     // Zero-stall async GPU masked upload when GPU owns newer mask bits in the target region!
     const bool dstGpuDirty = mask_test &&
         (AnySurfaceDirtyInRect(x, y, w, h) || BlockMaskOverlapsRect(gMtl.gpuResolvedBlocks, x, y, w, h));
@@ -4100,8 +4120,28 @@ void rhi_metal_load_image(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
         }
     }
 
-    // Keep overlapping active high-res draw surfaces coherent with direct CPU->VRAM framebuffer writes
-    BlitVram16RectToOverlappingSurfaces(x, y, w, h, mask_test, set_mask);
+    if (gMtl.disp24bpp) {
+        // 24-bpp MDEC uploads target vram16Tex directly: mark overlapped 15-bpp surfaces stale
+        // and clear their overlapped dirtyBlocks instead of blitting 24-bpp RGB streams into 16x surfaces.
+        const BlockMask touched = MakeBlockMask(x, y, w, h);
+        VramRect subs[4];
+        const int nSub = SplitVramRect(x, y, w, h, subs);
+        for (int i = 0; i < (int)kMaxSurfaces; ++i) {
+            auto& s = gMtl.surfaces[i];
+            if (!s.active) continue;
+            BlockMaskClear(s.dirtyBlocks, touched);
+            for (int r = 0; r < nSub; ++r) {
+                if (subs[r].x < (s.vramX + s.vramW) && (subs[r].x + subs[r].w) > s.vramX &&
+                    subs[r].y < (s.vramY + s.vramH) && (subs[r].y + subs[r].h) > s.vramY) {
+                    s.staleFrom24bpp = true;
+                    break;
+                }
+            }
+        }
+    } else {
+        // Keep overlapping active high-res draw surfaces coherent with direct CPU->VRAM framebuffer writes
+        BlitVram16RectToOverlappingSurfaces(x, y, w, h, mask_test, set_mask);
+    }
 
     // Full-VRAM restore (e.g. savestate load via GPU_RestoreStateP3): drop stale scanout
     // cache and guarantee the very next frame presents the restored image even on static scenes.
@@ -4504,6 +4544,9 @@ void rhi_metal_finalize_frame(const void* fb, unsigned width, unsigned height, u
         dispW = std::min<uint32_t>(width, 640u);
     }
 
+    if (!gMtl.disp24bpp) {
+        EvictStale24bppSurfaces();
+    }
     int dispSurfIdx = gMtl.disp24bpp ? -1 : FindSurfaceContainingRect(gMtl.dispVramX, gMtl.dispVramY, dispW, dispH);
     bool dispFullyInsideSurf = (dispSurfIdx >= 0);
     if (!gMtl.disp24bpp && dispSurfIdx < 0) {
