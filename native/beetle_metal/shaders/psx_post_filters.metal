@@ -378,8 +378,11 @@ fragment half4 psx_smaa_edge_frag(
     half dT = max(max(abs(cC.r - cT.r), abs(cC.g - cT.g)), abs(cC.b - cT.b));
     half thresh = half(u.smaa_params.x);
 
-    // Fast 3-tap early-out when neither adaptive threshold nor pixel-art guard needs cR/cB
-    if (!adaptive && !pixel_art && dL < thresh && dT < thresh) {
+    // Exact 3-tap early-out for ALL modes (including adaptive threshold & pixel-art preserve):
+    // adaptive clamps thresh >= base * 0.75h and pixel-art only suppresses edges, so when both
+    // dL and dT are below min_thresh it is mathematically impossible for an edge to exist.
+    half min_thresh = adaptive ? (thresh * 0.75h) : thresh;
+    if (dL < min_thresh && dT < min_thresh) {
         return half4(0.0h);
     }
 
