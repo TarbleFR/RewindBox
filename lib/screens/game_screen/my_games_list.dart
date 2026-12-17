@@ -117,6 +117,71 @@ class SystemGamesList extends StatefulWidget {
     this.initialRomPath,
   });
 
+  /// Resolves the canonical key of an embedded iOS system even when the
+  /// detected folder uses different casing or an official alias (e.g.
+  /// `Switch`, `Nintendo Switch`, `GameCube`, `PlayStation 2`).
+  @visibleForTesting
+  static String canonicalEmbeddedSystemKey(SystemModel system) {
+    const embeddedKeys = <String>{
+      'switch',
+      'switch2',
+      'xbox360',
+      'ps2',
+      'ps3',
+      'gc',
+      'wii',
+    };
+    final id = system.id?.trim().toLowerCase();
+    if (id != null && embeddedKeys.contains(id)) return id;
+
+    String? matchAlias(String raw) {
+      switch (raw.trim().toLowerCase()) {
+        case 'switch':
+        case 'nintendo switch':
+          return 'switch';
+        case 'switch2':
+        case 'nintendo switch 2':
+          return 'switch2';
+        case 'xbox360':
+        case 'xbox 360':
+        case 'microsoft xbox 360':
+        case '360':
+          return 'xbox360';
+        case 'ps2':
+        case 'playstation 2':
+        case 'sony playstation 2':
+          return 'ps2';
+        case 'ps3':
+        case 'playstation 3':
+        case 'sony playstation 3':
+          return 'ps3';
+        case 'gc':
+        case 'ngc':
+        case 'gamecube':
+        case 'nintendo gamecube':
+          return 'gc';
+        case 'wii':
+        case 'nintendo wii':
+          return 'wii';
+        default:
+          return null;
+      }
+    }
+
+    final fromFolder = matchAlias(system.folderName);
+    if (fromFolder != null) return fromFolder;
+
+    final fromPrimary = matchAlias(system.primaryFolderName);
+    if (fromPrimary != null) return fromPrimary;
+
+    for (final alias in system.folders) {
+      final matched = matchAlias(alias);
+      if (matched != null) return matched;
+    }
+
+    return system.folderName.trim().toLowerCase();
+  }
+
   @override
   State<SystemGamesList> createState() => _SystemGamesListState();
 }
@@ -133,14 +198,22 @@ class _SystemGamesListState extends State<SystemGamesList> {
   bool _isLoading = true;
   bool _isLoadingGames = false; // Prevents redundant reload triggers.
   bool _rpcs3FirmwareReady = false;
+  String get _canonicalSystemKey =>
+      SystemGamesList.canonicalEmbeddedSystemKey(widget.system);
   bool get _isRpcs3Library =>
-      Platform.isIOS && widget.system.folderName.toLowerCase() == 'ps3';
+      Platform.isIOS && _canonicalSystemKey == 'ps3';
   bool get _isArmsx2Library =>
-      Platform.isIOS && widget.system.folderName.toLowerCase() == 'ps2';
+      Platform.isIOS && _canonicalSystemKey == 'ps2';
   bool get _isXeniaLibrary =>
-      Platform.isIOS && widget.system.folderName.toLowerCase() == 'xbox360';
+      Platform.isIOS && _canonicalSystemKey == 'xbox360';
   bool get _isS2ArmLibrary =>
-      Platform.isIOS && widget.system.folderName.toLowerCase() == 'switch2';
+      Platform.isIOS && _canonicalSystemKey == 'switch2';
+  bool get _isDolphinLibrary =>
+      Platform.isIOS &&
+      DolphinInternalV2Service.isDolphinSystem(_canonicalSystemKey);
+  bool get _isSwitchLibrary =>
+      defaultTargetPlatform == TargetPlatform.iOS &&
+      _canonicalSystemKey == 'switch';
   bool get _isLibretroLibrary =>
       LibretroInternalService.handlesSystemModel(widget.system);
   int _selectedGameIndex = 0;
@@ -975,11 +1048,7 @@ class _SystemGamesListState extends State<SystemGamesList> {
             if (!_isRpcs3Library || _rpcs3FirmwareReady) GameViewModeDropdown(),
 
             // DOLPHIN_ISOLATION_BEGIN: playlist_actions
-            if (!_isGameLaunching &&
-                Platform.isIOS &&
-                DolphinInternalV2Service.isDolphinSystem(
-                  widget.system.folderName,
-                ))
+            if (!_isGameLaunching && _isDolphinLibrary)
               Consumer<SqliteConfigProvider>(
                 builder: (context, config, child) {
                   final mode = config.config.gameViewMode;
@@ -1093,8 +1162,7 @@ class _SystemGamesListState extends State<SystemGamesList> {
               ),
             // LIBRETRO_INTERNAL_END: playlist_actions
             if (!_isGameLaunching &&
-                defaultTargetPlatform == TargetPlatform.iOS &&
-                widget.system.folderName == 'switch' &&
+                _isSwitchLibrary &&
                 (_isLoading ||
                     _games.isEmpty ||
                     _selectedGame == null ||
@@ -1226,7 +1294,7 @@ class _SystemGamesListState extends State<SystemGamesList> {
 
   // DOLPHIN_ISOLATION_BEGIN: import_action_builder
   Widget _buildDolphinImportAction() => DolphinInternalPlaylistActions(
-    systemFolder: widget.system.folderName,
+    systemFolder: _canonicalSystemKey,
     onInteractionChanged: (active) {
       if (!mounted) return;
       if (active) {
@@ -1238,14 +1306,15 @@ class _SystemGamesListState extends State<SystemGamesList> {
     onLibraryChanged: () async {
       if (!mounted) return;
       await context.read<SqliteConfigProvider>().refreshDolphinInternalLibrary(
-        widget.system.folderName,
+        _canonicalSystemKey,
       );
+      if (mounted) await _loadGames();
     },
   );
 
   Widget _buildEmbeddedDolphinImportAction() => DolphinInternalPlaylistActions(
     embedded: true,
-    systemFolder: widget.system.folderName,
+    systemFolder: _canonicalSystemKey,
     onInteractionChanged: (active) {
       if (!mounted) return;
       if (active) {
@@ -1257,8 +1326,9 @@ class _SystemGamesListState extends State<SystemGamesList> {
     onLibraryChanged: () async {
       if (!mounted) return;
       await context.read<SqliteConfigProvider>().refreshDolphinInternalLibrary(
-        widget.system.folderName,
+        _canonicalSystemKey,
       );
+      if (mounted) await _loadGames();
     },
   );
 
@@ -1405,371 +1475,21 @@ class _SystemGamesListState extends State<SystemGamesList> {
     );
   }
 
-  /// specialized view for systems with zero detected media files.
-  /// includes controls for recursive scanning and directory management.
+  /// Empty library state shared by every playlist: stays directly inside the
+  /// playlist route so the top-right import button is immediately usable,
+  /// without the legacy NeoStation recursive-scan card.
   Widget _buildEmptyState() {
-    // Embedded playlists whose import menu is the route's own button (Switch,
-    // and on iOS Xbox 360 and Switch 2): an empty library stays a playlist,
-    // with no recursive-scan switch (their scan root is fixed and private).
-    if (widget.system.folderName == 'switch' ||
-        _isXeniaLibrary ||
-        _isS2ArmLibrary) {
-      return SwitchPlaylistEmptyState(
-        systemName: widget.system.shortName ?? widget.system.realName,
-        onBack: _goBack,
-        // How to add games, under the title (Switch: none).
-        hint: _isXeniaLibrary
-            ? XeniaLocale.text(context, 'emptyBody')
-            : _isS2ArmLibrary
-            ? Switch2LibraryLocale.text(context, 'emptyHint')
-            : null,
-      );
-    }
-    final isRpcs3Library =
-        Platform.isIOS && widget.system.folderName.toLowerCase() == 'ps3';
-    bool currentScanValue = widget.system.recursiveScan;
-
-    return Center(
-      child: Container(
-        constraints: BoxConstraints(maxWidth: 600.r),
-        padding: EdgeInsets.symmetric(horizontal: 24.r, vertical: 16.r),
-        margin: EdgeInsets.all(32.r),
-        decoration: BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            colors: [
-              Theme.of(context).colorScheme.primary.withValues(alpha: 0.5),
-              Theme.of(context).colorScheme.secondary.withValues(alpha: 0.45),
-            ],
-          ),
-          borderRadius: BorderRadius.circular(16.r),
-          boxShadow: [
-            BoxShadow(
-              color: Theme.of(
-                context,
-              ).colorScheme.shadow.withValues(alpha: 0.3),
-              blurRadius: 16.r,
-              offset: const Offset(0, 8),
-            ),
-            BoxShadow(
-              color: Theme.of(
-                context,
-              ).colorScheme.shadow.withValues(alpha: 0.1),
-              blurRadius: 32.r,
-              offset: const Offset(0, 16),
-            ),
-          ],
-          border: Border.all(
-            color: Theme.of(
-              context,
-            ).colorScheme.outline.withValues(alpha: 0.15),
-            width: 1.r,
-          ),
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              AppLocale.noGamesFoundFor
-                  .getString(context)
-                  .replaceFirst(
-                    '{name}',
-                    widget.system.shortName ?? widget.system.realName,
-                  ),
-              style: TextStyle(
-                fontSize: 16.r,
-                fontWeight: FontWeight.w600,
-                color: Theme.of(context).colorScheme.onSurface,
-                letterSpacing: 0.3,
-              ),
-              textAlign: TextAlign.center,
-            ),
-            SizedBox(height: 4.r),
-            Text(
-              isRpcs3Library
-                  ? Rpcs3UiLocale.text(context, 'emptyLibrary')
-                  : AppLocale.checkRomFiles.getString(context),
-              style: TextStyle(
-                fontSize: 11.r,
-                fontWeight: FontWeight.w400,
-                color: Theme.of(
-                  context,
-                ).colorScheme.onSurface.withValues(alpha: 0.5),
-                letterSpacing: 0.2,
-              ),
-              textAlign: TextAlign.center,
-            ),
-            SizedBox(height: 16.r),
-
-            // PS3 content is managed by the embedded RPCS3 engine. Recursive
-            // ROM scanning is not a meaningful onboarding step for this system;
-            // firmware/import actions live in the dedicated RPCS3 menu instead.
-            if (!isRpcs3Library)
-              StatefulBuilder(
-                builder: (context, setStateBuilder) {
-                  return Column(
-                    children: [
-                      Container(
-                        margin: EdgeInsets.only(bottom: 12.r),
-                        padding: EdgeInsets.symmetric(
-                          horizontal: 12.r,
-                          vertical: 8.r,
-                        ),
-                        decoration: BoxDecoration(
-                          color: Colors.black.withValues(alpha: 0.2),
-                          borderRadius: BorderRadius.circular(12.r),
-                          border: Border.all(
-                            color: Colors.white.withValues(alpha: 0.05),
-                          ),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              Symbols.folder_shared_rounded,
-                              color: Colors.white.withValues(alpha: 0.7),
-                              size: 16.r,
-                            ),
-                            SizedBox(width: 8.r),
-                            Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  AppLocale.recursiveScan.getString(context),
-                                  style: TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 12.r,
-                                    fontWeight: FontWeight.w500,
-                                  ),
-                                ),
-                                Text(
-                                  AppLocale.recursiveScanSubtitle.getString(
-                                    context,
-                                  ),
-                                  style: TextStyle(
-                                    color: Colors.white.withValues(alpha: 0.5),
-                                    fontSize: 10.r,
-                                  ),
-                                ),
-                              ],
-                            ),
-                            SizedBox(width: 16.r),
-                            Switch(
-                              value: currentScanValue,
-                              activeThumbColor: Theme.of(
-                                context,
-                              ).colorScheme.primary,
-                              onChanged: (value) async {
-                                final oldSystem = widget.system;
-                                setStateBuilder(() {
-                                  currentScanValue = value;
-                                });
-
-                                try {
-                                  await SystemRepository.setRecursiveScan(
-                                    oldSystem.id!,
-                                    value,
-                                  );
-
-                                  if (!context.mounted) return;
-                                  final configProvider = context
-                                      .read<SqliteConfigProvider>();
-
-                                  await configProvider.scanSystems();
-                                  if (!context.mounted) return;
-
-                                  await Provider.of<SqliteDatabaseProvider>(
-                                    context,
-                                    listen: false,
-                                  ).loadDatabase();
-                                  if (!context.mounted) return;
-
-                                  await _loadGames();
-                                } catch (e) {
-                                  _log.e('Error toggling recursive scan: $e');
-                                  if (!context.mounted) return;
-                                  AppNotification.showNotification(
-                                    context,
-                                    AppLocale.failedToSaveSetting.getString(
-                                      context,
-                                    ),
-                                    type: NotificationType.error,
-                                  );
-                                }
-                              },
-                            ),
-                          ],
-                        ),
-                      ),
-
-                      // Real-time Scan Progress Feedback.
-                      Consumer<SqliteConfigProvider>(
-                        builder: (context, provider, child) {
-                          if (!provider.isScanning ||
-                              provider.totalSystemsToScan <= 0) {
-                            return const SizedBox.shrink();
-                          }
-
-                          return Container(
-                            width: 320.r,
-                            margin: EdgeInsets.only(bottom: 12.r),
-                            padding: EdgeInsets.all(12.r),
-                            decoration: BoxDecoration(
-                              color: Colors.black.withValues(alpha: 0.2),
-                              borderRadius: BorderRadius.circular(12.r),
-                              border: Border.all(
-                                color: Theme.of(
-                                  context,
-                                ).colorScheme.primary.withValues(alpha: 0.2),
-                                width: 1.r,
-                              ),
-                            ),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
-                                  mainAxisAlignment:
-                                      MainAxisAlignment.spaceBetween,
-                                  children: [
-                                    Text(
-                                      provider.scanStatus,
-                                      style: Theme.of(context)
-                                          .textTheme
-                                          .titleSmall
-                                          ?.copyWith(
-                                            fontWeight: FontWeight.bold,
-                                            fontSize: 10.r,
-                                            color: Theme.of(
-                                              context,
-                                            ).colorScheme.primary,
-                                          ),
-                                    ),
-                                    Text(
-                                      '${(provider.scanProgress * 100).toInt()}%',
-                                      style: Theme.of(context)
-                                          .textTheme
-                                          .bodySmall
-                                          ?.copyWith(
-                                            fontWeight: FontWeight.bold,
-                                            fontSize: 10.r,
-                                            color: Theme.of(
-                                              context,
-                                            ).colorScheme.primary,
-                                          ),
-                                    ),
-                                  ],
-                                ),
-                                SizedBox(height: 8.r),
-                                ClipRRect(
-                                  borderRadius: BorderRadius.circular(4.r),
-                                  child: LinearProgressIndicator(
-                                    value: provider.scanProgress,
-                                    minHeight: 6.r,
-                                    backgroundColor: Theme.of(context)
-                                        .colorScheme
-                                        .primary
-                                        .withValues(alpha: 0.1),
-                                    valueColor: AlwaysStoppedAnimation<Color>(
-                                      Theme.of(context).colorScheme.primary,
-                                    ),
-                                  ),
-                                ),
-                                SizedBox(height: 4.r),
-                                Text(
-                                  AppLocale.scanningSystemOf
-                                      .getString(context)
-                                      .replaceFirst(
-                                        '{current}',
-                                        provider.scannedSystemsCount.toString(),
-                                      )
-                                      .replaceFirst(
-                                        '{total}',
-                                        provider.totalSystemsToScan.toString(),
-                                      ),
-                                  style: Theme.of(context).textTheme.bodySmall
-                                      ?.copyWith(
-                                        fontSize: 9.r,
-                                        color: Colors.white.withValues(
-                                          alpha: 0.6,
-                                        ),
-                                      ),
-                                ),
-                              ],
-                            ),
-                          );
-                        },
-                      ),
-                    ],
-                  );
-                },
-              ),
-
-            // Navigation Component: Exit Action.
-            Material(
-              color: Colors.transparent,
-              child: InkWell(
-                onTap: () {
-                  SfxService().playBackSound();
-                  _goBack();
-                },
-                borderRadius: BorderRadius.circular(8.r),
-                child: MouseRegion(
-                  cursor: SystemMouseCursors.click,
-                  child: Container(
-                    padding: EdgeInsets.only(
-                      top: 4.r,
-                      bottom: 4.r,
-                      left: 8.r,
-                      right: 12.r,
-                    ),
-                    decoration: BoxDecoration(
-                      color: Theme.of(
-                        context,
-                      ).colorScheme.primary.withValues(alpha: 0.9),
-                      borderRadius: BorderRadius.circular(8.r),
-                      boxShadow: [
-                        BoxShadow(
-                          color: Theme.of(
-                            context,
-                          ).colorScheme.primary.withValues(alpha: 0.3),
-                          blurRadius: 8.r,
-                          offset: const Offset(0, 2),
-                        ),
-                      ],
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        ColorFiltered(
-                          colorFilter: const ColorFilter.mode(
-                            Colors.white,
-                            BlendMode.srcIn,
-                          ),
-                          child: Image.asset(
-                            'assets/images/gamepad/Xbox_B_button.png',
-                            width: 18.r,
-                            height: 18.r,
-                          ),
-                        ),
-                        SizedBox(width: 6.r),
-                        Text(
-                          AppLocale.back.getString(context),
-                          style: TextStyle(
-                            color: Colors.white,
-                            fontSize: 14.r,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
+    return SwitchPlaylistEmptyState(
+      systemName: widget.system.shortName ?? widget.system.realName,
+      onBack: _goBack,
+      // Console-specific import hint under the title (Switch and other systems: none).
+      hint: _isXeniaLibrary
+          ? XeniaLocale.text(context, 'emptyBody')
+          : _isS2ArmLibrary
+          ? Switch2LibraryLocale.text(context, 'emptyHint')
+          : _isRpcs3Library
+          ? Rpcs3UiLocale.text(context, 'emptyLibrary')
+          : null,
     );
   }
 
@@ -2178,15 +1898,13 @@ class _SystemGamesListState extends State<SystemGamesList> {
 
     return GameDetailsCardList(
       // DOLPHIN_ISOLATION_BEGIN: import_action_in_tabs
-      importAction:
-          Platform.isIOS &&
-              DolphinInternalV2Service.isDolphinSystem(widget.system.folderName)
+      importAction: _isDolphinLibrary
           ? _buildEmbeddedDolphinImportAction()
           : _isArmsx2Library
           ? _buildEmbeddedArmsx2ImportAction()
           : _isRpcs3Library && _rpcs3FirmwareReady
           ? _buildEmbeddedRpcs3ImportAction()
-          : Platform.isIOS && widget.system.folderName == 'switch'
+          : _isSwitchLibrary
           ? _buildMelonxImportAction(embedded: true)
           : _isLibretroLibrary
           ? _buildEmbeddedLibretroImportAction()

@@ -5,10 +5,10 @@ import 'package:flutter_screenutil/flutter_screenutil.dart';
 import '../l10n/app_locale.dart';
 import 'core_footer.dart';
 
-/// An empty Switch library remains a playlist. Its import action is owned by
-/// the surrounding route; no scan preference or setup dialog is needed here.
-/// Other embedded playlists (Xbox 360, Switch 2) reuse it with a [hint] that
-/// says how to add games; Switch passes none.
+/// An empty library stays directly inside the playlist route, with its
+/// top-right import button immediately available and no legacy NeoStation
+/// recursive-scan card. Consoles with specific import instructions (Xbox 360,
+/// Switch 2, PS3) pass a localized [hint]; Switch and other consoles pass none.
 class SwitchPlaylistEmptyState extends StatelessWidget {
   const SwitchPlaylistEmptyState({
     super.key,

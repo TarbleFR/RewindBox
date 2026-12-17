@@ -14,7 +14,8 @@ failures = []
 
 source = (ROOT / 'lib/screens/game_screen/my_games_list.dart').read_text(encoding='utf-8')
 start = source.index('Widget _buildEmptyState()')
-call = source[start:source.index('final isRpcs3Library', start)]
+end = source.index('\n  }', start) + 4
+call = source[start:end]
 if not re.search(r"_isS2ArmLibrary\s*\?\s*Switch2LibraryLocale\.text\(context, 'emptyHint'\)", call):
     failures.append('the Switch 2 empty state does not pass Switch2LibraryLocale emptyHint as its hint')
 if "XeniaLocale.text(context, 'emptyBody')" not in call or not re.search(r':\s*null,\s*\)', call):
