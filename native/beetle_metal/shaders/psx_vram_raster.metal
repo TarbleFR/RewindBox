@@ -796,7 +796,17 @@ kernel void psx_scanout_compose_comp(
                vram_y >= p.surface_rect.y && vram_y < (p.surface_rect.y + p.surface_rect.w)) {
         float2 uv = (float2(vram_x, vram_y) - p.surface_rect.xy) / max(p.surface_rect.zw, float2(1.0f));
         constexpr sampler s(coord::normalized, filter::linear, address::clamp_to_edge);
-        rgb = hi_res.sample(s, uv).rgb;
+        float2 span_ratio = float2(p.src_rect.zw) / max(p.surface_rect.zw, float2(1.0f));
+        float2 hi_span = float2(hi_res.get_width(), hi_res.get_height()) * span_ratio;
+        if (hi_span.x > float(out_w) * 1.75f || hi_span.y > float(out_h) * 1.75f) {
+            float2 surf_step = span_ratio / float2(float(out_w), float(out_h));
+            float2 o1 = float2( 0.1875f * surf_step.x,  0.3750f * surf_step.y);
+            float2 o2 = float2( 0.3750f * surf_step.x, -0.1875f * surf_step.y);
+            rgb = 0.25h * (hi_res.sample(s, uv + o1).rgb + hi_res.sample(s, uv - o1).rgb +
+                           hi_res.sample(s, uv + o2).rgb + hi_res.sample(s, uv - o2).rgb);
+        } else {
+            rgb = hi_res.sample(s, uv).rgb;
+        }
 
         if (adaptive_sm && out_w >= 640u) {
             // PS1-texel-scale 4-tap bilinear tent adaptive smoothing (preserves 16x 3D edges, smooths 1x 2D blocks)

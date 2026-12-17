@@ -4597,16 +4597,16 @@ void rhi_metal_finalize_frame(const void* fb, unsigned width, unsigned height, u
     }
 
     const bool bobDeint = (gMtl.disp480i && gMtl.cfg.deinterlace_mode == 1);
-    const bool needsIntermediatePost =
-        (gMtl.cfg.post_filter != NEO_PS1_POST_NONE) ||
-        (gMtl.cfg.smaa_preset != NEO_PS1_SMAA_OFF) ||
+    // MetalPresenter Step 0 resolves true hi-res surfaces directly into viewport-sized LCC
+    // targets with 4-tap supersampling + PAL letterbox + adaptive smoothing, so SMAA/CAS/FXAA/
+    // Anime4K/CRT/Bloom/Slang no longer require allocating scanoutTex or running scanout compute.
+    const bool needsScanoutForPost =
         (gMtl.cfg.metalfx_spatial != 0) ||
-        (gMtl.cfg.bloom_intensity > 0.005f) ||
-        (gMtl.cfg.frame_interp_mode != NEO_PS1_FI_OFF) ||
-        (gMtl.pendingSlangHook != nullptr);
+        (gMtl.cfg.post_filter == NEO_PS1_POST_FSR1) ||
+        (gMtl.cfg.frame_interp_mode != NEO_PS1_FI_OFF);
     const bool directHiResPresent =
         gMtl.displayEnabled && hasHiRes && (dispFullyInsideSurf || palBlackBordersDirect) &&
-        !bobDeint && !needsIntermediatePost;
+        !bobDeint && !needsScanoutForPost;
 
     // 1. Flush pending VRAM upload blits & encode all coalesced PS1 GPU render batches (isEndOfFrame=true!)
     EncodeBatchesToCommandBuffer(true);
@@ -4654,6 +4654,13 @@ void rhi_metal_finalize_frame(const void* fb, unsigned width, unsigned height, u
         pIn.directAdaptiveSmoothing = (gMtl.cfg.adaptive_smoothing != 0);
     } else if (gMtl.displayEnabled) {
         uint32_t outW = intW, outH = intH;
+        uint32_t vpW = 4096u, vpH = 4096u;
+        if (gMtl.presenter && gMtl.presenter->GetTargetViewportSize(pIn.contentAspect, vpW, vpH)) {
+            if (outW > vpW || outH > vpH) {
+                outW = std::max(1u, std::min(outW, vpW));
+                outH = std::max(1u, std::min(outH, vpH));
+            }
+        }
         const uint32_t maxScanEdge = std::max(outW, outH);
         if (maxScanEdge > 4096u) {
             outW = std::max(1u, static_cast<uint32_t>((uint64_t(outW) * 4096u) / maxScanEdge));
