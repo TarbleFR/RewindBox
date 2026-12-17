@@ -2,19 +2,19 @@
   "status": "verified",
   "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
   "release": "2127.0-rc5",
-  "run": 50068654710,
-  "job": 154358025677,
+  "run": 50099137369,
+  "job": 154465786922,
   "attempt": 1,
   "workflow": ".github/workflows/azahar-metal-core.yml",
-  "artifact": 17123292849,
-  "name": "AzaharMetalCore-45cf690d137907048be16d0db5716e9ba1cdc18d",
-  "bytes": 8082394,
-  "sha256": "8d209d6ce12177c840cb43385aa650cad3666aab69b4edc8350c5445a916b368",
-  "expiresAt": "2026-12-31T13:57:20Z",
+  "artifact": 17137847382,
+  "name": "AzaharMetalCore-62d5032668ba61a4c2a65537131487073f0067fb",
+  "bytes": 8082406,
+  "sha256": "fa05e58821fc3693198c4f701f8bbef438965c5e0fd4d4d1364def0d2773245f",
+  "expiresAt": "2026-12-31T16:22:25Z",
   "image": "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "27664d61d706967161822de1f23d8e6bab0d4e52e0b6338ccb8cf3dea2524d6f",
+      "sha256": "ec7800d2ad56338b2cc3615252b83d8ad5cb338952800c370c65aba51a7777d1",
       "bytes": 31561536
     }
   },
@@ -22,7 +22,7 @@
     "sha256": "64abbfb6bf3eaac58cca27c840dddbfee972221a6dafbfa4a72502258dac2d33",
     "bytes": 98322
   },
-  "packagedFingerprint": "0e14e43a2a26f50dacda5e84c684715ab944767ea0c05ab4049acbcc972ed385",
+  "packagedFingerprint": "2f40dc0f40e1f962561ab670983202171b424b1df7dc53309c085d86b5e22185",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "6f293a24daa292bd02b4ffee1a2adb5435e1ae00",
-    "run": 50034267585,
-    "artifact": 17105812914,
-    "packagedFingerprint": "45cf593bf3e6d557ea49bf3f48f93eb101d8d282b63675906f338d64650dd86c",
-    "reason": "rc32 after IPA 943 segment 40 audit: 4 isolated trials (d24s8 immediate pre-stage flush, pso padded LCD async classification, pso Utility QoS non-archived boot prewarm, memory MaxRingSlots=3 LRU); awaiting iPhone B verification"
+    "run": 50068654710,
+    "artifact": 17123292849,
+    "packagedFingerprint": "0e14e43a2a26f50dacda5e84c684715ab944767ea0c05ab4049acbcc972ed385",
+    "reason": "rc33 after IPA 944 segment 42 audit: keep b38c5556 (boot Utility QoS -57.46ms), revert afd8e8c5/df77e1fe/60a75b59 regressions, plus 2 isolated trials (gpu multi-pass memoryless & shared LCD depth clears, pso Utility QoS runtime async compiles)"
   }
 }
