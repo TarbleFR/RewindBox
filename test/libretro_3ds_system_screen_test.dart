@@ -1799,8 +1799,7 @@ void main() {
     }
 
     testWidgets(
-      'the Azahar folder: nand and sysdata installed with the console data, '
-      'nand.zip listed apart, the inventory follows',
+      'the Azahar folder: nand, sysdata and nested nand.zip deduplicated and installed with console data, the inventory follows',
       (tester) async {
         final azahar = azaharFolder();
         var releases = 0;
@@ -1810,6 +1809,7 @@ void main() {
           releaseFolder: () async => releases++,
         );
         expect(statusText(tester, 'titles'), english['system3dsAbsent']);
+        expect(statusText(tester, 'mii'), english['system3dsAbsent']);
         expect(statusText(tester, 'console'), english['system3dsAbsent']);
 
         await openImport(tester, 'folder');
@@ -1829,17 +1829,9 @@ void main() {
         ]) {
           expect(line('excluded', target), findsOneWidget, reason: target);
         }
-        // nand.zip is not opened and says how to import it; mac and
-        // play_time.bin are not recognized; nothing is refused.
-        expect(
-          find.descendant(
-            of: find.byKey(const ValueKey('3ds-plan-ignored')),
-            matching: find.textContaining('nand.zip · '),
-          ),
-          findsOneWidget,
-        );
-        expect(find.text(english['system3dsIgnoredNestedZip']!), findsOneWidget);
-        expect(english['system3dsIgnoredNestedZip'], contains(english['system3dsImportZip']!));
+        // nand.zip was opened automatically and its duplicate movable.sed was
+        // skipped cleanly without any nested-zip warning or duplicate error;
+        // mac and play_time.bin are not recognized; nothing is refused.
         for (final name in <String>['sysdata/mac', 'sysdata/play_time.bin']) {
           expect(line('ignored', name), findsOneWidget, reason: name);
         }
@@ -1876,6 +1868,7 @@ void main() {
           tester,
           find.text(en('system3dsPresentFiles', {'count': 4})),
         );
+        expect(statusText(tester, 'mii'), english['system3dsPresent']);
         expect(statusText(tester, 'seeddb'), present(80));
         expect(
           statusText(tester, 'titles'),
@@ -2174,6 +2167,65 @@ void main() {
         await tester.pump(const Duration(milliseconds: 500));
         expect(find.byType(Libretro3dsSystemScreen), findsNothing);
         expect(find.text('open'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'iPhone landscape: folder source is listed first and plan opt-in checkboxes stay visible without scrolling',
+      (tester) async {
+        final folder = p.join(root.path, 'sources', 'LandscapeSys');
+        for (final entry in <String, List<int>>{
+          'sysdata/otp.bin': _bytes(12, 0x100),
+          'sysdata/mcu.dat': _bytes(24, 24),
+          'nand/rw/sys/SecureInfo_A': _bytes(21, 0x111),
+          'nand/rw/sys/LocalFriendCodeSeed_B': _bytes(22, 0x110),
+          'nand/private/movable.sed': _bytes(20, 0x140)..setAll(0, utf8.encode('SEED')),
+          'nand/data/$_sourceId0/sysdata/00010017/00000000/config': _config(),
+          for (var i = 0; i < 8; i++) 'extra/ignored_$i.bin': _bytes(i, 16),
+        }.entries) {
+          File(p.joinAll([folder, ...entry.key.split('/')]))
+            ..createSync(recursive: true)
+            ..writeAsBytesSync(entry.value);
+        }
+
+        await pumpPage(
+          tester,
+          pickFolder: () async => folder,
+          releaseFolder: () async {},
+        );
+        // Switch viewport to iPhone landscape after pumpPage's default size.
+        tester.view.physicalSize = const Size(844, 390);
+        tester.view.devicePixelRatio = 1.0;
+        await tester.pumpAndSettle();
+
+        await tester.ensureVisible(find.byKey(const ValueKey('3ds-import')));
+        await tester.tap(find.byKey(const ValueKey('3ds-import')));
+        await settle(tester, find.byKey(const ValueKey('3ds-import-folder')));
+
+        final folderTop = tester.getTopLeft(find.byKey(const ValueKey('3ds-import-folder'))).dy;
+        final zipTop = tester.getTopLeft(find.byKey(const ValueKey('3ds-import-zip'))).dy;
+        expect(folderTop, lessThan(zipTop), reason: 'folder import is offered first');
+
+        await tester.tap(find.byKey(const ValueKey('3ds-import-folder')));
+        await settle(tester, find.byKey(const ValueKey('3ds-import-confirm')));
+
+        final consoleBox = find.byKey(const ValueKey('3ds-include-console'));
+        final keysBox = find.byKey(const ValueKey('3ds-include-keys'));
+        final confirmBtn = find.byKey(const ValueKey('3ds-import-confirm'));
+        expect(consoleBox, findsOneWidget);
+        expect(keysBox, findsOneWidget);
+        expect(tester.getBottomLeft(consoleBox).dy, lessThanOrEqualTo(390));
+        expect(tester.getBottomLeft(keysBox).dy, lessThanOrEqualTo(390));
+        expect(tester.getBottomLeft(confirmBtn).dy, lessThanOrEqualTo(390));
+
+        // Tapping directly without scrolling works immediately.
+        await tester.tap(consoleBox);
+        await tester.pump();
+        expect(tester.widget<CheckboxListTile>(consoleBox).value, isTrue);
+        expect(find.text(en('system3dsConfirm', {'count': 6})), findsOneWidget);
+
+        await tester.tap(find.byKey(const ValueKey('3ds-import-cancel')));
+        await idle(tester);
       },
     );
   });

@@ -1009,6 +1009,15 @@ class _Libretro3dsSystemScreenState extends State<Libretro3dsSystemScreen>
                 present: inventory.titleCount > 0,
               ),
               _InventoryRow(
+                id: 'mii',
+                title: _t('system3dsMiiData'),
+                paths: const [Libretro3dsSystemDataService.miiDataTitleTarget],
+                status: inventory.miiDataPresent ? _t('system3dsPresent') : _t('system3dsAbsent'),
+                present: inventory.miiDataPresent,
+                optional: true,
+                note: inventory.miiDataPresent ? null : _t('system3dsMiiDataMissing'),
+              ),
+              _InventoryRow(
                 id: 'fonts',
                 title: _t('system3dsFonts'),
                 paths: [
@@ -1150,7 +1159,7 @@ class _ChoiceDialog extends StatelessWidget {
       ));
 }
 
-enum _ImportSource { zip, folder, files }
+enum _ImportSource { folder, zip, files }
 
 /// Step 1 of the import assistant: where the files come from.
 class _SourceDialog extends StatelessWidget {
@@ -1173,10 +1182,10 @@ class _SourceDialog extends StatelessWidget {
                   radius: 8,
                   child: ListTile(
                     key: ValueKey('3ds-import-${source.name}'),
-                    autofocus: source == _ImportSource.zip,
+                    autofocus: source == _ImportSource.folder,
                     leading: Icon(switch (source) {
-                      _ImportSource.zip => Icons.folder_zip_outlined,
                       _ImportSource.folder => Icons.folder_open_outlined,
+                      _ImportSource.zip => Icons.folder_zip_outlined,
                       _ImportSource.files => Icons.description_outlined,
                     }),
                     title: Text(labels[source]!),
@@ -1233,8 +1242,15 @@ class _PlanDialog extends StatefulWidget {
 }
 
 class _PlanDialogState extends State<_PlanDialog> {
+  final ScrollController _scrollController = ScrollController();
   bool _includeConsole = false;
   bool _includeKeys = false;
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
 
   Libretro3dsImportPlan get _plan => widget.plan;
   _Libretro3dsSystemScreenState get _page => widget.page;
@@ -1325,69 +1341,101 @@ class _PlanDialogState extends State<_PlanDialog> {
     final confirmLabel = _page._f('system3dsConfirm', {'count': _selected});
     final optedIn = plan.recognized.where(_optedIn);
     return _dialogShell(AlertDialog(
+      insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
+      titlePadding: const EdgeInsets.fromLTRB(20, 14, 20, 6),
+      contentPadding: const EdgeInsets.fromLTRB(20, 4, 20, 4),
+      actionsPadding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
       title: Text(_page._t('system3dsImport')),
       content: SizedBox(
         width: 560,
-        child: SingleChildScrollView(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (nothing)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: Text(
-                    _page._t('system3dsNothingRecognized'),
-                    key: const ValueKey('3ds-plan-nothing'),
-                    style: theme.textTheme.bodyMedium?.copyWith(color: scheme.error),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Flexible(
+              child: Scrollbar(
+                controller: _scrollController,
+                thumbVisibility: true,
+                child: SingleChildScrollView(
+                  controller: _scrollController,
+                  padding: const EdgeInsets.only(right: 8),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (nothing)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: Text(
+                            _page._t('system3dsNothingRecognized'),
+                            key: const ValueKey('3ds-plan-nothing'),
+                            style: theme.textTheme.bodyMedium?.copyWith(color: scheme.error),
+                          ),
+                        ),
+                      _group(context, 'create', _page._t('system3dsPlanCreate'),
+                          optedIn.where((item) => item.action == Libretro3dsPlanAction.create)),
+                      _group(context, 'replace', _page._t('system3dsPlanReplace'),
+                          optedIn.where((item) => item.action == Libretro3dsPlanAction.replace),
+                          retired: plan.retiredTargets),
+                      // Keys and console data stay out until their box is checked.
+                      _group(context, 'excluded', _page._t('system3dsPlanExcluded'),
+                          plan.installable.where((item) => !_optedIn(item))),
+                      _group(context, 'identical', _page._t('system3dsPlanIdentical'),
+                          plan.recognized.where((item) => item.action == Libretro3dsPlanAction.skipIdentical)),
+                      // Files the core never reads (boot ROMs, key sector, the
+                      // essential.exefs sections other than the console files) apart
+                      // from the files nobody recognized.
+                      _group(context, 'notneeded', _page._t('system3dsPlanNotNeeded'),
+                          plan.ignored.where((item) => item.ignoreReason == Libretro3dsIgnoreReason.notNeeded)),
+                      _group(context, 'ignored', _page._t('system3dsPlanIgnored'),
+                          plan.ignored.where((item) => item.ignoreReason != Libretro3dsIgnoreReason.notNeeded)),
+                      _group(context, 'rejected', _page._t('system3dsFailed'), plan.rejected, rejected: true),
+                    ],
                   ),
                 ),
-              _group(context, 'create', _page._t('system3dsPlanCreate'),
-                  optedIn.where((item) => item.action == Libretro3dsPlanAction.create)),
-              _group(context, 'replace', _page._t('system3dsPlanReplace'),
-                  optedIn.where((item) => item.action == Libretro3dsPlanAction.replace),
-                  retired: plan.retiredTargets),
-              // Keys and console data stay out until their box is checked.
-              _group(context, 'excluded', _page._t('system3dsPlanExcluded'),
-                  plan.installable.where((item) => !_optedIn(item))),
-              _group(context, 'identical', _page._t('system3dsPlanIdentical'),
-                  plan.recognized.where((item) => item.action == Libretro3dsPlanAction.skipIdentical)),
-              // Files the core never reads (boot ROMs, key sector, the
-              // essential.exefs sections other than the console files) apart
-              // from the files nobody recognized.
-              _group(context, 'notneeded', _page._t('system3dsPlanNotNeeded'),
-                  plan.ignored.where((item) => item.ignoreReason == Libretro3dsIgnoreReason.notNeeded)),
-              _group(context, 'ignored', _page._t('system3dsPlanIgnored'),
-                  plan.ignored.where((item) => item.ignoreReason != Libretro3dsIgnoreReason.notNeeded)),
-              _group(context, 'rejected', _page._t('system3dsFailed'), plan.rejected, rejected: true),
-              if (!nothing) ...[
-                LibretroFocusRing(
-                  radius: 8,
-                  child: CheckboxListTile(
-                    key: const ValueKey('3ds-include-console'),
-                    value: _includeConsole,
-                    onChanged: _hasConsoleUnique ? (value) => setState(() => _includeConsole = value ?? false) : null,
-                    controlAffinity: ListTileControlAffinity.leading,
-                    contentPadding: EdgeInsets.zero,
-                    title: Text(_page._t('system3dsIncludeConsoleData')),
-                    subtitle: Text(_page._t('system3dsIncludeConsoleDataHelp')),
+              ),
+            ),
+            // Opt-in checkboxes stay pinned below the scrollable file list so
+            // they remain immediately visible on iPhone landscape without
+            // having to guess to scroll down.
+            if (!nothing) ...[
+              const Divider(height: 10),
+              LibretroFocusRing(
+                radius: 8,
+                child: CheckboxListTile(
+                  key: const ValueKey('3ds-include-console'),
+                  dense: true,
+                  visualDensity: const VisualDensity(vertical: -3),
+                  value: _includeConsole,
+                  onChanged: _hasConsoleUnique ? (value) => setState(() => _includeConsole = value ?? false) : null,
+                  controlAffinity: ListTileControlAffinity.leading,
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(_page._t('system3dsIncludeConsoleData')),
+                  subtitle: Text(
+                    _page._t('system3dsIncludeConsoleDataHelp'),
+                    style: theme.textTheme.bodySmall,
                   ),
                 ),
-                LibretroFocusRing(
-                  radius: 8,
-                  child: CheckboxListTile(
-                    key: const ValueKey('3ds-include-keys'),
-                    value: _includeKeys,
-                    onChanged: _hasKeys ? (value) => setState(() => _includeKeys = value ?? false) : null,
-                    controlAffinity: ListTileControlAffinity.leading,
-                    contentPadding: EdgeInsets.zero,
-                    title: Text(_page._t('system3dsIncludeKeys')),
-                    subtitle: Text(_page._t('system3dsIncludeKeysHelp')),
+              ),
+              LibretroFocusRing(
+                radius: 8,
+                child: CheckboxListTile(
+                  key: const ValueKey('3ds-include-keys'),
+                  dense: true,
+                  visualDensity: const VisualDensity(vertical: -3),
+                  value: _includeKeys,
+                  onChanged: _hasKeys ? (value) => setState(() => _includeKeys = value ?? false) : null,
+                  controlAffinity: ListTileControlAffinity.leading,
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(_page._t('system3dsIncludeKeys')),
+                  subtitle: Text(
+                    _page._t('system3dsIncludeKeysHelp'),
+                    style: theme.textTheme.bodySmall,
                   ),
                 ),
-              ],
+              ),
             ],
-          ),
+          ],
         ),
       ),
       actions: [
@@ -1736,18 +1784,22 @@ class _AzaharMetalEngineCardState extends State<_AzaharMetalEngineCard> {
                     style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
                   ),
                 ),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: (_frameworkAvailable ? Colors.green : Colors.orange).withValues(alpha: 0.14),
-                    borderRadius: BorderRadius.circular(16),
-                  ),
-                  child: Text(
-                    _frameworkAvailable
-                        ? 'Metal natif prêt${_metalDevice.isNotEmpty ? ' · $_metalDevice' : ''}'
-                        : 'Core Metal non embarqué (fallback Libretro)',
-                    style: theme.textTheme.labelSmall?.copyWith(
-                      color: _frameworkAvailable ? Colors.green.shade700 : Colors.orange.shade800,
+                const SizedBox(width: 8),
+                Flexible(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: (_frameworkAvailable ? Colors.green : Colors.orange).withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                    child: Text(
+                      _frameworkAvailable
+                          ? 'Metal natif prêt${_metalDevice.isNotEmpty ? ' · $_metalDevice' : ''}'
+                          : 'Core Metal non embarqué (fallback Libretro)',
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: _frameworkAvailable ? Colors.green.shade700 : Colors.orange.shade800,
+                      ),
                     ),
                   ),
                 ),

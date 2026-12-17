@@ -779,8 +779,9 @@ void main() {
     });
 
     test(
-      'an Azahar folder holding a nand.zip: the ZIP is listed apart, not '
-      'opened, and the folder is read (Build 454)',
+      'an Azahar folder holding a nand.zip: 1-level ZIP inside the folder is '
+      'read automatically, unpacked files win without duplicate rejection, '
+      'and ZIP-in-ZIP stays closed',
       () async {
         final folder = p.join(inputs.path, 'Azahar');
         Future<void> put(String relative, List<int> bytes) async {
@@ -794,7 +795,18 @@ void main() {
           'nand.zip',
           ZipEncoder().encodeBytes(
             Archive()
-              ..add(ArchiveFile.bytes('nand/rw/sys/SecureInfo_A', _bytes(4, 0x111))),
+              ..add(ArchiveFile.bytes('nand/rw/sys/SecureInfo_A', _bytes(4, 0x111)))
+              // Duplicate of unpacked sysdata/seeddb.bin: skipped cleanly.
+              ..add(ArchiveFile.bytes('sysdata/seeddb.bin', _seeddb(2)))
+              // ZIP inside ZIP: still never opened.
+              ..add(
+                ArchiveFile.bytes(
+                  'inner.zip',
+                  ZipEncoder().encodeBytes(
+                    Archive()..add(ArchiveFile.bytes('sysdata/mcu.dat', _bytes(9, 24))),
+                  ),
+                ),
+              ),
           ),
         );
         await put('shaders/cache.bin', _bytes(5, 64));
@@ -803,29 +815,35 @@ void main() {
         Libretro3dsImportItem bySource(String entry) =>
             plan.items.singleWhere((item) => item.sourceEntry == entry);
 
-        final zip = bySource('nand.zip');
-        expect(zip.kind, Libretro3dsItemKind.ignored);
-        expect(zip.ignoreReason, Libretro3dsIgnoreReason.nestedArchive);
-        expect(zip.sourceKind, Libretro3dsSourceKind.folder);
+        // SecureInfo_A inside nand.zip is discovered automatically.
+        final secInfo = itemFor(plan, 'nand/rw/sys/SecureInfo_A');
+        expect(secInfo.kind, Libretro3dsItemKind.consoleUnique);
+        expect(secInfo.sourceKind, Libretro3dsSourceKind.zip);
+        // Unpacked sysdata/seeddb.bin won without a duplicate-target rejection.
+        final seed = itemFor(plan, 'sysdata/seeddb.bin');
+        expect(seed.kind, Libretro3dsItemKind.seeddb);
+        expect(seed.sourceKind, Libretro3dsSourceKind.folder);
+        // ZIP inside ZIP is still ignored as nestedArchive (never opened).
+        final inner = bySource('inner.zip');
+        expect(inner.kind, Libretro3dsItemKind.ignored);
+        expect(inner.ignoreReason, Libretro3dsIgnoreReason.nestedArchive);
         expect(
-          plan.items.where(
-            (item) => item.relativeTarget == 'nand/rw/sys/SecureInfo_A',
-          ),
+          plan.items.where((item) => item.relativeTarget == 'sysdata/mcu.dat'),
           isEmpty,
-          reason: 'never opened',
+          reason: 'ZIP inside ZIP is never opened',
         );
         expect(
           bySource('backup/more.7z').rejection,
           Libretro3dsRejection.unsupportedArchive,
         );
         expect(
+          plan.rejected.where((item) => item.technicalDetail?.contains('duplicate target') == true),
+          isEmpty,
+        );
+        expect(
           plan.items.where((item) => item.sourceEntry.startsWith('shaders/')),
           isEmpty,
           reason: 'an Azahar shader cache is never read',
-        );
-        expect(
-          itemFor(plan, 'sysdata/seeddb.bin').kind,
-          Libretro3dsItemKind.seeddb,
         );
       },
     );
@@ -1412,13 +1430,38 @@ void main() {
     );
 
     test(
-      'folders past the depth limit are listed as skipped; the picked folder name counts (m4)',
+      'deep nested subfolders are read up to 16 levels by default; folders past the limit are skipped (m4)',
       () async {
+        // Real backup layout picked several folders up (10 levels deep): read cleanly.
+        final nestedParent = await writeFolder('Backup', {
+          'consoles/3DS/Azahar/nand/$_sourceId0/title/0004009b/00010202/content/00000000.app':
+              _app(1, 900),
+          'consoles/3DS/Azahar/nand/$_sourceId0/title/0004009b/00010202/content/00000000.tmd':
+              _tmd('0004009b', '00010202'),
+          'consoles/3DS/Azahar/sysdata/seeddb.bin': _seeddb(2),
+        });
+        final nestedPlan = await service().analyze([nestedParent]);
+        expect(nestedPlan.rejected, isEmpty);
+        expect(
+          itemFor(
+            nestedPlan,
+            '${Libretro3dsSystemDataService.titleRoot}/0004009b/00010202/content/00000000.app',
+          ).kind,
+          Libretro3dsItemKind.title,
+        );
+        expect(
+          itemFor(nestedPlan, 'sysdata/seeddb.bin').sourceEntry,
+          'consoles/3DS/Azahar/sysdata/seeddb.bin',
+        );
+
+        // Past the configured depth limit: skipped and reported as tooDeep.
         final deep = await writeFolder('deep', {
           'a/b/c/d/e/f/g/h/i/seeddb.bin': _seeddb(1),
           'sysdata/seeddb.bin': _seeddb(2),
         });
-        final plan = await service().analyze([deep]);
+        final plan = await service(
+          limits: const Libretro3dsImportLimits(maxFolderDepth: 8),
+        ).analyze([deep]);
         final skipped = plan.ignored.singleWhere(
           (item) => item.ignoreReason == Libretro3dsIgnoreReason.tooDeep,
         );
@@ -3719,6 +3762,107 @@ void main() {
       expect(installed.succeeded, isTrue);
       expect(await userFile(_fontTarget).readAsBytes(), original);
       expectOnlyRoots(await tree());
+    });
+  });
+
+  group('Mii Data inventory, Mii database import, and Mii Maker resolver', () {
+    test('recognizes and installs CFL_DB.dat as console data', () async {
+      final folder = await writeFolder('Azahar', {
+        'nand/data/$_sourceId0/extdata/00000000/f000000b/user/CFL_DB.dat':
+            _bytes(42, 0x4A60),
+      });
+      final plan = await service().analyze([folder]);
+      final db = itemFor(plan, Libretro3dsSystemDataService.miiDbTarget);
+      expect(db.kind, Libretro3dsItemKind.consoleUnique);
+      expect(db.action, Libretro3dsPlanAction.create);
+
+      // Excluded unless includeConsoleUnique is checked.
+      final skipped = await service().install(plan);
+      expect(skipped.succeeded, isTrue);
+      expect(
+        await userFile(Libretro3dsSystemDataService.miiDbTarget).exists(),
+        isFalse,
+      );
+
+      tick();
+      final installed = await service().install(plan, includeConsoleUnique: true);
+      expect(installed.succeeded, isTrue);
+      expect(
+        await userFile(Libretro3dsSystemDataService.miiDbTarget).readAsBytes(),
+        _bytes(42, 0x4A60),
+      );
+    });
+
+    test('reports .nand.zip.icloud placeholder as notDownloaded inside a folder', () async {
+      final folder = await writeFolder('Azahar', {
+        '.nand.zip.icloud': _bytes(1, 32),
+      });
+      final plan = await service().analyze([folder]);
+      final rejected = plan.rejected.single;
+      expect(rejected.rejection, Libretro3dsRejection.notDownloaded);
+      expect(rejected.sourceEntry, 'nand.zip');
+    });
+
+    test('inventory reports miiDataPresent when 0004009b/00010202 is installed', () async {
+      final before = await service().inventory();
+      expect(before.miiDataPresent, isFalse);
+
+      await writeUser(
+        '${Libretro3dsSystemDataService.miiDataTitleTarget}/content/00000000.app',
+        _app(3, 1024),
+      );
+      final after = await service().inventory();
+      expect(after.miiDataPresent, isTrue);
+    });
+
+    test('resolveMiiMakerAppPathIn picks content index 0 from TMD and respects preferredRegion', () async {
+      final userPath = (await service().userDirectory()).path;
+      expect(
+        await Libretro3dsSystemDataService.resolveMiiMakerAppPathIn(userPath),
+        isNull,
+      );
+
+      // Install EUR Mii Maker whose TMD points content index 0 to 0000001a.app
+      // (while an unrelated 00000000.app sorts earlier alphabetically).
+      final eurTmd = _tmd('00040010', '00022700');
+      final bodyStart = (0x100 + 4 + 0x3F) & ~0x3F;
+      final bodyEnd = bodyStart + 0x9C4;
+      final eurTmdWithBoot = Uint8List.fromList(eurTmd);
+      ByteData.sublistView(eurTmdWithBoot)
+        ..setUint32(bodyEnd, 0x0000001a, Endian.big)
+        ..setUint16(bodyEnd + 4, 0, Endian.big);
+
+      await writeUser(
+        '${Libretro3dsSystemDataService.titleRoot}/00040010/00022700/content/00000000.tmd',
+        eurTmdWithBoot,
+      );
+      await writeUser(
+        '${Libretro3dsSystemDataService.titleRoot}/00040010/00022700/content/00000000.app',
+        _app(1, 512),
+      );
+      await writeUser(
+        '${Libretro3dsSystemDataService.titleRoot}/00040010/00022700/content/0000001a.app',
+        _app(2, 512),
+      );
+      await writeUser(
+        '${Libretro3dsSystemDataService.titleRoot}/00040010/00021700/content/00000000.app',
+        _app(3, 512),
+      );
+
+      final eurPath = await Libretro3dsSystemDataService.resolveMiiMakerAppPathIn(
+        userPath,
+        preferredRegion: 'Australia',
+      );
+      expect(eurPath, isNotNull);
+      expect(p.basename(eurPath!), '0000001a.app');
+      expect(eurPath, contains('00022700'));
+
+      final usaPath = await Libretro3dsSystemDataService.resolveMiiMakerAppPathIn(
+        userPath,
+        preferredRegion: 'USA',
+      );
+      expect(usaPath, isNotNull);
+      expect(usaPath, contains('00021700'));
     });
   });
 }

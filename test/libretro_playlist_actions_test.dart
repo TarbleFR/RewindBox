@@ -11,6 +11,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:neostation/l10n/libretro_locale.dart';
 import 'package:neostation/models/system_model.dart';
 import 'package:neostation/screens/libretro/libretro_library_actions.dart';
+import 'package:neostation/services/libretro_bios_catalog.dart';
 import 'package:neostation/services/libretro_core_catalog.dart';
 import 'package:neostation/services/libretro_internal_service.dart';
 import 'package:neostation/widgets/libretro_internal_playlist_actions.dart';
@@ -63,6 +64,7 @@ void main() {
     List<String> Function()? libraryFolders,
     Future<LibretroRetroArchCopy?> Function()? copyRetroArch,
     Future<void> Function(BuildContext context)? open3dsImport,
+    Future<void> Function(BuildContext context)? boot3dsMiiMaker,
     Future<void> Function(BuildContext context)? openNetplay,
   }) async {
     await tester.pumpWidget(
@@ -79,6 +81,7 @@ void main() {
                 libraryFolders: libraryFolders,
                 copyRetroArch: copyRetroArch,
                 open3dsImport: open3dsImport,
+                boot3dsMiiMaker: boot3dsMiiMaker,
                 openNetplay: openNetplay,
               ),
             ),
@@ -164,7 +167,7 @@ void main() {
     expect(find.byType(SnackBar), findsNothing);
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
-  testWidgets('only the 3DS menu offers the 3DS system data import', (tester) async {
+  testWidgets('only the 3DS menu offers the 3DS system data import and Mii Maker boot', (tester) async {
     const snes = SystemModel(
       id: 'snes',
       folderName: 'snes',
@@ -176,6 +179,17 @@ void main() {
     await openMenu(tester);
     expect(find.text(english['importRetroArch']!), findsOneWidget);
     expect(find.text(english['import3dsSystem']!), findsNothing);
+    expect(find.text(english['boot3dsMiiMaker']!), findsNothing);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+  testWidgets('the 3DS menu offers Boot Mii Maker and runs the action', (tester) async {
+    var booted = 0;
+    await pumpActions(tester, _n3ds, boot3dsMiiMaker: (_) async => booted++);
+    await openMenu(tester);
+    expect(find.text(english['boot3dsMiiMaker']!), findsOneWidget);
+    await tester.tap(find.text(english['boot3dsMiiMaker']!));
+    await tester.pumpAndSettle();
+    expect(booted, 1);
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
   testWidgets('an Azahar folder given to the RetroArch copy points to the 3DS import', (tester) async {
@@ -240,6 +254,44 @@ void main() {
       expect(await LibretroInternalService.holds3dsUserFolder(retroArch), isFalse);
       make('deep/a/b/nand');
       expect(await LibretroInternalService.holds3dsUserFolder(Directory('${temporary.path}/deep')), isFalse);
+    });
+
+    test('copyKnownBiosFromSubfolders collects catalog BIOS files across multiple nested subfolders', () async {
+      final catalog = await LibretroBiosCatalog.load();
+      final source = make('BackupConsoles');
+      final dest = make('LibretroSystem');
+
+      File writeSrc(String rel, List<int> bytes) {
+        final file = File('${source.path}/$rel');
+        file.parent.createSync(recursive: true);
+        file.writeAsBytesSync(bytes);
+        return file;
+      }
+
+      writeSrc('PS1/Europe/SCPH5501.BIN', List<int>.filled(64, 1));
+      writeSrc('Consoles/Nintendo/DS/bios7.bin', List<int>.filled(64, 2));
+      writeSrc('Consoles/Nintendo/N64/64DD/nested/IPL.n64', List<int>.filled(64, 3));
+      writeSrc('Consoles/Arcade/FBNeo/pack/neogeo.zip', List<int>.filled(64, 6));
+      writeSrc('Consoles/Other/readme.txt', List<int>.filled(16, 4));
+      writeSrc('Consoles/Hidden/.scph5500.bin.icloud', List<int>.filled(16, 5));
+
+      // Pre-existing bios7.bin must not be overwritten.
+      final existingDs = File('${dest.path}/bios7.bin')..writeAsBytesSync(List<int>.filled(64, 9));
+
+      final result = await LibretroInternalService.copyKnownBiosFromSubfolders(
+        source,
+        dest,
+        catalog: catalog,
+      );
+      expect(result.copied, 3);
+      expect(result.present, 1);
+      expect(result.skipped, isEmpty);
+      expect(File('${dest.path}/scph5501.bin').existsSync(), isTrue);
+      expect(File('${dest.path}/Mupen64plus/IPL.n64').existsSync(), isTrue);
+      expect(File('${dest.path}/fbneo/neogeo.zip').existsSync(), isTrue);
+      expect(existingDs.readAsBytesSync().first, 9, reason: 'existing BIOS is kept');
+      expect(File('${dest.path}/readme.txt').existsSync(), isFalse);
+      expect(File('${dest.path}/scph5500.bin').existsSync(), isFalse);
     });
   });
 

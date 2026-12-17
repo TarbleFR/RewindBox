@@ -235,12 +235,12 @@ class Libretro3dsSystemDataException implements Exception {
 /// Bounds of an analysis (ZIP, folder, plain files).
 class Libretro3dsImportLimits {
   const Libretro3dsImportLimits({
-    this.maxZipEntries = 2000,
+    this.maxZipEntries = 5000,
     this.maxZipRawEntries = 100000,
     this.maxTotalBytes = 1 << 30,
     this.maxFileBytes = 512 << 20,
-    this.maxFolderEntries = 5000,
-    this.maxFolderDepth = 8,
+    this.maxFolderEntries = 20000,
+    this.maxFolderDepth = 16,
     this.maxKeysBytes = 64 << 10,
     this.maxSeeddbBytes = 1 << 20,
     this.maxConsoleUniqueBytes = 1 << 20,
@@ -298,6 +298,7 @@ class Libretro3dsInventory {
     required this.titleBytes,
     required this.fonts,
     required this.consoleUnique,
+    this.miiDataPresent = false,
   });
 
   /// Absolute path of the core's user directory.
@@ -319,6 +320,10 @@ class Libretro3dsInventory {
 
   /// The five console-unique files, in [Libretro3dsSystemDataService.consoleUniqueTargets] order.
   final List<Libretro3dsInventoryFile> consoleUnique;
+
+  /// Whether the Mii Data shared system archive (`0004009b/00010202`) has a
+  /// `.app` content installed (required for Mii faces in games like Mario Kart 7).
+  final bool miiDataPresent;
 
   bool get anyConsoleUnique => consoleUnique.any((file) => file.exists);
 
@@ -776,6 +781,31 @@ class Libretro3dsSystemDataService {
       'nand/data/$destinationId0/sysdata/00010017/00000000/config';
   static const String titleRoot = 'nand/$destinationId0/title';
 
+  /// Mii Data system archive (`CFL_Res.dat`): eyes, noses, mouths and hair
+  /// meshes/textures used by games (Mario Kart 7, Tomodachi Life, etc.).
+  static const String miiDataTitleHigh = '0004009b';
+  static const String miiDataTitleLow = '00010202';
+  static const String miiDataTitleTarget =
+      '$titleRoot/$miiDataTitleHigh/$miiDataTitleLow';
+
+  /// Shared Mii Maker extdata database (`CFL_DB.dat` / `CFL_OldDB.dat`)
+  /// storing user-created Miis inside the 3DS NAND.
+  static const String miiDbTarget =
+      'nand/data/$destinationId0/extdata/00000000/f000000b/user/CFL_DB.dat';
+  static const String miiOldDbTarget =
+      'nand/data/$destinationId0/extdata/00000000/f000000b/user/CFL_OldDB.dat';
+
+  /// Regional Mii Maker (`00040010`) system applications in NAND.
+  static const String miiMakerTitleHigh = '00040010';
+  static const List<(String region, String lowId)> miiMakerTitles = [
+    ('Europe', '00022700'),
+    ('USA', '00021700'),
+    ('Japan', '00020700'),
+    ('China', '00026700'),
+    ('Korea', '00027700'),
+    ('Taiwan', '00028700'),
+  ];
+
   /// Console-unique files by lower-case base name → destination.
   static const Map<String, String> consoleUniqueTargets = {
     'secureinfo_a': 'nand/rw/sys/SecureInfo_A',
@@ -990,6 +1020,7 @@ class Libretro3dsSystemDataService {
     var titleCount = 0;
     var titleFileCount = 0;
     var titleBytes = 0;
+    var miiDataPresent = false;
     final fonts = {
       for (final font in Libretro3dsRegionFont.values) font: false,
     };
@@ -1014,7 +1045,8 @@ class Libretro3dsSystemDataService {
         if (seen.add('${relative[0]}/${relative[1]}')) titleCount++;
         titleFileCount++;
         titleBytes += await entity.length();
-        if (relative[0] == '0004009b' && relative.last.endsWith('.app')) {
+        if (relative[0] == miiDataTitleHigh && relative.last.endsWith('.app')) {
+          if (relative[1] == miiDataTitleLow) miiDataPresent = true;
           for (final font in Libretro3dsRegionFont.values) {
             if (relative[1] == font.titleLow) fonts[font] = true;
           }
@@ -1035,7 +1067,122 @@ class Libretro3dsSystemDataService {
       consoleUnique: [
         for (final target in consoleUniqueTargets.values) await status(target),
       ],
+      miiDataPresent: miiDataPresent,
     );
+  }
+
+  /// Resolves the bootable `.app` file of an installed 3DS Mii Maker system
+  /// application (`00040010/<region>`) inside the canonical 3DS user folder.
+  /// Returns null when Mii Maker is not installed yet.
+  Future<String?> resolveMiiMakerAppPath({String? preferredRegion}) async {
+    final user = await userDirectory();
+    return resolveMiiMakerAppPathIn(
+      user.path,
+      preferredRegion: preferredRegion,
+    );
+  }
+
+  /// Static variant of [resolveMiiMakerAppPath] for an explicit user directory.
+  static Future<String?> resolveMiiMakerAppPathIn(
+    String userDirectory, {
+    String? preferredRegion,
+  }) async {
+    final ordered = <(String, String)>[];
+    final normalizedPref = preferredRegion?.trim().toLowerCase();
+    // Australia uses the European PAL 3DS Mii Maker title (00022700).
+    final mappedPref = normalizedPref == 'australia' ? 'europe' : normalizedPref;
+    if (mappedPref != null && mappedPref.isNotEmpty) {
+      for (final entry in miiMakerTitles) {
+        if (entry.$1.toLowerCase() == mappedPref) ordered.add(entry);
+      }
+    }
+    for (final entry in miiMakerTitles) {
+      if (!ordered.contains(entry)) ordered.add(entry);
+    }
+
+    for (final (_, lowId) in ordered) {
+      final contentDir = Directory(
+        p.joinAll([
+          userDirectory,
+          ...titleRoot.split('/'),
+          miiMakerTitleHigh,
+          lowId,
+          'content',
+        ]),
+      );
+      if (!await contentDir.exists()) continue;
+      final appPath = await _resolveTitleBootApp(contentDir);
+      if (appPath != null) return appPath;
+    }
+    return null;
+  }
+
+  /// Reads the title's `.tmd` (highest sorted if multiple) to locate content
+  /// index 0 (`<contentId>.app`), falling back to the first sorted non-empty
+  /// `.app` in [contentDir].
+  static Future<String?> _resolveTitleBootApp(Directory contentDir) async {
+    final tmds = <File>[];
+    final apps = <String, File>{};
+    try {
+      await for (final entity in contentDir.list(followLinks: false)) {
+        if (entity is! File) continue;
+        final lower = p.basename(entity.path).toLowerCase();
+        if (lower.endsWith('.tmd')) {
+          tmds.add(entity);
+        } else if (lower.endsWith('.app')) {
+          if (await entity.length() > 0) {
+            apps[lower] = entity;
+          }
+        }
+      }
+    } catch (_) {
+      return null;
+    }
+    if (apps.isEmpty) return null;
+    tmds.sort((a, b) => p.basename(b.path).toLowerCase().compareTo(p.basename(a.path).toLowerCase()));
+    for (final tmd in tmds) {
+      try {
+        final bytes = await tmd.readAsBytes();
+        final bootName = _tmdBootContentFile(bytes);
+        if (bootName != null) {
+          final match = apps[bootName.toLowerCase()];
+          if (match != null) return match.path;
+        }
+      } catch (_) {
+        // Fall through to next TMD or sorted .app fallback.
+      }
+    }
+    final sortedNames = apps.keys.toList()..sort();
+    return apps[sortedNames.first]!.path;
+  }
+
+  /// Extracts the filename (`<8-hex>.app`) of content index `0x0000` from a
+  /// 3DS Title Metadata (`.tmd`) binary, or null if malformed / absent.
+  static String? _tmdBootContentFile(Uint8List bytes) {
+    if (bytes.length < 4) return null;
+    final view = ByteData.sublistView(bytes);
+    final signatureType = view.getUint32(0, Endian.big);
+    final signatureSize = switch (signatureType) {
+      0x10000 || 0x10003 => 0x200,
+      0x10001 || 0x10004 => 0x100,
+      0x10002 || 0x10005 => 0x3C,
+      _ => 0,
+    };
+    if (signatureSize == 0) return null;
+    final bodyStart = (signatureSize + 4 + 0x3F) & ~0x3F;
+    final bodyEnd = bodyStart + 0x9C4;
+    if (bytes.length < bodyEnd) return null;
+    final contentCount = view.getUint16(bodyStart + 0x9E, Endian.big);
+    for (var i = 0; i < contentCount; i++) {
+      final chunkOffset = bodyEnd + i * 0x30;
+      if (chunkOffset + 6 > bytes.length) break;
+      final contentId = view.getUint32(chunkOffset, Endian.big);
+      final contentIndex = view.getUint16(chunkOffset + 4, Endian.big);
+      if (contentIndex == 0) {
+        return '${contentId.toRadixString(16).padLeft(8, '0')}.app';
+      }
+    }
+    return null;
   }
 
   // ---------------------------------------------------------------------
@@ -1209,8 +1356,10 @@ class Libretro3dsSystemDataService {
   static Future<void> _analyzeZip(
     File file,
     String name,
-    _AnalysisContext context,
-  ) async {
+    _AnalysisContext context, {
+    bool skipAlreadyClaimed = false,
+    Set<String> skipTitleKeys = const {},
+  }) async {
     final limits = context.limits;
     void reject(Libretro3dsRejection rejection, [String? detail]) {
       context.add(
@@ -1292,6 +1441,13 @@ class Libretro3dsSystemDataService {
             recognition.kind == Libretro3dsItemKind.rejected) {
           continue;
         }
+        if (skipAlreadyClaimed &&
+            ((recognition.target != null &&
+                    context.isClaimed(recognition.target!)) ||
+                (recognition.titleKey != null &&
+                    skipTitleKeys.contains(recognition.titleKey!)))) {
+          continue;
+        }
         if (entry.size > limits.maxFileBytes) {
           reject(
             Libretro3dsRejection.fileTooLarge,
@@ -1320,6 +1476,8 @@ class Libretro3dsSystemDataService {
           containerName: name,
           sourceKind: Libretro3dsSourceKind.zip,
           context: context,
+          skipAlreadyClaimed: skipAlreadyClaimed,
+          skipTitleKeys: skipTitleKeys,
         );
       }
     } finally {
@@ -1436,18 +1594,22 @@ class Libretro3dsSystemDataService {
         ),
       );
     }
-    // A placeholder of a file the import would read is said, with what to
-    // do; one of anything else stays unlisted, like the noise it stands for.
+    // A placeholder of a file the import would read (or of a nested ZIP
+    // archive inside the picked folder) is reported, with what to do; one of
+    // anything else stays unlisted, like the noise it stands for.
     for (final (logical, placeholder) in notDownloaded) {
+      final isNestedZipPlaceholder = logical.toLowerCase().endsWith('.zip');
       final recognition = _recognize(
         '$name/$logical',
         sourceKind: Libretro3dsSourceKind.folder,
       );
-      if (recognition.kind == Libretro3dsItemKind.ignored ||
-          recognition.kind == Libretro3dsItemKind.rejected ||
-          _isNoise(logical)) {
+      if (!isNestedZipPlaceholder &&
+          (recognition.kind == Libretro3dsItemKind.ignored ||
+              recognition.kind == Libretro3dsItemKind.rejected ||
+              _isNoise(logical))) {
         continue;
       }
+      if (_isNoise(logical)) continue;
       context.add(
         Libretro3dsImportItem._(
           sourceName: name,
@@ -1460,15 +1622,53 @@ class Libretro3dsSystemDataService {
         ),
       );
     }
+    // Classify unpacked files first so they always take precedence over any
+    // backup ZIP archive (e.g. `nand.zip`) stored alongside them in the same
+    // folder tree; also ensures `sysdata/otp.bin` is discovered in the same
+    // pass as any console-encrypted titles inside a nested ZIP.
+    final nestedZips = <_PlainSourceFile>[];
     for (final file in found) {
+      final recognitionPath = '$name/${file.entryName}';
+      final recognition = _recognize(
+        recognitionPath,
+        sourceKind: Libretro3dsSourceKind.folder,
+      );
+      if (recognition.kind == Libretro3dsItemKind.ignored &&
+          !recognition.essentialExefs &&
+          recognition.rejection == null) {
+        try {
+          final head = await file.prefix(4);
+          if (_isZipSignature(head)) {
+            nestedZips.add(file);
+            continue;
+          }
+        } catch (_) {
+          // Let _classify report unreadable files normally.
+        }
+      }
       await _classify(
         file,
         // The picked folder's own name counts for the path rules: picking
         // the "title" folder itself is recognized.
-        recognitionPath: '$name/${file.entryName}',
+        recognitionPath: recognitionPath,
         containerName: name,
         sourceKind: Libretro3dsSourceKind.folder,
         context: context,
+      );
+    }
+    // Inspect 1-level ZIP archives inside the picked folder (e.g.
+    // `Azahar/nand.zip`). Any ZIP *inside* those archives stays closed as
+    // `nestedArchive`, and targets/titles already claimed by unpacked files in
+    // the folder are skipped cleanly without emitting duplicate-target errors
+    // or mixing files from an unpacked title and a backup ZIP.
+    final unpackedTitles = context.titles.keys.toSet();
+    for (final zipFile in nestedZips) {
+      await _analyzeZip(
+        zipFile.file,
+        '$name/${zipFile.entryName}',
+        context,
+        skipAlreadyClaimed: true,
+        skipTitleKeys: unpackedTitles,
       );
     }
   }
@@ -1481,6 +1681,8 @@ class Libretro3dsSystemDataService {
     required String containerName,
     required Libretro3dsSourceKind sourceKind,
     required _AnalysisContext context,
+    bool skipAlreadyClaimed = false,
+    Set<String> skipTitleKeys = const {},
   }) async {
     final limits = context.limits;
     final entry = source.entryName;
@@ -1553,7 +1755,15 @@ class Libretro3dsSystemDataService {
         containerName: containerName,
         sourceKind: sourceKind,
         context: context,
+        skipAlreadyClaimed: skipAlreadyClaimed,
       );
+      return;
+    }
+
+    if (skipAlreadyClaimed &&
+        ((target != null && context.isClaimed(target)) ||
+            (recognition.titleKey != null &&
+                skipTitleKeys.contains(recognition.titleKey!)))) {
       return;
     }
 
@@ -1723,6 +1933,7 @@ class Libretro3dsSystemDataService {
     required String containerName,
     required Libretro3dsSourceKind sourceKind,
     required _AnalysisContext context,
+    bool skipAlreadyClaimed = false,
   }) async {
     final entry = source.entryName;
     void add(
@@ -1823,6 +2034,7 @@ class Libretro3dsSystemDataService {
         containerName: containerName,
         sourceKind: sourceKind,
         context: context,
+        skipAlreadyClaimed: skipAlreadyClaimed,
       );
     }
   }
@@ -2024,6 +2236,23 @@ class Libretro3dsSystemDataService {
               _hex32.hasMatch(segments[n - 5]) &&
               segments[n - 6] == 'data')) {
         return const _Recognition(Libretro3dsItemKind.config, configTarget);
+      }
+      return const _Recognition.ignored();
+    }
+    if (name == 'cfl_db.dat' || name == 'cfl_olddb.dat') {
+      // data/<id0>/extdata/00000000/f000000b/user/CFL_DB.dat (Mii database).
+      final n = segments.length;
+      if (n >= 7 &&
+          segments[n - 2] == 'user' &&
+          segments[n - 3] == 'f000000b' &&
+          segments[n - 4] == '00000000' &&
+          segments[n - 5] == 'extdata' &&
+          _hex32.hasMatch(segments[n - 6]) &&
+          segments[n - 7] == 'data') {
+        return _Recognition(
+          Libretro3dsItemKind.consoleUnique,
+          name == 'cfl_db.dat' ? miiDbTarget : miiOldDbTarget,
+        );
       }
       return const _Recognition.ignored();
     }
@@ -4792,6 +5021,8 @@ class _AnalysisContext {
 
   /// First source to name [target] wins; later ones are duplicates.
   bool claim(String target) => _claimed.add(target);
+
+  bool isClaimed(String target) => _claimed.contains(target);
 
   String? ownerOf(String target) => owners[target];
 

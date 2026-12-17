@@ -1054,9 +1054,10 @@ abstract final class LibretroInternalService {
     return candidate;
   }
 
-  /// Copies RetroArch's `saves`, `states` and `system` folders from a folder
-  /// the user picks (normally On My iPhone › RetroArch). Existing NeoStation
-  /// files are kept; RetroArch's files are only read.
+  /// Copies RetroArch's `saves`, `states` and `system` folders (up to 8 levels
+  /// deep) and any known BIOS files placed in nested subfolders (up to 10
+  /// levels deep) from a folder the user picks. Existing RewindBox files are
+  /// kept; source files are only read.
   static Future<LibretroRetroArchCopy?> copyRetroArchData() => StorageImportActivity.run(() async {
     final picked = await ExternalFolderAccess.pickAndActivateFolder(key: _retroArchImportKey);
     if (picked == null) return null;
@@ -1065,22 +1066,174 @@ abstract final class LibretroInternalService {
     final saves = await _findFolder(root, 'saves');
     final states = await _findFolder(root, 'states');
     final system = await _findFolder(root, 'system');
+    final systemDir = await systemDirectory();
     final savesCopy = saves == null ? const _TreeCopy() : await _copyTree(saves, await savesDirectory());
     final statesCopy = states == null ? const _TreeCopy() : await _copyTree(states, await statesDirectory());
-    final systemCopy = system == null ? const _TreeCopy() : await _copyTree(system, await systemDirectory());
-    final all = <_TreeCopy>[savesCopy, statesCopy, systemCopy];
+    final systemCopy = system == null ? const _TreeCopy() : await _copyTree(system, systemDir);
+    final looseBiosCopy = await _copyKnownBiosFromSubfolders(
+      root,
+      systemDir,
+      skipDirectory: system,
+    );
+    final all = <_TreeCopy>[savesCopy, statesCopy, systemCopy, looseBiosCopy];
+    final looseFound =
+        looseBiosCopy.copied > 0 || looseBiosCopy.present > 0 || looseBiosCopy.skipped.isNotEmpty;
     return LibretroRetroArchCopy(
       saves: savesCopy.copied,
       states: statesCopy.copied,
-      system: systemCopy.copied,
+      system: systemCopy.copied + looseBiosCopy.copied,
       emulator3dsFolder: await holds3dsUserFolder(root),
       alreadyPresent: all.fold(0, (sum, copy) => sum + copy.present),
       skipped: all.fold(0, (sum, copy) => sum + copy.skipped.length),
       skippedNames: <String>[for (final copy in all) ...copy.skipped].take(3).toList(),
-      foundFolders: <Directory?>[saves, states, system].where((folder) => folder != null).length,
+      foundFolders:
+          <Directory?>[saves, states, system].where((folder) => folder != null).length +
+          (system == null && looseFound ? 1 : 0),
       folderName: path.basename(path.normalize(picked)),
     );
   });
+
+  /// Scans [root] across nested subfolders (up to [maxDepth] levels) for any
+  /// BIOS file listed in [LibretroBiosCatalog] and copies each match into its
+  /// canonical location under [systemDestination], without overwriting
+  /// existing files.
+  @visibleForTesting
+  static Future<({int copied, int present, List<String> skipped})> copyKnownBiosFromSubfolders(
+    Directory root,
+    Directory systemDestination, {
+    LibretroBiosCatalog? catalog,
+    Directory? skipDirectory,
+    int maxDepth = 10,
+    int maxEntries = 20000,
+  }) async {
+    final result = await _copyKnownBiosFromSubfolders(
+      root,
+      systemDestination,
+      catalog: catalog,
+      skipDirectory: skipDirectory,
+      maxDepth: maxDepth,
+      maxEntries: maxEntries,
+    );
+    return (copied: result.copied, present: result.present, skipped: result.skipped);
+  }
+
+  static const Set<String> _biosScanPrunedFolders = <String>{
+    'sdmc',
+    'nintendo 3ds',
+    '__macosx',
+    '.git',
+    'shaders',
+    'cache',
+    'states',
+    'saves',
+    'screenshots',
+    'log',
+    'logs',
+  };
+
+  static Future<_TreeCopy> _copyKnownBiosFromSubfolders(
+    Directory root,
+    Directory systemDestination, {
+    LibretroBiosCatalog? catalog,
+    Directory? skipDirectory,
+    int maxDepth = 10,
+    int maxEntries = 20000,
+  }) async {
+    final LibretroBiosCatalog resolvedCatalog;
+    if (catalog != null) {
+      resolvedCatalog = catalog;
+    } else {
+      try {
+        resolvedCatalog = await LibretroBiosCatalog.load();
+      } catch (error) {
+        _log.w('BIOS subfolder scan skipped (catalog unavailable): $error');
+        return const _TreeCopy();
+      }
+    }
+    final knownByLowerName = <String, List<String>>{};
+    for (final entry in resolvedCatalog.entries) {
+      if (entry.level == LibretroBiosLevel.bundled) continue;
+      LibretroBiosLocation? systemLocation;
+      for (final loc in entry.locations) {
+        if (!loc.gameFolder && !entry.crcIgnoredLocations.contains(loc)) {
+          systemLocation = loc;
+          break;
+        }
+      }
+      if (systemLocation == null) {
+        for (final loc in entry.locations) {
+          if (!loc.gameFolder) {
+            systemLocation = loc;
+            break;
+          }
+        }
+      }
+      if (systemLocation == null) continue;
+      for (final name in entry.allNames()) {
+        knownByLowerName.putIfAbsent(
+          name.toLowerCase(),
+          () => <String>[...systemLocation!.subdirectory, name],
+        );
+      }
+    }
+    if (knownByLowerName.isEmpty) return const _TreeCopy();
+
+    final skipNorm = skipDirectory == null ? null : path.normalize(skipDirectory.path).toLowerCase();
+    var copied = 0;
+    var present = 0;
+    var seenEntries = 0;
+    final skipped = <String>[];
+
+    Future<void> visit(Directory dir, int depth) async {
+      if (seenEntries >= maxEntries) return;
+      if (skipNorm != null && path.normalize(dir.path).toLowerCase() == skipNorm) return;
+      final List<FileSystemEntity> children;
+      try {
+        children = await dir.list(followLinks: false).toList();
+      } catch (error) {
+        _log.w('BIOS subfolder scan skipped ${dir.path}: $error');
+        return;
+      }
+      for (final entity in children) {
+        if (++seenEntries > maxEntries) return;
+        final base = path.basename(entity.path);
+        if (base.isEmpty || base.startsWith('.')) continue;
+        if (entity is Link) continue;
+        if (entity is Directory) {
+          if (_biosScanPrunedFolders.contains(base.toLowerCase())) continue;
+          if (depth < maxDepth) {
+            await visit(entity, depth + 1);
+          }
+          continue;
+        }
+        if (entity is! File) continue;
+        final targetSegments = knownByLowerName[base.toLowerCase()];
+        if (targetSegments == null) continue;
+        final relative = path.relative(entity.path, from: root.path);
+        final target = File(path.joinAll(<String>[systemDestination.path, ...targetSegments]));
+        try {
+          if (await target.exists()) {
+            present++;
+            continue;
+          }
+          final length = await entity.length();
+          if (length == 0 || length > _maxSystemFileBytes) {
+            skipped.add(relative);
+            continue;
+          }
+          await target.parent.create(recursive: true);
+          await entity.copy(target.path);
+          copied++;
+        } catch (error) {
+          _log.w('BIOS subfolder copy skipped $relative: $error');
+          skipped.add(relative);
+        }
+      }
+    }
+
+    await visit(root, 1);
+    return _TreeCopy(copied: copied, present: present, skipped: skipped);
+  }
 
   /// Whether [root] is, or holds within two levels, the user folder of a
   /// Nintendo 3DS emulator (Azahar, Citra, Lime3DS): a `nand` or `sysdata`
@@ -1090,7 +1243,7 @@ abstract final class LibretroInternalService {
   static Future<bool> holds3dsUserFolder(Directory root) async =>
       await _findFolder(root, 'nand', depth: 2) != null || await _findFolder(root, 'sysdata', depth: 2) != null;
 
-  static Future<Directory?> _findFolder(Directory root, String name, {int depth = 3}) async {
+  static Future<Directory?> _findFolder(Directory root, String name, {int depth = 8}) async {
     if (path.basename(root.path).toLowerCase() == name) return root;
     if (depth == 0) return null;
     try {
