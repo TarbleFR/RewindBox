@@ -4131,7 +4131,9 @@ rbx_metal_status_t rbx_metal_memory_trim(
         }
         if (critical) {
             ctx->compiledShaderCache.clear();
-            rbx_metal::ReleaseMetalFxStateLocked(ctx);
+            if (ctx->presentUpscalerMode == 0u) {
+                rbx_metal::ReleaseMetalFxStateLocked(ctx);
+            }
         } else if (moderate) {
             size_t totalCached = 0u;
             for (const auto &kv : ctx->compiledShaderCache) {

@@ -58,6 +58,14 @@ namespace rbx_metal {
 
 void ReleaseMetalFxStateLocked(DeviceContext *ctx) {
     if (!ctx) return;
+    if (ctx->metalFxScaler) {
+        @try {
+            id scaler = ctx->metalFxScaler;
+            ((void (*)(id, SEL, id<MTLTexture>))objc_msgSend)(scaler, NSSelectorFromString(@"setColorTexture:"), nil);
+            ((void (*)(id, SEL, id<MTLTexture>))objc_msgSend)(scaler, NSSelectorFromString(@"setOutputTexture:"), nil);
+        } @catch (NSException *) {
+        }
+    }
     ctx->metalFxScaler = nil;
     ctx->metalFxOutTex = nil;
     ctx->metalFxInW = 0u;
@@ -227,7 +235,11 @@ void EncodeMetalFxSpatialIfEligibleLocked(
             ((void (*)(id, SEL, NSUInteger))objc_msgSend)(descObj, NSSelectorFromString(@"setOutputHeight:"), targetH);
             NSUInteger colorMode = (inFmt == MTLPixelFormatRGBA16Float || inFmt == MTLPixelFormatRG11B10Float) ? 1u : 0u;
             ((void (*)(id, SEL, NSUInteger))objc_msgSend)(descObj, NSSelectorFromString(@"setColorProcessingMode:"), colorMode);
-            id scaler = ((id (*)(id, SEL, id<MTLDevice>))objc_msgSend)(descObj, NSSelectorFromString(@"newSpatialScalerWithDevice:"), ctx->device);
+            // newSpatialScalerWithDevice: returns a +1 retained object (new* family);
+            // transfer ownership via CFBridgingRelease so ARC does not add an extra +1 retain.
+            void *rawScaler = ((void *(*)(id, SEL, id<MTLDevice>))objc_msgSend)(
+                descObj, NSSelectorFromString(@"newSpatialScalerWithDevice:"), ctx->device);
+            id scaler = rawScaler ? CFBridgingRelease(static_cast<CFTypeRef>(rawScaler)) : nil;
             if (!scaler) return;
 
             MTLTextureDescriptor *outDesc =
@@ -262,6 +274,7 @@ void EncodeMetalFxSpatialIfEligibleLocked(
         ((void (*)(id, SEL, NSUInteger))objc_msgSend)(scaler, NSSelectorFromString(@"setInputContentHeight:"), inH);
         ((void (*)(id, SEL, id<MTLTexture>))objc_msgSend)(scaler, NSSelectorFromString(@"setOutputTexture:"), ctx->metalFxOutTex);
         ((void (*)(id, SEL, id<MTLCommandBuffer>))objc_msgSend)(scaler, NSSelectorFromString(@"encodeToCommandBuffer:"), cmd);
+        ((void (*)(id, SEL, id<MTLTexture>))objc_msgSend)(scaler, NSSelectorFromString(@"setColorTexture:"), nil);
         srcTex = ctx->metalFxOutTex;
         srcRect[0] = 0.0f;
         srcRect[1] = 0.0f;
@@ -316,6 +329,9 @@ rbx_metal_status_t rbx_metal_present_set_config(
     ctx->presentMetalFxFactor = std::isfinite(metalfx_upscale_factor)
         ? std::clamp(metalfx_upscale_factor, 1.0f, 4.0f)
         : 1.0f;
+    if (ctx->presentUpscalerMode == 0u) {
+        rbx_metal::ReleaseMetalFxStateLocked(ctx);
+    }
     return RBX_METAL_OK;
 }
 
