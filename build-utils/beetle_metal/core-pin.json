@@ -2,27 +2,27 @@
   "status": "verified",
   "source": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
   "release": "beetle-psx-10e4b0c6-lot30",
-  "run": 49955669325,
-  "job": 153978093355,
+  "run": 50039547347,
+  "job": 154257836521,
   "attempt": 1,
   "workflow": ".github/workflows/beetle-metal-core.yml",
-  "artifact": 17072087454,
-  "name": "BeetleMetalCore-29ad817ef061bd0d9f2135c2d9e0b14276d4b574",
-  "bytes": 1620796,
-  "sha256": "39aad24e4b241ba45ca165b01a69335ec6eb1fcc1443d2eb9ff76cbe4c62f3ad",
-  "expiresAt": "2026-12-31T02:05:33Z",
+  "artifact": 17108867292,
+  "name": "BeetleMetalCore-a5f14c81640fa32b2d5e0e26516d99e570152043",
+  "bytes": 1626309,
+  "sha256": "d8f3965954e70da2e1dd2f3f721d80f93d3a6dc8a4d21a8fe7c823d5285a0277",
+  "expiresAt": "2026-12-31T11:16:32Z",
   "image": "Frameworks/BeetleMetalCore.framework/BeetleMetalCore",
   "binaries": {
     "ios-arm64": {
-      "sha256": "9d9550a62d2f05a320384a70767876417c6b7effb3c4c9bf054d7effce5fd6f6",
-      "bytes": 9149144
+      "sha256": "2a339c0c4320b9db9ed79cd30543f4ac18bfdb8d58b4114ea9a76d08dd7b3a2c",
+      "bytes": 9169896
     }
   },
   "metallib": {
     "sha256": "c988853cf921fb57b3fb3a6b4f9bc70f44d8f7b082f4dc31d4d6937af96d0263",
     "bytes": 177237
   },
-  "packagedFingerprint": "7bb43ad0a4f6bd9e1bf459bc717cf1505f24ec36c7887fed617143caa33dae55",
+  "packagedFingerprint": "55529f05574a45d6cf3e2459d470cd62d0513e8ad9f02b3da3a1e2d9f09b517d",
   "minimumOS": "18.0.0",
   "sdk": "26.5.0",
   "dependencies": [
@@ -43,9 +43,9 @@
   ],
   "replaces": {
     "source": "10e4b0c6ceae20daa65ddf436a4445dddd0982d2",
-    "run": 49208861041,
-    "artifact": 16716420445,
-    "packagedFingerprint": "742be34762252fa1bd1468f79b2e29ced680537fa0b92be1048661a86845029e",
-    "reason": "FMV 24bpp gpu/memory/vram fixes + mach_wait_until sub-ms pacing (Seg 20 SCES-03840)"
+    "run": 49955669325,
+    "artifact": 17072087454,
+    "packagedFingerprint": "7bb43ad0a4f6bd9e1bf459bc717cf1505f24ec36c7887fed617143caa33dae55",
+    "reason": "Seg 21 SCES-03840 4096x3584 compact draw-area surface alloc + exact VRAM read/dirty & coalesced feedback + HW blend bypass/texclass + Metal 4 decoupled offscreen submit"
   }
 }
