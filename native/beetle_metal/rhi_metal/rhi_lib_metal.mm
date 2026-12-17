@@ -581,7 +581,6 @@ struct MetalRHIState {
     BlockMask batchReadBlocks{};
     bool frameMutated = false;
     bool forcePresentNextFrame = false;
-    bool inFillRect = false;
     uint64_t frameCounter = 0;
     uint32_t frameDrawCalls = 0;
     uint32_t frameRenderPasses = 0;
@@ -1794,8 +1793,8 @@ static bool AllocateSurfaceTextures(MetalVramSurface& s, bool preserveOnFormatCh
 // PS1 display size stepping (Lots 5, 11, 12, 19): avoids reallocations on 216/224/236/240 height jitter
 // while strictly avoiding collisions with other active double-buffered surfaces!
 static void SnapSurfaceRectNonColliding(uint32_t x0, uint32_t y0, uint32_t& w, uint32_t& h) {
-    static constexpr uint32_t kStepsW[] = { 32, 64, 128, 256, 320, 368, 384, 448, 512, 640, 768, 1024 };
-    static constexpr uint32_t kStepsH[] = { 32, 64, 128, 192, 224, 240, 256, 320, 384, 448, 480, 512 };
+    static constexpr uint32_t kStepsW[] = { 32, 64, 128, 256, 320, 368, 512, 640, 1024 };
+    static constexpr uint32_t kStepsH[] = { 32, 64, 128, 224, 240, 256, 480, 512 };
     uint32_t sw = w;
     for (uint32_t st : kStepsW) {
         if (st >= w) { sw = st; break; }
@@ -1835,7 +1834,7 @@ static int AcquireSurfaceForRect(uint32_t x0, uint32_t y0, uint32_t w, uint32_t 
     CurrentDisplayDimensions(dispW, dispH);
     const uint32_t refW = std::max(w, dispW);
     const uint32_t refH = std::max(h, dispH);
-    const bool fullFrameDraw = (w >= 240u && h >= 192u);
+    const bool fullFrameDraw = (w >= 256u && h >= 192u);
 
     // 1. Exact/containing active surface hit: prefer tightest non-oversized surface.
     //    Retire stale oversized BIOS/480i surfaces (e.g. 640x480 when game switched to 320x240)
@@ -1995,152 +1994,6 @@ static int AcquireSurfaceForRect(uint32_t x0, uint32_t y0, uint32_t w, uint32_t 
     s.drawOrderCounter = 0;
     AllocateSurfaceTextures(s, false);
     return pick;
-}
-
-static bool SurfaceRectCollidesOther(int ignoreIdx, uint32_t rx, uint32_t ry, uint32_t rw, uint32_t rh) {
-    for (int i = 0; i < (int)kMaxSurfaces; ++i) {
-        if (i == ignoreIdx) continue;
-        const auto& other = gMtl.surfaces[i];
-        if (!other.active) continue;
-        if (rx < (other.vramX + other.vramW) && (rx + rw) > other.vramX &&
-            ry < (other.vramY + other.vramH) && (ry + rh) > other.vramY) {
-            return true;
-        }
-    }
-    return false;
-}
-
-// Scope oversized GP0(E3h/E4h) draw areas (e.g. full-VRAM 1024x512 on 256x224 2D games) to compact
-// display/bank/primitive surfaces so 16x rendering never allocates monolithic 16384x8192 (256 MiB) targets.
-static int AcquireCompactSurfaceForPrimitive(uint32_t px0, uint32_t py0, uint32_t px1, uint32_t py1,
-                                             bool isVramUpload) {
-    const uint32_t cw = uint32_t(gMtl.clipX1 - gMtl.clipX0 + 1);
-    const uint32_t ch = uint32_t(gMtl.clipY1 - gMtl.clipY0 + 1);
-
-    uint32_t dispW = 320, dispH = 240;
-    CurrentDisplayDimensions(dispW, dispH);
-    const bool oversizedClip = !isVramUpload && !gMtl.inFillRect &&
-                               (cw > dispW + 64u || ch > dispH + 64u || cw > 640u);
-
-    if (!oversizedClip) {
-        int surfIdx = gMtl.lastClipSurfIdx;
-        if (surfIdx < 0 || surfIdx >= (int)kMaxSurfaces ||
-            !gMtl.surfaces[surfIdx].active || !gMtl.surfaces[surfIdx].colorTex ||
-            gMtl.lastClipX0 != gMtl.clipX0 || gMtl.lastClipY0 != gMtl.clipY0 ||
-            gMtl.lastClipX1 != gMtl.clipX1 || gMtl.lastClipY1 != gMtl.clipY1) {
-            surfIdx = AcquireSurfaceForRect(gMtl.clipX0, gMtl.clipY0, cw, ch);
-            gMtl.lastClipSurfIdx = surfIdx;
-            gMtl.lastClipX0 = gMtl.clipX0;
-            gMtl.lastClipY0 = gMtl.clipY0;
-            gMtl.lastClipX1 = gMtl.clipX1;
-            gMtl.lastClipY1 = gMtl.clipY1;
-        } else {
-            gMtl.surfaces[surfIdx].lastUsedFrame = gMtl.frameCounter;
-        }
-        return surfIdx;
-    }
-
-    const uint32_t pw = std::max(1u, px1 - px0);
-    const uint32_t ph = std::max(1u, py1 - py0);
-    const uint32_t maxCompactW = std::max(dispW + 64u, 640u);
-    const uint32_t maxCompactH = std::max(dispH + 64u, 512u);
-
-    // 1. O(1) fast hit if cached surface is compact and strictly contains primitive AABB
-    int cached = gMtl.lastClipSurfIdx;
-    if (cached >= 0 && cached < (int)kMaxSurfaces) {
-        auto& s = gMtl.surfaces[cached];
-        if (s.active && s.colorTex &&
-            s.vramW <= maxCompactW && s.vramH <= maxCompactH &&
-            s.vramX <= px0 && s.vramY <= py0 &&
-            (s.vramX + s.vramW) >= px1 && (s.vramY + s.vramH) >= py1) {
-            s.lastUsedFrame = gMtl.frameCounter;
-            return cached;
-        }
-    }
-
-    // 2. Reuse tightest existing compact active surface strictly containing primitive AABB
-    int hit = -1;
-    uint64_t bestArea = UINT64_MAX;
-    uint64_t bestFrame = 0;
-    for (int i = 0; i < (int)kMaxSurfaces; ++i) {
-        const auto& s = gMtl.surfaces[i];
-        if (!s.active || !s.colorTex) continue;
-        if (s.vramW > maxCompactW || s.vramH > maxCompactH) continue;
-        if (s.vramX <= px0 && s.vramY <= py0 &&
-            (s.vramX + s.vramW) >= px1 && (s.vramY + s.vramH) >= py1) {
-            const uint64_t area = uint64_t(s.vramW) * uint64_t(s.vramH);
-            if (hit < 0 || area < bestArea || (area == bestArea && s.lastUsedFrame >= bestFrame)) {
-                hit = i;
-                bestArea = area;
-                bestFrame = s.lastUsedFrame;
-            }
-        }
-    }
-    if (hit >= 0) {
-        auto& s = gMtl.surfaces[hit];
-        AllocateSurfaceTextures(s, true);
-        s.lastUsedFrame = gMtl.frameCounter;
-        gMtl.lastClipSurfIdx = hit;
-        gMtl.lastClipX0 = gMtl.clipX0; gMtl.lastClipY0 = gMtl.clipY0;
-        gMtl.lastClipX1 = gMtl.clipX1; gMtl.lastClipY1 = gMtl.clipY1;
-        return hit;
-    }
-
-    // 3. If primitive partially overlaps an existing compact surface (e.g. sprite crossing display edge),
-    //    grow that surface cleanly to the union when the union stays compact and non-colliding.
-    for (int i = 0; i < (int)kMaxSurfaces; ++i) {
-        const auto& s = gMtl.surfaces[i];
-        if (!s.active || !s.colorTex) continue;
-        if (s.vramW > maxCompactW || s.vramH > maxCompactH) continue;
-        if (px0 < (s.vramX + s.vramW) && px1 > s.vramX &&
-            py0 < (s.vramY + s.vramH) && py1 > s.vramY) {
-            const uint32_t ux0 = std::min(s.vramX, px0);
-            const uint32_t uy0 = std::min(s.vramY, py0);
-            const uint32_t ux1 = std::max(s.vramX + s.vramW, px1);
-            const uint32_t uy1 = std::max(s.vramY + s.vramH, py1);
-            const uint32_t uw = ux1 - ux0;
-            const uint32_t uh = uy1 - uy0;
-            if (uw <= maxCompactW && uh <= maxCompactH && !SurfaceRectCollidesOther(i, ux0, uy0, uw, uh)) {
-                int grown = AcquireSurfaceForRect(ux0, uy0, uw, uh);
-                gMtl.lastClipSurfIdx = grown;
-                gMtl.lastClipX0 = gMtl.clipX0; gMtl.lastClipY0 = gMtl.clipY0;
-                gMtl.lastClipX1 = gMtl.clipX1; gMtl.lastClipY1 = gMtl.clipY1;
-                return grown;
-            }
-        }
-    }
-
-    // 4. Target active display rect if primitive fits inside it
-    uint32_t reqX = px0, reqY = py0, reqW = pw, reqH = ph;
-    if (gMtl.dispVramX + dispW <= kVramW && gMtl.dispVramY + dispH <= kVramH &&
-        px0 >= gMtl.dispVramX && py0 >= gMtl.dispVramY &&
-        px1 <= gMtl.dispVramX + dispW && py1 <= gMtl.dispVramY + dispH) {
-        reqX = gMtl.dispVramX;
-        reqY = gMtl.dispVramY;
-        reqW = dispW;
-        reqH = dispH;
-    } else if (dispW > 0u && dispH > 0u) {
-        // 5. Target aligned vertical or horizontal double-buffer display bank when non-colliding
-        const uint32_t vBankX = gMtl.dispVramX;
-        const uint32_t vBankY = (py0 >= 256u) ? 256u : ((py0 >= dispH) ? dispH : 0u);
-        const uint32_t hBankX = (px0 >= dispW) ? ((px0 / dispW) * dispW) : 0u;
-        const uint32_t hBankY = gMtl.dispVramY;
-        if (vBankX + dispW <= kVramW && vBankY + dispH <= kVramH &&
-            px0 >= vBankX && py0 >= vBankY && px1 <= vBankX + dispW && py1 <= vBankY + dispH &&
-            !SurfaceRectCollidesOther(-1, vBankX, vBankY, dispW, dispH)) {
-            reqX = vBankX; reqY = vBankY; reqW = dispW; reqH = dispH;
-        } else if (hBankX + dispW <= kVramW && hBankY + dispH <= kVramH &&
-                   px0 >= hBankX && py0 >= hBankY && px1 <= hBankX + dispW && py1 <= hBankY + dispH &&
-                   !SurfaceRectCollidesOther(-1, hBankX, hBankY, dispW, dispH)) {
-            reqX = hBankX; reqY = hBankY; reqW = dispW; reqH = dispH;
-        }
-    }
-
-    int surfIdx = AcquireSurfaceForRect(reqX, reqY, reqW, reqH);
-    gMtl.lastClipSurfIdx = surfIdx;
-    gMtl.lastClipX0 = gMtl.clipX0; gMtl.lastClipY0 = gMtl.clipY0;
-    gMtl.lastClipX1 = gMtl.clipX1; gMtl.lastClipY1 = gMtl.clipY1;
-    return surfIdx;
 }
 
 static int FindSurfaceContainingRect(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
@@ -2991,10 +2844,9 @@ static void AppendPrimitive(
     if (gMtl.clipX1 < gMtl.clipX0 || gMtl.clipY1 < gMtl.clipY0) return;
     ScopedRhiCmdTimer rhiScope;
 
-    // Compute primitive AABB once for off-scissor culling, oversized full-VRAM wipe detection,
-    // and compact draw-area surface scoping.
-    float cMinX = 1e9f, cMinY = 1e9f, cMaxX = -1e9f, cMaxY = -1e9f;
-    if (vcount > 0u) {
+    // Conservative off-scissor primitive culling (skip when widescreen_hack pulls X inward)
+    if (!isVramUpload && gMtl.cfg.widescreen_hack == 0 && vcount > 0u) {
+        float cMinX = 1e9f, cMinY = 1e9f, cMaxX = -1e9f, cMaxY = -1e9f;
         const float ox = float(gMtl.drawOffX);
         const float oy = float(gMtl.drawOffY);
         for (uint32_t i = 0; i < vcount; ++i) {
@@ -3005,69 +2857,31 @@ static void AppendPrimitive(
             cMaxX = std::max(cMaxX, px);
             cMaxY = std::max(cMaxY, py);
         }
-    }
-    // Conservative off-scissor primitive culling (skip when widescreen_hack pulls X inward)
-    if (!isVramUpload && gMtl.cfg.widescreen_hack == 0 && vcount > 0u) {
         if (cMaxX < float(gMtl.clipX0) - 1.0f || cMinX > float(gMtl.clipX1) + 2.0f ||
             cMaxY < float(gMtl.clipY0) - 1.0f || cMinY > float(gMtl.clipY1) + 2.0f) {
             return;
         }
     }
 
-    const int rawPx0 = std::max<int>(int(gMtl.clipX0), int(std::floor(cMinX)));
-    const int rawPy0 = std::max<int>(int(gMtl.clipY0), int(std::floor(cMinY)));
-    const int rawPx1 = std::min<int>(int(gMtl.clipX1) + 1, int(std::ceil(cMaxX)) + (primType == 1u ? 1 : 0));
-    const int rawPy1 = std::min<int>(int(gMtl.clipY1) + 1, int(std::ceil(cMaxY)) + (primType == 1u ? 1 : 0));
-    if (!isVramUpload && gMtl.cfg.widescreen_hack == 0 && (rawPx1 <= rawPx0 || rawPy1 <= rawPy0)) {
-        return;
-    }
-    const uint32_t primX0 = uint32_t(std::clamp(rawPx0, 0, int(kVramW - 1u)));
-    const uint32_t primY0 = uint32_t(std::clamp(rawPy0, 0, int(kVramH - 1u)));
-    const uint32_t primX1 = uint32_t(std::clamp(std::max(rawPx1, rawPx0 + 1), 1, int(kVramW)));
-    const uint32_t primY1 = uint32_t(std::clamp(std::max(rawPy1, rawPy0 + 1), 1, int(kVramH)));
-
-    // Convert oversized untextured flat-color opaque non-masked axis-aligned wipe quads (e.g. 1024x512
-    // GP0 60h black clears) into rhi_metal_fill_rect so they never allocate a 16384x8192 surface.
-    if (!isVramUpload && !gMtl.inFillRect && texBlendMode == 0u && blendMode < 0 && !maskTest && !setMask &&
-        !dither && primType == 0u && vcount == 6u && gMtl.cfg.hdr_enabled == 0) {
-        const uint32_t pw = primX1 - primX0;
-        const uint32_t ph = primY1 - primY0;
-        uint32_t dispW = 320, dispH = 240;
-        CurrentDisplayDimensions(dispW, dispH);
-        if (pw > dispW + 64u || ph > dispH + 64u || pw > 640u) {
-            bool flatAxisAligned = true;
-            const simd_float4 refC = verts[0].color;
-            const float ox = float(gMtl.drawOffX);
-            const float oy = float(gMtl.drawOffY);
-            for (uint32_t i = 0; i < 6u; ++i) {
-                const float px = verts[i].pos.x + ox;
-                const float py = verts[i].pos.y + oy;
-                const bool onX = (std::fabs(px - cMinX) < 0.01f) || (std::fabs(px - cMaxX) < 0.01f);
-                const bool onY = (std::fabs(py - cMinY) < 0.01f) || (std::fabs(py - cMaxY) < 0.01f);
-                const bool sameC = (std::fabs(verts[i].color.x - refC.x) < 0.002f &&
-                                    std::fabs(verts[i].color.y - refC.y) < 0.002f &&
-                                    std::fabs(verts[i].color.z - refC.z) < 0.002f);
-                if (!onX || !onY || !sameC) {
-                    flatAxisAligned = false;
-                    break;
-                }
-            }
-            const bool isBlack = (refC.x < 0.002f && refC.y < 0.002f && refC.z < 0.002f);
-            if (flatAxisAligned && (isBlack || gMtl.cfg.dither_mode != NEO_PS1_DITHER_OFF)) {
-                const uint32_t r8 = uint32_t(std::clamp(std::round(refC.x * 255.0f), 0.0f, 255.0f));
-                const uint32_t g8 = uint32_t(std::clamp(std::round(refC.y * 255.0f), 0.0f, 255.0f));
-                const uint32_t b8 = uint32_t(std::clamp(std::round(refC.z * 255.0f), 0.0f, 255.0f));
-                const uint32_t fillCol = r8 | (g8 << 8) | (b8 << 16);
-                rhi_metal_fill_rect(fillCol, uint16_t(primX0), uint16_t(primY0), uint16_t(pw), uint16_t(ph));
-                return;
-            }
-        }
-    }
-
     EnsureFrameSlotAcquired();
     if (!gMtl.vertexRing[gMtl.ringIndex]) return;
 
-    const int surfIdx = AcquireCompactSurfaceForPrimitive(primX0, primY0, primX1, primY1, isVramUpload);
+    int surfIdx = gMtl.lastClipSurfIdx;
+    if (surfIdx < 0 || surfIdx >= (int)kMaxSurfaces ||
+        !gMtl.surfaces[surfIdx].active || !gMtl.surfaces[surfIdx].colorTex ||
+        gMtl.lastClipX0 != gMtl.clipX0 || gMtl.lastClipY0 != gMtl.clipY0 ||
+        gMtl.lastClipX1 != gMtl.clipX1 || gMtl.lastClipY1 != gMtl.clipY1) {
+        const uint32_t cw = uint32_t(gMtl.clipX1 - gMtl.clipX0 + 1);
+        const uint32_t ch = uint32_t(gMtl.clipY1 - gMtl.clipY0 + 1);
+        surfIdx = AcquireSurfaceForRect(gMtl.clipX0, gMtl.clipY0, cw, ch);
+        gMtl.lastClipSurfIdx = surfIdx;
+        gMtl.lastClipX0 = gMtl.clipX0;
+        gMtl.lastClipY0 = gMtl.clipY0;
+        gMtl.lastClipX1 = gMtl.clipX1;
+        gMtl.lastClipY1 = gMtl.clipY1;
+    } else {
+        gMtl.surfaces[surfIdx].lastUsedFrame = gMtl.frameCounter;
+    }
     MetalVramSurface& surf = gMtl.surfaces[surfIdx];
 
     if (gMtl.vertexRingCursor + vcount > kMaxVerticesPerFrame ||
@@ -3291,14 +3105,12 @@ static void AppendPrimitive(
         surf.passHasPgxpZ = true;
     }
 
-    // Mark exact scissored written 16x16 blocks dirty in FBAtlas provenance (Lot 16: never outside clipRect or surf!)
+    // Mark exact scissored written 16x16 blocks dirty in FBAtlas provenance (Lot 16: never outside clipRect!)
     if (!isVramUpload || effMaskTest) {
-        const int sx0 = std::max<int>(int(std::max<uint32_t>(gMtl.clipX0, surf.vramX)), int(std::floor(pMinX)));
-        const int sy0 = std::max<int>(int(std::max<uint32_t>(gMtl.clipY0, surf.vramY)), int(std::floor(pMinY)));
-        const int sx1 = std::min<int>(int(std::min<uint32_t>(gMtl.clipX1 + 1u, surf.vramX + surf.vramW)),
-                                      int(std::ceil(pMaxX)) + (primType == 1u ? 1 : 0));
-        const int sy1 = std::min<int>(int(std::min<uint32_t>(gMtl.clipY1 + 1u, surf.vramY + surf.vramH)),
-                                      int(std::ceil(pMaxY)) + (primType == 1u ? 1 : 0));
+        const int sx0 = std::max<int>(gMtl.clipX0, int(std::floor(pMinX)));
+        const int sy0 = std::max<int>(gMtl.clipY0, int(std::floor(pMinY)));
+        const int sx1 = std::min<int>(gMtl.clipX1 + 1, int(std::ceil(pMaxX)) + (primType == 1u ? 1 : 0));
+        const int sy1 = std::min<int>(gMtl.clipY1 + 1, int(std::ceil(pMaxY)) + (primType == 1u ? 1 : 0));
         if (sx1 > sx0 && sy1 > sy0) {
             BlockMaskOrRect(surf.dirtyBlocks, uint32_t(sx0), uint32_t(sy0),
                             uint32_t(sx1 - sx0), uint32_t(sy1 - sy0));
@@ -4489,8 +4301,6 @@ void rhi_metal_fill_rect(uint32_t color, uint16_t x, uint16_t y, uint16_t w, uin
             gMtl.drawOffY = 0;
             // Exact 5-bit quantized color (c5 * 8) matching GP0(02h) hardware truncation
             const uint32_t qColor = uint32_t(r5 << 3) | (uint32_t(g5 << 3) << 8) | (uint32_t(b5 << 3) << 16);
-            const bool prevInFill = gMtl.inFillRect;
-            gMtl.inFillRect = true;
             rhi_metal_push_quad(float(ix0), float(iy0), 1.0f,
                                 float(ix1), float(iy0), 1.0f,
                                 float(ix0), float(iy1), 1.0f,
@@ -4498,7 +4308,6 @@ void rhi_metal_fill_rect(uint32_t color, uint16_t x, uint16_t y, uint16_t w, uin
                                 qColor, qColor, qColor, qColor,
                                 nullptr, nullptr, 0,0, 0,0, 0,0, 0,0, 0,0, 0,0, 0,0, 0,0,
                                 0, 0, false, -1, false, false, true, true);
-            gMtl.inFillRect = prevInFill;
         }
     }
 
