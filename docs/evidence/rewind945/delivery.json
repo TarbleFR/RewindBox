@@ -1,0 +1,213 @@
+{
+ "schema": 1,
+ "build": 945,
+ "version": "0.0.12",
+ "result": "delivered-and-verified",
+ "deliveryType": "private",
+ "recipe": {
+  "workflow": ".github/workflows/standard-delivery.yml",
+  "manifest": "build-utils/delivery/945.json",
+  "manifestSHA256": "62ed07d8e05bfe5258d21f6f00a8c3b8a2c5061f6861b6901272783885ad450f"
+ },
+ "execution": {
+  "source": "5033b71f5c0d163d3a382dce1c6783fb80f285a6",
+  "tree": "54bd3c340fce10c9c00f18347d67e3cc3874ec2d",
+  "run": 50143725803,
+  "attempt": 1,
+  "branch": "Claude",
+  "jobs": {
+   "application": {
+    "id": 154623671757,
+    "conclusion": "success",
+    "started": "2026-12-17T20:00:41Z",
+    "completed": "2026-12-17T20:18:54Z"
+   },
+   "flutter": {
+    "id": 154623676044,
+    "conclusion": "skipped",
+    "started": "2026-12-17T19:56:26Z",
+    "completed": "2026-12-17T19:56:25Z"
+   },
+   "native": {
+    "id": 154623675145,
+    "conclusion": "skipped",
+    "started": "2026-12-17T19:56:25Z",
+    "completed": "2026-12-17T19:56:25Z"
+   },
+   "preflight": {
+    "id": 154622627910,
+    "conclusion": "success",
+    "started": "2026-12-17T19:54:58Z",
+    "completed": "2026-12-17T19:56:25Z"
+   },
+   "republish": {
+    "id": 154623671953,
+    "conclusion": "success",
+    "started": "2026-12-17T19:56:44Z",
+    "completed": "2026-12-17T19:58:09Z"
+   }
+  },
+  "runConclusion": "success",
+  "startedUTC": "2026-12-17T19:54:56Z",
+  "completedUTC": "2026-12-17T20:18:54Z"
+ },
+ "baseline": {
+  "build": 944,
+  "source": "697fbce78cf497892247b80942df145793cb7ce8",
+  "ipaSHA256": "bbb793205ef6c06b1c388be0b87ec0f4625fd2caa6d9c706e37a5391b0b2e9aa"
+ },
+ "ipa": {
+  "name": "RewindBox-945.ipa",
+  "producerName": "RewindBox-Build945-5033b71f5c0d163d3a382dce1c6783fb80f285a6-cold.ipa",
+  "bytes": 366974040,
+  "sha256": "0d3d0e8db89ec3a02b97a9d7d4ba679fa6942c180c83d5dd88aef7d4d186d455"
+ },
+ "delta": {
+  "freezeCommit": "c94aa46d46c844f2cb8f633c290d3ca83df0a831",
+  "effectiveDigest": "24f70a31f5a913fb8c9d95a70c3c2c3a14895d623fc1cbeb5c3e7a179b563790",
+  "reviewedCommits": [
+   "6b2e7e615f57f6bb0c47825573c93797382067d7",
+   "418e6e5f9fa976e638436a51ee165b1942356925",
+   "f1b3910187c580007874dc0969ba251648061397",
+   "e819b505a318c8bb404d79debaf44ab7ae5e62d7",
+   "b6bb210b6f6f789f8ea1477871c9b2be452f4fd7",
+   "0e8873e2857287fc2d62745979f965c07a24504d",
+   "374a16a3ae89d3c55d0593f582c93a05962846a7",
+   "98be5d2d977e93e637665963603d0737ced02e2f",
+   "23b67cc51d769a0707c74c6c356e6aeed324441c",
+   "a13a0d1aa8dc3a7a0434ac46f3a65efe06d8c502",
+   "62d5032668ba61a4c2a65537131487073f0067fb",
+   "6d93275cba0b89aefcd34dfea90d218ccbbf2eeb",
+   "1bbb8f68c5f1c6ead5776e8c34b9af7e904fbcae",
+   "5ac9778be75f550b6d0ce0da26032df1e991ea67",
+   "9860bc4526150dcb2ec2fd4eb454f938cddb8051",
+   "a93ba8027cdbbaa5fc4a86fcb1439a1a71bfcf9a",
+   "c3ebf9c00d680d5efdbc702d9c66c7269864b058",
+   "9be9bbb85d857a8fa03523fa59dbca0f22fee99f",
+   "b5a8606f1a1be843751ee76b4f538ac35414fedf",
+   "eaa5903e5bbec257c0830063de8a2e3210772349",
+   "79f15b8c0a6b3b66330efb3850933bf2b253c954",
+   "39b469fe2b5de85a95bbd5c8a07edd6108ed0dd1",
+   "b582e4ac59578cefd2cba4104027e348788ec9e2",
+   "b092edc592cc64bcbd7efa370be21a47f1feb1aa",
+   "f009b857ae330398ce4054c9662f74f32c3673ac",
+   "0693ff28dbcbf951ab698635d79eb6f0b0c66e1b",
+   "c0544683c282ef41068b4bd8b0b5a1abaecbd7c1",
+   "9c45023c2aa9fd7dfb50d8ff8d692654ed396c8d",
+   "7d5557fe6eddc8ebb19232f12bab2ccfca447b3e",
+   "3cdbbf4d3082f269e2c0c3a018de0fdf7a841489",
+   "1f845b487233c17819add8beea5272cdf3d80d5e",
+   "80078ddd312e23e339ff427e5d7a5b8ffd62e822",
+   "386dabe200a58158500021708daea77c16990e00",
+   "e9b8d8b8997c81b877635777f2c306e8510db62c",
+   "4a0ae7e7809be819d2b13e1bd662acdff35bd4f3",
+   "f2cdb9bba7ea6d0e8ca935034f25b8b3e82d0fe0",
+   "6c967bbea2b5652f6dbacddaae12e4ef6f9739ca",
+   "f5586fabef8ad98c6de0284a8417bed32fb3ef87",
+   "e4891d93ef9893b304a9d0f32b34f634665a2f5d",
+   "1b43d2180df01f321328423b0885923958eaa723"
+  ],
+  "sourceOnly": [],
+  "promotedCommits": [],
+  "restoredPaths": 171
+ },
+ "components": {
+  "rpcs3": {
+   "mode": "replace"
+  },
+  "melonx": {
+   "mode": "replace"
+  },
+  "dolphin": {
+   "mode": "replace"
+  },
+  "armsx2": {
+   "mode": "retain"
+  },
+  "libretro": {
+   "mode": "retain-archive"
+  },
+  "melonx-dependencies": {
+   "mode": "retain-archive"
+  },
+  "melonx-upstream": {
+   "mode": "pinned-source"
+  },
+  "stikjit": {
+   "mode": "pinned-source"
+  },
+  "donor": {
+   "mode": "pinned-release"
+  },
+  "xenia": {
+   "mode": "pinned-engine"
+  },
+  "s2arm": {
+   "mode": "pinned-engine"
+  },
+  "azahar_metal": {
+   "mode": "pinned-engine"
+  },
+  "beetle_metal": {
+   "mode": "pinned-engine"
+  }
+ },
+ "verification": {
+  "result": "passed-offline-checks",
+  "nativeImageCount": 102,
+  "bundles": 11,
+  "imagesChangedFromBase": [
+   "Frameworks/App.framework/App",
+   "Frameworks/AzaharMetalCore.framework/AzaharMetalCore",
+   "Frameworks/BeetleMetalCore.framework/BeetleMetalCore",
+   "Frameworks/DolphinCore.framework/DolphinCore",
+   "Frameworks/MeloNXCore.framework/MeloNXCore",
+   "Frameworks/S2ArmEngine.framework/S2ArmEngine",
+   "Frameworks/libretro_internal_bridge.framework/libretro_internal_bridge",
+   "Frameworks/rewind_translation.framework/rewind_translation",
+   "Frameworks/rpcs3_internal_bridge.framework/rpcs3_internal_bridge",
+   "Runner"
+  ],
+  "offlineValidators": {
+   "melonx": 0,
+   "neoplay": 0,
+   "shaders": 0,
+   "legal": 0
+  },
+  "signerReceiptIPASHA256Matched": true,
+  "cryptographicSignatureVerificationPerformedOffline": false
+ },
+ "testEvidence": {
+  "testsRun": {
+   "flutter": "not-run",
+   "native": "not-run",
+   "delivery-contract": "fresh"
+  },
+  "testsExecutedInThisRun": [
+   "delivery-contract"
+  ],
+  "deliveryContractJob": 154622627910
+ },
+ "limits": {
+  "physicalDeviceTested": false,
+  "gameplayTested": false,
+  "fpsGainProven": false,
+  "appleProvisioningVerified": false,
+  "directAppleInstallationReady": false
+ },
+ "privateRecipientKeyDeletedAfterVerifiedDelivery": false,
+ "proofFiles": {
+  "api/artifacts.json": "841cf967a0414f36ed572012fdd75865d65a61f0476e604b39ae39030e2546e5",
+  "api/jobs.json": "c5ec23942398a4a0fdf5c2bb7b4ed818e43d2380154b017d1b797b53af6043cb",
+  "api/run-attempt.json": "eb814fedb8ab31fb4fa7bf1c02c2ee51ef7b1b2a6ab46581bfbed04376795fb9",
+  "download945-verification.json": "52027b1c7992c190e90582fdea200c7d51d5d1e20f3bf2d775f07ce595a3c7c2",
+  "environment.json": "297a469692c26b37360674dceddcff5fa4254a2b38fb5ba5fd5b4e32e828b1e8",
+  "observed-timings.json": "61cb23798fb2eb4ed865d26b44c7267020f9a5d95d045be62f0e57fd891ac259",
+  "signature.json": "e1d12147c8c2eb16776310d89f9882bcc6c502ad77ac252c9e71cd41e2681524",
+  "signed-payload-identity.json": "0dcf7fd8680918e82e0509ebaa46e6ac180f0c874807e896b9f713ee65fb46a7",
+  "standard-embedded.json": "70eea35292e95fe2b6167966ade3959ff85f3c31a101471ffbe749d83506406e",
+  "standard-ipa-validation.json": "df73aa5d146e4e71e4914bbe5eef05f1f38638debe7842c36bf9613985cee05b",
+  "standard-tests.json": "dbb55476761f0290c7c1a51d2952bd3759da5ee3663ed22cbb00b2fc56ff9089",
+  "version-validation.json": "09986f8066b713b7d23184096e23d4845173f410dd1dcbe2d58b468e84f4b509"
+ }
+}
