@@ -314,7 +314,7 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         self.assertIn('neostation_dolphin_metal4_xray_snapshot', modern)
         self.assertIn('Metal4RecordPassTraits', modern)
         self.assertIn('Metal4RecordSelfHealSplit', modern)
-        self.assertIn('kMaxEfbSlots = 64u', patch_src)
+        self.assertIn('kMaxEfbSlots = 128u', patch_src)
         self.assertIn('has_clear_rect', patch_src)
         self.assertIn('m_has_enqueued', patch_src)
         self.assertIn('template <typename InputCallback>', patch_src)
@@ -348,7 +348,9 @@ class DolphinMetalShutdownTests(unittest.TestCase):
         # 5) Segment 26 EFB slot associativity + deferred clear learning + SubRect shrink hold + PerfQuery depth tracking.
         self.assertIn('m_efb_slot_sr_hold', patch_src)
         self.assertIn('bool is_clear = false', patch_src)
-        self.assertIn('const u32 home_base = ((tag ^ (tag >> 11)) & 7u) * 8u;', patch_src)
+        self.assertIn('const u32 home_base = ((tag ^ (tag >> 11)) & 15u) * 8u;', patch_src)
+        self.assertIn('RecordEfbFrameExtent', patch_src)
+        self.assertIn('ApplyEfbSubRectHint', patch_src)
         self.assertIn('track_clear_slot', patch_src)
         self.assertIn('(draw_wants_depth || m_current_perf_query || !pipe->GetDepthFree())', patch_src)
         netplay = (ROOT / 'packages/dolphin_internal_bridge/core/NeoStationNetPlay.inc').read_text(
