@@ -983,6 +983,8 @@ internal sealed class MetalProgram : IProgram
     private int _disposed;
     private long _lastUsedFrame;
     private int _everBound;
+    private int _preferredFlipVertY = 1;
+    private int _initialVertexVariantIdx;
 
     public bool CanBindWhileIncomplete => !_isCompute;
     public bool IsCompute => _isCompute;
@@ -995,14 +997,23 @@ internal sealed class MetalProgram : IProgram
         Volatile.Write(ref _lastUsedFrame, frame);
         Volatile.Write(ref _everBound, 1);
     }
-    public uint FirstVbSlot => _vertexVariantFirstVbSlots[0];
-    public ulong VertexShaderHandle => Volatile.Read(ref _vertexVariantHandles[0]);
+
+    internal void HintPreferredFlipVertY(bool flipVertY)
+    {
+        if (Volatile.Read(ref _compileClaimed) == 0 && Volatile.Read(ref _nativeReady) == 0)
+        {
+            Volatile.Write(ref _preferredFlipVertY, flipVertY ? 1 : 0);
+        }
+    }
+
+    public uint FirstVbSlot => _vertexVariantFirstVbSlots[Volatile.Read(ref _initialVertexVariantIdx)];
+    public ulong VertexShaderHandle => Volatile.Read(ref _vertexVariantHandles[Volatile.Read(ref _initialVertexVariantIdx)]);
     public ulong FragmentShaderHandle => Volatile.Read(ref _fragmentShaderHandle);
     public ulong ComputeShaderHandle => Volatile.Read(ref _computeShaderHandle);
-    public bool NeedsVertexBufferSizes => _vertexVariantNeedsSizes[0];
+    public bool NeedsVertexBufferSizes => _vertexVariantNeedsSizes[Volatile.Read(ref _initialVertexVariantIdx)];
     public bool NeedsFragmentBufferSizes => _needsFragmentBufferSizes;
     public bool NeedsComputeBufferSizes => _needsComputeBufferSizes;
-    public RbxMetalShaderBinding[] VertexBindings => _vertexVariantBindings[0] ?? Array.Empty<RbxMetalShaderBinding>();
+    public RbxMetalShaderBinding[] VertexBindings => _vertexVariantBindings[Volatile.Read(ref _initialVertexVariantIdx)] ?? Array.Empty<RbxMetalShaderBinding>();
     public RbxMetalShaderBinding[] FragmentBindings => _fragmentBindings;
     public RbxMetalShaderBinding[] ComputeBindings => _computeBindings;
     public ulong ComputePipelineHandle => Volatile.Read(ref _computePipelineHandle);
@@ -1504,12 +1515,14 @@ internal sealed class MetalProgram : IProgram
         int asyncWaitMs = 0)
     {
         bool wantPoint = topology == PrimitiveTopology.Points && _vertexDeclaresPointSize;
-        if (!wantPoint && flipVertY)
+        int idx = GetVertexVariantIndex(wantPoint, flipVertY);
+        ulong fastHandle = Volatile.Read(ref _vertexVariantHandles[idx]);
+        if (fastHandle != 0)
         {
-            bindings = _vertexVariantBindings[0] ?? Array.Empty<RbxMetalShaderBinding>();
-            firstVbSlot = _vertexVariantFirstVbSlots[0];
-            needsSizes = _vertexVariantNeedsSizes[0];
-            return Volatile.Read(ref _vertexVariantHandles[0]);
+            bindings = _vertexVariantBindings[idx] ?? Array.Empty<RbxMetalShaderBinding>();
+            firstVbSlot = _vertexVariantFirstVbSlots[idx];
+            needsSizes = _vertexVariantNeedsSizes[idx];
+            return fastHandle;
         }
 
         return EnsureVertexVariant(wantPoint, flipVertY, out bindings, out firstVbSlot, out needsSizes, allowBlocking, asyncWaitMs);
@@ -1573,17 +1586,22 @@ internal sealed class MetalProgram : IProgram
 
         if (Volatile.Read(ref _vertexVariantAttempted[idx]) != 0 || Volatile.Read(ref _disposed) != 0)
         {
-            if (!flipVertY)
+            if (enablePointSize)
             {
-                bindings = Array.Empty<RbxMetalShaderBinding>();
-                firstVbSlot = 0;
-                needsSizes = false;
-                return 0;
+                int baseIdx = GetVertexVariantIndex(false, flipVertY);
+                ulong baseH = Volatile.Read(ref _vertexVariantHandles[baseIdx]);
+                if (baseH != 0)
+                {
+                    bindings = _vertexVariantBindings[baseIdx] ?? Array.Empty<RbxMetalShaderBinding>();
+                    firstVbSlot = _vertexVariantFirstVbSlots[baseIdx];
+                    needsSizes = _vertexVariantNeedsSizes[baseIdx];
+                    return baseH;
+                }
             }
-            bindings = _vertexVariantBindings[0] ?? Array.Empty<RbxMetalShaderBinding>();
-            firstVbSlot = _vertexVariantFirstVbSlots[0];
-            needsSizes = _vertexVariantNeedsSizes[0];
-            return Volatile.Read(ref _vertexVariantHandles[0]);
+            bindings = Array.Empty<RbxMetalShaderBinding>();
+            firstVbSlot = 0;
+            needsSizes = false;
+            return 0;
         }
 
         lock (_compileSync)
@@ -1646,17 +1664,22 @@ internal sealed class MetalProgram : IProgram
             }
         }
 
-        if (!flipVertY)
+        if (enablePointSize)
         {
-            bindings = Array.Empty<RbxMetalShaderBinding>();
-            firstVbSlot = 0;
-            needsSizes = false;
-            return 0;
+            int baseIdx = GetVertexVariantIndex(false, flipVertY);
+            ulong baseH = Volatile.Read(ref _vertexVariantHandles[baseIdx]);
+            if (baseH != 0)
+            {
+                bindings = _vertexVariantBindings[baseIdx] ?? Array.Empty<RbxMetalShaderBinding>();
+                firstVbSlot = _vertexVariantFirstVbSlots[baseIdx];
+                needsSizes = _vertexVariantNeedsSizes[baseIdx];
+                return baseH;
+            }
         }
-        bindings = _vertexVariantBindings[0] ?? Array.Empty<RbxMetalShaderBinding>();
-        firstVbSlot = _vertexVariantFirstVbSlots[0];
-        needsSizes = _vertexVariantNeedsSizes[0];
-        return Volatile.Read(ref _vertexVariantHandles[0]);
+        bindings = Array.Empty<RbxMetalShaderBinding>();
+        firstVbSlot = 0;
+        needsSizes = false;
+        return 0;
     }
 
     public ProgramLinkStatus CheckProgramLink(bool blocking)
@@ -1910,6 +1933,8 @@ internal sealed class MetalProgram : IProgram
 
             DeferredStageRef[] stages = _deferredStages;
             bool keepVertexEntry = false;
+            bool initFlipVertY = Volatile.Read(ref _preferredFlipVertY) != 0;
+            int initVsIdx = GetVertexVariantIndex(enablePointSize: false, flipVertY: initFlipVertY);
             try
             {
                 bool allOk = stages != null && stages.Length > 0;
@@ -1946,7 +1971,7 @@ internal sealed class MetalProgram : IProgram
                                 spvBuf.AsSpan(0, spvLen),
                                 rhiStage,
                                 enablePointSize: false,
-                                flipVertY: rhiStage == RbxMetalShaderStage.Vertex,
+                                flipVertY: rhiStage == RbxMetalShaderStage.Vertex && initFlipVertY,
                                 out shaderHandle,
                                 out bindings,
                                 out firstVb,
@@ -1966,11 +1991,12 @@ internal sealed class MetalProgram : IProgram
                         switch (stRef.Stage)
                         {
                             case ShaderStage.Vertex:
-                                Volatile.Write(ref _vertexVariantHandles[0], shaderHandle);
-                                _vertexVariantBindings[0] = bindings;
-                                _vertexVariantFirstVbSlots[0] = firstVb;
-                                _vertexVariantNeedsSizes[0] = needsSizes;
-                                Volatile.Write(ref _vertexVariantAttempted[0], 1);
+                                _vertexVariantBindings[initVsIdx] = bindings;
+                                _vertexVariantFirstVbSlots[initVsIdx] = firstVb;
+                                _vertexVariantNeedsSizes[initVsIdx] = needsSizes;
+                                Volatile.Write(ref _initialVertexVariantIdx, initVsIdx);
+                                Volatile.Write(ref _vertexVariantHandles[initVsIdx], shaderHandle);
+                                Volatile.Write(ref _vertexVariantAttempted[initVsIdx], 1);
                                 _vertexDeclaresPointSize = stRef.Entry.DeclaresPointSize;
                                 _vertexStageKey = stRef.Key;
                                 _vertexStageEntry = stRef.Entry;
@@ -1994,7 +2020,7 @@ internal sealed class MetalProgram : IProgram
                     allOk = TryCreateComputePipelineLocked();
                 }
 
-                if (allOk && !_isCompute && Volatile.Read(ref _vertexVariantHandles[0]) == 0)
+                if (allOk && !_isCompute && Volatile.Read(ref _vertexVariantHandles[initVsIdx]) == 0)
                 {
                     allOk = false;
                 }
@@ -2005,12 +2031,12 @@ internal sealed class MetalProgram : IProgram
                     Volatile.Write(ref _nativeReady, 1);
                     SignalWaiters();
 
-                    if (!_isCompute && _info.State.HasValue && Volatile.Read(ref _vertexVariantHandles[0]) != 0)
+                    if (!_isCompute && _info.State.HasValue && Volatile.Read(ref _vertexVariantHandles[initVsIdx]) != 0)
                     {
                         ProgramPipelineState st = _info.State.Value;
-                        var prewarmDesc = BuildPipelineDescFromProgramState(in st, _vertexVariantFirstVbSlots[0]);
+                        var prewarmDesc = BuildPipelineDescFromProgramState(in st, _vertexVariantFirstVbSlots[initVsIdx]);
                         prewarmDesc.ArchiveOnlyFastLookup = 0;
-                        var key = BuildKeyFromDesc(in prewarmDesc, st.Topology, flipVertY: true);
+                        var key = BuildKeyFromDesc(in prewarmDesc, st.Topology, flipVertY: initFlipVertY);
                         _scheduler.Enqueue(() =>
                         {
                             if (Volatile.Read(ref _disposed) == 0)
@@ -2114,6 +2140,8 @@ internal sealed class MetalProgram : IProgram
                 return;
             }
 
+            bool initFlipVertY = Volatile.Read(ref _preferredFlipVertY) != 0;
+            int initVsIdx = GetVertexVariantIndex(enablePointSize: false, flipVertY: initFlipVertY);
             try
             {
                 ShaderSource[] sources = _sources ?? Array.Empty<ShaderSource>();
@@ -2149,7 +2177,7 @@ internal sealed class MetalProgram : IProgram
                             src.BinaryCode,
                             rhiStage,
                             enablePointSize: false,
-                            flipVertY: rhiStage == RbxMetalShaderStage.Vertex,
+                            flipVertY: rhiStage == RbxMetalShaderStage.Vertex && initFlipVertY,
                             out ulong shaderHandle,
                             out var bindings,
                             out uint firstVb,
@@ -2163,11 +2191,12 @@ internal sealed class MetalProgram : IProgram
                     switch (src.Stage)
                     {
                         case ShaderStage.Vertex:
-                            Volatile.Write(ref _vertexVariantHandles[0], shaderHandle);
-                            _vertexVariantBindings[0] = bindings;
-                            _vertexVariantFirstVbSlots[0] = firstVb;
-                            _vertexVariantNeedsSizes[0] = needsSizes;
-                            Volatile.Write(ref _vertexVariantAttempted[0], 1);
+                            _vertexVariantBindings[initVsIdx] = bindings;
+                            _vertexVariantFirstVbSlots[initVsIdx] = firstVb;
+                            _vertexVariantNeedsSizes[initVsIdx] = needsSizes;
+                            Volatile.Write(ref _initialVertexVariantIdx, initVsIdx);
+                            Volatile.Write(ref _vertexVariantHandles[initVsIdx], shaderHandle);
+                            Volatile.Write(ref _vertexVariantAttempted[initVsIdx], 1);
                             vertexSpirv = src.BinaryCode;
                             break;
                         case ShaderStage.Fragment:
@@ -2188,7 +2217,7 @@ internal sealed class MetalProgram : IProgram
                     allOk = TryCreateComputePipelineLocked();
                 }
 
-                if (allOk && !_isCompute && Volatile.Read(ref _vertexVariantHandles[0]) == 0)
+                if (allOk && !_isCompute && Volatile.Read(ref _vertexVariantHandles[initVsIdx]) == 0)
                 {
                     allOk = false;
                 }
@@ -2220,12 +2249,12 @@ internal sealed class MetalProgram : IProgram
                     _status = ProgramLinkStatus.Failure;
                 }
 
-                if (allOk && !_isCompute && _info.State.HasValue && Volatile.Read(ref _vertexVariantHandles[0]) != 0)
+                if (allOk && !_isCompute && _info.State.HasValue && Volatile.Read(ref _vertexVariantHandles[initVsIdx]) != 0)
                 {
                     ProgramPipelineState st = _info.State.Value;
-                    var prewarmDesc = BuildPipelineDescFromProgramState(in st, _vertexVariantFirstVbSlots[0]);
+                    var prewarmDesc = BuildPipelineDescFromProgramState(in st, _vertexVariantFirstVbSlots[initVsIdx]);
                     prewarmDesc.ArchiveOnlyFastLookup = 0;
-                    var key = BuildKeyFromDesc(in prewarmDesc, st.Topology, flipVertY: true);
+                    var key = BuildKeyFromDesc(in prewarmDesc, st.Topology, flipVertY: initFlipVertY);
                     _scheduler.Enqueue(() =>
                     {
                         if (Volatile.Read(ref _disposed) == 0)

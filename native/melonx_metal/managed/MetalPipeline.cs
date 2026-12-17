@@ -1193,6 +1193,8 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             _skipDrawNoProg++;
             return false;
         }
+        bool flipVertY = !_viewportFlippedY;
+        _program.HintPreferredFlipVertY(flipVertY);
         _program.MarkUsed(_renderer.CurrentFrame);
         bool requiresCompletePipeline = IsCriticalOffscreenFramebuffer();
         bool canSkipAsync = _program.IsAsyncCompileEnabled && !requiresCompletePipeline;
@@ -1229,7 +1231,6 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             }
         }
 
-        bool flipVertY = !_viewportFlippedY;
         int vsWaitMs = canSkipAsync && _frameAsyncCompileBudgetMs > 0.5
             ? (int)Math.Min(4.0, Math.Ceiling(_frameAsyncCompileBudgetMs))
             : 0;
