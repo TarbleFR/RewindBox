@@ -1,0 +1,86 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_mtl.m b/graphics/nvn/gfx/nvn/nvn_mtl.m
+index 2072b1d9f..e6c7f248e 100644
+--- a/graphics/nvn/gfx/nvn/nvn_mtl.m
++++ b/graphics/nvn/gfx/nvn/nvn_mtl.m
+@@ -18133,8 +18133,21 @@ static int ppq_waiting(int i) { return i >= 0 && g_pp[i].used && !g_pp[i].done &
+ // Leave the descriptor in its slot until the selected worker actually starts.
+ // A required draw can therefore supersede a queued same-key observed task.
+ // The monotonically increasing ticket also protects slot reuse after a take.
++// RewindBox (patch 0440): separate archive-backed required PSOs from cold LLVM compiles
++// on a dedicated serial USER_INTERACTIVE queue to eliminate HOL blocking on liveQueue.
++// S2A_RB_PSO_ARCHIVE_LANE=0 restores sharing liveQueue for all required PSOs.
++static int rb_pso_archive_lane_on(void) {
++    static _Atomic int v = -1;
++    int r = atomic_load_explicit(&v, memory_order_relaxed);
++    if (r < 0) {
++        const char *e = getenv("S2A_RB_PSO_ARCHIVE_LANE");
++        r = !(e && !strcmp(e, "0"));
++        atomic_store_explicit(&v, r, memory_order_relaxed);
++    }
++    return r;
++}
+ static int ppq_schedule_locked(int at, BOOL demand) {
+-    static dispatch_queue_t liveQueue; // protected by g_pp_mu
++    static dispatch_queue_t liveQueue, liveArchiveQueue; // protected by g_pp_mu
+     if (nvn_be_stopping()) return 0;
+     uint64_t ticket=++g_ppq_seq;
+     dispatch_block_t build=^{
+@@ -18150,14 +18163,27 @@ static int ppq_schedule_locked(int at, BOOL demand) {
+         ppq_build(at,desc,key);
+     };
+     if (demand) {
+-        static uint64_t starts, takeovers;
++        static uint64_t starts, takeovers, archive_fast;
+         if (g_ppq[at].run && !g_ppq[at].live) takeovers++;
++        NSString *probe_key = g_ppq[at].pkey;
++        if (!probe_key && [g_ppq[at].d isKindOfClass:RBLookRecipe.class]) {
++            RBLookRecipe *recipe = g_ppq[at].d;
++            probe_key = par_rkey(&recipe->key, recipe->vertex, recipe->fragment, 0, nil);
++        }
++        BOOL fast_lane = rb_pso_archive_lane_on() && probe_key && par_key_known(probe_key);
++        if (fast_lane) archive_fast++;
+         if (++starts<=4 || !(starts & (starts-1)))
+-            MLOG("[rb-live-pso] required=%llu queued_takeovers=%llu",
+-                (unsigned long long)starts,(unsigned long long)takeovers);
+-        if (!liveQueue) liveQueue=dispatch_queue_create("s2arm.nvn2.required-pso",
+-            dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,QOS_CLASS_USER_INTERACTIVE,0));
+-        dispatch_async(liveQueue,build);
++            MLOG("[rb-live-pso] required=%llu queued_takeovers=%llu archive_fast=%llu",
++                (unsigned long long)starts,(unsigned long long)takeovers,(unsigned long long)archive_fast);
++        if (fast_lane) {
++            if (!liveArchiveQueue) liveArchiveQueue=dispatch_queue_create("s2arm.nvn2.required-pso.archive",
++                dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,QOS_CLASS_USER_INTERACTIVE,0));
++            dispatch_async(liveArchiveQueue,build);
++        } else {
++            if (!liveQueue) liveQueue=dispatch_queue_create("s2arm.nvn2.required-pso",
++                dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,QOS_CLASS_USER_INTERACTIVE,0));
++            dispatch_async(liveQueue,build);
++        }
+     } else if (!rb_observed_enqueue(build)) return 0;
+     g_ppq[at].seq=ticket; g_ppq[at].run=1; g_ppq[at].live=demand; g_ppq_now++;
+     return 1;
+diff --git a/graphics/nvn/gfx/nvn/pso_archive.h b/graphics/nvn/gfx/nvn/pso_archive.h
+index 1fc13a934..641ac97e5 100644
+--- a/graphics/nvn/gfx/nvn/pso_archive.h
++++ b/graphics/nvn/gfx/nvn/pso_archive.h
+@@ -402,6 +402,20 @@ static int par_open_dir(void) {
+     pthread_mutex_unlock(&g_par_init_mu);
+     return 1;
+ }
++// RewindBox (patch 0440): O(1) in-memory probe of archive inventory without triggering disk I/O
++// or acquiring g_par_init_mu, so ppq_schedule_locked() can route archive hits to a fast lane.
++static __attribute__((unused)) BOOL par_key_known(NSString *key) {
++    if (!key || !atomic_load_explicit(&g_par_initialized, memory_order_acquire)) return NO;
++    if (!atomic_load_explicit(&g_par_on, memory_order_relaxed) && !g_par_bundle_files) return NO;
++    pthread_mutex_lock(&g_par_mu);
++    BOOL known = (g_par_have && [g_par_have containsObject:key]) ||
++                 (g_par_bmap && g_par_bmap[key] != nil) ||
++                 (g_par_bhave && [g_par_bhave containsObject:key]) ||
++                 (g_par_legacy_have && [g_par_legacy_have containsObject:key]) ||
++                 (g_par_legacy_batches && g_par_legacy_batches[key] != nil);
++    pthread_mutex_unlock(&g_par_mu);
++    return known;
++}
+ // Accessed under g_par_mu. All users take strong references under this same
+ // lock. Only read-only, already serialized files enter this cache.
+ enum { RB_OPEN_ARCHIVES = 128, RB_OPEN_ARCHIVES_WARM = 256, RB_PRESSURE_OPEN_ARCHIVES = 8 };
