@@ -1,0 +1,37 @@
+diff --git a/graphics/nvn/gfx/nvn/nvn_session.inc b/graphics/nvn/gfx/nvn/nvn_session.inc
+index ab8399ddc..20ebb8346 100644
+--- a/graphics/nvn/gfx/nvn/nvn_session.inc
++++ b/graphics/nvn/gfx/nvn/nvn_session.inc
+@@ -194,6 +194,7 @@ int nvn_be_shutdown_session(void) {
+     g_rb_orph_skip = g_rb_orph_backoff = 0;   // RewindBox (patch 0623): the next session's first orphan passes run, whatever this one's last passes let go
+     rb_disp_clr_reset();   // RewindBox (patch 0418): display-crop clear tracker belongs to this session
+     nvn_hm_clear(&g_ghost, hm_rel);
++    nvn_hm_clear(&g_ghost_active, hm_rel);
+     // A subsequent hosted session may select different render options. Keep
+     // cumulative store counters monotonic for the 300-frame sampler.
+     atomic_store_explicit(&g_rb_next_clear_mode, 0, memory_order_relaxed);
+@@ -443,12 +444,20 @@ int nvn_be_shutdown_session(void) {
+     atomic_store(&g_sub_thread_set, 0);
+     // Ordinary deferred releases target fence+1. There will be no next
+     // submission in this session, and all prior callbacks have completed.
+-    for (NvDeferredRelease *d in g_deferred) {
+-        if (!d->keep_resident && [d->object conformsToProtocol:@protocol(MTLResource)]) res_remove(d->object);
+-        d->object = nil;
++    // RewindBox (patch 0442): drain g_deferred inside an autoreleasepool before
++    // sp_session_end() and drop any recycled texture heaps pushed back into g_rh
++    // by -[NvRecycledHeap dealloc] during teardown, so they leave g_res before
++    // the final res_commit_(1) instead of leaking across in-process restarts.
++    @autoreleasepool {
++        for (NvDeferredRelease *d in g_deferred) {
++            if (!d->keep_resident && [d->object conformsToProtocol:@protocol(MTLResource)]) res_remove(d->object);
++            d->object = nil;
++        }
++        [g_deferred removeAllObjects];
+     }
++    rh_drop_all();
+     sp_session_end();   // RewindBox (patch 0028, check C6): the placement heaps and the tile lists, once every texture of the session has gone (above; nvn_sparse_tiles.inc)
+-    [g_deferred removeAllObjects]; res_commit_(1);
++    res_commit_(1);
+     g_rb_prep_hot_tasks = nil; g_rb_prep_cold_paths = nil; g_rb_prep_seen = nil; g_rb_prep_ref = nil;
+     rb_pack_changed = 0;
+     g_rb_warm_retired = (g_warm_started || g_rb_warm_resume) && g_shmap != nil;
