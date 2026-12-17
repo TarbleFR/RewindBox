@@ -15,7 +15,7 @@ internal final class RBLiveMetalPresentationObserver: @unchecked Sendable {
         var submitMs: [Double] = []
         var presentIntervalsMs: [Double] = []
         var lastPresentedTime: Double = 0
-        var lastPresentWindowDurationS: Double = 0
+        var intervalCount: UInt64 = 0
         var firstPresentedTime: Double = 0
         var submittedCount: UInt64 = 0
         var gpuCompletedCount: UInt64 = 0
@@ -56,15 +56,15 @@ internal final class RBLiveMetalPresentationObserver: @unchecked Sendable {
         }
         lock.unlock()
 
-        commandBuffer.addCompletedHandler { [weak self] completed in
-            guard let self else { return }
+        commandBuffer.addCompletedHandler { [weak self, weak bucket] completed in
+            guard let self, let bucket, completed.status == .completed else { return }
             let start = completed.gpuStartTime
             let end = completed.gpuEndTime
             guard start > 0, end >= start else { return }
             let ms = (end - start) * 1000.0
             guard ms.isFinite && ms >= 0 && ms < 10_000.0 else { return }
             self.lock.lock()
-            if let b = self.buckets[generation] {
+            if let b = self.buckets[generation], b === bucket {
                 b.gpuCompletedCount += 1
                 if b.gpuMs.count < Self.maxSamples {
                     b.gpuMs.append(ms)
@@ -75,22 +75,22 @@ internal final class RBLiveMetalPresentationObserver: @unchecked Sendable {
 
         if let drawable {
             #if !targetEnvironment(simulator)
-            drawable.addPresentedHandler { [weak self] presentedDrawable in
-                guard let self else { return }
+            drawable.addPresentedHandler { [weak self, weak bucket] presentedDrawable in
+                guard let self, let bucket else { return }
                 let ts = presentedDrawable.presentedTime
                 guard ts > 0 && ts.isFinite else { return }
                 self.lock.lock()
-                if let b = self.buckets[generation] {
+                if let b = self.buckets[generation], b === bucket, ts > b.lastPresentedTime {
                     b.presentedCount += 1
                     if b.firstPresentedTime == 0 {
                         b.firstPresentedTime = ts
                     }
-                    if b.lastPresentedTime > 0 && ts > b.lastPresentedTime {
+                    if b.lastPresentedTime > 0 {
+                        b.intervalCount += 1
                         let gapMs = (ts - b.lastPresentedTime) * 1000.0
                         if gapMs.isFinite && gapMs < 5000.0 && b.presentIntervalsMs.count < Self.maxSamples {
                             b.presentIntervalsMs.append(gapMs)
                         }
-                        b.lastPresentWindowDurationS = ts - b.firstPresentedTime
                     }
                     b.lastPresentedTime = ts
                 }
@@ -123,14 +123,15 @@ internal final class RBLiveMetalPresentationObserver: @unchecked Sendable {
         let presented = b.presentedCount
         let duplicates = b.duplicateCount
         let interpolated = b.interpolatedCount
-        let windowSpanS = b.lastPresentWindowDurationS
+        let intervalCount = b.intervalCount
+        let windowSpanS = b.lastPresentedTime - b.firstPresentedTime
 
         b.gpuMs.removeAll(keepingCapacity: true)
         b.drawableWaitMs.removeAll(keepingCapacity: true)
         b.submitMs.removeAll(keepingCapacity: true)
         b.presentIntervalsMs.removeAll(keepingCapacity: true)
         b.firstPresentedTime = b.lastPresentedTime
-        b.lastPresentWindowDurationS = 0
+        b.intervalCount = 0
         b.submittedCount = 0
         b.gpuCompletedCount = 0
         b.presentedCount = 0
@@ -138,24 +139,21 @@ internal final class RBLiveMetalPresentationObserver: @unchecked Sendable {
         b.interpolatedCount = 0
         lock.unlock()
 
-        let presentedFps: Double?
-        if windowSpanS > 0.05 && presented > 1 {
-            presentedFps = Double(presented - 1) / windowSpanS
-        } else if !intervals.isEmpty {
-            let meanGap = intervals.reduce(0.0, +) / Double(intervals.count)
-            presentedFps = meanGap > 0 ? (1000.0 / meanGap) : nil
-        } else {
-            presentedFps = nil
-        }
+        // The previous drain retains its final timestamp. Every subsequent
+        // presentation therefore closes an interval, including the first one.
+        let presentedFps: Double? = intervalCount > 0 && windowSpanS > 0
+            ? Double(intervalCount) / windowSpanS : nil
 
         var out: [String: Any] = [
             "submitted_frames": submitted,
             "gpu_completed_frames": completed,
             "presented_frames": presented,
+            "interval_count": intervalCount,
+            "window_duration_s": windowSpanS,
             "duplicate_frames": duplicates,
             "interpolated_frames": interpolated,
             "gpu_time_valid": !gpu.isEmpty,
-            "presented_time_valid": !intervals.isEmpty || presentedFps != nil,
+            "presented_time_valid": presentedFps != nil,
         ]
         if let presentedFps {
             out["presented_fps"] = (presentedFps * 100.0).rounded() / 100.0

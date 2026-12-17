@@ -18,12 +18,14 @@ public final class RBLiveTelemetryHub: NSObject, @unchecked Sendable {
         let generation: UInt64
         let sessionId: String
         let engine: String
+        let console: String
         var backend: String
         var titleId: String
         var titleName: String
         var journalPath: String
         var capabilities: [String]
         var sequence: UInt64
+        var owner: String? = nil
     }
 
     private let lock = NSLock()
@@ -59,7 +61,7 @@ public final class RBLiveTelemetryHub: NSObject, @unchecked Sendable {
         lock.unlock()
 
         leaseManager.start(
-            contextProvider: { [weak self] in
+            scopedContextProvider: { [weak self] lease in
                 guard let self else {
                     return RBLiveTelemetryLeaseManager.ActiveContextProvider(
                         activeEngine: "RewindBox",
@@ -70,7 +72,7 @@ public final class RBLiveTelemetryHub: NSObject, @unchecked Sendable {
                         droppedEvents: 0
                     )
                 }
-                return self.currentLeaseAckContext()
+                return self.currentLeaseAckContext(for: lease)
             },
             onStateChange: { [weak self] in
                 self?.healthMonitor.refreshSampleCadence()
@@ -85,13 +87,27 @@ public final class RBLiveTelemetryHub: NSObject, @unchecked Sendable {
     }
 
     @objc public func isCaptureActive(forEngine engine: String) -> Bool {
-        bootstrap()
-        return leaseManager.isCaptureActive(forEngine: engine)
+        diagnosticLevel(forEngine: engine) > 0
     }
 
     @objc public func diagnosticLevel(forEngine engine: String) -> Int {
         bootstrap()
-        return leaseManager.diagnosticLevelInt(forEngine: engine)
+        lock.lock()
+        let state = sessions.values.filter { $0.engine == engine }.max { $0.generation < $1.generation }
+        lock.unlock()
+        return leaseManager.diagnosticLevelInt(forEngine: engine, titleId: state?.titleId, console: state?.console)
+    }
+
+    private func level(_ state: SessionState) -> Int {
+        leaseManager.diagnosticLevelInt(forEngine: state.engine, titleId: state.titleId, console: state.console)
+    }
+
+    private func activeCapture(_ generation: UInt64) -> Bool {
+        lock.lock()
+        let state = sessions[generation]
+        lock.unlock()
+        guard let state else { return false }
+        return level(state) > 0
     }
 
     @objc public func claimMetricKitFingerprint(_ fingerprint: String) -> Bool {
@@ -121,6 +137,12 @@ public final class RBLiveTelemetryHub: NSObject, @unchecked Sendable {
                 .path
         }
 
+        // Libretro journals are in <system>/Libretro/livedebug-telemetry.jsonl.
+        // Native engines keep their distinct identifiers even when the PC
+        // includes a console for the optional Libretro bridge.
+        let directory = URL(fileURLWithPath: resolvedPath).deletingLastPathComponent()
+        let console = engine == "libretro" && directory.lastPathComponent == "Libretro"
+            ? directory.deletingLastPathComponent().lastPathComponent : ""
         lock.lock()
         let gen = nextGeneration
         nextGeneration &+= 1
@@ -129,6 +151,7 @@ public final class RBLiveTelemetryHub: NSObject, @unchecked Sendable {
             generation: gen,
             sessionId: UUID().uuidString,
             engine: engine,
+            console: console,
             backend: backend,
             titleId: titleId ?? "",
             titleName: titleName ?? "",
@@ -140,14 +163,15 @@ public final class RBLiveTelemetryHub: NSObject, @unchecked Sendable {
         lock.unlock()
 
         leaseManager.notifyContextChanged()
+        let diagnosticLevel = level(state)
         emitEvent(
             generation: gen,
             kind: "capture_context",
             payload: [
                 "title_name": titleName ?? "",
                 "capabilities": capabilities ?? [],
-                "capture_active": leaseManager.isCaptureActive(forEngine: engine),
-                "diagnostic_level": leaseManager.diagnosticLevelInt(forEngine: engine),
+                "capture_active": diagnosticLevel > 0,
+                "diagnostic_level": diagnosticLevel,
             ],
             unavailable: [],
             requireActiveLease: false
@@ -168,10 +192,16 @@ public final class RBLiveTelemetryHub: NSObject, @unchecked Sendable {
             lock.unlock()
             return
         }
+        let previousBackend = state.backend
+        let previousTitle = state.titleId
         if let backend, !backend.isEmpty { state.backend = backend }
         if let titleId { state.titleId = titleId }
         if let titleName { state.titleName = titleName }
         if let capabilities { state.capabilities = capabilities }
+        if previousTitle != state.titleId || previousBackend != state.backend {
+            signposts.clear(generation: generation)
+            metalObserver.clear(generation: generation)
+        }
         sessions[generation] = state
         lock.unlock()
 
@@ -215,7 +245,14 @@ public final class RBLiveTelemetryHub: NSObject, @unchecked Sendable {
             lock.unlock()
             return
         }
-        let activeLease = leaseManager.primaryActiveLease(forEngine: state.engine)
+        let activeLease = leaseManager.primaryActiveLease(
+            forEngine: state.engine, titleId: state.titleId, console: state.console)
+        if state.owner != activeLease?.fileFingerprint {
+            state.owner = activeLease?.fileFingerprint
+            sessions[generation] = state
+            signposts.clear(generation: generation)
+            metalObserver.clear(generation: generation)
+        }
         if requireActiveLease && activeLease == nil {
             lock.unlock()
             return
@@ -274,11 +311,7 @@ public final class RBLiveTelemetryHub: NSObject, @unchecked Sendable {
         durationNs: UInt64,
         outcome: String?
     ) {
-        let engineName: String
-        lock.lock()
-        engineName = sessions[generation]?.engine ?? ""
-        lock.unlock()
-        let active = !engineName.isEmpty && leaseManager.isCaptureActive(forEngine: engineName)
+        let active = activeCapture(generation)
         signposts.record(
             generation: generation,
             category: category,
@@ -299,11 +332,7 @@ public final class RBLiveTelemetryHub: NSObject, @unchecked Sendable {
         duplicated: Bool,
         interpolated: Bool
     ) {
-        let engineName: String
-        lock.lock()
-        engineName = sessions[generation]?.engine ?? ""
-        lock.unlock()
-        let active = !engineName.isEmpty && leaseManager.isCaptureActive(forEngine: engineName)
+        let active = activeCapture(generation)
         metalObserver.observe(
             generation: generation,
             commandBuffer: commandBuffer,
@@ -349,7 +378,16 @@ public final class RBLiveTelemetryHub: NSObject, @unchecked Sendable {
         lock.lock()
         let activeSessions = Array(sessions.values)
         lock.unlock()
-        for state in activeSessions where leaseManager.isCaptureActive(forEngine: state.engine) {
+        for state in activeSessions {
+            let currentLevel = level(state)
+            if currentLevel == 0 {
+                lock.lock()
+                sessions[state.generation]?.owner = nil
+                signposts.clear(generation: state.generation)
+                metalObserver.clear(generation: state.generation)
+                lock.unlock()
+                continue
+            }
             emitEvent(
                 generation: state.generation,
                 kind: "capture_context",
@@ -357,7 +395,7 @@ public final class RBLiveTelemetryHub: NSObject, @unchecked Sendable {
                     "title_name": state.titleName,
                     "capabilities": state.capabilities,
                     "capture_active": true,
-                    "diagnostic_level": leaseManager.diagnosticLevelInt(forEngine: state.engine),
+                    "diagnostic_level": currentLevel,
                     "reason": "lease_activated",
                 ],
                 unavailable: [],
@@ -366,9 +404,11 @@ public final class RBLiveTelemetryHub: NSObject, @unchecked Sendable {
         }
     }
 
-    private func currentLeaseAckContext() -> RBLiveTelemetryLeaseManager.ActiveContextProvider {
+    private func currentLeaseAckContext(for lease: RBLiveTelemetryLeaseManager.Lease) -> RBLiveTelemetryLeaseManager.ActiveContextProvider {
         lock.lock()
-        let latest = sessions.values.max(by: { $0.generation < $1.generation })
+        let latest = sessions.values.filter {
+            leaseManager.matches(lease, engine: $0.engine, titleId: $0.titleId, console: $0.console)
+        }.max(by: { $0.generation < $1.generation })
         lock.unlock()
         if let latest {
             return RBLiveTelemetryLeaseManager.ActiveContextProvider(

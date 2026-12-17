@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
@@ -40,6 +41,12 @@ static const unsigned long long kRPCS3RestoreTraceLimit = 1024 * 1024;
 static const unsigned long long kRPCS3TimelineLimit = 2 * 1024 * 1024;
 static os_unfair_lock gRPCS3CoreProfLock = OS_UNFAIR_LOCK_INIT;
 static NSDictionary<NSString*, id>* gRPCS3LatestCoreProf = nil;
+static void RPCS3ClearLatestCoreProf(void) {
+  os_unfair_lock_lock(&gRPCS3CoreProfLock);
+  gRPCS3LatestCoreProf = nil;
+  os_unfair_lock_unlock(&gRPCS3CoreProfLock);
+}
+
 static uint64_t RPCS3MonotonicUs() {
   return std::chrono::duration_cast<std::chrono::microseconds>(
       std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -610,7 +617,7 @@ static void RPCS3WriteAdmissionLines(const std::string& text) {
     snap[@"timestamp"] = @(timestamp);
     NSDictionary<NSString*, id>* frozenSnap = [snap copy];
     os_unfair_lock_lock(&gRPCS3CoreProfLock);
-    gRPCS3LatestCoreProf = frozenSnap;
+    gRPCS3LatestCoreProf = complete && _timelineTitle.length ? frozenSnap : nil;
     os_unfair_lock_unlock(&gRPCS3CoreProfLock);
   }
   [self resetTimelineAccumulators];
@@ -699,7 +706,7 @@ static void RPCS3WriteAdmissionLines(const std::string& text) {
       if (NSString* natUi = RPCS3TokenValue(line, "native_ui")) telPayload[@"native_ui"] = natUi;
       NSDictionary<NSString*, id>* coreprof = RPCS3CopyLatestCoreProfSnapshot();
       BOOL gpuTimeValid = NO;
-      if (coreprof) {
+      if (coreprof && [coreprof[@"title"] isEqualToString:telTitle]) {
         telPayload[@"coreprof"] = coreprof;
         NSDictionary* gpuTime = [coreprof[@"gpu_time"] isKindOfClass:NSDictionary.class] ? coreprof[@"gpu_time"] : nil;
         NSString* gtState = [gpuTime[@"state"] isKindOfClass:NSString.class] ? [gpuTime[@"state"] lowercaseString] : @"";
@@ -749,7 +756,12 @@ static void RPCS3WriteAdmissionLines(const std::string& text) {
     return;
   }
   if (strstr(line, "CONFIG_LAYERS ") != nullptr) {
-    _timelineTitle = RPCS3TokenValue(line, "title");
+    NSString* configTitle = RPCS3TokenValue(line, "title");
+    if (configTitle.length && ![configTitle isEqualToString:_timelineTitle]) {
+      if (_timelineRow) [self emitTimelineRowAt:timestamp complete:NO];
+      RPCS3ClearLatestCoreProf();
+    }
+    _timelineTitle = configTitle;
     _timelineConfig = RPCS3TimelineFamily(line, @[@"database", @"legacy_custom", @"sparse_overrides",
         @"inherited", @"kept", @"shader_mode", @"frame_limit", @"rsx_res", @"wcb", @"spu_block",
         @"accurate_res", @"mt_rsx", @"spu_spin", @"mlaa_bypass", @"max_spurs"]);
@@ -1003,6 +1015,22 @@ static void RPCS3WriteAdmissionLines(const std::string& text) {
 - (void)beginIncidentSession:(NSString*)message timestamp:(NSTimeInterval)timestamp {
   NSString* title = [message componentsSeparatedByString:@" "].firstObject ?: @"";
   NSString* build = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"] ?: @"unknown";
+  // This queue is also used for timeline snapshots. A second boot can occur
+  // without terminating the process, even for the same title.
+  if (_timelineRow) [self emitTimelineRowAt:timestamp complete:NO];
+  RPCS3ClearLatestCoreProf();
+  _timelineTitle = [title copy];
+  _timelineConfig = nil;
+  _hostSwap = nil;
+  _hostNeoSwap = nil;
+  [self resetTimelineAccumulators];
+#if RB_RPCS3_HAS_TELEMETRY
+  if (_liveTelemetryGeneration != 0) {
+    RBLiveTelemetryEndSession(_liveTelemetryGeneration);
+    _liveTelemetryGeneration = 0;
+    _liveTelemetryTitle = nil;
+  }
+#endif
   _incidents.begin_session(RPCS3StdString(title), RPCS3StdString(build), "", timestamp);
   _session = rpcs3_host::session_record{};
   _session.state = "running";
@@ -1102,6 +1130,7 @@ static void RPCS3WriteAdmissionLines(const std::string& text) {
         self->_session.state = "stopped";
         [self writeSessionRecordAt:timestamp force:YES];
         self->_sessionActive = NO;
+        RPCS3ClearLatestCoreProf();
 #if RB_RPCS3_HAS_TELEMETRY
         if (self->_liveTelemetryGeneration != 0) {
           RBLiveTelemetryEndSession(self->_liveTelemetryGeneration);

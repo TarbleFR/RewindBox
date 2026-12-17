@@ -197,6 +197,10 @@ static NSString *LibretroThreadPlace(mach_port_t thread) {
 @implementation LibretroResolutionPageState
 @end
 
+@interface LibretroCoreHost (LiveDebugSampling)
+- (void)rb_setLiveTelemetryActive:(BOOL)active;
+@end
+
 @interface LibretroSession () <LibretroCoreHostDelegate,
                                LibretroGameViewLayoutSource,
                                LibretroFrontendMenuHost,
@@ -851,6 +855,7 @@ static NSString *LibretroThermalLabel(NSProcessInfoThermalState state, NSString 
   // The picture comes back to the iPhone before the core is asked to stop.
   [self detachExternalDisplayFrom:_controller];
   if (_thread == nil) {
+    [self endLiveTelemetrySession];
     [self finishStop];
     return;
   }
@@ -996,17 +1001,35 @@ static NSString *LibretroThermalLabel(NSProcessInfoThermalState state, NSString 
       [self liveTelemetryJournalRelativePath],
       caps);
   atomic_store(&_liveTelemetryGeneration, gen);
-  _presenter.telemetryGeneration = gen;
-  _liveTelemetryLastTicks = mach_absolute_time();
+  _presenter.telemetryGeneration = 0;
+  _liveTelemetryLastTicks = 0;
   _liveTelemetryLastFrames = 0;
   _liveTelemetryLastBusyTicks = 0;
   _mvkPollCounter = 0;
 }
 
+- (void)endLiveTelemetrySession {
+  uint64_t gen;
+  @synchronized(self) {
+    gen = atomic_exchange(&_liveTelemetryGeneration, 0);
+    [_host rb_setLiveTelemetryActive:NO];
+    _presenter.telemetryGeneration = 0;
+    _lastMoltenVKStats = nil;
+  }
+  if (gen != 0) RBLiveTelemetryEndSession(gen);
+}
+
 - (void)sampleLiveTelemetryIfActive {
   const uint64_t gen = atomic_load(&_liveTelemetryGeneration);
   if (gen == 0 || !_loaded || _closing) return;
-  if (!RBLiveTelemetryIsCaptureActive(@"libretro")) return;
+  if (!RBLiveTelemetryIsCaptureActive(@"libretro")) {
+    if (_liveTelemetryLastTicks != 0) {
+      [_host rb_setLiveTelemetryActive:NO];
+      _presenter.telemetryGeneration = 0;
+      _liveTelemetryLastTicks = 0;
+    }
+    return;
+  }
 
   static mach_timebase_info_data_t tb;
   static dispatch_once_t tbOnce;
@@ -1017,23 +1040,37 @@ static NSString *LibretroThermalLabel(NSProcessInfoThermalState state, NSString 
   const uint64_t now = mach_absolute_time();
   const uint64_t frames = atomic_load(&_perfFrames);
   const uint64_t busy = atomic_load(&_perfBusyTicks);
-  const double sec = _liveTelemetryLastTicks > 0
-      ? ((double)(now - _liveTelemetryLastTicks) * tb.numer / tb.denom / 1e9)
-      : 1.0;
+  const uint64_t previousTicks = _liveTelemetryLastTicks;
   const uint64_t dFrames = frames >= _liveTelemetryLastFrames ? (frames - _liveTelemetryLastFrames) : frames;
   const uint64_t dBusy = busy >= _liveTelemetryLastBusyTicks ? (busy - _liveTelemetryLastBusyTicks) : busy;
   _liveTelemetryLastTicks = now;
   _liveTelemetryLastFrames = frames;
   _liveTelemetryLastBusyTicks = busy;
 
-  const double fps = sec > 0.05 ? ((double)dFrames / sec) : 0.0;
-  const double busyMs = dFrames > 0 ? ((double)dBusy * tb.numer / tb.denom / 1e6 / (double)dFrames) : 0.0;
-  NSDictionary<NSString *, id> *hostSnap = [_host snapshotTelemetryAndResetDeltas];
+  NSDictionary<NSString *, id> *hostSnap = nil;
   NSDictionary<NSString *, id> *mvkSnap = nil;
+  NSNumber *audioOccupancy = nil;
+  // The host registry contains core-owned pointers, invalid after unloadCore.
   @synchronized(self) {
+    if (gen != atomic_load(&_liveTelemetryGeneration)) return;
+    if (previousTicks == 0) {
+      // Start each observed capture at a fresh baseline, never at game launch.
+      [_host rb_setLiveTelemetryActive:YES];
+      (void)[_host snapshotTelemetryAndResetDeltas];
+      (void)RBLiveTelemetryDrainPresentationJSON(gen);
+      _lastMoltenVKStats = nil;
+      _presenter.telemetryGeneration = gen;
+      return;
+    }
+    hostSnap = [_host snapshotTelemetryAndResetDeltas];
+    if (_audio != nil) audioOccupancy = @(_audio.occupancyPercent);
     mvkSnap = _lastMoltenVKStats;
+    _lastMoltenVKStats = nil;
   }
 
+  const double sec = (double)(now - previousTicks) * tb.numer / tb.denom / 1e9;
+  const double fps = sec > 0.05 ? ((double)dFrames / sec) : 0.0;
+  const double busyMs = dFrames > 0 ? ((double)dBusy * tb.numer / tb.denom / 1e6 / (double)dFrames) : 0.0;
   NSMutableDictionary<NSString *, id> *payload = [NSMutableDictionary dictionaryWithDictionary:@{
     @"core_id": _configuration.coreId ?: @"",
     @"core_name": _host.libraryName ?: @"",
@@ -1052,9 +1089,7 @@ static NSString *LibretroThermalLabel(NSProcessInfoThermalState state, NSString 
     @"libretro_perf": hostSnap[@"perf_counters"] ?: @[],
     @"libretro_bridge": hostSnap[@"bridge"] ?: @{},
   }];
-  if (_audio != nil) {
-    payload[@"audio_occupancy_pct"] = @(_audio.occupancyPercent);
-  }
+  if (audioOccupancy != nil) payload[@"audio_occupancy_pct"] = audioOccupancy;
   NSString *metalJson = RBLiveTelemetryDrainPresentationJSON(gen);
   if (metalJson.length > 0) {
     id metalObj = [NSJSONSerialization JSONObjectWithData:[metalJson dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
@@ -1877,10 +1912,10 @@ static BOOL LibretroExtendedControllerConnected(void) {
       if (netplayActive) [_netplay postFrame];
       atomic_fetch_add(&_perfBusyTicks, mach_absolute_time() - frameStart);
       atomic_fetch_add(&_perfFrames, 1);
-      if (_vulkan != nil && (++_mvkPollCounter % 60) == 0 && RBLiveTelemetryIsCaptureActive(@"libretro")) {
+      if (_vulkan != nil && (++_mvkPollCounter % 60) == 0 && _presenter.telemetryGeneration != 0) {
         NSDictionary<NSString *, id> *mvk = [_vulkan snapshotMoltenVKPerformanceStats];
         @synchronized(self) {
-          _lastMoltenVKStats = mvk;
+          if (_presenter.telemetryGeneration != 0) _lastMoltenVKStats = mvk;
         }
       }
       if (_ppssppViewsReleased && !_ppssppMemorySettled) [self notePPSSPPMemory];
@@ -1950,9 +1985,7 @@ static BOOL LibretroExtendedControllerConnected(void) {
 /// renderer is released. Releasing the device first made the core use a
 /// destroyed VkDevice when a 3DS game was closed.
 - (void)unloadCore {
-  const uint64_t tGen = atomic_exchange(&_liveTelemetryGeneration, 0);
-  _presenter.telemetryGeneration = 0;
-  if (tGen != 0) RBLiveTelemetryEndSession(tGen);
+  [self endLiveTelemetrySession];
   [_journal note:@"teardown: started"];
   [_netplay stop];
   dispatch_block_t cancelShader = nil;

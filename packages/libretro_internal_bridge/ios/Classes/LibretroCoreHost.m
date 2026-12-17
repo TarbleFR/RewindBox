@@ -8,6 +8,7 @@
 
 #include <dlfcn.h>
 #include <mach/mach_time.h>
+#include <math.h>
 #include <os/lock.h>
 #include <stdarg.h>
 #include <stdatomic.h>
@@ -23,6 +24,24 @@ typedef struct {
   retro_perf_tick_t lastTotal;
   uint64_t lastCallCount;
 } LibretroPerfEntry;
+
+// Never keep references to a core's strings or counters beyond the lock.
+typedef struct {
+  char ident[128];
+  uint64_t totalTicks;
+  uint64_t callCnt;
+  uint64_t deltaTicks;
+  uint64_t deltaCalls;
+} LibretroPerfReading;
+
+static void CopyPerfReading(const struct retro_perf_counter *counter, LibretroPerfReading *reading) {
+  const char *ident = counter->ident != NULL ? counter->ident : "counter";
+  const size_t length = strnlen(ident, sizeof(reading->ident) - 1);
+  memcpy(reading->ident, ident, length);
+  reading->ident[length] = '\0';
+  reading->totalTicks = __atomic_load_n(&counter->total, __ATOMIC_RELAXED);
+  reading->callCnt = __atomic_load_n(&counter->call_cnt, __ATOMIC_RELAXED);
+}
 
 NSErrorDomain const LibretroHostErrorDomain = @"org.neostation.libretro.host";
 
@@ -179,6 +198,7 @@ static bool ManagedOptionsDeclared(LibretroCoreHost *host, BOOL declared) {
   NSString *_hardcoreOptionsError;
 
   // LiveDebug performance counter registry and bridge-level fallback timings.
+  _Atomic bool _liveTelemetryActive;
   os_unfair_lock _telemetryLock;
   LibretroPerfEntry _perfCounters[LIBRETRO_MAX_PERF_COUNTERS];
   NSUInteger _perfCounterCount;
@@ -468,8 +488,8 @@ static void PerfRegister(struct retro_perf_counter *counter) {
   if (host->_perfCounterCount < LIBRETRO_MAX_PERF_COUNTERS) {
     host->_perfCounters[host->_perfCounterCount++] = (LibretroPerfEntry){
         .counter = counter,
-        .lastTotal = counter->total,
-        .lastCallCount = counter->call_cnt,
+        .lastTotal = __atomic_load_n(&counter->total, __ATOMIC_RELAXED),
+        .lastCallCount = __atomic_load_n(&counter->call_cnt, __ATOMIC_RELAXED),
     };
   } else {
     host->_perfCounterRejected++;
@@ -478,28 +498,42 @@ static void PerfRegister(struct retro_perf_counter *counter) {
 }
 
 static void PerfStart(struct retro_perf_counter *counter) {
-  if (counter != NULL) counter->start = mach_absolute_time();
+  if (counter != NULL) __atomic_store_n(&counter->start, mach_absolute_time(), __ATOMIC_RELAXED);
 }
 
 static void PerfStop(struct retro_perf_counter *counter) {
   if (counter == NULL) return;
-  counter->total += mach_absolute_time() - counter->start;
-  counter->call_cnt++;
+  const retro_perf_tick_t start = __atomic_load_n(&counter->start, __ATOMIC_RELAXED);
+  const retro_perf_tick_t elapsed = mach_absolute_time() - start;
+  // Libretro owns these plain integers. Keep them live between captures, and
+  // serialize the pair with the window reader only while sampling.
+  LibretroCoreHost *host = gActiveHost;
+  const bool sampling = host != nil && atomic_load_explicit(&host->_liveTelemetryActive, memory_order_relaxed);
+  if (sampling) os_unfair_lock_lock(&host->_telemetryLock);
+  __atomic_fetch_add(&counter->total, elapsed, __ATOMIC_RELAXED);
+  __atomic_fetch_add(&counter->call_cnt, 1, __ATOMIC_RELAXED);
+  if (sampling) os_unfair_lock_unlock(&host->_telemetryLock);
 }
 
 static void PerfLog(void) {
   LibretroCoreHost *host = gActiveHost;
   if (host == nil) return;
-  NSMutableArray<NSString *> *items = [NSMutableArray array];
+  LibretroPerfReading readings[12];
+  NSUInteger count = 0;
   os_unfair_lock_lock(&host->_telemetryLock);
   for (NSUInteger i = 0; i < host->_perfCounterCount; i++) {
     struct retro_perf_counter *c = host->_perfCounters[i].counter;
     if (c == NULL || c->ident == NULL) continue;
-    double totalMs = (double)LibretroMachTicksToNs(c->total) / 1e6;
-    [items addObject:[NSString stringWithFormat:@"%s:%llu/%.2fms", c->ident, (unsigned long long)c->call_cnt, totalMs]];
-    if (items.count >= 12) break;
+    CopyPerfReading(c, &readings[count++]);
+    if (count == sizeof(readings) / sizeof(readings[0])) break;
   }
   os_unfair_lock_unlock(&host->_telemetryLock);
+  NSMutableArray<NSString *> *items = [NSMutableArray arrayWithCapacity:count];
+  for (NSUInteger i = 0; i < count; i++) {
+    const double totalMs = (double)LibretroMachTicksToNs(readings[i].totalTicks) / 1e6;
+    [items addObject:[NSString stringWithFormat:@"%s:%llu/%.2fms", readings[i].ident,
+                     (unsigned long long)readings[i].callCnt, totalMs]];
+  }
   if (items.count > 0) {
     NSString *line = [NSString stringWithFormat:@"[rb-perf] core_perf=%@", [items componentsJoinedByString:@", "]];
     [host appendLog:line];
@@ -511,16 +545,16 @@ static void PerfLog(void) {
 static void HostVideoRefresh(const void *data, unsigned width, unsigned height, size_t pitch) {
   LibretroCoreHost *host = gActiveHost;
   if (host == nil) return;
-  os_unfair_lock_lock(&host->_telemetryLock);
-  if (data == NULL) {
-    host->_videoDupFrames++;
-  } else if (data == RETRO_HW_FRAME_BUFFER_VALID) {
-    host->_videoHwFrames++;
-    host->_videoNewFrames++;
-  } else {
-    host->_videoNewFrames++;
+  if (atomic_load_explicit(&host->_liveTelemetryActive, memory_order_relaxed)) {
+    os_unfair_lock_lock(&host->_telemetryLock);
+    if (data == NULL) {
+      host->_videoDupFrames++;
+    } else {
+      if (data == RETRO_HW_FRAME_BUFFER_VALID) host->_videoHwFrames++;
+      host->_videoNewFrames++;
+    }
+    os_unfair_lock_unlock(&host->_telemetryLock);
   }
-  os_unfair_lock_unlock(&host->_telemetryLock);
   [host->_delegate coreHost:host videoFrame:data width:width height:height pitch:pitch];
 }
 
@@ -539,13 +573,18 @@ static void AppendAudio(LibretroCoreHost *host, const int16_t *data, size_t fram
   host->_audioCount += frames;
 }
 
+static inline void CountAudioBatch(LibretroCoreHost *host, size_t frames) {
+  if (!atomic_load_explicit(&host->_liveTelemetryActive, memory_order_relaxed)) return;
+  os_unfair_lock_lock(&host->_telemetryLock);
+  host->_audioProducedFrames += frames;
+  host->_audioBatches += 1;
+  os_unfair_lock_unlock(&host->_telemetryLock);
+}
+
 static void HostAudioSample(int16_t left, int16_t right) {
   LibretroCoreHost *host = gActiveHost;
   if (host == nil) return;
-  os_unfair_lock_lock(&host->_telemetryLock);
-  host->_audioProducedFrames += 1;
-  host->_audioBatches += 1;
-  os_unfair_lock_unlock(&host->_telemetryLock);
+  CountAudioBatch(host, 1);
   int16_t frame[2] = {left, right};
   AppendAudio(host, frame, 1);
 }
@@ -553,10 +592,7 @@ static void HostAudioSample(int16_t left, int16_t right) {
 static size_t HostAudioSampleBatch(const int16_t *data, size_t frames) {
   LibretroCoreHost *host = gActiveHost;
   if (host != nil) {
-    os_unfair_lock_lock(&host->_telemetryLock);
-    host->_audioProducedFrames += frames;
-    host->_audioBatches += 1;
-    os_unfair_lock_unlock(&host->_telemetryLock);
+    CountAudioBatch(host, frames);
     AppendAudio(host, data, frames);
   }
   return frames;
@@ -565,9 +601,11 @@ static size_t HostAudioSampleBatch(const int16_t *data, size_t frames) {
 static void HostInputPoll(void) {
   LibretroCoreHost *host = gActiveHost;
   if (host == nil) return;
-  os_unfair_lock_lock(&host->_telemetryLock);
-  host->_inputPollCalls++;
-  os_unfair_lock_unlock(&host->_telemetryLock);
+  if (atomic_load_explicit(&host->_liveTelemetryActive, memory_order_relaxed)) {
+    os_unfair_lock_lock(&host->_telemetryLock);
+    host->_inputPollCalls++;
+    os_unfair_lock_unlock(&host->_telemetryLock);
+  }
   host->_polledThisFrame = YES;
   [host->_delegate coreHost:host fillInput:&host->_input];
 }
@@ -1354,7 +1392,12 @@ static bool HostEnvironment(unsigned command, void *data) {
   if (_usesHardwareRendering && _hwRender.context_destroy != NULL) _hwRender.context_destroy();
 }
 
+- (void)rb_setLiveTelemetryActive:(BOOL)active {
+  atomic_store_explicit(&_liveTelemetryActive, active, memory_order_relaxed);
+}
+
 - (void)resetTelemetryCounters {
+  [self rb_setLiveTelemetryActive:NO];
   os_unfair_lock_lock(&_telemetryLock);
   memset(_perfCounters, 0, sizeof(_perfCounters));
   _perfCounterCount = 0;
@@ -1374,7 +1417,8 @@ static bool HostEnvironment(unsigned command, void *data) {
 }
 
 - (NSDictionary<NSString *, id> *)snapshotTelemetryAndResetDeltas {
-  NSMutableArray<NSDictionary<NSString *, id> *> *perfItems = [NSMutableArray array];
+  LibretroPerfReading readings[LIBRETRO_MAX_PERF_COUNTERS];
+  NSUInteger readingCount = 0;
   double samples[LIBRETRO_RUN_SAMPLE_CAP];
   NSUInteger sampleCount = 0;
 
@@ -1385,20 +1429,14 @@ static bool HostEnvironment(unsigned command, void *data) {
     LibretroPerfEntry *entry = &_perfCounters[i];
     struct retro_perf_counter *c = entry->counter;
     if (c == NULL) continue;
-    uint64_t totalTicks = c->total;
-    uint64_t callCnt = c->call_cnt;
-    uint64_t deltaTicks = totalTicks >= entry->lastTotal ? (totalTicks - entry->lastTotal) : totalTicks;
-    uint64_t deltaCalls = callCnt >= entry->lastCallCount ? (callCnt - entry->lastCallCount) : callCnt;
-    entry->lastTotal = totalTicks;
-    entry->lastCallCount = callCnt;
-    NSString *ident = c->ident != NULL ? ([NSString stringWithUTF8String:c->ident] ?: @"counter") : @"counter";
-    [perfItems addObject:@{
-      @"name": ident,
-      @"calls_delta": @(deltaCalls),
-      @"calls_total": @(callCnt),
-      @"delta_ms": @(round((double)LibretroMachTicksToNs(deltaTicks) / 1e3) / 1e3),
-      @"total_ms": @(round((double)LibretroMachTicksToNs(totalTicks) / 1e3) / 1e3),
-    }];
+    LibretroPerfReading *reading = &readings[readingCount++];
+    CopyPerfReading(c, reading);
+    reading->deltaTicks = reading->totalTicks >= entry->lastTotal
+        ? reading->totalTicks - entry->lastTotal : reading->totalTicks;
+    reading->deltaCalls = reading->callCnt >= entry->lastCallCount
+        ? reading->callCnt - entry->lastCallCount : reading->callCnt;
+    entry->lastTotal = reading->totalTicks;
+    entry->lastCallCount = reading->callCnt;
   }
 
   sampleCount = _retroRunSampleCount;
@@ -1426,6 +1464,19 @@ static bool HostEnvironment(unsigned command, void *data) {
   _audioBatches = 0;
   _inputPollCalls = 0;
   os_unfair_lock_unlock(&_telemetryLock);
+
+  NSMutableArray<NSDictionary<NSString *, id> *> *perfItems = [NSMutableArray arrayWithCapacity:readingCount];
+  for (NSUInteger i = 0; i < readingCount; i++) {
+    const LibretroPerfReading *reading = &readings[i];
+    NSString *ident = [NSString stringWithUTF8String:reading->ident] ?: @"counter";
+    [perfItems addObject:@{
+      @"name": ident,
+      @"calls_delta": @(reading->deltaCalls),
+      @"calls_total": @(reading->callCnt),
+      @"delta_ms": @(round((double)LibretroMachTicksToNs(reading->deltaTicks) / 1e3) / 1e3),
+      @"total_ms": @(round((double)LibretroMachTicksToNs(reading->totalTicks) / 1e3) / 1e3),
+    }];
+  }
 
   double p50 = 0.0, p95 = 0.0, p99 = 0.0;
   if (sampleCount > 0) {
@@ -1493,17 +1544,20 @@ static bool HostEnvironment(unsigned command, void *data) {
   _polledThisFrame = NO;
   [self enforceManagedFBNeoCheatPath];
   [self setFBNeoCheatsMasterEnabled:_fbneoExplicitCheatsEnabled];
-  const uint64_t runStart = mach_absolute_time();
+  const bool sampling = atomic_load_explicit(&_liveTelemetryActive, memory_order_relaxed);
+  const uint64_t runStart = sampling ? mach_absolute_time() : 0;
   _symbols.retro_run();
-  const double runMs = (double)LibretroMachTicksToNs(mach_absolute_time() - runStart) / 1e6;
-  os_unfair_lock_lock(&_telemetryLock);
-  _retroRunCalls++;
-  _retroRunTotalMs += runMs;
-  if (runMs > _retroRunMaxMs) _retroRunMaxMs = runMs;
-  if (_retroRunSampleCount < LIBRETRO_RUN_SAMPLE_CAP) {
-    _retroRunMsSamples[_retroRunSampleCount++] = runMs;
+  if (sampling && atomic_load_explicit(&_liveTelemetryActive, memory_order_relaxed)) {
+    const double runMs = (double)LibretroMachTicksToNs(mach_absolute_time() - runStart) / 1e6;
+    os_unfair_lock_lock(&_telemetryLock);
+    _retroRunCalls++;
+    _retroRunTotalMs += runMs;
+    if (runMs > _retroRunMaxMs) _retroRunMaxMs = runMs;
+    if (_retroRunSampleCount < LIBRETRO_RUN_SAMPLE_CAP) {
+      _retroRunMsSamples[_retroRunSampleCount++] = runMs;
+    }
+    os_unfair_lock_unlock(&_telemetryLock);
   }
-  os_unfair_lock_unlock(&_telemetryLock);
   [self setFBNeoCheatsMasterEnabled:_fbneoExplicitCheatsEnabled];
   if (_audioCount > 0) [_delegate coreHost:self audioFrames:_audioBuffer count:_audioCount];
 }

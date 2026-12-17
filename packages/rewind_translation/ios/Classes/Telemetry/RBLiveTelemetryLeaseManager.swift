@@ -10,7 +10,7 @@ import UIKit
 ///
 /// Safety properties:
 /// - Never trusts PC wall clock for expiry: TTL is anchored to iPhone monotonic time when a new
-///   lease or incremented `seq` / file fingerprint is observed.
+///   request or incremented sequence is observed. A timestamp change is not a renewal.
 /// - Supports up to 8 isolated concurrent sessions without cross-contamination.
 /// - Polling suspends cleanly in the background.
 internal final class RBLiveTelemetryLeaseManager: @unchecked Sendable {
@@ -28,6 +28,7 @@ internal final class RBLiveTelemetryLeaseManager: @unchecked Sendable {
         let fileFingerprint: String
         let observedMonoNs: UInt64
         let expiresMonoNs: UInt64
+        var console: String = ""
     }
 
     struct ActiveContextProvider: Sendable {
@@ -47,6 +48,10 @@ internal final class RBLiveTelemetryLeaseManager: @unchecked Sendable {
     private static let staleAckRetentionSeconds = 300.0
 
     private let lock = NSLock()
+    // Both the watcher and explicit pollOnce() calls may initiate a scan.
+    private let pollLock = NSLock()
+    private var atStartup: Set<String>?
+    private var lastRevision: [String: (identity: String, sequence: UInt64)] = [:]
     private let queue = DispatchQueue(label: "org.rewindbox.livedebug.lease", qos: .utility)
     private let leasesDir: URL
     private let ackDir: URL
@@ -55,8 +60,9 @@ internal final class RBLiveTelemetryLeaseManager: @unchecked Sendable {
     private var timer: DispatchSourceTimer?
     private var dirSource: DispatchSourceFileSystemObject?
     private var foreground = true
+    private var needsForegroundRefresh = false
     private var started = false
-    private var contextCallback: (@Sendable () -> ActiveContextProvider)?
+    private var contextCallback: (@Sendable (Lease) -> ActiveContextProvider)?
     private var onStateChangeCallback: (@Sendable () -> Void)?
     private var observerTokens: [NSObjectProtocol] = []
 
@@ -76,6 +82,13 @@ internal final class RBLiveTelemetryLeaseManager: @unchecked Sendable {
         contextProvider: @escaping @Sendable () -> ActiveContextProvider,
         onStateChange: @escaping @Sendable () -> Void
     ) {
+        start(scopedContextProvider: { _ in contextProvider() }, onStateChange: onStateChange)
+    }
+
+    func start(
+        scopedContextProvider contextProvider: @escaping @Sendable (Lease) -> ActiveContextProvider,
+        onStateChange: @escaping @Sendable () -> Void
+    ) {
         lock.lock()
         if started {
             contextCallback = contextProvider
@@ -90,6 +103,12 @@ internal final class RBLiveTelemetryLeaseManager: @unchecked Sendable {
 
         try? FileManager.default.createDirectory(at: leasesDir, withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(at: ackDir, withIntermediateDirectories: true)
+        // A pre-existing file might be days old. Wait for the next renewal
+        // instead of granting a new TTL after every app restart.
+        pollLock.lock()
+        atStartup = (try? FileManager.default.contentsOfDirectory(atPath: leasesDir.path)).map { Set($0) }
+        lastRevision.removeAll()
+        pollLock.unlock()
 
         #if os(iOS)
         let center = NotificationCenter.default
@@ -115,6 +134,7 @@ internal final class RBLiveTelemetryLeaseManager: @unchecked Sendable {
         let tokens = observerTokens
         observerTokens.removeAll()
         started = false
+        leases.removeAll()
         let t = timer
         let d = dirSource
         timer = nil
@@ -127,6 +147,7 @@ internal final class RBLiveTelemetryLeaseManager: @unchecked Sendable {
 
     private func setForeground(_ isForeground: Bool) {
         lock.lock()
+        if !isForeground { needsForegroundRefresh = true }
         foreground = isForeground
         lock.unlock()
         if isForeground {
@@ -136,8 +157,14 @@ internal final class RBLiveTelemetryLeaseManager: @unchecked Sendable {
             }
         } else {
             queue.async { [weak self] in
-                self?.timer?.cancel()
-                self?.timer = nil
+                guard let self else { return }
+                self.timer?.cancel()
+                self.timer = nil
+                self.lock.lock()
+                let onChange = self.onStateChangeCallback
+                self.lock.unlock()
+                // Discard the partial presentation window before suspension.
+                onChange?()
             }
         }
     }
@@ -170,8 +197,10 @@ internal final class RBLiveTelemetryLeaseManager: @unchecked Sendable {
 
     /// Evaluates active leases synchronously (useful in unit tests and immediate triggers).
     func pollOnce() {
+        pollLock.lock()
+        defer { pollLock.unlock() }
         lock.lock()
-        let isForeground = foreground
+        let isForeground = started && foreground
         let ctxProvider = contextCallback
         let onChange = onStateChangeCallback
         lock.unlock()
@@ -186,7 +215,11 @@ internal final class RBLiveTelemetryLeaseManager: @unchecked Sendable {
             try? fm.createDirectory(at: ackDir, withIntermediateDirectories: true)
         }
 
-        let files = (try? fm.contentsOfDirectory(at: leasesDir, includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey], options: [.skipsHiddenFiles])) ?? []
+        guard let files = try? fm.contentsOfDirectory(at: leasesDir, includingPropertiesForKeys: [.fileSizeKey], options: [.skipsHiddenFiles]) else { return }
+        let names = Set(files.map { $0.lastPathComponent })
+        if atStartup == nil { atStartup = names }
+        atStartup?.formIntersection(names)
+        lastRevision = lastRevision.filter { names.contains($0.key + ".json") }
 
         var seenIds = Set<String>()
         var updatedLeases: [String: Lease] = [:]
@@ -199,9 +232,7 @@ internal final class RBLiveTelemetryLeaseManager: @unchecked Sendable {
         for url in files.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
             let name = url.lastPathComponent
             guard name.hasSuffix(".json"), !name.hasSuffix(".tmp") else { continue }
-            if updatedLeases.count >= Self.maxLeases { break }
-
-            let attrs = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+            let attrs = try? url.resourceValues(forKeys: [.fileSizeKey])
             if let size = attrs?.fileSize, size <= 0 || size > Self.maxLeaseFileBytes { continue }
             guard let data = try? Data(contentsOf: url), data.count <= Self.maxLeaseFileBytes else { continue }
             guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
@@ -209,23 +240,47 @@ internal final class RBLiveTelemetryLeaseManager: @unchecked Sendable {
 
             let fallbackId = String(name.dropLast(5))
             let captureId = sanitizedId(json["capture_id"] as? String ?? fallbackId)
-            guard !captureId.isEmpty else { continue }
+            guard !captureId.isEmpty, captureId == fallbackId else { continue }
             let requestId = sanitizedId(json["request_id"] as? String ?? "")
             let segment = (json["segment"] as? NSNumber)?.intValue ?? 0
             let broker = (json["broker"] as? String) ?? "unknown"
-            let engine = (json["engine"] as? String) ?? "RewindBox"
+            guard let engine = json["engine"] as? String, !engine.isEmpty else { continue }
             let titleId = (json["title_id"] as? String) ?? ""
+            let console = normalizedConsole(json["console"] as? String ?? "")
             let diagLevel = normalizedLevel(json["diagnostic_level"] as? String)
-            let seq = (json["seq"] as? NSNumber)?.uint64Value ?? 0
+            guard let seq = json["seq"] as? UInt64, seq > 0 else { continue }
             let rawTtl = (json["ttl_seconds"] as? NSNumber)?.doubleValue ?? Self.defaultTtlSeconds
             let ttl = min(Self.maxTtlSeconds, max(Self.minTtlSeconds, rawTtl))
             let state = ((json["state"] as? String) ?? "active").lowercased()
-            let mtimeMs = Int64(((attrs?.contentModificationDate?.timeIntervalSince1970) ?? 0) * 1000)
-            let fingerprint = "\(captureId):\(requestId):\(segment):\(seq):\(diagLevel):\(state):\(data.count):\(mtimeMs)"
+            guard state == "active" || state == "stopped" || state == "expired" else { continue }
+            let fingerprint = "\(captureId):\(requestId):\(segment):\(broker)"
+            let prior = previousLeases[captureId]
+            let revision = lastRevision[captureId]
+            let sameRequest = revision?.identity == fingerprint
+            let existingFile = atStartup?.remove(name) != nil
+            if sameRequest && seq <= (revision?.sequence ?? 0) {
+                // A stale or unchanged file must not revive an expired lease,
+                // change its scope, or extend an existing deadline.
+                guard let prior else { continue }
+                seenIds.insert(captureId)
+                if nowMono < prior.expiresMonoNs {
+                    updatedLeases[captureId] = prior
+                } else {
+                    stoppedIds[captureId] = prior
+                }
+                continue
+            }
 
+            if state == "active", !existingFile, prior == nil,
+               updatedLeases.count + previousLeases.keys.filter({ !seenIds.contains($0) }).count >= Self.maxLeases {
+                // An over-capacity request needs a fresh renewal before admission.
+                lastRevision[captureId] = (fingerprint, seq)
+                continue
+            }
             seenIds.insert(captureId)
+            lastRevision[captureId] = (fingerprint, seq)
 
-            if state == "stopped" || state == "expired" {
+            if state == "stopped" || state == "expired" || existingFile {
                 let lease = Lease(
                     captureId: captureId,
                     requestId: requestId,
@@ -236,7 +291,7 @@ internal final class RBLiveTelemetryLeaseManager: @unchecked Sendable {
                     diagnosticLevel: diagLevel,
                     seq: seq,
                     ttlSeconds: ttl,
-                    state: "stopped",
+                    state: state == "stopped" ? "stopped" : "expired",
                     fileFingerprint: fingerprint,
                     observedMonoNs: nowMono,
                     expiresMonoNs: nowMono
@@ -245,19 +300,6 @@ internal final class RBLiveTelemetryLeaseManager: @unchecked Sendable {
                 continue
             }
 
-            let prior = previousLeases[captureId]
-            let renewed = prior == nil
-                || prior?.fileFingerprint != fingerprint
-                || seq > (prior?.seq ?? 0)
-                || prior?.requestId != requestId
-                || prior?.segment != segment
-
-            let obsMono = renewed ? nowMono : (prior?.observedMonoNs ?? nowMono)
-            let expMono = renewed
-                ? nowMono &+ UInt64(ttl * 1_000_000_000.0)
-                : (prior?.expiresMonoNs ?? (nowMono &+ UInt64(ttl * 1_000_000_000.0)))
-
-            let expired = nowMono >= expMono
             let lease = Lease(
                 captureId: captureId,
                 requestId: requestId,
@@ -268,20 +310,27 @@ internal final class RBLiveTelemetryLeaseManager: @unchecked Sendable {
                 diagnosticLevel: diagLevel,
                 seq: seq,
                 ttlSeconds: ttl,
-                state: expired ? "expired" : "active",
+                state: "active",
                 fileFingerprint: fingerprint,
-                observedMonoNs: obsMono,
-                expiresMonoNs: expMono
+                observedMonoNs: nowMono,
+                expiresMonoNs: nowMono &+ UInt64(ttl * 1_000_000_000.0),
+                console: console
             )
-            if expired {
-                stoppedIds[captureId] = lease
-            } else {
-                updatedLeases[captureId] = lease
-            }
+            updatedLeases[captureId] = lease
         }
 
         // Handle disappeared lease files as cleanly stopped.
         for (cid, old) in previousLeases where !seenIds.contains(cid) {
+            if names.contains(cid + ".json") {
+                // An AFC write can leave a zero-length or partial file during a
+                // scan. Preserve only the prior scope and its original deadline.
+                if nowMono < old.expiresMonoNs {
+                    updatedLeases[cid] = old
+                } else {
+                    stoppedIds[cid] = old
+                }
+                continue
+            }
             stoppedIds[cid] = Lease(
                 captureId: cid,
                 requestId: old.requestId,
@@ -300,11 +349,14 @@ internal final class RBLiveTelemetryLeaseManager: @unchecked Sendable {
         }
 
         lock.lock()
-        let changed = Set(previousLeases.keys) != Set(updatedLeases.keys)
+        guard started && foreground else { lock.unlock(); return }
+        let changed = needsForegroundRefresh || Set(previousLeases.keys) != Set(updatedLeases.keys)
             || previousLeases.contains { k, v in
                 guard let nv = updatedLeases[k] else { return true }
-                return nv.diagnosticLevel != v.diagnosticLevel || nv.engine != v.engine || nv.requestId != v.requestId
+                return nv.diagnosticLevel != v.diagnosticLevel || nv.engine != v.engine ||
+                    nv.fileFingerprint != v.fileFingerprint || nv.titleId != v.titleId || nv.console != v.console
             }
+        needsForegroundRefresh = false
         leases = updatedLeases
         for (cid, _) in stoppedIds {
             if expiredAckTimestamps[cid] == nil {
@@ -316,20 +368,14 @@ internal final class RBLiveTelemetryLeaseManager: @unchecked Sendable {
         }
         lock.unlock()
 
-        let ctx = ctxProvider?() ?? ActiveContextProvider(
-            activeEngine: "RewindBox",
-            activeBackend: "ui",
-            activeTitleId: "",
-            generation: 0,
-            capabilities: [],
-            droppedEvents: 0
-        )
-
-        for (_, lease) in updatedLeases {
-            writeAck(for: lease, status: "active", nowMono: nowMono, ctx: ctx)
-        }
-        for (_, lease) in stoppedIds {
-            writeAck(for: lease, status: lease.state, nowMono: nowMono, ctx: ctx)
+        if let ctxProvider {
+            for lease in updatedLeases.values {
+                writeAck(for: lease, status: "active", nowMono: nowMono, ctx: ctxProvider(lease))
+            }
+            for lease in stoppedIds.values {
+                let status = lease.state == "active" ? "expired" : lease.state
+                writeAck(for: lease, status: status, nowMono: nowMono, ctx: ctxProvider(lease))
+            }
         }
         pruneOldAcks(nowMono: nowMono)
 
@@ -342,21 +388,13 @@ internal final class RBLiveTelemetryLeaseManager: @unchecked Sendable {
         queue.async { [weak self] in
             guard let self else { return }
             self.lock.lock()
-            let current = self.leases
+            let current = self.foreground ? self.leases : [:]
             let ctxProvider = self.contextCallback
             self.lock.unlock()
-            if current.isEmpty { return }
+            guard !current.isEmpty, let ctxProvider else { return }
             let nowMono = RBLiveTelemetryClock.continuousNs()
-            let ctx = ctxProvider?() ?? ActiveContextProvider(
-                activeEngine: "RewindBox",
-                activeBackend: "ui",
-                activeTitleId: "",
-                generation: 0,
-                capabilities: [],
-                droppedEvents: 0
-            )
-            for (_, lease) in current {
-                self.writeAck(for: lease, status: "active", nowMono: nowMono, ctx: ctx)
+            for (_, lease) in current where lease.expiresMonoNs > nowMono {
+                self.writeAck(for: lease, status: "active", nowMono: nowMono, ctx: ctxProvider(lease))
             }
         }
     }
@@ -366,37 +404,33 @@ internal final class RBLiveTelemetryLeaseManager: @unchecked Sendable {
     }
 
     /// Returns 0 (inactive), 1 (standard), 2 (detailed), or 3 (advanced).
-    func diagnosticLevelInt(forEngine engine: String) -> Int {
-        let nowMono = RBLiveTelemetryClock.continuousNs()
-        lock.lock()
-        let snapshot = leases.values.filter { $0.state == "active" && nowMono < $0.expiresMonoNs }
-        lock.unlock()
-        if snapshot.isEmpty { return 0 }
-
-        var maxLevel = 0
-        for lease in snapshot where matchesEngine(leaseEngine: lease.engine, queryEngine: engine) {
-            maxLevel = max(maxLevel, levelInt(lease.diagnosticLevel))
-        }
-        return maxLevel
+    func diagnosticLevelInt(forEngine engine: String, titleId: String? = nil, console: String? = nil) -> Int {
+        activeLeases(forEngine: engine, titleId: titleId, console: console)
+            .reduce(0) { max($0, levelInt($1.diagnosticLevel)) }
     }
 
-    func activeLeases(forEngine engine: String) -> [Lease] {
+    func activeLeases(forEngine engine: String, titleId: String? = nil, console: String? = nil) -> [Lease] {
         let nowMono = RBLiveTelemetryClock.continuousNs()
         lock.lock()
-        let snapshot = leases.values.filter {
-            $0.state == "active" && nowMono < $0.expiresMonoNs && matchesEngine(leaseEngine: $0.engine, queryEngine: engine)
-        }
+        let snapshot = foreground ? leases : [:]
         lock.unlock()
-        return Array(snapshot)
+        return snapshot.values.filter {
+            $0.state == "active" && nowMono < $0.expiresMonoNs &&
+                matches($0, engine: engine, titleId: titleId, console: console)
+        }
     }
 
-    func primaryActiveLease(forEngine engine: String) -> Lease? {
-        activeLeases(forEngine: engine).sorted {
-            if $0.observedMonoNs != $1.observedMonoNs {
-                return $0.observedMonoNs > $1.observedMonoNs
-            }
-            return $0.captureId < $1.captureId
-        }.first
+    func primaryActiveLease(forEngine engine: String, titleId: String? = nil, console: String? = nil) -> Lease? {
+        // A periodic renewal must not steal a matching request from another session.
+        func priority(_ lease: Lease) -> Int {
+            let key = normalizedEngineKey(lease.engine)
+            if key == "all" || key == "rewindbox" { return 0 }
+            return 1 + (lease.titleId.isEmpty ? 0 : 2) + (engine == "libretro" && !lease.console.isEmpty ? 1 : 0)
+        }
+        return activeLeases(forEngine: engine, titleId: titleId, console: console).min {
+            let a = priority($0), b = priority($1)
+            return a == b ? $0.captureId < $1.captureId : a > b
+        }
     }
 
     private func writeAck(for lease: Lease, status: String, nowMono: UInt64, ctx: ActiveContextProvider) {
@@ -412,6 +446,7 @@ internal final class RBLiveTelemetryLeaseManager: @unchecked Sendable {
             "request_id": lease.requestId,
             "segment": lease.segment,
             "seq": lease.seq,
+            "broker": lease.broker,
             "status": status,
             "diagnostic_level": lease.diagnosticLevel,
             "pid": RBLiveTelemetryClock.pid,
@@ -454,13 +489,39 @@ internal final class RBLiveTelemetryLeaseManager: @unchecked Sendable {
         }
     }
 
-    private func matchesEngine(leaseEngine: String, queryEngine: String) -> Bool {
-        let a = normalizedEngineKey(leaseEngine)
-        let b = normalizedEngineKey(queryEngine)
-        if a == "all" || a == "rewindbox" || b == "all" || b == "rewindbox" {
-            return true
+    func matches(_ lease: Lease, engine: String, titleId: String?, console: String?) -> Bool {
+        let a = normalizedEngineKey(lease.engine)
+        let b = normalizedEngineKey(engine)
+        if b == "all" || b == "rewindbox" { return true } // App health aggregates all requests.
+        if let titleId, !lease.titleId.isEmpty,
+           titleId.caseInsensitiveCompare(lease.titleId) != .orderedSame { return false }
+        if a == "all" || a == "rewindbox" { return true }
+        if b == "libretro", let console {
+            let wanted: String
+            if !lease.console.isEmpty {
+                wanted = lease.console
+            } else {
+                switch lease.engine.lowercased() {
+                case "ppsspp": wanted = "psp"
+                case "desmume": wanted = "nds"
+                default: wanted = ""
+                }
+            }
+            // A native Azahar/Beetle request can also name its Libretro alternative.
+            if !wanted.isEmpty {
+                return (a == "libretro" || (a == "azahar" && wanted == "3ds") ||
+                        (a == "beetle_metal" && wanted == "ps1")) && wanted == normalizedConsole(console)
+            }
         }
         return a == b
+    }
+
+    private func normalizedConsole(_ name: String) -> String {
+        switch name.lowercased() {
+        case "nintendo3ds", "n3ds": return "3ds"
+        case "nintendods", "ds": return "nds"
+        default: return name.lowercased()
+        }
     }
 
     private func normalizedEngineKey(_ raw: String) -> String {
