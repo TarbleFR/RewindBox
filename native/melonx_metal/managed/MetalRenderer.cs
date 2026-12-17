@@ -83,13 +83,12 @@ internal sealed class MetalRenderer : IRenderer
 
     public void BackgroundContextAction(Action action, bool alwaysBackground = false)
     {
-        if (action == null) return;
-        if (alwaysBackground && Volatile.Read(ref _disposed) == 0)
-        {
-            _compileScheduler.Enqueue(action, demand: false);
-            return;
-        }
-        action();
+        // Ryujinx's MemoryTracking / VirtualMemoryEvent calls BackgroundContextAction(..., alwaysBackground: true)
+        // expecting synchronous completion before unprotecting guest memory pages (matching VulkanRenderer).
+        // Deferring fire-and-forget onto _compileScheduler lets the guest read stale GPU buffers and lets
+        // late background readbacks overwrite reallocated guest RAM (shader code / command buffers).
+        _ = alwaysBackground;
+        action?.Invoke();
     }
 
     public BufferHandle CreateBuffer(int size, BufferAccess access = BufferAccess.Default)
