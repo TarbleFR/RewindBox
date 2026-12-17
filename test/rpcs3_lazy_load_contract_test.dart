@@ -85,11 +85,11 @@ void main() {
       ).readAsStringSync();
       expect(
         library,
-        contains(
-          "Platform.isIOS && widget.system.folderName.toLowerCase() == 'ps3'",
-        ),
+        contains("Platform.isIOS && _canonicalSystemKey == 'ps3'"),
       );
-      expect(library, contains('if (!isRpcs3Library)'));
+      expect(library, isNot(contains('AppLocale.recursiveScan')));
+      expect(library, isNot(contains('SystemRepository.setRecursiveScan')));
+      expect(library, isNot(contains('AppLocale.checkRomFiles')));
     });
 
     test('distributed signing sidecar declares RPCS3 runtime entitlements', () {
