@@ -648,6 +648,9 @@ internal static unsafe class MetalRhiNative
     [DllImport(LibraryName, EntryPoint = "rbx_metal_buffer_read", CallingConvention = CallingConvention.Cdecl)]
     internal static extern int BufferRead(ulong device, ulong buffer, ulong offset, nint dst, ulong size);
 
+    [DllImport(LibraryName, EntryPoint = "rbx_metal_buffer_ensure_idle", CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int BufferEnsureIdle(ulong device, ulong buffer, out byte outWaited);
+
     [DllImport(LibraryName, EntryPoint = "rbx_metal_buffer_copy", CallingConvention = CallingConvention.Cdecl)]
     internal static extern int BufferCopy(ulong device, ulong src, ulong srcOffset, ulong dst, ulong dstOffset, ulong size);
 

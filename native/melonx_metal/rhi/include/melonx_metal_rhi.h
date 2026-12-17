@@ -632,6 +632,11 @@ rbx_metal_status_t rbx_metal_buffer_read(
     void *dst,
     uint64_t size);
 
+rbx_metal_status_t rbx_metal_buffer_ensure_idle(
+    rbx_metal_device_t device,
+    rbx_metal_buffer_t buffer,
+    uint8_t *out_waited);
+
 rbx_metal_status_t rbx_metal_buffer_copy(
     rbx_metal_device_t device,
     rbx_metal_buffer_t src,

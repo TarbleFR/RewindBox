@@ -856,6 +856,7 @@ rbx_metal_status_t rbx_metal_device_create(
                     lockedCtx->pendingPreloadCmd = nil;
                     pendingPreload = lockedCtx->lastPreloadCmd;
                     lockedCtx->lastPreloadCmd = nil;
+                    lockedCtx->lastPreloadCmdTag = 0ull;
                     if (lockedCtx->activeCmd) {
                         rbx_metal::EndActiveEncodersLocked(lockedCtx.get());
                         lockedCtx->activeCmd = nil;
@@ -1041,6 +1042,7 @@ void rbx_metal_device_destroy(rbx_metal_device_t device) {
                 pendingPreloadCmd = ctx->lastPreloadCmd;
             }
             ctx->lastPreloadCmd = nil;
+            ctx->lastPreloadCmdTag = 0ull;
             if (backgrounded) {
                 rbx_metal::EndActiveEncodersLocked(ctx);
                 ctx->activeCmd = nil;

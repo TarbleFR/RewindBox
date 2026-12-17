@@ -153,12 +153,15 @@ internal sealed class MetalRenderer : IRenderer
         {
             return false;
         }
-        if (_pipeline.IsBufferUsedInActiveCmd(buf.NativeHandle))
+        // Thread-safe O(1) GPU-idle query: returns waited=0 without flushing or mutating render-thread
+        // pipeline state when no active/in-flight Metal command buffer references this unified buffer.
+        int status = MetalRhiNative.BufferEnsureIdle(_device, buf.NativeHandle, out byte waited);
+        if (status != (int)RbxMetalStatus.Ok || waited == 0)
         {
-            _pipeline.EndActiveRenderPass();
+            return false;
         }
-        MetalRhiNative.CmdFlush(_device, waitCompleted: 1);
-        _pipeline.NotifyCommandBufferCommitted();
+        _pipeline.MarkExternalUpload();
+        _pipeline.InvalidateComputeStageCache();
         return true;
     }
 
@@ -269,16 +272,26 @@ internal sealed class MetalRenderer : IRenderer
         Span<byte> dst = new Span<byte>((void*)raw, size);
         if (!buf.TryRead((ulong)offset, dst))
         {
-            if (flushActive || !syncFlush)
+            if (flushActive)
             {
                 _pipeline.NotifyCommandBufferCommitted();
+            }
+            else if (!syncFlush)
+            {
+                _pipeline.MarkExternalUpload();
+                _pipeline.InvalidateComputeStageCache();
             }
             Marshal.FreeHGlobal(raw);
             return default;
         }
-        if (flushActive || !syncFlush)
+        if (flushActive)
         {
             _pipeline.NotifyCommandBufferCommitted();
+        }
+        else if (!syncFlush)
+        {
+            _pipeline.MarkExternalUpload();
+            _pipeline.InvalidateComputeStageCache();
         }
         return new PinnedSpan<byte>((void*)raw, size, () => Marshal.FreeHGlobal(raw));
     }

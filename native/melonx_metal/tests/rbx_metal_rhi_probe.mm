@@ -4450,12 +4450,59 @@ int main() {
         rbx_metal_shader_destroy(dev, vsRo);
     }
 
+    // 36. Thread-safe guest readbacks, O(1) ensure_idle, and ERR_PIPELINE draw recovery
+    {
+        rbx_metal_buffer_t privBuf = 0;
+        CHECK(rbx_metal_buffer_create(dev, 256u, RBX_METAL_STORAGE_PRIVATE, RBX_METAL_BUF_STORAGE, 0u, &privBuf) == RBX_METAL_OK,
+              "36 private buffer create failed");
+        CHECK(rbx_metal_buffer_fill(dev, privBuf, 0u, 256u, 0x5A5A5A5Au) == RBX_METAL_OK, "36 private buffer fill failed");
+        CHECK(rbx_metal_cmd_flush(dev, 1u) == RBX_METAL_OK, "36 flush after fill failed");
+
+        // 36a: Ensure idle on already-idle unifiedBuf must return waited=0 without flushing
+        uint8_t waitedIdle = 9u;
+        CHECK(rbx_metal_buffer_ensure_idle(dev, unifiedBuf, &waitedIdle) == RBX_METAL_OK && waitedIdle == 0u,
+              "36a idle unified buffer must report waited=0");
+
+        // 36b: Draw outside render pass must return RBX_METAL_ERR_PIPELINE without incrementing dropDraw
+        CHECK(rbx_metal_cmd_draw(dev, RBX_METAL_PRIM_TRIANGLE, 0, 3, 1, 0) == RBX_METAL_ERR_PIPELINE,
+              "36b draw outside render pass must return RBX_METAL_ERR_PIPELINE");
+
+        // 36c: Reading untouched Private buffer while an unrelated render pass is open must keep render pass open
+        CHECK(rbx_metal_cmd_begin_render_pass(dev, &passDesc) == RBX_METAL_OK, "36c begin pass failed");
+        CHECK(rbx_metal_cmd_set_render_pipeline(dev, renderPso) == RBX_METAL_OK, "36c set pso failed");
+        CHECK(rbx_metal_cmd_set_viewports(dev, &vp, 1) == RBX_METAL_OK, "36c set vp failed");
+        CHECK(rbx_metal_cmd_set_scissors(dev, &sc, 1) == RBX_METAL_OK, "36c set sc failed");
+
+        uint8_t privRead[16]{};
+        CHECK(rbx_metal_buffer_read(dev, privBuf, 0u, privRead, sizeof(privRead)) == RBX_METAL_OK,
+              "36c private buffer read mid-render-pass failed");
+        for (size_t i = 0; i < sizeof(privRead); ++i) {
+            CHECK(privRead[i] == 0x5Au, "36c private buffer readback byte mismatch");
+        }
+        // Render pass must still be open so draw succeeds immediately without ErrPipeline
+        CHECK(rbx_metal_cmd_draw(dev, RBX_METAL_PRIM_TRIANGLE, 0, 3, 1, 0) == RBX_METAL_OK,
+              "36c render pass was closed by unrelated Private buffer read");
+        CHECK(rbx_metal_cmd_end_render_pass(dev) == RBX_METAL_OK, "36c end pass failed");
+
+        // 36d: Ensure idle on a buffer touched in activeCmd must flush and return waited=1
+        CHECK(rbx_metal_buffer_fill(dev, unifiedBuf, 0u, 64u, 0x33333333u) == RBX_METAL_OK, "36d fill unified failed");
+        uint8_t waitedActive = 0u;
+        CHECK(rbx_metal_buffer_ensure_idle(dev, unifiedBuf, &waitedActive) == RBX_METAL_OK && waitedActive == 1u,
+              "36d active unified buffer must wait and report waited=1");
+        uint8_t waitedAfter = 9u;
+        CHECK(rbx_metal_buffer_ensure_idle(dev, unifiedBuf, &waitedAfter) == RBX_METAL_OK && waitedAfter == 0u,
+              "36d post-wait unified buffer must report waited=0");
+
+        rbx_metal_buffer_destroy(dev, privBuf);
+    }
+
     char summary[512]{};
     CHECK(rbx_metal_format_memory_summary(dev, summary, sizeof(summary)) > 0, "format_memory_summary failed");
     CHECK(std::strstr(summary, "metal4=") != nullptr &&
           std::strstr(summary, "hz=") != nullptr &&
-          std::strstr(summary, "archiveMiss=") != nullptr,
-          "34 summary missing metal4/hz/archiveMiss fields");
+          std::strstr(summary, "archiveMiss=") != nullptr &&
+          std::strstr(summary, "dropDraw=0") != nullptr,
+          "34/36 summary missing metal4/hz/archiveMiss/dropDraw=0 fields");
     std::printf("[rbx_metal_rhi_probe] PASS (%s): %s\n", caps.device_name, summary);
 
     rbx_metal_shader_destroy(dev, dupFs);

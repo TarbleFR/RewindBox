@@ -557,9 +557,11 @@ rbx_metal_status_t rbx_metal_present(
                 ctx->activeCmd = nil;
                 ctx->activeCmdTextures.clear();
                 ctx->lastPreloadCmd = nil;
+                ctx->lastPreloadCmdTag = 0ull;
             } else if (ctx->queue) {
                 cmd = [ctx->queue commandBuffer];
                 ctx->lastPreloadCmd = nil;
+                ctx->lastPreloadCmdTag = 0ull;
             }
             if (!cmd) {
                 releaseSemIfHeld();

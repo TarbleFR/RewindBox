@@ -1420,13 +1420,24 @@ rbx_metal_status_t rbx_metal_buffer_read(
 
     @autoreleasepool {
         std::unique_lock<std::mutex> lock(ctx->mutex);
-        rbx_metal::FlushDirtyFallbackTextureBuffersLocked(ctx);
         auto it = ctx->buffers.find(buffer);
+        if (it == ctx->buffers.end() || offset > it->second.sizeBytes || size > it->second.sizeBytes - offset) {
+            return RBX_METAL_ERR_INVALID_ARG;
+        }
+        rbx_metal::FlushDirtyFallbackForBufferLocked(ctx, buffer);
+        it = ctx->buffers.find(buffer);
         if (it == ctx->buffers.end() || offset > it->second.sizeBytes || size > it->second.sizeBytes - offset) {
             return RBX_METAL_ERR_INVALID_ARG;
         }
         if (ctx->pendingPreloadCmd && it->second.lastPreloadTag == ctx->pendingPreloadTag) {
             rbx_metal::FlushPendingPreloadLocked(ctx, false);
+        }
+        if (ctx->lastPreloadCmd && ctx->lastPreloadCmd.status >= MTLCommandBufferStatusCompleted) {
+            if (ctx->lastPreloadCmdTag > ctx->completedPreloadTag) {
+                ctx->completedPreloadTag = ctx->lastPreloadCmdTag;
+            }
+            ctx->lastPreloadCmd = nil;
+            ctx->lastPreloadCmdTag = 0ull;
         }
         if (it->second.hostPtr) {
             if (ctx->activeCmd && it->second.lastActiveCmdTag == ctx->activeCmdTag) {
@@ -1438,16 +1449,20 @@ rbx_metal_status_t rbx_metal_buffer_read(
                     if (wst != RBX_METAL_OK) return wst;
                 }
                 it = ctx->buffers.find(buffer);
-                if (it == ctx->buffers.end() || !it->second.hostPtr) {
+                if (it == ctx->buffers.end() || !it->second.hostPtr ||
+                    offset > it->second.sizeBytes || size > it->second.sizeBytes - offset) {
                     return RBX_METAL_ERR_INVALID_ARG;
                 }
             } else {
-                if (ctx->lastPreloadCmd) {
+                if (ctx->lastPreloadCmd &&
+                    it->second.lastPreloadTag != 0ull &&
+                    it->second.lastPreloadTag > ctx->completedPreloadTag) {
                     id<MTLCommandBuffer> preCmd = ctx->lastPreloadCmd;
                     rbx_metal_status_t pst = rbx_metal::WaitCommandBufferUnlocked(lock, ctx, preCmd, "bufferReadPreload");
                     if (pst != RBX_METAL_OK) return pst;
                     it = ctx->buffers.find(buffer);
-                    if (it == ctx->buffers.end() || !it->second.hostPtr) {
+                    if (it == ctx->buffers.end() || !it->second.hostPtr ||
+                        offset > it->second.sizeBytes || size > it->second.sizeBytes - offset) {
                         return RBX_METAL_ERR_INVALID_ARG;
                     }
                 }
@@ -1459,7 +1474,8 @@ rbx_metal_status_t rbx_metal_buffer_read(
                     rbx_metal_status_t wst = rbx_metal::WaitCommandBufferUnlocked(lock, ctx, waitCmd, "bufferReadWait");
                     if (wst != RBX_METAL_OK) return wst;
                     it = ctx->buffers.find(buffer);
-                    if (it == ctx->buffers.end() || !it->second.hostPtr) {
+                    if (it == ctx->buffers.end() || !it->second.hostPtr ||
+                        offset > it->second.sizeBytes || size > it->second.sizeBytes - offset) {
                         return RBX_METAL_ERR_INVALID_ARG;
                     }
                 }
@@ -1467,44 +1483,126 @@ rbx_metal_status_t rbx_metal_buffer_read(
             std::memcpy(dst, static_cast<const uint8_t *>(it->second.hostPtr) + offset, static_cast<size_t>(size));
             return RBX_METAL_OK;
         }
-        // Flush and wait on any open OR async in-flight GPU work before staging Private buffer contents.
-        if (ctx->activeCmd || ctx->lastSubmittedCmd || ctx->lastPreloadCmd) {
-            rbx_metal_status_t fst = rbx_metal::CommitActiveCommandBufferLocked(ctx, false);
-            if (fst != RBX_METAL_OK) return fst;
-            if (ctx->lastPreloadCmd) {
-                rbx_metal_status_t pst = rbx_metal::WaitCommandBufferUnlocked(lock, ctx, ctx->lastPreloadCmd, "bufferReadPreload");
-                if (pst != RBX_METAL_OK) return pst;
-            }
-            if (ctx->lastSubmittedCmd) {
-                rbx_metal_status_t wst = rbx_metal::WaitCommandBufferUnlocked(lock, ctx, ctx->lastSubmittedCmd, "bufferReadActive");
-                if (wst != RBX_METAL_OK) return wst;
-            }
-            it = ctx->buffers.find(buffer);
-            if (it == ctx->buffers.end() || !it->second.buffer) {
-                return RBX_METAL_ERR_INVALID_ARG;
-            }
+        bool backgrounded = ctx->asyncState && ctx->asyncState->backgrounded.load(std::memory_order_acquire);
+        if (backgrounded) {
+            return RBX_METAL_ERR_LAYER;
         }
         if (size > static_cast<uint64_t>([ctx->device maxBufferLength])) {
             return RBX_METAL_ERR_OOM;
         }
-
+        // Only commit activeCmd if this Private buffer was touched in the open command buffer;
+        // otherwise keep activeCmd / renderEnc intact and stage via a dedicated command buffer
+        // ordered serially after any previously committed queue work.
+        bool usedInActive = (ctx->activeCmd != nil && it->second.lastActiveCmdTag == ctx->activeCmdTag);
+        if (usedInActive) {
+            rbx_metal_status_t fst = rbx_metal::CommitActiveCommandBufferLocked(ctx, false);
+            if (fst != RBX_METAL_OK) return fst;
+            it = ctx->buffers.find(buffer);
+            if (it == ctx->buffers.end() || !it->second.buffer ||
+                offset > it->second.sizeBytes || size > it->second.sizeBytes - offset) {
+                return RBX_METAL_ERR_INVALID_ARG;
+            }
+        }
+        id<MTLBuffer> srcBuf = it->second.buffer;
+        if (!srcBuf || !ctx->queue) {
+            return RBX_METAL_ERR_INTERNAL;
+        }
         id<MTLBuffer> staging = [ctx->device newBufferWithLength:static_cast<NSUInteger>(size)
                                                          options:MTLResourceStorageModeShared];
         if (!staging) return RBX_METAL_ERR_OOM;
-        id<MTLBlitCommandEncoder> blit = rbx_metal::EnsureBlitEncoderLocked(ctx);
+
+        id<MTLCommandBuffer> readCmd = [ctx->queue commandBuffer];
+        if (!readCmd) return RBX_METAL_ERR_INTERNAL;
+        id<MTLBlitCommandEncoder> blit = [readCmd blitCommandEncoder];
         if (!blit) return RBX_METAL_ERR_INTERNAL;
-        [blit copyFromBuffer:it->second.buffer
+        [blit copyFromBuffer:srcBuf
                 sourceOffset:static_cast<NSUInteger>(offset)
                     toBuffer:staging
            destinationOffset:0
                         size:static_cast<NSUInteger>(size)];
-        rbx_metal_status_t cst = rbx_metal::CommitActiveCommandBufferLocked(ctx, false);
-        if (cst != RBX_METAL_OK) return cst;
-        if (ctx->lastSubmittedCmd) {
-            rbx_metal_status_t wst = rbx_metal::WaitCommandBufferUnlocked(lock, ctx, ctx->lastSubmittedCmd, "bufferReadCopy");
-            if (wst != RBX_METAL_OK) return wst;
-        }
+        [blit endEncoding];
+        [readCmd commit];
+        rbx_metal_status_t wst = rbx_metal::WaitCommandBufferUnlocked(lock, ctx, readCmd, "bufferReadCopy");
+        if (wst != RBX_METAL_OK) return wst;
         std::memcpy(dst, [staging contents], static_cast<size_t>(size));
+        return RBX_METAL_OK;
+    }
+}
+
+rbx_metal_status_t rbx_metal_buffer_ensure_idle(
+    rbx_metal_device_t device,
+    rbx_metal_buffer_t buffer,
+    uint8_t *out_waited) {
+    if (out_waited) *out_waited = 0u;
+    rbx_metal::DeviceContext *ctx = rbx_metal::FromHandle(device);
+    if (!ctx) return RBX_METAL_ERR_NO_DEVICE;
+
+    @autoreleasepool {
+        std::unique_lock<std::mutex> lock(ctx->mutex);
+        auto it = ctx->buffers.find(buffer);
+        if (it == ctx->buffers.end()) {
+            return RBX_METAL_ERR_INVALID_ARG;
+        }
+        rbx_metal::FlushDirtyFallbackForBufferLocked(ctx, buffer);
+        it = ctx->buffers.find(buffer);
+        if (it == ctx->buffers.end()) {
+            return RBX_METAL_ERR_INVALID_ARG;
+        }
+        if (ctx->pendingPreloadCmd && it->second.lastPreloadTag == ctx->pendingPreloadTag) {
+            rbx_metal::FlushPendingPreloadLocked(ctx, false);
+        }
+        if (ctx->lastPreloadCmd && ctx->lastPreloadCmd.status >= MTLCommandBufferStatusCompleted) {
+            if (ctx->lastPreloadCmdTag > ctx->completedPreloadTag) {
+                ctx->completedPreloadTag = ctx->lastPreloadCmdTag;
+            }
+            ctx->lastPreloadCmd = nil;
+            ctx->lastPreloadCmdTag = 0ull;
+        }
+
+        bool inActiveCmd = (ctx->activeCmd != nil && it->second.lastActiveCmdTag == ctx->activeCmdTag);
+        bool inPreload = (ctx->lastPreloadCmd != nil &&
+                          it->second.lastPreloadTag != 0ull &&
+                          it->second.lastPreloadTag > ctx->completedPreloadTag);
+        uint64_t completedSeq = ctx->asyncState
+            ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire)
+            : 0ull;
+        bool inFlightSubmitted = (completedSeq < it->second.lastUsedCmdSeq && ctx->lastSubmittedCmd != nil);
+
+        if (!inActiveCmd && !inPreload && !inFlightSubmitted) {
+            if (out_waited) *out_waited = 0u;
+            return RBX_METAL_OK;
+        }
+
+        if (inActiveCmd) {
+            rbx_metal_status_t fst = rbx_metal::CommitActiveCommandBufferLocked(ctx, false);
+            if (fst != RBX_METAL_OK) return fst;
+            id<MTLCommandBuffer> waitCmd = ctx->lastSubmittedCmd;
+            if (waitCmd) {
+                rbx_metal_status_t wst = rbx_metal::WaitCommandBufferUnlocked(lock, ctx, waitCmd, "bufferEnsureIdleActive");
+                if (wst != RBX_METAL_OK) return wst;
+            }
+        } else {
+            if (inPreload && ctx->lastPreloadCmd) {
+                id<MTLCommandBuffer> preCmd = ctx->lastPreloadCmd;
+                rbx_metal_status_t pst = rbx_metal::WaitCommandBufferUnlocked(lock, ctx, preCmd, "bufferEnsureIdlePreload");
+                if (pst != RBX_METAL_OK) return pst;
+                it = ctx->buffers.find(buffer);
+                if (it == ctx->buffers.end()) {
+                    if (out_waited) *out_waited = 1u;
+                    return RBX_METAL_OK;
+                }
+            }
+            completedSeq = ctx->asyncState
+                ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire)
+                : 0ull;
+            if (completedSeq < it->second.lastUsedCmdSeq && ctx->lastSubmittedCmd) {
+                id<MTLCommandBuffer> waitCmd = ctx->lastSubmittedCmd;
+                rbx_metal_status_t wst = rbx_metal::WaitCommandBufferUnlocked(lock, ctx, waitCmd, "bufferEnsureIdleWait");
+                if (wst != RBX_METAL_OK) return wst;
+            }
+        }
+
+        if (out_waited) *out_waited = 1u;
         return RBX_METAL_OK;
     }
 }
@@ -3145,7 +3243,7 @@ rbx_metal_status_t rbx_metal_texture_readback_2d(
                 cur = [cur parentTexture];
             }
         }
-        bool needDedicatedCmd = (ctx->renderEnc != nil) &&
+        bool needDedicatedCmd = (ctx->activeCmd != nil) &&
                                 !usedInActiveCmd &&
                                 !backgrounded &&
                                 (ctx->queue != nil);

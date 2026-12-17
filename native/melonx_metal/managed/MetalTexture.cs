@@ -370,6 +370,11 @@ internal sealed class MetalTexture : ITexture, IDisposable
                         int status = MetalRhiNative.TextureReadback2D(_device, h, (uint)level, slice, w, hPx, bpr, raw + offset, (ulong)sliceSize);
                         _renderer?.PipelineImpl?.MarkExternalUpload();
                         _renderer?.PipelineImpl?.InvalidateComputeStageCache();
+                        if (status == (int)RbxMetalStatus.ErrInvalidArg)
+                        {
+                            Marshal.FreeHGlobal(raw);
+                            throw new TextureReleasedException();
+                        }
                         if (status != (int)RbxMetalStatus.Ok && Interlocked.Increment(ref _readbackWarnCount) <= 16)
                         {
                             Logger.Warning?.Print(
@@ -409,6 +414,11 @@ internal sealed class MetalTexture : ITexture, IDisposable
             int status = MetalRhiNative.TextureReadback2D(_device, h, (uint)level, (uint)Math.Max(0, layer), w, hPx, bpr, raw, (ulong)totalBytes);
             _renderer?.PipelineImpl?.MarkExternalUpload();
             _renderer?.PipelineImpl?.InvalidateComputeStageCache();
+            if (status == (int)RbxMetalStatus.ErrInvalidArg)
+            {
+                Marshal.FreeHGlobal(raw);
+                throw new TextureReleasedException();
+            }
             if (status != (int)RbxMetalStatus.Ok && Interlocked.Increment(ref _readbackWarnCount) <= 16)
             {
                 Logger.Warning?.Print(

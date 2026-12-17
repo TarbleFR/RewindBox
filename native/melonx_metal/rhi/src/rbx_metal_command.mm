@@ -521,10 +521,15 @@ rbx_metal_status_t CommitActiveCommandBufferLocked(DeviceContext *ctx, bool wait
         if (waitCompleted) {
             id<MTLCommandBuffer> waitPre = ctx->lastPreloadCmd;
             if (waitPre) {
+                uint64_t waitPreTag = ctx->lastPreloadCmdTag;
                 ctx->lastPreloadCmd = nil;
+                ctx->lastPreloadCmdTag = 0ull;
                 [waitPre waitUntilCompleted];
                 if (waitPre.status == MTLCommandBufferStatusError) {
                     NoteCommandBufferErrorLockedOrAsync(ctx->asyncState, waitPre, "preloadWait");
+                }
+                if (waitPreTag > ctx->completedPreloadTag) {
+                    ctx->completedPreloadTag = waitPreTag;
                 }
             }
             if (ctx->lastSubmittedCmd) {
@@ -562,6 +567,7 @@ rbx_metal_status_t CommitActiveCommandBufferLocked(DeviceContext *ctx, bool wait
     ctx->activeCmd = nil;
     ctx->activeCmdTextures.clear();
     ctx->lastPreloadCmd = nil; // Serial queue order guarantees preloads finish before activeCmd
+    ctx->lastPreloadCmdTag = 0ull;
     AttachArgRingRecycleLocked(ctx, cmd);
     AttachUploadRingRecycleLocked(ctx, cmd);
 
@@ -666,10 +672,12 @@ void FlushPendingPreloadLocked(DeviceContext *ctx, bool attachFenceBeforeActive)
     if (ctx->pendingPreloadCmd) {
         id<MTLCommandBuffer> preloadCmd = ctx->pendingPreloadCmd;
         ctx->pendingPreloadCmd = nil;
+        uint64_t flushedTag = ctx->pendingPreloadTag;
         if (++ctx->pendingPreloadTag == 0ull) {
             ctx->pendingPreloadTag = 1ull;
         }
         CommitPreloadCommandBufferLocked(ctx, preloadCmd, nullptr);
+        ctx->lastPreloadCmdTag = flushedTag;
     }
 }
 
@@ -697,7 +705,11 @@ rbx_metal_status_t WaitCommandBufferUnlocked(
         ctx->lastSubmittedCmdSeq = 0ull;
     }
     if (ctx->lastPreloadCmd == cmd) {
+        if (ctx->lastPreloadCmdTag > ctx->completedPreloadTag) {
+            ctx->completedPreloadTag = ctx->lastPreloadCmdTag;
+        }
         ctx->lastPreloadCmd = nil;
+        ctx->lastPreloadCmdTag = 0ull;
     }
     return RBX_METAL_OK;
 }
@@ -3815,7 +3827,10 @@ rbx_metal_status_t rbx_metal_cmd_draw(
     if (!ctx) return RBX_METAL_ERR_NO_DEVICE;
     @autoreleasepool {
         std::lock_guard<std::mutex> lock(ctx->mutex);
-        if (!ctx->renderEnc || !ctx->boundRenderPso) {
+        if (!ctx->renderEnc) {
+            return RBX_METAL_ERR_PIPELINE;
+        }
+        if (!ctx->boundRenderPso) {
             ctx->droppedDrawCalls.fetch_add(1u, std::memory_order_relaxed);
             return RBX_METAL_ERR_INVALID_ARG;
         }
@@ -3846,7 +3861,10 @@ rbx_metal_status_t rbx_metal_cmd_draw_indexed(
     if (!ctx) return RBX_METAL_ERR_NO_DEVICE;
     @autoreleasepool {
         std::lock_guard<std::mutex> lock(ctx->mutex);
-        if (!ctx->renderEnc || !ctx->boundRenderPso) {
+        if (!ctx->renderEnc) {
+            return RBX_METAL_ERR_PIPELINE;
+        }
+        if (!ctx->boundRenderPso) {
             ctx->droppedDrawCalls.fetch_add(1u, std::memory_order_relaxed);
             return RBX_METAL_ERR_INVALID_ARG;
         }
@@ -3891,7 +3909,10 @@ rbx_metal_status_t rbx_metal_cmd_draw_indirect(
     if (!ctx) return RBX_METAL_ERR_NO_DEVICE;
     @autoreleasepool {
         std::lock_guard<std::mutex> lock(ctx->mutex);
-        if (!ctx->renderEnc || !ctx->boundRenderPso) {
+        if (!ctx->renderEnc) {
+            return RBX_METAL_ERR_PIPELINE;
+        }
+        if (!ctx->boundRenderPso) {
             ctx->droppedDrawCalls.fetch_add(1u, std::memory_order_relaxed);
             return RBX_METAL_ERR_INVALID_ARG;
         }
@@ -3927,7 +3948,10 @@ rbx_metal_status_t rbx_metal_cmd_draw_indexed_indirect(
     if (!ctx) return RBX_METAL_ERR_NO_DEVICE;
     @autoreleasepool {
         std::lock_guard<std::mutex> lock(ctx->mutex);
-        if (!ctx->renderEnc || !ctx->boundRenderPso) {
+        if (!ctx->renderEnc) {
+            return RBX_METAL_ERR_PIPELINE;
+        }
+        if (!ctx->boundRenderPso) {
             ctx->droppedDrawCalls.fetch_add(1u, std::memory_order_relaxed);
             return RBX_METAL_ERR_INVALID_ARG;
         }

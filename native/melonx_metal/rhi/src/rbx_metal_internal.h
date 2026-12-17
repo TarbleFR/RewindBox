@@ -646,6 +646,8 @@ struct DeviceContext {
     id<MTLBlitCommandEncoder> pendingPreloadBlit = nil;
     id<MTLCommandBuffer> lastPreloadCmd = nil;
     uint64_t pendingPreloadTag = 1ull;
+    uint64_t lastPreloadCmdTag = 0ull;
+    uint64_t completedPreloadTag = 0ull;
     uint32_t activeCmdTag = 1u;
     uint32_t encoderUseEpoch = 1u;
     uint32_t dummyEncUseEpoch[12]{};

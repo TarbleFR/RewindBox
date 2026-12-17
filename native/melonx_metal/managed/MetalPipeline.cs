@@ -341,6 +341,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         InvalidateComputeStageCache();
         ulong buf = MetalBuffer.FromGalHandle(destination);
         if (buf == 0 || size <= 0) return;
+        TrackActiveBuffer(buf);
         MetalRhiNative.BufferFill(_device, buf, (ulong)Math.Max(0, offset), (ulong)size, value);
     }
 
@@ -351,6 +352,8 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         ulong src = MetalBuffer.FromGalHandle(source);
         ulong dst = MetalBuffer.FromGalHandle(destination);
         if (src == 0 || dst == 0 || size <= 0) return;
+        TrackActiveBuffer(src);
+        TrackActiveBuffer(dst);
         MetalRhiNative.BufferCopy(_device, src, (ulong)Math.Max(0, srcOffset), dst, (ulong)Math.Max(0, dstOffset), (ulong)size);
     }
 
@@ -727,7 +730,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 }
                 if (!PrepareGraphicsDraw(out _)) return;
                 TrackActiveBuffer(expBuf);
-                MetalRhiNative.CmdDrawIndexed(
+                int expStatus = MetalRhiNative.CmdDrawIndexed(
                     _device,
                     (uint)expPrim,
                     1u,
@@ -737,6 +740,24 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                     (uint)instanceCount,
                     firstVertex,
                     (uint)Math.Max(0, firstInstance));
+                if (expStatus == (int)RbxMetalStatus.ErrPipeline)
+                {
+                    MarkRenderPassClosedForRecovery();
+                    if (PrepareGraphicsDraw(out _))
+                    {
+                        TrackActiveBuffer(expBuf);
+                        MetalRhiNative.CmdDrawIndexed(
+                            _device,
+                            (uint)expPrim,
+                            1u,
+                            expBuf,
+                            0ul,
+                            (uint)expandedCount,
+                            (uint)instanceCount,
+                            firstVertex,
+                            (uint)Math.Max(0, firstInstance));
+                    }
+                }
                 return;
             }
 
@@ -747,7 +768,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             }
             if (!PrepareGraphicsDraw(out _)) return;
             TrackActiveBuffer(loopBuf);
-            MetalRhiNative.CmdDrawIndexed(
+            int loopStatus = MetalRhiNative.CmdDrawIndexed(
                 _device,
                 (uint)loopPrim,
                 1u,
@@ -757,17 +778,52 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 (uint)instanceCount,
                 0,
                 (uint)Math.Max(0, firstInstance));
+            if (loopStatus == (int)RbxMetalStatus.ErrPipeline)
+            {
+                MarkRenderPassClosedForRecovery();
+                if (PrepareGraphicsDraw(out _))
+                {
+                    TrackActiveBuffer(loopBuf);
+                    MetalRhiNative.CmdDrawIndexed(
+                        _device,
+                        (uint)loopPrim,
+                        1u,
+                        loopBuf,
+                        loopOffset,
+                        (uint)loopCount,
+                        (uint)instanceCount,
+                        0,
+                        (uint)Math.Max(0, firstInstance));
+                }
+            }
             return;
         }
 
         if (!PrepareGraphicsDraw(out _)) return;
-        MetalRhiNative.CmdDraw(
+        uint drawPrim = (uint)ToMetalPrimitive(_topology);
+        uint drawFirstVtx = (uint)Math.Max(0, firstVertex);
+        uint drawFirstInst = (uint)Math.Max(0, firstInstance);
+        int drawStatus = MetalRhiNative.CmdDraw(
             _device,
-            (uint)ToMetalPrimitive(_topology),
-            (uint)Math.Max(0, firstVertex),
+            drawPrim,
+            drawFirstVtx,
             (uint)vertexCount,
             (uint)instanceCount,
-            (uint)Math.Max(0, firstInstance));
+            drawFirstInst);
+        if (drawStatus == (int)RbxMetalStatus.ErrPipeline)
+        {
+            MarkRenderPassClosedForRecovery();
+            if (PrepareGraphicsDraw(out _))
+            {
+                MetalRhiNative.CmdDraw(
+                    _device,
+                    drawPrim,
+                    drawFirstVtx,
+                    (uint)vertexCount,
+                    (uint)instanceCount,
+                    drawFirstInst);
+            }
+        }
     }
 
     public void DrawIndexed(int indexCount, int instanceCount, int firstIndex, int firstVertex, int firstInstance)
@@ -788,7 +844,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             }
             if (!PrepareGraphicsDraw(out _)) return;
             TrackActiveBuffer(convBuf);
-            MetalRhiNative.CmdDrawIndexed(
+            int convStatus = MetalRhiNative.CmdDrawIndexed(
                 _device,
                 (uint)outPrim,
                 isUInt32 ? 1u : 0u,
@@ -798,6 +854,24 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
                 (uint)instanceCount,
                 firstVertex,
                 (uint)Math.Max(0, firstInstance));
+            if (convStatus == (int)RbxMetalStatus.ErrPipeline)
+            {
+                MarkRenderPassClosedForRecovery();
+                if (PrepareGraphicsDraw(out _))
+                {
+                    TrackActiveBuffer(convBuf);
+                    MetalRhiNative.CmdDrawIndexed(
+                        _device,
+                        (uint)outPrim,
+                        isUInt32 ? 1u : 0u,
+                        convBuf,
+                        convOffset,
+                        (uint)outCount,
+                        (uint)instanceCount,
+                        firstVertex,
+                        (uint)Math.Max(0, firstInstance));
+                }
+            }
             return;
         }
 
