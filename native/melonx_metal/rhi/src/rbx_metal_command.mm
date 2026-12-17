@@ -79,8 +79,9 @@ void CommitResidencyIfNeededLocked(DeviceContext *ctx, bool forceCommit) {
         constexpr uint32_t kRemovalCommitCountThreshold = 48u;
         constexpr uint32_t kRemovalCommitCadence = 60u;
 
+        bool hasPendingChanges = ctx->residencyHasAdditions || ctx->residencyPendingRemovedCount > 0u;
         bool needCommit =
-            forceCommit ||
+            (forceCommit && hasPendingChanges) ||
             ctx->residencyHasAdditions ||
             ctx->residencyPendingRemovedBytes >= kRemovalCommitBytesThreshold ||
             ctx->residencyPendingRemovedCount >= kRemovalCommitCountThreshold ||
@@ -273,6 +274,8 @@ void AttachUploadRingRecycleLocked(DeviceContext *ctx, id<MTLCommandBuffer> cmd)
         if (ctx->uploadRingActive) {
             retired.push_back(ctx->uploadRingActive);
             ctx->uploadRingActive = nil;
+            ctx->uploadRingActiveLen = 0;
+            ctx->uploadRingActivePtr = nullptr;
             ctx->uploadRingOffset = 0;
         }
         if (!ctx->uploadRingInFlight.empty()) {
@@ -312,43 +315,53 @@ bool AllocateUploadSpaceLocked(
     uint64_t *outOffset) {
     if (!ctx || !ctx->asyncState || !outBuf || !outOffset || sizeBytes == 0u) return false;
     uint64_t align = std::max<uint64_t>(alignBytes, 16ull);
-    std::lock_guard<std::mutex> ringLock(ctx->asyncState->uploadRingPoolMutex);
     uint64_t alignedOff = (ctx->uploadRingOffset + align - 1ull) & ~(align - 1ull);
-    if (!ctx->uploadRingActive || alignedOff + sizeBytes > static_cast<uint64_t>([ctx->uploadRingActive length])) {
-        if (ctx->uploadRingActive) {
-            ctx->uploadRingInFlight.push_back(ctx->uploadRingActive);
-            ctx->uploadRingActive = nil;
-        }
-        ctx->uploadRingOffset = 0u;
-        alignedOff = 0u;
+    // Fast path: bump-allocate from the active chunk without taking uploadRingPoolMutex or ObjC messaging.
+    if (ctx->uploadRingActive && alignedOff + sizeBytes <= ctx->uploadRingActiveLen) {
+        *outBuf = ctx->uploadRingActive;
+        *outOffset = alignedOff;
+        ctx->uploadRingOffset = alignedOff + sizeBytes;
+        return true;
+    }
 
-        id<MTLBuffer> chosen = nil;
-        while (!ctx->asyncState->uploadRingFree.empty()) {
-            size_t foundIdx = SIZE_MAX;
-            for (size_t i = 0; i < ctx->asyncState->uploadRingFree.size(); ++i) {
-                if (static_cast<uint64_t>([ctx->asyncState->uploadRingFree[i] length]) >= sizeBytes) {
-                    foundIdx = i;
-                    break;
-                }
-            }
-            if (foundIdx == SIZE_MAX) break;
-            id<MTLBuffer> cand = ctx->asyncState->uploadRingFree[foundIdx];
-            ctx->asyncState->uploadRingFree.erase(ctx->asyncState->uploadRingFree.begin() + static_cast<ptrdiff_t>(foundIdx));
-            if ([cand setPurgeableState:MTLPurgeableStateNonVolatile] != MTLPurgeableStateEmpty) {
-                chosen = cand;
+    std::lock_guard<std::mutex> ringLock(ctx->asyncState->uploadRingPoolMutex);
+    if (ctx->uploadRingActive) {
+        ctx->uploadRingInFlight.push_back(ctx->uploadRingActive);
+        ctx->uploadRingActive = nil;
+        ctx->uploadRingActiveLen = 0;
+        ctx->uploadRingActivePtr = nullptr;
+    }
+    ctx->uploadRingOffset = 0u;
+    alignedOff = 0u;
+
+    id<MTLBuffer> chosen = nil;
+    while (!ctx->asyncState->uploadRingFree.empty()) {
+        size_t foundIdx = SIZE_MAX;
+        for (size_t i = 0; i < ctx->asyncState->uploadRingFree.size(); ++i) {
+            if (static_cast<uint64_t>([ctx->asyncState->uploadRingFree[i] length]) >= sizeBytes) {
+                foundIdx = i;
                 break;
             }
         }
-        if (!chosen) {
-            uint64_t chunkLen = std::max<uint64_t>(kUploadRingChunkBytes, sizeBytes);
-            MTLResourceOptions opts = MTLResourceStorageModeShared |
-                                      MTLResourceCPUCacheModeWriteCombined;
-            chosen = [ctx->device newBufferWithLength:static_cast<NSUInteger>(chunkLen)
-                                             options:opts];
-            if (!chosen) return false;
+        if (foundIdx == SIZE_MAX) break;
+        id<MTLBuffer> cand = ctx->asyncState->uploadRingFree[foundIdx];
+        ctx->asyncState->uploadRingFree.erase(ctx->asyncState->uploadRingFree.begin() + static_cast<ptrdiff_t>(foundIdx));
+        if ([cand setPurgeableState:MTLPurgeableStateNonVolatile] != MTLPurgeableStateEmpty) {
+            chosen = cand;
+            break;
         }
-        ctx->uploadRingActive = chosen;
     }
+    if (!chosen) {
+        uint64_t chunkLen = std::max<uint64_t>(kUploadRingChunkBytes, sizeBytes);
+        MTLResourceOptions opts = MTLResourceStorageModeShared |
+                                  MTLResourceCPUCacheModeWriteCombined;
+        chosen = [ctx->device newBufferWithLength:static_cast<NSUInteger>(chunkLen)
+                                         options:opts];
+        if (!chosen) return false;
+    }
+    ctx->uploadRingActive = chosen;
+    ctx->uploadRingActiveLen = static_cast<uint64_t>([chosen length]);
+    ctx->uploadRingActivePtr = static_cast<uint8_t *>([chosen contents]);
 
     *outBuf = ctx->uploadRingActive;
     *outOffset = alignedOff;
@@ -521,6 +534,8 @@ rbx_metal_status_t CommitActiveCommandBufferLocked(DeviceContext *ctx, bool wait
                 ctx->asyncState->uploadRingFree.push_back(ctx->uploadRingActive);
             }
             ctx->uploadRingActive = nil;
+            ctx->uploadRingActiveLen = 0;
+            ctx->uploadRingActivePtr = nullptr;
             ctx->uploadRingOffset = 0;
         }
         ctx->activeCmd = nil;
@@ -2162,36 +2177,34 @@ rbx_metal_status_t rbx_metal_cmd_set_render_pipeline(
     rbx_metal_pipeline_t pipeline) {
     rbx_metal::DeviceContext *ctx = rbx_metal::FromHandle(device);
     if (!ctx) return RBX_METAL_ERR_NO_DEVICE;
-    @autoreleasepool {
-        std::lock_guard<std::mutex> lock(ctx->mutex);
-        if (!ctx->renderEnc) return RBX_METAL_ERR_INVALID_ARG;
-        auto it = ctx->pipelines.find(pipeline);
-        if (it == ctx->pipelines.end() || it->second.isCompute || !it->second.renderPso) {
-            return RBX_METAL_ERR_INVALID_ARG;
-        }
-        const auto &prec = it->second;
-        bool compatible = (prec.sampleCount == ctx->activeSampleCount) &&
-                          (prec.depthFormat == ctx->activeDepthFormat) &&
-                          (prec.stencilFormat == ctx->activeStencilFormat);
-        for (uint32_t i = 0u; i < 8u && compatible; ++i) {
-            if (prec.colorFormats[i] != ctx->activeColorFormats[i]) {
-                compatible = false;
-            }
-        }
-        if (!compatible) {
-            ctx->boundRenderPso = nil;
-            ctx->boundRenderReqVertMask = 0u;
-            ctx->boundRenderReqFragMask = 0u;
-            return RBX_METAL_ERR_PIPELINE;
-        }
-        if (ctx->boundRenderPso != prec.renderPso) {
-            [ctx->renderEnc setRenderPipelineState:prec.renderPso];
-            ctx->boundRenderPso = prec.renderPso;
-        }
-        ctx->boundRenderReqVertMask = prec.requiredVertexBufMask;
-        ctx->boundRenderReqFragMask = prec.requiredFragmentBufMask;
-        return RBX_METAL_OK;
+    std::lock_guard<std::mutex> lock(ctx->mutex);
+    if (!ctx->renderEnc) return RBX_METAL_ERR_INVALID_ARG;
+    auto it = ctx->pipelines.find(pipeline);
+    if (it == ctx->pipelines.end() || it->second.isCompute || !it->second.renderPso) {
+        return RBX_METAL_ERR_INVALID_ARG;
     }
+    const auto &prec = it->second;
+    bool compatible = (prec.sampleCount == ctx->activeSampleCount) &&
+                      (prec.depthFormat == ctx->activeDepthFormat) &&
+                      (prec.stencilFormat == ctx->activeStencilFormat);
+    for (uint32_t i = 0u; i < 8u && compatible; ++i) {
+        if (prec.colorFormats[i] != ctx->activeColorFormats[i]) {
+            compatible = false;
+        }
+    }
+    if (!compatible) {
+        ctx->boundRenderPso = nil;
+        ctx->boundRenderReqVertMask = 0u;
+        ctx->boundRenderReqFragMask = 0u;
+        return RBX_METAL_ERR_PIPELINE;
+    }
+    if (ctx->boundRenderPso != prec.renderPso) {
+        [ctx->renderEnc setRenderPipelineState:prec.renderPso];
+        ctx->boundRenderPso = prec.renderPso;
+    }
+    ctx->boundRenderReqVertMask = prec.requiredVertexBufMask;
+    ctx->boundRenderReqFragMask = prec.requiredFragmentBufMask;
+    return RBX_METAL_OK;
 }
 
 rbx_metal_status_t rbx_metal_cmd_set_compute_pipeline(
@@ -2783,7 +2796,7 @@ static rbx_metal_status_t BindResourceArrayBatchLocked(
                     outRead,
                     outWrite);
                 size_t after = canWrite ? outWrite.size() : outRead.size();
-                if (after > before && rec.hasTextures != 0u) {
+                if (after > before && rec.hasTextures != 0u && tit->second.lastActiveCmdTag != ctx->activeCmdTag) {
                     tit->second.lastActiveCmdTag = ctx->activeCmdTag;
                     tit->second.lastUsedCmdSeq = nextSeq;
                     rbx_metal::MarkTextureUsedInActiveCmdLocked(ctx, (id<MTLTexture>)r);
@@ -3407,40 +3420,40 @@ rbx_metal_status_t rbx_metal_cmd_bind_vertex_buffers_batch(
     rbx_metal::DeviceContext *ctx = rbx_metal::FromHandle(device);
     if (!ctx) return RBX_METAL_ERR_NO_DEVICE;
     if (!binds || count == 0u) return RBX_METAL_OK;
-    @autoreleasepool {
-        std::lock_guard<std::mutex> lock(ctx->mutex);
-        if (!ctx->renderEnc) return RBX_METAL_ERR_PIPELINE;
+    std::lock_guard<std::mutex> lock(ctx->mutex);
+    if (!ctx->renderEnc) return RBX_METAL_ERR_PIPELINE;
 
-        uint32_t n = std::min(count, 32u);
-        if (!ctx->dirtyFallbackTextures.empty()) {
+    uint32_t n = std::min(count, 32u);
+    if (!ctx->dirtyFallbackTextures.empty()) {
+        @autoreleasepool {
             for (uint32_t i = 0u; i < n; ++i) {
                 if (binds[i].buffer != 0u) {
                     FlushDirtyFallbackForBufferLocked(ctx, binds[i].buffer);
                 }
             }
-            if (!ctx->renderEnc) return RBX_METAL_ERR_PIPELINE;
         }
-
-        uint64_t nextSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
-        for (uint32_t i = 0u; i < n; ++i) {
-            uint32_t slot = binds[i].slot;
-            if (slot > 30u) continue;
-            id<MTLBuffer> mtlBuf = ctx->zeroBuffer;
-            NSUInteger effOffset = 0u;
-            if (binds[i].buffer != 0u) {
-                auto bit = ctx->buffers.find(binds[i].buffer);
-                if (bit != ctx->buffers.end() && bit->second.buffer && binds[i].offset < bit->second.sizeBytes) {
-                    mtlBuf = bit->second.buffer;
-                    effOffset = static_cast<NSUInteger>(binds[i].offset);
-                    bit->second.lastActiveCmdTag = ctx->activeCmdTag;
-                    bit->second.lastUsedCmdSeq = nextSeq;
-                }
-            }
-            [ctx->renderEnc setVertexBuffer:mtlBuf offset:effOffset atIndex:slot];
-            ctx->boundVertexBufMask |= (1u << slot);
-        }
-        return RBX_METAL_OK;
+        if (!ctx->renderEnc) return RBX_METAL_ERR_PIPELINE;
     }
+
+    uint64_t nextSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
+    for (uint32_t i = 0u; i < n; ++i) {
+        uint32_t slot = binds[i].slot;
+        if (slot > 30u) continue;
+        id<MTLBuffer> mtlBuf = ctx->zeroBuffer;
+        NSUInteger effOffset = 0u;
+        if (binds[i].buffer != 0u) {
+            auto bit = ctx->buffers.find(binds[i].buffer);
+            if (bit != ctx->buffers.end() && bit->second.buffer && binds[i].offset < bit->second.sizeBytes) {
+                mtlBuf = bit->second.buffer;
+                effOffset = static_cast<NSUInteger>(binds[i].offset);
+                bit->second.lastActiveCmdTag = ctx->activeCmdTag;
+                bit->second.lastUsedCmdSeq = nextSeq;
+            }
+        }
+        [ctx->renderEnc setVertexBuffer:mtlBuf offset:effOffset atIndex:slot];
+        ctx->boundVertexBufMask |= (1u << slot);
+    }
+    return RBX_METAL_OK;
 }
 
 rbx_metal_status_t rbx_metal_cmd_bind_stage_batch(
@@ -3732,9 +3745,11 @@ rbx_metal_status_t rbx_metal_cmd_bind_stage_batch(
                             canWrite,
                             batchRead,
                             batchWrite);
-                        tit->second.lastActiveCmdTag = ctx->activeCmdTag;
-                        tit->second.lastUsedCmdSeq = nextSeq;
-                        rbx_metal::MarkTextureUsedInActiveCmdLocked(ctx, mtlTex);
+                        if (tit->second.lastActiveCmdTag != ctx->activeCmdTag) {
+                            tit->second.lastActiveCmdTag = ctx->activeCmdTag;
+                            tit->second.lastUsedCmdSeq = nextSeq;
+                            rbx_metal::MarkTextureUsedInActiveCmdLocked(ctx, mtlTex);
+                        }
                     } else if (mtlTex) {
                         uint32_t warnIdx = ctx->batchTexMismatchWarnCount.fetch_add(1u, std::memory_order_relaxed);
                         if (warnIdx < 16u) {
@@ -3848,25 +3863,23 @@ rbx_metal_status_t rbx_metal_cmd_draw(
     if (vertex_count == 0u || instance_count == 0u) return RBX_METAL_OK;
     rbx_metal::DeviceContext *ctx = rbx_metal::FromHandle(device);
     if (!ctx) return RBX_METAL_ERR_NO_DEVICE;
-    @autoreleasepool {
-        std::lock_guard<std::mutex> lock(ctx->mutex);
-        if (!ctx->renderEnc) {
-            return RBX_METAL_ERR_PIPELINE;
-        }
-        if (!ctx->boundRenderPso) {
-            ctx->droppedDrawCalls.fetch_add(1u, std::memory_order_relaxed);
-            return RBX_METAL_ERR_INVALID_ARG;
-        }
-        EnsureBoundRenderBuffersLocked(ctx);
-        [ctx->renderEnc drawPrimitives:ToMetalPrimitive(primitive_type)
-                           vertexStart:vertex_start
-                           vertexCount:vertex_count
-                         instanceCount:instance_count
-                          baseInstance:base_instance];
-        CommitActiveRenderWritesLocked(ctx);
-        ctx->drawCalls.fetch_add(1u, std::memory_order_relaxed);
-        return RBX_METAL_OK;
+    std::lock_guard<std::mutex> lock(ctx->mutex);
+    if (!ctx->renderEnc) {
+        return RBX_METAL_ERR_PIPELINE;
     }
+    if (!ctx->boundRenderPso) {
+        ctx->droppedDrawCalls.fetch_add(1u, std::memory_order_relaxed);
+        return RBX_METAL_ERR_INVALID_ARG;
+    }
+    EnsureBoundRenderBuffersLocked(ctx);
+    [ctx->renderEnc drawPrimitives:ToMetalPrimitive(primitive_type)
+                       vertexStart:vertex_start
+                       vertexCount:vertex_count
+                     instanceCount:instance_count
+                      baseInstance:base_instance];
+    CommitActiveRenderWritesLocked(ctx);
+    ctx->drawCalls.fetch_add(1u, std::memory_order_relaxed);
+    return RBX_METAL_OK;
 }
 
 rbx_metal_status_t rbx_metal_cmd_draw_indexed(
@@ -3882,45 +3895,47 @@ rbx_metal_status_t rbx_metal_cmd_draw_indexed(
     if (index_count == 0u || instance_count == 0u) return RBX_METAL_OK;
     rbx_metal::DeviceContext *ctx = rbx_metal::FromHandle(device);
     if (!ctx) return RBX_METAL_ERR_NO_DEVICE;
-    @autoreleasepool {
-        std::lock_guard<std::mutex> lock(ctx->mutex);
-        if (!ctx->renderEnc) {
-            return RBX_METAL_ERR_PIPELINE;
+    std::lock_guard<std::mutex> lock(ctx->mutex);
+    if (!ctx->renderEnc) {
+        return RBX_METAL_ERR_PIPELINE;
+    }
+    if (!ctx->boundRenderPso) {
+        ctx->droppedDrawCalls.fetch_add(1u, std::memory_order_relaxed);
+        return RBX_METAL_ERR_INVALID_ARG;
+    }
+    if (!ctx->dirtyFallbackTextures.empty()) {
+        @autoreleasepool {
+            FlushDirtyFallbackForBufferLocked(ctx, index_buffer);
         }
-        if (!ctx->boundRenderPso) {
-            ctx->droppedDrawCalls.fetch_add(1u, std::memory_order_relaxed);
-            return RBX_METAL_ERR_INVALID_ARG;
-        }
-        FlushDirtyFallbackForBufferLocked(ctx, index_buffer);
         if (!ctx->renderEnc || !ctx->boundRenderPso) return RBX_METAL_ERR_PIPELINE;
-        auto it = ctx->buffers.find(index_buffer);
-        if (it == ctx->buffers.end() || !it->second.buffer) return RBX_METAL_ERR_INVALID_ARG;
-        uint64_t idxAlign = (index_type != 0u) ? 4ull : 2ull;
-        if (index_offset >= it->second.sizeBytes || (index_offset % idxAlign) != 0ull) {
-            return RBX_METAL_ERR_INVALID_ARG;
-        }
-        uint64_t availIndices = (it->second.sizeBytes - index_offset) / idxAlign;
-        if (availIndices == 0ull) {
-            return RBX_METAL_OK;
-        }
-        uint32_t effIndexCount = static_cast<uint32_t>(std::min<uint64_t>(index_count, availIndices));
-
-        EnsureBoundRenderBuffersLocked(ctx);
-        MTLIndexType mType = (index_type != 0u) ? MTLIndexTypeUInt32 : MTLIndexTypeUInt16;
-        [ctx->renderEnc drawIndexedPrimitives:ToMetalPrimitive(primitive_type)
-                                   indexCount:effIndexCount
-                                    indexType:mType
-                                  indexBuffer:it->second.buffer
-                            indexBufferOffset:static_cast<NSUInteger>(index_offset)
-                                instanceCount:instance_count
-                                   baseVertex:base_vertex
-                                 baseInstance:base_instance];
-        it->second.lastActiveCmdTag = ctx->activeCmdTag;
-        it->second.lastUsedCmdSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
-        CommitActiveRenderWritesLocked(ctx);
-        ctx->drawCalls.fetch_add(1u, std::memory_order_relaxed);
+    }
+    auto it = ctx->buffers.find(index_buffer);
+    if (it == ctx->buffers.end() || !it->second.buffer) return RBX_METAL_ERR_INVALID_ARG;
+    uint64_t idxAlign = (index_type != 0u) ? 4ull : 2ull;
+    if (index_offset >= it->second.sizeBytes || (index_offset % idxAlign) != 0ull) {
+        return RBX_METAL_ERR_INVALID_ARG;
+    }
+    uint64_t availIndices = (it->second.sizeBytes - index_offset) / idxAlign;
+    if (availIndices == 0ull) {
         return RBX_METAL_OK;
     }
+    uint32_t effIndexCount = static_cast<uint32_t>(std::min<uint64_t>(index_count, availIndices));
+
+    EnsureBoundRenderBuffersLocked(ctx);
+    MTLIndexType mType = (index_type != 0u) ? MTLIndexTypeUInt32 : MTLIndexTypeUInt16;
+    [ctx->renderEnc drawIndexedPrimitives:ToMetalPrimitive(primitive_type)
+                               indexCount:effIndexCount
+                                indexType:mType
+                              indexBuffer:it->second.buffer
+                        indexBufferOffset:static_cast<NSUInteger>(index_offset)
+                            instanceCount:instance_count
+                               baseVertex:base_vertex
+                             baseInstance:base_instance];
+    it->second.lastActiveCmdTag = ctx->activeCmdTag;
+    it->second.lastUsedCmdSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
+    CommitActiveRenderWritesLocked(ctx);
+    ctx->drawCalls.fetch_add(1u, std::memory_order_relaxed);
+    return RBX_METAL_OK;
 }
 
 rbx_metal_status_t rbx_metal_cmd_draw_indirect(
@@ -4023,37 +4038,35 @@ rbx_metal_status_t rbx_metal_cmd_dispatch_compute(
     if (groups_x == 0u || groups_y == 0u || groups_z == 0u) return RBX_METAL_OK;
     rbx_metal::DeviceContext *ctx = rbx_metal::FromHandle(device);
     if (!ctx) return RBX_METAL_ERR_NO_DEVICE;
-    @autoreleasepool {
-        std::lock_guard<std::mutex> lock(ctx->mutex);
-        if (!ctx->computeEnc || !ctx->boundComputePso) return RBX_METAL_ERR_INVALID_ARG;
+    std::lock_guard<std::mutex> lock(ctx->mutex);
+    if (!ctx->computeEnc || !ctx->boundComputePso) return RBX_METAL_ERR_INVALID_ARG;
 
-        EnsureBoundComputeBuffersLocked(ctx);
-        NSUInteger lx = tg_x > 0u ? tg_x : ctx->boundTgX;
-        NSUInteger ly = tg_y > 0u ? tg_y : ctx->boundTgY;
-        NSUInteger lz = tg_z > 0u ? tg_z : ctx->boundTgZ;
-        NSUInteger maxThreads = [ctx->boundComputePso maxTotalThreadsPerThreadgroup];
-        NSUInteger gx = groups_x;
-        NSUInteger gy = groups_y;
-        NSUInteger gz = groups_z;
-        if (maxThreads > 0u) {
-            NSUInteger origLy = std::max<NSUInteger>(1u, ly);
-            NSUInteger origLz = std::max<NSUInteger>(1u, lz);
-            lx = std::clamp<NSUInteger>(lx, 1u, maxThreads);
-            ly = std::clamp<NSUInteger>(origLy, 1u, maxThreads / std::max<NSUInteger>(1u, lx));
-            lz = std::clamp<NSUInteger>(origLz, 1u, maxThreads / std::max<NSUInteger>(1u, lx * ly));
-            if (ly < origLy) {
-                gy = (gy * origLy + ly - 1u) / ly;
-            }
-            if (lz < origLz) {
-                gz = (gz * origLz + lz - 1u) / lz;
-            }
+    EnsureBoundComputeBuffersLocked(ctx);
+    NSUInteger lx = tg_x > 0u ? tg_x : ctx->boundTgX;
+    NSUInteger ly = tg_y > 0u ? tg_y : ctx->boundTgY;
+    NSUInteger lz = tg_z > 0u ? tg_z : ctx->boundTgZ;
+    NSUInteger maxThreads = [ctx->boundComputePso maxTotalThreadsPerThreadgroup];
+    NSUInteger gx = groups_x;
+    NSUInteger gy = groups_y;
+    NSUInteger gz = groups_z;
+    if (maxThreads > 0u) {
+        NSUInteger origLy = std::max<NSUInteger>(1u, ly);
+        NSUInteger origLz = std::max<NSUInteger>(1u, lz);
+        lx = std::clamp<NSUInteger>(lx, 1u, maxThreads);
+        ly = std::clamp<NSUInteger>(origLy, 1u, maxThreads / std::max<NSUInteger>(1u, lx));
+        lz = std::clamp<NSUInteger>(origLz, 1u, maxThreads / std::max<NSUInteger>(1u, lx * ly));
+        if (ly < origLy) {
+            gy = (gy * origLy + ly - 1u) / ly;
         }
-        [ctx->computeEnc dispatchThreadgroups:MTLSizeMake(gx, gy, gz)
-                        threadsPerThreadgroup:MTLSizeMake(lx, ly, lz)];
-        CommitActiveComputeWritesLocked(ctx);
-        ctx->computeDispatches.fetch_add(1u, std::memory_order_relaxed);
-        return RBX_METAL_OK;
+        if (lz < origLz) {
+            gz = (gz * origLz + lz - 1u) / lz;
+        }
     }
+    [ctx->computeEnc dispatchThreadgroups:MTLSizeMake(gx, gy, gz)
+                    threadsPerThreadgroup:MTLSizeMake(lx, ly, lz)];
+    CommitActiveComputeWritesLocked(ctx);
+    ctx->computeDispatches.fetch_add(1u, std::memory_order_relaxed);
+    return RBX_METAL_OK;
 }
 
 rbx_metal_status_t rbx_metal_cmd_memory_barrier(
@@ -4217,6 +4230,7 @@ rbx_metal_status_t rbx_metal_sync_wait(
             id<MTLCommandBuffer> waitCmd = nil;
             uint64_t waitSeq = 0;
             bool pendingRenderPassGrace = false;
+            bool syncSubmitted = false;
             {
                 std::lock_guard<std::mutex> lock(ctx->mutex);
                 ev = ctx->sharedEvent;
@@ -4236,7 +4250,7 @@ rbx_metal_status_t rbx_metal_sync_wait(
                         ? ctx->renderPassStartedAt
                         : waitStart;
                     bool graceElapsed =
-                        (now - graceRef) >= std::chrono::milliseconds(8);
+                        (now - graceRef) >= std::chrono::milliseconds(2);
                     if (ctx->renderEnc == nil) {
                         if (!ctx->activeCmd) {
                             rbx_metal::EnsureCommandBufferLocked(ctx);
@@ -4261,8 +4275,10 @@ rbx_metal_status_t rbx_metal_sync_wait(
                             pendingRenderPassGrace = true;
                         }
                     }
+                    submittedSync = ctx->lastSubmittedSync.load(std::memory_order_acquire);
                 }
-                if (!ev && ctx->lastSubmittedSync.load(std::memory_order_acquire) >= sync_id) {
+                syncSubmitted = (submittedSync >= sync_id);
+                if (!ev && syncSubmitted) {
                     waitCmd = ctx->lastSubmittedCmd;
                     waitSeq = ctx->lastSubmittedCmdSeq;
                 }
@@ -4289,7 +4305,7 @@ rbx_metal_status_t rbx_metal_sync_wait(
             }
             uint64_t remMs = static_cast<uint64_t>(
                 std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count());
-            uint64_t sliceMs = pendingRenderPassGrace
+            uint64_t sliceMs = (pendingRenderPassGrace || !syncSubmitted)
                 ? std::clamp<uint64_t>(remMs, 1ull, 2ull)
                 : std::clamp<uint64_t>(remMs, 1ull, 10ull);
             if (!state || !state->backgrounded.load(std::memory_order_acquire)) {

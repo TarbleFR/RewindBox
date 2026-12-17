@@ -17,6 +17,8 @@ namespace Ryujinx.Library.Metal;
 
 internal sealed class MetalRenderer : IRenderer
 {
+    private const string HogwartsTitleId = "0100f7e00c70e000";
+
     private ulong _device;
     private readonly MetalCapabilities _caps;
     private readonly MetalMemoryAllocator _allocator;
@@ -304,7 +306,7 @@ internal sealed class MetalRenderer : IRenderer
             _pipeline.EndActiveRenderPass();
         }
         bool hasTboRefs = HasTextureBufferRefs(buf.NativeHandle);
-        if (buf.Storage == RbxMetalStorage.Private || activeInCmd || hasTboRefs)
+        if (activeInCmd || hasTboRefs)
         {
             _pipeline.InvalidateComputeStageCache();
         }
@@ -322,16 +324,19 @@ internal sealed class MetalRenderer : IRenderer
 
     public IProgram CreateProgram(ShaderSource[] shaders, ShaderInfo info)
     {
-        // Aligned with EmbeddedRuntime Core 670/671: SpirvNanScrub already sanitizes Hogwarts Legacy
-        // FP32 color and image stores in SPIR-V integer bit-ops, so Metal stays on relaxed math
-        // without paying MTLMathModeSafe compiler and shader execution stalls.
-        const bool preciseMath = false;
+        // Hogwarts Legacy UE4 HDR lighting/bloom/fog shaders produce intermediate NaN/Inf under
+        // MTLMathModeRelaxed (-ffast-math) before fragment output scrub, causing blinding white
+        // bloom washouts and black NaN blocks, and MTLMathModeSafe keeps binary archive keys aligned.
+        string tid = PipelineCacheScope?.Invoke() ?? GraphicsConfig.TitleId;
+        bool preciseMath = string.Equals(tid, HogwartsTitleId, StringComparison.OrdinalIgnoreCase);
         if (Interlocked.CompareExchange(ref _mathModeLogged, 1, 0) == 0)
         {
             Ryujinx.Common.EmbeddedLaunchDiagnostics.Record(
                 "configuration",
                 "metalMathMode",
-                detail: "Metal math mode relaxed (SpirvNanScrub active for gated titles)");
+                detail: preciseMath
+                    ? "Metal math mode safe (Inf and NaN kept)"
+                    : "Metal math mode relaxed");
         }
         MetalProgram prog = null;
         prog = new MetalProgram(
@@ -522,6 +527,25 @@ internal sealed class MetalRenderer : IRenderer
                 flushNow = false;
             }
         }
+        else if (!strict && !_pipeline.IsRenderPassActive)
+        {
+            // Commit pending DMA readback copies immediately before the next 3D render pass queues
+            // behind them, and coalesce compute-storage-write syncs on a 2 ms cadence so guest
+            // <RenderThread 1> readbacks never wait behind 30+ ms of subsequent 3D draws.
+            if (_pipeline.HasPendingReadbackCopy)
+            {
+                flushNow = true;
+            }
+            else if (_pipeline.HasPendingComputeWrite)
+            {
+                long lastCommit = _pipeline.LastCommitTicks;
+                long minComputeInterval = Stopwatch.Frequency / 500L; // 2 ms compute-write pacing
+                if (lastCommit == 0 || (Stopwatch.GetTimestamp() - lastCommit) >= minComputeInterval)
+                {
+                    flushNow = true;
+                }
+            }
+        }
         if (flushNow)
         {
             _pipeline.EndActiveRenderPass();
@@ -566,9 +590,11 @@ internal sealed class MetalRenderer : IRenderer
             long freq = Stopwatch.Frequency;
             int availPct = HostMemoryBudget.DeviceAvailablePercent;
 
-            long trimIntervalTicks = (availPct >= 0 && availPct <= 10)
-                ? freq * 3L
-                : ((availPct >= 0 && availPct <= 25) ? freq * 5L : freq * 15L);
+            long trimIntervalTicks = (availPct >= 0 && availPct <= 5)
+                ? freq * 5L
+                : ((availPct >= 0 && availPct <= 10)
+                    ? freq * 15L
+                    : ((availPct >= 0 && availPct <= 25) ? freq * 25L : freq * 45L));
             long prevTrimTick = Interlocked.Read(ref _lastTrimTick);
             if (prevTrimTick == 0 || (nowTick - prevTrimTick) >= trimIntervalTicks)
             {

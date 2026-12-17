@@ -988,6 +988,7 @@ internal sealed class MetalProgram : IProgram
     private ulong _computePipelineHandle;
     private bool _needsFragmentBufferSizes;
     private bool _needsComputeBufferSizes;
+    private bool _hasComputeStorageWrite;
     private RbxMetalShaderBinding[] _fragmentBindings = Array.Empty<RbxMetalShaderBinding>();
     private RbxMetalShaderBinding[] _computeBindings = Array.Empty<RbxMetalShaderBinding>();
     private readonly ConcurrentDictionary<GraphicsPipelineKey, ulong> _graphicsPipelines = new();
@@ -1036,6 +1037,21 @@ internal sealed class MetalProgram : IProgram
     public bool NeedsVertexBufferSizes => _vertexVariantNeedsSizes[Volatile.Read(ref _initialVertexVariantIdx)];
     public bool NeedsFragmentBufferSizes => _needsFragmentBufferSizes;
     public bool NeedsComputeBufferSizes => _needsComputeBufferSizes;
+    public bool HasComputeStorageWrite => _hasComputeStorageWrite;
+
+    private static bool ComputeHasStorageWriteBindings(RbxMetalShaderBinding[] bindings)
+    {
+        if (bindings == null) return false;
+        for (int i = 0; i < bindings.Length; i++)
+        {
+            var kind = (RbxMetalBindingKind)bindings[i].Kind;
+            if (kind is RbxMetalBindingKind.Ssbo or RbxMetalBindingKind.Image)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
     public RbxMetalShaderBinding[] VertexBindings => _vertexVariantBindings[Volatile.Read(ref _initialVertexVariantIdx)] ?? Array.Empty<RbxMetalShaderBinding>();
     public RbxMetalShaderBinding[] FragmentBindings => _fragmentBindings;
     public RbxMetalShaderBinding[] ComputeBindings => _computeBindings;
@@ -2091,6 +2107,7 @@ internal sealed class MetalProgram : IProgram
                                 _computeShaderHandle = shaderHandle;
                                 _computeBindings = bindings;
                                 _needsComputeBufferSizes = needsSizes;
+                                _hasComputeStorageWrite = ComputeHasStorageWriteBindings(bindings);
                                 break;
                         }
                     }
@@ -2291,6 +2308,7 @@ internal sealed class MetalProgram : IProgram
                             _computeShaderHandle = shaderHandle;
                             _computeBindings = bindings;
                             _needsComputeBufferSizes = needsSizes;
+                            _hasComputeStorageWrite = ComputeHasStorageWriteBindings(bindings);
                             break;
                     }
                 }

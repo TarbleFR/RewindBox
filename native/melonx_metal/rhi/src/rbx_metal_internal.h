@@ -381,6 +381,8 @@ struct ArchiveRecord {
     uint32_t lastSerializedCount = 0u;
     std::shared_ptr<std::mutex> archiveMutex = std::make_shared<std::mutex>();
     std::shared_ptr<std::atomic<uint32_t>> archivedCount = std::make_shared<std::atomic<uint32_t>>(0);
+    std::shared_ptr<std::atomic<uint32_t>> pendingArchiveAdds = std::make_shared<std::atomic<uint32_t>>(0);
+    std::shared_ptr<std::atomic<bool>> serializing = std::make_shared<std::atomic<bool>>(false);
     dispatch_queue_t writeQueue = nil;
 };
 
@@ -512,6 +514,7 @@ struct AsyncDeviceState {
     std::atomic<bool> backgrounded{false};
     std::atomic<bool> memoryWarningActive{false};
     std::atomic<bool> pendingMemoryTrim{false};
+    std::atomic<uint32_t> activeCompiles{0};
     std::mutex argRingPoolMutex;
     std::vector<id<MTLBuffer>> argRingFree;
     std::mutex uploadRingPoolMutex;
@@ -713,6 +716,8 @@ struct DeviceContext {
     std::vector<id<MTLBuffer>> argRingInFlight;
     uint32_t liveNonAliasSourceBufTextures = 0u;
     id<MTLBuffer> uploadRingActive = nil;
+    uint64_t uploadRingActiveLen = 0;
+    uint8_t *uploadRingActivePtr = nullptr;
     uint64_t uploadRingOffset = 0;
     std::vector<id<MTLBuffer>> uploadRingInFlight;
     ActiveStageArgs activeStageArgs[3];

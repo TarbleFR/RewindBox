@@ -29,6 +29,8 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
     private readonly MetalTexture[] _colorTargets = new MetalTexture[MaxColorTargets];
     private MetalTexture _depthStencilTarget;
     private bool _renderPassActive;
+    private bool _hasPendingReadbackCopy;
+    private bool _hasPendingComputeWrite;
 
     private readonly uint[] _colorWriteMasks = new uint[MaxColorTargets];
     private readonly BlendDescriptor[] _blends = new BlendDescriptor[MaxColorTargets];
@@ -335,7 +337,16 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
 
     internal MetalProgram CurrentProgram => _program;
     internal bool IsRenderPassActive => Volatile.Read(ref _renderPassActive);
+    internal bool HasPendingReadbackCopy => Volatile.Read(ref _hasPendingReadbackCopy);
+    internal bool HasPendingComputeWrite => Volatile.Read(ref _hasPendingComputeWrite);
     internal long LastCommitTicks => Volatile.Read(ref _lastCommitTicks);
+
+    internal void MarkPendingReadbackCopy(ulong srcTex, ulong dstBuf)
+    {
+        if (srcTex != 0) TrackActiveTexture(srcTex);
+        if (dstBuf != 0) TrackActiveBuffer(dstBuf);
+        Volatile.Write(ref _hasPendingReadbackCopy, true);
+    }
 
     internal void NotifyCommandBufferCommitted()
     {
@@ -344,6 +355,8 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             CompleteCurrentPassAsyncState();
         }
         Volatile.Write(ref _renderPassActive, false);
+        Volatile.Write(ref _hasPendingReadbackCopy, false);
+        Volatile.Write(ref _hasPendingComputeWrite, false);
         Volatile.Write(ref _lastCommitTicks, Stopwatch.GetTimestamp());
         Interlocked.Increment(ref _renderPassEpoch);
         Interlocked.Increment(ref _computePassEpoch);
@@ -487,6 +500,7 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         if (src == 0 || dst == 0 || size <= 0) return;
         TrackActiveBuffer(src);
         TrackActiveBuffer(dst);
+        Volatile.Write(ref _hasPendingReadbackCopy, true);
         MetalRhiNative.BufferCopy(_device, src, (ulong)Math.Max(0, srcOffset), dst, (ulong)Math.Max(0, dstOffset), (ulong)size);
     }
 
@@ -845,6 +859,10 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
             if (computeEncActive)
             {
                 MetalRhiNative.CmdDispatchCompute(_device, (uint)groupsX, (uint)groupsY, (uint)groupsZ, 0u, 0u, 0u);
+                if (_program.HasComputeStorageWrite)
+                {
+                    Volatile.Write(ref _hasPendingComputeWrite, true);
+                }
                 return;
             }
             InvalidateComputeStageCache();
@@ -1660,7 +1678,10 @@ internal sealed class MetalPipeline : IPipeline, IDisposable
         for (int attempt = 0; attempt < 2; attempt++)
         {
             int itemCount = 0;
-            ssboSizesSpan.Clear();
+            if (pushBufferSizes)
+            {
+                ssboSizesSpan.Clear();
+            }
             uint maxSsboIndex = 0;
 
             for (int i = 0; i < bindings.Length; i++)

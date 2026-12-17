@@ -1330,7 +1330,7 @@ rbx_metal_status_t rbx_metal_buffer_write(
     rbx_metal::DeviceContext *ctx = rbx_metal::FromHandle(device);
     if (!ctx) return RBX_METAL_ERR_NO_DEVICE;
 
-    @autoreleasepool {
+    {
         std::lock_guard<std::mutex> lock(ctx->mutex);
         auto it = ctx->buffers.find(buffer);
         if (it == ctx->buffers.end() || offset > it->second.sizeBytes || size > it->second.sizeBytes - offset) {
@@ -1344,67 +1344,75 @@ rbx_metal_status_t rbx_metal_buffer_write(
             std::memcpy(static_cast<uint8_t *>(it->second.hostPtr) + offset, src, static_cast<size_t>(size));
             return RBX_METAL_OK;
         }
-        if (size > static_cast<uint64_t>([ctx->device maxBufferLength])) {
-            return RBX_METAL_ERR_OOM;
-        }
+        @autoreleasepool {
+            if (size > static_cast<uint64_t>([ctx->device maxBufferLength])) {
+                return RBX_METAL_ERR_OOM;
+            }
 
-        // Non-disruptive batched preload command buffer upload when mid-render-pass and buffer is untouched in activeCmd
-        bool backgrounded = ctx->asyncState && ctx->asyncState->backgrounded.load(std::memory_order_acquire);
-        if ((ctx->renderEnc != nil || ctx->computeEnc != nil) &&
-            it->second.lastActiveCmdTag != ctx->activeCmdTag &&
-            !backgrounded &&
-            ctx->queue) {
-            id<MTLBuffer> preloadStaging = nil;
-            uint64_t preloadOff = 0ull;
+            // Non-disruptive batched preload command buffer upload when mid-render-pass and buffer is untouched in activeCmd
+            bool backgrounded = ctx->asyncState && ctx->asyncState->backgrounded.load(std::memory_order_acquire);
+            if ((ctx->renderEnc != nil || ctx->computeEnc != nil) &&
+                it->second.lastActiveCmdTag != ctx->activeCmdTag &&
+                !backgrounded &&
+                ctx->queue) {
+                id<MTLBuffer> preloadStaging = nil;
+                uint64_t preloadOff = 0ull;
+                if (size <= 1024ull * 1024ull &&
+                    rbx_metal::AllocateUploadSpaceLocked(ctx, size, 16ull, &preloadStaging, &preloadOff) &&
+                    preloadStaging) {
+                    uint8_t *dstBase = (preloadStaging == ctx->uploadRingActive && ctx->uploadRingActivePtr)
+                        ? ctx->uploadRingActivePtr
+                        : static_cast<uint8_t *>([preloadStaging contents]);
+                    std::memcpy(dstBase + preloadOff, src, static_cast<size_t>(size));
+                } else {
+                    preloadStaging = [ctx->device newBufferWithBytes:src
+                                                             length:static_cast<NSUInteger>(size)
+                                                            options:MTLResourceStorageModeShared];
+                    preloadOff = 0ull;
+                    if (!preloadStaging) return RBX_METAL_ERR_OOM;
+                }
+                id<MTLBlitCommandEncoder> preloadBlit = rbx_metal::EnsurePreloadBlitEncoderLocked(ctx);
+                if (preloadBlit) {
+                    [preloadBlit copyFromBuffer:preloadStaging
+                                   sourceOffset:static_cast<NSUInteger>(preloadOff)
+                                       toBuffer:it->second.buffer
+                              destinationOffset:static_cast<NSUInteger>(offset)
+                                           size:static_cast<NSUInteger>(size)];
+                    uint64_t boundSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
+                    it->second.lastUsedCmdSeq = std::max(it->second.lastUsedCmdSeq, boundSeq);
+                    it->second.lastPreloadTag = ctx->pendingPreloadTag;
+                    return RBX_METAL_OK;
+                }
+            }
+
+            // Deferred ordered upload via persistent write-combined ring or fallback staging buffer
+            id<MTLBuffer> staging = nil;
+            uint64_t stagingOff = 0ull;
             if (size <= 1024ull * 1024ull &&
-                rbx_metal::AllocateUploadSpaceLocked(ctx, size, 16ull, &preloadStaging, &preloadOff) &&
-                preloadStaging) {
-                std::memcpy(static_cast<uint8_t *>([preloadStaging contents]) + preloadOff, src, static_cast<size_t>(size));
+                rbx_metal::AllocateUploadSpaceLocked(ctx, size, 16ull, &staging, &stagingOff) &&
+                staging) {
+                uint8_t *dstBase = (staging == ctx->uploadRingActive && ctx->uploadRingActivePtr)
+                    ? ctx->uploadRingActivePtr
+                    : static_cast<uint8_t *>([staging contents]);
+                std::memcpy(dstBase + stagingOff, src, static_cast<size_t>(size));
             } else {
-                preloadStaging = [ctx->device newBufferWithBytes:src
-                                                         length:static_cast<NSUInteger>(size)
-                                                        options:MTLResourceStorageModeShared];
-                preloadOff = 0ull;
-                if (!preloadStaging) return RBX_METAL_ERR_OOM;
+                staging = [ctx->device newBufferWithBytes:src
+                                                  length:static_cast<NSUInteger>(size)
+                                                 options:MTLResourceStorageModeShared];
+                stagingOff = 0ull;
+                if (!staging) return RBX_METAL_ERR_OOM;
             }
-            id<MTLBlitCommandEncoder> preloadBlit = rbx_metal::EnsurePreloadBlitEncoderLocked(ctx);
-            if (preloadBlit) {
-                [preloadBlit copyFromBuffer:preloadStaging
-                               sourceOffset:static_cast<NSUInteger>(preloadOff)
-                                   toBuffer:it->second.buffer
-                          destinationOffset:static_cast<NSUInteger>(offset)
-                                       size:static_cast<NSUInteger>(size)];
-                uint64_t boundSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
-                it->second.lastUsedCmdSeq = std::max(it->second.lastUsedCmdSeq, boundSeq);
-                it->second.lastPreloadTag = ctx->pendingPreloadTag;
-                return RBX_METAL_OK;
-            }
+            id<MTLBlitCommandEncoder> blit = rbx_metal::EnsureBlitEncoderLocked(ctx);
+            if (!blit) return RBX_METAL_ERR_INTERNAL;
+            [blit copyFromBuffer:staging
+                    sourceOffset:static_cast<NSUInteger>(stagingOff)
+                        toBuffer:it->second.buffer
+               destinationOffset:static_cast<NSUInteger>(offset)
+                            size:static_cast<NSUInteger>(size)];
+            it->second.lastActiveCmdTag = ctx->activeCmdTag;
+            it->second.lastUsedCmdSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
+            return RBX_METAL_OK;
         }
-
-        // Deferred ordered upload via persistent write-combined ring or fallback staging buffer
-        id<MTLBuffer> staging = nil;
-        uint64_t stagingOff = 0ull;
-        if (size <= 1024ull * 1024ull &&
-            rbx_metal::AllocateUploadSpaceLocked(ctx, size, 16ull, &staging, &stagingOff) &&
-            staging) {
-            std::memcpy(static_cast<uint8_t *>([staging contents]) + stagingOff, src, static_cast<size_t>(size));
-        } else {
-            staging = [ctx->device newBufferWithBytes:src
-                                              length:static_cast<NSUInteger>(size)
-                                             options:MTLResourceStorageModeShared];
-            stagingOff = 0ull;
-            if (!staging) return RBX_METAL_ERR_OOM;
-        }
-        id<MTLBlitCommandEncoder> blit = rbx_metal::EnsureBlitEncoderLocked(ctx);
-        if (!blit) return RBX_METAL_ERR_INTERNAL;
-        [blit copyFromBuffer:staging
-                sourceOffset:static_cast<NSUInteger>(stagingOff)
-                    toBuffer:it->second.buffer
-           destinationOffset:static_cast<NSUInteger>(offset)
-                        size:static_cast<NSUInteger>(size)];
-        it->second.lastActiveCmdTag = ctx->activeCmdTag;
-        it->second.lastUsedCmdSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
-        return RBX_METAL_OK;
     }
 }
 
@@ -1618,7 +1626,7 @@ rbx_metal_status_t rbx_metal_buffer_copy(
     rbx_metal::DeviceContext *ctx = rbx_metal::FromHandle(device);
     if (!ctx) return RBX_METAL_ERR_NO_DEVICE;
 
-    @autoreleasepool {
+    {
         std::lock_guard<std::mutex> lock(ctx->mutex);
         auto sit = ctx->buffers.find(src);
         auto dit = ctx->buffers.find(dst);
@@ -1627,36 +1635,76 @@ rbx_metal_status_t rbx_metal_buffer_copy(
             dst_offset > dit->second.sizeBytes || size > dit->second.sizeBytes - dst_offset) {
             return RBX_METAL_ERR_INVALID_ARG;
         }
-        rbx_metal::FlushDirtyFallbackForBufferLocked(ctx, src);
-        if (dst != src) {
-            rbx_metal::FlushDirtyFallbackForBufferLocked(ctx, dst);
+        uint64_t completedSeq = ctx->asyncState
+            ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire)
+            : 0ull;
+        bool preloadIdleSrc =
+            (!ctx->pendingPreloadCmd || sit->second.lastPreloadTag != ctx->pendingPreloadTag) &&
+            (!ctx->lastPreloadCmd || sit->second.lastPreloadTag <= ctx->completedPreloadTag);
+        bool preloadIdleDst =
+            (!ctx->pendingPreloadCmd || dit->second.lastPreloadTag != ctx->pendingPreloadTag) &&
+            (!ctx->lastPreloadCmd || dit->second.lastPreloadTag <= ctx->completedPreloadTag);
+        if (ctx->dirtyFallbackTextures.empty() &&
+            sit->second.hostPtr && dit->second.hostPtr &&
+            sit->second.textureAliasCount == 0u && dit->second.textureAliasCount == 0u &&
+            sit->second.lastActiveCmdTag != ctx->activeCmdTag &&
+            dit->second.lastActiveCmdTag != ctx->activeCmdTag &&
+            completedSeq >= sit->second.lastUsedCmdSeq &&
+            completedSeq >= dit->second.lastUsedCmdSeq &&
+            preloadIdleSrc && preloadIdleDst) {
+            std::memmove(
+                static_cast<uint8_t *>(dit->second.hostPtr) + dst_offset,
+                static_cast<const uint8_t *>(sit->second.hostPtr) + src_offset,
+                static_cast<size_t>(size));
+            dit->second.writeGeneration++;
+            return RBX_METAL_OK;
         }
-        sit = ctx->buffers.find(src);
-        dit = ctx->buffers.find(dst);
-        if (sit == ctx->buffers.end() || dit == ctx->buffers.end()) {
-            return RBX_METAL_ERR_INVALID_ARG;
-        }
-        if (sit->second.buffer == dit->second.buffer &&
-            src_offset < dst_offset + size &&
-            dst_offset < src_offset + size) {
-            if (src_offset == dst_offset) {
+        @autoreleasepool {
+            rbx_metal::FlushDirtyFallbackForBufferLocked(ctx, src);
+            if (dst != src) {
+                rbx_metal::FlushDirtyFallbackForBufferLocked(ctx, dst);
+            }
+            sit = ctx->buffers.find(src);
+            dit = ctx->buffers.find(dst);
+            if (sit == ctx->buffers.end() || dit == ctx->buffers.end()) {
+                return RBX_METAL_ERR_INVALID_ARG;
+            }
+            if (sit->second.buffer == dit->second.buffer &&
+                src_offset < dst_offset + size &&
+                dst_offset < src_offset + size) {
+                if (src_offset == dst_offset) {
+                    return RBX_METAL_OK;
+                }
+                if (size > static_cast<uint64_t>([ctx->device maxBufferLength])) {
+                    return RBX_METAL_ERR_OOM;
+                }
+                id<MTLBuffer> staging = [ctx->device newBufferWithLength:static_cast<NSUInteger>(size)
+                                                                 options:MTLResourceStorageModePrivate];
+                if (!staging) return RBX_METAL_ERR_OOM;
+                id<MTLBlitCommandEncoder> blit = rbx_metal::EnsureBlitEncoderLocked(ctx);
+                if (!blit) return RBX_METAL_ERR_INTERNAL;
+                [blit copyFromBuffer:sit->second.buffer
+                        sourceOffset:static_cast<NSUInteger>(src_offset)
+                            toBuffer:staging
+                   destinationOffset:0
+                                size:static_cast<NSUInteger>(size)];
+                [blit copyFromBuffer:staging
+                        sourceOffset:0
+                            toBuffer:dit->second.buffer
+                   destinationOffset:static_cast<NSUInteger>(dst_offset)
+                                size:static_cast<NSUInteger>(size)];
+                uint64_t nextSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
+                sit->second.lastActiveCmdTag = ctx->activeCmdTag;
+                sit->second.lastUsedCmdSeq = nextSeq;
+                dit->second.lastActiveCmdTag = ctx->activeCmdTag;
+                dit->second.lastUsedCmdSeq = nextSeq;
+                dit->second.writeGeneration++;
                 return RBX_METAL_OK;
             }
-            if (size > static_cast<uint64_t>([ctx->device maxBufferLength])) {
-                return RBX_METAL_ERR_OOM;
-            }
-            id<MTLBuffer> staging = [ctx->device newBufferWithLength:static_cast<NSUInteger>(size)
-                                                             options:MTLResourceStorageModePrivate];
-            if (!staging) return RBX_METAL_ERR_OOM;
             id<MTLBlitCommandEncoder> blit = rbx_metal::EnsureBlitEncoderLocked(ctx);
             if (!blit) return RBX_METAL_ERR_INTERNAL;
             [blit copyFromBuffer:sit->second.buffer
                     sourceOffset:static_cast<NSUInteger>(src_offset)
-                        toBuffer:staging
-               destinationOffset:0
-                            size:static_cast<NSUInteger>(size)];
-            [blit copyFromBuffer:staging
-                    sourceOffset:0
                         toBuffer:dit->second.buffer
                destinationOffset:static_cast<NSUInteger>(dst_offset)
                             size:static_cast<NSUInteger>(size)];
@@ -1668,20 +1716,6 @@ rbx_metal_status_t rbx_metal_buffer_copy(
             dit->second.writeGeneration++;
             return RBX_METAL_OK;
         }
-        id<MTLBlitCommandEncoder> blit = rbx_metal::EnsureBlitEncoderLocked(ctx);
-        if (!blit) return RBX_METAL_ERR_INTERNAL;
-        [blit copyFromBuffer:sit->second.buffer
-                sourceOffset:static_cast<NSUInteger>(src_offset)
-                    toBuffer:dit->second.buffer
-           destinationOffset:static_cast<NSUInteger>(dst_offset)
-                        size:static_cast<NSUInteger>(size)];
-        uint64_t nextSeq = ctx->lastCommittedCmdSeq.load(std::memory_order_acquire) + 1u;
-        sit->second.lastActiveCmdTag = ctx->activeCmdTag;
-        sit->second.lastUsedCmdSeq = nextSeq;
-        dit->second.lastActiveCmdTag = ctx->activeCmdTag;
-        dit->second.lastUsedCmdSeq = nextSeq;
-        dit->second.writeGeneration++;
-        return RBX_METAL_OK;
     }
 }
 
@@ -4218,10 +4252,14 @@ rbx_metal_status_t rbx_metal_memory_trim(
         uint64_t completedSeq = ctx->asyncState
             ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire)
             : 0ull;
+        bool memWarn = ctx->asyncState &&
+                       (ctx->asyncState->memoryWarningActive.load(std::memory_order_acquire) ||
+                        ctx->asyncState->pendingMemoryTrim.load(std::memory_order_acquire));
+        bool hardPressure = memWarn || (device_available_percent >= 0 && device_available_percent <= 5);
         bool critical = device_available_percent >= 0 && device_available_percent <= 10;
         bool constrained = device_available_percent >= 0 && device_available_percent <= 15;
         bool moderate = device_available_percent >= 0 && device_available_percent <= 20;
-        uint32_t keepEmptyPerClass = critical ? 0u : (constrained ? 1u : 2u);
+        uint32_t keepEmptyPerClass = hardPressure ? 0u : (constrained ? 1u : 2u);
         uint32_t emptyKept[3] = {0, 0, 0};
 
         for (auto it = ctx->heaps.begin(); it != ctx->heaps.end();) {
@@ -4244,18 +4282,20 @@ rbx_metal_status_t rbx_metal_memory_trim(
                 ++it;
             }
         }
-        if (critical) {
+        // Never wipe the entire compiled MTLLibrary/MTLFunction cache during routine 6-10%
+        // availability trims; keep a hot LRU window unless iOS signals an actual memory warning.
+        if (hardPressure) {
             ctx->compiledShaderCache.clear();
             if (ctx->presentUpscalerMode == 0u) {
                 rbx_metal::ReleaseMetalFxStateLocked(ctx);
             }
-        } else if (moderate) {
+        } else if (critical || moderate) {
             size_t totalCached = 0u;
             for (const auto &kv : ctx->compiledShaderCache) {
                 totalCached += kv.second.size();
             }
-            constexpr size_t kModerateKeep = 128u;
-            if (totalCached > kModerateKeep) {
+            const size_t keepShaderEntries = critical ? 256u : 512u;
+            if (totalCached > keepShaderEntries) {
                 std::vector<uint64_t> ticks;
                 ticks.reserve(totalCached);
                 for (const auto &kv : ctx->compiledShaderCache) {
@@ -4263,12 +4303,12 @@ rbx_metal_status_t rbx_metal_memory_trim(
                         ticks.push_back(entry.lastUseTick);
                     }
                 }
-                size_t dropCount = ticks.size() - kModerateKeep;
+                size_t dropCount = ticks.size() - keepShaderEntries;
                 std::nth_element(ticks.begin(), ticks.begin() + static_cast<ptrdiff_t>(dropCount), ticks.end());
                 uint64_t cutoff = ticks[dropCount];
-                for (auto it = ctx->compiledShaderCache.begin(); it != ctx->compiledShaderCache.end() && totalCached > kModerateKeep;) {
+                for (auto it = ctx->compiledShaderCache.begin(); it != ctx->compiledShaderCache.end() && totalCached > keepShaderEntries;) {
                     auto &vec = it->second;
-                    for (size_t i = 0; i < vec.size() && totalCached > kModerateKeep;) {
+                    for (size_t i = 0; i < vec.size() && totalCached > keepShaderEntries;) {
                         if (vec[i].lastUseTick < cutoff) {
                             vec[i] = std::move(vec.back());
                             vec.pop_back();
@@ -4283,9 +4323,9 @@ rbx_metal_status_t rbx_metal_memory_trim(
                         ++it;
                     }
                 }
-                for (auto it = ctx->compiledShaderCache.begin(); it != ctx->compiledShaderCache.end() && totalCached > kModerateKeep;) {
+                for (auto it = ctx->compiledShaderCache.begin(); it != ctx->compiledShaderCache.end() && totalCached > keepShaderEntries;) {
                     auto &vec = it->second;
-                    for (size_t i = 0; i < vec.size() && totalCached > kModerateKeep;) {
+                    for (size_t i = 0; i < vec.size() && totalCached > keepShaderEntries;) {
                         if (vec[i].lastUseTick == cutoff) {
                             vec[i] = std::move(vec.back());
                             vec.pop_back();
@@ -4306,11 +4346,11 @@ rbx_metal_status_t rbx_metal_memory_trim(
             uint64_t completedSeq = ctx->asyncState
                 ? ctx->asyncState->completedCmdSeq.load(std::memory_order_acquire)
                 : 0u;
-            size_t keepTbo = (critical || constrained) ? 0u : (moderate ? 8u : 16u);
+            size_t keepTbo = hardPressure ? 0u : (constrained ? 4u : (moderate ? 8u : 16u));
             size_t idx = 0u;
             while (idx < ctx->tboFallbackPool.size() &&
                    (ctx->tboFallbackPool.size() > keepTbo ||
-                    ((critical || constrained) && ctx->tboFallbackPoolBytes > 0ull))) {
+                    (hardPressure && ctx->tboFallbackPoolBytes > 0ull))) {
                 if (ctx->tboFallbackPool[idx].retireSeq <= completedSeq) {
                     uint64_t sb = ctx->tboFallbackPool[idx].sizeBytes;
                     if (ctx->tboFallbackPool[idx].buffer) {
@@ -4327,9 +4367,9 @@ rbx_metal_status_t rbx_metal_memory_trim(
         if (constrained) {
             if (ctx->asyncState) {
                 std::vector<id<MTLBuffer>> evicted;
+                const size_t keepCount = hardPressure ? 0u : 2u;
                 {
                     std::lock_guard<std::mutex> ringLock(ctx->asyncState->argRingPoolMutex);
-                    size_t keepCount = critical ? 0u : 1u;
                     while (ctx->asyncState->argRingFree.size() > keepCount) {
                         evicted.push_back(ctx->asyncState->argRingFree.back());
                         ctx->asyncState->argRingFree.pop_back();
@@ -4337,7 +4377,6 @@ rbx_metal_status_t rbx_metal_memory_trim(
                 }
                 {
                     std::lock_guard<std::mutex> upLock(ctx->asyncState->uploadRingPoolMutex);
-                    size_t keepCount = critical ? 0u : 1u;
                     while (ctx->asyncState->uploadRingFree.size() > keepCount) {
                         evicted.push_back(ctx->asyncState->uploadRingFree.back());
                         ctx->asyncState->uploadRingFree.pop_back();
@@ -4353,7 +4392,8 @@ rbx_metal_status_t rbx_metal_memory_trim(
                 ctx->asyncState->pendingMemoryTrim.store(false, std::memory_order_release);
             }
         }
-        rbx_metal::CommitResidencyIfNeededLocked(ctx, true);
+        bool residencyDirty = ctx->residencyHasAdditions || ctx->residencyPendingRemovedCount > 0u;
+        rbx_metal::CommitResidencyIfNeededLocked(ctx, residencyDirty);
         rbx_metal::DrainDeferredRetirementsLocked(ctx, false);
         ctx->trimPasses++;
         ctx->trimReclaimedBytes += reclaimed;

@@ -291,6 +291,7 @@ internal sealed class MetalTexture : ITexture, IDisposable
         if (srcH == 0 || bufH == 0 || IsMemoryless) return;
         _renderer?.PipelineImpl.EndActiveRenderPass();
         _renderer?.PipelineImpl.InvalidateComputeStageCache();
+        _renderer?.PipelineImpl.MarkPendingReadbackCopy(srcH, bufH);
         uint w = (uint)Math.Max(1, Info.Width >> level);
         uint h = (uint)Math.Max(1, Info.Height >> level);
         uint bpr = stride > 0 ? (uint)stride : (uint)Math.Max(4, Info.GetMipStride(level));
