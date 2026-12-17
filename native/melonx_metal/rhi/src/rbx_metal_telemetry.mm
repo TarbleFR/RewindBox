@@ -73,25 +73,39 @@ int32_t rbx_metal_format_memory_summary(
 
     uint32_t m4 = 0u;
     uint32_t mfx = 0u;
+    uint32_t mfxLive = 0u;
     uint32_t hz = 60u;
+    uint32_t dropDraw = 0u;
+    uint32_t tboFbCount = 0u;
+    uint64_t tboFbBytes = 0ull;
+    uint32_t defRet = 0u;
+    uint32_t defRes = 0u;
+    uint32_t rsetCnt = 0u;
     if (std::shared_ptr<rbx_metal::DeviceContext> ctxSp = rbx_metal::AcquireDevice(device)) {
         rbx_metal::DeviceContext *ctx = ctxSp.get();
         std::lock_guard<std::mutex> lock(ctx->mutex);
         m4 = ctx->supportsMetal4 ? 1u : 0u;
         mfx = ctx->supportsMetalFxSpatial ? 1u : 0u;
+        mfxLive = (ctx->metalFxScaler != nil && ctx->metalFxOutTex != nil) ? 1u : 0u;
         hz = ctx->cachedDisplayHz > 0u ? ctx->cachedDisplayHz : 60u;
+        dropDraw = ctx->droppedDrawCalls.load(std::memory_order_relaxed);
+        tboFbCount = static_cast<uint32_t>(ctx->tboFallbackPool.size());
+        tboFbBytes = ctx->tboFallbackPoolBytes;
+        defRet = static_cast<uint32_t>(ctx->deferredObjectRetirements.size());
+        defRes = static_cast<uint32_t>(ctx->deferredResidencyRemovals.size());
+        rsetCnt = static_cast<uint32_t>(ctx->residencyRefcounts.size());
     }
 
     auto toMiB = [](uint64_t b) -> double { return static_cast<double>(b) / (1024.0 * 1024.0); };
-    char buf[832];
+    char buf[1024];
     int written = std::snprintf(
         buf, sizeof(buf),
         "RewindBox MetalRHI: device %.1f MiB (peak %.1f MiB); "
         "heaps %u (%.1f/%.1f MiB); unified %u (%.1f MiB); "
         "buffers s=%u/%.1f p=%u/%.1f MiB; "
         "textures p=%u/%.1f memoryless=%u (%.1f MiB saved); argBuf=%.1f MiB; "
-        "shaders=%u pso=%u (shared=%u archiveHit=%u archiveMiss=%u); draws=%u compute=%u present=%u; "
-        "trims=%u (%.1f MiB); metal4=%u mfx=%u hz=%u",
+        "shaders=%u pso=%u (shared=%u archiveHit=%u archiveMiss=%u); draws=%u dropDraw=%u compute=%u present=%u; "
+        "trims=%u (%.1f MiB); metal4=%u mfx=%u/%u hz=%u; tboFb=%u/%.1f defRet=%u defRes=%u rset=%u",
         toMiB(s.device_current_allocated_bytes),
         toMiB(s.peak_allocated_bytes),
         s.heaps_count, toMiB(s.heaps_used_bytes), toMiB(s.heaps_bytes),
@@ -103,9 +117,10 @@ int32_t rbx_metal_format_memory_summary(
         toMiB(s.argument_buffers_bytes),
         s.shaders_compiled, s.pipelines_compiled, s.pipelines_shared,
         s.binary_archive_hits, s.binary_archive_misses,
-        s.draw_calls, s.compute_dispatches, s.presents_count,
+        s.draw_calls, dropDraw, s.compute_dispatches, s.presents_count,
         s.trim_passes, toMiB(s.trim_reclaimed_bytes),
-        m4, mfx, hz);
+        m4, mfx, mfxLive, hz,
+        tboFbCount, toMiB(tboFbBytes), defRet, defRes, rsetCnt);
 
     if (written < 0) return -1;
     if (output && capacity > 0) {

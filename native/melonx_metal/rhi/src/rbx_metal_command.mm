@@ -3669,7 +3669,10 @@ rbx_metal_status_t rbx_metal_cmd_draw(
     if (!ctx) return RBX_METAL_ERR_NO_DEVICE;
     @autoreleasepool {
         std::lock_guard<std::mutex> lock(ctx->mutex);
-        if (!ctx->renderEnc || !ctx->boundRenderPso) return RBX_METAL_ERR_INVALID_ARG;
+        if (!ctx->renderEnc || !ctx->boundRenderPso) {
+            ctx->droppedDrawCalls.fetch_add(1u, std::memory_order_relaxed);
+            return RBX_METAL_ERR_INVALID_ARG;
+        }
         EnsureBoundRenderBuffersLocked(ctx);
         [ctx->renderEnc drawPrimitives:ToMetalPrimitive(primitive_type)
                            vertexStart:vertex_start
@@ -3696,7 +3699,10 @@ rbx_metal_status_t rbx_metal_cmd_draw_indexed(
     if (!ctx) return RBX_METAL_ERR_NO_DEVICE;
     @autoreleasepool {
         std::lock_guard<std::mutex> lock(ctx->mutex);
-        if (!ctx->renderEnc || !ctx->boundRenderPso) return RBX_METAL_ERR_INVALID_ARG;
+        if (!ctx->renderEnc || !ctx->boundRenderPso) {
+            ctx->droppedDrawCalls.fetch_add(1u, std::memory_order_relaxed);
+            return RBX_METAL_ERR_INVALID_ARG;
+        }
         FlushDirtyFallbackForBufferLocked(ctx, index_buffer);
         if (!ctx->renderEnc || !ctx->boundRenderPso) return RBX_METAL_ERR_PIPELINE;
         auto it = ctx->buffers.find(index_buffer);
@@ -3737,7 +3743,10 @@ rbx_metal_status_t rbx_metal_cmd_draw_indirect(
     if (!ctx) return RBX_METAL_ERR_NO_DEVICE;
     @autoreleasepool {
         std::lock_guard<std::mutex> lock(ctx->mutex);
-        if (!ctx->renderEnc || !ctx->boundRenderPso) return RBX_METAL_ERR_INVALID_ARG;
+        if (!ctx->renderEnc || !ctx->boundRenderPso) {
+            ctx->droppedDrawCalls.fetch_add(1u, std::memory_order_relaxed);
+            return RBX_METAL_ERR_INVALID_ARG;
+        }
         FlushDirtyFallbackForBufferLocked(ctx, indirect_buffer);
         if (!ctx->renderEnc || !ctx->boundRenderPso) return RBX_METAL_ERR_PIPELINE;
         auto it = ctx->buffers.find(indirect_buffer);
@@ -3769,7 +3778,10 @@ rbx_metal_status_t rbx_metal_cmd_draw_indexed_indirect(
     if (!ctx) return RBX_METAL_ERR_NO_DEVICE;
     @autoreleasepool {
         std::lock_guard<std::mutex> lock(ctx->mutex);
-        if (!ctx->renderEnc || !ctx->boundRenderPso) return RBX_METAL_ERR_INVALID_ARG;
+        if (!ctx->renderEnc || !ctx->boundRenderPso) {
+            ctx->droppedDrawCalls.fetch_add(1u, std::memory_order_relaxed);
+            return RBX_METAL_ERR_INVALID_ARG;
+        }
         FlushDirtyFallbackForBufferLocked(ctx, index_buffer);
         FlushDirtyFallbackForBufferLocked(ctx, indirect_buffer);
         if (!ctx->renderEnc || !ctx->boundRenderPso) return RBX_METAL_ERR_PIPELINE;

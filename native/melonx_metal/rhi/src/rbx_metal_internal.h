@@ -729,6 +729,7 @@ struct DeviceContext {
     std::atomic<uint32_t> binaryArchiveHits{0};
     std::atomic<uint32_t> binaryArchiveMisses{0};
     std::atomic<uint32_t> drawCalls{0};
+    std::atomic<uint32_t> droppedDrawCalls{0};
     std::atomic<uint32_t> computeDispatches{0};
     std::atomic<uint32_t> presentsCount{0};
 };
